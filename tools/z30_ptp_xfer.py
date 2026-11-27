@@ -1,0 +1,334 @@
+"""Push/pull whitelisted SD card files on Nikon Z30 over USB (WPD) or Wi-Fi (PTP/IP).
+
+Requires a WL.PATCH containing `ptp_xfer` (0x9FF2..0x9FF6) on the camera.
+
+Examples (USB via Windows Portable Devices — no driver change needed):
+  python tools/z30_ptp_xfer.py push --target wl-patch output/card/Z30/WL.PATCH
+  python tools/z30_ptp_xfer.py push --target zimage build/linux/zImage
+  python tools/z30_ptp_xfer.py pull --file wl-log --out WL.LOG
+  python tools/z30_ptp_xfer.py abort
+
+Examples (Wi-Fi LAN via stock PTP/IP on TCP 15740):
+  python tools/z30_ptp_xfer.py --ip 192.168.1.136 push --target wl-patch output/card/Z30/WL.PATCH
+  python tools/z30_ptp_xfer.py --ip 192.168.1.136 pull --file wl-log --out WL.LOG
+"""
+import argparse
+import binascii
+import ctypes
+import socket
+import struct
+import sys
+import uuid
+from ctypes import c_ubyte, c_ushort, POINTER, byref, c_wchar_p
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+
+from z30_extensions.features.research import ptp_xfer as px
+
+WRITE_MAP = {name: i for i, (name, _, _) in enumerate(px.WRITE_TARGETS)}
+READ_MAP = {name: i for i, (name, _) in enumerate(px.READ_TARGETS)}
+
+
+# --- Windows WPD USB transport -----------------------------------------------
+
+class WpdClient:
+    def __init__(self, match='Z 30'):
+        import comtypes
+        import comtypes.client
+        from comtypes import GUID
+        comtypes.client.GetModule('portabledeviceapi.dll')
+        comtypes.client.GetModule('portabledevicetypes.dll')
+        from comtypes.gen import PortableDeviceApiLib as api
+        from comtypes.gen import PortableDeviceTypesLib as types
+
+        self.api, self.types = api, types
+        self.MTP_EXT = GUID('{4D545058-1A2E-4106-A357-771E0819FC56}')
+        self.COMMON = GUID('{F0422A9C-5DC8-4440-B5BD-5DF28835658A}')
+        self.CMD_WITHOUT_DATA = 12
+        self.CMD_WITH_DATA_TO_READ = 13
+        self.CMD_WITH_DATA_TO_WRITE = 14
+        self.CMD_READ_DATA = 15
+        self.CMD_WRITE_DATA = 16
+        self.CMD_END_DATA = 17
+        self.P_OPCODE, self.P_PARAMS, self.P_RESPONSE_CODE = 1001, 1002, 1003
+        self.P_CONTEXT, self.P_TOTAL = 1006, 1007
+        self.P_TO_READ, self.P_READ = 1008, 1009
+        self.P_TO_WRITE, self.P_WRITTEN = 1010, 1011
+        self.P_DATA = 1012
+        self.P_CATEGORY, self.P_COMMAND_ID, self.P_HRESULT = 1001, 1002, 1003
+
+        manager = comtypes.client.CreateObject(api.PortableDeviceManager, interface=api.IPortableDeviceManager)
+        count = manager.GetDevices(POINTER(c_wchar_p)(), 0)[1]
+        ids = (c_wchar_p * count)()
+        manager.GetDevices(ctypes.cast(ids, POINTER(c_wchar_p)), count)
+        self.device_id = None
+        for device_id in ids[:count]:
+            length = manager.GetDeviceFriendlyName(device_id, POINTER(c_ushort)(), 0)[1]
+            name = ctypes.create_unicode_buffer(length)
+            manager.GetDeviceFriendlyName(device_id, ctypes.cast(name, POINTER(c_ushort)), length)
+            if match in name.value:
+                self.device_id, self.name = device_id, name.value
+                break
+        if self.device_id is None:
+            raise SystemExit(f'No WPD device matching {match!r}')
+        self.device = comtypes.client.CreateObject(api.PortableDevice, interface=api.IPortableDevice)
+        client = comtypes.client.CreateObject(types.PortableDeviceValues, interface=types.IPortableDeviceValues)
+        self.device.Open(self.device_id, client)
+
+    def _call(self, values, method, fmtid, pid, *args):
+        for module in (self.types, self.api):
+            key = module._tagpropertykey()
+            key.fmtid, key.pid = fmtid, pid
+            try:
+                return getattr(values, method)(byref(key), *args)
+            except ctypes.ArgumentError:
+                continue
+        raise TypeError(f'No property key type accepted by {method}')
+
+    def _values(self):
+        import comtypes.client
+        return comtypes.client.CreateObject(self.types.PortableDeviceValues,
+                                            interface=self.types.IPortableDeviceValues)
+
+    def _cmd(self, command_id, opcode=None, params=(), extra=None):
+        import comtypes.client
+        values = self._values()
+        self._call(values, 'SetGuidValue', self.COMMON, self.P_CATEGORY, self.MTP_EXT)
+        self._call(values, 'SetUnsignedIntegerValue', self.COMMON, self.P_COMMAND_ID, command_id)
+        if opcode is not None:
+            self._call(values, 'SetUnsignedIntegerValue', self.MTP_EXT, self.P_OPCODE, opcode)
+            col = comtypes.client.CreateObject(self.types.PortableDevicePropVariantCollection,
+                                               interface=self.types.IPortableDevicePropVariantCollection)
+            for p in params:
+                v = self.types.tag_inner_PROPVARIANT()
+                v.vt = 19  # VT_UI4
+                getattr(v, v._fields_[-1][0]).ulVal = p & 0xFFFFFFFF
+                col.Add(v)
+            self._call(values, 'SetIPortableDevicePropVariantCollectionValue', self.MTP_EXT, self.P_PARAMS, col)
+        if extra:
+            extra(values)
+        res = self.device.SendCommand(0, values)
+        hr = self._call(res, 'GetErrorValue', self.COMMON, self.P_HRESULT)
+        if hr:
+            raise OSError(f'WPD command {command_id} failed: HRESULT {hr & 0xFFFFFFFF:#010x}')
+        return res
+
+    def _resp(self, res):
+        return self._call(res, 'GetUnsignedIntegerValue', self.MTP_EXT, self.P_RESPONSE_CODE)
+
+    def no_data(self, opcode, params=()):
+        return self._resp(self._cmd(self.CMD_WITHOUT_DATA, opcode, params))
+
+    def read_data(self, opcode, params=()):
+        res = self._cmd(self.CMD_WITH_DATA_TO_READ, opcode, params)
+        ctx = self._call(res, 'GetStringValue', self.MTP_EXT, self.P_CONTEXT)
+        total = self._call(res, 'GetUnsignedLargeIntegerValue', self.MTP_EXT, self.P_TOTAL)
+        data = bytearray()
+        while len(data) < total:
+            want = min(total - len(data), 0x40000)
+            def setup(v, want=want):
+                self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx)
+                self._call(v, 'SetUnsignedIntegerValue', self.MTP_EXT, self.P_TO_READ, want)
+                self._call(v, 'SetBufferValue', self.MTP_EXT, self.P_DATA, (c_ubyte * want)(), want)
+            chunk = self._cmd(self.CMD_READ_DATA, extra=setup)
+            got = self._call(chunk, 'GetUnsignedIntegerValue', self.MTP_EXT, self.P_READ)
+            buf, _ = self._call(chunk, 'GetBufferValue', self.MTP_EXT, self.P_DATA)
+            data.extend(bytes(buf[:got]))
+            ctypes.windll.ole32.CoTaskMemFree(buf)
+            if got == 0:
+                break
+        end = self._cmd(self.CMD_END_DATA, extra=lambda v: self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx))
+        return self._resp(end), bytes(data)
+
+    def write_data(self, opcode, params, payload: bytes):
+        def start_extra(v):
+            self._call(v, 'SetUnsignedLargeIntegerValue', self.MTP_EXT, self.P_TOTAL, len(payload))
+        res = self._cmd(self.CMD_WITH_DATA_TO_WRITE, opcode, params, extra=start_extra)
+        ctx = self._call(res, 'GetStringValue', self.MTP_EXT, self.P_CONTEXT)
+        pos = 0
+        while pos < len(payload):
+            part = payload[pos:pos + 0x40000]
+            arr = (c_ubyte * len(part)).from_buffer_copy(part)
+            def wr_extra(v, arr=arr, n=len(part)):
+                self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx)
+                self._call(v, 'SetUnsignedIntegerValue', self.MTP_EXT, self.P_TO_WRITE, n)
+                self._call(v, 'SetBufferValue', self.MTP_EXT, self.P_DATA, arr, n)
+            wr = self._cmd(self.CMD_WRITE_DATA, extra=wr_extra)
+            written = self._call(wr, 'GetUnsignedIntegerValue', self.MTP_EXT, self.P_WRITTEN)
+            if written == 0:
+                break
+            pos += written
+        end = self._cmd(self.CMD_END_DATA, extra=lambda v: self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx))
+        return self._resp(end)
+
+
+# --- Wi-Fi LAN PTP/IP (TCP 15740) transport ----------------------------------
+
+class PtpIpClient:
+    """Minimal PTP/IP initiator for stock Nikon Wi-Fi (TCP 15740)."""
+    INIT_CMD_REQ, INIT_CMD_ACK = 1, 2
+    INIT_EVT_REQ, INIT_EVT_ACK = 3, 4
+    CMD_REQ, CMD_RESP = 6, 7
+    START_DATA, DATA, END_DATA = 9, 10, 12
+
+    def __init__(self, host, port=15740, timeout=15.0):
+        self.name = f'PTP/IP {host}:{port}'
+        self.txid = 1
+        self.cmd_sock = socket.create_connection((host, port), timeout=timeout)
+        self.evt_sock = socket.create_connection((host, port), timeout=timeout)
+        guid = uuid.uuid4().bytes
+        friendly = 'WonderLantern\0'.encode('utf-16-le')
+        self._send_pkt(self.cmd_sock, self.INIT_CMD_REQ, guid + friendly + struct.pack('<I', 0x00010000))
+        ptype, payload = self._recv_pkt(self.cmd_sock)
+        if ptype != self.INIT_CMD_ACK:
+            raise OSError(f'PTP/IP InitCmdAck failed (type={ptype})')
+        conn_num, = struct.unpack_from('<I', payload, 0)
+        self._send_pkt(self.evt_sock, self.INIT_EVT_REQ, struct.pack('<I', conn_num))
+        ptype, _ = self._recv_pkt(self.evt_sock)
+        if ptype != self.INIT_EVT_ACK:
+            raise OSError(f'PTP/IP InitEvtAck failed (type={ptype})')
+        # OpenSession (0x1002, session_id=1)
+        code = self.no_data(0x1002, (1,))
+        if code not in (0x2001, 0x201E):  # OK or SessionAlreadyOpen
+            raise OSError(f'PTP/IP OpenSession failed: {code:#06x}')
+
+    @staticmethod
+    def _send_pkt(sock, ptype, payload):
+        sock.sendall(struct.pack('<II', 8 + len(payload), ptype) + payload)
+
+    @staticmethod
+    def _recv_exact(sock, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise EOFError('PTP/IP connection closed')
+            buf += chunk
+        return bytes(buf)
+
+    def _recv_pkt(self, sock):
+        length, ptype = struct.unpack('<II', self._recv_exact(sock, 8))
+        return ptype, self._recv_exact(sock, length - 8)
+
+    def _send_cmd(self, opcode, params, data_phase):
+        tid = self.txid
+        self.txid += 1
+        body = struct.pack('<IHI', data_phase, opcode, tid) + b''.join(struct.pack('<I', p & 0xFFFFFFFF) for p in params)
+        self._send_pkt(self.cmd_sock, self.CMD_REQ, body)
+        return tid
+
+    def no_data(self, opcode, params=()):
+        self._send_cmd(opcode, params, 1)
+        ptype, payload = self._recv_pkt(self.cmd_sock)
+        if ptype != self.CMD_RESP:
+            raise OSError(f'Expected CMD_RESP, got {ptype}')
+        return struct.unpack_from('<H', payload, 0)[0]
+
+    def read_data(self, opcode, params=()):
+        self._send_cmd(opcode, params, 1)
+        data = bytearray()
+        while True:
+            ptype, payload = self._recv_pkt(self.cmd_sock)
+            if ptype == self.START_DATA:
+                continue
+            elif ptype in (self.DATA, self.END_DATA):
+                data.extend(payload[4:])
+            elif ptype == self.CMD_RESP:
+                return struct.unpack_from('<H', payload, 0)[0], bytes(data)
+            else:
+                raise OSError(f'Unexpected PTP/IP packet type {ptype}')
+
+    def write_data(self, opcode, params, payload: bytes):
+        tid = self._send_cmd(opcode, params, 2)
+        self._send_pkt(self.cmd_sock, self.START_DATA, struct.pack('<IQ', tid, len(payload)))
+        pos = 0
+        while pos < len(payload):
+            end = min(pos + 0x40000, len(payload))
+            ptype = self.END_DATA if end == len(payload) else self.DATA
+            self._send_pkt(self.cmd_sock, ptype, struct.pack('<I', tid) + payload[pos:end])
+            pos = end
+        ptype, resp = self._recv_pkt(self.cmd_sock)
+        if ptype != self.CMD_RESP:
+            raise OSError(f'Expected CMD_RESP, got {ptype}')
+        return struct.unpack_from('<H', resp, 0)[0]
+
+
+# --- High-level push / pull commands -----------------------------------------
+
+def do_push(client, target_name, local_path: Path, chunk_size: int):
+    target_id = WRITE_MAP[target_name]
+    data = local_path.read_bytes()
+    crc = binascii.crc32(data) & 0xFFFFFFFF
+    print(f'Pushing {local_path} ({len(data)} bytes, CRC32 {crc:#010x}) -> {px.WRITE_TARGETS[target_id][1]} via {client.name}')
+    code = client.no_data(px.OP_BEGIN, (target_id, len(data), crc))
+    if code != px.OK:
+        sys.exit(f'BeginWrite failed: {code:#06x}')
+    offset = 0
+    while offset < len(data):
+        part = data[offset:offset + chunk_size]
+        code = client.write_data(px.OP_CHUNK, (offset,), part)
+        if code != px.OK:
+            client.no_data(px.OP_ABORT)
+            sys.exit(f'WriteChunk at offset {offset} failed: {code:#06x}')
+        offset += len(part)
+        print(f'  {offset}/{len(data)} bytes ({offset * 100 // len(data)}%)', end='\r', flush=True)
+    print()
+    code = client.no_data(px.OP_COMMIT)
+    if code != px.OK:
+        sys.exit(f'CommitWrite failed: {code:#06x}')
+    print('Commit OK! File atomically updated on SD card.')
+
+
+def do_pull(client, file_name, out_path: Path, chunk_size: int):
+    file_id = READ_MAP[file_name]
+    print(f'Pulling {px.READ_TARGETS[file_id][1]} -> {out_path} via {client.name}')
+    buf = bytearray()
+    offset = 0
+    while True:
+        code, part = client.read_data(px.OP_READ, (file_id, offset, chunk_size))
+        if code != px.OK:
+            sys.exit(f'ReadFile at offset {offset} failed: {code:#06x}')
+        if not part:
+            break
+        buf.extend(part)
+        offset += len(part)
+        if len(part) < chunk_size:
+            break
+    out_path.write_bytes(bytes(buf))
+    print(f'Saved {out_path} ({len(buf)} bytes, CRC32 {binascii.crc32(buf) & 0xFFFFFFFF:#010x})')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--ip', help='Use Wi-Fi PTP/IP at this IP instead of USB WPD')
+    p.add_argument('--port', type=int, default=15740)
+    p.add_argument('--match', default='Z 30', help='USB WPD device name substring')
+    p.add_argument('--chunk', type=int, default=256 * 1024, help='Chunk size in bytes (default 256 KiB)')
+    sub = p.add_subparsers(dest='cmd', required=True)
+
+    sp_push = sub.add_parser('push', help='Upload a local file to a whitelisted SD card path')
+    sp_push.add_argument('--target', choices=sorted(WRITE_MAP), required=True)
+    sp_push.add_argument('file', type=Path)
+
+    sp_pull = sub.add_parser('pull', help='Download a whitelisted SD card file')
+    sp_pull.add_argument('--file', choices=sorted(READ_MAP), required=True)
+    sp_pull.add_argument('--out', type=Path, required=True)
+
+    sub.add_parser('abort', help='Abort any in-progress upload and delete temp file')
+
+    a = p.parse_args()
+    client = PtpIpClient(a.ip, a.port) if a.ip else WpdClient(a.match)
+
+    if a.cmd == 'push':
+        do_push(client, a.target, a.file, a.chunk)
+    elif a.cmd == 'pull':
+        do_pull(client, a.file, a.out, a.chunk)
+    elif a.cmd == 'abort':
+        code = client.no_data(px.OP_ABORT)
+        print(f'AbortWrite response: {code:#06x}')
+
+
+if __name__ == '__main__':
+    main()

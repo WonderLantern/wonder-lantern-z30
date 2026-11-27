@@ -81,11 +81,12 @@ class MenuFrameworkTests(unittest.TestCase):
     def test_full_groups_every_page_into_categories(self):
         from z30_extensions.features.menu.layout import MAX_ROWS
         menu = self.build('full')['features']['menu_framework']
-        self.assertEqual([c['key'] for c in menu['menu_categories']], ['status', 'photo', 'focus', 'video', 'sound'])
-        self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 971, 972, 962])
+        self.assertEqual([c['key'] for c in menu['menu_categories']],
+                         ['status', 'photo', 'focus', 'video', 'sound', 'freewifi'])
+        self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 971, 972, 962, 976])
         # Every feature page is reachable, the photo-menu-only pages included.
         self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
-                                                             'gyro', 'trk3d', 'afcol', 'sound', 'status']))
+                                                             'gyro', 'trk3d', 'afcol', 'sound', 'status', 'freewifi']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):
@@ -93,9 +94,9 @@ class MenuFrameworkTests(unittest.TestCase):
         for index, page in menu['pages'].items():
             self.assertLessEqual(page['count'], MAX_ROWS, index)
         root = menu['pages']['955']
-        self.assertEqual(root['count'], 5)
+        self.assertEqual(root['count'], 6)
         # Category rows run the label to the right edge; the status and sound rows keep a value column.
-        self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, False])
+        self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, False, False])
         photo = menu['pages']['970']
         self.assertEqual(photo['count'], 5)   # aspect, zebra, date stamp, film grain, NEF
         self.assertTrue(photo['back_icon'])

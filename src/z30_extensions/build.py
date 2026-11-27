@@ -54,7 +54,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           aspect_mask=None, aspect_mask_trial=False, module_host=False, ptp_read=False,
           evr_hook=False, imu_hook=False, face_hook=False, tail_base=None, card=False, resident=None,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
-          menu_tab=False):
+          menu_tab=False, ptp_xfer=False):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -127,7 +127,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     # The menu tab always brings the framework: its root has at least the status page.
     if menu_tab or module_host or 'shutter-sound' in features or any(name in features for name in MENU_FEATURES):
         from .features.menu.framework import add
-        add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host, bitrate='bitrate-slowmo-uncap' in features,
+        add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host, freewifi='wifi-5ghz' in features, bitrate='bitrate-slowmo-uncap' in features,
             zebra='photo-zebra' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
             grain='film-grain' in features,
             nef='nef-menu' in features,
@@ -190,6 +190,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if ptp_read:
         # Research only: read-only USB PTP 0x9FF1 ReadMemory for live readouts.
         from .features.research.ptp_read import add
+        add(plan)
+    if ptp_xfer:
+        from .features.research.ptp_xfer import add
         add(plan)
     if evr_hook:
         from .features.modules.evr_hook import add

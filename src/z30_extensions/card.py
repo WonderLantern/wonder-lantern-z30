@@ -226,13 +226,14 @@ def _check_capabilities(plan, resident):
 
 # --- card patch ---------------------------------------------------------------
 
-def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_banner=True, banner_debug=False):
+def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_banner=True, banner_debug=False,
+               ptp_xfer=False):
     """Link the preset at LINK_BASE, derive relocations, check them at a third base."""
     links = {}
     for base in (LINK_BASE,) + CHECK_BASES:
         plan, report = build(source, preset, card=True, tail_base=base, resident=resident.symbols,
                              menu_tab=menu_tab, build_tag=build_tag, resident_id=resident.identity,
-                             ready_banner=ready_banner, banner_debug=banner_debug)
+                             ready_banner=ready_banner, banner_debug=banner_debug, ptp_xfer=ptp_xfer)
         links[base] = plan
     first, second, third = (links[b] for b in (LINK_BASE,) + CHECK_BASES)
     _check_capabilities(first, resident)
@@ -482,7 +483,8 @@ def kit_outputs(folder, patch_only=False, loader_only=False):
 
 
 def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, build_tag=None,
-              ready_banner=True, banner_debug=False, loader_only=False, rebuild_resident=False):
+              ready_banner=True, banner_debug=False, loader_only=False, rebuild_resident=False,
+              ptp_xfer=False):
     """Write FOLDER/EG209020.BIN + .json (resident loader EG) and FOLDER/Z30/WL.PATCH.
 
     With patch_only only WL.PATCH is written, built for the resident EG already in
@@ -521,7 +523,8 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         preset = presets[0] if len(presets) == 1 else presets
         patch, card_report = build_card(stock, preset, resident, menu_tab=menu_tab,
                                         build_tag=build_tag or default_build_tag(),
-                                        ready_banner=ready_banner, banner_debug=banner_debug)
+                                        ready_banner=ready_banner, banner_debug=banner_debug,
+                                        ptp_xfer=ptp_xfer)
         blob = pack(patch)
     folder.mkdir(parents=True, exist_ok=True)
     written = []
