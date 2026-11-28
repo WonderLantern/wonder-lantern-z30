@@ -126,6 +126,9 @@ struct free_wifi_state {
 #define PTPIP_EV_W1         (*(volatile u32 *)0xC1811AA8u)
 #define PTPIP_EV_COUNT      (*(volatile u32 *)0xC1811AACu)
 #define PTPIP_EV_CODE1      (*(volatile u32 *)0xC1811AB0u)
+#define PTPIP_SEEDED        (*(volatile u32 *)0xC1811AB4u)
+
+static u32 seed_session_node(u32 type, u32 conn);
 
 #define STOCK_OK_IPC        2u
 
@@ -214,6 +217,16 @@ static void ptpip_probe_cb(u32 code, const u32 *payload)
     PTPIP_EV_W0 = (payload != 0) ? payload[0] : 0u;
     PTPIP_EV_W1 = (payload != 0) ? payload[1] : 0u;
     PTPIP_EV_COUNT = PTPIP_EV_COUNT + 1u;
+
+    /* Connect notification: code 0x0D with the peer address in payload[0].
+     * This is the only chance to seed the session records, because the menu
+     * task has long finished its 15 s wait by the time a client connects. */
+    if ((code & 0xFFu) == 0x0Du && payload != 0 && payload[0] != 0u && PTPIP_SEEDED == 0u) {
+        PTPIP_SEEDED = 1u;
+        (void)seed_session_node(14u, 1u);
+        (void)seed_session_node(15u, 1u);
+        FN_TASK_SIGNAL(0x02000000u);
+    }
 }
 
 /* The PTP/IP module keeps its session records in a small node pool at
@@ -392,6 +405,7 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
     PTPIP_EV_W0 = 0u;
     PTPIP_EV_W1 = 0u;
     PTPIP_EV_COUNT = 0u;
+    PTPIP_SEEDED = 0u;
     FN_WIFI_BOOT();
 
     u32 rc = 0;
