@@ -366,7 +366,15 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         {
             char tail[4];
             st->text[0] = '\0';
-            append_str(st->text, "OFF V", sizeof(st->text));
+            /* The row is a snapshot, so the transport counters are only
+             * readable after the fact: switch Wi-Fi off and read them here. */
+            append_str(st->text, "OFF E", sizeof(st->text));
+            append_hex2(st->text, PTPIP_SRC_EV, sizeof(st->text));
+            append_str(st->text, "C", sizeof(st->text));
+            append_hex2(st->text, PTPIP_SRC_CNT, sizeof(st->text));
+            append_str(st->text, "W", sizeof(st->text));
+            append_hex4(st->text, PTPIP_SRC_W0, sizeof(st->text));
+            append_str(st->text, " V", sizeof(st->text));
             append_hex2(st->text, PTPIP_EV_CODE >> 24, sizeof(st->text));
             append_hex2(st->text, PTPIP_EV_CODE, sizeof(st->text));
             append_str(st->text, "F", sizeof(st->text));
