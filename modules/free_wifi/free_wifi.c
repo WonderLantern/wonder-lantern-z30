@@ -46,6 +46,12 @@ struct free_wifi_state {
  * but the service itself is stopped, so nothing answers an InitCommandRequest.
  * The patch therefore prepares and starts its own instance before listening. */
 #define FN_PTPIP_START        ((void (*)(void))0x1035583Du)
+/* 0x1039C384 stores its argument in the transport registry's source slot; the
+ * PTP/IP module installs 0x1031E5CD there during attach.  Replacing it with a
+ * pass-through wrapper is the only way to observe transport events without
+ * patching stock code. */
+#define FN_SET_SOURCE         ((void (*)(void *))0x1039C385u)
+#define FN_PTPIP_SOURCE       ((void (*)(u32, const u32 *))0x1031E5CDu)
 /* 0x1031EA30(r0, flags): PTP/IP session bookkeeping.  Flag 0x02000000 asks it
  * to create the two sessions, reading their connection numbers from the nodes
  * the transport registered.  Stock only ever gets this from the transport's
@@ -122,13 +128,19 @@ struct free_wifi_state {
  * module's STOP clears that whole block, and the menu row is only redrawn when
  * the toggle is pressed, so the values have to survive until the next press. */
 #define PTPIP_EV_CODE       (*(volatile u32 *)0xC1811AA0u)
+/* Source-wrapper counters: the WDC transport calls the registered "source"
+ * (stock: 0x1031E5CD) for every transport event.  We install our own wrapper
+ * that records what arrived and then passes it straight to stock, so nothing
+ * downstream changes. */
+#define PTPIP_SRC_EV        (*(volatile u32 *)0xC1811AC0u)
+#define PTPIP_SRC_CNT       (*(volatile u32 *)0xC1811AC4u)
+#define PTPIP_SRC_W0        (*(volatile u32 *)0xC1811AC8u)
+#define PTPIP_SRC_W1        (*(volatile u32 *)0xC1811ACCu)
 #define PTPIP_EV_W0         (*(volatile u32 *)0xC1811AA4u)
 #define PTPIP_EV_W1         (*(volatile u32 *)0xC1811AA8u)
 #define PTPIP_EV_COUNT      (*(volatile u32 *)0xC1811AACu)
 #define PTPIP_EV_CODE1      (*(volatile u32 *)0xC1811AB0u)
 #define PTPIP_SEEDED        (*(volatile u32 *)0xC1811AB4u)
-
-static u32 seed_session_node(u32 type, u32 conn);
 
 #define STOCK_OK_IPC        2u
 
@@ -223,30 +235,24 @@ static void ptpip_probe_cb(u32 code, const u32 *payload)
      * or inserting a node here deadlocks the whole camera (seen in v26). */
 }
 
-/* The PTP/IP module keeps its session records in a small node pool at
- * 0xC1F7DC94.  Every node carries a type byte at +0x0C: 6 is the control
- * slot, 14 and 15 are the two PTP session slots.  Stock only creates those
- * typed nodes from its own "connect to computer" command path
- * (0x1031E59A -> 0x10339A42), which nothing runs during our bring-up, so the
- * two lookups that fill ctx+0x58/ctx+0x68 always come back 0 and no session
- * ever exists.  Create the two session nodes here, then let the task's own
- * 0x02000000 handler (0x1031EA30) pick them up. */
-static u32 seed_session_node(u32 type, u32 conn)
+/* Pass-through transport source.  The WDC transport calls whatever sits in the
+ * registry's source slot with (event, payload); stock installs 0x1031E5CD
+ * there.  Recording the event and then forwarding it keeps every downstream
+ * behaviour identical, so this observes without changing anything. */
+static void ptpip_source_cb(u32 ev, const u32 *payload)
 {
-    u8 *n = (u8 *)FN_POOL_ALLOC(SESSION_POOL);
-
-    if (n == 0)
-        return 0u;
-    n[0x0C] = (u8)type;
-    n[0x1C] = (u8)conn;
-    *(u32 *)(n + 0x20) = 0u;
-    *(u32 *)(n + 0x24) = 0u;
-    *(u32 *)(n + 0x28) = 0u;
-    *(u32 *)(n + 0x2C) = 0u;
-    if (FN_POOL_INSERT(SESSION_POOL, n) == 0)
-        return 0u;
-    return 1u;
+    PTPIP_SRC_EV = ev;
+    PTPIP_SRC_CNT = PTPIP_SRC_CNT + 1u;
+    PTPIP_SRC_W0 = (payload != 0) ? payload[0] : 0u;
+    PTPIP_SRC_W1 = (payload != 0) ? payload[1] : 0u;
+    FN_PTPIP_SOURCE(ev, payload);
 }
+
+/* Session seeding (allocating the typed records 14/15 in the module pool at
+ * 0xC1F7DC94 and signalling 0x02000000) was tried in v25/v26/v27 and removed:
+ * it freezes the camera the moment Wi-Fi is enabled.  The two records alone do
+ * not reproduce what stock's "connected" command path sets up, so the module
+ * ends in a state it never leaves.  Keep this note until that path is known. */
 
 static const char *parse_line(const char *p, const char *end, char *out, u32 max_len)
 {
@@ -395,6 +401,10 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
     static const char cc[4] = "US";
     seq = st->last_err + 1u;   /* bring-up counter, shown as N<digit> */
     PTPIP_EV_CODE = 0u;
+    PTPIP_SRC_EV = 0u;
+    PTPIP_SRC_CNT = 0u;
+    PTPIP_SRC_W0 = 0u;
+    PTPIP_SRC_W1 = 0u;
     PTPIP_EV_CODE1 = 0u;
     PTPIP_EV_W0 = 0u;
     PTPIP_EV_W1 = 0u;
@@ -460,6 +470,9 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
          * from 0x4E000001 to 0x0000BBFF, i.e. it damages the module state. */
         FN_PTPIP_START();
         FN_SLEEP_MS(50u);
+        /* Take the source slot but keep forwarding to stock (see the wrapper). */
+        FN_SET_SOURCE((void *)ptpip_source_cb);
+        FN_SLEEP_MS(20u);
         FN_PTPIP_APP_ON();
         FN_SLEEP_MS(50u);
 
@@ -478,23 +491,13 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         PTPIP_SESSION0_CONN = 1u;
         PTPIP_SESSION1_CONN = 1u;
 
-        /* The module never receives the stock "connected" command that gives it
-         * its session numbers, so both lookups return 0 and every "connected"
-         * event is dropped by the number check.  Create the two typed session
-         * records (14 and 15) in the module's own pool from menu-task context,
-         * then let its task run the 0x02000000 path that fills ctx+0x58/0x68
-         * from them (0x1031EA30 -> 0x10339AD2).  Doing this before the listener
-         * exists also removes the race where a client's OpenSession arrives
-         * before the sessions are there.
-         * This must NOT run from ptpip_probe_cb: that callback runs inside the
-         * PTP/IP task while it holds the pool lock, which deadlocks the camera
-         * (v26 hung on Wi-Fi enable). */
-        (void)seed_session_node(14u, 1u);
-        (void)seed_session_node(15u, 1u);
-        FN_TASK_SIGNAL(0x02000000u);
-        FN_SLEEP_MS(200u);
-        PTPIP_SESSION0_CONN = 1u;
-        PTPIP_SESSION1_CONN = 1u;
+        /* Session seeding was tried in v25/v27 and abandoned: creating the two
+         * typed records (14/15) in the module's pool and signalling
+         * 0x02000000 freezes the camera as soon as Wi-Fi is switched on, both
+         * from the event callback (v26, pool lock held by the task) and from
+         * this menu task (v27).  The records alone are not what stock does, so
+         * the module walks into a state it cannot leave.  Left out until the
+         * real "connected" command path is understood. */
 
         /* Configure the WLAN data path BEFORE the listener exists.  The network
          * core binds its payload route when it creates the listen socket, so a
@@ -593,6 +596,16 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
          *   A<w0>   = first payload word, B<w1> = second, C<n> = event count
          * followed by the session / mode diagnostics. */
         st->text[0] = '\0';
+        /* Transport-source wrapper counters come first: E<event> C<count>
+         * W<first payload word> tell whether the WDC layer hands us transport
+         * events at all, and what they carry. */
+        append_str(st->text, "E", sizeof(st->text));
+        append_hex2(st->text, PTPIP_SRC_EV, sizeof(st->text));
+        append_str(st->text, "C", sizeof(st->text));
+        append_hex2(st->text, PTPIP_SRC_CNT, sizeof(st->text));
+        append_str(st->text, "W", sizeof(st->text));
+        append_hex4(st->text, PTPIP_SRC_W0, sizeof(st->text));
+        append_str(st->text, " ", sizeof(st->text));
         append_str(st->text, "V", sizeof(st->text));
         append_hex2(st->text, PTPIP_EV_CODE >> 24, sizeof(st->text));
         append_hex2(st->text, PTPIP_EV_CODE, sizeof(st->text));
