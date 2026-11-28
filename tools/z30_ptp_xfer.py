@@ -176,8 +176,10 @@ class PtpIpClient:
     def __init__(self, host, port=15740, timeout=15.0):
         self.name = f'PTP/IP {host}:{port}'
         self.txid = 1
+        # The event channel may only be opened after InitCommandAck: the request
+        # carries the connection number the camera just handed out, and cameras
+        # that serve a single client drop the older socket when a second arrives.
         self.cmd_sock = socket.create_connection((host, port), timeout=timeout)
-        self.evt_sock = socket.create_connection((host, port), timeout=timeout)
         guid = uuid.uuid4().bytes
         friendly = 'WonderLantern\0'.encode('utf-16-le')
         self._send_pkt(self.cmd_sock, self.INIT_CMD_REQ, guid + friendly + struct.pack('<I', 0x00010000))
@@ -185,6 +187,7 @@ class PtpIpClient:
         if ptype != self.INIT_CMD_ACK:
             raise OSError(f'PTP/IP InitCmdAck failed (type={ptype})')
         conn_num, = struct.unpack_from('<I', payload, 0)
+        self.evt_sock = socket.create_connection((host, port), timeout=timeout)
         self._send_pkt(self.evt_sock, self.INIT_EVT_REQ, struct.pack('<I', conn_num))
         ptype, _ = self._recv_pkt(self.evt_sock)
         if ptype != self.INIT_EVT_ACK:

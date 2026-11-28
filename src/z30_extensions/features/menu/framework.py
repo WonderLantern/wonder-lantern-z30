@@ -378,7 +378,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, freewifi=False, bitrate
                 page['root_row'] = order.index(page['key'])
             if status and page['key'] in status['members']:
                 page['status_row'] = len(status['system']) + status['members'].index(page['key'])
-        if modules:
+        if modules and 'root_row' in by_key.get('modules', {}):
             plan.features['module_host']['root_row'] = by_key['modules']['root_row']
     codes = shutter_sound.code(plan, f, parts, anchor_table) if sound else {}
     from .ui import ui_code

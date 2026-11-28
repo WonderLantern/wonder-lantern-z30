@@ -6,6 +6,7 @@
  *   Line 1: SSID (up to 32 chars)
  *   Line 2: Passphrase (empty = Open, non-empty = WPA2-PSK)
  *   Line 3 (optional): "STATIC a.b.c.d m.n.o.p" (omit for DHCP)
+ *   Line 4 (optional): "NOPTPIP" to skip starting the PTP/IP service
  */
 
 typedef unsigned int u32;
@@ -39,6 +40,33 @@ struct free_wifi_state {
 #define FN_TCP_LISTEN         ((u32  (*)(u32, u32, u32))0x10483035u)
 #define FN_TCP_STOP           ((u32  (*)(void))0x1048304Du)
 
+/* Main-core PTP/IP service (module 0x1031Exxx).  The stock boot already runs
+ * prepare -> start -> stop once: that creates the "PTPIP" task (entry
+ * 0x1031E530) and leaves 0x1031E5CC registered as the WDC transport source,
+ * but the service itself is stopped, so nothing answers an InitCommandRequest.
+ * The patch therefore prepares and starts its own instance before listening. */
+#define FN_PTPIP_START        ((void (*)(void))0x1035583Du)
+#define FN_PTPIP_STOP         ((void (*)(void))0x103558A3u)
+
+/* PcWifiData.c sets the service operating mode to 1 ("connect to computer")
+ * before it starts listening (0x103A8034 -> 0x103559B2).  The mode byte lives
+ * at 0xC1F7DC28 and is what the protocol engine reads to decide whether it
+ * serves PTP/IP at all.  The call takes a try-lock, so it cannot block. */
+#define FN_PTPIP_MODE         ((u32  (*)(u32, void *))0x103559B3u)
+
+/* Re-creating the service instance.  Calling START on the instance the boot
+ * sequence left behind changes nothing at all (the module context word stays
+ * 0x4E000001), so the patch prepares a fresh "PTPIP" task first and then
+ * starts it, which is the order the stock boot uses. */
+#define FN_PTPIP_PREPARE      ((void (*)(void))0x1035579Du)
+
+/* WDC's public listen request (0x103B6FEA): stores the per-connection callback
+ * in slot [base+0x1E0] and posts message 0x0A, whose handler calls the
+ * network-core TCP listen with the protocol number from the config block.
+ * Going through this path -- instead of calling the IPC directly -- is what
+ * makes WDC turn an accept into a PTP/IP "connected" event. */
+#define FN_WDC_LISTEN         ((u32  (*)(void *, void *))0x10393649u)
+
 #define STOCK_OK_IPC        2u
 
 /* 0x6C-byte CAM_WIFICONNECT payload */
@@ -54,6 +82,14 @@ struct wifi_netif_cfg {
     u8 mask[4];         /* +0x04 */
     u8 dhcp;            /* +0x08: 1 = DHCP, 0 = static */
     u8 pad[3];          /* +0x09 */
+};
+
+/* 8-byte listen request understood by WDC (0x103B6FEA -> message 0x0A) */
+struct wdc_listen_cfg {
+    u32 ip;             /* +0x00: 0 = any address */
+    u16 port;           /* +0x04 */
+    u8  mode;           /* +0x06: 3 = PTP/IP, 2 = smart device */
+    u8  pad;            /* +0x07 */
 };
 
 static void dummy_cb(void *arg)
@@ -112,11 +148,14 @@ static const char *parse_ipv4(const char *p, u8 out[4])
     return p;
 }
 
-static u32 load_wifi_cfg(struct wifi_connect_cfg *conn, struct wifi_netif_cfg *netif)
+static u32 load_wifi_cfg(struct wifi_connect_cfg *conn, struct wifi_netif_cfg *netif,
+                         u32 *want_ptpip)
 {
     u8 file_obj[40];
     char buf[192];
     u32 got = 0;
+
+    *want_ptpip = 1u;
 
     FN_MEMZERO(file_obj, sizeof(file_obj));
     ((int *)file_obj)[2] = -1;
@@ -148,7 +187,7 @@ static u32 load_wifi_cfg(struct wifi_connect_cfg *conn, struct wifi_netif_cfg *n
 
     if (p < end) {
         char line3[64];
-        parse_line(p, end, line3, sizeof(line3));
+        p = parse_line(p, end, line3, sizeof(line3));
         if (line3[0] == 'S' && line3[1] == 'T' && line3[2] == 'A' &&
             line3[3] == 'T' && line3[4] == 'I' && line3[5] == 'C' && line3[6] == ' ') {
             const char *q = parse_ipv4(line3 + 7, netif->ip);
@@ -156,6 +195,14 @@ static u32 load_wifi_cfg(struct wifi_connect_cfg *conn, struct wifi_netif_cfg *n
             parse_ipv4(q, netif->mask);
             netif->dhcp = 0u;
         }
+    }
+
+    if (p < end) {
+        char line4[64];
+        parse_line(p, end, line4, sizeof(line4));
+        if (line4[0] == 'N' && line4[1] == 'O' && line4[2] == 'P' &&
+            line4[3] == 'T' && line4[4] == 'P' && line4[5] == 'I' && line4[6] == 'P')
+            *want_ptpip = 0u;
     }
     return 1u;
 }
@@ -167,6 +214,8 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         return 0u;
 
     if (st->state != 0u) {
+        FN_PTPIP_STOP();
+        FN_SLEEP_MS(100u);
         FN_TCP_STOP();
         FN_SLEEP_MS(100u);
         FN_WIFI_DISCONNECT((void *)dummy_cb);
@@ -182,7 +231,8 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
 
     struct wifi_connect_cfg conn;
     struct wifi_netif_cfg netif;
-    if (!load_wifi_cfg(&conn, &netif)) {
+    u32 want_ptpip = 1u;
+    if (!load_wifi_cfg(&conn, &netif, &want_ptpip)) {
         st->last_err = 1u;
         copy_str(st->text, "Missing WIFI.CONF", sizeof(st->text));
         return 0u;
@@ -235,14 +285,39 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         return 0u;
     }
 
-    /* Allow DHCP to finish, bind WDC Wi-Fi PTP/IP transport, then listen on TCP 15740 */
+    /* Allow DHCP to finish, bind WDC Wi-Fi PTP/IP transport, re-arm the PTP/IP
+     * service, then listen on TCP 15740.  The service must be up before the
+     * listen socket so that the first accept event has a registered source. */
     FN_SLEEP_MS(1500u);
     FN_WDC_TRANSPORT_INIT();
-    FN_TCP_LISTEN(0u, 15740u, 2u);
+
+    if (want_ptpip != 0u) {
+        struct wdc_listen_cfg listen;
+
+        FN_PTPIP_PREPARE();
+        FN_SLEEP_MS(50u);
+        FN_PTPIP_START();
+        FN_SLEEP_MS(50u);
+        FN_PTPIP_MODE(1u, 0);
+        FN_SLEEP_MS(50u);
+
+        /* Ask WDC for the listener (protocol 3 = PTP/IP, as PcWifiData.c uses).
+         * Calling the network-core IPC directly would skip WDC's per-connection
+         * callback, so no "connected" event would ever reach the PTP/IP stack. */
+        listen.ip = 0u;
+        listen.port = 15740u;
+        listen.mode = 3u;
+        listen.pad = 0u;
+        FN_WDC_LISTEN(&listen, (void *)dummy_cb);
+    } else {
+        FN_TCP_LISTEN(0u, 15740u, 3u);
+    }
 
     st->state = 1u;
     st->last_err = 0u;
     copy_str(st->text, "ON: ", sizeof(st->text));
     append_str(st->text, conn.ssid, 40u);
+    if (want_ptpip != 0u)
+        append_str(st->text, " +P", sizeof(st->text));
     return 1u;
 }
