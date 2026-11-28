@@ -54,6 +54,15 @@ struct free_wifi_state {
  * serves PTP/IP at all.  The call takes a try-lock, so it cannot block. */
 #define FN_PTPIP_MODE         ((u32  (*)(u32, void *))0x103559B3u)
 
+/* PcWifiData.c "connect to computer" ON path.  It only registers the four
+ * callbacks the Wi-Fi stack expects (two protocol callbacks through
+ * 0x103558D2, two WLAN callbacks through 0x1039257C) and then sets the mode to
+ * 1 through 0x103A8034 -> 0x103559B2.  QEMU confirms it has no blocking call
+ * and leaves the PTP/IP context untouched, so it is safe to run before the
+ * listener is armed.  The data-mode call 0x1039274E is deliberately NOT used:
+ * that one takes a blocking lock and hung the camera when tried. */
+#define FN_PTPIP_APP_ON       ((void (*)(void))0x103A7833u)
+
 /* Re-creating the service instance.  Calling START on the instance the boot
  * sequence left behind changes nothing at all (the module context word stays
  * 0x4E000001), so the patch prepares a fresh "PTPIP" task first and then
@@ -323,7 +332,7 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         FN_SLEEP_MS(50u);
         FN_PTPIP_START();
         FN_SLEEP_MS(50u);
-        FN_PTPIP_MODE(1u, 0);
+        FN_PTPIP_APP_ON();
         FN_SLEEP_MS(50u);
 
         /* Ask WDC for the listener (protocol 3 = PTP/IP, as PcWifiData.c uses).
