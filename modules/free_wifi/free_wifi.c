@@ -67,6 +67,18 @@ struct free_wifi_state {
  * makes WDC turn an accept into a PTP/IP "connected" event. */
 #define FN_WDC_LISTEN         ((u32  (*)(void *, void *))0x10393649u)
 
+/* Diagnostic taps.  WDC keeps a "a peer is connected" flag at +0x27C (set by
+ * the network-core IPC handler 0x103B6BC6, cleared by 0x103B6B7C) and stores
+ * the listen callback in +0x1E0.  The PTP/IP module keeps the peer address of
+ * session 0 at ctx+0x54 once it has accepted a "connected" event.  Reading
+ * these three words is enough to tell whether the network core ever tells the
+ * main core about an incoming connection. */
+#define WDC_BASE            0xC2A0ACA0u
+#define WDC_CONNECTED       (*(volatile u8  *)(WDC_BASE + 0x27Cu))
+#define WDC_LISTEN_SLOT     (*(volatile u32 *)(WDC_BASE + 0x1E0u))
+#define PTPIP_CTX           0xC18111E8u
+#define PTPIP_PEER_IP       (*(volatile u32 *)(PTPIP_CTX + 0x54u))
+
 #define STOCK_OK_IPC        2u
 
 /* 0x6C-byte CAM_WIFICONNECT payload */
@@ -117,6 +129,16 @@ static void append_str(char *dst, const char *src, u32 max_len)
         dst[i++] = src[j++];
     if (i < max_len)
         dst[i] = '\0';
+}
+
+static void append_hex8(char *dst, u32 value, u32 max_len)
+{
+    static const char hexd[] = "0123456789ABCDEF";
+    char tmp[9];
+    for (u32 i = 0; i < 8u; i++)
+        tmp[i] = hexd[(value >> ((7u - i) * 4u)) & 0x0Fu];
+    tmp[8] = '\0';
+    append_str(dst, tmp, max_len);
 }
 
 static const char *parse_line(const char *p, const char *end, char *out, u32 max_len)
@@ -232,6 +254,9 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
     struct wifi_connect_cfg conn;
     struct wifi_netif_cfg netif;
     u32 want_ptpip = 1u;
+    u32 seen = 0u;
+    u32 slot = 0u;
+    u32 peer = 0u;
     if (!load_wifi_cfg(&conn, &netif, &want_ptpip)) {
         st->last_err = 1u;
         copy_str(st->text, "Missing WIFI.CONF", sizeof(st->text));
@@ -309,15 +334,43 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         listen.mode = 3u;
         listen.pad = 0u;
         FN_WDC_LISTEN(&listen, (void *)dummy_cb);
+        slot = WDC_LISTEN_SLOT;
+
+        /* Wait up to 15 s for the first peer.  The menu task blocks here, so a
+         * client that keeps retrying lands within a second or two and the wait
+         * ends early; the numbers are then shown in the menu status row. */
+        for (u32 i = 0; i < 60u; i++) {
+            if (WDC_CONNECTED != 0u) {
+                seen = 1u;
+                if (PTPIP_PEER_IP != 0u)
+                    break;
+            }
+            FN_SLEEP_MS(250u);
+        }
+        peer = PTPIP_PEER_IP;
     } else {
         FN_TCP_LISTEN(0u, 15740u, 3u);
     }
 
     st->state = 1u;
     st->last_err = 0u;
-    copy_str(st->text, "ON: ", sizeof(st->text));
-    append_str(st->text, conn.ssid, 40u);
-    if (want_ptpip != 0u)
-        append_str(st->text, " +P", sizeof(st->text));
+    copy_str(st->text, "ON:", sizeof(st->text));
+    {
+        char ssid8[9];
+        u32 n = 0;
+        while (n < 8u && conn.ssid[n] != '\0') {
+            ssid8[n] = conn.ssid[n];
+            n++;
+        }
+        ssid8[n] = '\0';
+        append_str(st->text, ssid8, sizeof(st->text));
+    }
+    if (want_ptpip != 0u) {
+        append_str(st->text, seen != 0u ? " C1" : " C0", sizeof(st->text));
+        append_str(st->text, slot != 0u ? " L1 " : " L0 ", sizeof(st->text));
+        append_hex8(st->text, peer, sizeof(st->text));
+    } else {
+        append_str(st->text, " noPTP", sizeof(st->text));
+    }
     return 1u;
 }
