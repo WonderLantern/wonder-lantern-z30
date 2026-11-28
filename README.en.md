@@ -28,7 +28,7 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 - **Changing features only changes the card file:** pick the features again in the packaging tool, copy the new `WL.PATCH` to the card and restart.
 - **When the loader needs reflashing:** card files are built for the loader on the camera. Only when a new card file needs something that loader lacks (such as a new card file format), or characters its fonts do not have, does the packaging tool refuse and ask for a loader update. Adding features or updating versions normally does not.
 - **Safety checks:** before writing anything the loader checks the card file's CRC, the loader identity and every original byte; if anything differs it leaves the camera's memory untouched and the camera behaves as stock.
-- **Load feedback:** once loaded, the photo live view shows "Wonder Lantern ready · 17 features" for about 2 s, and the Status page of the extension menu shows whether the card file loaded, its version and the feature count.
+- **Load feedback:** once loaded, the photo live view shows a small check (a thin white line over a dark outline, the weight of the stock live-view icons, no plate) for about 1.2 s, and the Status page of the extension menu shows whether the card file loaded, its version and the feature count.
 
 Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Chinese).
 

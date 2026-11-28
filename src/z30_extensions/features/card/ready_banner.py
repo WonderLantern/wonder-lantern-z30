@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
-"""Card builds: a short "Wonder Lantern ready · N features" banner on the photo live view.
+"""Card builds: a small "ready" mark on the photo live view.
 
 Load: the card loader calls `banner_start` once after every edit is written (in
-the stock IMU task). It only stores "armed", the time and the UI language, and
-returns 1. Drawing never happens there.
+the stock IMU task). It only stores "armed" and the time, and returns 1.
+Drawing never happens there.
 
 Draw: the stock image-draw wrapper (0x103BC43E, the graphics dispatcher's
 renderer message 0x4201001A) calls the renderer at 0x103BC4D0 (`bl 0x10477C9C;
@@ -17,8 +17,14 @@ banner through the same renderer with a descriptor of its own:
   (0, 0, w, h) at +0x10, screen box (x0, y0, x1, y1) at +0x18, alpha 255, angle
   360, +0x4C/+0x50 the buffer width (a multiple of 16) and height (of 8)
 -- the field layout of the stock live-view icons (QEMU, tools/probe_image_descriptors_qemu.py).
-The live view draws a few bursts of icons a second, so the banner shows within
+The live view draws a few bursts of icons a second, so the mark shows within
 about half a second of reaching live view.
+
+The mark is one 48 x 48 image for every language (ready_banner_image.badge: a white
+check with a solid dark edge, no plate, the size and weight of the camera's own
+live-view OSD icons). No text, so no font tables, no language query at load time --
+and 9 KB of pixels instead of the 270 KB of the three 480 x 48 text banners it
+replaces.
 
 States (`STATE` word): 1 armed, 2 showing (since `t0`), 3 erase pending, 4 done.
 Shown for SHOW_MS from the first live-view draw after loading, however late (the
@@ -31,7 +37,6 @@ the on-screen display only; photos and videos never contain it.
 import struct
 
 from ...assembly import assemble, constant as c, invoke as n, jump
-from ...platform.fonts import HANS_FONT, HANT_FONT
 from ...platform.z30_120 import BASE
 from . import ready_banner_image as art
 
@@ -41,7 +46,6 @@ IMAGE = 0x10477C9C
 RECT = 0x1047743C        # r0 -> x, y-up, w, h, rgba, 0, 0
 VG_GETI, VG_SETI = 0x1050A47C, 0x1050A406
 VG_BLEND, VG_BLEND_SRC = 0x1104, 0x2000
-GET_PROPERTY, LANGUAGE_KEY, SIMPLIFIED, TRADITIONAL = 0x10465984, 0x1400, 26, 27
 MS_CLOCK = 0xC18EB098
 TARGET, OSD_TARGET = 0xC1808758, 2
 VIEW_KIND = 0xC18292AC            # u8, 0: photo live view
@@ -50,27 +54,23 @@ OVERLAY_BUSY = (0xC2016904, 0xC20168F8)   # both 0 unless a setting page is over
 # No time limit for the first showing: the camera's live view only redraws its icons when
 # something changes (a half-press, OK), so that first draw can come long after loading
 # (2026-11-25: a 30 s limit hid the banner on the camera).
-SHOW_MS = 2000
+SHOW_MS = 1200                    # long enough to notice, short enough not to sit over the picture
 PIXEL_ALIGN = 256
 # Repaint trigger (prepare_hooks): off. On the camera (2026-11-25) it never marked a widget
 # (the stock shooting-info refresh hardly runs in an idle live view) and, with aligned
 # pixels, the stock redraws after loading showed the banner by themselves.
 REPAINT_TRIGGER = False
 QEMU_TEST_STATE = 0xC1832D40
-TOP = 64                          # y (down) of the banner's top edge, below the top icon row
+TOP = 64                          # y (down) of the mark's top edge, below the top icon row
 ARMED, SHOWING, ERASE, DONE = 1, 2, 3, 4
-BRAND = 'Wonder Lantern'
-TEXTS = {'en': ' ready · {n} features', 'zh-Hans': ' 已就绪 · {n} 项功能', 'zh-Hant': ' 已就緒 · {n} 項功能'}
-FONTS = {'en': HANS_FONT, 'zh-Hans': HANS_FONT, 'zh-Hant': HANT_FONT}
-LANGUAGES = ('en', 'zh-Hans', 'zh-Hant')    # index stored by banner_start
 
 
-def images(image, count):
-    """{language: (width, height, pixels)}, all the same width (a multiple of 16)."""
-    texts = {lang: TEXTS[lang].format(n=count) for lang in LANGUAGES}
-    width = max(art.text_width(image, FONTS[lang], BRAND, texts[lang]) for lang in LANGUAGES)
-    width = (width + 15) & ~15
-    return {lang: art.banner(image, FONTS[lang], BRAND, texts[lang], width) for lang in LANGUAGES}
+def badge():
+    """(width, height, pixels) of the one mark every language shows."""
+    width, height, pixels = art.badge()
+    if width % 16 or height % 8:
+        raise ValueError('Banner buffers must be 16 x 8 aligned')
+    return width, height, pixels
 
 
 def descriptor(pixels, width, height, x, y):
@@ -195,10 +195,7 @@ def add(plan, count, qemu_test=False, debug=None):
         raise ValueError('The ready banner exists only in SD card builds')
     if any(edit.offset == SITE - BASE for edit in plan.edits):
         raise ValueError('The ready banner and battery-percent use the same draw call')
-    pictures = images(plan.image, count)
-    width, height = next(iter(pictures.values()))[:2]
-    if width % 16 or height % 8:
-        raise ValueError('Banner buffers must be 16 x 8 aligned')
+    width, height, pixels = badge()
     x = (720 - width) // 2
     # The GPU needs aligned image data: on the camera the banner showed only from the build
     # whose pixels happened to sit on a 128-byte boundary (offsets 8, 28 and 40 mod 64 drew
@@ -206,12 +203,9 @@ def add(plan, count, qemu_test=False, debug=None):
     # the offset in the tail is enough.
     if getattr(plan, 'card', False) and plan.tail_base % PIXEL_ALIGN:
         raise ValueError('The tail base is not aligned for the banner pixels')
-    pixel_tables = []
-    for lang in LANGUAGES:
-        plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
-        pixel_tables.append(plan.alloc(pictures[lang][2]))
-    table = plan.alloc(struct.pack('<3I', *pixel_tables))
-    template = plan.alloc(descriptor(0, width, height, x, TOP))
+    plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
+    pixel = plan.alloc(pixels)
+    template = plan.alloc(descriptor(pixel, width, height, x, TOP))
     # phase, t0, language index, pad. The card tail is RAM; a flash test build keeps the
     # state in the unused 16 bytes of stock menu record 0 (STATE_ANCHOR + 0x1C .. +0x2B).
     hooks = getattr(plan, 'banner_hooks', None)
@@ -248,9 +242,7 @@ def add(plan, count, qemu_test=False, debug=None):
     plan.put(start, assemble(f'''
         push {{r4,lr}};
         {c('r4', state)}{c('r0', MS_CLOCK)}ldr r0,[r0];str r0,[r4,#4];
-        {c('r0', LANGUAGE_KEY)}{n(GET_PROPERTY)}
-        movs r1,#0;cmp r0,#{SIMPLIFIED};it eq;moveq r1,#1;cmp r0,#{TRADITIONAL};it eq;moveq r1,#2;
-        str r1,[r4,#8];dmb ish;movs r0,#{ARMED};str r0,[r4];
+        dmb ish;movs r0,#{ARMED};str r0,[r4];
         movs r0,#1;pop {{r4,pc}};
     ''', start, 96))
     if not qemu_test:
@@ -274,8 +266,6 @@ def add(plan, count, qemu_test=False, debug=None):
         showing:
         movw r0,#{SHOW_MS};cmp r7,r0;bhs erase;
         mov r0,sp;{c('r1', template)}movs r2,#0x5C;{n(0x10199BDC, thumb=False)}
-        ldr r1,[r4,#8];cmp r1,#2;it hi;movhi r1,#0;
-        {c('r2', table)}ldr r1,[r2,r1,lsl #2];str r1,[sp,#8];
         mov r0,sp;{n(IMAGE)}
         {count_draw}b out;
         erase:
@@ -296,12 +286,12 @@ def add(plan, count, qemu_test=False, debug=None):
     ''', draw, 640))
     plan.edit(SITE, jump(SITE, draw, len(EXPECTED)), 'Ready banner on the live view', EXPECTED)
     plan.features['ready_banner'] = dict(
-        site=hex(SITE), draw=hex(draw | 1), on_load=hex(start | 1), state=hex(state), template=hex(template), table=hex(table),
-        pixels={lang: hex(a) for lang, a in zip(LANGUAGES, pixel_tables)}, size=[width, height], box=[x, TOP, width, height],
-        features=count, texts={lang: BRAND + TEXTS[lang].format(n=count) for lang in LANGUAGES},
+        site=hex(SITE), draw=hex(draw | 1), on_load=hex(start | 1), state=hex(state), template=hex(template),
+        pixels=hex(pixel), size=[width, height], box=[x, TOP, width, height],
+        features=count, badge='check with a dark edge, OSD size, one image for every language',
         show_ms=SHOW_MS, live_view='photo live view only (view 0, screen layer)',
         first_draw='the first live-view icon redraw after loading (on the camera: a half-press or OK)',
-        pixel_bytes=sum(len(p[2]) for p in pictures.values()), camera_verified=False,
+        pixel_bytes=len(pixels), camera_verified=False,
         repaint=(dict(tick=hex(hooks['tick'] | 1), record=hex(hooks['record'] | 1), ring=RING,
                       via='portrait-ui update event and traversal draw hooks') if hooks else None),
         debug=(dict(text=hex(debug['text'] | 1), record=hex(debug['record']),

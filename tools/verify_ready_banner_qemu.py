@@ -21,7 +21,6 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for key in ('qemu-root', 'image', 'report', 'output-dir'):
         p.add_argument('--' + key, type=Path, required=True)
-    p.add_argument('--language', choices=('en', 'zh-Hans', 'zh-Hant'), default='zh-Hans')
     a = p.parse_args()
     image = a.image.read_bytes()
     report = json.loads(a.report.read_text())
@@ -63,25 +62,20 @@ def main():
         size = (a.qemu_root / '.local/firmware/eg2090_0120a0.bi').stat().st_size
         write(0x10020000 + size - 2, image[size - 2:])
         # Card builds keep the pixels in RAM (the loaded tail); this flash test build has them
-        # in flash, which the renderer does not take. Copy them into a stock heap block.
-        index = ('en', 'zh-Hans', 'zh-Hant').index(a.language)
-        pixels_at = int(banner['pixels'][a.language], 16)
+        # in flash, which the renderer does not take. Copy them into a stock heap block and
+        # point the descriptor at it.
+        pixels_at = int(banner['pixels'], 16)
         size = banner['size'][0] * banner['size'][1] * 4
         block = int(s.input(0x10211f4c, [size + 64, 0])['registers']['r0'], 16)
         assert block, 'no heap block'
         ram = (block + 31) & ~31
         write(ram, s.remote.memory(pixels_at, size))
-        write(int(banner['table'], 16) + 4 * index, struct.pack('<I', ram))
-        lang = {'en': 3, 'zh-Hans': 26, 'zh-Hant': 27}[a.language]
-        s.input(0x10465990, [0x1400, lang])
+        write(int(banner['template'], 16) + 8, struct.pack('<I', ram))
         s.run_for(0.5)
         before = frame('01-patched-before-start')
-        probe = s.input(0x10465984, [0x1400])        # the language getter banner_start uses
-        steps.append(dict(step='language getter', completed=probe['completed'], r0=probe['registers']['r0']))
-        print(json.dumps(steps[-1]), flush=True)
         s.input(int(banner['on_load'], 16) & ~1, [0, 0, 0])
         phase = word(state)
-        steps.append(dict(step='banner_start', phase=phase, language=word(state + 8)))
+        steps.append(dict(step='banner_start', phase=phase))
         assert phase == 1, phase
         shown = None
         for t in (0.5, 1.0, 1.5, 2.5, 3.5):
@@ -97,7 +91,7 @@ def main():
         assert shown is not None, 'the banner never appeared'
         assert word(state) == 4, 'the banner did not finish'
         assert box(pixels) == box(stock), 'the banner box was not restored'
-        s.audit.append(dict(ready_banner=steps, first_seen_s=shown, language=a.language,
+        s.audit.append(dict(ready_banner=steps, first_seen_s=shown,
                             box=banner['box'], physical_verified=False))
         s.write_audit()
         print('PASS ready banner: seen at', shown, 's; gone and the box back to stock', flush=True)

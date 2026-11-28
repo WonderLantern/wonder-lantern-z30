@@ -171,7 +171,7 @@ card root\
    └─ WL.PATCH
 ```
 
-Start the camera: about 0.5 seconds later the features appear and photo live view briefly shows **"Wonder Lantern ready · N features"**. The features are in the **eighth tab** on the left of the menu (lantern icon); its first row, Status, shows whether the card file loaded, its version and the feature count. When none of the chosen features has a menu page, the tab holds only Status.
+Start the camera: about 0.5 seconds later the features appear and photo live view briefly shows a **small check**. The features are in the **eighth tab** on the left of the menu (lantern icon); its first row, Status, shows whether the card file loaded, its version and the feature count. When none of the chosen features has a menu page, the tab holds only Status.
 
 The loader writes `Z30\WL.LOG`; a line starting with `WL.PATCH S=01` means success, the other codes are in the [SD card loader notes](card-loader.md) (Chinese).
 

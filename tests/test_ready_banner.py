@@ -20,20 +20,25 @@ class ReadyBannerTests(unittest.TestCase):
         cls.stock = extract_eg(SOURCE.read_bytes())
         cls.image = Plan(cls.stock).image
 
-    def test_images_share_one_aligned_size(self):
+    def test_badge_is_one_aligned_image(self):
         from z30_extensions.features.card import ready_banner as rb
-        pictures = rb.images(self.image, 16)
-        sizes = {(w, h) for w, h, _ in pictures.values()}
-        self.assertEqual(len(sizes), 1)
-        (width, height), = sizes
+        width, height, pixels = rb.badge()
         self.assertEqual((width % 16, height % 8), (0, 0))
         self.assertLessEqual(width, 720)
-        for w, h, pixels in pictures.values():
-            self.assertEqual(len(pixels), w * h * 4)
-            # Corners are transparent (rounded box); the middle of the box is opaque-ish.
-            self.assertEqual(pixels[3], 0)
-            middle = ((h // 2) * w + w // 2) * 4
-            self.assertGreater(pixels[middle + 3], 200)
+        self.assertEqual(len(pixels), width * height * 4)
+        # A line-art mark: nothing in the corners, no plate behind the check.
+        for x, y in ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1), (2, height // 2)):
+            self.assertEqual(pixels[(y * width + x) * 4 + 3], 0, f'({x}, {y}) should be clear')
+        # A white check over a dark outline, the same picture for every language.
+        white = dark = 0
+        for index in range(width * height):
+            r, g, b, a = pixels[index * 4:index * 4 + 4]
+            if a > 200 and min(r, g, b) > 240:
+                white += 1
+            elif a > 60 and r + g + b < 120:
+                dark += 1
+        self.assertGreater(white, 25)
+        self.assertGreater(dark, 25)
 
     def test_descriptor_matches_the_stock_icon_layout(self):
         from z30_extensions.features.card import ready_banner as rb
@@ -53,7 +58,8 @@ class ReadyBannerTests(unittest.TestCase):
         self.assertNotIn('Ready banner on the live view', [e['name'] for e in report['edits']])
         test = build(self.stock, 'photo-zebra', ready_banner='qemu-test')[1]['features']['ready_banner']
         self.assertEqual(test['features'], 1)
-        self.assertIn('1 项功能', test['texts']['zh-Hans'])
+        self.assertEqual(test['size'], [48, 48])
+        self.assertIn('check', test['badge'])
 
     def test_pixels_are_aligned_in_card_builds(self):
         # The camera's GPU drew nothing from pixels at 8, 28 or 40 mod 64 (2026-11-25).
@@ -63,8 +69,8 @@ class ReadyBannerTests(unittest.TestCase):
         for base in (card.LINK_BASE,) + card.CHECK_BASES:
             from z30_extensions.build import build
             plan, report = build(self.stock, 'full', card=True, tail_base=base, resident=resident.symbols)
-            for address in report['features']['ready_banner']['pixels'].values():
-                self.assertEqual(int(address, 16) % rb.PIXEL_ALIGN, 0)
+            pixels = report['features']['ready_banner']['pixels']
+            self.assertEqual(int(pixels, 16) % rb.PIXEL_ALIGN, 0)
 
     def test_battery_percent_shares_the_draw_call(self):
         from z30_extensions.build import build

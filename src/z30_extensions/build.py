@@ -184,7 +184,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.photo.battery_percent import add
         add(plan)
     if (card and ready_banner) or ready_banner == 'qemu-test':
-        # Card builds: "Wonder Lantern ready · N features" on the live view after loading.
+        # Card builds: a check badge on the live view after loading.
         from .features.card.ready_banner import add
         add(plan, len(features), qemu_test=not card, debug=getattr(plan, 'banner_debug', None))
     if ptp_read:
