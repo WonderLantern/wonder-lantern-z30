@@ -63,10 +63,10 @@ struct free_wifi_state {
  * that one takes a blocking lock and hung the camera when tried. */
 #define FN_PTPIP_APP_ON       ((void (*)(void))0x103A7833u)
 
-/* Re-creating the service instance.  Calling START on the instance the boot
- * sequence left behind changes nothing at all (the module context word stays
- * 0x4E000001), so the patch prepares a fresh "PTPIP" task first and then
- * starts it, which is the order the stock boot uses. */
+/* Re-creating the service instance.  NOT called any more: the boot sequence
+ * already prepared the "PTPIP" task and its event object, and a second PREPARE
+ * was measured in QEMU to overwrite ctx[0] (0x4E000001 -> 0x0000BBFF), i.e. it
+ * damages the module state.  START alone is the correct resume. */
 #define FN_PTPIP_PREPARE      ((void (*)(void))0x1035579Du)
 
 /* WDC's public listen request (0x103B6FEA): stores the per-connection callback
@@ -332,8 +332,9 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
     if (want_ptpip != 0u) {
         struct wdc_listen_cfg listen;
 
-        FN_PTPIP_PREPARE();
-        FN_SLEEP_MS(50u);
+        /* No PREPARE here: stock already prepared at boot (task + event object
+         * exist).  A second PREPARE was measured in QEMU to overwrite ctx[0]
+         * from 0x4E000001 to 0x0000BBFF, i.e. it damages the module state. */
         FN_PTPIP_START();
         FN_SLEEP_MS(50u);
         FN_PTPIP_APP_ON();
@@ -374,29 +375,32 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
 
     st->state = 1u;
     st->last_err = 0u;
-    copy_str(st->text, "ON:", sizeof(st->text));
-    {
-        char ssid8[9];
-        u32 n = 0;
-        while (n < 8u && conn.ssid[n] != '\0') {
-            ssid8[n] = conn.ssid[n];
-            n++;
-        }
-        ssid8[n] = '\0';
-        append_str(st->text, ssid8, sizeof(st->text));
-    }
     if (want_ptpip != 0u) {
         char at[4];
 
+        /* The menu row is narrow and truncates from the right, so the value we
+         * need most -- the peer address the PTP/IP stack recorded -- goes
+         * first.  "IP6601A8C0 C1L1A1" */
+        copy_str(st->text, "IP", sizeof(st->text));
+        append_hex8(st->text, peer, sizeof(st->text));
         append_str(st->text, seen != 0u ? " C1" : " C0", sizeof(st->text));
-        append_str(st->text, slot != 0u ? " L1 " : " L0 ", sizeof(st->text));
+        append_str(st->text, slot != 0u ? "L1" : "L0", sizeof(st->text));
         at[0] = 'A';
         at[1] = (char)('0' + (apps > 9u ? 9u : apps));
-        at[2] = ' ';
-        at[3] = '\0';
+        at[2] = '\0';
         append_str(st->text, at, sizeof(st->text));
-        append_hex8(st->text, peer, sizeof(st->text));
     } else {
+        copy_str(st->text, "ON:", sizeof(st->text));
+        {
+            char ssid8[9];
+            u32 n = 0;
+            while (n < 8u && conn.ssid[n] != '\0') {
+                ssid8[n] = conn.ssid[n];
+                n++;
+            }
+            ssid8[n] = '\0';
+            append_str(st->text, ssid8, sizeof(st->text));
+        }
         append_str(st->text, " noPTP", sizeof(st->text));
     }
     return 1u;

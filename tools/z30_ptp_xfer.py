@@ -180,7 +180,11 @@ class PtpIpClient:
         # carries the connection number the camera just handed out, and cameras
         # that serve a single client drop the older socket when a second arrives.
         self.cmd_sock = socket.create_connection((host, port), timeout=timeout)
-        guid = uuid.uuid4().bytes
+        # The camera answers InitFail (reason 1) to any non-zero GUID: it treats
+        # the GUID as an owner token and only accepts an all-zero one.  Verified
+        # on hardware with build\probe_ptpip_init2.py (zero -> Ack, random -> Fail,
+        # twice, independent of the friendly name).
+        guid = b'\x00' * 16
         friendly = 'WonderLantern\0'.encode('utf-16-le')
         self._send_pkt(self.cmd_sock, self.INIT_CMD_REQ, guid + friendly + struct.pack('<I', 0x00010000))
         ptype, payload = self._recv_pkt(self.cmd_sock)
