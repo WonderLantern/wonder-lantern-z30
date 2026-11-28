@@ -46,6 +46,11 @@ struct free_wifi_state {
  * but the service itself is stopped, so nothing answers an InitCommandRequest.
  * The patch therefore prepares and starts its own instance before listening. */
 #define FN_PTPIP_START        ((void (*)(void))0x1035583Du)
+/* 0x1031EA30(r0, flags): PTP/IP session bookkeeping.  Flag 0x02000000 asks it
+ * to create the two sessions, reading their connection numbers from the nodes
+ * the transport registered.  Stock only ever gets this from the transport's
+ * "connected" command handler (0x1031E59A), which our listen path never sees. */
+#define FN_PTPIP_SESSION      ((void (*)(u32, u32))0x1031EA31u)
 #define FN_PTPIP_STOP         ((void (*)(void))0x103558A3u)
 
 /* PcWifiData.c sets the service operating mode to 1 ("connect to computer")
@@ -62,6 +67,10 @@ struct free_wifi_state {
  * listener is armed.  The data-mode call 0x1039274E is deliberately NOT used:
  * that one takes a blocking lock and hung the camera when tried. */
 #define FN_PTPIP_APP_ON       ((void (*)(void))0x103A7833u)
+/* 0x1039274E(mode): configure the WLAN data path (PcWifiData uses mode 3 for
+ * PTP/IP).  It takes a blocking lock inside 0x102F92E4, so it is only called
+ * once a peer is known to be connected and the WLAN stack is otherwise idle. */
+#define FN_WLAN_DATA_MODE     ((void (*)(u32))0x1039274Fu)
 
 /* Re-creating the service instance.  NOT called any more: the boot sequence
  * already prepared the "PTPIP" task and its event object, and a second PREPARE
@@ -75,7 +84,11 @@ struct free_wifi_state {
  * Going through this path -- instead of calling the IPC directly -- is what
  * makes WDC turn an accept into a PTP/IP "connected" event. */
 #define FN_WDC_LISTEN         ((u32  (*)(void *, void *))0x10393649u)
-
+#define FN_PTPIP_STOCK_LISTEN ((u32  (*)(void))0x103A78BBu)
+#define FN_POOL_ALLOC         ((void *(*)(void *))0x10218A1Fu)
+#define FN_POOL_INSERT        ((void *(*)(void *, void *))0x10218AD7u)
+#define FN_TASK_SIGNAL        ((void (*)(u32))0x1031F8F5u)
+#define SESSION_POOL          ((void *)0xC1F7DC94u)
 /* Diagnostic taps.  WDC keeps a "a peer is connected" flag at +0x27C (set by
  * the network-core IPC handler 0x103B6BC6, cleared by 0x103B6B7C) and stores
  * the listen callback in +0x1E0.  The PTP/IP module keeps the peer address of
@@ -87,9 +100,32 @@ struct free_wifi_state {
 #define WDC_LISTEN_SLOT     (*(volatile u32 *)(WDC_BASE + 0x1E0u))
 #define PTPIP_CTX           0xC18111E8u
 #define PTPIP_PEER_IP       (*(volatile u32 *)(PTPIP_CTX + 0x54u))
+/* Connection number recorded for session 0 / session 1.  A "connected" event
+ * is only accepted when the number it carries equals one of these. */
+#define PTPIP_SESSION0_CONN (*(volatile u8  *)(PTPIP_CTX + 0x58u))
+#define PTPIP_SESSION1_CONN (*(volatile u8  *)(PTPIP_CTX + 0x68u))
 /* Application callback table (mode 0).  START (0x1035583C) clears it, so the
  * number of live slots tells whether APP_ON really re-registered afterwards. */
 #define PTPIP_APP_TABLE     0xC1F7DC3Cu
+/* PTP/IP mode the application asked for (1 = PcWifiData "connect to computer"). */
+#define PTPIP_MODE_BYTE     (*(volatile u8  *)0xC1F7DC28u)
+/* WLAN data-path mode byte; 0 means nobody ever configured the data path. */
+#define WLAN_DATA_MODE      (*(volatile u8  *)0xC18CAA10u)
+
+/* Register an application callback in the PTP/IP event table.  mode 0 targets
+ * the table at 0xC1F7DC3C, mode 1 the one at +0x18; each holds six slots and
+ * the dispatcher (0x1031E4C4 / 0x1031E4EA) calls every slot with
+ * (event code, payload pointer). */
+#define FN_PTPIP_REG_CB     ((u32 (*)(u32, void *))0x103558D3u)
+
+/* Probe cells live outside the PTP/IP context (0xC18111E8) on purpose: the
+ * module's STOP clears that whole block, and the menu row is only redrawn when
+ * the toggle is pressed, so the values have to survive until the next press. */
+#define PTPIP_EV_CODE       (*(volatile u32 *)0xC1811AA0u)
+#define PTPIP_EV_W0         (*(volatile u32 *)0xC1811AA4u)
+#define PTPIP_EV_W1         (*(volatile u32 *)0xC1811AA8u)
+#define PTPIP_EV_COUNT      (*(volatile u32 *)0xC1811AACu)
+#define PTPIP_EV_CODE1      (*(volatile u32 *)0xC1811AB0u)
 
 #define STOCK_OK_IPC        2u
 
@@ -143,14 +179,66 @@ static void append_str(char *dst, const char *src, u32 max_len)
         dst[i] = '\0';
 }
 
-static void append_hex8(char *dst, u32 value, u32 max_len)
+static void append_hex2(char *dst, u32 value, u32 max_len)
 {
     static const char hexd[] = "0123456789ABCDEF";
-    char tmp[9];
-    for (u32 i = 0; i < 8u; i++)
-        tmp[i] = hexd[(value >> ((7u - i) * 4u)) & 0x0Fu];
-    tmp[8] = '\0';
-    append_str(dst, tmp, max_len);
+    char buf[3];
+    buf[0] = hexd[(value >> 4) & 0xFu];
+    buf[1] = hexd[value & 0xFu];
+    buf[2] = '\0';
+    append_str(dst, buf, max_len);
+}
+
+static void append_hex4(char *dst, u32 value, u32 max_len)
+{
+    static const char hexd[] = "0123456789ABCDEF";
+    char buf[5];
+    u32 i;
+    for (i = 0u; i < 4u; i++)
+        buf[i] = hexd[(value >> ((3u - i) * 4u)) & 0xFu];
+    buf[4] = '\0';
+    append_str(dst, buf, max_len);
+}
+
+/* Application-level probe: the PTP/IP dispatcher calls this with the event code
+ * and a payload pointer, so record both in scratch cells the status row shows.
+ * This is the first half of the plan to answer PTP/IP ourselves: once the
+ * payload layout is known the same callback can parse the packet and reply. */
+static void ptpip_probe_cb(u32 code, const u32 *payload)
+{
+    /* The 0xA5A5 tag proves in the status row that this callback really ran;
+     * without it a zero could just as well be untouched memory. */
+    PTPIP_EV_CODE = 0xA5A50000u | (code & 0xFFFFu);
+    if (PTPIP_EV_CODE1 == 0u)
+        PTPIP_EV_CODE1 = 0xA5A50000u | (code & 0xFFFFu);
+    PTPIP_EV_W0 = (payload != 0) ? payload[0] : 0u;
+    PTPIP_EV_W1 = (payload != 0) ? payload[1] : 0u;
+    PTPIP_EV_COUNT = PTPIP_EV_COUNT + 1u;
+}
+
+/* The PTP/IP module keeps its session records in a small node pool at
+ * 0xC1F7DC94.  Every node carries a type byte at +0x0C: 6 is the control
+ * slot, 14 and 15 are the two PTP session slots.  Stock only creates those
+ * typed nodes from its own "connect to computer" command path
+ * (0x1031E59A -> 0x10339A42), which nothing runs during our bring-up, so the
+ * two lookups that fill ctx+0x58/ctx+0x68 always come back 0 and no session
+ * ever exists.  Create the two session nodes here, then let the task's own
+ * 0x02000000 handler (0x1031EA30) pick them up. */
+static u32 seed_session_node(u32 type, u32 conn)
+{
+    u8 *n = (u8 *)FN_POOL_ALLOC(SESSION_POOL);
+
+    if (n == 0)
+        return 0u;
+    n[0x0C] = (u8)type;
+    n[0x1C] = (u8)conn;
+    *(u32 *)(n + 0x20) = 0u;
+    *(u32 *)(n + 0x24) = 0u;
+    *(u32 *)(n + 0x28) = 0u;
+    *(u32 *)(n + 0x2C) = 0u;
+    if (FN_POOL_INSERT(SESSION_POOL, n) == 0)
+        return 0u;
+    return 1u;
 }
 
 static const char *parse_line(const char *p, const char *end, char *out, u32 max_len)
@@ -259,7 +347,23 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         FN_WIFI_POWER(0u);
         st->state = 0u;
         st->last_err = 0u;
-        copy_str(st->text, "WiFi OFF", sizeof(st->text));
+        /* The row is only redrawn when this entry point runs, so report what the
+         * PTP/IP layer handed to our callback during the session that just
+         * ended: V = tagged event code, A/B = payload words, C = event count. */
+        {
+            char tail[4];
+            st->text[0] = '\0';
+            append_str(st->text, "OFF V", sizeof(st->text));
+            append_hex2(st->text, PTPIP_EV_CODE >> 24, sizeof(st->text));
+            append_hex2(st->text, PTPIP_EV_CODE, sizeof(st->text));
+            append_str(st->text, "F", sizeof(st->text));
+            append_hex2(st->text, PTPIP_EV_CODE1 >> 24, sizeof(st->text));
+            append_hex2(st->text, PTPIP_EV_CODE1, sizeof(st->text));
+            tail[0] = 'C';
+            tail[1] = (char)('0' + (u32)(PTPIP_EV_COUNT > 9u ? 9u : PTPIP_EV_COUNT));
+            tail[2] = '\0';
+            append_str(st->text, tail, sizeof(st->text));
+        }
         return 1u;
     }
 
@@ -270,6 +374,11 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
     u32 slot = 0u;
     u32 peer = 0u;
     u32 apps = 0u;
+    u32 conn0 = 0u;
+    u32 conn1 = 0u;
+    u32 pmode = 0u;
+    u32 dmode = 0u;
+    u32 seq = 0u;
     if (!load_wifi_cfg(&conn, &netif, &want_ptpip)) {
         st->last_err = 1u;
         copy_str(st->text, "Missing WIFI.CONF", sizeof(st->text));
@@ -277,6 +386,12 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
     }
 
     static const char cc[4] = "US";
+    seq = st->last_err + 1u;   /* bring-up counter, shown as N<digit> */
+    PTPIP_EV_CODE = 0u;
+    PTPIP_EV_CODE1 = 0u;
+    PTPIP_EV_W0 = 0u;
+    PTPIP_EV_W1 = 0u;
+    PTPIP_EV_COUNT = 0u;
     FN_WIFI_BOOT();
 
     u32 rc = 0;
@@ -340,14 +455,47 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         FN_PTPIP_APP_ON();
         FN_SLEEP_MS(50u);
 
-        /* Ask WDC for the listener (protocol 3 = PTP/IP, as PcWifiData.c uses).
-         * Calling the network-core IPC directly would skip WDC's per-connection
-         * callback, so no "connected" event would ever reach the PTP/IP stack. */
-        listen.ip = 0u;
-        listen.port = 15740u;
-        listen.mode = 3u;
-        listen.pad = 0u;
-        FN_WDC_LISTEN(&listen, (void *)dummy_cb);
+        /* Register our own application callback in the same table stock uses,
+         * so the PTP/IP layer reports its events to us instead of to a handler
+         * that only raises UI notifications. */
+        (void)FN_PTPIP_REG_CB(0u, (void *)ptpip_probe_cb);
+        FN_SLEEP_MS(20u);
+
+        /* The transport never delivers the "connected" command stock uses to
+         * give the module its session numbers (0x1031E59A -> flag 0x02000000
+         * -> 0x1031EA30), so both stay 0 and every "connected" event is
+         * discarded by the number check.  Seed them with the connection number
+         * the network core itself reported in InitCommandAck (1) and see
+         * whether the gate then opens; the status row shows S<c0><c1>. */
+        PTPIP_SESSION0_CONN = 1u;
+        PTPIP_SESSION1_CONN = 1u;
+
+        /* Configure the WLAN data path BEFORE the listener exists.  The network
+         * core binds its payload route when it creates the listen socket, so a
+         * mode set afterwards (v16) leaves D3 but still no route for PTP
+         * OperationRequests.  Stock PcWifiData.c does the same ordering:
+         * 0x1039274E(mode) first, then 0x10393648(listen). */
+        if (WLAN_DATA_MODE != 3u) {
+            FN_WLAN_DATA_MODE(3u);
+            FN_SLEEP_MS(100u);
+        }
+
+        /* Let stock's own listen entry (PcWifiData.c 0x103A78BA) create the
+         * listener: it picks the protocol number from [0xC291FB10+4], copies
+         * the camera's own address, then calls 0x10393648 itself, so whatever
+         * bookkeeping stock performs around the listener happens as well.  If
+         * it refuses (mode not 0/1, or already listening) fall back to asking
+         * WDC directly, which is what every earlier version did. */
+        (void)FN_PTPIP_STOCK_LISTEN();
+        FN_SLEEP_MS(200u);
+        if (WDC_LISTEN_SLOT == 0u) {
+            listen.ip = 0u;
+            listen.port = 15740u;
+            listen.mode = 3u;
+            listen.pad = 0u;
+            FN_WDC_LISTEN(&listen, (void *)dummy_cb);
+            FN_SLEEP_MS(50u);
+        }
         slot = WDC_LISTEN_SLOT;
 
         /* Wait up to 15 s for the first peer.  The menu task blocks here, so a
@@ -356,12 +504,46 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         for (u32 i = 0; i < 60u; i++) {
             if (WDC_CONNECTED != 0u) {
                 seen = 1u;
-                if (PTPIP_PEER_IP != 0u)
-                    break;
+                break;
             }
             FN_SLEEP_MS(250u);
         }
+
+        /* Re-assert the session numbers after the transport has finished its
+         * own connection bookkeeping, then give the client time to reconnect
+         * so the "connected" event can pass the number check. */
+        if (seen != 0u) {
+            FN_SLEEP_MS(300u);
+            /* Build the two session records the module refuses to create on
+             * its own, then let its task run the 0x02000000 path that fills
+             * ctx+0x58/0x68 from them (0x1031EA30 -> 0x10339AD2). */
+            (void)seed_session_node(14u, 1u);
+            (void)seed_session_node(15u, 1u);
+            FN_TASK_SIGNAL(0x02000000u);
+            FN_SLEEP_MS(200u);
+            PTPIP_SESSION0_CONN = 1u;
+            PTPIP_SESSION1_CONN = 1u;
+            FN_SLEEP_MS(100u);
+        }
+
+        /* The peer address is only stored by a "connected" event, so give the
+         * client time to reconnect now that the sessions exist. */
+        for (u32 i = 0; i < 40u; i++) {
+            if (PTPIP_PEER_IP != 0u)
+                break;
+            FN_SLEEP_MS(250u);
+        }
         peer = PTPIP_PEER_IP;
+
+        /* Which connection numbers did the PTP/IP stack record for its two
+         * sessions?  The "connected" event is only accepted when the number it
+         * carries matches one of these, so a 0 here means no session was ever
+         * created for this connection -- and the peer address could then never
+         * be stored, no matter how many times the client reconnects. */
+        conn0 = *(volatile u8 *)(PTPIP_CTX + 0x58u);
+        conn1 = *(volatile u8 *)(PTPIP_CTX + 0x68u);
+        pmode = PTPIP_MODE_BYTE;
+        dmode = WLAN_DATA_MODE;
 
         /* How many application callbacks are still registered?  Stock START
          * wipes the table, so a 0 here means APP_ON did not stick. */
@@ -374,21 +556,61 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
     }
 
     st->state = 1u;
-    st->last_err = 0u;
+    st->last_err = seq;
     if (want_ptpip != 0u) {
         char at[4];
+        char sb[5];
+        char md[6];
 
-        /* The menu row is narrow and truncates from the right, so the value we
-         * need most -- the peer address the PTP/IP stack recorded -- goes
-         * first.  "IP6601A8C0 C1L1A1" */
-        copy_str(st->text, "IP", sizeof(st->text));
-        append_hex8(st->text, peer, sizeof(st->text));
-        append_str(st->text, seen != 0u ? " C1" : " C0", sizeof(st->text));
-        append_str(st->text, slot != 0u ? "L1" : "L0", sizeof(st->text));
-        at[0] = 'A';
-        at[1] = (char)('0' + (apps > 9u ? 9u : apps));
-        at[2] = '\0';
-        append_str(st->text, at, sizeof(st->text));
+        /* The menu row is narrow and truncates from the right, so the values
+         * that decide the next step go first:
+         *   S<c0><c1> = connection numbers the PTP/IP stack recorded
+         *   M<m>      = PTP/IP mode the app asked for (0xC1F7DC28, want 1)
+         *   D<d>      = WLAN data-path mode (0xC18CAA10, 0 = never set)
+         *   I<hex>    = peer address stored for the first session
+         * e.g. "S11 M1D3 I6601A8C0" */
+        /* The row truncates on the right, so the probe values go first:
+         *   V<code> = last PTP/IP event code our callback saw
+         *   A<w0>   = first payload word, B<w1> = second, C<n> = event count
+         * followed by the session / mode diagnostics. */
+        st->text[0] = '\0';
+        append_str(st->text, "V", sizeof(st->text));
+        append_hex2(st->text, PTPIP_EV_CODE >> 24, sizeof(st->text));
+        append_hex2(st->text, PTPIP_EV_CODE, sizeof(st->text));
+        append_str(st->text, "A", sizeof(st->text));
+        append_hex4(st->text, PTPIP_EV_W0, sizeof(st->text));
+        append_str(st->text, "B", sizeof(st->text));
+        append_hex4(st->text, PTPIP_EV_W1, sizeof(st->text));
+        md[0] = 'C';
+        md[1] = (char)('0' + (u32)(PTPIP_EV_COUNT > 9u ? 9u : PTPIP_EV_COUNT));
+        md[2] = 'P';
+        md[3] = (char)('0' + (u32)(apps > 9u ? 9u : apps));
+        md[4] = ' ';
+        md[5] = '\0';
+        append_str(st->text, md, sizeof(st->text));
+        sb[0] = 'S';
+        sb[1] = (char)('0' + (conn0 > 9u ? 9u : conn0));
+        sb[2] = (char)('0' + (conn1 > 9u ? 9u : conn1));
+        sb[3] = ' ';
+        sb[4] = '\0';
+        append_str(st->text, sb, sizeof(st->text));
+        md[0] = 'M';
+        md[1] = (char)('0' + (pmode > 9u ? 9u : pmode));
+        md[2] = 'D';
+        md[3] = (char)('0' + (dmode > 9u ? 9u : dmode));
+        md[4] = ' ';
+        md[5] = '\0';
+        append_str(st->text, md, sizeof(st->text));
+        md[0] = 'N';
+        md[1] = (char)('0' + (u32)(seq % 10u));
+        md[2] = 'E';
+        md[3] = (char)('0' + (seen != 0u ? 1u : 0u));
+        md[4] = '\0';
+        append_str(st->text, md, sizeof(st->text));
+        (void)apps;
+        (void)slot;
+        (void)at;
+        (void)peer;
     } else {
         copy_str(st->text, "ON:", sizeof(st->text));
         {
