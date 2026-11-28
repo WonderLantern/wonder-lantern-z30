@@ -87,6 +87,9 @@ struct free_wifi_state {
 #define WDC_LISTEN_SLOT     (*(volatile u32 *)(WDC_BASE + 0x1E0u))
 #define PTPIP_CTX           0xC18111E8u
 #define PTPIP_PEER_IP       (*(volatile u32 *)(PTPIP_CTX + 0x54u))
+/* Application callback table (mode 0).  START (0x1035583C) clears it, so the
+ * number of live slots tells whether APP_ON really re-registered afterwards. */
+#define PTPIP_APP_TABLE     0xC1F7DC3Cu
 
 #define STOCK_OK_IPC        2u
 
@@ -266,6 +269,7 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
     u32 seen = 0u;
     u32 slot = 0u;
     u32 peer = 0u;
+    u32 apps = 0u;
     if (!load_wifi_cfg(&conn, &netif, &want_ptpip)) {
         st->last_err = 1u;
         copy_str(st->text, "Missing WIFI.CONF", sizeof(st->text));
@@ -357,6 +361,13 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
             FN_SLEEP_MS(250u);
         }
         peer = PTPIP_PEER_IP;
+
+        /* How many application callbacks are still registered?  Stock START
+         * wipes the table, so a 0 here means APP_ON did not stick. */
+        for (u32 i = 0; i < 6u; i++) {
+            if (((volatile u32 *)PTPIP_APP_TABLE)[i] != 0u)
+                apps++;
+        }
     } else {
         FN_TCP_LISTEN(0u, 15740u, 3u);
     }
@@ -375,8 +386,15 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         append_str(st->text, ssid8, sizeof(st->text));
     }
     if (want_ptpip != 0u) {
+        char at[4];
+
         append_str(st->text, seen != 0u ? " C1" : " C0", sizeof(st->text));
         append_str(st->text, slot != 0u ? " L1 " : " L0 ", sizeof(st->text));
+        at[0] = 'A';
+        at[1] = (char)('0' + (apps > 9u ? 9u : apps));
+        at[2] = ' ';
+        at[3] = '\0';
+        append_str(st->text, at, sizeof(st->text));
         append_hex8(st->text, peer, sizeof(st->text));
     } else {
         append_str(st->text, " noPTP", sizeof(st->text));
