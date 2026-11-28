@@ -7,7 +7,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIRMWARE = ROOT / 'Z_30_0120.bin'
-GCC = subprocess.run(['sh', '-c', 'command -v arm-none-eabi-gcc'], capture_output=True).returncode == 0
+
+
+def _has_gcc():
+    """True when a POSIX shell with arm-none-eabi-gcc is available (Linux/WSL)."""
+    try:
+        return subprocess.run(['sh', '-c', 'command -v arm-none-eabi-gcc'], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+GCC = _has_gcc()
 try:
     import unicorn  # noqa: F401
 except ImportError:  # pragma: no cover
