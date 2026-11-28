@@ -76,7 +76,7 @@ def add(plan):
 
 - **地址只能线性依赖尾部基址。** 用 `plan.alloc` 返回的地址、`constant()`（MOVW/MOVT）和 32 位字面量都可以；对尾部地址做移位、截断等非线性运算时，构建会报“address dependence is neither ABS32 nor MOVT”。不要写死尾部地址，也不要假设尾部紧跟在原厂镜像之后（`liveview_dual` 和 `liveview_full_info` 为此接受 `tail_base`）。
 - **edits 只能落在可写区。** 相机上只有 EG 的 `0x10000000..0x106FFFFF` 是 DRAM 副本，另外 scatter 数据开机后在 RAM `0xC1800000..`；`0x10700000` 之后的表、菜单记录等都写不进去，`card.runtime_address` 会拒绝。遇到这种表，在 `getattr(plan, 'card', False)` 分支里用 `plan.copy_table` 复制一份改好的副本，再改可写区里引用它的那个指针。例子：`features/connect/wifi_5ghz.py`、`features/video/bitrate.py`、`shutter_sound.seed_record`。普通整包构建不走这个分支，产物保持不变。
-- **开机就读的数据要放常驻 EG。** 加载器在开机约 3 秒后才运行，例如 CJK 字体表就在常驻 EG 里（`cjk_fonts.add(..., common=True)`），卡构建通过 `plan.resident` 引用它。
+- **开机就读的数据要放常驻 EG。** 加载器在开机约 0.5 秒后才运行，例如 CJK 字体表就在常驻 EG 里（`cjk_fonts.add(..., common=True)`），卡构建通过 `plan.resident` 引用它。
 - **主 RAM 与加载时初始化。** `plan.ram_edit(address, replacement, expected, name)` 可改 `0xC1800000..0xC79FFFFF` 的主 RAM（scatter、bss、堆），加载器先核对 `expected`。`plan.on_load(function)` 登记加载完成后调用一次的函数 `f(info, tail_base, tail_size)`，返回 1 表示成功。两者只用于卡构建，接口细节见[说明](docs/card-loader.md#功能代码可用的接口)。
 - **不要依赖最新加载器。** 卡文件按相机上已刷的常驻 EG 构建（`--patch-only`），它的 `capabilities` 决定能用哪些段和范围。需要新能力时，在 `features/card/loader.py` 加新的段类型并标为 REQUIRED，旧加载器会明确拒绝（`S=0D`），不会误加载；纯附加信息用可选段。
 - `full` 的卡构建由 `tests/test_card.py` 和 `tests/test_card_loader.py` 覆盖；新功能进入 `full` 后自动受检。

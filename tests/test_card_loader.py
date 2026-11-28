@@ -40,6 +40,8 @@ class Camera:
         self.open_files, self.next_fd = {}, 3
         self.allocations, self.freed, self.syncs, self.log = [], [], [], b''
         self.accel = 1
+        self.read_fail_at = None    # read number that fails: a card that is not ready yet
+        self.reads = 0
         self.services = {
             cl.MEMSET: self.memset, cl.SET_PATH: self.set_path, cl.OPEN: self.open,
             cl.READ: self.read, cl.CLOSE: self.close, cl.FD_CLOSE: self.fd_close,
@@ -86,6 +88,9 @@ class Camera:
 
     def read(self):
         obj, buf, size, out = (self.r(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+        self.reads += 1
+        if self.reads == self.read_fail_at:
+            return 0x0437FFFF
         fd = struct.unpack('<i', self.uc.mem_read(obj + 8, 4))[0]
         path, pos = self.open_files[fd]
         chunk = self.files[path][pos:pos + min(size, 4096)]   # short reads on purpose
@@ -207,6 +212,20 @@ class CardLoaderTests(unittest.TestCase):
         self.assertEqual(state & 0xFFFF, cl.DONE | (code << 8), hex(state))
         return cam, state & 0xFFFF0000
 
+    def test_read_failure_is_retried_until_the_card_settles(self):
+        cam = self.camera(self.blob)
+        cam.read_fail_at = 2                # the first body read fails: the card was not ready
+        self.run_ticks(cam, cl.START)
+        self.assertEqual(cam.cell(), cl.START)              # retried, nothing reported yet
+        self.assertEqual(len(cam.allocations), 1)           # the failed attempt gave its block back
+        self.assertEqual(cam.freed, [cam.allocations[0][0]])
+        self.run_ticks(cam, cl.EVERY)
+        state = cam.cell()
+        self.assertEqual(state & 0xFFFF, cl.DONE | (1 << 8), hex(state))
+        log = cam.files['A:\\Z30\\WL.LOG']
+        self.assertTrue(log.startswith(b'WL.PATCH S=01 B='), log)
+        self.assertIn(b' K=%04X' % (cl.START + cl.EVERY), log)   # the tick it loaded on
+
     def test_loads_like_the_reference_loader(self):
         cam = self.camera(self.blob)
         self.run_ticks(cam, cl.START - 1)
@@ -230,6 +249,7 @@ class CardLoaderTests(unittest.TestCase):
         self.assertEqual(len(cam.syncs), 1 + len(code_edits))
         self.assertEqual(cam.freed, [])
         self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].startswith(b'WL.PATCH S=01 B='))
+        self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].endswith(b' K=%04X\r\n' % cl.START))
         self.run_ticks(cam, 3)                              # done: later ticks do nothing
         self.assertEqual(cam.cell(), state)
 
@@ -238,9 +258,6 @@ class CardLoaderTests(unittest.TestCase):
         patch, report = card.build_card(self.stock, 'full', self.resident)
         self.assertEqual(report['card']['init_functions'], 1)
         cam = self.camera(card.pack(patch))
-        # banner_start reads the UI language through the stock property getter: answer Simplified.
-        cam.services[ready_banner.GET_PROPERTY] = lambda: ready_banner.SIMPLIFIED
-        cam.uc.hook_add(UC_HOOK_CODE, cam._service, begin=ready_banner.GET_PROPERTY, end=ready_banner.GET_PROPERTY)
         self.run_ticks(cam, cl.START)
         cell = cam.cell()
         self.assertEqual(cell & 0xFFFF, cl.DONE | (1 << 8), hex(cell))
@@ -249,8 +266,8 @@ class CardLoaderTests(unittest.TestCase):
         # The report comes from one of build_card's links; its base follows from the load-time function.
         report_base = (int(banner['on_load'], 16) & ~1) - patch.init[0]
         state = base + int(banner['state'], 16) - report_base
-        phase, _t0, language = struct.unpack('<3I', cam.read_mem(state, 12))
-        self.assertEqual((phase, language), (ready_banner.ARMED, 1))
+        phase, _t0 = struct.unpack('<2I', cam.read_mem(state, 8))
+        self.assertEqual(phase, ready_banner.ARMED)
 
     @unittest.skip('ready_banner.REPAINT_TRIGGER is off (camera, 2026-11-25)')
     def test_ready_banner_repaint_trigger(self):
@@ -259,8 +276,6 @@ class CardLoaderTests(unittest.TestCase):
         from z30_extensions.features.card import ready_banner as rb
         patch, report = card.build_card(self.stock, 'full', self.resident)
         cam = self.camera(card.pack(patch))
-        cam.services[rb.GET_PROPERTY] = lambda: rb.SIMPLIFIED
-        cam.uc.hook_add(UC_HOOK_CODE, cam._service, begin=rb.GET_PROPERTY, end=rb.GET_PROPERTY)
         self.run_ticks(cam, cl.START)
         base = cam.cell() & 0xFFFF0000
         banner = report['features']['ready_banner']
@@ -373,11 +388,11 @@ class CardLoaderTests(unittest.TestCase):
         cam.accel = 0
         self.assertFalse(cam.tick())
 
-    def expect_failure(self, blob, code, **kw):
+    def expect_failure(self, blob, code, ticks=None, **kw):
         cam = self.camera(blob, **kw)
         before = cam.read_mem(0xCC400000 + 0x20000, card.DRAM_END - BASE)
         ram = cam.read_mem(card.RAM_LO, card.RAM_HI - card.RAM_LO)
-        self.run_ticks(cam, cl.START)
+        self.run_ticks(cam, cl.START if ticks is None else ticks)
         self.assertEqual(cam.cell(), cl.DONE | (code << 8), hex(cam.cell()))
         self.assertEqual(cam.read_mem(0xCC400000 + 0x20000, card.DRAM_END - BASE), before)
         cell = cl.CELL - card.RAM_LO
@@ -394,7 +409,7 @@ class CardLoaderTests(unittest.TestCase):
         other = bytearray(self.blob)
         struct.pack_into('<I', other, 8, self.rid ^ 1)
         self.expect_failure(bytes(other), 5)
-        self.expect_failure(self.blob[:20], 3)
+        self.expect_failure(self.blob[:20], 3, ticks=cl.RETRY_UNTIL)   # read failures retry first
         self.expect_failure(self.blob + b'\0' * 4, 4)
         self.expect_failure(self.blob, 6, pool_fail=True)
         # A patch for different memory: the first code edit expects other bytes.

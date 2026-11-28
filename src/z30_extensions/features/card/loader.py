@@ -3,8 +3,10 @@
 Runs from the stock IMU task: the accelerometer call at 0x1021C360 jumps to a
 stub that makes the stock call, gives the loader one tick, then takes the stock
 branch with the stock result (same contract as imu_hook). The loader waits
-START ticks after the task starts, tries to open the file every EVERY ticks
-and gives up at LIMIT ticks, so a camera without the file stays stock.
+START ticks (0.5 s) after the task starts, tries to open the file every EVERY
+ticks and gives up at LIMIT ticks, so a camera without the file stays stock.
+A read failure before RETRY_UNTIL is retried like a missing file (the card may
+still be settling); from there on it is reported, as before.
 
 One attempt that finds the file (format 2, see card.py):
   read the header, check magic / format / resident id / sizes;
@@ -23,7 +25,8 @@ Any failure before the writes frees the block and changes nothing.
 CELL (+0x0C of the unused page-0 menu record) holds the state:
   bits 0-11 tick count while trying; bit 15 done;
   bits 8-11 result code once done; bits 16-31 the tail base on success.
-Z30/WL.LOG gets one line whenever the file was found.
+Z30/WL.LOG gets one line whenever the file was found, with the tick it was
+found on (K=).
 """
 import struct
 
@@ -41,7 +44,8 @@ SECTIONS = (1, 2, 3, 4)     # TAIL, RELOCS, EDITS, INIT
 INIT_ABI = 1
 INFO_FIELDS = ('abi', 'size', 'sync', 'cell', 'pool_alloc', 'pool_free')  # words of the INFO table
 MAX_BODY = 0x00800000       # 8 MiB
-START, EVERY, LIMIT = 60, 10, 600   # ticks of ~50 ms: first try after ~3 s, give up after ~30 s
+START, EVERY, LIMIT = 10, 10, 600   # ticks of ~50 ms: first try after ~0.5 s, give up after ~30 s
+RETRY_UNTIL = 60                    # read failures before this tick retry instead of giving up
 DONE = 0x8000
 CODE_LO, CODE_HI = 0x10020000, 0x10700000
 ALIAS = 0xCC400000 - 0x10000000
@@ -66,7 +70,18 @@ def _n(address):
     return invoke(address)
 
 
-def sources(f, resident_id, strings, info):
+def _crc_table():
+    """The 256 words of the reflected CRC-32 table (poly 0xEDB88320), as the tail stores them."""
+    table = []
+    for index in range(256):
+        value = index
+        for _ in range(8):
+            value = (value >> 1) ^ 0xEDB88320 if value & 1 else value >> 1
+        table.append(value)
+    return struct.pack('<256I', *table)
+
+
+def sources(f, resident_id, strings, info, table):
     c, call = constant, lambda name: invoke(f[name])
     code = {}
     code['stub'] = f'''
@@ -87,12 +102,13 @@ def sources(f, resident_id, strings, info):
         good: movs r0,#1; b done;
         bad: movs r0,#0; done: add sp,#8; pop {{r4-r8,pc}};
     '''
+    # r0 data, r1 length -> CRC-32 (reflected, poly 0xEDB88320), one table lookup per byte:
+    # about a quarter of the instructions of the bitwise loop, which was the whole load tick.
     code['crc32'] = f'''
-        push {{r4,lr}}; mvn r2,#0; {c('r4', 0xEDB88320)}
-        byte: cmp r1,#0; beq done; ldrb r3,[r0],#1; eors r2,r3; movs r3,#8;
-        bit: lsrs r2,r2,#1; bcc next; eors r2,r4; next: subs r3,#1; bne bit;
-        subs r1,#1; b byte;
-        done: mvn r0,r2; pop {{r4,pc}};
+        push {{r4-r6,lr}}; mvn r2,#0; {c('r4', table)}
+        byte: cmp r1,#0; beq done; ldrb r3,[r0],#1; eors r3,r3,r2; uxtb r3,r3;
+        lsrs r2,r2,#8; ldr r3,[r4,r3,lsl #2]; eors r2,r2,r3; subs r1,#1; b byte;
+        done: mvn r0,r2; pop {{r4-r6,pc}};
     '''
     # r0 relocs, r1 count, r2 limit -> 1 when every offset+4 <= limit, even, kind 0/1.
     code['check_relocs'] = '''
@@ -207,7 +223,9 @@ def sources(f, resident_id, strings, info):
         copied: mov r0,r4; movs r2,#4; bl hex; movs r0,#66; bl label;
         mov r0,r5; movs r2,#28; bl hex; movs r0,#84; bl label;
         mov r0,r6; movs r2,#28; bl hex; movs r0,#69; bl label;
-        mov r0,r7; movs r2,#28; bl hex; movs r1,#13; strb r1,[r8],#1; movs r1,#10; strb r1,[r8],#1;
+        mov r0,r7; movs r2,#28; bl hex; movs r0,#75; bl label;
+        {c('r0', CELL)} ldr r0,[r0]; ubfx r0,r0,#0,#12; movs r2,#12; bl hex;
+        movs r1,#13; strb r1,[r8],#1; movs r1,#10; strb r1,[r8],#1;
         mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
         mov r0,sp; {c('r1', strings['log'])} {_n(SET_PATH)}
         mov r0,sp; {c('r1', CREATE)} movs r2,#0; {_n(OPEN)} {c('r1', SUCCESS)} cmp r0,r1; bne closefd;
@@ -255,12 +273,14 @@ def sources(f, resident_id, strings, info):
         ldr r2,[sp,#60]; sub r2,r4,r2; mov r0,r9; ldr r1,[sp,#104]; {call('apply_edits')} mov r10,r0;
         ldr r0,[sp,#112]; ldr r1,[sp,#116]; mov r2,r4; mov r3,r6; {call('call_init')}
         cmp r10,#0; bne status; mov r10,r0; cmp r10,#0; bne status; mov r10,#1;
-        status: orr r0,r4,#{DONE}; orr r0,r0,r10,lsl #8; str r0,[r11];
-        mov r0,r10; mov r1,r4; mov r2,r6; ldr r3,[sp,#104]; {call('write_log')} b out;
+        status: mov r0,r10; mov r1,r4; mov r2,r6; ldr r3,[sp,#104]; {call('write_log')}
+        orr r0,r4,#{DONE}; orr r0,r0,r10,lsl #8; str r0,[r11]; b out;
         close_fail: mov r0,sp; {_n(CLOSE)}
         fail: ldr r0,[sp,#76]; cmp r0,#0; beq failed; {_n(POOL_FREE)}
-        failed: mov r0,#{DONE}; orr r0,r0,r10,lsl #8; str r0,[r11];
-        mov r0,r10; movs r1,#0; movs r2,#0; movs r3,#0; {call('write_log')} b out;
+        failed: cmp r10,#3; bne stop;
+        ldr r0,[r11]; ubfx r0,r0,#0,#12; cmp r0,#{RETRY_UNTIL}; bhs stop; b out;
+        stop: mov r0,r10; movs r1,#0; movs r2,#0; movs r3,#0; {call('write_log')}
+        mov r0,#{DONE}; orr r0,r0,r10,lsl #8; str r0,[r11]; b out;
         not_open: ldr r0,[sp,#8]; cmp r0,#0; blt out; {_n(FD_CLOSE)} b out;
         give_up: mov r0,#{DONE | (2 << 8)}; str r0,[r11];
         out: add sp,#140; pop {{r4-r11,pc}};
@@ -275,11 +295,12 @@ def add(plan, resident_id):
     if plan.image.words(CELL, 1) != (0,):
         raise ValueError('Card loader cell is not zero in stock data')
     strings = dict(path=plan.alloc(PATH), log=plan.alloc(LOG_PATH), log_text=plan.alloc(b'WL.PATCH S=\0'))
+    table = plan.alloc(_crc_table())
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
     plan.put(f['sync'], sync_shared_code(f['sync'], MAX_BODY))
     info = plan.alloc(struct.pack(f'<{len(INFO_FIELDS)}I', INIT_ABI, 4 * len(INFO_FIELDS), f['sync'] | 1,
                                   CELL, POOL_ALLOC | 1, POOL_FREE | 1))
-    for name, source in sources(f, resident_id, strings, info).items():
+    for name, source in sources(f, resident_id, strings, info, table).items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.edit(IMU_SITE, jump(IMU_SITE, f['stub'], 8), 'card-loader IMU trigger', expected=IMU_STOCK)
     plan.features['card_loader'] = dict(site=hex(IMU_SITE), cell=hex(CELL), path=PATH[:-1].decode(),
