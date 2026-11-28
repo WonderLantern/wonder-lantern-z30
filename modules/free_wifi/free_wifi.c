@@ -218,15 +218,9 @@ static void ptpip_probe_cb(u32 code, const u32 *payload)
     PTPIP_EV_W1 = (payload != 0) ? payload[1] : 0u;
     PTPIP_EV_COUNT = PTPIP_EV_COUNT + 1u;
 
-    /* Connect notification: code 0x0D with the peer address in payload[0].
-     * This is the only chance to seed the session records, because the menu
-     * task has long finished its 15 s wait by the time a client connects. */
-    if ((code & 0xFFu) == 0x0Du && payload != 0 && payload[0] != 0u && PTPIP_SEEDED == 0u) {
-        PTPIP_SEEDED = 1u;
-        (void)seed_session_node(14u, 1u);
-        (void)seed_session_node(15u, 1u);
-        FN_TASK_SIGNAL(0x02000000u);
-    }
+    /* Do NOT touch the session pool from here: this callback runs inside the
+     * PTP/IP task, which holds the pool lock while dispatching, so allocating
+     * or inserting a node here deadlocks the whole camera (seen in v26). */
 }
 
 /* The PTP/IP module keeps its session records in a small node pool at
@@ -484,6 +478,24 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
         PTPIP_SESSION0_CONN = 1u;
         PTPIP_SESSION1_CONN = 1u;
 
+        /* The module never receives the stock "connected" command that gives it
+         * its session numbers, so both lookups return 0 and every "connected"
+         * event is dropped by the number check.  Create the two typed session
+         * records (14 and 15) in the module's own pool from menu-task context,
+         * then let its task run the 0x02000000 path that fills ctx+0x58/0x68
+         * from them (0x1031EA30 -> 0x10339AD2).  Doing this before the listener
+         * exists also removes the race where a client's OpenSession arrives
+         * before the sessions are there.
+         * This must NOT run from ptpip_probe_cb: that callback runs inside the
+         * PTP/IP task while it holds the pool lock, which deadlocks the camera
+         * (v26 hung on Wi-Fi enable). */
+        (void)seed_session_node(14u, 1u);
+        (void)seed_session_node(15u, 1u);
+        FN_TASK_SIGNAL(0x02000000u);
+        FN_SLEEP_MS(200u);
+        PTPIP_SESSION0_CONN = 1u;
+        PTPIP_SESSION1_CONN = 1u;
+
         /* Configure the WLAN data path BEFORE the listener exists.  The network
          * core binds its payload route when it creates the listen socket, so a
          * mode set afterwards (v16) leaves D3 but still no route for PTP
@@ -528,13 +540,6 @@ u32 free_wifi_toggle(struct free_wifi_state *st)
          * so the "connected" event can pass the number check. */
         if (seen != 0u) {
             FN_SLEEP_MS(300u);
-            /* Build the two session records the module refuses to create on
-             * its own, then let its task run the 0x02000000 path that fills
-             * ctx+0x58/0x68 from them (0x1031EA30 -> 0x10339AD2). */
-            (void)seed_session_node(14u, 1u);
-            (void)seed_session_node(15u, 1u);
-            FN_TASK_SIGNAL(0x02000000u);
-            FN_SLEEP_MS(200u);
             PTPIP_SESSION0_CONN = 1u;
             PTPIP_SESSION1_CONN = 1u;
             FN_SLEEP_MS(100u);
