@@ -21,6 +21,7 @@ python -m pip install -e '.[sound,verify]'
 - **原厂固件。** 把未修改的 `Z_30_0120.bin` 放在仓库根目录（已被 `.gitignore` 忽略），依赖固件的测试和工具会自动使用它；没有它时这些测试会跳过。
 - **QEMU（可选）。** 把 [z30-qemu](https://github.com/WonderLantern/z30-qemu)（基于 WonderLantern/z7-qemu 的 Z30 模拟机）克隆到本仓库旁边（`../z30-qemu`），按它的 README 构建，并把解码后的原厂模块放到 `../z30-qemu/.local/firmware/eg2090_0120a0.bi`。QEMU 工具在 Linux 或 WSL 中用 `python3` 运行，传 `--qemu-root ../z30-qemu`。SD 卡加载的常驻 EG 约 37 MB，超出了模拟机原来 `0x2200000` 的 ROM 区；模拟机的 ROM 区要和真机 EG bank 一样大（`0x2940000`，`nikon-z30.c` 与 `nikon-z30-display.c`），否则写入镜像时报 `E14`。
 - **补字字体（只在增加中文标签时需要）。** `python -m pip install fonttools`，再把 [noto-cjk](https://github.com/notofonts/noto-cjk) 的 `Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf`、`Sans/OTF/TraditionalChinese/NotoSansCJKtc-Regular.otf` 和 `Sans/Mono/NotoSansMonoCJKsc-Regular.otf` 下载到 `build/fonts/noto-cjk/`。
+- **C 载荷编译器（只在改 `modules/gyro_evr/`、`modules/imu_embedding/` 的内置模块时需要）。** arm-none-eabi-gcc 13.2.1：Debian / Ubuntu 的 `gcc-arm-none-eabi` 软件包 `15:13.2.rel1-2`，或 Arm GNU Toolchain 13.2.Rel1（macOS arm64 用 `darwin-arm64` 版，2026-11-21 确认能逐字节复现已提交的载荷）。用 `tools/build_gyro_evr.py`、`tools/build_imu_embedding.py` 生成，`--check` 核对。普通构建不需要编译器。
 
 ## 仓库结构
 
@@ -67,6 +68,7 @@ def add(plan):
 - **地址：** 都是运行时地址。ROM 从 `0x10020000` 开始；初始化数据区映射在 `0xC1800000` 起，`StockImage` 会换算到文件偏移。读原厂内容用 `plan.image.read(address, size)` 和 `plan.image.words(address, count)`。
 - **跳转：** 挂钩原厂代码时用 `assembly.jump(site, target, length)` 生成长跳转。被覆盖的指令要在补丁里重新执行，再跳回原处。
 - **原厂数据表：** 不要直接改。先复制到尾部，再把引用它的字面量改过去。改之前要找全所有引用，例子见 `features/menu/cjk_fonts.py`：字体指针表和大小表是两张表，只复制一张会让原厂语言页卡死。
+- **跨任务的 RAM 标志字：** 钩子靠 RAM 里开机为 0 的字判断是否休眠。页 0 菜单记录 `0xC1832D24` 起的这类字已经全部分配（分配表见[陀螺仪电子防抖](docs/gyro-evr.md#内部接口)），新功能要另找经过验证的空闲 RAM。只需要知道原厂状态时，可以像 `imu-embedding` 那样在已有钩子里轮询原厂自己维护的结构，不加新钩子（例子：[录像文件写入的上层调用链](docs/video-rotation.md#录像文件写入的上层调用链)）。
 - **汇编缓存：** `assemble()` 先查 `asm_cache.gz`，没命中才调用 Keystone。Windows 发布包已改为内置 Keystone，不再使用缓存。
 - **自己的图像数据要 256 字节对齐。** 交给原厂渲染器的像素缓冲没对齐时，相机上什么也画不出来，但 QEMU 不检查、照常显示。卡文件的 tail 总在 64 KiB 边界上，所以 tail 内偏移对齐即可（见[取景就绪提示](docs/ready-banner.md#图像要对齐2026-11-25实机确认)）。
 

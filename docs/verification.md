@@ -102,6 +102,31 @@ python tools/verify_mtp_fast.py --source "Z_30_0120.bin"
 
 这些检查不验证完整启动、刷写、屏幕像素、触摸、扬声器或传感器真实曝光。相机表现需要独立验证，不能由离线结果推出。
 
+## IMU 元数据（imu-embedding）检查
+
+需要哈希匹配的原厂固件和 Unicorn；两个脚本都由 `tests/test_imu_embedding.py` 在有固件时自动运行，也可以单独执行：
+
+```powershell
+$env:PYTHONPATH = (Join-Path (Get-Location) 'src')
+python -m pip install '.[sound,verify]'
+# 原厂影片写入任务的状态
+python research/imu_embedding/imu_embedding_movfs.py path/to/Z_30_0120.bin
+# 先构建（输出目录要先建好），再用构建出的 EG 跑
+python patch.py imu-embedding --source path/to/Z_30_0120.bin --output build/imu/EG209020.BIN
+python research/imu_embedding/imu_embedding_emulate.py build/imu/EG209020.BIN
+# --keep 目录：另存模拟器嵌好轨道的片段（给 telemetry-parser 看）
+# --real-clip 相机片段.MOV：只做这一项，把相机片段当作原厂收尾后的文件来嵌入
+python research/imu_embedding/imu_embedding_emulate.py build/imu/EG209020.BIN --real-clip DSC_8150.MOV --keep 目录
+```
+
+- `imu_embedding_movfs.py` 在 Unicorn 里执行原厂 `0x102CAA26`（开始）、`0x102CA3B2`（下一个文件）、`0x102CA21A`（收尾），输入是它们实际读取的请求块，文件系统、封装器和互斥锁换成桩。核对打开文件数、最新序号、`ctx(id)+0x64` 的路径，以及传给打开函数的路径指针正是 `ctx+0x64`；还核对第一段收尾不影响第二段、下一段复用 `ctx(1)`。只执行原厂代码，不证明真机的调用时机。
+- `imu_embedding_emulate.py` 用构建出的整个 EG，模拟相机的影片写入任务、逐帧例程（原厂已录帧计数、首帧副本、屏幕显示的焦距）、卡（文件长度只在关闭时记下）、池内存上的写回式数据缓存和 IMU；每段嵌入后逐字节核对（原厂文件原样在前、`mdat` 和第二个 `moov` 在后、每个样本按 `gyroflow.proto` 解码、时间和 IMU 数据与注入的运动一致），并要求相机自己的 MOV 读取函数接受嵌入后的片段。场景和模型细节见[IMU 元数据](imu-embedding.md#验证)。
+- 载荷与源码：`python tools/build_imu_embedding.py --check`（需要 arm-none-eabi-gcc 13.2.1）。
+- 相机会不会接受一个文件：`python research/imu_embedding/imu_embedding_camreader.py Z_30_0120.bin 片段.MOV …` 在 Unicorn 里运行原厂的 MOV 读取函数 `0x10301510`（读文件和定位换成读片段），0 = 接受，6 = 拒绝；对相机上回放的 7 个测试文件（`imu_embedding_playtest.py` 生成）结果与相机一致。只读文件的盒子，GB 级片段也可以。
+- 相机片段的轨道：`python research/imu_embedding/imu_embedding_track.py DSC_nnnn.MOV [--hide-nctg 副本.MOV] [--gcsv 导出.gcsv] [--repair 新文件.MOV]`：报告轨道的样本数（应等于视频帧数）、解不开或不在本帧区间的样本、每帧 IMU 样本数、缺口、焦距；另存隐藏 `NCTG` 的副本给 Gyroflow / telemetry-parser；导出 gcsv；`--repair` 重写轨道（副本是原厂文件在前、轨道在后的布局）。只读文件的盒子和轨道。
+- 相机片段对画面：`python research/imu_embedding/imu_embedding_sync.py DSC_nnnn.MOV DSC_nnnn.GCSV [--focal-mm 焦距]`（gcsv 用上一条导出；需要 numpy、opencv-python 和 ffmpeg，不是项目依赖）。用 OpenCV 逐帧估计画面的平移和旋转，与扣掉零飘的陀螺仪做互相关，报告每个画面运动对应的传感器轴、符号、时间偏差和增益；`--write-fixed` 另存一份扣零飘、平移时间后的 gcsv，供在 Gyroflow 里对照。录的时候关镜头 VR 和电子减震，先静置几秒，再一次只绕一个轴转。
+- 结果、QEMU 固件版本页检查和未验证范围见[IMU 元数据](imu-embedding.md#验证)。
+
 ## 真机验证
 
 维护者确认已在 Nikon Z30 C 1.20 上完成以下实机验证：

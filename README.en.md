@@ -67,6 +67,12 @@ The two presets below fix NEF to one compression type at build time, without a m
 | `nef-uncompressed` | Fixes NEF to uncompressed at build time | [Doc](docs/nef-compression.md), confirmed on a camera |
 | `nef-compressed` | Fixes NEF to compressed (lossy) at build time | [Doc](docs/nef-compression.md), confirmed on a camera |
 
+The preset below is experimental IMU metadata (gyro + accelerometer): always on while recording, with no menu row. It excludes `gyro-evr`, so only one of the two can be selected; chosen with `full` (`full imu-embedding`), it replaces the `gyro-evr` inside full.
+
+| Preset | What it does | Notes |
+| --- | --- | --- |
+| `imu-embedding` | While recording, records the body gyro, the accelerometer and every frame's focal length and exposure time, and after the stop appends them to the clip as a Gyroflow metadata track (the camera's file is not changed by a byte, so the camera still plays it) for stabilization in Gyroflow; the image is not changed | [Doc](docs/imu-embedding.md); on one camera: gyro-to-image alignment within +4 to +7 ms in 24-120p, slow motion and 4K, per-frame focal length follows the zoom. Gyroflow 1.7.1 reads the track only from a copy with `NCTG` hidden (script included); a few paths (the embed yielding to a new recording, ...) are not verified on a camera, see the doc; excludes `gyro-evr` |
+
 ## Quick start
 
 ### Stock firmware
@@ -205,6 +211,7 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | MTP acceleration | Matches stock on 590 property-list replies, with faster queries |
 | Wi-Fi 5 GHz | A user confirmed 5 GHz connections; throughput and long-term stability untested |
 | SD card loading | The loader matches the reference implementation byte for byte in Unicorn; the resident EG's Language and firmware version pages are checked in QEMU; loading the `full` card file, recovery by removing the card, rejection of a damaged file and firmware updates are confirmed on camera; the second loader version, the category root page, the eighth tab and the ready banner are confirmed on camera, the Status page is checked in QEMU only |
+| IMU metadata | First release (v1, not released yet): 24-120p, slow motion and 4K all embed, the camera plays the clips, gyro-to-image alignment is within +4 to +7 ms; per-frame focal length, back-to-back recording and power-off while recording are verified on a camera; the embed yielding to a new recording, FAT32 splitting and others are not; every frame's exposure time: on the camera the alignment holds from 1/30 to 1/512 s without syncing, and an exposure change lands on the same frame as in the picture (measured at 60p and 120p), see the [doc](docs/imu-embedding.md#验证) |
 
 `camera_verified: false` in a build report means **the build script itself ran no camera test**; camera results are recorded in the feature documents.
 
