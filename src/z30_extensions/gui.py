@@ -57,6 +57,7 @@ PRESET_LABELS_EN = {
     'nef-menu': 'Experimental: choose NEF compression (lossless/compressed/uncompressed) in the extension menu, saved to WL-NEF.CFG; included in full, all three choices confirmed on the camera',
     'date-stamp': 'Film-style date stamp on JPEGs, five formats, four colors and an optional glow, turned for portrait, off by default; included in full',
     'gyro-evr': 'Gyro e-VR: in-body gyro stabilization in movie mode when electronic VR is on; yaw, pitch and roll, cooperates with lens VR; Extensions menu Standard/Enhanced/Native crop/OFF; included in full',
+    'imu-embedding': 'Experimental: IMU metadata, a Gyroflow track (gyro, accelerometer, focal length per frame) written into every movie clip; always on while recording, no menu row; excludes gyro-evr; not in full, replaces the gyro-evr inside full',
     '3d-tracking': '3D tracking: tracking started with OK or a half-press hands over to a detected person or animal (the fine subject box) as touch tracking does, also during a half-press; photo shooting menu Disable/Enable, OFF by default; included in full',
     'af-frame-colour': 'AF frame colours in the style of Nikon EXPEED 7 cameras (Z9, Z8, Z6III and others): the tracking and person / animal boxes are white, green when a half-press focuses and red when it does not, in AF-S and AF-C alike; the movie-mode person / animal box is white; plain auto-area AF-C frames turn green in focus; other frames unchanged; photo shooting menu Enable / Disable (Enable by default); included in full',
 }
@@ -71,7 +72,7 @@ PRESET_TITLES = {
         'portrait-ui': '竖拍显示', 'gyro-evr': '陀螺仪电子防抖', '3d-tracking': '3D 跟踪',
         'af-frame-colour': '对焦框颜色', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
         'nef-uncompressed': 'NEF 固定未压缩', 'nef-compressed': 'NEF 固定压缩',
-        'battery-percent': '电量百分比', 'film-grain': '胶片颗粒', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
+        'battery-percent': '电量百分比', 'film-grain': '胶片颗粒', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页', 'imu-embedding': 'IMU 元数据',
     },
     'en': {
         'full': 'Everything', 'liveview-dual': 'Histogram + level', 'shutter-sound': 'Custom shutter sound',
@@ -81,7 +82,7 @@ PRESET_TITLES = {
         'portrait-ui': 'Portrait layout', 'gyro-evr': 'Gyro e-VR', '3d-tracking': '3D tracking',
         'af-frame-colour': 'AF frame colours', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
         'nef-uncompressed': 'NEF fixed uncompressed', 'nef-compressed': 'NEF fixed compressed',
-        'battery-percent': 'Battery percent', 'film-grain': 'Film grain', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
+        'battery-percent': 'Battery percent', 'film-grain': 'Film grain', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2', 'imu-embedding': 'IMU metadata',
     },
 }
 

@@ -76,12 +76,13 @@ class NefCompressionTests(unittest.TestCase):
         for count in range(1, len(FEATURE_ORDER) + 1):
             for combo in itertools.combinations(FEATURE_ORDER, count):
                 nef = sum(name in NEF_COMPRESSION_FEATURES for name in combo)
+                imu_and_evr = 'imu-embedding' in combo and 'gyro-evr' in combo   # excluded (test_imu_embedding)
                 try:
                     resolve_presets(list(combo))
                     accepted = True
                 except ValueError:
                     accepted = False
-                self.assertEqual(accepted, nef <= 1, combo)
+                self.assertEqual(accepted, nef <= 1 and not imu_and_evr, combo)
 
     def test_unknown_preset_is_rejected(self):
         with self.assertRaises(ValueError):
