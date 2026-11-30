@@ -8,13 +8,13 @@ from .platform.z30_120 import BASE
 PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent')
+           'battery-percent', 'photo-lut')
 LEGACY_PRESETS = ('modular',)
 FEATURE_ORDER = ('liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
-                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'film-grain', 'date-stamp', 'portrait-ui',
+                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent')
-EXPERIMENTAL_FEATURES = ('battery-percent',)  # opt-in builds, not part of full
+EXPERIMENTAL_FEATURES = ('battery-percent', 'photo-lut')  # opt-in builds, not part of full
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
 NEF_COMPRESSION_FEATURES = ('nef-menu',) + NEF_FIXED_FEATURES
 FULL_FEATURES = tuple(name for name in FEATURE_ORDER
@@ -22,7 +22,7 @@ FULL_FEATURES = tuple(name for name in FEATURE_ORDER
 MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
-MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'date-stamp', 'portrait-ui', 'nef-menu',
+MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'photo-lut', 'date-stamp', 'portrait-ui', 'nef-menu',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'film-grain')
 
 
@@ -127,9 +127,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     # The menu tab always brings the framework: its root has at least the status page.
     if menu_tab or module_host or 'shutter-sound' in features or any(name in features for name in MENU_FEATURES):
         from .features.menu.framework import add
-        add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host, freewifi='wifi-5ghz' in features, bitrate='bitrate-slowmo-uncap' in features,
+        add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host, bitrate='bitrate-slowmo-uncap' in features,
             zebra='photo-zebra' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
-            grain='film-grain' in features,
+            grain='film-grain' in features, plut='photo-lut' in features,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
@@ -151,6 +151,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'wifi-5ghz' in features:
         from .features.connect.wifi_5ghz import add
         add(plan)
+    if 'photo-lut' in features:
+        # First on 0x10096EE6: LUT grades clean pixels before film-grain and date-stamp.
+        from .features.photo.photo_lut import add
+        add(plan, downstream=('film-grain' in features or 'date-stamp' in features))
     if 'film-grain' in features:
         # Before the date stamp: with both, the date stamp gate calls the grain hook first.
         from .features.photo.film_grain import add

@@ -84,10 +84,11 @@ def gate_call(hook):
     return f'ldr r0,[sp];mov r1,r4;mov r2,r5;{n(hook)}'
 
 
-def _gate(hook):
+def _gate(hook, lut=None):
     sites = ''.join(c('r1', site + 5) + 'cmp r5,r1;beq gate_hit;' for site in date_stamp.CALL_SITES)
+    before = gate_call(lut) if lut else ''
     return (f'push {{r0-r3,r5,lr}};mov r5,lr;{sites}b gate_out;'
-            f'gate_hit:{gate_call(hook)}'
+            f'gate_hit:{before}{gate_call(hook)}'
             f'gate_out:pop {{r0-r3,r5,lr}};push.w {{r4-r8,lr}};movs r6,#1;mov r5,r0;movs r1,#0;'
             f'.balign 4;ldr.w pc,[pc,#0];.word {date_stamp.RESUME | 1};')
 
@@ -183,12 +184,15 @@ def add(plan, stamp=False):
     if stamp:
         report['gate'] = 'shared with date-stamp (grain first)'
     else:
+        plut = plan.features.get('photo_lut')
+        plut_hook = int(plut['hook'], 16) if plut and 'gate_entry' not in plut else None
         entry = plan.alloc(bytes(GATE_BYTES))
-        plan.put(entry, assemble(_gate(hook), entry, GATE_BYTES))
+        plan.put(entry, assemble(_gate(hook, plut_hook), entry, GATE_BYTES))
         address, expected, _ = date_stamp.GATE
         plan.edit(address, jump(address, entry, len(expected)), 'Film grain gate at the stock JPEG encode gateway',
                   expected)
-        report.update(gate=hex(address), gate_entry=hex(entry | 1), resume=hex(date_stamp.RESUME | 1))
+        report.update(gate=hex(address), gate_entry=hex(entry | 1), resume=hex(date_stamp.RESUME | 1),
+                      photo_lut_first=bool(plut_hook))
     report['nef_crd'] = add_crd(plan, control, get)
     report['limitations'].append('Write to NEF only adds Lightroom settings to the NEF XMP; Lightroom applies them '
                                  'when its raw defaults are "Camera Settings". Lightroom grain is even across '

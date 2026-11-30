@@ -1,0 +1,28 @@
+"""Convert a 3D .cube file (17/33/65) into a 64 MiB .YF4 table for Z30 Photo LUT.
+
+Example:
+    python tools/make_yf4.py input.cube output/Z30/LUT/LUT1.YF4
+"""
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+
+from z30_extensions.host.photo_lut import build_yf4_file
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('cube', type=Path, help='Input .cube file (17^3, 33^3, or 65^3)')
+    parser.add_argument('output', type=Path, help='Output .YF4 file (e.g. LUT1.YF4)')
+    parser.add_argument('--title', default=None, help='Optional ASCII title stored in header')
+    args = parser.parse_args()
+    info = build_yf4_file(args.cube, args.output, title=args.title)
+    print(json.dumps(info, indent=2, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()

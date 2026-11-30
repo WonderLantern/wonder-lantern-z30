@@ -52,7 +52,7 @@ REQUIRED = 1
 
 # Readable at the start of the resident tail (right after the stock image), so a
 # hex dump or strings of the flashed EG names the project and its licence.
-BANNER = (b'Wonder Lantern Z30 - resident card loader\n'
+BANNER = (f'Wonder Lantern Z30 - resident card loader v{card_loader.VERSION}\n'.encode('ascii') +
           b'Copyright (c) 2026 CaCl2 (GitHub: RealCaCl2)\n'
           b'MIT License\0')
 
@@ -167,7 +167,8 @@ def _resident_plan(source, identity):
 
 def _capabilities():
     from .platform.fonts import CJK_FONTS, extra_glyphs
-    return dict(format=FORMAT, sections=list(card_loader.SECTIONS), init_abi=card_loader.INIT_ABI,
+    return dict(format=FORMAT, loader_version=card_loader.VERSION, sections=list(card_loader.SECTIONS),
+                init_abi=card_loader.INIT_ABI,
                 code=[hex(card_loader.CODE_LO), hex(card_loader.CODE_HI)],
                 ram=[hex(RAM_LO), hex(RAM_HI)],
                 glyphs={str(font): ''.join(sorted(extra_glyphs(font))) for font in CJK_FONTS})

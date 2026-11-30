@@ -32,14 +32,16 @@ import struct
 
 from ...assembly import assemble, constant, invoke, jump
 from ..modules.imu_hook import ACCEL_READ, FAILURE, SITE as IMU_SITE, STOCK as IMU_STOCK, SUCCESS as IMU_SUCCESS
-from ..modules.cache import sync_shared_code
 from ..menu.layout import SUCCESS
 
 CELL = 0xC1832D30
+UI_SERVICE_PHASE = 0xC181F6FC       # u8: 0 during early cold boot, non-zero once UI service is up
 PATH = b'A:\\Z30\\WL.PATCH\0'
 LOG_PATH = b'A:\\Z30\\WL.LOG\0'
 MAGIC = 0x50434C57          # 'WLCP'
 FORMAT = 2
+VERSION = '2.1'             # resident loader version (major = FORMAT, minor = loader revision)
+VERSION_CODE = 0x0201       # logged as V=0201 in Z30/WL.LOG
 SECTIONS = (1, 2, 3, 4)     # TAIL, RELOCS, EDITS, INIT
 INIT_ABI = 1
 INFO_FIELDS = ('abi', 'size', 'sync', 'cell', 'pool_alloc', 'pool_free')  # words of the INFO table
@@ -54,6 +56,10 @@ MEMSET, MEMCPY = 0x10199C40, 0x10199BDC
 SET_PATH, OPEN, READ, CLOSE = 0x1033829E, 0x103382A2, 0x10338414, 0x1033832E
 FD_CLOSE, FD_WRITE = 0x102C89EE, 0x102C8A6A
 POOL_ALLOC, POOL_FREE = 0x10211F4C, 0x10211F5E
+SMP_REGISTRY, CPU_COUNT = 0xC2ABC8B8, 0xC18EB038
+IPI_SLOT, IPI_HANDLER = 0xC2A1C7F0, 0x100527A8
+IPI_LOCK, IPI_UNLOCK = 0x10051978, 0x100519A0       # ARM-mode stock SMP IPI spinlock + IRQ save/restore
+IPI_CALL, IPI_WAIT_DONE = 0x100519B0, 0x10051A54    # ARM-mode stock cross-core IPI call / completion wait
 CREATE = 0x301
 
 RESULTS = {1: 'loaded', 2: 'no file', 3: 'read failed', 4: 'bad file', 5: 'other resident firmware',
@@ -62,7 +68,7 @@ RESULTS = {1: 'loaded', 2: 'no file', 3: 'read failed', 4: 'bad file', 5: 'other
            12: 'cache sync failed after writing (reboot)', 13: 'needs a newer resident loader',
            14: 'a load-time function reported failure'}
 SIZES = dict(stub=72, load=1024, read_all=96, crc32=64, check_relocs=64, target=96,
-             validate=192, apply_relocs=192, apply_edits=256, write_log=320, sync=160,
+             validate=192, apply_relocs=192, peer_park=64, apply_edits=512, write_log=352, sync=160,
              sections=256, check_init=64, call_init=96)
 
 
@@ -197,34 +203,94 @@ def sources(f, resident_id, strings, info, table):
         next: subs r6,#1; b loop;
         done: dsb sy; pop {r4-r9,pc};
     '''
-    # r0 first record, r1 count, r2 delta -> 0, or 12 when a code range failed to sync.
+    # r0 address, r1 length -> 1 when synced. Cleans D-cache to PoC (DCCMVAC) and broadcasts
+    # I-cache + branch predictor invalidation to both Cortex-A7 cores (ICIALLUIS / BPIALLIS)
+    # without needing a cross-core IPI or SVC #6.
+    code['sync'] = f'''
+        cmp r0,#0; beq bad; cmp r1,#0; beq bad;
+        {c('r2', MAX_BODY)} cmp r1,r2; bhi bad;
+        adds r2,r0,r1; bcs bad;
+        bic r0,r0,#31;
+        clean: mcr p15,#0,r0,c7,c10,#1; adds r0,#32; cmp r0,r2; blo clean;
+        dsb sy; movs r0,#0;
+        mcr p15,#0,r0,c7,c1,#0;
+        mcr p15,#0,r0,c7,c1,#6;
+        dsb sy; isb sy; movs r0,#1; bx lr;
+        bad: movs r0,#0; bx lr;
+    '''
+    # r0 -> {entered, release}. Runs on the peer core via stock IPI (SVC mode, IRQs disabled).
+    # Parks the peer in resident NOR/tail code while the loader writes every edit, then
+    # invalidates the peer core's I-cache and branch predictor before returning.
+    code['peer_park'] = '''
+        movs r1,#1; str r1,[r0]; dsb sy;
+        wait: ldr r1,[r0,#4]; cmp r1,#0; beq wait;
+        dmb sy; movs r1,#0;
+        mcr p15,#0,r1,c7,c5,#0;
+        mcr p15,#0,r1,c7,c5,#6;
+        dsb sy; isb sy; bx lr;
+    '''
+    # r0 first record, r1 count, r2 delta -> 0, or 11 when SMP preflight fails (nothing written).
+    # Pass 1 relocates every edit payload in the RAM buffer with IRQs enabled.
+    # Pass 2 parks the peer core via the stock SMP IPI (IRQs off on both cores), writes all
+    # code and RAM edits atomically, cleans D-cache (DCCMVAC) for every code range, invalidates
+    # I-cache + branch predictor on both cores, then releases the peer core.
     code['apply_edits'] = f'''
-        push {{r4-r11,lr}}; mov r4,r0; mov r5,r1; mov r6,r2; movs r11,#0;
-        loop: cmp r5,#0; beq done;
+        push {{r4-r11,lr}}; sub sp,#20;
+        str r0,[sp,#8]; str r1,[sp,#12];
+        mov r4,r0; mov r5,r1; mov r6,r2;
+        reloc_loop: cmp r5,#0; beq preflight;
         ldr r7,[r4]; ldrh r8,[r4,#4]; ldrh r9,[r4,#6];
         lsl r0,r8,#1; adds r0,#3; bic r0,r0,#3; adds r0,#8; add r10,r4,r0;
         add r0,r4,#8; add r0,r0,r8; mov r1,r10; mov r2,r9; mov r3,r6; {call('apply_relocs')}
-        mov r0,r7; mov r1,r8; {call('target')}
+        add r4,r10,r9,lsl #2; subs r5,#1; b reloc_loop;
+        preflight: ldr r5,[sp,#12]; cmp r5,#0; beq ok;
+        {c('r0', SMP_REGISTRY)} ldr r1,[r0]; cmp r1,#1; bne preflight_fail;
+        ldr r1,[r0,#4]; cmp r1,#1; bne preflight_fail;
+        ldr r1,[r0,#20]; cmp r1,#3; bne preflight_fail;
+        {c('r0', CPU_COUNT)} ldr r1,[r0]; cmp r1,#2; bne preflight_fail;
+        {c('r0', IPI_SLOT)} ldr r1,[r0]; {c('r2', IPI_HANDLER)} cmp r1,r2; bne preflight_fail;
+        movs r0,#0; str r0,[sp]; str r0,[sp,#4]; dsb sy;
+        {invoke(IPI_LOCK, thumb=False)}
+        {c('r0', f['peer_park'] | 1)} mov r1,sp; movs r2,#0; movs r3,#0;
+        {invoke(IPI_CALL, thumb=False)}
+        wait_peer: ldr r0,[sp]; cmp r0,#0; beq wait_peer;
+        dmb sy;
+        ldr r4,[sp,#8]; ldr r5,[sp,#12];
+        write_loop: cmp r5,#0; beq finish_sync;
+        ldr r7,[r4]; ldrh r8,[r4,#4]; ldrh r9,[r4,#6];
+        lsl r0,r8,#1; adds r0,#3; bic r0,r0,#3; adds r0,#8; add r10,r4,r0;
+        mov r0,r7; mov r1,r8; {call('target')} mov r11,r0;
         add r1,r4,#8; add r1,r1,r8; mov r2,r8;
         orr r3,r0,r1; orr r3,r3,r2; tst r3,#1; bne bytes;
         halves: ldrh r3,[r1],#2; strh r3,[r0],#2; subs r2,#2; bne halves; b copied;
         bytes: ldrb r3,[r1],#1; strb r3,[r0],#1; subs r2,#1; bne bytes;
-        copied: dsb sy;
-        {c('r3', CODE_HI)} cmp r7,r3; bhs data;
-        mov r0,r7; mov r1,r8; {call('sync')} cmp r0,#1; beq data; movs r11,#12;
-        data: add r4,r10,r9,lsl #2; subs r5,#1; b loop;
-        done: dsb sy; isb sy; mov r0,r11; pop {{r4-r11,pc}};
+        copied:
+        {c('r3', CODE_HI)} cmp r7,r3; bhs next_edit;
+        bic r0,r11,#31; add r1,r11,r8;
+        clean: mcr p15,#0,r0,c7,c10,#1; adds r0,#32; cmp r0,r1; blo clean;
+        next_edit: add r4,r10,r9,lsl #2; subs r5,#1; b write_loop;
+        finish_sync: dsb sy;
+        movs r0,#0;
+        mcr p15,#0,r0,c7,c5,#0;
+        mcr p15,#0,r0,c7,c5,#6;
+        dsb sy; isb sy;
+        movs r0,#1; str r0,[sp,#4]; dsb sy;
+        {invoke(IPI_WAIT_DONE, thumb=False)}
+        {invoke(IPI_UNLOCK, thumb=False)}
+        ok: movs r0,#0; add sp,#20; pop {{r4-r11,pc}};
+        preflight_fail: movs r0,#11; add sp,#20; pop {{r4-r11,pc}};
     '''
     # r0 result, r1 base, r2 tail size, r3 edit count: one line in Z30/WL.LOG.
     code['write_log'] = f'''
-        push {{r4-r8,lr}}; sub sp,#120; mov r4,r0; mov r5,r1; mov r6,r2; mov r7,r3;
+        push {{r4-r8,lr}}; sub sp,#128; mov r4,r0; mov r5,r1; mov r6,r2; mov r7,r3;
         add r8,sp,#56; {c('r0', strings['log_text'])}
         copy: ldrb r1,[r0],#1; cbz r1,copied; strb r1,[r8],#1; b copy;
         copied: mov r0,r4; movs r2,#4; bl hex; movs r0,#66; bl label;
         mov r0,r5; movs r2,#28; bl hex; movs r0,#84; bl label;
         mov r0,r6; movs r2,#28; bl hex; movs r0,#69; bl label;
         mov r0,r7; movs r2,#28; bl hex; movs r0,#75; bl label;
-        {c('r0', CELL)} ldr r0,[r0]; ubfx r0,r0,#0,#12; movs r2,#12; bl hex;
+        {c('r0', CELL)} ldr r0,[r0]; ubfx r0,r0,#0,#12; movs r2,#12; bl hex; movs r0,#86; bl label;
+        movw r0,#{VERSION_CODE}; movs r2,#12; bl hex;
         movs r1,#13; strb r1,[r8],#1; movs r1,#10; strb r1,[r8],#1;
         mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
         mov r0,sp; {c('r1', strings['log'])} {_n(SET_PATH)}
@@ -232,7 +298,7 @@ def sources(f, resident_id, strings, info, table):
         movs r0,#0; str r0,[sp,#48]; ldr r0,[sp,#8]; add r1,sp,#56; sub r2,r8,r1; add r3,sp,#48; {_n(FD_WRITE)}
         mov r0,sp; {_n(CLOSE)} b done;
         closefd: ldr r0,[sp,#8]; cmp r0,#0; blt done; {_n(FD_CLOSE)}
-        done: add sp,#120; pop {{r4-r8,pc}};
+        done: add sp,#128; pop {{r4-r8,pc}};
         label: movs r1,#32; strb r1,[r8],#1; strb r0,[r8],#1; movs r1,#61; strb r1,[r8],#1; bx lr;
         hex: lsr.w r1,r0,r2; and r1,r1,#15; cmp r1,#10; blo digit; adds r1,#7; digit: adds r1,#48;
         strb r1,[r8],#1; subs r2,#4; bpl hex; bx lr;
@@ -244,7 +310,9 @@ def sources(f, resident_id, strings, info, table):
         {c('r11', CELL)} ldr r0,[r11]; tst r0,#{DONE}; bne out;
         adds r0,#1; str r0,[r11]; ubfx r1,r0,#0,#12;
         cmp r1,#{START}; blo out; cmp r1,#{LIMIT}; bhs give_up;
-        sub r1,r1,#{START}; movs r2,#{EVERY}; udiv r3,r1,r2; mls r3,r3,r2,r1; cmp r3,#0; bne out;
+        cmp r1,#{RETRY_UNTIL}; bhs cadence;
+        {c('r2', UI_SERVICE_PHASE)} ldrb r2,[r2]; cmp r2,#0; beq out;
+        cadence: sub r1,r1,#{START}; movs r2,#{EVERY}; udiv r3,r1,r2; mls r3,r3,r2,r1; cmp r3,#0; bne out;
         movs r0,#0; str r0,[sp,#76]; str r0,[sp,#108];
         mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
         mov r0,sp; {c('r1', strings['path'])} {_n(SET_PATH)}
@@ -271,6 +339,7 @@ def sources(f, resident_id, strings, info, table):
         ldr r3,[sp,#60]; sub r3,r4,r3; mov r0,r4; mov r1,r7; mov r2,r8; {call('apply_relocs')}
         mov r10,#11; mov r0,r4; mov r1,r6; {call('sync')} cmp r0,#1; bne fail;
         ldr r2,[sp,#60]; sub r2,r4,r2; mov r0,r9; ldr r1,[sp,#104]; {call('apply_edits')} mov r10,r0;
+        cmp r10,#11; beq fail;
         ldr r0,[sp,#112]; ldr r1,[sp,#116]; mov r2,r4; mov r3,r6; {call('call_init')}
         cmp r10,#0; bne status; mov r10,r0; cmp r10,#0; bne status; mov r10,#1;
         status: mov r0,r10; mov r1,r4; mov r2,r6; ldr r3,[sp,#104]; {call('write_log')}
@@ -297,7 +366,6 @@ def add(plan, resident_id):
     strings = dict(path=plan.alloc(PATH), log=plan.alloc(LOG_PATH), log_text=plan.alloc(b'WL.PATCH S=\0'))
     table = plan.alloc(_crc_table())
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
-    plan.put(f['sync'], sync_shared_code(f['sync'], MAX_BODY))
     info = plan.alloc(struct.pack(f'<{len(INFO_FIELDS)}I', INIT_ABI, 4 * len(INFO_FIELDS), f['sync'] | 1,
                                   CELL, POOL_ALLOC | 1, POOL_FREE | 1))
     for name, source in sources(f, resident_id, strings, info, table).items():
@@ -305,6 +373,7 @@ def add(plan, resident_id):
     plan.edit(IMU_SITE, jump(IMU_SITE, f['stub'], 8), 'card-loader IMU trigger', expected=IMU_STOCK)
     plan.features['card_loader'] = dict(site=hex(IMU_SITE), cell=hex(CELL), path=PATH[:-1].decode(),
                                         log=LOG_PATH[:-1].decode(), resident_id=hex(resident_id),
-                                        format=FORMAT, info=hex(info), info_fields=list(INFO_FIELDS),
+                                        format=FORMAT, version=VERSION, info=hex(info),
+                                        info_fields=list(INFO_FIELDS),
                                         functions={k: hex(v) for k, v in f.items()})
     return f

@@ -23,11 +23,11 @@ from .slots import BLOCKS
 # whose build has one member puts that member straight on the root; an empty one
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
-CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'stamp', 'grain', 'nef')),
+CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef')),
               ('focus', 'Focus & display', ('trk3d', 'afcol', 'portrait')),
               ('video', 'Video', ('bitrate', 'gyro')),
               ('sound', None, ('sound',)),
-              ('lab', 'Experimental', ('freewifi', 'modules')))
+              ('lab', 'Experimental', ('modules',)))
 # Each category page keeps one page number and one title slot whatever the build holds.
 CATEGORY_PAGES = {key: 970 + i for i, key in enumerate(key for key, title, _ in CATEGORIES if title)}
 CATEGORY_TITLE_SLOTS = {key: BLOCKS['category'][0] + i for i, key in enumerate(CATEGORY_PAGES)}
@@ -120,7 +120,7 @@ def seed_record(plan, menu_object, callback, name):
         plan.edit(record, struct.pack('<I', callback | 1), name)
 
 
-def add(plan, sound=True, menu_tab=False, modules=False, freewifi=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
+def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
         build_tag='dev', resident_id=None, feature_count=None):
     if lut_sd and (wireless or bitrate or precapture_probe):
         raise ValueError('SD LUT research menu requires the independent experimental page slot')
@@ -135,7 +135,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, freewifi=False, bitrate
         raise ValueError('Wireless research menu and bitrate menu currently share one owned page slot')
     bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(menu_tab or modules or freewifi or bitrate or aspect or zebra or stamp or grain or portrait or nef or gyro or trk3d or afcol)
+    grouped = bool(menu_tab or modules or bitrate or aspect or zebra or stamp or grain or plut or portrait or nef or gyro or trk3d or afcol)
     if not (sound or grouped):
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -171,8 +171,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, freewifi=False, bitrate
     if grain:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
+    if plut:
+        sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
+                     route=sizes['route'] + 64, action=sizes['action'] + 128)
     # Research builds keep their single-purpose page inside the custom menu only.
-    present = {key for key, on in dict(modules=modules, freewifi=freewifi, bitrate=bitrate, aspect=aspect, zebra=zebra, stamp=stamp, grain=grain,
+    present = {key for key, on in dict(modules=modules, bitrate=bitrate, aspect=aspect, zebra=zebra, stamp=stamp, grain=grain, plut=plut,
                portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, sound=sound and grouped).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
@@ -264,9 +267,6 @@ def add(plan, sound=True, menu_tab=False, modules=False, freewifi=False, bitrate
         from ..modules import host as mh
         register('modules', mh, 4, prefix='module', value_slot=mh.STATUS_SLOT,
                  prepare=lambda: mh.prepare(plan, f, text_resources))
-    if freewifi:
-        from ..connect import free_wifi_ui as fw
-        register('freewifi', fw, fw.ROWS, value_slot=fw.CURRENT_SLOT)
     if bitrate:
         if lut_sd:
             from ..lut import ui as bu
@@ -309,6 +309,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, freewifi=False, bitrate
     if grain:
         from ..photo import film_grain_ui as gr
         register('grain', gr, gr.ROWS, restore=('grain_restore',))
+    if plut:
+        from ..photo import photo_lut_ui as pl
+        register('plut', pl, pl.ROWS, restore=('plut_restore',))
     if nef:
         from ..nef import ui as nu
         register('nef', nu, 3, restore=('nef_restore',))
@@ -532,8 +535,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, freewifi=False, bitrate
         else:
             module.finish(plan, f, page, ids[:-1])
     row_slots = {}
-    if freewifi:
-        row_slots[fw.PAGE_INDEX] = [(fw.TOGGLE_SLOT, fw.EMPTY_SLOT), (fw.STATUS_LABEL_SLOT, fw.CURRENT_SLOT)]
+    if plut:
+        row_slots[pl.PAGE_INDEX] = [(pl.LABEL_SLOT, pl.MARK_SLOT), (pl.STATUS_LABEL_SLOT, pl.STATUS_VAL_SLOT)]
     if grouped:
         if sound:
             category_ids['sound'] = claim_ids(1)[0]

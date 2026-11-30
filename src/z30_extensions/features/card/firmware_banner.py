@@ -27,6 +27,7 @@ ASCII, the text avoids those characters).
 import struct
 
 from ...assembly import assemble, constant as c, invoke as n, jump
+from . import loader as card_loader
 
 SITE = 0x104D075C
 EXPECTED = bytes.fromhex('062c' '58db' '254e' '4ff00005')  # cmp r4,#6; blt; ldr r6,=; mov.w r5,#0
@@ -37,7 +38,7 @@ WIDGET, SET_TEXT, BIND, ALIGN, SHOW = 0x10454210, 0x10454EFE, 0x104546C6, 0x1045
 STYLE = 47
 MAX_COMPONENTS = 3
 LINES = (
-    (0xC9C, 8, b'Wonder Lantern Z30', (72, 258, 712, 288)),
+    (0xC9C, 8, f'Wonder Lantern Z30 (Loader v{card_loader.VERSION})'.encode('ascii'), (72, 258, 712, 288)),
     (0xC9D, 9, b'(c) 2026 CaCl2 (GitHub: RealCaCl2)', (72, 288, 712, 318)),
 )
 UNSUPPORTED = set(b'$&\',<=@QY\\^_`jqw{|}~?')   # missing from the stock CJK fonts' ASCII

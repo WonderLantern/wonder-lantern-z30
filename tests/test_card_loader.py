@@ -25,7 +25,7 @@ SUCCESS = cl.SUCCESS
 class Camera:
     """Resident image in Unicorn; native calls answered in Python."""
 
-    def __init__(self, image, functions, files, pool_fail=False):
+    def __init__(self, image, functions, files, pool_fail=False, smp_ready=True, ui_phase=1):
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x10000000, CAPACITY + 0x20000)
         uc.mem_write(BASE, image[:-2])
@@ -36,9 +36,17 @@ class Camera:
         uc.mem_write(destination, image[source - BASE:source - BASE + length])
         uc.mem_map(POOL, 0x400000)
         uc.mem_map(STACK - 0x10000, 0x10000)
+        if ui_phase:
+            uc.mem_write(cl.UI_SERVICE_PHASE, bytes([ui_phase]))
+        if smp_ready:
+            uc.mem_write(cl.SMP_REGISTRY, struct.pack('<2I', 1, 1))
+            uc.mem_write(cl.SMP_REGISTRY + 20, struct.pack('<I', 3))
+            uc.mem_write(cl.CPU_COUNT, struct.pack('<I', 2))
+            uc.mem_write(cl.IPI_SLOT, struct.pack('<I', cl.IPI_HANDLER))
         self.files, self.pool_fail = files, pool_fail
         self.open_files, self.next_fd = {}, 3
         self.allocations, self.freed, self.syncs, self.log = [], [], [], b''
+        self.ipi_locked, self.ipi_stops, self.peer_ctx = False, 0, None
         self.accel = 1
         self.read_fail_at = None    # read number that fails: a card that is not ready yet
         self.reads = 0
@@ -46,11 +54,15 @@ class Camera:
             cl.MEMSET: self.memset, cl.SET_PATH: self.set_path, cl.OPEN: self.open,
             cl.READ: self.read, cl.CLOSE: self.close, cl.FD_CLOSE: self.fd_close,
             cl.FD_WRITE: self.fd_write, cl.POOL_ALLOC: self.alloc, cl.POOL_FREE: self.free,
-            functions['sync']: self.sync, cl.ACCEL_READ: lambda: self.accel,
+            cl.ACCEL_READ: lambda: self.accel,
+            cl.IPI_LOCK: self.ipi_lock, cl.IPI_CALL: self.ipi_call,
+            cl.IPI_WAIT_DONE: self.ipi_wait_done, cl.IPI_UNLOCK: self.ipi_unlock,
         }
         for address in self.services:
             uc.hook_add(UC_HOOK_CODE, self._service, begin=address, end=address)
+        uc.hook_add(UC_HOOK_CODE, self._record_sync, begin=functions['sync'], end=functions['sync'])
         self.stub = functions['stub']
+        self.peer_park = functions['peer_park']
 
     def r(self, reg):
         return self.uc.reg_read(reg)
@@ -126,9 +138,37 @@ class Camera:
         self.freed.append(self.r(UC_ARM_REG_R0))
         return 0
 
-    def sync(self):
+    def _record_sync(self, uc, address, size, user):
+        # Record the real Thumb sync(addr, size) call and let its CP15 cache ops execute.
         self.syncs.append((self.r(UC_ARM_REG_R0), self.r(UC_ARM_REG_R1)))
-        return 1
+
+    def ipi_lock(self):
+        assert not self.ipi_locked, 'nested IPI_LOCK'
+        self.ipi_locked = True
+        return 0
+
+    def ipi_call(self):
+        assert self.ipi_locked, 'IPI_CALL without IPI_LOCK'
+        fn, ctx, wait_done, run_local = (self.r(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+        assert fn == (self.peer_park | 1), hex(fn)
+        assert wait_done == 0 and run_local == 0, (wait_done, run_local)
+        self.peer_ctx = ctx
+        # Simulate the peer core entering peer_park and signalling entered=1.
+        self.uc.mem_write(ctx, struct.pack('<I', 1))
+        return 0
+
+    def ipi_wait_done(self):
+        assert self.ipi_locked and self.peer_ctx is not None
+        entered, release = struct.unpack('<2I', self.uc.mem_read(self.peer_ctx, 8))
+        assert entered == 1 and release == 1, (entered, release)
+        self.peer_ctx = None
+        self.ipi_stops += 1
+        return 0
+
+    def ipi_unlock(self):
+        assert self.ipi_locked, 'IPI_UNLOCK without IPI_LOCK'
+        self.ipi_locked = False
+        return 0
 
     def tick(self):
         self.uc.reg_write(UC_ARM_REG_SP, STACK)
@@ -244,12 +284,21 @@ class CardLoaderTests(unittest.TestCase):
             target = card.target_address(edit.address, len(edit.expected))
             self.assertEqual(cam.read_mem(target, len(edit.expected)), reference.read(target, len(edit.expected)),
                              hex(edit.address))
-        self.assertIn((base, len(self.patch.tail)), cam.syncs)
-        code_edits = [e for e in self.patch.edits if e.address < card.DRAM_END]
-        self.assertEqual(len(cam.syncs), 1 + len(code_edits))
+        self.assertEqual(cam.syncs, [(base, len(self.patch.tail))])
+        self.assertEqual(cam.ipi_stops, 1)
+        self.assertFalse(cam.ipi_locked)
+        # Also execute peer_park directly in Unicorn to verify its CP15 cache/BP ops and return.
+        ctx = STACK - 0x200
+        cam.uc.mem_write(ctx, struct.pack('<2I', 0, 1))
+        cam.uc.reg_write(UC_ARM_REG_R0, ctx)
+        cam.uc.reg_write(UC_ARM_REG_LR, BASE | 1)
+        cam.uc.emu_start(self.functions['peer_park'] | 1, BASE, count=1000)
+        self.assertEqual(struct.unpack('<2I', cam.read_mem(ctx, 8)), (1, 1))
         self.assertEqual(cam.freed, [])
         self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].startswith(b'WL.PATCH S=01 B='))
-        self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].endswith(b' K=%04X\r\n' % cl.START))
+        self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].endswith(b' K=%04X V=%04X\r\n' % (cl.START, cl.VERSION_CODE)))
+        self.assertEqual(self.resident.report['features']['card_loader']['version'], cl.VERSION)
+        self.assertIn(f'Loader v{cl.VERSION}', self.resident.report['features']['firmware_banner']['lines'][0])
         self.run_ticks(cam, 3)                              # done: later ticks do nothing
         self.assertEqual(cam.cell(), state)
 
@@ -424,6 +473,40 @@ class CardLoaderTests(unittest.TestCase):
         patch = card.parse(self.blob)
         patch.init = [len(patch.tail)]
         self.expect_failure(card.pack(patch), 8)
+
+    def test_smp_preflight_failure_writes_nothing(self):
+        cam = self.camera(self.blob, smp_ready=False)
+        before = cam.read_mem(0xCC400000 + 0x20000, card.DRAM_END - BASE)
+        ram = cam.read_mem(card.RAM_LO, card.RAM_HI - card.RAM_LO)
+        self.run_ticks(cam, cl.START)
+        self.assertEqual(cam.cell(), cl.DONE | (11 << 8), hex(cam.cell()))
+        self.assertEqual(cam.read_mem(0xCC400000 + 0x20000, card.DRAM_END - BASE), before)
+        cell = cl.CELL - card.RAM_LO
+        after = cam.read_mem(card.RAM_LO, card.RAM_HI - card.RAM_LO)
+        self.assertTrue(after[:cell] == ram[:cell] and after[cell + 4:] == ram[cell + 4:])
+        self.assertEqual(cam.ipi_stops, 0)
+        self.assertFalse(cam.ipi_locked)
+        self.assertEqual(cam.freed, [a for a, _ in cam.allocations])
+        self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].startswith(b'WL.PATCH S=0B B=00000000'))
+
+    def test_waits_for_ui_service_phase_before_opening(self):
+        # While UI_SERVICE_PHASE is 0 (early cold boot), OPEN is deferred until UI comes up.
+        cam = self.camera(self.blob, ui_phase=0)
+        self.run_ticks(cam, cl.START + cl.EVERY)
+        self.assertEqual(cam.cell(), cl.START + cl.EVERY)
+        self.assertEqual(cam.allocations, [])
+        self.assertNotIn('A:\\Z30\\WL.LOG', cam.files)
+        cam.uc.mem_write(cl.UI_SERVICE_PHASE, bytes([1]))
+        self.run_ticks(cam, cl.EVERY)
+        state = cam.cell()
+        self.assertEqual(state & 0xFFFF, cl.DONE | (1 << 8), hex(state))
+        self.assertIn(b' K=%04X' % (cl.START + 2 * cl.EVERY), cam.files['A:\\Z30\\WL.LOG'])
+        # If UI_SERVICE_PHASE stays 0 (unusual boot mode), it still falls back at RETRY_UNTIL.
+        fallback = self.camera(self.blob, ui_phase=0)
+        self.run_ticks(fallback, cl.RETRY_UNTIL - 1)
+        self.assertEqual(fallback.allocations, [])
+        self.run_ticks(fallback, 1)
+        self.assertEqual(fallback.cell() & 0xFFFF, cl.DONE | (1 << 8))
 
 
 class ReferenceMemory:
