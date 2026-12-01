@@ -16,6 +16,9 @@ STOCK_SLOTS = frozenset((*range(14), *range(20, 25), 26, 30, 31, 40, 59, 70, *ra
 BLOCKS = dict(sound_group=(117, 1), zebra=(118, 8), stamp=(126, 19), sound=(145, 28),
               nef=(178, 9), modules=(216, 8), video=(224, 11), aspect=(235, 17), portrait=(200, 11), gyro=(41, 13), trk3d=(60, 9), afcol=(32, 7),
               grain=(90, 9), plut=(54, 5), plut_st=(14, 2),
+              # Experimental Fn zebra key page (fn_zebra): no free run of 9 is left, so its
+              # labels, marks, title/root and current value take four small free runs.
+              fnkey=(16, 3), fnkey2=(27, 3), fnkey3=(75, 2), fnkey4=(115, 1),
               category=(173, 4),  # one title per category page (menu_framework.CATEGORIES)
               # The status page: title, root value, 4 labels, 4 values (menu_framework.STATUS_SLOTS).
               status=(211, 4), status2=(252, 4), status3=(187, 2))
