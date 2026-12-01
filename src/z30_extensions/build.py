@@ -7,14 +7,14 @@ from .platform.z30_120 import BASE
 
 PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'portrait-ui',
-           'gyro-evr', '3d-tracking', 'af-frame-colour', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'photo-lut', 'fn-zebra')
-LEGACY_PRESETS = ('modular',)
+           'gyro-evr', '3d-tracking', 'af-frame-colour', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+           'battery-percent')
+LEGACY_PRESETS = ('modular', 'fn-zebra')
 FEATURE_ORDER = ('liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
-                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'fn-zebra', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
+                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent')
-EXPERIMENTAL_FEATURES = ('battery-percent', 'photo-lut', 'fn-zebra')  # opt-in builds, not part of full
+EXPERIMENTAL_FEATURES = ('battery-percent',)  # opt-in builds, not part of full
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
 NEF_COMPRESSION_FEATURES = ('nef-menu',) + NEF_FIXED_FEATURES
 FULL_FEATURES = tuple(name for name in FEATURE_ORDER
@@ -22,7 +22,7 @@ FULL_FEATURES = tuple(name for name in FEATURE_ORDER
 MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
-MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'fn-zebra', 'photo-lut', 'date-stamp', 'portrait-ui', 'nef-menu',
+MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'date-stamp', 'portrait-ui', 'nef-menu',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'film-grain')
 
 
@@ -39,6 +39,8 @@ def resolve_presets(preset='full'):
             features.update(FULL_FEATURES)
         elif name == 'modular':
             features.update(MODULAR_FEATURES)
+        elif name == 'fn-zebra':
+            features.add('photo-zebra')
         else:
             features.add(name)
     # A fixed NEF preset chosen with full replaces the menu that full brings.
@@ -46,9 +48,6 @@ def resolve_presets(preset='full'):
         features.discard('nef-menu')
     if sum(name in features for name in NEF_COMPRESSION_FEATURES) > 1:
         raise ValueError('Select only one NEF compression preset')
-    # fn-zebra toggles the photo-zebra switch, so it brings that preset along.
-    if 'fn-zebra' in features:
-        features.add('photo-zebra')
     return list(dict.fromkeys(selected)), [f for f in FEATURE_ORDER if f in features]
 
 
@@ -131,7 +130,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if menu_tab or module_host or 'shutter-sound' in features or any(name in features for name in MENU_FEATURES):
         from .features.menu.framework import add
         add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host, bitrate='bitrate-slowmo-uncap' in features,
-            zebra='photo-zebra' in features, fnkey='fn-zebra' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
+            zebra='photo-zebra' in features, fnkey='photo-zebra' in features, imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
             grain='film-grain' in features, plut='photo-lut' in features,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
@@ -151,9 +150,12 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'photo-zebra' in features:
         from .features.photo.zebra import add
         add(plan)
-    if 'fn-zebra' in features:
-        # After the framework (its page) and photo-zebra (the switch it toggles).
-        from .features.photo.fn_zebra import add
+        # Also adds "Highlight display" to the stock f2 Fn1 / Fn2 function lists to toggle photo zebra.
+        from .features.photo.fn_zebra import add as add_fn_zebra
+        add_fn_zebra(plan)
+    if 'imenu-page2' in features:
+        # After the framework: its state block holds the page flag and the page-2 items.
+        from .features.photo.imenu_page2 import add
         add(plan)
     if 'wifi-5ghz' in features:
         from .features.connect.wifi_5ghz import add
@@ -214,6 +216,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if face_hook:
         from .features.modules.face_hook import add
         add(plan)
+    # Images registered by features (menu tab icon, i-menu items) and their one lookup hook.
+    from .features.menu.images import install as install_images
+    install_images(plan)
     if card:
         for address, expected in VIDEO_STOCK_WINDOWS:
             for edit in plan.edits:

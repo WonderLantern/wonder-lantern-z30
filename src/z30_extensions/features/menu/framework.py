@@ -23,7 +23,7 @@ from .slots import BLOCKS
 # whose build has one member puts that member straight on the root; an empty one
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
-CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'fnkey', 'plut', 'stamp', 'grain', 'nef')),
+CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef')),
               ('focus', 'Focus & display', ('trk3d', 'afcol', 'portrait')),
               ('video', 'Video', ('bitrate', 'gyro')),
               ('sound', None, ('sound',)),
@@ -120,7 +120,7 @@ def seed_record(plan, menu_object, callback, name):
         plan.edit(record, struct.pack('<I', callback | 1), name)
 
 
-def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, fnkey=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
+def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
         build_tag='dev', resident_id=None, feature_count=None):
     if lut_sd and (wireless or bitrate or precapture_probe):
         raise ValueError('SD LUT research menu requires the independent experimental page slot')
@@ -135,7 +135,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         raise ValueError('Wireless research menu and bitrate menu currently share one owned page slot')
     bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(menu_tab or modules or bitrate or aspect or zebra or fnkey or stamp or grain or plut or portrait or nef or gyro or trk3d or afcol)
+    grouped = bool(menu_tab or modules or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or portrait or nef or gyro or trk3d or afcol)
     if not (sound or grouped):
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -156,9 +156,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
     sizes['dismiss_error'] = 96
     sizes['page_return'] = 96
     sizes['touch_page'] = 48
+    from . import config_store
     if sound:
         sizes.update(shutter_sound.SIZES)
     sizes = {name: sizes[name] for name in SLOT_ORDER if name in sizes}
+    sizes.update(config_store.SIZES)
     if aspect:
         sizes.update(ensure=1024, getter=512, route=448, row=384)
     if grouped:
@@ -177,6 +179,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
     if fnkey:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
+    if imenu:
+        sizes.update(ensure=sizes['ensure'] + 32)
     # Research builds keep their single-purpose page inside the custom menu only.
     present = {key for key, on in dict(modules=modules, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut,
                portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, sound=sound and grouped).items() if on}
@@ -254,7 +258,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
     # control IDs, root row and all native routing derive from this list.
     pages = []
     popup_offset = POPUP_OFFSET if sound else PLAIN_POPUP_OFFSET
-    allocation_size = NEW_SIZE if sound else popup_offset + 44
+    cfg_buf_offset = NEW_SIZE if sound else popup_offset + 44
+    allocation_size = cfg_buf_offset + config_store.BUF_BYTES
+    cfg_paths = config_store.prepare(plan)
     def register(key, module, rows, prefix=None, restore=(), value_slot=None, prepare=None, **options):
         nonlocal allocation_size
         declare(module.PAGE_INDEX)
@@ -304,8 +310,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         from ..photo import zebra_ui as zu
         register('zebra', zu, 2, restore=('zebra_restore',))
     if fnkey:
-        # Experimental: which Fn button toggles the zebra switch (photo/fn_zebra.py).
-        # Its title uses stock-font characters only, so no feature_labels entry.
+        # Experimental: which Fn button carries "Highlight display" (photo/fn_zebra.py). The
+        # choice lives in the stock f2 lists; this page only holds the state and WL-FNKEY.CFG,
+        # so it is in no category and no menu row opens it.
         from ..photo import fn_zebra as fk
         register('fnkey', fk, fk.ROWS, restore=('fnkey_restore',))
     if portrait:
@@ -334,6 +341,14 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         # Also a direct photo-menu row and a row of the focus category.
         from ..photo import af_frame_colour_ui as au_col
         register('afcol', au_col, au_col.ROWS, restore=('afcol_restore',))
+    # State-only blocks: no page, only bytes after the pages and a restore call in ensure.
+    states = []
+    if imenu:
+        # Experimental: the i menu's second page (photo/imenu_page2.py).
+        from ..photo import imenu_page2 as ip
+        states.append(ip.prepare_state(plan, f, allocation_size,
+                                       items=ip.built_items(aspect=aspect, grain=grain, plut=plut, stamp=stamp)))
+        allocation_size = states[-1]['allocation_size']
     by_key = {page['key']: page for page in pages}
     # Scan stock row IDs now: direct rows need theirs before the row hook assembles.
     used = set()
@@ -392,11 +407,13 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         if modules and 'root_row' in by_key.get('modules', {}):
             plan.features['module_host']['root_row'] = by_key['modules']['root_row']
     codes = shutter_sound.code(plan, f, parts, anchor_table) if sound else {}
+    codes.update(config_store.code(f, cfg_paths, cfg_buf_offset))
     from .ui import ui_code
     fragments = shutter_sound.fragments(f, strings, parts, child_templates, group) if sound else None
     codes.update(ui_code(f, strings, errors, anchor_table, template, child_templates, pages,
                          sidebar_parent=setup_parent, group=group, sound=fragments,
-                         popup_offset=popup_offset, allocation_size=NEW_SIZE if sound else popup_offset + 44,
+                         popup_offset=popup_offset, allocation_size=cfg_buf_offset + config_store.BUF_BYTES,
+                         states=states,
                          ensure_root=menu_tab))
     c = constant
     call = lambda name: invoke(f[name])

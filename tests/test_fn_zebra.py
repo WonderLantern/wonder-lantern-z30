@@ -1,11 +1,14 @@
-"""Fn zebra key (fn-zebra, experimental): presets, page registration and an offline
-run of both Fn press handlers, stock against patched (Unicorn, optional).
+"""fn-zebra (experimental): "Highlight display" as a Fn1 / Fn2 function in the stock
+f2 lists. Presets and tables, an offline run of both Fn press handlers stock against
+patched, and the stock-list choice end to end (Unicorn, optional). The list drawing,
+keys and f2 overview are checked in QEMU (tools/probe_fn_list_qemu.py,
+tools/probe_fn_row_qemu.py).
 
 A press is taken only in photo mode, with the stock function of that button None
-and the extension page set to that button; then the zebra switch flips, 0x1182 is
-nudged like the zebra page does, the switch is saved and the handler returns 0
-without any stock call. Every other case must make the same calls with the same
-arguments and return the same value as the unmodified handler.
+and the record naming that button; then the zebra switch flips, 0x1182 is nudged
+like the zebra page does, the switch is saved and the handler returns 0 without any
+stock call. Every other case must make the same calls with the same arguments and
+return the same value as the unmodified handler.
 """
 import itertools
 import struct
@@ -30,13 +33,13 @@ except ImportError:  # pragma: no cover
 
 class PresetTest(unittest.TestCase):
     def test_experimental_and_brings_photo_zebra(self):
-        self.assertNotIn('fn-zebra', FULL_FEATURES)
-        self.assertIn('fn-zebra', resolve_presets(['full', 'fn-zebra'])[1])
-        self.assertEqual(resolve_presets('fn-zebra')[1], ['photo-zebra', 'fn-zebra'])
+        self.assertIn('photo-zebra', FULL_FEATURES)
+        self.assertEqual(resolve_presets('fn-zebra')[1], ['photo-zebra'])
+        self.assertEqual(resolve_presets(['full', 'fn-zebra'])[1], resolve_presets('full')[1])
 
-    def test_page_sits_in_the_photo_category(self):
+    def test_the_choice_lives_in_the_stock_lists_not_in_the_extension_menu(self):
         from z30_extensions.features.menu.framework import CATEGORIES
-        self.assertIn('fnkey', dict((key, members) for key, _, members in CATEGORIES)['photo'])
+        self.assertFalse(any('fnkey' in members for _, _, members in CATEGORIES))
 
     def test_slots_are_owned_and_rows_fit(self):
         from z30_extensions.features.menu.slots import BLOCKS, STOCK_SLOTS
@@ -46,6 +49,22 @@ class PresetTest(unittest.TestCase):
                  for base, size in [BLOCKS[name]] for s in range(base, base + size)}
         self.assertEqual(sorted(slots), sorted(owned))
         self.assertFalse(STOCK_SLOTS & owned)
+
+
+class Image:
+    """Reads a composed image by runtime address (scatter RAM maps back to its source)."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def read(self, address, size):
+        source, destination, length, _ = SCATTER
+        if destination <= address < destination + length:
+            address = source + address - destination
+        return self.data[address - BASE:address - BASE + size]
+
+    def words(self, address, count):
+        return struct.unpack(f'<{count}I', self.read(address, count * 4))
 
 
 GET, SET = fz.GET, fz.SET
@@ -137,20 +156,46 @@ class HandlerTest(unittest.TestCase):
         cls.patched = Machine(cls.image, services)
 
     def test_report(self):
-        handlers = self.report['features']['fn_zebra']['handlers']
-        self.assertEqual([h['site'] for h in handlers], ['0x1036938c', '0x103693ee'])
-        self.assertFalse(self.report['features']['fn_zebra']['stock_setting_written'])
+        feature = self.report['features']['fn_zebra']
+        self.assertEqual([h['site'] for h in feature['handlers']], ['0x1036938c', '0x103693ee'])
+        self.assertFalse(feature['stock_setting_written'])
+
+    def test_tables(self):
+        im = Image(self.image)
+        feature = self.report['features']['fn_zebra']
+        ids = [int(r['control_id'], 16) for r in feature['rows']]
+        for b, ident, row in zip(fz.BUTTONS, ids, feature['rows']):
+            obj = im.words(0xC1832D24 + b['page'] * 44, 11)
+            header = im.words(obj[10], 7)
+            self.assertEqual(header[5] & 0xFFFF, 43)
+            control = struct.unpack('<7I', im.read(header[3] + 42 * 28, 28))
+            self.assertEqual((control[0], control[5], control[6]), (fz.HIGHLIGHT_TEXT, fz.HIGHLIGHT_ICON, ident))
+            info = int(row['info'], 16)
+            self.assertEqual(im.read(info, 42 * 20), im.read(b['info'], 42 * 20))
+            self.assertEqual(struct.unpack('<2H', im.read(info + 42 * 20 + 16, 4))[0], fz.NEW_SCREEN)
+        steps = int(feature['steps'], 16)
+        row = lambda base, i: struct.unpack('<Hhh', im.read(steps + base + i * 6, 6))
+        for base, ident in ((0, ids[0]), (fz.STOCK_ROWS * 6, ids[1])):
+            self.assertEqual(row(base, 41)[1:], (-1, 1))     # None: down to the new row
+            self.assertEqual(row(base, 42), (ident, -1, 2))  # new row: up to None, down wraps to row 1
+            self.assertEqual(row(base, 1)[1:], (-2, 1))      # row 1: up wraps to the new row
+        names = int(feature['names'], 16)
+        self.assertEqual(struct.unpack('<3I', im.read(names + 47 * 12, 12)),
+                         (fz.PSEUDO, fz.HIGHLIGHT_TEXT, fz.HIGHLIGHT_ICON))
+        for screens in feature['screens']:
+            self.assertEqual([struct.unpack('<2I', im.read(int(screens, 16) + i * 8, 8)) for i in range(7)],
+                             [(i, 7 * i) for i in range(7)])
 
     def test_every_case_matches_stock_or_is_taken(self):
         taken = passed = 0
         for handler, mode, function, choice, zebra, highlight in itertools.product(
-                fz.HANDLERS, (0, 1), (0, 1, 9, 0x19, 0x4D), (None, 0, 1, 2, 3), (None, 0, 1), (0, 1, 2, 5)):
+                fz.BUTTONS, (0, 1), (0, 1, 9, 0x19, 0x4D), (None, 0, 1, 2, 3), (None, 0, 1), (0, 1, 2, 5)):
             button = handler['button']
-            photo_key, movie_key = handler['keys']
+            photo_key, movie_key = handler['key'], handler['key'] + 0x2F
             for action in ((0x0B, 0xB0) if button == 1 else (0x28, 0xB1)):
                 settings = {photo_key: function, movie_key: function, 0x1182: highlight,
                             photo_key + 1: 2, movie_key + 1: 2}
-                case = (handler['site'], action, mode, settings, choice, zebra)
+                case = (handler['press'], action, mode, settings, choice, zebra)
                 result, calls, switch = self.patched.run(*case)
                 if mode == 0 and function == 0 and choice == button:
                     expected_calls = [('ensure',)]
@@ -201,36 +246,47 @@ class EndToEndTest(unittest.TestCase):
             fixture.u.hook_add(UC_HOOK_CODE, stock_callee, begin=address, end=address)
         return fixture
 
-    def test_choose_fn2_then_press_toggles_and_both_settings_survive_a_restart(self):
-        files, properties = {}, {0x1144: 0, 0x1141: 9, 0x1182: 1}
+    def test_choose_in_the_stock_list_press_restart_and_clear(self):
+        files, properties = {}, {0x1144: 9, 0x1141: 9, 0x1182: 1}
         fixture = self.fixture(files, properties)
-        framework = self.report['features']['menu_framework']
-        page = fixture.state + framework['page_offsets'][str(fz.PAGE_INDEX)]
-        fixture.u.mem_write(page + 22, struct.pack('<2H', 2, 0))   # row 2: Fn2
-        # OK on a feature-page row goes through the framework's route hook (page, event).
-        fixture.call(int(framework['functions']['route'], 16), (page, 0x25B))
-        self.assertIn('A:\\WL-FNKEY.CFG', files)
+        feature = self.report['features']['fn_zebra']
+        shadow = int(feature['functions']['fn_key_shadow'], 16)
+        record = self.report['features']['fn_zebra_control']['state_offset']
         zebra = self.report['features']['photo_zebra_control']['state_offset']
-        self.assertEqual(fixture.word(zebra), 0)
+        # OK on the new Fn2 row: the stock None row runs (Fn2 -> 0), then the record and its file.
+        from z30_extensions.host.config import CFG_CAMERA_PATH, unpack_config
+        fixture.call(int(feature['rows'][1]['choose'], 16))
+        self.assertEqual((properties[0x1144], fixture.word(record)), (0, 2))
+        self.assertIn(CFG_CAMERA_PATH, files)
+        self.assertIn(fz.MAGIC, unpack_config(files[CFG_CAMERA_PATH]))
+        self.assertEqual((fixture.call(shadow, (0x1144,)), fixture.call(shadow, (0x1141,))), (1, 0))
         # Fn2 press in photo mode: taken, the switch flips and is saved, 0x1182 ends as it was.
         fixture.u.mem_write(fz.MODE + 0x44, b'\0')
-        self.assertEqual(fixture.call(fz.HANDLERS[1]['site'], (0x28,)), 0)
+        self.assertEqual(fixture.call(fz.BUTTONS[1]['press'], (0x28,)), 0)
         self.assertEqual(fixture.word(zebra), 1)
-        self.assertIn('A:\\WL-ZEBRA.CFG', files)
+        recs = unpack_config(files[CFG_CAMERA_PATH])
+        self.assertIn(fz.MAGIC, recs)
+        self.assertIn(0x315A4C57, recs)  # WLZ1 (photo-zebra)
         self.assertEqual(properties[0x1182], 1)
         # Fn1 has a stock function: the press goes to the stock handler and the switch stays.
         # (0x1036925E reads the setting through the modelled store; 9 asks for the timer reset.)
-        fixture.call(fz.HANDLERS[0]['site'], (0x0B,))
+        fixture.call(fz.BUTTONS[0]['press'], (0x0B,))
         self.assertEqual(fixture.word(zebra), 1)
         self.assertEqual(fixture.stock_calls, [0x10368402])
-        # A fresh boot restores both choices on the first press.
-        again = self.fixture(dict(files), dict(properties))
-        state = again.state
-        self.assertEqual(again.word(self.report['features']['fn_zebra_control']['state_offset']), 2)
-        self.assertEqual(again.word(zebra), 1)
+        # A fresh boot restores both on the first press.
+        props = dict(properties)
+        again = self.fixture(dict(files), props)
+        self.assertEqual((again.word(record), again.word(zebra)), (2, 1))
         again.u.mem_write(fz.MODE + 0x44, b'\0')
-        self.assertEqual(again.call(fz.HANDLERS[1]['site'], (0x28,)), 0)
-        self.assertEqual((again.state, again.word(zebra)), (state, 0))
+        self.assertEqual(again.call(fz.BUTTONS[1]['press'], (0x28,)), 0)
+        self.assertEqual(again.word(zebra), 0)
+        # A stock function chosen for Fn2 (its AF-ON row, 0x103D92F8) clears the record and its file.
+        saved = dict(again.files)
+        again.call(0x103D92F8)
+        self.assertEqual((props[0x1144], again.word(record), again.call(shadow, (0x1144,))), (9, 0, 0))
+        self.assertNotEqual(again.files[CFG_CAMERA_PATH], saved[CFG_CAMERA_PATH])
+        third = self.fixture(dict(again.files), {0x1144: 0, 0x1141: 9, 0x1182: 1})
+        self.assertEqual(third.word(record), 0)
 
 
 if __name__ == '__main__':

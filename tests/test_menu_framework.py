@@ -82,11 +82,11 @@ class MenuFrameworkTests(unittest.TestCase):
         from z30_extensions.features.menu.layout import MAX_ROWS
         menu = self.build('full')['features']['menu_framework']
         self.assertEqual([c['key'] for c in menu['menu_categories']],
-                         ['status', 'photo', 'focus', 'video', 'sound', 'freewifi'])
-        self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 971, 972, 962, 976])
+                         ['status', 'photo', 'focus', 'video', 'sound'])
+        self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
-        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
-                                                             'gyro', 'trk3d', 'afcol', 'sound', 'status', 'freewifi']))
+        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
+                                                             'gyro', 'trk3d', 'afcol', 'sound', 'status']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):
@@ -94,11 +94,11 @@ class MenuFrameworkTests(unittest.TestCase):
         for index, page in menu['pages'].items():
             self.assertLessEqual(page['count'], MAX_ROWS, index)
         root = menu['pages']['955']
-        self.assertEqual(root['count'], 6)
+        self.assertEqual(root['count'], 5)
         # Category rows run the label to the right edge; the status and sound rows keep a value column.
-        self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, False, False])
+        self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, False])
         photo = menu['pages']['970']
-        self.assertEqual(photo['count'], 5)   # aspect, zebra, date stamp, film grain, NEF
+        self.assertEqual(photo['count'], 6)   # aspect, zebra, photo LUT, date stamp, film grain, NEF
         self.assertTrue(photo['back_icon'])
         self.assertEqual(photo['title_index'], menu['category_pages']['photo']['title_slot'])
         self.assertTrue(all(r[0] < r[2] for r in photo['value_rectangles']))
@@ -120,7 +120,7 @@ class MenuFrameworkTests(unittest.TestCase):
                                                           page_index=STATUS_INDEX))
         # Information only: four rows, none opens a page. Flash builds: the build tag defaults to 'dev'.
         self.assertEqual(status['rows'], ['card', 'version', 'features', 'settings'])
-        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', 17))
+        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', 19))
         self.assertEqual(menu['pages'][str(STATUS_INDEX)]['count'], 4)
         self.assertFalse(any(step['page'] == STATUS_INDEX for path in menu['menu_paths'].values() for step in path))
         self.assertEqual(len(set(STATUS_SLOTS)), 10)
@@ -150,10 +150,13 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertEqual(tab['root_events'], ['0x256', '0x25b', '0x26f', '0x27e'])
         names = [e['name'] for e in report['edits']]
         tab_names = [n for n in names if n.startswith('Menu tab')]
-        self.assertEqual(len(tab_names), 10)
-        for name in ('Menu tab: last-tab store clamp', 'Menu tab: image lookup with the tab icon',
+        self.assertEqual(len(tab_names), 9)
+        for name in ('Menu tab: last-tab store clamp',
                      'Menu tab: icon sets with the tab icon', 'Menu tab: strip beside the tab bar'):
             self.assertIn(name, tab_names)
+        # The tab icon is served by the shared image hook (images.py), registered first.
+        self.assertIn('Images: lookup with our images', names)
+        self.assertEqual(report['features']['images']['first_image'], '0x15e6')
         # The tab replaces the setup-menu row; the root is a top-level page.
         self.assertNotIn('Settings row count with the extension entry', names)
         self.assertIn('Settings row count with the extension entry', [e['name'] for e in plain['edits']])
