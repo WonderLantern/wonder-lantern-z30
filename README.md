@@ -231,7 +231,7 @@ SD 卡根目录/
 | [扩展菜单框架](docs/menu-framework.md) | 框架与快门声音分离、分类根页、状态页、第 8 个标签；布局方案见 [menu-layout](docs/menu-layout.md) |
 | [取景就绪提示](docs/ready-banner.md) | 卡文件加载后的取景提示、图像对齐要求 |
 | [NOR 引导区读取](docs/nor-dump.md) | 在 `ptp_xfer` 上加只读窗口读 `0x10000000..0x1001FFFF`，为找 `SAPP` 式恢复通道准备 |
-| [引导区与 SAPP 恢复通道](docs/z30-sapp-bootloader.md) | 实机逆出：触发位 `0x0428201C` bit 9、`A:\SAPP*.BIN`、16 字节尾部（Device 3 / Model 10）、加载与跳转 |
+| 引导区与 SAPP 恢复通道（已移至独立仓库 `z30-sapp` 的 `docs/BOOTLOADER.md`） | 实机逆出：触发位 `0x0428201C` bit 9、`A:\SAPP*.BIN`、16 字节尾部（Device 3 / Model 10）、加载与跳转 |
 | 各功能专题 | 见“功能一览”中的链接 |
 | [许可与第三方说明](THIRD_PARTY_NOTICES.md) | 按文件划分的许可证与资源来源 |
 

@@ -7,7 +7,7 @@ new code and no writes.
 
 The point of this tool is the diff: take a snapshot while idle, take another
 while a button is held, and every word that changed is a candidate for that
-button's state.  See docs/z30-sapp-bootloader.md for why the SAPP key
+button's state.  See docs/BOOTLOADER.md in the z30-sapp repo for why the SAPP key
 combination cannot be read out of the firmware statically.
 
 Usage:

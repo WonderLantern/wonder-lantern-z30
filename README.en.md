@@ -231,7 +231,7 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | [Extension menu framework](docs/menu-framework.md) | Framework split from the shutter sound, category root page, Status page, eighth tab; layout plan in [menu-layout](docs/menu-layout.md) |
 | [Ready banner](docs/ready-banner.md) | Live-view banner after the card file loads, image alignment rule |
 | [NOR boot region read-out](docs/nor-dump.md) | A read-only window on `0x10000000..0x1001FFFF` inside `ptp_xfer`, the groundwork for a `SAPP`-style recovery path |
-| [Boot region and the SAPP recovery path](docs/z30-sapp-bootloader.md) | Recovered from hardware: strap `0x0428201C` bit 9, `A:\SAPP*.BIN`, the 16-byte trailer (Device 3 / Model 10), load and jump |
+| Boot region and the SAPP recovery path (moved to the separate `z30-sapp` repo, `docs/BOOTLOADER.md`) | Recovered from hardware: strap `0x0428201C` bit 9, `A:\SAPP*.BIN`, the 16-byte trailer (Device 3 / Model 10), load and jump |
 | Feature documents | Linked from the feature table |
 | [Licenses and third-party notices](THIRD_PARTY_NOTICES.md) | Per-file licenses and asset sources |
 
