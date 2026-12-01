@@ -29,4 +29,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "z30_extensions" = ["gui_page.html"]
-"z30_extensions.platform" = ["z30_120_zero_samples.json", "z30_120_fonts.json", "z30_120_extra_glyphs.json", "menu_tab_icon_*.png", "menu_tab_strip.png"]
+"z30_extensions.platform" = ["z30_120_zero_samples.json", "z30_120_fonts.json", "z30_120_extra_glyphs.json", "menu_tab_icon_*.png", "menu_tab_strip.png", "imenu_icon_*.png"]

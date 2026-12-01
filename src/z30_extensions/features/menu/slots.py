@@ -19,6 +19,8 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 8), stamp=(126, 19), sound=(145,
               # Experimental Fn zebra key page (fn_zebra): no free run of 9 is left, so its
               # labels, marks, title/root and current value take four small free runs.
               fnkey=(16, 3), fnkey2=(27, 3), fnkey3=(75, 2), fnkey4=(115, 1),
+              # i-menu page 2 extension items (photo/imenu_page2.py): one label each.
+              imenu=(19, 1), imenu2=(25, 1), imenu3=(39, 1), imenu4=(69, 1),
               category=(173, 4),  # one title per category page (menu_framework.CATEGORIES)
               # The status page: title, root value, 4 labels, 4 values (menu_framework.STATUS_SLOTS).
               status=(211, 4), status2=(252, 4), status3=(187, 2))

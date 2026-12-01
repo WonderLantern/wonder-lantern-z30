@@ -15,7 +15,7 @@ AREA_KEY = 0x501
 CAPTURE_AREA_KEY = 0x189E  # Derived state; never substitute for the user setting.
 NAMES = ('OFF (stock)', '4:3', '5:4', '2:1', '2.35:1', '2.39:1', '65:24 XPAN')
 SPANS = ((0x11571DDC, 120), (0x115A4D4C, 0x1E0))
-SIZES = dict(aspect_get=96, aspect_labels=384, aspect_open=160, aspect_action=512,
+SIZES = dict(aspect_get=96, aspect_labels=384, aspect_open=160, aspect_action=512, aspect_select=448,
              aspect_save=640, aspect_restore=640, aspect_close=128,
              aspect_translate=256, aspect_file_guard=128, aspect_index=160, aspect_trim=160, aspect_trim_alternate=192,
              aspect_grid=384, aspect_grid_original=64, aspect_sync=256, aspect_output_data=160,
@@ -155,6 +155,26 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
         rollback:str r7,[r6];str r9,[r6,#8];dmb ish;b done;
         root:mov r0,r4;{call('page_return')}
         done:movs r0,#0;add sp,#4;pop {{r4-r9,pc}};'''
+    # aspect_select(profile 0-6) -> 1 when the profile is in effect, 0 when refused (movie
+    # mode, no state, the area setter failed). The selection core of aspect_action without
+    # the page: for callers outside the menu (the i-menu item of imenu-page2). A failed
+    # save keeps the selection, as the page does (it only shows the error).
+    codes['aspect_select'] = f'''push {{r4-r9,lr}};sub sp,#4;mov r5,r0;movs r4,#0;cmp r5,#6;bhi done;
+        {c('r0',0x188c)}{n(0x101993de)}cmp r0,#0;bne done;
+        {call('aspect_get')}cmp r0,#0;beq done;mov r6,r0;ldr r7,[r6];ldr r9,[r6,#8];
+        cmp r5,#0;beq disable;cmp r7,#0;bne area;
+        {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,#4;bhi zero;cmp r0,#1;beq zero;cmp r0,#3;bne prior;
+        zero:movs r0,#0;prior:str r0,[r6,#8];
+        area:movs r8,#2;b set_area;
+        disable:cmp r7,#0;beq ok;ldr r8,[r6,#8];cmp r8,#4;bhi fallback;cmp r8,#1;beq fallback;cmp r8,#3;bne set_area;
+        fallback:movs r8,#0;
+        set_area:str r5,[r6];dmb ish;
+        {c('r0',AREA_KEY)}mov r1,r8;{n(0x10465990)}cmp r0,#1;bne rollback;
+        {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,r8;bne rollback;
+        {call('aspect_save')}
+        ok:movs r4,#1;b done;
+        rollback:str r7,[r6];str r9,[r6,#8];dmb ish;
+        done:mov r0,r4;add sp,#4;pop {{r4-r9,pc}};'''
     # Pure address translation to immutable per-profile tables. No ROM/RAM
     # geometry table is edited when the user changes the selected profile.
     codes['aspect_translate'] = f'''push {{r4-r6,lr}};mov r4,r0;{call('aspect_get')}

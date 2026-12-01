@@ -26,7 +26,7 @@ def list_top(page_offset, state='r0'):
 
 
 def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(), sidebar_parent=None,
-            group=None, sound=None, popup_offset=None, allocation_size=None, ensure_root=False):
+            group=None, sound=None, popup_offset=None, allocation_size=None, ensure_root=False, states=()):
     """Code of the framework functions.
 
     sound: sound_ui.SoundFragments or None. popup_offset / allocation_size:
@@ -75,6 +75,10 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
                 {invoke(f[fn+'_open'])}b done;not_{key}_row:""")
         if 'root_row' in page:   # native-only pages (no custom root row) open from their stock menu row
             action_extra = f"cmp r5,#{page['root_row']};bne not_{key}_root;{parent}{invoke(f[fn+'_open'])}b done;not_{key}_root:" + action_extra
+    # State-only blocks (no page) sit after the pages; their restore runs with the pages'.
+    for state in states:
+        allocation_size = state['allocation_size']
+        page_restore += ''.join(invoke(address) for address in state['restore'])
     c = constant
     def call(name): return invoke(f[name])
     native = lambda address: invoke(address, thumb=address != 0x10199bdc)

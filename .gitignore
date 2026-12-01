@@ -10,6 +10,8 @@
 *.rom
 *.ROM
 *.patch.json
+*.PATCH
+/boot.json
 *.zmod
 *.ZMOD
 *.elf
@@ -23,9 +25,10 @@
 *.JPG
 *.jpeg
 *.png
-# Build inputs drawn by tools/build_tab_icon.py.
+# Build inputs drawn by tools/build_tab_icon.py and tools/build_imenu_icons.py.
 !/src/z30_extensions/platform/menu_tab_icon_*.png
 !/src/z30_extensions/platform/menu_tab_strip.png
+!/src/z30_extensions/platform/imenu_icon_*.png
 # Screenshots for the GUI packaging tutorial (docs/gui-tutorial.md).
 !/docs/images/gui-tutorial/*.png
 # Screenshots for the shutter sound tutorial (docs/shutter-sound-tutorial.md).

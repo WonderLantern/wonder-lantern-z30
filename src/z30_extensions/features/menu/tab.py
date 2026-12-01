@@ -26,6 +26,7 @@ from importlib.resources import files
 
 from ...assembly import assemble, jump
 from .layout import PAGE_INDEX as ROOT_PAGE
+from . import images
 
 TAB_META = 0xC1872230           # RAM: flags, geometry, layout, controls, dispatch, rows, extra
 TABS = 7
@@ -72,38 +73,18 @@ def strip_file():
 def add_icon(plan):
     """Serve the tab icon as images FIRST_IMAGE.. and give it icon set ICON_SET.
 
-    The image table itself is in read-only flash; its only reader is hooked so
-    IDs from FIRST_IMAGE come from a small table of ours. The tab widget build
+    The images go through the shared image hook (images.py), registered first so
+    they keep IDs FIRST_IMAGE... The tab widget build
     and the tab refresh both index the icon sets by control +20; both literals
     move to a copy with a tenth set. Slots 4 and 5 are both the normal image
     (refresh uses slot 4 while a stock tab page is shown, slot 5 otherwise).
     Returns the icon set index.
     """
     im = plan.image
-    last = im.read(IMAGE_TABLE + (FIRST_IMAGE - 1) * 20, 20)
-    if im.read(struct.unpack_from('<I', last, 16)[0], 8) != PNG_SIGNATURE:
-        raise ValueError('Unexpected stock image table')
     if any(im.words(literal, 1)[0] != ICON_SETS for literal in ICON_SET_LITERALS):
         raise ValueError('Unexpected stock tab icon set literal')
-    entries = b''
-    for data in icon_files() + [strip_file()]:
-        entries += struct.pack('<4xI8xI', len(data), plan.alloc(data))
-    images = plan.alloc(entries)
-    stub = plan.alloc(bytes(96))
-    plan.put(stub, assemble(f'''
-        push {{r4,r5,r6,lr}}; mov r4,r1; mov r5,r0; movs r1,#0;
-        ldr.w r12,={IMAGE_CLAMP | 1}; blx r12;
-        ldr r1,[r5]; ldr r2,={RESOURCES}; ldr r2,[r2,#0x28];
-        movw r3,#{FIRST_IMAGE}; subs r0,r1,r3; blo lookup; cmp r0,#{IMAGES}; bhs lookup;
-        mov r1,r0; ldr r2,={images};
-        lookup: add.w r1,r1,r1,lsl #2; add.w r2,r2,r1,lsl #2;
-        ldrb r1,[r2]; strb r1,[r4]; ldrb r1,[r2,#1]; strb r1,[r4,#1];
-        ldr r1,[r2,#4]; str r1,[r4,#4]; ldr r1,[r2,#16]; str r1,[r4,#16];
-        pop {{r4,r5,r6,pc}};
-    ''', stub, 96))
-    stock_lookup = im.read(IMAGE_LOOKUP, 10)
-    plan.edit(IMAGE_LOOKUP, jump(IMAGE_LOOKUP, stub, 10), 'Menu tab: image lookup with the tab icon',
-              expected=stock_lookup)
+    if images.register(plan, [(data, images.PALETTE) for data in icon_files() + [strip_file()]]) != FIRST_IMAGE:
+        raise ValueError('The menu tab icon must be the first registered image')
     # Icon sets: slots are states 0, 1, 2, 3, 4, 4 (as the stock sets).
     ids = [FIRST_IMAGE + n for n in range(STATES)] + [FIRST_IMAGE + STATES - 1]
     new_sets = plan.alloc(im.read(ICON_SETS, ICON_SET_COUNT * 24) + struct.pack('<6I', *ids))
@@ -118,7 +99,7 @@ def add_icon(plan):
     new_strips = plan.alloc(bytes(strips))
     plan.edit(STRIP_LITERAL, struct.pack('<I', new_strips), 'Menu tab: strip beside the tab bar',
               struct.pack('<I', STRIPS))
-    return ICON_SET, dict(strips=hex(new_strips), strip_image=hex(STRIP_IMAGE), images=hex(images), first_image=hex(FIRST_IMAGE), image_lookup=hex(stub),
+    return ICON_SET, dict(strips=hex(new_strips), strip_image=hex(STRIP_IMAGE), first_image=hex(FIRST_IMAGE),
                           icon_sets=hex(new_sets), icon_set=ICON_SET)
 
 
