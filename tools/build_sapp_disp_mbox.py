@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build Z30 SAPP DISP1/CRG/SyncGen diagnostic -> C2 PWM mailbox -> clean handoff to MAIN.
 
-Runs the exact CRG + PLL8 + SyncGen + DISP1 init from build_sapp_baremetal_disp.py
+Runs the exact CRG + PLL8 + SyncGen + DISP1 init from z30-sapp sapp/build.py
 (without touching ExMCU/SPI0 so stock MAIN boots cleanly), waits 50ms for VSYNC,
 records 4 live hardware register readbacks into PWM ch 2/3 mailbox:
   0x2C011208 = *(0x04281028)  (CRG PLL lock status; LCDDUMP = 0x31004110)
@@ -15,7 +15,11 @@ import struct
 from pathlib import Path
 from keystone import Ks, KS_ARCH_ARM, KS_MODE_ARM
 
-from build_sapp_baremetal_disp import load_dump_tables
+import sys
+
+# The bare-metal SAPP builder moved to the sibling repo z30-sapp (sapp/build.py).
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "z30-sapp"))
+from sapp.build import load_dump_tables
 
 LOAD_ADDR = 0x40100000
 DEVICE_ID = 3
