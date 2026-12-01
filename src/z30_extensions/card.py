@@ -432,6 +432,160 @@ def load(patch, memory, base, resident_id, call=None):
 # --- kit on disk ----------------------------------------------------------------
 
 RESIDENT_NAME, REPORT_NAME, PATCH_PATH = 'EG209020.BIN', 'EG209020.json', Path('Z30') / 'WL.PATCH'
+LOADER_INFO_PATH = Path('Z30') / 'WL-LOADER.JSON'
+LOG_PATH = Path('Z30') / 'WL.LOG'
+LUT_DIR = Path('Z30') / 'LUT'
+
+
+def parse_loader_log(text):
+    """Parse one line of Z30/WL.LOG written by the camera's resident loader."""
+    fields = {}
+    for token in (text or '').strip().split():
+        if '=' in token:
+            k, v = token.split('=', 1)
+            fields[k] = v
+    if 'S' not in fields:
+        return None
+    out = dict(status_code=int(fields['S'], 16), raw=fields)
+    if 'V' in fields:
+        code = int(fields['V'], 16)
+        out['version_code'] = code
+        out['format'] = (code >> 8) & 0xFF
+        out['loader_version'] = f'{(code >> 8) & 0xFF}.{code & 0xFF}'
+    if 'R' in fields:
+        out['resident_id'] = int(fields['R'], 16)
+    return out
+
+
+def loader_info_payload(resident, build_tag=None):
+    """JSON payload stored in Z30/WL-LOADER.JSON on the card to record the flashed loader version."""
+    return dict(
+        format=FORMAT,
+        loader_version=card_loader.VERSION,
+        version_code=f'{card_loader.VERSION_CODE:04X}',
+        resident_id=f'{resident.identity:#010x}',
+        build_tag=build_tag or default_build_tag(),
+    )
+
+
+def inspect_lut_slots(card_root):
+    """Return status of Z30/LUT/LUT1..4.YF4 on CARD_ROOT."""
+    from .host.photo_lut import LUT_SLOTS, YF4_FILE_BYTES, YF4_MAGIC
+    root = Path(card_root)
+    slots = []
+    for idx in range(1, LUT_SLOTS + 1):
+        rel = LUT_DIR / f'LUT{idx}.YF4'
+        path = root / rel
+        info = dict(slot=idx, rel=rel.as_posix(), exists=False, bytes=0, title='')
+        if path.is_file():
+            try:
+                size = path.stat().st_size
+                info['exists'] = True
+                info['bytes'] = size
+                with path.open('rb') as f:
+                    hdr = f.read(80)
+                if len(hdr) >= 80 and struct.unpack_from('<I', hdr, 0)[0] == YF4_MAGIC:
+                    info['title'] = hdr[48:80].split(b'\0', 1)[0].decode('ascii', 'replace').strip()
+                    info['valid'] = (size == YF4_FILE_BYTES)
+                else:
+                    info['valid'] = False
+            except OSError:
+                info['valid'] = False
+        slots.append(info)
+    return slots
+
+
+def inspect_card_loader(card_root, expected_resident=None):
+    """Inspect a card/folder for loader version info, WL.PATCH, WL.CFG and LUT slots.
+
+    Checks Z30/WL.LOG (written by the camera itself), Z30/WL-LOADER.JSON (written by
+    the patcher when installing the loader), and EG209020.json (if present on the card).
+    When EXPECTED_RESIDENT is given, verifies whether the card's loader matches it.
+    """
+    from .host.config import CFG_REL_PATH
+    root = Path(card_root)
+    card_version = None
+    card_version_code = None
+    card_format = None
+    card_resident_id = None
+    source = 'none'
+    last_load_status = None
+
+    log_file = root / LOG_PATH
+    if log_file.is_file():
+        try:
+            parsed = parse_loader_log(log_file.read_text(encoding='ascii', errors='replace'))
+        except OSError:
+            parsed = None
+        if parsed:
+            last_load_status = parsed['status_code']
+            if 'loader_version' in parsed:
+                card_version = parsed['loader_version']
+                card_version_code = parsed['version_code']
+                card_format = parsed['format']
+                source = 'WL.LOG'
+            if 'resident_id' in parsed:
+                card_resident_id = parsed['resident_id']
+                source = 'WL.LOG'
+
+    info_file = root / LOADER_INFO_PATH
+    if card_resident_id is None and info_file.is_file():
+        try:
+            data = json.loads(info_file.read_text(encoding='utf-8'))
+            rid = data.get('resident_id')
+            if rid is not None:
+                card_resident_id = int(rid, 16) if isinstance(rid, str) else int(rid)
+                card_version = card_version or data.get('loader_version')
+                card_format = card_format or data.get('format')
+                vc = data.get('version_code')
+                if card_version_code is None and isinstance(vc, str):
+                    card_version_code = int(vc, 16)
+                source = 'WL-LOADER.JSON'
+        except (OSError, ValueError, TypeError):
+            pass
+
+    meta_file = root / REPORT_NAME
+    if card_resident_id is None and meta_file.is_file():
+        try:
+            data = json.loads(meta_file.read_text(encoding='utf-8'))
+            if data.get('card_resident') and data.get('resident_id'):
+                card_resident_id = int(data['resident_id'], 16)
+                caps = data.get('capabilities') or {}
+                card_version = card_version or caps.get('loader_version')
+                card_format = card_format or caps.get('format')
+                source = REPORT_NAME
+        except (OSError, ValueError, TypeError):
+            pass
+
+    expected_id = expected_resident.identity if expected_resident is not None else None
+    if expected_id is not None:
+        if card_resident_id is not None:
+            if card_resident_id == expected_id and (card_format is None or card_format == FORMAT):
+                status = 'match'
+            else:
+                status = 'mismatch'
+        elif card_version_code is not None and card_version_code != card_loader.VERSION_CODE:
+            status = 'mismatch'
+        else:
+            status = 'unknown'
+    else:
+        status = 'present' if (card_resident_id is not None or card_version is not None) else 'unknown'
+
+    patch_file = root / PATCH_PATH
+    cfg_file = root / CFG_REL_PATH
+    return dict(
+        status=status,
+        source=source,
+        card_version=card_version,
+        card_resident_id=f'{card_resident_id:#010x}' if card_resident_id is not None else None,
+        expected_version=card_loader.VERSION,
+        expected_resident_id=f'{expected_id:#010x}' if expected_id is not None else None,
+        last_load_status=last_load_status,
+        has_patch=patch_file.is_file(),
+        patch_bytes=patch_file.stat().st_size if patch_file.is_file() else 0,
+        has_cfg=cfg_file.is_file(),
+        lut_slots=inspect_lut_slots(root),
+    )
 
 
 # Written into the packaged program by tools/build_gui_exe.py (the release tag or commit).
@@ -485,24 +639,26 @@ def kit_outputs(folder, patch_only=False, loader_only=False):
 
 def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, build_tag=None,
               ready_banner=True, banner_debug=False, loader_only=False, rebuild_resident=False,
-              ptp_xfer=False):
-    """Write FOLDER/EG209020.BIN + .json (resident loader EG) and FOLDER/Z30/WL.PATCH.
+              ptp_xfer=False, overwrite=False):
+    """Write FOLDER/EG209020.BIN + .json + Z30/WL-LOADER.JSON (resident loader EG) and FOLDER/Z30/WL.PATCH.
 
     With patch_only only WL.PATCH is written, built for the resident EG already in
-    FOLDER (the one flashed on the camera); with loader_only only the resident EG
-    and its report (presets is ignored). With patch_only and rebuild_resident, a
-    FOLDER without the resident EG gets a card file for the resident EG this
-    program builds (in memory, never written): the resident EG is built
-    deterministically from the stock firmware, so that is the one flashed from
-    this program. Never overwrites a file."""
+    FOLDER (the one flashed on the camera); with loader_only only the resident EG,
+    its report and Z30/WL-LOADER.JSON (presets is ignored). With patch_only and
+    rebuild_resident, a FOLDER without the resident EG gets a card file for the
+    resident EG this program builds (in memory, never written): the resident EG is
+    built deterministically from the stock firmware, so that is the one flashed from
+    this program. Never overwrites a file unless overwrite=True."""
     from .container import CONTAINER_SHA256, extract_eg
     folder = Path(folder)
     eg, meta, patch_path = folder / RESIDENT_NAME, folder / REPORT_NAME, folder / PATCH_PATH
+    loader_info_path = folder / LOADER_INFO_PATH
     if patch_only and loader_only:
         raise ValueError('patch_only and loader_only exclude each other')
-    existing = [str(path) for path in kit_outputs(folder, patch_only, loader_only) if path.exists()]
-    if existing:
-        raise ValueError(f'Refusing to overwrite: {", ".join(existing)}')
+    if not overwrite:
+        existing = [str(path) for path in kit_outputs(folder, patch_only, loader_only) if path.exists()]
+        if existing:
+            raise ValueError(f'Refusing to overwrite: {", ".join(existing)}')
     stock = extract_eg(Path(source_path).read_bytes())
     resident_from = 'built'
     if patch_only:
@@ -518,30 +674,36 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
                              f'and {REPORT_NAME} in {folder}')
     else:
         resident = build_resident(stock)
+    tag = build_tag or default_build_tag()
     blob = card_report = None
     if not loader_only:
         presets = [presets] if isinstance(presets, str) else list(presets)
         preset = presets[0] if len(presets) == 1 else presets
         patch, card_report = build_card(stock, preset, resident, menu_tab=menu_tab,
-                                        build_tag=build_tag or default_build_tag(),
+                                        build_tag=tag,
                                         ready_banner=ready_banner, banner_debug=banner_debug,
                                         ptp_xfer=ptp_xfer)
         blob = pack(patch)
     folder.mkdir(parents=True, exist_ok=True)
     written = []
+    text_mode = 'w' if overwrite else 'x'
+    bin_mode = 'wb' if overwrite else 'xb'
     if not patch_only:
         report = resident.report
         report['container_sha256'] = CONTAINER_SHA256
         if card_report:
             report['card_patch'] = dict(presets=presets, menu_tab=menu_tab, **card_report['card'])
-        with meta.open('x', encoding='utf-8', newline='\n') as f:
+        with meta.open(text_mode, encoding='utf-8', newline='\n') as f:
             f.write(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
-        with eg.open('xb') as f:
+        with eg.open(bin_mode) as f:
             f.write(resident.image)
-        written += [eg, meta]
+        loader_info_path.parent.mkdir(parents=True, exist_ok=True)
+        loader_info_path.write_text(json.dumps(loader_info_payload(resident, tag), indent=2, ensure_ascii=False) + '\n',
+                                    encoding='utf-8', newline='\n')
+        written += [eg, meta, loader_info_path]
     if blob is not None:
         patch_path.parent.mkdir(parents=True, exist_ok=True)
-        with patch_path.open('xb') as f:
+        with patch_path.open(bin_mode) as f:
             f.write(blob)
         written.append(patch_path)
     return dict(resident=resident, resident_from=resident_from, resident_sha256=hashlib.sha256(resident.image).hexdigest(),

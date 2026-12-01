@@ -22,7 +22,7 @@
   html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
     font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif; }
   body { user-select: none; }
-  button, input { font: inherit; color: inherit; }
+  button, input, select { font: inherit; color: inherit; }
   .wrap { max-width: 1000px; margin: 0 auto; padding: 18px 36px 36px; }
 
   header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
@@ -46,10 +46,11 @@
   .plain .head { margin-bottom: 10px; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row label { color: var(--muted); font-size: 12.5px; white-space: nowrap; min-width: 84px; }
-  .row input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line);
+  .row input, .row select { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line);
     border-radius: 9px; padding: 9px 12px; outline: none; user-select: text; }
-  .plain .row input { background: var(--panel); }
-  .row input:focus { border-color: var(--faint); }
+  .plain .row input, .plain .row select { background: var(--panel); }
+  .row input:focus, .row select:focus { border-color: var(--faint); }
+  .row + .row { margin-top: 8px; }
   .btn { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 9px; padding: 9px 14px;
     cursor: pointer; white-space: nowrap; }
   .btn:hover { border-color: var(--faint); }
@@ -57,6 +58,7 @@
   .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
   .pill.ok { color: var(--ok); } .pill.ok::before { background: var(--ok); }
   .pill.bad { color: var(--bad); } .pill.bad::before { background: var(--bad); }
+  .pill.warn { color: var(--accent); } .pill.warn::before { background: var(--accent); }
   .pill.wait::before { background: var(--info); animation: blink 1s infinite; }
   @keyframes blink { 50% { opacity: .25; } }
   .files { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; }
@@ -140,6 +142,30 @@
   .slot-btn:hover { border-color: var(--faint); color: var(--text); }
   .slot-btn.active { border-color: var(--accent); color: var(--text); background: var(--panel-2); font-weight: 600; }
   .btn:disabled { opacity: .48; cursor: default; }
+  .src-bar { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
+  .src-bar .pill { margin-top: 0; flex: 1; }
+  .src-edit { margin-top: 10px; }
+  .fold-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 22px; }
+  .fold-head { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  .fold-head h2 { margin: 0; font-size: 15px; font-weight: 600; flex: 1; }
+  .fold-badge { font-size: 11.5px; color: var(--muted); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 999px; padding: 2px 9px; }
+  .fold-chev { color: var(--muted); font-size: 12px; transition: transform .15s; }
+  .fold-card.open .fold-chev { transform: rotate(90deg); }
+  .fold-body { display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .fold-card.open .fold-body { display: block; }
+  .fold-card.attention { border-color: var(--bad); }
+  .status-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .status-line .pill { margin-top: 0; }
+  .update-bar { display: none; background: var(--panel); border: 1px solid var(--accent); border-radius: 10px;
+    padding: 12px 16px; margin-bottom: 14px; }
+  .update-bar.show { display: block; }
+  .update-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .update-top b { color: var(--accent); font-size: 13.5px; }
+  .update-top .meta { color: var(--muted); font-size: 12px; flex: 1; min-width: 140px; }
+  .update-bar select { background: var(--bg); border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 8px; font-size: 12px; }
+  .update-notes { margin-top: 8px; color: var(--muted); font-size: 12px; white-space: pre-wrap; max-height: 76px; overflow: auto; }
   ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; }
 </style>
 </head>
@@ -148,51 +174,145 @@
   <header>
     <div class="tabs" role="tablist">
       <button class="tab active" id="tabBtnFirmware" data-tab="firmware" data-t="tab_firmware"></button>
+      <button class="tab" id="tabBtnLut" data-tab="lut" data-t="tab_lut"></button>
       <button class="tab" id="tabBtnSound" data-tab="sound" data-t="tab_sound"></button>
     </div>
     <div class="header-right">
+      <button class="ghost" id="btnCheckUpdate" data-t="check_update"></button>
       <button class="ghost" id="theme"></button>
       <button class="ghost" id="lang"></button>
     </div>
   </header>
 
+  <div class="update-bar" id="updateBar">
+    <div class="update-top">
+      <b id="updateTitle"></b>
+      <span class="meta" id="updateMeta"></span>
+      <select id="mirrorSelect"></select>
+      <button class="btn sm" id="btnMirrorDl" data-t="dl_mirror"></button>
+      <button class="btn sm" id="btnGithubDl" data-t="dl_github"></button>
+      <button class="btn sm" id="btnDismissUpdate">×</button>
+    </div>
+    <div class="update-notes" id="updateNotes"></div>
+  </div>
+
   <div class="tabpanel active" id="tabFirmware">
-  <section class="plain">
-    <div class="head"><h2 data-t="source"></h2></div>
-    <div class="row">
-      <input id="source" spellcheck="false">
-      <button class="btn" id="pickSource" data-t="browse"></button>
+  <section class="src-bar" id="sourceSection">
+    <div style="flex:1;min-width:0">
+      <div style="display:flex;align-items:center;gap:10px">
+        <div class="pill" id="sourceState"></div>
+        <button class="btn sm" id="toggleSourceEdit" data-t="change_source"></button>
+      </div>
+      <div class="src-edit" id="sourceEditBox">
+        <div class="row">
+          <label data-t="source"></label>
+          <input id="source" spellcheck="false">
+          <button class="btn" id="pickSource" data-t="browse"></button>
+        </div>
+      </div>
     </div>
-    <div class="pill" id="sourceState"></div>
   </section>
 
   <section class="card">
-    <div class="head"><span class="n">01</span><h2 data-t="loader"></h2></div>
+    <div class="head"><h2 data-t="patch"></h2></div>
     <div class="row">
-      <label data-t="out_folder"></label>
-      <input id="loaderOut" spellcheck="false">
-      <button class="btn" data-pick="loaderOut" data-t="browse"></button>
+      <label data-t="sd_drive"></label>
+      <select id="patchDrive"></select>
+      <button class="btn" id="refreshPatchDrives" data-t="refresh"></button>
     </div>
-    <div class="files"><span class="file">→ <em>EG209020.BIN</em></span><span class="file">→ <em>EG209020.json</em></span></div>
-    <div class="note" data-t="loader_once"></div>
-    <div class="actions"><button class="go" id="goLoader"></button></div>
-    <div class="result" id="resultLoader"></div>
-  </section>
-
-  <section class="card">
-    <div class="head"><span class="n">02</span><h2 data-t="patch"></h2></div>
-    <div class="row">
+    <div class="row" id="patchManualRow">
       <label data-t="out_folder"></label>
       <input id="patchOut" spellcheck="false">
       <button class="btn" data-pick="patchOut" data-t="browse"></button>
     </div>
-    <div class="files"><span class="file">→ <em>Z30/WL.PATCH</em></span></div>
+    <div class="files"><span class="file">→ <em id="patchFileTarget">Z30/WL.PATCH</em></span></div>
+    <div class="status-line">
+      <div class="pill" id="cardLoaderState"></div>
+      <button class="btn sm" id="jumpToLoader" data-t="open_loader_panel" style="display:none"></button>
+    </div>
     <div class="note" id="patchFor"></div>
     <div class="everything" id="everything"><div class="t" id="fullTitle"></div><div class="sw"></div></div>
     <div class="grid" id="grid"></div>
     <div class="summary" id="summary"></div>
-    <div class="actions"><button class="go" id="goPatch"></button></div>
+    <div class="ctrl-bar">
+      <label class="toggle"><input type="checkbox" id="patchOverwrite"><span data-t="allow_overwrite"></span></label>
+      <label class="toggle"><input type="checkbox" id="patchCheckLoader" checked><span data-t="check_loader_ver"></span></label>
+      <span class="spacer"></span>
+      <button class="go" id="goPatch"></button>
+    </div>
     <div class="result" id="resultPatch"></div>
+  </section>
+
+  <section class="fold-card" id="loaderCard">
+    <div class="fold-head" id="loaderToggle">
+      <span class="fold-chev">▶</span>
+      <h2 data-t="loader"></h2>
+      <span class="fold-badge" data-t="loader_badge"></span>
+    </div>
+    <div class="fold-body">
+      <div class="row">
+        <label data-t="sd_drive"></label>
+        <select id="loaderDrive"></select>
+        <button class="btn" id="refreshLoaderDrives" data-t="refresh"></button>
+      </div>
+      <div class="row" id="loaderManualRow">
+        <label data-t="out_folder"></label>
+        <input id="loaderOut" spellcheck="false">
+        <button class="btn" data-pick="loaderOut" data-t="browse"></button>
+      </div>
+      <div class="files"><span class="file">→ <em id="loaderFile1">EG209020.BIN</em></span><span class="file">→ <em id="loaderFile2">EG209020.json</em></span><span class="file">→ <em id="loaderFile3">Z30/WL-LOADER.JSON</em></span></div>
+      <div class="note" data-t="loader_once"></div>
+      <div class="ctrl-bar">
+        <label class="toggle"><input type="checkbox" id="loaderOverwrite"><span data-t="allow_overwrite"></span></label>
+        <span class="spacer"></span>
+        <button class="go" id="goLoader"></button>
+      </div>
+      <div class="result" id="resultLoader"></div>
+    </div>
+  </section>
+  </div>
+
+  <div class="tabpanel" id="tabLut">
+  <section class="card">
+    <div class="head"><span class="n">01</span><h2 data-t="lut_pick"></h2></div>
+    <div class="row">
+      <label data-t="lut_file"></label>
+      <input id="cubePath" spellcheck="false">
+      <button class="btn" id="pickCube" data-t="browse"></button>
+    </div>
+    <div class="row">
+      <label data-t="lut_title"></label>
+      <input id="lutTitle" maxlength="32" spellcheck="false">
+    </div>
+    <div class="pill" id="cubeState"></div>
+    <div class="note" data-t="lut_pick_note"></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><span class="n">02</span><h2 data-t="lut_export"></h2></div>
+    <div class="row">
+      <label data-t="sd_drive"></label>
+      <select id="lutDrive"></select>
+      <button class="btn" id="refreshLutDrives" data-t="refresh"></button>
+    </div>
+    <div class="row" id="lutManualRow">
+      <label data-t="out_folder"></label>
+      <input id="lutOut" spellcheck="false">
+      <button class="btn" data-pick="lutOut" data-t="browse"></button>
+    </div>
+    <div class="slots" id="lutSlots">
+      <button class="slot-btn active" data-lut-slot="1">LUT 1</button>
+      <button class="slot-btn" data-lut-slot="2">LUT 2</button>
+      <button class="slot-btn" data-lut-slot="3">LUT 3</button>
+      <button class="slot-btn" data-lut-slot="4">LUT 4</button>
+    </div>
+    <div class="files"><span class="file">→ <em id="lutTargetRel">Z30/LUT/LUT1.YF4</em></span></div>
+    <div class="ctrl-bar">
+      <label class="toggle"><input type="checkbox" id="lutOverwrite" checked><span data-t="allow_overwrite"></span></label>
+      <span class="spacer"></span>
+      <button class="go" id="goLut" disabled></button>
+    </div>
+    <div class="result" id="resultLut"></div>
   </section>
   </div>
 
@@ -244,6 +364,11 @@
   <section class="card">
     <div class="head"><span class="n">03</span><h2 data-t="snd_export"></h2></div>
     <div class="row">
+      <label data-t="sd_drive"></label>
+      <select id="soundDrive"></select>
+      <button class="btn" id="refreshSoundDrives" data-t="refresh"></button>
+    </div>
+    <div class="row" id="soundManualRow">
       <label data-t="out_folder"></label>
       <input id="soundOut" spellcheck="false">
       <button class="btn" data-pick="soundOut" data-t="browse"></button>
@@ -255,6 +380,7 @@
       <button class="slot-btn" data-slot="3">SHUTTER/3.WAV</button>
       <button class="slot-btn" data-slot="4">SHUTTER/4.WAV</button>
     </div>
+    <div class="files"><span class="file">→ <em id="soundTargetRel">SHUTTER.WAV</em></span></div>
     <div class="ctrl-bar">
       <label class="toggle"><input type="checkbox" id="sndOverwrite"><span data-t="snd_overwrite"></span></label>
       <span class="spacer"></span>
@@ -269,11 +395,35 @@
 <script>
 const TEXT = {
   zh: {
-    tab_firmware: '固件打包', tab_sound: '快门音频',
+    tab_firmware: '固件打包', tab_lut: 'LUT 转换器', tab_sound: '快门音频',
     switch: 'English', theme_auto: '主题：跟随系统', theme_light: '主题：浅色', theme_dark: '主题：深色',
-    source: '原厂固件', browse: '浏览…',
-    loader: '打包加载器 EG 固件', patch: '打包功能卡文件',
-    out_folder: '输出文件夹',
+    source: '原厂固件', browse: '浏览…', refresh: '刷新盘符', change_source: '更换固件',
+    check_update: '检查更新', checking_update: '检测中…', up_to_date: '已是最新 ({v})',
+    update_found: '发现新版本 {latest}', update_meta: '当前 {cur} · 发布于 {date} · 源：{src}',
+    dl_mirror: '大陆镜像下载', dl_github: 'GitHub 下载', update_err: '检查更新失败：{d}',
+    loader_badge: '仅首次安装或升级时使用', open_loader_panel: '展开加载器安装',
+    sd_drive: '写入位置', drive_custom: '手动指定本地文件夹…', drive_none: '未检测到存储卡（手动指定本地文件夹）',
+    out_folder: '本地文件夹',
+    allow_overwrite: '允许覆盖已有文件', check_loader_ver: '写入前校验卡内加载器版本',
+    loader_match: '卡内加载器版本匹配：v{ver}（{id}，来源 {src}）',
+    loader_mismatch_pill: '卡内加载器版本不匹配：卡内 v{cver}（{cid}）≠ 当前程序 v{ever}（{eid}），请先刷入新版加载器 EG',
+    loader_unknown: '卡内未检测到加载器版本记录（来源：{src}）',
+    loader_mismatch: '卡内加载器版本与当前 patch 程序不匹配，已阻止写入：{d}。请先将新版加载器 EG 写入存储卡并在相机刷入。',
+    lut_pick: '选择 3D LUT（.cube）', lut_file: 'LUT 文件', lut_title: '显示名称（可选）',
+    lut_pick_note: '支持标准 17³ / 33³ / 65³ .cube 文件，自动预展开为相机直出所需的 64 MiB .YF4 文件并拟合 MIPU 实时取景预览。',
+    lut_empty: '尚未选择 .cube 文件', lut_loaded: '已载入：{name} · {size}³ 3D LUT',
+    lut_bad: '无法读取 .cube 文件：{d}',
+    lut_export: '选择盘符与卡槽并写入',
+    lut_slot_empty: '空',
+    go_lut: '转换并写入卡内', converting_lut: '正在转换（64 MiB）…',
+    lut_need_cube: '请先选择有效的 .cube 文件。',
+    lut_exists: '目标槽位已有文件（勾选“允许覆盖已有文件”可替换）：{d}',
+    lut_failed: 'LUT 转换失败：{d}',
+    lut_done_meta: '{size}³ → 64 MiB .YF4 · {mode} · SHA-256 {sha}',
+    lut_mode_color: '彩色 MIPU 预览', lut_mode_bw: '黑白 MIPU 预览',
+    steps_lut: ['已写入 {rel}（若选择了本地目录请把 Z30/LUT 文件夹复制到存储卡根目录）。',
+                '在相机 扩展菜单 → 照片 → 照片 LUT 中选择对应槽位即可生效。'],
+    loader: '首次安装 / 升级加载器 EG', patch: '更新功能卡文件（日常使用）',
     loader_once: '加载器只需刷一次。以后换功能只打包卡文件，不用再打包或刷加载器。',
     for_folder: '按这个文件夹里的加载器 EG 构建（刷的是这份就对）。',
     for_program: '按本程序打包出的加载器 EG 构建，不需要加载器文件夹；相机里刷的是更早版本的加载器时，请选那次的输出文件夹。',
@@ -294,6 +444,12 @@ const TEXT = {
     steps_loader: ['刷 EG209020.BIN（只需一次），先不放卡文件，确认 设置 → 固件版本 正常。'],
     steps_patch: ['把 Z30 文件夹复制到存储卡根目录（替换旧的 WL.PATCH），重启相机。',
                   '删掉卡上的 WL.PATCH 即恢复原厂行为。'],
+    steps_patch_card: ['已直接写入存储卡的 Z30/WL.PATCH，安全弹出存储卡并插回相机重启即可生效。',
+                       '删掉卡上的 Z30/WL.PATCH 即恢复原厂行为。'],
+    steps_lut_card: ['已直接写入存储卡的 {rel}，安全弹出存储卡并插回相机。',
+                     '在相机 扩展菜单 → 照片 → 照片 LUT 中选择对应槽位即可生效。'],
+    steps_sound_card: ['已直接写入存储卡的 {rel}，安全弹出存储卡并插回相机。',
+                       '在相机 扩展菜单 → 快门声音 中选择对应文件，开启本功能并打开静音拍摄即可生效。'],
     snd_pick: '选择音频文件',
     snd_drop_title: '点击选择音频，或把文件拖到这里',
     snd_drop_sub: '支持 WAV / MP3 / M4A / FLAC / OGG，自动转为相机所需的 8 kHz 单声道 16-bit 标准 WAV',
@@ -320,11 +476,35 @@ const TEXT = {
                   '在相机 扩展菜单 → 快门声音 中选择对应文件，开启本功能并打开相机静音拍摄即可生效。'],
   },
   en: {
-    tab_firmware: 'Firmware builder', tab_sound: 'Shutter sound',
+    tab_firmware: 'Firmware builder', tab_lut: 'LUT converter', tab_sound: 'Shutter sound',
     switch: '中文', theme_auto: 'Theme: system', theme_light: 'Theme: light', theme_dark: 'Theme: dark',
-    source: 'Stock firmware', browse: 'Browse…',
-    loader: 'Build the loader EG firmware', patch: 'Build the feature card file',
-    out_folder: 'Output folder',
+    source: 'Stock firmware', browse: 'Browse…', refresh: 'Refresh', change_source: 'Change',
+    check_update: 'Check updates', checking_update: 'Checking…', up_to_date: 'Up to date ({v})',
+    update_found: 'New version {latest}', update_meta: 'Current {cur} · {date} · via {src}',
+    dl_mirror: 'CN Mirror download', dl_github: 'GitHub download', update_err: 'Update check failed: {d}',
+    loader_badge: 'First-time setup or upgrade only', open_loader_panel: 'Open loader setup',
+    sd_drive: 'Destination', drive_custom: 'Choose local folder manually…', drive_none: 'No SD card detected (local folder)',
+    out_folder: 'Local folder',
+    allow_overwrite: 'Allow overwriting existing files', check_loader_ver: 'Verify card loader version before writing',
+    loader_match: 'Card loader matches: v{ver} ({id}, from {src})',
+    loader_mismatch_pill: 'Card loader mismatch: card v{cver} ({cid}) != app v{ever} ({eid}); flash the new loader EG first',
+    loader_unknown: 'No loader version record found on card (source: {src})',
+    loader_mismatch: 'Card loader version does not match this patcher, write blocked: {d}. Flash the updated loader EG first.',
+    lut_pick: 'Choose a 3D LUT (.cube)', lut_file: 'LUT file', lut_title: 'Label (optional)',
+    lut_pick_note: 'Supports standard 17³ / 33³ / 65³ .cube files; pre-expands to the camera\'s 64 MiB .YF4 format with fitted MIPU live-view preview.',
+    lut_empty: 'No .cube file selected yet', lut_loaded: 'Loaded: {name} · {size}³ 3D LUT',
+    lut_bad: 'Could not read .cube file: {d}',
+    lut_export: 'Choose drive & slot and write',
+    lut_slot_empty: 'empty',
+    go_lut: 'Convert & write to card', converting_lut: 'Converting (64 MiB)…',
+    lut_need_cube: 'Select a valid .cube file first.',
+    lut_exists: 'Target slot already exists (tick "Allow overwriting" to replace): {d}',
+    lut_failed: 'LUT conversion failed: {d}',
+    lut_done_meta: '{size}³ → 64 MiB .YF4 · {mode} · SHA-256 {sha}',
+    lut_mode_color: 'Color MIPU preview', lut_mode_bw: 'B&W MIPU preview',
+    steps_lut: ['Written to {rel} (if using a local folder, copy Z30/LUT to the memory card root).',
+                'Select this slot in camera Extensions menu > Photo > Photo LUT.'],
+    loader: 'First-time setup / Upgrade loader EG', patch: 'Update feature card file (daily use)',
     loader_once: 'The loader is flashed once. To change features later, build only the card file; no new loader, no reflash.',
     for_folder: 'Built for the loader EG in this folder (the one to flash).',
     for_program: 'Built for the loader EG this program builds; no loader folder needed. If the camera has a loader from an older version, choose that build\'s output folder.',
@@ -345,6 +525,12 @@ const TEXT = {
     steps_loader: ['Flash EG209020.BIN once; without the card file, check Setup > Firmware version.'],
     steps_patch: ['Copy the Z30 folder to the root of the memory card (replacing the old WL.PATCH) and restart.',
                   'Delete WL.PATCH from the card for stock behaviour.'],
+    steps_patch_card: ['Written directly to Z30/WL.PATCH on the card. Safely eject and restart the camera.',
+                       'Delete Z30/WL.PATCH from the card for stock behaviour.'],
+    steps_lut_card: ['Written directly to {rel} on the card. Safely eject and insert into the camera.',
+                     'Select this slot in camera Extensions menu > Photo > Photo LUT.'],
+    steps_sound_card: ['Written directly to {rel} on the card. Safely eject and insert into the camera.',
+                       'In camera Extensions menu > Shutter sound, pick the slot, enable the feature, and turn on Silent photography.'],
     snd_pick: 'Choose an audio file',
     snd_drop_title: 'Click to choose audio, or drop a file here',
     snd_drop_sub: 'Supports WAV / MP3 / M4A / FLAC / OGG; converts to the camera\'s 8 kHz mono 16-bit canonical WAV',
@@ -401,22 +587,167 @@ function render() {
     b.textContent = t(running === job ? 'building' : 'go_' + job);
     b.classList.toggle('busy', running === job); b.disabled = running !== null;
   }
-  showSource(); showPatchFor(); summarize();
+  showSource(); showPatchFor(); showCardLoader(); summarize();
   for (const job in results) if (results[job]) showResult(job, results[job]);
-  renderSound();
+  renderDrives(); renderLut(); renderSound();
 }
 
-let folderKey = 'for_program', folderCheck = 0;
+let folderKey = 'for_program', folderCheck = 0, cardInfo = null, drives = [];
 function showPatchFor() {
   const el = $('patchFor');
   el.className = 'note' + (folderKey === 'for_partial' ? ' bad' : '');
   el.textContent = t(folderKey);
 }
+function showCardLoader() {
+  const el = $('cardLoaderState'), jump = $('jumpToLoader'), card = $('loaderCard');
+  if (!cardInfo || !cardInfo.ok) {
+    el.style.display = 'none'; jump.style.display = 'none';
+    card.classList.remove('attention');
+    return;
+  }
+  el.style.display = 'inline-flex';
+  if (cardInfo.status === 'match') {
+    el.className = 'pill ok';
+    el.textContent = t('loader_match', {ver: cardInfo.card_version || cardInfo.expected_version || '?', id: cardInfo.card_resident_id || '?', src: cardInfo.source});
+    jump.style.display = 'none';
+    card.classList.remove('open', 'attention');
+  } else if (cardInfo.status === 'mismatch') {
+    el.className = 'pill bad';
+    el.textContent = t('loader_mismatch_pill', {
+      cver: cardInfo.card_version || '?', cid: cardInfo.card_resident_id || '?',
+      ever: cardInfo.expected_version || '?', eid: cardInfo.expected_resident_id || '?',
+    });
+    jump.style.display = 'inline-flex';
+    // Version mismatch: automatically open and highlight the loader upgrade step.
+    card.classList.add('open', 'attention');
+  } else {
+    el.className = 'pill warn';
+    el.textContent = t('loader_unknown', {src: cardInfo.source || 'none'});
+    jump.style.display = 'inline-flex';
+    card.classList.remove('attention');
+  }
+}
+
+let updateInfo = null, mirrors = [], currentMirror = 'ghfast';
+function renderMirrorSelect() {
+  const sel = $('mirrorSelect');
+  if (!sel || !mirrors.length) return;
+  sel.innerHTML = mirrors.map(m => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+  sel.value = currentMirror;
+}
+function showUpdateBanner(r, manual = false) {
+  const bar = $('updateBar'), btn = $('btnCheckUpdate');
+  if (!r || !r.ok) {
+    btn.textContent = t('check_update');
+    if (manual && r && r.error) {
+      bar.classList.add('show');
+      $('updateTitle').textContent = t('update_err', {d: r.error});
+      $('updateMeta').textContent = '';
+      $('updateNotes').textContent = '';
+      $('btnMirrorDl').style.display = 'none';
+      $('btnGithubDl').style.display = 'none';
+    }
+    return;
+  }
+  updateInfo = r;
+  if (r.has_update) {
+    btn.textContent = t('update_found', {latest: r.latest_version});
+    bar.classList.add('show');
+    $('updateTitle').textContent = t('update_found', {latest: r.latest_version});
+    $('updateMeta').textContent = t('update_meta', {cur: r.current_version, date: r.published_at || '-', src: r.mirror_used || 'github'});
+    $('updateNotes').textContent = r.notes || '';
+    $('updateNotes').style.display = r.notes ? 'block' : 'none';
+    $('btnMirrorDl').style.display = 'inline-flex';
+    $('btnGithubDl').style.display = 'inline-flex';
+    renderMirrorSelect();
+  } else {
+    btn.textContent = manual ? t('up_to_date', {v: r.current_version}) : t('check_update');
+    if (!manual) bar.classList.remove('show');
+  }
+}
+async function runCheckUpdate(manual = false) {
+  $('btnCheckUpdate').textContent = t('checking_update');
+  try {
+    const r = await api.check_update(currentMirror);
+    showUpdateBanner(r, manual);
+  } catch (e) {
+    showUpdateBanner({ok: false, error: String(e)}, manual);
+  }
+}
 async function checkPatchFolder() {
   const ticket = ++folderCheck;
-  const r = await api.folder_state($('patchOut').value);
+  const folder = $('patchOut').value;
+  const [r, ci] = await Promise.all([api.folder_state(folder), api.inspect_card(folder, $('source').value)]);
   if (ticket !== folderCheck) return;
-  folderKey = {both: 'for_folder', partial: 'for_partial'}[r] || 'for_program'; showPatchFor();
+  folderKey = {both: 'for_folder', partial: 'for_partial'}[r] || 'for_program';
+  cardInfo = ci && ci.ok ? ci : null;
+  showPatchFor(); showCardLoader();
+}
+
+function joinTarget(base, rel) {
+  const b = (base || '').trim();
+  if (!b) return rel;
+  const sep = b.includes('\\') ? '\\' : '/';
+  const cleanRel = sep === '\\' ? rel.replace(/\//g, '\\') : rel;
+  return b.replace(/[\\/]+$/, '') + sep + cleanRel;
+}
+function updateTargetPreviews() {
+  const lo = $('loaderOut').value, po = $('patchOut').value, lutO = $('lutOut').value, so = $('soundOut').value;
+  $('loaderFile1').textContent = joinTarget(lo, 'EG209020.BIN');
+  $('loaderFile2').textContent = joinTarget(lo, 'EG209020.json');
+  $('loaderFile3').textContent = joinTarget(lo, 'Z30/WL-LOADER.JSON');
+  $('patchFileTarget').textContent = joinTarget(po, 'Z30/WL.PATCH');
+  $('lutTargetRel').textContent = joinTarget(lutO, `Z30/LUT/LUT${lutSlot}.YF4`);
+  const sndRel = sndSlot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${sndSlot}.WAV`;
+  $('soundTargetRel').textContent = joinTarget(so, sndRel);
+}
+function renderDrives() {
+  const ids = ['loaderDrive', 'patchDrive', 'lutDrive', 'soundDrive'];
+  for (const id of ids) {
+    const sel = $(id);
+    if (!sel) continue;
+    const prev = sel.value;
+    const opts = [`<option value="">${esc(drives.length ? t('drive_custom') : t('drive_none'))}</option>`];
+    for (const d of drives) {
+      const tag = d.has_z30 ? ' [Z30]' : d.has_dcim ? ' [DCIM]' : '';
+      opts.push(`<option value="${esc(d.path)}">${esc(d.name + tag)}</option>`);
+    }
+    sel.innerHTML = opts.join('');
+    if (prev && drives.some(d => d.path === prev)) sel.value = prev;
+  }
+}
+function syncManualRows() {
+  for (const [drvId, rowId] of [['loaderDrive', 'loaderManualRow'], ['patchDrive', 'patchManualRow'],
+                                ['lutDrive', 'lutManualRow'], ['soundDrive', 'soundManualRow']]) {
+    const row = $(rowId);
+    if (row) row.style.display = $(drvId).value ? 'none' : 'flex';
+  }
+}
+function selectDrive(path) {
+  for (const id of ['loaderDrive', 'patchDrive', 'lutDrive', 'soundDrive']) {
+    const sel = $(id);
+    if (sel) sel.value = path;
+  }
+  if (path) {
+    $('loaderOut').value = path; $('loaderOverwrite').checked = true;
+    $('patchOut').value = path; $('patchOverwrite').checked = true;
+    $('lutOut').value = path; $('lutOverwrite').checked = true;
+    $('soundOut').value = path; $('sndOverwrite').checked = true;
+  } else if (info && info.outputs) {
+    $('loaderOut').value = info.outputs.loader; $('loaderOverwrite').checked = false;
+    $('patchOut').value = info.outputs.patch; $('patchOverwrite').checked = false;
+    $('lutOut').value = info.outputs.lut || '';
+    $('soundOut').value = info.outputs.sound || '';
+  }
+  syncManualRows();
+  checkPatchFolder(); checkLutFolder();
+  updateTargetPreviews();
+}
+async function refreshDrives() {
+  const hadDrive = !!$('patchDrive').value;
+  drives = (await api.list_drives()) || [];
+  renderDrives();
+  if (!hadDrive && drives.length) selectDrive(drives[0].path);
 }
 
 async function summarize() {
@@ -427,16 +758,27 @@ async function summarize() {
     ? t('enabled', {n: r.features.length, list: r.features.map(n => info.titles[lang][n] || n).join(lang === 'zh' ? '、' : ', ')}) : t('none');
 }
 
+let sourceExpanded = false;
 function showSource() {
   const el = $('sourceState');
   el.className = 'pill ' + ({source_ok: 'ok', source_bad: 'bad', source_missing: 'bad', source_wait: 'wait'}[sourceKey] || '');
   el.textContent = t(sourceKey);
+  const ok = sourceKey === 'source_ok';
+  $('sourceEditBox').style.display = (!ok || sourceExpanded) ? 'block' : 'none';
+  $('toggleSourceEdit').style.display = ok ? 'inline-flex' : 'none';
 }
 async function checkSource() {
   const ticket = ++check; sourceKey = 'source_wait'; showSource();
-  const r = await api.check_source($('source').value);
+  const val = $('source').value;
+  const r = await api.check_source(val);
   if (ticket !== check) return;
-  sourceKey = 'source_' + r; showSource();
+  sourceKey = 'source_' + r;
+  if (r === 'ok') {
+    sourceExpanded = false;
+    try { localStorage.setItem('wl_source_path', val); } catch (e) {}
+  }
+  showSource();
+  if (r === 'ok') checkPatchFolder();
 }
 
 function showResult(job, r) {
@@ -452,27 +794,30 @@ function showResult(job, r) {
     + `<br>${t('resident_id')} ${r.resident_id}`
     + (job === 'patch' && r.resident_from ? ` · ${t('built_for_' + r.resident_from)}` : '')
     + (r.patch_bytes ? ` · WL.PATCH ${r.patch_bytes.toLocaleString()} ${t('bytes')}` : '');
+  const stepsKey = job === 'patch' && $('patchDrive').value ? 'steps_patch_card' : 'steps_' + job;
   el.className = 'result ok';
   el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn" data-open="${esc(r.folder)}">${t('open')}</button></div>
     <div class="kv">${rows}</div>
-    <ol>${TEXT[lang]['steps_' + job].map(s => `<li>${esc(s)}</li>`).join('')}</ol>`;
+    <ol>${TEXT[lang][stepsKey].map(s => `<li>${esc(s)}</li>`).join('')}</ol>`;
   el.querySelector('[data-open]').onclick = e => api.open_folder(e.target.dataset.open);
 }
 
 async function build(job) {
   if (running) return;
   const field = job === 'loader' ? 'loaderOut' : 'patchOut';
+  const overwrite = $(job === 'loader' ? 'loaderOverwrite' : 'patchOverwrite').checked;
+  const checkLoader = job === 'patch' && $('patchCheckLoader').checked;
   running = job; render();
   let r;
-  try { r = await api.build(job, $('source').value, states, $(field).value); }
+  try { r = await api.build(job, $('source').value, states, $(field).value, overwrite, checkLoader); }
   catch (e) { r = {ok: false, key: 'failed', detail: String(e)}; }
   running = null;
-  if (r.ok && job === 'loader') {
+  if (r.ok && job === 'loader' && !$('loaderDrive').value) {
     // The card file belongs to the loader just built; the next loader goes to a fresh folder.
     $('patchOut').value = r.folder;
     $('loaderOut').value = await api.next_kit(r.folder);
     results.patch = null; $('resultPatch').className = 'result';
-  } else if (r.ok && r.resident_from === 'program') {
+  } else if (r.ok && r.resident_from === 'program' && !$('patchDrive').value) {
     // Not tied to any loader folder: the next card file goes to a fresh folder.
     $('patchOut').value = await api.next_kit(r.folder);
   }
@@ -498,10 +843,93 @@ function getAudioCtx() {
 function switchTab(tab) {
   activeTab = tab;
   $('tabBtnFirmware').classList.toggle('active', tab === 'firmware');
+  $('tabBtnLut').classList.toggle('active', tab === 'lut');
   $('tabBtnSound').classList.toggle('active', tab === 'sound');
   $('tabFirmware').classList.toggle('active', tab === 'firmware');
+  $('tabLut').classList.toggle('active', tab === 'lut');
   $('tabSound').classList.toggle('active', tab === 'sound');
   if (tab === 'sound') requestAnimationFrame(drawWave);
+  if (tab === 'lut') checkLutFolder();
+}
+
+// ---- Photo LUT converter (.cube -> Z30/LUT/LUT1..4.YF4) ----
+let cubeInfo = null, cubeError = '', lutSlot = 1, lutSlotsInfo = [], lutSaving = false, lutResult = null;
+function renderLut() {
+  const st = $('cubeState');
+  if (cubeInfo) {
+    st.className = 'pill ok';
+    st.textContent = t('lut_loaded', {name: cubeInfo.name, size: cubeInfo.size});
+  } else if (cubeError) {
+    st.className = 'pill bad';
+    st.textContent = t('lut_bad', {d: cubeError});
+  } else {
+    st.className = 'pill';
+    st.textContent = t('lut_empty');
+  }
+  $('lutTargetRel').textContent = joinTarget($('lutOut').value, `Z30/LUT/LUT${lutSlot}.YF4`);
+  document.querySelectorAll('[data-lut-slot]').forEach(btn => {
+    const idx = Number(btn.dataset.lutSlot);
+    btn.classList.toggle('active', idx === lutSlot);
+    const s = lutSlotsInfo.find(x => x.slot === idx);
+    const suffix = s && s.exists ? ` · ${s.title || 'YF4'}` : ` · ${t('lut_slot_empty')}`;
+    btn.textContent = `LUT ${idx}${suffix}`;
+  });
+  const go = $('goLut');
+  go.textContent = t(lutSaving ? 'converting_lut' : 'go_lut');
+  go.classList.toggle('busy', lutSaving);
+  go.disabled = lutSaving || !cubeInfo || !$('lutOut').value.trim();
+  if (lutResult) showLutResult(lutResult);
+}
+function showLutResult(r) {
+  lutResult = r;
+  const el = $('resultLut');
+  if (!r.ok) {
+    el.className = 'result bad';
+    el.innerHTML = `<div class="top"><h3>${t('fail_title')}</h3></div><div>${esc(t(r.key, {d: r.detail || ''}))}</div>`;
+    return;
+  }
+  const meta = t('lut_done_meta', {
+    size: r.source_size,
+    mode: t(r.is_bw ? 'lut_mode_bw' : 'lut_mode_color'),
+    sha: (r.sha256 || '').slice(0, 16) + '…',
+  });
+  const steps = TEXT[lang][$('lutDrive').value ? 'steps_lut_card' : 'steps_lut'];
+  el.className = 'result ok';
+  el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn" data-open="${esc(r.folder)}">${t('open')}</button></div>
+    <div class="kv">${esc(r.file)}<br>${esc(meta)}</div>
+    <ol>${steps.map(s => `<li>${esc(s.replace('{rel}', r.rel))}</li>`).join('')}</ol>`;
+  el.querySelector('[data-open]').onclick = e => api.open_folder(e.target.dataset.open);
+}
+async function checkCube() {
+  const path = $('cubePath').value.trim();
+  if (!path) { cubeInfo = null; cubeError = ''; renderLut(); return; }
+  const r = await api.inspect_cube(path);
+  if (r && r.ok) {
+    cubeInfo = r; cubeError = '';
+    if (!$('lutTitle').value.trim()) $('lutTitle').value = r.stem || '';
+  } else {
+    cubeInfo = null; cubeError = (r && r.error) || 'Invalid file';
+  }
+  renderLut();
+}
+async function checkLutFolder() {
+  const folder = $('lutOut').value.trim();
+  if (!folder) { lutSlotsInfo = []; renderLut(); return; }
+  const r = await api.inspect_card(folder, '');
+  lutSlotsInfo = (r && r.lut_slots) || [];
+  renderLut();
+}
+async function runConvertLut() {
+  if (lutSaving || !cubeInfo) return;
+  lutSaving = true; lutResult = null; $('resultLut').className = 'result'; renderLut();
+  let r;
+  try {
+    r = await api.convert_lut($('cubePath').value, $('lutOut').value, lutSlot,
+                              $('lutTitle').value, $('lutOverwrite').checked);
+  } catch (e) { r = {ok: false, key: 'lut_failed', detail: String(e)}; }
+  lutSaving = false;
+  if (r && r.ok && r.lut_slots) lutSlotsInfo = r.lut_slots;
+  renderLut(); showLutResult(r);
 }
 
 function stopPlayback() {
@@ -783,10 +1211,11 @@ function showSoundResult(r) {
     return;
   }
   const meta = t('snd_done_meta', {dur: r.duration_ms, bytes: r.bytes.toLocaleString()});
+  const steps = TEXT[lang][$('soundDrive').value ? 'steps_sound_card' : 'steps_sound'];
   el.className = 'result ok';
   el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn" data-open="${esc(r.folder)}">${t('open')}</button></div>
     <div class="kv">${esc(r.file)}<br>${esc(meta)}</div>
-    <ol>${TEXT[lang].steps_sound.map(s => `<li>${esc(s.replace('{rel}', r.rel))}</li>`).join('')}</ol>`;
+    <ol>${steps.map(s => `<li>${esc(s.replace('{rel}', r.rel))}</li>`).join('')}</ol>`;
   el.querySelector('[data-open]').onclick = e => api.open_folder(e.target.dataset.open);
 }
 
@@ -818,6 +1247,7 @@ function renderSound() {
   const gVal = parseFloat($('sndGain').value) || 0;
   $('sndGainVal').textContent = (gVal > 0 ? '+' : '') + gVal.toFixed(1).replace(/\.0$/, '') + ' dB';
   updateSoundStats();
+  updateTargetPreviews();
   drawWave();
   if (sndResult) showSoundResult(sndResult);
 }
@@ -932,11 +1362,60 @@ function wire() {
   };
   $('source').oninput = checkSource;
   $('pickSource').onclick = async () => { const p = await api.choose_source(); if (p) { $('source').value = p; checkSource(); } };
+  $('toggleSourceEdit').onclick = () => { sourceExpanded = !sourceExpanded; showSource(); };
+  $('loaderToggle').onclick = () => $('loaderCard').classList.toggle('open');
+  $('jumpToLoader').onclick = () => {
+    $('loaderCard').classList.add('open');
+    $('loaderCard').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+  };
+  $('btnCheckUpdate').onclick = () => runCheckUpdate(true);
+  $('btnDismissUpdate').onclick = () => $('updateBar').classList.remove('show');
+  $('mirrorSelect').onchange = async () => {
+    currentMirror = $('mirrorSelect').value;
+    await api.set_mirror(currentMirror);
+    if (updateInfo && updateInfo.ok) runCheckUpdate(false);
+  };
+  $('btnMirrorDl').onclick = () => {
+    if (!updateInfo) return;
+    const url = updateInfo.mirror_download_url || updateInfo.download_url || updateInfo.html_url;
+    if (url) api.open_url(url);
+  };
+  $('btnGithubDl').onclick = () => {
+    if (!updateInfo) return;
+    const url = updateInfo.download_url || updateInfo.html_url;
+    if (url) api.open_url(url);
+  };
   document.querySelectorAll('[data-pick]').forEach(b => b.onclick = async () => {
     const field = $(b.dataset.pick), p = await api.choose_folder(field.value);
-    if (p) { field.value = p; if (field.id === 'patchOut') checkPatchFolder(); }
+    if (p) {
+      field.value = p;
+      if (field.id === 'patchOut') { $('patchDrive').value = ''; checkPatchFolder(); }
+      if (field.id === 'loaderOut') $('loaderDrive').value = '';
+      if (field.id === 'lutOut') { $('lutDrive').value = ''; checkLutFolder(); }
+      if (field.id === 'soundOut') $('soundDrive').value = '';
+      updateTargetPreviews();
+    }
   });
-  $('patchOut').oninput = checkPatchFolder;
+  $('loaderOut').oninput = () => { $('loaderDrive').value = ''; updateTargetPreviews(); };
+  $('patchOut').oninput = () => { $('patchDrive').value = ''; checkPatchFolder(); updateTargetPreviews(); };
+  $('lutOut').oninput = () => { $('lutDrive').value = ''; checkLutFolder(); updateTargetPreviews(); };
+  $('soundOut').oninput = () => { $('soundDrive').value = ''; updateTargetPreviews(); };
+  $('loaderDrive').onchange = () => selectDrive($('loaderDrive').value);
+  $('patchDrive').onchange = () => selectDrive($('patchDrive').value);
+  $('lutDrive').onchange = () => selectDrive($('lutDrive').value);
+  $('soundDrive').onchange = () => selectDrive($('soundDrive').value);
+  $('refreshLoaderDrives').onclick = refreshDrives;
+  $('refreshPatchDrives').onclick = refreshDrives;
+  $('refreshLutDrives').onclick = refreshDrives;
+  $('refreshSoundDrives').onclick = refreshDrives;
+  $('tabBtnLut').onclick = () => switchTab('lut');
+  $('pickCube').onclick = async () => { const p = await api.choose_cube(); if (p) { $('cubePath').value = p; $('lutTitle').value = ''; checkCube(); } };
+  $('cubePath').oninput = checkCube;
+  $('lutSlots').onclick = e => {
+    const btn = e.target.closest('[data-lut-slot]'); if (!btn) return;
+    lutSlot = Number(btn.dataset.lutSlot); renderLut();
+  };
+  $('goLut').onclick = runConvertLut;
   $('goLoader').onclick = () => build('loader');
   $('goPatch').onclick = () => build('patch');
   $('everything').onclick = () => { states.full = !states.full; render(); };
@@ -961,10 +1440,21 @@ async function start(bridge) {
   api = bridge;
   info = await api.initial();
   lang = info.language;
-  $('source').value = info.source;
+  let savedSrc = '';
+  try { savedSrc = localStorage.getItem('wl_source_path') || ''; } catch (e) {}
+  $('source').value = info.source || savedSrc;
   $('loaderOut').value = info.outputs.loader; $('patchOut').value = info.outputs.patch;
   $('soundOut').value = info.outputs.sound || '';
-  wire(); wireSound(); render(); checkSource(); checkPatchFolder();
+  $('lutOut').value = info.outputs.lut || '';
+  drives = info.drives || [];
+  mirrors = info.mirrors || [];
+  currentMirror = info.mirror || 'ghfast';
+  renderMirrorSelect();
+  wire(); wireSound(); render();
+  if (drives.length) selectDrive(drives[0].path);
+  else { syncManualRows(); updateTargetPreviews(); }
+  checkSource(); checkPatchFolder(); checkLutFolder();
+  runCheckUpdate(false);
 }
 
 let started = false;
@@ -990,7 +1480,15 @@ setTimeout(() => {
          resident_from: 'program'},
     next_kit: async () => dir + 'card-2', open_folder: async () => {}, choose_source: async () => null,
     folder_state: async () => 'none',
+    list_drives: async () => [],
+    inspect_card: async () => ({ok: false, status: 'unknown', lut_slots: []}),
     choose_folder: async () => null,
+    choose_cube: async () => null,
+    inspect_cube: async () => ({ok: false, error: 'Preview mode'}),
+    convert_lut: async () => ({ok: false, key: 'lut_failed', detail: 'Preview mode'}),
+    check_update: async () => ({ok: true, has_update: false, current_version: 'dev'}),
+    set_mirror: async m => ({ok: true, mirror: m}),
+    open_url: async () => true,
     example_sound: async slot => ({ok: false, key: 'sound_failed', detail: 'Preview mode'}),
     save_sound: async (folder, slot, pcmB64) => {
       const rel = slot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${slot}.WAV`;

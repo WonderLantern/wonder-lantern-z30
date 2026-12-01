@@ -164,6 +164,154 @@ class GuiHelperTests(unittest.TestCase):
             self.assertEqual(api.save_sound(str(out_dir), '9', pcm_b64)['key'], 'sound_failed')
             self.assertEqual(api.save_sound(str(out_dir), '1', '!!!not-b64!!!')['key'], 'sound_failed')
 
+    def test_saved_source_persists_in_user_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cfg = root / 'settings.json'
+            fw = root / 'Z_30_0120.bin'
+            fw.write_bytes(b'abc')
+            with patch.object(gui, 'user_config_file', return_value=cfg), \
+                 patch.object(gui, 'CONTAINER_SIZE', 3), \
+                 patch.object(gui, 'CONTAINER_SHA256', hashlib.sha256(b'abc').hexdigest()):
+                api = gui.Api()
+                api._base = root / 'new-exe-folder'
+                self.assertEqual(api.check_source(str(fw)), 'ok')
+                self.assertTrue(cfg.is_file())
+                # A fresh Api in a completely different exe folder automatically finds fw
+                api2 = gui.Api()
+                api2._base = root / 'another-exe-folder'
+                self.assertEqual(api2.initial()['source'], str(fw.resolve()))
+
+    def test_update_checker_and_cn_mirrors(self):
+        import io
+        import json
+        self.assertTrue(gui.is_newer_version('v0.5.0', 'v0.6.0'))
+        self.assertFalse(gui.is_newer_version('v0.6.0', 'v0.6.0'))
+        self.assertFalse(gui.is_newer_version('v0.7.0', 'v0.6.0'))
+        self.assertTrue(gui.is_newer_version('2ddaa58+', 'v0.6.0'))
+        self.assertEqual(
+            gui.mirror_url('https://github.com/a/b.zip', 'ghfast'),
+            'https://ghfast.top/https://github.com/a/b.zip',
+        )
+        self.assertEqual(gui.mirror_url('https://github.com/a/b.zip', 'direct'), 'https://github.com/a/b.zip')
+
+        payload = json.dumps({
+            'tag_name': 'v0.9.0',
+            'name': 'v0.9.0 Release',
+            'published_at': '2026-12-01T00:00:00Z',
+            'body': 'Unified CFG and LUT converter',
+            'html_url': 'https://github.com/WonderLantern/wonder-lantern-z30/releases/tag/v0.9.0',
+            'assets': [
+                {'name': 'WonderLanternZ30-windows-x64.zip',
+                 'browser_download_url': 'https://github.com/WonderLantern/wonder-lantern-z30/releases/download/v0.9.0/WonderLanternZ30-windows-x64.zip'},
+                {'name': 'WonderLanternZ30-macos-arm64.zip',
+                 'browser_download_url': 'https://github.com/WonderLantern/wonder-lantern-z30/releases/download/v0.9.0/WonderLanternZ30-macos-arm64.zip'},
+            ],
+        }).encode('utf-8')
+
+        calls = []
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=5):
+            calls.append(req.full_url)
+            if len(calls) == 1:
+                raise OSError('first mirror down')
+            return FakeResp(payload)
+
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = Path(folder) / 'settings.json'
+            with patch.object(gui, 'user_config_file', return_value=cfg), \
+                 patch.object(gui, 'current_app_version', return_value='v0.8.0'), \
+                 patch('urllib.request.urlopen', side_effect=fake_urlopen):
+                res = gui.check_github_update(mirror_id='ghfast')
+            self.assertTrue(res['ok'])
+            self.assertTrue(res['has_update'])
+            self.assertEqual(res['latest_version'], 'v0.9.0')
+            self.assertEqual(res['mirror_used'], 'ghproxy')
+            self.assertTrue(res['mirror_download_url'].startswith('https://ghfast.top/https://github.com/'))
+            self.assertEqual(len(calls), 2)
+
+            api = gui.Api()
+            self.assertFalse(api.open_url('javascript:alert(1)'))
+
+    def test_api_card_loader_check_and_lut_endpoints(self):
+        from z30_extensions import card
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            api = gui.Api()
+            api._base = root
+            self.assertIsInstance(api.list_drives(), list)
+
+            # Card loader mismatch blocks direct patch write when check_loader=True
+            card_dir = root / 'sd'
+            (card_dir / 'Z30').mkdir(parents=True)
+            (card_dir / card.LOG_PATH).write_text(
+                'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A V=0202 R=DEADBEEF\r\n',
+                encoding='ascii')
+            fake_res = SimpleNamespace(identity=0x12345678)
+            with patch.object(gui, 'check_source', return_value='ok'), \
+                 patch.object(gui, 'expected_resident_for', return_value=fake_res):
+                inspected = api.inspect_card(str(card_dir), 'fw.bin')
+                self.assertTrue(inspected['ok'])
+                self.assertEqual(inspected['status'], 'mismatch')
+                blocked = api.build('patch', 'fw.bin', {'full': True}, str(card_dir),
+                                    overwrite=True, check_loader=True)
+                self.assertFalse(blocked['ok'])
+                self.assertEqual(blocked['key'], 'loader_mismatch')
+
+                # Matching loader succeeds
+                (card_dir / card.LOG_PATH).write_text(
+                    'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A V=0202 R=12345678\r\n',
+                    encoding='ascii')
+                self.assertEqual(api.inspect_card(str(card_dir), 'fw.bin')['status'], 'match')
+                fake_out = dict(kind='patch', folder=str(card_dir), files=[str(card_dir / card.PATCH_PATH)],
+                                resident_from='program', sha256='x', resident_id='0x12345678',
+                                patch=str(card_dir / card.PATCH_PATH), patch_bytes=123)
+                with patch.object(gui, 'run_build', return_value=fake_out) as rb:
+                    ok = api.build('patch', 'fw.bin', {'full': True}, str(card_dir),
+                                   overwrite=True, check_loader=True)
+                self.assertTrue(ok['ok'])
+                self.assertTrue(rb.call_args.kwargs['overwrite'])
+
+            # LUT converter inspect & write
+            cube = root / 'warm.cube'
+            lines = ['TITLE "Warm"', 'LUT_3D_SIZE 17']
+            for b in range(17):
+                for g in range(17):
+                    for r in range(17):
+                        lines.append(f'{r / 16:.4f} {g / 16:.4f} {b / 16:.4f}')
+            cube.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            info = api.inspect_cube(str(cube))
+            self.assertTrue(info['ok'])
+            self.assertEqual(info['size'], 17)
+            self.assertEqual(info['stem'], 'warm')
+
+            def fake_build_yf4(cube_path, out_path, title=None):
+                out_path = Path(out_path)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_bytes(b'ZYF4' + bytes(76))
+                return dict(source=str(cube_path), output=str(out_path), source_size=17,
+                            bytes=67109376, payload_sha256='a' * 64, mipu=dict(flags=1))
+
+            with patch('z30_extensions.host.photo_lut.build_yf4_file', side_effect=fake_build_yf4):
+                r_lut = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=False)
+                self.assertTrue(r_lut['ok'])
+                self.assertEqual(r_lut['rel'], 'Z30/LUT/LUT2.YF4')
+                self.assertTrue((card_dir / 'Z30' / 'LUT' / 'LUT2.YF4').is_file())
+                # Refuse overwrite when overwrite=False
+                r_dup = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=False)
+                self.assertFalse(r_dup['ok'])
+                self.assertEqual(r_dup['key'], 'lut_exists')
+                # Allow overwrite when overwrite=True
+                r_ov = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=True)
+                self.assertTrue(r_ov['ok'])
+
 
 if __name__ == '__main__':
     unittest.main()

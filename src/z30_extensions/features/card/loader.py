@@ -40,8 +40,8 @@ PATH = b'A:\\Z30\\WL.PATCH\0'
 LOG_PATH = b'A:\\Z30\\WL.LOG\0'
 MAGIC = 0x50434C57          # 'WLCP'
 FORMAT = 2
-VERSION = '2.1'             # resident loader version (major = FORMAT, minor = loader revision)
-VERSION_CODE = 0x0201       # logged as V=0201 in Z30/WL.LOG
+VERSION = '2.2'             # resident loader version (major = FORMAT, minor = loader revision)
+VERSION_CODE = 0x0202       # logged as V=0202 in Z30/WL.LOG
 SECTIONS = (1, 2, 3, 4)     # TAIL, RELOCS, EDITS, INIT
 INIT_ABI = 1
 INFO_FIELDS = ('abi', 'size', 'sync', 'cell', 'pool_alloc', 'pool_free')  # words of the INFO table
@@ -282,7 +282,7 @@ def sources(f, resident_id, strings, info, table):
     '''
     # r0 result, r1 base, r2 tail size, r3 edit count: one line in Z30/WL.LOG.
     code['write_log'] = f'''
-        push {{r4-r8,lr}}; sub sp,#128; mov r4,r0; mov r5,r1; mov r6,r2; mov r7,r3;
+        push {{r4-r8,lr}}; sub sp,#144; mov r4,r0; mov r5,r1; mov r6,r2; mov r7,r3;
         add r8,sp,#56; {c('r0', strings['log_text'])}
         copy: ldrb r1,[r0],#1; cbz r1,copied; strb r1,[r8],#1; b copy;
         copied: mov r0,r4; movs r2,#4; bl hex; movs r0,#66; bl label;
@@ -290,7 +290,8 @@ def sources(f, resident_id, strings, info, table):
         mov r0,r6; movs r2,#28; bl hex; movs r0,#69; bl label;
         mov r0,r7; movs r2,#28; bl hex; movs r0,#75; bl label;
         {c('r0', CELL)} ldr r0,[r0]; ubfx r0,r0,#0,#12; movs r2,#12; bl hex; movs r0,#86; bl label;
-        movw r0,#{VERSION_CODE}; movs r2,#12; bl hex;
+        movw r0,#{VERSION_CODE}; movs r2,#12; bl hex; movs r0,#82; bl label;
+        {c('r0', resident_id)} movs r2,#28; bl hex;
         movs r1,#13; strb r1,[r8],#1; movs r1,#10; strb r1,[r8],#1;
         mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
         mov r0,sp; {c('r1', strings['log'])} {_n(SET_PATH)}
@@ -298,7 +299,7 @@ def sources(f, resident_id, strings, info, table):
         movs r0,#0; str r0,[sp,#48]; ldr r0,[sp,#8]; add r1,sp,#56; sub r2,r8,r1; add r3,sp,#48; {_n(FD_WRITE)}
         mov r0,sp; {_n(CLOSE)} b done;
         closefd: ldr r0,[sp,#8]; cmp r0,#0; blt done; {_n(FD_CLOSE)}
-        done: add sp,#128; pop {{r4-r8,pc}};
+        done: add sp,#144; pop {{r4-r8,pc}};
         label: movs r1,#32; strb r1,[r8],#1; strb r0,[r8],#1; movs r1,#61; strb r1,[r8],#1; bx lr;
         hex: lsr.w r1,r0,r2; and r1,r1,#15; cmp r1,#10; blo digit; adds r1,#7; digit: adds r1,#48;
         strb r1,[r8],#1; subs r2,#4; bpl hex; bx lr;

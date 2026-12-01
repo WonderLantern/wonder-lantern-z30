@@ -5,9 +5,13 @@ import binascii
 import hashlib
 import locale
 import os
+import re
 import subprocess
 import sys
 import threading
+import urllib.error
+import urllib.request
+import webbrowser
 from importlib.resources import files
 from pathlib import Path
 
@@ -20,11 +24,19 @@ SOURCE_NAME = 'Z_30_0120.bin'
 KIT_STEM = 'card'
 MODES = ('loader', 'patch')
 PAGE = 'gui_page.html'
+GITHUB_REPO = 'WonderLantern/wonder-lantern-z30'
+GITHUB_API_LATEST = f'https://api.github.com/repos/{GITHUB_REPO}/releases/latest'
+GITHUB_RELEASE_URL = f'https://github.com/{GITHUB_REPO}/releases/latest'
+CN_MIRRORS = (
+    dict(id='ghfast', name='ghfast.top (大陆镜像)', prefix='https://ghfast.top/'),
+    dict(id='ghproxy', name='gh-proxy.com (大陆镜像)', prefix='https://gh-proxy.com/'),
+    dict(id='direct', name='GitHub 直连', prefix=''),
+)
 # Selectable next to full instead of being implied by it.
 OPT_IN_PRESETS = tuple(name for name in PRESETS if name != 'full' and name not in FULL_FEATURES)
 
 PRESET_LABELS_EN = {
-    'full': 'All seventeen features, including aspect profiles, the film-style date stamp, film grain, the portrait layout, the NEF compression menu, gyro e-VR, 3D tracking, the AF frame colours and the focal length',
+    'full': 'All nineteen features, including aspect profiles, photo zebra (+ Fn key toggle), i-menu page 2, photo LUT, the film-style date stamp, film grain, the portrait layout, the NEF compression menu, gyro e-VR, 3D tracking, the AF frame colours and the focal length',
     'liveview-dual': 'Histogram and level together on a new full-info DISP page',
     'shutter-sound': 'Custom electronic shutter sound',
     'm900': '900-second exposure in M mode',
@@ -32,7 +44,7 @@ PRESET_LABELS_EN = {
     'video-rot': 'Automatic video orientation, locked when recording starts',
     'bitrate-slowmo-uncap': 'In-camera bitrate profiles; longer slow-motion recording',
     'aspect-profiles': 'Custom photo aspect ratios with a translucent mask, keeps stock grid',
-    'photo-zebra': 'Zebra pattern in photo live view, with its own switch',
+    'photo-zebra': 'Zebra pattern in photo live view, with its own switch and a Highlight display entry in custom setting f2 (Fn1 / Fn2) to toggle it directly',
     'wifi-5ghz': 'Wi-Fi 5 GHz region unlock; all valid profiles request US/-1, included in full',
     'portrait-ui': 'Portrait layout for photo live-view info when held upright, redrawn after each turn, off by default; included in full',
     'nef-uncompressed': 'Experimental: NEF fixed to uncompressed (confirmed on the camera as Packed 14-bit); not in full, replaces the nef-menu inside full',
@@ -40,7 +52,8 @@ PRESET_LABELS_EN = {
     'focal-length': 'Show the focal length for every CPU lens in photo live view (stock: power zoom only); always on; included in full',
     'film-grain': 'Film grain on JPEGs (FUJI400 / HP5, strength 1-6, ported from Wonder Lantern Z5), off by default in the camera menu; included in full',
     'battery-percent': 'Experimental: battery icon with the charge in percent in photo live view (red at 20% and below); always on; not in full',
-    'fn-zebra': 'Experimental: set Fn1 or Fn2 to None in the stock menu, pick that button on the extension page "Fn zebra key", and a press in live view turns the photo zebra on or off; without the card the button stays None; brings photo-zebra along; not in full',
+    'photo-lut': 'Direct-capture 64 MiB pre-expanded 3D LUT (.YF4, ported from Z6-Testflight) applied before JPEG encoding with MIPU live-view preview, 4 card slots (Z30/LUT/LUT1..4.YF4); included in full',
+    'imenu-page2': 'A second page of 12 cells for the photo i menu (24 in all); up on the top row or down on the bottom row flips the page, in the i menu and in custom setting f1, saved in Z30/WL.CFG; without the card the i menu is stock; included in full',
     'nef-menu': 'Experimental: choose NEF compression (lossless/compressed/uncompressed) in the extension menu, saved to WL-NEF.CFG; included in full, all three choices confirmed on the camera',
     'date-stamp': 'Film-style date stamp on JPEGs, five formats, four colors and an optional glow, turned for portrait, off by default; included in full',
     'gyro-evr': 'Gyro e-VR: in-body gyro stabilization in movie mode when electronic VR is on; yaw, pitch and roll, cooperates with lens VR; Extensions menu Standard/Enhanced/Native crop/OFF; included in full',
@@ -58,7 +71,7 @@ PRESET_TITLES = {
         'portrait-ui': '竖拍显示', 'gyro-evr': '陀螺仪电子防抖', '3d-tracking': '3D 跟踪',
         'af-frame-colour': '对焦框颜色', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
         'nef-uncompressed': 'NEF 固定未压缩', 'nef-compressed': 'NEF 固定压缩',
-        'battery-percent': '电量百分比', 'film-grain': '胶片颗粒', 'fn-zebra': 'Fn 键开关斑马纹',
+        'battery-percent': '电量百分比', 'film-grain': '胶片颗粒', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
     },
     'en': {
         'full': 'Everything', 'liveview-dual': 'Histogram + level', 'shutter-sound': 'Custom shutter sound',
@@ -68,7 +81,7 @@ PRESET_TITLES = {
         'portrait-ui': 'Portrait layout', 'gyro-evr': 'Gyro e-VR', '3d-tracking': '3D tracking',
         'af-frame-colour': 'AF frame colours', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
         'nef-uncompressed': 'NEF fixed uncompressed', 'nef-compressed': 'NEF fixed compressed',
-        'battery-percent': 'Battery percent', 'film-grain': 'Film grain', 'fn-zebra': 'Fn key zebra',
+        'battery-percent': 'Battery percent', 'film-grain': 'Film grain', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
     },
 }
 
@@ -126,6 +139,160 @@ def _writable(folder):
         return True
     except OSError:
         return False
+
+
+def user_config_file():
+    """Per-user config file that survives replacing/upgrading the packaged executable."""
+    if sys.platform == 'win32':
+        base = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(os.environ.get('XDG_CONFIG_HOME') or (Path.home() / '.config'))
+    return base / 'WonderLanternZ30' / 'settings.json'
+
+
+def load_saved_source():
+    """Return the remembered stock firmware path if it still exists and verifies, else ''."""
+    import json
+    cfg = user_config_file()
+    try:
+        data = json.loads(cfg.read_text(encoding='utf-8'))
+        path = (data.get('source') or '').strip()
+    except (OSError, ValueError, TypeError):
+        return ''
+    return path if path and check_source(path) == 'ok' else ''
+
+
+def save_source_path(path):
+    """Remember a verified stock firmware path across exe upgrades."""
+    _update_user_config(source=str(Path(path).resolve()))
+
+
+def _read_user_config():
+    import json
+    cfg = user_config_file()
+    try:
+        data = json.loads(cfg.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _update_user_config(**updates):
+    import json
+    cfg = user_config_file()
+    try:
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        data = _read_user_config()
+        data.update(updates)
+        cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    except OSError:
+        pass
+
+
+def parse_semver(tag):
+    """Parse 'v1.2.3' or '1.2.3' -> (1, 2, 3), or None for non-semver git commit tags."""
+    m = re.match(r'^v?(\d+)\.(\d+)(?:\.(\d+))?', (tag or '').strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+
+
+def is_newer_version(current, latest):
+    """True when LATEST release tag is strictly newer than CURRENT."""
+    lat = parse_semver(latest)
+    if lat is None:
+        return False
+    cur = parse_semver(current)
+    if cur is None:
+        # Dev/commit build: only notify if latest is a valid release tag and differs
+        return bool(latest and latest.strip() != (current or '').strip())
+    return lat > cur
+
+
+def current_app_version():
+    if getattr(sys, 'frozen', False):
+        return card.packaged_version() or 'app'
+    return card.source_version() or 'dev'
+
+
+def mirror_url(url, mirror_id='ghfast'):
+    """Wrap a GitHub URL with the selected China Mainland mirror prefix."""
+    if not url:
+        return ''
+    prefix = next((m['prefix'] for m in CN_MIRRORS if m['id'] == mirror_id), '')
+    return f'{prefix}{url}' if prefix and url.startswith('https://') else url
+
+
+def _platform_asset_token():
+    if sys.platform == 'win32':
+        return 'windows'
+    if sys.platform == 'darwin':
+        return 'macos'
+    return 'linux'
+
+
+def fetch_latest_release(mirror_id='ghfast', timeout=5):
+    """Query GitHub latest release JSON, falling back through China Mainland mirrors."""
+    import json
+    urls = []
+    pref = next((m['prefix'] for m in CN_MIRRORS if m['id'] == mirror_id), '')
+    if pref:
+        urls.append((mirror_id, f'{pref}{GITHUB_API_LATEST}'))
+    for m in CN_MIRRORS:
+        if m['id'] != mirror_id:
+            u = f"{m['prefix']}{GITHUB_API_LATEST}" if m['prefix'] else GITHUB_API_LATEST
+            urls.append((m['id'], u))
+    last_err = None
+    headers = {'User-Agent': 'WonderLanternZ30-GUI', 'Accept': 'application/vnd.github+json'}
+    for mid, url in urls:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode('utf-8'))
+            if isinstance(data, dict) and data.get('tag_name'):
+                return data, mid
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as err:
+            last_err = err
+    raise OSError(str(last_err or 'Unable to reach GitHub releases'))
+
+
+def check_github_update(mirror_id=None, timeout=5):
+    """Check GitHub Releases for a newer version and build direct + China mirror download URLs."""
+    saved = _read_user_config()
+    chosen_mirror = mirror_id or saved.get('mirror') or ('ghfast' if ui_language() == 'zh' else 'direct')
+    if chosen_mirror not in {m['id'] for m in CN_MIRRORS}:
+        chosen_mirror = 'ghfast'
+    cur = current_app_version()
+    data, used_mirror = fetch_latest_release(chosen_mirror, timeout=timeout)
+    tag = (data.get('tag_name') or '').strip()
+    html_url = data.get('html_url') or GITHUB_RELEASE_URL
+    token = _platform_asset_token()
+    assets = data.get('assets') or []
+    asset = next((a for a in assets if token in (a.get('name') or '').lower()), None)
+    dl_url = (asset or {}).get('browser_download_url') or html_url
+    asset_name = (asset or {}).get('name') or ''
+    notes = (data.get('body') or '').strip()
+    if len(notes) > 400:
+        notes = notes[:397] + '...'
+    cn_mirror_id = chosen_mirror if chosen_mirror != 'direct' else 'ghfast'
+    return dict(
+        ok=True,
+        has_update=is_newer_version(cur, tag),
+        current_version=cur,
+        latest_version=tag,
+        release_name=(data.get('name') or tag).strip(),
+        published_at=(data.get('published_at') or '')[:10],
+        notes=notes,
+        html_url=html_url,
+        download_url=dl_url,
+        mirror_download_url=mirror_url(dl_url, cn_mirror_id),
+        asset_name=asset_name,
+        mirror=chosen_mirror,
+        mirror_used=used_mirror,
+        mirrors=list(CN_MIRRORS),
+    )
 
 
 def app_folder():
@@ -187,11 +354,93 @@ def output_problem(mode, output):
     return None
 
 
-def run_build(mode, source, presets, output):
+def list_drives():
+    """Return removable/mounted card drives as [{path, name, label, has_dcim, has_z30}]."""
+    drives = []
+    if sys.platform == 'win32':
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        buf = ctypes.create_unicode_buffer(512)
+        n = k32.GetLogicalDriveStringsW(len(buf), buf)
+        raw = buf.value if n <= 0 else buf[:n]
+        for root_str in raw.split('\0'):
+            if not root_str:
+                continue
+            if k32.GetDriveTypeW(root_str) != 2:  # DRIVE_REMOVABLE
+                continue
+            vol = ctypes.create_unicode_buffer(261)
+            label = ''
+            if k32.GetVolumeInformationW(root_str, vol, len(vol), None, None, None, None, 0):
+                label = vol.value.strip()
+            p = Path(root_str)
+            try:
+                has_dcim = (p / 'DCIM').is_dir()
+                has_z30 = (p / 'Z30').is_dir()
+            except OSError:
+                continue
+            letter = root_str.rstrip('\\')
+            display = f'{letter} ({label})' if label else letter
+            drives.append(dict(path=root_str, name=display, label=label,
+                               has_dcim=has_dcim, has_z30=has_z30))
+    elif sys.platform == 'darwin':
+        vols = Path('/Volumes')
+        if vols.is_dir():
+            for p in sorted(vols.iterdir()):
+                if not p.is_dir() or p.is_symlink():
+                    continue
+                try:
+                    has_dcim = (p / 'DCIM').is_dir()
+                    has_z30 = (p / 'Z30').is_dir()
+                except OSError:
+                    continue
+                drives.append(dict(path=str(p), name=p.name, label=p.name,
+                                   has_dcim=has_dcim, has_z30=has_z30))
+    else:
+        user = os.environ.get('USER', '')
+        roots = [Path('/media') / user, Path('/run/media') / user, Path('/mnt')]
+        seen = set()
+        for base in roots:
+            if not base.is_dir():
+                continue
+            for p in sorted(base.iterdir()):
+                if not p.is_dir() or str(p) in seen:
+                    continue
+                seen.add(str(p))
+                try:
+                    has_dcim = (p / 'DCIM').is_dir()
+                    has_z30 = (p / 'Z30').is_dir()
+                except OSError:
+                    continue
+                drives.append(dict(path=str(p), name=p.name, label=p.name,
+                                   has_dcim=has_dcim, has_z30=has_z30))
+    drives.sort(key=lambda d: (not d['has_z30'], not d['has_dcim'], d['path']))
+    return drives
+
+
+_RESIDENT_CACHE = {}
+
+
+def expected_resident_for(source):
+    """Cached Resident built by this program for stock firmware SOURCE."""
+    path = Path(source)
+    stat = path.stat()
+    key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
+    if key not in _RESIDENT_CACHE:
+        from .container import extract_eg
+        stock = extract_eg(path.read_bytes())
+        _RESIDENT_CACHE.clear()
+        _RESIDENT_CACHE[key] = card.build_resident(stock)
+    return _RESIDENT_CACHE[key]
+
+
+def run_build(mode, source, presets, output, overwrite=False):
     """Build and describe the result for the page; raises ValueError/OSError on failure."""
     # GUI kits always put the extension menu in the eighth menu tab (with its status page).
-    kit = card.write_kit(source, presets, output, patch_only=mode == 'patch', loader_only=mode == 'loader',
-                         menu_tab=True, rebuild_resident=mode == 'patch')
+    kwargs = dict(patch_only=mode == 'patch', loader_only=mode == 'loader',
+                  menu_tab=True, rebuild_resident=mode == 'patch')
+    if overwrite:
+        kwargs['overwrite'] = True
+    kit = card.write_kit(source, presets, output, **kwargs)
     return dict(kind=mode, folder=str(output), files=[str(p) for p in kit['written']],
                 resident_from=kit['resident_from'],
                 sha256=kit['resident_sha256'], resident_id=f'{kit["resident"].identity:#010x}',
@@ -208,15 +457,21 @@ class Api:
 
     def initial(self):
         source = self._base / SOURCE_NAME
+        resolved_source = str(source) if source.is_file() else load_saved_source()
         return dict(
             language=ui_language(), presets=[n for n in PRESETS if n not in OPT_IN_PRESETS],
             full=sorted(FULL_FEATURES),
             titles=PRESET_TITLES,
             labels={'zh': PRESET_LABELS, 'en': PRESET_LABELS_EN},
-            source=str(source) if source.is_file() else '',
+            source=resolved_source,
             outputs={'loader': str(next_free_kit(self._base / 'output')),
                      'patch': str(self.patch_folder()),
-                     'sound': str(self._base / 'output' / 'sound')})
+                     'sound': str(self._base / 'output' / 'sound'),
+                     'lut': str(self._base / 'output' / 'lut')},
+            drives=list_drives(),
+            version=current_app_version(),
+            mirrors=list(CN_MIRRORS),
+            mirror=_read_user_config().get('mirror') or ('ghfast' if ui_language() == 'zh' else 'direct'))
 
     def patch_folder(self):
         """The newest loader folder that has no card file yet, else a fresh folder."""
@@ -228,7 +483,13 @@ class Api:
 
     def check_source(self, path):
         try:
-            return check_source(path.strip()) if path.strip() else 'empty'
+            clean = path.strip()
+            if not clean:
+                return 'empty'
+            status = check_source(clean)
+            if status == 'ok':
+                save_source_path(clean)
+            return status
         except OSError:
             return 'missing'
 
@@ -262,7 +523,22 @@ class Api:
         """What a card file built into FOLDER is made for: 'both' (its loader EG), 'none', 'partial'."""
         return has_resident(folder.strip()) if folder.strip() else 'none'
 
-    def build(self, mode, source, states, output):
+    def list_drives(self):
+        return list_drives()
+
+    def inspect_card(self, folder, source=''):
+        folder = (folder or '').strip()
+        if not folder or not Path(folder).is_dir():
+            return dict(ok=False, status='missing', lut_slots=[])
+        expected = None
+        if source and check_source(source.strip()) == 'ok':
+            try:
+                expected = expected_resident_for(source.strip())
+            except (ValueError, OSError):
+                expected = None
+        return dict(ok=True, **card.inspect_card_loader(Path(folder), expected))
+
+    def build(self, mode, source, states, output, overwrite=False, check_loader=False):
         """MODE 'loader' writes the loader EG to OUTPUT; 'patch' writes OUTPUT/Z30/WL.PATCH for it."""
         if mode not in MODES or not output.strip():
             return dict(ok=False, key='need_folder')
@@ -272,17 +548,87 @@ class Api:
         if not presets and mode == 'patch':
             return dict(ok=False, key='need_preset')
         output = Path(output.strip())
-        problem = output_problem(mode, output)
-        if problem:
-            return dict(ok=False, key=problem[0], detail=problem[1])
+        if not overwrite:
+            problem = output_problem(mode, output)
+            if problem:
+                return dict(ok=False, key=problem[0], detail=problem[1])
+        elif mode == 'patch' and has_resident(output) == 'partial':
+            return dict(ok=False, key='half_resident', detail='')
+        if mode == 'patch' and check_loader and has_resident(output) == 'none':
+            try:
+                expected = expected_resident_for(source)
+                info = card.inspect_card_loader(output, expected)
+            except (ValueError, OSError) as error:
+                return dict(ok=False, key='failed', detail=str(error))
+            if info['status'] == 'mismatch':
+                detail = (f"v{info['card_version'] or '?'} ({info['card_resident_id'] or '?'}) "
+                          f"!= v{info['expected_version']} ({info['expected_resident_id']})")
+                return dict(ok=False, key='loader_mismatch', detail=detail)
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            return dict(ok=True, **run_build(mode, Path(source), presets, output))
+            return dict(ok=True, **run_build(mode, Path(source), presets, output, overwrite=bool(overwrite)))
         except (ValueError, OSError) as error:
             return dict(ok=False, key='failed', detail=str(error))
         finally:
             self._busy.release()
+
+    def choose_cube(self):
+        import webview
+        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(self._base),
+                                                 file_types=('3D LUT (*.cube;*.CUBE)', 'All files (*.*)'))
+        return picked[0] if picked else None
+
+    def inspect_cube(self, path):
+        from .host import photo_lut
+        path = (path or '').strip()
+        if not path:
+            return dict(ok=False, error='empty')
+        try:
+            size, _ = photo_lut.read_cube(path)
+        except (OSError, ValueError) as error:
+            return dict(ok=False, error=str(error))
+        p = Path(path)
+        return dict(ok=True, path=str(p), name=p.name, stem=p.stem[:32], size=size)
+
+    def convert_lut(self, cube_path, folder, slot, title='', overwrite=True):
+        """Convert CUBE_PATH (.cube) into <FOLDER>/Z30/LUT/LUT<slot>.YF4."""
+        from .host import photo_lut
+        cube_path = (cube_path or '').strip()
+        folder = (folder or '').strip()
+        if not cube_path:
+            return dict(ok=False, key='lut_need_cube')
+        if not folder:
+            return dict(ok=False, key='need_folder')
+        try:
+            idx = int(slot)
+            if not 1 <= idx <= photo_lut.LUT_SLOTS:
+                raise ValueError(f'Invalid LUT slot: {slot}')
+        except (TypeError, ValueError) as error:
+            return dict(ok=False, key='lut_failed', detail=str(error))
+        target = Path(folder) / card.LUT_DIR / f'LUT{idx}.YF4'
+        if target.exists() and not overwrite:
+            return dict(ok=False, key='lut_exists', detail=str(target))
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='busy')
+        try:
+            res = photo_lut.build_yf4_file(cube_path, target, title=(title or '').strip() or None)
+        except (ImportError, ValueError, OSError) as error:
+            return dict(ok=False, key='lut_failed', detail=str(error))
+        finally:
+            self._busy.release()
+        return dict(
+            ok=True,
+            folder=str(Path(folder)),
+            file=str(target),
+            rel=(card.LUT_DIR / f'LUT{idx}.YF4').as_posix(),
+            slot=idx,
+            source_size=res['source_size'],
+            bytes=res['bytes'],
+            sha256=res['payload_sha256'],
+            is_bw=bool(res['mipu']['flags'] & photo_lut.MIPU_FLAG_BW),
+            lut_slots=card.inspect_lut_slots(Path(folder)),
+        )
 
     def example_sound(self, slot):
         """Return one of the four synthesized example shutter WAVs as base64."""
@@ -323,6 +669,27 @@ class Api:
             os.startfile(folder)
         else:
             subprocess.run(['open' if sys.platform == 'darwin' else 'xdg-open', folder], check=False)
+
+    def check_update(self, mirror=None):
+        if mirror:
+            _update_user_config(mirror=mirror)
+        try:
+            return check_github_update(mirror_id=mirror)
+        except OSError as error:
+            return dict(ok=False, current_version=current_app_version(), error=str(error))
+
+    def set_mirror(self, mirror):
+        if mirror in {m['id'] for m in CN_MIRRORS}:
+            _update_user_config(mirror=mirror)
+            return dict(ok=True, mirror=mirror)
+        return dict(ok=False, mirror=mirror)
+
+    def open_url(self, url):
+        url = (url or '').strip()
+        if url.startswith(('https://', 'http://')):
+            webbrowser.open(url)
+            return True
+        return False
 
 
 def selftest(source, folder):

@@ -296,7 +296,8 @@ class CardLoaderTests(unittest.TestCase):
         self.assertEqual(struct.unpack('<2I', cam.read_mem(ctx, 8)), (1, 1))
         self.assertEqual(cam.freed, [])
         self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].startswith(b'WL.PATCH S=01 B='))
-        self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].endswith(b' K=%04X V=%04X\r\n' % (cl.START, cl.VERSION_CODE)))
+        self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].endswith(
+            b' K=%04X V=%04X R=%08X\r\n' % (cl.START, cl.VERSION_CODE, self.resident.identity)))
         self.assertEqual(self.resident.report['features']['card_loader']['version'], cl.VERSION)
         self.assertIn(f'Loader v{cl.VERSION}', self.resident.report['features']['firmware_banner']['lines'][0])
         self.run_ticks(cam, 3)                              # done: later ticks do nothing
@@ -305,7 +306,7 @@ class CardLoaderTests(unittest.TestCase):
     def test_ready_banner_is_armed(self):
         from z30_extensions.features.card import ready_banner
         patch, report = card.build_card(self.stock, 'full', self.resident)
-        self.assertEqual(report['card']['init_functions'], 1)
+        self.assertEqual(report['card']['init_functions'], 2)
         cam = self.camera(card.pack(patch))
         self.run_ticks(cam, cl.START)
         cell = cam.cell()
@@ -313,7 +314,7 @@ class CardLoaderTests(unittest.TestCase):
         base = cell & 0xFFFF0000
         banner = report['features']['ready_banner']
         # The report comes from one of build_card's links; its base follows from the load-time function.
-        report_base = (int(banner['on_load'], 16) & ~1) - patch.init[0]
+        report_base = (int(banner['on_load'], 16) & ~1) - patch.init[-1]
         state = base + int(banner['state'], 16) - report_base
         phase, _t0 = struct.unpack('<2I', cam.read_mem(state, 8))
         self.assertEqual(phase, ready_banner.ARMED)
@@ -328,7 +329,7 @@ class CardLoaderTests(unittest.TestCase):
         self.run_ticks(cam, cl.START)
         base = cam.cell() & 0xFFFF0000
         banner = report['features']['ready_banner']
-        link = (int(banner['on_load'], 16) & ~1) - patch.init[0]
+        link = (int(banner['on_load'], 16) & ~1) - patch.init[-1]
         at = lambda address: base + (int(address, 16) & ~1) - link
         state, tick, record = at(banner['state']), at(banner['repaint']['tick']), at(banner['repaint']['record'])
         stop = BASE
