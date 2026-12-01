@@ -51,6 +51,12 @@ POOL_DRAM_LO = 0x8A600000
 POOL_DRAM_HI = 0xBF300000
 POOL_CANDIDATES = (0x10, 0x00, 0x11, 0x2C)
 LOAD_CHUNK = 0x40000         # 256 KiB (< 0x45000 stock line-maintenance threshold)
+# The live view re-derives its pipeline tables when the picture settings change: the frame
+# loop calls LV_REFRESH(0, LV_SETTINGS) (0x1009DF38), which pushes them through the MIPU
+# writer (MIPU_APPLY, where the preview is laid over), and then LV_COMMIT(0) (0x1009DFBA),
+# which latches them. Both lock, and do nothing while the live view is not running.
+LV_REFRESH, LV_SETTINGS, LV_COMMIT = 0x100AA664, 0xC23469BC, 0x100AA6CE
+BOOT_BYTES = 512
 
 # Capture-context encode call sites (return address = site + 5)
 SITE_MAIN = 0x100A619D
@@ -447,6 +453,37 @@ def _pool_and_load_asm(mipu_buf):
     )
 
 
+def _boot_preview_asm(ensure, plut_get, buffer, mipu_buf):
+    """Load-time (IMU task): framework state, then the selected LUT's preview block; returns 1."""
+    return (
+        'push {r4-r8,lr};sub sp,#32;'
+        f'{n(ensure)}cmp r0,#0;beq boot_done;{n(plut_get)}cmp r0,#0;beq boot_done;'
+        f'ldr r5,[r0,#{ST_SLOT}];cmp r5,#0;beq boot_done;cmp r5,#{LUT_SLOTS};bhi boot_done;'
+        # "A:\Z30\LUT\LUTn.YF4" at sp (20 bytes), as plut_ensure_loaded builds it.
+        'mov r0,sp;'
+        + c('r1', int.from_bytes(b'A:\\Z', 'little')) + 'str r1,[r0,#0];'
+        + c('r1', int.from_bytes(b'30\\L', 'little')) + 'str r1,[r0,#4];'
+        + c('r1', int.from_bytes(b'UT\\L', 'little')) + 'str r1,[r0,#8];'
+        + c('r1', int.from_bytes(b'UT0.', 'little')) + 'str r1,[r0,#12];'
+        + c('r1', int.from_bytes(b'YF4\x00', 'little')) + 'str r1,[r0,#16];'
+        'add r1,r5,#48;strb r1,[r0,#14];'
+        f'movs r1,#0;movs r2,#0x20;{n(FS_OPEN)}mov r8,r0;cmp r8,#0;blt boot_done;'
+        f'{c("r6", buffer)}mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'movs r0,#0;str r0,[sp,#24];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};add r3,sp,#24;{n(FS_READ)}'
+        f'mov r7,r0;mov r0,r8;{n(FS_CLOSE)}'
+        f'cmp r7,#0;bne boot_done;ldr r0,[sp,#24];cmp r0,#{YF4_HEADER_BYTES};bne boot_done;'
+        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne boot_done;'
+        f'{c("r2", mipu_buf)}movs r0,#0;str r0,[r2,#0];dmb sy;'
+        f'add r0,r6,#{MIPU_BLOCK_OFFSET + 4};adds r1,r2,#4;movs r3,#{(MIPU_BLOCK_BYTES - 4) // 4};'
+        'boot_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne boot_cp;'
+        f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r2,#0];dmb sy;'
+        # If the live view already runs, let it take the preview now (else its start does).
+        f'movs r0,#0;{c("r1", LV_SETTINGS)}{n(LV_REFRESH)}cmp r0,#0;beq boot_done;movs r0,#0;{n(LV_COMMIT)}'
+        'boot_done:movs r0,#1;add sp,#32;pop {r4-r8,pc};'
+    )
+
+
 def _hook_asm(get, state_offset):
     """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate."""
     return (
@@ -790,4 +827,16 @@ def add(plan, downstream=False):
                   'Photo LUT gate at the stock JPEG encode gateway', expected)
         info.update(gate=hex(address), gate_entry=hex(gate_addr | 1),
                     resume=hex(date_stamp.RESUME | 1))
+    if getattr(plan, 'card', False):
+        # Card builds: at load, restore the extension settings (the selected LUT) and read just
+        # the selected file's MP01 preview block, so the live view shows the LUT from power-on;
+        # the 64 MiB table still loads at the first shot (plut_ensure_loaded).
+        ensure = int(plan.features['menu_framework']['functions']['ensure'], 16) & ~1
+        plut_get = int(control['functions']['plut_get'], 16) & ~1
+        buffer = plan.alloc(bytes(YF4_HEADER_BYTES + 64))
+        buffer = (buffer + 63) & ~63                       # 64-byte aligned: FS_READ uses DMA
+        boot = plan.alloc(bytes(BOOT_BYTES))
+        plan.put(boot, assemble(_boot_preview_asm(ensure, plut_get, buffer, mipu_buf), boot, BOOT_BYTES))
+        plan.on_load(boot)
+        info.update(boot_preview=hex(boot | 1), boot_buffer=hex(buffer))
     plan.features['photo_lut'] = info

@@ -19,7 +19,7 @@ STATUS_LABEL_SLOT, STATUS_VAL_SLOT = BLOCKS['plut_st'][0], BLOCKS['plut_st'][0] 
 MAGIC = 0x314C5057  # 'WPL1'
 STATE_BYTES = 104
 SIZES = dict(plut_get=96, plut_labels=640, plut_open=160,
-             plut_action=448, plut_save=640, plut_restore=640, plut_close=128)
+             plut_action=448, plut_select=192, plut_save=640, plut_restore=640, plut_close=128)
 TITLE = ('照片 LUT', '照片 LUT')
 STATUS_TEXTS = (
     'Idle',      # 0 (no calls yet)
@@ -121,6 +121,18 @@ def prepare(plan, f, resources, allocation_size):
         f'redraw:{call("plut_labels")}movs r0,#2;{c("r1", PAGE_INDEX)}{n(0x1045f732)}'
         f'mov r0,r4;PLUT_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}'
         f'done:movs r0,#0;pop {{r4-r6,pc}};'
+    )
+    # plut_select(slot) -> 1 when the slot is stored: plut_action's choice without the page
+    # (for the i-menu item of imenu-page2). Saves, then preloads the table (or releases it
+    # on OFF) as the page does; a failed save keeps the choice, as the page does.
+    codes['plut_select'] = (
+        f'push {{r4-r6,lr}};mov r5,r0;movs r4,#0;cmp r5,#{len(SLOTS) - 1};bhi done;'
+        f'{call("plut_get")}cmp r0,#0;beq done;mov r6,r0;str r5,[r6];dmb ish;{call("plut_save")}'
+        f'{c("r2", core_cell)}ldr r2,[r2];cmp r2,#0;beq chosen;'
+        'cmp r5,#0;bne do_preload;'
+        'adds r2,#5;mov r0,r6;blx r2;movs r0,#0;str r0,[r6,#24];b chosen;'
+        'do_preload:adds r2,#9;mov r0,r6;blx r2;str r0,[r6,#24];'
+        'chosen:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
     )
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset + STATE_BYTES, codes=codes)

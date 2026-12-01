@@ -213,7 +213,15 @@ def _mipu_forward(rgb_lin, tones_f, cmat_6, y2c_5, gamma=2.2):
     return np.stack((r2, g2, b2), axis=-1)
 
 
-def compile_grid65_to_mipu(grid65_u16):
+def photo_weight(rgb_in):
+    """Photo-statistics weight of an sRGB input: natural chroma and mid-tones over neon corners."""
+    import numpy as np
+    in_chroma = np.max(rgb_in, axis=-1) - np.min(rgb_in, axis=-1)
+    in_luma = 0.299 * rgb_in[..., 0] + 0.587 * rgb_in[..., 1] + 0.114 * rgb_in[..., 2]
+    return (1.0 / (0.20 + in_chroma * in_chroma)) * (0.4 + 0.6 * np.sin(np.pi * np.clip(in_luma, 0.05, 0.95)))
+
+
+def compile_grid65_to_mipu_legacy(grid65_u16):
     """Compile a (65, 65, 65, 3) uint16 3D LUT into EXPEED 6 MIPU hardware tables.
 
     Uses perceptual photo-gamut-weighted Gauss-Newton / coordinate optimization
@@ -261,9 +269,7 @@ def compile_grid65_to_mipu(grid65_u16):
     tones_f = np.asarray(tones, dtype=np.float64) / 4096.0
 
     # Perceptual weight: prioritize natural photo chroma & mid-tones over extreme neon corners
-    in_chroma = np.max(rgb_in, axis=-1) - np.min(rgb_in, axis=-1)
-    in_luma = 0.299 * rgb_in[..., 0] + 0.587 * rgb_in[..., 1] + 0.114 * rgb_in[..., 2]
-    w = (1.0 / (0.20 + in_chroma * in_chroma)) * (0.4 + 0.6 * np.sin(np.pi * np.clip(in_luma, 0.05, 0.95)))
+    w = photo_weight(rgb_in)
     w = (w / np.sum(w))[..., None]
 
     # Target YCbCr for closed-form optimal Y2C update at each iteration
@@ -432,3 +438,120 @@ def apply_yf4_plane(y_plane, uv_plane, width, height, y_stride, uv_stride, fmt, 
                     ((a0 >> 16) & 0xFF) + ((a1 >> 16) & 0xFF)
                     + ((b0 >> 16) & 0xFF) + ((b1 >> 16) & 0xFF) + 2
                 ) >> 2
+
+
+def _srgb_to_lab(rgb):
+    import numpy as np
+    rgb = np.clip(rgb, 0.0, 1.0)
+    lin = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    m = np.array([[0.4124564, 0.3575761, 0.1804375],
+                  [0.2126729, 0.7151522, 0.0721750],
+                  [0.0193339, 0.1191920, 0.9503041]])
+    xyz = lin @ m.T / np.array([0.95047, 1.0, 1.08883])
+    f = np.where(xyz > (6 / 29) ** 3, np.cbrt(xyz), xyz / (3 * (6 / 29) ** 2) + 4 / 29)
+    return np.stack((116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]), 200 * (f[..., 1] - f[..., 2])), axis=-1)
+
+
+def _mipu_quantize(params):
+    """Parameters (6 matrix terms, 3x17 curve points, 5 chroma gains) -> the MP01 fields."""
+    a01, a02, a10, a12, a20, a21 = params[:6]
+    rows_f = [[1.0 - a01 - a02, a01, a02], [a10, 1.0 - a10 - a12, a12], [a20, a21, 1.0 - a20 - a21]]
+    cmat = []
+    for r in range(3):
+        row = [max(-4096, min(4095, int(round(v * 1024.0)))) for v in rows_f[r]]
+        row[r] = max(-4096, min(4095, row[r] + (1024 - sum(row))))
+        cmat.extend(row)
+    tones = []
+    for ch in range(3):
+        curve, prev = [], 0
+        for v in params[6 + 17 * ch:6 + 17 * (ch + 1)]:
+            q = min(4096, max(prev, int(round(float(v) * 4096.0))))
+            curve.append(q)
+            prev = q
+        tones.append(curve)
+    y2c = [max(0, min(2560, int(round(float(v) * 1024.0)))) for v in params[57:62]]
+    return dict(flags=MIPU_FLAG_VALID, cmat=cmat, tone_r=tones[0], tone_g=tones[1], tone_b=tones[2], y2c=y2c)
+
+
+def _mipu_params(compiled):
+    import numpy as np
+    m = np.asarray(compiled['cmat'], dtype=np.float64).reshape(3, 3) / 1024.0
+    tones = [v / 4096.0 for key in ('tone_r', 'tone_g', 'tone_b') for v in compiled[key]]
+    return np.array([m[0, 1], m[0, 2], m[1, 0], m[1, 2], m[2, 0], m[2, 1]] + tones
+                    + [v / 1024.0 for v in compiled['y2c']], dtype=np.float64)
+
+
+def _project(params):
+    """Keep the parameters what the hardware can take: curves in [0, 1] and rising,
+    matrix diagonals >= 0.15, chroma gains in [0, 2.5]."""
+    import numpy as np
+    p = params.copy()
+    p[:6] = np.clip(p[:6], -0.85, 0.85)
+    for r, (i, j) in enumerate(((0, 1), (2, 3), (4, 5))):
+        excess = 0.15 - (1.0 - p[i] - p[j])
+        if excess > 0:
+            p[i] -= excess / 2
+            p[j] -= excess / 2
+    for ch in range(3):
+        k = slice(6 + 17 * ch, 6 + 17 * (ch + 1))
+        p[k] = np.maximum.accumulate(np.clip(p[k], 0.0, 1.0))
+    p[57:62] = np.clip(p[57:62], 0.0, 2.5)
+    return p
+
+
+def compile_grid65_to_mipu(grid65_u16, iterations=40):
+    """Compile a (65, 65, 65, 3) uint16 3D LUT into EXPEED 6 MIPU hardware tables.
+
+    Starts from compile_grid65_to_mipu_legacy (curves along the grey diagonal, a pattern
+    search for the matrix, closed-form chroma gains) and refines all 62 parameters together
+    with Levenberg-Marquardt on the perceptual error: Lab differences between the hardware
+    model (_mipu_forward) and the LUT at its 17^3 nodes, weighted by photo_weight, plus a
+    light curvature penalty on the curves. Projected onto what the hardware takes after
+    every step; the legacy result is kept when the refinement does not lower the error.
+    """
+    import numpy as np
+    legacy = compile_grid65_to_mipu_legacy(grid65_u16)
+    if legacy['flags'] & MIPU_FLAG_BW:
+        return legacy
+    xs = np.linspace(0.0, 1.0, 17)
+    B, G, R = np.meshgrid(xs, xs, xs, indexing='ij')
+    rgb_in = np.stack((R, G, B), axis=-1).reshape(-1, 3)
+    rgb_lin = np.power(rgb_in, 2.2)
+    target = _srgb_to_lab(grid65_u16[::4, ::4, ::4].astype(np.float64).reshape(-1, 3) / 65535.0)
+    sw = np.sqrt(photo_weight(rgb_in) / np.mean(photo_weight(rgb_in)))[:, None]
+    smooth = 0.5
+
+    def residuals(p):
+        tones = p[6:57].reshape(3, 17)
+        pred = _srgb_to_lab(_mipu_forward(rgb_lin, tones, list(p[:6]), list(p[57:62])))
+        bend = (tones[:, 2:] - 2 * tones[:, 1:-1] + tones[:, :-2]).ravel() * (100.0 * smooth)
+        return np.concatenate((((pred - target) * sw).ravel(), bend))
+
+    def cost(p):
+        r = residuals(p)
+        return float(r @ r)
+
+    start = _project(_mipu_params(legacy))
+    p, c, lam = start, cost(start), 1e-3
+    eps = 1e-4
+    for _ in range(iterations):
+        r = residuals(p)
+        jac = np.empty((r.size, p.size))
+        for k in range(p.size):
+            q = p.copy()
+            q[k] += eps
+            jac[:, k] = (residuals(q) - r) / eps
+        jtj, jtr = jac.T @ jac, jac.T @ r
+        improved = False
+        for _ in range(8):
+            step = np.linalg.solve(jtj + lam * np.diag(np.diag(jtj) + 1e-9), -jtr)
+            cand = _project(p + step)
+            cc = cost(cand)
+            if cc < c:
+                p, c, lam, improved = cand, cc, max(lam / 3, 1e-7), True
+                break
+            lam *= 4
+        if not improved or lam > 1e6:
+            break
+    refined = _mipu_quantize(p)
+    return refined if cost(_project(_mipu_params(refined))) < cost(start) else legacy
