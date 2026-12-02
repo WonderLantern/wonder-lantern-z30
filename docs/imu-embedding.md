@@ -4,14 +4,14 @@
 
 **与 `gyro-evr` 互斥**：两者要用同一个 IMU、同一个 IMU 任务钩子和同一个内置模块（上限 32 KB，只放得下一个），使用上也没有必要同时出现。和 `full` 一起选时替换 `full` 里的 `gyro-evr`（与 `nef-uncompressed` 替换 `nef-menu` 的做法相同）；与 `gyro-evr` 同时点名则拒绝构建。
 
-**状态**：v1，尚未发布。当前构建 SHA-256 `6b6859b03c3cfbc6ac71719f24fc282e9b93c3fc68145eea9c5974d505dfc7ea`（载荷 26788 字节，SHA-256 `a983f57d…`），2026-11-28 起每帧写曝光时间、帧时间是读出时刻（见[曝光时间](#曝光时间)）。只在作者的一台 Z30（固件 C 1.20）上，用 NIKKOR Z DX 12-28mm f/3.5-5.6 PZ VR 和 NIKKOR Z 24-120mm f/4 S 两支镜头实测过；这份构建已上机（2026-11-28，DSC_8240、8241）。刷入修改过的固件有损坏相机的风险，使用前请先读[验证](#验证)里"没有验证的"。
+**状态**：v1。当前构建 SHA-256 `51371cf7f26e804e424b9fbc13645a454b93f842f1c1894c4f3c79d1e6d5cc8a`（载荷 27396 字节，SHA-256 `d526c31e…`），2026-11-28 起每帧写曝光时间、帧时间是读出时刻（见[曝光时间](#曝光时间)）。只在作者的一台 Z30（固件 C 1.20）上，用 NIKKOR Z DX 12-28mm f/3.5-5.6 PZ VR 和 NIKKOR Z 24-120mm f/4 S 两支镜头实测过；这份构建已上机（2026-12-02，DSC_8306–8310，见[验证](#验证)里的相机记录）。它与之前上机的 `6b6859b03c3cfbc6ac71719f24fc282e9b93c3fc68145eea9c5974d505dfc7ea`（载荷 26788 字节，2026-11-28，DSC_8240、8241）只差三处：嵌入写到一半失败时的处理（见[嵌入](#嵌入)）、陀螺仪配置或恢复的写入失败时重写、盒子长度检查不会溢出。刷入修改过的固件有损坏相机的风险，使用前请先读[验证](#验证)里"没有验证的"。
 
 ## 它做什么
 
 - **始终开启，没有菜单项。** 只要有片段在录就记录。
 - **采样**：陀螺仪（ICM-42605）和加速度计，200 Hz；每帧一个样本，样本里有这一帧的读出时刻、曝光时间、焦距和这一帧时段内的全部 IMU 读数。
 - **录制期间**：原始读数（每条 20 字节，约 4 KB/秒）和焦距、曝光时间的变化写进同一文件夹的临时文件 `DSC_nnnn.~GY`（录制中的视频文件归原厂写入任务管，不去碰它）。
-- **录完以后**：原厂收尾、把 `.~OV` 改名为 `.MOV` 之后，IMU 任务按视频轨道的帧数生成每帧的样本，追加到 MOV 末尾，成功后删掉临时文件。失败时 MOV 保持原样，临时文件留在卡上；原因写在这一段的诊断文件里（需要先开启诊断文件，否则只能从 `.~GY` 还在、视频没有轨道看出失败）。
+- **录完以后**：原厂收尾、把 `.~OV` 改名为 `.MOV` 之后，IMU 任务按视频轨道的帧数生成每帧的样本，追加到 MOV 末尾，成功后删掉临时文件。失败时临时文件留在卡上，原厂部分一个字节都不改：开始写之前就失败（文件不对、临时文件读不回等）时 MOV 保持原样；写到一半失败（例如卡满）时，已经写进去的部分变成文件末尾的一个 `free` 盒子，MOV 仍是完整合法的文件，相机照常回放（见[嵌入](#嵌入)）。原因写在这一段的诊断文件里（需要先开启诊断文件，否则只能从 `.~GY` 还在、视频没有轨道看出失败）。
 - **原厂文件一个字节都不改**：轨道放在原厂文件后面（见[文件里写了什么](#文件里写了什么)）。相机可照常回放、删除这段视频。
 - **体积**：24/25/30p 每帧 640 字节（30p 约 19 KB/秒），50/60p 512 字节，100/120p 和慢动作 384 字节（120p 约 46 KB/秒）。
 - **嵌入耗时**：1 分 23 秒的 4K 片段 0.82 秒，5 分钟 4.7 GB 的 4K 片段 3.6 秒。嵌入期间如果相机开始录下一段，嵌入在下一帧停下，让 IMU 任务先去记新片段，等它录完再接着做。
@@ -40,20 +40,20 @@
 2. 拍摄时**关闭电子减震（e-VR）和镜头 VR**。Gyroflow 用陀螺仪数据推算机身转动，否则画面里已经被稳过的部分会被重复修正。
 3. **开拍后先拿稳约 0.6 秒**（三脚架或手持不动都行）。零飘取自这段（开启诊断文件时 `bias_source` 为 3）。开头就在动时，用卡上 `WL-GYROZ.CFG` 的零飘（与 `gyro-evr` 共用，静止校准过才会写入），再没有就取开头 3 个窗口里最稳的一个，误差可能有 1 度/秒左右。
 4. **停止录像后稍等再拔卡**：轨道是在原厂改名之后才写进去的，长片段要多拷一会儿（开启诊断文件时 `embed` 行记了耗时）。关机和电池用尽后的处理跟原厂一致（见[掉电](#掉电)）。
-5. 用 Gyroflow 打开。**现状**：Gyroflow 1.7.1 打开 Z30 的 MOV 先用 Nikon 解析器，读不到这条轨道（见 [Gyroflow 的行为](#gyroflow-的行为)）。上游改好之前，用随附脚本做一份隐藏 `NCTG` 的测试副本：
+5. 用 Gyroflow 打开相机拷出的 MOV，不用改文件。telemetry-parser 从 `0c14d5e`（2026-12-02，"Move protobuf check first in the list"）起先试 GyroflowProtobuf 解析器（见 [Gyroflow 的行为](#gyroflow-的行为)），带这个改动的 Gyroflow 直接读出轨道：读出时间自动生效，**不需要同步**，慢动作（拍摄帧率 / 文件帧率）由文件给出；**不选镜头配置时**逐帧焦距也由文件给出（见下面的镜头配置）。片段里的 Nikon 标签照常可读。
 
    ```sh
    python research/imu_embedding/imu_embedding_track.py DSC_0001.MOV                       # 检查轨道
-   python research/imu_embedding/imu_embedding_track.py DSC_0001.MOV --hide-nctg DSC_0001_gf.MOV
-   python research/imu_embedding/imu_embedding_track.py DSC_0001.MOV --gcsv DSC_0001.gcsv   # 另一条路：导出 gcsv
+   python research/imu_embedding/imu_embedding_track.py DSC_0001.MOV --gcsv DSC_0001.gcsv   # 导出 gcsv
+   python research/imu_embedding/imu_embedding_track.py DSC_0001.MOV --hide-nctg DSC_0001_gf.MOV   # 已弃用
    ```
 
    - 第一条命令报告帧数、每帧的 IMU 样本数、缺口、焦距范围，并核对样本数等于视频帧数。
-   - `--hide-nctg` 另存一份把 `NCTG` 改名为 `XCTG` 的副本，直接拖进 Gyroflow：读出时间自动生效，**不需要同步**，慢动作（拍摄帧率 / 文件帧率）由文件给出；**不选镜头配置时**逐帧焦距也由文件给出（见下面的镜头配置）。副本只用于测试：里面的 Nikon 标签读不到了。
    - `--gcsv` 导出 gcsv，用法见[附：gcsv 导出](#附gcsv-导出)。
+   - `--hide-nctg`（**已弃用**）另存一份把 `NCTG` 改名为 `XCTG` 的副本，只给 Gyroflow 1.7.1 及更早的版本用：它们的 telemetry-parser（0.4）先用 Nikon 解析器，读不到原样片段里的轨道。副本只用于测试，里面的 Nikon 标签读不到了。用这个选项时工具会提示它已弃用；以后的版本可能去掉。
    - **镜头配置：一般不要选。** 不选时 Gyroflow 逐帧按文件里的焦距算像素焦距（焦距 × 画面宽 / 传感器宽），变焦也跟得上；**选了任何镜头配置，它就整段按配置的焦距算，文件里的焦距不再起作用**（见[Gyroflow 的行为](#gyroflow-的行为)）。配置的焦距和实际差多少倍，增稳量就差多少倍：120 mm 的片段配 12 mm 的配置，只补偿了约十分之一，增稳后和原片差不多。只有整段都在同一焦距、又有这个焦距的配置时才值得选；12-28mm 在 12 mm、4K 时可选 "Nikon Z30 · Z DX 12-28mm f/3.5-5.6 PZ VR · 4K 29.97"（焦距 1945 像素，与 12 mm / 23.5 mm × 3840 = 1961 吻合；它的畸变系数接近理想的无畸变直线镜头，说明机内已经做过畸变校正）。
-   - **快门**：增稳后拖影会跟着晃。1/30、1/50 秒的片段，静止画面里也能看到拖影在抖；建议 1/120 秒或更快（必要时加 ND），长焦更要快：120 mm、1/50 秒手持，每帧拖影中位数约 7.5 像素（4K），1/250 秒约 1.5 像素。现在每帧写了曝光时间，快门怎么设陀螺仪都对得上；2026-11-28 之前的构建录的片段时间是按 1/50 秒左右标定的，快门快很多时陀螺仪比画面晚几毫秒（1/500 秒约 9 ms），长焦下看得出来，可以用 `--repair` 改写（见第 6 步）。
-6. 内部测试构建录的片段可以修复：`imu_embedding_track.py 片段.MOV --repair 新文件.MOV`。副本是上面的布局，相机能放；选项 `--rebase`（时间改成从第一帧起算）、`--focal-mm F`（焦距为 0 时填入，没有时从片段的焦距标签补）、`--drop-first N`、`--chunk-starts`（早期构建的帧偏移和缓存问题）。2026-11-28 之前的构建录的片段没有曝光时间，`--repair` 会从片段的曝光时间标签补上，并把帧时间改成读出时刻（与现在的固件写的一样）；快门不是 1/50 秒左右时值得修。
+   - **快门**：增稳后拖影会跟着晃。1/30、1/50 秒的片段，静止画面里也能看到拖影在抖；建议 1/120 秒或更快（必要时加 ND），长焦更要快：120 mm、1/50 秒手持，每帧拖影中位数约 7.5 像素（4K），1/250 秒约 1.5 像素。现在每帧写了曝光时间，快门怎么设陀螺仪都对得上。
+6. 内部测试构建录的片段可以修复：`imu_embedding_track.py 片段.MOV --repair 新文件.MOV`。副本是上面的布局，相机能放；选项 `--rebase`（时间改成从第一帧起算）、`--focal-mm F`（焦距为 0 时填入，没有时从片段的焦距标签补）、`--drop-first N`、`--chunk-starts`（早期构建的帧偏移和缓存问题）。
 
 ## 文件里写了什么
 
@@ -246,8 +246,8 @@ K 由以前按模式标定的中心常数 C（按 Gyroflow 自己的同步结果
 
 - **gcsv**：第一行就是视频第一帧，不看 t 的绝对值（实测：在同一个文件前面补一行 t = 0，同步结果正好变了这一行的时间差）；所以导出的 gcsv 第一行总是 t = 0。gcsv 文件头不能写零飘；telemetry-parser 只在文件前 500 字节里找 `frame_readout_*` 等字段，短的键值行必须在前、长的 `note` 在最后。以 gcsv 载入时读出时间不会自动应用。
 - **protobuf**：每帧的时间偏移是 `start_timestamp_us − PTS`（`src/core/gyro_source/mod.rs` 的 `gyroflow_proto_time_offset`），IMU 样本的时间原样使用。所以**样本时间必须从片段第一帧起算**：写相机时钟的话增稳是对的（偏移把两者对上了），但 IMU 数据落在视频时间轴之外几十秒，陀螺仪曲线不显示。Gyroflow 1.7.1 对这种文件**自动应用读出时间，也不做自动同步**（时间戳被当作准确的），和 Sony 文件一样。
-- **解析器顺序是障碍。** telemetry-parser 按固定顺序试各解析器（`src/lib.rs` 的 `impl_formats!`：GoPro、Sony、Canon、Nikon、…、GyroflowGcsv、GyroflowProtobuf、…、Camm），第一个认领的就是最终解析器。Nikon 的判定（`src/nikon/mod.rs`）只看文件头尾 5 MB 里有没有 `Nikon` 和 `NCTG`；每个 Z30 MOV 的 `moov/udta/NCDT` 里都有，所以 Z30 的 MOV 一律交给 Nikon 解析器，它只读片段里的标签（焦距、曝光等），不读任何 IMU 轨道。后果：嵌入的轨道在现有 Gyroflow 里读不出来；Gyroflow 也从不自动去找同名的 gcsv（只有什么都没认出来时才找旁车文件）。出路是请 Gyroflow 作者让 GyroflowProtobuf 优先于厂商解析器（文件里有 `GyroflowProtobuf` 时 Nikon 的判定让出，或者把它在列表里提前）；这是上游的事。在相机里改掉 `NCTG` 会让其他软件和相机自己的回放读不到 Nikon 元数据，不考虑。测试时用隐藏 `NCTG` 的副本（`GyroflowProtobuf` 解析器读出 IMU、逐帧焦距、读出时间）。
-- **Sony A7C 的对照**（`rtmd`，telemetry-parser 解析）：陀螺仪和加速度 2000 Hz，每帧有 `TimeOffset`、`FirstFrameTimestamp`、`FrameReadoutTime`（17.2 ms，Gyroflow 自动应用）、曝光时间、镜头畸变和网格校正，Gyroflow 导出的工程里同步点为空，不需要同步。我们对应的是：时间关系（逐帧时间）、读出时间、焦距。没有曝光时间、镜头畸变；Z30 没有机身防抖。
+- **解析器顺序（上游已解决）。** telemetry-parser 按固定顺序试各解析器（`src/lib.rs` 的 `impl_formats!`），第一个认领的就是最终解析器。0.4 版（Gyroflow 1.7.1）的顺序是 GoPro、Sony、Canon、Nikon、…、GyroflowGcsv、GyroflowProtobuf、…、Camm；Nikon 的判定（`src/nikon/mod.rs`）只看文件头尾 5 MB 里有没有 `Nikon` 和 `NCTG`，每个 Z30 MOV 的 `moov/udta/NCDT` 里都有，所以 Z30 的 MOV 一律交给 Nikon 解析器，它只读片段里的标签（焦距、曝光等），不读任何 IMU 轨道；Gyroflow 也从不自动去找同名的 gcsv（只有什么都没认出来时才找旁车文件）。向 Gyroflow 作者反映后，2026-12-02 的 `0c14d5e`（"Move protobuf check first in the list"）把 GyroflowProtobuf 移到列表最前：文件里有 `GyroflowProtobuf` 就由它读，没有轨道的原厂片段照旧交给 Nikon 解析器。在相机里改掉 `NCTG` 会让其他软件和相机自己的回放读不到 Nikon 元数据，从来不考虑；旧版本只能用隐藏 `NCTG` 的副本（`--hide-nctg`，已弃用）。带轨道的片段由 GyroflowProtobuf 读时，机型是轨道头里写的 `Z 30`，Nikon 解析器读原厂片段时是 `NIKON Z 30`。
+- **Sony A7C 的对照**（`rtmd`，telemetry-parser 解析）：陀螺仪和加速度 2000 Hz，每帧有 `TimeOffset`、`FirstFrameTimestamp`、`FrameReadoutTime`（17.2 ms，Gyroflow 自动应用）、曝光时间、镜头畸变和网格校正，Gyroflow 导出的工程里同步点为空，不需要同步。我们对应的是：时间关系（逐帧时间）、读出时间、焦距、曝光时间。没有镜头畸变；Z30 没有机身防抖。
 - **镜头配置与文件里的焦距**（Gyroflow 1.7.1 命令行实测，DSC_8216：24-120mm 在 120 mm 手持，4K 1/50 秒；画面残余运动用光流量，1920 宽的像素）：
 
   | 镜头配置 | 每帧运动（水平 / 垂直） | 1 秒内偏离（水平 / 垂直） |
@@ -287,11 +287,11 @@ K 由以前按模式标定的中心常数 C（按 Gyroflow 自己的同步结果
 | `modules/imu_embedding/imu_embedding.sh` | 编译脚本（链接脚本和头文件用 `modules/gyro_evr/` 的），检查无重定位、入口在偏移 0、位置无关；另输出 `imu_frame_hook` 的偏移 |
 | `tools/build_imu_embedding.py` | 生成 / 核对载荷和 `FRAME_HOOK`（`--check`） |
 | `src/z30_extensions/features/gyro/imu_embedding.py` | 固件特性：`add(plan)`、IMU 钩子、逐帧钩子桩（`frame_source()`：先调用原厂例程再调用模块）、原厂指纹检查 |
-| `src/z30_extensions/features/gyro/imu_embedding_payload.py` | 预编译载荷：26788 字节（含静态区），SHA-256 `a983f57d…`；`FRAME_HOOK` = `imu_frame_hook` 的偏移（`0x4BE0`） |
+| `src/z30_extensions/features/gyro/imu_embedding_payload.py` | 预编译载荷：27396 字节（含静态区），SHA-256 `d526c31e…`；`FRAME_HOOK` = `imu_frame_hook` 的偏移（`0x4DFC`） |
 | `research/imu_embedding/imu_embedding_movfs.py` | 原厂 MOVFS 状态的 Unicorn 检查 |
 | `research/imu_embedding/imu_embedding_emulate.py` | 内置模块的 Unicorn 检查（见[验证](#验证)） |
 | `research/imu_embedding/imu_embedding_camreader.py` | 在 Unicorn 里运行原厂的 MOV 读取函数 `0x10301510`，看相机会不会接受一个文件 |
-| `research/imu_embedding/imu_embedding_track.py` | 检查片段里的轨道；另存隐藏 `NCTG` 的副本；导出 gcsv；`--repair` 重写轨道 |
+| `research/imu_embedding/imu_embedding_track.py` | 检查片段里的轨道；导出 gcsv；`--repair` 重写轨道；另存隐藏 `NCTG` 的副本（`--hide-nctg`，已弃用，只给 Gyroflow 1.7.1 及更早的版本） |
 | `research/imu_embedding/imu_embedding_playtest.py` | 从相机写的片段做回放测试文件（用来定位相机为什么放不了嵌入后的片段） |
 | `research/imu_embedding/imu_embedding_sync.py` | 用视频本身核对时间偏差、轴向、符号和零飘（对 gcsv） |
 | `research/imu_embedding/imu_embedding_proto.py` | 早期原型：把 gcsv 注入片段副本（离线） |
@@ -305,7 +305,7 @@ K 由以前按模式标定的中心常数 C（按 Gyroflow 自己的同步结果
 
 1. `log_poll()`：读 MOVFS 状态，按上文规则开始 / 结束记录。没有片段在录、又有片段在等嵌入时，接着做嵌入（`embed_run()`）；都做完了写诊断文件。
 2. 在录：`log_tick()`，即 `gyro_evr.c` 的 FIFO 读取、包头检查（`0x20`–`0x23`，错位就清空重来）、样本时钟，但去掉了稳像的空闲判断，所以电子减震关闭时陀螺仪也照样运行。每个样本照常 `integrate()`（校准零飘），同时交给 `log_sample()`：开头的样本用来选零飘，原始读数放进写卡缓冲。周期开头和末尾都 `frames_take()`，缓冲超过 24 KB 写临时文件。
-3. 不在录：片段刚结束时恢复原厂寄存器和周期并保存零飘，之后只做第 1 步。
+3. 不在录：片段刚结束时保存零飘（每段一次），恢复原厂寄存器和周期，之后只做第 1 步。配置和恢复的每一次 I2C 写入都成功才算完成：哪一次失败（偶发的 I2C 错误），100 ms 后整组重写，直到写进去为止，所以陀螺仪不会停在记录时的配置上等下一段（诊断文件的 `gyro_setup_write_fails`）。
 
 ### 自动启动
 
@@ -322,7 +322,9 @@ K 由以前按模式标定的中心常数 C（按 Gyroflow 自己的同步结果
 1. `embed_start()`：检查顶层结构；读 `mvhd`（版本 0，`next_track_ID` 在 +104）；从视频轨道取帧数、timescale、帧长和 `tkhd` 的宽高；算出拍摄帧周期、D、样本大小；读片段的焦距和曝光时间标签（`NCDT/NCTG` 里 `0x0110920A`、`0x0110829A`）；确认临时文件能打开；写 64 位头的 `mdat` 头。
 2. `embed_frames()`：顺序读临时文件，第 k 帧拿 [t1 + D + (k − ½)T, t1 + D + (k + ½)T) 里的样本，扣零飘，每攒够 24 KB 写进 MOV 末尾；焦距和曝光时间的变化先排队（16 条），焦距到了它的帧、曝光到了下一帧才用上（两个出队位置）；最后写只装 `trak` 的第二个 `moov`，关闭，以只读方式重开核对长度。每写完一帧看相机有没有开始录新片段（MOVFS 的 `S[0]`），有就把攒下的样本写出去、记下读到哪里（临时文件的位置、预读的一条记录、焦距和曝光队列），**不关闭片段**，把 IMU 任务交还给新片段；相机不录像时再接着做（最后一帧之前不会停）。停下的那段自己的报告里 `embed` 是 `pending`，最终结果在下一段报告的 `previous` 行。卡写入本身停不下：正在进行的一次写入（最多 24 KB）卡住时，新片段开头仍会缺数据。
 
-成功后删除临时文件。读写都放在池内存缓冲里，缓冲的使用：前 24 KB 攒每帧的样本、读 `mvhd`、拼 `trak`；后 8 KB 是读临时文件的缓冲（7680 字节）和一帧的样本窗口（24 个样本，有编译期检查）。模块在 IMU 任务栈上最多用 712 字节（模拟器里涂栈测得，含嵌入和写诊断文件），IMU 任务栈的大小本身不知道。
+**写到一半失败**（卡满、卡出错）：文件的新长度要到关闭时才记下，失败后照样要关闭；直接关闭会记下一个截断的 `mdat`，它的头写的长度超出文件末尾，后面也没有第二个 `moov`。所以关闭之前 `embed_abandon()` 把原厂部分后面已经写进去的字节整个改成一个 `free` 盒子：长度取这个句柄自己的文件末尾（seek 到末尾），取不到时用每次写入报告的字节数；只改写这个盒子 8 字节的头，落在文件里已有的字节上，不需要新的簇，卡满时也写得进去。改完后顶层的盒子正好到文件末尾，相机的播放器、ffmpeg 和 mp4parse 都按原厂片段读。少于 8 字节（卡在头 8 个字节之内满了，放不下盒子头）时原样留下：相机的播放器在原厂 `mdat` 之后就不再读，ffmpeg 和 mp4parse 遇到放不下的盒子就停。**做不到的**：卡对之后的每一次写入都拒绝（连这 8 字节也写不进）时，追加的 `mdat` 头留在文件末尾。诊断文件 `embed` 行的 `left_free`、`left_raw` 记下这两种情况各留下多少字节（模拟器第 8g 项）。
+
+成功后删除临时文件。读写都放在池内存缓冲里，缓冲的使用：前 24 KB 攒每帧的样本、读 `mvhd`、拼 `trak`；后 8 KB 是读临时文件的缓冲（7680 字节）和一帧的样本窗口（24 个样本，有编译期检查）。模块在 IMU 任务栈上最多用 688 字节（模拟器里涂栈测得，含嵌入和写诊断文件），IMU 任务栈的大小本身不知道。
 
 ### 构建载荷
 
@@ -350,7 +352,7 @@ python3 tools/build_imu_embedding.py --check
 ```text
 WL-GLOG 3
 clip,A:\DCIM\100NZ30\DSC_0043.MOV
-embed,ok,tries,30,ms,0,video_frames,300,per_counted,2,slot_bytes,512,trak_bytes,382,clip_kb,89,imu_rows,1000,cut,0,suspends,0
+embed,ok,tries,30,ms,0,video_frames,300,per_counted,2,slot_bytes,512,trak_bytes,382,clip_kb,89,imu_rows,1000,cut,0,suspends,0,left_free,0,left_raw,0
 frames,counted,150,first_n,1,last_n,150,counted_us,33366,capture_us,16683,c_us,27683,width,1920,first_time,frame1,hook_drops,0
 focal,live_first_mm,12.0,live_min_mm,12.0,live_max_mm,16.0,live_changes,1,tag_mm,12.0,used,live
 exposure,live_first_us,20045,live_min_us,20045,live_max_us,20045,live_changes,0,tag_us,20000,used,live
@@ -366,6 +368,7 @@ data_read_fail,0
 fifo_overflow,0
 fifo_desync,0
 gyro_setup_changed,0
+gyro_setup_write_fails,0
 gaps,0,total_ms,0
 first_frame,seen,1,copy_minus_first_us,0,copy_minus_estimate_us,-11200
 i2c_slow,1,max_ms,1000,reg,0x30,len,16
@@ -386,7 +389,7 @@ t_ms,event,name,value,...
 | 行 | 含义 |
 | --- | --- |
 | `clip` | 改名后的视频文件 |
-| `embed` | 结果：`ok`；`pending`（还在等，或让路给下一段）；`clip_not_found`（20 秒内没能以读写方式打开改名后的文件）；`not_ftyp_moov_mdat`（顶层不是 `ftyp` 开头、某个盒子超出文件末尾，或者已经有第二个 `moov`）、`no_video_track`、`over_4GB`（文件本来不到 4 GB、加上样本会越过 4 GB）、`write_failed`；`no_frames`（一个计数帧也没收到）；`temp_file`（临时文件建不了或读不回）。`tries` 文件还没出现时的重试次数，`ms` 嵌入耗时，`video_frames` 视频帧数，`per_counted` 每个计数帧的视频帧数，`slot_bytes`、`trak_bytes`（第二个 `moov` 是它加 8 字节），`clip_kb` 嵌入前的文件大小（KB），`imu_rows` 写进轨道的 IMU 样本数，`cut` 一帧装不下截掉的样本数，`suspends` 因为相机开始录下一段而停下的次数 |
+| `embed` | 结果：`ok`；`pending`（还在等，或让路给下一段）；`clip_not_found`（20 秒内没能以读写方式打开改名后的文件）；`not_ftyp_moov_mdat`（顶层不是 `ftyp` 开头、某个盒子超出文件末尾，或者已经有第二个 `moov`）、`no_video_track`、`over_4GB`（文件本来不到 4 GB、加上样本会越过 4 GB）、`write_failed`；`no_frames`（一个计数帧也没收到）；`temp_file`（临时文件建不了或读不回）。`tries` 文件还没出现时的重试次数，`ms` 嵌入耗时，`video_frames` 视频帧数，`per_counted` 每个计数帧的视频帧数，`slot_bytes`、`trak_bytes`（第二个 `moov` 是它加 8 字节），`clip_kb` 嵌入前的文件大小（KB），`imu_rows` 写进轨道的 IMU 样本数，`cut` 一帧装不下截掉的样本数，`suspends` 因为相机开始录下一段而停下的次数，`left_free`、`left_raw`（正常都是 0）：嵌入写到一半失败时，原厂部分后面留下的字节数，前者改成了一个 `free` 盒子，后者没能放进盒子、原样留下（见[嵌入](#嵌入)） |
 | `previous` | 上一段的文件名和嵌入结果（有上一段时才有） |
 | `frames` | `counted` 本段的计数帧数；`first_n`、`last_n` 第一个、最后一个计数；`counted_us` 计数帧的平均周期；`capture_us` 拍摄帧周期（= `counted_us` ÷ `per_counted`）；`c_us` 中间一行的读出在原厂帧时间之后多少 µs（[读出时刻](#读出时刻)的 D；2026-11-28 之前的构建是旧常数 C）；`width`（视频轨道 `tkhd` 的宽）；`first_time` t1 从哪来（`frame1`、`first_frame_copy`、`extrapolated`、`split_part`）；`hook_drops` 帧环溢出 |
 | `focal` | `live_first_mm`、`live_min_mm`、`live_max_mm` 屏幕显示的焦距（`0xC2016DE4`）在第一个计数帧的值、最小、最大（0 = 读不到）；`live_changes` 变化次数；`tag_mm` 片段的焦距标签（嵌入时读；还没嵌入时是 0）；`used` 轨道用了哪个（`live` / `tag` / `none`） |
@@ -395,6 +398,7 @@ t_ms,event,name,value,...
 | `temp` | 写进临时文件的字节数、写失败次数（建不了临时文件也记 1） |
 | `imu_ticks`、`max_tick_ms`、`card_writes`、`max_write_ms` | IMU 周期数；最长的一次周期及其时间；写卡次数；最长的一次写卡及其时间 |
 | `stock_read_fail`、`count_read_fail`、`data_read_fail`、`fifo_overflow`、`fifo_desync`、`gyro_setup_changed` | 各类故障的次数 |
+| `gyro_setup_write_fails` | 开机以来陀螺仪配置或恢复原厂寄存器时有写入失败、要重写的次数（不只是这一段的） |
 | `gaps` | 样本时钟的缺口（超过 20 ms）次数和总毫秒数 |
 | `first_frame` | `seen` 原厂首帧副本在本段更新过；`copy_minus_first_us` 首帧副本减第一个计数帧的时间（模块从第一帧起就在时为 0）；`copy_minus_estimate_us` 首帧副本相对估计值 |
 | `i2c_slow` | 慢于 100 ms 的 I2C 读次数；最慢一次的耗时、寄存器、长度 |
@@ -446,18 +450,21 @@ t_ms,event,name,value,...
 6. split: DSC_0008 (30 samples) finalised during DSC_0009, both renamed at the stop: DSC_0008 waited, both embedded; DSC_0009 (31 samples) starts at its own first frame
 7. stale DSC_0008 path for one tick: nothing opened; DSC_0010 embedded
 8. temp file refused -> temp_file, clip untouched; a temp write failing after the first -> 176 of 274 samples with IMU data, the rest empty at their frame times; never renamed -> clip_not_found after 20 s, temp kept; a small free box / moov at the end -> embedded; a second moov / a box past the end -> not_ftyp_moov_mdat, clip untouched, temp kept
+8g. a write to the clip failing part way, the card full 0 / 5 / 12 / 16 / 3016 / 15116 bytes past the stock file: write_failed, the stock part untouched, what went in behind it one free box to the end of the file (12, 16, 3016, 15116 bytes; the 5 bytes of the second case stay as they are, no room for a box header); the camera's reader takes every one; temp kept. A card that refuses every write after the mdat header (that box's header too): left_raw 16
 11. power cut before each of the 3 writes of the embed: the clip left behind is the stock one every time; uncut: the whole track
 8f. e-VR sites stock; DSC_0040.~P4 -> DSC_0040.MP4 (4K, centre row 52.0 ms after, readout 21 ms), 39 samples
 9a. temp write stalls 0.6 s: no gap; 1.6 s: FIFO overflow, newest 1.275 s kept, one 336 ms gap; report: writes [600, 1600] ms, overflow 1, gaps 1
 9b. failed FIFO data read, 2 failed count reads, 200 ms of failed stock reads: no gap; report: data 1, count 2, stock 20, max tick 14,at_ms,2121 ms
 9c. gyro switched off, FIFO set to bypass, ODR changed: 3 noticed and redone, gaps [38.8, 37.3, 22.1] ms
+9f. a failed gyro set-up write at the clip's start: set up on a later tick, the clip embedded (39 samples); a failed write of the restore at its end: written again, every stock register and the 50 ms period back, then idle
 9d. stock side holds the IMU task 1.1 s: stall 1110 ms, outside our hook 1110 ms; FIFO 1776 bytes, no gap; accel follows the portrait turn; 59.94p zoomed in the pause: 16 mm from video frame 100 (zoom at 100)
 9e. a FIFO data transfer waits 1000 ms: i2c_slow reg 0x30, 16 bytes, 1000 ms; the stall is inside our hook (outside 10 ms); no gap; FIFO transfers <= 16 bytes; zoomed in the stall: 16 mm from frame 50 (zoom at 50)
-IMU-task stack used by the module (hook + embed + report): 712 bytes
+IMU-task stack used by the module (hook + embed + report): 688 bytes
 imu-embedding OK
 ```
 
 - **真实片段**（`--real-clip`，固件的嵌入代码处理相机写的文件，每段原厂字节全部保留，原厂读取函数接受）：1080p 29.97p（423 帧）、1080p 119.88p（1641 帧）、慢动作（拍摄 119.88 fps、文件 29.97p，1716 帧）、4K 29.97p（390 帧）。ffprobe 只看到原厂的视频、音频流，ffmpeg 解码视频无错误；隐藏 `NCTG` 后 telemetry-parser 0.4.0 读出 `Nikon Z 30`、全部 IMU 样本、逐帧焦距；Gyroflow 1.7.1 命令行渲染 1080p 和慢动作成功（慢动作按真实时间处理）；`avconvert` 转码正常。
+- **telemetry-parser `0c14d5e`**（2026-12-02，直接调用 Rust 库读文件）：相机片段 DSC_8306–8310（4K 29.97p、1080p 59.94 / 100 / 119.88p，两段变焦）原样（带 `NCTG`）交给 GyroflowProtobuf 解析器，IMU 样本数与 `imu_embedding_track.py` 报告的一致，读出时间 21 / 9 ms、逐帧焦距都读出；截掉轨道的副本（即原厂片段）仍由 Nikon 解析器读，没有 IMU。
 - **QEMU**（[z30-qemu](https://github.com/WonderLantern/z30-qemu)）：`verify_firmware_update_qemu.py --expect-page 0xc1839680` 在简体、繁体、英文下都打开了与原厂相同的固件版本页，输出在 `build/qemu/` 下。这个构建没有菜单页，不需要菜单检查。QEMU 不挂载 SD 卡，升级动作本身和录像只能在相机上验证。
 
 ### 相机上（Z30 C 1.20，12-28mm，镜头 VR 和电子减震关）
@@ -475,6 +482,7 @@ imu-embedding OK
 | 陀螺仪曲线 | 隐藏 `NCTG` 的副本在 Gyroflow 1.7.1 里增稳正常，陀螺仪曲线显示在片段的时间轴上 |
 | 曝光时间 | 4K 29.97p 快门 1/30 → 1/512 改 12 次（DSC_8238、8239）、1080p 59.94p 改 9 次（DSC_8241）、119.88p 改 6 次（DSC_8240）：轨道逐帧记下，各段时间差不随快门变；画面变化的帧与轨道重合（60p、120p 15/15；30p 在曝光晚一帧生效之前的构建上是 12/12 晚一帧）；放了 `WL-GLOG.ON` 时写出诊断文件 |
 | `WL-GLOG` 日期 | 先删后建，修改时间是当次的 |
+| 当前构建（`51371cf7…`，2026-12-02，DSC_8306–8310，开着诊断文件，卡几乎写满） | 4K 29.97p、1080p 59.94p（两段变焦，一段 104 次焦距变化）、100p、119.88p 都 `embed,ok`，`left_free`、`left_raw`、`gyro_setup_write_fails` 都是 0，每段从第一帧起有 IMU 数据，ffprobe 正常；卡几乎满时相机自己停止录像并留有余量，这几段的轨道（0.15–0.6 MB）都写得下，写到一半失败没有发生。卡写入很慢：临时文件一次写入最长 1.3 秒，超过 FIFO 的 1.275 秒，DSC_8310 丢了 66 ms（FIFO 溢出，丢最旧的）。与画面的时间差（光流，比较去掉 150 ms 滑动平均后的抖动）：1080p 三种帧率 +2.6～+4.8 ms（两轴一致，这个方法一向偏正几毫秒），4K 1/50 的一段 −3.8 ms（−8.0～+0.8 ms 都接近最佳；片段短、摇镜快、拖影重，测不准）；这份构建没有改动时间计算 |
 
 ### 没有验证的
 
@@ -484,18 +492,19 @@ imu-embedding OK
 - 焦距比实际晚约 4 帧（133 ms）：可以让嵌入把焦距变化提前 133 ms 生效，目前只在 30p 上测过，没有改。
 - FAT32 卡上 4 GB 分段：第一段最后、第二段开头的几帧归哪段取决于原厂何时切换文件，模拟器里按 IMU 任务看到切换的时刻划分，没有在相机上验证。
 - 其他固件版本；镜头只测了 12-28mm PZ（电动变焦）和 24-120mm f/4 S（手动变焦），转接环（FTZ）上的 F 卡口镜头没有试。
+- **嵌入写到一半失败**只在模拟器里验证过（第 8g 项）。相机上用几乎写满的卡试过（DSC_8306–8310），但相机自己在卡满之前就停止录像并留有余量，短片段的轨道都写得下，没有走到这条路；要走到，得让轨道比相机留下的余量大（长片段：30p 每秒约 19 KB，120p 约 46 KB）。原厂文件服务在卡满时写进放得下的部分并报告写了多少、改写文件里已有的字节照常成功、seek 到末尾给出这个句柄自己的长度，这些是推断，模拟器按这样建模。
 - **SD 卡补丁**（`patch.py imu-embedding --card`）：只有上面的单元测试（参考加载器和 Unicorn 里的常驻加载器），相机上没有用卡补丁试过；相机上的结果都来自直接刷入的 EG。
 - **曝光晚一帧生效**在 60p、120p 上实测与画面重合（DSC_8240、8241）；30p 是用之前的构建测出晚一帧后改的，改后的构建还没在 30p 上录过；慢动作没有测。自动曝光（P、A 模式）下 +0x2B00 是否逐帧变化没有试。
 - 不选镜头配置时 Gyroflow 用什么畸变模型、广角端（12 mm）不选配置是否和选 12-28mm 的配置一样好，没有试。
 - 电脑上的剪辑软件对多一个 `moov` 的 MOV 是否正常：ffmpeg、AVFoundation 正常，Premiere、DaVinci Resolve 等没有试。
-- Gyroflow 解析器顺序的问题（上游）。
-- 嵌入时 IMU 任务停着，原厂的方向检测也跟着停；IMU 任务栈的大小不知道，模块用了 712 字节。
+- Gyroflow 应用直接打开原样的片段：只核对了 telemetry-parser `0c14d5e` 本身，还没有用带这个改动的 Gyroflow 构建试过；本机的 Gyroflow 1.7.1 还是旧的解析器顺序。
+- 嵌入时 IMU 任务停着，原厂的方向检测也跟着停；IMU 任务栈的大小不知道，模块用了 688 字节。
 
 ### 自己上机验证
 
 1. 保留原厂固件；相机在 C1.20。第一项永远是：能进入"设定菜单 → 固件版本"并正常升级。
 2. 刷入后关闭电子减震和镜头 VR。想看诊断文件，先在卡根目录放一个 `WL-GLOG.ON`；每段的诊断文件在卡根目录，全部录完再一起拷出来；卡上出现 `.~GY` 时也一起拷出来。
-3. 1080p 29.97p 录一段三轴转动（开头静止 1 秒），停止后等 2 秒：卡上只有 `DSC_nnnn.MOV`；相机能回放；诊断文件 `embed,ok`、`video_frames` 等于视频帧数、`first_time,frame1`、`hook_drops`、`cut` 为 0；电脑上 `imu_embedding_track.py` 报告布局为原厂文件原样、轨道在后面，没有解不开或不在本帧区间的样本，每帧 6–7 个 IMU 样本；`--hide-nctg` 的副本在 Gyroflow 里陀螺仪曲线在时间轴上，不做同步直接看增稳。
+3. 1080p 29.97p 录一段三轴转动（开头静止 1 秒），停止后等 2 秒：卡上只有 `DSC_nnnn.MOV`；相机能回放；诊断文件 `embed,ok`、`video_frames` 等于视频帧数、`first_time,frame1`、`hook_drops`、`cut` 为 0；电脑上 `imu_embedding_track.py` 报告布局为原厂文件原样、轨道在后面，没有解不开或不在本帧区间的样本，每帧 6–7 个 IMU 样本；片段在 Gyroflow 里（1.7.1 及更早用 `--hide-nctg` 的副本）陀螺仪曲线在时间轴上，不做同步直接看增稳。
 4. 各模式各录一段（4K、1080p 的各帧率、慢动作）：每段都能回放，`video_frames` 等于视频帧数，`width` 与实际一致。
 5. 变焦录一段：诊断文件的 `focal` 行 `live_min_mm` / `live_max_mm` 跟着变，`used` 是 `live`。
 6. M 模式、ISO 固定（关自动 ISO），录像中逐级改快门（例如 1/50 → 1/100 → 1/200 → 1/500，每级停几秒），画面里放些有纹理的东西并手持轻晃：诊断文件的 `exposure` 行 `live_changes` 等于改的次数、`used` 是 `live`；轨道里曝光时间变化的帧与画面亮度跳变的帧对得上（`imu_embedding_track.py` 报告曝光范围）；各段快门下增稳都不需要同步。
@@ -503,7 +512,7 @@ imu-embedding OK
 
 ## 附：gcsv 导出
 
-`imu_embedding_track.py --gcsv` 把轨道导出成 gcsv，供不方便用隐藏 `NCTG` 副本的场合手动载入 Gyroflow（Gyroflow 打开 Z30 视频后手动选这个 gcsv，读出时间手动填：4K 21 ms、1080p 9 ms）。约定：
+`imu_embedding_track.py --gcsv` 把轨道导出成 gcsv，供读不到轨道的场合手动载入 Gyroflow（Gyroflow 打开 Z30 视频后手动选这个 gcsv，读出时间手动填：4K 21 ms、1080p 9 ms）。约定：
 
 ```text
 GYROFLOW IMU LOG

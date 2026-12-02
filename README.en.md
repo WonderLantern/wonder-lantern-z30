@@ -71,7 +71,7 @@ The preset below is experimental IMU metadata (gyro + accelerometer): always on 
 
 | Preset | What it does | Notes |
 | --- | --- | --- |
-| `imu-embedding` | While recording, records the body gyro, the accelerometer and every frame's focal length and exposure time, and after the stop appends them to the clip as a Gyroflow metadata track (the camera's file is not changed by a byte, so the camera still plays it) for stabilization in Gyroflow; the image is not changed | [Doc](docs/imu-embedding.md); on one camera: gyro-to-image alignment within +4 to +7 ms in 24-120p, slow motion and 4K, per-frame focal length follows the zoom. Gyroflow 1.7.1 reads the track only from a copy with `NCTG` hidden (script included); a few paths (the embed yielding to a new recording, ...) are not verified on a camera, see the doc; excludes `gyro-evr` |
+| `imu-embedding` | While recording, records the body gyro, the accelerometer and every frame's focal length and exposure time, and after the stop appends them to the clip as a Gyroflow metadata track (the camera's file is not changed by a byte, so the camera still plays it) for stabilization in Gyroflow; the image is not changed | [Doc](docs/imu-embedding.md); on one camera: gyro-to-image alignment within +4 to +7 ms in 24-120p, slow motion and 4K, per-frame focal length follows the zoom. telemetry-parser reads the clip as recorded since 2026-12-02; Gyroflow 1.7.1 and older need a copy with `NCTG` hidden (the deprecated `--hide-nctg` of the included script); a few paths (the embed yielding to a new recording, ...) are not verified on a camera, see the doc; excludes `gyro-evr` |
 
 ## Quick start
 
