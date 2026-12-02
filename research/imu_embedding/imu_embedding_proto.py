@@ -22,10 +22,11 @@ start_timestamp_us = centre + exposure / 2 - readout / 2, which is what
 telemetry-parser turns back into the centre (process_frame: lookup = PTS +
 FirstFrameTimestamp - exposure / 2 + readout / 2).
 
---hide-nikon renames the NCTG box to XCTG in the copy (a test only): telemetry-
-parser tries its Nikon parser before GyroflowProtobuf, and that parser claims any
-file with "Nikon" and "NCTG" in its first / last 5 MB, so a Z30 clip never reaches
-the protobuf parser.
+--hide-nikon (deprecated) renames the NCTG box to XCTG in the copy (a test only):
+telemetry-parser before 0c14d5e (2026-12-02; Gyroflow 1.7.1) tries its Nikon parser
+before GyroflowProtobuf, and that parser claims any file with "Nikon" and "NCTG" in
+its first / last 5 MB, so a Z30 clip never reaches the protobuf parser. Since 0c14d5e
+GyroflowProtobuf is tried first and the copy needs no NCTG renamed.
 
 Research aid only; the firmware is not changed by it.
 """
@@ -34,6 +35,7 @@ import math
 import shutil
 import struct
 import subprocess
+import sys
 
 CLOCK_BASE = 10_000_000.0         # µs: an arbitrary camera-clock origin
 V6_C_MS = 44.0                    # what the v6 gcsv's t0 already contains
@@ -181,8 +183,12 @@ def main():
     p.add_argument('--exposure-s', type=float, required=True)
     p.add_argument('--lens-model', default='NIKKOR Z DX 12-28mm f/3.5-5.6 PZ VR')
     p.add_argument('--lens-profile')
-    p.add_argument('--hide-nikon', action='store_true')
+    p.add_argument('--hide-nikon', action='store_true',
+                   help='deprecated: rename NCTG, only for telemetry-parser before 0c14d5e (Gyroflow 1.7.1)')
     a = p.parse_args()
+    if a.hide_nikon:
+        print('warning: --hide-nikon is deprecated: telemetry-parser tries GyroflowProtobuf first since 0c14d5e '
+              '(2026-12-02)', file=sys.stderr)
 
     width, height, file_fps, nframes = video_info(a.video)
     record_fps = file_fps * a.speed

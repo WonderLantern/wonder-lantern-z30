@@ -72,7 +72,10 @@ frame's +0x2B00, else the clip's ExposureTime tag), crop, focal length, and IMU 
     samples without IMU data, at the right times), a clip that never appears
     (clip_not_found after 20 s, temp kept), a free box too small and a moov at the
     end (embedded), a second moov already there and a box past the file's end
-    (clip untouched, temp kept); a 4K MP4, the e-VR sites stock.
+    (clip untouched, temp kept); a 4K MP4, the e-VR sites stock. 8g: a write to the
+    clip failing part way (the card full at points from the mdat header to the
+    second moov, or a write that writes nothing): what went in behind the stock
+    part is one free box to the end of the file, the stock part is untouched.
  11. Power cut during the embed, at each of its writes to the clip in turn, on a
     card that (like the camera's, v6 battery test 2026-11-22) records a file's size
     only when it is closed: the embed writes only behind the stock file and closes once,
@@ -383,7 +386,7 @@ class Track:
 
 # ---- the rig ----------------------------------------------------------------------
 class Rig:
-    def __init__(s, img, card=None, refuse=(), fail_write=None, write_stall=None, diag=True):
+    def __init__(s, img, card=None, refuse=(), fail_write=None, write_stall=None, diag=True, full=None):
         s.img = img
         u = s.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(BASE, (len(img) + 0xFFFF) & ~0xFFFF); u.mem_write(BASE, img)
@@ -406,7 +409,12 @@ class Rig:
         s.paths = {}; s.fds = {}; s.next_fd = 100; s.closed = []; s.writes = 0; s.wrote = {}
         s.opens = []; s.removed = []
         s.refuse, s.fail_write, s.write_stall = tuple(refuse), fail_write, dict(write_stall or {})
+        # (extension, n): the card fills up n bytes past the length a file of that extension had when it was
+        # opened for update; a write past it is cut short (the bytes that fit, their count, a failure), one over
+        # bytes already in the file needs no new cluster and goes in
+        s.full = full
         s.fail_reads = {}             # I2C register -> number of reads that fail
+        s.fail_writes = {}            # I2C register -> number of writes that fail (the register keeps its value)
         s.slow_reads = {}             # I2C register -> [ms, ...]: the stock 1000 ms completion timeout, then a good retry
         s.max_fifo_rx = 0             # longest FIFO data transfer
         s.acc = (130, -8190, 410)     # the stock accel read (LSB, ACCEL_CONFIG0 0x46: +-4 g)
@@ -446,6 +454,8 @@ class Rig:
                 d = bytes(uc.mem_read(tx, txn))
                 if rxn and s.fail_reads.get(d[0]):
                     s.fail_reads[d[0]] -= 1; i2c_time(); ret(uc, 1); return
+                if not rxn and s.fail_writes.get(d[0]):
+                    s.fail_writes[d[0]] -= 1; i2c_time(); ret(uc, 1); return
                 if rxn and s.slow_reads.get(d[0]):
                     ms = s.slow_reads[d[0]].pop(0); t[0] += ms * 1000; imu.tick(ms)
                 if rxn and d[0] == 0x30: s.max_fifo_rx = max(s.max_fifo_rx, rxn)
@@ -515,9 +525,12 @@ class Rig:
                 if stall:                              # the card keeps the IMU task waiting
                     t[0] += stall * 1000; imu.tick(stall)
                 data = s.dma_out(r(1), r(2)); b = s.card[path]; pos = f['pos']
+                fit = len(data)
+                if s.full and kind == s.full[0] and f['mode'] == 'rw':
+                    fit = max(0, min(fit, max(f['opened_len'] + s.full[1], len(b)) - pos))
                 if pos > len(b): b.extend(bytes(pos - len(b)))
-                b[pos:pos + len(data)] = data; f['pos'] = pos + len(data)
-                uc.mem_write(r(3), struct.pack('<I', len(data))); ret(uc, 0)
+                b[pos:pos + fit] = data[:fit]; f['pos'] = pos + fit
+                uc.mem_write(r(3), struct.pack('<I', fit)); ret(uc, 0 if fit == len(data) else -1)
             elif addr == ZF_SEEK:                       # seek(fd, 0, off64 r2:r3, whence [sp], &pos64 [sp+4]) != 0
                 f = s.fds.get(r(0)); sp = uc.reg_read(UC_ARM_REG_SP)
                 whence, pp = struct.unpack('<II', uc.mem_read(sp, 8))
@@ -573,7 +586,8 @@ class Rig:
         return bytes(s.ram[a - POOL:a - POOL + n])
 
     def new_fd(s, path, mode):
-        s.next_fd += 1; s.fds[s.next_fd] = dict(path=path, mode=mode, pos=0); return s.next_fd
+        s.next_fd += 1
+        s.fds[s.next_fd] = dict(path=path, mode=mode, pos=0, opened_len=len(s.card.get(path, b''))); return s.next_fd
     def f_read(s, fd, n):
         f = s.fds[fd]; data = bytes(s.card[f['path']][f['pos']:f['pos'] + n]); f['pos'] += len(data); return data
 
@@ -1225,6 +1239,41 @@ def failures(img):
           'with IMU data, the rest empty at their frame times; never renamed -> clip_not_found after 20 s, temp kept; '
           'a small free box / moov at the end -> embedded; a second moov / a box past the end -> '
           '%s, clip untouched, temp kept' % (n, nf31, out[0]))
+    # 8g. a write to the clip fails part way: the card fills up (a write cut short: the bytes that fit, their count
+    # and a failure) at the clip's end, within the first 8 bytes, inside the mdat header, right after it (the next
+    # write writes nothing), inside the samples and inside the second moov. What reached the clip behind the stock
+    # part is one free box (fewer than 8 bytes have no room for a box header and stay as they are); the stock part
+    # is untouched, the top level ends with the file, the camera's reader takes it, the temp file stays. The limit:
+    # a card that refuses every write after the header refuses that box's header too, and the mdat header stays
+    rig = Rig(img); rig.writer_init()
+    c = rig.start('DSC_0079'); rig.run(1000); rig.stop(c); rig.settle(c)
+    whole = len(rig.card[rig.mov(c)]) - len(c['orig'])          # what the whole embed appends
+    rooms = (0, 5, 12, 16, 16 + 3000, whole - 10)
+    left = []
+    for i, room in enumerate(rooms + (None,)):
+        name = 'DSC_%04d' % (80 + i)
+        rig = Rig(img, full=None if room is None else ('MOV', room), fail_write=('MOV', 1) if room is None else None)
+        rig.writer_init()
+        c = rig.start(name); rig.run(1000); rig.stop(c); rig.settle(c)
+        h, _ = glog(rig)
+        f, orig = bytes(rig.card[rig.mov(c)]), bytes(c['orig'])
+        k = len(f) - len(orig)
+        assert h['embed']['_'] == 'write_failed' and FOLDER + name + '.~GY' in rig.card, h['embed']
+        assert rig.committed[rig.mov(c)] == len(f) and f[:len(orig)] == orig, 'closed, the stock part untouched'
+        assert k == (16 if room is None else room), (k, room)
+        assert CAM.accepts(img, f) == 0, 'camera playback'
+        if room is not None and k >= 8:
+            assert boxes(f, 0, len(f))[-1] == (b'free', len(orig), k, 8), 'one free box to the end of the file'
+            assert (h['embed']['left_free'], h['embed']['left_raw']) == (str(k), '0'), h['embed']
+        else:
+            assert (h['embed']['left_free'], h['embed']['left_raw']) == ('0', str(k)), h['embed']
+        left.append(k)
+    print('8g. a write to the clip failing part way, the card full %s bytes past the stock file: write_failed, the '
+          'stock part untouched, what went in behind it one free box to the end of the file (%s bytes; the %d bytes '
+          'of the second case stay as they are, no room for a box header); the camera\'s reader takes every one; '
+          'temp kept. A card that refuses every write after the mdat header (that box\'s header too): left_raw %d'
+          % (' / '.join(str(x) for x in left[:len(rooms)]), ', '.join(str(x) for x in left[:len(rooms)] if x >= 8),
+             left[1], left[-1]))
 
 
 def real_clip(img, path, keep_dir=None, ratio=None):
@@ -1334,6 +1383,24 @@ def stalls_and_failures(img):
     assert len(g) == 3 and all(g_ < 100 for g_ in g), g       # off, bypass, and the re-set-up after the ODR check
     print('9c. gyro switched off, FIFO set to bypass, ODR changed: %s noticed and redone, gaps %s ms'
           % (h['gyro_setup_changed'], g))
+    # 9f. a gyro set-up write fails once (a transient I2C error): at the clip's start the set-up goes in on a later
+    # tick and the clip gets its track; at its end the stock registers are written again until all are back (a build
+    # that took the failed restore for done left the gyro at 200 Hz with its FIFO on until the next clip)
+    rig = Rig(img); rig.writer_init()
+    rig.fail_writes = {0x4E: 1}                                  # the power write of the first set-up
+    c = rig.start('DSC_0066'); rig.run(1500)
+    assert rig.fail_writes[0x4E] == 0 and rig.imu.r[0x4E] & 0x0C == 0x0C and rig.imu.r[0x16] == 0x40, 'set up later'
+    rig.fail_writes = {0x5F: 1}                                  # the first write of the restore
+    rig.stop(c); rig.settle(c); rig.run(500, ms=50)
+    h, _ = glog(rig)
+    assert h['embed']['_'] == 'ok' and int(h['gyro_setup_write_fails']) >= 1, (h['embed'], h['gyro_setup_write_fails'])
+    assert rig.fail_writes[0x5F] == 0 and all(rig.imu.r[k] == v for k, v in STOCK_REGS.items()) and rig.per() == 50, \
+        ({k: hex(rig.imu.r[k]) for k in STOCK_REGS}, rig.per())
+    x0 = rig.st['xfers']; rig.run(500, ms=50); assert rig.st['xfers'] == x0, 'idle once restored'
+    tr, rows, _ = check_clip(rig, c, synthetic_from=None)
+    print('9f. a failed gyro set-up write at the clip\'s start: set up on a later tick, the clip embedded (%d samples); '
+          'a failed write of the restore at its end: written again, every stock register and the 50 ms period back, '
+          'then idle' % tr.nf)
     # 9d. the stock side holds the IMU task 1.1 s (its 200 ms periodic callback ran, the
     # orientation changed and the camera turned to portrait): reported as outside our hook.
     # 59.94p, zoomed during the pause: the focal change still starts at its own frame

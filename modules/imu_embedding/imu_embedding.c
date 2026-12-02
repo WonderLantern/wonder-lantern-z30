@@ -101,11 +101,14 @@ static struct {
     uint32_t intf0, whoami, odr_us, gcfg, ntrans, io_us, empty_run, per_cfg, per_orig;
     volatile uint32_t busy_imu, paused, req_cfg;
     uint64_t t_last, backoff_until, imu_t, t_armed;
+    uint64_t setup_at;                              /* a failed gyro set-up / restore is tried again from then */
+    uint32_t setup_fails;                           /* imu_setup() calls a write of failed (since start-up) */
     double bias[3], bsq[3], best_var, best_bias[3];
     uint32_t biased, cal_n, cal_us, cal_tries, cal_var_x100;
 } G;
 static struct {
-    uint32_t cfg;                                   /* 0 logging, 2 idle (stock registers) */
+    uint32_t cfg;                                   /* 0 logging, 2 idle (stock registers), 1 the clip ended,
+                                                       stock registers not back yet */
     uint32_t pwr_stock, gcfg_stock, fcfg_stock, fcfg1_stock;
     int32_t saved[3]; uint32_t have_saved, loaded;
 } P;
@@ -134,7 +137,10 @@ static int imu_write(uint8_t reg, uint8_t v)
 }
 static uint32_t imu_reg(uint8_t reg) { uint8_t v = 0; return imu_read(reg, &v, 1) ? v : 0x100; }
 
-/* 0: gyro 200 Hz, 8-byte FIFO packets, flushed; 2: the stock registers back */
+/* 0: gyro 200 Hz, 8-byte FIFO packets, flushed; 2: the stock registers back. P.cfg
+ * changes only when every write went in: a transient I2C error leaves it as it was,
+ * and the caller tries again SETUP_RETRY_US later. */
+#define SETUP_RETRY_US 100000u
 static int imu_setup(uint32_t cfg)
 {
     int ok;
@@ -146,7 +152,8 @@ static int imu_setup(uint32_t cfg)
              imu_write(R_SPR, 0x02) & imu_write(R_PWR, (uint8_t)(P.pwr_stock | 0x0C));
         G.gcfg = GYRO_CFG_200; G.odr_us = 5000u;
     }
-    G.t_last = 0; P.cfg = cfg;
+    G.t_last = 0;
+    if (ok) P.cfg = cfg; else G.setup_fails++;
     return ok;
 }
 
@@ -491,7 +498,11 @@ struct estate {
     int32_t mfd;                                 /* the clip, open for update; -1 */
     uint32_t phase, k, have, focal, fq_h, fq_f, fq_t, next_id, movie_dur, suspends, tag_focal, focal_src;
     uint32_t tv, tag_exp_us, exp_src, exp_tv, exp_us;   /* exp_us: tv_us(exp_tv), kept */
+    /* A failed embed (embed_abandon): the bytes it left behind the stock part as one
+     * free box, and those it could not put in one */
+    uint32_t left_free, left_raw;
     uint64_t lo, raw_pos, data_off, total;
+    uint64_t end;                                /* the clip's length as far as our writes went */
     struct raw nx;
     char mov[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
 };
@@ -1000,7 +1011,7 @@ static int child(int32_t fd, uint64_t from, uint64_t to, uint32_t type, uint64_t
 {
     for (uint64_t at = from; at + 8u <= to;) {
         uint64_t s; uint32_t t, hs;
-        if (!box_at(fd, at, &s, &t, &hs) || at + s > to) return 0;
+        if (!box_at(fd, at, &s, &t, &hs) || s > to - at) return 0;
         if (t == type) { *off = at; *size = s; return 1; }
         at += s;
     }
@@ -1013,7 +1024,7 @@ static int video_track(int32_t fd, uint64_t moov, uint64_t moov_size)
     for (uint64_t at = moov + 8u; at + 8u <= moov + moov_size;) {
         uint64_t s, md, mds, o, os, st, sts; uint32_t t, hs;
         uint8_t b[24];
-        if (!box_at(fd, at, &s, &t, &hs) || at + s > moov + moov_size) return 0;
+        if (!box_at(fd, at, &s, &t, &hs) || s > moov + moov_size - at) return 0;
         if (t == FOURCC('t', 'r', 'a', 'k') && child(fd, at + 8u, at + s, FOURCC('m', 'd', 'i', 'a'), &md, &mds) &&
             child(fd, md + 8u, md + mds, FOURCC('h', 'd', 'l', 'r'), &o, &os) && f_at(fd, o, b, 20, 0) &&
             be32(b + 16) == FOURCC('v', 'i', 'd', 'e')) {
@@ -1158,6 +1169,41 @@ static int movfs_recording(void)
     return n >= 1u && n <= MOVFS_IDS;
 }
 
+/* A write to the clip; E.end follows the bytes that reached it, those of a write cut
+ * short included */
+static int m_write(int32_t fd, const void *buf, uint32_t n)
+{
+    uint32_t done = 0;
+    log_clean(buf, n);
+    int ok = ZF_WRITE(fd, (void *)buf, n, &done) == 0 && done == n;
+    E.end += done <= n ? done : 0u;
+    return ok;
+}
+
+/* A write to the clip failed part way (the card is full, or fails): the close would
+ * record a file that ends inside the track's mdat, its header claiming bytes that are
+ * not there. What reached the file behind the stock part becomes one free box instead,
+ * so the boxes end with the file (the camera's player, ffmpeg and mp4parse read it as
+ * the stock clip). Only that box's 8-byte header is written, over bytes already in the
+ * file: no new cluster, so it goes in on a full card too. The length is the handle's
+ * own (seek to the end), else what the writes reported. Fewer than 8 bytes (no room
+ * for a box header: the card filled up within the first 8) stay as they are; the
+ * camera's player stops at the stock mdat, ffmpeg and mp4parse at a box that does not
+ * fit. */
+static void embed_abandon(int32_t fd)
+{
+    uint64_t end = 0;
+    if (!ZF_SEEK(fd, 0, 0, 2, &end) || end < E.mov_size || end > E.total) end = E.end;
+    uint64_t n = end > E.mov_size ? end - E.mov_size : 0u;
+    if (!n) return;
+    if (n >= 8u && n <= 0xFFFFFFFFull) {
+        uint8_t h[8];
+        wbe32(h, (uint32_t)n); wbe32(h + 4, FOURCC('f', 'r', 'e', 'e'));
+        if (f_at(fd, E.mov_size, h, 8, 1)) { E.left_free = (uint32_t)n; return; }
+    }
+    E.left_raw = (uint32_t)n;
+}
+
 /* The renamed clip stays byte for byte as the stock writer left it (ftyp, moov,
  * free, mdat); the track goes behind it: an mdat of the samples, then a second moov
  * holding only the trak. The camera's player reads the file with 0x10301510,
@@ -1177,13 +1223,16 @@ static int movfs_recording(void)
  * embed_frames() writes the samples and stops at a frame boundary when the camera
  * starts recording another clip (camera, DSC_8194: started during the 3.6 s embed
  * of a 5-minute 4K clip, it had gyro data for its last 0.6 s only); the state stays in
- * E and the clip stays open, and the next call goes on from there. */
+ * E and the clip stays open, and the next call goes on from there.
+ * When a write to the clip fails (a full card), embed_abandon() runs before the close,
+ * so no broken track is left behind. */
 static uint32_t embed_start(void)
 {
     if (!E.n_last || !E.n0) return EM_NOFRAMES;
     if (E.temp_fail || !E.raw_bytes) return EM_TEMP;
     int32_t fd = ZF_OPEN(E.mov, ZO_UPDATE, ATTR_ARCHIVE);
     if (fd < 0) return EM_NOFILE;
+    int wrote = 0;
     uint32_t r = EM_LAYOUT, t, hs;
     uint64_t size = 0, s, moov = 0, moov_size = 0;
     uint8_t *b = L.buf;
@@ -1193,7 +1242,7 @@ static uint32_t embed_start(void)
      * there), boxes up to the file's end */
     if (!box_at(fd, 0, &s, &t, &hs) || t != FOURCC('f', 't', 'y', 'p')) goto out;
     for (uint64_t at = s; at < size; at += s) {
-        if (!box_at(fd, at, &s, &t, &hs) || at + s > size) goto out;
+        if (!box_at(fd, at, &s, &t, &hs) || s > size - at) goto out;
         if (t == FOURCC('m', 'o', 'o', 'v')) {
             if (moov || hs != 8u) goto out;
             moov = at; moov_size = s;
@@ -1247,13 +1296,15 @@ static uint32_t embed_start(void)
         uint8_t h[16];
         wbe32(h, 1); wbe32(h + 4, FOURCC('m', 'd', 'a', 't')); wbe32(h + 8, (uint32_t)((16u + data) >> 32));
         wbe32(h + 12, (uint32_t)(16u + data));
-        if (!f_at(fd, size, h, 16, 1)) goto out;
+        E.end = size; wrote = 1;
+        if (!f_seek(fd, size) || !m_write(fd, h, 16)) goto out;
         E.mfd = fd; E.phase = 1;
         E.k = 0; E.have = 0; E.fq_h = E.fq_f = E.fq_t = 0; E.raw_pos = 0; E.rows = E.cut = 0;
         E.lo = E.t1 + (uint64_t)((double)c->c_us - cap / 2.0);
         return EM_OK;
     }
 out:
+    if (wrote) embed_abandon(fd);
     ZF_CLOSE(fd);
     return r;
 }
@@ -1291,6 +1342,7 @@ static uint32_t embed_frames(int last)
     uint8_t *b = L.buf;
     struct cfg *c = &E.c;
     uint32_t r = EM_TEMP, used = 0;
+    int writing = 1;                             /* the clip open for update, its track not closed off */
     struct rdr d;
     d.fd = ZF_OPEN(E.tmp, ZO_READ, ATTR_ARCHIVE); d.left = E.raw_bytes - E.raw_pos; d.pos = d.len = 0;
     if (d.fd < 0) goto out;
@@ -1339,14 +1391,14 @@ static uint32_t embed_frames(int last)
             E.rows += put; E.cut += nwin - put;
             used += c->slot;
             if (used + c->slot > RBUF_AT) {
-                if (!f_write(E.mfd, b, used)) goto out;
+                if (!m_write(E.mfd, b, used)) goto out;
                 used = 0;
             }
             E.lo = hi;
             /* the camera records another clip: stop here and give the IMU task back (that
              * clip's gyro first); the rest once nothing records */
             if (!last && k + 1u < E.nf && movfs_recording()) {
-                if (used && !f_write(E.mfd, b, used)) goto out;
+                if (used && !m_write(E.mfd, b, used)) goto out;
                 E.k = k + 1u;
                 E.raw_pos = E.raw_bytes - d.left - (d.len - d.pos);
                 ZF_CLOSE(d.fd);
@@ -1354,13 +1406,13 @@ static uint32_t embed_frames(int last)
             }
         }
         ZF_CLOSE(d.fd); d.fd = -1;
-        if (used && !f_write(E.mfd, b, used)) goto out;
+        if (used && !m_write(E.mfd, b, used)) goto out;
         /* 2. the second moov: the trak only */
         wbe32(b, 8u + E.trak); wbe32(b + 4, FOURCC('m', 'o', 'o', 'v'));
         build_trak(b + 8, E.next_id, E.movie_dur, E.data_off);
-        if (!f_write(E.mfd, b, 8u + E.trak)) goto out;
+        if (!m_write(E.mfd, b, 8u + E.trak)) goto out;
         /* the close records the new length; the file must have kept it */
-        ZF_CLOSE(E.mfd);
+        ZF_CLOSE(E.mfd); writing = 0;
         E.mfd = ZF_OPEN(E.mov, ZO_READ, ATTR_ARCHIVE);
         uint64_t now_size = 0;
         if (E.mfd < 0 || !ZF_SEEK(E.mfd, 0, 0, 2, &now_size) || now_size != E.total) goto out;
@@ -1368,7 +1420,10 @@ static uint32_t embed_frames(int last)
     }
 out:
     if (d.fd >= 0) ZF_CLOSE(d.fd);
-    if (E.mfd >= 0) ZF_CLOSE(E.mfd);
+    if (E.mfd >= 0) {
+        if (writing) embed_abandon(E.mfd);       /* a write failed, or the temp file did */
+        ZF_CLOSE(E.mfd);
+    }
     E.mfd = -1;
     return r;
 }
@@ -1486,6 +1541,8 @@ static void diag_report(void)
     p = put_str(p, ",imu_rows,"); p = put_dec(p, E.rows);
     p = put_str(p, ",cut,"); p = put_dec(p, E.cut);
     p = put_str(p, ",suspends,"); p = put_dec(p, E.suspends);
+    p = put_str(p, ",left_free,"); p = put_dec(p, E.left_free);
+    p = put_str(p, ",left_raw,"); p = put_dec(p, E.left_raw);
     if (Ep[En ^ 1u].mov[0]) {
         p = put_str(p, "\nprevious,"); p = put_str(p, Ep[En ^ 1u].mov); *p++ = ',';
         p = put_str(p, embed_name(Ep[En ^ 1u].pending ? EM_PENDING : Ep[En ^ 1u].result));
@@ -1530,6 +1587,7 @@ static void diag_report(void)
     p = put_str(p, "\nfifo_overflow,"); p = put_dec(p, D.overflow);
     p = put_str(p, "\nfifo_desync,"); p = put_dec(p, D.desync);
     p = put_str(p, "\ngyro_setup_changed,"); p = put_dec(p, D.reconf);
+    p = put_str(p, "\ngyro_setup_write_fails,"); p = put_dec(p, G.setup_fails);
     p = put_str(p, "\ngaps,"); p = put_dec(p, D.gaps);
     p = put_str(p, ",total_ms,"); p = put_dec(p, D.gap_ms);
     p = put_str(p, "\nfirst_frame,seen,"); p = put_dec(p, L.ff_seen);
@@ -1591,11 +1649,12 @@ static void log_close(uint64_t now)
     E.t1_src = L.frames_in ? T1_FRAME : T1_NONE;
     if (L.frames_in && L.cont) E.t1_src = T1_SPLIT;
     else if (L.frames_in && L.n_first > 1u) {
-        if (L.ff_seen && L.ff_ts < L.t_first) { E.t1 = L.ff_ts; E.t1_src = T1_COPY; }
+        if (L.ff_seen && L.ff_ts < L.t_first) { E.t1 = L.ff_ts; E.t1_src = T1_COPY; E.n0 = 1u; }
         else if (E.disp_us > 0.0) {
-            E.t1 = L.t_first - (uint64_t)(E.disp_us * (double)(L.n_first - 1u)); E.t1_src = T1_BACK;
+            E.t1 = L.t_first - (uint64_t)(E.disp_us * (double)(L.n_first - 1u)); E.t1_src = T1_BACK; E.n0 = 1u;
         }
-        E.n0 = 1u;
+        /* neither (one counted frame seen, no first-frame copy): t1 stays that frame's
+         * time and n0 its count */
     }
     {
         struct cfg *c = &E.c;
@@ -1612,7 +1671,7 @@ static void log_close(uint64_t now)
     E.nf = E.vts = E.vdelta = E.trak = E.tries = E.ms = E.rows = E.cut = 0; E.mov_size = 0;
     E.result = EM_NONE; E.pending = 1; E.deadline = now + EMBED_WAIT_US;
     E.mfd = -1; E.phase = 0; E.suspends = 0; E.tag_focal = 0; E.focal_src = FS_NONE;
-    E.tag_exp_us = 0; E.exp_src = FS_NONE;
+    E.tag_exp_us = 0; E.exp_src = FS_NONE; E.left_free = E.left_raw = 0; E.end = 0;
     L.open = 0; L.closed_at = now;
     D.report = D.on;
 }
@@ -1792,10 +1851,14 @@ static void log_tick(uint32_t stock_result, uint64_t now)
     uint64_t tcount; uint32_t got = 0;
     G.ntrans = 0; G.io_us = 0;
     if (P.cfg != 0) {
-        /* the gyro is in its stock set-up (between clips): start it at 200 Hz */
-        imu_setup(0);
-        imu_write(R_GCFG, (uint8_t)GYRO_CFG_200); imu_write(R_SPR, 0x02);
-        G.gcfg = GYRO_CFG_200; G.odr_us = 5000u;
+        /* the gyro is in its stock set-up (between clips): start it at 200 Hz; a write
+         * that failed: again on a later tick */
+        if (now >= G.setup_at) {
+            if (imu_setup(0)) {
+                imu_write(R_GCFG, (uint8_t)GYRO_CFG_200); imu_write(R_SPR, 0x02);
+                G.gcfg = GYRO_CFG_200; G.odr_us = 5000u;
+            } else G.setup_at = now + SETUP_RETRY_US;
+        }
         log_period();
         goto out;
     }
@@ -1951,7 +2014,10 @@ static void imu_tick(uint32_t stock_result)
     if (L.open) { log_tick(stock_result, now); return; }
     if (P.cfg != 2) {                              /* the clip ended: stock registers and period */
         G.busy_imu = 1; barrier();
-        imu_setup(2); period_ctl(); gz_keep();
+        if (P.cfg == 0) { gz_keep(); P.cfg = 1; }  /* the bias once per clip */
+        /* until every register is back (a transient I2C error: again a little later) */
+        if (now >= G.setup_at && !imu_setup(2)) G.setup_at = now + SETUP_RETRY_US;
+        period_ctl();
         barrier(); G.busy_imu = 0;
     }
 }

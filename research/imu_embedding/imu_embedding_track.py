@@ -8,8 +8,8 @@ Usage:
   imu_embedding_track.py CLIP.MOV                   what the track holds: frames, IMU samples, timing, focal
                                                      length, exposure, gaps, samples that do not decode;
                                                      checks it against the video track
-  imu_embedding_track.py CLIP.MOV --hide-nctg OUT   a copy Gyroflow / telemetry-parser read today: the
-                                                     Nikon NCTG box renamed XCTG (test copies only)
+  imu_embedding_track.py CLIP.MOV --hide-nctg OUT   deprecated: a copy with the Nikon NCTG box renamed
+                                                     XCTG, for Gyroflow 1.7.1 and older only (see below)
   imu_embedding_track.py CLIP.MOV --gcsv OUT        the track as a v6-style gcsv: t = 0 is frame 0, the
                                                      first row is t = 0 (Gyroflow 1.7.1 takes the first row as
                                                      the first frame); readout and lens by hand in Gyroflow
@@ -37,10 +37,12 @@ Usage:
                                                      copy again (--repair OUT alone)
   --hide-nctg and --gcsv work on the repaired copy when given with --repair.
 
-Why the copy: telemetry-parser (Gyroflow 1.7.1) tries its Nikon parser before the
-GyroflowProtobuf one, and the Nikon parser claims every file with "Nikon" and
-"NCTG" in its first / last 5 MB, i.e. every Z30 MOV; it reads no IMU track. Until
-that changes upstream, the embedded track is only read from a copy without NCTG.
+--hide-nctg is deprecated: telemetry-parser tries GyroflowProtobuf first since
+0c14d5e ("Move protobuf check first in the list", 2026-12-02), so a Gyroflow with it
+reads the clip as the camera wrote it. Older telemetry-parser (0.4, Gyroflow 1.7.1)
+tries its Nikon parser first, which claims every file with "Nikon" and "NCTG" in its
+first / last 5 MB, i.e. every Z30 MOV, and reads no IMU track; for those the option
+still writes a copy without NCTG (a test copy: its Nikon tags are hidden).
 
 Only the boxes and the track are read (seeks), so clips of several GB are fine.
 Nothing is written to the clip itself.
@@ -416,8 +418,8 @@ def summary(c):
         if a:
             print('  accel |a| mean %.3f g' % statistics.fmean(a))
     if c.nctg:
-        print('  NCTG present: Gyroflow 1.7.1 / telemetry-parser 0.4 read this clip with their Nikon parser '
-              '(no IMU); use --hide-nctg for a test copy')
+        print('  NCTG present: telemetry-parser from 0c14d5e (2026-12-02) reads the track; older ones '
+              '(Gyroflow 1.7.1) read this clip with their Nikon parser (no IMU)')
     return ok and not c.bad and not c.outside
 
 
@@ -599,7 +601,9 @@ def gcsv(c, out):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('clip')
-    p.add_argument('--hide-nctg', metavar='OUT')
+    p.add_argument('--hide-nctg', metavar='OUT',
+                   help='deprecated: a copy without NCTG, only for Gyroflow 1.7.1 and older (telemetry-parser '
+                        'before 0c14d5e); newer ones read the clip itself')
     p.add_argument('--gcsv', metavar='OUT')
     p.add_argument('--repair', metavar='OUT')
     p.add_argument('--drop-first', type=int, default=0, metavar='N')
@@ -615,6 +619,9 @@ def main():
     elif a.drop_first or a.focal_mm or a.chunk_starts or a.rebase:
         raise SystemExit('--drop-first / --focal-mm / --chunk-starts / --rebase need --repair')
     if a.hide_nctg:
+        print('warning: --hide-nctg is deprecated: telemetry-parser reads the embedded track first since 0c14d5e '
+              '(2026-12-02); open the clip itself in a Gyroflow that has it. The copy is for Gyroflow 1.7.1 and '
+              'older.', file=sys.stderr)
         hide_nctg(c, a.hide_nctg)
     if a.gcsv:
         gcsv(c, a.gcsv)

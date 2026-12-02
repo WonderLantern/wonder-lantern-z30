@@ -5,6 +5,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -211,13 +212,10 @@ class ImuEmbeddingFirmwareTest(unittest.TestCase):
     @unittest.skipUnless(unicorn, 'needs Unicorn')
     def test_track_in_emulator(self):
         script = runpy.run_path(str(ROOT / 'research' / 'imu_embedding' / 'imu_embedding_emulate.py'))
-        path = ROOT / 'analysis' / 'eg_imu_embedding_test.bin'
-        path.parent.mkdir(exist_ok=True)
-        path.write_bytes(self.image)
-        try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'eg_imu_embedding_test.bin'
+            path.write_bytes(self.image)
             script['main'](str(path))
-        finally:
-            path.unlink()
 
 
 @unittest.skipUnless(keystone and FIRMWARE.exists(), 'needs keystone and Z_30_0120.bin')
