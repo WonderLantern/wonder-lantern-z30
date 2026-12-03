@@ -7,14 +7,16 @@ from .platform.z30_120 import BASE
 
 PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'portrait-ui',
-           'gyro-evr', '3d-tracking', 'af-frame-colour', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+           'gyro-evr', 'imu-embedding', '3d-tracking', 'af-frame-colour', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
            'battery-percent')
 LEGACY_PRESETS = ('modular', 'fn-zebra')
 FEATURE_ORDER = ('liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+                 'gyro-evr', 'imu-embedding', '3d-tracking', 'af-frame-colour', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent')
-EXPERIMENTAL_FEATURES = ('battery-percent',)  # opt-in builds, not part of full
+# Opt-in builds, not part of full. imu-embedding (a Gyroflow gyro / accelerometer track inside each clip) stays
+# opt-in until it is verified on the camera.
+EXPERIMENTAL_FEATURES = ('battery-percent', 'imu-embedding')
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
 NEF_COMPRESSION_FEATURES = ('nef-menu',) + NEF_FIXED_FEATURES
 FULL_FEATURES = tuple(name for name in FEATURE_ORDER
@@ -48,6 +50,13 @@ def resolve_presets(preset='full'):
         features.discard('nef-menu')
     if sum(name in features for name in NEF_COMPRESSION_FEATURES) > 1:
         raise ValueError('Select only one NEF compression preset')
+    # imu-embedding and gyro-evr need the same IMU, IMU-task hook and built-in module
+    # (32 KB, room for one of them): imu-embedding chosen with full replaces the
+    # gyro-evr that full brings; both chosen by name is refused.
+    if 'imu-embedding' in features and 'gyro-evr' in features:
+        if 'gyro-evr' in selected:
+            raise ValueError('imu-embedding and gyro-evr exclude each other: select only one')
+        features.discard('gyro-evr')
     return list(dict.fromkeys(selected)), [f for f in FEATURE_ORDER if f in features]
 
 
@@ -76,6 +85,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     # gyro-evr installs the e-VR and IMU hooks itself (with its built-in autostart).
     if 'gyro-evr' in features and (evr_hook or imu_hook):
         raise ValueError('gyro-evr already installs the e-VR and IMU hooks')
+    if 'imu-embedding' in features and (evr_hook or imu_hook):
+        raise ValueError('imu-embedding owns the IMU hook and the built-in module cell')
     # Photo aspect and its live-view mask are one public preset. Historical
     # border/static-mask experiments keep their own explicitly selected path;
     # researchers may still pass False for a no-mask comparison build.
@@ -102,7 +113,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
                       selected_presets=selected, enabled_features=features)
         return output, report
     plan = Plan(source, tail_base=tail_base, card=card, resident=resident)
-    if 'gyro-evr' in features:
+    if 'imu-embedding' in features:
+        from .features.gyro.imu_embedding import layout
+        plan.evr_builtin_layout = layout()
+    elif 'gyro-evr' in features:
         # The SD host (research builds) drives the built-in copy from its Run row.
         from .features.gyro.evr import layout
         plan.evr_builtin_layout = layout()
@@ -181,7 +195,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'nef-menu' in features:
         from .features.nef.menu import add
         add(plan)
-    if 'gyro-evr' in features:
+    if 'imu-embedding' in features:
+        from .features.gyro.imu_embedding import add
+        add(plan)
+    elif 'gyro-evr' in features:
         from .features.gyro.evr import add
         add(plan)
     if '3d-tracking' in features:
