@@ -6,9 +6,9 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 检测库 | `FaceDetectServic`（服务 id `0x0425`），版本字符串 `Ver.3.02 eye1.2.4.7,N, Pet Ver6.00`（`0x1019E528`） |
+| 检测库 | `FaceDetectServic`（服务 id `0x0424`，2026-12-02 按服务表更正，原写 `0x0425` 是 `IptcService`），版本字符串 `Ver.3.02 eye1.2.4.7,N, Pet Ver6.00`（`0x1019E528`）。检测实际跑在协处理器上，见 [subject-detect-research.md](subject-detect-research.md) |
 | 追踪器 | `NikonMotionDetector Ver6.0 2013.09.19`（`0x1058D0C8`） |
-| 对焦服务 | `AfService`（服务 id `0x0427`） |
+| 对焦服务 | `AfService`（服务 id `0x0426`，同上更正） |
 | 调试显示 | `0x101953xx` 的原厂调试页从 `0xC237F578` 的记录打印：`+0x90` 为 `AF:%d X:%d Y:%d W:%d H:%d`，`+0xA8` 为 `Fa:%d X:%d Y:%d W:%d H:%d`（各 5 个 32 位字） |
 | 3D 追踪 | Z30 没有对应的设置项和代码（没有 EXPEED 7 的主体识别引擎），不做 |
 

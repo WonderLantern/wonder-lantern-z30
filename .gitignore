@@ -114,3 +114,6 @@ id_ed25519*
 *.dng
 *.dmp
 *.DMP
+
+# Subject-detection research dumps (tens of GB).
+/research/detect/
