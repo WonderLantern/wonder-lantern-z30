@@ -453,8 +453,8 @@ __attribute__((used)) const char *fl_text(uint32_t row)
  * drawn by the image entry at (246, 126)..(474, 354) on the 720 x 480 screen, after a clear of
  * the same box (QEMU, docs/level-type-a-research.md). With "Type A" chosen, the stub calls
  * fl_level before every image; on that image it draws, instead of it, a long roll line through
- * the screen with a gap in the middle, two pitch marks that move with the pitch, two fixed
- * guide marks and a fixed centre reference, as Z8 / Z7 (wonder-lantern-z7) Type A. The lines
+ * the screen with a gap in the middle and the pitch indicator (two dashes and a tick) that moves
+ * with the pitch, as Z8 Type A (the user's photo). The lines
  * are stock rectangles (the entry the distance readout uses) under a rotation matrix
  * (vgLoadMatrix, restored after; the rectangle entry keeps the current path matrix). Green when within 0.5 deg
  * of level (roll: of any multiple of 90 deg). Hidden when the camera points up or down.
@@ -469,18 +469,17 @@ __attribute__((used)) const char *fl_text(uint32_t row)
 #define VG_LOADMATRIX ((void (*)(const float *))0x1050A337u)
 #define LV_CX 360
 #define LV_CY 240                           /* y up: the screen's middle */
-#define LV_GAP 80                           /* the roll line: from 80 to 420 px either side */
+#define LV_GAP 60                           /* the horizon: from 60 to 420 px either side (Z8: a 120 px gap) */
 #define LV_HALF 420
-#define LV_IN 30                            /* the pitch / guide marks: 30..70 px either side */
-#define LV_OUT 70
+#define LV_IN 14                            /* the pitch dashes: 14..50 px either side */
+#define LV_OUT 50
+#define LV_TICK 42                          /* the tick above the dashes */
 #define LV_PITCH_PX 58                      /* pitch marks' travel at 30 deg (Z7) */
 #define LV_HIDE 550                         /* hidden past 55 deg pitch (deg x 10) */
 #define LV_GREEN 5                          /* 0.5 deg */
 #define LV_WHITE 0xFFFFFFFFu
 #define LV_GREEN_INK 0x00FF00FFu
-#define LV_SHADOW 0x00000070u
-#define LV_GUIDE 0xFFFFFF60u
-#define LV_REF 0xC8C8C8C0u
+#define LV_SHADOW 0x00000050u
 
 static uint32_t isqrt(uint32_t v)
 {
@@ -528,17 +527,17 @@ static void level_shapes(const struct state *s, int erase, uint32_t roll_ink, ui
     int32_t g = erase ? 2 : 0, sh = s->lv.shift;
     uint32_t shadow = erase ? 0 : LV_SHADOW;
     if (!s->lv.hidden) {
+        /* v98b (the user's Z8 photo): the horizon across the screen with a gap in the middle;
+         * the pitch indicator, two short dashes and a short tick rising from their middle,
+         * at the pitch's height. A thin dark edge under every line. */
         bars(LV_GAP, LV_HALF, 0, 4, g, shadow);
         bars(LV_IN, LV_OUT, sh, 4, g, shadow);
-        bars(LV_IN, LV_OUT, 0, 2, g, erase ? 0 : LV_GUIDE);
-        bars(LV_IN, LV_OUT, sh, 2, g, erase ? 0 : pitch_ink);
+        lrect(-2 - g, sh - 1 - g, 4 + 2 * g, LV_TICK + 2 + 2 * g, shadow);
         bars(LV_GAP, LV_HALF, 0, 2, g, erase ? 0 : roll_ink);
+        bars(LV_IN, LV_OUT, sh, 2, g, erase ? 0 : pitch_ink);
+        lrect(-1 - g, sh - g, 2 + 2 * g, LV_TICK + 2 * g, erase ? 0 : pitch_ink);
     }
     VG_LOADMATRIX(saved);
-    if (!s->lv.hidden) {                     /* the centre reference, not rotated */
-        lrect(LV_CX - 8 - g, LV_CY - 1 - g, 16 + 2 * g, 2 + 2 * g, erase ? 0 : LV_REF);
-        lrect(LV_CX - 1 - g, LV_CY + 1 - g, 2 + 2 * g, 6 + 2 * g, erase ? 0 : LV_REF);
-    }
     VG_SETI(VG_MATRIX_MODE, mode);
 }
 
