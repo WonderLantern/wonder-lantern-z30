@@ -8,7 +8,7 @@ from .build import build, PRESETS, resolve_presets
 from .container import extract_eg, CONTAINER_SHA256
 
 PRESET_LABELS = {
-    'full': '全部二十一项功能，包含自定义画幅与半透明遮幅、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁及焦距显示',
+    'full': '全部二十二项功能，包含自定义画幅与半透明遮幅、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、Type A 水平仪及焦距显示',
     'liveview-dual': '直方图与水平仪同屏，新增全信息 DISP 页',
     'shutter-sound': '自定义电子快门声音',
     'm900': 'M 档 900 秒曝光',
@@ -34,6 +34,7 @@ PRESET_LABELS = {
     'af-tracker': 'AF-C 跟踪：照片模式自动区域 AF-C 半按时，跟踪器按画面记住相机最初对上的区域并带着对焦点和绿格跟着它走；无法跟踪的场景交还原厂 AF；丢了就让相机重选，原区域回来时自动跟回；拍摄菜单里只有 关闭 / 开启（框组固定 3x3，默认开启）；包含在 full 中',
     'af-priority': '实验性：连续对焦任务 CONTAF / AF_AREA 优先级从 24 / 18 提到 15（高于主体识别工作任务，仍低于取景流水线），让 AF-C 周期少等识别；只能整机刷写，不含在 full 中',
     'focus-lock': '对焦范围锁与距离显示：照片取景时转动对焦环显示 EXPEED 7 式距离标尺和 x.x m；菜单 对焦范围锁 里可以把当前距离设为这支镜头的近限 / 远限，AF 不会越过；每支镜头（按序列号）单独记在卡上 WL-FOCUS.CFG；不报告距离的第三方镜头不可用；包含在 full 中',
+    'level-type-a': 'Type A 水平仪：对焦与显示 → 水平线类型 选 Type A 时，照片后屏的原厂水平仪换成 EXPEED 7（Z8）式样（贯穿屏幕的横滚线、随俯仰移动的短标，放平变绿）；默认原厂；需要 focus-lock；卡加载版不含；包含在 full 中',
     'af-frame-colour': '对焦框颜色改为类似尼康 EXPEED 7 机型（Z9、Z8、Z6III 等）的风格：跟踪框和人物 / 动物框平时白色，半按对上绿色、没对上红色，AF-S 和 AF-C 相同；录像模式的人物 / 动物框为白色；AF-C 普通自动区域框对上时绿色；其他框不变；照片拍摄菜单里可选开启 / 关闭（默认开启）；包含在 full 中',
 }
 
@@ -82,7 +83,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('feature', nargs='*', metavar='PRESET',
                         help='Combine presets with spaces: ' + ', '.join(PRESETS) +
-                             '; full enables eighteen features including wifi-5ghz (all valid profiles US/-1), date-stamp, film-grain, portrait-ui, nef-menu, gyro-evr, 3d-tracking, af-frame-colour, af-tracker and focal-length; '
+                             '; full enables twenty-two features including wifi-5ghz (all valid profiles US/-1), date-stamp, film-grain, portrait-ui, nef-menu, gyro-evr, 3d-tracking, af-frame-colour, af-tracker, focus-lock, level-type-a and focal-length; '
                              'nef-uncompressed and nef-compressed are optional, and replace the nef-menu inside full; '
                              'aspect-profiles includes a translucent live-view mask; '
                              'photo-zebra includes an independent photo live-view switch; '

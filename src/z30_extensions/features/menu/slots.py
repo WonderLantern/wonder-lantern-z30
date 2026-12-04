@@ -23,7 +23,11 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 8), stamp=(126, 19), sound=(145,
               imenu=(19, 1), imenu2=(25, 1), imenu3=(39, 1), imenu4=(69, 1),
               category=(173, 4),  # one title per category page (menu_framework.CATEGORIES)
               # The status page: title, root value, 4 labels, 4 values (menu_framework.STATUS_SLOTS).
-              status=(211, 4), status2=(252, 4), status3=(187, 2))
+              status=(211, 4), status2=(252, 4), status3=(187, 2),
+              # Level type (v98, photo/level_ui.py): its root label and current value; the title,
+              # labels and marks share Enhanced AF-C's high slots (SHARED_CHOICE), rewritten
+              # whenever one of these pages opens (256..299 are all taken).
+              level_root=(71, 1), level_value=(78, 1))
 _owned = [slot for base, size in BLOCKS.values() for slot in range(base, base + size)]
 if len(set(_owned)) != len(_owned) or max(_owned) >= SLOT_COUNT or STOCK_SLOTS.intersection(_owned):
     raise ValueError('Text slot blocks overlap each other or stock text')
@@ -63,3 +67,10 @@ def page_slots(name, rows):
         raise ValueError(f'{name} needs {3 + 2 * rows} text slots but reserves {size}')
     return base, base + 1, base + 2, base + 2 + rows, base + 2 + 2 * rows
 
+
+# Two-row choice pages without a block of their own (level type, ISO double press) borrow the
+# title, two labels and two marks of the Enhanced AF-C page (aftrk): every page writes them again
+# when it opens, so only the page on screen owns them. Root label and value stay their own.
+def shared_choice():
+    base = HIGH_BLOCKS['aftrk'][0]
+    return base, base + 2, base + 4

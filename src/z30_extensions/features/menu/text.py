@@ -64,6 +64,7 @@ TRANSLATIONS = {
     'Far = now': ('远限 = 当前距离', '遠限 = 目前距離'),
     'Reset this lens': ('重置此镜头', '重置此鏡頭'),
     'Network priority': ('网络优先级', '網路優先級'),
+    'Level type': ('水平线类型', '水平線類型'),
     'Default': ('默认', '預設'), 'High': ('较高', '較高'), 'Aggressive': ('更高', '更高'),
     'Reset all lenses': ('重置所有镜头', '重置所有鏡頭'),
     'Disable': ('关闭', '關閉'), 'Enable': ('开启', '開啟'),
