@@ -63,7 +63,7 @@ def resolve_presets(preset='full'):
 def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           aspect_border_diagnostic=False, aspect_border_lease=False,
           aspect_mask=None, aspect_mask_trial=False, module_host=False, ptp_read=False,
-          evr_hook=False, imu_hook=False, face_hook=False, tail_base=None, card=False, resident=None,
+          evr_hook=False, imu_hook=False, face_hook=False, dsp_hook=False, tail_base=None, card=False, resident=None,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False):
@@ -97,6 +97,11 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         raise ValueError('The AF zone list hook requires the module host')
     if trkui_hook and not module_host:
         raise ValueError('The tracking-frame switch requires the module host')
+    if dsp_hook and not module_host:
+        raise ValueError('The coprocessor mailbox hook requires the module host')
+    # both research hooks own the same page-0 record cell
+    if dsp_hook and (face_hook or afsel_hook or anchor_hook):
+        raise ValueError('The mailbox hook and the detection result hook share one cell')
     # 3d-tracking runs on the same stock site as the research detection hook.
     if face_hook and '3d-tracking' in features:
         raise ValueError('3d-tracking already hooks the detection result writer')
@@ -125,7 +130,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         raise ValueError('Soft aspect mask requires aspect-profiles')
     if aspect_mask and aspect_mask_trial:
         raise ValueError('Soft aspect mask dynamic and trial modes are mutually exclusive')
-    if card and (module_host or ptp_read or evr_hook or imu_hook or face_hook
+    if card and (module_host or ptp_read or evr_hook or imu_hook or face_hook or dsp_hook
                  or afsel_hook or anchor_hook or win_hook or zone_hook or trkui_hook):
         raise ValueError('Research hooks are not available in card builds')
     if features == ['liveview-dual'] and not card:
@@ -307,6 +312,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if trkui_hook:
         from .features.research.trkui_hook import add
         add(plan)
+    if dsp_hook:
+        from .features.modules.dsp_hook import add
+        add(plan)
     # Images registered by features (menu tab icon, i-menu items) and their one lookup hook.
     from .features.menu.images import install as install_images
     install_images(plan)
@@ -332,6 +340,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
                                   + (['afanchor-hook'] if anchor_hook else [])
                                   + (['afwin-hook'] if win_hook else [])
                                   + (['afzone-hook'] if zone_hook else [])
-                                  + (['trkui-hook'] if trkui_hook else []))
+                                  + (['trkui-hook'] if trkui_hook else [])
+                                  + (['dsp-hook'] if dsp_hook else []))
     report['video_shutter_stock'] = True
     return output, report

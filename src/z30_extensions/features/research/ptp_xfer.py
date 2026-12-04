@@ -103,12 +103,16 @@ def _alloc_cstr(plan, text):
     return plan.alloc(text.encode('ascii') + b'\x00')
 
 
-def add(plan, trace=None):
+def add(plan, trace=None, trace_window=None):
     """Install PTP file push/pull operations into a card-build Plan.
 
     Optional `trace=(buf_addr, buf_size)` also exposes 0x9FF7 ReadTrace(offset, max_len)
     to stream an in-RAM diagnostic ring buffer directly over USB / PTP-IP.
+    `trace_window=addr` instead names two words {base, size} that the feature fills
+    at run time (a buffer from the memory pool); size 0 serves no data.
     """
+    if trace is not None and trace_window is not None:
+        raise ValueError('Pass either trace or trace_window')
     state = plan.alloc(bytes(STATE_BYTES))
     w_dst_ptrs = [_alloc_cstr(plan, dst) for _, dst, _ in WRITE_TARGETS]
     w_tmp_ptrs = [_alloc_cstr(plan, tmp) for _, _, tmp in WRITE_TARGETS]
@@ -135,7 +139,7 @@ def add(plan, trace=None):
     codes['idle'] = 'movs r0,#0; bx lr;'
 
     trace_branch = (f'movw r1,#{OP_TRACE}; cmp r0,r1; bne stock; {c("r0", rec_trace)} bx lr;'
-                    if trace is not None else '')
+                    if trace is not None or trace_window is not None else '')
     codes['wrapper'] = f'''
         movw r1,#{OP_BEGIN};  cmp r0,r1; bne c1; {c('r0', rec_begin)}  bx lr;
     c1: movw r1,#{OP_CHUNK};  cmp r0,r1; bne c2; {c('r0', rec_chunk)}  bx lr;
@@ -373,19 +377,26 @@ def add(plan, trace=None):
         movs r0,#0; add sp,#64; pop {{r4-r10,pc}};
     '''
 
-    if trace is not None:
-        t_addr, t_size = trace
+    if trace is not None or trace_window is not None:
+        if trace_window is not None:
+            # base and size are read at run time from the feature's window words
+            load_size = f"{c('r8', trace_window)} ldr r0,[r8,#4];"
+            load_base = 'ldr r1,[r8];'
+        else:
+            t_addr, t_size = trace
+            load_size = c('r0', t_size)
+            load_base = c('r1', t_addr)
         codes['read_trace'] = f'''
             push {{r4-r8,lr}}; sub sp,#8; mov r4,r1;
             ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#2; blo rt_bad;
             ldr r5,[r4,#12];            // offset
             ldr r6,[r4,#16];            // max_len
-            {c('r0', t_size)} cmp r5,r0; bhs rt_zero;
+            {load_size} cmp r5,r0; bhs rt_zero;
             sub r0,r0,r5; cmp r6,r0; it hi; movhi r6,r0;
             {n(DATA_CAPACITY)} cmp r6,r0; it hi; movhi r6,r0;
             {n(DATA_BUFFER)} mov r7,r0;
             cmp r6,#0; beq rt_send;
-            {c('r1', t_addr)} add r1,r1,r5;
+            {load_base} add r1,r1,r5;
             mov r0,r7; mov r2,r6;
         rt_cp:
             ldrb r3,[r1],#1; strb r3,[r0],#1; subs r2,#1; bne rt_cp;
