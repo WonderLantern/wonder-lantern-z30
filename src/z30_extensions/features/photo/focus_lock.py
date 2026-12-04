@@ -30,7 +30,7 @@ STATE_CELL = 0xC1832D3C   # v83: +0x18 of the page-0 record; D34 / D38 (+0x10 / 
 DRAW_SITE = 0x103BC4D0
 DRAW_EXPECTED = bytes.fromhex('bbf0e4fb' '17b0' '00bd')   # bl IMAGE; add sp,#0x5c; pop {pc}
 IMAGE = 0x10477C9C
-DRIVE, DRAW, MENU, STATE = 0, 4, 8, 12
+DRIVE, DRAW, MENU, STATE, TEXT, LEVEL = 0, 4, 8, 12, 16, 20
 MS_CLOCK = 0xC18EB098     # stock millisecond clock (focus_lock.c)
 LOAD_AFTER_MS = 3000
 
@@ -101,6 +101,7 @@ def add(plan, readout=True):
         payload_sha256=SHA256, payload_bytes=SIZE, source='modules/focus_lock/focus_lock.c',
         entries=hex(entries), state_cell=hex(STATE_CELL), drive_site=hex(site), drive_stub=hex(drive),
         draw_site=hex(DRAW_SITE) if draw else None, draw_stub=hex(draw) if draw else None,
+        level_type=bool(draw and getattr(plan, 'level_get', None)),
         readout=bool(draw), settings_file='WL-FOCUS.CFG',
         settings_load=(hex(plan.focus_lock_loader) + ' (IMU task, 3 s after boot)') if getattr(plan, 'focus_lock_loader', None) else 'card loader on-load call',
         lens_data=dict(distance='0xC2502438 u16, metres = 0.01 * 10 ** (v / 10240)', serial='0xC2502558',
@@ -113,13 +114,26 @@ def add_readout(plan, entries):
         raise ValueError('Unexpected stock bytes at the image draw call')
     from .focus_lock_glyphs import place
     atlas = place(plan)                          # the stock-font characters and the two icons
-    draw = plan.alloc(bytes(48))
+    level_get = getattr(plan, 'level_get', None)
+    # v98: with the level type page, fl_level(descriptor, row) runs before the stock image; on the
+    # stock virtual horizon with Type A chosen it draws Type A and the stock image is skipped
+    choice = (f'''ldr.w r3, ={level_get | 1}; blx r3; cbz r0, nochoice; ldr r0, [r0];
+        nochoice: mov r1, r0;''') if level_get else 'movs r1, #0;'
+    draw = plan.alloc(bytes(112))
     plan.put(draw, assemble(f'''
+        push {{r0, r1, r2, r3}};
+        {choice}
+        ldr r0, [sp]; ldr.w r3, ={(entries + LEVEL) | 1}; blx r3;
+        cmp r0, #0;
+        pop {{r0, r1, r2, r3}};
+        bne skip;
         {n(IMAGE)}
-        push {{r0, r1}};
+        b drawn;
+        skip: movs r0, #0;
+        drawn: push {{r0, r1}};
         ldr.w r0, ={atlas}; ldr.w r3, ={(entries + DRAW) | 1}; blx r3;
         pop {{r0, r1}};
         add sp, #0x5c; pop {{pc}};
-    ''', draw, 48))
+    ''', draw, 112))
     plan.edit(DRAW_SITE, jump(DRAW_SITE, draw, len(DRAW_EXPECTED)), 'Focus limit: distance readout', DRAW_EXPECTED)
     return draw

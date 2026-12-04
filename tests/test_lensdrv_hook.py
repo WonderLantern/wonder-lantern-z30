@@ -22,7 +22,7 @@ class LensDriveHookTest(unittest.TestCase):
         from z30_extensions.build import build, resolve_presets
         from z30_extensions.platform.z30_120 import BASE
         _, feats = resolve_presets('full')
-        feats = [f for f in feats if f not in ('gyro-evr', 'af-tracker', 'focus-lock')]
+        feats = [f for f in feats if f not in ('gyro-evr', 'af-tracker', 'focus-lock', 'level-type-a')]
         self.eg, report = build(extract_eg(SOURCE.read_bytes()), feats, module_host=True, imu_hook=True, lensdrv_hook=True)
         self.BASE = BASE
 

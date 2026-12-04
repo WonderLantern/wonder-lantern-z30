@@ -22,7 +22,8 @@ from z30_extensions.features.photo.focus_lock_payload import CODE
 LOAD, STACK, RET, POOL = 0x30000000, 0x20008000, 0x10310000, 0x20010000
 CELL, DIST, SERIAL, POS, SCALE, FOCAL, CLOCK = 0xC1832D3C, 0xC2502438, 0xC2502558, 0xC237F588, 0xC237C814, 0xC2016DE4, 0xC18EB098
 TARGET, VIEW, PHASE, BUSY0, BUSY1 = 0xC1808758, 0xC18292AC, 0xC181F6FC, 0xC2016904, 0xC20168F8
-DRIVE, DRAW, MENU, STATE, TEXT = 0, 4, 8, 12, 16
+DRIVE, DRAW, MENU, STATE, TEXT, LEVEL = 0, 4, 8, 12, 16, 20
+ACC, LVDESC = 0xC1D413AC, 0x20017000
 ATLAS = 0x2001F000
 
 
@@ -37,7 +38,7 @@ class FocusLockPayloadTest(unittest.TestCase):
     def setUp(self):
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for a, n in ((LOAD, 0x10000), (0x20000000, 0x20000), (0xC1800000, 0x100000), (0xC2000000, 0x100000),
-                     (0xC2300000, 0x100000), (0xC2500000, 0x10000), (0x10200000, 0x400000)):
+                     (0xC2300000, 0x100000), (0xC2500000, 0x10000), (0x10200000, 0x400000), (0xC1D00000, 0x100000)):
             u.mem_map(a, n)
         u.mem_write(LOAD, bytes(CODE))
         self.files = {}                       # path -> bytes
@@ -51,6 +52,9 @@ class FocusLockPayloadTest(unittest.TestCase):
         u.mem_write(ATLAS, b''.join(struct.pack('<IHHHH', 0x20018000 + 0x100 * i, 1, 0, 14 if i < 12 else 24, 0)
                                     for i in range(14)))
         self.blend = 0
+        self.matrix = [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0]
+        self.loaded = []
+        self.mode = 0
         self.pool = POOL
         self.u.mem_write(TARGET, b'\x02'); self.u.mem_write(PHASE, b'\x01')
         self.set_lens(serial=20700299, metres=2.0, pos=200, scale=50, focal=160)
@@ -95,10 +99,17 @@ class FocusLockPayloadTest(unittest.TestCase):
                 x0, y0, x1, y1 = struct.unpack_from('<4h', dsc, 0x18)
                 self.images.append((self.atlas_index.get(pixels, -1), x0, y0, x1 - x0, y1 - y0)); ret(0)
             elif addr == 0x1050A47C:                                   # vgGeti
-                ret(self.blend)
+                ret(self.mode if r(0) == 0x1100 else self.blend)
             elif addr == 0x1050A406:                                   # vgSeti
-                self.blend = r(1); ret(0)
-        for a in (0x10477C9C, 0x10211F4C, 0x102C89C4, 0x102C8AFC, 0x102C8A3A, 0x102C8A6A, 0x102C89EE, 0x1047743C, 0x1050A47C, 0x1050A406):
+                if r(0) == 0x1100: self.mode = r(1)
+                else: self.blend = r(1)
+                ret(0)
+            elif addr == 0x1050A34E:                                   # vgGetMatrix
+                u.mem_write(r(0), struct.pack('<9f', *self.matrix)); ret(0)
+            elif addr == 0x1050A336:                                   # vgLoadMatrix
+                self.matrix = list(struct.unpack('<9f', u.mem_read(r(0), 36))); self.loaded.append(self.matrix); ret(0)
+        for a in (0x10477C9C, 0x10211F4C, 0x102C89C4, 0x102C8AFC, 0x102C8A3A, 0x102C8A6A, 0x102C89EE, 0x1047743C, 0x1050A47C, 0x1050A406,
+                  0x1050A34E, 0x1050A336):
             u.hook_add(UC_HOOK_CODE, hook, begin=a, end=a + 1)
 
     def set_lens(self, serial=None, metres=None, pos=None, scale=None, focal=None, raw=None):
@@ -336,6 +347,64 @@ class FocusLockPayloadTest(unittest.TestCase):
         self.call(MENU, 0)
         self.call(DRAW, ATLAS); self.set_lens(metres=1.5); self.clock(1100); self.call(DRAW, ATLAS)
         self.assertEqual(self.rects, [])
+
+    # -- v98: the Type A level ------------------------------------------------------------
+    def accel(self, x, y, z):
+        self.u.mem_write(0xC1807DDC + 4, struct.pack('<I', ACC))
+        self.u.mem_write(ACC + 0x22, struct.pack('<3h', x, y, z))
+
+    def level(self, choice=1, desc=None):
+        d = desc if desc is not None else (bytes(4) + bytes(4) + bytes(8) + bytes(4) + struct.pack('<2H', 228, 228)
+                                            + struct.pack('<4H', 246, 126, 474, 354) + struct.pack('<I', 0x40404080))
+        d = struct.pack('<I', 1) + d[4:]
+        self.u.mem_write(LVDESC, d + bytes(0x40))
+        return self.call(LEVEL, LVDESC, choice)
+
+    def test_type_a_replaces_the_stock_level(self):
+        import math
+        self.call(STATE)
+        a = math.radians(10)
+        self.accel(int(16384 * math.cos(a)), int(-16384 * math.sin(a)), 0)   # rolled 10 deg left
+        self.assertEqual(self.level(), 1)                              # the stock image is skipped
+        lines = [r for r in self.rects if r[4] != 0]
+        self.assertTrue(lines)
+        self.assertIn(0xFFFFFFFF, [r[4] for r in lines])               # the roll line: white (not level)
+        self.assertIn(0x00FF00FF, [r[4] for r in lines])               # the pitch marks: green (pitch 0)
+        m = self.loaded[0]
+        self.assertAlmostEqual(m[0], math.cos(a), places=3); self.assertAlmostEqual(m[1], -math.sin(a), places=3)
+        self.assertEqual((m[6], m[7]), (360.0, 240.0))
+        self.assertEqual(self.matrix, [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0])   # restored
+        self.assertEqual((self.blend, self.mode), (0, 0))
+        # level: green; the old lines are erased first (colour 0, VG_BLEND_SRC)
+        self.rects = []; self.accel(16384, 20, 0)
+        self.assertEqual(self.level(), 1)
+        erase = [r for r in self.rects if r[4] == 0]
+        self.assertTrue(erase and all(r[5] == 0x2000 for r in erase))
+        self.assertNotIn(0xFFFFFFFF, [r[4] for r in self.rects])       # roll and pitch level: all green
+        self.assertLess(self.rects.index(erase[-1]), self.rects.index([r for r in self.rects if r[4] == 0x00FF00FF][0]))
+
+    def test_type_a_only_on_the_stock_level_with_type_a_chosen(self):
+        self.call(STATE); self.accel(16384, 0, 0)
+        self.assertEqual(self.level(choice=0), 0)                      # Stock
+        other = bytes(20) + struct.pack('<2H', 36, 36) + struct.pack('<4H', 2, 0x138, 0x26, 0x15C)
+        self.assertEqual(self.level(desc=other), 0)                    # another image
+        self.assertEqual(self.rects, [])
+        self.u.mem_write(TARGET, b'\x01')
+        self.assertEqual(self.level(), 0)                              # not the screen layer (the EVF)
+        self.u.mem_write(TARGET, b'\x02')
+        self.assertEqual(self.level(), 1)
+        self.rects = []
+        self.assertEqual(self.level(choice=0), 0)                      # back to Stock: ours erased
+        self.assertTrue(self.rects and all(r[4] == 0 for r in self.rects))
+
+    def test_type_a_hides_when_the_camera_points_up(self):
+        self.call(STATE); self.accel(3000, 0, 16000)                   # ~80 deg up
+        self.assertEqual(self.level(), 1)
+        self.assertEqual([r for r in self.rects if r[4] != 0], [])
+
+    def test_type_a_draws_nothing_before_the_state_is_loaded(self):
+        self.accel(16384, 0, 0)
+        self.assertEqual(self.level(), 0)
 
 
 @unittest.skipIf(Uc is None or not SOURCE.is_file(), 'needs unicorn and Z_30_0120.bin')
