@@ -14,8 +14,21 @@ class MenuSlotTests(unittest.TestCase):
         self.assertFalse(STOCK_SLOTS.intersection(owned))
 
     def test_blocks_fit_the_eight_bit_immediates_of_owned_code(self):
-        self.assertLess(max(base + size for base, size in BLOCKS.values()), menu_slots.SLOT_COUNT + 1)
+        low = {k: v for k, v in BLOCKS.items() if k not in menu_slots.HIGH_BLOCKS}
+        self.assertLess(max(base + size for base, size in low.values()), menu_slots.SLOT_COUNT + 1)
         self.assertLessEqual(menu_slots.SLOT_COUNT, 256)
+
+    def test_high_blocks_stay_in_the_stock_table_and_load_with_movw(self):
+        # PR 50 (2026-12-04): the stock table has 300 slots; pages above 255 never use 8-bit immediates
+        for name, (base, size) in menu_slots.HIGH_BLOCKS.items():
+            self.assertGreaterEqual(base, 256, name)
+            self.assertLessEqual(base + size, menu_slots.HIGH_SLOT_COUNT, name)
+        import re
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1] / 'src' / 'z30_extensions' / 'features'
+        for path in ('photo/af_tracker_ui.py', 'photo/focus_lock_ui.py', 'connect/net_priority_ui.py'):
+            text = (root / path).read_text()
+            self.assertIsNone(re.search(r'movs r\d,#\{[A-Z_]*SLOT', text), path)
 
     def test_page_layout_is_title_root_labels_marks_current(self):
         self.assertEqual(page_slots('zebra', 2), (118, 119, 120, 122, 124))

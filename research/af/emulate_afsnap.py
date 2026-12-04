@@ -8,6 +8,12 @@ copied 6 ticks after 0xC237F688 rises, and the parser must name the method word.
 --focus: the -DSNAP_FOCUS build: the focus result 0xC25A1E70 runs 2,0,1,0 twice
 (20 ticks each) after a 3-tick blip that must be dropped; a "style" word in the
 display info follows the result.
+--area: the -DSNAP_AREA build: an AF-S half-press (mode byte 0xC237C7F9 = 1)
+in focus for 30 ticks, then an AF-C one (2) whose result drops to 0 for one
+tick between focus cycles, then a quick AF-C re-focus without a 1 s release
+and a not-in-focus press. Exactly one slot per released half-press that comes
+into focus: two slots, each holding its mode byte and an AF result word
+(0xC2585000) set for that run, in the five windows of the build.
 """
 import struct, sys
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
@@ -16,13 +22,15 @@ from unicorn.arm_const import *
 METHOD, NOISE, TRK = 0xC23812A0, 0xC2390040, 0xC237F688
 
 
-def main(path, out=None, shown=False, focus=False):
+def main(path, out=None, shown=False, focus=False, area=False):
     code = open(path, 'rb').read()
     LOAD, API, CTX, STACK, POOL = 0x30000000, 0x20000000, 0x20000100, 0x20008000, 0xC4000000
     u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     for a, n in ((LOAD, 0x10000), (0x20000000, 0x10000), (POOL, 0x500000), (0xC2360000, 0x60000), (0xC1810000, 0x30000), (0xC18C0000, 0x10000),
                  (0xC2ABC000, 0x1000), (0xC2000000, 0x40000), (0xC25A0000, 0x10000), (0xC18EB000, 0x1000), (0xC2A1C000, 0x1000), (0x10000000, 0x400000)):
         u.mem_map(a, n)
+    if area:
+        u.mem_map(0xC2580000, 0x20000)
     u.mem_write(LOAD, code)
     u.mem_write(0xC2ABC8B8, struct.pack('<6I', 1, 1, 0, 0, 0, 3)); u.mem_write(0xC18EB038, struct.pack('<I', 2)); u.mem_write(0xC2A1C7F0, struct.pack('<I', 0x100527A8))
     u.mem_write(API, struct.pack('<5I', 2, 20, 0x10300001, 0x10300011, 0x10300021))
@@ -48,13 +56,36 @@ def main(path, out=None, shown=False, focus=False):
         u.emu_start(fn | 1, RET, count=200_000_000)
         return u.reg_read(UC_ARM_REG_R0)
     W = lambda a, v: u.mem_write(a, struct.pack('<I', v))
-    assert call(LOAD, API, CTX) == 1 and st['text'] == ('AF focus snapshot ready' if focus else 'AF mode snapshot ready' if shown else 'AF snapshot ready'), st['text']
+    assert call(LOAD, API, CTX) == 1 and st['text'] == ('AF area snapshot ready' if area else 'AF focus snapshot ready' if focus else 'AF mode snapshot ready' if shown else 'AF snapshot ready'), st['text']
     u.mem_write(0x1021C360, bytes.fromhex('fff7'))
     assert call(st['handler'], API, CTX) == 1 and st['text'] == 'No IMU hook: flash retarget EG', st['text']
     u.mem_write(0x1021C360, bytes.fromhex('00f0'))
     assert call(st['handler'], API, CTX) == 1 and st['text'] == 'Snapshots armed, Run=save', st['text']
     tick = struct.unpack('<I', u.mem_read(0xC1832D48, 4))[0]
     k = 0
+    if area:
+        RESULT, MODEB, WORD = 0xC25A1E70, 0xC237C7F9, 0xC2585000
+        seq = [(0, 30, 1), (2, 30, 1), (0, 30, 1)]
+        seq += [(2, 4, 2), (0, 1, 2), (2, 4, 2), (0, 1, 2), (2, 20, 2)]     # AF-C cycles while copying
+        seq += [(0, 5, 2), (2, 20, 2), (0, 30, 2), (1, 20, 2), (0, 10, 2)]  # re-focus too soon; not in focus
+        for value, n, mode in seq:
+            for i in range(n):
+                W(RESULT, value); u.mem_write(MODEB, bytes([mode])); W(WORD, 0x900 + mode); W(NOISE, k); k += 1
+                t[0] += 50_000; call(tick, 0)
+        assert call(st['handler'], API, CTX) == 1 and st['text'] == 'Saved, snapshots 2 of 12', st['text']
+        (name, data), = st['files'].items()
+        hdr = struct.unpack_from('<6I', data, 0)
+        assert data[:8] == b'AFSNAP1\0' and hdr[2] == 2 and hdr[3] == 5, hdr
+        wins = [struct.unpack_from('<2I', data, 24 + 8 * w) for w in range(5)]
+        assert wins == [(0xC2370000, 0x10000), (0xC23A0000, 0x10000), (0xC2580000, 0x30000), (0xC18C0000, 0x10000), (0xC1810000, 0x20000)], wins
+        base = 24 + 8 * 5 + 8 * 8
+        for slot, mode in enumerate((1, 2)):
+            start = struct.unpack_from('<I', data, 24 + 40 + 8 * slot)[0]
+            assert start >> 30 == 2, hex(start)
+            snap = data[base + slot * 0x80000: base + (slot + 1) * 0x80000]
+            assert snap[0xC7F9] == mode and struct.unpack_from('<I', snap, 0x20000 + 0x5000)[0] == 0x900 + mode
+        if out: open(out, 'wb').write(bytes(data))
+        return bytes(data)
     if focus:
         RESULT, STYLE = 0xC25A1E70, 0xC2016E40
         for value, n in [(1, 3), (0, 10)] + [(v, 20) for v in (2, 0, 1, 0, 2, 0, 1, 0)]:
@@ -92,4 +123,4 @@ def main(path, out=None, shown=False, focus=False):
 
 if __name__ == '__main__':
     main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 and not sys.argv[2].startswith('--') else None,
-         '--shown' in sys.argv, '--focus' in sys.argv)
+         '--shown' in sys.argv, '--focus' in sys.argv, '--area' in sys.argv)

@@ -57,6 +57,8 @@ class Camera:
             cl.ACCEL_READ: lambda: self.accel,
             cl.IPI_LOCK: self.ipi_lock, cl.IPI_CALL: self.ipi_call,
             cl.IPI_WAIT_DONE: self.ipi_wait_done, cl.IPI_UNLOCK: self.ipi_unlock,
+            # focus-lock's on-load call reads A:\\WL-FOCUS.CFG through the raw open: no such file
+            0x102C89C4: lambda: -1,
         }
         for address in self.services:
             uc.hook_add(UC_HOOK_CODE, self._service, begin=address, end=address)
@@ -306,7 +308,7 @@ class CardLoaderTests(unittest.TestCase):
     def test_ready_banner_is_armed(self):
         from z30_extensions.features.card import ready_banner
         patch, report = card.build_card(self.stock, 'full', self.resident)
-        self.assertEqual(report['card']['init_functions'], 2)
+        self.assertEqual(report['card']['init_functions'], 3)      # + focus-lock's settings read (PR 50)
         cam = self.camera(card.pack(patch))
         self.run_ticks(cam, cl.START)
         cell = cam.cell()
@@ -314,7 +316,7 @@ class CardLoaderTests(unittest.TestCase):
         base = cell & 0xFFFF0000
         banner = report['features']['ready_banner']
         # The report comes from one of build_card's links; its base follows from the load-time function.
-        report_base = (int(banner['on_load'], 16) & ~1) - patch.init[-1]
+        report_base = (int(banner['on_load'], 16) & ~1) - patch.init[-1]     # the banner registers last
         state = base + int(banner['state'], 16) - report_base
         phase, _t0 = struct.unpack('<2I', cam.read_mem(state, 8))
         self.assertEqual(phase, ready_banner.ARMED)

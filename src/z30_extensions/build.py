@@ -7,16 +7,16 @@ from .platform.z30_120 import BASE
 
 PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'portrait-ui',
-           'gyro-evr', 'imu-embedding', '3d-tracking', 'af-frame-colour', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent')
+           'gyro-evr', 'imu-embedding', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+           'battery-percent', 'net-priority', 'af-priority')
 LEGACY_PRESETS = ('modular', 'fn-zebra')
 FEATURE_ORDER = ('liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
-                 'gyro-evr', 'imu-embedding', '3d-tracking', 'af-frame-colour', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-                 'battery-percent')
+                 'gyro-evr', 'imu-embedding', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+                 'battery-percent', 'net-priority', 'af-priority')
 # Opt-in builds, not part of full. imu-embedding (a Gyroflow gyro / accelerometer track inside each clip) stays
-# opt-in until it is verified on the camera.
-EXPERIMENTAL_FEATURES = ('battery-percent', 'imu-embedding')
+# opt-in until it is verified on the camera; so do net-priority (the network task priority menu) and af-priority.
+EXPERIMENTAL_FEATURES = ('battery-percent', 'imu-embedding', 'net-priority', 'af-priority')
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
 NEF_COMPRESSION_FEATURES = ('nef-menu',) + NEF_FIXED_FEATURES
 FULL_FEATURES = tuple(name for name in FEATURE_ORDER
@@ -25,7 +25,7 @@ MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
 MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'date-stamp', 'portrait-ui', 'nef-menu',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'film-grain')
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'film-grain', 'net-priority')
 
 
 def resolve_presets(preset='full'):
@@ -65,12 +65,16 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           aspect_mask=None, aspect_mask_trial=False, module_host=False, ptp_read=False,
           evr_hook=False, imu_hook=False, face_hook=False, tail_base=None, card=False, resident=None,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
-          menu_tab=False, ptp_xfer=False):
+          menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
+          trkui_hook=False):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
     # patcher preset; its tools still build it as a page of the menu framework.
     selected, features = resolve_presets(preset)
+    if ready_banner == 'qemu-test':
+        # The banner's flash test build takes the draw call focus-lock's readout uses.
+        features = [f for f in features if f != 'focus-lock']
     # evr_hook is research-only: a dormant e-VR result hook that only SD modules
     # can arm, so it is never built without the module host.
     if evr_hook and not module_host:
@@ -79,6 +83,20 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         raise ValueError('The IMU hook requires the module host')
     if face_hook and not module_host:
         raise ValueError('The detection result hook requires the module host')
+    if afsel_hook and not module_host:
+        raise ValueError('The AF main-point hook requires the module host')
+    if afsel_hook and face_hook:
+        raise ValueError('The AF main-point hook reuses the detection hook cell')
+    if anchor_hook and not module_host:
+        raise ValueError('The AF window anchor hook requires the module host')
+    if anchor_hook and (face_hook or afsel_hook):
+        raise ValueError('The AF window anchor hook reuses the detection hook cell')
+    if win_hook and not module_host:
+        raise ValueError('The AF window builder probe requires the module host')
+    if zone_hook and not module_host:
+        raise ValueError('The AF zone list hook requires the module host')
+    if trkui_hook and not module_host:
+        raise ValueError('The tracking-frame switch requires the module host')
     # 3d-tracking runs on the same stock site as the research detection hook.
     if face_hook and '3d-tracking' in features:
         raise ValueError('3d-tracking already hooks the detection result writer')
@@ -87,6 +105,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         raise ValueError('gyro-evr already installs the e-VR and IMU hooks')
     if 'imu-embedding' in features and (evr_hook or imu_hook):
         raise ValueError('imu-embedding owns the IMU hook and the built-in module cell')
+    if 'af-tracker' in features and (imu_hook or face_hook or afsel_hook or anchor_hook or win_hook or zone_hook or trkui_hook):
+        raise ValueError('af-tracker installs the IMU, pick, window and tracking-frame hooks itself')
     # Photo aspect and its live-view mask are one public preset. Historical
     # border/static-mask experiments keep their own explicitly selected path;
     # researchers may still pass False for a no-mask comparison build.
@@ -105,7 +125,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         raise ValueError('Soft aspect mask requires aspect-profiles')
     if aspect_mask and aspect_mask_trial:
         raise ValueError('Soft aspect mask dynamic and trial modes are mutually exclusive')
-    if card and (module_host or ptp_read or evr_hook or imu_hook or face_hook):
+    if card and (module_host or ptp_read or evr_hook or imu_hook or face_hook
+                 or afsel_hook or anchor_hook or win_hook or zone_hook or trkui_hook):
         raise ValueError('Research hooks are not available in card builds')
     if features == ['liveview-dual'] and not card:
         output, report = build_dual(source)
@@ -140,6 +161,12 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # Diagnostic readout of the ready banner in the status page's version row.
         from .features.card.ready_banner import prepare_debug
         plan.banner_debug = prepare_debug(plan)
+    if 'focus-lock' in features:
+        if 'battery-percent' in features:
+            raise ValueError('focus-lock and battery-percent draw from the same stock call: choose one')
+        # The payload first: the menu page calls it.
+        from .features.photo.focus_lock import prepare
+        prepare(plan)
     # The menu tab always brings the framework: its root has at least the status page.
     if menu_tab or module_host or 'shutter-sound' in features or any(name in features for name in MENU_FEATURES):
         from .features.menu.framework import add
@@ -148,12 +175,21 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             grain='film-grain' in features, plut='photo-lut' in features,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
+            aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial,
             build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
     if 'mtp-fast' in features:
         from .features.connect.mtp_fast import add
+        add(plan)
+    if 'net-priority' in features:
+        if card:
+            raise ValueError('net-priority ticks on the IMU hook, which the card loader owns: build a flashed EG')
+        from .features.connect.net_priority import add
+        add(plan)       # its tick joins plan.imu_extras: the IMU stub built later calls it
+    if 'af-priority' in features:
+        from .features.photo.af_priority import add
         add(plan)
     if 'video-rot' in features:
         from .features.video.rotation import add
@@ -196,17 +232,28 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.nef.menu import add
         add(plan)
     if 'imu-embedding' in features:
+        if 'af-tracker' in features:
+            # imu-embedding owns the IMU stub; Enhanced AF-C's loader runs in it (chained)
+            from .features.photo.af_tracker import add as add_tracker
+            add_tracker(plan, plan.aftrk_choice, install_imu=False)
         from .features.gyro.imu_embedding import add
         add(plan)
     elif 'gyro-evr' in features:
         from .features.gyro.evr import add
-        add(plan)
+        add(plan, install_imu='af-tracker' not in features)
     if '3d-tracking' in features:
         from .features.tracking3d.tracking import add
         add(plan)
     if 'af-frame-colour' in features:
         from .features.photo.af_frame_colour import add
         add(plan)
+    if 'af-tracker' in features and 'imu-embedding' not in features:
+        from .features.photo.af_tracker import add
+        add(plan, plan.aftrk_choice, gyro_autostart=getattr(plan, 'gyro_autostart', None))
+    if 'focus-lock' in features:
+        from .features.photo.focus_lock import add
+        # Card builds with the ready banner: the banner keeps the draw call, no distance readout.
+        add(plan, readout=not (card and ready_banner))
     if 'focal-length' in features:
         from .features.photo.focal_length import add
         add(plan)
@@ -230,8 +277,35 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if imu_hook:
         from .features.modules.imu_hook import add
         add(plan)
+    if not card and getattr(plan, 'imu_extras', None) and 'imu_hook' not in plan.features:
+        # every-tick calls (net-priority, focus-lock's settings load) without gyro-evr,
+        # af-tracker or imu-embedding: the plain IMU stub with only them
+        from .features.modules.imu_hook import add
+        add(plan)
     if face_hook:
         from .features.modules.face_hook import add
+        add(plan)
+    if afsel_hook:
+        from .features.research.afsel_hook import add
+        add(plan)
+    if anchor_hook:
+        from .features.research.afanchor_hook import add
+        add(plan)
+    if win_hook:
+        from .features.research.afwin_hook import add
+        add(plan)
+    if lensdrv_hook:
+        if zone_hook or 'af-tracker' in features or not module_host:
+            raise ValueError('lensdrv_hook shares the zone cell: no afzone_hook / af-tracker, needs the module host')
+        if 'focus-lock' in features:
+            raise ValueError('lensdrv_hook and focus-lock patch the same lens drive builder: no focus-lock')
+        from .features.research.lensdrv_hook import add as add_lensdrv
+        add_lensdrv(plan)
+    if zone_hook:
+        from .features.research.afzone_hook import add
+        add(plan)
+    if trkui_hook:
+        from .features.research.trkui_hook import add
         add(plan)
     # Images registered by features (menu tab icon, i-menu items) and their one lookup hook.
     from .features.menu.images import install as install_images
@@ -253,6 +327,11 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
                                   + (['ptp-read-memory'] if ptp_read else [])
                                   + (['evr-hook'] if evr_hook else [])
                                   + (['imu-hook'] if imu_hook else [])
-                                  + (['face-hook'] if face_hook else []))
+                                  + (['face-hook'] if face_hook else [])
+                                  + (['afsel-hook'] if afsel_hook else [])
+                                  + (['afanchor-hook'] if anchor_hook else [])
+                                  + (['afwin-hook'] if win_hook else [])
+                                  + (['afzone-hook'] if zone_hook else [])
+                                  + (['trkui-hook'] if trkui_hook else []))
     report['video_shutter_stock'] = True
     return output, report

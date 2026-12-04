@@ -52,7 +52,9 @@ class ImuEmbeddingPayloadTest(unittest.TestCase):
 
     def test_gyro_evr_sources_untouched(self):
         from z30_extensions.features.gyro.payload import SHA256
-        self.assertEqual(SHA256, 'f64d2d15ef5e7dc6c7ee37b2a28c78271a510682680d7102f7810fe490a438b7')
+        # PR 50 changes gyro_evr.c itself (subject-box crop scaling, the frame hook: docs/gyro-evr.md);
+        # imu-embedding must still leave it alone
+        self.assertEqual(SHA256, '11b49d265ed4f1ba9624a8adf665b1e61c3bd91178ec508d2cd85fb7c4c9d5b6')
 
     def test_payload_matches_source(self):
         tool = runpy.run_path(str(ROOT / 'tools' / 'build_imu_embedding.py'), run_name='build_imu_embedding')
@@ -156,7 +158,7 @@ class ImuEmbeddingFirmwareTest(unittest.TestCase):
         from z30_extensions.build import build
         _, report = build(self.stock, 'gyro-evr')
         self.assertEqual(report['features']['gyro_evr']['payload_sha256'],
-                         'f64d2d15ef5e7dc6c7ee37b2a28c78271a510682680d7102f7810fe490a438b7')
+                         '11b49d265ed4f1ba9624a8adf665b1e61c3bd91178ec508d2cd85fb7c4c9d5b6')   # PR 50's gyro_evr.c
         self.assertNotIn('imu_embedding', report['features'])
 
     def test_refused_combinations(self):

@@ -18,9 +18,9 @@ TAB = 0xc1832d50
 TAB_X, PHOTO_TAB_Y = 32, 90
 EVENT_UP, EVENT_DOWN, EVENT_RIGHT = 0x253, 0x254, 0x25b
 LABELS = dict(aspect='Photo aspect', zebra='Photo zebra', portrait='Portrait UI', stamp='Date stamp', bitrate='Video bitrate',
-              trk3d='3D tracking', afcol='AF frame colour')
+              trk3d='3D tracking', afcol='AF frame colour', aftrk='Enhanced AF-C')
 # A choice that writes the record without depending on the area of the current lens.
-CHOICE = {'aspect': 2, 'zebra': 1, 'portrait': 1, 'stamp': 1, 'bitrate': 1, 'trk3d': 1, 'afcol': 1}
+CHOICE = {'aspect': 2, 'zebra': 1, 'portrait': 1, 'stamp': 1, 'bitrate': 1, 'trk3d': 1, 'afcol': 1, 'aftrk': 1}
 
 
 def main():
@@ -223,7 +223,15 @@ def main():
                 assert active() == menu_object, (key, 'after choice', hex(active()))
                 s.run_for(1)
                 frame(f'{name}-{key}-4-after-choice')
-                if key in ('trk3d', 'afcol'):
+                if key == 'aftrk':
+                    # Enhanced AF-C (v59+: OFF / ON) keeps row ^ 1, so a fresh state (0) is ON (af_tracker_ui).
+                    control = report['features']['af_tracker_control']
+                    assert word(state+control['state_offset']) == choice ^ 1, (key, word(state+control['state_offset']))
+                    observations.append(dict(menu=name, key=key, row=row, label=label, state=choice ^ 1))
+                    s.audit.append(dict(native_row=observations[-1]))
+                    s.write_audit()
+                    continue
+                elif key in ('trk3d', 'afcol'):
                     # The choice is saved in the page state (the custom path is covered by verify_menu_categories_qemu).
                     control = report['features']['tracking3d_control' if key == 'trk3d' else 'af_frame_colour_control']
                     assert word(state+control['state_offset']) == choice, (key, word(state+control['state_offset']))

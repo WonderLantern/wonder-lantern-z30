@@ -108,10 +108,14 @@ def frame_source(hook_offset, slot_offset):
     '''
 
 
-def imu_source(autostart):
+def imu_source(autostart, tracker=None, extra=None):
     """imu_hook's IMU-task hook with one more autostart trigger: while the module
     is not armed and no request is pending, an open clip (1..10 open files in the
-    movie writer) requests the built-in copy as the e-VR hook does."""
+    movie writer) requests the built-in copy as the e-VR hook does.
+
+    tracker / extra: the built-in Enhanced AF-C loader (af-tracker) and the every-tick
+    call (net-priority) when they are built too; the one IMU stub then runs their part
+    (imu_hook.tracker_tail) after this one, as imu_hook's own stub does."""
     c = constant
     return f'''
         push {{r4, r5}};
@@ -130,7 +134,8 @@ def imu_source(autostart):
         ldr r2, [r2]; cmp r2, #0; beq stock; cmp r2, #{MAX_FILES}; bhi stock;
         movs r2, #{evr_builtin.REQUESTED}; str r2, [r3];
         start: ldr.w r12, ={autostart | 1}; blx r12;
-        stock: mov r0, r4;
+        stock: {imu_hook.tracker_tail(tracker, extra, done='tail_done')}
+        tail_done: mov r0, r4;
         pop {{r4, r5}};
         cmp r0, #1; bne failed;
         ldr.w pc, ={imu_hook.SUCCESS | 1};
@@ -147,9 +152,12 @@ def add(plan):
     if plan.image.words(imu_hook.IMU_CELL, 1) != (0,):
         raise ValueError('IMU hook cell is not zero in stock data')
     started = evr_builtin.add(plan, code)
-    stub = plan.alloc(bytes(SIZES['imu']))
-    raw = assemble(imu_source(started['autostart']), stub, SIZES['imu'])
-    for target in (imu_hook.ACCEL_READ, imu_hook.SUCCESS, imu_hook.FAILURE, started['autostart']):
+    tracker, extra = getattr(plan, 'imu_tracker', None), imu_hook.extras(plan)
+    stub_size = SIZES['imu'] + (96 if tracker else 0) + 16 * len(extra)
+    stub = plan.alloc(bytes(stub_size))
+    raw = assemble(imu_source(started['autostart'], tracker, extra), stub, stub_size)
+    for target in (imu_hook.ACCEL_READ, imu_hook.SUCCESS, imu_hook.FAILURE, started['autostart']) + \
+            ((tracker,) if tracker else ()) + extra:
         if (target | 1).to_bytes(4, 'little') not in raw:
             raise ValueError('imu-embedding IMU hook lost a stock call or branch target')
     plan.put(stub, raw)
@@ -167,7 +175,9 @@ def add(plan):
         site=hex(imu_hook.SITE), code=hex(stub), cell=hex(imu_hook.IMU_CELL),
         callback='cb(stock_accel_result r0) in the stock IMU task after its accel read',
         dormant='Stock call and branches run unchanged while the cell is zero',
-        autostart='an open movie clip')
+        autostart='an open movie clip',
+        **(dict(tracker_cell=hex(imu_hook.TRK_CELL), tracker_loader=hex(tracker)) if tracker else {}),
+        **(dict(every_tick=[hex(e) for e in extra]) if extra else {}))
     plan.features['imu_embedding'] = dict(
         payload_sha256=sha, payload_bytes=size, source='modules/imu_embedding/imu_embedding.c',
         excludes='gyro-evr (one IMU, IMU-task hook and built-in module)',

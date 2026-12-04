@@ -34,7 +34,7 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 
 ## Features
 
-`full` enables all seventeen features below; each one can also be selected alone or in any combination. Aspect, zebra, bitrate, date stamp, film grain, portrait UI, the NEF compression menu, gyro e-VR, 3D tracking and AF frame colour automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
+`full` enables all eighteen features below; each one can also be selected alone or in any combination. Aspect, zebra, bitrate, date stamp, film grain, portrait UI, the NEF compression menu, gyro e-VR, 3D tracking, AF frame colour and AF-C tracking automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
 
 | Preset | What it does | Notes |
 | --- | --- | --- |
@@ -51,9 +51,11 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 | `film-grain` | Film grain on in-camera JPEGs: FUJI400 / HP5 styles, strength 1–6, ported from Wonder Lantern Z5; optional "Write to NEF" puts the matching Lightroom grain in the NEF's own XMP; off by default in the camera menu | [Doc (Chinese)](docs/film-grain.md), confirmed on a camera (Write to NEF checked in Lightroom Classic and Adobe Camera Raw) |
 | `portrait-ui` | Photo live-view info and the i menu turn to a portrait layout when the camera is held upright and fill in on their own after a turn; off by default; touch follows the portrait layout and i-menu setting pages show upright at 2/3; the shutter, aperture and ISO slider pages turn upright too; the histogram pages show an upright histogram | [Doc](docs/portrait-ui.md) |
 | `nef-menu` | Choose the NEF compression type (lossless / compressed / uncompressed) in the extension menu, saved to `WL-NEF.CFG` | [Doc](docs/nef-compression.md), all three choices confirmed on a camera in 12-bit and 14-bit |
-| `gyro-evr` | Gyro e-VR: in-body gyro stabilization while recording with electronic VR on; yaw, pitch and roll, cooperates with lens VR; Extensions menu: Standard / Enhanced / Native crop / OFF | [Doc](docs/gyro-evr.md) |
+| `gyro-evr` | Gyro e-VR: in-body gyro stabilization while recording with electronic VR on; yaw, pitch and roll, cooperates with lens VR; AF and subject frames follow the extra crop; Extensions menu: Standard / Enhanced / Native crop / OFF | [Doc](docs/gyro-evr.md) |
 | `3d-tracking` | 3D tracking: tracking started with OK or a half-press hands over to a detected person or animal (the fine subject box) as touch tracking does, also during a half-press; photo shooting menu Disable / Enable, OFF by default; **needs the AF-area mode Auto-area AF (people) or (animals)** | [Doc](docs/3d-tracking.md); research module confirmed on a camera, firmware build to be confirmed |
 | `af-frame-colour` | AF frame colours in the style of Nikon EXPEED 7 cameras (Z9, Z8, Z6III and others): the tracking and person / animal boxes are white, green when a half-press focuses and red when it does not, in AF-S and AF-C alike; the movie-mode person / animal box is white; plain auto-area AF-C frames turn green in focus; other frames unchanged; photo shooting menu Enable / Disable (Enable by default) | [Doc](docs/af-frame-colour.md); to be confirmed on a camera |
+| `af-tracker` | AF-C tracking: subject-free tracking AF after the EXPEED 7 bodies. In photo auto-area AF-C a half-press locks an image tracker on the region the camera first focused on and steers the focus point, the search window and the green zones with it, so nearer objects elsewhere do not take the focus; scenes it cannot track (flat, defocused, too dark) are left to stock AF; photo shooting menu / Focus & display: OFF / ON (zone group always 3x3) | [Doc](docs/af-tracker.md); to be confirmed on a camera |
+| `focus-lock` | Focus limit and distance scale: turning the focus ring shows an EXPEED 7-style distance scale on the photo live view (flower ... infinity, x.x m above the marker); Focus & display -> Focus limit sets the current distance as this lens's near / far limit and AF stays inside; kept per lens (serial number) in `WL-FOCUS.CFG`; lenses that report no distance (third-party) are not supported | [Doc](docs/lens-focus-lock.md); to be confirmed on a camera |
 | `focal-length` | Shows the focal length for every CPU lens in photo live view (stock: power-zoom lenses only); always on | [Doc](docs/focal-length.md), confirmed on a camera |
 
 ¹ `wifi-5ghz` only changes the wireless country request; it does not write the camera's sales region or NVRAM. Cameras that could use 2.4 GHz channels 12 and 13 may no longer connect on them (inferred, not tested). It does not promise a 5 GHz access point from the camera itself or faster transfers, and the channels and power in use must suit local rules.
@@ -115,7 +117,7 @@ python patch.py liveview-dual m900 mtp-fast --card --patch-only --source "Z_30_0
 ```
 
 - `.[sound]` installs the Keystone assembler.
-- Without presets the builder shows a multi-select menu: entries 1–21 are `full`, the seventeen features above and the three optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
+- Without presets the builder shows a multi-select menu: entries 1–22 are `full`, the eighteen features above and the three optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
 - Card files from the GUI packaging program always have the eighth tab. Even when no selected feature has a menu page, the tab holds the Status page.
 - `tools/build_card.py` does the same with a few extra options, such as `--menu-tab` (the extension menu as an eighth tab on the left of the menu; the GUI always turns it on) and `--no-banner` (no live-view ready banner).
 - **macOS:** if you see `fail to load the dynamic library` after installation, run this in the Python environment used for building:

@@ -50,6 +50,7 @@ def prepare(plan, f, text_resources):
     api = plan.alloc(struct.pack('<5I', ABI, API_BYTES, 0x10465985,
                                  f['module_set_text'] | 1, f['module_set_handler'] | 1))
     path = plan.alloc(b'A:\\Z30\\CORE.ZMOD\0')
+    folder = plan.alloc(b'A:\\Z30\0')     # 2026-11-29: created on every Load (a folder made on a Mac was not found)
     strings = {name: text_resources.alloc(value) for name, value in
                dict(title='SD Modules', load='Load CORE.ZMOD', run='Run module',
                     state='State', empty='', output='No module output').items()}
@@ -134,6 +135,7 @@ def prepare(plan, f, text_resources):
         movs r0,#1; str r0,[r4,#{PHASE}]; movs r0,#0; str r0,[r4,#{ERROR}]; str r0,[r4,#{HANDLER}];
         strb r0,[r4,#{TEXT}]; add r0,r4,#{CONTEXT}; movs r1,#{CONTEXT_BYTES}; {native(0x10199C40)}
         add r0,r4,#{FILE_OBJECT}; movs r1,#40; {native(0x10199C40)}
+        {c('r0',folder)} movs r1,#0; {native(0x102C8C26)}
         mvn r0,#0; str r0,[r4,#{FILE_OBJECT+8}];
         add r0,r4,#{FILE_OBJECT}; {c('r1',path)} {native(0x1033829E)}
         add r0,r4,#{FILE_OBJECT}; movs r1,#0; movs r2,#0; {native(0x103382A2)}

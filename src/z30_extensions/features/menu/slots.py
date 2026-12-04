@@ -29,9 +29,31 @@ if len(set(_owned)) != len(_owned) or max(_owned) >= SLOT_COUNT or STOCK_SLOTS.i
     raise ValueError('Text slot blocks overlap each other or stock text')
 
 
+# The stock table holds 300 slots (0xC2013368, 12-byte entries, every one with its 51-byte
+# buffer after boot: QEMU). Stock code writes slots up to 215 (the highest immediate any
+# stock writer passes is 199; computed ones come from byte tables or row offsets) and a
+# QEMU walk through live view and every seventh stock menu page left 256..299 empty
+# (73 pages opened; docs/menu-layout.md). Pages whose own code loads their slot numbers with movw (never an
+# 8-bit immediate) take blocks there, after the low slots ran out (2026-12-04).
+HIGH_SLOT_COUNT = 300
+HIGH_BLOCKS = dict(
+    # Enhanced AF-C (2 rows, photo/af_tracker_ui.py), page_slots layout
+    aftrk=(256, 7),
+    # Focus limit (6 rows, photo/focus_lock_ui.py): title, root, current, 6 labels, 6 marks
+    flock=(263, 15),
+    # Network priority (3 rows, experimental, connect/net_priority_ui.py), page_slots layout
+    netpr=(278, 9))
+_high = [slot for base, size in HIGH_BLOCKS.values() for slot in range(base, base + size)]
+if (len(set(_high)) != len(_high) or min(_high) < SLOT_COUNT or max(_high) >= HIGH_SLOT_COUNT
+        or set(BLOCKS).intersection(HIGH_BLOCKS)):
+    raise ValueError('High text slot blocks overlap or leave 256..299')
+BLOCKS.update(HIGH_BLOCKS)
+
+
 def page_slots(name, rows):
     """Title, root label, row labels, row marks and current value of a choice page."""
     base, size = BLOCKS[name]
     if 3 + 2 * rows > size:
         raise ValueError(f'{name} needs {3 + 2 * rows} text slots but reserves {size}')
     return base, base + 1, base + 2, base + 2 + rows, base + 2 + 2 * rows
+

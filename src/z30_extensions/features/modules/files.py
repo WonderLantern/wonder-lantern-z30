@@ -20,7 +20,7 @@ MAX_TEXT = 40
 def pack(code, entry=0):
     code = bytes(code)
     if not code or len(code) > MAX_CODE or len(code) % 4:
-        raise ValueError('Module code must be 4-byte aligned and 1..16384 bytes')
+        raise ValueError(f'Module code must be 4-byte aligned and 1..16384 bytes (got {len(code)})')
     if entry % 2 or not 0 <= entry < len(code):
         raise ValueError('Invalid Thumb entry offset')
     return HEADER.pack(b'ZMOD', 1, ABI, MODEL, FIRMWARE, len(code), entry,

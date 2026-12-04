@@ -232,6 +232,11 @@ def main(eg_path, choice_fn):
     z = zoom_of(b, o)
     assert corrected > 150 and abs(z - 0.93) < 0.003 and not cam.bad, (corrected, z, cam.bad[:3])
     print('Standard: frames corrected %d/200, zoom %.3f, period 10 ms, all corners >= %d px inside' % (corrected, z, SAFETY))
+    # the zoom published for the frame hook (features/gyro/frames.py): context +48 Q16, +52 rect buffer
+    ctx = cam.cell(AUTO) + evr_builtin.layout(len(CODE))['ctx']
+    dz, rects = cam.cell(ctx + 48), cam.cell(ctx + 52)
+    assert abs(dz - 0.93 * 65536) <= 2 and cam.cell(AUTO) < rects < cam.cell(AUTO) + len(CODE), (dz, hex(rects))
+    print('frame hook: zoom %.4f published, rect buffer in the module' % (dz / 65536))
     b, o = cam.vrmx2(400); assert b == o, 'path 2 must stay stock'
     # menu OFF
     cam.choice[0] = 3  # OFF
@@ -240,6 +245,7 @@ def main(eg_path, choice_fn):
     for n in range(440, 480): b, o = cam.vrmx(n); assert b == o; cam.imu_period(ms=10)
     assert st['xfers'] == x0 and cam.per() == 50, (st['xfers'] - x0, cam.per())
     assert all(imu.r[k] == v for k, v in STOCK_REGS.items()), {hex(k): hex(imu.r[k]) for k in STOCK_REGS}
+    assert cam.cell(ctx + 48) == 0, 'menu OFF: frames stock'
     print('menu OFF: frames untouched, no I2C, gyro registers back to stock, period 50 ms')
     cam.choice[0] = 1  # Enhanced
     for n in range(480, 640): cam.vrmx(n); cam.imu_period(ms=10)
@@ -274,7 +280,8 @@ def main(eg_path, choice_fn):
     x0 = st['xfers']
     for _ in range(40): cam.imu_period(ms=10)
     assert st['xfers'] == x0
-    print('no e-VR frames: idle, gyro registers back to stock, no I2C, period 50 ms')
+    assert cam.cell(ctx + 48) == 0, 'frames stock again while idle'
+    print('no e-VR frames: idle, gyro registers back to stock, no I2C, period 50 ms, frames stock')
     assert cam.fs == 0, 'the built-in module touches no file but WL-GYROZ.CFG'
     # zero drift kept on the card (v51): arm found no file; the still calibration
     # (sensor bias -262 / 1638 / -786 LSB = -4.0 / 25.0 / -12.0 deg/s) was saved when idle

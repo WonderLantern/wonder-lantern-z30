@@ -10,8 +10,12 @@ A box scan (af_scan built with -DSCAN_BOX, header word 7 = 1) counts the
 "key" sweeps while the tracking box is shown but not tracking (screen 1);
 the box position changes only when it is moved, so any word changed at least
 3 times there and at most twice otherwise is listed.
+An AF-service box scan (-DSCAN_AFBOX, header word 7 = 2) uses the same rule over
+the chunks in AFBOX_CHUNKS (header base 0).
 """
 import struct, sys
+
+AFBOX_CHUNKS = (0xC18C0000, 0xC2580000, 0xC2590000, 0xC25A0000)
 
 
 def load(path):
@@ -24,7 +28,14 @@ def load(path):
     ct = struct.unpack_from(f'<{w}H', d, hdr); ci = struct.unpack_from(f'<{w}H', d, hdr + 2 * w)
     mn = struct.unpack_from(f'<{w}i', d, hdr + 4 * w); mx = struct.unpack_from(f'<{w}i', d, hdr + 8 * w)
     return dict(base=base, size=size, chunk=chunk, ticks=ticks, ticks_t=ticks_t, sw_t=sw_t, sw_i=sw_i,
-                ct=ct, ci=ci, mn=mn, mx=mx, box=variant == 1)
+                ct=ct, ci=ci, mn=mn, mx=mx, box=variant in (1, 2), variant=variant)
+
+
+def addr(s, i):
+    if s.get('variant') == 2:
+        off = 4 * i
+        return AFBOX_CHUNKS[off // s['chunk']] + off % s['chunk']
+    return s['base'] + 4 * i
 
 
 def candidates(s, min_rate=0.2, max_idle=0.02):
@@ -37,7 +48,7 @@ def candidates(s, min_rate=0.2, max_idle=0.02):
         # a tracking session's last change can land in the following idle sweep: allow a few
         hit = s['ct'][i] >= 3 and s['ci'][i] <= 2 if s['box'] else rt >= min_rate and s['ci'][i] <= 2 + max_idle * si
         if hit:
-            out.append((s['base'] + 4 * i, rt, ri, s['mn'][i], s['mx'][i]))
+            out.append((addr(s, i), rt, ri, s['mn'][i], s['mx'][i]))
     return out
 
 
