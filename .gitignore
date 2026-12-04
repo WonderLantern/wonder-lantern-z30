@@ -116,4 +116,4 @@ id_ed25519*
 *.DMP
 
 # Subject-detection research dumps (tens of GB).
-/research/detect/
+/research/detect/car/
