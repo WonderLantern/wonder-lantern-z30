@@ -96,6 +96,7 @@ struct state {
     uint32_t pn_ok, pf_ok;
     uint32_t last_d, changed_at, drive_at, drawn, last_key, clamped_at, clamps, drawn_at;
     char text[24];                          /* v94: fl_text's answer (menu, UI task) */
+    uint32_t unloaded;                      /* v99b: made by the live-view draw, the file not read yet */
     struct {                                /* v98: the Type A level last drawn */
         int32_t c, s, shift, shown, hidden;
         uint32_t seen_at, disp, nbox;
@@ -150,18 +151,27 @@ static int save(struct state *s)
 static struct state *state(int may_load)
 {
     struct state *s = (struct state *)*STATE_CELL;
-    if (s || !may_load) return s;
+    if (s) {
+        if (may_load == 1 && s->unloaded) { load(s); barrier(); s->unloaded = 0; }
+        return s;
+    }
+    if (!may_load) return 0;
     s = POOL_ALLOC(sizeof(struct state) + 16u, 0);
     if (!s) return 0;
     zero(s, sizeof(*s));
-    load(s);
+    /* v99b: the Type A level (graphics task) may make the state at once, without the card: the
+     * defaults until the IMU task's loader (or the menu) reads the file into it */
+    if (may_load == 1) load(s);
+    else { s->f.magic = MAGIC; s->f.on = 1; s->unloaded = 1; }
     barrier();
     /* v90: the live-view draw, the menu and the card loader can all get here first: only one block
      * becomes the state (compare-and-swap), a loser frees its own and uses the winner's */
     uint32_t none = 0;
     if (!__atomic_compare_exchange_n(STATE_CELL, &none, (uint32_t)s, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
         POOL_FREE(s);
-        return (struct state *)none;
+        s = (struct state *)none;
+        if (may_load == 1 && s->unloaded) { load(s); barrier(); s->unloaded = 0; }
+        return s;
     }
     return s;
 }
@@ -640,17 +650,19 @@ static int is_level_dot(const uint8_t *d)
 
 __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
 {
-    struct state *s = state(0);
-    if (!s || !desc) return 0;
+    if (!desc) return 0;
     int level = is_level_image(desc);
     if (!level && !is_level_dot(desc)) return 0;
+    struct state *s = state(choice == 1u ? 2 : 0);   /* v99b: Type A at once after power on, no card access */
+    if (!s) return 0;
     uint32_t now = RD32(MS_CLOCK), disp = RD8(DISP);
     if (s->lv.shown && (now - s->lv.seen_at > LV_STALE_MS || disp != s->lv.disp))
         s->lv.shown = 0;                     /* another page since: the snapshot is not of this screen */
-    if (choice != 1u || RD8(TARGET) != 2u) {
+    if (choice != 1u) {
         if (level && s->lv.shown) level_restore(s);
         return 0;
     }
+    if (RD8(TARGET) != 2u) return 1;         /* v99b: not the LCD layer: no stock level either (its lines are off) */
     if (!level) return 1;                    /* the stock centre dot: not with Type A */
     if (!s->lv.buf) {
         s->lv.buf = POOL_ALLOC(LV_BUF, 0);
@@ -677,6 +689,14 @@ __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
         if (pitch <= LV_GREEN && pitch >= -LV_GREEN) pitch_ink = LV_GREEN_INK;
         int32_t cl = pitch > 300 ? 300 : pitch < -300 ? -300 : pitch;
         s->lv.shift = cl * LV_PX_PER_DEG10 / 10;
+    }
+    /* v99b (camera: the stock level still showed): clear the stock level's own box again, so
+     * nothing the stock put into it stays; it is the stock's box, cleared by it before every draw */
+    {
+        int32_t blend = VG_GETI(VG_BLEND);
+        VG_SETI(VG_BLEND, VG_BLEND_SRC);
+        lrect(246, 126, 228, 228, 0);
+        VG_SETI(VG_BLEND, blend);
     }
     level_boxes(s);
     level_save(s);
