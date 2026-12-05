@@ -17,6 +17,8 @@ Usage:
   cardet.py pack  car_int8.bin OUT.cdt
   cardet.py run   BUILD_DIR MODEL.cdt IMAGE.png [--region X Y W H]   (Unicorn; prints boxes, instructions)
   cardet.py eval  CKPT.pt car_int8.bin                    (AP50 on car/data/val.jsonl: fp32, FakeINT8Net, this)
+  cardet.py log   CD.BIN [--model car_int8.bin] [--png DIR] (camera log from tools/read_cardet.py: timing,
+                                                           boxes recomputed from the logged input images)
 """
 import argparse
 import math
@@ -281,6 +283,113 @@ def decode_reference(blob, head, rw, rh, max_det=8):
     return kept
 
 
+# ---------------------------------------------------------------- camera log (cardet_card.c)
+
+LOG_MAGICS = (b'CARDET1\0', b'CARDET2\0')
+LOG_MAGIC = LOG_MAGICS[-1]
+LOG_HDR = ('magic0', 'magic1', 'slot_bytes', 'cap', 'nrec', 'runs', 'seen', 'every', 'last_t_us',
+           't_sum_us', 't_max_us', 'work_bytes', 'hdr_bytes', 'rejects', 'overlaps', 'failures')
+LOG_REC = ('seq', 't_us', 'seen', 'cmd', 'addr', 'w', 'h', 'stride', 't_prep', 't_infer', 't_decode',
+           'nbox', 'obj_max', 'obj_arg')
+REC_HDR = 0xA0
+
+
+def parse_log(data):
+    """(header dict, [record dict with 'boxes' and 'image']) from a log read off the camera."""
+    if data[:8] not in LOG_MAGICS:
+        raise ValueError(f'not a cardet log ({data[:8]!r})')
+    h = dict(zip(LOG_HDR, struct.unpack_from('<16I', data, 0)))
+    h['probes'] = []
+    if data[:8] == b'CARDET2\0':
+        h['nprobe'], h['stage'], h['t_load_us'], h['flags'] = struct.unpack_from('<4I', data, 0x40)
+        for k in range((h['hdr_bytes'] - 0x50) // 32):
+            t, kind, w0, cpsr, sp, fpexc, cpacr, _ = struct.unpack_from('<8I', data, 0x50 + 32 * k)
+            if t:
+                h['probes'].append(dict(slot=k, t_us=t, kind=kind, w0=w0, cpsr=cpsr, sp=sp, fpexc=fpexc,
+                                        cpacr=cpacr))
+    recs = []
+    for i in range(h['nrec']):
+        off = h['hdr_bytes'] + i * h['slot_bytes']
+        if off + h['slot_bytes'] > len(data):
+            break
+        r = dict(zip(LOG_REC, struct.unpack_from('<14I', data, off)))
+        r['nbox'] = struct.unpack('<i', struct.pack('<I', r['nbox']))[0]
+        r['obj_max'] = struct.unpack('<i', struct.pack('<I', r['obj_max']))[0]
+        r['boxes'] = [struct.unpack_from('<4hH', data, off + 0x40 + BOX_BYTES * k) for k in range(max(0, r['nbox']))]
+        r['image'] = np.frombuffer(data, np.uint8, IN_W * IN_H, off + REC_HDR).reshape(IN_H, IN_W)
+        recs.append(r)
+    return h, recs
+
+
+def check_log(data, blob, png_dir=None):
+    """Recompute every logged run from its input image; returns (header, records, mismatches)."""
+    h, recs = parse_log(data)
+    bad = []
+    for r in recs:
+        head = reference(blob, r['image'])
+        want = decode_reference(blob, head, r['w'], r['h'])
+        r['match'] = want == r['boxes'] and int(head[0].max()) == r['obj_max']
+        if not r['match']:
+            bad.append((r['seq'], want, r['boxes']))
+    if png_dir:
+        from PIL import Image, ImageDraw
+        png_dir = Path(png_dir)
+        png_dir.mkdir(parents=True, exist_ok=True)
+        for r in recs:
+            im = Image.fromarray(r['image']).resize((r['w'], r['h']), Image.NEAREST).convert('RGB')
+            d = ImageDraw.Draw(im)
+            for b in r['boxes']:
+                d.rectangle(b[:4], outline=(0, 255, 0), width=2)
+                d.text((b[0] + 2, b[1] + 1), f'{b[4] / 65536:.2f}', fill=(0, 255, 0))
+            im.save(png_dir / f'r{r["seq"]:05d}_{r["t_us"] // 1000:08d}ms_{len(r["boxes"])}box.png')
+    return h, recs, bad
+
+
+CPU_MODES = {0x10: 'USR', 0x11: 'FIQ', 0x12: 'IRQ', 0x13: 'SVC', 0x16: 'MON', 0x17: 'ABT', 0x1A: 'HYP',
+             0x1B: 'UND', 0x1F: 'SYS'}
+
+
+def probe_report(h):
+    """One line per distinct hook context: mode, interrupt masks, VFP state, SP range, commands."""
+    groups = {}
+    for p in h['probes']:
+        key = (p['kind'], p['cpsr'] & 0x1F, (p['cpsr'] >> 6) & 3, p['fpexc'], p['cpacr'])
+        groups.setdefault(key, []).append(p)
+    lines = []
+    for (kind, mode, masks, fpexc, cpacr), ps in sorted(groups.items()):
+        cmds = sorted({p['w0'] for p in ps})
+        sps = [p['sp'] for p in ps]
+        vfp = ('user mode' if fpexc == 0xFFFFFFFF else 'CPACR denies cp10' if fpexc == 0xFFFFFFFE
+               else f'FPEXC.EN={fpexc >> 30 & 1}')
+        lines.append(f'  kind {kind} {CPU_MODES.get(mode, hex(mode))} IRQ{"off" if masks & 2 else "on"} '
+                     f'FIQ{"off" if masks & 1 else "on"} {vfp} (FPEXC {fpexc:#010x} CPACR {cpacr:#010x}) '
+                     f'SP {min(sps):#010x}..{max(sps):#010x} x{len(ps)} cmds ' + ' '.join(f'{c:#x}' for c in cmds[:8]))
+    return lines
+
+
+def log_report(h, recs, bad):
+    lines = []
+    if 'nprobe' in h:
+        lines.append(f'kernel {"NEON" if h["flags"] & 1 else "scalar"}; hook calls probed {h["nprobe"]}, '
+                     f'stage {h["stage"]}')
+        lines += probe_report(h)
+    lines += [f'runs {h["runs"]} (stored {h["nrec"]} of cap {h["cap"]}), detections seen {h["seen"]}, '
+             f'one in {h["every"]}; rejects {h["rejects"]}, overlaps {h["overlaps"]}, failures {h["failures"]}']
+    if h['runs']:
+        lines.append(f'total time per run: mean {h["t_sum_us"] / h["runs"] / 1000:.2f} ms, '
+                     f'max {h["t_max_us"] / 1000:.2f} ms')
+    if recs:
+        for k in ('t_prep', 't_infer', 't_decode'):
+            v = np.array([r[k] for r in recs]) / 1000
+            lines.append(f'  {k:9s} median {np.median(v):.2f} ms  p90 {np.percentile(v, 90):.2f}  max {v.max():.2f}')
+        regions = sorted({(r['cmd'], r['w'], r['h'], r['stride']) for r in recs})
+        lines.append('regions: ' + ', '.join(f'{c:#06x} {w}x{hh}/{s}' for c, w, hh, s in regions))
+        nb = [len(r['boxes']) for r in recs]
+        lines.append(f'boxes: {sum(nb)} in {sum(1 for n in nb if n)} of {len(recs)} runs')
+        lines.append(f'recomputed from the logged images: {len(recs) - len(bad)} match, {len(bad)} differ')
+    return '\n'.join(lines)
+
+
 # ---------------------------------------------------------------- Unicorn
 
 def symbols(elf):
@@ -417,7 +526,15 @@ def main(argv=None):
     r = sub.add_parser('run'); r.add_argument('build_dir'); r.add_argument('model'); r.add_argument('image')
     r.add_argument('--region', type=int, nargs=4, metavar=('X', 'Y', 'W', 'H'))
     e = sub.add_parser('eval'); e.add_argument('ckpt'); e.add_argument('z30d'); e.add_argument('--data-dir')
+    g = sub.add_parser('log'); g.add_argument('log'); g.add_argument('--png')
+    g.add_argument('--model', default=str(Path(__file__).resolve().parent / 'car' / 'runs' / 'car_w100' / 'car_int8.bin'))
     a = ap.parse_args(argv)
+    if a.cmd == 'log':
+        h, recs, bad = check_log(Path(a.log).read_bytes(), pack(read_z30d(a.model)), a.png)
+        print(log_report(h, recs, bad))
+        for seq, want, got in bad[:5]:
+            print(f'  run {seq}: reference {want} camera {got}')
+        return 0 if not bad else 1
     if a.cmd == 'eval':
         for k, m in evaluate_val(a.ckpt, a.z30d, a.data_dir).items():
             print(f'{k:10s} AP50={m["ap50"]:.4f} P={m["prec"]:.3f} R={m["rec"]:.3f} '

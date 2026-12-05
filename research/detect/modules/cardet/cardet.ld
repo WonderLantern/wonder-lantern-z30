@@ -1,9 +1,11 @@
-/* Car detector kernel: one flat position-independent blob; callers use the ELF symbol offsets. */
+/* Car detector kernel: one flat position-independent blob; callers use the ELF symbol offsets.
+ * The card build puts card_start (.text.entry) at offset 0. */
 ENTRY(cardet_run)
 SECTIONS
 {
   . = 0;
   .text : {
+    KEEP(*(.text.entry))
     *(.text .text.*)
     *(.rodata .rodata.*)
     *(.data .data.*)

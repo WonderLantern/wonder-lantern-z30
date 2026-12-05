@@ -1,17 +1,24 @@
 #!/bin/sh
 # Build the car detector kernel (position-independent Thumb, no relocations).
-# Usage: build.sh OUT_DIR [neon] [extra cflags]
+# Usage: build.sh OUT_DIR [neon|card] [extra cflags]
 #   writes OUT_DIR/cardet.bin (flat payload, functions at their ELF addresses) and cardet.elf
+#   card: the NEON kernel plus cardet_card.c, card_start at offset 0 (WL.PATCH research build)
+#   card-scalar: the same without NEON/VFP (soft float, no VFP instruction at all)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1; shift
 src="$here/cardet.c"
 fpu="-mfloat-abi=soft"
-if [ "${1:-}" = neon ]; then
-  shift
-  src="$src $here/cardet_neon.c"
-  fpu="-mfloat-abi=softfp -mfpu=neon-vfpv4 -DCARDET_NEON"
-fi
+case "${1:-}" in
+  card-scalar)
+    shift
+    src="$here/cardet_card.c $src";;
+  neon|card)
+    [ "$1" = card ] && src="$here/cardet_card.c $src"
+    shift
+    src="$src $here/cardet_neon.c"
+    fpu="-mfloat-abi=softfp -mfpu=neon-vfpv4 -DCARDET_NEON";;
+esac
 tmp=$(mktemp -d)
 flags="-mthumb -mcpu=cortex-a7 -mrestrict-it $fpu -O2 -std=c11 -Wall -Wextra -Werror $* \
   -ffreestanding -fno-builtin -fPIE -fno-common -fno-jump-tables -ffunction-sections \

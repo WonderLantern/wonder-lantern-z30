@@ -35,8 +35,8 @@ class PtpXferTests(unittest.TestCase):
         cls.resident = card.build_resident(cls.eg)
         cls.functions = {k: int(v, 16) for k, v in cls.resident.report['features']['card_loader']['functions'].items()}
 
-    def _boot_camera(self, extra_files=None):
-        patch = px.build_standalone_patch(self.eg, self.resident)
+    def _boot_camera(self, extra_files=None, remote_lv=False):
+        patch = px.build_standalone_patch(self.eg, self.resident, remote_lv=remote_lv)
         files = {'A:\\Z30\\WL.PATCH': card.pack(patch)}
         if extra_files:
             files.update(extra_files)
@@ -177,6 +177,33 @@ class PtpXferTests(unittest.TestCase):
         self.assertEqual(self.responses[-1], px.GENERAL_ERROR)
         self.assertEqual(files['A:\\Z30\\WL.PATCH'], orig)
         self.assertNotIn('A:\\Z30\\WL-XFER.TMP', files)
+
+    def test_remote_mode(self):
+        cam, _ = self._boot_camera(remote_lv=True)
+        calls = []
+        for addr in (px.REMOTE_SET, px.REMOTE_ENTER):
+            cam.services[addr] = lambda addr=addr: calls.append((addr, cam.r(UC_ARM_REG_R0))) or 0
+            cam.uc.hook_add(UC_HOOK_CODE, cam._service, begin=addr, end=addr)
+        rec = self._lookup(cam, px.OP_REMOTE)
+        self.assertEqual((rec[0], rec[1]), (px.OP_REMOTE, 1))
+        for mode, call in ((1, (px.REMOTE_SET, 1)), (0, (px.REMOTE_SET, 0)), (2, (px.REMOTE_ENTER, None))):
+            calls.clear()
+            self.assertEqual(self._call_thumb(cam, rec[4], r1=self._make_req(cam, px.OP_REMOTE, [mode])), 0)
+            self.assertEqual(self.responses[-1], px.OK)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], call[0])
+            if call[1] is not None:
+                self.assertEqual(calls[0][1], call[1])
+        calls.clear()
+        for params in ([3], []):
+            self._call_thumb(cam, rec[4], r1=self._make_req(cam, px.OP_REMOTE, params))
+            self.assertEqual(self.responses[-1], px.INVALID_PARAMETER)
+        self.assertEqual(calls, [])
+        # other opcodes still reach their records; without the option 0x9FF8 is not served
+        self.assertEqual(self._lookup(cam, px.OP_READ)[0], px.OP_READ)
+        record = struct.pack('<2I', px.OP_REMOTE, 1)
+        self.assertIn(record, px.build_standalone_patch(self.eg, self.resident, remote_lv=True).tail)
+        self.assertNotIn(record, px.build_standalone_patch(self.eg, self.resident).tail)
 
 
 if __name__ == '__main__':

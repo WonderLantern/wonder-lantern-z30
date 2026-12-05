@@ -288,20 +288,21 @@ def do_push(client, target_name, local_path: Path, chunk_size: int):
     print('Commit OK! File atomically updated on SD card.')
 
 
-def do_pull(client, file_name, out_path: Path, chunk_size: int):
+def do_pull(client, file_name, out_path: Path, chunk_size: int, max_bytes=None):
     file_id = READ_MAP[file_name]
     print(f'Pulling {px.READ_TARGETS[file_id][1]} -> {out_path} via {client.name}')
     buf = bytearray()
     offset = 0
-    while True:
-        code, part = client.read_data(px.OP_READ, (file_id, offset, chunk_size))
+    while max_bytes is None or offset < max_bytes:
+        want = chunk_size if max_bytes is None else min(chunk_size, max_bytes - offset)
+        code, part = client.read_data(px.OP_READ, (file_id, offset, want))
         if code != px.OK:
             sys.exit(f'ReadFile at offset {offset} failed: {code:#06x}')
         if not part:
             break
         buf.extend(part)
         offset += len(part)
-        if len(part) < chunk_size:
+        if len(part) < want:
             break
     out_path.write_bytes(bytes(buf))
     print(f'Saved {out_path} ({len(buf)} bytes, CRC32 {binascii.crc32(buf) & 0xFFFFFFFF:#010x})')
@@ -322,6 +323,9 @@ def main():
     sp_pull = sub.add_parser('pull', help='Download a whitelisted SD card file')
     sp_pull.add_argument('--file', choices=sorted(READ_MAP), required=True)
     sp_pull.add_argument('--out', type=Path, required=True)
+    sp_pull.add_argument('--max-bytes', type=int,
+                         help='stop after this many bytes (e.g. 512 for a .YF4 header; the camera reaches '
+                              'an offset by reading up to it, so whole 64 MiB files are slow)')
 
     sub.add_parser('abort', help='Abort any in-progress upload and delete temp file')
 
@@ -331,7 +335,7 @@ def main():
     if a.cmd == 'push':
         do_push(client, a.target, a.file, a.chunk)
     elif a.cmd == 'pull':
-        do_pull(client, a.file, a.out, a.chunk)
+        do_pull(client, a.file, a.out, a.chunk, a.max_bytes)
     elif a.cmd == 'abort':
         code = client.no_data(px.OP_ABORT)
         print(f'AbortWrite response: {code:#06x}')

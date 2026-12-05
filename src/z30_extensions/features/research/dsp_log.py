@@ -61,26 +61,31 @@ def add(plan, blob):
 
 
 def build_patch(source, resident, blob=None):
-    """Link at the three card bases, derive relocations, check them (as strap.build_patch)."""
-    from ...plan import Plan
     blob = blob or logger_blob()
+    return link_patch(source, resident, lambda p: add(p, blob), 'dsp-log')
+
+
+def link_patch(source, resident, add_features, name):
+    """Link at the three card bases, derive relocations, check them (as strap.build_patch).
+    add_features(plan) adds everything to a card Plan with exactly one load-time function."""
+    from ...plan import Plan
     links = {}
     for link_base in (card.LINK_BASE,) + card.CHECK_BASES:
         p = Plan(source, tail_base=link_base, card=True)
-        add(p, blob)
+        add_features(p)
         links[link_base] = p
     first, second, third = (links[b] for b in (card.LINK_BASE,) + card.CHECK_BASES)
     card._check_capabilities(first, resident)
     delta = card.CHECK_BASES[0] - card.LINK_BASE
     moved = card.CHECK_BASES[1] - card.LINK_BASE
-    tail_relocs = card.find_relocs(first.tail, second.tail, delta, 'dsp-log')
+    tail_relocs = card.find_relocs(first.tail, second.tail, delta, name)
     edits = []
     for e1, e2 in zip(first.edits, second.edits):
         relocs = card.find_relocs(e1.replacement, e2.replacement, delta, e1.name)
         edits.append(card.CardEdit(card.runtime_address(e1.offset, len(e1.expected)),
                                    e1.expected, e1.replacement, relocs, e1.name))
     if card.relocate(first.tail, tail_relocs, moved) != bytes(third.tail):
-        raise ValueError('dsp-log tail relocations do not reproduce the third link')
+        raise ValueError(f'{name} tail relocations do not reproduce the third link')
     for edit, e3 in zip(edits, third.edits):
         if card.relocate(edit.replacement, edit.relocs, moved) != e3.replacement:
             raise ValueError(f'{edit.name}: relocations do not reproduce the third link')

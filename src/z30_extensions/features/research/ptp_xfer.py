@@ -13,6 +13,19 @@ stock Wi-Fi PTP/IP:
   0x9FF5 AbortWrite()                                       [no data]
   0x9FF6 ReadFile(file_id, offset, max_len)                 [camera -> host]
 
+Optional (remote_lv=True), research only:
+
+  0x9FF8 SetRemoteMode(mode)                                [no data]
+
+The stock live-view operations 0x9201 StartLiveView / 0x9203 GetLiveViewImage
+exist on the Z30 but answer 0x200F unless the PTP remote flag
+[0xC18CA824+0x14] (getter 0x10306A66) is set. Stock sets it only in
+0x103924F6, the handler for connection kind 3 in the callback table at
+0xC18CA814; a Windows MTP host never reaches it. mode 0 clears the flag,
+1 sets only the flag (setter 0x10306A60), 2 runs the whole stock handler
+0x103924F6 (flag plus its five set-up calls). Answers 0x2001, or 0x201D for
+a missing parameter or a mode above 2.
+
 Write targets are strictly whitelisted, written sequentially to a same-directory
 temp file with running CRC-32 verification, and atomically committed via stock
 delete (0x10338460) + rename (0x103384F6) only when size and CRC-32 match.
@@ -29,6 +42,10 @@ OP_COMMIT = 0x9FF4
 OP_ABORT = 0x9FF5
 OP_READ = 0x9FF6
 OP_TRACE = 0x9FF7
+OP_REMOTE = 0x9FF8
+
+REMOTE_SET = 0x10306A60     # (value): [0xC18CA824+0x14] = value
+REMOTE_ENTER = 0x103924F6   # stock connection-kind-3 handler: set-up calls, then REMOTE_SET(1)
 
 LOOKUP = 0x102F8C74
 LOOKUP_PROLOGUE = bytes.fromhex('70b5002406460df028fd')
@@ -67,6 +84,10 @@ READ_TARGETS = (
     ('mcu-log', 'A:\\Z30\\MCULOG.BIN'),
     ('dryrun', 'A:\\Z30\\LINUX\\DRYRUN.TXT'),
     ('wl-patch', 'A:\\Z30\\WL.PATCH'),
+    ('lut1', 'A:\\Z30\\LUT\\LUT1.YF4'),
+    ('lut2', 'A:\\Z30\\LUT\\LUT2.YF4'),
+    ('lut3', 'A:\\Z30\\LUT\\LUT3.YF4'),
+    ('lut4', 'A:\\Z30\\LUT\\LUT4.YF4'),
 )
 
 # State block layout (96 bytes, in tail RAM):
@@ -96,6 +117,7 @@ SIZES = dict(
     abort=160,
     read_file=448,
     read_trace=224,
+    remote=96,
 )
 
 
@@ -103,11 +125,12 @@ def _alloc_cstr(plan, text):
     return plan.alloc(text.encode('ascii') + b'\x00')
 
 
-def add(plan, trace=None, trace_window=None):
+def add(plan, trace=None, trace_window=None, remote_lv=False):
     """Install PTP file push/pull operations into a card-build Plan.
 
     Optional `trace=(buf_addr, buf_size)` also exposes 0x9FF7 ReadTrace(offset, max_len)
     to stream an in-RAM diagnostic ring buffer directly over USB / PTP-IP.
+    `remote_lv=True` also exposes 0x9FF8 SetRemoteMode(mode) (see the module docstring).
     `trace_window=addr` instead names two words {base, size} that the feature fills
     at run time (a buffer from the memory pool); size 0 serves no data.
     """
@@ -121,7 +144,7 @@ def add(plan, trace=None, trace_window=None):
     w_tmp_tbl = plan.alloc(struct.pack(f'<{len(w_tmp_ptrs)}I', *w_tmp_ptrs))
     r_tbl = plan.alloc(struct.pack(f'<{len(r_ptrs)}I', *r_ptrs))
 
-    f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
+    f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items() if name != 'remote' or remote_lv}
 
     # 7-word stock PTP operation records:
     #   (opcode, kind [1=no-data/data-in, 0=data-out], 0, data_out_getter, pre_cb, data_cb, post_cb)
@@ -132,6 +155,8 @@ def add(plan, trace=None, trace_window=None):
     rec_abort = plan.alloc(struct.pack('<7I', OP_ABORT, 1, 0, 0, f['abort'] | 1, f['idle'] | 1, f['idle'] | 1))
     rec_read = plan.alloc(struct.pack('<7I', OP_READ, 1, 0, 0, f['read_file'] | 1, f['idle'] | 1, f['idle'] | 1))
     rec_trace = plan.alloc(struct.pack('<7I', OP_TRACE, 1, 0, 0, f['read_trace'] | 1, f['idle'] | 1, f['idle'] | 1))
+    rec_remote = (plan.alloc(struct.pack('<7I', OP_REMOTE, 1, 0, 0, f['remote'] | 1, f['idle'] | 1, f['idle'] | 1))
+                  if remote_lv else None)
 
     call = lambda name: n(f[name])
     codes = {}
@@ -140,6 +165,10 @@ def add(plan, trace=None, trace_window=None):
 
     trace_branch = (f'movw r1,#{OP_TRACE}; cmp r0,r1; bne stock; {c("r0", rec_trace)} bx lr;'
                     if trace is not None or trace_window is not None else '')
+    remote_branch = (f'movw r1,#{OP_REMOTE}; cmp r0,r1; bne stock; {c("r0", rec_remote)} bx lr;'
+                     if remote_lv else '')
+    if trace_branch:
+        trace_branch = trace_branch.replace('bne stock', 'bne c6')
     codes['wrapper'] = f'''
         movw r1,#{OP_BEGIN};  cmp r0,r1; bne c1; {c('r0', rec_begin)}  bx lr;
     c1: movw r1,#{OP_CHUNK};  cmp r0,r1; bne c2; {c('r0', rec_chunk)}  bx lr;
@@ -147,6 +176,7 @@ def add(plan, trace=None, trace_window=None):
     c3: movw r1,#{OP_ABORT};  cmp r0,r1; bne c4; {c('r0', rec_abort)}  bx lr;
     c4: movw r1,#{OP_READ};   cmp r0,r1; bne c5; {c('r0', rec_read)}   bx lr;
     c5: {trace_branch}
+    c6: {remote_branch}
     stock:
         push {{r4,r5,r6,lr}}; movs r4,#0; mov r6,r0; {n(LOOKUP_CALL)}
         {c('r12', LOOKUP_RESUME | 1)} bx r12;
@@ -417,6 +447,24 @@ def add(plan, trace=None, trace_window=None):
     else:
         codes['read_trace'] = 'movs r0,#0; bx lr;'
 
+    # 0x9FF8 SetRemoteMode(mode): 0 clear, 1 flag only, 2 stock enter handler
+    if remote_lv:
+        codes['remote'] = f'''
+        push {{r4,lr}}; sub sp,#8; mov r4,r1;
+        ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#1; blo rm_bad;
+        ldr r0,[r4,#12]; cmp r0,#2; bhi rm_bad; beq rm_enter;
+        {n(REMOTE_SET)} b rm_ok;
+    rm_enter:
+        {n(REMOTE_ENTER)}
+    rm_ok:
+        movw r1,#{OK}; b rm_resp;
+    rm_bad:
+        movw r1,#{INVALID_PARAMETER};
+    rm_resp:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(RESPOND)}
+        movs r0,#0; add sp,#8; pop {{r4,pc}};
+    '''
+
     for name, src in codes.items():
         clean = '\n'.join(line.split('//', 1)[0].strip() for line in src.splitlines() if line.split('//', 1)[0].strip())
         plan.put(f[name], assemble(clean, f[name], SIZES[name]))
@@ -429,7 +477,8 @@ def add(plan, trace=None, trace_window=None):
 
     plan.features['ptp_xfer'] = dict(
         opcodes=dict(begin=hex(OP_BEGIN), chunk=hex(OP_CHUNK), commit=hex(OP_COMMIT),
-                     abort=hex(OP_ABORT), read=hex(OP_READ)),
+                     abort=hex(OP_ABORT), read=hex(OP_READ),
+                     **(dict(remote=hex(OP_REMOTE)) if remote_lv else {}),),
         state=hex(state),
         write_targets={i: dict(name=name, dst=dst, tmp=tmp) for i, (name, dst, tmp) in enumerate(WRITE_TARGETS)},
         read_targets={i: dict(name=name, path=path) for i, (name, path) in enumerate(READ_TARGETS)},
@@ -438,13 +487,13 @@ def add(plan, trace=None, trace_window=None):
     return plan.features['ptp_xfer']
 
 
-def build_standalone_patch(source, resident):
+def build_standalone_patch(source, resident, remote_lv=False):
     """Build a standalone WL.PATCH containing only ptp_xfer (1 edit at 0x102F8C74)."""
     from ...plan import Plan
     links = {}
     for base in (card.LINK_BASE,) + card.CHECK_BASES:
         p = Plan(source, tail_base=base, card=True)
-        add(p)
+        add(p, remote_lv=remote_lv)
         links[base] = p
     first, second, third = (links[b] for b in (card.LINK_BASE,) + card.CHECK_BASES)
     delta = card.CHECK_BASES[0] - card.LINK_BASE
