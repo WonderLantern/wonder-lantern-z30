@@ -517,6 +517,7 @@ def inspect_card_loader(card_root, expected_resident=None):
     last_load_status = None
 
     log_file = root / LOG_PATH
+    legacy_log = False
     if log_file.is_file():
         try:
             parsed = parse_loader_log(log_file.read_text(encoding='ascii', errors='replace'))
@@ -532,6 +533,8 @@ def inspect_card_loader(card_root, expected_resident=None):
             if 'resident_id' in parsed:
                 card_resident_id = parsed['resident_id']
                 source = 'WL.LOG'
+            if 'loader_version' not in parsed and 'resident_id' not in parsed:
+                legacy_log = True
 
     info_file = root / LOADER_INFO_PATH
     if card_resident_id is None and info_file.is_file():
@@ -562,22 +565,35 @@ def inspect_card_loader(card_root, expected_resident=None):
         except (OSError, ValueError, TypeError):
             pass
 
+    if source == 'none' and legacy_log:
+        source = 'WL.LOG (legacy)'
+
     expected_id = expected_resident.identity if expected_resident is not None else None
+    version_mismatch = (
+        (card_format is not None and card_format != FORMAT)
+        or (card_version_code is not None and card_version_code != card_loader.VERSION_CODE)
+    )
     if expected_id is not None:
         if card_resident_id is not None:
-            if card_resident_id == expected_id and (card_format is None or card_format == FORMAT):
+            if card_resident_id == expected_id and not version_mismatch:
                 status = 'match'
             else:
                 status = 'mismatch'
-        elif card_version_code is not None and card_version_code != card_loader.VERSION_CODE:
+        elif version_mismatch or legacy_log:
             status = 'mismatch'
         else:
             status = 'unknown'
     else:
-        status = 'present' if (card_resident_id is not None or card_version is not None) else 'unknown'
+        if version_mismatch or (legacy_log and card_resident_id is None):
+            status = 'mismatch'
+        elif card_resident_id is not None or card_version is not None:
+            status = 'present'
+        else:
+            status = 'unknown'
 
     patch_file = root / PATCH_PATH
     cfg_file = root / CFG_REL_PATH
+    eg_file = root / RESIDENT_NAME
     return dict(
         status=status,
         source=source,
@@ -586,6 +602,8 @@ def inspect_card_loader(card_root, expected_resident=None):
         expected_version=card_loader.VERSION,
         expected_resident_id=f'{expected_id:#010x}' if expected_id is not None else None,
         last_load_status=last_load_status,
+        last_load_status_text=card_loader.RESULTS.get(last_load_status) if last_load_status is not None else None,
+        has_resident_eg=eg_file.is_file(),
         has_patch=patch_file.is_file(),
         patch_bytes=patch_file.stat().st_size if patch_file.is_file() else 0,
         has_cfg=cfg_file.is_file(),

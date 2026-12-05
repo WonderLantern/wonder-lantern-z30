@@ -5,177 +5,421 @@
 <title></title>
 <style>
   :root {
-    --bg: #0f1115; --panel: #171a21; --panel-2: #1d212a; --line: #2a2f3a; --line-2: #363c49;
-    --text: #e8eaef; --muted: #8b93a3; --faint: #5d6575;
-    --accent: #f2c94c; --accent-ink: #1b1607; --ok: #4fcf8a; --bad: #f06a6a; --info: #6aa8f0;
-    --tip: #252a35; --locked: #6b5a22; --ok-line: #2c5d43; --bad-line: #6b3434; --stripe: #e0b73f;
-    --radius: 12px; color-scheme: dark;
+    --bg: #0c0e13; --panel: #151821; --panel-2: #1c202c; --panel-3: #222736;
+    --line: #262c3a; --line-2: #343c4f;
+    --text: #eef0f6; --muted: #939cad; --faint: #626b7e;
+    --accent: #f2c94c; --accent-ink: #1a1405; --accent-bg: rgba(242, 201, 76, .10); --accent-line: rgba(242, 201, 76, .35);
+    --ok: #4cd48c; --ok-bg: rgba(76, 212, 140, .10); --ok-line: rgba(76, 212, 140, .35);
+    --bad: #f26d6d; --bad-bg: rgba(242, 109, 109, .10); --bad-line: rgba(242, 109, 109, .38);
+    --warn: #f0a84c; --warn-bg: rgba(240, 168, 76, .10); --warn-line: rgba(240, 168, 76, .36);
+    --info: #6aa8f0; --info-bg: rgba(106, 168, 240, .10); --info-line: rgba(106, 168, 240, .34);
+    --tip: #222735; --locked: #6b5a22; --stripe: #e0b73f;
+    --shadow: 0 6px 24px rgba(0, 0, 0, .28);
+    --radius: 14px; color-scheme: dark;
   }
   :root[data-theme="light"] {
-    --bg: #f5f6f8; --panel: #ffffff; --panel-2: #f0f2f5; --line: #e1e4ea; --line-2: #cdd2db;
-    --text: #1b1f27; --muted: #5d6676; --faint: #8a92a1;
-    --accent: #e0a800; --accent-ink: #1b1607; --ok: #1f9d5c; --bad: #d64545; --info: #2f7de1;
-    --tip: #ffffff; --locked: #f0d88a; --ok-line: #9fd9b9; --bad-line: #efb4b4; --stripe: #f2c94c;
+    --bg: #f3f5f8; --panel: #ffffff; --panel-2: #f1f3f7; --panel-3: #e7ebf2;
+    --line: #e2e6ee; --line-2: #cdd4e0;
+    --text: #161b26; --muted: #586274; --faint: #8892a4;
+    --accent: #dfa400; --accent-ink: #1a1405; --accent-bg: rgba(223, 164, 0, .10); --accent-line: rgba(223, 164, 0, .42);
+    --ok: #1b9958; --ok-bg: rgba(27, 153, 88, .09); --ok-line: rgba(27, 153, 88, .35);
+    --bad: #d64242; --bad-bg: rgba(214, 66, 66, .08); --bad-line: rgba(214, 66, 66, .36);
+    --warn: #c77b16; --warn-bg: rgba(199, 123, 22, .09); --warn-line: rgba(199, 123, 22, .36);
+    --info: #2874d8; --info-bg: rgba(40, 116, 216, .09); --info-line: rgba(40, 116, 216, .34);
+    --tip: #ffffff; --locked: #ebd383; --stripe: #f2c94c;
+    --shadow: 0 6px 20px rgba(22, 27, 38, .08);
     color-scheme: light;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
-    font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif; }
+  html, body {
+    margin: 0; min-height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.55 "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui,
+          "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
   body { user-select: none; }
   button, input, select { font: inherit; color: inherit; }
-  .wrap { max-width: 1000px; margin: 0 auto; padding: 18px 36px 36px; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 18px 28px 40px; }
 
-  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
-  .header-right { display: flex; gap: 8px; }
-  .tabs { display: inline-flex; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
-  .tab { background: transparent; border: 0; border-radius: 7px; padding: 6px 14px; cursor: pointer;
-    color: var(--muted); font-weight: 500; transition: background .15s, color .15s; }
+  /* Header */
+  header {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    margin-bottom: 16px; flex-wrap: wrap;
+  }
+  .header-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .brand {
+    display: inline-flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14.5px;
+    letter-spacing: -.01em; color: var(--text);
+  }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 10px var(--accent);
+  }
+  .ver-tag {
+    font: 11.5px "Cascadia Mono", Consolas, monospace; color: var(--muted);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px;
+  }
+  .header-right { display: flex; gap: 6px; align-items: center; }
+  .tabs {
+    display: inline-flex; gap: 3px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 3px;
+  }
+  .tab {
+    background: transparent; border: 0; border-radius: 7px; padding: 6px 14px; cursor: pointer;
+    color: var(--muted); font-weight: 500; transition: background .15s, color .15s;
+  }
   .tab:hover { color: var(--text); }
   .tab.active { background: var(--accent); color: var(--accent-ink); font-weight: 650; }
   .tabpanel { display: none; }
   .tabpanel.active { display: block; }
-  .ghost { background: transparent; border: 1px solid var(--line-2); border-radius: 8px; padding: 6px 12px;
-    cursor: pointer; color: var(--muted); }
+  .ghost {
+    background: transparent; border: 1px solid var(--line-2); border-radius: 8px; padding: 5px 11px;
+    cursor: pointer; color: var(--muted); font-size: 12.5px; transition: border-color .15s, color .15s;
+  }
   .ghost:hover { color: var(--text); border-color: var(--faint); }
 
-  section { margin-bottom: 22px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; }
-  .head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; }
-  .head .n { color: var(--accent); font-weight: 700; font-size: 12px; letter-spacing: 1px; }
-  .head h2 { margin: 0; font-size: 16px; font-weight: 600; }
-  .plain .head { margin-bottom: 10px; }
+  /* Stepper */
+  .stepper {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 16px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px;
+  }
+  .step-item { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); min-width: 0; }
+  .step-num {
+    width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 11.5px; font-weight: 700; flex: none;
+    background: var(--panel-2); border: 1px solid var(--line-2); color: var(--muted);
+    transition: background .2s, color .2s, border-color .2s;
+  }
+  .step-item.active { color: var(--text); font-weight: 600; }
+  .step-item.active .step-num { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .step-item.done { color: var(--ok); }
+  .step-item.done .step-num { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
+  .step-item.warn { color: var(--bad); font-weight: 600; }
+  .step-item.warn .step-num { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad); }
+  .step-sep { flex: 1; height: 1px; background: var(--line); min-width: 14px; }
+
+  /* Cards & shared controls */
+  section { margin-bottom: 16px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 22px; transition: border-color .2s;
+  }
+  .card.accent-ring { border-color: var(--accent-line); }
+  .card.ok-ring { border-color: var(--ok-line); }
+  .card.bad-ring { border-color: var(--bad-line); }
+  .head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .head .n {
+    color: var(--accent); font-weight: 700; font-size: 11.5px; letter-spacing: .8px;
+    background: var(--accent-bg); border: 1px solid var(--accent-line); border-radius: 6px; padding: 1px 7px;
+  }
+  .head h2 { margin: 0; font-size: 15.5px; font-weight: 650; flex: 1; min-width: 160px; }
+  .sub-desc { color: var(--muted); font-size: 13px; margin: -4px 0 14px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600;
+    border-radius: 999px; padding: 2px 10px; border: 1px solid var(--line-2); color: var(--muted); background: var(--bg);
+  }
+  .badge.ok { color: var(--ok); background: var(--ok-bg); border-color: var(--ok-line); }
+  .badge.bad { color: var(--bad); background: var(--bad-bg); border-color: var(--bad-line); }
+  .badge.warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
+  .badge.accent { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-line); }
+  .badge.info { color: var(--info); background: var(--info-bg); border-color: var(--info-line); }
+
   .row { display: flex; gap: 8px; align-items: center; }
   .row label { color: var(--muted); font-size: 12.5px; white-space: nowrap; min-width: 84px; }
-  .row input, .row select { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line);
-    border-radius: 9px; padding: 9px 12px; outline: none; user-select: text; }
-  .plain .row input, .plain .row select { background: var(--panel); }
-  .row input:focus, .row select:focus { border-color: var(--faint); }
+  .row input, .row select {
+    flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line);
+    border-radius: 9px; padding: 8px 12px; outline: none; user-select: text;
+    transition: border-color .15s;
+  }
+  .row input:focus, .row select:focus { border-color: var(--accent); }
   .row + .row { margin-top: 8px; }
-  .btn { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 9px; padding: 9px 14px;
-    cursor: pointer; white-space: nowrap; }
-  .btn:hover { border-color: var(--faint); }
+  .btn {
+    background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 9px; padding: 8px 14px;
+    cursor: pointer; white-space: nowrap; transition: border-color .15s, background .15s, color .15s;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--faint); background: var(--panel-3); }
+  .btn.sm { padding: 5px 11px; font-size: 12.5px; border-radius: 7px; }
+  .btn.primary-soft { background: var(--accent-bg); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
+  .btn.primary-soft:hover:not(:disabled) { filter: brightness(1.08); }
+  .btn.danger-soft { background: var(--bad-bg); border-color: var(--bad-line); color: var(--bad); font-weight: 600; }
+  .btn.ok-soft { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); font-weight: 600; }
+  .btn:disabled { opacity: .48; cursor: default; }
+
   .pill { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12.5px; color: var(--muted); }
-  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+  .pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); flex: none; }
   .pill.ok { color: var(--ok); } .pill.ok::before { background: var(--ok); }
   .pill.bad { color: var(--bad); } .pill.bad::before { background: var(--bad); }
-  .pill.warn { color: var(--accent); } .pill.warn::before { background: var(--accent); }
+  .pill.warn { color: var(--warn); } .pill.warn::before { background: var(--warn); }
   .pill.wait::before { background: var(--info); animation: blink 1s infinite; }
   @keyframes blink { 50% { opacity: .25; } }
-  .files { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 0; }
-  .file { font: 12px/1.4 "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; color: var(--muted); background: var(--bg);
-    border: 1px dashed var(--line-2); border-radius: 6px; padding: 3px 8px; }
+
+  /* Compact source firmware bar */
+  .src-bar {
+    display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 11px; padding: 10px 16px; margin-bottom: 14px;
+  }
+  .src-bar.need { border-color: var(--warn-line); background: var(--warn-bg); }
+  .src-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .src-top .pill { margin-top: 0; flex: 1; min-width: 200px; }
+  .src-path { font: 12px "Cascadia Mono", Consolas, monospace; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 320px; }
+  .src-edit { margin-top: 10px; }
+
+  /* Drive Picker Grid */
+  .drive-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px;
+  }
+  .drive-card {
+    position: relative; display: flex; align-items: flex-start; gap: 11px;
+    background: var(--bg); border: 1.5px solid var(--line); border-radius: 11px;
+    padding: 12px 14px; cursor: pointer; text-align: left;
+    transition: border-color .15s, background .15s, transform .1s;
+  }
+  .drive-card:hover { border-color: var(--line-2); background: var(--panel-2); }
+  .drive-card.selected {
+    border-color: var(--accent); background: var(--accent-bg);
+    box-shadow: 0 0 0 1px var(--accent-line);
+  }
+  .drive-card.custom { border-style: dashed; }
+  .drive-card.custom.selected { border-style: solid; }
+  .drive-icon {
+    width: 34px; height: 34px; border-radius: 9px; flex: none;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
+  }
+  .drive-card.selected .drive-icon { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .drive-info { flex: 1; min-width: 0; }
+  .drive-name { font-weight: 650; font-size: 13.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .drive-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .drive-tags { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+  .dtag {
+    font: 11px "Cascadia Mono", Consolas, monospace; padding: 1px 6px; border-radius: 5px;
+    background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
+  }
+  .dtag.z30 { color: var(--accent); border-color: var(--accent-line); background: var(--accent-bg); }
+  .dtag.ldr { color: var(--ok); border-color: var(--ok-line); background: var(--ok-bg); }
+  .drive-empty {
+    grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    flex-wrap: wrap; background: var(--bg); border: 1px dashed var(--line-2); border-radius: 10px;
+    padding: 12px 15px; color: var(--muted); font-size: 13px;
+  }
+  .manual-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+
+  /* Compatibility Verdict Banner (Step 2) */
+  .verdict {
+    border-radius: var(--radius); border: 1.5px solid var(--line); padding: 18px 20px;
+    background: var(--panel); transition: border-color .2s, background .2s;
+  }
+  .verdict.match { border-color: var(--ok-line); background: linear-gradient(135deg, var(--ok-bg), var(--panel) 65%); }
+  .verdict.mismatch { border-color: var(--bad-line); background: linear-gradient(135deg, var(--bad-bg), var(--panel) 65%); }
+  .verdict.unknown { border-color: var(--warn-line); background: linear-gradient(135deg, var(--warn-bg), var(--panel) 65%); }
+  .verdict.present, .verdict.missing { border-color: var(--info-line); background: linear-gradient(135deg, var(--info-bg), var(--panel) 65%); }
+  .verdict-top { display: flex; align-items: flex-start; gap: 14px; }
+  .verdict-ico {
+    width: 38px; height: 38px; border-radius: 11px; flex: none;
+    display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: 800;
+  }
+  .verdict.match .verdict-ico { background: var(--ok-bg); border: 1px solid var(--ok-line); color: var(--ok); }
+  .verdict.mismatch .verdict-ico { background: var(--bad-bg); border: 1px solid var(--bad-line); color: var(--bad); }
+  .verdict.unknown .verdict-ico { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn); }
+  .verdict.present .verdict-ico, .verdict.missing .verdict-ico { background: var(--info-bg); border: 1px solid var(--info-line); color: var(--info); }
+  .verdict-body { flex: 1; min-width: 0; }
+  .verdict-title { font-size: 15.5px; font-weight: 700; margin: 0 0 4px; }
+  .verdict.match .verdict-title { color: var(--ok); }
+  .verdict.mismatch .verdict-title { color: var(--bad); }
+  .verdict.unknown .verdict-title { color: var(--warn); }
+  .verdict.present .verdict-title, .verdict.missing .verdict-title { color: var(--info); }
+  .verdict-desc { color: var(--text); font-size: 13.5px; opacity: .92; margin: 0; }
+  .verdict-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .meta-chip {
+    font: 12px "Cascadia Mono", Consolas, monospace; color: var(--muted);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 4px 9px;
+  }
+  .meta-chip b { color: var(--text); font-weight: 600; }
+  .diff-row {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px;
+    background: var(--bg); border: 1px solid var(--bad-line); border-radius: 10px; padding: 10px 14px;
+    font: 12.5px "Cascadia Mono", Consolas, monospace;
+  }
+  .diff-col { display: flex; flex-direction: column; gap: 2px; }
+  .diff-col span { font-family: inherit; font-size: 11px; color: var(--muted); }
+  .diff-col.old b { color: var(--bad); }
+  .diff-col.new b { color: var(--ok); }
+  .diff-arrow { color: var(--faint); font-size: 16px; padding: 0 4px; }
+  .verdict-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; align-items: center; }
+
+  /* Firmware Update Mini-Steps */
+  .guide-steps {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 10px;
+    margin: 12px 0 14px;
+  }
+  .gstep {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px;
+  }
+  .gstep-n {
+    display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px;
+    border-radius: 50%; background: var(--accent-bg); color: var(--accent); font-size: 11px; font-weight: 700;
+    margin-bottom: 6px;
+  }
+  .gstep-t { font-size: 12.5px; color: var(--text); line-height: 1.45; }
+
+  /* Feature selector */
+  .files { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 0; }
+  .file {
+    font: 12px/1.4 "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+    color: var(--muted); background: var(--bg); border: 1px dashed var(--line-2); border-radius: 7px; padding: 4px 9px;
+  }
   .file em { font-style: normal; color: var(--text); }
-  .actions { display: flex; justify-content: flex-end; margin-top: 16px; }
   .note { margin-top: 10px; color: var(--muted); font-size: 12.5px; }
   .note.bad { color: var(--bad); }
 
-  .everything { display: flex; align-items: center; gap: 14px; background: var(--bg); border: 1px solid var(--line);
-    border-radius: 10px; padding: 12px 14px; margin: 16px 0 8px; cursor: pointer; }
-  .everything.on { border-color: var(--accent); }
-  .everything .t { flex: 1; font-weight: 600; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
-  .feat { display: flex; gap: 10px; align-items: flex-start; background: var(--bg);
-    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer; }
+  .everything {
+    display: flex; align-items: center; gap: 14px; background: var(--bg); border: 1.5px solid var(--line);
+    border-radius: 11px; padding: 13px 15px; margin: 14px 0 10px; cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .everything.on { border-color: var(--accent); background: var(--accent-bg); }
+  .everything .t { flex: 1; }
+  .everything .t b { display: block; font-weight: 650; font-size: 14px; }
+  .everything .t span { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .feat-toggle-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(205px, 1fr)); gap: 8px; }
+  .grid.collapsed { display: none; }
+  .feat {
+    display: flex; gap: 10px; align-items: flex-start; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: pointer;
+    transition: border-color .15s;
+  }
   .feat:hover { border-color: var(--line-2); }
-  .feat.locked { cursor: default; }
+  .feat.locked { cursor: default; opacity: .78; }
   .feat .t { flex: 1; min-width: 0; }
-  .feat b { display: block; font-weight: 600; font-size: 13.5px; }
-  .feat code { font: 11.5px "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; color: var(--faint); }
-  .sw { flex: none; width: 34px; height: 20px; border-radius: 20px; background: var(--line-2); position: relative;
-    transition: background .15s; margin-top: 1px; }
-  .sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%;
-    background: var(--muted); transition: transform .15s, background .15s; }
+  .feat b { display: block; font-weight: 600; font-size: 13px; }
+  .feat code { font: 11px "Cascadia Mono", Consolas, monospace; color: var(--faint); }
+  .sw {
+    flex: none; width: 34px; height: 20px; border-radius: 20px; background: var(--line-2); position: relative;
+    transition: background .15s; margin-top: 1px;
+  }
+  .sw::after {
+    content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%;
+    background: var(--muted); transition: transform .15s, background .15s;
+  }
   .on > .sw { background: var(--accent); }
   .on > .sw::after { transform: translateX(14px); background: var(--accent-ink); }
   .locked.on > .sw { background: var(--locked); }
-  .summary { margin-top: 12px; color: var(--muted); font-size: 12.5px; }
+  .summary { margin-top: 10px; color: var(--muted); font-size: 12.5px; }
   .summary.bad { color: var(--bad); }
-  .tip { position: fixed; z-index: 10; max-width: 360px; background: var(--tip); border: 1px solid var(--line-2);
-    border-radius: 9px; padding: 9px 11px; font-size: 12.5px; color: var(--text); pointer-events: none;
-    box-shadow: 0 8px 24px rgba(0,0,0,.18); display: none; }
 
-  .result { display: none; border-radius: 10px; border: 1px solid var(--line); padding: 14px 16px; margin-top: 14px;
-    user-select: text; background: var(--bg); }
+  .tip {
+    position: fixed; z-index: 20; max-width: 360px; background: var(--tip); border: 1px solid var(--line-2);
+    border-radius: 9px; padding: 9px 11px; font-size: 12.5px; color: var(--text); pointer-events: none;
+    box-shadow: var(--shadow); display: none;
+  }
+
+  /* Result panels */
+  .result {
+    display: none; border-radius: 11px; border: 1.5px solid var(--line); padding: 15px 17px; margin-top: 14px;
+    user-select: text; background: var(--bg);
+  }
   .result.ok { display: block; border-color: var(--ok-line); }
   .result.bad { display: block; border-color: var(--bad-line); }
-  .result h3 { margin: 0; font-size: 14px; flex: 1; }
+  .result h3 { margin: 0; font-size: 14.5px; flex: 1; }
   .result.ok h3 { color: var(--ok); } .result.bad h3 { color: var(--bad); }
-  .result .top { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
-  .result .kv { font: 12px/1.7 "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; color: var(--muted); word-break: break-all; }
+  .result .top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .result .kv {
+    font: 12px/1.65 "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+    color: var(--muted); word-break: break-all;
+  }
   .result ol { margin: 10px 0 0; padding-left: 20px; }
-  .result li { margin: 3px 0; }
+  .result li { margin: 4px 0; }
+  .result-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 
-  .go { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 9px; padding: 10px 22px;
-    font-weight: 650; cursor: pointer; white-space: nowrap; min-width: 168px; }
-  .go:hover { filter: brightness(1.06); }
-  .go:disabled { filter: none; opacity: .55; cursor: default; }
-  .go.busy { opacity: 1 !important; background: repeating-linear-gradient(-45deg, var(--accent) 0 10px, var(--stripe) 10px 20px);
-    background-size: 28px 28px; animation: slide .6s linear infinite; }
+  /* Primary action button */
+  .go {
+    background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 10px; padding: 10px 24px;
+    font-weight: 700; cursor: pointer; white-space: nowrap; min-width: 176px;
+    transition: filter .15s, transform .08s;
+  }
+  .go:hover:not(:disabled) { filter: brightness(1.06); }
+  .go:active:not(:disabled) { transform: translateY(1px); }
+  .go:disabled { filter: none; opacity: .52; cursor: default; }
+  .go.busy {
+    opacity: 1 !important;
+    background: repeating-linear-gradient(-45deg, var(--accent) 0 10px, var(--stripe) 10px 20px);
+    background-size: 28px 28px; animation: slide .6s linear infinite;
+  }
   @keyframes slide { to { background-position: 28px 0; } }
-  .dropzone { border: 1.5px dashed var(--line-2); border-radius: 10px; background: var(--bg); padding: 18px 16px;
-    text-align: center; cursor: pointer; transition: border-color .15s, background .15s; }
+
+  .ctrl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+  .ctrl-bar .spacer { flex: 1; }
+  .toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; }
+  .toggle input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+
+  /* LUT & Sound tabs */
+  .dropzone {
+    border: 1.5px dashed var(--line-2); border-radius: 11px; background: var(--bg); padding: 18px 16px;
+    text-align: center; cursor: pointer; transition: border-color .15s, background .15s;
+  }
   .dropzone:hover, .dropzone.drag { border-color: var(--accent); background: var(--panel-2); }
   .dropzone .dz-title { font-weight: 600; font-size: 14px; }
   .dropzone .dz-sub { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
   .examples { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
   .examples span { color: var(--muted); font-size: 12.5px; }
-  .btn.sm { padding: 5px 11px; font-size: 12.5px; border-radius: 7px; }
-  .wave-wrap { position: relative; background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
-    overflow: hidden; height: 136px; margin-bottom: 12px; }
+  .wave-wrap {
+    position: relative; background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+    overflow: hidden; height: 136px; margin-bottom: 12px;
+  }
   .wave-wrap canvas { display: block; width: 100%; height: 100%; cursor: ew-resize; touch-action: none; }
-  .wave-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    color: var(--faint); font-size: 13px; pointer-events: none; }
-  .ctrl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
-  .ctrl-bar .spacer { flex: 1; }
-  .mono-stat { font: 12px/1.4 "Cascadia Mono", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
-    color: var(--muted); }
+  .wave-empty {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--faint); font-size: 13px; pointer-events: none;
+  }
+  .mono-stat { font: 12px/1.4 "Cascadia Mono", Consolas, monospace; color: var(--muted); }
   .mono-stat b { color: var(--text); font-weight: 600; }
   .mono-stat .warn { color: var(--bad); }
-  .toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer; }
-  .toggle input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
   .slider-wrap { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
   .slider-wrap input[type=range] { width: 120px; accent-color: var(--accent); cursor: pointer; }
   .slider-wrap code { font: 12px "Cascadia Mono", Consolas, monospace; color: var(--text); min-width: 46px; }
   .slots { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 10px; }
-  .slot-btn { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 8px 13px;
-    cursor: pointer; font: 12.5px "Cascadia Mono", Consolas, monospace; color: var(--muted); transition: border-color .15s; }
+  .slots.lut-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+  .slot-btn {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px;
+    cursor: pointer; font: 12px "Cascadia Mono", Consolas, monospace; color: var(--muted);
+    transition: border-color .15s, background .15s; text-align: left;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
   .slot-btn:hover { border-color: var(--faint); color: var(--text); }
-  .slot-btn.active { border-color: var(--accent); color: var(--text); background: var(--panel-2); font-weight: 600; }
-  .btn:disabled { opacity: .48; cursor: default; }
-  .src-bar { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line);
-    border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; }
-  .src-bar .pill { margin-top: 0; flex: 1; }
-  .src-edit { margin-top: 10px; }
-  .fold-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 22px; }
-  .fold-head { display: flex; align-items: center; gap: 10px; cursor: pointer; }
-  .fold-head h2 { margin: 0; font-size: 15px; font-weight: 600; flex: 1; }
-  .fold-badge { font-size: 11.5px; color: var(--muted); background: var(--bg); border: 1px solid var(--line);
-    border-radius: 999px; padding: 2px 9px; }
-  .fold-chev { color: var(--muted); font-size: 12px; transition: transform .15s; }
-  .fold-card.open .fold-chev { transform: rotate(90deg); }
-  .fold-body { display: none; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
-  .fold-card.open .fold-body { display: block; }
-  .fold-card.attention { border-color: var(--bad); }
-  .status-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-  .status-line .pill { margin-top: 0; }
-  .update-bar { display: none; background: var(--panel); border: 1px solid var(--accent); border-radius: 10px;
-    padding: 12px 16px; margin-bottom: 14px; }
+  .slot-btn.active { border-color: var(--accent); color: var(--text); background: var(--accent-bg); font-weight: 650; }
+  .slot-btn.filled { color: var(--text); border-color: var(--line-2); }
+
+  /* Update bar */
+  .update-bar {
+    display: none; background: var(--panel); border: 1px solid var(--accent-line); border-radius: 11px;
+    padding: 12px 16px; margin-bottom: 14px;
+  }
   .update-bar.show { display: block; }
   .update-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .update-top b { color: var(--accent); font-size: 13.5px; }
   .update-top .meta { color: var(--muted); font-size: 12px; flex: 1; min-width: 140px; }
   .update-bar select { background: var(--bg); border: 1px solid var(--line-2); border-radius: 7px; padding: 4px 8px; font-size: 12px; }
   .update-notes { margin-top: 8px; color: var(--muted); font-size: 12px; white-space: pre-wrap; max-height: 76px; overflow: auto; }
+
+  .hidden { display: none !important; }
   ::-webkit-scrollbar { width: 10px; } ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 10px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div class="tabs" role="tablist">
-      <button class="tab active" id="tabBtnFirmware" data-tab="firmware" data-t="tab_firmware"></button>
-      <button class="tab" id="tabBtnLut" data-tab="lut" data-t="tab_lut"></button>
-      <button class="tab" id="tabBtnSound" data-tab="sound" data-t="tab_sound"></button>
+    <div class="header-left">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Wonder Lantern Z30</span>
+        <span class="ver-tag" id="appVersion"></span>
+      </div>
+      <div class="tabs" role="tablist">
+        <button class="tab active" id="tabBtnFirmware" data-tab="firmware" data-t="tab_firmware"></button>
+        <button class="tab" id="tabBtnLut" data-tab="lut" data-t="tab_lut"></button>
+        <button class="tab" id="tabBtnSound" data-tab="sound" data-t="tab_sound"></button>
+      </div>
     </div>
     <div class="header-right">
       <button class="ghost" id="btnCheckUpdate" data-t="check_update"></button>
@@ -196,11 +440,23 @@
     <div class="update-notes" id="updateNotes"></div>
   </div>
 
+  <!-- ================= FIRMWARE & CARD WORKFLOW TAB ================= -->
   <div class="tabpanel active" id="tabFirmware">
-  <section class="src-bar" id="sourceSection">
-    <div style="flex:1;min-width:0">
-      <div style="display:flex;align-items:center;gap:10px">
+
+    <!-- 3-step guided progress bar -->
+    <div class="stepper" id="stepper">
+      <div class="step-item active" id="stepInd1"><span class="step-num">1</span><span data-t="step1_label"></span></div>
+      <div class="step-sep"></div>
+      <div class="step-item" id="stepInd2"><span class="step-num">2</span><span data-t="step2_label"></span></div>
+      <div class="step-sep"></div>
+      <div class="step-item" id="stepInd3"><span class="step-num">3</span><span id="stepInd3Text" data-t="step3_label_default"></span></div>
+    </div>
+
+    <!-- Compact Stock Firmware Bar -->
+    <section class="src-bar" id="sourceSection">
+      <div class="src-top">
         <div class="pill" id="sourceState"></div>
+        <span class="src-path" id="sourcePathLabel"></span>
         <button class="btn sm" id="toggleSourceEdit" data-t="change_source"></button>
       </div>
       <div class="src-edit" id="sourceEditBox">
@@ -210,184 +466,214 @@
           <button class="btn" id="pickSource" data-t="browse"></button>
         </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="card">
-    <div class="head"><h2 data-t="patch"></h2></div>
-    <div class="row">
-      <label data-t="sd_drive"></label>
-      <select id="patchDrive"></select>
-      <button class="btn" id="refreshPatchDrives" data-t="refresh"></button>
-    </div>
-    <div class="row" id="patchManualRow">
-      <label data-t="out_folder"></label>
-      <input id="patchOut" spellcheck="false">
-      <button class="btn" data-pick="patchOut" data-t="browse"></button>
-    </div>
-    <div class="files"><span class="file">→ <em id="patchFileTarget">Z30/WL.PATCH</em></span></div>
-    <div class="status-line">
-      <div class="pill" id="cardLoaderState"></div>
-      <button class="btn sm" id="jumpToLoader" data-t="open_loader_panel" style="display:none"></button>
-    </div>
-    <div class="note" id="patchFor"></div>
-    <div class="everything" id="everything"><div class="t" id="fullTitle"></div><div class="sw"></div></div>
-    <div class="grid" id="grid"></div>
-    <div class="summary" id="summary"></div>
-    <div class="ctrl-bar">
-      <label class="toggle"><input type="checkbox" id="patchOverwrite"><span data-t="allow_overwrite"></span></label>
-      <label class="toggle"><input type="checkbox" id="patchCheckLoader" checked><span data-t="check_loader_ver"></span></label>
-      <span class="spacer"></span>
-      <button class="go" id="goPatch"></button>
-    </div>
-    <div class="result" id="resultPatch"></div>
-  </section>
+    <!-- STEP 1: Guided Drive Selection -->
+    <section class="card accent-ring" id="stepDriveCard">
+      <div class="head">
+        <span class="n">01</span>
+        <h2 data-t="drive_step_title"></h2>
+        <button class="btn sm" id="refreshDrivesBtn" data-t="refresh"></button>
+      </div>
+      <div class="sub-desc" data-t="drive_step_desc"></div>
+      <div class="drive-grid" id="driveGrid"></div>
+      <div class="manual-box hidden" id="manualFolderBox">
+        <div class="row">
+          <label data-t="out_folder"></label>
+          <input id="targetOut" spellcheck="false">
+          <button class="btn" id="pickTargetOut" data-t="browse"></button>
+        </div>
+      </div>
+    </section>
 
-  <section class="fold-card" id="loaderCard">
-    <div class="fold-head" id="loaderToggle">
-      <span class="fold-chev">▶</span>
-      <h2 data-t="loader"></h2>
-      <span class="fold-badge" data-t="loader_badge"></span>
-    </div>
-    <div class="fold-body">
-      <div class="row">
-        <label data-t="sd_drive"></label>
-        <select id="loaderDrive"></select>
-        <button class="btn" id="refreshLoaderDrives" data-t="refresh"></button>
+    <!-- STEP 2: Card Loader Compatibility Diagnosis -->
+    <section class="hidden" id="stepCheckSection">
+      <div class="verdict" id="verdictBox">
+        <div class="verdict-top">
+          <div class="verdict-ico" id="verdictIcon">?</div>
+          <div class="verdict-body">
+            <h3 class="verdict-title" id="verdictTitle"></h3>
+            <p class="verdict-desc" id="verdictDesc"></p>
+            <div class="diff-row hidden" id="verdictDiff"></div>
+            <div class="verdict-meta" id="verdictMeta"></div>
+            <div class="verdict-actions" id="verdictActions"></div>
+          </div>
+        </div>
       </div>
-      <div class="row" id="loaderManualRow">
-        <label data-t="out_folder"></label>
-        <input id="loaderOut" spellcheck="false">
-        <button class="btn" data-pick="loaderOut" data-t="browse"></button>
+    </section>
+
+    <!-- STEP 3A: Build Card File (Compatible / Direct Patch Mode) -->
+    <section class="card ok-ring hidden" id="cardBuildPanel">
+      <div class="head">
+        <span class="n">03</span>
+        <h2 data-t="patch_panel_title"></h2>
+        <span class="badge ok hidden" id="noUpdateBadge" data-t="no_fw_update_badge"></span>
       </div>
-      <div class="files"><span class="file">→ <em id="loaderFile1">EG209020.BIN</em></span><span class="file">→ <em id="loaderFile2">EG209020.json</em></span><span class="file">→ <em id="loaderFile3">Z30/WL-LOADER.JSON</em></span></div>
-      <div class="note" data-t="loader_once"></div>
+      <div class="files"><span class="file">→ <em id="patchFileTarget">Z30/WL.PATCH</em></span></div>
+      <div class="note" id="patchFor"></div>
+
+      <div class="everything" id="everything">
+        <div class="t">
+          <b id="fullTitle"></b>
+          <span id="fullSub"></span>
+        </div>
+        <div class="sw"></div>
+      </div>
+      <div class="feat-toggle-bar">
+        <div class="summary" id="summary"></div>
+        <button class="btn sm" id="toggleFeatGrid"></button>
+      </div>
+      <div class="grid collapsed" id="grid"></div>
+
+      <div class="ctrl-bar">
+        <label class="toggle"><input type="checkbox" id="patchOverwrite"><span data-t="allow_overwrite"></span></label>
+        <label class="toggle"><input type="checkbox" id="patchCheckLoader" checked><span data-t="check_loader_ver"></span></label>
+        <span class="spacer"></span>
+        <button class="go" id="goPatch"></button>
+      </div>
+      <div class="result" id="resultPatch"></div>
+    </section>
+
+    <!-- STEP 3B: Build Loader Firmware (Incompatible / First-time Setup Mode) -->
+    <section class="card bad-ring hidden" id="loaderBuildPanel">
+      <div class="head">
+        <span class="n">03</span>
+        <h2 data-t="loader_panel_title"></h2>
+        <span class="badge bad" id="loaderNeedBadge"></span>
+      </div>
+      <div class="sub-desc" id="loaderPanelDesc"></div>
+
+      <div class="guide-steps" id="fwGuideSteps"></div>
+
+      <div class="files">
+        <span class="file">→ <em id="loaderFile1">EG209020.BIN</em></span>
+        <span class="file">→ <em id="loaderFile2">EG209020.json</em></span>
+        <span class="file">→ <em id="loaderFile3">Z30/WL-LOADER.JSON</em></span>
+      </div>
+
       <div class="ctrl-bar">
         <label class="toggle"><input type="checkbox" id="loaderOverwrite"><span data-t="allow_overwrite"></span></label>
         <span class="spacer"></span>
         <button class="go" id="goLoader"></button>
       </div>
       <div class="result" id="resultLoader"></div>
-    </div>
-  </section>
+    </section>
+
   </div>
 
+  <!-- ================= LUT CONVERTER TAB ================= -->
   <div class="tabpanel" id="tabLut">
-  <section class="card">
-    <div class="head"><span class="n">01</span><h2 data-t="lut_pick"></h2></div>
-    <div class="row">
-      <label data-t="lut_file"></label>
-      <input id="cubePath" spellcheck="false">
-      <button class="btn" id="pickCube" data-t="browse"></button>
-    </div>
-    <div class="row">
-      <label data-t="lut_title"></label>
-      <input id="lutTitle" maxlength="32" spellcheck="false">
-    </div>
-    <div class="pill" id="cubeState"></div>
-    <div class="note" data-t="lut_pick_note"></div>
-  </section>
+    <section class="card">
+      <div class="head"><span class="n">01</span><h2 data-t="lut_pick"></h2></div>
+      <div class="row">
+        <label data-t="lut_file"></label>
+        <input id="cubePath" spellcheck="false">
+        <button class="btn" id="pickCube" data-t="browse"></button>
+      </div>
+      <div class="row">
+        <label data-t="lut_title"></label>
+        <input id="lutTitle" maxlength="32" spellcheck="false">
+      </div>
+      <div class="pill" id="cubeState"></div>
+      <div class="note" data-t="lut_pick_note"></div>
+    </section>
 
-  <section class="card">
-    <div class="head"><span class="n">02</span><h2 data-t="lut_export"></h2></div>
-    <div class="row">
-      <label data-t="sd_drive"></label>
-      <select id="lutDrive"></select>
-      <button class="btn" id="refreshLutDrives" data-t="refresh"></button>
-    </div>
-    <div class="row" id="lutManualRow">
-      <label data-t="out_folder"></label>
-      <input id="lutOut" spellcheck="false">
-      <button class="btn" data-pick="lutOut" data-t="browse"></button>
-    </div>
-    <div class="slots" id="lutSlots">
-      <button class="slot-btn active" data-lut-slot="1">LUT 1</button>
-      <button class="slot-btn" data-lut-slot="2">LUT 2</button>
-      <button class="slot-btn" data-lut-slot="3">LUT 3</button>
-      <button class="slot-btn" data-lut-slot="4">LUT 4</button>
-    </div>
-    <div class="files"><span class="file">→ <em id="lutTargetRel">Z30/LUT/LUT1.YF4</em></span></div>
-    <div class="ctrl-bar">
-      <label class="toggle"><input type="checkbox" id="lutOverwrite" checked><span data-t="allow_overwrite"></span></label>
-      <span class="spacer"></span>
-      <button class="go" id="goLut" disabled></button>
-    </div>
-    <div class="result" id="resultLut"></div>
-  </section>
+    <section class="card">
+      <div class="head"><span class="n">02</span><h2 data-t="lut_export"></h2></div>
+      <div class="row">
+        <label data-t="sd_drive"></label>
+        <select id="lutDrive"></select>
+        <button class="btn" id="refreshLutDrives" data-t="refresh"></button>
+      </div>
+      <div class="row" id="lutManualRow">
+        <label data-t="out_folder"></label>
+        <input id="lutOut" spellcheck="false">
+        <button class="btn" data-pick="lutOut" data-t="browse"></button>
+      </div>
+      <div class="slots lut-grid" id="lutSlots"></div>
+      <div class="files"><span class="file">→ <em id="lutTargetRel">Z30/LUT/LUT01.YF4</em></span></div>
+      <div class="ctrl-bar">
+        <label class="toggle"><input type="checkbox" id="lutOverwrite" checked><span data-t="allow_overwrite"></span></label>
+        <span class="spacer"></span>
+        <button class="go" id="goLut" disabled></button>
+      </div>
+      <div class="result" id="resultLut"></div>
+    </section>
   </div>
 
+  <!-- ================= SHUTTER SOUND TAB ================= -->
   <div class="tabpanel" id="tabSound">
-  <section class="card">
-    <div class="head"><span class="n">01</span><h2 data-t="snd_pick"></h2></div>
-    <input type="file" id="audioFile" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.opus,.webm" hidden>
-    <div class="dropzone" id="dropzone">
-      <div class="dz-title" data-t="snd_drop_title"></div>
-      <div class="dz-sub" data-t="snd_drop_sub"></div>
-    </div>
-    <div class="examples">
-      <span data-t="snd_examples"></span>
-      <button class="btn sm" data-ex="1" data-t="snd_ex1"></button>
-      <button class="btn sm" data-ex="2" data-t="snd_ex2"></button>
-      <button class="btn sm" data-ex="3" data-t="snd_ex3"></button>
-      <button class="btn sm" data-ex="4" data-t="snd_ex4"></button>
-    </div>
-    <div class="pill" id="soundSourceState"></div>
-  </section>
+    <section class="card">
+      <div class="head"><span class="n">01</span><h2 data-t="snd_pick"></h2></div>
+      <input type="file" id="audioFile" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.opus,.webm" hidden>
+      <div class="dropzone" id="dropzone">
+        <div class="dz-title" data-t="snd_drop_title"></div>
+        <div class="dz-sub" data-t="snd_drop_sub"></div>
+      </div>
+      <div class="examples">
+        <span data-t="snd_examples"></span>
+        <button class="btn sm" data-ex="1" data-t="snd_ex1"></button>
+        <button class="btn sm" data-ex="2" data-t="snd_ex2"></button>
+        <button class="btn sm" data-ex="3" data-t="snd_ex3"></button>
+        <button class="btn sm" data-ex="4" data-t="snd_ex4"></button>
+      </div>
+      <div class="pill" id="soundSourceState"></div>
+    </section>
 
-  <section class="card">
-    <div class="head"><span class="n">02</span><h2 data-t="snd_edit"></h2></div>
-    <div class="wave-wrap">
-      <canvas id="waveCanvas"></canvas>
-      <div class="wave-empty" id="waveEmpty" data-t="snd_wave_empty"></div>
-    </div>
-    <div class="ctrl-bar">
-      <button class="btn sm" id="btnAutoTrim" data-t="snd_autotrim" disabled></button>
-      <button class="btn sm" id="btnResetRange" data-t="snd_reset" disabled></button>
-      <span class="spacer"></span>
-      <span class="mono-stat" id="soundStats"></span>
-    </div>
-    <div class="ctrl-bar">
-      <label class="toggle"><input type="checkbox" id="sndNorm" checked><span data-t="snd_norm"></span></label>
-      <label class="toggle"><input type="checkbox" id="sndFade" checked><span data-t="snd_fade"></span></label>
-      <label class="slider-wrap">
-        <span data-t="snd_gain"></span>
-        <input type="range" id="sndGain" min="-12" max="12" step="0.5" value="0">
-        <code id="sndGainVal">0 dB</code>
-      </label>
-      <span class="spacer"></span>
-      <button class="btn sm" id="btnPlay8k" data-t="snd_play8k" disabled></button>
-      <button class="btn sm" id="btnPlayOrig" data-t="snd_playorig" disabled></button>
-    </div>
-    <div class="note" data-t="snd_edit_note"></div>
-  </section>
+    <section class="card">
+      <div class="head"><span class="n">02</span><h2 data-t="snd_edit"></h2></div>
+      <div class="wave-wrap">
+        <canvas id="waveCanvas"></canvas>
+        <div class="wave-empty" id="waveEmpty" data-t="snd_wave_empty"></div>
+      </div>
+      <div class="ctrl-bar">
+        <button class="btn sm" id="btnAutoTrim" data-t="snd_autotrim" disabled></button>
+        <button class="btn sm" id="btnResetRange" data-t="snd_reset" disabled></button>
+        <span class="spacer"></span>
+        <span class="mono-stat" id="soundStats"></span>
+      </div>
+      <div class="ctrl-bar">
+        <label class="toggle"><input type="checkbox" id="sndNorm" checked><span data-t="snd_norm"></span></label>
+        <label class="toggle"><input type="checkbox" id="sndFade" checked><span data-t="snd_fade"></span></label>
+        <label class="slider-wrap">
+          <span data-t="snd_gain"></span>
+          <input type="range" id="sndGain" min="-12" max="12" step="0.5" value="0">
+          <code id="sndGainVal">0 dB</code>
+        </label>
+        <span class="spacer"></span>
+        <button class="btn sm" id="btnPlay8k" data-t="snd_play8k" disabled></button>
+        <button class="btn sm" id="btnPlayOrig" data-t="snd_playorig" disabled></button>
+      </div>
+      <div class="note" data-t="snd_edit_note"></div>
+    </section>
 
-  <section class="card">
-    <div class="head"><span class="n">03</span><h2 data-t="snd_export"></h2></div>
-    <div class="row">
-      <label data-t="sd_drive"></label>
-      <select id="soundDrive"></select>
-      <button class="btn" id="refreshSoundDrives" data-t="refresh"></button>
-    </div>
-    <div class="row" id="soundManualRow">
-      <label data-t="out_folder"></label>
-      <input id="soundOut" spellcheck="false">
-      <button class="btn" data-pick="soundOut" data-t="browse"></button>
-    </div>
-    <div class="slots" id="soundSlots">
-      <button class="slot-btn active" data-slot="root">SHUTTER.WAV</button>
-      <button class="slot-btn" data-slot="1">SHUTTER/1.WAV</button>
-      <button class="slot-btn" data-slot="2">SHUTTER/2.WAV</button>
-      <button class="slot-btn" data-slot="3">SHUTTER/3.WAV</button>
-      <button class="slot-btn" data-slot="4">SHUTTER/4.WAV</button>
-    </div>
-    <div class="files"><span class="file">→ <em id="soundTargetRel">SHUTTER.WAV</em></span></div>
-    <div class="ctrl-bar">
-      <label class="toggle"><input type="checkbox" id="sndOverwrite"><span data-t="snd_overwrite"></span></label>
-      <span class="spacer"></span>
-      <button class="go" id="goSound" disabled></button>
-    </div>
-    <div class="result" id="resultSound"></div>
-  </section>
+    <section class="card">
+      <div class="head"><span class="n">03</span><h2 data-t="snd_export"></h2></div>
+      <div class="row">
+        <label data-t="sd_drive"></label>
+        <select id="soundDrive"></select>
+        <button class="btn" id="refreshSoundDrives" data-t="refresh"></button>
+      </div>
+      <div class="row" id="soundManualRow">
+        <label data-t="out_folder"></label>
+        <input id="soundOut" spellcheck="false">
+        <button class="btn" data-pick="soundOut" data-t="browse"></button>
+      </div>
+      <div class="slots" id="soundSlots">
+        <button class="slot-btn active" data-slot="root">SHUTTER.WAV</button>
+        <button class="slot-btn" data-slot="1">SHUTTER/1.WAV</button>
+        <button class="slot-btn" data-slot="2">SHUTTER/2.WAV</button>
+        <button class="slot-btn" data-slot="3">SHUTTER/3.WAV</button>
+        <button class="slot-btn" data-slot="4">SHUTTER/4.WAV</button>
+      </div>
+      <div class="files"><span class="file">→ <em id="soundTargetRel">SHUTTER.WAV</em></span></div>
+      <div class="ctrl-bar">
+        <label class="toggle"><input type="checkbox" id="sndOverwrite"><span data-t="snd_overwrite"></span></label>
+        <span class="spacer"></span>
+        <button class="go" id="goSound" disabled></button>
+      </div>
+      <div class="result" id="resultSound"></div>
+    </section>
   </div>
 </div>
 <div class="tip" id="tip"></div>
@@ -395,25 +681,113 @@
 <script>
 const TEXT = {
   zh: {
-    tab_firmware: '固件打包', tab_lut: 'LUT 转换器', tab_sound: '快门音频',
-    switch: 'English', theme_auto: '主题：跟随系统', theme_light: '主题：浅色', theme_dark: '主题：深色',
+    tab_firmware: '固件与卡文件', tab_lut: 'LUT 转换器', tab_sound: '快门音频',
+    switch: 'English', theme_auto: '主题：自动', theme_light: '主题：浅色', theme_dark: '主题：深色',
     source: '原厂固件', browse: '浏览…', refresh: '刷新盘符', change_source: '更换固件',
     check_update: '检查更新', checking_update: '检测中…', up_to_date: '已是最新 ({v})',
     update_found: '发现新版本 {latest}', update_meta: '当前 {cur} · 发布于 {date} · 源：{src}',
     dl_mirror: '大陆镜像下载', dl_github: 'GitHub 下载', update_err: '检查更新失败：{d}',
-    loader_badge: '仅首次安装或升级时使用', open_loader_panel: '展开加载器安装',
+
+    step1_label: '选择盘符', step2_label: '校验加载器版本',
+    step3_label_default: '构建固件 / 卡文件', step3_label_patch: '构建卡文件', step3_label_loader: '构建固件并更新',
+
+    drive_step_title: '选择存储卡盘符',
+    drive_step_desc: '请先选择相机存储卡盘符，程序将自动读取卡内的加载器版本信息并判断是否需要更新固件。',
+    drive_no_card: '未检测到可移动存储卡 — 请插入相机 SD 卡后点击「刷新盘符」，或选择右侧的「本地文件夹」离线构建。',
+    drive_local_title: '本地文件夹（离线构建）',
+    drive_local_sub: '不直接写入存储卡，生成到本机目录',
+    drive_tag_loader: '含加载器记录', drive_tag_patch: '已有卡文件',
+    drive_card_hint: '点击检测卡内加载器', drive_card_selected: '已选中',
+
+    verdict_match_title: '卡内加载器版本兼容 · 无需更新固件',
+    verdict_match_desc: '检测到卡内加载器与当前程序构建的卡文件完全兼容。您不需要更新相机固件，直接在下方构建并写入功能卡文件即可。',
+    verdict_mismatch_title: '卡内加载器版本不兼容 · 需要先构建并更新固件',
+    verdict_mismatch_desc: '卡内的加载器版本与新版卡文件不兼容，无法直接使用。请先在下方构建新版加载器固件（EG209020.BIN）并在相机上完成固件更新。',
+    verdict_unknown_title: '未检测到卡内加载器版本信息',
+    verdict_unknown_desc: '该位置未找到 WL.LOG 或 WL-LOADER.JSON。若是首次安装或不确定相机内版本，请先构建固件并刷入相机；若相机已刷过当前版本加载器（如刚格式化存储卡），可直接构建卡文件。',
+    verdict_present_title: '已读取卡内加载器信息 · 请先选择原厂固件',
+    verdict_present_desc: '已读到卡内加载器记录，但尚未校验原厂固件 Z_30_0120.bin，请选择原厂固件以完成兼容性比对。',
+    verdict_missing_title: '新本地输出文件夹',
+    verdict_missing_desc: '该本地目录尚未创建。您可以按需选择先构建加载器固件（首次安装），或直接构建功能卡文件。',
+
+    diff_card_label: '卡内当前加载器', diff_app_label: '当前程序需要',
+    legacy_loader_val: '旧版加载器（无版本字段）',
+    meta_ver: '卡内版本', meta_id: '加载器 ID', meta_src: '检测来源',
+    meta_patch_yes: '卡文件：已有 WL.PATCH', meta_patch_no: '卡文件：未安装',
+    meta_last_load: '上次加载状态',
+
+    btn_recheck: '重新检测',
+    btn_switch_to_loader: '仍需重新构建固件',
+    btn_switch_to_patch: '返回构建卡文件',
+    btn_choose_loader_rec: '构建固件并更新（推荐）',
+    btn_choose_patch_direct: '已刷过当前加载器，直接构建卡文件',
+    btn_pick_source_now: '选择原厂固件 Z_30_0120.bin',
+    btn_after_flash_recheck: '我已更新完固件，重新检测存储卡',
+    btn_also_build_patch: '顺便继续构建卡文件',
+
+    patch_panel_title: '构建功能卡文件（Z30/WL.PATCH）',
+    no_fw_update_badge: '无需更新固件',
+    loader_panel_title: '构建加载器固件（EG209020.BIN）',
+    loader_badge_required: '不兼容 · 必须更新固件',
+    loader_badge_first: '首次安装 / 升级固件',
+    loader_desc_mismatch: '按以下步骤构建并更新加载器固件，更新后即可正常加载新版卡文件：',
+    loader_desc_first: '加载器固件只需刷入相机一次；以后更换功能或升级时，只要版本兼容就只需更新卡文件：',
+    fw_guide_steps: [
+      '点击下方「构建加载器固件」，将 EG209020.BIN 写入存储卡根目录。',
+      '安全弹出存储卡并插回尼康 Z30 相机（保持电量充足）。',
+      '在相机进入「设定菜单 → 固件版本 → 更新」刷入新版加载器。',
+      '更新完成后重新插卡并点击「重新检测」，即可构建功能卡文件。',
+    ],
+    full_sub_on: '已包含全部 {n} 项稳定功能（推荐）',
+    full_sub_off: '已开启自定义模式，请在下方勾选需要的功能',
+    show_feat_grid: '展开功能明细 ▾', hide_feat_grid: '收起功能明细 ▴',
+
     sd_drive: '写入位置', drive_custom: '手动指定本地文件夹…', drive_none: '未检测到存储卡（手动指定本地文件夹）',
     out_folder: '本地文件夹',
     allow_overwrite: '允许覆盖已有文件', check_loader_ver: '写入前校验卡内加载器版本',
-    loader_match: '卡内加载器版本匹配：v{ver}（{id}，来源 {src}）',
-    loader_mismatch_pill: '卡内加载器版本不匹配：卡内 v{cver}（{cid}）≠ 当前程序 v{ever}（{eid}），请先刷入新版加载器 EG',
-    loader_unknown: '卡内未检测到加载器版本记录（来源：{src}）',
-    loader_mismatch: '卡内加载器版本与当前 patch 程序不匹配，已阻止写入：{d}。请先将新版加载器 EG 写入存储卡并在相机刷入。',
+    loader_mismatch: '卡内加载器版本与当前 patch 程序不匹配，已阻止写入：{d}。请先构建新版加载器固件并在相机刷入。',
+
+    for_folder: '将按目标目录中现有的加载器 EG 构建。',
+    for_program: '将按本程序内置的加载器 EG 构建，无需额外加载器文件夹。',
+    for_partial: '该目录里只有 EG209020.BIN 和 EG209020.json 之一，请补齐或更换目录。',
+    built_for_folder: '已按目录内的加载器 EG 构建', built_for_program: '已按本程序的加载器 EG 构建',
+    source_empty: '请选择原版 Z_30_0120.bin（Z30 C 1.20）', source_wait: '正在校验原厂固件…',
+    source_ok: '原厂固件已就绪（Z30 C 1.20）', source_missing: '找不到原厂固件文件',
+    source_bad: '原厂固件不匹配：需要未经修改的原版 Z30 C 1.20 固件',
+    enabled: '已选 {n} 项：{list}', none: '未选择任何功能',
+    go_loader: '构建加载器固件', go_patch: '构建卡文件', go_patch_card: '构建并写入卡文件', building: '正在构建…',
+    need_source: '请先选择通过校验的原版固件。', need_preset: '请至少选择一项功能。',
+    need_folder: '请先选择盘符或指定本地文件夹。',
+    kit_exists: '文件已存在（勾选“允许覆盖已有文件”可替换）：{d}',
+    half_resident: '这个文件夹里只有 EG209020.BIN 和 EG209020.json 之一，请补齐或换一个文件夹。',
+    busy: '已有构建任务在进行。', failed: '构建失败：{d}',
+    done: '构建完成', fail_title: '没有生成文件', open: '打开文件夹',
+    resident_id: '加载器 ID', bytes: '字节',
+    steps_loader: [
+      '将生成的 EG209020.BIN 复制到存储卡根目录（若已直接写入存储卡则无需复制）。',
+      '安全弹出存储卡并插入相机，打开「设定菜单 → 固件版本 → 更新」刷入加载器固件。',
+      '刷完后重启相机确认正常，再插回电脑重新检测并构建功能卡文件。',
+    ],
+    steps_loader_card: [
+      '加载器固件 EG209020.BIN 已直接写入存储卡根目录！',
+      '请安全弹出存储卡并插入 Z30，打开「设定菜单 → 固件版本 → 更新」完成固件更新。',
+      '固件更新完成后重新插回存储卡，点击下方「重新检测」即可构建功能卡文件。',
+    ],
+    steps_patch: [
+      '把生成的 Z30 文件夹复制到存储卡根目录（替换旧的 WL.PATCH），重启相机。',
+      '无需更新相机固件；删掉卡上的 WL.PATCH 即可恢复原厂行为。',
+    ],
+    steps_patch_card: [
+      '功能卡文件已直接写入存储卡的 Z30/WL.PATCH，无需更新固件！',
+      '安全弹出存储卡并插回相机开机，约 0.5 秒后功能自动生效。',
+      '删掉卡上的 Z30/WL.PATCH 即可随时恢复原厂行为。',
+    ],
+
     lut_pick: '选择 3D LUT（.cube）', lut_file: 'LUT 文件', lut_title: '显示名称（可选）',
     lut_pick_note: '支持标准 17³ / 33³ / 65³ .cube 文件，自动预展开为相机直出所需的 64 MiB .YF4 文件并拟合 MIPU 实时取景预览。',
     lut_empty: '尚未选择 .cube 文件', lut_loaded: '已载入：{name} · {size}³ 3D LUT',
     lut_bad: '无法读取 .cube 文件：{d}',
-    lut_export: '选择盘符与卡槽并写入',
+    lut_export: '选择盘符与卡槽（01–16）并写入',
     lut_slot_empty: '空',
     go_lut: '转换并写入卡内', converting_lut: '正在转换（64 MiB）…',
     lut_need_cube: '请先选择有效的 .cube 文件。',
@@ -423,33 +797,9 @@ const TEXT = {
     lut_mode_color: '彩色 MIPU 预览', lut_mode_bw: '黑白 MIPU 预览',
     steps_lut: ['已写入 {rel}（若选择了本地目录请把 Z30/LUT 文件夹复制到存储卡根目录）。',
                 '在相机 扩展菜单 → 照片 → 照片 LUT 中选择对应槽位即可生效。'],
-    loader: '首次安装 / 升级加载器 EG', patch: '更新功能卡文件（日常使用）',
-    loader_once: '加载器只需刷一次。以后换功能只打包卡文件，不用再打包或刷加载器。',
-    for_folder: '按这个文件夹里的加载器 EG 构建（刷的是这份就对）。',
-    for_program: '按本程序打包出的加载器 EG 构建，不需要加载器文件夹；相机里刷的是更早版本的加载器时，请选那次的输出文件夹。',
-    for_partial: '这个文件夹里只有 EG209020.BIN 和 EG209020.json 之一，请补齐或换一个文件夹。',
-    built_for_folder: '已按文件夹里的加载器 EG 构建', built_for_program: '已按本程序的加载器 EG 构建',
-    source_empty: '请选择原版 Z_30_0120.bin（Z30 C 1.20）', source_wait: '正在校验…',
-    source_ok: '已校验：原版 Z30 C 1.20 固件', source_missing: '找不到该文件',
-    source_bad: '文件不匹配：需要未经修改的原版 Z30 C 1.20 固件',
-    enabled: '将启用 {n} 项：{list}', none: '未选择任何功能',
-    go_loader: '打包加载器 EG', go_patch: '打包卡文件', building: '正在打包…',
-    need_source: '请先选择通过校验的原版固件。', need_preset: '请至少选择一项功能。',
-    need_folder: '请指定文件夹。',
-    kit_exists: '文件已存在，程序不会覆盖：{d}',
-    half_resident: '这个文件夹里只有 EG209020.BIN 和 EG209020.json 之一，请补齐或换一个文件夹。',
-    busy: '已有打包在进行。', failed: '打包失败：{d}',
-    done: '打包完成', fail_title: '没有生成文件', open: '打开文件夹',
-    resident_id: '加载器 ID', bytes: '字节',
-    steps_loader: ['刷 EG209020.BIN（只需一次），先不放卡文件，确认 设置 → 固件版本 正常。'],
-    steps_patch: ['把 Z30 文件夹复制到存储卡根目录（替换旧的 WL.PATCH），重启相机。',
-                  '删掉卡上的 WL.PATCH 即恢复原厂行为。'],
-    steps_patch_card: ['已直接写入存储卡的 Z30/WL.PATCH，安全弹出存储卡并插回相机重启即可生效。',
-                       '删掉卡上的 Z30/WL.PATCH 即恢复原厂行为。'],
     steps_lut_card: ['已直接写入存储卡的 {rel}，安全弹出存储卡并插回相机。',
                      '在相机 扩展菜单 → 照片 → 照片 LUT 中选择对应槽位即可生效。'],
-    steps_sound_card: ['已直接写入存储卡的 {rel}，安全弹出存储卡并插回相机。',
-                       '在相机 扩展菜单 → 快门声音 中选择对应文件，开启本功能并打开静音拍摄即可生效。'],
+
     snd_pick: '选择音频文件',
     snd_drop_title: '点击选择音频，或把文件拖到这里',
     snd_drop_sub: '支持 WAV / MP3 / M4A / FLAC / OGG，自动转为相机所需的 8 kHz 单声道 16-bit 标准 WAV',
@@ -474,27 +824,117 @@ const TEXT = {
     snd_done_meta: '8000 Hz · 单声道 · 16-bit PCM · 44 字节标准头 · {dur} ms · {bytes} 字节',
     steps_sound: ['把生成的 {rel}（若在 SHUTTER 子目录里则连同 SHUTTER 文件夹一起）复制到存储卡根目录。',
                   '在相机 扩展菜单 → 快门声音 中选择对应文件，开启本功能并打开相机静音拍摄即可生效。'],
+    steps_sound_card: ['已直接写入存储卡的 {rel}，安全弹出存储卡并插回相机。',
+                       '在相机 扩展菜单 → 快门声音 中选择对应文件，开启本功能并打开静音拍摄即可生效。'],
   },
   en: {
-    tab_firmware: 'Firmware builder', tab_lut: 'LUT converter', tab_sound: 'Shutter sound',
-    switch: '中文', theme_auto: 'Theme: system', theme_light: 'Theme: light', theme_dark: 'Theme: dark',
-    source: 'Stock firmware', browse: 'Browse…', refresh: 'Refresh', change_source: 'Change',
+    tab_firmware: 'Firmware & Card', tab_lut: 'LUT Converter', tab_sound: 'Shutter Sound',
+    switch: '中文', theme_auto: 'Theme: auto', theme_light: 'Theme: light', theme_dark: 'Theme: dark',
+    source: 'Stock firmware', browse: 'Browse…', refresh: 'Refresh drives', change_source: 'Change',
     check_update: 'Check updates', checking_update: 'Checking…', up_to_date: 'Up to date ({v})',
     update_found: 'New version {latest}', update_meta: 'Current {cur} · {date} · via {src}',
     dl_mirror: 'CN Mirror download', dl_github: 'GitHub download', update_err: 'Update check failed: {d}',
-    loader_badge: 'First-time setup or upgrade only', open_loader_panel: 'Open loader setup',
+
+    step1_label: 'Select drive', step2_label: 'Check loader',
+    step3_label_default: 'Build firmware / card', step3_label_patch: 'Build card file', step3_label_loader: 'Build & update firmware',
+
+    drive_step_title: 'Select your SD card drive',
+    drive_step_desc: 'Choose your camera SD card first. The app will read the loader version on the card and guide you to either update firmware or build the card file directly.',
+    drive_no_card: 'No removable SD card detected — insert your camera card and click "Refresh drives", or choose "Local folder" on the right.',
+    drive_local_title: 'Local folder (offline)',
+    drive_local_sub: 'Build files to a local folder on this computer',
+    drive_tag_loader: 'Loader info', drive_tag_patch: 'WL.PATCH',
+    drive_card_hint: 'Click to inspect loader', drive_card_selected: 'Selected',
+
+    verdict_match_title: 'Card loader is compatible — no firmware update needed',
+    verdict_match_desc: 'The loader on this card matches the card files built by this program. You do not need to reflash firmware — build and write the card file below.',
+    verdict_mismatch_title: 'Card loader is incompatible — firmware update required',
+    verdict_mismatch_desc: 'The loader on this card cannot load card files from this version. Build the updated loader firmware (EG209020.BIN) below and flash it on the camera first.',
+    verdict_unknown_title: 'No loader version record found on card',
+    verdict_unknown_desc: 'No WL.LOG or WL-LOADER.JSON was found here. For first-time setup (or if unsure), build and flash the loader firmware first. If your camera already has this loader version (e.g. freshly formatted card), you can build the card file directly.',
+    verdict_present_title: 'Loader info read — select stock firmware to verify',
+    verdict_present_desc: 'Loader info was found on the card, but stock firmware Z_30_0120.bin is not verified yet. Select Z_30_0120.bin to complete compatibility verification.',
+    verdict_missing_title: 'New local output folder',
+    verdict_missing_desc: 'This local folder does not exist yet. Choose whether to build the loader firmware (first-time setup) or build only the card file.',
+
+    diff_card_label: 'Current card loader', diff_app_label: 'Required by this app',
+    legacy_loader_val: 'Legacy loader (no version fields)',
+    meta_ver: 'Card loader', meta_id: 'Loader ID', meta_src: 'Source',
+    meta_patch_yes: 'Card file: WL.PATCH present', meta_patch_no: 'Card file: not installed',
+    meta_last_load: 'Last load status',
+
+    btn_recheck: 'Re-check card',
+    btn_switch_to_loader: 'Rebuild loader firmware anyway',
+    btn_switch_to_patch: 'Back to card file',
+    btn_choose_loader_rec: 'Build loader firmware (recommended)',
+    btn_choose_patch_direct: 'Loader already up to date, build card file',
+    btn_pick_source_now: 'Select Z_30_0120.bin',
+    btn_after_flash_recheck: 'I updated firmware — re-check card',
+    btn_also_build_patch: 'Also build card file now',
+
+    patch_panel_title: 'Build feature card file (Z30/WL.PATCH)',
+    no_fw_update_badge: 'No firmware update needed',
+    loader_panel_title: 'Build loader firmware (EG209020.BIN)',
+    loader_badge_required: 'Incompatible · Firmware update required',
+    loader_badge_first: 'First-time setup / Upgrade',
+    loader_desc_mismatch: 'Follow these steps to build and flash the updated loader firmware so the camera can load new card files:',
+    loader_desc_first: 'The loader firmware only needs to be flashed once. Future feature updates only require updating Z30/WL.PATCH:',
+    fw_guide_steps: [
+      'Click "Build loader firmware" below to write EG209020.BIN to the SD card root.',
+      'Safely eject the SD card and insert it into your Nikon Z30 (ensure battery is charged).',
+      'On the camera, open Setup menu > Firmware version > Update and install the loader.',
+      'After updating, reinsert the card and click "Re-check card" to build the card file.',
+    ],
+    full_sub_on: 'Includes all {n} stable features (recommended)',
+    full_sub_off: 'Custom mode enabled — pick individual features below',
+    show_feat_grid: 'Show individual features ▾', hide_feat_grid: 'Hide individual features ▴',
+
     sd_drive: 'Destination', drive_custom: 'Choose local folder manually…', drive_none: 'No SD card detected (local folder)',
     out_folder: 'Local folder',
     allow_overwrite: 'Allow overwriting existing files', check_loader_ver: 'Verify card loader version before writing',
-    loader_match: 'Card loader matches: v{ver} ({id}, from {src})',
-    loader_mismatch_pill: 'Card loader mismatch: card v{cver} ({cid}) != app v{ever} ({eid}); flash the new loader EG first',
-    loader_unknown: 'No loader version record found on card (source: {src})',
-    loader_mismatch: 'Card loader version does not match this patcher, write blocked: {d}. Flash the updated loader EG first.',
+    loader_mismatch: 'Card loader version does not match this patcher, write blocked: {d}. Build and flash the updated loader EG first.',
+
+    for_folder: 'Built for the loader EG already in this folder.',
+    for_program: 'Built for this program\'s loader EG; no separate loader folder needed.',
+    for_partial: 'This folder has only one of EG209020.BIN and EG209020.json; add the other or choose another folder.',
+    built_for_folder: 'Built for the loader EG in the folder', built_for_program: 'Built for this program\'s loader EG',
+    source_empty: 'Select the original Z_30_0120.bin (Z30 C 1.20)', source_wait: 'Checking stock firmware…',
+    source_ok: 'Stock firmware ready (Z30 C 1.20)', source_missing: 'Stock firmware file not found',
+    source_bad: 'Does not match: an unmodified Z30 C 1.20 firmware is required',
+    enabled: '{n} selected: {list}', none: 'Nothing selected',
+    go_loader: 'Build loader firmware', go_patch: 'Build card file', go_patch_card: 'Build & write card file', building: 'Building…',
+    need_source: 'Select a verified original firmware first.', need_preset: 'Select at least one feature.',
+    need_folder: 'Select a drive or local folder first.',
+    kit_exists: 'Already exists (tick "Allow overwriting" to replace): {d}',
+    half_resident: 'This folder has only one of EG209020.BIN and EG209020.json; add the other or choose another folder.',
+    busy: 'A build is already running.', failed: 'Build failed: {d}',
+    done: 'Done', fail_title: 'Nothing was written', open: 'Open folder',
+    resident_id: 'Loader id', bytes: 'bytes',
+    steps_loader: [
+      'Copy EG209020.BIN to the root of your SD card (skip if written directly to the card).',
+      'Safely eject and insert into your Z30, then run Setup menu > Firmware version > Update.',
+      'Restart to confirm normal boot, then reinsert the card to build the card file.',
+    ],
+    steps_loader_card: [
+      'EG209020.BIN has been written directly to the SD card root!',
+      'Safely eject, insert into your Z30, and run Setup menu > Firmware version > Update.',
+      'Once updated, reinsert the card and click "Re-check card" below to build the card file.',
+    ],
+    steps_patch: [
+      'Copy the Z30 folder to the root of the memory card (replacing the old WL.PATCH) and restart.',
+      'No firmware update needed. Delete WL.PATCH from the card for stock behaviour.',
+    ],
+    steps_patch_card: [
+      'Z30/WL.PATCH has been written directly to the card — no firmware update needed!',
+      'Safely eject, insert into your Z30, and power on. Features activate after ~0.5 s.',
+      'Delete Z30/WL.PATCH from the card anytime to restore stock behaviour.',
+    ],
+
     lut_pick: 'Choose a 3D LUT (.cube)', lut_file: 'LUT file', lut_title: 'Label (optional)',
     lut_pick_note: 'Supports standard 17³ / 33³ / 65³ .cube files; pre-expands to the camera\'s 64 MiB .YF4 format with fitted MIPU live-view preview.',
     lut_empty: 'No .cube file selected yet', lut_loaded: 'Loaded: {name} · {size}³ 3D LUT',
     lut_bad: 'Could not read .cube file: {d}',
-    lut_export: 'Choose drive & slot and write',
+    lut_export: 'Choose drive & slot (01–16) and write',
     lut_slot_empty: 'empty',
     go_lut: 'Convert & write to card', converting_lut: 'Converting (64 MiB)…',
     lut_need_cube: 'Select a valid .cube file first.',
@@ -504,33 +944,9 @@ const TEXT = {
     lut_mode_color: 'Color MIPU preview', lut_mode_bw: 'B&W MIPU preview',
     steps_lut: ['Written to {rel} (if using a local folder, copy Z30/LUT to the memory card root).',
                 'Select this slot in camera Extensions menu > Photo > Photo LUT.'],
-    loader: 'First-time setup / Upgrade loader EG', patch: 'Update feature card file (daily use)',
-    loader_once: 'The loader is flashed once. To change features later, build only the card file; no new loader, no reflash.',
-    for_folder: 'Built for the loader EG in this folder (the one to flash).',
-    for_program: 'Built for the loader EG this program builds; no loader folder needed. If the camera has a loader from an older version, choose that build\'s output folder.',
-    for_partial: 'This folder has only one of EG209020.BIN and EG209020.json; add the other or choose another folder.',
-    built_for_folder: 'Built for the loader EG in the folder', built_for_program: 'Built for this program\'s loader EG',
-    source_empty: 'Select the original Z_30_0120.bin (Z30 C 1.20)', source_wait: 'Checking…',
-    source_ok: 'Verified: original Z30 C 1.20 firmware', source_missing: 'File not found',
-    source_bad: 'Does not match: an unmodified Z30 C 1.20 firmware is required',
-    enabled: '{n} enabled: {list}', none: 'Nothing selected',
-    go_loader: 'Build loader EG', go_patch: 'Build card file', building: 'Building…',
-    need_source: 'Select a verified original firmware first.', need_preset: 'Select at least one feature.',
-    need_folder: 'Choose a folder.',
-    kit_exists: 'Already exists and will not be overwritten: {d}',
-    half_resident: 'This folder has only one of EG209020.BIN and EG209020.json; add the other or choose another folder.',
-    busy: 'A build is already running.', failed: 'Build failed: {d}',
-    done: 'Done', fail_title: 'Nothing was written', open: 'Open folder',
-    resident_id: 'Loader id', bytes: 'bytes',
-    steps_loader: ['Flash EG209020.BIN once; without the card file, check Setup > Firmware version.'],
-    steps_patch: ['Copy the Z30 folder to the root of the memory card (replacing the old WL.PATCH) and restart.',
-                  'Delete WL.PATCH from the card for stock behaviour.'],
-    steps_patch_card: ['Written directly to Z30/WL.PATCH on the card. Safely eject and restart the camera.',
-                       'Delete Z30/WL.PATCH from the card for stock behaviour.'],
     steps_lut_card: ['Written directly to {rel} on the card. Safely eject and insert into the camera.',
                      'Select this slot in camera Extensions menu > Photo > Photo LUT.'],
-    steps_sound_card: ['Written directly to {rel} on the card. Safely eject and insert into the camera.',
-                       'In camera Extensions menu > Shutter sound, pick the slot, enable the feature, and turn on Silent photography.'],
+
     snd_pick: 'Choose an audio file',
     snd_drop_title: 'Click to choose audio, or drop a file here',
     snd_drop_sub: 'Supports WAV / MP3 / M4A / FLAC / OGG; converts to the camera\'s 8 kHz mono 16-bit canonical WAV',
@@ -555,12 +971,29 @@ const TEXT = {
     snd_done_meta: '8000 Hz · mono · 16-bit PCM · 44-byte header · {dur} ms · {bytes} bytes',
     steps_sound: ['Copy {rel} (with its SHUTTER folder if inside one) to the root of the memory card.',
                   'In the camera Extensions menu > Shutter sound, pick the slot, enable the feature, and turn on Silent photography.'],
+    steps_sound_card: ['Written directly to {rel} on the card. Safely eject and insert into the camera.',
+                       'In camera Extensions menu > Shutter sound, pick the slot, enable the feature, and turn on Silent photography.'],
   },
 };
+
+const ICON_SD = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><line x1="9" y1="6" x2="9" y2="10"/><line x1="12" y1="6" x2="12" y2="10"/><line x1="15" y1="6" x2="15" y2="10"/></svg>`;
+const ICON_FOLDER = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`;
+
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
-let api, info, lang, states = {full: true}, check = 0, sourceKey = 'source_empty', running = null;
+
+let api, info, lang = 'zh', states = {full: true}, check = 0, sourceKey = 'source_empty', running = null;
 const results = {loader: null, patch: null};
+
+// Guided workflow state
+let drives = [];
+let targetMode = null;       // null (not picked yet) | 'drive' | 'local'
+let selectedDrivePath = '';  // drive root when targetMode === 'drive'
+let folderKey = 'for_program', folderCheck = 0, cardInfo = null;
+let userActionOverride = null; // null | 'patch' | 'loader'
+let featGridExpanded = false;
+let sourceExpanded = false;
+
 let theme = (() => { try { return localStorage.getItem('theme') || 'auto'; } catch (e) { return 'auto'; } })();
 const systemLight = matchMedia('(prefers-color-scheme: light)');
 function applyTheme() {
@@ -569,63 +1002,263 @@ function applyTheme() {
 }
 applyTheme();
 systemLight.addEventListener('change', applyTheme);
-const t = (k, v = {}) => TEXT[lang][k].replace(/\{(\w+)\}/g, (_, x) => v[x] ?? '');
+const t = (k, v = {}) => (TEXT[lang][k] || k).replace(/\{(\w+)\}/g, (_, x) => v[x] ?? '');
+
+function currentTargetPath() {
+  if (targetMode === 'drive') return selectedDrivePath;
+  if (targetMode === 'local') return ($('targetOut').value || '').trim();
+  return '';
+}
+
+function effectiveAction() {
+  if (!targetMode) return null;
+  const st = cardInfo && cardInfo.ok ? cardInfo.status : (cardInfo && cardInfo.status === 'missing' ? 'missing' : 'unknown');
+  if (st === 'mismatch') {
+    return userActionOverride === 'patch_after_loader' ? 'patch' : 'loader';
+  }
+  if (st === 'match') {
+    return userActionOverride === 'loader' ? 'loader' : 'patch';
+  }
+  if (st === 'present') {
+    return null; // Wait for stock firmware to be selected
+  }
+  // unknown or missing local folder: default to loader (first-time safe), user can switch to patch
+  return userActionOverride === 'patch' ? 'patch' : 'loader';
+}
+
+function renderStepper() {
+  const s1 = $('stepInd1'), s2 = $('stepInd2'), s3 = $('stepInd3'), s3t = $('stepInd3Text');
+  const hasTarget = !!targetMode && !!currentTargetPath();
+  const st = cardInfo && cardInfo.ok ? cardInfo.status : (cardInfo ? cardInfo.status : null);
+  const act = effectiveAction();
+
+  s1.className = 'step-item ' + (hasTarget ? 'done' : 'active');
+  if (!hasTarget) {
+    s2.className = 'step-item';
+    s3.className = 'step-item';
+    s3t.textContent = t('step3_label_default');
+    return;
+  }
+  if (st === 'match') {
+    s2.className = 'step-item done';
+    s3.className = 'step-item active';
+    s3t.textContent = t(act === 'loader' ? 'step3_label_loader' : 'step3_label_patch');
+  } else if (st === 'mismatch') {
+    s2.className = 'step-item warn';
+    s3.className = 'step-item warn';
+    s3t.textContent = t('step3_label_loader');
+  } else if (st === 'present') {
+    s2.className = 'step-item active';
+    s3.className = 'step-item';
+    s3t.textContent = t('step3_label_default');
+  } else {
+    s2.className = 'step-item done';
+    s3.className = 'step-item active';
+    s3t.textContent = t(act === 'patch' ? 'step3_label_patch' : 'step3_label_loader');
+  }
+}
+
+function renderDriveGrid() {
+  const grid = $('driveGrid');
+  const parts = [];
+  if (!drives.length) {
+    parts.push(`<div class="drive-empty"><span>${esc(t('drive_no_card'))}</span></div>`);
+  } else {
+    for (const d of drives) {
+      const sel = targetMode === 'drive' && selectedDrivePath === d.path;
+      const tags = [];
+      if (d.has_loader_info) tags.push(`<span class="dtag ldr">${esc(t('drive_tag_loader'))}</span>`);
+      if (d.has_z30) tags.push(`<span class="dtag z30">Z30</span>`);
+      if (d.has_patch) tags.push(`<span class="dtag">${esc(t('drive_tag_patch'))}</span>`);
+      if (d.has_dcim) tags.push(`<span class="dtag">DCIM</span>`);
+      parts.push(`<button type="button" class="drive-card ${sel ? 'selected' : ''}" data-drive="${esc(d.path)}">
+        <div class="drive-icon">${ICON_SD}</div>
+        <div class="drive-info">
+          <div class="drive-name">${esc(d.name)}</div>
+          <div class="drive-sub">${esc(sel ? t('drive_card_selected') : t('drive_card_hint'))}</div>
+          ${tags.length ? `<div class="drive-tags">${tags.join('')}</div>` : ''}
+        </div>
+      </button>`);
+    }
+  }
+  const localSel = targetMode === 'local';
+  parts.push(`<button type="button" class="drive-card custom ${localSel ? 'selected' : ''}" data-drive="__local__">
+    <div class="drive-icon">${ICON_FOLDER}</div>
+    <div class="drive-info">
+      <div class="drive-name">${esc(t('drive_local_title'))}</div>
+      <div class="drive-sub">${esc(t('drive_local_sub'))}</div>
+    </div>
+  </button>`);
+  grid.innerHTML = parts.join('');
+  $('manualFolderBox').classList.toggle('hidden', targetMode !== 'local');
+  $('stepDriveCard').classList.toggle('accent-ring', !targetMode);
+}
+
+function renderVerdictAndAction() {
+  const sec = $('stepCheckSection');
+  const patchPanel = $('cardBuildPanel');
+  const loaderPanel = $('loaderBuildPanel');
+
+  if (!targetMode || !currentTargetPath()) {
+    sec.classList.add('hidden');
+    patchPanel.classList.add('hidden');
+    loaderPanel.classList.add('hidden');
+    renderStepper();
+    return;
+  }
+
+  sec.classList.remove('hidden');
+  const box = $('verdictBox'), ico = $('verdictIcon'), title = $('verdictTitle');
+  const desc = $('verdictDesc'), diff = $('verdictDiff'), meta = $('verdictMeta'), acts = $('verdictActions');
+
+  const st = cardInfo && cardInfo.ok ? cardInfo.status : (cardInfo && cardInfo.status === 'missing' ? 'missing' : 'unknown');
+  const act = effectiveAction();
+
+  box.className = 'verdict ' + st;
+  diff.classList.add('hidden');
+  diff.innerHTML = '';
+
+  const chips = [];
+  if (cardInfo && cardInfo.ok) {
+    if (cardInfo.card_version) chips.push(`<span class="meta-chip">${esc(t('meta_ver'))}: <b>v${esc(cardInfo.card_version)}</b></span>`);
+    if (cardInfo.card_resident_id) chips.push(`<span class="meta-chip">${esc(t('meta_id'))}: <b>${esc(cardInfo.card_resident_id)}</b></span>`);
+    if (cardInfo.source && cardInfo.source !== 'none') chips.push(`<span class="meta-chip">${esc(t('meta_src'))}: <b>${esc(cardInfo.source)}</b></span>`);
+    chips.push(`<span class="meta-chip">${esc(t(cardInfo.has_patch ? 'meta_patch_yes' : 'meta_patch_no'))}</span>`);
+    if (cardInfo.last_load_status_text) {
+      chips.push(`<span class="meta-chip">${esc(t('meta_last_load'))}: <b>${esc(cardInfo.last_load_status_text)}</b></span>`);
+    }
+  }
+  meta.innerHTML = chips.join('');
+  meta.classList.toggle('hidden', !chips.length);
+
+  const actionBtns = [];
+  if (st === 'match') {
+    ico.textContent = '✓';
+    title.textContent = t('verdict_match_title');
+    desc.textContent = t('verdict_match_desc');
+    actionBtns.push(`<button type="button" class="btn sm" id="btnRecheckCard">${esc(t('btn_recheck'))}</button>`);
+    if (act === 'patch') {
+      actionBtns.push(`<button type="button" class="btn sm" id="btnToggleMode">${esc(t('btn_switch_to_loader'))}</button>`);
+    } else {
+      actionBtns.push(`<button type="button" class="btn sm ok-soft" id="btnToggleMode">${esc(t('btn_switch_to_patch'))}</button>`);
+    }
+  } else if (st === 'mismatch') {
+    ico.textContent = '!';
+    title.textContent = t('verdict_mismatch_title');
+    desc.textContent = t('verdict_mismatch_desc');
+    const cver = cardInfo.card_version ? `v${cardInfo.card_version}` : '';
+    const cid = cardInfo.card_resident_id || '';
+    const oldText = (cver || cid) ? `${cver} ${cid ? '(' + cid + ')' : ''}`.trim() : t('legacy_loader_val');
+    const ever = cardInfo.expected_version ? `v${cardInfo.expected_version}` : '?';
+    const eid = cardInfo.expected_resident_id ? `(${cardInfo.expected_resident_id})` : '';
+    diff.innerHTML = `
+      <div class="diff-col old"><span>${esc(t('diff_card_label'))}</span><b>${esc(oldText)}</b></div>
+      <div class="diff-arrow">→</div>
+      <div class="diff-col new"><span>${esc(t('diff_app_label'))}</span><b>${esc((ever + ' ' + eid).trim())}</b></div>`;
+    diff.classList.remove('hidden');
+    actionBtns.push(`<button type="button" class="btn sm" id="btnRecheckCard">${esc(t('btn_recheck'))}</button>`);
+  } else if (st === 'present') {
+    ico.textContent = 'i';
+    title.textContent = t('verdict_present_title');
+    desc.textContent = t('verdict_present_desc');
+    actionBtns.push(`<button type="button" class="btn sm primary-soft" id="btnPickSourceNow">${esc(t('btn_pick_source_now'))}</button>`);
+    actionBtns.push(`<button type="button" class="btn sm" id="btnRecheckCard">${esc(t('btn_recheck'))}</button>`);
+  } else {
+    ico.textContent = st === 'missing' ? '📁' : '?';
+    title.textContent = t(st === 'missing' ? 'verdict_missing_title' : 'verdict_unknown_title');
+    desc.textContent = t(st === 'missing' ? 'verdict_missing_desc' : 'verdict_unknown_desc');
+    actionBtns.push(`<button type="button" class="btn sm ${act === 'loader' ? 'primary-soft' : ''}" id="btnModeLoader">${esc(t('btn_choose_loader_rec'))}</button>`);
+    actionBtns.push(`<button type="button" class="btn sm ${act === 'patch' ? 'ok-soft' : ''}" id="btnModePatch">${esc(t('btn_choose_patch_direct'))}</button>`);
+    actionBtns.push(`<button type="button" class="btn sm" id="btnRecheckCard">${esc(t('btn_recheck'))}</button>`);
+  }
+  acts.innerHTML = actionBtns.join('');
+
+  // Wire dynamic verdict buttons
+  const recheck = $('btnRecheckCard');
+  if (recheck) recheck.onclick = () => checkTargetFolder();
+  const pickNow = $('btnPickSourceNow');
+  if (pickNow) pickNow.onclick = async () => {
+    const p = await api.choose_source();
+    if (p) { $('source').value = p; checkSource(); }
+  };
+  const toggleBtn = $('btnToggleMode');
+  if (toggleBtn) toggleBtn.onclick = () => {
+    userActionOverride = (act === 'patch') ? 'loader' : null;
+    renderVerdictAndAction();
+  };
+  const mLoader = $('btnModeLoader');
+  if (mLoader) mLoader.onclick = () => { userActionOverride = 'loader'; renderVerdictAndAction(); };
+  const mPatch = $('btnModePatch');
+  if (mPatch) mPatch.onclick = () => { userActionOverride = 'patch'; renderVerdictAndAction(); };
+
+  // Show Step 3A or Step 3B
+  patchPanel.classList.toggle('hidden', act !== 'patch');
+  loaderPanel.classList.toggle('hidden', act !== 'loader');
+
+  $('noUpdateBadge').classList.toggle('hidden', st !== 'match');
+  $('loaderNeedBadge').textContent = t(st === 'mismatch' ? 'loader_badge_required' : 'loader_badge_first');
+  $('loaderNeedBadge').className = 'badge ' + (st === 'mismatch' ? 'bad' : 'accent');
+  $('loaderBuildPanel').className = 'card ' + (st === 'mismatch' ? 'bad-ring' : 'accent-ring') + (act !== 'loader' ? ' hidden' : '');
+  $('loaderPanelDesc').textContent = t(st === 'mismatch' ? 'loader_desc_mismatch' : 'loader_desc_first');
+
+  const steps = TEXT[lang].fw_guide_steps || [];
+  $('fwGuideSteps').innerHTML = steps.map((s, idx) =>
+    `<div class="gstep"><div class="gstep-n">${idx + 1}</div><div class="gstep-t">${esc(s)}</div></div>`
+  ).join('');
+
+  // Update build button labels
+  const goPatch = $('goPatch');
+  goPatch.textContent = t(running === 'patch' ? 'building' : (targetMode === 'drive' ? 'go_patch_card' : 'go_patch'));
+  goPatch.classList.toggle('busy', running === 'patch');
+  goPatch.disabled = running !== null;
+
+  const goLoader = $('goLoader');
+  goLoader.textContent = t(running === 'loader' ? 'building' : 'go_loader');
+  goLoader.classList.toggle('busy', running === 'loader');
+  goLoader.disabled = running !== null;
+
+  updateTargetPreviews();
+  renderStepper();
+}
 
 function render() {
   document.querySelectorAll('[data-t]').forEach(el => el.textContent = t(el.dataset.t));
-  $('lang').textContent = t('switch'); $('theme').textContent = t('theme_' + theme);
+  $('lang').textContent = t('switch');
+  $('theme').textContent = t('theme_' + theme);
+  if (info && info.version) $('appVersion').textContent = info.version;
+
   const full = !!states.full;
+  const featCount = (info.full || []).length;
   $('everything').classList.toggle('on', full);
   $('fullTitle').textContent = info.titles[lang].full;
+  $('fullSub').textContent = t(full ? 'full_sub_on' : 'full_sub_off', {n: featCount});
+
+  const showGrid = !full || featGridExpanded;
+  $('grid').classList.toggle('collapsed', !showGrid);
+  $('toggleFeatGrid').style.display = full ? 'inline-flex' : 'none';
+  $('toggleFeatGrid').textContent = t(featGridExpanded ? 'hide_feat_grid' : 'show_feat_grid');
+
   $('grid').innerHTML = info.presets.filter(n => n !== 'full').map(n => {
     const locked = full, on = locked || !!states[n];
     return `<div class="feat ${on ? 'on' : ''} ${locked ? 'locked' : ''}" data-p="${n}">
       <div class="t"><b>${esc(info.titles[lang][n] || n)}</b><code>${n}</code></div><div class="sw"></div></div>`;
   }).join('');
-  for (const [id, job] of [['goLoader', 'loader'], ['goPatch', 'patch']]) {
-    const b = $(id);
-    b.textContent = t(running === job ? 'building' : 'go_' + job);
-    b.classList.toggle('busy', running === job); b.disabled = running !== null;
-  }
-  showSource(); showPatchFor(); showCardLoader(); summarize();
+
+  showSource();
+  showPatchFor();
+  renderDriveGrid();
+  renderVerdictAndAction();
+  summarize();
   for (const job in results) if (results[job]) showResult(job, results[job]);
-  renderDrives(); renderLut(); renderSound();
+  renderSecondaryDrives();
+  renderLut();
+  renderSound();
 }
 
-let folderKey = 'for_program', folderCheck = 0, cardInfo = null, drives = [];
 function showPatchFor() {
   const el = $('patchFor');
   el.className = 'note' + (folderKey === 'for_partial' ? ' bad' : '');
   el.textContent = t(folderKey);
-}
-function showCardLoader() {
-  const el = $('cardLoaderState'), jump = $('jumpToLoader'), card = $('loaderCard');
-  if (!cardInfo || !cardInfo.ok) {
-    el.style.display = 'none'; jump.style.display = 'none';
-    card.classList.remove('attention');
-    return;
-  }
-  el.style.display = 'inline-flex';
-  if (cardInfo.status === 'match') {
-    el.className = 'pill ok';
-    el.textContent = t('loader_match', {ver: cardInfo.card_version || cardInfo.expected_version || '?', id: cardInfo.card_resident_id || '?', src: cardInfo.source});
-    jump.style.display = 'none';
-    card.classList.remove('open', 'attention');
-  } else if (cardInfo.status === 'mismatch') {
-    el.className = 'pill bad';
-    el.textContent = t('loader_mismatch_pill', {
-      cver: cardInfo.card_version || '?', cid: cardInfo.card_resident_id || '?',
-      ever: cardInfo.expected_version || '?', eid: cardInfo.expected_resident_id || '?',
-    });
-    jump.style.display = 'inline-flex';
-    // Version mismatch: automatically open and highlight the loader upgrade step.
-    card.classList.add('open', 'attention');
-  } else {
-    el.className = 'pill warn';
-    el.textContent = t('loader_unknown', {src: cardInfo.source || 'none'});
-    jump.style.display = 'inline-flex';
-    card.classList.remove('attention');
-  }
 }
 
 let updateInfo = null, mirrors = [], currentMirror = 'ghfast';
@@ -674,14 +1307,21 @@ async function runCheckUpdate(manual = false) {
     showUpdateBanner({ok: false, error: String(e)}, manual);
   }
 }
-async function checkPatchFolder() {
+
+async function checkTargetFolder() {
+  const folder = currentTargetPath();
+  if (!folder) {
+    cardInfo = null;
+    renderVerdictAndAction();
+    return;
+  }
   const ticket = ++folderCheck;
-  const folder = $('patchOut').value;
   const [r, ci] = await Promise.all([api.folder_state(folder), api.inspect_card(folder, $('source').value)]);
   if (ticket !== folderCheck) return;
   folderKey = {both: 'for_folder', partial: 'for_partial'}[r] || 'for_program';
-  cardInfo = ci && ci.ok ? ci : null;
-  showPatchFor(); showCardLoader();
+  cardInfo = ci || {ok: false, status: 'unknown', lut_slots: []};
+  showPatchFor();
+  renderVerdictAndAction();
 }
 
 function joinTarget(base, rel) {
@@ -691,19 +1331,22 @@ function joinTarget(base, rel) {
   const cleanRel = sep === '\\' ? rel.replace(/\//g, '\\') : rel;
   return b.replace(/[\\/]+$/, '') + sep + cleanRel;
 }
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+
 function updateTargetPreviews() {
-  const lo = $('loaderOut').value, po = $('patchOut').value, lutO = $('lutOut').value, so = $('soundOut').value;
-  $('loaderFile1').textContent = joinTarget(lo, 'EG209020.BIN');
-  $('loaderFile2').textContent = joinTarget(lo, 'EG209020.json');
-  $('loaderFile3').textContent = joinTarget(lo, 'Z30/WL-LOADER.JSON');
-  $('patchFileTarget').textContent = joinTarget(po, 'Z30/WL.PATCH');
-  $('lutTargetRel').textContent = joinTarget(lutO, `Z30/LUT/LUT${lutSlot}.YF4`);
+  const tgt = currentTargetPath();
+  $('loaderFile1').textContent = joinTarget(tgt, 'EG209020.BIN');
+  $('loaderFile2').textContent = joinTarget(tgt, 'EG209020.json');
+  $('loaderFile3').textContent = joinTarget(tgt, 'Z30/WL-LOADER.JSON');
+  $('patchFileTarget').textContent = joinTarget(tgt, 'Z30/WL.PATCH');
+  $('lutTargetRel').textContent = joinTarget($('lutOut').value, `Z30/LUT/LUT${pad2(lutSlot)}.YF4`);
   const sndRel = sndSlot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${sndSlot}.WAV`;
-  $('soundTargetRel').textContent = joinTarget(so, sndRel);
+  $('soundTargetRel').textContent = joinTarget($('soundOut').value, sndRel);
 }
-function renderDrives() {
-  const ids = ['loaderDrive', 'patchDrive', 'lutDrive', 'soundDrive'];
-  for (const id of ids) {
+
+function renderSecondaryDrives() {
+  for (const id of ['lutDrive', 'soundDrive']) {
     const sel = $(id);
     if (!sel) continue;
     const prev = sel.value;
@@ -715,39 +1358,68 @@ function renderDrives() {
     sel.innerHTML = opts.join('');
     if (prev && drives.some(d => d.path === prev)) sel.value = prev;
   }
+  syncManualRows();
 }
+
 function syncManualRows() {
-  for (const [drvId, rowId] of [['loaderDrive', 'loaderManualRow'], ['patchDrive', 'patchManualRow'],
-                                ['lutDrive', 'lutManualRow'], ['soundDrive', 'soundManualRow']]) {
+  for (const [drvId, rowId] of [['lutDrive', 'lutManualRow'], ['soundDrive', 'soundManualRow']]) {
     const row = $(rowId);
     if (row) row.style.display = $(drvId).value ? 'none' : 'flex';
   }
 }
-function selectDrive(path) {
-  for (const id of ['loaderDrive', 'patchDrive', 'lutDrive', 'soundDrive']) {
+
+function syncSecondaryDrive(path) {
+  for (const id of ['lutDrive', 'soundDrive']) {
     const sel = $(id);
     if (sel) sel.value = path;
   }
   if (path) {
-    $('loaderOut').value = path; $('loaderOverwrite').checked = true;
-    $('patchOut').value = path; $('patchOverwrite').checked = true;
     $('lutOut').value = path; $('lutOverwrite').checked = true;
     $('soundOut').value = path; $('sndOverwrite').checked = true;
   } else if (info && info.outputs) {
-    $('loaderOut').value = info.outputs.loader; $('loaderOverwrite').checked = false;
-    $('patchOut').value = info.outputs.patch; $('patchOverwrite').checked = false;
     $('lutOut').value = info.outputs.lut || '';
     $('soundOut').value = info.outputs.sound || '';
   }
   syncManualRows();
-  checkPatchFolder(); checkLutFolder();
+  checkLutFolder();
   updateTargetPreviews();
 }
+
+function choosePrimaryTarget(mode, drivePath = '') {
+  targetMode = mode;
+  selectedDrivePath = mode === 'drive' ? drivePath : '';
+  userActionOverride = null;
+  results.loader = null; results.patch = null;
+  $('resultLoader').className = 'result';
+  $('resultPatch').className = 'result';
+
+  if (mode === 'drive') {
+    $('loaderOverwrite').checked = true;
+    $('patchOverwrite').checked = true;
+    syncSecondaryDrive(drivePath);
+  } else {
+    if (!$('targetOut').value.trim() && info && info.outputs) {
+      $('targetOut').value = info.outputs.patch || info.outputs.loader || '';
+    }
+    $('loaderOverwrite').checked = false;
+    $('patchOverwrite').checked = false;
+  }
+  renderDriveGrid();
+  updateTargetPreviews();
+  checkTargetFolder();
+}
+
 async function refreshDrives() {
-  const hadDrive = !!$('patchDrive').value;
   drives = (await api.list_drives()) || [];
-  renderDrives();
-  if (!hadDrive && drives.length) selectDrive(drives[0].path);
+  if (targetMode === 'drive' && !drives.some(d => d.path === selectedDrivePath)) {
+    targetMode = null;
+    selectedDrivePath = '';
+    cardInfo = null;
+  }
+  renderDriveGrid();
+  renderSecondaryDrives();
+  if (targetMode) await checkTargetFolder();
+  else renderVerdictAndAction();
 }
 
 async function summarize() {
@@ -758,15 +1430,18 @@ async function summarize() {
     ? t('enabled', {n: r.features.length, list: r.features.map(n => info.titles[lang][n] || n).join(lang === 'zh' ? '、' : ', ')}) : t('none');
 }
 
-let sourceExpanded = false;
 function showSource() {
-  const el = $('sourceState');
+  const el = $('sourceState'), sec = $('sourceSection'), pathEl = $('sourcePathLabel');
   el.className = 'pill ' + ({source_ok: 'ok', source_bad: 'bad', source_missing: 'bad', source_wait: 'wait'}[sourceKey] || '');
   el.textContent = t(sourceKey);
   const ok = sourceKey === 'source_ok';
+  sec.classList.toggle('need', !ok && sourceKey !== 'source_wait');
+  const val = ($('source').value || '').trim();
+  pathEl.textContent = ok && val ? val.split(/[\\/]/).pop() : '';
   $('sourceEditBox').style.display = (!ok || sourceExpanded) ? 'block' : 'none';
   $('toggleSourceEdit').style.display = ok ? 'inline-flex' : 'none';
 }
+
 async function checkSource() {
   const ticket = ++check; sourceKey = 'source_wait'; showSource();
   const val = $('source').value;
@@ -778,7 +1453,7 @@ async function checkSource() {
     try { localStorage.setItem('wl_source_path', val); } catch (e) {}
   }
   showSource();
-  if (r === 'ok') checkPatchFolder();
+  if (r === 'ok' && targetMode) checkTargetFolder();
 }
 
 function showResult(job, r) {
@@ -794,35 +1469,41 @@ function showResult(job, r) {
     + `<br>${t('resident_id')} ${r.resident_id}`
     + (job === 'patch' && r.resident_from ? ` · ${t('built_for_' + r.resident_from)}` : '')
     + (r.patch_bytes ? ` · WL.PATCH ${r.patch_bytes.toLocaleString()} ${t('bytes')}` : '');
-  const stepsKey = job === 'patch' && $('patchDrive').value ? 'steps_patch_card' : 'steps_' + job;
+  const isCard = targetMode === 'drive';
+  const stepsKey = job === 'loader'
+    ? (isCard ? 'steps_loader_card' : 'steps_loader')
+    : (isCard ? 'steps_patch_card' : 'steps_patch');
+  const extraActions = job === 'loader'
+    ? `<div class="result-actions">
+         <button type="button" class="btn sm ok-soft" data-recheck="1">${esc(t('btn_after_flash_recheck'))}</button>
+         <button type="button" class="btn sm" data-also-patch="1">${esc(t('btn_also_build_patch'))}</button>
+       </div>`
+    : '';
   el.className = 'result ok';
-  el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn" data-open="${esc(r.folder)}">${t('open')}</button></div>
+  el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn sm" data-open="${esc(r.folder)}">${t('open')}</button></div>
     <div class="kv">${rows}</div>
-    <ol>${TEXT[lang][stepsKey].map(s => `<li>${esc(s)}</li>`).join('')}</ol>`;
+    <ol>${TEXT[lang][stepsKey].map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+    ${extraActions}`;
   el.querySelector('[data-open]').onclick = e => api.open_folder(e.target.dataset.open);
+  const rc = el.querySelector('[data-recheck]');
+  if (rc) rc.onclick = () => { userActionOverride = null; checkTargetFolder(); };
+  const ap = el.querySelector('[data-also-patch]');
+  if (ap) ap.onclick = () => { userActionOverride = 'patch_after_loader'; renderVerdictAndAction(); };
 }
 
 async function build(job) {
   if (running) return;
-  const field = job === 'loader' ? 'loaderOut' : 'patchOut';
+  const outPath = currentTargetPath();
   const overwrite = $(job === 'loader' ? 'loaderOverwrite' : 'patchOverwrite').checked;
   const checkLoader = job === 'patch' && $('patchCheckLoader').checked;
   running = job; render();
   let r;
-  try { r = await api.build(job, $('source').value, states, $(field).value, overwrite, checkLoader); }
+  try { r = await api.build(job, $('source').value, states, outPath, overwrite, checkLoader); }
   catch (e) { r = {ok: false, key: 'failed', detail: String(e)}; }
   running = null;
-  if (r.ok && job === 'loader' && !$('loaderDrive').value) {
-    // The card file belongs to the loader just built; the next loader goes to a fresh folder.
-    $('patchOut').value = r.folder;
-    $('loaderOut').value = await api.next_kit(r.folder);
-    results.patch = null; $('resultPatch').className = 'result';
-  } else if (r.ok && r.resident_from === 'program' && !$('patchDrive').value) {
-    // Not tied to any loader folder: the next card file goes to a fresh folder.
-    $('patchOut').value = await api.next_kit(r.folder);
-  }
-  await checkPatchFolder();
-  render(); showResult(job, r);
+  await checkTargetFolder();
+  render();
+  showResult(job, r);
 }
 
 // ---- Shutter sound processor (Web Audio API -> 8 kHz mono 16-bit PCM) ----
@@ -852,9 +1533,22 @@ function switchTab(tab) {
   if (tab === 'lut') checkLutFolder();
 }
 
-// ---- Photo LUT converter (.cube -> Z30/LUT/LUT1..4.YF4) ----
+// ---- Photo LUT converter (.cube -> Z30/LUT/LUT01..16.YF4) ----
+const LUT_SLOTS = 16;
 let cubeInfo = null, cubeError = '', lutSlot = 1, lutSlotsInfo = [], lutSaving = false, lutResult = null;
+
+function ensureLutSlotButtons() {
+  const wrap = $('lutSlots');
+  if (wrap.children.length === LUT_SLOTS) return;
+  const html = [];
+  for (let i = 1; i <= LUT_SLOTS; i++) {
+    html.push(`<button type="button" class="slot-btn" data-lut-slot="${i}">LUT ${pad2(i)}</button>`);
+  }
+  wrap.innerHTML = html.join('');
+}
+
 function renderLut() {
+  ensureLutSlotButtons();
   const st = $('cubeState');
   if (cubeInfo) {
     st.className = 'pill ok';
@@ -866,13 +1560,14 @@ function renderLut() {
     st.className = 'pill';
     st.textContent = t('lut_empty');
   }
-  $('lutTargetRel').textContent = joinTarget($('lutOut').value, `Z30/LUT/LUT${lutSlot}.YF4`);
+  $('lutTargetRel').textContent = joinTarget($('lutOut').value, `Z30/LUT/LUT${pad2(lutSlot)}.YF4`);
   document.querySelectorAll('[data-lut-slot]').forEach(btn => {
     const idx = Number(btn.dataset.lutSlot);
-    btn.classList.toggle('active', idx === lutSlot);
     const s = lutSlotsInfo.find(x => x.slot === idx);
+    btn.classList.toggle('active', idx === lutSlot);
+    btn.classList.toggle('filled', !!(s && s.exists));
     const suffix = s && s.exists ? ` · ${s.title || 'YF4'}` : ` · ${t('lut_slot_empty')}`;
-    btn.textContent = `LUT ${idx}${suffix}`;
+    btn.textContent = `LUT ${pad2(idx)}${suffix}`;
   });
   const go = $('goLut');
   go.textContent = t(lutSaving ? 'converting_lut' : 'go_lut');
@@ -895,7 +1590,7 @@ function showLutResult(r) {
   });
   const steps = TEXT[lang][$('lutDrive').value ? 'steps_lut_card' : 'steps_lut'];
   el.className = 'result ok';
-  el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn" data-open="${esc(r.folder)}">${t('open')}</button></div>
+  el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn sm" data-open="${esc(r.folder)}">${t('open')}</button></div>
     <div class="kv">${esc(r.file)}<br>${esc(meta)}</div>
     <ol>${steps.map(s => `<li>${esc(s.replace('{rel}', r.rel))}</li>`).join('')}</ol>`;
   el.querySelector('[data-open]').onclick = e => api.open_folder(e.target.dataset.open);
@@ -938,7 +1633,6 @@ function stopPlayback() {
   playHead = -1;
   drawWave();
 }
-
 function mixToMono(buf) {
   const len = buf.length, ch = buf.numberOfChannels, mono = new Float32Array(len);
   for (let c = 0; c < ch; c++) {
@@ -947,7 +1641,6 @@ function mixToMono(buf) {
   }
   return mono;
 }
-
 function autoTrimSelection() {
   if (!sndBuf || !sndMono) return;
   const dur = sndBuf.duration, sr = sndBuf.sampleRate, len = sndMono.length;
@@ -968,7 +1661,6 @@ function autoTrimSelection() {
   sndClipped = false;
   renderSound();
 }
-
 function resetSelection() {
   if (!sndBuf) return;
   selStart = 0;
@@ -976,7 +1668,6 @@ function resetSelection() {
   sndClipped = false;
   renderSound();
 }
-
 async function loadAudioArrayBuffer(arrayBuf, name) {
   stopPlayback();
   sndError = ''; sndResult = null; $('resultSound').className = 'result';
@@ -994,13 +1685,11 @@ async function loadAudioArrayBuffer(arrayBuf, name) {
     renderSound();
   }
 }
-
 function b64ToArrayBuffer(b64) {
   const bin = atob(b64), out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out.buffer;
 }
-
 function bytesToB64(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
@@ -1008,7 +1697,6 @@ function bytesToB64(bytes) {
   }
   return btoa(bin);
 }
-
 function resampleSincFallback(mono, srcRate, startSec, targetLen) {
   const out = new Float32Array(targetLen);
   const ratio = srcRate / SND_RATE;
@@ -1032,7 +1720,6 @@ function resampleSincFallback(mono, srcRate, startSec, targetLen) {
   }
   return out;
 }
-
 async function renderCanonicalPcm() {
   if (!sndBuf) throw new Error('No audio loaded');
   const segDur = Math.min(MAX_SND_DUR, Math.max(1 / SND_RATE, selEnd - selStart));
@@ -1053,7 +1740,7 @@ async function renderCanonicalPcm() {
     let peak = 0;
     for (let i = 0; i < samples.length; i++) { const a = Math.abs(samples[i]); if (a > peak) peak = a; }
     if (peak > 1e-6) {
-      const scale = 0.89125 / peak; // -1 dBFS
+      const scale = 0.89125 / peak;
       for (let i = 0; i < samples.length; i++) samples[i] *= scale;
     }
   }
@@ -1079,7 +1766,6 @@ async function renderCanonicalPcm() {
   updateSoundStats();
   return {int16, clipped};
 }
-
 function animatePlayhead(startSec, durSec) {
   const ctx = getAudioCtx();
   const t0 = ctx.currentTime;
@@ -1092,7 +1778,6 @@ function animatePlayhead(startSec, durSec) {
   };
   playRaf = requestAnimationFrame(tick);
 }
-
 async function previewAudio(mode) {
   if (!sndBuf) return;
   stopPlayback();
@@ -1120,7 +1805,6 @@ async function previewAudio(mode) {
     animatePlayhead(selStart, int16.length / SND_RATE);
   }
 }
-
 function drawWave() {
   const canvas = $('waveCanvas');
   if (!canvas || !canvas.offsetWidth) return;
@@ -1148,12 +1832,10 @@ function drawWave() {
   const xStart = (selStart / dur) * w;
   const xEnd = (selEnd / dur) * w;
 
-  // Dim unselected regions
   g.fillStyle = document.documentElement.dataset.theme === 'light' ? 'rgba(0,0,0,0.06)' : 'rgba(0,0,0,0.42)';
   g.fillRect(0, 0, xStart, h);
   g.fillRect(xEnd, 0, w - xEnd, h);
 
-  // Waveform bars
   const step = Math.max(1, Math.floor(sndMono.length / w));
   const mid = h / 2, amp = h * 0.44;
   for (let x = 0; x < w; x++) {
@@ -1171,21 +1853,18 @@ function drawWave() {
     g.fillRect(x, yTop, 1, Math.max(1, yBot - yTop));
   }
 
-  // Selection borders & handles
   g.fillStyle = colAccent;
   g.fillRect(xStart - 1, 0, 2, h);
   g.fillRect(xEnd - 1, 0, 2, h);
   g.fillRect(Math.max(0, xStart - 5), 0, 10, 14);
   g.fillRect(Math.min(w - 10, xEnd - 5), h - 14, 10, 14);
 
-  // Playhead
   if (playHead >= 0) {
     const xp = (playHead / dur) * w;
     g.fillStyle = colInfo;
     g.fillRect(xp - 1, 0, 2, h);
   }
 }
-
 function updateSoundStats() {
   const el = $('soundStats');
   if (!sndBuf) { el.textContent = ''; return; }
@@ -1200,7 +1879,6 @@ function updateSoundStats() {
   });
   el.innerHTML = esc(base) + (sndClipped ? `<span class="warn">${esc(t('snd_clipped'))}</span>` : '');
 }
-
 function showSoundResult(r) {
   sndResult = r;
   const el = $('resultSound');
@@ -1213,12 +1891,11 @@ function showSoundResult(r) {
   const meta = t('snd_done_meta', {dur: r.duration_ms, bytes: r.bytes.toLocaleString()});
   const steps = TEXT[lang][$('soundDrive').value ? 'steps_sound_card' : 'steps_sound'];
   el.className = 'result ok';
-  el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn" data-open="${esc(r.folder)}">${t('open')}</button></div>
+  el.innerHTML = `<div class="top"><h3>${t('done')}</h3><button class="btn sm" data-open="${esc(r.folder)}">${t('open')}</button></div>
     <div class="kv">${esc(r.file)}<br>${esc(meta)}</div>
     <ol>${steps.map(s => `<li>${esc(s.replace('{rel}', r.rel))}</li>`).join('')}</ol>`;
   el.querySelector('[data-open]').onclick = e => api.open_folder(e.target.dataset.open);
 }
-
 function renderSound() {
   const has = !!sndBuf;
   $('waveEmpty').style.display = has ? 'none' : 'flex';
@@ -1251,7 +1928,6 @@ function renderSound() {
   drawWave();
   if (sndResult) showSoundResult(sndResult);
 }
-
 async function exportSound() {
   if (!sndBuf || sndSaving) return;
   sndSaving = true; renderSound();
@@ -1270,6 +1946,7 @@ async function exportSound() {
 
 function wireSound() {
   $('tabBtnFirmware').onclick = () => switchTab('firmware');
+  $('tabBtnLut').onclick = () => switchTab('lut');
   $('tabBtnSound').onclick = () => switchTab('sound');
   const dz = $('dropzone'), fi = $('audioFile');
   dz.onclick = () => fi.click();
@@ -1300,11 +1977,11 @@ function wireSound() {
   $('soundSlots').onclick = e => {
     const b = e.target.closest('.slot-btn'); if (!b) return;
     sndSlot = b.dataset.slot;
-    document.querySelectorAll('.slot-btn').forEach(x => x.classList.toggle('active', x === b));
+    $('soundSlots').querySelectorAll('.slot-btn').forEach(x => x.classList.toggle('active', x === b));
+    updateTargetPreviews();
   };
   $('goSound').onclick = exportSound;
 
-  // Waveform dragging
   const canvas = $('waveCanvas');
   let dragMode = null, dragAnchor = 0, dragOrigStart = 0, dragOrigEnd = 0;
   const secFromEvent = e => {
@@ -1363,11 +2040,31 @@ function wire() {
   $('source').oninput = checkSource;
   $('pickSource').onclick = async () => { const p = await api.choose_source(); if (p) { $('source').value = p; checkSource(); } };
   $('toggleSourceEdit').onclick = () => { sourceExpanded = !sourceExpanded; showSource(); };
-  $('loaderToggle').onclick = () => $('loaderCard').classList.toggle('open');
-  $('jumpToLoader').onclick = () => {
-    $('loaderCard').classList.add('open');
-    $('loaderCard').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+
+  $('driveGrid').onclick = e => {
+    const btn = e.target.closest('.drive-card');
+    if (!btn) return;
+    const val = btn.dataset.drive;
+    if (val === '__local__') choosePrimaryTarget('local');
+    else choosePrimaryTarget('drive', val);
   };
+  $('refreshDrivesBtn').onclick = refreshDrives;
+  $('refreshLutDrives').onclick = refreshDrives;
+  $('refreshSoundDrives').onclick = refreshDrives;
+
+  $('targetOut').oninput = () => {
+    if (targetMode !== 'local') targetMode = 'local';
+    updateTargetPreviews();
+    checkTargetFolder();
+  };
+  $('pickTargetOut').onclick = async () => {
+    const p = await api.choose_folder($('targetOut').value);
+    if (p) {
+      $('targetOut').value = p;
+      choosePrimaryTarget('local');
+    }
+  };
+
   $('btnCheckUpdate').onclick = () => runCheckUpdate(true);
   $('btnDismissUpdate').onclick = () => $('updateBar').classList.remove('show');
   $('mirrorSelect').onchange = async () => {
@@ -1385,30 +2082,21 @@ function wire() {
     const url = updateInfo.download_url || updateInfo.html_url;
     if (url) api.open_url(url);
   };
+
   document.querySelectorAll('[data-pick]').forEach(b => b.onclick = async () => {
     const field = $(b.dataset.pick), p = await api.choose_folder(field.value);
     if (p) {
       field.value = p;
-      if (field.id === 'patchOut') { $('patchDrive').value = ''; checkPatchFolder(); }
-      if (field.id === 'loaderOut') $('loaderDrive').value = '';
-      if (field.id === 'lutOut') { $('lutDrive').value = ''; checkLutFolder(); }
-      if (field.id === 'soundOut') $('soundDrive').value = '';
+      if (field.id === 'lutOut') { $('lutDrive').value = ''; syncManualRows(); checkLutFolder(); }
+      if (field.id === 'soundOut') { $('soundDrive').value = ''; syncManualRows(); }
       updateTargetPreviews();
     }
   });
-  $('loaderOut').oninput = () => { $('loaderDrive').value = ''; updateTargetPreviews(); };
-  $('patchOut').oninput = () => { $('patchDrive').value = ''; checkPatchFolder(); updateTargetPreviews(); };
-  $('lutOut').oninput = () => { $('lutDrive').value = ''; checkLutFolder(); updateTargetPreviews(); };
-  $('soundOut').oninput = () => { $('soundDrive').value = ''; updateTargetPreviews(); };
-  $('loaderDrive').onchange = () => selectDrive($('loaderDrive').value);
-  $('patchDrive').onchange = () => selectDrive($('patchDrive').value);
-  $('lutDrive').onchange = () => selectDrive($('lutDrive').value);
-  $('soundDrive').onchange = () => selectDrive($('soundDrive').value);
-  $('refreshLoaderDrives').onclick = refreshDrives;
-  $('refreshPatchDrives').onclick = refreshDrives;
-  $('refreshLutDrives').onclick = refreshDrives;
-  $('refreshSoundDrives').onclick = refreshDrives;
-  $('tabBtnLut').onclick = () => switchTab('lut');
+  $('lutOut').oninput = () => { $('lutDrive').value = ''; syncManualRows(); checkLutFolder(); updateTargetPreviews(); };
+  $('soundOut').oninput = () => { $('soundDrive').value = ''; syncManualRows(); updateTargetPreviews(); };
+  $('lutDrive').onchange = () => syncSecondaryDrive($('lutDrive').value);
+  $('soundDrive').onchange = () => syncSecondaryDrive($('soundDrive').value);
+
   $('pickCube').onclick = async () => { const p = await api.choose_cube(); if (p) { $('cubePath').value = p; $('lutTitle').value = ''; checkCube(); } };
   $('cubePath').oninput = checkCube;
   $('lutSlots').onclick = e => {
@@ -1416,13 +2104,20 @@ function wire() {
     lutSlot = Number(btn.dataset.lutSlot); renderLut();
   };
   $('goLut').onclick = runConvertLut;
+
   $('goLoader').onclick = () => build('loader');
   $('goPatch').onclick = () => build('patch');
-  $('everything').onclick = () => { states.full = !states.full; render(); };
+  $('everything').onclick = () => {
+    states.full = !states.full;
+    if (!states.full) featGridExpanded = true;
+    render();
+  };
+  $('toggleFeatGrid').onclick = () => { featGridExpanded = !featGridExpanded; render(); };
   $('grid').onclick = e => {
     const f = e.target.closest('.feat'); if (!f || f.classList.contains('locked')) return;
     states[f.dataset.p] = !states[f.dataset.p]; render();
   };
+
   const tip = $('tip');
   document.addEventListener('mousemove', e => {
     const f = e.target.closest('.feat, .everything');
@@ -1443,7 +2138,7 @@ async function start(bridge) {
   let savedSrc = '';
   try { savedSrc = localStorage.getItem('wl_source_path') || ''; } catch (e) {}
   $('source').value = info.source || savedSrc;
-  $('loaderOut').value = info.outputs.loader; $('patchOut').value = info.outputs.patch;
+  $('targetOut').value = info.outputs.patch || info.outputs.loader || '';
   $('soundOut').value = info.outputs.sound || '';
   $('lutOut').value = info.outputs.lut || '';
   drives = info.drives || [];
@@ -1451,9 +2146,7 @@ async function start(bridge) {
   currentMirror = info.mirror || 'ghfast';
   renderMirrorSelect();
   wire(); wireSound(); render();
-  if (drives.length) selectDrive(drives[0].path);
-  else { syncManualRows(); updateTargetPreviews(); }
-  checkSource(); checkPatchFolder(); checkLutFolder();
+  await checkSource();
   runCheckUpdate(false);
 }
 
@@ -1462,42 +2155,47 @@ window.addEventListener('pywebviewready', () => { if (!started) { started = true
 setTimeout(() => {
   if (started || window.pywebview) return;
   started = true;
-  // Opened in a plain browser, without Python: canned answers to preview the layout.
+  // Preview mode in a plain browser without Python
   const presets = ['full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot', 'bitrate-slowmo-uncap',
     'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'portrait-ui', 'gyro-evr', '3d-tracking',
     'af-frame-colour', 'focal-length', 'nef-menu'];
   const dir = 'C:/WonderLanternZ30/output/';
   start({
-    initial: async () => ({language: 'zh', presets, titles: {zh: {full: '全部功能'}, en: {full: 'Everything'}},
+    initial: async () => ({
+      language: 'zh', presets, full: presets.slice(1), version: 'preview',
+      titles: {zh: {full: '全部功能'}, en: {full: 'Everything'}},
       labels: {zh: {}, en: {}}, source: 'C:/WonderLanternZ30/Z_30_0120.bin',
-      outputs: {loader: dir + 'card', patch: dir + 'card', sound: dir + 'sound'}}),
+      outputs: {loader: dir + 'card', patch: dir + 'card', sound: dir + 'sound', lut: dir + 'lut'},
+      drives: [
+        {path: 'E:\\', name: 'E: (NIKON Z 30)', label: 'NIKON Z 30', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: true},
+        {path: 'F:\\', name: 'F: (OLD CARD)', label: 'OLD CARD', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: false},
+      ],
+    }),
     check_source: async () => 'ok',
     resolve: async st => ({ok: true, features: st.full ? presets.slice(1) : Object.keys(st).filter(k => st[k])}),
     build: async job => job === 'loader'
-      ? {ok: true, folder: dir + 'card', files: [dir + 'card/EG209020.BIN', dir + 'card/EG209020.json'],
+      ? {ok: true, folder: 'E:\\', files: ['E:\\EG209020.BIN', 'E:\\EG209020.json', 'E:\\Z30\\WL-LOADER.JSON'],
          sha256: 'be618dea203bffa5…', resident_id: '0x67f308e7'}
-      : {ok: true, folder: dir + 'card', files: [dir + 'card/Z30/WL.PATCH'], resident_id: '0x67f308e7', patch_bytes: 409864,
+      : {ok: true, folder: 'E:\\', files: ['E:\\Z30\\WL.PATCH'], resident_id: '0x67f308e7', patch_bytes: 409864,
          resident_from: 'program'},
     next_kit: async () => dir + 'card-2', open_folder: async () => {}, choose_source: async () => null,
     folder_state: async () => 'none',
-    list_drives: async () => [],
-    inspect_card: async () => ({ok: false, status: 'unknown', lut_slots: []}),
-    choose_folder: async () => null,
-    choose_cube: async () => null,
+    list_drives: async () => [
+      {path: 'E:\\', name: 'E: (NIKON Z 30)', label: 'NIKON Z 30', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: true},
+      {path: 'F:\\', name: 'F: (OLD CARD)', label: 'OLD CARD', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: false},
+    ],
+    inspect_card: async folder => folder === 'E:\\'
+      ? {ok: true, status: 'match', source: 'WL.LOG', card_version: '2.2', card_resident_id: '0x67f308e7',
+         expected_version: '2.2', expected_resident_id: '0x67f308e7', has_patch: true, lut_slots: []}
+      : {ok: true, status: 'mismatch', source: 'WL.LOG', card_version: '2.1', card_resident_id: '0xdeadbeef',
+         expected_version: '2.2', expected_resident_id: '0x67f308e7', has_patch: false, lut_slots: []},
+    choose_folder: async () => null, choose_cube: async () => null,
     inspect_cube: async () => ({ok: false, error: 'Preview mode'}),
     convert_lut: async () => ({ok: false, key: 'lut_failed', detail: 'Preview mode'}),
-    check_update: async () => ({ok: true, has_update: false, current_version: 'dev'}),
-    set_mirror: async m => ({ok: true, mirror: m}),
-    open_url: async () => true,
-    example_sound: async slot => ({ok: false, key: 'sound_failed', detail: 'Preview mode'}),
-    save_sound: async (folder, slot, pcmB64) => {
-      const rel = slot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${slot}.WAV`;
-      const pcmLen = Math.floor(pcmB64.length * 3 / 4);
-      return {ok: true, folder, file: `${folder}/${rel}`, rel, bytes: pcmLen + 44,
-              samples: Math.floor(pcmLen / 2), duration_ms: Math.round(pcmLen / 16)};
-    },
+    check_update: async () => ({ok: true, has_update: false, current_version: 'preview'}),
+    set_mirror: async () => ({ok: true}), open_url: async () => true,
   });
-}, 1500);
+}, 150);
 </script>
 </body>
 </html>

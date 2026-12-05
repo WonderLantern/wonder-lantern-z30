@@ -303,8 +303,8 @@ class GuiHelperTests(unittest.TestCase):
             with patch('z30_extensions.host.photo_lut.build_yf4_file', side_effect=fake_build_yf4):
                 r_lut = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=False)
                 self.assertTrue(r_lut['ok'])
-                self.assertEqual(r_lut['rel'], 'Z30/LUT/LUT2.YF4')
-                self.assertTrue((card_dir / 'Z30' / 'LUT' / 'LUT2.YF4').is_file())
+                self.assertEqual(r_lut['rel'], 'Z30/LUT/LUT02.YF4')
+                self.assertTrue((card_dir / 'Z30' / 'LUT' / 'LUT02.YF4').is_file())
                 # Refuse overwrite when overwrite=False
                 r_dup = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=False)
                 self.assertFalse(r_dup['ok'])
@@ -312,6 +312,32 @@ class GuiHelperTests(unittest.TestCase):
                 # Allow overwrite when overwrite=True
                 r_ov = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=True)
                 self.assertTrue(r_ov['ok'])
+
+    def test_inspect_card_legacy_log_and_drive_flags(self):
+        from z30_extensions import card
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'Z30').mkdir()
+            # Pre-v2.2 WL.LOG without V= / R= fields -> treated as mismatch (needs firmware update)
+            (root / card.LOG_PATH).write_text(
+                'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A\r\n',
+                encoding='ascii')
+            expected = SimpleNamespace(identity=0x12345678)
+            info = card.inspect_card_loader(root, expected)
+            self.assertEqual(info['status'], 'mismatch')
+            self.assertEqual(info['source'], 'WL.LOG (legacy)')
+            self.assertEqual(info['last_load_status'], 1)
+            self.assertEqual(info['last_load_status_text'], 'loaded')
+
+            # Even without stock firmware selected, legacy log or wrong version_code is mismatch
+            info_no_src = card.inspect_card_loader(root, None)
+            self.assertEqual(info_no_src['status'], 'mismatch')
+
+            flags = gui._drive_flags(root)
+            self.assertTrue(flags['has_z30'])
+            self.assertTrue(flags['has_loader_info'])
+            self.assertFalse(flags['has_patch'])
+            self.assertFalse(flags['has_dcim'])
 
 
 if __name__ == '__main__':

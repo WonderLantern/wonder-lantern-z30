@@ -359,8 +359,21 @@ def output_problem(mode, output):
     return None
 
 
+def _drive_flags(p):
+    has_dcim = (p / 'DCIM').is_dir()
+    has_z30 = (p / 'Z30').is_dir()
+    has_loader_info = (
+        (p / card.LOG_PATH).is_file()
+        or (p / card.LOADER_INFO_PATH).is_file()
+        or (p / card.REPORT_NAME).is_file()
+    )
+    has_patch = (p / card.PATCH_PATH).is_file()
+    return dict(has_dcim=has_dcim, has_z30=has_z30,
+                has_loader_info=has_loader_info, has_patch=has_patch)
+
+
 def list_drives():
-    """Return removable/mounted card drives as [{path, name, label, has_dcim, has_z30}]."""
+    """Return removable/mounted card drives as [{path, name, label, has_dcim, has_z30, has_loader_info, has_patch}]."""
     drives = []
     if sys.platform == 'win32':
         import ctypes
@@ -379,14 +392,12 @@ def list_drives():
                 label = vol.value.strip()
             p = Path(root_str)
             try:
-                has_dcim = (p / 'DCIM').is_dir()
-                has_z30 = (p / 'Z30').is_dir()
+                flags = _drive_flags(p)
             except OSError:
                 continue
             letter = root_str.rstrip('\\')
             display = f'{letter} ({label})' if label else letter
-            drives.append(dict(path=root_str, name=display, label=label,
-                               has_dcim=has_dcim, has_z30=has_z30))
+            drives.append(dict(path=root_str, name=display, label=label, **flags))
     elif sys.platform == 'darwin':
         vols = Path('/Volumes')
         if vols.is_dir():
@@ -394,12 +405,10 @@ def list_drives():
                 if not p.is_dir() or p.is_symlink():
                     continue
                 try:
-                    has_dcim = (p / 'DCIM').is_dir()
-                    has_z30 = (p / 'Z30').is_dir()
+                    flags = _drive_flags(p)
                 except OSError:
                     continue
-                drives.append(dict(path=str(p), name=p.name, label=p.name,
-                                   has_dcim=has_dcim, has_z30=has_z30))
+                drives.append(dict(path=str(p), name=p.name, label=p.name, **flags))
     else:
         user = os.environ.get('USER', '')
         roots = [Path('/media') / user, Path('/run/media') / user, Path('/mnt')]
@@ -412,13 +421,11 @@ def list_drives():
                     continue
                 seen.add(str(p))
                 try:
-                    has_dcim = (p / 'DCIM').is_dir()
-                    has_z30 = (p / 'Z30').is_dir()
+                    flags = _drive_flags(p)
                 except OSError:
                     continue
-                drives.append(dict(path=str(p), name=p.name, label=p.name,
-                                   has_dcim=has_dcim, has_z30=has_z30))
-    drives.sort(key=lambda d: (not d['has_z30'], not d['has_dcim'], d['path']))
+                drives.append(dict(path=str(p), name=p.name, label=p.name, **flags))
+    drives.sort(key=lambda d: (not d['has_loader_info'], not d['has_z30'], not d['has_dcim'], d['path']))
     return drives
 
 
