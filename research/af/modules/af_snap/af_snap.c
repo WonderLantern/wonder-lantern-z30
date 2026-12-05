@@ -27,6 +27,20 @@
  * display info 0xC2016A68 (current copy 0xC2016DEC), the AF UI copies 0xC237C7B4,
  * the UI state and the AF result block.
  *
+ * -DSNAP_AREA (2026-11-17, auto-area AF-S vs AF-C points; tracking box): the
+ * SNAP_FOCUS trigger, but a slot is only taken when the result becomes 2 (in
+ * focus). Camera (user): auto-area AF-S in focus draws 42 point frames, AF-C
+ * only 9. The display list is converted from the AF result record (+0x2A40 of
+ * the AF state, 0x101925EE -> 0x101914AE), so the windows cover the AF display
+ * block 0xC237C7B4, the tracker struct 0xC23AA000, the AF result area
+ * 0xC2580000..0xC25AFFFF (subject list 0xC259EF18, focus result 0xC25A1E70),
+ * the AF mode chooser state and the UI state. The parser compares the AF-S and
+ * AF-C slots (mode byte 0xC237C7F9) and the tracking ones (0xC237F688).
+ * AF-C drops the result to 0 for a moment between focus cycles, so a slot is
+ * only armed after the result has been 0 for QUIET ticks (the half-press was
+ * released) and, once armed, is copied to the end even if the result changes:
+ * one slot per half-press.
+ *
  * Run 1: arm.  Run 2: disarm and write A:\Z30\SNnnnnnn.BIN.  Power off disarms.
  * File: "AFSNAP1\0", u32 slots used, u32 windows, u32 ticks, u32 sessions seen,
  *       then per window u32 base, u32 bytes; per slot u32 start_ms, u32 done_ms,
@@ -47,10 +61,22 @@ typedef int32_t (*range_fn)(uint32_t addr, uint32_t len, uint32_t op, uint32_t s
 #define IMU_HOOK_CELL ((volatile uint32_t *)0xC1832D48u)
 #define TRACKING ((volatile uint32_t *)0xC237F688u)
 
+#if defined(SNAP_AREA)
+#define SNAP_FOCUS
+#endif
 #if defined(SNAP_SHOWN) && defined(SNAP_FOCUS)
 #error "one variant"
 #endif
-#ifdef SNAP_FOCUS
+#if defined(SNAP_AREA)
+#define TRIGGER ((volatile uint32_t *)0xC25A1E70u)
+static const uint32_t WINDOWS[][2] = {
+    { 0xC2370000u, 0x10000u },        /* AF display block 0xC237C7B4, records 0xC237F578.. */
+    { 0xC23A0000u, 0x10000u },        /* tracker struct 0xC23AA000 */
+    { 0xC2580000u, 0x30000u },        /* AF results: subject list 0xC259EF18, focus result 0xC25A1E70 */
+    { 0xC18C0000u, 0x10000u },        /* AF mode chooser state 0xC18C7xxx */
+    { 0xC1810000u, 0x20000u },        /* UI state */
+};
+#elif defined(SNAP_FOCUS)
 #define TRIGGER ((volatile uint32_t *)0xC25A1E70u)
 static const uint32_t WINDOWS[][2] = {
     { 0xC2000000u, 0x40000u },        /* live view display info 0xC2016A68 / 0xC2016DEC, GUI */
@@ -74,7 +100,9 @@ static const uint32_t WINDOWS[][2] = {
 };
 #endif
 #define NWIN (sizeof WINDOWS / sizeof WINDOWS[0])
-#if defined(SNAP_FOCUS)
+#if defined(SNAP_AREA)
+#define SNAP_KIND "AF area "
+#elif defined(SNAP_FOCUS)
 #define SNAP_KIND "AF focus "
 #elif defined(SNAP_SHOWN)
 #define SNAP_KIND "AF mode "
@@ -85,6 +113,7 @@ static const uint32_t WINDOWS[][2] = {
 #define SLOTS 8u
 #define CHUNK 0x10000u
 #define DELAY 6u                       /* ticks after the start: 300 ms */
+#define QUIET 20u                      /* ticks idle before the next SNAP_AREA slot: 1 s */
 #define HDR (24u + 8u * NWIN + 8u * SLOTS)
 #define POOL_BYTES (HDR + SLOTS * SNAP_BYTES)
 _Static_assert(SNAP_BYTES % CHUNK == 0, "chunk");
@@ -97,6 +126,9 @@ void *memset(void *d, int v, uint32_t n)
 static struct {
     uint8_t *pool; uint32_t *hdr;
     uint32_t used, ticks, sessions, was, wait, copying, off, file_no, kind;
+#ifdef SNAP_AREA
+    uint32_t quiet;
+#endif
     uint64_t t0;
     volatile uint32_t on, busy;
 } G;
@@ -124,11 +156,23 @@ static void tick(const void *stock_result)
 #ifdef SNAP_FOCUS
     uint32_t tr = *TRIGGER & 0xFFu;
     if (tr > 3u) tr = 3u;
+#ifdef SNAP_AREA
+    if (tr != G.was) {                               /* the focus result changes */
+        G.sessions++;
+        if (tr == 2u && G.quiet >= QUIET && !G.copying && G.used < SLOTS) {
+            G.wait = DELAY; G.copying = 1; G.off = 0; G.kind = tr;
+            G.hdr[6 + 2 * NWIN + 2 * G.used] = (now_ms() & 0x3FFFFFFFu) | (tr << 30);
+        }
+    }
+    if (tr) G.quiet = 0;
+    else if (G.quiet < QUIET) G.quiet++;
+#else
     if (tr != G.was) {                               /* the focus result changes */
         G.sessions++;
         if (G.copying) G.copying = 0;                /* not stable: drop the slot */
         if (G.used < SLOTS) { G.wait = DELAY; G.copying = 1; G.off = 0; G.kind = tr; G.hdr[6 + 2 * NWIN + 2 * G.used] = (now_ms() & 0x3FFFFFFFu) | (tr << 30); }
     }
+#endif
 #else
     uint32_t tr = *TRIGGER != 0;
 #endif
@@ -228,6 +272,9 @@ static uint32_t module_run(const struct z30_module_api *api, void *vctx)
     if (*IMU_HOOK_CELL && *IMU_HOOK_CELL != (uint32_t)tick) return say_s(api, c, "IMU hook in use");
     memset(G.pool, 0, HDR);
     G.used = G.ticks = G.sessions = G.wait = G.copying = G.off = 0;
+#ifdef SNAP_AREA
+    G.quiet = QUIET;
+#endif
 #ifdef SNAP_FOCUS
     G.was = *TRIGGER & 0xFFu; if (G.was > 3u) G.was = 3u;
 #else

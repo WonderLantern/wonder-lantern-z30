@@ -236,7 +236,13 @@ static struct {
     uint32_t file_no;
 } G;
 
-struct context { uint32_t armed, pad; char text[40]; };
+/* disp_zoom / disp_rects (product, 2026-11-27): the zoom this stabilizer applies to the
+ * live view (Q16, 0 = none) and a RAM buffer of three rects, for the frame hook of
+ * features/gyro/frames.py, which maps the AF and subject frames into the live-view
+ * rectangle enlarged by 1 / zoom (the frames were off by the extra crop, more so
+ * towards the edges). */
+struct context { uint32_t armed, pad; char text[40]; volatile uint32_t disp_zoom; int16_t *disp_rects; };
+_Static_assert(sizeof(struct context) <= 64, "module context is 64 bytes");
 
 void *memcpy(void *d, const void *s, uint32_t n)
 { uint8_t *a = d; const uint8_t *b = s; while (n--) *a++ = *b++; return d; }
@@ -356,6 +362,7 @@ static struct {
     volatile uint64_t t_evr;
     uint32_t pwr_stock, fcfg_stock, fcfg1_stock, gcfg_stock;
     int32_t saved[3]; uint32_t have_saved, loaded;
+    struct context *ctx; int16_t rects[3][4];
 } P;
 
 /* ---- zero drift (gyro bias) kept on the card, v51 ----------------------------
@@ -436,6 +443,8 @@ static void gz_keep(void)
     if (gz_save(b)) { for (int i = 0; i < 3; i++) P.saved[i] = b[i]; P.have_saved = 1; }
 }
 static void enter_gyro(void);
+/* 2026-11-27: the "100 Hz at 24-30p" variant (rate picked from the frame period) was
+ * reverted at the user's request; the rate depends on the mode only, as before. */
 static uint32_t gyro_rate(uint32_t mode) { return IS_RS(mode) ? RS_GYRO_CFG : GYRO_CFG_100; }
 
 static int imu_setup(uint32_t cfg)
@@ -471,6 +480,7 @@ static int product_tick(uint64_t now)
 {
     if (++P.tick >= CHOICE_TICKS) { P.tick = 0; apply_choice(P.api->get_property(GYRO_KEY)); }
     uint32_t want = G.mode != M_OFF && now - P.t_evr < EVR_GONE_US ? 0 : 2;
+    if (want == 2 && P.ctx) P.ctx->disp_zoom = 0;          /* no zoomed live view: frames stock */
     if (want != P.cfg) {
         int stopping = P.cfg == 0 && want == 2;
         imu_setup(want);
@@ -504,6 +514,11 @@ static void period_ctl(void)
     uint32_t want = IS_GYRO(G.mode) && P.cfg != 2 ? 10u : G.per_orig;
 #else
     uint32_t want = IS_GYRO(G.mode) ? 10u : G.per_orig;
+#endif
+#ifdef EVR_PRODUCT
+    /* idle: put back only our own 10 ms; a period another owner set (the AF-C tracker's
+     * 25 ms ticks in photo mode, 2026-11-27) is left alone */
+    if (want == G.per_orig && *per != want && *per != 10u) { G.per_set = *per; return; }
 #endif
     if (*per != want) {
         *per = want; barrier();
@@ -606,6 +621,11 @@ out:
     barrier(); G.busy_imu = 0;
 }
 
+/* Exposure centre before the e-VR callback (60p 15 ms, 24-30p 38 ms, measured against
+ * stock optical flow). The 24 / 25p scaled lead of 2026-11-27 was reverted with the
+ * 100 Hz change. */
+static uint64_t lead_us(void) { return G.frame_us > 25000.0 ? LEAD_30P_US : LEAD_60P_US; }
+
 /* Interpolate cumulative angle at target. 1 = ok (age_us = how far target is
  * beyond the newest sample, 0 when bracketed); 0 = no usable data. */
 static int angle_at3(uint64_t target, double *y, double *p, double *rl, uint32_t *age_us)
@@ -658,7 +678,7 @@ static uint32_t corner_off(int i) { return (i < 4) ? 0x28u + 8u * (uint32_t)i : 
 static void frame(const uint8_t *input, uint8_t *result, const uint8_t *meta, uint32_t path)
 {
     G.busy_frame = 1; barrier();
-    uint32_t mode = G.mode;
+    uint32_t mode = G.mode, dz = 0;
     if (G.paused || !IS_GYRO(mode)) { STAT(G.mode_frames[M_OFF]++); goto out; }
     if (path != 1) { STAT(G.path2_frames++); goto out; }
     int32_t geom0 = rdi(input, 0x34), geom1 = rdi(input, 0x38);
@@ -735,7 +755,7 @@ static void frame(const uint8_t *input, uint8_t *result, const uint8_t *meta, ui
         uint64_t it = G.imu_t;
         int f_imu = it != 0 && now + 5000u >= it && (now > it ? now - it : 0) <= STALE_US;
         int f_ns = G.biased && G.nsamp >= 10, f_fo = focal_mm > 0 && focal_mm <= 1000;
-        int fresh = f_imu && f_ns && f_fo && angle_at3(now - (uint64_t)(G.frame_us > 25000.0 ? LEAD_30P_US : LEAD_60P_US), &yaw, &pitch, &rollv, &age);
+        int fresh = f_imu && f_ns && f_fo && angle_at3(now - lead_us(), &yaw, &pitch, &rollv, &age);
         if (!fresh) {
             if (!f_imu) STAT(G.nf_imu_old++); else if (!f_ns) STAT(G.nf_nsamp++); else if (!f_fo) STAT(G.nf_focal++); else STAT(G.nf_angle++);
         }
@@ -781,7 +801,7 @@ static void frame(const uint8_t *input, uint8_t *result, const uint8_t *meta, ui
 #ifdef EVR_PRODUCT
             if (IS_RS(mode)) {
                 double ro = geom0 >= 3000 ? READOUT_4K_US : READOUT_1080_US, y0, p0, r0, y1, p1, r1;
-                uint64_t tc = now - (uint64_t)(G.frame_us > 25000.0 ? LEAD_30P_US : LEAD_60P_US);
+                uint64_t tc = now - lead_us();
                 uint32_t ag;
                 if (angle_at3(tc - (uint64_t)(ro / 2), &y0, &p0, &r0, &ag) && angle_at3(tc + (uint64_t)(ro / 2), &y1, &p1, &r1, &ag)) {
                     double cap = RS_CAP * 256.0;
@@ -887,6 +907,7 @@ static void frame(const uint8_t *input, uint8_t *result, const uint8_t *meta, ui
     }
     STAT(G.mode_frames[mode]++);
     if (clamped) STAT(G.clamp_frames++);
+    dz = (uint32_t)(zoom * 65536.0 + 0.5);
 #ifndef EVR_PRODUCT
     struct log_rec *r = &G.log[G.head];
     r->t_us = now; r->frame = (uint32_t)rdi(input, 0x64);
@@ -917,6 +938,11 @@ static void frame(const uint8_t *input, uint8_t *result, const uint8_t *meta, ui
     (void)ydev; (void)pdev; (void)age;
 #endif
 out:
+#ifdef EVR_PRODUCT
+    if (P.ctx && P.ctx->disp_zoom != dz) P.ctx->disp_zoom = dz;
+#else
+    (void)dz;
+#endif
     barrier(); G.busy_frame = 0;
 }
 
@@ -1115,6 +1141,7 @@ static void enter_gyro(void)
 static uint32_t module_run(const struct z30_module_api *api, void *vctx)
 {
     struct context *c = vctx;
+    if (!P.ctx) { c->disp_zoom = 0; c->disp_rects = &P.rects[0][0]; barrier(); P.ctx = c; }
     if (!c->armed) return arm(api, c);
     apply_choice(P.api->get_property(GYRO_KEY));
     return 1;

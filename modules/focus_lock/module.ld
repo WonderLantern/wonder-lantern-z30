@@ -1,0 +1,14 @@
+/* Focus limit payload: run in place from the EG, entry table at offset 0, no writable data. */
+ENTRY(fl_entries)
+SECTIONS
+{
+  . = 0;
+  .text : {
+    KEEP(*(.text.entry))
+    *(.text .text.*)
+    *(.rodata .rodata.*)
+    . = ALIGN(4);
+  }
+  .data : { *(.data .data.*) *(.bss .bss.* COMMON) }
+  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.attributes) *(.comment) *(.note*) }
+}

@@ -14,6 +14,13 @@
  * while the box is moved with the multi selector: the box position should
  * change only then. Header word 7 = 1 for this variant.
  *
+ * -DSCAN_AFBOX (2026-11-17, auto-area AF-C tracking): the SCAN_BOX key state,
+ * but over the AF service instead of the UI copies (camera SC000188: the
+ * 0xC237D5A4 box is only a display copy): the AF mode chooser state 0xC18C0000
+ * and the AF state 0xC2580000..0xC25AFFFF (tracking mode 0xC259FF0C), one
+ * 64 KiB chunk each from CHUNK_BASE. Header word 2 (base) is 0 and word 7 = 2;
+ * the parser maps the chunks with the same table.
+ *
  * Run 1: start.  Run 2: stop and write A:\Z30\SCnnnnnn.BIN.  Power off disarms.
  * File: "AFSCAN1\0", u32 base, u32 bytes, u32 chunk, u32 ticks, u32 ticks_tracking,
  *       u32 sweeps_tracking[NCHUNK], u32 sweeps_idle[NCHUNK] (per chunk),
@@ -35,16 +42,27 @@ typedef int32_t (*range_fn)(uint32_t addr, uint32_t len, uint32_t op, uint32_t s
 
 #define TRACKING ((volatile uint32_t *)0xC237F688u)
 #define SHOWN ((volatile uint32_t *)0xC237F684u)
-#ifdef SCAN_BOX
+#if defined(SCAN_AFBOX)
+#define KEY_STATE() (*SHOWN != 0 && *TRACKING == 0)
+#define VARIANT 2u
+#elif defined(SCAN_BOX)
 #define KEY_STATE() (*SHOWN != 0 && *TRACKING == 0)
 #define VARIANT 1u
 #else
 #define KEY_STATE() (*TRACKING != 0)
 #define VARIANT 0u
 #endif
+#define CHUNK 0x10000u
+#ifdef SCAN_AFBOX
+#define SCAN_BASE 0u                   /* chunks from CHUNK_BASE */
+#define SCAN_BYTES 0x40000u
+static const uint32_t CHUNK_BASE[] = { 0xC18C0000u, 0xC2580000u, 0xC2590000u, 0xC25A0000u };
+#define CHUNK_ADDR(c) (CHUNK_BASE[c])
+#else
 #define SCAN_BASE 0xC2300000u
 #define SCAN_BYTES 0x100000u
-#define CHUNK 0x10000u
+#define CHUNK_ADDR(c) (SCAN_BASE + (c) * CHUNK)
+#endif
 #define NCHUNK (SCAN_BYTES / CHUNK)
 #define W (SCAN_BYTES / 4u)
 #define HDR (32u + 8u * NCHUNK)
@@ -73,7 +91,7 @@ static void tick(uint32_t stock_result)
     uint32_t tr = KEY_STATE();
     if (tr) G.ticks_t++;
     uint32_t c = G.chunk, w0 = c * (CHUNK / 4u);
-    const volatile uint32_t *src = (const volatile uint32_t *)(SCAN_BASE + c * CHUNK);
+    const volatile uint32_t *src = (const volatile uint32_t *)CHUNK_ADDR(c);
     if (G.sweeps == 0) {
         for (uint32_t i = 0; i < CHUNK / 4u; i++) G.snap[w0 + i] = src[i];
     } else {
@@ -183,7 +201,7 @@ __attribute__((section(".text.entry"), used))
 uint32_t module_init(const struct z30_module_api *api, void *ctx)
 {
     struct context *c = ctx;
-    char *p = c->text; put_s(&p, VARIANT ? "AF box scan ready" : "AF scan ready"); *p = 0;
+    char *p = c->text; put_s(&p, VARIANT == 2u ? "AF service box scan ready" : VARIANT ? "AF box scan ready" : "AF scan ready"); *p = 0;
     api->set_text(c->text);
     return api->set_run_handler(module_run);
 }

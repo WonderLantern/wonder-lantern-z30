@@ -86,7 +86,7 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
         self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
-                                                             'gyro', 'trk3d', 'afcol', 'sound', 'status']))
+                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'sound', 'status']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):
@@ -120,7 +120,7 @@ class MenuFrameworkTests(unittest.TestCase):
                                                           page_index=STATUS_INDEX))
         # Information only: four rows, none opens a page. Flash builds: the build tag defaults to 'dev'.
         self.assertEqual(status['rows'], ['card', 'version', 'features', 'settings'])
-        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', 19))
+        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', 21))
         self.assertEqual(menu['pages'][str(STATUS_INDEX)]['count'], 4)
         self.assertFalse(any(step['page'] == STATUS_INDEX for path in menu['menu_paths'].values() for step in path))
         self.assertEqual(len(set(STATUS_SLOTS)), 10)

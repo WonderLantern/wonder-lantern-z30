@@ -27,7 +27,15 @@ STOCK = bytes.fromhex('fff76afc 0128 c7d1')
 IMU_CELL = 0xC1832D48
 
 
-def source(autostart=None):
+TRK_CELL = 0xC1832D28        # +0x04 of the page-0 record: the built-in AF-C tracker (af_tracker)
+TRK_RUNNING = 0x10000        # values below are states (0 idle, 2 busy, 0xFFFF failed); above, the tick
+AFC_AREA_MODE = 0xC237C7F8   # u16: auto-area (6) | AF-C (2) / AF-F (4, movie) << 8
+HALF = 0xC237F680
+
+
+def source(autostart=None, tracker=None, extra=None):
+    if tracker:
+        return tracker_source(autostart, tracker, extra)
     # autostart (evr_builtin): while the module cell is still zero, a good stock
     # read with the built-in request pending starts the built-in module here.
     auto = ''
@@ -46,6 +54,74 @@ def source(autostart=None):
         cbz r3, {'idle' if autostart else 'stock'};
         blx r3;
         {'b stock;' if autostart else ''}{auto}
+        stock: {call_extra(extra)}mov r0, r4;
+        pop {{r4, r5}};
+        cmp r0, #1; bne failed;
+        ldr.w pc, ={SUCCESS | 1};
+        failed: ldr.w pc, ={FAILURE | 1};
+    '''
+
+
+def extras(plan):
+    """The every-tick calls features registered (plan.imu_extras: net-priority's tick,
+    focus-lock's settings load), in registration order."""
+    return tuple(getattr(plan, 'imu_extras', ()))
+
+
+def call_extra(extra):
+    """extra(s) on every IMU tick, r4 (the stock result) kept (callee-saved)."""
+    if not extra:
+        return ''
+    calls = extra if isinstance(extra, (tuple, list)) else (extra,)
+    return ''.join(f'ldr.w r12, ={e | 1}; blx r12; ' for e in calls)
+
+
+def tracker_tail(tracker, extra=None, done='stock'):
+    """The tracker / every-tick part of the IMU stub (r4 = the stock read result), shared
+    with imu-embedding's own stub (features/gyro/imu_embedding.py): extra(), then the
+    tracker cell (tick, or the loader at an auto-area AF-C half-press / AF-F); ends by
+    falling through or branching to `done`."""
+    if not tracker:
+        return call_extra(extra)
+    return f'''{call_extra(extra)}movw r3, #{TRK_CELL & 0xFFFF}; movt r3, #{TRK_CELL >> 16}; ldr r3, [r3];
+        cmp r3, #{TRK_RUNNING}; blo trk_start;
+        mov r0, r4; blx r3;
+        b {done};
+        trk_start: cbnz r3, {done};
+        cmp r4, #1; bne {done};
+        movw r3, #{AFC_AREA_MODE & 0xFFFF}; movt r3, #{AFC_AREA_MODE >> 16}; ldrh r3, [r3];
+        movw r2, #0x0406; cmp r3, r2; beq trk_load;
+        movw r2, #0x0206; cmp r3, r2; bne {done};
+        movw r3, #{HALF & 0xFFFF}; movt r3, #{HALF >> 16}; ldr r3, [r3];
+        cmp r3, #0; beq {done};
+        trk_load: ldr.w r12, ={tracker | 1}; blx r12;
+'''
+
+
+def tracker_source(autostart, tracker, extra=None):
+    """With the built-in AF-C tracker: the research / gyro cell as before, then the
+    tracker cell. While it holds a tick it is called as tick(stock_result); while it
+    is zero, a good read during an auto-area AF-C half-press (photo) or in auto-area
+    AF-F (movie, no half-press: the zone group size only) calls the tracker loader
+    (it checks the menu, starts the built-in copy, or leaves the cell 0)."""
+    gyro = ''
+    if autostart:
+        from ..gyro.builtin import AUTO_CELL, REQUESTED
+        gyro = f'''
+        cmp r4, #1; bne trk;
+        movw r3, #{AUTO_CELL & 0xFFFF}; movt r3, #{AUTO_CELL >> 16}; ldr r3, [r3];
+        cmp r3, #{REQUESTED}; bne trk;
+        ldr.w r12, ={autostart | 1}; blx r12;'''
+    return f'''
+        push {{r4, r5}};
+        ldr.w r12, ={ACCEL_READ | 1}; blx r12;
+        mov r4, r0;
+        movw r3, #{IMU_CELL & 0xFFFF}; movt r3, #{IMU_CELL >> 16}; ldr r3, [r3];
+        cbz r3, idle;
+        blx r3;
+        b trk;
+        idle:{gyro}
+        trk: {tracker_tail(tracker, extra)}
         stock: mov r0, r4;
         pop {{r4, r5}};
         cmp r0, #1; bne failed;
@@ -54,15 +130,18 @@ def source(autostart=None):
     '''
 
 
-def add(plan, autostart=None):
+def add(plan, autostart=None, tracker=None, extra=None):
+    extra = tuple(extra or ()) if isinstance(extra, (tuple, list)) else ((extra,) if extra else extras(plan))
     if plan.image.read(SITE, len(STOCK)) != STOCK:
         raise ValueError('Unexpected stock bytes at the IMU hook site')
     if plan.image.words(IMU_CELL, 1) != (0,):
         raise ValueError('IMU hook cell is not zero in stock data')
-    size = 128 if autostart else 96
+    if tracker and plan.image.words(TRK_CELL, 1) != (0,):
+        raise ValueError('Tracker cell is not zero in stock data')
+    size = (224 if tracker else 128 if autostart else 96) + 16 * len(extra)
     code = plan.alloc(bytes(size))
-    raw = assemble(source(autostart), code, size)
-    for target in (ACCEL_READ, SUCCESS, FAILURE) + ((autostart,) if autostart else ()):
+    raw = assemble(source(autostart, tracker, extra), code, size)
+    for target in (ACCEL_READ, SUCCESS, FAILURE) + ((autostart,) if autostart else ()) + ((tracker,) if tracker else ()) + extra:
         if (target | 1).to_bytes(4, 'little') not in raw:
             raise ValueError('IMU hook lost a stock call or branch target')
     plan.put(code, raw)
@@ -70,5 +149,10 @@ def add(plan, autostart=None):
     plan.features['imu_hook'] = dict(
         site=hex(SITE), code=hex(code), cell=hex(IMU_CELL),
         callback='cb(stock_accel_result r0) in the stock IMU task after its accel read',
-        dormant='Stock call and branches run unchanged while the cell is zero')
+        **(dict(every_tick=[hex(e) for e in extra]) if extra else {}),
+        dormant='Stock call and branches run unchanged while the cell is zero',
+        **(dict(tracker_cell=hex(TRK_CELL), tracker_loader=hex(tracker),
+                tracker_trigger='zero cell + good read + auto-area AF-C (0xC237C7F8 = 0x0206) + half-press, '
+                                'or auto-area AF-F (0x0406, movie)')
+           if tracker else {}))
     return code
