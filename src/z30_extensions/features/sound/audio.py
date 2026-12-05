@@ -5,6 +5,12 @@
 from ..menu.layout import *
 from ...assembly import constant, invoke
 
+# Stock ARMv7-A D-cache maintenance by 64-byte line (PoC + DSB SY).
+# FS_READ (0x10338414) uses SD DMA and audio playback (0x1006b7b2) reads PCM via DMA.
+CACHE_CLEAN = 0x10204B0C
+CACHE_CLEAN_INVALIDATE = 0x10204B7C
+WAV_BUF_SIZE = PCM_OFFSET - WAV_OFFSET  # 17344 bytes (64B-aligned, >= 17325)
+
 def audio_code(addresses, path_table, anchor_table):
     codes = {}
     c = constant
@@ -45,7 +51,7 @@ def audio_code(addresses, path_table, anchor_table):
         """
 
     codes['load']=f"""
-            push {{r4-r8,lr}}; sub sp,#48; mov r7,r0; {call('get')} mov r4,r0;
+            push {{r4-r8,lr}}; sub sp,#64; mov r7,r0; {call('get')} mov r4,r0;
             cmp r4,#0; beq failed; cmp r7,#4; bhi failed;
             add r0,r4,#{BUSY}; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne busy;
             ldr r0,[r4,#112]; cmp r0,#0; blt fd_clear; {native(0x102c89ee)}
@@ -54,15 +60,24 @@ def audio_code(addresses, path_table, anchor_table):
             mvn r0,#0; str r0,[sp,#8]; {c('r0',path_table)} ldr r1,[r0,r7,lsl #2];
             mov r0,sp; {native(0x1033829e)} mov r0,sp; movs r1,#0; movs r2,#0; {native(0x103382a2)}
             {c('r1',SUCCESS)} cmp r0,r1; bne open_failed;
-            ldr r8,[sp,#8]; movs r0,#0; str r0,[sp,#40];
-            mov r0,sp; add r1,r4,#{WAV_OFFSET}; {c('r2',17325)} add r3,sp,#40; {native(0x10338414)}
-            mov r6,r0; mov r0,sp; {native(0x1033832e)} {c('r1',SUCCESS)} cmp r0,r1; beq closed;
+            ldr r8,[sp,#8];
+            add r0,r4,#{WAV_OFFSET}; {c('r1',WAV_BUF_SIZE)} {native(CACHE_CLEAN_INVALIDATE)}
+            movs r5,#0;
+            read_loop: {c('r2',17325)} subs r2,r2,r5; beq read_end;
+            movs r0,#0; str r0,[sp,#48];
+            mov r0,sp; add r1,r4,#{WAV_OFFSET}; add r1,r1,r5; add r3,sp,#48; {native(0x10338414)}
+            mov r6,r0; {c('r1',SUCCESS)} cmp r6,r1; bne read_end;
+            ldr r0,[sp,#48]; cmp r0,#0; beq read_end;
+            add r5,r5,r0; b read_loop;
+            read_end: mov r0,sp; {native(0x1033832e)} {c('r1',SUCCESS)} cmp r0,r1; beq closed;
             mov r0,r8; {native(0x102c89ee)} cmp r0,#0; beq closed;
             str r8,[r4,#112]; b close_failed;
             closed: {c('r1',SUCCESS)} cmp r6,r1; bne read_failed;
-            add r0,r4,#{WAV_OFFSET}; ldr r1,[sp,#40]; {call('validate')} cmp r0,#0; beq invalid;
+            add r0,r4,#{WAV_OFFSET}; {c('r1',WAV_BUF_SIZE)} {native(CACHE_CLEAN_INVALIDATE)}
+            add r0,r4,#{WAV_OFFSET}; mov r1,r5; {call('validate')} cmp r0,#0; beq invalid;
             mov r2,r0; add r0,r4,#{WAV_OFFSET+44}; {c('r1',PCM_OFFSET)} add r1,r4,r1; {call('convert')}
-            str r0,[r4,#{LENGTH}]; str r7,[r4,#{SELECTED}]; movs r0,#0; str r0,[r4,#{RESULT}];
+            mov r5,r0; {c('r0',PCM_OFFSET)} add r0,r4,r0; mov r1,r5; {native(CACHE_CLEAN)}
+            str r5,[r4,#{LENGTH}]; str r7,[r4,#{SELECTED}]; movs r0,#0; str r0,[r4,#{RESULT}];
             dmb ish; str r0,[r4,#{BUSY}]; movs r0,#1; b done;
             open_failed: ldr r8,[sp,#8]; cmp r8,#0; blt missing;
             mov r0,sp; {native(0x1033832e)} {c('r1',SUCCESS)} cmp r0,r1; beq missing;
@@ -74,7 +89,7 @@ def audio_code(addresses, path_table, anchor_table):
             unlock: str r5,[r4,#{RESULT}]; movs r0,#0; dmb ish; str r0,[r4,#{BUSY}]; b done;
             busy: movs r0,#5; str r0,[r4,#{RESULT}];
             failed: movs r0,#0;
-            done: add sp,#48; pop {{r4-r8,pc}};
+            done: add sp,#64; pop {{r4-r8,pc}};
         """
 
     codes['start']=f"""

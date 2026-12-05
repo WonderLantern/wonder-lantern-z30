@@ -12,12 +12,12 @@ from z30_extensions.build import build
 from z30_extensions.features.menu.layout import *
 
 class Fixture(Context):
- def __init__(self,stock,image,report,files,short_write=False,close_error=False,initialize=True,properties=None):
+ def __init__(self,stock,image,report,files,short_write=False,close_error=False,initialize=True,properties=None,max_read=None):
   super().__init__(stock,image)
   self.f={k:int(v,16) for k,v in report['features']['shutter_sound']['functions'].items()}
-  self.files=files;self.opened={};self.fd=3;self.alloc=RAM+0x10000;self.short_write=short_write;self.close_error=close_error
-  self.calls=[]
-  for a in (0x10211f4c,0x103382a2,0x10338414,0x102c8a6a,0x1033832e,0x102c89ee):self.u.hook_add(UC_HOOK_CODE,self.service,begin=a,end=a)
+  self.files=files;self.opened={};self.fd=3;self.alloc=RAM+0x10000;self.short_write=short_write;self.close_error=close_error;self.max_read=max_read
+  self.calls=[];self.cache_ops=[]
+  for a in (0x10211f4c,0x103382a2,0x10338414,0x102c8a6a,0x1033832e,0x102c89ee,0x10204b0c,0x10204b7c):self.u.hook_add(UC_HOOK_CODE,self.service,begin=a,end=a)
   if properties is not None:
    def property_api(u,a,n,d):
     key=u.reg_read(UC_ARM_REG_R0)
@@ -32,6 +32,7 @@ class Fixture(Context):
  def service(self,u,a,n,d):
   r=[u.reg_read(x) for x in (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3)]
   self.calls.append(hex(a))
+  if a in (0x10204b0c,0x10204b7c):self.cache_ops.append((a,r[0],r[1]));return self.ret(0)
   if a==0x10211f4c:return self.ret(self.alloc)
   if a==0x103382a2:
    ptr=int.from_bytes(u.mem_read(r[0],4),'little');path=bytes(u.mem_read(ptr,64)).split(b'\0')[0].decode()
@@ -39,7 +40,7 @@ class Fixture(Context):
    elif path not in self.files:return self.ret(SUCCESS+1)
    self.fd+=1;self.opened[self.fd]=(path,0);u.mem_write(r[0]+8,struct.pack('<I',self.fd));return self.ret(SUCCESS)
   if a==0x10338414:
-   fd=int.from_bytes(u.mem_read(r[0]+8,4),'little');path,pos=self.opened[fd];data=self.files[path][pos:pos+r[2]]
+   fd=int.from_bytes(u.mem_read(r[0]+8,4),'little');path,pos=self.opened[fd];limit=min(r[2],self.max_read) if self.max_read else r[2];data=self.files[path][pos:pos+limit]
    if data:u.mem_write(r[1],data)
    u.mem_write(r[3],struct.pack('<I',len(data)));self.opened[fd]=(path,pos+len(data));return self.ret(SUCCESS)
   if a==0x102c8a6a:

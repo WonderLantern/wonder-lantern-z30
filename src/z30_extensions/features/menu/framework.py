@@ -259,7 +259,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
     # control IDs, root row and all native routing derive from this list.
     pages = []
     popup_offset = POPUP_OFFSET if sound else PLAIN_POPUP_OFFSET
-    cfg_buf_offset = NEW_SIZE if sound else popup_offset + 44
+    cfg_buf_offset = ((NEW_SIZE if sound else popup_offset + 44) + 63) & ~63
     allocation_size = cfg_buf_offset + config_store.BUF_BYTES
     cfg_paths = config_store.prepare(plan)
     def register(key, module, rows, prefix=None, restore=(), value_slot=None, prepare=None, **options):
@@ -708,7 +708,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         'functions': {k: hex(v | 1) for k, v in f.items()}, 'code_sizes': code_sizes,
         'pages': page_report, 'state_anchor': hex(STATE_ANCHOR + 16), 'anchor_table': hex(anchor_table),
         'page_template': hex(template),
-        'persistent_state_size': (group['allocation_size'] if grouped else NEW_SIZE) + 31,
+        'persistent_state_size': (group['allocation_size'] if grouped else NEW_SIZE) + 63,
         'root_parent': hex(setup_parent), 'shutter_sound': bool(sound), 'popup_offset': popup_offset,
         'page_offsets': {str(PAGE_INDEX): PAGE_OFFSET, str(POPUP_INDEX): popup_offset,
                          **({str(FILES_INDEX): FILES_OFFSET, str(SWITCH_INDEX): SWITCH_OFFSET} if sound else {}),

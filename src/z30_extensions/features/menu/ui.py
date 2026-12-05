@@ -177,8 +177,8 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
             push {{r4-r6,lr}}; {call('get')} cmp r0,#0; bne done;
             {c('r0',STATE_ANCHOR+20)}movs r1,#0;movs r2,#1;{call('cas')}cmp r0,#1;bne done;
             {call('get')}cmp r0,#0;bne unlock;
-            {c('r0',allocation_size+31)} movs r1,#0; {native(0x10211f4c)} cmp r0,#0; beq unlock;
-            mov r6,r0; adds r0,#31; bic r4,r0,#31;
+            {c('r0',allocation_size+63)} movs r1,#0; {native(0x10211f4c)} cmp r0,#0; beq unlock;
+            mov r6,r0; adds r0,#63; bic r4,r0,#63;
             mov r0,r4; {c('r1',allocation_size)} {native(0x10199c40)}
             mov r0,r4; {c('r1',anchor_table)} movs r2,#32; {native(0x10199bdc)}
             add r0,r4,#{PAGE_OFFSET}; {c('r1',template)} movs r2,#44; {native(0x10199bdc)}

@@ -32,9 +32,11 @@ READ = 0x10338414
 CLOSE = 0x1033832E
 FD_CLOSE = 0x102C89EE
 FD_WRITE = 0x102C8A6A
+CACHE_CLEAN = 0x10204B0C
+CACHE_CLEAN_INVALIDATE = 0x10204B7C
 CREATE = 0x301
 
-SIZES = dict(cfg_load_file=288, cfg_read=256, cfg_write=480)
+SIZES = dict(cfg_load_file=352, cfg_read=256, cfg_write=512)
 
 
 def prepare(plan):
@@ -58,6 +60,7 @@ def code(f, paths, buf_offset):
             mvn r0,#0; str r0,[sp,#8]; mov r0,sp; mov r1,r4; {n(SET_PATH)}
             mov r0,sp; movs r1,#0; movs r2,#0; {n(OPEN)}
             {c('r1', SUCCESS)} cmp r0,r1; bne open_fail;
+            mov r0,r5; {c('r1', BUF_BYTES)} {n(CACHE_CLEAN_INVALIDATE)}
             movs r6,#0;
             loop: {c('r2', MAX_BYTES + 1)} subs r2,r2,r6; beq read_done;
             movs r0,#0; str r0,[sp,#48];
@@ -66,6 +69,7 @@ def code(f, paths, buf_offset):
             ldr r0,[sp,#48]; cmp r0,#0; beq read_done;
             add r6,r6,r0; b loop;
             read_done: mov r0,sp; {n(CLOSE)} {c('r1', SUCCESS)} cmp r0,r1; bne fail;
+            mov r0,r5; {c('r1', BUF_BYTES)} {n(CACHE_CLEAN_INVALIDATE)}
             cmp r6,#{HEADER_BYTES}; blo fail;
             ldr r0,[r5]; {c('r1', MAGIC)} cmp r0,r1; bne fail;
             ldr r7,[r5,#4]; cmp r7,#{MAX_RECORDS}; bhi fail;
@@ -130,7 +134,8 @@ def code(f, paths, buf_offset):
             mvn r0,#0; str r0,[sp,#8]; mov r0,sp; {c('r1', paths['fallback'])} {n(SET_PATH)}
             mov r0,sp; {c('r1', CREATE)} movs r2,#0; {n(OPEN)}
             {c('r1', SUCCESS)} cmp r0,r1; bne open_fail;
-            opened: movs r0,#0; str r0,[sp,#48];
+            opened: mov r0,r6; mov r1,r9; {n(CACHE_CLEAN)}
+            movs r0,#0; str r0,[sp,#48];
             ldr r0,[sp,#8]; mov r1,r6; mov r2,r9; add r3,sp,#48; {n(FD_WRITE)}
             mov r7,r0; ldr r8,[sp,#48];
             mov r0,sp; {n(CLOSE)} {c('r1', SUCCESS)} cmp r0,r1; bne fail;
