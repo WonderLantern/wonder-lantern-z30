@@ -73,15 +73,22 @@ class NefCompressionTests(unittest.TestCase):
     def test_only_combinations_with_two_nef_presets_are_rejected(self):
         import itertools
         from z30_extensions.build import FEATURE_ORDER, NEF_COMPRESSION_FEATURES
-        for count in range(1, len(FEATURE_ORDER) + 1):
-            for combo in itertools.combinations(FEATURE_ORDER, count):
-                nef = sum(name in NEF_COMPRESSION_FEATURES for name in combo)
-                try:
-                    resolve_presets(list(combo))
-                    accepted = True
-                except ValueError:
-                    accepted = False
-                self.assertEqual(accepted, nef <= 1, combo)
+        # Only the NEF presets decide acceptance, so every subset of those is tried alone, with
+        # one other feature and with all the others (every subset of FEATURE_ORDER is 2^30+).
+        deciding = [name for name in FEATURE_ORDER if name in NEF_COMPRESSION_FEATURES]
+        others = [name for name in FEATURE_ORDER if name not in deciding]
+        combos = []
+        for count in range(0, len(deciding) + 1):
+            for subset in itertools.combinations(deciding, count):
+                combos += [subset + tail for tail in ((), (others[0],), tuple(others)) if subset + tail]
+        for combo in combos:
+            nef = sum(name in NEF_COMPRESSION_FEATURES for name in combo)
+            try:
+                resolve_presets(list(combo))
+                accepted = True
+            except ValueError:
+                accepted = False
+            self.assertEqual(accepted, nef <= 1, combo)
 
     def test_unknown_preset_is_rejected(self):
         with self.assertRaises(ValueError):

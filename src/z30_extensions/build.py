@@ -7,12 +7,12 @@ from .platform.z30_120 import BASE
 
 PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'portrait-ui',
-           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
            'battery-percent', 'net-priority', 'af-priority')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent', 'net-priority', 'af-priority')
 # Opt-in builds, not part of full.
 EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority')
@@ -24,7 +24,7 @@ MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
 MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'date-stamp', 'portrait-ui', 'nef-menu',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'film-grain', 'net-priority')
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority')
 
 
 def resolve_presets(preset='full'):
@@ -71,7 +71,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         features = [f for f in features if f not in ('focus-lock', 'level-type-a')]
     if card:
         # v98: the Type A level needs focus-lock's live-view readout and an IMU tick, which card builds lack
-        features = [f for f in features if f != 'level-type-a']
+        # v100: the ISO double press hooks the shooting task's switch dequeue in EG
+        features = [f for f in features if f not in ('level-type-a', 'iso-double-click')]
     # evr_hook is research-only: a dormant e-VR result hook that only SD modules
     # can arm, so it is never built without the module host.
     if evr_hook and not module_host:
@@ -175,7 +176,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
             aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
-            level='level-type-a' in features,
+            level='level-type-a' in features, isodbl='iso-double-click' in features,
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial,
@@ -188,6 +189,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             raise ValueError('level-type-a draws through focus-lock\'s live-view readout: needs focus-lock in a flashed EG')
         from .features.photo.level import add
         add(plan)       # its tick joins plan.imu_extras
+    if 'iso-double-click' in features:
+        from .features.photo.iso_double_click import add
+        add(plan)
     if 'net-priority' in features:
         if card:
             raise ValueError('net-priority ticks on the IMU hook, which the card loader owns: build a flashed EG')

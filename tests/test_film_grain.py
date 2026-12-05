@@ -118,7 +118,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(rows, ['status', 'stamp', 'grain'])
         _, report = build(self.stock, ['full', 'film-grain'])
         photo = report['features']['menu_framework']['category_pages']['photo']['members']
-        self.assertEqual(photo, ['aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef'])
+        self.assertEqual(photo, ['aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef', 'isodbl'])
         # The crd block end is the aspect crop's site; the aspect gate calls the grain hook first.
         crd = report['features']['film_grain']['nef_crd']
         self.assertTrue(crd['gate'].startswith('shared with aspect-profiles'))

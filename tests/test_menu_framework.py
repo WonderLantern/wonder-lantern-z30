@@ -86,7 +86,7 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
         self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
-                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'level', 'sound', 'status']))
+                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'level', 'isodbl', 'sound', 'status']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):
@@ -98,7 +98,7 @@ class MenuFrameworkTests(unittest.TestCase):
         # Category rows run the label to the right edge; the status and sound rows keep a value column.
         self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, False])
         photo = menu['pages']['970']
-        self.assertEqual(photo['count'], 6)   # aspect, zebra, photo LUT, date stamp, film grain, NEF
+        self.assertEqual(photo['count'], 7)   # aspect, zebra, photo LUT, date stamp, film grain, NEF, ISO double press
         self.assertTrue(photo['back_icon'])
         self.assertEqual(photo['title_index'], menu['category_pages']['photo']['title_slot'])
         self.assertTrue(all(r[0] < r[2] for r in photo['value_rectangles']))
@@ -120,7 +120,7 @@ class MenuFrameworkTests(unittest.TestCase):
                                                           page_index=STATUS_INDEX))
         # Information only: four rows, none opens a page. Flash builds: the build tag defaults to 'dev'.
         self.assertEqual(status['rows'], ['card', 'version', 'features', 'settings'])
-        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', 22))
+        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', 23))
         self.assertEqual(menu['pages'][str(STATUS_INDEX)]['count'], 4)
         self.assertFalse(any(step['page'] == STATUS_INDEX for path in menu['menu_paths'].values() for step in path))
         self.assertEqual(len(set(STATUS_SLOTS)), 10)
