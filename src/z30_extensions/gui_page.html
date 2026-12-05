@@ -389,6 +389,36 @@
   .slot-btn:hover { border-color: var(--faint); color: var(--text); }
   .slot-btn.active { border-color: var(--accent); color: var(--text); background: var(--accent-bg); font-weight: 650; }
   .slot-btn.filled { color: var(--text); border-color: var(--line-2); }
+  .lut-preset-head {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px;
+  }
+  .lut-preset-head .lp-label { font-size: 13px; color: var(--muted); flex: 1; min-width: 180px; }
+  .lut-preset-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px;
+    max-height: 224px; overflow-y: auto; padding: 2px 2px 6px; margin-bottom: 12px;
+  }
+  .lut-preset {
+    display: flex; align-items: center; gap: 7px; padding: 7px 9px;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 9px;
+    cursor: pointer; transition: border-color .15s, background .15s; min-width: 0;
+  }
+  .lut-preset:hover { border-color: var(--faint); }
+  .lut-preset.active { border-color: var(--accent); background: var(--accent-bg); }
+  .lut-preset.checked { border-color: var(--accent-line); }
+  .lut-preset input[type=checkbox] { accent-color: var(--accent); cursor: pointer; flex: 0 0 auto; margin: 0; }
+  .lut-preset .lp-main { flex: 1; min-width: 0; }
+  .lut-preset .lp-name { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lut-preset .lp-sub { font: 11px "Cascadia Mono", Consolas, monospace; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lut-preset .lp-badge {
+    font: 11px "Cascadia Mono", Consolas, monospace; color: var(--accent);
+    background: var(--accent-bg); border: 1px solid var(--accent-line);
+    border-radius: 6px; padding: 1px 5px; flex: 0 0 auto;
+  }
+  .lut-preset .lp-size {
+    font: 10.5px "Cascadia Mono", Consolas, monospace; color: var(--faint); flex: 0 0 auto;
+  }
+  .lut-progress { margin-top: 8px; font-size: 12.5px; color: var(--accent); display: none; }
+  .lut-progress.show { display: block; }
 
   /* Update bar */
   .update-bar {
@@ -565,6 +595,14 @@
   <div class="tabpanel" id="tabLut">
     <section class="card">
       <div class="head"><span class="n">01</span><h2 data-t="lut_pick"></h2></div>
+      <div id="builtinLutSection">
+        <div class="lut-preset-head">
+          <span class="lp-label" id="builtinLutLabel"></span>
+          <button type="button" class="btn sm" id="lutPickFirst16" data-t="lut_pick_16"></button>
+          <button type="button" class="btn sm" id="lutClearSel" data-t="lut_clear_sel"></button>
+        </div>
+        <div class="lut-preset-grid" id="builtinLutGrid"></div>
+      </div>
       <div class="row">
         <label data-t="lut_file"></label>
         <input id="cubePath" spellcheck="false">
@@ -595,8 +633,11 @@
       <div class="ctrl-bar">
         <label class="toggle"><input type="checkbox" id="lutOverwrite" checked><span data-t="allow_overwrite"></span></label>
         <span class="spacer"></span>
+        <button type="button" class="btn hidden" id="cancelLutBatch" data-t="lut_batch_stop"></button>
+        <button type="button" class="btn" id="goLutBatch" disabled></button>
         <button class="go" id="goLut" disabled></button>
       </div>
+      <div class="lut-progress" id="lutBatchProgress"></div>
       <div class="result" id="resultLut"></div>
     </section>
   </div>
@@ -703,8 +744,8 @@ const TEXT = {
     verdict_match_desc: '检测到卡内加载器与当前程序构建的卡文件完全兼容。您不需要更新相机固件，直接在下方构建并写入功能卡文件即可。',
     verdict_mismatch_title: '卡内加载器版本不兼容 · 需要先构建并更新固件',
     verdict_mismatch_desc: '卡内的加载器版本与新版卡文件不兼容，无法直接使用。请先在下方构建新版加载器固件（EG209020.BIN）并在相机上完成固件更新。',
-    verdict_unknown_title: '未检测到卡内加载器版本信息',
-    verdict_unknown_desc: '该位置未找到 WL.LOG 或 WL-LOADER.JSON。若是首次安装或不确定相机内版本，请先构建固件并刷入相机；若相机已刷过当前版本加载器（如刚格式化存储卡），可直接构建卡文件。',
+    verdict_unknown_title: '未检测到卡内加载器版本 · 请先构建并刷入加载器固件',
+    verdict_unknown_desc: '卡内未找到加载器版本记录（WL.LOG / WL-LOADER.JSON）。请先在下方构建加载器固件（EG209020.BIN）并在相机上完成刷入；若相机已刷过当前版本加载器（如刚格式化卡），可点下方按钮跳过并直接构建卡文件。',
     verdict_present_title: '已读取卡内加载器信息 · 请先选择原厂固件',
     verdict_present_desc: '已读到卡内加载器记录，但尚未校验原厂固件 Z_30_0120.bin，请选择原厂固件以完成兼容性比对。',
     verdict_missing_title: '新本地输出文件夹',
@@ -783,14 +824,24 @@ const TEXT = {
       '删掉卡上的 Z30/WL.PATCH 即可随时恢复原厂行为。',
     ],
 
-    lut_pick: '选择 3D LUT（.cube）', lut_file: 'LUT 文件', lut_title: '显示名称（可选）',
-    lut_pick_note: '支持标准 17³ / 33³ / 65³ .cube 文件，自动预展开为相机直出所需的 64 MiB .YF4 文件并拟合 MIPU 实时取景预览。',
-    lut_empty: '尚未选择 .cube 文件', lut_loaded: '已载入：{name} · {size}³ 3D LUT',
+    lut_pick: '选择 3D LUT（内置预设或本地 .cube）', lut_file: '本地 .cube 文件', lut_title: '显示名称（ASCII，可选）',
+    lut_builtin_head: '内置 LUT 预设（共 {total} 个；点击单个载入，或勾选最多 16 个批量写入，已选 {sel}/16）：',
+    lut_pick_16: '勾选前 16 个 (33³)', lut_clear_sel: '清空勾选',
+    lut_builtin_loaded: '已选内置预设：{name}（{title}）· {size}³ 3D LUT',
+    lut_pick_note: '支持标准 16³ / 17³ / 33³ / 65³ .cube 文件及内置预设，自动预展开为相机直出所需的 64 MiB .YF4 文件并拟合 MIPU 实时取景预览。',
+    lut_empty: '请点击上方内置预设，或选择本地 .cube 文件', lut_loaded: '已载入：{name} · {size}³ 3D LUT',
     lut_bad: '无法读取 .cube 文件：{d}',
     lut_export: '选择盘符与卡槽（01–16）并写入',
     lut_slot_empty: '空',
-    go_lut: '转换并写入卡内', converting_lut: '正在转换（64 MiB）…',
-    lut_need_cube: '请先选择有效的 .cube 文件。',
+    go_lut: '转换并写入当前槽位', converting_lut: '正在转换（64 MiB）…',
+    go_lut_batch: '批量写入所选 ({n}/16)', converting_lut_batch: '批量写入中 ({cur}/{total})…',
+    lut_batch_stop: '停止',
+    lut_batch_prog: '正在写入 {cur}/{total}：{name} → Z30/LUT/LUT{slot}.YF4 …',
+    lut_batch_done: '批量写入完成：成功 {ok} 个{extra}（共 {total} 个槽位）。',
+    lut_batch_skipped: '，跳过 {n} 个已存在',
+    lut_batch_failed: '，失败 {n} 个',
+    lut_batch_cancelled: '，已中止',
+    lut_need_cube: '请先选择内置预设或有效的 .cube 文件。',
     lut_exists: '目标槽位已有文件（勾选“允许覆盖已有文件”可替换）：{d}',
     lut_failed: 'LUT 转换失败：{d}',
     lut_done_meta: '{size}³ → 64 MiB .YF4 · {mode} · SHA-256 {sha}',
@@ -850,8 +901,8 @@ const TEXT = {
     verdict_match_desc: 'The loader on this card matches the card files built by this program. You do not need to reflash firmware — build and write the card file below.',
     verdict_mismatch_title: 'Card loader is incompatible — firmware update required',
     verdict_mismatch_desc: 'The loader on this card cannot load card files from this version. Build the updated loader firmware (EG209020.BIN) below and flash it on the camera first.',
-    verdict_unknown_title: 'No loader version record found on card',
-    verdict_unknown_desc: 'No WL.LOG or WL-LOADER.JSON was found here. For first-time setup (or if unsure), build and flash the loader firmware first. If your camera already has this loader version (e.g. freshly formatted card), you can build the card file directly.',
+    verdict_unknown_title: 'Loader version missing — build and flash loader firmware first',
+    verdict_unknown_desc: 'No loader version record (WL.LOG / WL-LOADER.JSON) was found on this card. Build the loader firmware (EG209020.BIN) below and flash it on the camera first; if your camera already has this loader version (e.g. freshly formatted card), you can switch to building the card file directly.',
     verdict_present_title: 'Loader info read — select stock firmware to verify',
     verdict_present_desc: 'Loader info was found on the card, but stock firmware Z_30_0120.bin is not verified yet. Select Z_30_0120.bin to complete compatibility verification.',
     verdict_missing_title: 'New local output folder',
@@ -930,14 +981,24 @@ const TEXT = {
       'Delete Z30/WL.PATCH from the card anytime to restore stock behaviour.',
     ],
 
-    lut_pick: 'Choose a 3D LUT (.cube)', lut_file: 'LUT file', lut_title: 'Label (optional)',
-    lut_pick_note: 'Supports standard 17³ / 33³ / 65³ .cube files; pre-expands to the camera\'s 64 MiB .YF4 format with fitted MIPU live-view preview.',
-    lut_empty: 'No .cube file selected yet', lut_loaded: 'Loaded: {name} · {size}³ 3D LUT',
+    lut_pick: 'Choose a 3D LUT (built-in or .cube)', lut_file: 'Local .cube file', lut_title: 'Label (ASCII, optional)',
+    lut_builtin_head: 'Built-in LUT presets ({total} total; click one to load, or tick up to 16 to batch write — {sel}/16 selected):',
+    lut_pick_16: 'Select first 16 (33³)', lut_clear_sel: 'Clear selection',
+    lut_builtin_loaded: 'Built-in preset: {name} · {size}³ 3D LUT',
+    lut_pick_note: 'Supports standard 16³ / 17³ / 33³ / 65³ .cube files and built-in presets; pre-expands to the camera\'s 64 MiB .YF4 format with fitted MIPU live-view preview.',
+    lut_empty: 'Click a built-in preset above or choose a local .cube file', lut_loaded: 'Loaded: {name} · {size}³ 3D LUT',
     lut_bad: 'Could not read .cube file: {d}',
     lut_export: 'Choose drive & slot (01–16) and write',
     lut_slot_empty: 'empty',
-    go_lut: 'Convert & write to card', converting_lut: 'Converting (64 MiB)…',
-    lut_need_cube: 'Select a valid .cube file first.',
+    go_lut: 'Convert & write slot', converting_lut: 'Converting (64 MiB)…',
+    go_lut_batch: 'Batch write selected ({n}/16)', converting_lut_batch: 'Batch writing ({cur}/{total})…',
+    lut_batch_stop: 'Stop',
+    lut_batch_prog: 'Writing {cur}/{total}: {name} → Z30/LUT/LUT{slot}.YF4 …',
+    lut_batch_done: 'Batch write finished: {ok} written{extra} ({total} total).',
+    lut_batch_skipped: ', {n} skipped (exists)',
+    lut_batch_failed: ', {n} failed',
+    lut_batch_cancelled: ', stopped',
+    lut_need_cube: 'Select a built-in preset or a valid .cube file first.',
     lut_exists: 'Target slot already exists (tick "Allow overwriting" to replace): {d}',
     lut_failed: 'LUT conversion failed: {d}',
     lut_done_meta: '{size}³ → 64 MiB .YF4 · {mode} · SHA-256 {sha}',
@@ -1043,7 +1104,7 @@ function renderStepper() {
     s2.className = 'step-item done';
     s3.className = 'step-item active';
     s3t.textContent = t(act === 'loader' ? 'step3_label_loader' : 'step3_label_patch');
-  } else if (st === 'mismatch') {
+  } else if (st === 'mismatch' || (st === 'unknown' && act === 'loader')) {
     s2.className = 'step-item warn';
     s3.className = 'step-item warn';
     s3t.textContent = t('step3_label_loader');
@@ -1316,7 +1377,7 @@ async function checkTargetFolder() {
     return;
   }
   const ticket = ++folderCheck;
-  const [r, ci] = await Promise.all([api.folder_state(folder), api.inspect_card(folder, $('source').value)]);
+  const [r, ci] = await Promise.all([api.folder_state(folder), api.inspect_card(folder, $('source').value, false)]);
   if (ticket !== folderCheck) return;
   folderKey = {both: 'for_folder', partial: 'for_partial'}[r] || 'for_program';
   cardInfo = ci || {ok: false, status: 'unknown', lut_slots: []};
@@ -1533,9 +1594,19 @@ function switchTab(tab) {
   if (tab === 'lut') checkLutFolder();
 }
 
-// ---- Photo LUT converter (.cube -> Z30/LUT/LUT01..16.YF4) ----
+// ---- Photo LUT converter (.cube & built-in presets -> Z30/LUT/LUT01..16.YF4) ----
 const LUT_SLOTS = 16;
+let builtinLuts = [], selectedBuiltinId = '', lutBatchIds = [];
 let cubeInfo = null, cubeError = '', lutSlot = 1, lutSlotsInfo = [], lutSaving = false, lutResult = null;
+let lutBatchRunning = false, lutBatchCancel = false, lutBatchCur = 0, lutBatchTotal = 0, lutBatchProgText = '';
+
+function builtinLutById(id) {
+  return builtinLuts.find(x => x.id === id) || null;
+}
+
+function builtinLutName(p) {
+  return lang === 'zh' ? p.zh : p.en;
+}
 
 function ensureLutSlotButtons() {
   const wrap = $('lutSlots');
@@ -1547,10 +1618,36 @@ function ensureLutSlotButtons() {
   wrap.innerHTML = html.join('');
 }
 
+function renderBuiltinLuts() {
+  const sec = $('builtinLutSection');
+  if (!builtinLuts.length) { sec.classList.add('hidden'); return; }
+  sec.classList.remove('hidden');
+  $('builtinLutLabel').textContent = t('lut_builtin_head', {total: builtinLuts.length, sel: lutBatchIds.length});
+  $('lutPickFirst16').disabled = lutSaving;
+  $('lutClearSel').disabled = lutSaving || !lutBatchIds.length;
+  const grid = $('builtinLutGrid');
+  grid.innerHTML = builtinLuts.map(p => {
+    const order = lutBatchIds.indexOf(p.id);
+    const checked = order >= 0;
+    const active = p.id === selectedBuiltinId;
+    const dis = lutSaving || (!checked && lutBatchIds.length >= LUT_SLOTS);
+    const badge = checked ? `<span class="lp-badge">${pad2(order + 1)}</span>` : `<span class="lp-size">${p.size}³</span>`;
+    return `<div class="lut-preset${active ? ' active' : ''}${checked ? ' checked' : ''}" data-builtin-id="${esc(p.id)}">` +
+      `<input type="checkbox" data-batch-id="${esc(p.id)}"${checked ? ' checked' : ''}${dis ? ' disabled' : ''}>` +
+      `<div class="lp-main"><div class="lp-name">${esc(builtinLutName(p))}</div><div class="lp-sub">${esc(p.title)}</div></div>` +
+      badge + `</div>`;
+  }).join('');
+}
+
 function renderLut() {
   ensureLutSlotButtons();
+  renderBuiltinLuts();
   const st = $('cubeState');
-  if (cubeInfo) {
+  const activePreset = builtinLutById(selectedBuiltinId);
+  if (activePreset) {
+    st.className = 'pill ok';
+    st.textContent = t('lut_builtin_loaded', {name: builtinLutName(activePreset), title: activePreset.title, size: activePreset.size});
+  } else if (cubeInfo) {
     st.className = 'pill ok';
     st.textContent = t('lut_loaded', {name: cubeInfo.name, size: cubeInfo.size});
   } else if (cubeError) {
@@ -1569,15 +1666,45 @@ function renderLut() {
     const suffix = s && s.exists ? ` · ${s.title || 'YF4'}` : ` · ${t('lut_slot_empty')}`;
     btn.textContent = `LUT ${pad2(idx)}${suffix}`;
   });
+  const hasOut = !!$('lutOut').value.trim();
   const go = $('goLut');
-  go.textContent = t(lutSaving ? 'converting_lut' : 'go_lut');
-  go.classList.toggle('busy', lutSaving);
-  go.disabled = lutSaving || !cubeInfo || !$('lutOut').value.trim();
+  go.textContent = t(lutSaving && !lutBatchRunning ? 'converting_lut' : 'go_lut');
+  go.classList.toggle('busy', lutSaving && !lutBatchRunning);
+  go.disabled = lutSaving || (!activePreset && !cubeInfo) || !hasOut;
+  const goBatch = $('goLutBatch');
+  goBatch.textContent = lutBatchRunning
+    ? t('converting_lut_batch', {cur: lutBatchCur, total: lutBatchTotal})
+    : t('go_lut_batch', {n: lutBatchIds.length});
+  goBatch.disabled = lutSaving || !lutBatchIds.length || !hasOut;
+  $('cancelLutBatch').classList.toggle('hidden', !lutBatchRunning);
+  const prog = $('lutBatchProgress');
+  prog.textContent = lutBatchProgText;
+  prog.classList.toggle('show', !!lutBatchProgText);
   if (lutResult) showLutResult(lutResult);
 }
 function showLutResult(r) {
   lutResult = r;
   const el = $('resultLut');
+  if (r.batch) {
+    const extra = [
+      r.skipped ? t('lut_batch_skipped', {n: r.skipped}) : '',
+      r.failed ? t('lut_batch_failed', {n: r.failed}) : '',
+      r.cancelled ? t('lut_batch_cancelled') : '',
+    ].join('');
+    const summary = t('lut_batch_done', {ok: r.written.length, extra, total: r.total});
+    const steps = TEXT[lang][$('lutDrive').value ? 'steps_lut_card' : 'steps_lut'];
+    const rel = r.written.length ? `Z30/LUT/ (${r.written.length} .YF4)` : 'Z30/LUT/';
+    el.className = r.written.length || !r.failed ? 'result ok' : 'result bad';
+    const detailLines = [
+      ...r.written.map(x => `LUT ${pad2(x.slot)} · ${x.title}`),
+      ...r.errors.map(x => `✗ LUT ${pad2(x.slot)} (${x.title}): ${x.message}`),
+    ];
+    el.innerHTML = `<div class="top"><h3>${esc(summary)}</h3><button class="btn sm" data-open="${esc(r.folder)}">${t('open')}</button></div>
+      <div class="kv">${detailLines.map(esc).join('<br>')}</div>
+      <ol>${steps.map(s => `<li>${esc(s.replace('{rel}', rel))}</li>`).join('')}</ol>`;
+    el.querySelector('[data-open]').onclick = e => api.open_folder(e.target.dataset.open);
+    return;
+  }
   if (!r.ok) {
     el.className = 'result bad';
     el.innerHTML = `<div class="top"><h3>${t('fail_title')}</h3></div><div>${esc(t(r.key, {d: r.detail || ''}))}</div>`;
@@ -1598,6 +1725,7 @@ function showLutResult(r) {
 async function checkCube() {
   const path = $('cubePath').value.trim();
   if (!path) { cubeInfo = null; cubeError = ''; renderLut(); return; }
+  selectedBuiltinId = '';
   const r = await api.inspect_cube(path);
   if (r && r.ok) {
     cubeInfo = r; cubeError = '';
@@ -1615,16 +1743,59 @@ async function checkLutFolder() {
   renderLut();
 }
 async function runConvertLut() {
-  if (lutSaving || !cubeInfo) return;
+  const activePreset = builtinLutById(selectedBuiltinId);
+  if (lutSaving || (!activePreset && !cubeInfo)) return;
   lutSaving = true; lutResult = null; $('resultLut').className = 'result'; renderLut();
   let r;
   try {
-    r = await api.convert_lut($('cubePath').value, $('lutOut').value, lutSlot,
-                              $('lutTitle').value, $('lutOverwrite').checked);
+    if (activePreset) {
+      r = await api.convert_builtin_lut(activePreset.id, $('lutOut').value, lutSlot,
+                                        $('lutTitle').value, $('lutOverwrite').checked);
+    } else {
+      r = await api.convert_lut($('cubePath').value, $('lutOut').value, lutSlot,
+                                $('lutTitle').value, $('lutOverwrite').checked);
+    }
   } catch (e) { r = {ok: false, key: 'lut_failed', detail: String(e)}; }
   lutSaving = false;
   if (r && r.ok && r.lut_slots) lutSlotsInfo = r.lut_slots;
   renderLut(); showLutResult(r);
+}
+async function runBatchConvertLut() {
+  if (lutSaving || !lutBatchIds.length) return;
+  const folder = $('lutOut').value.trim();
+  if (!folder) return;
+  const overwrite = $('lutOverwrite').checked;
+  const queue = lutBatchIds.slice(0, LUT_SLOTS).map(id => builtinLutById(id)).filter(Boolean);
+  if (!queue.length) return;
+  lutSaving = true; lutBatchRunning = true; lutBatchCancel = false;
+  lutBatchCur = 0; lutBatchTotal = queue.length; lutBatchProgText = '';
+  lutResult = null; $('resultLut').className = 'result'; renderLut();
+  const written = [], errors = [];
+  let skipped = 0;
+  for (let i = 0; i < queue.length; i++) {
+    if (lutBatchCancel) break;
+    const p = queue[i], slot = i + 1;
+    lutBatchCur = i + 1;
+    lutBatchProgText = t('lut_batch_prog', {cur: lutBatchCur, total: lutBatchTotal, name: builtinLutName(p), slot: pad2(slot)});
+    renderLut();
+    let r;
+    try {
+      r = await api.convert_builtin_lut(p.id, folder, slot, p.title, overwrite);
+    } catch (e) {
+      r = {ok: false, key: 'lut_failed', detail: String(e)};
+    }
+    if (r && r.ok) {
+      written.push({slot, title: r.title || p.title, rel: r.rel});
+      if (r.lut_slots) lutSlotsInfo = r.lut_slots;
+    } else if (r && r.key === 'lut_exists') {
+      skipped += 1;
+    } else {
+      errors.push({slot, title: p.title, message: (r && (r.detail || t(r.key))) || 'Failed'});
+    }
+  }
+  lutSaving = false; lutBatchRunning = false; lutBatchProgText = '';
+  const summary = {batch: true, folder, total: queue.length, written, skipped, failed: errors.length, errors, cancelled: lutBatchCancel};
+  renderLut(); showLutResult(summary);
 }
 
 function stopPlayback() {
@@ -2097,13 +2268,49 @@ function wire() {
   $('lutDrive').onchange = () => syncSecondaryDrive($('lutDrive').value);
   $('soundDrive').onchange = () => syncSecondaryDrive($('soundDrive').value);
 
-  $('pickCube').onclick = async () => { const p = await api.choose_cube(); if (p) { $('cubePath').value = p; $('lutTitle').value = ''; checkCube(); } };
+  $('pickCube').onclick = async () => { const p = await api.choose_cube(); if (p) { selectedBuiltinId = ''; $('cubePath').value = p; $('lutTitle').value = ''; checkCube(); } };
   $('cubePath').oninput = checkCube;
+  $('builtinLutGrid').onclick = e => {
+    if (lutSaving) return;
+    const cb = e.target.closest('input[data-batch-id]');
+    if (cb) {
+      const id = cb.dataset.batchId;
+      const idx = lutBatchIds.indexOf(id);
+      if (cb.checked) {
+        if (idx < 0 && lutBatchIds.length < LUT_SLOTS) lutBatchIds.push(id);
+      } else if (idx >= 0) {
+        lutBatchIds.splice(idx, 1);
+      }
+      renderLut();
+      return;
+    }
+    const card = e.target.closest('[data-builtin-id]');
+    if (!card) return;
+    const p = builtinLutById(card.dataset.builtinId);
+    if (!p) return;
+    selectedBuiltinId = p.id;
+    cubeInfo = null; cubeError = '';
+    $('cubePath').value = '';
+    $('lutTitle').value = p.title;
+    renderLut();
+  };
+  $('lutPickFirst16').onclick = () => {
+    if (lutSaving) return;
+    lutBatchIds = builtinLuts.slice(0, LUT_SLOTS).map(p => p.id);
+    renderLut();
+  };
+  $('lutClearSel').onclick = () => {
+    if (lutSaving) return;
+    lutBatchIds = [];
+    renderLut();
+  };
   $('lutSlots').onclick = e => {
     const btn = e.target.closest('[data-lut-slot]'); if (!btn) return;
     lutSlot = Number(btn.dataset.lutSlot); renderLut();
   };
   $('goLut').onclick = runConvertLut;
+  $('goLutBatch').onclick = runBatchConvertLut;
+  $('cancelLutBatch').onclick = () => { lutBatchCancel = true; };
 
   $('goLoader').onclick = () => build('loader');
   $('goPatch').onclick = () => build('patch');
@@ -2142,6 +2349,7 @@ async function start(bridge) {
   $('soundOut').value = info.outputs.sound || '';
   $('lutOut').value = info.outputs.lut || '';
   drives = info.drives || [];
+  builtinLuts = info.builtin_luts || [];
   mirrors = info.mirrors || [];
   currentMirror = info.mirror || 'ghfast';
   renderMirrorSelect();
@@ -2170,6 +2378,11 @@ setTimeout(() => {
         {path: 'E:\\', name: 'E: (NIKON Z 30)', label: 'NIKON Z 30', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: true},
         {path: 'F:\\', name: 'F: (OLD CARD)', label: 'OLD CARD', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: false},
       ],
+      builtin_luts: [
+        {id: 'film-look', zh: '电影质感', en: 'Film Look', title: 'Film Look', size: 33},
+        {id: 'night-scenery', zh: '夜景风光', en: 'Night Scenery', title: 'Night Scenery', size: 33},
+        {id: 'selected-cinema', zh: '精选电影', en: 'Selected Cinema', title: 'Selected Cinema', size: 16},
+      ],
     }),
     check_source: async () => 'ok',
     resolve: async st => ({ok: true, features: st.full ? presets.slice(1) : Object.keys(st).filter(k => st[k])}),
@@ -2192,6 +2405,7 @@ setTimeout(() => {
     choose_folder: async () => null, choose_cube: async () => null,
     inspect_cube: async () => ({ok: false, error: 'Preview mode'}),
     convert_lut: async () => ({ok: false, key: 'lut_failed', detail: 'Preview mode'}),
+    convert_builtin_lut: async () => ({ok: false, key: 'lut_failed', detail: 'Preview mode'}),
     check_update: async () => ({ok: true, has_update: false, current_version: 'preview'}),
     set_mirror: async () => ({ok: true}), open_url: async () => true,
   });

@@ -500,7 +500,7 @@ def inspect_lut_slots(card_root):
     return slots
 
 
-def inspect_card_loader(card_root, expected_resident=None):
+def inspect_card_loader(card_root, expected_resident=None, include_luts=True):
     """Inspect a card/folder for loader version info, WL.PATCH, WL.CFG and LUT slots.
 
     Checks Z30/WL.LOG (written by the camera itself), Z30/WL-LOADER.JSON (written by
@@ -586,6 +586,10 @@ def inspect_card_loader(card_root, expected_resident=None):
     else:
         if version_mismatch or (legacy_log and card_resident_id is None):
             status = 'mismatch'
+        elif (card_version_code == card_loader.VERSION_CODE
+              and (card_format is None or card_format == FORMAT)
+              and card_resident_id is not None):
+            status = 'match'
         elif card_resident_id is not None or card_version is not None:
             status = 'present'
         else:
@@ -607,7 +611,7 @@ def inspect_card_loader(card_root, expected_resident=None):
         has_patch=patch_file.is_file(),
         patch_bytes=patch_file.stat().st_size if patch_file.is_file() else 0,
         has_cfg=cfg_file.is_file(),
-        lut_slots=inspect_lut_slots(root),
+        lut_slots=inspect_lut_slots(root) if include_luts else [],
     )
 
 

@@ -338,6 +338,60 @@ class GuiHelperTests(unittest.TestCase):
             self.assertFalse(flags['has_patch'])
             self.assertFalse(flags['has_dcim'])
 
+    def test_builtin_luts_archive_and_api(self):
+        from z30_extensions.host import builtin_luts, photo_lut
+
+        presets = builtin_luts.list_presets()
+        self.assertEqual(len(presets), 34)
+        self.assertEqual(len({p['id'] for p in presets}), 34)
+        for p in presets:
+            self.assertTrue(p['title'].isascii())
+            self.assertLessEqual(len(p['title']), photo_lut.LUT_NAME_BYTES)
+            text = builtin_luts.read_preset_cube_text(p['id'])
+            size, rows = photo_lut.parse_cube_text(text)
+            self.assertEqual(size, p['size'])
+            self.assertEqual(len(rows), size ** 3)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            api = gui.Api()
+            api._base = root
+            init = api.initial()
+            self.assertEqual(len(init['builtin_luts']), 34)
+
+            def fake_build_from_text(cube_text, out_path, title=None, source='<cube>'):
+                size, _ = photo_lut.parse_cube_text(cube_text)
+                out_path = Path(out_path)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                hdr = bytearray(80)
+                hdr[0:4] = b'ZYF4'
+                hdr[48:80] = (title or '').encode('ascii', 'replace')[:32].ljust(32, b'\0')
+                out_path.write_bytes(bytes(hdr))
+                return dict(source=source, output=str(out_path), source_size=size,
+                            bytes=photo_lut.YF4_FILE_BYTES, payload_sha256='b' * 64, mipu=dict(flags=1))
+
+            with patch('z30_extensions.host.photo_lut.build_yf4_from_cube_text', side_effect=fake_build_from_text):
+                r1 = api.convert_builtin_lut('fuji-nc', str(root), 1, overwrite=False)
+                self.assertTrue(r1['ok'])
+                self.assertEqual(r1['rel'], 'Z30/LUT/LUT01.YF4')
+                self.assertEqual(r1['source_size'], 33)
+                self.assertEqual(r1['title'], 'Fuji Classic Neg')
+
+                # 32^3 built-in preset also converts cleanly
+                r2 = api.convert_builtin_lut('sony-fl-film', str(root), 16, overwrite=False)
+                self.assertTrue(r2['ok'])
+                self.assertEqual(r2['rel'], 'Z30/LUT/LUT16.YF4')
+                self.assertEqual(r2['source_size'], 32)
+
+                # Refuse overwrite when overwrite=False
+                r_dup = api.convert_builtin_lut('fuji-nc', str(root), 1, overwrite=False)
+                self.assertFalse(r_dup['ok'])
+                self.assertEqual(r_dup['key'], 'lut_exists')
+
+                # Invalid preset / slot
+                self.assertEqual(api.convert_builtin_lut('no-such-lut', str(root), 1)['key'], 'lut_failed')
+                self.assertEqual(api.convert_builtin_lut('fuji-nc', str(root), 17)['key'], 'lut_failed')
+
 
 if __name__ == '__main__':
     unittest.main()

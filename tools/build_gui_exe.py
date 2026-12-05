@@ -178,12 +178,14 @@ def main():
         # asm_cache.gz is not bundled. keystone.py loads its library from its
         # own folder, so the library goes next to the module.
         '--hidden-import', 'keystone',
+        '--hidden-import', 'lzma',
         '--hidden-import', 'numpy',
         '--add-binary', f'{keystone_library()}{os.pathsep}keystone',
         # build.py imports features lazily. Data paths are explicit because
         # --collect-data may read an older pip-installed copy instead of src/.
         '--collect-submodules', 'z30_extensions',
         '--add-data', f'{PACKAGE / "gui_page.html"}{os.pathsep}z30_extensions',
+        '--add-data', f'{PACKAGE / "builtin_luts.zip"}{os.pathsep}z30_extensions',
         '--add-data', f'{version_file(version)}{os.pathsep}z30_extensions',
         # pywebview picks its backend at run time.
         '--collect-all', 'webview',

@@ -7,8 +7,12 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 **New features load from a patch file on the memory card.** You flash the **loader firmware** into the camera once; after that, adding, removing or updating features only means replacing `Z30/WL.PATCH` on the card, with no further flashing. The loader itself needs flashing again only when it gets a low-level update, and the packaging tool tells you when.
 
 > [!TIP]
-> ### 📖 [GUI packaging tutorial (with screenshots) →](docs/gui-tutorial.en.md)
-> New here? Follow it step by step: download the packaging program → check the stock firmware → build and flash the loader → build the feature card file and put it on the card.
+> ### 📖 [GUI packaging tutorial →](docs/gui-tutorial.en.md) · 🎨 [Photo LUT tutorial (ZH) →](docs/lut-tutorial.md) · 🔊 [Custom shutter sound tutorial (ZH) →](docs/shutter-sound-tutorial.md)
+> New here? Follow it step by step: download the packaging program → select your SD card to auto-check the loader → build and flash the loader / write the feature card file. The GUI app also includes a built-in **LUT Converter** (34 curated 3D LUT presets + batch write to 16 slots) and **Shutter Audio** converter.
+
+> [!NOTE]
+> ### 💬 Community & Support QQ Group: `1134317265`
+> Join QQ group **1134317265** to discuss usage, share LUTs/shutter sounds, report bugs, or get recovery help if something goes wrong during flashing.
 
 > [!WARNING]
 > Modified firmware carries risk. Before flashing the loader:
@@ -57,6 +61,8 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 | `af-tracker` | AF-C tracking: subject-free tracking AF after the EXPEED 7 bodies. In photo auto-area AF-C a half-press locks an image tracker on the region the camera first focused on and steers the focus point, the search window and the green zones with it, so nearer objects elsewhere do not take the focus; scenes it cannot track (flat, defocused, too dark) are left to stock AF; photo shooting menu / Focus & display: OFF / ON (zone group always 3x3) | [Doc](docs/af-tracker.md); to be confirmed on a camera |
 | `focus-lock` | Focus limit and distance scale: turning the focus ring shows an EXPEED 7-style distance scale on the photo live view (flower ... infinity, x.x m above the marker); Focus & display -> Focus limit sets the current distance as this lens's near / far limit and AF stays inside; kept per lens (serial number) in `WL-FOCUS.CFG`; lenses that report no distance (third-party) are not supported | [Doc](docs/lens-focus-lock.md); to be confirmed on a camera |
 | `focal-length` | Shows the focal length for every CPU lens in photo live view (stock: power-zoom lenses only); always on | [Doc](docs/focal-length.md), confirmed on a camera |
+| `photo-lut` | Direct-capture 64 MiB pre-expanded 3D LUT (`.YF4`) applied before JPEG encoding with EXPEED 6 MIPU live-view preview; 16 card slots (`Z30/LUT/LUT01..16.YF4`) and custom labels | [LUT tutorial (ZH)](docs/lut-tutorial.md) |
+| `imenu-page2` | Extends the photo i-menu to 2 pages (24 cells, customizable via Custom Setting f1) | — |
 
 ¹ `wifi-5ghz` only changes the wireless country request; it does not write the camera's sales region or NVRAM. Cameras that could use 2.4 GHz channels 12 and 13 may no longer connect on them (inferred, not tested). It does not promise a 5 GHz access point from the camera itself or faster transfers, and the channels and power in use must suit local rules.
 

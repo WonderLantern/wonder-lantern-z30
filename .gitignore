@@ -5,6 +5,8 @@
 *.BI
 *.zip
 *.ZIP
+# Bundled 3D LUT presets shipped in the GUI builder.
+!/src/z30_extensions/builtin_luts.zip
 *.img
 *.IMG
 *.rom

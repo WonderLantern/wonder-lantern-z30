@@ -19,6 +19,7 @@ from . import card, sound_wav
 from .build import FULL_FEATURES, PRESETS, resolve_presets
 from .cli import PRESET_LABELS
 from .container import CONTAINER_SHA256, CONTAINER_SIZE
+from .host import builtin_luts
 
 SOURCE_NAME = 'Z_30_0120.bin'
 KIT_STEM = 'card'
@@ -90,15 +91,26 @@ PRESET_TITLES = {
 }
 
 
+_SOURCE_CHECK_CACHE = {}
+
+
 def check_source(path):
     """Return 'ok', 'missing' or 'bad' without reading a wrong-sized file."""
     path = Path(path)
     if not path.is_file():
         return 'missing'
-    if path.stat().st_size != CONTAINER_SIZE:
+    stat = path.stat()
+    if stat.st_size != CONTAINER_SIZE:
         return 'bad'
+    key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns, CONTAINER_SHA256)
+    cached = _SOURCE_CHECK_CACHE.get(key)
+    if cached is not None:
+        return cached
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    return 'ok' if digest == CONTAINER_SHA256 else 'bad'
+    result = 'ok' if digest == CONTAINER_SHA256 else 'bad'
+    _SOURCE_CHECK_CACHE.clear()
+    _SOURCE_CHECK_CACHE[key] = result
+    return result
 
 
 def next_free_kit(folder):
@@ -429,19 +441,71 @@ def list_drives():
 
 
 _RESIDENT_CACHE = {}
+_RESIDENT_CACHE_LOCK = threading.Lock()
+_PREWARMING_KEYS = set()
+
+
+def _source_cache_key(source):
+    path = Path(source)
+    stat = path.stat()
+    return (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
+
+
+def cached_resident_for(source):
+    """Return the cached Resident for SOURCE without blocking, or None if not ready yet."""
+    try:
+        key = _source_cache_key(source)
+    except OSError:
+        return None
+    with _RESIDENT_CACHE_LOCK:
+        return _RESIDENT_CACHE.get(key)
 
 
 def expected_resident_for(source):
     """Cached Resident built by this program for stock firmware SOURCE."""
     path = Path(source)
-    stat = path.stat()
-    key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
-    if key not in _RESIDENT_CACHE:
-        from .container import extract_eg
-        stock = extract_eg(path.read_bytes())
+    key = _source_cache_key(path)
+    with _RESIDENT_CACHE_LOCK:
+        cached = _RESIDENT_CACHE.get(key)
+        if cached is not None:
+            return cached
+    from .container import extract_eg
+    stock = extract_eg(path.read_bytes())
+    built = card.build_resident(stock)
+    with _RESIDENT_CACHE_LOCK:
         _RESIDENT_CACHE.clear()
-        _RESIDENT_CACHE[key] = card.build_resident(stock)
-    return _RESIDENT_CACHE[key]
+        _RESIDENT_CACHE[key] = built
+    return built
+
+
+_REAL_EXPECTED_RESIDENT_FOR = expected_resident_for
+
+
+def prewarm_resident(source):
+    """Warm _RESIDENT_CACHE on a background daemon thread so drive checks stay instant."""
+    clean = (source or '').strip()
+    if not clean:
+        return
+    try:
+        key = _source_cache_key(clean)
+    except OSError:
+        return
+    with _RESIDENT_CACHE_LOCK:
+        if key in _RESIDENT_CACHE or key in _PREWARMING_KEYS:
+            return
+        _PREWARMING_KEYS.add(key)
+
+    def _worker():
+        try:
+            if check_source(clean) == 'ok':
+                expected_resident_for(clean)
+        except (ValueError, OSError):
+            pass
+        finally:
+            with _RESIDENT_CACHE_LOCK:
+                _PREWARMING_KEYS.discard(key)
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def run_build(mode, source, presets, output, overwrite=False):
@@ -469,6 +533,8 @@ class Api:
     def initial(self):
         source = self._base / SOURCE_NAME
         resolved_source = str(source) if source.is_file() else load_saved_source()
+        if resolved_source:
+            prewarm_resident(resolved_source)
         return dict(
             language=ui_language(), presets=[n for n in PRESETS if n not in OPT_IN_PRESETS],
             full=sorted(FULL_FEATURES),
@@ -480,6 +546,7 @@ class Api:
                      'sound': str(self._base / 'output' / 'sound'),
                      'lut': str(self._base / 'output' / 'lut')},
             drives=list_drives(),
+            builtin_luts=builtin_luts.list_presets(),
             version=current_app_version(),
             mirrors=list(CN_MIRRORS),
             mirror=_read_user_config().get('mirror') or ('ghfast' if ui_language() == 'zh' else 'direct'))
@@ -500,6 +567,7 @@ class Api:
             status = check_source(clean)
             if status == 'ok':
                 save_source_path(clean)
+                prewarm_resident(clean)
             return status
         except OSError:
             return 'missing'
@@ -537,17 +605,24 @@ class Api:
     def list_drives(self):
         return list_drives()
 
-    def inspect_card(self, folder, source=''):
+    def inspect_card(self, folder, source='', include_luts=True):
         folder = (folder or '').strip()
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, status='missing', lut_slots=[])
         expected = None
-        if source and check_source(source.strip()) == 'ok':
-            try:
-                expected = expected_resident_for(source.strip())
-            except (ValueError, OSError):
-                expected = None
-        return dict(ok=True, **card.inspect_card_loader(Path(folder), expected))
+        clean_src = (source or '').strip()
+        if clean_src:
+            expected = cached_resident_for(clean_src)
+            if expected is None:
+                if expected_resident_for is not _REAL_EXPECTED_RESIDENT_FOR:
+                    if check_source(clean_src) == 'ok':
+                        try:
+                            expected = expected_resident_for(clean_src)
+                        except (ValueError, OSError):
+                            expected = None
+                else:
+                    prewarm_resident(clean_src)
+        return dict(ok=True, **card.inspect_card_loader(Path(folder), expected, include_luts=bool(include_luts)))
 
     def build(self, mode, source, states, output, overwrite=False, check_loader=False):
         """MODE 'loader' writes the loader EG to OUTPUT; 'patch' writes OUTPUT/Z30/WL.PATCH for it."""
@@ -630,6 +705,49 @@ class Api:
             self._busy.release()
         return dict(
             ok=True,
+            folder=str(Path(folder)),
+            file=str(target),
+            rel=(card.LUT_DIR / photo_lut.slot_filename(idx)).as_posix(),
+            slot=idx,
+            source_size=res['source_size'],
+            bytes=res['bytes'],
+            sha256=res['payload_sha256'],
+            is_bw=bool(res['mipu']['flags'] & photo_lut.MIPU_FLAG_BW),
+            lut_slots=card.inspect_lut_slots(Path(folder)),
+        )
+
+    def convert_builtin_lut(self, preset_id, folder, slot, title='', overwrite=True):
+        """Convert a bundled LUT preset into <FOLDER>/Z30/LUT/LUT<slot>.YF4."""
+        from .host import photo_lut
+        folder = (folder or '').strip()
+        if not folder:
+            return dict(ok=False, key='need_folder')
+        try:
+            preset = builtin_luts.get_preset(preset_id)
+            idx = int(slot)
+            if not 1 <= idx <= photo_lut.LUT_SLOTS:
+                raise ValueError(f'Invalid LUT slot: {slot}')
+        except (TypeError, ValueError) as error:
+            return dict(ok=False, key='lut_failed', detail=str(error))
+        target = Path(folder) / card.LUT_DIR / photo_lut.slot_filename(idx)
+        if target.exists() and not overwrite:
+            return dict(ok=False, key='lut_exists', detail=str(target))
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='busy')
+        try:
+            cube_text = builtin_luts.read_preset_cube_text(preset['id'])
+            final_title = (title or '').strip() or preset['title']
+            res = photo_lut.build_yf4_from_cube_text(
+                cube_text, target, title=final_title, source=f'builtin:{preset["id"]}',
+            )
+        except (ImportError, ValueError, OSError) as error:
+            return dict(ok=False, key='lut_failed', detail=str(error))
+        finally:
+            self._busy.release()
+        return dict(
+            ok=True,
+            preset_id=preset['id'],
+            title=final_title,
             folder=str(Path(folder)),
             file=str(target),
             rel=(card.LUT_DIR / photo_lut.slot_filename(idx)).as_posix(),

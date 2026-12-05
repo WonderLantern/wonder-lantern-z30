@@ -65,13 +65,13 @@ def _blend(a, b, f):
     return (a * (255 - f) + b * f + 127) // 255
 
 
-def read_cube(path):
-    """Parse a standard 3D .cube file (size 17, 33, or 65) into (size, rows)."""
+def parse_cube_text(text):
+    """Parse a standard 3D .cube document (size 16, 17, 33, or 65) into (size, rows)."""
     rows = []
     size = None
     domain_min = [0.0, 0.0, 0.0]
     domain_max = [1.0, 1.0, 1.0]
-    for raw_line in Path(path).read_text(encoding='utf-8-sig').splitlines():
+    for raw_line in text.splitlines():
         line = raw_line.split('#', 1)[0].strip()
         if not line:
             continue
@@ -93,13 +93,18 @@ def read_cube(path):
         if len(parts) != 3 or key.startswith('LUT_'):
             raise ValueError(f'Unsupported .cube line: {line}')
         rows.append((float(parts[0]), float(parts[1]), float(parts[2])))
-    if size not in (17, 33, 65):
-        raise ValueError(f'Unsupported LUT_3D_SIZE: {size} (expected 17, 33, or 65)')
+    if size is None or not (2 <= size <= 65):
+        raise ValueError(f'Unsupported LUT_3D_SIZE: {size} (expected 2..65)')
     if len(rows) != size ** 3:
         raise ValueError(f'Expected {size ** 3} entries, got {len(rows)}')
     if domain_min != [0.0, 0.0, 0.0] or domain_max != [1.0, 1.0, 1.0]:
         raise ValueError(f'Unsupported domain [{domain_min}, {domain_max}] (expected [0,1]^3)')
     return size, rows
+
+
+def read_cube(path):
+    """Parse a standard 3D .cube file (size 16, 17, 33, or 65) into (size, rows)."""
+    return parse_cube_text(Path(path).read_text(encoding='utf-8-sig'))
 
 
 def trilinear_cube_numpy(cube_4d, coords):
@@ -390,9 +395,9 @@ def pack_hs01_block(hs01):
     return buf
 
 
-def build_yf4_file(cube_path, out_path, title=None):
-    """Convert a .cube file to a 64 MiB + 512 B .YF4 file ready for A:\\Z30\\LUT\\."""
-    size, rows = read_cube(cube_path)
+def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
+    """Convert a .cube document string to a 64 MiB + 512 B .YF4 file ready for A:\\Z30\\LUT\\."""
+    size, rows = parse_cube_text(cube_text)
     grid65 = resample_to_65_u16(size, rows)
     payload = generate_yf4_payload(grid65)
     assert len(payload) == YF4_PAYLOAD_BYTES
@@ -401,7 +406,7 @@ def build_yf4_file(cube_path, out_path, title=None):
     mipu_blob = pack_mipu_block(mipu)
     hs01_blob = pack_hs01_block(hs01)
     digest = hashlib.sha256(payload).digest()
-    label = (title or Path(cube_path).stem).encode('ascii', 'replace')[:32].ljust(32, b'\0')
+    label = (title or Path(source).stem).encode('ascii', 'replace')[:32].ljust(32, b'\0')
     header = bytearray(YF4_HEADER_BYTES)
     struct.pack_into('<4I', header, 0, YF4_MAGIC, 1, YF4_HEADER_BYTES, YF4_PAYLOAD_BYTES)
     header[16:48] = digest
@@ -411,8 +416,14 @@ def build_yf4_file(cube_path, out_path, title=None):
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(bytes(header) + payload)
-    return dict(source=str(cube_path), output=str(out_path), source_size=size,
+    return dict(source=str(source), output=str(out_path), source_size=size,
                 bytes=YF4_FILE_BYTES, payload_sha256=digest.hex(), mipu=mipu, hs01=hs01)
+
+
+def build_yf4_file(cube_path, out_path, title=None):
+    """Convert a .cube file to a 64 MiB + 512 B .YF4 file ready for A:\\Z30\\LUT\\."""
+    text = Path(cube_path).read_text(encoding='utf-8-sig')
+    return build_yf4_from_cube_text(text, out_path, title=title or Path(cube_path).stem, source=str(cube_path))
 
 
 def apply_yf4_plane(y_plane, uv_plane, width, height, y_stride, uv_stride, fmt, table, vu=0):
