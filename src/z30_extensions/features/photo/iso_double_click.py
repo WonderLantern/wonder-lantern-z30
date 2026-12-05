@@ -36,6 +36,9 @@ DIALS = (0x54, 0x58, 0x5C, 0x60)
 LAST_DOWN = 28                 # runtime word: ISO was down in the last message
 TAP_MS, PAIR_MS = 300, 450
 MS_CLOCK = 0xC18EB098
+# v104: the shooting task takes switch messages during boot; creating the menu block there (every
+# feature restored from the card) hung the boot. Before this it only creates it once the boot is over.
+CREATE_AFTER_MS = 3000
 UI_STATE = 0xC18292AC
 SHOOT_STATE = 0xC2016A68       # byte +0x44: 0 photo, else movie
 GET, SET = 0x10465984, 0x10465990
@@ -49,6 +52,7 @@ def gesture_source(get, choice):
         push {{r4-r8, lr}}; mov r4, r0;
         ldr r0, [r4]; cmp r0, #1; beq done;
         {n(get)} cmp r0, #0; bne have;
+        {c('r0', MS_CLOCK)} ldr r0, [r0]; {c('r1', CREATE_AFTER_MS)} cmp r0, r1; blo done;
         {n(choice)} {n(get)} cmp r0, #0; beq done;
         have: mov r5, r0;
         ldr r0, [r5]; cmp r0, #0; bne done;

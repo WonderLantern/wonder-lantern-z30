@@ -227,7 +227,9 @@ class GestureTest(unittest.TestCase):
     def test_no_state_block_asks_ensure_once(self):
         m = self.machine()
         m.cell = 0
-        m.message(1000, iso=1)
+        m.message(1000, iso=1)                       # still booting: never creates the menu block
+        self.assertNotIn(('choice',), m.calls)
+        m.message(idc.CREATE_AFTER_MS + 100, iso=1)
         self.assertIn(('choice',), m.calls)
 
 

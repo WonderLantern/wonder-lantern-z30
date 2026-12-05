@@ -28,7 +28,8 @@ LINES_EXPECTED = bytes.fromhex('062c0cd023463246414648460097')   # cmp r4,#6; be
 LINES_WINDOW = 12
 LINES_DONE = 0x104F13D4
 ROLL_LINES, PITCH_LINES = 0x104F0F34, 0x104F0DDE
-LOAD_AFTER_MS = 500                          # v99b: was 3000 (Type A came late after power on)
+LOAD_AFTER_MS = 3000                         # v104: back to 3000 like every other first use of the menu block:
+# its creation restores every feature (photo LUT included) from the card, which hung the boot at 500 ms
 RETRY_UNTIL_MS = 8000                        # re-read the saved row while it reads Stock (card not ready yet)
 LAST_TRY = 12                                # state word: the 1 s window of the last re-read
 
