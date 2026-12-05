@@ -1,5 +1,7 @@
 import base64
 import hashlib
+import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -391,6 +393,22 @@ class GuiHelperTests(unittest.TestCase):
                 # Invalid preset / slot
                 self.assertEqual(api.convert_builtin_lut('no-such-lut', str(root), 1)['key'], 'lut_failed')
                 self.assertEqual(api.convert_builtin_lut('fuji-nc', str(root), 17)['key'], 'lut_failed')
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows NTFS Zone.Identifier only')
+    def test_unblock_windows_dlls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dll = Path(tmp) / 'pythonnet' / 'runtime' / 'Python.Runtime.dll'
+            dll.parent.mkdir(parents=True)
+            dll.write_bytes(b'MZ')
+            ads = f'{dll}:Zone.Identifier'
+            try:
+                with open(ads, 'w', encoding='ascii') as f:
+                    f.write('[ZoneTransfer]\r\nZoneId=3\r\n')
+            except OSError:
+                self.skipTest('Filesystem does not support NTFS alternate data streams')
+            self.assertTrue(os.path.exists(ads))
+            gui._unblock_windows_dlls(base=tmp)
+            self.assertFalse(os.path.exists(ads))
 
 
 if __name__ == '__main__':

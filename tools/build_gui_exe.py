@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 
 import keystone
+import numpy
 import PyInstaller
 import webview
 
@@ -49,7 +50,7 @@ ARCH = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}.g
 def dist_info_file(module, pattern, name):
     """A licence file from the installed distribution that provides module."""
     found = glob.glob(str(Path(module.__file__).parent.parent / pattern / '**' / name), recursive=True)
-    found = [f for f in found if Path(f).is_file()]
+    found = sorted((f for f in found if Path(f).is_file()), key=lambda f: (len(Path(f).parts), f))
     if not found:
         raise SystemExit(f'{name} not found for {module.__name__}')
     return Path(found[0])
@@ -100,6 +101,8 @@ def package(folder, licences):
                           'PyInstaller-COPYING.txt'),
                          (dist_info_file(keystone, 'keystone_engine-*.dist-info', 'LICENSE.TXT'),
                           'Keystone-LICENSE.txt'),
+                         (dist_info_file(numpy, 'numpy-*.dist-info', 'LICENSE.txt'),
+                          'NumPy-LICENSE.txt'),
                          (dist_info_file(webview, 'pywebview-*.dist-info', 'LICENSE*'), 'pywebview-LICENSE.txt'),
                          *licences):
         shutil.copyfile(source, notices / name)
@@ -206,6 +209,18 @@ def main():
         program = folder / f'{NAME}.app' / 'Contents' / 'MacOS' / NAME
     else:
         program = folder / (f'{NAME}.exe' if SYSTEM == 'windows' else NAME)
+    if SYSTEM == 'windows':
+        # Allow .NET Framework (pythonnet) to load bundled assemblies even when
+        # Windows tags extracted zip files with Mark of the Web in a read-only folder.
+        (folder / f'{NAME}.exe.config').write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<configuration>\n'
+            '  <runtime>\n'
+            '    <loadFromRemoteSources enabled="true"/>\n'
+            '  </runtime>\n'
+            '</configuration>\n',
+            encoding='utf-8',
+        )
     if SYSTEM == 'linux':
         drop_system_nss(folder)
     archive = package(folder, licences)

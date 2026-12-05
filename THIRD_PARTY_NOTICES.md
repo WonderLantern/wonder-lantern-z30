@@ -86,7 +86,7 @@
 
 Keystone 和 Unicorn 通过 Python 依赖安装，各自保留其许可证。本仓库不分发这些依赖的二进制，也不包含第三方固件工具的 XOR 表或密钥工具实现。
 
-图形界面打包程序（`tools/build_gui_exe.py`）有 Windows、Linux 和 macOS 三个版本，都内置 Keystone 汇编器（GPLv2，`keystone-engine` 0.9.2，源码见 <https://github.com/keystone-engine/keystone>）、pywebview（BSD）、Python 和 PyInstaller 引导程序，不包含 Unicorn。各版本的界面后端不同：
+图形界面打包程序（`tools/build_gui_exe.py`）有 Windows、Linux 和 macOS 三个版本，都内置 Keystone 汇编器（GPLv2，`keystone-engine` 0.9.2，源码见 <https://github.com/keystone-engine/keystone>）、NumPy（BSD-3-Clause）、pywebview（BSD）、Python 和 PyInstaller 引导程序，不包含 Unicorn。各版本的界面后端不同：
 
 - **Windows：** 内置 pythonnet（MIT）；界面由系统的 Microsoft Edge WebView2 运行时显示，该运行时不随程序分发。
 - **macOS：** 内置 PyObjC（[MIT](licenses/PyObjC-MIT.txt)）；界面由系统的 WebKit 显示。

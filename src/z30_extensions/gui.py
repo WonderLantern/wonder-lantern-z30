@@ -821,6 +821,29 @@ class Api:
         return False
 
 
+def _unblock_windows_dlls(base=None):
+    """Remove Windows Mark of the Web (Zone.Identifier) from bundled DLLs.
+
+    Extracting a downloaded zip with Windows Explorer attaches a Zone.Identifier
+    alternate data stream to every file. .NET Framework (used by pythonnet for
+    pywebview's WinForms/WebView2 host) refuses to load managed assemblies with
+    that tag, failing with 'Failed to resolve Python.Runtime.Loader.Initialize'.
+    """
+    if sys.platform != 'win32':
+        return
+    if base is None:
+        if not getattr(sys, 'frozen', False):
+            return
+        base = getattr(sys, '_MEIPASS', None)
+    if not base:
+        return
+    for dll in Path(base).rglob('*.dll'):
+        try:
+            os.unlink(f'{dll}:Zone.Identifier')
+        except OSError:
+            pass
+
+
 def selftest(source, folder):
     """Maintainer check of a packaged program, no window: loader EG then a full card
     file for it, then a full card file in a folder without a loader EG, which must
@@ -828,6 +851,10 @@ def selftest(source, folder):
     import json
     folder = Path(folder)
     try:
+        from .host import photo_lut
+        grid = photo_lut.resample_to_65_u16(2, [(0.0, 0.0, 0.0)] * 8)
+        if grid.shape != (65, 65, 65, 3):
+            raise ValueError(f'Unexpected LUT grid shape: {grid.shape}')
         result = [run_build(mode, Path(source), ['full'], folder) for mode in MODES]
         result.append(run_build('patch', Path(source), ['full'], folder / 'patch-only'))
         if Path(result[1]['patch']).read_bytes() != Path(result[2]['patch']).read_bytes():
@@ -843,6 +870,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if len(argv) == 3 and argv[0] == '--selftest':
         return selftest(argv[1], argv[2])
+    _unblock_windows_dlls()
     import webview
     api = Api()
     page = files('z30_extensions').joinpath(PAGE).read_text(encoding='utf-8')

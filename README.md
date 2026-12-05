@@ -104,7 +104,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 5. **打包功能卡文件。** 勾选功能，点“打包卡文件”，把生成的 `Z30` 文件夹复制到存储卡根目录，重启相机。
 6. **以后换功能：** 直接打包卡文件即可，不用再打包或重刷加载器——输出文件夹里没有加载器 EG 时，卡文件按本程序打包出的加载器构建（同一版本程序每次打包出的加载器完全相同）。相机里刷的是**更早版本**程序打包的加载器时，把输出文件夹选成那次的文件夹（先移走旧的 `Z30/WL.PATCH`）。程序提示需要更新加载器时，才重复第 4 步。
 
-程序没有代码签名，可以先核对 Release 页面列出的 SHA-256。Windows SmartScreen 可能提示风险，程序需要 Windows 10/11 自带的 Microsoft Edge WebView2 运行时；macOS 第一次请在 Finder 里右键 → 打开；Linux 版自带 Qt WebEngine，只需要系统装有 `libnss3`。各系统的细节见教程第 1 节。也可以从源码运行 `python patch_gui.py`，或改用命令行。
+程序没有代码签名，可以先核对 Release 页面列出的 SHA-256。Windows SmartScreen 可能提示风险，程序需要 Windows 10/11 自带的 Microsoft Edge WebView2 运行时；如果 Windows 启动时报错 `Failed to resolve Python.Runtime.Loader.Initialize`（多见于直接解压网络下载的压缩包后文件带有安全锁定标记），请在压缩包上右键 → 属性 → 勾选“解除锁定”后再解压，或在解压目录的 PowerShell 中运行 `Get-ChildItem -Recurse | Unblock-File`。macOS 第一次请在 Finder 里右键 → 打开；Linux 版自带 Qt WebEngine，只需要系统装有 `libnss3`。各系统的细节见教程第 1 节。也可以从源码运行 `python patch_gui.py`，或改用命令行。
 
 ### 命令行
 
