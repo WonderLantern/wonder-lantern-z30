@@ -173,12 +173,13 @@ class HandlerTest(unittest.TestCase):
             info = int(row['info'], 16)
             self.assertEqual(im.read(info, 42 * 20), im.read(b['info'], 42 * 20))
             self.assertEqual(struct.unpack('<2H', im.read(info + 42 * 20 + 16, 4))[0], fz.NEW_SCREEN)
-        steps = int(feature['steps'], 16)
-        row = lambda base, i: struct.unpack('<Hhh', im.read(steps + base + i * 6, 6))
-        for base, ident in ((0, ids[0]), (fz.STOCK_ROWS * 6, ids[1])):
-            self.assertEqual(row(base, 41)[1:], (-1, 1))     # None: down to the new row
-            self.assertEqual(row(base, 42), (ident, -1, 2))  # new row: up to None, down wraps to row 1
-            self.assertEqual(row(base, 1)[1:], (-2, 1))      # row 1: up wraps to the new row
+        steps1 = int(feature['steps'], 16)
+        steps2 = int(feature['steps_fn2'], 16)
+        row = lambda tbl, base, i: struct.unpack('<Hhh', im.read(tbl + base + i * 6, 6))
+        for tbl, base, ident in ((steps1, 0, ids[0]), (steps2, fz.STOCK_ROWS * 6, ids[1])):
+            self.assertEqual(row(tbl, base, 41)[1:], (-1, 1))     # None: down to the new row
+            self.assertEqual(row(tbl, base, 42), (ident, -1, 2))  # new row: up to None, down wraps to row 1
+            self.assertEqual(row(tbl, base, 1)[1:], (-2, 1))      # row 1: up wraps to the new row
         names = int(feature['names'], 16)
         self.assertEqual(struct.unpack('<3I', im.read(names + 47 * 12, 12)),
                          (fz.PSEUDO, fz.HIGHLIGHT_TEXT, fz.HIGHLIGHT_ICON))
@@ -259,7 +260,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((properties[0x1144], fixture.word(record)), (0, 2))
         self.assertIn(CFG_CAMERA_PATH, files)
         self.assertIn(fz.MAGIC, unpack_config(files[CFG_CAMERA_PATH]))
-        self.assertEqual((fixture.call(shadow, (0x1144,)), fixture.call(shadow, (0x1141,))), (1, 0))
+        self.assertEqual((fixture.call(shadow, (0x1144,)), fixture.call(shadow, (0x1141,))), (fz.PSEUDO, 0))
         # Fn2 press in photo mode: taken, the switch flips and is saved, 0x1182 ends as it was.
         fixture.u.mem_write(fz.MODE + 0x44, b'\0')
         self.assertEqual(fixture.call(fz.BUTTONS[1]['press'], (0x28,)), 0)
@@ -287,6 +288,116 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotEqual(again.files[CFG_CAMERA_PATH], saved[CFG_CAMERA_PATH])
         third = self.fixture(dict(again.files), {0x1144: 0, 0x1141: 9, 0x1182: 1})
         self.assertEqual(third.word(record), 0)
+
+    def test_fn_hold_dial_cycles_lut_and_refreshes_preview(self):
+        from z30_extensions.features.photo import photo_lut as pl
+        from z30_extensions.host.photo_lut import MIPU_BLOCK_BYTES, MIPU_BLOCK_OFFSET, MIPU_MAGIC, YF4_HEADER_BYTES, YF4_MAGIC
+        hdr = bytearray(YF4_HEADER_BYTES)
+        struct.pack_into('<4I', hdr, 0, YF4_MAGIC, 1, YF4_HEADER_BYTES, 64 * 1024 * 1024)
+        hdr[48:48 + 12] = b'Fuji Velvia\0'
+        struct.pack_into('<I', hdr, MIPU_BLOCK_OFFSET, MIPU_MAGIC)
+        files = {'A:\\Z30\\LUT\\LUT02.YF4': bytes(hdr)}
+        properties = {0x1144: 9, 0x1141: 9}
+        fixture = self.fixture(files, properties)
+        fixture.map(0x20146000, 0x1000)   # DISP1 overlay regs
+        fixture.map(0xC18EB000, 0x1000)   # MS_CLOCK (0xC18EB098)
+        fixture.map(fz.FN1_HOLD_ADDR & ~0xFFF, 0x1000)  # live key-hold struct (0xC200A7A0)
+        vram_color, vram_alpha = 0xCE000000, 0xCE100000
+        fixture.map(vram_color, 0x100000)
+        fixture.map(vram_alpha, 0x80000)
+        fixture.u.mem_write(pl.LCD_OVERLAY_EN, struct.pack('<I', 1))
+        fixture.u.mem_write(pl.LCD_COLOR_STRIDE, struct.pack('<I', 0x5A0))
+        fixture.u.mem_write(pl.LCD_ALPHA_STRIDE, struct.pack('<I', 0x2D0))
+        fixture.u.mem_write(pl.LCD_COLOR_ADDR, struct.pack('<I', vram_color))
+        fixture.u.mem_write(pl.LCD_ALPHA_ADDR, struct.pack('<I', vram_alpha))
+        fixture.u.mem_write(pl.MS_CLOCK, struct.pack('<I', 5000))
+        lv_calls, raw_fds = [], {}
+        def raw_open(u, a, s, d):
+            from unicorn.arm_const import UC_ARM_REG_R0
+            p = bytes(u.mem_read(u.reg_read(UC_ARM_REG_R0), 32)).split(b'\0')[0].decode()
+            if p in files:
+                raw_fds[9] = files[p]
+                fixture.ret(9)
+            else:
+                fixture.ret(0xFFFFFFFF)
+        def raw_read(u, a, s, d):
+            from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+            fd, buf, n, got = (u.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+            data = raw_fds[fd][:n]
+            u.mem_write(buf, data)
+            u.mem_write(got, struct.pack('<I', len(data)))
+            fixture.ret(0)
+        fixture.u.hook_add(UC_HOOK_CODE, raw_open, begin=pl.FS_OPEN, end=pl.FS_OPEN)
+        fixture.u.hook_add(UC_HOOK_CODE, raw_read, begin=pl.FS_READ, end=pl.FS_READ)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.FS_CLOSE, end=pl.FS_CLOSE)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=fz.UI_STATE_FN, end=fz.UI_STATE_FN)
+        vg_calls = []
+        fixture.map(pl.VG_TARGET & ~0xFFF, 0x1000)
+        fixture.map(pl.VG_VIEW_KIND & ~0xFFF, 0x1000)
+        fixture.map(pl.VG_UI_PHASE & ~0xFFF, 0x1000)
+        fixture.u.mem_write(pl.VG_TARGET, bytes([pl.VG_OSD_TARGET]))
+        fixture.u.mem_write(pl.VG_VIEW_KIND, bytes([0]))
+        fixture.u.mem_write(pl.VG_UI_PHASE, bytes([1]))
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: (vg_calls.append('image'), fixture.ret(0)), begin=pl.VG_IMAGE, end=pl.VG_IMAGE)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: (vg_calls.append('rect'), fixture.ret(0)), begin=pl.VG_RECT, end=pl.VG_RECT)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0x2001), begin=pl.VG_GETI, end=pl.VG_GETI)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.VG_SETI, end=pl.VG_SETI)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.CACHE_CLEAN_INVALIDATE, end=pl.CACHE_CLEAN_INVALIDATE)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.CACHE_CLEAN, end=pl.CACHE_CLEAN)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.RTOS_SLEEP, end=pl.RTOS_SLEEP)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(1), begin=0x1044FC20, end=0x1044FC20)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=fz.KEY_MAP_FN, end=fz.KEY_MAP_FN)
+        properties[pl.PICTURE_CONTROL_KEY] = 1
+        orig_set_hook = None
+
+        feature = self.report['features']['fn_zebra']
+        plut_row_fn2 = next(r for r in feature['rows'] if r['key'] == 'plut' and r['button'] == 'Fn2')
+        shadow = int(feature['functions']['fn_key_shadow'], 16)
+        plut_state = self.report['features']['photo_lut_control']['state_offset']
+        mipu_buf = int(self.report['features']['photo_lut']['mipu_buf'], 16)
+        hud_tick = int(self.report['features']['photo_lut']['hud_tick'], 16)
+
+        # Assign Fn2 -> Photo LUT in f2 list.
+        fixture.call(int(plut_row_fn2['choose'], 16))
+        self.assertEqual(properties[0x1144], 0)
+        self.assertEqual(fixture.call(shadow, (0x1144,)), fz.PLUT_PSEUDO)
+        # Hold Fn2 + main dial forward (0x46) in photo live view -> switches OFF -> slot 2, updates MP01 + LV refresh + draws HUD.
+        fixture.u.mem_write(fz.MODE + 0x44, b'\0')
+        fixture.u.mem_write(fz.FN2_HOLD_ADDR, struct.pack('<H', fz.FN_HOLD_MASK))
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x46,)), 0)
+        self.assertEqual(fixture.word(plut_state), 2)
+        self.assertEqual(bytes(fixture.u.mem_read(mipu_buf, 4)), struct.pack('<I', MIPU_MAGIC))
+        self.assertEqual(properties[pl.PICTURE_CONTROL_KEY], 1)
+        # OpenVG HUD pill was rendered into 256B-aligned RGBA8888 hud_pixels, drawn by VG_IMAGE, and erased after 3000 ms.
+        hud_pixels = int(self.report['features']['photo_lut']['hud_pixels'], 16)
+        hud_state = int(self.report['features']['photo_lut']['hud_state'], 16)
+        self.assertEqual(hud_pixels % 256, 0)
+        self.assertEqual(struct.unpack('<I', fixture.u.mem_read(hud_state, 4))[0], pl.HUD_SHOWING)
+        self.assertTrue(any(fixture.u.mem_read(hud_pixels, 256)))
+        fixture.call(hud_tick)
+        self.assertEqual(vg_calls, ['image'])
+        fixture.u.mem_write(pl.MS_CLOCK, struct.pack('<I', 8500))
+        fixture.call(hud_tick)
+        self.assertEqual(vg_calls, ['image', 'rect'])
+        self.assertEqual(struct.unpack('<I', fixture.u.mem_read(hud_state, 4))[0], pl.HUD_IDLE)
+        # Hold Fn2 + main dial backward (0x45) -> switches slot 2 -> OFF, clears MP01 + LV refresh.
+        lv_calls.clear()
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x45,)), 0)
+        self.assertEqual(fixture.word(plut_state), 0)
+        self.assertEqual(bytes(fixture.u.mem_read(mipu_buf, 4)), b'\0\0\0\0')
+        self.assertEqual(properties[pl.PICTURE_CONTROL_KEY], 1)
+        # Release Fn2 + main dial forward (0x46) -> passes through to stock (returns 1 from resume stub).
+        lv_calls.clear()
+        fixture.u.mem_write(fz.FN2_HOLD_ADDR, struct.pack('<H', 0))
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x46,)), 1)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x46, 0)), 1)
+        self.assertEqual(fixture.word(plut_state), 0)
+        self.assertEqual(lv_calls, [])
+        # Hold Fn2 + main dial forward through multi-key mapper DIAL_MAP_FN (0x103063D0) -> returns 0xBB and switches LUT.
+        fixture.u.mem_write(fz.FN2_HOLD_ADDR, struct.pack('<H', fz.FN_HOLD_MASK))
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x46, 0)), 0xBB)
+        self.assertEqual(fixture.word(plut_state), 2)
+        self.assertEqual(properties[pl.PICTURE_CONTROL_KEY], 1)
 
 
 if __name__ == '__main__':

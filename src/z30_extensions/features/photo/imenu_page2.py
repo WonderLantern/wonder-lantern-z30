@@ -24,9 +24,17 @@ written to a stock setting, so without the card the i menu is exactly stock.
     callback (which stores the item in the stock slot), the stock slot gets its old
     value back, and the item goes to page 2 and WL-IMENU.CFG.
 
-The page flag lives in RAM only: the camera starts on page 1. A page indicator,
-touch paging and the portrait 4x3 layout (which wraps and so never flips) are not
-done; see the research notes.
+The page flag lives in RAM only: the camera starts on page 1. Touch paging and the
+portrait 4x3 layout (which wraps and so never flips) are not done; see the research notes.
+
+Since 2026-12-05:
+  - Our items can go on page 1 too: a cell's extension item (WIM1) is shown instead of the
+    stock item of that cell; the stock setting keeps its item, so without the card page 1 is
+    stock. Choosing a stock item in f1 drops the extension item.
+  - Our cells are always available (AVAIL): the stock carriers they borrow are restricted in
+    AUTO, scene and effect modes, which greyed our cells there.
+  - Card builds with the overlay hook: a "1/2" / "2/2" badge right of the i-menu title, and a
+    LUT picker (OK on the LUT cell; left / right and the dials choose; OK, up, down close).
 """
 import struct
 from importlib.resources import files
@@ -139,13 +147,33 @@ BORROWS = dict(
 # Items changed in place by OK and the dials (the date stamp opens its borrowed sub-page).
 STEPPED = ('aspect', 'grain', 'plut')
 GRAIN_STYLES = 3                              # host/film_grain.py STYLES: OFF, FUJI400, HP5
-LUT_SLOTS = 5                                 # host/photo_lut.py SLOTS: OFF, LUT 1..4
+from ...host.photo_lut import SLOTS as _PLUT_SLOTS
+LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LUT 01..16
 # The live view re-derives its pipeline tables when the picture settings change: the frame
 # loop calls LV_REFRESH(0, LV_SETTINGS) (0x1009DF38), which pushes them through the MIPU
 # writer that photo_lut's preview hooks (0x100C93B6). It locks, and does nothing while the
 # live view is not running. A LUT changed from the i menu asks for the same refresh and then
 # the commit the loop does after it (0x1009DFBA).
-from .photo_lut import LV_REFRESH, LV_SETTINGS, LV_COMMIT   # noqa: E402  (latch: MIPU 0x1011C15A)
+from .photo_lut import (ENTRY_NEXT, ENTRY_PICKER, ENTRY_PICKER_ON,   # noqa: E402  (latch: MIPU 0x1011C15A)
+                         LV_REFRESH, LV_SETTINGS, LV_COMMIT)
+# The LUT picker (photo_lut core, drawn by the overlay hook of card builds): OK on the LUT cell
+# opens it, left / right and the dials choose the previous / next LUT on the card (live preview),
+# OK, up or down close it. Without the overlay hook OK steps the LUT as before.
+# Left / right in the i menu (state 0 actions 3 / 2): ldr r0,=IMENU; push {r4,lr}; movs r4,#0; ldrb r0,[r0,#1]
+LEFT = (0x103DF4C8, bytes.fromhex('664810b500244078'))
+# ldr r0,=IMENU; push {r4,lr}; ldrb r0,[r0,#1]; cmp r0,#0x2a; beq 0x103DF5FA
+RIGHT = (0x103DF5E2, bytes.fromhex('204810b540782a2806d0'))
+RIGHT_SPECIAL = 0x103DF5FA
+# Cell availability (0x1042C6A8(cell), after every cell build): looks up the cell's stock item in
+# the restriction table (0x1051A19A(0x112FCB34, 0x2F, item)) and stores 0x104BACBC's verdict
+# as the cell's "unavailable" word (panel +0x198 + 8 * cell). The cursor skips such cells and
+# OK / the dials refuse them. Our items borrow a stock carrier (electronic front-curtain shutter,
+# exposure delay mode ...), which the camera restricts in AUTO, scene and effect modes, so our
+# cells went grey there. Ours are always available: push {r3-r7,lr}; mov r5,r0; ldr r0,=0xC201D644; adds r0,#0x70
+AVAIL = (0x1042C6A8, bytes.fromhex('f8b5054641487030'))
+PANEL = 0xC201D440                            # +0 panel kind (0 / 1 photo, 2 movie), +0x198 + 8 * cell: unavailable
+PANEL_CELLS = 0xC201D644                      # literal of the availability routine
+UNAVAILABLE = 0x198
 LV_REFRESH_CALL = (0x1009DF34, 0x1009DF38)    # ldr r1,=LV_SETTINGS; movs r0,#0; bl LV_REFRESH
 ASPECT_PROFILES = 7                           # aspect/ui.py NAMES; OK and the dials on the cell step through them
 # The i-menu dial actions on the photo grid (0x45-0x48): push {r4,lr}; movs r4,#0; bl 0x1042E068
@@ -169,16 +197,55 @@ def icon_file(key):
     return files('z30_extensions.platform').joinpath(f'imenu_icon_{key}.png').read_bytes()
 
 
-MAGIC = 0x324D4957                      # WIM2
+def badge_pixels(image, page):
+    """BADGE_W x BADGE_H RGBA8888 (0xAABBGGRR) "1/2" / "2/2": page 1 white on dark grey, page 2
+    black on Nikon yellow, a 1-pixel light edge. Every pixel opaque, so drawing it again and
+    again (once per stock image draw) gives the same picture."""
+    from .photo_lut_hud import CHAR_COUNT, FIRST_CHAR, GLYPH_BYTES, GLYPH_H, GLYPH_STEP, GLYPH_W, build_font_bitmap
+    font = build_font_bitmap(image)
+    background, foreground = (0xFF282828, 0xFFFFFFFF) if page == 1 else (0xFF00D2FF, 0xFF101010)
+    edge = 0xFFD0D0D0
+    pixels = [background] * (BADGE_W * BADGE_H)
+    for x in range(BADGE_W):
+        pixels[x] = pixels[(BADGE_H - 1) * BADGE_W + x] = edge
+    for y in range(BADGE_H):
+        pixels[y * BADGE_W] = pixels[y * BADGE_W + BADGE_W - 1] = edge
+    text = f'{page}/2'
+    left = (BADGE_W - (len(text) - 1) * GLYPH_STEP - GLYPH_W) // 2
+    top = (BADGE_H - GLYPH_H) // 2
+    for k, char in enumerate(text):
+        index = ord(char) - FIRST_CHAR
+        if not 0 <= index < CHAR_COUNT:
+            continue
+        glyph = font[index * GLYPH_BYTES:(index + 1) * GLYPH_BYTES]
+        for y in range(GLYPH_H):
+            bits = glyph[y * 2] | glyph[y * 2 + 1] << 8
+            for x in range(GLYPH_W):
+                if bits & 0x8000 >> x:
+                    pixels[(top + y) * BADGE_W + left + k * GLYPH_STEP + x] = foreground
+    return struct.pack(f'<{len(pixels)}I', *pixels)
+
+
+MAGIC = 0x324D4957                      # WIM2: the 12 page-2 item codes
+MAGIC1 = 0x314D4957                     # WIM1: page 1, the 12 cells' extension items (0: the stock item)
 RECORD = 20                             # magic, 12 codes, ~(xor of the four words)
-PAGE, CODES, TITLE_KIND, STAMP_LAST, LENT = 0, 4, 16, 20, 24   # in the state block (LENT: bit per borrow)
-STATE_BYTES = 28
+# In the state block. LENT: bit per borrow. OVERRIDES: page 1, one byte per cell, an extension
+# item shown instead of the stock item of that cell (0: none); the stock setting keeps its item,
+# so without the card page 1 is stock. BADGE: the page badge is on the screen.
+PAGE, CODES, TITLE_KIND, STAMP_LAST, LENT, OVERRIDES, BADGE = 0, 4, 16, 20, 24, 28, 40
+STATE_BYTES = 44
 SUCCESS = 0x04370080
-STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_restore=448)
-SIZES = dict(imenu_get=96, imenu_build=80, imenu_lookup=64, imenu_labels=384,
-             imenu_choose_ext=96, imenu_ok=640, imenu_ok_stock=32, imenu_setting_get=384, imenu_setting_set=640, imenu_lend=1280, imenu_draw=320, imenu_repoint=64, imenu_cell_step=512, imenu_dial0=96, imenu_dial1=96, imenu_dial2=96, imenu_dial3=96, imenu_f1_icons=64, imenu_f1_title=256, imenu_f1_mark=64,
-             imenu_up_stock=32, imenu_down_stock=32, imenu_up=256, imenu_down=256,
-             imenu_f1_up=160, imenu_f1_down=160, imenu_choose=256)
+STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
+SIZES = dict(imenu_get=128, imenu_build=80, imenu_lookup=64, imenu_labels=384,
+             imenu_choose_ext=128, imenu_ok=768, imenu_ok_stock=32, imenu_setting_get=384, imenu_setting_set=640, imenu_lend=1280, imenu_draw=320, imenu_repoint=64, imenu_cell_step=640, imenu_dial0=96, imenu_dial1=96, imenu_dial2=96, imenu_dial3=96, imenu_f1_icons=64, imenu_f1_title=256, imenu_f1_mark=64,
+             imenu_up_stock=32, imenu_down_stock=32, imenu_up=384, imenu_down=384,
+             imenu_f1_up=160, imenu_f1_down=160, imenu_choose=320,
+             imenu_avail=128, imenu_avail_stock=32, imenu_left=320, imenu_right=320,
+             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=384)
+# The page badge (card builds with the overlay hook): "1/2" / "2/2" right of the i-menu title
+# (title clear 88..632 x 228..272), drawn after the stock images while the photo grid shows.
+BADGE_X, BADGE_Y, BADGE_W, BADGE_H = 644, 234, 64, 32
+VIEW_KIND, TARGET, OSD_TARGET, MENU_VIEW = 0xC18292AC, 0xC1808758, 2, 3
 THUNK = 24
 CODE_LIMIT = 96                         # item codes the page-2 bitmap covers (stock < 0x40, ours 0x50..)
 
@@ -198,10 +265,13 @@ def page2_defaults(im):
 
 
 def check_stock(im):
-    for site, stock in (UP, DOWN, OK, BUILD, DRAW, F1_UP, F1_DOWN, SETTING_GET, SETTING_SET, *F1_READS.values(),
-                        *((site, stock) for site, stock, _ in DIALS)):
+    for site, stock in (UP, DOWN, OK, BUILD, DRAW, F1_UP, F1_DOWN, SETTING_GET, SETTING_SET, LEFT, RIGHT, AVAIL,
+                        *F1_READS.values(), *((site, stock) for site, stock, _ in DIALS)):
         if im.read(site, len(stock)) != stock:
             raise ValueError(f'Unexpected stock i-menu code at {site:#x}')
+    if (im.words(0x103DF664, 1)[0] != IMENU      # the literal of LEFT and RIGHT (and UP)
+            or im.words((AVAIL[0] + 8 & ~3) + 0x104, 1)[0] != PANEL_CELLS):
+        raise ValueError('Unexpected i-menu key or availability literal')
     literal = (LV_REFRESH_CALL[0] + 4 & ~3) + 0x318
     if (im.words(literal, 1)[0] != LV_SETTINGS or im.read(LV_REFRESH_CALL[1], 4) != bytes.fromhex('0cf094fb')
             or im.read(0x1009DFB8, 6) != bytes.fromhex('00200cf088fb')):     # movs r0,#0; bl LV_COMMIT
@@ -261,18 +331,23 @@ def prepare_state(plan, f, offset, items=()):
     path = plan.alloc(b'A:\\WL-IMENU.CFG\0')
     defaults = plan.alloc(bytes(page2_defaults(im)))
     allowed = plan.alloc(bitmap(allowed_codes() + [item['code'] for item in items]))
+    allowed1 = plan.alloc(bitmap([item['code'] for item in items]))
     init_file = f'''mov r0,sp;movs r1,#48;{n(0x10199c40)}
         mvn r0,#0;str r0,[sp,#8];mov r0,sp;{c('r1',path)}{n(0x1033829e)}'''
     codes = {}
     # imenu_state: the block, or 0 before the framework state exists. Never allocates.
     codes['imenu_state'] = f'''push {{r4,lr}};{n(f['get'])}cmp r0,#0;beq done;
         {c('r1',offset)}add r0,r0,r1;done:pop {{r4,pc}};'''
-    codes['imenu_save'] = f'''push {{r4,lr}};sub sp,#24;{n(s['imenu_state'])}mov r4,r0;cmp r4,#0;beq fail;
-        ldr r0,[r4,#{CODES}];str r0,[sp];ldr r0,[r4,#{CODES + 4}];str r0,[sp,#4];
-        ldr r0,[r4,#{CODES + 8}];str r0,[sp,#8];movs r0,#0;str r0,[sp,#12];
-        {c('r0',MAGIC)}mov r1,sp;{n(f['cfg_write'])}b done;
-        fail:movs r0,#0;done:add sp,#24;pop {{r4,pc}};'''
-    codes['imenu_restore'] = f'''push {{r4-r6,lr}};sub sp,#80;{n(s['imenu_state'])}mov r4,r0;cmp r4,#0;beq done;
+    for name, magic, field in (('imenu_save', MAGIC, CODES), ('imenu_save1', MAGIC1, OVERRIDES)):
+        codes[name] = f'''push {{r4,lr}};sub sp,#24;{n(s['imenu_state'])}mov r4,r0;cmp r4,#0;beq fail;
+            ldr r0,[r4,#{field}];str r0,[sp];ldr r0,[r4,#{field + 4}];str r0,[sp,#4];
+            ldr r0,[r4,#{field + 8}];str r0,[sp,#8];movs r0,#0;str r0,[sp,#12];
+            {c('r0',magic)}mov r1,sp;{n(f['cfg_write'])}b done;
+            fail:movs r0,#0;done:add sp,#24;pop {{r4,pc}};'''
+    # Page 2 (WIM2, or the legacy WL-IMENU.CFG), then page 1's extension items (WIM1): each byte 0
+    # or an extension item of this build, else page 1 has none.
+    codes['imenu_restore'] = f'''push {{r4-r6,lr}};sub sp,#80;{n(s['imenu_state'])}mov r4,r0;cmp r4,#0;beq out;
+        movs r0,#0;str r0,[r4,#{OVERRIDES}];str r0,[r4,#{OVERRIDES + 4}];str r0,[r4,#{OVERRIDES + 8}];
         movs r0,#0;str r0,[r4,#{PAGE}];{c('r1',defaults)}ldm r1,{{r0,r2,r3}};
         str r0,[r4,#{CODES}];str r2,[r4,#{CODES + 4}];str r3,[r4,#{CODES + 8}];
         {c('r0',MAGIC)}add r1,sp,#52;{n(f['cfg_read'])}cmp r0,#1;beq validate;
@@ -291,12 +366,18 @@ def prepare_state(plan, f, offset, items=()):
         ldr r0,[sp,#52];str r0,[r4,#{CODES}];ldr r0,[sp,#56];str r0,[r4,#{CODES + 4}];ldr r0,[sp,#60];str r0,[r4,#{CODES + 8}];
         b done;
         unopened:ldr r0,[sp,#8];cmp r0,#0;blt done;{n(0x102c89ee)}
-        done:movs r0,#0;add sp,#80;pop {{r4-r6,pc}};'''
+        done:{c('r0',MAGIC1)}add r1,sp,#52;{n(f['cfg_read'])}cmp r0,#1;bne out;
+        movs r5,#0;{c('r6',allowed1)}
+        check1:add r0,sp,#52;ldrb r0,[r0,r5];cmp r0,#0;beq next1;cmp r0,#{CODE_LIMIT - 1};bhi out;
+        lsrs r1,r0,#5;ldr r1,[r6,r1,lsl #2];and r0,r0,#31;lsrs r1,r1,r0;lsls r1,r1,#31;beq out;
+        next1:adds r5,#1;cmp r5,#{SLOTS};bne check1;
+        ldr r0,[sp,#52];str r0,[r4,#{OVERRIDES}];ldr r0,[sp,#56];str r0,[r4,#{OVERRIDES + 4}];ldr r0,[sp,#60];str r0,[r4,#{OVERRIDES + 8}];
+        out:movs r0,#0;add sp,#80;pop {{r4-r6,pc}};'''
     for name, source in codes.items():
         plan.put(s[name], assemble(source, s[name], STATE_SIZES[name]))
     plan.features['imenu_page2_state'] = dict(
         state_offset=offset, settings_file='Z30/WL.CFG', legacy_settings_file='WL-IMENU.CFG',
-        record_bytes=RECORD, magic=hex(MAGIC),
+        record_bytes=RECORD, magic=hex(MAGIC), page1_magic=hex(MAGIC1),
         page2_defaults=[hex(x) for x in page2_defaults(im)], items=[item['key'] for item in items],
         functions={k: hex(v | 1) for k, v in s.items()})
     return dict(key='imenu', offset=offset, allocation_size=offset + STATE_BYTES,
@@ -356,7 +437,8 @@ def add(plan):
             raise ValueError(f"Unexpected {item['key']} carrier options")
         # The whole descriptor: readers also call its +0x18 / +0x1C callbacks. Our own option
         # list (option k = value k, one per image): the dial steps through it.
-        values = len(b['images'])
+        # Values above the icon count (e.g. LUT 05..16) reuse the last icon safely.
+        values = LUT_SLOTS if item['key'] == 'plut' else len(b['images'])
         option_table = plan.alloc(b''.join(struct.pack('<2I', k, k) for k in range(values)))
         stock_words[1:4] = [b['vkey'], b['vkey'], plan.alloc(struct.pack('<4I', option_table, values, b['kind'], b['vkey']))]
         # No +0x1C callback: with one, the cell's value is whatever the carrier's callback
@@ -373,9 +455,9 @@ def add(plan):
         names = [f"{item['key']}_{suffix}" for suffix in b['images']]
         b['images'] = images.register(plan, [(icon_file(name), images.MASK) for name in names])
         # Our own table (value k -> image k): the grid cell gets it from the draw-loop hook.
-        b['cell_images'] = plan.alloc(b''.join(struct.pack('<5I', k, 0, b['images'] + k, 0, 0)
-                                               for k in range(len(names))))
-        b['count'] = len(names)
+        b['cell_images'] = plan.alloc(b''.join(struct.pack('<5I', k, 0, b['images'] + min(k, len(names) - 1), 0, 0)
+                                               for k in range(values)))
+        b['count'] = values
         # Every copy of the carrier's table in scatter RAM, and every widget (pointer, count) on it.
         signature, refs = im.read(table, count * 20), []
         for copy in range(SCATTER_RAM, SCATTER_RAM + SCATTER_BYTES - len(signature), 4):
@@ -394,14 +476,31 @@ def add(plan):
         b['ref_count'] = len(refs)
         borrows.append(b)
     by_key = {b['key']: b for b in borrows}
+    # The LUT picker (photo_lut core, see LEFT / RIGHT): only with the overlay draw hook of card builds.
+    plut_control = providers.get('plut') or {}
+    plut_core_cell = int(plut_control['core_cell'], 16) if 'plut' in by_key and 'core_cell' in plut_control else 0
+    picker = bool(plut_core_cell and getattr(plan, 'overlay_available', False))
+
+    def core(entry):
+        """Call the photo_lut core entry (its address in the core cell; non-zero once checked)."""
+        return f"{c('r12',plut_core_cell)}ldr r12,[r12];add r12,r12,#{entry + 1};blx r12;"
+
+    def picker_on(off):
+        """Branch to `off` unless the picker is up."""
+        return (f"{c('r12',plut_core_cell)}ldr r12,[r12];cmp r12,#0;beq {off};"
+                f"add r12,r12,#{ENTRY_PICKER_ON + 1};blx r12;cmp r0,#0;beq {off};")
+    # Keep the focused cell as the remembered cursor and rebuild the grid (as a page flip does).
+    refresh = f"{n(CURRENT)}mov r1,r0;{c('r0',CURSOR_KEY)}{n(SET)}{fn('imenu_labels')}{n(GRID_SUBSTATE)}{n(REBUILD)}"
     # Every photo grid build (its first cell) decides the lends for the grid it builds.
     restore_descriptor = (f"cmp r5,#0;bne lent;ldr r0,[r4,#8];{c('r1',PHOTO_KEYS)}cmp r0,r1;bne lent;{fn('imenu_lend')}lent:"
                           if borrows else '')
     codes = {}
-    # imenu_get(key): GET, except a slot key while page 2 is shown.
+    # imenu_get(key): GET, except a slot key: page 2's item while page 2 is shown, on page 1 the
+    # cell's extension item when it has one.
     codes['imenu_get'] = f'''push {{r4-r6,lr}};mov r4,r0;movw r1,#{FIRST_KEY};subs r5,r4,r1;cmp r5,#{SLOTS - 1};bhi stock;
-        {fn('imenu_state')}cmp r0,#0;beq stock;ldr r1,[r0,#{PAGE}];cmp r1,#1;bne stock;
+        {fn('imenu_state')}cmp r0,#0;beq stock;ldr r1,[r0,#{PAGE}];cmp r1,#1;bne page1;
         adds r0,#{CODES};ldrb r0,[r0,r5];pop {{r4-r6,pc}};
+        page1:adds r0,#{OVERRIDES};ldrb r0,[r0,r5];cmp r0,#0;beq stock;pop {{r4-r6,pc}};
         stock:mov r0,r4;{n(GET)}pop {{r4-r6,pc}};'''
     # The live i-menu builder: our items show their placeholder stock item until step 2.
     codes['imenu_build'] = f'''{restore_descriptor}ldr r0,[r4,#8];ldr.w r0,[r0,r5,lsl #2];{fn('imenu_get')}
@@ -430,8 +529,8 @@ def add(plan):
         mov r0,r4;movs r1,#0;movs r2,#0;{n(WIDGET_SET)}mov r0,r4;ldr r1,[r6,#4];mov r2,r5;{n(WIDGET_SET)}b done;
         plain:mov r0,r4;ldr r1,[r6,#4];{n(WIDGET_SET_KEEP)}
         done:pop {{r4-r6,pc}};'''
-    # Labels into the text slots; the f1 list gets its ASCII or Unicode row table and 35
-    # rows on page 1, 35 + ours on page 2. Runs each time the f1 grid draws its title (on
+    # Labels into the text slots; the f1 list gets its ASCII or Unicode row table and its 35
+    # stock rows + ours (on both pages). Runs each time the f1 grid draws its title (on
     # opening and on every move), so before the list, which only opens from the grid.
     put_labels = ''.join(f"{c('r0',record)}movs r1,#{item['slot']};movs r2,#0;{n(text)}"
                          for item, record in zip(items, records))
@@ -439,14 +538,15 @@ def add(plan):
         {c('r0',LANGUAGE_KEY)}{n(GET)}cmp r0,#{SIMPLIFIED};beq uni;cmp r0,#{TRADITIONAL};beq uni;
         {c('r1',ascii_table)}b put;uni:{c('r1',unicode_table)}
         put:{c('r4',list_header)}str r1,[r4,#12];
-        {fn('imenu_state')}movs r1,#{LIST_ROWS};cmp r0,#0;beq rows;ldr r2,[r0,#{PAGE}];cmp r2,#1;bne rows;
-        movs r1,#{LIST_ROWS + len(items)};
-        rows:strh r1,[r4,#20];pop {{r4,pc}};'''
-    # One of our list rows (only shown on page 2): the item goes to page 2; no stock call.
+        movs r1,#{LIST_ROWS + len(items)};strh r1,[r4,#20];pop {{r4,pc}};'''
+    # One of our list rows: on page 2 the item goes to page 2, on page 1 it becomes the cell's
+    # extension item (the stock setting keeps its item); no stock call.
     codes['imenu_choose_ext'] = f'''push {{r4,lr}};mov r4,r1;
-        {fn('imenu_state')}cmp r0,#0;beq ret;ldr r1,[r0,#{PAGE}];cmp r1,#1;bne ret;
+        {fn('imenu_state')}cmp r0,#0;beq ret;
         {c('r2',F1_CELL)}ldrsh.w r2,[r2];cmp r2,#{SLOTS - 1};it hi;movhi r2,#0;
-        adds r0,#{CODES};strb r4,[r0,r2];dmb ish;{fn('imenu_save')}
+        ldr r1,[r0,#{PAGE}];cmp r1,#1;bne page1;
+        adds r0,#{CODES};strb r4,[r0,r2];dmb ish;{fn('imenu_save')}b ret;
+        page1:adds r0,#{OVERRIDES};strb r4,[r0,r2];dmb ish;{fn('imenu_save1')}
         ret:movs r0,#1;pop {{r4,pc}};'''
     # The stock up / down handlers, replayed (the literal as a constant).
     codes['imenu_up_stock'] = f'''{c('r0',IMENU)}push {{r4,lr}};movs r4,#0;ldrb r0,[r0,#1];{back(UP[0] + 8)}'''
@@ -454,8 +554,10 @@ def add(plan):
     for name, edge, step in (('imenu_up', 'bhs', 'adds r1,r5,#6'), ('imenu_down', 'blo', 'subs r1,r5,#6')):
         # The stock handler first; a flip only when it left the cursor on the edge row of
         # the photo grid (in the portrait 4x3 layout the stock-hooked move always wraps).
+        close = (f"{picker_on('no_picker')}mvn r0,#0;{core(ENTRY_PICKER)}{refresh}movs r0,#0;add sp,#4;pop {{r4-r7,pc}};"
+                 f"no_picker:" if picker else '')
         codes[name] = f'''push {{r4-r7,lr}};sub sp,#4;
-            {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne plain;
+            {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne plain;{close}
             {n(CURRENT)}mov r5,r0;{fn(name + '_stock')}mov r6,r0;
             {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne out;
             {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;bne out;
@@ -477,9 +579,14 @@ def add(plan):
             mov r0,r4;{flip};movs r2,#0;pop {{r4-r6,lr}};{back(F1_MOVE)}
             stock:mov r0,r4;{stay};movs r2,#0;pop {{r4-r6,lr}};{back(F1_MOVE)}'''
     # A list row on page 2: the stock callback runs (stock slot = item), the slot gets its
-    # old value back, the item goes to page 2. r1: the row's item, r12: its stock callback.
+    # old value back, the item goes to page 2. On page 1 the cell loses its extension item
+    # and the stock callback runs as stock. r1: the row's item, r12: its stock callback.
     codes['imenu_choose'] = f'''push {{r4-r7,lr}};sub sp,#4;mov r4,r1;mov r5,r12;mov r7,r0;
-        {fn('imenu_state')}cmp r0,#0;beq plain;ldr r1,[r0,#{PAGE}];cmp r1,#1;bne plain;
+        {fn('imenu_state')}cmp r0,#0;beq plain;ldr r1,[r0,#{PAGE}];cmp r1,#1;beq page2;
+        {c('r2',F1_CELL)}ldrsh.w r2,[r2];cmp r2,#{SLOTS - 1};bhi plain;
+        adds r0,#{OVERRIDES};ldrb r1,[r0,r2];cmp r1,#0;beq plain;movs r1,#0;strb r1,[r0,r2];dmb ish;{fn('imenu_save1')}
+        b plain;
+        page2:
         {c('r6',F1_CELL)}ldrsh.w r6,[r6];cmp r6,#{SLOTS - 1};it hi;movhi r6,#0;
         movw r0,#{FIRST_KEY};add r0,r6;{n(GET)}str r0,[sp];
         mov r0,r7;blx r5;mov r7,r0;
@@ -488,7 +595,7 @@ def add(plan):
         ret:mov r0,r7;add sp,#4;pop {{r4-r7,pc}};
         plain:mov r0,r7;mov r12,r5;add sp,#4;pop {{r4-r7,lr}};bx r12;'''
     # The lends: decided on every photo grid build, for the page it builds. An item lends when
-    # page 2 is shown and holds it but no real carrier cell. The title's text slot is written by
+    # the page shown holds it but no real carrier cell. The title's text slot is written by
     # the page flip, before page 2 is ever drawn (the camera starts on page 1).
     if borrows:
         marks = ''.join(f"cmp r2,#{b['code']};it eq;orreq r5,r5,#{b['bit']};cmp r2,#{b['carrier']};it eq;orreq r6,r6,#{b['bit']};"
@@ -507,8 +614,8 @@ def add(plan):
             applies += f'''movs r2,#0;tst r5,#{b['bit']};beq r_{k};{c('r2',b['cell_images'])}
                 r_{k}:{c('r0',b['refs'])}movs r1,#{b['ref_count']};movs r3,#{b['count']};{fn('imenu_repoint')}'''
         codes['imenu_lend'] = f'''push {{r4-r7,lr}};sub sp,#4;movs r5,#0;{fn('imenu_state')}mov r7,r0;cmp r0,#0;beq apply;
-            ldr r1,[r0,#{PAGE}];cmp r1,#1;bne apply;adds r0,#{CODES};movs r1,#0;movs r6,#0;
-            scan:ldrb r2,[r0,r1];{marks}adds r1,#1;cmp r1,#{SLOTS};bne scan;bic r5,r5,r6;
+            movs r4,#0;movs r6,#0;
+            scan:movw r0,#{FIRST_KEY};add r0,r4;{fn('imenu_get')}mov r2,r0;{marks}adds r4,#1;cmp r4,#{SLOTS};bne scan;bic r5,r5,r6;
             apply:cmp r7,#0;beq kinds;str r5,[r7,#{LENT}];
             kinds:{c('r0',LANGUAGE_KEY)}{n(GET)}movs r6,#2;cmp r0,#{SIMPLIFIED};it eq;moveq r6,#3;
             cmp r0,#{TRADITIONAL};it eq;moveq r6,#3;
@@ -535,9 +642,10 @@ def add(plan):
             go:{draw_tail}'''
     else:
         codes['imenu_draw'] = draw_tail
-    # OK on the photo grid. The date stamp: lend its sub-page (any other cell gives it back),
-    # then the stock handler opens it. Photo aspect, film grain and photo LUT change in place
-    # (imenu_cell_step); so do the dials on their cells.
+    # OK on the photo grid (either page). The date stamp: lend its sub-page (any other cell gives
+    # it back), then the stock handler opens it. Photo aspect and film grain change in place
+    # (imenu_cell_step); so do the dials on their cells. Photo LUT opens / closes the picker when
+    # the build has it, else it steps too.
     stamp_b = by_key.get('stamp')
     stepped = [b for b in borrows if b['key'] in STEPPED]
     fns = {key: {k: int(v, 16) & ~1 for k, v in providers[key]['functions'].items()} for key in by_key}
@@ -553,29 +661,39 @@ def add(plan):
         # strength stays what the film grain page set.
         grain=lambda f_: f'''ldr r0,[r5];adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{GRAIN_STYLES - 1};
             cmp r0,#{GRAIN_STYLES - 1};it gt;movgt r0,#0;str r0,[r5];dmb ish;{n(f_['grain_save'])}movs r0,#1;''',
-        plut=lambda f_: f'''ldr r0,[r5];adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{LUT_SLOTS - 1};
-            cmp r0,#{LUT_SLOTS - 1};it gt;movgt r0,#0;{n(f_['plut_select'])}cmp r0,#0;beq p_done;
-            movs r0,#0;{c('r1',LV_SETTINGS)}{n(LV_REFRESH)}cmp r0,#0;beq p_changed;movs r0,#0;{n(LV_COMMIT)}
-            p_changed:movs r0,#1;p_done:''',
+        # The next / previous LUT on the card (photo_lut core: empty slots skipped), else every slot.
+        plut=lambda f_: 'ldr r0,[r5];' + (f'''{c('r12',plut_core_cell)}ldr r12,[r12];cmp r12,#0;beq p_plain;
+            mov r1,r7;add r12,r12,#{ENTRY_NEXT + 1};blx r12;b p_sel;''' if plut_core_cell else '') + f'''
+            p_plain:adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{LUT_SLOTS - 1};cmp r0,#{LUT_SLOTS - 1};it gt;movgt r0,#0;
+            p_sel:str r0,[sp,#8];{n(f_['plut_select'])}cmp r0,#0;beq p_done;''' + (
+            f"{picker_on('p_changed')}ldr r0,[sp,#8];{core(ENTRY_PICKER)}" if picker else '') + 'p_changed:movs r0,#1;p_done:',
     )
     getters = dict(aspect='aspect_get', grain='grain_get', plut='plut_get')
     if stepped:
         dispatch = ''.join(f"cmp r4,#{b['code']};beq i_{b['key']};" for b in stepped)
         bodies = ''.join(f'''i_{b['key']}:movs r0,#1;str r0,[sp];{n(ensure)}{n(fns[b['key']][getters[b['key']]])}cmp r0,#0;beq done;mov r5,r0;
             {item_steps[b['key']](fns[b['key']])}cmp r0,#0;beq done;b changed;''' for b in stepped)
-        # imenu_cell_step(step, ok): on page 2 of the photo grid with one of these items focused,
+        # imenu_cell_step(step, ok): on the photo grid (either page) with one of these items focused,
         # change it; on a change keep the cell as the remembered cursor and rebuild. 1 when it
         # was such a cell (the key is then taken, also when the camera refuses the change).
         codes['imenu_cell_step'] = f'''push {{r4-r7,lr}};sub sp,#12;mov r7,r0;str r1,[sp,#4];movs r0,#0;str r0,[sp];
             {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne done;
-            {fn('imenu_state')}cmp r0,#0;beq done;ldr r1,[r0,#{PAGE}];cmp r1,#1;bne done;mov r4,r0;
-            {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi done;mov r6,r0;adds r4,#{CODES};ldrb r4,[r4,r0];
+            {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi done;mov r6,r0;movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r4,r0;
             {dispatch}b done;
             {bodies}
             changed:mov r1,r6;{c('r0',CURSOR_KEY)}{n(SET)}{fn('imenu_labels')}{n(GRID_SUBSTATE)}{n(REBUILD)}
             done:ldr r0,[sp];add sp,#12;pop {{r4-r7,pc}};'''
-        step_case = (''.join(f"cmp r4,#{b['code']};beq step;" for b in stepped) +
-                     f"b lend;step:movs r0,#1;movs r1,#1;{fn('imenu_cell_step')}movs r0,#0;pop {{r4-r6,pc}};")
+        # OK on the LUT cell with the picker: opens it (on the current LUT) or closes it.
+        plut_open = (f'''p_open:{c('r12',plut_core_cell)}ldr r12,[r12];cmp r12,#0;beq step;{n(ensure)}
+            {picker_on('p_show')}mvn r0,#0;{core(ENTRY_PICKER)}b p_redraw;
+            p_show:{n(fns['plut']['plut_get'])}cmp r0,#0;beq p_redraw;ldr r0,[r0];{core(ENTRY_PICKER)}
+            p_redraw:{refresh}movs r0,#0;pop {{r4-r6,pc}};''' if picker else '')
+        step_case = (
+            (f"cmp r4,#{by_key['plut']['code']};beq p_open;" if picker else '')
+            + ''.join(f"cmp r4,#{b['code']};beq step;" for b in stepped)
+            + f"b lend;step:movs r0,#1;movs r1,#1;{fn('imenu_cell_step')}movs r0,#0;pop {{r4-r6,pc}};"
+            + plut_open
+        )
     else:
         codes['imenu_cell_step'] = 'movs r0,#0;bx lr;'
         step_case = ''
@@ -588,8 +706,7 @@ def add(plan):
             movs r0,#0;bx lr;stock:{replay}{back(site + len(stock))}''' if stepped else f'''{replay}{back(site + len(stock))}''')
     codes['imenu_ok'] = f'''push {{r4-r6,lr}};{c('r5',stamp_b['stock_descriptor']) if stamp_b else ''}
         {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne lend;
-        {fn('imenu_state')}cmp r0,#0;beq lend;ldr r1,[r0,#{PAGE}];cmp r1,#1;bne lend;mov r4,r0;
-        {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi lend;adds r4,#{CODES};ldrb r4,[r4,r0];
+        {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi lend;movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r4,r0;
         {stamp_case}{step_case}
         lend:{lend_back}pop {{r4-r6,lr}};{back(f['imenu_ok_stock'])}'''
     # The stock setting read / write, with our virtual keys answered from the features' state.
@@ -635,6 +752,64 @@ def add(plan):
     codes['imenu_setting_get'] = f'''{get_cases}push {{r4,lr}};mov r4,r0;{n(SETTING_GET_CHECK)}cmp r0,#0;{back(SETTING_GET[0] + 10)}'''
     codes['imenu_setting_set'] = f'''uxth r2,r0;{set_cases}push.w {{r4-r8,lr}};movs r7,#0;mov r5,r0;uxth r0,r0;{back(SETTING_SET[0] + 10)}'''
     codes['imenu_ok_stock'] = f'''push.w {{r1-r9,lr}};{n(CURRENT)}mov r5,r0;{back(OK[0] + 10)}'''
+    # imenu_avail(cell): the stock availability, then a photo-grid cell holding one of our items
+    # is available whatever its carrier's restriction in the current mode.
+    codes['imenu_avail_stock'] = f'''push {{r3-r7,lr}};mov r5,r0;{c('r0',PANEL_CELLS)}adds r0,#0x70;{back(AVAIL[0] + 8)}'''
+    codes['imenu_avail'] = f'''push {{r4,lr}};mov r4,r0;{fn('imenu_avail_stock')}
+        {c('r0',PANEL)}ldrb r0,[r0];cmp r0,#1;bhi done;cmp r4,#{SLOTS - 1};bhi done;
+        movw r0,#{FIRST_KEY};add r0,r4;{fn('imenu_get')}cmp r0,#{FIRST_EXTENSION};blo done;
+        {c('r1',PANEL)}add r1,r1,r4,lsl #3;movs r0,#0;str.w r0,[r1,#{UNAVAILABLE}];
+        done:pop {{r4,pc}};'''
+    if picker:
+        # Left / right with the picker up and the LUT cell focused: the previous / next LUT on the
+        # card, applied at once (live preview), the picker and the cell redrawn. With the picker up
+        # on another cell (touch moved the cursor) the picker closes and the key is stock.
+        plut_select, plut_get = fns['plut']['plut_select'], fns['plut']['plut_get']
+        codes['imenu_left_stock'] = f'''{c('r0',IMENU)}push {{r4,lr}};movs r4,#0;ldrb r0,[r0,#1];{back(LEFT[0] + 8)}'''
+        codes['imenu_right_stock'] = f'''{c('r0',IMENU)}push {{r4,lr}};ldrb r0,[r0,#1];cmp r0,#0x2a;bne go;
+            {back(RIGHT_SPECIAL)}go:{back(RIGHT[0] + 10)}'''
+        for name, step in (('imenu_left', 'mvn r1,#0'), ('imenu_right', 'movs r1,#1')):
+            codes[name] = f'''push {{r4-r6,lr}};
+                {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne stock;
+                {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;bne stock;
+                {picker_on('stock')}
+                {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi close;movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}
+                cmp r0,#{by_key['plut']['code']};bne close;
+                {n(ensure)}{n(plut_get)}cmp r0,#0;beq redraw;ldr r0,[r0];{step};{core(ENTRY_NEXT)}mov r4,r0;
+                {n(plut_select)}mov r0,r4;{core(ENTRY_PICKER)}
+                redraw:{refresh}movs r0,#0;pop {{r4-r6,pc}};
+                close:mvn r0,#0;{core(ENTRY_PICKER)}
+                stock:pop {{r4-r6,lr}};{back(f[name + '_stock'])}'''
+    overlay = getattr(plan, 'overlay_available', False)
+    if overlay:
+        # The page badge, from the overlay draw hook (after every stock image draw): on the
+        # screen layer while the photo grid shows (view 3, sub-state 0, grid navigation); once
+        # elsewhere its box is cleared.
+        from ..card.ready_banner import descriptor as vg_descriptor, PIXEL_ALIGN
+        from .photo_lut import VG_IMAGE, VG_RECT, VG_GETI, VG_SETI, VG_BLEND, VG_BLEND_SRC
+        badge_descriptors = []
+        for page in (1, 2):
+            plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
+            pixels = plan.alloc(badge_pixels(im, page))
+            badge_descriptors.append(plan.alloc(vg_descriptor(pixels, BADGE_W, BADGE_H, BADGE_X, BADGE_Y)))
+        codes['imenu_badge'] = f'''push {{r4-r6,lr}};sub sp,#0x60;
+            {c('r0',TARGET)}ldrb r0,[r0];cmp r0,#{OSD_TARGET};bne out;
+            {fn('imenu_state')}mov r4,r0;cmp r0,#0;beq out;
+            {c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne hide;
+            {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne hide;
+            {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;bne hide;
+            ldr r0,[r4,#{PAGE}];cmp r0,#1;beq two;{c('r1',badge_descriptors[0])}b draw;two:{c('r1',badge_descriptors[1])}
+            draw:mov r0,sp;movs r2,#0x5c;{n(0x10199BDC, thumb=False)}mov r0,sp;{n(VG_IMAGE)}
+            movs r0,#1;str r0,[r4,#{BADGE}];b out;
+            hide:ldr r0,[r4,#{BADGE}];cmp r0,#0;beq out;
+            movw r0,#{VG_BLEND};{n(VG_GETI)}mov r6,r0;movw r0,#{VG_BLEND};movw r1,#{VG_BLEND_SRC};{n(VG_SETI)}
+            movw r0,#{BADGE_X};str r0,[sp];movw r0,#{480 - BADGE_Y - BADGE_H};str r0,[sp,#4];
+            movs r0,#{BADGE_W};str r0,[sp,#8];movs r0,#{BADGE_H};str r0,[sp,#12];
+            movs r0,#0;str r0,[sp,#16];str r0,[sp,#20];str r0,[sp,#24];mov r0,sp;{n(VG_RECT)}
+            movw r0,#{VG_BLEND};mov r1,r6;{n(VG_SETI)}
+            movs r0,#0;str r0,[r4,#{BADGE}];
+            out:add sp,#0x60;pop {{r4-r6,pc}};'''
+        plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [f['imenu_badge']]
     for name, source in codes.items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
 
@@ -695,7 +870,8 @@ def add(plan):
                                 ('imenu_setting_get', SETTING_GET), ('imenu_setting_set', SETTING_SET),
                                 ('imenu_draw', DRAW),
                                 *((f'imenu_dial{k}', (site, stock)) for k, (site, stock, _) in enumerate(DIALS)),
-                                ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN)):
+                                ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN), ('imenu_avail', AVAIL),
+                                *((('imenu_left', LEFT), ('imenu_right', RIGHT)) if picker else ())):
         plan.edit(site, jump(site, f[name], len(stock)), f'i menu page 2: {name}', stock)
     plan.features['imenu_page2'] = dict(
         slots=[hex(FIRST_KEY), hex(FIRST_KEY + SLOTS - 1)], cursor_key=hex(CURSOR_KEY),
@@ -711,4 +887,7 @@ def add(plan):
         list_tables=dict(ascii=hex(ascii_table), unicode=hex(unicode_table)),
         functions={k: hex(v | 1) for k, v in f.items()},
         flip='up on the top row / down on the bottom row of the photo i menu and the f1 grid',
+        page1_items='extension items on page 1 too (WIM1), the stock setting keeps its item',
+        always_available=hex(AVAIL[0]), lut_picker=picker,
+        badge=(dict(box=[BADGE_X, BADGE_Y, BADGE_W, BADGE_H], text=['1/2', '2/2']) if overlay else None),
         stock_setting_written=False, camera_verified=False)

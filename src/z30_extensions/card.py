@@ -469,13 +469,18 @@ def loader_info_payload(resident, build_tag=None):
 
 
 def inspect_lut_slots(card_root):
-    """Return status of Z30/LUT/LUT1..4.YF4 on CARD_ROOT."""
-    from .host.photo_lut import LUT_SLOTS, YF4_FILE_BYTES, YF4_MAGIC
+    """Return status of Z30/LUT/LUT01..16.YF4 (falling back to legacy LUT1..9.YF4) on CARD_ROOT."""
+    from .host.photo_lut import LUT_SLOTS, YF4_FILE_BYTES, YF4_MAGIC, legacy_slot_filename, slot_filename
     root = Path(card_root)
     slots = []
     for idx in range(1, LUT_SLOTS + 1):
-        rel = LUT_DIR / f'LUT{idx}.YF4'
+        rel = LUT_DIR / slot_filename(idx)
         path = root / rel
+        if not path.is_file():
+            legacy = legacy_slot_filename(idx)
+            if legacy and (root / LUT_DIR / legacy).is_file():
+                rel = LUT_DIR / legacy
+                path = root / rel
         info = dict(slot=idx, rel=rel.as_posix(), exists=False, bytes=0, title='')
         if path.is_file():
             try:

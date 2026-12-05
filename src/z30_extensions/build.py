@@ -139,6 +139,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
                       selected_presets=selected, enabled_features=features)
         return output, report
     plan = Plan(source, tail_base=tail_base, card=card, resident=resident)
+    # The overlay draw hook (ready_banner, 0x103BC4D0) calls plan.overlay_draw_extras.
+    plan.overlay_available = bool((card and ready_banner) or ready_banner == 'qemu-test')
     if 'imu-embedding' in features:
         from .features.gyro.imu_embedding import layout
         plan.evr_builtin_layout = layout()
@@ -176,7 +178,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if menu_tab or module_host or 'shutter-sound' in features or any(name in features for name in MENU_FEATURES):
         from .features.menu.framework import add
         add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host, bitrate='bitrate-slowmo-uncap' in features,
-            zebra='photo-zebra' in features, fnkey='photo-zebra' in features, imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
+            zebra='photo-zebra' in features, fnkey=('photo-zebra' in features or 'photo-lut' in features), imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
             grain='film-grain' in features, plut='photo-lut' in features,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
@@ -205,9 +207,6 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'photo-zebra' in features:
         from .features.photo.zebra import add
         add(plan)
-        # Also adds "Highlight display" to the stock f2 Fn1 / Fn2 function lists to toggle photo zebra.
-        from .features.photo.fn_zebra import add as add_fn_zebra
-        add_fn_zebra(plan)
     if 'imenu-page2' in features:
         # After the framework: its state block holds the page flag and the page-2 items.
         from .features.photo.imenu_page2 import add
@@ -219,6 +218,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # First on 0x10096EE6: LUT grades clean pixels before film-grain and date-stamp.
         from .features.photo.photo_lut import add
         add(plan, downstream=('film-grain' in features or 'date-stamp' in features))
+    if 'photo-zebra' in features or 'photo-lut' in features:
+        # Adds "Highlight display" (photo-zebra) and/or "Photo LUT" (Fn+dial) to stock f2 Fn1 / Fn2 lists.
+        from .features.photo.fn_zebra import add as add_fn_zebra
+        add_fn_zebra(plan)
     if 'film-grain' in features:
         # Before the date stamp: with both, the date stamp gate calls the grain hook first.
         from .features.photo.film_grain import add
@@ -274,8 +277,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.research.ptp_read import add
         add(plan)
     if ptp_xfer:
+        # ptp_xfer='remote-lv' also serves 0x9FF8 SetRemoteMode (stock live view over USB).
         from .features.research.ptp_xfer import add
-        add(plan)
+        add(plan, remote_lv=ptp_xfer == 'remote-lv')
     if evr_hook:
         from .features.modules.evr_hook import add
         add(plan)

@@ -25,8 +25,8 @@ SOURCE = ROOT / 'Z_30_0120.bin'
 
 try:
     from unicorn import UC_HOOK_CODE
-    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4,
-                                   UC_ARM_REG_R5, UC_ARM_REG_R11, UC_ARM_REG_PC)
+    from unicorn.arm_const import (UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4,
+                                   UC_ARM_REG_R5, UC_ARM_REG_R11, UC_ARM_REG_PC, UC_ARM_REG_SP)
 except ImportError:  # pragma: no cover
     UC_HOOK_CODE = None
 
@@ -365,7 +365,7 @@ class PageTest(unittest.TestCase):
             controls = struct.unpack('<I', fx.u.mem_read(header + 12, 4))[0]
             rows = struct.unpack('<H', fx.u.mem_read(header + 20, 2))[0]
             self.assertEqual(controls, int(tables['ascii' if language == 3 else 'unicode'], 16))
-            self.assertEqual(rows, 35 + 4 * page)
+            self.assertEqual(rows, 35 + 4)                  # our rows on both pages
             self.assertEqual(fx.texts, [i['slot'] for i in self.items().values()])
         im, original = Image(self.image), Image(self.stock + b'\0\0')
         stock_controls = original.read(original.words(header, 7)[3], 35 * 28)
@@ -387,14 +387,106 @@ class PageTest(unittest.TestCase):
                 self.set_page(fx, page)
                 fx.u.mem_write(ip.F1_CELL, struct.pack('<h', 4))
                 self.assertEqual(fx.call(int(thunk, 16)), 1)
-                codes = list(PAGE2_DEFAULTS)
+                codes, overrides = list(PAGE2_DEFAULTS), [0] * 12
                 if page:
                     codes[4] = int(item['code'], 16)
                     self.assertEqual(files[CFG_CAMERA_PATH], unified_record(codes))
                     self.assertEqual(self.codes(self.fixture(dict(files), {})), codes)   # passes the restore check
                 else:
-                    self.assertNotIn(CFG_CAMERA_PATH, files)
-                self.assertEqual(self.codes(fx), codes)
+                    # Page 1: the cell's extension item (WIM1); page 2 and the stock setting unchanged.
+                    overrides[4] = int(item['code'], 16)
+                    self.assertEqual(files[CFG_CAMERA_PATH], unified_record(overrides, magic=ip.MAGIC1))
+                    self.assertEqual(self.overrides(self.fixture(dict(files), {})), overrides)
+                self.assertEqual((self.codes(fx), self.overrides(fx)), (codes, overrides))
+
+    def overrides(self, fx):
+        return list(fx.u.mem_read(self.state(fx) + ip.OVERRIDES, 12))
+
+    def test_page1_extension_items(self):
+        properties = {ip.FIRST_KEY + i: STOCK_DEFAULTS[i] for i in range(12)}
+        files = {}
+        fx = self.fixture(files, properties)
+        overrides = [0] * 12
+        overrides[2], overrides[9] = 0x50, 0x52
+        fx.u.mem_write(self.state(fx) + ip.OVERRIDES, bytes(overrides))
+        self.set_page(fx, 0)
+        reads = [fx.call(self.fn['imenu_get'], (ip.FIRST_KEY + i,)) for i in range(12)]
+        expected = list(STOCK_DEFAULTS)
+        expected[2], expected[9] = 0x50, 0x52
+        self.assertEqual(reads, expected)
+        self.set_page(fx, 1)                                  # page 2 is not affected
+        self.assertEqual([fx.call(self.fn['imenu_get'], (ip.FIRST_KEY + i,)) for i in range(12)], PAGE2_DEFAULTS)
+        # A stock row chosen for that cell on page 1: the extension item goes, the stock callback runs.
+        self.set_page(fx, 0)
+        callback, code = ip.LIST[3]
+        fx.u.mem_write(ip.F1_CELL, struct.pack('<h', 2))
+        self.assertEqual(fx.call(int(self.feature['thunks'][3], 16)), 1)
+        overrides[2] = 0
+        self.assertEqual(self.overrides(fx), overrides)
+        self.assertEqual(properties[ip.FIRST_KEY + 2], code)
+        self.assertEqual(files[CFG_CAMERA_PATH], unified_record(overrides, magic=ip.MAGIC1))
+        # A stock row on a cell without an extension item: stock only, nothing written.
+        files.clear()
+        fx.u.mem_write(ip.F1_CELL, struct.pack('<h', 5))
+        self.assertEqual(fx.call(int(self.feature['thunks'][3], 16)), 1)
+        self.assertEqual((properties[ip.FIRST_KEY + 5], files), (code, {}))
+
+    def test_page1_bad_records_are_ignored(self):
+        good = [0] * 12
+        good[0] = 0x51
+        self.assertEqual(self.overrides(self.fixture({CFG_CAMERA_PATH: unified_record(good, magic=ip.MAGIC1)}, {})), good)
+        for bad in (0x07, 0x54, 0x60, 0xFF):                  # a stock item, not an item of this build, beyond
+            codes = list(good)
+            codes[11] = bad
+            fx = self.fixture({CFG_CAMERA_PATH: unified_record(codes, magic=ip.MAGIC1)}, {})
+            self.assertEqual(self.overrides(fx), [0] * 12, hex(bad))
+            self.assertEqual(self.codes(fx), PAGE2_DEFAULTS)
+
+    def test_page1_lends(self):
+        fx = self.fixture({}, {})
+        u = fx.u
+        a = self.aspect()
+        overrides = [0] * 12
+        overrides[4] = 0x50
+        u.mem_write(self.state(fx) + ip.OVERRIDES, bytes(overrides))
+        self.set_page(fx, 0)
+        u.reg_write(UC_ARM_REG_R4, DESCRIPTOR_PHOTO)
+        u.reg_write(UC_ARM_REG_R5, 0)
+        fx.block(ip.BUILD[0], ip.BUILD[0] + 10)
+        self.assertEqual(fx.word(self.offset + ip.LENT) & a['bit'], a['bit'])
+        slot = ip.SUB_DESCRIPTORS + 0x34 * 4
+        self.assertEqual(struct.unpack('<I', u.mem_read(slot, 4))[0], int(a['descriptor'], 16))
+
+    def test_our_cells_are_always_available(self):
+        properties = {ip.FIRST_KEY + i: STOCK_DEFAULTS[i] for i in range(12)}
+        fx = self.fixture({}, properties)
+        u = fx.u
+        fx.map(ip.PANEL, 0x400)
+        # The stock routine (after the replayed prologue): marks every cell unavailable.
+        def stock():
+            cell = u.reg_read(UC_ARM_REG_R5)
+            u.mem_write(ip.PANEL + ip.UNAVAILABLE + 8 * cell, struct.pack('<I', 1))
+            sp = u.reg_read(UC_ARM_REG_SP)                 # pop {r3-r7,pc}
+            saved = struct.unpack('<6I', u.mem_read(sp, 24))
+            for reg, value in zip((UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7), saved):
+                u.reg_write(reg, value)
+            u.reg_write(UC_ARM_REG_PC, saved[5])
+            u.reg_write(UC_ARM_REG_SP, sp + 24)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: stock(), begin=ip.AVAIL[0] + 8, end=ip.AVAIL[0] + 8)
+        overrides = [0] * 12
+        overrides[1] = 0x51
+        u.mem_write(self.state(fx) + ip.OVERRIDES, bytes(overrides))
+        codes = list(PAGE2_DEFAULTS)
+        codes[6] = 0x53
+        u.mem_write(self.state(fx) + ip.CODES, bytes(codes))
+        for page, kind in itertools.product((0, 1), (0, 1, 2)):
+            self.set_page(fx, page)
+            u.mem_write(ip.PANEL, bytes([kind]))
+            for cell in range(12):
+                fx.call(ip.AVAIL[0], (cell,))
+                state = struct.unpack('<I', u.mem_read(ip.PANEL + ip.UNAVAILABLE + 8 * cell, 4))[0]
+                ours = kind < 2 and cell == (6 if page else 1)
+                self.assertEqual(state, 0 if ours else 1, (page, kind, cell))
 
 
     def test_ok_lends_the_sub_page_to_the_date_stamp(self):
@@ -697,10 +789,12 @@ class LutTest(unittest.TestCase):
         lut = self.report['features']['photo_lut_control']
         core = struct.unpack('<I', u.mem_read(int(lut['core_cell'], 16) & ~1, 4))[0]
         calls = []
-        # The 64 MiB table load (+8) and release (+4) of the LUT core: recorded, not run.
-        for offset, name in ((8, 'load'), (4, 'release')):
-            u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d, name=name: (calls.append(name), fx.ret(1)),
-                       begin=core + offset, end=core + offset)
+        # The instant MIPU preview apply (+16) of the LUT core: recorded, not run.
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (calls.append('preview'), fx.ret(1)),
+                   begin=core + 16, end=core + 16)
+        # The core's next LUT on the card (+24): modelled as every slot present.
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: fx.ret((u.reg_read(UC_ARM_REG_R0) + (
+            1 if u.reg_read(UC_ARM_REG_R1) < 0x80000000 else -1)) % ip.LUT_SLOTS), begin=core + 24, end=core + 24)
         u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (calls.append(('refresh', u.reg_read(UC_ARM_REG_R0),
                                                                    u.reg_read(UC_ARM_REG_R1))), fx.ret(1)),
                    begin=ip.LV_REFRESH, end=ip.LV_REFRESH)
@@ -713,17 +807,184 @@ class LutTest(unittest.TestCase):
         u.mem_write(ip.IMENU + 1, b'\0')
         vkey = int(self.feature['borrows']['plut']['vkey'], 16)
         seen = []
-        for site in [ip.OK[0]] * 5 + [ip.DIALS[3][0], ip.DIALS[2][0]]:     # OK x5, dial back, dial forward
+        # OK x17 (1..16 -> 0), dial back (0 -> 16), dial forward (16 -> 0)
+        steps = [ip.OK[0]] * ip.LUT_SLOTS + [ip.DIALS[3][0], ip.DIALS[2][0]]
+        for site in steps:
             fx.cursor, fx.log = 7, []
             self.assertEqual(fx.call(site), 0)
             self.assertEqual(fx.log, [('rebuild', 0)])
             seen.append((fx.word(lut['state_offset']), fx.call(ip.SETTING_GET[0], (vkey,))))
-        self.assertEqual(seen, [(1, 1), (2, 2), (3, 3), (4, 4), (0, 0), (4, 4), (0, 0)])
-        refresh = [('refresh', 0, ip.LV_SETTINGS), ('commit', 0)]   # the live view takes the new table
-        self.assertEqual(calls, (['load'] + refresh) * 4 + ['release'] + refresh + ['load'] + refresh + ['release'] + refresh)
+        expected = [(i, i) for i in range(1, ip.LUT_SLOTS)] + [(0, 0), (ip.LUT_SLOTS - 1, ip.LUT_SLOTS - 1), (0, 0)]
+        self.assertEqual(seen, expected)
+        self.assertEqual(calls, ['preview'] * len(steps))
         self.assertIn(CFG_CAMERA_PATH, files)
         self.assertIn(0x314C5057, unpack_config(files[CFG_CAMERA_PATH]))
         self.assertEqual(list(self.feature['borrows']), ['plut'])
+        self.assertFalse(self.feature['lut_picker'])              # no overlay hook in this build
+
+
+@unittest.skipUnless(UC_HOOK_CODE and SOURCE.exists(), 'needs unicorn and Z_30_0120.bin')
+class PickerTest(unittest.TestCase):
+    """The LUT picker and the page badge: builds with the overlay draw hook (here the flash QEMU
+    test variant of the ready banner, which calls the same overlay extras as card builds)."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        from z30_extensions.container import extract_eg
+        cls.stock = extract_eg(SOURCE.read_bytes())
+        cls.image, cls.report = build(cls.stock, ['shutter-sound', 'photo-lut', 'imenu-page2'], menu_tab=True,
+                                      ready_banner='qemu-test')
+        features = cls.report['features']
+        cls.feature = features['imenu_page2']
+        cls.offset = features['imenu_page2_state']['state_offset']
+        cls.fn = {k: int(v, 16) & ~1 for k, v in cls.feature['functions'].items()}
+
+    fixture, state, page, set_page, codes = (PageTest.fixture, PageTest.state, PageTest.page,
+                                             PageTest.set_page, PageTest.codes)
+
+    def picker_fixture(self, cell_of_lut=3):
+        files = {}
+        fx = self.fixture(files, {})
+        u = fx.u
+        lut = self.report['features']['photo_lut_control']
+        core = struct.unpack('<I', u.mem_read(int(lut['core_cell'], 16) & ~1, 4))[0]
+        fx.ev, fx.picker = [], False
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (fx.ev.append('preview'), fx.ret(1)), begin=core + 16, end=core + 16)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (fx.ev.append(('next', u.reg_read(UC_ARM_REG_R0),
+                                                                       u.reg_read(UC_ARM_REG_R1))),
+                                                      fx.ret((u.reg_read(UC_ARM_REG_R0) + (1 if u.reg_read(UC_ARM_REG_R1) < 0x80000000 else -1)) % 17)),
+                   begin=core + 24, end=core + 24)
+
+        def draw():
+            slot = u.reg_read(UC_ARM_REG_R0)
+            slot = slot - (1 << 32) if slot >= 0x80000000 else slot
+            fx.ev.append(('picker', slot))
+            fx.picker = slot >= 0
+            fx.ret(0)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: draw(), begin=core + 40, end=core + 40)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: fx.ret(int(fx.picker)), begin=core + 44, end=core + 44)
+        overrides = [0] * 12
+        overrides[cell_of_lut] = 0x52                    # the LUT on page 1
+        u.mem_write(self.state(fx) + ip.OVERRIDES, bytes(overrides))
+        self.set_page(fx, 0)
+        u.mem_write(ip.IMENU + 1, b'\0')
+        u.mem_write(ip.NAV_STATE, b'\0')
+        fx.lut = lut
+        return fx, files
+
+    def test_ok_opens_and_closes_the_picker(self):
+        fx, _ = self.picker_fixture()
+        self.assertTrue(self.feature['lut_picker'])
+        fx.set(fx.lut['state_offset'], 5)
+        fx.cursor, fx.log = 3, []
+        self.assertEqual(fx.call(ip.OK[0]), 0)
+        self.assertEqual((fx.ev, fx.log), ([('picker', 5)], [('rebuild', 0)]))
+        fx.ev, fx.log = [], []
+        self.assertEqual(fx.call(ip.OK[0]), 0)
+        self.assertEqual((fx.ev, fx.log), ([('picker', -1)], [('rebuild', 0)]))
+        self.assertEqual(fx.word(fx.lut['state_offset']), 5)        # OK never changes the LUT
+
+    def test_left_right_choose_with_the_picker(self):
+        fx, files = self.picker_fixture()
+        fx.cursor = 3
+        fx.call(ip.OK[0])
+        vkey = int(self.feature['borrows']['plut']['vkey'], 16)
+        seen = []
+        for site, step in ((ip.RIGHT[0], 1), (ip.RIGHT[0], 1), (ip.LEFT[0], -1), (ip.LEFT[0], -1), (ip.LEFT[0], -1)):
+            fx.ev, fx.log, fx.cursor = [], [], 3
+            self.assertEqual(fx.call(site), 0)
+            slot = fx.word(fx.lut['state_offset'])
+            self.assertEqual(fx.ev, [('next', (slot - step) % 17, step & 0xFFFFFFFF), 'preview', ('picker', slot)])
+            self.assertEqual(fx.log, [('rebuild', 0)])
+            seen.append((slot, fx.call(ip.SETTING_GET[0], (vkey,))))
+        self.assertEqual(seen, [(1, 1), (2, 2), (1, 1), (0, 0), (16, 16)])
+        self.assertIn(0x314C5057, unpack_config(files[CFG_CAMERA_PATH]))
+        # The dials step too, and keep the picker on the new LUT.
+        fx.ev, fx.cursor = [], 3
+        self.assertEqual(fx.call(ip.DIALS[2][0]), 0)
+        self.assertEqual(fx.ev, [('next', 16, 1), 'preview', ('picker', 0)])
+
+    def test_keys_without_the_picker_are_stock(self):
+        fx, _ = self.picker_fixture()
+        stock = self.fixture({}, {}, image=self.stock)
+        for site in (ip.LEFT[0], ip.RIGHT[0]):
+            for cursor in (3, 4):
+                fx.cursor, fx.log, fx.ev = cursor, [], []
+                stock.cursor, stock.log = cursor, []
+                for f in (fx, stock):
+                    f.u.mem_write(ip.IMENU + 1, b'\0')
+                    f.u.mem_write(ip.NAV_STATE, b'\0')
+                self.assertEqual((fx.call(site), fx.log, fx.cursor), (stock.call(site), stock.log, stock.cursor))
+                self.assertEqual(fx.ev, [])
+
+    def test_picker_closes_on_other_keys(self):
+        fx, _ = self.picker_fixture()
+        fx.cursor = 3
+        fx.call(ip.OK[0])
+        # Up / down: close, no page flip.
+        for site in (ip.UP[0], ip.DOWN[0]):
+            fx.call(ip.OK[0]) if not fx.picker else None
+            fx.ev, fx.log, fx.cursor = [], [], 3
+            self.assertEqual(fx.call(site), 0)
+            self.assertEqual((fx.ev, fx.log, self.page(fx)), ([('picker', -1)], [('rebuild', 0)], 0))
+        # Touch moved the cursor to another cell: left closes the picker, then moves as stock.
+        fx.cursor = 3
+        fx.call(ip.OK[0])
+        fx.ev, fx.log, fx.cursor = [], [], 4
+        fx.call(ip.LEFT[0])
+        self.assertEqual(fx.ev, [('picker', -1)])
+        self.assertEqual(fx.log, [('navigate', 3)])
+
+    def test_badge(self):
+        fx, _ = self.picker_fixture()
+        u = fx.u
+        from z30_extensions.features.photo.photo_lut import VG_IMAGE, VG_RECT, VG_GETI, VG_SETI
+        fx.map(ip.VIEW_KIND, 4)
+        fx.map(ip.TARGET, 4)
+        drawn = []
+
+        def copy():
+            dst, src, n = (u.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+            u.mem_write(dst, bytes(u.mem_read(src, n)))
+            fx.ret(dst)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: copy(), begin=0x10199BDC, end=0x10199BDC)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (drawn.append(('image',) + struct.unpack(
+            '<I', u.mem_read(u.reg_read(UC_ARM_REG_R0) + 8, 4)) + struct.unpack('<4h', u.mem_read(u.reg_read(UC_ARM_REG_R0) + 0x18, 8))), fx.ret(0)),
+            begin=VG_IMAGE, end=VG_IMAGE)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (drawn.append(('rect',) + struct.unpack(
+            '<4i', u.mem_read(u.reg_read(UC_ARM_REG_R0), 16))), fx.ret(0)), begin=VG_RECT, end=VG_RECT)
+        for address in (VG_GETI, VG_SETI):
+            u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: fx.ret(0), begin=address, end=address)
+
+        def frame(target=2, view=3, substate=0, nav=0, page=0):
+            u.mem_write(ip.TARGET, bytes([target]))
+            u.mem_write(ip.VIEW_KIND, bytes([view]))
+            u.mem_write(ip.IMENU + 1, bytes([substate]))
+            u.mem_write(ip.NAV_STATE, bytes([nav]))
+            self.set_page(fx, page)
+            drawn.clear()
+            fx.call(self.fn['imenu_badge'])
+            return list(drawn)
+        box = (ip.BADGE_X, ip.BADGE_Y, ip.BADGE_X + ip.BADGE_W, ip.BADGE_Y + ip.BADGE_H)
+        one, two = frame()[0], frame(page=1)[0]
+        self.assertEqual((one[0], one[2:]), ('image', box))
+        self.assertEqual((two[0], two[2:]), ('image', box))
+        self.assertNotEqual(one[1], two[1])                    # "1/2" and "2/2"
+        self.assertEqual(frame(target=1), [])                  # another layer: nothing
+        self.assertEqual(frame(view=0), [('rect', ip.BADGE_X, 480 - ip.BADGE_Y - ip.BADGE_H, ip.BADGE_W, ip.BADGE_H)])
+        self.assertEqual(frame(view=0), [])                    # cleared once
+        frame()
+        self.assertEqual(frame(nav=3)[0][0], 'rect')           # a setting page opened from the i menu
+        frame()
+        self.assertEqual(frame(substate=0x30)[0][0], 'rect')   # the movie grid
+        # The two pictures: opaque, the page-2 one yellow.
+        from test_fn_zebra import Image
+        im = Image(self.image)
+        pixels = [struct.unpack('<I', im.read(two[1] + 4 * k, 4))[0] for k in (0, ip.BADGE_W + 1)]
+        self.assertEqual(pixels[1], 0xFF00D2FF)
+        self.assertTrue(all(p >> 24 == 0xFF for p in pixels))
+
 
 if __name__ == '__main__':
     unittest.main()

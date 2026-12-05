@@ -25,9 +25,28 @@ MIPU_BLOCK_BYTES = 144
 MIPU_MAGIC = 0x3130504D  # 'MP01'
 MIPU_FLAG_VALID = 1
 MIPU_FLAG_BW = 2
+HSL_BLOCK_OFFSET = MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES  # 0xF0 (240)
+HSL_SECTORS = 32
+HSL_BLOCK_BYTES = 8 + HSL_SECTORS * 8                    # 264 bytes (0xF0..0x1F7)
+HSL_MAGIC = 0x31305348                                   # 'HS01'
+HSL_FLAG_VALID = 1
+MIPU_TOTAL_BYTES = MIPU_BLOCK_BYTES + HSL_BLOCK_BYTES    # 408 bytes
 
-SLOTS = ('OFF', 'LUT 1', 'LUT 2', 'LUT 3', 'LUT 4')
-LUT_SLOTS = len(SLOTS) - 1  # 1..4 -> A:\Z30\LUT\LUT1.YF4 .. LUT4.YF4
+LUT_SLOTS = 16
+SLOTS = ('OFF',) + tuple(f'LUT {i:02d}' for i in range(1, LUT_SLOTS + 1))
+# 1..16 -> A:\Z30\LUT\LUT01.YF4 .. LUT16.YF4 (1..9 fall back to legacy LUT1..LUT9.YF4)
+LUT_NAME_BYTES = 32
+
+
+def slot_filename(slot):
+    """Canonical .YF4 filename for a 1-based LUT slot (LUT01.YF4 .. LUT16.YF4)."""
+    return f'LUT{int(slot):02d}.YF4'
+
+
+def legacy_slot_filename(slot):
+    """Legacy single-digit filename for slots 1..9 (LUT1.YF4 .. LUT9.YF4), or None."""
+    idx = int(slot)
+    return f'LUT{idx}.YF4' if 1 <= idx <= 9 else None
 
 
 def _nearest16(v):
@@ -359,6 +378,18 @@ def pack_mipu_block(compiled):
     return buf
 
 
+def pack_hs01_block(hs01):
+    """Pack a compiled 32-sector HSL dict into the 264-byte 'HS01' header block."""
+    if not hs01 or not (hs01.get('flags', 0) & HSL_FLAG_VALID):
+        return b'\0' * HSL_BLOCK_BYTES
+    vals = []
+    for a, b, e, f in hs01['sectors']:
+        vals.extend((int(a), int(b), int(e), int(f)))
+    buf = struct.pack('<2I128h', HSL_MAGIC, int(hs01['flags']), *vals)
+    assert len(buf) == HSL_BLOCK_BYTES
+    return buf
+
+
 def build_yf4_file(cube_path, out_path, title=None):
     """Convert a .cube file to a 64 MiB + 512 B .YF4 file ready for A:\\Z30\\LUT\\."""
     size, rows = read_cube(cube_path)
@@ -366,7 +397,9 @@ def build_yf4_file(cube_path, out_path, title=None):
     payload = generate_yf4_payload(grid65)
     assert len(payload) == YF4_PAYLOAD_BYTES
     mipu = compile_grid65_to_mipu(grid65)
+    hs01 = compile_hs01(grid65, mipu)
     mipu_blob = pack_mipu_block(mipu)
+    hs01_blob = pack_hs01_block(hs01)
     digest = hashlib.sha256(payload).digest()
     label = (title or Path(cube_path).stem).encode('ascii', 'replace')[:32].ljust(32, b'\0')
     header = bytearray(YF4_HEADER_BYTES)
@@ -374,11 +407,12 @@ def build_yf4_file(cube_path, out_path, title=None):
     header[16:48] = digest
     header[48:80] = label
     header[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES] = mipu_blob
+    header[HSL_BLOCK_OFFSET:HSL_BLOCK_OFFSET + HSL_BLOCK_BYTES] = hs01_blob
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(bytes(header) + payload)
     return dict(source=str(cube_path), output=str(out_path), source_size=size,
-                bytes=YF4_FILE_BYTES, payload_sha256=digest.hex(), mipu=mipu)
+                bytes=YF4_FILE_BYTES, payload_sha256=digest.hex(), mipu=mipu, hs01=hs01)
 
 
 def apply_yf4_plane(y_plane, uv_plane, width, height, y_stride, uv_stride, fmt, table, vu=0):
@@ -555,3 +589,157 @@ def compile_grid65_to_mipu(grid65_u16, iterations=40):
             break
     refined = _mipu_quantize(p)
     return refined if cost(_project(_mipu_params(refined))) < cost(start) else legacy
+
+
+def _mipu_forward_hsl(rgb_lin, tones_f, cmat_6, y2c_5, sectors_q8, gamma=2.2):
+    """Forward simulation of EXPEED 6 MIPU 4-stage pipeline: CMAT -> TONE -> 32-sector HSL -> Y2C."""
+    import numpy as np
+    a01, a02, a10, a12, a20, a21 = cmat_6
+    M = np.array([
+        [1.0 - a01 - a02, a01, a02],
+        [a10, 1.0 - a10 - a12, a12],
+        [a20, a21, 1.0 - a20 - a21],
+    ], dtype=np.float64)
+    cm = np.clip(np.einsum('ij,...j->...i', M, rgb_lin), 0.0, 1.0)
+    gam = np.power(cm, 1.0 / gamma) * 16.0
+    out = np.empty_like(rgb_lin)
+    for ch in range(3):
+        lo = np.minimum(15, gam[..., ch].astype(np.int32))
+        fr = gam[..., ch] - lo
+        out[..., ch] = tones_f[ch, lo] * (1.0 - fr) + tones_f[ch, lo + 1] * fr
+    y = 0.299 * out[..., 0] + 0.587 * out[..., 1] + 0.114 * out[..., 2]
+    cb = -0.168736 * out[..., 0] - 0.331264 * out[..., 1] + 0.5 * out[..., 2]
+    cr = 0.5 * out[..., 0] - 0.418688 * out[..., 1] - 0.081312 * out[..., 2]
+
+    sec = np.asarray(sectors_q8, dtype=np.float64) / 256.0
+    ang = np.arctan2(cr, cb) % (2.0 * np.pi)
+    hf = ang * (HSL_SECTORS / (2.0 * np.pi))
+    h0 = np.floor(hf).astype(np.int32) % HSL_SECTORS
+    h1 = (h0 + 1) % HSL_SECTORS
+    fr = hf - np.floor(hf)
+    a = sec[h0, 0] * (1.0 - fr) + sec[h1, 0] * fr
+    b = sec[h0, 1] * (1.0 - fr) + sec[h1, 1] * fr
+    e = sec[h0, 2] * (1.0 - fr) + sec[h1, 2] * fr
+    f = sec[h0, 3] * (1.0 - fr) + sec[h1, 3] * fr
+    y2 = y + e * cb + f * cr
+    cb2 = a * cb + b * cr
+    cr2 = -b * cb + a * cr
+
+    anchors_x = np.array([0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0])
+    anchors_y = np.array([y2c_5[0], y2c_5[0], y2c_5[1], y2c_5[2], y2c_5[3], y2c_5[4], y2c_5[4]])
+    scale = np.interp(np.clip(y2, 0.0, 1.0), anchors_x, anchors_y)
+    cb2 = cb2 * scale
+    cr2 = cr2 * scale
+    r2 = np.clip(y2 + 1.402 * cr2, 0.0, 1.0)
+    g2 = np.clip(y2 - 0.344136 * cb2 - 0.714136 * cr2, 0.0, 1.0)
+    b2 = np.clip(y2 + 1.772 * cb2, 0.0, 1.0)
+    return np.stack((r2, g2, b2), axis=-1)
+
+
+def compile_hs01(grid65_u16, compiled):
+    """Fit a 32-sector per-hue YCbCr grading block ('HS01') on top of compiled MP01.
+
+    Solves closed-form circularly-smooth linear least-squares for per-hue chroma
+    rotation+saturation (a, b) and per-hue luminance shift (e, f) in Q8 (256 = 1.0).
+    Only enables HS01 if the quantized 32-sector table strictly lowers perceptual Lab
+    error over MP01 alone; B&W LUTs and identity LUTs stay disabled (flags=0).
+    """
+    import numpy as np
+    identity = [(256, 0, 0, 0)] * HSL_SECTORS
+    if compiled.get('flags', 0) & MIPU_FLAG_BW:
+        return dict(flags=0, sectors=identity)
+
+    xs = np.linspace(0.0, 1.0, 17)
+    B, G, R = np.meshgrid(xs, xs, xs, indexing='ij')
+    rgb_in = np.stack((R, G, B), axis=-1).reshape(-1, 3)
+    rgb_lin = np.power(rgb_in, 2.2)
+    tgt = grid65_u16[::4, ::4, ::4].astype(np.float64).reshape(-1, 3) / 65535.0
+    tgt_lab = _srgb_to_lab(tgt)
+    w = photo_weight(rgb_in)
+    w = w / np.mean(w)
+    sw = np.sqrt(w)
+
+    p = _mipu_params(compiled)
+    cmat_6, tones_f, y2c_5 = list(p[:6]), p[6:57].reshape(3, 17), list(p[57:62])
+    base_pred = _mipu_forward(rgb_lin, tones_f, cmat_6, y2c_5)
+    base_cost = float(np.sum(((_srgb_to_lab(base_pred) - tgt_lab) * sw[:, None]) ** 2))
+
+    # Intermediate RGB after CMAT + TONE_LUT
+    a01, a02, a10, a12, a20, a21 = cmat_6
+    M = np.array([
+        [1.0 - a01 - a02, a01, a02],
+        [a10, 1.0 - a10 - a12, a12],
+        [a20, a21, 1.0 - a20 - a21],
+    ], dtype=np.float64)
+    cm = np.clip(rgb_lin @ M.T, 0.0, 1.0)
+    gam = np.power(cm, 1.0 / 2.2) * 16.0
+    out = np.empty_like(rgb_lin)
+    for ch in range(3):
+        lo = np.minimum(15, gam[..., ch].astype(np.int32))
+        fr = gam[..., ch] - lo
+        out[..., ch] = tones_f[ch, lo] * (1.0 - fr) + tones_f[ch, lo + 1] * fr
+
+    y = 0.299 * out[:, 0] + 0.587 * out[:, 1] + 0.114 * out[:, 2]
+    cb = -0.168736 * out[:, 0] - 0.331264 * out[:, 1] + 0.5 * out[:, 2]
+    cr = 0.5 * out[:, 0] - 0.418688 * out[:, 1] - 0.081312 * out[:, 2]
+    anchors_x = np.array([0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0])
+    anchors_y = np.array([y2c_5[0], y2c_5[0], y2c_5[1], y2c_5[2], y2c_5[3], y2c_5[4], y2c_5[4]])
+    y2c_s = np.interp(y, anchors_x, anchors_y)
+
+    yt = 0.299 * tgt[:, 0] + 0.587 * tgt[:, 1] + 0.114 * tgt[:, 2]
+    cbt = -0.168736 * tgt[:, 0] - 0.331264 * tgt[:, 1] + 0.5 * tgt[:, 2]
+    crt = 0.5 * tgt[:, 0] - 0.418688 * tgt[:, 1] - 0.081312 * tgt[:, 2]
+
+    ang = np.arctan2(cr, cb) % (2.0 * np.pi)
+    hf = ang * (HSL_SECTORS / (2.0 * np.pi))
+    h0 = np.floor(hf).astype(np.int32) % HSL_SECTORS
+    h1 = (h0 + 1) % HSL_SECTORS
+    fr = hf - np.floor(hf)
+    N = len(y)
+    Phi = np.zeros((N, HSL_SECTORS), dtype=np.float64)
+    idx_n = np.arange(N)
+    Phi[idx_n, h0] += (1.0 - fr)
+    Phi[idx_n, h1] += fr
+
+    D1 = np.zeros((HSL_SECTORS, HSL_SECTORS), dtype=np.float64)
+    for k in range(HSL_SECTORS):
+        D1[k, k] = -1.0
+        D1[k, (k + 1) % HSL_SECTORS] = 1.0
+    S = D1.T @ D1
+    I32 = np.eye(HSL_SECTORS)
+    Z32 = np.zeros((HSL_SECTORS, HSL_SECTORS))
+
+    A_cb = np.hstack([Phi * (y2c_s * cb * sw)[:, None], Phi * (y2c_s * cr * sw)[:, None]])
+    A_cr = np.hstack([Phi * (y2c_s * cr * sw)[:, None], Phi * (-y2c_s * cb * sw)[:, None]])
+    A_ab = np.vstack([A_cb, A_cr])
+    b_ab = np.concatenate([cbt * sw, crt * sw])
+    reg_s, reg_id = 2.0, 0.15
+    H_ab = A_ab.T @ A_ab + np.block([[reg_s * S + reg_id * I32, Z32], [Z32, reg_s * S + reg_id * I32]])
+    rhs_ab = A_ab.T @ b_ab + np.concatenate([np.full(HSL_SECTORS, reg_id), np.zeros(HSL_SECTORS)])
+    sol_ab = np.linalg.solve(H_ab, rhs_ab)
+    a_32 = np.clip(sol_ab[:HSL_SECTORS], 0.25, 2.0)
+    b_32 = np.clip(sol_ab[HSL_SECTORS:], -1.0, 1.0)
+
+    A_ef = np.hstack([Phi * (cb * sw)[:, None], Phi * (cr * sw)[:, None]])
+    b_ef = (yt - y) * sw
+    reg_ef_s, reg_ef_0 = 3.0, 0.5
+    H_ef = A_ef.T @ A_ef + np.block([[reg_ef_s * S + reg_ef_0 * I32, Z32], [Z32, reg_ef_s * S + reg_ef_0 * I32]])
+    sol_ef = np.linalg.solve(H_ef, A_ef.T @ b_ef)
+    e_32 = np.clip(sol_ef[:HSL_SECTORS], -0.75, 0.75)
+    f_32 = np.clip(sol_ef[HSL_SECTORS:], -0.75, 0.75)
+
+    sectors = [
+        (
+            max(64, min(512, int(round(float(a_32[k]) * 256.0)))),
+            max(-256, min(256, int(round(float(b_32[k]) * 256.0)))),
+            max(-192, min(192, int(round(float(e_32[k]) * 256.0)))),
+            max(-192, min(192, int(round(float(f_32[k]) * 256.0)))),
+        )
+        for k in range(HSL_SECTORS)
+    ]
+
+    hsl_pred = _mipu_forward_hsl(rgb_lin, tones_f, cmat_6, y2c_5, sectors)
+    hsl_cost = float(np.sum(((_srgb_to_lab(hsl_pred) - tgt_lab) * sw[:, None]) ** 2))
+    if hsl_cost < base_cost * 0.98:
+        return dict(flags=HSL_FLAG_VALID, sectors=sectors)
+    return dict(flags=0, sectors=identity)

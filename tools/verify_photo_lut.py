@@ -4,7 +4,10 @@ Tests:
   1. Host .cube -> .YF4 generator parity against Z6-Testflight independent_point().
   2. Unicorn execution from stock encode gateway 0x10096EE6:
      - Lazy 64 MiB image-pool allocation (0x100CC512) and 256 KiB chunked SD load
-       of A:\\Z30\\LUT\\LUT1.YF4 (512 B header + 64 MiB payload).
+       of A:\\Z30\\LUT\\LUT01.YF4 (512 B header + 64 MiB payload).
+     - Smaller tables when no pool has 64 MiB (16 MiB / 4 MiB, chroma step 2 / 4):
+       one Cr plane at a time through a staging chunk, kernels index the reduced table.
+     - The capture dialog stays up after the work and is erased by plut_popup_tick.
      - NV16 (fmt=1, 4:2:2) byte-for-byte parity with host.photo_lut.apply_yf4_plane
        in both cacheable and uncached memory modes, verifying row cache calls.
      - NV12 (fmt=2, 4:2:0) byte-for-byte parity with host.photo_lut.apply_yf4_plane.
@@ -37,6 +40,7 @@ POOL_DESC = 0x50030040
 DESCRIPTOR = 0x50000000
 ARGS = 0x50000100
 CTX = 0x50000200
+OUT_BLOCK = 0x50000600
 INFO = 0x50010000
 FAKE_STATE = 0x50020000
 CLOCK_INIT = 0x00100000
@@ -136,6 +140,8 @@ class Harness:
         self.pool_allocs = 0
         self.pool_frees = 0
         self.pool_held = False
+        self.pool_limit = host.YF4_PAYLOAD_BYTES   # largest block the mock pool 0x10 still has
+        self.pool_sizes = []
         self.fs_opens = []
         self.fs_reads = 0
         self.fs_fail_open = False
@@ -162,17 +168,19 @@ class Harness:
         # Mock image pool manager: only pool 0x10 has >= 64 MiB available
         u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: leave(0),
                    begin=photo_lut.POOL_INACTIVE, end=photo_lut.POOL_INACTIVE)
-        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: leave(4 if u.reg_read(UC_ARM_REG_R0) == 0x10 else 0),
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: leave(
+            4 if u.reg_read(UC_ARM_REG_R0) == 0x10 and u.reg_read(UC_ARM_REG_R1) <= self.pool_limit else 0),
                    begin=photo_lut.POOL_AVAIL, end=photo_lut.POOL_AVAIL)
 
         def on_pool_alloc(uc, addr, size, data):
             owner = u.reg_read(UC_ARM_REG_R0)
             pidx = u.reg_read(UC_ARM_REG_R1)
             nbytes = u.reg_read(UC_ARM_REG_R2)
-            assert owner == photo_lut.POOL_OWNER_TAG and nbytes == host.YF4_PAYLOAD_BYTES
+            assert owner == photo_lut.POOL_OWNER_TAG and nbytes <= self.pool_limit
             self.pool_allocs += 1
+            self.pool_sizes.append(nbytes)
             self.pool_held = True
-            u.mem_write(POOL_DESC, struct.pack('<2I', POOL_BUF, host.YF4_PAYLOAD_BYTES))
+            u.mem_write(POOL_DESC, struct.pack('<2I', POOL_BUF, nbytes))
             u.mem_write(POOL_WRAPPER, struct.pack('<2I', owner, POOL_DESC))
             leave(POOL_WRAPPER)
 
@@ -285,7 +293,8 @@ class Harness:
     def read_state(self):
         return struct.unpack('<16I', self.u.mem_read(self.state_addr, 64))
 
-    def run_encode(self, width, height, y_stride, uv_stride, fmt, kind, site, y_in, uv_in):
+    def run_encode(self, width, height, y_stride, uv_stride, fmt, kind, site, y_in, uv_in,
+                   *, main_plane=0, second_plane=0, prev_b_done=0, prev_c_done=0):
         from unicorn.arm_const import (
             UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R4, UC_ARM_REG_SP,
         )
@@ -299,6 +308,11 @@ class Harness:
         struct.pack_into('<II', desc, 20, Y_BASE, C_BASE)
         u.mem_write(DESCRIPTOR, bytes(desc))
         u.mem_write(ARGS, struct.pack('<I', DESCRIPTOR))
+        u.mem_write(CTX + photo_lut.MAIN_PLANE_FIELD, struct.pack('<I', main_plane))
+        u.mem_write(CTX + photo_lut.SECOND_PLANE_FIELD, struct.pack('<I', second_plane))
+        u.mem_write(CTX + photo_lut.OUT_BLOCK_FIELD, struct.pack('<I', OUT_BLOCK))
+        u.mem_write(OUT_BLOCK + photo_lut.PREV_B_DONE_OFFSET, struct.pack('<I', prev_b_done))
+        u.mem_write(OUT_BLOCK + photo_lut.PREV_C_DONE_OFFSET, struct.pack('<I', prev_c_done))
         u.mem_write(CTX + photo_lut.INFO_FIELD, struct.pack('<I', INFO))
         u.mem_write(INFO + photo_lut.KIND_OFFSET, bytes((kind,)))
 
@@ -312,6 +326,19 @@ class Harness:
         y_out = bytearray(u.mem_read(Y_BASE, len(y_in)))
         uv_out = bytearray(u.mem_read(C_BASE, len(uv_in)))
         return y_out, uv_out
+
+    def call(self, address):
+        from unicorn.arm_const import UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_SP
+        u = self.u
+        u.reg_write(UC_ARM_REG_CPSR, 0x13)
+        u.reg_write(UC_ARM_REG_SP, 0x50040000)
+        u.reg_write(UC_ARM_REG_LR, 0x50050000 | 1)
+        u.emu_start(address | 1, 0x50050000)
+
+    def popup_alpha(self):
+        a = 0xED1CFC00 + photo_lut.POP_Y * 0x2D0 + photo_lut.POP_X
+        return any(self.u.mem_read(a + row * 0x2D0, photo_lut.POP_W) != bytes(photo_lut.POP_W)
+                   for row in range(photo_lut.POP_H))
 
     def run_teardown(self, pool_idx):
         from unicorn.arm_const import (
@@ -335,7 +362,7 @@ def main():
     h = Harness(stock, image, report, yf4_payload)
 
     rng = random.Random(12345)
-    # 1. NV16 (4:2:2) cached + cold load of LUT1.YF4
+    # 1. NV16 (4:2:2) cached + cold load of LUT01.YF4
     w, ht, ys, cs = 48, 20, 64, 64
     y0 = bytearray(rng.randrange(256) for _ in range(ys * ht))
     u0 = bytearray(rng.randrange(256) for _ in range(cs * ht))
@@ -350,7 +377,7 @@ def main():
     assert st[photo_lut.ST_CODE // 4] == photo_lut.R_OK
     assert st[photo_lut.ST_LOADED_SLOT // 4] == 1
     assert st[photo_lut.ST_TABLE // 4] == POOL_BUF
-    assert h.pool_allocs == 1 and h.fs_opens == ['A:\\Z30\\LUT\\LUT1.YF4']
+    assert h.pool_allocs == 1 and h.fs_opens == ['A:\\Z30\\LUT\\LUT01.YF4']
     assert h.fs_reads == 1 + (host.YF4_PAYLOAD_BYTES // photo_lut.LOAD_CHUNK)
     # Verify row cache maintenance ran for all 20 rows (Y + UV, CI + Clean = 4*20 = 80 calls + 512 load calls)
     y_ci = [c for c in h.cache_calls if c[0] == photo_lut.CACHE_CLEAN_INVALIDATE and Y_BASE <= c[1] < Y_BASE + ys * ht]
@@ -373,10 +400,31 @@ def main():
     assert y12_got == y12_exp and u12_got == u12_exp, 'NV12 mismatch!'
     print('[PASS] NV12 (4:2:0) RAW-only NEF preview (byte-exact)')
 
-    # 4. RAW+JPEG SITE_SECOND must skip (avoid double-LUT on shared plane)
+    # 4. RAW+JPEG SITE_SECOND: skip when +0x310 is 0 or shared with +0x30C; apply when distinct.
     y_skip, u_skip = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_SECOND, y0, u0)
-    assert y_skip == y0 and u_skip == u0, 'SITE_SECOND should skip in RAW+JPEG!'
-    print('[PASS] RAW+JPEG SITE_SECOND skipped cleanly')
+    assert y_skip == y0 and u_skip == u0, 'SITE_SECOND should skip in RAW+JPEG when +0x310 == 0!'
+    y_skip2, u_skip2 = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_SECOND, y0, u0,
+                                    main_plane=0x60000000, second_plane=0x60000000)
+    assert y_skip2 == y0 and u_skip2 == u0, 'SITE_SECOND should skip when +0x310 == +0x30C!'
+    y_sep, u_sep = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_SECOND, y0, u0,
+                                main_plane=0, second_plane=0x60001000)
+    assert y_sep == y_exp and u_sep == u_exp, 'SITE_SECOND should apply in RAW+JPEG when +0x310 is distinct!'
+    # 4b. RAW+JPEG & RAW previews: SITE_PREV_A applies; SITE_PREV_B/C apply once (skip r5=1 when done==1).
+    y_pa, u_pa = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_PREV_A, y0, u0)
+    assert y_pa == y_exp and u_pa == u_exp, 'SITE_PREV_A should apply in RAW+JPEG!'
+    y_pb0, u_pb0 = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_PREV_B, y0, u0, prev_b_done=0)
+    assert y_pb0 == y_exp and u_pb0 == u_exp, 'SITE_PREV_B r5=0 should apply in RAW+JPEG!'
+    y_pb1, u_pb1 = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_PREV_B, y0, u0, prev_b_done=1)
+    assert y_pb1 == y0 and u_pb1 == u0, 'SITE_PREV_B r5=1 should skip in RAW+JPEG (already LUTd)!'
+    y_pc0, u_pc0 = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_PREV_C, y0, u0, prev_c_done=0)
+    assert y_pc0 == y_exp and u_pc0 == u_exp, 'SITE_PREV_C r5=0 should apply in RAW+JPEG!'
+    y_pc1, u_pc1 = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_PREV_C, y0, u0, prev_c_done=1)
+    assert y_pc1 == y0 and u_pc1 == u0, 'SITE_PREV_C r5=1 should skip in RAW+JPEG (already LUTd)!'
+    y_rb, u_rb = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW, photo_lut.SITE_PREV_B, y0, u0)
+    assert y_rb == y_exp and u_rb == u_exp, 'SITE_PREV_B should apply in RAW-only!'
+    y_rc, u_rc = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_RAW, photo_lut.SITE_PREV_C, y0, u0)
+    assert y_rc == y_exp and u_rc == u_exp, 'SITE_PREV_C should apply in RAW-only!'
+    print('[PASS] RAW+JPEG SITE_SECOND (+0x310 distinct vs shared) and RAW+JPEG/RAW previews (no double-LUT)')
 
     # 5. Pool teardown safety hook at 0x100CC710 auto-releases 64 MiB lease
     assert h.pool_held is True
@@ -386,12 +434,12 @@ def main():
     assert st[photo_lut.ST_WRAPPER // 4] == 0 and st[photo_lut.ST_TABLE // 4] == 0
     print('[PASS] Mode-switch pool teardown 0x100CC710 auto-released 64 MiB lease')
 
-    # 6. Next shot after teardown cleanly re-acquires & reloads LUT2.YF4
+    # 6. Next shot after teardown cleanly re-acquires & reloads LUT02.YF4
     h.set_slot(2)
     y_re, u_re = h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_JPEG, photo_lut.SITE_MAIN, y0, u0)
     assert y_re == y_exp and u_re == u_exp
-    assert h.pool_allocs == 2 and h.pool_held is True and h.fs_opens[-1] == 'A:\\Z30\\LUT\\LUT2.YF4'
-    print('[PASS] Re-acquired pool & loaded LUT2.YF4 after mode switch')
+    assert h.pool_allocs == 2 and h.pool_held is True and h.fs_opens[-1] == 'A:\\Z30\\LUT\\LUT02.YF4'
+    print('[PASS] Re-acquired pool & loaded LUT02.YF4 after mode switch')
 
     # 7. Safety rejections: device memory & page fault
     h.par_attr = DEVICE
@@ -409,6 +457,50 @@ def main():
     h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_JPEG, photo_lut.SITE_MAIN, y0, u0)
     assert h.pool_held is False and h.pool_frees == 2
     print('[PASS] Switching to OFF released 64 MiB lease')
+
+    # 9. No 64 MiB block (RAW+JPEG): 16 MiB, then 4 MiB tables, chroma low bits dropped.
+    for shift in (1, 2):
+        size = (host.YF4_PAYLOAD_BYTES >> (2 * shift)) + photo_lut.LOAD_CHUNK
+        h.pool_limit = size
+        reads = h.fs_reads
+        h.set_slot(3)
+        keep = (0xFF << shift) & 0xFF
+        mask = 0xFF | keep << 8 | keep << 16
+        for fmt, kind, site, uv in ((1, photo_lut.KIND_RAW_JPEG, photo_lut.SITE_MAIN, u0),
+                                    (2, photo_lut.KIND_RAW, photo_lut.SITE_SECOND, u12)):
+            y_exp_s, u_exp_s = bytearray(y0), bytearray(uv)
+            host.apply_yf4_plane(y_exp_s, u_exp_s, w, ht, ys, cs, fmt, lambda i: int(table_arr[i & mask]))
+            y_s, u_s = h.run_encode(w, ht, ys, cs, fmt, kind, site, y0, uv)
+            assert y_s == y_exp_s and u_s == u_exp_s, f'shift {shift} fmt {fmt} mismatch!'
+        st = h.read_state()
+        assert st[photo_lut.ST_CODE // 4] == photo_lut.R_OK and st[photo_lut.ST_SHIFT // 4] == shift
+        assert h.pool_sizes[-1] == size and h.fs_opens[-1].endswith('LUT03.YF4')
+        assert h.fs_reads - reads == 1 + (256 >> shift)      # header + kept Cr planes
+        h.run_teardown(0x10)
+        assert h.pool_held is False
+        print(f'[PASS] {size >> 20} MiB table (chroma step {1 << shift}): NV16 RAW+JPEG main and NV12, byte-exact')
+    h.pool_limit = (host.YF4_PAYLOAD_BYTES >> 4) - 1
+    h.run_encode(w, ht, ys, cs, 1, photo_lut.KIND_JPEG, photo_lut.SITE_MAIN, y0, u0)
+    assert h.read_state()[photo_lut.ST_CODE // 4] == photo_lut.R_POOL_NO_AVAIL and not h.pool_held
+    print('[PASS] No pool with 4 MiB: E2, photo untouched')
+
+    # 10. Capture dialog: full-size work paints it and leaves it up; the tick erases it later.
+    h.pool_limit = host.YF4_PAYLOAD_BYTES
+    tick = int(h.plut['popup_tick'], 16) & ~1
+    pstate = int(h.plut['popup_state'], 16)
+    fw, fh = 16, 512
+    yb = bytearray(rng.randrange(256) for _ in range(fw * fh))
+    ub = bytearray(rng.randrange(256) for _ in range(fw * fh))
+    h.run_encode(fw, fh, fw, fw, 1, photo_lut.KIND_JPEG, photo_lut.SITE_MAIN, yb, ub)
+    shown, stamp = struct.unpack('<2I', h.u.mem_read(pstate, 8))
+    assert shown == 1 and h.popup_alpha(), 'dialog not left up after the main image'
+    h.u.mem_write(photo_lut.MS_CLOCK, struct.pack('<I', stamp + photo_lut.POPUP_HOLD_MS - 1))
+    h.call(tick)
+    assert h.popup_alpha(), 'dialog erased before the hold time'
+    h.u.mem_write(photo_lut.MS_CLOCK, struct.pack('<I', stamp + photo_lut.POPUP_HOLD_MS))
+    h.call(tick)
+    assert not h.popup_alpha() and h.u.mem_read(pstate, 4) == bytes(4)
+    print('[PASS] Capture dialog stays up through the work; erased once, after the hold time')
     print('ALL PHOTO LUT VERIFICATION CHECKS PASSED!')
 
 

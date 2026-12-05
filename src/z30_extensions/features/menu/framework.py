@@ -574,7 +574,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
             module.finish(plan, f, page, ids[:-1])
     row_slots, choice_rows = {}, set()
     if plut:
-        row_slots[pl.PAGE_INDEX] = [(pl.LABEL_SLOT, pl.MARK_SLOT), (pl.STATUS_LABEL_SLOT, pl.STATUS_VAL_SLOT)]
+        row_slots[pl.PAGE_INDEX] = list(pl.ROW_SLOTS)      # a choice list (photo_lut_ui)
+        choice_rows.add(pl.PAGE_INDEX)
     for page in pages:                    # choice pages whose rows take scattered slots (focus limit, network priority)
         module = page['module']
         if hasattr(module, 'LABEL_SLOTS'):

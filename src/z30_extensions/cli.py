@@ -26,7 +26,7 @@ PRESET_LABELS = {
     'film-grain': 'JPEG 胶片颗粒（FUJI400 / HP5，强度 1–6，可选把 Lightroom 颗粒写进 NEF，移植自 Wonder Lantern Z5），机内菜单默认关闭；包含在 full 中',
     'net-priority': '网络优先级菜单：默认（原厂）/ 较高（26–30）/ 激进（25–29），运行中改 Wi-Fi / 远程（PTP-IP）任务优先级，仍低于取景、对焦、识别、录像；只能整机刷写',
     'battery-percent': '实验性：照片取景的电池图标显示精确电量百分比（20% 及以下变红）；常开，不含在 full 中',
-    'photo-lut': '拍摄直出 64 MiB 预展开 3D LUT（.YF4，移植自 Z6-Testflight），在 JPEG 编码前套用并支持实时取景预览，支持 4 个卡槽（Z30/LUT/LUT1..4.YF4）；包含在 full 中',
+    'photo-lut': '拍摄直出 64 MiB 预展开 3D LUT（.YF4，移植自 Z6-Testflight），在 JPEG 编码前套用并支持实时取景预览，支持 16 个卡槽（Z30/LUT/LUT01..16.YF4，自定义名称与 Fn+波轮切换）；包含在 full 中',
     'imenu-page2': '拍照 i 菜单多一页 12 格（共 24 格）；在 i 菜单或“自定义设定 f1”里第一行按上 / 第二行按下翻页，第 2 页在 f1 里照原厂方式自定义，存在 Z30/WL.CFG；原厂设置不写新值，拔卡后就是原厂的 12 格；包含在 full 中',
     'date-stamp': '在 JPEG 上打胶片风格日期水印，可选五种格式、四种颜色和柔光晕，竖拍自动转向，默认关闭；包含在 full 中',
     'gyro-evr': '陀螺仪电子防抖：录像模式下开启电子减震即生效，修正偏航、俯仰、滚转，与镜头 VR 协同；自定义菜单可选标准/增强/原厂裁切/关闭；包含在 full 中',

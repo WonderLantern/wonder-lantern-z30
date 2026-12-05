@@ -53,7 +53,7 @@ PRESET_LABELS_EN = {
     'film-grain': 'Film grain on JPEGs (FUJI400 / HP5, strength 1-6, ported from Wonder Lantern Z5), off by default in the camera menu; included in full',
     'net-priority': 'Network priority menu: Default (stock) / High (26-30) / Aggressive (25-29) for the Wi-Fi / remote (PTP-IP) tasks, set at run time, still below live view, AF, detection, recording; flashed EG only',
     'battery-percent': 'Experimental: battery icon with the charge in percent in photo live view (red at 20% and below); always on; not in full',
-    'photo-lut': 'Direct-capture 64 MiB pre-expanded 3D LUT (.YF4, ported from Z6-Testflight) applied before JPEG encoding with MIPU live-view preview, 4 card slots (Z30/LUT/LUT1..4.YF4); included in full',
+    'photo-lut': 'Direct-capture 64 MiB pre-expanded 3D LUT (.YF4, ported from Z6-Testflight) applied before JPEG encoding with MIPU live-view preview, 16 card slots (Z30/LUT/LUT01..16.YF4, custom names, Fn+dial switch); included in full',
     'imenu-page2': 'A second page of 12 cells for the photo i menu (24 in all); up on the top row or down on the bottom row flips the page, in the i menu and in custom setting f1, saved in Z30/WL.CFG; without the card the i menu is stock; included in full',
     'nef-menu': 'Experimental: choose NEF compression (lossless/compressed/uncompressed) in the extension menu, saved to WL-NEF.CFG; included in full, all three choices confirmed on the camera',
     'date-stamp': 'Film-style date stamp on JPEGs, five formats, four colors and an optional glow, turned for portrait, off by default; included in full',
@@ -611,7 +611,7 @@ class Api:
                 raise ValueError(f'Invalid LUT slot: {slot}')
         except (TypeError, ValueError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))
-        target = Path(folder) / card.LUT_DIR / f'LUT{idx}.YF4'
+        target = Path(folder) / card.LUT_DIR / photo_lut.slot_filename(idx)
         if target.exists() and not overwrite:
             return dict(ok=False, key='lut_exists', detail=str(target))
         if not self._busy.acquire(blocking=False):
@@ -626,7 +626,7 @@ class Api:
             ok=True,
             folder=str(Path(folder)),
             file=str(target),
-            rel=(card.LUT_DIR / f'LUT{idx}.YF4').as_posix(),
+            rel=(card.LUT_DIR / photo_lut.slot_filename(idx)).as_posix(),
             slot=idx,
             source_size=res['source_size'],
             bytes=res['bytes'],

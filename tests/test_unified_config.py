@@ -149,7 +149,7 @@ class CardLoaderVersionTests(unittest.TestCase):
             info = card.inspect_card_loader(root, expected)
             self.assertEqual(info['status'], 'unknown')
             self.assertEqual(info['source'], 'none')
-            self.assertEqual(len(info['lut_slots']), 4)
+            self.assertEqual(len(info['lut_slots']), 16)
 
             # WL-LOADER.JSON matching -> match
             (root / 'Z30').mkdir()

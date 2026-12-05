@@ -42,7 +42,13 @@ HIGH_BLOCKS = dict(
     # Focus limit (6 rows, photo/focus_lock_ui.py): title, root, current, 6 labels, 6 marks
     flock=(263, 15),
     # Network priority (3 rows, experimental, connect/net_priority_ui.py), page_slots layout
-    netpr=(278, 9))
+    netpr=(278, 9),
+    # Photo LUT list (photo/photo_lut_ui.py), loaded with movw / ldrh: the "Next page" label,
+    # then labels of rows 1..5, marks of rows 1..5 and the page number (row 0 uses plut)
+    plut_name=(287, 1),
+    # f2 Fn1/Fn2 Photo LUT ASCII label (photo/fn_zebra.py), loaded with movw
+    fn_plut=(288, 1),
+    plut_rows=(289, 11))
 _high = [slot for base, size in HIGH_BLOCKS.values() for slot in range(base, base + size)]
 if (len(set(_high)) != len(_high) or min(_high) < SLOT_COUNT or max(_high) >= HIGH_SLOT_COUNT
         or set(BLOCKS).intersection(HIGH_BLOCKS)):

@@ -36,12 +36,15 @@ def main():
                    help="show the ready banner's counters in the status page's version row")
     p.add_argument('--build-tag', help='version shown on the status page (default: date and git commit)')
     p.add_argument('--ptp-xfer', action='store_true', help='include USB/Wi-Fi PTP SD file push/pull (0x9FF2..0x9FF6)')
+    p.add_argument('--ptp-remote-lv', action='store_true',
+                   help='--ptp-xfer plus 0x9FF8 SetRemoteMode, so stock USB live view (0x9201/0x9203) answers')
     a = p.parse_args()
     from z30_extensions import card
     try:
         kit = card.write_kit(a.source, a.preset, a.output, patch_only=a.patch_only, menu_tab=a.menu_tab,
                              build_tag=a.build_tag, ready_banner=not a.no_banner,
-                             banner_debug=a.banner_debug, ptp_xfer=a.ptp_xfer)
+                             banner_debug=a.banner_debug,
+                             ptp_xfer='remote-lv' if a.ptp_remote_lv else a.ptp_xfer)
     except (ValueError, OSError) as error:
         sys.exit(f'{error}')
     print_kit(kit, a.preset)
