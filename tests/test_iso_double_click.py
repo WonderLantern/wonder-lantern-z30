@@ -30,14 +30,26 @@ class PresetTest(unittest.TestCase):
         self.assertIn('iso-double-click', resolve_presets('full')[1])
 
     def test_slots_are_owned_and_free(self):
-        from z30_extensions.features.menu.slots import BLOCKS, STOCK_SLOTS
-        slots = [idu.TITLE_SLOT, idu.ROOT_SLOT, idu.CURRENT_SLOT, *range(idu.LABEL_SLOT, idu.LABEL_SLOT + idu.ROWS),
-                 *range(idu.MARK_SLOT, idu.MARK_SLOT + idu.ROWS)]
-        owned = {s for name in ('isodbl', 'isodbl_value') for base, size in [BLOCKS[name]]
-                 for s in range(base, base + size)}
-        self.assertEqual(sorted(slots), sorted(owned))
-        self.assertFalse(STOCK_SLOTS & owned)
-        self.assertTrue(all(s < 300 for s in owned))
+        from z30_extensions.features.menu.slots import BLOCKS, HIGH_BLOCKS, STOCK_SLOTS, shared_choice
+        from z30_extensions.features.photo import af_tracker_ui as aft, level_ui as lvl
+        # own: root label and current value; shared with Enhanced AF-C: title, labels, marks
+        own = {BLOCKS['isodbl_root'][0], BLOCKS['isodbl_value'][0]}
+        self.assertEqual({idu.ROOT_SLOT, idu.CURRENT_SLOT}, own)
+        self.assertEqual((idu.TITLE_SLOT, idu.LABEL_SLOT, idu.MARK_SLOT), shared_choice())
+        self.assertEqual((aft.TITLE_SLOT, aft.LABEL_SLOT, aft.MARK_SLOT), shared_choice())
+        self.assertEqual((lvl.TITLE_SLOT, lvl.LABEL_SLOT, lvl.MARK_SLOT), shared_choice())
+        roots = {aft.ROOT_SLOT, aft.CURRENT_SLOT, lvl.ROOT_SLOT, lvl.CURRENT_SLOT}
+        self.assertFalse(own & roots)
+        shared = {idu.TITLE_SLOT, *range(idu.LABEL_SLOT, idu.LABEL_SLOT + 2), *range(idu.MARK_SLOT, idu.MARK_SLOT + 2)}
+        self.assertFalse(shared & (own | roots))
+        self.assertFalse(STOCK_SLOTS & own)
+
+    def test_shared_pages_write_their_labels_when_opened(self):
+        import inspect
+        from z30_extensions.features.photo import af_tracker_ui as aft, level_ui as lvl
+        for mod, key in ((idu, 'isodbl'), (aft, 'aftrk'), (lvl, 'level')):
+            src = inspect.getsource(mod.prepare)
+            self.assertIn(f"codes['{key}_open'] = f\'\'\'push {{{{r4,lr}}}};{{call('{key}_labels')}}", src)
 
     def test_photo_category_row(self):
         from z30_extensions.features.menu.framework import CATEGORIES
