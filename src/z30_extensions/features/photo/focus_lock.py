@@ -52,7 +52,6 @@ def prepare(plan):
         plan.put(loader, assemble(f'''
             push {{r4, lr}};
             {c('r0', MS_CLOCK)} ldr r0, [r0]; {c('r1', LOAD_AFTER_MS)} cmp r0, r1; blo done;
-            {c('r0', STATE_CELL)} ldr r0, [r0]; cbnz r0, done;
             ldr.w r3, ={(entries + STATE) | 1}; blx r3;
             done: pop {{r4, pc}};
         ''', loader, 48))

@@ -76,6 +76,7 @@ def prepare(plan, f, resources, allocation_size):
         done:movs r0,#0;pop {{r4-r6,pc}};'''
     plan.level_choice = f['level_choice']
     plan.level_get = f['level_get']
+    plan.level_restore = f['level_restore']
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset + 16, codes=codes)
 

@@ -359,6 +359,10 @@ class FocusLockPayloadTest(unittest.TestCase):
         self.u.mem_write(0xC1807DDC + 4, struct.pack('<I', ACC))
         self.u.mem_write(ACC + 0x22, struct.pack('<3h', x, y, z))
 
+    def ours(self):
+        """the rectangles except the clear of the stock level's own box (v99b)"""
+        return [r for r in self.rects if r[:4] != (246, 126, 228, 228)]
+
     def level(self, choice=1, desc=None):
         d = desc if desc is not None else (bytes(4) + bytes(4) + bytes(8) + bytes(4) + struct.pack('<2H', 228, 228)
                                             + struct.pack('<4H', 246, 126, 474, 354) + struct.pack('<I', 0x40404080))
@@ -372,7 +376,8 @@ class FocusLockPayloadTest(unittest.TestCase):
         a = math.radians(10)
         self.accel(int(16384 * math.cos(a)), int(-16384 * math.sin(a)), 0)   # rolled 10 deg left
         self.assertEqual(self.level(), 1)                              # the stock image is skipped
-        inks = [r[4] for r in self.rects]
+        self.assertIn((246, 126, 228, 228, 0, 0x2000), self.rects)     # v99b: the stock box cleared (SRC)
+        inks = [r[4] for r in self.ours()]
         self.assertIn(0xFFFFFFFF, inks)                                # the horizon: white (not level), the "+"
         self.assertIn(0x00FF00FF, inks)                                # the pitch dashes: green (pitch 0)
         self.assertNotIn(0, inks)                                      # v99: never a clear to transparent
@@ -403,8 +408,8 @@ class FocusLockPayloadTest(unittest.TestCase):
         self.assertEqual(writes, [p[1:] for p in reads])
         self.assertLess(max(i for i, p in enumerate(self.pixels) if p[0] == 'write'),
                         min(i for i, p in enumerate(self.pixels) if p[0] == 'read'))
-        self.assertIn(0x00FF00FF, [r[4] for r in self.rects])
-        self.assertNotIn(0, [r[4] for r in self.rects])
+        self.assertIn(0x00FF00FF, [r[4] for r in self.ours()])
+        self.assertNotIn(0, [r[4] for r in self.ours()])
 
     def test_type_a_only_on_the_stock_level_with_type_a_chosen(self):
         self.call(STATE); self.accel(16384, 0, 0)
@@ -416,7 +421,8 @@ class FocusLockPayloadTest(unittest.TestCase):
         self.assertEqual(self.level(desc=dot), 1)                      # hidden with Type A
         self.assertEqual(self.rects + self.pixels, [])
         self.u.mem_write(TARGET, b'\x01')
-        self.assertEqual(self.level(), 0)                              # not the screen layer (the EVF)
+        self.assertEqual(self.level(), 1)                              # not the screen layer (the EVF): v99b, the
+        self.assertEqual(self.rects + self.pixels, [])                 # stock level hidden (its lines are off), nothing drawn
         self.u.mem_write(TARGET, b'\x02')
         self.assertEqual(self.level(), 1)
         self.rects = []; self.pixels = []
@@ -438,12 +444,22 @@ class FocusLockPayloadTest(unittest.TestCase):
     def test_type_a_hides_when_the_camera_points_up(self):
         self.call(STATE); self.accel(3000, 0, 16000)                   # ~80 deg up
         self.assertEqual(self.level(), 1)
-        self.assertEqual(self.rects + self.pixels, [])
+        self.assertEqual(self.ours() + self.pixels, [])
 
-    def test_type_a_draws_nothing_before_the_state_is_loaded(self):
+    def test_type_a_draws_at_once_after_power_on_without_the_card(self):
+        # v99b: Type A came late after power on (the state was made by the IMU task 3 s after boot)
+        opened = []
+        self.u.hook_add(UC_HOOK_CODE, lambda uc, a, size, _: opened.append(a), begin=0x102C89C4, end=0x102C89C5)
         self.accel(16384, 0, 0)
-        self.assertEqual(self.level(), 0)
-
+        self.assertEqual(self.level(choice=0), 0)                      # Stock: no state made
+        self.assertEqual(self.u.mem_read(CELL, 4), bytes(4))
+        self.assertEqual(self.level(), 1)                              # Type A: the state made, drawn
+        self.assertTrue(self.rects)
+        self.assertEqual(opened, [])                                   # no card access in the renderer
+        self.call(STATE)                                               # the IMU task's loader reads the file into it
+        self.assertEqual(len(opened), 1)
+        self.call(STATE)
+        self.assertEqual(len(opened), 1)                               # once
 
 @unittest.skipIf(Uc is None or not SOURCE.is_file(), 'needs unicorn and Z_30_0120.bin')
 class FocusLockFirmwareTest(unittest.TestCase):
