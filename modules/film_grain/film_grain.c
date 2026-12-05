@@ -40,8 +40,13 @@ enum { R_OK = 1, R_DESCRIPTOR = 3, R_MODE = 4, R_TRANSLATION = 5, R_MEMORY = 6 }
 #define SITE_PREV_B  0x100A66B3u
 #define SITE_PREV_C  0x100A684Fu
 /* Capture info [ctx + 0x3A4], recording kind at +0x228 (stock 0x101D5AD0 / 0x101D5AE0). */
-#define INFO_FIELD   0x3A4u
-#define KIND_OFFSET  0x228u
+#define INFO_FIELD         0x3A4u
+#define MAIN_PLANE_FIELD   0x30Cu
+#define SECOND_PLANE_FIELD 0x310u
+#define OUT_BLOCK_FIELD    0x320u
+#define PREV_B_DONE_OFFSET 0x14u
+#define PREV_C_DONE_OFFSET 0x18u
+#define KIND_OFFSET        0x228u
 #define KIND_RAW_JPEG 0u
 #define KIND_RAW      1u
 #define KIND_JPEG     3u
@@ -197,18 +202,40 @@ __attribute__((section(".text.entry"))) u32 film_grain(const struct call *c)
     const u8 *info = *(const u8 *const *)(c->ctx + INFO_FIELD);
     if (!info)
         return 0u;
-    u32 kind = info[KIND_OFFSET], site = c->site, preview = 0u;
-    /* Z5 policy: JPEG only -> main image and its previews; RAW+JPEG -> the main image,
-     * whose plane the NEF preview shares; RAW only -> the NEF's full-size preview. */
+    u32 kind = info[KIND_OFFSET], site = c->site, preview = 0u, secondary_full = 0u;
+    /* Z30 C1.20 capture pipeline:
+     * - SITE_MAIN (0x100A60F2): JPEG main image ([ctx+0x30C]).
+     * - SITE_SECOND (0x100A6260): NEF full-size preview ([ctx+0x310], or [ctx+0x30C] when 0).
+     *   In RAW+JPEG, apply only when +0x310 is a distinct plane from +0x30C.
+     * - SITE_PREV_A: JPEG / RAW+JPEG preview (once).
+     * - SITE_PREV_B/C: JPEG, RAW+JPEG (twice on the same plane: r5=0 sets [out+0x14/0x18]=1,
+     *   then r5=1 for NEF), and RAW-only. Skip r5=1 in RAW+JPEG to avoid double-grain. */
     if (site == SITE_MAIN) {
         if (kind != KIND_JPEG && kind != KIND_RAW_JPEG)
             return 0u;
     } else if (site == SITE_SECOND) {
-        if (kind != KIND_RAW)
+        if (kind == KIND_RAW_JPEG) {
+            u32 second_p = *(const u32 *)(c->ctx + SECOND_PLANE_FIELD);
+            u32 main_p = *(const u32 *)(c->ctx + MAIN_PLANE_FIELD);
+            if (!second_p || second_p == main_p)
+                return 0u;
+            secondary_full = 1u;
+        } else if (kind != KIND_RAW) {
             return 0u;
-    } else if (site == SITE_PREV_A || site == SITE_PREV_B || site == SITE_PREV_C) {
-        if (kind != KIND_JPEG)
+        }
+    } else if (site == SITE_PREV_A) {
+        if (kind != KIND_JPEG && kind != KIND_RAW_JPEG)
             return 0u;
+        preview = 1u;
+    } else if (site == SITE_PREV_B || site == SITE_PREV_C) {
+        if (kind != KIND_JPEG && kind != KIND_RAW_JPEG && kind != KIND_RAW)
+            return 0u;
+        if (kind == KIND_RAW_JPEG) {
+            const u8 *out = *(const u8 *const *)(c->ctx + OUT_BLOCK_FIELD);
+            u32 done_off = (site == SITE_PREV_B) ? PREV_B_DONE_OFFSET : PREV_C_DONE_OFFSET;
+            if (out && *(const u32 *)(out + done_off))
+                return 0u;
+        }
         preview = 1u;
     } else {
         return 0u;
@@ -225,7 +252,7 @@ __attribute__((section(".text.entry"))) u32 film_grain(const struct call *c)
         u32 yb = d[20] | (u32)d[21] << 8 | (u32)d[22] << 16 | (u32)d[23] << 24;
         u32 cb = d[24] | (u32)d[25] << 8 | (u32)d[26] << 16 | (u32)d[27] << 24;
         u32 end = yb + (rows - 1u) * pitch + width;
-        if (!preview) {
+        if (!preview && !secondary_full) {
             st[ST_SIZE] = width | rows << 16;
             st[ST_SITE] = site;
         }
@@ -248,7 +275,7 @@ __attribute__((section(".text.entry"))) u32 film_grain(const struct call *c)
             }
         }
     }
-    if (!preview) {
+    if (!preview && !secondary_full) {
         st[ST_PAR] = par;
         report(st, result, MS_CLOCK - begin, cached);
     }

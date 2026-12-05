@@ -153,6 +153,9 @@ class Frame:
         struct.pack_into('<2I', descriptor, 0x14, Y_BASE, C_BASE)
         u.mem_write(DESCRIPTOR, bytes(descriptor))
         u.mem_write(ARGS, struct.pack('<I', DESCRIPTOR))
+        u.mem_write(CTX + 0x30C, bytes(4))
+        u.mem_write(CTX + 0x310, bytes(4))
+        u.mem_write(CTX + 0x320, bytes(4))
         u.mem_write(CTX + self.date_stamp.INFO_FIELD, struct.pack('<I', INFO))
         u.mem_write(INFO + KIND_OFFSET, bytes((kind,)))
         u.mem_write(INFO + self.date_stamp.DATE_OFFSET, struct.pack('<H5B', 2026, 11, 25, 21, 30, 0))
@@ -286,9 +289,21 @@ def check_pixels(frame):
     check_cache_order(frame)
     assert frame.state_text().endswith(' ms c #1'), frame.state_text()
     cases.append(dict(cacheable_plane_row_maintenance=True, rows=frame.height))
-    # Recording kinds: RAW+JPEG grains the main image only, RAW only the NEF's full preview.
-    for site, kind, preview in ((SITE_MAIN, 0, False), (SITE_SECOND, 1, False)):
+    # Recording kinds: RAW+JPEG grains main, distinct +0x310 NEF full preview, and previews;
+    # RAW only grains NEF full preview and previews B/C.
+    for site, kind, preview, second_p in (
+        (SITE_MAIN, 0, False, 0),
+        (SITE_SECOND, 1, False, 0),
+        (SITE_SECOND, 0, False, 0x60001000),
+        (PREVIEW_A, 0, True, 0),
+        (PREVIEW_B, 0, True, 0),
+        (PREVIEW_C, 0, True, 0),
+        (PREVIEW_B, 1, True, 0),
+        (PREVIEW_C, 1, True, 0),
+    ):
         frame.setup(1032, 600, 1040, host.STYLE_FUJI400, 0, kind)
+        if second_p:
+            frame.u.mem_write(CTX + 0x310, struct.pack('<I', second_p))
         frame.run(site)
         assert frame.luma() == frame.expected(host.STYLE_FUJI400, 0, preview), (site, kind)
         cases.append(dict(site=hex(site), kind=kind, grain=True))
@@ -320,10 +335,18 @@ def check_passthrough(frame):
     untouched('RAW only, main-image call', kind=1)
     untouched('kind 2', kind=2)
     untouched('JPEG only, NEF preview call', site=SITE_SECOND, kind=3)
-    untouched('RAW+JPEG, NEF preview call', site=SITE_SECOND, kind=0)
-    for site in (PREVIEW_A, PREVIEW_B, PREVIEW_C):
-        untouched(f'RAW+JPEG, preview call {site:#x}', site=site, kind=0)
-        untouched(f'RAW only, preview call {site:#x}', site=site, kind=1)
+    untouched('RAW+JPEG, NEF preview call (shared +0x310=0)', site=SITE_SECOND, kind=0)
+    def same_plane():
+        frame.u.mem_write(CTX + 0x30C, struct.pack('<I', 0x60000000))
+        frame.u.mem_write(CTX + 0x310, struct.pack('<I', 0x60000000))
+    untouched('RAW+JPEG, NEF preview call (+0x310 == +0x30C)', site=SITE_SECOND, kind=0, before=same_plane)
+    untouched('RAW only, preview A', site=PREVIEW_A, kind=1)
+    for site, done_off in ((PREVIEW_B, 0x14), (PREVIEW_C, 0x18)):
+        def mark_done(off=done_off):
+            out = CTX + 0x400
+            frame.u.mem_write(CTX + 0x320, struct.pack('<I', out))
+            frame.u.mem_write(out + off, struct.pack('<I', 1))
+        untouched(f'RAW+JPEG, preview {site:#x} second pass', site=site, kind=0, before=mark_done)
     for caller in (0x1009F11E, 0x1009F25A, 0x1009F83A, 0x100A0BE6):
         untouched(f'other encode caller {caller:#x}', site=caller)
 
