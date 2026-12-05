@@ -183,6 +183,7 @@ class AfLogModuleTest(unittest.TestCase):
             self.assertEqual([v for _, a, v in log['records'] if a == 1], [160, 500])
             self.assertEqual(log['dropped'], 0)
 
+    @unittest.skipUnless(GCC and unicorn, 'needs arm-none-eabi-gcc and unicorn')
     def test_af_record_finder_finds_the_planted_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw = Path(tmp) / 'af_find.bin'

@@ -321,6 +321,12 @@ class CardLoaderTests(unittest.TestCase):
         phase, _t0 = struct.unpack('<2I', cam.read_mem(state, 8))
         self.assertEqual(phase, ready_banner.ARMED)
 
+    def test_focus_lock_card_without_banner_still_loads_settings(self):
+        patch, report = card.build_card(self.stock, 'focus-lock', self.resident, ready_banner=False)
+        self.assertTrue(report['features']['focus_lock']['readout'])
+        self.assertEqual(report['card']['init_functions'], 1)
+        self.assertEqual(len(patch.init), 1)
+
     @unittest.skip('ready_banner.REPAINT_TRIGGER is off (camera, 2026-11-25)')
     def test_ready_banner_repaint_trigger(self):
         """The widget recorder and the UI tick marking widgets dirty (portrait-ui calls them)."""

@@ -88,13 +88,14 @@ def add(plan, readout=True):
     draw = None
     if readout:
         draw = add_readout(plan, entries)
-    elif getattr(plan, 'card', False):
-        # No live-view draw reads the file: the card loader's on-load call does (IMU task)
+    if getattr(plan, 'card', False):
+        # Card builds have no IMU-task loader: the card loader's on-load call reads WL-FOCUS.CFG
+        # (whether or not the live-view readout is installed, since fl_draw/fl_drive never load).
         start = plan.alloc(bytes(24))
         plan.put(start, assemble(f'''push {{r4, lr}}; ldr.w r3, ={(entries + STATE) | 1}; blx r3;
             movs r0, #1; pop {{r4, pc}};''', start, 24))
         plan.on_load(start)
-    else:
+    elif not readout:
         raise ValueError('focus-lock without the readout needs a card build (its on-load call reads the settings)')
     plan.features['focus_lock'] = dict(
         payload_sha256=SHA256, payload_bytes=SIZE, source='modules/focus_lock/focus_lock.c',
