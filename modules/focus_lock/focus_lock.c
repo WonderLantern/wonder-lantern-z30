@@ -84,6 +84,7 @@
 #define AF_QUIET_MS 400u                    /* no drive command this long: the ring moved it */
 #define MARGIN 48                           /* inside a limit, distance code x 256 (~1 %) */
 
+#define LV_BOXES 32
 struct lens { uint32_t key; uint16_t near, far; uint8_t nscale, fscale; uint16_t pad; };   /* codes x 256; 0 = no limit */
 struct file { uint32_t magic, on; struct lens l[LENSES]; uint32_t check; };
 struct state {
@@ -95,7 +96,12 @@ struct state {
     uint32_t pn_ok, pf_ok;
     uint32_t last_d, changed_at, drive_at, drawn, last_key, clamped_at, clamps, drawn_at;
     char text[24];                          /* v94: fl_text's answer (menu, UI task) */
-    struct { int32_t c, s, shift, shown, hidden; uint32_t seen_at; } lv;   /* v98: the Type A level last drawn */
+    struct {                                /* v98: the Type A level last drawn */
+        int32_t c, s, shift, shown, hidden;
+        uint32_t seen_at, disp, nbox;
+        uint8_t *buf;                       /* v99: the screen under each box, saved before drawing */
+        int16_t box[LV_BOXES][4];           /* x, y (up), w, h */
+    } lv;
 };
 
 static void zero(void *p, uint32_t n) { uint8_t *b = p; while (n--) *b++ = 0; }
@@ -448,38 +454,56 @@ __attribute__((used)) const char *fl_text(uint32_t row)
 }
 
 
-/* ---- v98: the EXPEED 7 "Type A" virtual horizon -------------------------------------- */
+/* ---- v98 / v99: the EXPEED 7 "Type A" virtual horizon ------------------------------- */
 /* The stock level (DISP level page, liveview-dual's page 5) is one image: a 228 x 228 picture
  * drawn by the image entry at (246, 126)..(474, 354) on the 720 x 480 screen, after a clear of
- * the same box (QEMU, docs/level-type-a-research.md). With "Type A" chosen, the stub calls
- * fl_level before every image; on that image it draws, instead of it, a long roll line through
- * the screen with a gap in the middle and the pitch indicator (two dashes and a tick) that moves
- * with the pitch, as Z8 Type A (the user's photo). The lines
- * are stock rectangles (the entry the distance readout uses) under a rotation matrix
- * (vgLoadMatrix, restored after; the rectangle entry keeps the current path matrix). Green when within 0.5 deg
- * of level (roll: of any multiple of 90 deg). Hidden when the camera points up or down.
+ * the same box, with a 12 x 12 centre dot image at (354, 234) (QEMU, docs/level-type-a-research.md).
+ * With "Type A" chosen the stub calls fl_level before every image; both stock images are skipped
+ * and, on the circle, Type A is drawn instead (v99, after the user's photos of a Z6III):
+ *   - the horizon: a long line through the screen with a gap in the middle (60..420 px either
+ *     side), rotated with the roll, green within 0.5 deg of level (any multiple of 90 deg);
+ *   - the pitch indicator: two short dashes (17..46 px either side) on the horizon's direction,
+ *     moved across it by the pitch (2 px / deg, up to 30 deg; above the centre when the lens
+ *     points down), green within 0.5 deg;
+ *   - a "+" in the middle, rotated with the roll;
+ *   - faint marks fixed to the camera: ticks above and below (80..104 px) and dashes left and
+ *     right (58..80 px) of the centre.
+ * Lines: stock rectangles (the entry the distance readout uses) under a rotation matrix
+ * (vgLoadMatrix, restored after). Hidden past 55 deg of pitch.
+ * v99, no more holes in the stock icons: before drawing, the screen under every piece is read
+ * into a pool buffer (vgReadPixels, LV_BOXES boxes); the next update writes it back
+ * (vgWritePixels) instead of clearing to transparent, so the icons, grid and histogram under
+ * the lines come back. A snapshot older than LV_STALE_MS or from another DISP page is dropped.
  * Angles from the accelerometer the stock IMU task reads every 50 ms (camera log LV000104):
  * [IMU_ROOT + 4] + 0x22, s16 x, y, z little endian, 16384 = 1 g, gravity on +x when level;
  * roll = atan2(y, x) (left tilt negative), pitch = atan2(z, |(x, y)|) (lens up negative). */
 #define IMU_ROOT 0xC1807DDCu
+#define DISP 0xC2016BFEu                    /* the DISP page (0xC2016A68 + 0x196) */
 #define VG_MATRIX_MODE 0x1100
 #define VG_PATH_MATRIX 0x1400
 #define VG_BLEND_SRC_OVER 0x2001
+#define VG_sRGBA_8888 1
 #define VG_GETMATRIX ((void (*)(float *))0x1050A34Fu)
 #define VG_LOADMATRIX ((void (*)(const float *))0x1050A337u)
+#define VG_READPIXELS ((void (*)(void *, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t))0x1050B0F5u)
+#define VG_WRITEPIXELS ((void (*)(const void *, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t))0x1050AFB9u)
 #define LV_CX 360
 #define LV_CY 240                           /* y up: the screen's middle */
-#define LV_GAP 60                           /* the horizon: from 60 to 420 px either side (Z8: a 120 px gap) */
+#define LV_GAP 60
 #define LV_HALF 420
-#define LV_IN 14                            /* the pitch dashes: 14..50 px either side */
-#define LV_OUT 50
-#define LV_TICK 42                          /* the tick above the dashes */
-#define LV_PITCH_PX 58                      /* pitch marks' travel at 30 deg (Z7) */
+#define LV_SEG 30                           /* the horizon is saved in pieces this long */
+#define LV_IN 17
+#define LV_OUT 46
+#define LV_PLUS 9
+#define LV_PX_PER_DEG10 2                   /* pitch: 2 px / deg (deg x 10 -> /10 below) */
 #define LV_HIDE 550                         /* hidden past 55 deg pitch (deg x 10) */
 #define LV_GREEN 5                          /* 0.5 deg */
+#define LV_STALE_MS 2000u
+#define LV_BUF (LV_BOXES * 56 * 56 * 4)
 #define LV_WHITE 0xFFFFFFFFu
 #define LV_GREEN_INK 0x00FF00FFu
 #define LV_SHADOW 0x00000050u
+#define LV_FAINT 0xFFFFFF60u
 
 static uint32_t isqrt(uint32_t v)
 {
@@ -495,7 +519,6 @@ static int32_t atan10(int32_t num, int32_t den)
     int32_t a = num < 0 ? -num : num, neg = num < 0;
     int32_t flip = a > den, r;
     int64_t t = flip ? ((int64_t)den << 10) / a : ((int64_t)a << 10) / den;    /* Q10, 0..1024 */
-    /* pi/4 t - t (t - 1)(0.2447 + 0.0663 t) rad, in deg x 10 */
     r = (int32_t)((450 * t) / 1024 + (t * (1024 - t) * (143565 + 38 * t)) / ((int64_t)1024 * 1024 * 1024));
     if (flip) r = 900 - r;
     return neg ? -r : r;
@@ -507,47 +530,100 @@ static void lrect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgba)
     RECT(r);
 }
 
-/* both halves of a horizontal bar from |x| = a to b at height y, thickness t (+ g each way) */
-static void bars(int32_t a, int32_t b, int32_t y, int32_t t, int32_t g, uint32_t c)
+/* a horizontal bar from x = a to b at height y, thickness t, in the rotated frame, with its edge */
+static void bar(int32_t a, int32_t b, int32_t y, int32_t t, uint32_t c)
 {
-    lrect(a - g, y - t / 2 - g, b - a + 2 * g, t + 2 * g, c);
-    lrect(-b - g, y - t / 2 - g, b - a + 2 * g, t + 2 * g, c);
+    lrect(a - 1, y - t / 2 - 1, b - a + 2, t + 2, LV_SHADOW);
+    lrect(a, y - t / 2, b - a, t, c);
 }
 
-/* the level at rotation (c, s) Q14 and pitch shift; erase: everything in colour 0, 2 px wider */
-static void level_shapes(const struct state *s, int erase, uint32_t roll_ink, uint32_t pitch_ink)
+/* the screen box (x, y up, w, h) of the rotated segment x = a..b at height y (+ margin) */
+static void seg_box(const struct state *s, int32_t a, int32_t b, int32_t y, int32_t m, int32_t out[4])
+{
+    int32_t lo_x = 1 << 20, hi_x = -(1 << 20), lo_y = 1 << 20, hi_y = -(1 << 20);
+    for (int k = 0; k < 4; k++) {
+        int32_t px = (k & 1) ? b : a, py = (k & 2) ? y + m : y - m;
+        int32_t sx = LV_CX + ((px * s->lv.c - py * s->lv.s) >> 14);
+        int32_t sy = LV_CY + ((px * s->lv.s + py * s->lv.c) >> 14);
+        if (sx < lo_x) lo_x = sx;
+        if (sx > hi_x) hi_x = sx;
+        if (sy < lo_y) lo_y = sy;
+        if (sy > hi_y) hi_y = sy;
+    }
+    out[0] = lo_x - m; out[1] = lo_y - m; out[2] = hi_x - lo_x + 2 * m; out[3] = hi_y - lo_y + 2 * m;
+}
+
+static void add_box(struct state *s, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > 720) w = 720 - x;
+    if (y + h > 480) h = 480 - y;
+    if (w <= 0 || h <= 0 || s->lv.nbox >= LV_BOXES) return;
+    if (w > 56) w = 56;                      /* never larger than its buffer slot */
+    if (h > 56) h = 56;
+    int16_t *b = s->lv.box[s->lv.nbox++];
+    b[0] = (int16_t)x; b[1] = (int16_t)y; b[2] = (int16_t)w; b[3] = (int16_t)h;
+}
+
+/* the boxes the drawing will touch (pieces no longer than 30 px, so each fits 56 x 56) */
+static void level_boxes(struct state *s)
+{
+    int32_t o[4];
+    s->lv.nbox = 0;
+    if (s->lv.hidden) return;
+    for (int32_t side = -1; side <= 1; side += 2)
+        for (int32_t a = LV_GAP; a < LV_HALF; a += LV_SEG) {
+            int32_t b = a + LV_SEG > LV_HALF ? LV_HALF : a + LV_SEG;
+            if (side < 0) seg_box(s, -b, -a, 0, 4, o); else seg_box(s, a, b, 0, 4, o);
+            add_box(s, o[0], o[1], o[2], o[3]);
+        }
+    seg_box(s, -LV_OUT, -LV_IN, s->lv.shift, 4, o); add_box(s, o[0], o[1], o[2], o[3]);
+    seg_box(s, LV_IN, LV_OUT, s->lv.shift, 4, o); add_box(s, o[0], o[1], o[2], o[3]);
+    add_box(s, LV_CX - LV_PLUS - 6, LV_CY - LV_PLUS - 6, 2 * LV_PLUS + 12, 2 * LV_PLUS + 12);
+    add_box(s, LV_CX - 3, LV_CY + 78, 6, 28);  add_box(s, LV_CX - 3, LV_CY - 106, 6, 28);
+    add_box(s, LV_CX + 56, LV_CY - 3, 26, 6);  add_box(s, LV_CX - 82, LV_CY - 3, 26, 6);
+}
+
+static uint8_t *slot(struct state *s, uint32_t i) { return s->lv.buf + i * 56u * 56u * 4u; }
+
+static void level_save(struct state *s)
+{
+    for (uint32_t i = 0; i < s->lv.nbox; i++) {
+        const int16_t *b = s->lv.box[i];
+        VG_READPIXELS(slot(s, i), b[2] * 4, VG_sRGBA_8888, b[0], b[1], b[2], b[3]);
+    }
+}
+
+/* put back what was under the last drawing */
+static void level_restore(struct state *s)
+{
+    if (s->lv.shown)
+        for (uint32_t i = 0; i < s->lv.nbox; i++) {
+            const int16_t *b = s->lv.box[i];
+            VG_WRITEPIXELS(slot(s, i), b[2] * 4, VG_sRGBA_8888, b[0], b[1], b[2], b[3]);
+        }
+    s->lv.shown = 0;
+}
+
+static void level_shapes(const struct state *s, uint32_t roll_ink, uint32_t pitch_ink)
 {
     float saved[9];
     int32_t mode = VG_GETI(VG_MATRIX_MODE);
     VG_SETI(VG_MATRIX_MODE, VG_PATH_MATRIX);
     VG_GETMATRIX(saved);
+    /* fixed to the camera: faint ticks and dashes around the centre */
+    lrect(LV_CX - 1, LV_CY + 80, 1, 24, LV_FAINT); lrect(LV_CX - 1, LV_CY - 104, 1, 24, LV_FAINT);
+    lrect(LV_CX + 58, LV_CY - 1, 22, 1, LV_FAINT); lrect(LV_CX - 80, LV_CY - 1, 22, 1, LV_FAINT);
     float c = (float)s->lv.c / 16384.0f, sn = (float)s->lv.s / 16384.0f;
     float m[9] = { c, sn, 0.0f, -sn, c, 0.0f, (float)LV_CX, (float)LV_CY, 1.0f };
     VG_LOADMATRIX(m);                        /* absolute: the screen's own coordinates, as the rectangles' */
-    int32_t g = erase ? 2 : 0, sh = s->lv.shift;
-    uint32_t shadow = erase ? 0 : LV_SHADOW;
-    if (!s->lv.hidden) {
-        /* v98b (the user's Z8 photo): the horizon across the screen with a gap in the middle;
-         * the pitch indicator, two short dashes and a short tick rising from their middle,
-         * at the pitch's height. A thin dark edge under every line. */
-        bars(LV_GAP, LV_HALF, 0, 4, g, shadow);
-        bars(LV_IN, LV_OUT, sh, 4, g, shadow);
-        lrect(-2 - g, sh - 1 - g, 4 + 2 * g, LV_TICK + 2 + 2 * g, shadow);
-        bars(LV_GAP, LV_HALF, 0, 2, g, erase ? 0 : roll_ink);
-        bars(LV_IN, LV_OUT, sh, 2, g, erase ? 0 : pitch_ink);
-        lrect(-1 - g, sh - g, 2 + 2 * g, LV_TICK + 2 * g, erase ? 0 : pitch_ink);
-    }
+    bar(LV_GAP, LV_HALF, 0, 2, roll_ink); bar(-LV_HALF, -LV_GAP, 0, 2, roll_ink);
+    bar(LV_IN, LV_OUT, s->lv.shift, 2, pitch_ink); bar(-LV_OUT, -LV_IN, s->lv.shift, 2, pitch_ink);
+    bar(-LV_PLUS, LV_PLUS, 0, 2, LV_WHITE);
+    lrect(-1, -LV_PLUS, 2, 2 * LV_PLUS, LV_WHITE);
     VG_LOADMATRIX(saved);
     VG_SETI(VG_MATRIX_MODE, mode);
-}
-
-static void level_erase(struct state *s)
-{
-    int32_t blend = VG_GETI(VG_BLEND);
-    VG_SETI(VG_BLEND, VG_BLEND_SRC);
-    level_shapes(s, 1, 0, 0);
-    VG_SETI(VG_BLEND, blend);
-    s->lv.shown = 0;
 }
 
 static int is_level_image(const uint8_t *d)
@@ -556,13 +632,29 @@ static int is_level_image(const uint8_t *d)
            RD16(d + 0x18) == 246u && RD16(d + 0x1A) == 126u && RD16(d + 0x1C) == 474u && RD16(d + 0x1E) == 354u;
 }
 
+static int is_level_dot(const uint8_t *d)
+{
+    return d && RD16(d + 0x14) == 12u && RD16(d + 0x16) == 12u &&
+           RD16(d + 0x18) == 354u && RD16(d + 0x1A) == 234u && RD16(d + 0x1C) == 366u && RD16(d + 0x1E) == 246u;
+}
+
 __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
 {
     struct state *s = state(0);
-    if (!s || !is_level_image(desc)) return 0;
+    if (!s || !desc) return 0;
+    int level = is_level_image(desc);
+    if (!level && !is_level_dot(desc)) return 0;
+    uint32_t now = RD32(MS_CLOCK), disp = RD8(DISP);
+    if (s->lv.shown && (now - s->lv.seen_at > LV_STALE_MS || disp != s->lv.disp))
+        s->lv.shown = 0;                     /* another page since: the snapshot is not of this screen */
     if (choice != 1u || RD8(TARGET) != 2u) {
-        if (s->lv.shown) level_erase(s);
+        if (level && s->lv.shown) level_restore(s);
         return 0;
+    }
+    if (!level) return 1;                    /* the stock centre dot: not with Type A */
+    if (!s->lv.buf) {
+        s->lv.buf = POOL_ALLOC(LV_BUF, 0);
+        if (!s->lv.buf) return 0;            /* no memory: the stock level */
     }
     int32_t x = 16384, y = 0, z = 0;
     uint32_t p = RD32(IMU_ROOT + 4u);
@@ -572,7 +664,7 @@ __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
         if (!x && !y && !z) x = 16384;       /* no reading yet (QEMU has no accelerometer) */
     }
     uint32_t n = isqrt((uint32_t)(x * x + y * y));
-    if (s->lv.shown) level_erase(s);
+    level_restore(s);
     int32_t pitch = n ? atan10(z, (int32_t)n) : 900;
     s->lv.hidden = pitch > LV_HIDE || pitch < -LV_HIDE || n < 1024u;
     uint32_t roll_ink = LV_WHITE, pitch_ink = LV_WHITE;
@@ -584,13 +676,17 @@ __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
         if (off <= LV_GREEN) roll_ink = LV_GREEN_INK;
         if (pitch <= LV_GREEN && pitch >= -LV_GREEN) pitch_ink = LV_GREEN_INK;
         int32_t cl = pitch > 300 ? 300 : pitch < -300 ? -300 : pitch;
-        s->lv.shift = cl * LV_PITCH_PX / 300;
+        s->lv.shift = cl * LV_PX_PER_DEG10 / 10;
     }
-    int32_t blend = VG_GETI(VG_BLEND);
-    VG_SETI(VG_BLEND, VG_BLEND_SRC_OVER);
-    level_shapes(s, 0, roll_ink, pitch_ink);
-    VG_SETI(VG_BLEND, blend);
-    s->lv.shown = 1; s->lv.seen_at = RD32(MS_CLOCK);
+    level_boxes(s);
+    level_save(s);
+    if (!s->lv.hidden) {
+        int32_t blend = VG_GETI(VG_BLEND);
+        VG_SETI(VG_BLEND, VG_BLEND_SRC_OVER);
+        level_shapes(s, roll_ink, pitch_ink);
+        VG_SETI(VG_BLEND, blend);
+    }
+    s->lv.shown = 1; s->lv.seen_at = now; s->lv.disp = disp;
     return 1;
 }
 

@@ -54,6 +54,7 @@ class FocusLockPayloadTest(unittest.TestCase):
         self.blend = 0
         self.matrix = [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0]
         self.loaded = []
+        self.pixels = []                      # ('read' | 'write', x, y, w, h, stride, format)
         self.mode = 0
         self.pool = POOL
         self.u.mem_write(TARGET, b'\x02'); self.u.mem_write(PHASE, b'\x01')
@@ -108,8 +109,13 @@ class FocusLockPayloadTest(unittest.TestCase):
                 u.mem_write(r(0), struct.pack('<9f', *self.matrix)); ret(0)
             elif addr == 0x1050A336:                                   # vgLoadMatrix
                 self.matrix = list(struct.unpack('<9f', u.mem_read(r(0), 36))); self.loaded.append(self.matrix); ret(0)
+            elif addr in (0x1050B0F4, 0x1050AFB8):                     # vgReadPixels / vgWritePixels
+                sp = u.reg_read(UC_ARM_REG_SP)
+                y, w, h = struct.unpack('<3i', u.mem_read(sp, 12))
+                self.pixels.append(('read' if addr == 0x1050B0F4 else 'write', r(3), y, w, h, r(1), r(2), r(0)))
+                ret(0)
         for a in (0x10477C9C, 0x10211F4C, 0x102C89C4, 0x102C8AFC, 0x102C8A3A, 0x102C8A6A, 0x102C89EE, 0x1047743C, 0x1050A47C, 0x1050A406,
-                  0x1050A34E, 0x1050A336):
+                  0x1050A34E, 0x1050A336, 0x1050B0F4, 0x1050AFB8):
             u.hook_add(UC_HOOK_CODE, hook, begin=a, end=a + 1)
 
     def set_lens(self, serial=None, metres=None, pos=None, scale=None, focal=None, raw=None):
@@ -366,41 +372,73 @@ class FocusLockPayloadTest(unittest.TestCase):
         a = math.radians(10)
         self.accel(int(16384 * math.cos(a)), int(-16384 * math.sin(a)), 0)   # rolled 10 deg left
         self.assertEqual(self.level(), 1)                              # the stock image is skipped
-        lines = [r for r in self.rects if r[4] != 0]
-        self.assertTrue(lines)
-        self.assertIn(0xFFFFFFFF, [r[4] for r in lines])               # the roll line: white (not level)
-        self.assertIn(0x00FF00FF, [r[4] for r in lines])               # the pitch marks: green (pitch 0)
+        inks = [r[4] for r in self.rects]
+        self.assertIn(0xFFFFFFFF, inks)                                # the horizon: white (not level), the "+"
+        self.assertIn(0x00FF00FF, inks)                                # the pitch dashes: green (pitch 0)
+        self.assertNotIn(0, inks)                                      # v99: never a clear to transparent
         m = self.loaded[0]
         self.assertAlmostEqual(m[0], math.cos(a), places=3); self.assertAlmostEqual(m[1], -math.sin(a), places=3)
         self.assertEqual((m[6], m[7]), (360.0, 240.0))
         self.assertEqual(self.matrix, [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0])   # restored
         self.assertEqual((self.blend, self.mode), (0, 0))
-        # level: green; the old lines are erased first (colour 0, VG_BLEND_SRC)
-        self.rects = []; self.accel(16384, 20, 0)
+        # v99: the screen under every piece is saved first, in boxes inside the screen and their slots
+        reads = [p for p in self.pixels if p[0] == 'read']
+        self.assertGreater(len(reads), 20); self.assertLessEqual(len(reads), 32)
+        self.assertEqual([p for p in self.pixels if p[0] == 'write'], [])
+        for _, x, y, w, h, stride, fmt, buf in reads:
+            self.assertTrue(0 <= x and x + w <= 720 and 0 <= y and y + h <= 480 and 0 < w <= 56 and 0 < h <= 56)
+            self.assertEqual((stride, fmt), (w * 4, 1))
+        self.assertEqual(len({p[7] for p in reads}), len(reads))       # one slot each
+        # every rectangle of the drawing lies inside a saved box (the horizon checked at its pieces' ends)
+        boxes = [(x, y, w, h) for _, x, y, w, h, *_ in reads]
+        for d in range(60, 420, 10):
+            for side in (-1, 1):
+                px = 360 + side * d * math.cos(a); py = 240 - side * d * math.sin(a)
+                if 0 <= px < 720 and 0 <= py < 480:
+                    self.assertTrue(any(x <= px <= x + w and y <= py <= y + h for x, y, w, h in boxes), (px, py))
+        # the next update writes the same boxes back (no clear), then saves and draws again
+        self.pixels = []; self.rects = []; self.accel(16384, 20, 0)
         self.assertEqual(self.level(), 1)
-        erase = [r for r in self.rects if r[4] == 0]
-        self.assertTrue(erase and all(r[5] == 0x2000 for r in erase))
-        self.assertNotIn(0xFFFFFFFF, [r[4] for r in self.rects])       # roll and pitch level: all green
-        self.assertLess(self.rects.index(erase[-1]), self.rects.index([r for r in self.rects if r[4] == 0x00FF00FF][0]))
+        writes = [p[1:] for p in self.pixels if p[0] == 'write']
+        self.assertEqual(writes, [p[1:] for p in reads])
+        self.assertLess(max(i for i, p in enumerate(self.pixels) if p[0] == 'write'),
+                        min(i for i, p in enumerate(self.pixels) if p[0] == 'read'))
+        self.assertIn(0x00FF00FF, [r[4] for r in self.rects])
+        self.assertNotIn(0, [r[4] for r in self.rects])
 
     def test_type_a_only_on_the_stock_level_with_type_a_chosen(self):
         self.call(STATE); self.accel(16384, 0, 0)
         self.assertEqual(self.level(choice=0), 0)                      # Stock
         other = bytes(20) + struct.pack('<2H', 36, 36) + struct.pack('<4H', 2, 0x138, 0x26, 0x15C)
         self.assertEqual(self.level(desc=other), 0)                    # another image
-        self.assertEqual(self.rects, [])
+        dot = bytes(20) + struct.pack('<2H', 12, 12) + struct.pack('<4H', 354, 234, 366, 246)
+        self.assertEqual(self.level(desc=dot, choice=0), 0)            # the stock centre dot: kept with Stock,
+        self.assertEqual(self.level(desc=dot), 1)                      # hidden with Type A
+        self.assertEqual(self.rects + self.pixels, [])
         self.u.mem_write(TARGET, b'\x01')
         self.assertEqual(self.level(), 0)                              # not the screen layer (the EVF)
         self.u.mem_write(TARGET, b'\x02')
         self.assertEqual(self.level(), 1)
-        self.rects = []
-        self.assertEqual(self.level(choice=0), 0)                      # back to Stock: ours erased
-        self.assertTrue(self.rects and all(r[4] == 0 for r in self.rects))
+        self.rects = []; self.pixels = []
+        self.assertEqual(self.level(choice=0), 0)                      # back to Stock: what was under ours put back
+        self.assertTrue(self.pixels and all(p[0] == 'write' for p in self.pixels))
+        self.assertEqual(self.rects, [])
+
+    def test_type_a_forgets_a_snapshot_of_another_page(self):
+        self.call(STATE); self.accel(16384, 0, 0)
+        self.assertEqual(self.level(), 1)
+        self.u.mem_write(0xC2016BFE, b'\x05')                          # another DISP page since
+        self.pixels = []
+        self.assertEqual(self.level(), 1)
+        self.assertEqual([p for p in self.pixels if p[0] == 'write'], [])
+        self.clock(5000); self.pixels = []                             # or long ago
+        self.assertEqual(self.level(), 1)
+        self.assertEqual([p for p in self.pixels if p[0] == 'write'], [])
 
     def test_type_a_hides_when_the_camera_points_up(self):
         self.call(STATE); self.accel(3000, 0, 16000)                   # ~80 deg up
         self.assertEqual(self.level(), 1)
-        self.assertEqual([r for r in self.rects if r[4] != 0], [])
+        self.assertEqual(self.rects + self.pixels, [])
 
     def test_type_a_draws_nothing_before_the_state_is_loaded(self):
         self.accel(16384, 0, 0)
