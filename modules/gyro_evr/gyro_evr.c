@@ -230,6 +230,7 @@ static struct {
     uint32_t nsamp, imu_ticks, slow_reads;
     uint32_t biased, cal_n, cal_us, cal_tries, cal_var_x100; double best_var, best_bias[3];
     uint32_t backoffs, desyncs; uint64_t backoff_until;
+    uint64_t setup_at; uint32_t setup_fails;
     uint32_t intf0, whoami, pwr_after, gcfg_after;
     uint32_t mode_frames[M_NMODES], stale_frames, path2_frames, clamp_frames;
     uint64_t t_armed, t0_sine;
@@ -331,34 +332,36 @@ static void integrate(int16_t gx, int16_t gy, int16_t gz)
     G.croll += (r[2] - G.bias[2]) * k;
 }
 
+#ifndef EVR_PRODUCT
 static void ev_push(uint64_t now, uint32_t stock, uint32_t nvalid, uint32_t count, uint32_t flags)
 {
-#ifdef EVR_PRODUCT
-    (void)now; (void)stock; (void)nvalid; (void)count; (void)flags;
-#else
     struct imu_ev *e = &G.ev[G.ev_head];
     e->t_ms = (uint32_t)(now / 1000u); e->stock = (uint8_t)stock; e->nvalid = (uint8_t)(nvalid > 255 ? 255 : nvalid);
     e->pwr = 0; e->fcfg = 0; e->count = (uint16_t)(count > 65535 ? 65535 : count); e->flags = (uint16_t)flags;
     e->mode = (uint8_t)G.mode; e->ntrans = (uint8_t)G.ntrans;
     e->io_us100 = (uint16_t)(G.io_us / 100u > 65535u ? 65535u : G.io_us / 100u);
     G.ev_head = (G.ev_head + 1) % N_EV; if (G.ev_count < N_EV) G.ev_count++;
-#endif
 }
+#endif
 
 
 #ifdef EVR_PRODUCT
 /* ---- built-in product: menu choice and IMU ownership -------------------------
- * The Gyro e-VR menu choice (0 Standard, 1 Enhanced, 2 Native crop, 3 OFF) is
- * read every 25 IMU ticks through the private get_property key of evr_builtin.
- * One owner of the IMU, two set-ups (P.cfg):
- *   0 stabilize: gyro 100 Hz (200 Hz in the RS modes), 8-byte FIFO packets, while e-VR frames arrive
- *   2 idle:      stock IMU registers, no FIFO reads (menu OFF, or no frames) */
+ * The Gyro e-VR menu choice is read every 25 IMU ticks through the private
+ * get_property key of evr_builtin:
+ *   bits 0..7: e-VR mode (0 Standard, 1 Enhanced, 2 Native crop, 3 OFF)
+ *   bit 8:     Gyroflow data (0 OFF, 1 ON)
+ * One owner of the IMU (P.cfg):
+ *   0 active:   gyro 200 Hz while recording Gyroflow, else 100 Hz (e-VR), 8-byte FIFO
+ *   1 stopping: going idle, gz_keep() done, waiting for stock registers to restore
+ *   2 idle:     stock IMU registers, no FIFO reads */
 #define GYRO_KEY 0x47595230u
 #define EVR_GONE_US 400000u
 #define CHOICE_TICKS 25u
+#define SETUP_RETRY_US 100000u
 static struct {
     const struct z30_module_api *api;
-    uint32_t tick, cfg;
+    uint32_t tick, cfg, gf_on, dirty;
     volatile uint64_t t_evr;
     uint32_t pwr_stock, fcfg_stock, fcfg1_stock, gcfg_stock;
     int32_t saved[3]; uint32_t have_saved, loaded;
@@ -447,55 +450,48 @@ static void enter_gyro(void);
  * reverted at the user's request; the rate depends on the mode only, as before. */
 static uint32_t gyro_rate(uint32_t mode) { return IS_RS(mode) ? RS_GYRO_CFG : GYRO_CFG_100; }
 
-static int imu_setup(uint32_t cfg)
+static int imu_setup(uint32_t cfg, uint32_t g)
 {
     int ok;
     if (cfg == 2) {
         ok = imu_write(R_FIFO_CFG1, (uint8_t)P.fcfg1_stock) & imu_write(R_FIFO_CFG, (uint8_t)P.fcfg_stock) &
              imu_write(R_GCFG, (uint8_t)P.gcfg_stock) & imu_write(R_PWR, (uint8_t)P.pwr_stock);
+        if (ok) { P.cfg = 2; P.dirty = 0; } else G.setup_fails++;
     } else {
-        uint32_t g = gyro_rate(G.mode);
+        P.dirty = 1;
         ok = imu_write(R_GCFG, (uint8_t)g) & imu_write(R_FIFO_CFG1, 0x02) & imu_write(R_FIFO_CFG, 0x40) &
              imu_write(R_SPR, 0x02) & imu_write(R_PWR, (uint8_t)(P.pwr_stock | 0x0C));
         G.gcfg = g; G.odr_us = g == GYRO_CFG_200 ? 5000u : 10000u;
+        if (ok) P.cfg = 0; else G.setup_fails++;
     }
-    G.t_last = 0; P.cfg = cfg;
+    G.t_last = 0;
     return ok;
 }
 
 static void apply_choice(uint32_t ch)
 {
-    /* menu rows: 0 Standard, 1 Enhanced, 2 Native crop, 3 OFF (Standard (RS) removed 2026-11-14;
-     * M_RS stays reachable only from the research SD build's mode cycle) */
-    uint32_t m = ch == 0 ? M_STD : ch == 1 ? M_ENH : ch == 2 ? M_NATIVE : M_OFF;
+    /* menu: bits 0..7 = e-VR mode (0 Standard, 1 Enhanced, 2 Native crop, 3 OFF),
+     * bit 8 = Gyroflow data (0 OFF, 1 ON) */
+    uint32_t evr_ch = ch & 0xFFu;
+    P.gf_on = (ch >> 8) & 1u;
+    uint32_t m = evr_ch == 0 ? M_STD : evr_ch == 1 ? M_ENH : evr_ch == 2 ? M_NATIVE : M_OFF;
     if (m == G.mode) return;
     if (G.mode == M_OFF) enter_gyro();
     barrier(); G.mode = m;
-    /* already stabilizing: switch the gyro rate in the next IMU tick (flush + resync) */
-    if (P.cfg == 0 && m != M_OFF && gyro_rate(m) != G.gcfg) G.req_cfg = gyro_rate(m);
 }
 
-/* Runs in the IMU task before the stabilizer's FIFO read; 1 = tick handled. */
-static int product_tick(uint64_t now)
-{
-    if (++P.tick >= CHOICE_TICKS) { P.tick = 0; apply_choice(P.api->get_property(GYRO_KEY)); }
-    uint32_t want = G.mode != M_OFF && now - P.t_evr < EVR_GONE_US ? 0 : 2;
-    if (want == 2 && P.ctx) P.ctx->disp_zoom = 0;          /* no zoomed live view: frames stock */
-    if (want != P.cfg) {
-        int stopping = P.cfg == 0 && want == 2;
-        imu_setup(want);
-        if (stopping) gz_keep();
-        return 1;
-    }
-    return want != 0;
-}
+#include "gyroflow_embed.inc"
 #endif
 
 /* Stock IMU task sleeps cfg->period (cfg = [[IMU_ROOT+4]+0x1A8], period at +0x20)
- * right before calling our hook. PURE modes shorten it (fresher gyro, less latency);
- * any other mode restores the original. Only touched when cfg is in RAM and the
- * original value is sane (30..100). */
+ * right before calling our hook. Active modes shorten it (fresher gyro, less latency);
+ * idle restores the original. Only touched when cfg is in RAM and the original value
+ * is sane (30..100). */
+#ifdef EVR_PRODUCT
+static void period_ctl(int active)
+#else
 static void period_ctl(void)
+#endif
 {
     uint32_t b = *(volatile uint32_t *)(IMU_ROOT + 4);
     if (b < 0xC0000000u || b >= 0xD0000000u || (b & 3)) return;
@@ -511,7 +507,7 @@ static void period_ctl(void)
     }
     if (G.per_orig < 30u || G.per_orig > 100u) return;
 #ifdef EVR_PRODUCT
-    uint32_t want = IS_GYRO(G.mode) && P.cfg != 2 ? 10u : G.per_orig;
+    uint32_t want = active ? 10u : G.per_orig;
 #else
     uint32_t want = IS_GYRO(G.mode) ? 10u : G.per_orig;
 #endif
@@ -528,6 +524,180 @@ static void period_ctl(void)
     G.per_set = want;
 }
 
+#ifdef EVR_PRODUCT
+static void imu_tick(uint32_t stock_result)
+{
+    G.busy_imu = 1; barrier();
+    uint64_t now = time_us();
+    uint32_t nvalid = 0, partial = 0, fifo_bytes = 0;
+    if (G.paused) goto out_bare;
+    if (++P.tick >= CHOICE_TICKS) { P.tick = 0; apply_choice(P.api->get_property(GYRO_KEY)); }
+    if (stock_result == 1 && (P.gf_on || gf_has_work())) gf_poll(now);
+    int logging = gf_is_open();
+    if (logging) {
+        if (D.last_tick) {
+            uint32_t gap = (uint32_t)(now - D.last_tick);
+            if (gap > D.max_tick_us) { D.max_tick_us = gap; D.max_tick_at = diag_t(now); }
+            if (gap > DIAG_STALL_US) {
+                uint32_t outside = D.exit_us && now > D.exit_us ? (uint32_t)(now - D.exit_us) : 0;
+                D.stalls++; D.after_stall = 1;
+                diag(DE_STALL, now, (int32_t)(gap / 1000u), (int32_t)(outside / 1000u));
+            }
+        }
+        D.last_tick = now; D.ticks++;
+        first_frame_check(now);
+        /* frames since last tick go to temp file before this tick's samples */
+        frames_take();
+    }
+    if (stock_result != 1) {
+        if (logging) {
+            D.stock_fail++;
+            if (!D.stock_run++) diag(DE_STOCK, now, 0, 0);
+        }
+        goto out;
+    }
+    if (logging) { D.stock_run = 0; acc_update(); }
+    int need_evr = G.mode != M_OFF && P.t_evr != 0 && now - P.t_evr < EVR_GONE_US;
+    if (!need_evr && P.ctx) P.ctx->disp_zoom = 0;
+    int active = need_evr || logging;
+    if (!active) {
+        if (P.cfg != 2 || P.dirty) {
+            if (P.cfg == 0) { gz_keep(); P.cfg = 1; }
+            if (now >= G.setup_at && !imu_setup(2, 0)) G.setup_at = now + SETUP_RETRY_US;
+        }
+        period_ctl(0);
+        goto out;
+    }
+    period_ctl(1);
+    if (now < G.backoff_until) goto out;
+    uint32_t want_gcfg = logging ? GYRO_CFG_200 : gyro_rate(G.mode);
+    if (P.cfg != 0) {
+        if (now >= G.setup_at && !imu_setup(0, want_gcfg)) G.setup_at = now + SETUP_RETRY_US;
+        goto out;
+    }
+    if (G.req_cfg || G.gcfg != want_gcfg) {
+        uint32_t rq = G.req_cfg ? G.req_cfg : want_gcfg;
+        imu_write(R_GCFG, (uint8_t)rq); imu_write(R_SPR, 0x02);
+        G.gcfg = rq; G.odr_us = rq == GYRO_CFG_100 ? 10000u : rq == GYRO_CFG_200 ? 5000u : 2000u;
+        G.t_last = 0; G.req_cfg = 0;
+        goto out;
+    }
+    if (logging && ++D.check_tick >= CHECK_TICKS) {
+        D.check_tick = 0;
+        if (!setup_check(now)) goto out;
+    }
+    uint8_t *tmp = G.tmp;
+    uint64_t tcount; uint32_t got = 0;
+    {
+        uint8_t c[2] = { 0, 0 };
+        int rok = logging ? log_read(R_FIFO_COUNT, c, 2) : imu_read(R_FIFO_COUNT, c, 2);
+        if (!rok) {
+            if (logging) { D.cntfail++; diag(DE_CNTFAIL, now, 0, 0); G.backoff_until = now + LOG_RETRY_US; }
+            else G.backoff_until = now + 1000000u;
+            goto out;
+        }
+        tcount = time_us();
+        uint32_t count = (G.intf0 & 0x20) ? ((uint32_t)c[0] << 8 | c[1]) : ((uint32_t)c[1] << 8 | c[0]);
+        if (G.intf0 & 0x40) count *= 8;
+        uint32_t want = count & ~7u;
+        fifo_bytes = count;
+        if (want >= 2000u || want > TMP_BYTES) {
+            if (logging) {
+                D.overflow++; diag(DE_OVERFLOW, now, (int32_t)want, 0);
+                if (want > (TMP_BYTES & ~7u)) want = TMP_BYTES & ~7u;
+                G.t_last = 0;
+            } else {
+                imu_write(R_SPR, 0x02); G.t_last = 0; goto out;
+            }
+        }
+        uint32_t chunk = logging ? LOG_CHUNK : CHUNK;
+        while (got < want) {
+            uint32_t n = want - got > chunk ? chunk : want - got;
+            int dok = logging ? log_read(R_FIFO_DATA, tmp + got, n) : imu_read(R_FIFO_DATA, tmp + got, n);
+            if (!dok) {
+                if (logging) {
+                    D.datafail++; diag(DE_DATAFAIL, now, (int32_t)got, (int32_t)want);
+                    G.backoff_until = time_us() + LOG_RETRY_US; partial = 1;
+                } else G.backoff_until = time_us() + 1000000u;
+                break;
+            }
+            got += n;
+        }
+    }
+    for (uint32_t i = 0; i + 8 <= got; i += 8) {
+        if (tmp[i] & 0x80) continue;
+        if ((tmp[i] & 0xFC) != 0x20) {
+            if (logging) { D.desync++; diag(DE_DESYNC, now, (int32_t)i, tmp[i]); }
+            imu_write(R_SPR, 0x02); G.t_last = 0; nvalid = 0; goto out;
+        }
+        nvalid++;
+    }
+    if (!nvalid) {
+        if (logging) {
+            if (D.after_stall) { D.after_stall = 0; diag(DE_AFTER, now, (int32_t)fifo_bytes, 0); }
+            if (D.last_sample && now - D.last_sample > EMPTY_CHECK_US && !D.empty_checked) {
+                D.empty_checked = 1; setup_check(now);
+            }
+        }
+        goto out;
+    }
+    if (logging) D.empty_checked = 0;
+    G.empty_run = 0;
+    uint64_t first = G.t_last + G.odr_us;
+    uint64_t ideal_first = tcount - (uint64_t)(nvalid - 1) * G.odr_us;
+    int64_t err = (int64_t)(ideal_first - first);
+    if (logging && D.after_stall) {
+        int64_t e = G.t_last ? err : 0;
+        if (e > 0x7FFFFFFF) e = 0x7FFFFFFF;
+        if (e < -0x7FFFFFFF) e = -0x7FFFFFFF;
+        diag4(DE_AFTER, now, (int32_t)fifo_bytes, (int32_t)nvalid, (int32_t)e, 0);
+        D.after_stall = 0;
+    }
+    if (partial && G.t_last) {
+        /* oldest packets of the FIFO: follow the previous ones, not "now" */
+    } else if (G.t_last == 0 || err > 20000 || err < -20000) first = ideal_first;
+    else first = (uint64_t)((int64_t)first + err / 16);
+    if (first <= G.t_last) {
+        if (logging) {
+            uint64_t ov = G.t_last + 1u - first;
+            D.clamps++;
+            diag4(DE_CLAMP, now, (int32_t)(ov > 0x7FFFFFFFu ? 0x7FFFFFFFu : ov), (int32_t)nvalid, (int32_t)fifo_bytes,
+                  (int32_t)D.stalls);
+        }
+        first = G.t_last + 1;
+    }
+    if (logging && D.last_sample && first > D.last_sample + G.odr_us + 20000u) {
+        uint32_t gap = (uint32_t)(first - D.last_sample - G.odr_us);
+        D.gaps++; D.gap_ms += gap / 1000u;
+        diag(DE_GAP, first, (int32_t)(gap / 1000u), (int32_t)nvalid);
+    }
+    uint32_t idx = 0;
+    for (uint32_t i = 0; i + 8 <= got; i += 8) {
+        const uint8_t *p = tmp + i;
+        if ((p[0] & 0x80) || !(p[0] & 0x20)) continue;
+        int16_t g[3];
+        for (int k = 0; k < 3; k++) {
+            uint8_t a = p[1 + 2 * k], b = p[2 + 2 * k];
+            g[k] = (int16_t)((G.intf0 & 0x10) ? (a << 8 | b) : (b << 8 | a));
+        }
+        integrate(g[0], g[1], g[2]);
+        G.t_last = first + (uint64_t)idx * G.odr_us;
+        push_sample(G.t_last);
+        if (logging) log_sample(G.t_last, g);
+        idx++;
+    }
+    if (logging) D.last_sample = G.t_last;
+    G.imu_t = tcount;
+out:
+    if (logging) {
+        frames_take();
+        if (L.used >= LOG_FLUSH_AT) log_flush();
+        D.exit_us = time_us();
+    }
+out_bare:
+    barrier(); G.busy_imu = 0;
+}
+#else
 static void imu_tick(uint32_t stock_result)
 {
     G.busy_imu = 1; barrier();
@@ -620,6 +790,7 @@ out:
     if (evf != 0xFFFF && G.ev) ev_push(now, stock_result, nvalid, count, evf);
     barrier(); G.busy_imu = 0;
 }
+#endif
 
 /* Exposure centre before the e-VR callback (60p 15 ms, 24-30p 38 ms, measured against
  * stock optical flow). The 24 / 25p scaled lead of 2026-11-27 was reverted with the
@@ -1012,7 +1183,14 @@ static uint32_t arm(const struct z30_module_api *api, struct context *c)
     P.pwr_stock = pwr; P.gcfg_stock = imu_reg(R_GCFG);
     P.fcfg_stock = imu_reg(R_FIFO_CFG); P.fcfg1_stock = imu_reg(R_FIFO_CFG1);
     if ((P.gcfg_stock | P.fcfg_stock | P.fcfg1_stock) > 0xFF) { put_s(&o, "IMU read failed"); return say(api, c, &o); }
-    int ok = imu_setup(0);
+    uint32_t init_ch = api->get_property(GYRO_KEY);
+    P.gf_on = (init_ch >> 8) & 1u;
+    int ok = 1;
+    if ((init_ch & 0xFFu) != 3u) {
+        ok = imu_setup(0, GYRO_CFG_100);
+    } else {
+        P.cfg = 2; P.dirty = 0; G.gcfg = GYRO_CFG_200; G.odr_us = 5000u;
+    }
 #else
     int ok = imu_write(R_GCFG, GYRO_CFG) && imu_write(R_FIFO_CFG1, 0x02) &&
              imu_write(R_FIFO_CFG, 0x40) && imu_write(R_SPR, 0x02) &&
@@ -1032,7 +1210,7 @@ static uint32_t arm(const struct z30_module_api *api, struct context *c)
     G.t_armed = time_us(); G.t0_sine = G.t_armed;
 #ifdef EVR_PRODUCT
     P.api = api;
-    P.t_evr = G.t_armed;
+    P.t_evr = (init_ch & 0xFFu) != 3u ? G.t_armed : 0;
     {   /* start from the bias saved last time (WL-GYROZ.CFG), if any */
         int32_t b[3];
         if (gz_load(b)) {

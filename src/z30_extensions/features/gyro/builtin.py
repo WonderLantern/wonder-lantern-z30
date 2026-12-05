@@ -32,8 +32,9 @@ import struct
 from ...assembly import assemble, constant, invoke
 from ..modules.files import ABI, API_BYTES, CONTEXT_BYTES
 # The built-in copy is copied out of the EG image, not loaded by the SD module host,
-# so the 16 KB CORE.ZMOD limit does not apply; 32 KB keeps the pool block small.
-BUILTIN_MAX = 32768
+# so the 16 KB CORE.ZMOD limit does not apply; 48 KB holds the unified gyro e-VR +
+# Gyroflow metadata module (~36 KB).
+BUILTIN_MAX = 49152
 from ..modules.cache import sync_shared_code
 
 AUTO_CELL = 0xC1832D4C

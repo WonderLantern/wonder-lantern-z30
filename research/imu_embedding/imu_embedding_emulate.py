@@ -96,7 +96,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
 from unicorn.arm_const import *
 from z30_extensions.features.gyro import builtin as evr_builtin, imu_embedding
 from z30_extensions.features.modules import evr_hook, imu_hook
-from z30_extensions.features.gyro.imu_embedding_payload import CODE, FRAME_HOOK
+from z30_extensions.features.gyro.payload import CODE, FRAME_HOOK
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import imu_embedding_camreader as CAM                     # noqa: E402  (the stock MOV reader, 0x10301510)
@@ -111,6 +111,7 @@ S = 0xC1F4A178                 # stock: event object 0xC1F4A138 + 0x40 (0x102CAF
 OK = 0x04370080                 # settings wrapper success code
 GZ = 'A:\\WL-GYROZ.CFG'
 DIAG_ON = 'A:\\WL-GLOG.ON'
+CHOICE_FN = [None]
 
 
 def glog_path(rig, name=None):
@@ -386,8 +387,11 @@ class Track:
 
 # ---- the rig ----------------------------------------------------------------------
 class Rig:
-    def __init__(s, img, card=None, refuse=(), fail_write=None, write_stall=None, diag=True, full=None):
+    def __init__(s, img, card=None, refuse=(), fail_write=None, write_stall=None, diag=True, full=None,
+                 choice_fn=None, choice=0x103):
         s.img = img
+        s.choice_fn = (CHOICE_FN[0] if choice_fn is None else choice_fn)
+        s.choice = [choice]
         u = s.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(BASE, (len(img) + 0xFFFF) & ~0xFFFF); u.mem_write(BASE, img)
         for a, n in ((0xC1807000, 0x1000), (0xC1810000, 0x1000), (0xC1832000, 0x1000), (0xC2A01000, 0x1000),
@@ -545,11 +549,15 @@ class Rig:
             elif addr == ZF_REMOVE:
                 path = cstr(r(0)); s.removed.append(path)
                 ret(uc, 0 if s.card.pop(path, None) is not None else -1)
+            elif s.choice_fn is not None and addr == (s.choice_fn & ~1):
+                ret(uc, s.choice[0])
             elif addr in (0x102C8AFC, 0x102C88D0): s.other_fs += 1; ret(uc, -1)
-        for a in (0x101D8300, 0x10211F4C, 0x101DCFE4, 0x101DD026, 0x101DD060, 0x1021BC38, 0x10035AAC, 0x100BD46A,
-                  THUNK, 0x1033829E, 0x103382A2, 0x10338414, 0x1033832E,
-                  ZF_OPEN, ZF_READ, ZF_WRITE, ZF_SEEK, ZF_CLOSE, ZF_REMOVE, 0x102C8AFC, 0x102C88D0) \
-               :
+        hooks = [0x101D8300, 0x10211F4C, 0x101DCFE4, 0x101DD026, 0x101DD060, 0x1021BC38, 0x10035AAC, 0x100BD46A,
+                 THUNK, 0x1033829E, 0x103382A2, 0x10338414, 0x1033832E,
+                 ZF_OPEN, ZF_READ, ZF_WRITE, ZF_SEEK, ZF_CLOSE, ZF_REMOVE, 0x102C8AFC, 0x102C88D0]
+        if s.choice_fn is not None:
+            hooks.append(s.choice_fn & ~1)
+        for a in hooks:
             u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a + 1)
         s.stops = []
         def stop(uc, addr, size, _): s.stops.append(addr); uc.emu_stop()
@@ -911,14 +919,15 @@ def keep(dirpath, rig, c, label):
 
 
 # ---- scenarios -------------------------------------------------------------------------
-def main(eg_path, keep_dir=None):
+def main(eg_path, choice_fn=None, keep_dir=None):
+    CHOICE_FN[0] = int(choice_fn, 0) if isinstance(choice_fn, str) else choice_fn
     img = Path(eg_path).read_bytes()
     AUTO = evr_builtin.AUTO_CELL
-    variant = 'imu'
-    print('build: imu-embedding')
+    variant = 'gyro-evr'
+    print('build: gyro-evr (unified gyro backend + Gyroflow data)')
     assert img[SITE - BASE:SITE - BASE + 8] != imu_embedding.FRAME_STOCK, 'the frame hook site is patched'
     for site, stock in ((evr_hook.SITE, evr_hook.STOCK), (evr_hook.SITE2, evr_hook.STOCK2)):
-        assert img[site - BASE:site - BASE + 8] == stock, 'no gyro-evr in an imu-embedding build'
+        assert img[site - BASE:site - BASE + 8] != stock, 'e-VR hooks present in unified gyro-evr build'
     stack = []
     # ---- 1. no clip: never started ------------------------------------------------
     rig = Rig(img); rig.writer_init()

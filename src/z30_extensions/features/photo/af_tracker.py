@@ -141,7 +141,7 @@ def add(plan, choice, gyro_autostart=None, install_imu=True):
         pop {{r3-r7,pc}};
     ''', loader, 416))
     if install_imu:
-        imu_hook.add(plan, autostart=gyro_autostart, tracker=loader)
+        imu_hook.add(plan, autostart=gyro_autostart, tracker=loader, clip_trigger=bool(gyro_autostart))
     else:
         plan.imu_tracker = loader
     plan.features['af_tracker'] = dict(

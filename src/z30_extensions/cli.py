@@ -29,8 +29,7 @@ PRESET_LABELS = {
     'photo-lut': '拍摄直出 64 MiB 预展开 3D LUT（.YF4，移植自 Z6-Testflight），在 JPEG 编码前套用并支持实时取景预览，支持 16 个卡槽（Z30/LUT/LUT01..16.YF4，自定义名称与 Fn+波轮切换）；包含在 full 中',
     'imenu-page2': '拍照 i 菜单多一页 12 格（共 24 格）；在 i 菜单或“自定义设定 f1”里第一行按上 / 第二行按下翻页，第 2 页在 f1 里照原厂方式自定义，存在 Z30/WL.CFG；原厂设置不写新值，拔卡后就是原厂的 12 格；包含在 full 中',
     'date-stamp': '在 JPEG 上打胶片风格日期水印，可选五种格式、四种颜色和柔光晕，竖拍自动转向，默认关闭；包含在 full 中',
-    'gyro-evr': '陀螺仪电子防抖：录像模式下开启电子减震即生效，修正偏航、俯仰、滚转，与镜头 VR 协同；自定义菜单可选标准/增强/原厂裁切/关闭；包含在 full 中',
-    'imu-embedding': '实验性：IMU 元数据——录完后把陀螺仪、加速度计和逐帧焦距作为 Gyroflow 轨道写进视频文件，供后期增稳，录像时始终开启、无菜单项；与 gyro-evr 互斥，不包含在 full 中，与 full 同选时替换其中的 gyro-evr',
+    'gyro-evr': '陀螺仪电子防抖与 Gyroflow 元数据：录像模式下开启电子减震即生效，修正偏航、俯仰、滚转，与镜头 VR 协同；自定义菜单可选标准/增强/原厂裁切/关闭，并独立开关 Gyroflow 数据（录完后把 200 Hz 陀螺仪、加速度计与逐帧焦距/曝光写入视频轨道，默认关闭）；包含在 full 中',
     '3d-tracking': '3D 跟踪：按 OK 或半按快门开始的跟踪，识别到人物或动物后像触摸跟踪一样转为主体识别（细框），半按时也有效；照片拍摄菜单里选关闭/开启，默认关闭；包含在 full 中',
     'af-tracker': 'AF-C 跟踪：照片模式自动区域 AF-C 半按时，跟踪器按画面记住相机最初对上的区域并带着对焦点和绿格跟着它走；无法跟踪的场景交还原厂 AF；丢了就让相机重选，原区域回来时自动跟回；拍摄菜单里只有 关闭 / 开启（框组固定 3x3，默认开启）；包含在 full 中',
     'af-priority': '实验性：连续对焦任务 CONTAF / AF_AREA 优先级从 24 / 18 提到 15（高于主体识别工作任务，仍低于取景流水线），让 AF-C 周期少等识别；只能整机刷写，不含在 full 中',
@@ -85,7 +84,6 @@ def main(argv=None):
                         help='Combine presets with spaces: ' + ', '.join(PRESETS) +
                              '; full enables eighteen features including wifi-5ghz (all valid profiles US/-1), date-stamp, film-grain, portrait-ui, nef-menu, gyro-evr, 3d-tracking, af-frame-colour, af-tracker and focal-length; '
                              'nef-uncompressed and nef-compressed are optional, and replace the nef-menu inside full; '
-                             'imu-embedding is optional, excludes gyro-evr and replaces the gyro-evr inside full; '
                              'aspect-profiles includes a translucent live-view mask; '
                              'photo-zebra includes an independent photo live-view switch; '
                              'date-stamp and portrait-ui are off until chosen in the camera menu; legacy alias: modular')

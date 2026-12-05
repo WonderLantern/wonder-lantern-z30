@@ -55,6 +55,7 @@ TRANSLATIONS = {
     'OFF (stock)': ('关闭', '關閉'),
     'Video bitrate': ('视频码率', '影片位元率'),
     'Gyro e-VR': ('Gyro 电子减震', 'Gyro 電子減震'),
+    'Gyroflow data': ('Gyroflow 数据', 'Gyroflow 數據'),
     '3D tracking': ('3D 跟踪', '3D 追蹤'),
     'AF frame colour': ('对焦框颜色', '對焦框顏色'),
     'Enhanced AF-C': ('AF-C 增强', 'AF-C 增強'),

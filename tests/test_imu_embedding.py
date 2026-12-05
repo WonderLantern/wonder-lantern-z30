@@ -1,4 +1,4 @@
-"""IMU metadata for Gyroflow (imu-embedding preset, opt-in, excludes gyro-evr):
+"""IMU metadata for Gyroflow (Gyroflow data sub-switch of gyro-evr, shared gyro backend):
 a Gyroflow protobuf track inside each clip."""
 import hashlib
 import runpy
@@ -23,47 +23,33 @@ except ImportError:  # pragma: no cover
 
 class ImuEmbeddingPayloadTest(unittest.TestCase):
     def test_payload_integrity(self):
-        from z30_extensions.features.gyro.imu_embedding_payload import CODE, SHA256, SIZE, FRAME_HOOK
+        from z30_extensions.features.gyro.payload import CODE, SHA256, SIZE, FRAME_HOOK
         from z30_extensions.features.gyro.builtin import BUILTIN_MAX
         self.assertEqual(len(CODE), SIZE)
         self.assertEqual(hashlib.sha256(CODE).hexdigest(), SHA256)
         self.assertTrue(0 < SIZE <= BUILTIN_MAX and SIZE % 4 == 0)
-        # imu_frame_hook: a Thumb function inside the code, not the entry
+        # imu_frame_hook: a Thumb function inside the unified gyro-evr payload, not the entry
         self.assertTrue(0 < FRAME_HOOK < SIZE and FRAME_HOOK % 2 == 0)
 
-    def test_presets_exclude_gyro_evr(self):
-        from z30_extensions.build import PRESETS, FULL_FEATURES, resolve_presets
-        self.assertIn('imu-embedding', PRESETS)
-        # opt-in until verified on the camera; full and gyro-evr stay as they were
-        self.assertNotIn('imu-embedding', FULL_FEATURES)
-        self.assertNotIn('imu-embedding', resolve_presets('full')[1])
-        self.assertEqual(resolve_presets(['imu-embedding'])[1], ['imu-embedding'])
-        self.assertEqual(resolve_presets(['gyro-evr'])[1], ['gyro-evr'])
-        # one IMU, one IMU-task hook, one 32 KB built-in module: never both
-        for chosen in (['imu-embedding', 'gyro-evr'], ['gyro-evr', 'imu-embedding'],
-                       ['full', 'gyro-evr', 'imu-embedding']):
-            with self.assertRaises(ValueError):
-                resolve_presets(chosen)
-        # chosen with full, it replaces the gyro-evr that full brings (as nef-* replace nef-menu)
-        full = resolve_presets('full')[1]
-        at = full.index('gyro-evr')
-        self.assertEqual(resolve_presets(['full', 'imu-embedding'])[1],
-                         full[:at] + ['imu-embedding'] + full[at + 1:])
-
-    def test_gyro_evr_sources_untouched(self):
-        from z30_extensions.features.gyro.payload import SHA256
-        # PR 50 changes gyro_evr.c itself (subject-box crop scaling, the frame hook: docs/gyro-evr.md);
-        # imu-embedding must still leave it alone
-        self.assertEqual(SHA256, '11b49d265ed4f1ba9624a8adf665b1e61c3bd91178ec508d2cd85fb7c4c9d5b6')
+    def test_presets_unified_under_gyro_evr(self):
+        from z30_extensions.build import PRESETS, LEGACY_PRESETS, FULL_FEATURES, resolve_presets
+        self.assertIn('gyro-evr', PRESETS)
+        self.assertIn('gyro-evr', FULL_FEATURES)
+        self.assertNotIn('imu-embedding', PRESETS)
+        self.assertIn('imu-embedding', LEGACY_PRESETS)
+        # legacy alias maps to gyro-evr without conflict
+        self.assertEqual(resolve_presets(['imu-embedding'])[1], ['gyro-evr'])
+        self.assertEqual(resolve_presets(['gyro-evr', 'imu-embedding'])[1], ['gyro-evr'])
+        self.assertEqual(resolve_presets(['full', 'imu-embedding'])[1], resolve_presets('full')[1])
 
     def test_payload_matches_source(self):
-        tool = runpy.run_path(str(ROOT / 'tools' / 'build_imu_embedding.py'), run_name='build_imu_embedding')
-        if not (shutil.which('arm-none-eabi-gcc') and shutil.which('sh')):
+        tool = runpy.run_path(str(ROOT / 'tools' / 'build_gyro_evr.py'), run_name='build_gyro_evr')
+        if not (shutil.which('arm-none-eabi-gcc') and (shutil.which('sh') or Path(tool['find_sh']()).is_file())):
             self.skipTest('needs arm-none-eabi-gcc and sh')
         found = tool['compiler_version']()
         if found != tool['GCC_VERSION']:
             self.skipTest(f"needs arm-none-eabi-gcc {tool['GCC_VERSION']} (found {found})")
-        result = subprocess.run([sys.executable, str(ROOT / 'tools' / 'build_imu_embedding.py'), '--check'],
+        result = subprocess.run([sys.executable, str(ROOT / 'tools' / 'build_gyro_evr.py'), '--check'],
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -75,52 +61,43 @@ class ImuEmbeddingFirmwareTest(unittest.TestCase):
         from z30_extensions.container import extract_eg
         from z30_extensions.build import build
         cls.stock = extract_eg(FIRMWARE.read_bytes())
-        cls.image, cls.report = build(cls.stock, 'imu-embedding')
-        cls.full_image, cls.full_report = build(cls.stock, ['full', 'imu-embedding'])
+        cls.image, cls.report = build(cls.stock, 'gyro-evr')
+        cls.full_image, cls.full_report = build(cls.stock, 'full')
 
     def stock_window(self, image, address, size=8):
         from z30_extensions.platform.z30_120 import BASE
         return image[address - BASE:address - BASE + size], self.stock[address - BASE:address - BASE + size]
 
-    def test_touches_only_its_two_hooks(self):
+    def test_unified_hooks_present(self):
         from z30_extensions.features.modules import evr_hook, imu_hook
         from z30_extensions.features.gyro import imu_embedding
         report = self.report
-        self.assertEqual(report['enabled_features'], ['imu-embedding'])
-        self.assertEqual(sorted(e['name'] for e in report['edits']), ['frame-hook', 'imu-task-hook'])
-        for name in ('gyro_evr', 'gyro_evr_control', 'evr_hook'):
-            self.assertNotIn(name, report['features'])
-        self.assertIsNone(report['features']['evr_builtin']['property_shim'])
-        for site in (evr_hook.SITE, evr_hook.SITE2):
-            new, old = self.stock_window(self.image, site)
-            self.assertEqual(new, old)
-        for site in (imu_hook.SITE, imu_embedding.FRAME_SITE):
+        self.assertEqual(report['enabled_features'], ['gyro-evr'])
+        for name in ('gyro_evr', 'gyro_evr_control', 'evr_hook', 'imu_hook', 'imu_embedding'):
+            self.assertIn(name, report['features'])
+        self.assertIsNotNone(report['features']['evr_builtin']['property_shim'])
+        for site in (evr_hook.SITE, evr_hook.SITE2, imu_hook.SITE, imu_embedding.FRAME_SITE):
             new, old = self.stock_window(self.image, site)
             self.assertNotEqual(new, old)
         new, old = self.stock_window(self.image, imu_embedding.FRAME_SITE)
         self.assertEqual(old, imu_embedding.FRAME_STOCK)
 
-    def test_full_with_imu_embedding_drops_gyro_evr(self):
-        from z30_extensions.features.modules import evr_hook
+    def test_full_includes_unified_gyro_evr_and_gyroflow(self):
         report = self.full_report
-        self.assertIn('imu-embedding', report['enabled_features'])
-        self.assertNotIn('gyro-evr', report['enabled_features'])
-        for name in ('gyro_evr', 'gyro_evr_control', 'evr_hook'):
-            self.assertNotIn(name, report['features'])
+        self.assertIn('gyro-evr', report['enabled_features'])
+        for name in ('gyro_evr', 'gyro_evr_control', 'evr_hook', 'imu_embedding'):
+            self.assertIn(name, report['features'])
         sites = [e['name'] for e in report['edits']]
         for name in ('imu-task-hook', 'frame-hook'):
             self.assertEqual(sites.count(name), 1)
-        for site in (evr_hook.SITE, evr_hook.SITE2):
-            new, old = self.stock_window(self.full_image, site)
-            self.assertEqual(new, old)
 
     def test_track_report(self):
         from z30_extensions.features.gyro import builtin as evr_builtin, imu_embedding
-        from z30_extensions.features.gyro.imu_embedding_payload import FRAME_HOOK, SIZE
+        from z30_extensions.features.gyro.payload import FRAME_HOOK, SIZE
         for report in (self.report, self.full_report):
             feature = report['features']['imu_embedding']
-            self.assertTrue(feature['always_on'])
-            self.assertIsNone(feature['menu'])
+            self.assertFalse(feature['always_on'])
+            self.assertEqual(feature['menu'], 'Gyro e-VR -> Gyroflow data')
             self.assertFalse(feature['clip_detection']['hooked'])
             self.assertFalse(feature['camera_verified'])
             self.assertNotIn('sidecar', feature)
@@ -131,7 +108,6 @@ class ImuEmbeddingFirmwareTest(unittest.TestCase):
             self.assertEqual(int(hook['module_entry'], 16), FRAME_HOOK)
             self.assertEqual(int(hook['stock_call'], 16), imu_embedding.FRAME_ROUTINE | 1)
             self.assertEqual(int(hook['resume'], 16), imu_embedding.FRAME_RESUME | 1)
-            # the stub reads the published block and its run handler slot
             self.assertEqual(feature['payload_bytes'], SIZE)
             self.assertEqual(report['features']['evr_builtin']['code_bytes'], SIZE)
             self.assertEqual(report['features']['evr_builtin']['layout']['slot'], hex(evr_builtin.layout(SIZE)['slot']))
@@ -154,21 +130,12 @@ class ImuEmbeddingFirmwareTest(unittest.TestCase):
                 new, old = self.stock_window(image, address, len(data))
                 self.assertEqual((new, old), (data, data))
 
-    def test_gyro_evr_build_unchanged(self):
-        from z30_extensions.build import build
-        _, report = build(self.stock, 'gyro-evr')
-        self.assertEqual(report['features']['gyro_evr']['payload_sha256'],
-                         '11b49d265ed4f1ba9624a8adf665b1e61c3bd91178ec508d2cd85fb7c4c9d5b6')   # PR 50's gyro_evr.c
-        self.assertNotIn('imu_embedding', report['features'])
-
     def test_refused_combinations(self):
         from z30_extensions.build import build
         with self.assertRaises(ValueError):
-            build(self.stock, ['gyro-evr', 'imu-embedding'])
+            build(self.stock, ['gyro-evr', 'shutter-sound'], module_host=True, imu_hook=True)
         with self.assertRaises(ValueError):
-            build(self.stock, ['imu-embedding', 'shutter-sound'], module_host=True, imu_hook=True)
-        with self.assertRaises(ValueError):
-            build(self.stock, ['imu-embedding', 'shutter-sound'], module_host=True, evr_hook=True)
+            build(self.stock, ['gyro-evr', 'shutter-sound'], module_host=True, evr_hook=True)
 
     @unittest.skipUnless(unicorn, 'needs Unicorn')
     def test_stock_movie_writer_state(self):
@@ -214,17 +181,48 @@ class ImuEmbeddingFirmwareTest(unittest.TestCase):
     @unittest.skipUnless(unicorn, 'needs Unicorn')
     def test_track_in_emulator(self):
         script = runpy.run_path(str(ROOT / 'research' / 'imu_embedding' / 'imu_embedding_emulate.py'))
+        choice_fn = int(self.report['features']['gyro_evr_control']['choice'], 16)
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'eg_imu_embedding_test.bin'
+            path = Path(tmp) / 'eg_gyro_evr_imu_test.bin'
             path.write_bytes(self.image)
-            script['main'](str(path))
+            script['main'](str(path), choice_fn)
+
+    @unittest.skipUnless(unicorn, 'needs Unicorn')
+    def test_shared_backend_evr_and_gyroflow_simultaneous(self):
+        """With e-VR Standard + Gyroflow ON (0x100), one FIFO drain feeds both:
+        gyro switches 100 Hz -> 200 Hz while recording, embeds the track, and
+        with Gyroflow OFF (0x000) a clip records no track."""
+        emu = runpy.run_path(str(ROOT / 'research' / 'imu_embedding' / 'imu_embedding_emulate.py'))
+        choice_fn = int(self.report['features']['gyro_evr_control']['choice'], 16)
+        # 1) e-VR Standard + Gyroflow ON (0x100)
+        rig = emu['Rig'](self.image, choice_fn=choice_fn, choice=0x100)
+        rig.writer_init()
+        c = rig.start('DSC_0099')
+        rig.imu_period(ms=50)
+        rig.run(1200)
+        self.assertEqual(rig.imu.r[0x4F], 0x47, '200 Hz while recording with e-VR + Gyroflow')
+        rig.stop(c)
+        rig.settle(c)
+        tr, _, _ = emu['check_clip'](rig, c)
+        self.assertGreater(tr.nf, 20)
+        self.assertEqual(rig.per(), 50)
+        # 2) e-VR Standard + Gyroflow OFF (0x000): opening a clip must not create ~GY
+        rig2 = emu['Rig'](self.image, choice_fn=choice_fn, choice=0x000)
+        rig2.writer_init()
+        c2 = rig2.start('DSC_0100')
+        rig2.imu_period(ms=50)
+        rig2.run(500)
+        self.assertNotIn(emu['FOLDER'] + 'DSC_0100.~GY', rig2.card)
+        rig2.stop(c2)
+        rig2.settle(c2)
+        self.assertEqual(rig2.card[rig2.mov(c2)], c2['orig'])
 
 
 @unittest.skipUnless(keystone and FIRMWARE.exists(), 'needs keystone and Z_30_0120.bin')
 class ImuEmbeddingCardTest(unittest.TestCase):
-    """The preset as an SD card patch (build(..., card=True)), alone and with full."""
+    """Unified gyro-evr + Gyroflow as an SD card patch (build(..., card=True)), alone and with full."""
     LOAD = 0x50000000
-    PRESETS = (('imu-embedding',), ('full', 'imu-embedding'))
+    PRESETS = (('gyro-evr',), ('full',))
 
     @classmethod
     def setUpClass(cls):
@@ -254,12 +252,11 @@ class ImuEmbeddingCardTest(unittest.TestCase):
                     address = card.runtime_address(edit.offset, len(edit.expected))
                     target = card.target_address(address, len(edit.expected))
                     self.assertEqual(memory.read(target, len(edit.replacement)), edit.replacement, edit.name)
-                # Its two hooks are in the patch; gyro-evr (replaced inside full) is not
+                # Its hooks are in the patch under unified gyro-evr
                 names = [edit.name for edit in plan.edits]
                 self.assertIn('imu-task-hook', names)
                 self.assertIn('frame-hook', names)
-                self.assertIn('imu-embedding', report['enabled_features'])
-                self.assertNotIn('gyro-evr', report['enabled_features'])
+                self.assertIn('gyro-evr', report['enabled_features'])
                 self.assertIn('imu_embedding', report['features'])
 
     @unittest.skipUnless(unicorn, 'needs Unicorn')
@@ -271,7 +268,7 @@ class ImuEmbeddingCardTest(unittest.TestCase):
         loader = self.resident.report['features']['card_loader']
         functions = {k: int(v, 16) for k, v in loader['functions'].items()}
         # Without the ready banner: its load-time function changes memory the Python reference does not
-        patch, _ = card.build_card(self.stock, 'imu-embedding', self.resident, ready_banner=False)
+        patch, _ = card.build_card(self.stock, 'gyro-evr', self.resident, ready_banner=False)
         blob = card.pack(patch)
         cam = Camera(self.resident.image, functions, {'A:\\Z30\\WL.PATCH': blob})
         for _ in range(cl.START):

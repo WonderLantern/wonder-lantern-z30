@@ -33,19 +33,38 @@ AFC_AREA_MODE = 0xC237C7F8   # u16: auto-area (6) | AF-C (2) / AF-F (4, movie) <
 HALF = 0xC237F680
 
 
-def source(autostart=None, tracker=None, extra=None):
-    if tracker:
-        return tracker_source(autostart, tracker, extra)
-    # autostart (evr_builtin): while the module cell is still zero, a good stock
-    # read with the built-in request pending starts the built-in module here.
-    auto = ''
-    if autostart:
-        from ..gyro.builtin import AUTO_CELL, REQUESTED
-        auto = f'''
-        idle: cmp r4, #1; bne stock;
+def _autostart_idle(autostart, clip_trigger, done_label):
+    """Assembly for idle: when IMU_CELL == 0 and stock_result == 1, start evr_builtin
+    if AUTO_CELL == REQUESTED, or (with clip_trigger) if AUTO_CELL == 0 and the
+    movie writer has 1..10 open files."""
+    if not autostart:
+        return ''
+    from ..gyro.builtin import AUTO_CELL, REQUESTED
+    if not clip_trigger:
+        return f'''
+        cmp r4, #1; bne {done_label};
         movw r3, #{AUTO_CELL & 0xFFFF}; movt r3, #{AUTO_CELL >> 16}; ldr r3, [r3];
-        cmp r3, #{REQUESTED}; bne stock;
+        cmp r3, #{REQUESTED}; bne {done_label};
         ldr.w r12, ={autostart | 1}; blx r12;'''
+    from ..gyro.imu_embedding import MOVFS_HOLDER, MAX_FILES
+    return f'''
+        cmp r4, #1; bne {done_label};
+        movw r3, #{AUTO_CELL & 0xFFFF}; movt r3, #{AUTO_CELL >> 16}; ldr r2, [r3];
+        cmp r2, #{REQUESTED}; beq gyro_start;
+        cmp r2, #0; bne {done_label};
+        movw r2, #{MOVFS_HOLDER & 0xFFFF}; movt r2, #{MOVFS_HOLDER >> 16}; ldr r2, [r2];
+        cmp r2, #0; beq {done_label};
+        ldr r2, [r2]; cmp r2, #0; beq {done_label}; cmp r2, #{MAX_FILES}; bhi {done_label};
+        movs r2, #{REQUESTED}; str r2, [r3];
+        gyro_start: ldr.w r12, ={autostart | 1}; blx r12;'''
+
+
+def source(autostart=None, tracker=None, extra=None, clip_trigger=False):
+    if tracker:
+        return tracker_source(autostart, tracker, extra, clip_trigger=clip_trigger)
+    # autostart (evr_builtin): while the module cell is still zero, a good stock
+    # read with the built-in request pending (or an open clip) starts the built-in module here.
+    auto = f'idle:{_autostart_idle(autostart, clip_trigger, "stock")}' if autostart else ''
     return f'''
         push {{r4, r5}};
         ldr.w r12, ={ACCEL_READ | 1}; blx r12;
@@ -98,20 +117,13 @@ def tracker_tail(tracker, extra=None, done='stock'):
 '''
 
 
-def tracker_source(autostart, tracker, extra=None):
+def tracker_source(autostart, tracker, extra=None, clip_trigger=False):
     """With the built-in AF-C tracker: the research / gyro cell as before, then the
     tracker cell. While it holds a tick it is called as tick(stock_result); while it
     is zero, a good read during an auto-area AF-C half-press (photo) or in auto-area
     AF-F (movie, no half-press: the zone group size only) calls the tracker loader
     (it checks the menu, starts the built-in copy, or leaves the cell 0)."""
-    gyro = ''
-    if autostart:
-        from ..gyro.builtin import AUTO_CELL, REQUESTED
-        gyro = f'''
-        cmp r4, #1; bne trk;
-        movw r3, #{AUTO_CELL & 0xFFFF}; movt r3, #{AUTO_CELL >> 16}; ldr r3, [r3];
-        cmp r3, #{REQUESTED}; bne trk;
-        ldr.w r12, ={autostart | 1}; blx r12;'''
+    gyro = _autostart_idle(autostart, clip_trigger, 'trk')
     return f'''
         push {{r4, r5}};
         ldr.w r12, ={ACCEL_READ | 1}; blx r12;
@@ -130,7 +142,7 @@ def tracker_source(autostart, tracker, extra=None):
     '''
 
 
-def add(plan, autostart=None, tracker=None, extra=None):
+def add(plan, autostart=None, tracker=None, extra=None, clip_trigger=False):
     extra = tuple(extra or ()) if isinstance(extra, (tuple, list)) else ((extra,) if extra else extras(plan))
     if plan.image.read(SITE, len(STOCK)) != STOCK:
         raise ValueError('Unexpected stock bytes at the IMU hook site')
@@ -138,9 +150,9 @@ def add(plan, autostart=None, tracker=None, extra=None):
         raise ValueError('IMU hook cell is not zero in stock data')
     if tracker and plan.image.words(TRK_CELL, 1) != (0,):
         raise ValueError('Tracker cell is not zero in stock data')
-    size = (224 if tracker else 128 if autostart else 96) + 16 * len(extra)
+    size = (224 if tracker else 128 if autostart else 96) + (64 if clip_trigger and autostart else 0) + 16 * len(extra)
     code = plan.alloc(bytes(size))
-    raw = assemble(source(autostart, tracker, extra), code, size)
+    raw = assemble(source(autostart, tracker, extra, clip_trigger=clip_trigger), code, size)
     for target in (ACCEL_READ, SUCCESS, FAILURE) + ((autostart,) if autostart else ()) + ((tracker,) if tracker else ()) + extra:
         if (target | 1).to_bytes(4, 'little') not in raw:
             raise ValueError('IMU hook lost a stock call or branch target')

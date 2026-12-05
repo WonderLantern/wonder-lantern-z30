@@ -7,16 +7,15 @@ from .platform.z30_120 import BASE
 
 PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'portrait-ui',
-           'gyro-evr', 'imu-embedding', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
            'battery-percent', 'net-priority', 'af-priority')
-LEGACY_PRESETS = ('modular', 'fn-zebra')
+LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
-                 'gyro-evr', 'imu-embedding', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent', 'net-priority', 'af-priority')
-# Opt-in builds, not part of full. imu-embedding (a Gyroflow gyro / accelerometer track inside each clip) stays
-# opt-in until it is verified on the camera; so do net-priority (the network task priority menu) and af-priority.
-EXPERIMENTAL_FEATURES = ('battery-percent', 'imu-embedding', 'net-priority', 'af-priority')
+# Opt-in builds, not part of full.
+EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority')
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
 NEF_COMPRESSION_FEATURES = ('nef-menu',) + NEF_FIXED_FEATURES
 FULL_FEATURES = tuple(name for name in FEATURE_ORDER
@@ -43,6 +42,8 @@ def resolve_presets(preset='full'):
             features.update(MODULAR_FEATURES)
         elif name == 'fn-zebra':
             features.add('photo-zebra')
+        elif name == 'imu-embedding':
+            features.add('gyro-evr')
         else:
             features.add(name)
     # A fixed NEF preset chosen with full replaces the menu that full brings.
@@ -50,13 +51,6 @@ def resolve_presets(preset='full'):
         features.discard('nef-menu')
     if sum(name in features for name in NEF_COMPRESSION_FEATURES) > 1:
         raise ValueError('Select only one NEF compression preset')
-    # imu-embedding and gyro-evr need the same IMU, IMU-task hook and built-in module
-    # (32 KB, room for one of them): imu-embedding chosen with full replaces the
-    # gyro-evr that full brings; both chosen by name is refused.
-    if 'imu-embedding' in features and 'gyro-evr' in features:
-        if 'gyro-evr' in selected:
-            raise ValueError('imu-embedding and gyro-evr exclude each other: select only one')
-        features.discard('gyro-evr')
     return list(dict.fromkeys(selected)), [f for f in FEATURE_ORDER if f in features]
 
 
@@ -108,8 +102,6 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     # gyro-evr installs the e-VR and IMU hooks itself (with its built-in autostart).
     if 'gyro-evr' in features and (evr_hook or imu_hook):
         raise ValueError('gyro-evr already installs the e-VR and IMU hooks')
-    if 'imu-embedding' in features and (evr_hook or imu_hook):
-        raise ValueError('imu-embedding owns the IMU hook and the built-in module cell')
     if 'af-tracker' in features and (imu_hook or face_hook or afsel_hook or anchor_hook or win_hook or zone_hook or trkui_hook):
         raise ValueError('af-tracker installs the IMU, pick, window and tracking-frame hooks itself')
     # Photo aspect and its live-view mask are one public preset. Historical
@@ -141,10 +133,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     plan = Plan(source, tail_base=tail_base, card=card, resident=resident)
     # The overlay draw hook (ready_banner, 0x103BC4D0) calls plan.overlay_draw_extras.
     plan.overlay_available = bool((card and ready_banner) or ready_banner == 'qemu-test')
-    if 'imu-embedding' in features:
-        from .features.gyro.imu_embedding import layout
-        plan.evr_builtin_layout = layout()
-    elif 'gyro-evr' in features:
+    if 'gyro-evr' in features:
         # The SD host (research builds) drives the built-in copy from its Run row.
         from .features.gyro.evr import layout
         plan.evr_builtin_layout = layout()
@@ -239,14 +228,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'nef-menu' in features:
         from .features.nef.menu import add
         add(plan)
-    if 'imu-embedding' in features:
-        if 'af-tracker' in features:
-            # imu-embedding owns the IMU stub; Enhanced AF-C's loader runs in it (chained)
-            from .features.photo.af_tracker import add as add_tracker
-            add_tracker(plan, plan.aftrk_choice, install_imu=False)
-        from .features.gyro.imu_embedding import add
-        add(plan)
-    elif 'gyro-evr' in features:
+    if 'gyro-evr' in features:
         from .features.gyro.evr import add
         add(plan, install_imu='af-tracker' not in features)
     if '3d-tracking' in features:
@@ -255,7 +237,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'af-frame-colour' in features:
         from .features.photo.af_frame_colour import add
         add(plan)
-    if 'af-tracker' in features and 'imu-embedding' not in features:
+    if 'af-tracker' in features:
         from .features.photo.af_tracker import add
         add(plan, plan.aftrk_choice, gyro_autostart=getattr(plan, 'gyro_autostart', None))
     if 'focus-lock' in features:

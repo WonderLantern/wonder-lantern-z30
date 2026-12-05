@@ -98,7 +98,7 @@ class TrackerTriggerTest(unittest.TestCase):
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(BASE, (len(image) + 0xFFFF) & ~0xFFFF)
         u.mem_write(BASE, image)
-        for a, n in ((0xC1832000, 0x1000), (0xC2370000, 0x10000), (0x20000000, 0x10000), (0x30000000, 0x20000)):
+        for a, n in ((0xC1810000, 0x1000), (0xC1832000, 0x1000), (0xC2370000, 0x10000), (0x20000000, 0x10000), (0x30000000, 0x20000)):
             u.mem_map(a, n)
         if AUTO_CELL & ~0xFFF != 0xC1832000:
             u.mem_map(AUTO_CELL & ~0xFFF, 0x1000)
