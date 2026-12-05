@@ -98,10 +98,11 @@ struct state {
     char text[24];                          /* v94: fl_text's answer (menu, UI task) */
     uint32_t unloaded;                      /* v99b: made by the live-view draw, the file not read yet */
     struct {                                /* v98: the Type A level last drawn */
-        int32_t c, s, shift, shown, hidden;
-        uint32_t seen_at, disp, nbox;
-        uint8_t *buf;                       /* v99: the screen under each box, saved before drawing */
-        int16_t box[LV_BOXES][4];           /* x, y (up), w, h */
+        int32_t c, s, shift, hidden;        /* the angle drawn (Q14 direction), pitch shift, hidden */
+        uint32_t roll_ink, pitch_ink, reach;
+        uint32_t shown, disp, nbox, used;
+        uint32_t *buf;                      /* v101: per box the screen before (U) and after (D) the drawing */
+        struct { int16_t x, y, w, h; uint32_t at; } box[LV_BOXES];   /* x, y (up), w, h; pixels at buf + at */
     } lv;
 };
 
@@ -464,7 +465,7 @@ __attribute__((used)) const char *fl_text(uint32_t row)
 }
 
 
-/* ---- v98 / v99: the EXPEED 7 "Type A" virtual horizon ------------------------------- */
+/* ---- v98 / v99 / v101: the EXPEED 7 "Type A" virtual horizon --------------------------- */
 /* The stock level (DISP level page, liveview-dual's page 5) is one image: a 228 x 228 picture
  * drawn by the image entry at (246, 126)..(474, 354) on the 720 x 480 screen, after a clear of
  * the same box, with a 12 x 12 centre dot image at (354, 234) (QEMU, docs/level-type-a-research.md).
@@ -480,10 +481,19 @@ __attribute__((used)) const char *fl_text(uint32_t row)
  *     right (58..80 px) of the centre.
  * Lines: stock rectangles (the entry the distance readout uses) under a rotation matrix
  * (vgLoadMatrix, restored after). Hidden past 55 deg of pitch.
- * v99, no more holes in the stock icons: before drawing, the screen under every piece is read
- * into a pool buffer (vgReadPixels, LV_BOXES boxes); the next update writes it back
- * (vgWritePixels) instead of clearing to transparent, so the icons, grid and histogram under
- * the lines come back. A snapshot older than LV_STALE_MS or from another DISP page is dropped.
+ *
+ * v101 (camera: icons still lost now and then; a ghost of the level, mostly when a
+ * retractable lens was locked): everything but the horizon's outer parts lies inside the stock
+ * box, which the stock clears before every draw, so only the horizon outside it is saved, in a
+ * few boxes. For each box the screen is read before (U) and after (D) the drawing. Taking it
+ * away puts U back only on pixels that still read exactly D: whatever the stock drew there
+ * since (an icon, a new page) stays. So a snapshot is never stale: it is used however old and
+ * from whatever page (v99 dropped it after 2 s or a DISP change and left the old lines on the
+ * screen, the ghost), and the lines also go when any image is drawn on another DISP page or
+ * with Stock chosen. While the angle stays within LV_STILL of the drawn one and the outer
+ * parts are intact, only the stock box is drawn again (scissored to it): one read per box and
+ * no write, instead of the v99 read and write of 32 boxes on every update (each read waits for
+ * the GPU), which made the 3-in-1 page slow.
  * Angles from the accelerometer the stock IMU task reads every 50 ms (camera log LV000104):
  * [IMU_ROOT + 4] + 0x22, s16 x, y, z little endian, 16384 = 1 g, gravity on +x when level;
  * roll = atan2(y, x) (left tilt negative), pitch = atan2(z, |(x, y)|) (lens up negative). */
@@ -491,25 +501,34 @@ __attribute__((used)) const char *fl_text(uint32_t row)
 #define DISP 0xC2016BFEu                    /* the DISP page (0xC2016A68 + 0x196) */
 #define VG_MATRIX_MODE 0x1100
 #define VG_PATH_MATRIX 0x1400
+#define VG_SCISSOR_RECTS 0x1106
+#define VG_SCISSORING 0x1115
 #define VG_BLEND_SRC_OVER 0x2001
 #define VG_sRGBA_8888 1
 #define VG_GETMATRIX ((void (*)(float *))0x1050A34Fu)
 #define VG_LOADMATRIX ((void (*)(const float *))0x1050A337u)
+#define VG_SETIV ((void (*)(int32_t, int32_t, const int32_t *))0x1050A443u)
+#define VG_GETIV ((void (*)(int32_t, int32_t, int32_t *))0x1050A4D1u)
+#define VG_VECTOR_SIZE ((int32_t (*)(int32_t))0x1050A497u)
 #define VG_READPIXELS ((void (*)(void *, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t))0x1050B0F5u)
 #define VG_WRITEPIXELS ((void (*)(const void *, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t))0x1050AFB9u)
 #define LV_CX 360
 #define LV_CY 240                           /* y up: the screen's middle */
+#define LV_BX 246                           /* the stock level's box, cleared by the stock before each draw */
+#define LV_BY 126
+#define LV_BW 228
 #define LV_GAP 60
 #define LV_HALF 420
-#define LV_SEG 30                           /* the horizon is saved in pieces this long */
 #define LV_IN 17
 #define LV_OUT 46
 #define LV_PLUS 9
 #define LV_PX_PER_DEG10 2                   /* pitch: 2 px / deg (deg x 10 -> /10 below) */
 #define LV_HIDE 550                         /* hidden past 55 deg pitch (deg x 10) */
 #define LV_GREEN 5                          /* 0.5 deg */
-#define LV_STALE_MS 2000u
-#define LV_BUF (LV_BOXES * 56 * 56 * 4)
+#define LV_STILL 40                         /* |dc| + |ds| (Q14) under ~0.14 deg: the drawn angle stays */
+#define LV_AREA 6000                        /* pixels in one box at most */
+#define LV_PIX 40000                        /* pixels in all boxes at most */
+#define LV_BUF ((2u * LV_PIX + LV_AREA) * 4u)
 #define LV_WHITE 0xFFFFFFFFu
 #define LV_GREEN_INK 0x00FF00FFu
 #define LV_SHADOW 0x00000050u
@@ -547,76 +566,106 @@ static void bar(int32_t a, int32_t b, int32_t y, int32_t t, uint32_t c)
     lrect(a, y - t / 2, b - a, t, c);
 }
 
-/* the screen box (x, y up, w, h) of the rotated segment x = a..b at height y (+ margin) */
-static void seg_box(const struct state *s, int32_t a, int32_t b, int32_t y, int32_t m, int32_t out[4])
+/* the screen box (x, y up, w, h) of the horizon from x = a to b (rotated, + margin 4) */
+static void seg_box(int32_t c, int32_t sn, int32_t a, int32_t b, int32_t out[4])
 {
     int32_t lo_x = 1 << 20, hi_x = -(1 << 20), lo_y = 1 << 20, hi_y = -(1 << 20);
     for (int k = 0; k < 4; k++) {
-        int32_t px = (k & 1) ? b : a, py = (k & 2) ? y + m : y - m;
-        int32_t sx = LV_CX + ((px * s->lv.c - py * s->lv.s) >> 14);
-        int32_t sy = LV_CY + ((px * s->lv.s + py * s->lv.c) >> 14);
+        int32_t px = (k & 1) ? b : a, py = (k & 2) ? 4 : -4;
+        int32_t sx = LV_CX + ((px * c - py * sn) >> 14);
+        int32_t sy = LV_CY + ((px * sn + py * c) >> 14);
         if (sx < lo_x) lo_x = sx;
         if (sx > hi_x) hi_x = sx;
         if (sy < lo_y) lo_y = sy;
         if (sy > hi_y) hi_y = sy;
     }
-    out[0] = lo_x - m; out[1] = lo_y - m; out[2] = hi_x - lo_x + 2 * m; out[3] = hi_y - lo_y + 2 * m;
+    out[0] = lo_x - 4; out[1] = lo_y - 4; out[2] = hi_x - lo_x + 8; out[3] = hi_y - lo_y + 8;
 }
 
-static void add_box(struct state *s, int32_t x, int32_t y, int32_t w, int32_t h)
+static int inside_stock_box(int32_t x, int32_t y)
+{
+    return x >= LV_BX && x < LV_BX + LV_BW && y >= LV_BY && y < LV_BY + LV_BW;
+}
+
+/* adds the screen box of a horizon piece; 0 when the budget is spent */
+static int add_box(struct state *s, int32_t x, int32_t y, int32_t w, int32_t h)
 {
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > 720) w = 720 - x;
     if (y + h > 480) h = 480 - y;
-    if (w <= 0 || h <= 0 || s->lv.nbox >= LV_BOXES) return;
-    if (w > 56) w = 56;                      /* never larger than its buffer slot */
-    if (h > 56) h = 56;
-    int16_t *b = s->lv.box[s->lv.nbox++];
-    b[0] = (int16_t)x; b[1] = (int16_t)y; b[2] = (int16_t)w; b[3] = (int16_t)h;
+    if (w <= 0 || h <= 0) return 1;          /* off the screen: nothing to save */
+    if (x >= LV_BX && y >= LV_BY && x + w <= LV_BX + LV_BW && y + h <= LV_BY + LV_BW) return 1;   /* inside the stock box */
+    if (s->lv.nbox >= LV_BOXES || (uint32_t)(w * h) > LV_AREA || s->lv.used + (uint32_t)(w * h) > LV_PIX) return 0;
+    s->lv.box[s->lv.nbox].x = (int16_t)x; s->lv.box[s->lv.nbox].y = (int16_t)y;
+    s->lv.box[s->lv.nbox].w = (int16_t)w; s->lv.box[s->lv.nbox].h = (int16_t)h;
+    s->lv.box[s->lv.nbox].at = s->lv.used;
+    s->lv.nbox++; s->lv.used += (uint32_t)(w * h);
+    return 1;
 }
 
-/* the boxes the drawing will touch (pieces no longer than 30 px, so each fits 56 x 56) */
+/* the boxes of the horizon outside the stock box: pieces as long as the box budget allows at
+ * this angle (one or two per side near level, more when tilted); the horizon is drawn as far
+ * as boxes could be had (reach) */
 static void level_boxes(struct state *s)
 {
-    int32_t o[4];
-    s->lv.nbox = 0;
+    static const int16_t LENGTHS[] = { 360, 180, 120, 90, 72, 60, 45, 36, 30, 24 };
+    int32_t o[4], len = 24;
+    s->lv.nbox = 0; s->lv.used = 0; s->lv.reach = LV_GAP;
     if (s->lv.hidden) return;
-    for (int32_t side = -1; side <= 1; side += 2)
-        for (int32_t a = LV_GAP; a < LV_HALF; a += LV_SEG) {
-            int32_t b = a + LV_SEG > LV_HALF ? LV_HALF : a + LV_SEG;
-            if (side < 0) seg_box(s, -b, -a, 0, 4, o); else seg_box(s, a, b, 0, 4, o);
-            add_box(s, o[0], o[1], o[2], o[3]);
-        }
-    seg_box(s, -LV_OUT, -LV_IN, s->lv.shift, 4, o); add_box(s, o[0], o[1], o[2], o[3]);
-    seg_box(s, LV_IN, LV_OUT, s->lv.shift, 4, o); add_box(s, o[0], o[1], o[2], o[3]);
-    add_box(s, LV_CX - LV_PLUS - 6, LV_CY - LV_PLUS - 6, 2 * LV_PLUS + 12, 2 * LV_PLUS + 12);
-    add_box(s, LV_CX - 3, LV_CY + 78, 6, 28);  add_box(s, LV_CX - 3, LV_CY - 106, 6, 28);
-    add_box(s, LV_CX + 56, LV_CY - 3, 26, 6);  add_box(s, LV_CX - 82, LV_CY - 3, 26, 6);
-}
-
-static uint8_t *slot(struct state *s, uint32_t i) { return s->lv.buf + i * 56u * 56u * 4u; }
-
-static void level_save(struct state *s)
-{
-    for (uint32_t i = 0; i < s->lv.nbox; i++) {
-        const int16_t *b = s->lv.box[i];
-        VG_READPIXELS(slot(s, i), b[2] * 4, VG_sRGBA_8888, b[0], b[1], b[2], b[3]);
+    for (uint32_t i = 0; i < sizeof LENGTHS / sizeof LENGTHS[0]; i++) {
+        seg_box(s->lv.c, s->lv.s, LV_GAP, LV_GAP + LENGTHS[i], o);
+        if (o[2] * o[3] <= LV_AREA) { len = LENGTHS[i]; break; }
+    }
+    for (int32_t a = LV_GAP; a < LV_HALF; a += len) {
+        int32_t b = a + len > LV_HALF ? LV_HALF : a + len;
+        seg_box(s->lv.c, s->lv.s, a, b, o);
+        if (!add_box(s, o[0], o[1], o[2], o[3])) return;
+        seg_box(s->lv.c, s->lv.s, -b, -a, o);
+        if (!add_box(s, o[0], o[1], o[2], o[3])) return;
+        s->lv.reach = (uint32_t)b;
     }
 }
 
-/* put back what was under the last drawing */
+static uint32_t *under(struct state *s, uint32_t i) { return s->lv.buf + s->lv.box[i].at; }
+static uint32_t *drawn(struct state *s, uint32_t i) { return s->lv.buf + LV_PIX + s->lv.box[i].at; }
+static uint32_t *scratch(struct state *s) { return s->lv.buf + 2u * LV_PIX; }
+
+static void read_box(struct state *s, uint32_t i, uint32_t *to)
+{
+    VG_READPIXELS(to, s->lv.box[i].w * 4, VG_sRGBA_8888, s->lv.box[i].x, s->lv.box[i].y, s->lv.box[i].w, s->lv.box[i].h);
+}
+
+/* one box now: put U back where the screen still shows our drawing (put != 0); returns 1 when
+ * everything outside the stock box still shows it */
+static int level_box_back(struct state *s, uint32_t i, int put)
+{
+    uint32_t *now = scratch(s), *u = under(s, i), *d = drawn(s, i);
+    int32_t x0 = s->lv.box[i].x, y0 = s->lv.box[i].y, w = s->lv.box[i].w, h = s->lv.box[i].h;
+    int intact = 1, changed = 0;
+    read_box(s, i, now);
+    for (int32_t j = 0; j < h; j++)
+        for (int32_t k = 0; k < w; k++) {
+            uint32_t p = (uint32_t)(j * w + k);
+            if (now[p] == d[p]) {
+                if (put && d[p] != u[p]) { now[p] = u[p]; changed = 1; }
+            } else if (!inside_stock_box(x0 + k, y0 + j))
+                intact = 0;
+        }
+    if (changed)
+        VG_WRITEPIXELS(now, w * 4, VG_sRGBA_8888, x0, y0, w, h);
+    return intact;
+}
+
+/* take our drawing away (whatever the stock drew over it since stays) */
 static void level_restore(struct state *s)
 {
-    if (s->lv.shown)
-        for (uint32_t i = 0; i < s->lv.nbox; i++) {
-            const int16_t *b = s->lv.box[i];
-            VG_WRITEPIXELS(slot(s, i), b[2] * 4, VG_sRGBA_8888, b[0], b[1], b[2], b[3]);
-        }
+    if (s->lv.shown && s->lv.buf)
+        for (uint32_t i = 0; i < s->lv.nbox; i++) level_box_back(s, i, 1);
     s->lv.shown = 0;
 }
 
-static void level_shapes(const struct state *s, uint32_t roll_ink, uint32_t pitch_ink)
+static void level_shapes(const struct state *s)
 {
     float saved[9];
     int32_t mode = VG_GETI(VG_MATRIX_MODE);
@@ -628,12 +677,35 @@ static void level_shapes(const struct state *s, uint32_t roll_ink, uint32_t pitc
     float c = (float)s->lv.c / 16384.0f, sn = (float)s->lv.s / 16384.0f;
     float m[9] = { c, sn, 0.0f, -sn, c, 0.0f, (float)LV_CX, (float)LV_CY, 1.0f };
     VG_LOADMATRIX(m);                        /* absolute: the screen's own coordinates, as the rectangles' */
-    bar(LV_GAP, LV_HALF, 0, 2, roll_ink); bar(-LV_HALF, -LV_GAP, 0, 2, roll_ink);
-    bar(LV_IN, LV_OUT, s->lv.shift, 2, pitch_ink); bar(-LV_OUT, -LV_IN, s->lv.shift, 2, pitch_ink);
+    int32_t r = (int32_t)s->lv.reach;
+    if (r > LV_GAP) { bar(LV_GAP, r, 0, 2, s->lv.roll_ink); bar(-r, -LV_GAP, 0, 2, s->lv.roll_ink); }
+    bar(LV_IN, LV_OUT, s->lv.shift, 2, s->lv.pitch_ink); bar(-LV_OUT, -LV_IN, s->lv.shift, 2, s->lv.pitch_ink);
     bar(-LV_PLUS, LV_PLUS, 0, 2, LV_WHITE);
     lrect(-1, -LV_PLUS, 2, 2 * LV_PLUS, LV_WHITE);
     VG_LOADMATRIX(saved);
     VG_SETI(VG_MATRIX_MODE, mode);
+}
+
+/* the drawing, only inside the stock box when boxed (the outer parts are still on the screen) */
+static void level_draw(const struct state *s, int boxed)
+{
+    int32_t blend = VG_GETI(VG_BLEND), scissoring = 0, n = 0, rects[32];
+    if (boxed) {
+        scissoring = VG_GETI(VG_SCISSORING);
+        n = VG_VECTOR_SIZE(VG_SCISSOR_RECTS);
+        if (n < 0 || n > 32) n = 32;
+        if (n) VG_GETIV(VG_SCISSOR_RECTS, n, rects);
+        int32_t box[4] = { LV_BX, LV_BY, LV_BW, LV_BW };
+        VG_SETIV(VG_SCISSOR_RECTS, 4, box);
+        VG_SETI(VG_SCISSORING, 1);
+    }
+    VG_SETI(VG_BLEND, VG_BLEND_SRC_OVER);
+    level_shapes(s);
+    VG_SETI(VG_BLEND, blend);
+    if (boxed) {
+        VG_SETIV(VG_SCISSOR_RECTS, n, rects);
+        VG_SETI(VG_SCISSORING, scissoring);
+    }
 }
 
 static int is_level_image(const uint8_t *d)
@@ -648,18 +720,85 @@ static int is_level_dot(const uint8_t *d)
            RD16(d + 0x18) == 354u && RD16(d + 0x1A) == 234u && RD16(d + 0x1C) == 366u && RD16(d + 0x1E) == 246u;
 }
 
+static int32_t absl(int32_t v) { return v < 0 ? -v : v; }
+
+/* v102 (camera: Type A read about 0.6 deg off in roll and in pitch while the stock level was
+ * level): the stock's own attitude, the angles its level draws from. The IMU task filters the
+ * accelerometer (16 samples), applies the camera's factory calibration (per axis offset and
+ * gain, cross-axis terms, then an angle correction: 0x1021BA26) and stores three angles,
+ * degrees Q16 in 0..360, at STOCK_ATTITUDE (0xC1D41318 + 0x84; 0x1021C8D8 hands them to the
+ * stock level, 0x104F13E8):
+ *   [0] roll  = atan2(-y, x)   (0x1021B980 is atan2(b, a), checked in Unicorn)
+ *   [1] pitch = atan2(-z, x)   (landscape)
+ *   [2]         atan2(-z, -y)  (portrait: the pitch there)
+ * Ours is the other way round (roll = atan2(y, x), pitch positive with the lens down), so
+ * both change sign. Returns 0 while there is no reading (all zero, QEMU). */
+#define STOCK_ATTITUDE 0xC1D4139Cu
+#define LV_AGREE 150                        /* v103: 15 deg (x 10); the raw accelerometer reads ~5 deg off in pitch on the camera */
+#define LV_AGREE_COS 259288740              /* cos(15 deg) x 16384^2 */
+#define Q16_DEG(d) ((int32_t)(d) << 16)
+
+static void sincos_q16(int32_t a, int32_t *c, int32_t *s)
+{
+    a %= Q16_DEG(360);
+    if (a < 0) a += Q16_DEG(360);
+    uint32_t quad = ((uint32_t)a + (uint32_t)Q16_DEG(45)) / (uint32_t)Q16_DEG(90);
+    float x = (float)(a - (int32_t)quad * Q16_DEG(90)) * (3.14159265f / 180.0f / 65536.0f);   /* -45..45 deg */
+    float x2 = x * x;
+    float sv = x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f)));
+    float cv = 1.0f - x2 / 2.0f * (1.0f - x2 / 12.0f * (1.0f - x2 / 30.0f));
+    float cc, ss;
+    switch (quad & 3u) {
+    case 0: cc = cv; ss = sv; break;
+    case 1: cc = -sv; ss = cv; break;
+    case 2: cc = -cv; ss = -sv; break;
+    default: cc = sv; ss = -cv; break;
+    }
+    *c = (int32_t)(cc * 16384.0f + (cc < 0 ? -0.5f : 0.5f));
+    *s = (int32_t)(ss * 16384.0f + (ss < 0 ? -0.5f : 0.5f));
+}
+
+/* a stock angle (Q16 deg, 0..360) as a pitch in tenths of a degree, -90..90 (upside down folded) */
+static int32_t folded10(int32_t a)
+{
+    if (a > Q16_DEG(180)) a -= Q16_DEG(360);
+    if (a > Q16_DEG(90)) a = Q16_DEG(180) - a;
+    else if (a < -Q16_DEG(90)) a = -Q16_DEG(180) - a;
+    return (int32_t)(((int64_t)a * 10 + (a < 0 ? -32768 : 32768)) / 65536);
+}
+
+static int stock_angles(int32_t *c, int32_t *s, int32_t *pitch10, uint32_t *roll_ink)
+{
+    const volatile int32_t *at = (const volatile int32_t *)STOCK_ATTITUDE;
+    int32_t roll = at[0], land = at[1], port = at[2];
+    if (!roll && !land && !port) return 0;
+    if ((uint32_t)roll >= (uint32_t)Q16_DEG(360) || (uint32_t)land >= (uint32_t)Q16_DEG(360) ||
+        (uint32_t)port >= (uint32_t)Q16_DEG(360)) return 0;
+    sincos_q16(-roll, c, s);                          /* ours: the other sense */
+    int32_t m = roll % Q16_DEG(90);
+    if (m > Q16_DEG(45)) m = Q16_DEG(90) - m;         /* from the nearest multiple of 90 deg */
+    if (m * 10 <= LV_GREEN * 65536) *roll_ink = LV_GREEN_INK;
+    *pitch10 = -folded10(absl(*c) >= absl(*s) ? land : port);
+    return 1;
+}
+
 __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
 {
     if (!desc) return 0;
     int level = is_level_image(desc);
-    if (!level && !is_level_dot(desc)) return 0;
+    if (!level && !is_level_dot(desc)) {
+        /* v101: another image on the screen layer while our lines are up on another DISP page
+         * (or with Stock chosen): take them away now, not when the level comes back */
+        if (RD8(TARGET) == 2u) {
+            struct state *t = state(0);
+            if (t && t->lv.shown && (choice != 1u || RD8(DISP) != t->lv.disp)) level_restore(t);
+        }
+        return 0;
+    }
     struct state *s = state(choice == 1u ? 2 : 0);   /* v99b: Type A at once after power on, no card access */
     if (!s) return 0;
-    uint32_t now = RD32(MS_CLOCK), disp = RD8(DISP);
-    if (s->lv.shown && (now - s->lv.seen_at > LV_STALE_MS || disp != s->lv.disp))
-        s->lv.shown = 0;                     /* another page since: the snapshot is not of this screen */
     if (choice != 1u) {
-        if (level && s->lv.shown) level_restore(s);
+        if (level && RD8(TARGET) == 2u) level_restore(s);
         return 0;
     }
     if (RD8(TARGET) != 2u) return 1;         /* v99b: not the LCD layer: no stock level either (its lines are off) */
@@ -668,45 +807,69 @@ __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
         s->lv.buf = POOL_ALLOC(LV_BUF, 0);
         if (!s->lv.buf) return 0;            /* no memory: the stock level */
     }
+    int32_t c = 16384, sn = 0, shift = 0, hidden, pitch;
+    uint32_t roll_ink = LV_WHITE, pitch_ink = LV_WHITE, disp = RD8(DISP);
+    /* the accelerometer, uncalibrated (v98): the fallback, and the check of the stock angles */
     int32_t x = 16384, y = 0, z = 0;
     uint32_t p = RD32(IMU_ROOT + 4u);
     if (p >= 0xC0000000u && p < 0xC4000000u) {
-        const volatile int16_t *a = (const volatile int16_t *)(p + 0x22u);
-        x = a[0]; y = a[1]; z = a[2];
+        const volatile int16_t *acc = (const volatile int16_t *)(p + 0x22u);
+        x = acc[0]; y = acc[1]; z = acc[2];
         if (!x && !y && !z) x = 16384;       /* no reading yet (QEMU has no accelerometer) */
     }
     uint32_t n = isqrt((uint32_t)(x * x + y * y));
-    level_restore(s);
-    int32_t pitch = n ? atan10(z, (int32_t)n) : 900;
-    s->lv.hidden = pitch > LV_HIDE || pitch < -LV_HIDE || n < 1024u;
-    uint32_t roll_ink = LV_WHITE, pitch_ink = LV_WHITE;
-    if (!s->lv.hidden) {
-        s->lv.c = (int32_t)(((int64_t)x << 14) / (int32_t)n);
-        s->lv.s = (int32_t)(((int64_t)y << 14) / (int32_t)n);
-        int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    pitch = n ? atan10(z, (int32_t)n) : 900;
+    hidden = pitch > LV_HIDE || pitch < -LV_HIDE || n < 1024u;
+    if (!hidden) {
+        c = (int32_t)(((int64_t)x << 14) / (int32_t)n);
+        sn = (int32_t)(((int64_t)y << 14) / (int32_t)n);
+        int32_t ax = absl(x), ay = absl(y);
         int32_t off = ax >= ay ? atan10(ay, ax ? ax : 1) : atan10(ax, ay);   /* from the nearest axis */
         if (off <= LV_GREEN) roll_ink = LV_GREEN_INK;
+    }
+    /* v102: the stock's calibrated angles when they agree with it within LV_AGREE (a sign or
+     * axis the other way round, a stale reading: the accelerometer stays) */
+    int32_t sc, ss, sp;
+    uint32_t sink = LV_WHITE;
+    if (!hidden && stock_angles(&sc, &ss, &sp, &sink) &&
+        (int64_t)sc * c + (int64_t)ss * sn >= (int64_t)LV_AGREE_COS && absl(sp - pitch) <= LV_AGREE) {
+        c = sc; sn = ss; pitch = sp; roll_ink = sink;
+        hidden = pitch > LV_HIDE || pitch < -LV_HIDE;
+    }
+    if (!hidden) {
         if (pitch <= LV_GREEN && pitch >= -LV_GREEN) pitch_ink = LV_GREEN_INK;
         int32_t cl = pitch > 300 ? 300 : pitch < -300 ? -300 : pitch;
-        s->lv.shift = cl * LV_PX_PER_DEG10 / 10;
+        shift = cl * LV_PX_PER_DEG10 / 10;
+    } else {
+        c = 16384; sn = 0; roll_ink = LV_WHITE;
     }
     /* v99b (camera: the stock level still showed): clear the stock level's own box again, so
      * nothing the stock put into it stays; it is the stock's box, cleared by it before every draw */
     {
         int32_t blend = VG_GETI(VG_BLEND);
         VG_SETI(VG_BLEND, VG_BLEND_SRC);
-        lrect(246, 126, 228, 228, 0);
+        lrect(LV_BX, LV_BY, LV_BW, LV_BW, 0);
         VG_SETI(VG_BLEND, blend);
     }
+    /* v101: about the same angle and the outer parts still on the screen: the box only */
+    if (s->lv.shown && disp == s->lv.disp && hidden == s->lv.hidden && shift == s->lv.shift &&
+        roll_ink == s->lv.roll_ink && pitch_ink == s->lv.pitch_ink &&
+        absl(c - s->lv.c) + absl(sn - s->lv.s) < LV_STILL) {
+        int intact = 1;
+        for (uint32_t i = 0; i < s->lv.nbox && intact; i++) intact = level_box_back(s, i, 0);
+        if (intact) {
+            if (!hidden) level_draw(s, 1);
+            return 1;
+        }
+    }
+    level_restore(s);
+    s->lv.c = c; s->lv.s = sn; s->lv.shift = shift; s->lv.hidden = hidden;
+    s->lv.roll_ink = roll_ink; s->lv.pitch_ink = pitch_ink;
     level_boxes(s);
-    level_save(s);
-    if (!s->lv.hidden) {
-        int32_t blend = VG_GETI(VG_BLEND);
-        VG_SETI(VG_BLEND, VG_BLEND_SRC_OVER);
-        level_shapes(s, roll_ink, pitch_ink);
-        VG_SETI(VG_BLEND, blend);
-    }
-    s->lv.shown = 1; s->lv.seen_at = now; s->lv.disp = disp;
+    for (uint32_t i = 0; i < s->lv.nbox; i++) read_box(s, i, under(s, i));
+    if (!hidden) level_draw(s, 0);
+    for (uint32_t i = 0; i < s->lv.nbox; i++) read_box(s, i, drawn(s, i));
+    s->lv.shown = 1; s->lv.disp = disp;
     return 1;
 }
 
