@@ -61,6 +61,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | `af-tracker` | AF-C 跟踪：仿 EXPEED 7 机型的无主体跟踪对焦。照片模式自动区域 AF-C 半按时，图像跟踪器锁定相机最先对上的区域并跟住它，把对焦点、搜索窗口和绿格引到主体上，画面里更近的物体不会抢焦点；场景无法跟踪（平坦、虚化、太暗）时交还原厂 AF；照片拍摄菜单 / 对焦与显示：关闭 / 开启（框组固定 3×3） | [文档](docs/af-tracker.md)，待实机确认 |
 | `focus-lock` | 对焦范围锁与距离显示：照片取景时转动对焦环会显示 EXPEED 7 式距离标尺（花朵 … ∞，标记上方显示 x.x m）；对焦与显示 → Focus limit 可把当前距离设为这支镜头的近限 / 远限，AF 不越过；每支镜头按序列号存在 `WL-FOCUS.CFG`；第三方镜头不报告距离时不可用 | [文档](docs/lens-focus-lock.md)，待实机确认 |
 | `level-type-a` | Type A 水平仪：对焦与显示 → 水平线类型 选 Type A 时，照片后屏的原厂水平仪换成 EXPEED 7（Z8）式样：贯穿屏幕的横滚线、随俯仰移动的短标、中心参考，放平变绿；默认原厂；需要 `focus-lock`，卡加载版不含 | [文档](docs/level-type-a-research.md)，待实机确认 |
+| `iso-double-click` | 双击 ISO 切换自动 ISO：拍摄画面上快速按两下机身 ISO 按钮，照片模式切换 ISO 感光度自动控制开 / 关，视频模式切换 M 档自动 ISO；按住 ISO 转拨盘照旧；照片 → 连按ISO切换自动 可关闭（默认开启）；卡加载版不含 | [文档](docs/iso-double-click.md)，待实机确认 |
 | `focal-length` | 照片取景对所有 CPU 镜头显示当前焦距（原厂只对电动变焦镜头显示），常开 | [文档](docs/focal-length.md)，已有实机确认 |
 | `photo-lut` | 拍摄直出 64 MiB 预展开 3D LUT（`.YF4`），在 JPEG 编码前精确套用，并通过 EXPEED 6 MIPU 硬件实现 60fps 实时取景预览；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）与自定义名称 | [LUT 使用教程](docs/lut-tutorial.md) |
 | `imenu-page2` | 拍照 i 菜单扩展至两页 24 格（支持自定义设定 f1 自定义第 2 页） | — |

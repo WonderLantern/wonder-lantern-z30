@@ -27,7 +27,9 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 8), stamp=(126, 19), sound=(145,
               # Level type (v98, photo/level_ui.py): its root label and current value; the title,
               # labels and marks share Enhanced AF-C's high slots (SHARED_CHOICE), rewritten
               # whenever one of these pages opens (256..299 are all taken).
-              level_root=(71, 1), level_value=(78, 1))
+              level_root=(71, 1), level_value=(78, 1),
+              # ISO double press (v100, photo/iso_double_click_ui.py): the same way.
+              isodbl_root=(83, 1), isodbl_value=(116, 1))
 _owned = [slot for base, size in BLOCKS.values() for slot in range(base, base + size)]
 if len(set(_owned)) != len(_owned) or max(_owned) >= SLOT_COUNT or STOCK_SLOTS.intersection(_owned):
     raise ValueError('Text slot blocks overlap each other or stock text')
