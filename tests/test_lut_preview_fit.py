@@ -9,11 +9,15 @@ import sys
 import unittest
 from pathlib import Path
 
-import numpy as np
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from z30_extensions.host import photo_lut as hl  # noqa: E402
-import eval_lut_preview as ev  # noqa: E402
+
+try:
+    import numpy as np
+    import eval_lut_preview as ev  # noqa: E402
+    HAVE = True
+except ImportError:  # pragma: no cover
+    HAVE = False
 
 
 def in_range(test, compiled):
@@ -31,6 +35,7 @@ def in_range(test, compiled):
     test.assertEqual(len(hl.pack_mipu_block(compiled)), hl.MIPU_BLOCK_BYTES)
 
 
+@unittest.skipUnless(HAVE, 'needs numpy')
 class PreviewFitTest(unittest.TestCase):
     def test_identity_stays_identity(self):
         grid = ev.grid65_from_function(lambda rgb: rgb)

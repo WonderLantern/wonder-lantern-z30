@@ -7,15 +7,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import numpy as np
-
 ROOT = Path(__file__).resolve().parents[1]
 DETECT = ROOT / 'research' / 'detect'
 W100 = DETECT / 'car' / 'runs' / 'car_w100' / 'car_int8.bin'
 sys.path.insert(0, str(DETECT))
-import cardet  # noqa: E402
 
 try:
+    import numpy as np
+    import cardet  # noqa: E402
     import torch  # noqa: F401  (reference convolutions)
     from unicorn import Uc  # noqa: F401
     HAVE = shutil.which('arm-none-eabi-gcc') is not None

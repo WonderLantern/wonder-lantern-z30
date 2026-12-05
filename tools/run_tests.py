@@ -1,0 +1,131 @@
+"""Run unittest modules under tests/ in parallel, one subprocess per module.
+
+Usage:
+    python tools/run_tests.py [-j WORKERS] [-v] [test_module ...]
+"""
+import argparse
+import concurrent.futures
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TESTS_DIR = ROOT / 'tests'
+
+# Start the heaviest modules first so a slow module does not sit at the tail.
+HEAVY_FIRST = (
+    'test_card_loader',
+    'test_card',
+    'test_imenu_page2',
+    'test_imu_embedding',
+    'test_fonts',
+    'test_menu_framework',
+    'test_shutter_sound',
+    'test_fn_zebra',
+    'test_film_grain',
+    'test_tracking3d_boxes',
+    'test_poke',
+    'test_tracking3d',
+    'test_af_frame_colour',
+)
+
+RAN_RE = re.compile(r'Ran (\d+) tests? in [\d.]+s')
+SKIP_RE = re.compile(r'skipped=(\d+)')
+
+
+def run_module(module: str, verbose: bool):
+    t0 = time.monotonic()
+    cmd = [sys.executable, '-m', 'unittest', f'tests.{module}']
+    if verbose:
+        cmd.append('-v')
+    proc = subprocess.run(
+        cmd,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        errors='replace',
+    )
+    dt = time.monotonic() - t0
+    return module, proc.returncode, dt, proc.stdout, proc.stderr
+
+
+def discover_modules(selected):
+    if selected:
+        return [m[:-3] if m.endswith('.py') else m for m in selected]
+    all_mods = sorted(p.stem for p in TESTS_DIR.glob('test_*.py'))
+    priority = {name: i for i, name in enumerate(HEAVY_FIRST)}
+    return sorted(all_mods, key=lambda name: (priority.get(name, len(priority)), name))
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Run unittest modules in parallel.')
+    parser.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4,
+                        help='Number of parallel worker processes (default: CPU count)')
+    parser.add_argument('-v', '--verbose', action='store_true',
+                        help='Pass -v to unittest and print output for all modules')
+    parser.add_argument('modules', nargs='*', help='Optional specific test module names')
+    args = parser.parse_args()
+
+    modules = discover_modules(args.modules)
+    jobs = max(1, min(args.jobs, len(modules)))
+    print(f'Running {len(modules)} test modules with {jobs} workers...', flush=True)
+
+    t0 = time.monotonic()
+    failures = []
+    total_tests = 0
+    total_skipped = 0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        futures = [pool.submit(run_module, mod, args.verbose) for mod in modules]
+        for fut in concurrent.futures.as_completed(futures):
+            mod, rc, dt, out, err = fut.result()
+            ran = 0
+            skipped = 0
+            m = RAN_RE.search(err)
+            if m:
+                ran = int(m.group(1))
+                total_tests += ran
+            sm = SKIP_RE.search(err)
+            if sm:
+                skipped = int(sm.group(1))
+                total_skipped += skipped
+            status = 'OK' if rc == 0 else f'FAIL (exit {rc})'
+            skip_note = f', {skipped} skipped' if skipped else ''
+            print(f'[{status:4s}] {dt:6.1f}s  {mod} ({ran} tests{skip_note})', flush=True)
+            if rc != 0:
+                failures.append((mod, rc, out, err))
+            elif args.verbose:
+                if out.strip():
+                    print(out, end='', flush=True)
+                if err.strip():
+                    print(err, end='', flush=True)
+
+    elapsed = time.monotonic() - t0
+    if failures:
+        print('\n' + '=' * 70, flush=True)
+        for mod, rc, out, err in sorted(failures):
+            print(f'FAILED MODULE: {mod} (exit {rc})', flush=True)
+            print('-' * 70, flush=True)
+            if out.strip():
+                print(out, end='', flush=True)
+            if err.strip():
+                print(err, end='', flush=True)
+            print('=' * 70, flush=True)
+
+    summary = f'Ran {total_tests} tests across {len(modules)} modules in {elapsed:.1f}s'
+    if total_skipped:
+        summary += f' (skipped={total_skipped})'
+    print(summary, flush=True)
+    if failures:
+        print(f'FAILED ({len(failures)} module(s) failed)', flush=True)
+        return 1
+    print('OK', flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

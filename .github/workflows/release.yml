@@ -197,7 +197,7 @@ jobs:
       # The unit tests are the same on every system; they run once, on Windows.
       - name: Run tests
         if: matrix.tests
-        run: python -m unittest discover -s tests -v
+        run: python tools/run_tests.py
 
       # The tag on tag pushes and on manual runs that name one; otherwise the commit.
       - name: Program version
