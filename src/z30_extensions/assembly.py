@@ -88,6 +88,10 @@ def check_short_branches(source, address):
             raise ValueError(f'cbz/cbnz at {address + start:#x} cannot reach {label}; use cmp and b<cond>')
 
 
+# tools/check_rom_writes.py: (address, bytes) of every function assembled during a build.
+placed = None
+
+
 def assemble(source, address, capacity):
     global _cache
     if _cache is None:
@@ -103,4 +107,6 @@ def assemble(source, address, capacity):
         raise ValueError(f'Assembled function exceeds its {capacity}-byte slot')
     if recorder is not None:
         recorder[key] = raw
+    if placed is not None:
+        placed.append((address, raw))
     return raw

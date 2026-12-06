@@ -86,7 +86,7 @@ def main():
         research = [f for f in features if f not in ('gyro-evr', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True, trkui_hook=True)
     elif a.module == 'lens-drive':
-        research = [f for f in features if f not in ('gyro-evr', 'af-tracker', 'focus-lock')]
+        research = [f for f in features if f not in ('gyro-evr', 'af-tracker', 'focus-lock', 'level-type-a')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True,
                               lensdrv_hook=True)
     else:

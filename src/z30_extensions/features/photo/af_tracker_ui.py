@@ -25,7 +25,7 @@ DEFAULT = ON
 TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('aftrk', ROWS)   # slots 256.. (menu/slots.py HIGH_BLOCKS)
 MAGIC = 0x31544157  # WAT1
 TITLE = 'Enhanced AF-C'   # v95: was 'AF-C tracking' (the user)
-SIZES = dict(aftrk_get=96, aftrk_choice=96, aftrk_labels=384, aftrk_open=160,
+SIZES = dict(aftrk_get=96, aftrk_choice=96, aftrk_labels=384, aftrk_page_labels=384, aftrk_open=160,
              aftrk_action=320, aftrk_save=640, aftrk_restore=640, aftrk_close=128)
 # stored value <-> row: v ^ 1 both ways (two rows; a stored value over 1 is clamped to 0 = ON first)
 ROW_OF = 'eor {r},{r},#1;'
@@ -54,7 +54,16 @@ def prepare(plan, f, resources, allocation_size):
         {call('aftrk_get')}movs r4,#{DEFAULT};cmp r0,#0;beq done;
         ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;{ROW_OF.format(r='r4')}
         done:mov r0,r4;pop {{r4,pc}};'''
+    # v106: the framework's refresh calls every page's aftrk_labels; the title, labels and marks
+    # are shared with other pages (menu/slots.py shared_choice), so only aftrk_open writes them
+    # (aftrk_page_labels); the refresh writes the root label and current value only.
     codes['aftrk_labels'] = f'''push {{r4-r6,lr}};
+        {c('r0',strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
+        {call('aftrk_get')}movs r4,#0;cmp r0,#0;beq ready;ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;
+        ready:{ROW_OF.format(r='r4')}
+        {c('r0',labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
+        movs r0,#0;pop {{r4-r6,pc}};'''
+    codes['aftrk_page_labels'] = f'''push {{r4-r6,lr}};
         {c('r0',strings['title'])}{c('r1',TITLE_SLOT)};movs r2,#0;{call('text')}
         {c('r0',strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
         {call('aftrk_get')}movs r4,#0;cmp r0,#0;beq ready;ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;
@@ -65,7 +74,7 @@ def prepare(plan, f, resources, allocation_size):
         adds r5,#1;cmp r5,#{ROWS};bne loop;
         {c('r0',labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
         movs r0,#0;pop {{r4-r6,pc}};'''
-    codes['aftrk_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}
+    codes['aftrk_open'] = f'''push {{r4,lr}};{call('aftrk_page_labels')}{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}
         movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
         {call('get')}{c('r1',page_offset)}add r0,r0,r1;
         AFTRK_IDS;ldr r1,[r1];{n(0x1045d54c)}

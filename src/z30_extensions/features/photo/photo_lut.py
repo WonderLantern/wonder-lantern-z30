@@ -215,6 +215,68 @@ POP_PAINT, POP_CLEAR, POP_DONE = 0, 1, 2
 POPUP_HOLD_MS = 500
 POPUP_STATE_BYTES = 8   # +0 shown (1 while painted), +4 ms of the last paint or finished work
 
+# Flash builds (v105): the buffers the code writes live in RAM, in the extension menu block
+# (photo_lut_ui reserves RAM_BYTES at ram_offset). The EG range, the tail included, is
+# read-only on the camera (docs/card-loader-probe.md); 9dab688 kept them in the tail and the
+# first store (IMU tick 3 s after power on, the menu's LUT names) was a permission fault that
+# hung the camera. Code is written against marker addresses RAM_MARK + offset; ramify()
+# turns every movw/movt of a marker into [menu block] + ram_offset + offset at run time.
+RAM_MARK = 0xFEE00000
+MENU_BLOCK_CELL = 0xC1832D24 + 16     # menu/layout.py STATE_ANCHOR + 16: the menu block
+
+
+def _round(value, step):
+    return (value + step - 1) // step * step
+
+
+def ram_layout():
+    """Offsets (64-aligned) of the writable buffers inside the RAM area, and its size."""
+    from .photo_lut_hud import PICKER_PIXEL_BYTES
+    parts = (('banks', 8), ('popup_state', POPUP_STATE_BYTES), ('mipu_buf', MIPU_TOTAL_BYTES),
+             ('cache', CACHE_BYTES), ('hdr_buf', YF4_HEADER_BYTES), ('hud_state', HUD_STATE_BYTES),
+             ('stock_snap', STOCK_SNAP_BYTES), ('hud_pixels', PICKER_PIXEL_BYTES + 256))
+    layout, offset = {}, 0
+    for name, size in parts:
+        layout[name] = offset
+        offset = _round(offset + size, 64)
+    return layout, offset
+
+
+def _add_chunks(reg, value):
+    out = ''
+    for mask in (0xF00000, 0x0FF000):
+        if value & mask:
+            out += f'add.w {reg},{reg},#{value & mask};'
+    if value & 0xFFF:
+        out += f'addw {reg},{reg},#{value & 0xFFF};'
+    if value >> 24:
+        raise ValueError('RAM offset out of range')
+    return out
+
+
+def ramify(src, ram_offset):
+    """Replace marker constants with the run-time address in the menu block (one register)."""
+    import re
+    layout, size = ram_layout()
+    pixels = layout['hud_pixels']
+
+    def repl(m):
+        reg, value = m.group(1), int(m.group(2)) | (int(m.group(3)) << 16)
+        if not RAM_MARK <= value < RAM_MARK + size:
+            return m.group(0)
+        offset = value - RAM_MARK
+        head = (f'movw {reg}, #{MENU_BLOCK_CELL & 0xFFFF}; movt {reg}, #{MENU_BLOCK_CELL >> 16};'
+                f'ldr {reg},[{reg}];')
+        if pixels <= offset < size:      # 256-byte aligned VG pixel buffer
+            return (head + _add_chunks(reg, ram_offset + pixels) +
+                    f'add.w {reg},{reg},#255;bic {reg},{reg},#255;' + _add_chunks(reg, offset - pixels))
+        return head + _add_chunks(reg, ram_offset + offset)
+    out = re.sub(r'movw (\w+), #(\d+); movt \1, #(\d+);', repl, src)
+    left = [v for v in re.findall(r'#(\d+)', out) if RAM_MARK <= int(v) < RAM_MARK + size]
+    if left:
+        raise ValueError('A RAM marker is used outside a movw/movt pair')
+    return out
+
 
 def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state):
     """plut_draw_popup(r0=mode): centered 384x88 stock-style Nikon modal dialog.
@@ -935,6 +997,7 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'{c("r0", MS_CLOCK)}ldr r5,[r0];ldr r7,[r4,#4];subs r7,r5,r7;'
         f'{c("r0", timeout_ms)}cmp r7,r0;bhs ht_erase;'
         f'mov r0,sp;{c("r1", hud_desc)}movs r2,#0x5c;{n(0x10199BDC, thumb=False)}'
+        f'{c("r0", hud_pixels)}str r0,[sp,#8];'
         f'mov r0,sp;{n(VG_IMAGE)}b ht_done;'
         # The i-menu picker: drawn on the screen layer while the photo i-menu grid shows (view 3,
         # sub-state 0, grid navigation); anywhere else it is erased once and the state goes idle.
@@ -945,6 +1008,7 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'{c("r0", IMENU_NAV_STATE)}ldrb r0,[r0];cmp r0,#0;bne ht_erase_pk;'
         'ht_picker:'
         f'mov r0,sp;{c("r1", picker_desc)}movs r2,#0x5c;{n(0x10199BDC, thumb=False)}'
+        f'{c("r0", hud_pixels)}str r0,[sp,#8];'
         f'mov r0,sp;{n(VG_IMAGE)}b ht_done;'
         'ht_erase:'
         f'movw r0,#{VG_BLEND};{n(VG_GETI)}mov r6,r0;'
@@ -1193,6 +1257,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'mipu_lv_hit:push {r4-r6,lr};mov r4,r0;mov r5,r1;'
         'bl mipu_call_stock;'
         'mov r6,r0;cmp r6,#0;bne mipu_ret;'
+        f'{n(get)}cmp r0,#0;beq mipu_ret;'
         + hud_check +
         'mov r0,r5;bl plut_snap_stock;'
         f'{c("r0", mipu_buf)}ldr r0,[r0,#0];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne mipu_chk_off;'
@@ -1395,7 +1460,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
-               hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0):
+               hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -1413,11 +1478,29 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
       +44: plut_picker_on()       (1 while the i-menu picker is shown or pending)
       +48: plut_popup_tick()      (erase the capture dialog once the shot's LUT work is over)
     """
+    entries = ('photo_lut_hook', 'plut_release_pool', 'plut_ensure_loaded', 'plut_scan_slots',
+               'plut_apply_preview', 'plut_slot_name', 'plut_next_slot', 'plut_draw_hud', 'plut_hud_tick',
+               'plut_open_slot', 'plut_draw_picker', 'plut_picker_on', 'plut_popup_tick')
+    if ram_offset is None:
+        table, guards = ''.join(f'b.w {e};' for e in entries), ''
+    else:
+        # Flash builds: the buffers are in the menu block, so nothing runs before it exists.
+        # Without it each entry returns its "nothing" value (the slot name: "OFF"; the file:
+        # -1); the IMU tick creates the block itself after BOOT_LOAD_AFTER_MS as before.
+        nothing = dict(plut_slot_name=f'{c("r0", off_str)}', plut_open_slot='mvn r0,#0;')
+        table = ''.join(f'b.w g_{e};' for e in entries)
+        guards = ''
+        for e in entries:
+            early = ''
+            if e == 'plut_hud_tick':
+                early = (f'{c("r0", MS_CLOCK)}ldr r0,[r0];{c("r1", BOOT_LOAD_AFTER_MS)}cmp r0,r1;blo g_{e}_no;'
+                         f'{n(ensure)}')
+            guards += (f'g_{e}:push {{r0-r5,r12,lr}};{n(get)}cmp r0,#0;bne g_{e}_go;{early}'
+                       f'g_{e}_no:{n(get)}cmp r0,#0;bne g_{e}_go;pop {{r0-r5,r12,lr}};'
+                       f'{nothing.get(e, "movs r0,#0;")}bx lr;'
+                       f'g_{e}_go:pop {{r0-r5,r12,lr}};b.w {e};')
     src = (
-        'b.w photo_lut_hook;b.w plut_release_pool;b.w plut_ensure_loaded;'
-        'b.w plut_scan_slots;b.w plut_apply_preview;b.w plut_slot_name;'
-        'b.w plut_next_slot;b.w plut_draw_hud;b.w plut_hud_tick;b.w plut_open_slot;b.w plut_draw_picker;'
-        'b.w plut_picker_on;b.w plut_popup_tick;'
+        table + guards
         + _hook_asm(get, state_offset)
         + _pool_and_load_asm(mipu_buf)
         + _slot_cache_and_hud_asm(
@@ -1429,6 +1512,8 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
         + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state)
         + _check_pages_asm()
     )
+    if ram_offset is not None:
+        src = ramify(src, ram_offset)
     return assemble(src, address, CORE_BYTES)
 
 
@@ -1462,21 +1547,33 @@ def add(plan, downstream=False):
 
     bitmap_addr = plan.alloc(popup_art.sprite_bytes())
     palette_addr = plan.alloc(popup_art.palette_bytes())
-    banks_addr = plan.alloc(bytes(8))
-    popup_state = plan.alloc(bytes(POPUP_STATE_BYTES))
-    mipu_buf = plan.alloc(bytes(MIPU_TOTAL_BYTES))
-    cache_addr = plan.alloc(bytes(CACHE_BYTES))
-    hdr_raw = plan.alloc(bytes(YF4_HEADER_BYTES + 64))
-    hdr_buf = (hdr_raw + 63) & ~63  # 64-byte aligned: FS_READ uses DMA
+    ram_offset = control.get('ram_offset')
+    if ram_offset is not None:
+        # Flash builds: markers for the RAM area in the menu block (ramify, ram_layout).
+        ram, _ = ram_layout()
+        banks_addr, popup_state = RAM_MARK + ram['banks'], RAM_MARK + ram['popup_state']
+        mipu_buf, cache_addr = RAM_MARK + ram['mipu_buf'], RAM_MARK + ram['cache']
+        hdr_buf = RAM_MARK + ram['hdr_buf']          # 64-byte aligned: FS_READ uses DMA
+    else:
+        banks_addr = plan.alloc(bytes(8))
+        popup_state = plan.alloc(bytes(POPUP_STATE_BYTES))
+        mipu_buf = plan.alloc(bytes(MIPU_TOTAL_BYTES))
+        cache_addr = plan.alloc(bytes(CACHE_BYTES))
+        hdr_raw = plan.alloc(bytes(YF4_HEADER_BYTES + 64))
+        hdr_buf = (hdr_raw + 63) & ~63  # 64-byte aligned: FS_READ uses DMA
     off_str = plan.alloc(b'OFF\0')
     empty_str = plan.alloc(b'(Empty)\0')
     font_addr = plan.alloc(hud_art.build_font_bitmap(plan.image))
-    hud_state = plan.alloc(bytes(HUD_STATE_BYTES))
-    stock_snap = plan.alloc(bytes(STOCK_SNAP_BYTES))
-    # 256-byte aligned shared RGBA8888 sprite buffer (576x64 bottom picker / 384x32 top HUD).
     from ..card.ready_banner import descriptor as vg_descriptor
-    plan.alloc(bytes((-plan.address) % hud_art.HUD_PIXEL_ALIGN))
-    hud_pixels = plan.alloc(bytes(hud_art.PICKER_PIXEL_BYTES))
+    if ram_offset is not None:
+        hud_state, stock_snap = RAM_MARK + ram['hud_state'], RAM_MARK + ram['stock_snap']
+        hud_pixels = RAM_MARK + ram['hud_pixels']      # aligned to 256 at run time (ramify)
+    else:
+        hud_state = plan.alloc(bytes(HUD_STATE_BYTES))
+        stock_snap = plan.alloc(bytes(STOCK_SNAP_BYTES))
+        # 256-byte aligned shared RGBA8888 sprite buffer (576x64 bottom picker / 384x32 top HUD).
+        plan.alloc(bytes((-plan.address) % hud_art.HUD_PIXEL_ALIGN))
+        hud_pixels = plan.alloc(bytes(hud_art.PICKER_PIXEL_BYTES))
     hud_desc = plan.alloc(vg_descriptor(hud_pixels, hud_art.HUD_W, hud_art.HUD_H, hud_art.HUD_X, hud_art.HUD_Y))
     picker_desc = plan.alloc(vg_descriptor(hud_pixels, hud_art.PICKER_W, hud_art.PICKER_H, hud_art.PICKER_X, hud_art.PICKER_Y))
 
@@ -1485,6 +1582,7 @@ def add(plan, downstream=False):
         core_addr, get, control['state_offset'], bitmap_addr, palette_addr, banks_addr, mipu_buf,
         cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
         hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc, popup_state=popup_state,
+        ram_offset=ram_offset,
     )
     plan.alloc(core_code)
     hook_addr = core_addr + ENTRY_HOOK
@@ -1502,10 +1600,10 @@ def add(plan, downstream=False):
 
     # Install 60fps MIPU Live View / Video preview hook at 0x100C93B6 (Still Capture untouched).
     mipu_addr = plan.address
-    mipu_code = assemble(
-        _mipu_hook_asm(get, control['state_offset'], mipu_buf, stock_snap, popup_tick=core_addr + ENTRY_POPUP_TICK),
-        mipu_addr, MIPU_HOOK_BYTES,
-    )
+    mipu_src = _mipu_hook_asm(get, control['state_offset'], mipu_buf, stock_snap, popup_tick=core_addr + ENTRY_POPUP_TICK)
+    if ram_offset is not None:
+        mipu_src = ramify(mipu_src, ram_offset)
+    mipu_code = assemble(mipu_src, mipu_addr, MIPU_HOOK_BYTES)
     plan.alloc(mipu_code)
     plan.edit(MIPU_APPLY, jump(MIPU_APPLY, mipu_addr, len(MIPU_APPLY_EXPECTED)),
               'Photo LUT: 60fps MIPU hardware Live View preview', MIPU_APPLY_EXPECTED)

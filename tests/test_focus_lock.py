@@ -19,10 +19,11 @@ except ImportError:                                   # pragma: no cover
 
 from z30_extensions.features.photo.focus_lock_payload import CODE
 
-LOAD, STACK, RET, POOL = 0x30000000, 0x20008000, 0x10310000, 0x20010000
+LOAD, STACK, RET, POOL = 0x30000000, 0x20008000, 0x10310000, 0x20100000
 CELL, DIST, SERIAL, POS, SCALE, FOCAL, CLOCK = 0xC1832D3C, 0xC2502438, 0xC2502558, 0xC237F588, 0xC237C814, 0xC2016DE4, 0xC18EB098
 TARGET, VIEW, PHASE, BUSY0, BUSY1 = 0xC1808758, 0xC18292AC, 0xC181F6FC, 0xC2016904, 0xC20168F8
-DRIVE, DRAW, MENU, STATE, TEXT = 0, 4, 8, 12, 16
+DRIVE, DRAW, MENU, STATE, TEXT, LEVEL = 0, 4, 8, 12, 16, 20
+ACC, LVDESC = 0xC1D413AC, 0x20017000
 ATLAS = 0x2001F000
 
 
@@ -37,7 +38,8 @@ class FocusLockPayloadTest(unittest.TestCase):
     def setUp(self):
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for a, n in ((LOAD, 0x10000), (0x20000000, 0x20000), (0xC1800000, 0x100000), (0xC2000000, 0x100000),
-                     (0xC2300000, 0x100000), (0xC2500000, 0x10000), (0x10200000, 0x400000)):
+                     (0xC2300000, 0x100000), (0xC2500000, 0x10000), (0x10200000, 0x400000), (0xC1D00000, 0x100000),
+                     (POOL, 0x100000)):
             u.mem_map(a, n)
         u.mem_write(LOAD, bytes(CODE))
         self.files = {}                       # path -> bytes
@@ -51,6 +53,13 @@ class FocusLockPayloadTest(unittest.TestCase):
         u.mem_write(ATLAS, b''.join(struct.pack('<IHHHH', 0x20018000 + 0x100 * i, 1, 0, 14 if i < 12 else 24, 0)
                                     for i in range(14)))
         self.blend = 0
+        self.matrix = [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0]
+        self.loaded = []
+        self.pixels = []                      # ('read' | 'write', x, y, w, h, stride, format)
+        self.mode = 0
+        # v101: the screen layer, 720 x 480 RGBA words, y up (row 0 at the bottom, as OpenVG)
+        self.fb = [self.background(x, y) for y in range(480) for x in range(720)]
+        self.scissoring, self.scissor = 0, []
         self.pool = POOL
         self.u.mem_write(TARGET, b'\x02'); self.u.mem_write(PHASE, b'\x01')
         self.set_lens(serial=20700299, metres=2.0, pos=200, scale=50, focal=160)
@@ -86,6 +95,7 @@ class FocusLockPayloadTest(unittest.TestCase):
             elif addr == 0x1047743C:                                   # rect
                 rc = struct.unpack('<4iI', u.mem_read(r(0), 20))
                 self.rects.append(rc + (self.blend,))
+                self.paint(*rc)
                 if rc[4] == 0xFFFFFFFF and rc[3] == 24:                # a glyph: (index, x, top, w, h)
                     self.images.append((rc[2] - 1, rc[0], 480 - rc[1] - rc[3], rc[2], rc[3]))
                 ret(0)
@@ -95,11 +105,67 @@ class FocusLockPayloadTest(unittest.TestCase):
                 x0, y0, x1, y1 = struct.unpack_from('<4h', dsc, 0x18)
                 self.images.append((self.atlas_index.get(pixels, -1), x0, y0, x1 - x0, y1 - y0)); ret(0)
             elif addr == 0x1050A47C:                                   # vgGeti
-                ret(self.blend)
+                ret(self.mode if r(0) == 0x1100 else self.scissoring if r(0) == 0x1115 else self.blend)
             elif addr == 0x1050A406:                                   # vgSeti
-                self.blend = r(1); ret(0)
-        for a in (0x10477C9C, 0x10211F4C, 0x102C89C4, 0x102C8AFC, 0x102C8A3A, 0x102C8A6A, 0x102C89EE, 0x1047743C, 0x1050A47C, 0x1050A406):
+                if r(0) == 0x1100: self.mode = r(1)
+                elif r(0) == 0x1115: self.scissoring = r(1)
+                else: self.blend = r(1)
+                ret(0)
+            elif addr == 0x1050A442:                                   # vgSetiv(VG_SCISSOR_RECTS, n, values)
+                self.assertEqual(r(0), 0x1106)
+                self.scissor = list(struct.unpack(f'<{r(1)}i', u.mem_read(r(2), 4 * r(1)))) if r(1) else []; ret(0)
+            elif addr == 0x1050A4D0:                                   # vgGetiv
+                if r(1): u.mem_write(r(2), struct.pack(f'<{r(1)}i', *(self.scissor + [0] * r(1))[:r(1)]))
+                ret(0)
+            elif addr == 0x1050A496:                                   # vgGetVectorSize
+                ret(len(self.scissor))
+            elif addr == 0x1050A34E:                                   # vgGetMatrix
+                u.mem_write(r(0), struct.pack('<9f', *self.matrix)); ret(0)
+            elif addr == 0x1050A336:                                   # vgLoadMatrix
+                self.matrix = list(struct.unpack('<9f', u.mem_read(r(0), 36))); self.loaded.append(self.matrix); ret(0)
+            elif addr in (0x1050B0F4, 0x1050AFB8):                     # vgReadPixels / vgWritePixels
+                sp = u.reg_read(UC_ARM_REG_SP)
+                y, w, h = struct.unpack('<3i', u.mem_read(sp, 12))
+                self.pixels.append(('read' if addr == 0x1050B0F4 else 'write', r(3), y, w, h, r(1), r(2), r(0)))
+                x, data, stride = r(3), r(0), r(1)
+                for j in range(h):
+                    row = (y + j) * 720 + x
+                    if addr == 0x1050B0F4:
+                        u.mem_write(data + j * stride, struct.pack(f'<{w}I', *self.fb[row:row + w]))
+                    else:
+                        self.fb[row:row + w] = struct.unpack(f'<{w}I', u.mem_read(data + j * stride, 4 * w))
+                ret(0)
+        for a in (0x10477C9C, 0x10211F4C, 0x102C89C4, 0x102C8AFC, 0x102C8A3A, 0x102C8A6A, 0x102C89EE, 0x1047743C, 0x1050A47C, 0x1050A406,
+                  0x1050A34E, 0x1050A336, 0x1050B0F4, 0x1050AFB8, 0x1050A442, 0x1050A4D0, 0x1050A496):
             u.hook_add(UC_HOOK_CODE, hook, begin=a, end=a + 1)
+
+    @staticmethod
+    def background(x, y):
+        return 0x10203000 | ((x * 7 + y * 13) & 0xFF)
+
+    def paint(self, x, y, w, h, rgba):
+        """a stock rectangle on the screen model: through the path matrix, clipped by the scissor"""
+        m = self.matrix if self.mode == 0x1400 else [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0]
+        corners = [(m[0] * px + m[3] * py + m[6], m[1] * px + m[4] * py + m[7])
+                   for px, py in ((x, y), (x + w, y), (x + w, y + h), (x, y + h))]
+        lo_x = max(0, int(min(c[0] for c in corners))); hi_x = min(720, int(max(c[0] for c in corners)) + 1)
+        lo_y = max(0, int(min(c[1] for c in corners))); hi_y = min(480, int(max(c[1] for c in corners)) + 1)
+        def inside(px, py):
+            sign = 0
+            for i in range(4):
+                (ax, ay), (bx, by) = corners[i], corners[(i + 1) % 4]
+                cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+                if cross:
+                    if sign and (cross > 0) != (sign > 0): return False
+                    sign = cross
+            return True
+        clip = self.scissor[:4] if self.scissoring else None
+        for py in range(lo_y, hi_y):
+            for px in range(lo_x, hi_x):
+                if clip and not (clip[0] <= px < clip[0] + clip[2] and clip[1] <= py < clip[1] + clip[3]):
+                    continue
+                if inside(px + 0.5, py + 0.5):
+                    self.fb[py * 720 + px] = rgba
 
     def set_lens(self, serial=None, metres=None, pos=None, scale=None, focal=None, raw=None):
         u = self.u
@@ -337,6 +403,252 @@ class FocusLockPayloadTest(unittest.TestCase):
         self.call(DRAW, ATLAS); self.set_lens(metres=1.5); self.clock(1100); self.call(DRAW, ATLAS)
         self.assertEqual(self.rects, [])
 
+    # -- v98: the Type A level ------------------------------------------------------------
+    def accel(self, x, y, z):
+        self.u.mem_write(0xC1807DDC + 4, struct.pack('<I', ACC))
+        self.u.mem_write(ACC + 0x22, struct.pack('<3h', x, y, z))
+
+    def tilt(self, degrees, pitch=0):
+        import math
+        a = math.radians(degrees)
+        self.accel(int(16384 * math.cos(a)), int(-16384 * math.sin(a)), pitch)
+
+    def ours(self):
+        """the rectangles except the clear of the stock level's own box (v99b)"""
+        return [r for r in self.rects if r[:4] != (246, 126, 228, 228)]
+
+    def level(self, choice=1, desc=None):
+        d = desc if desc is not None else (bytes(4) + bytes(4) + bytes(8) + bytes(4) + struct.pack('<2H', 228, 228)
+                                            + struct.pack('<4H', 246, 126, 474, 354) + struct.pack('<I', 0x40404080))
+        d = struct.pack('<I', 1) + d[4:]
+        self.u.mem_write(LVDESC, d + bytes(0x40))
+        return self.call(LEVEL, LVDESC, choice)
+
+    def other_image(self, choice=1):
+        other = bytes(20) + struct.pack('<2H', 36, 36) + struct.pack('<4H', 2, 0x138, 0x26, 0x15C)
+        self.u.mem_write(LVDESC, other + bytes(0x40))
+        return self.call(LEVEL, LVDESC, choice)
+
+    @staticmethod
+    def in_stock_box(x, y):
+        return 246 <= x < 474 and 126 <= y < 354
+
+    def outside(self):
+        """the screen outside the stock level's box (the box is the stock's, cleared before each draw)"""
+        return {(x, y): self.fb[y * 720 + x] for y in range(480) for x in range(720) if not self.in_stock_box(x, y)}
+
+    def changed_outside(self):
+        return {p for p, v in self.outside().items() if v != self.background(*p)}
+
+    def stock_icon(self, x, y, w, h, colour=0x12345678):
+        for j in range(y, y + h):
+            self.fb[j * 720 + x:j * 720 + x + w] = [colour] * w
+
+    def test_type_a_replaces_the_stock_level(self):
+        import math
+        self.call(STATE)
+        self.tilt(10)                                                  # rolled 10 deg left
+        self.assertEqual(self.level(), 1)                              # the stock image is skipped
+        self.assertIn((246, 126, 228, 228, 0, 0x2000), self.rects)     # v99b: the stock box cleared (SRC)
+        inks = [r[4] for r in self.ours()]
+        self.assertIn(0xFFFFFFFF, inks)                                # the horizon: white (not level), the "+"
+        self.assertIn(0x00FF00FF, inks)                                # the pitch dashes: green (pitch 0)
+        self.assertNotIn(0, inks)                                      # never a clear to transparent
+        a = math.radians(10)
+        m = self.loaded[0]
+        self.assertAlmostEqual(m[0], math.cos(a), places=3); self.assertAlmostEqual(m[1], -math.sin(a), places=3)
+        self.assertEqual((m[6], m[7]), (360.0, 240.0))
+        self.assertEqual(self.matrix, [1.0, 0, 0, 0, 1.0, 0, 0, 0, 1.0])   # restored
+        self.assertEqual((self.blend, self.mode, self.scissoring), (0, 0, 0))
+        # v101: only the horizon outside the stock box is saved, before (U) and after (D) the drawing
+        reads = [p for p in self.pixels if p[0] == 'read']
+        self.assertEqual([p for p in self.pixels if p[0] == 'write'], [])
+        boxes = {p[1:5] for p in reads}
+        self.assertEqual(len(reads), 2 * len(boxes)); self.assertLessEqual(len(boxes), 32)
+        self.assertLessEqual(sum(w * h for _, w, h, *_ in [(0,) + b[2:] for b in boxes]), 40000)
+        for _, x, y, w, h, stride, fmt, buf in reads:
+            self.assertTrue(0 <= x and x + w <= 720 and 0 <= y and y + h <= 480 and 0 < w * h <= 6000)
+            self.assertEqual((stride, fmt), (w * 4, 1))
+        # everything drawn outside the stock box lies in a saved box, and the horizon reaches 420 px
+        for px, py in self.changed_outside():
+            self.assertTrue(any(x <= px < x + w and y <= py < y + h for x, y, w, h in boxes), (px, py))
+        for side in (-1, 1):
+            px, py = 360 + side * 415 * math.cos(a), 240 - side * 415 * math.sin(a)
+            if 0 <= px < 720 and 0 <= py < 480:
+                self.assertEqual(self.fb[int(py) * 720 + int(px)], 0xFFFFFFFF, (px, py))
+        # near level the horizon takes few boxes (each read stalls the GPU)
+        self.pixels = []; self.tilt(0.5)
+        self.assertEqual(self.level(), 1)
+        self.assertLessEqual(len({p[1:5] for p in self.pixels if p[0] == 'read' and p[1:5] not in boxes}), 6)
+
+    def test_type_a_takes_its_old_lines_away_and_keeps_what_the_stock_drew_since(self):
+        self.call(STATE); self.tilt(10)
+        self.assertEqual(self.level(), 1)
+        first = self.changed_outside()
+        # the stock draws an icon over the far left of our horizon (and around it)
+        self.stock_icon(50, 280, 30, 26)
+        icon = {(x, y) for y in range(280, 306) for x in range(50, 80)}
+        self.assertTrue(icon & first)
+        self.tilt(0)                                                   # level now: the line at y = 240
+        self.assertEqual(self.level(), 1)
+        for x, y in icon:
+            self.assertEqual(self.fb[y * 720 + x], 0x12345678, (x, y))    # the icon whole
+        now = self.changed_outside() - icon
+        self.assertTrue(all(abs(y - 240) <= 3 for _, y in now), sorted(p for p in now if abs(p[1] - 240) > 3)[:5])
+
+    def test_type_a_only_redraws_its_box_while_the_angle_holds(self):
+        self.call(STATE); self.tilt(3)
+        self.assertEqual(self.level(), 1)
+        boxes = {p[1:5] for p in self.pixels if p[0] == 'read'}
+        before = self.outside()
+        self.pixels = []; self.rects = []
+        self.tilt(3.05)                                                # noise: under LV_STILL
+        self.assertEqual(self.level(), 1)
+        self.assertEqual([p for p in self.pixels if p[0] == 'write'], [])
+        self.assertEqual(sorted(p[1:5] for p in self.pixels), sorted(boxes))    # one read per box
+        self.assertTrue(self.ours())                                   # drawn again, scissored to the stock box
+        self.assertEqual(self.outside(), before)
+        self.assertEqual((self.scissoring, self.scissor), (0, []))      # the scissor put back
+        # an icon over the outer horizon since: the full path, which keeps the icon
+        self.stock_icon(20, 225, 20, 30)
+        self.pixels = []
+        self.assertEqual(self.level(), 1)
+        self.assertTrue([p for p in self.pixels if p[0] == 'read' and p[1:5] in boxes])
+        self.assertEqual(self.fb[230 * 720 + 25], 0x12345678)
+
+    def test_type_a_only_on_the_stock_level_with_type_a_chosen(self):
+        self.call(STATE); self.accel(16384, 0, 0)
+        self.assertEqual(self.level(choice=0), 0)                      # Stock
+        self.assertEqual(self.other_image(), 0)                        # another image
+        dot = bytes(20) + struct.pack('<2H', 12, 12) + struct.pack('<4H', 354, 234, 366, 246)
+        self.assertEqual(self.level(desc=dot, choice=0), 0)            # the stock centre dot: kept with Stock,
+        self.assertEqual(self.level(desc=dot), 1)                      # hidden with Type A
+        self.assertEqual(self.rects + self.pixels, [])
+        self.u.mem_write(TARGET, b'\x01')
+        self.assertEqual(self.level(), 1)                              # not the screen layer (the EVF): v99b, the
+        self.assertEqual(self.rects + self.pixels, [])                 # stock level hidden (its lines are off), nothing drawn
+        self.u.mem_write(TARGET, b'\x02')
+        self.assertEqual(self.level(), 1)
+        self.assertTrue(self.changed_outside())
+        self.rects = []; self.pixels = []
+        self.assertEqual(self.level(choice=0), 0)                      # back to Stock: what was under ours put back
+        self.assertEqual(self.rects, [])
+        self.assertEqual(self.changed_outside(), set())
+
+    def test_type_a_lines_go_with_the_page_however_late(self):
+        # v101 (camera: a ghost of the level, mostly with a retractable lens locked): v99 dropped
+        # the snapshot of another page or after 2 s and left the old lines on the screen
+        self.call(STATE); self.tilt(8)
+        self.assertEqual(self.level(), 1)
+        self.u.mem_write(0xC2016BFE, b'\x05')                          # another DISP page: its first image
+        self.assertEqual(self.other_image(), 0)
+        self.assertEqual(self.changed_outside(), set())
+        self.u.mem_write(0xC2016BFE, b'\x00'); self.tilt(-6)
+        self.assertEqual(self.level(), 1)
+        self.clock(60000); self.tilt(4)                                # long after (the lens locked meanwhile)
+        self.assertEqual(self.level(), 1)
+        import math
+        a = math.radians(4)
+        for x, y in self.changed_outside():                            # only the 4 deg horizon is left
+            d = abs((x + 0.5 - 360) * math.sin(a) + (y + 0.5 - 240) * math.cos(a))
+            self.assertLess(d, 4, (x, y))
+        # the same page with the stock repainting the screen since: nothing of ours left to take
+        self.fb = [self.background(x, y) for y in range(480) for x in range(720)]
+        self.pixels = []; self.tilt(-12)
+        self.assertEqual(self.level(), 1)
+        self.assertEqual([p for p in self.pixels if p[0] == 'write'], [])
+
+    def stock_attitude(self, roll, pitch, portrait_pitch=0.0):
+        """the stock's calibrated angles (degrees Q16 0..360 at 0xC1D4139C): roll = atan2(-y, x),
+        pitch = atan2(-z, x), portrait pitch = atan2(-z, -y); our sense is the other way round"""
+        q = lambda d: round((-d % 360) * 65536) % (360 * 65536)
+        self.u.mem_write(0xC1D4139C, struct.pack('<3I', q(roll), q(pitch), q(portrait_pitch)))
+
+    def accel_at(self, roll, pitch):
+        import math
+        r, p = math.radians(roll), math.radians(pitch)
+        self.accel(int(16384 * math.cos(p) * math.cos(r)), int(16384 * math.cos(p) * math.sin(r)), int(16384 * math.sin(p)))
+
+    def test_type_a_ignores_a_stock_attitude_that_disagrees(self):
+        # a sign or axis the other way round (or a stale reading): the accelerometer, as before
+        self.call(STATE); self.accel_at(8, 2)
+        self.stock_attitude(-8, -20, portrait_pitch=30)
+        self.assertEqual(self.level(), 1)
+        self.assertAlmostEqual(self.horizon_angle(), 8, delta=0.1)
+        self.rects = []; self.loaded = []
+        self.stock_attitude(8.4, 22, portrait_pitch=30)               # the pitch 20 deg off
+        self.assertEqual(self.level(), 1)
+        self.assertAlmostEqual(self.horizon_angle(), 8, delta=0.1)
+        self.rects = []; self.loaded = []
+        self.stock_attitude(9.5, 7, portrait_pitch=30)                # 5 deg off (the camera's raw pitch bias): the stock's
+        self.assertEqual(self.level(), 1)
+        self.assertAlmostEqual(self.horizon_angle(), 9.5, delta=0.02)
+
+    def horizon_angle(self):
+        import math
+        m = [m for m in self.loaded if (m[6], m[7]) == (360.0, 240.0)][-1]
+        return math.degrees(math.atan2(m[1], m[0]))
+
+    def test_type_a_uses_the_stock_calibrated_attitude(self):
+        # v102 (camera: 0.6 deg off in roll and pitch against the stock level): the raw
+        # accelerometer reads level, the stock (factory calibration) 0.6 deg each: the stock wins
+        self.call(STATE); self.accel(16384, 0, 0)
+        self.stock_attitude(0.6, 0.6)
+        self.assertEqual(self.level(), 1)
+        self.assertAlmostEqual(self.horizon_angle(), 0.6, delta=0.02)     # the matrix: ours = atan2(y, x)
+        inks = [r[4] for r in self.ours()]
+        self.assertNotIn(0x00FF00FF, inks)                             # neither level within 0.5 deg
+        # and the other way: the raw accelerometer 0.6 deg off, the stock level: green
+        self.rects = []; self.loaded = []
+        self.tilt(0.6); self.accel(16384, 172, -172)
+        self.stock_attitude(0.0, 0.0, portrait_pitch=37)        # (the portrait angle is noise when level)
+        self.assertEqual(self.level(), 1)
+        self.assertAlmostEqual(self.horizon_angle(), 0.0, delta=0.02)
+        self.assertEqual(sum(r[4] == 0x00FF00FF for r in self.ours()), 4)   # both horizon halves and both pitch dashes: green
+        # 12 deg left, pitch 5 deg lens down (the accelerometer about the same): rotated, dashes moved by 10 px
+        self.rects = []; self.loaded = []
+        self.accel_at(-11, 4.2)
+        self.stock_attitude(-12, 5)
+        self.assertEqual(self.level(), 1)
+        self.assertAlmostEqual(self.horizon_angle(), -12, delta=0.02)
+        self.assertAlmostEqual(self.loaded[0][0] ** 2 + self.loaded[0][1] ** 2, 1.0, delta=1e-3)
+        dashes = [r for r in self.ours() if r[2] == 46 - 17 and r[4] == 0xFFFFFFFF]
+        self.assertTrue(dashes and all(r[1] == 10 - 1 for r in dashes), dashes)
+        # portrait (roll 90): the pitch is the third angle; green at 90 deg exactly
+        self.rects = []; self.loaded = []
+        self.accel_at(89, -3.5)
+        self.stock_attitude(90, 40, portrait_pitch=-3)
+        self.assertEqual(self.level(), 1)
+        self.assertAlmostEqual(abs(self.horizon_angle()), 90, delta=0.02)
+        dashes = [r for r in self.ours() if r[2] == 46 - 17 and r[4] in (0xFFFFFFFF, 0x00FF00FF)]
+        self.assertTrue(dashes and all(r[1] == -6 - 1 for r in dashes), dashes)
+        self.assertIn(0x00FF00FF, [r[4] for r in self.ours()])
+        # straight up: hidden
+        self.rects = []; self.pixels = []
+        self.accel_at(0, -79)
+        self.stock_attitude(0, -80)
+        self.assertEqual(self.level(), 1)
+        self.assertEqual(self.ours(), [])
+
+    def test_type_a_hides_when_the_camera_points_up(self):
+        self.call(STATE); self.accel(3000, 0, 16000)                   # ~80 deg up
+        self.assertEqual(self.level(), 1)
+        self.assertEqual(self.ours() + self.pixels, [])
+
+    def test_type_a_draws_at_once_after_power_on_without_the_card(self):
+        # v99b: Type A came late after power on (the state was made by the IMU task 3 s after boot)
+        opened = []
+        self.u.hook_add(UC_HOOK_CODE, lambda uc, a, size, _: opened.append(a), begin=0x102C89C4, end=0x102C89C5)
+        self.accel(16384, 0, 0)
+        self.assertEqual(self.level(choice=0), 0)                      # Stock: no state made
+        self.assertEqual(self.u.mem_read(CELL, 4), bytes(4))
+        self.assertEqual(self.level(), 1)                              # Type A: the state made, drawn
+        self.assertTrue(self.rects)
+        self.assertEqual(opened, [])                                   # no card access in the renderer
+        self.call(STATE)                                               # the IMU task's loader reads the file into it
+        self.assertEqual(len(opened), 1)
+        self.call(STATE)
+        self.assertEqual(len(opened), 1)                               # once
 
 @unittest.skipIf(Uc is None or not SOURCE.is_file(), 'needs unicorn and Z_30_0120.bin')
 class FocusLockFirmwareTest(unittest.TestCase):
