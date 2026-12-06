@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'src/z30_extensions/platform'
 W, H, S = 72, 36, 8
-ITEMS = ('aspect', 'grain', 'plut', 'stamp')
+ITEMS = ('aspect', 'grain', 'plut', 'stamp', 'soft', 'skin')
 # Live i-menu cell states (88 x 32, like the stock long exposure NR OFF / ON icons).
 STATES = ('stamp_off', 'stamp_on')
 # Photo aspect, one per profile (aspect/ui.py NAMES): the frame in that ratio and its label.
@@ -26,9 +26,11 @@ STATES = ('stamp_off', 'stamp_on')
 # OFF and its four slots.
 GRAINS = ('OFF', 'FUJI', 'HP5')
 LUTS = ('OFF', '1', '2', '3', '4')
+SOFTS = ('OFF', 'W1', 'W2', 'W3', 'B1', 'B2', 'B3')
+SKINS = ('OFF', 'L', 'M', 'H')
 ASPECTS = (('OFF', 3 / 2), ('4:3', 4 / 3), ('5:4', 5 / 4), ('2:1', 2), ('2.35', 2.35), ('2.39', 2.39), ('XPAN', 65 / 24))
 CW, CH = 88, 32
-TEXT = dict(grain='GRAIN', plut='LUT', stamp='DATE')
+TEXT = dict(grain='GRAIN', plut='LUT', stamp='DATE', soft='SOFT', skin='SKIN')
 
 
 def font(size):
@@ -152,6 +154,24 @@ def lut_symbol(d):
         d.rectangle((1 * S + o, 4 * S + o, 19 * S + o, 18 * S + o), outline=255, width=2 * S)
 
 
+def soft_symbol(d):
+    """Concentric glowing halo circles representing soft focus mist."""
+    cx, cy = 16 * S, 16 * S
+    d.ellipse((cx - 12 * S, cy - 12 * S, cx + 12 * S, cy + 12 * S), outline=110, width=2 * S)
+    d.ellipse((cx - 8 * S, cy - 8 * S, cx + 8 * S, cy + 8 * S), outline=190, width=2 * S)
+    d.ellipse((cx - 4 * S, cy - 4 * S, cx + 4 * S, cy + 4 * S), fill=255)
+
+
+def skin_symbol(d):
+    """Portrait head-and-shoulders silhouette with a small sparkle."""
+    d.ellipse((9 * S, 3 * S, 21 * S, 15 * S), outline=255, width=2 * S)
+    d.arc((4 * S, 16 * S, 26 * S, 34 * S), start=180, end=360, fill=255, width=2 * S)
+    # Sparkle at top-right
+    sx, sy = 25 * S, 7 * S
+    d.line((sx - 3 * S, sy, sx + 3 * S, sy), fill=255, width=2 * S)
+    d.line((sx, sy - 3 * S, sx, sy + 3 * S), fill=255, width=2 * S)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--preview', type=Path)
@@ -161,6 +181,8 @@ def main():
     icons.update({f'aspect_{n}': draw_aspect(label, ratio) for n, (label, ratio) in enumerate(ASPECTS)})
     icons.update({f'grain_{n}': draw_labelled(grain_symbol, label) for n, label in enumerate(GRAINS)})
     icons.update({f'plut_{n}': draw_labelled(lut_symbol, label) for n, label in enumerate(LUTS)})
+    icons.update({f'soft_{n}': draw_labelled(soft_symbol, label) for n, label in enumerate(SOFTS)})
+    icons.update({f'skin_{n}': draw_labelled(skin_symbol, label) for n, label in enumerate(SKINS)})
     for item, image in icons.items():
         out = io.BytesIO()
         image.save(out, 'PNG', optimize=True)

@@ -228,16 +228,19 @@ def _draw(table):
         + _cache_rows() + _rect() + _lighten() + _place())
 
 
-def _gate(get, state_offset, grain=None, lut=None):
+def _gate(get, state_offset, grain=None, lut=None, pre_hooks=()):
     sites = ''.join(c('r1', site + 5) + 'cmp r5,r1;beq gate_hit;' for site in CALL_SITES)
-    # Order on 0x10096EE6: photo-lut -> film-grain -> date-stamp -> stock JPEG encoder.
-    before = ''
-    if lut:
-        from .photo_lut import gate_call as lut_gate_call
-        before += lut_gate_call(lut)
-    if grain:
-        from .film_grain import gate_call
-        before += gate_call(grain)
+    # Order on 0x10096EE6: skin-soften -> soft-focus -> photo-lut -> film-grain -> date-stamp -> stock JPEG encoder.
+    if pre_hooks:
+        before = ''.join(f'ldr r0,[sp];mov r1,r4;mov r2,r5;{n(h)}' for h in pre_hooks)
+    else:
+        before = ''
+        if lut:
+            from .photo_lut import gate_call as lut_gate_call
+            before += lut_gate_call(lut)
+        if grain:
+            from .film_grain import gate_call
+            before += gate_call(grain)
     return (
         f'push {{r0-r3,r5,lr}};mov r5,lr;{sites}b gate_out;'
         f'gate_hit:{before}{n(get)}cmp r0,#0;beq gate_out;'
@@ -249,9 +252,9 @@ def _gate(get, state_offset, grain=None, lut=None):
         f'.balign 4;ldr.w pc,[pc,#0];.word {RESUME | 1};')
 
 
-def build_core(address, table, get, state_offset, grain=None, lut=None):
+def build_core(address, table, get, state_offset, grain=None, lut=None, pre_hooks=()):
     """Gate plus drawing routines, assembled as one unit at address."""
-    return assemble(_gate(get, state_offset, grain, lut) + _draw(table), address, 2048)
+    return assemble(_gate(get, state_offset, grain, lut, pre_hooks) + _draw(table), address, 2048)
 
 
 def add(plan):
@@ -266,7 +269,8 @@ def add(plan):
     grain_hook = int(grain['hook'], 16) if grain and 'gate_entry' not in grain else None
     plut = plan.features.get('photo_lut')
     plut_hook = int(plut['hook'], 16) if plut and 'gate_entry' not in plut else None
-    code = build_core(entry, table, get, control['state_offset'], grain_hook, plut_hook)
+    pre_hooks = tuple(getattr(plan, 'jpeg_encode_hooks', ()))
+    code = build_core(entry, table, get, control['state_offset'], grain_hook, plut_hook, pre_hooks)
     plan.alloc(code)
     address, expected, name = GATE
     plan.edit(address, jump(address, entry, len(expected)), name, expected)

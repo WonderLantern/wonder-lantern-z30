@@ -1,0 +1,449 @@
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ *
+ * Soft focus (White Mist / Black Mist) on the luma plane before the stock JPEG
+ * encoder (Z30 C1.20).
+ *
+ * Algorithm ported bit-for-bit from WonderLantern Z5 soft_focus/soft_core.h
+ * (B109-B110). Host reference: z30_extensions.host.soft_focus.soft_plane.
+ * Built position-independent with no relocations or GOT/PLT.
+ */
+
+typedef unsigned int u32;
+typedef int s32;
+typedef unsigned short u16;
+typedef unsigned char u8;
+
+struct call {
+    const u32 *args;   /* stock encode argument block; args[0] = image descriptor */
+    const u8 *ctx;     /* capture context (r4) */
+    u32 site;          /* return address of the encode call (site + 5) */
+    u32 *state;        /* this page's words in the extension menu state */
+};
+
+/* State words (features/photo/soft_focus_ui.py lays them out). */
+enum {
+    ST_STYLE = 0,      /* 0 OFF, 1 White Mist, 2 Black Mist */
+    ST_FD = 1,         /* settings fd */
+    ST_LEVEL = 2,      /* 0 Low, 1 Mid, 2 Strong */
+    ST_CODE = 3,       /* last result code */
+    ST_MS = 4,         /* last duration ms */
+    ST_COUNT = 5,      /* applied count */
+    ST_PAR = 6,        /* first page PAR */
+    ST_CALLS = 7,      /* total capture calls */
+    ST_SIZE = 8,       /* W | (H << 16) */
+    ST_SITE = 9,       /* last main site */
+    ST_WORDS = 16
+};
+
+enum { R_OK = 1, R_POOL = 2, R_DESCRIPTOR = 3, R_MODE = 4, R_TRANSLATION = 5, R_MEMORY = 6 };
+
+#define SITE_MAIN    0x100A619Du
+#define SITE_SECOND  0x100A6309u
+#define SITE_PREV_A  0x100A6545u
+#define SITE_PREV_B  0x100A66B3u
+#define SITE_PREV_C  0x100A684Fu
+
+#define INFO_FIELD         0x3A4u
+#define MAIN_PLANE_FIELD   0x30Cu
+#define SECOND_PLANE_FIELD 0x310u
+#define OUT_BLOCK_FIELD    0x320u
+#define PREV_B_DONE_OFFSET 0x14u
+#define PREV_C_DONE_OFFSET 0x18u
+#define KIND_OFFSET        0x228u
+#define KIND_RAW_JPEG 0u
+#define KIND_RAW      1u
+#define KIND_JPEG     3u
+
+#define MS_CLOCK               (*(volatile u32 *)0xC18EB098u)
+#define RTOS_SLEEP             ((void (*)(u32))0x1021994Bu)
+#define CACHE_CLEAN_INVALIDATE ((void (*)(void *, u32))0x10204B7Du)
+#define CACHE_CLEAN            ((void (*)(void *, u32))0x10204B0Du)
+
+/* Stock Z30 C1.20 image-pool manager (0x8A600000..0xBF2FFFFF). */
+#define POOL_INACTIVE ((u32 (*)(u32))0x100CC4F3u)
+#define POOL_ALLOC    ((u32 *(*)(u32, u32, u32))0x100CC513u)
+#define POOL_FREE     ((u32 (*)(u32 *, u32))0x100CC589u)
+#define POOL_AVAIL    ((u32 (*)(u32, u32))0x100CC63Du)
+#define POOL_DRAM_LO  0x8A600000u
+#define POOL_DRAM_HI  0xBF300000u
+
+#define SOFT_T_HI     176
+#define SOFT_GRID_MAX 76800u    /* 320 x 240 u16 */
+#define SOFT_SIDE_MAX 512u
+#define SOFT_W_MAX    6144u
+#define SOFT_MEM      0x30000u  /* 192 KiB */
+
+typedef struct {
+    u16 *grid, *tmp, *rv;
+    u32 *acc, *xt;
+    u8 *row;
+    u32 lb, passes, s, n, gw, gh, mode, k;
+} soft_ctx;
+
+static inline u32 pool_candidate(u32 i)
+{
+    if (i == 0u) return 0x10u;
+    if (i == 1u) return 0x00u;
+    if (i == 2u) return 0x11u;
+    return 0x2Cu;
+}
+
+static u8 *pool_acquire(u32 bytes, u32 **out_wrapper, u32 *out_idx)
+{
+    for (u32 i = 0u; i < 4u; ++i) {
+        u32 idx = pool_candidate(i);
+        if (POOL_INACTIVE(idx) != 0u) continue;
+        if (POOL_AVAIL(idx, bytes) == 0u) continue;
+        u32 *wrap = POOL_ALLOC(0u, idx, bytes);
+        if (!wrap) continue;
+        u32 *desc = (u32 *)wrap[1];
+        if (!desc) { POOL_FREE(wrap, idx); continue; }
+        u32 base = desc[0], sz = desc[1];
+        if (base < POOL_DRAM_LO || base >= POOL_DRAM_HI || sz < bytes || base + bytes > POOL_DRAM_HI) {
+            POOL_FREE(wrap, idx);
+            continue;
+        }
+        *out_wrapper = wrap;
+        *out_idx = idx;
+        return (u8 *)base;
+    }
+    return (u8 *)0;
+}
+
+static inline void copy_words_in(u32 *dst, const volatile u32 *src, u32 words)
+{
+    u32 i = 0u;
+    for (; i + 8u <= words; i += 8u) {
+        const volatile u32 *s = src + i;
+        u32 *d = dst + i;
+        __asm__ volatile ("ldmia %0, {r2-r8, r12}\n\tstmia %1, {r2-r8, r12}"
+                          :: "r"(s), "r"(d) : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r12", "memory");
+    }
+    for (; i < words; ++i) dst[i] = src[i];
+}
+
+static inline void copy_words_out(volatile u32 *dst, const u32 *src, u32 words)
+{
+    u32 i = 0u;
+    for (; i + 8u <= words; i += 8u) {
+        const u32 *s = src + i;
+        volatile u32 *d = dst + i;
+        __asm__ volatile ("ldmia %0, {r2-r8, r12}\n\tstmia %1, {r2-r8, r12}"
+                          :: "r"(s), "r"(d) : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r12", "memory");
+    }
+    for (; i < words; ++i) dst[i] = src[i];
+}
+
+static u32 translate(u32 va)
+{
+    u32 cpsr, par = va;
+    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr));
+    __asm__ volatile ("cpsid i" ::: "memory");
+    __asm__ volatile ("mcr p15, 0, %0, c7, c8, 1\n\tisb\n\tmrc p15, 0, %0, c7, c4, 0" : "+r"(par) :: "memory");
+    if (!(cpsr & 0x80u))
+        __asm__ volatile ("cpsie i" ::: "memory");
+    return par;
+}
+
+/* 0 = refuse, 1 = uncached normal memory, 2 = cacheable; 0x100 = bad trans; 0x200 = device/SO. */
+static u32 check_pages(u32 begin, u32 end, u32 *first)
+{
+    u32 cpsr, sctlr, ttbcr, kind = 1u;
+    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr));
+    if ((cpsr & 31u) != 0x13u && (cpsr & 31u) != 0x1Fu)
+        return 0u;
+    __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+    __asm__ volatile ("mrc p15, 0, %0, c2, c0, 2" : "=r"(ttbcr));
+    if (!(sctlr & 1u) || (ttbcr & 0x80000000u))
+        return 0u;
+    u32 va = begin & ~0xFFFu;
+    while (va < end) {
+        u32 par = translate(va);
+        if (va == (begin & ~0xFFFu))
+            *first = par;
+        u32 pa = (par & 2u) ? (par & 0xFF000000u) | (va & 0x00FFF000u) : par & 0xFFFFF000u;
+        if ((par & 1u) || pa != va)
+            return 0x100u;
+        u32 inner = (par >> 4) & 7u, outer = (par >> 2) & 3u;
+        if (inner == 1u || inner == 3u)
+            return 0x200u;
+        if (inner || outer)
+            kind = 2u;
+        if (par & 2u)
+            va = (va & 0xFF000000u) + 0x01000000u;
+        else
+            va += 0x1000u;
+    }
+    return kind;
+}
+
+static void soft_plan(u32 W, u32 *lb, u32 *passes, u32 *s, u32 *n)
+{
+    u32 l = 5u;
+    while (l && (W >> l) < 150u) --l;
+    u32 gw = W >> l, p = (gw * gw * 118u + (1u << 19)) >> 20;
+    u32 B = 1u << l, st = B >> 3;
+    if (!st) st = 1u;
+    *lb = l; *passes = p ? p : 1u; *s = st; *n = B >= 8u ? 8u : B;
+}
+
+static void soft_acc(u32 *acc, const u8 *row, u32 W, u32 lb, u32 s, u32 n, u32 black)
+{
+    u32 gw = (W + (1u << lb) - 1u) >> lb;
+    for (u32 g = 0u; g < gw; ++g) {
+        u32 x = (g << lb) + (s >> 1), sum = 0u;
+        for (u32 j = 0u; j < n; ++j, x += s) {
+            s32 v = row[x < W ? x : W - 1u];
+            if (black) {
+                v = ((v - SOFT_T_HI) * 826) >> 8;
+                if (v < 0) v = 0;
+                if (v > 255) v = 255;
+            }
+            sum += (u32)v;
+        }
+        acc[g] += sum;
+    }
+}
+
+static void soft_cell(u32 *acc, u16 *grow, u32 gw, u32 n)
+{
+    u32 sh = 0u;
+    while ((1u << sh) < n) ++sh;
+    sh <<= 1;
+    for (u32 g = 0u; g < gw; ++g) { grow[g] = (u16)((acc[g] << 4) >> sh); acc[g] = 0u; }
+}
+
+static void soft_blur(u16 *g, u32 gw, u32 gh, u32 passes, u16 *tmp)
+{
+    for (u32 y = 0u; y < gh; ++y) {
+        u16 *r = g + y * gw;
+        for (u32 p = 0u; p < passes; ++p) {
+            for (u32 x = 0u; x < gw; ++x) tmp[x] = r[x];
+            for (u32 x = 0u; x < gw; ++x) {
+                u32 a = tmp[x ? x - 1u : 0u], c = tmp[x + 1u < gw ? x + 1u : gw - 1u];
+                r[x] = (u16)((a + 2u * tmp[x] + c + 2u) >> 2);
+            }
+        }
+    }
+    for (u32 x = 0u; x < gw; ++x) {
+        for (u32 p = 0u; p < passes; ++p) {
+            for (u32 y = 0u; y < gh; ++y) tmp[y] = g[y * gw + x];
+            for (u32 y = 0u; y < gh; ++y) {
+                u32 a = tmp[y ? y - 1u : 0u], c = tmp[y + 1u < gh ? y + 1u : gh - 1u];
+                g[y * gw + x] = (u16)((a + 2u * tmp[y] + c + 2u) >> 2);
+            }
+        }
+    }
+}
+
+static u32 soft_coord(u32 v, u32 lb, u32 gn)
+{
+    s32 c = (s32)((((2u * v + 1u) << 7) >> lb)) - 128;
+    if (c < 0) c = 0;
+    u32 i = (u32)c >> 8, f = (u32)c & 255u;
+    if (i >= gn - 1u) { i = gn - 1u; f = 0u; }
+    return i | (f << 16);
+}
+
+static void soft_rowv(const u16 *g, u32 gw, u32 gh, u32 lb, u32 y, u16 *rv)
+{
+    u32 c = soft_coord(y, lb, gh), i = c & 0xFFFFu, f = c >> 16, j = i + 1u < gh ? i + 1u : gh - 1u;
+    const u16 *a = g + i * gw, *b = g + j * gw;
+    for (u32 x = 0u; x < gw; ++x) rv[x] = (u16)((a[x] * (256u - f) + b[x] * f) >> 8);
+}
+
+static inline __attribute__((always_inline)) void soft_run(u8 *p, u32 cnt, s32 acc, s32 dacc, u32 mode, s32 k)
+{
+    if (mode == 1u) {
+        for (u32 t = 0u; t < cnt; ++t, acc += dacc) {
+            s32 y = p[t], G = acc >> 8;
+            y += (k * (G - 16 * y) + 2048) >> 12;
+            p[t] = (u8)(y < 0 ? 0 : y > 255 ? 255 : y);
+        }
+    } else {
+        for (u32 t = 0u; t < cnt; ++t, acc += dacc) {
+            s32 y = p[t], G = acc >> 8;
+            y += (k * G * (255 - y)) >> 20;
+            p[t] = (u8)(y > 255 ? 255 : y);
+        }
+    }
+}
+
+static void soft_row(u8 *row, u32 W, const u16 *rv, const u32 *xt, u32 gw, u32 mode, u32 k, u32 lb)
+{
+    u32 st = 256u >> lb, sh = 8u - lb, x = 0u;
+    while (x < W) {
+        u32 c = xt[x], i = c & 0xFFFFu, f = c >> 16, j = i + 1u < gw ? i + 1u : gw - 1u;
+        s32 a = rv[i], d = (s32)rv[j] - a;
+        u32 cnt;
+        if (i + 1u >= gw) { cnt = W - x; d = 0; }
+        else if (!f && (x + 1u >= W || xt[x + 1u] == c)) {
+            cnt = 1u;
+            while (x + cnt < W && xt[x + cnt] == c) ++cnt;
+            d = 0;
+        } else {
+            cnt = (256u - f + st - 1u) >> sh;
+            if (cnt > W - x) cnt = W - x;
+        }
+        soft_run(row + x, cnt, a * 256 + d * (s32)f + 128, d * (s32)st, mode, (s32)k);
+        x += cnt;
+    }
+}
+
+static u32 soft_k(u32 style, u32 level)
+{
+    if (style == 1u) {
+        if (level == 0u) return 51u;
+        if (level == 1u) return 90u;
+        return 128u;
+    }
+    if (level == 0u) return 96u;
+    if (level == 1u) return 160u;
+    return 224u;
+}
+
+static void soft_layout(u8 *m, soft_ctx *x)
+{
+    x->grid = (u16 *)m;
+    x->acc = (u32 *)(m + SOFT_GRID_MAX * 2u);
+    x->tmp = (u16 *)(x->acc + SOFT_SIDE_MAX);
+    x->rv = x->tmp + SOFT_SIDE_MAX;
+    x->xt = (u32 *)(x->rv + SOFT_SIDE_MAX);
+    x->row = (u8 *)(((u32)(x->xt + SOFT_W_MAX) + 31u) & ~31u);
+}
+
+static u32 apply_soft(u8 *mem, u32 yb, u32 pitch, u32 W, u32 H, u32 style, u32 level, u32 cached)
+{
+    if (W > SOFT_W_MAX || !W || !H) return 0u;
+    soft_ctx x;
+    soft_layout(mem, &x);
+    soft_plan(W, &x.lb, &x.passes, &x.s, &x.n);
+    u32 B = 1u << x.lb;
+    x.gw = (W + B - 1u) >> x.lb;
+    x.gh = (H + B - 1u) >> x.lb;
+    if (x.gw > SOFT_SIDE_MAX || x.gh > SOFT_SIDE_MAX || x.gw * x.gh > SOFT_GRID_MAX) return 0u;
+    x.mode = style;
+    x.k = soft_k(style, level);
+    u32 words = ((W + 3u) & ~3u) >> 2;
+    u32 row_bytes = words << 2;
+    u32 yield_en = H >= 512u;
+    u32 rows_seen = 0u;
+
+    for (u32 g = 0u; g < x.gw; ++g) x.acc[g] = 0u;
+    for (u32 gy = 0u; gy < x.gh; ++gy) {
+        for (u32 j = 0u; j < x.n; ++j) {
+            u32 y = (gy << x.lb) + (x.s >> 1) + j * x.s;
+            if (y >= H) y = H - 1u;
+            u8 *plane_row = (u8 *)(yb + y * pitch);
+            if (cached) CACHE_CLEAN_INVALIDATE(plane_row, row_bytes);
+            copy_words_in((u32 *)x.row, (const volatile u32 *)plane_row, words);
+            soft_acc(x.acc, x.row, W, x.lb, x.s, x.n, x.mode == 2u);
+            if (yield_en && (++rows_seen & 31u) == 0u) RTOS_SLEEP(1u);
+        }
+        soft_cell(x.acc, x.grid + gy * x.gw, x.gw, x.n);
+    }
+
+    soft_blur(x.grid, x.gw, x.gh, x.passes, x.tmp);
+    for (u32 col = 0u; col < W; ++col) x.xt[col] = soft_coord(col, x.lb, x.gw);
+
+    for (u32 y = 0u; y < H; ++y) {
+        u8 *plane_row = (u8 *)(yb + y * pitch);
+        if (cached) CACHE_CLEAN_INVALIDATE(plane_row, row_bytes);
+        copy_words_in((u32 *)x.row, (const volatile u32 *)plane_row, words);
+        soft_rowv(x.grid, x.gw, x.gh, x.lb, y, x.rv);
+        soft_row(x.row, W, x.rv, x.xt, x.gw, x.mode, x.k, x.lb);
+        copy_words_out((volatile u32 *)plane_row, (const u32 *)x.row, words);
+        if (cached) CACHE_CLEAN(plane_row, row_bytes);
+        if (yield_en && (y & 31u) == 31u) RTOS_SLEEP(1u);
+    }
+    __asm__ volatile ("dsb sy" ::: "memory");
+    return 1u;
+}
+
+__attribute__((section(".text.entry"))) u32 soft_focus(const struct call *c)
+{
+    u32 *st = c->state;
+    u32 style = st[ST_STYLE];
+    if (style < 1u || style > 2u) return 0u;
+    u32 level = st[ST_LEVEL];
+    if (level > 2u) level = 1u;
+    const u8 *info = *(const u8 *const *)(c->ctx + INFO_FIELD);
+    if (!info) return 0u;
+    u32 kind = info[KIND_OFFSET], site = c->site, preview = 0u, secondary_full = 0u;
+    if (site == SITE_MAIN) {
+        if (kind != KIND_JPEG && kind != KIND_RAW_JPEG) return 0u;
+    } else if (site == SITE_SECOND) {
+        if (kind == KIND_RAW_JPEG) {
+            u32 second_p = *(const u32 *)(c->ctx + SECOND_PLANE_FIELD);
+            u32 main_p = *(const u32 *)(c->ctx + MAIN_PLANE_FIELD);
+            if (!second_p || second_p == main_p) return 0u;
+            secondary_full = 1u;
+        } else if (kind != KIND_RAW) {
+            return 0u;
+        }
+    } else if (site == SITE_PREV_A) {
+        if (kind != KIND_JPEG && kind != KIND_RAW_JPEG) return 0u;
+        preview = 1u;
+    } else if (site == SITE_PREV_B || site == SITE_PREV_C) {
+        if (kind != KIND_JPEG && kind != KIND_RAW_JPEG && kind != KIND_RAW) return 0u;
+        if (kind == KIND_RAW_JPEG) {
+            const u8 *out = *(const u8 *const *)(c->ctx + OUT_BLOCK_FIELD);
+            u32 done_off = (site == SITE_PREV_B) ? PREV_B_DONE_OFFSET : PREV_C_DONE_OFFSET;
+            if (out && *(const u32 *)(out + done_off)) return 0u;
+        }
+        preview = 1u;
+    } else {
+        return 0u;
+    }
+
+    u32 begin = MS_CLOCK;
+    st[ST_CALLS] += 1u;
+    const volatile u8 *d = (const volatile u8 *)c->args[0];
+    u32 result = R_DESCRIPTOR, par = 0u;
+    if (d) {
+        u32 format = d[0];
+        u32 pitch = d[2] | ((u32)d[3] << 8);
+        u32 width = d[10] | ((u32)d[11] << 8);
+        u32 rows = d[12] | ((u32)d[13] << 8);
+        u32 yb = d[20] | ((u32)d[21] << 8) | ((u32)d[22] << 16) | ((u32)d[23] << 24);
+        u32 cb = d[24] | ((u32)d[25] << 8) | ((u32)d[26] << 16) | ((u32)d[27] << 24);
+        u32 end = yb + (rows - 1u) * pitch + width;
+        if (!preview && !secondary_full) {
+            st[ST_SIZE] = width | (rows << 16);
+            st[ST_SITE] = site;
+        }
+        if ((format == 1u || format == 2u) && width >= 16u && rows >= 8u &&
+            width <= SOFT_W_MAX && rows <= 8192u && pitch >= width && yb &&
+            !((yb | pitch | width) & 3u) && end > yb && !(cb > yb && end > cb)) {
+            u32 pages = check_pages(yb, end, &par);
+            if (!pages) {
+                result = R_MODE;
+            } else if (pages == 0x100u) {
+                result = R_TRANSLATION;
+            } else if (pages == 0x200u) {
+                result = R_MEMORY;
+            } else {
+                u32 *wrap = (u32 *)0;
+                u32 pool_idx = 0u;
+                u8 *mem = pool_acquire(SOFT_MEM, &wrap, &pool_idx);
+                if (!mem) {
+                    result = R_POOL;
+                } else {
+                    if (apply_soft(mem, yb, pitch, width, rows, style, level, pages == 2u))
+                        result = R_OK;
+                    POOL_FREE(wrap, pool_idx);
+                }
+            }
+        }
+    }
+    if (!preview && !secondary_full) {
+        st[ST_PAR] = par;
+        st[ST_CODE] = result;
+        if (result == R_OK) {
+            st[ST_MS] = MS_CLOCK - begin;
+            st[ST_COUNT] += 1u;
+        }
+    }
+    return result;
+}

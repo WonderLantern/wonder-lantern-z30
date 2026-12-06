@@ -91,6 +91,8 @@ EXTENSIONS = (
          slot=BLOCKS['imenu2'][0], placeholder=0x21),
     dict(key='plut', code=0x52, label='Photo LUT', slot=BLOCKS['imenu3'][0], placeholder=0x09),
     dict(key='stamp', code=0x53, label='Date stamp', slot=BLOCKS['imenu4'][0], placeholder=0x1A),
+    dict(key='soft', code=0x54, label='Soft focus', slot=BLOCKS['soft_root'][0], placeholder=0x06),
+    dict(key='skin', code=0x55, label='Skin softening', slot=BLOCKS['skin_root'][0], placeholder=0x04),
 )
 FIRST_EXTENSION = 0x50
 NO_ROW = 0x2548                         # lookup "no list row" (movie half)
@@ -143,10 +145,16 @@ BORROWS = dict(
                images=('0', '1', '2')),
     plut=dict(carrier=0x09, kind=0x35, setting=0x1126, index=0x23, vkey=0xFE04,   # electronic front-curtain shutter
               images=('0', '1', '2', '3', '4')),
+    soft=dict(carrier=0x06, kind=0x16, setting=0x527, index=0x0B, vkey=0xFE05,   # long exposure NR
+              images=('0', '1', '2', '3', '4', '5', '6')),
+    skin=dict(carrier=0x04, kind=0x3C, setting=0x147F, index=0x28, vkey=0xFE06,  # unused carrier (P1=0, P2=0)
+              images=('0', '1', '2', '3')),
 )
 # Items changed in place by OK and the dials (the date stamp opens its borrowed sub-page).
-STEPPED = ('aspect', 'grain', 'plut')
+STEPPED = ('aspect', 'grain', 'plut', 'soft', 'skin')
 GRAIN_STYLES = 3                              # host/film_grain.py STYLES: OFF, FUJI400, HP5
+SOFT_MODES = 7                                # 0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S
+SKIN_LEVELS = 4                               # 0 OFF, 1 Low, 2 Mid, 3 Strong
 from ...host.photo_lut import SLOTS as _PLUT_SLOTS
 LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LUT 01..16
 # The live view re-derives its pipeline tables when the picture settings change: the frame
@@ -236,8 +244,8 @@ PAGE, CODES, TITLE_KIND, STAMP_LAST, LENT, OVERRIDES, BADGE = 0, 4, 16, 20, 24, 
 STATE_BYTES = 44
 SUCCESS = 0x04370080
 STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
-SIZES = dict(imenu_get=128, imenu_build=80, imenu_lookup=64, imenu_labels=384,
-             imenu_choose_ext=128, imenu_ok=768, imenu_ok_stock=32, imenu_setting_get=384, imenu_setting_set=640, imenu_lend=1280, imenu_draw=320, imenu_repoint=64, imenu_cell_step=640, imenu_dial0=96, imenu_dial1=96, imenu_dial2=96, imenu_dial3=96, imenu_f1_icons=64, imenu_f1_title=256, imenu_f1_mark=64,
+SIZES = dict(imenu_get=128, imenu_build=80, imenu_lookup=64, imenu_labels=512,
+             imenu_choose_ext=128, imenu_ok=896, imenu_ok_stock=32, imenu_setting_get=640, imenu_setting_set=1024, imenu_lend=2048, imenu_draw=448, imenu_repoint=64, imenu_cell_step=1024, imenu_dial0=96, imenu_dial1=96, imenu_dial2=96, imenu_dial3=96, imenu_f1_icons=64, imenu_f1_title=256, imenu_f1_mark=64,
              imenu_up_stock=32, imenu_down_stock=32, imenu_up=384, imenu_down=384,
              imenu_f1_up=160, imenu_f1_down=160, imenu_choose=320,
              imenu_avail=128, imenu_avail_stock=32, imenu_left=320, imenu_right=320,
@@ -259,8 +267,8 @@ def stock_defaults(im):
 
 
 def page2_defaults(im):
-    """The first 12 list items (list order) that are not on the stock default page."""
-    taken = set(stock_defaults(im))
+    """The first 12 list items (list order) not on stock page 1 and not borrowed as extension carriers."""
+    taken = set(stock_defaults(im)) | {b['carrier'] for b in BORROWS.values()}
     return [code for _, code in LIST if code not in taken][:SLOTS]
 
 
@@ -421,7 +429,8 @@ def add(plan):
     # item's sub-page descriptor (a copy bound to its virtual key), its title entry and its
     # cell images while page 2 shows it (and no real carrier cell).
     providers = dict(stamp=plan.features.get('date_stamp_control'), aspect=plan.features.get('aspect_profiles'),
-                     grain=plan.features.get('film_grain_control'), plut=plan.features.get('photo_lut_control'))
+                     grain=plan.features.get('film_grain_control'), plut=plan.features.get('photo_lut_control'),
+                     soft=plan.features.get('soft_focus_control'), skin=plan.features.get('skin_soften_control'))
     borrows = []
     scatter = im.read(SCATTER_RAM, SCATTER_BYTES)
     for bit, item in enumerate(item for item in items if item['key'] in BORROWS and providers[item['key']]):
@@ -667,8 +676,21 @@ def add(plan):
             p_plain:adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{LUT_SLOTS - 1};cmp r0,#{LUT_SLOTS - 1};it gt;movgt r0,#0;
             p_sel:str r0,[sp,#8];{n(f_['plut_select'])}cmp r0,#0;beq p_done;''' + (
             f"{picker_on('p_changed')}ldr r0,[sp,#8];{core(ENTRY_PICKER)}" if picker else '') + 'p_changed:movs r0,#1;p_done:',
+        # Soft focus: 0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S.
+        soft=lambda f_: f'''ldr r0,[r5];ldr r1,[r5,#8];cmp r1,#2;it hi;movhi r1,#1;
+            cmp r0,#0;beq sf_cur;cmp r0,#1;ite eq;addeq r0,r1,#1;addne r0,r1,#4;
+            sf_cur:adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{SOFT_MODES - 1};
+            cmp r0,#{SOFT_MODES - 1};it gt;movgt r0,#0;
+            cmp r0,#0;beq sf_off;cmp r0,#3;bhi sf_blk;
+            movs r1,#1;subs r2,r0,#1;b sf_st;
+            sf_blk:movs r1,#2;subs r2,r0,#4;b sf_st;
+            sf_off:movs r1,#0;ldr r2,[r5,#8];
+            sf_st:str r1,[r5];str r2,[r5,#8];dmb ish;{n(f_['soft_save'])}movs r0,#1;''',
+        # Portrait skin softening: 0 OFF, 1 Low, 2 Mid, 3 Strong.
+        skin=lambda f_: f'''ldr r0,[r5];adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{SKIN_LEVELS - 1};
+            cmp r0,#{SKIN_LEVELS - 1};it gt;movgt r0,#0;str r0,[r5];dmb ish;{n(f_['skin_save'])}movs r0,#1;''',
     )
-    getters = dict(aspect='aspect_get', grain='grain_get', plut='plut_get')
+    getters = dict(aspect='aspect_get', grain='grain_get', plut='plut_get', soft='soft_get', skin='skin_get')
     if stepped:
         dispatch = ''.join(f"cmp r4,#{b['code']};beq i_{b['key']};" for b in stepped)
         bodies = ''.join(f'''i_{b['key']}:movs r0,#1;str r0,[sp];{n(ensure)}{n(fns[b['key']][getters[b['key']]])}cmp r0,#0;beq done;mov r5,r0;
@@ -749,6 +771,31 @@ def add(plan):
             g_plut_got:pop {{r4,pc}};g_plut:'''
         set_cases += f'''movw r12,#{by_key['plut']['vkey']};cmp r2,r12;bne s_plut;
             push {{r4,lr}};mov r4,r1;{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}movs r0,#1;pop {{r4,pc}};s_plut:'''
+    if 'soft' in by_key:
+        # Combined soft mode (0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S).
+        get_cases += f'''movw r12,#{by_key['soft']['vkey']};cmp r0,r12;bne g_soft;
+            push {{r4,lr}};{n(fns['soft']['soft_get'])}cmp r0,#0;beq g_soft_got;
+            ldr r1,[r0];ldr r2,[r0,#8];cmp r2,#2;it hi;movhi r2,#1;
+            movs r0,#0;cmp r1,#1;it eq;addeq r0,r2,#1;cmp r1,#2;it eq;addeq r0,r2,#4;
+            g_soft_got:pop {{r4,pc}};g_soft:'''
+        set_cases += f'''movw r12,#{by_key['soft']['vkey']};cmp r2,r12;bne s_soft;
+            push {{r4-r6,lr}};mov r6,r1;cmp r6,#{SOFT_MODES - 1};bhi s_soft_done;{n(ensure)}{n(fns['soft']['soft_get'])}
+            cmp r0,#0;beq s_soft_done;
+            cmp r6,#0;beq s_sf_off;cmp r6,#3;bhi s_sf_blk;
+            movs r1,#1;subs r2,r6,#1;b s_sf_st;
+            s_sf_blk:movs r1,#2;subs r2,r6,#4;b s_sf_st;
+            s_sf_off:movs r1,#0;ldr r2,[r0,#8];
+            s_sf_st:str r1,[r0];str r2,[r0,#8];dmb ish;{n(fns['soft']['soft_save'])}
+            s_soft_done:movs r0,#1;pop {{r4-r6,pc}};s_soft:'''
+    if 'skin' in by_key:
+        # Skin softening level (0 OFF, 1 Low, 2 Mid, 3 Strong).
+        get_cases += f'''movw r12,#{by_key['skin']['vkey']};cmp r0,r12;bne g_skin;
+            push {{r4,lr}};{n(fns['skin']['skin_get'])}cmp r0,#0;beq g_skin_got;ldr r0,[r0];
+            g_skin_got:pop {{r4,pc}};g_skin:'''
+        set_cases += f'''movw r12,#{by_key['skin']['vkey']};cmp r2,r12;bne s_skin;
+            push {{r4-r6,lr}};mov r6,r1;cmp r6,#{SKIN_LEVELS - 1};bhi s_skin_done;{n(ensure)}{n(fns['skin']['skin_get'])}
+            cmp r0,#0;beq s_skin_done;str r6,[r0];dmb ish;{n(fns['skin']['skin_save'])}
+            s_skin_done:movs r0,#1;pop {{r4-r6,pc}};s_skin:'''
     codes['imenu_setting_get'] = f'''{get_cases}push {{r4,lr}};mov r4,r0;{n(SETTING_GET_CHECK)}cmp r0,#0;{back(SETTING_GET[0] + 10)}'''
     codes['imenu_setting_set'] = f'''uxth r2,r0;{set_cases}push.w {{r4-r8,lr}};movs r7,#0;mov r5,r0;uxth r0,r0;{back(SETTING_SET[0] + 10)}'''
     codes['imenu_ok_stock'] = f'''push.w {{r1-r9,lr}};{n(CURRENT)}mov r5,r0;{back(OK[0] + 10)}'''

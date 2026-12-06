@@ -13,8 +13,8 @@ them with 8-bit immediates.
 SLOT_COUNT = 256
 STOCK_SLOTS = frozenset((*range(14), *range(20, 25), 26, 30, 31, 40, 59, 70, *range(72, 75), 77,
                          *range(79, 83), *range(84, 90), *range(100, 115), 177, *range(190, 200), 215))
-BLOCKS = dict(sound_group=(117, 1), zebra=(118, 8), stamp=(126, 19), sound=(145, 28),
-              nef=(178, 9), modules=(216, 8), video=(224, 11), aspect=(235, 17), portrait=(200, 11), gyro=(41, 13), trk3d=(60, 9), afcol=(32, 7),
+BLOCKS = dict(sound_group=(117, 1), zebra=(118, 7), stamp=(126, 19), sound=(145, 28),
+              nef=(178, 9), modules=(216, 8), video=(224, 11), aspect=(235, 17), portrait=(200, 11), gyro=(41, 13), trk3d=(60, 7), afcol=(32, 7),
               grain=(90, 9), plut=(54, 5), plut_st=(14, 2),
               # Experimental Fn zebra key page (fn_zebra): no free run of 9 is left, so its
               # labels, marks, title/root and current value take four small free runs.
@@ -29,7 +29,13 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 8), stamp=(126, 19), sound=(145,
               # whenever one of these pages opens (256..299 are all taken).
               level_root=(71, 1), level_value=(78, 1),
               # ISO double press (v100, photo/iso_double_click_ui.py): the same way.
-              isodbl_root=(83, 1), isodbl_value=(116, 1))
+              isodbl_root=(83, 1), isodbl_value=(116, 1),
+              # Soft focus (photo/soft_focus_ui.py): root + current value, shares aftrk choice slots.
+              soft_root=(99, 1), soft_value=(189, 1),
+              # Portrait skin softening (photo/skin_soften_ui.py): root + current value, shares flock choice slots.
+              skin_root=(125, 1), skin_value=(67, 1),
+              # Image effects category title (menu/framework.py).
+              category_effects=(68, 1))
 _owned = [slot for base, size in BLOCKS.values() for slot in range(base, base + size)]
 if len(set(_owned)) != len(_owned) or max(_owned) >= SLOT_COUNT or STOCK_SLOTS.intersection(_owned):
     raise ValueError('Text slot blocks overlap each other or stock text')
@@ -76,3 +82,10 @@ def page_slots(name, rows):
 def shared_choice():
     base = HIGH_BLOCKS['aftrk'][0]
     return base, base + 2, base + 4
+
+
+# Choice pages with 3..6 rows without a block of their own (e.g. skin softening) borrow the
+# title, labels and marks of the Focus limit page (flock): both pages rewrite them on open.
+def shared_choice_multi():
+    base = HIGH_BLOCKS['flock'][0]
+    return base, base + 3, base + 9

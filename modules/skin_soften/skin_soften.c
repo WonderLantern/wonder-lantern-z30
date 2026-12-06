@@ -1,0 +1,618 @@
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ *
+ * Portrait skin softening (F5) on the luma plane before the stock JPEG encoder
+ * (Z30 C1.20).
+ *
+ * Algorithm ported bit-for-bit from WonderLantern Z5 skin_softening/f5_core.h
+ * (B84). Reads human face boxes from Z30's AF subject table 0xC259EF18 (with
+ * detection-hook latch fallback in state), applies 4x4 edge-preserving
+ * smoothing + feathered ellipse + pixel gradient gate on each face region.
+ * Host reference: z30_extensions.host.skin_soften.skin_soften_plane.
+ */
+
+typedef unsigned int u32;
+typedef int s32;
+typedef unsigned short u16;
+typedef short s16;
+typedef unsigned char u8;
+
+struct call {
+    const u32 *args;   /* stock encode argument block; args[0] = image descriptor */
+    const u8 *ctx;     /* capture context (r4) */
+    u32 site;          /* return address of the encode call (site + 5) */
+    u32 *state;        /* this page's words in the extension menu state */
+};
+
+/* State words (features/photo/skin_soften_ui.py lays them out; 160 bytes = 40 words). */
+enum {
+    ST_LEVEL = 0,       /* 0 OFF, 1 Low, 2 Mid, 3 Strong */
+    ST_FD = 1,          /* settings fd */
+    ST_UNUSED = 2,      /* reserved for settings_code enabled_offset */
+    ST_CODE = 3,        /* last result code */
+    ST_MS = 4,          /* last duration ms */
+    ST_COUNT = 5,       /* applied shots count */
+    ST_PAR = 6,         /* first page PAR */
+    ST_CALLS = 7,       /* total capture calls */
+    ST_SIZE = 8,        /* W | (H << 16) */
+    ST_FACES = 9,       /* last faces softened */
+    ST_CHANGED = 10,    /* last changed pixels */
+    ST_SITE = 11,       /* last main site */
+    /* Live detection latch written by skin_latch at 0x101944B0 */
+    ST_LATCH_MS = 12,
+    ST_LATCH_GRID = 13, /* gw | (gh << 16) */
+    ST_LATCH_CNT = 14,
+    ST_LATCH_BOX = 15,  /* 8 words: 4 faces x {cx | cy<<16, fw | fh<<16} (words 15..22) */
+    /* Shot cache written by SITE_MAIN for matching previews */
+    ST_SHOT_INFO = 24,  /* info pointer of last softened main shot */
+    ST_SHOT_DIM = 25,   /* main W | (H << 16) */
+    ST_SHOT_GRID = 26,  /* gw | (gh << 16) */
+    ST_SHOT_CNT = 27,   /* face count (1..4) */
+    ST_SHOT_BOX = 28,   /* 8 words: 4 faces x {cx | cy<<16, fw | fh<<16} (words 28..35) */
+    ST_WORDS = 40
+};
+
+enum {
+    R_OK = 1, R_POOL = 2, R_DESCRIPTOR = 3, R_MODE = 4,
+    R_TRANSLATION = 5, R_MEMORY = 6, R_NO_FACE = 7, R_RATIO = 8
+};
+
+#define SITE_MAIN    0x100A619Du
+#define SITE_SECOND  0x100A6309u
+#define SITE_PREV_A  0x100A6545u
+#define SITE_PREV_B  0x100A66B3u
+#define SITE_PREV_C  0x100A684Fu
+
+#define INFO_FIELD         0x3A4u
+#define MAIN_PLANE_FIELD   0x30Cu
+#define SECOND_PLANE_FIELD 0x310u
+#define OUT_BLOCK_FIELD    0x320u
+#define PREV_B_DONE_OFFSET 0x14u
+#define PREV_C_DONE_OFFSET 0x18u
+#define KIND_OFFSET        0x228u
+#define KIND_RAW_JPEG 0u
+#define KIND_RAW      1u
+#define KIND_JPEG     3u
+
+/* Z30 AF subject list (verified in 0x10073C76 and 3d-tracking boxes.py). */
+#define AF_SUBJECTS        0xC259EF18u
+#define AF_GRID_W_OFF      0x0Au
+#define AF_GRID_H_OFF      0x0Cu
+#define AF_COUNT_OFF       0x38u
+#define AF_ENTRIES_OFF     0x3Cu
+#define AF_ENTRY_STRIDE    0x40u
+#define AF_KIND_FACE       1u
+#define LATCH_MAX_AGE_MS   2000u
+
+#define MS_CLOCK               (*(volatile u32 *)0xC18EB098u)
+#define CACHE_CLEAN_INVALIDATE ((void (*)(void *, u32))0x10204B7Du)
+#define CACHE_CLEAN            ((void (*)(void *, u32))0x10204B0Du)
+
+/* Stock Z30 C1.20 image-pool manager. */
+#define POOL_INACTIVE ((u32 (*)(u32))0x100CC4F3u)
+#define POOL_ALLOC    ((u32 *(*)(u32, u32, u32))0x100CC513u)
+#define POOL_FREE     ((u32 (*)(u32 *, u32))0x100CC589u)
+#define POOL_AVAIL    ((u32 (*)(u32, u32))0x100CC63Du)
+#define POOL_DRAM_LO  0x8A600000u
+#define POOL_DRAM_HI  0xBF300000u
+
+#define F5_BLOCK      4
+#define F5_MAX_W      1024u
+#define F5_SCRATCH    0x4000u
+#define F5_HALO       16
+#define F5_MS_PER_MPX 474u
+#define F5_BUDGET     255000000u
+#define F5_MAX_FACES  4u
+#define F5_MOD3(j)    ((j) - 3u * (((j) * 43691u) >> 17))
+#define F5_DIV24(n)   (((u32)(n) * 43691u) >> 20)
+
+typedef struct { s32 x0, x1, y0, y1, s, u0, t, v0; } f5_ell;
+typedef struct { u32 left, top, w, h, scale, cost; f5_ell e; } f5_pick_t;
+
+typedef struct {
+    volatile u8 *img;
+    u32 pitch, w, h, sw, sh, cw, fw, passes, thr, no;
+    u8 *orig, *stage[3], *raw, *alpha, *grad;
+    s16 *delta;
+    s32 otag[9], stag[3][3], dtag[2], rtag[4];
+} f5_ctx;
+
+static inline u32 pool_candidate(u32 i)
+{
+    if (i == 0u) return 0x10u;
+    if (i == 1u) return 0x00u;
+    if (i == 2u) return 0x11u;
+    return 0x2Cu;
+}
+
+static u8 *pool_acquire(u32 bytes, u32 **out_wrapper, u32 *out_idx)
+{
+    for (u32 i = 0u; i < 4u; ++i) {
+        u32 idx = pool_candidate(i);
+        if (POOL_INACTIVE(idx) != 0u) continue;
+        if (POOL_AVAIL(idx, bytes) == 0u) continue;
+        u32 *wrap = POOL_ALLOC(0u, idx, bytes);
+        if (!wrap) continue;
+        u32 *desc = (u32 *)wrap[1];
+        if (!desc) { POOL_FREE(wrap, idx); continue; }
+        u32 base = desc[0], sz = desc[1];
+        if (base < POOL_DRAM_LO || base >= POOL_DRAM_HI || sz < bytes || base + bytes > POOL_DRAM_HI) {
+            POOL_FREE(wrap, idx);
+            continue;
+        }
+        *out_wrapper = wrap;
+        *out_idx = idx;
+        return (u8 *)base;
+    }
+    return (u8 *)0;
+}
+
+static u32 translate(u32 va)
+{
+    u32 cpsr, par = va;
+    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr));
+    __asm__ volatile ("cpsid i" ::: "memory");
+    __asm__ volatile ("mcr p15, 0, %0, c7, c8, 1\n\tisb\n\tmrc p15, 0, %0, c7, c4, 0" : "+r"(par) :: "memory");
+    if (!(cpsr & 0x80u))
+        __asm__ volatile ("cpsie i" ::: "memory");
+    return par;
+}
+
+static u32 check_pages(u32 begin, u32 end, u32 *first)
+{
+    u32 cpsr, sctlr, ttbcr, kind = 1u;
+    __asm__ volatile ("mrs %0, cpsr" : "=r"(cpsr));
+    if ((cpsr & 31u) != 0x13u && (cpsr & 31u) != 0x1Fu)
+        return 0u;
+    __asm__ volatile ("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+    __asm__ volatile ("mrc p15, 0, %0, c2, c0, 2" : "=r"(ttbcr));
+    if (!(sctlr & 1u) || (ttbcr & 0x80000000u))
+        return 0u;
+    u32 va = begin & ~0xFFFu;
+    while (va < end) {
+        u32 par = translate(va);
+        if (va == (begin & ~0xFFFu))
+            *first = par;
+        u32 pa = (par & 2u) ? (par & 0xFF000000u) | (va & 0x00FFF000u) : par & 0xFFFFF000u;
+        if ((par & 1u) || pa != va)
+            return 0x100u;
+        u32 inner = (par >> 4) & 7u, outer = (par >> 2) & 3u;
+        if (inner == 1u || inner == 3u)
+            return 0x200u;
+        if (inner || outer)
+            kind = 2u;
+        if (par & 2u)
+            va = (va & 0xFF000000u) + 0x01000000u;
+        else
+            va += 0x1000u;
+    }
+    return kind;
+}
+
+static u32 f5_div(u32 n, u32 d)
+{
+    u32 q = 0u, rem = 0u;
+    for (s32 i = 31; i >= 0; --i) {
+        rem = (rem << 1) | ((n >> i) & 1u);
+        if (rem >= d) { rem -= d; q |= 1u << i; }
+    }
+    return q;
+}
+
+static u32 f5_same_ratio(u32 w, u32 h, u32 other_w, u32 other_h)
+{
+    u32 a = w * other_h, b = h * other_w;
+    return 50u * (a > b ? a - b : b - a) < b;
+}
+
+static u32 f5_scratch_bytes(u32 w, u32 passes)
+{
+    u32 cw = (((w + 3u) >> 2) + 3u) & ~3u, fw = (w + 3u) & ~3u;
+    return (2u * passes + 3u) * cw + passes * 3u * cw + 2u * 2u * cw + 4u * fw + fw + 3u * fw;
+}
+
+static u8 *f5_orig(f5_ctx *c, s32 j)
+{
+    u32 slot = (u32)j;
+    while (slot >= c->no) slot -= c->no;
+    u8 *row = c->orig + slot * c->cw;
+    if (c->otag[slot] != j) {
+        u32 y0 = (u32)j << 2;
+        for (u32 bx = 0u; bx < c->sw; ++bx) {
+            u32 sum = 0u;
+            for (u32 dy = 0u; dy < 4u; ++dy) {
+                u32 yy = y0 + dy < c->h ? y0 + dy : c->h - 1u;
+                u32 wd = ((const volatile u32 *)(c->img + yy * c->pitch))[bx];
+                sum += (wd & 255u) + ((wd >> 8) & 255u) + ((wd >> 16) & 255u) + (wd >> 24);
+            }
+            row[bx] = (u8)((sum + 8u) >> 4);
+        }
+        c->otag[slot] = j;
+    }
+    return row;
+}
+
+static u8 *f5_stage(f5_ctx *c, u32 s, s32 j);
+
+static u8 *f5_prev(f5_ctx *c, u32 s, s32 j)
+{
+    return s ? f5_stage(c, s, j) : f5_orig(c, j);
+}
+
+static u8 *f5_stage(f5_ctx *c, u32 s, s32 j)
+{
+    u32 slot = F5_MOD3((u32)j);
+    u8 *row = c->stage[s - 1u] + slot * c->cw;
+    if (c->stag[s - 1u][slot] != j) {
+        const u8 *top = f5_prev(c, s - 1u, j > 0 ? j - 1 : 0);
+        const u8 *mid = f5_prev(c, s - 1u, j);
+        const u8 *bot = f5_prev(c, s - 1u, j + 1 < (s32)c->sh ? j + 1 : (s32)c->sh - 1);
+        s32 thr = (s32)c->thr;
+        for (u32 x = 0u; x < c->sw; ++x) {
+            s32 m = mid[x], acc = 0, d;
+            s32 l = x ? mid[x - 1u] : mid[0], r = x + 1u < c->sw ? mid[x + 1u] : mid[c->sw - 1u];
+            d = top[x] - m; if (d <= thr && d >= -thr) acc += d;
+            d = bot[x] - m; if (d <= thr && d >= -thr) acc += d;
+            d = l - m;      if (d <= thr && d >= -thr) acc += d;
+            d = r - m;      if (d <= thr && d >= -thr) acc += d;
+            row[x] = (u8)(acc >= 0 ? m + ((acc + 2) >> 2) : m - ((2 - acc) >> 2));
+        }
+        c->stag[s - 1u][slot] = j;
+    }
+    return row;
+}
+
+static s16 *f5_delta(f5_ctx *c, s32 j)
+{
+    u32 slot = (u32)j & 1u;
+    s16 *row = c->delta + slot * c->cw;
+    if (c->dtag[slot] != j) {
+        const u8 *fin = f5_prev(c, c->passes, j);
+        const u8 *org = f5_orig(c, j);
+        for (u32 x = 0u; x < c->sw; ++x) row[x] = (s16)(fin[x] - org[x]);
+        c->dtag[slot] = j;
+    }
+    return row;
+}
+
+static u8 *f5_raw(f5_ctx *c, s32 j)
+{
+    u32 slot = (u32)j & 3u;
+    u8 *row = c->raw + slot * c->fw;
+    if (c->rtag[slot] != j) {
+        const volatile u32 *src = (const volatile u32 *)(c->img + (u32)j * c->pitch);
+        for (u32 x = 0u; x < c->w >> 2; ++x) ((u32 *)row)[x] = src[x];
+        c->rtag[slot] = j;
+    }
+    return row;
+}
+
+static u32 f5_alpha_row(f5_ctx *c, const f5_ell *e, s32 y)
+{
+    u32 any = 0u;
+    for (u32 x = 0u; x < c->w; ++x) c->alpha[x] = 0u;
+    if (y <= 0 || y + 1 >= (s32)c->h || y < e->y0 || y >= e->y1) return 0u;
+    s32 v = (e->v0 + (y - e->y0) * e->t) >> 12;
+    for (s32 x = e->x0; x < e->x1; ++x) {
+        if (x <= 0 || x + 1 >= (s32)c->w) continue;
+        s32 u = (e->u0 + (x - e->x0) * e->s) >> 12;
+        s32 r2 = (u * u + v * v) >> 12;
+        if (r2 < 4096) {
+            s32 a = ((4096 - r2) * 8000) >> 16;
+            if (a > 255) a = 255;
+            if (a) { c->alpha[x] = (u8)a; any = 1u; }
+        }
+    }
+    return any;
+}
+
+static u32 f5_region(volatile u8 *img, u32 pitch, u32 w, u32 h, const f5_ell *e,
+                     u32 passes, u32 thr, u32 k, u8 *scr)
+{
+    f5_ctx c;
+    u32 changed = 0u;
+    if (w < 4u || h < 4u || w > F5_MAX_W || ((w | pitch | (u32)img | (u32)scr) & 3u) ||
+        passes < 1u || passes > 3u || f5_scratch_bytes(w, passes) > F5_SCRATCH)
+        return 0u;
+    c.img = img; c.pitch = pitch; c.w = w; c.h = h; c.passes = passes; c.thr = thr;
+    c.sw = (w + 3u) >> 2; c.sh = (h + 3u) >> 2;
+    c.cw = (c.sw + 3u) & ~3u; c.fw = (w + 3u) & ~3u; c.no = 2u * passes + 3u;
+    u8 *p = scr;
+    c.orig = p; p += c.no * c.cw;
+    for (u32 s = 0u; s < 3u; ++s) { c.stage[s] = p; if (s < passes) p += 3u * c.cw; }
+    c.delta = (s16 *)p; p += 2u * 2u * c.cw;
+    c.raw = p; p += 4u * c.fw;
+    c.alpha = p; p += c.fw;
+    c.grad = p;
+    for (u32 i = 0u; i < 9u; ++i) c.otag[i] = -1;
+    for (u32 s = 0u; s < 3u; ++s) for (u32 i = 0u; i < 3u; ++i) c.stag[s][i] = -1;
+    c.dtag[0] = c.dtag[1] = -1;
+    for (u32 i = 0u; i < 4u; ++i) c.rtag[i] = -1;
+
+    for (s32 r = 0; r < (s32)h; ++r) {
+        s32 v = 2 * r + 1 - F5_BLOCK + 8, j = (v >> 3) - 1, fy = v & 7;
+        const s16 *a = f5_delta(&c, j > 0 ? j : 0);
+        const s16 *b = f5_delta(&c, j + 1 < (s32)c.sh ? j + 1 : (s32)c.sh - 1);
+        const u8 *row[4];
+        for (s32 i = 0; i < 4; ++i) {
+            s32 q = r - 1 + i;
+            row[i] = f5_raw(&c, q < 0 ? 0 : q >= (s32)h ? (s32)h - 1 : q);
+        }
+        if (!f5_alpha_row(&c, e, r)) continue;
+        for (u32 pair = 0u; pair < 3u; ++pair) {
+            const u8 *uu = row[pair], *vv = row[pair + 1u];
+            u8 *g = c.grad + pair * c.fw;
+            for (u32 x = 0u; x < w; ++x) {
+                s32 d = vv[x] - uu[x], n = x + 1u < w ? uu[x + 1u] - uu[x] : 0;
+                if (d < 0) d = -d;
+                if (n < 0) n = -n;
+                g[x] = (u8)(d > n ? d : n);
+            }
+        }
+        const u8 *cur = row[1];
+        volatile u8 *dst = img + (u32)r * pitch;
+        for (u32 x = 0u; x < w; ++x) {
+            s32 al = c.alpha[x];
+            if (!al) continue;
+            s32 edge = 0;
+            for (u32 pair = 0u; pair < 3u; ++pair) {
+                const u8 *g = c.grad + pair * c.fw;
+                s32 m = g[x];
+                if (x && g[x - 1u] > m) m = g[x - 1u];
+                if (x + 1u < w && g[x + 1u] > m) m = g[x + 1u];
+                if (m > edge) edge = m;
+            }
+            s32 gate = 44 - edge;
+            if (gate < 0) gate = 0;
+            if (gate > 24) gate = 24;
+            s32 op = (s32)F5_DIV24((u32)(al * gate + 12));
+            s32 q = 2 * (s32)x + 1 - F5_BLOCK + 8, bx = (q >> 3) - 1, fx = q & 7;
+            s32 lft = bx < 0 ? 0 : bx > (s32)c.sw - 1 ? (s32)c.sw - 1 : bx;
+            s32 rgt = bx + 1 < 0 ? 0 : bx + 1 > (s32)c.sw - 1 ? (s32)c.sw - 1 : bx + 1;
+            s32 ha = a[lft] * (8 - fx) + a[rgt] * fx;
+            s32 hb = b[lft] * (8 - fx) + b[rgt] * fx;
+            s32 lin = ha * (8 - fy) + hb * fy;
+            s32 res = lin >= 0 ? (lin + 32) >> 6 : -((32 - lin) >> 6);
+            s32 mag = res >= 0 ? res : -res;
+            s32 adj = (mag * op * (s32)k + 32768) >> 16;
+            if (res < 0) adj = -adj;
+            s32 out = cur[x] + adj;
+            if (out < 0) out = 0;
+            if (out > 255) out = 255;
+            if (out != cur[x]) { dst[x] = (u8)out; ++changed; }
+        }
+    }
+    return changed;
+}
+
+static u32 f5_pick(u32 W, u32 H, s32 x0, s32 x1, s32 y0, s32 y1, u32 budget, f5_pick_t *o)
+{
+    if (x0 < 0 || y0 < 0 || x1 <= x0 || y1 <= y0 || x1 > (s32)W || y1 > (s32)H || (W & 3u)) return 0u;
+    for (u32 scale = 100u; scale >= 75u; --scale) {
+        s32 bw = (s32)f5_div((u32)(x1 - x0) * scale, 100u);
+        s32 bh = (s32)f5_div((u32)(y1 - y0) * scale, 100u);
+        s32 x = (x0 + x1 - bw) >> 1, y = (y0 + y1 - bh) >> 1;
+        s32 left = x - F5_HALO > 0 ? (x - F5_HALO) & ~3 : 0;
+        s32 top = y - F5_HALO > 0 ? y - F5_HALO : 0;
+        s32 right = (x + bw + F5_HALO + 3) & ~3;
+        s32 bottom = y + bh + F5_HALO;
+        if (right > (s32)W) right = (s32)W;
+        if (bottom > (s32)H) bottom = (s32)H;
+        u32 w = (u32)(right - left), h = (u32)(bottom - top);
+        if (w > F5_MAX_W || w < 4u || h < 4u || bw < 4 || bh < 4) continue;
+        u32 cost = w * h * F5_MS_PER_MPX;
+        if (cost > budget) continue;
+        u32 s = f5_div(1u << 25, (u32)bw), t = f5_div(1u << 25, (u32)bh);
+        o->left = (u32)left; o->top = (u32)top; o->w = w; o->h = h; o->scale = scale; o->cost = cost;
+        o->e.x0 = x - left; o->e.x1 = x - left + bw; o->e.y0 = y - top; o->e.y1 = y - top + bh;
+        o->e.s = (s32)s; o->e.u0 = -(s32)(((u32)(bw - 1) * s) >> 1);
+        o->e.t = (s32)t; o->e.v0 = -(s32)(((u32)(bh - 1) * t) >> 1);
+        return 1u;
+    }
+    return 0u;
+}
+
+/* Read up to 4 human faces from Z30's AF subject table 0xC259EF18 into packed words. */
+static u32 read_live_faces(u32 *out_gw, u32 *out_gh, u32 *packed)
+{
+    const volatile u8 *tbl = (const volatile u8 *)AF_SUBJECTS;
+    u32 gw = *(const volatile u16 *)(tbl + AF_GRID_W_OFF);
+    u32 gh = *(const volatile u16 *)(tbl + AF_GRID_H_OFF);
+    u32 cnt = *(const volatile u32 *)(tbl + AF_COUNT_OFF);
+    if (!gw || !gh || gw > 4096u || gh > 4096u || !cnt || cnt > 16u) return 0u;
+    u32 n = 0u;
+    for (u32 i = 0u; i < cnt && n < F5_MAX_FACES; ++i) {
+        const volatile u8 *e = tbl + AF_ENTRIES_OFF + i * AF_ENTRY_STRIDE;
+        if (e[4] != AF_KIND_FACE) continue;
+        s32 cx = *(const volatile s16 *)(e + 6);
+        s32 cy = *(const volatile s16 *)(e + 8);
+        s32 fw = *(const volatile s16 *)(e + 10);
+        s32 fh = *(const volatile s16 *)(e + 12);
+        if (fw <= 0 || fh <= 0 || cx < 0 || cy < 0 || cx >= (s32)gw || cy >= (s32)gh) continue;
+        packed[2u * n] = ((u32)(u16)cx) | (((u32)(u16)cy) << 16);
+        packed[2u * n + 1u] = ((u32)(u16)fw) | (((u32)(u16)fh) << 16);
+        ++n;
+    }
+    if (n) { *out_gw = gw; *out_gh = gh; }
+    return n;
+}
+
+/* Map packed detector-grid faces to image coordinates [x0, x1, y0, y1]. */
+static u32 map_boxes(u32 gw, u32 gh, const u32 *packed, u32 cnt, u32 W, u32 H, s32 (*b)[4])
+{
+    u32 n = 0u;
+    if (cnt > F5_MAX_FACES) cnt = F5_MAX_FACES;
+    for (u32 i = 0u; i < cnt; ++i) {
+        u32 p = packed[2u * i], q = packed[2u * i + 1u];
+        s32 cx = (s16)(p & 0xFFFFu), cy = (s16)(p >> 16);
+        s32 fw = (s16)(q & 0xFFFFu), fh = (s16)(q >> 16);
+        if (fw <= 0 || fh <= 0 || cx < 0 || cy < 0 || cx >= (s32)gw || cy >= (s32)gh) continue;
+        s32 x0 = cx - (fw >> 1), y0 = cy - (fh >> 1), x1 = x0 + fw, y1 = y0 + fh;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > (s32)gw) x1 = (s32)gw;
+        if (y1 > (s32)gh) y1 = (s32)gh;
+        x0 = (s32)f5_div((u32)x0 * W, gw);
+        x1 = (s32)f5_div((u32)x1 * W + gw - 1u, gw);
+        y0 = (s32)f5_div((u32)y0 * H, gh);
+        y1 = (s32)f5_div((u32)y1 * H + gh - 1u, gh);
+        if (x1 > (s32)W) x1 = (s32)W;
+        if (y1 > (s32)H) y1 = (s32)H;
+        if (x1 - x0 < 4 || y1 - y0 < 4) continue;
+        b[n][0] = x0; b[n][1] = x1; b[n][2] = y0; b[n][3] = y1;
+        ++n;
+    }
+    return n;
+}
+
+static void cache_region(u32 base, u32 pitch, u32 w, u32 h, void (*fn)(void *, u32))
+{
+    for (u32 y = 0u; y < h; ++y)
+        fn((void *)(base + y * pitch), w);
+}
+
+__attribute__((section(".text.entry"))) u32 skin_soften(const struct call *c)
+{
+    u32 *st = c->state;
+    u32 level = st[ST_LEVEL];
+    if (level < 1u || level > 3u) return 0u;
+    const u8 *info = *(const u8 *const *)(c->ctx + INFO_FIELD);
+    if (!info) return 0u;
+    u32 kind = info[KIND_OFFSET], site = c->site, preview = 0u, secondary_full = 0u;
+    if (site == SITE_MAIN) {
+        if (kind != KIND_JPEG && kind != KIND_RAW_JPEG) return 0u;
+    } else if (site == SITE_SECOND) {
+        if (kind == KIND_RAW_JPEG) {
+            u32 second_p = *(const u32 *)(c->ctx + SECOND_PLANE_FIELD);
+            u32 main_p = *(const u32 *)(c->ctx + MAIN_PLANE_FIELD);
+            if (!second_p || second_p == main_p) return 0u;
+            secondary_full = 1u;
+        } else if (kind != KIND_RAW) {
+            return 0u;
+        }
+    } else if (site == SITE_PREV_A) {
+        if (kind != KIND_JPEG && kind != KIND_RAW_JPEG) return 0u;
+        preview = 1u;
+    } else if (site == SITE_PREV_B || site == SITE_PREV_C) {
+        if (kind != KIND_JPEG && kind != KIND_RAW_JPEG && kind != KIND_RAW) return 0u;
+        if (kind == KIND_RAW_JPEG) {
+            const u8 *out = *(const u8 *const *)(c->ctx + OUT_BLOCK_FIELD);
+            u32 done_off = (site == SITE_PREV_B) ? PREV_B_DONE_OFFSET : PREV_C_DONE_OFFSET;
+            if (out && *(const u32 *)(out + done_off)) return 0u;
+        }
+        preview = 1u;
+    } else {
+        return 0u;
+    }
+
+    u32 begin = MS_CLOCK;
+    st[ST_CALLS] += 1u;
+    const volatile u8 *d = (const volatile u8 *)c->args[0];
+    u32 result = R_DESCRIPTOR, par = 0u, done = 0u, changed = 0u;
+    if (d) {
+        u32 format = d[0];
+        u32 pitch = d[2] | ((u32)d[3] << 8);
+        u32 width = d[10] | ((u32)d[11] << 8);
+        u32 rows = d[12] | ((u32)d[13] << 8);
+        u32 yb = d[20] | ((u32)d[21] << 8) | ((u32)d[22] << 16) | ((u32)d[23] << 24);
+        u32 cb = d[24] | ((u32)d[25] << 8) | ((u32)d[26] << 16) | ((u32)d[27] << 24);
+        u32 end = yb + (rows - 1u) * pitch + width;
+        if (!preview && !secondary_full) {
+            st[ST_SIZE] = width | (rows << 16);
+            st[ST_SITE] = site;
+        }
+        if ((format == 1u || format == 2u) && width >= 16u && rows >= 8u &&
+            width <= 8192u && rows <= 8192u && pitch >= width && yb &&
+            !((yb | pitch | width) & 3u) && end > yb && !(cb > yb && end > cb)) {
+            u32 gw = 0u, gh = 0u, n_raw = 0u;
+            u32 packed[8];
+            if (preview || secondary_full) {
+                u32 main_dim = st[ST_SHOT_DIM];
+                if (st[ST_SHOT_INFO] == (u32)info && st[ST_SHOT_CNT] &&
+                    f5_same_ratio(width, rows, main_dim & 0xFFFFu, main_dim >> 16)) {
+                    gw = st[ST_SHOT_GRID] & 0xFFFFu;
+                    gh = st[ST_SHOT_GRID] >> 16;
+                    n_raw = st[ST_SHOT_CNT];
+                    for (u32 i = 0u; i < 8u; ++i) packed[i] = st[ST_SHOT_BOX + i];
+                }
+            } else {
+                n_raw = read_live_faces(&gw, &gh, packed);
+                if (!n_raw && st[ST_LATCH_CNT] && (begin - st[ST_LATCH_MS]) <= LATCH_MAX_AGE_MS) {
+                    gw = st[ST_LATCH_GRID] & 0xFFFFu;
+                    gh = st[ST_LATCH_GRID] >> 16;
+                    n_raw = st[ST_LATCH_CNT];
+                    for (u32 i = 0u; i < 8u; ++i) packed[i] = st[ST_LATCH_BOX + i];
+                }
+            }
+
+            if (!n_raw || !gw || !gh) {
+                result = R_NO_FACE;
+            } else if (!f5_same_ratio(width, rows, gw, gh)) {
+                result = R_RATIO;
+            } else {
+                s32 boxes[4][4];
+                u32 n_boxes = map_boxes(gw, gh, packed, n_raw, width, rows, boxes);
+                if (!n_boxes) {
+                    result = R_NO_FACE;
+                } else {
+                    u32 pages = check_pages(yb, end, &par);
+                    if (!pages) {
+                        result = R_MODE;
+                    } else if (pages == 0x100u) {
+                        result = R_TRANSLATION;
+                    } else if (pages == 0x200u) {
+                        result = R_MEMORY;
+                    } else {
+                        u32 *wrap = (u32 *)0;
+                        u32 pool_idx = 0u;
+                        u8 *scr = pool_acquire(F5_SCRATCH, &wrap, &pool_idx);
+                        if (!scr) {
+                            result = R_POOL;
+                        } else {
+                            u32 passes = level == 3u ? 3u : 2u;
+                            u32 thr = level == 1u ? 18u : level == 2u ? 23u : 27u;
+                            u32 k = level == 1u ? 160u : level == 2u ? 216u : 256u;
+                            u32 cached = pages == 2u;
+                            u32 budget = F5_BUDGET;
+                            result = R_NO_FACE;
+                            for (u32 i = 0u; i < n_boxes; ++i) {
+                                f5_pick_t pk;
+                                if (!f5_pick(width, rows, boxes[i][0], boxes[i][1],
+                                             boxes[i][2], boxes[i][3], budget, &pk))
+                                    continue;
+                                u32 base = yb + pk.top * pitch + pk.left;
+                                if (cached) cache_region(base, pitch, pk.w, pk.h, CACHE_CLEAN_INVALIDATE);
+                                changed += f5_region((volatile u8 *)base, pitch, pk.w, pk.h,
+                                                     &pk.e, passes, thr, k, scr);
+                                if (cached) cache_region(base, pitch, pk.w, pk.h, CACHE_CLEAN);
+                                budget -= pk.cost;
+                                ++done;
+                                result = R_OK;
+                            }
+                            __asm__ volatile ("dsb sy" ::: "memory");
+                            POOL_FREE(wrap, pool_idx);
+                            if (!preview && !secondary_full && done) {
+                                st[ST_SHOT_INFO] = (u32)info;
+                                st[ST_SHOT_DIM] = width | (rows << 16);
+                                st[ST_SHOT_GRID] = gw | (gh << 16);
+                                st[ST_SHOT_CNT] = n_raw;
+                                for (u32 i = 0u; i < 8u; ++i) st[ST_SHOT_BOX + i] = packed[i];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!preview && !secondary_full) {
+        st[ST_PAR] = par;
+        st[ST_CODE] = result;
+        st[ST_FACES] = done;
+        st[ST_CHANGED] = changed;
+        if (result == R_OK) {
+            st[ST_MS] = MS_CLOCK - begin;
+            st[ST_COUNT] += 1u;
+        }
+    }
+    return result;
+}

@@ -129,7 +129,7 @@ R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
 
 CORE_BYTES = 10240
-GATE_BYTES = 192
+GATE_BYTES = 256
 TEARDOWN_GATE_BYTES = 160
 MIPU_HOOK_BYTES = 2560
 
@@ -1240,11 +1240,14 @@ def _hook_asm(get, state_offset):
     )
 
 
-def _gate_asm(hook):
+def _gate_asm(hooks):
+    if isinstance(hooks, int):
+        hooks = (hooks,)
     sites = ''.join(c('r1', site + 5) + 'cmp r5,r1;beq gate_hit;' for site in date_stamp.CALL_SITES)
+    calls = ''.join(f'ldr r0,[sp];mov r1,r4;mov r2,r5;{n(h)}' for h in hooks)
     return (
         f'push {{r0-r3,r5,lr}};mov r5,lr;{sites}b gate_out;'
-        f'gate_hit:ldr r0,[sp];mov r1,r4;mov r2,r5;{n(hook)}'
+        f'gate_hit:{calls}'
         f'gate_out:pop {{r0-r3,r5,lr}};push.w {{r4-r8,lr}};movs r6,#1;mov r5,r0;movs r1,#0;'
         f'.balign 4;ldr.w pc,[pc,#0];.word {date_stamp.RESUME | 1};'
     )
@@ -1713,9 +1716,10 @@ def add(plan, downstream=False):
         yf4_file_bytes=YF4_FILE_BYTES,
         camera_verified=False,
     )
+    plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [hook_addr]
     if not downstream:
         gate_addr = plan.address
-        gate_code = assemble(_gate_asm(hook_addr), gate_addr, GATE_BYTES)
+        gate_code = assemble(_gate_asm(plan.jpeg_encode_hooks), gate_addr, GATE_BYTES)
         plan.alloc(gate_code)
         address, expected, _ = date_stamp.GATE
         plan.edit(address, jump(address, gate_addr, len(expected)),

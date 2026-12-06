@@ -24,6 +24,8 @@ PRESET_LABELS = {
     'nef-menu': '实验性：扩展菜单中选择 NEF 压缩（无失真压缩/压缩/未压缩），保存到 Z30/WL.CFG；包含在 full 中，三个选项实机已确认',
     'focal-length': '照片取景对所有 CPU 镜头显示焦距（原厂只对电动变焦镜头显示）；常开；包含在 full 中',
     'film-grain': 'JPEG 胶片颗粒（FUJI400 / HP5，强度 1–6，可选把 Lightroom 颗粒写进 NEF，移植自 Wonder Lantern Z5），机内菜单默认关闭；包含在 full 中',
+    'soft-focus': '机内柔焦（白柔 / 黑柔，弱 / 中 / 强，移植自 Wonder Lantern Z5），在 3D LUT 与颗粒之前对 JPEG 亮度平面生效，默认关闭（拍照 → 柔焦）；包含在 full 中',
+    'skin-soften': '机内人像美颜磨皮（关闭 / 弱 / 中 / 强，移植自 Wonder Lantern Z5 F5 算法），基于原厂人脸框做保边平滑与羽化椭圆融合，默认关闭（拍照 → 美颜磨皮）；包含在 full 中',
     'net-priority': '网络优先级菜单：默认（原厂）/ 较高（26–30）/ 激进（25–29），运行中改 Wi-Fi / 远程（PTP-IP）任务优先级，仍低于取景、对焦、识别、录像；只能整机刷写',
     'battery-percent': '实验性：照片取景的电池图标显示精确电量百分比（20% 及以下变红）；常开，不含在 full 中',
     'photo-lut': '拍摄直出 64 MiB 预展开 3D LUT（.YF4，移植自 Z6-Testflight），在 JPEG 编码前套用并支持实时取景预览，支持 16 个卡槽（Z30/LUT/LUT01..16.YF4，自定义名称与 Fn+波轮切换）；包含在 full 中',

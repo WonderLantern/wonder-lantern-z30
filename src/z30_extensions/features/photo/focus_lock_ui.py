@@ -62,7 +62,7 @@ def prepare(plan, f, resources, allocation_size, entries):
         {c('r0', labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
         movs r0,#0;pop {{r3-r7,pc}};'''
     codes['flock_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}
-        movs r0,#2;{c('r1', PAGE_INDEX)}{n(0x1045f732)}
+        {call('flock_labels')}movs r0,#2;{c('r1', PAGE_INDEX)}{n(0x1045f732)}
         {call('get')}{c('r1', page_offset)}add r0,r0,r1;
         FLOCK_IDS;ldr r1,[r1];{n(0x1045d54c)}
         done:movs r0,#0;pop {{r4,pc}};'''

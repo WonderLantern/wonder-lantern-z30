@@ -79,11 +79,13 @@ GET_SETTING = 0x10465984        # stock settings getter (r0 = key)
 PEOPLE, ANIMALS = 1, 2
 
 
-def cave_source(choice, get):
+def cave_source(choice, get, skin_latch=None):
     """r8 = state block pointer (3D tracking selection at +0, ARMED at +12); sp+0 = a zero byte for 0x1045A1AE."""
     c = constant
+    latch_call = invoke(skin_latch) if skin_latch else ''
     return f'''
         push {{r0-r8,r12,lr}};sub sp,#12;mov r6,r1;mov r7,r2;
+        {latch_call}
         {invoke(choice)}mov r5,r0;cmp r5,#1;bne out;
         {invoke(get)}movs r8,r0;beq out;
 
@@ -119,7 +121,8 @@ def add(plan):
     choice = int(control['choice'], 16)
     get = int(control['functions']['trk3d_get'], 16)
     entry = plan.address
-    code = assemble(cave_source(choice, get), entry, 384)
+    skin_latch = getattr(plan, 'skin_latch', None)
+    code = assemble(cave_source(choice, get, skin_latch), entry, 384)
     plan.alloc(code)
     plan.edit(SITE, jump(SITE, entry, len(STOCK)), '3D tracking: detection result writer', STOCK)
     plan.features['tracking3d'] = dict(

@@ -47,7 +47,7 @@ from .film_grain_payload import CODE, SHA256, SIZE
 from .film_grain_ui import CRD_LEFT, CRD_SKIPPED, CRD_WRITTEN, NEF_FIELD, STRENGTH_FIELD
 
 HOOK_BYTES = 128
-GATE_BYTES = 192
+GATE_BYTES = 256
 CRD_SITE = 0x101B86B4
 CRD_EXPECTED = bytes.fromhex('d3a1384600f008f8')   # adr r1,0x101B8A04; mov r0,r7; bl 0x101B86CC
 CRD_RESUME = CRD_SITE + len(CRD_EXPECTED)
@@ -84,11 +84,13 @@ def gate_call(hook):
     return f'ldr r0,[sp];mov r1,r4;mov r2,r5;{n(hook)}'
 
 
-def _gate(hook, lut=None):
+def _gate(hooks, lut=None):
+    if isinstance(hooks, int):
+        hooks = ((lut,) if lut else ()) + (hooks,)
     sites = ''.join(c('r1', site + 5) + 'cmp r5,r1;beq gate_hit;' for site in date_stamp.CALL_SITES)
-    before = gate_call(lut) if lut else ''
+    calls = ''.join(gate_call(h) for h in hooks)
     return (f'push {{r0-r3,r5,lr}};mov r5,lr;{sites}b gate_out;'
-            f'gate_hit:{before}{gate_call(hook)}'
+            f'gate_hit:{calls}'
             f'gate_out:pop {{r0-r3,r5,lr}};push.w {{r4-r8,lr}};movs r6,#1;mov r5,r0;movs r1,#0;'
             f'.balign 4;ldr.w pc,[pc,#0];.word {date_stamp.RESUME | 1};')
 
@@ -181,13 +183,14 @@ def add(plan, stamp=False):
                                'Grain is part of the JPEG pixels and cannot be removed afterwards.',
                                'Off until the extension menu has initialised after power-on (as the date stamp).',
                                'Retouch copies through the same step family get grain again while it is on.'])
+    plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [hook]
     if stamp:
         report['gate'] = 'shared with date-stamp (grain first)'
     else:
         plut = plan.features.get('photo_lut')
         plut_hook = int(plut['hook'], 16) if plut and 'gate_entry' not in plut else None
         entry = plan.alloc(bytes(GATE_BYTES))
-        plan.put(entry, assemble(_gate(hook, plut_hook), entry, GATE_BYTES))
+        plan.put(entry, assemble(_gate(plan.jpeg_encode_hooks), entry, GATE_BYTES))
         address, expected, _ = date_stamp.GATE
         plan.edit(address, jump(address, entry, len(expected)), 'Film grain gate at the stock JPEG encode gateway',
                   expected)

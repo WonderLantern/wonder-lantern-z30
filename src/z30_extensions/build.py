@@ -6,12 +6,12 @@ from .platform.z30_120 import BASE
 
 
 PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
-           'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'portrait-ui',
+           'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
            'battery-percent', 'net-priority', 'af-priority')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
-                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
+                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent', 'net-priority', 'af-priority')
 # Opt-in builds, not part of full.
@@ -23,7 +23,7 @@ FULL_FEATURES = tuple(name for name in FEATURE_ORDER
 MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
-MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'date-stamp', 'portrait-ui', 'nef-menu',
+MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority')
 
 
@@ -173,6 +173,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host, bitrate='bitrate-slowmo-uncap' in features,
             zebra='photo-zebra' in features, fnkey=('photo-zebra' in features or 'photo-lut' in features), imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
             grain='film-grain' in features, plut='photo-lut' in features,
+            soft='soft-focus' in features, skin='skin-soften' in features,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
             aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
@@ -216,8 +217,18 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'wifi-5ghz' in features:
         from .features.connect.wifi_5ghz import add
         add(plan)
+    if 'skin-soften' in features:
+        # First on 0x10096EE6: portrait skin softening on clean pixels before soft-focus / LUT / grain / stamp.
+        from .features.photo.skin_soften import add
+        add(plan,
+            downstream=any(f in features for f in ('soft-focus', 'photo-lut', 'film-grain', 'date-stamp')),
+            shared_detect=('3d-tracking' in features or face_hook))
+    if 'soft-focus' in features:
+        # Second on 0x10096EE6: White/Black Mist optical glow before LUT / grain / stamp.
+        from .features.photo.soft_focus import add
+        add(plan, downstream=any(f in features for f in ('photo-lut', 'film-grain', 'date-stamp')))
     if 'photo-lut' in features:
-        # First on 0x10096EE6: LUT grades clean pixels before film-grain and date-stamp.
+        # Third on 0x10096EE6: LUT grades pixels before film-grain and date-stamp.
         from .features.photo.photo_lut import add
         add(plan, downstream=('film-grain' in features or 'date-stamp' in features))
     if 'photo-zebra' in features or 'photo-lut' in features:

@@ -31,7 +31,8 @@ MAGIC = 0x314C5057  # 'WPL1'
 STATE_BYTES = 104
 WINDOW = 100        # state: first list entry on the screen (the core uses +0..+63)
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=768, plut_open=320,
-             plut_action=512, plut_select=224, plut_save=640, plut_restore=640, plut_close=128)
+             plut_action=512, plut_up=320, plut_down=320, plut_select=224,
+             plut_save=640, plut_restore=640, plut_close=128)
 TITLE = ('照片 LUT', '照片 LUT')
 
 
@@ -142,6 +143,39 @@ def prepare(plan, f, resources, allocation_size):
         f'mov r0,r4;PLUT_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}'
         'done:movs r0,#0;add sp,#28;pop {r4-r7,pc};'
     )
+    # Up on row 0 flips to the previous page (focusing its last populated LUT row);
+    # otherwise falls through to stock menu-up navigation 0x1045FA65.
+    codes['plut_up'] = (
+        f'push {{r4-r7,lr}};sub sp,#28;mov r4,r0;'
+        f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#0;bne stock_up;'
+        f'{call("plut_get")}movs r6,r0;beq stock_up;'
+        f'mov r0,sp;{call("plut_list")}mov r7,r0;cmp r7,#{CHOICES};bls stock_up;'
+        f'ldr r1,[r6,#{WINDOW}];cmp r1,r7;it hs;movhs r1,#0;'
+        f'cmp r1,#{CHOICES};blo wrap_last;subs r1,#{CHOICES};b set_win;'
+        f'wrap_last:subs r0,r7,#1;movs r2,#{CHOICES};udiv r1,r0,r2;mul r1,r1,r2;'
+        f'set_win:str r1,[r6,#{WINDOW}];'
+        f'subs r5,r7,r1;cmp r5,#{CHOICES};it hi;movhi r5,#{CHOICES};subs r5,#1;'
+        f'{call("plut_labels")}movs r0,#2;{c("r1", PAGE_INDEX)}{n(0x1045f732)}'
+        f'mov r0,r4;PLUT_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}'
+        f'movs r0,#0;add sp,#28;pop {{r4-r7,pc}};'
+        f'stock_up:mov r0,r4;add sp,#28;pop {{r4-r7,lr}};{c("r12", 0x1045FA65)}bx r12;'
+    )
+    # Down on the last populated LUT row of the current page flips to the next page (focusing row 0);
+    # otherwise falls through to stock menu-down navigation 0x1045FA71.
+    codes['plut_down'] = (
+        f'push {{r4-r7,lr}};sub sp,#28;mov r4,r0;'
+        f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;'
+        f'{call("plut_get")}movs r6,r0;beq stock_dn;'
+        f'mov r0,sp;{call("plut_list")}mov r7,r0;cmp r7,#{CHOICES};bls stock_dn;'
+        f'ldr r1,[r6,#{WINDOW}];cmp r1,r7;it hs;movhs r1,#0;'
+        f'subs r2,r7,r1;cmp r2,#{CHOICES};it hi;movhi r2,#{CHOICES};subs r2,#1;'
+        f'cmp r5,r2;blo stock_dn;'
+        f'adds r1,#{CHOICES};cmp r1,r7;it hs;movhs r1,#0;str r1,[r6,#{WINDOW}];'
+        f'{call("plut_labels")}movs r0,#2;{c("r1", PAGE_INDEX)}{n(0x1045f732)}'
+        f'mov r0,r4;PLUT_IDS;ldr r1,[r1];{n(0x1045d54c)}'
+        f'movs r0,#0;add sp,#28;pop {{r4-r7,pc}};'
+        f'stock_dn:mov r0,r4;add sp,#28;pop {{r4-r7,lr}};{c("r12", 0x1045FA71)}bx r12;'
+    )
     # plut_select(slot) -> 1 when the slot is stored: used by imenu-page2 and Fn+dial.
     # Saves, then immediately refreshes the MIPU live-view preview (<1ms) without blocking on 64 MiB I/O.
     codes['plut_select'] = (
@@ -166,7 +200,7 @@ def prepare(plan, f, resources, allocation_size):
 
 def finish(plan, f, extension, identifiers):
     ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
-    for name in ('plut_open', 'plut_action'):
+    for name in ('plut_open', 'plut_action', 'plut_up', 'plut_down'):
         extension['codes'][name] = extension['codes'][name].replace('PLUT_IDS;', c('r1', ids))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))

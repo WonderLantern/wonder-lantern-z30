@@ -23,17 +23,20 @@ from .slots import BLOCKS
 # whose build has one member puts that member straight on the root; an empty one
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
-CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef', 'isodbl')),
+CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl')),
+              ('effects', 'Image effects', ('plut', 'soft', 'skin', 'grain', 'stamp')),
               ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'flock', 'level', 'portrait')),
               ('video', 'Video', ('bitrate', 'gyro')),
               ('sound', None, ('sound',)),
               ('net', None, ('netpr',)),     # v96: network priority, always a root row
               ('lab', 'Experimental', ('modules',)))
 # Each category page keeps one page number and one title slot whatever the build holds.
-CATEGORY_PAGES = {key: 970 + i for i, key in enumerate(key for key, title, _ in CATEGORIES if title)}
-CATEGORY_TITLE_SLOTS = {key: BLOCKS['category'][0] + i for i, key in enumerate(CATEGORY_PAGES)}
-if len(CATEGORY_TITLE_SLOTS) > BLOCKS['category'][1]:
-    raise ValueError('More category pages than reserved title slots')
+CATEGORY_PAGES = dict(photo=970, focus=971, video=972, lab=973, effects=985)
+CATEGORY_TITLE_SLOTS = dict(
+    photo=BLOCKS['category'][0], focus=BLOCKS['category'][0] + 1,
+    video=BLOCKS['category'][0] + 2, lab=BLOCKS['category'][0] + 3,
+    effects=BLOCKS['category_effects'][0],
+)
 # Every key that can take a root row, in root order (the categories expanded).
 ROOT_ORDER = tuple(key for _, _, members in CATEGORIES for key in members)
 # The status page: the root's first row in every grouped build (docs/menu-layout.md).
@@ -121,7 +124,7 @@ def seed_record(plan, menu_object, callback, name):
         plan.edit(record, struct.pack('<I', callback | 1), name)
 
 
-def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
+def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
         build_tag='dev', resident_id=None, feature_count=None):
     if lut_sd and (wireless or bitrate or precapture_probe):
         raise ValueError('SD LUT research menu requires the independent experimental page slot')
@@ -136,7 +139,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         raise ValueError('Wireless research menu and bitrate menu currently share one owned page slot')
     bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(menu_tab or modules or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or isodbl)
+    grouped = bool(menu_tab or modules or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or isodbl)
     if not (sound or grouped):
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -177,13 +180,19 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
     if plut:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
+    if soft:
+        sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
+                     route=sizes['route'] + 64, action=sizes['action'] + 128)
+    if skin:
+        sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
+                     route=sizes['route'] + 64, action=sizes['action'] + 128)
     if fnkey:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if imenu:
         sizes.update(ensure=sizes['ensure'] + 32)
     # Research builds keep their single-purpose page inside the custom menu only.
-    present = {key for key, on in dict(modules=modules, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut,
+    present = {key for key, on in dict(modules=modules, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, soft=soft, skin=skin,
                portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, isodbl=isodbl, sound=sound and grouped).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
@@ -328,6 +337,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
     if plut:
         from ..photo import photo_lut_ui as pl
         register('plut', pl, pl.ROWS, restore=('plut_restore',))
+    if soft:
+        from ..photo import soft_focus_ui as sf
+        register('soft', sf, sf.ROWS, restore=('soft_restore',))
+    if skin:
+        from ..photo import skin_soften_ui as sk
+        register('skin', sk, sk.ROWS, restore=('skin_restore',))
     if nef:
         from ..nef import ui as nu
         register('nef', nu, 3, restore=('nef_restore',))
@@ -368,7 +383,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         # Experimental: the i menu's second page (photo/imenu_page2.py).
         from ..photo import imenu_page2 as ip
         states.append(ip.prepare_state(plan, f, allocation_size,
-                                       items=ip.built_items(aspect=aspect, grain=grain, plut=plut, stamp=stamp)))
+                                       items=ip.built_items(aspect=aspect, grain=grain, plut=plut, stamp=stamp, soft=soft, skin=skin)))
         allocation_size = states[-1]['allocation_size']
     by_key = {page['key']: page for page in pages}
     # Scan stock row IDs now: direct rows need theirs before the row hook assembles.
@@ -489,11 +504,15 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         raise ValueError('Missing native event-map terminator')
     navigation = {0x1045FA81, 0x1045FA83, 0x1045FAA9, 0x1045FA65,
                   0x1045FA71, 0x1045FA7D, 0x1045FAF7}
-    def events(callback):
+    def events(callback, up=None, down=None):
         words = []
         for event, fn, predicate, destination in source_events:
             if event in (0x256, 0x25B, 0x26F, 0x27E):
                 fn, predicate, destination = callback | 1, 0, 0x3BB
+            elif up is not None and event in (0x253, 0x26D):
+                fn, predicate, destination = up | 1, predicate, 0x3BB
+            elif down is not None and event in (0x254, 0x26E):
+                fn, predicate, destination = down | 1, predicate, 0x3BB
             elif fn not in navigation:
                 fn, predicate = 0, 0
                 destination = 0x3BC if destination == 0x3BC else 0x3BB
@@ -501,6 +520,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         return plan.alloc(struct.pack('<' + 'I' * len(words), *words))
     entry_events = events(f['open'])
     owned_events = events(f['action'])
+    plut_events = events(f['action'], up=f['plut_up'], down=f['plut_down']) if plut else owned_events
     dispatch_address = plan.alloc(im.read(setup_header[4], 38 * 4) + struct.pack('<I', entry_events))
     if not menu_tab:
         # With the menu tab the extension root is the eighth tab; no setup row.
@@ -637,7 +657,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
             struct.pack_into('<I', control, 24, identifiers[i])
             controls.extend(control)
         control_address = plan.alloc(controls)
-        dispatch = plan.alloc(struct.pack('<' + 'I' * count, *([owned_events] * count)))
+        page_events = plut_events if (plut and index == pl.PAGE_INDEX) else owned_events
+        dispatch = plan.alloc(struct.pack('<' + 'I' * count, *([page_events] * count)))
         layout = bytearray(top_layout if menu_tab and is_root else base_layout)
         struct.pack_into('<I', layout, 0, title)
         if menu_tab and is_root:
