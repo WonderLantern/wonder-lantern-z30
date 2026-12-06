@@ -67,6 +67,7 @@ class SubjectBoxesTest(unittest.TestCase):
             r0, r1, r2 = (u.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
             self.assertEqual(u.reg_read(UC_ARM_REG_SP) % 8, 0, hex(addr))           # AAPCS at every stock call
             if addr == get: ret(STATE)
+            elif p_get and addr == p_get: ret(0)
             elif addr == tb.VG_GETI: log['calls'].append(('get', r0)); ret(vg[r0])
             elif addr == tb.VG_SETI: log['calls'].append(('set', r0, r1)); vg[r0] = r1; ret()
             elif addr == tb.VG_GETIV: u.mem_write(r2, struct.pack('<4I', 1, 2, 3, 4)); ret()
@@ -79,7 +80,12 @@ class SubjectBoxesTest(unittest.TestCase):
                 paint[0] = 0; vg[0x1100] = 0x1400; vg[0xC1A0] = 0                    # what the stock fill leaves behind
                 ret()
         get = int(control['functions']['trk3d_get'], 16) & ~1
-        for a in (get, tb.VG_GETI, tb.VG_SETI, tb.VG_GETIV, tb.VG_SETIV, tb.VG_GET_PAINT, tb.VG_SET_PAINT, tb.CLIP_RESET, tb.FILL):
+        p_ctrl = report['features'].get('portrait_ui_control')
+        p_get = (int(p_ctrl['functions']['portrait_get'], 16) & ~1) if p_ctrl else 0
+        stubs = [get, tb.VG_GETI, tb.VG_SETI, tb.VG_GETIV, tb.VG_SETIV, tb.VG_GET_PAINT, tb.VG_SET_PAINT, tb.CLIP_RESET, tb.FILL]
+        if p_get:
+            stubs.append(p_get)
+        for a in stubs:
             u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a + 1)
         fn = int(control['boxes'], 16) & ~1
         u.reg_write(UC_ARM_REG_R4, 0x4444); u.reg_write(UC_ARM_REG_R11, 0xBBBB)

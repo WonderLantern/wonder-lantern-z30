@@ -198,7 +198,7 @@ class BootPreviewTest(unittest.TestCase):
         self.assertEqual(calls, [
             ('get', pl.PICTURE_CONTROL_KEY),
             ('set', pl.PICTURE_CONTROL_KEY, 2),
-            ('sleep', 40),
+            ('sleep', 20),
             ('set', pl.PICTURE_CONTROL_KEY, 1),
         ])
 

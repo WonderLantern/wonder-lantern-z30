@@ -32,8 +32,8 @@ STATE_BYTES = 104
 STRENGTH = 64       # state: 0=100%, 1=75%, 2=50%, 3=25% (matches photo_lut.ST_STRENGTH)
 WINDOW = 100        # state: first list entry on the screen (the core uses +0..+67)
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=896, plut_open=320,
-             plut_action=512, plut_up=320, plut_down=320, plut_select=224,
-             plut_set_strength=128,
+             plut_action=544, plut_up=320, plut_down=320, plut_select=224,
+             plut_set_strength=192,
              plut_save=640, plut_restore=640, plut_close=128)
 TITLE = ('照片 LUT', '照片 LUT')
 
@@ -141,7 +141,8 @@ def prepare(plan, f, resources, allocation_size):
         f'{call("plut_get")}movs r6,r0;beq redraw;'
         f'mov r0,sp;{call("plut_list")}mov r7,r0;ldr r1,[r6,#{WINDOW}];cmp r1,r7;it hs;movhs r1,#0;'
         f'cmp r5,#{NEXT_ROW};bne not_next;'
-        f'ldr r0,[r6,#{STRENGTH}];adds r0,#1;and r0,r0,#3;str r0,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}b redraw;'
+        f'ldr r0,[r6,#{STRENGTH}];adds r0,#1;and r0,r0,#3;str r0,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}'
+        f'{c("r2", core_cell)}ldr r2,[r2];cmp r2,#0;beq redraw;mov r0,r6;ldr r1,[r6];{core(16)}blx r2;b redraw;'
         f'not_next:bhi redraw;add r0,r1,r5;cmp r0,r7;bhs redraw;ldrb r1,[sp,r0];'
         f'str r1,[r6];dmb ish;{call("plut_save")}cmp r0,#1;beq preview;'
         f'mov r0,r4;{call("show_error")}b done;'
@@ -185,11 +186,14 @@ def prepare(plan, f, resources, allocation_size):
         f'stock_dn:mov r0,r4;add sp,#28;pop {{r4-r7,lr}};{c("r12", 0x1045FA71)}bx r12;'
     )
     # plut_set_strength(strength 0..3) -> 1: used by imenu-page2 double-row strip.
+    # Also refreshes live-view MIPU preview immediately so strength changes show in real time.
     codes['plut_set_strength'] = (
         'push {r4-r6,lr};mov r5,r0;movs r4,#0;cmp r5,#3;bhi done;'
         f'{call("plut_get")}cmp r0,#0;beq done;mov r6,r0;'
-        f'str r5,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}movs r4,#1;'
-        'done:mov r0,r4;pop {r4-r6,pc};'
+        f'str r5,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}'
+        f'{c("r2", core_cell)}ldr r2,[r2];cmp r2,#0;beq st_ok;'
+        'adds r2,#17;mov r0,r6;ldr r1,[r6];blx r2;'
+        'st_ok:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
     )
     # plut_select(slot) -> 1 when the slot is stored: used by imenu-page2 and Fn+dial.
     # Saves, then immediately refreshes the MIPU live-view preview (<1ms) without blocking on 64 MiB I/O.

@@ -120,11 +120,20 @@ def add_readout(plan, entries):
     # stock virtual horizon with Type A chosen it draws Type A and the stock image is skipped
     choice = (f'''ldr.w r3, ={level_get | 1}; blx r3; cbz r0, nochoice; ldr r0, [r0];
         nochoice: mov r1, r0;''') if level_get else 'movs r1, #0;'
-    draw = plan.alloc(bytes(112))
+    portrait_ctrl = plan.features.get('portrait_ui_control')
+    if portrait_ctrl:
+        p_get = int(portrait_ctrl['functions']['portrait_get'], 16) & ~1
+        bypass_on = f'push {{r0, r1}}; {n(p_get)} cbz r0, fl_byp_on; movs r1, #1; str r1, [r0, #12]; fl_byp_on: pop {{r0, r1}};'
+        bypass_off = f'push {{r0, r1}}; {n(p_get)} cbz r0, fl_byp_off; movs r1, #0; str r1, [r0, #12]; fl_byp_off: pop {{r0, r1}};'
+    else:
+        bypass_on = bypass_off = ''
+    draw = plan.alloc(bytes(160))
     plan.put(draw, assemble(f'''
         push {{r0, r1, r2, r3}};
         {choice}
+        {bypass_on}
         ldr r0, [sp]; ldr.w r3, ={(entries + LEVEL) | 1}; blx r3;
+        {bypass_off}
         cmp r0, #0;
         pop {{r0, r1, r2, r3}};
         bne skip;
@@ -135,6 +144,6 @@ def add_readout(plan, entries):
         ldr.w r0, ={atlas}; ldr.w r3, ={(entries + DRAW) | 1}; blx r3;
         pop {{r0, r1}};
         add sp, #0x5c; pop {{pc}};
-    ''', draw, 112))
+    ''', draw, 160))
     plan.edit(DRAW_SITE, jump(DRAW_SITE, draw, len(DRAW_EXPECTED)), 'Focus limit: distance readout', DRAW_EXPECTED)
     return draw

@@ -180,11 +180,12 @@ def locator(menu):
 
 def model_rect(ori, kind, b, menu=False):
     x, yu, w, h, color = struct.unpack('<4iI', b[:20])
-    if kind == 'rect' and focus(color & 0xFFFFFFFF):
-        return b
+    y = 480 - yu - h
     if kind == 'clear' and menu in (False, 'slider') and (w <= pu.THIN or h <= pu.THIN):
         return b
-    status, px, py, pw, ph = locator(menu)(x, 480 - yu - h, w, h)
+    if kind == 'rect' and focus(color & 0xFFFFFFFF, x, y, w, h, menu=menu):
+        return b
+    status, px, py, pw, ph = locator(menu)(x, y, w, h)
     if not status:
         return b
     if status == 3:  # not part of the i menu: clears are dropped, the rest stays
@@ -204,10 +205,10 @@ def model_image(ori, kind, d, menu=False):
     tint, = struct.unpack_from('<I', d, 0x20)
     angle, = struct.unpack_from('<H', d, 0x40)
     sw, sh = sx1 - sx0, sy1 - sy0
-    if angle not in (0, 360) or sw <= 0 or sh <= 0 or (kind == 'image2' and sw >= 700 and sh >= 400) or focus(tint):
+    if angle not in (0, 360) or sw <= 0 or sh <= 0 or (kind == 'image2' and sw >= 700 and sh >= 400):
         return bytes(d)
     w, h = (sw, sh) if mode == 1 else (x1 - x0, y1 - y0)
-    if w <= 0 or h <= 0:
+    if w <= 0 or h <= 0 or focus(tint, x0, y0, w, h, menu=menu):
         return bytes(d)
     status, px, py, pw, ph = locator(menu)(x0, y0, w, h)
     if status in (0, 3):
@@ -267,7 +268,11 @@ def model_text(ori, m, menu=False):
     return [0, a, 0, d, 0, 0, fix2f(py), fix2f(px), 0x3F800000]
 
 
-def focus(rgba):
+def focus(rgba, x=200, y=200, w=20, h=20, menu=False):
+    if menu in (True, 'mini'):
+        return False
+    if not (pu.AF_X0 <= x and x + w <= pu.AF_X1 and pu.AF_Y0 <= y and y + h <= pu.AF_Y1):
+        return False
     r, g, b = rgba >> 24, (rgba >> 16) & 255, (rgba >> 8) & 255
     return (r >= 0xC0 and g < 0x80 and b < 0x60) or (g >= 0xC0 and r < 0x40 and b < 0x40)
 
@@ -458,8 +463,9 @@ def main():
 
     # 2b. The i menu (view kind 3, grid state): the boxes read on the camera, then random ones.
     camera_boxes = [(0, 280, 720, 146), (4, 284, 113, 66), (603, 356, 113, 66), (0, 280, 2, 74), (119, 352, 2, 74),
-                    (718, 352, 2, 74), (599, 424, 121, 2), (0, 280, 121, 2), (88, 228, 544, 44), (463, 430, 102, 48),
-                    (575, 432, 123, 44), (2, 446, 60, 32), (90, 42, 36, 36), (4, 180, 36, 36), (0, 0, 720, 480)]
+                    (718, 352, 2, 74), (599, 424, 121, 2), (0, 280, 121, 2), (88, 228, 544, 44), (644, 234, 64, 32),
+                    (463, 430, 102, 48), (575, 432, 123, 44), (2, 446, 60, 32), (90, 42, 36, 36), (4, 180, 36, 36),
+                    (0, 0, 720, 480)]
     menu_cases = {}
     for ori in (1, 2):
         for name, site, stop in entries:

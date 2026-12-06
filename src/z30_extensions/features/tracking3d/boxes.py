@@ -76,6 +76,9 @@ VG_GET_PAINT, VG_SET_PAINT, VG_FILL_PATH = 0x1050AD82, 0x1050AD66, 2
 
 def source(f):
     """trk3d_boxes(): called from the renderer hook; preserves r4-r11."""
+    p_get = f.get('portrait_get')
+    bypass_on = f'{n(p_get)}cbz r0,tb_byp_on;movs r1,#1;str r1,[r0,#12];tb_byp_on:' if p_get else ''
+    bypass_off = f'{n(p_get)}cbz r0,tb_byp_off;movs r1,#0;str r1,[r0,#12];tb_byp_off:' if p_get else ''
     return f'''push {{r4-r11,lr}};sub sp,#{FRAME};mov r11,sp;
         {n(f['trk3d_get'])}cmp r0,#0;beq out;mov r4,r0;
         @ the stock canvas is not cleared everywhere every pass (camera, v49: trails, and boxes
@@ -111,6 +114,7 @@ def source(f):
         movs r0,#{VG_FILL_PATH};{n(VG_GET_PAINT)}str r0,[sp,#{SAVED + 12}];
         movs r0,#0;{n(CLIP_RESET)}
         {c('r0',VG_BLEND_MODE)}{c('r1',VG_BLEND_SRC)}{n(VG_SETI)}
+        {bypass_on}
         @ erase the previous boxes: transparent bars (SRC), as the QEMU underlay probe erased
         ldr r0,[r4,#{HIST}];cmp r0,#0;beq forget;      @ no boxes: also drop any stale count
         add r5,r4,#{HIST + 8};ldr r6,[r4,#{HIST + 4}];cmp r6,#{MAX_BOXES};bhi forget;movs r8,#0;
@@ -153,6 +157,7 @@ def source(f):
         ldr r0,[r4,#20];adds r0,#1;str r0,[r4,#20];
         box_next:add r5,#{ENTRY_BYTES};subs r6,#1;bne box_loop;
         restore:
+        {bypass_off}
         @ restore the renderer's OpenVG state
         ldr r0,[sp,#{SAVED + 12}];movs r1,#{VG_FILL_PATH};{n(VG_SET_PAINT)}
         {c('r0',VG_VENDOR_C1A0)}ldr r1,[sp,#{SAVED + 8}];{n(VG_SETI)}

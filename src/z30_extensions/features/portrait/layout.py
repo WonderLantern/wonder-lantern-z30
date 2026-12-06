@@ -427,12 +427,14 @@ HOOKS = (
 )
 TEXT_EXPECTED = bytes.fromhex('bbf770fe022141f22210')
 
-SIZES = dict(portrait_f2fix=96, portrait_fix2f=96, portrait_focus=96, portrait_locate=768,
+SIZES = dict(portrait_f2fix=96, portrait_fix2f=96, portrait_focus=128, portrait_locate=768,
              portrait_rect=320, portrait_image=320, portrait_image3=320, portrait_text=448,
              portrait_hook=768, portrait_log=512, portrait_touch=640,
              portrait_hprim=128, portrait_hist=1536, portrait_hmask=192)
-# Runtime words after the switch word (see portrait_menu): mode, pending full
+# Runtime words after the switch word (see portrait_menu): bypass flag (+12, set by
+# picture-coordinate drawers like Type A level & 3D tracking boxes), mode, pending full
 # clear, repaint wanted, refresh passes, forced repaints, then the readout.
+R_BYPASS = 12
 R_MODE, R_PENDING, R_REPAINT, R_PASSES, R_FORCED = 16, 20, 24, 28, 32
 R_KINDS, R_TARGETS, R_PHASES, R_BUSY, R_COPIES = 36, 40, 44, 48, 52
 STUB_SIZE = 96
@@ -444,6 +446,7 @@ LEFT_COLUMN, RIGHT_COLUMN = 120, 600   # centre left of / at or right of
 SHIFT_Y = 120                          # middle band moves to the middle of the tall screen
 FULL_W, FULL_H = 600, 400              # full-screen commands stay as they are
 THIN = 3                               # clears this thin stay in place (AF frame lines)
+AF_X0, AF_Y0, AF_X1, AF_Y1 = 68, 48, 652, 434  # AF picture region (excludes bars and left battery icon)
 # Each 720-wide bar becomes two full-size rows: elements whose left edge is left
 # of SPLIT_X keep their x, the rest move 240 left into the second row. Text is
 # placed by where it starts, which is why the left edge decides, not the centre.
@@ -460,7 +463,8 @@ LAYOUT = (
     (200, 490, 0, 52, -166, 0, 2),       # top row 1: release, AF mode, AF area, next icon, packed left
     (490, 720, 0, 52, -506, 44, 2),      # top row 2: the three right-hand icons, left aligned
     (600, 720, 40, 90, -238, -44, 1),    # image quality (FINE L) to the right end of top row 1
-    (300, 420, 360, 428, -120, 187, 1),  # "OK: focus point" hint, lower: just above the bottom rows
+    (350, 370, 68, 80, -120, 44, 1),     # photo LUT HUD toast (168, 58, 384, 32) -> (48, 102) below top rows
+    (195, 525, 360, 428, -120, 187, 1),  # "OK: focus point" hint and zoom bar (frame, growing fill, W/T)
     # Bottom row: shutter, aperture, ISO. A long shutter value (1/1000) brings its own box
     # (x 129..254), so the four groups (482 px) no longer fit one row: shots remaining
     # moves to the row above, right of the metering and exposure-compensation icons.
@@ -518,7 +522,8 @@ def locate_menu(x, y, w, h):
         return (1, x + MENU_CELL_W * ((slot & 3) - col),
                 y + (MENU_GRID_Y - MENU_TOP) + MENU_CELL_H * ((slot >> 2) - row), w, h)
     if MENU_TITLE[0] <= cy < MENU_TITLE[1]:
-        return 1, x + MENU_TITLE[2], y + MENU_TITLE[3], w, h
+        dx = -236 if x >= 600 else MENU_TITLE[2]
+        return 1, x + dx, y + MENU_TITLE[3], w, h
     if cy >= MENU_BAR[0] and x >= MENU_BAR[1]:
         return 1, x + MENU_BAR[2], y + MENU_BAR[3], w, h
     return 3, x, y, w, h
@@ -656,12 +661,18 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
         small:rsbs r2,r2,#0;lsl r0,r0,r2;
         pack:bfc r0,#23,#9;add r1,r1,#119;orr r0,r0,r1,lsl #23;orr r0,r0,r3;
         done:bx lr;'''
-    # Focus frames are red or green and belong to the picture.
-    code['portrait_focus'] = '''
-        lsrs r1,r0,#24;ubfx r2,r0,#16,#8;ubfx r3,r0,#8,#8;
-        cmp r1,#0xc0;blo green;cmp r2,#0x80;bhs green;cmp r3,#0x60;blo yes;
-        green:cmp r2,#0xc0;blo no;cmp r1,#0x40;bhs no;cmp r3,#0x40;bhs no;
-        yes:movs r0,#1;bx lr;no:movs r0,#0;bx lr;'''
+    # Focus frames are red or green and belong to the picture (strictly inside AF_X0..AF_X1, AF_Y0..AF_Y1,
+    # never in the i-menu, and never the low-battery red icon at x=2..62). r0 = rgba, r1 -> {x, y-down, w, h}.
+    code['portrait_focus'] = f'''
+        lsrs r2,r0,#24;ubfx r3,r0,#16,#8;ubfx r12,r0,#8,#8;
+        cmp r2,#0xc0;blo green;cmp r3,#0x80;bhs green;cmp r12,#0x60;blo box;
+        green:cmp r3,#0xc0;blo no;cmp r2,#0x40;bhs no;cmp r12,#0x40;bhs no;
+        box:{c('r2',VIEW_KIND)}ldrb r2,[r2];cmp r2,#{MENU_VIEW};beq no;
+        ldr r2,[r1];cmp r2,#{AF_X0};blt no;
+        ldr r3,[r1,#8];add r2,r2,r3;movw r3,#{AF_X1};cmp r2,r3;bgt no;
+        ldr r2,[r1,#4];cmp r2,#{AF_Y0};blt no;
+        ldr r3,[r1,#12];add r2,r2,r3;movw r3,#{AF_Y1};cmp r2,r3;bgt no;
+        movs r0,#1;bx lr;no:movs r0,#0;bx lr;'''
     # r0 -> {x, y-down, w, h}, rewritten to the portrait box; returns 0 keep, 1 moved, 2 scaled.
     # The i menu (view kind 3) has its own branch, modelled by locate_menu; 3 there
     # means the command is not part of the menu.
@@ -709,7 +720,10 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
         add r4,r6,r6,lsl #1;add r4,r7,r4,lsl #1;
         and r5,r4,#3;sub r5,r5,r7;movs r8,#{MENU_CELL_W};mla r0,r5,r8,r0;
         lsr r5,r4,#2;sub r5,r5,r6;movs r8,#{MENU_CELL_H};mla r1,r5,r8,r1;add r1,r1,#{MENU_GRID_Y - MENU_TOP};b m_store;
-        m_title:cmp r5,#{MENU_TITLE[0]};blt m_none;sub r0,r0,#{-MENU_TITLE[2]};add r1,r1,#{MENU_TITLE[3]};b m_store;
+        m_title:cmp r5,#{MENU_TITLE[0]};blt m_none;
+        movw r4,#600;cmp r0,r4;blt m_title_dx;sub r0,r0,#236;b m_title_y;
+        m_title_dx:sub r0,r0,#{-MENU_TITLE[2]};
+        m_title_y:add r1,r1,#{MENU_TITLE[3]};b m_store;
         m_bar:movw r4,#{MENU_BAR[1]};cmp r0,r4;blt m_none;movw r4,#{-MENU_BAR[2]};sub r0,r0,r4;add r1,r1,#{MENU_BAR[3]};b m_store;
         m_none:movs r0,#3;pop {{r4-r8,pc}};
         m_store:stm r12,{{r0-r3}};movs r0,#1;pop {{r4-r8,pc}};'''
@@ -723,9 +737,10 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
     code['portrait_rect'] = f'''push {{r4-r6,lr}};sub sp,#24;mov r4,r0;mov r5,r1;str r2,[sp,#16];
         cmp r2,#{k['clear']};bne not_thin;{c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};beq not_thin;
         ldr r0,[r4,#8];cmp r0,#{THIN};ble done;ldr r0,[r4,#12];cmp r0,#{THIN};ble done;
-        not_thin:ldr r2,[sp,#16];cmp r2,#{k['rect']};bne geometry;ldr r0,[r4,#16];{n(f['portrait_focus'])}cmp r0,#0;bne done;
-        geometry:ldm r4,{{r0-r3}};rsb r1,r1,#480;sub r1,r1,r3;
-        stm sp,{{r0-r3}};mov r0,sp;{n(f['portrait_locate'])}cmp r0,#0;beq done;
+        not_thin:ldm r4,{{r0-r3}};rsb r1,r1,#480;sub r1,r1,r3;
+        stm sp,{{r0-r3}};ldr r2,[sp,#16];cmp r2,#{k['rect']};bne locate;
+        ldr r0,[r4,#16];mov r1,sp;{n(f['portrait_focus'])}cmp r0,#0;bne done;
+        locate:mov r0,sp;{n(f['portrait_locate'])}cmp r0,#0;beq done;
         cmp r0,#3;bne moved;ldr r0,[sp,#16];cmp r0,#{k['clear']};bne done;movs r0,#0;str r0,[r4,#8];str r0,[r4,#12];b done;
         moved:mov r12,r0;
         ldm sp,{{r0-r3}};cmp r2,#480;ble placed;movs r0,#0;movw r2,#480;
@@ -741,14 +756,14 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
         ldrsh r0,[r4,#0x14];ldrsh r1,[r4,#0x10];sub r6,r0,r1;
         ldrsh r0,[r4,#0x16];ldrsh r1,[r4,#0x12];sub r7,r0,r1;
         cmp r6,#0;ble done;cmp r7,#0;ble done;
-        cmp r2,#{k['image2']};bne tint;movw r0,#700;cmp r6,r0;blt tint;movw r0,#400;cmp r7,r0;bge done;
-        tint:ldr r0,[r4,#0x20];{n(f['portrait_focus'])}cmp r0,#0;bne done;
-        ldr r0,[r4];cmp r0,#1;beq box;
+        cmp r2,#{k['image2']};bne size;movw r0,#700;cmp r6,r0;blt size;movw r0,#400;cmp r7,r0;bge done;
+        size:ldr r0,[r4];cmp r0,#1;beq box;
         ldrsh r0,[r4,#0x1c];ldrsh r1,[r4,#0x18];sub r6,r0,r1;
         ldrsh r0,[r4,#0x1e];ldrsh r1,[r4,#0x1a];sub r7,r0,r1;
         cmp r6,#0;ble done;cmp r7,#0;ble done;
         box:ldrsh r0,[r4,#0x18];ldrsh r1,[r4,#0x1a];mov r2,r6;mov r3,r7;
-        stm sp,{{r0-r3}};mov r0,sp;{n(f['portrait_locate'])}cmp r0,#0;beq done;cmp r0,#3;beq done;
+        stm sp,{{r0-r3}};ldr r0,[r4,#0x20];mov r1,sp;{n(f['portrait_focus'])}cmp r0,#0;bne done;
+        mov r0,sp;{n(f['portrait_locate'])}cmp r0,#0;beq done;cmp r0,#3;beq done;
         ldm sp,{{r0-r3}};movs r6,#0;str r6,[r4];
         cmp r5,#2;bne other;
         strh r1,[r4,#0x18];rsb r6,r0,#480;sub r7,r6,r2;strh r7,[r4,#0x1a];
@@ -841,6 +856,7 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
     code['portrait_hook'] = f'''push {{r4-r8,lr}};mov r4,r0;mov r5,r1;
         {n(f['get'])}cmp r0,#0;beq out;{c('r1',state_offset)}add r6,r0,r1;
         {hmask}ldr r0,[r6];cmp r0,#1;bne out;
+        ldr r0,[r6,#{R_BYPASS}];cmp r0,#0;bne out;
         {n(ORIENTATION)}mov r7,r0;movs r8,#0;
         cmp r7,#1;beq record;cmp r7,#2;bne gate;
         record:{record}
