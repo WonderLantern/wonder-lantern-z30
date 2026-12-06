@@ -186,6 +186,27 @@ def main():
         for fn in sorted(menu_fn):
             if fn.endswith('_labels') and fn not in ('plut_labels', 'level_labels', 'isodbl_labels'):
                 call(fn, menu_fn[fn])
+        # 6. Pages sharing Enhanced AF-C's title / label / mark slots (menu/slots.py shared_choice):
+        #    the page's own writer, then the framework refresh: the shared title stays the page's.
+        from z30_extensions.features.menu.slots import shared_choice
+        from z30_extensions.features.photo import af_tracker_ui, level_ui, iso_double_click_ui
+        title_slot = shared_choice()[0]
+        def shown(slot):
+            length, ptr, _ = struct.unpack('<3I', s.remote.memory(0xc2013368 + slot * 12, 12))
+            data = s.remote.memory(ptr, length * (2 if lang in (26, 27) else 1)) if length else b''
+            return data.decode('utf-16-le' if lang in (26, 27) else 'ascii')
+        def local(text): return text if lang == 3 else TRANSLATIONS.get(text, (text, text))[lang == 27]
+        for key, module in (('aftrk', af_tracker_ui), ('level', level_ui), ('isodbl', iso_double_click_ui)):
+            writer = f'{key}_page_labels' if f'{key}_page_labels' in menu_fn else f'{key}_labels'
+            if writer not in menu_fn:
+                continue
+            call(writer, menu_fn[writer])
+            call(f'menu labels after {key}', menu_fn['labels'])
+            got, want = shown(title_slot), local(module.TITLE)
+            results.append(dict(step=f'{key} shared title after refresh', got=got, want=want, completed=got == want))
+            print(('PASS ' if got == want else 'FAIL ') + f'{key} title after refresh: {got!r} (want {want!r})', flush=True)
+            if got != want:
+                failures.append(f'{key} shared title'); raise SystemExit(finish())
         call('stock menu page 397', 0x1045f732, [2, 397])
         call('extension root open', menu_fn['open'])
         raise SystemExit(finish())

@@ -3,6 +3,7 @@ movie 0xC08). Presets, slots, and the shooting task's switch dequeue run in Unic
 patched image: the wrapped 0x102F1412 must hand back the same entry as stock, and the
 gesture must toggle only for two short presses on the shooting screen.
 """
+import re
 import struct
 import unittest
 from pathlib import Path
@@ -49,7 +50,13 @@ class PresetTest(unittest.TestCase):
         from z30_extensions.features.photo import af_tracker_ui as aft, level_ui as lvl
         for mod, key in ((idu, 'isodbl'), (aft, 'aftrk'), (lvl, 'level')):
             src = inspect.getsource(mod.prepare)
-            self.assertIn(f"codes['{key}_open'] = f\'\'\'push {{{{r4,lr}}}};{{call('{key}_labels')}}", src)
+            # Opening the page writes the shared title / labels / marks ...
+            self.assertIn(f"codes['{key}_open'] = f\'\'\'push {{{{r4,lr}}}};{{call('{key}_page_labels')}}", src)
+            # ... and the framework refresh (every page's {key}_labels) leaves them alone (v106: the
+            # level page showed ISO x2's choices because the refresh ended with isodbl_labels).
+            refresh = re.search(rf"codes\['{key}_labels'\] = f'''(.*?)'''", src, re.S).group(1)
+            for slot in ('TITLE_SLOT', 'LABEL_SLOT', 'MARK_SLOT'):
+                self.assertNotIn(slot, refresh, (key, slot))
 
     def test_photo_category_row(self):
         from z30_extensions.features.menu.framework import CATEGORIES
