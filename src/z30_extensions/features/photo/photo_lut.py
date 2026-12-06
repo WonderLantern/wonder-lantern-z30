@@ -387,11 +387,22 @@ def _check_pages_asm():
         'cp_pa:cmp r1,r7;bne cp_bad_trans;'
         'ubfx r1,r0,#4,#3;cmp r1,#1;beq cp_bad_mem;cmp r1,#3;beq cp_bad_mem;'
         'ubfx r2,r0,#2,#2;orr r1,r1,r2;cmp r1,#0;it ne;movne r8,#2;'
-        'add r7,r7,#0x1000;b cp_loop;'
+        # Supersection (PAR bit 1): all 16 MiB share the same PA and attributes; skip to next 16 MiB boundary.
+        'tst r0,#2;beq cp_step_4k;'
+        'and r7,r7,#0xff000000;add r7,r7,#0x01000000;b cp_loop;'
+        'cp_step_4k:add r7,r7,#0x1000;b cp_loop;'
         'cp_done:mov r0,r8;pop {r4-r9,pc};'
         'cp_bad_mode:movs r0,#0;pop {r4-r9,pc};'
         'cp_bad_trans:movw r0,#0x100;pop {r4-r9,pc};'
         'cp_bad_mem:movw r0,#0x200;pop {r4-r9,pc};'
+
+        # plut_cache_range(r0=addr, r1=bytes, r2=cache_fn_thumb): maintain cache in 256 KiB chunks (< 0x45000).
+        'plut_cache_range:push {r4-r6,lr};'
+        'mov r4,r0;mov r5,r1;mov r6,r2;'
+        'cr_loop:cmp r5,#0;beq cr_done;'
+        f'mov r0,r4;{c("r1", LOAD_CHUNK)}cmp r5,r1;it lo;movlo r1,r5;'
+        'add r4,r4,r1;subs r5,r5,r1;blx r6;b cr_loop;'
+        'cr_done:pop {r4-r6,pc};'
     )
 
 
@@ -403,12 +414,15 @@ def _chroma_variant(src, shift, prefix):
     s, bits = shift, 8 - shift
     pair = (f'ubfx r2,r1,#{s},#{bits};ubfx r3,r1,#{8 + s},#{bits};lsls r2,r2,#8;orr r2,r2,r3,lsl #{16 - s};'
             f'ubfx r3,r1,#{16 + s},#{bits};ubfx r12,r1,#{24 + s},#{bits};lsls r3,r3,#8;orr r3,r3,r12,lsl #{16 - s};')
+    half = f'ubfx r3,r2,#{8 + s},#{bits};ubfx r2,r2,#{s},#{bits};lsls r2,r2,#8;orr r2,r2,r3,lsl #{16 - s};'
     for old, new in (
             ('uxth r2,r1;lsls r2,r2,#8;lsrs r3,r1,#16;lsls r3,r3,#8;', pair),
+            ('ldrh r2,[r7,#4];lsls r2,r2,#8;', f'ldrh r2,[r7,#4];{half}'),
+            ('ldrh r2,[r7,#0];lsls r2,r2,#8;', f'ldrh r2,[r7,#0];{half}'),
             ('ldrb r2,[r5,#0];ldrb r3,[r5,#1];lsls r2,r2,#8;orr r2,r2,r3,lsl #16;',
              f'ldrb r2,[r5,#0];ldrb r3,[r5,#1];lsrs r2,r2,#{s};lsrs r3,r3,#{s};lsls r2,r2,#8;orr r2,r2,r3,lsl #{16 - s};')):
         src = src.replace(old, new)
-    if 'orr r2,r2,r3,lsl #16;' in src or 'uxth r2,r1' in src:
+    if 'orr r2,r2,r3,lsl #16;' in src or 'uxth r2,r1' in src or 'ldrh r2,[r7,' in src and f'#{8 + s}' not in src:
         raise AssertionError('chroma index left unshifted')
     return src.replace(f'{prefix}_', f'{prefix}s{shift}_').replace(f'plut_apply_{prefix}:', f'plut_apply_{prefix}_s{shift}:')
 
@@ -425,68 +439,73 @@ def _apply_nv16_src():
     """plut_apply_nv16(r0=desc_block{yb,cb,w,h,ys,cs,table,cached}).
 
     Uses 32-byte (8-word) LDMIA/STMIA bursts into an L1-cached stack buffer,
-    4-pixel (2-pair) unrolled word loads/stores with PLD prefetch to hide
-    64 MiB DRAM lookup latency, and updates the LCD progress bar every 128 rows
-    on full-size frames (height >= 512).
+    2-quad (8-pixel) lookahead PLD prefetch to hide 64 MiB DRAM lookup latency,
+    and bit-exact SWAR rounded chroma averaging: (a|b) - ((a^b)>>1) == (a+b+1)>>1.
+    Plane cache maintenance is batched in _hook_asm via plut_cache_range.
     """
-    # Stack layout (104 bytes):
-    # [0]=ys, [4]=cs, [8]=cached, [12]=width, [16]=rows_left, [20]=y_row, [24]=uv_row, [28]=x_rem
-    # [32..63]=y_buf (32B), [64..95]=uv_buf (32B), [96]=total_rows
+    # Stack layout (96 bytes):
+    # [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y_row, [20]=uv_row, [24]=x_rem, [28]=total_rows
+    # [32..63]=y_buf (32B), [64..95]=uv_buf (32B)
     return (
-        'plut_apply_nv16:push {r4-r11,lr};sub sp,#104;'
+        'plut_apply_nv16:push {r4-r11,lr};sub sp,#96;'
         'ldr r4,[r0,#0];ldr r5,[r0,#4];'
-        'ldr r1,[r0,#8];str r1,[sp,#12];'
-        'ldr r1,[r0,#12];str r1,[sp,#16];str r1,[sp,#96];'
+        'ldr r1,[r0,#8];str r1,[sp,#8];'
+        'ldr r1,[r0,#12];str r1,[sp,#12];str r1,[sp,#28];'
         'ldr r1,[r0,#16];str r1,[sp,#0];'
         'ldr r1,[r0,#20];str r1,[sp,#4];'
         'ldr r8,[r0,#24];'
-        'ldr r1,[r0,#28];str r1,[sp,#8];'
         # Show centered 'LUT ...' toast once for full-size frames (height >= 512).
-        'ldr r1,[sp,#96];cmp r1,#512;blo nv16_row;'
+        'ldr r1,[sp,#28];cmp r1,#512;blo nv16_row;'
         'movs r0,#0;bl plut_draw_popup;'
-        'nv16_row:ldr r7,[sp,#16];cmp r7,#0;beq nv16_done;'
-        'ldr r6,[sp,#12];'
-        'ldr r0,[sp,#8];cbz r0,nv16_no_ci;'
-        f'mov r0,r4;mov r1,r6;{n(CACHE_CLEAN_INVALIDATE)}'
-        f'mov r0,r5;mov r1,r6;{n(CACHE_CLEAN_INVALIDATE)}'
-        'nv16_no_ci:str r4,[sp,#20];str r5,[sp,#24];str r6,[sp,#28];'
+        'nv16_row:ldr r7,[sp,#12];cmp r7,#0;beq nv16_done;'
+        'ldr r6,[sp,#8];str r4,[sp,#16];str r5,[sp,#20];str r6,[sp,#24];'
 
-        # 32-byte burst loop: 8 iterations of 4 pixels (2 pairs) with word load/store + PLD prefetch.
-        'nv16_burst:ldr r11,[sp,#28];cmp r11,#32;blo nv16_tail;'
+        # 32-byte burst loop: 8 iterations of 4 pixels (2 pairs) with 2-quad lookahead PLD.
+        'nv16_burst:ldr r11,[sp,#24];cmp r11,#32;blo nv16_tail;'
         'add r12,sp,#32;ldmia r4,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#64;ldmia r5,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
-        'add r6,sp,#32;add r7,sp,#64;movs r11,#8;'
-        'nv16_bquad:ldr r0,[r6];ldr r1,[r7];'
-        # idx0 = (cr0<<16)|(cb0<<8), idx1 = (cr1<<16)|(cb1<<8)
+        'add r6,sp,#32;add r7,sp,#64;'
+        # Prime quad 1 (at +4) before entering the 8-quad loop.
+        'ldr r0,[r6,#4];ldr r1,[r7,#4];'
         'uxth r2,r1;lsls r2,r2,#8;lsrs r3,r1,#16;lsls r3,r3,#8;'
-        # Prefetch pair 1 entries while pair 0 loads from DRAM
+        'uxtb r12,r0;orr r12,r2,r12;pld [r8,r12,lsl #2];'
+        'ubfx r12,r0,#16,#8;orr r12,r3,r12;pld [r8,r12,lsl #2];'
+        'movs r11,#8;'
+        'nv16_bquad:cmp r11,#2;bls nv16_nopfd;'
+        # 2-quad lookahead prefetch (quad k+2 at +8): hides DRAM latency across 8 pixels.
+        'ldr r0,[r6,#8];ldr r1,[r7,#8];'
+        'uxth r2,r1;lsls r2,r2,#8;lsrs r3,r1,#16;lsls r3,r3,#8;'
+        'uxtb r12,r0;orr r12,r2,r12;pld [r8,r12,lsl #2];'
+        'ubfx r12,r0,#8,#8;orr r12,r2,r12;pld [r8,r12,lsl #2];'
         'ubfx r12,r0,#16,#8;orr r12,r3,r12;pld [r8,r12,lsl #2];'
         'lsrs r12,r0,#24;orr r12,r3,r12;pld [r8,r12,lsl #2];'
+        'nv16_nopfd:ldr r0,[r6];ldr r1,[r7];'
+        # idx0 = (cr0<<16)|(cb0<<8), idx1 = (cr1<<16)|(cb1<<8)
+        'uxth r2,r1;lsls r2,r2,#8;lsrs r3,r1,#16;lsls r3,r3,#8;'
         # Pair 0 lookup (a0 -> r9, a1 -> r10)
         'uxtb r12,r0;orr r9,r2,r12;ldr r9,[r8,r9,lsl #2];'
         'ubfx r1,r0,#8,#8;cmp r12,r1;beq nv16_qs0;'
         'orr r10,r2,r1;ldr r10,[r8,r10,lsl #2];b nv16_qd0;'
         'nv16_qs0:mov r10,r9;'
-        # Pack pair 0 Y -> r2[15:0], UV -> lr[15:0]
+        # Pack pair 0 Y -> r2[15:0], exact SWAR rounded UV -> lr[15:0]
         'nv16_qd0:uxtb r2,r9;uxtb r12,r10;orr r2,r2,r12,lsl #8;'
-        'ubfx r1,r9,#8,#8;ubfx r12,r10,#8,#8;add r1,r1,r12;adds r1,#1;lsrs lr,r1,#1;'
-        'ubfx r1,r9,#16,#8;ubfx r12,r10,#16,#8;add r1,r1,r12;adds r1,#1;lsrs r1,#1;orr lr,lr,r1,lsl #8;'
+        'eor r1,r9,r10;bic r1,r1,#0x01010101;orr r12,r9,r10;sub r1,r12,r1,lsr #1;ubfx lr,r1,#8,#16;'
         # Pair 1 lookup (b0 -> r9, b1 -> r10)
         'ubfx r12,r0,#16,#8;orr r9,r3,r12;ldr r9,[r8,r9,lsl #2];'
         'lsrs r1,r0,#24;cmp r12,r1;beq nv16_qs1;'
         'orr r10,r3,r1;ldr r10,[r8,r10,lsl #2];b nv16_qd1;'
         'nv16_qs1:mov r10,r9;'
-        # Pack pair 1 Y -> r2[31:16], UV -> lr[31:16], then single 32-bit word stores
+        # Pack pair 1 Y -> r2[31:16], exact SWAR rounded UV -> lr[31:16], then 32-bit word stores
         'nv16_qd1:uxtb r12,r9;orr r2,r2,r12,lsl #16;uxtb r12,r10;orr r2,r2,r12,lsl #24;str r2,[r6],#4;'
-        'ubfx r1,r9,#8,#8;ubfx r12,r10,#8,#8;add r1,r1,r12;adds r1,#1;lsrs r1,#1;orr lr,lr,r1,lsl #16;'
-        'ubfx r1,r9,#16,#8;ubfx r12,r10,#16,#8;add r1,r1,r12;adds r1,#1;lsrs r1,#1;orr lr,lr,r1,lsl #24;str lr,[r7],#4;'
+        'eor r1,r9,r10;bic r1,r1,#0x01010101;orr r12,r9,r10;sub r1,r12,r1,lsr #1;'
+        'ubfx r1,r1,#8,#16;orr lr,lr,r1,lsl #16;str lr,[r7],#4;'
         'subs r11,#1;bne nv16_bquad;'
         'add r12,sp,#32;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#64;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};'
-        'ldr r11,[sp,#28];subs r11,#32;str r11,[sp,#28];b nv16_burst;'
+        'ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv16_burst;'
 
         # Tail loop for width % 32 (even pixels < 32)
-        'nv16_tail:ldr r9,[sp,#28];'
+        'nv16_tail:ldr r9,[sp,#24];'
         'nv16_col:cmp r9,#0;beq nv16_row_end;'
         'ldrb r0,[r4,#0];ldrb r1,[r4,#1];'
         'ldrb r2,[r5,#0];ldrb r3,[r5,#1];'
@@ -496,60 +515,93 @@ def _apply_nv16_src():
         'orr r11,r2,r1;ldr r11,[r8,r11,lsl #2];b nv16_store;'
         'nv16_same:mov r11,r10;'
         'nv16_store:strb r10,[r4],#1;strb r11,[r4],#1;'
-        'ubfx r0,r10,#8,#8;ubfx r1,r11,#8,#8;add r0,r0,r1;adds r0,#1;lsrs r0,#1;strb r0,[r5],#1;'
-        'ubfx r0,r10,#16,#8;ubfx r1,r11,#16,#8;add r0,r0,r1;adds r0,#1;lsrs r0,#1;strb r0,[r5],#1;'
+        'eor r0,r10,r11;bic r0,r0,#0x01010101;orr r1,r10,r11;sub r0,r1,r0,lsr #1;'
+        'lsrs r0,r0,#8;strh r0,[r5],#2;'
         'subs r9,#2;b nv16_col;'
 
-        'nv16_row_end:ldr r4,[sp,#20];ldr r5,[sp,#24];ldr r6,[sp,#12];'
-        'ldr r0,[sp,#8];cbz r0,nv16_no_cl;'
-        f'mov r0,r4;mov r1,r6;{n(CACHE_CLEAN)}'
-        f'mov r0,r5;mov r1,r6;{n(CACHE_CLEAN)}'
-        'nv16_no_cl:ldr r0,[sp,#0];add r4,r4,r0;ldr r0,[sp,#4];add r5,r5,r0;'
-        'ldr r7,[sp,#16];subs r7,#1;str r7,[sp,#16];'
-        # Refresh popup every 256 rows on full-size frames so both DISP1 ping-pong banks stay solid.
-        'ldr r1,[sp,#96];cmp r1,#512;blo nv16_row;'
-        'tst r7,#0xff;bne nv16_row;cmp r7,#0;beq nv16_row;'
-        'movs r0,#0;bl plut_draw_popup;b nv16_row;'
-        'nv16_done:ldr r1,[sp,#96];cmp r1,#512;blo nv16_exit;'
+        'nv16_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
+        'ldr r0,[sp,#0];add r4,r4,r0;ldr r0,[sp,#4];add r5,r5,r0;'
+        'ldr r7,[sp,#12];subs r7,#1;str r7,[sp,#12];b nv16_row;'
+        'nv16_done:ldr r1,[sp,#28];cmp r1,#512;blo nv16_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        'nv16_exit:add sp,#104;pop {r4-r11,pc};'
+        'nv16_exit:add sp,#96;pop {r4-r11,pc};'
     )
 
 
 def _apply_nv12_src():
-    """plut_apply_nv12(r0=desc_block{yb,cb,w,h,ys,cs,table,cached})."""
+    """plut_apply_nv12(r0=desc_block{yb,cb,w,h,ys,cs,table,cached}).
+
+    Uses 32-byte LDMIA/STMIA bursts for Y0, Y1, and UV into L1-cached stack buffers
+    with 2-pair lookahead PLD prefetch and same-Y lookup reuse (0 LSB exact).
+    Plane cache maintenance is batched in _hook_asm via plut_cache_range.
+    """
+    # Stack layout (136 bytes):
+    # [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y0_row, [20]=uv_row, [24]=x_rem, [28]=y1_ptr, [32]=cb_sum
+    # [40..71]=y0_buf (32B), [72..103]=y1_buf (32B), [104..135]=uv_buf (32B)
     return (
-        'plut_apply_nv12:push {r4-r11,lr};sub sp,#28;'
-        'ldr r4,[r0,#0];ldr r5,[r0,#4];ldr r6,[r0,#8];ldr r7,[r0,#12];'
-        'ldr r1,[r0,#16];str r1,[sp,#0];ldr r1,[r0,#20];str r1,[sp,#4];'
-        'ldr r8,[r0,#24];ldr r1,[r0,#28];str r1,[sp,#8];'
-        'nv12_row:cmp r7,#2;blo nv12_done;'
-        'ldr r1,[sp,#0];add r12,r4,r1;str r12,[sp,#20];'
-        'ldr r0,[sp,#8];cbz r0,nv12_no_ci;'
-        f'mov r0,r4;mov r1,r6;{n(CACHE_CLEAN_INVALIDATE)}'
-        f'ldr r0,[sp,#20];mov r1,r6;{n(CACHE_CLEAN_INVALIDATE)}'
-        f'mov r0,r5;mov r1,r6;{n(CACHE_CLEAN_INVALIDATE)}'
-        'nv12_no_ci:str r4,[sp,#12];str r5,[sp,#16];ldr r12,[sp,#20];mov r9,r6;'
+        'plut_apply_nv12:push {r4-r11,lr};sub sp,#136;'
+        'ldr r4,[r0,#0];ldr r5,[r0,#4];'
+        'ldr r1,[r0,#8];str r1,[sp,#8];'
+        'ldr r1,[r0,#12];str r1,[sp,#12];'
+        'ldr r1,[r0,#16];str r1,[sp,#0];'
+        'ldr r1,[r0,#20];str r1,[sp,#4];'
+        'ldr r8,[r0,#24];'
+        'nv12_row:ldr r7,[sp,#12];cmp r7,#2;blo nv12_done;'
+        'ldr r1,[sp,#0];add r12,r4,r1;str r4,[sp,#16];str r5,[sp,#20];str r12,[sp,#28];'
+        'ldr r6,[sp,#8];str r6,[sp,#24];'
+
+        # 32-byte burst loop: 16 iterations of 2x2 pixel blocks with 2-pair lookahead PLD.
+        'nv12_burst:ldr r11,[sp,#24];cmp r11,#32;blo nv12_tail;'
+        'add r12,sp,#40;ldmia r4,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+        'ldr r12,[sp,#28];ldmia r12,{r0-r3,r6,r7,r9,r10};add r12,sp,#72;stmia r12,{r0-r3,r6,r7,r9,r10};'
+        'add r12,sp,#104;ldmia r5,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+        'add r6,sp,#40;add r7,sp,#104;movs r11,#16;'
+        'nv12_bpair:cmp r11,#2;bls nv12_nopfd;'
+        'ldrh r2,[r7,#4];lsls r2,r2,#8;'
+        'ldrb r0,[r6,#4];orr r0,r2,r0;pld [r8,r0,lsl #2];'
+        'ldrb r0,[r6,#36];orr r0,r2,r0;pld [r8,r0,lsl #2];'
+        'nv12_nopfd:ldrh r2,[r7,#0];lsls r2,r2,#8;'
+        # Row 0 pair (y00 -> r9, y01 -> r10)
+        'ldrh r0,[r6,#0];uxtb r1,r0;orr r9,r2,r1;ldr r9,[r8,r9,lsl #2];'
+        'lsrs r0,r0,#8;cmp r1,r0;beq nv12_s01;'
+        'orr r10,r2,r0;ldr r10,[r8,r10,lsl #2];b nv12_d01;'
+        'nv12_s01:mov r10,r9;'
+        'nv12_d01:uxtb r3,r9;uxtb r12,r10;orr r3,r3,r12,lsl #8;strh r3,[r6,#0];'
+        'ubfx r3,r9,#8,#8;ubfx r12,r10,#8,#8;add r3,r3,r12;str r3,[sp,#32];'
+        'ubfx lr,r9,#16,#8;ubfx r12,r10,#16,#8;add lr,lr,r12;'
+        # Row 1 pair (y10 -> r9, y11 -> r10; reuse r9 from y00 if y10 == y00)
+        'ldrh r0,[r6,#32];uxtb r3,r0;cmp r3,r1;beq nv12_s10;'
+        'orr r9,r2,r3;ldr r9,[r8,r9,lsl #2];'
+        'nv12_s10:lsrs r0,r0,#8;cmp r3,r0;beq nv12_s11;'
+        'orr r10,r2,r0;ldr r10,[r8,r10,lsl #2];b nv12_d11;'
+        'nv12_s11:mov r10,r9;'
+        'nv12_d11:uxtb r3,r9;uxtb r12,r10;orr r3,r3,r12,lsl #8;strh r3,[r6,#32];'
+        'ldr r3,[sp,#32];ubfx r12,r9,#8,#8;add r3,r3,r12;ubfx r12,r10,#8,#8;add r3,r3,r12;adds r3,#2;lsrs r3,#2;'
+        'ubfx r12,r9,#16,#8;add lr,lr,r12;ubfx r12,r10,#16,#8;add lr,lr,r12;add lr,lr,#2;lsrs lr,lr,#2;'
+        'orr r3,r3,lr,lsl #8;strh r3,[r7],#2;adds r6,#2;'
+        'subs r11,#1;bne nv12_bpair;'
+        'add r12,sp,#40;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
+        'add r12,sp,#72;ldmia r12,{r0-r3,r6,r7,r9,r10};ldr r12,[sp,#28];stmia r12!,{r0-r3,r6,r7,r9,r10};str r12,[sp,#28];'
+        'add r12,sp,#104;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};'
+        'ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv12_burst;'
+
+        # Tail loop for width % 32 (even pixels < 32)
+        'nv12_tail:ldr r9,[sp,#24];ldr r12,[sp,#28];'
         'nv12_col:cmp r9,#0;beq nv12_row_end;'
         'ldrb r2,[r5,#0];ldrb r3,[r5,#1];lsls r2,r2,#8;orr r2,r2,r3,lsl #16;'
         'ldrb r0,[r4,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];strb r10,[r4],#1;'
         'ldrb r0,[r4,#0];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];strb r11,[r4],#1;'
-        'ubfx r0,r10,#8,#8;ubfx r1,r11,#8,#8;add r0,r0,r1;str r0,[sp,#24];'
+        'ubfx r0,r10,#8,#8;ubfx r1,r11,#8,#8;add r0,r0,r1;str r0,[sp,#32];'
         'ubfx r0,r10,#16,#8;ubfx r1,r11,#16,#8;add r3,r0,r1;'
         'ldrb r0,[r12,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];strb r10,[r12],#1;'
         'ldrb r0,[r12,#0];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];strb r11,[r12],#1;'
-        'ldr r0,[sp,#24];ubfx r1,r10,#8,#8;add r0,r0,r1;ubfx r1,r11,#8,#8;add r0,r0,r1;adds r0,#2;lsrs r0,#2;strb r0,[r5],#1;'
+        'ldr r0,[sp,#32];ubfx r1,r10,#8,#8;add r0,r0,r1;ubfx r1,r11,#8,#8;add r0,r0,r1;adds r0,#2;lsrs r0,#2;strb r0,[r5],#1;'
         'ubfx r0,r10,#16,#8;add r3,r3,r0;ubfx r1,r11,#16,#8;add r3,r3,r1;adds r3,#2;lsrs r3,#2;strb r3,[r5],#1;'
         'subs r9,#2;b nv12_col;'
-        'nv12_row_end:ldr r4,[sp,#12];ldr r5,[sp,#16];'
-        'ldr r0,[sp,#8];cbz r0,nv12_no_cl;'
-        f'mov r0,r4;mov r1,r6;{n(CACHE_CLEAN)}'
-        f'ldr r0,[sp,#20];mov r1,r6;{n(CACHE_CLEAN)}'
-        f'mov r0,r5;mov r1,r6;{n(CACHE_CLEAN)}'
-        'nv12_no_cl:ldr r0,[sp,#0];add r4,r4,r0,lsl #1;ldr r0,[sp,#4];add r5,r5,r0;'
-        'subs r7,#2;'
-        f'tst r7,#0x7e;bne nv12_row;cmp r7,#2;blo nv12_done;movs r0,#1;{n(RTOS_SLEEP)}b nv12_row;'
-        'nv12_done:add sp,#28;pop {r4-r11,pc};'
+        'nv12_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
+        'ldr r0,[sp,#0];add r4,r4,r0,lsl #1;ldr r0,[sp,#4];add r5,r5,r0;'
+        'ldr r7,[sp,#12];subs r7,#2;str r7,[sp,#12];b nv12_row;'
+        'nv12_done:add sp,#136;pop {r4-r11,pc};'
     )
 
 
@@ -563,7 +615,7 @@ def _pool_and_load_asm(mipu_buf):
         f'dmb sy;mov r0,r5;{n(POOL_FREE)}'
         'rel_done:pop {r4-r5,pc};'
 
-        'plut_ensure_loaded:push {r4-r9,lr};sub sp,#544;'
+        'plut_ensure_loaded:push {r4-r11,lr};sub sp,#544;'
         'mov r4,r0;mov r5,r1;'
         f'ldr r6,[r4,#{ST_TABLE}];cmp r6,#0;beq need_alloc;'
         f'ldr r0,[r4,#{ST_LOADED_SLOT}];cmp r0,r5;beq load_ok;'
@@ -652,7 +704,7 @@ def _pool_and_load_asm(mipu_buf):
         'ldr r2,[sp,#520];mov.w r3,#256;lsrs r3,r3,r2;str r3,[sp,#512];'
         'mov.w r12,#1024;lsl r12,r12,r2;ldr r0,[sp,#516];ldr r1,[sp,#524];'
         'sl_row:mov r2,r0;add r0,r0,r12;add r3,r2,#1024;'
-        'sl_word:ldr lr,[r2],#4;str lr,[r1],#4;cmp r2,r3;blo sl_word;'
+        'sl_word:ldmia r2!,{r6,r10,r11,lr};stmia r1!,{r6,r10,r11,lr};cmp r2,r3;blo sl_word;'
         'ldr r3,[sp,#512];subs r3,#1;str r3,[sp,#512];bne sl_row;'
         'str r1,[sp,#524];adds r7,#1;'
         f'tst r7,#15;bne sl_plane;movs r0,#1;{n(RTOS_SLEEP)}b sl_plane;'
@@ -664,7 +716,7 @@ def _pool_and_load_asm(mipu_buf):
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];subs r0,r0,r9;str r0,[r4,#{ST_LOAD_MS}];'
         'load_ok:movs r0,#1;b load_exit;'
         f'read_fail:movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_READ};'
-        'load_exit:add sp,#544;pop {r4-r9,pc};'
+        'load_exit:add sp,#544;pop {r4-r11,pc};'
     )
 
 
@@ -1070,7 +1122,7 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
 def _hook_asm(get, state_offset):
     """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate."""
     return (
-        'photo_lut_hook:push {r4-r11,lr};sub sp,#40;'
+        'photo_lut_hook:push {r4-r11,lr};sub sp,#48;'
         'mov r4,r0;mov r5,r1;mov r6,r2;'
         f'{n(get)}cmp r0,#0;beq hook_out;'
         f'{c("r1", state_offset)}add r7,r0,r1;'
@@ -1136,18 +1188,18 @@ def _hook_asm(get, state_offset):
         'cmp r0,#0;beq err_desc;cmp r1,#0;beq err_desc;'
         'orr r2,r0,r1;tst r2,#3;bne err_desc;'
 
-        # Check Y plane pages via ATS1CPW.
+        # Check Y plane pages via ATS1CPW and save plane span in [sp,#36].
         'ldr r0,[sp,#0];ldr r1,[sp,#12];subs r1,#1;ldr r2,[sp,#16];mla r1,r1,r2,r0;ldr r2,[sp,#8];add r1,r1,r2;'
-        'cmp r1,r0;bls err_desc;'
+        'cmp r1,r0;bls err_desc;subs r2,r1,r0;str r2,[sp,#36];'
         'ldr r2,[sp,#4];cmp r2,r0;bls no_ov1;cmp r1,r2;bhi err_desc;'
         f'no_ov1:add r2,r7,#{ST_PAR};bl plut_check_pages;'
         'cmp r0,#0;beq err_mode;cmp r0,#0x100;beq err_trans;cmp r0,#0x200;beq err_mem;'
         'subs r0,#1;str r0,[sp,#28];'                # cached = (pages == 2)
 
-        # Check UV plane pages via ATS1CPW.
+        # Check UV plane pages via ATS1CPW and save plane span in [sp,#40].
         'ldr r0,[sp,#4];ldr r1,[sp,#12];cmp r11,#2;it eq;lsreq r1,r1,#1;'
         'subs r1,#1;ldr r2,[sp,#20];mla r1,r1,r2,r0;ldr r2,[sp,#8];add r1,r1,r2;'
-        'cmp r1,r0;bls err_desc;movs r2,#0;bl plut_check_pages;'
+        'cmp r1,r0;bls err_desc;subs r2,r1,r0;str r2,[sp,#40];movs r2,#0;bl plut_check_pages;'
         'cmp r0,#0;beq err_mode;cmp r0,#0x100;beq err_trans;cmp r0,#0x200;beq err_mem;'
         'cmp r0,#2;bne uv_cache_done;movs r0,#1;str r0,[sp,#28];'
 
@@ -1156,15 +1208,23 @@ def _hook_asm(get, state_offset):
         'cmp r0,#1;bne err_code;'
         f'ldr r0,[r7,#{ST_TABLE}];str r0,[sp,#24];'
 
+        # Batch plane cache clean+invalidate once before LUT transform (in 256 KiB chunks).
+        'ldr r0,[sp,#28];cbz r0,no_pre_ci;'
+        f'ldr r0,[sp,#0];ldr r1,[sp,#36];{c("r2", CACHE_CLEAN_INVALIDATE | 1)}bl plut_cache_range;'
+        f'ldr r0,[sp,#4];ldr r1,[sp,#40];{c("r2", CACHE_CLEAN_INVALIDATE | 1)}bl plut_cache_range;'
+
         # Apply YF4 transform in place, with the kernel for the loaded table size.
-        f'ldr r1,[r7,#{ST_SHIFT}];mov r0,sp;cmp r11,#2;beq run_nv12;'
+        f'no_pre_ci:ldr r1,[r7,#{ST_SHIFT}];mov r0,sp;cmp r11,#2;beq run_nv12;'
         + ''.join(f'cmp r1,#{k};bne ap16_{k};bl plut_apply_nv16_s{k};b apply_done;ap16_{k}:' for k in TABLE_SHIFTS[1:])
         + 'bl plut_apply_nv16;b apply_done;'
         'run_nv12:'
         + ''.join(f'cmp r1,#{k};bne ap12_{k};bl plut_apply_nv12_s{k};b apply_done;ap12_{k}:' for k in TABLE_SHIFTS[1:])
         + 'bl plut_apply_nv12;'
-        'apply_done:'
-        f'movs r0,#{R_OK};b record_done;'
+        # Batch plane cache clean once after LUT transform (in 256 KiB chunks).
+        'apply_done:ldr r0,[sp,#28];cbz r0,no_post_cl;'
+        f'ldr r0,[sp,#0];ldr r1,[sp,#36];{c("r2", CACHE_CLEAN | 1)}bl plut_cache_range;'
+        f'ldr r0,[sp,#4];ldr r1,[sp,#40];{c("r2", CACHE_CLEAN | 1)}bl plut_cache_range;'
+        f'no_post_cl:movs r0,#{R_OK};b record_done;'
 
         f'err_desc:movs r0,#{R_DESCRIPTOR};b record_done;'
         f'err_mode:movs r0,#{R_MODE};b record_done;'
@@ -1176,7 +1236,7 @@ def _hook_asm(get, state_offset):
         f'{c("r1", MS_CLOCK)}ldr r1,[r1];ldr r2,[sp,#32];subs r1,r1,r2;str r1,[r7,#{ST_MS}];'
         f'ldr r1,[r7,#{ST_COUNT}];adds r1,#1;str r1,[r7,#{ST_COUNT}];'
         f'release_busy:dmb sy;movs r0,#0;str r0,[r7,#{ST_BUSY}];'
-        'hook_out:add sp,#40;pop {r4-r11,pc};'
+        'hook_out:add sp,#48;pop {r4-r11,pc};'
     )
 
 

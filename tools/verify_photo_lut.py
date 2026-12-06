@@ -42,7 +42,7 @@ ARGS = 0x50000100
 CTX = 0x50000200
 OUT_BLOCK = 0x50000600
 INFO = 0x50010000
-FAKE_STATE = 0x50020000
+FAKE_STATE = 0x50100000
 CLOCK_INIT = 0x00100000
 UNCACHED = 0x000
 CACHED = (0x05 << 4) | (1 << 2)
@@ -123,6 +123,7 @@ class Harness:
         self.u = u = self.ctx.u
         u.mem_map(Y_BASE, 0x200000)
         u.mem_map(C_BASE, 0x200000)
+        u.mem_map(FAKE_STATE, 0x40000)
         u.mem_map(POOL_BUF, host.YF4_PAYLOAD_BYTES)
         # Map DISP1 overlay registers + fake LCD color/alpha VRAM to verify plut_draw_bar
         u.mem_map(0x20146000, 0x1000)
@@ -283,8 +284,9 @@ class Harness:
         for a in cp15:
             u.hook_add(UC_HOOK_CODE, on_cp15, begin=a, end=a)
 
-        # Initialize state & clock
+        # Initialize state, flash menu-block pointer & clock
         u.mem_write(self.state_addr, bytes(64))
+        u.mem_write(photo_lut.MENU_BLOCK_CELL, struct.pack('<I', FAKE_STATE))
         u.mem_write(photo_lut.MS_CLOCK, struct.pack('<I', CLOCK_INIT))
 
     def set_slot(self, slot):
@@ -379,10 +381,15 @@ def main():
     assert st[photo_lut.ST_TABLE // 4] == POOL_BUF
     assert h.pool_allocs == 1 and h.fs_opens == ['A:\\Z30\\LUT\\LUT01.YF4']
     assert h.fs_reads == 1 + (host.YF4_PAYLOAD_BYTES // photo_lut.LOAD_CHUNK)
-    # Verify row cache maintenance ran for all 20 rows (Y + UV, CI + Clean = 4*20 = 80 calls + 512 load calls)
+    # Verify batched plane cache maintenance covers the full Y and UV plane spans (CI before, Clean after).
+    y_span = (ht - 1) * ys + w
+    c_span = (ht - 1) * cs + w
     y_ci = [c for c in h.cache_calls if c[0] == photo_lut.CACHE_CLEAN_INVALIDATE and Y_BASE <= c[1] < Y_BASE + ys * ht]
     y_cl = [c for c in h.cache_calls if c[0] == photo_lut.CACHE_CLEAN and Y_BASE <= c[1] < Y_BASE + ys * ht]
-    assert len(y_ci) == ht and len(y_cl) == ht
+    c_ci = [c for c in h.cache_calls if c[0] == photo_lut.CACHE_CLEAN_INVALIDATE and C_BASE <= c[1] < C_BASE + cs * ht]
+    c_cl = [c for c in h.cache_calls if c[0] == photo_lut.CACHE_CLEAN and C_BASE <= c[1] < C_BASE + cs * ht]
+    assert sum(c[2] for c in y_ci) == y_span and sum(c[2] for c in y_cl) == y_span
+    assert sum(c[2] for c in c_ci) == c_span and sum(c[2] for c in c_cl) == c_span
     print('[PASS] NV16 cached + cold 64 MiB .YF4 load (byte-exact, cache ops verified)')
 
     # 2. Second shot: cache hit (no pool alloc, no FS I/O), uncached plane -> 0 cache ops
@@ -488,6 +495,9 @@ def main():
     h.pool_limit = host.YF4_PAYLOAD_BYTES
     tick = int(h.plut['popup_tick'], 16) & ~1
     pstate = int(h.plut['popup_state'], 16)
+    ram_off = h.control.get('ram_offset')
+    if ram_off is not None and pstate >= photo_lut.RAM_MARK:
+        pstate = FAKE_STATE + ram_off + (pstate - photo_lut.RAM_MARK)
     fw, fh = 16, 512
     yb = bytearray(rng.randrange(256) for _ in range(fw * fh))
     ub = bytearray(rng.randrange(256) for _ in range(fw * fh))
