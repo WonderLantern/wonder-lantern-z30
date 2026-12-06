@@ -172,6 +172,22 @@ def skin_symbol(d):
     d.line((sx, sy - 3 * S, sx, sy + 3 * S), fill=255, width=2 * S)
 
 
+def draw_badge(label):
+    """Centered bold text badge for double-row strip level / strength icons."""
+    big = Image.new('L', (CW * S, CH * S), 0)
+    d = ImageDraw.Draw(big)
+    size = 30 * S
+    f = font(size)
+    box = d.textbbox((0, 0), label, font=f)
+    while box[3] - box[1] > 24 * S or box[2] - box[0] > (CW - 8) * S:
+        size -= S
+        f = font(size)
+        box = d.textbbox((0, 0), label, font=f)
+    d.text(((CW * S - (box[2] - box[0])) // 2 - box[0], (CH * S - (box[3] - box[1])) // 2 - box[1]),
+           label, font=f, fill=255)
+    return big.resize((CW, CH), Image.LANCZOS)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--preview', type=Path)
@@ -183,6 +199,10 @@ def main():
     icons.update({f'plut_{n}': draw_labelled(lut_symbol, label) for n, label in enumerate(LUTS)})
     icons.update({f'soft_{n}': draw_labelled(soft_symbol, label) for n, label in enumerate(SOFTS)})
     icons.update({f'skin_{n}': draw_labelled(skin_symbol, label) for n, label in enumerate(SKINS)})
+    icons.update({f'grain_lv_{n}': draw_badge(str(n + 1)) for n in range(6)})
+    icons.update({f'soft_st_{n}': draw_labelled(soft_symbol, label) for n, label in enumerate(('OFF', 'W', 'B'))})
+    icons.update({f'soft_lv_{n}': draw_badge(label) for n, label in enumerate(('L', 'M', 'S'))})
+    icons.update({f'plut_str_{n}': draw_badge(label) for n, label in enumerate(('100%', '75%', '50%', '25%'))})
     for item, image in icons.items():
         out = io.BytesIO()
         image.save(out, 'PNG', optimize=True)

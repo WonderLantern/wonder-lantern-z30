@@ -136,49 +136,61 @@ SCATTER_RAM, SCATTER_BYTES = 0xC1800000, 0xF8258
 # The grid cell gets our (value -> image) table in the draw loop (DRAW); every other widget
 # that shows the carrier's value (the dial overlay, the sub-page, the HDMI copies) points at
 # a copy of the carrier's table in scatter RAM, and is repointed to ours while lent.
+# 12 verified Z30 carriers in preference order (first 10 have GENERIC_HANDLER; non-P1 items first,
+# Silent photography 0x21 placed after 0x19/0x0F; P1 items as last-resort fallback). With 12 carriers
+# and 12 cells per page (at most 6 extensions + 6 stock), every extension on ANY page is guaranteed
+# a free, non-colliding carrier.
+CARRIER_POOL = (
+    # (code, index, kind, setting)
+    (0x0C, 0x22, 0x34, 0x1125),  # Exposure delay mode (GEN)
+    (0x1A, 0x24, 0x36, 0x1128),  # Apply settings to live view (GEN)
+    (0x06, 0x0B, 0x16, 0x0527),  # Long exposure NR (GEN)
+    (0x13, 0x0E, 0x1A, 0x052A),  # Active D-Lighting (GEN)
+    (0x19, 0x0D, 0x19, 0x0529),  # High ISO NR (GEN)
+    (0x0F, 0x14, 0x21, 0x056C),  # Flash mode (GEN)
+    (0x21, 0x1D, 0x2E, 0x057B),  # Silent photography (GEN)
+    (0x16, 0x02, 0x06, 0x0505),  # Image size (P1 fallback, GEN)
+    (0x1B, 0x0F, 0x1B, 0x052F),  # Picture Control (P1 fallback, GEN)
+    (0x00, 0x0C, 0x17, 0x0528),  # Quality / WB (P1 fallback, GEN)
+    (0x09, 0x23, 0x35, 0x1126),  # Shutter type (non-GEN)
+    (0x0E, 0x12, 0x1F, 0x0566),  # Flash compensation (non-GEN)
+)
+CARRIER_REC_BYTES = 40                        # 10 words per carrier record
+EXT_REC_BYTES = 32                            # 8 words per extension record
+# Our items that borrow a stock carrier dynamically from CARRIER_POOL:
 BORROWS = dict(
-    stamp=dict(carrier=0x1A, kind=0x36, setting=0x1128, index=0x24, vkey=0xFE01,   # apply settings to live view
-               images=('off', 'on'), strip=0xC1871D20, sub_page=True),  # its dial strip: builder 0x103E2D40
-    aspect=dict(carrier=0x0C, kind=0x34, setting=0x1125, index=0x22, vkey=0xFE02,  # exposure delay mode
+    stamp=dict(carrier=0x1A, kind=0x36, setting=0x1128, index=0x24, vkey=0xFE01,
+               images=('off', 'on'), sub_page=True),
+    aspect=dict(carrier=0x0C, kind=0x34, setting=0x1125, index=0x22, vkey=0xFE02,
                 images=tuple(str(k) for k in range(7))),
-    grain=dict(carrier=0x21, kind=0x2E, setting=0x57B, index=0x1D, vkey=0xFE03,   # silent photography
+    grain=dict(carrier=0x21, kind=0x2E, setting=0x57B, index=0x1D, vkey=0xFE03,
                images=('0', '1', '2')),
-    plut=dict(carrier=0x09, kind=0x35, setting=0x1126, index=0x23, vkey=0xFE04,   # electronic front-curtain shutter
+    plut=dict(carrier=0x09, kind=0x35, setting=0x1126, index=0x23, vkey=0xFE04,
               images=tuple(str(k) for k in range(17))),
-    soft=dict(carrier=0x06, kind=0x16, setting=0x527, index=0x0B, vkey=0xFE05,   # long exposure NR (excluded from P2)
+    soft=dict(carrier=0x06, kind=0x16, setting=0x527, index=0x0B, vkey=0xFE05,
               images=('0', '1', '2', '3', '4', '5', '6')),
-    skin=dict(carrier=0x13, kind=0x1A, setting=0x52A, index=0x0E, vkey=0xFE06,   # active D-Lighting / unused carrier (excluded from P2)
+    skin=dict(carrier=0x13, kind=0x1A, setting=0x52A, index=0x0E, vkey=0xFE06,
               images=('0', '1', '2', '3')),
 )
-# Native State-2 horizontal dial-strip builders (0x112FE32C + kind * 4, like Z5 imenu_ext_strip_open).
-STRIP_BUILDERS = 0x112FE32C
+# Native State-2 horizontal dial-strip dispatcher (single hook at 0x103DFD5E, works with any dynamic carrier!).
+STRIP_DISPATCH = (0x103DFD5E, bytes.fromhex('4bf0e4fb4bf07cfc0446'))  # bl 0x1042b52a; bl 0x1042b65e; mov r4,r0
+STRIP_DISPATCH_DONE = 0x103DFDC0
 STRIP_ENTER = 0x103DD60A                      # (2) enter State 2 dial strip
 STRIP_OBJ = 0xC201A288
+STRIP_TOP = 0xC2019A5C                        # 20-byte per-bottom-item top-row descriptor array (up to 30 entries)
 STRIP_BIND = 0x1042E196
 STRIP_CUR_IDX = 0x1042E1C6
-STRIP_SET_TYPE = 0x103DFEAC                   # (4) single-row horizontal icon strip
-STRIP_SET_CBS = 0x103E4886                    # (cb0, 0, 0, 0, 0)
-STRIP_GENERIC_CB = 0x103E48AB
-STRIP_SET_ITEMS = 0x103DFF2E                  # (cnt, u16_ids, 0, 0)
+STRIP_SET_TYPE = 0x103DFEAC                   # (4) single-row, (3) double-row
+STRIP_SET_CBS = 0x103E4886                    # (cb0, cb1, cb2, cb3, cb4)
+STRIP_CB2_STOCK = 0x103E043F                  # stock generic cb2: sync STRIP_TOP[0..bot_cnt-1].cur
+STRIP_SET_ITEMS = 0x103DFF2E                  # (cnt, u16_ids, 0, 0) single-row
+STRIP_SET_ITEMS_2ROW = 0x103DFF4A             # (cnt, 1, u16_ids, STRIP_TOP, 0) double-row
 STRIP_REFRESH = 0x104C1002                    # (STRIP_OBJ)
+STRIP_REFRESH_DIM = 0x104C0A46                # () refresh top/bottom row dim & highlight state
 STRIP_ORIENT = 0x104C194A                     # () -> 2 when portrait
-STRIP_SET_TITLE = 0x103E00DC                  # (u32_title_ids)
 STRIP_CONSUME = 0x103DFF9E                    # (action: 0 = show, 0x45..0x48 = dial step)
-STRIP_ITEMS = ('aspect', 'grain', 'soft', 'skin')
-STRIP_BYTES = 256
-# Writable .text entries of the 4 carriers' State-2 dial-strip builders: (addr, expected_8B, replay_asm)
-STRIP_HOOKS = dict(
-    aspect=(0x103E2C5C, bytes.fromhex('38b5a6490546a048'),
-            f'push {{r3,r4,r5,lr}};{c("r1", 0xC1829070)}mov r5,r0;{c("r0", 0xC201A288)}ldr.w pc,={0x103E2C65};'),
-    grain=(0x103E290E, bytes.fromhex('f8b540f2775607463046'),
-           f'push {{r3-r7,lr}};movw r6,#0x577;mov r7,r0;mov r0,r6;ldr.w pc,={0x103E2919};'),
-    soft=(0x103E046A, bytes.fromhex('7cb5bc490546bc480024'),
-          f'push {{r2-r6,lr}};{c("r1", 0xC18290F0)}mov r5,r0;{c("r0", 0xC201A288)}movs r4,#0;ldr.w pc,={0x103E0475};'),
-    skin=(0x103E081E, bytes.fromhex('f8b5064641f2131085f0adf8'),
-          f'push {{r3-r7,lr}};mov r6,r0;movw r0,#0x1113;{n(0x10465984)}ldr.w pc,={0x103E082B};'),
-)
-# Items changed in place by OK / dials (plut keeps its live-view picker + dial step).
-STEPPED = ('plut',)
+STRIP_ITEMS = ('aspect', 'grain', 'plut', 'soft', 'skin')
+STEPPED = ()                                  # all 5 items use native State-2 dial strips (single or double row)
 GRAIN_STYLES = 3                              # host/film_grain.py STYLES: OFF, FUJI400, HP5
 SOFT_MODES = 7                                # 0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S
 SKIN_LEVELS = 4                               # 0 OFF, 1 Low, 2 Mid, 3 Strong
@@ -268,15 +280,21 @@ RECORD = 20                             # magic, 12 codes, ~(xor of the four wor
 # item shown instead of the stock item of that cell (0: none); the stock setting keeps its item,
 # so without the card page 1 is stock. BADGE: the page badge is on the screen.
 PAGE, CODES, TITLE_KIND, STAMP_LAST, LENT, OVERRIDES, BADGE = 0, 4, 16, 20, 24, 28, 40
-STATE_BYTES = 44
+LENT_CARRIER, STRIP_EXT, EXT_DESCS = 44, 52, 56
+STATE_BYTES = 56 + 6 * 48                     # 344 bytes (per-extension 32B desc + 16B opt header)
 SUCCESS = 0x04370080
 STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
-SIZES = dict(imenu_get=128, imenu_build=80, imenu_lookup=64, imenu_labels=512,
-             imenu_choose_ext=128, imenu_ok=896, imenu_ok_stock=32, imenu_setting_get=640, imenu_setting_set=1024, imenu_lend=2048, imenu_draw=448, imenu_repoint=64, imenu_cell_step=1024, imenu_dial0=96, imenu_dial1=96, imenu_dial2=96, imenu_dial3=96, imenu_f1_icons=64, imenu_f1_title=256, imenu_f1_mark=64,
+SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
+             imenu_choose_ext=128, imenu_ok=512, imenu_ok_stock=32, imenu_setting_get=640, imenu_setting_set=1024,
+             imenu_lend=1024, imenu_draw=256, imenu_repoint=64, imenu_cell_step=64,
+             imenu_dial0=96, imenu_dial1=96, imenu_dial2=96, imenu_dial3=96,
+             imenu_f1_icons=64, imenu_f1_title=256, imenu_f1_mark=64,
              imenu_up_stock=32, imenu_down_stock=32, imenu_up=384, imenu_down=384,
              imenu_f1_up=160, imenu_f1_down=160, imenu_choose=320,
              imenu_avail=128, imenu_avail_stock=32, imenu_left=320, imenu_right=320,
-             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=384, imenu_strip_title=128)
+             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=384, imenu_strip_title=128,
+             imenu_strip_dispatch=1280, imenu_strip_dial_step=384,
+             imenu_strip_cb0=768, imenu_strip_cb1=512, imenu_strip_cb3=256, imenu_strip_cb4=192)
 # The page badge (card builds with the overlay hook): "1/2" / "2/2" right of the i-menu title
 # (title clear 88..632 x 228..272), drawn after the stock images while the photo grid shows.
 BADGE_X, BADGE_Y, BADGE_W, BADGE_H = 644, 234, 64, 32
@@ -301,6 +319,7 @@ def page2_defaults(im):
 
 def check_stock(im):
     for site, stock in (UP, DOWN, OK, BUILD, DRAW, F1_UP, F1_DOWN, SETTING_GET, SETTING_SET, LEFT, RIGHT, AVAIL,
+                        STRIP_DISPATCH,
                         *F1_READS.values(), *((site, stock) for site, stock, _ in DIALS)):
         if im.read(site, len(stock)) != stock:
             raise ValueError(f'Unexpected stock i-menu code at {site:#x}')
@@ -452,76 +471,93 @@ def add(plan):
             raise ValueError('Unexpected f1 page init record')
     rows_bytes = (LIST_ROWS + len(items)) * 28
     ascii_table, unicode_table = plan.alloc(bytes(rows_bytes)), plan.alloc(bytes(rows_bytes))
-    # Borrowed stock items (see BORROWS): each of our items that is in the build lends a stock
-    # item's sub-page descriptor (a copy bound to its virtual key), its title entry and its
-    # cell images while page 2 shows it (and no real carrier cell).
+    # Dynamic carrier pool (CARRIER_POOL): collect stock descriptors, titles, and scatter-RAM refs
+    # for all 12 verified carriers so imenu_lend can assign any free carrier on the active page.
     providers = dict(stamp=plan.features.get('date_stamp_control'), aspect=plan.features.get('aspect_profiles'),
                      grain=plan.features.get('film_grain_control'), plut=plan.features.get('photo_lut_control'),
                      soft=plan.features.get('soft_focus_control'), skin=plan.features.get('skin_soften_control'))
-    borrows = []
     scatter = im.read(SCATTER_RAM, SCATTER_BYTES)
-    for bit, item in enumerate(item for item in items if item['key'] in BORROWS and providers[item['key']]):
-        b = dict(BORROWS[item['key']], key=item['key'], code=item['code'], slot=item['slot'], bit=1 << len(borrows))
-        b['slot_address'] = SUB_DESCRIPTORS + b['kind'] * 4
-        b['stock_descriptor'] = im.words(b['slot_address'], 1)[0]
-        stock_words = list(im.words(b['stock_descriptor'], DESCRIPTOR_WORDS))
-        if stock_words[:3] != [b['kind'], b['setting'], b['setting']] or (
-                b.get('sub_page') and stock_words[5] != GENERIC_HANDLER):
-            raise ValueError(f"Unexpected {item['key']} carrier sub-page")
-        options = im.words(stock_words[3], 4)
-        if options[2:] != (b['kind'], b['setting']):
-            raise ValueError(f"Unexpected {item['key']} carrier options")
-        # The whole descriptor: readers also call its +0x18 / +0x1C callbacks. Our own option
-        # list (option k = value k, one per image): the dial steps through it.
-        # Values above the icon count (e.g. LUT 05..16) reuse the last icon safely.
+    carriers = []
+    for c_code, c_idx, c_kind, c_set in CARRIER_POOL:
+        slot_addr = SUB_DESCRIPTORS + c_kind * 4
+        stock_desc = im.words(slot_addr, 1)[0]
+        dw = list(im.words(stock_desc, DESCRIPTOR_WORDS))
+        if dw[:3] != [c_kind, c_set, c_set]:
+            raise ValueError(f'Unexpected carrier {c_code:#x} sub-page descriptor')
+        opts = im.words(dw[3], 4)
+        if opts[2:] != (c_kind, c_set):
+            raise ValueError(f'Unexpected carrier {c_code:#x} options')
+        t_entry = next(TITLE_TABLE + k * 20 for k in range(TITLE_ROWS)
+                       if im.words(TITLE_TABLE + k * 20, 1)[0] == c_idx)
+        st = im.words(t_entry, 3)
+        if st[1] != STOCK_TITLE_KIND:
+            raise ValueError(f'Unexpected carrier {c_code:#x} title')
+        tbl, cnt = next(im.words(CELL_IMAGES + k * 12 + 4, 2) for k in range(38)
+                        if im.words(CELL_IMAGES + k * 12, 1)[0] == c_idx)
+        sig, refs = im.read(tbl, cnt * 20), []
+        for copy in range(SCATTER_RAM, SCATTER_RAM + SCATTER_BYTES - len(sig), 4):
+            if scatter[copy - SCATTER_RAM:copy - SCATTER_RAM + len(sig)] != sig:
+                continue
+            for ref in range(SCATTER_RAM, SCATTER_RAM + SCATTER_BYTES - 8, 4):
+                if struct.unpack_from('<2I', scatter, ref - SCATTER_RAM) == (copy, cnt):
+                    refs.append((ref, copy, count := cnt))
+        if not refs or tbl not in {copy for _, copy, _ in refs}:
+            raise ValueError(f'Unexpected carrier {c_code:#x} image widgets')
+        refs_addr = plan.alloc(b''.join(struct.pack('<3I', *r) for r in refs))
+        carriers.append(dict(code=c_code, index=c_idx, kind=c_kind, slot_address=slot_addr,
+                             stock_descriptor=stock_desc, title_entry=t_entry, stock_title=st,
+                             refs=refs_addr, ref_count=len(refs),
+                             flags=1 if dw[5] == GENERIC_HANDLER else 0))
+    carrier_tbl = plan.alloc(b''.join(
+        struct.pack('<10I', cr['code'], cr['index'], cr['kind'], cr['slot_address'],
+                    cr['stock_descriptor'], cr['title_entry'], cr['stock_title'][2],
+                    cr['refs'], cr['ref_count'], cr['flags'])
+        for cr in carriers))
+    carrier_by_code = {cr['code']: cr for cr in carriers}
+
+    borrows = []
+    ext_recs = [struct.pack('<8I', 0, 0, 0, 0, 0, 0, 0, 0)] * len(EXTENSIONS)
+    for item in (item for item in items if item['key'] in BORROWS and providers[item['key']]):
+        ext_idx = item['code'] - FIRST_EXTENSION
+        b = dict(BORROWS[item['key']], key=item['key'], code=item['code'], slot=item['slot'],
+                 bit=1 << ext_idx, ext_idx=ext_idx)
+        cr = carrier_by_code[b['carrier']]
+        b.update(slot_address=cr['slot_address'], stock_descriptor=cr['stock_descriptor'],
+                 title_entry=cr['title_entry'], stock_title=cr['stock_title'],
+                 refs=cr['refs'], ref_count=cr['ref_count'])
         values = LUT_SLOTS if item['key'] == 'plut' else len(b['images'])
-        option_table = plan.alloc(b''.join(struct.pack('<2I', k, k) for k in range(values)))
-        stock_words[1:4] = [b['vkey'], b['vkey'], plan.alloc(struct.pack('<4I', option_table, values, b['kind'], b['vkey']))]
-        # No +0x1C callback: with one, the cell's value is whatever the carrier's callback
-        # computes (exposure delay maps its own setting 0x1A2E), not our key (0x1042C55C).
-        stock_words[7] = 0
-        b['descriptor'] = plan.alloc(struct.pack(f'<{DESCRIPTOR_WORDS}I', *stock_words))
-        b['title_entry'] = next(TITLE_TABLE + k * 20 for k in range(TITLE_ROWS)
-                                if im.words(TITLE_TABLE + k * 20, 1)[0] == b['index'])
-        b['stock_title'] = im.words(b['title_entry'], 3)
-        if b['stock_title'][1] != STOCK_TITLE_KIND:
-            raise ValueError(f"Unexpected {item['key']} carrier title")
-        table, count = next(im.words(CELL_IMAGES + k * 12 + 4, 2) for k in range(38)
-                            if im.words(CELL_IMAGES + k * 12, 1)[0] == b['index'])
+        b['option_table'] = plan.alloc(b''.join(struct.pack('<2I', k, k) for k in range(values)))
         names = [f"{item['key']}_{suffix}" for suffix in b['images']]
         b['images'] = images.register(plan, [(icon_file(name), images.MASK) for name in names])
-        # Our own table (value k -> image k): the grid cell gets it from the draw-loop hook.
         b['cell_images'] = plan.alloc(b''.join(struct.pack('<5I', k, 0, b['images'] + min(k, len(names) - 1), 0, 0)
                                                for k in range(values)))
         b['count'] = values
-        # Every copy of the carrier's table in scatter RAM, and every widget (pointer, count) on it.
-        signature, refs = im.read(table, count * 20), []
-        for copy in range(SCATTER_RAM, SCATTER_RAM + SCATTER_BYTES - len(signature), 4):
-            if scatter[copy - SCATTER_RAM:copy - SCATTER_RAM + len(signature)] != signature:
-                continue
-            for ref in range(SCATTER_RAM, SCATTER_RAM + SCATTER_BYTES - 8, 4):
-                if struct.unpack_from('<2I', scatter, ref - SCATTER_RAM) == (copy, count):
-                    refs.append((ref, copy, count))
-        if not refs or table not in {copy for _, copy, _ in refs}:
-            raise ValueError(f"Unexpected {item['key']} carrier image widgets")
-        if 'strip' in b:
-            b['stock_strip'] = im.read(b['strip'], 4)
-            if b['stock_strip'] != im.read(table + 8, 2) + im.read(table + 28, 2):
-                raise ValueError(f"Unexpected {item['key']} carrier dial strip")
-        b['refs'] = plan.alloc(b''.join(struct.pack('<3I', *r) for r in refs))
-        b['ref_count'] = len(refs)
-        if item['key'] in STRIP_ITEMS:
-            orig_builder = im.words(STRIP_BUILDERS + b['kind'] * 4, 1)[0]
-            if not orig_builder:
-                raise ValueError(f"Carrier for {item['key']} has no State-2 dial strip builder")
-            b['orig_builder'] = orig_builder
-            b['strip_ids'] = plan.alloc(struct.pack(f'<{values}H', *(b['images'] + min(k, len(names) - 1) for k in range(values))))
+        b['strip_ids'] = plan.alloc(struct.pack(f'<{values}H', *(b['images'] + min(k, len(names) - 1) for k in range(values))))
+        # Register double-row strip secondary icon arrays.
+        if item['key'] == 'grain':
+            lv_first = images.register(plan, [(icon_file(f'grain_lv_{k}'), images.MASK) for k in range(6)])
+            b['bot_ids'] = plan.alloc(struct.pack('<6H', *(lv_first + k for k in range(6))))
+            b['top_ids'] = b['strip_ids']  # OFF / FUJI / HP5
+        elif item['key'] == 'soft':
+            st_first = images.register(plan, [(icon_file(f'soft_st_{k}'), images.MASK) for k in range(3)])
+            lv_first = images.register(plan, [(icon_file(f'soft_lv_{k}'), images.MASK) for k in range(3)])
+            b['top_ids'] = plan.alloc(struct.pack('<3H', *(st_first + k for k in range(3))))
+            b['bot_ids'] = plan.alloc(struct.pack('<3H', *(lv_first + k for k in range(3))))
+        elif item['key'] == 'plut':
+            str_first = images.register(plan, [(icon_file(f'plut_str_{k}'), images.MASK) for k in range(4)])
+            b['top_ids'] = plan.alloc(struct.pack('<4H', *(str_first + k for k in range(4))))
+            b['bot_ids'] = b['strip_ids']  # OFF, 1..16
+        handler = GENERIC_HANDLER if b.get('sub_page') else (f['imenu_strip_dial_step'] | 1)
+        need_gen = 1 if b.get('sub_page') else 0
+        ext_recs[ext_idx] = struct.pack('<8I', b['code'], b['slot'], b['vkey'], b['cell_images'],
+                                        b['count'], b['option_table'], handler, need_gen)
         borrows.append(b)
+    ext_tbl = plan.alloc(b''.join(ext_recs))
     by_key = {b['key']: b for b in borrows}
-    # The LUT picker (photo_lut core, see LEFT / RIGHT): only with the overlay draw hook of card builds.
+    # Picker is superseded by native double-row State-2 dial strip for Photo LUT.
     plut_control = providers.get('plut') or {}
     plut_core_cell = int(plut_control['core_cell'], 16) if 'plut' in by_key and 'core_cell' in plut_control else 0
-    picker = bool(plut_core_cell and getattr(plan, 'overlay_available', False))
+    picker = False
 
     def core(entry):
         """Call the photo_lut core entry (its address in the core cell; non-zero once checked)."""
@@ -544,9 +580,13 @@ def add(plan):
         adds r0,#{CODES};ldrb r0,[r0,r5];pop {{r4-r6,pc}};
         page1:adds r0,#{OVERRIDES};ldrb r0,[r0,r5];cmp r0,#0;beq stock;pop {{r4-r6,pc}};
         stock:mov r0,r4;{n(GET)}pop {{r4-r6,pc}};'''
-    # The live i-menu builder: our items show their placeholder stock item until step 2.
+    # The live i-menu builder: our items resolve to their dynamically assigned free carrier code.
     codes['imenu_build'] = f'''{restore_descriptor}ldr r0,[r4,#8];ldr.w r0,[r0,r5,lsl #2];{fn('imenu_get')}
-        subs r1,r0,#{FIRST_EXTENSION};cmp r1,#{len(EXTENSIONS) - 1};bhi go;{c('r2',placeholders)}ldrb r0,[r2,r1];
+        subs r1,r0,#{FIRST_EXTENSION};cmp r1,#{len(EXTENSIONS) - 1};bhi go;
+        push {{r1}};{fn('imenu_state')}pop {{r1}};cmp r0,#0;beq fb;
+        adds r0,#{LENT_CARRIER};ldrb r2,[r0,r1];cmp r2,#0;beq fb;
+        subs r2,#1;movs r3,#{CARRIER_REC_BYTES};mul r2,r2,r3;{c('r0',carrier_tbl)}ldr r0,[r0,r2];b go;
+        fb:{c('r2',placeholders)}ldrb r0,[r2,r1];
         go:{back(BUILD[0] + 10)}'''
     # imenu_lookup(code): the stock item row (code, name text, image, list rows), or ours.
     codes['imenu_lookup'] = f'''push {{r4,lr}};mov r4,r0;{c('r1',entries)}movs r2,#{max(len(items), 1)};
@@ -636,33 +676,62 @@ def add(plan):
         {fn('imenu_state')}cmp r0,#0;beq ret;adds r0,#{CODES};strb r4,[r0,r6];dmb ish;{fn('imenu_save')}
         ret:mov r0,r7;add sp,#4;pop {{r4-r7,pc}};
         plain:mov r0,r7;mov r12,r5;add sp,#4;pop {{r4-r7,lr}};bx r12;'''
-    # The lends: decided on every photo grid build, for the page it builds. An item lends when
-    # the page shown holds it but no real carrier cell. The title's text slot is written by
-    # the page flip, before page 2 is ever drawn (the camera starts on page 1).
+    # Dynamic carrier lending: runs on every photo grid build (r5 == 0). Restores any previously
+    # lent carriers, scans the 12 cells on the active page, and assigns each extension item a
+    # completely unused carrier from CARRIER_POOL (never colliding with stock items on that page).
     if borrows:
-        marks = ''.join(f"cmp r2,#{b['code']};it eq;orreq r5,r5,#{b['bit']};cmp r2,#{b['carrier']};it eq;orreq r6,r6,#{b['bit']};"
-                        for b in borrows)
-        applies = ''
-        for b in borrows:
-            k = b['key']
-            applies += f'''{c('r4',b['slot_address'])}{c('r1',b['stock_descriptor'])}tst r5,#{b['bit']};beq d_{k};{c('r1',b['descriptor'])}
-                d_{k}:str r1,[r4];
-                {c('r4',b['title_entry'])}tst r5,#{b['bit']};bne to_{k};movs r1,#{STOCK_TITLE_KIND};{c('r2',b['stock_title'][2])}b tp_{k};
-                to_{k}:mov r1,r6;movs r2,#{b['slot']};tp_{k}:str r1,[r4,#4];str r2,[r4,#8];'''
-            if 'strip' in b:
-                stock_pair = struct.unpack('<I', b['stock_strip'])[0]
-                applies += f'''{c('r4',b['strip'])}{c('r1',stock_pair)}tst r5,#{b['bit']};beq s_{k};
-                    {c('r1',b['images'] | (b['images'] + 1) << 16)}s_{k}:str r1,[r4];'''
-            applies += f'''movs r2,#0;tst r5,#{b['bit']};beq r_{k};{c('r2',b['cell_images'])}
-                r_{k}:{c('r0',b['refs'])}movs r1,#{b['ref_count']};movs r3,#{b['count']};{fn('imenu_repoint')}'''
-        codes['imenu_lend'] = f'''push {{r4-r7,lr}};sub sp,#4;movs r5,#0;{fn('imenu_state')}mov r7,r0;cmp r0,#0;beq apply;
-            movs r4,#0;movs r6,#0;
-            scan:movw r0,#{FIRST_KEY};add r0,r4;{fn('imenu_get')}mov r2,r0;{marks}adds r4,#1;cmp r4,#{SLOTS};bne scan;bic r5,r5,r6;
-            apply:cmp r7,#0;beq kinds;str r5,[r7,#{LENT}];
-            kinds:{c('r0',LANGUAGE_KEY)}{n(GET)}movs r6,#2;cmp r0,#{SIMPLIFIED};it eq;moveq r6,#3;
-            cmp r0,#{TRADITIONAL};it eq;moveq r6,#3;
-            {applies}
-            dmb ish;add sp,#4;pop {{r4-r7,pc}};'''
+        n_car = len(carriers)
+        codes['imenu_lend'] = f'''push {{r4-r11,lr}};sub sp,#12;{fn('imenu_state')}mov r7,r0;cmp r7,#0;beq lend_out;
+            movs r4,#0;
+            rst_lp:add r0,r7,#{LENT_CARRIER};ldrb r1,[r0,r4];cmp r1,#0;beq rst_nx;
+            movs r2,#0;strb r2,[r0,r4];subs r1,#1;movs r2,#{CARRIER_REC_BYTES};mul r1,r1,r2;
+            {c('r8',carrier_tbl)}add r8,r8,r1;
+            ldr r0,[r8,#12];ldr r1,[r8,#16];str r1,[r0];
+            ldr r0,[r8,#20];movs r1,#{STOCK_TITLE_KIND};ldr r2,[r8,#24];str r1,[r0,#4];str r2,[r0,#8];
+            ldr r0,[r8,#28];ldr r1,[r8,#32];movs r2,#0;movs r3,#0;{fn('imenu_repoint')}
+            rst_nx:adds r4,#1;cmp r4,#{len(EXTENSIONS)};blo rst_lp;
+            movs r0,#0;str r0,[r7,#{LENT}];
+            movs r5,#0;movs r6,#0;movs r4,#0;
+            sc_lp:movw r0,#{FIRST_KEY};add r0,r4;{fn('imenu_get')}mov r2,r0;
+            subs r1,r2,#{FIRST_EXTENSION};cmp r1,#{len(EXTENSIONS) - 1};bhi sc_st;
+            lsls r0,r1,#5;{c('r3',ext_tbl)}ldr r0,[r3,r0];cmp r0,#0;beq sc_nx;
+            movs r0,#1;lsls r0,r0,r1;orr r5,r5,r0;b sc_nx;
+            sc_st:movs r1,#0;{c('r3',carrier_tbl)}
+            sc_cl:ldr r0,[r3];cmp r0,r2;beq sc_hit;adds r3,#{CARRIER_REC_BYTES};adds r1,#1;cmp r1,#{n_car};blo sc_cl;b sc_nx;
+            sc_hit:movs r0,#1;lsls r0,r0,r1;orr r6,r6,r0;
+            sc_nx:adds r4,#1;cmp r4,#{SLOTS};blo sc_lp;
+            cmp r5,#0;beq lend_done;
+            {c('r0',LANGUAGE_KEY)}{n(GET)}movs r1,#2;cmp r0,#{SIMPLIFIED};it eq;moveq r1,#3;
+            cmp r0,#{TRADITIONAL};it eq;moveq r1,#3;str r1,[sp,#8];
+            movs r4,#0;
+            as_lp:movs r0,#1;lsls r0,r0,r4;tst r5,r0;beq as_nx;
+            lsls r1,r4,#5;{c('r9',ext_tbl)}add r9,r9,r1;
+            movs r10,#0;
+            as_ci:movs r0,#1;lsls r0,r0,r10;tst r6,r0;bne as_cin;
+            movs r1,#{CARRIER_REC_BYTES};mul r1,r10,r1;{c('r8',carrier_tbl)}add r8,r8,r1;
+            ldr r0,[r9,#28];cmp r0,#0;beq as_ok;ldr r1,[r8,#36];tst r1,#1;beq as_cin;
+            as_ok:movs r0,#1;lsls r0,r0,r10;orr r6,r6,r0;
+            ldr r0,[r7,#{LENT}];movs r1,#1;lsls r1,r1,r4;orr r0,r0,r1;str r0,[r7,#{LENT}];
+            add r0,r7,#{LENT_CARRIER};add r1,r10,#1;strb r1,[r0,r4];
+            movs r1,#48;mul r1,r4,r1;add r11,r7,#{EXT_DESCS};add r11,r11,r1;
+            ldr r0,[r8,#16];movs r1,#0;
+            as_cp:ldr r2,[r0,r1];str r2,[r11,r1];adds r1,#4;cmp r1,#32;blo as_cp;
+            ldr r0,[r8,#8];str r0,[r11,#0];
+            ldr r1,[r9,#8];str r1,[r11,#4];str r1,[r11,#8];
+            add r2,r11,#32;str r2,[r11,#12];
+            ldr r3,[r9,#20];str r3,[r2,#0];
+            ldr r3,[r9,#16];str r3,[r2,#4];
+            str r0,[r2,#8];str r1,[r2,#12];
+            ldr r3,[r9,#24];str r3,[r11,#20];
+            movs r3,#0;str r3,[r11,#28];
+            ldr r0,[r8,#12];str r11,[r0];
+            ldr r0,[r8,#20];ldr r1,[sp,#8];ldr r2,[r9,#4];str r1,[r0,#4];str r2,[r0,#8];
+            ldr r0,[r8,#28];ldr r1,[r8,#32];ldr r2,[r9,#12];ldr r3,[r9,#16];{fn('imenu_repoint')}
+            b as_nx;
+            as_cin:add r10,r10,#1;cmp r10,#{n_car};blo as_ci;
+            as_nx:adds r4,#1;cmp r4,#{len(EXTENSIONS)};blo as_lp;
+            lend_done:dmb ish;
+            lend_out:add sp,#12;pop {{r4-r11,pc}};'''
     else:
         codes['imenu_lend'] = 'bx lr;'
     # imenu_repoint(refs, n, ours, count): each (widget, stock table, stock count) gets ours, or
@@ -671,105 +740,41 @@ def add(plan):
         loop:ldr r4,[r0];cmp r2,#0;bne mine;ldr r5,[r0,#4];ldr r6,[r0,#8];b put;
         mine:mov r5,r2;mov r6,r3;put:str r5,[r4];str r6,[r4,#4];adds r0,#12;subs r1,#1;bne loop;
         done:pop {r4-r6,pc};'''
-    # The grid draw loop (r3 item index, r5 the cell widget): a lent item with its own image
-    # table gets it here (the stock table of item indices is in flash).
-    drawn = borrows
+    # The grid draw loop (r3 item index, r5 the cell widget): match against dynamically lent carriers.
     draw_tail = f"ldr.w r1,[fp,#0x6c];mov r7,fp;ldr.w r0,[fp,#4];{back(DRAW[0] + 10)}"
-    if drawn:
-        swaps = ''.join(f'''cmp r3,#{b['index']};bne n_{b['key']};tst r1,#{b['bit']};beq go;
-            {c('r0',b['cell_images'])}str r0,[r5,#4];movs r0,#{b['count']};str r0,[r5,#8];b go;n_{b['key']}:'''
-                        for b in drawn)
-        codes['imenu_draw'] = f'''cmp r5,#0;beq go;push {{r3,lr}};{fn('imenu_state')}pop {{r3,lr}};cmp r0,#0;beq go;
-            ldr r1,[r0,#{LENT}];{swaps}
+    if borrows:
+        codes['imenu_draw'] = f'''cmp r5,#0;beq go;push {{r0-r4,r6-r7,lr}};mov r6,r3;{fn('imenu_state')}
+            cmp r0,#0;beq dr_done;mov r7,r0;movs r4,#0;
+            dr_lp:add r0,r7,#{LENT_CARRIER};ldrb r1,[r0,r4];cmp r1,#0;beq dr_nx;
+            subs r1,#1;movs r2,#{CARRIER_REC_BYTES};mul r1,r1,r2;{c('r0',carrier_tbl)}add r0,r0,r1;
+            ldr r1,[r0,#4];cmp r1,r6;bne dr_nx;
+            lsls r1,r4,#5;{c('r0',ext_tbl)}add r0,r0,r1;ldr r1,[r0,#12];str r1,[r5,#4];ldr r1,[r0,#16];str r1,[r5,#8];b dr_done;
+            dr_nx:adds r4,#1;cmp r4,#{len(EXTENSIONS)};blo dr_lp;
+            dr_done:pop {{r0-r4,r6-r7,lr}};
             go:{draw_tail}'''
     else:
         codes['imenu_draw'] = draw_tail
-    # OK on the photo grid (either page). The date stamp: lend its sub-page (any other cell gives
-    # it back), then the stock handler opens it. Photo aspect and film grain change in place
-    # (imenu_cell_step); so do the dials on their cells. Photo LUT opens / closes the picker when
-    # the build has it, else it steps too.
+    # OK on the photo grid (either page): strip items open the native State-2 dial strip directly;
+    # date-stamp uses its dynamically lent stock-style sub-page.
     stamp_b = by_key.get('stamp')
-    stepped = [b for b in borrows if b['key'] in STEPPED]
+    stepped = []
     stripped = [b for b in borrows if b['key'] in STRIP_ITEMS]
     fns = {key: {k: int(v, 16) & ~1 for k, v in providers[key]['functions'].items()} for key in by_key}
-    lend_back = (f"{c('r0',stamp_b['slot_address'])}str r5,[r0];dmb ish;" if stamp_b else '')
-    stamp_case = (f"cmp r4,#{stamp_b['code']};bne not_stamp;{n(ensure)}{c('r5',stamp_b['descriptor'])}b lend;not_stamp:"
-                  if stamp_b else '')
     strip_ok_case = (
         ''.join(f"cmp r4,#{b['code']};beq open_strip;" for b in stripped)
         + (f"b no_strip;open_strip:{n(ensure)}{c('r1',IMENU)}movs r0,#0;str r0,[r1,#0x3c];"
            f"movs r0,#2;{n(STRIP_ENTER)}movs r0,#0;pop {{r4-r6,pc}};no_strip:" if stripped else '')
     )
-    # Per item, with r5 = its state block (non-zero), r7 = step (+1 / -1), [sp,#4] = 1 for OK:
-    # leave r0 = 1 when the setting changed.
-    item_steps = dict(
-        aspect=lambda f_: f'''ldr r0,[r5];adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{ASPECT_PROFILES - 1};
-            cmp r0,#{ASPECT_PROFILES - 1};it gt;movgt r0,#0;{n(f_['aspect_select'])}''',
-        # The style only (OFF, FUJI400, HP5), forward on OK and with the dials' direction; the
-        # strength stays what the film grain page set.
-        grain=lambda f_: f'''ldr r0,[r5];adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{GRAIN_STYLES - 1};
-            cmp r0,#{GRAIN_STYLES - 1};it gt;movgt r0,#0;str r0,[r5];dmb ish;{n(f_['grain_save'])}movs r0,#1;''',
-        # The next / previous LUT on the card (photo_lut core: empty slots skipped), else every slot.
-        plut=lambda f_: 'ldr r0,[r5];' + (f'''{c('r12',plut_core_cell)}ldr r12,[r12];cmp r12,#0;beq p_plain;
-            mov r1,r7;add r12,r12,#{ENTRY_NEXT + 1};blx r12;b p_sel;''' if plut_core_cell else '') + f'''
-            p_plain:adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{LUT_SLOTS - 1};cmp r0,#{LUT_SLOTS - 1};it gt;movgt r0,#0;
-            p_sel:str r0,[sp,#8];{n(f_['plut_select'])}cmp r0,#0;beq p_done;''' + (
-            f"{picker_on('p_changed')}ldr r0,[sp,#8];{core(ENTRY_PICKER)}" if picker else '') + 'p_changed:movs r0,#1;p_done:',
-        # Soft focus: 0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S.
-        soft=lambda f_: f'''ldr r0,[r5];ldr r1,[r5,#8];cmp r1,#2;it hi;movhi r1,#1;
-            cmp r0,#0;beq sf_cur;cmp r0,#1;ite eq;addeq r0,r1,#1;addne r0,r1,#4;
-            sf_cur:adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{SOFT_MODES - 1};
-            cmp r0,#{SOFT_MODES - 1};it gt;movgt r0,#0;
-            cmp r0,#0;beq sf_off;cmp r0,#3;bhi sf_blk;
-            movs r1,#1;subs r2,r0,#1;b sf_st;
-            sf_blk:movs r1,#2;subs r2,r0,#4;b sf_st;
-            sf_off:movs r1,#0;ldr r2,[r5,#8];
-            sf_st:str r1,[r5];str r2,[r5,#8];dmb ish;{n(f_['soft_save'])}movs r0,#1;''',
-        # Portrait skin softening: 0 OFF, 1 Low, 2 Mid, 3 Strong.
-        skin=lambda f_: f'''ldr r0,[r5];adds r0,r0,r7;cmp r0,#0;it lt;movlt r0,#{SKIN_LEVELS - 1};
-            cmp r0,#{SKIN_LEVELS - 1};it gt;movgt r0,#0;str r0,[r5];dmb ish;{n(f_['skin_save'])}movs r0,#1;''',
-    )
-    getters = dict(aspect='aspect_get', grain='grain_get', plut='plut_get', soft='soft_get', skin='skin_get')
-    if stepped:
-        dispatch = ''.join(f"cmp r4,#{b['code']};beq i_{b['key']};" for b in stepped)
-        bodies = ''.join(f'''i_{b['key']}:movs r0,#1;str r0,[sp];{n(ensure)}{n(fns[b['key']][getters[b['key']]])}cmp r0,#0;beq done;mov r5,r0;
-            {item_steps[b['key']](fns[b['key']])}cmp r0,#0;beq done;b changed;''' for b in stepped)
-        # imenu_cell_step(step, ok): on the photo grid (either page) with one of these items focused,
-        # change it; on a change keep the cell as the remembered cursor and rebuild. 1 when it
-        # was such a cell (the key is then taken, also when the camera refuses the change).
-        codes['imenu_cell_step'] = f'''push {{r4-r7,lr}};sub sp,#12;mov r7,r0;str r1,[sp,#4];movs r0,#0;str r0,[sp];
-            {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne done;
-            {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi done;mov r6,r0;movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r4,r0;
-            {dispatch}b done;
-            {bodies}
-            changed:mov r1,r6;{c('r0',CURSOR_KEY)}{n(SET)}{fn('imenu_labels')}{n(GRID_SUBSTATE)}{n(REBUILD)}
-            done:ldr r0,[sp];add sp,#12;pop {{r4-r7,pc}};'''
-        # OK on the LUT cell with the picker: opens it (on the current LUT) or closes it.
-        plut_open = (f'''p_open:{c('r12',plut_core_cell)}ldr r12,[r12];cmp r12,#0;beq step;{n(ensure)}
-            {picker_on('p_show')}mvn r0,#0;{core(ENTRY_PICKER)}b p_redraw;
-            p_show:{n(fns['plut']['plut_get'])}cmp r0,#0;beq p_redraw;ldr r0,[r0];{core(ENTRY_PICKER)}
-            p_redraw:{refresh}movs r0,#0;pop {{r4-r6,pc}};''' if picker else '')
-        step_case = (
-            (f"cmp r4,#{by_key['plut']['code']};beq p_open;" if picker else '')
-            + ''.join(f"cmp r4,#{b['code']};beq step;" for b in stepped)
-            + f"b lend;step:movs r0,#1;movs r1,#1;{fn('imenu_cell_step')}movs r0,#0;pop {{r4-r6,pc}};"
-            + plut_open
-        )
-    else:
-        codes['imenu_cell_step'] = 'movs r0,#0;bx lr;'
-        step_case = ''
-    # The dials: these cells step; anything else is the stock dial handler.
+    codes['imenu_cell_step'] = 'movs r0,#0;bx lr;'
     for number, (site, stock, delta) in enumerate(DIALS):
         replay = (f"push {{r4,lr}};movs r4,#0;{n(DIAL_ALLOWED)}" +
                   (f"cmp r0,#0;bne cont;{back(site + 0x16)}cont:" if len(stock) == 10 else ''))
-        step = f"movs r0,#{delta}" if delta > 0 else f"mvn r0,#{-delta - 1}"
-        codes[f'imenu_dial{number}'] = (f'''push {{r4,lr}};{step};movs r1,#0;{fn('imenu_cell_step')}pop {{r4,lr}};cmp r0,#0;beq stock;
-            movs r0,#0;bx lr;stock:{replay}{back(site + len(stock))}''' if stepped else f'''{replay}{back(site + len(stock))}''')
-    codes['imenu_ok'] = f'''push {{r4-r6,lr}};{c('r5',stamp_b['stock_descriptor']) if stamp_b else ''}
-        {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne lend;
-        {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi lend;movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r4,r0;
-        {stamp_case}{strip_ok_case}{step_case}
-        lend:{lend_back}pop {{r4-r6,lr}};{back(f['imenu_ok_stock'])}'''
+        codes[f'imenu_dial{number}'] = f'''{replay}{back(site + len(stock))}'''
+    codes['imenu_ok'] = f'''push {{r4-r6,lr}};
+        {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne stock_ok;
+        {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi stock_ok;movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r4,r0;
+        {strip_ok_case}
+        stock_ok:pop {{r4-r6,lr}};{back(f['imenu_ok_stock'])}'''
     # The stock setting read / write, with our virtual keys answered from the features' state.
     get_cases = set_cases = ''
     if stamp_b:
@@ -903,32 +908,204 @@ def add(plan):
         mov r0,r5;{n(FIND_CONTROL)}cmp r0,#0;beq done;
         mov r1,r6;{n(text_bind)}
         done:pop {{r4-r6,pc}};'''
-    for name, source in codes.items():
-        plan.put(f[name], assemble(source, f[name], SIZES[name]))
 
-    # Hook writable .text entries of the State-2 dial-strip builders for our strip items (Z5-style native icon strip).
-    for b in stripped:
-        site, expected, replay = STRIP_HOOKS[b['key']]
-        if im.read(site, len(expected)) != expected:
-            raise ValueError(f"Unexpected strip builder bytes at {site:#x} for {b['key']}")
-        sb = plan.alloc(bytes(STRIP_BYTES))
-        sb_src = f'''push {{r3,r4,r5,lr}};mov r4,r0;
-            {fn('imenu_state')}cmp r0,#0;beq stock_sb;
-            ldr r1,[r0,#{LENT}];tst r1,#{b['bit']};beq stock_sb;
-            {c('r0', STRIP_OBJ + 0x18)}{c('r1', IMENU + 0x90)}{n(STRIP_BIND)}
-            {n(STRIP_CUR_IDX)}
+    # imenu_strip_dial_step(r0=kind, r1=action, r2=wrap_bot, r3=wrap_top, [sp]=steps_out) -> 1/0:
+    # Called by stock 0x1042E234 via desc[5] during State-2 dial turns (0x45..0x48).
+    ds_cases = ''
+    if 'aspect' in by_key:
+        ds_cases += f"cmp r5,#{by_key['aspect']['code']};beq ds_ok;"
+    if 'skin' in by_key:
+        ds_cases += f"cmp r5,#{by_key['skin']['code']};beq ds_ok;"
+    if 'grain' in by_key:
+        ds_cases += (f"cmp r5,#{by_key['grain']['code']};bne ds_ng;"
+                     f"cmp r4,#0x47;beq ds_ok;cmp r4,#0x48;beq ds_ok;"
+                     f"{n(fns['grain']['grain_get'])}cmp r0,#0;beq ds_no;ldr r0,[r0];cmp r0,#0;bne ds_ok;b ds_no;ds_ng:")
+    if 'soft' in by_key:
+        ds_cases += (f"cmp r5,#{by_key['soft']['code']};bne ds_ns;"
+                     f"cmp r4,#0x47;beq ds_ok;cmp r4,#0x48;beq ds_ok;"
+                     f"{n(fns['soft']['soft_get'])}cmp r0,#0;beq ds_no;ldr r0,[r0];cmp r0,#0;bne ds_ok;b ds_no;ds_ns:")
+    if 'plut' in by_key:
+        ds_cases += (f"cmp r5,#{by_key['plut']['code']};bne ds_np;"
+                     f"cmp r4,#0x45;beq ds_ok;cmp r4,#0x46;beq ds_ok;"
+                     f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq ds_no;ldr r0,[r0];cmp r0,#0;bne ds_ok;b ds_no;ds_np:")
+    codes['imenu_strip_dial_step'] = f'''push {{r4-r6,lr}};mov r4,r1;ldr r6,[sp,#16];movs r0,#0;str r0,[r6];
+        {fn('imenu_state')}cmp r0,#0;beq ds_no;ldr r5,[r0,#{STRIP_EXT}];
+        {ds_cases}
+        ds_no:movs r0,#0;pop {{r4-r6,pc}};
+        ds_ok:movs r0,#1;str r0,[r6];pop {{r4-r6,pc}};'''
+
+    # imenu_strip_cb0(r0=bot_idx, r1=top_idx): rear dial (or single-row strip) value commit.
+    cb0_cases = ''
+    if 'aspect' in by_key:
+        cb0_cases += (f"cmp r6,#{by_key['aspect']['code']};bne c0_na;"
+                      f"cmp r4,#{ASPECT_PROFILES - 1};bhi c0_out;"
+                      f"{n(fns['aspect']['aspect_get'])}cmp r0,#0;beq c0_out;ldr r1,[r0];cmp r1,r4;beq c0_out;"
+                      f"{n(ensure)}mov r0,r4;{n(fns['aspect']['aspect_select'])}b c0_out;c0_na:")
+    if 'skin' in by_key:
+        cb0_cases += (f"cmp r6,#{by_key['skin']['code']};bne c0_nk;"
+                      f"cmp r4,#{SKIN_LEVELS - 1};bhi c0_out;"
+                      f"{n(fns['skin']['skin_get'])}cmp r0,#0;beq c0_out;ldr r1,[r0];cmp r1,r4;beq c0_out;"
+                      f"str r4,[r0];dmb ish;{n(fns['skin']['skin_save'])}b c0_out;c0_nk:")
+    if 'grain' in by_key:
+        # bot_idx 0..5 = strength 1..6 -> strength_code = (bot_idx + 4) % 6 at [grain_state + 8].
+        cb0_cases += (f"cmp r6,#{by_key['grain']['code']};bne c0_ng;"
+                      f"cmp r4,#5;bhi c0_out;{n(fns['grain']['grain_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
+                      f"ldr r1,[r5];cmp r1,#0;beq c0_out;"
+                      f"adds r2,r4,#4;cmp r2,#6;it hs;subhs r2,r2,#6;"
+                      f"ldr r1,[r5,#8];cmp r1,r2;beq c0_out;str r2,[r5,#8];dmb ish;{n(fns['grain']['grain_save'])}b c0_out;c0_ng:")
+    if 'soft' in by_key:
+        # bot_idx 0..2 = level Low/Mid/Strong at [soft_state + 8].
+        cb0_cases += (f"cmp r6,#{by_key['soft']['code']};bne c0_ns;"
+                      f"cmp r4,#2;bhi c0_out;{n(fns['soft']['soft_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
+                      f"ldr r1,[r5];cmp r1,#0;beq c0_out;"
+                      f"ldr r1,[r5,#8];cmp r1,r4;beq c0_out;str r4,[r5,#8];dmb ish;{n(fns['soft']['soft_save'])}b c0_out;c0_ns:")
+    if 'plut' in by_key:
+        # bot_idx 0..16 = LUT slot (OFF, 1..16). Refresh dim state so top strength row dims when OFF.
+        cb0_cases += (f"cmp r6,#{by_key['plut']['code']};bne c0_np;"
+                      f"cmp r4,#{LUT_SLOTS - 1};bhi c0_out;{n(fns['plut']['plut_get'])}cmp r0,#0;beq c0_out;"
+                      f"ldr r1,[r0];cmp r1,r4;beq c0_out;"
+                      f"{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}{n(STRIP_REFRESH_DIM)}b c0_out;c0_np:")
+    codes['imenu_strip_cb0'] = f'''push {{r4-r6,lr}};mov r4,r0;
+        {fn('imenu_state')}cmp r0,#0;beq c0_out;ldr r6,[r0,#{STRIP_EXT}];
+        {cb0_cases}
+        c0_out:pop {{r4-r6,pc}};'''
+
+    # imenu_strip_cb1(r0=bot_idx, r1=top_idx): front dial value commit on double-row strips.
+    cb1_cases = ''
+    if 'grain' in by_key:
+        cb1_cases += (f"cmp r6,#{by_key['grain']['code']};bne c1_ng;"
+                      f"cmp r4,#2;bhi c1_out;{n(fns['grain']['grain_get'])}cmp r0,#0;beq c1_out;mov r5,r0;"
+                      f"{c('r1', STRIP_TOP)}movs r2,#6;"
+                      f"c1_gl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_gl;"
+                      f"ldr r1,[r5];cmp r1,r4;beq c1_out;str r4,[r5];dmb ish;{n(fns['grain']['grain_save'])}"
+                      f"{n(STRIP_REFRESH_DIM)}b c1_out;c1_ng:")
+    if 'soft' in by_key:
+        cb1_cases += (f"cmp r6,#{by_key['soft']['code']};bne c1_ns;"
+                      f"cmp r4,#2;bhi c1_out;{n(fns['soft']['soft_get'])}cmp r0,#0;beq c1_out;mov r5,r0;"
+                      f"{c('r1', STRIP_TOP)}movs r2,#3;"
+                      f"c1_sl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_sl;"
+                      f"ldr r1,[r5];cmp r1,r4;beq c1_out;str r4,[r5];dmb ish;{n(fns['soft']['soft_save'])}"
+                      f"{n(STRIP_REFRESH_DIM)}b c1_out;c1_ns:")
+    if 'plut' in by_key:
+        cb1_cases += (f"cmp r6,#{by_key['plut']['code']};bne c1_np;"
+                      f"cmp r4,#3;bhi c1_out;{n(fns['plut']['plut_get'])}cmp r0,#0;beq c1_out;mov r5,r0;"
+                      f"{c('r1', STRIP_TOP)}movs r2,#{LUT_SLOTS};"
+                      f"c1_pl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_pl;"
+                      f"ldr r1,[r5,#64];cmp r1,r4;beq c1_out;"
+                      f"{n(ensure)}mov r0,r4;{n(fns['plut']['plut_set_strength'])}b c1_out;c1_np:")
+    codes['imenu_strip_cb1'] = f'''push {{r4-r6,lr}};mov r4,r1;
+        {fn('imenu_state')}cmp r0,#0;beq c1_out;ldr r6,[r0,#{STRIP_EXT}];
+        {cb1_cases}
+        c1_out:pop {{r4-r6,pc}};'''
+
+    # imenu_strip_cb3(r0=bot_idx) -> 1 when bottom row should be dimmed (grain/soft OFF), else 0.
+    cb3_cases = ''
+    if 'grain' in by_key:
+        cb3_cases += (f"cmp r4,#{by_key['grain']['code']};bne c3_ng;"
+                      f"{n(fns['grain']['grain_get'])}cmp r0,#0;beq c3_dim;ldr r0,[r0];cmp r0,#0;beq c3_dim;b c3_ok;c3_ng:")
+    if 'soft' in by_key:
+        cb3_cases += (f"cmp r4,#{by_key['soft']['code']};bne c3_ns;"
+                      f"{n(fns['soft']['soft_get'])}cmp r0,#0;beq c3_dim;ldr r0,[r0];cmp r0,#0;beq c3_dim;b c3_ok;c3_ns:")
+    codes['imenu_strip_cb3'] = f'''push {{r4,lr}};{fn('imenu_state')}cmp r0,#0;beq c3_ok;ldr r4,[r0,#{STRIP_EXT}];
+        {cb3_cases}
+        c3_ok:movs r0,#0;pop {{r4,pc}};
+        c3_dim:movs r0,#1;pop {{r4,pc}};'''
+
+    # imenu_strip_cb4() -> 1 when top row should be dimmed (plut OFF), else 0.
+    cb4_cases = ''
+    if 'plut' in by_key:
+        cb4_cases += (f"cmp r4,#{by_key['plut']['code']};bne c4_np;"
+                      f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq c4_dim;ldr r0,[r0];cmp r0,#0;beq c4_dim;b c4_ok;c4_np:")
+    codes['imenu_strip_cb4'] = f'''push {{r4,lr}};{fn('imenu_state')}cmp r0,#0;beq c4_ok;ldr r4,[r0,#{STRIP_EXT}];
+        {cb4_cases}
+        c4_ok:movs r0,#0;pop {{r4,pc}};
+        c4_dim:movs r0,#1;pop {{r4,pc}};'''
+
+    # Single State-2 strip dispatcher at 0x103DFD5E: handles all single-row (aspect, skin) and
+    # double-row (grain, soft, plut) strips regardless of which dynamic carrier was lent.
+    sd_check = ''.join(f"cmp r6,#{b['code']};beq sd_mine;" for b in stripped)
+    sd_branches = ''
+    if 'aspect' in by_key:
+        b = by_key['aspect']
+        sd_branches += f'''cmp r6,#{b['code']};bne sd_na;
+            movs r0,#0;{n(fns['aspect']['aspect_get'])}cmp r0,#0;it ne;ldrne r0,[r0];
             {c('r1', IMENU + 0x80)}movs r2,#1;strd r0,r2,[r1,#4];
             movs r0,#4;{n(STRIP_SET_TYPE)}
-            movs r0,#0;str r0,[sp];mov r3,r0;mov r2,r0;mov r1,r0;
-            {n(STRIP_SET_CBS)}
+            {c('r0', f['imenu_strip_cb0'] | 1)}movs r1,#0;movs r2,#0;movs r3,#0;str r1,[sp];{n(STRIP_SET_CBS)}
             movs r0,#{b['count']};{c('r1', b['strip_ids'])}movs r2,#0;movs r3,#0;{n(STRIP_SET_ITEMS)}
-            {c('r0', STRIP_OBJ)}{n(STRIP_REFRESH)}
-            {c('r0', b['slot'])}{fn('imenu_strip_title')}
-            mov r0,r4;pop {{r3,r4,r5,lr}};{c('r12', STRIP_CONSUME | 1)}bx r12;
-            stock_sb:mov r0,r4;pop {{r3,r4,r5,lr}};{replay}'''
-        plan.put(sb, assemble(sb_src, sb, STRIP_BYTES))
-        plan.edit(site, jump(site, sb, len(expected)),
-                  f"i menu page 2: State-2 strip builder for {b['key']}", expected)
+            movs r7,#{b['slot']};b sd_finish;sd_na:'''
+    if 'skin' in by_key:
+        b = by_key['skin']
+        sd_branches += f'''cmp r6,#{b['code']};bne sd_nk;
+            movs r0,#0;{n(fns['skin']['skin_get'])}cmp r0,#0;it ne;ldrne r0,[r0];
+            {c('r1', IMENU + 0x80)}movs r2,#1;strd r0,r2,[r1,#4];
+            movs r0,#4;{n(STRIP_SET_TYPE)}
+            {c('r0', f['imenu_strip_cb0'] | 1)}movs r1,#0;movs r2,#0;movs r3,#0;str r1,[sp];{n(STRIP_SET_CBS)}
+            movs r0,#{b['count']};{c('r1', b['strip_ids'])}movs r2,#0;movs r3,#0;{n(STRIP_SET_ITEMS)}
+            movs r7,#{b['slot']};b sd_finish;sd_nk:'''
+    if 'grain' in by_key:
+        b = by_key['grain']
+        # Top: style (OFF/FUJI/HP5, wrap=1); Bottom: strength 1..6 (clamp=0), bot = (sc + 2) % 6.
+        sd_branches += f'''cmp r6,#{b['code']};bne sd_ng;
+            movs r7,#0;movs r8,#2;{n(fns['grain']['grain_get'])}cmp r0,#0;beq sd_g0;
+            ldr r7,[r0];cmp r7,#2;it hi;movhi r7,#0;
+            ldr r8,[r0,#8];cmp r8,#5;it hi;movhi r8,#0;adds r8,#2;cmp r8,#6;it hs;subhs r8,r8,#6;
+            sd_g0:{c('r1', IMENU + 0x80)}movs r2,#0;strd r8,r2,[r1,#4];
+            movs r0,#3;{n(STRIP_SET_TYPE)}
+            {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
+            {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
+            movs r0,#0;str r0,[sp];movs r0,#6;movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
+            {c('r0', STRIP_TOP)}movs r1,#6;movs r2,#3;movs r3,#1;{c('r8', b['top_ids'])}
+            sd_gl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r3,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_gl;
+            movs r7,#{b['slot']};b sd_finish;sd_ng:'''
+    if 'soft' in by_key:
+        b = by_key['soft']
+        # Top: style (OFF/White/Black, wrap=1); Bottom: level L/M/S (clamp=0).
+        sd_branches += f'''cmp r6,#{b['code']};bne sd_ns;
+            movs r7,#0;movs r8,#1;{n(fns['soft']['soft_get'])}cmp r0,#0;beq sd_s0;
+            ldr r7,[r0];cmp r7,#2;it hi;movhi r7,#0;
+            ldr r8,[r0,#8];cmp r8,#2;it hi;movhi r8,#1;
+            sd_s0:{c('r1', IMENU + 0x80)}movs r2,#0;strd r8,r2,[r1,#4];
+            movs r0,#3;{n(STRIP_SET_TYPE)}
+            {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
+            {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
+            movs r0,#0;str r0,[sp];movs r0,#3;movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
+            {c('r0', STRIP_TOP)}movs r1,#3;movs r2,#3;movs r3,#1;{c('r8', b['top_ids'])}
+            sd_sl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r3,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_sl;
+            movs r7,#{b['slot']};b sd_finish;sd_ns:'''
+    if 'plut' in by_key:
+        b = by_key['plut']
+        # Top: strength 100/75/50/25% (clamp=0); Bottom: LUT slot OFF/1..16 (wrap=1).
+        sd_branches += f'''cmp r6,#{b['code']};bne sd_np;
+            movs r7,#0;movs r8,#0;{n(fns['plut']['plut_get'])}cmp r0,#0;beq sd_p0;
+            ldr r8,[r0];cmp r8,#{LUT_SLOTS - 1};it hi;movhi r8,#0;
+            ldr r7,[r0,#64];cmp r7,#3;it hi;movhi r7,#0;
+            sd_p0:{c('r1', IMENU + 0x80)}movs r2,#1;strd r8,r2,[r1,#4];
+            movs r0,#3;{n(STRIP_SET_TYPE)}
+            {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
+            {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
+            movs r0,#0;str r0,[sp];movs r0,#{LUT_SLOTS};movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
+            {c('r0', STRIP_TOP)}movs r1,#{LUT_SLOTS};movs r2,#4;movs r3,#1;movs r5,#0;{c('r8', b['top_ids'])}
+            sd_pl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r5,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_pl;
+            movs r7,#{b['slot']};b sd_finish;sd_np:'''
+    codes['imenu_strip_dispatch'] = f'''push {{r5-r8,lr}};sub sp,#8;
+        {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi sd_stock;
+        movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r6,r0;
+        {sd_check}b sd_stock;
+        sd_mine:{fn('imenu_state')}cmp r0,#0;beq sd_stock;str r6,[r0,#{STRIP_EXT}];
+        {c('r0', IMENU)}ldr r4,[r0,#0x3c];
+        {c('r0', STRIP_OBJ + 0x18)}{c('r1', IMENU + 0x90)}{n(STRIP_BIND)}
+        {sd_branches}
+        b sd_stock;
+        sd_finish:{c('r0', STRIP_OBJ)}{n(STRIP_REFRESH)}
+        mov r0,r7;{fn('imenu_strip_title')}
+        mov r0,r4;{n(STRIP_CONSUME)}
+        add sp,#8;pop {{r5-r8,lr}};{back(STRIP_DISPATCH_DONE)}
+        sd_stock:{n(CURRENT)}{n(0x1042B65E)}mov r4,r0;
+        add sp,#8;pop {{r5-r8,lr}};{back(STRIP_DISPATCH[0] + 10)}'''
+
+    for name, source in codes.items():
+        plan.put(f[name], assemble(source, f[name], SIZES[name]))
 
     # The f1 item list: a copy of its event tables with every row's callback on a thunk.
     dispatch = list(im.words(header[4], LIST_ROWS))
@@ -985,10 +1162,9 @@ def add(plan):
         plan.edit(site, jump(site, f[name], len(stock)), f'i menu page 2: {name}', stock)
     for name, (site, stock) in (('imenu_up', UP), ('imenu_down', DOWN), ('imenu_ok', OK),
                                 ('imenu_setting_get', SETTING_GET), ('imenu_setting_set', SETTING_SET),
-                                ('imenu_draw', DRAW),
+                                ('imenu_draw', DRAW), ('imenu_strip_dispatch', STRIP_DISPATCH),
                                 *((f'imenu_dial{k}', (site, stock)) for k, (site, stock, _) in enumerate(DIALS)),
-                                ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN), ('imenu_avail', AVAIL),
-                                *((('imenu_left', LEFT), ('imenu_right', RIGHT)) if picker else ())):
+                                ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN), ('imenu_avail', AVAIL)):
         plan.edit(site, jump(site, f[name], len(stock)), f'i menu page 2: {name}', stock)
     plan.features['imenu_page2'] = dict(
         slots=[hex(FIRST_KEY), hex(FIRST_KEY + SLOTS - 1)], cursor_key=hex(CURSOR_KEY),
@@ -996,8 +1172,11 @@ def add(plan):
         items=[dict(key=item['key'], code=hex(item['code']), slot=item['slot'], image=hex(image), control_id=hex(ident),
                     placeholder=hex(item['placeholder'])) for item, image, ident in zip(items, item_images, ids)],
         lookup_entries=hex(entries),
+        carrier_pool=[hex(cr['code']) for cr in carriers],
+        carrier_table=hex(carrier_tbl),
+        ext_table=hex(ext_tbl),
         borrows={b['key']: dict(carrier=hex(b['carrier']), kind=hex(b['kind']), vkey=hex(b['vkey']), bit=b['bit'],
-                                descriptor=hex(b['descriptor']), title_entry=hex(b['title_entry']),
+                                ext_idx=b['ext_idx'], title_entry=hex(b['title_entry']),
                                 cell_images=hex(b['cell_images']), images=hex(b['images']),
                                 refs=hex(b['refs']), ref_count=b['ref_count'])
                  for b in borrows},
@@ -1005,6 +1184,7 @@ def add(plan):
         functions={k: hex(v | 1) for k, v in f.items()},
         flip='up on the top row / down on the bottom row of the photo i menu and the f1 grid',
         page1_items='extension items on page 1 too (WIM1), the stock setting keeps its item',
-        always_available=hex(AVAIL[0]), lut_picker=picker,
+        always_available=hex(AVAIL[0]), lut_picker=False,
+        double_row_strips=['grain', 'soft', 'plut'],
         badge=(dict(box=[BADGE_X, BADGE_Y, BADGE_W, BADGE_H], text=['1/2', '2/2']) if overlay else None),
         stock_setting_written=False, camera_verified=False)

@@ -27,11 +27,13 @@ CHOICE_MARK_SLOTS = (MARK_SLOT, *range(_ROWS_BASE + 5, _ROWS_BASE + 10), BLOCKS[
 NEXT_LABEL_SLOT, NEXT_VALUE_SLOT = BLOCKS['plut_name'][0], _ROWS_BASE + 10
 # The framework's rows: (label slot, value slot).
 ROW_SLOTS = (*zip(CHOICE_LABEL_SLOTS, CHOICE_MARK_SLOTS), (NEXT_LABEL_SLOT, NEXT_VALUE_SLOT))
-MAGIC = 0x314C5057  # 'WPL1'
+MAGIC = 0x324C5057  # 'WPL2'
 STATE_BYTES = 104
-WINDOW = 100        # state: first list entry on the screen (the core uses +0..+63)
-SIZES = dict(plut_get=96, plut_list=128, plut_labels=768, plut_open=320,
+STRENGTH = 64       # state: 0=100%, 1=75%, 2=50%, 3=25% (matches photo_lut.ST_STRENGTH)
+WINDOW = 100        # state: first list entry on the screen (the core uses +0..+67)
+SIZES = dict(plut_get=96, plut_list=128, plut_labels=896, plut_open=320,
              plut_action=512, plut_up=320, plut_down=320, plut_select=224,
+             plut_set_strength=128,
              plut_save=640, plut_restore=640, plut_close=128)
 TITLE = ('照片 LUT', '照片 LUT')
 
@@ -51,8 +53,8 @@ def prepare(plan, f, resources, allocation_size):
     from ..sound.settings import settings_code
     persistence = settings_code(
         f, path, state_get='plut_get', close='plut_close',
-        magic=MAGIC, enabled_offset=0, selected_offset=0, fd_offset=4,
-        enabled_max=len(SLOTS) - 1, selected_max=len(SLOTS) - 1,
+        magic=MAGIC, enabled_offset=STRENGTH, selected_offset=0, fd_offset=4,
+        enabled_max=3, selected_max=len(SLOTS) - 1,
         load_sound=False, restore_enabled=True,
     )
     codes = {new: persistence[old] for old, new in (
@@ -67,7 +69,8 @@ def prepare(plan, f, resources, allocation_size):
         return f'{c(reg, core_cell)}ldr {reg},[{reg}];adds {reg},#{entry + 1};'
     row_slots = plan.alloc(struct.pack(f'<{2 * CHOICES}H', *CHOICE_LABEL_SLOTS, *CHOICE_MARK_SLOTS))   # u16: high slots
     empty_ascii, mark_ascii, off_ascii = plan.alloc(b'\0'), plan.alloc(b'*\0'), plan.alloc(b'OFF\0')
-    label_next = resources.alloc('Next page', ('下一页', '下一頁'))
+    label_strength = resources.alloc('Strength', ('强度', '強度'))
+    str_pct = plan.alloc(b'100%\x0075%\x00\x0050%\x00\x0025%\x00\x00')  # 5 bytes per entry: 0, 5, 10, 15
     # plut_list(buf) -> count: buf[0] = 0 (OFF), then the slots with a LUT on the card in order
     # (core next_slot from 0 until it wraps); without the core, every slot.
     codes['plut_list'] = (
@@ -102,10 +105,16 @@ def prepare(plan, f, resources, allocation_size):
         f'blank:{c("r0", empty_ascii)}ldrh r1,[r11,r7,lsl #1];movs r2,#0;{call("text_ascii")}'
         f'{c("r0", empty_ascii)}add r1,r11,#{2 * CHOICES};ldrh r1,[r1,r7,lsl #1];movs r2,#0;{call("text_ascii")}'
         f'next_row:adds r7,#1;cmp r7,#{CHOICES};blo row;'
-        # "Next page" and "page/pages" (each a single digit: at most 17 entries, 3 pages).
-        f'{c("r0", label_next)}{c("r1", NEXT_LABEL_SLOT)}movs r2,#0;{call("text")}'
-        f'add r0,sp,#20;movs r1,#{CHOICES};udiv r2,r9,r1;adds r2,#49;strb r2,[r0];movs r2,#47;strb r2,[r0,#1];'
-        f'add r2,r8,#{CHOICES - 1};udiv r2,r2,r1;adds r2,#48;strb r2,[r0,#2];movs r2,#0;strb r2,[r0,#3];'
+        # Row 7: "Strength" and "<100%|75%|50%|25%> <page>/<pages>".
+        f'{c("r0", label_strength)}{c("r1", NEXT_LABEL_SLOT)}movs r2,#0;{call("text")}'
+        f'movs r0,#0;cmp r6,#0;beq st_str;ldr r0,[r6,#{STRENGTH}];cmp r0,#3;it hi;movhi r0,#0;'
+        f'st_str:movs r1,#5;mul r0,r0,r1;{c("r2", str_pct)}add r2,r2,r0;add r0,sp,#20;movs r3,#0;'
+        'st_cp:ldrb r1,[r2,r3];cmp r1,#0;beq st_pg;strb r1,[r0,r3];adds r3,#1;b st_cp;'
+        f'st_pg:movs r1,#32;strb r1,[r0,r3];adds r3,#1;'
+        f'movs r1,#{CHOICES};udiv r2,r9,r1;adds r2,#49;strb r2,[r0,r3];adds r3,#1;'
+        'movs r2,#47;strb r2,[r0,r3];adds r3,#1;'
+        f'add r2,r8,#{CHOICES - 1};udiv r2,r2,r1;adds r2,#48;strb r2,[r0,r3];adds r3,#1;'
+        'movs r2,#0;strb r2,[r0,r3];'
         f'{c("r1", NEXT_VALUE_SLOT)}movs r2,#0;{call("text_ascii")}'
         f'set_cur:{c("r0", slot_names)}ldr r0,[r0,r4,lsl #2];movs r1,#{CURRENT_SLOT};movs r2,#0;{call("text")}'
         'movs r0,#0;add sp,#68;pop {r4-r11,pc};'
@@ -131,7 +140,8 @@ def prepare(plan, f, resources, allocation_size):
         f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;'
         f'{call("plut_get")}movs r6,r0;beq redraw;'
         f'mov r0,sp;{call("plut_list")}mov r7,r0;ldr r1,[r6,#{WINDOW}];cmp r1,r7;it hs;movhs r1,#0;'
-        f'cmp r5,#{NEXT_ROW};bne not_next;adds r1,#{CHOICES};cmp r1,r7;it hs;movhs r1,#0;str r1,[r6,#{WINDOW}];b redraw;'
+        f'cmp r5,#{NEXT_ROW};bne not_next;'
+        f'ldr r0,[r6,#{STRENGTH}];adds r0,#1;and r0,r0,#3;str r0,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}b redraw;'
         f'not_next:bhi redraw;add r0,r1,r5;cmp r0,r7;bhs redraw;ldrb r1,[sp,r0];'
         f'str r1,[r6];dmb ish;{call("plut_save")}cmp r0,#1;beq preview;'
         f'mov r0,r4;{call("show_error")}b done;'
@@ -160,21 +170,26 @@ def prepare(plan, f, resources, allocation_size):
         f'movs r0,#0;add sp,#28;pop {{r4-r7,pc}};'
         f'stock_up:mov r0,r4;add sp,#28;pop {{r4-r7,lr}};{c("r12", 0x1045FA65)}bx r12;'
     )
-    # Down on the last populated LUT row of the current page flips to the next page (focusing row 0);
+    # Down on Row 7 (Strength) flips to the next page (focusing row 0);
     # otherwise falls through to stock menu-down navigation 0x1045FA71.
     codes['plut_down'] = (
         f'push {{r4-r7,lr}};sub sp,#28;mov r4,r0;'
-        f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;'
+        f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{NEXT_ROW};bne stock_dn;'
         f'{call("plut_get")}movs r6,r0;beq stock_dn;'
         f'mov r0,sp;{call("plut_list")}mov r7,r0;cmp r7,#{CHOICES};bls stock_dn;'
         f'ldr r1,[r6,#{WINDOW}];cmp r1,r7;it hs;movhs r1,#0;'
-        f'subs r2,r7,r1;cmp r2,#{CHOICES};it hi;movhi r2,#{CHOICES};subs r2,#1;'
-        f'cmp r5,r2;blo stock_dn;'
         f'adds r1,#{CHOICES};cmp r1,r7;it hs;movhs r1,#0;str r1,[r6,#{WINDOW}];'
         f'{call("plut_labels")}movs r0,#2;{c("r1", PAGE_INDEX)}{n(0x1045f732)}'
         f'mov r0,r4;PLUT_IDS;ldr r1,[r1];{n(0x1045d54c)}'
         f'movs r0,#0;add sp,#28;pop {{r4-r7,pc}};'
         f'stock_dn:mov r0,r4;add sp,#28;pop {{r4-r7,lr}};{c("r12", 0x1045FA71)}bx r12;'
+    )
+    # plut_set_strength(strength 0..3) -> 1: used by imenu-page2 double-row strip.
+    codes['plut_set_strength'] = (
+        'push {r4-r6,lr};mov r5,r0;movs r4,#0;cmp r5,#3;bhi done;'
+        f'{call("plut_get")}cmp r0,#0;beq done;mov r6,r0;'
+        f'str r5,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}movs r4,#1;'
+        'done:mov r0,r4;pop {r4-r6,pc};'
     )
     # plut_select(slot) -> 1 when the slot is stored: used by imenu-page2 and Fn+dial.
     # Saves, then immediately refreshes the MIPU live-view preview (<1ms) without blocking on 64 MiB I/O.

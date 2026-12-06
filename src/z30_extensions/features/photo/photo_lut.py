@@ -112,6 +112,7 @@ ST_SITE = 48
 ST_BUSY = 52
 ST_LOAD_MS = 56
 ST_SHIFT = 60          # chroma bits dropped by the loaded table: 0 (64 MiB), 1 (16 MiB), 2 (4 MiB)
+ST_STRENGTH = 64       # LUT strength: 0=100%, 1=75%, 2=50%, 3=25%
 
 # Result codes
 R_OK = 1
@@ -128,7 +129,7 @@ R_POOL_RANGE = 11
 R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
 
-CORE_BYTES = 10240
+CORE_BYTES = 11264
 GATE_BYTES = 256
 TEARDOWN_GATE_BYTES = 160
 MIPU_HOOK_BYTES = 2560
@@ -435,24 +436,49 @@ def _apply_nv12_asm(shift=0):
     return _chroma_variant(_apply_nv12_src(), shift, 'nv12')
 
 
+def _blend_asm():
+    """Bit-exact SWAR strength blending between original YUV and LUT-mapped YUV.
+
+    plut_blend_word(r0=orig, r1=lut, r2=strength) -> r0 (leaf; preserves r2):
+      half(a, b) = (a | b) - (((a ^ b) & 0xFEFEFEFE) >> 1) == (a + b + 1) >> 1
+      strength 1 (75%): half(lut, half(orig, lut))
+      strength 2 (50%): half(orig, lut)
+      strength 3 (25%): half(orig, half(orig, lut))
+
+    plut_blend32(r0=orig_ptr, r1=lut_buf, r2=strength): blends 32 bytes in place into lut_buf.
+    """
+    return (
+        'plut_blend_word:'
+        'eor r3,r0,r1;bic r3,r3,#0x01010101;orr r12,r0,r1;sub r3,r12,r3,lsr #1;'
+        'cmp r2,#2;beq pbw_50;'
+        'cmp r2,#1;it eq;moveq r0,r1;'
+        'eor r12,r0,r3;bic r12,r12,#0x01010101;orr r0,r0,r3;sub r0,r0,r12,lsr #1;bx lr;'
+        'pbw_50:mov r0,r3;bx lr;'
+        'plut_blend32:push {r4-r6,lr};mov r4,r0;mov r5,r1;movs r6,#8;'
+        'pb32_lp:ldr r0,[r4],#4;ldr r1,[r5];bl plut_blend_word;str r0,[r5],#4;'
+        'subs r6,#1;bne pb32_lp;pop {r4-r6,pc};'
+    )
+
+
 def _apply_nv16_src():
-    """plut_apply_nv16(r0=desc_block{yb,cb,w,h,ys,cs,table,cached}).
+    """plut_apply_nv16(r0=desc_block{yb,cb,w,h,ys,cs,table,cached,...,strength@44}).
 
     Uses 32-byte (8-word) LDMIA/STMIA bursts into an L1-cached stack buffer,
     2-quad (8-pixel) lookahead PLD prefetch to hide 64 MiB DRAM lookup latency,
     and bit-exact SWAR rounded chroma averaging: (a|b) - ((a^b)>>1) == (a+b+1)>>1.
     Plane cache maintenance is batched in _hook_asm via plut_cache_range.
     """
-    # Stack layout (96 bytes):
+    # Stack layout (104 bytes):
     # [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y_row, [20]=uv_row, [24]=x_rem, [28]=total_rows
-    # [32..63]=y_buf (32B), [64..95]=uv_buf (32B)
+    # [32..63]=y_buf (32B), [64..95]=uv_buf (32B), [96]=strength
     return (
-        'plut_apply_nv16:push {r4-r11,lr};sub sp,#96;'
+        'plut_apply_nv16:push {r4-r11,lr};sub sp,#104;'
         'ldr r4,[r0,#0];ldr r5,[r0,#4];'
         'ldr r1,[r0,#8];str r1,[sp,#8];'
         'ldr r1,[r0,#12];str r1,[sp,#12];str r1,[sp,#28];'
         'ldr r1,[r0,#16];str r1,[sp,#0];'
         'ldr r1,[r0,#20];str r1,[sp,#4];'
+        'ldr r1,[r0,#44];str r1,[sp,#96];'
         'ldr r8,[r0,#24];'
         # Show centered 'LUT ...' toast once for full-size frames (height >= 512).
         'ldr r1,[sp,#28];cmp r1,#512;blo nv16_row;'
@@ -500,7 +526,10 @@ def _apply_nv16_src():
         'eor r1,r9,r10;bic r1,r1,#0x01010101;orr r12,r9,r10;sub r1,r12,r1,lsr #1;'
         'ubfx r1,r1,#8,#16;orr lr,lr,r1,lsl #16;str lr,[r7],#4;'
         'subs r11,#1;bne nv16_bquad;'
-        'add r12,sp,#32;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
+        'ldr r2,[sp,#96];cbz r2,nv16_wb;'
+        'mov r0,r4;add r1,sp,#32;bl plut_blend32;'
+        'mov r0,r5;add r1,sp,#64;ldr r2,[sp,#96];bl plut_blend32;'
+        'nv16_wb:add r12,sp,#32;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#64;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};'
         'ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv16_burst;'
 
@@ -514,9 +543,13 @@ def _apply_nv16_src():
         'cmp r0,r1;beq nv16_same;'
         'orr r11,r2,r1;ldr r11,[r8,r11,lsl #2];b nv16_store;'
         'nv16_same:mov r11,r10;'
-        'nv16_store:strb r10,[r4],#1;strb r11,[r4],#1;'
-        'eor r0,r10,r11;bic r0,r0,#0x01010101;orr r1,r10,r11;sub r0,r1,r0,lsr #1;'
-        'lsrs r0,r0,#8;strh r0,[r5],#2;'
+        'nv16_store:eor r0,r10,r11;bic r0,r0,#0x01010101;orr r1,r10,r11;sub r0,r1,r0,lsr #1;'
+        'uxtb r1,r10;uxtb r2,r11;orr r1,r1,r2,lsl #8;'
+        'ubfx r0,r0,#8,#16;orr r1,r1,r0,lsl #16;'
+        'ldr r2,[sp,#96];cbz r2,nv16_twb;'
+        'ldrh r0,[r4];ldrh r3,[r5];orr r0,r0,r3,lsl #16;'
+        'bl plut_blend_word;mov r1,r0;'
+        'nv16_twb:strh r1,[r4],#2;lsrs r1,r1,#16;strh r1,[r5],#2;'
         'subs r9,#2;b nv16_col;'
 
         'nv16_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
@@ -524,7 +557,7 @@ def _apply_nv16_src():
         'ldr r7,[sp,#12];subs r7,#1;str r7,[sp,#12];b nv16_row;'
         'nv16_done:ldr r1,[sp,#28];cmp r1,#512;blo nv16_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        'nv16_exit:add sp,#96;pop {r4-r11,pc};'
+        'nv16_exit:add sp,#104;pop {r4-r11,pc};'
     )
 
 
@@ -545,6 +578,7 @@ def _apply_nv12_src():
         'ldr r1,[r0,#12];str r1,[sp,#12];'
         'ldr r1,[r0,#16];str r1,[sp,#0];'
         'ldr r1,[r0,#20];str r1,[sp,#4];'
+        'ldr r1,[r0,#44];str r1,[sp,#36];'
         'ldr r8,[r0,#24];'
         'nv12_row:ldr r7,[sp,#12];cmp r7,#2;blo nv12_done;'
         'ldr r1,[sp,#0];add r12,r4,r1;str r4,[sp,#16];str r5,[sp,#20];str r12,[sp,#28];'
@@ -580,7 +614,11 @@ def _apply_nv12_src():
         'ubfx r12,r9,#16,#8;add lr,lr,r12;ubfx r12,r10,#16,#8;add lr,lr,r12;add lr,lr,#2;lsrs lr,lr,#2;'
         'orr r3,r3,lr,lsl #8;strh r3,[r7],#2;adds r6,#2;'
         'subs r11,#1;bne nv12_bpair;'
-        'add r12,sp,#40;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
+        'ldr r2,[sp,#36];cbz r2,nv12_wb;'
+        'mov r0,r4;add r1,sp,#40;bl plut_blend32;'
+        'ldr r0,[sp,#28];add r1,sp,#72;ldr r2,[sp,#36];bl plut_blend32;'
+        'mov r0,r5;add r1,sp,#104;ldr r2,[sp,#36];bl plut_blend32;'
+        'nv12_wb:add r12,sp,#40;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#72;ldmia r12,{r0-r3,r6,r7,r9,r10};ldr r12,[sp,#28];stmia r12!,{r0-r3,r6,r7,r9,r10};str r12,[sp,#28];'
         'add r12,sp,#104;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};'
         'ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv12_burst;'
@@ -589,14 +627,24 @@ def _apply_nv12_src():
         'nv12_tail:ldr r9,[sp,#24];ldr r12,[sp,#28];'
         'nv12_col:cmp r9,#0;beq nv12_row_end;'
         'ldrb r2,[r5,#0];ldrb r3,[r5,#1];lsls r2,r2,#8;orr r2,r2,r3,lsl #16;'
-        'ldrb r0,[r4,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];strb r10,[r4],#1;'
-        'ldrb r0,[r4,#0];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];strb r11,[r4],#1;'
+        'ldrb r0,[r4,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
+        'ldrb r0,[r4,#1];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];'
+        'uxtb r6,r10;uxtb r0,r11;orr r6,r6,r0,lsl #8;'
         'ubfx r0,r10,#8,#8;ubfx r1,r11,#8,#8;add r0,r0,r1;str r0,[sp,#32];'
         'ubfx r0,r10,#16,#8;ubfx r1,r11,#16,#8;add r3,r0,r1;'
-        'ldrb r0,[r12,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];strb r10,[r12],#1;'
-        'ldrb r0,[r12,#0];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];strb r11,[r12],#1;'
-        'ldr r0,[sp,#32];ubfx r1,r10,#8,#8;add r0,r0,r1;ubfx r1,r11,#8,#8;add r0,r0,r1;adds r0,#2;lsrs r0,#2;strb r0,[r5],#1;'
-        'ubfx r0,r10,#16,#8;add r3,r3,r0;ubfx r1,r11,#16,#8;add r3,r3,r1;adds r3,#2;lsrs r3,#2;strb r3,[r5],#1;'
+        'ldrb r0,[r12,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
+        'ldrb r0,[r12,#1];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];'
+        'uxtb r0,r10;orr r6,r6,r0,lsl #16;uxtb r0,r11;orr r6,r6,r0,lsl #24;'
+        'ldr r0,[sp,#32];ubfx r1,r10,#8,#8;add r0,r0,r1;ubfx r1,r11,#8,#8;add r0,r0,r1;adds r0,#2;lsrs r0,#2;'
+        'ubfx r1,r10,#16,#8;add r3,r3,r1;ubfx r1,r11,#16,#8;add r3,r3,r1;adds r3,#2;lsrs r3,#2;'
+        'orr r7,r0,r3,lsl #8;'
+        'ldr r2,[sp,#36];cbz r2,nv12_twb;'
+        'push {r12};'
+        'ldrh r0,[r4];ldrh r1,[r12];orr r0,r0,r1,lsl #16;mov r1,r6;bl plut_blend_word;mov r6,r0;'
+        'ldrh r0,[r5];mov r1,r7;bl plut_blend_word;mov r7,r0;'
+        'pop {r12};'
+        'nv12_twb:strh r6,[r4],#2;lsrs r6,r6,#16;strh r6,[r12],#2;'
+        'strh r7,[r5],#2;'
         'subs r9,#2;b nv12_col;'
         'nv12_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
         'ldr r0,[sp,#0];add r4,r4,r0,lsl #1;ldr r0,[sp,#4];add r5,r5,r0;'
@@ -1214,7 +1262,8 @@ def _hook_asm(get, state_offset):
         f'ldr r0,[sp,#4];ldr r1,[sp,#40];{c("r2", CACHE_CLEAN_INVALIDATE | 1)}bl plut_cache_range;'
 
         # Apply YF4 transform in place, with the kernel for the loaded table size.
-        f'no_pre_ci:ldr r1,[r7,#{ST_SHIFT}];mov r0,sp;cmp r11,#2;beq run_nv12;'
+        f'no_pre_ci:ldr r0,[r7,#{ST_STRENGTH}];cmp r0,#3;it hi;movhi r0,#0;str r0,[sp,#44];'
+        f'ldr r1,[r7,#{ST_SHIFT}];mov r0,sp;cmp r11,#2;beq run_nv12;'
         + ''.join(f'cmp r1,#{k};bne ap16_{k};bl plut_apply_nv16_s{k};b apply_done;ap16_{k}:' for k in TABLE_SHIFTS[1:])
         + 'bl plut_apply_nv16;b apply_done;'
         'run_nv12:'
@@ -1571,6 +1620,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
             font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
             hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc,
         )
+        + _blend_asm()
         + ''.join(_apply_nv16_asm(shift) + _apply_nv12_asm(shift) for shift in TABLE_SHIFTS)
         + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state)
         + _check_pages_asm()

@@ -511,6 +511,44 @@ def main():
     h.call(tick)
     assert not h.popup_alpha() and h.u.mem_read(pstate, 4) == bytes(4)
     print('[PASS] Capture dialog stays up through the work; erased once, after the hold time')
+
+    # 11. LUT strength blending (75%, 50%, 25%) for NV16 and NV12 (burst + tail width=38).
+    def swar_half(a, b):
+        return (a | b) - (((a ^ b) & 0xFE) >> 1)
+
+    def blend_plane(orig, lut, strength):
+        if strength == 0:
+            return bytearray(lut)
+        out = bytearray(len(orig))
+        for i, (a, b) in enumerate(zip(orig, lut)):
+            m = swar_half(a, b)
+            if strength == 2:
+                out[i] = m
+            elif strength == 1:
+                out[i] = swar_half(b, m)
+            else:
+                out[i] = swar_half(a, m)
+        return out
+
+    bw, bh, bys, bcs = 38, 12, 40, 40
+    by0 = bytearray(rng.randrange(256) for _ in range(bh * bys))
+    bu16 = bytearray(rng.randrange(256) for _ in range(bh * bcs))
+    bu12 = bytearray(rng.randrange(256) for _ in range((bh // 2) * bcs))
+    h.set_slot(1)
+    by16_full, bu16_full = bytearray(by0), bytearray(bu16)
+    host.apply_yf4_plane(by16_full, bu16_full, bw, bh, bys, bcs, 1, lambda i: int(table_arr[i]))
+    by12_full, bu12_full = bytearray(by0), bytearray(bu12)
+    host.apply_yf4_plane(by12_full, bu12_full, bw, bh, bys, bcs, 2, lambda i: int(table_arr[i]))
+    for strength in (1, 2, 3):
+        h.u.mem_write(h.state_addr + photo_lut.ST_STRENGTH, struct.pack('<I', strength))
+        y_out, u_out = h.run_encode(bw, bh, bys, bcs, 1, photo_lut.KIND_JPEG, photo_lut.SITE_MAIN, by0, bu16)
+        assert y_out == blend_plane(by0, by16_full, strength), f'NV16 Y strength {strength} mismatch'
+        assert u_out == blend_plane(bu16, bu16_full, strength), f'NV16 UV strength {strength} mismatch'
+        y_out, u_out = h.run_encode(bw, bh, bys, bcs, 2, photo_lut.KIND_RAW, photo_lut.SITE_SECOND, by0, bu12)
+        assert y_out == blend_plane(by0, by12_full, strength), f'NV12 Y strength {strength} mismatch'
+        assert u_out == blend_plane(bu12, bu12_full, strength), f'NV12 UV strength {strength} mismatch'
+    h.u.mem_write(h.state_addr + photo_lut.ST_STRENGTH, struct.pack('<I', 0))
+    print('[PASS] LUT strength blending (75%, 50%, 25%): NV16 and NV12 burst + tail, byte-exact')
     print('ALL PHOTO LUT VERIFICATION CHECKS PASSED!')
 
 
