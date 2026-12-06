@@ -50,8 +50,10 @@ class PresetTest(unittest.TestCase):
         from z30_extensions.features.photo import af_tracker_ui as aft, level_ui as lvl
         for mod, key in ((idu, 'isodbl'), (aft, 'aftrk'), (lvl, 'level')):
             src = inspect.getsource(mod.prepare)
-            # Opening the page writes the shared title / labels / marks ...
-            self.assertIn(f"codes['{key}_open'] = f\'\'\'push {{{{r4,lr}}}};{{call('{key}_page_labels')}}", src)
+            # Opening the page ensures the state block exists, then writes the shared title / labels / marks ...
+            open_src = re.search(rf"codes\['{key}_open'\] = f'''(.*?)'''", src, re.S).group(1)
+            self.assertLess(open_src.index("{call('ensure')}"), open_src.index(f"{{call('{key}_page_labels')}}"), key)
+            self.assertLess(open_src.index(f"{{call('{key}_page_labels')}}"), open_src.index('0x1045f732'), key)
             # ... and the framework refresh (every page's {key}_labels) leaves them alone (v106: the
             # level page showed ISO x2's choices because the refresh ended with isodbl_labels).
             refresh = re.search(rf"codes\['{key}_labels'\] = f'''(.*?)'''", src, re.S).group(1)
