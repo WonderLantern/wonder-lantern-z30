@@ -92,7 +92,7 @@ EXTENSIONS = (
     dict(key='plut', code=0x52, label='Photo LUT', slot=BLOCKS['imenu3'][0], placeholder=0x09),
     dict(key='stamp', code=0x53, label='Date stamp', slot=BLOCKS['imenu4'][0], placeholder=0x1A),
     dict(key='soft', code=0x54, label='Soft focus', slot=BLOCKS['soft_root'][0], placeholder=0x06),
-    dict(key='skin', code=0x55, label='Skin softening', slot=BLOCKS['skin_root'][0], placeholder=0x04),
+    dict(key='skin', code=0x55, label='Skin softening', slot=BLOCKS['skin_root'][0], placeholder=0x13),
 )
 FIRST_EXTENSION = 0x50
 NO_ROW = 0x2548                         # lookup "no list row" (movie half)
@@ -145,13 +145,39 @@ BORROWS = dict(
                images=('0', '1', '2')),
     plut=dict(carrier=0x09, kind=0x35, setting=0x1126, index=0x23, vkey=0xFE04,   # electronic front-curtain shutter
               images=('0', '1', '2', '3', '4')),
-    soft=dict(carrier=0x06, kind=0x16, setting=0x527, index=0x0B, vkey=0xFE05,   # long exposure NR
+    soft=dict(carrier=0x06, kind=0x16, setting=0x527, index=0x0B, vkey=0xFE05,   # long exposure NR (excluded from P2)
               images=('0', '1', '2', '3', '4', '5', '6')),
-    skin=dict(carrier=0x04, kind=0x3C, setting=0x147F, index=0x28, vkey=0xFE06,  # unused carrier (P1=0, P2=0)
+    skin=dict(carrier=0x13, kind=0x1A, setting=0x52A, index=0x0E, vkey=0xFE06,   # active D-Lighting / unused carrier (excluded from P2)
               images=('0', '1', '2', '3')),
 )
-# Items changed in place by OK and the dials (the date stamp opens its borrowed sub-page).
-STEPPED = ('aspect', 'grain', 'plut', 'soft', 'skin')
+# Native State-2 horizontal dial-strip builders (0x112FE32C + kind * 4, like Z5 imenu_ext_strip_open).
+STRIP_BUILDERS = 0x112FE32C
+STRIP_ENTER = 0x103DD60A                      # (2) enter State 2 dial strip
+STRIP_OBJ = 0xC201A288
+STRIP_BIND = 0x1042E196
+STRIP_CUR_IDX = 0x1042E1C6
+STRIP_SET_TYPE = 0x103DFEAC                   # (4) single-row horizontal icon strip
+STRIP_SET_CBS = 0x103E4886                    # (cb0, 0, 0, 0, 0)
+STRIP_GENERIC_CB = 0x103E48AB
+STRIP_SET_ITEMS = 0x103DFF2E                  # (cnt, u16_ids, 0, 0)
+STRIP_REFRESH = 0x104C1002                    # (STRIP_OBJ)
+STRIP_SET_TITLE = 0x103E00DC                  # (u32_title_ids)
+STRIP_CONSUME = 0x103DFF9E                    # (action: 0 = show, 0x45..0x48 = dial step)
+STRIP_ITEMS = ('aspect', 'grain', 'soft', 'skin')
+STRIP_BYTES = 256
+# Writable .text entries of the 4 carriers' State-2 dial-strip builders: (addr, expected_8B, replay_asm)
+STRIP_HOOKS = dict(
+    aspect=(0x103E2C5C, bytes.fromhex('38b5a6490546a048'),
+            f'push {{r3,r4,r5,lr}};{c("r1", 0xC1829070)}mov r5,r0;{c("r0", 0xC201A288)}ldr.w pc,={0x103E2C65};'),
+    grain=(0x103E290E, bytes.fromhex('f8b540f2775607463046'),
+           f'push {{r3-r7,lr}};movw r6,#0x577;mov r7,r0;mov r0,r6;ldr.w pc,={0x103E2919};'),
+    soft=(0x103E046A, bytes.fromhex('7cb5bc490546bc480024'),
+          f'push {{r2-r6,lr}};{c("r1", 0xC18290F0)}mov r5,r0;{c("r0", 0xC201A288)}movs r4,#0;ldr.w pc,={0x103E0475};'),
+    skin=(0x103E081E, bytes.fromhex('f8b5064641f2131085f0adf8'),
+          f'push {{r3-r7,lr}};mov r6,r0;movw r0,#0x1113;{n(0x10465984)}ldr.w pc,={0x103E082B};'),
+)
+# Items changed in place by OK / dials (plut keeps its live-view picker + dial step).
+STEPPED = ('plut',)
 GRAIN_STYLES = 3                              # host/film_grain.py STYLES: OFF, FUJI400, HP5
 SOFT_MODES = 7                                # 0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S
 SKIN_LEVELS = 4                               # 0 OFF, 1 Low, 2 Mid, 3 Strong
@@ -483,6 +509,13 @@ def add(plan):
                 raise ValueError(f"Unexpected {item['key']} carrier dial strip")
         b['refs'] = plan.alloc(b''.join(struct.pack('<3I', *r) for r in refs))
         b['ref_count'] = len(refs)
+        if item['key'] in STRIP_ITEMS:
+            orig_builder = im.words(STRIP_BUILDERS + b['kind'] * 4, 1)[0]
+            if not orig_builder:
+                raise ValueError(f"Carrier for {item['key']} has no State-2 dial strip builder")
+            b['orig_builder'] = orig_builder
+            b['strip_ids'] = plan.alloc(struct.pack(f'<{values}H', *(b['images'] + min(k, len(names) - 1) for k in range(values))))
+            b['strip_titles'] = plan.alloc(bytes(4 * values))
         borrows.append(b)
     by_key = {b['key']: b for b in borrows}
     # The LUT picker (photo_lut core, see LEFT / RIGHT): only with the overlay draw hook of card builds.
@@ -657,10 +690,16 @@ def add(plan):
     # the build has it, else it steps too.
     stamp_b = by_key.get('stamp')
     stepped = [b for b in borrows if b['key'] in STEPPED]
+    stripped = [b for b in borrows if b['key'] in STRIP_ITEMS]
     fns = {key: {k: int(v, 16) & ~1 for k, v in providers[key]['functions'].items()} for key in by_key}
     lend_back = (f"{c('r0',stamp_b['slot_address'])}str r5,[r0];dmb ish;" if stamp_b else '')
     stamp_case = (f"cmp r4,#{stamp_b['code']};bne not_stamp;{n(ensure)}{c('r5',stamp_b['descriptor'])}b lend;not_stamp:"
                   if stamp_b else '')
+    strip_ok_case = (
+        ''.join(f"cmp r4,#{b['code']};beq open_strip;" for b in stripped)
+        + (f"b no_strip;open_strip:{n(ensure)}{c('r1',IMENU)}movs r0,#0;str r0,[r1,#0x3c];"
+           f"movs r0,#2;{n(STRIP_ENTER)}movs r0,#0;pop {{r4-r6,pc}};no_strip:" if stripped else '')
+    )
     # Per item, with r5 = its state block (non-zero), r7 = step (+1 / -1), [sp,#4] = 1 for OK:
     # leave r0 = 1 when the setting changed.
     item_steps = dict(
@@ -729,7 +768,7 @@ def add(plan):
     codes['imenu_ok'] = f'''push {{r4-r6,lr}};{c('r5',stamp_b['stock_descriptor']) if stamp_b else ''}
         {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne lend;
         {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi lend;movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r4,r0;
-        {stamp_case}{step_case}
+        {stamp_case}{strip_ok_case}{step_case}
         lend:{lend_back}pop {{r4-r6,lr}};{back(f['imenu_ok_stock'])}'''
     # The stock setting read / write, with our virtual keys answered from the features' state.
     get_cases = set_cases = ''
@@ -859,6 +898,30 @@ def add(plan):
         plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [f['imenu_badge']]
     for name, source in codes.items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
+
+    # Hook writable .text entries of the State-2 dial-strip builders for our strip items (Z5-style native icon strip).
+    for b in stripped:
+        site, expected, replay = STRIP_HOOKS[b['key']]
+        if im.read(site, len(expected)) != expected:
+            raise ValueError(f"Unexpected strip builder bytes at {site:#x} for {b['key']}")
+        sb = plan.alloc(bytes(STRIP_BYTES))
+        sb_src = f'''push {{r3,r4,r5,lr}};mov r4,r0;
+            {fn('imenu_state')}cmp r0,#0;beq stock_sb;
+            ldr r1,[r0,#{LENT}];tst r1,#{b['bit']};beq stock_sb;
+            {c('r0', STRIP_OBJ + 0x18)}{c('r1', IMENU + 0x90)}{n(STRIP_BIND)}
+            {n(STRIP_CUR_IDX)}
+            {c('r1', IMENU + 0x80)}movs r2,#1;strd r0,r2,[r1,#4];
+            movs r0,#4;{n(STRIP_SET_TYPE)}
+            movs r0,#0;str r0,[sp];mov r3,r0;mov r2,r0;mov r1,r0;
+            {c('r0', STRIP_GENERIC_CB)}{n(STRIP_SET_CBS)}
+            movs r0,#{b['count']};{c('r1', b['strip_ids'])}movs r2,#0;movs r3,#0;{n(STRIP_SET_ITEMS)}
+            {c('r0', STRIP_OBJ)}{n(STRIP_REFRESH)}
+            {c('r0', b['strip_titles'])}{n(STRIP_SET_TITLE)}
+            mov r0,r4;pop {{r3,r4,r5,lr}};{c('r12', STRIP_CONSUME | 1)}bx r12;
+            stock_sb:mov r0,r4;pop {{r3,r4,r5,lr}};{replay}'''
+        plan.put(sb, assemble(sb_src, sb, STRIP_BYTES))
+        plan.edit(site, jump(site, sb, len(expected)),
+                  f"i menu page 2: State-2 strip builder for {b['key']}", expected)
 
     # The f1 item list: a copy of its event tables with every row's callback on a thunk.
     dispatch = list(im.words(header[4], LIST_ROWS))

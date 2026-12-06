@@ -33,7 +33,7 @@ LABEL_SLOTS = tuple(range(_BASE + 3, _BASE + 9))
 MARK_SLOTS = tuple(range(_BASE + 9, _BASE + 15))
 LABEL_SLOT, MARK_SLOT = LABEL_SLOTS[0], MARK_SLOTS[0]
 TITLE = 'Focus limit'
-SIZES = dict(flock_get=96, flock_labels=512, flock_open=160, flock_action=192)
+SIZES = dict(flock_get=96, flock_labels=256, flock_page_labels=512, flock_open=160, flock_action=192)
 
 
 def prepare(plan, f, resources, allocation_size, entries):
@@ -49,7 +49,14 @@ def prepare(plan, f, resources, allocation_size, entries):
     codes = {}
     codes['flock_get'] = f'''push {{r4,lr}};{call('get')}cmp r0,#0;beq done;
         {c('r1',state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'''
-    codes['flock_labels'] = f'''push {{r3-r7,lr}};   # v97: six registers, SP stays 8-byte aligned
+    # Framework refresh writes ONLY root label + current value so pages borrowing flock's
+    # choice slots (menu/slots.py shared_choice_multi, e.g. skin softening) are never clobbered.
+    codes['flock_labels'] = f'''push {{r3-r5,lr}};
+        {c('r0', strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
+        {n(state)}mov r4,r0;cmp r4,#1;it hi;movhi r4,#1;
+        {c('r0', labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
+        movs r0,#0;pop {{r3-r5,pc}};'''
+    codes['flock_page_labels'] = f'''push {{r3-r7,lr}};   # v97: six registers, SP stays 8-byte aligned
         movs r0,#{INFO};{n(text)}{c('r1',TITLE_SLOT)};movs r2,#0;{call('text_ascii')}
         {c('r0', strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
         {n(state)}mov r4,r0;cmp r4,#1;it hi;movhi r4,#1;movs r5,#0;{c('r7', slots)}
@@ -62,7 +69,7 @@ def prepare(plan, f, resources, allocation_size, entries):
         {c('r0', labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
         movs r0,#0;pop {{r3-r7,pc}};'''
     codes['flock_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}
-        {call('flock_labels')}movs r0,#2;{c('r1', PAGE_INDEX)}{n(0x1045f732)}
+        {call('flock_page_labels')}movs r0,#2;{c('r1', PAGE_INDEX)}{n(0x1045f732)}
         {call('get')}{c('r1', page_offset)}add r0,r0,r1;
         FLOCK_IDS;ldr r1,[r1];{n(0x1045d54c)}
         done:movs r0,#0;pop {{r4,pc}};'''
