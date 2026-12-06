@@ -354,7 +354,17 @@ class EndToEndTest(unittest.TestCase):
         plut_row_fn2 = next(r for r in feature['rows'] if r['key'] == 'plut' and r['button'] == 'Fn2')
         shadow = int(feature['functions']['fn_key_shadow'], 16)
         plut_state = self.report['features']['photo_lut_control']['state_offset']
-        mipu_buf = int(self.report['features']['photo_lut']['mipu_buf'], 16)
+        def ram(name):
+            # v105 flash builds: photo_lut's buffers are in the menu block (photo_lut.ram_layout).
+            control = self.report['features']['photo_lut_control']
+            if control.get('ram_offset') is None:
+                return int(self.report['features']['photo_lut'][name], 16)
+            block = struct.unpack('<I', fixture.u.mem_read(pl.MENU_BLOCK_CELL, 4))[0]
+            offset = control['ram_offset'] + pl.ram_layout()[0][name]
+            if name == 'hud_pixels':
+                return (block + offset + 255) & ~255
+            return block + offset
+        mipu_buf = None  # read after the menu block exists
         hud_tick = int(self.report['features']['photo_lut']['hud_tick'], 16)
 
         # Assign Fn2 -> Photo LUT in f2 list.
@@ -366,11 +376,12 @@ class EndToEndTest(unittest.TestCase):
         fixture.u.mem_write(fz.FN2_HOLD_ADDR, struct.pack('<H', fz.FN_HOLD_MASK))
         self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x46,)), 0)
         self.assertEqual(fixture.word(plut_state), 2)
+        mipu_buf = ram('mipu_buf')
         self.assertEqual(bytes(fixture.u.mem_read(mipu_buf, 4)), struct.pack('<I', MIPU_MAGIC))
         self.assertEqual(properties[pl.PICTURE_CONTROL_KEY], 1)
         # OpenVG HUD pill was rendered into 256B-aligned RGBA8888 hud_pixels, drawn by VG_IMAGE, and erased after 3000 ms.
-        hud_pixels = int(self.report['features']['photo_lut']['hud_pixels'], 16)
-        hud_state = int(self.report['features']['photo_lut']['hud_state'], 16)
+        hud_pixels = ram('hud_pixels')
+        hud_state = ram('hud_state')
         self.assertEqual(hud_pixels % 256, 0)
         self.assertEqual(struct.unpack('<I', fixture.u.mem_read(hud_state, 4))[0], pl.HUD_SHOWING)
         self.assertTrue(any(fixture.u.mem_read(hud_pixels, 256)))

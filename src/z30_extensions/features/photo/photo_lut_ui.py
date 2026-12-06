@@ -152,8 +152,16 @@ def prepare(plan, f, resources, allocation_size):
         'cmp r5,#0;bne chosen;movs r0,#0;str r0,[r6,#24];'
         'chosen:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
     )
-    return dict(page_offset=page_offset, state_offset=state_offset,
-                allocation_size=state_offset + STATE_BYTES, codes=codes)
+    end = state_offset + STATE_BYTES
+    ram_offset = None
+    if not getattr(plan, 'card', False):
+        # v105: photo_lut's writable buffers (the tail is read-only on the camera), 64-aligned
+        # in the 64-aligned menu block.
+        from .photo_lut import ram_layout
+        ram_offset = (end + 63) & ~63
+        end = ram_offset + ram_layout()[1]
+    return dict(page_offset=page_offset, state_offset=state_offset, ram_offset=ram_offset,
+                allocation_size=end, codes=codes)
 
 
 def finish(plan, f, extension, identifiers):
@@ -165,6 +173,7 @@ def finish(plan, f, extension, identifiers):
     plan.features['photo_lut_control'] = dict(
         default=0, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
         state_offset=extension['state_offset'], core_cell=hex(f['plut_core_cell']),
+        ram_offset=extension['ram_offset'],
         settings_file='WL-PLUT.CFG', slots=list(SLOTS),
         functions={name: hex(f[name] | 1) for name in SIZES},
     )
