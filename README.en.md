@@ -14,6 +14,10 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 > ### 💬 Community & Support QQ Group: `1134317265`
 > Join QQ group **1134317265** to discuss usage, share LUTs/shutter sounds, report bugs, or get recovery help if something goes wrong during flashing.
 
+> [!IMPORTANT]
+> ### 💾 The SD card must be formatted as **exFAT**
+> The stock Z30 FAT32 driver only supports 8.3 short filenames and cannot open `Z30/WL.PATCH`. **A FAT32-formatted SD card will fail to load the feature patch.** Format your SD card as **exFAT** on a computer (cards 32 GB or smaller can also be formatted as exFAT on a PC/Mac; avoid formatting them in-camera, as the camera formats ≤ 32 GB cards back to FAT32).
+
 > [!WARNING]
 > Modified firmware carries risk. Before flashing the loader:
 > - keep the unmodified `Z_30_0120.bin`;
