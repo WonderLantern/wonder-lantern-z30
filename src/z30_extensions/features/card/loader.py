@@ -37,11 +37,13 @@ from ..menu.layout import SUCCESS
 CELL = 0xC1832D30
 UI_SERVICE_PHASE = 0xC181F6FC       # u8: 0 during early cold boot, non-zero once UI service is up
 PATH = b'A:\\Z30\\WL.PATCH\0'
+PATH_SFN = b'A:\\Z30\\WL~1.PAT\0'   # FAT32 8.3 short alias generated for WL.PATCH
+PATH_PAT = b'A:\\Z30\\WL.PAT\0'     # Pure 8.3 fallback filename on FAT32
 LOG_PATH = b'A:\\Z30\\WL.LOG\0'
 MAGIC = 0x50434C57          # 'WLCP'
 FORMAT = 2
-VERSION = '2.2'             # resident loader version (major = FORMAT, minor = loader revision)
-VERSION_CODE = 0x0202       # logged as V=0202 in Z30/WL.LOG
+VERSION = '2.3'             # resident loader version (major = FORMAT, minor = loader revision)
+VERSION_CODE = 0x0203       # logged as V=0203 in Z30/WL.LOG
 SECTIONS = (1, 2, 3, 4)     # TAIL, RELOCS, EDITS, INIT
 INIT_ABI = 1
 INFO_FIELDS = ('abi', 'size', 'sync', 'cell', 'pool_alloc', 'pool_free')  # words of the INFO table
@@ -316,9 +318,14 @@ def sources(f, resident_id, strings, info, table):
         {c('r2', UI_SERVICE_PHASE)} ldrb r2,[r2]; cmp r2,#0; beq out;
         cadence: sub r1,r1,#{START}; movs r2,#{EVERY}; udiv r3,r1,r2; mls r3,r3,r2,r1; cmp r3,#0; bne out;
         movs r0,#0; str r0,[sp,#76]; str r0,[sp,#108];
+        movs r4,#0; {c('r5', strings['paths'])}
+        try_open:
         mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
-        mov r0,sp; {c('r1', strings['path'])} {_n(SET_PATH)}
-        mov r0,sp; movs r1,#0; movs r2,#0; {_n(OPEN)} {c('r1', SUCCESS)} cmp r0,r1; bne not_open;
+        mov r0,sp; ldr r1,[r5,r4,lsl #2]; {_n(SET_PATH)}
+        mov r0,sp; movs r1,#0; movs r2,#0; {_n(OPEN)} {c('r1', SUCCESS)} cmp r0,r1; beq opened;
+        ldr r0,[sp,#8]; cmp r0,#0; blt next_path; {_n(FD_CLOSE)}
+        next_path: adds r4,#1; cmp r4,#3; blo try_open; b out;
+        opened:
         mov r10,#3; mov r0,sp; add r1,sp,#48; movs r2,#24; {call('read_all')} cmp r0,#1; bne close_fail;
         mov r10,#4; ldr r0,[sp,#48]; {c('r1', MAGIC)} cmp r0,r1; bne close_fail;
         ldr r0,[sp,#52]; cmp r0,#{FORMAT}; bne close_fail;
@@ -352,7 +359,6 @@ def sources(f, resident_id, strings, info, table):
         ldr r0,[r11]; ubfx r0,r0,#0,#12; cmp r0,#{RETRY_UNTIL}; bhs stop; b out;
         stop: mov r0,r10; movs r1,#0; movs r2,#0; movs r3,#0; {call('write_log')}
         mov r0,#{DONE}; orr r0,r0,r10,lsl #8; str r0,[r11]; b out;
-        not_open: ldr r0,[sp,#8]; cmp r0,#0; blt out; {_n(FD_CLOSE)} b out;
         give_up: mov r0,#{DONE | (2 << 8)}; str r0,[r11];
         out: add sp,#140; pop {{r4-r11,pc}};
     '''
@@ -365,7 +371,9 @@ def add(plan, resident_id):
         raise ValueError('Unexpected stock bytes at the IMU hook site')
     if plan.image.words(CELL, 1) != (0,):
         raise ValueError('Card loader cell is not zero in stock data')
-    strings = dict(path=plan.alloc(PATH), log=plan.alloc(LOG_PATH), log_text=plan.alloc(b'WL.PATCH S=\0'))
+    strings = dict(path=plan.alloc(PATH), path_sfn=plan.alloc(PATH_SFN), path_pat=plan.alloc(PATH_PAT),
+                   log=plan.alloc(LOG_PATH), log_text=plan.alloc(b'WL.PATCH S=\0'))
+    strings['paths'] = plan.alloc(struct.pack('<3I', strings['path'], strings['path_sfn'], strings['path_pat']))
     table = plan.alloc(_crc_table())
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
     info = plan.alloc(struct.pack(f'<{len(INFO_FIELDS)}I', INIT_ABI, 4 * len(INFO_FIELDS), f['sync'] | 1,
@@ -374,6 +382,7 @@ def add(plan, resident_id):
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.edit(IMU_SITE, jump(IMU_SITE, f['stub'], 8), 'card-loader IMU trigger', expected=IMU_STOCK)
     plan.features['card_loader'] = dict(site=hex(IMU_SITE), cell=hex(CELL), path=PATH[:-1].decode(),
+                                        fallback_paths=[PATH_SFN[:-1].decode(), PATH_PAT[:-1].decode()],
                                         log=LOG_PATH[:-1].decode(), resident_id=hex(resident_id),
                                         format=FORMAT, version=VERSION, info=hex(info),
                                         info_fields=list(INFO_FIELDS),

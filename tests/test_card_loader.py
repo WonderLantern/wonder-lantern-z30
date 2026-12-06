@@ -517,6 +517,16 @@ class CardLoaderTests(unittest.TestCase):
         self.run_ticks(fallback, 1)
         self.assertEqual(fallback.cell() & 0xFFFF, cl.DONE | (1 << 8))
 
+    def test_fat32_short_filename_fallbacks(self):
+        # On FAT32 cards (8.3-only stock driver), WL.PATCH fails to open; loader falls back
+        # to the VFAT 8.3 alias WL~1.PAT and pure 8.3 WL.PAT.
+        for path in ('A:\\Z30\\WL~1.PAT', 'A:\\Z30\\WL.PAT'):
+            cam = Camera(self.image, self.functions, {path: self.blob})
+            self.run_ticks(cam, cl.START)
+            state = cam.cell()
+            self.assertEqual(state & 0xFFFF, cl.DONE | (1 << 8), (path, hex(state)))
+            self.assertIn(b'WL.PATCH S=01', cam.files['A:\\Z30\\WL.LOG'], path)
+
 
 class ReferenceMemory:
     def __init__(self, image, base, tail):

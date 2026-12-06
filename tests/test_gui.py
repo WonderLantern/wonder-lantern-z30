@@ -254,7 +254,7 @@ class GuiHelperTests(unittest.TestCase):
             card_dir = root / 'sd'
             (card_dir / 'Z30').mkdir(parents=True)
             (card_dir / card.LOG_PATH).write_text(
-                'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A V=0202 R=DEADBEEF\r\n',
+                'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A V=0203 R=DEADBEEF\r\n',
                 encoding='ascii')
             fake_res = SimpleNamespace(identity=0x12345678)
             with patch.object(gui, 'check_source', return_value='ok'), \
@@ -269,7 +269,7 @@ class GuiHelperTests(unittest.TestCase):
 
                 # Matching loader succeeds
                 (card_dir / card.LOG_PATH).write_text(
-                    'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A V=0202 R=12345678\r\n',
+                    'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A V=0203 R=12345678\r\n',
                     encoding='ascii')
                 self.assertEqual(api.inspect_card(str(card_dir), 'fw.bin')['status'], 'match')
                 fake_out = dict(kind='patch', folder=str(card_dir), files=[str(card_dir / card.PATCH_PATH)],
