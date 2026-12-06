@@ -36,7 +36,7 @@ CACHE_CLEAN = 0x10204B0C
 CACHE_CLEAN_INVALIDATE = 0x10204B7C
 CREATE = 0x301
 
-SIZES = dict(cfg_load_file=352, cfg_read=256, cfg_write=512)
+SIZES = dict(cfg_load_file=352, cfg_read=320, cfg_write=576)
 
 
 def prepare(plan):
@@ -47,11 +47,13 @@ def prepare(plan):
     )
 
 
-def code(f, paths, buf_offset):
+def code(f, paths, buf_offset, lock_offset=None):
     """Emit Thumb-2 assembly for cfg_load_file, cfg_read and cfg_write."""
     c = constant
     n = invoke
     call = lambda name: invoke(f[name])
+    if lock_offset is None:
+        lock_offset = buf_offset + BUF_BYTES
     return {
         # r0 = path_ptr, r1 = buf_ptr -> r0 = valid record count (0..MAX_RECORDS), or -1.
         'cfg_load_file': f'''
@@ -81,10 +83,13 @@ def code(f, paths, buf_offset):
             out: add sp,#64; pop {{r4-r8,pc}};
         ''',
         # r0 = tag, r1 = out4_ptr -> r0 = 1 if found & valid, else 0.
+        # Non-blocking CAS lock on state+lock_offset prevents concurrent SD DMA into cfg_buf.
         'cfg_read': f'''
-            push {{r4-r8,lr}}; mov r4,r0; mov r5,r1;
-            {call('get')} cmp r0,#0; beq not_found;
+            push {{r4-r10,lr}}; mov r4,r0; mov r5,r1;
+            {call('get')} cmp r0,#0; beq not_found_unlocked;
             {c('r1', buf_offset)} add r6,r0,r1;
+            {c('r1', lock_offset)} add r9,r0,r1;
+            mov r0,r9; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne not_found_unlocked;
             {c('r0', paths['primary'])} mov r1,r6; {call('cfg_load_file')}
             cmp r0,#0; bge scan;
             {c('r0', paths['fallback'])} mov r1,r6; {call('cfg_load_file')}
@@ -98,15 +103,19 @@ def code(f, paths, buf_offset):
             ldr r12,[r8,#16]; eor r0,r0,r12;
             mvn r0,r0; ldr r6,[r8,#20]; cmp r0,r6; bne not_found;
             str r1,[r5]; str r2,[r5,#4]; str r3,[r5,#8]; str r12,[r5,#12];
-            movs r0,#1; pop {{r4-r8,pc}};
+            movs r0,#0; dmb ish; str r0,[r9];
+            movs r0,#1; pop {{r4-r10,pc}};
             next: add r8,r8,#{RECORD_BYTES}; subs r7,#1; bne loop;
-            not_found: movs r0,#0; pop {{r4-r8,pc}};
+            not_found: movs r0,#0; dmb ish; str r0,[r9];
+            not_found_unlocked: movs r0,#0; pop {{r4-r10,pc}};
         ''',
         # r0 = tag, r1 = in4_ptr -> r0 = 1 on success, else 0.
         'cfg_write': f'''
-            push {{r4-r9,lr}}; sub sp,#68; mov r4,r0; mov r5,r1;
-            {call('get')} cmp r0,#0; beq fail;
+            push {{r4-r10,lr}}; sub sp,#64; mov r4,r0; mov r5,r1;
+            {call('get')} cmp r0,#0; beq fail_unlocked;
             {c('r1', buf_offset)} add r6,r0,r1;
+            {c('r1', lock_offset)} add r10,r0,r1;
+            mov r0,r10; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne fail_unlocked;
             {c('r0', paths['primary'])} mov r1,r6; {call('cfg_load_file')}
             cmp r0,#0; bge loaded;
             {c('r0', paths['fallback'])} mov r1,r6; {call('cfg_load_file')}
@@ -140,9 +149,11 @@ def code(f, paths, buf_offset):
             mov r7,r0; ldr r8,[sp,#48];
             mov r0,sp; {n(CLOSE)} {c('r1', SUCCESS)} cmp r0,r1; bne fail;
             cmp r7,#0; bne fail; cmp r8,r9; bne fail;
-            movs r0,#1; b out;
+            movs r0,#1; b unlock;
             open_fail: ldr r0,[sp,#8]; cmp r0,#0; blt fail; {n(FD_CLOSE)}
             fail: movs r0,#0;
-            out: add sp,#68; pop {{r4-r9,pc}};
+            unlock: movs r1,#0; dmb ish; str r1,[r10];
+            out: add sp,#64; pop {{r4-r10,pc}};
+            fail_unlocked: movs r0,#0; b out;
         ''',
     }

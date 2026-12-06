@@ -7,7 +7,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 **新功能从存储卡上的补丁文件加载。** 相机里只需刷一次**加载器固件**；之后添加、去掉或更新功能，都只是换卡上的 `Z30/WL.PATCH`，不用再刷机。只有加载器本身有底层更新时，才需要再刷一次加载器（打包工具会明确提示）。
 
 > [!TIP]
-> ### 📖 [图形界面打包教程 →](docs/gui-tutorial.md) · 🎨 [照片 LUT 教程 →](docs/lut-tutorial.md) · 🔊 [自定义快门声音教程 →](docs/shutter-sound-tutorial.md)
+> ### 📖 [图形界面打包教程 →](docs/gui-tutorial.md) · 🛠️ [从源码构建卡文件教程 →](docs/source-build-tutorial.md) · 🎨 [照片 LUT 教程 →](docs/lut-tutorial.md) · 🔊 [自定义快门声音教程 →](docs/shutter-sound-tutorial.md)
 > 第一次使用？跟着教程一步步完成：下载打包程序 → 选择 SD 卡盘符自动校验加载器 → 打包并刷入加载器 / 写入功能卡文件。打包程序同时内置 **「LUT 转换器」**（自带 34 款精选 3D LUT 预设并支持批量写入 16 个槽位）与 **「快门音频」**（支持 MP3/WAV/M4A 拖拽裁剪、8 kHz 试听与一键写卡）。
 
 > [!NOTE]
@@ -139,7 +139,7 @@ brew install keystone
 ln -s "$(brew --prefix keystone)/lib/libkeystone.dylib" "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/keystone/libkeystone.dylib"
 ```
 
-更详细的步骤和常见错误见[离线构建指引](PATCH_GUIDE.md)。
+更详细的从源码构建步骤（含 `resident_id` 匹配、`--patch-only`、第 8 菜单标签、`WL.LOG` 排错与 `.YF4` LUT 兼容性说明）见 **[从源码构建卡文件教程](docs/source-build-tutorial.md)**；其他常见错误见[离线构建指引](PATCH_GUIDE.md)。
 
 ### 打包结果
 
@@ -234,6 +234,7 @@ SD 卡根目录/
 | 文档 | 内容 |
 | --- | --- |
 | [图形界面打包教程](docs/gui-tutorial.md) | 图文演示：校验固件、打包并刷入加载器、打包卡文件、常见问题 |
+| [从源码构建卡文件教程](docs/source-build-tutorial.md) | 从源码用 CLI / GUI 构建底包与 `Z30/WL.PATCH`、`--patch-only` 与 `resident_id` 匹配、`.YF4` LUT 兼容性 |
 | [离线构建指引](PATCH_GUIDE.md) | 图形界面与命令行步骤、常见错误 |
 | [贡献者开发文档](CONTRIBUTING.md) | 代码结构、补丁写法、测试与 QEMU 检查、提交与发布流程 |
 | [构建说明](docs/build.md) | 输入校验、解码、预设组合与补丁流程 |

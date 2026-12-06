@@ -238,7 +238,10 @@ class GestureTest(unittest.TestCase):
         m.cell = 0
         m.message(1000, iso=1)                       # still booting: never creates the menu block
         self.assertNotIn(('choice',), m.calls)
-        m.message(idc.CREATE_AFTER_MS + 100, iso=1)
+        m.message(idc.CREATE_AFTER_MS + 100, iso=1)  # UI_SERVICE_PHASE still 0: still deferred
+        self.assertNotIn(('choice',), m.calls)
+        m.uc.mem_write(idc.UI_SERVICE_PHASE, bytes([1]))
+        m.message(idc.CREATE_AFTER_MS + 200, iso=1)
         self.assertIn(('choice',), m.calls)
 
 

@@ -269,7 +269,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
     pages = []
     popup_offset = POPUP_OFFSET if sound else PLAIN_POPUP_OFFSET
     cfg_buf_offset = ((NEW_SIZE if sound else popup_offset + 44) + 63) & ~63
-    allocation_size = cfg_buf_offset + config_store.BUF_BYTES
+    cfg_lock_offset = cfg_buf_offset + config_store.BUF_BYTES
+    allocation_size = cfg_lock_offset + 64
     cfg_paths = config_store.prepare(plan)
     def register(key, module, rows, prefix=None, restore=(), value_slot=None, prepare=None, **options):
         nonlocal allocation_size
@@ -443,12 +444,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         if modules and 'root_row' in by_key.get('modules', {}):
             plan.features['module_host']['root_row'] = by_key['modules']['root_row']
     codes = shutter_sound.code(plan, f, parts, anchor_table) if sound else {}
-    codes.update(config_store.code(f, cfg_paths, cfg_buf_offset))
+    codes.update(config_store.code(f, cfg_paths, cfg_buf_offset, cfg_lock_offset))
     from .ui import ui_code
     fragments = shutter_sound.fragments(f, strings, parts, child_templates, group) if sound else None
     codes.update(ui_code(f, strings, errors, anchor_table, template, child_templates, pages,
                          sidebar_parent=setup_parent, group=group, sound=fragments,
-                         popup_offset=popup_offset, allocation_size=cfg_buf_offset + config_store.BUF_BYTES,
+                         popup_offset=popup_offset, allocation_size=cfg_lock_offset + 64,
                          states=states,
                          ensure_root=menu_tab))
     c = constant

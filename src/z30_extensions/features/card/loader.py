@@ -92,6 +92,7 @@ def sources(f, resident_id, strings, info, table):
     code = {}
     code['stub'] = f'''
         push {{r4,r5}}; ldr.w r12,={ACCEL_READ | 1}; blx r12; mov r4,r0;
+        cmp r4,#1; bne stock;
         movw r3,#{CELL & 0xFFFF}; movt r3,#{CELL >> 16}; ldr r3,[r3]; tst r3,#{DONE}; bne stock;
         ldr.w r12,={f['load'] | 1}; blx r12;
         stock: mov r0,r4; pop {{r4,r5}}; cmp r0,#1; bne failed;

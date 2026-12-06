@@ -32,6 +32,7 @@ DRAW_EXPECTED = bytes.fromhex('bbf0e4fb' '17b0' '00bd')   # bl IMAGE; add sp,#0x
 IMAGE = 0x10477C9C
 DRIVE, DRAW, MENU, STATE, TEXT, LEVEL = 0, 4, 8, 12, 16, 20
 MS_CLOCK = 0xC18EB098     # stock millisecond clock (focus_lock.c)
+UI_SERVICE_PHASE = 0xC181F6FC
 LOAD_AFTER_MS = 3000
 
 
@@ -48,13 +49,14 @@ def prepare(plan):
         # WL-FOCUS.CFG from the stock IMU task, once, LOAD_AFTER_MS after boot, through
         # fl_state (state(1)); fl_draw only uses a loaded state. Card builds keep the card
         # loader's on-load call. Every IMU stub of the build calls it (plan.imu_extras).
-        loader = plan.alloc(bytes(48))
+        loader = plan.alloc(bytes(64))
         plan.put(loader, assemble(f'''
             push {{r4, lr}};
             {c('r0', MS_CLOCK)} ldr r0, [r0]; {c('r1', LOAD_AFTER_MS)} cmp r0, r1; blo done;
+            {c('r0', UI_SERVICE_PHASE)} ldrb r0, [r0]; cbz r0, done;
             ldr.w r3, ={(entries + STATE) | 1}; blx r3;
             done: pop {{r4, pc}};
-        ''', loader, 48))
+        ''', loader, 64))
         plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [loader]
         plan.focus_lock_loader = loader
     return entries

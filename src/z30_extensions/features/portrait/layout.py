@@ -1087,6 +1087,9 @@ def add(plan):
             {c('r1',UI_SERVICE_PHASE)}ldrb r1,[r1];cmp r1,#1;beq phase_ok;cmp r1,#2;bne skip;
             phase_ok:{c('r1',VIEW_KIND)}ldrb r1,[r1];cmp r1,#0;bne skip;
             {c('r1',PHOTO_BACKEND)}ldr r1,[r1];cmp r1,#1;bne skip;
+            {c('r1',0xC2016904)}ldr r1,[r1];cmp r1,#0;bne skip;
+            {c('r1',0xC20168F8)}ldr r1,[r1];cmp r1,#0;bne skip;
+            push {{r2,r12}};{n(0x103051A0)}pop {{r2,r12}};cmp r0,#0;beq skip;
             movs r1,#0;str r1,[r2,#{R_REPAINT}];
             ldr r1,[r12,#12];adds r1,#1;str r1,[r12,#12];
             movs r1,#1;str r1,[sp,#4];'''

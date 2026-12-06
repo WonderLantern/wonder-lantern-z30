@@ -91,7 +91,7 @@ def add(plan, code, choice=None):
     c = constant
     auto = plan.alloc(bytes(384))
     plan.put(auto, assemble(f'''
-        push {{r4-r7,lr}};
+        push {{r3-r7,lr}};
         {c('r4', AUTO_CELL)} movs r0,#{BUSY}; str r0,[r4];
         {f"{c('r0', GYRO_KEY)} {invoke(getter)} cmp r0,#{CHOICE_OFF}; beq idle;" if choice else ''}
         {c('r0', lay['total'])} movs r1,#0; {invoke(POOL_ALLOC)}
@@ -112,11 +112,11 @@ def add(plan, code, choice=None):
         mov r0,r6; mov r1,r7; blx r3;
         {c('r0', lay['slot'])} ldr r3,[r5,r0];
         mov r0,r6; mov r1,r7; blx r3;
-        pop {{r4-r7,pc}};
+        pop {{r3-r7,pc}};
         fail: {c('r0', FAILED)} str r0,[r4];
-        pop {{r4-r7,pc}};
+        pop {{r3-r7,pc}};
         idle: movs r0,#0; str r0,[r4];
-        pop {{r4-r7,pc}};
+        pop {{r3-r7,pc}};
     ''', auto, 384))
     plan.features['evr_builtin'] = dict(
         cell=hex(AUTO_CELL), code=hex(blob), code_bytes=len(code), autostart=hex(auto),

@@ -26,7 +26,10 @@ ROWS = len(LABELS)
 TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('afcol', ROWS)
 MAGIC = 0x31434657  # WFC1
 TITLE = 'AF frame colour'
-SIZES = dict(afcol_get=96, afcol_choice=96, afcol_labels=384, afcol_open=160,
+MS_CLOCK = 0xC18EB098
+UI_SERVICE_PHASE = 0xC181F6FC
+CREATE_AFTER_MS = 3000
+SIZES = dict(afcol_get=96, afcol_choice=128, afcol_labels=384, afcol_open=160,
              afcol_action=320, afcol_save=640, afcol_restore=640, afcol_close=128, afcol_table=96)
 LOOKUP_SITE = 0x1039CAEA
 LOOKUP_EXPECTED = bytes.fromhex('92 49 02 eb 42 03 03 eb c2 02')   # ldr r1,[pc,#0x248]; add.w r3,r2,r2,lsl #1; add.w r2,r3,r2,lsl #3
@@ -69,9 +72,15 @@ def prepare(plan, f, resources, allocation_size):
     codes['afcol_get'] = f'''push {{r4,lr}};{call('get')}cmp r0,#0;beq done;
         {c('r1',state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'''
     # Restores the saved choice on first use from any task; Enable without state.
-    codes['afcol_choice'] = f'''push {{r4,lr}};{call('ensure')}
-        {call('afcol_get')}movs r4,#{ENABLE};cmp r0,#0;beq done;
-        ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#{ENABLE};
+    # Avoid calling ensure() (blocking SD card restore) during early boot before MS_CLOCK >= 3000
+    # and UI_SERVICE_PHASE != 0, which can hang boot on slow cards.
+    codes['afcol_choice'] = f'''push {{r4,lr}};
+        {call('afcol_get')}cbnz r0,have;
+        {c('r0',MS_CLOCK)}ldr r0,[r0];{c('r1',CREATE_AFTER_MS)}cmp r0,r1;blo absent;
+        {c('r0',UI_SERVICE_PHASE)}ldrb r0,[r0];cbz r0,absent;
+        {call('ensure')}{call('afcol_get')}cbz r0,absent;
+        have:ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#{ENABLE};b done;
+        absent:movs r4,#{ENABLE};
         done:mov r0,r4;pop {{r4,pc}};'''
     codes['afcol_labels'] = f'''push {{r4-r6,lr}};
         {c('r0',strings['title'])}movs r1,#{TITLE_SLOT};movs r2,#0;{call('text')}

@@ -356,8 +356,12 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state):
 
         # plut_popup_tick(): erase the dialog once it is shown and nothing stamped for
         # POPUP_HOLD_MS. Called from the live-view MIPU gate and the overlay draw callback.
+        # Guard DISP1 MMIO (0x20146110) with VG_UI_PHASE in {1, 2} so standby/early wake
+        # cannot bus-hang when display clocks are gated.
         'plut_popup_tick:push {r4,lr};'
         f'{c("r4", popup_state)}ldr r0,[r4,#0];cmp r0,#0;beq pt_out;'
+        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq pt_ph_ok;cmp r0,#2;bne pt_out;'
+        'pt_ph_ok:'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r4,#4];subs r0,r0,r1;'
         f'movw r1,#{POPUP_HOLD_MS};cmp r0,r1;blo pt_out;'
         'ldrex r0,[r4];cmp r0,#0;beq pt_clrex;movs r1,#0;strex r2,r1,[r4];cmp r2,#0;bne pt_out;dmb sy;'
@@ -792,13 +796,14 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
     tile_bd_rgba = 0xFF787878
 
     flash_boot = '' if is_card else (
-        f'ldr r0,[r4,#8];cbnz r0,ht_vg;'
-        f'{c("r0", MS_CLOCK)}ldr r0,[r0];{c("r1", BOOT_LOAD_AFTER_MS)}cmp r0,r1;blo ht_vg;'
+        f'ldr r0,[r4,#8];cmp r0,#0;bne ht_done;'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];{c("r1", BOOT_LOAD_AFTER_MS)}cmp r0,r1;blo ht_done;'
+        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#0;beq ht_done;'
         'movs r0,#1;str r0,[r4,#8];dmb sy;'
-        f'{n(ensure)}cmp r0,#0;beq ht_vg;{n(plut_get)}cmp r0,#0;beq ht_vg;'
-        'mov r5,r0;ldr r1,[r5,#0];cmp r1,#0;beq ht_vg;'
-        f'cmp r1,#{LUT_SLOTS};bhi ht_vg;'
-        'mov r0,r5;bl plut_apply_preview;'
+        f'{n(ensure)}cmp r0,#0;beq ht_done;{n(plut_get)}cmp r0,#0;beq ht_done;'
+        'mov r5,r0;ldr r1,[r5,#0];cmp r1,#0;beq ht_done;'
+        f'cmp r1,#{LUT_SLOTS};bhi ht_done;'
+        'mov r0,r5;bl plut_apply_preview;b ht_done;'
     )
 
     return (
@@ -1369,6 +1374,8 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'mipu_lv_hit:push {r4-r6,lr};mov r4,r0;mov r5,r1;'
         'bl mipu_call_stock;'
         'mov r6,r0;cmp r6,#0;bne mipu_ret;'
+        'ldr r0,[r4,#4];cmp r0,#1;bne mipu_lv_go;ldr r0,[r5,#0xcc];cbnz r0,mipu_ret;'
+        'mipu_lv_go:'
         f'{n(get)}cmp r0,#0;beq mipu_ret;'
         + hud_check +
         'mov r0,r5;bl plut_snap_stock;'
