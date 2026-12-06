@@ -322,6 +322,26 @@ class BootPreviewTest(unittest.TestCase):
         for s in range(12):
             self.assertEqual(hsl_writes[s][0], stock_vals[s // 2])
 
+        # 4. Regression: when param+0x78 (Y2C) is NULL on a frame that passes param+0x68 (HSL),
+        # plut_snap_stock and plut_mipu_overlay must NOT skip HSL!
+        hsl_writes.clear()
+        uc.mem_write(STATE, struct.pack('<I', 1))
+        uc.mem_write(STOCK_SNAP + pl.SNAP_FLAGS, struct.pack('<I', 0))
+        uc.mem_write(STOCK_SNAP + pl.SNAP_APPLIED, struct.pack('<I', 2))
+        uc.mem_write(STOCK_SNAP + pl.SNAP_GEN, struct.pack('<I', 2))
+        uc.mem_write(param + 0x78, struct.pack('<I', 0))        # NULL Y2C
+        uc.mem_write(param + 0x68, struct.pack('<I', hsl_ptrs))  # non-NULL HSL
+        uc.reg_write(UC_ARM_REG_SP, STACK)
+        uc.reg_write(UC_ARM_REG_R0, 0x20050000)
+        uc.reg_write(UC_ARM_REG_R1, param)
+        uc.reg_write(UC_ARM_REG_LR, lv_lr)
+        uc.emu_start(mipu_hook_addr | 1, lv_lr & ~1)
+        snap_flags = struct.unpack('<I', bytes(uc.mem_read(STOCK_SNAP + pl.SNAP_FLAGS, 4)))[0]
+        self.assertTrue(snap_flags & 4)
+        for bank in (0, 1):
+            self.assertEqual(hsl_writes[bank + 0][0], exp_a)
+            self.assertEqual(hsl_writes[bank + 2][0], exp_b)
+
 
 if __name__ == '__main__':
     unittest.main()

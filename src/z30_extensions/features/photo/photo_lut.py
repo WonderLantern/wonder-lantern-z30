@@ -1282,7 +1282,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'sn_tcp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne sn_tcp;'
         f'ldr r0,[r5,#{SNAP_FLAGS}];orr r0,r0,#1;str r0,[r5,#{SNAP_FLAGS}];'
         'sn_tn_n:adds r7,#1;cmp r7,#6;blo sn_tn;'
-        'sn_y2c:ldr r6,[r4,#0x78];cmp r6,#0;beq sn_done;'
+        'sn_y2c:ldr r6,[r4,#0x78];cmp r6,#0;beq sn_hsl;'
         'movs r7,#0;'
         'sn_y2:adds r0,r7,#2;ldr r8,[r6,r0,lsl #2];cmp r8,#0;beq sn_y2_n;'
         f'movw r0,#516;mul r0,r7,r0;{c("r1", SNAP_Y2C_DATA)}add r9,r5,r1;add r9,r9,r0;'
@@ -1375,8 +1375,8 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 
         # 3. Y2C_GAIN A/B: use [r5,#0x78] if non-null, else stock_snap when mipu_gen changed!
         'ov_y2c:ldr r7,[r5,#0x78];cmp r7,#0;bne y2_have;'
-        f'{c("r0", stock_snap)}ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq ov_mark;'
-        f'ldr r1,[r0,#{SNAP_FLAGS}];tst r1,#2;beq ov_mark;add r7,r0,#{SNAP_Y2C_PTRS};'
+        f'{c("r0", stock_snap)}ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq ov_hsl;'
+        f'ldr r1,[r0,#{SNAP_FLAGS}];tst r1,#2;beq ov_hsl;add r7,r0,#{SNAP_Y2C_PTRS};'
         'y2_have:movs r8,#0;'    # r8 = bank (0..1)
         'y2_bank:adds r0,r8,#2;ldr r9,[r7,r0,lsl #2];cmp r9,#0;beq y2_next;'
         'ldr r0,[r6,#4];tst r0,#2;beq y2_color;'
