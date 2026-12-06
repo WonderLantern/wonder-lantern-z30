@@ -57,6 +57,27 @@ class PreviewFitTest(unittest.TestCase):
             in_range(self, new)
             self.assertLessEqual(ev.evaluate(grid, new)['weighted'], ev.evaluate(grid, old)['weighted'] + 1e-6, name)
 
+    def test_red_filter_bw_uses_channel_mixer_cmat(self):
+        # Red-filter B&W: strongly weights Red over Green/Blue
+        grid = ev.grid65_from_function(
+            lambda rgb: np.repeat(np.clip(rgb @ np.array([0.80, 0.12, 0.08]), 0.0, 1.0)[..., None], 3, -1)
+        )
+        compiled, hs01 = hl.compile_grid65_to_preview(grid)
+        legacy = hl.compile_grid65_to_mipu_legacy(grid)
+        in_range(self, compiled)
+        self.assertTrue(compiled['flags'] & hl.MIPU_FLAG_BW)
+        self.assertEqual(hs01['flags'], 0)
+        self.assertLess(ev.evaluate(grid, compiled)['weighted'], ev.evaluate(grid, legacy)['weighted'] * 0.5)
+
+    def test_joint_preview_keeps_cmat_safe_and_improves_teal_orange(self):
+        grid = ev.grid65_from_function(ev.synthetic_looks()['teal_orange'])
+        mp01, hs01 = hl.compile_grid65_to_preview(grid)
+        in_range(self, mp01)
+        cmat = np.asarray(mp01['cmat'], dtype=np.float64).reshape(3, 3) / 1024.0
+        off = cmat - np.diag(np.diag(cmat))
+        self.assertLessEqual(float(np.max(np.abs(off))), 0.46)
+        self.assertTrue(hs01['flags'] & hl.HSL_FLAG_VALID)
+
 
 if __name__ == '__main__':
     unittest.main()

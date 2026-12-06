@@ -401,8 +401,7 @@ def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
     grid65 = resample_to_65_u16(size, rows)
     payload = generate_yf4_payload(grid65)
     assert len(payload) == YF4_PAYLOAD_BYTES
-    mipu = compile_grid65_to_mipu(grid65)
-    hs01 = compile_hs01(grid65, mipu)
+    mipu, hs01 = compile_grid65_to_preview(grid65)
     mipu_blob = pack_mipu_block(mipu)
     hs01_blob = pack_hs01_block(hs01)
     digest = hashlib.sha256(payload).digest()
@@ -527,16 +526,23 @@ def _mipu_params(compiled):
 
 
 def _project(params):
-    """Keep the parameters what the hardware can take: curves in [0, 1] and rising,
-    matrix diagonals >= 0.15, chroma gains in [0, 2.5]."""
+    """Keep the parameters within safe camera hardware limits: curves in [0, 1] and rising,
+    matrix off-diagonals in [-0.45, 0.45] with diagonals in [0.45, 1.45] (so our_cmat *
+    stock_cmat avoids 13-bit overflow and severe linear-RGB negative clipping), chroma gains
+    in [0, 2.5]."""
     import numpy as np
     p = params.copy()
-    p[:6] = np.clip(p[:6], -0.85, 0.85)
+    p[:6] = np.clip(p[:6], -0.45, 0.45)
     for r, (i, j) in enumerate(((0, 1), (2, 3), (4, 5))):
-        excess = 0.15 - (1.0 - p[i] - p[j])
-        if excess > 0:
+        diag = 1.0 - p[i] - p[j]
+        if diag < 0.45:
+            excess = 0.45 - diag
             p[i] -= excess / 2
             p[j] -= excess / 2
+        elif diag > 1.45:
+            excess = diag - 1.45
+            p[i] += excess / 2
+            p[j] += excess / 2
     for ch in range(3):
         k = slice(6 + 17 * ch, 6 + 17 * (ch + 1))
         p[k] = np.maximum.accumulate(np.clip(p[k], 0.0, 1.0))
@@ -544,41 +550,73 @@ def _project(params):
     return p
 
 
-def compile_grid65_to_mipu(grid65_u16, iterations=40):
-    """Compile a (65, 65, 65, 3) uint16 3D LUT into EXPEED 6 MIPU hardware tables.
+def _fit_bw_cmat(grid65_u16, legacy):
+    """Fit a linear RGB channel-mixer CMAT for color-filtered B&W LUTs (e.g. red-filter Tri-X).
 
-    Starts from compile_grid65_to_mipu_legacy (curves along the grey diagonal, a pattern
-    search for the matrix, closed-form chroma gains) and refines all 62 parameters together
-    with Levenberg-Marquardt on the perceptual error: Lab differences between the hardware
-    model (_mipu_forward) and the LUT at its 17^3 nodes, weighted by photo_weight, plus a
-    light curvature penalty on the curves. Projected onto what the hardware takes after
-    every step; the legacy result is kept when the refinement does not lower the error.
+    Neutral Rec.601 B&W LUTs keep the exact legacy identity CMAT; only LUTs whose channel
+    weights differ meaningfully from standard luma (lowering weighted Lab MSE by >= 25%)
+    switch to the fitted channel-mixer CMAT.
     """
     import numpy as np
-    legacy = compile_grid65_to_mipu_legacy(grid65_u16)
-    if legacy['flags'] & MIPU_FLAG_BW:
-        return legacy
     xs = np.linspace(0.0, 1.0, 17)
     B, G, R = np.meshgrid(xs, xs, xs, indexing='ij')
     rgb_in = np.stack((R, G, B), axis=-1).reshape(-1, 3)
     rgb_lin = np.power(rgb_in, 2.2)
-    target = _srgb_to_lab(grid65_u16[::4, ::4, ::4].astype(np.float64).reshape(-1, 3) / 65535.0)
-    sw = np.sqrt(photo_weight(rgb_in) / np.mean(photo_weight(rgb_in)))[:, None]
+    tgt = grid65_u16[::4, ::4, ::4].astype(np.float64).reshape(-1, 3) / 65535.0
+    tgt_lab = _srgb_to_lab(tgt)
+    w = photo_weight(rgb_in)
+    sw = np.sqrt(w / np.mean(w))
+
+    tones_f = np.asarray([legacy['tone_r'], legacy['tone_g'], legacy['tone_b']], dtype=np.float64) / 4096.0
+    base_pred = _mipu_forward(rgb_lin, tones_f, [0.0] * 6, [0.0] * 5)
+    base_cost = float(np.sum(((_srgb_to_lab(base_pred) - tgt_lab) * sw[:, None]) ** 2))
+    if base_cost < 1e-6:
+        return legacy
+
+    cl17 = grid65_u16[::4, ::4, ::4].astype(np.float64) / 65535.0
+    diag = np.mean([cl17[k, k, k] for k in range(17)], axis=1)
+    yt = np.mean(tgt, axis=1)
+    lin_t = np.power(np.interp(yt, diag, xs), 2.2)
+    A = np.column_stack([rgb_lin[:, 0] - rgb_lin[:, 2], rgb_lin[:, 1] - rgb_lin[:, 2]]) * sw[:, None]
+    b = (lin_t - rgb_lin[:, 2]) * sw
+    sol, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    w_r, w_g = float(sol[0]), float(sol[1])
+    w_b = 1.0 - w_r - w_g
+    # Clamp weights so every quantized diagonal stays >= 0.15 * 1024 and row sum == 1024.
+    ws = np.clip(np.array([w_r, w_g, w_b], dtype=np.float64), 0.16, 0.68)
+    ws = ws / np.sum(ws)
+    q = [int(round(float(v) * 1024.0)) for v in ws]
+    q[int(np.argmax(ws))] += 1024 - sum(q)
+    cand = dict(legacy, cmat=q * 3)
+    m = np.asarray(cand['cmat'], dtype=np.float64).reshape(3, 3) / 1024.0
+    cmat_6 = [m[0, 1], m[0, 2], m[1, 0], m[1, 2], m[2, 0], m[2, 1]]
+    cand_pred = _mipu_forward(rgb_lin, tones_f, cmat_6, [0.0] * 5)
+    cand_cost = float(np.sum(((_srgb_to_lab(cand_pred) - tgt_lab) * sw[:, None]) ** 2))
+    return cand if cand_cost < base_cost * 0.75 else legacy
+
+
+def _lm_refine_mipu(rgb_lin, target_lab, sw, start, sectors=None, iterations=40, cmat_reg=6.0):
+    """Levenberg-Marquardt refinement of all 62 MP01 parameters (optionally through fixed HS01)."""
+    import numpy as np
     smooth = 0.5
 
     def residuals(p):
         tones = p[6:57].reshape(3, 17)
-        pred = _srgb_to_lab(_mipu_forward(rgb_lin, tones, list(p[:6]), list(p[57:62])))
+        if sectors is None:
+            rgb_p = _mipu_forward(rgb_lin, tones, list(p[:6]), list(p[57:62]))
+        else:
+            rgb_p = _mipu_forward_hsl(rgb_lin, tones, list(p[:6]), list(p[57:62]), sectors)
+        pred = _srgb_to_lab(rgb_p)
         bend = (tones[:, 2:] - 2 * tones[:, 1:-1] + tones[:, :-2]).ravel() * (100.0 * smooth)
-        return np.concatenate((((pred - target) * sw).ravel(), bend))
+        creg = p[:6] * cmat_reg
+        return np.concatenate((((pred - target_lab) * sw[:, None]).ravel(), bend, creg))
 
     def cost(p):
         r = residuals(p)
         return float(r @ r)
 
-    start = _project(_mipu_params(legacy))
-    p, c, lam = start, cost(start), 1e-3
-    eps = 1e-4
+    p = _project(start)
+    c, lam, eps = cost(p), 1e-3, 1e-4
     for _ in range(iterations):
         r = residuals(p)
         jac = np.empty((r.size, p.size))
@@ -598,8 +636,39 @@ def compile_grid65_to_mipu(grid65_u16, iterations=40):
             lam *= 4
         if not improved or lam > 1e6:
             break
+    return p
+
+
+def compile_grid65_to_mipu(grid65_u16, iterations=40):
+    """Compile a (65, 65, 65, 3) uint16 3D LUT into EXPEED 6 MIPU hardware tables.
+
+    Starts from compile_grid65_to_mipu_legacy (curves along the grey diagonal, a pattern
+    search for the matrix, closed-form chroma gains) and refines all 62 parameters together
+    with Levenberg-Marquardt on the perceptual error: Lab differences between the hardware
+    model (_mipu_forward) and the LUT at its 17^3 nodes, weighted by photo_weight, plus a
+    light curvature penalty on the curves and CMAT off-diagonal regularization.
+    """
+    import numpy as np
+    legacy = compile_grid65_to_mipu_legacy(grid65_u16)
+    if legacy['flags'] & MIPU_FLAG_BW:
+        return _fit_bw_cmat(grid65_u16, legacy)
+    xs = np.linspace(0.0, 1.0, 17)
+    B, G, R = np.meshgrid(xs, xs, xs, indexing='ij')
+    rgb_in = np.stack((R, G, B), axis=-1).reshape(-1, 3)
+    rgb_lin = np.power(rgb_in, 2.2)
+    target = _srgb_to_lab(grid65_u16[::4, ::4, ::4].astype(np.float64).reshape(-1, 3) / 65535.0)
+    sw = np.sqrt(photo_weight(rgb_in) / np.mean(photo_weight(rgb_in)))
+
+    start = _mipu_params(legacy)
+    p = _lm_refine_mipu(rgb_lin, target, sw, start, sectors=None, iterations=iterations)
     refined = _mipu_quantize(p)
-    return refined if cost(_project(_mipu_params(refined))) < cost(start) else legacy
+
+    def lab_mse(compiled):
+        q = _mipu_params(compiled)
+        pred = _srgb_to_lab(_mipu_forward(rgb_lin, q[6:57].reshape(3, 17), list(q[:6]), list(q[57:62])))
+        return float(np.sum(((pred - target) * sw[:, None]) ** 2))
+
+    return refined if lab_mse(refined) < lab_mse(legacy) else legacy
 
 
 def _mipu_forward_hsl(rgb_lin, tones_f, cmat_6, y2c_5, sectors_q8, gamma=2.2):
@@ -647,35 +716,10 @@ def _mipu_forward_hsl(rgb_lin, tones_f, cmat_6, y2c_5, sectors_q8, gamma=2.2):
     return np.stack((r2, g2, b2), axis=-1)
 
 
-def compile_hs01(grid65_u16, compiled):
-    """Fit a 32-sector per-hue YCbCr grading block ('HS01') on top of compiled MP01.
-
-    Solves closed-form circularly-smooth linear least-squares for per-hue chroma
-    rotation+saturation (a, b) and per-hue luminance shift (e, f) in Q8 (256 = 1.0).
-    Only enables HS01 if the quantized 32-sector table strictly lowers perceptual Lab
-    error over MP01 alone; B&W LUTs and identity LUTs stay disabled (flags=0).
-    """
+def _solve_hs01_sectors(rgb_lin, tgt, sw, p, reg_s=0.35, reg_id=0.04, reg_ef_s=0.5, reg_ef_0=0.08):
+    """Closed-form circularly-smooth linear least-squares for 32-sector HS01 (a, b, e, f) in Q8."""
     import numpy as np
-    identity = [(256, 0, 0, 0)] * HSL_SECTORS
-    if compiled.get('flags', 0) & MIPU_FLAG_BW:
-        return dict(flags=0, sectors=identity)
-
-    xs = np.linspace(0.0, 1.0, 17)
-    B, G, R = np.meshgrid(xs, xs, xs, indexing='ij')
-    rgb_in = np.stack((R, G, B), axis=-1).reshape(-1, 3)
-    rgb_lin = np.power(rgb_in, 2.2)
-    tgt = grid65_u16[::4, ::4, ::4].astype(np.float64).reshape(-1, 3) / 65535.0
-    tgt_lab = _srgb_to_lab(tgt)
-    w = photo_weight(rgb_in)
-    w = w / np.mean(w)
-    sw = np.sqrt(w)
-
-    p = _mipu_params(compiled)
     cmat_6, tones_f, y2c_5 = list(p[:6]), p[6:57].reshape(3, 17), list(p[57:62])
-    base_pred = _mipu_forward(rgb_lin, tones_f, cmat_6, y2c_5)
-    base_cost = float(np.sum(((_srgb_to_lab(base_pred) - tgt_lab) * sw[:, None]) ** 2))
-
-    # Intermediate RGB after CMAT + TONE_LUT
     a01, a02, a10, a12, a20, a21 = cmat_6
     M = np.array([
         [1.0 - a01 - a02, a01, a02],
@@ -724,7 +768,6 @@ def compile_hs01(grid65_u16, compiled):
     A_cr = np.hstack([Phi * (y2c_s * cr * sw)[:, None], Phi * (-y2c_s * cb * sw)[:, None]])
     A_ab = np.vstack([A_cb, A_cr])
     b_ab = np.concatenate([cbt * sw, crt * sw])
-    reg_s, reg_id = 2.0, 0.15
     H_ab = A_ab.T @ A_ab + np.block([[reg_s * S + reg_id * I32, Z32], [Z32, reg_s * S + reg_id * I32]])
     rhs_ab = A_ab.T @ b_ab + np.concatenate([np.full(HSL_SECTORS, reg_id), np.zeros(HSL_SECTORS)])
     sol_ab = np.linalg.solve(H_ab, rhs_ab)
@@ -733,13 +776,12 @@ def compile_hs01(grid65_u16, compiled):
 
     A_ef = np.hstack([Phi * (cb * sw)[:, None], Phi * (cr * sw)[:, None]])
     b_ef = (yt - y) * sw
-    reg_ef_s, reg_ef_0 = 3.0, 0.5
     H_ef = A_ef.T @ A_ef + np.block([[reg_ef_s * S + reg_ef_0 * I32, Z32], [Z32, reg_ef_s * S + reg_ef_0 * I32]])
     sol_ef = np.linalg.solve(H_ef, A_ef.T @ b_ef)
     e_32 = np.clip(sol_ef[:HSL_SECTORS], -0.75, 0.75)
     f_32 = np.clip(sol_ef[HSL_SECTORS:], -0.75, 0.75)
 
-    sectors = [
+    return [
         (
             max(64, min(512, int(round(float(a_32[k]) * 256.0)))),
             max(-256, min(256, int(round(float(b_32[k]) * 256.0)))),
@@ -749,8 +791,83 @@ def compile_hs01(grid65_u16, compiled):
         for k in range(HSL_SECTORS)
     ]
 
+
+def compile_hs01(grid65_u16, compiled):
+    """Fit a 32-sector per-hue YCbCr grading block ('HS01') on top of compiled MP01.
+
+    Solves closed-form circularly-smooth linear least-squares for per-hue chroma
+    rotation+saturation (a, b) and per-hue luminance shift (e, f) in Q8 (256 = 1.0).
+    Only enables HS01 if the quantized 32-sector table strictly lowers perceptual Lab
+    error over MP01 alone; B&W LUTs and identity LUTs stay disabled (flags=0).
+    """
+    import numpy as np
+    identity = [(256, 0, 0, 0)] * HSL_SECTORS
+    if compiled.get('flags', 0) & MIPU_FLAG_BW:
+        return dict(flags=0, sectors=identity)
+
+    xs = np.linspace(0.0, 1.0, 17)
+    B, G, R = np.meshgrid(xs, xs, xs, indexing='ij')
+    rgb_in = np.stack((R, G, B), axis=-1).reshape(-1, 3)
+    rgb_lin = np.power(rgb_in, 2.2)
+    tgt = grid65_u16[::4, ::4, ::4].astype(np.float64).reshape(-1, 3) / 65535.0
+    tgt_lab = _srgb_to_lab(tgt)
+    w = photo_weight(rgb_in)
+    sw = np.sqrt(w / np.mean(w))
+
+    p = _mipu_params(compiled)
+    cmat_6, tones_f, y2c_5 = list(p[:6]), p[6:57].reshape(3, 17), list(p[57:62])
+    base_pred = _mipu_forward(rgb_lin, tones_f, cmat_6, y2c_5)
+    base_cost = float(np.sum(((_srgb_to_lab(base_pred) - tgt_lab) * sw[:, None]) ** 2))
+
+    sectors = _solve_hs01_sectors(rgb_lin, tgt, sw, p)
     hsl_pred = _mipu_forward_hsl(rgb_lin, tones_f, cmat_6, y2c_5, sectors)
     hsl_cost = float(np.sum(((_srgb_to_lab(hsl_pred) - tgt_lab) * sw[:, None]) ** 2))
     if hsl_cost < base_cost * 0.98:
         return dict(flags=HSL_FLAG_VALID, sectors=sectors)
     return dict(flags=0, sectors=identity)
+
+
+def compile_grid65_to_preview(grid65_u16):
+    """Jointly compile MP01 + HS01 hardware preview tables via alternating optimization.
+
+    Round 1 fits MP01 (with safe CMAT bounds + regularization) and solves 32-sector HS01;
+    Round 2 re-optimizes MP01 through the 4-stage pipeline with HS01 active, then re-solves
+    HS01. Lets per-hue film shifts live in HS01 instead of distorting the global linear CMAT.
+    """
+    import numpy as np
+    identity = [(256, 0, 0, 0)] * HSL_SECTORS
+    legacy = compile_grid65_to_mipu_legacy(grid65_u16)
+    if legacy['flags'] & MIPU_FLAG_BW:
+        return _fit_bw_cmat(grid65_u16, legacy), dict(flags=0, sectors=identity)
+
+    xs = np.linspace(0.0, 1.0, 17)
+    B, G, R = np.meshgrid(xs, xs, xs, indexing='ij')
+    rgb_in = np.stack((R, G, B), axis=-1).reshape(-1, 3)
+    rgb_lin = np.power(rgb_in, 2.2)
+    tgt = grid65_u16[::4, ::4, ::4].astype(np.float64).reshape(-1, 3) / 65535.0
+    tgt_lab = _srgb_to_lab(tgt)
+    w = photo_weight(rgb_in)
+    sw = np.sqrt(w / np.mean(w))
+
+    start = _mipu_params(legacy)
+    p1 = _lm_refine_mipu(rgb_lin, tgt_lab, sw, start, sectors=None, iterations=18, cmat_reg=6.0)
+    mp1 = _mipu_quantize(p1)
+    q1 = _mipu_params(mp1)
+    cost_mp1 = float(np.sum(((_srgb_to_lab(_mipu_forward(
+        rgb_lin, q1[6:57].reshape(3, 17), list(q1[:6]), list(q1[57:62]))) - tgt_lab) * sw[:, None]) ** 2))
+    cost_leg = float(np.sum(((_srgb_to_lab(_mipu_forward(
+        rgb_lin, start[6:57].reshape(3, 17), list(start[:6]), list(start[57:62]))) - tgt_lab) * sw[:, None]) ** 2))
+    best_mp_only = mp1 if cost_mp1 < cost_leg else legacy
+    best_mp_cost = min(cost_mp1, cost_leg)
+
+    sectors1 = _solve_hs01_sectors(rgb_lin, tgt, sw, p1)
+    p2 = _lm_refine_mipu(rgb_lin, tgt_lab, sw, p1, sectors=sectors1, iterations=18, cmat_reg=6.0)
+    sectors2 = _solve_hs01_sectors(rgb_lin, tgt, sw, p2)
+    mp2 = _mipu_quantize(p2)
+    q2 = _mipu_params(mp2)
+    cost_joint = float(np.sum(((_srgb_to_lab(_mipu_forward_hsl(
+        rgb_lin, q2[6:57].reshape(3, 17), list(q2[:6]), list(q2[57:62]), sectors2)) - tgt_lab) * sw[:, None]) ** 2))
+
+    if cost_joint < best_mp_cost * 0.98:
+        return mp2, dict(flags=HSL_FLAG_VALID, sectors=sectors2)
+    return best_mp_only, dict(flags=0, sectors=identity)
