@@ -144,7 +144,7 @@ BORROWS = dict(
     grain=dict(carrier=0x21, kind=0x2E, setting=0x57B, index=0x1D, vkey=0xFE03,   # silent photography
                images=('0', '1', '2')),
     plut=dict(carrier=0x09, kind=0x35, setting=0x1126, index=0x23, vkey=0xFE04,   # electronic front-curtain shutter
-              images=('0', '1', '2', '3', '4')),
+              images=tuple(str(k) for k in range(17))),
     soft=dict(carrier=0x06, kind=0x16, setting=0x527, index=0x0B, vkey=0xFE05,   # long exposure NR (excluded from P2)
               images=('0', '1', '2', '3', '4', '5', '6')),
     skin=dict(carrier=0x13, kind=0x1A, setting=0x52A, index=0x0E, vkey=0xFE06,   # active D-Lighting / unused carrier (excluded from P2)
@@ -161,6 +161,7 @@ STRIP_SET_CBS = 0x103E4886                    # (cb0, 0, 0, 0, 0)
 STRIP_GENERIC_CB = 0x103E48AB
 STRIP_SET_ITEMS = 0x103DFF2E                  # (cnt, u16_ids, 0, 0)
 STRIP_REFRESH = 0x104C1002                    # (STRIP_OBJ)
+STRIP_ORIENT = 0x104C194A                     # () -> 2 when portrait
 STRIP_SET_TITLE = 0x103E00DC                  # (u32_title_ids)
 STRIP_CONSUME = 0x103DFF9E                    # (action: 0 = show, 0x45..0x48 = dial step)
 STRIP_ITEMS = ('aspect', 'grain', 'soft', 'skin')
@@ -275,7 +276,7 @@ SIZES = dict(imenu_get=128, imenu_build=80, imenu_lookup=64, imenu_labels=512,
              imenu_up_stock=32, imenu_down_stock=32, imenu_up=384, imenu_down=384,
              imenu_f1_up=160, imenu_f1_down=160, imenu_choose=320,
              imenu_avail=128, imenu_avail_stock=32, imenu_left=320, imenu_right=320,
-             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=384)
+             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=384, imenu_strip_title=128)
 # The page badge (card builds with the overlay hook): "1/2" / "2/2" right of the i-menu title
 # (title clear 88..632 x 228..272), drawn after the stock images while the photo grid shows.
 BADGE_X, BADGE_Y, BADGE_W, BADGE_H = 644, 234, 64, 32
@@ -515,7 +516,6 @@ def add(plan):
                 raise ValueError(f"Carrier for {item['key']} has no State-2 dial strip builder")
             b['orig_builder'] = orig_builder
             b['strip_ids'] = plan.alloc(struct.pack(f'<{values}H', *(b['images'] + min(k, len(names) - 1) for k in range(values))))
-            b['strip_titles'] = plan.alloc(bytes(4 * values))
         borrows.append(b)
     by_key = {b['key']: b for b in borrows}
     # The LUT picker (photo_lut core, see LEFT / RIGHT): only with the overlay draw hook of card builds.
@@ -896,6 +896,13 @@ def add(plan):
             movs r0,#0;str r0,[r4,#{BADGE}];
             out:add sp,#0x60;pop {{r4-r6,pc}};'''
         plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [f['imenu_badge']]
+    # imenu_strip_title(r0=slot): bind the State-2 dial-strip title widget to our own text slot.
+    codes['imenu_strip_title'] = f'''push {{r4-r6,lr}};mov r6,r0;
+        {c('r4', IMENU)}ldr r5,[r4,#0x14];{n(STRIP_ORIENT)}cmp r0,#2;it eq;ldreq r5,[r4,#0x18];
+        ldr r1,[r4,#0x10];cmp r1,#0;beq done;
+        mov r0,r5;{n(FIND_CONTROL)}cmp r0,#0;beq done;
+        mov r1,r6;{n(text_bind)}
+        done:pop {{r4-r6,pc}};'''
     for name, source in codes.items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
 
@@ -913,10 +920,10 @@ def add(plan):
             {c('r1', IMENU + 0x80)}movs r2,#1;strd r0,r2,[r1,#4];
             movs r0,#4;{n(STRIP_SET_TYPE)}
             movs r0,#0;str r0,[sp];mov r3,r0;mov r2,r0;mov r1,r0;
-            {c('r0', STRIP_GENERIC_CB)}{n(STRIP_SET_CBS)}
+            {n(STRIP_SET_CBS)}
             movs r0,#{b['count']};{c('r1', b['strip_ids'])}movs r2,#0;movs r3,#0;{n(STRIP_SET_ITEMS)}
             {c('r0', STRIP_OBJ)}{n(STRIP_REFRESH)}
-            {c('r0', b['strip_titles'])}{n(STRIP_SET_TITLE)}
+            {c('r0', b['slot'])}{fn('imenu_strip_title')}
             mov r0,r4;pop {{r3,r4,r5,lr}};{c('r12', STRIP_CONSUME | 1)}bx r12;
             stock_sb:mov r0,r4;pop {{r3,r4,r5,lr}};{replay}'''
         plan.put(sb, assemble(sb_src, sb, STRIP_BYTES))

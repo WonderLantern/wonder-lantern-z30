@@ -25,7 +25,7 @@ STATES = ('stamp_off', 'stamp_on')
 # Film grain: its styles (host/film_grain.py STYLES; the strength is not shown). Photo LUT:
 # OFF and its four slots.
 GRAINS = ('OFF', 'FUJI', 'HP5')
-LUTS = ('OFF', '1', '2', '3', '4')
+LUTS = ('OFF', *(str(k) for k in range(1, 17)))
 SOFTS = ('OFF', 'W1', 'W2', 'W3', 'B1', 'B2', 'B3')
 SKINS = ('OFF', 'L', 'M', 'H')
 ASPECTS = (('OFF', 3 / 2), ('4:3', 4 / 3), ('5:4', 5 / 4), ('2:1', 2), ('2.35', 2.35), ('2.39', 2.39), ('XPAN', 65 / 24))
