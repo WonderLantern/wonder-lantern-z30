@@ -35,6 +35,8 @@
 !/docs/images/gui-tutorial/*.png
 # Screenshots for the shutter sound tutorial (docs/shutter-sound-tutorial.md).
 !/docs/images/sound-tutorial/*.png
+# Screenshots for the photo LUT tutorial (docs/lut-tutorial.md).
+!/docs/images/lut-tutorial/*.png
 *.mp4
 
 # Inputs, build products, research dumps and vendor caches.
