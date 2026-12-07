@@ -102,13 +102,14 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 
 | 服务域 | 核心接口 | 说明 |
 |---|---|---|
-| **基础信息** | `api_version`, `size`, `loader_info` | 透传常驻 `INFO`（`sync`, `crc32`, `pool_alloc/free`, `load_file`, `symbols`, `debug_cell`） |
+| **基础信息与能力** | `api_version`, `size`, `core_flags`, `loader_info` | 透传常驻 `INFO` 并提供能力位图；缺能力明确拒载，不用空实现（no-op）敷衍 |
+| **命名服务 / 状态** | `get_service(hash, ver)`, `get_camera_state()` | 屏蔽机身 ROM/RAM 地址差异（含时间戳、LiveView 状态），实现单 `.PAT` 跨 Z30 / Zfc / Z50 通吃 |
 | **图像管线总线** | `register_jpeg_pre(prio, fn, ctx)` | 统一接管 `0x10096EE6`，按优先级串行调用 LUT(10) → 柔焦/磨皮(20) → 颗粒(30) → 水印(40) |
 | **取景绘制总线** | `register_overlay(prio, fn, ctx)` | 统一接管 `0x103BC4D0`，共存遮幅、竖拍 UI、Ready Banner、鸟眼检测框 |
 | **周期任务总线** | `register_tick(ms, fn, ctx)` | 统一接管 `0x1021C360`（IMU 50 ms 节拍），服务 Gyro、AF 跟踪、后台任务 |
 | **统一配置** | `cfg_read(tag, out4)` / `cfg_write(tag, in4)` | 共享 `Z30/WL.CFG`，零碎片配置文件 |
-| **图像池租约** | `pool_lease_alloc(bytes, on_release, ctx)` | 统一接管 `0x100CC710` 模式切换回收，支持 Photo LUT 与 AI 模型权重安全共享 845 MiB 图像池 |
-| **动态菜单** | `menu_add_row(cat, title, on_open, get_val)` | Mod 无需手动抢占 `slots.py` 槽位或手写底层 widget 汇编 |
+| **图像池租约** | `pool_lease_alloc(owner, bytes, on_release, ctx)` | 统一接管 `0x100CC710` 模式切换回收，绑定 `owner` 所有权，安全共享 845 MiB 图像池 |
+| **声明式菜单** | `menu_register_controls(owner, controls, n)` | Mod 只提交声明式控件表（`PAGE`/`ACTION`/`SWITCH`/`CHOICE`），Core 统一渲染与路由输入，不向原厂对象挂裸指针 |
 | **PTP 扩展** | `ptp_register_opcode(op, handler)` | 基于常驻 `debug_ptp` 的 `ptp_ext_handler` 槽，Mod 可注册自定义 USB 调试命令 |
 
 ---
@@ -123,26 +124,29 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] 在 `WL.PATCH` 中新增 `core_api`（v1：`loader_info`、`WL.CFG`、`tick_bus`、`overlay_bus`）与 `Z30/MODS/` 加载器（调用常驻 `INFO->load_file()`）。
 - [x] Unicorn 端到端测试：C 编译的 2 个独立 `.PAT` 被 `WL.PATCH` 自动加载并成功触发总线回调。
 
-### Phase 2：首批天然独占功能迁至 C SDK 原子 `.PAT`
+### Phase 2：首批天然独占功能迁至 C SDK + 安全护栏加固
+- [ ] 在 `core_api_init()` 增加**自动防死机循环保护（Crash-Loop Guard）**：加载 `MODS.LST` 前写 `.BOOTING` 标记，平稳启动后自动清除；若上次崩溃残留则自动跳过 `MODS/`。
+- [ ] 在 `wl_mod_meta_t` 启用 `required_caps` 能力位图预检（与 `api->core_flags` 比对，缺能力明确跳过）。
 - [ ] 将独占挂点、逻辑清晰的功能作为首批标准 C Mod 迁移示例：`m900`、`mtp_fast`、`wifi_5ghz`、`video_rot`、`focal_length`。
 - [ ] 通过 `ptp_ext_handler` 扩展 USB `z30_ptp_xfer.py` 支持直接推送/删除 `Z30/MODS/*.PAT`。
 
-### Phase 3：图像管线总线 + 图像池租约共享
-- [ ] `CORE_API` v2 接入 `jpeg_pre_bus`（`0x10096EE6`）与 `pool_lease`（`0x100CC710`）。
+### Phase 3：图像管线总线 + 图像池租约共享 + 跨机身状态抽象
+- [ ] `CORE_API` v2 接入 `jpeg_pre_bus`（`0x10096EE6`）、带 `owner` 归属的 `pool_lease`（`0x100CC710`），并将 `wl_camera.h` 状态查询收进函数表（达成单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃）。
 - [ ] 将 `photo_lut`、`soft_focus`、`skin_soften`、`film_grain`、`date_stamp` 接入总线，支持独立 `.PAT` 组合且无冲突。
 - [ ] 为后续重型算法 Mod（如鸟眼识别模型推理）提供现成的图像池租约 + Overlay 绘制 + 独立 SD 权重加载范例。
 
-### Phase 4：动态菜单注册 + 相机内 Mod 管理页
-- [ ] 扩展 `menu/framework.py` 支持 Mod 在 `wl_mod_init` 时动态注册菜单行、开关与选项页。
-- [ ] 在 `自定义菜单` 新增 `插件管理 / Mods` 页面：查看已加载 Mod 名称、版本、状态，支持开关/禁用（写入 `Z30/MODS.CFG`）。
+### Phase 4：声明式菜单注册 + 相机内 Mod 管理页
+- [ ] 扩展 `menu/framework.py` 支持**声明式 UI 控件模型**（`PAGE` / `ACTION` / `SWITCH` / `CHOICE`），由 Core 统一管理菜单槽位与事件路由，Mod 不直接向原厂触控/菜单对象注册裸指针。
+- [ ] 在 `自定义菜单` 新增 `插件管理 / Mods` 页面：查看已加载 Mod 名称、版本、能力状态，支持勾选开关（写入 `Z30/MODS/MODS.LST`，下次开机生效，遵循保守资源回收原则）。
 
-### Phase 5：CLI / GUI 完整整合与旧单体清理
+### Phase 5：CLI / GUI 完整整合、多机型 Profile 与独立构建校验
 - [ ] `cli.py` / `gui.py` 支持勾选 Mod 集合生成“核心 `WL.PATCH` + `Z30/MODS/*.PAT`”并支持 USB 增量同步。
-- [ ] 全量回归测试（Unicorn + QEMU + 真机）稳定后，完成从单体到原子 Mod 生态的平滑切换。
+- [ ] 引入**独立反向还原校验**（撤销所有声明 `Edit` 必须逐字节还原原厂固件）与多机型 `CameraProfile`（Z30 / Zfc / Z50），全量回归测试（Unicorn + QEMU + 真机）稳定后完成平滑切换。
 
 ---
 
 ## 5. 风险控制与验证
-- **零常驻风险**：全程不改动常驻固件 `EG209020.BIN`，任意 Mod 异常均可通过删单个 `.PAT`、放 `WL.SKIP` 或 USB `ptp_xfer` 秒级恢复。
-- **ABI 强校验**：`wl_core_api_t` 严格采用结构体版本号 + 字节长度校验，新旧 Mod 混用时安全降级或明确报错。
-- **全自动测试**：所有 SDK 产出 `.PAT` 均接入 `tests/test_card_loader.py` 的 Unicorn ARM 仿真回归。
+- **零常驻风险 + 防死机循环**：全程不改动常驻固件 `EG209020.BIN`，任意 Mod 异常可由 `.BOOTING` 自动跳过、放 `WL.SKIP`、删单个 `.PAT` 或 USB `ptp_xfer` 秒级恢复。
+- **ABI 与能力强校验**：`wl_core_api_t` 严格校验版本号 + 字节长度 + 能力位图，缺能力直接拒载，不用空函数敷衍。
+- **保守生命周期管理**：所有回调、租约与菜单项绑定 `owner`；无法证明原厂代码/DMA 已停止引用时保留至重启，杜绝热卸载野指针。
+- **全自动测试**：所有 SDK 产出 `.PAT` 均接入 [test_mod_sdk.py](file:///e:/nikonz30/z30-firmware-extensions/tests/test_mod_sdk.py) 与 [test_card_loader.py](file:///e:/nikonz30/z30-firmware-extensions/tests/test_card_loader.py) 的 Unicorn ARM 仿真回归。
