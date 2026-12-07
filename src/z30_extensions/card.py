@@ -51,7 +51,7 @@ TAIL, RELOCS, EDITS, INIT = card_loader.SECTIONS
 META = 5
 META_MAGIC = b'WLMD'
 META_VERSION = 1
-META_STRUCT = struct.Struct('<4sHHHBB24s32s28s')   # 96 bytes (word aligned)
+META_STRUCT = struct.Struct('<4sHHHBB I 24s32s24s')   # 96 bytes (word aligned)
 REQUIRED = 1
 
 # Readable at the start of the resident tail (right after the stock image), so a
@@ -77,6 +77,7 @@ class ModMeta:
     min_core_api: int = 1
     priority: int = 50
     flags: int = 0
+    required_caps: int = 0
     name: str = ''
     author: str = ''
 
@@ -96,8 +97,8 @@ def pack_meta(meta):
     """Pack a ModMeta into the 96-byte SECTION_META payload (matches sdk/include/wl_types.h)."""
     return META_STRUCT.pack(
         META_MAGIC, META_VERSION, meta.version & 0xFFFF, meta.min_core_api & 0xFFFF,
-        meta.priority & 0xFF, meta.flags & 0xFF,
-        _pad_cstr(meta.mod_id, 24), _pad_cstr(meta.name, 32), _pad_cstr(meta.author, 28),
+        meta.priority & 0xFF, meta.flags & 0xFF, meta.required_caps & 0xFFFFFFFF,
+        _pad_cstr(meta.mod_id, 24), _pad_cstr(meta.name, 32), _pad_cstr(meta.author, 24),
     )
 
 
@@ -105,12 +106,13 @@ def parse_meta(payload):
     """Decode a 96-byte SECTION_META payload into a ModMeta."""
     if len(payload) != META_STRUCT.size:
         raise ValueError(f'Bad SECTION_META size: {len(payload)} (expected {META_STRUCT.size})')
-    magic, ver, mod_ver, min_api, prio, flags, mod_id, name, author = META_STRUCT.unpack(payload)
+    magic, ver, mod_ver, min_api, prio, flags, req_caps, mod_id, name, author = META_STRUCT.unpack(payload)
     if magic != META_MAGIC or ver != META_VERSION:
         raise ValueError('Bad SECTION_META header')
     return ModMeta(
         mod_id=_unpad_cstr(mod_id), version=mod_ver, min_core_api=min_api,
-        priority=prio, flags=flags, name=_unpad_cstr(name), author=_unpad_cstr(author),
+        priority=prio, flags=flags, required_caps=req_caps,
+        name=_unpad_cstr(name), author=_unpad_cstr(author),
     )
 
 

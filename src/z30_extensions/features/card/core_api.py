@@ -5,13 +5,16 @@
 
 Exports a versioned `wl_core_api_t` table (matches sdk/include/wl_sdk.h) via the
 reserved +0x64 slot of Loader v2.4's debug_ptp RAM state block (pointed to by
-`info->debug_cell`), so independently compiled C Mods discover the Core API
-without any hardcoded RAM addresses.
+`info->debug_cell`), and hooks +0x60 (`ptp_ext_handler`) for Mod PTP opcodes.
 
 On WL.PATCH load (`init`), Core API:
-  1. Publishes `wl_core_api_t` into `*(u32*)info->debug_cell + 0x64`.
-  2. Reads `A:\\Z30\\MODS\\MODS.LST` (one filename per line, `#`/`;` comments).
-  3. Loads each listed `.PAT` via resident `info->load_file()` (fault-isolated).
+  1. Publishes `wl_core_api_t` into `*(u32*)info->debug_cell + 0x64` and installs
+     `ptp_dispatch` into `+0x60`.
+  2. Checks `A:\\Z30\\MODS\\.BOOTING` (Crash-Loop Guard): if present from a
+     previous interrupted boot, sets `FLAG_CRASH_SKIP` and skips `MODS.LST`.
+  3. Otherwise reads `A:\\Z30\\MODS\\MODS.LST`, creates `.BOOTING`, loads each
+     listed `.PAT` via resident `info->load_file()` (fault-isolated), and clears
+     `.BOOTING` after `BOOT_CLEAR_TICKS` stable IMU ticks (~2 s).
 """
 import struct
 
@@ -26,22 +29,36 @@ FLAG_CFG = 1 << 0
 FLAG_TICK_BUS = 1 << 1
 FLAG_OVERLAY = 1 << 2
 FLAG_PTP_EXT = 1 << 3
+FLAG_CRASH_SKIP = 1 << 4
 
 MAX_TICK_CBS = 16
 MAX_OVERLAY_CBS = 16
+MAX_PTP_CBS = 8
 MAX_MODS = 32
 MOD_LIST_BUF = 2048
+BOOT_CLEAR_TICKS = 40       # ~2 s of stable 50 ms IMU ticks before clearing .BOOTING
 
 MOD_LIST_PATH = b'A:\\Z30\\MODS\\MODS.LST\0'
 MOD_DIR_PREFIX = b'A:\\Z30\\MODS\\\0'
+BOOTING_PATH = b'A:\\Z30\\MODS\\.BOOTING\0'
+TEST_PAT_PATH = debug_ptp.TEST_PAT_PATH
+
+OP_MOD_FILE = 0x9FFA        # PTP ModFileOp(op: 1=install TEST.PAT->MODS/<name>, 2=delete, w0, w1, w2)
+MOD_OP_INSTALL = 1
+MOD_OP_DELETE = 2
 
 SIZES = dict(
     register_tick=96,
-    tick_dispatch=96,
+    tick_dispatch=144,
     register_overlay=160,
     overlay_dispatch=64,
-    load_mods=512,
-    init=128,
+    ptp_register=80,
+    ptp_dispatch=80,
+    ptp_mod_lookup=16,
+    ptp_mod_idle=8,
+    ptp_mod_file=320,
+    load_mods=640,
+    init=208,
 )
 
 
@@ -53,15 +70,25 @@ def prepare(plan):
     api_table = plan.alloc(bytes(API_SIZE))
     tick_state = plan.alloc(bytes(4 + MAX_TICK_CBS * 16))
     overlay_state = plan.alloc(bytes(4 + MAX_OVERLAY_CBS * 16))
+    ptp_state = plan.alloc(bytes(4 + MAX_PTP_CBS * 12))
+    boot_guard = plan.alloc(bytes(4))
     list_path = plan.alloc(MOD_LIST_PATH)
     dir_prefix = plan.alloc(MOD_DIR_PREFIX)
+    booting_path = plan.alloc(BOOTING_PATH)
+    test_pat_path = plan.alloc(TEST_PAT_PATH)
+    ptp_mod_rec = plan.alloc(bytes(28))
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
     state = dict(
         api_table=api_table,
         tick_state=tick_state,
         overlay_state=overlay_state,
+        ptp_state=ptp_state,
+        boot_guard=boot_guard,
         list_path=list_path,
         dir_prefix=dir_prefix,
+        booting_path=booting_path,
+        test_pat_path=test_pat_path,
+        ptp_mod_rec=ptp_mod_rec,
         functions=f,
     )
     plan.core_api = state
@@ -80,6 +107,8 @@ def finish(plan):
     api_table = state['api_table']
     tick_state = state['tick_state']
     overlay_state = state['overlay_state']
+    ptp_state = state['ptp_state']
+    boot_guard = state['boot_guard']
 
     # Ensure the IMU tick bus is driven even in minimal presets without gyro-evr/af-tracker.
     if 'imu_hook' not in plan.features:
@@ -91,7 +120,7 @@ def finish(plan):
     cfg_write = int(menu_fns['cfg_write'], 16) if 'cfg_write' in menu_fns else 0
     has_overlay = 'ready_banner' in plan.features
 
-    flags = FLAG_TICK_BUS
+    flags = FLAG_TICK_BUS | FLAG_PTP_EXT
     if cfg_read and cfg_write:
         flags |= FLAG_CFG
     if has_overlay:
@@ -107,14 +136,68 @@ def finish(plan):
         cfg_write,
         f['register_tick'] | 1,
         f['register_overlay'] | 1,
-        0,                              # ptp_register (reserved for Phase 2)
+        f['ptp_register'] | 1,
         0,                              # mod_count
         flags,
         0,                              # reserved
     ))
 
+    plan.put(state['ptp_mod_rec'], struct.pack(
+        '<7I',
+        OP_MOD_FILE, 1, 0, 0,
+        f['ptp_mod_file'] | 1, f['ptp_mod_idle'] | 1, f['ptp_mod_idle'] | 1,
+    ))
+
     call = lambda name: n(f[name])
     codes = {}
+
+    codes['ptp_mod_idle'] = 'movs r0,#0; bx lr;'
+    codes['ptp_mod_lookup'] = f"{c('r0', state['ptp_mod_rec'])} bx lr;"
+
+    # 0x9FFA ModFileOp(op: 1=install TEST.PAT -> MODS/<name>, 2=delete MODS/<name>; w0, w1, w2).
+    # Frame: sp+0..3 resp_pad, sp+4..19 name_buf[16], sp+20..67 path_buf[48].
+    codes['ptp_mod_file'] = f'''
+        push {{r4-r8,lr}}; sub sp,#72;
+        mov r4,r1;
+        ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#4; blo mf_bad;
+        ldr r5,[r4,#12];
+        ldr r0,[r4,#16]; str r0,[sp,#4];
+        ldr r0,[r4,#20]; str r0,[sp,#8];
+        ldr r0,[r4,#24]; str r0,[sp,#12];
+        movs r0,#0; str r0,[sp,#16];
+        add r6,sp,#20; {c('r1', state['dir_prefix'])}
+    mf_pre:
+        ldrb r0,[r1],#1; cmp r0,#0; beq mf_chk;
+        strb r0,[r6],#1; b mf_pre;
+    mf_chk:
+        add r7,sp,#4; movs r8,#0;
+    mf_cp:
+        ldrb r0,[r7],#1; cmp r0,#0; beq mf_end;
+        cmp r0,#47; beq mf_bad; cmp r0,#92; beq mf_bad; cmp r0,#58; beq mf_bad;
+        strb r0,[r6],#1; adds r8,r8,#1; cmp r8,#12; blo mf_cp;
+    mf_end:
+        movs r0,#0; strb r0,[r6];
+        cmp r8,#0; beq mf_bad;
+        cmp r5,#{MOD_OP_INSTALL}; beq mf_inst;
+        cmp r5,#{MOD_OP_DELETE}; beq mf_del;
+        b mf_bad;
+    mf_inst:
+        add r0,sp,#20; {n(debug_ptp.FILE_DELETE)}
+        {c('r0', state['test_pat_path'])} add r1,sp,#20; {n(debug_ptp.FILE_RENAME)}
+        {c('r1', cl.SUCCESS)} cmp r0,r1; beq mf_ok;
+        movw r1,#{debug_ptp.GENERAL_ERROR}; b mf_resp;
+    mf_del:
+        add r0,sp,#20; {n(debug_ptp.FILE_DELETE)}
+        {c('r1', cl.SUCCESS)} cmp r0,r1; beq mf_ok;
+        movw r1,#{debug_ptp.GENERAL_ERROR}; b mf_resp;
+    mf_ok:
+        movw r1,#{debug_ptp.OK}; b mf_resp;
+    mf_bad:
+        movw r1,#{debug_ptp.INVALID_PARAMETER};
+    mf_resp:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(debug_ptp.RESPOND)}
+        movs r0,#0; add sp,#72; pop {{r4-r8,pc}};
+    '''
 
     # r0 = period_ms, r1 = fn, r2 = ctx -> r0 = 1 on success, 0 on failure.
     codes['register_tick'] = f'''
@@ -134,8 +217,13 @@ def finish(plan):
     '''
 
     # Called on every 50 ms IMU tick via plan.imu_extras.
+    # Also decrements boot_guard and deletes A:\Z30\MODS\.BOOTING once it reaches 0.
     codes['tick_dispatch'] = f'''
         push {{r4-r6,lr}};
+        {c('r4', boot_guard)} ldr r0,[r4]; cmp r0,#0; beq td_cbs;
+        subs r0,r0,#1; str r0,[r4]; cmp r0,#0; bne td_cbs;
+        {c('r0', state['booting_path'])} {n(debug_ptp.FILE_DELETE)}
+    td_cbs:
         {c('r4', tick_state)} ldr r5,[r4]; cmp r5,#0; beq td_done;
         add r6,r4,#4;
     td_loop:
@@ -189,16 +277,59 @@ def finish(plan):
         pop {{r4-r6,pc}};
     '''
 
-    # r0 = info. Opens A:\Z30\MODS\MODS.LST, loads each listed .PAT via info->load_file().
+    # r0 = opcode, r1 = fn(opcode, ctx) -> record*, r2 = ctx -> r0 = 1/0.
+    codes['ptp_register'] = f'''
+        push {{r4,lr}};
+        cmp r1,#0; beq pr_fail;
+        {c('r3', ptp_state)} ldr r12,[r3];
+        cmp r12,#{MAX_PTP_CBS}; bhs pr_fail;
+        add r4,r12,r12,lsl #1; add r4,r3,r4,lsl #2; adds r4,r4,#4;
+        str r0,[r4,#0]; str r1,[r4,#4]; str r2,[r4,#8];
+        dmb ish; adds r12,r12,#1; str r12,[r3];
+        movs r0,#1; pop {{r4,pc}};
+    pr_fail:
+        movs r0,#0; pop {{r4,pc}};
+    '''
+
+    # Called by resident debug_ptp (+0x60 ptp_ext_handler): r0 = opcode -> r0 = record* or 0.
+    codes['ptp_dispatch'] = f'''
+        push {{r4-r6,lr}};
+        mov r4,r0;
+        {c('r5', ptp_state)} ldr r6,[r5]; cmp r6,#0; beq pd_none;
+        adds r5,r5,#4;
+    pd_loop:
+        ldr r1,[r5,#0]; cmp r1,r4; bne pd_next;
+        mov r0,r4; ldr r1,[r5,#8]; ldr r2,[r5,#4]; blx r2;
+        cmp r0,#0; bne pd_ret;
+    pd_next:
+        adds r5,r5,#12; subs r6,r6,#1; bne pd_loop;
+    pd_none:
+        movs r0,#0;
+    pd_ret:
+        pop {{r4-r6,pc}};
+    '''
+
+    # r0 = info. Checks Crash-Loop Guard (.BOOTING), opens A:\Z30\MODS\MODS.LST,
+    # creates .BOOTING, and loads each listed .PAT via info->load_file().
     # Frame: sp+0..47 file obj, sp+48..51 nread, sp+52..67 diag[4], sp+68..131 path_buf[64].
     codes['load_mods'] = f'''
         push {{r4-r10,lr}}; sub sp,#136;
-        mov r4,r0; movs r5,#0;
+        mov r4,r0; movs r5,#0; {c('r10', api_table)}
+        mov r0,sp; movs r1,#48; {n(cl.MEMSET)} mvn r0,#0; str r0,[sp,#8];
+        mov r0,sp; {c('r1', state['booting_path'])} {n(cl.SET_PATH)}
+        mov r0,sp; movs r1,#0; movs r2,#0; {n(cl.OPEN)}
+        {c('r1', cl.SUCCESS)} cmp r0,r1; beq lm_crash_skip;
+        ldr r0,[sp,#8]; cmp r0,#0; blt lm_open_list; {n(cl.FD_CLOSE)}
+    lm_open_list:
         mov r0,sp; movs r1,#48; {n(cl.MEMSET)} mvn r0,#0; str r0,[sp,#8];
         mov r0,sp; {c('r1', state['list_path'])} {n(cl.SET_PATH)}
         mov r0,sp; movs r1,#0; movs r2,#0; {n(cl.OPEN)}
         {c('r1', cl.SUCCESS)} cmp r0,r1; beq lm_opened;
         ldr r0,[sp,#8]; cmp r0,#0; blt lm_ret; {n(cl.FD_CLOSE)} b lm_ret;
+    lm_crash_skip:
+        mov r0,sp; {n(cl.CLOSE)}
+        ldr r0,[r10,#0x28]; orr r0,r0,#{FLAG_CRASH_SKIP}; str r0,[r10,#0x28];
+        b lm_ret;
     lm_opened:
         movw r0,#{MOD_LIST_BUF}; movs r1,#0; ldr r12,[r4,#16]; blx r12;
         mov r5,r0; cmp r5,#0; beq lm_close_only;
@@ -213,7 +344,16 @@ def finish(plan):
     lm_rdone:
         movs r0,#0; strb r0,[r5,r6];
         mov r0,sp; {n(cl.CLOSE)}
-        mov r7,r5; {c('r10', api_table)}
+        mov r0,sp; movs r1,#48; {n(cl.MEMSET)} mvn r0,#0; str r0,[sp,#8];
+        mov r0,sp; {c('r1', state['booting_path'])} {n(cl.SET_PATH)}
+        mov r0,sp; {c('r1', cl.CREATE)} movs r2,#0; {n(cl.OPEN)}
+        {c('r1', cl.SUCCESS)} cmp r0,r1; bne lm_bg_fail;
+        mov r0,sp; {n(cl.CLOSE)}
+        {c('r0', boot_guard)} movs r1,#{BOOT_CLEAR_TICKS}; str r1,[r0]; b lm_parse;
+    lm_bg_fail:
+        ldr r0,[sp,#8]; cmp r0,#0; blt lm_parse; {n(cl.FD_CLOSE)}
+    lm_parse:
+        mov r7,r5;
     lm_ws:
         ldrb r0,[r7]; cmp r0,#0; beq lm_free;
         cmp r0,#32; beq lm_ws_next; cmp r0,#9; beq lm_ws_next;
@@ -266,8 +406,10 @@ def finish(plan):
         push {{r0}}; movs r1,#{debug_ptp.STATE_BYTES}; {n(cl.MEMSET)} pop {{r0}};
         str r0,[r6];
     ci_have:
+        {c('r1', f['ptp_dispatch'] | 1)} str r1,[r0,#0x60];
         str r5,[r0,#0x64];
         dmb ish;
+        movw r0,#{OP_MOD_FILE}; {c('r1', f['ptp_mod_lookup'] | 1)} movs r2,#0; {call('ptp_register')}
         mov r0,r4; {call('load_mods')}
     ci_done:
         movs r0,#1; pop {{r4-r6,pc}};
@@ -282,8 +424,11 @@ def finish(plan):
         api_table=hex(api_table),
         tick_state=hex(tick_state),
         overlay_state=hex(overlay_state),
+        ptp_state=hex(ptp_state),
+        boot_guard=hex(boot_guard),
         flags=flags,
         mod_list=MOD_LIST_PATH[:-1].decode(),
+        booting_guard=BOOTING_PATH[:-1].decode(),
         functions={k: hex(v | 1) for k, v in f.items()},
     )
     return state

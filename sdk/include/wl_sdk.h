@@ -45,6 +45,7 @@ typedef struct wl_sym_table {
 #define WL_CORE_FLAG_TICK_BUS   (1u << 1)
 #define WL_CORE_FLAG_OVERLAY    (1u << 2)
 #define WL_CORE_FLAG_PTP_EXT    (1u << 3)
+#define WL_CORE_FLAG_CRASH_SKIP (1u << 4)
 
 typedef void (*wl_tick_fn_t)(void *ctx);
 typedef void (*wl_overlay_fn_t)(void *ctx);

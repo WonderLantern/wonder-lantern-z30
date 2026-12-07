@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
-from z30_extensions.features.research import ptp_xfer as px
+from z30_extensions.features.card import core_api as capi, debug_ptp as px
 
 WRITE_MAP = {name: i for i, (name, _, _) in enumerate(px.WRITE_TARGETS)}
 READ_MAP = {name: i for i, (name, _) in enumerate(px.READ_TARGETS)}
@@ -308,6 +308,30 @@ def do_pull(client, file_name, out_path: Path, chunk_size: int, max_bytes=None):
     print(f'Saved {out_path} ({len(buf)} bytes, CRC32 {binascii.crc32(buf) & 0xFFFFFFFF:#010x})')
 
 
+def _pack_mod_name(name: str):
+    raw = name.encode('ascii')
+    if not raw or len(raw) > 12 or any(c in name for c in ('/', '\\', ':')):
+        sys.exit(f'Mod filename must be 1..12 ASCII chars without path separators: {name!r}')
+    return struct.unpack('<3I', raw.ljust(12, b'\0'))
+
+
+def do_push_mod(client, mod_name: str, local_path: Path, chunk_size: int):
+    w0, w1, w2 = _pack_mod_name(mod_name)
+    do_push(client, 'test-pat', local_path, chunk_size)
+    code = client.no_data(capi.OP_MOD_FILE, (capi.MOD_OP_INSTALL, w0, w1, w2))
+    if code != px.OK:
+        sys.exit(f'ModFileOp INSTALL -> A:\\Z30\\MODS\\{mod_name} failed: {code:#06x}')
+    print(f'Installed A:\\Z30\\MODS\\{mod_name} OK!')
+
+
+def do_delete_mod(client, mod_name: str):
+    w0, w1, w2 = _pack_mod_name(mod_name)
+    code = client.no_data(capi.OP_MOD_FILE, (capi.MOD_OP_DELETE, w0, w1, w2))
+    if code != px.OK:
+        sys.exit(f'ModFileOp DELETE A:\\Z30\\MODS\\{mod_name} failed: {code:#06x}')
+    print(f'Deleted A:\\Z30\\MODS\\{mod_name} OK!')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--ip', help='Use Wi-Fi PTP/IP at this IP instead of USB WPD')
@@ -329,6 +353,13 @@ def main():
 
     sub.add_parser('abort', help='Abort any in-progress upload and delete temp file')
 
+    sp_pmod = sub.add_parser('push-mod', help='Upload a .PAT or MODS.LST directly into A:\\Z30\\MODS\\ (requires Core API)')
+    sp_pmod.add_argument('file', type=Path)
+    sp_pmod.add_argument('--name', help='8.3 destination filename in Z30/MODS/ (default: source filename)')
+
+    sp_dmod = sub.add_parser('delete-mod', help='Delete a file inside A:\\Z30\\MODS\\ (e.g. M900.PAT or .BOOTING)')
+    sp_dmod.add_argument('name', help='8.3 filename inside Z30/MODS/')
+
     a = p.parse_args()
     client = PtpIpClient(a.ip, a.port) if a.ip else WpdClient(a.match)
 
@@ -339,6 +370,10 @@ def main():
     elif a.cmd == 'abort':
         code = client.no_data(px.OP_ABORT)
         print(f'AbortWrite response: {code:#06x}')
+    elif a.cmd == 'push-mod':
+        do_push_mod(client, a.name or a.file.name, a.file, a.chunk)
+    elif a.cmd == 'delete-mod':
+        do_delete_mod(client, a.name)
 
 
 if __name__ == '__main__':

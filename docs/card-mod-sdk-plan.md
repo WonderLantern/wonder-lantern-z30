@@ -125,10 +125,10 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] Unicorn 端到端测试：C 编译的 2 个独立 `.PAT` 被 `WL.PATCH` 自动加载并成功触发总线回调。
 
 ### Phase 2：首批天然独占功能迁至 C SDK + 安全护栏加固
-- [ ] 在 `core_api_init()` 增加**自动防死机循环保护（Crash-Loop Guard）**：加载 `MODS.LST` 前写 `.BOOTING` 标记，平稳启动后自动清除；若上次崩溃残留则自动跳过 `MODS/`。
-- [ ] 在 `wl_mod_meta_t` 启用 `required_caps` 能力位图预检（与 `api->core_flags` 比对，缺能力明确跳过）。
-- [ ] 将独占挂点、逻辑清晰的功能作为首批标准 C Mod 迁移示例：`m900`、`mtp_fast`、`wifi_5ghz`、`video_rot`、`focal_length`。
-- [ ] 通过 `ptp_ext_handler` 扩展 USB `z30_ptp_xfer.py` 支持直接推送/删除 `Z30/MODS/*.PAT`。
+- [x] 在 `core_api_init()` 增加**自动防死机循环保护（Crash-Loop Guard）**：加载 `MODS.LST` 前写 `.BOOTING` 标记，平稳启动后自动清除；若上次崩溃残留则自动跳过 `MODS/`。
+- [x] 在 `wl_mod_meta_t` 启用 `required_caps` 能力位图预检（与 `api->core_flags` 比对，缺能力明确跳过）。
+- [x] 将独占挂点、逻辑清晰的功能作为首批标准 C Mod 迁移示例：`m900`、`mtp_fast`、`wifi_5ghz`、`video_rot`、`focal_length`。
+- [x] 通过 `ptp_ext_handler` 扩展 USB `z30_ptp_xfer.py` 支持直接推送/删除 `Z30/MODS/*.PAT`。
 
 ### Phase 3：图像管线总线 + 图像池租约共享 + 跨机身状态抽象
 - [ ] `CORE_API` v2 接入 `jpeg_pre_bus`（`0x10096EE6`）、带 `owner` 归属的 `pool_lease`（`0x100CC710`），并将 `wl_camera.h` 状态查询收进函数表（达成单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃）。

@@ -28,5 +28,8 @@ int _wl_mod_entry(const wl_loader_info_t *info, uint32_t tail_base, uint32_t tai
     if (api->api_version < __wl_mod_meta.min_core_api || api->size < sizeof(wl_core_api_t)) {
         return 0;
     }
+    if ((api->core_flags & __wl_mod_meta.required_caps) != __wl_mod_meta.required_caps) {
+        return 0;
+    }
     return wl_mod_init(api);
 }

@@ -18,9 +18,10 @@ typedef struct __attribute__((packed)) wl_mod_meta {
     uint16_t min_core_api;  /* minimum required wl_core_api_t.api_version */
     uint8_t priority;       /* 0..255 (lower loads/runs earlier, default 50) */
     uint8_t flags;          /* reserved, 0 */
+    uint32_t required_caps; /* required WL_CORE_FLAG_* capability bits */
     char mod_id[24];        /* NUL-terminated ASCII id, e.g. "wl.demo" */
     char name[32];          /* NUL-terminated UTF-8 display name */
-    char author[28];        /* NUL-terminated UTF-8 author */
+    char author[24];        /* NUL-terminated UTF-8 author */
 } wl_mod_meta_t;
 
 _Static_assert(sizeof(wl_mod_meta_t) == 96, "wl_mod_meta_t must be 96 bytes");
@@ -36,7 +37,45 @@ extern const wl_mod_meta_t __wl_mod_meta;
             .min_core_api = 1,                                                 \
             .priority = 50,                                                    \
             .flags = 0,                                                        \
+            .required_caps = 0,                                                \
             __VA_ARGS__                                                        \
+        }
+
+/* Declarative static edit spec (extracted by tools/build_mod.py into .PAT Section 3). */
+#define WL_EDIT_KIND_JUMP  1u /* Thumb-2 ldr.w pc,[pc,#0]; .word target|1 (+ NOP pad) */
+#define WL_EDIT_KIND_PTR32 2u /* 32-bit pointer to target symbol */
+
+typedef struct __attribute__((packed)) wl_edit_spec {
+    uint32_t address;       /* runtime EG/RAM address to patch */
+    uint8_t  kind;          /* WL_EDIT_KIND_* */
+    uint8_t  length;        /* replacement byte length (<= 16) */
+    uint16_t reserved;      /* 0 */
+    uintptr_t target;       /* target symbol address in mod (relocated across 3 bases) */
+    uint8_t  expected[16];  /* expected original stock bytes */
+} wl_edit_spec_t;
+
+_Static_assert(sizeof(wl_edit_spec_t) == 28, "wl_edit_spec_t must be 28 bytes");
+
+#define WL_MOD_EDIT_JUMP(uid, addr, len, target_fn, ...)                       \
+    static const wl_edit_spec_t __wl_edit_##uid                                \
+        __attribute__((used, section(".wl_edits"), aligned(4))) = {            \
+            .address = (uint32_t)(addr),                                       \
+            .kind = WL_EDIT_KIND_JUMP,                                         \
+            .length = (uint8_t)(len),                                          \
+            .reserved = 0,                                                     \
+            .target = (uintptr_t)(target_fn),                                  \
+            .expected = { __VA_ARGS__ },                                       \
+        }
+
+#define WL_MOD_EDIT_PTR32(uid, addr, target_sym, ...)                          \
+    static const wl_edit_spec_t __wl_edit_##uid                                \
+        __attribute__((used, section(".wl_edits"), aligned(4))) = {            \
+            .address = (uint32_t)(addr),                                       \
+            .kind = WL_EDIT_KIND_PTR32,                                        \
+            .length = 4u,                                                      \
+            .reserved = 0,                                                     \
+            .target = (uintptr_t)(target_sym),                                 \
+            .expected = { __VA_ARGS__ },                                       \
         }
 
 #endif /* WL_TYPES_H */

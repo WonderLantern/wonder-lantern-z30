@@ -35,6 +35,12 @@ SECTIONS
         . = ALIGN(4);
     }
 
+    /* Declarative static edit specs; extracted by tools/build_mod.py and stripped from TAIL. */
+    .wl_edits : ALIGN(4) {
+        KEEP(*(.wl_edits))
+        . = ALIGN(4);
+    }
+
     /DISCARD/ : {
         *(.ARM.exidx* .ARM.extab* .comment .note* .eh_frame*)
     }

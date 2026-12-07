@@ -7,6 +7,7 @@ import argparse
 import glob
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
-from z30_extensions import card  # noqa: E402
+from z30_extensions import assembly, card  # noqa: E402
+
+EDIT_SPEC = struct.Struct('<IBBHI16s')   # matches wl_edit_spec_t (28 bytes)
+WL_EDIT_KIND_JUMP = 1
+WL_EDIT_KIND_PTR32 = 2
 
 SDK_DIR = ROOT / 'sdk'
 SDK_INCLUDE = SDK_DIR / 'include'
@@ -98,10 +103,12 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
 
         bases = (card.LINK_BASE,) + card.CHECK_BASES
         bins = {}
+        raw_edits = {}
         meta_bytes = None
         for base in bases:
             elf = tmp_dir / f'mod_{base:08x}.elf'
             flat = tmp_dir / f'mod_{base:08x}.bin'
+            edits_file = tmp_dir / f'edits_{base:08x}.bin'
             _run([
                 gcc,
                 '-mthumb', '-mcpu=cortex-a7',
@@ -114,11 +121,13 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
                 '-lgcc',
                 '-o', str(elf),
             ])
-            _run([objcopy, '-O', 'binary', str(elf), str(flat)])
+            _run([objcopy, '-O', 'binary', '-R', '.wl_edits', str(elf), str(flat)])
             raw = flat.read_bytes()
             if len(raw) % 4:
                 raw += bytes((-len(raw)) % 4)
             bins[base] = raw
+            _run([objcopy, '-O', 'binary', '-j', '.wl_edits', str(elf), str(edits_file)])
+            raw_edits[base] = edits_file.read_bytes()
             if meta_bytes is None:
                 meta_file = tmp_dir / 'wl_meta.bin'
                 _run([objcopy, '-O', 'binary', '-j', '.wl_meta', str(elf), str(meta_file)])
@@ -135,11 +144,38 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
     if card.relocate(first, relocs, moved) != third:
         raise ValueError(f'{meta.mod_id}: relocations do not reproduce the third link')
 
+    edits = []
+    e0, e1, e2 = (raw_edits[b] for b in bases)
+    if not (len(e0) == len(e1) == len(e2)) or len(e0) % EDIT_SPEC.size:
+        raise ValueError(f'{meta.mod_id}: malformed .wl_edits section')
+    for idx in range(0, len(e0), EDIT_SPEC.size):
+        addr0, kind0, length0, _, tgt0, exp0 = EDIT_SPEC.unpack_from(e0, idx)
+        addr1, kind1, length1, _, tgt1, exp1 = EDIT_SPEC.unpack_from(e1, idx)
+        addr2, kind2, length2, _, tgt2, exp2 = EDIT_SPEC.unpack_from(e2, idx)
+        if (addr0, kind0, length0, exp0) != (addr1, kind1, length1, exp1) or (addr0, kind0, length0, exp0) != (addr2, kind2, length2, exp2):
+            raise ValueError(f'{meta.mod_id}: edit spec differs between links')
+        expected = exp0[:length0]
+        if kind0 == WL_EDIT_KIND_JUMP:
+            r0 = assembly.jump(addr0, tgt0 & ~1, length0)
+            r1 = assembly.jump(addr1, tgt1 & ~1, length1)
+            r2 = assembly.jump(addr2, tgt2 & ~1, length2)
+        elif kind0 == WL_EDIT_KIND_PTR32:
+            if length0 != 4:
+                raise ValueError(f'{meta.mod_id}: PTR32 edit must be 4 bytes')
+            r0, r1, r2 = struct.pack('<I', tgt0), struct.pack('<I', tgt1), struct.pack('<I', tgt2)
+        else:
+            raise ValueError(f'{meta.mod_id}: unknown edit kind {kind0}')
+        edit_name = f'{meta.mod_id}@{addr0:#x}'
+        e_relocs = card.find_relocs(r0, r1, delta, where=edit_name)
+        if card.relocate(r0, e_relocs, moved) != r2:
+            raise ValueError(f'{edit_name}: edit relocations do not reproduce the third link')
+        edits.append(card.CardEdit(addr0, expected, r0, e_relocs, name=edit_name))
+
     patch = card.CardPatch(
         resident_id=resident_id,
         tail=first,
         relocs=relocs,
-        edits=[],
+        edits=edits,
         init=[0],
         link_base=card.LINK_BASE,
         meta=meta,
@@ -152,8 +188,10 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
         version=f'{(meta.version >> 8) & 0xFF}.{meta.version & 0xFF}',
         min_core_api=meta.min_core_api,
         priority=meta.priority,
+        required_caps=meta.required_caps,
         tail_bytes=len(first),
         relocs=len(relocs),
+        edits=len(edits),
         pat_bytes=len(blob),
         universal=(resident_id == 0),
     )
