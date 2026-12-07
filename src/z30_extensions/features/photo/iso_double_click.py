@@ -90,8 +90,6 @@ def gesture_source(get, choice):
 
 
 def add(plan):
-    if getattr(plan, 'card', False):
-        raise ValueError('iso-double-click hooks the shooting task in EG: build a flashed EG')
     get, choice = getattr(plan, 'isodbl_get', None), getattr(plan, 'isodbl_choice', None)
     if not get or not choice:
         raise ValueError('iso-double-click needs its menu page (the menu framework)')

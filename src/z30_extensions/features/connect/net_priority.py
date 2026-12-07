@@ -73,8 +73,6 @@ def tick_source(choice, get, payload):
 
 
 def add(plan):
-    if getattr(plan, 'card', False):
-        raise ValueError('net-priority ticks on the IMU hook, which the card loader owns: build a flashed EG')
     choice, get = getattr(plan, 'netpr_choice', None), getattr(plan, 'netpr_get', None)
     if not choice or not get:
         raise ValueError('net-priority needs its menu page (the menu framework)')
@@ -89,9 +87,23 @@ def add(plan):
     payload = plan.alloc(code)
     tick = plan.alloc(bytes(128))
     plan.put(tick, assemble(tick_source(choice, get, payload), tick, 128))
-    # every IMU-task stub built after this (gyro-evr, af-tracker, imu-embedding, or the plain
-    # one build.py adds at the end) calls it
-    plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [tick]
+    if getattr(plan, 'card', False):
+        # Card builds: ensure & apply at card load time (IMU task), and also re-check every 2 s
+        # window from overlay_draw_extras if available (never touches SD once state exists).
+        start = plan.alloc(bytes(48))
+        plan.put(start, assemble(f'''
+            push {{r4, lr}};
+            {n(choice)} cmp r0, #0; beq np_done;
+            {n(payload)}
+            np_done: movs r0, #1; pop {{r4, pc}};
+        ''', start, 48))
+        plan.on_load(start)
+        if getattr(plan, 'overlay_available', False):
+            plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [tick]
+    else:
+        # every IMU-task stub built after this (gyro-evr, af-tracker, imu-embedding, or the plain
+        # one build.py adds at the end) calls it
+        plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [tick]
     plan.features['net_priority'] = dict(
         payload_sha256=SHA256, payload_bytes=SIZE, source='modules/net_priority/net_priority.c',
         payload=hex(payload), tick=hex(tick), levels={k: list(v) for k, v in LEVELS.items()},

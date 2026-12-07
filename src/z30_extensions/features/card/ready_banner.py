@@ -247,10 +247,18 @@ def add(plan, count, qemu_test=False, debug=None):
     ''', start, 96))
     if not qemu_test:
         plan.on_load(start)
-    draw = plan.alloc(bytes(704))
+    draw = plan.alloc(bytes(768))
+    pre_image = getattr(plan, 'overlay_pre_image', None)
+    pre_image_code = (f'''push {{r0, r1, r2, r3}};
+        {n(pre_image)}
+        cmp r0, #0;
+        pop {{r0, r1, r2, r3}};
+        bne after_image;''' if pre_image else '')
     overlay_extras = ''.join(n(cb) for cb in getattr(plan, 'overlay_draw_extras', ()))
     plan.put(draw, assemble(f'''
+        {pre_image_code}
         {n(IMAGE)}
+        after_image:
         push {{r4-r7}};sub sp,#0x60;
         {c('r4', state)}{count_call}ldr r6,[r4];
         cmp r6,#{ARMED};blo out;cmp r6,#{ERASE};bhi out;
@@ -285,7 +293,7 @@ def add(plan, count, qemu_test=False, debug=None):
         add sp,#0x60;pop {{r4-r7}};
         {overlay_extras}
         add sp,#0x5c;pop {{pc}};
-    ''', draw, 704))
+    ''', draw, 768))
     plan.edit(SITE, jump(SITE, draw, len(EXPECTED)), 'Ready banner on the live view', EXPECTED)
     plan.features['ready_banner'] = dict(
         site=hex(SITE), draw=hex(draw | 1), on_load=hex(start | 1), state=hex(state), template=hex(template),

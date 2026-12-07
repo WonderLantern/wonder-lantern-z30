@@ -63,12 +63,12 @@ def prepare(plan):
 
 
 def add(plan, readout=True):
-    """readout: the distance on the live view (False in card builds with the ready banner,
-    which owns the same draw call; the limit and the menu stay)."""
+    """readout: the distance on the live view (shared via ready_banner's overlay hooks in card builds)."""
     entries = getattr(plan, 'focus_lock_entries', None) or prepare(plan)
     if plan.image.words(STATE_CELL, 1) != (0,):
         raise ValueError('Focus limit state cell is not zero in stock data')
-    if readout and any(edit.offset == DRAW_SITE - BASE for edit in plan.edits):
+    overlay = getattr(plan, 'overlay_available', False)
+    if readout and not overlay and any(edit.offset == DRAW_SITE - BASE for edit in plan.edits):
         raise ValueError('focus-lock and battery-percent / the ready banner use the same draw call')
     site = SITES[0x48]
     if plan.image.read(site, 12) != drive_stock(0x48, site):
@@ -127,6 +127,31 @@ def add_readout(plan, entries):
         bypass_off = f'push {{r0, r1}}; {n(p_get)} cbz r0, fl_byp_off; movs r1, #0; str r1, [r0, #12]; fl_byp_off: pop {{r0, r1}};'
     else:
         bypass_on = bypass_off = ''
+    if getattr(plan, 'overlay_available', False):
+        # Share 0x103BC4D0 with ready_banner / imenu_badge / photo_lut HUD:
+        # fl_level runs before stock IMAGE (skipping stock level circle when Type A draws),
+        # fl_draw runs in overlay_draw_extras after stock IMAGE.
+        level_choice = (f'''{n(level_get)} cbz r0, nochoice; ldr r0, [r0];
+            nochoice: mov r1, r0;''') if level_get else 'movs r1, #0;'
+        level_hook = plan.alloc(bytes(128))
+        plan.put(level_hook, assemble(f'''
+            push {{r4, lr}};
+            mov r4, r0;
+            {level_choice}
+            {bypass_on}
+            mov r0, r4; {n(entries + LEVEL)}
+            {bypass_off}
+            pop {{r4, pc}};
+        ''', level_hook, 128))
+        plan.overlay_pre_image = level_hook
+        draw_hook = plan.alloc(bytes(48))
+        plan.put(draw_hook, assemble(f'''
+            push {{r4, lr}};
+            {c('r0', atlas)} {n(entries + DRAW)}
+            pop {{r4, pc}};
+        ''', draw_hook, 48))
+        plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [draw_hook]
+        return draw_hook
     draw = plan.alloc(bytes(160))
     plan.put(draw, assemble(f'''
         push {{r0, r1, r2, r3}};

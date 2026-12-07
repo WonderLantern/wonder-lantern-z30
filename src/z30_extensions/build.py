@@ -69,10 +69,6 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if ready_banner == 'qemu-test':
         # The banner's flash test build takes the draw call focus-lock's readout uses.
         features = [f for f in features if f not in ('focus-lock', 'level-type-a')]
-    if card:
-        # v98: the Type A level needs focus-lock's live-view readout and an IMU tick, which card builds lack
-        # v100: the ISO double press hooks the shooting task's switch dequeue in EG
-        features = [f for f in features if f not in ('level-type-a', 'iso-double-click')]
     # evr_hook is research-only: a dormant e-VR result hook that only SD modules
     # can arm, so it is never built without the module host.
     if evr_hook and not module_host:
@@ -186,18 +182,16 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.connect.mtp_fast import add
         add(plan)
     if 'level-type-a' in features:
-        if 'focus-lock' not in features or card:
-            raise ValueError('level-type-a draws through focus-lock\'s live-view readout: needs focus-lock in a flashed EG')
+        if 'focus-lock' not in features:
+            raise ValueError('level-type-a draws through focus-lock\'s live-view readout: add focus-lock')
         from .features.photo.level import add
-        add(plan)       # its tick joins plan.imu_extras
+        add(plan)       # flash: IMU tick; card: on_load restore
     if 'iso-double-click' in features:
         from .features.photo.iso_double_click import add
         add(plan)
     if 'net-priority' in features:
-        if card:
-            raise ValueError('net-priority ticks on the IMU hook, which the card loader owns: build a flashed EG')
         from .features.connect.net_priority import add
-        add(plan)       # its tick joins plan.imu_extras: the IMU stub built later calls it
+        add(plan)       # flash: IMU tick; card: on_load + overlay_draw_extras
     if 'af-priority' in features:
         from .features.photo.af_priority import add
         add(plan)
@@ -266,8 +260,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add(plan, plan.aftrk_choice, gyro_autostart=getattr(plan, 'gyro_autostart', None))
     if 'focus-lock' in features:
         from .features.photo.focus_lock import add
-        # Card builds with the ready banner: the banner keeps the draw call, no distance readout.
-        add(plan, readout=not (card and ready_banner))
+        # Card builds with the ready banner share 0x103BC4D0 via overlay_pre_image + overlay_draw_extras.
+        add(plan, readout=True)
     if 'focal-length' in features:
         from .features.photo.focal_length import add
         add(plan)

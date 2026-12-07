@@ -308,7 +308,11 @@ class CardLoaderTests(unittest.TestCase):
     def test_ready_banner_is_armed(self):
         from z30_extensions.features.card import ready_banner
         patch, report = card.build_card(self.stock, 'full', self.resident)
-        self.assertEqual(report['card']['init_functions'], 3)      # + focus-lock's settings read (PR 50)
+        self.assertEqual(report['card']['init_functions'], 4)      # level-type-a + photo-lut + focus-lock + ready-banner
+        self.assertIn('level_type_a', report['features'])
+        self.assertIn('iso_double_click', report['features'])
+        self.assertTrue(report['features']['focus_lock']['readout'])
+        self.assertTrue(report['features']['focus_lock']['level_type'])
         cam = self.camera(card.pack(patch))
         self.run_ticks(cam, cl.START)
         cell = cam.cell()
