@@ -1,0 +1,148 @@
+# Z30 卡文件原子化与统一 Mod SDK 改造计划
+
+> 本计划建立在已封板的 **Loader v2.4**（`ab173c6`）之上，**常驻固件（`EG209020.BIN`）零改动、无需重刷**。所有改造均在 SD 卡侧与 PC 工具链完成。
+
+---
+
+## 1. 核心目标与三层架构
+
+将目前 ~713 KiB 的单体 `Z30/WL.PATCH` 演进为 **“核心内核（Core API）+ 统一 Mod SDK + 独立原子模块（`.PAT`）”** 架构，使每一个子功能（含既有功能迁移与未来新功能如鸟眼识别）都可以用同一套 C 语言 SDK 编写、编译并独立打包：
+
+```mermaid
+flowchart TD
+    subgraph L0["Layer 0: 常驻固件 Loader v2.4 (已封板，零改动)"]
+        L["Boot Loader + INFO 表 (ABI v2)"]
+        F["8,980字 Noto CJK + 10语言解锁"]
+        D["常驻 USB PTP 救砖/调试 (WL.DEV)"]
+    end
+
+    subgraph L1["Layer 1: 核心卡文件 Z30/WL.PATCH (Core API)"]
+        M["Mod 加载器 (Z30/MODS/*.PAT)"]
+        B1["jpeg_pre_bus (0x10096EE6)"]
+        B2["overlay_bus (0x103BC4D0)"]
+        B3["tick_bus (0x1021C360)"]
+        S1["统一配置 WL.CFG & 图像池租约"]
+        S2["动态菜单注册 & CORE_API 表"]
+    end
+
+    subgraph L2["Layer 2: 统一 C Mod SDK 产出的原子包 Z30/MODS/*.PAT"]
+        P1["m900.pat / mtp_fast.pat / wifi_5ghz.pat"]
+        P2["photo_lut.pat / film_grain.pat / date_stamp.pat"]
+        P3["birdeye.pat (C SDK 编译，模型权重独立放 SD 卡)"]
+    end
+
+    L -->|"开机加载 + 传入 INFO"| M
+    M -->|"循环调用 INFO->load_file()"| P1
+    M -->|"循环调用 INFO->load_file()"| P2
+    M -->|"循环调用 INFO->load_file()"| P3
+    P2 -->|"wl_mod_init(api) 注册回调"| B1
+    P3 -->|"wl_mod_init(api) 注册回调 + 借图像池"| B2
+    P3 -->|"wl_mod_init(api) 读写配置/菜单"| S1
+```
+
+---
+
+## 2. 统一 C Mod SDK 设计（核心底座）
+
+目标是让任何子功能开发者只需写标准 C 代码，彻底告别手写几百行内联 Thumb 汇编字符串：
+
+### 2.1 SDK 目录结构
+```text
+sdk/
+  include/
+    wl_sdk.h        # 统一入口头文件：wl_loader_info_t / wl_core_api_t / 宏 / 错误码
+    wl_types.h      # 基础类型与 Mod 元数据声明宏 WL_MOD_META(...)
+    wl_hooks.h      # 图像管线 / Overlay / Tick / 图像池 / 菜单注册辅助内联函数
+    wl_camera.h     # 经过实机验证的 Z30 C 1.20 原厂安全 API 声明（文件、属性、缓存等）
+  linker/
+    wl_mod.ld       # 位置无关（PIC）Thumb-2 链接脚本（64 KiB 对齐重定位）
+  runtime/
+    wl_entry.c      # 统一启动桩：解析 INFO/CORE_API 并调用用户的 wl_mod_init(api)
+tools/
+  build_mod.py      # 一键编译工具：C 源码 -> arm-none-eabi-gcc -> 双基址重定位 -> .PAT
+```
+
+### 2.2 最小 Mod 编写体验示例
+```c
+#include "wl_sdk.h"
+
+WL_MOD_META(
+    .mod_id = "wl.demo",
+    .version = WL_VER(1, 0),
+    .min_core_api = 1,
+    .priority = 50,
+    .name = "Demo Mod"
+);
+
+static void on_tick(void *ctx) {
+    // 50ms 周期回调
+}
+
+int wl_mod_init(const wl_core_api_t *api) {
+    api->register_tick(50, on_tick, NULL);
+    return 1; // 1 = 初始化成功
+}
+```
+编译命令：
+```bash
+python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
+```
+
+### 2.3 统一编译与重定位机制（复用 Loader v2.4）
+- 使用 `arm-none-eabi-gcc -mthumb -mcpu=cortex-a7 -Os -ffreestanding -fno-builtin` 编译；
+- `tools/build_mod.py` 自动在 `LINK_BASE` 与 `CHECK_BASES`（复用 `card.py` 的三基址校验逻辑）链接并提取 `ABS32 / MOVT` 重定位；
+- 默认以 **`universal=True`（`resident_id = 0`）** 打包，并附带 `SECTION_META = 5`（`flags = 0`，Loader v2.4 自动兼容）；
+- 支持可选的静态 `EDITS` 声明（用于独占型原厂挂点），而共享挂点全部通过 `wl_core_api_t` 运行时注册。
+
+---
+
+## 3. `CORE_API`（`Z30/WL.PATCH` 核心总线）设计
+
+`Z30/WL.PATCH` 导出版本化的 `wl_core_api_t`（带 `api_version` 与 `size` 字段，向后兼容）：
+
+| 服务域 | 核心接口 | 说明 |
+|---|---|---|
+| **基础信息** | `api_version`, `size`, `loader_info` | 透传常驻 `INFO`（`sync`, `crc32`, `pool_alloc/free`, `load_file`, `symbols`, `debug_cell`） |
+| **图像管线总线** | `register_jpeg_pre(prio, fn, ctx)` | 统一接管 `0x10096EE6`，按优先级串行调用 LUT(10) → 柔焦/磨皮(20) → 颗粒(30) → 水印(40) |
+| **取景绘制总线** | `register_overlay(prio, fn, ctx)` | 统一接管 `0x103BC4D0`，共存遮幅、竖拍 UI、Ready Banner、鸟眼检测框 |
+| **周期任务总线** | `register_tick(ms, fn, ctx)` | 统一接管 `0x1021C360`（IMU 50 ms 节拍），服务 Gyro、AF 跟踪、后台任务 |
+| **统一配置** | `cfg_read(tag, out4)` / `cfg_write(tag, in4)` | 共享 `Z30/WL.CFG`，零碎片配置文件 |
+| **图像池租约** | `pool_lease_alloc(bytes, on_release, ctx)` | 统一接管 `0x100CC710` 模式切换回收，支持 Photo LUT 与 AI 模型权重安全共享 845 MiB 图像池 |
+| **动态菜单** | `menu_add_row(cat, title, on_open, get_val)` | Mod 无需手动抢占 `slots.py` 槽位或手写底层 widget 汇编 |
+| **PTP 扩展** | `ptp_register_opcode(op, handler)` | 基于常驻 `debug_ptp` 的 `ptp_ext_handler` 槽，Mod 可注册自定义 USB 调试命令 |
+
+---
+
+## 4. 五阶段渐进落地路线
+
+每阶段均可独立在 Unicorn 仿真与真机上验证，过渡期内现有 `full` 单体构建保持 100% 可用：
+
+### Phase 1：统一 C Mod SDK + `CORE_API` v1 最小闭环
+- [x] 建立 `sdk/`（`wl_sdk.h`、`wl_mod.ld`、`wl_entry.c`）与 `tools/build_mod.py`（C → `.PAT` 一键构建）。
+- [x] 在 `card.py` 中新增 `SECTION_META = 5`（`flags = 0`）打包与解析。
+- [x] 在 `WL.PATCH` 中新增 `core_api`（v1：`loader_info`、`WL.CFG`、`tick_bus`、`overlay_bus`）与 `Z30/MODS/` 加载器（调用常驻 `INFO->load_file()`）。
+- [x] Unicorn 端到端测试：C 编译的 2 个独立 `.PAT` 被 `WL.PATCH` 自动加载并成功触发总线回调。
+
+### Phase 2：首批天然独占功能迁至 C SDK 原子 `.PAT`
+- [ ] 将独占挂点、逻辑清晰的功能作为首批标准 C Mod 迁移示例：`m900`、`mtp_fast`、`wifi_5ghz`、`video_rot`、`focal_length`。
+- [ ] 通过 `ptp_ext_handler` 扩展 USB `z30_ptp_xfer.py` 支持直接推送/删除 `Z30/MODS/*.PAT`。
+
+### Phase 3：图像管线总线 + 图像池租约共享
+- [ ] `CORE_API` v2 接入 `jpeg_pre_bus`（`0x10096EE6`）与 `pool_lease`（`0x100CC710`）。
+- [ ] 将 `photo_lut`、`soft_focus`、`skin_soften`、`film_grain`、`date_stamp` 接入总线，支持独立 `.PAT` 组合且无冲突。
+- [ ] 为后续重型算法 Mod（如鸟眼识别模型推理）提供现成的图像池租约 + Overlay 绘制 + 独立 SD 权重加载范例。
+
+### Phase 4：动态菜单注册 + 相机内 Mod 管理页
+- [ ] 扩展 `menu/framework.py` 支持 Mod 在 `wl_mod_init` 时动态注册菜单行、开关与选项页。
+- [ ] 在 `自定义菜单` 新增 `插件管理 / Mods` 页面：查看已加载 Mod 名称、版本、状态，支持开关/禁用（写入 `Z30/MODS.CFG`）。
+
+### Phase 5：CLI / GUI 完整整合与旧单体清理
+- [ ] `cli.py` / `gui.py` 支持勾选 Mod 集合生成“核心 `WL.PATCH` + `Z30/MODS/*.PAT`”并支持 USB 增量同步。
+- [ ] 全量回归测试（Unicorn + QEMU + 真机）稳定后，完成从单体到原子 Mod 生态的平滑切换。
+
+---
+
+## 5. 风险控制与验证
+- **零常驻风险**：全程不改动常驻固件 `EG209020.BIN`，任意 Mod 异常均可通过删单个 `.PAT`、放 `WL.SKIP` 或 USB `ptp_xfer` 秒级恢复。
+- **ABI 强校验**：`wl_core_api_t` 严格采用结构体版本号 + 字节长度校验，新旧 Mod 混用时安全降级或明确报错。
+- **全自动测试**：所有 SDK 产出 `.PAT` 均接入 `tests/test_card_loader.py` 的 Unicorn ARM 仿真回归。

@@ -48,6 +48,10 @@ ABS32, MOVT = 0, 1
 HEADER = struct.Struct('<4sIIIII')        # magic, format, resident id, link base, body bytes, body crc32
 SECTION = struct.Struct('<HHI')           # type, flags, payload bytes
 TAIL, RELOCS, EDITS, INIT = card_loader.SECTIONS
+META = 5
+META_MAGIC = b'WLMD'
+META_VERSION = 1
+META_STRUCT = struct.Struct('<4sHHHBB24s32s28s')   # 96 bytes (word aligned)
 REQUIRED = 1
 
 # Readable at the start of the resident tail (right after the stock image), so a
@@ -67,6 +71,50 @@ class CardEdit:
 
 
 @dataclass
+class ModMeta:
+    mod_id: str
+    version: int = 0x0100   # (major << 8) | minor
+    min_core_api: int = 1
+    priority: int = 50
+    flags: int = 0
+    name: str = ''
+    author: str = ''
+
+
+def _pad_cstr(text, width):
+    raw = (text or '').encode('utf-8')
+    if len(raw) >= width:
+        raw = raw[:width - 1]
+    return raw + bytes(width - len(raw))
+
+
+def _unpad_cstr(raw):
+    return raw.split(b'\0', 1)[0].decode('utf-8', 'replace')
+
+
+def pack_meta(meta):
+    """Pack a ModMeta into the 96-byte SECTION_META payload (matches sdk/include/wl_types.h)."""
+    return META_STRUCT.pack(
+        META_MAGIC, META_VERSION, meta.version & 0xFFFF, meta.min_core_api & 0xFFFF,
+        meta.priority & 0xFF, meta.flags & 0xFF,
+        _pad_cstr(meta.mod_id, 24), _pad_cstr(meta.name, 32), _pad_cstr(meta.author, 28),
+    )
+
+
+def parse_meta(payload):
+    """Decode a 96-byte SECTION_META payload into a ModMeta."""
+    if len(payload) != META_STRUCT.size:
+        raise ValueError(f'Bad SECTION_META size: {len(payload)} (expected {META_STRUCT.size})')
+    magic, ver, mod_ver, min_api, prio, flags, mod_id, name, author = META_STRUCT.unpack(payload)
+    if magic != META_MAGIC or ver != META_VERSION:
+        raise ValueError('Bad SECTION_META header')
+    return ModMeta(
+        mod_id=_unpad_cstr(mod_id), version=mod_ver, min_core_api=min_api,
+        priority=prio, flags=flags, name=_unpad_cstr(name), author=_unpad_cstr(author),
+    )
+
+
+@dataclass
 class CardPatch:
     resident_id: int
     tail: bytes
@@ -75,6 +123,7 @@ class CardPatch:
     init: list = field(default_factory=list)     # tail offsets of load-time functions
     link_base: int = LINK_BASE
     extra: list = field(default_factory=list)    # (type, flags, payload) sections loaders may not know
+    meta: ModMeta = None                         # optional SECTION_META (type 5, flags 0)
 
 
 @dataclass
@@ -269,13 +318,14 @@ def _check_capabilities(plan, resident):
 # --- card patch ---------------------------------------------------------------
 
 def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_banner=True, banner_debug=False,
-               ptp_xfer=False, universal=False):
+               ptp_xfer=False, universal=False, core_api=False):
     """Link the preset at LINK_BASE, derive relocations, check them at a third base."""
     links = {}
     for base in (LINK_BASE,) + CHECK_BASES:
         plan, report = build(source, preset, card=True, tail_base=base, resident=resident.symbols,
                              menu_tab=menu_tab, build_tag=build_tag, resident_id=resident.identity,
-                             ready_banner=ready_banner, banner_debug=banner_debug, ptp_xfer=ptp_xfer)
+                             ready_banner=ready_banner, banner_debug=banner_debug, ptp_xfer=ptp_xfer,
+                             core_api=core_api)
         links[base] = plan
     first, second, third = (links[b] for b in (LINK_BASE,) + CHECK_BASES)
     _check_capabilities(first, resident)
@@ -364,6 +414,8 @@ def pack(patch):
     body = _section(TAIL, patch.tail) + _section(RELOCS, _reloc_words(patch.relocs)) + _section(EDITS, bytes(edits))
     if patch.init:
         body += _section(INIT, _words(patch.init))
+    if patch.meta is not None:
+        body += _section(META, pack_meta(patch.meta), flags=0)
     for kind, flags, payload in patch.extra:
         body += _section(kind, payload, flags)
     return HEADER.pack(MAGIC, FORMAT, patch.resident_id, patch.link_base, len(body), binascii.crc32(body)) + body
@@ -398,7 +450,7 @@ def _edits(payload, base):
     return edits
 
 
-def parse(blob, known=card_loader.SECTIONS):
+def parse(blob, known=card_loader.SECTIONS + (META,)):
     """Read a patch the way a loader that knows `known` section types would."""
     if len(blob) < HEADER.size:
         raise ValueError('Truncated card patch')
@@ -430,6 +482,8 @@ def parse(blob, known=card_loader.SECTIONS):
             patch.init = list(struct.unpack(f'<{len(payload) // 4}I', payload))
             if any(o % 2 or o >= len(patch.tail) for o in patch.init):
                 raise ValueError('Bad load-time function offset')
+        elif kind == META and kind in known:
+            patch.meta = parse_meta(payload)
         elif kind == TAIL or flags & REQUIRED:
             raise ValueError(f'Section {kind} needs a newer resident loader')
         else:

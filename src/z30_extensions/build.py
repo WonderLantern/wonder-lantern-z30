@@ -60,7 +60,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           evr_hook=False, imu_hook=False, face_hook=False, dsp_hook=False, tail_base=None, card=False, resident=None,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
-          trkui_hook=False, prune_languages=None):
+          trkui_hook=False, prune_languages=None, core_api=False):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -139,6 +139,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         prune_langs.add(plan)
     # The overlay draw hook (ready_banner, 0x103BC4D0) calls plan.overlay_draw_extras.
     plan.overlay_available = bool((card and ready_banner) or ready_banner == 'qemu-test')
+    if card and core_api:
+        from .features.card import core_api as core_api_mod
+        core_api_mod.prepare(plan)
     if 'gyro-evr' in features:
         # The SD host (research builds) drives the built-in copy from its Run row.
         from .features.gyro.evr import layout
@@ -278,6 +281,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # Card builds: a check badge on the live view after loading.
         from .features.card.ready_banner import add
         add(plan, len(features), qemu_test=not card, debug=getattr(plan, 'banner_debug', None))
+    if card and core_api:
+        from .features.card import core_api as core_api_mod
+        core_api_mod.finish(plan)
     if ptp_read:
         # Research only: read-only USB PTP 0x9FF1 ReadMemory for live readouts.
         from .features.research.ptp_read import add

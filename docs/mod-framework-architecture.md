@@ -1,0 +1,258 @@
+# Wonder Lantern 跨机型 Mod 框架实现架构与移植指南（Z30 / Zfc / Z50）
+
+> 本文档完整描述基于 **Loader v2.4 + Core API v1 + 统一 C Mod SDK** 的三层扩展架构，并给出将其移植到 **Nikon Zfc / Z50**（及同代 EXPEED 6 机身）以实现 **Mod 跨设备代码复用（乃至 `.PAT` 二进制通用）** 的完整技术规范。
+
+---
+
+## 1. 总体三层架构与跨机型复用边界
+
+核心设计思想：**将「机身固件地址差异」完全封锁在 Layer 0 与 Layer 1，让 Layer 2 的 Mod 业务代码与具体机身、固件版本彻底解耦。**
+
+```mermaid
+flowchart TD
+    subgraph L0["Layer 0: 常驻固件底座 EG*.BIN (每机型适配一次，极少更新)"]
+        L0A["Boot Loader (IMU 延迟触发 + WL.SKIP 安全模式)"]
+        L0B["INFO 服务表 (ABI v2, 14 words)"]
+        L0C["常驻 USB PTP 救砖/调试 (WL.DEV 门控)"]
+        L0D["开机早期底座 (字体 / 语言解锁)"]
+    end
+
+    subgraph L1["Layer 1: 卡上核心运行时 Z30/WL.PATCH (机身 HAL + Core API)"]
+        L1A["Mod 加载器 (读取 MODS/MODS.LST -> INFO->load_file)"]
+        L1B["wl_core_api_t 导出表 (发布于 debug_state + 0x64)"]
+        L1C["统一事件总线: tick_bus / overlay_bus / jpeg_pre_bus"]
+        L1D["共享服务: WL.CFG 配置 / 图像池租约 / 动态菜单"]
+    end
+
+    subgraph L2["Layer 2: 跨机型原子 Mod (Z30/MODS/*.PAT, 100% 共享)"]
+        M1["sdk/include/wl_sdk.h + wl_entry.c (统一 C SDK)"]
+        M2["功能 Mod 源码 (demo / lut / grain / birdeye ...)"]
+        M3["tools/build_mod.py (arm-none-eabi-gcc -> 通用 .PAT)"]
+    end
+
+    L0 -->|"传入 INFO*"| L1
+    L1 -->|"循环调用 INFO->load_file()"| L2
+    L2 -->|"通过 info->debug_cell + 0x64 发现 wl_core_api_t*"| L1
+```
+
+### 跨机型代码复用矩阵
+
+| 层级 | 代码位置 | 跨 Z30 / Zfc / Z50 复用率 | 说明 |
+| :--- | :--- | :---: | :--- |
+| **二进制封装 & 重定位器** | `src/.../card.py`、`tools/build_mod.py` | **100%** | 文件格式 `WLCP`、三基址 `ABS32/MOVT` 算法完全机型无关 |
+| **统一 C Mod SDK** | `sdk/include/*`、`sdk/linker/wl_mod.ld`、`sdk/runtime/wl_entry.c` | **100%** | 零硬编码机身地址，全部通过 `INFO` 与 `CORE_API` 发现 |
+| **所有业务 Mod（`.c` / `.PAT`）** | `mods/*` | **100%** | 只依赖 `wl_core_api_t` 与 `wl_lookup_symbol()`，不直接写死 ROM/RAM 地址 |
+| **Core API 运行时逻辑** | `features/card/core_api.py` | **~95%** | 总线分发、`MODS.LST` 解析完全共享，仅底层挂点地址由 `platform/<body >.py` 注入 |
+| **常驻 Loader & USB 救砖** | `features/card/loader.py`、`debug_ptp.py` | **~90%** | 逻辑完全共享，仅需替换各机型的 BSP 地址表（约 20 个原厂符号） |
+
+---
+
+## 2. 二进制文件格式规范（`WLCP` Format 2）
+
+所有卡上核心包（`WL.PATCH`）与原子模块（`MODS/*.PAT`）均使用同一套 `WLCP` Format 2 容器：
+
+### 2.1 文件头（24 字节，小端）
+```c
+struct wlcp_header {
+    char     magic[4];      // "WLCP" (0x50434C57)
+    uint32_t format;        // 2
+    uint32_t resident_id;   // 0 = 通用包 (任何 v2.4+ 常驻底座均可加载); 非 0 = 绑定特定常驻 CRC32
+    uint32_t link_base;     // 64 KiB 对齐链接基址，默认 0x20000000
+    uint32_t body_bytes;    // 后续所有 Section 的总字节数 (4 字节对齐, <= 8 MiB)
+    uint32_t body_crc32;    // body 的标准 IEEE CRC-32 (poly 0xEDB88320)
+};
+```
+
+### 2.2 Section 帧结构（8 字节头 + 4 字节对齐负载）
+```c
+struct wlcp_section {
+    uint16_t type;          // 1=TAIL, 2=RELOCS, 3=EDITS, 4=INIT, 5=META
+    uint16_t flags;         // bit0=1 表示 REQUIRED (不认识则拒载); 0 表示可选 (旧 Loader 自动跳过)
+    uint32_t length;        // payload 字节数 (必须为 4 的倍数)
+    uint8_t  payload[length];
+};
+```
+- **Section 1 (`TAIL`, REQUIRED)**：必须位于第一个 Section。加载器为其分配 64 KiB 对齐的常驻堆内存并拷入；其余 Section 仅读入临时缓冲并在加载完成后立即 `POOL_FREE` 释放。
+- **Section 2 (`RELOCS`, REQUIRED)**：`uint32_t` 数组，每项 `(kind << 28) | offset`：
+  - `kind = 0` (`ABS32`)：将 `*(uint32_t *)(tail + offset)` 加上 `delta = actual_base - link_base`。
+  - `kind = 1` (`MOVT`)：将 Thumb-2 `MOVT` 指令的 16 位立即数加上 `(delta >> 16)`。因为 `actual_base` 与 `link_base` 均按 64 KiB 对齐，所有 `MOVW` 低 16 位永远不变。
+- **Section 3 (`EDITS`, REQUIRED)**：静态内存/代码补丁表（含 `expected` 字节校验，校验不通过则整包拒载、零写入）。纯 SDK Mod 通常为 0 条 `EDITS`，全部通过 `CORE_API` 注册回调。
+- **Section 4 (`INIT`, REQUIRED)**：`uint32_t` 偏移数组，加载器在完成重定位、Cache 同步与 `EDITS` 写入后，依次以 Thumb 模式调用 `(tail_base + offset) | 1`，传入 `(info, tail_base, tail_size)`，返回 `1` 表示成功。
+- **Section 5 (`META`, flags = 0, 可选)**：96 字节自描述 Mod 元数据（`WLMD`），对旧 Loader 完全透明，供 PC 工具与相机内 Mod 管理页读取：
+
+```c
+// sdk/include/wl_types.h (严格 96 字节, packed)
+typedef struct __attribute__((packed)) wl_mod_meta {
+    char     magic[4];      // "WLMD"
+    uint16_t meta_version;  // 1
+    uint16_t version;       // (major << 8) | minor
+    uint16_t min_core_api;  // 最低要求的 wl_core_api_t.api_version
+    uint8_t  priority;      // 0..255 (越小越先执行, 默认 50)
+    uint8_t  flags;         // 保留, 0
+    char     mod_id[24];    // ASCII 唯一标识, 如 "wl.demo"
+    char     name[32];      // UTF-8 显示名称
+    char     author[28];    // UTF-8 作者
+} wl_mod_meta_t;
+```
+
+---
+
+## 3. 双层 ABI 契约规范（零硬编码地址机制）
+
+### 3.1 Layer 0 → Layer 1：`wl_loader_info_t`（ABI v2，14 words / 56 字节）
+
+常驻 Loader 在调用任意 `.PAT` 的 `INIT` 函数时，通过 `r0` 传入只读 `INFO` 表：
+
+| 偏移 | 字段 | 类型 | 说明 |
+| :---: | :--- | :--- | :--- |
+| `+0x00` | `abi` | `uint32_t` | `2` |
+| `+0x04` | `size` | `uint32_t` | `56` |
+| `+0x08` | `sync` | `int (*)(uint32_t addr, uint32_t len)` | 清理 D-Cache 并失效 I-Cache/BTB |
+| `+0x0C` | `cell_addr` | `uint32_t` | 常驻 Loader 状态字地址（高 16 位为 `WL.PATCH` 基址） |
+| `+0x10` | `pool_alloc` | `void *(*)(uint32_t size, uint32_t flags)` | 系统堆分配 |
+| `+0x14` | `pool_free` | `int (*)(void *ptr)` | 系统堆释放 |
+| `+0x18` | `version_code` | `uint32_t` | 如 `0x0204`（v2.4） |
+| `+0x1C` | `resident_id` | `uint32_t` | 当前常驻固件 CRC32 |
+| `+0x20` | `cjk_font_table` | `uint32_t` | 常驻统一字体表地址 |
+| `+0x24` | `crc32` | `uint32_t (*)(const void *, uint32_t)` | 复用常驻 CRC32 表 |
+| `+0x28` | `apply_edits` | `int (*)(const void *recs, uint32_t n, uint32_t delta)` | SMP 停核安全热修补函数 |
+| `+0x2C` | `load_file` | `int (*)(const char *path, uint32_t diag[4])` | **核心递归加载原语（完全可重入、纯栈状态）** |
+| `+0x30` | `symbols` | `const wl_sym_table_t *` | 常驻资产符号表（FNV-1a 32-bit hash → addr, size） |
+| `+0x34` | `debug_cell_addr` | `uint32_t` | 指向 104 字节共享状态块指针的 RAM 锚点（`+0x60` PTP 扩展，`+0x64` Core API 指针） |
+
+### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v1，12 words / 48 字节）
+
+`WL.PATCH` 初始化时将 `wl_core_api_t *` 写入 `*(uint32_t *)(*(uint32_t *)info->debug_cell_addr + 0x64)`。
+所有 C Mod 的启动桩 `sdk/runtime/wl_entry.c` 均通过这条链自动发现 `api`，**Mod 二进制内不硬编码任何机身 RAM 地址**。
+
+| 偏移 | 字段 | 说明 |
+| :---: | :--- | :--- |
+| `+0x00` | `magic` | `0x50414C57` (`"WLAP"`) |
+| `+0x04` | `api_version` | 当前为 `1`（后续版本递增且严格向后兼容，只在尾部追加字段） |
+| `+0x08` | `size` | `sizeof(wl_core_api_t)` = `48` |
+| `+0x0C` | `loader_info` | 透传 `const wl_loader_info_t *` |
+| `+0x10` | `cfg_read` | `int (*)(uint32_t tag, uint32_t out4[4])` — 读写共享 `WL.CFG` |
+| `+0x14` | `cfg_write` | `int (*)(uint32_t tag, const uint32_t in4[4])` |
+| `+0x18` | `register_tick` | `int (*)(uint32_t period_ms, wl_tick_fn_t fn, void *ctx)` — 周期节拍总线（最多 16 槽） |
+| `+0x1C` | `register_overlay` | `int (*)(uint32_t priority, wl_overlay_fn_t fn, void *ctx)` — 取景绘制总线（按优先级升序，最多 16 槽） |
+| `+0x20` | `ptp_register` | 预留（Phase 2 接入 `debug_ptp + 0x60`） |
+| `+0x24` | `mod_count` | 已成功加载的 Mod 计数 |
+| `+0x28` | `core_flags` | 能力位图：`bit0=CFG`, `bit1=TICK_BUS`, `bit2=OVERLAY`, `bit3=PTP_EXT` |
+| `+0x2C` | `reserved` | `0` |
+
+### 3.3 迈向「单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃」的演进约束
+目前 Phase 1 已实现 **C 源码 100% 跨机型复用**。若要进一步实现**同一份 `.PAT` 二进制文件不经重编直接拷到 Z30 / Zfc / Z50 运行**，只需遵守两条规则：
+1. **不直接包含 `wl_camera.h` 里的固定机身地址**：在 `CORE_API` v2 中将相机状态读取封装为函数指针（如 `api->get_ms()`、`api->get_liveview_state()`、`api->draw_rect()`、`api->draw_image()`）。
+2. **所有共享资源/固件资产均通过 `wl_lookup_symbol(api, "...")` 或 `CORE_API` 获取**，不在 Mod 中包含静态 `EDITS`。
+
+---
+
+## 4. 统一 C Mod SDK 与三基址编译链
+
+### 4.1 关键设计细节
+- **编译参数**：`arm-none-eabi-gcc -mthumb -mcpu=cortex-a7 -Os -ffreestanding -fno-builtin -fno-common -fomit-frame-pointer -ffunction-sections -fdata-sections`
+- **入口固定在偏移 0**：`sdk/linker/wl_mod.ld` 将 `KEEP(*(.text.wl_entry))` 固定在段首，因此 `INIT` 偏移永远是 `0`。
+- **`.bss` 折叠进 `TAIL`**：链接脚本将 `*(.bss .bss.* COMMON)` 放入 `.data`（`PROGBITS`），使扁平 `.bin` 自动携带零初始化静态变量空间，机内无需额外清零逻辑或二次分配。
+- **三基址重定位验证**：`tools/build_mod.py` 将同一组 `.o` 分别链接到 `0x20000000`、`0x31230000`、`0x42460000`：
+  1. 对比基址 0 与基址 1，提取全部 `ABS32` 与 `MOVT` 重定位表；
+  2. 用重定位表把基址 0 搬移到基址 2，要求与独立链接的基址 2 **逐字节完全一致**（否则编译失败），从源头杜绝漏重定位。
+
+### 4.2 Mod 启动与故障隔离流程
+1. 开机后约 0.5 s，常驻 Loader 加载 `A:\Z30\WL.PATCH`（在 Zfc/Z50 上可统一使用 `A:\WL\WL.PATCH` 或按机身目录约定）。
+2. `WL.PATCH` 的 `core_api_init()` 分配/复用 `debug_state`，写入 `api_table` 指针至 `+0x64`。
+3. `load_mods()` 打开 `MODS\MODS.LST`（纯 ASCII 文本，每行一个 `.PAT` 文件名，支持 `#` / `;` 注释与空行），逐行调用 `info->load_file()`。
+4. **故障隔离**：单个 `.PAT` 缺失、CRC 错误、ABI 版本不匹配或 `wl_mod_init()` 返回 `0`，只跳过该 Mod，不影响后续 Mod 与相机正常启动。
+
+---
+
+## 5. 移植到 Nikon Zfc / Z50 的完整 BSP 适配清单
+
+Z30、Zfc、Z50 同属 **EXPEED 6（双核 ARM Cortex-A7，Thumb-2 + ARM 混合）** 平台，RT-OS、文件系统对象、SMP IPI、图形渲染器与内存布局高度相似。移植到一台新机身（如 Zfc 1.70 或 Z50 2.51），只需完成以下 **BSP 配置文件**（建议独立为 `platform/zfc_xxx.py` / `platform/z50_xxx.py`）：
+
+### 5.1 Layer 0（常驻 Loader）必需符号清单（共 ~20 项）
+
+| 类别 | 符号 / 参数 | Z30 C 1.20 参考值 | 在新机身固件中的定位方法 |
+| :--- | :--- | :--- | :--- |
+| **内存映射** | `BASE`、`CODE_LO..CODE_HI` | `0x10020000..0x10700000` | 检查启动 Scatter 表与 DRAM 镜像区 |
+| **可写别名** | `ALIAS`（DRAM 代码写窗口） | `0xCC400000 - 0x10000000` | 查 MMU 页表（L1 section 表）中映射同一物理 DRAM 的可写 RW 别名 |
+| **主内存区** | `RAM_LO..RAM_HI` | `0xC1800000..0xC7A00000` | 查 Scatter 目标段与堆区边界 |
+| **空闲锚点** | `CELL`、`DEBUG_STATE_CELL` | `0xC1832D30`、`0xC1832D40` | 找未使用的静态零初始化 RAM 字（如菜单 page-0 空记录） |
+| **IMU 触发点** | `IMU_SITE`、`ACCEL_READ`、`SUCCESS`、`FAILURE` | `0x1021C360` | 搜索加速度计轮询循环（约 50 ms 周期，失败跳转停机分支） |
+| **UI 就绪标志** | `UI_SERVICE_PHASE` | `0xC181F6FC` | 查开机早期 0 → liveview 后 1/2 的状态字节 |
+| **标准库** | `MEMSET`、`MEMCPY` | `0x10199C40`、`0x10199BDC` | 字符串/初始化调用交叉引用 |
+| **文件 I/O** | `SET_PATH`、`OPEN`、`READ`、`CLOSE`、`FD_CLOSE`、`FD_WRITE`、`SUCCESS` | `0x1033829E` 等 | 搜索 `"A:\\"` 路径字符串交叉引用 |
+| **堆管理** | `POOL_ALLOC`、`POOL_FREE` | `0x10211F4C`、`0x10211F5E` | 查带 2 参数 `(size, flags)` 的主堆分配器 |
+| **SMP 停核** | `SMP_REGISTRY`、`CPU_COUNT`、`IPI_SLOT`、`IPI_HANDLER`、`IPI_LOCK/UNLOCK/CALL/WAIT_DONE` | `0x10051978` 等 | 搜索 SGI/IPI 分发器（`mcr p15` / GIC ICDI 操作附近） |
+
+### 5.2 Layer 1（`WL.PATCH` Core API）必需挂点清单
+
+| 总线 / 服务 | Z30 C 1.20 参考挂点 | 作用 |
+| :--- | :--- | :--- |
+| **`tick_bus`** | `0x1021C360`（复用 `IMU_SITE`） | 接管 50 ms 周期回调，分发 `register_tick()` |
+| **`overlay_bus`** | `0x103BC4D0`（OSD 图像渲染调用点） | 在 liveview OSD 绘制后分发 `register_overlay()` |
+| **`WL.CFG` 存储** | `CACHE_CLEAN_INVALIDATE` (`0x10204B7C`) + 文件 I/O | 统一 24 字节键值配置读写 |
+| **`jpeg_pre_bus`（Phase 3）** | `0x10096EE6` | 拍照 JPEG 编码前 YUV/RGB 像素管线 |
+| **`pool_lease`（Phase 3）** | `0x100CC512` / `0x100CC710` | 845 MiB 图像池借用与模式切换回收 |
+
+### 5.3 推荐的多机型仓库结构
+当同时维护 Z30 / Zfc / Z50 时，建议采用「**单内核 + 多 BSP + 共享 SDK/Mods**」结构：
+
+```text
+wonder-lantern/
+  platform/
+    base.py            # CameraProfile 数据类（定义上述全部 BSP 符号接口）
+    z30_120.py         # Nikon Z30 C 1.20 profile
+    zfc_170.py         # Nikon Zfc profile
+    z50_251.py         # Nikon Z50 profile
+  core/
+    card.py            # WLCP Format 2 打包/解析/三基址重定位 (100% 共享)
+    loader.py          # 常驻 Loader v2.4 生成器 (按 CameraProfile 参数化)
+    core_api.py        # Core API 总线 + MODS.LST 加载器 (按 CameraProfile 参数化)
+  sdk/                 # 100% 跨机型共享 C Mod SDK
+    include/wl_sdk.h
+    linker/wl_mod.ld
+    runtime/wl_entry.c
+  mods/                # 100% 跨机型共享的原子 Mod C 源码
+    demo/
+    m900/
+    birdeye/
+  tools/
+    build_mod.py       # 统一编译工具 (100% 共享)
+  tests/
+    test_mod_sdk.py    # Unicorn 全自动端到端仿真验证 (可针对每个 profile 运行)
+```
+
+---
+
+## 6. 验证标准（Unicorn 端到端回归）
+
+任何新机型移植完成后，只需把新机型的 `CameraProfile` 接入 `tests/test_mod_sdk.py`，在 PC 上 5 秒内即可离线验证以下全部关键路径（无需先冒风险刷真机）：
+1. 常驻 Loader v2.4 在 Unicorn 中正确触发并加载 `WL.PATCH`（含 CRC32、三基址重定位、SMP 停核同步、临时缓冲释放）；
+2. `WL.PATCH` 正确发布 `wl_core_api_t` 到 `debug_state + 0x64`；
+3. `WL.PATCH` 正确解析 `MODS.LST`，加载多个由 `arm-none-eabi-gcc` 编译的独立 `.PAT` 并验证故障隔离；
+4. Mod 成功通过 `wl_lookup_symbol()` 发现常驻资产；
+5. `tick_bus` 按设定周期分频触发，`overlay_bus` 严格按优先级升序执行。
+
+---
+
+## 7. 安全与演进规范（后续阶段设计约束）
+
+为兼顾 EXPEED 6（Z30 / Zfc / Z50）的轻量同步特性与长期多机身稳定性，后续 Phase 2–4 遵循以下工程规范（全部在现有 Loader v2.4 上纯靠卡侧实现，无需重刷常驻固件）：
+
+1. **自动防死机循环保护（Crash-Loop Guard）**
+   - `core_api_init()` 在加载 `MODS.LST` 前写入临时启动标记（如 `Z30/MODS/.BOOTING`），所有 Mod 初始化完成并稳定运行数秒后自动清除；
+   - 若上次开机因某个 Mod 异常死机或扣电池导致标记残留，下次开机自动跳过 `MODS/`，直接安全启动，减少手动放置 `WL.SKIP` 的频率。
+2. **能力位图预检（`required_caps`）与严格拒载原则**
+   - Mod 在 `wl_mod_meta_t` 中声明依赖的 `core_flags` 能力位图（如 `WL_CORE_FLAG_OVERLAY`、`WL_CORE_FLAG_CFG`、`JPEG_PRE` 等）；
+   - 加载器在调用 `wl_mod_init()` 前自动比对当前机身能力，缺能力直接跳过并记录原因；**不支持的能力必须明确返回失败或置 `NULL`，绝不提供返回成功的空函数（no-op）敷衍**。
+3. **声明式菜单控件模型（Phase 4）**
+   - Mod 不直接向原厂菜单/触控对象注册裸函数指针，而是向 Core 提交声明式控件表（`PAGE` / `ACTION` / `SWITCH` / `CHOICE`）与局部 ID；
+   - 由各机型的 Core 统一负责原生菜单槽位分配、绘制与输入路由，使同一份 Mod 菜单代码在 Z30 / Zfc / Z50 上 100% 复用。
+4. **命名服务绑定与单 `.PAT` 二进制通吃**
+   - 在 `CORE_API` v2 中将相机只读状态查询（时间戳、LiveView 状态、OSD 基础绘制）封装进函数表，彻底移除 Mod 中对 `wl_camera.h` 固定地址的依赖，使**同一份 `.PAT` 二进制文件无需重编即可跨 Z30 / Zfc / Z50 运行**。
+5. **资源所有权（Owner）与保守回收原则**
+   - 所有回调槽、图像池租约（`pool_lease`）与配置项均绑定所属 `mod_id`；
+   - 若无法证明原厂固件或 DMA 已完全停止引用某回调或缓冲区，宁可保留到关机重启，绝不贸然释放。
+6. **独立反向还原校验（多机型移植 CI）**
+   - 新机型（Zfc / Z50）构建完成后运行独立校验器：将所有声明的 `Edit` 反向撤销必须能**逐字节还原出原厂固件**，杜绝未声明的意外改写。
+
