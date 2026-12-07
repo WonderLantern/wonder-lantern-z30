@@ -126,6 +126,8 @@ class FullBuildAndEmulationTest(unittest.TestCase):
         u.mem_map(VRAM, 0x200000)
         u.mem_map(MMIO, 0x1000)
         u.mem_map(CLOCK_PAGE, 0x1000)
+        u.mem_map(pl.VG_UI_PHASE & ~0xFFF, 0x1000)
+        u.mem_write(pl.VG_UI_PHASE, bytes([1]))
         u.mem_map(STUB_PAGE, 0x1000)
         u.mem_map(CACHE_PAGE, 0x1000)
         u.mem_map(0x80000000, 0x4000)
@@ -200,8 +202,9 @@ class FullBuildAndEmulationTest(unittest.TestCase):
         tail_end = (BASE + len(img) + 0xFFF) & ~0xFFF
         u.mem_map(tail_map, max(0x80000, tail_end - tail_map))
         u.mem_write(tail_map, img[tail_map - BASE:])
-        for page in (0x10199000, 0x10477000, 0x1050A000, 0xC1808000, 0xC1829000, 0xC182D000, 0xC1832000):
+        for page in (0x10199000, 0x10477000, 0x1050A000, 0xC1808000, 0xC181F000, 0xC1829000, 0xC182D000, 0xC1832000):
             u.mem_map(page, 0x1000)
+        u.mem_write(ip.UI_SERVICE_PHASE, bytes([1]))
         u.mem_map(0x80000000, 0x4000)
         u.mem_map(0x90000000, 0x80000)
         u.mem_write(fw_anchor, struct.pack('<I', 0x90000000))

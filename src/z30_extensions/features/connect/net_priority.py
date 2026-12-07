@@ -27,6 +27,7 @@ from . import net_priority_ui as ui
 TABLE = 0x1206AC78
 ENTRY = 0x1C
 MS_CLOCK = 0xC18EB098
+UI_SERVICE_PHASE = 0xC181F6FC
 START_MS = 10000
 WINDOW_SHIFT = 11                            # one apply per 2.048 s window
 # name: (stock, High, Aggressive); the payload's table (net_priority.c) must match
@@ -56,6 +57,8 @@ def tick_source(choice, get, payload):
     Default never applied -> mark only; another level -> apply (High / Aggressive every window)."""
     return f'''
         push {{r4, r5, r6, lr}};
+        {c('r0', UI_SERVICE_PHASE)} ldrb r0, [r0]; cmp r0, #1; beq np_ph_ok; cmp r0, #2; bne done;
+        np_ph_ok:
         {c('r0', MS_CLOCK)} ldr r6, [r0];
         {c('r1', START_MS)} cmp r6, r1; blo done;
         lsrs r6, r6, #{WINDOW_SHIFT};
@@ -85,18 +88,17 @@ def add(plan):
         raise ValueError('Network priority payload is truncated')
     plan.alloc(bytes(-plan.address % 8))
     payload = plan.alloc(code)
-    tick = plan.alloc(bytes(128))
-    plan.put(tick, assemble(tick_source(choice, get, payload), tick, 128))
+    tick = plan.alloc(bytes(160))
+    plan.put(tick, assemble(tick_source(choice, get, payload), tick, 160))
     if getattr(plan, 'card', False):
-        # Card builds: ensure & apply at card load time (IMU task), and also re-check every 2 s
-        # window from overlay_draw_extras if available (never touches SD once state exists).
-        start = plan.alloc(bytes(48))
+        # Card builds: ensure & restore settings at card load time (IMU task), and let tick
+        # apply np_apply() after START_MS (10 s) so we never run 512x td_ref_dsname during cold boot.
+        start = plan.alloc(bytes(32))
         plan.put(start, assemble(f'''
             push {{r4, lr}};
-            {n(choice)} cmp r0, #0; beq np_done;
-            {n(payload)}
-            np_done: movs r0, #1; pop {{r4, pc}};
-        ''', start, 48))
+            {n(choice)}
+            movs r0, #1; pop {{r4, pc}};
+        ''', start, 32))
         plan.on_load(start)
         if getattr(plan, 'overlay_available', False):
             plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [tick]

@@ -88,6 +88,7 @@ class BootPreviewTest(unittest.TestCase):
         uc.mem_write(OFF_STR, b'OFF\0')
         uc.mem_write(EMPTY_STR, b'(Empty)\0')
         uc.mem_write(STATE, struct.pack('<I', slot))
+        uc.mem_write(pl.VG_UI_PHASE, bytes([1]))   # live view active (UI_SERVICE_PHASE = 1)
         calls, opened = [], {}
 
         def ret(value):
@@ -201,6 +202,19 @@ class BootPreviewTest(unittest.TestCase):
             ('sleep', 20),
             ('set', pl.PICTURE_CONTROL_KEY, 1),
         ])
+        # Inside i-menu (VG_VIEW_KIND == 3) or standby (VG_UI_PHASE == 0): plut_apply_preview
+        # bumps SNAP_GEN without calling PROP_SET(0x0526) or RTOS_SLEEP (prevents UI deadlock).
+        for view, phase in ((3, 1), (0, 0)):
+            calls.clear()
+            uc.mem_write(pl.VG_VIEW_KIND, bytes([view]))
+            uc.mem_write(pl.VG_UI_PHASE, bytes([phase]))
+            gen_before = struct.unpack('<I', uc.mem_read(STOCK_SNAP + pl.SNAP_GEN, 4))[0]
+            self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 1), 1)
+            gen_after = struct.unpack('<I', uc.mem_read(STOCK_SNAP + pl.SNAP_GEN, 4))[0]
+            self.assertEqual(gen_after, gen_before + 1)
+            self.assertEqual(calls, [], (view, phase))
+        uc.mem_write(pl.VG_VIEW_KIND, bytes([0]))
+        uc.mem_write(pl.VG_UI_PHASE, bytes([1]))
 
     def test_nothing_to_restore(self):
         empty = bytes(MIPU_BLOCK_BYTES)

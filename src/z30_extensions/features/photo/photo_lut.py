@@ -309,6 +309,8 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         f'cmp r4,#{POP_DONE};bne pop_go;'
         f'{c("r0", popup_state)}{c("r1", MS_CLOCK)}ldr r1,[r1];str r1,[r0,#4];b pop_out;'
         'pop_go:'
+        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq pop_ph_ok;cmp r0,#2;bne pop_out;'
+        'pop_ph_ok:'
         f'{c("r0", LCD_OVERLAY_EN)}ldr r1,[r0];tst r1,#1;beq pop_out;'
         f'{c("r0", LCD_COLOR_STRIDE)}ldr r1,[r0];cmp r1,#0x5a0;bne pop_out;'
         f'{c("r0", LCD_ALPHA_STRIDE)}ldr r1,[r0];cmp r1,#0x2d0;bne pop_out;'
@@ -856,12 +858,14 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
     flash_boot = '' if is_card else (
         f'ldr r0,[r4,#8];cmp r0,#0;bne ht_done;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];{c("r1", BOOT_LOAD_AFTER_MS)}cmp r0,r1;blo ht_done;'
-        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#0;beq ht_done;'
-        'movs r0,#1;str r0,[r4,#8];dmb sy;'
+        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq ht_fb_ph;cmp r0,#2;bne ht_done;'
+        'ht_fb_ph:add r5,r4,#8;ldrex r0,[r5];cmp r0,#0;bne ht_fb_clrex;'
+        'movs r1,#1;strex r2,r1,[r5];cmp r2,#0;bne ht_done;dmb sy;'
         f'{n(ensure)}cmp r0,#0;beq ht_done;{n(plut_get)}cmp r0,#0;beq ht_done;'
         'mov r5,r0;ldr r1,[r5,#0];cmp r1,#0;beq ht_done;'
         f'cmp r1,#{LUT_SLOTS};bhi ht_done;'
         'mov r0,r5;bl plut_apply_preview;b ht_done;'
+        'ht_fb_clrex:clrex;b ht_done;'
     )
 
     return (
@@ -890,11 +894,18 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         'os_done:add sp,#24;pop {r4,pc};'
 
         # plut_scan_slots(r0=force) -> r0=found_count.
+        # Bit 1 of cache_addr[0] is an atomic CAS lock preventing concurrent DMA into hdr_buf.
         'plut_scan_slots:push {r4-r10,lr};sub sp,#16;'
         f'{c("r4", cache_addr)}'
+        'cmp r0,#0;bne sc_try_lock;'
+        'ldr r1,[r4,#0];tst r1,#1;beq sc_try_lock;'
+        'lsrs r0,r1,#8;b sc_ret;'
+        'sc_try_lock:ldrex r1,[r4];tst r1,#2;bne sc_busy;'
+        'orr r2,r1,#2;strex r3,r2,[r4];cmp r3,#0;bne sc_try_lock;dmb sy;'
         'cmp r0,#0;bne sc_start;'
-        'ldr r0,[r4,#0];tst r0,#1;beq sc_start;'
-        'lsrs r0,r0,#8;b sc_ret;'
+        'tst r1,#1;beq sc_start;'
+        'str r1,[r4];dmb sy;lsrs r0,r1,#8;b sc_ret;'
+        'sc_busy:clrex;ldr r0,[r4,#0];lsrs r0,r0,#8;b sc_ret;'
         'sc_start:movs r5,#1;movs r10,#0;'
         f'sc_loop:cmp r5,#{LUT_SLOTS};bhi sc_done;'
         f'subs r0,r5,#1;movw r1,#{CACHE_ENTRY_BYTES};mul r0,r0,r1;adds r0,#4;add r6,r4,r0;'
@@ -953,11 +964,13 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         'ap_cp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne ap_cp;'
         f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r8,#0];dmb sy;'
         'ap_clr_done:and r7,r7,#1;'
-        # Bump mipu_gen. When stock_snap already has valid TONE tables, wait up to 3x6ms for
-        # 60Hz live-view MIPU to apply it directly with zero Picture Control flash. Only nudge
-        # Picture Control (0x0526, 20ms gap) on cold boot or in a dead-static scene where
-        # MIPU_APPLY did not fire.
+        # Bump mipu_gen. Never sleep or call PROP_SET(0x0526) during standby/early boot
+        # (VG_UI_PHASE not in {1, 2}) or while inside the i-menu (VG_VIEW_KIND == 3, where
+        # calling PROP_SET from the UI task can re-enter/stall the i-menu; 60Hz LV MIPU picks
+        # up mipu_gen on the very next frame with zero stall).
         f'ap_refresh:{c("r4", stock_snap)}ldr r0,[r4,#{SNAP_GEN}];adds r0,#1;str r0,[r4,#{SNAP_GEN}];dmb sy;mov r5,r0;'
+        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq ap_ph_ok;cmp r0,#2;bne ap_ret;'
+        f'ap_ph_ok:{c("r0", VG_VIEW_KIND)}ldrb r0,[r0];cmp r0,#{IMENU_VIEW};beq ap_ret;'
         f'ldr r0,[r4,#{SNAP_FLAGS}];tst r0,#1;beq ap_nudge;'
         'movs r6,#3;'
         f'ap_wait:movs r0,#6;{n(RTOS_SLEEP)}'
@@ -1227,7 +1240,11 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
         'boot_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne boot_cp;'
         f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r2,#0];dmb sy;'
         f'{c("r4", stock_snap)}ldr r0,[r4,#{SNAP_GEN}];adds r0,#1;str r0,[r4,#{SNAP_GEN}];dmb sy;'
-        # Nudge stock Picture Control (0x0526) with 40ms gap so LV task polls the change.
+        # Only nudge Picture Control (0x0526) when stock TONE has not been snapped yet AND
+        # the camera is settled in live view (VG_UI_PHASE in {1, 2}, VG_VIEW_KIND == 0).
+        f'ldr r0,[r4,#{SNAP_FLAGS}];tst r0,#1;bne boot_done;'
+        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq boot_ph_ok;cmp r0,#2;bne boot_done;'
+        f'boot_ph_ok:{c("r0", VG_VIEW_KIND)}ldrb r0,[r0];cmp r0,#0;bne boot_done;'
         f'{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_GET)}mov r6,r0;'
         f'movs r1,#1;cmp r6,#1;it eq;moveq r1,#2;{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_SET)}'
         f'movs r0,#40;{n(RTOS_SLEEP)}'
@@ -1703,7 +1720,8 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
             early = ''
             if e == 'plut_hud_tick':
                 early = (f'{c("r0", MS_CLOCK)}ldr r0,[r0];{c("r1", BOOT_LOAD_AFTER_MS)}cmp r0,r1;blo g_{e}_no;'
-                         f'{n(ensure)}')
+                         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq g_{e}_ph;cmp r0,#2;bne g_{e}_no;'
+                         f'g_{e}_ph:{n(ensure)}')
             guards += (f'g_{e}:push {{r0-r5,r12,lr}};{n(get)}cmp r0,#0;bne g_{e}_go;{early}'
                        f'g_{e}_no:{n(get)}cmp r0,#0;bne g_{e}_go;pop {{r0-r5,r12,lr}};'
                        f'{nothing.get(e, "movs r0,#0;")}bx lr;'

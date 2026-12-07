@@ -201,7 +201,7 @@ LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LU
 # writer that photo_lut's preview hooks (0x100C93B6). It locks, and does nothing while the
 # live view is not running. A LUT changed from the i menu asks for the same refresh and then
 # the commit the loop does after it (0x1009DFBA).
-from .photo_lut import (ENTRY_NEXT, ENTRY_PICKER, ENTRY_PICKER_ON,   # noqa: E402  (latch: MIPU 0x1011C15A)
+from .photo_lut import (ENTRY_NAME, ENTRY_NEXT, ENTRY_PICKER, ENTRY_PICKER_ON,   # noqa: E402  (latch: MIPU 0x1011C15A)
                          LV_REFRESH, LV_SETTINGS, LV_COMMIT)
 # The LUT picker (photo_lut core, drawn by the overlay hook of card builds): OK on the LUT cell
 # opens it, left / right and the dials choose the previous / next LUT on the card (live preview),
@@ -295,14 +295,17 @@ SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
              imenu_up_stock=32, imenu_down_stock=32, imenu_up=384, imenu_down=384,
              imenu_f1_up=160, imenu_f1_down=160, imenu_choose=320,
              imenu_avail=128, imenu_avail_stock=32, imenu_left=320, imenu_right=320,
-             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=384,
-             imenu_badge_erase=256, imenu_badge_clear=192, imenu_strip_title=128,
-             imenu_strip_dispatch=1280, imenu_strip_dial_step=384,
-             imenu_strip_cb0=768, imenu_strip_cb1=512, imenu_strip_cb3=256, imenu_strip_cb4=192)
+             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=416,
+             imenu_badge_erase=256, imenu_badge_clear=224, imenu_strip_title=160,
+             imenu_plut_title=256,
+             imenu_strip_dispatch=1344, imenu_strip_dial_step=384,
+             imenu_strip_cb0=800, imenu_strip_cb1=512, imenu_strip_cb3=256, imenu_strip_cb4=192)
 # The page badge (card builds with the overlay hook): "1/2" / "2/2" right of the i-menu title
 # (title clear 88..632 x 228..272), drawn after the stock images while the photo grid shows.
 BADGE_X, BADGE_Y, BADGE_W, BADGE_H = 644, 234, 64, 32
 VIEW_KIND, TARGET, OSD_TARGET, MENU_VIEW = 0xC18292AC, 0xC1808758, 2, 3
+UI_SERVICE_PHASE = 0xC181F6FC
+PLUT_TITLE_SLOT = BLOCKS['plut_name'][0]        # high slot 287: dynamic LUT name in State-2 strip title
 VG_CLEAR = 0x1047797E
 # Graphics dispatcher CLEAR call: mov r0,sp; bl 0x1047797E; str r5,[r4,#0x18]
 CLEAR_SITE = (0x103BC194, bytes.fromhex('6846bbf0f2fba561'))
@@ -455,7 +458,7 @@ def add(plan):
     fn = lambda name: n(f[name] if name in f else state[name])
     back = lambda address: f'ldr.w pc,={address | 1};'
     framework = plan.features['menu_framework']['functions']
-    text, text_bind = (int(framework[k], 16) & ~1 for k in ('text', 'text_bind'))
+    text, text_ascii, text_bind = (int(framework[k], 16) & ~1 for k in ('text', 'text_ascii', 'text_bind'))
     present = set(plan.features['imenu_page2_state']['items'])
     items = [item for item in EXTENSIONS if item['key'] in present]
     resources = TextResources(plan)
@@ -917,7 +920,8 @@ def add(plan):
             add sp,#0x28;pop {{r4-r6,pc}};'''
         codes['imenu_badge'] = f'''push {{r4-r6,lr}};sub sp,#0x60;
             {c('r0',TARGET)}ldrb r0,[r0];cmp r0,#{OSD_TARGET};bne out;
-            {fn('imenu_state')}mov r4,r0;cmp r0,#0;beq out;
+            {c('r0',UI_SERVICE_PHASE)}ldrb r0,[r0];cmp r0,#1;beq bd_ph_ok;cmp r0,#2;bne out;
+            bd_ph_ok:{fn('imenu_state')}mov r4,r0;cmp r0,#0;beq out;
             {c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne hide;
             {c('r0',IMENU)}ldrh r0,[r0];cmp r0,#0;bne hide;
             {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;bne hide;
@@ -937,7 +941,8 @@ def add(plan):
         codes['imenu_badge_clear'] = f'''mov r0,sp;{n(VG_CLEAR)}
             push {{r0-r4,lr}};
             {c('r0',TARGET)}ldrb r0,[r0];cmp r0,#{OSD_TARGET};bne cl_out;
-            {fn('imenu_state')}mov r4,r0;cmp r0,#0;beq cl_out;
+            {c('r0',UI_SERVICE_PHASE)}ldrb r0,[r0];cmp r0,#1;beq cl_ph_ok;cmp r0,#2;bne cl_out;
+            cl_ph_ok:{fn('imenu_state')}mov r4,r0;cmp r0,#0;beq cl_out;
             ldr r0,[r4,#{BADGE}];cmp r0,#0;beq cl_out;
             {c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne cl_hide;
             {c('r0',IMENU)}ldrh r0,[r0];cmp r0,#0;bne cl_hide;
@@ -946,16 +951,45 @@ def add(plan):
             cl_out:pop {{r0-r4,lr}};
             str r5,[r4,#0x18];{back(CLEAR_SITE[0] + len(CLEAR_SITE[1]))}'''
         plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [f['imenu_badge']]
-    # imenu_strip_title(r0=slot): bind the State-2 dial-strip title widget to our own text slot.
+    # imenu_strip_title(r0=slot): bind the State-2 dial-strip title widget to our own text slot
+    # and mark its parent dirty so shrinking dynamic titles (e.g. LUT names) clear old pixels.
     codes['imenu_strip_title'] = f'''push {{r4-r6,lr}};mov r6,r0;
         {c('r4', IMENU)}ldr r5,[r4,#0x14];{n(STRIP_ORIENT)}cmp r0,#2;it eq;ldreq r5,[r4,#0x18];
         ldr r1,[r4,#0x10];cmp r1,#0;beq done;
         mov r0,r5;{n(FIND_CONTROL)}cmp r0,#0;beq done;
-        mov r1,r6;{n(text_bind)}
+        mov r4,r0;mov r1,r6;{n(text_bind)}
+        ldr r0,[r4,#0x48];cmp r0,#0;beq done;movs r1,#1;str r1,[r0,#0x44];
         done:pop {{r4-r6,pc}};'''
+    # imenu_plut_title(r0=slot): format "LUT: OFF" or "NN <custom LUT name>" into PLUT_TITLE_SLOT
+    # and bind the State-2 strip title widget to it so switching LUTs in the i-menu shows the name.
+    if 'plut' in by_key:
+        plut_fallback_slot = by_key['plut']['slot']
+        if plut_core_cell:
+            codes['imenu_plut_title'] = f'''push {{r4-r6,lr}};sub sp,#48;mov r4,r0;
+                {c('r5', plut_core_cell)}ldr r5,[r5];cmp r5,#0;beq pt_fb;
+                mov r0,sp;cmp r4,#0;bne pt_slot;
+                {c('r1', int.from_bytes(b'LUT:', 'little'))}str r1,[r0,#0];
+                {c('r1', int.from_bytes(b' OFF', 'little'))}str r1,[r0,#4];
+                movs r1,#0;strb r1,[r0,#8];b pt_put;
+                pt_slot:movs r1,#10;udiv r2,r4,r1;mls r3,r2,r1,r4;
+                adds r2,#48;strb r2,[r0,#0];adds r3,#48;strb r3,[r0,#1];
+                movs r1,#32;strb r1,[r0,#2];movs r1,#0;strb r1,[r0,#3];
+                mov r0,r4;add r12,r5,#{ENTRY_NAME + 1};blx r12;
+                add r1,sp,#3;movs r2,#0;
+                pt_cp:ldrb r3,[r0,r2];strb r3,[r1,r2];cmp r3,#0;beq pt_put;
+                adds r2,#1;cmp r2,#35;blo pt_cp;movs r3,#0;strb r3,[r1,r2];
+                pt_put:mov r0,sp;movw r1,#{PLUT_TITLE_SLOT};movs r2,#0;{n(text_ascii)}
+                movw r0,#{PLUT_TITLE_SLOT};{fn('imenu_strip_title')}b pt_done;
+                pt_fb:movs r0,#{plut_fallback_slot};{fn('imenu_strip_title')}
+                pt_done:add sp,#48;pop {{r4-r6,pc}};'''
+        else:
+            codes['imenu_plut_title'] = f'''push {{r4,lr}};movs r0,#{plut_fallback_slot};{fn('imenu_strip_title')}pop {{r4,pc}};'''
+    else:
+        codes['imenu_plut_title'] = 'bx lr;'
 
     # imenu_strip_dial_step(r0=kind, r1=action, r2=wrap_bot, r3=wrap_top, [sp]=steps_out) -> 1/0:
     # Called by stock 0x1042E234 via desc[5] during State-2 dial turns (0x45..0x48).
+    # Only dial actions 0x45..0x48 are stepped; action=0 (initial open via OK) must return 0.
     ds_cases = ''
     if 'aspect' in by_key:
         ds_cases += f"cmp r5,#{by_key['aspect']['code']};beq ds_ok;"
@@ -974,6 +1008,7 @@ def add(plan):
                      f"cmp r4,#0x45;beq ds_ok;cmp r4,#0x46;beq ds_ok;"
                      f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq ds_no;ldr r0,[r0];cmp r0,#0;bne ds_ok;b ds_no;ds_np:")
     codes['imenu_strip_dial_step'] = f'''push {{r4-r6,lr}};mov r4,r1;ldr r6,[sp,#16];movs r0,#0;str r0,[r6];
+        subs r0,r4,#0x45;cmp r0,#3;bhi ds_no;
         {fn('imenu_state')}cmp r0,#0;beq ds_no;ldr r5,[r0,#{STRIP_EXT}];
         {ds_cases}
         ds_no:movs r0,#0;pop {{r4-r6,pc}};
@@ -1005,11 +1040,12 @@ def add(plan):
                       f"ldr r1,[r5];cmp r1,#0;beq c0_out;"
                       f"ldr r1,[r5,#8];cmp r1,r4;beq c0_out;str r4,[r5,#8];dmb ish;{n(fns['soft']['soft_save'])}b c0_out;c0_ns:")
     if 'plut' in by_key:
-        # bot_idx 0..16 = LUT slot (OFF, 1..16). Refresh dim state so top strength row dims when OFF.
+        # bot_idx 0..16 = LUT slot (OFF, 1..16). Refresh dim state and update strip title with LUT name.
         cb0_cases += (f"cmp r6,#{by_key['plut']['code']};bne c0_np;"
                       f"cmp r4,#{LUT_SLOTS - 1};bhi c0_out;{n(fns['plut']['plut_get'])}cmp r0,#0;beq c0_out;"
                       f"ldr r1,[r0];cmp r1,r4;beq c0_out;"
-                      f"{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}{n(STRIP_REFRESH_DIM)}b c0_out;c0_np:")
+                      f"{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}{n(STRIP_REFRESH_DIM)}"
+                      f"mov r0,r4;{fn('imenu_plut_title')}b c0_out;c0_np:")
     codes['imenu_strip_cb0'] = f'''push {{r4-r6,lr}};mov r4,r0;
         {fn('imenu_state')}cmp r0,#0;beq c0_out;ldr r6,[r0,#{STRIP_EXT}];
         {cb0_cases}
@@ -1099,9 +1135,9 @@ def add(plan):
             movs r0,#3;{n(STRIP_SET_TYPE)}
             {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
             {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
-            movs r0,#0;str r0,[sp];movs r0,#6;movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
             {c('r0', STRIP_TOP)}movs r1,#6;movs r2,#3;movs r3,#1;{c('r8', b['top_ids'])}
             sd_gl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r3,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_gl;
+            movs r0,#0;str r0,[sp];movs r0,#6;movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
             movs r7,#{b['slot']};b sd_finish;sd_ng:'''
     if 'soft' in by_key:
         b = by_key['soft']
@@ -1114,9 +1150,9 @@ def add(plan):
             movs r0,#3;{n(STRIP_SET_TYPE)}
             {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
             {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
-            movs r0,#0;str r0,[sp];movs r0,#3;movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
             {c('r0', STRIP_TOP)}movs r1,#3;movs r2,#3;movs r3,#1;{c('r8', b['top_ids'])}
             sd_sl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r3,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_sl;
+            movs r0,#0;str r0,[sp];movs r0,#3;movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
             movs r7,#{b['slot']};b sd_finish;sd_ns:'''
     if 'plut' in by_key:
         b = by_key['plut']
@@ -1125,14 +1161,18 @@ def add(plan):
             movs r7,#0;movs r8,#0;{n(fns['plut']['plut_get'])}cmp r0,#0;beq sd_p0;
             ldr r8,[r0];cmp r8,#{LUT_SLOTS - 1};it hi;movhi r8,#0;
             ldr r7,[r0,#64];cmp r7,#3;it hi;movhi r7,#0;
-            sd_p0:{c('r1', IMENU + 0x80)}movs r2,#1;strd r8,r2,[r1,#4];
+            sd_p0:str r8,[sp,#4];{c('r1', IMENU + 0x80)}movs r2,#1;strd r8,r2,[r1,#4];
             movs r0,#3;{n(STRIP_SET_TYPE)}
             {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
             {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
-            movs r0,#0;str r0,[sp];movs r0,#{LUT_SLOTS};movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
             {c('r0', STRIP_TOP)}movs r1,#{LUT_SLOTS};movs r2,#4;movs r3,#1;movs r5,#0;{c('r8', b['top_ids'])}
             sd_pl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r5,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_pl;
+            movs r0,#0;str r0,[sp];movs r0,#{LUT_SLOTS};movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
             movs r7,#{b['slot']};b sd_finish;sd_np:'''
+    plut_finish_title = (
+        f"cmp r6,#{by_key['plut']['code']};bne sd_t_std;ldr r0,[sp,#4];{fn('imenu_plut_title')}b sd_t_done;sd_t_std:"
+        if 'plut' in by_key else ''
+    )
     codes['imenu_strip_dispatch'] = f'''push {{r5-r8,lr}};sub sp,#8;
         {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi sd_stock;
         movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r6,r0;
@@ -1143,8 +1183,9 @@ def add(plan):
         {sd_branches}
         b sd_stock;
         sd_finish:{c('r0', STRIP_OBJ)}{n(STRIP_REFRESH)}
+        {plut_finish_title}
         mov r0,r7;{fn('imenu_strip_title')}
-        mov r0,r4;{n(STRIP_CONSUME)}
+        sd_t_done:mov r0,r4;{n(STRIP_CONSUME)}
         add sp,#8;pop {{r5-r8,lr}};{back(STRIP_DISPATCH_DONE)}
         sd_stock:{n(CURRENT)}{n(0x1042B65E)}mov r4,r0;
         add sp,#8;pop {{r5-r8,lr}};{back(STRIP_DISPATCH[0] + 10)}'''

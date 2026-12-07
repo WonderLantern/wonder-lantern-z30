@@ -36,7 +36,7 @@ CACHE_CLEAN = 0x10204B0C
 CACHE_CLEAN_INVALIDATE = 0x10204B7C
 CREATE = 0x301
 
-SIZES = dict(cfg_load_file=352, cfg_read=320, cfg_write=576)
+SIZES = dict(cfg_load_file=352, cfg_read=384, cfg_write=640)
 
 
 def prepare(plan):
@@ -83,17 +83,23 @@ def code(f, paths, buf_offset, lock_offset=None):
             out: add sp,#64; pop {{r4-r8,pc}};
         ''',
         # r0 = tag, r1 = out4_ptr -> r0 = 1 if found & valid, else 0.
-        # Non-blocking CAS lock on state+lock_offset prevents concurrent SD DMA into cfg_buf.
+        # Non-blocking CAS lock on [state+lock_offset+0] prevents concurrent SD DMA into cfg_buf.
+        # Once WL.CFG is loaded from SD, [state+lock_offset+4]=1 and [state+lock_offset+8]=record_count
+        # cache it in RAM so boot ensure() does 1 SD read instead of ~18-36 sequential opens.
         'cfg_read': f'''
             push {{r4-r10,lr}}; mov r4,r0; mov r5,r1;
             {call('get')} cmp r0,#0; beq not_found_unlocked;
             {c('r1', buf_offset)} add r6,r0,r1;
             {c('r1', lock_offset)} add r9,r0,r1;
             mov r0,r9; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne not_found_unlocked;
+            ldr r0,[r9,#4]; cmp r0,#1; bne load_sd;
+            ldr r0,[r9,#8]; b scan;
+            load_sd:
             {c('r0', paths['primary'])} mov r1,r6; {call('cfg_load_file')}
-            cmp r0,#0; bge scan;
+            cmp r0,#0; bge cache_ok;
             {c('r0', paths['fallback'])} mov r1,r6; {call('cfg_load_file')}
             cmp r0,#0; blt not_found;
+            cache_ok: movs r1,#1; str r0,[r9,#8]; str r1,[r9,#4];
             scan: mov r7,r0; add r8,r6,#{HEADER_BYTES};
             loop: cmp r7,#0; beq not_found;
             ldr r0,[r8]; cmp r0,r4; bne next;
@@ -116,6 +122,9 @@ def code(f, paths, buf_offset, lock_offset=None):
             {c('r1', buf_offset)} add r6,r0,r1;
             {c('r1', lock_offset)} add r10,r0,r1;
             mov r0,r10; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne fail_unlocked;
+            ldr r0,[r10,#4]; cmp r0,#1; bne w_load_sd;
+            ldr r0,[r10,#8]; b loaded;
+            w_load_sd:
             {c('r0', paths['primary'])} mov r1,r6; {call('cfg_load_file')}
             cmp r0,#0; bge loaded;
             {c('r0', paths['fallback'])} mov r1,r6; {call('cfg_load_file')}
@@ -125,7 +134,7 @@ def code(f, paths, buf_offset, lock_offset=None):
             find: cmp r9,#0; beq append;
             ldr r0,[r8]; cmp r0,r4; beq write_rec;
             add r8,r8,#{RECORD_BYTES}; subs r9,r9,#1; bne find;
-            append: cmp r7,#{MAX_RECORDS}; bhs fail;
+            append: cmp r7,#{MAX_RECORDS}; bhs fail_inval;
             adds r7,#1; str r7,[r6,#4];
             write_rec: str r4,[r8];
             ldr r0,[r5]; str r0,[r8,#4]; eor r9,r4,r0;
@@ -146,11 +155,14 @@ def code(f, paths, buf_offset, lock_offset=None):
             opened: mov r0,r6; mov r1,r9; {n(CACHE_CLEAN)}
             movs r0,#0; str r0,[sp,#48];
             ldr r0,[sp,#8]; mov r1,r6; mov r2,r9; add r3,sp,#48; {n(FD_WRITE)}
-            mov r7,r0; ldr r8,[sp,#48];
-            mov r0,sp; {n(CLOSE)} {c('r1', SUCCESS)} cmp r0,r1; bne fail;
-            cmp r7,#0; bne fail; cmp r8,r9; bne fail;
+            mov r2,r0; ldr r8,[sp,#48];
+            push {{r2,r7}}; mov r0,sp; adds r0,#8; {n(CLOSE)} pop {{r2,r7}};
+            {c('r1', SUCCESS)} cmp r0,r1; bne fail_inval;
+            cmp r2,#0; bne fail_inval; cmp r8,r9; bne fail_inval;
+            movs r1,#1; str r7,[r10,#8]; str r1,[r10,#4];
             movs r0,#1; b unlock;
-            open_fail: ldr r0,[sp,#8]; cmp r0,#0; blt fail; {n(FD_CLOSE)}
+            open_fail: ldr r0,[sp,#8]; cmp r0,#0; blt fail_inval; {n(FD_CLOSE)}
+            fail_inval: movs r1,#0; str r1,[r10,#4];
             fail: movs r0,#0;
             unlock: movs r1,#0; dmb ish; str r1,[r10];
             out: add sp,#64; pop {{r4-r10,pc}};
