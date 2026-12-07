@@ -78,6 +78,35 @@ class PreviewFitTest(unittest.TestCase):
         self.assertLessEqual(float(np.max(np.abs(off))), 0.46)
         self.assertTrue(hs01['flags'] & hl.HSL_FLAG_VALID)
 
+    def test_hs01_quadrant_bit_hardware_order(self):
+        self.assertEqual(sorted(hl.HSL_HUE_TO_HW), list(range(hl.HSL_SECTORS)))
+        # Green lives in Q2 (Cb < 0, Cr < 0) -> hardware sectors 0..7.
+        # Boost chroma in Q2 only and verify the fitted HS01 puts the peak in hw sectors 0..7.
+        def boost_green(rgb):
+            y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+            cb = -0.168736 * rgb[..., 0] - 0.331264 * rgb[..., 1] + 0.5 * rgb[..., 2]
+            cr = 0.5 * rgb[..., 0] - 0.418688 * rgb[..., 1] - 0.081312 * rgb[..., 2]
+            q2 = (cb < 0) & (cr < 0)
+            scale = np.where(q2, 1.35, 1.0)
+            cb2, cr2 = cb * scale, cr * scale
+            return np.clip(np.stack((y + 1.402 * cr2, y - 0.344136 * cb2 - 0.714136 * cr2, y + 1.772 * cb2), -1), 0, 1)
+
+        grid = ev.grid65_from_function(boost_green)
+        id_mp01 = dict(
+            flags=hl.MIPU_FLAG_VALID,
+            cmat=[1024, 0, 0, 0, 1024, 0, 0, 0, 1024],
+            tone_r=[round(4096 * i / 16) for i in range(17)],
+            tone_g=[round(4096 * i / 16) for i in range(17)],
+            tone_b=[round(4096 * i / 16) for i in range(17)],
+            y2c=[1024] * 5,
+        )
+        hs01 = hl.compile_hs01(grid, id_mp01)
+        self.assertTrue(hs01['flags'] & hl.HSL_FLAG_VALID)
+        a_hw = [sec[0] for sec in hs01['sectors']]
+        # Peak saturation gain for Q2 (green) must sit in hw slots 0..7 (mean > opposite Q0 24..31 + 30)
+        self.assertGreater(float(np.mean(a_hw[0:8])), float(np.mean(a_hw[24:32])) + 30)
+        self.assertGreater(max(a_hw[0:8]), 310)
+
 
 if __name__ == '__main__':
     unittest.main()

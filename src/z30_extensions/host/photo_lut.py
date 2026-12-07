@@ -32,6 +32,21 @@ HSL_MAGIC = 0x31305348                                   # 'HS01'
 HSL_FLAG_VALID = 1
 MIPU_TOTAL_BYTES = MIPU_BLOCK_BYTES + HSL_BLOCK_BYTES    # 408 bytes
 
+# Verified on-device via CAL_HSL_SEC / CAL_HSL_EF (2026-12-07):
+# EXPEED 6 indexes the 32 HSL sectors by (Cr >= 0)<<4 | (Cb >= 0)<<3 | sub(atan2(|Cr|, |Cb|)).
+# Map CCW hue index h=0..31 (atan2(Cr, Cb) in [0, 2*pi)) -> hardware sector k=0..31.
+HSL_HUE_TO_HW = (
+    24, 25, 26, 27, 28, 29, 30, 31,   # Q0:   0.. 90 deg (Cb >= 0, Cr >= 0)
+    23, 22, 21, 20, 19, 18, 17, 16,   # Q1:  90..180 deg (Cb <  0, Cr >= 0)
+     0,  1,  2,  3,  4,  5,  6,  7,   # Q2: 180..270 deg (Cb <  0, Cr <  0)
+    15, 14, 13, 12, 11, 10,  9,  8,   # Q3: 270..360 deg (Cb >= 0, Cr <  0)
+)
+HSL_EF_GAIN = 1.25       # Measured dY = 1.25 * (E*Cb + F*Cr) / 256 on Z30 hardware
+# Verified on-device via CAL_TONE + CAL_JOINT_V2 (2026-12-07):
+# EXPEED 6 TONE_LUT sits before stock Y2C_GAIN (ROM A6 ~1.8x midtone chroma boost),
+# amplifying per-channel TONE_LUT chroma splits while leaving CMAT and pure luma 1.0x.
+STOCK_Y2C_BOOST = 1.8
+
 LUT_SLOTS = 16
 SLOTS = ('OFF',) + tuple(f'LUT {i:02d}' for i in range(1, LUT_SLOTS + 1))
 # 1..16 -> A:\Z30\LUT\LUT01.YF4 .. LUT16.YF4 (1..9 fall back to legacy LUT1..LUT9.YF4)
@@ -207,8 +222,8 @@ def generate_yf4_payload(grid65_u16):
     return out.tobytes()
 
 
-def _mipu_forward(rgb_lin, tones_f, cmat_6, y2c_5, gamma=2.2):
-    """Exact differentiable forward simulation of the EXPEED 6 MIPU 3-stage pipeline."""
+def _mipu_stage12_ycc(rgb_lin, tones_f, cmat_6, gamma=2.2, stock_y2c=STOCK_Y2C_BOOST):
+    """EXPEED 6 MIPU stages 1-2 (CMAT -> TONE -> post-TONE stock Y2C) returning (y, cb, cr)."""
     import numpy as np
     a01, a02, a10, a12, a20, a21 = cmat_6
     M = np.array([
@@ -217,15 +232,30 @@ def _mipu_forward(rgb_lin, tones_f, cmat_6, y2c_5, gamma=2.2):
         [a20, a21, 1.0 - a20 - a21],
     ], dtype=np.float64)
     cm = np.clip(np.einsum('ij,...j->...i', M, rgb_lin), 0.0, 1.0)
-    gam = np.power(cm, 1.0 / gamma) * 16.0
+    x = np.power(cm, 1.0 / gamma)
+    gam = x * 16.0
     out = np.empty_like(rgb_lin)
     for ch in range(3):
         lo = np.minimum(15, gam[..., ch].astype(np.int32))
         fr = gam[..., ch] - lo
         out[..., ch] = tones_f[ch, lo] * (1.0 - fr) + tones_f[ch, lo + 1] * fr
     y = 0.299 * out[..., 0] + 0.587 * out[..., 1] + 0.114 * out[..., 2]
-    cb = -0.168736 * out[..., 0] - 0.331264 * out[..., 1] + 0.5 * out[..., 2]
-    cr = 0.5 * out[..., 0] - 0.418688 * out[..., 1] - 0.081312 * out[..., 2]
+    cb_t = -0.168736 * out[..., 0] - 0.331264 * out[..., 1] + 0.5 * out[..., 2]
+    cr_t = 0.5 * out[..., 0] - 0.418688 * out[..., 1] - 0.081312 * out[..., 2]
+    if stock_y2c != 1.0:
+        cb_pre = -0.168736 * x[..., 0] - 0.331264 * x[..., 1] + 0.5 * x[..., 2]
+        cr_pre = 0.5 * x[..., 0] - 0.418688 * x[..., 1] - 0.081312 * x[..., 2]
+        cb = cb_pre + stock_y2c * (cb_t - cb_pre)
+        cr = cr_pre + stock_y2c * (cr_t - cr_pre)
+    else:
+        cb, cr = cb_t, cr_t
+    return y, cb, cr
+
+
+def _mipu_forward(rgb_lin, tones_f, cmat_6, y2c_5, gamma=2.2, stock_y2c=STOCK_Y2C_BOOST):
+    """Exact differentiable forward simulation of the EXPEED 6 MIPU 3-stage pipeline."""
+    import numpy as np
+    y, cb, cr = _mipu_stage12_ycc(rgb_lin, tones_f, cmat_6, gamma=gamma, stock_y2c=stock_y2c)
     anchors_x = np.array([0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0])
     anchors_y = np.array([y2c_5[0], y2c_5[0], y2c_5[1], y2c_5[2], y2c_5[3], y2c_5[4], y2c_5[4]])
     scale = np.interp(y, anchors_x, anchors_y)
@@ -261,13 +291,20 @@ def compile_grid65_to_mipu_legacy(grid65_u16):
     max_chroma = float(np.max(np.abs(cl[..., 0] - cl[..., 1]) + np.abs(cl[..., 1] - cl[..., 2])))
     is_bw = max_chroma < 0.04
 
-    # 2. 3-channel 17-point TONE_LUT along neutral diagonal cl[k, k, k]
+    # 2. 3-channel 17-point TONE_LUT along neutral diagonal cl[k, k, k],
+    #    pre-compensated for downstream stock Y2C chroma amplification so grey-axis tints match.
+    diag = np.array([cl[k, k, k] for k in range(17)], dtype=np.float64)
+    if not is_bw and STOCK_Y2C_BOOST != 1.0:
+        yd = 0.299 * diag[:, 0] + 0.587 * diag[:, 1] + 0.114 * diag[:, 2]
+        cbd = (-0.168736 * diag[:, 0] - 0.331264 * diag[:, 1] + 0.5 * diag[:, 2]) / STOCK_Y2C_BOOST
+        crd = (0.5 * diag[:, 0] - 0.418688 * diag[:, 1] - 0.081312 * diag[:, 2]) / STOCK_Y2C_BOOST
+        diag = np.clip(np.stack((yd + 1.402 * crd, yd - 0.344136 * cbd - 0.714136 * crd, yd + 1.772 * cbd), -1), 0.0, 1.0)
     tones = []
     for ch in range(3):
         curve = []
         prev = 0
         for k in range(17):
-            v = int(round(float(np.clip(cl[k, k, k, ch], 0.0, 1.0)) * 4096.0))
+            v = int(round(float(np.clip(diag[k, ch], 0.0, 1.0)) * 4096.0))
             if v < prev:
                 v = prev
             if v > 4096:
@@ -671,37 +708,24 @@ def compile_grid65_to_mipu(grid65_u16, iterations=40):
     return refined if lab_mse(refined) < lab_mse(legacy) else legacy
 
 
-def _mipu_forward_hsl(rgb_lin, tones_f, cmat_6, y2c_5, sectors_q8, gamma=2.2):
-    """Forward simulation of EXPEED 6 MIPU 4-stage pipeline: CMAT -> TONE -> 32-sector HSL -> Y2C."""
+def _mipu_forward_hsl(rgb_lin, tones_f, cmat_6, y2c_5, sectors_q8, gamma=2.2, stock_y2c=STOCK_Y2C_BOOST):
+    """Forward simulation of EXPEED 6 MIPU 4-stage pipeline: CMAT -> TONE -> stock Y2C -> 32-sector HSL -> Y2C."""
     import numpy as np
-    a01, a02, a10, a12, a20, a21 = cmat_6
-    M = np.array([
-        [1.0 - a01 - a02, a01, a02],
-        [a10, 1.0 - a10 - a12, a12],
-        [a20, a21, 1.0 - a20 - a21],
-    ], dtype=np.float64)
-    cm = np.clip(np.einsum('ij,...j->...i', M, rgb_lin), 0.0, 1.0)
-    gam = np.power(cm, 1.0 / gamma) * 16.0
-    out = np.empty_like(rgb_lin)
-    for ch in range(3):
-        lo = np.minimum(15, gam[..., ch].astype(np.int32))
-        fr = gam[..., ch] - lo
-        out[..., ch] = tones_f[ch, lo] * (1.0 - fr) + tones_f[ch, lo + 1] * fr
-    y = 0.299 * out[..., 0] + 0.587 * out[..., 1] + 0.114 * out[..., 2]
-    cb = -0.168736 * out[..., 0] - 0.331264 * out[..., 1] + 0.5 * out[..., 2]
-    cr = 0.5 * out[..., 0] - 0.418688 * out[..., 1] - 0.081312 * out[..., 2]
+    y, cb, cr = _mipu_stage12_ycc(rgb_lin, tones_f, cmat_6, gamma=gamma, stock_y2c=stock_y2c)
 
     sec = np.asarray(sectors_q8, dtype=np.float64) / 256.0
+    hw_map = np.asarray(HSL_HUE_TO_HW, dtype=np.int32)
     ang = np.arctan2(cr, cb) % (2.0 * np.pi)
     hf = ang * (HSL_SECTORS / (2.0 * np.pi))
     h0 = np.floor(hf).astype(np.int32) % HSL_SECTORS
     h1 = (h0 + 1) % HSL_SECTORS
     fr = hf - np.floor(hf)
-    a = sec[h0, 0] * (1.0 - fr) + sec[h1, 0] * fr
-    b = sec[h0, 1] * (1.0 - fr) + sec[h1, 1] * fr
-    e = sec[h0, 2] * (1.0 - fr) + sec[h1, 2] * fr
-    f = sec[h0, 3] * (1.0 - fr) + sec[h1, 3] * fr
-    y2 = y + e * cb + f * cr
+    k0, k1 = hw_map[h0], hw_map[h1]
+    a = sec[k0, 0] * (1.0 - fr) + sec[k1, 0] * fr
+    b = sec[k0, 1] * (1.0 - fr) + sec[k1, 1] * fr
+    e = sec[k0, 2] * (1.0 - fr) + sec[k1, 2] * fr
+    f = sec[k0, 3] * (1.0 - fr) + sec[k1, 3] * fr
+    y2 = y + HSL_EF_GAIN * (e * cb + f * cr)
     cb2 = a * cb + b * cr
     cr2 = -b * cb + a * cr
 
@@ -720,23 +744,7 @@ def _solve_hs01_sectors(rgb_lin, tgt, sw, p, reg_s=0.35, reg_id=0.04, reg_ef_s=0
     """Closed-form circularly-smooth linear least-squares for 32-sector HS01 (a, b, e, f) in Q8."""
     import numpy as np
     cmat_6, tones_f, y2c_5 = list(p[:6]), p[6:57].reshape(3, 17), list(p[57:62])
-    a01, a02, a10, a12, a20, a21 = cmat_6
-    M = np.array([
-        [1.0 - a01 - a02, a01, a02],
-        [a10, 1.0 - a10 - a12, a12],
-        [a20, a21, 1.0 - a20 - a21],
-    ], dtype=np.float64)
-    cm = np.clip(rgb_lin @ M.T, 0.0, 1.0)
-    gam = np.power(cm, 1.0 / 2.2) * 16.0
-    out = np.empty_like(rgb_lin)
-    for ch in range(3):
-        lo = np.minimum(15, gam[..., ch].astype(np.int32))
-        fr = gam[..., ch] - lo
-        out[..., ch] = tones_f[ch, lo] * (1.0 - fr) + tones_f[ch, lo + 1] * fr
-
-    y = 0.299 * out[:, 0] + 0.587 * out[:, 1] + 0.114 * out[:, 2]
-    cb = -0.168736 * out[:, 0] - 0.331264 * out[:, 1] + 0.5 * out[:, 2]
-    cr = 0.5 * out[:, 0] - 0.418688 * out[:, 1] - 0.081312 * out[:, 2]
+    y, cb, cr = _mipu_stage12_ycc(rgb_lin, tones_f, cmat_6)
     anchors_x = np.array([0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0])
     anchors_y = np.array([y2c_5[0], y2c_5[0], y2c_5[1], y2c_5[2], y2c_5[3], y2c_5[4], y2c_5[4]])
     y2c_s = np.interp(y, anchors_x, anchors_y)
@@ -774,22 +782,22 @@ def _solve_hs01_sectors(rgb_lin, tgt, sw, p, reg_s=0.35, reg_id=0.04, reg_ef_s=0
     a_32 = np.clip(sol_ab[:HSL_SECTORS], 0.25, 2.0)
     b_32 = np.clip(sol_ab[HSL_SECTORS:], -1.0, 1.0)
 
-    A_ef = np.hstack([Phi * (cb * sw)[:, None], Phi * (cr * sw)[:, None]])
+    A_ef = np.hstack([Phi * (HSL_EF_GAIN * cb * sw)[:, None], Phi * (HSL_EF_GAIN * cr * sw)[:, None]])
     b_ef = (yt - y) * sw
     H_ef = A_ef.T @ A_ef + np.block([[reg_ef_s * S + reg_ef_0 * I32, Z32], [Z32, reg_ef_s * S + reg_ef_0 * I32]])
     sol_ef = np.linalg.solve(H_ef, A_ef.T @ b_ef)
     e_32 = np.clip(sol_ef[:HSL_SECTORS], -0.75, 0.75)
     f_32 = np.clip(sol_ef[HSL_SECTORS:], -0.75, 0.75)
 
-    return [
-        (
-            max(64, min(512, int(round(float(a_32[k]) * 256.0)))),
-            max(-256, min(256, int(round(float(b_32[k]) * 256.0)))),
-            max(-192, min(192, int(round(float(e_32[k]) * 256.0)))),
-            max(-192, min(192, int(round(float(f_32[k]) * 256.0)))),
+    hw_sectors = [(256, 0, 0, 0)] * HSL_SECTORS
+    for h in range(HSL_SECTORS):
+        hw_sectors[HSL_HUE_TO_HW[h]] = (
+            max(64, min(512, int(round(float(a_32[h]) * 256.0)))),
+            max(-256, min(256, int(round(float(b_32[h]) * 256.0)))),
+            max(-192, min(192, int(round(float(e_32[h]) * 256.0)))),
+            max(-192, min(192, int(round(float(f_32[h]) * 256.0)))),
         )
-        for k in range(HSL_SECTORS)
-    ]
+    return hw_sectors
 
 
 def compile_hs01(grid65_u16, compiled):

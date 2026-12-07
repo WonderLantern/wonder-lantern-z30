@@ -62,9 +62,10 @@ def find_markers(img):
         return grey[max(0, y0):max(0, y1), max(0, x0):max(0, x1)].mean()
 
     candidates = []
+    min_count = max(4, int(0.00008 * h * w))
     for count, cy, cx, y0, y1, x0, x1 in _components(dark):
         bh, bw = y1 - y0 + 1, x1 - x0 + 1
-        if count < 4 or count > 0.002 * h * w or not 0.5 < bh / bw < 2 or count < 0.5 * bh * bw:
+        if count < min_count or count > 0.002 * h * w or not 0.5 < bh / bw < 2 or count < 0.5 * bh * bw:
             continue
         r = max(bh, bw)
         centre = box_mean(y0, y1 + 1, x0, x1 + 1)
