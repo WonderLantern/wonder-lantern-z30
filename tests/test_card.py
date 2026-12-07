@@ -196,11 +196,29 @@ class CardBuildTests(unittest.TestCase):
         for edit in self.patch.edits:
             self.assertIsNotNone(card.target_address(edit.address, len(edit.expected)), edit.name)
 
-    def test_resident_changes_only_fonts_trigger_and_banner(self):
-        changed = [card.BASE + i for i in range(0, len(self.stock) - 2, 4)
-                   if self.stock[i:i + 4] != self.resident.image[i:i + 4]]
-        self.assertEqual(changed, [0x1021C360, 0x1021C364, 0x104530F4, 0x104530F8,
-                                   0x104D075C, 0x104D0760, 0x104D0764])
+    def test_resident_changes_only_fonts_trigger_banner_and_languages(self):
+        from z30_extensions.features.menu import languages
+        from z30_extensions.platform.fonts import FONT_TABLE
+        allowed_ranges = [
+            (0x1021C360, 0x1021C368),  # card loader trigger
+            (0x102F8C74, 0x102F8C80),  # resident debug PTP lookup
+            (0x104530F4, 0x104530FC),  # cjk font tables
+            (0x104D0550, 0x104D0558),  # firmware version suffix (+WL2.4)
+            (0x10134680, 0x101346A4),  # region language unlock + count
+            (languages.LANG_ID_MAP, languages.LANG_ID_MAP + languages.SLOT_COUNT * 8),
+            (languages.RTL_FLAGS, languages.RTL_FLAGS + languages.SLOT_COUNT),
+            (languages.STRING_OFFSET_TABLE, languages.STRING_EXTRA_TABLE + languages.SLOT_COUNT * 4),
+            (FONT_TABLE, FONT_TABLE + 25 * 4),
+            (0x115DACD8, 0x115DAEAC),  # region language arrays
+        ]
+        for pool in self.resident.report['reclaimed']['pools']:
+            allowed_ranges.append((int(pool['start'], 16) & ~3, (int(pool['end'], 16) + 3) & ~3))
+        unexpected = [
+            hex(card.BASE + i) for i in range(0, len(self.stock) - 2, 4)
+            if self.stock[i:i + 4] != self.resident.image[i:i + 4]
+            and not any(lo <= card.BASE + i < hi for lo, hi in allowed_ranges)
+        ]
+        self.assertEqual(unexpected, [])
 
     def test_ram_edit_and_load_time_function(self):
         with synthetic_feature():

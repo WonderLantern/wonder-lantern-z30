@@ -31,8 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .build import build
-from .features.card import loader as card_loader, firmware_banner
-from .features.menu import cjk_fonts
+from .features.card import debug_ptp, loader as card_loader, firmware_banner
+from .features.menu import cjk_fonts, languages as prune_langs
 from .plan import Plan
 from .platform.z30_120 import BASE, SCATTER
 
@@ -155,35 +155,76 @@ def find_relocs(a, b, delta, where='tail'):
 
 # --- resident firmware -------------------------------------------------------
 
-def _resident_plan(source, identity):
+def _resident_plan(source, identity, *, prune_languages=True, resident_assets=None):
     plan = Plan(source)
+    if prune_languages:
+        prune_langs.add(plan)
     banner = plan.alloc(BANNER)
     functions = {}
     cjk_fonts.add(plan, functions, common=True)
-    card_loader.add(plan, identity)
+    font_info = plan.features['cjk_fonts']
+    sym_entries = [
+        ('cjk_font_table', functions['cjk_font_table'], 100),
+        ('cjk_font_sizes', int(font_info['size_table'], 16), 100),
+        ('cjk_unified_font', int(font_info['unified_font'], 16), font_info['unified_size']),
+        ('banner', banner, len(BANNER)),
+    ]
+    asset_addrs = {}
+    for name, payload in sorted((resident_assets or {}).items()):
+        addr = plan.alloc(payload)
+        sym_entries.append((name, addr, len(payload)))
+        asset_addrs[name] = addr
+    symbol_table = plan.alloc(card_loader.pack_symbol_table(sym_entries))
+    loader_f = card_loader.add(plan, identity, cjk_font_table=functions['cjk_font_table'],
+                               symbol_table=symbol_table, debug_cell=debug_ptp.DEBUG_STATE_CELL)
+    debug_ptp.add(plan, load_file_fn=loader_f['load_file'])
     firmware_banner.add(plan)
-    return plan, dict(cjk_font_table=functions['cjk_font_table'], banner=banner)
+    symbols = dict(
+        cjk_font_table=functions['cjk_font_table'],
+        banner=banner,
+        symbol_table=symbol_table,
+        loader_info=int(plan.features['card_loader']['info'], 16),
+        debug_state_cell=debug_ptp.DEBUG_STATE_CELL,
+        **asset_addrs,
+    )
+    return plan, symbols
 
 
 def _capabilities():
     from .platform.fonts import CJK_FONTS, extra_glyphs
-    return dict(format=FORMAT, loader_version=card_loader.VERSION, sections=list(card_loader.SECTIONS),
-                init_abi=card_loader.INIT_ABI,
-                code=[hex(card_loader.CODE_LO), hex(card_loader.CODE_HI)],
-                ram=[hex(RAM_LO), hex(RAM_HI)],
-                glyphs={str(font): ''.join(sorted(extra_glyphs(font))) for font in CJK_FONTS})
+    return dict(
+        format=FORMAT, loader_version=card_loader.VERSION, host_firmware='C 1.20',
+        sections=list(card_loader.SECTIONS),
+        init_abi=card_loader.INIT_ABI, info_fields=list(card_loader.INFO_FIELDS),
+        universal_patch=True, unified_cjk=True,
+        safe_mode_skip=card_loader.SKIP_PATH[:-1].decode(),
+        dev_gate=debug_ptp.DEV_PATH[:-1].decode(),
+        debug_opcodes=dict(
+            read_mem=hex(debug_ptp.OP_READMEM), begin=hex(debug_ptp.OP_BEGIN),
+            chunk=hex(debug_ptp.OP_CHUNK), commit=hex(debug_ptp.OP_COMMIT),
+            abort=hex(debug_ptp.OP_ABORT), read=hex(debug_ptp.OP_READ),
+            poke=hex(debug_ptp.OP_POKE), load_patch=hex(debug_ptp.OP_LOADPAT),
+        ),
+        kept_languages=list(prune_langs.KEPT_LANG_IDS),
+        code=[hex(card_loader.CODE_LO), hex(card_loader.CODE_HI)],
+        ram=[hex(RAM_LO), hex(RAM_HI)],
+        glyphs={str(font): ''.join(sorted(extra_glyphs(font))) for font in CJK_FONTS},
+    )
 
 
-def build_resident(source):
+def build_resident(source, *, prune_languages=True, resident_assets=None):
     """Stock plus everything boot needs before a card can be read, and the loader.
 
     The resident id is the CRC32 of the resident edits and tail built with id 0;
-    the loader then carries it and refuses card patches made for anything else.
+    the loader then carries it and refuses card patches made for anything else
+    (unless the patch has resident_id == 0 for universal v2.4+ compatibility).
     """
-    plan, symbols = _resident_plan(source, 0)
-    identity = binascii.crc32(bytes(plan.tail) + b''.join(
-        struct.pack('<I', e.offset) + e.replacement for e in plan.edits))
-    plan, symbols = _resident_plan(source, identity)
+    plan, symbols = _resident_plan(source, 0, prune_languages=prune_languages, resident_assets=resident_assets)
+    identity = binascii.crc32(
+        bytes(plan.tail)
+        + b''.join(struct.pack('<I', p['start']) + bytes(p['buf']) for p in plan.pools)
+        + b''.join(struct.pack('<I', e.offset) + e.replacement for e in plan.edits))
+    plan, symbols = _resident_plan(source, identity, prune_languages=prune_languages, resident_assets=resident_assets)
     image, report = plan.finish()
     capabilities = _capabilities()
     report.update(card_resident=True, resident_id=hex(identity), banner=BANNER[:-1].decode(),
@@ -228,7 +269,7 @@ def _check_capabilities(plan, resident):
 # --- card patch ---------------------------------------------------------------
 
 def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_banner=True, banner_debug=False,
-               ptp_xfer=False):
+               ptp_xfer=False, universal=False):
     """Link the preset at LINK_BASE, derive relocations, check them at a third base."""
     links = {}
     for base in (LINK_BASE,) + CHECK_BASES:
@@ -248,9 +289,13 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
         relocs = find_relocs(edit.replacement, other.replacement, delta, edit.name)
         start, expected = edit.offset, edit.expected
         if resident.image[start:start + len(expected)] != expected:
-            # Only the loader trigger may be taken over (gyro-evr's IMU hook);
-            # the loader is past that site when it writes it.
-            if start != card_loader.IMU_SITE - BASE or len(expected) != len(card_loader.IMU_STOCK):
+            # The resident loader trigger (IMU_SITE) and resident PTP lookup
+            # (debug_ptp.LOOKUP) may be taken over by card/research patches.
+            takeover = (
+                (start == card_loader.IMU_SITE - BASE and len(expected) == len(card_loader.IMU_STOCK))
+                or (start == debug_ptp.LOOKUP - BASE and len(expected) == len(debug_ptp.LOOKUP_PROLOGUE))
+            )
+            if not takeover:
                 raise ValueError(f'{edit.name}: the resident firmware changed these bytes')
             expected = resident.image[start:start + len(expected)]
         edits.append(CardEdit(runtime_address(edit.offset, len(expected)), expected,
@@ -278,10 +323,10 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
         if relocate(edit.replacement, edit.relocs, moved) != other:
             raise ValueError(f'{edit.name}: relocations do not reproduce the third link')
     _check_overlaps(edits)
-    patch = CardPatch(resident.identity, bytes(first.tail), tail_relocs, edits, init)
+    patch = CardPatch(0 if universal else resident.identity, bytes(first.tail), tail_relocs, edits, init)
     report.update(card=dict(tail_bytes=len(patch.tail), tail_relocs=len(tail_relocs),
                             edits=len(edits), ram_edits=len(first.ram_edits), init_functions=len(init),
-                            edit_relocs=sum(len(e.relocs) for e in edits)))
+                            edit_relocs=sum(len(e.relocs) for e in edits), universal=bool(universal)))
     return patch, report
 
 
@@ -409,7 +454,7 @@ def load(patch, memory, base, resident_id, call=None):
     Nothing is written unless every check passes. `call(address)` runs a
     load-time function and returns its result.
     """
-    if patch.resident_id != resident_id:
+    if patch.resident_id not in (0, resident_id):
         raise ValueError('Card patch was built for another resident firmware')
     if base % ALIGN:
         raise ValueError('Tail base must be 64 KiB aligned')

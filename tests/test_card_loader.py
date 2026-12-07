@@ -276,8 +276,13 @@ class CardLoaderTests(unittest.TestCase):
         state = cam.cell()
         self.assertEqual(state & 0xFFFF, cl.DONE | (1 << 8), hex(state))
         base = state & 0xFFFF0000
-        allocation, size = cam.allocations[0]
-        self.assertTrue(allocation <= base - 8 and base - 8 + len(self.blob) - card.HEADER.size <= allocation + size)
+        # Allocation 0 is the transient body buffer (freed after loading);
+        # allocation 1 is the permanent 64 KiB-aligned TAIL buffer (init functions may allocate more).
+        self.assertGreaterEqual(len(cam.allocations), 2)
+        temp_alloc, temp_size = cam.allocations[0]
+        tail_alloc, tail_size = cam.allocations[1]
+        self.assertEqual(temp_size, len(self.blob) - card.HEADER.size)
+        self.assertTrue(tail_alloc <= base and base + len(self.patch.tail) <= tail_alloc + tail_size)
         # Python reference on the same starting memory.
         reference = ReferenceMemory(self.image, base, len(self.patch.tail))
         card.load(self.patch, reference, base, self.rid)
@@ -296,12 +301,12 @@ class CardLoaderTests(unittest.TestCase):
         cam.uc.reg_write(UC_ARM_REG_LR, BASE | 1)
         cam.uc.emu_start(self.functions['peer_park'] | 1, BASE, count=1000)
         self.assertEqual(struct.unpack('<2I', cam.read_mem(ctx, 8)), (1, 1))
-        self.assertEqual(cam.freed, [])
+        self.assertEqual(cam.freed, [temp_alloc])
         self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].startswith(b'WL.PATCH S=01 B='))
         self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].endswith(
-            b' K=%04X V=%04X R=%08X\r\n' % (cl.START, cl.VERSION_CODE, self.resident.identity)))
+            b' K=%04X V=%04X R=%08X F=00000000\r\n' % (cl.START, cl.VERSION_CODE, self.resident.identity)))
         self.assertEqual(self.resident.report['features']['card_loader']['version'], cl.VERSION)
-        self.assertIn(f'Loader v{cl.VERSION}', self.resident.report['features']['firmware_banner']['lines'][0])
+        self.assertEqual(self.resident.report['features']['firmware_banner']['display'], f'1.20+WL{cl.VERSION}')
         self.run_ticks(cam, 3)                              # done: later ticks do nothing
         self.assertEqual(cam.cell(), state)
 
@@ -407,9 +412,18 @@ class CardLoaderTests(unittest.TestCase):
         self.assertEqual((tail_base, info, tail_size), (base, self.info, len(patch.tail)))
         fields = dict(zip(cl.INFO_FIELDS, struct.unpack(f'<{len(cl.INFO_FIELDS)}I',
                                                         cam.read_mem(info, 4 * len(cl.INFO_FIELDS)))))
-        self.assertEqual(fields, dict(abi=cl.INIT_ABI, size=4 * len(cl.INFO_FIELDS),
-                                      sync=self.functions['sync'] | 1, cell=cl.CELL,
-                                      pool_alloc=cl.POOL_ALLOC | 1, pool_free=cl.POOL_FREE | 1))
+        self.assertEqual(fields, dict(
+            abi=cl.INIT_ABI, size=4 * len(cl.INFO_FIELDS),
+            sync=self.functions['sync'] | 1, cell=cl.CELL,
+            pool_alloc=cl.POOL_ALLOC | 1, pool_free=cl.POOL_FREE | 1,
+            version_code=cl.VERSION_CODE, resident_id=self.rid,
+            cjk_font_table=self.resident.symbols['cjk_font_table'],
+            crc32=self.functions['crc32'] | 1,
+            apply_edits=self.functions['apply_edits'] | 1,
+            load_file=self.functions['load_file'] | 1,
+            symbols=self.resident.symbols['symbol_table'],
+            debug_cell=self.resident.symbols['debug_state_cell'],
+        ))
 
     def test_load_time_failure_is_reported(self):
         with synthetic_feature(result=0):
@@ -499,8 +513,173 @@ class CardLoaderTests(unittest.TestCase):
         self.assertTrue(after[:cell] == ram[:cell] and after[cell + 4:] == ram[cell + 4:])
         self.assertEqual(cam.ipi_stops, 0)
         self.assertFalse(cam.ipi_locked)
-        self.assertEqual(cam.freed, [a for a, _ in cam.allocations])
+        self.assertEqual(set(cam.freed), {a for a, _ in cam.allocations})
         self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].startswith(b'WL.PATCH S=0B B=00000000'))
+
+    def test_universal_patch_loads_with_resident_id_zero(self):
+        patch, rep = card.build_card(self.stock, 'focal-length', self.resident, ready_banner=False, universal=True)
+        self.assertEqual(patch.resident_id, 0)
+        self.assertTrue(rep['card']['universal'])
+        cam, _ = self.loaded(card.pack(patch))
+        self.assertEqual((cam.cell() >> 8) & 0xF, 1)
+
+    def test_safe_mode_skip_file_boots_stock(self):
+        cam = Camera(self.image, self.functions, {
+            'A:\\Z30\\WL.PATCH': self.blob,
+            'A:\\Z30\\WL.SKIP': b'',
+        })
+        before = cam.read_mem(0xCC400000 + 0x20000, card.DRAM_END - BASE)
+        self.run_ticks(cam, cl.START)
+        self.assertEqual(cam.cell(), cl.DONE | (15 << 8), hex(cam.cell()))
+        self.assertEqual(cam.read_mem(0xCC400000 + 0x20000, card.DRAM_END - BASE), before)
+        self.assertEqual(cam.allocations, [])
+        self.assertTrue(cam.files['A:\\Z30\\WL.LOG'].startswith(b'WL.PATCH S=0F B=00000000'))
+
+    def test_failure_detail_logged_for_memory_differs_and_init_fail(self):
+        # 1. Conflicting edit target address logged in F= on error 9.
+        bad_edit = card.CardEdit(self.patch.edits[0].address, b'\xDE\xAD\xBE\xEF', b'\x00\x00\x00\x00', [])
+        bad_patch = card.CardPatch(self.rid, bytes(16), [], [bad_edit], [])
+        cam = self.camera(card.pack(bad_patch))
+        self.run_ticks(cam, cl.START)
+        self.assertEqual((cam.cell() >> 8) & 0xF, 9)
+        self.assertIn(b' F=%08X\r\n' % bad_edit.address, cam.files['A:\\Z30\\WL.LOG'])
+        # 2. Failing init function offset logged in F= on error 14.
+        with synthetic_feature(result=0):
+            init_patch, _ = card.build_card(self.stock, 'focal-length', self.resident)
+        cam2, _ = self.loaded(card.pack(init_patch), code=14)
+        self.assertIn(b' F=%08X\r\n' % init_patch.init[0], cam2.files['A:\\Z30\\WL.LOG'])
+
+    def test_exported_load_file_and_resident_symbol_table(self):
+        # Verify resident symbol table entries (including custom resident_assets).
+        custom = card.build_resident(self.stock, resident_assets={'demo_lut': b'LUTDATA!' * 4})
+        sym_addr = custom.symbols['symbol_table']
+        count, = struct.unpack_from('<I', custom.image, sym_addr - BASE)
+        entries = {}
+        for i in range(count):
+            h, addr, sz = struct.unpack_from('<3I', custom.image, sym_addr - BASE + 4 + i * 12)
+            entries[h] = (addr, sz)
+        self.assertIn(cl.fnv1a_32('cjk_font_table'), entries)
+        self.assertIn(cl.fnv1a_32('cjk_unified_font'), entries)
+        self.assertEqual(entries[cl.fnv1a_32('demo_lut')], (custom.symbols['demo_lut'], 32))
+        self.assertEqual(custom.image[custom.symbols['demo_lut'] - BASE:custom.symbols['demo_lut'] - BASE + 32],
+                         b'LUTDATA!' * 4)
+        # Call INFO->load_file directly in Unicorn to dynamically load a secondary .PAT file.
+        sec_patch, _ = card.build_card(self.stock, 'm900', self.resident, ready_banner=False, universal=True)
+        sec_path = 'A:\\Z30\\MODS\\M900.PAT'
+        cam = Camera(self.image, self.functions, {sec_path: card.pack(sec_patch)})
+        path_buf = STACK - 0x400
+        diag_buf = STACK - 0x380
+        cam.uc.mem_write(path_buf, sec_path.encode('ascii') + b'\0')
+        cam.uc.reg_write(UC_ARM_REG_SP, STACK - 0x500)
+        cam.uc.reg_write(UC_ARM_REG_R0, path_buf)
+        cam.uc.reg_write(UC_ARM_REG_R1, diag_buf)
+        cam.uc.reg_write(UC_ARM_REG_LR, BASE | 1)
+        cam.uc.emu_start(self.functions['load_file'] | 1, BASE, count=20_000_000)
+        self.assertEqual(cam.r(UC_ARM_REG_R0), 1)
+        base, tsize, edits, detail = struct.unpack('<4I', cam.read_mem(diag_buf, 16))
+        self.assertEqual((base & 0xFFFF, tsize, edits, detail), (0, len(sec_patch.tail), len(sec_patch.edits), 0))
+        self.assertEqual(len(cam.freed), 1)  # transient body buffer freed
+
+    def test_firmware_version_suffix_hook(self):
+        from z30_extensions.features.card import firmware_banner as fb
+        hook = int(self.resident.report['features']['firmware_banner']['functions']['hook'], 16)
+        cam = Camera(self.image, self.functions, {})
+        captured = []
+        def fake_set_text():
+            addr, slot = cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1)
+            text = bytes(cam.uc.mem_read(addr, 32)).split(b'\0')[0].decode('ascii')
+            captured.append((slot, text))
+            return 0
+        for addr, fn in (
+            (0x104659D6, lambda: 0),          # non-0x111 mode
+            (0x1027F1B4, lambda: 0 if cam.uc.mem_read(cam.r(UC_ARM_REG_R0), 1) == b'0' else 1),  # leading '0' check
+            (0x10454EFE, fake_set_text),
+            (0x104546C6, lambda: 0),
+            (0x104546E2, lambda: 0),
+            (0x104546B0, lambda: 0),
+        ):
+            cam.services[addr] = fn
+            cam.uc.hook_add(UC_HOOK_CODE, cam._service, begin=addr, end=addr)
+        # Slot 1 (C firmware "01.20") gets "+WL2.4" -> " 1.20+WL2.4"; slot 3 (LF "01.00") stays " 1.00".
+        for slot_val, raw_ver in ((1, b'01.20\0'), (3, b'01.00\0')):
+            ver_buf, slot_ptr = STACK - 0x200, STACK - 0x180
+            cam.uc.mem_write(ver_buf, raw_ver)
+            cam.uc.mem_write(slot_ptr, struct.pack('<H', slot_val))
+            cam.uc.reg_write(UC_ARM_REG_SP, STACK - 0x500)
+            cam.uc.reg_write(UC_ARM_REG_R0, ver_buf)
+            cam.uc.reg_write(UC_ARM_REG_R1, STACK - 0x300)
+            cam.uc.reg_write(UC_ARM_REG_R2, slot_ptr)
+            cam.uc.reg_write(UC_ARM_REG_LR, BASE | 1)
+            cam.uc.emu_start(hook | 1, BASE, count=100_000)
+        self.assertEqual(captured, [(1, f' 1.20+WL{cl.VERSION}'), (3, ' 1.00')])
+
+    def test_resident_debug_ptp_suite_and_wl_dev_gate(self):
+        from z30_extensions.features.card import debug_ptp as dp
+        dbg = self.resident.report['features']['debug_ptp']
+        wrapper = int(dbg['functions']['wrapper'], 16)
+        sec_patch, _ = card.build_card(self.stock, 'm900', self.resident, ready_banner=False, universal=True)
+
+        def run_ptp(files, opcode, params=()):
+            cam = Camera(self.image, self.functions, dict(files))
+            data_buf = STACK - 0x4000
+            sent, resp = [], []
+            def fake_send():
+                buf, length = cam.r(UC_ARM_REG_R1), cam.r(UC_ARM_REG_R2)
+                sent.append(bytes(cam.uc.mem_read(buf, length)))
+                return 1
+            def fake_resp():
+                resp.append(cam.r(UC_ARM_REG_R1) & 0xFFFF)
+                return 0
+            for addr, fn in (
+                (dp.DATA_BUFFER, lambda: data_buf),
+                (dp.DATA_CAPACITY, lambda: 0x2000),
+                (dp.CACHE_CLEAN, lambda: 0),
+                (dp.SEND_DATA, fake_send),
+                (dp.RESPOND, fake_resp),
+            ):
+                cam.services[addr] = fn
+                cam.uc.hook_add(UC_HOOK_CODE, cam._service, begin=addr, end=addr)
+            # 1. Lookup opcode via wrapper
+            cam.uc.reg_write(UC_ARM_REG_SP, STACK - 0x500)
+            cam.uc.reg_write(UC_ARM_REG_R0, opcode)
+            cam.uc.reg_write(UC_ARM_REG_LR, BASE | 1)
+            cam.uc.emu_start(wrapper, BASE, count=100_000)
+            rec_addr = cam.r(UC_ARM_REG_R0)
+            self.assertNotEqual(rec_addr, 0)
+            pre_cb = struct.unpack('<I', cam.read_mem(rec_addr + 16, 4))[0]
+            # 2. Invoke pre_cb(context=0, request)
+            req = STACK - 0x600
+            req_bytes = struct.pack('<IHH4x', 12 + 4 * len(params), 1, opcode) + b''.join(
+                struct.pack('<I', p) for p in params)
+            cam.uc.mem_write(req, req_bytes)
+            cam.uc.reg_write(UC_ARM_REG_SP, STACK - 0x800)
+            cam.uc.reg_write(UC_ARM_REG_R0, 0)
+            cam.uc.reg_write(UC_ARM_REG_R1, req)
+            cam.uc.reg_write(UC_ARM_REG_LR, BASE | 1)
+            cam.uc.emu_start(pre_cb, BASE, count=20_000_000)
+            return cam, resp[-1], sent[-1] if sent else b''
+
+        # Without A:\Z30\WL.DEV: ReadMem, Poke32, LoadPatch are all denied (0x2002).
+        for op, params in ((dp.OP_READMEM, (cl.CELL, 4)), (dp.OP_POKE, (cl.CELL, 0xFFFFFFFE)), (dp.OP_LOADPAT, ())):
+            _, code, data = run_ptp({'A:\\Z30\\TEST.PAT': card.pack(sec_patch)}, op, params)
+            self.assertEqual((code, data), (dp.GENERAL_ERROR, b''), hex(op))
+
+        # With A:\Z30\WL.DEV: all three debug ops work end-to-end!
+        dev_files = {'A:\\Z30\\WL.DEV': b'', 'A:\\Z30\\TEST.PAT': card.pack(sec_patch)}
+        # 1. Poke32 ping (0xFFFFFFFE -> 0xDEADBEEF) & real write+readback to RAM_SLOT
+        _, code, data = run_ptp(dev_files, dp.OP_POKE, (RAM_SLOT, 0xFFFFFFFE))
+        self.assertEqual((code, struct.unpack('<I', data)[0]), (dp.OK, 0xDEADBEEF))
+        cam, code, data = run_ptp(dev_files, dp.OP_POKE, (RAM_SLOT, 0x12345678))
+        self.assertEqual((code, struct.unpack('<I', data)[0]), (dp.OK, 0x12345678))
+        # 2. ReadMem reads stock ROM header bytes cleanly
+        _, code, data = run_ptp(dev_files, dp.OP_READMEM, (BASE, 16))
+        self.assertEqual((code, data), (dp.OK, self.image[:16]))
+        # 3. LoadPatch hot-loads A:\Z30\TEST.PAT via loader.load_file and returns 20-byte diag
+        _, code, data = run_ptp(dev_files, dp.OP_LOADPAT, ())
+        self.assertEqual(code, dp.OK)
+        res_code, base, tsize, edits, detail = struct.unpack('<5I', data)
+        self.assertEqual((res_code, base & 0xFFFF, tsize, edits, detail),
+                         (1, 0, len(sec_patch.tail), len(sec_patch.edits), 0))
 
     def test_waits_for_ui_service_phase_before_opening(self):
         # While UI_SERVICE_PHASE is 0 (early cold boot), OPEN is deferred until UI comes up.

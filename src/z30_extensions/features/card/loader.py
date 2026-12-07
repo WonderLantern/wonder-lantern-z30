@@ -1,32 +1,27 @@
-"""Resident loader for Z30/WL.PATCH (see card.py for the file and its checks).
+"""Resident loader v2.4 for Z30/WL.PATCH (see card.py for the file and its checks).
 
 Runs from the stock IMU task: the accelerometer call at 0x1021C360 jumps to a
 stub that makes the stock call, gives the loader one tick, then takes the stock
 branch with the stock result (same contract as imu_hook). The loader waits
-START ticks (0.5 s) after the task starts, tries to open the file every EVERY
-ticks and gives up at LIMIT ticks, so a camera without the file stays stock.
-A read failure before RETRY_UNTIL is retried like a missing file (the card may
-still be settling); from there on it is reported, as before.
+START ticks (0.5 s) after the task starts, checks for the safe-mode skip file
+(A:\\Z30\\WL.SKIP), then tries to open WL.PATCH (with FAT32 8.3 fallbacks)
+every EVERY ticks and gives up at LIMIT ticks, so a camera without the file
+stays stock. A read failure before RETRY_UNTIL is retried like a missing file.
 
-One attempt that finds the file (format 2, see card.py):
-  read the header, check magic / format / resident id / sizes;
-  allocate body + 64 KiB from the stock pool and read the body so that the
-  first section's payload, the tail, starts on a 64 KiB boundary; require
-  end of file, close;
-  check CRC32, walk the sections (refuse an unknown REQUIRED one, skip other
-  unknown ones), check relocation bounds, load-time function offsets and
-  every edit's target range and expected bytes (code edits through the DRAM
-  alias, edits in main RAM directly);
-  relocate the tail, clean / invalidate it on both cores;
-  only then relocate and write every edit, syncing each code range, and
-  call every load-time function as f(INFO, tail_base, tail_size).
-Any failure before the writes frees the block and changes nothing.
+Extensibility (v2.4, INIT_ABI 2 — backward-compatible with ABI 1):
+- INFO service table exports load_file(path, diag_out), apply_edits, crc32,
+  cjk_font_table, version_code, resident_id, and the resident symbol table
+  (FNV-1a 32-bit hash -> address, size) so loaded patches/modules can
+  dynamically load secondary .PAT files and discover resident ROM assets.
+- Universal patches: header.resident_id == 0 is accepted on any v2.4+ resident.
+- Transient metadata (RELOCS, EDITS, INIT) is read into a temporary pool buffer
+  and freed immediately after loading; only the 64 KiB-aligned TAIL stays in RAM.
+- Failure diagnostics: validate/call_init return the failing address/offset,
+  which write_log records as F=<hex> in Z30/WL.LOG.
 
 CELL (+0x0C of the unused page-0 menu record) holds the state:
   bits 0-11 tick count while trying; bit 15 done;
   bits 8-11 result code once done; bits 16-31 the tail base on success.
-Z30/WL.LOG gets one line whenever the file was found, with the tick it was
-found on (K=).
 """
 import struct
 
@@ -39,14 +34,19 @@ UI_SERVICE_PHASE = 0xC181F6FC       # u8: 0 during early cold boot, non-zero onc
 PATH = b'A:\\Z30\\WL.PATCH\0'
 PATH_SFN = b'A:\\Z30\\WL~1.PAT\0'   # FAT32 8.3 short alias generated for WL.PATCH
 PATH_PAT = b'A:\\Z30\\WL.PAT\0'     # Pure 8.3 fallback filename on FAT32
+SKIP_PATH = b'A:\\Z30\\WL.SKIP\0'   # Safe-mode sentinel: presence skips loading and boots stock
 LOG_PATH = b'A:\\Z30\\WL.LOG\0'
 MAGIC = 0x50434C57          # 'WLCP'
 FORMAT = 2
-VERSION = '2.3'             # resident loader version (major = FORMAT, minor = loader revision)
-VERSION_CODE = 0x0203       # logged as V=0203 in Z30/WL.LOG
+VERSION = '2.4'             # resident loader version (major = FORMAT, minor = loader revision)
+VERSION_CODE = 0x0204       # logged as V=0204 in Z30/WL.LOG
 SECTIONS = (1, 2, 3, 4)     # TAIL, RELOCS, EDITS, INIT
-INIT_ABI = 1
-INFO_FIELDS = ('abi', 'size', 'sync', 'cell', 'pool_alloc', 'pool_free')  # words of the INFO table
+INIT_ABI = 2
+INFO_FIELDS = (
+    'abi', 'size', 'sync', 'cell', 'pool_alloc', 'pool_free',
+    'version_code', 'resident_id', 'cjk_font_table', 'crc32',
+    'apply_edits', 'load_file', 'symbols', 'debug_cell',
+)
 MAX_BODY = 0x00800000       # 8 MiB
 START, EVERY, LIMIT = 10, 10, 600   # ticks of ~50 ms: first try after ~0.5 s, give up after ~30 s
 RETRY_UNTIL = 60                    # read failures before this tick retry instead of giving up
@@ -64,18 +64,38 @@ IPI_LOCK, IPI_UNLOCK = 0x10051978, 0x100519A0       # ARM-mode stock SMP IPI spi
 IPI_CALL, IPI_WAIT_DONE = 0x100519B0, 0x10051A54    # ARM-mode stock cross-core IPI call / completion wait
 CREATE = 0x301
 
-RESULTS = {1: 'loaded', 2: 'no file', 3: 'read failed', 4: 'bad file', 5: 'other resident firmware',
-           6: 'no memory', 7: 'CRC mismatch', 8: 'bad structure', 9: 'memory differs from the patch',
-           10: 'close failed', 11: 'cache sync failed (nothing written)',
-           12: 'cache sync failed after writing (reboot)', 13: 'needs a newer resident loader',
-           14: 'a load-time function reported failure'}
-SIZES = dict(stub=72, load=1024, read_all=96, crc32=64, check_relocs=64, target=96,
-             validate=192, apply_relocs=192, peer_park=64, apply_edits=512, write_log=352, sync=160,
-             sections=256, check_init=64, call_init=96)
+RESULTS = {
+    1: 'loaded', 2: 'no file', 3: 'read failed', 4: 'bad file', 5: 'other resident firmware',
+    6: 'no memory', 7: 'CRC mismatch', 8: 'bad structure', 9: 'memory differs from the patch',
+    10: 'close failed', 11: 'cache sync failed (nothing written)',
+    12: 'cache sync failed after writing (reboot)', 13: 'needs a newer resident loader',
+    14: 'a load-time function reported failure', 15: 'skipped (safe mode)',
+}
+SIZES = dict(
+    stub=72, load=384, load_file=960, read_all=96, crc32=64, check_relocs=64, target=96,
+    validate=224, apply_relocs=192, peer_park=64, apply_edits=512, write_log=384, sync=160,
+    sections=256, check_init=64, call_init=112,
+)
 
 
 def _n(address):
     return invoke(address)
+
+
+def fnv1a_32(name):
+    """32-bit FNV-1a hash for resident symbol table lookups."""
+    h = 0x811C9DC5
+    for b in name.encode('ascii'):
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def pack_symbol_table(entries):
+    """Pack [(name, address, size), ...] into {u32 count, (u32 hash, u32 addr, u32 size)*}."""
+    rows = [(fnv1a_32(name), addr, size) for name, addr, size in entries]
+    if len({h for h, _, _ in rows}) != len(rows):
+        raise ValueError('Resident symbol hash collision')
+    return struct.pack('<I', len(rows)) + b''.join(struct.pack('<3I', *row) for row in rows)
 
 
 def _crc_table():
@@ -111,8 +131,7 @@ def sources(f, resident_id, strings, info, table):
         good: movs r0,#1; b done;
         bad: movs r0,#0; done: add sp,#8; pop {{r4-r8,pc}};
     '''
-    # r0 data, r1 length -> CRC-32 (reflected, poly 0xEDB88320), one table lookup per byte:
-    # about a quarter of the instructions of the bitwise loop, which was the whole load tick.
+    # r0 data, r1 length -> CRC-32 (reflected, poly 0xEDB88320), one table lookup per byte.
     code['crc32'] = f'''
         push {{r4-r6,lr}}; mvn r2,#0; {c('r4', table)}
         byte: cmp r1,#0; beq done; ldrb r3,[r0],#1; eors r3,r3,r2; uxtb r3,r3;
@@ -165,16 +184,18 @@ def sources(f, resident_id, strings, info, table):
         good: movs r0,#1; bx lr;
         bad: movs r0,#0; bx lr;
     '''
-    # r0 offsets, r1 count, r2 tail base, r3 tail size -> 0, or 14 when a function did not return 1.
+    # r0 offsets, r1 count, r2 tail base, r3 tail size -> r0 = 0 or 14, r1 = first failing offset (or 0).
     code['call_init'] = f'''
-        push {{r4-r10,lr}}; mov r4,r0; mov r5,r1; mov r6,r2; mov r7,r3; movs r8,#0;
-        loop: cmp r5,#0; beq done; ldr r3,[r4],#4; add r3,r3,r6; orr r3,r3,#1;
-        {c('r0', info)} mov r1,r6; mov r2,r7; blx r3; cmp r0,#1; beq next; mov r8,#14;
+        push {{r4-r10,lr}}; mov r4,r0; mov r5,r1; mov r6,r2; mov r7,r3; movs r8,#0; movs r9,#0;
+        loop: cmp r5,#0; beq done; ldr r10,[r4],#4; add r3,r10,r6; orr r3,r3,#1;
+        {c('r0', info)} mov r1,r6; mov r2,r7; blx r3; cmp r0,#1; beq next;
+        cmp r8,#0; bne next; mov r8,#14; mov r9,r10;
         next: subs r5,#1; b loop;
-        done: mov r0,r8; pop {{r4-r10,pc}};
+        done: mov r0,r8; mov r1,r9; pop {{r4-r10,pc}};
     '''
+    # r0 first record, r1 count, r2 edits end -> r0 = 0/8/9, r1 = failing edit target address (or 0).
     code['validate'] = f'''
-        push {{r4-r10,lr}}; mov r4,r0; mov r5,r1; mov r6,r2;
+        push {{r4-r10,lr}}; mov r4,r0; mov r5,r1; mov r6,r2; movs r7,#0;
         loop: cmp r5,#0; beq good;
         add r0,r4,#8; cmp r0,r6; bhi bad; ldr r7,[r4]; ldrh r8,[r4,#4]; ldrh r9,[r4,#6];
         cmp r8,#0; beq bad;
@@ -185,9 +206,9 @@ def sources(f, resident_id, strings, info, table):
         add r1,r4,#8; mov r2,r8;
         compare: ldrb r3,[r0],#1; ldrb r12,[r1],#1; cmp r3,r12; bne differs; subs r2,#1; bne compare;
         add r4,r10,r9,lsl #2; subs r5,#1; b loop;
-        good: movs r0,#0; pop {{r4-r10,pc}};
-        bad: movs r0,#8; pop {{r4-r10,pc}};
-        differs: movs r0,#9; pop {{r4-r10,pc}};
+        good: movs r0,#0; movs r1,#0; pop {{r4-r10,pc}};
+        bad: movs r0,#8; mov r1,r7; pop {{r4-r10,pc}};
+        differs: movs r0,#9; mov r1,r7; pop {{r4-r10,pc}};
     '''
     # r0 data, r1 relocs, r2 count, r3 delta (multiple of 64 KiB). ABS32 and Thumb MOVT.
     code['apply_relocs'] = '''
@@ -206,9 +227,7 @@ def sources(f, resident_id, strings, info, table):
         next: subs r6,#1; b loop;
         done: dsb sy; pop {r4-r9,pc};
     '''
-    # r0 address, r1 length -> 1 when synced. Cleans D-cache to PoC (DCCMVAC) and broadcasts
-    # I-cache + branch predictor invalidation to both Cortex-A7 cores (ICIALLUIS / BPIALLIS)
-    # without needing a cross-core IPI or SVC #6.
+    # r0 address, r1 length -> 1 when synced.
     code['sync'] = f'''
         cmp r0,#0; beq bad; cmp r1,#0; beq bad;
         {c('r2', MAX_BODY)} cmp r1,r2; bhi bad;
@@ -222,8 +241,6 @@ def sources(f, resident_id, strings, info, table):
         bad: movs r0,#0; bx lr;
     '''
     # r0 -> {entered, release}. Runs on the peer core via stock IPI (SVC mode, IRQs disabled).
-    # Parks the peer in resident NOR/tail code while the loader writes every edit, then
-    # invalidates the peer core's I-cache and branch predictor before returning.
     code['peer_park'] = '''
         movs r1,#1; str r1,[r0]; dsb sy;
         wait: ldr r1,[r0,#4]; cmp r1,#0; beq wait;
@@ -233,10 +250,6 @@ def sources(f, resident_id, strings, info, table):
         dsb sy; isb sy; bx lr;
     '''
     # r0 first record, r1 count, r2 delta -> 0, or 11 when SMP preflight fails (nothing written).
-    # Pass 1 relocates every edit payload in the RAM buffer with IRQs enabled.
-    # Pass 2 parks the peer core via the stock SMP IPI (IRQs off on both cores), writes all
-    # code and RAM edits atomically, cleans D-cache (DCCMVAC) for every code range, invalidates
-    # I-cache + branch predictor on both cores, then releases the peer core.
     code['apply_edits'] = f'''
         push {{r4-r11,lr}}; sub sp,#20;
         str r0,[sp,#8]; str r1,[sp,#12];
@@ -283,18 +296,19 @@ def sources(f, resident_id, strings, info, table):
         ok: movs r0,#0; add sp,#20; pop {{r4-r11,pc}};
         preflight_fail: movs r0,#11; add sp,#20; pop {{r4-r11,pc}};
     '''
-    # r0 result, r1 base, r2 tail size, r3 edit count: one line in Z30/WL.LOG.
+    # r0 result, r1 diag_out[4] (base, tail_size, edit_count, detail): one line in Z30/WL.LOG.
     code['write_log'] = f'''
-        push {{r4-r8,lr}}; sub sp,#144; mov r4,r0; mov r5,r1; mov r6,r2; mov r7,r3;
+        push {{r4-r9,lr}}; sub sp,#160; mov r4,r0; mov r9,r1;
         add r8,sp,#56; {c('r0', strings['log_text'])}
         copy: ldrb r1,[r0],#1; cbz r1,copied; strb r1,[r8],#1; b copy;
         copied: mov r0,r4; movs r2,#4; bl hex; movs r0,#66; bl label;
-        mov r0,r5; movs r2,#28; bl hex; movs r0,#84; bl label;
-        mov r0,r6; movs r2,#28; bl hex; movs r0,#69; bl label;
-        mov r0,r7; movs r2,#28; bl hex; movs r0,#75; bl label;
+        ldr r0,[r9,#0]; movs r2,#28; bl hex; movs r0,#84; bl label;
+        ldr r0,[r9,#4]; movs r2,#28; bl hex; movs r0,#69; bl label;
+        ldr r0,[r9,#8]; movs r2,#28; bl hex; movs r0,#75; bl label;
         {c('r0', CELL)} ldr r0,[r0]; ubfx r0,r0,#0,#12; movs r2,#12; bl hex; movs r0,#86; bl label;
         movw r0,#{VERSION_CODE}; movs r2,#12; bl hex; movs r0,#82; bl label;
-        {c('r0', resident_id)} movs r2,#28; bl hex;
+        {c('r0', resident_id)} movs r2,#28; bl hex; movs r0,#70; bl label;
+        ldr r0,[r9,#12]; movs r2,#28; bl hex;
         movs r1,#13; strb r1,[r8],#1; movs r1,#10; strb r1,[r8],#1;
         mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
         mov r0,sp; {c('r1', strings['log'])} {_n(SET_PATH)}
@@ -302,89 +316,147 @@ def sources(f, resident_id, strings, info, table):
         movs r0,#0; str r0,[sp,#48]; ldr r0,[sp,#8]; add r1,sp,#56; sub r2,r8,r1; add r3,sp,#48; {_n(FD_WRITE)}
         mov r0,sp; {_n(CLOSE)} b done;
         closefd: ldr r0,[sp,#8]; cmp r0,#0; blt done; {_n(FD_CLOSE)}
-        done: add sp,#144; pop {{r4-r8,pc}};
+        done: add sp,#160; pop {{r4-r9,pc}};
         label: movs r1,#32; strb r1,[r8],#1; strb r0,[r8],#1; movs r1,#61; strb r1,[r8],#1; bx lr;
         hex: lsr.w r1,r0,r2; and r1,r1,#15; cmp r1,#10; blo digit; adds r1,#7; digit: adds r1,#48;
         strb r1,[r8],#1; subs r2,#4; bpl hex; bx lr;
     '''
-    # Frame: file object 0..47, header 48..71 (magic, format, id, link base, body size, crc),
-    # count 72, allocation 76, tail base 80, scratch 84, sections table 88..119.
-    code['load'] = f'''
-        push {{r4-r11,lr}}; sub sp,#140;
-        {c('r11', CELL)} ldr r0,[r11]; tst r0,#{DONE}; bne out;
-        adds r0,#1; str r0,[r11]; ubfx r1,r0,#0,#12;
-        cmp r1,#{START}; blo out; cmp r1,#{LIMIT}; bhs give_up;
-        cmp r1,#{RETRY_UNTIL}; bhs cadence;
-        {c('r2', UI_SERVICE_PHASE)} ldrb r2,[r2]; cmp r2,#0; beq out;
-        cadence: sub r1,r1,#{START}; movs r2,#{EVERY}; udiv r3,r1,r2; mls r3,r3,r2,r1; cmp r3,#0; bne out;
-        movs r0,#0; str r0,[sp,#76]; str r0,[sp,#108];
-        movs r4,#0; {c('r5', strings['paths'])}
-        try_open:
+    # Exported in INFO: load_file(r0=path_ptr, r1=diag_out[4] or NULL) -> r0 = result code (1=ok, 2=no file, ...).
+    # Reads body into a temporary buffer, validates everything, copies only TAIL into a permanent
+    # 64 KiB-aligned allocation, relocates/syncs/edits/calls init, then frees the temporary buffer.
+    # Frame: file obj 0..47, header 48..71, count 72, temp_alloc 76, tail_alloc 80, tail_base 84,
+    # scratch 88, sections[8] 92..123, diag_out 124, detail 128.
+    code['load_file'] = f'''
+        push {{r4-r11,lr}}; sub sp,#136;
+        str r1,[sp,#124]; movs r2,#0; str r2,[sp,#76]; str r2,[sp,#80]; str r2,[sp,#84]; str r2,[sp,#128];
+        cmp r1,#0; beq skip_clr;
+        str r2,[r1,#0]; str r2,[r1,#4]; str r2,[r1,#8]; str r2,[r1,#12];
+        skip_clr:
+        mov r4,r0;
         mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
-        mov r0,sp; ldr r1,[r5,r4,lsl #2]; {_n(SET_PATH)}
+        mov r0,sp; mov r1,r4; {_n(SET_PATH)}
         mov r0,sp; movs r1,#0; movs r2,#0; {_n(OPEN)} {c('r1', SUCCESS)} cmp r0,r1; beq opened;
-        ldr r0,[sp,#8]; cmp r0,#0; blt next_path; {_n(FD_CLOSE)}
-        next_path: adds r4,#1; cmp r4,#3; blo try_open; b out;
+        ldr r0,[sp,#8]; cmp r0,#0; blt not_found; {_n(FD_CLOSE)}
+        not_found: movs r10,#2; b ret_out;
         opened:
         mov r10,#3; mov r0,sp; add r1,sp,#48; movs r2,#24; {call('read_all')} cmp r0,#1; bne close_fail;
         mov r10,#4; ldr r0,[sp,#48]; {c('r1', MAGIC)} cmp r0,r1; bne close_fail;
         ldr r0,[sp,#52]; cmp r0,#{FORMAT}; bne close_fail;
-        mov r10,#5; ldr r0,[sp,#56]; {c('r1', resident_id)} cmp r0,r1; bne close_fail;
+        mov r10,#5; ldr r0,[sp,#56]; cbz r0,id_ok; {c('r1', resident_id)} cmp r0,r1; bne close_fail;
+        id_ok:
         mov r10,#4; ldr r5,[sp,#64]; cmp r5,#8; blo close_fail; {c('r1', MAX_BODY)} cmp r5,r1; bhi close_fail;
         tst r5,#3; bne close_fail; ldr r0,[sp,#60]; lsls r1,r0,#16; bne close_fail;
-        mov r10,#6; {c('r0', 0x10008)} add r0,r0,r5; movs r1,#0; {_n(POOL_ALLOC)} cmp r0,#0; beq close_fail;
-        str r0,[sp,#76]; movw r1,#7; movt r1,#1; add r4,r0,r1; bfc r4,#0,#16; str r4,[sp,#80];
-        mov r10,#3; mov r0,sp; sub r1,r4,#8; mov r2,r5; {call('read_all')} cmp r0,#1; bne close_fail;
-        movs r0,#0; str r0,[sp,#72]; mov r0,sp; add r1,sp,#84; movs r2,#1; add r3,sp,#72; {_n(READ)}
+        mov r10,#6; mov r0,r5; movs r1,#0; {_n(POOL_ALLOC)} cmp r0,#0; beq close_fail;
+        str r0,[sp,#76]; mov r4,r0;
+        mov r10,#3; mov r0,sp; mov r1,r4; mov r2,r5; {call('read_all')} cmp r0,#1; bne close_fail;
+        movs r0,#0; str r0,[sp,#72]; mov r0,sp; add r1,sp,#88; movs r2,#1; add r3,sp,#72; {_n(READ)}
         {c('r1', SUCCESS)} cmp r0,r1; bne close_fail; mov r10,#4; ldr r0,[sp,#72]; cmp r0,#0; bne close_fail;
         mov r10,#10; mov r0,sp; {_n(CLOSE)} {c('r1', SUCCESS)} cmp r0,r1; bne fail;
-        mov r10,#7; sub r0,r4,#8; mov r1,r5; {call('crc32')} ldr r1,[sp,#68]; cmp r0,r1; bne fail;
-        sub r0,r4,#8; add r1,r0,r5; add r2,sp,#88; {call('sections')} mov r10,r0; cmp r0,#0; bne fail;
-        mov r10,#8; ldr r6,[sp,#88]; ldr r7,[sp,#92]; ldr r8,[sp,#96];
+        mov r10,#7; mov r0,r4; mov r1,r5; {call('crc32')} ldr r1,[sp,#68]; cmp r0,r1; bne fail;
+        mov r0,r4; add r1,r4,r5; add r2,sp,#92; {call('sections')} mov r10,r0; cmp r0,#0; bne fail;
+        mov r10,#8; ldr r6,[sp,#92]; ldr r7,[sp,#96]; ldr r8,[sp,#100];
         mov r0,r7; mov r1,r8; mov r2,r6; {call('check_relocs')} cmp r0,#1; bne fail;
-        ldr r0,[sp,#112]; ldr r1,[sp,#116]; mov r2,r6; {call('check_init')} cmp r0,#1; bne fail;
-        ldr r9,[sp,#100]; mov r0,r9; ldr r1,[sp,#104]; ldr r2,[sp,#108]; {call('validate')}
-        mov r10,r0; cmp r0,#0; bne fail;
-        ldr r3,[sp,#60]; sub r3,r4,r3; mov r0,r4; mov r1,r7; mov r2,r8; {call('apply_relocs')}
-        mov r10,#11; mov r0,r4; mov r1,r6; {call('sync')} cmp r0,#1; bne fail;
-        ldr r2,[sp,#60]; sub r2,r4,r2; mov r0,r9; ldr r1,[sp,#104]; {call('apply_edits')} mov r10,r0;
+        ldr r0,[sp,#116]; ldr r1,[sp,#120]; mov r2,r6; {call('check_init')} cmp r0,#1; bne fail;
+        ldr r9,[sp,#104]; mov r0,r9; ldr r1,[sp,#108]; ldr r2,[sp,#112]; {call('validate')}
+        mov r10,r0; str r1,[sp,#128]; cmp r0,#0; bne fail;
+        mov r10,#6; {c('r0', 0x10000)} add r0,r0,r6; movs r1,#0; {_n(POOL_ALLOC)} cmp r0,#0; beq fail;
+        str r0,[sp,#80]; {c('r1', 0xFFFF)} add r11,r0,r1; bfc r11,#0,#16; str r11,[sp,#84];
+        cmp r6,#0; beq skip_copy;
+        mov r0,r11; add r1,r4,#8; mov r2,r6;
+        cp_tail: ldr r3,[r1],#4; str r3,[r0],#4; subs r2,#4; bne cp_tail;
+        skip_copy:
+        ldr r3,[sp,#60]; sub r3,r11,r3; mov r0,r11; mov r1,r7; mov r2,r8; {call('apply_relocs')}
+        cmp r6,#0; beq skip_sync;
+        mov r10,#11; mov r0,r11; mov r1,r6; {call('sync')} cmp r0,#1; bne fail;
+        skip_sync:
+        ldr r2,[sp,#60]; sub r2,r11,r2; mov r0,r9; ldr r1,[sp,#108]; {call('apply_edits')} mov r10,r0;
         cmp r10,#11; beq fail;
-        ldr r0,[sp,#112]; ldr r1,[sp,#116]; mov r2,r4; mov r3,r6; {call('call_init')}
-        cmp r10,#0; bne status; mov r10,r0; cmp r10,#0; bne status; mov r10,#1;
-        status: mov r0,r10; mov r1,r4; mov r2,r6; ldr r3,[sp,#104]; {call('write_log')}
-        orr r0,r4,#{DONE}; orr r0,r0,r10,lsl #8; str r0,[r11]; b out;
+        ldr r0,[sp,#116]; ldr r1,[sp,#120]; mov r2,r11; mov r3,r6; {call('call_init')}
+        cmp r0,#0; beq init_ok; mov r10,r0; str r1,[sp,#128]; b done_keep;
+        init_ok: mov r10,#1;
+        done_keep:
+        ldr r0,[sp,#76]; cmp r0,#0; beq fill_diag; {_n(POOL_FREE)}
+        fill_diag:
+        ldr r1,[sp,#124]; cmp r1,#0; beq ret_out;
+        str r11,[r1,#0]; str r6,[r1,#4]; ldr r0,[sp,#108]; str r0,[r1,#8]; ldr r0,[sp,#128]; str r0,[r1,#12];
+        b ret_out;
         close_fail: mov r0,sp; {_n(CLOSE)}
-        fail: ldr r0,[sp,#76]; cmp r0,#0; beq failed; {_n(POOL_FREE)}
-        failed: cmp r10,#3; bne stop;
-        ldr r0,[r11]; ubfx r0,r0,#0,#12; cmp r0,#{RETRY_UNTIL}; bhs stop; b out;
-        stop: mov r0,r10; movs r1,#0; movs r2,#0; movs r3,#0; {call('write_log')}
-        mov r0,#{DONE}; orr r0,r0,r10,lsl #8; str r0,[r11]; b out;
-        give_up: mov r0,#{DONE | (2 << 8)}; str r0,[r11];
-        out: add sp,#140; pop {{r4-r11,pc}};
+        fail:
+        ldr r0,[sp,#80]; cmp r0,#0; beq free_temp; {_n(POOL_FREE)}
+        free_temp:
+        ldr r0,[sp,#76]; cmp r0,#0; beq fail_diag; {_n(POOL_FREE)}
+        fail_diag:
+        ldr r1,[sp,#124]; cmp r1,#0; beq ret_out;
+        ldr r0,[sp,#128]; str r0,[r1,#12];
+        ret_out: mov r0,r10; add sp,#136; pop {{r4-r11,pc}};
+    '''
+    # Boot tick entry: waits for START + UI_SERVICE_PHASE, checks A:\Z30\WL.SKIP (safe mode),
+    # then tries WL.PATCH / WL~1.PAT / WL.PAT via load_file.
+    # Frame: file obj 0..47 (for skip check), diag[4] 48..63.
+    code['load'] = f'''
+        push {{r4-r7,lr}}; sub sp,#68;
+        {c('r7', CELL)} ldr r0,[r7]; tst r0,#{DONE}; bne out;
+        adds r0,#1; str r0,[r7]; ubfx r1,r0,#0,#12;
+        cmp r1,#{START}; blo out; cmp r1,#{LIMIT}; bhs give_up;
+        cmp r1,#{RETRY_UNTIL}; bhs cadence;
+        {c('r2', UI_SERVICE_PHASE)} ldrb r2,[r2]; cmp r2,#1; beq cadence; cmp r2,#2; bne out;
+        cadence: sub r1,r1,#{START}; movs r2,#{EVERY}; udiv r3,r1,r2; mls r3,r3,r2,r1; cmp r3,#0; bne out;
+        movs r0,#0; str r0,[sp,#48]; str r0,[sp,#52]; str r0,[sp,#56]; str r0,[sp,#60];
+        mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
+        mov r0,sp; {c('r1', strings['skip'])} {_n(SET_PATH)}
+        mov r0,sp; movs r1,#0; movs r2,#0; {_n(OPEN)} {c('r1', SUCCESS)} cmp r0,r1; beq safe_skip;
+        ldr r0,[sp,#8]; cmp r0,#0; blt try_patches; {_n(FD_CLOSE)}
+        try_patches:
+        movs r4,#0; {c('r5', strings['paths'])}
+        next_path:
+        ldr r0,[r5,r4,lsl #2]; add r1,sp,#48; {call('load_file')} mov r6,r0;
+        cmp r6,#2; bne got_result;
+        adds r4,#1; cmp r4,#3; blo next_path; b out;
+        got_result:
+        cmp r6,#3; bne finish_log;
+        ldr r0,[r7]; ubfx r0,r0,#0,#12; cmp r0,#{RETRY_UNTIL}; blo out;
+        finish_log:
+        mov r0,r6; add r1,sp,#48; {call('write_log')}
+        ldr r1,[sp,#48]; orr r0,r1,#{DONE}; orr r0,r0,r6,lsl #8; str r0,[r7]; b out;
+        safe_skip:
+        mov r0,sp; {_n(CLOSE)}
+        movs r6,#15; b finish_log;
+        give_up: mov r0,#{DONE | (2 << 8)}; str r0,[r7];
+        out: add sp,#68; pop {{r4-r7,pc}};
     '''
     return code
 
 
-def add(plan, resident_id):
-    """Install the loader into a resident plan (stock source, normal tail)."""
+def add(plan, resident_id, *, cjk_font_table=0, symbol_table=0, debug_cell=0):
+    """Install the loader into a resident plan (stock source, normal/reclaimed tail)."""
     if plan.image.read(IMU_SITE, len(IMU_STOCK)) != IMU_STOCK:
         raise ValueError('Unexpected stock bytes at the IMU hook site')
     if plan.image.words(CELL, 1) != (0,):
         raise ValueError('Card loader cell is not zero in stock data')
-    strings = dict(path=plan.alloc(PATH), path_sfn=plan.alloc(PATH_SFN), path_pat=plan.alloc(PATH_PAT),
-                   log=plan.alloc(LOG_PATH), log_text=plan.alloc(b'WL.PATCH S=\0'))
+    strings = dict(
+        path=plan.alloc(PATH), path_sfn=plan.alloc(PATH_SFN), path_pat=plan.alloc(PATH_PAT),
+        skip=plan.alloc(SKIP_PATH), log=plan.alloc(LOG_PATH), log_text=plan.alloc(b'WL.PATCH S=\0'),
+    )
     strings['paths'] = plan.alloc(struct.pack('<3I', strings['path'], strings['path_sfn'], strings['path_pat']))
     table = plan.alloc(_crc_table())
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
-    info = plan.alloc(struct.pack(f'<{len(INFO_FIELDS)}I', INIT_ABI, 4 * len(INFO_FIELDS), f['sync'] | 1,
-                                  CELL, POOL_ALLOC | 1, POOL_FREE | 1))
+    info = plan.alloc(struct.pack(
+        f'<{len(INFO_FIELDS)}I',
+        INIT_ABI, 4 * len(INFO_FIELDS), f['sync'] | 1, CELL, POOL_ALLOC | 1, POOL_FREE | 1,
+        VERSION_CODE, resident_id, cjk_font_table, f['crc32'] | 1,
+        f['apply_edits'] | 1, f['load_file'] | 1, symbol_table, debug_cell,
+    ))
     for name, source in sources(f, resident_id, strings, info, table).items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.edit(IMU_SITE, jump(IMU_SITE, f['stub'], 8), 'card-loader IMU trigger', expected=IMU_STOCK)
-    plan.features['card_loader'] = dict(site=hex(IMU_SITE), cell=hex(CELL), path=PATH[:-1].decode(),
-                                        fallback_paths=[PATH_SFN[:-1].decode(), PATH_PAT[:-1].decode()],
-                                        log=LOG_PATH[:-1].decode(), resident_id=hex(resident_id),
-                                        format=FORMAT, version=VERSION, info=hex(info),
-                                        info_fields=list(INFO_FIELDS),
-                                        functions={k: hex(v) for k, v in f.items()})
+    plan.features['card_loader'] = dict(
+        site=hex(IMU_SITE), cell=hex(CELL), path=PATH[:-1].decode(),
+        fallback_paths=[PATH_SFN[:-1].decode(), PATH_PAT[:-1].decode()],
+        skip_path=SKIP_PATH[:-1].decode(),
+        log=LOG_PATH[:-1].decode(), resident_id=hex(resident_id),
+        format=FORMAT, version=VERSION, version_code=hex(VERSION_CODE),
+        init_abi=INIT_ABI, info=hex(info), info_fields=list(INFO_FIELDS),
+        symbol_table=hex(symbol_table),
+        functions={k: hex(v) for k, v in f.items()},
+    )
     return f

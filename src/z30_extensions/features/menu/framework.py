@@ -46,15 +46,29 @@ STATUS_INDEX = 974
 # The status page only shows information: no row opens a page or changes a setting
 # (2026-11-25; the feature values are on the category pages).
 STATUS_FEATURES = ()
-STATUS_ROWS = ('card', 'version', 'features', 'settings')
+STATUS_ROWS = ('card', 'host', 'version', 'features', 'settings', 'copyright', 'project')
 STATUS_SLOTS = tuple(base + i for name in ('status', 'status2', 'status3')
                      for base, size in [BLOCKS[name]] for i in range(size))
 STATUS_TITLE_SLOT, STATUS_ROOT_VALUE_SLOT = STATUS_SLOTS[:2]
-STATUS_LABEL_SLOTS = dict(zip(STATUS_ROWS, STATUS_SLOTS[2:6]))
-STATUS_VALUE_SLOTS = dict(zip(STATUS_ROWS, STATUS_SLOTS[6:10]))
-STATUS_TEXTS = dict(title='Status', card='Card file', version='Version', features='Features',
-                    settings='Settings', loaded='Loaded', check='Check', built_in='Built in',
-                    saved='Saved', not_saved='Not saved', normal='Normal')
+# Original 4 rows keep their dedicated low slots; the 3 info rows (host, copyright, project)
+# borrow 6 high slots from flock (rewritten whenever Status opens, so no conflict).
+_STATUS_SHARED = tuple(range(BLOCKS['flock'][0] + 3, BLOCKS['flock'][0] + 9))
+STATUS_LABEL_SLOTS = {
+    'card': STATUS_SLOTS[2], 'version': STATUS_SLOTS[3],
+    'features': STATUS_SLOTS[4], 'settings': STATUS_SLOTS[5],
+    'host': _STATUS_SHARED[0], 'copyright': _STATUS_SHARED[1], 'project': _STATUS_SHARED[2],
+}
+STATUS_VALUE_SLOTS = {
+    'card': STATUS_SLOTS[6], 'version': STATUS_SLOTS[7],
+    'features': STATUS_SLOTS[8], 'settings': STATUS_SLOTS[9],
+    'host': _STATUS_SHARED[3], 'copyright': _STATUS_SHARED[4], 'project': _STATUS_SHARED[5],
+}
+STATUS_TEXTS = dict(
+    title='Status', card='Card file', host='Host', version='Version',
+    features='Features', settings='Settings', copyright='Copyright', project='Project',
+    loaded='Loaded', check='Check', built_in='Built in',
+    saved='Saved', not_saved='Not saved', normal='Normal',
+)
 # Load state the resident loader leaves in its cell (card_loader.CELL): DONE | code << 8.
 CARD_LOADED = 0x8000 | 1 << 8
 
@@ -205,8 +219,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
                       banner_debug=getattr(plan, 'banner_debug', None))
         root_keys = ['status'] + list(root_keys)
         sizes.update(ensure=sizes['ensure'] + 64, getter=sizes['getter'] + 48, route=sizes['route'] + 32,
-                     action=sizes['action'] + 96 + 64 * len(status['members']),
-                     labels=sizes['labels'] + 384, show_error=sizes['show_error'] + 32)
+                     action=sizes['action'] + 128 + 64 * len(status['members']),
+                     labels=sizes['labels'] + 640, show_error=sizes['show_error'] + 32)
     if categories:
         n = len(categories)
         members = sum(len(cat['members']) for cat in categories)
@@ -241,10 +255,14 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
     for cat in categories:
         strings[f"category_{cat['key']}"] = text_resources.alloc(cat['title'])
     if status:
+        from ..card import loader as card_loader
         status['strings'] = {key: text_resources.alloc(text) for key, text in STATUS_TEXTS.items()}
+        status['strings']['host_value'] = text_resources.alloc(f'C 1.20 / v{card_loader.VERSION}')
         status['strings']['version_value'] = text_resources.alloc(build_tag)
         status['features'] = total = feature_count if feature_count is not None else len(present)
         status['strings']['features_value'] = text_resources.alloc(f'{total} features', (f'{total} 项', f'{total} 項'))
+        status['strings']['copyright_value'] = text_resources.alloc('(c) 2026 CaCl2')
+        status['strings']['project_value'] = text_resources.alloc('Wonder Lantern Z30')
         status['string'] = status['strings']['title']
     if sound:
         parts = shutter_sound.prepare(plan, text_resources, strings, grouped)

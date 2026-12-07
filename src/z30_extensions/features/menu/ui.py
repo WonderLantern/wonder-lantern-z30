@@ -95,7 +95,8 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
             {c('r2',offset)}b add_page;"""
         route_extra += f"beq owned;{c('r2',offset)}add r2,r0,r2;cmp r4,r2;"
         # Root row: open the category at its first row with the focus in its list.
-        action_extra = f"""cmp r5,#{cat['root_row']};bne not_cat_{ckey};{list_top(offset, 'r4')}
+        refresh_status = call('labels') if ckey == 'status' else ''
+        action_extra = f"""cmp r5,#{cat['root_row']};bne not_cat_{ckey};{refresh_status}{list_top(offset, 'r4')}
             movs r0,#2;{c('r1',index)}{native(0x1045f732)}
             {c('r0',offset)}add r0,r4,r0;{c('r1',cat['first_id_word'])}ldr r1,[r1];{native(0x1045d54c)}
             b done;not_cat_{ckey}:""" + action_extra
@@ -103,10 +104,15 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
             {''.join(category_rows.get(ckey, ()))}b done;not_cat_{ckey}_page:"""
     if status:
         s, card = status['strings'], status['card']
-        def put(string, slot): return f"{c('r0',s[string])}movs r1,#{slot};movs r2,#0;{call('text')}"
+        def put(string, slot):
+            load_slot = f'movw r1,#{slot};' if slot >= 256 else f'movs r1,#{slot};'
+            return f"{c('r0',s[string])}{load_slot}movs r2,#0;{call('text')}"
         from .framework import STATUS_LABEL_SLOTS as L, STATUS_VALUE_SLOTS as V, STATUS_ROOT_VALUE_SLOT, CARD_LOADED
         from ..card.loader import CELL
         category_labels += ''.join(put(key, L[key]) for key in status['system'])
+        category_labels += put('host_value', V['host'])
+        category_labels += put('copyright_value', V['copyright'])
+        category_labels += put('project_value', V['project'])
         if status.get('banner_debug'):
             # Diagnostic builds: the ready banner's readout instead of the build tag.
             category_labels += f"{invoke(status['banner_debug']['text'])}movs r1,#{V['version']};movs r2,#0;{call('text')}"

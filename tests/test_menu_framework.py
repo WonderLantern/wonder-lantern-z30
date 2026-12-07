@@ -17,10 +17,11 @@ class RootLayoutTests(unittest.TestCase):
         return rows, {cat['key']: list(cat['members']) for cat in categories}
 
     def test_full_root_is_categories_and_the_sound(self):
-        rows, categories = self.layout('aspect', 'zebra', 'stamp', 'nef', 'portrait', 'bitrate', 'gyro',
+        rows, categories = self.layout('aspect', 'zebra', 'stamp', 'grain', 'nef', 'portrait', 'bitrate', 'gyro',
                                        'trk3d', 'afcol', 'sound')
-        self.assertEqual(rows, ['photo', 'focus', 'video', 'sound'])
-        self.assertEqual(categories, {'photo': ['aspect', 'zebra', 'stamp', 'nef'],
+        self.assertEqual(rows, ['photo', 'effects', 'focus', 'video', 'sound'])
+        self.assertEqual(categories, {'photo': ['aspect', 'zebra', 'nef'],
+                                      'effects': ['grain', 'stamp'],
                                       'focus': ['trk3d', 'afcol', 'portrait'], 'video': ['bitrate', 'gyro']})
 
     def test_a_category_with_one_member_puts_it_on_the_root(self):
@@ -34,9 +35,10 @@ class RootLayoutTests(unittest.TestCase):
     def test_category_pages_and_title_slots_are_fixed(self):
         from z30_extensions.features.menu.framework import CATEGORY_PAGES, CATEGORY_TITLE_SLOTS
         from z30_extensions.features.menu.slots import BLOCKS
-        self.assertEqual(CATEGORY_PAGES, {'photo': 970, 'focus': 971, 'video': 972, 'lab': 973})
+        self.assertEqual(CATEGORY_PAGES, {'photo': 970, 'effects': 985, 'focus': 971, 'video': 972, 'lab': 973})
         base, size = BLOCKS['category']
-        self.assertEqual(sorted(CATEGORY_TITLE_SLOTS.values()), list(range(base, base + size)))
+        expected_slots = sorted(list(range(base, base + size)) + [BLOCKS['category_effects'][0]])
+        self.assertEqual(sorted(CATEGORY_TITLE_SLOTS.values()), expected_slots)
 
 
 @unittest.skipUnless(keystone and SOURCE.exists(), 'needs keystone and Z_30_0120.bin')
@@ -82,10 +84,10 @@ class MenuFrameworkTests(unittest.TestCase):
         from z30_extensions.features.menu.layout import MAX_ROWS
         menu = self.build('full')['features']['menu_framework']
         self.assertEqual([c['key'] for c in menu['menu_categories']],
-                         ['status', 'photo', 'focus', 'video', 'sound'])
-        self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 971, 972, 962])
+                         ['status', 'photo', 'effects', 'focus', 'video', 'sound'])
+        self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 985, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
-        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
+        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
                                                              'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'level', 'isodbl', 'sound', 'status']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
@@ -94,11 +96,11 @@ class MenuFrameworkTests(unittest.TestCase):
         for index, page in menu['pages'].items():
             self.assertLessEqual(page['count'], MAX_ROWS, index)
         root = menu['pages']['955']
-        self.assertEqual(root['count'], 5)
+        self.assertEqual(root['count'], 6)
         # Category rows run the label to the right edge; the status and sound rows keep a value column.
-        self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, False])
+        self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, True, False])
         photo = menu['pages']['970']
-        self.assertEqual(photo['count'], 7)   # aspect, zebra, photo LUT, date stamp, film grain, NEF, ISO double press
+        self.assertEqual(photo['count'], 4)   # aspect, zebra, NEF, ISO double press
         self.assertTrue(photo['back_icon'])
         self.assertEqual(photo['title_index'], menu['category_pages']['photo']['title_slot'])
         self.assertTrue(all(r[0] < r[2] for r in photo['value_rectangles']))
@@ -112,31 +114,29 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertEqual([c['key'] for c in grouped['menu_categories']], ['status', 'zebra', 'sound'])
 
     def test_status_page_is_the_first_root_row(self):
-        from z30_extensions.features.menu.framework import STATUS_INDEX, STATUS_SLOTS
+        from z30_extensions.build import FULL_FEATURES
+        from z30_extensions.features.menu.framework import STATUS_INDEX, STATUS_ROWS, STATUS_SLOTS
         from z30_extensions.features.menu.slots import STOCK_SLOTS
         menu = self.build('full')['features']['menu_framework']
         status = menu['status_page']
         self.assertEqual(menu['menu_categories'][0], dict(key='status', row=0, control_id=menu['menu_categories'][0]['control_id'],
                                                           page_index=STATUS_INDEX))
-        # Information only: four rows, none opens a page. Flash builds: the build tag defaults to 'dev'.
-        self.assertEqual(status['rows'], ['card', 'version', 'features', 'settings'])
-        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', 23))
-        self.assertEqual(menu['pages'][str(STATUS_INDEX)]['count'], 4)
+        # Information only: seven rows, none opens a page. Flash builds: the build tag defaults to 'dev'.
+        self.assertEqual(status['rows'], list(STATUS_ROWS))
+        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', len(FULL_FEATURES)))
+        self.assertEqual(menu['pages'][str(STATUS_INDEX)]['count'], len(STATUS_ROWS))
         self.assertFalse(any(step['page'] == STATUS_INDEX for path in menu['menu_paths'].values() for step in path))
         self.assertEqual(len(set(STATUS_SLOTS)), 10)
         self.assertFalse(set(STATUS_SLOTS) & STOCK_SLOTS)
         self.assertEqual(menu['menu_paths']['status'][0]['opens'], STATUS_INDEX)
         zebra = self.build('photo-zebra')['features']['menu_framework']['status_page']
-        self.assertEqual((zebra['rows'], zebra['features']), (['card', 'version', 'features', 'settings'], 1))
+        self.assertEqual((zebra['rows'], zebra['features']), (list(STATUS_ROWS), 1))
         self.assertIsNone(self.build('shutter-sound')['features']['menu_framework']['status_page'])
 
-    def test_labels_add_only_the_known_extra_glyphs(self):
-        # Pulling one more extra glyph (驻, 2026-11-25) made the camera font engine drop
-        # the stock 画 in the Hans font. New labels must use stock characters, or be checked
-        # on every page in QEMU and on the camera (docs/menu-layout.md). The film grain title
-        # adds 胶颗粒 / 膠顆粒 (2026-11-25; QEMU Hans and Hant checked, docs/film-grain.md).
-        fonts = self.build('full')['features']['cjk_fonts']['added_glyphs']
-        self.assertEqual({font: len(chars) for font, chars in fonts.items()}, {'0': 37, '2': 35})
+    def test_labels_use_unified_noto_cjk_font(self):
+        fonts = self.build('full')['features']['cjk_fonts']
+        self.assertEqual(fonts['replaced_fonts'], [0, 1, 2, 3])
+        self.assertGreater(fonts['glyph_count'], 1200)
 
     def test_menu_tab_is_opt_in(self):
         from z30_extensions.build import build
@@ -173,7 +173,8 @@ class MenuFrameworkTests(unittest.TestCase):
             self.assertIn('menu_tab', features)
             menu = features['menu_framework']
             self.assertEqual([row['key'] for row in menu['menu_categories']], rows)
-            self.assertEqual(menu['status_page']['rows'], ['card', 'version', 'features', 'settings'])
+            self.assertEqual(menu['status_page']['rows'],
+                             ['card', 'host', 'version', 'features', 'settings', 'copyright', 'project'])
 
     def test_menu_tab_icons(self):
         from z30_extensions.features.menu import tab as menu_tab
