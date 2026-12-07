@@ -278,10 +278,13 @@ MAGIC1 = 0x314D4957                     # WIM1: page 1, the 12 cells' extension 
 RECORD = 20                             # magic, 12 codes, ~(xor of the four words)
 # In the state block. LENT: bit per borrow. OVERRIDES: page 1, one byte per cell, an extension
 # item shown instead of the stock item of that cell (0: none); the stock setting keeps its item,
-# so without the card page 1 is stock. BADGE: the page badge is on the screen.
+# so without the card page 1 is stock. BADGE: the page badge is on the screen; BADGE_BOX: the
+# 4 x s16 physical (x0, y0_down, x1, y1_down) box actually drawn (so portrait erase clears the
+# exact pixels drawn even after VIEW_KIND, NAV_STATE or orientation changes).
 PAGE, CODES, TITLE_KIND, STAMP_LAST, LENT, OVERRIDES, BADGE = 0, 4, 16, 20, 24, 28, 40
 LENT_CARRIER, STRIP_EXT, EXT_DESCS = 44, 52, 56
-STATE_BYTES = 56 + 6 * 48                     # 344 bytes (per-extension 32B desc + 16B opt header)
+BADGE_BOX = 56 + 6 * 48                       # 344: 4 x s16 physical box of last drawn badge
+STATE_BYTES = BADGE_BOX + 8                   # 352 bytes (per-extension 32B desc + 16B opt header + badge box)
 SUCCESS = 0x04370080
 STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
 SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
@@ -292,13 +295,17 @@ SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
              imenu_up_stock=32, imenu_down_stock=32, imenu_up=384, imenu_down=384,
              imenu_f1_up=160, imenu_f1_down=160, imenu_choose=320,
              imenu_avail=128, imenu_avail_stock=32, imenu_left=320, imenu_right=320,
-             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=384, imenu_strip_title=128,
+             imenu_left_stock=32, imenu_right_stock=48, imenu_badge=384,
+             imenu_badge_erase=256, imenu_badge_clear=192, imenu_strip_title=128,
              imenu_strip_dispatch=1280, imenu_strip_dial_step=384,
              imenu_strip_cb0=768, imenu_strip_cb1=512, imenu_strip_cb3=256, imenu_strip_cb4=192)
 # The page badge (card builds with the overlay hook): "1/2" / "2/2" right of the i-menu title
 # (title clear 88..632 x 228..272), drawn after the stock images while the photo grid shows.
 BADGE_X, BADGE_Y, BADGE_W, BADGE_H = 644, 234, 64, 32
 VIEW_KIND, TARGET, OSD_TARGET, MENU_VIEW = 0xC18292AC, 0xC1808758, 2, 3
+VG_CLEAR = 0x1047797E
+# Graphics dispatcher CLEAR call: mov r0,sp; bl 0x1047797E; str r5,[r4,#0x18]
+CLEAR_SITE = (0x103BC194, bytes.fromhex('6846bbf0f2fba561'))
 THUNK = 24
 CODE_LIMIT = 96                         # item codes the page-2 bitmap covers (stock < 0x40, ours 0x50..)
 
@@ -319,7 +326,7 @@ def page2_defaults(im):
 
 def check_stock(im):
     for site, stock in (UP, DOWN, OK, BUILD, DRAW, F1_UP, F1_DOWN, SETTING_GET, SETTING_SET, LEFT, RIGHT, AVAIL,
-                        STRIP_DISPATCH,
+                        STRIP_DISPATCH, CLEAR_SITE,
                         *F1_READS.values(), *((site, stock) for site, stock, _ in DIALS)):
         if im.read(site, len(stock)) != stock:
             raise ValueError(f'Unexpected stock i-menu code at {site:#x}')
@@ -873,9 +880,12 @@ def add(plan):
                 stock:pop {{r4-r6,lr}};{back(f[name + '_stock'])}'''
     overlay = getattr(plan, 'overlay_available', False)
     if overlay:
-        # The page badge, from the overlay draw hook (after every stock image draw): on the
-        # screen layer while the photo grid shows (view 3, sub-state 0, grid navigation); once
-        # elsewhere its box is cleared.
+        # The page badge, from the overlay draw hook (after every stock image draw) and cleared
+        # on any stock CLEAR too: shown only while the photo i-menu grid is active (view 3,
+        # IMENU[0]==0 State 0 grid, IMENU[1]==0 photo, NAV_STATE==0). We record the actual
+        # physical box [sp+0x18..0x1E] after VG_IMAGE (which portrait_image rewrites in place)
+        # and erase that exact box with portrait R_BYPASS=1 so it never lingers in portrait mode,
+        # on State-2 dial strips, or when closing the i-menu without a subsequent VG_IMAGE.
         from ..card.ready_banner import descriptor as vg_descriptor, PIXEL_ALIGN
         from .photo_lut import VG_IMAGE, VG_RECT, VG_GETI, VG_SETI, VG_BLEND, VG_BLEND_SRC
         badge_descriptors = []
@@ -883,23 +893,58 @@ def add(plan):
             plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
             pixels = plan.alloc(badge_pixels(im, page))
             badge_descriptors.append(plan.alloc(vg_descriptor(pixels, BADGE_W, BADGE_H, BADGE_X, BADGE_Y)))
+        portrait_ctrl = plan.features.get('portrait_ui_control')
+        if portrait_ctrl:
+            p_get = int(portrait_ctrl['functions']['portrait_get'], 16) & ~1
+            bypass_on = f'{n(p_get)}mov r5,r0;cbz r0,byp_on;ldr r1,[r5,#12];str r1,[sp,#0x20];movs r1,#1;str r1,[r5,#12];byp_on:'
+            bypass_off = f'cbz r5,byp_off;ldr r1,[sp,#0x20];str r1,[r5,#12];byp_off:'
+        else:
+            bypass_on = bypass_off = ''
+        # imenu_badge_erase(r0=imenu_state): erase the saved physical badge box and clear BADGE.
+        codes['imenu_badge_erase'] = f'''push {{r4-r6,lr}};sub sp,#0x28;mov r4,r0;
+            ldrsh.w r0,[r4,#{BADGE_BOX}];ldrsh.w r1,[r4,#{BADGE_BOX + 2}];
+            ldrsh.w r2,[r4,#{BADGE_BOX + 4}];ldrsh.w r3,[r4,#{BADGE_BOX + 6}];
+            subs r2,r2,r0;ble er_zero;subs r1,r3,r1;ble er_zero;rsb r3,r3,#480;
+            str r0,[sp];str r3,[sp,#4];str r2,[sp,#8];str r1,[sp,#12];
+            movs r0,#0;str r0,[sp,#16];str r0,[sp,#20];str r0,[sp,#24];
+            movw r0,#{VG_BLEND};{n(VG_GETI)}mov r6,r0;
+            movw r0,#{VG_BLEND};movw r1,#{VG_BLEND_SRC};{n(VG_SETI)}
+            {bypass_on}
+            mov r0,sp;{n(VG_RECT)}
+            {bypass_off}
+            movw r0,#{VG_BLEND};mov r1,r6;{n(VG_SETI)}
+            er_zero:movs r0,#0;str r0,[r4,#{BADGE}];
+            add sp,#0x28;pop {{r4-r6,pc}};'''
         codes['imenu_badge'] = f'''push {{r4-r6,lr}};sub sp,#0x60;
             {c('r0',TARGET)}ldrb r0,[r0];cmp r0,#{OSD_TARGET};bne out;
             {fn('imenu_state')}mov r4,r0;cmp r0,#0;beq out;
             {c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne hide;
-            {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne hide;
+            {c('r0',IMENU)}ldrh r0,[r0];cmp r0,#0;bne hide;
             {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;bne hide;
             ldr r0,[r4,#{PAGE}];cmp r0,#1;beq two;{c('r1',badge_descriptors[0])}b draw;two:{c('r1',badge_descriptors[1])}
             draw:mov r0,sp;movs r2,#0x5c;{n(0x10199BDC, thumb=False)}mov r0,sp;{n(VG_IMAGE)}
-            movs r0,#1;str r0,[r4,#{BADGE}];b out;
+            ldr r0,[r4,#{BADGE}];cmp r0,#0;beq save_box;
+            ldrd r0,r1,[sp,#0x18];ldrd r2,r3,[r4,#{BADGE_BOX}];
+            cmp r0,r2;bne erase_old;cmp r1,r3;beq mark_on;
+            erase_old:mov r0,r4;{fn('imenu_badge_erase')}
+            save_box:ldrd r0,r1,[sp,#0x18];strd r0,r1,[r4,#{BADGE_BOX}];
+            mark_on:movs r0,#1;str r0,[r4,#{BADGE}];b out;
             hide:ldr r0,[r4,#{BADGE}];cmp r0,#0;beq out;
-            movw r0,#{VG_BLEND};{n(VG_GETI)}mov r6,r0;movw r0,#{VG_BLEND};movw r1,#{VG_BLEND_SRC};{n(VG_SETI)}
-            movw r0,#{BADGE_X};str r0,[sp];movw r0,#{480 - BADGE_Y - BADGE_H};str r0,[sp,#4];
-            movs r0,#{BADGE_W};str r0,[sp,#8];movs r0,#{BADGE_H};str r0,[sp,#12];
-            movs r0,#0;str r0,[sp,#16];str r0,[sp,#20];str r0,[sp,#24];mov r0,sp;{n(VG_RECT)}
-            movw r0,#{VG_BLEND};mov r1,r6;{n(VG_SETI)}
-            movs r0,#0;str r0,[r4,#{BADGE}];
+            mov r0,r4;{fn('imenu_badge_erase')}
             out:add sp,#0x60;pop {{r4-r6,pc}};'''
+        # Graphics dispatcher CLEAR hook: erase the badge immediately when a CLEAR runs outside
+        # the photo i-menu grid (e.g. closing i-menu to a clean live view with no VG_IMAGE draw).
+        codes['imenu_badge_clear'] = f'''mov r0,sp;{n(VG_CLEAR)}
+            push {{r0-r4,lr}};
+            {c('r0',TARGET)}ldrb r0,[r0];cmp r0,#{OSD_TARGET};bne cl_out;
+            {fn('imenu_state')}mov r4,r0;cmp r0,#0;beq cl_out;
+            ldr r0,[r4,#{BADGE}];cmp r0,#0;beq cl_out;
+            {c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne cl_hide;
+            {c('r0',IMENU)}ldrh r0,[r0];cmp r0,#0;bne cl_hide;
+            {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;beq cl_out;
+            cl_hide:mov r0,r4;{fn('imenu_badge_erase')}
+            cl_out:pop {{r0-r4,lr}};
+            str r5,[r4,#0x18];{back(CLEAR_SITE[0] + len(CLEAR_SITE[1]))}'''
         plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [f['imenu_badge']]
     # imenu_strip_title(r0=slot): bind the State-2 dial-strip title widget to our own text slot.
     codes['imenu_strip_title'] = f'''push {{r4-r6,lr}};mov r6,r0;
@@ -1164,7 +1209,8 @@ def add(plan):
                                 ('imenu_setting_get', SETTING_GET), ('imenu_setting_set', SETTING_SET),
                                 ('imenu_draw', DRAW), ('imenu_strip_dispatch', STRIP_DISPATCH),
                                 *((f'imenu_dial{k}', (site, stock)) for k, (site, stock, _) in enumerate(DIALS)),
-                                ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN), ('imenu_avail', AVAIL)):
+                                ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN), ('imenu_avail', AVAIL),
+                                *((('imenu_badge_clear', CLEAR_SITE),) if overlay else ())):
         plan.edit(site, jump(site, f[name], len(stock)), f'i menu page 2: {name}', stock)
     plan.features['imenu_page2'] = dict(
         slots=[hex(FIRST_KEY), hex(FIRST_KEY + SLOTS - 1)], cursor_key=hex(CURSOR_KEY),

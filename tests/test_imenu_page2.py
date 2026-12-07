@@ -957,27 +957,72 @@ class PickerTest(unittest.TestCase):
         for address in (VG_GETI, VG_SETI):
             u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: fx.ret(0), begin=address, end=address)
 
-        def frame(target=2, view=3, substate=0, nav=0, page=0):
+        def frame(target=2, view=3, state=0, substate=0, nav=0, page=0):
             u.mem_write(ip.TARGET, bytes([target]))
             u.mem_write(ip.VIEW_KIND, bytes([view]))
-            u.mem_write(ip.IMENU + 1, bytes([substate]))
+            u.mem_write(ip.IMENU, bytes([state, substate]))
             u.mem_write(ip.NAV_STATE, bytes([nav]))
             self.set_page(fx, page)
             drawn.clear()
             fx.call(self.fn['imenu_badge'])
             return list(drawn)
         box = (ip.BADGE_X, ip.BADGE_Y, ip.BADGE_X + ip.BADGE_W, ip.BADGE_Y + ip.BADGE_H)
+        rect = ('rect', ip.BADGE_X, 480 - ip.BADGE_Y - ip.BADGE_H, ip.BADGE_W, ip.BADGE_H)
         one, two = frame()[0], frame(page=1)[0]
         self.assertEqual((one[0], one[2:]), ('image', box))
         self.assertEqual((two[0], two[2:]), ('image', box))
         self.assertNotEqual(one[1], two[1])                    # "1/2" and "2/2"
         self.assertEqual(frame(target=1), [])                  # another layer: nothing
-        self.assertEqual(frame(view=0), [('rect', ip.BADGE_X, 480 - ip.BADGE_Y - ip.BADGE_H, ip.BADGE_W, ip.BADGE_H)])
+        self.assertEqual(frame(view=0), [rect])
         self.assertEqual(frame(view=0), [])                    # cleared once
         frame()
-        self.assertEqual(frame(nav=3)[0][0], 'rect')           # a setting page opened from the i menu
+        self.assertEqual(frame(nav=3), [rect])                 # a setting page opened from the i menu
         frame()
-        self.assertEqual(frame(substate=0x30)[0][0], 'rect')   # the movie grid
+        self.assertEqual(frame(state=2), [rect])               # State-2 dial strip
+        frame()
+        self.assertEqual(frame(state=3), [rect])               # closed i menu
+        frame()
+        self.assertEqual(frame(substate=0x30), [rect])         # the movie grid
+        # Graphics dispatcher CLEAR hook: erases the badge on CLEAR outside the photo i-menu grid,
+        # even when no VG_IMAGE draw follows (e.g. closing i-menu to a clean live view).
+        clear_calls = []
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (clear_calls.append(1), fx.ret(0)),
+                   begin=ip.VG_CLEAR, end=ip.VG_CLEAR)
+        # Resume point after CLEAR_SITE (0x103BC19C): stop emulation cleanly.
+        resume = ip.CLEAR_SITE[0] + len(ip.CLEAR_SITE[1])
+        frame()                                                # badge is now on screen
+        u.mem_write(ip.TARGET, bytes([2]))
+        u.mem_write(ip.VIEW_KIND, bytes([3]))
+        u.mem_write(ip.IMENU, bytes([0, 0]))
+        u.mem_write(ip.NAV_STATE, bytes([0]))
+        drawn.clear()
+        clear_calls.clear()
+        r4_buf = 0x80002000
+        fx.map(r4_buf, 0x2000)
+        sp_addr = r4_buf + 0x1800
+        u.reg_write(UC_ARM_REG_R4, r4_buf)
+        u.reg_write(UC_ARM_REG_R5, 0x12345678)
+        u.reg_write(UC_ARM_REG_SP, sp_addr)
+        u.emu_start(ip.CLEAR_SITE[0] | 1, resume, count=2000)
+        self.assertEqual(clear_calls, [1])
+        self.assertEqual(drawn, [])                            # still on photo i-menu grid: keep badge
+        self.assertEqual(struct.unpack('<I', u.mem_read(r4_buf + 0x18, 4))[0], 0x12345678)
+        # Now exit to live view (VIEW_KIND=0) and run CLEAR: badge is erased immediately.
+        u.mem_write(ip.VIEW_KIND, bytes([0]))
+        drawn.clear()
+        clear_calls.clear()
+        u.reg_write(UC_ARM_REG_R4, r4_buf)
+        u.reg_write(UC_ARM_REG_R5, 0x87654321)
+        u.reg_write(UC_ARM_REG_SP, sp_addr)
+        u.emu_start(ip.CLEAR_SITE[0] | 1, resume, count=2000)
+        self.assertEqual(clear_calls, [1])
+        self.assertEqual(drawn, [rect])
+        self.assertEqual(struct.unpack('<I', u.mem_read(r4_buf + 0x18, 4))[0], 0x87654321)
+        # Second CLEAR: already erased, no extra VG_RECT.
+        drawn.clear()
+        u.reg_write(UC_ARM_REG_SP, sp_addr)
+        u.emu_start(ip.CLEAR_SITE[0] | 1, resume, count=2000)
+        self.assertEqual(drawn, [])
         # The two pictures: opaque, the page-2 one yellow.
         from test_fn_zebra import Image
         im = Image(self.image)

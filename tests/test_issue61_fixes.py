@@ -184,6 +184,91 @@ class FullBuildAndEmulationTest(unittest.TestCase):
             self.assertEqual(sum(1 for b in alpha_after if b != 0), 0,
                              f'Portrait popup ori={ori} left alpha pixels after POP_CLEAR')
 
+    def test_imenu_badge_portrait_erase_exact_box(self):
+        from unicorn import UC_HOOK_CODE
+        from z30_extensions.features.photo import imenu_page2 as ip
+
+        img, rep = build(self.stock, ['shutter-sound', 'imenu-page2', 'portrait-ui'],
+                         menu_tab=True, ready_banner='qemu-test')
+        imenu_fn = {k: int(v, 16) for k, v in rep['features']['imenu_page2']['functions'].items()}
+        p_off = rep['features']['portrait_ui_control']['state_offset']
+        fw_anchor = int(rep['features']['menu_framework']['state_anchor'], 16)
+
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        tail_base = BASE + len(self.stock) - 2
+        tail_map = tail_base & ~0xFFF
+        tail_end = (BASE + len(img) + 0xFFF) & ~0xFFF
+        u.mem_map(tail_map, max(0x80000, tail_end - tail_map))
+        u.mem_write(tail_map, img[tail_map - BASE:])
+        for page in (0x10199000, 0x10477000, 0x1050A000, 0xC1808000, 0xC1829000, 0xC182D000, 0xC1832000):
+            u.mem_map(page, 0x1000)
+        u.mem_map(0x80000000, 0x4000)
+        u.mem_map(0x90000000, 0x80000)
+        u.mem_write(fw_anchor, struct.pack('<I', 0x90000000))
+        u.mem_write(0x90000000 + 56, struct.pack('<I', 0x5A33534E))
+
+        u.mem_write(0x10199BDC, bytes.fromhex('1eff2fe1'))  # ARM bx lr
+        for addr in (pl.VG_IMAGE, pl.VG_RECT, pl.VG_GETI, pl.VG_SETI):
+            u.mem_write(addr, bytes.fromhex('7047'))         # Thumb bx lr
+
+        def copy_hook(uc, a, s, d):
+            dst, src, n = (u.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+            u.mem_write(dst, bytes(u.mem_read(src, n)))
+            u.reg_write(UC_ARM_REG_R0, dst)
+
+        ori_box = [None]
+        rects = []
+
+        def image_hook(uc, a, s, d):
+            desc = u.reg_read(UC_ARM_REG_R0)
+            if ori_box[0] is not None:
+                u.mem_write(desc + 0x18, struct.pack('<4h', *ori_box[0]))
+            u.reg_write(UC_ARM_REG_R0, 0)
+
+        def rect_hook(uc, a, s, d):
+            ptr = u.reg_read(UC_ARM_REG_R0)
+            byp = struct.unpack('<I', u.mem_read(0x90000000 + p_off + pu.R_BYPASS, 4))[0]
+            rects.append((struct.unpack('<4i', u.mem_read(ptr, 16)), byp))
+            u.reg_write(UC_ARM_REG_R0, 0)
+
+        u.hook_add(UC_HOOK_CODE, copy_hook, begin=0x10199BDC, end=0x10199BDC)
+        u.hook_add(UC_HOOK_CODE, image_hook, begin=pl.VG_IMAGE, end=pl.VG_IMAGE)
+        u.hook_add(UC_HOOK_CODE, rect_hook, begin=pl.VG_RECT, end=pl.VG_RECT)
+        for addr in (pl.VG_GETI, pl.VG_SETI):
+            u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: u.reg_write(UC_ARM_REG_R0, 0), begin=addr, end=addr)
+
+        def call_badge(view=3, state=0, substate=0, nav=0):
+            u.mem_write(ip.TARGET, bytes([2]))
+            u.mem_write(ip.VIEW_KIND, bytes([view]))
+            u.mem_write(ip.IMENU, bytes([state, substate]))
+            u.mem_write(ip.NAV_STATE, bytes([nav]))
+            u.reg_write(UC_ARM_REG_SP, 0x80003800)
+            u.reg_write(UC_ARM_REG_LR, 0x80001001)
+            u.emu_start(imenu_fn['imenu_badge'], 0x80001000, count=5000)
+
+        # Portrait ori=2: portrait_image rewrites (644,234,708,266) -> (384, 8, 416, 72)
+        ori_box[0] = (384, 8, 416, 72)
+        call_badge(view=3, state=0)
+        self.assertEqual(rects, [])
+        # Exit to live view (VIEW_KIND=0): MUST erase physical (384, 408, 32, 64) with R_BYPASS=1
+        call_badge(view=0, state=3)
+        self.assertEqual(rects, [((384, 408, 32, 64), 1)])
+        self.assertEqual(struct.unpack('<I', u.mem_read(0x90000000 + p_off + pu.R_BYPASS, 4))[0], 0)
+
+        # Portrait ori=1: portrait_image rewrites -> (304, 408, 336, 472)
+        rects.clear()
+        ori_box[0] = (304, 408, 336, 472)
+        call_badge(view=3, state=0)
+        # Rotate to ori=2 while still on i-menu grid: old ori=1 box (304, 8, 32, 64) erased immediately
+        ori_box[0] = (384, 8, 416, 72)
+        call_badge(view=3, state=0)
+        self.assertEqual(rects, [((304, 8, 32, 64), 1)])
+        # Enter State-2 dial strip: current ori=2 box (384, 408, 32, 64) erased immediately
+        rects.clear()
+        call_badge(view=3, state=2)
+        self.assertEqual(rects, [((384, 408, 32, 64), 1)])
+        self.assertEqual(struct.unpack('<I', u.mem_read(0x90000000 + p_off + pu.R_BYPASS, 4))[0], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
