@@ -23,22 +23,57 @@ class Plan:
         self.card = card
         self.resident = dict(resident or {})
         self.tail = bytearray()
+        self.pools = []          # ROM builds: reclaimed stock ranges reused before growing tail
+        self.font_aliases = {}   # deduplicated font index -> canonical stock font index
         self.edits = []
         self.ram_edits = []      # card builds: (address, expected, replacement, name) in main RAM
         self.init_functions = []  # card builds: tail functions the loader calls once after loading
         self.features = {}
 
+    def reclaim(self, start, end, name):
+        """Register an unused stock ROM range [start, end) for reuse by alloc()."""
+        if self.card or self.tail_base != self.stock_end:
+            raise ValueError('Reclaimed ROM pools are only available in direct/resident EG builds')
+        aligned_start = (start + 3) & ~3
+        aligned_end = end & ~3
+        if aligned_start < BASE or aligned_end > self.stock_end or aligned_start >= aligned_end:
+            raise ValueError(f'Invalid reclaimed range {start:#x}..{end:#x}')
+        for pool in self.pools:
+            if not (aligned_end <= pool['start'] or aligned_start >= pool['end']):
+                raise ValueError(f'Reclaimed range {name} overlaps {pool["name"]}')
+        self.pools.append({'name': name, 'raw_start': start, 'raw_end': end,
+                           'start': aligned_start, 'end': aligned_end, 'buf': bytearray()})
+
+    def _active_pool(self, need):
+        for pool in self.pools:
+            if len(pool['buf']) + need <= pool['end'] - pool['start']:
+                return pool
+        return None
+
     @property
     def address(self):
+        pool = self._active_pool(4096)
+        if pool is not None:
+            return pool['start'] + len(pool['buf'])
         return self.tail_base + len(self.tail)
 
     def alloc(self, data):
-        address = self.address
-        self.tail.extend(data)
-        self.tail.extend(bytes((-len(data)) % 4))
+        padded = bytes(data) + bytes((-len(data)) % 4)
+        pool = self._active_pool(len(padded))
+        if pool is not None:
+            address = pool['start'] + len(pool['buf'])
+            pool['buf'].extend(padded)
+            return address
+        address = self.tail_base + len(self.tail)
+        self.tail.extend(padded)
         return address
 
     def put(self, address, data):
+        for pool in self.pools:
+            offset = address - pool['start']
+            if 0 <= offset and offset + len(data) <= len(pool['buf']):
+                pool['buf'][offset:offset + len(data)] = data
+                return
         offset = address - self.tail_base
         if offset < 0 or offset + len(data) > len(self.tail):
             raise ValueError('Write outside the owned code/data tail')
@@ -89,8 +124,41 @@ class Plan:
     def finish(self):
         if self.tail_base != self.stock_end:
             raise ValueError('A relocated tail cannot be written into the EG image')
-        output, report = apply_patch(self.source, self.edits, self.tail,
-                                     expected_sha256=STOCK_SHA256, base=BASE, capacity=CAPACITY)
+        edits = list(self.edits)
+        zero_ranges = []
+        pool_summary = []
+        for pool in self.pools:
+            used = len(pool['buf'])
+            if used:
+                start = pool['start']
+                edits.append(Edit(start - BASE, self.image.read(start, used),
+                                  bytes(pool['buf']), f"reclaimed:{pool['name']}"))
+            # Wipe any unaligned head/tail bytes and unused remainder of the reclaimed range.
+            if pool['start'] > pool['raw_start']:
+                zero_ranges.append((pool['raw_start'] - BASE, pool['start'] - pool['raw_start'],
+                                    f"reclaimed-pad:{pool['name']}"))
+            unused_start = pool['start'] + used
+            if unused_start < pool['raw_end']:
+                zero_ranges.append((unused_start - BASE, pool['raw_end'] - unused_start,
+                                    f"reclaimed-unused:{pool['name']}"))
+            pool_summary.append({
+                'name': pool['name'],
+                'start': hex(pool['raw_start']),
+                'end': hex(pool['raw_end']),
+                'capacity': pool['raw_end'] - pool['raw_start'],
+                'used': used,
+                'unused': (pool['raw_end'] - pool['raw_start']) - used,
+            })
+        output, report = apply_patch(self.source, edits, self.tail,
+                                     expected_sha256=STOCK_SHA256, base=BASE, capacity=CAPACITY,
+                                     zero_ranges=zero_ranges)
+        if pool_summary:
+            report['reclaimed'] = {
+                'total_capacity': sum(p['capacity'] for p in pool_summary),
+                'total_used': sum(p['used'] for p in pool_summary),
+                'total_unused': sum(p['unused'] for p in pool_summary),
+                'pools': pool_summary,
+            }
         report.update(model='Nikon Z30', firmware='C 1.20', features=self.features,
                       camera_verified=False, status_page_included=False,
                       limitations=['This exact composed image has not been physically tested.',

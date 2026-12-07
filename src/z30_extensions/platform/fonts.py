@@ -28,6 +28,10 @@ FONT_SIZES_LITERAL = 0x104530F8
 FONT_SIZES = 0x109F6348
 HANT_FONT, HANS_FONT = 0, 2
 CJK_FONTS = (HANT_FONT, HANS_FONT)
+UNIFIED_CJK_FONTS = (0, 1, 2, 3)
+STOCK_PRESERVED_CHARS = (' ', '\xa0', '\ue78d', '\ue78e', '\ue78f', '\ue790', '\ue791', '\ue793')
+# Empty OpenType GSUB v1.0 header (0 scripts, 0 features, 0 lookups).
+_EMPTY_GSUB = bytes.fromhex('00010000000a000c000e000000000000')
 # Glyphs added to fonts 0/2 at build time (tools/build_cjk_glyphs.py).
 EXTRA_GLYPHS = 'z30_120_extra_glyphs.json'
 _HEADER = 0x40          # u16 section count, u32 descriptor length, descriptors, u16 run count
@@ -302,6 +306,92 @@ def extend_font(blob, glyphs):
             + blob[features:] + bytes(records))
 
 
+def _extract_stock_records(blob, code_points):
+    """Return (notdef_bytes, {cp: raw_record_bytes}) from a stock format-6 hif blob."""
+    index, data = struct.unpack_from('<II', blob, 0x2C)
+    sections, _length = struct.unpack_from('<HI', blob, _HEADER)
+    primary = _HEADER + 6 + 5 * (sections - 1)
+    count, = struct.unpack_from('<H', blob, primary)
+    cmap = list(struct.iter_unpack('<3H', blob[primary + 2:primary + 2 + 6 * count]))
+    cp_to_gid = {cp: g + cp - first for first, g, run in cmap for cp in range(first, first + run)}
+    ranges, = struct.unpack_from('<H', blob, index)
+    cursor, gid_to_off = index + 2, {}
+    for _ in range(ranges):
+        first, base, span = struct.unpack_from('<HIH', blob, cursor)
+        offsets = struct.unpack_from(f'<{span}H', blob, cursor + 8)
+        cursor += 8 + 2 * span
+        for i, off in enumerate(offsets):
+            if off or i == 0:
+                gid_to_off[first + i] = data + base + off
+    def raw_record(gid):
+        start = gid_to_off[gid]
+        _glyph, end = decode_glyph(blob, start)
+        return blob[start:end]
+    kept = {}
+    for cp in code_points:
+        if cp in cp_to_gid and cp_to_gid[cp] in gid_to_off:
+            kept[cp] = raw_record(cp_to_gid[cp])
+    return raw_record(0), kept
+
+
+def build_font(template_blob, glyphs, *, keep_stock_chars=STOCK_PRESERVED_CHARS):
+    """Build a standalone format-6 hif font from scratch using `template_blob`'s header.
+
+    Copies only the 64-byte header, glyph 0 (.notdef), and any `keep_stock_chars`
+    (spaces and stock camera PUA icons) from `template_blob`; all other glyphs
+    come purely from `glyphs` ({code_point: Glyph or pre-encoded record bytes}).
+    """
+    template_blob = bytes(template_blob)
+    if template_blob[:4] != b'hif\x01' or template_blob[6] != 6:
+        raise ValueError('Template is not a mapped hif font')
+    keep_cps = [ord(c) if isinstance(c, str) else c for c in keep_stock_chars]
+    notdef_raw, stock_kept = _extract_stock_records(template_blob, keep_cps)
+
+    combined = dict(stock_kept)
+    for cp, val in glyphs.items():
+        if cp not in stock_kept:
+            combined[cp] = val if isinstance(val, (bytes, bytearray)) else encode_glyph(val)
+
+    # Pack glyph 0 (.notdef) followed by sorted glyphs 1..N into 64 KiB index ranges.
+    records = bytearray(notdef_raw)
+    groups = [[0, 0, [0]]]
+    mapping = {}
+    for gid, cp in enumerate(sorted(combined), start=1):
+        rec = combined[cp]
+        if len(records) - groups[-1][1] > 0xFFFF:
+            groups.append([gid, len(records), []])
+        groups[-1][2].append(len(records) - groups[-1][1])
+        records += rec
+        mapping[cp] = gid
+
+    if len(combined) + 1 > 0xFFFF or len(groups) > 0xFFFF:
+        raise ValueError('Too many glyphs for format-6 hif font')
+
+    entries = [(0, 0, 0)] + _runs({cp: g for cp, g in mapping.items() if cp})
+    if len(entries) > 0xFFFF:
+        raise ValueError('Too many character map entries')
+
+    cmap = struct.pack('<H', len(entries)) + b''.join(struct.pack('<3H', *e) for e in entries)
+    # Minimal 2-section directory: primary cmap + empty tag-128 secondary cmap (2 bytes).
+    sec_dir_len = 6 + 5  # u16 sections + u32 length + 1 * (u8 tag + u32 offset)
+    tag128_off = sec_dir_len + len(cmap)
+    sec_dir = struct.pack('<HIBI', 2, sec_dir_len, 128, tag128_off)
+    tag128_body = b'\x00\x00'
+
+    index_off = _HEADER + len(sec_dir) + len(cmap) + len(tag128_body)
+    index_body = struct.pack('<H', len(groups)) + b''.join(
+        struct.pack('<HIH', first, start, len(offsets)) + struct.pack(f'<{len(offsets)}H', *offsets)
+        for first, start, offsets in groups
+    )
+    features_off = index_off + len(index_body)
+    data_off = features_off + len(_EMPTY_GSUB)
+
+    header = bytearray(template_blob[:_HEADER])
+    struct.pack_into('<II', header, 0x2C, index_off, data_off)
+    struct.pack_into('<I', header, 0x3C, features_off)
+    return bytes(header) + sec_dir + cmap + tag128_body + index_body + _EMPTY_GSUB + bytes(records)
+
+
 @lru_cache(maxsize=None)
 def coverage(font, extended=True):
     """Code points the font can draw, including the added glyphs if `extended`."""
@@ -312,9 +402,12 @@ def coverage(font, extended=True):
 
 @lru_cache(maxsize=None)
 def extra_glyphs(font):
-    """{char: encoded record hex} added to `font` at build time."""
+    """{char: encoded record hex} for `font` (supports unified CJK glyph table)."""
     data = json.loads(files(__package__).joinpath(EXTRA_GLYPHS).read_text(encoding='utf-8'))
-    return data['fonts'].get(str(font), {})
+    fonts = data['fonts']
+    if 'unified' in fonts and (font == 'unified' or font in UNIFIED_CJK_FONTS):
+        return fonts['unified']
+    return fonts.get(str(font), {})
 
 
 def missing_glyphs(text, font, extended=True):

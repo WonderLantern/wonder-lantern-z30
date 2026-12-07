@@ -2,7 +2,7 @@
 from .plan import Plan
 from .patch import Edit
 from .features.liveview.dual import build as build_dual, VIDEO_STOCK_WINDOWS
-from .platform.z30_120 import BASE
+from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 
 
 PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
@@ -60,7 +60,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           evr_hook=False, imu_hook=False, face_hook=False, dsp_hook=False, tail_base=None, card=False, resident=None,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
-          trkui_hook=False):
+          trkui_hook=False, prune_languages=None):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -125,12 +125,18 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if card and (module_host or ptp_read or evr_hook or imu_hook or face_hook or dsp_hook
                  or afsel_hook or anchor_hook or win_hook or zone_hook or trkui_hook):
         raise ValueError('Research hooks are not available in card builds')
-    if features == ['liveview-dual'] and not card:
+    if features == ['liveview-dual'] and not card and prune_languages is False:
         output, report = build_dual(source)
         report.update(preset=selected[0] if len(selected) == 1 else selected,
                       selected_presets=selected, enabled_features=features)
         return output, report
     plan = Plan(source, tail_base=tail_base, card=card, resident=resident)
+    use_prune = (prune_languages if prune_languages is not None
+                 else (not card and tail_base is None
+                       and len(plan.source) == STOCK_SIZE and sha256(plan.source) == STOCK_SHA256))
+    if use_prune:
+        from .features.menu import languages as prune_langs
+        prune_langs.add(plan)
     # The overlay draw hook (ready_banner, 0x103BC4D0) calls plan.overlay_draw_extras.
     plan.overlay_available = bool((card and ready_banner) or ready_banner == 'qemu-test')
     if 'gyro-evr' in features:
@@ -138,8 +144,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.gyro.evr import layout
         plan.evr_builtin_layout = layout()
     if 'liveview-dual' in features:
-        dual, report = build_dual(source, plan.tail_base)
-        plan.tail.extend(dual[len(source) - 2:-2])
+        dual, report = build_dual(source, plan.address)
+        plan.alloc(dual[len(source) - 2:-2])
         plan.edits.extend(Edit(int(e['offset'], 16), bytes.fromhex(e['expected_hex']),
                               bytes.fromhex(e['replacement_hex']), e['name']) for e in report['edits'])
         plan.features['liveview_dual'] = {key: report[key] for key in

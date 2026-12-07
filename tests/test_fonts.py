@@ -49,11 +49,16 @@ class FontCoverageTests(unittest.TestCase):
         self.assertGreater(len(coverage(HANS_FONT, extended=False)), 700)
 
     def test_added_glyphs_cover_ascii_and_labels(self):
+        from z30_extensions.platform.fonts import STOCK_PRESERVED_CHARS
         ascii = ''.join(map(chr, range(0x20, 0x7F)))
+        preserved = set(map(ord, STOCK_PRESERVED_CHARS))
         for font in (HANT_FONT, HANS_FONT):
             self.assertEqual(missing_glyphs(ascii, font), '')
             added = extra_glyphs(font)
-            self.assertFalse(set(map(ord, added)) & coverage(font, extended=False))
+            added_cps = set(map(ord, added))
+            # Unified Noto Sans CJK replaces all non-preserved stock glyphs.
+            self.assertTrue((coverage(font, extended=False) - preserved) <= added_cps)
+            self.assertFalse(added_cps & preserved)
             for char, record in added.items():
                 glyph, end = decode_glyph(bytes.fromhex(record))
                 self.assertEqual(end, len(record) // 2, char)
@@ -70,8 +75,10 @@ class FontCoverageTests(unittest.TestCase):
         class Plan:
             def alloc(self, raw):
                 return 0
-        with self.assertRaisesRegex(ValueError, '鑫'):
-            check_glyphs('Gold', '鑫色', '金色')
+        # GB2312 level-2 characters (e.g. 鑫/岚/曦/眸) are now covered; genuinely rare ones still reject.
+        check_glyphs('Gold', '鑫岚曦眸', '鑫嵐曦眸')
+        with self.assertRaisesRegex(ValueError, '䶮'):
+            check_glyphs('Rare', '䶮色', '金色')
         # Untranslated labels reuse the English text in the CJK fonts, which
         # now have all of ASCII.
         TextResources(Plan()).alloc('Quit @ ~/WL-LUT.CUBE')
@@ -96,6 +103,7 @@ class FontCoverageTests(unittest.TestCase):
 
     def check_extended_fonts(self, common):
         from z30_extensions.features.menu import cjk_fonts
+        from z30_extensions.platform.fonts import STOCK_PRESERVED_CHARS, UNIFIED_CJK_FONTS, build_font
         from z30_extensions.plan import Plan
         plan, functions = Plan(stock_image().data), {}
         table = cjk_fonts.add(plan, functions, common=common)
@@ -105,31 +113,32 @@ class FontCoverageTests(unittest.TestCase):
         sizes_at = int(report['size_table'], 16)
         self.assertEqual((edit.expected, edit.replacement),
                          (struct.pack('<2I', FONT_TABLE, FONT_TABLE + 100), struct.pack('<2I', table, sizes_at)))
-        tail = plan.address - len(plan.tail)
+        output, _ = plan.finish()
         def read(address, size):
-            if address >= tail:
-                return bytes(plan.tail[address - tail:address - tail + size]).ljust(size, bytes(1))
-            return plan.image.read(address, size)
+            return output[address - 0x10020000:address - 0x10020000 + size]
         # All 25 pointers and sizes (the language page draws with font 24).
         pointers = struct.unpack('<25I', read(table, 100))
         sizes = struct.unpack('<25I', read(sizes_at, 100))
         stock = struct.unpack('<25I', plan.image.read(FONT_TABLE, 100))
         stock_sizes = struct.unpack('<25I', plan.image.read(FONT_TABLE + 100, 100))
-        for font in (HANT_FONT, HANS_FONT):
-            wanted = extra_glyphs(font) if common else {
-                c: r for c, r in extra_glyphs(font).items() if c in cjk_fonts.label_chars(font)}
-            if common:
-                self.assertGreater(len(wanted), 3000)
-            self.assertGreaterEqual(pointers[font], tail)
-            self.assertEqual(sizes[font], len(extend_font(font_blob(plan.image, font), {
-                ord(c): decode_glyph(bytes.fromhex(r))[0] for c, r in wanted.items()})))
-            image = BlobImage(read(pointers[font], sizes[font]), font)
-            for char, record in wanted.items():
-                self.assertEqual(glyph_of(image, font, ord(char)), decode_glyph(bytes.fromhex(record))[0], char)
-            self.assertEqual(glyph_of(image, font, ord('设' if font == HANS_FONT else '設')),
-                             glyph_of(BlobImage(font_blob(plan.image, font), font), font,
-                                      ord('设' if font == HANS_FONT else '設')))
-        for i in set(range(25)) - {HANT_FONT, HANS_FONT}:
+        wanted = extra_glyphs('unified') if common else {
+            c: r for c, r in extra_glyphs('unified').items() if c in cjk_fonts.unified_chars()}
+        if common:
+            self.assertGreater(len(wanted), 6000)
+        expected_blob = build_font(font_blob(plan.image, HANS_FONT),
+                                   {ord(c): bytes.fromhex(r) for c, r in wanted.items()})
+        # All 4 stock CJK fonts (0..3) now point to the single unified Noto Sans CJK blob.
+        for font in UNIFIED_CJK_FONTS:
+            self.assertEqual(pointers[font], pointers[HANS_FONT])
+            self.assertEqual(sizes[font], len(expected_blob))
+        image = BlobImage(read(pointers[HANS_FONT], sizes[HANS_FONT]), HANS_FONT)
+        for char, record in wanted.items():
+            self.assertEqual(glyph_of(image, HANS_FONT, ord(char)), decode_glyph(bytes.fromhex(record))[0], char)
+        # Stock PUA icons and spaces are preserved verbatim from stock font 2.
+        stock_hans = BlobImage(font_blob(plan.image, HANS_FONT), HANS_FONT)
+        for char in STOCK_PRESERVED_CHARS:
+            self.assertEqual(glyph_of(image, HANS_FONT, ord(char)), glyph_of(stock_hans, HANS_FONT, ord(char)), repr(char))
+        for i in set(range(25)) - set(UNIFIED_CJK_FONTS):
             self.assertEqual((pointers[i], sizes[i]), (stock[i], stock_sizes[i]))
 
     @unittest.skipUnless(FIRMWARE.exists(), 'Needs the stock Z_30_0120.bin in the repository root')
