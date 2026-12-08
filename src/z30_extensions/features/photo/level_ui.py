@@ -21,7 +21,7 @@ ROWS = len(LABELS)
 DEFAULT = 0
 # Title, labels and marks: Enhanced AF-C's slots, rewritten on open (menu/slots.py shared_choice);
 # root label and current value: low slots of its own.
-TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice()
+TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice('level')
 ROOT_SLOT, CURRENT_SLOT = BLOCKS['level_root'][0], BLOCKS['level_value'][0]
 MAGIC = 0x314C564C  # LVL1
 TITLE = 'Level type'

@@ -95,24 +95,29 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
             {c('r2',offset)}b add_page;"""
         route_extra += f"beq owned;{c('r2',offset)}add r2,r0,r2;cmp r4,r2;"
         # Root row: open the category at its first row with the focus in its list.
-        refresh_status = call('labels') if ckey == 'status' else ''
+        refresh_status = call('labels') + call('status_info') if ckey == 'status' else ''
         action_extra = f"""cmp r5,#{cat['root_row']};bne not_cat_{ckey};{refresh_status}{list_top(offset, 'r4')}
             movs r0,#2;{c('r1',index)}{native(0x1045f732)}
             {c('r0',offset)}add r0,r4,r0;{c('r1',cat['first_id_word'])}ldr r1,[r1];{native(0x1045d54c)}
             b done;not_cat_{ckey}:""" + action_extra
         category_actions += f"""{c('r0',index)}cmp r6,r0;bne not_cat_{ckey}_page;
             {''.join(category_rows.get(ckey, ()))}b done;not_cat_{ckey}_page:"""
+    status_draw = ''
     if status:
         s, card = status['strings'], status['card']
         def put(string, slot):
             load_slot = f'movw r1,#{slot};' if slot >= 256 else f'movs r1,#{slot};'
             return f"{c('r0',s[string])}{load_slot}movs r2,#0;{call('text')}"
-        from .framework import STATUS_LABEL_SLOTS as L, STATUS_VALUE_SLOTS as V, STATUS_ROOT_VALUE_SLOT, CARD_LOADED
+        from .framework import (STATUS_LABEL_SLOTS as L, STATUS_VALUE_SLOTS as V, STATUS_ROOT_VALUE_SLOT,
+                                CARD_LOADED, STATUS_SHARED_ROWS)
         from ..card.loader import CELL
-        category_labels += ''.join(put(key, L[key]) for key in status['system'])
-        category_labels += put('host_value', V['host'])
-        category_labels += put('copyright_value', V['copyright'])
-        category_labels += put('project_value', V['project'])
+        category_labels += ''.join(put(key, L[key]) for key in status['system'] if key not in STATUS_SHARED_ROWS)
+        # The info rows sit in a shared slot pool (menu/slots.py choice6): written only while the
+        # Status page draws, never by the global refresh, which every extension page runs.
+        code['status_info'] = f"""push {{r4,lr}};
+            {''.join(put(key, L[key]) + put(f'{key}_value', V[key]) for key in status['system'] if key in STATUS_SHARED_ROWS)}
+            pop {{r4,pc}};"""
+        status_draw = f"ldrh r0,[r4,#2];{c('r1',status['index'])}cmp r0,r1;bne status_done;{call('status_info')}status_done:"
         if status.get('banner_debug'):
             # Diagnostic builds: the ready banner's readout instead of the build tag.
             category_labels += f"{invoke(status['banner_debug']['text'])}movs r1,#{V['version']};movs r2,#0;{call('text')}"
@@ -221,7 +226,7 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
     blank_bind = (f"ldr r1,[r4,#12];{c('r0',ROOT_BLANK_OBJECT)}{native(0x10454210)}cmp r0,#0;beq blank_done;"
                   f"movs r1,#{EMPTY_SLOT};{call('text_bind')}blank_done:") if ensure_root else ''
     code['render']=f"""
-            push {{r4-r8,lr}};mov r4,r0;{call('labels')}
+            push {{r4-r8,lr}};mov r4,r0;{call('labels')}{status_draw}
             ldr r5,[r4,#36];cmp r5,#0;beq done;ldr r6,[r4,#40];movs r7,#0;
             next_row:ldrh r0,[r6,#20];cmp r7,r0;bhs header;
             mov r0,r5;movs r1,#1;mov r2,r7;{native(0x1045745e)} mov r8,r0;

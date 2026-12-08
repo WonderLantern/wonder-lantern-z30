@@ -76,16 +76,58 @@ def page_slots(name, rows):
     return base, base + 1, base + 2, base + 2 + rows, base + 2 + 2 * rows
 
 
-# Two-row choice pages without a block of their own (level type, ISO double press) borrow the
-# title, two labels and two marks of the Enhanced AF-C page (aftrk): every page writes them again
-# when it opens, so only the page on screen owns them. Root label and value stay their own.
-def shared_choice():
-    base = HIGH_BLOCKS['aftrk'][0]
-    return base, base + 2, base + 4
+# Shared slot pools. Slots are owned per page: every slot in BLOCKS belongs to the page that
+# reserved it, and the framework's global refresh (menu `labels`, run on every extension
+# page draw) may only write a page's OWN slots. The low and high free slots ran out, so a
+# few pages also share a pool: a pool slot is written only while one of its pages opens
+# or draws, so the page on screen owns it. A pool slot must never be written by the global
+# refresh (that is how the Status info rows overwrote Focus limit / skin softening).
+SHARED_POOLS = dict(
+    # Two-row choice pages: Enhanced AF-C's title, two labels and two marks (aftrk page_slots;
+    # its root label 257 and value 262 stay its own).
+    choice2=dict(slots=(256, 258, 259, 260, 261), pages=('aftrk', 'level', 'isodbl', 'soft')),
+    # Three- to six-row pages: Focus limit's title, six labels and six marks (its root label
+    # 264 and current value 265 stay its own); the Status page's three info rows take labels.
+    choice6=dict(slots=(263, *range(266, 278)), pages=('flock', 'skin', 'status')),
+)
+_pooled = [slot for pool in SHARED_POOLS.values() for slot in pool['slots']]
+if len(set(_pooled)) != len(_pooled) or not set(_pooled) <= set(_high):
+    raise ValueError('Shared text slot pools overlap or leave the reserved blocks')
 
 
-# Choice pages with 3..6 rows without a block of their own (e.g. skin softening) borrow the
-# title, labels and marks of the Focus limit page (flock): both pages rewrite them on open.
-def shared_choice_multi():
-    base = HIGH_BLOCKS['flock'][0]
-    return base, base + 3, base + 9
+def shared(pool, page):
+    """The slots of a shared pool, for one of its declared pages (written on open / draw only)."""
+    if page not in SHARED_POOLS[pool]['pages']:
+        raise ValueError(f'{page} is not a member of the shared text slot pool {pool}')
+    return SHARED_POOLS[pool]['slots']
+
+
+def check_refresh(writers):
+    """writers: {owner: slots it writes in the global refresh}. Each slot has one owner and
+    lies outside every shared pool; raises ValueError naming the conflict otherwise."""
+    pooled = {slot: name for name, pool in SHARED_POOLS.items() for slot in pool['slots']}
+    seen = {}
+    for owner, slots in writers.items():
+        for slot in set(slots):
+            if slot in pooled:
+                raise ValueError(f'Text slot {slot} is in the shared pool {pooled[slot]} but {owner} '
+                                 'writes it in the global menu refresh')
+            if seen.setdefault(slot, owner) != owner:
+                raise ValueError(f'Text slot {slot} is written in the global menu refresh by both '
+                                 f'{seen[slot]} and {owner}')
+
+
+# Two-row choice pages without a block of their own (level type, ISO double press, soft focus)
+# borrow the title, two labels and two marks of the Enhanced AF-C page (pool choice2): every
+# page writes them again when it opens, so only the page on screen owns them. Root label and
+# value stay their own.
+def shared_choice(page):
+    title, label, _, mark, _ = shared('choice2', page)
+    return title, label, mark
+
+
+# Choice pages with 3..6 rows without a block of their own (skin softening) borrow the title,
+# labels and marks of the Focus limit page (pool choice6): both pages rewrite them on open.
+def shared_choice_multi(page):
+    slots = shared('choice6', page)
+    return slots[0], slots[1], slots[7]

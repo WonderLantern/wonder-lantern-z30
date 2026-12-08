@@ -24,7 +24,7 @@ ROWS = len(LABELS)
 DEFAULT = ENABLE
 # Title, labels and marks: Enhanced AF-C's slots, rewritten on open (menu/slots.py shared_choice);
 # root label and current value: low slots of its own.
-TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice()
+TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice('isodbl')
 ROOT_SLOT, CURRENT_SLOT = BLOCKS['isodbl_root'][0], BLOCKS['isodbl_value'][0]
 MAGIC = 0x31444957  # WID1
 TITLE = 'ISO x2: Auto'

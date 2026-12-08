@@ -20,7 +20,7 @@ from ..menu.ui import list_top
 
 PAGE_INDEX = 984   # 983 soft focus
 ROWS = len(LEVELS)
-TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice_multi()
+TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice_multi('skin')
 ROOT_SLOT, CURRENT_SLOT = BLOCKS['skin_root'][0], BLOCKS['skin_value'][0]
 MAGIC = 0x314B4C57  # WLK1
 STATE_BYTES = 160

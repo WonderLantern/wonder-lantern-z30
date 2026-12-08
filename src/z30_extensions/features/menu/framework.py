@@ -17,7 +17,7 @@ import itertools
 import struct
 from ...assembly import assemble, constant, invoke, jump
 from .layout import *
-from .slots import BLOCKS
+from .slots import BLOCKS, check_refresh, shared
 
 # The root page lists these categories in order (docs/menu-layout.md). A category
 # whose build has one member puts that member straight on the root; an empty one
@@ -51,8 +51,11 @@ STATUS_SLOTS = tuple(base + i for name in ('status', 'status2', 'status3')
                      for base, size in [BLOCKS[name]] for i in range(size))
 STATUS_TITLE_SLOT, STATUS_ROOT_VALUE_SLOT = STATUS_SLOTS[:2]
 # Original 4 rows keep their dedicated low slots; the 3 info rows (host, copyright, project)
-# borrow 6 high slots from flock (rewritten whenever Status opens, so no conflict).
-_STATUS_SHARED = tuple(range(BLOCKS['flock'][0] + 3, BLOCKS['flock'][0] + 9))
+# take 6 slots of the shared pool choice6 (Focus limit / skin softening labels). Pool slots
+# are written only while their page draws: STATUS_SHARED_ROWS are written by status_info,
+# which the Status page's draw (render) and its root row run, never by the global refresh.
+STATUS_SHARED_ROWS = ('host', 'copyright', 'project')
+_STATUS_SHARED = shared('choice6', 'status')[1:7]
 STATUS_LABEL_SLOTS = {
     'card': STATUS_SLOTS[2], 'version': STATUS_SLOTS[3],
     'features': STATUS_SLOTS[4], 'settings': STATUS_SLOTS[5],
@@ -226,7 +229,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         root_keys = ['status'] + list(root_keys)
         sizes.update(ensure=sizes['ensure'] + 64, getter=sizes['getter'] + 48, route=sizes['route'] + 32,
                      action=sizes['action'] + 128 + 64 * len(status['members']),
-                     labels=sizes['labels'] + 640, show_error=sizes['show_error'] + 32)
+                     labels=sizes['labels'] + 640, show_error=sizes['show_error'] + 32,
+                     render=sizes['render'] + 32, status_info=192)
     if categories:
         n = len(categories)
         members = sum(len(cat['members']) for cat in categories)
@@ -474,6 +478,19 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                 page['status_row'] = len(status['system']) + status['members'].index(page['key'])
         if modules and 'root_row' in by_key.get('modules', {}):
             plan.features['module_host']['root_row'] = by_key['modules']['root_row']
+    # Per-page slot ownership: what the global refresh writes must not be in a shared pool,
+    # and no slot may be written there by two pages (menu/slots.py check_refresh).
+    refresh = {'framework': [ENTRY_SLOT, TITLE_SLOT, EMPTY_SLOT, CURRENT_SLOT, POPUP_BODY_SLOT, POPUP_OK_SLOT]}
+    if grouped:
+        for key in group['labels']:
+            if group['labels'][key] != EMPTY_SLOT:
+                refresh.setdefault(key, []).append(group['labels'][key])
+            if group['values'][key] != EMPTY_SLOT:
+                refresh.setdefault(key, []).append(group['values'][key])
+        if status:
+            refresh['status'] += [slot for row in status['system'] if row not in STATUS_SHARED_ROWS
+                                  for slot in (STATUS_LABEL_SLOTS[row], STATUS_VALUE_SLOTS[row])]
+    check_refresh(refresh)
     codes = shutter_sound.code(plan, f, parts, anchor_table) if sound else {}
     codes.update(config_store.code(f, cfg_paths, cfg_buf_offset, cfg_lock_offset))
     from .ui import ui_code

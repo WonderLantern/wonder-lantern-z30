@@ -36,9 +36,9 @@ class PresetTest(unittest.TestCase):
         # own: root label and current value; shared with Enhanced AF-C: title, labels, marks
         own = {BLOCKS['isodbl_root'][0], BLOCKS['isodbl_value'][0]}
         self.assertEqual({idu.ROOT_SLOT, idu.CURRENT_SLOT}, own)
-        self.assertEqual((idu.TITLE_SLOT, idu.LABEL_SLOT, idu.MARK_SLOT), shared_choice())
-        self.assertEqual((aft.TITLE_SLOT, aft.LABEL_SLOT, aft.MARK_SLOT), shared_choice())
-        self.assertEqual((lvl.TITLE_SLOT, lvl.LABEL_SLOT, lvl.MARK_SLOT), shared_choice())
+        self.assertEqual((idu.TITLE_SLOT, idu.LABEL_SLOT, idu.MARK_SLOT), shared_choice('isodbl'))
+        self.assertEqual((aft.TITLE_SLOT, aft.LABEL_SLOT, aft.MARK_SLOT), shared_choice('aftrk'))
+        self.assertEqual((lvl.TITLE_SLOT, lvl.LABEL_SLOT, lvl.MARK_SLOT), shared_choice('level'))
         roots = {aft.ROOT_SLOT, aft.CURRENT_SLOT, lvl.ROOT_SLOT, lvl.CURRENT_SLOT}
         self.assertFalse(own & roots)
         shared = {idu.TITLE_SLOT, *range(idu.LABEL_SLOT, idu.LABEL_SLOT + 2), *range(idu.MARK_SLOT, idu.MARK_SLOT + 2)}

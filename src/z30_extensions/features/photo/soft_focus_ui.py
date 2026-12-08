@@ -23,7 +23,7 @@ from ..menu.ui import list_top
 PAGE_INDEX = 983   # 981 level type, 982 ISO double click
 ROWS = 2
 STYLE_ROW, LEVEL_ROW = range(ROWS)
-TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice()
+TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice('soft')
 ROOT_SLOT, CURRENT_SLOT = BLOCKS['soft_root'][0], BLOCKS['soft_value'][0]
 MAGIC = 0x31534C57  # WLS1
 LEVEL_FIELD = 8
