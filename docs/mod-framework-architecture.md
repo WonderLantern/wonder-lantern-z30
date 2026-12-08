@@ -228,7 +228,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 - **声明**：Mod 用 `WL_HOOK(name, 地址, 8 或 10, 原厂字节...)` 声明挂点，在 `wl_mod_init` 里 `wl_hook_add(api, &name, fn, ctx, 优先级)` 加入；优先级或上 `WL_HOOK_AFTER` 表示在被替换的原厂指令执行**之后**调用。回调签名 `fn(uint32_t *regs, void *ctx)`，`regs[0..12]` 为 r0–r12、`regs[13]` 为 lr，可读可改，返回后按 `regs` 恢复。
 - **重放**：`tools/build_mod.py` 用 capstone 把被替换的原厂指令重定位为位置无关代码（`bl` → `blx r12`，`adr` / `ldr` 字面量 → `movw/movt`），写进 `wl_hook_t.replay`；窗口内有跳转、IT 块或其他 PC 用法时编译失败（该位置不能共享）。
 - **Core**：8 个槽位，每个槽位有前置 / 后置两个跳板。某地址的第一个客户端触发安装：重放代码拷进 Core 槽位（Mod 卸载不影响），挂点经 `apply_edits` 写成跳往前置跳板的跳转（核对原厂字节）。之后的客户端只加入链表，并且必须声明与槽位相同的长度和原厂字节。前置链 → 重放 → 后置链 → 回到原处。链表随其他总线一起在封存时发布，Mod 失败按 owner 回滚。
-- **`WL.PATCH` 内置功能**：`core_api.shared_hook(plan, 地址, 原厂字节, 函数, 优先级, 名称, after)` 把内置钩子登记为静态客户端（适配器从 `regs` 载入 r0–r11 再调用原有汇编钩子）。目前胶片颗粒的「写入 NEF」（前置，40）和画幅比例的 crs 裁切（后置，50）共享 `0x101B86B4`；非 Core 构建仍用旧的独占写法。
+- **`WL.PATCH` 内置功能**：`core_api.shared_hook(plan, 地址, 原厂字节, 函数, 优先级, 名称, after)` 把内置钩子登记为静态客户端（适配器从 `regs` 载入 r0–r11 再调用原有汇编钩子）。目前胶片颗粒的「写入 NEF」（前置，40）和画幅比例的 crs 裁切（后置，50）共享 `0x101B86B4`；肌肤柔化的人脸框锁存（前置，10）和 3D 追踪（前置，20）共享检测结果写入函数 `0x101944B0`；非 Core 构建仍用旧的独占写法。
 - API 表 v7 为 20 words / 80 字节（新增 `hook_add`）。
 
 ### 3.6 单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃的约束

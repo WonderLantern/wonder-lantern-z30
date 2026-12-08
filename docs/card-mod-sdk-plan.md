@@ -145,7 +145,9 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [ ] 真机验证：`docs/device-test-checklist.md` 第 10 节。
 - [x] `CORE_API` v7（80 字节）：通用共享挂点 `hook_add` / `WL_HOOK`（前置与后置回调、构建时重定位原厂指令、Core 8 槽位），内置画幅比例裁切与胶片颗粒「写入 NEF」改为同一挂点的客户端；`photo_fx` 1.0 起带「写入 NEF」（`min_core_api = 7`）。Unicorn 测试覆盖 Mod + 内置混合链的顺序、寄存器修改、重放、原厂字节不符被拒、Mod 自己安装槽位。
 - [ ] 真机验证：NEF 的 XMP 同时带颗粒参数与画幅裁切（第 10 节 10.9）。
-- [ ] 后续：3D 追踪的人脸检测挂点（`0x101944B0`）改为共享挂点后，肌肤柔化可回到检测时锁存。
+- [x] 3D 追踪的人脸检测挂点（`0x101944B0`）在 Core 构建里改为共享挂点：内置肌肤柔化锁存（前置，10）和 3D 追踪（前置，20）为静态客户端，Mod 可用 `WL_HOOK` 加入。Unicorn 测试覆盖 Mod + 两个内置的顺序与原厂序言重放。
+- [ ] 后续：`photo_fx` 的肌肤柔化改为挂 `0x101944B0` 在检测时锁存（目前是 50 ms tick）。
+- [ ] 真机验证：Core 卡构建同时开 3D 追踪与肌肤柔化，半按转主体与人像柔化都正常。
 - [x] 修复：`sdk/linker/wl_mod.ld` 让 `.bss` 进入 `.PAT` 文件（此前只有 `.bss` 的 Mod 变量落在加载块之外）。
 
 ### Phase 4：声明式菜单注册 + 相机内 Mod 管理页

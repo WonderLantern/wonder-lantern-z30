@@ -1497,6 +1497,50 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual((cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R5), cam.r(UC_ARM_REG_R7)), (0x1234, 0x5555, writer))
         self.assertEqual(cam.r(UC_ARM_REG_SP), STACK - 64)
 
+    def test_v7_detection_writer_is_shared_by_skin_latch_3d_tracking_and_mods(self):
+        from z30_extensions.features.tracking3d import tracking
+        site = tracking.SITE
+        _, blob, _ = self._compile_src(r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.face", .min_core_api = 7, .name = "Face test");
+        #define LOG ((volatile uint32_t *)0xC5100100u)
+        WL_HOOK(detect, 0x101944B0u, 8, 0x70, 0xb5, 0x0d, 0x46, 0x14, 0x46, 0xf0, 0x22);
+        static void put(uint32_t v) { uint32_t i = LOG[0]; LOG[1 + i] = v; LOG[0] = i + 1u; }
+        static void early(uint32_t *regs, void *ctx) { (void)ctx; put(0xE0000000u | regs[1]); }
+        static void late(uint32_t *regs, void *ctx) { (void)ctx; put(0xF0000000u | regs[2]); }
+        int wl_mod_init(const wl_core_api_t *api) {
+            return wl_hook_add(api, &detect, early, 0, 5) && wl_hook_add(api, &detect, late, 0, 25);
+        }
+        """, 'facetest')
+        files = {'A:\\Z30\\MODS\\MODS.LST': b'FACETEST.PAT\n', 'A:\\Z30\\MODS\\FACETEST.PAT': blob}
+        cam, rep, at, _ = self._boot_v2(['3d-tracking', 'skin-soften'], files)
+        self.assertEqual(rep['hooks'], [dict(site=hex(site), slot=0)])
+        features = self.boot_report['features']
+        self.assertIn('Core shared hook', features['tracking3d']['hook'])
+        self.assertIn('Core shared hook', features['skin_soften']['detect_cave'])
+        patched = cam.read_mem(site + card.DRAM_ALIAS, 8)
+        self.assertNotEqual(bytes(patched), tracking.STOCK)
+        cam.uc.mem_write(site, bytes(patched))
+
+        def put(value):
+            n = struct.unpack('<I', cam.read_mem(0xC5100100, 4))[0]
+            cam.uc.mem_write(0xC5100104 + 4 * n, struct.pack('<I', value))
+            cam.uc.mem_write(0xC5100100, struct.pack('<I', n + 1))
+            return 0
+        self._stub(cam, at(features['skin_soften']['latch']), lambda: put(0x1A7C0000))
+        self._stub(cam, at(features['tracking3d']['cave']), lambda: put(0x3D000000 | cam.r(UC_ARM_REG_R1) & 0xFFFF))
+        from tests.test_card_loader import STACK
+        cam.uc.reg_write(UC_ARM_REG_R1, 0xC5300000)
+        cam.uc.reg_write(UC_ARM_REG_R2, 0xC5300010)
+        cam.uc.reg_write(UC_ARM_REG_SP, STACK - 64)
+        cam.uc.emu_start(site | 1, tracking.RETURN, count=200_000)
+        # Mod (5), skin latch (10), 3D tracking (20), mod (25), then the stock prologue.
+        out = struct.unpack('<5I', cam.read_mem(0xC5100100, 20))
+        self.assertEqual(out, (4, 0xE0000000 | 0xC5300000, 0x1A7C0000, 0x3D000000, 0xF0000000 | 0xC5300010))
+        self.assertEqual((cam.r(UC_ARM_REG_R5), cam.r(UC_ARM_REG_R4), cam.r(UC_ARM_REG_R2)),
+                         (0xC5300000, 0xC5300010, 0xF0))
+        self.assertEqual(cam.r(UC_ARM_REG_SP), STACK - 64 - 16)    # push {r4-r6,lr} replayed
+
 
 if __name__ == '__main__':
     unittest.main()

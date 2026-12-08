@@ -24,10 +24,12 @@ GATE_BYTES = 256
 LATCH_BYTES = 256
 DETECT_CAVE_BYTES = 64
 
-# Stock detection result writer (shared with 3d-tracking when both are enabled).
+# Stock detection result writer (shared with 3d-tracking when both are enabled;
+# with the Core API, a client of the v7 shared hook there).
 DETECT_SITE = 0x101944B0
 DETECT_RETURN = 0x101944B8
 DETECT_STOCK = bytes.fromhex('70b5 0d46 1446 f022')
+LATCH_PRIORITY = 10    # Core shared hook client, before 3D tracking (20)
 
 AF_SUBJECTS = 0xC259EF18
 MS_CLOCK = 0xC18EB098
@@ -125,8 +127,13 @@ def add(plan, downstream=False, shared_detect=False):
     plan.put(latch, assemble(_latch(get, control['state_offset']), latch, LATCH_BYTES))
     plan.skin_latch = latch
 
+    from ..card.core_api import owns_gates, shared_hook
     detect_info = 'shared with 3d-tracking at 0x101944B0'
-    if not shared_detect:
+    if owns_gates(plan):
+        # Core API v7: a before-client of the shared hook (3D tracking 20, mods).
+        shared_hook(plan, DETECT_SITE, DETECT_STOCK, latch, LATCH_PRIORITY, 'skin softening latch')
+        detect_info = f'Core shared hook at 0x101944B0 (before, priority {LATCH_PRIORITY})'
+    elif not shared_detect:
         if plan.image.read(DETECT_SITE, len(DETECT_STOCK)) != DETECT_STOCK:
             raise ValueError('Unexpected stock bytes at detection result writer 0x101944B0')
         cave = plan.alloc(bytes(DETECT_CAVE_BYTES))
@@ -148,7 +155,6 @@ def add(plan, downstream=False, shared_detect=False):
         native_parity='tools/verify_skin_soften.py',
         camera_verified=False,
     )
-    from ..card.core_api import owns_gates
     if owns_gates(plan):
         report['gate'] = 'Core pre-JPEG bus (priority 10)'
     elif downstream:
