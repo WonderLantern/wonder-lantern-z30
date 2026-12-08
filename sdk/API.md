@@ -52,7 +52,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | Macro | Value | Notes |
 | --- | --- | --- |
 | `WL_CORE_API_MAGIC` | `0x50414C57u` | Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. "WLAP" |
-| `WL_CORE_API_VERSION` | `5u` |  |
+| `WL_CORE_API_VERSION` | `6u` |  |
 | `WL_DEBUG_STATE_CORE_OFF` | `0x64u` | offset in debug_ptp 104-byte state block |
 
 | Macro | Value | Notes |
@@ -79,6 +79,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | `WL_CORE_API_V3_SIZE` | `76u` |  |
 | `WL_CORE_API_V4_SIZE` | `76u` | v4 adds no field: register_menu takes up to 16 items |
 | `WL_CORE_API_V5_SIZE` | `76u` | v5 adds no field: the "wl.stock" service (named addresses) |
+| `WL_CORE_API_V6_SIZE` | `76u` | v6 adds no field: WL_TEXT menu strings, OK-then-dial CHOICE |
 
 ```c
 typedef void (*wl_tick_fn_t)(void *ctx);
@@ -453,7 +454,9 @@ button to get()/set().
   ACTION OK calls set(id, 0)
   SWITCH value 0 / 1, shown Off / On; OK calls set(id, !get(id))
   CHOICE value 0 .. option_count-1, shown options[value]; OK steps to the next
-         option (wrapping): set(id, (get(id) + 1) % option_count)
+         option (wrapping): set(id, (get(id) + 1) % option_count). v6 Core: OK
+         starts adjusting (the value shows as "< value >"); up / down and the
+         command dial then step it (set() on every step, wrapping) until OK again
 ```
 
 Item count: a v3 Core takes 1..4 items (WL_MENU_V3_MAX_ITEMS) and rejects more;
@@ -464,7 +467,13 @@ row / down on the last one, wrapping). A page with more than four items needs
 wl_register_menu() of the long one returns 0).
 
 Strings are ASCII (labels up to WL_MENU_LABEL_MAX characters, options up to
-WL_MENU_OPTION_MAX; longer ones are cut). get()/set() run in the camera's UI task
+WL_MENU_OPTION_MAX; longer ones are cut). A v6 Core also takes Chinese:
+WL_TEXT("English", "简体", "繁體") gives a label / option for each menu language
+(UTF-8 source; the Traditional text may be "" to reuse the Simplified one). Other
+menu languages show the English text. Chinese labels fit about 15 characters and
+options about 10; every character must be in the card font (GB2312 level 1 + Big5
+level 1), which build_mod.py checks. A mod using WL_TEXT needs .min_core_api = 6.
+get()/set() run in the camera's UI task
 while the page is on screen: keep them short, never block, and persist your own
 values (cfg_write). The page and everything it points to must stay valid until
 power off (constants in the mod are). Registration is accepted only during
@@ -484,6 +493,10 @@ wl_mod_init(); a mod whose load fails loses its page with its other registration
 | `WL_MENU_MAX_OPTIONS` | `8u` |  |
 | `WL_MENU_LABEL_MAX` | `24u` |  |
 | `WL_MENU_OPTION_MAX` | `10u` |  |
+
+| Macro | Value | Notes |
+| --- | --- | --- |
+| `WL_TEXT(en, hans, hant)` | `en "\x1f" hans "\x1f" hant` |  One menu string in three languages (Core API v6): English, Simplified, Traditional Chinese, joined by 0x1F. Use it for labels and options only. |
 
 ### `wl_menu_item_t`
 

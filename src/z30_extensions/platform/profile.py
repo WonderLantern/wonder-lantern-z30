@@ -38,12 +38,15 @@ REQUIRED = dict(
         'image_pool_inactive', 'image_pool_alloc', 'image_pool_free', 'image_pool_avail', 'image_pool_inner',
         # Core: overlay drawing (OpenVG), PTP replies and file delete / rename for the mod-file opcode
         'vg_rect', 'vg_image', 'vg_geti', 'vg_seti', 'ptp_respond', 'file_delete', 'file_rename',
+        # Core: read a camera setting by key (the menu language picks mod menu text)
+        'setting_read',
     ),
     data=(
         'loader_cell',          # u32 RAM word the loader keeps its state in (unused, zero in stock)
         'ui_service_phase',     # u8: 0 in early cold boot, 1/2 once the UI service is up
         'smp_registry', 'cpu_count', 'ipi_slot', 'ipi_handler',     # IPI preflight: where, and what is expected
         'imu_success', 'imu_failure',   # where the stock IMU task branches after accel_read
+        'language_key', 'language_hans', 'language_hant',  # setting_read key, Simplified / Traditional values
         'fs_success', 'fs_create',      # stock FS return code for success, open() create mode
         'image_pool_count', 'image_pool_owner_tag', 'image_pool_dram',  # image pool slots, tag, (lo, hi)
         'jpeg_encode_calls',    # bl sites of the JPEG encode gateway the pre-JPEG bus answers
@@ -157,13 +160,15 @@ def z30_c120():
             image_pool_inactive=0x100CC4F2, image_pool_alloc=0x100CC512, image_pool_free=0x100CC588,
             image_pool_avail=0x100CC63C, image_pool_inner=0x100CC890,
             vg_rect=0x1047743C, vg_image=0x10477C9C, vg_geti=0x1050A47C, vg_seti=0x1050A406,
-            ptp_respond=0x1045AEB4, file_delete=0x10338460, file_rename=0x103384F6),
+            ptp_respond=0x1045AEB4, file_delete=0x10338460, file_rename=0x103384F6,
+            setting_read=0x10465984),
         data=dict(
             loader_cell=0xC1832D30,         # +0x0C of the unused page-0 menu record
             ui_service_phase=0xC181F6FC,
             smp_registry=0xC2ABC8B8, cpu_count=0xC18EB038, ipi_slot=0xC2A1C7F0, ipi_handler=0x100527A8,
             imu_success=0x1021C368, imu_failure=0x1021C2F8,
             fs_success=0x04370080, fs_create=0x301,
+            language_key=0x1400, language_hans=26, language_hant=27,   # menu/text.py LANGUAGE_KEY
             image_pool_count=0x50, image_pool_owner_tag=0, image_pool_dram=(0x8A600000, 0xBF300000),
             jpeg_encode_calls=(0x100A6198, 0x100A6304, 0x100A6540, 0x100A66AE, 0x100A684A),
             ms_clock=0xC18EB098, view_kind=0xC18292AC, overlay_busy=(0xC2016904, 0xC20168F8),

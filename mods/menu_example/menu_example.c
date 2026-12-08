@@ -1,26 +1,26 @@
 /*
- * Menu example (Core API v3/v4): a mod's own settings page under Extensions > Mods.
+ * Menu example (Core API v6): a mod's own settings page under Extensions > Mods.
  *
  * The page is declarative (sdk/include/wl_menu.h): Core draws it and calls get()/set()
  * from the camera's UI task when the user presses OK. Values persist in Z30/WL.CFG
  * (tag 'WLME') when the Core has the config store.
  *
  *   Highlight   SWITCH  Off / On
- *   Style       CHOICE  Soft / Normal / Hard
- *   Size        CHOICE  Small / Medium / Large      (v4 page)
- *   Blink       SWITCH  Off / On                    (v4 page)
+ *   Style       CHOICE  Soft / Normal / Hard     (OK, then up / down / the dial, then OK)
+ *   Size        CHOICE  Small / Medium / Large
+ *   Blink       SWITCH  Off / On
  *   Reset       ACTION  back to the defaults
  *
- * Five items need a v4 Core (with the mod's own row they take two screens: down on
- * the last row scrolls to the next). The mod still asks only for v3: when the long page is refused
- * it registers the three v3 items instead.
+ * Every label and option is WL_TEXT: English, Simplified and Traditional Chinese, shown
+ * in the camera's menu language (v6). With the mod's own row the five items take two
+ * screens: down on the last row scrolls to the next.
  */
 #include "wl_sdk.h"
 
 WL_MOD_META(
     .mod_id = "wl.example.menu",
-    .version = WL_VER(1, 1),
-    .min_core_api = 3,
+    .version = WL_VER(1, 2),
+    .min_core_api = 6,
     .required_caps = WL_CORE_FLAG_MENU,
     .name = "Menu example",
     .author = "Wonder Lantern"
@@ -32,21 +32,19 @@ enum { ID_HIGHLIGHT = 1, ID_STYLE = 2, ID_RESET = 3, ID_SIZE = 4, ID_BLINK = 5 }
 static const wl_core_api_t *g_api;
 static uint32_t g_values[4];            /* highlight, style, size, blink (the WL.CFG record) */
 
-static const char *const g_styles[] = {"Soft", "Normal", "Hard"};
-static const char *const g_sizes[] = {"Small", "Medium", "Large"};
-
-static const wl_menu_item_t g_items[] = {
-    {WL_MENU_SWITCH, 0, ID_HIGHLIGHT, "Highlight", NULL},
-    {WL_MENU_CHOICE, 3, ID_STYLE, "Style", g_styles},
-    {WL_MENU_CHOICE, 3, ID_SIZE, "Size", g_sizes},
-    {WL_MENU_SWITCH, 0, ID_BLINK, "Blink", NULL},
-    {WL_MENU_ACTION, 0, ID_RESET, "Reset", NULL},
+static const char *const g_styles[] = {
+    WL_TEXT("Soft", "柔和", ""), WL_TEXT("Normal", "标准", "標準"), WL_TEXT("Hard", "强烈", "強烈"),
+};
+static const char *const g_sizes[] = {
+    WL_TEXT("Small", "小", ""), WL_TEXT("Medium", "中", ""), WL_TEXT("Large", "大", ""),
 };
 
-static const wl_menu_item_t g_items_v3[] = {
-    {WL_MENU_SWITCH, 0, ID_HIGHLIGHT, "Highlight", NULL},
-    {WL_MENU_CHOICE, 3, ID_STYLE, "Style", g_styles},
-    {WL_MENU_ACTION, 0, ID_RESET, "Reset", NULL},
+static const wl_menu_item_t g_items[] = {
+    {WL_MENU_SWITCH, 0, ID_HIGHLIGHT, WL_TEXT("Highlight", "高亮", ""), NULL},
+    {WL_MENU_CHOICE, 3, ID_STYLE, WL_TEXT("Style", "风格", "風格"), g_styles},
+    {WL_MENU_CHOICE, 3, ID_SIZE, WL_TEXT("Size", "大小", ""), g_sizes},
+    {WL_MENU_SWITCH, 0, ID_BLINK, WL_TEXT("Blink", "闪烁", "閃爍"), NULL},
+    {WL_MENU_ACTION, 0, ID_RESET, WL_TEXT("Reset", "重置", ""), NULL},
 };
 
 static void defaults(void) {
@@ -91,11 +89,6 @@ static const wl_menu_page_t g_page = {
     menu_get, menu_set, NULL,
 };
 
-static const wl_menu_page_t g_page_v3 = {
-    sizeof(wl_menu_page_t), NULL, sizeof(g_items_v3) / sizeof(g_items_v3[0]), g_items_v3,
-    menu_get, menu_set, NULL,
-};
-
 int wl_mod_init(const wl_core_api_t *api) {
     uint32_t saved[4];
     g_api = api;
@@ -104,6 +97,5 @@ int wl_mod_init(const wl_core_api_t *api) {
         saved[2] <= 2u && saved[3] <= 1u) {
         for (uint32_t i = 0; i < 4u; ++i) g_values[i] = saved[i];
     }
-    if (api->api_version >= 4u && wl_register_menu(api, &g_page)) return 1;
-    return wl_register_menu(api, &g_page_v3);
+    return wl_register_menu(api, &g_page);
 }

@@ -13,7 +13,7 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ...platform import profile as camera_profile
 from . import core_rt, debug_ptp, loader as cl
 
-API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 5, 76        # 'WLAP', v5 (19 words, as v3; v4 menus over 4 items, v5 wl.stock)
+API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 6, 76        # 'WLAP', v6 (19 words, as v3; v4 menus over 4 items, v5 wl.stock, v6 menu text in Chinese + value editing)
 API_V1_SIZE, API_V2_SIZE = 48, 72
 
 FLAG_CFG, FLAG_TICK_BUS, FLAG_OVERLAY, FLAG_PTP_EXT = 1 << 0, 1 << 1, 1 << 2, 1 << 3
@@ -144,6 +144,8 @@ def _runtime_defines(profile, has_overlay, has_menu=False):
         RT_CODE_LO=a.CODE_LO, RT_CODE_HI=a.CODE_HI, RT_CODE_ALIAS=a.ALIAS, RT_RAM_LO=a.RAM_LO, RT_RAM_HI=a.RAM_HI,
         RT_SET_PATH=a.SET_PATH, RT_OPEN=a.OPEN, RT_READ=a.READ, RT_CLOSE=a.CLOSE,
         RT_FD_CLOSE=a.FD_CLOSE, RT_FD_WRITE=a.FD_WRITE, RT_CREATE=a.CREATE, RT_SUCCESS=a.SUCCESS,
+        RT_SETTING_READ=nat['setting_read'], RT_LANG_KEY=d['language_key'],
+        RT_LANG_HANS=d['language_hans'], RT_LANG_HANT=d['language_hant'],
         RT_HAS_MENU=int(bool(has_menu)), RT_MAX_MODS=MAX_MODS, RT_MOD_LIST_BUF=MOD_LIST_BUF, RT_MOD_BODY_MAX=cl.MAX_BODY,
         RT_MAX_TICK_CBS=MAX_TICK_CBS, RT_MAX_OVERLAY_CBS=MAX_OVERLAY_CBS,
         RT_MAX_PTP_CBS=MAX_PTP_CBS, RT_MAX_JPEG_CBS=MAX_JPEG_CBS,

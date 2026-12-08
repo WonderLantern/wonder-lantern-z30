@@ -239,6 +239,14 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
     if (sites or imports) and (meta.min_core_api < 5 or not meta.required_caps & (1 << 7)):
         raise ValueError(f'{meta.mod_id}: named sites / imports need .min_core_api = 5 and '
                          'WL_CORE_FLAG_SERVICES in .required_caps (the Core "wl.stock" service)')
+    texts = menu_texts(tail)
+    if texts and meta.min_core_api < 6:
+        raise ValueError(f'{meta.mod_id}: WL_TEXT menu strings need .min_core_api = 6 '
+                         f'(an older Core would show {texts[0][0]!r} with its separators)')
+    missing = sorted({ch for _, hans, hant in texts for ch in hans + hant
+                      if ord(ch) >= 0x80 and ch not in card_font_chars()})
+    if missing:
+        raise ValueError(f'{meta.mod_id}: WL_TEXT characters the card font lacks: {"".join(missing)}')
     blob = card.pack(patch)
     report = dict(
         mod_id=meta.mod_id,
@@ -256,8 +264,46 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
         imports=[dict(name=imp.name, addend=imp.addend) for imp in imports],
         pat_bytes=len(blob),
         universal=(resident_id == 0),
+        texts=[list(t) for t in texts],
     )
     return patch, blob, report
+
+
+SEP = bytes([0x1F])                 # WL_TEXT separator (wl_menu.h)
+
+
+def menu_texts(tail):
+    """WL_TEXT strings in a tail: (English, Simplified, Traditional), the last two
+    falling back like Core (Traditional to Simplified, either to English). Byte runs
+    of code or data that only happen to hold two 0x1F bytes are not strings: the
+    English part must be printable ASCII and the rest printable UTF-8."""
+    found = []
+    for raw in tail.split(bytes(1)):
+        if raw.count(SEP) != 2:
+            continue
+        try:
+            en, hans, hant = raw.decode('utf-8').split(SEP.decode())
+        except UnicodeDecodeError:
+            continue
+        if not en or not all(0x20 <= ord(ch) < 0x7F for ch in en):
+            continue
+        if any(not ch.isprintable() for ch in hans + hant):
+            continue
+        hans = hans or en
+        found.append((en, hans, hant or hans))
+    return found
+
+
+_FONT_CHARS = None
+
+
+def card_font_chars():
+    """Characters of the unified CJK font card resident builds carry (menu/cjk_fonts.py)."""
+    global _FONT_CHARS
+    if _FONT_CHARS is None:
+        from z30_extensions.platform.fonts import extra_glyphs
+        _FONT_CHARS = frozenset(extra_glyphs('unified'))
+    return _FONT_CHARS
 
 
 # Core capability bits (wl_sdk.h WL_CORE_FLAG_*) and what a card build needs to offer them.
@@ -310,6 +356,9 @@ def check(patch, blob, file_name, kit=None):
     lines += [f'    {site.name} {site.length:2} B  {site.kind}' for site in sites]
     lines.append(f'  imports       {len(imports)}')
     lines += [f'    {imp.name}' + (f' {imp.addend:+d}' if imp.addend else '') for imp in imports]
+    texts = menu_texts(patch.tail)
+    if texts:
+        lines.append(f'  texts         {len(texts)} WL_TEXT (Chinese menu text, Core API v6)')
     if sites or imports:
         from z30_extensions.platform import profile as camera_profile
         body = camera_profile.get()

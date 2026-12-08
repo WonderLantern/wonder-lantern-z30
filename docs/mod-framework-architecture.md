@@ -123,7 +123,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | `+0x30` | `symbols` | `const wl_sym_table_t *` | 常驻资产符号表（FNV-1a 32-bit hash → addr, size） |
 | `+0x34` | `debug_cell_addr` | `uint32_t` | 指向 104 字节共享状态块指针的 RAM 锚点（`+0x60` PTP 扩展，`+0x64` Core API 指针） |
 
-### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v5，19 words / 76 字节，与 v3 / v4 同；v2 为前 18 words / 72 字节，v1 为前 12 words / 48 字节）
+### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v6，19 words / 76 字节，与 v3 – v5 同；v2 为前 18 words / 72 字节，v1 为前 12 words / 48 字节）
 
 `WL.PATCH` 初始化时将 `wl_core_api_t *` 写入 `*(uint32_t *)(*(uint32_t *)info->debug_cell_addr + 0x64)`。
 所有 C Mod 的启动桩 `sdk/runtime/wl_entry.c` 均通过这条链自动发现 `api`，**Mod 二进制内不硬编码任何机身 RAM 地址**。
@@ -168,7 +168,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 
 **C 运行时**：上述 JPEG 分发、租约管理与服务由 `features/card/core_rt/core_rt.c` 实现，用 `arm-none-eabi-gcc` 按 Core 分配的尾部地址分别链接到三个基址（原厂函数用绝对地址常量，与汇编共享的表用 `--defsym`），因此与其余尾部代码一样通过三基址重定位校验。启用 `core_api` 的卡构建因此需要 Arm GNU Toolchain。
 
-### 3.4 v3 / v4 声明式菜单与 Mods 管理页（Phase 4）
+### 3.4 v3 – v6 声明式菜单与 Mods 管理页（Phase 4）
 
 **入口**：`扩展 > 实验 > Mods`（`features/card/mods_ui.py`，页 986/987；启用 `core_api` 的卡构建自动带上菜单框架与该页）。菜单代码只是薄胶水，文本与逻辑全部在 C 运行时（`core_rt.c` "Mods page"），经 `MODS_OPS` 表调用。
 
@@ -188,13 +188,21 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 - 只能在 `wl_mod_init()` 内注册，每个 Mod 一页，按隐式 owner 存放；Mod 加载失败随 owner 回滚（`core_lease_drop_owner` 一并清除）；封存后一律返回 `0`；
 - 注册时校验大小、项数、种类、标签与选项指针，任何一项不合法整页拒绝；
 - `get/set` 在相机 UI 任务中、该页显示时调用，不得阻塞；数值持久化由 Mod 自己负责（如 `cfg_write`）；
-- 字符串为 ASCII（标签 ≤ 24 字符、选项 ≤ 10 字符，超出截断），中文界面下按 UTF-16 显示同一 ASCII 文本。
+- v5 及以下 Core 字符串为 ASCII（标签 ≤ 24 字符、选项 ≤ 10 字符，超出截断），中文界面下按 UTF-16 显示同一 ASCII 文本；v6 起见 3.4.1。
 
 **META 发现**：Core 在注册表记录的尾部基址（`diag[0]`、大小 `diag[1]`，加载成功或 `INIT` 拒载时尾部保留）中找第一个 4 字节对齐、`meta_version = 1` 的 `"WLMD"`；`tools/build_mod.py` 在编译时保证这个位置就是 `WL_MOD_META`。
 
 **文本槽**：没有空闲块，列表根标签/值与 6 行占用研究用 SD 模块宿主的 `modules` 块（216..223，两者不会同时构建）；两页标题与单 Mod 页的行借用共享选择页在打开时重写的高位槽（256、258..261、263、272..277），并避开状态页信息行占用的 266..271。
 
-参考实现：`mods/menu_example/menu_example.c`（SWITCH + CHOICE + ACTION，v4 Core 上 5 项分两页、v3 Core 上退回 3 项，值存 `WL.CFG` 标签 `WLME`）。
+参考实现：`mods/menu_example/menu_example.c`（v1.2，`min_core_api = 6`：SWITCH + CHOICE + ACTION 共 5 项，标签与选项都是三语 `WL_TEXT`，值存 `WL.CFG` 标签 `WLME`）。
+
+#### 3.4.1 v6 中文标签与拨盘调值
+
+`CORE_API` v6 表大小不变（76 字节），只改 Core 对菜单字符串和按键的解释：
+- **三语字符串**：`WL_TEXT(en, hans, hant)` 展开为 `en "\x1f" hans "\x1f" hant`（UTF-8）。Core 打开页面时经原厂设置读取（`setting_read`，键 `0x1400`：简体 26、繁体 27）取界面语言，繁体取第 3 段，缺则退简体，再缺退英文；其他语言显示英文段。不含 `0x1F` 的普通 ASCII 字符串照旧。按整字符截断（标签缓冲 48 字节、选项 32 字节），残缺或 4 字节 UTF-8 显示为 `?`；菜单胶水的 `text_ascii` 把 UTF-8 解码为 UTF-16（≤ 24 字）。
+- **字库**：只有卡上常驻 CJK 字库（GB2312 一级 + Big5 一级）里的字能显示；`tools/build_mod.py` 在编译时取出所有 `WL_TEXT`，缺字直接报错，含 `WL_TEXT` 却 `min_core_api < 6` 也报错（旧 Core 会把整串当 ASCII 显示）。`build_mod --check` 列出这些字符串。
+- **拨盘调 `CHOICE`**：拨盘和上下键平时移动光标；在 `CHOICE` 行按 OK 进入调值状态，值显示为 `< 值 >`，此时上/下键和拨盘逐项切换（首尾循环，每次切换都立即调用 `set`），再按 OK 退出；返回或离开页面后再进入时也不在调值状态。`SWITCH` 与 `ACTION` 的 OK 行为不变。
+- Core 自己的字符串（On/Off、无设置、`MODS.LST` 为空）同样按界面语言显示。
 
 ### 3.5 v5 按名字引用原厂地址（`wl.stock`）
 

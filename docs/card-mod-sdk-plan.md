@@ -151,7 +151,9 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] `CORE_API` v4（大小不变，76 字节）：`register_menu` 每页最多 16 项（`WL_MENU_MAX_ITEMS`）；多于 4 项时单 Mod 页每次显示 3 项，行 4 为 `More (p/n)` 循环翻页（仍是 5 行，文本槽和菜单胶水不变）；`menu_example` 在 v4 上注册 5 项、在 v3 上退回 3 项；Unicorn 测试覆盖翻页、空行、`Enabled` 与翻页的关系、多于 16 项被拒。
 - [x] 翻页改为和照片 LUT 页相同的上下滚动（列表页与单 Mod 页都去掉 `More (p/n)` 行）；标题栏不再写 Mod 名称（固定「插件」），名称与版本移到行 0。
 - [ ] 真机验证：两页的上下滚动翻页、光标位置和各屏文本正确，返回角标正常。
-- [ ] 后续：OK 以外的输入（拨盘调 `CHOICE`）、嵌套 `PAGE`、中文标签（目前 ASCII）。
+- [x] `CORE_API` v6（大小不变，76 字节）：`WL_TEXT(en, hans, hant)` 三语标签与选项（按相机界面语言选段，缺段回退），`build_mod.py` 编译时按卡上字库检查缺字、要求 `min_core_api >= 6`；`CHOICE` 行按 OK 进入调值（`< 值 >`），上下键 / 拨盘逐项切换，再按 OK 退出；Core 自己的字符串也有简繁中文；`menu_example` 1.2 改为三语。Unicorn 测试覆盖简 / 繁 / 英三种界面与调值状态。
+- [ ] 真机验证：中文标签显示、拨盘调值与退出（`docs/device-test-checklist.md` 第 9 节）。
+- [ ] 后续：嵌套 `PAGE`。
 
 ### Phase 5：CLI / GUI 完整整合、多机型 Profile 与独立构建校验
 - [x] Mod 集合构建（`src/z30_extensions/mod_set.py`）：Mod 可用仓库 `mods/` 目录名、`.c` 源文件或预编译 `.PAT` 指定，统一为 8.3 文件名；写盘前按本次 `WL.PATCH` 的 Core 报告检查 `min_core_api`、`required_caps`、重名 / 重复 `mod_id`、`MAX_MODS`，以及 `WL.PATCH` 与各 Mod、Mod 与 Mod 之间的 Edit 重叠（会在相机上被拒载的组合在构建时就失败，不写任何文件）；`MODS.LST` 按 META `priority` 排序。

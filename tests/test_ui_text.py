@@ -144,3 +144,16 @@ class TextExecutionTests(unittest.TestCase):
             uc.mem_write(0xc1002000,b'A'*50+b'\0')
             run('text_ascii',0xc1002000)
             self.assertEqual(captured[-1],'A'*(24 if kind == 3 else 50))
+            if kind == 3:
+                # Chinese: runtime text is UTF-8 (Core API v6 mod menus); broken and
+                # 4-byte sequences show '?', a stray continuation byte is skipped.
+                for raw, shown in (('风格 < 強烈 >'.encode(), '风格 < 強烈 >'),
+                                   ('é'.encode() + b'x', 'éx'),
+                                   (bytes([0xE4, 0xB8]) + b'A', '?A'),
+                                   ('😀'.encode() + b'B', '?B'),
+                                   (bytes([0x80]) + b'C', 'C'),
+                                   (bytes([0xE4]), '?'),
+                                   ('中'.encode() * 30, '中' * 24)):
+                    uc.mem_write(0xc1002000, raw + bytes(1))
+                    run('text_ascii',0xc1002000)
+                    self.assertEqual(captured[-1], shown, raw)

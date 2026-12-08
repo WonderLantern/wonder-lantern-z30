@@ -946,11 +946,13 @@ u32 core_mod_check(const char *path, u32 crc) {
 #define API_VERSION 1u
 #define META_MAGIC  0x444D4C57u             /* "WLMD" */
 #define LIST_ROWS   6u                    /* list rows on the screen */
-#define TEXT_MAX    32u
-#define MARK_MAX    12u
+#define TEXT_MAX    48u                   /* UTF-8; a menu slot shows up to 24 characters */
+#define MARK_MAX    32u
 #define ITEMS       WL_MENU_MAX_ITEMS     /* items a page may register (v4: 16) */
 #define DROWS       5u                    /* detail rows on the screen */
 #define NO_SCROLL   0xFFFFFFFFu           /* core_mods_scroll: leave the key to the stock menu */
+#define NO_EDIT     0xFFFFFFFFu           /* g_mods.edit: no CHOICE is being adjusted */
+#define TR_SEP      0x1Fu                 /* WL_TEXT("English", "简体", "繁體") separator */
 
 typedef struct entry {
     u16 line;           /* offset of the line in buf */
@@ -961,6 +963,8 @@ typedef struct entry {
 
 static struct {
     u32 len, count, top, detail, dtop;    /* top / dtop: first entry on the screen */
+    u32 edit;                             /* item whose value up/down/the dial step (v6), or NO_EDIT */
+    u32 lang;                             /* 0 other, 1 Simplified, 2 Traditional: read on open */
     entry_t e[RT_MAX_MODS];
     char buf[RT_MOD_LIST_BUF + 1];
     char list[LIST_ROWS][TEXT_MAX];
@@ -1030,6 +1034,56 @@ static void put_u(char *dst, u32 max, u32 *at, u32 v) {
 static void set_text(char *dst, u32 max, const char *src) {
     u32 at = 0;
     put(dst, max, &at, src, max);
+}
+
+/* Menu language: 0 other (ASCII text), 1 Simplified Chinese, 2 Traditional Chinese. */
+static u32 menu_language(void) {
+    u32 v = FN(RT_SETTING_READ, u32 (*)(u32))(RT_LANG_KEY);
+    return v == RT_LANG_HANS ? 1u : v == RT_LANG_HANT ? 2u : 0u;
+}
+
+/*
+ * Append text in the menu language (Core API v6): src is "English" or
+ * WL_TEXT's "English\x1fSimplified\x1fTraditional" (UTF-8). Chinese falls back to
+ * Simplified, then English; other languages show the English part as ASCII ('?' for
+ * anything else). Chinese text is copied as UTF-8, whole characters only.
+ */
+static void put_tr(char *dst, u32 max, u32 *at, const char *src) {
+    const char *seg[3] = {src, 0, 0};
+    u32 n = 1;
+    for (const char *q = src; q && *q && n < 3u; ++q) {
+        if ((u8)*q == TR_SEP) seg[n++] = q + 1;
+    }
+    u32 want = g_mods.lang;
+    while (want && (!seg[want] || !*seg[want] || (u8)*seg[want] == TR_SEP)) --want;
+    const char *s = seg[want];
+    if (!s) return;
+    if (!want) {
+        u32 i = 0;
+        while (s[i] && (u8)s[i] != TR_SEP) ++i;
+        put(dst, max, at, s, i);
+        return;
+    }
+    for (u32 i = 0; s[i] && (u8)s[i] != TR_SEP;) {
+        u32 ch = (u8)s[i], len = ch < 0x80u ? 1u : ch >= 0xF0u ? 4u : ch >= 0xE0u ? 3u : ch >= 0xC0u ? 2u : 1u;
+        u32 k = 1;
+        while (k < len && ((u8)s[i + k] & 0xC0u) == 0x80u) ++k;
+        if (k < len || len == 4u || (ch >= 0x80u && ch < 0xC0u)) {     /* broken or beyond the BMP */
+            if (*at + 2u > max) break;
+            dst[(*at)++] = '?';
+        } else {
+            if (*at + len + 1u > max) break;
+            for (u32 j = 0; j < len; ++j) dst[(*at)++] = s[i + j];
+        }
+        i += k;
+    }
+    dst[*at] = 0;
+}
+
+static void set_tr(char *dst, u32 max, const char *src) {
+    u32 at = 0;
+    dst[0] = 0;
+    put_tr(dst, max, &at, src);
 }
 
 static u32 upper(u32 ch) { return ch >= 'a' && ch <= 'z' ? ch - 32u : ch; }
@@ -1137,6 +1191,11 @@ static void parse(void) {
     g_mods.count = n;
 }
 
+/* Core's own menu words (WL_TEXT format, UTF-8 escapes). */
+#define T_ON          "On\x1f\xe5\xbc\x80\xe5\x90\xaf\x1f\xe9\x96\x8b\xe5\x95\x9f"
+#define T_OFF         "Off\x1f\xe5\x85\xb3\xe9\x97\xad\x1f\xe9\x97\x9c\xe9\x96\x89"
+#define T_NO_SETTINGS "No settings\x1f\xe6\x97\xa0\xe8\xae\xbe\xe7\xbd\xae\x1f\xe7\x84\xa1\xe8\xa8\xad\xe5\xae\x9a"
+
 static void build_list(void) {
     char tmp[MARK_MAX];
     if (g_mods.top >= g_mods.count) g_mods.top = 0;
@@ -1145,7 +1204,7 @@ static void build_list(void) {
         char *t = g_mods.list[row];
         t[0] = 0;
         if (idx >= g_mods.count) {
-            if (!g_mods.count && !row) set_text(t, TEXT_MAX, "No mods in MODS.LST");
+            if (!g_mods.count && !row) set_tr(t, TEXT_MAX, "No mods in MODS.LST\x1f" "MODS.LST \xe4\xb8\xad\xe6\xb2\xa1\xe6\x9c\x89\xe6\x8f\x92\xe4\xbb\xb6\x1f" "MODS.LST \xe4\xb8\xad\xe6\xb2\x92\xe6\x9c\x89\xe5\xa4\x96\xe6\x8e\x9b");
             continue;
         }
         const entry_t *e = &g_mods.e[idx];
@@ -1195,19 +1254,22 @@ static void build_detail(void) {
             continue;
         }
         if (!p) {
-            if (idx == 1u) set_text(g_mods.label[row], TEXT_MAX, "No settings");
+            if (idx == 1u) set_tr(g_mods.label[row], TEXT_MAX, T_NO_SETTINGS);
             continue;
         }
         int item = row_item(p, row);
         if (item < 0) continue;
         const wl_menu_item_t *it = &p->items[item];
-        put(g_mods.label[row], TEXT_MAX, &at, it->label, WL_MENU_LABEL_MAX);
+        put_tr(g_mods.label[row], TEXT_MAX, &at, it->label);
         if (it->kind == WL_MENU_ACTION) continue;
         u32 v = p->get(it->id, p->ctx);
-        const char *s = it->kind == WL_MENU_SWITCH ? (v ? "On" : "Off")
+        const char *s = it->kind == WL_MENU_SWITCH ? (v ? T_ON : T_OFF)
                         : it->options[v < it->option_count ? v : 0u];
+        int editing = g_mods.edit == (u32)item;
         at = 0;
-        put(g_mods.mark[row], MARK_MAX, &at, s, WL_MENU_OPTION_MAX);
+        if (editing) put(g_mods.mark[row], MARK_MAX, &at, "< ", 2u);
+        put_tr(g_mods.mark[row], MARK_MAX - (editing ? 2u : 0u), &at, s);
+        if (editing) put(g_mods.mark[row], MARK_MAX, &at, " >", 2u);
     }
 }
 
@@ -1256,6 +1318,8 @@ static void reload(void) {
 /* Opening the list: read MODS.LST again. Returns the number of entries. */
 u32 core_mods_open(void) {
     memset(&g_mods, 0, sizeof(g_mods));
+    g_mods.edit = NO_EDIT;
+    g_mods.lang = menu_language();
     reload();
     build_list();
     return g_mods.count;
@@ -1267,6 +1331,8 @@ u32 core_mods_list_action(u32 row) {
     if (row >= LIST_ROWS || idx >= g_mods.count) return 0;
     g_mods.detail = idx;
     g_mods.dtop = 0;
+    g_mods.edit = NO_EDIT;
+    g_mods.lang = menu_language();
     build_detail();
     return 2;
 }
@@ -1292,12 +1358,28 @@ static u32 scroll(u32 *top, u32 count, u32 rows, u32 row, u32 down) {
     return 0;
 }
 
-/* Up (down 0) or down (1) on `row` of the list (page 0) or the detail page (1). */
+/* Up (down 0) or down (1) on `row` of the list (page 0) or the detail page (1); the dial
+ * sends the same keys. While a CHOICE is being adjusted they step its value and the
+ * focus stays on `row`. */
 u32 core_mods_scroll(u32 page, u32 row, u32 down) {
     u32 r;
     if (page == 0u) {
         r = scroll(&g_mods.top, g_mods.count, LIST_ROWS, row, down);
         if (r != NO_SCROLL) build_list();
+    } else if (g_mods.edit != NO_EDIT && g_mods.detail < g_mods.count) {
+        /* Adjusting a CHOICE (v6): up / the dial back = previous option, down = next. */
+        const wl_menu_page_t *p = detail_page(&g_mods.e[g_mods.detail]);
+        if (!p || g_mods.edit >= p->item_count || p->items[g_mods.edit].kind != WL_MENU_CHOICE) {
+            g_mods.edit = NO_EDIT;
+            build_detail();
+            return row;
+        }
+        const wl_menu_item_t *it = &p->items[g_mods.edit];
+        u32 v = p->get(it->id, p->ctx), n = it->option_count;
+        v = v >= n ? 0u : down ? (v + 1u) % n : (v + n - 1u) % n;
+        p->set(it->id, v, p->ctx);
+        build_detail();
+        r = row;
     } else {
         r = scroll(&g_mods.dtop, detail_count(), DROWS, row, down);
         if (r != NO_SCROLL) build_detail();
@@ -1310,6 +1392,7 @@ u32 core_mods_detail_action(u32 row) {
     if (g_mods.detail >= g_mods.count) return 0;
     u32 result = 0;
     if (g_mods.dtop + row == 0u) {
+        g_mods.edit = NO_EDIT;
         result = toggle(g_mods.detail) ? 1u : 3u;
         if (result == 3u) reload();     /* show what the card really holds */
     } else {
@@ -1319,12 +1402,14 @@ u32 core_mods_detail_action(u32 row) {
         if (idx < 0) return 0;
         const wl_menu_item_t *it = &p->items[idx];
         u32 v = 0;
-        if (it->kind == WL_MENU_SWITCH) {
-            v = p->get(it->id, p->ctx) ? 0u : 1u;
-        } else if (it->kind == WL_MENU_CHOICE) {
-            v = p->get(it->id, p->ctx) + 1u;
-            if (v >= it->option_count) v = 0;
+        if (it->kind == WL_MENU_CHOICE) {
+            /* v6: OK starts adjusting (up / down / the dial step it), OK again ends. */
+            g_mods.edit = g_mods.edit == (u32)idx ? NO_EDIT : (u32)idx;
+            build_detail();
+            return 1u;
         }
+        g_mods.edit = NO_EDIT;
+        if (it->kind == WL_MENU_SWITCH) v = p->get(it->id, p->ctx) ? 0u : 1u;
         p->set(it->id, v, p->ctx);
         result = 1u;
     }

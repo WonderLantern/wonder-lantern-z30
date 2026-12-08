@@ -244,7 +244,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         log = cam.files[WL_LOG]
         lines = log.split(b'\r\n')
         self.assertTrue(lines[0].startswith(b'WL.PATCH S=01 B='))
-        self.assertEqual(lines[1], b'CORE A=05 N=02 L=03 X=02')
+        self.assertEqual(lines[1], b'CORE A=06 N=02 L=03 X=02')
         self.assertTrue(lines[2].startswith(b'MOD MODA.PAT S=01 B='))
         self.assertTrue(lines[3].startswith(b'MOD MISSING.PAT S=02 B=00000000'))
         self.assertTrue(lines[4].startswith(b'MOD MODB.PAT S=01 B='))
@@ -550,7 +550,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # Requires a Core API version newer than this Core: rejected without touching anything.
         v2_src = r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 6);
+        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 7);
         int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100044u = 1u; return 1; }
         """
         caps_patch, caps_blob, caps_report = self._compile_src(caps_src, 'caps')
@@ -969,10 +969,14 @@ class ModSdkEndToEndTests(unittest.TestCase):
 
     def test_v3_mods_page_toggles_mods_lst_and_drives_mod_menus(self):
         _, menu_blob, menu_report = build_mod.compile_mod([ROOT / 'mods' / 'menu_example' / 'menu_example.c'])
-        self.assertEqual((menu_report['min_core_api'], menu_report['required_caps']), (3, core_api.FLAG_MENU))
+        self.assertEqual((menu_report['min_core_api'], menu_report['required_caps']), (6, core_api.FLAG_MENU))
+        texts = {en: (hans, hant) for en, hans, hant in menu_report['texts']}
+        self.assertEqual(len(texts), 11)
+        self.assertEqual(texts['Style'], ('风格', '風格'))
+        self.assertEqual(texts['Soft'], ('柔和', '柔和'))           # "" reuses Simplified
         _, old_blob, _ = self._compile_src(r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 6, .name = "Old API");
+        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 7, .name = "Old API");
         int wl_mod_init(const wl_core_api_t *api) { (void)api; return 1; }
         """, 'oldapi')
         _, bad_blob, _ = self._compile_src(r"""
@@ -1012,7 +1016,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         cam, rep, at, _ = self._boot_v2('m900', files)
         api_ptr = self._api_ptr(cam)
         words = struct.unpack('<19I', cam.read_mem(api_ptr, 76))
-        self.assertEqual(words[1:3], (5, 76))
+        self.assertEqual(words[1:3], (6, 76))
         self.assertTrue(words[10] & core_api.FLAG_MENU)
         self.assertEqual(words[9], 2)                       # MENU + BADMENU
         self.assertEqual(words[18], int(rep['runtime']['functions']['core_menu_register'], 16)
@@ -1021,6 +1025,8 @@ class ModSdkEndToEndTests(unittest.TestCase):
         fns = rep['runtime']['functions']
         cstr = lambda a: bytes(cam.read_mem(a, 40)).split(b'\0')[0].decode()
         text = lambda which: cstr(self._call(cam, at(fns['core_mods_text']), which))
+        language = [0]                                  # the menu language setting (0x1400): other
+        self._stub(cam, 0x10465984, lambda: language[0] if cam.r(UC_ARM_REG_R0) == 0x1400 else 0)
 
         self.assertEqual(self._call(cam, at(fns['core_mods_open'])), 5)
         self.assertEqual([text(i) for i in range(6)],
@@ -1035,24 +1041,51 @@ class ModSdkEndToEndTests(unittest.TestCase):
         list_action, detail_action = at(fns['core_mods_list_action']), at(fns['core_mods_detail_action'])
         self.assertEqual(self._call(cam, list_action, 0), 2)
         # v4 Core: the mod's row and five items scroll through five rows.
-        self.assertEqual(detail(), [('Menu example 1.1', 'On'), ('Highlight', 'Off'), ('Style', 'Normal'),
+        self.assertEqual(detail(), [('Menu example 1.2', 'On'), ('Highlight', 'Off'), ('Style', 'Normal'),
                                     ('Size', 'Small'), ('Blink', 'Off')])
         self.assertEqual(self._call(cam, detail_action, 1), 1)
+        self.assertEqual(detail()[1], ('Highlight', 'On'))
+        # v6 CHOICE: OK starts adjusting; up / down (and the dial, the same keys) step the
+        # value with the focus kept on the row; OK again ends.
         self.assertEqual(self._call(cam, detail_action, 2), 1)
-        self.assertEqual(detail()[1:3], [('Highlight', 'On'), ('Style', 'Hard')])
+        self.assertEqual(detail()[2], ('Style', '< Normal >'))
+        self.assertEqual(scroll(1, 2, 1), 2)
+        self.assertEqual(detail()[2], ('Style', '< Hard >'))
+        self.assertEqual(scroll(1, 2, 1), 2)
+        self.assertEqual(detail()[2], ('Style', '< Soft >'))                 # wraps
+        self.assertEqual(scroll(1, 2, 0), 2)
+        self.assertEqual(scroll(1, 2, 0), 2)
+        self.assertEqual(detail()[2], ('Style', '< Normal >'))
+        self.assertEqual(scroll(1, 2, 1), 2)
         self.assertEqual(self._call(cam, detail_action, 2), 1)
-        self.assertEqual(detail()[2], ('Style', 'Soft'))
+        self.assertEqual(detail()[2], ('Style', 'Hard'))
+        self.assertEqual(self._call(cam, detail_action, 3), 1)
+        self.assertEqual(scroll(1, 3, 1), 3)
         self.assertEqual(self._call(cam, detail_action, 3), 1)
         self.assertEqual(detail()[3], ('Size', 'Medium'))
         self.assertEqual(self._call(cam, detail_action, 4), 1)
         self.assertEqual(detail()[4], ('Blink', 'On'))
+        # Chinese menus: WL_TEXT's Simplified / Traditional text (read when the page opens),
+        # Core's own words too; the mod's name stays its META name.
+        language[0] = 26
+        self.assertEqual(self._call(cam, list_action, 0), 2)
+        self.assertEqual(detail(), [('Menu example 1.2', 'On'), ('高亮', '开启'), ('风格', '强烈'),
+                                    ('大小', '中'), ('闪烁', '开启')])
+        language[0] = 27
+        self.assertEqual(self._call(cam, list_action, 0), 2)
+        self.assertEqual(detail()[1:4], [('高亮', '開啟'), ('風格', '強烈'), ('大小', '中')])
+        self.assertEqual(self._call(cam, detail_action, 2), 1)
+        self.assertEqual(detail()[2], ('風格', '< 強烈 >'))
+        self.assertEqual(self._call(cam, detail_action, 2), 1)
+        language[0] = 0
+        self.assertEqual(self._call(cam, list_action, 0), 2)
         no = 0xFFFFFFFF
         self.assertEqual(scroll(1, 3, 1), no)                   # not the last row: stock navigation
         self.assertEqual(scroll(1, 2, 0), no)                   # not the first row
         self.assertEqual(scroll(1, 4, 1), 0)                    # down on the last row: next screen
         self.assertEqual(detail(), [('Reset', ''), ('', ''), ('', ''), ('', ''), ('', '')])
         self.assertEqual(scroll(1, 0, 1), 0)                    # last filled row: wraps to the first screen
-        self.assertEqual(detail()[0], ('Menu example 1.1', 'On'))
+        self.assertEqual(detail()[0], ('Menu example 1.2', 'On'))
         self.assertEqual(scroll(1, 0, 0), 0)                    # up on row 0: the last screen, its last row
         self.assertEqual(self._call(cam, detail_action, 1), 0)  # empty row
         self.assertEqual(self._call(cam, detail_action, 0), 1)  # Reset
@@ -1063,7 +1096,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # Off: the line is commented out, the mod keeps running until power off.
         self.assertEqual(self._call(cam, detail_action, 0), 1)
         self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'], mods_lst.replace(b'\nMENU.PAT', b'\n#MENU.PAT'))
-        self.assertEqual(detail()[0], ('Menu example 1.1', 'Off*'))
+        self.assertEqual(detail()[0], ('Menu example 1.2', 'Off*'))
         self.assertEqual(text(0), '[Off*] Menu example')
         self.assertEqual(self._call(cam, detail_action, 0), 1)
         self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'], mods_lst)
@@ -1076,6 +1109,10 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'],
                          mods_lst.replace(b'  #  FOCAL.PAT', b'FOCAL.PAT'))
         self.assertEqual(text(1), '[On*] FOCAL.PAT')
+        language[0] = 26
+        self.assertEqual(self._call(cam, list_action, 1), 2)
+        self.assertEqual(detail()[1], ('无设置', ''))
+        language[0] = 0
 
         # The bad mod kept only its valid page; its title is not drawn.
         self.assertEqual(self._call(cam, list_action, 4), 2)
@@ -1175,6 +1212,9 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 0), 2)
         scroll = lambda row, down: self._call(cam, at(fns['core_mods_scroll']), 1, row, down)
         self.assertEqual(rows(), [('Long 1.0', 'On'), ('S1', 'Off'), ('S2', 'Off'), ('C3', 'A'), ('S4', 'Off')])
+        self.assertEqual(action(3), 1)                       # adjust C3 (v6): A -> B, then done
+        self.assertEqual(rows()[3], ('C3', '< A >'))
+        self.assertEqual(scroll(3, 1), 3)
         self.assertEqual(action(3), 1)
         self.assertEqual(rows()[3], ('C3', 'B'))
         self.assertEqual(scroll(4, 1), 0)                    # down on the last row: the next five

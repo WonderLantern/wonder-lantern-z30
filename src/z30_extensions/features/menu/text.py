@@ -181,7 +181,7 @@ def prepare(plan, functions):
         raise ValueError('Unexpected native Unicode style')
     runtime_style = slot_base + 0xe10 + UNICODE_STYLE*16
     functions['text'] = plan.alloc(bytes(192))
-    functions['text_ascii'] = plan.alloc(bytes(224))
+    functions['text_ascii'] = plan.alloc(bytes(320))
     functions['text_bind'] = plan.alloc(bytes(160))
     functions['text_entry'] = functions['text']
     functions['entry_select'] = plan.alloc(bytes(128))
@@ -208,8 +208,10 @@ def prepare(plan, functions):
         done: pop {{r4-r6,pc}};
     '''
     plan.put(functions['text'], assemble(code, functions['text'], 192))
-    # ABI module output remains ASCII. Chinese fonts consume UTF-16, so
-    # convert a bounded copy rather than interpreting pairs of ASCII bytes.
+    # Runtime text (module output, card mod menus): ASCII in other languages; in Chinese
+    # UTF-8 (Core API v6 mod menus pass Chinese text), converted to a bounded UTF-16 copy
+    # for the Chinese fonts. ASCII is its own UTF-8. Sequences past the BMP and broken
+    # ones show '?'; a stray continuation byte is skipped.
     code = f'''
         push {{r4-r6,lr}}; sub sp,#56; mov r4,r0; mov r5,r1; mov r6,r2;
         {c('r0',LANGUAGE_KEY)} {native(0x10465984)}
@@ -218,13 +220,24 @@ def prepare(plan, functions):
         hans: movs r6,#{HANS_FONT}; b chinese;
         hant: movs r6,#{HANT_FONT};
         chinese: mov r0,sp; movs r2,#24;
-        copy: ldrb r1,[r4],#1; strh r1,[r0],#2; cmp r1,#0; beq put;
+        copy: ldrb r1,[r4],#1; cmp r1,#0x80; blo store;
+        cmp r1,#0xC0; blo copy;
+        cmp r1,#0xE0; bhs three;
+        ldrb r3,[r4]; and r12,r3,#0xC0; cmp r12,#0x80; bne bad; adds r4,#1;
+        and r1,r1,#0x1F; and r3,r3,#0x3F; orr r1,r3,r1,lsl #6; b store;
+        three: cmp r1,#0xF0; bhs bad;
+        ldrb r3,[r4]; and r12,r3,#0xC0; cmp r12,#0x80; bne bad;
+        ldrb lr,[r4,#1]; and r12,lr,#0xC0; cmp r12,#0x80; bne bad; adds r4,#2;
+        and r1,r1,#0x0F; and r3,r3,#0x3F; and lr,lr,#0x3F;
+        lsls r1,r1,#12; orr r1,r1,r3,lsl #6; orr r1,r1,lr; b store;
+        bad: movs r1,#63;
+        store: strh r1,[r0],#2; cmp r1,#0; beq put;
         subs r2,#1; bne copy; movs r1,#0; strh r1,[r0];
         put: mov r0,sp; mov r1,r5; movs r2,#{UNICODE_STYLE}; {native(0x10454f5a)}
         {c('r0',runtime_style)} strb r6,[r0];
         done: add sp,#56; pop {{r4-r6,pc}};
     '''
-    plan.put(functions['text_ascii'], assemble(code, functions['text_ascii'], 224))
+    plan.put(functions['text_ascii'], assemble(code, functions['text_ascii'], 320))
     return TextResources(plan)
 
 
