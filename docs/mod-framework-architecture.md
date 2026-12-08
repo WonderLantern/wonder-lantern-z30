@@ -258,7 +258,7 @@ Z30、Zfc、Z50 同属 **EXPEED 6（双核 ARM Cortex-A7，Thumb-2 + ARM 混合�
 ```text
 wonder-lantern/
   platform/
-    base.py            # CameraProfile 数据类（定义上述全部 BSP 符号接口）
+    base.py            # CameraProfile 数据类（定义上述全部 BSP 符号接口；本仓库为 src/z30_extensions/platform/profile.py）
     z30_120.py         # Nikon Z30 C 1.20 profile
     zfc_170.py         # Nikon Zfc profile
     z50_251.py         # Nikon Z50 profile
@@ -313,6 +313,13 @@ wonder-lantern/
 5. **资源所有权（Owner）与保守回收原则**
    - 所有回调槽、图像池租约（`pool_lease`）与配置项均绑定所属 `mod_id`；
    - 若无法证明原厂固件或 DMA 已完全停止引用某回调或缓冲区，宁可保留到关机重启，绝不贸然释放。
-6. **独立反向还原校验（多机型移植 CI）**
+6. **独立反向还原校验（多机型移植 CI，Phase 5 已实现）**
    - 新机型（Zfc / Z50）构建完成后运行独立校验器：将所有声明的 `Edit` 反向撤销必须能**逐字节还原出原厂固件**，杜绝未声明的意外改写。
+   - 实现：`src/z30_extensions/restore_check.py`（命令行 `tools/verify_restore.py --source Z_30_0120.bin <套件目录>`）。分两层检查：原厂 EG → `EG209020.BIN`（常驻报告中的 edits / reclaimed_writes / zeroed_ranges），常驻内存 → 加载 `WL.PATCH` 与 `MODS.LST` 中启用的 `.PAT` 之后的代码（经 DRAM 别名）与 scatter RAM。每层三条规则：Edit 的 expected 等于下层字节；与下层不同的字节全部在声明 Edit 内；写回 expected 后逐字节等于下层。另核对每个 Mod 尾部 `WLUNDO01` 撤销记录恰好写回它全部 Edit 的原厂字节。
+   - `card.write_kit()` 每次构建都运行（失败则不写任何文件，CLI/GUI 显示每层结果）；`tests/test_mod_sdk.py` 用 Unicorn 中真实常驻加载器加载后的内存再跑代码层校验，并验证能抓到人为的未声明写入。
+7. **Mod 集合与 USB 增量同步（Phase 5）**
+   - `mod_set.py`：Mod 以 `mods/` 目录名、`.c` 或 `.PAT` 指定，8.3 文件名；构建前按 Core 报告检查 `min_core_api` / `required_caps` / 重复 / 数量上限 / Edit 重叠，`MODS.LST` 按 META `priority` 排序；CLI `--mod`，GUI「卡上 Mod」勾选区。
+   - PTP `0x9FFA` `op 3 = CHECK(name, crc32)`：Core 端流式计算卡上 `Z30/MODS/<name>` 的 CRC-32；`z30_ptp_xfer.py sync-mods` 只推送不一致的文件，`MODS.LST` 最后推送，`--keep-list` 保留相机端开关。
+8. **`CameraProfile`（Phase 5）**
+   - `src/z30_extensions/platform/profile.py` 定义 5.1 节所列 BSP 数据（内存映射、别名、RAM、卡目录、原生函数、带原厂字节的挂点），`verify(stock)` 校验 SHA-256、CRC、scatter 表与每个挂点；目前仅 `z30-c1.20`，`zfc` / `z50` 为未移植占位，调用时明确报错。
 

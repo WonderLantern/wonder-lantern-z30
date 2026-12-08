@@ -647,7 +647,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.boot_report = core_report
         files = dict(files, **{'A:\\Z30\\WL.PATCH': card.pack(core_patch)})
         cam = Camera(self.resident.image, self.functions, files)
-        self._attach_fs_ops(cam)
+        self.responses = self._attach_fs_ops(cam)
         cache_calls = []
         for addr in (core_api.CACHE_CLEAN, core_api.CACHE_CLEAN_INVALIDATE):
             self._stub(cam, addr, lambda addr=addr: cache_calls.append(
@@ -1030,6 +1030,67 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(texts[0], ('M6.PAT', slots['detail_title']))
         self.assertEqual(texts[1:3], [('Enabled', slots['detail_labels'][0]), ('Missing', slots['detail_values'][0])])
         self.assertEqual(len(texts), 11)
+
+    # ---- Phase 5: USB sync CHECK op and the reverse-restore check ------------------
+
+    def _mod_file_handler(self, cam):
+        dbg_state = struct.unpack('<I', cam.read_mem(debug_ptp.DEBUG_STATE_CELL, 4))[0]
+        ptp_ext = struct.unpack('<I', cam.read_mem(dbg_state + 0x60, 4))[0]
+        record = self._call(cam, ptp_ext & ~1, core_api.OP_MOD_FILE)
+        self.assertNotEqual(record, 0)
+        return struct.unpack('<5I', cam.read_mem(record, 20))[4]
+
+    def test_v5_mod_file_check_compares_crc32(self):
+        import binascii
+        payload = bytes(range(256)) * 9 + b'tail'          # > 2 KiB: crosses the 1 KiB read chunks
+        cam, _, _, _ = self._boot_v2('m900', {'A:\\Z30\\MODS\\SAME.PAT': payload})
+        handler = self._mod_file_handler(cam) & ~1
+        cmd = 0xC5100200
+
+        def check(name, crc, length=32):
+            words = struct.unpack('<3I', name.encode().ljust(12, b'\0'))
+            cam.uc.mem_write(cmd, struct.pack('<8I', length, 0, 0, core_api.MOD_OP_CHECK, *words, crc))
+            self._call(cam, handler, 0, cmd)
+            return self.responses[-1]
+
+        crc = binascii.crc32(payload)
+        self.assertEqual(check('SAME.PAT', crc), debug_ptp.OK)
+        self.assertEqual(check('SAME.PAT', crc ^ 1), debug_ptp.GENERAL_ERROR)
+        self.assertEqual(check('NONE.PAT', crc), debug_ptp.GENERAL_ERROR)
+        self.assertEqual(check('SAME.PAT', crc, length=28), debug_ptp.INVALID_PARAMETER)   # no 5th parameter
+        self.assertEqual(check('..\\SAME.PAT', crc), debug_ptp.INVALID_PARAMETER)
+        cam.files['A:\\Z30\\MODS\\EMPTY.PAT'] = b''
+        self.assertEqual(check('EMPTY.PAT', 0), debug_ptp.OK)
+
+    def test_v5_real_loader_writes_only_declared_edits(self):
+        from z30_extensions import restore_check
+        _, m900, _ = build_mod.compile_mod([ROOT / 'mods' / 'm900' / 'm900.c'])
+        _, menu, _ = build_mod.compile_mod([ROOT / 'mods' / 'menu_example' / 'menu_example.c'])
+        files = {'A:\\Z30\\MODS\\MODS.LST': b'M900.PAT\r\nMENU.PAT\r\n',
+                 'A:\\Z30\\MODS\\M900.PAT': m900, 'A:\\Z30\\MODS\\MENU.PAT': menu}
+        cam, rep, _, _ = self._boot_v2('focal-length', files)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(self._api_ptr(cam) + 0x24, 4))[0], 2)
+        patch = card.parse(cam.files['A:\\Z30\\WL.PATCH'])
+        named = [('WL.PATCH', patch), ('M900.PAT', card.parse(m900)), ('MENU.PAT', card.parse(menu))]
+        memory = restore_check.Memory(self.resident.image)
+        memory.code[:] = cam.read_mem(memory.code_lo, len(memory.code))
+        code, _ = restore_check.check_card(self.resident.image, named, self.resident.identity, memory=memory)
+        self.assertEqual(code.problems, [])
+        self.assertEqual(code.ranges, sum(1 for _, p in named for e in p.edits if e.address < card.DRAM_END))
+        self.assertGreater(code.changed, 0)
+        # The reference loader changes the same code bytes as the camera (values differ only
+        # where a relocated pointer names another tail base).
+        reference = restore_check.apply_card(self.resident.image, named, self.resident.identity)
+        stock_code = restore_check.Memory(self.resident.image).code
+        changed = lambda code: {i for i, (a, b) in enumerate(zip(stock_code, code)) if a != b}
+        self.assertEqual(changed(reference.code), changed(memory.code))
+
+        # A stray code write is caught, and so is an edit expecting bytes that are not there.
+        memory.code[0x1234] ^= 0xFF
+        code, _ = restore_check.check_card(self.resident.image, named, self.resident.identity, memory=memory)
+        self.assertEqual(code.problems[:1], [f'undeclared write at {memory.code_lo + 0x1234:#x}: '
+                                         f'{self.resident.image[0x1234]:#04x} -> {memory.code[0x1234]:#04x}'])
+        self.assertEqual(len(code.problems), 2)                # ... and restoring no longer gives stock
 
 if __name__ == '__main__':
     unittest.main()

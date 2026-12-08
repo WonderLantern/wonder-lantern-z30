@@ -758,16 +758,20 @@ def default_build_tag():
     return f'{datetime.date.today():%m-%d} {version or "app"}'
 
 
-def kit_outputs(folder, patch_only=False, loader_only=False):
+def kit_outputs(folder, patch_only=False, loader_only=False, mods=()):
+    """Files a kit writes. MODS: ModFile list (mod_set) whose Z30/MODS files come with WL.PATCH."""
     folder = Path(folder)
     resident = [folder / RESIDENT_NAME, folder / REPORT_NAME]
     patch = [folder / PATCH_PATH]
+    if mods and not loader_only:
+        from . import mod_set
+        patch += [folder / path for path in mod_set.files(mods)]
     return patch if patch_only else resident if loader_only else resident + patch
 
 
 def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, build_tag=None,
               ready_banner=True, banner_debug=False, loader_only=False, rebuild_resident=False,
-              ptp_xfer=False, overwrite=False):
+              ptp_xfer=False, overwrite=False, core_api=False, mods=()):
     """Write FOLDER/EG209020.BIN + .json + Z30/WL-LOADER.JSON (resident loader EG) and FOLDER/Z30/WL.PATCH.
 
     With patch_only only WL.PATCH is written, built for the resident EG already in
@@ -776,18 +780,30 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
     rebuild_resident, a FOLDER without the resident EG gets a card file for the
     resident EG this program builds (in memory, never written): the resident EG is
     built deterministically from the stock firmware, so that is the one flashed from
-    this program. Never overwrites a file unless overwrite=True."""
+    this program. Never overwrites a file unless overwrite=True.
+
+    MODS (Phase 5): mod specs for mod_set.load (catalog names, .c or .PAT files, or
+    ModFile objects); they need and imply core_api. Their .PAT files and MODS.LST go to
+    FOLDER/Z30/MODS after every mod passed mod_set.check against this WL.PATCH."""
+    from . import mod_set
     from .container import CONTAINER_SHA256, extract_eg
     folder = Path(folder)
     eg, meta, patch_path = folder / RESIDENT_NAME, folder / REPORT_NAME, folder / PATCH_PATH
     loader_info_path = folder / LOADER_INFO_PATH
     if patch_only and loader_only:
         raise ValueError('patch_only and loader_only exclude each other')
+    mods = [] if loader_only else [m if isinstance(m, mod_set.ModFile) else mod_set.load(m) for m in mods]
+    core_api = bool(core_api or mods)
     if not overwrite:
-        existing = [str(path) for path in kit_outputs(folder, patch_only, loader_only) if path.exists()]
+        existing = [str(path) for path in kit_outputs(folder, patch_only, loader_only, mods) if path.exists()]
         if existing:
             raise ValueError(f'Refusing to overwrite: {", ".join(existing)}')
     stock = extract_eg(Path(source_path).read_bytes())
+    from .platform import profile as camera_profile
+    profile = camera_profile.get()
+    problems = profile.verify(stock)
+    if problems:
+        raise ValueError(f'{profile.model} {profile.firmware} profile: ' + '; '.join(problems))
     resident_from = 'built'
     if patch_only:
         present = [path.exists() for path in (eg, meta)]
@@ -810,8 +826,11 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         patch, card_report = build_card(stock, preset, resident, menu_tab=menu_tab,
                                         build_tag=tag,
                                         ready_banner=ready_banner, banner_debug=banner_debug,
-                                        ptp_xfer=ptp_xfer)
+                                        ptp_xfer=ptp_xfer, core_api=core_api)
         blob = pack(patch)
+        if mods:
+            mod_set.check(mods, card_report['features'].get('core_api'), patch.edits)
+    restore = _restore_check(stock, resident, None if loader_only else patch, mods, resident_from == 'built')
     folder.mkdir(parents=True, exist_ok=True)
     written = []
     text_mode = 'w' if overwrite else 'x'
@@ -834,7 +853,28 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         with patch_path.open(bin_mode) as f:
             f.write(blob)
         written.append(patch_path)
+        for relative, data in (mod_set.files(mods) if mods else {}).items():
+            path = folder / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open(bin_mode) as f:
+                f.write(data)
+            written.append(path)
     return dict(resident=resident, resident_from=resident_from, resident_sha256=hashlib.sha256(resident.image).hexdigest(),
                 patch_bytes=None if blob is None else len(blob),
                 card=card_report and card_report['card'],
-                enabled=card_report.get('enabled_features', []) if card_report else [], written=written)
+                enabled=card_report.get('enabled_features', []) if card_report else [], written=written,
+                core_api=bool(card_report and 'core_api' in card_report['features']),
+                mods=[m.describe() for m in mods], restore=restore, profile=profile.key)
+
+
+def _restore_check(stock, resident, patch, mods, check_resident):
+    """Reverse-restore check (restore_check) of what a kit writes; raises before anything is written."""
+    from . import restore_check
+    results = [restore_check.check_resident(stock, resident.image, resident.report)] if check_resident else []
+    if patch is not None:
+        named = [('WL.PATCH', patch)] + [(m.name, parse(m.blob)) for m in mods]
+        results += restore_check.check_card(resident.image, named, resident.identity)
+    problems = [p for r in results for p in r.problems]
+    if problems:
+        raise ValueError('Reverse-restore check failed: ' + '; '.join(problems[:8]))
+    return [r.describe() for r in results]

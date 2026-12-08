@@ -29,7 +29,7 @@ CFLAGS = (
 EXPORTS = (
     'core_jpeg_dispatch', 'core_pool_event', 'core_get_service',
     'core_lease_create', 'core_lease_acquire', 'core_lease_release', 'core_lease_free',
-    'core_lease_drop_owner',
+    'core_lease_drop_owner', 'core_mod_check',
 )
 # Present when the build has the Mods page (RT_HAS_MENU).
 MENU_EXPORTS = ('core_menu_register', 'core_mods_open', 'core_mods_list_action',

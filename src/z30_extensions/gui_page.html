@@ -555,6 +555,12 @@
       </div>
       <div class="grid collapsed" id="grid"></div>
 
+      <div class="hidden" id="modsBox">
+        <div class="feat-toggle-bar"><div class="summary" id="modsSummary"></div></div>
+        <div class="grid" id="modGrid"></div>
+        <div class="note" data-t="mods_note"></div>
+      </div>
+
       <div class="ctrl-bar">
         <label class="toggle"><input type="checkbox" id="patchOverwrite"><span data-t="allow_overwrite"></span></label>
         <label class="toggle"><input type="checkbox" id="patchCheckLoader" checked><span data-t="check_loader_ver"></span></label>
@@ -782,6 +788,8 @@ const TEXT = {
     full_sub_on: '已包含全部 {n} 项稳定功能（推荐）',
     full_sub_off: '已开启自定义模式，请在下方勾选需要的功能',
     show_feat_grid: '展开功能明细 ▾', hide_feat_grid: '收起功能明细 ▴',
+    mods_title: '卡上 Mod（Z30/MODS，可选）：已选 {n} 个', mods_built: 'Mod：{m}', mods_restore: '逆向还原校验：{r}',
+    mods_note: '勾选的 Mod 会编译/复制到 Z30/MODS 并写入 MODS.LST；WL.PATCH 自动带上 Core API。相机上可在 扩展 > 实验 > Mods 里单独开关。',
 
     sd_drive: '写入位置', drive_custom: '手动指定本地文件夹…', drive_none: '未检测到存储卡（手动指定本地文件夹）',
     out_folder: '本地文件夹',
@@ -939,6 +947,8 @@ const TEXT = {
     full_sub_on: 'Includes all {n} stable features (recommended)',
     full_sub_off: 'Custom mode enabled — pick individual features below',
     show_feat_grid: 'Show individual features ▾', hide_feat_grid: 'Hide individual features ▴',
+    mods_title: 'Card mods (Z30/MODS, optional): {n} selected', mods_built: 'Mods: {m}', mods_restore: 'Reverse-restore check: {r}',
+    mods_note: 'Ticked mods are built or copied to Z30/MODS and listed in MODS.LST; WL.PATCH then includes the Core API. Each can be switched on the camera under Extensions > Experimental > Mods.',
 
     sd_drive: 'Destination', drive_custom: 'Choose local folder manually…', drive_none: 'No SD card detected (local folder)',
     out_folder: 'Local folder',
@@ -1053,6 +1063,7 @@ let selectedDrivePath = '';  // drive root when targetMode === 'drive'
 let folderKey = 'for_program', folderCheck = 0, cardInfo = null;
 let userActionOverride = null; // null | 'patch' | 'loader'
 let featGridExpanded = false;
+let modStates = {};          // mod id -> ticked (Phase 5 card mods)
 let sourceExpanded = false;
 
 let theme = (() => { try { return localStorage.getItem('theme') || 'auto'; } catch (e) { return 'auto'; } })();
@@ -1305,6 +1316,12 @@ function render() {
       <div class="t"><b>${esc(info.titles[lang][n] || n)}</b><code>${n}</code></div><div class="sw"></div></div>`;
   }).join('');
 
+  const mods = info.mods || [];
+  $('modsBox').classList.toggle('hidden', !mods.length);
+  $('modsSummary').textContent = t('mods_title', {n: selectedMods().length});
+  $('modGrid').innerHTML = mods.map(m => `<div class="feat ${modStates[m.id] ? 'on' : ''}" data-m="${esc(m.id)}">
+      <div class="t"><b>${esc(m.title)}</b><code>${esc(m.file)}</code></div><div class="sw"></div></div>`).join('');
+
   showSource();
   showPatchFor();
   renderDriveGrid();
@@ -1529,7 +1546,9 @@ function showResult(job, r) {
     + (job === 'loader' ? `<br>SHA-256 ${esc(r.sha256)}` : '')
     + `<br>${t('resident_id')} ${r.resident_id}`
     + (job === 'patch' && r.resident_from ? ` · ${t('built_for_' + r.resident_from)}` : '')
-    + (r.patch_bytes ? ` · WL.PATCH ${r.patch_bytes.toLocaleString()} ${t('bytes')}` : '');
+    + (r.patch_bytes ? ` · WL.PATCH ${r.patch_bytes.toLocaleString()} ${t('bytes')}` : '')
+    + (r.mods && r.mods.length ? `<br>${esc(t('mods_built', {m: r.mods.join(', ')}))}` : '')
+    + (r.restore && r.restore.length ? `<br>${esc(t('mods_restore', {r: r.restore.join(' · ')}))}` : '');
   const isCard = targetMode === 'drive';
   const stepsKey = job === 'loader'
     ? (isCard ? 'steps_loader_card' : 'steps_loader')
@@ -1552,6 +1571,10 @@ function showResult(job, r) {
   if (ap) ap.onclick = () => { userActionOverride = 'patch_after_loader'; renderVerdictAndAction(); };
 }
 
+function selectedMods() {
+  return (info.mods || []).map(m => m.id).filter(id => modStates[id]);
+}
+
 async function build(job) {
   if (running) return;
   const outPath = currentTargetPath();
@@ -1559,7 +1582,8 @@ async function build(job) {
   const checkLoader = job === 'patch' && $('patchCheckLoader').checked;
   running = job; render();
   let r;
-  try { r = await api.build(job, $('source').value, states, outPath, overwrite, checkLoader); }
+  try { r = await api.build(job, $('source').value, states, outPath, overwrite, checkLoader,
+                         job === 'patch' ? selectedMods() : []); }
   catch (e) { r = {ok: false, key: 'failed', detail: String(e)}; }
   running = null;
   await checkTargetFolder();
@@ -2324,6 +2348,10 @@ function wire() {
     const f = e.target.closest('.feat'); if (!f || f.classList.contains('locked')) return;
     states[f.dataset.p] = !states[f.dataset.p]; render();
   };
+  $('modGrid').onclick = e => {
+    const f = e.target.closest('.feat'); if (!f) return;
+    modStates[f.dataset.m] = !modStates[f.dataset.m]; render();
+  };
 
   const tip = $('tip');
   document.addEventListener('mousemove', e => {
@@ -2373,6 +2401,8 @@ setTimeout(() => {
       language: 'zh', presets, full: presets.slice(1), version: 'preview',
       titles: {zh: {full: '全部功能'}, en: {full: 'Everything'}},
       labels: {zh: {}, en: {}}, source: 'C:/WonderLanternZ30/Z_30_0120.bin',
+      mods: [{id: 'm900', file: 'M900.PAT', title: 'M900 Extended Shutter'},
+             {id: 'menu_example', file: 'MENU_EXA.PAT', title: 'Menu example'}],
       outputs: {loader: dir + 'card', patch: dir + 'card', sound: dir + 'sound', lut: dir + 'lut'},
       drives: [
         {path: 'E:\\', name: 'E: (NIKON Z 30)', label: 'NIKON Z 30', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: true},

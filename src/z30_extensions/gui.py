@@ -512,18 +512,50 @@ def prewarm_resident(source):
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def run_build(mode, source, presets, output, overwrite=False):
+def has_mod_toolchain():
+    from . import mod_set
+    try:
+        mod_set._build_mod().find_toolchain()
+        return True
+    except (ValueError, FileNotFoundError, OSError):
+        return False
+
+
+def available_mods(base):
+    """Mods the page offers (Phase 5): prebuilt BASE/mods/*.PAT (no toolchain needed) and,
+    where arm-none-eabi-gcc is installed, this repository's mods/ catalog. Empty: no picker."""
+    from . import mod_set
+    found = []
+    folder = Path(base) / 'mods'
+    if folder.is_dir():
+        for path in sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == '.pat'):
+            try:
+                mod = mod_set.load(str(path))
+            except (ValueError, OSError):
+                continue
+            found.append(dict(id=str(path), file=mod.name, title=mod.meta.name or mod.meta.mod_id))
+    catalog = mod_set.catalog()
+    if catalog and has_mod_toolchain():
+        found += [dict(id=name, file=mod_set.short_name(name), title=mod_set.source_title(path) or name)
+                  for name, path in catalog.items()]
+    return found
+
+
+def run_build(mode, source, presets, output, overwrite=False, mods=()):
     """Build and describe the result for the page; raises ValueError/OSError on failure."""
     # GUI kits always put the extension menu in the eighth menu tab (with its status page).
     kwargs = dict(patch_only=mode == 'patch', loader_only=mode == 'loader',
                   menu_tab=True, rebuild_resident=mode == 'patch')
     if overwrite:
         kwargs['overwrite'] = True
+    if mods and mode != 'loader':
+        kwargs['mods'] = list(mods)
     kit = card.write_kit(source, presets, output, **kwargs)
     return dict(kind=mode, folder=str(output), files=[str(p) for p in kit['written']],
                 resident_from=kit['resident_from'],
                 sha256=kit['resident_sha256'], resident_id=f'{kit["resident"].identity:#010x}',
-                patch=str(output / card.PATCH_PATH), patch_bytes=kit['patch_bytes'])
+                patch=str(output / card.PATCH_PATH), patch_bytes=kit['patch_bytes'],
+                mods=[m['file'] for m in kit.get('mods', [])], restore=kit.get('restore', []))
 
 
 class Api:
@@ -553,6 +585,7 @@ class Api:
             builtin_luts=builtin_luts.list_presets(),
             version=current_app_version(),
             mirrors=list(CN_MIRRORS),
+            mods=available_mods(self._base),
             mirror=_read_user_config().get('mirror') or ('ghfast' if ui_language() == 'zh' else 'direct'))
 
     def patch_folder(self):
@@ -628,10 +661,16 @@ class Api:
                     prewarm_resident(clean_src)
         return dict(ok=True, **card.inspect_card_loader(Path(folder), expected, include_luts=bool(include_luts)))
 
-    def build(self, mode, source, states, output, overwrite=False, check_loader=False):
-        """MODE 'loader' writes the loader EG to OUTPUT; 'patch' writes OUTPUT/Z30/WL.PATCH for it."""
+    def build(self, mode, source, states, output, overwrite=False, check_loader=False, mods=None):
+        """MODE 'loader' writes the loader EG to OUTPUT; 'patch' writes OUTPUT/Z30/WL.PATCH for it
+        (and MODS, ids from initial()['mods'], to OUTPUT/Z30/MODS)."""
         if mode not in MODES or not output.strip():
             return dict(ok=False, key='need_folder')
+        mods = list(mods or [])
+        if mods:
+            offered = {m['id'] for m in available_mods(self._base)}
+            if any(m not in offered for m in mods):
+                return dict(ok=False, key='failed', detail='Unknown mod: ' + ', '.join(m for m in mods if m not in offered))
         if check_source(source) != 'ok':
             return dict(ok=False, key='need_source')
         presets = selected_presets(gui_states(states))
@@ -657,7 +696,8 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            return dict(ok=True, **run_build(mode, Path(source), presets, output, overwrite=bool(overwrite)))
+            return dict(ok=True, **run_build(mode, Path(source), presets, output, overwrite=bool(overwrite),
+                                             mods=mods))
         except (ValueError, OSError) as error:
             return dict(ok=False, key='failed', detail=str(error))
         finally:

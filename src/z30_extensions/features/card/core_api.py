@@ -124,9 +124,10 @@ MOD_DIR_PREFIX = b'A:\\Z30\\MODS\\\0'
 BOOTING_PATH = b'A:\\Z30\\MODS\\.BOOTING\0'
 TEST_PAT_PATH = debug_ptp.TEST_PAT_PATH
 
-OP_MOD_FILE = 0x9FFA        # PTP ModFileOp(op: 1=install TEST.PAT->MODS/<name>, 2=delete, w0, w1, w2)
+OP_MOD_FILE = 0x9FFA        # PTP ModFileOp(op: 1=install TEST.PAT->MODS/<name>, 2=delete, 3=check, w0, w1, w2[, crc])
 MOD_OP_INSTALL = 1
 MOD_OP_DELETE = 2
+MOD_OP_CHECK = 3            # Phase 5: OK when MODS/<name> exists with CRC-32 = 5th parameter, else GeneralError
 
 SIZES = dict(
     register_tick=112,
@@ -137,7 +138,7 @@ SIZES = dict(
     ptp_dispatch=80,
     ptp_mod_lookup=16,
     ptp_mod_idle=8,
-    ptp_mod_file=320,
+    ptp_mod_file=384,
     bus_drop=96,
     bus_publish=48,
     drop_owner=192,
@@ -393,7 +394,8 @@ def finish(plan):
     codes['ptp_mod_idle'] = 'movs r0,#0; bx lr;'
     codes['ptp_mod_lookup'] = f"{c('r0', state['ptp_mod_rec'])} bx lr;"
 
-    # 0x9FFA ModFileOp(op: 1=install TEST.PAT -> MODS/<name>, 2=delete MODS/<name>; w0, w1, w2).
+    # 0x9FFA ModFileOp(op: 1=install TEST.PAT -> MODS/<name>, 2=delete MODS/<name>,
+    # 3=check MODS/<name> against the CRC-32 in a 5th parameter; w0, w1, w2 = the 8.3 name).
     # Frame: sp+0..3 resp_pad, sp+4..19 name_buf[16], sp+20..67 path_buf[48].
     codes['ptp_mod_file'] = f'''
         push {{r4-r8,lr}}; sub sp,#72;
@@ -419,7 +421,13 @@ def finish(plan):
         cmp r8,#0; beq mf_bad;
         cmp r5,#{MOD_OP_INSTALL}; beq mf_inst;
         cmp r5,#{MOD_OP_DELETE}; beq mf_del;
+        cmp r5,#{MOD_OP_CHECK}; beq mf_check;
         b mf_bad;
+    mf_check:
+        ldr r0,[r4]; cmp r0,#32; blo mf_bad;
+        add r0,sp,#20; ldr r1,[r4,#28]; {c('r12', rt['core_mod_check'])} blx r12;
+        cmp r0,#1; beq mf_ok;
+        movw r1,#{debug_ptp.GENERAL_ERROR}; b mf_resp;
     mf_inst:
         add r0,sp,#20; {n(debug_ptp.FILE_DELETE)}
         {c('r0', state['test_pat_path'])} add r1,sp,#20; {n(debug_ptp.FILE_RENAME)}
@@ -795,6 +803,7 @@ def finish(plan):
         boot_clear=dict(ticks=BOOT_CLEAR_TICKS, overlay_rounds=BOOT_CLEAR_OVERLAY_ROUNDS if has_overlay else 0,
                         max_ticks=BOOT_CLEAR_MAX_TICKS if has_overlay else BOOT_CLEAR_TICKS),
         flags=flags,
+        max_mods=MAX_MODS,
         mod_list=MOD_LIST_PATH[:-1].decode(),
         booting_guard=BOOTING_PATH[:-1].decode(),
         functions={k: hex(v | 1) for k, v in f.items()},

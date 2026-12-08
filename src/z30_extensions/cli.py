@@ -92,23 +92,50 @@ def main(argv=None):
                              'photo-zebra includes an independent photo live-view switch; '
                              'date-stamp and portrait-ui are off until chosen in the camera menu; legacy alias: modular')
     parser.add_argument('--interactive', action='store_true', help='Prompt for presets even when stdin is redirected')
-    parser.add_argument('--source', type=Path, required=True, help='Original Z_30_0120.bin, SHA-256 checked before decoding')
+    parser.add_argument('--source', type=Path, help='Original Z_30_0120.bin, SHA-256 checked before decoding')
     parser.add_argument('--extracted-eg', action='store_true', help='Developer mode: input is an extracted stock EG module')
-    parser.add_argument('--output', type=Path, required=True,
+    parser.add_argument('--output', type=Path,
                         help='New output path (with --card: a folder); existing files are refused')
     parser.add_argument('--card', action='store_true',
                         help='Build the card kit instead: OUTPUT/EG209020.BIN (resident loader EG, flashed once) '
                              'and OUTPUT/Z30/WL.PATCH (the features, copied to the SD card)')
+    parser.add_argument('--core-api', action='store_true',
+                        help='With --card: build WL.PATCH with the card Core API (needs arm-none-eabi-gcc); '
+                             'implied by --mod')
+    parser.add_argument('--mod', action='append', default=[], metavar='MOD',
+                        help='With --card: add a card mod (a name from mods/, a .c file or a .PAT file; '
+                             'NAME=MOD sets its 8.3 file name) to OUTPUT/Z30/MODS with MODS.LST; repeatable')
+    parser.add_argument('--list-mods', action='store_true', help='List the mods of mods/ and exit')
     parser.add_argument('--patch-only', action='store_true',
                         help='With --card: only OUTPUT/Z30/WL.PATCH, for the resident EG in OUTPUT; '
                              'without one there, for the resident EG this program builds (not written)')
     args = parser.parse_args(argv)
+    if args.list_mods:
+        from . import mod_set
+        found = mod_set.catalog()
+        for name, path in found.items():
+            print(f'{name:16} {mod_set.short_name(name):13} {path.relative_to(mod_set.ROOT).as_posix()}')
+        if not found:
+            print('No mods/ folder (packaged app): pass .PAT files to --mod')
+        return 0
+    if args.source is None or args.output is None:
+        parser.error('--source and --output are required')
     if args.patch_only and not args.card:
         parser.error('--patch-only needs --card')
+    if (args.mod or args.core_api) and not args.card:
+        parser.error('--mod and --core-api need --card')
+    mods = []
     if args.card:
         if args.extracted_eg:
             parser.error('--card needs the original Z_30_0120.bin')
-        existing = [str(p) for p in card.kit_outputs(args.output, args.patch_only) if p.exists()]
+        try:
+            from . import mod_set
+            for spec in args.mod:
+                name, _, target = spec.rpartition('=') if '=' in spec and not Path(spec).exists() else ('', '', spec)
+                mods.append(mod_set.load(target, name or None))
+        except (ValueError, OSError) as error:
+            parser.exit(1, f'Build failed: {error}\n')
+        existing = [str(p) for p in card.kit_outputs(args.output, args.patch_only, mods=mods) if p.exists()]
         if existing:
             parser.error('Already exists; choose a fresh folder (or move the old Z30/WL.PATCH away): '
                          + ', '.join(existing))
@@ -128,7 +155,7 @@ def main(argv=None):
         print('Enabled features: ' + ', '.join(features))
         if args.card:
             kit = card.write_kit(args.source, selected, args.output, patch_only=args.patch_only,
-                                 rebuild_resident=args.patch_only)
+                                 rebuild_resident=args.patch_only, core_api=args.core_api, mods=mods)
         else:
             report, metadata = build_to_files(args.source, selected, args.output, args.extracted_eg)
     except (ValueError, OSError) as error:
@@ -136,7 +163,12 @@ def main(argv=None):
     if args.card:
         for path in kit['written']:
             print(f'Built {path}')
-        print(f'Resident id {kit["resident"].identity:#010x}; WL.PATCH {kit["patch_bytes"]} bytes')
+        print(f'Resident id {kit["resident"].identity:#010x}; WL.PATCH {kit["patch_bytes"]} bytes'
+              + (' with the Core API' if kit['core_api'] else ''))
+        for mod in kit['mods']:
+            print(f'Mod {mod["file"]}: {mod["name"] or mod["mod_id"]} v{mod["version"]} (Core API v{mod["min_core_api"]}+)')
+        for line in kit['restore']:
+            print(f'Reverse-restore {line}')
         if kit['resident_from'] == 'program':
             print('Built for the resident EG this program builds (no EG209020.BIN in the output folder).')
         if not args.patch_only:

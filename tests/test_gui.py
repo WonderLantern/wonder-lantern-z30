@@ -80,6 +80,34 @@ class GuiHelperTests(unittest.TestCase):
             self.assertIs(write_kit.call_args.kwargs['menu_tab'], True)
             self.assertIs(write_kit.call_args.kwargs['rebuild_resident'], mode == 'patch')
 
+    def test_run_build_passes_mods_except_for_the_loader(self):
+        kit = dict(written=[], resident_sha256='x', resident=SimpleNamespace(identity=1), patch_bytes=1,
+                   resident_from='built', mods=[dict(file='M900.PAT')], restore=['card code: OK'])
+        for mode in gui.MODES:
+            with patch('z30_extensions.card.write_kit', return_value=kit) as write_kit:
+                result = gui.run_build(mode, Path('eg.bin'), ['focal-length'], Path('out'), mods=['m900'])
+            self.assertEqual(write_kit.call_args.kwargs.get('mods'), None if mode == 'loader' else ['m900'])
+            self.assertEqual((result['mods'], result['restore']), (['M900.PAT'], ['card code: OK']))
+
+    def test_available_mods_offers_prebuilt_pat_files(self):
+        from z30_extensions import card
+        with tempfile.TemporaryDirectory() as folder:
+            mods = Path(folder) / 'mods'
+            mods.mkdir()
+            meta = card.ModMeta('wl.t.pre', name='Prebuilt')
+            (mods / 'pre.pat').write_bytes(card.pack(card.CardPatch(0, bytes(16), [], meta=meta)))
+            (mods / 'junk.pat').write_bytes(b'not a patch')
+            with patch('z30_extensions.mod_set.catalog', return_value={}):
+                offered = gui.available_mods(Path(folder))
+            self.assertEqual(offered, [dict(id=str(mods / 'pre.pat'), file='PRE.PAT', title='Prebuilt')])
+            with patch('z30_extensions.mod_set.catalog', return_value={'m900': Path('m900.c')}),                     patch.object(gui, 'has_mod_toolchain', return_value=False):
+                self.assertEqual(len(gui.available_mods(Path(folder))), 1)     # no gcc: no catalog
+            api = gui.Api()
+            api._base = Path(folder)
+            with patch.object(gui, 'check_source', return_value='ok'):
+                result = api.build('patch', 'eg.bin', {'full': True}, folder, mods=['../evil.c'])
+            self.assertEqual((result['ok'], result['detail']), (False, 'Unknown mod: ../evil.c'))
+
     def test_patch_folder_skips_used_kits(self):
         with tempfile.TemporaryDirectory() as folder:
             api = gui.Api()

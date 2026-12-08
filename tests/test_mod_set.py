@@ -1,0 +1,272 @@
+"""Phase 5 host side: mod sets (mod_set), the reverse-restore check, USB mod sync and write_kit."""
+import binascii
+import contextlib
+import io
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+
+from z30_extensions import card, mod_set, restore_check
+from z30_extensions.features.card import core_api, debug_ptp as px
+import build_mod
+import z30_ptp_xfer
+
+SOURCE = ROOT / 'Z_30_0120.bin'
+CODE = 0x10100000                        # some EG code address (any word in the DRAM copy)
+CORE = dict(api_version=core_api.API_VERSION, flags=core_api.FLAG_MENU | 1, max_mods=core_api.MAX_MODS)
+
+try:
+    build_mod.find_toolchain()
+    HAS_GCC = True
+except FileNotFoundError:
+    HAS_GCC = False
+
+
+def edit(address, expected=b'\0\0\0\0', replacement=b'\1\1\1\1', name=''):
+    return card.CardEdit(address, expected, replacement, [], name)
+
+
+def mod_blob(mod_id, edits=(), min_core_api=1, required_caps=0, priority=50, undo=True, resident_id=0):
+    tail = bytearray(build_mod.UNDO_MAGIC + bytes(8) + bytes(16))
+    if undo:
+        tail, _ = build_mod.attach_undo(bytes(tail), list(edits))
+    meta = card.ModMeta(mod_id, min_core_api=min_core_api, required_caps=required_caps, priority=priority)
+    return card.pack(card.CardPatch(resident_id, bytes(tail), [], list(edits), meta=meta))
+
+
+class ModSetTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='wl_mod_set_')
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pat(self, file_name, *args, **kwargs):
+        path = self.dir / file_name
+        path.write_bytes(mod_blob(*args, **kwargs))
+        return path
+
+    def test_load_names_and_refusals(self):
+        self.assertEqual(mod_set.short_name('menu_example'), 'MENU_EXA.PAT')
+        self.assertEqual(mod_set.short_name('wifi-5ghz.c'), 'WIFI_5GH.PAT')
+        m = mod_set.load(str(self.pat('a mod.pat', 'wl.t.a')))
+        self.assertEqual((m.name, m.meta.mod_id), ('A_MOD.PAT', 'wl.t.a'))
+        self.assertEqual(mod_set.load(str(self.pat('x.pat', 'wl.t.x')), name='heavy').name, 'HEAVY.PAT')
+        with self.assertRaisesRegex(ValueError, '1..8'):
+            mod_set.load(str(self.dir / 'x.pat'), name='TOOLONGNAME.PAT')
+        with self.assertRaisesRegex(ValueError, 'universal'):
+            mod_set.load(str(self.pat('one.pat', 'wl.t.one', resident_id=0x1234)))
+        no_meta = self.dir / 'nometa.pat'
+        no_meta.write_bytes(card.pack(card.CardPatch(0, bytes(16), [])))
+        with self.assertRaisesRegex(ValueError, 'no META'):
+            mod_set.load(str(no_meta))
+        with self.assertRaisesRegex(ValueError, 'Unknown mod'):
+            mod_set.load('no_such_mod')
+        self.assertIn('menu_example', mod_set.catalog())
+
+    def test_check_refuses_what_the_camera_would(self):
+        a = mod_set.load(str(self.pat('a.pat', 'wl.t.a', [edit(CODE)])))   # .PAT keeps no edit names
+        b = mod_set.load(str(self.pat('b.pat', 'wl.t.b', [edit(CODE + 2)])))
+        c = mod_set.load(str(self.pat('c.pat', 'wl.t.c', [edit(CODE + 8)])))
+        mod_set.check([a, c], CORE)
+        with self.assertRaisesRegex(ValueError, 'B.PAT edits 0x10100002, which A.PAT already changes'):
+            mod_set.check([a, b], CORE)
+        with self.assertRaisesRegex(ValueError, r'C.PAT edits 0x10100008, which WL.PATCH \(core\) already changes'):
+            mod_set.check([c], CORE, [edit(CODE + 8, name='core')])
+        with self.assertRaisesRegex(ValueError, 'Core API'):
+            mod_set.check([a], None)
+        newer = mod_set.load(str(self.pat('new.pat', 'wl.t.new', min_core_api=core_api.API_VERSION + 1)))
+        caps = mod_set.load(str(self.pat('caps.pat', 'wl.t.caps', required_caps=1 << 30)))
+        with self.assertRaisesRegex(ValueError, 'NEW.PAT needs Core API.*CAPS.PAT needs capabilities 0x40000000'):
+            mod_set.check([newer, caps], CORE)
+        with self.assertRaisesRegex(ValueError, 'share a file name'):
+            mod_set.check([a, mod_set.load(str(self.dir / 'c.pat'), name='A')], CORE)
+        with self.assertRaisesRegex(ValueError, 'listed twice'):
+            mod_set.check([a, mod_set.load(str(self.dir / 'a.pat'), name='A2')], CORE)
+        with self.assertRaisesRegex(ValueError, 'At most 1'):
+            mod_set.check([a, c], dict(CORE, max_mods=1))
+
+    def test_mods_list_orders_by_priority(self):
+        late = mod_set.load(str(self.pat('late.pat', 'wl.t.late', priority=90)))
+        early = mod_set.load(str(self.pat('early.pat', 'wl.t.early', priority=10)))
+        mid = mod_set.load(str(self.pat('mid.pat', 'wl.t.mid')))
+        text = mod_set.mods_list([late, mid, early]).decode('ascii')
+        self.assertTrue(text.endswith('EARLY.PAT\r\nMID.PAT\r\nLATE.PAT\r\n'))
+        self.assertTrue(all(line.startswith('#') for line in text.splitlines()[:2]))
+        files = mod_set.files([late])
+        self.assertEqual(set(files), {Path('Z30/MODS/LATE.PAT'), Path('Z30/MODS/MODS.LST')})
+
+
+class RestoreCheckTests(unittest.TestCase):
+    def test_check_layer_rules(self):
+        stock = bytes(range(64))
+        ok = bytearray(stock)
+        ok[8:12] = b'ABCD'
+        ranges = [restore_check.Range(0x1008, stock[8:12], 'p')]
+        result = restore_check.check_layer('t', stock, bytes(ok), ranges, start=0x1000)
+        self.assertTrue(result.ok)
+        self.assertEqual((result.ranges, result.changed), (1, 4))
+        stray = bytearray(ok)
+        stray[40] ^= 1
+        result = restore_check.check_layer('t', stock, bytes(stray), ranges, start=0x1000)
+        self.assertEqual(result.problems[0], 'undeclared write at 0x1028: 0x28 -> 0x29')
+        wrong = [restore_check.Range(0x1008, b'XXXX', 'p')]
+        self.assertIn('p edit at 0x1008 expects bytes the layer below does not hold',
+                      restore_check.check_layer('t', stock, bytes(ok), wrong, start=0x1000).problems)
+        overlap = ranges + [restore_check.Range(0x100A, stock[10:12], 'q')]
+        self.assertIn('q edit at 0x100a overlaps another declared edit',
+                      restore_check.check_layer('t', stock, bytes(ok), overlap, start=0x1000).problems)
+        outside = [restore_check.Range(0x2000, b'\0', 'r')]
+        self.assertIn('r edit at 0x2000 is outside the checked window',
+                      restore_check.check_layer('t', stock, stock, outside, start=0x1000).problems)
+
+    def test_mod_undo_records_must_restore_its_edits(self):
+        edits = [edit(CODE, b'\1\2\3\4', b'\5\6\7\x08'), edit(CODE + 16, b'\xAA\xBB', b'\xCC\xDD')]
+        good = card.parse(mod_blob('wl.t.u', edits))
+        self.assertEqual(restore_check.mod_undo_problems('U.PAT', good), [])
+        none = card.parse(mod_blob('wl.t.u', edits, undo=False))
+        self.assertEqual(restore_check.mod_undo_problems('U.PAT', none), ['U.PAT: its undo records do not restore its edits'])
+        tail = bytearray(good.tail)
+        tail[-1] ^= 0xFF                         # stock bytes of the second edit's undo record
+        good.tail = bytes(tail)
+        self.assertEqual(restore_check.mod_undo_problems('U.PAT', good), ['U.PAT: its undo records do not restore its edits'])
+        no_desc = card.CardPatch(0, bytes(16), [], edits)
+        self.assertEqual(restore_check.mod_undo_problems('N.PAT', no_desc),
+                         ['N.PAT: no undo descriptor although it has edits'])
+
+    def test_kit_mods_reads_mods_lst(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / 'Z30' / 'MODS'
+            mods.mkdir(parents=True)
+            (mods / 'A.PAT').write_bytes(b'a')
+            (mods / 'B.PAT').write_bytes(b'b')
+            (mods / 'MODS.LST').write_bytes(b'# c\r\na.pat\r\n#B.PAT\r\n')
+            self.assertEqual(restore_check.kit_mods(tmp), [('A.PAT', b'a')])
+            self.assertEqual(restore_check.kit_mods(tmp, every=True), [('A.PAT', b'a'), ('B.PAT', b'b')])
+            (mods / 'MODS.LST').write_bytes(b'C.PAT\n')
+            with self.assertRaisesRegex(ValueError, 'C.PAT'):
+                restore_check.kit_mods(tmp)
+
+
+class FakeCamera:
+    """A PTP client answering the BEGIN/CHUNK/COMMIT upload and ModFileOp INSTALL/CHECK."""
+
+    def __init__(self, files=None, check=True):
+        self.name, self.files, self.check, self.upload, self.ops = 'fake', dict(files or {}), check, None, []
+
+    @staticmethod
+    def _name(words):
+        return struct.pack('<3I', *words).rstrip(b'\0').decode()
+
+    def no_data(self, op, params=()):
+        self.ops.append((op, params[0] if params else None))
+        if op == px.OP_BEGIN:
+            self.upload = (params[1], params[2], bytearray())
+        elif op == px.OP_COMMIT:
+            size, crc, data = self.upload
+            if len(data) != size or binascii.crc32(data) != crc:
+                return px.GENERAL_ERROR
+            self.files['TEST.PAT'] = bytes(data)
+        elif op == core_api.OP_MOD_FILE and params[0] == core_api.MOD_OP_INSTALL:
+            self.files[self._name(params[1:4])] = self.files.pop('TEST.PAT')
+        elif op == core_api.OP_MOD_FILE and params[0] == core_api.MOD_OP_CHECK:
+            if not self.check:
+                return px.INVALID_PARAMETER
+            data = self.files.get(self._name(params[1:4]))
+            return px.OK if data is not None and binascii.crc32(data) == params[4] else px.GENERAL_ERROR
+        return px.OK
+
+    def write_data(self, op, params, data):
+        self.upload[2][params[0]:params[0] + len(data)] = data
+        return px.OK
+
+
+class SyncModsTests(unittest.TestCase):
+    def test_sync_pushes_only_what_differs_and_the_list_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mods = Path(tmp) / 'Z30' / 'MODS'
+            mods.mkdir(parents=True)
+            for name, data in (('B.PAT', b'b' * 700), ('A.PAT', b'a2'), ('C.PAT', b'c'), ('MODS.LST', b'A.PAT\r\n')):
+                (mods / name).write_bytes(data)
+            cam = FakeCamera({'A.PAT': b'a1', 'C.PAT': b'c', 'MODS.LST': b'#A.PAT\r\n'})
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(z30_ptp_xfer.sync_mods(cam, Path(tmp), 256, dry_run=True),
+                                 dict(pushed=['A.PAT', 'B.PAT', 'MODS.LST'], same=['C.PAT'], skipped=[]))
+                self.assertEqual(cam.files['A.PAT'], b'a1')
+                self.assertEqual(z30_ptp_xfer.sync_mods(cam, Path(tmp), 256, keep_list=True),
+                                 dict(pushed=['A.PAT', 'B.PAT'], same=['C.PAT'], skipped=['MODS.LST']))
+                self.assertEqual((cam.files['A.PAT'], cam.files['B.PAT']), (b'a2', b'b' * 700))
+                self.assertEqual(cam.files['MODS.LST'], b'#A.PAT\r\n')
+                cam.ops.clear()
+                result = z30_ptp_xfer.sync_mods(cam, Path(tmp), 256)
+            self.assertEqual(result, dict(pushed=['MODS.LST'], same=['A.PAT', 'B.PAT', 'C.PAT'], skipped=[]))
+            self.assertEqual(cam.files['MODS.LST'], b'A.PAT\r\n')
+            installs = [p for op, p in cam.ops if op == px.OP_BEGIN]
+            self.assertEqual(len(installs), 1)
+            with self.assertRaises(z30_ptp_xfer.OldCore):
+                z30_ptp_xfer.sync_mods(FakeCamera(check=False), Path(tmp), 256)
+
+
+class CameraProfileTests(unittest.TestCase):
+    def test_z30_profile_matches_the_build_and_others_are_not_ported(self):
+        from z30_extensions.features.card import loader
+        from z30_extensions.platform import profile
+        z30 = profile.get()
+        self.assertEqual((z30.base, z30.code, z30.alias, z30.ram),
+                         (card.BASE, (loader.CODE_LO, loader.CODE_HI), card.DRAM_ALIAS, (card.RAM_LO, card.RAM_HI)))
+        self.assertEqual((z30.card_dir, z30.resident_name), (str(card.PATCH_PATH.parent), card.RESIDENT_NAME))
+        self.assertEqual(z30.runtime(z30.scatter[0] - z30.base + 8), z30.scatter[1] + 8)
+        self.assertEqual(z30.runtime(0x100), z30.base + 0x100)
+        for key in ('zfc', 'z50'):
+            with self.assertRaisesRegex(ValueError, 'not ported'):
+                profile.get(key)
+        with self.assertRaisesRegex(ValueError, 'Unknown camera profile'):
+            profile.get('d850')
+        with self.assertRaisesRegex(ValueError, 'only Nikon Z30 C 1.20'):
+            profile.detect(b'not firmware')
+
+    @unittest.skipUnless(SOURCE.exists(), 'needs Z_30_0120.bin')
+    def test_z30_profile_verifies_against_stock(self):
+        from z30_extensions.platform import profile
+        container = SOURCE.read_bytes()
+        z30 = profile.detect(container)
+        self.assertEqual(z30.key, 'z30-c1.20')
+        stock = _stock()
+        self.assertEqual(z30.verify(stock), [])
+        self.assertEqual(z30.verify(stock[:-1]), ['not the stock Nikon Z30 C 1.20 EG module'])
+        import dataclasses
+        moved = dataclasses.replace(z30, anchors=(profile.Anchor('site', z30.anchors[0].address + 2, z30.anchors[0].stock),))
+        self.assertEqual(moved.verify(stock), [f'site at {z30.anchors[0].address + 2:#x} does not hold its stock bytes'])
+
+
+@unittest.skipUnless(SOURCE.exists() and HAS_GCC, 'needs Z_30_0120.bin and arm-none-eabi-gcc')
+class WriteKitTests(unittest.TestCase):
+    def test_write_kit_with_mods(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, r'M900.PAT edits 0x100f303c, which WL.PATCH \(Read extended'):
+                card.write_kit(SOURCE, 'm900', tmp, mods=['m900'])
+            self.assertEqual(list(Path(tmp).iterdir()), [])     # refused before anything is written
+            kit = card.write_kit(SOURCE, 'focal-length', tmp, mods=['m900', 'menu_example'], ready_banner=False)
+            self.assertTrue(kit['core_api'])
+            self.assertEqual([m['file'] for m in kit['mods']], ['M900.PAT', 'MENU_EXA.PAT'])
+            self.assertEqual([line.split(':')[0] for line in kit['restore']], ['resident', 'card code', 'card RAM'])
+            self.assertTrue(all(line.endswith('OK') for line in kit['restore']))
+            lst = (Path(tmp) / 'Z30' / 'MODS' / 'MODS.LST').read_bytes()
+            self.assertTrue(lst.endswith(b'M900.PAT\r\nMENU_EXA.PAT\r\n'))
+            results = restore_check.check_folder(tmp, _stock())
+            self.assertTrue(all(r.ok for r in results), [r.problems for r in results])
+
+
+def _stock():
+    from z30_extensions.container import extract_eg
+    return extract_eg(SOURCE.read_bytes())
+
+
+if __name__ == '__main__':
+    unittest.main()

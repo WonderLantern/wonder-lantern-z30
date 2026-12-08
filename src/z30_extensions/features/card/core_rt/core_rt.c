@@ -382,6 +382,44 @@ const void *core_get_service(u32 hash, u32 min_version) {
     return table;
 }
 
+/* ======================= USB mod sync: ModFileOp CHECK (Phase 5) ======================= */
+
+static u8 g_check_buf[1024];
+
+static u32 crc32_update(u32 crc, const u8 *p, u32 n) {
+    while (n--) {
+        crc ^= *p++;
+        for (u32 k = 0; k < 8u; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return crc;
+}
+
+/* 1 when PATH exists and its CRC-32 (zlib) is CRC, else 0. Runs in the PTP task. */
+u32 core_mod_check(const char *path, u32 crc) {
+    u32 obj[12];
+    u32 sum = 0xFFFFFFFFu, n, ok = 1;
+    memset(obj, 0, sizeof(obj));
+    obj[2] = 0xFFFFFFFFu;
+    FN(RT_SET_PATH, u32 (*)(void *, const char *))(obj, path);
+    if (FN(RT_OPEN, u32 (*)(void *, u32, u32))(obj, 0u, 0u) != RT_SUCCESS) {
+        if ((int32_t)obj[2] >= 0) FN(RT_FD_CLOSE, u32 (*)(u32))(obj[2]);
+        return 0;
+    }
+    for (;;) {
+        n = 0;
+        cache_range(g_check_buf, sizeof(g_check_buf));
+        if (FN(RT_READ, u32 (*)(void *, void *, u32, u32 *))(obj, g_check_buf, sizeof(g_check_buf), &n) != RT_SUCCESS) {
+            ok = 0;
+            break;
+        }
+        cache_range(g_check_buf, sizeof(g_check_buf));
+        if (!n || n > sizeof(g_check_buf)) break;
+        sum = crc32_update(sum, g_check_buf, n);
+    }
+    FN(RT_CLOSE, u32 (*)(void *))(obj);
+    return ok && (sum ^ 0xFFFFFFFFu) == crc;
+}
+
 /* ============================ Mods page (Phase 4) ============================ */
 #if RT_HAS_MENU
 /*

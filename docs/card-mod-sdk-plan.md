@@ -151,8 +151,14 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [ ] 后续：OK 以外的输入（拨盘调 `CHOICE`）、嵌套 `PAGE`、中文标签（目前 ASCII）。
 
 ### Phase 5：CLI / GUI 完整整合、多机型 Profile 与独立构建校验
-- [ ] `cli.py` / `gui.py` 支持勾选 Mod 集合生成“核心 `WL.PATCH` + `Z30/MODS/*.PAT`”并支持 USB 增量同步。
-- [ ] 引入**独立反向还原校验**（撤销所有声明 `Edit` 必须逐字节还原原厂固件）与多机型 `CameraProfile`（Z30 / Zfc / Z50），全量回归测试（Unicorn + QEMU + 真机）稳定后完成平滑切换。
+- [x] Mod 集合构建（`src/z30_extensions/mod_set.py`）：Mod 可用仓库 `mods/` 目录名、`.c` 源文件或预编译 `.PAT` 指定，统一为 8.3 文件名；写盘前按本次 `WL.PATCH` 的 Core 报告检查 `min_core_api`、`required_caps`、重名 / 重复 `mod_id`、`MAX_MODS`，以及 `WL.PATCH` 与各 Mod、Mod 与 Mod 之间的 Edit 重叠（会在相机上被拒载的组合在构建时就失败，不写任何文件）；`MODS.LST` 按 META `priority` 排序。
+- [x] CLI：`--mod NAME|FILE[=8.3名]`（可重复，自动带 `--core-api`）、`--core-api`、`--list-mods`；GUI：卡文件面板下的「卡上 Mod」勾选区（`gui.available_mods`：程序目录 `mods/*.PAT` 免工具链；有 `arm-none-eabi-gcc` 时再列出仓库 `mods/` 目录），只接受页面提供过的 Mod。
+- [x] USB 增量同步：PTP `0x9FFA` 新增 `op 3 = CHECK`（第 5 参数为 CRC-32，Core 运行时 `core_mod_check` 1 KiB 分块流式计算；一致回 OK，不一致或不存在回 GeneralError，旧 Core 回 InvalidParameter）；`tools/z30_ptp_xfer.py check-mod` / `sync-mods [--keep-list] [--dry-run]` 只推送有差异的文件，`MODS.LST` 最后推送（`--keep-list` 保留相机 Mods 页上的开关）。卡上多余的旧 `.PAT` 不删除（无害，`MODS.LST` 决定加载）。
+- [x] 独立反向还原校验（`src/z30_extensions/restore_check.py`，`tools/verify_restore.py`）：对每一层（原厂 EG → `EG209020.BIN`；常驻内存 → 加载 `WL.PATCH` + 各 `.PAT` 之后）检查 ① 每个声明 Edit 的 expected 字节就是下层此处的字节、② 所有与下层不同的字节都落在声明 Edit 内（无未声明写入）、③ 写回全部 expected 字节逐字节得到下层；同时核对 Mod 尾部的撤销记录恰好恢复它的 Edit。`write_kit` 每次构建都自动运行（失败即不写盘），Unicorn 测试用真实常驻加载器的结果内存再验一遍。
+- [x] `CameraProfile`（`src/z30_extensions/platform/profile.py`）：内存映射、DRAM 别名、卡目录、常驻 EG 名、原生函数与挂点原厂字节；`verify()` 对原厂 EG 校验（`write_kit` 构建前运行）。目前只有 Z30 C 1.20；Zfc / Z50 作为“未移植”条目存在，`get('zfc')` 明确报错（需按架构文档第 5 节从各自固件填写 profile 并通过 `verify()`）。
+- [x] 回归：新增 `tests/test_mod_set.py`（Mod 集合、还原校验规则、撤销记录、同步、Profile、`write_kit`）、`tests/test_mod_sdk.py` 的 CHECK 操作与真实加载器还原校验、`tests/test_gui.py` 的 Mod 选择；全量回归与基线失败集合一致（均为既有失败）。
+- [ ] 真机验证：`sync-mods` 走 USB 的 CHECK / 推送、GUI 勾选 Mod 后的卡文件。
+- [ ] 后续：Zfc / Z50 的 profile 需要它们的固件与逆向数据；现有 `loader.py` / `core_api.py` 仍直接引用 Z30 常量，移植时改为从 profile 取值。
 
 ---
 

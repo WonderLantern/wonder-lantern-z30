@@ -8,6 +8,10 @@ Examples (USB via Windows Portable Devices — no driver change needed):
   python tools/z30_ptp_xfer.py pull --file wl-log --out WL.LOG
   python tools/z30_ptp_xfer.py abort
 
+Card mods (needs a WL.PATCH with the Core API; sync-mods needs the Phase 5 CHECK op):
+  python tools/z30_ptp_xfer.py sync-mods output/kit            # only changed Z30/MODS files, MODS.LST last
+  python tools/z30_ptp_xfer.py sync-mods output/kit --keep-list --dry-run
+
 Examples (Wi-Fi LAN via stock PTP/IP on TCP 15740):
   python tools/z30_ptp_xfer.py --ip 192.168.1.136 push --target wl-patch output/card/Z30/WL.PATCH
   python tools/z30_ptp_xfer.py --ip 192.168.1.136 pull --file wl-log --out WL.LOG
@@ -332,6 +336,54 @@ def do_delete_mod(client, mod_name: str):
     print(f'Deleted A:\\Z30\\MODS\\{mod_name} OK!')
 
 
+class OldCore(Exception):
+    """The WL.PATCH on the camera answers ModFileOp CHECK with InvalidParameter (before Phase 5)."""
+
+
+def mod_matches(client, mod_name: str, data: bytes):
+    """True when A:\Z30\MODS\<mod_name> on the card has DATA's CRC-32 (ModFileOp CHECK)."""
+    w0, w1, w2 = _pack_mod_name(mod_name)
+    crc = binascii.crc32(data) & 0xFFFFFFFF
+    code = client.no_data(capi.OP_MOD_FILE, (capi.MOD_OP_CHECK, w0, w1, w2, crc))
+    if code == px.OK:
+        return True
+    if code == px.GENERAL_ERROR:
+        return False
+    if code == px.INVALID_PARAMETER:
+        raise OldCore('The WL.PATCH on the camera has no ModFileOp CHECK: update it first')
+    raise OSError(f'ModFileOp CHECK {mod_name} failed: {code:#06x}')
+
+
+def kit_mod_files(kit: Path):
+    """[(name, path)] of KIT/Z30/MODS: the .PAT files, then MODS.LST (pushed last, so every
+    file it names is on the card before the list refers to it)."""
+    folder = kit / 'Z30' / 'MODS'
+    if not folder.is_dir():
+        raise FileNotFoundError(f'{folder} not found (build the kit with --mod)')
+    pats = sorted((p.name.upper(), p) for p in folder.iterdir() if p.is_file() and p.suffix.upper() == '.PAT')
+    listing = [(p.name.upper(), p) for p in folder.iterdir() if p.is_file() and p.name.upper() == 'MODS.LST']
+    return pats + listing
+
+
+def sync_mods(client, kit: Path, chunk_size: int, keep_list=False, dry_run=False):
+    """Push the kit's Z30/MODS files the card lacks or holds in another version. Returns
+    {'pushed': [...], 'same': [...], 'skipped': [...]}. MODS.LST is kept with KEEP_LIST
+    (it holds the switches made on the camera's Mods page)."""
+    result = dict(pushed=[], same=[], skipped=[])
+    for name, path in kit_mod_files(kit):
+        if keep_list and name == 'MODS.LST':
+            result['skipped'].append(name)
+            continue
+        data = path.read_bytes()
+        if mod_matches(client, name, data):
+            result['same'].append(name)
+            continue
+        if not dry_run:
+            do_push_mod(client, name, path, chunk_size)
+        result['pushed'].append(name)
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--ip', help='Use Wi-Fi PTP/IP at this IP instead of USB WPD')
@@ -360,6 +412,15 @@ def main():
     sp_dmod = sub.add_parser('delete-mod', help='Delete a file inside A:\\Z30\\MODS\\ (e.g. M900.PAT or .BOOTING)')
     sp_dmod.add_argument('name', help='8.3 filename inside Z30/MODS/')
 
+    sp_cmod = sub.add_parser('check-mod', help='Compare a local file with A:\Z30\MODS\<name> by CRC-32')
+    sp_cmod.add_argument('file', type=Path)
+    sp_cmod.add_argument('--name', help='8.3 filename in Z30/MODS/ (default: source filename)')
+
+    sp_sync = sub.add_parser('sync-mods', help='Push the changed Z30/MODS files of a built kit (MODS.LST last)')
+    sp_sync.add_argument('kit', type=Path, help='Kit folder (the one holding Z30/MODS)')
+    sp_sync.add_argument('--keep-list', action='store_true', help="Leave the camera's MODS.LST as it is")
+    sp_sync.add_argument('--dry-run', action='store_true', help='Only report what would be pushed')
+
     a = p.parse_args()
     client = PtpIpClient(a.ip, a.port) if a.ip else WpdClient(a.match)
 
@@ -374,6 +435,22 @@ def main():
         do_push_mod(client, a.name or a.file.name, a.file, a.chunk)
     elif a.cmd == 'delete-mod':
         do_delete_mod(client, a.name)
+    elif a.cmd == 'check-mod':
+        try:
+            same = mod_matches(client, (a.name or a.file.name).upper(), a.file.read_bytes())
+        except OldCore as error:
+            sys.exit(str(error))
+        print('Same' if same else 'Differs or missing')
+    elif a.cmd == 'sync-mods':
+        try:
+            result = sync_mods(client, a.kit, a.chunk, keep_list=a.keep_list, dry_run=a.dry_run)
+        except (OldCore, FileNotFoundError) as error:
+            sys.exit(str(error))
+        verb = 'Would push' if a.dry_run else 'Pushed'
+        print(f"{verb}: {', '.join(result['pushed']) or 'nothing'}; unchanged: {', '.join(result['same']) or 'none'}"
+              + (f"; kept: {', '.join(result['skipped'])}" if result['skipped'] else ''))
+        if result['pushed'] and not a.dry_run:
+            print('Restart the camera to load the new mods.')
 
 
 if __name__ == '__main__':
