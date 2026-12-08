@@ -322,4 +322,7 @@ wonder-lantern/
    - PTP `0x9FFA` `op 3 = CHECK(name, crc32)`：Core 端流式计算卡上 `Z30/MODS/<name>` 的 CRC-32；`z30_ptp_xfer.py sync-mods` 只推送不一致的文件，`MODS.LST` 最后推送，`--keep-list` 保留相机端开关。
 8. **`CameraProfile`（Phase 5）**
    - `src/z30_extensions/platform/profile.py` 定义 5.1 节所列 BSP 数据（内存映射、别名、RAM、卡目录、原生函数、带原厂字节的挂点），`verify(stock)` 校验 SHA-256、CRC、scatter 表与每个挂点；目前仅 `z30-c1.20`，`zfc` / `z50` 为未移植占位，调用时明确报错。
+   - O3 起，profile 是这些地址的唯一来源：`Plan` 带 `profile`（默认 Z30），`features/card/loader.py` 经 `addresses(plan.profile)`、`core_api.py` 经 `plan.profile` 取地址，不再自带字面量。两文件里保留的大写名字（`CELL`、`OPEN`、`CACHE_CLEAN` 等）只是 Z30 值的别名，供只针对 Z30 的工具和测试使用。
+   - 新机型必须填写的字段见 `profile.REQUIRED`（`natives` / `data` / `anchors` 三组）；`profile.missing()` 列出未填项，`verify()` 会把它们作为问题报告。
+   - 仍未进 profile 的 Z30 专属部分：`imu_hook`、`date_stamp`、`ready_banner`、`debug_ptp` 等功能模块自带同值常量（`tests/test_mod_set.py` 核对它们与 profile 一致）；`StockImage` / `Plan` 仍按 Z30 的 SHA-256 和 scatter 校验源固件；`core_api` 的 JPEG gate 里复制的原厂序言指令也只对 Z30 成立。
 

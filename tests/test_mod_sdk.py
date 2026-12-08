@@ -19,7 +19,10 @@ except ImportError:
 
 from z30_extensions import card
 from z30_extensions.features.card import core_api, debug_ptp, loader as cl
+from z30_extensions.platform import profile as camera_profile
 import build_mod
+
+_Z30_NATIVES = camera_profile.get().natives
 
 
 def build_mod_fnv(name):
@@ -812,8 +815,8 @@ class ModSdkEndToEndTests(unittest.TestCase):
                 pool['frees'].append((cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1)))
                 return 0
 
-            for addr, fn in ((core_api.POOL_INACTIVE, inactive), (core_api.POOL_AVAIL, lambda: 1),
-                             (core_api.POOL_ALLOC, alloc), (core_api.POOL_FREE, free)):
+            for addr, fn in ((_Z30_NATIVES['image_pool_inactive'], inactive), (_Z30_NATIVES['image_pool_avail'], lambda: 1),
+                             (_Z30_NATIVES['image_pool_alloc'], alloc), (_Z30_NATIVES['image_pool_free'], free)):
                 self._stub(cam, addr, fn)
 
         orig_init = Camera.__init__

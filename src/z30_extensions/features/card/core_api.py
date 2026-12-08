@@ -10,6 +10,7 @@ stock prologue gates (JPEG encode gateway and image-pool is-empty / teardown).
 import struct
 
 from ...assembly import assemble, constant as c, invoke as n, jump
+from ...platform import profile as camera_profile
 from . import core_rt, debug_ptp, loader as cl
 
 API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 3, 76        # 'WLAP', v3 (19 words)
@@ -28,13 +29,12 @@ JPEG_BUILTINS = (('skin_soften', 10), ('soft_focus', 20), ('photo_lut', 30), ('f
 BUSES = (('tick', MAX_TICK_CBS, TICK_STRIDE), ('overlay', MAX_OVERLAY_CBS, OVERLAY_STRIDE),
          ('ptp', MAX_PTP_CBS, PTP_STRIDE), ('jpeg', MAX_JPEG_CBS, JPEG_STRIDE))
 
-# Stock Z30 C 1.20 addresses used by the runtime and gates.
-CACHE_CLEAN, CACHE_CLEAN_INVALIDATE = 0x10204B0C, 0x10204B7C
-POOL_INACTIVE, POOL_ALLOC, POOL_FREE, POOL_AVAIL = 0x100CC4F2, 0x100CC512, 0x100CC588, 0x100CC63C
-POOL_COUNT, POOL_OWNER_TAG, POOL_DRAM_LO, POOL_DRAM_HI = 0x50, 0, 0x8A600000, 0xBF300000
-POOL_IS_EMPTY, POOL_IS_EMPTY_EXPECTED = 0x100CC6F6, bytes.fromhex('70b5054600f0c9f82846')
-POOL_TEARDOWN, POOL_TEARDOWN_EXPECTED = 0x100CC710, bytes.fromhex('70b50124064600f0bbf8')
-POOL_INNER = 0x100CC890
+# Stock addresses come from the build's CameraProfile (plan.profile, platform/profile.py).
+# The Z30 C 1.20 values under their old names, for Z30-only tools and tests:
+_Z30 = camera_profile.get()
+CACHE_CLEAN, CACHE_CLEAN_INVALIDATE = _Z30.natives['cache_clean'], _Z30.natives['cache_clean_invalidate']
+POOL_IS_EMPTY, POOL_IS_EMPTY_EXPECTED = _Z30.anchor('pool_is_empty').address, _Z30.anchor('pool_is_empty').stock
+POOL_TEARDOWN, POOL_TEARDOWN_EXPECTED = _Z30.anchor('pool_teardown').address, _Z30.anchor('pool_teardown').stock
 
 BOOT_CLEAR_TICKS, BOOT_CLEAR_OVERLAY_ROUNDS, BOOT_CLEAR_MAX_TICKS = 40, 30, 100
 CTL_OWNER, CTL_SEALED, CTL_ROUNDS, CTL_TICKS, CTL_BYTES = 0, 4, 8, 12, 16
@@ -91,40 +91,43 @@ def add_pool_listener(plan, fn):
 
 def _check_stock(plan):
     from ..photo import date_stamp
-    for site in date_stamp.CALL_SITES:
-        if plan.image.read(site, 4) != date_stamp._thumb_bl(site, date_stamp.ENCODE_GATEWAY):
+    p = plan.profile
+    gateway = p.anchor('jpeg_encode').address
+    for site in p.data['jpeg_encode_calls']:
+        if plan.image.read(site, 4) != date_stamp._thumb_bl(site, gateway):
             raise ValueError(f'Unexpected stock encode call at {site:#x}')
-    if plan.image.read(POOL_IS_EMPTY, len(POOL_IS_EMPTY_EXPECTED)) != POOL_IS_EMPTY_EXPECTED:
-        raise ValueError(f'Unexpected stock pool is-empty entry at {POOL_IS_EMPTY:#x}')
-    if plan.image.read(POOL_TEARDOWN, len(POOL_TEARDOWN_EXPECTED)) != POOL_TEARDOWN_EXPECTED:
-        raise ValueError(f'Unexpected stock pool teardown entry at {POOL_TEARDOWN:#x}')
+    for name in ('pool_is_empty', 'pool_teardown', 'jpeg_encode'):
+        anchor = p.anchor(name)
+        if plan.image.read(anchor.address, len(anchor.stock)) != anchor.stock:
+            raise ValueError(f'Unexpected stock {name} entry at {anchor.address:#x}')
 
 
-def _runtime_defines(has_overlay, has_menu=False):
-    from ..photo import date_stamp
-    from .ready_banner import (IMAGE, MS_CLOCK, OSD_TARGET, OVERLAY_BUSY, RECT, TARGET, UI_SERVICE_PHASE,
-                               VG_BLEND, VG_BLEND_SRC, VG_GETI, VG_SETI, VIEW_KIND)
-    defines = {f'RT_SITE{i}': site + 5 for i, site in enumerate(date_stamp.CALL_SITES)}
+def _runtime_defines(profile, has_overlay, has_menu=False):
+    nat, d, a = profile.natives, profile.data, cl.addresses(profile)
+    defines = {f'RT_SITE{i}': site + 5 for i, site in enumerate(d['jpeg_encode_calls'])}
     defines.update(
-        RT_CACHE_CLEAN=CACHE_CLEAN, RT_CACHE_CLEAN_INVALIDATE=CACHE_CLEAN_INVALIDATE,
-        RT_POOL_INACTIVE=POOL_INACTIVE, RT_POOL_ALLOC=POOL_ALLOC, RT_POOL_FREE=POOL_FREE,
-        RT_POOL_AVAIL=POOL_AVAIL, RT_POOL_COUNT=POOL_COUNT, RT_POOL_OWNER_TAG=POOL_OWNER_TAG,
-        RT_POOL_DRAM_LO=POOL_DRAM_LO, RT_POOL_DRAM_HI=POOL_DRAM_HI, RT_MAX_LEASES=MAX_LEASES,
-        RT_MS_CLOCK=MS_CLOCK, RT_UI_PHASE=UI_SERVICE_PHASE, RT_VIEW_KIND=VIEW_KIND,
-        RT_TARGET=TARGET, RT_OSD_TARGET=OSD_TARGET, RT_BUSY0=OVERLAY_BUSY[0], RT_BUSY1=OVERLAY_BUSY[1],
-        RT_SET_PATH=cl.SET_PATH, RT_OPEN=cl.OPEN, RT_READ=cl.READ, RT_CLOSE=cl.CLOSE,
-        RT_FD_CLOSE=cl.FD_CLOSE, RT_FD_WRITE=cl.FD_WRITE, RT_CREATE=cl.CREATE, RT_SUCCESS=cl.SUCCESS,
+        RT_CACHE_CLEAN=nat['cache_clean'], RT_CACHE_CLEAN_INVALIDATE=nat['cache_clean_invalidate'],
+        RT_POOL_INACTIVE=nat['image_pool_inactive'], RT_POOL_ALLOC=nat['image_pool_alloc'],
+        RT_POOL_FREE=nat['image_pool_free'], RT_POOL_AVAIL=nat['image_pool_avail'],
+        RT_POOL_COUNT=d['image_pool_count'], RT_POOL_OWNER_TAG=d['image_pool_owner_tag'],
+        RT_POOL_DRAM_LO=d['image_pool_dram'][0], RT_POOL_DRAM_HI=d['image_pool_dram'][1], RT_MAX_LEASES=MAX_LEASES,
+        RT_MS_CLOCK=d['ms_clock'], RT_UI_PHASE=d['ui_service_phase'], RT_VIEW_KIND=d['view_kind'],
+        RT_TARGET=d['draw_target'], RT_OSD_TARGET=d['osd_target'],
+        RT_BUSY0=d['overlay_busy'][0], RT_BUSY1=d['overlay_busy'][1],
+        RT_SET_PATH=a.SET_PATH, RT_OPEN=a.OPEN, RT_READ=a.READ, RT_CLOSE=a.CLOSE,
+        RT_FD_CLOSE=a.FD_CLOSE, RT_FD_WRITE=a.FD_WRITE, RT_CREATE=a.CREATE, RT_SUCCESS=a.SUCCESS,
         RT_HAS_MENU=int(bool(has_menu)), RT_MAX_MODS=MAX_MODS, RT_MOD_LIST_BUF=MOD_LIST_BUF,
         RT_MAX_TICK_CBS=MAX_TICK_CBS, RT_MAX_OVERLAY_CBS=MAX_OVERLAY_CBS,
         RT_MAX_PTP_CBS=MAX_PTP_CBS, RT_MAX_JPEG_CBS=MAX_JPEG_CBS,
         RT_BOOT_CLEAR_TICKS=BOOT_CLEAR_TICKS, RT_BOOT_CLEAR_OVERLAY_ROUNDS=BOOT_CLEAR_OVERLAY_ROUNDS,
         RT_BOOT_CLEAR_MAX_TICKS=BOOT_CLEAR_MAX_TICKS, RT_DEBUG_STATE_BYTES=debug_ptp.STATE_BYTES,
-        RT_FILE_DELETE=debug_ptp.FILE_DELETE, RT_FILE_RENAME=debug_ptp.FILE_RENAME,
-        RT_PTP_RESPOND=debug_ptp.RESPOND, RT_PTP_OK=debug_ptp.OK,
+        RT_FILE_DELETE=nat['file_delete'], RT_FILE_RENAME=nat['file_rename'],
+        RT_PTP_RESPOND=nat['ptp_respond'], RT_PTP_OK=debug_ptp.OK,
         RT_PTP_GENERAL_ERROR=debug_ptp.GENERAL_ERROR, RT_PTP_INVALID_PARAM=debug_ptp.INVALID_PARAMETER,
         RT_OP_MOD_FILE=OP_MOD_FILE,
-        RT_HAS_DRAW=int(bool(has_overlay)), RT_SCREEN_H=480, RT_VG_RECT=RECT, RT_VG_IMAGE=IMAGE,
-        RT_VG_GETI=VG_GETI, RT_VG_SETI=VG_SETI, RT_VG_BLEND=VG_BLEND, RT_VG_BLEND_SRC=VG_BLEND_SRC,
+        RT_HAS_DRAW=int(bool(has_overlay)), RT_SCREEN_H=480, RT_VG_RECT=nat['vg_rect'], RT_VG_IMAGE=nat['vg_image'],
+        RT_VG_GETI=nat['vg_geti'], RT_VG_SETI=nat['vg_seti'], RT_VG_BLEND=d['vg_blend'],
+        RT_VG_BLEND_SRC=d['vg_blend_src'],
     )
     return defines
 
@@ -174,7 +177,7 @@ def finish(plan):
         symbols[f'core_{name}_stage'] = state[f'{name}_stage']
         symbols[f'core_{name}_owner'] = state[f'{name}_owner']
 
-    rt_base, rt_bytes, rt = core_rt.add(plan, _runtime_defines(has_overlay, has_menu), symbols)
+    rt_base, rt_bytes, rt = core_rt.add(plan, _runtime_defines(plan.profile, has_overlay, has_menu), symbols)
     if has_menu:
         plan.put(state['mods_ops'], struct.pack(f'<{len(MODS_OPS)}I', *(rt[name] for name in MODS_OPS)))
 
@@ -187,8 +190,10 @@ def finish(plan):
         rt['core_lease_free'], rt['core_menu_register'] if has_menu else 0,
     ))
 
-    from ..photo import date_stamp
-    sites = ''.join(c('r1', site + 5) + 'cmp r5,r1;beq jg_hit;' for site in date_stamp.CALL_SITES)
+    p = plan.profile
+    gateway, empty, teardown = p.anchor('jpeg_encode'), p.anchor('pool_is_empty'), p.anchor('pool_teardown')
+    inner = p.natives['image_pool_inner']
+    sites = ''.join(c('r1', site + 5) + 'cmp r5,r1;beq jg_hit;' for site in p.data['jpeg_encode_calls'])
     codes = dict(
         tick_dispatch=f"ldr.w pc,[pc,#0]; .word {rt['core_tick_dispatch']};",
         overlay_dispatch=f"ldr.w pc,[pc,#0]; .word {rt['core_overlay_dispatch']};",
@@ -196,26 +201,25 @@ def finish(plan):
             f'push {{r0-r3,r5,lr}};mov r5,lr;{sites}b jg_out;'
             f'jg_hit:ldr r0,[sp];mov r1,r4;mov r2,r5;{n(rt["core_jpeg_dispatch"])}'
             f'jg_out:pop {{r0-r3,r5,lr}};push.w {{r4-r8,lr}};movs r6,#1;mov r5,r0;movs r1,#0;'
-            f'.balign 4;ldr.w pc,[pc,#0];.word {date_stamp.RESUME | 1};'),
+            f'.balign 4;ldr.w pc,[pc,#0];.word {(gateway.address + len(gateway.stock)) | 1};'),
         pool_empty_gate=(
             f'push {{r0-r3,r4,lr}};{n(rt["core_pool_event"])}pop {{r0-r3,r4,lr}};'
-            f'push {{r4,r5,r6,lr}};mov r5,r0;{n(POOL_INNER)}mov r0,r5;'
-            f'.balign 4;ldr.w pc,[pc,#0];.word {(POOL_IS_EMPTY + len(POOL_IS_EMPTY_EXPECTED)) | 1};'),
+            f'push {{r4,r5,r6,lr}};mov r5,r0;{n(inner)}mov r0,r5;'
+            f'.balign 4;ldr.w pc,[pc,#0];.word {(empty.address + len(empty.stock)) | 1};'),
         pool_teardown_gate=(
             f'push {{r0-r3,r4,lr}};{n(rt["core_pool_event"])}pop {{r0-r3,r4,lr}};'
-            f'push {{r4,r5,r6,lr}};movs r4,#1;mov r6,r0;{n(POOL_INNER)}'
-            f'.balign 4;ldr.w pc,[pc,#0];.word {(POOL_TEARDOWN + len(POOL_TEARDOWN_EXPECTED)) | 1};'),
+            f'push {{r4,r5,r6,lr}};movs r4,#1;mov r6,r0;{n(inner)}'
+            f'.balign 4;ldr.w pc,[pc,#0];.word {(teardown.address + len(teardown.stock)) | 1};'),
     )
     for name, src in codes.items():
         plan.put(f[name], assemble(src, f[name], SIZES[name]))
 
-    address, expected, _ = date_stamp.GATE
-    plan.edit(address, jump(address, f['jpeg_gate'], len(expected)),
-              'Core: pre-JPEG bus gate at the stock JPEG encode gateway', expected)
-    plan.edit(POOL_IS_EMPTY, jump(POOL_IS_EMPTY, f['pool_empty_gate'], len(POOL_IS_EMPTY_EXPECTED)),
-              'Core: pool lease release when stock checks pool emptiness', POOL_IS_EMPTY_EXPECTED)
-    plan.edit(POOL_TEARDOWN, jump(POOL_TEARDOWN, f['pool_teardown_gate'], len(POOL_TEARDOWN_EXPECTED)),
-              'Core: pool lease release before mode-switch teardown', POOL_TEARDOWN_EXPECTED)
+    plan.edit(gateway.address, jump(gateway.address, f['jpeg_gate'], len(gateway.stock)),
+              'Core: pre-JPEG bus gate at the stock JPEG encode gateway', gateway.stock)
+    plan.edit(empty.address, jump(empty.address, f['pool_empty_gate'], len(empty.stock)),
+              'Core: pool lease release when stock checks pool emptiness', empty.stock)
+    plan.edit(teardown.address, jump(teardown.address, f['pool_teardown_gate'], len(teardown.stock)),
+              'Core: pool lease release before mode-switch teardown', teardown.stock)
 
     plan.on_load(rt['core_init'])
     plan.features['core_api'] = dict(

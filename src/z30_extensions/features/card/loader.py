@@ -25,12 +25,11 @@ CELL (+0x0C of the unused page-0 menu record) holds the state:
 """
 import struct
 
-from ...assembly import assemble, constant, invoke, jump
-from ..modules.imu_hook import ACCEL_READ, FAILURE, SITE as IMU_SITE, STOCK as IMU_STOCK, SUCCESS as IMU_SUCCESS
-from ..menu.layout import SUCCESS
+from types import SimpleNamespace
 
-CELL = 0xC1832D30
-UI_SERVICE_PHASE = 0xC181F6FC       # u8: 0 during early cold boot, non-zero once UI service is up
+from ...assembly import assemble, constant, invoke, jump
+from ...platform import profile as camera_profile
+
 PATH = b'A:\\Z30\\WL.PATCH\0'
 PATH_SFN = b'A:\\Z30\\WL~1.PAT\0'   # FAT32 8.3 short alias generated for WL.PATCH
 PATH_PAT = b'A:\\Z30\\WL.PAT\0'     # Pure 8.3 fallback filename on FAT32
@@ -51,18 +50,40 @@ MAX_BODY = 0x00800000       # 8 MiB
 START, EVERY, LIMIT = 10, 10, 600   # ticks of ~50 ms: first try after ~0.5 s, give up after ~30 s
 RETRY_UNTIL = 60                    # read failures before this tick retry instead of giving up
 DONE = 0x8000
-CODE_LO, CODE_HI = 0x10020000, 0x10700000
-ALIAS = 0xCC400000 - 0x10000000
-RAM_LO, RAM_HI = 0xC1800000, 0xC7A00000     # main cacheable RAM: scatter data, bss, heap
-MEMSET, MEMCPY = 0x10199C40, 0x10199BDC
-SET_PATH, OPEN, READ, CLOSE = 0x1033829E, 0x103382A2, 0x10338414, 0x1033832E
-FD_CLOSE, FD_WRITE = 0x102C89EE, 0x102C8A6A
-POOL_ALLOC, POOL_FREE = 0x10211F4C, 0x10211F5E
-SMP_REGISTRY, CPU_COUNT = 0xC2ABC8B8, 0xC18EB038
-IPI_SLOT, IPI_HANDLER = 0xC2A1C7F0, 0x100527A8
-IPI_LOCK, IPI_UNLOCK = 0x10051978, 0x100519A0       # ARM-mode stock SMP IPI spinlock + IRQ save/restore
-IPI_CALL, IPI_WAIT_DONE = 0x100519B0, 0x10051A54    # ARM-mode stock cross-core IPI call / completion wait
-CREATE = 0x301
+
+
+def addresses(profile):
+    """The stock addresses the loader builds against, from a CameraProfile (platform/profile.py)."""
+    n, d, imu = profile.natives, profile.data, profile.anchor('imu_tick')
+    return SimpleNamespace(
+        CELL=d['loader_cell'], UI_SERVICE_PHASE=d['ui_service_phase'],
+        CODE_LO=profile.code[0], CODE_HI=profile.code[1], ALIAS=profile.alias,
+        RAM_LO=profile.ram[0], RAM_HI=profile.ram[1],
+        MEMSET=n['memset'], MEMCPY=n['memcpy'], SET_PATH=n['set_path'], OPEN=n['open'], READ=n['read'],
+        CLOSE=n['close'], FD_CLOSE=n['fd_close'], FD_WRITE=n['fd_write'],
+        POOL_ALLOC=n['pool_alloc'], POOL_FREE=n['pool_free'],
+        SMP_REGISTRY=d['smp_registry'], CPU_COUNT=d['cpu_count'], IPI_SLOT=d['ipi_slot'],
+        IPI_HANDLER=d['ipi_handler'], IPI_LOCK=n['ipi_lock'], IPI_UNLOCK=n['ipi_unlock'],
+        IPI_CALL=n['ipi_call'], IPI_WAIT_DONE=n['ipi_wait_done'],
+        ACCEL_READ=n['accel_read'], IMU_SITE=imu.address, IMU_STOCK=imu.stock,
+        IMU_SUCCESS=d['imu_success'], FAILURE=d['imu_failure'],
+        SUCCESS=d['fs_success'], CREATE=d['fs_create'],
+    )
+
+
+# Z30 C 1.20 values under their old names, for host tools, research builds and tests that
+# are Z30-only. Builds read plan.profile through addresses() instead.
+_Z30 = addresses(camera_profile.get())
+CELL, UI_SERVICE_PHASE = _Z30.CELL, _Z30.UI_SERVICE_PHASE
+CODE_LO, CODE_HI, ALIAS, RAM_LO, RAM_HI = _Z30.CODE_LO, _Z30.CODE_HI, _Z30.ALIAS, _Z30.RAM_LO, _Z30.RAM_HI
+MEMSET, MEMCPY = _Z30.MEMSET, _Z30.MEMCPY
+SET_PATH, OPEN, READ, CLOSE = _Z30.SET_PATH, _Z30.OPEN, _Z30.READ, _Z30.CLOSE
+FD_CLOSE, FD_WRITE = _Z30.FD_CLOSE, _Z30.FD_WRITE
+POOL_ALLOC, POOL_FREE = _Z30.POOL_ALLOC, _Z30.POOL_FREE
+SMP_REGISTRY, CPU_COUNT, IPI_SLOT, IPI_HANDLER = _Z30.SMP_REGISTRY, _Z30.CPU_COUNT, _Z30.IPI_SLOT, _Z30.IPI_HANDLER
+IPI_LOCK, IPI_UNLOCK, IPI_CALL, IPI_WAIT_DONE = _Z30.IPI_LOCK, _Z30.IPI_UNLOCK, _Z30.IPI_CALL, _Z30.IPI_WAIT_DONE
+IMU_SITE, IMU_STOCK, IMU_SUCCESS, FAILURE = _Z30.IMU_SITE, _Z30.IMU_STOCK, _Z30.IMU_SUCCESS, _Z30.FAILURE
+ACCEL_READ, SUCCESS, CREATE = _Z30.ACCEL_READ, _Z30.SUCCESS, _Z30.CREATE
 
 RESULTS = {
     1: 'loaded', 2: 'no file', 3: 'read failed', 4: 'bad file', 5: 'other resident firmware',
@@ -109,24 +130,24 @@ def _crc_table():
     return struct.pack('<256I', *table)
 
 
-def sources(f, resident_id, strings, info, table):
+def sources(f, resident_id, strings, info, table, a=_Z30):
     c, call = constant, lambda name: invoke(f[name])
     code = {}
     code['stub'] = f'''
-        push {{r4,r5}}; ldr.w r12,={ACCEL_READ | 1}; blx r12; mov r4,r0;
+        push {{r4,r5}}; ldr.w r12,={a.ACCEL_READ | 1}; blx r12; mov r4,r0;
         cmp r4,#1; bne stock;
-        movw r3,#{CELL & 0xFFFF}; movt r3,#{CELL >> 16}; ldr r3,[r3]; tst r3,#{DONE}; bne stock;
+        movw r3,#{a.CELL & 0xFFFF}; movt r3,#{a.CELL >> 16}; ldr r3,[r3]; tst r3,#{DONE}; bne stock;
         ldr.w r12,={f['load'] | 1}; blx r12;
         stock: mov r0,r4; pop {{r4,r5}}; cmp r0,#1; bne failed;
-        ldr.w pc,={IMU_SUCCESS | 1};
-        failed: ldr.w pc,={FAILURE | 1};
+        ldr.w pc,={a.IMU_SUCCESS | 1};
+        failed: ldr.w pc,={a.FAILURE | 1};
     '''
     # r0 obj, r1 buffer, r2 length -> 1 when exactly length bytes arrived.
     code['read_all'] = f'''
         push {{r4-r8,lr}}; sub sp,#8; mov r4,r0; mov r5,r1; mov r6,r2;
         more: cmp r6,#0; beq good; movs r0,#0; str r0,[sp];
-        mov r0,r4; mov r1,r5; mov r2,r6; mov r3,sp; {_n(READ)}
-        {c('r1', SUCCESS)} cmp r0,r1; bne bad; ldr r0,[sp]; cmp r0,#0; beq bad;
+        mov r0,r4; mov r1,r5; mov r2,r6; mov r3,sp; {_n(a.READ)}
+        {c('r1', a.SUCCESS)} cmp r0,r1; bne bad; ldr r0,[sp]; cmp r0,#0; beq bad;
         cmp r0,r6; bhi bad; add r5,r5,r0; sub r6,r6,r0; b more;
         good: movs r0,#1; b done;
         bad: movs r0,#0; done: add sp,#8; pop {{r4-r8,pc}};
@@ -150,9 +171,9 @@ def sources(f, resident_id, strings, info, table):
     # r0 address, r1 size -> writable alias / RAM address, or 0.
     code['target'] = f'''
         adds r2,r0,r1; bcs bad;
-        {c('r3', CODE_LO)} cmp r0,r3; blo ram; {c('r3', CODE_HI)} cmp r2,r3; bhi ram;
-        {c('r3', ALIAS)} add r0,r0,r3; bx lr;
-        ram: {c('r3', RAM_LO)} cmp r0,r3; blo bad; {c('r3', RAM_HI)} cmp r2,r3; bhi bad; bx lr;
+        {c('r3', a.CODE_LO)} cmp r0,r3; blo ram; {c('r3', a.CODE_HI)} cmp r2,r3; bhi ram;
+        {c('r3', a.ALIAS)} add r0,r0,r3; bx lr;
+        ram: {c('r3', a.RAM_LO)} cmp r0,r3; blo bad; {c('r3', a.RAM_HI)} cmp r2,r3; bhi bad; bx lr;
         bad: movs r0,#0; bx lr;
     '''
     # r0 body, r1 body end, r2 out[8]: tail size, relocs, reloc count, edits, edit count,
@@ -260,15 +281,15 @@ def sources(f, resident_id, strings, info, table):
         add r0,r4,#8; add r0,r0,r8; mov r1,r10; mov r2,r9; mov r3,r6; {call('apply_relocs')}
         add r4,r10,r9,lsl #2; subs r5,#1; b reloc_loop;
         preflight: ldr r5,[sp,#12]; cmp r5,#0; beq ok;
-        {c('r0', SMP_REGISTRY)} ldr r1,[r0]; cmp r1,#1; bne preflight_fail;
+        {c('r0', a.SMP_REGISTRY)} ldr r1,[r0]; cmp r1,#1; bne preflight_fail;
         ldr r1,[r0,#4]; cmp r1,#1; bne preflight_fail;
         ldr r1,[r0,#20]; cmp r1,#3; bne preflight_fail;
-        {c('r0', CPU_COUNT)} ldr r1,[r0]; cmp r1,#2; bne preflight_fail;
-        {c('r0', IPI_SLOT)} ldr r1,[r0]; {c('r2', IPI_HANDLER)} cmp r1,r2; bne preflight_fail;
+        {c('r0', a.CPU_COUNT)} ldr r1,[r0]; cmp r1,#2; bne preflight_fail;
+        {c('r0', a.IPI_SLOT)} ldr r1,[r0]; {c('r2', a.IPI_HANDLER)} cmp r1,r2; bne preflight_fail;
         movs r0,#0; str r0,[sp]; str r0,[sp,#4]; dsb sy;
-        {invoke(IPI_LOCK, thumb=False)}
+        {invoke(a.IPI_LOCK, thumb=False)}
         {c('r0', f['peer_park'] | 1)} mov r1,sp; movs r2,#0; movs r3,#0;
-        {invoke(IPI_CALL, thumb=False)}
+        {invoke(a.IPI_CALL, thumb=False)}
         wait_peer: ldr r0,[sp]; cmp r0,#0; beq wait_peer;
         dmb sy;
         ldr r4,[sp,#8]; ldr r5,[sp,#12];
@@ -281,7 +302,7 @@ def sources(f, resident_id, strings, info, table):
         halves: ldrh r3,[r1],#2; strh r3,[r0],#2; subs r2,#2; bne halves; b copied;
         bytes: ldrb r3,[r1],#1; strb r3,[r0],#1; subs r2,#1; bne bytes;
         copied:
-        {c('r3', CODE_HI)} cmp r7,r3; bhs next_edit;
+        {c('r3', a.CODE_HI)} cmp r7,r3; bhs next_edit;
         bic r0,r11,#31; add r1,r11,r8;
         clean: mcr p15,#0,r0,c7,c10,#1; adds r0,#32; cmp r0,r1; blo clean;
         next_edit: add r4,r10,r9,lsl #2; subs r5,#1; b write_loop;
@@ -291,8 +312,8 @@ def sources(f, resident_id, strings, info, table):
         mcr p15,#0,r0,c7,c5,#6;
         dsb sy; isb sy;
         movs r0,#1; str r0,[sp,#4]; dsb sy;
-        {invoke(IPI_WAIT_DONE, thumb=False)}
-        {invoke(IPI_UNLOCK, thumb=False)}
+        {invoke(a.IPI_WAIT_DONE, thumb=False)}
+        {invoke(a.IPI_UNLOCK, thumb=False)}
         ok: movs r0,#0; add sp,#20; pop {{r4-r11,pc}};
         preflight_fail: movs r0,#11; add sp,#20; pop {{r4-r11,pc}};
     '''
@@ -305,17 +326,17 @@ def sources(f, resident_id, strings, info, table):
         ldr r0,[r9,#0]; movs r2,#28; bl hex; movs r0,#84; bl label;
         ldr r0,[r9,#4]; movs r2,#28; bl hex; movs r0,#69; bl label;
         ldr r0,[r9,#8]; movs r2,#28; bl hex; movs r0,#75; bl label;
-        {c('r0', CELL)} ldr r0,[r0]; ubfx r0,r0,#0,#12; movs r2,#12; bl hex; movs r0,#86; bl label;
+        {c('r0', a.CELL)} ldr r0,[r0]; ubfx r0,r0,#0,#12; movs r2,#12; bl hex; movs r0,#86; bl label;
         movw r0,#{VERSION_CODE}; movs r2,#12; bl hex; movs r0,#82; bl label;
         {c('r0', resident_id)} movs r2,#28; bl hex; movs r0,#70; bl label;
         ldr r0,[r9,#12]; movs r2,#28; bl hex;
         movs r1,#13; strb r1,[r8],#1; movs r1,#10; strb r1,[r8],#1;
-        mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
-        mov r0,sp; {c('r1', strings['log'])} {_n(SET_PATH)}
-        mov r0,sp; {c('r1', CREATE)} movs r2,#0; {_n(OPEN)} {c('r1', SUCCESS)} cmp r0,r1; bne closefd;
-        movs r0,#0; str r0,[sp,#48]; ldr r0,[sp,#8]; add r1,sp,#56; sub r2,r8,r1; add r3,sp,#48; {_n(FD_WRITE)}
-        mov r0,sp; {_n(CLOSE)} b done;
-        closefd: ldr r0,[sp,#8]; cmp r0,#0; blt done; {_n(FD_CLOSE)}
+        mov r0,sp; movs r1,#48; {_n(a.MEMSET)} mvn r0,#0; str r0,[sp,#8];
+        mov r0,sp; {c('r1', strings['log'])} {_n(a.SET_PATH)}
+        mov r0,sp; {c('r1', a.CREATE)} movs r2,#0; {_n(a.OPEN)} {c('r1', a.SUCCESS)} cmp r0,r1; bne closefd;
+        movs r0,#0; str r0,[sp,#48]; ldr r0,[sp,#8]; add r1,sp,#56; sub r2,r8,r1; add r3,sp,#48; {_n(a.FD_WRITE)}
+        mov r0,sp; {_n(a.CLOSE)} b done;
+        closefd: ldr r0,[sp,#8]; cmp r0,#0; blt done; {_n(a.FD_CLOSE)}
         done: add sp,#160; pop {{r4-r9,pc}};
         label: movs r1,#32; strb r1,[r8],#1; strb r0,[r8],#1; movs r1,#61; strb r1,[r8],#1; bx lr;
         hex: lsr.w r1,r0,r2; and r1,r1,#15; cmp r1,#10; blo digit; adds r1,#7; digit: adds r1,#48;
@@ -333,10 +354,10 @@ def sources(f, resident_id, strings, info, table):
         str r2,[r1,#0]; str r2,[r1,#4]; str r2,[r1,#8]; str r2,[r1,#12];
         skip_clr:
         mov r4,r0;
-        mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
-        mov r0,sp; mov r1,r4; {_n(SET_PATH)}
-        mov r0,sp; movs r1,#0; movs r2,#0; {_n(OPEN)} {c('r1', SUCCESS)} cmp r0,r1; beq opened;
-        ldr r0,[sp,#8]; cmp r0,#0; blt not_found; {_n(FD_CLOSE)}
+        mov r0,sp; movs r1,#48; {_n(a.MEMSET)} mvn r0,#0; str r0,[sp,#8];
+        mov r0,sp; mov r1,r4; {_n(a.SET_PATH)}
+        mov r0,sp; movs r1,#0; movs r2,#0; {_n(a.OPEN)} {c('r1', a.SUCCESS)} cmp r0,r1; beq opened;
+        ldr r0,[sp,#8]; cmp r0,#0; blt not_found; {_n(a.FD_CLOSE)}
         not_found: movs r10,#2; b ret_out;
         opened:
         mov r10,#3; mov r0,sp; add r1,sp,#48; movs r2,#24; {call('read_all')} cmp r0,#1; bne close_fail;
@@ -346,12 +367,12 @@ def sources(f, resident_id, strings, info, table):
         id_ok:
         mov r10,#4; ldr r5,[sp,#64]; cmp r5,#8; blo close_fail; {c('r1', MAX_BODY)} cmp r5,r1; bhi close_fail;
         tst r5,#3; bne close_fail; ldr r0,[sp,#60]; lsls r1,r0,#16; bne close_fail;
-        mov r10,#6; mov r0,r5; movs r1,#0; {_n(POOL_ALLOC)} cmp r0,#0; beq close_fail;
+        mov r10,#6; mov r0,r5; movs r1,#0; {_n(a.POOL_ALLOC)} cmp r0,#0; beq close_fail;
         str r0,[sp,#76]; mov r4,r0;
         mov r10,#3; mov r0,sp; mov r1,r4; mov r2,r5; {call('read_all')} cmp r0,#1; bne close_fail;
-        movs r0,#0; str r0,[sp,#72]; mov r0,sp; add r1,sp,#88; movs r2,#1; add r3,sp,#72; {_n(READ)}
-        {c('r1', SUCCESS)} cmp r0,r1; bne close_fail; mov r10,#4; ldr r0,[sp,#72]; cmp r0,#0; bne close_fail;
-        mov r10,#10; mov r0,sp; {_n(CLOSE)} {c('r1', SUCCESS)} cmp r0,r1; bne fail;
+        movs r0,#0; str r0,[sp,#72]; mov r0,sp; add r1,sp,#88; movs r2,#1; add r3,sp,#72; {_n(a.READ)}
+        {c('r1', a.SUCCESS)} cmp r0,r1; bne close_fail; mov r10,#4; ldr r0,[sp,#72]; cmp r0,#0; bne close_fail;
+        mov r10,#10; mov r0,sp; {_n(a.CLOSE)} {c('r1', a.SUCCESS)} cmp r0,r1; bne fail;
         mov r10,#7; mov r0,r4; mov r1,r5; {call('crc32')} ldr r1,[sp,#68]; cmp r0,r1; bne fail;
         mov r0,r4; add r1,r4,r5; add r2,sp,#92; {call('sections')} mov r10,r0; cmp r0,#0; bne fail;
         mov r10,#8; ldr r6,[sp,#92]; ldr r7,[sp,#96]; ldr r8,[sp,#100];
@@ -359,7 +380,7 @@ def sources(f, resident_id, strings, info, table):
         ldr r0,[sp,#116]; ldr r1,[sp,#120]; mov r2,r6; {call('check_init')} cmp r0,#1; bne fail;
         ldr r9,[sp,#104]; mov r0,r9; ldr r1,[sp,#108]; ldr r2,[sp,#112]; {call('validate')}
         mov r10,r0; str r1,[sp,#128]; cmp r0,#0; bne fail;
-        mov r10,#6; {c('r0', 0x10000)} add r0,r0,r6; movs r1,#0; {_n(POOL_ALLOC)} cmp r0,#0; beq fail;
+        mov r10,#6; {c('r0', 0x10000)} add r0,r0,r6; movs r1,#0; {_n(a.POOL_ALLOC)} cmp r0,#0; beq fail;
         str r0,[sp,#80]; {c('r1', 0xFFFF)} add r11,r0,r1; bfc r11,#0,#16; str r11,[sp,#84];
         cmp r6,#0; beq skip_copy;
         mov r0,r11; add r1,r4,#8; mov r2,r6;
@@ -375,16 +396,16 @@ def sources(f, resident_id, strings, info, table):
         cmp r0,#0; beq init_ok; mov r10,r0; str r1,[sp,#128]; b done_keep;
         init_ok: mov r10,#1;
         done_keep:
-        ldr r0,[sp,#76]; cmp r0,#0; beq fill_diag; {_n(POOL_FREE)}
+        ldr r0,[sp,#76]; cmp r0,#0; beq fill_diag; {_n(a.POOL_FREE)}
         fill_diag:
         ldr r1,[sp,#124]; cmp r1,#0; beq ret_out;
         str r11,[r1,#0]; str r6,[r1,#4]; ldr r0,[sp,#108]; str r0,[r1,#8]; ldr r0,[sp,#128]; str r0,[r1,#12];
         b ret_out;
-        close_fail: mov r0,sp; {_n(CLOSE)}
+        close_fail: mov r0,sp; {_n(a.CLOSE)}
         fail:
-        ldr r0,[sp,#80]; cmp r0,#0; beq free_temp; {_n(POOL_FREE)}
+        ldr r0,[sp,#80]; cmp r0,#0; beq free_temp; {_n(a.POOL_FREE)}
         free_temp:
-        ldr r0,[sp,#76]; cmp r0,#0; beq fail_diag; {_n(POOL_FREE)}
+        ldr r0,[sp,#76]; cmp r0,#0; beq fail_diag; {_n(a.POOL_FREE)}
         fail_diag:
         ldr r1,[sp,#124]; cmp r1,#0; beq ret_out;
         ldr r0,[sp,#128]; str r0,[r1,#12];
@@ -395,17 +416,17 @@ def sources(f, resident_id, strings, info, table):
     # Frame: file obj 0..47 (for skip check), diag[4] 48..63.
     code['load'] = f'''
         push {{r4-r7,lr}}; sub sp,#68;
-        {c('r7', CELL)} ldr r0,[r7]; tst r0,#{DONE}; bne out;
+        {c('r7', a.CELL)} ldr r0,[r7]; tst r0,#{DONE}; bne out;
         adds r0,#1; str r0,[r7]; ubfx r1,r0,#0,#12;
         cmp r1,#{START}; blo out; cmp r1,#{LIMIT}; bhs give_up;
         cmp r1,#{RETRY_UNTIL}; bhs cadence;
-        {c('r2', UI_SERVICE_PHASE)} ldrb r2,[r2]; cmp r2,#1; beq cadence; cmp r2,#2; bne out;
+        {c('r2', a.UI_SERVICE_PHASE)} ldrb r2,[r2]; cmp r2,#1; beq cadence; cmp r2,#2; bne out;
         cadence: sub r1,r1,#{START}; movs r2,#{EVERY}; udiv r3,r1,r2; mls r3,r3,r2,r1; cmp r3,#0; bne out;
         movs r0,#0; str r0,[sp,#48]; str r0,[sp,#52]; str r0,[sp,#56]; str r0,[sp,#60];
-        mov r0,sp; movs r1,#48; {_n(MEMSET)} mvn r0,#0; str r0,[sp,#8];
-        mov r0,sp; {c('r1', strings['skip'])} {_n(SET_PATH)}
-        mov r0,sp; movs r1,#0; movs r2,#0; {_n(OPEN)} {c('r1', SUCCESS)} cmp r0,r1; beq safe_skip;
-        ldr r0,[sp,#8]; cmp r0,#0; blt try_patches; {_n(FD_CLOSE)}
+        mov r0,sp; movs r1,#48; {_n(a.MEMSET)} mvn r0,#0; str r0,[sp,#8];
+        mov r0,sp; {c('r1', strings['skip'])} {_n(a.SET_PATH)}
+        mov r0,sp; movs r1,#0; movs r2,#0; {_n(a.OPEN)} {c('r1', a.SUCCESS)} cmp r0,r1; beq safe_skip;
+        ldr r0,[sp,#8]; cmp r0,#0; blt try_patches; {_n(a.FD_CLOSE)}
         try_patches:
         movs r4,#0; {c('r5', strings['paths'])}
         next_path:
@@ -419,7 +440,7 @@ def sources(f, resident_id, strings, info, table):
         mov r0,r6; add r1,sp,#48; {call('write_log')}
         ldr r1,[sp,#48]; orr r0,r1,#{DONE}; orr r0,r0,r6,lsl #8; str r0,[r7]; b out;
         safe_skip:
-        mov r0,sp; {_n(CLOSE)}
+        mov r0,sp; {_n(a.CLOSE)}
         movs r6,#15; b finish_log;
         give_up: mov r0,#{DONE | (2 << 8)}; str r0,[r7];
         out: add sp,#68; pop {{r4-r7,pc}};
@@ -429,9 +450,10 @@ def sources(f, resident_id, strings, info, table):
 
 def add(plan, resident_id, *, cjk_font_table=0, symbol_table=0, debug_cell=0):
     """Install the loader into a resident plan (stock source, normal/reclaimed tail)."""
-    if plan.image.read(IMU_SITE, len(IMU_STOCK)) != IMU_STOCK:
+    a = addresses(plan.profile)
+    if plan.image.read(a.IMU_SITE, len(a.IMU_STOCK)) != a.IMU_STOCK:
         raise ValueError('Unexpected stock bytes at the IMU hook site')
-    if plan.image.words(CELL, 1) != (0,):
+    if plan.image.words(a.CELL, 1) != (0,):
         raise ValueError('Card loader cell is not zero in stock data')
     strings = dict(
         path=plan.alloc(PATH), path_sfn=plan.alloc(PATH_SFN), path_pat=plan.alloc(PATH_PAT),
@@ -442,15 +464,15 @@ def add(plan, resident_id, *, cjk_font_table=0, symbol_table=0, debug_cell=0):
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
     info = plan.alloc(struct.pack(
         f'<{len(INFO_FIELDS)}I',
-        INIT_ABI, 4 * len(INFO_FIELDS), f['sync'] | 1, CELL, POOL_ALLOC | 1, POOL_FREE | 1,
+        INIT_ABI, 4 * len(INFO_FIELDS), f['sync'] | 1, a.CELL, a.POOL_ALLOC | 1, a.POOL_FREE | 1,
         VERSION_CODE, resident_id, cjk_font_table, f['crc32'] | 1,
         f['apply_edits'] | 1, f['load_file'] | 1, symbol_table, debug_cell,
     ))
-    for name, source in sources(f, resident_id, strings, info, table).items():
+    for name, source in sources(f, resident_id, strings, info, table, a).items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
-    plan.edit(IMU_SITE, jump(IMU_SITE, f['stub'], 8), 'card-loader IMU trigger', expected=IMU_STOCK)
+    plan.edit(a.IMU_SITE, jump(a.IMU_SITE, f['stub'], 8), 'card-loader IMU trigger', expected=a.IMU_STOCK)
     plan.features['card_loader'] = dict(
-        site=hex(IMU_SITE), cell=hex(CELL), path=PATH[:-1].decode(),
+        site=hex(a.IMU_SITE), cell=hex(a.CELL), path=PATH[:-1].decode(),
         fallback_paths=[PATH_SFN[:-1].decode(), PATH_PAT[:-1].decode()],
         skip_path=SKIP_PATH[:-1].decode(),
         log=LOG_PATH[:-1].decode(), resident_id=hex(resident_id),

@@ -221,8 +221,34 @@ class CameraProfileTests(unittest.TestCase):
         self.assertEqual((z30.base, z30.code, z30.alias, z30.ram),
                          (card.BASE, (loader.CODE_LO, loader.CODE_HI), card.DRAM_ALIAS, (card.RAM_LO, card.RAM_HI)))
         self.assertEqual((z30.card_dir, z30.resident_name), (str(card.PATCH_PATH.parent), card.RESIDENT_NAME))
+        # the modules that still keep their own copies agree with the profile the build reads
+        from z30_extensions.features.card import debug_ptp, ready_banner
+        from z30_extensions.features.modules import imu_hook
+        from z30_extensions.features.photo import date_stamp
+        imu, gateway = z30.anchor('imu_tick'), z30.anchor('jpeg_encode')
+        self.assertEqual((imu.address, imu.stock, z30.natives['accel_read'], z30.data['imu_success'],
+                          z30.data['imu_failure']),
+                         (imu_hook.SITE, imu_hook.STOCK, imu_hook.ACCEL_READ, imu_hook.SUCCESS, imu_hook.FAILURE))
+        self.assertEqual((gateway.address, gateway.stock, z30.data['jpeg_encode_calls']),
+                         (date_stamp.ENCODE_GATEWAY, date_stamp.GATE[1], date_stamp.CALL_SITES))
+        self.assertEqual((z30.natives['vg_rect'], z30.natives['vg_image'], z30.natives['vg_geti'],
+                          z30.natives['vg_seti'], z30.data['ms_clock'], z30.data['draw_target'],
+                          z30.data['osd_target'], z30.data['view_kind'], z30.data['ui_service_phase'],
+                          z30.data['overlay_busy'], z30.data['vg_blend'], z30.data['vg_blend_src']),
+                         (ready_banner.RECT, ready_banner.IMAGE, ready_banner.VG_GETI, ready_banner.VG_SETI,
+                          ready_banner.MS_CLOCK, ready_banner.TARGET, ready_banner.OSD_TARGET,
+                          ready_banner.VIEW_KIND, ready_banner.UI_SERVICE_PHASE, ready_banner.OVERLAY_BUSY,
+                          ready_banner.VG_BLEND, ready_banner.VG_BLEND_SRC))
+        self.assertEqual((z30.natives['ptp_respond'], z30.natives['file_delete'], z30.natives['file_rename']),
+                         (debug_ptp.RESPOND, debug_ptp.FILE_DELETE, debug_ptp.FILE_RENAME))
         self.assertEqual(z30.runtime(z30.scatter[0] - z30.base + 8), z30.scatter[1] + 8)
         self.assertEqual(z30.runtime(0x100), z30.base + 0x100)
+        self.assertEqual(z30.missing(), [])
+        import dataclasses
+        bare = dataclasses.replace(z30, natives={}, data={}, anchors=())
+        self.assertEqual(len(bare.missing()), sum(len(names) for names in profile.REQUIRED.values()))
+        self.assertIn('natives.open', bare.missing())
+        self.assertEqual(bare.verify(b'')[0], 'missing natives.memset')
         for key in ('zfc', 'z50'):
             with self.assertRaisesRegex(ValueError, 'not ported'):
                 profile.get(key)
@@ -241,8 +267,9 @@ class CameraProfileTests(unittest.TestCase):
         self.assertEqual(z30.verify(stock), [])
         self.assertEqual(z30.verify(stock[:-1]), ['not the stock Nikon Z30 C 1.20 EG module'])
         import dataclasses
-        moved = dataclasses.replace(z30, anchors=(profile.Anchor('site', z30.anchors[0].address + 2, z30.anchors[0].stock),))
-        self.assertEqual(moved.verify(stock), [f'site at {z30.anchors[0].address + 2:#x} does not hold its stock bytes'])
+        imu = z30.anchor('imu_tick')
+        moved = dataclasses.replace(z30, anchors=(profile.Anchor('imu_tick', imu.address + 2, imu.stock),) + z30.anchors[1:])
+        self.assertEqual(moved.verify(stock), [f'imu_tick at {imu.address + 2:#x} does not hold its stock bytes'])
 
 
 @unittest.skipUnless(SOURCE.exists() and HAS_GCC, 'needs Z_30_0120.bin and arm-none-eabi-gcc')
