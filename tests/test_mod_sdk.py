@@ -244,7 +244,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         log = cam.files[WL_LOG]
         lines = log.split(b'\r\n')
         self.assertTrue(lines[0].startswith(b'WL.PATCH S=01 B='))
-        self.assertEqual(lines[1], b'CORE A=03 N=02 L=03 X=02')
+        self.assertEqual(lines[1], b'CORE A=04 N=02 L=03 X=02')
         self.assertTrue(lines[2].startswith(b'MOD MODA.PAT S=01 B='))
         self.assertTrue(lines[3].startswith(b'MOD MISSING.PAT S=02 B=00000000'))
         self.assertTrue(lines[4].startswith(b'MOD MODB.PAT S=01 B='))
@@ -550,7 +550,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # Requires a Core API version newer than this Core: rejected without touching anything.
         v2_src = r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 4);
+        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 5);
         int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100044u = 1u; return 1; }
         """
         caps_patch, caps_blob, caps_report = self._compile_src(caps_src, 'caps')
@@ -963,7 +963,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual((menu_report['min_core_api'], menu_report['required_caps']), (3, core_api.FLAG_MENU))
         _, old_blob, _ = self._compile_src(r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 4, .name = "Old API");
+        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 5, .name = "Old API");
         int wl_mod_init(const wl_core_api_t *api) { (void)api; return 1; }
         """, 'oldapi')
         _, bad_blob, _ = self._compile_src(r"""
@@ -1003,7 +1003,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         cam, rep, at, _ = self._boot_v2('m900', files)
         api_ptr = self._api_ptr(cam)
         words = struct.unpack('<19I', cam.read_mem(api_ptr, 76))
-        self.assertEqual(words[1:3], (3, 76))
+        self.assertEqual(words[1:3], (4, 76))
         self.assertTrue(words[10] & core_api.FLAG_MENU)
         self.assertEqual(words[9], 2)                       # MENU + BADMENU
         self.assertEqual(words[18], int(rep['runtime']['functions']['core_menu_register'], 16)
@@ -1023,16 +1023,23 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # The example's page: Core's Enabled row, then its SWITCH / CHOICE / ACTION.
         list_action, detail_action = at(fns['core_mods_list_action']), at(fns['core_mods_detail_action'])
         self.assertEqual(self._call(cam, list_action, 0), 2)
-        self.assertEqual(detail(), ('Menu example 1.0', [('Enabled', 'On'), ('Highlight', 'Off'),
-                                    ('Style', 'Normal'), ('Reset', ''), ('', '')]))
+        # v4 Core: the example's five-item page, three items at a time.
+        self.assertEqual(detail(), ('Menu example 1.1', [('Enabled', 'On'), ('Highlight', 'Off'),
+                                    ('Style', 'Normal'), ('Size', 'Small'), ('More (1/2)', '')]))
         self.assertEqual(self._call(cam, detail_action, 1), 1)
         self.assertEqual(self._call(cam, detail_action, 2), 1)
         self.assertEqual(detail()[1][1:3], [('Highlight', 'On'), ('Style', 'Hard')])
         self.assertEqual(self._call(cam, detail_action, 2), 1)
         self.assertEqual(detail()[1][2], ('Style', 'Soft'))
         self.assertEqual(self._call(cam, detail_action, 3), 1)
-        self.assertEqual(detail()[1][1:3], [('Highlight', 'Off'), ('Style', 'Normal')])
-        self.assertEqual(self._call(cam, detail_action, 4), 0)
+        self.assertEqual(detail()[1][3], ('Size', 'Medium'))
+        self.assertEqual(self._call(cam, detail_action, 4), 1)
+        self.assertEqual(detail()[1], [('Enabled', 'On'), ('Blink', 'Off'), ('Reset', ''), ('', ''),
+                                       ('More (2/2)', '')])
+        self.assertEqual(self._call(cam, detail_action, 3), 0)
+        self.assertEqual(self._call(cam, detail_action, 2), 1)                # Reset
+        self.assertEqual(self._call(cam, detail_action, 4), 1)
+        self.assertEqual(detail()[1][1:4], [('Highlight', 'Off'), ('Style', 'Normal'), ('Size', 'Small')])
 
         # Enabled off: the line is commented out, the mod keeps running until power off.
         self.assertEqual(self._call(cam, detail_action, 0), 1)
@@ -1093,6 +1100,64 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(texts[0], ('M6.PAT', slots['detail_title']))
         self.assertEqual(texts[1:3], [('Enabled', slots['detail_labels'][0]), ('Missing', slots['detail_values'][0])])
         self.assertEqual(len(texts), 11)
+
+    def test_v4_mod_page_with_more_than_four_items_pages_them(self):
+        _, long_blob, _ = self._compile_src(r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.long", .min_core_api = 4, .required_caps = WL_CORE_FLAG_MENU, .name = "Long");
+        #define OUT ((volatile uint32_t *)0xC5100100u)
+        static uint32_t v[8];
+        static uint32_t get(uint16_t id, void *ctx) { (void)ctx; return v[id]; }
+        static int set(uint16_t id, uint32_t x, void *ctx) { (void)ctx; v[id] = x; return 1; }
+        static const char *const ab[] = {"A", "B"};
+        static const wl_menu_item_t items[] = {
+            {WL_MENU_SWITCH, 0, 1, "S1", 0}, {WL_MENU_SWITCH, 0, 2, "S2", 0}, {WL_MENU_CHOICE, 2, 3, "C3", ab},
+            {WL_MENU_SWITCH, 0, 4, "S4", 0}, {WL_MENU_ACTION, 0, 5, "A5", 0}, {WL_MENU_SWITCH, 0, 6, "S6", 0},
+            {WL_MENU_SWITCH, 0, 7, "S7", 0},
+        };
+        static wl_menu_item_t many[WL_MENU_MAX_ITEMS + 1];
+        static const wl_menu_page_t too_many = {sizeof(wl_menu_page_t), 0, WL_MENU_MAX_ITEMS + 1, many, get, set, 0};
+        static const wl_menu_page_t page = {sizeof(wl_menu_page_t), 0, 7, items, get, set, 0};
+        int wl_mod_init(const wl_core_api_t *api) {
+            for (uint32_t i = 0; i <= WL_MENU_MAX_ITEMS; ++i) {
+                many[i].kind = WL_MENU_ACTION; many[i].id = (uint16_t)i; many[i].label = "x";
+            }
+            OUT[0] = (uint32_t)wl_register_menu(api, &too_many);
+            OUT[1] = (uint32_t)wl_register_menu(api, &page);
+            return 1;
+        }
+        """, 'longmenu')
+        files = {'A:\\Z30\\MODS\\MODS.LST': b'LONGMENU.PAT\n', 'A:\\Z30\\MODS\\LONGMENU.PAT': long_blob}
+        cam, rep, at, _ = self._boot_v2('m900', files)
+        self.assertEqual(struct.unpack('<2I', cam.read_mem(0xC5100100, 8)), (0, 1))
+        fns = rep['runtime']['functions']
+        cstr = lambda a: bytes(cam.read_mem(a, 40)).split(b'\0')[0].decode()
+        text = lambda which: cstr(self._call(cam, at(fns['core_mods_text']), which))
+        rows = lambda: [(text(17 + i), text(24 + i)) for i in range(5)]
+        action = lambda row: self._call(cam, at(fns['core_mods_detail_action']), row)
+        self.assertEqual(self._call(cam, at(fns['core_mods_open'])), 1)
+        self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 0), 2)
+        self.assertEqual(rows(), [('Enabled', 'On'), ('S1', 'Off'), ('S2', 'Off'), ('C3', 'A'), ('More (1/3)', '')])
+        self.assertEqual(action(3), 1)
+        self.assertEqual(rows()[3], ('C3', 'B'))
+        self.assertEqual(action(4), 1)                       # More: the next three items
+        self.assertEqual(rows(), [('Enabled', 'On'), ('S4', 'Off'), ('A5', ''), ('S6', 'Off'), ('More (2/3)', '')])
+        self.assertEqual(action(3), 1)
+        self.assertEqual(rows()[3], ('S6', 'On'))
+        self.assertEqual(action(4), 1)
+        self.assertEqual(rows(), [('Enabled', 'On'), ('S7', 'Off'), ('', ''), ('', ''), ('More (3/3)', '')])
+        self.assertEqual(action(2), 0)                       # empty row
+        self.assertEqual(action(1), 1)
+        self.assertEqual(rows()[1], ('S7', 'On'))
+        self.assertEqual(action(4), 1)                       # wraps to the first three
+        self.assertEqual(rows()[1:4], [('S1', 'Off'), ('S2', 'Off'), ('C3', 'B')])
+        # Enabled keeps its row and the item page; opening the entry again starts at page 1.
+        self.assertEqual(action(4), 1)
+        self.assertEqual(action(0), 1)
+        self.assertEqual(rows()[0], ('Enabled', 'Off*'))
+        self.assertEqual(rows()[4], ('More (2/3)', ''))
+        self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 0), 2)
+        self.assertEqual(rows()[4], ('More (1/3)', ''))
 
     # ---- Phase 5: USB sync CHECK op and the reverse-restore check ------------------
 

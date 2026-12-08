@@ -7,7 +7,7 @@
  *                         listeners such as photo_lut, then the lease manager)
  *   - lease manager:      owner-bound image-pool leases with a busy lock
  *   - get_service:        "wl.camera", "wl.file", "wl.draw"
- *   - Mods page (v3):     Extensions > Mods list and per-mod page, MODS.LST toggles,
+ *   - Mods page (v3/v4):  Extensions > Mods list and per-mod page, MODS.LST toggles,
  *                         register_menu (declarative ACTION / SWITCH / CHOICE items)
  *
  * Body-specific addresses come in as -D constants (RT_*); tables shared with the
@@ -891,7 +891,9 @@ u32 core_mod_check(const char *path, u32 crc) {
 #define LIST_ROWS   5u
 #define TEXT_MAX    32u
 #define MARK_MAX    12u
-#define ITEMS       WL_MENU_MAX_ITEMS
+#define ITEMS       WL_MENU_MAX_ITEMS     /* items a page may register (v4: 16) */
+#define ROWS        4u                    /* detail rows after "Enabled" */
+#define PAGED       3u                    /* items per detail page when they do not fit */
 
 typedef struct entry {
     u16 line;           /* offset of the line in buf */
@@ -901,14 +903,14 @@ typedef struct entry {
 } entry_t;
 
 static struct {
-    u32 len, count, page, detail;
+    u32 len, count, page, detail, item_page;
     entry_t e[RT_MAX_MODS];
     char buf[RT_MOD_LIST_BUF + 1];
     char list[LIST_ROWS + 1][TEXT_MAX];
     char summary[MARK_MAX];
     char title[TEXT_MAX];
-    char label[ITEMS + 1][TEXT_MAX];
-    char mark[ITEMS + 1][MARK_MAX];
+    char label[ROWS + 1][TEXT_MAX];
+    char mark[ROWS + 1][MARK_MAX];
 } g_mods;
 
 static const wl_menu_page_t *g_menu[RT_MAX_MODS];     /* by registry slot - 1 */
@@ -1116,9 +1118,22 @@ static const wl_menu_page_t *detail_page(const entry_t *e) {
     return rec && rec[REC_RESULT] == 1u ? g_menu[slot - 1u] : 0;
 }
 
+/* Up to ROWS items fit the page; more are shown PAGED at a time with "More (p/n)" last. */
+static u32 item_pages(const wl_menu_page_t *p) {
+    return p->item_count <= ROWS ? 1u : (p->item_count + PAGED - 1u) / PAGED;
+}
+
+/* Item shown on detail row (1..ROWS), or -1 for the "More" row and empty rows. */
+static int row_item(const wl_menu_page_t *p, u32 row) {
+    u32 pages = item_pages(p), per = pages > 1u ? PAGED : ROWS;
+    if (row < 1u || row > per) return -1;
+    u32 idx = (g_mods.item_page % pages) * per + row - 1u;
+    return idx < p->item_count ? (int)idx : -1;
+}
+
 static void build_detail(void) {
     char tmp[MARK_MAX];
-    for (u32 i = 0; i <= ITEMS; ++i) g_mods.label[i][0] = g_mods.mark[i][0] = 0;
+    for (u32 i = 0; i <= ROWS; ++i) g_mods.label[i][0] = g_mods.mark[i][0] = 0;
     g_mods.title[0] = 0;
     if (g_mods.detail >= g_mods.count) return;
     const entry_t *e = &g_mods.e[g_mods.detail];
@@ -1132,16 +1147,29 @@ static void build_detail(void) {
         return;
     }
     if (p->title) set_text(g_mods.title, TEXT_MAX, p->title);
-    for (u32 i = 0; i < p->item_count && i < ITEMS; ++i) {
-        const wl_menu_item_t *it = &p->items[i];
+    u32 pages = item_pages(p);
+    if (g_mods.item_page >= pages) g_mods.item_page = 0;
+    for (u32 row = 1; row <= ROWS; ++row) {
+        int idx = row_item(p, row);
+        if (idx < 0) continue;
+        const wl_menu_item_t *it = &p->items[idx];
         at = 0;
-        put(g_mods.label[1u + i], TEXT_MAX, &at, it->label, WL_MENU_LABEL_MAX);
+        put(g_mods.label[row], TEXT_MAX, &at, it->label, WL_MENU_LABEL_MAX);
         if (it->kind == WL_MENU_ACTION) continue;
         u32 v = p->get(it->id, p->ctx);
         const char *s = it->kind == WL_MENU_SWITCH ? (v ? "On" : "Off")
                         : it->options[v < it->option_count ? v : 0u];
         at = 0;
-        put(g_mods.mark[1u + i], MARK_MAX, &at, s, WL_MENU_OPTION_MAX);
+        put(g_mods.mark[row], MARK_MAX, &at, s, WL_MENU_OPTION_MAX);
+    }
+    if (pages > 1u) {
+        char *nav = g_mods.label[ROWS];
+        at = 0;
+        put(nav, TEXT_MAX, &at, "More (", 6u);
+        put_u(nav, TEXT_MAX, &at, g_mods.item_page + 1u);
+        put(nav, TEXT_MAX, &at, "/", 1u);
+        put_u(nav, TEXT_MAX, &at, pages);
+        put(nav, TEXT_MAX, &at, ")", 1u);
     }
 }
 
@@ -1201,6 +1229,7 @@ u32 core_mods_list_action(u32 row) {
         u32 idx = g_mods.page * LIST_ROWS + row;
         if (idx >= g_mods.count) return 0;
         g_mods.detail = idx;
+        g_mods.item_page = 0;
         build_detail();
         return 2;
     }
@@ -1212,7 +1241,8 @@ u32 core_mods_list_action(u32 row) {
     return 0;
 }
 
-/* OK on a detail row: 1 = done (texts rebuilt), 3 = MODS.LST could not be written, 0 = nothing. */
+/* OK on a detail row: 1 = done (texts rebuilt; also "More": next item page),
+ * 3 = MODS.LST could not be written, 0 = nothing. */
 u32 core_mods_detail_action(u32 row) {
     if (g_mods.detail >= g_mods.count) return 0;
     u32 result = 0;
@@ -1221,8 +1251,15 @@ u32 core_mods_detail_action(u32 row) {
         if (result == 3u) reload();     /* show what the card really holds */
     } else {
         const wl_menu_page_t *p = detail_page(&g_mods.e[g_mods.detail]);
-        if (!p || row > p->item_count) return 0;
-        const wl_menu_item_t *it = &p->items[row - 1u];
+        if (!p) return 0;
+        int idx = row_item(p, row);
+        if (idx < 0 && row == ROWS && item_pages(p) > 1u) {
+            g_mods.item_page = (g_mods.item_page + 1u) % item_pages(p);
+            build_detail();
+            return 1;
+        }
+        if (idx < 0) return 0;
+        const wl_menu_item_t *it = &p->items[idx];
         u32 v = 0;
         if (it->kind == WL_MENU_SWITCH) {
             v = p->get(it->id, p->ctx) ? 0u : 1u;
@@ -1253,8 +1290,8 @@ const char *core_mods_text(u32 which) {
         return g_mods.summary;
     }
     if (which == 16u) return g_mods.title;
-    if (which >= 17u && which <= 17u + ITEMS) return g_mods.label[which - 17u];
-    if (which >= 24u && which <= 24u + ITEMS) return g_mods.mark[which - 24u];
+    if (which >= 17u && which <= 17u + ROWS) return g_mods.label[which - 17u];
+    if (which >= 24u && which <= 24u + ROWS) return g_mods.mark[which - 24u];
     return "";
 }
 #endif

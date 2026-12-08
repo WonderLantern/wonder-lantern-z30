@@ -10,8 +10,10 @@ Two pages of the menu framework, both drawn from text the Core runtime prepares
                 when there are more than five. OK on an entry opens its page.
   detail (987)  title "name version"; row 0 "Enabled" toggles the entry in MODS.LST
                 (commented out with '#', effective at the next boot); rows 1..4 are
-                the items the mod registered with register_menu (Core API v3,
+                the items the mod registered with register_menu (Core API v3/v4,
                 sdk/include/wl_menu.h): OK runs an ACTION, flips a SWITCH, steps a CHOICE.
+                More than four items (v4): rows 1..3 show three at a time and row 4
+                "More (p/n)" steps to the next three; core_rt.c does the paging.
 
 The list sits in the Experimental category (menu/framework.py CATEGORIES 'lab').
 

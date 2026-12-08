@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
-"""Card-side Core API v3 glue for WL.PATCH.
+"""Card-side Core API v4 glue for WL.PATCH.
 
 Allocates the bus/registry tables, links the C runtime (core_rt/core_rt.c) into the
 tail, publishes wl_core_api_t (matches sdk/include/wl_sdk.h), and installs the thin
@@ -13,7 +13,7 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ...platform import profile as camera_profile
 from . import core_rt, debug_ptp, loader as cl
 
-API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 3, 76        # 'WLAP', v3 (19 words)
+API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 4, 76        # 'WLAP', v4 (19 words; v4 = v3 + menus over 4 items)
 API_V1_SIZE, API_V2_SIZE = 48, 72
 
 FLAG_CFG, FLAG_TICK_BUS, FLAG_OVERLAY, FLAG_PTP_EXT = 1 << 0, 1 << 1, 1 << 2, 1 << 3

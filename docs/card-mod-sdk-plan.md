@@ -148,6 +148,8 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] `扩展 > 实验 > Mods`（`features/card/mods_ui.py` 页 986/987，C 逻辑在 `core_rt.c`）：列表显示 `MODS.LST` 每项的 META 名称与状态（On / Off / On* / Off* / Missing / Old Core / No caps / Failed / Skipped），5 项一页可翻页；单 Mod 页显示「名称 版本」、Core 的 `Enabled` 开关（注释 / 取消注释该行，下次开机生效，不热卸载）和 Mod 声明的控件。
 - [x] `tools/build_mod.py` 校验运行时 META 扫描能找到真正的 `WL_MOD_META`；范例 `mods/menu_example/menu_example.c`；Unicorn 测试覆盖列表/状态/翻页、开关写回 `MODS.LST`（逐字节保留其余内容）、写失败、控件 get/set、非法与重复注册、菜单胶水写入的文本槽。
 - [ ] 真机验证：两页的绘制与返回、共享文本槽在 Focus limit / Enhanced AF-C / 肌肤柔化等页之间切换后的显示、`MODS.LST` 写回。
+- [x] `CORE_API` v4（大小不变，76 字节）：`register_menu` 每页最多 16 项（`WL_MENU_MAX_ITEMS`）；多于 4 项时单 Mod 页每次显示 3 项，行 4 为 `More (p/n)` 循环翻页（仍是 5 行，文本槽和菜单胶水不变）；`menu_example` 在 v4 上注册 5 项、在 v3 上退回 3 项；Unicorn 测试覆盖翻页、空行、`Enabled` 与翻页的关系、多于 16 项被拒。
+- [ ] 真机验证：`More (p/n)` 翻页后光标仍在该行，各页文本正确。
 - [ ] 后续：OK 以外的输入（拨盘调 `CHOICE`）、嵌套 `PAGE`、中文标签（目前 ASCII）。
 
 ### Phase 5：CLI / GUI 完整整合、多机型 Profile 与独立构建校验

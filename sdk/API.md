@@ -52,7 +52,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | Macro | Value | Notes |
 | --- | --- | --- |
 | `WL_CORE_API_MAGIC` | `0x50414C57u` | Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. "WLAP" |
-| `WL_CORE_API_VERSION` | `3u` |  |
+| `WL_CORE_API_VERSION` | `4u` |  |
 | `WL_DEBUG_STATE_CORE_OFF` | `0x64u` | offset in debug_ptp 104-byte state block |
 
 | Macro | Value | Notes |
@@ -77,6 +77,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | `WL_CORE_API_V1_SIZE` | `48u` | Size of wl_core_api_t as published by each api_version (tables only grow at the tail). |
 | `WL_CORE_API_V2_SIZE` | `72u` |  |
 | `WL_CORE_API_V3_SIZE` | `76u` |  |
+| `WL_CORE_API_V4_SIZE` | `76u` | v4 adds no field: register_menu takes up to 16 items |
 
 ```c
 typedef void (*wl_tick_fn_t)(void *ctx);
@@ -311,7 +312,7 @@ static inline wl_lease_t *wl_lease_create(const wl_core_api_t *api, uint32_t byt
 ```c
 static inline int wl_register_menu(const wl_core_api_t *api, const wl_menu_page_t *page);
 ```
-v3: the mod's settings page under Extensions > Mods (see wl_menu.h).
+v3: the mod's settings page under Extensions > Mods (see wl_menu.h; over 4 items: v4).
 
 ## wl_services.h
 
@@ -357,7 +358,7 @@ every body whose Core implements the service.
 
 ## wl_menu.h
 
-Core API v3: declarative menu controls (WL_CORE_FLAG_MENU).
+Core API v3/v4: declarative menu controls (WL_CORE_FLAG_MENU).
 
 A mod never touches the stock menu objects. It hands Core one constant page
 description during wl_mod_init(); Core draws it as the mod's settings page under
@@ -366,12 +367,18 @@ the mod's items follow) and routes the OK button to get()/set().
 
 ```
   PAGE   the wl_menu_page_t itself (title + items); nested pages are not
-         supported in v3 (an item of kind WL_MENU_PAGE is rejected)
+         supported (an item of kind WL_MENU_PAGE is rejected)
   ACTION OK calls set(id, 0)
   SWITCH value 0 / 1, shown Off / On; OK calls set(id, !get(id))
   CHOICE value 0 .. option_count-1, shown options[value]; OK steps to the next
          option (wrapping): set(id, (get(id) + 1) % option_count)
 ```
+
+Item count: a v3 Core takes 1..4 items (WL_MENU_V3_MAX_ITEMS) and rejects more;
+v4 takes up to WL_MENU_MAX_ITEMS. Four or fewer fill the page; with more the page
+shows three at a time and its last row "More (p/n)" steps to the next three. A
+page with more than four items needs .min_core_api = 4 (or a fallback page with
+four items registered when wl_register_menu() of the long one returns 0).
 
 Strings are ASCII (labels up to WL_MENU_LABEL_MAX characters, options up to
 WL_MENU_OPTION_MAX; longer ones are cut). get()/set() run in the camera's UI task
@@ -385,11 +392,12 @@ wl_mod_init(); a mod whose load fails loses its page with its other registration
 | `WL_MENU_ACTION` | `1u` |  |
 | `WL_MENU_SWITCH` | `2u` |  |
 | `WL_MENU_CHOICE` | `3u` |  |
-| `WL_MENU_PAGE` | `4u` | reserved: nested pages (rejected by v3) |
+| `WL_MENU_PAGE` | `4u` | reserved: nested pages (rejected) |
 
 | Macro | Value | Notes |
 | --- | --- | --- |
-| `WL_MENU_MAX_ITEMS` | `4u` |  |
+| `WL_MENU_MAX_ITEMS` | `16u` | v4; v3 Cores take WL_MENU_V3_MAX_ITEMS |
+| `WL_MENU_V3_MAX_ITEMS` | `4u` |  |
 | `WL_MENU_MAX_OPTIONS` | `8u` |  |
 | `WL_MENU_LABEL_MAX` | `24u` |  |
 | `WL_MENU_OPTION_MAX` | `10u` |  |
@@ -410,7 +418,7 @@ wl_mod_init(); a mod whose load fails loses its page with its other registration
 | --- | --- |
 | `uint32_t size` | sizeof(wl_menu_page_t) |
 | `const char *title` | NULL: the mod's META name |
-| `uint32_t item_count` | 1..WL_MENU_MAX_ITEMS |
+| `uint32_t item_count` | 1..WL_MENU_MAX_ITEMS (v3 Core: 1..4) |
 | `const wl_menu_item_t *items` |  |
 | `uint32_t (*get)(uint16_t id, void *ctx)` | SWITCH 0/1, CHOICE index |
 | `int (*set)(uint16_t id, uint32_t value, void *ctx)` | 1 = applied |

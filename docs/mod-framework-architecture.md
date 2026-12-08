@@ -121,7 +121,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | `+0x30` | `symbols` | `const wl_sym_table_t *` | 常驻资产符号表（FNV-1a 32-bit hash → addr, size） |
 | `+0x34` | `debug_cell_addr` | `uint32_t` | 指向 104 字节共享状态块指针的 RAM 锚点（`+0x60` PTP 扩展，`+0x64` Core API 指针） |
 
-### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v3，19 words / 76 字节；v2 为前 18 words / 72 字节，v1 为前 12 words / 48 字节）
+### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v4，19 words / 76 字节，与 v3 同；v2 为前 18 words / 72 字节，v1 为前 12 words / 48 字节）
 
 `WL.PATCH` 初始化时将 `wl_core_api_t *` 写入 `*(uint32_t *)(*(uint32_t *)info->debug_cell_addr + 0x64)`。
 所有 C Mod 的启动桩 `sdk/runtime/wl_entry.c` 均通过这条链自动发现 `api`，**Mod 二进制内不硬编码任何机身 RAM 地址**。
@@ -129,8 +129,8 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | 偏移 | 字段 | 说明 |
 | :---: | :--- | :--- |
 | `+0x00` | `magic` | `0x50414C57` (`"WLAP"`) |
-| `+0x04` | `api_version` | 当前为 `3`（后续版本递增且严格向后兼容，只在尾部追加字段） |
-| `+0x08` | `size` | v1 `48`，v2 `72`，v3 `76` |
+| `+0x04` | `api_version` | 当前为 `4`（后续版本递增且严格向后兼容，只在尾部追加字段；v4 不加字段，只放宽 `register_menu` 的项数） |
+| `+0x08` | `size` | v1 `48`，v2 `72`，v3 / v4 `76` |
 | `+0x0C` | `loader_info` | 透传 `const wl_loader_info_t *` |
 | `+0x10` | `cfg_read` | `int (*)(uint32_t tag, uint32_t out4[4])` — 读写共享 `WL.CFG` |
 | `+0x14` | `cfg_write` | `int (*)(uint32_t tag, const uint32_t in4[4])` |
@@ -166,7 +166,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 
 **C 运行时**：上述 JPEG 分发、租约管理与服务由 `features/card/core_rt/core_rt.c` 实现，用 `arm-none-eabi-gcc` 按 Core 分配的尾部地址分别链接到三个基址（原厂函数用绝对地址常量，与汇编共享的表用 `--defsym`），因此与其余尾部代码一样通过三基址重定位校验。启用 `core_api` 的卡构建因此需要 Arm GNU Toolchain。
 
-### 3.4 v3 声明式菜单与 Mods 管理页（Phase 4）
+### 3.4 v3 / v4 声明式菜单与 Mods 管理页（Phase 4）
 
 **入口**：`扩展 > 实验 > Mods`（`features/card/mods_ui.py`，页 986/987；启用 `core_api` 的卡构建自动带上菜单框架与该页）。菜单代码只是薄胶水，文本与逻辑全部在 C 运行时（`core_rt.c` "Mods page"），经 `MODS_OPS` 表调用。
 
@@ -179,9 +179,10 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | `Missing` / `Old Core` / `No caps` / `Failed` / `Err n` | 文件不存在 / `min_core_api` 高于本 Core / 缺 `required_caps` / `wl_mod_init` 失败 / 其他 `load_file` 结果码 |
 | `Skipped` | 本次开机因 Crash-Loop Guard 跳过 |
 
-**单 Mod 页（987）**：标题「名称 版本」；行 0 `Enabled` 是 Core 自己的开关：停用时在该行行首插入 `#`，启用时删去名字前的注释前缀（其余行逐字节保留），整文件 `0x301` 截断重写；写失败时弹出「设置未保存」并重读卡上实际内容。行 1..4 是 Mod 通过 `register_menu` 声明的控件。
+**单 Mod 页（987）**：标题「名称 版本」；行 0 `Enabled` 是 Core 自己的开关：停用时在该行行首插入 `#`，启用时删去名字前的注释前缀（其余行逐字节保留），整文件 `0x301` 截断重写；写失败时弹出「设置未保存」并重读卡上实际内容。行 1..4 是 Mod 通过 `register_menu` 声明的控件：不多于 4 项时直接占满；多于 4 项（v4）时每次显示 3 项，行 4 为 `More (p/n)`，OK 翻到下 3 项（循环）。每次从列表进入都从第 1 页开始，`Enabled` 开关不改变当前页。页面仍是 5 行，文本槽与菜单胶水不变。
 
-**控件模型**（`sdk/include/wl_menu.h`）：一个 `wl_menu_page_t`（即 `PAGE`：标题 + 最多 4 项 + `get/set/ctx`），项为 `ACTION`（OK → `set(id, 0)`）、`SWITCH`（显示 On/Off，OK 取反）、`CHOICE`（2..8 个选项，OK 循环到下一项）。v3 不支持嵌套 `PAGE`（注册即拒绝）。规则：
+**控件模型**（`sdk/include/wl_menu.h`）：一个 `wl_menu_page_t`（即 `PAGE`：标题 + 项 + `get/set/ctx`；v3 Core 1..4 项，v4 Core 1..16 项 `WL_MENU_MAX_ITEMS`），项为 `ACTION`（OK → `set(id, 0)`）、`SWITCH`（显示 On/Off，OK 取反）、`CHOICE`（2..8 个选项，OK 循环到下一项）。不支持嵌套 `PAGE`（注册即拒绝）。规则：
+- 多于 4 项的页需要 v4：要么 `min_core_api = 4`，要么像范例那样先注册长页、返回 `0` 时改注册 4 项以内的短页（v3 Core 会整页拒绝多于 4 项的页）；
 - 只能在 `wl_mod_init()` 内注册，每个 Mod 一页，按隐式 owner 存放；Mod 加载失败随 owner 回滚（`core_lease_drop_owner` 一并清除）；封存后一律返回 `0`；
 - 注册时校验大小、项数、种类、标签与选项指针，任何一项不合法整页拒绝；
 - `get/set` 在相机 UI 任务中、该页显示时调用，不得阻塞；数值持久化由 Mod 自己负责（如 `cfg_write`）；
@@ -191,7 +192,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 
 **文本槽**：没有空闲块，列表根标签/值与 6 行占用研究用 SD 模块宿主的 `modules` 块（216..223，两者不会同时构建）；两页标题与单 Mod 页的行借用共享选择页在打开时重写的高位槽（256、258..261、263、272..277），并避开状态页信息行占用的 266..271。
 
-参考实现：`mods/menu_example/menu_example.c`（SWITCH + CHOICE + ACTION，值存 `WL.CFG` 标签 `WLME`）。
+参考实现：`mods/menu_example/menu_example.c`（SWITCH + CHOICE + ACTION，v4 Core 上 5 项分两页、v3 Core 上退回 3 项，值存 `WL.CFG` 标签 `WLME`）。
 
 ### 3.5 单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃的约束
 1. **不使用 `wl_camera.h` 的固定机身地址**：相机状态、文件读取与 OSD 绘制一律经 `get_service()` 获取（见 3.3；`wl_camera.h` 仅保留给 Z30 专用调试 Mod）。

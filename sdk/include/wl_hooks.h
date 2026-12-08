@@ -88,7 +88,7 @@ static inline wl_lease_t *wl_lease_create(const wl_core_api_t *api, uint32_t byt
     return api->lease_create(bytes, on_release, ctx);
 }
 
-/* v3: the mod's settings page under Extensions > Mods (see wl_menu.h). */
+/* v3: the mod's settings page under Extensions > Mods (see wl_menu.h; over 4 items: v4). */
 static inline int wl_register_menu(const wl_core_api_t *api, const wl_menu_page_t *page) {
     if (!WL_API_HAS(api, register_menu) || !api->register_menu || !(api->core_flags & WL_CORE_FLAG_MENU)) {
         return 0;

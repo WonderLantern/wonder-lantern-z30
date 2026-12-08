@@ -35,7 +35,7 @@ O2 把 Core 的加载、注册和总线分发改成了 C，O3 改成从 `CameraP
 | # | 操作 | 预期 |
 | --- | --- | --- |
 | 1.1 | 插 A 卡开机 | 正常进入取景；约 0.5 s 后扩展菜单可用 |
-| 1.2 | `read_wl_log.py` | `WL.PATCH: loaded`；`Core API v3: 2 of 2 listed mods loaded`；两行 MOD 都是 `loaded`；退出码 0 |
+| 1.2 | `read_wl_log.py` | `WL.PATCH: loaded`；`Core API v4: 2 of 2 listed mods loaded`；两行 MOD 都是 `loaded`；退出码 0 |
 | 1.3 | 开机 10 秒后看卡 | `Z30/MODS/.BOOTING` 已被删除 |
 | 1.4 | 关机再开 3 次 | 每次结果同 1.2；`WL.LOG` 每次只有本次开机的内容 |
 | 1.5 | 放入 `Z30/WL.SKIP` 开机 | 原厂行为；`WL.LOG` 第一行 `S=0F`，没有 CORE 行。删掉 `WL.SKIP` 后恢复 |
@@ -51,6 +51,9 @@ O2 把 Core 的加载、注册和总线分发改成了 C，O3 改成从 `CameraP
 | 2.3 | 重新开机 | 该项为 `Off`；`read_wl_log.py` 显示 `1 of 1 listed mods loaded`（注释行不计入） |
 | 2.4 | 重新打开 `Enabled` 并开机 | 恢复 `On`；`MODS.LST` 其余内容逐字节不变 |
 | 2.5 | Menu example 的 SWITCH / CHOICE / ACTION 各操作一次，关机再开 | 值保持（存于 `WL.CFG`） |
+| 2.6 | 进入 Menu example | 标题 `Menu example 1.1`；行 1..3 `Highlight` / `Style` / `Size`，行 4 `More (1/2)` |
+| 2.7 | 在 `More (1/2)` 上按 OK，再按一次 | 第一次：行 1..2 `Blink` / `Reset`，行 3 空，行 4 `More (2/2)`，光标仍在行 4；第二次回到第 1 页 |
+| 2.8 | 第 2 页按 `Reset`，再翻回第 1 页 | `Highlight` Off、`Style` Normal、`Size` Small |
 
 ## 3. JPEG 总线顺序
 

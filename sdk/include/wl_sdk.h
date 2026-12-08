@@ -38,7 +38,7 @@ typedef struct wl_sym_table {
 
 /* Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. */
 #define WL_CORE_API_MAGIC       0x50414C57u /* "WLAP" */
-#define WL_CORE_API_VERSION     3u
+#define WL_CORE_API_VERSION     4u
 #define WL_DEBUG_STATE_CORE_OFF 0x64u       /* offset in debug_ptp 104-byte state block */
 
 #define WL_CORE_FLAG_CFG        (1u << 0)
@@ -60,6 +60,7 @@ typedef struct wl_sym_table {
 #define WL_CORE_API_V1_SIZE 48u
 #define WL_CORE_API_V2_SIZE 72u
 #define WL_CORE_API_V3_SIZE 76u
+#define WL_CORE_API_V4_SIZE 76u   /* v4 adds no field: register_menu takes up to 16 items */
 
 typedef void (*wl_tick_fn_t)(void *ctx);
 typedef void (*wl_overlay_fn_t)(void *ctx);
@@ -150,7 +151,7 @@ typedef struct wl_core_api {
     int (*register_menu)(const wl_menu_page_t *page);   /* one page per mod, during wl_mod_init */
 } wl_core_api_t;
 
-_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V3_SIZE, "wl_core_api_t must be 76 bytes");
+_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V4_SIZE, "wl_core_api_t must be 76 bytes");
 
 /*
  * Minimum table size a Core advertising `version` must publish, or 0 if this SDK
@@ -167,6 +168,8 @@ static inline uint32_t wl_core_api_size_for(uint32_t version) {
         return WL_CORE_API_V2_SIZE;
     case 3u:
         return WL_CORE_API_V3_SIZE;
+    case 4u:
+        return WL_CORE_API_V4_SIZE;
     default:
         return 0u;
     }
