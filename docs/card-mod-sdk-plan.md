@@ -147,6 +147,8 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [ ] 真机验证：NEF 的 XMP 同时带颗粒参数与画幅裁切（第 10 节 10.9）。
 - [x] 3D 追踪的人脸检测挂点（`0x101944B0`）在 Core 构建里改为共享挂点：内置肌肤柔化锁存（前置，10）和 3D 追踪（前置，20）为静态客户端，Mod 可用 `WL_HOOK` 加入。Unicorn 测试覆盖 Mod + 两个内置的顺序与原厂序言重放。
 - [ ] 后续：`photo_fx` 的肌肤柔化改为挂 `0x101944B0` 在检测时锁存（目前是 50 ms tick）。
+- [x] `CORE_API` v8（84 字节）：`service_add` / `wl_service_add`，Mod 发布服务给其他 Mod（最多 16 个，按 `MODS.LST` 顺序可见，失败回滚）。Unicorn 测试覆盖发布、查找、版本、重名与 Core 名字被拒、失败 Mod 的服务回滚。
+- [x] 模块化基础：共享挂点 16 槽位 / 32 个客户端；`build_mod` 接受 `.S` 和 `.py`（`mod_asm()`，复用内置功能的汇编，Mod 符号按名字重定位）。
 - [ ] 真机验证：Core 卡构建同时开 3D 追踪与肌肤柔化，半按转主体与人像柔化都正常。
 - [x] 修复：`sdk/linker/wl_mod.ld` 让 `.bss` 进入 `.PAT` 文件（此前只有 `.bss` 的 Mod 变量落在加载块之外）。
 

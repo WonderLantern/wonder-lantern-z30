@@ -244,7 +244,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         log = cam.files[WL_LOG]
         lines = log.split(b'\r\n')
         self.assertTrue(lines[0].startswith(b'WL.PATCH S=01 B='))
-        self.assertEqual(lines[1], b'CORE A=07 N=02 L=03 X=02')
+        self.assertEqual(lines[1], b'CORE A=%02X N=02 L=03 X=02' % core_api.API_VERSION)
         self.assertTrue(lines[2].startswith(b'MOD MODA.PAT S=01 B='))
         self.assertTrue(lines[3].startswith(b'MOD MISSING.PAT S=02 B=00000000'))
         self.assertTrue(lines[4].startswith(b'MOD MODB.PAT S=01 B='))
@@ -550,7 +550,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # Requires a Core API version newer than this Core: rejected without touching anything.
         v2_src = r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 8);
+        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 9);
         int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100044u = 1u; return 1; }
         """
         caps_patch, caps_blob, caps_report = self._compile_src(caps_src, 'caps')
@@ -976,7 +976,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(texts['Soft'], ('柔和', '柔和'))           # "" reuses Simplified
         _, old_blob, _ = self._compile_src(r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 8, .name = "Old API");
+        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 9, .name = "Old API");
         int wl_mod_init(const wl_core_api_t *api) { (void)api; return 1; }
         """, 'oldapi')
         _, bad_blob, _ = self._compile_src(r"""
@@ -1016,7 +1016,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         cam, rep, at, _ = self._boot_v2('m900', files)
         api_ptr = self._api_ptr(cam)
         words = struct.unpack('<19I', cam.read_mem(api_ptr, 76))
-        self.assertEqual(words[1:3], (7, 80))
+        self.assertEqual(words[1:3], (core_api.API_VERSION, core_api.API_SIZE))
         self.assertTrue(words[10] & core_api.FLAG_MENU)
         self.assertEqual(words[9], 2)                       # MENU + BADMENU
         self.assertEqual(words[18], int(rep['runtime']['functions']['core_menu_register'], 16)
@@ -1470,7 +1470,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         cam, rep, at, _ = self._boot_v2('film-grain', files)
         self.assertEqual(rep['hooks'], [dict(site=hex(site), slot=0)])
         self.assertEqual(self._tail_bases(cam, rep)['HOOKTEST.PAT'][0], 1)
-        self.assertEqual(struct.unpack('<I', cam.read_mem(api_ptr := self._api_ptr(cam), 12)[8:12])[0], 80)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(api_ptr := self._api_ptr(cam), 12)[8:12])[0], core_api.API_SIZE)
         self.assertNotEqual(struct.unpack('<I', cam.read_mem(api_ptr + 76, 4))[0], 0)
         # The site holds a jump to Core's slot (written to the code's RAM alias; Unicorn maps both).
         patched = cam.read_mem(site + card.DRAM_ALIAS, 8)
@@ -1540,6 +1540,114 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual((cam.r(UC_ARM_REG_R5), cam.r(UC_ARM_REG_R4), cam.r(UC_ARM_REG_R2)),
                          (0xC5300000, 0xC5300010, 0xF0))
         self.assertEqual(cam.r(UC_ARM_REG_SP), STACK - 64 - 16)    # push {r4-r6,lr} replayed
+
+    # ---- Core API v8: services published by mods ---------------------------------------
+
+    def test_v8_mod_services_are_found_by_later_mods_and_dropped_with_a_failed_mod(self):
+        provider = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.svcA", .min_core_api = 8, .required_caps = WL_CORE_FLAG_SERVICES);
+        #define LOG ((volatile uint32_t *)0xC5100100u)
+        typedef struct { uint32_t version; uint32_t (*twice)(uint32_t); } fx_ops_t;
+        static uint32_t twice(uint32_t x) { return 2u * x; }
+        static const fx_ops_t g_ops = { 2u, twice };
+        static const uint32_t g_other[1] = { 1u };
+        int wl_mod_init(const wl_core_api_t *api) {
+            LOG[1] = (uint32_t)wl_service_add(api, "wl.camera", g_other);   /* Core's name */
+            LOG[2] = (uint32_t)wl_service_add(api, "t.fx", &g_ops);
+            LOG[3] = (uint32_t)wl_service_add(api, "t.fx", g_other);       /* taken */
+            LOG[4] = (uint32_t)wl_service_add(api, "t.null", 0);
+            return LOG[2] == 1u;
+        }
+        """
+        failing = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.svcF", .min_core_api = 8, .required_caps = WL_CORE_FLAG_SERVICES);
+        static const uint32_t g_dead[1] = { 1u };
+        int wl_mod_init(const wl_core_api_t *api) {
+            *(volatile uint32_t *)0xC5100114u = (uint32_t)wl_service_add(api, "t.dead", g_dead);
+            return 0;                                         /* rejected: its service goes too */
+        }
+        """
+        consumer = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.svcB", .min_core_api = 8, .required_caps = WL_CORE_FLAG_SERVICES);
+        #define LOG ((volatile uint32_t *)0xC5100100u)
+        typedef struct { uint32_t version; uint32_t (*twice)(uint32_t); } fx_ops_t;
+        int wl_mod_init(const wl_core_api_t *api) {
+            const fx_ops_t *fx = (const fx_ops_t *)wl_get_service(api, "t.fx", 2u);
+            LOG[6] = fx ? fx->twice(21u) : 0xBADu;
+            LOG[7] = wl_get_service(api, "t.fx", 3u) == 0;           /* too old */
+            LOG[8] = wl_get_service(api, "t.dead", 0u) == 0;         /* rolled back */
+            LOG[9] = wl_get_service(api, WL_SERVICE_CAMERA, 1u) != 0; /* Core's still there */
+            LOG[0] = 1u;
+            return 1;
+        }
+        """
+        blobs = {name: self._compile_src(src, name)[1]
+                 for name, src in (('svca', provider), ('svcf', failing), ('svcb', consumer))}
+        files = {'A:\\Z30\\MODS\\MODS.LST': b'SVCA.PAT\nSVCF.PAT\nSVCB.PAT\n'}
+        files.update({f'A:\\Z30\\MODS\\{name.upper()}.PAT': blob for name, blob in blobs.items()})
+        cam, rep, at, _ = self._boot_v2('m900', files)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(self._api_ptr(cam) + 80, 4))[0],
+                         at(rep['runtime']['functions']['core_service_add']) | 1)
+        log = struct.unpack('<10I', cam.read_mem(0xC5100100, 40))
+        self.assertEqual(log[1:5], (0, 1, 0, 0))
+        self.assertEqual(log[5], 1)                           # the failing mod's own add worked
+        self.assertEqual(log[6:10], (42, 1, 1, 1))
+        self.assertEqual(log[0], 1)
+
+    # ---- mod sources in built-in feature assembly (.py) -----------------------------------
+
+    def test_py_source_reuses_builtin_assembly_with_relocated_mod_symbols(self):
+        c_src = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.asm", .min_core_api = 2, .name = "Asm test");
+        #define LOG ((volatile uint32_t *)0xC5100100u)
+        uint32_t g_word = 5u;
+        uint32_t c_twice(uint32_t x) { return 2u * x; }
+        uint32_t trk3d_choice(void) { LOG[2] = 0xC401CEu; return 1u; }
+        void *trk3d_get(void) { LOG[3] = 0x6E7u; return 0; }   /* no state: the cave stops here */
+        extern uint32_t asm_probe(uint32_t x);
+        extern void trk3d_cave(void);
+        int wl_mod_init(const wl_core_api_t *api) {
+            (void)api;
+            LOG[1] = asm_probe(20u);
+            trk3d_cave();
+            LOG[0] = 1u;
+            return 1;
+        }
+        """
+        py_src = r"""
+from z30_extensions.assembly import constant, invoke
+from z30_extensions.features.tracking3d.tracking import cave_source
+
+def mod_asm():
+    return {
+        # the built-in 3D tracking cave, its menu-framework calls now the mod's C functions
+        'trk3d_cave': cave_source('trk3d_choice', 'trk3d_get', shared=True),
+        'asm_probe': (f"push {{r4,lr}};{invoke('c_twice')}{constant('r1', 'g_word')}ldr r1,[r1];"
+                      "adds r0,r0,r1;pop {r4,pc};"),
+    }
+"""
+        with tempfile.TemporaryDirectory(prefix='wl_asm_') as tmp:
+            c_path, py_path = Path(tmp) / 'asmtest.c', Path(tmp) / 'asmtest_asm.py'
+            c_path.write_text(c_src, encoding='utf-8')
+            py_path.write_text(py_src, encoding='utf-8')
+            patch, blob, report = build_mod.compile_mod([c_path, py_path])
+        self.assertGreater(report['relocs'], 0)
+        files = {'A:\\Z30\\MODS\\MODS.LST': b'ASMTEST.PAT\n', 'A:\\Z30\\MODS\\ASMTEST.PAT': blob}
+        cam, rep, at, _ = self._boot_v2('m900', files)
+        self.assertEqual(self._tail_bases(cam, rep)['ASMTEST.PAT'][0], 1)
+        log = struct.unpack('<4I', cam.read_mem(0xC5100100, 16))
+        self.assertEqual(log, (1, 2 * 20 + 5, 0xC401CE, 0x6E7))
+
+    def test_py_source_needs_mod_asm(self):
+        with tempfile.TemporaryDirectory(prefix='wl_asm_') as tmp:
+            py_path = Path(tmp) / 'nothing.py'
+            py_path.write_text('X = 1\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                build_mod.asm_functions(py_path)
 
 
 if __name__ == '__main__':

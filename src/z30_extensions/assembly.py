@@ -12,10 +12,16 @@ recorder = None  # tools/build_asm_cache.py collects assembled code here.
 
 
 def constant(register, value):
+    """VALUE: a number, or (in mod sources, tools/build_mod.py) a symbol name: a literal-pool
+    load the mod's three links relocate (a Thumb function's address has bit 0 set)."""
+    if isinstance(value, str):
+        return f'ldr {register}, ={value};'
     return f'movw {register}, #{value & 65535}; movt {register}, #{value >> 16};'
 
 
 def invoke(address, thumb=True):
+    if isinstance(address, str):
+        return constant('r12', address) + ' blx r12;'
     return constant('r12', address | 1 if thumb else address & ~1) + ' blx r12;'
 
 

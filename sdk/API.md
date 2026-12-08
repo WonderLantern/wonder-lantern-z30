@@ -52,7 +52,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | Macro | Value | Notes |
 | --- | --- | --- |
 | `WL_CORE_API_MAGIC` | `0x50414C57u` | Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. "WLAP" |
-| `WL_CORE_API_VERSION` | `7u` |  |
+| `WL_CORE_API_VERSION` | `8u` |  |
 | `WL_DEBUG_STATE_CORE_OFF` | `0x64u` | offset in debug_ptp 104-byte state block |
 
 | Macro | Value | Notes |
@@ -81,6 +81,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | `WL_CORE_API_V5_SIZE` | `76u` | v5 adds no field: the "wl.stock" service (named addresses) |
 | `WL_CORE_API_V6_SIZE` | `76u` | v6 adds no field: WL_TEXT menu strings, OK-then-dial CHOICE |
 | `WL_CORE_API_V7_SIZE` | `80u` | v7 adds hook_add (shared hooks on stock code) |
+| `WL_CORE_API_V8_SIZE` | `84u` | v8 adds service_add (services published by mods) |
 
 | Macro | Value | Notes |
 | --- | --- | --- |
@@ -209,6 +210,7 @@ Called (stock teardown context, must not block) after Core reclaimed the memory.
 | `int (*lease_free)(wl_lease_t *lease)` | give the memory back now (record stays) |
 | `int (*register_menu)(const wl_menu_page_t *page)` | ---- v3 (api_version >= 3, size >= WL_CORE_API_V3_SIZE) ---- one page per mod, during wl_mod_init |
 | `int (*hook_add)(const wl_hook_t *hook, wl_hook_fn_t fn, void *ctx, uint32_t priority)` | ---- v7 (api_version >= 7, size >= WL_CORE_API_V7_SIZE) ---- |
+| `int (*service_add)(uint32_t name_hash, const void *table)` | ---- v8 (api_version >= 8, size >= WL_CORE_API_V8_SIZE) ---- table's first word: its version |
 
 ```c
 static inline uint32_t wl_core_api_size_for(uint32_t version);
@@ -385,6 +387,11 @@ static inline int wl_ptp_register(const wl_core_api_t *api, uint32_t opcode, wl_
 static inline int wl_hook_add(const wl_core_api_t *api, const wl_hook_t *hook, wl_hook_fn_t fn, void *ctx, uint32_t priority);
 ```
 v7: chain FN on a WL_HOOK site (see wl_sdk.h). 0: no v7 Core, sealed, site taken, no slot.
+
+```c
+static inline int wl_service_add(const wl_core_api_t *api, const char *name, const void *table);
+```
+ v8: publish TABLE as service NAME for other mods (their wl_get_service(api, NAME, version)). TABLE's first word is its version; it must stay valid (static, in the mod). Call it in wl_mod_init(): mods loaded later (MODS.LST order) see it during their own init, every mod after the seal. 0: no v8 Core, sealed, name taken (Core's "wl.*" names included), or full.
 
 ```c
 static inline int wl_register_jpeg_pre(const wl_core_api_t *api, uint32_t priority, wl_jpeg_pre_fn_t fn, void *ctx);

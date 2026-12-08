@@ -13,15 +13,16 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ...platform import profile as camera_profile
 from . import core_rt, debug_ptp, loader as cl
 
-API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 7, 80        # 'WLAP', v7 (20 words: v6 + hook_add)
+API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 8, 84        # 'WLAP', v8 (21 words: v7 + service_add)
 API_V1_SIZE, API_V2_SIZE = 48, 72
 
 FLAG_CFG, FLAG_TICK_BUS, FLAG_OVERLAY, FLAG_PTP_EXT = 1 << 0, 1 << 1, 1 << 2, 1 << 3
 FLAG_JPEG_PRE, FLAG_LEASE, FLAG_SERVICES, FLAG_DRAW, FLAG_MENU = 1 << 5, 1 << 6, 1 << 7, 1 << 8, 1 << 9
 STATUS_CRASH_SKIP, STATUS_SEALED = 1 << 0, 1 << 1
 
-MAX_TICK_CBS, MAX_OVERLAY_CBS, MAX_PTP_CBS, MAX_JPEG_CBS, MAX_HOOK_CBS = 16, 16, 8, 16, 16
-HOOK_SLOTS, HOOK_REPLAY, HOOK_TRAMP_BYTES, HOOK_AFTER = 8, 64, 48, 0x100
+MAX_TICK_CBS, MAX_OVERLAY_CBS, MAX_PTP_CBS, MAX_JPEG_CBS, MAX_HOOK_CBS = 16, 16, 8, 16, 32
+MAX_SERVICES = 16                       # v8 mod services (looked up in the stage, never published)
+HOOK_SLOTS, HOOK_REPLAY, HOOK_TRAMP_BYTES, HOOK_AFTER = 16, 64, 48, 0x100
 HOOK_SLOT_BYTES = 24 + HOOK_REPLAY      # site, length, continue | 1, stock[12], replay + jump to the after-trampoline
 MAX_LEASES, MAX_POOL_LISTENERS, MAX_MODS, MOD_LIST_BUF = 16, 4, 32, 2048
 TICK_STRIDE, OVERLAY_STRIDE, PTP_STRIDE, JPEG_STRIDE = 16, 16, 12, 16
@@ -29,7 +30,8 @@ JPEG_KIND_RAW, JPEG_KIND_MOD = 0, 1
 JPEG_BUILTINS = (('skin_soften', 10), ('soft_focus', 20), ('photo_lut', 30), ('film_grain', 40),
                  ('date_stamp', 50))
 BUSES = (('tick', MAX_TICK_CBS, TICK_STRIDE), ('overlay', MAX_OVERLAY_CBS, OVERLAY_STRIDE),
-         ('ptp', MAX_PTP_CBS, PTP_STRIDE), ('jpeg', MAX_JPEG_CBS, JPEG_STRIDE), ('hook', MAX_HOOK_CBS, 16))
+         ('ptp', MAX_PTP_CBS, PTP_STRIDE), ('jpeg', MAX_JPEG_CBS, JPEG_STRIDE), ('hook', MAX_HOOK_CBS, 16),
+         ('service', MAX_SERVICES, 16))
 
 # Stock addresses come from the build's CameraProfile (plan.profile, platform/profile.py).
 # The Z30 C 1.20 values under their old names, for Z30-only tools and tests:
@@ -203,7 +205,7 @@ def _runtime_defines(profile, has_overlay, has_menu=False):
         RT_LANG_HANS=d['language_hans'], RT_LANG_HANT=d['language_hant'],
         RT_HAS_MENU=int(bool(has_menu)), RT_MAX_MODS=MAX_MODS, RT_MOD_LIST_BUF=MOD_LIST_BUF, RT_MOD_BODY_MAX=cl.MAX_BODY,
         RT_MAX_TICK_CBS=MAX_TICK_CBS, RT_MAX_OVERLAY_CBS=MAX_OVERLAY_CBS,
-        RT_MAX_PTP_CBS=MAX_PTP_CBS, RT_MAX_JPEG_CBS=MAX_JPEG_CBS, RT_MAX_HOOK_CBS=MAX_HOOK_CBS,
+        RT_MAX_PTP_CBS=MAX_PTP_CBS, RT_MAX_JPEG_CBS=MAX_JPEG_CBS, RT_MAX_HOOK_CBS=MAX_HOOK_CBS, RT_MAX_SERVICES=MAX_SERVICES,
         RT_HOOK_SLOTS=HOOK_SLOTS, RT_HOOK_REPLAY=HOOK_REPLAY,
         RT_BOOT_CLEAR_TICKS=BOOT_CLEAR_TICKS, RT_BOOT_CLEAR_OVERLAY_ROUNDS=BOOT_CLEAR_OVERLAY_ROUNDS,
         RT_BOOT_CLEAR_MAX_TICKS=BOOT_CLEAR_MAX_TICKS, RT_DEBUG_STATE_BYTES=debug_ptp.STATE_BYTES,
@@ -272,12 +274,13 @@ def finish(plan):
     _install_hooks(plan, state, rt)
 
     plan.put(state['api_table'], struct.pack(
-        '<20I',
+        '<21I',
         API_MAGIC, API_VERSION, API_SIZE, 0, cfg_read, cfg_write,
         rt['core_register_tick'], rt['core_register_overlay'], rt['core_ptp_register'],
         0, flags, 0, rt['core_register_jpeg'], rt['core_get_service'],
         rt['core_lease_create'], rt['core_lease_acquire'], rt['core_lease_release'],
         rt['core_lease_free'], rt['core_menu_register'] if has_menu else 0, rt['core_hook_add'],
+        rt['core_service_add'],
     ))
 
     p = plan.profile

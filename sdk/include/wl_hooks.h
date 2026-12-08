@@ -75,6 +75,17 @@ static inline int wl_hook_add(const wl_core_api_t *api, const wl_hook_t *hook, w
     return api->hook_add(hook, fn, ctx, priority);
 }
 
+/* v8: publish TABLE as service NAME for other mods (their wl_get_service(api, NAME, version)).
+ * TABLE's first word is its version; it must stay valid (static, in the mod). Call it in
+ * wl_mod_init(): mods loaded later (MODS.LST order) see it during their own init, every mod
+ * after the seal. 0: no v8 Core, sealed, name taken (Core's "wl.*" names included), or full. */
+static inline int wl_service_add(const wl_core_api_t *api, const char *name, const void *table) {
+    if (!WL_API_HAS(api, service_add) || !api->service_add) {
+        return 0;
+    }
+    return api->service_add(wl_fnv1a_32(name), table);
+}
+
 static inline int wl_register_jpeg_pre(const wl_core_api_t *api, uint32_t priority, wl_jpeg_pre_fn_t fn, void *ctx) {
     if (!WL_API_HAS(api, register_jpeg_pre) || !api->register_jpeg_pre) {
         return 0;

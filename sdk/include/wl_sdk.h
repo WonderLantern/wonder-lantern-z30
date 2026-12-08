@@ -38,7 +38,7 @@ typedef struct wl_sym_table {
 
 /* Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. */
 #define WL_CORE_API_MAGIC       0x50414C57u /* "WLAP" */
-#define WL_CORE_API_VERSION     7u
+#define WL_CORE_API_VERSION     8u
 #define WL_DEBUG_STATE_CORE_OFF 0x64u       /* offset in debug_ptp 104-byte state block */
 
 #define WL_CORE_FLAG_CFG        (1u << 0)
@@ -64,6 +64,7 @@ typedef struct wl_sym_table {
 #define WL_CORE_API_V5_SIZE 76u   /* v5 adds no field: the "wl.stock" service (named addresses) */
 #define WL_CORE_API_V6_SIZE 76u   /* v6 adds no field: WL_TEXT menu strings, OK-then-dial CHOICE */
 #define WL_CORE_API_V7_SIZE 80u   /* v7 adds hook_add (shared hooks on stock code) */
+#define WL_CORE_API_V8_SIZE 84u   /* v8 adds service_add (services published by mods) */
 
 /*
  * Shared hooks (Core API v7). A hook runs FN before the stock instructions at SITE; any
@@ -189,9 +190,11 @@ typedef struct wl_core_api {
     int (*register_menu)(const wl_menu_page_t *page);   /* one page per mod, during wl_mod_init */
     /* ---- v7 (api_version >= 7, size >= WL_CORE_API_V7_SIZE) ---- */
     int (*hook_add)(const wl_hook_t *hook, wl_hook_fn_t fn, void *ctx, uint32_t priority);
+    /* ---- v8 (api_version >= 8, size >= WL_CORE_API_V8_SIZE) ---- */
+    int (*service_add)(uint32_t name_hash, const void *table);   /* table's first word: its version */
 } wl_core_api_t;
 
-_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V7_SIZE, "wl_core_api_t must be 80 bytes");
+_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V8_SIZE, "wl_core_api_t must be 84 bytes");
 
 /*
  * Minimum table size a Core advertising `version` must publish, or 0 if this SDK
@@ -216,6 +219,8 @@ static inline uint32_t wl_core_api_size_for(uint32_t version) {
         return WL_CORE_API_V6_SIZE;
     case 7u:
         return WL_CORE_API_V7_SIZE;
+    case 8u:
+        return WL_CORE_API_V8_SIZE;
     default:
         return 0u;
     }

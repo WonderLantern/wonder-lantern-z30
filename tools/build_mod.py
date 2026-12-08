@@ -1,5 +1,8 @@
 """Compile a Wonder Lantern Z30 C Mod into a relocatable universal .PAT file.
 
+Sources: C files, .S files, and .py files whose mod_asm() returns {name: assembly}, so a
+mod can reuse a built-in feature's assembly (see asm_functions()).
+
 Usage:
     python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
     python tools/build_mod.py --check mods/demo/demo.c            # META, edits, compatibility
@@ -165,6 +168,34 @@ def fill_hooks(bins, where='mod'):
     return [(site, length) for _, site, length, _ in found]
 
 
+ASM_FLAGS = ('-Wa,-mimplicit-it=thumb',)
+
+
+def asm_functions(path):
+    """{name: assembly} from a mod's .py source: its mod_asm() returns Thumb functions written
+    with the z30_extensions.assembly helpers (the built-in features' cave_source() and the
+    like). Mod symbols go in as names (constant('r0', 'g_state'), invoke('my_fn')): they become
+    literal-pool loads the three links relocate; stock addresses stay numbers."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f'wl_mod_asm_{path.stem}', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not callable(getattr(module, 'mod_asm', None)):
+        raise ValueError(f'{path.name}: a .py mod source needs mod_asm() -> {{name: assembly}}')
+    functions = module.mod_asm()
+    for name in functions:
+        if not name.isidentifier():
+            raise ValueError(f'{path.name}: {name!r} is not a symbol name')
+    return functions
+
+
+def asm_file(name, source):
+    """One function per .S file, so local labels (out:, loop:) never collide."""
+    return (f'.syntax unified\n.thumb\n.section .text.{name},"ax",%progbits\n.balign 4\n'
+            f'.global {name}\n.type {name},%function\n.thumb_func\n{name}:\n'
+            f'{source}\n.ltorg\n.size {name},.-{name}\n')
+
+
 def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, toolchain_dir=None):
     """Compile C source file(s) with the Z30 Mod SDK into (CardPatch, packed_bytes, report)."""
     gcc, objcopy = find_toolchain(toolchain_dir)
@@ -180,10 +211,18 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
 
     with tempfile.TemporaryDirectory(prefix='wl_mod_') as tmp:
         tmp_dir = Path(tmp)
-        objs = []
-        for idx, src in enumerate([SDK_ENTRY] + src_paths):
+        objs, units = [], []
+        for src in [SDK_ENTRY] + src_paths:
+            if src.suffix.lower() == '.py':
+                for name, source in asm_functions(src).items():
+                    asm = tmp_dir / f'{src.stem}_{name}.S'
+                    asm.write_text(asm_file(name, source), encoding='utf-8')
+                    units.append((asm, ASM_FLAGS))
+            else:
+                units.append((src, ASM_FLAGS if src.suffix in ('.S', '.s') else ()))
+        for idx, (src, flags) in enumerate(units):
             obj = tmp_dir / f'{idx:02d}_{src.stem}.o'
-            _run([gcc, *all_cflags, '-c', str(src), '-o', str(obj)])
+            _run([gcc, *all_cflags, *flags, '-c', str(src), '-o', str(obj)])
             objs.append(str(obj))
 
         bases = (card.LINK_BASE,) + card.CHECK_BASES
@@ -434,7 +473,9 @@ def check(patch, blob, file_name, kit=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('sources', nargs='+', type=Path, help='C source file(s) of the mod (--check: or one .PAT)')
+    parser.add_argument('sources', nargs='+', type=Path,
+                        help='C / .S source file(s) of the mod, and .py files whose mod_asm() returns '
+                             'assembly functions (--check: or one .PAT)')
     parser.add_argument('-o', '--out', type=Path, help='Output .PAT file path (required unless --check)')
     parser.add_argument('-I', '--include', action='append', default=[], help='Extra include directory')
     parser.add_argument('--toolchain', type=Path, default=None, help='Path to arm-none-eabi bin directory')

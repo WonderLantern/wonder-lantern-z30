@@ -14,6 +14,7 @@ import build_mod  # noqa: E402
 import gen_sdk_docs  # noqa: E402
 import new_mod  # noqa: E402
 from z30_extensions import card, mod_set  # noqa: E402
+from z30_extensions.features.card import core_api  # noqa: E402
 
 try:
     build_mod.find_toolchain()
@@ -115,10 +116,11 @@ class BuildModCheckTests(unittest.TestCase):
             self.assertIn('required_caps 0x200 (MENU)', out.getvalue())
             self.assertTrue(out.getvalue().rstrip().endswith('OK'))
         patch = card.parse(menu.blob)
-        newer = card.ModMeta(**{**patch.meta.__dict__, 'min_core_api': 9, 'required_caps': 1 << 20})
+        v = core_api.API_VERSION
+        newer = card.ModMeta(**{**patch.meta.__dict__, 'min_core_api': v + 1, 'required_caps': 1 << 20})
         patch.meta = newer
         _, problems = build_mod.check(patch, menu.blob, 'MENU_EXA.PAT')
-        self.assertEqual(problems, ['needs Core API v9; this program builds v7',
+        self.assertEqual(problems, [f'needs Core API v{v + 1}; this program builds v{v}',
                                     'requires capabilities no Core offers: 0x100000'])
 
     def test_out_is_required_without_check(self):

@@ -42,6 +42,8 @@ extern volatile u32 core_jpeg_owner[];
 extern volatile u32 core_hook_live[];       /* count, {priority, fn, ctx, slot} * n (v7 shared hooks) */
 extern volatile u32 core_hook_stage[];
 extern volatile u32 core_hook_owner[];
+extern volatile u32 core_service_stage[];   /* count, {0, table, 0, name hash} * n (v8 mod services) */
+extern volatile u32 core_service_owner[];
 extern volatile u32 core_hook_slots[];      /* per slot: site, length, continue, stock[12], replay[RT_HOOK_REPLAY] */
 extern const u32 core_hook_tramp[];         /* per slot: Thumb addresses of its before / after trampolines */
 extern const volatile u32 core_pool_listeners[];   /* count, fn(pool_idx) * n */
@@ -185,6 +187,7 @@ void core_drop_owner(u32 owner) {
     bus_drop(core_ptp_stage, core_ptp_owner, 3u, owner);
     bus_drop(core_jpeg_stage, core_jpeg_owner, 4u, owner);
     bus_drop(core_hook_stage, core_hook_owner, 4u, owner);
+    bus_drop(core_service_stage, core_service_owner, 4u, owner);
     core_lease_drop_owner(owner);
 }
 
@@ -973,16 +976,40 @@ static int stock_is_stock(const wl_stock_entry_t *e, u32 len) {
 
 static const wl_stock_ops_t g_stock = {1u, sizeof(wl_stock_ops_t), stock_find, stock_is_stock};
 
-const void *core_get_service(u32 hash, u32 min_version) {
-    const u32 *table = 0;
-    if (hash == wl_fnv1a_32(WL_SERVICE_CAMERA)) table = (const u32 *)&g_camera;
-    else if (hash == wl_fnv1a_32(WL_SERVICE_STOCK)) table = (const u32 *)&g_stock;
-    else if (hash == wl_fnv1a_32(WL_SERVICE_FILE)) table = (const u32 *)&g_file;
+static const u32 *core_service(u32 hash) {
+    if (hash == wl_fnv1a_32(WL_SERVICE_CAMERA)) return (const u32 *)&g_camera;
+    if (hash == wl_fnv1a_32(WL_SERVICE_STOCK)) return (const u32 *)&g_stock;
+    if (hash == wl_fnv1a_32(WL_SERVICE_FILE)) return (const u32 *)&g_file;
 #if RT_HAS_DRAW
-    else if (hash == wl_fnv1a_32(WL_SERVICE_DRAW)) table = (const u32 *)&g_draw;
+    if (hash == wl_fnv1a_32(WL_SERVICE_DRAW)) return (const u32 *)&g_draw;
 #endif
+    return 0;
+}
+
+/* v8 mod services: read straight from the stage, so a mod's wl_mod_init() sees the services
+ * of the mods loaded before it; after the seal nothing changes it any more. */
+static const u32 *mod_service(u32 hash) {
+    u32 n = core_service_stage[0];
+    for (u32 i = 0; i < n; ++i) {
+        const volatile u32 *e = &core_service_stage[1u + i * 4u];
+        if (e[3] == hash) return (const u32 *)(uintptr_t)e[1];
+    }
+    return 0;
+}
+
+const void *core_get_service(u32 hash, u32 min_version) {
+    const u32 *table = core_service(hash);
+    if (!table) table = mod_service(hash);
     if (!table || table[0] < min_version) return 0;
     return table;
+}
+
+/* v8: publish TABLE (first word: its version) under HASH for other mods. Only while mods load;
+ * the name must be free (Core's services included). Dropped with the mod if its init fails. */
+int core_service_add(u32 hash, const void *table) {
+    if (!table || core_ctl[CTL_SEALED] || core_service(hash) || mod_service(hash)) return 0;
+    return sorted_register(core_service_stage, core_service_owner, RT_MAX_SERVICES, hash, 0u,
+                           (u32)(uintptr_t)table, 0u);
 }
 
 /* ======================= USB mod sync: ModFileOp CHECK (Phase 5) ======================= */

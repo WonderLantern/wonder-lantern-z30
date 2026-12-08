@@ -149,6 +149,8 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | `+0x40` | `lease_release` | v2：`void (*)(wl_lease_t *)` — 解锁 |
 | `+0x44` | `lease_free` | v2：`int (*)(wl_lease_t *)` — 立即把内存还给原厂图像池（记录保留，可再次 acquire） |
 | `+0x48` | `register_menu` | v3：`int (*)(const wl_menu_page_t *)` — 声明式设置页（`bit9=MENU`；构建无 Mods 页时为 `NULL` 且不置位） |
+| `+0x4C` | `hook_add` | v7：`int (*)(const wl_hook_t *, wl_hook_fn_t, void *ctx, uint32_t priority)` — 共享挂点（见 3.5.1） |
+| `+0x50` | `service_add` | v8：`int (*)(uint32_t name_hash, const void *table)` — Mod 发布服务（见 3.5.3） |
 
 **版本与大小校验规则（v1.1）**：Mod 按自己**要求的**版本校验表大小（`api->size >= wl_core_api_size_for(meta.min_core_api)`），而不是按编译所用 SDK 的 `sizeof(wl_core_api_t)`；访问比 `min_core_api` 新的字段前必须用 `WL_API_HAS(api, field)` 判断。这样用新 SDK 编译、只依赖 v1 的 Mod 仍可在 v1 Core 上加载。
 
@@ -227,9 +229,21 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 任何原厂 Thumb 代码位置都可以由多个客户端共享，不再为每个新需求加一条专用总线。
 - **声明**：Mod 用 `WL_HOOK(name, 地址, 8 或 10, 原厂字节...)` 声明挂点，在 `wl_mod_init` 里 `wl_hook_add(api, &name, fn, ctx, 优先级)` 加入；优先级或上 `WL_HOOK_AFTER` 表示在被替换的原厂指令执行**之后**调用。回调签名 `fn(uint32_t *regs, void *ctx)`，`regs[0..12]` 为 r0–r12、`regs[13]` 为 lr，可读可改，返回后按 `regs` 恢复。
 - **重放**：`tools/build_mod.py` 用 capstone 把被替换的原厂指令重定位为位置无关代码（`bl` → `blx r12`，`adr` / `ldr` 字面量 → `movw/movt`），写进 `wl_hook_t.replay`；窗口内有跳转、IT 块或其他 PC 用法时编译失败（该位置不能共享）。
-- **Core**：8 个槽位，每个槽位有前置 / 后置两个跳板。某地址的第一个客户端触发安装：重放代码拷进 Core 槽位（Mod 卸载不影响），挂点经 `apply_edits` 写成跳往前置跳板的跳转（核对原厂字节）。之后的客户端只加入链表，并且必须声明与槽位相同的长度和原厂字节。前置链 → 重放 → 后置链 → 回到原处。链表随其他总线一起在封存时发布，Mod 失败按 owner 回滚。
+- **Core**：16 个槽位（共最多 32 个客户端），每个槽位有前置 / 后置两个跳板。某地址的第一个客户端触发安装：重放代码拷进 Core 槽位（Mod 卸载不影响），挂点经 `apply_edits` 写成跳往前置跳板的跳转（核对原厂字节）。之后的客户端只加入链表，并且必须声明与槽位相同的长度和原厂字节。前置链 → 重放 → 后置链 → 回到原处。链表随其他总线一起在封存时发布，Mod 失败按 owner 回滚。
 - **`WL.PATCH` 内置功能**：`core_api.shared_hook(plan, 地址, 原厂字节, 函数, 优先级, 名称, after)` 把内置钩子登记为静态客户端（适配器从 `regs` 载入 r0–r11 再调用原有汇编钩子）。目前胶片颗粒的「写入 NEF」（前置，40）和画幅比例的 crs 裁切（后置，50）共享 `0x101B86B4`；肌肤柔化的人脸框锁存（前置，10）和 3D 追踪（前置，20）共享检测结果写入函数 `0x101944B0`；非 Core 构建仍用旧的独占写法。
 - API 表 v7 为 20 words / 80 字节（新增 `hook_add`）。
+
+### 3.5.2 Mod 里的汇编源文件
+
+`tools/build_mod.py` 除 C 外还接受 `.S` 文件，以及 `.py` 文件：其中 `mod_asm()` 返回 `{函数名: 汇编}`，每个函数生成一个 `.S`（`.thumb_func`、全局符号，局部标签互不冲突），由 gcc 汇编后与 C 一起链接。汇编用 `z30_extensions.assembly` 的写法，所以内置功能的 `cave_source()` 这类函数可以原样复用：原厂地址照旧写数字（`movw/movt`），Mod 自己的符号写名字（`constant('r0', 'g_state')`、`invoke('my_fn')`），生成字面量池载入，由三基址比对重定位。示例见 `tests/test_mod_sdk.py`（内置 3D 追踪的检测缓存代码编进 Mod 并运行）。
+
+### 3.5.3 v8 Mod 服务（`service_add`）
+
+Mod 之间的接口不再经过 Core：一个 Mod 在 `wl_mod_init` 里 `wl_service_add(api, "名字", &表)` 发布一张函数 / 数据表（第一个字是版本号，和 Core 服务的约定一样），其他 Mod 用现有的 `wl_get_service(api, "名字", 最低版本)` 取得。
+- **查找**：`get_service` 先查 Core 自己的服务（`wl.camera` / `wl.file` / `wl.draw` / `wl.stock`），再查 Mod 服务。Mod 服务直接从暂存表读，所以按 `MODS.LST` 顺序，后加载的 Mod 在自己的 `wl_mod_init` 里就能看到先加载的；封存之后所有 Mod 都能看到，暂存表不再变化。
+- **限制**：只能在加载期间（封存前）注册；名字已被占用（包括 Core 的名字）、表为空或满 16 个时返回 0。Mod 初始化失败，它注册的服务按 owner 回滚，和总线一样。
+- **命名**：建议用 Mod 自己的前缀（如 `fx.faces`）；`wl.` 留给 Core。
+- API 表 v8 为 21 words / 84 字节。
 
 ### 3.6 单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃的约束
 1. **不使用 `wl_camera.h` 的固定机身地址**：相机状态、文件读取与 OSD 绘制一律经 `get_service()` 获取（见 3.3；`wl_camera.h` 仅保留给 Z30 专用调试 Mod）。

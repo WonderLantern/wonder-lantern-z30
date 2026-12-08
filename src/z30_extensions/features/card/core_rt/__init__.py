@@ -32,7 +32,7 @@ EXPORTS = (
     'core_tick_dispatch', 'core_overlay_dispatch', 'core_ptp_dispatch',
     'core_ptp_mod_lookup', 'core_ptp_mod_file', 'core_ptp_mod_idle',
     'core_load_mods', 'core_init',
-    'core_jpeg_dispatch', 'core_pool_event', 'core_get_service', 'core_hook_add', 'core_hook_dispatch',
+    'core_jpeg_dispatch', 'core_pool_event', 'core_get_service', 'core_hook_add', 'core_hook_dispatch', 'core_service_add',
     'core_lease_create', 'core_lease_acquire', 'core_lease_release', 'core_lease_free',
     'core_lease_drop_owner', 'core_mod_check',
 )
