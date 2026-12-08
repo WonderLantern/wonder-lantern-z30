@@ -300,14 +300,24 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     cfg_lock_offset = cfg_buf_offset + config_store.BUF_BYTES
     allocation_size = cfg_lock_offset + 64
     cfg_paths = config_store.prepare(plan)
-    def register(key, module, rows, prefix=None, restore=(), value_slot=None, prepare=None, **options):
+    def register(key, module, rows, prefix=None, restore=(), value_slot=None, prepare=None, refresh_blocks=(),
+                 **options):
+        """What the page's <prefix>_labels writes in the global refresh: its root label and value,
+        plus every slot of REFRESH_BLOCKS (names in menu/slots.py BLOCKS) when it also rewrites its
+        own title / rows there. These go through check_refresh with the framework's own, so a block
+        in a shared pool or owned by another page fails the build; tests/test_menu_slot_pages.py
+        runs each _labels and checks it writes nothing else."""
         nonlocal allocation_size
         declare(module.PAGE_INDEX)
         page = prepare() if prepare else module.prepare(plan, f, text_resources, allocation_size, **options)
+        value_slot = value_slot or module.CURRENT_SLOT
         page.update(key=key, module=module, rows=rows, index=module.PAGE_INDEX, functions=prefix or key,
                     restore=restore, template=child_templates[module.PAGE_INDEX],
                     fd_offset=page.get('fd_offset', 4), root_slot=module.ROOT_SLOT,
-                    value_slot=value_slot or module.CURRENT_SLOT)
+                    value_slot=value_slot,
+                    refresh_slots=(module.ROOT_SLOT, value_slot) + tuple(
+                        slot for name in refresh_blocks
+                        for slot in range(BLOCKS[name][0], BLOCKS[name][0] + BLOCKS[name][1])))
         allocation_size = page['allocation_size']
         pages.append(page)
         return page
@@ -340,6 +350,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         else:
             from ..video import bitrate_ui as bu
         video = register('bitrate', bu, getattr(bu, 'ROWS', 4 if wireless or lut_sd else 3), restore=('bitrate_restore',),
+                         refresh_blocks=('video',),
                          **(dict(cube_text=lut_cube_text, size=lut_size) if lut_sd else {}))
         video['default'] = video.get('default', 2)
     if grain and aspect:
@@ -349,30 +360,31 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         f['grain_crd'] = plan.alloc(bytes(CRD_HOOK_BYTES))
     if aspect:
         from ..aspect import ui as au
-        register('aspect', au, 7, restore=('aspect_restore', 'aspect_sync'), trace=aspect_trace,
+        register('aspect', au, 7, restore=('aspect_restore', 'aspect_sync'), refresh_blocks=('aspect',), trace=aspect_trace,
                  border=aspect_border, border_diagnostic=aspect_border_diagnostic, border_lease=aspect_border_lease,
                  mask=aspect_mask, mask_trial=aspect_mask_trial)
     if zebra:
         from ..photo import zebra_ui as zu
-        register('zebra', zu, 2, restore=('zebra_restore',))
+        register('zebra', zu, 2, restore=('zebra_restore',), refresh_blocks=('zebra',))
     if fnkey:
         # Experimental: which Fn button carries "Highlight display" (photo/fn_zebra.py). The
         # choice lives in the stock f2 lists; this page only holds the state and WL-FNKEY.CFG,
         # so it is in no category and no menu row opens it.
         from ..photo import fn_zebra as fk
-        register('fnkey', fk, fk.ROWS, restore=('fnkey_restore',))
+        register('fnkey', fk, fk.ROWS, restore=('fnkey_restore',), refresh_blocks=('fnkey', 'fnkey2', 'fnkey3'))
     if portrait:
         from ..portrait import menu as pm
-        register('portrait', pm, pm.ROWS, restore=('portrait_restore',))
+        register('portrait', pm, pm.ROWS, restore=('portrait_restore',), refresh_blocks=('portrait',))
     if stamp:
         from ..photo import date_stamp_ui as su
-        register('stamp', su, su.ROWS, restore=('stamp_restore',))
+        register('stamp', su, su.ROWS, restore=('stamp_restore',), refresh_blocks=('stamp',))
     if grain:
         from ..photo import film_grain_ui as gr
-        register('grain', gr, gr.ROWS, restore=('grain_restore',))
+        register('grain', gr, gr.ROWS, restore=('grain_restore',), refresh_blocks=('grain',))
     if plut:
         from ..photo import photo_lut_ui as pl
-        register('plut', pl, pl.ROWS, restore=('plut_restore',))
+        register('plut', pl, pl.ROWS, restore=('plut_restore',),
+                 refresh_blocks=('plut', 'plut_st', 'plut_name', 'plut_rows'))
     if soft:
         from ..photo import soft_focus_ui as sf
         register('soft', sf, sf.ROWS, restore=('soft_restore',))
@@ -381,18 +393,18 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('skin', sk, sk.ROWS, restore=('skin_restore',))
     if nef:
         from ..nef import ui as nu
-        register('nef', nu, 3, restore=('nef_restore',))
+        register('nef', nu, 3, restore=('nef_restore',), refresh_blocks=('nef',))
     if gyro:
         from ..gyro import ui as gu
-        register('gyro', gu, gu.ROWS, restore=('gyro_restore',))
+        register('gyro', gu, gu.ROWS, restore=('gyro_restore',), refresh_blocks=('gyro',))
     if trk3d:
         # A direct row in the stock photo shooting menu, and a row of the focus category.
         from ..tracking3d import ui as fu
-        register('trk3d', fu, fu.ROWS, restore=('trk3d_restore',))
+        register('trk3d', fu, fu.ROWS, restore=('trk3d_restore',), refresh_blocks=('trk3d',))
     if afcol:
         # Also a direct photo-menu row and a row of the focus category.
         from ..photo import af_frame_colour_ui as au_col
-        register('afcol', au_col, au_col.ROWS, restore=('afcol_restore',))
+        register('afcol', au_col, au_col.ROWS, restore=('afcol_restore',), refresh_blocks=('afcol',))
     if aftrk:
         # AF-C tracking: a direct photo-menu row and a row of the focus category.
         from ..photo import af_tracker_ui as at
@@ -490,6 +502,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         if status:
             refresh['status'] += [slot for row in status['system'] if row not in STATUS_SHARED_ROWS
                                   for slot in (STATUS_LABEL_SLOTS[row], STATUS_VALUE_SLOTS[row])]
+    for page in pages:      # what each page's _labels declares it writes (register refresh_slots)
+        refresh.setdefault(page['key'], []).extend(slot for slot in page['refresh_slots'] if slot != EMPTY_SLOT)
     check_refresh(refresh)
     codes = shutter_sound.code(plan, f, parts, anchor_table) if sound else {}
     codes.update(config_store.code(f, cfg_paths, cfg_buf_offset, cfg_lock_offset))
@@ -819,6 +833,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         'text_slots': {str(index): dict(title=title, label=label, value=value)
                        for index, _, label, value, title, _ in page_specs},
         'entry_slot': ENTRY_SLOT, 'root_label_slots': group['labels'] if grouped else {},
+        # Each page's global-refresh writer and the slots it declares (register refresh_slots).
+        'refresh_slots': {page['key']: dict(labels=hex(f[page['functions'] + '_labels'] | 1),
+                                            slots=sorted(set(page['refresh_slots']) - {EMPTY_SLOT}))
+                          for page in pages},
         'native_rows': {menu['name']: dict(object=hex(menu['object']), first_row=menu['first_row'],
                                            rows=[dict(key=key, row=menu['first_row']+i, control_id=menu['ids'][i],
                                                       label_slot=by_key[key]['root_slot'], page_index=by_key[key]['index'],

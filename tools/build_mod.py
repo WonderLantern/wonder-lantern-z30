@@ -2,9 +2,17 @@
 
 Usage:
     python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
+    python tools/build_mod.py --check mods/demo/demo.c            # META, edits, compatibility
+    python tools/build_mod.py --check output/mods/DEMO.PAT --kit build/kit
+
+--check prints the mod's META and the stock bytes it edits, and checks it against the
+Core this program builds (API version, capabilities and which build options they need)
+and, with --kit, against that kit: its Core (EG209020.json), the edits of its WL.PATCH and
+of the mods its MODS.LST loads. Exit code 1 when a problem is found.
 """
 import argparse
 import glob
+import json
 import os
 import shutil
 import struct
@@ -246,29 +254,119 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
     return patch, blob, report
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('sources', nargs='+', type=Path, help='C source file(s) of the mod')
-    parser.add_argument('-o', '--out', type=Path, required=True, help='Output .PAT file path')
+# Core capability bits (wl_sdk.h WL_CORE_FLAG_*) and what a card build needs to offer them.
+CAPS = {
+    1 << 0: ('CFG', 'the WL.CFG store of the menu framework (card builds with the Extensions menu)'),
+    1 << 1: ('TICK_BUS', None), 1 << 3: ('PTP_EXT', None), 1 << 5: ('JPEG_PRE', None),
+    1 << 6: ('LEASE', None), 1 << 7: ('SERVICES', None),
+    1 << 2: ('OVERLAY', 'the ready banner (on unless the build turns it off)'),
+    1 << 8: ('DRAW', 'the ready banner (on unless the build turns it off)'),
+    1 << 9: ('MENU', 'the menu framework (Extensions > Mods)'),
+}
+
+
+def cap_names(bits):
+    names = [CAPS[bit][0] for bit in sorted(CAPS) if bits & bit]
+    unknown = bits & ~sum(CAPS)
+    return names + ([f'unknown {unknown:#x}'] if unknown else [])
+
+
+def load_any(sources, **options):
+    """(CardPatch, blob, file name) from C sources or one .PAT file."""
+    sources = [Path(s) for s in sources]
+    if len(sources) == 1 and sources[0].suffix.lower() == '.pat':
+        blob = sources[0].read_bytes()
+        return card.parse(blob), blob, sources[0].name.upper()
+    patch, blob, _ = compile_mod(sources, **options)
+    from z30_extensions import mod_set
+    return patch, blob, mod_set.short_name(sources[0].stem)
+
+
+def check(patch, blob, file_name, kit=None):
+    """(lines to print, problems) for one mod; KIT: a built kit folder to check it against."""
+    from z30_extensions import mod_set, restore_check
+    from z30_extensions.features.card import core_api
+    meta, lines, problems = patch.meta, [], []
+    if meta is None:
+        return [f'{file_name}: no META'], [f'{file_name} has no WL_MOD_META (not built with tools/build_mod.py)']
+    lines += [f'{file_name}: {meta.name or "(no name)"} v{meta.version >> 8}.{meta.version & 0xFF}',
+              f'  mod_id        {meta.mod_id}',
+              f'  author        {meta.author or "-"}',
+              f'  min_core_api  {meta.min_core_api}',
+              f'  priority      {meta.priority}',
+              f'  required_caps {meta.required_caps:#x} ({", ".join(cap_names(meta.required_caps)) or "none"})',
+              f'  size          {len(patch.tail)} B tail, {len(patch.relocs)} relocations, {len(blob)} B file',
+              f'  edits         {len(patch.edits)}']
+    for e in patch.edits:
+        lines.append(f'    {e.address:#010x} {len(e.expected):2} B  stock {e.expected.hex()}  {e.name}'.rstrip())
+    if patch.resident_id:
+        problems.append(f'built for one resident loader ({patch.resident_id:#010x}); mods must be universal')
+    if meta.min_core_api > core_api.API_VERSION:
+        problems.append(f'needs Core API v{meta.min_core_api}; this program builds v{core_api.API_VERSION}')
+    unknown = meta.required_caps & ~sum(CAPS)
+    if unknown:
+        problems.append(f'requires capabilities no Core offers: {unknown:#x}')
+    needs = sorted({CAPS[bit][1] for bit in CAPS if meta.required_caps & bit and CAPS[bit][1]})
+    lines += [f'  needs a build with {need}' for need in needs]
+    if kit is not None:
+        kit = Path(kit)
+        report = json.loads((kit / card.REPORT_NAME).read_text(encoding='utf-8'))
+        core = report.get('card_patch', {}).get('core_api')
+        if core is None:
+            problems.append(f'{kit / card.REPORT_NAME} records no Core API: the kit has no Core, or was built '
+                            'before Core was recorded there (rebuild it with --core-api or --mod)')
+        else:
+            lines.append(f'  kit           Core API v{core["api_version"]}, caps {core["flags"]:#x} '
+                         f'({", ".join(cap_names(core["flags"]))})')
+            this = mod_set.ModFile(file_name, blob, meta, 'checked')
+            others = [mod_set.ModFile(name, data, card.parse(data).meta, 'kit')
+                      for name, data in restore_check.kit_mods(kit) if name != file_name]
+            edits = card.parse((kit / card.PATCH_PATH).read_bytes()).edits
+            try:
+                mod_set.check([this] + others, core, edits)
+            except ValueError as error:
+                problems += str(error).split('; ')
+            lines.append(f'  checked with  WL.PATCH ({len(edits)} edits) and {len(others)} other mod(s) of MODS.LST')
+    return lines, problems
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('sources', nargs='+', type=Path, help='C source file(s) of the mod (--check: or one .PAT)')
+    parser.add_argument('-o', '--out', type=Path, help='Output .PAT file path (required unless --check)')
     parser.add_argument('-I', '--include', action='append', default=[], help='Extra include directory')
     parser.add_argument('--toolchain', type=Path, default=None, help='Path to arm-none-eabi bin directory')
     parser.add_argument('--resident-id', type=lambda s: int(s, 0), default=0,
                         help='Target resident ID (default 0 = universal v2.4+)')
-    args = parser.parse_args()
-
-    _, blob, report = compile_mod(
-        args.sources,
-        extra_includes=args.include,
-        resident_id=args.resident_id,
-        toolchain_dir=args.toolchain,
-    )
+    parser.add_argument('--check', action='store_true', help='show META and edits and check compatibility')
+    parser.add_argument('--kit', type=Path, help='with --check: a built kit folder to check the mod against')
+    args = parser.parse_args(argv)
+    if not args.check and not args.out:
+        parser.error('--out is required unless --check')
+    if args.kit and not args.check:
+        parser.error('--kit needs --check')
+    options = dict(extra_includes=args.include, resident_id=args.resident_id, toolchain_dir=args.toolchain)
+    try:
+        if args.check:
+            patch, blob, file_name = load_any(args.sources, **options)
+            lines, problems = check(patch, blob, file_name, args.kit)
+            print('\n'.join(lines))
+            print('\n'.join(f'PROBLEM: {p}' for p in problems) if problems else 'OK')
+            if args.out:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_bytes(blob)
+            return 1 if problems else 0
+        _, blob, report = compile_mod(args.sources, **options)
+    except (ValueError, OSError, RuntimeError) as error:
+        parser.exit(2, f'build_mod: {error}\n')
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(blob)
     print(
         f"Built {args.out}: {report['mod_id']} v{report['version']} "
         f"(tail={report['tail_bytes']} B, relocs={report['relocs']}, pat={report['pat_bytes']} B)"
     )
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

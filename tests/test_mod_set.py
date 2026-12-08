@@ -289,6 +289,30 @@ class WriteKitTests(unittest.TestCase):
             results = restore_check.check_folder(tmp, _stock())
             self.assertTrue(all(r.ok for r in results), [r.problems for r in results])
 
+            # O6: the kit records its Core, and build_mod --check checks a mod against it.
+            import json
+            recorded = json.loads((Path(tmp) / card.REPORT_NAME).read_text(encoding='utf-8'))['card_patch']['core_api']
+            self.assertEqual(recorded['api_version'], core_api.API_VERSION)
+            self.assertFalse(recorded['flags'] & core_api.FLAG_OVERLAY)          # ready_banner=False
+            self.assertTrue(recorded['flags'] & core_api.FLAG_MENU)
+            heavy = mod_set.load('heavy_example')
+            lines, problems = build_mod.check(card.parse(heavy.blob), heavy.blob, heavy.name, tmp)
+            self.assertEqual(problems, [])
+            self.assertIn('checked with  WL.PATCH', lines[-1])
+            m900 = mod_set.load('m900')     # the same mod again under another file name
+            self.assertEqual(build_mod.check(card.parse(m900.blob), m900.blob, 'M900B.PAT', tmp)[1],
+                             ['The same mod is listed twice: wl.m900'])
+            with tempfile.TemporaryDirectory() as src:
+                c = Path(src) / 'needs_ovl.c'
+                c.write_text('#include "wl_sdk.h"\nWL_MOD_META(.mod_id = "wl.t.ovl", '
+                             '.required_caps = WL_CORE_FLAG_OVERLAY);\n'
+                             'int wl_mod_init(const wl_core_api_t *api) { (void)api; return 1; }\n', encoding='utf-8')
+                patch, blob, name = build_mod.load_any([c])
+            lines, problems = build_mod.check(patch, blob, name, tmp)
+            self.assertIn('  needs a build with the ready banner (on unless the build turns it off)', lines)
+            self.assertEqual(len(problems), 1)
+            self.assertIn('NEEDS_OV.PAT needs capabilities 0x4 this build lacks', problems[0])
+
 
 def _stock():
     from z30_extensions.container import extract_eg

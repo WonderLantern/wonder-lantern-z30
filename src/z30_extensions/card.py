@@ -895,6 +895,10 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         report['container_sha256'] = CONTAINER_SHA256
         if card_report:
             report['card_patch'] = dict(presets=presets, menu_tab=menu_tab, **card_report['card'])
+            core = card_report['features'].get('core_api')
+            if core:    # what mods can rely on (tools/build_mod.py --check --kit)
+                report['card_patch']['core_api'] = dict(api_version=core['api_version'], flags=core['flags'],
+                                                        max_mods=core['max_mods'])
         with meta.open(text_mode, encoding='utf-8', newline='\n') as f:
             f.write(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
         with eg.open(bin_mode) as f:

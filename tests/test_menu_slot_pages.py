@@ -24,6 +24,7 @@ except ImportError:  # pragma: no cover
     UC_HOOK_CODE = None
 
 POOLED = {slot for pool in SHARED_POOLS.values() for slot in pool['slots']}
+from z30_extensions.features.menu.layout import EMPTY_SLOT as EMPTY  # noqa: E402
 PAGE_OPEN = 0x1045F732          # stock: show a page (modelled: nothing)
 PAGE_FOCUS = 0x1045D54C         # stock: set list focus row (modelled: nothing)
 FILE_OPEN = 0x102C89C4          # stock file call of the lens / LUT readers (modelled: no file)
@@ -110,6 +111,20 @@ class PageTextTests(unittest.TestCase):
         written = self.run_logged(fx, self.fn['labels'])
         self.assertGreater(len(written), 100)
         self.assertFalse(written & POOLED, sorted(written & POOLED))
+
+    def test_each_page_refresh_writes_only_its_declared_slots(self):
+        # O6: every page's _labels (run by the global refresh) stays inside its refresh_slots,
+        # so the build-time check_refresh sees everything the refresh writes.
+        declared = self.report['features']['menu_framework']['refresh_slots']
+        self.assertGreater(len(declared), 15)
+        undeclared = {}
+        for key, entry in declared.items():
+            fx = self.fixture()
+            extra = self.run_logged(fx, int(entry['labels'], 16) & ~1) - {EMPTY} - set(entry['slots'])
+            if extra:
+                undeclared[key] = sorted(extra)
+        self.maxDiff = None
+        self.assertEqual(undeclared, {})
 
     def test_only_the_status_page_draw_writes_its_info_rows(self):
         from z30_extensions.features.menu.framework import STATUS_LABEL_SLOTS, STATUS_VALUE_SLOTS, STATUS_SHARED_ROWS
