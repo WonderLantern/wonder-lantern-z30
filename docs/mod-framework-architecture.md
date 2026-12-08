@@ -222,6 +222,15 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 
 **开机开销**：每个名字一次哈希比较，每个挂点十几字节比较和一次停核写入；与从 SD 卡读取 `.PAT` 相比可以忽略。
 
+### 3.5.1 v7 共享挂点（`hook_add`）
+
+任何原厂 Thumb 代码位置都可以由多个客户端共享，不再为每个新需求加一条专用总线。
+- **声明**：Mod 用 `WL_HOOK(name, 地址, 8 或 10, 原厂字节...)` 声明挂点，在 `wl_mod_init` 里 `wl_hook_add(api, &name, fn, ctx, 优先级)` 加入；优先级或上 `WL_HOOK_AFTER` 表示在被替换的原厂指令执行**之后**调用。回调签名 `fn(uint32_t *regs, void *ctx)`，`regs[0..12]` 为 r0–r12、`regs[13]` 为 lr，可读可改，返回后按 `regs` 恢复。
+- **重放**：`tools/build_mod.py` 用 capstone 把被替换的原厂指令重定位为位置无关代码（`bl` → `blx r12`，`adr` / `ldr` 字面量 → `movw/movt`），写进 `wl_hook_t.replay`；窗口内有跳转、IT 块或其他 PC 用法时编译失败（该位置不能共享）。
+- **Core**：8 个槽位，每个槽位有前置 / 后置两个跳板。某地址的第一个客户端触发安装：重放代码拷进 Core 槽位（Mod 卸载不影响），挂点经 `apply_edits` 写成跳往前置跳板的跳转（核对原厂字节）。之后的客户端只加入链表，并且必须声明与槽位相同的长度和原厂字节。前置链 → 重放 → 后置链 → 回到原处。链表随其他总线一起在封存时发布，Mod 失败按 owner 回滚。
+- **`WL.PATCH` 内置功能**：`core_api.shared_hook(plan, 地址, 原厂字节, 函数, 优先级, 名称, after)` 把内置钩子登记为静态客户端（适配器从 `regs` 载入 r0–r11 再调用原有汇编钩子）。目前胶片颗粒的「写入 NEF」（前置，40）和画幅比例的 crs 裁切（后置，50）共享 `0x101B86B4`；非 Core 构建仍用旧的独占写法。
+- API 表 v7 为 20 words / 80 字节（新增 `hook_add`）。
+
 ### 3.6 单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃的约束
 1. **不使用 `wl_camera.h` 的固定机身地址**：相机状态、文件读取与 OSD 绘制一律经 `get_service()` 获取（见 3.3；`wl_camera.h` 仅保留给 Z30 专用调试 Mod）。
 2. **原厂代码与数据按名字引用**（`WL_IMPORT` / `WL_MOD_SITE_*`，见 3.5）；静态 `WL_MOD_EDIT_*` 写的是固定地址，只用于单机型调试 Mod。

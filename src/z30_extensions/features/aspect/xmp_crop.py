@@ -57,6 +57,22 @@ def install(plan, functions, codes, sizes, profiles):
     table = plan.alloc(struct.pack('<6I', *pointers))
     sizes['aspect_xmp_crop'] = 192
     functions['aspect_xmp_crop'] = plan.alloc(bytes(192))
+    crop = f'''{n(functions['aspect_get'])}cmp r0,#0;beq out;ldr r5,[r0];subs r5,#1;cmp r5,#5;bhi out;
+        {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,#2;bne out;
+        ldr r0,[r7,#8];cmp r0,#0;bne out;
+        ldr r0,[r7,#4];{c('r1',length+1)}cmp r0,r1;bls out;
+        {c('r1',table)}ldr r1,[r1,r5,lsl #2];mov r0,r7;{n(APPEND)}'''
+    from ..card.core_api import owns_gates, shared_hook
+    if owns_gates(plan):
+        # Core API v7: an after-client of the shared hook at the closer (r7 = the crd writer),
+        # so film grain (a before-client, built-in or mod) can add its crd elements too.
+        codes['aspect_xmp_crop'] = f'push {{r4-r7,lr}};{crop}out:pop {{r4-r7,pc}};'
+        shared_hook(plan, CLOSE_SITE, bytes.fromhex(CLOSE_EXPECTED), functions['aspect_xmp_crop'], 50,
+                    'aspect crop', after=True)
+        return dict(version=2, site=hex(CLOSE_SITE), shared_hook='after, priority 50', writer='0x101b862e',
+                    append=hex(APPEND), namespace=CRS, text_bytes=length,
+                    crops={p['name']: [round(v, 6) for v in crop_box(p)] for p in profiles},
+                    camera_verified=False)
     # r7 = stock crd text buffer, r4/r6 live in the stock continuation.
     # With film-grain, its crd elements go in first, before the stock closer (keeps r4-r11).
     grain = n(functions['grain_crd']) if 'grain_crd' in functions else ''

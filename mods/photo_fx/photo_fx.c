@@ -10,6 +10,7 @@
  *   Soft focus level  CHOICE  Low / Mid / Strong
  *   Film grain        CHOICE  Off / FUJI400 / HP5
  *   Grain strength    CHOICE  1 .. 6
+ *   Write to NEF      SWITCH  Lightroom grain settings in each NEF (FUJI400 / HP5)
  *
  * Bus order is the built-ins': skin softening and soft focus at priority 20 (before the
  * photo LUT, 30), film grain at 40 (after the LUT, before the date stamp, 50). Settings
@@ -20,8 +21,11 @@
  * built-in latches them in the stock face-detection writer, which 3d-tracking also owns;
  * this mod latches them from the tick bus every 50 ms instead (no stock site).
  *
- * Not in this version: Write to NEF (film grain's Lightroom XMP settings; the NEF XMP
- * site belongs to aspect-profiles). The mod must not run next to the same built-ins in
+ * Write to NEF (as the built-in, Wonder Lantern Z5 A48/A49): the stock writer of each NEF's
+ * XMP crd: block closes it at 0x101B86B4 (r7 = writer {cursor, bytes left, overflow}); a
+ * Core API v7 shared hook there adds GrainAmount / GrainSize / GrainFrequency before the
+ * closer, through the stock element writer. Aspect profiles' crop is an after-client of
+ * the same site, so both work. The mod must not run next to the same built-ins in
  * WL.PATCH: the kit build refuses that combination.
  *
  * Z30 C 1.20 only: the pixel code reads the capture context and calls stock functions.
@@ -31,7 +35,7 @@
 WL_MOD_META(
     .mod_id = "wl.photo_fx",
     .version = WL_VER(1, 0),
-    .min_core_api = 6,
+    .min_core_api = 7,
     .required_caps = WL_CORE_FLAG_MENU | WL_CORE_FLAG_JPEG_PRE,
     .name = "Photo effects",
     .author = "Wonder Lantern"
@@ -198,6 +202,26 @@ static void latch_faces(void *ctx) {
     g_skin[SKIN_LATCH_CNT] = n;
 }
 
+/* ---- Write to NEF: Lightroom grain in the XMP crd: block (Core API v7 shared hook) ---- */
+
+#define CRD_ELEMENT 0x101B86DFu                 /* (writer, name, "%u", value): <crd:name>value</crd:name> */
+#define CRD_ROOM 160u                           /* the three elements take 113 bytes */
+WL_HOOK(g_crd_close, 0x101B86B4u, 8, 0xd3, 0xa1, 0x38, 0x46, 0x00, 0xf0, 0x08, 0xf8);
+static uint32_t g_nef;
+
+static void crd_grain(uint32_t *regs, void *ctx) {
+    (void)ctx;
+    uint32_t style = g_grain[GRAIN_STYLE], *writer = (uint32_t *)regs[7];
+    if (!g_nef || style < 1u || style > 2u || !writer || writer[2] || writer[1] < CRD_ROOM) return;
+    uint32_t strength = (g_grain[GRAIN_STRENGTH] + 2u) % GRAIN_STRENGTHS + 1u;   /* the payload's code */
+    uint32_t amount = style == 1u ? 8u * (strength + 1u) : (28u * (strength + 1u) + 1u) / 3u;
+    void (*element)(uint32_t *, const char *, const char *, uint32_t) =
+        (void (*)(uint32_t *, const char *, const char *, uint32_t))CRD_ELEMENT;
+    element(writer, "GrainAmount", "%u", amount);
+    element(writer, "GrainSize", "%u", style == 1u ? 40u : 33u);
+    element(writer, "GrainFrequency", "%u", 65u);
+}
+
 /* ---- pre-JPEG bus -------------------------------------------------------------- */
 
 static int make_call(fx_call_t *c, const wl_jpeg_frame_t *f, uint32_t *state) {
@@ -225,12 +249,12 @@ static void after_lut(const wl_jpeg_frame_t *f, void *ctx) {
 
 /* ---- settings and menu ------------------------------------------------------- */
 
-enum { ID_SKIN = 1, ID_SOFT = 2, ID_SOFT_LEVEL = 3, ID_GRAIN = 4, ID_GRAIN_STRENGTH = 5 };
-enum { V_SKIN, V_SOFT, V_SOFT_LEVEL, V_GRAIN, V_GRAIN_STRENGTH, V_COUNT };
+enum { ID_SKIN = 1, ID_SOFT = 2, ID_SOFT_LEVEL = 3, ID_GRAIN = 4, ID_GRAIN_STRENGTH = 5, ID_NEF = 6 };
+enum { V_SKIN, V_SOFT, V_SOFT_LEVEL, V_GRAIN, V_GRAIN_STRENGTH, V_NEF, V_COUNT };
 
 static const wl_core_api_t *g_api;
 static uint32_t g_values[V_COUNT];
-static const uint8_t g_limits[V_COUNT] = { 3, 2, 2, 2, 5 };
+static const uint8_t g_limits[V_COUNT] = { 3, 2, 2, 2, 5, 1 };
 
 #define OFF WL_TEXT("Off", "关闭", "關閉")
 static const char *const g_levels4[] = {
@@ -251,6 +275,7 @@ static const wl_menu_item_t g_items[] = {
     {WL_MENU_CHOICE, 3, ID_SOFT_LEVEL, WL_TEXT("Soft focus level", "柔焦强度", "柔焦強度"), g_levels3},
     {WL_MENU_CHOICE, 3, ID_GRAIN, WL_TEXT("Film grain", "胶片颗粒", "膠片顆粒"), g_grains},
     {WL_MENU_CHOICE, 6, ID_GRAIN_STRENGTH, WL_TEXT("Grain strength", "颗粒强度", "顆粒強度"), g_strengths},
+    {WL_MENU_SWITCH, 0, ID_NEF, WL_TEXT("Write to NEF", "写入 NEF", "寫入 NEF"), NULL},
 };
 
 /* Menu values into the payloads' state words. */
@@ -260,6 +285,7 @@ static void apply(void) {
     g_soft[SOFT_STYLE] = g_values[V_SOFT];
     g_grain[GRAIN_STRENGTH] = (g_values[V_GRAIN_STRENGTH] + 4u) % GRAIN_STRENGTHS;
     g_grain[GRAIN_STYLE] = g_values[V_GRAIN];
+    g_nef = g_values[V_NEF];
 }
 
 static void defaults(void) {
@@ -268,12 +294,12 @@ static void defaults(void) {
     g_values[V_GRAIN_STRENGTH] = 2;         /* 3, the built-in's default */
 }
 
-/* WL.CFG record: {magic, skin | soft << 8 | soft level << 16, grain | strength << 8, 0}. */
+/* WL.CFG record: {magic, skin | soft << 8 | soft level << 16, grain | strength << 8 | NEF << 16, 0}. */
 static void save(void) {
     uint32_t rec[4] = {
         CFG_MAGIC,
         g_values[V_SKIN] | g_values[V_SOFT] << 8 | g_values[V_SOFT_LEVEL] << 16,
-        g_values[V_GRAIN] | g_values[V_GRAIN_STRENGTH] << 8,
+        g_values[V_GRAIN] | g_values[V_GRAIN_STRENGTH] << 8 | g_values[V_NEF] << 16,
         0,
     };
     wl_cfg_write(g_api, CFG_TAG, rec);
@@ -287,6 +313,7 @@ static void load(void) {
     v[V_SOFT_LEVEL] = rec[1] >> 16 & 0xFFu;
     v[V_GRAIN] = rec[2] & 0xFFu;
     v[V_GRAIN_STRENGTH] = rec[2] >> 8 & 0xFFu;
+    v[V_NEF] = rec[2] >> 16 & 0xFFu;
     for (uint32_t i = 0; i < V_COUNT; ++i) {
         if (v[i] > g_limits[i]) return;
     }
@@ -295,12 +322,12 @@ static void load(void) {
 
 static uint32_t menu_get(uint16_t id, void *ctx) {
     (void)ctx;
-    return id >= ID_SKIN && id <= ID_GRAIN_STRENGTH ? g_values[id - ID_SKIN] : 0u;
+    return id >= ID_SKIN && id <= ID_NEF ? g_values[id - ID_SKIN] : 0u;
 }
 
 static int menu_set(uint16_t id, uint32_t value, void *ctx) {
     (void)ctx;
-    if (id < ID_SKIN || id > ID_GRAIN_STRENGTH || value > g_limits[id - ID_SKIN]) return 0;
+    if (id < ID_SKIN || id > ID_NEF || value > g_limits[id - ID_SKIN]) return 0;
     g_values[id - ID_SKIN] = value;
     apply();
     save();
@@ -319,7 +346,8 @@ int wl_mod_init(const wl_core_api_t *api) {
     apply();
     grain_data();
     if (!wl_register_jpeg_pre(api, WL_JPEG_PRIO_SOFT_FOCUS, before_lut, 0) ||
-        !wl_register_jpeg_pre(api, WL_JPEG_PRIO_FILM_GRAIN, after_lut, 0)) {
+        !wl_register_jpeg_pre(api, WL_JPEG_PRIO_FILM_GRAIN, after_lut, 0) ||
+        !wl_hook_add(api, &g_crd_close, crd_grain, 0, 40u)) {
         return 0;
     }
     /* Without a tick bus skin softening still reads the AF table at the encode. */

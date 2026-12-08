@@ -118,7 +118,7 @@ class BuildModCheckTests(unittest.TestCase):
         newer = card.ModMeta(**{**patch.meta.__dict__, 'min_core_api': 9, 'required_caps': 1 << 20})
         patch.meta = newer
         _, problems = build_mod.check(patch, menu.blob, 'MENU_EXA.PAT')
-        self.assertEqual(problems, ['needs Core API v9; this program builds v6',
+        self.assertEqual(problems, ['needs Core API v9; this program builds v7',
                                     'requires capabilities no Core offers: 0x100000'])
 
     def test_out_is_required_without_check(self):

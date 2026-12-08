@@ -137,10 +137,16 @@ def add_crd(plan, control, get):
     names = {key: plan.alloc(text.encode('ascii') + b'\0') for key, text in
              (('amount', 'GrainAmount'), ('size', 'GrainSize'), ('frequency', 'GrainFrequency'))}
     fmt = plan.alloc(b'%u\0')
-    shared = plan.features['menu_framework']['functions'].get('grain_crd')
+    from ..card.core_api import owns_gates, shared_hook
+    core = owns_gates(plan)
+    shared = None if core else plan.features['menu_framework']['functions'].get('grain_crd')
     hook = int(shared, 16) & ~1 if shared else plan.alloc(bytes(CRD_HOOK_BYTES))
     plan.put(hook, assemble(_crd_hook(get, control['state_offset'], amounts, names, fmt), hook, CRD_HOOK_BYTES))
-    if shared:
+    if core:
+        # Core API v7: a before-client of the shared hook at the closer (aspect crop runs after).
+        shared_hook(plan, CRD_SITE, CRD_EXPECTED, hook, 40, 'film grain NEF')
+        gate = 'Core shared hook (before, priority 40)'
+    elif shared:
         # aspect-profiles owns the site (xmp_crop.py) and calls this hook before the stock closer.
         gate = 'shared with aspect-profiles (grain first, then the closer and the crs: crop)'
     else:

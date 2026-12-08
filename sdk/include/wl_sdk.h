@@ -38,7 +38,7 @@ typedef struct wl_sym_table {
 
 /* Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. */
 #define WL_CORE_API_MAGIC       0x50414C57u /* "WLAP" */
-#define WL_CORE_API_VERSION     6u
+#define WL_CORE_API_VERSION     7u
 #define WL_DEBUG_STATE_CORE_OFF 0x64u       /* offset in debug_ptp 104-byte state block */
 
 #define WL_CORE_FLAG_CFG        (1u << 0)
@@ -63,6 +63,42 @@ typedef struct wl_sym_table {
 #define WL_CORE_API_V4_SIZE 76u   /* v4 adds no field: register_menu takes up to 16 items */
 #define WL_CORE_API_V5_SIZE 76u   /* v5 adds no field: the "wl.stock" service (named addresses) */
 #define WL_CORE_API_V6_SIZE 76u   /* v6 adds no field: WL_TEXT menu strings, OK-then-dial CHOICE */
+#define WL_CORE_API_V7_SIZE 80u   /* v7 adds hook_add (shared hooks on stock code) */
+
+/*
+ * Shared hooks (Core API v7). A hook runs FN before the stock instructions at SITE; any
+ * number of mods (and WL.PATCH built-ins) can hook the same site, in priority order (lower
+ * first). The first client of a site makes Core replace its LENGTH stock bytes with a jump
+ * to a Core trampoline, which saves {r0-r12, lr}, calls the chain, restores the registers
+ * (as the callbacks left them in REGS) and runs the displaced instructions (the replay,
+ * made by tools/build_mod.py from EXPECTED; at most 56 bytes), then the after-chain, before
+ * going on at SITE + LENGTH.
+ *
+ *   regs[0..12] = r0..r12, regs[13] = lr; the hooked code's sp is (uint32_t)&regs[14].
+ *
+ * Declare a site with WL_HOOK(name, site, length, expected bytes...) and join it in
+ * wl_mod_init() with wl_hook_add(api, &name, fn, ctx, priority). PRIORITY | WL_HOOK_AFTER
+ * runs FN after the displaced instructions instead (regs as they left them; lr is the
+ * hooked code's lr). LENGTH is 8 for a
+ * 4-aligned site, else 10; the window must hold whole instructions with no branch.
+ */
+#define WL_HOOK_MAGIC 0x4B484C57u     /* "WLHK" */
+#define WL_HOOK_REPLAY 64u
+#define WL_HOOK_AFTER 0x80000000u     /* priority flag: run after the displaced instructions */
+typedef void (*wl_hook_fn_t)(uint32_t *regs, void *ctx);
+typedef struct wl_hook {
+    uint32_t magic;                   /* WL_HOOK_MAGIC */
+    uint32_t site;                    /* stock address (Thumb code, even) */
+    uint16_t length;                  /* bytes replaced: 8 or 10 */
+    uint16_t replay_length;           /* filled by tools/build_mod.py */
+    uint8_t expected[12];             /* the stock bytes */
+    uint8_t replay[WL_HOOK_REPLAY];   /* filled by tools/build_mod.py */
+} wl_hook_t;
+_Static_assert(sizeof(wl_hook_t) == 88, "wl_hook_t must be 88 bytes");
+
+#define WL_HOOK(name, site_addr, len, ...)                                     \
+    static const wl_hook_t name __attribute__((used, section(".wl_hooks"), aligned(4))) = { \
+        WL_HOOK_MAGIC, (uint32_t)(site_addr), (uint16_t)(len), 0u, { __VA_ARGS__ }, { 0 } }
 
 typedef void (*wl_tick_fn_t)(void *ctx);
 typedef void (*wl_overlay_fn_t)(void *ctx);
@@ -151,9 +187,11 @@ typedef struct wl_core_api {
     int (*lease_free)(wl_lease_t *lease);        /* give the memory back now (record stays) */
     /* ---- v3 (api_version >= 3, size >= WL_CORE_API_V3_SIZE) ---- */
     int (*register_menu)(const wl_menu_page_t *page);   /* one page per mod, during wl_mod_init */
+    /* ---- v7 (api_version >= 7, size >= WL_CORE_API_V7_SIZE) ---- */
+    int (*hook_add)(const wl_hook_t *hook, wl_hook_fn_t fn, void *ctx, uint32_t priority);
 } wl_core_api_t;
 
-_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V5_SIZE, "wl_core_api_t must be 76 bytes");
+_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V7_SIZE, "wl_core_api_t must be 80 bytes");
 
 /*
  * Minimum table size a Core advertising `version` must publish, or 0 if this SDK
@@ -176,6 +214,8 @@ static inline uint32_t wl_core_api_size_for(uint32_t version) {
         return WL_CORE_API_V5_SIZE;
     case 6u:
         return WL_CORE_API_V6_SIZE;
+    case 7u:
+        return WL_CORE_API_V7_SIZE;
     default:
         return 0u;
     }

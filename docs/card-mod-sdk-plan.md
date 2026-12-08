@@ -143,7 +143,9 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [ ] 真机验证：JPEG 总线顺序与像素/Cache、租约在模式切换时的回收、`wl.file` 读入图像池内存、`wl.draw` 坐标与颜色字节序（目前仅 Unicorn 覆盖）。
 - [x] `mods/photo_fx`（`PHOTO_FX.PAT`，「照片效果」，Core API v6）：肌肤柔化、柔焦、胶片颗粒合并为一个 Mod，像素代码直接编译内置功能的 `modules/skin_soften`、`modules/soft_focus`、`modules/film_grain`；肌肤柔化和柔焦挂 JPEG 总线优先级 20（照片 LUT 之前），胶片颗粒挂 40；颗粒数据表在 `wl_mod_init` 里按 `host.film_grain` 算出；人脸框由 50 ms tick 锁存（不占 `0x101944B0`）；5 项设置用三语 `CHOICE`，存 `WL.CFG` 标签 `WLFX`。`mod_set.check` 拒绝与内置的同名功能一起打包（`BUILTIN_TWINS`）。Unicorn 测试覆盖加载、数据表逐字节一致、总线顺序。
 - [ ] 真机验证：`docs/device-test-checklist.md` 第 10 节。
-- [ ] 后续：胶片颗粒「写入 NEF」（`0x101B86B4` 由画幅比例占用，需要共享挂点机制）。
+- [x] `CORE_API` v7（80 字节）：通用共享挂点 `hook_add` / `WL_HOOK`（前置与后置回调、构建时重定位原厂指令、Core 8 槽位），内置画幅比例裁切与胶片颗粒「写入 NEF」改为同一挂点的客户端；`photo_fx` 1.0 起带「写入 NEF」（`min_core_api = 7`）。Unicorn 测试覆盖 Mod + 内置混合链的顺序、寄存器修改、重放、原厂字节不符被拒、Mod 自己安装槽位。
+- [ ] 真机验证：NEF 的 XMP 同时带颗粒参数与画幅裁切（第 10 节 10.9）。
+- [ ] 后续：3D 追踪的人脸检测挂点（`0x101944B0`）改为共享挂点后，肌肤柔化可回到检测时锁存。
 - [x] 修复：`sdk/linker/wl_mod.ld` 让 `.bss` 进入 `.PAT` 文件（此前只有 `.bss` 的 Mod 变量落在加载块之外）。
 
 ### Phase 4：声明式菜单注册 + 相机内 Mod 管理页

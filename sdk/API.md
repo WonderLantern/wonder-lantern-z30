@@ -52,7 +52,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | Macro | Value | Notes |
 | --- | --- | --- |
 | `WL_CORE_API_MAGIC` | `0x50414C57u` | Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. "WLAP" |
-| `WL_CORE_API_VERSION` | `6u` |  |
+| `WL_CORE_API_VERSION` | `7u` |  |
 | `WL_DEBUG_STATE_CORE_OFF` | `0x64u` | offset in debug_ptp 104-byte state block |
 
 | Macro | Value | Notes |
@@ -80,6 +80,32 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | `WL_CORE_API_V4_SIZE` | `76u` | v4 adds no field: register_menu takes up to 16 items |
 | `WL_CORE_API_V5_SIZE` | `76u` | v5 adds no field: the "wl.stock" service (named addresses) |
 | `WL_CORE_API_V6_SIZE` | `76u` | v6 adds no field: WL_TEXT menu strings, OK-then-dial CHOICE |
+| `WL_CORE_API_V7_SIZE` | `80u` | v7 adds hook_add (shared hooks on stock code) |
+
+| Macro | Value | Notes |
+| --- | --- | --- |
+| `WL_HOOK_MAGIC` | `0x4B484C57u` | Shared hooks (Core API v7). A hook runs FN before the stock instructions at SITE; any number of mods (and WL.PATCH built-ins) can hook the same site, in priority order (lower first). The first client of a site makes Core replace its LENGTH stock bytes with a jump to a Core trampoline, which saves {r0-r12, lr}, calls the chain, restores the registers (as the callbacks left them in REGS) and runs the displaced instructions (the replay, made by tools/build_mod.py from EXPECTED; at most 56 bytes), then the after-chain, before going on at SITE + LENGTH.    regs[0..12] = r0..r12, regs[13] = lr; the hooked code's sp is (uint32_t)&regs[14].  Declare a site with WL_HOOK(name, site, length, expected bytes...) and join it in wl_mod_init() with wl_hook_add(api, &name, fn, ctx, priority). PRIORITY \| WL_HOOK_AFTER runs FN after the displaced instructions instead (regs as they left them; lr is the hooked code's lr). LENGTH is 8 for a 4-aligned site, else 10; the window must hold whole instructions with no branch. "WLHK" |
+| `WL_HOOK_REPLAY` | `64u` |  |
+| `WL_HOOK_AFTER` | `0x80000000u` | priority flag: run after the displaced instructions |
+
+```c
+typedef void (*wl_hook_fn_t)(uint32_t *regs, void *ctx);
+```
+
+### `wl_hook_t`
+
+| Field | Notes |
+| --- | --- |
+| `uint32_t magic` | WL_HOOK_MAGIC |
+| `uint32_t site` | stock address (Thumb code, even) |
+| `uint16_t length` | bytes replaced: 8 or 10 |
+| `uint16_t replay_length` | filled by tools/build_mod.py |
+| `uint8_t expected[12]` | the stock bytes |
+| `uint8_t replay[WL_HOOK_REPLAY]` | filled by tools/build_mod.py |
+
+| Macro | Value | Notes |
+| --- | --- | --- |
+| `WL_HOOK(name, site_addr, len, ...)` | `(multi-line macro)` |  |
 
 ```c
 typedef void (*wl_tick_fn_t)(void *ctx);
@@ -182,6 +208,7 @@ Called (stock teardown context, must not block) after Core reclaimed the memory.
 | `void (*lease_release)(wl_lease_t *lease)` | unlock after acquire |
 | `int (*lease_free)(wl_lease_t *lease)` | give the memory back now (record stays) |
 | `int (*register_menu)(const wl_menu_page_t *page)` | ---- v3 (api_version >= 3, size >= WL_CORE_API_V3_SIZE) ---- one page per mod, during wl_mod_init |
+| `int (*hook_add)(const wl_hook_t *hook, wl_hook_fn_t fn, void *ctx, uint32_t priority)` | ---- v7 (api_version >= 7, size >= WL_CORE_API_V7_SIZE) ---- |
 
 ```c
 static inline uint32_t wl_core_api_size_for(uint32_t version);
@@ -353,6 +380,11 @@ static inline int wl_ptp_register(const wl_core_api_t *api, uint32_t opcode, wl_
 ```
 
 ---- v2 helpers: all return 0 / NULL on a Core without the feature ----
+
+```c
+static inline int wl_hook_add(const wl_core_api_t *api, const wl_hook_t *hook, wl_hook_fn_t fn, void *ctx, uint32_t priority);
+```
+v7: chain FN on a WL_HOOK site (see wl_sdk.h). 0: no v7 Core, sealed, site taken, no slot.
 
 ```c
 static inline int wl_register_jpeg_pre(const wl_core_api_t *api, uint32_t priority, wl_jpeg_pre_fn_t fn, void *ctx);

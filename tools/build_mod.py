@@ -132,6 +132,39 @@ def attach_undo(tail, edits, where='mod'):
     return bytes(out), len(edits)
 
 
+HOOK_MAGIC = struct.pack('<I', 0x4B484C57)      # "WLHK" (wl_sdk.h WL_HOOK_MAGIC)
+HOOK = struct.Struct('<4sIHH12s64s')             # wl_hook_t, 88 bytes
+
+
+def fill_hooks(bins, where='mod'):
+    """Write the replay of every WL_HOOK into each link's flat image (the same bytes in all:
+    the replay only holds absolute stock addresses). [(site, length)] of the hooks."""
+    from z30_extensions import thumb_reloc
+    images = list(bins.values())
+    first = images[0]
+    found = []
+    for at in range(0, len(first) - HOOK.size + 1, 4):
+        if first[at:at + 4] != HOOK_MAGIC:
+            continue
+        _, site, length, replay_length, expected, _ = HOOK.unpack_from(first, at)
+        if replay_length or not 8 <= length <= 12 or site & 1:
+            continue
+        try:
+            replay = thumb_reloc.replay_bytes(site, expected[:length])
+        except ValueError as error:
+            raise ValueError(f'{where}: WL_HOOK at {site:#x}: {error}') from None
+        found.append((at, site, length, replay))
+    for base, image in bins.items():
+        image = bytearray(image)
+        for at, site, length, replay in found:
+            if image[at:at + 12] != first[at:at + 12]:
+                raise ValueError(f'{where}: WL_HOOK at {site:#x} differs between links')
+            struct.pack_into('<H', image, at + 10, len(replay))
+            image[at + 24:at + 24 + len(replay)] = replay
+        bins[base] = bytes(image)
+    return [(site, length) for _, site, length, _ in found]
+
+
 def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, toolchain_dir=None):
     """Compile C source file(s) with the Z30 Mod SDK into (CardPatch, packed_bytes, report)."""
     gcc, objcopy = find_toolchain(toolchain_dir)
@@ -189,6 +222,9 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
         raise ValueError('Missing WL_MOD_META(...) declaration (.wl_meta section is empty)')
     meta = card.parse_meta(meta_bytes)
 
+    hooks = fill_hooks(bins, where=meta.mod_id or 'mod')
+    if hooks and meta.min_core_api < 7:
+        raise ValueError(f'{meta.mod_id}: WL_HOOK needs .min_core_api = 7')
     first, second, third = (bins[b] for b in bases)
     delta = card.CHECK_BASES[0] - card.LINK_BASE
     moved = card.CHECK_BASES[1] - card.LINK_BASE
@@ -265,6 +301,7 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
         pat_bytes=len(blob),
         universal=(resident_id == 0),
         texts=[list(t) for t in texts],
+        hooks=[dict(site=hex(site), length=length) for site, length in hooks],
     )
     return patch, blob, report
 

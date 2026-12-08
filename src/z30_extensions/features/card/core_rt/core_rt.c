@@ -39,6 +39,11 @@ extern volatile u32 core_ptp_owner[];
 extern volatile u32 core_jpeg_live[];       /* count, {priority, fn, ctx, kind} * n */
 extern volatile u32 core_jpeg_stage[];
 extern volatile u32 core_jpeg_owner[];
+extern volatile u32 core_hook_live[];       /* count, {priority, fn, ctx, slot} * n (v7 shared hooks) */
+extern volatile u32 core_hook_stage[];
+extern volatile u32 core_hook_owner[];
+extern volatile u32 core_hook_slots[];      /* per slot: site, length, continue, stock[12], replay[RT_HOOK_REPLAY] */
+extern const u32 core_hook_tramp[];         /* per slot: Thumb addresses of its before / after trampolines */
 extern const volatile u32 core_pool_listeners[];   /* count, fn(pool_idx) * n */
 extern const u32 core_stock_table[];        /* count, then wl_stock_entry_t * count (profile exports) */
 
@@ -179,6 +184,7 @@ void core_drop_owner(u32 owner) {
     bus_drop(core_overlay_stage, core_overlay_owner, 4u, owner);
     bus_drop(core_ptp_stage, core_ptp_owner, 3u, owner);
     bus_drop(core_jpeg_stage, core_jpeg_owner, 4u, owner);
+    bus_drop(core_hook_stage, core_hook_owner, 4u, owner);
     core_lease_drop_owner(owner);
 }
 
@@ -187,6 +193,7 @@ void core_seal(void) {
     bus_publish(core_overlay_stage, core_overlay_live, 4u);
     bus_publish(core_ptp_stage, core_ptp_live, 3u);
     bus_publish(core_jpeg_stage, core_jpeg_live, 4u);
+    bus_publish(core_hook_stage, core_hook_live, 4u);
     core_ctl[CTL_OWNER] = 0u;
     core_ctl[CTL_SEALED] = 1u;
     core_api_table[11u] |= WL_CORE_STATUS_SEALED;
@@ -354,7 +361,10 @@ static void core_prime_body(const wl_loader_info_t *info, const char *path) {
     info->pool_free(block);
 }
 
+static const wl_loader_info_t *g_info;
+
 void core_load_mods(const wl_loader_info_t *info) {
+    g_info = info;
     u32 obj[12];
     if (file_open_raw(obj, g_booting_path, 0u)) {
         FN(RT_CLOSE, u32 (*)(void *))(obj);
@@ -603,6 +613,97 @@ void core_jpeg_dispatch(void *args, void *capture, u32 site) {
         ((wl_jpeg_pre_fn_t)(uintptr_t)fn)(&frame, (void *)(uintptr_t)ctx);
         frame_rows(&frame, RT_CACHE_CLEAN);
     }
+}
+
+/* ============================ shared hooks (v7) ============================ */
+
+#define SLOT_WORDS (6u + RT_HOOK_REPLAY / 4u)
+#define SLOT_REPLAY 6u                     /* word index of the replay in a slot */
+#define HOOK_AFTER 0x100u                  /* chain code: slot | HOOK_AFTER for after-clients */
+
+/* Called by a slot trampoline with the saved {r0-r12, lr} of the hooked code; SLOT is the slot,
+ * | HOOK_AFTER after the displaced instructions ran. */
+void core_hook_dispatch(u32 *regs, u32 slot) {
+    u32 n = core_hook_live[0];
+    for (u32 i = 0; i < n; ++i) {
+        const volatile u32 *e = &core_hook_live[1u + i * 4u];
+        if (e[3] == slot) {
+            ((wl_hook_fn_t)(uintptr_t)e[1])(regs, (void *)(uintptr_t)e[2]);
+        }
+    }
+}
+
+/* One resident apply_edits() record: write NEW over SIZE bytes at ADDRESS that hold OLD. */
+static int put_code(u32 address, const u8 *old, const u8 *new_bytes, u32 size) {
+    u32 rec[2u + 2u * RT_HOOK_REPLAY / 4u];
+    u8 *b = (u8 *)&rec[2];
+    if (!g_info || !g_info->apply_edits || size > RT_HOOK_REPLAY) return 0;
+    rec[0] = address;
+    rec[1] = size;                      /* u16 size, u16 relocs = 0 */
+    for (u32 i = 0; i < size; ++i) {
+        b[i] = old[i];
+        b[size + i] = new_bytes[i];
+    }
+    return g_info->apply_edits(rec, 1u, 0u) == 0;
+}
+
+/* Thumb-2 jump to TARGET in LEN bytes at SITE (as assembly.jump), NOPs after it. */
+static int jump_bytes(u8 *out, u32 site, u32 target, u32 len) {
+    u32 n = (site & 2u) ? 6u : 4u;
+    if ((site & 1u) || len < n + 4u || ((len - n - 4u) & 1u)) return 0;
+    out[0] = 0xDFu; out[1] = 0xF8u; out[2] = (site & 2u) ? 0x04u : 0x00u; out[3] = 0xF0u;
+    if (n == 6u) { out[4] = 0x00u; out[5] = 0xBFu; }
+    for (u32 i = 0; i < 4u; ++i) out[n + i] = (u8)((target | 1u) >> (8u * i));
+    for (u32 i = n + 4u; i < len; i += 2u) { out[i] = 0x00u; out[i + 1u] = 0xBFu; }
+    return 1;
+}
+
+/* Chain FN before (or with WL_HOOK_AFTER in PRIORITY, after) the stock code at H->site. The first client of a site installs its slot:
+ * the replay goes to Core's slot, the site gets a jump to the slot's trampoline (both through
+ * apply_edits, which checks the stock bytes). Later clients only join the chain. */
+int core_hook_add(const wl_hook_t *h, wl_hook_fn_t fn, void *ctx, u32 priority) {
+    if (!h || !fn || core_ctl[CTL_SEALED] || h->magic != WL_HOOK_MAGIC || h->length < 8u ||
+        h->length > sizeof(h->expected) || !h->replay_length || h->replay_length > RT_HOOK_REPLAY) {
+        return 0;
+    }
+    u32 slot = RT_HOOK_SLOTS, free_slot = RT_HOOK_SLOTS;
+    for (u32 i = 0; i < RT_HOOK_SLOTS; ++i) {
+        volatile u32 *s = &core_hook_slots[i * SLOT_WORDS];
+        if (s[0] == h->site) { slot = i; break; }
+        if (!s[0] && free_slot == RT_HOOK_SLOTS) free_slot = i;
+    }
+    if (slot < RT_HOOK_SLOTS) {
+        const volatile u8 *stock = (const volatile u8 *)&core_hook_slots[slot * SLOT_WORDS + 3u];
+        if (core_hook_slots[slot * SLOT_WORDS + 1u] != h->length) return 0;
+        for (u32 i = 0; i < h->length; ++i) {
+            if (stock[i] != h->expected[i]) return 0;
+        }
+    } else {
+        if (free_slot == RT_HOOK_SLOTS) return 0;
+        volatile u32 *s = &core_hook_slots[free_slot * SLOT_WORDS];
+        /* Replay, then ldr.w pc,[pc,#0] to the slot's after-trampoline (the replay is 4-aligned). */
+        u8 code[RT_HOOK_REPLAY], jump[16];
+        u32 size = h->replay_length + 8u, after = core_hook_tramp[free_slot * 2u + 1u];
+        if ((h->replay_length & 3u) || size > RT_HOOK_REPLAY) return 0;
+        for (u32 i = 0; i < h->replay_length; ++i) code[i] = h->replay[i];
+        code[h->replay_length] = 0xDFu; code[h->replay_length + 1u] = 0xF8u;
+        code[h->replay_length + 2u] = 0x00u; code[h->replay_length + 3u] = 0xF0u;
+        for (u32 i = 0; i < 4u; ++i) code[h->replay_length + 4u + i] = (u8)((after | 1u) >> (8u * i));
+        s[2] = (h->site + h->length) | 1u;
+        if (!jump_bytes(jump, h->site, core_hook_tramp[free_slot * 2u], h->length)) return 0;
+        /* The slot is Core RAM nothing has run yet: plain stores, cleaned to memory; the site's
+         * apply_edits below invalidates the instruction cache before the jump can be taken. */
+        for (u32 i = 0; i < size; ++i) ((volatile u8 *)&s[SLOT_REPLAY])[i] = code[i];
+        FN(RT_CACHE_CLEAN, cache_fn_t)((void *)&s[SLOT_REPLAY], size);
+        if (!put_code(h->site, h->expected, jump, h->length)) return 0;
+        for (u32 i = 0; i < h->length; ++i) ((volatile u8 *)&s[3])[i] = h->expected[i];
+        s[1] = h->length;
+        s[0] = h->site;
+        slot = free_slot;
+    }
+    u32 code = slot | ((priority & WL_HOOK_AFTER) ? HOOK_AFTER : 0u);
+    return sorted_register(core_hook_stage, core_hook_owner, RT_MAX_HOOK_CBS, code, priority & ~WL_HOOK_AFTER,
+                           (u32)(uintptr_t)fn, (u32)(uintptr_t)ctx);
 }
 
 /* ============================ image-pool leases ============================ */

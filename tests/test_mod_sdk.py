@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 try:
     from unicorn import Uc, UC_HOOK_CODE  # noqa: F401
     from unicorn.arm_const import (
-        UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP,
+        UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R7,
     )
     import keystone  # noqa: F401
 except ImportError:
@@ -244,7 +244,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         log = cam.files[WL_LOG]
         lines = log.split(b'\r\n')
         self.assertTrue(lines[0].startswith(b'WL.PATCH S=01 B='))
-        self.assertEqual(lines[1], b'CORE A=06 N=02 L=03 X=02')
+        self.assertEqual(lines[1], b'CORE A=07 N=02 L=03 X=02')
         self.assertTrue(lines[2].startswith(b'MOD MODA.PAT S=01 B='))
         self.assertTrue(lines[3].startswith(b'MOD MISSING.PAT S=02 B=00000000'))
         self.assertTrue(lines[4].startswith(b'MOD MODB.PAT S=01 B='))
@@ -550,7 +550,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # Requires a Core API version newer than this Core: rejected without touching anything.
         v2_src = r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 7);
+        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 8);
         int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100044u = 1u; return 1; }
         """
         caps_patch, caps_blob, caps_report = self._compile_src(caps_src, 'caps')
@@ -976,7 +976,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(texts['Soft'], ('柔和', '柔和'))           # "" reuses Simplified
         _, old_blob, _ = self._compile_src(r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 7, .name = "Old API");
+        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 8, .name = "Old API");
         int wl_mod_init(const wl_core_api_t *api) { (void)api; return 1; }
         """, 'oldapi')
         _, bad_blob, _ = self._compile_src(r"""
@@ -1016,7 +1016,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         cam, rep, at, _ = self._boot_v2('m900', files)
         api_ptr = self._api_ptr(cam)
         words = struct.unpack('<19I', cam.read_mem(api_ptr, 76))
-        self.assertEqual(words[1:3], (6, 76))
+        self.assertEqual(words[1:3], (7, 80))
         self.assertTrue(words[10] & core_api.FLAG_MENU)
         self.assertEqual(words[9], 2)                       # MENU + BADMENU
         self.assertEqual(words[18], int(rep['runtime']['functions']['core_menu_register'], 16)
@@ -1403,7 +1403,8 @@ class ModSdkEndToEndTests(unittest.TestCase):
                          ['photo_fx.c', 'fx_film_grain.c', 'fx_skin_soften.c', 'fx_soft_focus.c'])
         _, blob, report = build_mod.compile_mod(sources)
         self.assertEqual((report['min_core_api'], report['required_caps']),
-                         (6, core_api.FLAG_MENU | core_api.FLAG_JPEG_PRE))
+                         (7, core_api.FLAG_MENU | core_api.FLAG_JPEG_PRE))
+        self.assertEqual(report['hooks'], [dict(site='0x101b86b4', length=8)])
         texts = {en: (hans, hant) for en, hans, hant in report['texts']}
         self.assertEqual(texts['Film grain'], ('胶片颗粒', '膠片顆粒'))
         self.assertEqual(texts['Soft focus'], ('柔焦', '柔焦'))
@@ -1425,6 +1426,76 @@ class ModSdkEndToEndTests(unittest.TestCase):
         count = struct.unpack('<I', cam.read_mem(live, 4))[0]
         entries = [struct.unpack_from('<4I', cam.read_mem(live + 4 + 16 * i, 16)) for i in range(count)]
         self.assertEqual([(e[0], e[3]) for e in entries], [(20, 1), (40, 1)])
+        # Write to NEF: the mod installed the shared hook at the crd closer itself (no built-in
+        # there in this build); with grain off the chain adds nothing and the closer still runs.
+        from z30_extensions.features.photo import film_grain
+        from tests.test_card_loader import STACK
+        site = film_grain.CRD_SITE
+        patched = bytes(cam.read_mem(site + card.DRAM_ALIAS, 8))
+        self.assertNotEqual(patched, film_grain.CRD_EXPECTED)
+        cam.uc.mem_write(site, patched)
+        calls = []
+        self._stub(cam, film_grain.CRD_APPEND, lambda: calls.append((cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1))) or 0)
+        self._stub(cam, film_grain.CRD_ELEMENT, lambda: calls.append('element') or 0)
+        writer = 0xC5200000
+        cam.uc.mem_write(writer, struct.pack('<3I', 0xC5201000, 4000, 0))
+        cam.uc.reg_write(UC_ARM_REG_R7, writer)
+        cam.uc.reg_write(UC_ARM_REG_SP, STACK - 64)
+        cam.uc.emu_start(site | 1, film_grain.CRD_RESUME, count=200_000)
+        self.assertEqual(calls, [(writer, film_grain.CRD_CLOSE)])
+        self.assertEqual((cam.r(UC_ARM_REG_R7), cam.r(UC_ARM_REG_SP)), (writer, STACK - 64))
+
+    # ---- Core API v7: shared hooks ------------------------------------------------------
+
+    def test_v7_shared_hook_chains_mods_and_builtins_around_the_replayed_stock_code(self):
+        from z30_extensions.features.photo import film_grain
+        site = film_grain.CRD_SITE
+        _, blob, report = self._compile_src(r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.hook", .min_core_api = 7, .name = "Hook test");
+        #define LOG ((volatile uint32_t *)0xC5100100u)
+        WL_HOOK(crd_close, 0x101B86B4u, 8, 0xd3, 0xa1, 0x38, 0x46, 0x00, 0xf0, 0x08, 0xf8);
+        WL_HOOK(bad_bytes, 0x101B86B4u, 8, 0xd3, 0xa1, 0x38, 0x46, 0x00, 0xf0, 0x08, 0xf9);
+        static void put(uint32_t v) { uint32_t i = LOG[0]; LOG[1 + i] = v; LOG[0] = i + 1u; }
+        static void before(uint32_t *regs, void *ctx) { (void)ctx; put(0xB0000000u | regs[7]); regs[5] = 0x5555u; }
+        static void after(uint32_t *regs, void *ctx) { (void)ctx; put(0xA0000000u | regs[0]); put(regs[5]); }
+        int wl_mod_init(const wl_core_api_t *api) {
+            LOG[8] = (uint32_t)wl_hook_add(api, &bad_bytes, before, 0, 1);   /* not the slot's stock bytes */
+            return wl_hook_add(api, &crd_close, before, 0, 30) &&
+                   wl_hook_add(api, &crd_close, after, 0, WL_HOOK_AFTER | 60);
+        }
+        """, 'hooktest')
+        self.assertEqual(report['hooks'], [dict(site=hex(site), length=8)] * 2)
+        files = {'A:\\Z30\\MODS\\MODS.LST': b'HOOKTEST.PAT\n', 'A:\\Z30\\MODS\\HOOKTEST.PAT': blob}
+        cam, rep, at, _ = self._boot_v2('film-grain', files)
+        self.assertEqual(rep['hooks'], [dict(site=hex(site), slot=0)])
+        self.assertEqual(self._tail_bases(cam, rep)['HOOKTEST.PAT'][0], 1)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(api_ptr := self._api_ptr(cam), 12)[8:12])[0], 80)
+        self.assertNotEqual(struct.unpack('<I', cam.read_mem(api_ptr + 76, 4))[0], 0)
+        # The site holds a jump to Core's slot (written to the code's RAM alias; Unicorn maps both).
+        patched = cam.read_mem(site + card.DRAM_ALIAS, 8)
+        self.assertNotEqual(patched, bytes.fromhex(film_grain.CRD_EXPECTED.hex()))
+        cam.uc.mem_write(site, bytes(patched))
+
+        log = []
+        grain_hook = at(self.boot_report['features']['film_grain']['nef_crd']['hook'])
+        self._stub(cam, grain_hook, lambda: log.append(('grain', cam.r(UC_ARM_REG_R7))) or 0)
+        self._stub(cam, film_grain.CRD_APPEND, lambda: log.append(('append', cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1))) or 0x1234)
+        writer, ctx = 0xC5200000, 0xC5210000
+        cam.uc.mem_write(ctx, bytes(0x900))
+        from tests.test_card_loader import STACK
+        cam.uc.reg_write(UC_ARM_REG_R7, writer)
+        cam.uc.reg_write(UC_ARM_REG_R4, ctx)
+        cam.uc.reg_write(UC_ARM_REG_R5, 7)
+        cam.uc.reg_write(UC_ARM_REG_SP, STACK - 64)
+        cam.uc.emu_start(site | 1, film_grain.CRD_RESUME, count=200_000)
+        # Mod (30) and built-in grain (40) before the stock closer, the mod's after-client (60) after it.
+        self.assertEqual(log, [('grain', writer), ('append', writer, film_grain.CRD_CLOSE)])
+        out = struct.unpack('<5I', cam.read_mem(0xC5100100, 20))
+        self.assertEqual(out[:4], (3, 0xB0000000 | writer, 0xA0000000 | 0x1234, 0x5555))
+        self.assertEqual(struct.unpack('<I', cam.read_mem(0xC5100100 + 32, 4))[0], 0)   # bad_bytes refused
+        self.assertEqual((cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R5), cam.r(UC_ARM_REG_R7)), (0x1234, 0x5555, writer))
+        self.assertEqual(cam.r(UC_ARM_REG_SP), STACK - 64)
 
 
 if __name__ == '__main__':

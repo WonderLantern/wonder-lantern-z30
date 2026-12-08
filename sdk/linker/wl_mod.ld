@@ -29,6 +29,12 @@ SECTIONS
         . = ALIGN(4);
     }
 
+    /* WL_HOOK declarations (Core API v7); tools/build_mod.py fills each replay. */
+    .wl_hooks : ALIGN(4) {
+        KEEP(*(.wl_hooks))
+        . = ALIGN(4);
+    }
+
     .data : ALIGN(4) {
         *(.data .data.*)
         *(.bss .bss.* COMMON)

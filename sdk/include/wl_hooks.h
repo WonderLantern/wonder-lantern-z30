@@ -66,6 +66,15 @@ static inline int wl_ptp_register(const wl_core_api_t *api, uint32_t opcode, wl_
 
 /* ---- v2 helpers: all return 0 / NULL on a Core without the feature ---- */
 
+/* v7: chain FN on a WL_HOOK site (see wl_sdk.h). 0: no v7 Core, sealed, site taken, no slot. */
+static inline int wl_hook_add(const wl_core_api_t *api, const wl_hook_t *hook, wl_hook_fn_t fn, void *ctx,
+                              uint32_t priority) {
+    if (!WL_API_HAS(api, hook_add) || !api->hook_add) {
+        return 0;
+    }
+    return api->hook_add(hook, fn, ctx, priority);
+}
+
 static inline int wl_register_jpeg_pre(const wl_core_api_t *api, uint32_t priority, wl_jpeg_pre_fn_t fn, void *ctx) {
     if (!WL_API_HAS(api, register_jpeg_pre) || !api->register_jpeg_pre) {
         return 0;

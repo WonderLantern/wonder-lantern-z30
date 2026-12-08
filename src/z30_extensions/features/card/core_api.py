@@ -13,21 +13,23 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ...platform import profile as camera_profile
 from . import core_rt, debug_ptp, loader as cl
 
-API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 6, 76        # 'WLAP', v6 (19 words, as v3; v4 menus over 4 items, v5 wl.stock, v6 menu text in Chinese + value editing)
+API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 7, 80        # 'WLAP', v7 (20 words: v6 + hook_add)
 API_V1_SIZE, API_V2_SIZE = 48, 72
 
 FLAG_CFG, FLAG_TICK_BUS, FLAG_OVERLAY, FLAG_PTP_EXT = 1 << 0, 1 << 1, 1 << 2, 1 << 3
 FLAG_JPEG_PRE, FLAG_LEASE, FLAG_SERVICES, FLAG_DRAW, FLAG_MENU = 1 << 5, 1 << 6, 1 << 7, 1 << 8, 1 << 9
 STATUS_CRASH_SKIP, STATUS_SEALED = 1 << 0, 1 << 1
 
-MAX_TICK_CBS, MAX_OVERLAY_CBS, MAX_PTP_CBS, MAX_JPEG_CBS = 16, 16, 8, 16
+MAX_TICK_CBS, MAX_OVERLAY_CBS, MAX_PTP_CBS, MAX_JPEG_CBS, MAX_HOOK_CBS = 16, 16, 8, 16, 16
+HOOK_SLOTS, HOOK_REPLAY, HOOK_TRAMP_BYTES, HOOK_AFTER = 8, 64, 48, 0x100
+HOOK_SLOT_BYTES = 24 + HOOK_REPLAY      # site, length, continue | 1, stock[12], replay + jump to the after-trampoline
 MAX_LEASES, MAX_POOL_LISTENERS, MAX_MODS, MOD_LIST_BUF = 16, 4, 32, 2048
 TICK_STRIDE, OVERLAY_STRIDE, PTP_STRIDE, JPEG_STRIDE = 16, 16, 12, 16
 JPEG_KIND_RAW, JPEG_KIND_MOD = 0, 1
 JPEG_BUILTINS = (('skin_soften', 10), ('soft_focus', 20), ('photo_lut', 30), ('film_grain', 40),
                  ('date_stamp', 50))
 BUSES = (('tick', MAX_TICK_CBS, TICK_STRIDE), ('overlay', MAX_OVERLAY_CBS, OVERLAY_STRIDE),
-         ('ptp', MAX_PTP_CBS, PTP_STRIDE), ('jpeg', MAX_JPEG_CBS, JPEG_STRIDE))
+         ('ptp', MAX_PTP_CBS, PTP_STRIDE), ('jpeg', MAX_JPEG_CBS, JPEG_STRIDE), ('hook', MAX_HOOK_CBS, 16))
 
 # Stock addresses come from the build's CameraProfile (plan.profile, platform/profile.py).
 # The Z30 C 1.20 values under their old names, for Z30-only tools and tests:
@@ -51,6 +53,56 @@ RT_FUNCTIONS = ('register_tick', 'register_overlay', 'register_jpeg', 'ptp_regis
 SIZES = dict(tick_dispatch=8, overlay_dispatch=8, jpeg_gate=192, pool_empty_gate=64, pool_teardown_gate=64)
 
 
+def shared_hook(plan, site, expected, hook, priority, name, after=False):
+    """A WL.PATCH built-in on a shared hook site (Core API v7): HOOK is a Thumb function that
+    expects the hooked code's r0-r11 (it may call stock code; what it leaves in registers is
+    dropped). AFTER: run after the displaced stock instructions. Mods can join the same site
+    with WL_HOOK / wl_hook_add."""
+    plan.shared_hooks = list(getattr(plan, 'shared_hooks', ())) + [(site, bytes(expected), hook, priority, name, after)]
+
+
+def _adapter(hook):
+    """fn(regs, ctx) -> HOOK with the hooked code's r0-r11 (8-byte aligned stack)."""
+    return f'push {{r4-r11,lr}};sub sp,#12;ldm r0,{{r0-r11}};{n(hook)}add sp,#12;pop {{r4-r11,pc}};'
+
+
+def _install_hooks(plan, state, rt):
+    """Slot trampolines, and WL.PATCH's own shared hooks as static chain clients."""
+    from ... import thumb_reloc
+    tramps = state['hook_tramps']
+    call = lambda code: f'push.w {{r0-r12,lr}};mov r0,sp;{c("r1", code)}{n(rt["core_hook_dispatch"])}pop.w {{r0-r12,lr}};'
+    for slot in range(HOOK_SLOTS):
+        at = state['hook_slots'] + slot * HOOK_SLOT_BYTES
+        before, after = tramps[2 * slot], tramps[2 * slot + 1]
+        plan.put(before, assemble(call(slot) + f'.balign 4;ldr.w pc,[pc,#0];.word {(at + 24) | 1};',
+                                  before, HOOK_TRAMP_BYTES))
+        # Continue at the slot's stored address without touching a register.
+        plan.put(after, assemble(call(slot | HOOK_AFTER) + f'push {{r0,r1}};{c("r0", at + 8)}ldr r0,[r0];'
+                                 'str r0,[sp,#4];pop {r0,pc};', after, HOOK_TRAMP_BYTES))
+    plan.put(state['hook_tramp'], struct.pack(f'<{2 * HOOK_SLOTS}I', *(t | 1 for t in tramps)))
+    sites, entries = {}, []
+    for site, expected, hook, priority, name, after in sorted(getattr(plan, 'shared_hooks', ()), key=lambda h: h[3]):
+        if site not in sites:
+            if len(sites) == HOOK_SLOTS:
+                raise ValueError('Too many shared hook sites')
+            slot = sites[site] = len(sites)
+            if plan.image.read(site, len(expected)) != expected:
+                raise ValueError(f'{name}: unexpected stock bytes at {site:#x}')
+            at = state['hook_slots'] + slot * HOOK_SLOT_BYTES
+            replay = thumb_reloc.replay(site, expected, back=False)
+            replay += f'ldr.w pc,[pc,#0];.word {tramps[2 * slot + 1] | 1};'
+            plan.put(at, struct.pack('<3I12s', site, len(expected), (site + len(expected)) | 1, expected)
+                     + assemble(replay, at + 24, HOOK_REPLAY))
+            plan.edit(site, jump(site, tramps[2 * slot], len(expected)), f'Shared hook ({name})', expected)
+        adapter = plan.alloc(bytes(32))
+        plan.put(adapter, assemble(_adapter(hook), adapter, 32))
+        entries.append((priority, adapter | 1, 0, sites[site] | (HOOK_AFTER if after else 0)))
+    if len(entries) > MAX_HOOK_CBS:
+        raise ValueError('Too many shared hook clients')
+    plan.put(state['hook_stage'], struct.pack('<I', len(entries)) + b''.join(struct.pack('<4I', *e) for e in entries))
+    state['hooks_report'] = [dict(site=hex(site), slot=slot) for site, slot in sites.items()]
+
+
 def prepare(plan):
     """Reserve Core API tables and dispatch trampolines before imu_hook / ready_banner."""
     if not getattr(plan, 'card', False):
@@ -65,6 +117,8 @@ def prepare(plan):
         mods_ops=plan.alloc(bytes(4 * len(MODS_OPS))),
         stock_table=plan.alloc(stock_table(plan.profile)),
         menu_page=False,
+        hook_slots=plan.alloc(bytes(HOOK_SLOTS * HOOK_SLOT_BYTES)),
+        hook_tramp=plan.alloc(bytes(8 * HOOK_SLOTS)),
     )
     for name, maximum, stride in BUSES:
         state[f'{name}_state'] = plan.alloc(bytes(4 + maximum * stride))
@@ -72,6 +126,7 @@ def prepare(plan):
         state[f'{name}_owner'] = plan.alloc(bytes(4 * maximum))
     plan.alloc(bytes((-plan.address) % 4))
     f = state['functions'] = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
+    state['hook_tramps'] = [plan.alloc(bytes(HOOK_TRAMP_BYTES)) for _ in range(2 * HOOK_SLOTS)]
     plan.core_api = state
     plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [f['tick_dispatch']]
     plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [f['overlay_dispatch']]
@@ -148,7 +203,8 @@ def _runtime_defines(profile, has_overlay, has_menu=False):
         RT_LANG_HANS=d['language_hans'], RT_LANG_HANT=d['language_hant'],
         RT_HAS_MENU=int(bool(has_menu)), RT_MAX_MODS=MAX_MODS, RT_MOD_LIST_BUF=MOD_LIST_BUF, RT_MOD_BODY_MAX=cl.MAX_BODY,
         RT_MAX_TICK_CBS=MAX_TICK_CBS, RT_MAX_OVERLAY_CBS=MAX_OVERLAY_CBS,
-        RT_MAX_PTP_CBS=MAX_PTP_CBS, RT_MAX_JPEG_CBS=MAX_JPEG_CBS,
+        RT_MAX_PTP_CBS=MAX_PTP_CBS, RT_MAX_JPEG_CBS=MAX_JPEG_CBS, RT_MAX_HOOK_CBS=MAX_HOOK_CBS,
+        RT_HOOK_SLOTS=HOOK_SLOTS, RT_HOOK_REPLAY=HOOK_REPLAY,
         RT_BOOT_CLEAR_TICKS=BOOT_CLEAR_TICKS, RT_BOOT_CLEAR_OVERLAY_ROUNDS=BOOT_CLEAR_OVERLAY_ROUNDS,
         RT_BOOT_CLEAR_MAX_TICKS=BOOT_CLEAR_MAX_TICKS, RT_DEBUG_STATE_BYTES=debug_ptp.STATE_BYTES,
         RT_FILE_DELETE=nat['file_delete'], RT_FILE_RENAME=nat['file_rename'],
@@ -201,7 +257,8 @@ def finish(plan):
     symbols = dict(
         core_ctl=state['ctl'], core_boot_guard=state['boot_guard'], core_api_table=state['api_table'],
         core_registry=state['registry'], core_pool_listeners=state['pool_listeners'],
-        core_stock_table=state['stock_table'],
+        core_stock_table=state['stock_table'], core_hook_slots=state['hook_slots'],
+        core_hook_tramp=state['hook_tramp'],
     )
     for name, _, _ in BUSES:
         symbols[f'core_{name}_live'] = state[f'{name}_state']
@@ -212,13 +269,15 @@ def finish(plan):
     if has_menu:
         plan.put(state['mods_ops'], struct.pack(f'<{len(MODS_OPS)}I', *(rt[name] for name in MODS_OPS)))
 
+    _install_hooks(plan, state, rt)
+
     plan.put(state['api_table'], struct.pack(
-        '<19I',
+        '<20I',
         API_MAGIC, API_VERSION, API_SIZE, 0, cfg_read, cfg_write,
         rt['core_register_tick'], rt['core_register_overlay'], rt['core_ptp_register'],
         0, flags, 0, rt['core_register_jpeg'], rt['core_get_service'],
         rt['core_lease_create'], rt['core_lease_acquire'], rt['core_lease_release'],
-        rt['core_lease_free'], rt['core_menu_register'] if has_menu else 0,
+        rt['core_lease_free'], rt['core_menu_register'] if has_menu else 0, rt['core_hook_add'],
     ))
 
     p = plan.profile
@@ -261,7 +320,9 @@ def finish(plan):
         ptp_state=hex(state['ptp_state']),
         stages={name: hex(state[f'{name}_stage']) for name, _, _ in BUSES},
         jpeg_state=hex(state['jpeg_state']),
+        hook_state=hex(state['hook_state']),
         jpeg_builtins=[dict(feature=key, priority=priority, hook=hex(hook)) for priority, hook, key in builtins],
+        hooks=state['hooks_report'],
         pool_listeners=[hex(fn) for fn in listeners],
         runtime=dict(base=hex(rt_base), bytes=rt_bytes, functions={k: hex(v) for k, v in rt.items()},
                      max_leases=MAX_LEASES, menu=has_menu,
