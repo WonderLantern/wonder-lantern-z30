@@ -120,6 +120,16 @@ python -m unittest discover -s tests
 - Instruction-executing tests are skipped without Unicorn.
 - All tests must pass before you commit.
 
+One-command regression (modules in parallel, compared with the baseline `tests/regress_baseline.json`; exit status 1 on a new failure):
+
+```powershell
+python tools/regress.py --fast    # the fast set, under about a minute, after everyday changes
+python tools/regress.py           # everything, including the whole-firmware Unicorn modules, before committing
+python tools/regress.py -k imenu --times -v   # modules named *imenu*, with times and tracebacks
+```
+
+The slow modules are listed in `SLOW` in `tools/regress.py` (more than about 25 s each when run in parallel); re-measure with `--times` after big changes.
+
 ### QEMU checks
 
 Run them in WSL with `--image`/`--report` pointing at a build. The common ones:

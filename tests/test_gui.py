@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from z30_extensions import gui, sound_wav
+from z30_extensions.features.card import loader as card_loader
 from z30_extensions.cli import build_to_files
 
 
@@ -297,7 +298,8 @@ class GuiHelperTests(unittest.TestCase):
 
                 # Matching loader succeeds
                 (card_dir / card.LOG_PATH).write_text(
-                    'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A V=0203 R=12345678\r\n',
+                    'WL.PATCH S=01 B=C4100000 T=00001000 E=00000010 K=000A '
+                    f'V={card_loader.VERSION_CODE:04X} R=12345678\r\n',     # the loader this program builds
                     encoding='ascii')
                 self.assertEqual(api.inspect_card(str(card_dir), 'fw.bin')['status'], 'match')
                 fake_out = dict(kind='patch', folder=str(card_dir), files=[str(card_dir / card.PATCH_PATH)],

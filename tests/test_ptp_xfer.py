@@ -151,7 +151,7 @@ class PtpXferTests(unittest.TestCase):
         self.sent_data.clear()
         self._call_thumb(cam, rec_read[4], r1=self._make_req(cam, px.OP_READ, [0, 0, 10]))
         self.assertEqual(self.responses[-1], px.OK)
-        self._call_thumb(cam, rec_read[4], r1=self._make_req(cam, px.OP_READ, [0, 10, 64]))
+        self._call_thumb(cam, rec_read[4], r1=self._make_req(cam, px.OP_READ, [0, 10, 4096]))   # the rest (the loader rewrote WL.LOG)
         self.assertEqual(self.responses[-1], px.OK)
         self.assertEqual(b''.join(self.sent_data), files['A:\\Z30\\WL.LOG'])
 

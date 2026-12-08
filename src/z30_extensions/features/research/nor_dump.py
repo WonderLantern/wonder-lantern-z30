@@ -91,27 +91,7 @@ def add(plan, base=NOR_BASE, size=NOR_SIZE):
 
 def build_patch(source, resident, base=NOR_BASE, size=NOR_SIZE):
     """Build a standalone WL.PATCH containing nor_dump (= ptp_xfer + ReadTrace)."""
-    from ...plan import Plan
-    links = {}
-    for link_base in (card.LINK_BASE,) + card.CHECK_BASES:
-        p = Plan(source, tail_base=link_base, card=True)
-        add(p, base, size)
-        links[link_base] = p
-    first, second, third = (links[b] for b in (card.LINK_BASE,) + card.CHECK_BASES)
-    delta = card.CHECK_BASES[0] - card.LINK_BASE
-    moved = card.CHECK_BASES[1] - card.LINK_BASE
-    tail_relocs = card.find_relocs(first.tail, second.tail, delta, 'nor_dump')
-    edits = []
-    for e1, e2 in zip(first.edits, second.edits):
-        relocs = card.find_relocs(e1.replacement, e2.replacement, delta, e1.name)
-        edits.append(card.CardEdit(card.runtime_address(e1.offset, len(e1.expected)),
-                                   e1.expected, e1.replacement, relocs, e1.name))
-    if card.relocate(first.tail, tail_relocs, moved) != bytes(third.tail):
-        raise ValueError('nor_dump tail relocations do not reproduce the third link')
-    for edit, e3 in zip(edits, third.edits):
-        if card.relocate(edit.replacement, edit.relocs, moved) != e3.replacement:
-            raise ValueError(f'{edit.name}: relocations do not reproduce the third link')
-    return card.CardPatch(resident.identity, bytes(first.tail), tail_relocs, edits, [])
+    return card.link_standalone(source, resident, lambda p: add(p, base, size), 'nor_dump')[0]
 
 
 def boot_report(blob):

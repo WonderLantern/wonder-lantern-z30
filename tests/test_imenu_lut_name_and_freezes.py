@@ -45,17 +45,13 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
         core_cell = int(plut_ctrl['core_cell'], 16)
 
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-        tail_base = BASE + len(self.stock) - 2
-        tail_map = tail_base & ~0xFFF
-        tail_end = (BASE + len(img) + 0xFFF) & ~0xFFF
-        u.mem_map(tail_map, max(0x80000, tail_end - tail_map))
-        u.mem_write(tail_map, img[tail_map - BASE:])
+        # The whole image: since the language/font reclaim (4a959bd) features also live in
+        # reclaimed space inside the EG, not only in the tail after it.
+        image_end = (BASE + len(img) + 0x80000 + 0xFFF) & ~0xFFF
+        u.mem_map(BASE, image_end - BASE)
+        u.mem_write(BASE, img)
 
-        for page in (
-            0x10199000, 0x10219000, 0x103DD000, 0x103DF000, 0x103E0000, 0x103E4000,
-            0x1042B000, 0x1042E000, 0x10454000, 0x10465000, 0x104C0000, 0x104C1000,
-            0xC181F000, 0xC1829000, 0xC1832000, 0xC2019000, 0xC201A000,
-        ):
+        for page in (0xC181F000, 0xC1829000, 0xC1832000, 0xC2019000, 0xC201A000):
             u.mem_map(page, 0x1000)
 
         STATE_RAM = 0x90000000

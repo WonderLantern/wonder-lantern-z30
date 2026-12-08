@@ -80,8 +80,9 @@ class L1DumpTests(unittest.TestCase):
         # Every write must have been preceded by a cache clean of the same size
         self.assertEqual([sz for _, sz in cleaned],
                          [l1_dump.HEADER_BYTES, l1_dump.L1_BYTES, l1_dump.L2_REC_BYTES])
-        # Bounce buffer must have been freed
-        self.assertEqual(len(cam.freed), 1)
+        # Freed: the loader's transient body buffer and the dump's bounce buffer; the tail stays
+        self.assertEqual((len(cam.allocations), len(cam.freed)), (3, 2))
+        self.assertTrue(set(cam.freed) <= {a for a, _ in cam.allocations})
 
         parsed = l1_dump.parse_dump(dump_bytes)
         h = parsed['header']

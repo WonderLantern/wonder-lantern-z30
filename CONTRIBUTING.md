@@ -120,6 +120,16 @@ python -m unittest discover -s tests
 - 没装 Unicorn 时，执行指令的测试会跳过。
 - 提交前全部测试必须通过。
 
+一键回归（按模块并行，对比基线 `tests/regress_baseline.json`，有新失败时退出码为 1）：
+
+```powershell
+python tools/regress.py --fast    # 快速集，约 1 分钟内，日常改动后跑
+python tools/regress.py           # 全量（含整机 Unicorn 慢模块），提交前跑
+python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块，打印耗时与失败堆栈
+```
+
+慢模块列表在 `tools/regress.py` 的 `SLOW` 中（并行时单模块 > 约 25 秒），大改后用 `--times` 重新测量。
+
 ### QEMU 检查
 
 在 WSL 中运行，`--image`/`--report` 指向构建产物。常用的几个：

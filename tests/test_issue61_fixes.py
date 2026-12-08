@@ -197,12 +197,10 @@ class FullBuildAndEmulationTest(unittest.TestCase):
         fw_anchor = int(rep['features']['menu_framework']['state_anchor'], 16)
 
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-        tail_base = BASE + len(self.stock) - 2
-        tail_map = tail_base & ~0xFFF
-        tail_end = (BASE + len(img) + 0xFFF) & ~0xFFF
-        u.mem_map(tail_map, max(0x80000, tail_end - tail_map))
-        u.mem_write(tail_map, img[tail_map - BASE:])
-        for page in (0x10199000, 0x10477000, 0x1050A000, 0xC1808000, 0xC181F000, 0xC1829000, 0xC182D000, 0xC1832000):
+        # The whole image: features also live in space reclaimed inside the EG (4a959bd).
+        u.mem_map(BASE, (BASE + len(img) + 0x80000 + 0xFFF & ~0xFFF) - BASE)
+        u.mem_write(BASE, img)
+        for page in (0xC1808000, 0xC181F000, 0xC1829000, 0xC182D000, 0xC1832000):
             u.mem_map(page, 0x1000)
         u.mem_write(ip.UI_SERVICE_PHASE, bytes([1]))
         u.mem_map(0x80000000, 0x4000)

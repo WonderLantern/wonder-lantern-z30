@@ -330,10 +330,22 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
                              core_api=core_api)
         links[base] = plan
     first, second, third = (links[b] for b in (LINK_BASE,) + CHECK_BASES)
+    patch, summary = link_plans(first, second, third, resident, universal)
+    report.update(card=summary)
+    return patch, report
+
+
+def link_plans(first, second, third, resident, universal=False, name='tail'):
+    """Card Plans linked at LINK_BASE and both CHECK_BASES -> (CardPatch, summary).
+
+    Derives tail and edit relocations from the first two links and checks that they
+    reproduce the third. Edits must expect the resident's bytes, except that a patch
+    may take over the resident loader trigger (IMU_SITE) and the resident PTP lookup
+    (debug_ptp.LOOKUP): those edits expect what the resident EG holds there."""
     _check_capabilities(first, resident)
     delta = CHECK_BASES[0] - LINK_BASE
     moved = CHECK_BASES[1] - LINK_BASE
-    tail_relocs = find_relocs(first.tail, second.tail, delta)
+    tail_relocs = find_relocs(first.tail, second.tail, delta, name)
     edits = []
     for edit, other in zip(first.edits, second.edits):
         if (other.offset, other.expected, other.name) != (edit.offset, edit.expected, edit.name):
@@ -354,11 +366,11 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
                               edit.replacement, relocs, edit.name))
     if len(first.edits) != len(second.edits) or len(first.ram_edits) != len(second.ram_edits):
         raise ValueError('Edits differ between links')
-    for (address, expected, replacement, name), other in zip(first.ram_edits, second.ram_edits):
-        if other[:2] != (address, expected) or other[3] != name:
+    for (address, expected, replacement, what), other in zip(first.ram_edits, second.ram_edits):
+        if other[:2] != (address, expected) or other[3] != what:
             raise ValueError('RAM edits differ between links')
         edits.append(CardEdit(address, expected, replacement,
-                              find_relocs(replacement, other[2], delta, name), name))
+                              find_relocs(replacement, other[2], delta, what), what))
     init = []
     for a, b, c in zip(first.init_functions, second.init_functions, third.init_functions):
         offset = (a & ~1) - LINK_BASE
@@ -376,10 +388,25 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
             raise ValueError(f'{edit.name}: relocations do not reproduce the third link')
     _check_overlaps(edits)
     patch = CardPatch(0 if universal else resident.identity, bytes(first.tail), tail_relocs, edits, init)
-    report.update(card=dict(tail_bytes=len(patch.tail), tail_relocs=len(tail_relocs),
-                            edits=len(edits), ram_edits=len(first.ram_edits), init_functions=len(init),
-                            edit_relocs=sum(len(e.relocs) for e in edits), universal=bool(universal)))
-    return patch, report
+    return patch, dict(tail_bytes=len(patch.tail), tail_relocs=len(tail_relocs),
+                       edits=len(edits), ram_edits=len(first.ram_edits), init_functions=len(init),
+                       edit_relocs=sum(len(e.relocs) for e in edits), universal=bool(universal))
+
+
+def link_standalone(source, resident, add_features, name='patch', init_count=None):
+    """A WL.PATCH from ADD_FEATURES(plan) alone (research and debug patches): link it at the
+    three bases and run link_plans. INIT_COUNT: the number of load-time functions it must have.
+    Returns (CardPatch, features of the first link)."""
+    from .plan import Plan
+    plans = []
+    for base in (LINK_BASE,) + CHECK_BASES:
+        plan = Plan(source, tail_base=base, card=True)
+        add_features(plan)
+        plans.append(plan)
+    patch, _ = link_plans(*plans, resident, name=name)
+    if init_count is not None and len(patch.init) != init_count:
+        raise ValueError(f'{name}: expected {init_count} load-time function(s), got {len(patch.init)}')
+    return patch, plans[0].features
 
 
 def _check_overlaps(edits):

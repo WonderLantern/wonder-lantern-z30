@@ -12,6 +12,16 @@ except ImportError:  # optional research dependencies
 SOURCE = Path(__file__).resolve().parents[1] / 'Z_30_0120.bin'
 
 
+def own_edits(stock, report, reference='m900'):
+    """(start, end) runtime ranges of the edits REPORT has and a REFERENCE build does not:
+    direct builds also carry build-wide edits (language unlock, font tables) since 4a959bd."""
+    from z30_extensions.build import build
+    _, other = build(stock, reference)
+    common = {e['name'] for e in other['edits']}
+    return [(0x10020000 + int(e['offset'], 16), 0x10020000 + int(e['offset'], 16) + e['size'])
+            for e in report['edits'] if e['name'] not in common]
+
+
 @unittest.skipUnless(unicorn and SOURCE.exists(), 'needs unicorn, keystone and the stock container')
 class FocalLengthTests(unittest.TestCase):
     @classmethod
@@ -50,10 +60,13 @@ class FocalLengthTests(unittest.TestCase):
 
     def test_only_the_gate_window_changes(self):
         base = 0x10020000
-        changed = [i for i in range(len(self.stock) - 2) if self.stock[i] != self.image[i]]
-        self.assertTrue(changed)
-        self.assertGreaterEqual(min(changed) + base, 0x1032AC58)
-        self.assertLessEqual(max(changed) + base, 0x1032AC5F)
+        mine = own_edits(self.stock, self.report)
+        self.assertTrue(mine)
+        self.assertGreaterEqual(min(a for a, _ in mine), 0x1032AC58)
+        self.assertLessEqual(max(b for _, b in mine), 0x1032AC60)
+        changed = [i + base for i in range(0x1032AC40 - base, 0x1032AC80 - base) if self.stock[i] != self.image[i]]
+        self.assertGreaterEqual(min(changed), 0x1032AC58)
+        self.assertLessEqual(max(changed), 0x1032AC5F)
 
 
 if __name__ == '__main__':

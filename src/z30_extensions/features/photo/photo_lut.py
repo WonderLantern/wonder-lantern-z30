@@ -855,8 +855,10 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
     tile_bg_rgba = 0xFF282828
     tile_bd_rgba = 0xFF787878
 
+    # Direct builds: once, BOOT_LOAD_AFTER_MS into the UI, load the saved LUT's preview; until
+    # then draw nothing. Once boot_done (+8) is set, go on to the HUD / picker drawing.
     flash_boot = '' if is_card else (
-        f'ldr r0,[r4,#8];cmp r0,#0;bne ht_done;'
+        f'ldr r0,[r4,#8];cmp r0,#0;bne ht_vg;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];{c("r1", BOOT_LOAD_AFTER_MS)}cmp r0,r1;blo ht_done;'
         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq ht_fb_ph;cmp r0,#2;bne ht_done;'
         'ht_fb_ph:add r5,r4,#8;ldrex r0,[r5];cmp r0,#0;bne ht_fb_clrex;'

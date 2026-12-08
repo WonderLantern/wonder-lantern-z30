@@ -55,7 +55,9 @@ class Tracking3dCaveTest(unittest.TestCase):
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(BASE, (len(image) + 0xFFFF) & ~0xFFFF)
         u.mem_write(BASE, image)
-        for a in (0xC18C7000, 0xC237C000, 0xC237D000, 0xC237E000, 0xC237F000, 0xC23AA000):
+        # 0xC1832000: the menu framework's state anchor, read by the skin-softening latch the cave
+        # calls first in a full build (79bec10); zero = no state, the latch does nothing.
+        for a in (0xC1832000, 0xC18C7000, 0xC237C000, 0xC237D000, 0xC237E000, 0xC237F000, 0xC23AA000):
             u.mem_map(a, 0x1000)
         u.mem_map(0x20000000, 0x80000)
         W = lambda a, v: u.mem_write(a, struct.pack('<I', v))

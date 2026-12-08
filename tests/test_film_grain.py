@@ -113,12 +113,14 @@ class BuildTest(unittest.TestCase):
         _, report = build(self.stock, ['date-stamp', 'film-grain'])
         self.assertEqual(report['features']['film_grain']['gate'], 'shared with date-stamp (grain first)')
         self.assertTrue(report['features']['date_stamp']['film_grain_first'])
-        # One category in the build: the root lists its members, the grain page after the date stamp.
+        # One category in the build: the root lists its members in the Image effects order
+        # (framework.CATEGORIES: plut, soft, skin, grain, stamp).
         rows = [row['key'] for row in report['features']['menu_framework']['menu_categories']]
-        self.assertEqual(rows, ['status', 'stamp', 'grain'])
+        self.assertEqual(rows, ['status', 'grain', 'stamp'])
         _, report = build(self.stock, ['full', 'film-grain'])
-        photo = report['features']['menu_framework']['category_pages']['photo']['members']
-        self.assertEqual(photo, ['aspect', 'zebra', 'plut', 'stamp', 'grain', 'nef', 'isodbl'])
+        pages = report['features']['menu_framework']['category_pages']
+        self.assertEqual(pages['photo']['members'], ['aspect', 'zebra', 'nef', 'isodbl'])
+        self.assertEqual(pages['effects']['members'], ['plut', 'soft', 'skin', 'grain', 'stamp'])
         # The crd block end is the aspect crop's site; the aspect gate calls the grain hook first.
         crd = report['features']['film_grain']['nef_crd']
         self.assertTrue(crd['gate'].startswith('shared with aspect-profiles'))
@@ -126,11 +128,15 @@ class BuildTest(unittest.TestCase):
 
     def test_flash_fonts_gain_the_title_only_with_the_page(self):
         from z30_extensions.build import build
+        from z30_extensions.features.menu import cjk_fonts
+        from z30_extensions.features.photo import film_grain_ui
+        # One unified CJK font (4a959bd): the title's non-stock glyphs join it only with the page.
+        title = set(''.join(film_grain_ui.TITLE)) - set('片')
+        self.assertFalse(title & cjk_fonts.unified_chars())
+        self.assertTrue(title <= cjk_fonts.unified_chars([film_grain_ui.TITLE]))
         _, plain = build(self.stock, 'date-stamp')
         _, grain = build(self.stock, ['date-stamp', 'film-grain'])
-        before, after = plain['features']['cjk_fonts']['added_glyphs'], grain['features']['cjk_fonts']['added_glyphs']
-        self.assertEqual(sorted(set(after['2']) - set(before['2'])), sorted('胶颗粒'))
-        self.assertEqual(sorted(set(after['0']) - set(before['0'])), sorted('膠顆粒'))
+        self.assertGreater(grain['features']['cjk_fonts']['glyph_count'], plain['features']['cjk_fonts']['glyph_count'])
 
     def test_card_title_uses_resident_characters(self):
         from z30_extensions.features.photo.film_grain_ui import TITLE

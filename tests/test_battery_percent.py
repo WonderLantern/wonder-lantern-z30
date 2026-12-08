@@ -26,6 +26,16 @@ ALL_ROWS = {
 }
 
 
+def own_edits(stock, report, reference='m900'):
+    """(start, end) runtime ranges of the edits REPORT has and a REFERENCE build does not:
+    direct builds also carry build-wide edits (language unlock, font tables) since 4a959bd."""
+    from z30_extensions.build import build
+    _, other = build(stock, reference)
+    common = {e['name'] for e in other['edits']}
+    return [(0x10020000 + int(e['offset'], 16), 0x10020000 + int(e['offset'], 16) + e['size'])
+            for e in report['edits'] if e['name'] not in common]
+
+
 @unittest.skipUnless(unicorn and SOURCE.exists(), 'needs unicorn, keystone and the stock container')
 class BatteryPercentTests(unittest.TestCase):
     @classmethod
@@ -144,9 +154,12 @@ class BatteryPercentTests(unittest.TestCase):
 
     def test_only_the_call_site_window_changes(self):
         base = 0x10020000
-        changed = [i + base for i in range(len(self.stock) - 2) if self.stock[i] != self.image[i]]
-        self.assertGreaterEqual(min(changed), 0x103BC4D0)
-        self.assertLessEqual(max(changed), 0x103BC4D7)
+        mine = own_edits(self.stock, self.report)
+        self.assertTrue(mine)
+        self.assertGreaterEqual(min(a for a, _ in mine), 0x103BC4D0)
+        self.assertLessEqual(max(b for _, b in mine), 0x103BC4D8)
+        changed = [i + base for i in range(0x103BC4C0 - base, 0x103BC4E8 - base) if self.stock[i] != self.image[i]]
+        self.assertEqual((min(changed), max(changed)), (0x103BC4D0, 0x103BC4D7))
 
 
 def unicorn_stack_after():

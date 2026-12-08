@@ -488,25 +488,5 @@ def add(plan, trace=None, trace_window=None, remote_lv=False):
 
 
 def build_standalone_patch(source, resident, remote_lv=False):
-    """Build a standalone WL.PATCH containing only ptp_xfer (1 edit at 0x102F8C74)."""
-    from ...plan import Plan
-    links = {}
-    for base in (card.LINK_BASE,) + card.CHECK_BASES:
-        p = Plan(source, tail_base=base, card=True)
-        add(p, remote_lv=remote_lv)
-        links[base] = p
-    first, second, third = (links[b] for b in (card.LINK_BASE,) + card.CHECK_BASES)
-    delta = card.CHECK_BASES[0] - card.LINK_BASE
-    moved = card.CHECK_BASES[1] - card.LINK_BASE
-    tail_relocs = card.find_relocs(first.tail, second.tail, delta, 'ptp_xfer')
-    edits = []
-    for e1, e2 in zip(first.edits, second.edits):
-        relocs = card.find_relocs(e1.replacement, e2.replacement, delta, e1.name)
-        edits.append(card.CardEdit(card.runtime_address(e1.offset, len(e1.expected)),
-                                   e1.expected, e1.replacement, relocs, e1.name))
-    if card.relocate(first.tail, tail_relocs, moved) != bytes(third.tail):
-        raise ValueError('ptp_xfer tail relocations do not reproduce the third link')
-    for edit, e3 in zip(edits, third.edits):
-        if card.relocate(edit.replacement, edit.relocs, moved) != e3.replacement:
-            raise ValueError(f'{edit.name}: relocations do not reproduce the third link')
-    return card.CardPatch(resident.identity, bytes(first.tail), tail_relocs, edits, [])
+    """Build a standalone WL.PATCH containing only ptp_xfer (it takes over the PTP lookup at 0x102F8C74)."""
+    return card.link_standalone(source, resident, lambda p: add(p, remote_lv=remote_lv), 'ptp_xfer')[0]

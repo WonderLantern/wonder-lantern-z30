@@ -385,6 +385,9 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(hud_pixels % 256, 0)
         self.assertEqual(struct.unpack('<I', fixture.u.mem_read(hud_state, 4))[0], pl.HUD_SHOWING)
         self.assertTrue(any(fixture.u.mem_read(hud_pixels, 256)))
+        # Direct builds: hud_tick first loads the boot LUT preview once (e83b416) and draws
+        # nothing before that; this camera has been up for a while, so that is done.
+        fixture.u.mem_write(hud_state + 8, struct.pack('<I', 1))
         fixture.call(hud_tick)
         self.assertEqual(vg_calls, ['image'])
         fixture.u.mem_write(pl.MS_CLOCK, struct.pack('<I', 8500))

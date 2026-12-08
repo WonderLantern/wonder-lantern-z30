@@ -89,6 +89,9 @@ class NetPriorityTickTest(unittest.TestCase):
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for a, n in ((LOAD, 0x10000), (0x20000000, 0x10000), (np.MS_CLOCK & ~0xFFF, 0x1000), (RET, 0x1000)):
             u.mem_map(a, n)
+        if np.UI_SERVICE_PHASE & ~0xFFF != np.MS_CLOCK & ~0xFFF:
+            u.mem_map(np.UI_SERVICE_PHASE & ~0xFFF, 0x1000)
+        u.mem_write(np.UI_SERVICE_PHASE, bytes([1]))        # the tick waits until the UI service is up
         code = assemble(np.tick_source(self.CHOICE, self.GET, self.PAYLOAD), self.TICK, 128)
         u.mem_write(self.TICK, code)
         self.row, self.state, self.applied = 0, self.STATE, []
@@ -141,6 +144,13 @@ class NetPriorityTickTest(unittest.TestCase):
             self.tick(ms)
         self.assertEqual(self.applied, [0])                         # back to stock once
         self.assertEqual(self.word(ui.APPLIED), 1)
+
+    def test_nothing_before_the_ui_service_is_up(self):
+        self.u.mem_write(np.UI_SERVICE_PHASE, bytes([0]))
+        self.row = 1
+        for ms in range(10000, 14000, 50):
+            self.tick(ms)
+        self.assertEqual(self.applied, [])
 
     def test_no_state_no_work(self):
         self.state = 0

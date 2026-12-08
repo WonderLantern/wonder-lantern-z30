@@ -85,23 +85,34 @@ class LutMenuTest(unittest.TestCase):
         fx.log = []
         return fx.call(self.fn['plut_action'], (PAGE_OBJECT,))
 
+    def down(self, fx):
+        """Down on the last row (Strength) shows the next page of LUTs (badbc8d)."""
+        fx.u.mem_write(PAGE_OBJECT + 22, struct.pack('<2H', pl.NEXT_ROW, 0))
+        fx.log = []
+        return fx.call(self.fn['plut_down'], (PAGE_OBJECT,))
+
     def test_list_and_pages(self):
         fx = self.fixture()
         fx.call(self.fn['plut_open'])
         self.assertEqual(self.rows(fx), [('OFF', '*'), ('02 FILM 2', ''), ('05 FILM 5', ''), ('09 FILM 9', ''),
                                          ('10 FILM 10', ''), ('11 FILM 11', ''), ('12 FILM 12', '')])
-        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '1/2')
-        self.act(fx, pl.NEXT_ROW)
+        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '100% 1/2')     # Strength row: strength and page
+        self.down(fx)
         self.assertEqual(self.rows(fx), [('14 FILM 14', '')] + [('', '')] * 6)
-        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '2/2')
-        self.act(fx, pl.NEXT_ROW)                       # wraps to the first page
-        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '1/2')
+        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '100% 2/2')
+        self.assertEqual(fx.log, [('focus', fx.log[-1][1])])           # row 0 of the new page
+        self.down(fx)                                   # wraps to the first page
+        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '100% 1/2')
+        # OK on the Strength row steps 100% -> 75% -> 50% -> 25% -> 100%.
+        for shown in ('75%', '50%', '25%', '100%'):
+            self.act(fx, pl.NEXT_ROW)
+            self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], f'{shown} 1/2')
 
     def test_choose_and_reopen(self):
         files = {}
         fx = self.fixture(files)
         fx.call(self.fn['plut_open'])
-        self.act(fx, pl.NEXT_ROW)
+        self.down(fx)
         self.act(fx, 0)                                 # 14 FILM 14
         self.assertEqual((self.slot(fx), fx.log), (14, [('preview', 14), 'return']))
         self.assertTrue(files)
@@ -113,7 +124,7 @@ class LutMenuTest(unittest.TestCase):
         self.assertEqual(self.rows(fx)[0], ('14 FILM 14', '*'))
         ids = [fx.log[-1][1]]
         # Back to OFF.
-        self.act(fx, pl.NEXT_ROW)
+        self.down(fx)
         self.act(fx, 0)
         self.assertEqual((self.slot(fx), fx.log), (0, [('preview', 0), 'return']))
         self.assertTrue(ids[0])

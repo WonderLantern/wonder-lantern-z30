@@ -66,35 +66,6 @@ def build_patch(source, resident, blob=None):
 
 
 def link_patch(source, resident, add_features, name):
-    """Link at the three card bases, derive relocations, check them (as strap.build_patch).
-    add_features(plan) adds everything to a card Plan with exactly one load-time function."""
-    from ...plan import Plan
-    links = {}
-    for link_base in (card.LINK_BASE,) + card.CHECK_BASES:
-        p = Plan(source, tail_base=link_base, card=True)
-        add_features(p)
-        links[link_base] = p
-    first, second, third = (links[b] for b in (card.LINK_BASE,) + card.CHECK_BASES)
-    card._check_capabilities(first, resident)
-    delta = card.CHECK_BASES[0] - card.LINK_BASE
-    moved = card.CHECK_BASES[1] - card.LINK_BASE
-    tail_relocs = card.find_relocs(first.tail, second.tail, delta, name)
-    edits = []
-    for e1, e2 in zip(first.edits, second.edits):
-        relocs = card.find_relocs(e1.replacement, e2.replacement, delta, e1.name)
-        edits.append(card.CardEdit(card.runtime_address(e1.offset, len(e1.expected)),
-                                   e1.expected, e1.replacement, relocs, e1.name))
-    if card.relocate(first.tail, tail_relocs, moved) != bytes(third.tail):
-        raise ValueError(f'{name} tail relocations do not reproduce the third link')
-    for edit, e3 in zip(edits, third.edits):
-        if card.relocate(edit.replacement, edit.relocs, moved) != e3.replacement:
-            raise ValueError(f'{edit.name}: relocations do not reproduce the third link')
-    init = []
-    for a, b, c3 in zip(first.init_functions, second.init_functions, third.init_functions):
-        offset = (a & ~1) - card.LINK_BASE
-        if (b & ~1) - card.CHECK_BASES[0] != offset or (c3 & ~1) - card.CHECK_BASES[1] != offset:
-            raise ValueError('Load-time functions differ between links')
-        init.append(offset)
-    if len(init) != 1:
-        raise ValueError('Expected exactly one load-time function')
-    return card.CardPatch(resident.identity, bytes(first.tail), tail_relocs, edits, init), first.features
+    """Link at the three card bases (card.link_standalone); add_features(plan) adds everything
+    with exactly one load-time function. Returns (CardPatch, features)."""
+    return card.link_standalone(source, resident, add_features, name, init_count=1)

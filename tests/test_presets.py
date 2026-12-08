@@ -9,6 +9,13 @@ from z30_extensions.build import PRESETS, resolve_presets
 from z30_extensions.cli import choose_presets, main
 
 
+# Everything 'full' enables, in build order (skin-soften / soft-focus since 79bec10).
+FULL = ['liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot', 'bitrate-slowmo-uncap',
+        'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut',
+        'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker',
+        'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu']
+
+
 class PresetTests(unittest.TestCase):
     def test_wifi_5ghz_is_in_full_and_composes_without_duplicates(self):
         self.assertIn('wifi-5ghz', PRESETS)
@@ -51,16 +58,12 @@ class PresetTests(unittest.TestCase):
     def test_aliases_and_duplicates_have_stable_order(self):
         selected, features = resolve_presets(['shutter-sound', 'full', 'm900', 'full'])
         self.assertEqual(selected, ['shutter-sound', 'full', 'm900'])
-        self.assertEqual(features, ['liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
-                          'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length',
-                          'nef-menu'])
+        self.assertEqual(features, FULL)
         self.assertEqual(resolve_presets(['modular', 'full'])[1], features)
 
     def test_full_enables_all_features_and_modular_keeps_its_scope(self):
         self.assertEqual(resolve_presets('full')[1],
-                         ['liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
-                          'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length',
-                          'nef-menu'])
+                         FULL)
         self.assertEqual(resolve_presets('modular')[1],
                          ['liveview-dual', 'm900', 'shutter-sound'])
         self.assertEqual(resolve_presets(['full', 'mtp-fast', 'modular'])[1],
@@ -70,9 +73,7 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(resolve_presets(['m900', 'liveview-dual'])[1],
                          ['liveview-dual', 'm900'])
         self.assertEqual(resolve_presets(['mtp-fast', 'full'])[1],
-                         ['liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
-                          'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length',
-                          'nef-menu'])
+                         FULL)
 
     def test_portrait_ui_is_in_full_and_brings_the_menu_framework(self):
         self.assertIn('portrait-ui', PRESETS)
