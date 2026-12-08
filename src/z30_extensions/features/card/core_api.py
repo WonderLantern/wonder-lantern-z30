@@ -124,7 +124,7 @@ def _runtime_defines(profile, has_overlay, has_menu=False):
         RT_FILE_DELETE=nat['file_delete'], RT_FILE_RENAME=nat['file_rename'],
         RT_PTP_RESPOND=nat['ptp_respond'], RT_PTP_OK=debug_ptp.OK,
         RT_PTP_GENERAL_ERROR=debug_ptp.GENERAL_ERROR, RT_PTP_INVALID_PARAM=debug_ptp.INVALID_PARAMETER,
-        RT_OP_MOD_FILE=OP_MOD_FILE,
+        RT_OP_MOD_FILE=OP_MOD_FILE, RT_LOADER_DONE=cl.DONE,
         RT_HAS_DRAW=int(bool(has_overlay)), RT_SCREEN_H=480, RT_VG_RECT=nat['vg_rect'], RT_VG_IMAGE=nat['vg_image'],
         RT_VG_GETI=nat['vg_geti'], RT_VG_SETI=nat['vg_seti'], RT_VG_BLEND=d['vg_blend'],
         RT_VG_BLEND_SRC=d['vg_blend_src'],

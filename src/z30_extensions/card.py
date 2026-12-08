@@ -565,13 +565,14 @@ LOG_PATH = Path('Z30') / 'WL.LOG'
 LUT_DIR = Path('Z30') / 'LUT'
 
 
+def _log_fields(line):
+    return dict(token.split('=', 1) for token in line.split() if '=' in token)
+
+
 def parse_loader_log(text):
-    """Parse one line of Z30/WL.LOG written by the camera's resident loader."""
-    fields = {}
-    for token in (text or '').strip().split():
-        if '=' in token:
-            k, v = token.split('=', 1)
-            fields[k] = v
+    """Parse the resident loader's line of Z30/WL.LOG (the first line; Core's lines follow it)."""
+    lines = [line for line in (text or '').splitlines() if line.strip()]
+    fields = _log_fields(lines[0]) if lines and not lines[0].startswith(('CORE', 'MOD ')) else {}
     if 'S' not in fields:
         return None
     out = dict(status_code=int(fields['S'], 16), raw=fields)
@@ -582,6 +583,33 @@ def parse_loader_log(text):
         out['loader_version'] = f'{(code >> 8) & 0xFF}.{code & 0xFF}'
     if 'R' in fields:
         out['resident_id'] = int(fields['R'], 16)
+    return out
+
+
+CORE_STATUS_BITS = {1: 'crash-loop guard skipped every mod (.BOOTING was left from the last boot)',
+                    2: 'sealed'}
+
+
+def parse_wl_log(text):
+    """Parse all of Z30/WL.LOG: the loader's line, then Core's CORE line and one MOD line per
+    MODS.LST entry (core_rt.c core_write_log). Returns dict(loader, core, mods); core is None
+    when Core wrote nothing (no mods listed, or the WL.PATCH has no Core)."""
+    out = dict(loader=parse_loader_log(text), core=None, mods=[])
+    if out['loader']:
+        out['loader']['status'] = card_loader.RESULTS.get(out['loader']['status_code'], 'unknown')
+    for line in (text or '').splitlines():
+        if line.startswith('CORE'):
+            f = {k: int(v, 16) for k, v in _log_fields(line).items()}
+            out['core'] = dict(api_version=f.get('A'), loaded=f.get('N'), listed=f.get('L'), status=f.get('X', 0),
+                               flags=[text for bit, text in CORE_STATUS_BITS.items() if f.get('X', 0) & bit])
+        elif line.startswith('MOD '):
+            parts = line.split()
+            f = {k: int(v, 16) for k, v in _log_fields(line).items()}
+            code = f.get('S')
+            out['mods'].append(dict(file=parts[1] if len(parts) > 1 and '=' not in parts[1] else '',
+                                    status_code=code, status=card_loader.RESULTS.get(code, 'unknown'),
+                                    loaded=code == 1, base=f.get('B'), tail_size=f.get('T'),
+                                    edits=f.get('E'), detail=f.get('F')))
     return out
 
 

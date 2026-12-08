@@ -1,0 +1,117 @@
+# 真机验证清单（O5）
+
+覆盖 Unicorn 仿真无法替代的部分：真卡文件系统、真实开机时序、模式切换和菜单显示。每项写明操作、预期结果和失败时看哪里。结果填在文末的记录表里。
+
+## 准备
+
+1. 构建两套卡（`--source` 指向 `Z_30_0120.bin`）：
+   - **A 卡（正常）**：`full`，带 Core 和两个示例 Mod。
+     ```
+     python -m z30_extensions full --card --mod menu_example --mod heavy_example --output build/kit-a
+     ```
+     另外准备 `Z30/MODS/HEAVY.BIN`（任意内容，最多 1 MiB，第一个字节是权重）。
+   - **B 卡（护栏）**：同上，再加 `--mod guard_test`。
+2. 第一次使用要刷 `EG209020.BIN`（常驻加载器）。之后只换卡上的 `Z30/` 目录即可。
+3. 每次开机后读日志：
+   ```
+   python tools/read_wl_log.py E:/
+   ```
+   全部正常时退出码为 0。`--json` 输出完整解析结果。
+
+日志格式（`Z30/WL.LOG`，每次开机重写）：
+
+```
+WL.PATCH S=01 B=… T=… E=… K=… V=204 R=… F=…     加载器：卡文件结果
+CORE A=03 N=<已加载> L=<列出> X=<状态>             Core：X 位 1 = 防死机跳过，位 2 = 已封存
+MOD <文件> S=<结果> B=<尾部> T=<大小> E=<改动数> F=<细节>   每个 MODS.LST 条目一行
+```
+
+`S` 是加载器的结果码（`loader.RESULTS`）：`01` 已加载，`02` 文件不存在，`0E` 加载期函数返回失败。没有列出 Mod、也没有被跳过时，只有第一行。
+
+## 1. 开机与 Core（O2 / O3 后首次上机）
+
+O2 把 Core 的加载、注册和总线分发改成了 C，O3 改成从 `CameraProfile` 取地址（构建产物逐字节不变）。
+
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 1.1 | 插 A 卡开机 | 正常进入取景；约 0.5 s 后扩展菜单可用 |
+| 1.2 | `read_wl_log.py` | `WL.PATCH: loaded`；`Core API v3: 2 of 2 listed mods loaded`；两行 MOD 都是 `loaded`；退出码 0 |
+| 1.3 | 开机 10 秒后看卡 | `Z30/MODS/.BOOTING` 已被删除 |
+| 1.4 | 关机再开 3 次 | 每次结果同 1.2；`WL.LOG` 每次只有本次开机的内容 |
+| 1.5 | 放入 `Z30/WL.SKIP` 开机 | 原厂行为；`WL.LOG` 第一行 `S=0F`，没有 CORE 行。删掉 `WL.SKIP` 后恢复 |
+
+## 2. Mods 页
+
+入口：`扩展 > 实验 > Mods`。
+
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 2.1 | 打开列表页 | 两项都是 `On`，名称取自 META（`Menu example`、`Heavy mod example`）；根菜单值 `2 on` |
+| 2.2 | 进入 Menu example，把 `Enabled` 关掉 | 状态变为 `Off*`（本次开机仍在运行）；卡上 `MODS.LST` 里该行前多了 `#` |
+| 2.3 | 重新开机 | 该项为 `Off`；`read_wl_log.py` 显示 `1 of 1 listed mods loaded`（注释行不计入） |
+| 2.4 | 重新打开 `Enabled` 并开机 | 恢复 `On`；`MODS.LST` 其余内容逐字节不变 |
+| 2.5 | Menu example 的 SWITCH / CHOICE / ACTION 各操作一次，关机再开 | 值保持（存于 `WL.CFG`） |
+
+## 3. JPEG 总线顺序
+
+内置客户端的顺序：肌肤柔化 10 → 柔焦 20 → 照片 LUT 30 → 胶片颗粒 40 → 日期水印 50；Mod 按 META `priority` 插在其间（`heavy_example` 为 80，排在最后）。
+
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 3.1 | 同时开胶片颗粒（强）和日期水印，拍一张 | 水印字本身没有颗粒（水印在颗粒之后写入） |
+| 3.2 | 再开一个照片 LUT，拍一张 | LUT 色调作用于画面但不改变水印颜色 |
+| 3.3 | 拍摄时观察取景 | `heavy_example` 在最亮处画绿色方框约 2 秒，说明 Mod 客户端在内置客户端之后被调用 |
+| 3.4 | 连拍 10 张 | 不卡顿、不死机；每张都有水印 |
+
+## 4. 图像池租约回收
+
+`heavy_example` 把权重放在图像池租约里，原厂在模式切换时回收图像池，Core 在回收前通知租约持有者。
+
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 4.1 | 拍照模式下拍一张 | 出现绿框（权重已读入租约） |
+| 4.2 | 切到视频模式，再切回拍照，拍一张 | 不死机；绿框再次出现（租约被回收后在 tick 中重新读入） |
+| 4.3 | 进回放、再回取景，拍一张 | 同 4.2 |
+| 4.4 | 4.2、4.3 各重复 5 次 | 不死机、不黑屏 |
+
+## 5. USB 同步 Mod（`sync-mods`）
+
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 5.1 | 相机连 USB（PTP），不改任何文件，运行 `python tools/z30_ptp_xfer.py sync-mods build/kit-a --dry-run` | 报告没有需要推送的文件（CRC 全部一致） |
+| 5.2 | 修改 `menu_example.c` 重建 kit-a，运行 `sync-mods build/kit-a` | 只推送 `MENU_EXA.PAT`，`MODS.LST` 最后推送 |
+| 5.3 | 在相机上关掉一个 Mod，再运行 `sync-mods build/kit-a --keep-list` | 相机上的 `MODS.LST`（含 `#`）不被覆盖 |
+| 5.4 | 重新开机 | `read_wl_log.py` 结果与卡上的 `MODS.LST` 一致 |
+
+## 6. Mod 护栏（B 卡，`guard_test`）
+
+`guard_test` 故意失败，模式由 `Z30/MODS/GUARD.CFG` 的第一个字符决定。**只在这一节用 B 卡。**
+
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 6.1 | 不放 `GUARD.CFG`（回滚模式），开机 | 正常取景；`read_wl_log.py` 显示 `GUARD_TE.PAT a load-time function reported failure [S=0E]`，其他 Mod `loaded`；退出码 1 |
+| 6.2 | 观察取景 30 秒、拍一张 | 左上角**没有**红色方块；照片左上角**没有**白块（Mod 注册的 tick / overlay / JPEG 回调都被撤回） |
+| 6.3 | Mods 页 | `Guard test (debug)` 显示 `Failed` |
+| 6.4 | `GUARD.CFG` 写入 `h`（挂起模式），开机 | 开机卡住或 IMU 相关功能停止，属于预期。等 10 秒后拔电池 |
+| 6.5 | 装回电池开机 | 正常取景，所有 Mod 都没有加载；Mods 页根值 `Safe mode`，各项 `Skipped`；`read_wl_log.py` 显示防死机跳过和 `.BOOTING is on the card` |
+| 6.6 | 删除 `Z30/MODS/.BOOTING` 和 `GUARD.CFG`（或从 `MODS.LST` 去掉 `GUARD_TE.PAT`），开机 | 恢复到 6.1 或 1.2 的结果 |
+
+如果 6.4 之后无法开机（不只是卡住），取卡开机应能进入原厂；再插卡前删掉 `.BOOTING`，或放 `WL.SKIP`。
+
+## 7. 菜单文本槽（O4）
+
+O4 修复了全局刷新把状态页 3 行信息（Host / Copyright / Project）写进对焦范围锁和肌肤柔化页行标签的问题（只在仿真中复现过）。
+
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 7.1 | 打开 `扩展 > 状态` | 3 行信息显示正确 |
+| 7.2 | 打开对焦范围锁页 | 6 行行标签是该页自己的文字，不是 Host / Copyright / Project |
+| 7.3 | 打开肌肤柔化页 | 行标签正确 |
+| 7.4 | 回到状态页 | 3 行信息仍在 |
+| 7.5 | 按 7.2 → 7.3 → 7.1 的顺序再走一遍，中间各返回一次根菜单 | 每页文字都正确 |
+
+## 记录表
+
+| 日期 | 构建 tag / 提交 | 卡 | 项目 | 结果 | 备注（附 `read_wl_log.py` 输出） |
+| --- | --- | --- | --- | --- | --- |
+| | | | | | |

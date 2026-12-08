@@ -325,4 +325,7 @@ wonder-lantern/
    - O3 起，profile 是这些地址的唯一来源：`Plan` 带 `profile`（默认 Z30），`features/card/loader.py` 经 `addresses(plan.profile)`、`core_api.py` 经 `plan.profile` 取地址，不再自带字面量。两文件里保留的大写名字（`CELL`、`OPEN`、`CACHE_CLEAN` 等）只是 Z30 值的别名，供只针对 Z30 的工具和测试使用。
    - 新机型必须填写的字段见 `profile.REQUIRED`（`natives` / `data` / `anchors` 三组）；`profile.missing()` 列出未填项，`verify()` 会把它们作为问题报告。
    - 仍未进 profile 的 Z30 专属部分：`imu_hook`、`date_stamp`、`ready_banner`、`debug_ptp` 等功能模块自带同值常量（`tests/test_mod_set.py` 核对它们与 profile 一致）；`StockImage` / `Plan` 仍按 Z30 的 SHA-256 和 scatter 校验源固件；`core_api` 的 JPEG gate 里复制的原厂序言指令也只对 Z30 成立。
+9. **`WL.LOG` Mod 报告（O5）**
+   - 加载器在 Core 初始化返回之后才写（截断）`WL.LOG`，写完置 cell 的 DONE 位。Core 在此后的第一个 tick 把 `WL.LOG` 重写为：加载器那一行 + `CORE A= N= L= X=` + 每个 `MODS.LST` 条目一行 `MOD <文件> S= B= T= E= F=`（`core_rt.c` `core_write_log`）。只有列出了 Mod 或被防死机跳过时才写。
+   - 主机端：`card.parse_wl_log()`、`tools/read_wl_log.py`；真机步骤见 `docs/device-test-checklist.md`，其中护栏用调试 Mod `mods/guard_test`（`GUARD.CFG` 选择回滚或挂起）。
 

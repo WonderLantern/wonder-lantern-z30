@@ -23,6 +23,7 @@ from z30_extensions.platform import profile as camera_profile
 import build_mod
 
 _Z30_NATIVES = camera_profile.get().natives
+WL_LOG = 'A:\\Z30\\WL.LOG'
 
 
 def build_mod_fnv(name):
@@ -239,6 +240,25 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(tick_a, 4)
         self.assertEqual(tick_b, 2)
 
+        # O5: on its first tick after the loader is done, Core appends its report to WL.LOG.
+        log = cam.files[WL_LOG]
+        lines = log.split(b'\r\n')
+        self.assertTrue(lines[0].startswith(b'WL.PATCH S=01 B='))
+        self.assertEqual(lines[1], b'CORE A=03 N=02 L=03 X=02')
+        self.assertTrue(lines[2].startswith(b'MOD MODA.PAT S=01 B='))
+        self.assertTrue(lines[3].startswith(b'MOD MISSING.PAT S=02 B=00000000'))
+        self.assertTrue(lines[4].startswith(b'MOD MODB.PAT S=01 B='))
+        self.assertEqual(lines[5:], [b''])
+        report = card.parse_wl_log(log.decode('ascii'))
+        self.assertEqual(report['loader']['status'], 'loaded')
+        self.assertEqual((report['core']['loaded'], report['core']['listed'], report['core']['flags']), (2, 3, ['sealed']))
+        self.assertEqual([(m['file'], m['status']) for m in report['mods']],
+                         [('MODA.PAT', 'loaded'), ('MISSING.PAT', 'no file'), ('MODB.PAT', 'loaded')])
+        self.assertNotEqual(report['mods'][0]['base'], 0)
+        for _ in range(2):                  # written once only
+            self.assertTrue(cam.tick())
+        self.assertEqual(cam.files[WL_LOG], log)
+
         # Invoke overlay_dispatch directly and verify priority ordering:
         # Mod B (priority 10 -> 0xBB) must run BEFORE Mod A (priority 20 -> 0xAA).
         ovl_dispatch_off = (int(core_report['features']['core_api']['functions']['overlay_dispatch'], 16) & ~1) - card.CHECK_BASES[-1]
@@ -350,6 +370,46 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertTrue(status2 & core_api.STATUS_CRASH_SKIP)
         self.assertTrue(status2 & core_api.STATUS_SEALED)
         self.assertFalse(flags2 & (1 << 4))  # core_flags carries capabilities only (bit 4 retired)
+        # ... and WL.LOG says so once the tick bus runs.
+        cam2.uc.mem_write(cl.IMU_SITE, cam2.read_mem(cl.IMU_SITE + card.DRAM_ALIAS, len(cl.IMU_STOCK)))
+        self.assertTrue(cam2.tick())
+        report2 = card.parse_wl_log(cam2.files[WL_LOG].decode('ascii'))
+        self.assertEqual((report2['core']['loaded'], report2['core']['listed'], report2['core']['status']), (0, 0, 3))
+        self.assertIn('crash-loop guard', report2['core']['flags'][0])
+
+    def test_o5_guard_test_mod_rolls_back_and_is_logged(self):
+        from tests.test_card_loader import Camera
+        from z30_extensions import mod_set
+
+        guard = mod_set.load('guard_test')
+        self.assertEqual(guard.name, 'GUARD_TE.PAT')
+        core_patch, core_report = card.build_card(self.stock, 'focal-length', self.resident,
+                                                  ready_banner=False, universal=True, core_api=True)
+        rep = core_report['features']['core_api']
+        files = {
+            'A:\\Z30\\WL.PATCH': card.pack(core_patch),
+            'A:\\Z30\\MODS\\MODS.LST': b'GUARD_TE.PAT\r\nMODA.PAT\r\n',
+            'A:\\Z30\\MODS\\GUARD_TE.PAT': guard.blob,      # no GUARD.CFG: rollback mode
+            'A:\\Z30\\MODS\\MODA.PAT': self.mod_a_blob,
+        }
+        cam = Camera(self.resident.image, self.functions, files)
+        self._attach_fs_ops(cam)
+        for _ in range(cl.START):
+            self.assertTrue(cam.tick())
+        cam.uc.mem_write(cl.IMU_SITE, cam.read_mem(cl.IMU_SITE + card.DRAM_ALIAS, len(cl.IMU_STOCK)))
+        for _ in range(4):
+            self.assertTrue(cam.tick())
+        # The guard mod's tick (50 ms, priority 1) was dropped; MODA's still runs every tick.
+        self.assertEqual(struct.unpack('<I', cam.read_mem(0xC5100000, 4))[0], 4)
+        report = card.parse_wl_log(cam.files[WL_LOG].decode('ascii'))
+        self.assertEqual((report['core']['loaded'], report['core']['listed']), (1, 2))
+        self.assertEqual([(m['file'], m['status_code']) for m in report['mods']], [('GUARD_TE.PAT', 14), ('MODA.PAT', 1)])
+        # Only MODA is left on the live tick and JPEG buses (the guard mod registered on both).
+        wl_base = cam.cell() & 0xFFFF0000
+        at = lambda key: wl_base + int(rep[key], 16) - card.CHECK_BASES[-1]
+        self.assertEqual(struct.unpack('<I', cam.read_mem(at('tick_state'), 4))[0], 1)
+        jpeg_live = struct.unpack('<I', cam.read_mem(at('jpeg_state'), 4))[0]
+        self.assertEqual(jpeg_live, len(rep['jpeg_builtins']))
 
     def test_phase2_five_atomic_mods_and_ptp_mod_file_op(self):
         from tests.test_card_loader import Camera, STACK

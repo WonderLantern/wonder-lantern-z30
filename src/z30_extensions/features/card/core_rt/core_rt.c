@@ -73,6 +73,9 @@ typedef void (*cache_fn_t)(void *addr, u32 len);
 
 void core_lease_drop_owner(u32 owner);
 u32 core_mod_check(const char *path, u32 crc);
+static int file_read(const char *path, void *buf, u32 max, u32 *got);
+static void core_write_log(const wl_loader_info_t *info);
+static volatile u32 g_log_pending;      /* 1: append the mod report to WL.LOG once the loader is done */
 
 static const char g_list_path[] = "A:\\Z30\\MODS\\MODS.LST";
 static const char g_mod_dir[] = "A:\\Z30\\MODS\\";
@@ -192,6 +195,13 @@ void core_seal(void) {
 /* ============================ bus dispatchers ============================ */
 
 void core_tick_dispatch(void) {
+    if (g_log_pending) {
+        const wl_loader_info_t *info = (const wl_loader_info_t *)(uintptr_t)core_api_table[3u];
+        if (*(volatile u32 *)(uintptr_t)info->cell_addr & RT_LOADER_DONE) {
+            g_log_pending = 0u;
+            core_write_log(info);
+        }
+    }
     u32 guard = core_boot_guard[0];
     if (guard) {
         u32 ticks = core_ctl[CTL_TICKS] + 1u;
@@ -399,6 +409,77 @@ void core_load_mods(const wl_loader_info_t *info) {
     info->pool_free(buf);
 }
 
+/* ============================ WL.LOG mod report ============================ */
+/*
+ * The resident loader writes its one WL.LOG line (truncating the file) after Core's
+ * init has returned, and sets DONE in its cell once that line is on the card. On the
+ * first tick after that, Core rewrites WL.LOG as: the loader's line, one CORE line,
+ * and one MOD line per MODS.LST entry, so the card says what loaded and why the rest
+ * did not (tools/read_wl_log.py reads it):
+ *
+ *   CORE A=<api version> N=<loaded> L=<listed> X=<core_status: 1 crash skip, 2 sealed>
+ *   MOD <file> S=<load result> B=<tail base> T=<tail size> E=<edit count> F=<detail>
+ *
+ * S uses the loader's result codes (loader.RESULTS); B T E F are load_file's diag[4].
+ */
+#define LOG_KEEP 256u       /* bytes of the loader's line kept in front */
+#define LOG_LINE 96u        /* room per CORE / MOD line */
+
+static const char g_log_path[] = "A:\\Z30\\WL.LOG";
+
+static void log_str(char *buf, u32 *at, const volatile char *s, u32 max) {
+    for (u32 k = 0u; k < max && s[k]; ++k) buf[(*at)++] = s[k];
+}
+
+static void log_field(char *buf, u32 *at, char label, u32 v, u32 digits) {
+    buf[(*at)++] = ' ';
+    buf[(*at)++] = label;
+    buf[(*at)++] = '=';
+    while (digits--) {
+        u32 d = (v >> (digits * 4u)) & 15u;
+        buf[(*at)++] = (char)(d < 10u ? '0' + d : 'A' + d - 10u);
+    }
+}
+
+static void log_eol(char *buf, u32 *at) {
+    buf[(*at)++] = '\r';
+    buf[(*at)++] = '\n';
+}
+
+static void core_write_log(const wl_loader_info_t *info) {
+    u32 count = core_registry[0];
+    char *buf = (char *)info->pool_alloc(LOG_KEEP + (1u + count) * LOG_LINE, 0u);
+    if (!buf) return;
+    u32 at = 0u;
+    file_read(g_log_path, buf, LOG_KEEP, &at);
+    if (at && buf[at - 1u] != '\n') log_eol(buf, &at);
+    log_str(buf, &at, "CORE", 4u);
+    log_field(buf, &at, 'A', core_api_table[1u], 2u);
+    log_field(buf, &at, 'N', core_api_table[9u], 2u);
+    log_field(buf, &at, 'L', count, 2u);
+    log_field(buf, &at, 'X', core_api_table[11u], 2u);
+    log_eol(buf, &at);
+    for (u32 i = 0u; i < count; ++i) {
+        const volatile u32 *rec = &core_registry[1u + i * 12u];
+        log_str(buf, &at, "MOD ", 4u);
+        log_str(buf, &at, (const volatile char *)rec, 27u);
+        log_field(buf, &at, 'S', rec[7], 2u);
+        log_field(buf, &at, 'B', rec[8], 8u);
+        log_field(buf, &at, 'T', rec[9], 8u);
+        log_field(buf, &at, 'E', rec[10], 8u);
+        log_field(buf, &at, 'F', rec[11], 8u);
+        log_eol(buf, &at);
+    }
+    u32 obj[12];
+    if (file_open_raw(obj, g_log_path, RT_CREATE)) {
+        u32 n = 0u;
+        FN(RT_CACHE_CLEAN, cache_fn_t)(buf, at);
+        FN(RT_FD_WRITE, u32 (*)(u32, const void *, u32, u32 *))(obj[2], buf, at, &n);
+        FN(RT_CLOSE, u32 (*)(void *))(obj);
+    }
+    info->pool_free(buf);
+}
+
 int core_init(const wl_loader_info_t *info, u32 tail_base, u32 tail_size) {
     (void)tail_base;
     (void)tail_size;
@@ -417,6 +498,7 @@ int core_init(const wl_loader_info_t *info, u32 tail_base, u32 tail_size) {
         dmb();
         core_ptp_register(RT_OP_MOD_FILE, (void *(*)(u32, void *))core_ptp_mod_lookup, 0);
         core_load_mods(info);
+        if (core_registry[0] || (core_api_table[11u] & WL_CORE_STATUS_CRASH_SKIP)) g_log_pending = 1u;
         core_seal();
     }
     return 1;
