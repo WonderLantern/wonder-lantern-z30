@@ -785,6 +785,11 @@ class ModSdkEndToEndTests(unittest.TestCase):
             (cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1), cam.r(UC_ARM_REG_R2),
              struct.unpack('<I', cam.read_mem(0xC5100100, 4))[0])) or 0)
 
+        # Boot primed each mod's body block (one clean+invalidate per .PAT) before the loader read it.
+        boot_cache = [cc for cc in cache_calls if cc[0] == core_api.CACHE_CLEAN_INVALIDATE]
+        self.assertEqual(len(boot_cache), 2)
+        cache_calls.clear()
+
         capture, site = 0xC5300000, date_stamp.CALL_SITES[0] + 5
         self._call(cam, at(rep['runtime']['functions']['core_jpeg_dispatch']), args, capture, site)
 

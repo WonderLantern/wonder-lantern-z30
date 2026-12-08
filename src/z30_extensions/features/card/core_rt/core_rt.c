@@ -332,6 +332,28 @@ static int file_open_raw(u32 obj[12], const char *path, u32 mode) {
     return 0;
 }
 
+static void cache_range(void *buf, u32 len);
+
+/*
+ * The resident loader reads a .PAT body into a fresh pool block with the native READ,
+ * which fills it by DMA, and checks the CRC without cache maintenance. That block is
+ * usually the one the previous .PAT body used, whose lines the CPU still holds from
+ * the previous CRC pass, so the check sees the old bytes (S=07 on the camera while the
+ * card file is good). Allocate the block the loader will get (same size), clean and
+ * invalidate it, and free it, so the loader's DMA read lands in uncached memory.
+ */
+static void core_prime_body(const wl_loader_info_t *info, const char *path) {
+    u32 obj[12], head[6], n = 0u;
+    if (!file_open_raw(obj, path, 0u)) return;
+    u32 rc = FN(RT_READ, u32 (*)(void *, void *, u32, u32 *))(obj, head, sizeof(head), &n);
+    FN(RT_CLOSE, u32 (*)(void *))(obj);
+    if (rc != RT_SUCCESS || n != sizeof(head) || head[4] < 8u || head[4] > RT_MOD_BODY_MAX) return;
+    void *block = info->pool_alloc(head[4], 0u);
+    if (!block) return;
+    cache_range(block, head[4]);
+    info->pool_free(block);
+}
+
 void core_load_mods(const wl_loader_info_t *info) {
     u32 obj[12];
     if (file_open_raw(obj, g_booting_path, 0u)) {
@@ -394,7 +416,12 @@ void core_load_mods(const wl_loader_info_t *info) {
             volatile char *name = (volatile char *)rec;
             for (u32 k = 0u; k < 27u && path[dir_len + k]; ++k) name[k] = path[dir_len + k];
             u32 diag[4];
+            core_prime_body(info, path);
             int res = info->load_file(path, diag);
+            if (res == 7) {             /* CRC mismatch: prime again and read once more */
+                core_prime_body(info, path);
+                res = info->load_file(path, diag);
+            }
             rec[7] = (u32)res;
             rec[8] = diag[0];
             rec[9] = diag[1];
