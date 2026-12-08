@@ -31,6 +31,9 @@ EXPORTS = (
     'core_lease_create', 'core_lease_acquire', 'core_lease_release', 'core_lease_free',
     'core_lease_drop_owner',
 )
+# Present when the build has the Mods page (RT_HAS_MENU).
+MENU_EXPORTS = ('core_menu_register', 'core_mods_open', 'core_mods_list_action',
+                'core_mods_detail_action', 'core_mods_text')
 ALIGN = 8
 
 _objects = {}
@@ -100,9 +103,9 @@ def link(address, defines, symbols):
         table = {}
         for line in _run([nm, str(elf)]).splitlines():
             parts = line.split()
-            if len(parts) == 3 and parts[2] in EXPORTS and parts[1] in 'Tt':
+            if len(parts) == 3 and parts[2] in EXPORTS + MENU_EXPORTS and parts[1] in 'Tt':
                 table[parts[2]] = int(parts[0], 16) | 1
-    missing = set(EXPORTS) - set(table)
+    missing = set(EXPORTS + (MENU_EXPORTS if defines.get('RT_HAS_MENU') else ())) - set(table)
     if missing:
         raise ValueError(f'core_rt: missing exports {sorted(missing)}')
     return image + bytes((-len(image)) % 4), table

@@ -141,11 +141,14 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] `skin_soften`(10)、`soft_focus`(20)、`photo_lut`(30)、`film_grain`(40)、`date_stamp`(50) 在 `core_api` 构建中不再各自安装 gate，改为总线静态客户端；`photo_lut` 的 64 MiB 释放逻辑改为 Core 池监听者；外部 `.PAT` 可按优先级插入其间（`full` 预设三基址构建通过）。
 - [x] 新运行时部分用 C 实现（`features/card/core_rt/core_rt.c`，gcc 按尾部地址链接、三基址校验）；重型 Mod 范例 `mods/heavy_example/heavy_example.c`（租约存 SD 权重 + tick 加载 + JPEG 总线推理 + `wl.draw` 结果框）。
 - [ ] 真机验证：JPEG 总线顺序与像素/Cache、租约在模式切换时的回收、`wl.file` 读入图像池内存、`wl.draw` 坐标与颜色字节序（目前仅 Unicorn 覆盖）。
-- [ ] 后续：把已有 C payload 的 `film_grain` / `soft_focus` / `skin_soften` 做成可选独立 `.PAT`（需 Phase 4 的声明式菜单承载其设置）。
+- [ ] 后续：把已有 C payload 的 `film_grain` / `soft_focus` / `skin_soften` 做成可选独立 `.PAT`（Phase 4 的声明式菜单已可承载其设置）。
 
 ### Phase 4：声明式菜单注册 + 相机内 Mod 管理页
-- [ ] 扩展 `menu/framework.py` 支持**声明式 UI 控件模型**（`PAGE` / `ACTION` / `SWITCH` / `CHOICE`），由 Core 统一管理菜单槽位与事件路由，Mod 不直接向原厂触控/菜单对象注册裸指针。
-- [ ] 在 `自定义菜单` 新增 `插件管理 / Mods` 页面：查看已加载 Mod 名称、版本、能力状态，支持勾选开关（写入 `Z30/MODS/MODS.LST`，下次开机生效，遵循保守资源回收原则）。
+- [x] `CORE_API` v3（76 字节）：`register_menu(const wl_menu_page_t *)` 声明式控件模型（`PAGE` = 页本身，项 `ACTION` / `SWITCH` / `CHOICE`，每页最多 4 项，`sdk/include/wl_menu.h`），`core_flags bit9=MENU`；只在 `wl_mod_init` 内注册、按 owner 存放、失败回滚、封存后关闭，非法描述整页拒绝；嵌套 `PAGE` 留待后续。
+- [x] `扩展 > 实验 > Mods`（`features/card/mods_ui.py` 页 986/987，C 逻辑在 `core_rt.c`）：列表显示 `MODS.LST` 每项的 META 名称与状态（On / Off / On* / Off* / Missing / Old Core / No caps / Failed / Skipped），5 项一页可翻页；单 Mod 页显示「名称 版本」、Core 的 `Enabled` 开关（注释 / 取消注释该行，下次开机生效，不热卸载）和 Mod 声明的控件。
+- [x] `tools/build_mod.py` 校验运行时 META 扫描能找到真正的 `WL_MOD_META`；范例 `mods/menu_example/menu_example.c`；Unicorn 测试覆盖列表/状态/翻页、开关写回 `MODS.LST`（逐字节保留其余内容）、写失败、控件 get/set、非法与重复注册、菜单胶水写入的文本槽。
+- [ ] 真机验证：两页的绘制与返回、共享文本槽在 Focus limit / Enhanced AF-C / 肌肤柔化等页之间切换后的显示、`MODS.LST` 写回。
+- [ ] 后续：OK 以外的输入（拨盘调 `CHOICE`）、嵌套 `PAGE`、中文标签（目前 ASCII）。
 
 ### Phase 5：CLI / GUI 完整整合、多机型 Profile 与独立构建校验
 - [ ] `cli.py` / `gui.py` 支持勾选 Mod 集合生成“核心 `WL.PATCH` + `Z30/MODS/*.PAT`”并支持 USB 增量同步。

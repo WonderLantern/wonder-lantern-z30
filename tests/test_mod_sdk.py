@@ -487,7 +487,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # Requires a Core API version newer than this Core: rejected without touching anything.
         v2_src = r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 3);
+        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 4);
         int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100044u = 1u; return 1; }
         """
         caps_patch, caps_blob, caps_report = self._compile_src(caps_src, 'caps')
@@ -644,6 +644,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         core_patch, core_report = card.build_card(
             self.stock, preset, self.resident, ready_banner=ready_banner, universal=True, core_api=True)
         rep = core_report['features']['core_api']
+        self.boot_report = core_report
         files = dict(files, **{'A:\\Z30\\WL.PATCH': card.pack(core_patch)})
         cam = Camera(self.resident.image, self.functions, files)
         self._attach_fs_ops(cam)
@@ -688,7 +689,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         cam, rep, at, cache_calls = self._boot_v2('film-grain', files)
         api_ptr = self._api_ptr(cam)
         words = struct.unpack('<18I', cam.read_mem(api_ptr, 72))
-        self.assertEqual(words[1:3], (2, 72))
+        self.assertEqual(words[1:3], (core_api.API_VERSION, core_api.API_SIZE))
         self.assertEqual(words[9], 2)
         self.assertTrue(words[10] & core_api.FLAG_JPEG_PRE)
 
@@ -892,6 +893,143 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self._call(cam, fill_rect, 10, 20, 30, 40, 0xFF00FF00)
         self.assertEqual(rects[-1], (10, 480 - 20 - 40, 30, 40, -0xFF0100, 0, 0))
 
+    # ---- Phase 4: Core API v3, declarative menus and the Mods page --------------------
+
+    def test_v3_mods_page_toggles_mods_lst_and_drives_mod_menus(self):
+        _, menu_blob, menu_report = build_mod.compile_mod([ROOT / 'mods' / 'menu_example' / 'menu_example.c'])
+        self.assertEqual((menu_report['min_core_api'], menu_report['required_caps']), (3, core_api.FLAG_MENU))
+        _, old_blob, _ = self._compile_src(r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 4, .name = "Old API");
+        int wl_mod_init(const wl_core_api_t *api) { (void)api; return 1; }
+        """, 'oldapi')
+        _, bad_blob, _ = self._compile_src(r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.badmenu", .min_core_api = 3, .name = "Bad menu");
+        #define OUT ((volatile uint32_t *)0xC5100100u)
+        static uint32_t get(uint16_t id, void *ctx) { (void)id; (void)ctx; return 0; }
+        static int set(uint16_t id, uint32_t v, void *ctx) { (void)id; (void)v; (void)ctx; return 1; }
+        static const char *const opts[] = {"A", 0};
+        static const wl_menu_item_t nested[] = {{WL_MENU_PAGE, 0, 1, "Sub", 0}};
+        static const wl_menu_item_t badchoice[] = {{WL_MENU_CHOICE, 2, 1, "C", opts}};
+        static const wl_menu_item_t good[] = {{WL_MENU_ACTION, 0, 1, "Go", 0}};
+        static const wl_menu_page_t p_nested = {sizeof(wl_menu_page_t), 0, 1, nested, get, set, 0};
+        static const wl_menu_page_t p_badchoice = {sizeof(wl_menu_page_t), 0, 1, badchoice, get, set, 0};
+        static const wl_menu_page_t p_good = {sizeof(wl_menu_page_t), "Custom title", 1, good, get, set, 0};
+        int wl_mod_init(const wl_core_api_t *api) {
+            OUT[0] = (uint32_t)wl_register_menu(api, &p_nested);
+            OUT[1] = (uint32_t)wl_register_menu(api, &p_badchoice);
+            OUT[2] = (uint32_t)wl_register_menu(api, &p_good);
+            OUT[3] = (uint32_t)wl_register_menu(api, &p_good);     /* one page per mod */
+            return 1;
+        }
+        """, 'badmenu')
+        mods_lst = (b'# Wonder Lantern mods\r\n'
+                    b'MENU.PAT\r\n'
+                    b'  #  FOCAL.PAT   ; parked\r\n'
+                    b'MISSING.PAT\r\n'
+                    b'# just a comment\r\n'
+                    b'OLDAPI.PAT\r\n'
+                    b'BADMENU.PAT\r\n')
+        files = {
+            'A:\\Z30\\MODS\\MODS.LST': mods_lst,
+            'A:\\Z30\\MODS\\MENU.PAT': menu_blob,
+            'A:\\Z30\\MODS\\OLDAPI.PAT': old_blob,
+            'A:\\Z30\\MODS\\BADMENU.PAT': bad_blob,
+        }
+        cam, rep, at, _ = self._boot_v2('m900', files)
+        api_ptr = self._api_ptr(cam)
+        words = struct.unpack('<19I', cam.read_mem(api_ptr, 76))
+        self.assertEqual(words[1:3], (3, 76))
+        self.assertTrue(words[10] & core_api.FLAG_MENU)
+        self.assertEqual(words[9], 2)                       # MENU + BADMENU
+        self.assertEqual(words[18], int(rep['runtime']['functions']['core_menu_register'], 16)
+                         - card.CHECK_BASES[-1] + (cam.cell() & 0xFFFF0000))
+        self.assertEqual(struct.unpack('<4I', cam.read_mem(0xC5100100, 16)), (0, 0, 1, 0))
+        fns = rep['runtime']['functions']
+        cstr = lambda a: bytes(cam.read_mem(a, 40)).split(b'\0')[0].decode()
+        text = lambda which: cstr(self._call(cam, at(fns['core_mods_text']), which))
+
+        self.assertEqual(self._call(cam, at(fns['core_mods_open'])), 5)
+        self.assertEqual([text(i) for i in range(6)],
+                         ['[On] Menu example', '[Off] FOCAL.PAT', '[Missing] MISSING.PAT',
+                          '[Old Core] Old API', '[On] Bad menu', ''])
+        self.assertEqual(text(8), '2 on')
+        detail = lambda: (text(16), [(text(17 + i), text(24 + i)) for i in range(5)])
+
+        # The example's page: Core's Enabled row, then its SWITCH / CHOICE / ACTION.
+        list_action, detail_action = at(fns['core_mods_list_action']), at(fns['core_mods_detail_action'])
+        self.assertEqual(self._call(cam, list_action, 0), 2)
+        self.assertEqual(detail(), ('Menu example 1.0', [('Enabled', 'On'), ('Highlight', 'Off'),
+                                    ('Style', 'Normal'), ('Reset', ''), ('', '')]))
+        self.assertEqual(self._call(cam, detail_action, 1), 1)
+        self.assertEqual(self._call(cam, detail_action, 2), 1)
+        self.assertEqual(detail()[1][1:3], [('Highlight', 'On'), ('Style', 'Hard')])
+        self.assertEqual(self._call(cam, detail_action, 2), 1)
+        self.assertEqual(detail()[1][2], ('Style', 'Soft'))
+        self.assertEqual(self._call(cam, detail_action, 3), 1)
+        self.assertEqual(detail()[1][1:3], [('Highlight', 'Off'), ('Style', 'Normal')])
+        self.assertEqual(self._call(cam, detail_action, 4), 0)
+
+        # Enabled off: the line is commented out, the mod keeps running until power off.
+        self.assertEqual(self._call(cam, detail_action, 0), 1)
+        self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'], mods_lst.replace(b'\nMENU.PAT', b'\n#MENU.PAT'))
+        self.assertEqual(detail()[1][0], ('Enabled', 'Off*'))
+        self.assertEqual(text(0), '[Off*] Menu example')
+        self.assertEqual(self._call(cam, detail_action, 0), 1)
+        self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'], mods_lst)
+
+        # A parked entry comes back without its comment prefix; it loads at the next boot.
+        self.assertEqual(self._call(cam, list_action, 1), 2)
+        self.assertEqual(detail(), ('FOCAL.PAT', [('Enabled', 'Off'), ('No settings', ''), ('', ''), ('', ''), ('', '')]))
+        self.assertEqual(self._call(cam, detail_action, 0), 1)
+        self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'],
+                         mods_lst.replace(b'  #  FOCAL.PAT', b'FOCAL.PAT'))
+        self.assertEqual(text(1), '[On*] FOCAL.PAT')
+
+        # The bad mod kept only its valid page, with its own title.
+        self.assertEqual(self._call(cam, list_action, 4), 2)
+        self.assertEqual(detail()[0], 'Custom title')
+        self.assertEqual(detail()[1][1], ('Go', ''))
+        self.assertEqual(self._call(cam, list_action, 5), 0)
+
+        # A failed write: popup code 3, and the page shows what the card holds.
+        cam.services[cl.FD_WRITE] = lambda: 0x0437FFFF
+        self.assertEqual(self._call(cam, list_action, 2), 2)
+        self.assertEqual(self._call(cam, detail_action, 0), 3)
+        self.assertEqual(text(0), 'No mods in MODS.LST')
+
+        # Registration is closed after boot.
+        self.assertEqual(self._call(cam, at(fns['core_menu_register']), api_ptr), 0)
+
+    def test_v3_mods_page_menu_glue_and_paging(self):
+        names = [f'M{i}.PAT'.encode() for i in range(7)]
+        cam, rep, at, _ = self._boot_v2('m900', {'A:\\Z30\\MODS\\MODS.LST': b'\n'.join(names) + b'\n'})
+        page = self.boot_report['features']['mods_page']
+        menu = self.boot_report['features']['menu_framework']
+        self.assertIn(page['list_index'], [c['page_index'] for c in menu['menu_categories']])
+        fns = rep['runtime']['functions']
+        texts = []
+        self._stub(cam, 0x10465984, lambda: 0)          # language: English
+        self._stub(cam, 0x10454EFE, lambda: texts.append((
+            bytes(cam.read_mem(cam.r(UC_ARM_REG_R0), 40)).split(b'\0')[0].decode(), cam.r(UC_ARM_REG_R1))) or 0)
+        self.assertEqual(self._call(cam, at(fns['core_mods_open'])), 7)
+        self._call(cam, at(page['functions']['mods_labels']))
+        slots = page['text_slots']
+        self.assertEqual(texts, [('Mods', slots['root']), ('0 on', slots['current'])] +
+                         [(f'[Missing] M{i}.PAT', slots['list_rows'][i]) for i in range(5)] +
+                         [('More (1/2)', slots['list_rows'][5])])
+        self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 5), 1)
+        texts.clear()
+        self._call(cam, at(page['functions']['mods_labels']))
+        self.assertEqual([t for t, _ in texts[2:5]], ['[Missing] M5.PAT', '[Missing] M6.PAT', ''])
+        self.assertEqual(texts[-1][0], 'More (2/2)')
+        self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 1), 2)
+        texts.clear()
+        self._call(cam, at(page['functions']['modsd_page_labels']))
+        self.assertEqual(texts[0], ('M6.PAT', slots['detail_title']))
+        self.assertEqual(texts[1:3], [('Enabled', slots['detail_labels'][0]), ('Missing', slots['detail_values'][0])])
+        self.assertEqual(len(texts), 11)
 
 if __name__ == '__main__':
     unittest.main()

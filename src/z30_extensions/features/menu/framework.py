@@ -29,7 +29,7 @@ CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl')),
               ('video', 'Video', ('bitrate', 'gyro')),
               ('sound', None, ('sound',)),
               ('net', None, ('netpr',)),     # v96: network priority, always a root row
-              ('lab', 'Experimental', ('modules',)))
+              ('lab', 'Experimental', ('modules', 'mods')))
 # Each category page keeps one page number and one title slot whatever the build holds.
 CATEGORY_PAGES = dict(photo=970, focus=971, video=972, lab=973, effects=985)
 CATEGORY_TITLE_SLOTS = dict(
@@ -138,7 +138,7 @@ def seed_record(plan, menu_object, callback, name):
         plan.edit(record, struct.pack('<I', callback | 1), name)
 
 
-def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
+def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
         build_tag='dev', resident_id=None, feature_count=None):
     if lut_sd and (wireless or bitrate or precapture_probe):
         raise ValueError('SD LUT research menu requires the independent experimental page slot')
@@ -151,9 +151,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         raise ValueError('CMOS data dump needs the independent experimental page slot')
     if wireless and bitrate:
         raise ValueError('Wireless research menu and bitrate menu currently share one owned page slot')
+    if mods and modules:
+        raise ValueError('The card Mods page and the research SD module host share one text slot block')
     bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(menu_tab or modules or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or isodbl)
+    grouped = bool(menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or isodbl)
     if not (sound or grouped):
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -205,8 +207,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if imenu:
         sizes.update(ensure=sizes['ensure'] + 32)
+    if mods:
+        # Two pages (the list and a mod's page).
+        sizes.update(ensure=sizes['ensure'] + 256, getter=sizes['getter'] + 128,
+                     route=sizes['route'] + 128, action=sizes['action'] + 256)
     # Research builds keep their single-purpose page inside the custom menu only.
-    present = {key for key, on in dict(modules=modules, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, soft=soft, skin=skin,
+    present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, soft=soft, skin=skin,
                portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, isodbl=isodbl, sound=sound and grouped).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
@@ -305,6 +311,13 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         from ..modules import host as mh
         register('modules', mh, 4, prefix='module', value_slot=mh.STATUS_SLOT,
                  prepare=lambda: mh.prepare(plan, f, text_resources))
+    if mods:
+        # Card Core (Phase 4): the MODS.LST list and the page of the chosen mod.
+        from ..card import mods_ui
+        mods_list, mods_detail = mods_ui.prepare(plan, f, text_resources, allocation_size)
+        register('mods', mods_ui.LIST, mods_ui.LIST_ROWS, prepare=lambda: mods_list)
+        register('modsd', mods_ui.DETAIL, mods_ui.DETAIL_ROWS, prepare=lambda: mods_detail)
+        mods_detail['parent_offset'] = mods_list['page_offset']
     if bitrate:
         if lut_sd:
             from ..lut import ui as bu
@@ -617,8 +630,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, bitrate=False, aspect=F
         page_specs.append((page['index'], page['rows'], module.LABEL_SLOT, marks, module.TITLE_SLOT, ids[:-1]))
         if page['key'] == 'modules':
             plan.features['module_host']['controls'] = list(ids[:-1])
+        elif page['key'] in ('mods', 'modsd'):
+            page['ids'] = ids[:-1]
         else:
             module.finish(plan, f, page, ids[:-1])
+    if mods:
+        mods_ui.finish(plan, f, by_key['mods'], by_key['modsd'], by_key['mods']['ids'], by_key['modsd']['ids'])
     row_slots, choice_rows = {}, set()
     if plut:
         row_slots[pl.PAGE_INDEX] = list(pl.ROW_SLOTS)      # a choice list (photo_lut_ui)

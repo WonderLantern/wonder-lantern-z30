@@ -81,6 +81,17 @@ def _run(cmd):
     return proc
 
 
+def check_meta_scan(tail, meta_bytes, where='mod'):
+    """Core finds a loaded mod's META (Extensions > Mods) as the first 4-aligned "WLMD"
+    word followed by meta_version 1 in its tail: make sure that is the real one."""
+    for offset in range(0, len(tail) - 95, 4):
+        if tail[offset:offset + 4] == b'WLMD' and tail[offset + 4:offset + 6] == bytes((1, 0)):
+            if tail[offset:offset + 96] != meta_bytes[:96]:
+                raise ValueError(f'{where}: a "WLMD" word ahead of WL_MOD_META would hide it from Core')
+            return offset
+    raise ValueError(f'{where}: WL_MOD_META is not in the tail')
+
+
 def undo_records(edits):
     """Resident apply_edits() records that write each edit's expected stock bytes back.
 
@@ -205,6 +216,7 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
         edits.append(card.CardEdit(addr0, expected, r0, e_relocs, name=edit_name))
 
     tail, undo_count = attach_undo(first, edits, where=meta.mod_id or 'mod')
+    check_meta_scan(tail, meta_bytes, where=meta.mod_id or 'mod')
 
     patch = card.CardPatch(
         resident_id=resident_id,

@@ -44,6 +44,14 @@ v2 (Phase 3):
     entries: built-in listeners (photo_lut) and the lease manager are notified.
   - The new runtime pieces (JPEG dispatch, lease manager, services) are C
     (core_rt/core_rt.c), linked into the tail; only thin gates stay assembly.
+
+v3 (Phase 4):
+  - register_menu (+0x48): a mod hands Core one declarative page (ACTION / SWITCH /
+    CHOICE items, sdk/include/wl_menu.h); Core draws it under Extensions > Mods and
+    routes OK to the mod's get/set. Owner-bound like every other registration.
+  - The Mods page (features/card/mods_ui.py) lists MODS.LST with each entry's state
+    and toggles entries (commented out with '#', effective at the next boot). Its
+    menu code calls the C part through MODS_OPS (filled once the runtime is linked).
 """
 import struct
 
@@ -51,9 +59,10 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from . import core_rt, debug_ptp, loader as cl
 
 API_MAGIC = 0x50414C57      # 'WLAP'
-API_VERSION = 2
-API_SIZE = 72               # 18 words (matches wl_core_api_t v2)
+API_VERSION = 3
+API_SIZE = 76               # 19 words (matches wl_core_api_t v3)
 API_V1_SIZE = 48
+API_V2_SIZE = 72
 
 FLAG_CFG = 1 << 0
 FLAG_TICK_BUS = 1 << 1
@@ -63,6 +72,7 @@ FLAG_JPEG_PRE = 1 << 5
 FLAG_LEASE = 1 << 6
 FLAG_SERVICES = 1 << 7
 FLAG_DRAW = 1 << 8
+FLAG_MENU = 1 << 9          # v3: register_menu (needs the Extensions > Mods page, features/card/mods_ui.py)
 
 STATUS_CRASH_SKIP = 1 << 0
 STATUS_SEALED = 1 << 1
@@ -168,6 +178,7 @@ def prepare(plan):
     booting_path = plan.alloc(BOOTING_PATH)
     test_pat_path = plan.alloc(TEST_PAT_PATH)
     ptp_mod_rec = plan.alloc(bytes(28))
+    mods_ops = plan.alloc(bytes(4 * len(MODS_OPS)))
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
     state = dict(
         api_table=api_table,
@@ -193,6 +204,8 @@ def prepare(plan):
         booting_path=booting_path,
         test_pat_path=test_pat_path,
         ptp_mod_rec=ptp_mod_rec,
+        mods_ops=mods_ops,
+        menu_page=False,    # set by features/card/mods_ui.py when the framework adds the Mods page
         functions=f,
     )
     plan.core_api = state
@@ -258,7 +271,11 @@ def _check_stock(plan):
         raise ValueError(f'Unexpected stock pool teardown entry at {POOL_TEARDOWN:#x}')
 
 
-def _runtime_defines(has_overlay):
+# Words of the MODS_OPS table (mods_ui.py calls through it): C runtime exports.
+MODS_OPS = ('core_mods_open', 'core_mods_list_action', 'core_mods_detail_action', 'core_mods_text')
+
+
+def _runtime_defines(has_overlay, has_menu=False):
     from ..photo import date_stamp
     from .ready_banner import (IMAGE, MS_CLOCK, OSD_TARGET, OVERLAY_BUSY, RECT, TARGET, UI_SERVICE_PHASE,
                                VG_BLEND, VG_BLEND_SRC, VG_GETI, VG_SETI, VIEW_KIND)
@@ -271,7 +288,8 @@ def _runtime_defines(has_overlay):
         RT_MS_CLOCK=MS_CLOCK, RT_UI_PHASE=UI_SERVICE_PHASE, RT_VIEW_KIND=VIEW_KIND,
         RT_TARGET=TARGET, RT_OSD_TARGET=OSD_TARGET, RT_BUSY0=OVERLAY_BUSY[0], RT_BUSY1=OVERLAY_BUSY[1],
         RT_SET_PATH=cl.SET_PATH, RT_OPEN=cl.OPEN, RT_READ=cl.READ, RT_CLOSE=cl.CLOSE,
-        RT_FD_CLOSE=cl.FD_CLOSE, RT_SUCCESS=cl.SUCCESS,
+        RT_FD_CLOSE=cl.FD_CLOSE, RT_FD_WRITE=cl.FD_WRITE, RT_CREATE=cl.CREATE, RT_SUCCESS=cl.SUCCESS,
+        RT_HAS_MENU=int(bool(has_menu)), RT_MAX_MODS=MAX_MODS, RT_MOD_LIST_BUF=MOD_LIST_BUF,
         RT_HAS_DRAW=int(bool(has_overlay)), RT_SCREEN_H=480, RT_VG_RECT=RECT, RT_VG_IMAGE=IMAGE,
         RT_VG_GETI=VG_GETI, RT_VG_SETI=VG_SETI, RT_VG_BLEND=VG_BLEND, RT_VG_BLEND_SRC=VG_BLEND_SRC,
     )
@@ -310,12 +328,15 @@ def finish(plan):
     cfg_read = int(menu_fns['cfg_read'], 16) if 'cfg_read' in menu_fns else 0
     cfg_write = int(menu_fns['cfg_write'], 16) if 'cfg_write' in menu_fns else 0
     has_overlay = 'ready_banner' in plan.features
+    has_menu = bool(state.get('menu_page'))
 
     flags = FLAG_TICK_BUS | FLAG_PTP_EXT | FLAG_JPEG_PRE | FLAG_LEASE | FLAG_SERVICES
     if cfg_read and cfg_write:
         flags |= FLAG_CFG
     if has_overlay:
         flags |= FLAG_OVERLAY | FLAG_DRAW
+    if has_menu:
+        flags |= FLAG_MENU
 
     # Built-in pre-JPEG clients: static stage entries owned by Core (owner 0), sorted by priority.
     builtins = []
@@ -331,11 +352,14 @@ def finish(plan):
     plan.put(state['pool_listeners'], struct.pack(f'<{1 + len(listeners)}I', len(listeners), *listeners))
 
     # C runtime (JPEG dispatch, leases, services), linked at its tail address.
-    rt_base, rt_bytes, rt = core_rt.add(plan, _runtime_defines(has_overlay), dict(
-        core_ctl=ctl, core_jpeg_live=jpeg_state, core_pool_listeners=state['pool_listeners']))
+    rt_base, rt_bytes, rt = core_rt.add(plan, _runtime_defines(has_overlay, has_menu), dict(
+        core_ctl=ctl, core_jpeg_live=jpeg_state, core_pool_listeners=state['pool_listeners'],
+        core_registry=registry, core_api_table=api_table))
+    if has_menu:
+        plan.put(state['mods_ops'], struct.pack(f'<{len(MODS_OPS)}I', *(rt[name] for name in MODS_OPS)))
 
     plan.put(api_table, struct.pack(
-        '<18I',
+        '<19I',
         API_MAGIC,
         API_VERSION,
         API_SIZE,
@@ -354,6 +378,7 @@ def finish(plan):
         rt['core_lease_acquire'],
         rt['core_lease_release'],
         rt['core_lease_free'],
+        rt['core_menu_register'] if has_menu else 0,    # ---- v3 ----
     ))
 
     plan.put(state['ptp_mod_rec'], struct.pack(
@@ -762,7 +787,7 @@ def finish(plan):
         jpeg_builtins=[dict(feature=key, priority=priority, hook=hex(hook)) for priority, hook, key in builtins],
         pool_listeners=[hex(fn) for fn in listeners],
         runtime=dict(base=hex(rt_base), bytes=rt_bytes, functions={k: hex(v) for k, v in rt.items()},
-                     max_leases=MAX_LEASES, services=['wl.camera', 'wl.file'] + (['wl.draw'] if has_overlay else [])),
+                     max_leases=MAX_LEASES, menu=has_menu, services=['wl.camera', 'wl.file'] + (['wl.draw'] if has_overlay else [])),
         ctl=hex(ctl),
         registry=hex(registry),
         registry_record=dict(bytes=MOD_REC_BYTES, name=0, result=MOD_REC_RESULT, diag=MOD_REC_DIAG),

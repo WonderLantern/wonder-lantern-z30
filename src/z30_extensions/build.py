@@ -173,9 +173,12 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.photo.focus_lock import prepare
         prepare(plan)
     # The menu tab always brings the framework: its root has at least the status page.
-    if menu_tab or module_host or 'shutter-sound' in features or any(name in features for name in MENU_FEATURES):
+    # The card Core brings it for its Mods page (Experimental > Mods, features/card/mods_ui.py).
+    if (menu_tab or module_host or (card and core_api) or 'shutter-sound' in features
+            or any(name in features for name in MENU_FEATURES)):
         from .features.menu.framework import add
-        add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host, bitrate='bitrate-slowmo-uncap' in features,
+        add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host,
+            mods=bool(card and core_api), bitrate='bitrate-slowmo-uncap' in features,
             zebra='photo-zebra' in features, fnkey=('photo-zebra' in features or 'photo-lut' in features), imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
             grain='film-grain' in features, plut='photo-lut' in features,
             soft='soft-focus' in features, skin='skin-soften' in features,

@@ -38,7 +38,7 @@ typedef struct wl_sym_table {
 
 /* Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. */
 #define WL_CORE_API_MAGIC       0x50414C57u /* "WLAP" */
-#define WL_CORE_API_VERSION     2u
+#define WL_CORE_API_VERSION     3u
 #define WL_DEBUG_STATE_CORE_OFF 0x64u       /* offset in debug_ptp 104-byte state block */
 
 #define WL_CORE_FLAG_CFG        (1u << 0)
@@ -50,6 +50,7 @@ typedef struct wl_sym_table {
 #define WL_CORE_FLAG_LEASE      (1u << 6)   /* v2: lease_* (shared image-pool leases) */
 #define WL_CORE_FLAG_SERVICES   (1u << 7)   /* v2: get_service ("wl.camera", "wl.file") */
 #define WL_CORE_FLAG_DRAW       (1u << 8)   /* v2: get_service("wl.draw") inside overlay callbacks */
+#define WL_CORE_FLAG_MENU       (1u << 9)   /* v3: register_menu (declarative page in Extensions > Mods) */
 
 /* wl_core_api_t.core_status bits (runtime state, never a capability to require). */
 #define WL_CORE_STATUS_CRASH_SKIP (1u << 0) /* .BOOTING guard tripped: MODS.LST skipped this boot */
@@ -58,6 +59,7 @@ typedef struct wl_sym_table {
 /* Size of wl_core_api_t as published by each api_version (tables only grow at the tail). */
 #define WL_CORE_API_V1_SIZE 48u
 #define WL_CORE_API_V2_SIZE 72u
+#define WL_CORE_API_V3_SIZE 76u
 
 typedef void (*wl_tick_fn_t)(void *ctx);
 typedef void (*wl_overlay_fn_t)(void *ctx);
@@ -122,6 +124,8 @@ typedef struct wl_lease {
 /* Called (stock teardown context, must not block) after Core reclaimed the memory. */
 typedef void (*wl_lease_release_fn_t)(wl_lease_t *lease, void *ctx);
 
+#include "wl_menu.h"
+
 typedef struct wl_core_api {
     uint32_t magic;                                           /* WL_CORE_API_MAGIC */
     uint32_t api_version;                                     /* 1 */
@@ -142,9 +146,11 @@ typedef struct wl_core_api {
     void *(*lease_acquire)(wl_lease_t *lease);   /* base (allocates if needed) or NULL; locks */
     void (*lease_release)(wl_lease_t *lease);    /* unlock after acquire */
     int (*lease_free)(wl_lease_t *lease);        /* give the memory back now (record stays) */
+    /* ---- v3 (api_version >= 3, size >= WL_CORE_API_V3_SIZE) ---- */
+    int (*register_menu)(const wl_menu_page_t *page);   /* one page per mod, during wl_mod_init */
 } wl_core_api_t;
 
-_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V2_SIZE, "wl_core_api_t must be 72 bytes");
+_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V3_SIZE, "wl_core_api_t must be 76 bytes");
 
 /*
  * Minimum table size a Core advertising `version` must publish, or 0 if this SDK
@@ -159,6 +165,8 @@ static inline uint32_t wl_core_api_size_for(uint32_t version) {
         return WL_CORE_API_V1_SIZE;
     case 2u:
         return WL_CORE_API_V2_SIZE;
+    case 3u:
+        return WL_CORE_API_V3_SIZE;
     default:
         return 0u;
     }

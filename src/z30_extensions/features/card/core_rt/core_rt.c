@@ -7,6 +7,8 @@
  *                         listeners such as photo_lut, then the lease manager)
  *   - lease manager:      owner-bound image-pool leases with a busy lock
  *   - get_service:        "wl.camera", "wl.file", "wl.draw"
+ *   - Mods page (v3):     Extensions > Mods list and per-mod page, MODS.LST toggles,
+ *                         register_menu (declarative ACTION / SWITCH / CHOICE items)
  *
  * Body-specific addresses come in as -D constants (RT_*); tables shared with the
  * assembly part of Core come in as linker symbols (--defsym). Nothing here is
@@ -232,8 +234,16 @@ int core_lease_free(wl_lease_t *pub) {
     return 1;
 }
 
-/* Rolls back every lease of a mod whose load failed (called by Core's drop_owner). */
+#if RT_HAS_MENU
+static void menu_drop_owner(u32 owner);
+#endif
+
+/* Rolls back every lease (and the menu page) of a mod whose load failed (called by
+ * Core's drop_owner). */
 void core_lease_drop_owner(u32 owner) {
+#if RT_HAS_MENU
+    menu_drop_owner(owner);
+#endif
     for (u32 i = 0; i < RT_MAX_LEASES; ++i) {
         lease_rec_t *r = &g_leases[i];
         if (!r->in_use || r->owner != owner) continue;
@@ -371,3 +381,397 @@ const void *core_get_service(u32 hash, u32 min_version) {
     if (!table || table[0] < min_version) return 0;
     return table;
 }
+
+/* ============================ Mods page (Phase 4) ============================ */
+#if RT_HAS_MENU
+/*
+ * The menu pages (features/card/mods_ui.py) only show text this part prepares:
+ *   list page    rows 0..4: "[state] name" of MODS.LST entries, row 5: "More (p/n)"
+ *   detail page  title "name version", row 0 "Enabled" (MODS.LST), rows 1..4 the
+ *                mod's registered items (or "No settings")
+ * States: On (loaded), Off, On* (enabled, loads at the next boot), Off* (disabled,
+ * still running until power off), Missing, Old Core, No caps, Failed, Err n, Skipped.
+ */
+extern volatile u32 core_registry[];        /* count, then 12-word records: name[28], result, diag[4] */
+extern volatile u32 core_api_table[];       /* the published wl_core_api_t */
+
+#define REC_WORDS   12u
+#define REC_NAME    27u
+#define REC_RESULT  7u
+#define REC_BASE    8u
+#define REC_SIZE    9u
+#define API_FLAGS   10u
+#define API_STATUS  11u
+#define API_VERSION 1u
+#define META_MAGIC  0x444D4C57u             /* "WLMD" */
+#define LIST_ROWS   5u
+#define TEXT_MAX    32u
+#define MARK_MAX    12u
+#define ITEMS       WL_MENU_MAX_ITEMS
+
+typedef struct entry {
+    u16 line;           /* offset of the line in buf */
+    u16 tok;            /* offset of the file name */
+    u8 len;             /* file name length */
+    u8 on;              /* listed (1) or commented out (0) */
+} entry_t;
+
+static struct {
+    u32 len, count, page, detail;
+    entry_t e[RT_MAX_MODS];
+    char buf[RT_MOD_LIST_BUF + 1];
+    char list[LIST_ROWS + 1][TEXT_MAX];
+    char summary[MARK_MAX];
+    char title[TEXT_MAX];
+    char label[ITEMS + 1][TEXT_MAX];
+    char mark[ITEMS + 1][MARK_MAX];
+} g_mods;
+
+static const wl_menu_page_t *g_menu[RT_MAX_MODS];     /* by registry slot - 1 */
+static const char g_list_path[] = "A:\\Z30\\MODS\\MODS.LST";
+
+static void menu_drop_owner(u32 owner) {
+    if (owner && owner <= RT_MAX_MODS) g_menu[owner - 1u] = 0;
+}
+
+int core_menu_register(const wl_menu_page_t *p) {
+    u32 owner = core_ctl[CTL_OWNER];
+    if (core_ctl[CTL_SEALED] || !owner || owner > RT_MAX_MODS || g_menu[owner - 1u]) return 0;
+    if (!p || p->size < sizeof(*p) || !p->items || !p->get || !p->set) return 0;
+    if (!p->item_count || p->item_count > ITEMS) return 0;
+    for (u32 i = 0; i < p->item_count; ++i) {
+        const wl_menu_item_t *it = &p->items[i];
+        if (!it->label) return 0;
+        if (it->kind == WL_MENU_CHOICE) {
+            if (!it->options || it->option_count < 2u || it->option_count > WL_MENU_MAX_OPTIONS) return 0;
+            for (u32 k = 0; k < it->option_count; ++k) {
+                if (!it->options[k]) return 0;
+            }
+        } else if (it->kind != WL_MENU_ACTION && it->kind != WL_MENU_SWITCH) {
+            return 0;               /* nested WL_MENU_PAGE and unknown kinds */
+        }
+    }
+    g_menu[owner - 1u] = p;
+    return 1;
+}
+
+static void *move(void *dst, const void *src, u32 n) {
+    u8 *d = (u8 *)dst;
+    const u8 *s = (const u8 *)src;
+    if (d < s) {
+        while (n--) *d++ = *s++;
+    } else {
+        while (n--) d[n] = s[n];
+    }
+    return dst;
+}
+
+/* Append printable ASCII of src (at most `take` bytes) to dst[max] at *at. */
+static void put(char *dst, u32 max, u32 *at, const char *src, u32 take) {
+    for (u32 i = 0; src && i < take && src[i] && *at + 1u < max; ++i) {
+        u8 ch = (u8)src[i];
+        dst[(*at)++] = (char)(ch >= 32u && ch < 127u ? ch : '?');
+    }
+    dst[*at] = 0;
+}
+
+static void put_u(char *dst, u32 max, u32 *at, u32 v) {
+    char tmp[11];
+    u32 n = 0;
+    do {
+        tmp[n++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v && n < sizeof(tmp));
+    while (n && *at + 1u < max) dst[(*at)++] = tmp[--n];
+    dst[*at] = 0;
+}
+
+static void set_text(char *dst, u32 max, const char *src) {
+    u32 at = 0;
+    put(dst, max, &at, src, max);
+}
+
+static u32 upper(u32 ch) { return ch >= 'a' && ch <= 'z' ? ch - 32u : ch; }
+
+static int name_char(u32 ch) {
+    return ch > 32u && ch < 127u && ch != '#' && ch != ';';
+}
+
+/* Registry record (and its slot) of an entry, or NULL when it was not loaded this boot. */
+static volatile u32 *entry_rec(const entry_t *e, u32 *slot) {
+    u32 n = core_registry[0];
+    u32 len = e->len < REC_NAME ? e->len : REC_NAME;
+    if (n > RT_MAX_MODS) n = RT_MAX_MODS;
+    for (u32 i = 0; i < n; ++i) {
+        volatile u32 *rec = &core_registry[1u + i * REC_WORDS];
+        const volatile char *name = (const volatile char *)rec;
+        u32 k = 0;
+        while (k < len && upper((u8)name[k]) == upper((u8)g_mods.buf[e->tok + k])) ++k;
+        if (k == len && name[k] == 0) {
+            if (slot) *slot = i + 1u;
+            return rec;
+        }
+    }
+    return 0;
+}
+
+/* META of a tail Loader kept (loaded, or INIT refused): the first "WLMD" v1 word. */
+static const wl_mod_meta_t *rec_meta(volatile u32 *rec) {
+    u32 result = rec[REC_RESULT], base = rec[REC_BASE], size = rec[REC_SIZE];
+    if ((result != 1u && result != 14u) || !base || (base & 3u)) return 0;
+    if (size < sizeof(wl_mod_meta_t) || size > 0x800000u) return 0;
+    for (u32 off = 0; off + sizeof(wl_mod_meta_t) <= size; off += 4u) {
+        const volatile u32 *w = (const volatile u32 *)(uintptr_t)(base + off);
+        if (w[0] == META_MAGIC && (w[1] & 0xFFFFu) == WL_MOD_META_VERSION) {
+            return (const wl_mod_meta_t *)(uintptr_t)(base + off);
+        }
+    }
+    return 0;
+}
+
+static const char *entry_state(const entry_t *e, char *tmp) {
+    volatile u32 *rec = entry_rec(e, 0);
+    if (rec) {
+        u32 r = rec[REC_RESULT];
+        if (r == 1u) return e->on ? "On" : "Off*";
+        if (!e->on) return "Off";
+        if (r == 2u) return "Missing";
+        if (r == 14u) {
+            const wl_mod_meta_t *m = rec_meta(rec);
+            if (m && m->min_core_api > core_api_table[API_VERSION]) return "Old Core";
+            if (m && (m->required_caps & ~core_api_table[API_FLAGS])) return "No caps";
+            return "Failed";
+        }
+        u32 at = 0;
+        put(tmp, MARK_MAX, &at, "Err ", 4u);
+        put_u(tmp, MARK_MAX, &at, r);
+        return tmp;
+    }
+    if (!e->on) return "Off";
+    return (core_api_table[API_STATUS] & WL_CORE_STATUS_CRASH_SKIP) ? "Skipped" : "On*";
+}
+
+static void entry_name(const entry_t *e, char *dst, u32 max, u32 *at, int version) {
+    volatile u32 *rec = entry_rec(e, 0);
+    const wl_mod_meta_t *m = rec ? rec_meta(rec) : 0;
+    if (m && m->name[0]) {
+        put(dst, max, at, m->name, sizeof(m->name));
+        if (version) {
+            put(dst, max, at, " ", 1u);
+            put_u(dst, max, at, (u32)(m->version >> 8));
+            put(dst, max, at, ".", 1u);
+            put_u(dst, max, at, (u32)(m->version & 0xFFu));
+        }
+    } else {
+        put(dst, max, at, &g_mods.buf[e->tok], e->len);
+    }
+}
+
+static void parse(void) {
+    u32 i = 0, n = 0;
+    while (i < g_mods.len && n < RT_MAX_MODS) {
+        u32 line = i, on = 1;
+        while (i < g_mods.len && (g_mods.buf[i] == ' ' || g_mods.buf[i] == '\t')) ++i;
+        if (i < g_mods.len && (g_mods.buf[i] == '#' || g_mods.buf[i] == ';')) {
+            on = 0;
+            while (i < g_mods.len && (g_mods.buf[i] == '#' || g_mods.buf[i] == ';' ||
+                                       g_mods.buf[i] == ' ' || g_mods.buf[i] == '\t')) ++i;
+        }
+        u32 tok = i;
+        while (i < g_mods.len && name_char((u8)g_mods.buf[i])) ++i;
+        u32 len = i - tok;
+        /* A commented-out line is a disabled entry only when it names a .PAT file. */
+        int pat = len >= 5u && g_mods.buf[i - 4u] == '.' && upper((u8)g_mods.buf[i - 3u]) == 'P' &&
+                  upper((u8)g_mods.buf[i - 2u]) == 'A' && upper((u8)g_mods.buf[i - 1u]) == 'T';
+        if (len && len < 256u && (on || pat)) {
+            entry_t *e = &g_mods.e[n++];
+            e->line = (u16)line;
+            e->tok = (u16)tok;
+            e->len = (u8)len;
+            e->on = (u8)on;
+        }
+        while (i < g_mods.len && g_mods.buf[i] != '\n') ++i;
+        ++i;
+    }
+    g_mods.count = n;
+}
+
+static u32 pages(void) { return g_mods.count ? (g_mods.count + LIST_ROWS - 1u) / LIST_ROWS : 1u; }
+
+static void build_list(void) {
+    char tmp[MARK_MAX];
+    if (g_mods.page >= pages()) g_mods.page = 0;
+    for (u32 row = 0; row < LIST_ROWS; ++row) {
+        u32 idx = g_mods.page * LIST_ROWS + row, at = 0;
+        char *t = g_mods.list[row];
+        t[0] = 0;
+        if (idx >= g_mods.count) {
+            if (!g_mods.count && !row) set_text(t, TEXT_MAX, "No mods in MODS.LST");
+            continue;
+        }
+        const entry_t *e = &g_mods.e[idx];
+        put(t, TEXT_MAX, &at, "[", 1u);
+        put(t, TEXT_MAX, &at, entry_state(e, tmp), MARK_MAX);
+        put(t, TEXT_MAX, &at, "] ", 2u);
+        entry_name(e, t, TEXT_MAX, &at, 0);
+    }
+    char *nav = g_mods.list[LIST_ROWS];
+    nav[0] = 0;
+    if (pages() > 1u) {
+        u32 at = 0;
+        put(nav, TEXT_MAX, &at, "More (", 6u);
+        put_u(nav, TEXT_MAX, &at, g_mods.page + 1u);
+        put(nav, TEXT_MAX, &at, "/", 1u);
+        put_u(nav, TEXT_MAX, &at, pages());
+        put(nav, TEXT_MAX, &at, ")", 1u);
+    }
+}
+
+static const wl_menu_page_t *detail_page(const entry_t *e) {
+    u32 slot = 0;
+    volatile u32 *rec = entry_rec(e, &slot);
+    return rec && rec[REC_RESULT] == 1u ? g_menu[slot - 1u] : 0;
+}
+
+static void build_detail(void) {
+    char tmp[MARK_MAX];
+    for (u32 i = 0; i <= ITEMS; ++i) g_mods.label[i][0] = g_mods.mark[i][0] = 0;
+    g_mods.title[0] = 0;
+    if (g_mods.detail >= g_mods.count) return;
+    const entry_t *e = &g_mods.e[g_mods.detail];
+    u32 at = 0;
+    entry_name(e, g_mods.title, TEXT_MAX, &at, 1);
+    set_text(g_mods.label[0], TEXT_MAX, "Enabled");
+    set_text(g_mods.mark[0], MARK_MAX, entry_state(e, tmp));
+    const wl_menu_page_t *p = detail_page(e);
+    if (!p) {
+        set_text(g_mods.label[1], TEXT_MAX, "No settings");
+        return;
+    }
+    if (p->title) set_text(g_mods.title, TEXT_MAX, p->title);
+    for (u32 i = 0; i < p->item_count && i < ITEMS; ++i) {
+        const wl_menu_item_t *it = &p->items[i];
+        at = 0;
+        put(g_mods.label[1u + i], TEXT_MAX, &at, it->label, WL_MENU_LABEL_MAX);
+        if (it->kind == WL_MENU_ACTION) continue;
+        u32 v = p->get(it->id, p->ctx);
+        const char *s = it->kind == WL_MENU_SWITCH ? (v ? "On" : "Off")
+                        : it->options[v < it->option_count ? v : 0u];
+        at = 0;
+        put(g_mods.mark[1u + i], MARK_MAX, &at, s, WL_MENU_OPTION_MAX);
+    }
+}
+
+static int write_list(void) {
+    u32 obj[12];
+    u32 n = 0;
+    memset(obj, 0, sizeof(obj));
+    obj[2] = 0xFFFFFFFFu;
+    FN(RT_SET_PATH, u32 (*)(void *, const char *))(obj, g_list_path);
+    if (FN(RT_OPEN, u32 (*)(void *, u32, u32))(obj, RT_CREATE, 0u) != RT_SUCCESS) {
+        if ((int32_t)obj[2] >= 0) FN(RT_FD_CLOSE, u32 (*)(u32))(obj[2]);
+        return 0;
+    }
+    FN(RT_CACHE_CLEAN, cache_fn_t)(g_mods.buf, g_mods.len);
+    u32 rc = FN(RT_FD_WRITE, u32 (*)(u32, const void *, u32, u32 *))(obj[2], g_mods.buf, g_mods.len, &n);
+    u32 closed = FN(RT_CLOSE, u32 (*)(void *))(obj);
+    return rc == 0u && n == g_mods.len && closed == RT_SUCCESS;
+}
+
+/* Comment the entry's line out ("#" in front) or back in (drop what precedes the name). */
+static int toggle(u32 idx) {
+    entry_t *e = &g_mods.e[idx];
+    char *b = g_mods.buf;
+    if (e->on) {
+        if (g_mods.len + 1u > RT_MOD_LIST_BUF) return 0;
+        move(b + e->line + 1u, b + e->line, g_mods.len - e->line + 1u);
+        b[e->line] = '#';
+        g_mods.len += 1u;
+    } else {
+        u32 cut = (u32)e->tok - e->line;
+        move(b + e->line, b + e->tok, g_mods.len - e->tok + 1u);
+        g_mods.len -= cut;
+    }
+    parse();
+    return write_list();
+}
+
+static void reload(void) {
+    u32 got = 0;
+    if (!file_read(g_list_path, g_mods.buf, RT_MOD_LIST_BUF, &got)) got = 0;
+    g_mods.len = got;
+    g_mods.buf[got] = 0;
+    parse();
+}
+
+/* Opening the list: read MODS.LST again. Returns the number of entries. */
+u32 core_mods_open(void) {
+    memset(&g_mods, 0, sizeof(g_mods));
+    reload();
+    build_list();
+    return g_mods.count;
+}
+
+/* OK on a list row: 2 = open the entry's page (detail prepared), 1 = next list page, 0 = nothing. */
+u32 core_mods_list_action(u32 row) {
+    if (row < LIST_ROWS) {
+        u32 idx = g_mods.page * LIST_ROWS + row;
+        if (idx >= g_mods.count) return 0;
+        g_mods.detail = idx;
+        build_detail();
+        return 2;
+    }
+    if (row == LIST_ROWS && pages() > 1u) {
+        g_mods.page = (g_mods.page + 1u) % pages();
+        build_list();
+        return 1;
+    }
+    return 0;
+}
+
+/* OK on a detail row: 1 = done (texts rebuilt), 3 = MODS.LST could not be written, 0 = nothing. */
+u32 core_mods_detail_action(u32 row) {
+    if (g_mods.detail >= g_mods.count) return 0;
+    u32 result = 0;
+    if (row == 0u) {
+        result = toggle(g_mods.detail) ? 1u : 3u;
+        if (result == 3u) reload();     /* show what the card really holds */
+    } else {
+        const wl_menu_page_t *p = detail_page(&g_mods.e[g_mods.detail]);
+        if (!p || row > p->item_count) return 0;
+        const wl_menu_item_t *it = &p->items[row - 1u];
+        u32 v = 0;
+        if (it->kind == WL_MENU_SWITCH) {
+            v = p->get(it->id, p->ctx) ? 0u : 1u;
+        } else if (it->kind == WL_MENU_CHOICE) {
+            v = p->get(it->id, p->ctx) + 1u;
+            if (v >= it->option_count) v = 0;
+        }
+        p->set(it->id, v, p->ctx);
+        result = 1u;
+    }
+    build_list();
+    build_detail();
+    return result;
+}
+
+/* Text for a slot: 0..5 list rows, 8 root summary, 16 detail title, 17..21 detail
+ * labels, 24..28 detail values. Never NULL. */
+const char *core_mods_text(u32 which) {
+    if (which <= LIST_ROWS) return g_mods.list[which];
+    if (which == 8u) {
+        u32 at = 0;
+        if (core_api_table[API_STATUS] & WL_CORE_STATUS_CRASH_SKIP) {
+            set_text(g_mods.summary, MARK_MAX, "Safe mode");
+        } else {
+            put_u(g_mods.summary, MARK_MAX, &at, core_api_table[9]);
+            put(g_mods.summary, MARK_MAX, &at, " on", 3u);
+        }
+        return g_mods.summary;
+    }
+    if (which == 16u) return g_mods.title;
+    if (which >= 17u && which <= 17u + ITEMS) return g_mods.label[which - 17u];
+    if (which >= 24u && which <= 24u + ITEMS) return g_mods.mark[which - 24u];
+    return "";
+}
+#endif

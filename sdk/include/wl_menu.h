@@ -1,0 +1,60 @@
+#ifndef WL_MENU_H
+#define WL_MENU_H
+
+#include <stdint.h>
+
+/*
+ * Core API v3: declarative menu controls (WL_CORE_FLAG_MENU).
+ *
+ * A mod never touches the stock menu objects. It hands Core one constant page
+ * description during wl_mod_init(); Core draws it as the mod's settings page under
+ * Extensions > Mods > <mod> (row 0 there is always Core's own "Enabled" switch,
+ * the mod's items follow) and routes the OK button to get()/set().
+ *
+ *   PAGE   the wl_menu_page_t itself (title + items); nested pages are not
+ *          supported in v3 (an item of kind WL_MENU_PAGE is rejected)
+ *   ACTION OK calls set(id, 0)
+ *   SWITCH value 0 / 1, shown Off / On; OK calls set(id, !get(id))
+ *   CHOICE value 0 .. option_count-1, shown options[value]; OK steps to the next
+ *          option (wrapping): set(id, (get(id) + 1) % option_count)
+ *
+ * Strings are ASCII (labels up to WL_MENU_LABEL_MAX characters, options up to
+ * WL_MENU_OPTION_MAX; longer ones are cut). get()/set() run in the camera's UI task
+ * while the page is on screen: keep them short, never block, and persist your own
+ * values (cfg_write). The page and everything it points to must stay valid until
+ * power off (constants in the mod are). Registration is accepted only during
+ * wl_mod_init(); a mod whose load fails loses its page with its other registrations.
+ */
+
+#define WL_MENU_ACTION 1u
+#define WL_MENU_SWITCH 2u
+#define WL_MENU_CHOICE 3u
+#define WL_MENU_PAGE   4u   /* reserved: nested pages (rejected by v3) */
+
+#define WL_MENU_MAX_ITEMS   4u
+#define WL_MENU_MAX_OPTIONS 8u
+#define WL_MENU_LABEL_MAX   24u
+#define WL_MENU_OPTION_MAX  10u
+
+typedef struct wl_menu_item {
+    uint8_t kind;                   /* WL_MENU_ACTION / SWITCH / CHOICE */
+    uint8_t option_count;           /* CHOICE: 2..WL_MENU_MAX_OPTIONS, otherwise 0 */
+    uint16_t id;                    /* mod-local id handed to get() / set() */
+    const char *label;
+    const char *const *options;     /* CHOICE: option_count labels, otherwise NULL */
+} wl_menu_item_t;
+
+typedef struct wl_menu_page {
+    uint32_t size;                  /* sizeof(wl_menu_page_t) */
+    const char *title;              /* NULL: the mod's META name */
+    uint32_t item_count;            /* 1..WL_MENU_MAX_ITEMS */
+    const wl_menu_item_t *items;
+    uint32_t (*get)(uint16_t id, void *ctx);                /* SWITCH 0/1, CHOICE index */
+    int (*set)(uint16_t id, uint32_t value, void *ctx);     /* 1 = applied */
+    void *ctx;
+} wl_menu_page_t;
+
+_Static_assert(sizeof(wl_menu_item_t) == 12, "wl_menu_item_t must be 12 bytes");
+_Static_assert(sizeof(wl_menu_page_t) == 28, "wl_menu_page_t must be 28 bytes");
+
+#endif /* WL_MENU_H */
