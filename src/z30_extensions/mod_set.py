@@ -127,9 +127,17 @@ def check(mods, core, patch_edits=()):
         missing = m.meta.required_caps & ~flags
         if missing:
             problems.append(f'{m.name} needs capabilities {missing:#x} this build lacks (has {flags:#x})')
+    # Named sites (Core API v5) resolve against what this build's Core exports ("wl.stock").
+    stock = {name: (int(address, 16), length) for name, (address, length) in (core.get('stock') or {}).items()}
     owners = [(e.address, e.address + len(e.expected), 'WL.PATCH', e.name) for e in patch_edits]
     for m in mods:
-        owners += [(e.address, e.address + len(e.expected), m.name, e.name) for e in card.parse(m.blob).edits]
+        patch = card.parse(m.blob)
+        owners += [(e.address, e.address + len(e.expected), m.name, e.name) for e in patch.edits]
+        links = card.link_problems(patch, stock)
+        problems += [f'{m.name} {p}' for p in links]
+        if not links:
+            owners += [(stock[site.name][0], stock[site.name][0] + site.length, m.name, site.name)
+                       for site in card.mod_links(patch)[0]]
     owners.sort(key=lambda o: (o[0], o[2] != 'WL.PATCH'))     # WL.PATCH loads first
     for (a0, a1, who_a, what_a), (b0, b1, who_b, what_b) in zip(owners, owners[1:]):
         if b0 < a1 and who_a != who_b:

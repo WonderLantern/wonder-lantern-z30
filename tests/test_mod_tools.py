@@ -100,7 +100,9 @@ class BuildModCheckTests(unittest.TestCase):
         lines, problems = build_mod.check(card.parse(m900.blob), m900.blob, m900.name)
         self.assertEqual(problems, [])
         self.assertEqual(lines[1], '  mod_id        wl.m900')
-        self.assertIn('    0x100f303c  8 B  stock 38b50c4600212160', lines)   # a .PAT keeps no edit names
+        self.assertIn('  edits         0', lines)
+        self.assertEqual(lines[lines.index('  sites         1') + 1:], ['    prop.read_flag  8 B  jump',
+                                                                    '  imports       1', '    prop.read_flag +9'])
 
     def test_cli_on_a_pat_file_and_problems(self):
         menu = mod_set.load('menu_example')
@@ -116,7 +118,7 @@ class BuildModCheckTests(unittest.TestCase):
         newer = card.ModMeta(**{**patch.meta.__dict__, 'min_core_api': 9, 'required_caps': 1 << 20})
         patch.meta = newer
         _, problems = build_mod.check(patch, menu.blob, 'MENU_EXA.PAT')
-        self.assertEqual(problems, ['needs Core API v9; this program builds v4',
+        self.assertEqual(problems, ['needs Core API v9; this program builds v5',
                                     'requires capabilities no Core offers: 0x100000'])
 
     def test_out_is_required_without_check(self):

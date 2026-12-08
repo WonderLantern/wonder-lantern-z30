@@ -160,7 +160,10 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] `CameraProfile`（`src/z30_extensions/platform/profile.py`）：内存映射、DRAM 别名、卡目录、常驻 EG 名、原生函数与挂点原厂字节；`verify()` 对原厂 EG 校验（`write_kit` 构建前运行）。目前只有 Z30 C 1.20；Zfc / Z50 作为“未移植”条目存在，`get('zfc')` 明确报错（需按架构文档第 5 节从各自固件填写 profile 并通过 `verify()`）。
 - [x] 回归：新增 `tests/test_mod_set.py`（Mod 集合、还原校验规则、撤销记录、同步、Profile、`write_kit`）、`tests/test_mod_sdk.py` 的 CHECK 操作与真实加载器还原校验、`tests/test_gui.py` 的 Mod 选择；全量回归与基线失败集合一致（均为既有失败）。
 - [ ] 真机验证：`sync-mods` 走 USB 的 CHECK / 推送、GUI 勾选 Mod 后的卡文件。
-- [ ] 后续：Zfc / Z50 的 profile 需要它们的固件与逆向数据；现有 `loader.py` / `core_api.py` 仍直接引用 Z30 常量，移植时改为从 profile 取值。
+- [x] `loader.py` / `core_api.py` 的原厂地址全部从 `CameraProfile` 读取（O3）。
+- [x] `CORE_API` v5（大小不变，76 字节）：`wl.stock` 服务按名字提供原厂地址与挂点原厂字节（`CameraProfile.exports`）；SDK 的 `WL_IMPORT` / `WL_MOD_SITE_JUMP` / `WL_MOD_SITE_PTR32` 在开机时由 `wl_entry` 解析、核对、写入（常驻 Loader 不变）；`m900`、`mtp_fast`、`wifi_5ghz`、`video_rot`、`focal_length` 改为按名字引用，源码中不再有 Z30 地址；构建侧 `card.mod_links` / `link_problems` / `site_edits`、`mod_set.check`、`build_mod --check`、反向还原校验同步支持。Unicorn 测试确认五个 Mod 解析出的地址与原先写死的一致。
+- [ ] 真机验证：五个按名字引用的 Mod 的功能，与 `WL.PATCH` 内置同一功能时被拒载（`docs/device-test-checklist.md` 第 8 节）。
+- [ ] 后续：Zfc / Z50 的 profile（含 `exports`）需要它们的固件与逆向数据。
 
 ---
 

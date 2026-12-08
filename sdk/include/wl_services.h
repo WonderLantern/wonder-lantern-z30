@@ -11,6 +11,7 @@
 #define WL_SERVICE_CAMERA "wl.camera"
 #define WL_SERVICE_FILE   "wl.file"
 #define WL_SERVICE_DRAW   "wl.draw"
+#define WL_SERVICE_STOCK  "wl.stock"   /* Core API v5: what this body exports by name */
 
 typedef struct wl_camera_ops {
     uint32_t version;                   /* 1 */
@@ -40,5 +41,28 @@ typedef struct wl_draw_ops {
     /* RGBA8888 pixels, 256-byte aligned, w % 16 == 0, h % 8 == 0. Returns 0 if rejected. */
     int (*draw_image)(const void *pixels, int32_t w, int32_t h, int32_t x, int32_t y);
 } wl_draw_ops_t;
+
+/*
+ * "wl.stock" (Core API v5): the stock addresses this camera's Core exports by name
+ * (its CameraProfile, src/z30_extensions/platform/profile.py "exports"). A mod never
+ * calls this itself: declare what it needs with WL_IMPORT / WL_MOD_SITE_* (wl_types.h)
+ * and the SDK entry stub resolves them before wl_mod_init(). The same .PAT then runs on
+ * every body that exports those names; on one that does not, it is refused untouched.
+ */
+typedef struct wl_stock_entry {
+    uint32_t hash;          /* wl_fnv1a_32(name) */
+    uint32_t address;       /* hook site, function (Thumb bit set), data address or value */
+    uint32_t length;        /* hook site: stock byte count (1..16); 0 for a plain value */
+    uint8_t stock[16];      /* hook site: what the unmodified firmware holds there */
+} wl_stock_entry_t;
+
+typedef struct wl_stock_ops {
+    uint32_t version;                   /* 1 */
+    uint32_t size;
+    const wl_stock_entry_t *(*find)(uint32_t name_hash);    /* NULL: not exported here */
+    /* 1 when the hook site still holds its first `length` stock bytes (read where the
+     * loader writes, e.g. the code's writable DRAM alias); 0 if changed or not a site. */
+    int (*is_stock)(const wl_stock_entry_t *entry, uint32_t length);
+} wl_stock_ops_t;
 
 #endif /* WL_SERVICES_H */

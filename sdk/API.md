@@ -52,7 +52,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | Macro | Value | Notes |
 | --- | --- | --- |
 | `WL_CORE_API_MAGIC` | `0x50414C57u` | Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. "WLAP" |
-| `WL_CORE_API_VERSION` | `4u` |  |
+| `WL_CORE_API_VERSION` | `5u` |  |
 | `WL_DEBUG_STATE_CORE_OFF` | `0x64u` | offset in debug_ptp 104-byte state block |
 
 | Macro | Value | Notes |
@@ -63,7 +63,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | `WL_CORE_FLAG_PTP_EXT` | `(1u << 3)` |  |
 | `WL_CORE_FLAG_JPEG_PRE` | `(1u << 5)` | bit 4 was WL_CORE_FLAG_CRASH_SKIP in Phase 2 (now core_status); never reused. v2: register_jpeg_pre (pre-JPEG pixel bus) |
 | `WL_CORE_FLAG_LEASE` | `(1u << 6)` | v2: lease_* (shared image-pool leases) |
-| `WL_CORE_FLAG_SERVICES` | `(1u << 7)` | v2: get_service ("wl.camera", "wl.file") |
+| `WL_CORE_FLAG_SERVICES` | `(1u << 7)` | v2: get_service ("wl.camera", "wl.file"; v5 "wl.stock") |
 | `WL_CORE_FLAG_DRAW` | `(1u << 8)` | v2: get_service("wl.draw") inside overlay callbacks |
 | `WL_CORE_FLAG_MENU` | `(1u << 9)` | v3: register_menu (declarative page in Extensions > Mods) |
 
@@ -78,6 +78,7 @@ Resident symbol table layout ({u32 count, (u32 fnv1a_hash, u32 addr, u32 size)*}
 | `WL_CORE_API_V2_SIZE` | `72u` |  |
 | `WL_CORE_API_V3_SIZE` | `76u` |  |
 | `WL_CORE_API_V4_SIZE` | `76u` | v4 adds no field: register_menu takes up to 16 items |
+| `WL_CORE_API_V5_SIZE` | `76u` | v5 adds no field: the "wl.stock" service (named addresses) |
 
 ```c
 typedef void (*wl_tick_fn_t)(void *ctx);
@@ -251,6 +252,61 @@ Every C Mod implements this entry point. Return 1 on success, 0 on failure.
 
 | Macro | Value | Notes |
 | --- | --- | --- |
+| `WL_SITE_JUMP` | `1u` | Named stock addresses (Core API v5, "wl.stock"). Instead of a Z30 address, a mod names what it needs; the camera's Core exports the address for its own firmware and the SDK entry stub fills these in before wl_mod_init() (a mod using them needs .min_core_api = 5 and WL_CORE_FLAG_SERVICES in .required_caps).    WL_IMPORT(var, "name", addend)       var.value = address of "name" + addend. Read it from C (var.value) or from asm:       "ldr r12, =var" then "ldr r12, [r12]". Use the addend for the instruction after       a site's replaced bytes (site + length, plus 1 for Thumb) to resume stock code.   WL_MOD_SITE_JUMP(uid, "site", length, fn)       Replace the first `length` bytes of hook site "site" with a jump to fn (Thumb-2       ldr.w pc; 8 bytes when the site is word aligned, else 10; NOPs pad the rest).   WL_MOD_SITE_PTR32(uid, "site", symbol)       Replace the 4-byte word at "site" (e.g. a code literal) with &symbol.  Every site's bytes are checked against the stock bytes the Core exports before anything is written: a different firmware, or a site another patch already changed, refuses the mod untouched. A mod refused later (wl_mod_init() != 1) restores them. |
+| `WL_SITE_PTR32` | `2u` |  |
+
+### `wl_import_t`
+
+| Field | Notes |
+| --- | --- |
+| `uint32_t value` | filled by the entry stub |
+| `const char *name` | exported name, e.g. "prop.read_flag" |
+| `int32_t addend` |  |
+
+### `wl_site_t`
+
+| Field | Notes |
+| --- | --- |
+| `const char *name` | exported hook site |
+| `uintptr_t target` | function (JUMP) or object (PTR32) the site is pointed at |
+| `uint8_t kind` | WL_SITE_JUMP / WL_SITE_PTR32 |
+| `uint8_t length` | bytes replaced: at most the site's stock length (<= 16) |
+| `uint16_t applied` | entry stub: 1 while the edit is live |
+| `uint32_t address` | entry stub: one resident apply_edits() record (address, size, 0 relocs, stock, new) |
+| `uint16_t size` |  |
+| `uint16_t relocs` |  |
+| `uint8_t bytes[32]` |  |
+
+| Macro | Value | Notes |
+| --- | --- | --- |
+| `WL_IMPORT(var, name_str, add)` | `static wl_import_t var __attribute__((used, section(".wl_imports"), aligned(4))) = { 0u, (name_str), (int32_t)(add)}` |  |
+
+| Macro | Value | Notes |
+| --- | --- | --- |
+| `WL_MOD_SITE_JUMP(uid, name_str, len, target_fn)` | `(multi-line macro)` |  |
+
+| Macro | Value | Notes |
+| --- | --- | --- |
+| `WL_MOD_SITE_PTR32(uid, name_str, target_sym)` | `(multi-line macro)` |  |
+
+| Macro | Value | Notes |
+| --- | --- | --- |
+| `WL_LINK_MAGIC0` | `0x4B4C4C57u` | Where the entry stub (and tools/build_mod.py / card.mod_links) find them. "WLLK" |
+| `WL_LINK_MAGIC1` | `0x31304953u` | "SI01" |
+
+### `wl_link_desc_t`
+
+| Field | Notes |
+| --- | --- |
+| `uint32_t magic0` |  |
+| `uint32_t magic1` |  |
+| `wl_site_t *sites` |  |
+| `wl_site_t *sites_end` |  |
+| `wl_import_t *imports` |  |
+| `wl_import_t *imports_end` |  |
+
+| Macro | Value | Notes |
+| --- | --- | --- |
 | `WL_UNDO_MAGIC0` | `0x4E554C57u` | Undo descriptor (one per mod, defined by sdk/runtime/wl_entry.c). tools/build_mod.py appends, after the TAIL image, one resident apply_edits() record per static edit that writes the expected stock bytes back, and fills offset/count here. The resident Loader applies EDITS *before* INIT, so a mod rejected in INIT (core version, size, required_caps, or wl_mod_init() == 0) reverts its own edits instead of leaving hooks live. "WLUN" |
 | `WL_UNDO_MAGIC1` | `0x31304F44u` | "DO01" |
 
@@ -326,6 +382,7 @@ every body whose Core implements the service.
 | `WL_SERVICE_CAMERA` | `"wl.camera"` |  |
 | `WL_SERVICE_FILE` | `"wl.file"` |  |
 | `WL_SERVICE_DRAW` | `"wl.draw"` |  |
+| `WL_SERVICE_STOCK` | `"wl.stock"` | Core API v5: what this body exports by name |
 
 ### `wl_camera_ops_t`
 
@@ -355,6 +412,30 @@ every body whose Core implements the service.
 | `void (*fill_rect)(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgba)` | Only valid inside an overlay callback while is_photo_liveview(). y grows down. |
 | `void (*clear_rect)(int32_t x, int32_t y, int32_t w, int32_t h)` |  |
 | `int (*draw_image)(const void *pixels, int32_t w, int32_t h, int32_t x, int32_t y)` | RGBA8888 pixels, 256-byte aligned, w % 16 == 0, h % 8 == 0. Returns 0 if rejected. |
+
+### `wl_stock_entry_t`
+
+"wl.stock" (Core API v5): the stock addresses this camera's Core exports by name
+(its CameraProfile, src/z30_extensions/platform/profile.py "exports"). A mod never
+calls this itself: declare what it needs with WL_IMPORT / WL_MOD_SITE_* (wl_types.h)
+and the SDK entry stub resolves them before wl_mod_init(). The same .PAT then runs on
+every body that exports those names; on one that does not, it is refused untouched.
+
+| Field | Notes |
+| --- | --- |
+| `uint32_t hash` | wl_fnv1a_32(name) |
+| `uint32_t address` | hook site, function (Thumb bit set), data address or value |
+| `uint32_t length` | hook site: stock byte count (1..16); 0 for a plain value |
+| `uint8_t stock[16]` | hook site: what the unmodified firmware holds there |
+
+### `wl_stock_ops_t`
+
+| Field | Notes |
+| --- | --- |
+| `uint32_t version` | 1 |
+| `uint32_t size` |  |
+| `const wl_stock_entry_t *(*find)(uint32_t name_hash)` | NULL: not exported here |
+| `int (*is_stock)(const wl_stock_entry_t *entry, uint32_t length)` |  1 when the hook site still holds its first `length` stock bytes (read where the loader writes, e.g. the code's writable DRAM alias); 0 if changed or not a site. |
 
 ## wl_menu.h
 

@@ -2,16 +2,18 @@
 
 WL_MOD_META(
     .mod_id = "wl.wifi_5ghz",
-    .version = WL_VER(1, 0),
-    .min_core_api = 1,
+    .version = WL_VER(1, 1),
+    .min_core_api = 5,
     .priority = 30,
+    .required_caps = WL_CORE_FLAG_SERVICES,
     .name = "Wi-Fi 5GHz Country Table",
     .author = "Wonder Lantern"
 );
 
 /*
- * Pure-C RAM copy of the 34-slot Z30 C 1.20 Wi-Fi country request table
- * (stock ROM 0x114A37BC). All 22 valid profiles (1..10, 14..25) request US/-1
+ * Pure-C RAM copy of the 34-slot Wi-Fi country request table (Z30 C 1.20: stock
+ * ROM 0x114A37BC). The layout is the Z30 C 1.20 one: a body whose table differs must
+ * not export "wifi.country_table_ref". All 22 valid profiles (1..10, 14..25) request US/-1
  * while preserving every reserved slot and final index word.
  */
 typedef struct {
@@ -35,8 +37,8 @@ static const wl_wifi_profile_t g_wifi_profiles[34] __attribute__((used, aligned(
     RSV_SLOT(30), RSV_SLOT(31), RSV_SLOT(32), RSV_SLOT(33),
 };
 
-/* Redirect the single literal at 0x101F51EC (expected 0x114A37BC) to g_wifi_profiles. */
-WL_MOD_EDIT_PTR32(wifi_tbl, 0x101F51ECu, g_wifi_profiles, 0xbc, 0x37, 0x4a, 0x11);
+/* Redirect the code literal that holds the table address (Z30 C 1.20: 0x101F51EC). */
+WL_MOD_SITE_PTR32(wifi_tbl, "wifi.country_table_ref", g_wifi_profiles);
 
 int wl_mod_init(const wl_core_api_t *api) {
     (void)api;

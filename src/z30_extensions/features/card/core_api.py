@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
-"""Card-side Core API v4 glue for WL.PATCH.
+"""Card-side Core API v5 glue for WL.PATCH.
 
 Allocates the bus/registry tables, links the C runtime (core_rt/core_rt.c) into the
 tail, publishes wl_core_api_t (matches sdk/include/wl_sdk.h), and installs the thin
@@ -13,7 +13,7 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ...platform import profile as camera_profile
 from . import core_rt, debug_ptp, loader as cl
 
-API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 4, 76        # 'WLAP', v4 (19 words; v4 = v3 + menus over 4 items)
+API_MAGIC, API_VERSION, API_SIZE = 0x50414C57, 5, 76        # 'WLAP', v5 (19 words, as v3; v4 menus over 4 items, v5 wl.stock)
 API_V1_SIZE, API_V2_SIZE = 48, 72
 
 FLAG_CFG, FLAG_TICK_BUS, FLAG_OVERLAY, FLAG_PTP_EXT = 1 << 0, 1 << 1, 1 << 2, 1 << 3
@@ -62,6 +62,7 @@ def prepare(plan):
         registry=plan.alloc(bytes(4 + MAX_MODS * MOD_REC_BYTES)),
         boot_guard=plan.alloc(bytes(4)),
         mods_ops=plan.alloc(bytes(4 * len(MODS_OPS))),
+        stock_table=plan.alloc(stock_table(plan.profile)),
         menu_page=False,
     )
     for name, maximum, stride in BUSES:
@@ -89,6 +90,31 @@ def add_pool_listener(plan, fn):
     listeners.append(fn | 1)
 
 
+STOCK_ENTRY = struct.Struct('<3I16s')     # wl_stock_entry_t
+
+
+def fnv1a_32(name):
+    return cl.fnv1a_32(name)
+
+
+def stock_table(profile):
+    """The "wl.stock" table: u32 count, then one wl_stock_entry_t per profile export."""
+    rows, seen = [], {}
+    for name in sorted(profile.exports):
+        address, stock = profile.export(name)
+        h = fnv1a_32(name)
+        if h in seen:
+            raise ValueError(f'Exports {seen[h]!r} and {name!r} share the hash {h:#010x}')
+        seen[h] = name
+        rows.append(STOCK_ENTRY.pack(h, address, len(stock), stock))
+    return struct.pack('<I', len(rows)) + b''.join(rows)
+
+
+def stock_report(profile):
+    """name -> [address, stock length] of every export (the card build's Core report)."""
+    return {name: [hex(profile.export(name)[0]), len(profile.export(name)[1])] for name in sorted(profile.exports)}
+
+
 def _check_stock(plan):
     from ..photo import date_stamp
     p = plan.profile
@@ -114,6 +140,7 @@ def _runtime_defines(profile, has_overlay, has_menu=False):
         RT_MS_CLOCK=d['ms_clock'], RT_UI_PHASE=d['ui_service_phase'], RT_VIEW_KIND=d['view_kind'],
         RT_TARGET=d['draw_target'], RT_OSD_TARGET=d['osd_target'],
         RT_BUSY0=d['overlay_busy'][0], RT_BUSY1=d['overlay_busy'][1],
+        RT_CODE_LO=a.CODE_LO, RT_CODE_HI=a.CODE_HI, RT_CODE_ALIAS=a.ALIAS, RT_RAM_LO=a.RAM_LO, RT_RAM_HI=a.RAM_HI,
         RT_SET_PATH=a.SET_PATH, RT_OPEN=a.OPEN, RT_READ=a.READ, RT_CLOSE=a.CLOSE,
         RT_FD_CLOSE=a.FD_CLOSE, RT_FD_WRITE=a.FD_WRITE, RT_CREATE=a.CREATE, RT_SUCCESS=a.SUCCESS,
         RT_HAS_MENU=int(bool(has_menu)), RT_MAX_MODS=MAX_MODS, RT_MOD_LIST_BUF=MOD_LIST_BUF,
@@ -171,6 +198,7 @@ def finish(plan):
     symbols = dict(
         core_ctl=state['ctl'], core_boot_guard=state['boot_guard'], core_api_table=state['api_table'],
         core_registry=state['registry'], core_pool_listeners=state['pool_listeners'],
+        core_stock_table=state['stock_table'],
     )
     for name, _, _ in BUSES:
         symbols[f'core_{name}_live'] = state[f'{name}_state']
@@ -234,7 +262,8 @@ def finish(plan):
         pool_listeners=[hex(fn) for fn in listeners],
         runtime=dict(base=hex(rt_base), bytes=rt_bytes, functions={k: hex(v) for k, v in rt.items()},
                      max_leases=MAX_LEASES, menu=has_menu,
-                     services=['wl.camera', 'wl.file'] + (['wl.draw'] if has_overlay else [])),
+                     services=['wl.camera', 'wl.file'] + (['wl.draw'] if has_overlay else []) + ['wl.stock']),
+        stock=stock_report(plan.profile),
         ctl=hex(state['ctl']),
         registry=hex(state['registry']),
         registry_record=dict(bytes=MOD_REC_BYTES, name=0, result=MOD_REC_RESULT, diag=MOD_REC_DIAG),

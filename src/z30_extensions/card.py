@@ -520,6 +520,106 @@ def parse(blob, known=card_loader.SECTIONS + (META,)):
     return patch
 
 
+LINK_MAGIC = struct.pack('<2I', 0x4B4C4C57, 0x31304953)   # wl_link_desc_t magic0/magic1 ("WLLKSI01")
+SITE_STRUCT = struct.Struct('<IIBBHIHH32s')                # wl_site_t (52 bytes)
+IMPORT_STRUCT = struct.Struct('<IIi')                      # wl_import_t (12 bytes)
+SITE_KINDS = {1: 'jump', 2: 'ptr32'}
+
+
+@dataclass
+class ModSite:
+    name: str               # exported hook site ("wl.stock")
+    kind: str               # 'jump' / 'ptr32'
+    length: int             # bytes replaced
+    target: int             # tail offset of the function / object the site points at (Thumb bit kept)
+    offset: int = 0         # tail offset of its wl_site_t
+
+
+@dataclass
+class ModImport:
+    name: str
+    addend: int
+    offset: int = 0         # tail offset of its wl_import_t (value is its first word)
+
+
+def mod_links(patch):
+    """The named hook sites and imports of a C mod (Core API v5), from its tail:
+    ([ModSite], [ModImport]). Empty for mods without them and for WL.PATCH."""
+    tail, base = patch.tail, patch.link_base
+    at = tail.find(LINK_MAGIC)
+    if at < 0 or at % 4:
+        return [], []
+
+    def offset(pointer, size=1):
+        off = pointer - base
+        if not 0 <= off <= len(tail) - size:
+            raise ValueError(f'Mod link table points outside the tail ({pointer:#x})')
+        return off
+
+    def name_at(pointer):
+        off = offset(pointer)
+        end = tail.find(b'\0', off)
+        if end < 0 or end - off > 63:
+            raise ValueError(f'Mod link name at {pointer:#x} is not a C string')
+        return tail[off:end].decode('ascii')
+
+    sites_lo, sites_hi, imports_lo, imports_hi = struct.unpack_from('<4I', tail, at + 8)
+    sites, imports = [], []
+    for pointer in range(sites_lo, sites_hi, SITE_STRUCT.size):
+        name, target, kind, length, *_ = SITE_STRUCT.unpack_from(tail, offset(pointer, SITE_STRUCT.size))
+        if kind not in SITE_KINDS:
+            raise ValueError(f'Mod site {name_at(name)!r} has an unknown kind {kind}')
+        sites.append(ModSite(name_at(name), SITE_KINDS[kind], length, target - base, pointer - base))
+    for pointer in range(imports_lo, imports_hi, IMPORT_STRUCT.size):
+        _, name, addend = IMPORT_STRUCT.unpack_from(tail, offset(pointer, IMPORT_STRUCT.size))
+        imports.append(ModImport(name_at(name), addend, pointer - base))
+    return sites, imports
+
+
+def link_problems(patch, exports):
+    """What keeps a mod's names from resolving against EXPORTS (name -> (address, stock bytes),
+    e.g. CameraProfile.export or a Core report's 'stock'): [] when the Core can link it."""
+    sites, imports = mod_links(patch)
+    problems = []
+    for imp in imports:
+        if imp.name not in exports:
+            problems.append(f'needs {imp.name!r}, which this body does not export')
+    for site in sites:
+        if site.name not in exports:
+            problems.append(f'hooks {site.name!r}, which this body does not export')
+            continue
+        address, stock_length = exports[site.name][0], exports[site.name][1]
+        if not 0 < site.length <= min(stock_length, 16):
+            problems.append(f'replaces {site.length} bytes of {site.name!r}, which exports {stock_length}')
+        elif site.kind == 'ptr32' and site.length != 4:
+            problems.append(f'{site.name!r}: a ptr32 site replaces 4 bytes')
+        elif site.kind == 'jump':
+            need = 8 if address % 4 == 0 else 10
+            if address % 2 or site.length < need or (site.length - need) % 2:
+                problems.append(f'{site.name!r}: a jump at {address:#x} needs {need} (+2n) bytes, not {site.length}')
+    return problems
+
+
+def site_edits(patch, profile, base=None):
+    """The CardEdits a mod's sites make on PROFILE's body once its tail sits at BASE
+    (default: its link base), as the SDK entry stub writes them. Raises ValueError when
+    a name does not resolve."""
+    from .assembly import jump
+    problems = link_problems(patch, {name: (address, len(stock)) for name, (address, stock) in
+                                     ((n, profile.export(n)) for n in profile.exports)})
+    if problems:
+        raise ValueError('; '.join(problems))
+    base = patch.link_base if base is None else base
+    edits = []
+    for site in mod_links(patch)[0]:
+        address, stock = profile.export(site.name)
+        target = base + site.target
+        replacement = (jump(address, target & ~1, site.length) if site.kind == 'jump'
+                       else struct.pack('<I', target))
+        edits.append(CardEdit(address, stock[:site.length], replacement, [], name=site.name))
+    return edits
+
+
 def target_address(address, size):
     """Where the loader writes `size` bytes for runtime `address`, or None."""
     if card_loader.CODE_LO <= address and address + size <= card_loader.CODE_HI:
@@ -898,7 +998,7 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
             core = card_report['features'].get('core_api')
             if core:    # what mods can rely on (tools/build_mod.py --check --kit)
                 report['card_patch']['core_api'] = dict(api_version=core['api_version'], flags=core['flags'],
-                                                        max_mods=core['max_mods'])
+                                                        max_mods=core['max_mods'], stock=core.get('stock', {}))
         with meta.open(text_mode, encoding='utf-8', newline='\n') as f:
             f.write(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
         with eg.open(bin_mode) as f:

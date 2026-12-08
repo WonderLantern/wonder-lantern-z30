@@ -35,7 +35,7 @@ O2 把 Core 的加载、注册和总线分发改成了 C，O3 改成从 `CameraP
 | # | 操作 | 预期 |
 | --- | --- | --- |
 | 1.1 | 插 A 卡开机 | 正常进入取景；约 0.5 s 后扩展菜单可用 |
-| 1.2 | `read_wl_log.py` | `WL.PATCH: loaded`；`Core API v4: 2 of 2 listed mods loaded`；两行 MOD 都是 `loaded`；退出码 0 |
+| 1.2 | `read_wl_log.py` | `WL.PATCH: loaded`；`Core API v5: 2 of 2 listed mods loaded`；两行 MOD 都是 `loaded`；退出码 0 |
 | 1.3 | 开机 10 秒后看卡 | `Z30/MODS/.BOOTING` 已被删除 |
 | 1.4 | 关机再开 3 次 | 每次结果同 1.2；`WL.LOG` 每次只有本次开机的内容 |
 | 1.5 | 放入 `Z30/WL.SKIP` 开机 | 原厂行为；`WL.LOG` 第一行 `S=0F`，没有 CORE 行。删掉 `WL.SKIP` 后恢复 |
@@ -112,6 +112,23 @@ O4 修复了全局刷新把状态页 3 行信息（Host / Copyright / Project）
 | 7.3 | 打开肌肤柔化页 | 行标签正确 |
 | 7.4 | 回到状态页 | 3 行信息仍在 |
 | 7.5 | 按 7.2 → 7.3 → 7.1 的顺序再走一遍，中间各返回一次根菜单 | 每页文字都正确 |
+
+## 8. 按名字引用原厂地址的 Mod（Core API v5）
+
+`m900`、`mtp_fast`、`wifi_5ghz`、`video_rot`、`focal_length` 不再写死 Z30 地址，开机时经 Core 的 `wl.stock` 解析并核对原厂字节。用 **C 卡**：一个不含这五个内置功能的 `WL.PATCH` 加五个 Mod（`full` 内置了其中几个，构建时会因挂点重叠被拒绝）：
+```
+python -m z30_extensions bitrate-slowmo-uncap --card --mod m900 --mod mtp_fast --mod wifi_5ghz --mod video_rot --mod focal_length --output build/kit-c
+```
+
+| # | 操作 | 预期 |
+| --- | --- | --- |
+| 8.1 | 插 C 卡开机，`read_wl_log.py` | `Core API v5: 5 of 5 listed mods loaded`，五行 MOD 都是 `loaded` |
+| 8.2 | M 档把快门调到 30 s 以上 | 可选到 900 s（`m900`） |
+| 8.3 | 装 CPU 镜头进入拍照取景 | 显示焦距（`focal_length`） |
+| 8.4 | 竖拿录一段视频，电脑上播放 | 方向正确（`video_rot`） |
+| 8.5 | USB（MTP）连电脑，打开有几百张照片的文件夹 | 列表正常、不报错（`mtp_fast`） |
+| 8.6 | 开机 10 次，每次取景 10 秒 | 不死机；每次结果同 8.1 |
+| 8.7 | 把 kit-c 的 `M900.PAT` 复制到 A 卡的 `Z30/MODS/`，加进 `MODS.LST`，插 A 卡开机 | A 卡的 `WL.PATCH`（`full`）内置了同一挂点：`M900.PAT` 被拒载（`S=0E`，挂点不是原厂字节），其他 Mod 正常，M 档 900 s 仍可用（内置功能）。测完从 `MODS.LST` 去掉它 |
 
 ## 记录表
 

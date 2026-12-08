@@ -35,6 +35,20 @@ SECTIONS
         . = ALIGN(4);
     }
 
+    /* Named hook sites and imports (WL_MOD_SITE_*, WL_IMPORT): stay in TAIL, the entry
+     * stub resolves them through Core's "wl.stock" service before wl_mod_init(). */
+    .wl_sites : ALIGN(4) {
+        __wl_sites_start = .;
+        KEEP(*(.wl_sites))
+        __wl_sites_end = .;
+    }
+
+    .wl_imports : ALIGN(4) {
+        __wl_imports_start = .;
+        KEEP(*(.wl_imports))
+        __wl_imports_end = .;
+    }
+
     /* Declarative static edit specs; extracted by tools/build_mod.py and stripped from TAIL. */
     .wl_edits : ALIGN(4) {
         KEEP(*(.wl_edits))

@@ -73,6 +73,11 @@ class CameraProfile:
     natives: dict = field(default_factory=dict)     # name -> stock function address
     data: dict = field(default_factory=dict)        # name -> stock data address or firmware value
     anchors: tuple = ()     # hook sites whose stock bytes the build relies on
+    # What card mods may use by name (Core's "wl.stock" service, sdk/include/wl_stock.h):
+    # name -> Anchor (a hook site: address + stock bytes, at most 16) or int (a stock
+    # function with its Thumb bit, a data address or a firmware value). Optional per
+    # port: a mod naming something its body does not export is refused at build time.
+    exports: dict = field(default_factory=dict)
 
     def runtime(self, offset):
         """Runtime address of decoded-EG offset OFFSET (scatter data at its RAM copy)."""
@@ -91,6 +96,13 @@ class CameraProfile:
             if anchor.name == name:
                 return anchor
         raise KeyError(f'{self.model} profile has no anchor {name!r}')
+
+    def export(self, name):
+        """(address, stock bytes) of an exported name; stock is b'' for a plain value."""
+        if name not in self.exports:
+            raise KeyError(f'{self.model} {self.firmware} exports no {name!r}')
+        value = self.exports[name]
+        return (value.address, value.stock) if isinstance(value, Anchor) else (value, b'')
 
     def missing(self):
         """REQUIRED fields this profile does not fill (empty: complete)."""
@@ -111,6 +123,13 @@ class CameraProfile:
             at = self.offset(anchor.address)
             if stock[at:at + len(anchor.stock)] != anchor.stock:
                 problems.append(f'{anchor.name} at {anchor.address:#x} does not hold its stock bytes')
+        for name, value in self.exports.items():
+            if isinstance(value, Anchor):
+                at = self.offset(value.address)
+                if not 0 < len(value.stock) <= 16 or stock[at:at + len(value.stock)] != value.stock:
+                    problems.append(f'export {name} at {value.address:#x} does not hold its stock bytes')
+            elif not 0 <= value < 1 << 32:
+                problems.append(f'export {name} is not a 32-bit value')
         for name, address in self.natives.items():
             if not self.code[0] <= address & ~1 < self.code[1]:
                 problems.append(f'native {name} at {address:#x} is outside the code range')
@@ -153,7 +172,37 @@ def z30_c120():
                  Anchor('pool_is_empty', 0x100CC6F6, bytes.fromhex('70b5054600f0c9f82846')),
                  Anchor('pool_teardown', 0x100CC710, bytes.fromhex('70b50124064600f0bbf8')),
                  Anchor('jpeg_encode', 0x10096EE6, bytes.fromhex('2de9f04101260546 0021'))),
+        exports=_z30_c120_exports(),
     )
+
+
+def _z30_c120_exports():
+    """Names the card mods in mods/ use (the built-in features keep the same addresses:
+    features/photo/long_exposure.py, connect/mtp_fast.py, connect/wifi_5ghz.py,
+    video/rotation.py, photo/focal_length.py)."""
+    return {
+        # main RAM bounds, for pointer sanity checks
+        'mem.ram_lo': 0xC1800000, 'mem.ram_hi': 0xC7A00000,
+        # ARM-mode memcpy (r0 dst, r1 src, r2 bytes; any alignment)
+        'libc.memcpy_arm': 0x10199CF0,
+        # property read of the extended M-mode shutter flag (key 0x11A3 in r0, out pointer in r1)
+        'prop.read_flag': Anchor('prop.read_flag', 0x100F303C, bytes.fromhex('38b50c4600212160')),
+        # MTP GetObjectPropList per-object builder and the file record it reads properties through
+        'mtp.prop_list_object': Anchor('mtp.prop_list_object', 0x1059E1B8, bytes.fromhex('2de9f05f92468346')),
+        'mtp.handle_to_file': 0x10336526 | 1, 'mtp.record_acquire': 0x10461E40 | 1,
+        'mtp.record_release': 0x10461B20 | 1, 'mtp.count_only': 0xC29BECE0 + 0x7C,
+        # the code literal holding the Wi-Fi country request table (34 records of 12 bytes)
+        'wifi.country_table_ref': Anchor('wifi.country_table_ref', 0x101F51EC, bytes.fromhex('bc374a11')),
+        # movie mux: context configure, its error exit, the tkhd matrix copy and the stock matrix
+        'video.orientation': 0x1021B5F6 | 1,
+        'video.mux_configure': Anchor('video.mux_configure', 0x102EF402, bytes.fromhex('2de9f041f8b1f1b10a68')),
+        'video.mux_configure_error': 0x102EF448 | 1,
+        'video.matrix_copy': Anchor('video.matrix_copy', 0x102EE81E, bytes.fromhex('aff6f8110ba8abf6dae9')),
+        'video.stock_matrix': 0x102EDE28,
+        # live view: the focal-length widget gate call, the gate, and the widget table
+        'lv.focal_gate_call': Anchor('lv.focal_gate_call', 0x1032AC58, bytes.fromhex('3b20fbf7edfa0028')),
+        'lv.widget_gate': 0x10326238 | 1, 'lv.widget_table': 0x1073F830,
+    }
 
 
 # key -> profile factory; None: a body the framework is designed for but that is not ported yet.

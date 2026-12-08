@@ -39,6 +39,32 @@ def mod_blob(mod_id, edits=(), min_core_api=1, required_caps=0, priority=50, und
     return card.pack(card.CardPatch(resident_id, bytes(tail), [], list(edits), meta=meta))
 
 
+def linked_blob(mod_id, sites=(), imports=(), min_core_api=5, required_caps=core_api.FLAG_SERVICES):
+    """A .PAT whose tail carries a wl_link_desc_t with named sites [(name, kind, length, target)]
+    and imports [(name, addend)], laid out like tools/build_mod.py output (no compiler needed)."""
+    base = card.LINK_BASE
+    names, strings = {}, bytearray()
+    for name in [n for n, *_ in sites] + [n for n, _ in imports]:
+        if name not in names:
+            names[name] = len(strings)
+            strings += name.encode() + b'\0'
+    sites_at = 24 + 24                                 # after the link and undo descriptors
+    imports_at = sites_at + card.SITE_STRUCT.size * len(sites)
+    strings_at = imports_at + card.IMPORT_STRUCT.size * len(imports)
+    tail = bytearray(card.LINK_MAGIC + struct.pack('<4I', base + sites_at, base + imports_at,
+                                                   base + imports_at, base + strings_at))
+    tail += build_mod.UNDO_MAGIC + bytes(16)
+    kinds = {v: k for k, v in card.SITE_KINDS.items()}
+    for name, kind, length, target in sites:
+        tail += card.SITE_STRUCT.pack(base + strings_at + names[name], base + target, kinds[kind], length,
+                                      0, 0, 0, 0, bytes(32))
+    for name, addend in imports:
+        tail += card.IMPORT_STRUCT.pack(0, base + strings_at + names[name], addend)
+    tail += strings + bytes(-len(strings) % 4)
+    meta = card.ModMeta(mod_id, min_core_api=min_core_api, required_caps=required_caps)
+    return card.pack(card.CardPatch(0, bytes(tail), [], [], meta=meta))
+
+
 class ModSetTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='wl_mod_set_')
@@ -101,6 +127,76 @@ class ModSetTests(unittest.TestCase):
         self.assertTrue(all(line.startswith('#') for line in text.splitlines()[:2]))
         files = mod_set.files([late])
         self.assertEqual(set(files), {Path('Z30/MODS/LATE.PAT'), Path('Z30/MODS/MODS.LST')})
+
+
+class NamedSiteTests(unittest.TestCase):
+    """Core API v5: mods name stock addresses; the build resolves them like the camera does."""
+    STOCK = {'prop.read_flag': ['0x100f303c', 8], 'video.mux_configure': ['0x102ef402', 10],
+             'wifi.country_table_ref': ['0x101f51ec', 4], 'libc.memcpy_arm': ['0x10199cf0', 0]}
+
+    def mod(self, name, *args, **kwargs):
+        blob = linked_blob(*args, **kwargs)
+        return mod_set.ModFile(name, blob, card.parse(blob).meta, 'test')
+
+    def test_links_round_trip_through_the_pat(self):
+        blob = linked_blob('wl.t.links', [('prop.read_flag', 'jump', 8, 0x41), ('wifi.country_table_ref', 'ptr32', 4, 0x80)],
+                           [('libc.memcpy_arm', 0), ('prop.read_flag', 9)])
+        sites, imports = card.mod_links(card.parse(blob))
+        self.assertEqual([(x.name, x.kind, x.length, x.target) for x in sites],
+                         [('prop.read_flag', 'jump', 8, 0x41), ('wifi.country_table_ref', 'ptr32', 4, 0x80)])
+        self.assertEqual([(x.name, x.addend) for x in imports], [('libc.memcpy_arm', 0), ('prop.read_flag', 9)])
+        self.assertEqual(card.mod_links(card.parse(mod_blob('wl.t.plain'))), ([], []))
+
+    def test_link_problems(self):
+        exports = {name: (int(a, 16), n) for name, (a, n) in self.STOCK.items()}
+        problem = lambda *site, imports=(): card.link_problems(
+            card.parse(linked_blob('wl.t.p', [site] if site else [], imports)), exports)
+        self.assertEqual(problem('prop.read_flag', 'jump', 8, 0x41), [])
+        self.assertEqual(problem('video.mux_configure', 'jump', 10, 0x41), [])      # not word aligned: 10
+        self.assertEqual(problem('video.mux_configure', 'jump', 8, 0x41),
+                         ["'video.mux_configure': a jump at 0x102ef402 needs 10 (+2n) bytes, not 8"])
+        self.assertEqual(problem('prop.read_flag', 'jump', 12, 0x41),
+                         ["replaces 12 bytes of 'prop.read_flag', which exports 8"])
+        self.assertEqual(problem('libc.memcpy_arm', 'jump', 8, 0x41),
+                         ["replaces 8 bytes of 'libc.memcpy_arm', which exports 0"])        # not a hook site
+        self.assertEqual(problem('wifi.country_table_ref', 'ptr32', 4, 0x80), [])
+        self.assertEqual(problem(imports=[('no.such', 0)]), ["needs 'no.such', which this body does not export"])
+
+    def test_site_edits_use_the_profile_and_tail_base(self):
+        from z30_extensions.platform import profile as camera_profile
+        z30 = camera_profile.get()
+        patch = card.parse(linked_blob('wl.t.e', [('prop.read_flag', 'jump', 8, 0x41),
+                                                  ('wifi.country_table_ref', 'ptr32', 4, 0x80)]))
+        jump, ptr = card.site_edits(patch, z30, 0x31230000)
+        self.assertEqual((jump.address, jump.expected, jump.name), (0x100F303C, bytes.fromhex('38b50c4600212160'),
+                                                                    'prop.read_flag'))
+        self.assertEqual(jump.replacement, bytes.fromhex('dff800f0') + struct.pack('<I', 0x31230041))
+        self.assertEqual((ptr.address, ptr.replacement), (0x101F51EC, struct.pack('<I', 0x31230080)))
+        with self.assertRaisesRegex(ValueError, 'does not export'):
+            card.site_edits(card.parse(linked_blob('wl.t.x', imports=[('no.such', 0)])), z30)
+
+    def test_mod_set_check_resolves_sites_against_the_core(self):
+        core = dict(CORE, flags=CORE['flags'] | core_api.FLAG_SERVICES, stock=self.STOCK)
+        m900 = self.mod('M900.PAT', 'wl.t.m900', [('prop.read_flag', 'jump', 8, 0x41)], [('prop.read_flag', 9)])
+        mod_set.check([m900], core)
+        with self.assertRaisesRegex(ValueError, "M900.PAT hooks 'prop.read_flag', which this body does not export"):
+            mod_set.check([m900], dict(core, stock={}))                 # a Core that exports nothing
+        other = self.mod('OTHER.PAT', 'wl.t.other', [('prop.read_flag', 'jump', 8, 0x61)])
+        with self.assertRaisesRegex(ValueError, r'OTHER.PAT \(prop.read_flag\) edits 0x100f303c, which M900.PAT'):
+            mod_set.check([m900, other], core)
+        with self.assertRaisesRegex(ValueError, r'M900.PAT \(prop.read_flag\) edits 0x100f303c, which WL.PATCH'):
+            mod_set.check([m900], core, [edit(0x100F303C, bytes(8), bytes(8), 'm900 builtin')])
+
+    def test_core_stock_table(self):
+        from z30_extensions.platform import profile as camera_profile
+        z30 = camera_profile.get()
+        table = core_api.stock_table(z30)
+        count = struct.unpack_from('<I', table)[0]
+        self.assertEqual((count, len(table)), (len(z30.exports), 4 + count * core_api.STOCK_ENTRY.size))
+        rows = {h: (a, n, st[:n]) for h, a, n, st in core_api.STOCK_ENTRY.iter_unpack(table[4:])}
+        self.assertEqual(rows[core_api.fnv1a_32('prop.read_flag')], (0x100F303C, 8, bytes.fromhex('38b50c4600212160')))
+        self.assertEqual(rows[core_api.fnv1a_32('mtp.handle_to_file')], (0x10336527, 0, b''))
+        self.assertEqual(core_api.stock_report(z30)['video.mux_configure'], ['0x102ef402', 10])
 
 
 class RestoreCheckTests(unittest.TestCase):
@@ -276,7 +372,7 @@ class CameraProfileTests(unittest.TestCase):
 class WriteKitTests(unittest.TestCase):
     def test_write_kit_with_mods(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(ValueError, r'M900.PAT edits 0x100f303c, which WL.PATCH \(Read extended'):
+            with self.assertRaisesRegex(ValueError, r'M900.PAT \(prop.read_flag\) edits 0x100f303c, which WL.PATCH \(Read extended'):
                 card.write_kit(SOURCE, 'm900', tmp, mods=['m900'])
             self.assertEqual(list(Path(tmp).iterdir()), [])     # refused before anything is written
             kit = card.write_kit(SOURCE, 'focal-length', tmp, mods=['m900', 'menu_example'], ready_banner=False)

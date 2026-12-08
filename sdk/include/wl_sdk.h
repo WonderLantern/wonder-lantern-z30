@@ -38,7 +38,7 @@ typedef struct wl_sym_table {
 
 /* Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. */
 #define WL_CORE_API_MAGIC       0x50414C57u /* "WLAP" */
-#define WL_CORE_API_VERSION     4u
+#define WL_CORE_API_VERSION     5u
 #define WL_DEBUG_STATE_CORE_OFF 0x64u       /* offset in debug_ptp 104-byte state block */
 
 #define WL_CORE_FLAG_CFG        (1u << 0)
@@ -48,7 +48,7 @@ typedef struct wl_sym_table {
 /* bit 4 was WL_CORE_FLAG_CRASH_SKIP in Phase 2 (now core_status); never reused. */
 #define WL_CORE_FLAG_JPEG_PRE   (1u << 5)   /* v2: register_jpeg_pre (pre-JPEG pixel bus) */
 #define WL_CORE_FLAG_LEASE      (1u << 6)   /* v2: lease_* (shared image-pool leases) */
-#define WL_CORE_FLAG_SERVICES   (1u << 7)   /* v2: get_service ("wl.camera", "wl.file") */
+#define WL_CORE_FLAG_SERVICES   (1u << 7)   /* v2: get_service ("wl.camera", "wl.file"; v5 "wl.stock") */
 #define WL_CORE_FLAG_DRAW       (1u << 8)   /* v2: get_service("wl.draw") inside overlay callbacks */
 #define WL_CORE_FLAG_MENU       (1u << 9)   /* v3: register_menu (declarative page in Extensions > Mods) */
 
@@ -61,6 +61,7 @@ typedef struct wl_sym_table {
 #define WL_CORE_API_V2_SIZE 72u
 #define WL_CORE_API_V3_SIZE 76u
 #define WL_CORE_API_V4_SIZE 76u   /* v4 adds no field: register_menu takes up to 16 items */
+#define WL_CORE_API_V5_SIZE 76u   /* v5 adds no field: the "wl.stock" service (named addresses) */
 
 typedef void (*wl_tick_fn_t)(void *ctx);
 typedef void (*wl_overlay_fn_t)(void *ctx);
@@ -151,7 +152,7 @@ typedef struct wl_core_api {
     int (*register_menu)(const wl_menu_page_t *page);   /* one page per mod, during wl_mod_init */
 } wl_core_api_t;
 
-_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V4_SIZE, "wl_core_api_t must be 76 bytes");
+_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V5_SIZE, "wl_core_api_t must be 76 bytes");
 
 /*
  * Minimum table size a Core advertising `version` must publish, or 0 if this SDK
@@ -170,6 +171,8 @@ static inline uint32_t wl_core_api_size_for(uint32_t version) {
         return WL_CORE_API_V3_SIZE;
     case 4u:
         return WL_CORE_API_V4_SIZE;
+    case 5u:
+        return WL_CORE_API_V5_SIZE;
     default:
         return 0u;
     }

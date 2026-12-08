@@ -6,7 +6,7 @@
  *   - core_pool_event:    stock pool teardown / is-empty notification (built-in
  *                         listeners such as photo_lut, then the lease manager)
  *   - lease manager:      owner-bound image-pool leases with a busy lock
- *   - get_service:        "wl.camera", "wl.file", "wl.draw"
+ *   - get_service:        "wl.camera", "wl.file", "wl.draw", "wl.stock" (v5)
  *   - Mods page (v3/v4):  Extensions > Mods list and per-mod page, MODS.LST toggles,
  *                         register_menu (declarative ACTION / SWITCH / CHOICE items)
  *
@@ -40,6 +40,7 @@ extern volatile u32 core_jpeg_live[];       /* count, {priority, fn, ctx, kind} 
 extern volatile u32 core_jpeg_stage[];
 extern volatile u32 core_jpeg_owner[];
 extern const volatile u32 core_pool_listeners[];   /* count, fn(pool_idx) * n */
+extern const u32 core_stock_table[];        /* count, then wl_stock_entry_t * count (profile exports) */
 
 #define CTL_OWNER  0
 #define CTL_SEALED 1
@@ -820,9 +821,34 @@ static const wl_draw_ops_t g_draw = {
 };
 #endif
 
+/* "wl.stock" (v5): the profile's exported names, for the SDK entry stub of each mod. */
+static const wl_stock_entry_t *stock_find(u32 hash) {
+    const wl_stock_entry_t *e = (const wl_stock_entry_t *)&core_stock_table[1];
+    for (u32 i = 0; i < core_stock_table[0]; ++i) {
+        if (e[i].hash == hash) return &e[i];
+    }
+    return 0;
+}
+
+/* Compare where the loader writes: code through its writable DRAM alias, RAM as is. */
+static int stock_is_stock(const wl_stock_entry_t *e, u32 len) {
+    u32 at = e ? e->address : 0;
+    if (!e || !len || len > e->length || len > sizeof(e->stock) || at + len < at) return 0;
+    if (at >= RT_CODE_LO && at + len <= RT_CODE_HI) at += RT_CODE_ALIAS;
+    else if (at < RT_RAM_LO || at + len > RT_RAM_HI) return 0;
+    const volatile u8 *now = (const volatile u8 *)(uintptr_t)at;
+    for (u32 i = 0; i < len; ++i) {
+        if (now[i] != e->stock[i]) return 0;
+    }
+    return 1;
+}
+
+static const wl_stock_ops_t g_stock = {1u, sizeof(wl_stock_ops_t), stock_find, stock_is_stock};
+
 const void *core_get_service(u32 hash, u32 min_version) {
     const u32 *table = 0;
     if (hash == wl_fnv1a_32(WL_SERVICE_CAMERA)) table = (const u32 *)&g_camera;
+    else if (hash == wl_fnv1a_32(WL_SERVICE_STOCK)) table = (const u32 *)&g_stock;
     else if (hash == wl_fnv1a_32(WL_SERVICE_FILE)) table = (const u32 *)&g_file;
 #if RT_HAS_DRAW
     else if (hash == wl_fnv1a_32(WL_SERVICE_DRAW)) table = (const u32 *)&g_draw;

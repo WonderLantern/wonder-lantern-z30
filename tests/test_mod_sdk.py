@@ -244,7 +244,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         log = cam.files[WL_LOG]
         lines = log.split(b'\r\n')
         self.assertTrue(lines[0].startswith(b'WL.PATCH S=01 B='))
-        self.assertEqual(lines[1], b'CORE A=04 N=02 L=03 X=02')
+        self.assertEqual(lines[1], b'CORE A=05 N=02 L=03 X=02')
         self.assertTrue(lines[2].startswith(b'MOD MODA.PAT S=01 B='))
         self.assertTrue(lines[3].startswith(b'MOD MISSING.PAT S=02 B=00000000'))
         self.assertTrue(lines[4].startswith(b'MOD MODB.PAT S=01 B='))
@@ -550,7 +550,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # Requires a Core API version newer than this Core: rejected without touching anything.
         v2_src = r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 5);
+        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 6);
         int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100044u = 1u; return 1; }
         """
         caps_patch, caps_blob, caps_report = self._compile_src(caps_src, 'caps')
@@ -558,7 +558,8 @@ class ModSdkEndToEndTests(unittest.TestCase):
         _, v2_blob, _ = self._compile_src(v2_src, 'v2')
         _, m900_blob, m900_report = build_mod.compile_mod([ROOT / 'mods' / 'm900' / 'm900.c'])
         self.assertEqual(caps_report['undo_records'], 1)
-        self.assertEqual(m900_report['undo_records'], 1)
+        self.assertEqual(m900_report['undo_records'], 0)                # a named site: the entry stub undoes it
+        self.assertEqual(m900_report['sites'], [dict(name='prop.read_flag', kind='jump', length=8)])
 
         core_patch, core_report = card.build_card(
             self.stock, 'bitrate-slowmo-uncap', self.resident,
@@ -963,7 +964,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual((menu_report['min_core_api'], menu_report['required_caps']), (3, core_api.FLAG_MENU))
         _, old_blob, _ = self._compile_src(r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 5, .name = "Old API");
+        WL_MOD_META(.mod_id = "wl.t.old", .min_core_api = 6, .name = "Old API");
         int wl_mod_init(const wl_core_api_t *api) { (void)api; return 1; }
         """, 'oldapi')
         _, bad_blob, _ = self._compile_src(r"""
@@ -1003,7 +1004,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         cam, rep, at, _ = self._boot_v2('m900', files)
         api_ptr = self._api_ptr(cam)
         words = struct.unpack('<19I', cam.read_mem(api_ptr, 76))
-        self.assertEqual(words[1:3], (4, 76))
+        self.assertEqual(words[1:3], (5, 76))
         self.assertTrue(words[10] & core_api.FLAG_MENU)
         self.assertEqual(words[9], 2)                       # MENU + BADMENU
         self.assertEqual(words[18], int(rep['runtime']['functions']['core_menu_register'], 16)
@@ -1204,7 +1205,9 @@ class ModSdkEndToEndTests(unittest.TestCase):
         memory.code[:] = cam.read_mem(memory.code_lo, len(memory.code))
         code, _ = restore_check.check_card(self.resident.image, named, self.resident.identity, memory=memory)
         self.assertEqual(code.problems, [])
-        self.assertEqual(code.ranges, sum(1 for _, p in named for e in p.edits if e.address < card.DRAM_END))
+        sites = sum(len(card.mod_links(p)[0]) for _, p in named)
+        self.assertEqual(sites, 1)                                            # M900's prop.read_flag
+        self.assertEqual(code.ranges, sites + sum(1 for _, p in named for e in p.edits if e.address < card.DRAM_END))
         self.assertGreater(code.changed, 0)
         # The reference loader changes the same code bytes as the camera (values differ only
         # where a relocated pointer names another tail base).
@@ -1219,6 +1222,101 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(code.problems[:1], [f'undeclared write at {memory.code_lo + 0x1234:#x}: '
                                          f'{self.resident.image[0x1234]:#04x} -> {memory.code[0x1234]:#04x}'])
         self.assertEqual(len(code.problems), 2)                # ... and restoring no longer gives stock
+
+    # ---- Core API v5: named stock addresses ("wl.stock") -------------------------------
+
+    def _tail_bases(self, cam, rep):
+        """file name -> tail base of every loaded mod (registry diag[0])."""
+        wl_base = cam.cell() & 0xFFFF0000
+        registry = wl_base + int(rep['registry'], 16) - card.CHECK_BASES[-1]
+        bases = {}
+        for i in range(struct.unpack('<I', cam.read_mem(registry, 4))[0]):
+            raw = cam.read_mem(registry + 4 + i * core_api.MOD_REC_BYTES, core_api.MOD_REC_BYTES)
+            result, base = struct.unpack_from('<2I', raw, core_api.MOD_REC_RESULT)
+            bases[raw[:28].split(b'\0', 1)[0].decode()] = (result, base)
+        return bases
+
+    def test_v5_five_mods_resolve_the_z30_addresses_they_had_hard_coded(self):
+        from z30_extensions.platform import profile as camera_profile
+        z30 = camera_profile.get()
+        # The addresses the five mods had in their source before Core API v5 (mem.ram_hi was
+        # 0xC3000000 in focal_length; the profile's main RAM ends at 0xC7A00000).
+        old = {
+            'M900.PAT': {'prop.read_flag': 0x100F3045},
+            'MTP_FAST.PAT': {'mtp.prop_list_object': 0x1059E1C1, 'mtp.record_release': 0x10461B21,
+                             'mtp.record_acquire': 0x10461E41, 'mtp.handle_to_file': 0x10336527,
+                             'mtp.count_only': 0xC29BED5C},
+            'VIDEO_RO.PAT': {'video.matrix_copy': 0x102EE829, 'video.stock_matrix': 0x102EDE28,
+                             'video.mux_configure_error': 0x102EF449, 'video.mux_configure': 0x102EF40D,
+                             'libc.memcpy_arm': 0x10199CF0, 'video.orientation': 0x1021B5F7},
+            'FOCAL_LE.PAT': {'lv.focal_gate_call': 0x1032AC61, 'lv.widget_gate': 0x10326239,
+                             'mem.ram_hi': 0xC7A00000, 'mem.ram_lo': 0xC1800000, 'lv.widget_table': 0x1073F91C},
+            'WIFI_5GH.PAT': {},
+        }
+        sources = {'M900.PAT': 'm900', 'MTP_FAST.PAT': 'mtp_fast', 'VIDEO_RO.PAT': 'video_rot',
+                   'FOCAL_LE.PAT': 'focal_length', 'WIFI_5GH.PAT': 'wifi_5ghz'}
+        blobs = {name: build_mod.compile_mod([ROOT / 'mods' / mod / f'{mod}.c'])[1] for name, mod in sources.items()}
+        files = {f'A:\\Z30\\MODS\\{name}': blob for name, blob in blobs.items()}
+        files['A:\\Z30\\MODS\\MODS.LST'] = '\n'.join(blobs).encode() + b'\n'
+        cam, rep, _, _ = self._boot_v2('bitrate-slowmo-uncap', files)
+        self.assertIn('wl.stock', rep['runtime']['services'])
+        self.assertEqual(rep['stock']['prop.read_flag'], ['0x100f303c', 8])
+        bases = self._tail_bases(cam, rep)
+        for name, blob in blobs.items():
+            result, base = bases[name]
+            self.assertEqual(result, 1, name)
+            patch = card.parse(blob)
+            sites, imports = card.mod_links(patch)
+            got = {imp.name: struct.unpack('<I', cam.read_mem(base + imp.offset, 4))[0] for imp in imports}
+            self.assertEqual(got, old[name], name)
+            # Each site holds exactly what the build-side resolution predicts for this tail base.
+            for edit in card.site_edits(patch, z30, base):
+                self.assertEqual(cam.read_mem(edit.address + card.DRAM_ALIAS, len(edit.replacement)),
+                                 edit.replacement, f'{name} {edit.name}')
+                self.assertNotEqual(edit.replacement, edit.expected)
+        wifi_tbl = struct.unpack('<I', cam.read_mem(0x101F51EC + card.DRAM_ALIAS, 4))[0]
+        self.assertEqual(struct.unpack('<4siI', cam.read_mem(wifi_tbl + 12, 12)), (b'US\0\0', -1, 1))
+
+    def test_v5_unexported_names_taken_sites_and_failed_init_leave_stock_bytes(self):
+        site = 0x100F303C
+        stock = self.stock[site - card.BASE:site - card.BASE + 8]
+        hook = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.%(ID)s", .min_core_api = 5, .required_caps = WL_CORE_FLAG_SERVICES);
+        WL_IMPORT(resume, "%(IMPORT)s", 9);
+        __attribute__((naked, used)) static void hook(void) {
+            __asm__ volatile(".byte 0x38, 0xb5, 0x0c, 0x46, 0x00, 0x21, 0x21, 0x60\n\t"
+                             "ldr r3, =resume\n\tldr r3, [r3]\n\tbx r3\n\t");
+        }
+        WL_MOD_SITE_JUMP(h, "prop.read_flag", 8u, hook);
+        int wl_mod_init(const wl_core_api_t *api) { (void)api; return %(INIT)s; }
+        """
+        blobs = {}
+        for name, imp, init in (('UNKNOWN', 'no.such.name', 1), ('FAILS', 'prop.read_flag', 0),
+                                ('FIRST', 'prop.read_flag', 1), ('SECOND', 'prop.read_flag', 1)):
+            _, blobs[name], report = self._compile_src(hook % dict(ID=name.lower(), IMPORT=imp, INIT=init), name.lower())
+            self.assertEqual(report['sites'], [dict(name='prop.read_flag', kind='jump', length=8)])
+        with self.assertRaisesRegex(ValueError, 'min_core_api = 5'):
+            self._compile_src(hook.replace('.min_core_api = 5', '.min_core_api = 4')
+                              % dict(ID='old', IMPORT='prop.read_flag', INIT=1), 'oldsite')
+        files = {f'A:\\Z30\\MODS\\{name}.PAT': blob for name, blob in blobs.items()}
+        files['A:\\Z30\\MODS\\MODS.LST'] = b'UNKNOWN.PAT\nFAILS.PAT\nFIRST.PAT\nSECOND.PAT\n'
+        cam, rep, _, _ = self._boot_v2('bitrate-slowmo-uncap', files)
+        bases = self._tail_bases(cam, rep)
+        # UNKNOWN: a name this body does not export. FAILS: wl_mod_init() == 0 after its site
+        # went live. SECOND: the site no longer holds its stock bytes (FIRST hooked it).
+        self.assertEqual({name: result for name, (result, _) in bases.items()},
+                         {'UNKNOWN.PAT': 14, 'FAILS.PAT': 14, 'FIRST.PAT': 1, 'SECOND.PAT': 14})
+        first = card.site_edits(card.parse(blobs['FIRST']), __import__(
+            'z30_extensions.platform.profile', fromlist=['get']).get(), bases['FIRST.PAT'][1])[0]
+        self.assertEqual(cam.read_mem(site + card.DRAM_ALIAS, 8), first.replacement)
+        self.assertNotEqual(first.replacement, stock)
+
+        # Only FAILS reached its site: the stock bytes were back before FIRST checked them.
+        files['A:\\Z30\\MODS\\MODS.LST'] = b'FAILS.PAT\n'
+        cam, rep, _, _ = self._boot_v2('bitrate-slowmo-uncap', files)
+        self.assertEqual(self._tail_bases(cam, rep)['FAILS.PAT'][0], 14)
+        self.assertEqual(cam.read_mem(site + card.DRAM_ALIAS, 8), stock)
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,12 +2,25 @@
 
 WL_MOD_META(
     .mod_id = "wl.video_rot",
-    .version = WL_VER(1, 0),
-    .min_core_api = 1,
+    .version = WL_VER(1, 1),
+    .min_core_api = 5,
     .priority = 30,
+    .required_caps = WL_CORE_FLAG_SERVICES,
     .name = "Video Rotation Latch",
     .author = "Wonder Lantern"
 );
+
+/*
+ * Hooks the movie mux context configure ("video.mux_configure") to latch the
+ * native orientation into the context's tkhd matrix slot, and the header's matrix
+ * copy ("video.matrix_copy") to copy from that slot instead of the shared stock one.
+ */
+WL_IMPORT(vrot_orientation, "video.orientation", 0);
+WL_IMPORT(vrot_memcpy, "libc.memcpy_arm", 0);
+WL_IMPORT(vrot_configure_body, "video.mux_configure", 10 + 1);   /* after the 10 replaced bytes */
+WL_IMPORT(vrot_configure_error, "video.mux_configure_error", 0);
+WL_IMPORT(vrot_stock_matrix, "video.stock_matrix", 0);
+WL_IMPORT(vrot_copy_resume, "video.matrix_copy", 10 + 1);
 
 /* Four 36-byte MP4 tkhd rotation matrices for native pose IDs 0, 1, 2, 3 (0/90/270/180 deg). */
 static const uint8_t g_pose_matrices[4][36] __attribute__((used, aligned(4))) = {
@@ -38,7 +51,8 @@ static void video_rot_configure(void) {
         "mov  r6, r0\n\t"
         "cmp  r6, #0\n\t"
         "bne  1f\n\t"
-        "ldr  r12, =0x1021B5F7\n\t"
+        "ldr  r12, =vrot_orientation\n\t"
+        "ldr  r12, [r12]\n\t"
         "blx  r12\n\t"
         "cmp  r0, #3\n\t"
         "bls  0f\n\t"
@@ -50,7 +64,8 @@ static void video_rot_configure(void) {
         "add  r1, r1, r0\n\t"
         "addw r0, r4, #0x109\n\t"
         "movs r2, #36\n\t"
-        "ldr  r12, =0x10199CF0\n\t"
+        "ldr  r12, =vrot_memcpy\n\t"
+        "ldr  r12, [r12]\n\t"
         "blx  r12\n\t"
         "1:\n\t"
         "mov  r0, r6\n\t"
@@ -60,10 +75,12 @@ static void video_rot_configure(void) {
         "cbz  r0, 3f\n\t"
         "cbz  r1, 3f\n\t"
         "ldr  r2, [r1]\n\t"
-        "ldr  r12, =0x102EF40D\n\t"
+        "ldr  r12, =vrot_configure_body\n\t"
+        "ldr  r12, [r12]\n\t"
         "bx   r12\n\t"
         "3:\n\t"
-        "ldr  r12, =0x102EF449\n\t"
+        "ldr  r12, =vrot_configure_error\n\t"
+        "ldr  r12, [r12]\n\t"
         "bx   r12\n\t"
     );
 }
@@ -75,20 +92,21 @@ static void video_rot_copy(void) {
         "addw r1, r4, #0x109\n\t"
         "b    2f\n\t"
         "1:\n\t"
-        "ldr  r1, =0x102EDE28\n\t"
+        "ldr  r1, =vrot_stock_matrix\n\t"
+        "ldr  r1, [r1]\n\t"
         "2:\n\t"
         "add  r0, sp, #0x2c\n\t"
-        "ldr  r12, =0x10199CF0\n\t"
+        "ldr  r12, =vrot_memcpy\n\t"
+        "ldr  r12, [r12]\n\t"
         "blx  r12\n\t"
-        "ldr  r12, =0x102EE829\n\t"
+        "ldr  r12, =vrot_copy_resume\n\t"
+        "ldr  r12, [r12]\n\t"
         "bx   r12\n\t"
     );
 }
 
-WL_MOD_EDIT_JUMP(vrot_cfg, 0x102EF402u, 10u, video_rot_configure,
-                 0x2d, 0xe9, 0xf0, 0x41, 0xf8, 0xb1, 0xf1, 0xb1, 0x0a, 0x68);
-WL_MOD_EDIT_JUMP(vrot_cpy, 0x102EE81Eu, 10u, video_rot_copy,
-                 0xaf, 0xf6, 0xf8, 0x11, 0x0b, 0xa8, 0xab, 0xf6, 0xda, 0xe9);
+WL_MOD_SITE_JUMP(vrot_cfg, "video.mux_configure", 10u, video_rot_configure);
+WL_MOD_SITE_JUMP(vrot_cpy, "video.matrix_copy", 10u, video_rot_copy);
 
 int wl_mod_init(const wl_core_api_t *api) {
     (void)api;

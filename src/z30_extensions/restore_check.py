@@ -153,11 +153,13 @@ class Memory:
         buf[at:at + len(data)] = data
 
 
-def card_ranges(named_patches):
-    """[(owner, CardPatch)] -> Ranges at the addresses the loader writes (code via its alias)."""
+def card_ranges(named_patches, profile=None):
+    """[(owner, CardPatch)] -> Ranges at the addresses the loader writes (code via its alias).
+    A mod's named sites (Core API v5) count as its edits, resolved with PROFILE."""
+    profile = profile or camera_profile.get()
     ranges = []
     for owner, patch in named_patches:
-        for e in patch.edits:
+        for e in list(patch.edits) + card.site_edits(patch, profile):
             target = card.target_address(e.address, len(e.expected))
             if target is None:
                 raise ValueError(f'{owner} {e.name or hex(e.address)}: not memory the loader writes')
@@ -191,13 +193,18 @@ def mod_undo_problems(owner, patch):
     return [] if want == have else [f'{owner}: its undo records do not restore its edits']
 
 
-def apply_card(resident_image, named_patches, resident_id, bases=None):
-    """Load the patches with the reference loader. Returns the Memory afterwards."""
+def apply_card(resident_image, named_patches, resident_id, bases=None, profile=None):
+    """Load the patches with the reference loader (and write each mod's named sites as its
+    SDK entry stub does). Returns the Memory afterwards."""
     bases = bases or [card.CHECK_BASES[0] + i * 0x100000 for i in range(len(named_patches))]
     memory = Memory(resident_image, bases)
     for (owner, patch), base in zip(named_patches, bases):
         try:
             card.load(patch, memory, base, resident_id)
+            for e in card.site_edits(patch, profile or camera_profile.get(), base):   # the SDK entry stub
+                if memory.read(card.target_address(e.address, len(e.expected)), len(e.expected)) != e.expected:
+                    raise ValueError(f'site {e.name} does not hold its stock bytes')
+                memory.write(card.target_address(e.address, len(e.expected)), e.replacement)
         except ValueError as error:
             raise ValueError(f'{owner}: {error}') from None
     return memory

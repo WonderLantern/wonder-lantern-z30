@@ -41,9 +41,11 @@ flowchart TD
 | :--- | :--- | :---: | :--- |
 | **二进制封装 & 重定位器** | `src/.../card.py`、`tools/build_mod.py` | **100%** | 文件格式 `WLCP`、三基址 `ABS32/MOVT` 算法完全机型无关 |
 | **统一 C Mod SDK** | `sdk/include/*`、`sdk/linker/wl_mod.ld`、`sdk/runtime/wl_entry.c` | **100%** | 零硬编码机身地址，全部通过 `INFO` 与 `CORE_API` 发现 |
-| **所有业务 Mod（`.c` / `.PAT`）** | `mods/*` | **100%** | 只依赖 `wl_core_api_t` 与 `wl_lookup_symbol()`，不直接写死 ROM/RAM 地址 |
-| **Core API 运行时逻辑** | `features/card/core_api.py` | **~95%** | 总线分发、`MODS.LST` 解析完全共享，仅底层挂点地址由 `platform/<body >.py` 注入 |
-| **常驻 Loader & USB 救砖** | `features/card/loader.py`、`debug_ptp.py` | **~90%** | 逻辑完全共享，仅需替换各机型的 BSP 地址表（约 20 个原厂符号） |
+| **业务 Mod（`.c` / `.PAT`）** | `mods/*` | **源码与二进制通用，前提是目标机型导出所需名字** | 需要原厂代码或数据的 Mod 按名字引用（v5 `wl.stock`，见 3.5），地址与原厂字节由各机型 profile 的 `exports` 提供；不导出某个名字的机型在构建时和开机时都会拒载该 Mod。只用 Core 总线与服务的 Mod（`heavy_example`、`menu_example`）不需要任何导出名 |
+| **Core API 运行时逻辑** | `features/card/core_api.py`、`core_rt/core_rt.c` | **~95%** | 总线分发、`MODS.LST` 解析完全共享，原厂地址全部从 `CameraProfile`（`platform/profile.py`）读取 |
+| **常驻 Loader & USB 救砖** | `features/card/loader.py`、`debug_ptp.py` | **~90%** | 逻辑完全共享，地址从 `CameraProfile` 读取（约 30 个原厂函数与数据） |
+
+**现状（2026-12-08）**：只有 Z30 C 1.20 的 profile；Zfc / Z50 还没有固件与逆向数据，跨机型尚未在第二台机身上验证过。
 
 ---
 
@@ -121,7 +123,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | `+0x30` | `symbols` | `const wl_sym_table_t *` | 常驻资产符号表（FNV-1a 32-bit hash → addr, size） |
 | `+0x34` | `debug_cell_addr` | `uint32_t` | 指向 104 字节共享状态块指针的 RAM 锚点（`+0x60` PTP 扩展，`+0x64` Core API 指针） |
 
-### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v4，19 words / 76 字节，与 v3 同；v2 为前 18 words / 72 字节，v1 为前 12 words / 48 字节）
+### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v5，19 words / 76 字节，与 v3 / v4 同；v2 为前 18 words / 72 字节，v1 为前 12 words / 48 字节）
 
 `WL.PATCH` 初始化时将 `wl_core_api_t *` 写入 `*(uint32_t *)(*(uint32_t *)info->debug_cell_addr + 0x64)`。
 所有 C Mod 的启动桩 `sdk/runtime/wl_entry.c` 均通过这条链自动发现 `api`，**Mod 二进制内不硬编码任何机身 RAM 地址**。
@@ -129,8 +131,8 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | 偏移 | 字段 | 说明 |
 | :---: | :--- | :--- |
 | `+0x00` | `magic` | `0x50414C57` (`"WLAP"`) |
-| `+0x04` | `api_version` | 当前为 `4`（后续版本递增且严格向后兼容，只在尾部追加字段；v4 不加字段，只放宽 `register_menu` 的项数） |
-| `+0x08` | `size` | v1 `48`，v2 `72`，v3 / v4 `76` |
+| `+0x04` | `api_version` | 当前为 `5`（后续版本递增且严格向后兼容，只在尾部追加字段；v4 不加字段，只放宽 `register_menu` 的项数；v5 不加字段，新增 `wl.stock` 服务） |
+| `+0x08` | `size` | v1 `48`，v2 `72`，v3 / v4 / v5 `76` |
 | `+0x0C` | `loader_info` | 透传 `const wl_loader_info_t *` |
 | `+0x10` | `cfg_read` | `int (*)(uint32_t tag, uint32_t out4[4])` — 读写共享 `WL.CFG` |
 | `+0x14` | `cfg_write` | `int (*)(uint32_t tag, const uint32_t in4[4])` |
@@ -194,10 +196,29 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 
 参考实现：`mods/menu_example/menu_example.c`（SWITCH + CHOICE + ACTION，v4 Core 上 5 项分两页、v3 Core 上退回 3 项，值存 `WL.CFG` 标签 `WLME`）。
 
-### 3.5 单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃的约束
+### 3.5 v5 按名字引用原厂地址（`wl.stock`）
+
+需要挂原厂代码、调原厂函数或读原厂数据的 Mod 不写地址，只写名字；名字到地址的解析在开机加载 Mod 时完成，所以同一个 `.PAT` 能放到任何导出了这些名字的机型上。
+
+**导出名**：每个机型的 `CameraProfile.exports`（`platform/profile.py`）列出 Mod 可用的名字。挂点是 `Anchor`（地址 + 原厂字节，最多 16 字节，`verify()` 对原厂 EG 校验）；函数（Thumb 位已置）、数据地址和数值是整数。构建 `WL.PATCH` 时，这张表（`u32 count` + 每项 `{fnv1a(name), address, length, stock[16]}`）放进 Core，由 `get_service("wl.stock", 1)` 提供 `find(hash)` 和 `is_stock(entry, length)`。Z30 C 1.20 目前导出 `mods/` 里五个 Mod 用到的 18 个名字（`prop.read_flag`、`mtp.prop_list_object`、`video.mux_configure`、`lv.focal_gate_call`、`wifi.country_table_ref` 等）。
+
+**Mod 侧**（`sdk/include/wl_types.h`）：
+- `WL_IMPORT(var, "name", addend)`：开机时 `var.value = 地址 + addend`；汇编里 `ldr r12, =var; ldr r12, [r12]`。跳回原厂代码用挂点名加偏移（如 `"prop.read_flag", 8 + 1`）。
+- `WL_MOD_SITE_JUMP(uid, "site", length, fn)`：把挂点前 `length` 字节换成跳到 `fn` 的 Thumb-2 `ldr.w pc`（字对齐 8 字节，否则 10 字节，余下补 NOP）。
+- `WL_MOD_SITE_PTR32(uid, "site", symbol)`：把挂点处的 4 字节（如代码里的字面量）换成 `&symbol`。
+- 用到这些的 Mod 必须声明 `.min_core_api = 5` 和 `WL_CORE_FLAG_SERVICES`（`tools/build_mod.py` 强制）。
+
+**开机流程**（`sdk/runtime/wl_entry.c`，常驻 Loader 不变）：版本与能力检查之后，入口桩先解析全部名字，再用 `is_stock` 确认每个挂点仍是原厂字节（Core 按 Loader 写入的位置读：代码走可写 DRAM 别名），任何一项不满足就拒载、不写任何字节；然后每个挂点调用一次 `info->apply_edits()`（与静态 Edit 相同的停核写入）；`wl_mod_init()` 失败时先恢复挂点，再撤销静态 Edit。Mods 页显示 `Failed`（结果码 14）。
+
+**构建侧检查**：`card.mod_links()` 从任何 `.PAT` 的 TAIL 读出挂点与导入（`wl_link_desc_t`，魔数 `WLLKSI01`）；`build_mod.py --check` 列出它们并按本程序的 profile 检查；`mod_set.check()` 按本次 `WL.PATCH` 的导出表（Core 报告 `stock`，也记进 kit 的 `EG209020.json`）检查名字、长度，以及与 `WL.PATCH` 和其他 Mod 的挂点重叠；反向还原校验（`restore_check`）把解析出的挂点算作该 Mod 的声明 Edit，参考加载器也按入口桩的方式写入。
+
+**开机开销**：每个名字一次哈希比较，每个挂点十几字节比较和一次停核写入；与从 SD 卡读取 `.PAT` 相比可以忽略。
+
+### 3.6 单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃的约束
 1. **不使用 `wl_camera.h` 的固定机身地址**：相机状态、文件读取与 OSD 绘制一律经 `get_service()` 获取（见 3.3；`wl_camera.h` 仅保留给 Z30 专用调试 Mod）。
-2. **所有共享资源/固件资产均通过 `wl_lookup_symbol(api, "...")` 或 `CORE_API` 获取**，不在 Mod 中包含静态 `EDITS`。
-3. 参考实现：`mods/heavy_example/heavy_example.c`（租约存放 SD 权重、tick 中阻塞加载、JPEG 总线上推理、`wl.draw` 绘制结果框），不含任何机身地址。
+2. **原厂代码与数据按名字引用**（`WL_IMPORT` / `WL_MOD_SITE_*`，见 3.5）；静态 `WL_MOD_EDIT_*` 写的是固定地址，只用于单机型调试 Mod。
+3. 名字的含义必须跨机型一致：挂点处被替换的指令、跳回位置的寄存器约定都由导出它的机型保证。原厂代码结构不同的机型不导出该名字，Mod 就会被拒载，而不是写错代码。
+4. 参考实现：`mods/heavy_example/heavy_example.c`（只用总线与服务，不含任何机身地址）；`mods/m900`、`mtp_fast`、`wifi_5ghz`、`video_rot`、`focal_length`（按名字挂原厂代码）。
 
 ---
 
@@ -216,10 +237,11 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 2. `WL.PATCH` 的 `core_api_init()` 分配/复用 `debug_state`，写入 `api_table` 指针至 `+0x64`。
 3. `load_mods()` 打开 `MODS\MODS.LST`（纯 ASCII 文本，每行一个 `.PAT` 文件名，支持 `#` / `;` 注释与空行），逐行调用 `info->load_file()`。
 4. **故障隔离**：单个 `.PAT` 缺失、CRC 错误、ABI 版本不匹配或 `wl_mod_init()` 返回 `0`，只跳过该 Mod，不影响后续 Mod 与相机正常启动。
-5. **EDITS 撤销（v1.1）**：常驻 Loader 先写 `EDITS` 再调 `INIT`，因此 `tools/build_mod.py` 会把每条静态 Edit 的「写回原厂字节」记录追加到 TAIL 末尾，并填入 `wl_entry.c` 的 `wl_undo_desc_t`。`wl_entry` 在任何拒载（Core 版本/大小、`required_caps`）或 `wl_mod_init() != 1` 时调用 `info->apply_edits()` 撤销，原厂挂点不会残留指向未初始化 Mod 的跳转。
-6. **Owner 绑定与回滚（v1.1）**：Core 在每次 `load_file()` 前把当前注册表槽位（从 1 开始，0 = Core 自身）设为隐式 owner，`register_tick/overlay/ptp_register` 自动打上该 owner；`load_file()` 结果不为 `1` 时回滚该 owner 的全部注册。Mod 侧 ABI 不变。
-7. **暂存 + 封存（v1.1）**：注册只写入暂存表；`MODS.LST` 处理完后 `seal` 一次性把暂存表发布到分发器读取的活动表（先写表项、屏障后写计数），并关闭注册（之后注册一律返回 `0`），避免分发器在另一任务中读到正在移动或回滚的表项。
-8. **Mod 注册表（v1.1）**：每个 `MODS.LST` 条目一条 48 字节记录（`name[28]`、`load_file` 结果码、`diag[4]`），供诊断与 Phase 4 插件管理页使用（结果码：`1` 成功，`2` 文件不存在，`14` `INIT` 拒载/失败，其余同 `WL.LOG`）。
+5. **按名字的挂点（v5）**：Mod 若声明了 `WL_IMPORT` / `WL_MOD_SITE_*`，`wl_entry` 在 `wl_mod_init()` 之前经 `wl.stock` 解析、核对原厂字节并写入（见 3.5），失败时不写任何字节。
+6. **EDITS 撤销（v1.1）**：常驻 Loader 先写 `EDITS` 再调 `INIT`，因此 `tools/build_mod.py` 会把每条静态 Edit 的「写回原厂字节」记录追加到 TAIL 末尾，并填入 `wl_entry.c` 的 `wl_undo_desc_t`。`wl_entry` 在任何拒载（Core 版本/大小、`required_caps`）或 `wl_mod_init() != 1` 时调用 `info->apply_edits()` 撤销，原厂挂点不会残留指向未初始化 Mod 的跳转。
+7. **Owner 绑定与回滚（v1.1）**：Core 在每次 `load_file()` 前把当前注册表槽位（从 1 开始，0 = Core 自身）设为隐式 owner，`register_tick/overlay/ptp_register` 自动打上该 owner；`load_file()` 结果不为 `1` 时回滚该 owner 的全部注册。Mod 侧 ABI 不变。
+8. **暂存 + 封存（v1.1）**：注册只写入暂存表；`MODS.LST` 处理完后 `seal` 一次性把暂存表发布到分发器读取的活动表（先写表项、屏障后写计数），并关闭注册（之后注册一律返回 `0`），避免分发器在另一任务中读到正在移动或回滚的表项。
+9. **Mod 注册表（v1.1）**：每个 `MODS.LST` 条目一条 48 字节记录（`name[28]`、`load_file` 结果码、`diag[4]`），供诊断与 Phase 4 插件管理页使用（结果码：`1` 成功，`2` 文件不存在，`14` `INIT` 拒载/失败，其余同 `WL.LOG`）。
 
 ---
 
@@ -253,7 +275,14 @@ Z30、Zfc、Z50 同属 **EXPEED 6（双核 ARM Cortex-A7，Thumb-2 + ARM 混合�
 | **`pool_lease`（Phase 3）** | `0x100CC4F2/512/588/63C`（池查询/分配/释放/可用）；gate `0x100CC6F6`、`0x100CC710` | 图像池借用与模式切换回收 |
 | **服务（Phase 3）** | `MS_CLOCK`、`UI_SERVICE_PHASE`、`VIEW_KIND`、OSD target/busy、OpenVG `RECT`/`IMAGE`/`vgGeti/Seti` | `wl.camera` / `wl.draw` |
 
-### 5.3 推荐的多机型仓库结构
+### 5.3 Mod 导出名（v5，`CameraProfile.exports`）
+
+不是移植的必需项：缺少某个名字只影响用到它的 Mod（构建时 `mod_set.check` 报错，开机时被拒载）。为新机身补一个名字时：
+- 挂点要和 Z30 上语义相同：被替换的原厂指令做同样的事（Mod 会原样重放它们），跳回点紧接在被替换字节之后；对不上就不要导出，而是给该机型写单独的 Mod 或新名字。
+- `Anchor` 的原厂字节由 `CameraProfile.verify()` 对该机型的原厂 EG 校验；函数地址带 Thumb 位，ARM 函数不带。
+- 名字的 FNV-1a 哈希不能重复（`core_api.stock_table()` 检查）。
+
+### 5.4 推荐的多机型仓库结构
 当同时维护 Z30 / Zfc / Z50 时，建议采用「**单内核 + 多 BSP + 共享 SDK/Mods**」结构：
 
 ```text
@@ -289,7 +318,7 @@ wonder-lantern/
 1. 常驻 Loader v2.4 在 Unicorn 中正确触发并加载 `WL.PATCH`（含 CRC32、三基址重定位、SMP 停核同步、临时缓冲释放）；
 2. `WL.PATCH` 正确发布 `wl_core_api_t` 到 `debug_state + 0x64`；
 3. `WL.PATCH` 正确解析 `MODS.LST`，加载多个由 `arm-none-eabi-gcc` 编译的独立 `.PAT` 并验证故障隔离；
-4. Mod 成功通过 `wl_lookup_symbol()` 发现常驻资产；
+4. Mod 成功通过 `wl_lookup_symbol()` 发现常驻资产，并经 `wl.stock` 解析导出名（解析值与原先写死的地址一致、挂点写入与构建侧预测一致、未导出名 / 已被改动的挂点 / `wl_mod_init` 失败都保持原厂字节）；
 5. `tick_bus` 按设定周期分频触发，`overlay_bus` 严格按优先级升序执行。
 
 ---

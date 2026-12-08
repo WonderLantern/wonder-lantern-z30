@@ -235,6 +235,10 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
         link_base=card.LINK_BASE,
         meta=meta,
     )
+    sites, imports = card.mod_links(patch)
+    if (sites or imports) and (meta.min_core_api < 5 or not meta.required_caps & (1 << 7)):
+        raise ValueError(f'{meta.mod_id}: named sites / imports need .min_core_api = 5 and '
+                         'WL_CORE_FLAG_SERVICES in .required_caps (the Core "wl.stock" service)')
     blob = card.pack(patch)
     report = dict(
         mod_id=meta.mod_id,
@@ -248,6 +252,8 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
         relocs=len(relocs),
         edits=len(edits),
         undo_records=undo_count,
+        sites=[dict(name=site.name, kind=site.kind, length=site.length) for site in sites],
+        imports=[dict(name=imp.name, addend=imp.addend) for imp in imports],
         pat_bytes=len(blob),
         universal=(resident_id == 0),
     )
@@ -299,6 +305,16 @@ def check(patch, blob, file_name, kit=None):
               f'  edits         {len(patch.edits)}']
     for e in patch.edits:
         lines.append(f'    {e.address:#010x} {len(e.expected):2} B  stock {e.expected.hex()}  {e.name}'.rstrip())
+    sites, imports = card.mod_links(patch)
+    lines.append(f'  sites         {len(sites)}')
+    lines += [f'    {site.name} {site.length:2} B  {site.kind}' for site in sites]
+    lines.append(f'  imports       {len(imports)}')
+    lines += [f'    {imp.name}' + (f' {imp.addend:+d}' if imp.addend else '') for imp in imports]
+    if sites or imports:
+        from z30_extensions.platform import profile as camera_profile
+        body = camera_profile.get()
+        exports = {name: (body.export(name)[0], len(body.export(name)[1])) for name in body.exports}
+        problems += [f'{body.model} {body.firmware}: {p}' for p in card.link_problems(patch, exports)]
     if patch.resident_id:
         problems.append(f'built for one resident loader ({patch.resident_id:#010x}); mods must be universal')
     if meta.min_core_api > core_api.API_VERSION:
