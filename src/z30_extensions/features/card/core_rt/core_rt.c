@@ -22,13 +22,29 @@ typedef uint8_t u8;
 
 #define FN(addr, type) ((type)(uintptr_t)((addr) | 1u))
 
-/* ---- tables owned by the assembly part (linker symbols) ---- */
+/* ---- tables allocated by core_api.py (linker symbols) ---- */
 extern volatile u32 core_ctl[4];            /* owner, sealed, overlay rounds, ticks */
+extern volatile u32 core_boot_guard[1];     /* countdown to deleting .BOOTING */
+extern volatile u32 core_api_table[];       /* the published wl_core_api_t */
+extern volatile u32 core_registry[];        /* count, then 12-word records: name[28], result, diag[4] */
+extern volatile u32 core_tick_live[];
+extern volatile u32 core_tick_stage[];
+extern volatile u32 core_tick_owner[];
+extern volatile u32 core_overlay_live[];
+extern volatile u32 core_overlay_stage[];
+extern volatile u32 core_overlay_owner[];
+extern volatile u32 core_ptp_live[];
+extern volatile u32 core_ptp_stage[];
+extern volatile u32 core_ptp_owner[];
 extern volatile u32 core_jpeg_live[];       /* count, {priority, fn, ctx, kind} * n */
+extern volatile u32 core_jpeg_stage[];
+extern volatile u32 core_jpeg_owner[];
 extern const volatile u32 core_pool_listeners[];   /* count, fn(pool_idx) * n */
 
 #define CTL_OWNER  0
 #define CTL_SEALED 1
+#define CTL_ROUNDS 2
+#define CTL_TICKS  3
 
 #define JPEG_KIND_RAW 0u   /* built-in: fn(args, capture, site) */
 #define JPEG_KIND_MOD 1u   /* mod: fn(const wl_jpeg_frame_t *, ctx) */
@@ -54,6 +70,357 @@ void *memcpy(void *dst, const void *src, unsigned int n) {
 static inline void dmb(void) { __asm__ volatile("dmb ish" ::: "memory"); }
 
 typedef void (*cache_fn_t)(void *addr, u32 len);
+
+void core_lease_drop_owner(u32 owner);
+u32 core_mod_check(const char *path, u32 crc);
+
+static const char g_list_path[] = "A:\\Z30\\MODS\\MODS.LST";
+static const char g_mod_dir[] = "A:\\Z30\\MODS\\";
+static const char g_booting_path[] = "A:\\Z30\\MODS\\.BOOTING";
+static const char g_test_pat_path[] = "A:\\Z30\\TEST.PAT";
+
+/* ======================= bus registration / staging / seal ======================= */
+
+int core_register_tick(u32 period_ms, void (*fn)(void *), void *ctx) {
+    if (!fn || core_ctl[CTL_SEALED]) return 0;
+    u32 count = core_tick_stage[0];
+    if (count >= RT_MAX_TICK_CBS) return 0;
+    u32 ticks = (period_ms + 25u) / 50u;
+    if (!ticks) ticks = 1u;
+    volatile u32 *e = &core_tick_stage[1u + count * 4u];
+    e[0] = ticks;
+    e[1] = 0u;
+    e[2] = (u32)(uintptr_t)fn;
+    e[3] = (u32)(uintptr_t)ctx;
+    core_tick_owner[count] = core_ctl[CTL_OWNER];
+    core_tick_stage[0] = count + 1u;
+    return 1;
+}
+
+static int sorted_register(volatile u32 *stage, volatile u32 *owners, u32 max_cbs,
+                           u32 kind, u32 priority, u32 fn, u32 ctx) {
+    if (!fn || core_ctl[CTL_SEALED]) return 0;
+    u32 count = stage[0];
+    if (count >= max_cbs) return 0;
+    u32 pos = count;
+    while (pos > 0u) {
+        volatile u32 *prev = &stage[1u + (pos - 1u) * 4u];
+        if (prev[0] <= priority) break;
+        prev[4] = prev[0];
+        prev[5] = prev[1];
+        prev[6] = prev[2];
+        prev[7] = prev[3];
+        owners[pos] = owners[pos - 1u];
+        --pos;
+    }
+    volatile u32 *dst = &stage[1u + pos * 4u];
+    dst[0] = priority;
+    dst[1] = fn;
+    dst[2] = ctx;
+    dst[3] = kind;
+    owners[pos] = core_ctl[CTL_OWNER];
+    stage[0] = count + 1u;
+    return 1;
+}
+
+int core_register_overlay(u32 priority, void (*fn)(void *), void *ctx) {
+    return sorted_register(core_overlay_stage, core_overlay_owner, RT_MAX_OVERLAY_CBS,
+                           0u, priority, (u32)(uintptr_t)fn, (u32)(uintptr_t)ctx);
+}
+
+int core_register_jpeg(u32 priority, wl_jpeg_pre_fn_t fn, void *ctx) {
+    return sorted_register(core_jpeg_stage, core_jpeg_owner, RT_MAX_JPEG_CBS,
+                           JPEG_KIND_MOD, priority, (u32)(uintptr_t)fn, (u32)(uintptr_t)ctx);
+}
+
+int core_ptp_register(u32 opcode, void *(*fn)(u32, void *), void *ctx) {
+    if (!fn || core_ctl[CTL_SEALED]) return 0;
+    u32 count = core_ptp_stage[0];
+    if (count >= RT_MAX_PTP_CBS) return 0;
+    volatile u32 *e = &core_ptp_stage[1u + count * 3u];
+    e[0] = opcode;
+    e[1] = (u32)(uintptr_t)fn;
+    e[2] = (u32)(uintptr_t)ctx;
+    core_ptp_owner[count] = core_ctl[CTL_OWNER];
+    core_ptp_stage[0] = count + 1u;
+    return 1;
+}
+
+static void bus_drop(volatile u32 *stage, volatile u32 *owners, u32 stride_words, u32 owner) {
+    u32 count = stage[0], dst = 0u;
+    for (u32 src = 0u; src < count; ++src) {
+        if (owners[src] == owner) continue;
+        if (src != dst) {
+            owners[dst] = owners[src];
+            volatile u32 *s = &stage[1u + src * stride_words];
+            volatile u32 *d = &stage[1u + dst * stride_words];
+            for (u32 w = 0u; w < stride_words; ++w) d[w] = s[w];
+        }
+        ++dst;
+    }
+    stage[0] = dst;
+}
+
+static void bus_publish(const volatile u32 *stage, volatile u32 *live, u32 stride_words) {
+    u32 count = stage[0];
+    u32 total = count * stride_words;
+    for (u32 i = 0u; i < total; ++i) live[1u + i] = stage[1u + i];
+    dmb();
+    live[0] = count;
+    dmb();
+}
+
+void core_drop_owner(u32 owner) {
+    bus_drop(core_tick_stage, core_tick_owner, 4u, owner);
+    bus_drop(core_overlay_stage, core_overlay_owner, 4u, owner);
+    bus_drop(core_ptp_stage, core_ptp_owner, 3u, owner);
+    bus_drop(core_jpeg_stage, core_jpeg_owner, 4u, owner);
+    core_lease_drop_owner(owner);
+}
+
+void core_seal(void) {
+    bus_publish(core_tick_stage, core_tick_live, 4u);
+    bus_publish(core_overlay_stage, core_overlay_live, 4u);
+    bus_publish(core_ptp_stage, core_ptp_live, 3u);
+    bus_publish(core_jpeg_stage, core_jpeg_live, 4u);
+    core_ctl[CTL_OWNER] = 0u;
+    core_ctl[CTL_SEALED] = 1u;
+    core_api_table[11u] |= WL_CORE_STATUS_SEALED;
+    dmb();
+}
+
+/* ============================ bus dispatchers ============================ */
+
+void core_tick_dispatch(void) {
+    u32 guard = core_boot_guard[0];
+    if (guard) {
+        u32 ticks = core_ctl[CTL_TICKS] + 1u;
+        core_ctl[CTL_TICKS] = ticks;
+        if (guard > 1u) {
+            core_boot_guard[0] = guard - 1u;
+        } else {
+#if RT_HAS_DRAW
+            int ready = core_ctl[CTL_ROUNDS] >= RT_BOOT_CLEAR_OVERLAY_ROUNDS ||
+                        ticks >= RT_BOOT_CLEAR_MAX_TICKS;
+#else
+            int ready = 1;
+#endif
+            if (ready) {
+                core_boot_guard[0] = 0u;
+                FN(RT_FILE_DELETE, u32 (*)(const char *))(g_booting_path);
+            }
+        }
+    }
+    u32 n = core_tick_live[0];
+    for (u32 i = 0u; i < n; ++i) {
+        volatile u32 *e = &core_tick_live[1u + i * 4u];
+        u32 next = e[1] + 1u;
+        if (next >= e[0]) {
+            e[1] = 0u;
+            ((void (*)(void *))(uintptr_t)e[2])((void *)(uintptr_t)e[3]);
+        } else {
+            e[1] = next;
+        }
+    }
+}
+
+void core_overlay_dispatch(void) {
+    core_ctl[CTL_ROUNDS] = core_ctl[CTL_ROUNDS] + 1u;
+    u32 n = core_overlay_live[0];
+    for (u32 i = 0u; i < n; ++i) {
+        const volatile u32 *e = &core_overlay_live[1u + i * 4u];
+        ((void (*)(void *))(uintptr_t)e[1])((void *)(uintptr_t)e[2]);
+    }
+}
+
+void *core_ptp_dispatch(u32 opcode) {
+    u32 n = core_ptp_live[0];
+    for (u32 i = 0u; i < n; ++i) {
+        const volatile u32 *e = &core_ptp_live[1u + i * 3u];
+        if (e[0] != opcode) continue;
+        void *rec = ((void *(*)(u32, void *))(uintptr_t)e[1])(opcode, (void *)(uintptr_t)e[2]);
+        if (rec) return rec;
+    }
+    return 0;
+}
+
+/* ======================= PTP ModFileOp (0x9FFA) ======================= */
+
+u32 core_ptp_mod_idle(void) { return 0u; }
+
+u32 core_ptp_mod_file(void *session, const u32 *cmd) {
+    (void)session;
+    u32 resp = RT_PTP_INVALID_PARAM;
+    if (cmd && cmd[0] >= 28u) {
+        u32 op = cmd[3];
+        char name[16];
+        memcpy(name + 0, &cmd[4], 4u);
+        memcpy(name + 4, &cmd[5], 4u);
+        memcpy(name + 8, &cmd[6], 4u);
+        name[12] = 0;
+        char path[48];
+        u32 pos = 0u;
+        while (g_mod_dir[pos]) {
+            path[pos] = g_mod_dir[pos];
+            ++pos;
+        }
+        u32 nlen = 0u;
+        int bad = 0;
+        while (nlen < 12u && name[nlen]) {
+            char ch = name[nlen];
+            if (ch == '/' || ch == '\\' || ch == ':') {
+                bad = 1;
+                break;
+            }
+            path[pos++] = ch;
+            ++nlen;
+        }
+        path[pos] = 0;
+        if (!bad && nlen) {
+            if (op == 1u) {
+                FN(RT_FILE_DELETE, u32 (*)(const char *))(path);
+                u32 rc = FN(RT_FILE_RENAME, u32 (*)(const char *, const char *))(g_test_pat_path, path);
+                resp = rc == RT_SUCCESS ? RT_PTP_OK : RT_PTP_GENERAL_ERROR;
+            } else if (op == 2u) {
+                u32 rc = FN(RT_FILE_DELETE, u32 (*)(const char *))(path);
+                resp = rc == RT_SUCCESS ? RT_PTP_OK : RT_PTP_GENERAL_ERROR;
+            } else if (op == 3u && cmd[0] >= 32u) {
+                resp = core_mod_check(path, cmd[7]) ? RT_PTP_OK : RT_PTP_GENERAL_ERROR;
+            }
+        }
+    }
+    FN(RT_PTP_RESPOND, void (*)(const void *, u32, u32, u32, u32))(cmd, resp, 0u, 0u, 0u);
+    return 0u;
+}
+
+typedef struct ptp_mod_rec {
+    u32 opcode, f1, f2, f3;
+    u32 (*handler)(void *, const u32 *);
+    u32 (*idle1)(void);
+    u32 (*idle2)(void);
+} ptp_mod_rec_t;
+
+static const ptp_mod_rec_t g_ptp_mod_rec = {
+    RT_OP_MOD_FILE, 1u, 0u, 0u, core_ptp_mod_file, core_ptp_mod_idle, core_ptp_mod_idle,
+};
+
+const void *core_ptp_mod_lookup(u32 opcode, void *ctx) {
+    (void)opcode;
+    (void)ctx;
+    return &g_ptp_mod_rec;
+}
+
+/* =========================== MODS.LST loader & init =========================== */
+
+static int file_open_raw(u32 obj[12], const char *path, u32 mode) {
+    memset(obj, 0, 48u);
+    obj[2] = 0xFFFFFFFFu;
+    FN(RT_SET_PATH, u32 (*)(void *, const char *))(obj, path);
+    if (FN(RT_OPEN, u32 (*)(void *, u32, u32))(obj, mode, 0u) == RT_SUCCESS) return 1;
+    if ((int32_t)obj[2] >= 0) FN(RT_FD_CLOSE, u32 (*)(u32))(obj[2]);
+    return 0;
+}
+
+void core_load_mods(const wl_loader_info_t *info) {
+    u32 obj[12];
+    if (file_open_raw(obj, g_booting_path, 0u)) {
+        FN(RT_CLOSE, u32 (*)(void *))(obj);
+        core_api_table[11u] |= WL_CORE_STATUS_CRASH_SKIP;
+        return;
+    }
+    if (!file_open_raw(obj, g_list_path, 0u)) return;
+    char *buf = (char *)info->pool_alloc(RT_MOD_LIST_BUF, 0u);
+    if (!buf) {
+        FN(RT_CLOSE, u32 (*)(void *))(obj);
+        return;
+    }
+    u32 total = 0u;
+    while (total < RT_MOD_LIST_BUF - 1u) {
+        u32 n = 0u;
+        u32 rc = FN(RT_READ, u32 (*)(void *, void *, u32, u32 *))(obj, buf + total, (RT_MOD_LIST_BUF - 1u) - total, &n);
+        if (rc != RT_SUCCESS || !n) break;
+        total += n;
+    }
+    buf[total] = 0;
+    FN(RT_CLOSE, u32 (*)(void *))(obj);
+
+    if (file_open_raw(obj, g_booting_path, RT_CREATE)) {
+        FN(RT_CLOSE, u32 (*)(void *))(obj);
+        core_ctl[CTL_ROUNDS] = 0u;
+        core_ctl[CTL_TICKS] = 0u;
+        core_boot_guard[0] = RT_BOOT_CLEAR_TICKS;
+    }
+
+    const char *p = buf;
+    for (;;) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+        if (!*p) break;
+        if (*p == '#' || *p == ';') {
+            while (*p && *p != '\n') ++p;
+            if (*p == '\n') ++p;
+            continue;
+        }
+        char path[64];
+        u32 pos = 0u;
+        while (g_mod_dir[pos]) {
+            path[pos] = g_mod_dir[pos];
+            ++pos;
+        }
+        u32 dir_len = pos;
+        u32 tok_len = 0u;
+        while (*p && *p != '\r' && *p != '\n' && *p != ' ' && *p != '\t' && *p != '#' && *p != ';') {
+            if (tok_len < 47u) path[pos++] = *p;
+            ++tok_len;
+            ++p;
+        }
+        path[pos] = 0;
+        if (tok_len) {
+            u32 idx = core_registry[0];
+            if (idx >= RT_MAX_MODS) break;
+            volatile u32 *rec = &core_registry[1u + idx * 12u];
+            core_ctl[CTL_OWNER] = idx + 1u;
+            for (u32 w = 0u; w < 12u; ++w) rec[w] = 0u;
+            volatile char *name = (volatile char *)rec;
+            for (u32 k = 0u; k < 27u && path[dir_len + k]; ++k) name[k] = path[dir_len + k];
+            u32 diag[4];
+            int res = info->load_file(path, diag);
+            rec[7] = (u32)res;
+            rec[8] = diag[0];
+            rec[9] = diag[1];
+            rec[10] = diag[2];
+            rec[11] = diag[3];
+            core_registry[0] = idx + 1u;
+            if (res == 1) core_api_table[9u] = core_api_table[9u] + 1u;
+            else core_drop_owner(idx + 1u);
+        }
+        while (*p && *p != '\n') ++p;
+        if (*p == '\n') ++p;
+    }
+    info->pool_free(buf);
+}
+
+int core_init(const wl_loader_info_t *info, u32 tail_base, u32 tail_size) {
+    (void)tail_base;
+    (void)tail_size;
+    core_api_table[3u] = (u32)(uintptr_t)info;
+    volatile u32 *cell = (volatile u32 *)(uintptr_t)info->debug_cell_addr;
+    if (cell) {
+        u8 *state = (u8 *)(uintptr_t)*cell;
+        if (!state) {
+            state = (u8 *)info->pool_alloc(RT_DEBUG_STATE_BYTES, 0u);
+            if (!state) return 1;
+            memset(state, 0, RT_DEBUG_STATE_BYTES);
+            *cell = (u32)(uintptr_t)state;
+        }
+        *(volatile u32 *)(state + 0x60u) = (u32)(uintptr_t)core_ptp_dispatch;
+        *(volatile u32 *)(state + 0x64u) = (u32)(uintptr_t)core_api_table;
+        dmb();
+        core_ptp_register(RT_OP_MOD_FILE, (void *(*)(u32, void *))core_ptp_mod_lookup, 0);
+        core_load_mods(info);
+        core_seal();
+    }
+    return 1;
+}
 
 /* =============================== JPEG bus =============================== */
 
@@ -430,9 +797,6 @@ u32 core_mod_check(const char *path, u32 crc) {
  * States: On (loaded), Off, On* (enabled, loads at the next boot), Off* (disabled,
  * still running until power off), Missing, Old Core, No caps, Failed, Err n, Skipped.
  */
-extern volatile u32 core_registry[];        /* count, then 12-word records: name[28], result, diag[4] */
-extern volatile u32 core_api_table[];       /* the published wl_core_api_t */
-
 #define REC_WORDS   12u
 #define REC_NAME    27u
 #define REC_RESULT  7u
@@ -466,7 +830,6 @@ static struct {
 } g_mods;
 
 static const wl_menu_page_t *g_menu[RT_MAX_MODS];     /* by registry slot - 1 */
-static const char g_list_path[] = "A:\\Z30\\MODS\\MODS.LST";
 
 static void menu_drop_owner(u32 owner) {
     if (owner && owner <= RT_MAX_MODS) g_menu[owner - 1u] = 0;
