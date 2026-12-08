@@ -4,7 +4,8 @@
 """A set of card mods for one kit: Z30/MODS/<NAME>.PAT files and Z30/MODS/MODS.LST (Phase 5).
 
 A mod is named by
-  - a catalog name: a folder of this repository's mods/ (mods/<name>/<name>.c),
+  - a catalog name: a folder of this repository's mods/ (mods/<name>/<name>.c, plus any
+    other .c files in that folder),
   - a C source file (compiled with tools/build_mod.py, needs arm-none-eabi-gcc), or
   - a prebuilt .PAT file (universal, needs no toolchain).
 
@@ -53,6 +54,12 @@ def catalog():
     return found
 
 
+def catalog_sources(source):
+    """Every C file of a catalog mod: its main source first, then the folder's other .c files."""
+    source = Path(source)
+    return [source] + sorted(p for p in source.parent.glob('*.c') if p.name != source.name)
+
+
 def source_title(path):
     """The .name of a mod's WL_MOD_META in its C source ('' if not found), without compiling it."""
     try:
@@ -83,7 +90,7 @@ def load(spec, name=None):
     known = catalog()
     path = Path(spec)
     if spec in known:
-        _, blob, _ = _build_mod().compile_mod([known[spec]])
+        _, blob, _ = _build_mod().compile_mod(catalog_sources(known[spec]))
         source, default = f'mods/{spec}', spec
     elif path.suffix.lower() == '.c' and path.is_file():
         _, blob, _ = _build_mod().compile_mod([path])
@@ -104,6 +111,10 @@ def load(spec, name=None):
     if not re.fullmatch(r'[A-Z0-9_]{1,8}\.PAT', file_name):
         raise ValueError(f'{file_name!r}: mod file names are 1..8 of A-Z 0-9 _ plus .PAT')
     return ModFile(file_name, blob, patch.meta, source)
+
+
+# Mods that carry a built-in's pixel code: with the built-in in WL.PATCH too, both would run.
+BUILTIN_TWINS = {'wl.photo_fx': ('skin_soften', 'soft_focus', 'film_grain')}
 
 
 def check(mods, core, patch_edits=()):
@@ -127,6 +138,11 @@ def check(mods, core, patch_edits=()):
         missing = m.meta.required_caps & ~flags
         if missing:
             problems.append(f'{m.name} needs capabilities {missing:#x} this build lacks (has {flags:#x})')
+    builtins = {b['feature'] for b in core.get('jpeg_builtins', ())}
+    for m in mods:
+        both = [f for f in BUILTIN_TWINS.get(m.meta.mod_id, ()) if f in builtins]
+        if both:
+            problems.append(f'{m.name} replaces built-in {", ".join(both)}: leave them out of WL.PATCH')
     # Named sites (Core API v5) resolve against what this build's Core exports ("wl.stock").
     stock = {name: (int(address, 16), length) for name, (address, length) in (core.get('stock') or {}).items()}
     owners = [(e.address, e.address + len(e.expected), 'WL.PATCH', e.name) for e in patch_edits]

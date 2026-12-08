@@ -138,6 +138,12 @@ class NamedSiteTests(unittest.TestCase):
         blob = linked_blob(*args, **kwargs)
         return mod_set.ModFile(name, blob, card.parse(blob).meta, 'test')
 
+    def test_a_mod_with_a_builtins_pixel_code_refuses_that_builtin(self):
+        fx = self.mod('PHOTO_FX.PAT', 'wl.photo_fx', required_caps=0)
+        mod_set.check([fx], dict(CORE, jpeg_builtins=[dict(feature='photo_lut')]))
+        with self.assertRaisesRegex(ValueError, 'replaces built-in film_grain'):
+            mod_set.check([fx], dict(CORE, jpeg_builtins=[dict(feature='film_grain'), dict(feature='photo_lut')]))
+
     def test_links_round_trip_through_the_pat(self):
         blob = linked_blob('wl.t.links', [('prop.read_flag', 'jump', 8, 0x41), ('wifi.country_table_ref', 'ptr32', 4, 0x80)],
                            [('libc.memcpy_arm', 0), ('prop.read_flag', 9)])

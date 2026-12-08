@@ -235,7 +235,8 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 ### 4.1 关键设计细节
 - **编译参数**：`arm-none-eabi-gcc -mthumb -mcpu=cortex-a7 -Os -ffreestanding -fno-builtin -fno-common -fomit-frame-pointer -ffunction-sections -fdata-sections`
 - **入口固定在偏移 0**：`sdk/linker/wl_mod.ld` 将 `KEEP(*(.text.wl_entry))` 固定在段首，因此 `INIT` 偏移永远是 `0`。
-- **`.bss` 折叠进 `TAIL`**：链接脚本将 `*(.bss .bss.* COMMON)` 放入 `.data`（`PROGBITS`），使扁平 `.bin` 自动携带零初始化静态变量空间，机内无需额外清零逻辑或二次分配。
+- **`.bss` 折叠进 `TAIL`**：链接脚本将 `*(.bss .bss.* COMMON)` 放入 `.data`，并在段尾放一个 `LONG(0)`，强制 `.data` 为 `PROGBITS`，使扁平 `.bin` 携带零初始化静态变量的空间（常驻 Loader 只读入文件本身，没有清零步骤）。此前没有这个字时，只有 `.bss` 的 Mod 的 `.data` 是 `NOBITS`，`objcopy` 不输出它，这些变量落在 Mod 块之外；`menu_example` 等小变量没出过问题，`photo_fx` 的 152 KiB 表暴露了它。代价是 `.bss` 按原大小占文件空间。
+- **多文件 Mod**：仓库 `mods/<name>/` 下除 `<name>.c` 外的其他 `.c` 一起编译（`mod_set.catalog_sources`），例如 `photo_fx` 用三个包装文件把内置功能的 `modules/*/*.c` 原样编进来。
 - **三基址重定位验证**：`tools/build_mod.py` 将同一组 `.o` 分别链接到 `0x20000000`、`0x31230000`、`0x42460000`：
   1. 对比基址 0 与基址 1，提取全部 `ABS32` 与 `MOVT` 重定位表；
   2. 用重定位表把基址 0 搬移到基址 2，要求与独立链接的基址 2 **逐字节完全一致**（否则编译失败），从源头杜绝漏重定位。

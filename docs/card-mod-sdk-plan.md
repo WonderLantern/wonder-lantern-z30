@@ -141,7 +141,10 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] `skin_soften`(10)、`soft_focus`(20)、`photo_lut`(30)、`film_grain`(40)、`date_stamp`(50) 在 `core_api` 构建中不再各自安装 gate，改为总线静态客户端；`photo_lut` 的 64 MiB 释放逻辑改为 Core 池监听者；外部 `.PAT` 可按优先级插入其间（`full` 预设三基址构建通过）。
 - [x] 新运行时部分用 C 实现（`features/card/core_rt/core_rt.c`，gcc 按尾部地址链接、三基址校验）；重型 Mod 范例 `mods/heavy_example/heavy_example.c`（租约存 SD 权重 + tick 加载 + JPEG 总线推理 + `wl.draw` 结果框）。
 - [ ] 真机验证：JPEG 总线顺序与像素/Cache、租约在模式切换时的回收、`wl.file` 读入图像池内存、`wl.draw` 坐标与颜色字节序（目前仅 Unicorn 覆盖）。
-- [ ] 后续：把已有 C payload 的 `film_grain` / `soft_focus` / `skin_soften` 做成可选独立 `.PAT`（Phase 4 的声明式菜单已可承载其设置）。
+- [x] `mods/photo_fx`（`PHOTO_FX.PAT`，「照片效果」，Core API v6）：肌肤柔化、柔焦、胶片颗粒合并为一个 Mod，像素代码直接编译内置功能的 `modules/skin_soften`、`modules/soft_focus`、`modules/film_grain`；肌肤柔化和柔焦挂 JPEG 总线优先级 20（照片 LUT 之前），胶片颗粒挂 40；颗粒数据表在 `wl_mod_init` 里按 `host.film_grain` 算出；人脸框由 50 ms tick 锁存（不占 `0x101944B0`）；5 项设置用三语 `CHOICE`，存 `WL.CFG` 标签 `WLFX`。`mod_set.check` 拒绝与内置的同名功能一起打包（`BUILTIN_TWINS`）。Unicorn 测试覆盖加载、数据表逐字节一致、总线顺序。
+- [ ] 真机验证：`docs/device-test-checklist.md` 第 10 节。
+- [ ] 后续：胶片颗粒「写入 NEF」（`0x101B86B4` 由画幅比例占用，需要共享挂点机制）。
+- [x] 修复：`sdk/linker/wl_mod.ld` 让 `.bss` 进入 `.PAT` 文件（此前只有 `.bss` 的 Mod 变量落在加载块之外）。
 
 ### Phase 4：声明式菜单注册 + 相机内 Mod 管理页
 - [x] `CORE_API` v3（76 字节）：`register_menu(const wl_menu_page_t *)` 声明式控件模型（`PAGE` = 页本身，项 `ACTION` / `SWITCH` / `CHOICE`，每页最多 4 项，`sdk/include/wl_menu.h`），`core_flags bit9=MENU`；只在 `wl_mod_init` 内注册、按 owner 存放、失败回滚、封存后关闭，非法描述整页拒绝；嵌套 `PAGE` 留待后续。

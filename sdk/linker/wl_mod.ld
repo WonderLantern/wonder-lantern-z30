@@ -33,6 +33,9 @@ SECTIONS
         *(.data .data.*)
         *(.bss .bss.* COMMON)
         . = ALIGN(4);
+        /* The loader reads exactly the file into the mod's block and has no bss step:
+         * this word makes .data PROGBITS, so the zeros of .bss are part of the file. */
+        LONG(0)
     }
 
     /* Named hook sites and imports (WL_MOD_SITE_*, WL_IMPORT): stay in TAIL, the entry

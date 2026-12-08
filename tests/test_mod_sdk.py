@@ -1393,5 +1393,39 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(self._tail_bases(cam, rep)['FAILS.PAT'][0], 14)
         self.assertEqual(cam.read_mem(site + card.DRAM_ALIAS, 8), stock)
 
+    # ---- photo_fx: skin softening + soft focus + film grain as one mod --------------------
+
+    def test_photo_fx_builds_the_grain_tables_and_joins_the_jpeg_bus(self):
+        from z30_extensions import mod_set
+        from z30_extensions.host import film_grain as grain_host
+        sources = mod_set.catalog_sources(mod_set.catalog()['photo_fx'])
+        self.assertEqual([p.name for p in sources],
+                         ['photo_fx.c', 'fx_film_grain.c', 'fx_skin_soften.c', 'fx_soft_focus.c'])
+        _, blob, report = build_mod.compile_mod(sources)
+        self.assertEqual((report['min_core_api'], report['required_caps']),
+                         (6, core_api.FLAG_MENU | core_api.FLAG_JPEG_PRE))
+        texts = {en: (hans, hant) for en, hans, hant in report['texts']}
+        self.assertEqual(texts['Film grain'], ('胶片颗粒', '膠片顆粒'))
+        self.assertEqual(texts['Soft focus'], ('柔焦', '柔焦'))
+        # .bss (the 152 KiB grain tables) is in the file: the loader reads the file and nothing more.
+        self.assertGreater(len(blob), grain_host.DATA_BYTES)
+        files = {'A:\\Z30\\MODS\\MODS.LST': b'PHOTO_FX.PAT\n', 'A:\\Z30\\MODS\\PHOTO_FX.PAT': blob}
+        cam, rep, at, _ = self._boot_v2('m900', files)
+        self.assertEqual(rep['jpeg_builtins'], [])
+        result, base = self._tail_bases(cam, rep)['PHOTO_FX.PAT']
+        self.assertEqual(result, 1)
+        # wl_mod_init computed host.film_grain.data_blob() byte for byte.
+        tail = bytes(cam.read_mem(base, len(blob)))
+        data = grain_host.data_blob()
+        at_data = tail.find(data[:4096])
+        self.assertGreaterEqual(at_data, 0)
+        self.assertEqual(tail[at_data:at_data + len(data)], data)
+        # Two clients: skin softening + soft focus before the photo LUT (30), grain after it.
+        live = at(rep['jpeg_state'])
+        count = struct.unpack('<I', cam.read_mem(live, 4))[0]
+        entries = [struct.unpack_from('<4I', cam.read_mem(live + 4 + 16 * i, 16)) for i in range(count)]
+        self.assertEqual([(e[0], e[3]) for e in entries], [(20, 1), (40, 1)])
+
+
 if __name__ == '__main__':
     unittest.main()
