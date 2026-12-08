@@ -47,13 +47,14 @@ O2 把 Core 的加载、注册和总线分发改成了 C，O3 改成从 `CameraP
 | # | 操作 | 预期 |
 | --- | --- | --- |
 | 2.1 | 打开列表页 | 两项都是 `On`，名称取自 META（`Menu example`、`Heavy mod example`）；根菜单值 `2 on` |
-| 2.2 | 进入 Menu example，把 `Enabled` 关掉 | 状态变为 `Off*`（本次开机仍在运行）；卡上 `MODS.LST` 里该行前多了 `#` |
+| 2.2 | 进入 Menu example，在第 0 行（`Menu example 1.1`）按 OK 关掉 | 状态变为 `Off*`（本次开机仍在运行）；卡上 `MODS.LST` 里该行前多了 `#` |
 | 2.3 | 重新开机 | 该项为 `Off`；`read_wl_log.py` 显示 `1 of 1 listed mods loaded`（注释行不计入） |
-| 2.4 | 重新打开 `Enabled` 并开机 | 恢复 `On`；`MODS.LST` 其余内容逐字节不变 |
+| 2.4 | 在第 0 行重新打开并开机 | 恢复 `On`；`MODS.LST` 其余内容逐字节不变 |
 | 2.5 | Menu example 的 SWITCH / CHOICE / ACTION 各操作一次，关机再开 | 值保持（存于 `WL.CFG`） |
-| 2.6 | 进入 Menu example | 标题 `Menu example 1.1`；行 1..3 `Highlight` / `Style` / `Size`，行 4 `More (1/2)` |
-| 2.7 | 在 `More (1/2)` 上按 OK，再按一次 | 第一次：行 1..2 `Blink` / `Reset`，行 3 空，行 4 `More (2/2)`，光标仍在行 4；第二次回到第 1 页 |
-| 2.8 | 第 2 页按 `Reset`，再翻回第 1 页 | `Highlight` Off、`Style` Normal、`Size` Small |
+| 2.6 | 进入 Menu example | 标题是固定的 `插件` / `Mods`（标题栏不写别的字，返回角标正常）；行 0 `Menu example 1.1`（值 `On`），行 1..4 `Highlight` / `Style` / `Size` / `Blink` |
+| 2.7 | 在行 4 按下，再在行 0 按上 | 按下：翻到下一屏，行 0 `Reset`，其余空，光标在行 0；按上：回到第一屏，光标在行 4 |
+| 2.8 | 第二屏按 `Reset`，再翻回第一屏 | `Highlight` Off、`Style` Normal、`Size` Small、`Blink` Off |
+| 2.9 | MODS.LST 多于 6 项时打开列表页 | 列表 6 行一屏；在最后一行按下翻到下一屏，在第 0 行按上翻回（首尾循环），没有 `More` 行 |
 
 ## 3. JPEG 总线顺序
 

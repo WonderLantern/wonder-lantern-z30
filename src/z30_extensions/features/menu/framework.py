@@ -583,7 +583,13 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         return plan.alloc(struct.pack('<' + 'I' * len(words), *words))
     entry_events = events(f['open'])
     owned_events = events(f['action'])
-    plut_events = events(f['action'], up=f['plut_up'], down=f['plut_down']) if plut else owned_events
+    # Scrolling list pages (as the Photo LUT page): their own up / down at the list ends.
+    scroll_events = {}
+    if plut:
+        scroll_events[pl.PAGE_INDEX] = events(f['action'], up=f['plut_up'], down=f['plut_down'])
+    if mods:
+        scroll_events[mods_ui.LIST_INDEX] = events(f['action'], up=f['mods_up'], down=f['mods_down'])
+        scroll_events[mods_ui.DETAIL_INDEX] = events(f['action'], up=f['modsd_up'], down=f['modsd_down'])
     dispatch_address = plan.alloc(im.read(setup_header[4], 38 * 4) + struct.pack('<I', entry_events))
     if not menu_tab:
         # With the menu tab the extension root is the eighth tab; no setup row.
@@ -724,7 +730,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
             struct.pack_into('<I', control, 24, identifiers[i])
             controls.extend(control)
         control_address = plan.alloc(controls)
-        page_events = plut_events if (plut and index == pl.PAGE_INDEX) else owned_events
+        page_events = scroll_events.get(index, owned_events)
         dispatch = plan.alloc(struct.pack('<' + 'I' * count, *([page_events] * count)))
         layout = bytearray(top_layout if menu_tab and is_root else base_layout)
         struct.pack_into('<I', layout, 0, title)

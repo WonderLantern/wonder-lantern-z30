@@ -1,4 +1,4 @@
-"""Resident loader v2.4 for Z30/WL.PATCH (see card.py for the file and its checks).
+"""Resident loader v2.5 for Z30/WL.PATCH (see card.py for the file and its checks).
 
 Runs from the stock IMU task: the accelerometer call at 0x1021C360 jumps to a
 stub that makes the stock call, gives the loader one tick, then takes the stock
@@ -16,6 +16,10 @@ Extensibility (v2.4, INIT_ABI 2 — backward-compatible with ABI 1):
 - Universal patches: header.resident_id == 0 is accepted on any v2.4+ resident.
 - Transient metadata (RELOCS, EDITS, INIT) is read into a temporary pool buffer
   and freed immediately after loading; only the 64 KiB-aligned TAIL stays in RAM.
+- v2.5: the body is read by the native READ, which fills the pool block by DMA; the
+  block is cleaned+invalidated before and after the read so the CRC pass does not see
+  cache lines left from the previous body in the same block (v2.4 reported S=07 for
+  good .PAT files loaded after another one).
 - Failure diagnostics: validate/call_init return the failing address/offset,
   which write_log records as F=<hex> in Z30/WL.LOG.
 
@@ -37,8 +41,8 @@ SKIP_PATH = b'A:\\Z30\\WL.SKIP\0'   # Safe-mode sentinel: presence skips loading
 LOG_PATH = b'A:\\Z30\\WL.LOG\0'
 MAGIC = 0x50434C57          # 'WLCP'
 FORMAT = 2
-VERSION = '2.4'             # resident loader version (major = FORMAT, minor = loader revision)
-VERSION_CODE = 0x0204       # logged as V=0204 in Z30/WL.LOG
+VERSION = '2.5'             # resident loader version (major = FORMAT, minor = loader revision)
+VERSION_CODE = 0x0205       # logged as V=0205 in Z30/WL.LOG
 SECTIONS = (1, 2, 3, 4)     # TAIL, RELOCS, EDITS, INIT
 INIT_ABI = 2
 INFO_FIELDS = (
@@ -61,7 +65,7 @@ def addresses(profile):
         RAM_LO=profile.ram[0], RAM_HI=profile.ram[1],
         MEMSET=n['memset'], MEMCPY=n['memcpy'], SET_PATH=n['set_path'], OPEN=n['open'], READ=n['read'],
         CLOSE=n['close'], FD_CLOSE=n['fd_close'], FD_WRITE=n['fd_write'],
-        POOL_ALLOC=n['pool_alloc'], POOL_FREE=n['pool_free'],
+        POOL_ALLOC=n['pool_alloc'], POOL_FREE=n['pool_free'], CACHE_CI=n['cache_clean_invalidate'],
         SMP_REGISTRY=d['smp_registry'], CPU_COUNT=d['cpu_count'], IPI_SLOT=d['ipi_slot'],
         IPI_HANDLER=d['ipi_handler'], IPI_LOCK=n['ipi_lock'], IPI_UNLOCK=n['ipi_unlock'],
         IPI_CALL=n['ipi_call'], IPI_WAIT_DONE=n['ipi_wait_done'],
@@ -79,7 +83,7 @@ CODE_LO, CODE_HI, ALIAS, RAM_LO, RAM_HI = _Z30.CODE_LO, _Z30.CODE_HI, _Z30.ALIAS
 MEMSET, MEMCPY = _Z30.MEMSET, _Z30.MEMCPY
 SET_PATH, OPEN, READ, CLOSE = _Z30.SET_PATH, _Z30.OPEN, _Z30.READ, _Z30.CLOSE
 FD_CLOSE, FD_WRITE = _Z30.FD_CLOSE, _Z30.FD_WRITE
-POOL_ALLOC, POOL_FREE = _Z30.POOL_ALLOC, _Z30.POOL_FREE
+POOL_ALLOC, POOL_FREE, CACHE_CI = _Z30.POOL_ALLOC, _Z30.POOL_FREE, _Z30.CACHE_CI
 SMP_REGISTRY, CPU_COUNT, IPI_SLOT, IPI_HANDLER = _Z30.SMP_REGISTRY, _Z30.CPU_COUNT, _Z30.IPI_SLOT, _Z30.IPI_HANDLER
 IPI_LOCK, IPI_UNLOCK, IPI_CALL, IPI_WAIT_DONE = _Z30.IPI_LOCK, _Z30.IPI_UNLOCK, _Z30.IPI_CALL, _Z30.IPI_WAIT_DONE
 IMU_SITE, IMU_STOCK, IMU_SUCCESS, FAILURE = _Z30.IMU_SITE, _Z30.IMU_STOCK, _Z30.IMU_SUCCESS, _Z30.FAILURE
@@ -369,7 +373,9 @@ def sources(f, resident_id, strings, info, table, a=_Z30):
         tst r5,#3; bne close_fail; ldr r0,[sp,#60]; lsls r1,r0,#16; bne close_fail;
         mov r10,#6; mov r0,r5; movs r1,#0; {_n(a.POOL_ALLOC)} cmp r0,#0; beq close_fail;
         str r0,[sp,#76]; mov r4,r0;
-        mov r10,#3; mov r0,sp; mov r1,r4; mov r2,r5; {call('read_all')} cmp r0,#1; bne close_fail;
+        mov r0,r4; mov r1,r5; {_n(a.CACHE_CI)}
+        mov r10,#3; mov r0,sp; mov r1,r4; mov r2,r5; {call('read_all')} mov r6,r0;
+        mov r0,r4; mov r1,r5; {_n(a.CACHE_CI)} cmp r6,#1; bne close_fail;
         movs r0,#0; str r0,[sp,#72]; mov r0,sp; add r1,sp,#88; movs r2,#1; add r3,sp,#72; {_n(a.READ)}
         {c('r1', a.SUCCESS)} cmp r0,r1; bne close_fail; mov r10,#4; ldr r0,[sp,#72]; cmp r0,#0; bne close_fail;
         mov r10,#10; mov r0,sp; {_n(a.CLOSE)} {c('r1', a.SUCCESS)} cmp r0,r1; bne fail;

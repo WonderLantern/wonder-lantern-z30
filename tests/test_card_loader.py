@@ -46,6 +46,7 @@ class Camera:
         self.files, self.pool_fail = files, pool_fail
         self.open_files, self.next_fd = {}, 3
         self.allocations, self.freed, self.syncs, self.log = [], [], [], b''
+        self.cache_ops = []          # (address, length) of each clean+invalidate
         self.ipi_locked, self.ipi_stops, self.peer_ctx = False, 0, None
         self.accel = 1
         self.read_fail_at = None    # read number that fails: a card that is not ready yet
@@ -55,6 +56,7 @@ class Camera:
             cl.READ: self.read, cl.CLOSE: self.close, cl.FD_CLOSE: self.fd_close,
             cl.FD_WRITE: self.fd_write, cl.POOL_ALLOC: self.alloc, cl.POOL_FREE: self.free,
             cl.ACCEL_READ: lambda: self.accel,
+            cl.CACHE_CI: self.cache_ci,
             cl.IPI_LOCK: self.ipi_lock, cl.IPI_CALL: self.ipi_call,
             cl.IPI_WAIT_DONE: self.ipi_wait_done, cl.IPI_UNLOCK: self.ipi_unlock,
             # focus-lock's on-load call reads A:\\WL-FOCUS.CFG through the raw open: no such file
@@ -127,6 +129,10 @@ class Camera:
         path = self.open_files[fd][0]
         self.files[path] += bytes(self.uc.mem_read(buf, size))
         self.uc.mem_write(out, struct.pack('<I', size))
+        return 0
+
+    def cache_ci(self):
+        self.cache_ops.append((self.r(UC_ARM_REG_R0), self.r(UC_ARM_REG_R1)))
         return 0
 
     def alloc(self):
@@ -579,6 +585,9 @@ class CardLoaderTests(unittest.TestCase):
         base, tsize, edits, detail = struct.unpack('<4I', cam.read_mem(diag_buf, 16))
         self.assertEqual((base & 0xFFFF, tsize, edits, detail), (0, len(sec_patch.tail), len(sec_patch.edits), 0))
         self.assertEqual(len(cam.freed), 1)  # transient body buffer freed
+        # v2.5: the body block (DMA target of READ) is cleaned+invalidated before and after the read.
+        body = cam.allocations[0]
+        self.assertEqual(cam.cache_ops, [(body[0], body[1])] * 2)
 
     def test_firmware_version_suffix_hook(self):
         from z30_extensions.features.card import firmware_banner as fb

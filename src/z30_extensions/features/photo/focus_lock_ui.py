@@ -10,10 +10,13 @@ updates and saves A:\\WL-FOCUS.CFG (per lens, by its serial number); the labels 
 fl_state() for the ON / OFF mark. Near / Far take the distance the lens reports now: at
 the near end (the camera's scale 0) Near clears the near limit, at infinity (scale 100)
 Far clears the far limit. A lens that reports no distance (third-party) shows the error.
-v94 (the user): the page title is the attached lens (fl_text(6): "SN 1234567 50mm" /
-"No lens"), the Near / Far rows show the lens's limits in metres ("0.45m", "-1" = not set,
+v94 (the user): the attached lens is shown (fl_text(6): "SN 1234567 50mm" / "No lens"),
+the Near / Far rows show the lens's limits in metres ("0.45m", "-1" = not set,
 fl_text(2 / 3); v95: in the row's right column, the labels stay "Near = now" / "Far = now"),
 and two rows reset the attached lens's limits / every lens's.
+2026-12-08 (the user): nothing is written to the title bar (dynamic title text breaks the
+stock back-button drawing): the title is the fixed "Focus limit" and the lens is the right
+column of "Reset this lens" (no text slot is left for a row of its own).
 """
 import struct
 from ...assembly import constant as c, invoke as n, assemble
@@ -23,7 +26,8 @@ from ..menu.slots import BLOCKS
 PAGE_INDEX = 979   # 978 Enhanced AF-C
 LABELS = ('OFF', 'ON', 'Near = now', 'Far = now', 'Reset this lens', 'Reset all lenses')
 DYNAMIC = (2, 3)   # rows whose right column (mark slot) is fl_text(row): the limit, v95
-INFO = 6           # fl_text(6): the lens, the page title
+INFO = 6           # fl_text(6): the lens
+INFO_ROW = 4       # its right column: "Reset this lens" (the title bar stays the fixed title)
 ROWS = len(LABELS)
 # Text slots (menu/slots.py BLOCKS flock, flock_current, flock_labels, flock_marks): no free
 # run of three is left, so title / root and the current value are apart.
@@ -57,14 +61,16 @@ def prepare(plan, f, resources, allocation_size, entries):
         {c('r0', labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
         movs r0,#0;pop {{r3-r5,pc}};'''
     codes['flock_page_labels'] = f'''push {{r3-r7,lr}};   # v97: six registers, SP stays 8-byte aligned
-        movs r0,#{INFO};{n(text)}{c('r1',TITLE_SLOT)};movs r2,#0;{call('text_ascii')}
+        {c('r0', strings['title'])}{c('r1',TITLE_SLOT)};movs r2,#0;{call('text')}
         {c('r0', strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
         {n(state)}mov r4,r0;cmp r4,#1;it hi;movhi r4,#1;movs r5,#0;{c('r7', slots)}
         loop:{c('r0', labels)}ldr r0,[r0,r5,lsl #2];ldrh r1,[r7,r5,lsl #1];movs r2,#0;{call('text')}
-        cmp r5,#{DYNAMIC[0]};beq dyn;cmp r5,#{DYNAMIC[1]};beq dyn;
+        cmp r5,#{DYNAMIC[0]};beq dyn;cmp r5,#{DYNAMIC[1]};beq dyn;cmp r5,#{INFO_ROW};beq info;
         {c('r0', strings['empty'])}cmp r5,r4;bne put;{c('r0', strings['mark'])}
         put:add r1,r7,#{2 * ROWS};ldrh r1,[r1,r5,lsl #1];movs r2,#0;{call('text')}b next;
-        dyn:mov r0,r5;{n(text)}add r1,r7,#{2 * ROWS};ldrh r1,[r1,r5,lsl #1];movs r2,#0;{call('text_ascii')}
+        dyn:mov r0,r5;b dyn_put;
+        info:movs r0,#{INFO};
+        dyn_put:{n(text)}add r1,r7,#{2 * ROWS};ldrh r1,[r1,r5,lsl #1];movs r2,#0;{call('text_ascii')}
         next:        adds r5,#1;cmp r5,#{ROWS};bne loop;
         {c('r0', labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
         movs r0,#0;pop {{r3-r7,pc}};'''

@@ -172,7 +172,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 
 **入口**：`扩展 > 实验 > Mods`（`features/card/mods_ui.py`，页 986/987；启用 `core_api` 的卡构建自动带上菜单框架与该页）。菜单代码只是薄胶水，文本与逻辑全部在 C 运行时（`core_rt.c` "Mods page"），经 `MODS_OPS` 表调用。
 
-**列表页（986）**：每次打开重读 `MODS.LST`，行 0..4 显示 `[状态] 名称`（名称取自 Mod 尾部 META，未加载时为文件名），行 5 为 `More (p/n)` 翻页（多于 5 项时）。根菜单值显示「已加载数 on」或 `Safe mode`（`.BOOTING` 跳过）。状态：
+**列表页（986）**：每次打开重读 `MODS.LST`，6 行显示 `[状态] 名称`（名称取自 Mod 尾部 META，未加载时为文件名）；多于 6 项时和照片 LUT 页一样上下滚动翻页：第 0 行按上翻到上一屏、最后一行按下翻到下一屏（首尾循环），其余按键走原厂导航（`core_mods_scroll`）。根菜单值显示「已加载数 on」或 `Safe mode`（`.BOOTING` 跳过）。状态：
 | 状态 | 含义 |
 | :--- | :--- |
 | `On` / `Off` | 已加载且启用 / 已停用 |
@@ -181,7 +181,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | `Missing` / `Old Core` / `No caps` / `Failed` / `Err n` | 文件不存在 / `min_core_api` 高于本 Core / 缺 `required_caps` / `wl_mod_init` 失败 / 其他 `load_file` 结果码 |
 | `Skipped` | 本次开机因 Crash-Loop Guard 跳过 |
 
-**单 Mod 页（987）**：标题「名称 版本」；行 0 `Enabled` 是 Core 自己的开关：停用时在该行行首插入 `#`，启用时删去名字前的注释前缀（其余行逐字节保留），整文件 `0x301` 截断重写；写失败时弹出「设置未保存」并重读卡上实际内容。行 1..4 是 Mod 通过 `register_menu` 声明的控件：不多于 4 项时直接占满；多于 4 项（v4）时每次显示 3 项，行 4 为 `More (p/n)`，OK 翻到下 3 项（循环）。每次从列表进入都从第 1 页开始，`Enabled` 开关不改变当前页。页面仍是 5 行，文本槽与菜单胶水不变。
+**单 Mod 页（987）**：标题固定为「插件 / Mods」（不往标题栏写动态文字，否则原厂返回角标绘制出错，`wl_menu_page_t.title` 不再显示）；行 0 是 Core 自己的行「名称 版本」，值为状态，OK 是开关：停用时在该行行首插入 `#`，启用时删去名字前的注释前缀（其余行逐字节保留），整文件 `0x301` 截断重写；写失败时弹出「设置未保存」并重读卡上实际内容。之后是 Mod 通过 `register_menu` 声明的控件。整页是一个列表，一屏 5 行；放不下时（v4 多于 4 项）和列表页一样上下滚动翻页。每次从列表进入都从第一屏开始，开关不改变当前屏。
 
 **控件模型**（`sdk/include/wl_menu.h`）：一个 `wl_menu_page_t`（即 `PAGE`：标题 + 项 + `get/set/ctx`；v3 Core 1..4 项，v4 Core 1..16 项 `WL_MENU_MAX_ITEMS`），项为 `ACTION`（OK → `set(id, 0)`）、`SWITCH`（显示 On/Off，OK 取反）、`CHOICE`（2..8 个选项，OK 循环到下一项）。不支持嵌套 `PAGE`（注册即拒绝）。规则：
 - 多于 4 项的页需要 v4：要么 `min_core_api = 4`，要么像范例那样先注册长页、返回 `0` 时改注册 4 项以内的短页（v3 Core 会整页拒绝多于 4 项的页）；

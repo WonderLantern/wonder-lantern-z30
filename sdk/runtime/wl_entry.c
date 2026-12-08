@@ -131,7 +131,7 @@ static int wl_sites_apply(const wl_loader_info_t *info) {
 /*
  * Standard entry stub pinned to offset 0 (.text.wl_entry) of every C Mod .PAT.
  *
- * Called by resident Loader v2.4's call_init(info, tail_base, tail_size).
+ * Called by resident Loader v2.4+'s call_init(info, tail_base, tail_size).
  * Discovers wl_core_api_t via info->debug_cell_addr (+0x64 of debug_ptp state),
  * validates magic / ABI version / table size for the REQUIRED version (not this
  * SDK's sizeof), checks required_caps, resolves and writes the named hook sites

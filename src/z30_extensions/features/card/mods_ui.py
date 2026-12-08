@@ -6,14 +6,19 @@
 Two pages of the menu framework, both drawn from text the Core runtime prepares
 (core_rt.c "Mods page"); this file is only the menu glue:
 
-  list   (986)  rows 0..4 "[state] name" of the MODS.LST entries, row 5 "More (p/n)"
-                when there are more than five. OK on an entry opens its page.
-  detail (987)  title "name version"; row 0 "Enabled" toggles the entry in MODS.LST
-                (commented out with '#', effective at the next boot); rows 1..4 are
-                the items the mod registered with register_menu (Core API v3/v4,
-                sdk/include/wl_menu.h): OK runs an ACTION, flips a SWITCH, steps a CHOICE.
-                More than four items (v4): rows 1..3 show three at a time and row 4
-                "More (p/n)" steps to the next three; core_rt.c does the paging.
+  list   (986)  six rows "[state] name" of the MODS.LST entries. OK on an entry opens
+                its page.
+  detail (987)  the mod's own row first ("name version", value its state): OK toggles
+                the entry in MODS.LST (commented out with '#', effective at the next
+                boot); then the items the mod registered with register_menu (Core API
+                v3/v4, sdk/include/wl_menu.h): OK runs an ACTION, flips a SWITCH, steps
+                a CHOICE.
+
+Both pages scroll like the Photo LUT page: when the list does not fit, up on the first
+row / down on the last one shows the previous / next page (wrapping) through
+core_mods_scroll, otherwise the key is the stock menu navigation. Both titles are the
+fixed "Mods" text: nothing else is written to a title bar (dynamic title text breaks the
+stock back-button drawing).
 
 The list sits in the Experimental category (menu/framework.py CATEGORIES 'lab').
 
@@ -45,12 +50,16 @@ DETAIL_LABEL_SLOTS = (HIGH_BLOCKS['aftrk'][0] + 2, HIGH_BLOCKS['aftrk'][0] + 3, 
                       HIGH_BLOCKS['aftrk'][0] + 5, HIGH_BLOCKS['flock'][0] + 9)
 DETAIL_MARK_SLOTS = tuple(range(HIGH_BLOCKS['flock'][0] + 10, HIGH_BLOCKS['flock'][0] + 15))
 TITLE = 'Mods'
-# core_mods_text(which): list rows 0..5, root summary 8, detail title 16, labels 17.., values 24..
-TEXT_SUMMARY, TEXT_TITLE, TEXT_LABEL, TEXT_MARK = 8, 16, 17, 24
+# core_mods_text(which): list rows 0..5, root summary 8, detail labels 17.., values 24..
+TEXT_SUMMARY, TEXT_LABEL, TEXT_MARK = 8, 17, 24
 # MODS_OPS words (features/card/core_api.py)
-OP_OPEN, OP_LIST_ACTION, OP_DETAIL_ACTION, OP_TEXT = range(4)
+OP_OPEN, OP_LIST_ACTION, OP_DETAIL_ACTION, OP_TEXT, OP_SCROLL = range(5)
+# Stock menu up / down navigation (menu/framework.py events()).
+STOCK_UP, STOCK_DOWN = 0x1045FA65, 0x1045FA71
 SIZES = dict(mods_labels=192, mods_page_labels=64, mods_open=192, mods_action=256,
-             modsd_labels=8, modsd_page_labels=192, modsd_open=192, modsd_action=320)
+             mods_up=128, mods_down=128,
+             modsd_labels=8, modsd_page_labels=192, modsd_open=192, modsd_action=320,
+             modsd_up=128, modsd_down=128)
 
 # The two pages as the framework's register() expects a page module.
 LIST = SimpleNamespace(PAGE_INDEX=LIST_INDEX, ROWS=LIST_ROWS, ROOT_SLOT=ROOT_SLOT, CURRENT_SLOT=CURRENT_SLOT,
@@ -111,17 +120,16 @@ def prepare(plan, f, resources, allocation_size):
         {call('get')}{c('r1', list_offset)}add r0,r0,r1;
         MODS_IDS;ldr r1,[r1];{n(0x1045d54c)}
         done:movs r0,#0;pop {{r4,pc}};'''
-    # OK on the list: open the entry's page (2) or show the next list page (1).
+    # OK on the list: open the entry's page (2).
     codes['mods_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;
-        mov r0,r5;{op(OP_LIST_ACTION)}cmp r0,#2;beq detail;cmp r0,#1;bne done;
-        mov r0,r4;{call('render')}{redraw}b done;
-        detail:{call('modsd_open')}
+        mov r0,r5;{op(OP_LIST_ACTION)}cmp r0,#2;bne done;
+        {call('modsd_open')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
     # The detail page's slots are shared: written only while it opens or acts.
     codes['modsd_labels'] = 'movs r0,#0;bx lr;'
     codes['modsd_page_labels'] = f'''push {{r4,lr}};
-        movs r0,#{TEXT_TITLE};{op(OP_TEXT)}{c('r1', DETAIL_TITLE_SLOT)};movs r2,#0;{call('text_ascii')}
+        {c('r0', title)}{c('r1', DETAIL_TITLE_SLOT)};movs r2,#0;{call('text')}
         movs r4,#0;
         row:add r0,r4,#{TEXT_LABEL};{op(OP_TEXT)}{c('r1', detail_slots)}ldrh r1,[r1,r4,lsl #1];movs r2,#0;{call('text_ascii')}
         add r0,r4,#{TEXT_MARK};{op(OP_TEXT)}{c('r1', detail_slots + 2 * DETAIL_ROWS)}ldrh r1,[r1,r4,lsl #1];movs r2,#0;{call('text_ascii')}
@@ -142,6 +150,21 @@ def prepare(plan, f, resources, allocation_size):
         {call('get')}cmp r0,#0;beq done;movs r1,#8;str r1,[r0,#{RESULT}];
         mov r0,r4;{call('show_error')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
+    # Up / down: past the ends of a list that does not fit, core_mods_scroll moves the
+    # window by a page and gives the row to focus (as photo_lut_ui plut_up / plut_down);
+    # otherwise (0xFFFFFFFF) the key goes on to the stock navigation.
+    for name, which, down, labels, index, ids in (
+            ('mods_up', 0, 0, 'mods_page_labels', LIST_INDEX, 'MODS_IDS;'),
+            ('mods_down', 0, 1, 'mods_page_labels', LIST_INDEX, 'MODS_IDS;'),
+            ('modsd_up', 1, 0, 'modsd_page_labels', DETAIL_INDEX, 'MODSD_IDS;'),
+            ('modsd_down', 1, 1, 'modsd_page_labels', DETAIL_INDEX, 'MODSD_IDS;')):
+        codes[name] = f'''push {{r4-r6,lr}};mov r4,r0;
+            ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r1,r5,r0;
+            movs r0,#{which};movs r2,#{down};{op(OP_SCROLL)}adds r1,r0,#1;beq stock;mov r5,r0;
+            {call(labels)}movs r0,#2;{c('r1', index)}{n(0x1045f732)}
+            mov r0,r4;{ids}ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}
+            movs r0,#0;pop {{r4-r6,pc}};
+            stock:mov r0,r4;pop {{r4-r6,lr}};{c('r12', STOCK_DOWN if down else STOCK_UP)}bx r12;'''
     shared = dict(codes=codes)
     listing = dict(page_offset=list_offset, state_offset=list_offset + 44,
                    allocation_size=list_offset + 44 + 8, **shared)
@@ -152,8 +175,11 @@ def prepare(plan, f, resources, allocation_size):
 
 def finish(plan, f, listing, detail, list_ids, detail_ids):
     codes = listing['codes']
-    for key, ids, word in (('mods_open', list_ids, 'MODS_IDS;'), ('modsd_open', detail_ids, 'MODSD_IDS;')):
-        codes[key] = codes[key].replace(word, c('r1', plan.alloc(struct.pack(f'<{len(ids)}I', *ids))))
+    tables = {'MODS_IDS;': list_ids, 'MODSD_IDS;': detail_ids}
+    tables = {word: c('r1', plan.alloc(struct.pack(f'<{len(ids)}I', *ids))) for word, ids in tables.items()}
+    for key in codes:
+        for word, load in tables.items():
+            codes[key] = codes[key].replace(word, load)
     for name, source in codes.items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['mods_page'] = dict(

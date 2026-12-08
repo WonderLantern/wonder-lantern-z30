@@ -13,7 +13,7 @@ Headers: [wl_sdk.h](#wl_sdkh), [wl_types.h](#wl_typesh), [wl_hooks.h](#wl_hooksh
 
 ### `wl_loader_info_t`
 
-Resident Loader v2.4 service table (matches loader.INFO_FIELDS, 14 words).
+Resident Loader v2.4+ service table (matches loader.INFO_FIELDS, 14 words).
 
 | Field | Notes |
 | --- | --- |
@@ -165,7 +165,7 @@ Called (stock teardown context, must not block) after Core reclaimed the memory.
 | `uint32_t magic` | WL_CORE_API_MAGIC |
 | `uint32_t api_version` | 1 |
 | `uint32_t size` | sizeof(wl_core_api_t) = 48 |
-| `const wl_loader_info_t *loader_info` | resident Loader v2.4 INFO |
+| `const wl_loader_info_t *loader_info` | resident Loader v2.4+ INFO |
 | `int (*cfg_read)(uint32_t tag, uint32_t out4[4])` | NULL if WL.CFG unavailable |
 | `int (*cfg_write)(uint32_t tag, const uint32_t in4[4])` | NULL if WL.CFG unavailable |
 | `int (*register_tick)(uint32_t period_ms, wl_tick_fn_t fn, void *ctx)` |  |
@@ -443,8 +443,9 @@ Core API v3/v4: declarative menu controls (WL_CORE_FLAG_MENU).
 
 A mod never touches the stock menu objects. It hands Core one constant page
 description during wl_mod_init(); Core draws it as the mod's settings page under
-Extensions > Mods > <mod> (row 0 there is always Core's own "Enabled" switch,
-the mod's items follow) and routes the OK button to get()/set().
+Extensions > Mods > <mod> (row 0 there is always Core's own row for the mod,
+"name version" with its On / Off state, the mod's items follow) and routes the OK
+button to get()/set().
 
 ```
   PAGE   the wl_menu_page_t itself (title + items); nested pages are not
@@ -456,10 +457,11 @@ the mod's items follow) and routes the OK button to get()/set().
 ```
 
 Item count: a v3 Core takes 1..4 items (WL_MENU_V3_MAX_ITEMS) and rejects more;
-v4 takes up to WL_MENU_MAX_ITEMS. Four or fewer fill the page; with more the page
-shows three at a time and its last row "More (p/n)" steps to the next three. A
-page with more than four items needs .min_core_api = 4 (or a fallback page with
-four items registered when wl_register_menu() of the long one returns 0).
+v4 takes up to WL_MENU_MAX_ITEMS. The page shows five rows; when the mod's row and
+its items do not fit, it scrolls by a page like the Photo LUT page (up on the first
+row / down on the last one, wrapping). A page with more than four items needs
+.min_core_api = 4 (or a fallback page with four items registered when
+wl_register_menu() of the long one returns 0).
 
 Strings are ASCII (labels up to WL_MENU_LABEL_MAX characters, options up to
 WL_MENU_OPTION_MAX; longer ones are cut). get()/set() run in the camera's UI task
@@ -498,7 +500,7 @@ wl_mod_init(); a mod whose load fails loses its page with its other registration
 | Field | Notes |
 | --- | --- |
 | `uint32_t size` | sizeof(wl_menu_page_t) |
-| `const char *title` | NULL: the mod's META name |
+| `const char *title` | not drawn: the page title is Core's fixed "Mods" |
 | `uint32_t item_count` | 1..WL_MENU_MAX_ITEMS (v3 Core: 1..4) |
 | `const wl_menu_item_t *items` |  |
 | `uint32_t (*get)(uint16_t id, void *ctx)` | SWITCH 0/1, CHOICE index |

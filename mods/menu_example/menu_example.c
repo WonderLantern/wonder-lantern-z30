@@ -11,8 +11,8 @@
  *   Blink       SWITCH  Off / On                    (v4 page)
  *   Reset       ACTION  back to the defaults
  *
- * Five items need a v4 Core (more than four: the page shows three at a time and a
- * "More (p/n)" row). The mod still asks only for v3: when the long page is refused
+ * Five items need a v4 Core (with the mod's own row they take two screens: down on
+ * the last row scrolls to the next). The mod still asks only for v3: when the long page is refused
  * it registers the three v3 items instead.
  */
 #include "wl_sdk.h"

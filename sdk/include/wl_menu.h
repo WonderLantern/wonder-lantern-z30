@@ -8,8 +8,9 @@
  *
  * A mod never touches the stock menu objects. It hands Core one constant page
  * description during wl_mod_init(); Core draws it as the mod's settings page under
- * Extensions > Mods > <mod> (row 0 there is always Core's own "Enabled" switch,
- * the mod's items follow) and routes the OK button to get()/set().
+ * Extensions > Mods > <mod> (row 0 there is always Core's own row for the mod,
+ * "name version" with its On / Off state, the mod's items follow) and routes the OK
+ * button to get()/set().
  *
  *   PAGE   the wl_menu_page_t itself (title + items); nested pages are not
  *          supported (an item of kind WL_MENU_PAGE is rejected)
@@ -19,10 +20,11 @@
  *          option (wrapping): set(id, (get(id) + 1) % option_count)
  *
  * Item count: a v3 Core takes 1..4 items (WL_MENU_V3_MAX_ITEMS) and rejects more;
- * v4 takes up to WL_MENU_MAX_ITEMS. Four or fewer fill the page; with more the page
- * shows three at a time and its last row "More (p/n)" steps to the next three. A
- * page with more than four items needs .min_core_api = 4 (or a fallback page with
- * four items registered when wl_register_menu() of the long one returns 0).
+ * v4 takes up to WL_MENU_MAX_ITEMS. The page shows five rows; when the mod's row and
+ * its items do not fit, it scrolls by a page like the Photo LUT page (up on the first
+ * row / down on the last one, wrapping). A page with more than four items needs
+ * .min_core_api = 4 (or a fallback page with four items registered when
+ * wl_register_menu() of the long one returns 0).
  *
  * Strings are ASCII (labels up to WL_MENU_LABEL_MAX characters, options up to
  * WL_MENU_OPTION_MAX; longer ones are cut). get()/set() run in the camera's UI task
@@ -53,7 +55,7 @@ typedef struct wl_menu_item {
 
 typedef struct wl_menu_page {
     uint32_t size;                  /* sizeof(wl_menu_page_t) */
-    const char *title;              /* NULL: the mod's META name */
+    const char *title;              /* not drawn: the page title is Core's fixed "Mods" */
     uint32_t item_count;            /* 1..WL_MENU_MAX_ITEMS (v3 Core: 1..4) */
     const wl_menu_item_t *items;
     uint32_t (*get)(uint16_t id, void *ctx);                /* SWITCH 0/1, CHOICE index */

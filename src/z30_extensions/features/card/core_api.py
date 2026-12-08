@@ -43,7 +43,8 @@ MOD_LIST_PATH, MOD_DIR_PREFIX = b'A:\\Z30\\MODS\\MODS.LST\0', b'A:\\Z30\\MODS\\\
 BOOTING_PATH, TEST_PAT_PATH = b'A:\\Z30\\MODS\\.BOOTING\0', debug_ptp.TEST_PAT_PATH
 OP_MOD_FILE, MOD_OP_INSTALL, MOD_OP_DELETE, MOD_OP_CHECK = 0x9FFA, 1, 2, 3
 
-MODS_OPS = ('core_mods_open', 'core_mods_list_action', 'core_mods_detail_action', 'core_mods_text')
+MODS_OPS = ('core_mods_open', 'core_mods_list_action', 'core_mods_detail_action', 'core_mods_text',
+            'core_mods_scroll')
 RT_FUNCTIONS = ('register_tick', 'register_overlay', 'register_jpeg', 'ptp_register', 'drop_owner',
                 'seal', 'ptp_dispatch', 'ptp_mod_lookup', 'ptp_mod_file', 'ptp_mod_idle',
                 'load_mods', 'init')

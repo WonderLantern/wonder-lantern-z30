@@ -4,7 +4,7 @@
 #include "wl_types.h"
 #include "wl_camera.h"
 
-/* Resident Loader v2.4 service table (matches loader.INFO_FIELDS, 14 words). */
+/* Resident Loader v2.4+ service table (matches loader.INFO_FIELDS, 14 words). */
 typedef struct wl_loader_info {
     uint32_t abi;
     uint32_t size;
@@ -132,7 +132,7 @@ typedef struct wl_core_api {
     uint32_t magic;                                           /* WL_CORE_API_MAGIC */
     uint32_t api_version;                                     /* 1 */
     uint32_t size;                                            /* sizeof(wl_core_api_t) = 48 */
-    const wl_loader_info_t *loader_info;                      /* resident Loader v2.4 INFO */
+    const wl_loader_info_t *loader_info;                      /* resident Loader v2.4+ INFO */
     int (*cfg_read)(uint32_t tag, uint32_t out4[4]);          /* NULL if WL.CFG unavailable */
     int (*cfg_write)(uint32_t tag, const uint32_t in4[4]);    /* NULL if WL.CFG unavailable */
     int (*register_tick)(uint32_t period_ms, wl_tick_fn_t fn, void *ctx);
