@@ -33,20 +33,36 @@ v1.1 hardening:
     marker is cleared after BOOT_CLEAR_MAX_TICKS.
   - core_status (+0x2C, was `reserved`) carries runtime state (CRASH_SKIP, SEALED);
     core_flags carries capabilities only.
+
+v2 (Phase 3):
+  - Core owns the stock JPEG encode gateway (0x10096EE6). The built-in pre-JPEG
+    features (skin soften, soft focus, photo LUT, film grain, date stamp) no longer
+    install their own gate; they are static clients of the jpeg_pre bus at fixed
+    priorities (JPEG_BUILTINS), and mods register between them with
+    register_jpeg_pre(). Same staging / owner / seal rules as the other buses.
+  - Core owns the stock pool is-empty (0x100CC6F6) and teardown (0x100CC710)
+    entries: built-in listeners (photo_lut) and the lease manager are notified.
+  - The new runtime pieces (JPEG dispatch, lease manager, services) are C
+    (core_rt/core_rt.c), linked into the tail; only thin gates stay assembly.
 """
 import struct
 
-from ...assembly import assemble, constant as c, invoke as n
-from . import debug_ptp, loader as cl
+from ...assembly import assemble, constant as c, invoke as n, jump
+from . import core_rt, debug_ptp, loader as cl
 
 API_MAGIC = 0x50414C57      # 'WLAP'
-API_VERSION = 1
-API_SIZE = 48               # 12 words (matches wl_core_api_t)
+API_VERSION = 2
+API_SIZE = 72               # 18 words (matches wl_core_api_t v2)
+API_V1_SIZE = 48
 
 FLAG_CFG = 1 << 0
 FLAG_TICK_BUS = 1 << 1
 FLAG_OVERLAY = 1 << 2
 FLAG_PTP_EXT = 1 << 3
+FLAG_JPEG_PRE = 1 << 5
+FLAG_LEASE = 1 << 6
+FLAG_SERVICES = 1 << 7
+FLAG_DRAW = 1 << 8
 
 STATUS_CRASH_SKIP = 1 << 0
 STATUS_SEALED = 1 << 1
@@ -54,6 +70,25 @@ STATUS_SEALED = 1 << 1
 MAX_TICK_CBS = 16
 MAX_OVERLAY_CBS = 16
 MAX_PTP_CBS = 8
+MAX_JPEG_CBS = 16
+MAX_LEASES = 16
+MAX_POOL_LISTENERS = 4
+JPEG_STRIDE = 16            # priority, fn, ctx, kind (0 raw built-in, 1 mod)
+JPEG_KIND_RAW, JPEG_KIND_MOD = 0, 1
+# Built-in pre-JPEG clients (feature report key -> priority), as the order the gate chain had.
+JPEG_BUILTINS = (('skin_soften', 10), ('soft_focus', 20), ('photo_lut', 30), ('film_grain', 40),
+                 ('date_stamp', 50))
+
+# Stock Z30 C 1.20 addresses used by the v2 runtime and gates.
+CACHE_CLEAN, CACHE_CLEAN_INVALIDATE = 0x10204B0C, 0x10204B7C
+POOL_INACTIVE, POOL_ALLOC, POOL_FREE, POOL_AVAIL = 0x100CC4F2, 0x100CC512, 0x100CC588, 0x100CC63C
+POOL_COUNT, POOL_OWNER_TAG = 0x50, 0
+POOL_DRAM_LO, POOL_DRAM_HI = 0x8A600000, 0xBF300000
+POOL_IS_EMPTY = 0x100CC6F6
+POOL_IS_EMPTY_EXPECTED = bytes.fromhex('70b5054600f0c9f82846')
+POOL_TEARDOWN = 0x100CC710
+POOL_TEARDOWN_EXPECTED = bytes.fromhex('70b50124064600f0bbf8')
+POOL_INNER = 0x100CC890     # the bl both stock prologues make
 MAX_MODS = 32
 MOD_LIST_BUF = 2048
 BOOT_CLEAR_TICKS = 40       # >= ~2 s of stable 50 ms IMU ticks before clearing .BOOTING
@@ -95,8 +130,12 @@ SIZES = dict(
     ptp_mod_file=320,
     bus_drop=96,
     bus_publish=48,
-    drop_owner=96,
-    seal=128,
+    drop_owner=192,
+    seal=192,
+    register_jpeg=192,
+    jpeg_gate=192,
+    pool_empty_gate=64,
+    pool_teardown_gate=64,
     load_mods=896,
     init=208,
 )
@@ -117,6 +156,10 @@ def prepare(plan):
     tick_owner = plan.alloc(bytes(4 * MAX_TICK_CBS))
     overlay_owner = plan.alloc(bytes(4 * MAX_OVERLAY_CBS))
     ptp_owner = plan.alloc(bytes(4 * MAX_PTP_CBS))
+    jpeg_state = plan.alloc(bytes(4 + MAX_JPEG_CBS * JPEG_STRIDE))
+    jpeg_stage = plan.alloc(bytes(4 + MAX_JPEG_CBS * JPEG_STRIDE))
+    jpeg_owner = plan.alloc(bytes(4 * MAX_JPEG_CBS))
+    pool_listeners = plan.alloc(bytes(4 + 4 * MAX_POOL_LISTENERS))
     ctl = plan.alloc(bytes(CTL_BYTES))
     registry = plan.alloc(bytes(4 + MAX_MODS * MOD_REC_BYTES))
     boot_guard = plan.alloc(bytes(4))
@@ -137,6 +180,11 @@ def prepare(plan):
         tick_owner=tick_owner,
         overlay_owner=overlay_owner,
         ptp_owner=ptp_owner,
+        jpeg_state=jpeg_state,
+        jpeg_stage=jpeg_stage,
+        jpeg_owner=jpeg_owner,
+        pool_listeners=pool_listeners,
+        listeners=[],
         ctl=ctl,
         registry=registry,
         boot_guard=boot_guard,
@@ -153,6 +201,83 @@ def prepare(plan):
     return state
 
 
+def owns_gates(plan):
+    """True when Core owns the JPEG encode gate and the pool gates in this build."""
+    return getattr(plan, 'core_api', None) is not None
+
+
+def add_pool_listener(plan, fn):
+    """Built-in fn(r0 = pool_idx) called on stock pool is-empty / teardown (before leases)."""
+    listeners = plan.core_api['listeners']
+    if len(listeners) >= MAX_POOL_LISTENERS:
+        raise ValueError('Too many Core pool listeners')
+    listeners.append(fn | 1)
+
+
+def _sorted_register(label, ctl, stage, owners, maximum, kind):
+    """register_*(r0 = priority, r1 = fn, r2 = ctx) into a priority-sorted stage (stable for equal
+    priorities), owner array shifted in step, 4th word = kind -> r0 = 1 / 0."""
+    return f'''
+        push {{r4-r9,lr}};
+        cmp r1,#0; beq {label}_fail;
+        {c('r3', ctl)} ldr r12,[r3,#{CTL_SEALED}]; cmp r12,#0; bne {label}_fail;
+        {c('r4', stage)} ldr r5,[r4];
+        cmp r5,#{maximum}; bhs {label}_fail;
+        {c('r9', owners)}
+        mov r6,r5; add r7,r4,#4;
+    {label}_shift:
+        cmp r6,#0; beq {label}_insert;
+        sub r8,r6,#1; add r3,r7,r8,lsl #4;
+        ldr r12,[r3,#0]; cmp r12,r0; bls {label}_insert;
+        ldr r12,[r3,#0];  str r12,[r3,#16];
+        ldr r12,[r3,#4];  str r12,[r3,#20];
+        ldr r12,[r3,#8];  str r12,[r3,#24];
+        ldr r12,[r3,#12]; str r12,[r3,#28];
+        ldr r12,[r9,r8,lsl #2]; str r12,[r9,r6,lsl #2];
+        subs r6,r6,#1; b {label}_shift;
+    {label}_insert:
+        add r3,r7,r6,lsl #4;
+        str r0,[r3,#0]; str r1,[r3,#4]; str r2,[r3,#8];
+        movs r12,#{kind}; str r12,[r3,#12];
+        {c('r12', ctl)} ldr r12,[r12,#{CTL_OWNER}]; str r12,[r9,r6,lsl #2];
+        adds r5,r5,#1; str r5,[r4];
+        movs r0,#1; pop {{r4-r9,pc}};
+    {label}_fail:
+        movs r0,#0; pop {{r4-r9,pc}};
+    '''
+
+
+def _check_stock(plan):
+    from ..photo import date_stamp
+    for site in date_stamp.CALL_SITES:
+        if plan.image.read(site, 4) != date_stamp._thumb_bl(site, date_stamp.ENCODE_GATEWAY):
+            raise ValueError(f'Unexpected stock encode call at {site:#x}')
+    if plan.image.read(POOL_IS_EMPTY, len(POOL_IS_EMPTY_EXPECTED)) != POOL_IS_EMPTY_EXPECTED:
+        raise ValueError(f'Unexpected stock pool is-empty entry at {POOL_IS_EMPTY:#x}')
+    if plan.image.read(POOL_TEARDOWN, len(POOL_TEARDOWN_EXPECTED)) != POOL_TEARDOWN_EXPECTED:
+        raise ValueError(f'Unexpected stock pool teardown entry at {POOL_TEARDOWN:#x}')
+
+
+def _runtime_defines(has_overlay):
+    from ..photo import date_stamp
+    from .ready_banner import (IMAGE, MS_CLOCK, OSD_TARGET, OVERLAY_BUSY, RECT, TARGET, UI_SERVICE_PHASE,
+                               VG_BLEND, VG_BLEND_SRC, VG_GETI, VG_SETI, VIEW_KIND)
+    defines = {f'RT_SITE{i}': site + 5 for i, site in enumerate(date_stamp.CALL_SITES)}
+    defines.update(
+        RT_CACHE_CLEAN=CACHE_CLEAN, RT_CACHE_CLEAN_INVALIDATE=CACHE_CLEAN_INVALIDATE,
+        RT_POOL_INACTIVE=POOL_INACTIVE, RT_POOL_ALLOC=POOL_ALLOC, RT_POOL_FREE=POOL_FREE,
+        RT_POOL_AVAIL=POOL_AVAIL, RT_POOL_COUNT=POOL_COUNT, RT_POOL_OWNER_TAG=POOL_OWNER_TAG,
+        RT_POOL_DRAM_LO=POOL_DRAM_LO, RT_POOL_DRAM_HI=POOL_DRAM_HI, RT_MAX_LEASES=MAX_LEASES,
+        RT_MS_CLOCK=MS_CLOCK, RT_UI_PHASE=UI_SERVICE_PHASE, RT_VIEW_KIND=VIEW_KIND,
+        RT_TARGET=TARGET, RT_OSD_TARGET=OSD_TARGET, RT_BUSY0=OVERLAY_BUSY[0], RT_BUSY1=OVERLAY_BUSY[1],
+        RT_SET_PATH=cl.SET_PATH, RT_OPEN=cl.OPEN, RT_READ=cl.READ, RT_CLOSE=cl.CLOSE,
+        RT_FD_CLOSE=cl.FD_CLOSE, RT_SUCCESS=cl.SUCCESS,
+        RT_HAS_DRAW=int(bool(has_overlay)), RT_SCREEN_H=480, RT_VG_RECT=RECT, RT_VG_IMAGE=IMAGE,
+        RT_VG_GETI=VG_GETI, RT_VG_SETI=VG_SETI, RT_VG_BLEND=VG_BLEND, RT_VG_BLEND_SRC=VG_BLEND_SRC,
+    )
+    return defines
+
+
 def finish(plan):
     """Assemble Core API v1 functions, link WL.CFG if menu_framework is present,
     install imu_hook if no feature took it yet, and register init on_load."""
@@ -167,11 +292,14 @@ def finish(plan):
     boot_guard = state['boot_guard']
     ctl = state['ctl']
     registry = state['registry']
+    jpeg_state = state['jpeg_state']
     stages = (
         (state['tick_stage'], state['tick_owner'], tick_state, TICK_STRIDE),
         (state['overlay_stage'], state['overlay_owner'], overlay_state, OVERLAY_STRIDE),
         (state['ptp_stage'], state['ptp_owner'], ptp_state, PTP_STRIDE),
+        (state['jpeg_stage'], state['jpeg_owner'], jpeg_state, JPEG_STRIDE),
     )
+    _check_stock(plan)
 
     # Ensure the IMU tick bus is driven even in minimal presets without gyro-evr/af-tracker.
     if 'imu_hook' not in plan.features:
@@ -183,14 +311,31 @@ def finish(plan):
     cfg_write = int(menu_fns['cfg_write'], 16) if 'cfg_write' in menu_fns else 0
     has_overlay = 'ready_banner' in plan.features
 
-    flags = FLAG_TICK_BUS | FLAG_PTP_EXT
+    flags = FLAG_TICK_BUS | FLAG_PTP_EXT | FLAG_JPEG_PRE | FLAG_LEASE | FLAG_SERVICES
     if cfg_read and cfg_write:
         flags |= FLAG_CFG
     if has_overlay:
-        flags |= FLAG_OVERLAY
+        flags |= FLAG_OVERLAY | FLAG_DRAW
+
+    # Built-in pre-JPEG clients: static stage entries owned by Core (owner 0), sorted by priority.
+    builtins = []
+    for key, priority in JPEG_BUILTINS:
+        report = plan.features.get(key)
+        if report and 'hook' in report and 'gate_entry' not in report:
+            builtins.append((priority, int(report['hook'], 16) | 1, key))
+    if len(builtins) > MAX_JPEG_CBS:
+        raise ValueError('Too many pre-JPEG clients')
+    plan.put(state['jpeg_stage'], struct.pack('<I', len(builtins)) + b''.join(
+        struct.pack('<4I', priority, hook, 0, JPEG_KIND_RAW) for priority, hook, _ in builtins))
+    listeners = state['listeners']
+    plan.put(state['pool_listeners'], struct.pack(f'<{1 + len(listeners)}I', len(listeners), *listeners))
+
+    # C runtime (JPEG dispatch, leases, services), linked at its tail address.
+    rt_base, rt_bytes, rt = core_rt.add(plan, _runtime_defines(has_overlay), dict(
+        core_ctl=ctl, core_jpeg_live=jpeg_state, core_pool_listeners=state['pool_listeners']))
 
     plan.put(api_table, struct.pack(
-        '<12I',
+        '<18I',
         API_MAGIC,
         API_VERSION,
         API_SIZE,
@@ -203,6 +348,12 @@ def finish(plan):
         0,                              # mod_count
         flags,
         0,                              # core_status (STATUS_*), set at runtime
+        f['register_jpeg'] | 1,         # ---- v2 ----
+        rt['core_get_service'],
+        rt['core_lease_create'],
+        rt['core_lease_acquire'],
+        rt['core_lease_release'],
+        rt['core_lease_free'],
     ))
 
     plan.put(state['ptp_mod_rec'], struct.pack(
@@ -349,6 +500,27 @@ def finish(plan):
         movs r0,#0; pop {{r4-r9,pc}};
     '''
 
+    codes['register_jpeg'] = _sorted_register('rj', ctl, state['jpeg_stage'], state['jpeg_owner'],
+                                              MAX_JPEG_CBS, JPEG_KIND_MOD)
+
+    # Core-owned gate at the stock JPEG encode gateway: capture-context sites go through the bus.
+    from ..photo import date_stamp
+    sites = ''.join(c('r1', site + 5) + 'cmp r5,r1;beq jg_hit;' for site in date_stamp.CALL_SITES)
+    codes['jpeg_gate'] = (
+        f'push {{r0-r3,r5,lr}};mov r5,lr;{sites}b jg_out;'
+        f'jg_hit:ldr r0,[sp];mov r1,r4;mov r2,r5;{n(rt["core_jpeg_dispatch"])}'
+        f'jg_out:pop {{r0-r3,r5,lr}};push.w {{r4-r8,lr}};movs r6,#1;mov r5,r0;movs r1,#0;'
+        f'.balign 4;ldr.w pc,[pc,#0];.word {date_stamp.RESUME | 1};')
+    # Core-owned stock pool gates: notify listeners + leases, then the displaced stock prologue.
+    codes['pool_empty_gate'] = (
+        f'push {{r0-r3,r4,lr}};{n(rt["core_pool_event"])}pop {{r0-r3,r4,lr}};'
+        f'push {{r4,r5,r6,lr}};mov r5,r0;{n(POOL_INNER)}mov r0,r5;'
+        f'.balign 4;ldr.w pc,[pc,#0];.word {(POOL_IS_EMPTY + len(POOL_IS_EMPTY_EXPECTED)) | 1};')
+    codes['pool_teardown_gate'] = (
+        f'push {{r0-r3,r4,lr}};{n(rt["core_pool_event"])}pop {{r0-r3,r4,lr}};'
+        f'push {{r4,r5,r6,lr}};movs r4,#1;mov r6,r0;{n(POOL_INNER)}'
+        f'.balign 4;ldr.w pc,[pc,#0];.word {(POOL_TEARDOWN + len(POOL_TEARDOWN_EXPECTED)) | 1};')
+
     # Called on every overlay draw pass via plan.overlay_draw_extras (also counts passes for the guard).
     codes['overlay_dispatch'] = f'''
         push {{r4-r6,lr}};
@@ -415,7 +587,7 @@ def finish(plan):
     # drop_owner(r0 = owner): rolls back every staged registration of a mod whose load failed.
     codes['drop_owner'] = 'push {r4,lr}; mov r4,r0;' + ''.join(
         f"{c('r0', stage)} {c('r1', owners)} movs r2,#{stride}; mov r3,r4; {call('bus_drop')}"
-        for stage, owners, _, stride in stages) + 'pop {r4,pc};'
+        for stage, owners, _, stride in stages) + f'mov r0,r4; {n(rt["core_lease_drop_owner"])} pop {{r4,pc}};'
 
     # seal(): publish all staged buses, close registration, set core_status SEALED.
     codes['seal'] = 'push {r4,lr};' + ''.join(
@@ -570,6 +742,14 @@ def finish(plan):
     for name, src in codes.items():
         plan.put(f[name], assemble(src, f[name], SIZES[name]))
 
+    address, expected, _ = date_stamp.GATE
+    plan.edit(address, jump(address, f['jpeg_gate'], len(expected)),
+              'Core: pre-JPEG bus gate at the stock JPEG encode gateway', expected)
+    plan.edit(POOL_IS_EMPTY, jump(POOL_IS_EMPTY, f['pool_empty_gate'], len(POOL_IS_EMPTY_EXPECTED)),
+              'Core: pool lease release when stock checks pool emptiness', POOL_IS_EMPTY_EXPECTED)
+    plan.edit(POOL_TEARDOWN, jump(POOL_TEARDOWN, f['pool_teardown_gate'], len(POOL_TEARDOWN_EXPECTED)),
+              'Core: pool lease release before mode-switch teardown', POOL_TEARDOWN_EXPECTED)
+
     plan.on_load(f['init'] | 1)
     plan.features['core_api'] = dict(
         api_version=API_VERSION,
@@ -577,7 +757,12 @@ def finish(plan):
         tick_state=hex(tick_state),
         overlay_state=hex(overlay_state),
         ptp_state=hex(ptp_state),
-        stages={name: hex(stage) for name, (stage, _, _, _) in zip(('tick', 'overlay', 'ptp'), stages)},
+        stages={name: hex(stage) for name, (stage, _, _, _) in zip(('tick', 'overlay', 'ptp', 'jpeg'), stages)},
+        jpeg_state=hex(jpeg_state),
+        jpeg_builtins=[dict(feature=key, priority=priority, hook=hex(hook)) for priority, hook, key in builtins],
+        pool_listeners=[hex(fn) for fn in listeners],
+        runtime=dict(base=hex(rt_base), bytes=rt_bytes, functions={k: hex(v) for k, v in rt.items()},
+                     max_leases=MAX_LEASES, services=['wl.camera', 'wl.file'] + (['wl.draw'] if has_overlay else [])),
         ctl=hex(ctl),
         registry=hex(registry),
         registry_record=dict(bytes=MOD_REC_BYTES, name=0, result=MOD_REC_RESULT, diag=MOD_REC_DIAG),

@@ -184,7 +184,10 @@ def add(plan, stamp=False):
                                'Off until the extension menu has initialised after power-on (as the date stamp).',
                                'Retouch copies through the same step family get grain again while it is on.'])
     plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [hook]
-    if stamp:
+    from ..card.core_api import owns_gates
+    if owns_gates(plan):
+        report['gate'] = 'Core pre-JPEG bus (priority 40)'
+    elif stamp:
         report['gate'] = 'shared with date-stamp (grain first)'
     else:
         plut = plan.features.get('photo_lut')

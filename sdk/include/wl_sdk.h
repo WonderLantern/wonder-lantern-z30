@@ -38,14 +38,18 @@ typedef struct wl_sym_table {
 
 /* Core API v1 table exported by Z30/WL.PATCH via *(u32*)info->debug_cell_addr + 0x64. */
 #define WL_CORE_API_MAGIC       0x50414C57u /* "WLAP" */
-#define WL_CORE_API_VERSION     1u
+#define WL_CORE_API_VERSION     2u
 #define WL_DEBUG_STATE_CORE_OFF 0x64u       /* offset in debug_ptp 104-byte state block */
 
 #define WL_CORE_FLAG_CFG        (1u << 0)
 #define WL_CORE_FLAG_TICK_BUS   (1u << 1)
 #define WL_CORE_FLAG_OVERLAY    (1u << 2)
 #define WL_CORE_FLAG_PTP_EXT    (1u << 3)
-/* bit 4 was WL_CORE_FLAG_CRASH_SKIP in Phase 2; runtime state now lives in core_status. */
+/* bit 4 was WL_CORE_FLAG_CRASH_SKIP in Phase 2 (now core_status); never reused. */
+#define WL_CORE_FLAG_JPEG_PRE   (1u << 5)   /* v2: register_jpeg_pre (pre-JPEG pixel bus) */
+#define WL_CORE_FLAG_LEASE      (1u << 6)   /* v2: lease_* (shared image-pool leases) */
+#define WL_CORE_FLAG_SERVICES   (1u << 7)   /* v2: get_service ("wl.camera", "wl.file") */
+#define WL_CORE_FLAG_DRAW       (1u << 8)   /* v2: get_service("wl.draw") inside overlay callbacks */
 
 /* wl_core_api_t.core_status bits (runtime state, never a capability to require). */
 #define WL_CORE_STATUS_CRASH_SKIP (1u << 0) /* .BOOTING guard tripped: MODS.LST skipped this boot */
@@ -53,10 +57,70 @@ typedef struct wl_sym_table {
 
 /* Size of wl_core_api_t as published by each api_version (tables only grow at the tail). */
 #define WL_CORE_API_V1_SIZE 48u
+#define WL_CORE_API_V2_SIZE 72u
 
 typedef void (*wl_tick_fn_t)(void *ctx);
 typedef void (*wl_overlay_fn_t)(void *ctx);
 typedef void *(*wl_ptp_fn_t)(uint32_t opcode, void *ctx);
+
+/* ---- v2: pre-JPEG pixel bus ------------------------------------------------------ */
+
+#define WL_PIX_NV16 1u  /* Y plane + interleaved CbCr plane, 4:2:2 (chroma rows = height) */
+#define WL_PIX_NV12 2u  /* Y plane + interleaved CbCr plane, 4:2:0 (chroma rows = (height+1)/2) */
+
+#define WL_JPEG_SITE_MAIN    0u /* main image of the shot */
+#define WL_JPEG_SITE_SECOND  1u /* second main image (e.g. RAW+JPEG second encode) */
+#define WL_JPEG_SITE_DERIVED 2u /* derived encodes (previews / thumbnails): 2, 3, 4 */
+
+/*
+ * One frame on its way into the stock JPEG encoder. Core cleans+invalidates the
+ * cache over every plane row before the callback and cleans it afterwards, so the
+ * callback just reads/writes y[] and c[] with the CPU. raw_* are body-specific.
+ */
+typedef struct wl_jpeg_frame {
+    uint32_t size;          /* sizeof(wl_jpeg_frame_t) */
+    uint32_t format;        /* WL_PIX_NV16 / WL_PIX_NV12 */
+    uint32_t width;
+    uint32_t height;
+    uint8_t *y;             /* luma plane */
+    uint8_t *c;             /* interleaved chroma plane */
+    uint32_t y_stride;      /* bytes per luma row (>= width) */
+    uint32_t c_stride;      /* bytes per chroma row (>= width) */
+    uint32_t site;          /* WL_JPEG_SITE_* */
+    void *raw_args;         /* body-specific encoder arguments (do not parse in portable mods) */
+    void *raw_capture;      /* body-specific capture context */
+} wl_jpeg_frame_t;
+
+typedef void (*wl_jpeg_pre_fn_t)(const wl_jpeg_frame_t *frame, void *ctx);
+
+/*
+ * Built-in clients run at fixed priorities (lower runs first); pick a mod priority
+ * between them to place it in the chain: skin soften 10, soft focus 20, photo LUT 30,
+ * film grain 40, date stamp 50 (the date stamp should stay last: >= 60 draws over it).
+ */
+#define WL_JPEG_PRIO_SKIN_SOFTEN 10u
+#define WL_JPEG_PRIO_SOFT_FOCUS  20u
+#define WL_JPEG_PRIO_PHOTO_LUT   30u
+#define WL_JPEG_PRIO_FILM_GRAIN  40u
+#define WL_JPEG_PRIO_DATE_STAMP  50u
+
+/* ---- v2: image-pool leases ------------------------------------------------------- */
+
+/*
+ * Public head of a Core-owned lease record. `base` is valid only between a
+ * successful lease_acquire() and the matching lease_release(); outside that window
+ * the stock pool teardown (mode switch) may reclaim the memory at any time. When
+ * `generation` changed since you last filled the buffer, its contents are gone.
+ */
+typedef struct wl_lease {
+    void *volatile base;            /* NULL while not allocated */
+    uint32_t bytes;                 /* requested size */
+    volatile uint32_t generation;   /* +1 on every new allocation */
+    uint32_t reserved;
+} wl_lease_t;
+
+/* Called (stock teardown context, must not block) after Core reclaimed the memory. */
+typedef void (*wl_lease_release_fn_t)(wl_lease_t *lease, void *ctx);
 
 typedef struct wl_core_api {
     uint32_t magic;                                           /* WL_CORE_API_MAGIC */
@@ -71,9 +135,16 @@ typedef struct wl_core_api {
     uint32_t mod_count;                                       /* loaded mods counter */
     uint32_t core_flags;                                      /* WL_CORE_FLAG_* bitmask */
     uint32_t core_status;                                     /* WL_CORE_STATUS_* bitmask */
+    /* ---- v2 (api_version >= 2, size >= WL_CORE_API_V2_SIZE) ---- */
+    int (*register_jpeg_pre)(uint32_t priority, wl_jpeg_pre_fn_t fn, void *ctx);
+    const void *(*get_service)(uint32_t name_hash, uint32_t min_version);   /* NULL if absent */
+    wl_lease_t *(*lease_create)(uint32_t bytes, wl_lease_release_fn_t on_release, void *ctx);
+    void *(*lease_acquire)(wl_lease_t *lease);   /* base (allocates if needed) or NULL; locks */
+    void (*lease_release)(wl_lease_t *lease);    /* unlock after acquire */
+    int (*lease_free)(wl_lease_t *lease);        /* give the memory back now (record stays) */
 } wl_core_api_t;
 
-_Static_assert(sizeof(wl_core_api_t) == 48, "wl_core_api_t must be 48 bytes");
+_Static_assert(sizeof(wl_core_api_t) == WL_CORE_API_V2_SIZE, "wl_core_api_t must be 72 bytes");
 
 /*
  * Minimum table size a Core advertising `version` must publish, or 0 if this SDK
@@ -86,6 +157,8 @@ static inline uint32_t wl_core_api_size_for(uint32_t version) {
     case 0u:
     case 1u:
         return WL_CORE_API_V1_SIZE;
+    case 2u:
+        return WL_CORE_API_V2_SIZE;
     default:
         return 0u;
     }
@@ -100,6 +173,7 @@ static inline uint32_t wl_core_api_size_for(uint32_t version) {
 /* Every C Mod implements this entry point. Return 1 on success, 0 on failure. */
 int wl_mod_init(const wl_core_api_t *api);
 
+#include "wl_services.h"
 #include "wl_hooks.h"
 
 #endif /* WL_SDK_H */

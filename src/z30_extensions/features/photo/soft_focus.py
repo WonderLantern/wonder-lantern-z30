@@ -74,7 +74,10 @@ def add(plan, downstream=False):
         native_parity='tools/verify_soft_focus.py',
         camera_verified=False,
     )
-    if downstream:
+    from ..card.core_api import owns_gates
+    if owns_gates(plan):
+        report['gate'] = 'Core pre-JPEG bus (priority 20)'
+    elif downstream:
         report['gate'] = 'shared with downstream pre-JPEG features (soft-focus before LUT/grain/stamp)'
     else:
         entry = plan.alloc(bytes(GATE_BYTES))

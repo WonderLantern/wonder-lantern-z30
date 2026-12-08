@@ -121,7 +121,7 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | `+0x30` | `symbols` | `const wl_sym_table_t *` | 常驻资产符号表（FNV-1a 32-bit hash → addr, size） |
 | `+0x34` | `debug_cell_addr` | `uint32_t` | 指向 104 字节共享状态块指针的 RAM 锚点（`+0x60` PTP 扩展，`+0x64` Core API 指针） |
 
-### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v1，12 words / 48 字节）
+### 3.2 Layer 1 → Layer 2：`wl_core_api_t`（v2，18 words / 72 字节；v1 为前 12 words / 48 字节）
 
 `WL.PATCH` 初始化时将 `wl_core_api_t *` 写入 `*(uint32_t *)(*(uint32_t *)info->debug_cell_addr + 0x64)`。
 所有 C Mod 的启动桩 `sdk/runtime/wl_entry.c` 均通过这条链自动发现 `api`，**Mod 二进制内不硬编码任何机身 RAM 地址**。
@@ -129,24 +129,46 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | 偏移 | 字段 | 说明 |
 | :---: | :--- | :--- |
 | `+0x00` | `magic` | `0x50414C57` (`"WLAP"`) |
-| `+0x04` | `api_version` | 当前为 `1`（后续版本递增且严格向后兼容，只在尾部追加字段） |
-| `+0x08` | `size` | `sizeof(wl_core_api_t)` = `48` |
+| `+0x04` | `api_version` | 当前为 `2`（后续版本递增且严格向后兼容，只在尾部追加字段） |
+| `+0x08` | `size` | v1 `48`，v2 `72` |
 | `+0x0C` | `loader_info` | 透传 `const wl_loader_info_t *` |
 | `+0x10` | `cfg_read` | `int (*)(uint32_t tag, uint32_t out4[4])` — 读写共享 `WL.CFG` |
 | `+0x14` | `cfg_write` | `int (*)(uint32_t tag, const uint32_t in4[4])` |
 | `+0x18` | `register_tick` | `int (*)(uint32_t period_ms, wl_tick_fn_t fn, void *ctx)` — 周期节拍总线（最多 16 槽） |
 | `+0x1C` | `register_overlay` | `int (*)(uint32_t priority, wl_overlay_fn_t fn, void *ctx)` — 取景绘制总线（按优先级升序，最多 16 槽） |
-| `+0x20` | `ptp_register` | 预留（Phase 2 接入 `debug_ptp + 0x60`） |
+| `+0x20` | `ptp_register` | `int (*)(uint32_t opcode, wl_ptp_fn_t fn, void *ctx)` — 经常驻 `debug_ptp + 0x60` 分发 |
 | `+0x24` | `mod_count` | 已成功加载的 Mod 计数 |
 | `+0x28` | `core_flags` | 能力位图（只表示能力）：`bit0=CFG`, `bit1=TICK_BUS`, `bit2=OVERLAY`, `bit3=PTP_EXT`；`bit4` 曾为 Phase 2 的 `CRASH_SKIP`，已移出 |
 | `+0x2C` | `core_status` | 运行状态（v1.1，原 `reserved`）：`bit0=CRASH_SKIP`（本次开机因 `.BOOTING` 跳过 `MODS/`），`bit1=SEALED`（注册已关闭、总线已发布） |
+| `+0x30` | `register_jpeg_pre` | v2：`int (*)(uint32_t priority, wl_jpeg_pre_fn_t fn, void *ctx)` — 拍照 JPEG 编码前像素总线（`core_flags bit5=JPEG_PRE`） |
+| `+0x34` | `get_service` | v2：`const void *(*)(uint32_t fnv1a(name), uint32_t min_version)` — 命名服务子表（`bit7=SERVICES`） |
+| `+0x38` | `lease_create` | v2：`wl_lease_t *(*)(uint32_t bytes, wl_lease_release_fn_t on_release, void *ctx)`（`bit6=LEASE`） |
+| `+0x3C` | `lease_acquire` | v2：`void *(*)(wl_lease_t *)` — 加锁并返回基址（未分配时自动从图像池分配），失败/忙返回 `NULL` |
+| `+0x40` | `lease_release` | v2：`void (*)(wl_lease_t *)` — 解锁 |
+| `+0x44` | `lease_free` | v2：`int (*)(wl_lease_t *)` — 立即把内存还给原厂图像池（记录保留，可再次 acquire） |
 
 **版本与大小校验规则（v1.1）**：Mod 按自己**要求的**版本校验表大小（`api->size >= wl_core_api_size_for(meta.min_core_api)`），而不是按编译所用 SDK 的 `sizeof(wl_core_api_t)`；访问比 `min_core_api` 新的字段前必须用 `WL_API_HAS(api, field)` 判断。这样用新 SDK 编译、只依赖 v1 的 Mod 仍可在 v1 Core 上加载。
 
-### 3.3 迈向「单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃」的演进约束
-目前 Phase 1 已实现 **C 源码 100% 跨机型复用**。若要进一步实现**同一份 `.PAT` 二进制文件不经重编直接拷到 Z30 / Zfc / Z50 运行**，只需遵守两条规则：
-1. **不直接包含 `wl_camera.h` 里的固定机身地址**：在 `CORE_API` v2 中将相机状态读取封装为函数指针（如 `api->get_ms()`、`api->get_liveview_state()`、`api->draw_rect()`、`api->draw_image()`）。
+### 3.3 v2 总线、租约与命名服务（Phase 3）
+
+**pre-JPEG 像素总线**：Core 独占原厂编码网关 `0x10096EE6`，只对 5 个拍摄上下文调用点（主图、第二主图、3 个派生编码）分发。内置功能不再各自安装 gate，而是以固定优先级作为静态客户端登记（`skin_soften 10`、`soft_focus 20`、`photo_lut 30`、`film_grain 40`、`date_stamp 50`）；Mod 用 `register_jpeg_pre(priority, fn, ctx)` 插入任意位置（同优先级按注册顺序）。Mod 回调收到规范化的 `wl_jpeg_frame_t`（`format` NV16/NV12、`width/height`、`y/c` 平面与步长、`site`），Core 在每个 Mod 回调前对所有平面行做 clean+invalidate、回调后做 clean（逐行调用，保持在原厂行维护分支内），Mod 直接用 CPU 读写像素即可。
+
+**图像池租约**：Core 独占原厂 `0x100CC6F6`（is-empty）与 `0x100CC710`（teardown）入口，先通知内置监听者（`photo_lut` 的 64 MiB LUT 释放逻辑），再处理 Mod 租约。规则：
+- `lease_create` 只建记录（必须在 `wl_mod_init` 内，绑定 owner；Mod 加载失败时随 owner 回滚）；
+- `lease_acquire` 加锁并按需分配（扫描 80 个原厂池，校验 DRAM 范围与 64 字节对齐），`generation` 每次重新分配 +1，Mod 据此判断内容是否需要重载；
+- 原厂回收时只回收**未加锁**的租约（被 JPEG/tick 回调持有的跳过，与 `photo_lut` 一致），回收后调用 `on_release`（原厂 teardown 上下文，禁止阻塞）。
+
+**命名服务**（`get_service(wl_fnv1a_32(name), min_version)`，每张子表以 `{version, size}` 开头、只在尾部追加）：
+- `"wl.camera"` v1：`ms()`、`ui_phase()`、`view_kind()`、`is_photo_liveview()`；
+- `"wl.file"` v1：`read(path, buf, max, &got)`（按 256 KiB 分块维护 Cache，可直接读入租约内存；阻塞，只在 init/tick 中调用）；
+- `"wl.draw"` v1（仅有 overlay 总线时，`bit8=DRAW`）：`fill_rect`、`clear_rect`、`draw_image`（y 向下，仅在 overlay 回调中使用）。
+
+**C 运行时**：上述 JPEG 分发、租约管理与服务由 `features/card/core_rt/core_rt.c` 实现，用 `arm-none-eabi-gcc` 按 Core 分配的尾部地址分别链接到三个基址（原厂函数用绝对地址常量，与汇编共享的表用 `--defsym`），因此与其余尾部代码一样通过三基址重定位校验。启用 `core_api` 的卡构建因此需要 Arm GNU Toolchain。
+
+### 3.4 单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃的约束
+1. **不使用 `wl_camera.h` 的固定机身地址**：相机状态、文件读取与 OSD 绘制一律经 `get_service()` 获取（见 3.3；`wl_camera.h` 仅保留给 Z30 专用调试 Mod）。
 2. **所有共享资源/固件资产均通过 `wl_lookup_symbol(api, "...")` 或 `CORE_API` 获取**，不在 Mod 中包含静态 `EDITS`。
+3. 参考实现：`mods/heavy_example/heavy_example.c`（租约存放 SD 权重、tick 中阻塞加载、JPEG 总线上推理、`wl.draw` 绘制结果框），不含任何机身地址。
 
 ---
 
@@ -198,8 +220,9 @@ Z30、Zfc、Z50 同属 **EXPEED 6（双核 ARM Cortex-A7，Thumb-2 + ARM 混合�
 | **`tick_bus`** | `0x1021C360`（复用 `IMU_SITE`） | 接管 50 ms 周期回调，分发 `register_tick()` |
 | **`overlay_bus`** | `0x103BC4D0`（OSD 图像渲染调用点） | 在 liveview OSD 绘制后分发 `register_overlay()` |
 | **`WL.CFG` 存储** | `CACHE_CLEAN_INVALIDATE` (`0x10204B7C`) + 文件 I/O | 统一 24 字节键值配置读写 |
-| **`jpeg_pre_bus`（Phase 3）** | `0x10096EE6` | 拍照 JPEG 编码前 YUV/RGB 像素管线 |
-| **`pool_lease`（Phase 3）** | `0x100CC512` / `0x100CC710` | 845 MiB 图像池借用与模式切换回收 |
+| **`jpeg_pre_bus`（Phase 3）** | `0x10096EE6`（gate）+ 5 个调用点 `0x100A6198` 等；`CACHE_CLEAN` `0x10204B0C` | 拍照 JPEG 编码前 NV16/NV12 像素管线 |
+| **`pool_lease`（Phase 3）** | `0x100CC4F2/512/588/63C`（池查询/分配/释放/可用）；gate `0x100CC6F6`、`0x100CC710` | 图像池借用与模式切换回收 |
+| **服务（Phase 3）** | `MS_CLOCK`、`UI_SERVICE_PHASE`、`VIEW_KIND`、OSD target/busy、OpenVG `RECT`/`IMAGE`/`vgGeti/Seti` | `wl.camera` / `wl.draw` |
 
 ### 5.3 推荐的多机型仓库结构
 当同时维护 Z30 / Zfc / Z50 时，建议采用「**单内核 + 多 BSP + 共享 SDK/Mods**」结构：

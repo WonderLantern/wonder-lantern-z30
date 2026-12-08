@@ -257,6 +257,22 @@ def build_core(address, table, get, state_offset, grain=None, lut=None, pre_hook
     return assemble(_gate(get, state_offset, grain, lut, pre_hooks) + _draw(table), address, 2048)
 
 
+def _bus_hook(get, state_offset):
+    """stamp_hook(r0=args, r1=capture context, r2=site): the gate's checks as a Core bus client."""
+    return (
+        f'push {{r4-r6,lr}};mov r5,r0;mov r4,r1;{n(get)}cmp r0,#0;beq hook_out;'
+        + c('r1', state_offset)
+        + f'ldr r2,[r0,r1];adds r1,#{COLOR_FIELD};ldr r3,[r0,r1];subs r1,r2,#1;cmp r1,#{len(host.FORMATS) - 1};'
+        f'bhi hook_out;ldr r1,[r5];cmp r1,#0;beq hook_out;'
+        f'ldr.w r0,[r4,#{INFO_FIELD}];cmp r0,#0;beq hook_out;bl stamp_draw;'
+        f'hook_out:pop {{r4-r6,pc}};')
+
+
+def build_bus_core(address, table, get, state_offset):
+    """Core-bus hook plus drawing routines, assembled as one unit at address."""
+    return assemble(_bus_hook(get, state_offset) + _draw(table), address, 2048)
+
+
 def add(plan):
     for site in CALL_SITES:
         if plan.image.read(site, 4) != _thumb_bl(site, ENCODE_GATEWAY):
@@ -270,12 +286,20 @@ def add(plan):
     plut = plan.features.get('photo_lut')
     plut_hook = int(plut['hook'], 16) if plut and 'gate_entry' not in plut else None
     pre_hooks = tuple(getattr(plan, 'jpeg_encode_hooks', ()))
-    code = build_core(entry, table, get, control['state_offset'], grain_hook, plut_hook, pre_hooks)
-    plan.alloc(code)
-    address, expected, name = GATE
-    plan.edit(address, jump(address, entry, len(expected)), name, expected)
+    from ..card.core_api import owns_gates
+    if owns_gates(plan):
+        code = build_bus_core(entry, table, get, control['state_offset'])
+        plan.alloc(code)
+        gate = dict(gate='Core pre-JPEG bus (priority 50)', hook=hex(entry | 1))
+        grain_hook = plut_hook = None
+    else:
+        code = build_core(entry, table, get, control['state_offset'], grain_hook, plut_hook, pre_hooks)
+        plan.alloc(code)
+        address, expected, name = GATE
+        plan.edit(address, jump(address, entry, len(expected)), name, expected)
+        gate = dict(gate=hex(address), gate_entry=hex(entry | 1), resume=hex(RESUME | 1))
     plan.features['date_stamp'] = dict(
-        gate=hex(address), gate_entry=hex(entry | 1), resume=hex(RESUME | 1), code_bytes=len(code),
+        **gate, code_bytes=len(code),
         font_table=hex(table), call_sites=[hex(site) for site in CALL_SITES],
         film_grain_first=bool(grain_hook), photo_lut_first=bool(plut_hook),
         date_source=f'capture info +{DATE_OFFSET:#x}, validated before drawing',

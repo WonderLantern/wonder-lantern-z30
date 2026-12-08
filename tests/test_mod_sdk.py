@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 try:
     from unicorn import Uc, UC_HOOK_CODE  # noqa: F401
     from unicorn.arm_const import (
-        UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP,
+        UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP,
     )
     import keystone  # noqa: F401
 except ImportError:
@@ -20,6 +20,13 @@ except ImportError:
 from z30_extensions import card
 from z30_extensions.features.card import core_api, debug_ptp, loader as cl
 import build_mod
+
+
+def build_mod_fnv(name):
+    h = 0x811C9DC5
+    for ch in name.encode():
+        h = ((h ^ ch) * 0x01000193) & 0xFFFFFFFF
+    return h
 
 SOURCE = ROOT / 'Z_30_0120.bin'
 
@@ -339,7 +346,7 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(mod_count2, 0)
         self.assertTrue(status2 & core_api.STATUS_CRASH_SKIP)
         self.assertTrue(status2 & core_api.STATUS_SEALED)
-        self.assertEqual(flags2 & ~0xF, 0)  # core_flags carries capabilities only
+        self.assertFalse(flags2 & (1 << 4))  # core_flags carries capabilities only (bit 4 retired)
 
     def test_phase2_five_atomic_mods_and_ptp_mod_file_op(self):
         from tests.test_card_loader import Camera, STACK
@@ -477,10 +484,10 @@ class ModSdkEndToEndTests(unittest.TestCase):
             return 0;
         }
         """
-        # Requires a Core API version this SDK does not know: rejected without touching anything.
+        # Requires a Core API version newer than this Core: rejected without touching anything.
         v2_src = r"""
         #include "wl_sdk.h"
-        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 2);
+        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 3);
         int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100044u = 1u; return 1; }
         """
         caps_patch, caps_blob, caps_report = self._compile_src(caps_src, 'caps')
@@ -610,6 +617,280 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertIn('A:\\Z30\\MODS\\.BOOTING', cam2.files)
         self.assertTrue(cam2.tick())
         self.assertNotIn('A:\\Z30\\MODS\\.BOOTING', cam2.files)
+
+    # ---- Phase 3: Core API v2 -------------------------------------------------------
+
+    @staticmethod
+    def _stub(cam, address, fn):
+        cam.services[address] = fn
+        cam.uc.hook_add(UC_HOOK_CODE, cam._service, begin=address, end=address)
+
+    @staticmethod
+    def _call(cam, address, *args, count=2_000_000):
+        from tests.test_card_loader import STACK
+        sentinel = 0x10020000
+        regs = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
+        for reg, value in zip(regs, args):
+            cam.uc.reg_write(reg, value)
+        sp = STACK - 16    # AAPCS: arguments past r3 on the stack
+        cam.uc.mem_write(sp, struct.pack(f'<{len(args[4:])}I', *args[4:]) if args[4:] else b'')
+        cam.uc.reg_write(UC_ARM_REG_SP, sp)
+        cam.uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        cam.uc.emu_start(address | 1, sentinel, count=count)
+        return cam.r(UC_ARM_REG_R0)
+
+    def _boot_v2(self, preset, files, ready_banner=False):
+        from tests.test_card_loader import Camera
+        core_patch, core_report = card.build_card(
+            self.stock, preset, self.resident, ready_banner=ready_banner, universal=True, core_api=True)
+        rep = core_report['features']['core_api']
+        files = dict(files, **{'A:\\Z30\\WL.PATCH': card.pack(core_patch)})
+        cam = Camera(self.resident.image, self.functions, files)
+        self._attach_fs_ops(cam)
+        cache_calls = []
+        for addr in (core_api.CACHE_CLEAN, core_api.CACHE_CLEAN_INVALIDATE):
+            self._stub(cam, addr, lambda addr=addr: cache_calls.append(
+                (addr, cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1))) or 0)
+        for _ in range(cl.START):
+            self.assertTrue(cam.tick())
+        wl_base = cam.cell() & 0xFFFF0000
+        self.assertNotEqual(wl_base, 0)
+        at = lambda value: wl_base + (int(value, 16) & ~1) - card.CHECK_BASES[-1]
+        return cam, rep, at, cache_calls
+
+    def test_v2_jpeg_bus_orders_mods_around_builtins_and_owns_the_gate(self):
+        from z30_extensions.features.photo import date_stamp
+        mod_src = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.jpeg%(TAG)s", .min_core_api = 2, .required_caps = WL_CORE_FLAG_JPEG_PRE);
+        #define LOG ((volatile uint32_t *)0xC5100100u)
+        static void on_jpeg(const wl_jpeg_frame_t *f, void *ctx) {
+            uint32_t i = LOG[0];
+            LOG[1 + i * 4] = (uint32_t)ctx;
+            LOG[2 + i * 4] = f->format | (f->site << 8) | (f->width << 16);
+            LOG[3 + i * 4] = f->y[0] | ((uint32_t)f->c[0] << 8) | (f->height << 16);
+            LOG[4 + i * 4] = f->y_stride | (f->c_stride << 16);
+            f->y[0] = (uint8_t)(f->y[0] + %(ADD)s);
+            LOG[0] = i + 1u;
+        }
+        int wl_mod_init(const wl_core_api_t *api) {
+            return wl_register_jpeg_pre(api, %(PRIO)su, on_jpeg, (void *)%(CTX)su);
+        }
+        """
+        blobs = {}
+        for tag, prio, ctx, add in (('A', 60, 0xA, 1), ('B', 5, 0xB, 0x10)):
+            _, blobs[tag], _ = self._compile_src(mod_src % dict(TAG=tag, PRIO=prio, CTX=ctx, ADD=add), f'jpeg{tag}')
+        files = {
+            'A:\\Z30\\MODS\\MODS.LST': b'JPEGA.PAT\nJPEGB.PAT\n',
+            'A:\\Z30\\MODS\\JPEGA.PAT': blobs['A'],
+            'A:\\Z30\\MODS\\JPEGB.PAT': blobs['B'],
+        }
+        cam, rep, at, cache_calls = self._boot_v2('film-grain', files)
+        api_ptr = self._api_ptr(cam)
+        words = struct.unpack('<18I', cam.read_mem(api_ptr, 72))
+        self.assertEqual(words[1:3], (2, 72))
+        self.assertEqual(words[9], 2)
+        self.assertTrue(words[10] & core_api.FLAG_JPEG_PRE)
+
+        # Built-in film grain is a static client at priority 40 between the two mods (5 and 60).
+        self.assertEqual([b['feature'] for b in rep['jpeg_builtins']], ['film_grain'])
+        live = at(rep['jpeg_state'])
+        count = struct.unpack('<I', cam.read_mem(live, 4))[0]
+        entries = [struct.unpack_from('<4I', cam.read_mem(live + 4 + 16 * i, 16)) for i in range(count)]
+        self.assertEqual([(e[0], e[3]) for e in entries], [(5, 1), (40, 0), (60, 1)])
+
+        # Core owns the stock gateway: its entry jumps to Core's jpeg_gate.
+        gate = cam.read_mem(date_stamp.ENCODE_GATEWAY + card.DRAM_ALIAS, 10)   # 2 mod 4: ldr.w pc,[pc,#4]; nop
+        self.assertEqual(struct.unpack('<I', gate[6:10])[0], at(rep['functions']['jpeg_gate']) | 1)
+
+        # Frame: NV12 64x8, planes in RAM; args -> descriptor pointer.
+        desc, args, ybuf, cbuf = 0xC5200000, 0xC5200100, 0xC5210000, 0xC5220000
+        d = bytearray(0x20)
+        d[0] = 2
+        struct.pack_into('<HH', d, 2, 64, 64)
+        struct.pack_into('<HH', d, 0xA, 64, 8)
+        struct.pack_into('<II', d, 0x14, ybuf, cbuf)
+        cam.uc.mem_write(desc, bytes(d))
+        cam.uc.mem_write(args, struct.pack('<I', desc))
+        cam.uc.mem_write(ybuf, bytes([0x40]) * 64 * 8)
+        cam.uc.mem_write(cbuf, bytes([0x80]) * 64 * 4)
+        builtin_calls = []
+        grain_hook = at(rep['jpeg_builtins'][0]['hook'])
+        self._stub(cam, grain_hook, lambda: builtin_calls.append(
+            (cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1), cam.r(UC_ARM_REG_R2),
+             struct.unpack('<I', cam.read_mem(0xC5100100, 4))[0])) or 0)
+
+        capture, site = 0xC5300000, date_stamp.CALL_SITES[0] + 5
+        self._call(cam, at(rep['runtime']['functions']['core_jpeg_dispatch']), args, capture, site)
+
+        log = struct.unpack('<9I', cam.read_mem(0xC5100100, 36))
+        self.assertEqual(log[0], 2)
+        # B (prio 5) first: sees the stock pixel; A (prio 60) last: sees B's +0x10.
+        self.assertEqual(log[1], 0xB)
+        self.assertEqual(log[2], 2 | (0 << 8) | (64 << 16))
+        self.assertEqual(log[3], 0x40 | (0x80 << 8) | (8 << 16))
+        self.assertEqual(log[4], 64 | (64 << 16))
+        self.assertEqual(log[5], 0xA)
+        self.assertEqual(log[7] & 0xFF, 0x50)
+        self.assertEqual(cam.read_mem(ybuf, 1)[0], 0x51)
+        # The raw built-in ran between them with the gate's (args, capture, site), after B only.
+        self.assertEqual(builtin_calls, [(args, capture, site, 1)])
+        # Cache: per row clean+invalidate before and clean after each mod (8 luma + 4 chroma rows).
+        self.assertEqual(len(cache_calls), 2 * 2 * 12)
+        self.assertEqual(cache_calls[0], (core_api.CACHE_CLEAN_INVALIDATE, ybuf, 64))
+        self.assertEqual(cache_calls[12], (core_api.CACHE_CLEAN, ybuf, 64))
+
+    def test_v2_leases_services_and_rollback(self):
+        lease_src = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.lease", .min_core_api = 2,
+                    .required_caps = WL_CORE_FLAG_LEASE | WL_CORE_FLAG_SERVICES);
+        #define OUT ((volatile uint32_t *)0xC5100200u)
+        static uint8_t g_buf[64];
+        static void lost(wl_lease_t *l, void *ctx) { OUT[6] = OUT[6] + (uint32_t)ctx; (void)l; }
+        int wl_mod_init(const wl_core_api_t *api) {
+            const wl_camera_ops_t *cam = wl_get_service(api, WL_SERVICE_CAMERA, 1u);
+            const wl_file_ops_t *file = wl_get_service(api, WL_SERVICE_FILE, 1u);
+            if (!cam || !file || wl_get_service(api, WL_SERVICE_DRAW, 1u) || wl_get_service(api, WL_SERVICE_CAMERA, 9u)) return 0;
+            OUT[0] = cam->ms();
+            uint32_t got = 0;
+            OUT[1] = (uint32_t)file->read("A:\\Z30\\MODS\\W.BIN", g_buf, sizeof(g_buf), &got);
+            OUT[2] = got | ((uint32_t)g_buf[0] << 16) | ((uint32_t)g_buf[got - 1] << 24);
+            wl_lease_t *l = wl_lease_create(api, 1000u, lost, (void *)7u);
+            if (!l) return 0;
+            OUT[3] = (uint32_t)l;
+            OUT[4] = (uint32_t)api->lease_acquire(l);
+            OUT[5] = l->generation | (l->bytes << 8);
+            OUT[7] = (uint32_t)api->lease_acquire(l);   /* busy: second acquire fails */
+            api->lease_release(l);
+            return 1;
+        }
+        """
+        fail_src = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.leasefail", .min_core_api = 2);
+        static void on_jpeg(const wl_jpeg_frame_t *f, void *ctx) { (void)f; (void)ctx; }
+        int wl_mod_init(const wl_core_api_t *api) {
+            wl_lease_t *l = wl_lease_create(api, 4096u, 0, 0);
+            *(volatile uint32_t *)0xC5100240u = (uint32_t)l;
+            *(volatile uint32_t *)0xC5100244u = (uint32_t)api->lease_acquire(l);
+            api->lease_release(l);
+            wl_register_jpeg_pre(api, 1u, on_jpeg, 0);
+            return 0;
+        }
+        """
+        _, lease_blob, _ = self._compile_src(lease_src, 'lease')
+        _, fail_blob, _ = self._compile_src(fail_src, 'leasefail')
+        weights = bytes(range(1, 41))
+        files = {
+            'A:\\Z30\\MODS\\MODS.LST': b'LEASE.PAT\nFAIL.PAT\n',
+            'A:\\Z30\\MODS\\LEASE.PAT': lease_blob,
+            'A:\\Z30\\MODS\\FAIL.PAT': fail_blob,
+            'A:\\Z30\\MODS\\W.BIN': weights,
+        }
+        # Pre-boot stubs for the stock image-pool manager: pool 3 active, others inactive.
+        from tests.test_card_loader import Camera
+        pool = dict(allocs=[], frees=[], next=0x8A700000)
+
+        def install_pool(cam):
+            wrapper_area = 0xC5400000
+
+            def inactive():
+                return 0 if cam.r(UC_ARM_REG_R0) == 3 else 1
+
+            def alloc():
+                owner, idx, size = cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1), cam.r(UC_ARM_REG_R2)
+                w = wrapper_area + 32 * len(pool['allocs'])
+                base = pool['next']
+                pool['next'] += 0x100000
+                cam.uc.mem_write(w, struct.pack('<4I', 0, w + 8, base, size))
+                pool['allocs'].append((owner, idx, size, w, base))
+                return w
+
+            def free():
+                pool['frees'].append((cam.r(UC_ARM_REG_R0), cam.r(UC_ARM_REG_R1)))
+                return 0
+
+            for addr, fn in ((core_api.POOL_INACTIVE, inactive), (core_api.POOL_AVAIL, lambda: 1),
+                             (core_api.POOL_ALLOC, alloc), (core_api.POOL_FREE, free)):
+                self._stub(cam, addr, fn)
+
+        orig_init = Camera.__init__
+
+        def patched_init(cam_self, *a, **k):
+            orig_init(cam_self, *a, **k)
+            install_pool(cam_self)
+            cam_self.uc.mem_write(0xC18EB098, struct.pack('<I', 123456))
+        Camera.__init__ = patched_init
+        try:
+            cam, rep, at, _ = self._boot_v2('bitrate-slowmo-uncap', files)
+        finally:
+            Camera.__init__ = orig_init
+
+        out = struct.unpack('<8I', cam.read_mem(0xC5100200, 32))
+        self.assertEqual(out[0], 123456)                                  # wl.camera ms()
+        self.assertEqual(out[1], 1)                                       # wl.file read ok
+        self.assertEqual(out[2], 40 | (1 << 16) | (40 << 24))             # 40 bytes, first 1, last 40
+        lease = out[3]
+        self.assertEqual(out[4], 0x8A700000)                              # acquired base (pool 3)
+        self.assertEqual(out[5], 1 | (1024 << 8))                         # generation 1, 64-byte rounded
+        self.assertEqual(out[7], 0)                                       # busy lock
+        self.assertEqual(pool['allocs'][0][:3], (0, 3, 1024))
+
+        # FAIL.PAT: its lease and its JPEG registration were rolled back (memory returned, record gone).
+        fail_lease, fail_base = struct.unpack('<2I', cam.read_mem(0xC5100240, 8))
+        self.assertEqual(fail_base, 0x8A800000)
+        self.assertIn((pool['allocs'][1][3], 3), pool['frees'])
+        self.assertEqual(struct.unpack('<I', cam.read_mem(at(rep['jpeg_state']), 4))[0], 0)
+        fns = rep['runtime']['functions']
+        self.assertEqual(self._call(cam, at(fns['core_lease_acquire']), fail_lease), 0)
+
+        # Stock pool teardown of pool 3 reclaims the idle lease and tells its owner.
+        frees = len(pool['frees'])
+        self._call(cam, at(fns['core_pool_event']), 3)
+        self.assertEqual(len(pool['frees']), frees + 1)
+        base, _, generation = struct.unpack('<3I', cam.read_mem(lease, 12))
+        self.assertEqual((base, generation), (0, 1))
+        self.assertEqual(struct.unpack('<I', cam.read_mem(0xC5100218, 4))[0], 7)   # on_release(ctx=7)
+        # The next acquire allocates again: new generation, new memory.
+        self.assertEqual(self._call(cam, at(fns['core_lease_acquire']), lease), 0x8A900000)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(lease + 8, 4))[0], 2)
+        # A teardown while the lease is locked leaves it alone; lease_free after release returns it.
+        self._call(cam, at(fns['core_pool_event']), 3)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(lease, 4))[0], 0x8A900000)
+        self._call(cam, at(fns['core_lease_release']), lease)
+        self.assertEqual(self._call(cam, at(fns['core_lease_free']), lease), 1)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(lease, 4))[0], 0)
+
+        # Registration after seal: leases too.
+        self.assertEqual(self._call(cam, at(fns['core_lease_create']), 64, 0, 0), 0)
+
+    def test_v2_heavy_example_and_draw_service(self):
+        _, heavy_blob, heavy_report = build_mod.compile_mod([ROOT / 'mods' / 'heavy_example' / 'heavy_example.c'])
+        self.assertEqual(heavy_report['min_core_api'], 2)
+        files = {
+            'A:\\Z30\\MODS\\MODS.LST': b'HEAVY.PAT\n',
+            'A:\\Z30\\MODS\\HEAVY.PAT': heavy_blob,
+        }
+        cam, rep, at, _ = self._boot_v2('bitrate-slowmo-uncap', files, ready_banner=True)
+        self.assertIn('wl.draw', rep['runtime']['services'])
+        api_ptr = self._api_ptr(cam)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(api_ptr + 0x24, 4))[0], 1)
+        # Tick + JPEG + overlay registrations of the example are live.
+        self.assertEqual(struct.unpack('<I', cam.read_mem(at(rep['jpeg_state']), 4))[0], 1)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(at(rep['overlay_state']), 4))[0], 1)
+
+        # wl.draw fill_rect maps y-down to the stock y-up RECT record.
+        rects = []
+        from z30_extensions.features.card import ready_banner
+        self._stub(cam, ready_banner.RECT, lambda: rects.append(
+            struct.unpack('<7i', cam.read_mem(cam.r(UC_ARM_REG_R0), 28))) or 0)
+        draw = self._call(cam, at(rep['runtime']['functions']['core_get_service']),
+                          build_mod_fnv('wl.draw'), 1)
+        self.assertNotEqual(draw, 0)
+        fill_rect = struct.unpack('<I', cam.read_mem(draw + 8, 4))[0]
+        self._call(cam, fill_rect, 10, 20, 30, 40, 0xFF00FF00)
+        self.assertEqual(rects[-1], (10, 480 - 20 - 40, 30, 40, -0xFF0100, 0, 0))
 
 
 if __name__ == '__main__':

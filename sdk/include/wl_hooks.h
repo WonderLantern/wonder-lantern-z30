@@ -64,4 +64,28 @@ static inline int wl_ptp_register(const wl_core_api_t *api, uint32_t opcode, wl_
     return api->ptp_register(opcode, fn, ctx);
 }
 
+/* ---- v2 helpers: all return 0 / NULL on a Core without the feature ---- */
+
+static inline int wl_register_jpeg_pre(const wl_core_api_t *api, uint32_t priority, wl_jpeg_pre_fn_t fn, void *ctx) {
+    if (!WL_API_HAS(api, register_jpeg_pre) || !api->register_jpeg_pre) {
+        return 0;
+    }
+    return api->register_jpeg_pre(priority, fn, ctx);
+}
+
+static inline const void *wl_get_service(const wl_core_api_t *api, const char *name, uint32_t min_version) {
+    if (!WL_API_HAS(api, get_service) || !api->get_service) {
+        return NULL;
+    }
+    return api->get_service(wl_fnv1a_32(name), min_version);
+}
+
+static inline wl_lease_t *wl_lease_create(const wl_core_api_t *api, uint32_t bytes,
+                                          wl_lease_release_fn_t on_release, void *ctx) {
+    if (!WL_API_HAS(api, lease_create) || !api->lease_create) {
+        return NULL;
+    }
+    return api->lease_create(bytes, on_release, ctx);
+}
+
 #endif /* WL_HOOKS_H */

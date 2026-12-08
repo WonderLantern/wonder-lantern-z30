@@ -1426,6 +1426,23 @@ def _teardown_gate_asm(get, state_offset, release_fn):
     )
 
 
+def _pool_listener_asm(get, state_offset, release_fn):
+    """Core pool listener(r0=pool_idx): the teardown gate's release logic without the stock prologue."""
+    return (
+        'push {r4,lr};mov r4,r0;'
+        f'{n(get)}cmp r0,#0;beq pl_out;'
+        f'{c("r1", state_offset)}add r1,r0,r1;'
+        f'ldr r2,[r1,#{ST_WRAPPER}];cmp r2,#0;beq pl_out;'
+        f'ldr r2,[r1,#{ST_POOL_IDX}];cmp r2,r4;bne pl_out;'
+        f'add r2,r1,#{ST_BUSY};ldrex r3,[r2];cmp r3,#0;bne pl_clrex;'
+        'movs r0,#1;strex r3,r0,[r2];cmp r3,#0;bne pl_out;dmb sy;'
+        f'push {{r1,r2}};mov r0,r1;{n(release_fn)}pop {{r1,r2}};'
+        'dmb sy;movs r0,#0;str r0,[r2];b pl_out;'
+        'pl_clrex:clrex;'
+        'pl_out:pop {r4,pc};'
+    )
+
+
 def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick_fn=None, popup_tick=None):
     """Hook at 0x100C93B6(r0=mipu_handle, r1=param_struct, r2, r3) for 60fps MIPU Live View LUT preview.
 
@@ -1840,18 +1857,29 @@ def add(plan, downstream=False):
     # Register flicker-free OpenVG HUD draw callback for ready_banner's 0x103BC4D0 hook.
     plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [tick_addr]
 
-    # Install automatic release gate at 0x100CC6F6 (is_pool_empty) and 0x100CC710 (teardown).
-    emp_addr = plan.address
-    emp_code = assemble(_is_empty_gate_asm(get, control['state_offset'], release_addr), emp_addr, TEARDOWN_GATE_BYTES)
-    plan.alloc(emp_code)
-    plan.edit(POOL_IS_EMPTY, jump(POOL_IS_EMPTY, emp_addr, len(POOL_IS_EMPTY_EXPECTED)),
-              'Photo LUT: release 64 MiB pool lease when stock checks pool emptiness', POOL_IS_EMPTY_EXPECTED)
+    from ..card import core_api
+    core_owned = core_api.owns_gates(plan)
+    if core_owned:
+        # Core owns 0x100CC6F6 / 0x100CC710 and the 0x10096EE6 gate: release as a Core pool listener.
+        td_addr = plan.address
+        plan.alloc(assemble(_pool_listener_asm(get, control['state_offset'], release_addr), td_addr,
+                            TEARDOWN_GATE_BYTES))
+        core_api.add_pool_listener(plan, td_addr)
+    else:
+        # Install automatic release gate at 0x100CC6F6 (is_pool_empty) and 0x100CC710 (teardown).
+        emp_addr = plan.address
+        emp_code = assemble(_is_empty_gate_asm(get, control['state_offset'], release_addr), emp_addr,
+                            TEARDOWN_GATE_BYTES)
+        plan.alloc(emp_code)
+        plan.edit(POOL_IS_EMPTY, jump(POOL_IS_EMPTY, emp_addr, len(POOL_IS_EMPTY_EXPECTED)),
+                  'Photo LUT: release 64 MiB pool lease when stock checks pool emptiness', POOL_IS_EMPTY_EXPECTED)
 
-    td_addr = plan.address
-    td_code = assemble(_teardown_gate_asm(get, control['state_offset'], release_addr), td_addr, TEARDOWN_GATE_BYTES)
-    plan.alloc(td_code)
-    plan.edit(POOL_TEARDOWN, jump(POOL_TEARDOWN, td_addr, len(POOL_TEARDOWN_EXPECTED)),
-              'Photo LUT: release 64 MiB pool lease before mode-switch teardown', POOL_TEARDOWN_EXPECTED)
+        td_addr = plan.address
+        td_code = assemble(_teardown_gate_asm(get, control['state_offset'], release_addr), td_addr,
+                           TEARDOWN_GATE_BYTES)
+        plan.alloc(td_code)
+        plan.edit(POOL_TEARDOWN, jump(POOL_TEARDOWN, td_addr, len(POOL_TEARDOWN_EXPECTED)),
+                  'Photo LUT: release 64 MiB pool lease before mode-switch teardown', POOL_TEARDOWN_EXPECTED)
 
     info = dict(
         hook=hex(hook_addr | 1),
@@ -1868,7 +1896,7 @@ def add(plan, downstream=False):
         table_shifts=list(TABLE_SHIFTS),
         core_bytes=len(core_code),
         teardown_site=hex(POOL_TEARDOWN),
-        teardown_gate=hex(td_addr | 1),
+        teardown_gate=hex(td_addr | 1) + (' (Core pool listener)' if core_owned else ''),
         mipu_site=hex(MIPU_APPLY),
         mipu_gate=hex(mipu_addr | 1),
         mipu_buf=hex(mipu_buf),
@@ -1884,7 +1912,9 @@ def add(plan, downstream=False):
         camera_verified=False,
     )
     plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [hook_addr]
-    if not downstream:
+    if core_owned:
+        info['gate'] = 'Core pre-JPEG bus (priority 30)'
+    elif not downstream:
         gate_addr = plan.address
         gate_code = assemble(_gate_asm(plan.jpeg_encode_hooks), gate_addr, GATE_BYTES)
         plan.alloc(gate_code)

@@ -3,7 +3,11 @@
 
 #include <stdint.h>
 
-/* Verified Nikon Z30 C 1.20 runtime state addresses (read-only observation). */
+/*
+ * Verified Nikon Z30 C 1.20 runtime state addresses (read-only observation).
+ * Z30-only: portable mods use get_service("wl.camera") (Core API v2) instead, so the
+ * same .PAT runs on every body whose Core implements the service.
+ */
 #define Z30_ADDR_MS_CLOCK         0xC18EB098u /* u32: millisecond system tick */
 #define Z30_ADDR_TARGET           0xC1808758u /* u8:  active display target (2 = OSD) */
 #define Z30_ADDR_VIEW_KIND        0xC18292ACu /* u8:  0 = photo live view */

@@ -137,9 +137,11 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] Crash-Loop Guard 清除条件加入取景绘制轮数（无取景时 5 s 兜底）；`core_status` 从 `core_flags` 中拆出（`CRASH_SKIP`、`SEALED`）。
 
 ### Phase 3：图像管线总线 + 图像池租约共享 + 跨机身状态抽象
-- [ ] `CORE_API` v2 接入 `jpeg_pre_bus`（`0x10096EE6`）、带 `owner` 归属的 `pool_lease`（`0x100CC710`），并将 `wl_camera.h` 状态查询收进函数表（达成单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃）。
-- [ ] 将 `photo_lut`、`soft_focus`、`skin_soften`、`film_grain`、`date_stamp` 接入总线，支持独立 `.PAT` 组合且无冲突。
-- [ ] 为后续重型算法 Mod（如鸟眼识别模型推理）提供现成的图像池租约 + Overlay 绘制 + 独立 SD 权重加载范例。
+- [x] `CORE_API` v2（72 字节）：Core 独占 `0x10096EE6` 的 `jpeg_pre_bus`（规范化 `wl_jpeg_frame_t` + 逐行 Cache 维护）、独占 `0x100CC6F6/0x100CC710` 的带 `owner` 租约（`lease_create/acquire/release/free`，`generation` + 忙锁）、`get_service()` 命名服务（`wl.camera` / `wl.file` / `wl.draw`），取代 Mod 对 `wl_camera.h` 固定地址的依赖。
+- [x] `skin_soften`(10)、`soft_focus`(20)、`photo_lut`(30)、`film_grain`(40)、`date_stamp`(50) 在 `core_api` 构建中不再各自安装 gate，改为总线静态客户端；`photo_lut` 的 64 MiB 释放逻辑改为 Core 池监听者；外部 `.PAT` 可按优先级插入其间（`full` 预设三基址构建通过）。
+- [x] 新运行时部分用 C 实现（`features/card/core_rt/core_rt.c`，gcc 按尾部地址链接、三基址校验）；重型 Mod 范例 `mods/heavy_example/heavy_example.c`（租约存 SD 权重 + tick 加载 + JPEG 总线推理 + `wl.draw` 结果框）。
+- [ ] 真机验证：JPEG 总线顺序与像素/Cache、租约在模式切换时的回收、`wl.file` 读入图像池内存、`wl.draw` 坐标与颜色字节序（目前仅 Unicorn 覆盖）。
+- [ ] 后续：把已有 C payload 的 `film_grain` / `soft_focus` / `skin_soften` 做成可选独立 `.PAT`（需 Phase 4 的声明式菜单承载其设置）。
 
 ### Phase 4：声明式菜单注册 + 相机内 Mod 管理页
 - [ ] 扩展 `menu/framework.py` 支持**声明式 UI 控件模型**（`PAGE` / `ACTION` / `SWITCH` / `CHOICE`），由 Core 统一管理菜单槽位与事件路由，Mod 不直接向原厂触控/菜单对象注册裸指针。

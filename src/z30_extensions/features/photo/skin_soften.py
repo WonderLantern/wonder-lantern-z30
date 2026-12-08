@@ -148,7 +148,10 @@ def add(plan, downstream=False, shared_detect=False):
         native_parity='tools/verify_skin_soften.py',
         camera_verified=False,
     )
-    if downstream:
+    from ..card.core_api import owns_gates
+    if owns_gates(plan):
+        report['gate'] = 'Core pre-JPEG bus (priority 10)'
+    elif downstream:
         report['gate'] = 'shared with downstream pre-JPEG features (skin-soften first)'
     else:
         entry = plan.alloc(bytes(GATE_BYTES))
