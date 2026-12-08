@@ -89,9 +89,10 @@ typedef struct __attribute__((packed)) wl_mod_meta {
     uint16_t min_core_api;  // 最低要求的 wl_core_api_t.api_version
     uint8_t  priority;      // 0..255 (越小越先执行, 默认 50)
     uint8_t  flags;         // 保留, 0
+    uint32_t required_caps; // 依赖的 WL_CORE_FLAG_* 能力位 (缺任一位即拒载)
     char     mod_id[24];    // ASCII 唯一标识, 如 "wl.demo"
     char     name[32];      // UTF-8 显示名称
-    char     author[28];    // UTF-8 作者
+    char     author[24];    // UTF-8 作者
 } wl_mod_meta_t;
 ```
 
@@ -137,8 +138,10 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 | `+0x1C` | `register_overlay` | `int (*)(uint32_t priority, wl_overlay_fn_t fn, void *ctx)` — 取景绘制总线（按优先级升序，最多 16 槽） |
 | `+0x20` | `ptp_register` | 预留（Phase 2 接入 `debug_ptp + 0x60`） |
 | `+0x24` | `mod_count` | 已成功加载的 Mod 计数 |
-| `+0x28` | `core_flags` | 能力位图：`bit0=CFG`, `bit1=TICK_BUS`, `bit2=OVERLAY`, `bit3=PTP_EXT` |
-| `+0x2C` | `reserved` | `0` |
+| `+0x28` | `core_flags` | 能力位图（只表示能力）：`bit0=CFG`, `bit1=TICK_BUS`, `bit2=OVERLAY`, `bit3=PTP_EXT`；`bit4` 曾为 Phase 2 的 `CRASH_SKIP`，已移出 |
+| `+0x2C` | `core_status` | 运行状态（v1.1，原 `reserved`）：`bit0=CRASH_SKIP`（本次开机因 `.BOOTING` 跳过 `MODS/`），`bit1=SEALED`（注册已关闭、总线已发布） |
+
+**版本与大小校验规则（v1.1）**：Mod 按自己**要求的**版本校验表大小（`api->size >= wl_core_api_size_for(meta.min_core_api)`），而不是按编译所用 SDK 的 `sizeof(wl_core_api_t)`；访问比 `min_core_api` 新的字段前必须用 `WL_API_HAS(api, field)` 判断。这样用新 SDK 编译、只依赖 v1 的 Mod 仍可在 v1 Core 上加载。
 
 ### 3.3 迈向「单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃」的演进约束
 目前 Phase 1 已实现 **C 源码 100% 跨机型复用**。若要进一步实现**同一份 `.PAT` 二进制文件不经重编直接拷到 Z30 / Zfc / Z50 运行**，只需遵守两条规则：
@@ -162,6 +165,10 @@ typedef struct __attribute__((packed)) wl_mod_meta {
 2. `WL.PATCH` 的 `core_api_init()` 分配/复用 `debug_state`，写入 `api_table` 指针至 `+0x64`。
 3. `load_mods()` 打开 `MODS\MODS.LST`（纯 ASCII 文本，每行一个 `.PAT` 文件名，支持 `#` / `;` 注释与空行），逐行调用 `info->load_file()`。
 4. **故障隔离**：单个 `.PAT` 缺失、CRC 错误、ABI 版本不匹配或 `wl_mod_init()` 返回 `0`，只跳过该 Mod，不影响后续 Mod 与相机正常启动。
+5. **EDITS 撤销（v1.1）**：常驻 Loader 先写 `EDITS` 再调 `INIT`，因此 `tools/build_mod.py` 会把每条静态 Edit 的「写回原厂字节」记录追加到 TAIL 末尾，并填入 `wl_entry.c` 的 `wl_undo_desc_t`。`wl_entry` 在任何拒载（Core 版本/大小、`required_caps`）或 `wl_mod_init() != 1` 时调用 `info->apply_edits()` 撤销，原厂挂点不会残留指向未初始化 Mod 的跳转。
+6. **Owner 绑定与回滚（v1.1）**：Core 在每次 `load_file()` 前把当前注册表槽位（从 1 开始，0 = Core 自身）设为隐式 owner，`register_tick/overlay/ptp_register` 自动打上该 owner；`load_file()` 结果不为 `1` 时回滚该 owner 的全部注册。Mod 侧 ABI 不变。
+7. **暂存 + 封存（v1.1）**：注册只写入暂存表；`MODS.LST` 处理完后 `seal` 一次性把暂存表发布到分发器读取的活动表（先写表项、屏障后写计数），并关闭注册（之后注册一律返回 `0`），避免分发器在另一任务中读到正在移动或回滚的表项。
+8. **Mod 注册表（v1.1）**：每个 `MODS.LST` 条目一条 48 字节记录（`name[28]`、`load_file` 结果码、`diag[4]`），供诊断与 Phase 4 插件管理页使用（结果码：`1` 成功，`2` 文件不存在，`14` `INIT` 拒载/失败，其余同 `WL.LOG`）。
 
 ---
 
@@ -241,6 +248,8 @@ wonder-lantern/
 
 1. **自动防死机循环保护（Crash-Loop Guard）**
    - `core_api_init()` 在加载 `MODS.LST` 前写入临时启动标记（如 `Z30/MODS/.BOOTING`），所有 Mod 初始化完成并稳定运行数秒后自动清除；
+   - v1.1 清除条件：至少 `BOOT_CLEAR_TICKS`（40 × 50 ms）个 IMU 节拍，**且**（存在 overlay 总线时）已完成 `BOOT_CLEAR_OVERLAY_ROUNDS`（30）次取景绘制，从而覆盖「进入取景后才崩溃」的 Mod；若一直没有取景绘制（回放/菜单开机），在 `BOOT_CLEAR_MAX_TICKS`（100 ≈ 5 s）后清除；
+   - 残留标记会让之后每次开机都跳过 `MODS/`，直到删除 `Z30/MODS/.BOOTING`（读卡器，或 USB `0x9FFA` 删除 `.BOOTING`）；
    - 若上次开机因某个 Mod 异常死机或扣电池导致标记残留，下次开机自动跳过 `MODS/`，直接安全启动，减少手动放置 `WL.SKIP` 的频率。
 2. **能力位图预检（`required_caps`）与严格拒载原则**
    - Mod 在 `wl_mod_meta_t` 中声明依赖的 `core_flags` 能力位图（如 `WL_CORE_FLAG_OVERLAY`、`WL_CORE_FLAG_CFG`、`JPEG_PRE` 等）；

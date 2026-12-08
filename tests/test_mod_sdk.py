@@ -335,9 +335,11 @@ class ModSdkEndToEndTests(unittest.TestCase):
             self.assertTrue(cam2.tick())
         dbg_state2 = struct.unpack('<I', cam2.read_mem(debug_ptp.DEBUG_STATE_CELL, 4))[0]
         api_ptr2 = struct.unpack('<I', cam2.read_mem(dbg_state2 + 0x64, 4))[0]
-        mod_count2, flags2 = struct.unpack('<2I', cam2.read_mem(api_ptr2 + 0x24, 8))
+        mod_count2, flags2, status2 = struct.unpack('<3I', cam2.read_mem(api_ptr2 + 0x24, 12))
         self.assertEqual(mod_count2, 0)
-        self.assertTrue(flags2 & core_api.FLAG_CRASH_SKIP)
+        self.assertTrue(status2 & core_api.STATUS_CRASH_SKIP)
+        self.assertTrue(status2 & core_api.STATUS_SEALED)
+        self.assertEqual(flags2 & ~0xF, 0)  # core_flags carries capabilities only
 
     def test_phase2_five_atomic_mods_and_ptp_mod_file_op(self):
         from tests.test_card_loader import Camera, STACK
@@ -429,6 +431,185 @@ class ModSdkEndToEndTests(unittest.TestCase):
         cam.uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
         cam.uc.emu_start(handler_fn, sentinel, count=100_000)
         self.assertEqual(responses[-1], debug_ptp.INVALID_PARAMETER)
+
+    # ---- v1.1 hardening -------------------------------------------------------------
+
+    @staticmethod
+    def _api_ptr(cam):
+        dbg_state = struct.unpack('<I', cam.read_mem(debug_ptp.DEBUG_STATE_CELL, 4))[0]
+        return struct.unpack('<I', cam.read_mem(dbg_state + 0x64, 4))[0]
+
+    @staticmethod
+    def _compile_src(src, name):
+        with tempfile.TemporaryDirectory(prefix='wl_v11_') as tmp:
+            p = Path(tmp) / f'{name}.c'
+            p.write_text(src, encoding='utf-8')
+            return build_mod.compile_mod([p])
+
+    def test_v11_undo_owner_rollback_registry_and_seal(self):
+        from tests.test_card_loader import Camera, STACK
+
+        m900_site = 0x100F303C
+        edit_common = r"""
+        #include "wl_sdk.h"
+        __attribute__((naked, used)) static void hook(void) {
+            __asm__ volatile(".byte 0x38, 0xb5, 0x0c, 0x46, 0x00, 0x21, 0x21, 0x60\n\t"
+                             "ldr r3, =0x100F3045\n\tbx r3\n\t");
+        }
+        WL_MOD_EDIT_JUMP(h, 0x100F303Cu, 8u, hook, 0x38, 0xb5, 0x0c, 0x46, 0x00, 0x21, 0x21, 0x60);
+        """
+        # Rejected in wl_entry (OVERLAY missing in this build) AFTER the Loader applied its edit.
+        caps_src = edit_common + r"""
+        WL_MOD_META(.mod_id = "wl.t.caps", .required_caps = WL_CORE_FLAG_OVERLAY);
+        int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100040u = 1u; return 1; }
+        """
+        # Registers on every bus, then fails: edit reverted, registrations rolled back.
+        fail_src = edit_common + r"""
+        WL_MOD_META(.mod_id = "wl.t.fail");
+        static void on_tick(void *ctx) { (void)ctx; *(volatile uint32_t *)0xC5100050u += 1u; }
+        static void on_ovl(void *ctx) { (void)ctx; *(volatile uint32_t *)0xC5100054u += 1u; }
+        static void *on_ptp(uint32_t op, void *ctx) { (void)op; (void)ctx; return 0; }
+        int wl_mod_init(const wl_core_api_t *api) {
+            int ok = wl_register_tick(api, 50u, on_tick, NULL);
+            ok &= wl_register_overlay(api, 5u, on_ovl, NULL);
+            ok &= wl_ptp_register(api, 0x9FE0u, on_ptp, NULL);
+            *(volatile uint32_t *)0xC5100058u = (uint32_t)ok;
+            return 0;
+        }
+        """
+        # Requires a Core API version this SDK does not know: rejected without touching anything.
+        v2_src = r"""
+        #include "wl_sdk.h"
+        WL_MOD_META(.mod_id = "wl.t.v2", .min_core_api = 2);
+        int wl_mod_init(const wl_core_api_t *api) { (void)api; *(volatile uint32_t *)0xC5100044u = 1u; return 1; }
+        """
+        caps_patch, caps_blob, caps_report = self._compile_src(caps_src, 'caps')
+        _, fail_blob, _ = self._compile_src(fail_src, 'fail')
+        _, v2_blob, _ = self._compile_src(v2_src, 'v2')
+        _, m900_blob, m900_report = build_mod.compile_mod([ROOT / 'mods' / 'm900' / 'm900.c'])
+        self.assertEqual(caps_report['undo_records'], 1)
+        self.assertEqual(m900_report['undo_records'], 1)
+
+        core_patch, core_report = card.build_card(
+            self.stock, 'bitrate-slowmo-uncap', self.resident,
+            ready_banner=False, universal=True, core_api=True,
+        )
+        rep = core_report['features']['core_api']
+        files = {
+            'A:\\Z30\\WL.PATCH': card.pack(core_patch),
+            'A:\\Z30\\MODS\\MODS.LST': b'CAPS.PAT\nFAIL.PAT\nNEEDV2.PAT\nMISSING.PAT\nMODA.PAT\nM900.PAT\n',
+            'A:\\Z30\\MODS\\CAPS.PAT': caps_blob,
+            'A:\\Z30\\MODS\\FAIL.PAT': fail_blob,
+            'A:\\Z30\\MODS\\NEEDV2.PAT': v2_blob,
+            'A:\\Z30\\MODS\\MODA.PAT': self.mod_a_blob,
+            'A:\\Z30\\MODS\\M900.PAT': m900_blob,
+        }
+        cam = Camera(self.resident.image, self.functions, files)
+        self._attach_fs_ops(cam)
+        for _ in range(cl.START):
+            self.assertTrue(cam.tick())
+
+        api_ptr = self._api_ptr(cam)
+        mod_count, _, status = struct.unpack('<3I', cam.read_mem(api_ptr + 0x24, 12))
+        self.assertEqual(mod_count, 2)                     # MODA + M900
+        self.assertTrue(status & core_api.STATUS_SEALED)
+        self.assertFalse(status & core_api.STATUS_CRASH_SKIP)
+
+        # wl_mod_init never ran for the rejected mods; FAIL's registrations had all succeeded.
+        self.assertEqual(struct.unpack('<I', cam.read_mem(0xC5100040, 4))[0], 0)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(0xC5100044, 4))[0], 0)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(0xC5100058, 4))[0], 1)
+
+        # CAPS and FAIL reverted their edit, so M900 (same site, same expected bytes) applied cleanly.
+        patched = cam.read_mem(m900_site + card.DRAM_ALIAS, 8)
+        self.assertNotEqual(patched, self.stock[m900_site - card.BASE:m900_site - card.BASE + 8])
+        m900_hook = struct.unpack('<I', patched[4:8])[0] & ~1
+        # The jump goes to M900's tail (registry diag[0] = tail base of slot 6).
+        wl_base = cam.cell() & 0xFFFF0000
+        at = lambda key: wl_base + int(rep[key], 16) - card.CHECK_BASES[-1]
+        registry = at('registry')
+        count = struct.unpack('<I', cam.read_mem(registry, 4))[0]
+        self.assertEqual(count, 6)
+        recs = []
+        for i in range(count):
+            raw = cam.read_mem(registry + 4 + i * core_api.MOD_REC_BYTES, core_api.MOD_REC_BYTES)
+            name = raw[:28].split(b'\0', 1)[0].decode()
+            result, d0, d1, d2, d3 = struct.unpack_from('<5I', raw, core_api.MOD_REC_RESULT)
+            recs.append((name, result, d0))
+        self.assertEqual([r[0] for r in recs], ['CAPS.PAT', 'FAIL.PAT', 'NEEDV2.PAT', 'MISSING.PAT', 'MODA.PAT', 'M900.PAT'])
+        self.assertEqual([r[1] for r in recs], [14, 14, 14, 2, 1, 1])
+        self.assertEqual(m900_hook & 0xFFFF0000, recs[5][2] & 0xFFFF0000)
+
+        # Live buses contain only surviving owners: MODA's tick/overlay and Core's own 0x9FFA.
+        self.assertEqual(struct.unpack('<I', cam.read_mem(at('tick_state'), 4))[0], 1)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(at('overlay_state'), 4))[0], 1)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(at('ptp_state'), 4))[0], 1)
+        self.assertEqual(struct.unpack('<I', cam.read_mem(at('ptp_state') + 4, 4))[0], core_api.OP_MOD_FILE)
+
+        cam.uc.mem_write(cl.IMU_SITE, cam.read_mem(cl.IMU_SITE + card.DRAM_ALIAS, len(cl.IMU_STOCK)))
+        for _ in range(3):
+            self.assertTrue(cam.tick())
+        self.assertEqual(struct.unpack('<I', cam.read_mem(0xC5100000, 4))[0], 3)   # MODA ticks
+        self.assertEqual(struct.unpack('<I', cam.read_mem(0xC5100050, 4))[0], 0)   # FAIL never ticks
+
+        # Registration after seal is refused.
+        register_tick = struct.unpack('<I', cam.read_mem(api_ptr + 0x18, 4))[0]
+        sentinel = 0x10020000
+        cam.uc.reg_write(UC_ARM_REG_SP, STACK)
+        cam.uc.reg_write(UC_ARM_REG_R0, 50)
+        cam.uc.reg_write(UC_ARM_REG_R1, sentinel | 1)
+        cam.uc.reg_write(UC_ARM_REG_R2, 0)
+        cam.uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        cam.uc.emu_start(register_tick, sentinel, count=10_000)
+        self.assertEqual(cam.r(UC_ARM_REG_R0), 0)
+
+    def test_v11_crash_guard_waits_for_overlay_passes(self):
+        from tests.test_card_loader import Camera, STACK
+
+        core_patch, core_report = card.build_card(
+            self.stock, 'bitrate-slowmo-uncap', self.resident,
+            ready_banner=True, universal=True, core_api=True,
+        )
+        rep = core_report['features']['core_api']
+        self.assertTrue(rep['flags'] & core_api.FLAG_OVERLAY)
+        files = {
+            'A:\\Z30\\WL.PATCH': card.pack(core_patch),
+            'A:\\Z30\\MODS\\MODS.LST': b'MODA.PAT\n',
+            'A:\\Z30\\MODS\\MODA.PAT': self.mod_a_blob,
+        }
+        cam = Camera(self.resident.image, self.functions, files)
+        self._attach_fs_ops(cam)
+        for _ in range(cl.START):
+            self.assertTrue(cam.tick())
+        self.assertIn('A:\\Z30\\MODS\\.BOOTING', cam.files)
+        cam.uc.mem_write(cl.IMU_SITE, cam.read_mem(cl.IMU_SITE + card.DRAM_ALIAS, len(cl.IMU_STOCK)))
+
+        # Minimum ticks alone are not enough while live view has not drawn yet.
+        for _ in range(core_api.BOOT_CLEAR_TICKS + 5):
+            self.assertTrue(cam.tick())
+        self.assertIn('A:\\Z30\\MODS\\.BOOTING', cam.files)
+
+        wl_base = cam.cell() & 0xFFFF0000
+        ovl = wl_base + (int(rep['functions']['overlay_dispatch'], 16) & ~1) - card.CHECK_BASES[-1]
+        sentinel = 0x10020000
+        for _ in range(core_api.BOOT_CLEAR_OVERLAY_ROUNDS):
+            cam.uc.reg_write(UC_ARM_REG_SP, STACK)
+            cam.uc.reg_write(UC_ARM_REG_LR, sentinel | 1)
+            cam.uc.emu_start(ovl | 1, sentinel, count=100_000)
+        self.assertTrue(cam.tick())
+        self.assertNotIn('A:\\Z30\\MODS\\.BOOTING', cam.files)
+
+        # Without any overlay pass the marker still clears after BOOT_CLEAR_MAX_TICKS.
+        cam2 = Camera(self.resident.image, self.functions, dict(files))
+        self._attach_fs_ops(cam2)
+        for _ in range(cl.START):
+            self.assertTrue(cam2.tick())
+        cam2.uc.mem_write(cl.IMU_SITE, cam2.read_mem(cl.IMU_SITE + card.DRAM_ALIAS, len(cl.IMU_STOCK)))
+        for _ in range(core_api.BOOT_CLEAR_MAX_TICKS - 1):
+            self.assertTrue(cam2.tick())
+        self.assertIn('A:\\Z30\\MODS\\.BOOTING', cam2.files)
+        self.assertTrue(cam2.tick())
+        self.assertNotIn('A:\\Z30\\MODS\\.BOOTING', cam2.files)
 
 
 if __name__ == '__main__':

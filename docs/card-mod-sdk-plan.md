@@ -130,6 +130,12 @@ python tools/build_mod.py mods/demo/demo.c --out output/mods/DEMO.PAT
 - [x] 将独占挂点、逻辑清晰的功能作为首批标准 C Mod 迁移示例：`m900`、`mtp_fast`、`wifi_5ghz`、`video_rot`、`focal_length`。
 - [x] 通过 `ptp_ext_handler` 扩展 USB `z30_ptp_xfer.py` 支持直接推送/删除 `Z30/MODS/*.PAT`。
 
+### Phase 2.5（v1.1 加固）：ABI 前向兼容 + 生命周期护栏
+- [x] `wl_entry.c` 按 `min_core_api` 校验表大小（`wl_core_api_size_for()`），新增 `WL_API_HAS(api, field)`，所有 `wl_*` 辅助函数按字段存在性判断。
+- [x] 拒载或 `wl_mod_init()` 失败时自动撤销静态 `EDITS`（`build_mod.py` 生成 undo 记录 + `wl_undo_desc_t`，复用常驻 `apply_edits`）。
+- [x] Core 隐式 owner（当前加载槽位）+ 失败回滚；暂存表 + `seal` 发布并关闭注册；48 字节 Mod 注册表（名称、结果码、diag）。
+- [x] Crash-Loop Guard 清除条件加入取景绘制轮数（无取景时 5 s 兜底）；`core_status` 从 `core_flags` 中拆出（`CRASH_SKIP`、`SEALED`）。
+
 ### Phase 3：图像管线总线 + 图像池租约共享 + 跨机身状态抽象
 - [ ] `CORE_API` v2 接入 `jpeg_pre_bus`（`0x10096EE6`）、带 `owner` 归属的 `pool_lease`（`0x100CC710`），并将 `wl_camera.h` 状态查询收进函数表（达成单 `.PAT` 二进制跨 Z30 / Zfc / Z50 通吃）。
 - [ ] 将 `photo_lut`、`soft_focus`、`skin_soften`、`film_grain`、`date_stamp` 接入总线，支持独立 `.PAT` 组合且无冲突。

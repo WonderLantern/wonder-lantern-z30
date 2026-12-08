@@ -78,4 +78,21 @@ _Static_assert(sizeof(wl_edit_spec_t) == 28, "wl_edit_spec_t must be 28 bytes");
             .expected = { __VA_ARGS__ },                                       \
         }
 
+/*
+ * Undo descriptor (one per mod, defined by sdk/runtime/wl_entry.c). tools/build_mod.py
+ * appends, after the TAIL image, one resident apply_edits() record per static edit that
+ * writes the expected stock bytes back, and fills offset/count here. The resident Loader
+ * applies EDITS *before* INIT, so a mod rejected in INIT (core version, size, required_caps,
+ * or wl_mod_init() == 0) reverts its own edits instead of leaving hooks live.
+ */
+#define WL_UNDO_MAGIC0 0x4E554C57u /* "WLUN" */
+#define WL_UNDO_MAGIC1 0x31304F44u /* "DO01" */
+
+typedef struct wl_undo_desc {
+    uint32_t magic0;  /* WL_UNDO_MAGIC0 */
+    uint32_t magic1;  /* WL_UNDO_MAGIC1 */
+    uint32_t offset;  /* tail-relative offset of the undo records (filled by build_mod.py) */
+    uint32_t count;   /* number of undo records, 0 when the mod has no static edits */
+} wl_undo_desc_t;
+
 #endif /* WL_TYPES_H */

@@ -45,7 +45,14 @@ typedef struct wl_sym_table {
 #define WL_CORE_FLAG_TICK_BUS   (1u << 1)
 #define WL_CORE_FLAG_OVERLAY    (1u << 2)
 #define WL_CORE_FLAG_PTP_EXT    (1u << 3)
-#define WL_CORE_FLAG_CRASH_SKIP (1u << 4)
+/* bit 4 was WL_CORE_FLAG_CRASH_SKIP in Phase 2; runtime state now lives in core_status. */
+
+/* wl_core_api_t.core_status bits (runtime state, never a capability to require). */
+#define WL_CORE_STATUS_CRASH_SKIP (1u << 0) /* .BOOTING guard tripped: MODS.LST skipped this boot */
+#define WL_CORE_STATUS_SEALED     (1u << 1) /* registration closed: buses published after MODS.LST */
+
+/* Size of wl_core_api_t as published by each api_version (tables only grow at the tail). */
+#define WL_CORE_API_V1_SIZE 48u
 
 typedef void (*wl_tick_fn_t)(void *ctx);
 typedef void (*wl_overlay_fn_t)(void *ctx);
@@ -63,10 +70,32 @@ typedef struct wl_core_api {
     int (*ptp_register)(uint32_t opcode, wl_ptp_fn_t fn, void *ctx);
     uint32_t mod_count;                                       /* loaded mods counter */
     uint32_t core_flags;                                      /* WL_CORE_FLAG_* bitmask */
-    uint32_t reserved;                                        /* 0 */
+    uint32_t core_status;                                     /* WL_CORE_STATUS_* bitmask */
 } wl_core_api_t;
 
 _Static_assert(sizeof(wl_core_api_t) == 48, "wl_core_api_t must be 48 bytes");
+
+/*
+ * Minimum table size a Core advertising `version` must publish, or 0 if this SDK
+ * does not know that version. Mods check against the version they REQUIRE
+ * (meta.min_core_api), never against sizeof(wl_core_api_t) of the SDK they were
+ * built with, so a mod built with a newer SDK still loads on an older Core.
+ */
+static inline uint32_t wl_core_api_size_for(uint32_t version) {
+    switch (version) {
+    case 0u:
+    case 1u:
+        return WL_CORE_API_V1_SIZE;
+    default:
+        return 0u;
+    }
+}
+
+/*
+ * True when the Core table actually contains `field`. Every access to a field that
+ * is newer than meta.min_core_api must be guarded by this (or a wl_* helper).
+ */
+#define WL_API_HAS(api, field)                                                      ((api) != NULL &&                                                                (api)->size >= offsetof(wl_core_api_t, field) + sizeof(((const wl_core_api_t *)0)->field))
 
 /* Every C Mod implements this entry point. Return 1 on success, 0 on failure. */
 int wl_mod_init(const wl_core_api_t *api);

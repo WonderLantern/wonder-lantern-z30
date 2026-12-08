@@ -21,6 +21,7 @@ from z30_extensions import assembly, card  # noqa: E402
 EDIT_SPEC = struct.Struct('<IBBHI16s')   # matches wl_edit_spec_t (28 bytes)
 WL_EDIT_KIND_JUMP = 1
 WL_EDIT_KIND_PTR32 = 2
+UNDO_MAGIC = struct.pack('<2I', 0x4E554C57, 0x31304F44)   # wl_undo_desc_t magic0/magic1 ("WLUNDO01")
 
 SDK_DIR = ROOT / 'sdk'
 SDK_INCLUDE = SDK_DIR / 'include'
@@ -78,6 +79,38 @@ def _run(cmd):
         msg = (proc.stderr or proc.stdout or '').strip()
         raise RuntimeError(f'Command failed ({proc.returncode}): {" ".join(cmd)}\n{msg}')
     return proc
+
+
+def undo_records(edits):
+    """Resident apply_edits() records that write each edit's expected stock bytes back.
+
+    Record layout matches card.pack()/loader apply_edits: u32 address, u16 size,
+    u16 reloc count (0), `size` bytes (unused "expected" slot), `size` replacement
+    bytes (= stock), padding to a word.
+    """
+    out = bytearray()
+    for edit in edits:
+        size = len(edit.expected)
+        out += struct.pack('<IHH', edit.address, size, 0)
+        out += bytes(edit.replacement) + bytes(edit.expected) + bytes((-2 * size) % 4)
+    return bytes(out)
+
+
+def attach_undo(tail, edits, where='mod'):
+    """Append the undo records to the tail and fill wl_entry's wl_undo_desc_t.
+
+    Returns (new_tail, count). The descriptor holds tail-relative values only, so it
+    needs no relocation; it must occur exactly once in the image.
+    """
+    at = tail.find(UNDO_MAGIC)
+    if at < 0 or at % 4 or tail.find(UNDO_MAGIC, at + 1) >= 0:
+        raise ValueError(f'{where}: wl_undo_desc_t not found exactly once (is wl_entry.c linked?)')
+    if not edits:
+        return tail, 0
+    offset = len(tail)
+    out = bytearray(tail) + undo_records(edits)
+    struct.pack_into('<2I', out, at + 8, offset, len(edits))
+    return bytes(out), len(edits)
 
 
 def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, toolchain_dir=None):
@@ -171,9 +204,11 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
             raise ValueError(f'{edit_name}: edit relocations do not reproduce the third link')
         edits.append(card.CardEdit(addr0, expected, r0, e_relocs, name=edit_name))
 
+    tail, undo_count = attach_undo(first, edits, where=meta.mod_id or 'mod')
+
     patch = card.CardPatch(
         resident_id=resident_id,
-        tail=first,
+        tail=tail,
         relocs=relocs,
         edits=edits,
         init=[0],
@@ -189,9 +224,10 @@ def compile_mod(sources, *, extra_includes=(), extra_cflags=(), resident_id=0, t
         min_core_api=meta.min_core_api,
         priority=meta.priority,
         required_caps=meta.required_caps,
-        tail_bytes=len(first),
+        tail_bytes=len(tail),
         relocs=len(relocs),
         edits=len(edits),
+        undo_records=undo_count,
         pat_bytes=len(blob),
         universal=(resident_id == 0),
     )

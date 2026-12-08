@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
-"""Card-side Core API v1 and Z30/MODS/*.PAT loader for WL.PATCH.
+"""Card-side Core API v1 (v1.1 hardening) and Z30/MODS/*.PAT loader for WL.PATCH.
 
 Exports a versioned `wl_core_api_t` table (matches sdk/include/wl_sdk.h) via the
 reserved +0x64 slot of Loader v2.4's debug_ptp RAM state block (pointed to by
@@ -11,10 +11,28 @@ On WL.PATCH load (`init`), Core API:
   1. Publishes `wl_core_api_t` into `*(u32*)info->debug_cell + 0x64` and installs
      `ptp_dispatch` into `+0x60`.
   2. Checks `A:\\Z30\\MODS\\.BOOTING` (Crash-Loop Guard): if present from a
-     previous interrupted boot, sets `FLAG_CRASH_SKIP` and skips `MODS.LST`.
+     previous interrupted boot, sets core_status `STATUS_CRASH_SKIP` and skips `MODS.LST`.
   3. Otherwise reads `A:\\Z30\\MODS\\MODS.LST`, creates `.BOOTING`, loads each
      listed `.PAT` via resident `info->load_file()` (fault-isolated), and clears
-     `.BOOTING` after `BOOT_CLEAR_TICKS` stable IMU ticks (~2 s).
+     `.BOOTING` once the boot is stable (see Crash-Loop Guard below).
+
+v1.1 hardening:
+  - Owner binding: while a mod loads, every register_* call is tagged with its
+    registry slot (1-based; 0 = Core). When load_file() does not return 1 (bad
+    file, rejected in wl_entry, or wl_mod_init() == 0) all of that slot's staged
+    registrations are dropped again.
+  - Staged buses + seal: registrations go to staging tables only. After MODS.LST,
+    `seal` publishes them to the live tables the dispatchers read (count written
+    last, after a barrier) and closes registration (core_status SEALED), so a
+    dispatcher on another task never sees an entry being shifted or dropped.
+  - Mod registry: one MOD_REC_BYTES record per MODS.LST entry (name, load_file
+    result, diag[4]) for diagnostics and the Phase 4 Mods page.
+  - Crash-Loop Guard: `.BOOTING` is cleared only after BOOT_CLEAR_TICKS IMU ticks
+    AND (when the overlay bus exists) BOOT_CLEAR_OVERLAY_ROUNDS overlay passes, so
+    a mod that crashes once live view draws is caught too. Without live view the
+    marker is cleared after BOOT_CLEAR_MAX_TICKS.
+  - core_status (+0x2C, was `reserved`) carries runtime state (CRASH_SKIP, SEALED);
+    core_flags carries capabilities only.
 """
 import struct
 
@@ -29,14 +47,32 @@ FLAG_CFG = 1 << 0
 FLAG_TICK_BUS = 1 << 1
 FLAG_OVERLAY = 1 << 2
 FLAG_PTP_EXT = 1 << 3
-FLAG_CRASH_SKIP = 1 << 4
+
+STATUS_CRASH_SKIP = 1 << 0
+STATUS_SEALED = 1 << 1
 
 MAX_TICK_CBS = 16
 MAX_OVERLAY_CBS = 16
 MAX_PTP_CBS = 8
 MAX_MODS = 32
 MOD_LIST_BUF = 2048
-BOOT_CLEAR_TICKS = 40       # ~2 s of stable 50 ms IMU ticks before clearing .BOOTING
+BOOT_CLEAR_TICKS = 40       # >= ~2 s of stable 50 ms IMU ticks before clearing .BOOTING
+BOOT_CLEAR_OVERLAY_ROUNDS = 30   # ... and this many overlay passes when the overlay bus exists
+BOOT_CLEAR_MAX_TICKS = 100  # ... or ~5 s without any overlay pass (playback / menu boot)
+
+TICK_STRIDE = 16            # period, counter, fn, ctx
+OVERLAY_STRIDE = 16         # priority, fn, ctx, 0
+PTP_STRIDE = 12             # opcode, fn, ctx
+
+# Core control block (CTL_BYTES): current owner slot, sealed, overlay rounds and ticks since guard armed.
+CTL_OWNER, CTL_SEALED, CTL_ROUNDS, CTL_TICKS = 0, 4, 8, 12
+CTL_BYTES = 16
+
+# Mod registry: u32 count, then MAX_MODS records of name[28] (NUL-terminated), result, diag[4].
+MOD_REC_BYTES = 48
+MOD_REC_NAME_MAX = 27
+MOD_REC_RESULT = 28
+MOD_REC_DIAG = 32
 
 MOD_LIST_PATH = b'A:\\Z30\\MODS\\MODS.LST\0'
 MOD_DIR_PREFIX = b'A:\\Z30\\MODS\\\0'
@@ -48,16 +84,20 @@ MOD_OP_INSTALL = 1
 MOD_OP_DELETE = 2
 
 SIZES = dict(
-    register_tick=96,
-    tick_dispatch=144,
-    register_overlay=160,
-    overlay_dispatch=64,
-    ptp_register=80,
+    register_tick=112,
+    tick_dispatch=192,
+    register_overlay=192,
+    overlay_dispatch=80,
+    ptp_register=112,
     ptp_dispatch=80,
     ptp_mod_lookup=16,
     ptp_mod_idle=8,
     ptp_mod_file=320,
-    load_mods=640,
+    bus_drop=96,
+    bus_publish=48,
+    drop_owner=96,
+    seal=128,
+    load_mods=896,
     init=208,
 )
 
@@ -70,7 +110,15 @@ def prepare(plan):
     api_table = plan.alloc(bytes(API_SIZE))
     tick_state = plan.alloc(bytes(4 + MAX_TICK_CBS * 16))
     overlay_state = plan.alloc(bytes(4 + MAX_OVERLAY_CBS * 16))
-    ptp_state = plan.alloc(bytes(4 + MAX_PTP_CBS * 12))
+    ptp_state = plan.alloc(bytes(4 + MAX_PTP_CBS * PTP_STRIDE))
+    tick_stage = plan.alloc(bytes(4 + MAX_TICK_CBS * TICK_STRIDE))
+    overlay_stage = plan.alloc(bytes(4 + MAX_OVERLAY_CBS * OVERLAY_STRIDE))
+    ptp_stage = plan.alloc(bytes(4 + MAX_PTP_CBS * PTP_STRIDE))
+    tick_owner = plan.alloc(bytes(4 * MAX_TICK_CBS))
+    overlay_owner = plan.alloc(bytes(4 * MAX_OVERLAY_CBS))
+    ptp_owner = plan.alloc(bytes(4 * MAX_PTP_CBS))
+    ctl = plan.alloc(bytes(CTL_BYTES))
+    registry = plan.alloc(bytes(4 + MAX_MODS * MOD_REC_BYTES))
     boot_guard = plan.alloc(bytes(4))
     list_path = plan.alloc(MOD_LIST_PATH)
     dir_prefix = plan.alloc(MOD_DIR_PREFIX)
@@ -83,6 +131,14 @@ def prepare(plan):
         tick_state=tick_state,
         overlay_state=overlay_state,
         ptp_state=ptp_state,
+        tick_stage=tick_stage,
+        overlay_stage=overlay_stage,
+        ptp_stage=ptp_stage,
+        tick_owner=tick_owner,
+        overlay_owner=overlay_owner,
+        ptp_owner=ptp_owner,
+        ctl=ctl,
+        registry=registry,
         boot_guard=boot_guard,
         list_path=list_path,
         dir_prefix=dir_prefix,
@@ -109,6 +165,13 @@ def finish(plan):
     overlay_state = state['overlay_state']
     ptp_state = state['ptp_state']
     boot_guard = state['boot_guard']
+    ctl = state['ctl']
+    registry = state['registry']
+    stages = (
+        (state['tick_stage'], state['tick_owner'], tick_state, TICK_STRIDE),
+        (state['overlay_stage'], state['overlay_owner'], overlay_state, OVERLAY_STRIDE),
+        (state['ptp_stage'], state['ptp_owner'], ptp_state, PTP_STRIDE),
+    )
 
     # Ensure the IMU tick bus is driven even in minimal presets without gyro-evr/af-tracker.
     if 'imu_hook' not in plan.features:
@@ -139,7 +202,7 @@ def finish(plan):
         f['ptp_register'] | 1,
         0,                              # mod_count
         flags,
-        0,                              # reserved
+        0,                              # core_status (STATUS_*), set at runtime
     ))
 
     plan.put(state['ptp_mod_rec'], struct.pack(
@@ -199,29 +262,45 @@ def finish(plan):
         movs r0,#0; add sp,#72; pop {{r4-r8,pc}};
     '''
 
+    # Registration writes the STAGING tables only (tagged with ctl.owner) and fails once sealed.
     # r0 = period_ms, r1 = fn, r2 = ctx -> r0 = 1 on success, 0 on failure.
     codes['register_tick'] = f'''
-        push {{r4,lr}};
+        push {{r4,r5,lr}};
         cmp r1,#0; beq rt_fail;
-        {c('r3', tick_state)} ldr r12,[r3];
+        {c('r3', ctl)} ldr r12,[r3,#{CTL_SEALED}]; cmp r12,#0; bne rt_fail;
+        ldr r5,[r3,#{CTL_OWNER}];
+        {c('r3', state['tick_stage'])} ldr r12,[r3];
         cmp r12,#{MAX_TICK_CBS}; bhs rt_fail;
         adds r0,r0,#25; movs r4,#50; udiv r0,r0,r4;
         cmp r0,#0; it eq; moveq r0,#1;
         add r4,r3,#4; add r4,r4,r12,lsl #4;
         str r0,[r4,#0]; movs r0,#0; str r0,[r4,#4];
         str r1,[r4,#8]; str r2,[r4,#12];
-        dmb ish; adds r12,r12,#1; str r12,[r3];
-        movs r0,#1; pop {{r4,pc}};
+        {c('r4', state['tick_owner'])} str r5,[r4,r12,lsl #2];
+        adds r12,r12,#1; str r12,[r3];
+        movs r0,#1; pop {{r4,r5,pc}};
     rt_fail:
-        movs r0,#0; pop {{r4,pc}};
+        movs r0,#0; pop {{r4,r5,pc}};
     '''
 
     # Called on every 50 ms IMU tick via plan.imu_extras.
-    # Also decrements boot_guard and deletes A:\Z30\MODS\.BOOTING once it reaches 0.
+    # Crash-Loop Guard: boot_guard counts down the minimum stable ticks; at 1 it waits for
+    # enough overlay passes (if the overlay bus exists) or BOOT_CLEAR_MAX_TICKS, then deletes .BOOTING.
+    if has_overlay:
+        guard_wait = (f'ldr r2,[r5,#{CTL_ROUNDS}]; cmp r2,#{BOOT_CLEAR_OVERLAY_ROUNDS}; bhs td_clear;'
+                      f'movw r2,#{BOOT_CLEAR_MAX_TICKS}; cmp r1,r2; blo td_cbs;')
+    else:
+        guard_wait = ''
     codes['tick_dispatch'] = f'''
         push {{r4-r6,lr}};
         {c('r4', boot_guard)} ldr r0,[r4]; cmp r0,#0; beq td_cbs;
-        subs r0,r0,#1; str r0,[r4]; cmp r0,#0; bne td_cbs;
+        {c('r5', ctl)} ldr r1,[r5,#{CTL_TICKS}]; adds r1,r1,#1; str r1,[r5,#{CTL_TICKS}];
+        cmp r0,#1; beq td_check;
+        subs r0,r0,#1; str r0,[r4]; b td_cbs;
+    td_check:
+        {guard_wait}
+    td_clear:
+        movs r0,#0; str r0,[r4];
         {c('r0', state['booting_path'])} {n(debug_ptp.FILE_DELETE)}
     td_cbs:
         {c('r4', tick_state)} ldr r5,[r4]; cmp r5,#0; beq td_done;
@@ -239,12 +318,15 @@ def finish(plan):
         pop {{r4-r6,pc}};
     '''
 
-    # r0 = priority, r1 = fn, r2 = ctx -> r0 = 1 on success, 0 on failure (sorted ascending by priority).
+    # r0 = priority, r1 = fn, r2 = ctx -> r0 = 1 on success, 0 on failure (stage sorted ascending by priority,
+    # stable for equal priorities; the owner array is shifted in step).
     codes['register_overlay'] = f'''
-        push {{r4-r8,lr}};
+        push {{r4-r9,lr}};
         cmp r1,#0; beq ro_fail;
-        {c('r4', overlay_state)} ldr r5,[r4];
+        {c('r3', ctl)} ldr r12,[r3,#{CTL_SEALED}]; cmp r12,#0; bne ro_fail;
+        {c('r4', state['overlay_stage'])} ldr r5,[r4];
         cmp r5,#{MAX_OVERLAY_CBS}; bhs ro_fail;
+        {c('r9', state['overlay_owner'])}
         mov r6,r5; add r7,r4,#4;
     ro_shift:
         cmp r6,#0; beq ro_insert;
@@ -254,20 +336,23 @@ def finish(plan):
         ldr r12,[r3,#4];  str r12,[r3,#20];
         ldr r12,[r3,#8];  str r12,[r3,#24];
         ldr r12,[r3,#12]; str r12,[r3,#28];
+        ldr r12,[r9,r8,lsl #2]; str r12,[r9,r6,lsl #2];
         subs r6,r6,#1; b ro_shift;
     ro_insert:
         add r3,r7,r6,lsl #4;
         str r0,[r3,#0]; str r1,[r3,#4]; str r2,[r3,#8];
         movs r12,#0; str r12,[r3,#12];
-        dmb ish; adds r5,r5,#1; str r5,[r4];
-        movs r0,#1; pop {{r4-r8,pc}};
+        {c('r12', ctl)} ldr r12,[r12,#{CTL_OWNER}]; str r12,[r9,r6,lsl #2];
+        adds r5,r5,#1; str r5,[r4];
+        movs r0,#1; pop {{r4-r9,pc}};
     ro_fail:
-        movs r0,#0; pop {{r4-r8,pc}};
+        movs r0,#0; pop {{r4-r9,pc}};
     '''
 
-    # Called on every overlay draw pass via plan.overlay_draw_extras.
+    # Called on every overlay draw pass via plan.overlay_draw_extras (also counts passes for the guard).
     codes['overlay_dispatch'] = f'''
         push {{r4-r6,lr}};
+        {c('r4', ctl)} ldr r0,[r4,#{CTL_ROUNDS}]; adds r0,r0,#1; str r0,[r4,#{CTL_ROUNDS}];
         {c('r4', overlay_state)} ldr r5,[r4]; cmp r5,#0; beq od_done;
         add r6,r4,#4;
     od_loop:
@@ -279,16 +364,66 @@ def finish(plan):
 
     # r0 = opcode, r1 = fn(opcode, ctx) -> record*, r2 = ctx -> r0 = 1/0.
     codes['ptp_register'] = f'''
-        push {{r4,lr}};
+        push {{r4,r5,lr}};
         cmp r1,#0; beq pr_fail;
-        {c('r3', ptp_state)} ldr r12,[r3];
+        {c('r3', ctl)} ldr r12,[r3,#{CTL_SEALED}]; cmp r12,#0; bne pr_fail;
+        ldr r5,[r3,#{CTL_OWNER}];
+        {c('r3', state['ptp_stage'])} ldr r12,[r3];
         cmp r12,#{MAX_PTP_CBS}; bhs pr_fail;
         add r4,r12,r12,lsl #1; add r4,r3,r4,lsl #2; adds r4,r4,#4;
         str r0,[r4,#0]; str r1,[r4,#4]; str r2,[r4,#8];
-        dmb ish; adds r12,r12,#1; str r12,[r3];
-        movs r0,#1; pop {{r4,pc}};
+        {c('r4', state['ptp_owner'])} str r5,[r4,r12,lsl #2];
+        adds r12,r12,#1; str r12,[r3];
+        movs r0,#1; pop {{r4,r5,pc}};
     pr_fail:
-        movs r0,#0; pop {{r4,pc}};
+        movs r0,#0; pop {{r4,r5,pc}};
+    '''
+
+    # bus_drop(r0 = stage, r1 = owner array, r2 = stride, r3 = owner): compacts the stage, keeping order.
+    codes['bus_drop'] = '''
+        push {r4-r11,lr};
+        ldr r4,[r0]; movs r5,#0; movs r6,#0; add r7,r0,#4;
+    bd_loop:
+        cmp r5,r4; bhs bd_done;
+        ldr r8,[r1,r5,lsl #2]; cmp r8,r3; beq bd_skip;
+        cmp r5,r6; beq bd_keep;
+        str r8,[r1,r6,lsl #2];
+        mla r9,r5,r2,r7; mla r10,r6,r2,r7; mov r11,r2;
+    bd_copy:
+        ldr r12,[r9],#4; str r12,[r10],#4; subs r11,r11,#4; bne bd_copy;
+    bd_keep:
+        adds r6,r6,#1;
+    bd_skip:
+        adds r5,r5,#1; b bd_loop;
+    bd_done:
+        str r6,[r0]; pop {r4-r11,pc};
+    '''
+
+    # bus_publish(r0 = stage, r1 = live, r2 = stride): entries first, then the count after a barrier.
+    codes['bus_publish'] = '''
+        push {r4,lr};
+        ldr r3,[r0]; mul r4,r3,r2;
+        add r0,r0,#4; add r12,r1,#4;
+        cmp r4,#0; beq bp_pub;
+    bp_copy:
+        ldr lr,[r0],#4; str lr,[r12],#4; subs r4,r4,#4; bne bp_copy;
+    bp_pub:
+        dmb ish; str r3,[r1]; dmb ish;
+        pop {r4,pc};
+    '''
+
+    # drop_owner(r0 = owner): rolls back every staged registration of a mod whose load failed.
+    codes['drop_owner'] = 'push {r4,lr}; mov r4,r0;' + ''.join(
+        f"{c('r0', stage)} {c('r1', owners)} movs r2,#{stride}; mov r3,r4; {call('bus_drop')}"
+        for stage, owners, _, stride in stages) + 'pop {r4,pc};'
+
+    # seal(): publish all staged buses, close registration, set core_status SEALED.
+    codes['seal'] = 'push {r4,lr};' + ''.join(
+        f"{c('r0', stage)} {c('r1', live)} movs r2,#{stride}; {call('bus_publish')}"
+        for stage, _, live, stride in stages) + f'''
+        {c('r4', ctl)} movs r0,#0; str r0,[r4,#{CTL_OWNER}]; movs r0,#1; str r0,[r4,#{CTL_SEALED}];
+        {c('r4', api_table)} ldr r0,[r4,#0x2C]; orr r0,r0,#{STATUS_SEALED}; str r0,[r4,#0x2C];
+        dmb ish; pop {{r4,pc}};
     '''
 
     # Called by resident debug_ptp (+0x60 ptp_ext_handler): r0 = opcode -> r0 = record* or 0.
@@ -328,7 +463,7 @@ def finish(plan):
         ldr r0,[sp,#8]; cmp r0,#0; blt lm_ret; {n(cl.FD_CLOSE)} b lm_ret;
     lm_crash_skip:
         mov r0,sp; {n(cl.CLOSE)}
-        ldr r0,[r10,#0x28]; orr r0,r0,#{FLAG_CRASH_SKIP}; str r0,[r10,#0x28];
+        ldr r0,[r10,#0x2C]; orr r0,r0,#{STATUS_CRASH_SKIP}; str r0,[r10,#0x2C];
         b lm_ret;
     lm_opened:
         movw r0,#{MOD_LIST_BUF}; movs r1,#0; ldr r12,[r4,#16]; blx r12;
@@ -349,6 +484,7 @@ def finish(plan):
         mov r0,sp; {c('r1', cl.CREATE)} movs r2,#0; {n(cl.OPEN)}
         {c('r1', cl.SUCCESS)} cmp r0,r1; bne lm_bg_fail;
         mov r0,sp; {n(cl.CLOSE)}
+        {c('r0', ctl)} movs r1,#0; str r1,[r0,#{CTL_ROUNDS}]; str r1,[r0,#{CTL_TICKS}];
         {c('r0', boot_guard)} movs r1,#{BOOT_CLEAR_TICKS}; str r1,[r0]; b lm_parse;
     lm_bg_fail:
         ldr r0,[sp,#8]; cmp r0,#0; blt lm_parse; {n(cl.FD_CLOSE)}
@@ -377,10 +513,25 @@ def finish(plan):
     lm_tok_end:
         movs r0,#0; strb r0,[r8];
         cmp r9,#0; beq lm_skip_line;
-        ldr r0,[r10,#0x24]; cmp r0,#{MAX_MODS}; bhs lm_free;
+        {c('r6', registry)} ldr r0,[r6]; cmp r0,#{MAX_MODS}; bhs lm_free;
+        movs r1,#{MOD_REC_BYTES}; mul r1,r0,r1; add r8,r6,r1; adds r8,r8,#4;
+        adds r0,r0,#1; {c('r1', ctl)} str r0,[r1,#{CTL_OWNER}];
+        movs r0,#0; movs r1,#{MOD_REC_BYTES // 4}; mov r2,r8;
+    lm_rec_zero:
+        str r0,[r2],#4; subs r1,r1,#1; bne lm_rec_zero;
+        add r0,sp,#{68 + len(MOD_DIR_PREFIX) - 1}; mov r1,r8; movs r2,#{MOD_REC_NAME_MAX};
+    lm_rec_name:
+        ldrb r3,[r0],#1; cmp r3,#0; beq lm_load; strb r3,[r1],#1; subs r2,r2,#1; bne lm_rec_name;
+    lm_load:
         add r0,sp,#68; add r1,sp,#52; ldr r12,[r4,#44]; blx r12;
-        cmp r0,#1; bne lm_skip_line;
-        ldr r0,[r10,#0x24]; adds r0,r0,#1; str r0,[r10,#0x24];
+        str r0,[r8,#{MOD_REC_RESULT}];
+        ldr r1,[sp,#52]; str r1,[r8,#{MOD_REC_DIAG}]; ldr r1,[sp,#56]; str r1,[r8,#{MOD_REC_DIAG + 4}];
+        ldr r1,[sp,#60]; str r1,[r8,#{MOD_REC_DIAG + 8}]; ldr r1,[sp,#64]; str r1,[r8,#{MOD_REC_DIAG + 12}];
+        ldr r1,[r6]; adds r1,r1,#1; str r1,[r6];
+        cmp r0,#1; bne lm_drop;
+        ldr r0,[r10,#0x24]; adds r0,r0,#1; str r0,[r10,#0x24]; b lm_skip_line;
+    lm_drop:
+        ldr r0,[r6]; {call('drop_owner')}
     lm_skip_line:
         ldrb r0,[r7]; cmp r0,#0; beq lm_free;
         adds r7,r7,#1; cmp r0,#10; bne lm_skip_line; b lm_ws;
@@ -411,6 +562,7 @@ def finish(plan):
         dmb ish;
         movw r0,#{OP_MOD_FILE}; {c('r1', f['ptp_mod_lookup'] | 1)} movs r2,#0; {call('ptp_register')}
         mov r0,r4; {call('load_mods')}
+        {call('seal')}
     ci_done:
         movs r0,#1; pop {{r4-r6,pc}};
     '''
@@ -425,7 +577,13 @@ def finish(plan):
         tick_state=hex(tick_state),
         overlay_state=hex(overlay_state),
         ptp_state=hex(ptp_state),
+        stages={name: hex(stage) for name, (stage, _, _, _) in zip(('tick', 'overlay', 'ptp'), stages)},
+        ctl=hex(ctl),
+        registry=hex(registry),
+        registry_record=dict(bytes=MOD_REC_BYTES, name=0, result=MOD_REC_RESULT, diag=MOD_REC_DIAG),
         boot_guard=hex(boot_guard),
+        boot_clear=dict(ticks=BOOT_CLEAR_TICKS, overlay_rounds=BOOT_CLEAR_OVERLAY_ROUNDS if has_overlay else 0,
+                        max_ticks=BOOT_CLEAR_MAX_TICKS if has_overlay else BOOT_CLEAR_TICKS),
         flags=flags,
         mod_list=MOD_LIST_PATH[:-1].decode(),
         booting_guard=BOOTING_PATH[:-1].decode(),
