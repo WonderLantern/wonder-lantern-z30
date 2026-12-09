@@ -1,5 +1,7 @@
 # Wonder Lantern 跨机型 Mod 框架实现架构与移植指南（Z30 / Zfc / Z50）
 
+> **状态：实验性，暂停开发（2026-12-08）。** 日常使用的是不带 Core 的全内置 `WL.PATCH`。Mod 相关代码和测试保留（测试只在完整回归里跑，`--fast` 不跑），GUI 默认不显示 Mod 选项（设 `WL_MODS=1` 才显示）。以后的方向见 `docs/feature-units-design.md`。
+
 > 本文档完整描述基于 **Loader v2.4 + Core API v1 + 统一 C Mod SDK** 的三层扩展架构，并给出将其移植到 **Nikon Zfc / Z50**（及同代 EXPEED 6 机身）以实现 **Mod 跨设备代码复用（乃至 `.PAT` 二进制通用）** 的完整技术规范。
 
 ---
