@@ -242,7 +242,7 @@ class CardLoaderTests(unittest.TestCase):
         cls.info = int(loader['info'], 16)
         # Without the ready banner: its load-time function changes memory the Python
         # reference loader (no load-time calls) does not; test_ready_banner_is_armed covers it.
-        cls.patch, _ = card.build_card(cls.stock, 'full', cls.resident, ready_banner=False)
+        cls.patch, cls.patch_report = card.build_card(cls.stock, 'full', cls.resident, ready_banner=False)
         cls.blob = card.pack(cls.patch)
 
     def camera(self, blob=None, **kw):
@@ -289,10 +289,19 @@ class CardLoaderTests(unittest.TestCase):
         tail_alloc, tail_size = cam.allocations[1]
         self.assertEqual(temp_size, len(self.blob) - card.HEADER.size)
         self.assertTrue(tail_alloc <= base and base + len(self.patch.tail) <= tail_alloc + tail_size)
-        # Python reference on the same starting memory.
+        # Python reference on the same starting memory. on_load (photo_lut boot_preview) scans
+        # the 16 LUT slots into its tail cache, so verify that cache separately and compare the rest.
         reference = ReferenceMemory(self.image, base, len(self.patch.tail))
         card.load(self.patch, reference, base, self.rid)
-        self.assertEqual(cam.read_mem(base, len(self.patch.tail)), reference.read(base, len(self.patch.tail)))
+        actual = bytearray(cam.read_mem(base, len(self.patch.tail)))
+        expected = bytearray(reference.read(base, len(self.patch.tail)))
+        plut_info = self.patch_report['features'].get('photo_lut', {})
+        if 'slot_cache' in plut_info:
+            from z30_extensions.features.photo.photo_lut import CACHE_BYTES
+            cache_off = int(plut_info['slot_cache'], 16) - card.CHECK_BASES[-1]
+            self.assertEqual(struct.unpack_from('<I', actual, cache_off)[0], 1)
+            actual[cache_off:cache_off + CACHE_BYTES] = expected[cache_off:cache_off + CACHE_BYTES]
+        self.assertEqual(actual, expected)
         for edit in self.patch.edits:
             target = card.target_address(edit.address, len(edit.expected))
             self.assertEqual(cam.read_mem(target, len(edit.expected)), reference.read(target, len(edit.expected)),
@@ -319,7 +328,14 @@ class CardLoaderTests(unittest.TestCase):
     def test_ready_banner_is_armed(self):
         from z30_extensions.features.card import ready_banner
         patch, report = card.build_card(self.stock, 'full', self.resident)
-        self.assertEqual(report['card']['init_functions'], 4)      # level-type-a + photo-lut + focus-lock + ready-banner
+        # menu framework boot ensure (first) + level-type-a + photo-lut + focus-lock + ready-banner
+        self.assertEqual(report['card']['init_functions'], 5)
+        # The menu state block is made before every other load-time function (photo LUT slot
+        # scan, mods): a MENU press during them must never run ensure()'s card reads on the UI task.
+        framework = report['features']['menu_framework']
+        framework_base = (int(framework['boot_ensure'], 16) & ~1) - patch.init[0]
+        self.assertEqual((int(report['features']['ready_banner']['on_load'], 16) & ~1) - patch.init[-1],
+                         framework_base)
         self.assertIn('level_type_a', report['features'])
         self.assertIn('iso_double_click', report['features'])
         self.assertTrue(report['features']['focus_lock']['readout'])
@@ -339,8 +355,8 @@ class CardLoaderTests(unittest.TestCase):
     def test_focus_lock_card_without_banner_still_loads_settings(self):
         patch, report = card.build_card(self.stock, 'focus-lock', self.resident, ready_banner=False)
         self.assertTrue(report['features']['focus_lock']['readout'])
-        self.assertEqual(report['card']['init_functions'], 1)
-        self.assertEqual(len(patch.init), 1)
+        self.assertEqual(report['card']['init_functions'], 2)       # menu boot ensure + focus-lock
+        self.assertEqual(len(patch.init), 2)
 
     @unittest.skip('ready_banner.REPAINT_TRIGGER is off (camera, 2026-11-25)')
     def test_ready_banner_repaint_trigger(self):

@@ -27,6 +27,11 @@ CONFIG_MAGIC = 0x31534C57  # WLS1, versioned SD configuration.
 MAGIC = 0x5A33534E
 BUSY, ENABLED, LENGTH, SELECTED, PENDING, RESULT = 32, 36, 40, 44, 48, 52
 SETTINGS_FD = 116
+# Volume code (index into VOLUME_LEVELS; 0 = 100%, so zeroed state and old records keep
+# full volume) and whether the WAV buffer holds the file the PCM was converted from.
+VOLUME, WAV_READY = 120, 124
+VOLUME_LEVELS = (100, 150, 200, 25, 50, 75)   # percent; OK on the row steps code + 1
+VOLUME_ID = 0x21C9                             # fifth sound row (stock-unused control ID)
 SUCCESS = 0x04370080
 ROOT_IDS = (0x2222, 0x2224, 0x2226, 0x224E)
 FILE_IDS = (0x2250, 0x2265, 0x22B1, 0x1810, 0x1844)
@@ -40,8 +45,10 @@ TITLE_SLOT = ENTRY_SLOT + 1
 ROOT_LABEL_SLOT = ENTRY_SLOT + 2
 SWITCH_LABEL_SLOT = ENTRY_SLOT + 6
 FILE_LABEL_SLOT = ENTRY_SLOT + 8
-SWITCH_TITLE_SLOT = ENTRY_SLOT + 13
-FILES_TITLE_SLOT = ENTRY_SLOT + 14
+# The switch and file pages take their row label as title (ROOT_LABEL_SLOT, +1), which
+# left these two slots for the volume row.
+VOLUME_LABEL_SLOT = ENTRY_SLOT + 13
+VOLUME_VALUE_SLOT = ENTRY_SLOT + 14
 ENABLED_VALUE_SLOT = ENTRY_SLOT + 15
 FILE_VALUE_SLOT = ENTRY_SLOT + 16
 EMPTY_SLOT = ENTRY_SLOT + 17

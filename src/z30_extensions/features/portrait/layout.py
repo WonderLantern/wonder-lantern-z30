@@ -556,10 +556,16 @@ def hist_page_test(reg, pages, yes):
     return ''.join(f'cmp {reg},#{page};beq {yes};' for page in pages)
 
 
-def hist_sources(f, hst, pages=(HIST_PAGE,)):
+def hist_sources(f, hst, pages=(HIST_PAGE,), hist_fn=None):
     """The portrait histogram (modelled by hist_bars / hist_prims); hst: the block's offset in the state block."""
     code = {}
     bx = {ori: hist_box(ori, HIST_X, HIST_Y, HIST_W, HIST_H) for ori in (1, 2)}
+    hist_check = (f"{n(hist_fn)}cmp r0,#0;bne on_page;b decided;on_page:movs r5,#1;"
+                  if hist_fn is not None else
+                  f"{c('r0',HIST_DISP)}ldrb r0,[r0];{hist_page_test('r0', pages, 'on_page')}b decided;on_page:movs r5,#1;")
+    hmask_check = (f"{n(hist_fn)}cmp r0,#0;bne on_page;b decided;on_page:movs r5,#1;"
+                   if hist_fn is not None else
+                   f"{c('r1',HIST_DISP)}ldrb r1,[r1];{hist_page_test('r1', pages, 'on_page')}b decided;on_page:movs r5,#1;")
     # r0 px, r1 py, r2 w, r3 h, r4 (the caller's) -> histogram block (H_ORI, H_COLOR, H_FN): one stock
     # rectangle or clear, called past the hooks, with the box turned to the panel.
     code['portrait_hprim'] = f"""push {{r4-r6,lr}};sub sp,#32;ldr r5,[r4,#{H_ORI}];cmp r5,#2;bne grip1;
@@ -583,7 +589,7 @@ def hist_sources(f, hst, pages=(HIST_PAGE,)):
     # r8 changed, r9 full, r10 grip, r11 box (then the column x); the bars on the stack.
     code['portrait_hist'] = f"""push {{r4-r11,lr}};sub sp,#72;ldr r9,[r0,#{R_MODE}];{c('r3',hst)}add r4,r0,r3;mov r10,r1;mov r11,r2;
         movs r5,#0;tst r9,#{LAYOUT_BITS};bne decided;ldr r0,[r4,#{H_SAVED}];cmp r0,#0;beq decided;
-        {c('r0',HIST_DISP)}ldrb r0,[r0];{hist_page_test('r0', pages, 'on_page')}b decided;on_page:movs r5,#1;
+        {hist_check}
         decided:ldr r6,[r4,#{H_ON}];cmp r6,#0;beq fresh;cmp r5,#0;beq erase;cmp r6,r10;beq fresh;
         erase:str r6,[r4,#{H_ORI}];{c('r0',VG_BLEND_MODE)}{n(VG_GETI)}str r0,[r4,#{H_BLEND}];movw r0,#{VG_BLEND_MODE};movw r1,#{VG_BLEND_SRC};{n(VG_SETI)}{prim('raw_rect', HIST_X, HIST_Y, HIST_W, HIST_H, 0)}movw r0,#{VG_BLEND_MODE};ldr r1,[r4,#{H_BLEND}];{n(VG_SETI)}movs r0,#0;str r0,[r4,#{H_ON}];
         fresh:cmp r5,#0;beq done;
@@ -624,7 +630,7 @@ def hist_sources(f, hst, pages=(HIST_PAGE,)):
     # restore them otherwise.
     code['portrait_hmask'] = f"""push {{r4-r6,lr}};{c('r1',hst)}add r4,r0,r1;movs r5,#0;
         ldr r1,[r0];cmp r1,#1;bne decided;ldr r1,[r0,#{R_MODE}];tst r1,#3;beq decided;tst r1,#{LAYOUT_BITS};bne decided;
-        {c('r1',HIST_DISP)}ldrb r1,[r1];{hist_page_test('r1', pages, 'on_page')}b decided;on_page:movs r5,#1;
+        {hmask_check}
         decided:ldr r1,[r4,#{H_SAVED}];{c('r2',HIST_MASKS)}add r12,r4,#{H_MASKS};movs r3,#0;
         cmp r5,#0;beq restore;cmp r1,#0;bne out;
         save:ldr r6,[r2,r3,lsl #2];str r6,[r12,r3,lsl #2];movs r6,#0;str r6,[r2,r3,lsl #2];adds r3,#1;cmp r3,#{HIST_MASK_COUNT};blo save;
@@ -636,7 +642,7 @@ def hist_sources(f, hst, pages=(HIST_PAGE,)):
     return code
 
 
-def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hst=None, hist_pages=(HIST_PAGE,)):
+def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hst=None, hist_pages=(HIST_PAGE,), hist_fn=None):
     if slider_layout is None:
         slider_layout = layout
     if runtime != R_MODE:
@@ -849,7 +855,7 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
     if hst is None:
         hmask = hist_off = hist_draw = ''
     else:
-        code.update(hist_sources(f, hst, hist_pages))
+        code.update(hist_sources(f, hst, hist_pages, hist_fn=hist_fn))
         hmask = f"mov r0,r6;{n(f['portrait_hmask'])}"
         hist_off = f"{c('r1',hst + H_ON)}str r0,[r6,r1];"
         hist_draw = f"mov r0,r6;mov r1,r7;ldr r2,[r5];{n(f['portrait_hist'])}"
@@ -1006,10 +1012,11 @@ def add(plan):
         return b''.join(struct.pack('<8h', *row, 0) for row in table) + struct.pack('<8h', TOUCH_END, *[0] * 7)
     touch = dict(offset=control['touch_offset'], magic=TCH_MAGIC, capacity=TCH_CAPACITY,
                  live=plan.alloc(rows(live_rows)), menu=plan.alloc(rows(menu_rows)), slider=plan.alloc(rows(slider_rows)))
-    # liveview-dual shows the histogram on DISP 2, 3 and 5; without it only on 2.
+    # custom-disp supplies a dynamic per-DISP histogram predicate; liveview-dual uses DISP 2, 3 and 5; stock only 2.
+    hist_fn = getattr(plan, 'cdisp_hist_on', None)
     hist_pages = HIST_DUAL_PAGES if 'liveview_dual' in plan.features else (HIST_PAGE,)
     for name, source in sources(f, control['state_offset'], control['runtime_offset'], layout, touch, slider_layout,
-                                control['histogram_offset'], hist_pages).items():
+                                control['histogram_offset'], hist_pages, hist_fn=hist_fn).items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     hooks = []
     for name, site, expected, replay in HOOKS:

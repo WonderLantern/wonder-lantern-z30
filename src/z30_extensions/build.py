@@ -5,25 +5,27 @@ from .features.liveview.dual import build as build_dual, VIDEO_STOCK_WINDOWS
 from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 
 
-PRESETS = ('full', 'liveview-dual', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
+PRESETS = ('full', 'liveview-dual', 'custom-disp', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
            'battery-percent', 'net-priority', 'af-priority')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
-FEATURE_ORDER = ('liveview-dual', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
+FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent', 'net-priority', 'af-priority')
 # Opt-in builds, not part of full.
 EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority')
+# Replaced in full by custom-disp (still available as standalone opt-in presets).
+SUPERSEDED_FEATURES = ('liveview-dual', 'level-type-a')
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
 NEF_COMPRESSION_FEATURES = ('nef-menu',) + NEF_FIXED_FEATURES
 FULL_FEATURES = tuple(name for name in FEATURE_ORDER
-                      if name not in NEF_FIXED_FEATURES + EXPERIMENTAL_FEATURES)
+                      if name not in NEF_FIXED_FEATURES + EXPERIMENTAL_FEATURES + SUPERSEDED_FEATURES)
 MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
-MENU_FEATURES = ('bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
+MENU_FEATURES = ('custom-disp', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority')
 
 
@@ -51,12 +53,16 @@ def resolve_presets(preset='full'):
         features.discard('nef-menu')
     if sum(name in features for name in NEF_COMPRESSION_FEATURES) > 1:
         raise ValueError('Select only one NEF compression preset')
+    if 'custom-disp' in features and 'liveview-dual' in features:
+        raise ValueError('custom-disp replaces liveview-dual: choose one')
+    if 'custom-disp' in features and 'level-type-a' in features:
+        raise ValueError('custom-disp includes per-page Type A level: do not also select level-type-a')
     return list(dict.fromkeys(selected)), [f for f in FEATURE_ORDER if f in features]
 
 
 def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           aspect_border_diagnostic=False, aspect_border_lease=False,
-          aspect_mask=None, aspect_mask_trial=False, module_host=False, ptp_read=False,
+          aspect_mask=None, aspect_mask_trial=False, aspect_native_lv=None, module_host=False, ptp_read=False,
           evr_hook=False, imu_hook=False, face_hook=False, dsp_hook=False, tail_base=None, card=False, resident=None,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
@@ -104,12 +110,14 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         raise ValueError('gyro-evr already installs the e-VR and IMU hooks')
     if 'af-tracker' in features and (imu_hook or face_hook or afsel_hook or anchor_hook or win_hook or zone_hook or trkui_hook):
         raise ValueError('af-tracker installs the IMU, pick, window and tracking-frame hooks itself')
-    # Photo aspect and its live-view mask are one public preset. Historical
-    # border/static-mask experiments keep their own explicitly selected path;
-    # researchers may still pass False for a no-mask comparison build.
+    # Photo aspect now defaults to native Nikon live-view crop & black bars (Z5 B18 port),
+    # replacing the translucent GPU-submit software mask. Explicit mask/border/trial callers
+    # keep their own opt-in paths for regression tests and comparisons.
+    if aspect_native_lv is None:
+        aspect_native_lv = ('aspect-profiles' in features and
+                            not (aspect_border or aspect_mask or aspect_mask_trial))
     if aspect_mask is None:
-        aspect_mask = ('aspect-profiles' in features and
-                       not (aspect_border or aspect_mask_trial))
+        aspect_mask = False
     if aspect_trace and 'aspect-profiles' not in features:
         raise ValueError('Aspect trace requires aspect-profiles')
     if aspect_border and 'aspect-profiles' not in features:
@@ -185,19 +193,22 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
             aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
-            level='level-type-a' in features, isodbl='iso-double-click' in features,
+            level='level-type-a' in features, cdisp='custom-disp' in features, isodbl='iso-double-click' in features,
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
-            aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial,
+            aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
             build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
     if 'mtp-fast' in features:
         from .features.connect.mtp_fast import add
         add(plan)
-    if 'level-type-a' in features:
+    if 'custom-disp' in features:
+        from .features.liveview.custom_disp import add
+        add(plan)
+    if 'level-type-a' in features or ('custom-disp' in features and 'focus-lock' in features):
         if 'focus-lock' not in features:
             raise ValueError('level-type-a draws through focus-lock\'s live-view readout: add focus-lock')
         from .features.photo.level import add
-        add(plan)       # flash: IMU tick; card: on_load restore
+        add(plan)       # flash: IMU tick; card: on_load restore + stock level lines suppression
     if 'iso-double-click' in features:
         from .features.photo.iso_double_click import add
         add(plan)

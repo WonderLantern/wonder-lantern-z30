@@ -145,7 +145,9 @@ def prepare(plan, f, resources, allocation_size):
     codes['modsd_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;
         mov r0,r5;{op(OP_DETAIL_ACTION)}movs r6,r0;beq done;
-        {call('modsd_page_labels')}mov r0,r4;{call('render')}{redraw}
+        {call('modsd_page_labels')}
+        movs r0,#2;{c('r1', DETAIL_INDEX)}{n(0x1045f732)}
+        mov r0,r4;MODSD_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}
         cmp r6,#3;bne done;
         {call('get')}cmp r0,#0;beq done;movs r1,#8;str r1,[r0,#{RESULT}];
         mov r0,r4;{call('show_error')}

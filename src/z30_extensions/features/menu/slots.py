@@ -15,7 +15,9 @@ STOCK_SLOTS = frozenset((*range(14), *range(20, 25), 26, 30, 31, 40, 59, 70, *ra
                          *range(79, 83), *range(84, 90), *range(100, 115), 177, *range(190, 200), 215))
 BLOCKS = dict(sound_group=(117, 1), zebra=(118, 7), stamp=(126, 19), sound=(145, 28),
               nef=(178, 9), modules=(216, 8), video=(224, 11), aspect=(235, 17), portrait=(200, 11), gyro=(41, 13), trk3d=(60, 7), afcol=(32, 7),
-              grain=(90, 9), plut=(54, 5), plut_st=(14, 2),
+              grain=(90, 9), plut=(54, 5),
+              # LUT strength page (photo/photo_lut_strength_ui.py): its root label and current value.
+              plut_st=(14, 2),
               # Experimental Fn zebra key page (fn_zebra): no free run of 9 is left, so its
               # labels, marks, title/root and current value take four small free runs.
               fnkey=(16, 3), fnkey2=(27, 3), fnkey3=(75, 2), fnkey4=(115, 1),
@@ -55,11 +57,12 @@ HIGH_BLOCKS = dict(
     flock=(263, 15),
     # Network priority (3 rows, experimental, connect/net_priority_ui.py), page_slots layout
     netpr=(278, 9),
-    # Photo LUT list (photo/photo_lut_ui.py), loaded with movw / ldrh: the "Next page" label,
-    # then labels of rows 1..5, marks of rows 1..5 and the page number (row 0 uses plut)
+    # The i menu's LUT strip title: "LUT: OFF" / "NN <name>" (photo/imenu_page2.py)
     plut_name=(287, 1),
     # f2 Fn1/Fn2 Photo LUT ASCII label (photo/fn_zebra.py), loaded with movw
     fn_plut=(288, 1),
+    # Photo LUT list (photo/photo_lut_ui.py), loaded with movw / ldrh: labels of screen rows
+    # 1..7, then marks of screen rows 1..4 (row 0 uses plut's label and mark)
     plut_rows=(289, 11))
 _high = [slot for base, size in HIGH_BLOCKS.values() for slot in range(base, base + size)]
 if (len(set(_high)) != len(_high) or min(_high) < SLOT_COUNT or max(_high) >= HIGH_SLOT_COUNT
@@ -85,10 +88,11 @@ def page_slots(name, rows):
 SHARED_POOLS = dict(
     # Two-row choice pages: Enhanced AF-C's title, two labels and two marks (aftrk page_slots;
     # its root label 257 and value 262 stay its own).
-    choice2=dict(slots=(256, 258, 259, 260, 261), pages=('aftrk', 'level', 'isodbl', 'soft')),
+    choice2=dict(slots=(256, 258, 259, 260, 261), pages=('aftrk', 'level', 'isodbl', 'soft', 'cdisp')),
     # Three- to six-row pages: Focus limit's title, six labels and six marks (its root label
     # 264 and current value 265 stay its own); the Status page's three info rows take labels.
-    choice6=dict(slots=(263, *range(266, 278)), pages=('flock', 'skin', 'status')),
+    # The Photo LUT list takes two marks (276, 277) and the LUT strength page the skin shape.
+    choice6=dict(slots=(263, *range(266, 278)), pages=('flock', 'skin', 'status', 'plut', 'plutst', 'cdisp')),
 )
 _pooled = [slot for pool in SHARED_POOLS.values() for slot in pool['slots']]
 if len(set(_pooled)) != len(_pooled) or not set(_pooled) <= set(_high):

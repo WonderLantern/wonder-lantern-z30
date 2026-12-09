@@ -1,0 +1,217 @@
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+"""Custom DISP runtime hooks (Z5-style per-DISP customization on Nikon Z30).
+
+Preserves the stock 5-page DISP cycle (DISP 0..3 + DISP 4 Monitor Off).
+When Custom DISP is OFF (enabled == 0) or on DISP 4, every hook passes through
+100% stock behavior.
+
+When Custom DISP is ON and actual_disp in 0..3, byte p = pages[actual_disp]:
+  - Level sites (mode=3 in full_info_windows.py):
+      translate actual_disp -> 3 if (p & 3) != 0 else 0
+      (Stock vs Type A is selected per page via cdisp_level_get() in photo/level.py
+      and photo/focus_lock.py.)
+  - Info sites (mode=0 in full_info_windows.py):
+      translate actual_disp -> 0 if (p & 8) != 0 (Detailed) else 1 (Simple)
+  - Classifier sites (8 sites in full_info_windows.py with r{classifier} == 31):
+      when histogram mask r4 != 0 (not suppressed by Portrait UI):
+        if (p & 4) != 0: OR 0x333 into r4 (show histogram on translated 0 or 1)
+        else:            clear bits 0xFFF in r4 (hide histogram)
+  - Histogram sampling & widget gates (0x1044FF70, 0x1036E8B4):
+      accept when cdisp_hist_for_disp(actual_disp) != 0.
+"""
+from ...assembly import assemble, constant as c, invoke as n, jump
+from .dual import GATE, WIDGET_GATE, HISTOGRAM, HOOKS as HIST_HOOKS, VIDEO_STOCK_WINDOWS
+from .full_info_windows import WINDOWS, PREFIXES
+
+
+def add(plan):
+    cdisp_get = getattr(plan, 'cdisp_get', None)
+    hist_for_disp = getattr(plan, 'cdisp_hist_for_disp', None)
+    hist_on = getattr(plan, 'cdisp_hist_on', None)
+    if not (cdisp_get and hist_for_disp and hist_on):
+        raise ValueError('custom-disp runtime requires its menu page (the menu framework)')
+
+    im = plan.image
+    if im.words(0x1073F830 + 31 * 4, 1) != (HISTOGRAM,):
+        raise ValueError('Unexpected histogram descriptor binding')
+    if im.words(HISTOGRAM + 4, 9) != (0x444,) * 9:
+        raise ValueError('Unexpected histogram visibility masks')
+    for address, expected in VIDEO_STOCK_WINDOWS:
+        if im.read(address, len(expected)) != expected:
+            raise ValueError('Video shutter source differs from stock')
+
+    # Three tiny shared helpers that preserve APSR and all non-return registers.
+    # 1. map_info(r0 = actual_disp) -> r0 = 0 (Detail) or 1 (Simple) when enabled & disp<=3, else unchanged.
+    map_info = plan.alloc(bytes(80))
+    plan.put(map_info, assemble(f'''
+        mrs r12, APSR;
+        push {{r1-r4, r12, lr}};
+        mov r4, r0;
+        {n(cdisp_get)}
+        cbz r0, keep;
+        ldr r1, [r0]; cmp r1, #1; bne keep;
+        cmp r4, #3; bhi keep;
+        add r1, r0, #4; ldrb r1, [r1, r4];
+        tst r1, #8; ite ne; movne r0, #0; moveq r0, #1;
+        b out;
+      keep:
+        mov r0, r4;
+      out:
+        pop {{r1-r4, r12, lr}};
+        msr APSR_nzcvq, r12;
+        bx lr;
+    ''', map_info, 80))
+
+    # 2. map_level(r0 = actual_disp) -> r0 = 3 (Level ON) or 0 (Level OFF) when enabled & disp<=3, else unchanged.
+    map_level = plan.alloc(bytes(80))
+    plan.put(map_level, assemble(f'''
+        mrs r12, APSR;
+        push {{r1-r4, r12, lr}};
+        mov r4, r0;
+        {n(cdisp_get)}
+        cbz r0, keep;
+        ldr r1, [r0]; cmp r1, #1; bne keep;
+        cmp r4, #3; bhi keep;
+        add r1, r0, #4; ldrb r1, [r1, r4];
+        tst r1, #3; ite ne; movne r0, #3; moveq r0, #0;
+        b out;
+      keep:
+        mov r0, r4;
+      out:
+        pop {{r1-r4, r12, lr}};
+        msr APSR_nzcvq, r12;
+        bx lr;
+    ''', map_level, 80))
+
+    # 3. map_class(r0 = actual_disp, r1 = group_id, r2 = r4_mask)
+    #    -> r0 = mapped_disp (0/1), r1 = updated_r4_mask (preserves APSR & r2-r11).
+    map_class = plan.alloc(bytes(128))
+    plan.put(map_class, assemble(f'''
+        mrs r12, APSR;
+        push {{r2-r6, r12, lr}};
+        mov r4, r0; mov r5, r1; mov r6, r2;
+        {n(cdisp_get)}
+        cbz r0, keep;
+        ldr r1, [r0]; cmp r1, #1; bne keep;
+        cmp r4, #3; bhi keep;
+        add r1, r0, #4; ldrb r2, [r1, r4];
+        tst r2, #8; ite ne; movne r0, #0; moveq r0, #1;
+        mov r1, r6;
+        cmp r5, #31; bne out;
+        cbz r1, out;
+        tst r2, #4; beq hide_hist;
+        movw r3, #0x333; orr r1, r1, r3; b out;
+      hide_hist:
+        movw r3, #0xFFF; bic r1, r1, r3; b out;
+      keep:
+        mov r0, r4; mov r1, r6;
+      out:
+        pop {{r2-r6, r12, lr}};
+        msr APSR_nzcvq, r12;
+        bx lr;
+    ''', map_class, 128))
+
+    # Hook histogram sampling gate (0x1044FF70) and widget gate (0x1036E8B4).
+    gate_hooks = []
+    for site, expected, prologue, yes, no in HIST_HOOKS:
+        if site % 4 or im.read(site, len(expected)) != expected:
+            raise ValueError(f'Unexpected histogram gate at {site:#x}')
+        entry = plan.address
+        if prologue:
+            src = f'''
+                push {{r4, lr}};
+                movs r4, #0;
+                {n(hist_on)}
+                cmp r0, #0; bne accepted;
+                ldr.w pc, ={no | 1};
+              accepted:
+                ldr.w pc, ={yes | 1};
+            '''
+        else:
+            src = f'''
+                ldrb.w r0, [r0, #0x196];
+                push {{r1-r3, r12, lr}};
+                {n(hist_for_disp)}
+                cmp r0, #0;
+                pop {{r1-r3, r12, lr}};
+                bne accepted;
+                ldr.w pc, ={no | 1};
+              accepted:
+                ldr.w pc, ={yes | 1};
+            '''
+        code = assemble(src, entry, 64)
+        plan.alloc(code + bytes((-len(code)) % 4))
+        plan.edit(site, jump(site, entry, len(expected)), 'Custom DISP: histogram gate', expected)
+        gate_hooks.append(dict(site=hex(site), entry=hex(entry | 1), size=len(code),
+                               resume_accept=hex(yes), resume_reject=hex(no)))
+
+    # Hook all 39 presentation DISP readers from full_info_windows.py.
+    disp_hooks = []
+    for site, expected_hex, dest, mode, classifier, replay in WINDOWS:
+        expected = bytes.fromhex(expected_hex)
+        if im.read(site, len(expected)) != expected:
+            raise ValueError(f'Unexpected Custom DISP window at {site:#x}')
+        load_offset, prefix = PREFIXES.get(site, (0, ''))
+        load_bytes = '.byte ' + ', '.join(str(x) for x in expected[load_offset:load_offset + 4]) + ';'
+
+        if classifier is not None:
+            if dest != 'r0':
+                raise ValueError(f'Unexpected classifier dest register {dest} at {site:#x}')
+            translate = f'''
+                push {{r1, r2, r3, r12, lr}};
+                mov r1, r{classifier};
+                mov r2, r4;
+                {n(map_class)}
+                mov r4, r1;
+                pop {{r1, r2, r3, r12, lr}};
+            '''
+        else:
+            helper = map_level if mode == 3 else map_info
+            if dest == 'r0':
+                translate = f'''
+                    push {{r1, r2, r3, r12, lr}};
+                    {n(helper)}
+                    pop {{r1, r2, r3, r12, lr}};
+                '''
+            elif dest == 'r1':
+                translate = f'''
+                    push {{r0, r2, r3, r12, lr}};
+                    mov r0, r1;
+                    {n(helper)}
+                    mov r1, r0;
+                    pop {{r0, r2, r3, r12, lr}};
+                '''
+            elif dest == 'r6':
+                translate = f'''
+                    push {{r0, r1, r2, r3, r12, lr}};
+                    mov r0, r6;
+                    {n(helper)}
+                    mov r6, r0;
+                    pop {{r0, r1, r2, r3, r12, lr}};
+                '''
+            else:
+                raise ValueError(f'Unsupported dest register {dest} at {site:#x}')
+
+        entry = plan.address
+        source = f'''
+            {prefix};
+            {load_bytes}
+            {translate}
+            {replay};
+            ldr.w pc, ={site + len(expected) | 1};
+        '''
+        code = assemble(source, entry, 160)
+        plan.alloc(code + bytes((-len(code)) % 4))
+        plan.edit(site, jump(site, entry, len(expected)), 'Custom DISP: display reader', expected)
+        disp_hooks.append(dict(site=hex(site), entry=hex(entry | 1), size=len(code),
+                               dest=dest, mode=mode, classifier=classifier))
+
+    plan.features['custom_disp'] = dict(
+        helpers=dict(map_info=hex(map_info | 1), map_level=hex(map_level | 1), map_class=hex(map_class | 1)),
+        gate_hooks=gate_hooks,
+        disp_hooks=disp_hooks,
+        disp_hook_count=len(disp_hooks),
+    )
+    return plan.features['custom_disp']

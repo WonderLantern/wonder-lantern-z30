@@ -74,7 +74,7 @@ PREVIEW_DIRECT_HOOKS = (
 
 
 def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, border_diagnostic=False,
-            border_lease=False, mask=False, mask_trial=False):
+            border_lease=False, mask=False, mask_trial=False, native_lv=False):
     sizes = dict(SIZES)
     for key, size in SIZES.items():
         f[key] = plan.alloc(bytes(size))
@@ -126,9 +126,15 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
         done:movs r0,#0;pop {{r4,pc}};'''
     # Restore the native backend together with the profile. A persisted choice
     # alone must never apply custom area-2 geometry while the camera stays DX.
-    codes['aspect_sync'] = f'''push {{r4-r6,lr}};{call('aspect_get')}cmp r0,#0;beq done;
-        ldr r4,[r0];subs r4,#1;cmp r4,#5;bhi done;
+    lv_inj = 'movs r1,#1;str r1,[r6,#12];dmb ish;' if native_lv else ''
+    lv_inj_sync = 'movs r1,#1;str r1,[r5,#12];dmb ish;' if native_lv else ''
+    lv_bounce = (f"cmp r5,#0;beq set_go;cmp r7,#0;beq set_go;cmp r5,r7;beq set_go;"
+                 f"{c('r0',AREA_KEY)}movs r1,#0;{n(0x10465990)}"
+                 f"movs r0,#50;{n(0x1021994A)}set_go:" if native_lv else '')
+    codes['aspect_sync'] = f'''push {{r4-r6,lr}};{call('aspect_get')}cmp r0,#0;beq done;mov r5,r0;
+        ldr r4,[r5];subs r4,#1;cmp r4,#5;bhi done;
         {c('r0',0x188c)}{n(0x101993de)}cmp r0,#0;bne done;
+        {lv_inj_sync}
         {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,#2;beq done;
         {c('r0',AREA_KEY)}movs r1,#2;{n(0x10465990)}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
@@ -147,8 +153,8 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
         area:movs r8,#2;b set_area;
         disable:cmp r7,#0;beq root;ldr r8,[r6,#8];cmp r8,#4;bhi fallback;cmp r8,#1;beq fallback;cmp r8,#3;bne set_area;
         fallback:movs r8,#0;
-        set_area:str r5,[r6];dmb ish;
-        {c('r0',AREA_KEY)}mov r1,r8;{n(0x10465990)}cmp r0,#1;bne rollback;
+        set_area:str r5,[r6];{lv_inj}dmb ish;
+        {lv_bounce}{c('r0',AREA_KEY)}mov r1,r8;{n(0x10465990)}cmp r0,#1;bne rollback;
         {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,r8;bne rollback;
         {call('aspect_save')}cmp r0,#1;beq root;
         mov r0,r4;{call('show_error')}b done;
@@ -168,8 +174,8 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
         area:movs r8,#2;b set_area;
         disable:cmp r7,#0;beq ok;ldr r8,[r6,#8];cmp r8,#4;bhi fallback;cmp r8,#1;beq fallback;cmp r8,#3;bne set_area;
         fallback:movs r8,#0;
-        set_area:str r5,[r6];dmb ish;
-        {c('r0',AREA_KEY)}mov r1,r8;{n(0x10465990)}cmp r0,#1;bne rollback;
+        set_area:str r5,[r6];{lv_inj}dmb ish;
+        {lv_bounce}{c('r0',AREA_KEY)}mov r1,r8;{n(0x10465990)}cmp r0,#1;bne rollback;
         {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,r8;bne rollback;
         {call('aspect_save')}
         ok:movs r4,#1;b done;
@@ -201,14 +207,20 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
         bad:movs r0,#6;bx lr;i0:movs r0,#0;bx lr;i1:movs r0,#1;bx lr;
         i2:movs r0,#2;bx lr;i3:movs r0,#3;bx lr;i4:movs r0,#4;bx lr;i5:movs r0,#5;bx lr;'''
     view_callers = plan.alloc(struct.pack('<' + 'I' * len(LIVEVIEW_OUTPUT_CALLERS), *LIVEVIEW_OUTPUT_CALLERS))
-    codes['aspect_output_data'] = f'''push {{r4,lr}};mov r4,r0;
-        {c('r2',view_callers)}movs r3,#{len(LIVEVIEW_OUTPUT_CALLERS)};
-        next_view:ldr r0,[r2],#4;cmp r1,r0;beq view;
-        subs r3,#1;bne next_view;b custom;
-        view:
-        {call('aspect_get')}cmp r0,#0;beq original;ldr r0,[r0];subs r0,#1;cmp r0,#1;bls original;
-        custom:mov r0,r4;{call('aspect_file_guard')}pop {{r4,pc}};
-        original:mov r0,r4;pop {{r4,pc}};'''
+    if native_lv:
+        # Native live-view crop/mask (Z5 B18 port): all 6 profiles (including 4:3 and 5:4)
+        # report their true output dimensions to live-view fit/window callers so Nikon's
+        # display engine draws native 4:3 / 5:4 / wide black bars without software overlay.
+        codes['aspect_output_data'] = f'''push {{r4,lr}};{call('aspect_file_guard')}pop {{r4,pc}};'''
+    else:
+        codes['aspect_output_data'] = f'''push {{r4,lr}};mov r4,r0;
+            {c('r2',view_callers)}movs r3,#{len(LIVEVIEW_OUTPUT_CALLERS)};
+            next_view:ldr r0,[r2],#4;cmp r1,r0;beq view;
+            subs r3,#1;bne next_view;b custom;
+            view:
+            {call('aspect_get')}cmp r0,#0;beq original;ldr r0,[r0];subs r0,#1;cmp r0,#1;bls original;
+            custom:mov r0,r4;{call('aspect_file_guard')}pop {{r4,pc}};
+            original:mov r0,r4;pop {{r4,pc}};'''
     selectors = []
     def selector(name, address, size, source):
         sizes[name] = size
@@ -340,8 +352,28 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
         {c('r2',geometry_table)}add r2,r2,r5,lsl #4;mov r3,r5;
         {call('aspect_frame_prepare')}addw sp,sp,#0x468;
         done:mov r0,r6;pop {{r4-r6,pc}};'''
-    plan.edit(0x10454D46,jump(0x10454D46,f['aspect_grid'],10),'Experimental aspect grid frame after normalization',
-              bytes.fromhex('2de9f04389b00e462022'))
+    if not native_lv:
+        plan.edit(0x10454D46,jump(0x10454D46,f['aspect_grid'],10),'Experimental aspect grid frame after normalization',
+                  bytes.fromhex('2de9f04389b00e462022'))
+    native_lv_info = None
+    if native_lv:
+        from . import native_lv as nlv
+        for key, size in nlv.SIZES.items():
+            sizes[key] = size
+            f[key] = plan.alloc(bytes(size))
+        lv_table, fit_table, lv_rows = nlv.prepare_tables(plan)
+        codes.update(nlv.source_codes(f, lv_table, fit_table))
+        nlv.install(plan, f)
+        native_lv_info = dict(
+            version=1,
+            lv_table=hex(lv_table),
+            fit_table=hex(fit_table),
+            hooks=dict(elby=hex(nlv.ELBY_FILL[0]), lv_crop=hex(nlv.LV_CROP_TBL[0]),
+                       elbr=hex(nlv.ELBR[0]), fit_wrap=hex(nlv.FIT_WRAP[0]),
+                       lv_msg=hex(nlv.LV_MSG[0])),
+            fit_rects=[hex(a) for a in nlv.FIT_RECTS],
+            geometries=lv_rows,
+        )
     mask_state = None
     mask_offset = None
     if mask or mask_trial:
@@ -417,6 +449,7 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
                 trace=trace_info, border=border, border_cache_offset=border_cache_offset if border else None,
                 border_diagnostic=border_diagnostic,
                 border_lease=border_lease, mask=mask, mask_trial=mask_trial, mask_state=mask_state,
+                native_lv=native_lv_info,
                 raw_playback=raw_playback, xmp_crop=xmp_crop,
                 codes=codes,geometry_table=geometry_table,selectors=selectors,
                 function_names=list(codes),shadows=copies,sizes=sizes,profiles=profiles)
@@ -447,7 +480,8 @@ def finish(plan, f, extension, identifiers):
         alternate_trim_table_version=1,
         liveview_window_guard_version=3,
         liveview_native_output_callers=[hex(v) for v in LIVEVIEW_OUTPUT_CALLERS],
-        liveview_native_output_profiles=[1,2],
+        liveview_native_output_profiles=([] if extension['native_lv'] else [1,2]),
+        native_liveview_mask=extension['native_lv'],
         diagnostic_trace=extension['trace'],
         preview_direct_hooks=[hex(v[0]) for v in PREVIEW_DIRECT_HOOKS],
         preview_capture_callers={k:[hex(v) for v in values] for k,values in PREVIEW_CALLERS.items()},

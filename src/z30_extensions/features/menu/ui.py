@@ -225,15 +225,20 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
     # Menu tab builds: the root's empty widget over the feature pages' back button.
     blank_bind = (f"ldr r1,[r4,#12];{c('r0',ROOT_BLANK_OBJECT)}{native(0x10454210)}cmp r0,#0;beq blank_done;"
                   f"movs r1,#{EMPTY_SLOT};{call('text_bind')}blank_done:") if ensure_root else ''
+    # Pages whose rows sit in slots written only while they draw (page['draw'](page object)):
+    # the scrolling Photo LUT list writes the rows on screen.
+    page_draw = ''.join(f"ldrh r0,[r4,#2];{constant('r1',page['index'])}cmp r0,r1;bne {page['key']}_drawn;"
+                        f"mov r0,r4;{invoke(f[page['draw']])}{page['key']}_drawn:"
+                        for page in pages if page.get('draw'))
     code['render']=f"""
-            push {{r4-r8,lr}};mov r4,r0;{call('labels')}{status_draw}
+            push {{r4-r8,lr}};mov r4,r0;{call('labels')}{status_draw}{page_draw}
             ldr r5,[r4,#36];cmp r5,#0;beq done;ldr r6,[r4,#40];movs r7,#0;
             next_row:ldrh r0,[r6,#20];cmp r7,r0;bhs header;
-            mov r0,r5;movs r1,#1;mov r2,r7;{native(0x1045745e)} mov r8,r0;
+            mov r0,r5;movs r1,#1;mov r2,r7;{native(0x1045745e)} movs r8,r0;beq no_label;
             ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;ldr r1,[r0];mov r0,r8;{call('text_bind')}
-            mov r0,r5;mov r1,r7;movs r2,#0;{native(0x104574a8)} mov r8,r0;
+            no_label:mov r0,r5;mov r1,r7;movs r2,#0;{native(0x104574a8)} movs r8,r0;beq no_value;
             ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;ldr r1,[r0,#20];mov r0,r8;{call('text_bind')}
-            adds r7,#1;b next_row;
+            no_value:adds r7,#1;b next_row;
             header:ldr r1,[r4,#12];{c('r0',0xa18)}{native(0x10454210)}
             cmp r0,#0;beq done;mov r8,r0;
             mov r0,r8;ldr r1,[r6,#8];ldr r1,[r1];{call('text_bind')}
@@ -242,6 +247,8 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
             movs r1,#{POPUP_BODY_SLOT};{call('text_bind')}
             sidebar:{blank_bind}
             {sidebar_refresh}
+            ldr r1,[r4,#12];cmp r1,#0;beq done;movs r0,#4;{native(0x10454210)}
+            cmp r0,#0;beq done;mov r8,r0;movs r1,#1;{native(0x104546b0)}mov r0,r8;{native(0x10454226)}
             done:movs r0,#0;pop {{r4-r8,pc}};
         """
 
@@ -255,7 +262,10 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
             {category_actions} {action_extra} {sound.action_controls if sound else ''}
             redraw:ldr r0,[r4,#{RESULT}];cmp r0,#0;beq render_page;
             mov r0,r8;{call('show_error')}b done;
-            render_page:mov r0,r8;{call('render')}
+            render_page:{call('labels')}
+            ldrh r1,[r8,#2];movs r0,#2;{native(0x1045f732)}
+            ldr r0,[r8,#40];ldr r0,[r0,#12];movs r1,#28;mla r0,r5,r1,r0;ldr r1,[r0,#24];
+            mov r0,r8;{native(0x1045d54c)}b done;
             draw:{c('r0',0x10453ac3)}movs r1,#3;movs r2,#7;{native(0x10453fac)}
             done:movs r0,#0;pop {{r4-r8,pc}};
         """
