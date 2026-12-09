@@ -8,6 +8,11 @@ No state of its own: the strength is the Photo LUT state's STRENGTH word, saved 
 in WL-PLUT.CFG (plut_save). Choosing a strength refreshes the live-view preview the UI-task
 way (plut_apply_preview flags 1: no card I/O, no sleep, no PROP_SET).
 
+The root row's value also shows how long the LUT took on the last photo's main image
+("100% 980ms"; the hook's MS word, written only for the main JPEG / RAW, previews excluded;
+the first photo after choosing a LUT includes reading the table from the card), so the
+time can be read in the Image effects list without opening a page.
+
 Text slots: the root label and current value own plut_st; the title, 4 labels and 4 marks
 borrow the shared pool choice6 (shared_choice_multi), rewritten on open.
 """
@@ -16,6 +21,7 @@ from ...assembly import assemble, constant as c, invoke as n
 from ..menu.slots import BLOCKS, shared_choice_multi
 from ..menu.ui import list_top
 from . import photo_lut_ui as pl
+from .photo_lut import ST_COUNT, ST_MS
 
 PAGE_INDEX = 988   # 985 Image effects category, 986 / 987 mod list and detail
 LEVELS = ('100%', '75%', '50%', '25%')     # state STRENGTH 0..3 (photo_lut.ST_STRENGTH)
@@ -24,7 +30,7 @@ TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice_multi('plutst')
 ROOT_SLOT = BLOCKS['plut_st'][0]
 CURRENT_SLOT = ROOT_SLOT + 1
 TITLE = 'LUT strength'
-SIZES = dict(plutst_labels=256, plutst_page_labels=384, plutst_open=160, plutst_action=320)
+SIZES = dict(plutst_labels=384, plutst_page_labels=384, plutst_open=160, plutst_action=320)
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -33,16 +39,30 @@ def prepare(plan, f, resources, allocation_size):
     page_offset = allocation_size
     strings = {k: resources.alloc(v) for k, v in dict(title=TITLE, empty='', mark='*').items()}
     labels = plan.alloc(struct.pack(f'<{ROWS}I', *(resources.alloc(s) for s in LEVELS)))
+    # ASCII copies of LEVELS, 8 bytes each, for the root value built on the stack.
+    ascii_levels = plan.alloc(b''.join(s.encode('ascii').ljust(8, b'\0') for s in LEVELS))
     core_cell = f['plut_core_cell']
     call = lambda name: n(f[name])
     # r4 = strength 0..3 (0 without the LUT state).
     strength = (f"{call('plut_get')}movs r4,#0;cmp r0,#0;beq ready;"
                 f"ldr r4,[r0,#{pl.STRENGTH}];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;ready:")
     codes = {}
-    codes['plutst_labels'] = f'''push {{r4,lr}};
+    # Root value: "<level>" or, once a photo went through the LUT, "<level> <ms>ms", built in
+    # sp[0..19]; the decimal digits are formed backwards in sp[20..31].
+    codes['plutst_labels'] = f'''push {{r4-r6,lr}};sub sp,#32;
         {c('r0',strings['title'])}movs r1,#{ROOT_SLOT};movs r2,#0;{call('text')}
-        {strength}{c('r0',labels)}ldr r0,[r0,r4,lsl #2];movs r1,#{CURRENT_SLOT};movs r2,#0;{call('text')}
-        movs r0,#0;pop {{r4,pc}};'''
+        {call('plut_get')}mov r6,r0;movs r4,#0;cmp r0,#0;beq ready;
+        ldr r4,[r0,#{pl.STRENGTH}];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;ready:
+        {c('r1',ascii_levels)}add r1,r1,r4,lsl #3;mov r2,sp;
+        lv:ldrb r3,[r1],#1;strb r3,[r2],#1;cmp r3,#0;bne lv;subs r2,#1;
+        cmp r6,#0;beq put;ldr r0,[r6,#{ST_COUNT}];cmp r0,#0;beq put;
+        movs r3,#32;strb r3,[r2],#1;
+        ldr r0,[r6,#{ST_MS}];add r5,sp,#31;movs r3,#0;strb r3,[r5];movs r1,#10;
+        dg:udiv r3,r0,r1;mls r12,r3,r1,r0;add r12,r12,#48;strb r12,[r5,#-1]!;movs r0,r3;bne dg;
+        cp:ldrb r3,[r5],#1;strb r3,[r2],#1;cmp r3,#0;bne cp;subs r2,#1;
+        movs r3,#109;strb r3,[r2],#1;movs r3,#115;strb r3,[r2],#1;movs r3,#0;strb r3,[r2];
+        put:mov r0,sp;movs r1,#{CURRENT_SLOT};movs r2,#0;{call('text_ascii')}
+        movs r0,#0;add sp,#32;pop {{r4-r6,pc}};'''
     codes['plutst_page_labels'] = f'''push {{r4-r6,lr}};
         {c('r0',strings['title'])}{c('r1',TITLE_SLOT)}movs r2,#0;{call('text')}
         {strength}movs r5,#0;

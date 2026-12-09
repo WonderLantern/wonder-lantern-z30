@@ -539,6 +539,28 @@ def _apply_nv12_asm(shift=0):
     return _chroma_variant(_apply_nv12_src(), shift, 'nv12')
 
 
+def _reg(r):
+    return {'r12': 12, 'lr': 14}.get(r) if r in ('r12', 'lr') else int(r[1:])
+
+
+def _uxtab16(rd, rn, rm, ror8=False):
+    """UXTAB16 rd, rn, rm[, ROR #8] (rn=None: UXTB16) as raw Thumb-2: keystone's Thumb mode
+    has no DSP instructions. rd/rm lanes: bytes 0 and 2 of rm (ROR #8: bytes 1 and 3)."""
+    hw1 = 0xFA30 | (15 if rn is None else _reg(rn))
+    hw2 = 0xF080 | _reg(rd) << 8 | (0x10 if ror8 else 0) | _reg(rm)
+    return f'.hword {hw1:#06x};.hword {hw2:#06x};'
+
+
+def _pkhbt_lsl8(rd, rn, rm):
+    """PKHBT rd, rn, rm, LSL #8 (rd = rn[15:0] | (rm << 8)[31:16]) as raw Thumb-2."""
+    return f'.hword {0xEAC0 | _reg(rn):#06x};.hword {0x2000 | _reg(rd) << 8 | _reg(rm):#06x};'
+
+
+def _half(dst, a, b):
+    """dst = (a + b + 1) >> 1 per byte (SWAR); clobbers r12. dst may be a or b."""
+    return f'eor r12,{a},{b};bic r12,r12,#0x01010101;orr {dst},{a},{b};sub {dst},{dst},r12,lsr #1;'
+
+
 def _blend_asm():
     """Bit-exact SWAR strength blending between original YUV and LUT-mapped YUV.
 
@@ -548,8 +570,23 @@ def _blend_asm():
       strength 2 (50%): half(orig, lut)
       strength 3 (25%): half(orig, half(orig, lut))
 
-    plut_blend32(r0=orig_ptr, r1=lut_buf, r2=strength): blends 32 bytes in place into lut_buf.
+    plut_blend_wb32(r0=plane_ptr, r1=lut_buf, r2=strength) -> r0 = plane_ptr + 32 (preserves r2):
+    blends the 32 LUT-mapped bytes of lut_buf with the 32 original bytes still at plane_ptr and
+    writes the result straight to the plane (it replaces the burst's write-back). One loop per
+    strength, 4 words per LDM/STM, no call per word: the blend used to cost more than the
+    lookups it follows on cached bursts.
     """
+    o, lut = ('r4', 'r5', 'r6', 'r7'), ('r8', 'r9', 'r10', 'r11')
+    body = {
+        2: ''.join(_half(l, a, l) for a, l in zip(o, lut)),
+        1: ''.join(_half('lr', a, l) + _half(l, l, 'lr') for a, l in zip(o, lut)),
+        3: ''.join(_half(l, a, l) + _half(l, a, l) for a, l in zip(o, lut)),
+    }
+    loops = ''.join(
+        f'pbw_s{k}:movs r3,#2;'
+        f'pbw_s{k}_lp:ldmia r0,{{r4-r7}};ldmia r1!,{{r8-r11}};{body[k]}stmia r0!,{{r8-r11}};'
+        f'subs r3,#1;bne pbw_s{k}_lp;pop {{r4-r11,pc}};'
+        for k in (2, 1, 3))
     return (
         'plut_blend_word:'
         'eor r3,r0,r1;bic r3,r3,#0x01010101;orr r12,r0,r1;sub r3,r12,r3,lsr #1;'
@@ -557,9 +594,9 @@ def _blend_asm():
         'cmp r2,#1;it eq;moveq r0,r1;'
         'eor r12,r0,r3;bic r12,r12,#0x01010101;orr r0,r0,r3;sub r0,r0,r12,lsr #1;bx lr;'
         'pbw_50:mov r0,r3;bx lr;'
-        'plut_blend32:push {r4-r6,lr};mov r4,r0;mov r5,r1;movs r6,#8;'
-        'pb32_lp:ldr r0,[r4],#4;ldr r1,[r5];bl plut_blend_word;str r0,[r5],#4;'
-        'subs r6,#1;bne pb32_lp;pop {r4-r6,pc};'
+        'plut_blend_wb32:push {r4-r11,lr};'
+        'cmp r2,#2;beq pbw_s2;cmp r2,#1;beq pbw_s1;b pbw_s3;'
+        + loops
     )
 
 
@@ -604,40 +641,35 @@ def _apply_nv16_src():
         'ubfx r12,r0,#16,#8;orr r12,r3,r12;pld [r8,r12,lsl #2];'
         'movs r11,#8;'
         'nv16_bquad:cmp r11,#2;bls nv16_nopfd;'
-        # 2-quad lookahead prefetch (quad k+2 at +8): hides DRAM latency across 8 pixels.
+        # 2-quad lookahead prefetch (quad k+2 at +8), one PLD per pixel pair: the pair shares its
+        # chroma, so both Y lookups sit in the same 1 KiB table row and, on photos, 94 % of pairs
+        # in the same 64-byte line (simulated on a 20.7 MP frame). The kernel is compute-bound
+        # (about 1 % of pixels go to DRAM), so the other two PLDs cost more than they saved.
         'ldr r0,[r6,#8];ldr r1,[r7,#8];'
         'uxth r2,r1;lsls r2,r2,#8;lsrs r3,r1,#16;lsls r3,r3,#8;'
         'uxtb r12,r0;orr r12,r2,r12;pld [r8,r12,lsl #2];'
-        'ubfx r12,r0,#8,#8;orr r12,r2,r12;pld [r8,r12,lsl #2];'
         'ubfx r12,r0,#16,#8;orr r12,r3,r12;pld [r8,r12,lsl #2];'
-        'lsrs r12,r0,#24;orr r12,r3,r12;pld [r8,r12,lsl #2];'
         'nv16_nopfd:ldr r0,[r6];ldr r1,[r7];'
         # idx0 = (cr0<<16)|(cb0<<8), idx1 = (cr1<<16)|(cb1<<8)
         'uxth r2,r1;lsls r2,r2,#8;lsrs r3,r1,#16;lsls r3,r3,#8;'
-        # Pair 0 lookup (a0 -> r9, a1 -> r10)
-        'uxtb r12,r0;orr r9,r2,r12;ldr r9,[r8,r9,lsl #2];'
-        'ubfx r1,r0,#8,#8;cmp r12,r1;beq nv16_qs0;'
-        'orr r10,r2,r1;ldr r10,[r8,r10,lsl #2];b nv16_qd0;'
-        'nv16_qs0:mov r10,r9;'
-        # Pack pair 0 Y -> r2[15:0], exact SWAR rounded UV -> lr[15:0]
-        'nv16_qd0:uxtb r2,r9;uxtb r12,r10;orr r2,r2,r12,lsl #8;'
-        'eor r1,r9,r10;bic r1,r1,#0x01010101;orr r12,r9,r10;sub r1,r12,r1,lsr #1;ubfx lr,r1,#8,#16;'
-        # Pair 1 lookup (b0 -> r9, b1 -> r10)
-        'ubfx r12,r0,#16,#8;orr r9,r3,r12;ldr r9,[r8,r9,lsl #2];'
-        'lsrs r1,r0,#24;cmp r12,r1;beq nv16_qs1;'
-        'orr r10,r3,r1;ldr r10,[r8,r10,lsl #2];b nv16_qd1;'
-        'nv16_qs1:mov r10,r9;'
-        # Pack pair 1 Y -> r2[31:16], exact SWAR rounded UV -> lr[31:16], then 32-bit word stores
-        'nv16_qd1:uxtb r12,r9;orr r2,r2,r12,lsl #16;uxtb r12,r10;orr r2,r2,r12,lsl #24;str r2,[r6],#4;'
-        'eor r1,r9,r10;bic r1,r1,#0x01010101;orr r12,r9,r10;sub r1,r12,r1,lsr #1;'
-        'ubfx r1,r1,#8,#16;orr lr,lr,r1,lsl #16;str lr,[r7],#4;'
+        # Branch-free: all four lookups issued back to back (a0 r9, a1 r10, b0 r1, b1 r12), so the
+        # in-order A7 overlaps their latency. A same-Y lookup is an L1 hit; skipping it saved
+        # under 0.3 instructions per pixel on photos and cost a branch per pair.
+        'uxtb r9,r0;orr r9,r2,r9;ubfx r10,r0,#8,#8;orr r10,r2,r10;'
+        'ubfx r1,r0,#16,#8;orr r1,r3,r1;lsrs r12,r0,#24;orr r12,r3,r12;'
+        'ldr r9,[r8,r9,lsl #2];ldr r10,[r8,r10,lsl #2];ldr r1,[r8,r1,lsl #2];ldr r12,[r8,r12,lsl #2];'
+        # Y bytes -> one word; exact SWAR rounded UV per pair -> one word (PKHBT packs the halves).
+        'uxtb r0,r9;bfi r0,r10,#8,#8;bfi r0,r1,#16,#8;bfi r0,r12,#24,#8;str r0,[r6],#4;'
+        'eor r2,r9,r10;bic r2,r2,#0x01010101;orr r3,r9,r10;sub r2,r3,r2,lsr #1;'
+        'eor r3,r1,r12;bic r3,r3,#0x01010101;orr r9,r1,r12;sub r3,r9,r3,lsr #1;'
+        'lsrs r2,r2,#8;' + _pkhbt_lsl8('r2', 'r2', 'r3') + 'str r2,[r7],#4;'
         'subs r11,#1;bne nv16_bquad;'
         'ldr r2,[sp,#96];cbz r2,nv16_wb;'
-        'mov r0,r4;add r1,sp,#32;bl plut_blend32;'
-        'mov r0,r5;add r1,sp,#64;ldr r2,[sp,#96];bl plut_blend32;'
+        'mov r0,r4;add r1,sp,#32;bl plut_blend_wb32;mov r4,r0;'
+        'mov r0,r5;add r1,sp,#64;bl plut_blend_wb32;mov r5,r0;b nv16_bnext;'
         'nv16_wb:add r12,sp,#32;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#64;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};'
-        'ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv16_burst;'
+        'nv16_bnext:ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv16_burst;'
 
         # Tail loop for width % 32 (even pixels < 32)
         'nv16_tail:ldr r9,[sp,#24];'
@@ -704,33 +736,30 @@ def _apply_nv12_src():
         'ldrb r0,[r6,#4];orr r0,r2,r0;pld [r8,r0,lsl #2];'
         'ldrb r0,[r6,#36];orr r0,r2,r0;pld [r8,r0,lsl #2];'
         'nv12_nopfd:ldrh r2,[r7,#0];lsls r2,r2,#8;'
-        # Row 0 pair (y00 -> r9, y01 -> r10)
-        'ldrh r0,[r6,#0];uxtb r1,r0;orr r9,r2,r1;ldr r9,[r8,r9,lsl #2];'
-        'lsrs r0,r0,#8;cmp r1,r0;beq nv12_s01;'
-        'orr r10,r2,r0;ldr r10,[r8,r10,lsl #2];b nv12_d01;'
-        'nv12_s01:mov r10,r9;'
-        'nv12_d01:uxtb r3,r9;uxtb r12,r10;orr r3,r3,r12,lsl #8;strh r3,[r6,#0];'
-        'ubfx r3,r9,#8,#8;ubfx r12,r10,#8,#8;add r3,r3,r12;str r3,[sp,#32];'
-        'ubfx lr,r9,#16,#8;ubfx r12,r10,#16,#8;add lr,lr,r12;'
-        # Row 1 pair (y10 -> r9, y11 -> r10; reuse r9 from y00 if y10 == y00)
-        'ldrh r0,[r6,#32];uxtb r3,r0;cmp r3,r1;beq nv12_s10;'
-        'orr r9,r2,r3;ldr r9,[r8,r9,lsl #2];'
-        'nv12_s10:lsrs r0,r0,#8;cmp r3,r0;beq nv12_s11;'
-        'orr r10,r2,r0;ldr r10,[r8,r10,lsl #2];b nv12_d11;'
-        'nv12_s11:mov r10,r9;'
-        'nv12_d11:uxtb r3,r9;uxtb r12,r10;orr r3,r3,r12,lsl #8;strh r3,[r6,#32];'
-        'ldr r3,[sp,#32];ubfx r12,r9,#8,#8;add r3,r3,r12;ubfx r12,r10,#8,#8;add r3,r3,r12;adds r3,#2;lsrs r3,#2;'
-        'ubfx r12,r9,#16,#8;add lr,lr,r12;ubfx r12,r10,#16,#8;add lr,lr,r12;add lr,lr,#2;lsrs lr,lr,#2;'
-        'orr r3,r3,lr,lsl #8;strh r3,[r7],#2;adds r6,#2;'
+        # Branch-free 2x2 block: y00 r9, y01 r10, y10 r0, y11 r1, four lookups back to back.
+        'ldrh r0,[r6,#0];ldrh r1,[r6,#32];'
+        'uxtb r9,r0;orr r9,r2,r9;lsrs r10,r0,#8;orr r10,r2,r10;'
+        'uxtb r0,r1;orr r0,r2,r0;lsrs r1,r1,#8;orr r1,r2,r1;'
+        'ldr r9,[r8,r9,lsl #2];ldr r10,[r8,r10,lsl #2];ldr r0,[r8,r0,lsl #2];ldr r1,[r8,r1,lsl #2];'
+        'uxtb r3,r9;bfi r3,r10,#8,#8;strh r3,[r6,#0];'
+        'uxtb r3,r0;bfi r3,r1,#8,#8;strh r3,[r6,#32];'
+        # Chroma = (sum of 4 + 2) >> 2: UXTAB16 sums Cb (byte 1, lane 0 of ROR 8) and Cr (byte 2,
+        # lane 1) of the four entries in two registers.
+        + _uxtab16('r3', None, 'r9', True) + _uxtab16('r3', 'r3', 'r10', True)
+        + _uxtab16('r3', 'r3', 'r0', True) + _uxtab16('r3', 'r3', 'r1', True)
+        + _uxtab16('r12', None, 'r9') + _uxtab16('r12', 'r12', 'r10')
+        + _uxtab16('r12', 'r12', 'r0') + _uxtab16('r12', 'r12', 'r1') +
+        'uxth r3,r3;adds r3,#2;lsrs r3,r3,#2;lsr r12,r12,#16;add r12,r12,#2;lsr r12,r12,#2;'
+        'orr r3,r3,r12,lsl #8;strh r3,[r7],#2;adds r6,#2;'
         'subs r11,#1;bne nv12_bpair;'
         'ldr r2,[sp,#36];cbz r2,nv12_wb;'
-        'mov r0,r4;add r1,sp,#40;bl plut_blend32;'
-        'ldr r0,[sp,#28];add r1,sp,#72;ldr r2,[sp,#36];bl plut_blend32;'
-        'mov r0,r5;add r1,sp,#104;ldr r2,[sp,#36];bl plut_blend32;'
+        'mov r0,r4;add r1,sp,#40;bl plut_blend_wb32;mov r4,r0;'
+        'ldr r0,[sp,#28];add r1,sp,#72;bl plut_blend_wb32;str r0,[sp,#28];'
+        'mov r0,r5;add r1,sp,#104;bl plut_blend_wb32;mov r5,r0;b nv12_bnext;'
         'nv12_wb:add r12,sp,#40;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#72;ldmia r12,{r0-r3,r6,r7,r9,r10};ldr r12,[sp,#28];stmia r12!,{r0-r3,r6,r7,r9,r10};str r12,[sp,#28];'
         'add r12,sp,#104;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};'
-        'ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv12_burst;'
+        'nv12_bnext:ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv12_burst;'
 
         # Tail loop for width % 32 (even pixels < 32)
         'nv12_tail:ldr r9,[sp,#24];ldr r12,[sp,#28];'
