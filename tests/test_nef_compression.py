@@ -72,7 +72,7 @@ class NefCompressionTests(unittest.TestCase):
 
     def test_only_combinations_with_two_nef_presets_are_rejected(self):
         import itertools
-        from z30_extensions.build import FEATURE_ORDER, NEF_COMPRESSION_FEATURES
+        from z30_extensions.build import FEATURE_ORDER, NEF_COMPRESSION_FEATURES, SUPERSEDED_FEATURES
         others = [name for name in FEATURE_ORDER if name not in NEF_COMPRESSION_FEATURES]
         nef_subsets = [combo for k in range(1, len(NEF_COMPRESSION_FEATURES) + 1)
                        for combo in itertools.combinations(NEF_COMPRESSION_FEATURES, k)]
@@ -86,12 +86,14 @@ class NefCompressionTests(unittest.TestCase):
         )
         for combo in cases:
             nef = sum(name in NEF_COMPRESSION_FEATURES for name in combo)
+            # custom-disp replaces liveview-dual and level-type-a: never together.
+            superseded = 'custom-disp' in combo and any(n in combo for n in SUPERSEDED_FEATURES)
             try:
                 resolve_presets(list(combo))
                 accepted = True
             except ValueError:
                 accepted = False
-            self.assertEqual(accepted, nef <= 1, combo)
+            self.assertEqual(accepted, nef <= 1 and not superseded, combo)
 
     def test_unknown_preset_is_rejected(self):
         with self.assertRaises(ValueError):

@@ -103,6 +103,8 @@ class PageTest(unittest.TestCase):
             elif direction == 1 and fx.cursor < 6:
                 fx.cursor += 6
             fx.ret(1)
+        # dly_tsk(ms): the native live-view aspect switch waits once between two custom areas.
+        stub(0x1021994A, lambda: (fx.log.append(('sleep', u.reg_read(UC_ARM_REG_R0))), fx.ret(0)))
         stub(ip.CURRENT, lambda: fx.ret(fx.cursor))
         stub(NAVIGATE, navigate)
         stub(ip.GRID_SUBSTATE, lambda: fx.ret(0))
@@ -717,9 +719,12 @@ class PageTest(unittest.TestCase):
         files, properties = {}, {0x501: 0, 0x188C: 0}
         fx = self.fixture(files, properties)
         get = lambda: fx.call(ip.SETTING_GET[0], (ip.VKEY_ASPECT,))
-        for profile in (3, 6, 0, 1):
+        for previous, profile in zip((0, 3, 6, 0), (3, 6, 0, 1)):
+            fx.log = []
             self.assertEqual(fx.call(ip.SETTING_SET[0], (ip.VKEY_ASPECT, profile)), 1)
             self.assertEqual(get(), profile)
+            # Native live view: one custom area to another goes through the stock area and waits once.
+            self.assertEqual(fx.log.count(('sleep', 50)), int(bool(previous and profile)), (previous, profile))
         self.assertIn(CFG_CAMERA_PATH, files)
         self.assertIn(0x32414C57, unpack_config(files[CFG_CAMERA_PATH]))
 

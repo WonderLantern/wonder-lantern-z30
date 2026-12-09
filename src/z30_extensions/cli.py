@@ -8,14 +8,15 @@ from .build import build, PRESETS, resolve_presets
 from .container import extract_eg, CONTAINER_SHA256
 
 PRESET_LABELS = {
-    'full': '全部二十三项功能，包含自定义画幅与半透明遮幅、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、Type A 水平仪、双击 ISO 切换自动 ISO 及焦距显示',
-    'liveview-dual': '直方图与水平仪同屏，新增全信息 DISP 页',
+    'full': '全部二十四项功能，包含自定义 DISP（每页直方图、水平仪含 Type A、详细 / 简洁信息）、自定义画幅与原生黑边取景、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、双击 ISO 切换自动 ISO 及焦距显示',
+    'liveview-dual': '直方图与水平仪同屏，新增全信息 DISP 页；已被 custom-disp 取代，不含在 full 中，不能与 custom-disp 同选',
+    'custom-disp': '自定义 DISP：对焦与显示 → 自定义 DISP 里为 DISP 0–3 每页单独设置水平仪（关闭 / 原厂 / Type A）、直方图和详细 / 简洁信息，DISP 4 仍是关闭显示屏；关闭时与原厂完全相同，设置存在 Z30/WL.CFG；包含在 full 中，取代 liveview-dual 和 level-type-a',
     'shutter-sound': '自定义电子快门声音',
     'm900': 'M 档 900 秒曝光',
     'mtp-fast': 'MTP 属性列表加速',
     'video-rot': '视频自动方向；锁定开始录制时的方向',
     'bitrate-slowmo-uncap': '机内码率档位与记忆；放宽慢动作时长和文件限制',
-    'aspect-profiles': '自定义照片画幅与半透明遮幅，保留原厂内部网格',
+    'aspect-profiles': '自定义照片画幅，取景由相机原生裁切并显示原厂黑边（同原厂 1:1 / 16:9），保留原厂内部网格',
     'photo-zebra': '照片取景斑马纹；独立开关，复用原厂样式和阈值，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键开关',
     'wifi-5ghz': 'Wi-Fi 5 GHz 地区解锁；全部有效配置请求 US/-1，包含在 full 中',
     'portrait-ui': '竖拿相机时照片取景信息改为竖版，转动后自动重排，默认关闭；包含在 full 中',
@@ -36,7 +37,7 @@ PRESET_LABELS = {
     'af-tracker': 'AF-C 跟踪：照片模式自动区域 AF-C 半按时，跟踪器按画面记住相机最初对上的区域并带着对焦点和绿格跟着它走；无法跟踪的场景交还原厂 AF；丢了就让相机重选，原区域回来时自动跟回；拍摄菜单里只有 关闭 / 开启（框组固定 3x3，默认开启）；包含在 full 中',
     'af-priority': '实验性：连续对焦任务 CONTAF / AF_AREA 优先级从 24 / 18 提到 15（高于主体识别工作任务，仍低于取景流水线），让 AF-C 周期少等识别；只能整机刷写，不含在 full 中',
     'focus-lock': '对焦范围锁与距离显示：照片取景时转动对焦环显示 EXPEED 7 式距离标尺和 x.x m；菜单 对焦范围锁 里可以把当前距离设为这支镜头的近限 / 远限，AF 不会越过；每支镜头（按序列号）单独记在卡上 WL-FOCUS.CFG；不报告距离的第三方镜头不可用；包含在 full 中',
-    'level-type-a': 'Type A 水平仪：对焦与显示 → 水平线类型 选 Type A 时，照片后屏的原厂水平仪换成 EXPEED 7（Z8）式样（贯穿屏幕的横滚线、随俯仰移动的短标，放平变绿）；默认原厂；需要 focus-lock；卡加载版不含；包含在 full 中',
+    'level-type-a': 'Type A 水平仪：对焦与显示 → 水平线类型 选 Type A 时，照片后屏的原厂水平仪换成 EXPEED 7（Z8）式样（贯穿屏幕的横滚线、随俯仰移动的短标，放平变绿）；默认原厂；需要 focus-lock；卡加载版不含；不含在 full 中（custom-disp 已按页提供 Type A），不能与 custom-disp 同选',
     'iso-double-click': '双击 ISO 切换自动 ISO：拍摄画面上快速按两下 ISO 按钮，照片模式切换"ISO 感光度自动控制"开 / 关，视频模式切换 M 档的自动 ISO；按住 ISO 转拨盘照旧；照片 → 连按ISO切换自动 可选开启 / 关闭（默认开启）；卡加载版不含；包含在 full 中',
     'af-frame-colour': '对焦框颜色改为类似尼康 EXPEED 7 机型（Z9、Z8、Z6III 等）的风格：跟踪框和人物 / 动物框平时白色，半按对上绿色、没对上红色，AF-S 和 AF-C 相同；录像模式的人物 / 动物框为白色；AF-C 普通自动区域框对上时绿色；其他框不变；照片拍摄菜单里可选开启 / 关闭（默认开启）；包含在 full 中',
 }

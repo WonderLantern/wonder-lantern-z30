@@ -371,6 +371,10 @@ class EndToEndTest(unittest.TestCase):
         fixture.call(int(plut_row_fn2['choose'], 16))
         self.assertEqual(properties[0x1144], 0)
         self.assertEqual(fixture.call(shadow, (0x1144,)), fz.PLUT_PSEUDO)
+        # The camera has been up for 5 s: the first hud_tick (IMU task, BOOT_LOAD_AFTER_MS) has
+        # filled the slot cache, so the UI paths below never scan the card.
+        fixture.call(hud_tick)
+        self.assertEqual(vg_calls, [])
         # Hold Fn2 + main dial forward (0x46) in photo live view -> switches OFF -> slot 2, updates MP01 + LV refresh + draws HUD.
         fixture.u.mem_write(fz.MODE + 0x44, b'\0')
         fixture.u.mem_write(fz.FN2_HOLD_ADDR, struct.pack('<H', fz.FN_HOLD_MASK))
