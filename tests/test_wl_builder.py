@@ -1,0 +1,267 @@
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from wl_builder import PROTOCOL, app, repo, worker
+from z30_extensions import gui
+
+SHA_A = 'a' * 40
+SHA_B = 'b' * 40
+SHA_C = 'c' * 40
+SHA_T = 'd' * 40
+
+
+def pkt(line):
+    data = line.encode()
+    return f'{len(data) + 4:04x}'.encode() + data
+
+
+def advertisement():
+    return b''.join([
+        pkt('# service=git-upload-pack\n'), b'0000',
+        pkt(f'{SHA_A} HEAD\0multi_ack side-band-64k symref=HEAD:refs/heads/main\n'),
+        pkt(f'{SHA_A} refs/heads/main\n'),
+        pkt(f'{SHA_B} refs/heads/experimental\n'),
+        pkt(f'{SHA_T} refs/tags/v0.7.0\n'),          # annotated: the tag object ...
+        pkt(f'{SHA_C} refs/tags/v0.7.0^{{}}\n'),     # ... peeled to its commit
+        pkt(f'{SHA_B} refs/tags/v0.10.0\n'),
+        pkt(f'{SHA_A} refs/tags/v0.6\n'),
+        pkt(f'{SHA_B} refs/tags/nightly-1\n'),
+        pkt(f'{SHA_B} refs/pull/3/head\n'),
+        b'0000',
+    ])
+
+
+def archive(sha, files, top=None, comment=None):
+    buf = io.BytesIO()
+    top = top or f'wonder-lantern-z30-{sha}/'
+    with zipfile.ZipFile(buf, 'w') as z:
+        z.writestr(top, '')
+        for name, data in files.items():
+            z.writestr(top + name, data)
+        z.comment = (comment if comment is not None else sha).encode()
+    return buf.getvalue()
+
+
+GOOD_FILES = {'src/z30_extensions/__init__.py': '', 'src/z30_extensions/gui.py': 'X = 1\n',
+              'docs/big.md': 'not extracted', 'LICENSE': 'MIT'}
+
+
+class FakeResp(io.BytesIO):
+    headers = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class RepoTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        p = patch.object(repo, 'user_data_dir', return_value=Path(self.tmp.name))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_parse_refs_peels_tags_and_sorts_releases(self):
+        refs = repo.parse_refs(advertisement())
+        self.assertEqual(refs['refs/tags/v0.7.0'], SHA_C)
+        info = repo.summarize_refs(refs)
+        self.assertEqual([r['name'] for r in info['releases']], ['v0.10.0', 'v0.7.0', 'v0.6'])
+        self.assertEqual([r['name'] for r in info['tags']], ['nightly-1'])
+        self.assertEqual([b['name'] for b in info['branches']], ['main', 'experimental'])
+        self.assertIsNone(repo.release_key('v1.2.3-rc1'))
+
+    def test_mirror_candidates(self):
+        ids = lambda c: [m for m, _ in c]  # noqa: E731
+        self.assertEqual(ids(repo.candidates('auto', chinese=True)), ['ghfast', 'ghproxy', 'ghproxynet', 'direct'])
+        self.assertEqual(ids(repo.candidates('auto', chinese=False))[0], 'direct')
+        self.assertEqual(ids(repo.candidates('auto', chinese=True, preferred='ghproxy'))[0], 'ghproxy')
+        self.assertEqual(ids(repo.candidates('direct'))[0], 'direct')
+        self.assertEqual(repo.candidates('custom', 'https://m.example/gh'), [('custom', 'https://m.example/gh/'), ('direct', '')])
+        self.assertEqual(repo.candidates('custom', 'ftp://x'), [('direct', '')])
+
+    def test_fetch_falls_through_mirrors(self):
+        calls = []
+
+        def fake_open(url, timeout):
+            calls.append(url)
+            if 'ghfast' in url:
+                raise OSError('down')
+            return FakeResp(b'ok')
+        with patch.object(repo, '_open', side_effect=fake_open):
+            data, used = repo.fetch('https://github.com/x', repo.candidates('auto'))
+        self.assertEqual((data, used), (b'ok', 'ghproxy'))
+        self.assertEqual(calls, ['https://ghfast.top/https://github.com/x', 'https://gh-proxy.com/https://github.com/x'])
+
+    def test_download_extracts_src_and_stamps_version(self):
+        zipped = archive(SHA_A, GOOD_FILES)
+        with patch.object(repo, '_open', return_value=FakeResp(zipped)):
+            src, used = repo.download(SHA_A, 'v0.7.0', [('direct', '')])
+        self.assertEqual(used, 'direct')
+        self.assertEqual(src, repo.cached(SHA_A))
+        self.assertEqual((src / 'z30_extensions' / repo.VERSION_FILE).read_text().strip(), 'v0.7.0')
+        self.assertFalse((src.parent / 'docs').exists())
+        self.assertTrue((src.parent / 'LICENSE').is_file())
+        self.assertEqual([m['sha'] for m in repo.list_cached()], [SHA_A])
+        self.assertEqual(repo.download(SHA_A, 'v0.7.0', [])[1], 'cache')
+
+    def test_download_rejects_bad_archives(self):
+        cases = [
+            archive(SHA_A, GOOD_FILES, comment=SHA_B),                                       # wrong commit
+            archive(SHA_A, {'src/z30_extensions/__init__.py': ''}),                          # no gui.py
+            archive(SHA_A, dict(GOOD_FILES, **{'src/../../evil.py': 'x'})),                  # path escape
+        ]
+        for zipped in cases:
+            with patch.object(repo, '_open', return_value=FakeResp(zipped)):
+                with self.assertRaises(OSError):
+                    repo.download(SHA_A, 'x', [('direct', '')])
+            self.assertIsNone(repo.cached(SHA_A))
+        self.assertFalse((Path(self.tmp.name) / 'evil.py').exists())
+        with self.assertRaises(ValueError):
+            repo.download('main', 'x', [])
+        self.assertEqual([p.name for p in repo.sources_dir().iterdir()], [])   # no temp folders left
+
+    def test_prune_keeps_recent_and_requested(self):
+        for i, sha in enumerate((SHA_A, SHA_B, SHA_C)):
+            with patch.object(repo, '_open', return_value=FakeResp(archive(sha, GOOD_FILES))), \
+                 patch.object(repo.time, 'time', return_value=1000 + i):
+                repo.download(sha, sha[:7], [('direct', '')])
+        repo.prune(keep_shas=[SHA_A], keep=1)
+        self.assertEqual({m['sha'] for m in repo.list_cached()}, {SHA_A, SHA_C})
+
+
+class ApiRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for target in (patch.object(repo, 'user_data_dir', return_value=Path(self.tmp.name)),
+                       patch.object(app, 'app_folder', return_value=Path(self.tmp.name))):
+            target.start()
+            self.addCleanup(target.stop)
+        self.api = app.Api()
+
+    def test_only_the_latest_release_without_advanced_mode(self):
+        with patch.object(repo, 'list_refs', return_value=(repo.summarize_refs(repo.parse_refs(advertisement())), 'ghfast')):
+            v = self.api.versions(True)
+        self.assertEqual(v['latest']['name'], 'v0.10.0')
+        allowed = self.api._allowed
+        self.assertIsNone(allowed(dict(kind='release', sha=SHA_B)))
+        self.assertEqual(allowed(dict(kind='release', sha=SHA_C)), 'only_latest')
+        self.assertEqual(allowed(dict(kind='branch', sha=SHA_A)), 'only_latest')
+        self.assertEqual(allowed(dict(kind='builtin')), 'only_latest')
+        self.assertEqual(self.api.select_version(dict(kind='commit', sha=SHA_A))['key'], 'only_latest')
+        self.api.save_settings(dict(advanced=True))
+        for kind in ('release', 'tag', 'branch', 'commit', 'builtin', 'local'):
+            self.assertIsNone(allowed(dict(kind=kind, sha=SHA_C)))
+        self.assertEqual(allowed(dict(kind='other')), 'bad_version')
+
+    def test_offline_allows_newest_download_or_builtin(self):
+        with patch.object(repo, 'list_refs', side_effect=OSError('offline')):
+            v = self.api.versions(True)
+        self.assertFalse(v['online'])
+        with patch.object(repo, 'list_cached', return_value=[dict(sha=SHA_A, label='v0.6.0'), dict(sha=SHA_B, label='v0.7.0'),
+                                                            dict(sha=SHA_C, label='abc1234')]):
+            self.assertIsNone(self.api._allowed(dict(kind='release', sha=SHA_B)))
+            self.assertEqual(self.api._allowed(dict(kind='release', sha=SHA_A)), 'only_latest')
+        self.assertIsNone(self.api._allowed(dict(kind='builtin')))
+
+    def test_settings_are_validated(self):
+        s = self.api.save_settings(dict(mirror='nope', custom_prefix='https://m.example', advanced=1))
+        self.assertEqual((s['mirror'], s['custom_prefix'], s['advanced']), ('auto', 'https://m.example/', True))
+        self.assertEqual(self.api.save_settings(dict(mirror='ghproxy'))['mirror'], 'ghproxy')
+        self.assertFalse(self.api.open_url('javascript:alert(1)'))
+        self.assertEqual(self.api.call('build', [])['key'], 'no_version')
+
+    def test_builder_update_check(self):
+        payload = json.dumps({'tag_name': 'v0.9.0', 'html_url': 'https://github.com/x/releases/tag/v0.9.0', 'assets': [
+            {'name': f'WonderLanternZ30-{app._platform_token()}-x64.zip',
+             'browser_download_url': 'https://github.com/x/releases/download/v0.9.0/a.zip'}]}).encode()
+        mirrors = repo.candidates('auto')
+        with patch.object(repo, 'fetch', return_value=(payload, 'ghproxy')):
+            r = app.check_builder_update(mirrors, 'v0.8.0')
+            self.assertTrue(r['newer'])
+            self.assertEqual(r['mirror_url'], 'https://gh-proxy.com/https://github.com/x/releases/download/v0.9.0/a.zip')
+            self.assertFalse(app.check_builder_update(mirrors, 'v0.9.0')['newer'])
+            self.assertFalse(app.check_builder_update(mirrors, 'dev')['newer'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows NTFS Zone.Identifier only')
+    def test_unblock_windows_dlls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dll = Path(tmp) / 'pythonnet' / 'runtime' / 'Python.Runtime.dll'
+            dll.parent.mkdir(parents=True)
+            dll.write_bytes(b'MZ')
+            ads = f'{dll}:Zone.Identifier'
+            try:
+                with open(ads, 'w', encoding='ascii') as f:
+                    f.write('[ZoneTransfer]\r\nZoneId=3\r\n')
+            except OSError:
+                self.skipTest('Filesystem does not support NTFS alternate data streams')
+            app._unblock_windows_dlls(base=tmp)
+            self.assertFalse(os.path.exists(ads))
+
+
+class WorkerTests(unittest.TestCase):
+    def test_fit_args_drops_what_older_versions_do_not_take(self):
+        def build(mode, source, states, output):
+            return mode
+        self.assertEqual(worker.fit_args(build, [1, 2, 3, 4, 5, 6]), [1, 2, 3, 4])
+        self.assertEqual(worker.fit_args(lambda *a: a, [1, 2]), [1, 2])
+        self.assertTrue(set(worker.METHODS) <= {n for n in dir(gui.Api) if not n.startswith('_')})
+        self.assertLessEqual(gui.MIN_BUILDER, PROTOCOL)
+
+    def test_worker_process_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(repo, 'user_data_dir', return_value=Path(tmp)):
+            w = app.Worker(app.bundled_src(), 'v9.9.9', Path(tmp))
+            try:
+                self.assertEqual(set(w.info['methods']), set(worker.METHODS))
+                self.assertEqual(Path(w.info['package']), Path(app.bundled_src()) / 'z30_extensions')
+                r = w.call('resolve', [{'full': True}])
+                self.assertTrue(r['ok'] and r['features'])
+                self.assertEqual(w.call('initial')['version'], 'v9.9.9')
+                self.assertEqual(w.call('build', ['patch', 'missing.bin', {'full': True}, tmp, False, False, [], 'x'])['key'],
+                                 'need_source')
+                with self.assertRaises(app.WorkerError):
+                    w.call('open_url', ['https://example.com'])
+            finally:
+                w.close()
+            self.assertFalse(w.alive())
+
+
+class PageTests(unittest.TestCase):
+    def test_every_text_key_exists_in_both_languages(self):
+        page = (Path(app.__file__).with_name('page.html')).read_text(encoding='utf-8')
+        def keys(block):
+            return set(re.findall(r"(\w+): ['\[]", block))
+        zh = keys(page.split('  zh: {')[1].split('\n  en: {')[0])
+        en = keys(page.split('\n  en: {')[1].split('\n};')[0])
+        self.assertGreater(len(zh), 100)
+        self.assertEqual(zh, en)
+        used = {k for k in re.findall(r"""\btl?\('(\w+)'""", page) if not k.endswith('_')}
+        used |= set(re.findall(r'data-t="(\w+)"', page))
+        self.assertEqual(sorted(used - zh), [])
+        for key in set(re.findall(r"key: '(\w+)'", page)) | {'need_source', 'kit_exists', 'loader_mismatch', 'lut_failed',
+                                                              'sound_exists', 'busy', 'half_resident', 'need_preset'}:
+            self.assertIn(key, zh)
+
+    def test_fake_data_only_on_request(self):
+        """A slow WebView2 start must not drop the real window onto the canned preview data."""
+        page = (Path(app.__file__).with_name('page.html')).read_text(encoding='utf-8')
+        boot = page.split("window.addEventListener('pywebviewready'")[1].split('function mockApi')[0]
+        self.assertIn('start(mockApi())', boot)
+        self.assertNotIn('setTimeout', boot)
+        self.assertIn('/mock/.test(location.hash', boot)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,7 +1,6 @@
 import base64
 import hashlib
 import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -98,10 +97,12 @@ class GuiHelperTests(unittest.TestCase):
             meta = card.ModMeta('wl.t.pre', name='Prebuilt')
             (mods / 'pre.pat').write_bytes(card.pack(card.CardPatch(0, bytes(16), [], meta=meta)))
             (mods / 'junk.pat').write_bytes(b'not a patch')
-            with patch('z30_extensions.mod_set.catalog', return_value={}):
+            with patch.dict(os.environ, {gui.MODS_ENV: ''}):
+                self.assertEqual(gui.available_mods(Path(folder)), [])     # frozen: hidden by default
+            with patch('z30_extensions.mod_set.catalog', return_value={}),                     patch.dict(os.environ, {gui.MODS_ENV: '1'}):
                 offered = gui.available_mods(Path(folder))
             self.assertEqual(offered, [dict(id=str(mods / 'pre.pat'), file='PRE.PAT', title='Prebuilt')])
-            with patch('z30_extensions.mod_set.catalog', return_value={'m900': Path('m900.c')}),                     patch.object(gui, 'has_mod_toolchain', return_value=False):
+            with patch('z30_extensions.mod_set.catalog', return_value={'m900': Path('m900.c')}),                     patch.object(gui, 'has_mod_toolchain', return_value=False),                     patch.dict(os.environ, {gui.MODS_ENV: '1'}):
                 self.assertEqual(len(gui.available_mods(Path(folder))), 1)     # no gcc: no catalog
             api = gui.Api()
             api._base = Path(folder)
@@ -212,64 +213,6 @@ class GuiHelperTests(unittest.TestCase):
                 api2 = gui.Api()
                 api2._base = root / 'another-exe-folder'
                 self.assertEqual(api2.initial()['source'], str(fw.resolve()))
-
-    def test_update_checker_and_cn_mirrors(self):
-        import io
-        import json
-        self.assertTrue(gui.is_newer_version('v0.5.0', 'v0.6.0'))
-        self.assertFalse(gui.is_newer_version('v0.6.0', 'v0.6.0'))
-        self.assertFalse(gui.is_newer_version('v0.7.0', 'v0.6.0'))
-        self.assertTrue(gui.is_newer_version('2ddaa58+', 'v0.6.0'))
-        self.assertEqual(
-            gui.mirror_url('https://github.com/a/b.zip', 'ghfast'),
-            'https://ghfast.top/https://github.com/a/b.zip',
-        )
-        self.assertEqual(gui.mirror_url('https://github.com/a/b.zip', 'direct'), 'https://github.com/a/b.zip')
-
-        payload = json.dumps({
-            'tag_name': 'v0.9.0',
-            'name': 'v0.9.0 Release',
-            'published_at': '2026-12-01T00:00:00Z',
-            'body': 'Unified CFG and LUT converter',
-            'html_url': 'https://github.com/WonderLantern/wonder-lantern-z30/releases/tag/v0.9.0',
-            'assets': [
-                {'name': 'WonderLanternZ30-windows-x64.zip',
-                 'browser_download_url': 'https://github.com/WonderLantern/wonder-lantern-z30/releases/download/v0.9.0/WonderLanternZ30-windows-x64.zip'},
-                {'name': 'WonderLanternZ30-macos-arm64.zip',
-                 'browser_download_url': 'https://github.com/WonderLantern/wonder-lantern-z30/releases/download/v0.9.0/WonderLanternZ30-macos-arm64.zip'},
-            ],
-        }).encode('utf-8')
-
-        calls = []
-
-        class FakeResp(io.BytesIO):
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-        def fake_urlopen(req, timeout=5):
-            calls.append(req.full_url)
-            if len(calls) == 1:
-                raise OSError('first mirror down')
-            return FakeResp(payload)
-
-        with tempfile.TemporaryDirectory() as folder:
-            cfg = Path(folder) / 'settings.json'
-            with patch.object(gui, 'user_config_file', return_value=cfg), \
-                 patch.object(gui, 'current_app_version', return_value='v0.8.0'), \
-                 patch('urllib.request.urlopen', side_effect=fake_urlopen):
-                res = gui.check_github_update(mirror_id='ghfast')
-            self.assertTrue(res['ok'])
-            self.assertTrue(res['has_update'])
-            self.assertEqual(res['latest_version'], 'v0.9.0')
-            self.assertEqual(res['mirror_used'], 'ghproxy')
-            self.assertTrue(res['mirror_download_url'].startswith('https://ghfast.top/https://github.com/'))
-            self.assertEqual(len(calls), 2)
-
-            api = gui.Api()
-            self.assertFalse(api.open_url('javascript:alert(1)'))
 
     def test_api_card_loader_check_and_lut_endpoints(self):
         from z30_extensions import card
@@ -423,22 +366,6 @@ class GuiHelperTests(unittest.TestCase):
                 # Invalid preset / slot
                 self.assertEqual(api.convert_builtin_lut('no-such-lut', str(root), 1)['key'], 'lut_failed')
                 self.assertEqual(api.convert_builtin_lut('fuji-nc', str(root), 17)['key'], 'lut_failed')
-
-    @unittest.skipUnless(sys.platform == 'win32', 'Windows NTFS Zone.Identifier only')
-    def test_unblock_windows_dlls(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            dll = Path(tmp) / 'pythonnet' / 'runtime' / 'Python.Runtime.dll'
-            dll.parent.mkdir(parents=True)
-            dll.write_bytes(b'MZ')
-            ads = f'{dll}:Zone.Identifier'
-            try:
-                with open(ads, 'w', encoding='ascii') as f:
-                    f.write('[ZoneTransfer]\r\nZoneId=3\r\n')
-            except OSError:
-                self.skipTest('Filesystem does not support NTFS alternate data streams')
-            self.assertTrue(os.path.exists(ads))
-            gui._unblock_windows_dlls(base=tmp)
-            self.assertFalse(os.path.exists(ads))
 
 
 if __name__ == '__main__':

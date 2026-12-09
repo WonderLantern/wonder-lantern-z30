@@ -177,7 +177,10 @@ python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块�
 
 ## 发布
 
-Windows 发布包内置 Keystone，界面是 `src/z30_extensions/gui_page.html`（pywebview）：
+Windows 发布包内置 Keystone。图形界面分两层：
+
+- **构建器窗口** `src/wl_builder/`（`app.py` + `page.html`，pywebview）：不导入 `z30_extensions`，负责选择代码版本、从 GitHub 或大陆镜像（`repo.py`，经 `info/refs` 列标签、下载提交的 zip）拉取代码，并在工作进程（`worker.py`，打包程序用 `--wl-worker` 启动自身）里运行所选版本的代码。默认只允许最新的 `vX.Y.Z` 标签，高级模式可选任意标签/分支/提交/本地源码。
+- **每个版本自己的构建后端** `src/z30_extensions/gui.py` 的 `Api`：窗口按方法名调用它，所以要保持方法名与参数兼容（多余的尾部参数会被自动裁掉）；需要新窗口才能用的改动，提高 `gui.MIN_BUILDER` 和 `wl_builder.PROTOCOL`。
 
 ```powershell
 python -m pip install '.[gui-exe]'
@@ -185,7 +188,8 @@ python tools/build_gui_exe.py
 ```
 
 - **打包：** `build_gui_exe.py` 生成 `dist/WonderLanternZ30-windows-x64.zip`，附带全部许可证文本，包括 MIT、Wonder Lantern Community License、OFL、Python、PyInstaller、Keystone、pywebview 和 pythonnet。
-- **版本号：** `build_gui_exe.py --version v0.5.0` 把版本写进程序；它打包的每个卡文件，状态页“版本”都显示“月-日 v0.5.0”（日期是打包卡文件当天）。不加 `--version` 时用当前 git 短提交号，有未提交改动时加 `+`。从源码直接打包的卡文件同样显示“月-日 提交号”。
-- **自检：** `WonderLanternZ30.exe --selftest Z_30_0120.bin <空文件夹>` 不开窗口打包加载器 EG 和 `full` 卡文件，结果写入 `selftest.json`。
-- **自动发布：** 推送 `v*` 标签后，`.github/workflows/release.yml` 在 Windows 上跑单元测试，用标签作版本打包，运行自检并核对程序打包的加载器 EG 与源码构建的相同，再把 zip 上传到该标签的 release（不存在时新建草稿，需手动发布）。也可以在 Actions 里手动运行，填上标签即上传，留空只生成 Actions 构件。
-- **界面预览：** 直接用浏览器打开 `gui_page.html`，1.5 秒内没有 pywebview 时会用假数据显示布局。
+- **版本号：** `build_gui_exe.py --version v0.5.0` 把版本写进程序（构建器版本 + 内置离线版本）；从仓库下载的版本按其标签名（分支/提交用短提交号）显示。内置版本打包的每个卡文件，状态页“版本”都显示“月-日 v0.5.0”（日期是打包卡文件当天）。不加 `--version` 时用当前 git 短提交号，有未提交改动时加 `+`。从源码直接打包的卡文件同样显示“月-日 提交号”。
+- **自检：** `WonderLanternZ30.exe --selftest Z_30_0120.bin <空文件夹>` 不开窗口打包加载器 EG 和 `full` 卡文件，再经工作进程跑一次内置代码，结果写入 `selftest.json`。
+- **自动发布：** 在 GitHub 上发布 Release（Releases → Publish）后，`.github/workflows/release.yml` 用该 Release 的标签检出代码，在 Windows 上跑单元测试，为 Windows、Linux、macOS 三端用标签作版本打包，运行自检并核对三端打包的加载器 EG 与源码构建的相同，再把三个程序上传到该 Release，并在发布说明末尾追加（重跑时替换）下载表。也可以在 Actions 里手动运行：填上标签即上传（Release 不存在时新建草稿），留空只生成 Actions 构件。
+- **界面预览：** 用浏览器打开 `src/wl_builder/page.html#mock`，会用假数据显示布局（不带 `#mock` 时页面只等待真正的 pywebview 接口，避免窗口启动慢时误用假数据）。
+- **缓存：** 下载的代码在 `%LOCALAPPDATA%\WonderLanternZ30\sources\<提交>`（保留最近 4 个），工作进程日志在同目录 `worker.log`。

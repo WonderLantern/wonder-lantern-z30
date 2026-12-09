@@ -5,7 +5,7 @@
 A step-by-step walk through the packaging program `WonderLanternZ30`: building the **loader firmware** and the **feature card file**, and installing them on a Nikon Z30. The program comes for Windows, Linux and macOS with the same window on all three; no Python and no command line are needed.
 
 > [!NOTE]
-> Paths such as `D:\WonderLanternZ30\…` in the screenshots are examples; the program shows the folder it actually runs from. The interface follows the system language (Chinese or English); the screenshots use English and the dark theme. They are rendered from the program's real page by `tools/make_gui_screenshots.py`.
+> Paths such as `D:\WonderLanternZ30\…` in the screenshots are examples; the program shows the folder it actually runs from. The interface follows the system language (Chinese or English).
 
 > [!WARNING]
 > Modifying firmware carries risk. Keep an unmodified `Z_30_0120.bin`, and make sure you know how to update through **Setup menu → Firmware version**: as long as that page opens, you can flash the stock firmware back.
@@ -80,90 +80,47 @@ The program is not code-signed, so each system asks once:
 
 ## 2. The window
 
-The window has three parts, top to bottom:
+Three tabs at the top: **Build**, **Photo LUT** and **Shutter sound**; at the top right, the code version in use (green dot: ready) and ⚙ Settings.
 
-![Overview: stock firmware, build loader EG, build feature card file](images/gui-tutorial/01-overview.en.png)
+**Build** is four guided steps. Each finished step folds up and the next one opens; click a finished step to change it:
 
-1. **Stock firmware**: choose `Z_30_0120.bin`; the check result appears below.
-2. **01 Build the loader EG firmware**: makes the `EG209020.BIN` you flash, **only once**.
-3. **02 Build the feature card file**: pick features and make `Z30/WL.PATCH` for the memory card. Later changes only use this part.
+| Step | What |
+| --- | --- |
+| 1 Code version | The program fetches the newest release (e.g. `v0.8.0`) from the repository and downloads it; normally nothing to do |
+| 2 Stock firmware | Choose `Z_30_0120.bin` once; it is remembered after the check |
+| 3 Memory card | An inserted card appears and is picked by itself, and its loader is checked at once; or pick "Local folder" |
+| 4 Write features / Flash the loader | What this step does follows from the check; press the button |
 
-The two buttons at the top right switch the theme (①: system / light / dark) and the language (②):
+Hover a feature name for its description.
 
-![Theme and language buttons, light theme](images/gui-tutorial/10-light-en.png)
+## 3. Code version and download source
 
-## 3. Check the stock firmware
+The program is only a builder: the code that builds the firmware is downloaded per version from the GitHub repository (about 13 MB; downloaded versions are kept), so **a new release does not need a new program**: it is used automatically the next time you start.
 
-If `Z_30_0120.bin` is next to the program, the path is filled in and checked on start. Otherwise click **Browse…** (①) or paste the full path.
+- **Normally only the newest release** (a commit with a `v` tag) can be built. Click the version at the top right to see all releases; older ones are locked.
+- **Download source**: ⚙ Settings → Download source. "Automatic" tries the ghfast.top, gh-proxy.com and ghproxy.net mirrors and then GitHub directly (GitHub first on non-Chinese systems), and remembers the last one that worked. You can also fix one mirror or enter your own prefix (such as `https://example.com/`, put in front of the GitHub address).
+- **Offline**: without a connection the newest release downloaded before is used, or the version built into the program.
+- **Advanced mode**: ⚙ Settings → Advanced mode. Unlocks any tag, branch, recent commit (or a 40-character commit SHA), the built-in version and a local source folder, for testing.
+- **Updating the builder itself**: ⚙ Settings → Check for updates. A new program is needed only when a version needs a newer builder (step 1 says so).
 
-![Firmware verified: green "Verified: original Z30 C 1.20 firmware"](images/gui-tutorial/02-source-ok.en.png)
-
-Go on only when the green **"Verified: original Z30 C 1.20 firmware"** (②) appears. A red "Does not match" (①) means the file was modified, is incomplete or is another version; download C 1.20 from Nikon again:
-
-![Check failed: red "Does not match"](images/gui-tutorial/03-source-bad.en.png)
-
-## 4. Build the loader EG (once)
+## 4. Flash the loader (first time, or when the loader is outdated)
 
 The loader firmware is the stock firmware plus a CJK font with the common characters and a loader that reads the card file. Without a card file the camera behaves as stock.
 
-> [!TIP]
-> Already flashed the loader from **this program version**? Skip to step 5.
+When step 3 finds **no loader record** or an **outdated loader** on the card, step 4 becomes "Flash the loader", in three steps:
 
-![Loader section: output folder, the "flashed once" note and the Build loader EG button](images/gui-tutorial/04-loader.en.png)
+1. Press **Build loader firmware**: `EG209020.BIN` goes to the card root (with `EG209020.json` and `Z30\WL-LOADER.JSON`).
+2. With a charged battery, insert the card, open **Setup menu → Firmware version** and follow the prompts. Do not switch off or remove the card while updating. After the restart, check that menus, photo and video behave as stock and that **Firmware version** opens.
+3. Put the card back into the computer and press **Flashed — re-check**; step 4 becomes "Write features".
 
-1. **Output folder** (①) defaults to `output\card` next to the program. The program never overwrites files, so each build gets a fresh folder (`card`, `card-2`, …).
-2. The note (②) says the loader is flashed only once.
-3. Click **Build loader EG** (③). The button shows "Building…" for some seconds to a few minutes.
+This is done once. If the camera already has this loader (for example the card was just formatted), press **Already flashed — write features** in step 3. You can delete `EG209020.BIN` from the card root afterwards.
 
-When it is done, a green **"Done"** (①) appears:
+## 5. Write features (all you do later)
 
-![Loader built: EG209020.BIN, EG209020.json, SHA-256 and loader id; the output folder moves on to card-2](images/gui-tutorial/05-loader-done.en.png)
+When the card's loader is up to date, step 3 shows a green ✓ and step 4 is "Write features":
 
-- `EG209020.BIN` is the loader firmware to flash; `EG209020.json` records the loader's identity and capabilities.
-- The **SHA-256** matches the loader SHA-256 on the Release page; the programs for all three systems build this same file.
-- **Open folder** opens the output folder.
-- The output folder above moves on to the next empty folder (②), and the card file's **Output folder** below points at `card`.
-
-### Flash the camera
-
-1. Copy `EG209020.BIN` to the **root** of the memory card (no `Z30` folder on the card yet).
-2. With a charged battery, insert the card, open **Setup menu → Firmware version** and follow the prompts. Do not switch off or remove the card while updating.
-3. After the restart, check that:
-   - menus, photo and video behave as stock;
-   - **Setup menu → Firmware version** opens and shows two extra lines (project name and copyright) under the version.
-4. You can delete `EG209020.BIN` from the card root afterwards.
-
-This is done once. Changing features or updating needs no reflash unless the program says the loader must be updated.
-
-## 5. Build the feature card file
-
-![Card file section: output folder, which loader it is built for, Everything switch and Build card file button](images/gui-tutorial/06-patch-full.en.png)
-
-1. **Output folder** (①) is where `Z30\WL.PATCH` goes; any empty folder will do and building the loader first is **not** needed. It defaults to the newest loader folder under `output` without a card file, otherwise to a new empty folder.
-2. The note under it (②) says which loader the card file is built for:
-   - **"Built for the loader EG this program builds"**: the folder has no loader EG. A given program version always builds the same loader, so the card file works on a camera flashed with the loader from this program version.
-   - **"Built for the loader EG in this folder"**: the folder holds `EG209020.BIN` and `EG209020.json`; see [the camera has an older loader](#the-camera-has-an-older-loader) below.
-3. **Everything** (③) is on by default and includes all eighteen features.
-4. Click **Build card file** (④).
-
-### Picking features
-
-Switch **Everything** off and turn on what you want (①). Hover a feature for its description; the summary (②) lists what will actually be enabled, including the menu framework some features bring along.
-
-![Five features selected; the summary lists them](images/gui-tutorial/07-patch-custom.en.png)
-
-The features are described in the [README feature list](../README.en.md).
-
-### Done
-
-![Card file built: path of Z30\WL.PATCH, loader id, built for this program's loader, size; the output folder moves on to card-2](images/gui-tutorial/08-patch-done.en.png)
-
-- The **Loader id** in the result (①) must match the one from step 4: a card file only loads on that loader. The line also says which loader it was built for.
-- After a build for this program's loader, the output folder (②) moves on to the next empty folder, ready for a card file with other features.
-
-### Copy to the memory card
-
-Click **Open folder** and copy the whole `Z30` folder to the root of the memory card:
+1. **Everything** is on by default (recommended). To pick features, press **Customize** and click feature names to switch them. The features are described in the [README feature list](../README.en.md).
+2. Press **Write features**: a few seconds later `E:\Z30\WL.PATCH` is written. With a local folder, press **Open folder** and copy the whole `Z30` folder to the card root:
 
 ```text
 card root\
@@ -171,26 +128,13 @@ card root\
    └─ WL.PATCH
 ```
 
-Start the camera: about 0.5 seconds later the features appear and photo live view briefly shows a **small check**. The features are in the **eighth tab** on the left of the menu (lantern icon); its first row, Status, shows whether the card file loaded, its version and the feature count. When none of the chosen features has a menu page, the tab holds only Status.
+Start the camera: about 0.5 seconds later the features appear and photo live view briefly shows a **small check**. The features are in the **eighth tab** on the left of the menu (lantern icon); its first row, Status, shows whether the card file loaded, its version and the feature count.
 
 The loader writes `Z30\WL.LOG`; a line starting with `WL.PATCH S=01` means success, the other codes are in the [SD card loader notes](card-loader.md) (Chinese).
 
 ## 6. Changing features or updating later
 
-1. Start the program, pick features and click **Build card file**: no loader build. The output folder is already a new empty one.
-2. Replace `Z30\WL.PATCH` on the card with the new one and restart.
-
-No reflash is needed.
-
-### The camera has an older loader
-
-With a **newer** program whose loader differs from the one on the camera (another loader id), build the card file for the loader on the camera: set **Output folder** to the folder that loader was built in (it holds `EG209020.BIN` and `EG209020.json`). The note (②) changes to "Built for the loader EG in this folder":
-
-![Output folder with a loader EG: "Built for the loader EG in this folder"](images/gui-tutorial/09-patch-for-folder.en.png)
-
-The program never overwrites: move the old `Z30\WL.PATCH` out of that folder first. Only when a new card file needs something the old loader lacks does the program refuse and ask for a loader update; then repeat step 4.
-
-A card file made for another loader is refused by the loader on the camera: the camera stays stock and `Z30\WL.LOG` records why. Replace it with a card file built for the right loader.
+Start the program → insert the card → press **Write features**. The newest release is used automatically; when it needs a new loader, step 3 says so and you repeat section 4.
 
 ## Back to stock
 
@@ -201,12 +145,14 @@ A card file made for another loader is refused by the loader on the camera: the 
 
 | Message or symptom | Cause and fix |
 | --- | --- |
-| "Does not match" | Not an unmodified Z30 C 1.20 firmware; download it again and compare size and SHA-256 |
-| "File not found" | Wrong path; choose the file with Browse… |
+| "Not the original Z30 C 1.20" | Not an unmodified Z30 C 1.20 firmware; download it again and compare size and SHA-256 |
+| "File not found" | Wrong path; choose the file with **Choose file…** |
 | "only one of EG209020.BIN and EG209020.json" | The loader in the output folder is incomplete; keep both files together or choose another folder |
-| "Already exists and will not be overwritten" | Choose an empty folder or move the old `Z30\WL.PATCH` away; for a loader, use a new folder |
-| The program asks for a loader update | Build a loader in a new folder, flash it, then build the card file |
-| Features do not appear | No `Z30\WL.LOG` on the card means `Z30\WL.PATCH` was not found (check folder name and place); otherwise look up its code in the [SD card loader notes](card-loader.md). For a loader id mismatch see section 6 |
+| "Already exists" | The local folder already has that output: press **Overwrite** in the result, or choose another folder. Writing to a card overwrites |
+| Step 1 "Unavailable" | Network or mirror unreachable: press **Change source** for another mirror, or **Retry** later; offline, a version downloaded before is used |
+| "This version needs a newer builder" | Check for updates in ⚙ Settings and download the new program |
+| The loader is outdated | New card files need the new loader; repeat section 4 |
+| Features do not appear | No `Z30\WL.LOG` on the card means `Z30\WL.PATCH` was not found (check folder name and place); otherwise look up its code in the [SD card loader notes](card-loader.md). For a loader id mismatch, flash the loader again (section 4) |
 | Windows: nothing happens or it closes at once | Extract the whole archive; make sure the WebView2 runtime is installed |
 | macOS: "cannot be opened" or "is damaged" | The program is not signed; right-click → Open as in section 1.3, or remove the quarantine attribute |
 | Linux: `libnss3.so` or another library not found | Install NSS (`libnss3`) with your package manager; starting the program from a terminal shows what is missing |

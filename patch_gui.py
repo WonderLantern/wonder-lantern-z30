@@ -1,9 +1,12 @@
-"""Run the patch GUI directly from a source checkout, without installation."""
+"""Run the builder window directly from a source checkout, without installation.
+
+The packaged program starts here too (tools/build_gui_exe.py), also as the
+build worker (--wl-worker) and for the release check (--selftest)."""
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'src'))
-from z30_extensions.gui import main
+from wl_builder.app import main
 
 if __name__ == '__main__':
     raise SystemExit(main())

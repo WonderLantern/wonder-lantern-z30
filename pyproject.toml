@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 wonder-lantern-z30 = "z30_extensions.cli:main"
 
 [project.gui-scripts]
-wonder-lantern-z30-gui = "z30_extensions.gui:main"
+wonder-lantern-z30-gui = "wl_builder.app:main"
 
 [project.optional-dependencies]
 # pywebview uses WebView2 on Windows and WebKit on macOS; on Linux the packaged
@@ -28,5 +28,6 @@ timing = ["comtypes>=1.4; sys_platform == 'win32'"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"z30_extensions" = ["gui_page.html", "builtin_luts.zip"]
+"z30_extensions" = ["builtin_luts.zip"]
+"wl_builder" = ["page.html"]
 "z30_extensions.platform" = ["z30_120_zero_samples.json", "z30_120_fonts.json", "z30_120_extra_glyphs.json", "menu_tab_icon_*.png", "menu_tab_strip.png", "imenu_icon_*.png"]

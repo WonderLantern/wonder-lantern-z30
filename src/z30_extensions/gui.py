@@ -1,18 +1,18 @@
-"""Local firmware build GUI (pywebview page in gui_page.html); never connects to a camera
-or writes an SD card."""
+"""The build backend of one version of this code, driven by the builder window.
+
+The window (src/wl_builder) runs this module's Api in a worker process of the
+version the user picked, so the window and this module evolve separately:
+keep Api's method names and arguments compatible, and raise MIN_BUILDER when
+a change needs a newer window. Never connects to a camera; writes only the
+folder or SD card the user picks."""
 import base64
 import binascii
 import hashlib
 import locale
 import os
-import re
 import subprocess
 import sys
 import threading
-import urllib.error
-import urllib.request
-import webbrowser
-from importlib.resources import files
 from pathlib import Path
 
 from . import card, sound_wav
@@ -24,15 +24,7 @@ from .host import builtin_luts
 SOURCE_NAME = 'Z_30_0120.bin'
 KIT_STEM = 'card'
 MODES = ('loader', 'patch')
-PAGE = 'gui_page.html'
-GITHUB_REPO = 'WonderLantern/wonder-lantern-z30'
-GITHUB_API_LATEST = f'https://api.github.com/repos/{GITHUB_REPO}/releases/latest'
-GITHUB_RELEASE_URL = f'https://github.com/{GITHUB_REPO}/releases/latest'
-CN_MIRRORS = (
-    dict(id='ghfast', name='ghfast.top (大陆镜像)', prefix='https://ghfast.top/'),
-    dict(id='ghproxy', name='gh-proxy.com (大陆镜像)', prefix='https://gh-proxy.com/'),
-    dict(id='direct', name='GitHub 直连', prefix=''),
-)
+MIN_BUILDER = 1          # wl_builder.PROTOCOL this version needs
 # Selectable next to full instead of being implied by it.
 OPT_IN_PRESETS = tuple(name for name in PRESETS if name != 'full' and name not in FULL_FEATURES)
 
@@ -209,110 +201,6 @@ def _update_user_config(**updates):
         cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     except OSError:
         pass
-
-
-def parse_semver(tag):
-    """Parse 'v1.2.3' or '1.2.3' -> (1, 2, 3), or None for non-semver git commit tags."""
-    m = re.match(r'^v?(\d+)\.(\d+)(?:\.(\d+))?', (tag or '').strip())
-    if not m:
-        return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
-
-
-def is_newer_version(current, latest):
-    """True when LATEST release tag is strictly newer than CURRENT."""
-    lat = parse_semver(latest)
-    if lat is None:
-        return False
-    cur = parse_semver(current)
-    if cur is None:
-        # Dev/commit build: only notify if latest is a valid release tag and differs
-        return bool(latest and latest.strip() != (current or '').strip())
-    return lat > cur
-
-
-def current_app_version():
-    if getattr(sys, 'frozen', False):
-        return card.packaged_version() or 'app'
-    return card.source_version() or 'dev'
-
-
-def mirror_url(url, mirror_id='ghfast'):
-    """Wrap a GitHub URL with the selected China Mainland mirror prefix."""
-    if not url:
-        return ''
-    prefix = next((m['prefix'] for m in CN_MIRRORS if m['id'] == mirror_id), '')
-    return f'{prefix}{url}' if prefix and url.startswith('https://') else url
-
-
-def _platform_asset_token():
-    if sys.platform == 'win32':
-        return 'windows'
-    if sys.platform == 'darwin':
-        return 'macos'
-    return 'linux'
-
-
-def fetch_latest_release(mirror_id='ghfast', timeout=5):
-    """Query GitHub latest release JSON, falling back through China Mainland mirrors."""
-    import json
-    urls = []
-    pref = next((m['prefix'] for m in CN_MIRRORS if m['id'] == mirror_id), '')
-    if pref:
-        urls.append((mirror_id, f'{pref}{GITHUB_API_LATEST}'))
-    for m in CN_MIRRORS:
-        if m['id'] != mirror_id:
-            u = f"{m['prefix']}{GITHUB_API_LATEST}" if m['prefix'] else GITHUB_API_LATEST
-            urls.append((m['id'], u))
-    last_err = None
-    headers = {'User-Agent': 'WonderLanternZ30-GUI', 'Accept': 'application/vnd.github+json'}
-    for mid, url in urls:
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
-            if isinstance(data, dict) and data.get('tag_name'):
-                return data, mid
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as err:
-            last_err = err
-    raise OSError(str(last_err or 'Unable to reach GitHub releases'))
-
-
-def check_github_update(mirror_id=None, timeout=5):
-    """Check GitHub Releases for a newer version and build direct + China mirror download URLs."""
-    saved = _read_user_config()
-    chosen_mirror = mirror_id or saved.get('mirror') or ('ghfast' if ui_language() == 'zh' else 'direct')
-    if chosen_mirror not in {m['id'] for m in CN_MIRRORS}:
-        chosen_mirror = 'ghfast'
-    cur = current_app_version()
-    data, used_mirror = fetch_latest_release(chosen_mirror, timeout=timeout)
-    tag = (data.get('tag_name') or '').strip()
-    html_url = data.get('html_url') or GITHUB_RELEASE_URL
-    token = _platform_asset_token()
-    assets = data.get('assets') or []
-    asset = next((a for a in assets if token in (a.get('name') or '').lower()), None)
-    dl_url = (asset or {}).get('browser_download_url') or html_url
-    asset_name = (asset or {}).get('name') or ''
-    notes = (data.get('body') or '').strip()
-    if len(notes) > 400:
-        notes = notes[:397] + '...'
-    cn_mirror_id = chosen_mirror if chosen_mirror != 'direct' else 'ghfast'
-    return dict(
-        ok=True,
-        has_update=is_newer_version(cur, tag),
-        current_version=cur,
-        latest_version=tag,
-        release_name=(data.get('name') or tag).strip(),
-        published_at=(data.get('published_at') or '')[:10],
-        notes=notes,
-        html_url=html_url,
-        download_url=dl_url,
-        mirror_download_url=mirror_url(dl_url, cn_mirror_id),
-        asset_name=asset_name,
-        mirror=chosen_mirror,
-        mirror_used=used_mirror,
-        mirrors=list(CN_MIRRORS),
-    )
 
 
 def app_folder():
@@ -521,10 +409,16 @@ def has_mod_toolchain():
         return False
 
 
+MODS_ENV = 'WL_MODS'     # the card mod framework is frozen (2026-12-08): the picker only with WL_MODS=1
+
+
 def available_mods(base):
     """Mods the page offers (Phase 5): prebuilt BASE/mods/*.PAT (no toolchain needed) and,
-    where arm-none-eabi-gcc is installed, this repository's mods/ catalog. Empty: no picker."""
+    where arm-none-eabi-gcc is installed, this repository's mods/ catalog. Empty: no picker.
+    The mod framework is frozen, so the page offers none unless WL_MODS=1 is set."""
     from . import mod_set
+    if os.environ.get(MODS_ENV) != '1':
+        return []
     found = []
     folder = Path(base) / 'mods'
     if folder.is_dir():
@@ -559,7 +453,7 @@ def run_build(mode, source, presets, output, overwrite=False, mods=()):
 
 
 class Api:
-    """Methods the page calls through window.pywebview.api; each runs on its own thread."""
+    """Methods the builder window calls (through wl_builder.worker); each may run on its own thread."""
 
     def __init__(self):
         self._base = app_folder()
@@ -584,9 +478,7 @@ class Api:
             drives=list_drives(),
             builtin_luts=builtin_luts.list_presets(),
             version=current_app_version(),
-            mirrors=list(CN_MIRRORS),
-            mods=available_mods(self._base),
-            mirror=_read_user_config().get('mirror') or ('ghfast' if ui_language() == 'zh' else 'direct'))
+            mods=available_mods(self._base))
 
     def patch_folder(self):
         """The newest loader folder that has no card file yet, else a fresh folder."""
@@ -617,20 +509,6 @@ class Api:
             return dict(ok=True, presets=chosen, features=resolve_presets(chosen)[1])
         except ValueError as error:
             return dict(ok=False, error=str(error))
-
-    def choose_source(self):
-        import webview
-        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(self._base),
-                                                file_types=('Firmware (*.bin;*.BIN)', 'All files (*.*)'))
-        return picked[0] if picked else None
-
-    def choose_folder(self, current):
-        import webview
-        current = Path(current) if current else self._base / 'output'
-        start = current if current.is_dir() else current.parent
-        picked = self._window.create_file_dialog(webview.FileDialog.FOLDER,
-                                                directory=str(start if start.is_dir() else self._base))
-        return picked[0] if picked else None
 
     def next_kit(self, folder):
         return str(next_free_kit(Path(folder).parent))
@@ -702,12 +580,6 @@ class Api:
             return dict(ok=False, key='failed', detail=str(error))
         finally:
             self._busy.release()
-
-    def choose_cube(self):
-        import webview
-        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(self._base),
-                                                 file_types=('3D LUT (*.cube;*.CUBE)', 'All files (*.*)'))
-        return picked[0] if picked else None
 
     def inspect_cube(self, path):
         from .host import photo_lut
@@ -837,57 +709,6 @@ class Api:
             duration_ms=round(samples * 1000 / sound_wav.SAMPLE_RATE),
         )
 
-    def open_folder(self, folder):
-        if sys.platform == 'win32':
-            os.startfile(folder)
-        else:
-            subprocess.run(['open' if sys.platform == 'darwin' else 'xdg-open', folder], check=False)
-
-    def check_update(self, mirror=None):
-        if mirror:
-            _update_user_config(mirror=mirror)
-        try:
-            return check_github_update(mirror_id=mirror)
-        except OSError as error:
-            return dict(ok=False, current_version=current_app_version(), error=str(error))
-
-    def set_mirror(self, mirror):
-        if mirror in {m['id'] for m in CN_MIRRORS}:
-            _update_user_config(mirror=mirror)
-            return dict(ok=True, mirror=mirror)
-        return dict(ok=False, mirror=mirror)
-
-    def open_url(self, url):
-        url = (url or '').strip()
-        if url.startswith(('https://', 'http://')):
-            webbrowser.open(url)
-            return True
-        return False
-
-
-def _unblock_windows_dlls(base=None):
-    """Remove Windows Mark of the Web (Zone.Identifier) from bundled DLLs.
-
-    Extracting a downloaded zip with Windows Explorer attaches a Zone.Identifier
-    alternate data stream to every file. .NET Framework (used by pythonnet for
-    pywebview's WinForms/WebView2 host) refuses to load managed assemblies with
-    that tag, failing with 'Failed to resolve Python.Runtime.Loader.Initialize'.
-    """
-    if sys.platform != 'win32':
-        return
-    if base is None:
-        if not getattr(sys, 'frozen', False):
-            return
-        base = getattr(sys, '_MEIPASS', None)
-    if not base:
-        return
-    for dll in Path(base).rglob('*.dll'):
-        try:
-            os.unlink(f'{dll}:Zone.Identifier')
-        except OSError:
-            pass
-
-
 def selftest(source, folder):
     """Maintainer check of a packaged program, no window: loader EG then a full card
     file for it, then a full card file in a folder without a loader EG, which must
@@ -910,18 +731,13 @@ def selftest(source, folder):
     return 0 if isinstance(result, list) else 1
 
 
+def current_app_version():
+    if getattr(sys, 'frozen', False):
+        return card.packaged_version() or 'app'
+    return card.source_version() or 'dev'
+
+
 def main(argv=None):
-    argv = sys.argv[1:] if argv is None else argv
-    if len(argv) == 3 and argv[0] == '--selftest':
-        return selftest(argv[1], argv[2])
-    _unblock_windows_dlls()
-    import webview
-    api = Api()
-    page = files('z30_extensions').joinpath(PAGE).read_text(encoding='utf-8')
-    title = 'Z30 固件构建' if ui_language() == 'zh' else 'Z30 Firmware Builder'
-    api._window = webview.create_window(title, html=page, js_api=api,
-                                       width=1080, height=820, min_size=(860, 640))
-    # The packaged Linux program carries Qt WebEngine (PySide6) and no GTK bindings.
-    frozen_linux = getattr(sys, 'frozen', False) and sys.platform.startswith('linux')
-    webview.start(gui='qt' if frozen_linux else None)
-    return 0
+    """The builder window (wl_builder); kept so older launchers keep working."""
+    from wl_builder.app import main as window_main
+    return window_main(argv)

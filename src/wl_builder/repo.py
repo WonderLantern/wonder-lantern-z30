@@ -1,0 +1,293 @@
+"""Versions of the firmware code in the GitHub repository, fetched without git.
+
+Tags and branches come from git's smart-HTTP ref advertisement
+(<repo>.git/info/refs?service=git-upload-pack), which every GitHub proxy in
+MIRRORS passes through; a version's code is GitHub's archive zip of one commit.
+Downloaded trees are kept under user_data_dir()/sources/<commit>/.
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+
+REPO = 'WonderLantern/wonder-lantern-z30'
+GITHUB = f'https://github.com/{REPO}'
+API = f'https://api.github.com/repos/{REPO}'
+
+# Prefixes put in front of a https://github.com/... URL. 'auto' tries them in order.
+MIRRORS = (
+    dict(id='ghfast', name='ghfast.top', prefix='https://ghfast.top/', cn=True),
+    dict(id='ghproxy', name='gh-proxy.com', prefix='https://gh-proxy.com/', cn=True),
+    dict(id='ghproxynet', name='ghproxy.net', prefix='https://ghproxy.net/', cn=True),
+    dict(id='direct', name='GitHub', prefix='', cn=False),
+)
+MIRROR_IDS = ('auto', 'custom') + tuple(m['id'] for m in MIRRORS)
+USER_AGENT = 'WonderLanternZ30-Builder'
+RELEASE_TAG = re.compile(r'^v(\d+)\.(\d+)(?:\.(\d+))?$')
+SHA = re.compile(r'^[0-9a-f]{40}$')
+SOURCE_MARK = '.wl-source.json'
+VERSION_FILE = 'build_version.txt'      # z30_extensions.card.VERSION_FILE
+KEEP_SOURCES = 4
+
+
+def user_data_dir():
+    """Per-user folder shared with z30_extensions.gui.user_config_file()."""
+    if sys.platform == 'win32':
+        base = Path(os.environ.get('LOCALAPPDATA') or (Path.home() / 'AppData' / 'Local'))
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(os.environ.get('XDG_CONFIG_HOME') or (Path.home() / '.config'))
+    return base / 'WonderLanternZ30'
+
+
+def sources_dir():
+    return user_data_dir() / 'sources'
+
+
+# ---------------------------------------------------------------- mirrors
+
+def normalize_prefix(prefix):
+    """A custom mirror prefix ends with '/' and is http(s); '' when unusable."""
+    prefix = (prefix or '').strip()
+    if not prefix.startswith(('https://', 'http://')):
+        return ''
+    return prefix if prefix.endswith('/') else prefix + '/'
+
+
+def candidates(mirror='auto', custom='', chinese=True, preferred=None):
+    """[(mirror id, prefix)] to try, best first."""
+    by_id = {m['id']: m['prefix'] for m in MIRRORS}
+    if mirror == 'custom':
+        prefix = normalize_prefix(custom)
+        order = [('custom', prefix)] if prefix else []
+        return order + [('direct', '')]
+    if mirror in by_id:
+        order = [(mirror, by_id[mirror])]
+        return order + [(m, p) for m, p in by_id.items() if m != mirror]
+    ids = [m['id'] for m in MIRRORS if m['cn']] + ['direct']
+    if not chinese:
+        ids = ['direct'] + [i for i in ids if i != 'direct']
+    if preferred in ids:
+        ids.remove(preferred)
+        ids.insert(0, preferred)
+    return [(i, by_id[i]) for i in ids]
+
+
+def _open(url, timeout):
+    req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def fetch(url, mirrors, timeout=8):
+    """GET URL (a https://github.com/... or api.github.com URL) through the first mirror that answers.
+
+    Returns (bytes, mirror id); raises OSError listing every failure."""
+    errors = []
+    for mid, prefix in mirrors:
+        try:
+            with _open(prefix + url, timeout) as resp:
+                return resp.read(), mid
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            errors.append(f'{mid}: {getattr(error, "reason", error)}')
+    raise OSError('; '.join(errors) or 'no mirror')
+
+
+# ---------------------------------------------------------------- refs
+
+def parse_refs(data):
+    """{ref name: commit} from a git-upload-pack ref advertisement; tags are peeled."""
+    refs, peeled, pos = {}, {}, 0
+    while pos + 4 <= len(data):
+        try:
+            size = int(data[pos:pos + 4], 16)
+        except ValueError:
+            break
+        if size == 0:
+            pos += 4
+            continue
+        line = data[pos + 4:pos + size].split(b'\0')[0].decode('utf-8', 'replace').rstrip('\n')
+        pos += size
+        if line.startswith('#'):
+            continue
+        sha, _, name = line.partition(' ')
+        if not SHA.match(sha) or not name:
+            continue
+        if name.endswith('^{}'):
+            peeled[name[:-3]] = sha
+        else:
+            refs[name] = sha
+    refs.update(peeled)            # an annotated tag points at the tag object; use its commit
+    return refs
+
+
+def release_key(tag):
+    m = RELEASE_TAG.match(tag or '')
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else None
+
+
+def summarize_refs(refs):
+    """Releases (vX.Y[.Z] tags, newest first), other tags and branches from parse_refs()."""
+    releases, tags, branches = [], [], []
+    for name, sha in refs.items():
+        if name.startswith('refs/tags/'):
+            tag = name[len('refs/tags/'):]
+            (releases if release_key(tag) else tags).append(dict(name=tag, sha=sha))
+        elif name.startswith('refs/heads/'):
+            branches.append(dict(name=name[len('refs/heads/'):], sha=sha))
+    releases.sort(key=lambda r: release_key(r['name']), reverse=True)
+    tags.sort(key=lambda r: r['name'], reverse=True)
+    branches.sort(key=lambda r: (r['name'] != 'main', r['name']))
+    return dict(releases=releases, tags=tags, branches=branches)
+
+
+def list_refs(mirrors, timeout=8):
+    data, used = fetch(f'{GITHUB}.git/info/refs?service=git-upload-pack', mirrors, timeout)
+    return summarize_refs(parse_refs(data)), used
+
+
+def recent_commits(mirrors, branch='main', count=30, timeout=8):
+    """[{sha, title, date}] from the GitHub API (advanced mode only; may be rate limited)."""
+    from urllib.parse import quote
+    url = f'{API}/commits?sha={quote(branch, safe="")}&per_page={int(count)}'
+    data, used = fetch(url, mirrors, timeout)
+    out = []
+    for item in json.loads(data.decode('utf-8')):
+        commit = item.get('commit') or {}
+        out.append(dict(sha=item.get('sha', ''),
+                        title=(commit.get('message') or '').split('\n')[0][:120],
+                        date=((commit.get('committer') or {}).get('date') or '')[:10]))
+    return [c for c in out if SHA.match(c['sha'])], used
+
+
+# ---------------------------------------------------------------- cached sources
+
+def source_root(sha):
+    return sources_dir() / sha
+
+
+def cached(sha):
+    """The src/ folder of a downloaded commit, or None."""
+    root = source_root(sha)
+    if (root / SOURCE_MARK).is_file() and (root / 'src' / 'z30_extensions' / 'gui.py').is_file():
+        return root / 'src'
+    return None
+
+
+def list_cached():
+    """[{sha, label, ref, fetched}] of downloaded commits, newest download first."""
+    out = []
+    folder = sources_dir()
+    if not folder.is_dir():
+        return out
+    for root in folder.iterdir():
+        try:
+            mark = json.loads((root / SOURCE_MARK).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if SHA.match(mark.get('sha', '')) and cached(mark['sha']):
+            out.append(mark)
+    out.sort(key=lambda m: m.get('fetched', 0), reverse=True)
+    return out
+
+
+def prune(keep_shas=(), keep=KEEP_SOURCES):
+    """Delete all but the KEEP most recent downloads (always keeping KEEP_SHAS) and stray temp folders."""
+    folder = sources_dir()
+    if not folder.is_dir():
+        return
+    marks = list_cached()
+    keep_set = set(keep_shas) | {m['sha'] for m in marks[:keep]}
+    known = {m['sha'] for m in marks}
+    for root in folder.iterdir():
+        stale_tmp = root.name.startswith('.tmp-') and time.time() - root.stat().st_mtime > 3600
+        if (root.name in known and root.name not in keep_set) or stale_tmp:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def _extract(zip_path, dest, sha):
+    """Unpack src/ (and the licence files) of GitHub's archive zip into DEST, refusing odd paths."""
+    with zipfile.ZipFile(zip_path) as archive:
+        comment = archive.comment.decode('ascii', 'replace').strip()
+        if comment and SHA.match(comment) and comment != sha:
+            raise ValueError(f'Downloaded archive is commit {comment[:10]}, expected {sha[:10]}')
+        names = archive.namelist()
+        top = names[0].split('/')[0] + '/' if names else ''
+        wanted = ('src/', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/', 'pyproject.toml')
+        count = 0
+        for info in archive.infolist():
+            if not info.filename.startswith(top):
+                continue
+            rel = info.filename[len(top):]
+            if not rel or not rel.startswith(wanted):
+                continue
+            parts = Path(rel).parts
+            if '..' in parts or Path(rel).is_absolute() or ':' in rel:
+                raise ValueError(f'Unsafe path in archive: {rel}')
+            target = dest / rel
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as src, open(target, 'wb') as out:
+                shutil.copyfileobj(src, out)
+            count += 1
+    if not (dest / 'src' / 'z30_extensions' / 'gui.py').is_file():
+        raise ValueError('This commit has no builder code (src/z30_extensions/gui.py)')
+    return count
+
+
+def download(sha, label, mirrors, progress=None, cancelled=None, timeout=20):
+    """Download and unpack commit SHA; returns (src folder, mirror id). LABEL is stamped
+    on the card status page (e.g. v0.7.0 or a short commit)."""
+    if not SHA.match(sha or ''):
+        raise ValueError(f'Not a commit: {sha!r}')
+    have = cached(sha)
+    if have:
+        return have, 'cache'
+    folder = sources_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    url = f'{GITHUB}/archive/{sha}.zip'
+    errors = []
+    for mid, prefix in mirrors:
+        tmp = Path(tempfile.mkdtemp(prefix='.tmp-', dir=folder))
+        try:
+            zip_path = tmp / 'source.zip'
+            with _open(prefix + url, timeout) as resp, open(zip_path, 'wb') as out:
+                total = int(resp.headers.get('Content-Length') or 0)
+                done = 0
+                while True:
+                    if cancelled and cancelled():
+                        raise InterruptedError('cancelled')
+                    chunk = resp.read(1 << 16)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(done, total, mid)
+            unpacked = tmp / 'tree'
+            _extract(zip_path, unpacked, sha)
+            stamp = re.sub(r'[^0-9A-Za-z.+_-]', '', label or sha[:7])[:16] or sha[:7]
+            (unpacked / 'src' / 'z30_extensions' / VERSION_FILE).write_text(stamp + '\n', encoding='utf-8')
+            (unpacked / SOURCE_MARK).write_text(json.dumps(dict(
+                sha=sha, label=stamp, fetched=time.time(), mirror=mid)), encoding='utf-8')
+            final = source_root(sha)
+            if final.exists():
+                shutil.rmtree(final, ignore_errors=True)
+            os.replace(unpacked, final)
+            return final / 'src', mid
+        except InterruptedError:
+            raise
+        except (urllib.error.URLError, OSError, ValueError, zipfile.BadZipFile) as error:
+            errors.append(f'{mid}: {getattr(error, "reason", error)}')
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    raise OSError('; '.join(errors) or 'no mirror')

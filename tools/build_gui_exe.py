@@ -15,9 +15,14 @@ program is Apple silicon native (arm64), using a libkeystone.dylib compiled from
 Keystone 0.9.2 source. dist/build.json names the program and the archive for the
 workflow.
 
---version is shown with the date on the status page of every card file the
-program builds (the release workflow passes the tag, e.g. v0.5.0). Without it
-the program gets the checkout's short commit ('+' when tracked files changed).
+--version is the builder's own version and that of the z30_extensions bundled
+with it (the release workflow passes the tag, e.g. v0.5.0). Without it the
+program gets the checkout's short commit ('+' when tracked files changed).
+
+The window (src/wl_builder) normally builds with the newest release tag's
+code, downloaded at run time, in a worker process started from this same
+program (--wl-worker). The bundled z30_extensions is the offline fallback and
+supplies the modules (NumPy, Keystone, standard library) that code imports.
 """
 import argparse
 import glob
@@ -41,6 +46,15 @@ NAME = 'WonderLanternZ30'
 DIST = ROOT / 'dist'
 sys.path.insert(0, str(ROOT / 'src'))
 from z30_extensions.card import VERSION_FILE, source_version  # noqa: E402
+from wl_builder.app import BUILDER_VERSION_FILE  # noqa: E402
+
+# Standard library modules a downloaded version of z30_extensions may import even
+# though the bundled one (whose imports PyInstaller follows) does not.
+STDLIB_FOR_DOWNLOADS = ('array', 'bisect', 'bz2', 'calendar', 'colorsys', 'copy', 'csv', 'dataclasses', 'decimal',
+                        'difflib', 'enum', 'fnmatch', 'fractions', 'functools', 'gzip', 'heapq', 'hmac', 'html',
+                        'importlib.metadata', 'importlib.resources', 'inspect', 'itertools', 'math', 'operator',
+                        'pickle', 'pprint', 'queue', 'random', 'secrets', 'shlex', 'shutil', 'statistics', 'string',
+                        'tarfile', 'textwrap', 'typing', 'uuid', 'wave', 'xml.etree.ElementTree', 'zipfile', 'zlib')
 
 SYSTEM = {'win32': 'windows', 'darwin': 'macos'}.get(sys.platform, 'linux')
 ARCH = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}.get(platform.machine().lower(),
@@ -128,7 +142,9 @@ def version_file(version):
     path = ROOT / 'build' / 'pyinstaller' / VERSION_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(version + '\n', encoding='utf-8')
-    return path
+    builder = path.with_name(BUILDER_VERSION_FILE)
+    builder.write_text(version + '\n', encoding='utf-8')
+    return path, builder
 
 
 # NSS loads its crypto modules (libsoftokn3, libfreebl3) at run time from its own
@@ -167,6 +183,7 @@ def main():
                      if path.suffix in ('.json', '.png')
                      for arg in ('--add-data', f'{path}{os.pathsep}z30_extensions/platform')]
     switches, licences = backend()
+    package_version, builder_version = version_file(version)
     # PyInstaller writes the onedir program to dist/NAME (and dist/NAME.app on macOS);
     # the archive holds one folder, NAME, with the program and its licences.
     for old in (DIST / NAME, DIST / f'{NAME}.app', DIST / 'macos'):
@@ -187,9 +204,12 @@ def main():
         # build.py imports features lazily. Data paths are explicit because
         # --collect-data may read an older pip-installed copy instead of src/.
         '--collect-submodules', 'z30_extensions',
-        '--add-data', f'{PACKAGE / "gui_page.html"}{os.pathsep}z30_extensions',
+        '--collect-submodules', 'wl_builder',
+        *[arg for name in STDLIB_FOR_DOWNLOADS for arg in ('--hidden-import', name)],
+        '--add-data', f'{ROOT / "src" / "wl_builder" / "page.html"}{os.pathsep}wl_builder',
+        '--add-data', f'{builder_version}{os.pathsep}wl_builder',
         '--add-data', f'{PACKAGE / "builtin_luts.zip"}{os.pathsep}z30_extensions',
-        '--add-data', f'{version_file(version)}{os.pathsep}z30_extensions',
+        '--add-data', f'{package_version}{os.pathsep}z30_extensions',
         # pywebview picks its backend at run time.
         '--collect-all', 'webview',
         '--exclude-module', 'tkinter',

@@ -1,0 +1,1467 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wonder Lantern Z30</title>
+<style>
+:root {
+  --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a; --text: #e8eaef; --muted: #9aa1ad; --faint: #5d6472;
+  --accent: #f5b83d; --accent-ink: #1a1405; --ok: #3ccf7a; --bad: #ff6b6b; --warn: #f5b83d; --info: #5aa9ff;
+  --radius: 12px; --shadow: 0 6px 24px rgba(0,0,0,.35);
+}
+[data-theme="light"] {
+  --bg: #f4f5f8; --panel: #ffffff; --panel2: #f0f2f6; --line: #dde1e8; --text: #1b1e24; --muted: #5f6673; --faint: #a3a9b4;
+  --accent: #e2a21f; --accent-ink: #1a1405; --ok: #1d9e57; --bad: #d64040; --warn: #c98a10; --info: #2b7de0;
+  --shadow: 0 6px 24px rgba(20,30,50,.10);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+button { font: inherit; color: inherit; cursor: pointer; }
+input, select { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none; }
+input:focus, select:focus { border-color: var(--accent); }
+.hidden { display: none !important; }
+.wrap { max-width: 920px; margin: 0 auto; padding: 14px 18px 40px; }
+
+/* header */
+header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+.brand { display: flex; align-items: center; gap: 8px; font-weight: 700; white-space: nowrap; }
+.brand i { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+.tabs { display: flex; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+.tab { border: 0; background: none; padding: 5px 14px; border-radius: 7px; color: var(--muted); }
+.tab.on { background: var(--panel2); color: var(--text); font-weight: 600; }
+.sp { flex: 1; }
+.chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 12px; white-space: nowrap; }
+.chip:hover { border-color: var(--accent); }
+.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.chip .dot.ok { background: var(--ok); } .chip .dot.bad { background: var(--bad); } .chip .dot.busy { background: var(--accent); animation: pulse 1s infinite; }
+.icon-btn { border: 1px solid var(--line); background: var(--panel); border-radius: 10px; width: 34px; height: 32px; display: inline-flex; align-items: center; justify-content: center; }
+.icon-btn:hover { border-color: var(--accent); }
+@keyframes pulse { 50% { opacity: .35; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* buttons */
+.btn { border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 6px 14px; display: inline-flex; align-items: center; gap: 6px; }
+.btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn.sm { padding: 3px 10px; font-size: 13px; }
+.btn.link { border: 0; background: none; color: var(--info); padding: 0 4px; }
+.go { border: 0; background: var(--accent); color: var(--accent-ink); font-weight: 700; border-radius: 10px; padding: 11px 26px; font-size: 15px; display: inline-flex; align-items: center; gap: 8px; }
+.go:hover:not(:disabled) { filter: brightness(1.08); }
+.go:disabled { opacity: .45; cursor: default; }
+.spin { width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; }
+
+/* steps */
+.step { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 10px; overflow: hidden; }
+.step.active { border-color: var(--accent); box-shadow: var(--shadow); }
+.step.locked { opacity: .5; }
+.step-h { display: flex; align-items: center; gap: 12px; padding: 12px 16px; cursor: pointer; user-select: none; }
+.step.locked .step-h { cursor: default; }
+.num { width: 26px; height: 26px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; background: var(--panel2); color: var(--muted); border: 1px solid var(--line); }
+.step.active .num { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.step.done .num { background: var(--ok); color: #fff; border-color: var(--ok); }
+.step.warn .num { background: var(--warn); color: var(--accent-ink); border-color: var(--warn); }
+.step-t { font-weight: 600; }
+.step-s { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.step-s b { color: var(--text); font-weight: 600; }
+.step-b { padding: 2px 16px 16px 54px; }
+.step:not(.open) .step-b { display: none; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row + .row { margin-top: 10px; }
+.row input:not([type=checkbox]):not([type=range]) { flex: 1; min-width: 200px; }
+.muted { color: var(--muted); } .faint { color: var(--faint); }
+.okc { color: var(--ok); } .badc { color: var(--bad); } .warnc { color: var(--warn); }
+.mt { margin-top: 12px; }
+
+/* tiles */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.tile { text-align: left; border: 1px solid var(--line); background: var(--panel2); border-radius: 10px; padding: 12px; display: flex; gap: 10px; align-items: flex-start; }
+.tile:hover { border-color: var(--accent); }
+.tile.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); }
+.tile svg { flex: none; color: var(--muted); margin-top: 2px; }
+.tile .tn { font-weight: 600; }
+.tile .ts { font-size: 12px; color: var(--muted); }
+.tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.tag { font-size: 11px; padding: 0 6px; border-radius: 4px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
+.tag.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+.empty { color: var(--muted); padding: 10px 0; display: flex; align-items: center; gap: 8px; }
+
+/* verdict */
+.verdict { margin-top: 12px; border-radius: 10px; padding: 10px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--panel2); border: 1px solid var(--line); }
+.verdict.ok { border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
+.verdict.warn { border-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+.verdict .vi { font-size: 18px; }
+.verdict .vt { font-weight: 600; flex: 1; min-width: 200px; }
+
+/* features */
+.everything { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); background: var(--panel2); border-radius: 10px; padding: 10px 14px; cursor: pointer; }
+.everything.on { border-color: var(--accent); }
+.sw { width: 36px; height: 20px; border-radius: 999px; background: var(--line); position: relative; flex: none; transition: background .15s; }
+.sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .15s; }
+.on > .sw { background: var(--accent); } .on > .sw::after { left: 18px; }
+.feats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.feat { border: 1px solid var(--line); background: var(--panel2); border-radius: 999px; padding: 4px 12px; font-size: 13px; color: var(--muted); }
+.feat.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); }
+.feat.locked { cursor: default; }
+.feat.on::before { content: '✓ '; color: var(--accent); }
+
+/* flow (loader) */
+.flow { display: flex; gap: 6px; align-items: stretch; margin: 4px 0 14px; flex-wrap: wrap; }
+.flow > div { flex: 1; min-width: 150px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 13px; }
+.flow b { display: block; font-size: 18px; color: var(--accent); }
+.build-bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.target-line { color: var(--muted); font-size: 13px; font-family: ui-monospace, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+
+/* result */
+.result { margin-top: 14px; border-radius: 10px; padding: 12px 14px; border: 1px solid var(--line); background: var(--panel2); }
+.result.ok { border-color: color-mix(in srgb, var(--ok) 55%, transparent); }
+.result.bad { border-color: color-mix(in srgb, var(--bad) 55%, transparent); }
+.result h3 { margin: 0 0 4px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.result ol { margin: 6px 0 0; padding-left: 20px; }
+.result details { margin-top: 6px; color: var(--muted); font-size: 12px; font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+.result .row { margin-top: 10px; }
+
+/* panels (tabs LUT/sound) */
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 10px; }
+.panel h2 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+.seg { display: inline-flex; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
+.seg button { border: 0; background: none; padding: 4px 12px; border-radius: 7px; color: var(--muted); }
+.seg button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+.lut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; max-height: 300px; overflow: auto; padding: 2px; }
+.lp { border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 6px 10px; text-align: left; position: relative; }
+.lp.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); }
+.lp .n { font-weight: 600; font-size: 13px; }
+.lp .s { font-size: 11px; color: var(--muted); }
+.lp .badge { position: absolute; right: 6px; top: 6px; font-size: 11px; font-weight: 700; color: var(--accent); }
+.slots { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; }
+.slot { border: 1px solid var(--line); background: var(--panel2); border-radius: 7px; padding: 4px 2px; font-size: 12px; text-align: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.slot.filled { color: var(--muted); border-style: dashed; }
+.slot.filled::after { content: ' •'; color: var(--info); }
+.slot.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--panel2)); border-style: solid; }
+.slot.target { border-color: var(--accent); border-style: solid; }
+.progress { height: 6px; background: var(--panel2); border-radius: 999px; overflow: hidden; margin-top: 10px; }
+.progress > i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
+.dropzone { border: 2px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; cursor: pointer; color: var(--muted); }
+.dropzone:hover, .dropzone.drag { border-color: var(--accent); color: var(--text); }
+.wave { position: relative; height: 130px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); margin-top: 12px; }
+.wave canvas { width: 100%; height: 100%; display: block; cursor: ew-resize; }
+.wave .we { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--faint); pointer-events: none; }
+.toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--muted); }
+.toggle input { accent-color: var(--accent); }
+input[type=range] { accent-color: var(--accent); padding: 0; border: 0; background: none; min-width: 120px; flex: none; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--muted); }
+
+/* modal */
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: flex-start; justify-content: center; padding-top: 60px; z-index: 20; }
+.sheet { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; width: min(560px, 92vw); max-height: calc(100vh - 100px); overflow: auto; box-shadow: var(--shadow); }
+.sheet-h { display: flex; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); font-weight: 700; position: sticky; top: 0; background: var(--panel); }
+.sheet-b { padding: 14px 16px; }
+.field { margin-bottom: 16px; }
+.field > label { display: block; font-weight: 600; margin-bottom: 6px; }
+.vlist { display: flex; flex-direction: column; gap: 6px; }
+.vitem { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--line); background: var(--panel2); border-radius: 9px; text-align: left; width: 100%; }
+.vitem:hover:not(:disabled) { border-color: var(--accent); }
+.vitem.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); }
+.vitem:disabled { opacity: .45; cursor: default; }
+.vitem .vn { font-weight: 600; min-width: 70px; }
+.vitem .vs { color: var(--muted); font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vgroup { font-size: 12px; color: var(--muted); margin: 12px 0 6px; text-transform: uppercase; letter-spacing: .04em; }
+.banner { background: color-mix(in srgb, var(--info) 14%, var(--panel)); border: 1px solid color-mix(in srgb, var(--info) 45%, transparent); border-radius: 10px; padding: 8px 12px; margin-bottom: 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tip { position: fixed; z-index: 30; max-width: 360px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; box-shadow: var(--shadow); pointer-events: none; display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><i></i>Wonder Lantern Z30</div>
+    <div class="tabs">
+      <button class="tab on" data-tab="build" data-t="tab_build"></button>
+      <button class="tab" data-tab="lut" data-t="tab_lut"></button>
+      <button class="tab" data-tab="sound" data-t="tab_sound"></button>
+    </div>
+    <span class="sp"></span>
+    <button class="chip" id="verChip"><span class="dot" id="verDot"></span><span id="verText"></span></button>
+    <button class="icon-btn" id="btnSettings" title="">⚙</button>
+  </header>
+
+  <div class="banner hidden" id="updateBanner"></div>
+
+  <!-- ===================== BUILD ===================== -->
+  <main id="tab-build">
+    <section class="step" id="st1">
+      <div class="step-h"><span class="num">1</span><span class="step-t" data-t="s1"></span><span class="step-s" id="st1s"></span></div>
+      <div class="step-b" id="st1b"></div>
+    </section>
+    <section class="step" id="st2">
+      <div class="step-h"><span class="num">2</span><span class="step-t" data-t="s2"></span><span class="step-s" id="st2s"></span></div>
+      <div class="step-b">
+        <div class="row">
+          <button class="btn" id="pickSource" data-t="pick_file"></button>
+          <span id="srcState"></span>
+        </div>
+        <div class="row mt hidden" id="srcManual"><input id="source" spellcheck="false" placeholder="Z_30_0120.bin"></div>
+        <div class="row mt"><span class="faint" data-t="src_hint"></span><button class="btn link" id="srcManualBtn" data-t="type_path"></button></div>
+      </div>
+    </section>
+    <section class="step" id="st3">
+      <div class="step-h"><span class="num">3</span><span class="step-t" data-t="s3"></span><span class="step-s" id="st3s"></span></div>
+      <div class="step-b">
+        <div class="tiles" id="driveTiles"></div>
+        <div class="row mt hidden" id="localRow">
+          <input id="targetOut" spellcheck="false">
+          <button class="btn" id="pickTarget" data-t="browse"></button>
+        </div>
+        <div id="verdict"></div>
+      </div>
+    </section>
+    <section class="step" id="st4">
+      <div class="step-h"><span class="num">4</span><span class="step-t" id="st4t"></span><span class="step-s" id="st4s"></span></div>
+      <div class="step-b">
+        <div id="loaderFlow" class="hidden">
+          <div class="flow" id="flowSteps"></div>
+        </div>
+        <div id="featBox">
+          <div class="everything" id="everything"><div class="sw"></div><div><b id="fullTitle"></b> <span class="muted" id="fullSub"></span></div>
+            <span class="sp"></span><button class="btn sm" id="customBtn"></button></div>
+          <div class="feats hidden" id="feats"></div>
+          <div class="feats hidden" id="mods"></div>
+        </div>
+        <div class="build-bar">
+          <span class="target-line" id="buildTarget"></span>
+          <button class="go" id="goBuild"></button>
+        </div>
+        <div id="result"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================== LUT ===================== -->
+  <main id="tab-lut" class="hidden">
+    <div class="panel">
+      <h2><span data-t="lut_src"></span><span class="sp"></span>
+        <span class="seg"><button data-lsrc="builtin" data-t="lut_builtin"></button><button data-lsrc="cube" data-t="lut_cube"></button></span></h2>
+      <div id="lutBuiltinBox">
+        <div class="row" style="margin-bottom:8px"><span class="muted" id="lutSelInfo"></span><span class="sp"></span>
+          <button class="btn sm" id="lutFirst16" data-t="lut_first16"></button><button class="btn sm" id="lutClear" data-t="clear"></button></div>
+        <div class="lut-grid" id="lutGrid"></div>
+      </div>
+      <div id="lutCubeBox" class="hidden">
+        <input type="hidden" id="cubePath">
+        <div class="row"><button class="btn" id="pickCube" data-t="pick_file"></button><span id="cubeState" class="muted"></span></div>
+        <div class="row"><input id="lutTitle" maxlength="32" spellcheck="false"></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2 data-t="lut_where"></h2>
+      <div class="row"><select id="lutDrive"></select><input id="lutOut" spellcheck="false"><button class="btn" data-pick="lutOut" data-t="browse"></button></div>
+      <div class="slots mt" id="lutSlots"></div>
+      <div class="build-bar">
+        <span class="target-line" id="lutTarget"></span>
+        <button class="btn hidden" id="lutStop" data-t="stop"></button>
+        <button class="go" id="goLut"></button>
+      </div>
+      <div class="progress hidden" id="lutProg"><i></i></div>
+      <div id="lutResult"></div>
+    </div>
+  </main>
+
+  <!-- ===================== SOUND ===================== -->
+  <main id="tab-sound" class="hidden">
+    <div class="panel">
+      <input type="file" id="audioFile" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.opus,.webm" hidden>
+      <div class="dropzone" id="dropzone"><b data-t="snd_drop"></b><div class="faint" id="sndState"></div></div>
+      <div class="row mt"><span class="muted" data-t="snd_examples"></span>
+        <button class="btn sm" data-ex="1">1</button><button class="btn sm" data-ex="2">2</button>
+        <button class="btn sm" data-ex="3">3</button><button class="btn sm" data-ex="4">4</button></div>
+      <div class="wave"><canvas id="waveCanvas"></canvas><div class="we" id="waveEmpty">—</div></div>
+      <div class="row mt">
+        <button class="btn sm" id="btnPlay8k" data-t="snd_play"></button>
+        <button class="btn sm" id="btnPlayOrig" data-t="snd_orig"></button>
+        <button class="btn sm" id="btnAutoTrim" data-t="snd_trim"></button>
+        <span class="sp"></span><span class="mono" id="soundStats"></span>
+      </div>
+      <div class="row mt">
+        <label class="toggle"><input type="checkbox" id="sndNorm" checked><span data-t="snd_norm"></span></label>
+        <label class="toggle"><input type="checkbox" id="sndFade" checked><span data-t="snd_fade"></span></label>
+        <label class="toggle"><span data-t="snd_gain"></span><input type="range" id="sndGain" min="-12" max="12" step="0.5" value="0"><span class="mono" id="sndGainVal"></span></label>
+      </div>
+    </div>
+    <div class="panel">
+      <h2 data-t="snd_where"></h2>
+      <div class="row"><select id="soundDrive"></select><input id="soundOut" spellcheck="false"><button class="btn" data-pick="soundOut" data-t="browse"></button></div>
+      <div class="slots mt" id="soundSlots" style="grid-template-columns: repeat(5, 1fr)"></div>
+      <div class="build-bar"><span class="target-line" id="soundTarget"></span><button class="go" id="goSound"></button></div>
+      <div id="soundResult"></div>
+    </div>
+  </main>
+</div>
+
+<!-- version picker -->
+<div class="modal hidden" id="verModal"><div class="sheet">
+  <div class="sheet-h"><span data-t="ver_title"></span><span class="sp"></span><button class="icon-btn" data-close>✕</button></div>
+  <div class="sheet-b" id="verBody"></div>
+</div></div>
+
+<!-- settings -->
+<div class="modal hidden" id="setModal"><div class="sheet">
+  <div class="sheet-h"><span data-t="settings"></span><span class="sp"></span><button class="icon-btn" data-close>✕</button></div>
+  <div class="sheet-b">
+    <div class="field"><label data-t="mirror"></label>
+      <select id="mirrorSel" style="width:100%"></select>
+      <input id="customPrefix" class="mt hidden" style="width:100%" placeholder="https://example.com/" spellcheck="false">
+    </div>
+    <div class="field"><label class="toggle" style="color:var(--text)"><input type="checkbox" id="advToggle"><b data-t="advanced"></b></label>
+      <div class="faint" data-t="advanced_hint"></div></div>
+    <div class="field row"><button class="btn" id="langBtn"></button><button class="btn" id="themeBtn"></button></div>
+    <div class="field"><label data-t="builder"></label>
+      <div class="row"><span class="mono" id="builderVer"></span><button class="btn sm" id="btnUpdate" data-t="check_update"></button><span id="updState" class="muted"></span></div></div>
+  </div>
+</div></div>
+<div class="tip" id="tip"></div>
+
+<script>
+const TEXT = {
+  zh: {
+    tab_build: '构建', tab_lut: '照片 LUT', tab_sound: '快门声音',
+    s1: '代码版本', s2: '原厂固件', s3: '存储卡', s4_patch: '写入功能', s4_loader: '刷入加载器',
+    ver_loading: '获取版本…', ver_dl: '下载 {v} {p}', ver_starting: '加载 {v}…', ver_ready: '{v}', ver_err: '无法获取',
+    latest: '最新', offline: '离线', builtin: '程序内置', local_src: '本地源码',
+    retry: '重试', change: '更换', change_mirror: '换下载源', cancel: '取消',
+    ver_title: '选择版本', only_latest: '仅可使用最新版本（高级模式可选其他）', releases: '发布版本', other_tags: '其他标签',
+    branches: '分支', commits: '最近提交', load_commits: '加载 {b} 的提交', commit_sha: '提交 SHA（40 位）', use: '使用',
+    downloaded: '已下载', local_pick: '选择本地源码文件夹…',
+    load_failed: '加载失败：{d}', need_new_builder: '此版本需要新版构建器，请先更新构建器',
+    pick_file: '选择文件…', type_path: '手动输入路径', src_hint: '需要未修改的 Z30 C 1.20 固件 Z_30_0120.bin',
+    src_ok: '✓ 已校验', src_wait: '校验中…', src_missing: '✗ 找不到文件', src_bad: '✗ 不是原版 Z30 C 1.20', src_empty: '',
+    no_card: '未检测到存储卡，插卡后会自动出现', local: '本地文件夹', local_sub: '先生成到电脑',
+    card_has_patch: '已装', card_loader: '加载器',
+    v_match: '卡上加载器是最新的', v_mismatch: '卡上加载器版本旧了，需要重新刷入',
+    v_unknown: '卡上没有加载器记录', v_missing: '新文件夹', v_present: '先完成第 2 步，才能比对加载器',
+    v_checking: '检测中…', recheck: '重新检测', flashed: '相机已刷过，直接写入功能', reflash: '重新刷加载器',
+    flow1: '生成固件到卡上', flow2: '相机：设定 › 固件版本 › 更新', flow3: '插回电脑，重新检测',
+    all: '全部功能', all_sub: '{n} 项', custom: '自定义', done_custom: '完成', picked: '已选 {n} 项',
+    go_patch: '写入功能', go_loader: '生成加载器固件', building: '正在构建…', to: '→ {p}',
+    done: '完成', failed_t: '未写入', open: '打开文件夹', details: '详情', overwrite: '覆盖已有文件',
+    next_patch_card: ['弹出存储卡，插回相机开机即可。', '删除卡上的 Z30/WL.PATCH 即可恢复原厂。'],
+    next_patch_local: ['把生成的 Z30 文件夹复制到存储卡根目录，重启相机。'],
+    next_loader: ['弹出存储卡插入相机：设定菜单 › 固件版本 › 更新。', '更新完插回电脑，点「重新检测」。'],
+    after_flash: '已刷好，重新检测', write_now: '直接写入功能',
+    need_source: '请先完成第 2 步', need_preset: '至少选择一项功能', need_folder: '请先选择存储卡或文件夹',
+    kit_exists: '文件已存在：{d}', half_resident: '文件夹里加载器文件不完整，请换一个文件夹', busy: '正在忙，请稍候',
+    failed: '失败：{d}', loader_mismatch: '卡上加载器与此版本不匹配（{d}），请先刷入加载器', no_version: '代码版本尚未就绪',
+    lut_src: '选择 LUT', lut_builtin: '内置', lut_cube: '.cube 文件', lut_first16: '全选前 16 个', clear: '清空',
+    lut_sel: '已选 {n}/16 · 多选会依次写入 LUT01 起', lut_none: '点选预设（可多选）', lut_title_ph: '名称（可选，英文）',
+    lut_where: '写到哪里', lut_slot_hint: '选择槽位', go_lut: '写入 LUT', go_lut_n: '写入 {n} 个 LUT', converting: '转换中…',
+    lut_batch: '{cur}/{total} {name}', lut_bad: '无法读取：{d}', lut_done: '已写入 {n} 个 LUT', lut_failed: 'LUT 转换失败：{d}',
+    lut_exists: '槽位已有文件：{d}', lut_need_cube: '请先选择 LUT', stop: '停止',
+    next_lut: ['相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。'], next_lut_local: ['把 Z30/LUT 文件夹复制到存储卡根目录。', '相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。'],
+    snd_drop: '点击或拖入音频文件', snd_examples: '示例：', snd_play: '▶ 试听', snd_orig: '▶ 原声', snd_trim: '自动裁剪',
+    snd_norm: '归一化', snd_fade: '防爆音', snd_gain: '增益', snd_where: '写到哪里', go_sound: '导出快门声音', saving: '导出中…',
+    snd_loaded: '{name} · {dur} s', snd_err: '无法解码：{d}', snd_stats: '{dur} s / 1.08 s', snd_clip: ' 削波',
+    sound_exists: '文件已存在：{d}', sound_failed: '导出失败：{d}',
+    next_sound: ['相机：扩展菜单 › 快门声音，选择该文件并开启静音拍摄。'], next_sound_local: ['把文件复制到存储卡根目录（SHUTTER 文件夹一起）。', '相机：扩展菜单 › 快门声音，选择该文件并开启静音拍摄。'],
+    drive_custom: '本地文件夹', not_supported: '此版本不支持该功能',
+    settings: '设置', mirror: '下载源', m_auto: '自动（推荐）', m_custom: '自定义前缀…', advanced: '高级模式',
+    advanced_hint: '可构建任意标签、分支或提交', builder: '构建器', check_update: '检查更新', checking: '检查中…',
+    up_to_date: '已是最新', update_found: '构建器有新版本 {v}', dl_mirror: '镜像下载', dl_github: 'GitHub',
+    lang: 'English', theme_auto: '主题：自动', theme_light: '主题：浅色', theme_dark: '主题：深色', browse: '浏览…',
+    bad_version: '无效的版本', select_first: '先在第 1 步选择版本',
+  },
+  en: {
+    tab_build: 'Build', tab_lut: 'Photo LUT', tab_sound: 'Shutter sound',
+    s1: 'Code version', s2: 'Stock firmware', s3: 'Memory card', s4_patch: 'Write features', s4_loader: 'Flash the loader',
+    ver_loading: 'Fetching…', ver_dl: 'Downloading {v} {p}', ver_starting: 'Loading {v}…', ver_ready: '{v}', ver_err: 'Unavailable',
+    latest: 'latest', offline: 'offline', builtin: 'Built in', local_src: 'Local source',
+    retry: 'Retry', change: 'Change', change_mirror: 'Change source', cancel: 'Cancel',
+    ver_title: 'Choose version', only_latest: 'Only the latest release (advanced mode unlocks others)', releases: 'Releases', other_tags: 'Other tags',
+    branches: 'Branches', commits: 'Recent commits', load_commits: 'Load commits on {b}', commit_sha: 'Commit SHA (40 hex)', use: 'Use',
+    downloaded: 'Downloaded', local_pick: 'Choose a local source folder…',
+    load_failed: 'Could not load: {d}', need_new_builder: 'This version needs a newer builder — update the builder first',
+    pick_file: 'Choose file…', type_path: 'Type a path', src_hint: 'Needs the unmodified Z30 C 1.20 firmware Z_30_0120.bin',
+    src_ok: '✓ Verified', src_wait: 'Checking…', src_missing: '✗ File not found', src_bad: '✗ Not the original Z30 C 1.20', src_empty: '',
+    no_card: 'No memory card found — it appears here when inserted', local: 'Local folder', local_sub: 'Build to this computer',
+    card_has_patch: 'Installed', card_loader: 'Loader',
+    v_match: 'The card\'s loader is up to date', v_mismatch: 'The card\'s loader is outdated — flash it again',
+    v_unknown: 'No loader record on this card', v_missing: 'New folder', v_present: 'Finish step 2 to compare the loader',
+    v_checking: 'Checking…', recheck: 'Re-check', flashed: 'Already flashed — write features', reflash: 'Flash the loader again',
+    flow1: 'Write firmware to the card', flow2: 'Camera: Setup › Firmware version › Update', flow3: 'Back to the computer, re-check',
+    all: 'Everything', all_sub: '{n} features', custom: 'Customize', done_custom: 'Done', picked: '{n} selected',
+    go_patch: 'Write features', go_loader: 'Build loader firmware', building: 'Building…', to: '→ {p}',
+    done: 'Done', failed_t: 'Nothing written', open: 'Open folder', details: 'Details', overwrite: 'Overwrite',
+    next_patch_card: ['Eject the card, put it in the camera and power on.', 'Delete Z30/WL.PATCH from the card for stock behaviour.'],
+    next_patch_local: ['Copy the Z30 folder to the card root and restart the camera.'],
+    next_loader: ['Eject, insert into the camera: Setup menu › Firmware version › Update.', 'Then reinsert the card here and press "Re-check".'],
+    after_flash: 'Flashed — re-check', write_now: 'Write features now',
+    need_source: 'Finish step 2 first', need_preset: 'Select at least one feature', need_folder: 'Choose a card or folder first',
+    kit_exists: 'Already exists: {d}', half_resident: 'Incomplete loader files in this folder — pick another', busy: 'Busy, please wait',
+    failed: 'Failed: {d}', loader_mismatch: 'Card loader does not match this version ({d}) — flash the loader first', no_version: 'Code version not ready',
+    lut_src: 'Choose LUTs', lut_builtin: 'Built in', lut_cube: '.cube file', lut_first16: 'First 16', clear: 'Clear',
+    lut_sel: '{n}/16 selected · several go to LUT01 onwards', lut_none: 'Click presets (several allowed)', lut_title_ph: 'Name (optional, ASCII)',
+    lut_where: 'Where to', lut_slot_hint: 'Pick a slot', go_lut: 'Write LUT', go_lut_n: 'Write {n} LUTs', converting: 'Converting…',
+    lut_batch: '{cur}/{total} {name}', lut_bad: 'Cannot read: {d}', lut_done: '{n} LUT(s) written', lut_failed: 'LUT conversion failed: {d}',
+    lut_exists: 'Slot already used: {d}', lut_need_cube: 'Choose a LUT first', stop: 'Stop',
+    next_lut: ['Camera: Extensions › Photo › Photo LUT, pick the slot.'], next_lut_local: ['Copy the Z30/LUT folder to the card root.', 'Camera: Extensions › Photo › Photo LUT, pick the slot.'],
+    snd_drop: 'Click or drop an audio file', snd_examples: 'Examples:', snd_play: '▶ Preview', snd_orig: '▶ Original', snd_trim: 'Auto trim',
+    snd_norm: 'Normalize', snd_fade: 'Anti-click', snd_gain: 'Gain', snd_where: 'Where to', go_sound: 'Export shutter sound', saving: 'Exporting…',
+    snd_loaded: '{name} · {dur} s', snd_err: 'Cannot decode: {d}', snd_stats: '{dur} s / 1.08 s', snd_clip: ' clipping',
+    sound_exists: 'File exists: {d}', sound_failed: 'Export failed: {d}',
+    next_sound: ['Camera: Extensions › Shutter sound, pick the file and turn on silent photography.'], next_sound_local: ['Copy the file (with its SHUTTER folder) to the card root.', 'Camera: Extensions › Shutter sound, pick the file and turn on silent photography.'],
+    drive_custom: 'Local folder', not_supported: 'This version does not support this',
+    settings: 'Settings', mirror: 'Download source', m_auto: 'Automatic (recommended)', m_custom: 'Custom prefix…', advanced: 'Advanced mode',
+    advanced_hint: 'Build any tag, branch or commit', builder: 'Builder', check_update: 'Check for updates', checking: 'Checking…',
+    up_to_date: 'Up to date', update_found: 'Builder {v} is available', dl_mirror: 'Mirror download', dl_github: 'GitHub',
+    lang: '中文', theme_auto: 'Theme: auto', theme_light: 'Theme: light', theme_dark: 'Theme: dark', browse: 'Browse…',
+    bad_version: 'Invalid version', select_first: 'Choose a version in step 1 first',
+  },
+};
+
+const ICON_SD = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><line x1="9" y1="6" x2="9" y2="10"/><line x1="12" y1="6" x2="12" y2="10"/><line x1="15" y1="6" x2="15" y2="10"/></svg>';
+const ICON_FOLDER = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+const pad2 = n => String(n).padStart(2, '0');
+let lang = 'zh';
+const t = (k, v = {}) => { const s = TEXT[lang][k] ?? TEXT.en[k] ?? k; return typeof s === 'string' ? s.replace(/\{(\w+)\}/g, (_, x) => v[x] ?? '') : s; };
+const tl = k => TEXT[lang][k] || TEXT.en[k] || [];
+
+let api;
+const S = {
+  boot: null, settings: {mirror: 'auto', custom_prefix: '', advanced: false},
+  vers: null, vstat: {state: 'idle'}, info: null, methods: [],
+  source: '', srcState: 'empty', drives: [], target: {mode: null, path: ''}, card: null, cardBusy: false,
+  override: null, states: {full: true}, customOpen: false, mods: {}, running: false, result: null, opened: null,
+  tab: 'build', commits: null, commitBranch: 'main',
+};
+const has = m => S.methods.includes(m);
+const call = async (m, ...args) => { try { return await api.call(m, args); } catch (e) { return {ok: false, key: 'failed', detail: String(e), _error: true}; } };
+const msg = r => r && r.key ? t(r.key, {d: r.detail || ''}) : (r && (r.error || r.detail)) || 'error';
+
+// ------------------------------------------------------------------ theme
+let theme = (() => { try { return localStorage.getItem('theme') || 'auto'; } catch (e) { return 'auto'; } })();
+const systemLight = matchMedia('(prefers-color-scheme: light)');
+function applyTheme() {
+  document.documentElement.dataset.theme = (theme === 'light' || (theme === 'auto' && systemLight.matches)) ? 'light' : 'dark';
+  if (S.tab === 'sound') drawWave();
+}
+applyTheme();
+systemLight.addEventListener('change', applyTheme);
+
+// ------------------------------------------------------------------ versions
+function verLabel(sel) {
+  if (!sel) return '';
+  if (sel.kind === 'builtin') return t('builtin') + (S.vers && S.vers.builtin && S.vers.builtin.label !== 'local' ? ' ' + S.vers.builtin.label : '');
+  if (sel.kind === 'local') return t('local_src');
+  if (sel.kind === 'branch') return `${sel.name} @ ${sel.sha.slice(0, 7)}`;
+  if (sel.kind === 'commit') return sel.sha.slice(0, 7);
+  return sel.name;
+}
+function isLatest(sel) {
+  return sel && S.vers && S.vers.latest && sel.sha === S.vers.latest.sha;
+}
+function defaultSelection() {
+  const v = S.vers;
+  const saved = S.boot && S.boot.selection;
+  if (S.settings.advanced && saved && saved.kind) return saved;
+  if (v.latest) return {kind: 'release', name: v.latest.name, sha: v.latest.sha};
+  const rel = (v.downloaded || []).filter(d => /^v\d+\.\d+(\.\d+)?$/.test(d.label || ''))
+    .sort((a, b) => cmpVer(b.label, a.label))[0];
+  if (rel) return {kind: 'release', name: rel.label, sha: rel.sha};
+  return {kind: 'builtin', name: ''};
+}
+function cmpVer(a, b) {
+  const pa = a.slice(1).split('.').map(Number), pb = b.slice(1).split('.').map(Number);
+  for (let i = 0; i < 3; i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
+  return 0;
+}
+async function loadVersions(refresh = true) {
+  S.vers = null; S.vstat = {state: 'listing'}; render();
+  S.vers = await api.versions(refresh);
+  return S.vers;
+}
+async function chooseVersion(sel) {
+  const r = await api.select_version(sel);
+  if (!r.ok) { S.vstat = {state: 'error', sel, key: r.key}; render(); return; }
+  S.vstat = {state: 'starting', sel}; render();
+  pollVersion();
+}
+let pollTimer = 0;
+async function pollVersion() {
+  clearTimeout(pollTimer);
+  const st = await api.version_status();
+  const prevReady = S.vstat.state === 'ready' && S.vstat.sel && st.sel && S.vstat.sel.sha === st.sel.sha && S.vstat.sel.kind === st.sel.kind;
+  S.vstat = st;
+  if (st.state === 'ready') {
+    S.methods = st.methods || [];
+    if (!prevReady) await onVersionReady();
+    render();
+    return;
+  }
+  render();
+  if (st.state === 'downloading' || st.state === 'starting') pollTimer = setTimeout(pollVersion, 300);
+}
+async function onVersionReady() {
+  const info = await call('initial');
+  if (!info || info._error) { S.vstat = {state: 'error', sel: S.vstat.sel, key: 'load_failed', error: msg(info)}; return; }
+  S.info = info;
+  const keep = {};
+  for (const n of info.presets || []) if (S.states[n]) keep[n] = true;
+  S.states = Object.keys(keep).length ? keep : {full: true};
+  if (!S.source) S.source = info.source || '';
+  $('source').value = S.source;
+  S.drives = info.drives || [];
+  if (!S.target.mode) {
+    $('targetOut').value = (info.outputs && (info.outputs.patch || info.outputs.loader)) || '';
+    const card = S.drives.find(d => d.has_loader_info) || (S.drives.length === 1 ? S.drives[0] : null);
+    if (card) selectTarget('drive', card.path, false);
+  }
+  if (!$('lutOut').value) $('lutOut').value = (info.outputs && info.outputs.lut) || '';
+  if (!$('soundOut').value) $('soundOut').value = (info.outputs && info.outputs.sound) || '';
+  builtinLuts = info.builtin_luts || [];
+  await checkSource();
+  if (S.target.mode) await inspectTarget();
+  checkLutFolder();
+}
+
+function renderVersionChip() {
+  const st = S.vstat, dot = $('verDot');
+  let text = '', cls = '';
+  if (st.state === 'listing') { text = t('ver_loading'); cls = 'busy'; }
+  else if (st.state === 'downloading') {
+    const p = st.total ? Math.round(st.done * 100 / st.total) + '%' : (st.done / 1048576).toFixed(1) + ' MB';
+    text = t('ver_dl', {v: verLabel(st.sel), p}); cls = 'busy';
+  } else if (st.state === 'starting') { text = t('ver_starting', {v: verLabel(st.sel)}); cls = 'busy'; }
+  else if (st.state === 'ready') { text = verLabel(st.sel) + (isLatest(st.sel) ? ` · ${t('latest')}` : ''); cls = 'ok'; }
+  else if (st.state === 'error') { text = t('ver_err'); cls = 'bad'; }
+  else text = '—';
+  if (S.vers && !S.vers.online && st.state === 'ready') text += ` · ${t('offline')}`;
+  $('verText').textContent = text;
+  dot.className = 'dot ' + cls;
+}
+
+function renderVersionStep() {
+  const st = S.vstat, b = $('st1b');
+  const parts = [];
+  if (st.state === 'error') {
+    const why = st.key === 'need_new_builder' ? t('need_new_builder') : st.key === 'only_latest' ? t('only_latest')
+      : t('load_failed', {d: st.error || (S.vers && S.vers.error) || ''});
+    parts.push(`<div class="row"><span class="badc">✗ ${esc(why)}</span></div>
+      <div class="row mt"><button class="btn" id="vRetry">${t('retry')}</button><button class="btn" id="vMirror">${t('change_mirror')}</button><button class="btn" id="vPick">${t('change')}</button></div>`);
+  } else if (st.state === 'downloading') {
+    const pct = st.total ? Math.round(st.done * 100 / st.total) : 0;
+    parts.push(`<div class="row"><span class="spin"></span><span>${esc(t('ver_dl', {v: verLabel(st.sel), p: st.total ? pct + '%' : (st.done / 1048576).toFixed(1) + ' MB'}))}</span>
+      <span class="faint">${esc(st.mirror || '')}</span><span class="sp"></span><button class="btn sm" id="vCancel">${t('cancel')}</button></div>
+      <div class="progress"><i style="width:${st.total ? pct : 15}%"></i></div>`);
+  } else if (st.state === 'ready') {
+    parts.push(`<div class="row"><span class="okc">✓</span><b>${esc(verLabel(st.sel))}</b>
+      ${isLatest(st.sel) ? `<span class="tag ok">${t('latest')}</span>` : ''}${S.vers && !S.vers.online ? `<span class="tag">${t('offline')}</span>` : ''}
+      <span class="sp"></span><button class="btn sm" id="vPick">${t('change')}</button></div>`);
+  } else {
+    parts.push(`<div class="row"><span class="spin"></span><span>${esc(st.state === 'starting' ? t('ver_starting', {v: verLabel(st.sel)}) : t('ver_loading'))}</span></div>`);
+  }
+  b.innerHTML = parts.join('');
+  const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
+  on('vRetry', () => boot2());
+  on('vMirror', () => openSettings());
+  on('vPick', () => openVersions());
+  on('vCancel', async () => { await api.cancel_download(); });
+}
+
+function openVersions() {
+  $('verModal').classList.remove('hidden');
+  renderVersionModal();
+}
+function vItem(sel, name, sub, opts = {}) {
+  const cur = S.vstat.sel;
+  const on = cur && cur.kind === sel.kind && (sel.sha ? cur.sha === sel.sha : sel.kind === 'local' ? cur.path === sel.path : true);
+  return `<button class="vitem ${on ? 'on' : ''}" ${opts.disabled ? 'disabled' : ''} data-sel='${esc(JSON.stringify(sel))}'>
+    <span class="vn">${esc(name)}</span><span class="vs">${esc(sub || '')}</span>${opts.badge || ''}</button>`;
+}
+function renderVersionModal() {
+  const v = S.vers || {releases: [], tags: [], branches: [], downloaded: []};
+  const adv = S.settings.advanced;
+  const out = [];
+  const cachedTag = x => x.cached ? `<span class="tag">${t('downloaded')}</span>` : '';
+  if (!adv) out.push(`<div class="faint" style="margin-bottom:10px">🔒 ${esc(t('only_latest'))}</div>`);
+  out.push(`<div class="vgroup">${t('releases')}</div><div class="vlist">`);
+  const rels = v.releases.length ? v.releases : (v.downloaded || []).filter(d => /^v\d/.test(d.label)).map(d => ({name: d.label, sha: d.sha, cached: true}));
+  rels.forEach((r, i) => {
+    const allowed = adv || i === 0;
+    out.push(vItem({kind: 'release', name: r.name, sha: r.sha}, r.name, r.sha.slice(0, 7),
+      {disabled: !allowed, badge: (i === 0 ? `<span class="tag ok">${t('latest')}</span>` : allowed ? '' : '🔒') + cachedTag(r)}));
+  });
+  if (!rels.length) out.push(`<div class="faint">${esc(v.error || '—')}</div>`);
+  out.push('</div>');
+  if (adv) {
+    if (v.tags.length) {
+      out.push(`<div class="vgroup">${t('other_tags')}</div><div class="vlist">`);
+      v.tags.forEach(r => out.push(vItem({kind: 'tag', name: r.name, sha: r.sha}, r.name, r.sha.slice(0, 7), {badge: cachedTag(r)})));
+      out.push('</div>');
+    }
+    if (v.branches.length) {
+      out.push(`<div class="vgroup">${t('branches')}</div><div class="vlist">`);
+      v.branches.forEach(r => out.push(vItem({kind: 'branch', name: r.name, sha: r.sha}, r.name, r.sha.slice(0, 7), {badge: cachedTag(r)})));
+      out.push('</div>');
+    }
+    out.push(`<div class="vgroup">${t('commits')}</div>
+      <div class="row"><select id="cBranch">${v.branches.map(b => `<option ${b.name === S.commitBranch ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
+      <button class="btn sm" id="cLoad">${t('load_commits', {b: S.commitBranch})}</button></div><div class="vlist mt" id="cList">`);
+    if (S.commits) {
+      if (!S.commits.ok) out.push(`<div class="badc">${esc(S.commits.error)}</div>`);
+      S.commits.commits.forEach(c => out.push(vItem({kind: 'commit', name: c.sha.slice(0, 7), sha: c.sha}, c.sha.slice(0, 7), `${c.date} ${c.title}`, {badge: cachedTag(c)})));
+    }
+    out.push(`</div><div class="row mt"><input id="cSha" placeholder="${esc(t('commit_sha'))}" spellcheck="false"><button class="btn sm" id="cUse">${t('use')}</button></div>`);
+    out.push(`<div class="vgroup">${t('builtin')} / ${t('local_src')}</div><div class="vlist">`);
+    out.push(vItem({kind: 'builtin', name: ''}, t('builtin'), v.builtin ? v.builtin.label : ''));
+    out.push(`<button class="vitem" id="localPick"><span class="vn">${t('local_src')}</span><span class="vs">${esc(t('local_pick'))}</span></button></div>`);
+  }
+  $('verBody').innerHTML = out.join('');
+  $('verBody').querySelectorAll('[data-sel]').forEach(b => b.onclick = () => {
+    $('verModal').classList.add('hidden');
+    chooseVersion(JSON.parse(b.dataset.sel));
+  });
+  const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
+  on('cLoad', async () => {
+    S.commitBranch = $('cBranch').value;
+    $('cLoad').innerHTML = '<span class="spin"></span>';
+    S.commits = await api.commits(S.commitBranch);
+    renderVersionModal();
+  });
+  if ($('cBranch')) $('cBranch').onchange = () => { S.commitBranch = $('cBranch').value; $('cLoad').textContent = t('load_commits', {b: S.commitBranch}); };
+  on('cUse', () => {
+    const sha = $('cSha').value.trim().toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(sha)) { $('cSha').style.borderColor = 'var(--bad)'; return; }
+    $('verModal').classList.add('hidden');
+    chooseVersion({kind: 'commit', name: sha.slice(0, 7), sha});
+  });
+  on('localPick', async () => {
+    const p = await api.choose_folder('');
+    if (!p) return;
+    $('verModal').classList.add('hidden');
+    chooseVersion({kind: 'local', name: '', path: p});
+  });
+}
+
+// ------------------------------------------------------------------ settings
+function openSettings() {
+  $('setModal').classList.remove('hidden');
+  const sel = $('mirrorSel');
+  const opts = [['auto', t('m_auto')], ...S.boot.mirrors.map(m => [m.id, m.name]), ['custom', t('m_custom')]];
+  sel.innerHTML = opts.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('');
+  sel.value = S.settings.mirror;
+  $('customPrefix').value = S.settings.custom_prefix || '';
+  $('customPrefix').classList.toggle('hidden', S.settings.mirror !== 'custom');
+  $('advToggle').checked = !!S.settings.advanced;
+  $('builderVer').textContent = S.boot.builder;
+  renderSettingsText();
+}
+function renderSettingsText() {
+  $('langBtn').textContent = t('lang');
+  $('themeBtn').textContent = t('theme_' + theme);
+}
+async function saveSettings(upd) {
+  S.settings = await api.save_settings(upd);
+}
+
+// ------------------------------------------------------------------ firmware source
+async function checkSource() {
+  const val = ($('source').value || '').trim();
+  S.source = val;
+  if (!val) { S.srcState = 'empty'; render(); return; }
+  S.srcState = 'wait'; render();
+  const r = await call('check_source', val);
+  if (val !== S.source) return;
+  S.srcState = typeof r === 'string' ? r : 'missing';
+  render();
+  if (S.srcState === 'ok' && S.target.mode) inspectTarget();
+}
+
+// ------------------------------------------------------------------ target
+function targetPath() {
+  return S.target.mode === 'drive' ? S.target.path : S.target.mode === 'local' ? ($('targetOut').value || '').trim() : '';
+}
+function selectTarget(mode, path = '', inspect = true) {
+  S.target = {mode, path: mode === 'drive' ? path : ''};
+  S.override = null; S.result = null; S.card = null; S.opened = null;
+  if (mode === 'drive') {
+    $('lutOut').value = path; $('soundOut').value = path;
+    checkLutFolder();
+  }
+  render();
+  if (inspect) inspectTarget();
+}
+let inspectTicket = 0;
+async function inspectTarget() {
+  const folder = targetPath();
+  if (!folder) { S.card = null; render(); return; }
+  const ticket = ++inspectTicket;
+  S.cardBusy = true; render();
+  let ci = {ok: false, status: 'unknown'};
+  if (has('inspect_card')) ci = await call('inspect_card', folder, S.srcState === 'ok' ? S.source : '', false);
+  else if (has('folder_state')) ci = {ok: true, status: 'legacy'};
+  if (ticket !== inspectTicket) return;
+  S.card = ci && !ci._error ? ci : {ok: false, status: 'unknown'};
+  S.cardBusy = false;
+  render();
+}
+function cardStatus() {
+  if (!S.card) return null;
+  if (S.card.ok) return S.card.status;
+  return S.card.status === 'missing' ? 'missing' : 'unknown';
+}
+function action() {
+  const st = cardStatus();
+  if (!S.target.mode || !st) return null;
+  if (st === 'legacy') return S.override === 'loader' ? 'loader' : 'patch';
+  if (st === 'match') return S.override === 'loader' ? 'loader' : 'patch';
+  if (st === 'mismatch') return S.override === 'patch' ? 'patch' : 'loader';
+  if (st === 'present') return S.override === 'loader' ? 'loader' : 'patch';
+  return S.override === 'patch' ? 'patch' : 'loader';
+}
+
+let lastDrivesKey = '';
+async function pollDrives() {
+  if (S.vstat.state === 'ready' && has('list_drives') && !S.running) {
+    const d = await call('list_drives');
+    if (Array.isArray(d)) {
+      const key = JSON.stringify(d);
+      if (key !== lastDrivesKey) {
+        lastDrivesKey = key;
+        const before = S.drives.map(x => x.path);
+        S.drives = d;
+        if (S.target.mode === 'drive' && !d.some(x => x.path === S.target.path)) { S.target = {mode: null, path: ''}; S.card = null; }
+        const fresh = d.find(x => !before.includes(x.path));
+        if (fresh && !S.target.mode && S.tab === 'build') selectTarget('drive', fresh.path);
+        render();
+      }
+    }
+  }
+  setTimeout(pollDrives, 2500);
+}
+
+// ------------------------------------------------------------------ build
+async function build() {
+  const job = action();
+  if (!job || S.running) return;
+  await runBuild(job, S.target.mode === 'drive');
+}
+async function runBuild(job, overwrite) {
+  S.running = true; S.result = null; render();
+  const mods = job === 'patch' ? Object.keys(S.mods).filter(k => S.mods[k]) : [];
+  const args = [job, S.source, S.states, targetPath(), overwrite, job === 'patch' && S.target.mode === 'drive'];
+  if (mods.length) args.push(mods);
+  const r = await call('build', ...args);
+  S.running = false;
+  S.result = Object.assign({job}, r);
+  await inspectTarget();
+  if (job === 'loader' && r.ok) S.override = null;
+  render();
+}
+function renderResult() {
+  const el = $('result'), r = S.result;
+  if (!r) { el.innerHTML = ''; return; }
+  if (!r.ok) {
+    el.innerHTML = `<div class="result bad"><h3>✗ ${t('failed_t')}</h3><div>${esc(msg(r))}</div>
+      ${r.key === 'kit_exists' ? `<div class="row"><button class="btn" id="rOver">${t('overwrite')}</button></div>` : ''}</div>`;
+    const o = $('rOver'); if (o) o.onclick = () => runBuild(r.job, true);
+    return;
+  }
+  const isCard = S.target.mode === 'drive';
+  const steps = r.job === 'loader' ? tl('next_loader') : tl(isCard ? 'next_patch_card' : 'next_patch_local');
+  const detail = [...(r.files || []), r.resident_id ? `loader ${r.resident_id}` : '', r.sha256 ? `SHA-256 ${r.sha256}` : '',
+    r.patch_bytes ? `WL.PATCH ${r.patch_bytes.toLocaleString()} B` : '', (r.mods || []).length ? `mods ${r.mods.join(', ')}` : '']
+    .filter(Boolean).map(esc).join('<br>');
+  el.innerHTML = `<div class="result ok"><h3><span class="okc">✓</span>${t('done')}<span class="sp"></span>
+      <button class="btn sm" id="rOpen">${t('open')}</button></h3>
+    <ol>${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+    ${r.job === 'loader' ? `<div class="row"><button class="btn" id="rRecheck">${t('after_flash')}</button><button class="btn" id="rPatch">${t('write_now')}</button></div>` : ''}
+    <details><summary>${t('details')}</summary>${detail}</details></div>`;
+  $('rOpen').onclick = () => api.open_folder(r.folder);
+  const rc = $('rRecheck'); if (rc) rc.onclick = () => { S.result = null; S.override = null; inspectTarget(); };
+  const rp = $('rPatch'); if (rp) rp.onclick = () => { S.result = null; S.override = 'patch'; render(); };
+}
+
+// ------------------------------------------------------------------ render (build tab)
+function stepState() {
+  const v = S.vstat.state === 'ready';
+  const s = S.srcState === 'ok';
+  const tgt = !!targetPath() && !!S.card && !S.cardBusy;
+  return {v, s, tgt};
+}
+function setStep(id, cls, open, summary) {
+  const el = $(id);
+  el.className = 'step ' + cls + (open ? ' open' : '');
+  $(id + 's').innerHTML = summary;
+}
+function renderBuild() {
+  const {v, s, tgt} = stepState();
+  const active = !v ? 'st1' : !s ? 'st2' : !tgt ? 'st3' : 'st4';
+  const openId = S.opened || active;
+  const order = ['st1', 'st2', 'st3', 'st4'];
+  const ai = order.indexOf(active);
+  const cls = id => {
+    const i = order.indexOf(id);
+    if (i < ai) return 'done';
+    if (i === ai) return 'active';
+    return 'locked';
+  };
+  // 1 version
+  renderVersionStep();
+  setStep('st1', cls('st1'), openId === 'st1', S.vstat.state === 'ready' ? `<b>${esc(verLabel(S.vstat.sel))}</b>` : '');
+  // 2 firmware
+  const srcName = S.source ? S.source.split(/[\\/]/).pop() : '';
+  const srcCls = {ok: 'okc', bad: 'badc', missing: 'badc'}[S.srcState] || 'muted';
+  $('srcState').innerHTML = S.source ? `<span class="${srcCls}">${esc(t('src_' + S.srcState))}</span> <span class="mono">${esc(S.source)}</span>` : '';
+  setStep('st2', cls('st2'), openId === 'st2', S.srcState === 'ok' ? `<b>${esc(srcName)}</b>` : '');
+  // 3 target
+  renderDrives();
+  const st = cardStatus();
+  const vIcon = {match: ' <span class="okc">✓</span>', mismatch: ' <span class="warnc">!</span>'}[st] || '';
+  const tSum = targetPath() ? `<b>${esc(S.target.mode === 'drive' ? (S.drives.find(d => d.path === S.target.path) || {}).name || S.target.path : targetPath())}</b>${vIcon}` : '';
+  setStep('st3', cls('st3') + (st === 'mismatch' && cls('st3') === 'done' ? ' warn' : ''), openId === 'st3', tSum);
+  // 4 build
+  const act = action();
+  $('st4t').textContent = t(act === 'loader' ? 's4_loader' : 's4_patch');
+  setStep('st4', cls('st4'), openId === 'st4' && ai >= 3, act === 'patch' ? esc(featSummary()) : '');
+  $('loaderFlow').classList.toggle('hidden', act !== 'loader');
+  $('flowSteps').innerHTML = [t('flow1'), t('flow2'), t('flow3')].map((x, i) => `<div><b>${i + 1}</b>${esc(x)}</div>`).join('');
+  $('featBox').classList.toggle('hidden', act !== 'patch');
+  renderFeatures();
+  const go = $('goBuild');
+  go.innerHTML = S.running ? `<span class="spin"></span>${t('building')}` : t(act === 'loader' ? 'go_loader' : 'go_patch');
+  go.disabled = S.running || !act || !v || !s;
+  const file = act === 'loader' ? 'EG209020.BIN' : 'Z30/WL.PATCH';
+  $('buildTarget').textContent = targetPath() ? t('to', {p: joinPath(targetPath(), file)}) : '';
+  renderResult();
+}
+function renderDrives() {
+  const tiles = [];
+  if (!S.drives.length) tiles.push(`<div class="empty"><span class="spin" style="opacity:.4"></span>${esc(t('no_card'))}</div>`);
+  for (const d of S.drives) {
+    const sel = S.target.mode === 'drive' && S.target.path === d.path;
+    const tags = [];
+    if (d.has_patch) tags.push(`<span class="tag ok">WL.PATCH</span>`);
+    else if (d.has_loader_info) tags.push(`<span class="tag">${t('card_loader')}</span>`);
+    if (d.has_dcim) tags.push('<span class="tag">DCIM</span>');
+    tiles.push(`<button class="tile ${sel ? 'sel' : ''}" data-drive="${esc(d.path)}">${ICON_SD}<div><div class="tn">${esc(d.name)}</div>
+      ${tags.length ? `<div class="tags">${tags.join('')}</div>` : ''}</div></button>`);
+  }
+  tiles.push(`<button class="tile ${S.target.mode === 'local' ? 'sel' : ''}" data-drive="__local__">${ICON_FOLDER}<div><div class="tn">${t('local')}</div><div class="ts">${t('local_sub')}</div></div></button>`);
+  if (!S.drives.length) tiles.unshift(tiles.pop());
+  $('driveTiles').innerHTML = tiles.join('');
+  $('localRow').classList.toggle('hidden', S.target.mode !== 'local');
+  // verdict
+  const st = cardStatus(), el = $('verdict');
+  if (!targetPath()) { el.innerHTML = ''; return; }
+  if (S.cardBusy || !st) { el.innerHTML = `<div class="verdict"><span class="spin"></span><span class="vt">${t('v_checking')}</span></div>`; return; }
+  const act = action();
+  const btn = (id, k) => `<button class="btn sm" id="${id}">${t(k)}</button>`;
+  let html = '';
+  if (st === 'match') html = `<div class="verdict ok"><span class="vi okc">✓</span><span class="vt">${t('v_match')}</span>${act === 'loader' ? btn('vToPatch', 'write_now') : btn('vToLoader', 'reflash')}</div>`;
+  else if (st === 'mismatch') {
+    const c = S.card, old = c.card_version ? 'v' + c.card_version : (c.card_resident_id || '?'), need = c.expected_version ? 'v' + c.expected_version : (c.expected_resident_id || '?');
+    html = `<div class="verdict warn"><span class="vi warnc">!</span><span class="vt">${t('v_mismatch')} <span class="mono">${esc(old)} → ${esc(need)}</span></span>${btn('vRecheck', 'recheck')}</div>`;
+  } else if (st === 'present') html = `<div class="verdict"><span class="vi">i</span><span class="vt">${t('v_present')}</span></div>`;
+  else if (st === 'legacy') html = '';
+  else html = `<div class="verdict"><span class="vi">?</span><span class="vt">${t(st === 'missing' ? 'v_missing' : 'v_unknown')}</span>
+      ${act === 'loader' ? btn('vToPatch', 'flashed') : btn('vToLoader', 'reflash')}${btn('vRecheck', 'recheck')}</div>`;
+  el.innerHTML = html;
+  const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
+  on('vToPatch', () => { S.override = 'patch'; S.result = null; S.opened = 'st4'; render(); });
+  on('vToLoader', () => { S.override = 'loader'; S.result = null; S.opened = 'st4'; render(); });
+  on('vRecheck', () => { S.override = null; inspectTarget(); });
+}
+function featSummary() {
+  if (!S.info) return '';
+  if (S.states.full) return `${S.info.titles[lang].full || t('all')} · ${t('all_sub', {n: (S.info.full || []).length})}`;
+  return t('picked', {n: Object.keys(S.states).filter(k => S.states[k]).length});
+}
+function renderFeatures() {
+  const info = S.info;
+  if (!info) return;
+  const full = !!S.states.full;
+  $('everything').classList.toggle('on', full);
+  $('fullTitle').textContent = (info.titles[lang] || {}).full || t('all');
+  $('fullSub').textContent = t('all_sub', {n: (info.full || []).length});
+  $('customBtn').textContent = S.customOpen ? t('done_custom') : t('custom');
+  const feats = $('feats');
+  feats.classList.toggle('hidden', !S.customOpen);
+  feats.innerHTML = (info.presets || []).filter(n => n !== 'full').map(n => {
+    const on = full ? (info.full || []).includes(n) || false : !!S.states[n];
+    return `<button class="feat ${on ? 'on' : ''}" data-p="${esc(n)}">${esc((info.titles[lang] || {})[n] || n)}</button>`;
+  }).join('');
+  const mods = info.mods || [];
+  $('mods').classList.toggle('hidden', !mods.length || !S.customOpen);
+  $('mods').innerHTML = mods.map(m => `<button class="feat ${S.mods[m.id] ? 'on' : ''}" data-m="${esc(m.id)}">${esc(m.title)} <span class="faint">${esc(m.file)}</span></button>`).join('');
+}
+function joinPath(base, rel) {
+  const b = (base || '').trim();
+  if (!b) return rel;
+  const sep = b.includes('\\') ? '\\' : '/';
+  return b.replace(/[\\/]+$/, '') + sep + (sep === '\\' ? rel.replace(/\//g, '\\') : rel);
+}
+
+// ------------------------------------------------------------------ shared drive selects (LUT / sound)
+function renderDriveSelects() {
+  for (const [selId, inId] of [['lutDrive', 'lutOut'], ['soundDrive', 'soundOut']]) {
+    const sel = $(selId), cur = $(inId).value.trim();
+    sel.innerHTML = [`<option value="">${esc(t('drive_custom'))}</option>`, ...S.drives.map(d => `<option value="${esc(d.path)}">${esc(d.name)}</option>`)].join('');
+    sel.value = S.drives.some(d => d.path === cur) ? cur : '';
+    $(inId).classList.toggle('hidden', !!sel.value);
+    sel.nextElementSibling.nextElementSibling.classList.toggle('hidden', !!sel.value);
+  }
+}
+
+// ------------------------------------------------------------------ LUT
+const LUT_SLOTS = 16;
+let builtinLuts = [], lutPicked = [], lutMode = 'builtin', cubeInfo = null, cubeError = '', lutSlot = 1, lutSlotsInfo = [];
+let lutBusy = false, lutCancel = false, lutProg = null, lutResult = null;
+const lutName = p => lang === 'zh' ? p.zh : p.en;
+function lutItems() {
+  if (lutMode === 'cube') return cubeInfo ? [{cube: true, title: $('lutTitle').value.trim() || cubeInfo.stem, name: cubeInfo.name}] : [];
+  return lutPicked.map(id => builtinLuts.find(p => p.id === id)).filter(Boolean);
+}
+function renderLut() {
+  const supported = has('convert_lut') || has('convert_builtin_lut');
+  document.querySelector('[data-tab="lut"]').classList.toggle('hidden', !supported && S.vstat.state === 'ready');
+  document.querySelectorAll('[data-lsrc]').forEach(b => b.classList.toggle('on', b.dataset.lsrc === lutMode));
+  $('lutBuiltinBox').classList.toggle('hidden', lutMode !== 'builtin');
+  $('lutCubeBox').classList.toggle('hidden', lutMode !== 'cube');
+  $('lutSelInfo').textContent = lutPicked.length ? t('lut_sel', {n: lutPicked.length}) : t('lut_none');
+  $('lutGrid').innerHTML = builtinLuts.map(p => {
+    const i = lutPicked.indexOf(p.id);
+    return `<button class="lp ${i >= 0 ? 'on' : ''}" data-lut="${esc(p.id)}" ${lutBusy ? 'disabled' : ''}>
+      <div class="n">${esc(lutName(p))}</div><div class="s">${esc(p.title)} · ${p.size}³</div>${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
+  }).join('');
+  $('cubeState').innerHTML = cubeInfo ? `<span class="okc">✓</span> ${esc(cubeInfo.name)} · ${cubeInfo.size}³` : cubeError ? `<span class="badc">${esc(t('lut_bad', {d: cubeError}))}</span>` : '';
+  $('lutTitle').placeholder = t('lut_title_ph');
+  const items = lutItems(), multi = items.length > 1;
+  const slots = [];
+  for (let i = 1; i <= LUT_SLOTS; i++) {
+    const s = lutSlotsInfo.find(x => x.slot === i);
+    const target = multi ? i <= items.length : i === lutSlot;
+    slots.push(`<button class="slot ${s && s.exists ? 'filled' : ''} ${target ? 'on' : ''}" data-slot="${i}" title="${esc(s && s.exists ? (s.title || 'YF4') : '')}">${pad2(i)}</button>`);
+  }
+  $('lutSlots').innerHTML = slots.join('');
+  const out = $('lutOut').value.trim();
+  const first = multi ? 1 : lutSlot;
+  $('lutTarget').textContent = out ? t('to', {p: joinPath(out, multi ? `Z30/LUT/LUT01–${pad2(items.length)}.YF4` : `Z30/LUT/LUT${pad2(first)}.YF4`)}) : '';
+  const go = $('goLut');
+  go.innerHTML = lutBusy ? `<span class="spin"></span>${t('converting')}` : (multi ? t('go_lut_n', {n: items.length}) : t('go_lut'));
+  go.disabled = lutBusy || !items.length || !out;
+  $('lutStop').classList.toggle('hidden', !(lutBusy && multi));
+  const prog = $('lutProg');
+  prog.classList.toggle('hidden', !lutProg);
+  if (lutProg) prog.firstElementChild.style.width = Math.round(lutProg.cur * 100 / lutProg.total) + '%';
+  renderLutResult();
+}
+function renderLutResult() {
+  const el = $('lutResult'), r = lutResult;
+  if (!r) { el.innerHTML = lutProg ? `<div class="mono mt">${esc(lutProg.text)}</div>` : ''; return; }
+  const local = !$('lutDrive').value;
+  if (!r.written.length && r.errors.length) {
+    el.innerHTML = `<div class="result bad"><h3>✗ ${t('failed_t')}</h3>${r.errors.map(e => `<div>${esc(e)}</div>`).join('')}</div>`;
+    return;
+  }
+  el.innerHTML = `<div class="result ok"><h3><span class="okc">✓</span>${esc(t('lut_done', {n: r.written.length}))}<span class="sp"></span><button class="btn sm" id="lutOpen">${t('open')}</button></h3>
+    <ol>${tl(local ? 'next_lut_local' : 'next_lut').map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+    ${r.errors.length ? `<div class="badc">${r.errors.map(esc).join('<br>')}</div>` : ''}
+    <details><summary>${t('details')}</summary>${r.written.map(esc).join('<br>')}</details></div>`;
+  $('lutOpen').onclick = () => api.open_folder(r.folder);
+}
+async function checkLutFolder() {
+  const folder = $('lutOut').value.trim();
+  if (!folder || !has('inspect_card')) { lutSlotsInfo = []; renderLut(); return; }
+  const r = await call('inspect_card', folder, '');
+  lutSlotsInfo = (r && r.lut_slots) || [];
+  renderLut();
+}
+async function runLut() {
+  const items = lutItems(), folder = $('lutOut').value.trim();
+  if (lutBusy || !items.length || !folder) return;
+  lutBusy = true; lutCancel = false; lutResult = null;
+  const multi = items.length > 1, written = [], errors = [];
+  for (let i = 0; i < items.length && !lutCancel; i++) {
+    const it = items[i], slot = multi ? i + 1 : lutSlot;
+    lutProg = multi ? {cur: i, total: items.length, text: t('lut_batch', {cur: i + 1, total: items.length, name: it.cube ? it.name : lutName(it)})} : null;
+    renderLut();
+    const r = it.cube
+      ? await call('convert_lut', $('cubePath').value, folder, slot, it.title, true)
+      : await call('convert_builtin_lut', it.id, folder, slot, it.title, true);
+    if (r && r.ok) { written.push(`LUT${pad2(slot)} · ${r.title || it.title}`); if (r.lut_slots) lutSlotsInfo = r.lut_slots; }
+    else errors.push(`LUT${pad2(slot)}: ${msg(r)}`);
+  }
+  lutBusy = false; lutProg = null;
+  lutResult = {folder, written, errors};
+  renderLut();
+}
+async function pickCube() {
+  const p = await api.choose_cube();
+  if (!p) return;
+  $('cubePath').value = p;
+  const r = await call('inspect_cube', p);
+  if (r && r.ok) { cubeInfo = r; cubeError = ''; $('lutTitle').value = r.stem || ''; }
+  else { cubeInfo = null; cubeError = msg(r); }
+  renderLut();
+}
+
+// ------------------------------------------------------------------ sound (Web Audio -> 8 kHz mono 16-bit)
+const MAX_SND_DUR = 1.08, SND_RATE = 8000, MAX_SND_SAMPLES = 8640;
+let audioCtx = null, sndBuf = null, sndMono = null, sndName = '', sndError = '';
+let selStart = 0, selEnd = 0, sndSlot = 'root', sndSaving = false, sndResult = null, sndClipped = false;
+let playSrc = null, playRaf = 0, playHead = -1;
+const SOUND_SLOTS = [['root', 'SHUTTER.WAV'], ['1', '1.WAV'], ['2', '2.WAV'], ['3', '3.WAV'], ['4', '4.WAV']];
+const sndRel = s => s === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${s}.WAV`;
+function getAudioCtx() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+function stopPlayback() {
+  if (playSrc) { try { playSrc.stop(); } catch (e) {} playSrc = null; }
+  if (playRaf) { cancelAnimationFrame(playRaf); playRaf = 0; }
+  playHead = -1; drawWave();
+}
+function mixToMono(buf) {
+  const len = buf.length, ch = buf.numberOfChannels, mono = new Float32Array(len);
+  for (let c = 0; c < ch; c++) { const d = buf.getChannelData(c); for (let i = 0; i < len; i++) mono[i] += d[i] / ch; }
+  return mono;
+}
+function autoTrimSelection() {
+  if (!sndBuf) return;
+  const dur = sndBuf.duration, sr = sndBuf.sampleRate, len = sndMono.length;
+  let peak = 0;
+  for (let i = 0; i < len; i++) { const a = Math.abs(sndMono[i]); if (a > peak) peak = a; }
+  if (peak < 1e-6) { selStart = 0; selEnd = Math.min(dur, MAX_SND_DUR); }
+  else {
+    const thr = peak * 0.025;
+    let first = 0, last = len - 1;
+    while (first < len && Math.abs(sndMono[first]) < thr) first++;
+    while (last > first && Math.abs(sndMono[last]) < thr) last--;
+    selStart = Math.max(0, first / sr - 0.005);
+    selEnd = Math.min(dur, last / sr + 0.025);
+    if (selEnd - selStart > MAX_SND_DUR) selEnd = selStart + MAX_SND_DUR;
+    if (selEnd - selStart < 0.01) selEnd = Math.min(dur, selStart + 0.05);
+  }
+  sndClipped = false; renderSound();
+}
+async function loadAudio(arrayBuf, name) {
+  stopPlayback();
+  sndError = ''; sndResult = null;
+  try {
+    const decoded = await getAudioCtx().decodeAudioData(arrayBuf.slice(0));
+    if (!decoded || !decoded.length) throw new Error('Empty audio');
+    sndBuf = decoded; sndMono = mixToMono(decoded); sndName = name;
+    autoTrimSelection();
+  } catch (e) {
+    sndBuf = null; sndMono = null; sndName = ''; sndError = String(e && e.message ? e.message : e);
+    renderSound();
+  }
+}
+function b64ToArrayBuffer(b64) { const bin = atob(b64), out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out.buffer; }
+function bytesToB64(bytes) { let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); }
+function resampleFallback(mono, srcRate, startSec, targetLen) {
+  const out = new Float32Array(targetLen), ratio = srcRate / SND_RATE;
+  const cutoff = Math.min(0.45, 0.45 / Math.max(1, ratio)), half = ratio > 1 ? Math.min(32, Math.ceil(8 * ratio)) : 8;
+  for (let i = 0; i < targetLen; i++) {
+    const center = (startSec + i / SND_RATE) * srcRate, cInt = Math.floor(center);
+    let acc = 0, wsum = 0;
+    for (let k = -half; k <= half; k++) {
+      const idx = cInt + k;
+      if (idx < 0 || idx >= mono.length) continue;
+      const x = idx - center, w = 0.54 + 0.46 * Math.cos(Math.PI * x / (half + 1));
+      const c = w * (x === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * x) / (Math.PI * x));
+      acc += mono[idx] * c; wsum += c;
+    }
+    out[i] = wsum > 1e-8 ? acc / wsum : 0;
+  }
+  return out;
+}
+async function renderPcm() {
+  const segDur = Math.min(MAX_SND_DUR, Math.max(1 / SND_RATE, selEnd - selStart));
+  const targetLen = Math.min(MAX_SND_SAMPLES, Math.max(1, Math.round(segDur * SND_RATE)));
+  let samples;
+  try {
+    const off = new OfflineAudioContext(1, targetLen, SND_RATE), src = off.createBufferSource();
+    src.buffer = sndBuf; src.connect(off.destination); src.start(0, selStart, segDur);
+    samples = new Float32Array((await off.startRendering()).getChannelData(0));
+  } catch (e) { samples = resampleFallback(sndMono, sndBuf.sampleRate, selStart, targetLen); }
+  if ($('sndNorm').checked) {
+    let peak = 0;
+    for (const v of samples) peak = Math.max(peak, Math.abs(v));
+    if (peak > 1e-6) { const k = 0.89125 / peak; for (let i = 0; i < samples.length; i++) samples[i] *= k; }
+  }
+  const gainDb = parseFloat($('sndGain').value) || 0;
+  if (gainDb) { const g = Math.pow(10, gainDb / 20); for (let i = 0; i < samples.length; i++) samples[i] *= g; }
+  if ($('sndFade').checked && samples.length > 4) {
+    const fi = Math.min(16, Math.floor(samples.length / 4)), fo = Math.min(40, Math.floor(samples.length / 4));
+    for (let i = 0; i < fi; i++) samples[i] *= i / fi;
+    for (let i = 0; i < fo; i++) samples[samples.length - 1 - i] *= i / fo;
+  }
+  const int16 = new Int16Array(samples.length);
+  let clipped = 0;
+  for (let i = 0; i < samples.length; i++) {
+    let v = samples[i];
+    if (v > 1 || v < -1) { clipped++; v = Math.max(-1, Math.min(1, v)); }
+    int16[i] = Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+  }
+  sndClipped = clipped > 0; updateSoundStats();
+  return int16;
+}
+function animatePlayhead(startSec, durSec) {
+  const ctx = getAudioCtx(), t0 = ctx.currentTime;
+  const tick = () => {
+    const el = ctx.currentTime - t0;
+    if (el >= durSec || !playSrc) { playHead = -1; playRaf = 0; drawWave(); return; }
+    playHead = startSec + el; drawWave(); playRaf = requestAnimationFrame(tick);
+  };
+  playRaf = requestAnimationFrame(tick);
+}
+async function preview(mode) {
+  if (!sndBuf) return;
+  stopPlayback();
+  const ctx = getAudioCtx(), src = ctx.createBufferSource();
+  let start = selStart, dur;
+  if (mode === 'orig') { src.buffer = sndBuf; dur = Math.max(0.005, selEnd - selStart); }
+  else {
+    const int16 = await renderPcm(), buf = ctx.createBuffer(1, int16.length, SND_RATE), ch = buf.getChannelData(0);
+    for (let i = 0; i < int16.length; i++) ch[i] = int16[i] / 32768;
+    src.buffer = buf; dur = int16.length / SND_RATE;
+  }
+  src.connect(ctx.destination);
+  src.onended = () => { if (playSrc === src) { playSrc = null; playHead = -1; drawWave(); } };
+  playSrc = src;
+  if (mode === 'orig') src.start(0, selStart, dur); else src.start(0);
+  animatePlayhead(start, dur);
+}
+function drawWave() {
+  const canvas = $('waveCanvas');
+  if (!canvas || !canvas.offsetWidth) return;
+  const dpr = window.devicePixelRatio || 1, w = canvas.offsetWidth, h = canvas.offsetHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+  const g = canvas.getContext('2d'), cs = getComputedStyle(document.documentElement), col = n => cs.getPropertyValue(n).trim();
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = col('--panel2'); g.fillRect(0, 0, w, h);
+  g.strokeStyle = col('--line'); g.beginPath(); g.moveTo(0, h / 2); g.lineTo(w, h / 2); g.stroke();
+  if (!sndBuf) return;
+  const dur = sndBuf.duration || 1, xs = selStart / dur * w, xe = selEnd / dur * w;
+  g.fillStyle = document.documentElement.dataset.theme === 'light' ? 'rgba(0,0,0,0.06)' : 'rgba(0,0,0,0.42)';
+  g.fillRect(0, 0, xs, h); g.fillRect(xe, 0, w - xe, h);
+  const step = Math.max(1, Math.floor(sndMono.length / w)), mid = h / 2, amp = h * 0.44;
+  for (let x = 0; x < w; x++) {
+    const i0 = Math.floor(x / w * sndMono.length), i1 = Math.min(sndMono.length, i0 + step);
+    let mn = 0, mx = 0;
+    for (let i = i0; i < i1; i++) { const v = sndMono[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+    g.fillStyle = x >= xs && x <= xe ? col('--text') : col('--faint');
+    g.fillRect(x, mid - mx * amp, 1, Math.max(1, (mx - mn) * amp));
+  }
+  g.fillStyle = col('--accent');
+  g.fillRect(xs - 1, 0, 2, h); g.fillRect(xe - 1, 0, 2, h);
+  g.fillRect(Math.max(0, xs - 5), 0, 10, 14); g.fillRect(Math.min(w - 10, xe - 5), h - 14, 10, 14);
+  if (playHead >= 0) { g.fillStyle = col('--info'); g.fillRect(playHead / dur * w - 1, 0, 2, h); }
+}
+function updateSoundStats() {
+  if (!sndBuf) { $('soundStats').textContent = ''; return; }
+  const dur = Math.min(MAX_SND_DUR, Math.max(0, selEnd - selStart));
+  $('soundStats').innerHTML = esc(t('snd_stats', {dur: dur.toFixed(2)})) + (sndClipped ? `<span class="warnc">${esc(t('snd_clip'))}</span>` : '');
+}
+function renderSound() {
+  const supported = has('save_sound');
+  document.querySelector('[data-tab="sound"]').classList.toggle('hidden', !supported && S.vstat.state === 'ready');
+  const ok = !!sndBuf;
+  $('waveEmpty').style.display = ok ? 'none' : 'flex';
+  for (const id of ['btnAutoTrim', 'btnPlay8k', 'btnPlayOrig']) $(id).disabled = !ok;
+  $('sndState').innerHTML = sndError ? `<span class="badc">${esc(t('snd_err', {d: sndError}))}</span>` : ok ? esc(t('snd_loaded', {name: sndName, dur: sndBuf.duration.toFixed(2)})) : '';
+  const gv = parseFloat($('sndGain').value) || 0;
+  $('sndGainVal').textContent = (gv > 0 ? '+' : '') + gv + ' dB';
+  $('soundSlots').innerHTML = SOUND_SLOTS.map(([id, n]) => `<button class="slot ${id === sndSlot ? 'on' : ''}" data-snd="${id}">${n}</button>`).join('');
+  const out = $('soundOut').value.trim();
+  $('soundTarget').textContent = out ? t('to', {p: joinPath(out, sndRel(sndSlot))}) : '';
+  const go = $('goSound');
+  go.innerHTML = sndSaving ? `<span class="spin"></span>${t('saving')}` : t('go_sound');
+  go.disabled = !ok || sndSaving || !out;
+  updateSoundStats(); drawWave();
+  const el = $('soundResult'), r = sndResult;
+  if (!r) { el.innerHTML = ''; return; }
+  if (!r.ok) {
+    el.innerHTML = `<div class="result bad"><h3>✗ ${t('failed_t')}</h3><div>${esc(msg(r))}</div>${r.key === 'sound_exists' ? `<div class="row"><button class="btn" id="sOver">${t('overwrite')}</button></div>` : ''}</div>`;
+    const o = $('sOver'); if (o) o.onclick = () => exportSound(true);
+    return;
+  }
+  el.innerHTML = `<div class="result ok"><h3><span class="okc">✓</span>${t('done')}<span class="sp"></span><button class="btn sm" id="sOpen">${t('open')}</button></h3>
+    <ol>${tl($('soundDrive').value ? 'next_sound' : 'next_sound_local').map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+    <details><summary>${t('details')}</summary>${esc(r.file)} · ${r.duration_ms} ms · ${r.bytes} B</details></div>`;
+  $('sOpen').onclick = () => api.open_folder(r.folder);
+}
+async function exportSound(overwrite) {
+  if (!sndBuf || sndSaving) return;
+  sndSaving = true; renderSound();
+  let r;
+  try {
+    const int16 = await renderPcm();
+    r = await call('save_sound', $('soundOut').value, sndSlot, bytesToB64(new Uint8Array(int16.buffer)), overwrite === true || !!$('soundDrive').value);
+  } catch (e) { r = {ok: false, key: 'sound_failed', detail: String(e)}; }
+  sndSaving = false; sndResult = r; renderSound();
+}
+function wireSound() {
+  const dz = $('dropzone'), fi = $('audioFile');
+  dz.onclick = () => fi.click();
+  fi.onchange = async () => { const f = fi.files && fi.files[0]; if (f) await loadAudio(await f.arrayBuffer(), f.name); fi.value = ''; };
+  dz.ondragover = e => { e.preventDefault(); dz.classList.add('drag'); };
+  dz.ondragleave = () => dz.classList.remove('drag');
+  dz.ondrop = async e => { e.preventDefault(); dz.classList.remove('drag'); const f = e.dataTransfer.files[0]; if (f) await loadAudio(await f.arrayBuffer(), f.name); };
+  document.querySelectorAll('[data-ex]').forEach(b => b.onclick = async () => {
+    const r = await call('example_sound', Number(b.dataset.ex));
+    if (r && r.ok) await loadAudio(b64ToArrayBuffer(r.data_b64), r.name);
+  });
+  $('btnAutoTrim').onclick = autoTrimSelection;
+  $('btnPlay8k').onclick = () => preview('8k');
+  $('btnPlayOrig').onclick = () => preview('orig');
+  for (const id of ['sndGain', 'sndNorm', 'sndFade']) $(id).oninput = () => { sndClipped = false; renderSound(); };
+  $('soundSlots').onclick = e => { const b = e.target.closest('[data-snd]'); if (b) { sndSlot = b.dataset.snd; renderSound(); } };
+  $('goSound').onclick = () => exportSound(false);
+  const canvas = $('waveCanvas');
+  let mode = null, anchor = 0, o0 = 0, o1 = 0;
+  const secAt = e => { const r = canvas.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))) * (sndBuf ? sndBuf.duration : 0); };
+  canvas.onpointerdown = e => {
+    if (!sndBuf) return;
+    const r = canvas.getBoundingClientRect(), w = Math.max(1, r.width), dur = sndBuf.duration, x = e.clientX - r.left;
+    const xs = selStart / dur * w, xe = selEnd / dur * w;
+    if (Math.abs(x - xs) <= 10) mode = 'start';
+    else if (Math.abs(x - xe) <= 10) mode = 'end';
+    else if (x > xs && x < xe) mode = 'move';
+    else {
+      const span = Math.min(MAX_SND_DUR, selEnd - selStart || Math.min(dur, MAX_SND_DUR));
+      selStart = Math.max(0, Math.min(dur - span, secAt(e) - span / 2)); selEnd = Math.min(dur, selStart + span); mode = 'move';
+    }
+    anchor = secAt(e); o0 = selStart; o1 = selEnd;
+    canvas.setPointerCapture(e.pointerId); sndClipped = false; renderSound();
+  };
+  canvas.onpointermove = e => {
+    if (!mode || !sndBuf) return;
+    const dur = sndBuf.duration, cur = secAt(e), minSpan = Math.min(dur, 0.01);
+    if (mode === 'start') {
+      selStart = Math.max(0, Math.min(dur - minSpan, cur));
+      if (selEnd < selStart + minSpan) selEnd = Math.min(dur, selStart + minSpan);
+      if (selEnd - selStart > MAX_SND_DUR) selEnd = Math.min(dur, selStart + MAX_SND_DUR);
+    } else if (mode === 'end') {
+      selEnd = Math.max(minSpan, Math.min(dur, cur));
+      if (selStart > selEnd - minSpan) selStart = Math.max(0, selEnd - minSpan);
+      if (selEnd - selStart > MAX_SND_DUR) selStart = Math.max(0, selEnd - MAX_SND_DUR);
+    } else {
+      const span = o1 - o0, ns = Math.max(0, Math.min(dur - span, o0 + (cur - anchor)));
+      selStart = ns; selEnd = ns + span;
+    }
+    sndClipped = false; renderSound();
+  };
+  canvas.onpointerup = canvas.onpointercancel = () => { mode = null; };
+  window.addEventListener('resize', () => { if (S.tab === 'sound') drawWave(); });
+}
+
+// ------------------------------------------------------------------ render all
+function render() {
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t(el.dataset.t); });
+  $('btnSettings').title = t('settings');
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
+  for (const id of ['build', 'lut', 'sound']) $('tab-' + id).classList.toggle('hidden', S.tab !== id);
+  renderVersionChip();
+  renderBuild();
+  renderDriveSelects();
+  renderLut();
+  renderSound();
+}
+function switchTab(tab) {
+  S.tab = tab; render();
+  if (tab === 'sound') requestAnimationFrame(drawWave);
+  if (tab === 'lut') checkLutFolder();
+}
+
+function wire() {
+  document.querySelectorAll('.tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+  document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('.modal').classList.add('hidden'));
+  document.querySelectorAll('.modal').forEach(m => m.onclick = e => { if (e.target === m) m.classList.add('hidden'); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') document.querySelectorAll('.modal').forEach(m => m.classList.add('hidden')); });
+  $('verChip').onclick = openVersions;
+  $('btnSettings').onclick = openSettings;
+  // steps: clicking a header re-opens a finished step
+  for (const id of ['st1', 'st2', 'st3', 'st4']) {
+    $(id).querySelector('.step-h').onclick = () => {
+      if ($(id).classList.contains('locked')) return;
+      S.opened = $(id).classList.contains('open') && S.opened === id ? null : id;
+      render();
+    };
+  }
+  $('pickSource').onclick = async () => { const p = await api.choose_source(); if (p) { $('source').value = p; S.opened = null; checkSource(); } };
+  $('srcManualBtn').onclick = () => { $('srcManual').classList.toggle('hidden'); $('source').focus(); };
+  $('source').oninput = () => checkSource();
+  $('driveTiles').onclick = e => {
+    const b = e.target.closest('[data-drive]'); if (!b) return;
+    S.opened = null;
+    if (b.dataset.drive === '__local__') selectTarget('local'); else selectTarget('drive', b.dataset.drive);
+  };
+  $('targetOut').oninput = () => { S.target = {mode: 'local', path: ''}; inspectTarget(); };
+  $('pickTarget').onclick = async () => { const p = await api.choose_folder($('targetOut').value); if (p) { $('targetOut').value = p; selectTarget('local'); } };
+  $('everything').onclick = e => {
+    if (e.target.closest('#customBtn')) return;
+    S.states = S.states.full ? {} : {full: true};
+    if (!S.states.full) { S.customOpen = true; for (const n of S.info.full || []) S.states[n] = true; }
+    render();
+  };
+  $('customBtn').onclick = () => { S.customOpen = !S.customOpen; render(); };
+  $('feats').onclick = e => {
+    const f = e.target.closest('[data-p]'); if (!f) return;
+    if (S.states.full) { S.states = {}; for (const n of S.info.full || []) S.states[n] = true; }
+    S.states[f.dataset.p] = !S.states[f.dataset.p];
+    render();
+  };
+  $('mods').onclick = e => { const f = e.target.closest('[data-m]'); if (f) { S.mods[f.dataset.m] = !S.mods[f.dataset.m]; render(); } };
+  $('goBuild').onclick = build;
+
+  // LUT
+  document.querySelectorAll('[data-lsrc]').forEach(b => b.onclick = () => { lutMode = b.dataset.lsrc; lutResult = null; renderLut(); });
+  $('lutGrid').onclick = e => {
+    const b = e.target.closest('[data-lut]'); if (!b || lutBusy) return;
+    const i = lutPicked.indexOf(b.dataset.lut);
+    if (i >= 0) lutPicked.splice(i, 1); else if (lutPicked.length < LUT_SLOTS) lutPicked.push(b.dataset.lut);
+    lutResult = null; renderLut();
+  };
+  $('lutFirst16').onclick = () => { lutPicked = builtinLuts.slice(0, LUT_SLOTS).map(p => p.id); renderLut(); };
+  $('lutClear').onclick = () => { lutPicked = []; renderLut(); };
+  $('lutSlots').onclick = e => { const b = e.target.closest('[data-slot]'); if (b && lutItems().length <= 1) { lutSlot = Number(b.dataset.slot); renderLut(); } };
+  $('pickCube').onclick = pickCube;
+  $('lutTitle').oninput = () => renderLut();
+  $('goLut').onclick = runLut;
+  $('lutStop').onclick = () => { lutCancel = true; };
+  for (const [selId, inId] of [['lutDrive', 'lutOut'], ['soundDrive', 'soundOut']]) {
+    $(selId).onchange = () => {
+      const v = $(selId).value;
+      $(inId).value = v || (S.info && S.info.outputs ? S.info.outputs[inId === 'lutOut' ? 'lut' : 'sound'] : '');
+      render(); if (inId === 'lutOut') checkLutFolder();
+    };
+    $(inId).oninput = () => { render(); if (inId === 'lutOut') checkLutFolder(); };
+  }
+  document.querySelectorAll('[data-pick]').forEach(b => b.onclick = async () => {
+    const f = $(b.dataset.pick), p = await api.choose_folder(f.value);
+    if (p) { f.value = p; render(); if (f.id === 'lutOut') checkLutFolder(); }
+  });
+
+  // settings
+  $('mirrorSel').onchange = async () => {
+    const m = $('mirrorSel').value;
+    $('customPrefix').classList.toggle('hidden', m !== 'custom');
+    await saveSettings({mirror: m});
+  };
+  $('customPrefix').onchange = async () => { await saveSettings({custom_prefix: $('customPrefix').value}); $('customPrefix').value = S.settings.custom_prefix; };
+  $('advToggle').onchange = async () => {
+    await saveSettings({advanced: $('advToggle').checked});
+    const sel = S.vstat.sel;
+    if (!S.settings.advanced && sel && !(sel.kind === 'release' && isLatest(sel)) && S.vers && S.vers.latest) {
+      chooseVersion({kind: 'release', name: S.vers.latest.name, sha: S.vers.latest.sha});
+    }
+    render();
+  };
+  $('langBtn').onclick = async () => { lang = lang === 'zh' ? 'en' : 'zh'; await api.save_settings({language: lang}); renderSettingsText(); render(); };
+  $('themeBtn').onclick = () => {
+    theme = {auto: 'light', light: 'dark', dark: 'auto'}[theme];
+    try { localStorage.setItem('theme', theme); } catch (e) {}
+    applyTheme(); renderSettingsText();
+  };
+  $('btnUpdate').onclick = async () => {
+    $('updState').textContent = t('checking');
+    const r = await api.builder_update();
+    showBuilderUpdate(r, true);
+  };
+
+  // feature descriptions on hover
+  const tip = $('tip');
+  document.addEventListener('mousemove', e => {
+    const f = e.target.closest('.feat[data-p], .everything');
+    const key = f ? (f.dataset.p || 'full') : '';
+    const label = key && S.info && S.info.labels && (S.info.labels[lang] || {})[key];
+    if (!label) { tip.style.display = 'none'; return; }
+    tip.textContent = label; tip.style.display = 'block';
+    const x = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 10);
+    const y = e.clientY + 18 + tip.offsetHeight > innerHeight ? e.clientY - tip.offsetHeight - 12 : e.clientY + 18;
+    tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  });
+  wireSound();
+}
+
+function showBuilderUpdate(r, manual) {
+  const b = $('updateBanner');
+  if (!r || !r.ok) { if (manual) $('updState').textContent = (r && r.error) || 'error'; return; }
+  if (!r.newer) { if (manual) $('updState').textContent = t('up_to_date'); return; }
+  $('updState').textContent = t('update_found', {v: r.latest});
+  b.innerHTML = `<span>⬆ ${esc(t('update_found', {v: r.latest}))}</span><span class="sp"></span>
+    <button class="btn sm" id="uMirror">${t('dl_mirror')}</button><button class="btn sm" id="uGithub">${t('dl_github')}</button><button class="btn sm" id="uClose">✕</button>`;
+  b.classList.remove('hidden');
+  $('uMirror').onclick = () => api.open_url(r.mirror_url || r.url);
+  $('uGithub').onclick = () => api.open_url(r.url);
+  $('uClose').onclick = () => b.classList.add('hidden');
+}
+
+async function boot2() {
+  const v = await loadVersions(true);
+  if (S.settings.advanced || v.latest || !v.error || (v.downloaded || []).length || v.builtin) {
+    await chooseVersion(defaultSelection());
+  }
+}
+
+async function start(bridge) {
+  api = bridge;
+  S.boot = await api.boot();
+  lang = S.boot.language;
+  S.settings = S.boot.settings;
+  wire();
+  render();
+  boot2();
+  pollDrives();
+  if (S.boot.frozen) api.builder_update().then(r => showBuilderUpdate(r, false)).catch(() => {});
+}
+
+let started = false;
+window.addEventListener('pywebviewready', () => { if (!started) { started = true; start(window.pywebview.api); } });
+// Canned data only when asked for (page.html#mock in a plain browser): the real window can take
+// seconds before pywebview is ready, and must never fall back to fake features, drives or builds.
+if (/mock/.test(location.hash + location.search)) {
+  started = true;
+  start(mockApi());
+}
+
+// Preview in a plain browser (no Python): canned answers for every call.
+function mockApi() {
+  const presets = ['full', 'liveview-dual', 'shutter-sound', 'm900', 'video-rot', 'aspect-profiles', 'photo-zebra', 'date-stamp', 'film-grain', 'photo-lut', 'gyro-evr'];
+  const titles = {zh: {full: '全部功能', 'liveview-dual': '直方图＋水平仪', 'shutter-sound': '自定义快门声', m900: 'M 档 900 秒', 'video-rot': '视频自动方向', 'aspect-profiles': '多画幅', 'photo-zebra': '照片斑马纹', 'date-stamp': '日期水印', 'film-grain': '胶片颗粒', 'photo-lut': '照片 LUT', 'gyro-evr': '陀螺仪防抖'}, en: {full: 'Everything'}};
+  const drives = [{path: 'E:\\', name: 'E: (NIKON Z 30)', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: true}];
+  let status = {state: 'idle'}, settings = {mirror: 'auto', custom_prefix: '', advanced: false};
+  const vers = {online: true, latest: {name: 'v0.7.0', sha: 'ffa4cc473d17553020dd17930937a44005e6b15a'},
+    releases: [{name: 'v0.7.0', sha: 'ffa4cc473d17553020dd17930937a44005e6b15a', cached: true}, {name: 'v0.6.0', sha: '811ee9e7617f3a7cb59dea5773b0cef4c71b6e8e'}, {name: 'v0.5.0', sha: 'b59543cca72f26b4ad714b2b715e66e63ec693b6'}],
+    tags: [], branches: [{name: 'main', sha: '81a3aff7a32514ef9b37913c1d019448e9c94a6f'}, {name: 'experimental', sha: 'd7bfb2dc60e3892d7b792d513c4ee6f6a4d3ef57'}], downloaded: [], builtin: {label: 'v0.7.0'}};
+  const backend = {
+    initial: () => ({presets, full: presets.slice(1), titles, labels: {zh: {full: '包含全部稳定功能'}, en: {}}, source: 'C:/WL/Z_30_0120.bin', drives,
+      outputs: {patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound'},
+      builtin_luts: [{id: 'a', zh: '电影质感', en: 'Film Look', title: 'Film Look', size: 33}, {id: 'b', zh: '夜景', en: 'Night', title: 'Night', size: 33}], mods: []}),
+    check_source: () => 'ok', list_drives: () => drives,
+    inspect_card: f => f === 'E:\\' ? {ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', has_patch: true, lut_slots: [{slot: 1, exists: true, title: 'Film'}]} : {ok: false, status: 'missing', lut_slots: []},
+    build: m => ({ok: true, folder: 'E:\\', files: [m === 'loader' ? 'E:\\EG209020.BIN' : 'E:\\Z30\\WL.PATCH'], resident_id: '0xf9eb127c', patch_bytes: 409864}),
+    example_sound: () => ({ok: false}), save_sound: () => ({ok: false, key: 'sound_failed', detail: 'preview'}),
+    convert_builtin_lut: () => ({ok: false, key: 'lut_failed', detail: 'preview'}),
+  };
+  return {
+    boot: async () => ({language: 'zh', builder: 'preview', settings, frozen: false, mirrors: [{id: 'ghfast', name: 'ghfast.top'}, {id: 'ghproxy', name: 'gh-proxy.com'}, {id: 'direct', name: 'GitHub'}], selection: null}),
+    versions: async () => vers,
+    select_version: async sel => { status = {state: 'downloading', sel, done: 0, total: 12900000, mirror: 'ghfast'};
+      const tick = () => { status.done += 2500000; if (status.done >= status.total) status = {state: 'ready', sel, methods: Object.keys(backend).concat(['convert_lut', 'inspect_cube'])}; else setTimeout(tick, 200); };
+      setTimeout(tick, 200); return {ok: true}; },
+    version_status: async () => status, cancel_download: async () => true,
+    commits: async () => ({ok: true, commits: [{sha: '833b10f0000000000000000000000000000000ab', title: 'Core API v8', date: '2026-12-08'}]}),
+    call: async (m, args) => backend[m] ? backend[m](...args) : {ok: false, key: 'failed', detail: 'preview'},
+    save_settings: async u => (settings = Object.assign(settings, u)),
+    choose_source: async () => null, choose_folder: async () => null, choose_cube: async () => null,
+    open_folder: async () => true, open_url: async () => true, builder_update: async () => ({ok: true, newer: false}),
+  };
+}
+</script>
+</body>
+</html>
