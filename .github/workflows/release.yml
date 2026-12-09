@@ -1,11 +1,14 @@
 # Builds the builder program (the window that downloads a version's code from
 # the repository or a mainland China mirror and packs the loader EG and the
-# WL.PATCH card file, with Keystone inside) for Windows, Linux and macOS,
+# WL.PATCH card file, with Keystone inside) for Windows and macOS,
 # checks each packaged program and attaches them to the GitHub release:
 #
 #   WonderLanternZ30-windows-x64.zip
-#   WonderLanternZ30-linux-x64.tar.gz
 #   WonderLanternZ30-macos-arm64.zip   (Apple silicon native)
+#
+# Linux is paused: its packaged selftest fails on the CI runner only (KsError 512,
+# not reproducible elsewhere). Restore the ubuntu-22.04 matrix entry, the table row
+# and the program count below to bring it back.
 #
 # Publishing a release (GitHub > Releases > Publish) starts it: the programs
 # are built from the release's tag, the tag is stamped into them as their
@@ -51,9 +54,9 @@ jobs:
         include:
           - os: windows-latest
             tests: true
-          # The oldest supported Ubuntu, so the program runs on older glibc too.
-          - os: ubuntu-22.04
-            tests: false
+          # Linux paused (see the top): the oldest supported Ubuntu, for older glibc.
+          # - os: ubuntu-22.04
+          #   tests: false
           # Apple silicon runner; libkeystone.dylib (0.9.2, ARM target) is built from source below.
           - os: macos-15
             tests: false
@@ -290,7 +293,7 @@ jobs:
           TAG: ${{ env.RELEASE_TAG }}
         run: |
           $archives = @(Get-ChildItem artifacts/dist -File)
-          if ($archives.Count -ne 3) { throw "Expected 3 programs, got: $($archives.Name -join ', ')" }
+          if ($archives.Count -ne 2) { throw "Expected 2 programs, got: $($archives.Name -join ', ')" }
           $loaders = @(Get-ChildItem artifacts/sums -Filter 'loader-*.sha256' | ForEach-Object { (Get-Content $_).Trim() } | Sort-Object -Unique)
           if ($loaders.Count -ne 1) { throw "Loader EG differs between systems: $loaders" }
 
@@ -301,7 +304,6 @@ jobs:
           }
           $rows = @(
             @('Windows 10/11', 'WonderLanternZ30-windows-x64.zip'),
-            @('Linux x86-64', 'WonderLanternZ30-linux-x64.tar.gz'),
             @('macOS 11+ (Apple silicon)', 'WonderLanternZ30-macos-arm64.zip')
           ) | ForEach-Object { "| $($_[0]) | ``$($_[1])`` | ``$($sums[$_[1]])`` |" }
           $tick = '`'
@@ -311,7 +313,7 @@ jobs:
             $marker,
             '## 下载 / Downloads', '',
             '| 系统 / System | 文件 / File | SHA-256 |', '| --- | --- | --- |', $rows, '',
-            "加载器 / Loader ${tick}EG209020.BIN${tick} SHA-256（三个程序和源码构建相同 / the same from all three programs and from source）:", '',
+            "加载器 / Loader ${tick}EG209020.BIN${tick} SHA-256（两个程序和源码构建相同 / the same from both programs and from source）:", '',
             "$tick$($loaders[0])$tick", '',
             '构建器会从仓库（或大陆镜像）下载最新 v 版本的代码再构建，以后的新版本一般无需重新下载构建器。',
             'The builder downloads the latest v-tagged code from the repository (or a mainland China mirror) and builds with it, so later versions usually need no new builder download.', '',

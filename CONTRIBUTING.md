@@ -190,6 +190,6 @@ python tools/build_gui_exe.py
 - **打包：** `build_gui_exe.py` 生成 `dist/WonderLanternZ30-windows-x64.zip`，附带全部许可证文本，包括 MIT、Wonder Lantern Community License、OFL、Python、PyInstaller、Keystone、pywebview 和 pythonnet。
 - **版本号：** `build_gui_exe.py --version v0.5.0` 把版本写进程序（构建器版本 + 内置离线版本）；从仓库下载的版本按其标签名（分支/提交用短提交号）显示。内置版本打包的每个卡文件，状态页“版本”都显示“月-日 v0.5.0”（日期是打包卡文件当天）。不加 `--version` 时用当前 git 短提交号，有未提交改动时加 `+`。从源码直接打包的卡文件同样显示“月-日 提交号”。
 - **自检：** `WonderLanternZ30.exe --selftest Z_30_0120.bin <空文件夹>` 不开窗口打包加载器 EG 和 `full` 卡文件，再经工作进程跑一次内置代码，结果写入 `selftest.json`。
-- **自动发布：** 在 GitHub 上发布 Release（Releases → Publish）后，`.github/workflows/release.yml` 用该 Release 的标签检出代码，在 Windows 上跑单元测试，为 Windows、Linux、macOS 三端用标签作版本打包，运行自检并核对三端打包的加载器 EG 与源码构建的相同，再把三个程序上传到该 Release，并在发布说明末尾追加（重跑时替换）下载表。也可以在 Actions 里手动运行：填上标签即上传（Release 不存在时新建草稿），留空只生成 Actions 构件。
+- **自动发布：** 在 GitHub 上发布 Release（Releases → Publish）后，`.github/workflows/release.yml` 用该 Release 的标签检出代码，在 Windows 上跑单元测试，为 Windows 和 macOS 用标签作版本打包（Linux 暂停：打包程序的自检只在 CI 上报 `KsError(512)`，别处无法复现），运行自检并核对打包的加载器 EG 与源码构建的相同，再把两个程序上传到该 Release，并在发布说明末尾追加（重跑时替换）下载表。也可以在 Actions 里手动运行：填上标签即上传（Release 不存在时新建草稿），留空只生成 Actions 构件。
 - **界面预览：** 用浏览器打开 `src/wl_builder/page.html#mock`，会用假数据显示布局（不带 `#mock` 时页面只等待真正的 pywebview 接口，避免窗口启动慢时误用假数据）。
 - **缓存：** 下载的代码在 `%LOCALAPPDATA%\WonderLanternZ30\sources\<提交>`（保留最近 4 个），工作进程日志在同目录 `worker.log`。
