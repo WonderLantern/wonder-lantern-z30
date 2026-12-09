@@ -291,6 +291,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ env.RELEASE_TAG }}
+          # The release that was published (empty on manual runs).
+          RELEASE_ID: ${{ github.event.release.id }}
         run: |
           $archives = @(Get-ChildItem artifacts/dist -File)
           if ($archives.Count -ne 2) { throw "Expected 2 programs, got: $($archives.Name -join ', ')" }
@@ -302,41 +304,46 @@ jobs:
             $hash, $name = (Get-Content $_).Trim() -split '\s+', 2
             $sums[$name] = $hash
           }
+          $tick = '`'
           $rows = @(
             @('Windows 10/11', 'WonderLanternZ30-windows-x64.zip'),
             @('macOS 11+ (Apple silicon)', 'WonderLanternZ30-macos-arm64.zip')
-          ) | ForEach-Object { "| $($_[0]) | ``$($_[1])`` | ``$($sums[$_[1]])`` |" }
-          $tick = '`'
+          ) | ForEach-Object { "| $($_[0]) | $tick$($_[1])$tick | $tick$($sums[$_[1]])$tick |" }
           $docs = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/blob/$env:TAG/docs"
           $marker = '<!-- wl-downloads -->'
-          $downloads = @(
-            $marker,
-            '## 下载 / Downloads', '',
-            '| 系统 / System | 文件 / File | SHA-256 |', '| --- | --- | --- |', $rows, '',
+          # One flat list of lines (a nested array would print as System.Object[]).
+          $lines = [System.Collections.Generic.List[string]]::new()
+          $lines.AddRange([string[]]@($marker, '## 下载 / Downloads', '', '| 系统 / System | 文件 / File | SHA-256 |', '| --- | --- | --- |'))
+          $lines.AddRange([string[]]$rows)
+          $lines.AddRange([string[]]@('',
             "加载器 / Loader ${tick}EG209020.BIN${tick} SHA-256（两个程序和源码构建相同 / the same from both programs and from source）:", '',
             "$tick$($loaders[0])$tick", '',
             '构建器会从仓库（或大陆镜像）下载最新 v 版本的代码再构建，以后的新版本一般无需重新下载构建器。',
             'The builder downloads the latest v-tagged code from the repository (or a mainland China mirror) and builds with it, so later versions usually need no new builder download.', '',
-            "图文教程 / Tutorial: [中文]($docs/gui-tutorial.md) · [English]($docs/gui-tutorial.en.md)"
-          ) -join "`n"
+            "图文教程 / Tutorial: [中文]($docs/gui-tutorial.md) · [English]($docs/gui-tutorial.en.md)"))
+          $downloads = $lines -join "`n"
+          if ($downloads -match 'System\.Object') { throw 'Download table was not flattened' }
 
-          gh release view $env:TAG *> $null
-          if ($LASTEXITCODE) {
-            # Manual runs naming a tag with no release yet: a draft, so the notes can be written first.
-            $downloads | Set-Content notes.md
-            gh release create $env:TAG --draft --verify-tag --title "Wonder Lantern Z30 $env:TAG" --notes-file notes.md
-            if ($LASTEXITCODE) { throw 'gh release create failed' }
-          } else {
-            # Keep the notes written when publishing; add (or refresh) the download table below them.
-            $body = gh release view $env:TAG --json body --jq .body
-            if ($LASTEXITCODE) { throw 'gh release view failed' }
+          if ($env:RELEASE_ID) {
+            # Published release: update exactly that release. If it is gone (deleted meanwhile),
+            # stop here instead of creating a new one.
+            $body = gh api "repos/$env:GH_REPO/releases/$env:RELEASE_ID" --jq .body
+            if ($LASTEXITCODE) { throw "Release $env:RELEASE_ID ($env:TAG) not found; was it deleted?" }
             $body = ($body -join "`n")
             $at = $body.IndexOf($marker)
             if ($at -ge 0) { $body = $body.Substring(0, $at) }
             $body = $body.TrimEnd()
-            ($(if ($body) { "$body`n`n" } else { '' }) + $downloads) | Set-Content notes.md
-            gh release edit $env:TAG --notes-file notes.md
-            if ($LASTEXITCODE) { throw 'gh release edit failed' }
+            ($(if ($body) { "$body`n`n" } else { '' }) + $downloads) | Set-Content -NoNewline notes.md
+            gh api -X PATCH "repos/$env:GH_REPO/releases/$env:RELEASE_ID" -F 'body=@notes.md' --silent
+            if ($LASTEXITCODE) { throw 'Updating the release notes failed' }
+          } else {
+            gh release view $env:TAG *> $null
+            if ($LASTEXITCODE) {
+              # Manual run naming a tag with no release yet: a draft, so the notes can be written first.
+              $downloads | Set-Content -NoNewline notes.md
+              gh release create $env:TAG --draft --verify-tag --title "Wonder Lantern Z30 $env:TAG" --notes-file notes.md
+              if ($LASTEXITCODE) { throw 'gh release create failed' }
+            }
           }
           gh release upload $env:TAG @($archives.FullName) --clobber
           if ($LASTEXITCODE) { throw 'gh release upload failed' }
