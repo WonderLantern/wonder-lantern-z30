@@ -526,8 +526,8 @@ class PageTest(unittest.TestCase):
 
 
     def test_ok_on_our_cells(self):
-        # OK on a cell of ours with a State-2 strip (aspect, grain, ...) enters the native strip;
-        # the date stamp and stock cells run the stock handler (the stamp on its lent sub-page).
+        # OK on a cell of ours (aspect, grain, the date stamp, ...) enters our native State-2
+        # strip, never a lent stock sub-page; stock cells run the stock handler.
         fx = self.fixture({}, {})
         u = fx.u
         u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (fx.log.append(('stock', u.reg_read(UC_ARM_REG_R5))),
@@ -543,7 +543,7 @@ class PageTest(unittest.TestCase):
             self.set_page(fx, page)
             u.mem_write(ip.IMENU + 1, bytes([substate]))
             fx.cursor, fx.log = cell, []
-            strip = page == 1 and substate == 0 and cell < 2
+            strip = page == 1 and substate == 0 and cell < 3
             self.assertEqual(fx.call(ip.OK[0]), 0 if strip else 0x77, (page, substate, cell))
             self.assertEqual(fx.log, [('strip', 2)] if strip else [('stock', cell)], (page, substate, cell))
 
@@ -600,7 +600,6 @@ class PageTest(unittest.TestCase):
         visible = set(with_items)
         self.assertEqual(len({rec[0] for rec in lent.values()}), 3)          # distinct carriers
         self.assertFalse({rec[0] for rec in lent.values()} & visible)        # none shown as itself
-        self.assertEqual(lent['stamp'][9] & 1, 1)                            # the stamp needs a generic sub-page
         items = self.items()
         for key, rec in lent.items():
             b = borrows[key]
@@ -636,7 +635,7 @@ class PageTest(unittest.TestCase):
         # (the fixture models the settings store below the virtual-key hook).
         codes = list(PAGE2_DEFAULTS)
         codes[0] = 0x53
-        for on in (0, 1):
+        for on in range(ip.STAMP_FORMATS):
             fx = self.fixture({}, {ip.VKEY_STAMP: on})
             self.build_grid(fx, 1, codes)
             kind = self.lent(fx)['stamp'][2]
@@ -660,23 +659,53 @@ class PageTest(unittest.TestCase):
         get = lambda: fx.call(ip.SETTING_GET[0], (ip.VKEY_STAMP,))
         put = lambda value: fx.call(ip.SETTING_SET[0], (ip.VKEY_STAMP, value))
         self.assertEqual(get(), 0)                         # date stamp OFF by default
-        self.assertEqual(put(1), 1)
-        self.assertEqual((fx.word(stamp), get()), (1, 1))   # first ON: Y M D
+        for fmt in (1, 4, 5, 0):                           # the format itself, as the date stamp page
+            self.assertEqual(put(fmt), 1)
+            self.assertEqual((fx.word(stamp), get()), (fmt, fmt))
         self.assertIn(CFG_CAMERA_PATH, files)
         self.assertIn(0x31544457, unpack_config(files[CFG_CAMERA_PATH]))
-        fx.set(stamp, 4)                                    # the user picked D M Y in the menu
-        self.assertEqual(put(0), 1)
-        self.assertEqual((fx.word(stamp), get()), (0, 0))
-        self.assertEqual(put(1), 1)
-        self.assertEqual(fx.word(stamp), 4)                 # the remembered format comes back
-        self.assertEqual(put(1), 1)
-        self.assertEqual(fx.word(stamp), 4)                 # ON while on: unchanged
+        self.assertEqual(put(ip.STAMP_FORMATS), 1)         # beyond the formats: refused
+        self.assertEqual(fx.word(stamp), 0)
+        fx.set(stamp, 3)                                   # chosen in the menu page
+        self.assertEqual(get(), 3)
         # Any other key still goes to the stock read (its validity check, then the store).
         fx.log = []
         u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (fx.log.append(('check', u.reg_read(UC_ARM_REG_R0))), fx.ret(0)),
                    begin=ip.SETTING_GET_CHECK, end=ip.SETTING_GET_CHECK)
         fx.call(ip.SETTING_GET[0], (0x529,))
         self.assertEqual(fx.log, [('check', 0x529)])
+    def test_stamp_double_row_strip(self):
+        # OK on the date stamp cell opens our own double-row State-2 strip (no lent stock
+        # sub-page): the bottom row is the format (rear dial), the top row the style, 4 colors
+        # then the same 4 with glow (front dial), dimmed while the stamp is OFF. Both apply at
+        # once and are saved when the strip closes (STRIP_DIRTY bit 4).
+        self.assertIn('stamp', self.feature['double_row_strips'])
+        fx = self.fixture({}, {})
+        u = fx.u
+        fns = {k: int(v, 16) & ~1 for k, v in self.feature['functions'].items()}
+        stamp = self.report['features']['date_stamp_control']
+        code = int(self.items()['stamp']['code'], 16)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (fx.log.append(('dim',)), fx.ret(0)),
+                   begin=ip.STRIP_REFRESH_DIM, end=ip.STRIP_REFRESH_DIM)
+        fx.map(ip.STRIP_TOP, 20 * ip.STAMP_FORMATS)
+        state = self.offset
+        fx.set(state + ip.STRIP_EXT, code)
+        top_dimmed = lambda: fx.call(fns['imenu_strip_cb4'])
+        self.assertEqual(top_dimmed(), 1)                                   # OFF: the style row is dim
+        fx.call(fns['imenu_strip_cb0'], (4,))                                  # D M Y
+        self.assertEqual((fx.word(stamp['state_offset']), fx.log), (4, [('dim',)]))
+        self.assertEqual(top_dimmed(), 0)
+        fx.call(fns['imenu_strip_cb0'], (ip.STAMP_FORMATS,))                   # beyond: refused
+        self.assertEqual(fx.word(stamp['state_offset']), 4)
+        for style in (2, 2 | stamp['glow_flag'], 0):
+            fx.call(fns['imenu_strip_cb1'], (0, style))
+            self.assertEqual(fx.word(stamp['color_offset']), style)
+            self.assertEqual([struct.unpack('<I', u.mem_read(ip.STRIP_TOP + 20 * k + 8, 4))[0]
+                              for k in range(ip.STAMP_FORMATS)], [style] * ip.STAMP_FORMATS)
+        fx.call(fns['imenu_strip_cb1'], (0, ip.STAMP_STYLES))                 # beyond: refused
+        self.assertEqual(fx.word(stamp['color_offset']), 0)
+        self.assertEqual(fx.word(state + ip.STRIP_DIRTY) & 16, 16)
+
     # --- photo aspect ---------------------------------------------------------------
 
     def aspect(self):

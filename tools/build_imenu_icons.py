@@ -19,8 +19,6 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'src/z30_extensions/platform'
 W, H, S = 72, 36, 8
 ITEMS = ('aspect', 'grain', 'plut', 'stamp', 'soft', 'skin')
-# Live i-menu cell states (88 x 32, like the stock long exposure NR OFF / ON icons).
-STATES = ('stamp_off', 'stamp_on')
 # Photo aspect, one per profile (aspect/ui.py NAMES): the frame in that ratio and its label.
 # Film grain: its styles (host/film_grain.py STYLES; the strength is not shown). Photo LUT:
 # OFF and its four slots.
@@ -28,6 +26,11 @@ GRAINS = ('OFF', 'FUJI', 'HP5')
 LUTS = ('OFF', *(str(k) for k in range(1, 17)))
 SOFTS = ('OFF', 'W1', 'W2', 'W3', 'B1', 'B2', 'B3')
 SKINS = ('OFF', 'L', 'M', 'H')
+# Date stamp, one per format (date_stamp_ui FORMAT_LABELS; hm = hour:minute).
+STAMPS = ('OFF', 'YMD', 'YMDhm', 'MDY', 'DMY', 'Dhm')
+# Date stamp styles (host/date_stamp.py COLORS, then the same with GLOW_FLAG): a dot plain, a
+# sun with rays glowing.
+STAMP_COLORS = ('ORG', 'RED', 'YEL', 'WHT')
 ASPECTS = (('OFF', 3 / 2), ('4:3', 4 / 3), ('5:4', 5 / 4), ('2:1', 2), ('2.35', 2.35), ('2.39', 2.39), ('XPAN', 65 / 24))
 CW, CH = 88, 32
 TEXT = dict(grain='GRAIN', plut='LUT', stamp='DATE', soft='SOFT', skin='SKIN')
@@ -87,20 +90,22 @@ def calendar(d, x0, y0, size):
             d.rectangle((cx - s // 24, cy - s // 24, cx + s // 24, cy + s // 24), fill=255)
 
 
-def draw_state(state):
-    big = Image.new('L', (CW * S, CH * S), 0)
-    d = ImageDraw.Draw(big)
+def stamp_symbol(d):
     calendar(d, 1 * S, 1 * S, 30 * S)
-    text = 'ON' if state.endswith('on') else 'OFF'
-    size = 32 * S
-    f = font(size)
-    box = d.textbbox((0, 0), text, font=f)
-    while box[3] - box[1] > 26 * S or box[2] - box[0] > (CW - 36) * S:
-        size -= S
-        f = font(size)
-        box = d.textbbox((0, 0), text, font=f)
-    d.text((34 * S - box[0], (CH * S - (box[3] - box[1])) // 2 - box[1]), text, font=f, fill=255)
-    return big.resize((CW, CH), Image.LANCZOS)
+
+
+def dot_symbol(d):
+    d.ellipse((7 * S, 8 * S, 23 * S, 24 * S), fill=255)
+
+
+def glow_symbol(d):
+    import math
+    cx, cy = 15 * S, 16 * S
+    d.ellipse((cx - 6 * S, cy - 6 * S, cx + 6 * S, cy + 6 * S), fill=255)
+    for k in range(8):
+        a = k * math.pi / 4
+        d.line((cx + math.cos(a) * 9 * S, cy + math.sin(a) * 9 * S,
+                cx + math.cos(a) * 14 * S, cy + math.sin(a) * 14 * S), fill=255, width=3 * S)
 
 
 def draw_aspect(label, ratio):
@@ -193,12 +198,14 @@ def main():
     p.add_argument('--preview', type=Path)
     a = p.parse_args()
     icons = {item: draw(item) for item in ITEMS}
-    icons.update({state: draw_state(state) for state in STATES})
     icons.update({f'aspect_{n}': draw_aspect(label, ratio) for n, (label, ratio) in enumerate(ASPECTS)})
     icons.update({f'grain_{n}': draw_labelled(grain_symbol, label) for n, label in enumerate(GRAINS)})
     icons.update({f'plut_{n}': draw_labelled(lut_symbol, label) for n, label in enumerate(LUTS)})
     icons.update({f'soft_{n}': draw_labelled(soft_symbol, label) for n, label in enumerate(SOFTS)})
     icons.update({f'skin_{n}': draw_labelled(skin_symbol, label) for n, label in enumerate(SKINS)})
+    icons.update({f'stamp_{n}': draw_labelled(stamp_symbol, label) for n, label in enumerate(STAMPS)})
+    icons.update({f'stamp_st_{n}': draw_labelled(symbol, label) for n, (symbol, label) in
+                  enumerate((s, c) for s in (dot_symbol, glow_symbol) for c in STAMP_COLORS)})
     icons.update({f'grain_lv_{n}': draw_badge(str(n + 1)) for n in range(6)})
     icons.update({f'soft_st_{n}': draw_labelled(soft_symbol, label) for n, label in enumerate(('OFF', 'W', 'B'))})
     icons.update({f'soft_lv_{n}': draw_badge(label) for n, label in enumerate(('L', 'M', 'S'))})

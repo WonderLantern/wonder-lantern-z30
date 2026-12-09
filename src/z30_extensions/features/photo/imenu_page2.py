@@ -107,25 +107,20 @@ GRID_INIT, LIST_INIT = 0x103D2F98, 0x103D305A
 OK = (0x103DF6B4, bytes.fromhex('2de9fe434bf037ff0546'))
 # Stock i-menu sub-pages: item -> sub-state -> panel kind; each kind has a descriptor
 # {kind, key, key, options -> (option table, count, kind, key), 0, handler} through a RAM
-# pointer table. The date-stamp item borrows the sub-page of a stock OFF / ON item (generic
-# handler 0x1042D712): while page 2 shows the date stamp (and OK is pressed on it) its
-# descriptor is a copy bound to VKEY_STAMP, a key the stock settings never have; the
-# setting read / write entries answer that key from the date stamp state.
-# The carrier is "apply settings to live view", item 0x1A: OFF / ON like the date stamp, and
-# in neither default page (long exposure NR, used for the first camera test, is on page 2's).
+# pointer table. Our items get a copy bound to a virtual key (VKEY_*, group 0xFE: no stock
+# property) whose handler is our dial-strip step, never the stock option-list handler: OK on
+# any of our cells opens our own State-2 dial strip with our own options (the date stamp's
+# formats too; it used to open a lent stock OFF / ON sub-page, which listed the carrier's
+# options and could hang).
 SUB_DESCRIPTORS = 0xC186FCD8            # kind -> descriptor (scatter RAM)
 DESCRIPTOR_WORDS = 8                    # 32 bytes; +0x18 and +0x1C are callbacks (0x1042E28C, 0x1042C56E)
-STAMP_CARRIER = 0x1A                    # item: apply settings to live view
-STAMP_KIND = 0x36                       # its sub-page
-STAMP_KIND_KEY = 0x1128                 # its stock setting (ApplySettingsToLiveView)
 VKEY_STAMP = 0xFE01                     # group 0xFE: no stock property
 SETTING_GET = (0x10219F32, bytes.fromhex('10b50446fff7e5ff0028'))   # push {r4,lr}; mov r4,r0; bl 0x10219F04; cmp r0,#0
 SETTING_GET_CHECK = 0x10219F04
 # What the photo grid shows for the carrier item (item index 0x24), all in scatter RAM: the title
 # table entry (index, text kind, text) the i-menu title widget picks by the focused item,
-# and the cell's (setting value -> image) table. Lent to the date stamp with the descriptor.
+# and the cell's (setting value -> image) table. Lent to our item with the descriptor.
 TITLE_TABLE, TITLE_ROWS = 0xC1841E98, 38      # 20-byte entries
-STAMP_ITEM_INDEX = 0x24
 CELL_IMAGES = 0x112F972C                      # item index -> (value -> image table, count), 38 rows
 STOCK_TITLE_KIND = 1
 PHOTO_KEYS = 0x1074B60C                       # the photo i-menu key table (descriptor +8)
@@ -160,7 +155,7 @@ EXT_REC_BYTES = 32                            # 8 words per extension record
 # Our items that borrow a stock carrier dynamically from CARRIER_POOL:
 BORROWS = dict(
     stamp=dict(carrier=0x1A, kind=0x36, setting=0x1128, index=0x24, vkey=0xFE01,
-               images=('off', 'on'), sub_page=True),
+               images=tuple(str(k) for k in range(6))),   # date_stamp_ui FORMAT_LABELS: OFF + 5 formats
     aspect=dict(carrier=0x0C, kind=0x34, setting=0x1125, index=0x22, vkey=0xFE02,
                 images=tuple(str(k) for k in range(7))),
     grain=dict(carrier=0x21, kind=0x2E, setting=0x57B, index=0x1D, vkey=0xFE03,
@@ -203,11 +198,15 @@ STRIP_LCD_ACTIVE = 0x103DEDDA                 # () -> non-zero when LCD strip sh
 STRIP_CONT_REPAINT = 0x10454218               # (cont, 0x10453AFD) repaint strip container
 STRIP_REPAINT_CB = 0x10453AFD
 STRIP_CONSUME = 0x103DFF9E                    # (action: 0 = show, 0x45..0x48 = dial step)
-STRIP_ITEMS = ('aspect', 'grain', 'plut', 'soft', 'skin')
-STEPPED = ()                                  # all 5 items use native State-2 dial strips (single or double row)
+STRIP_ITEMS = ('aspect', 'grain', 'plut', 'stamp', 'soft', 'skin')
+STEPPED = ()                                  # all 6 items use native State-2 dial strips (single or double row)
 GRAIN_STYLES = 3                              # host/film_grain.py STYLES: OFF, FUJI400, HP5
 SOFT_MODES = 7                                # 0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S
 SKIN_LEVELS = 4                               # 0 OFF, 1 Low, 2 Mid, 3 Strong
+STAMP_FORMATS = 6                             # date_stamp_ui FORMAT_LABELS: 0 OFF, 1..5 formats
+from ...host.date_stamp import STYLE_MAX as STAMP_STYLE_MAX     # noqa: E402  style = color | GLOW_FLAG
+from .date_stamp import COLOR_FIELD as STAMP_STYLE_FIELD         # noqa: E402  style word in the stamp state
+STAMP_STYLES = STAMP_STYLE_MAX + 1            # 4 colors, then the same 4 with glow
 from ...host.photo_lut import SLOTS as _PLUT_SLOTS
 LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LUT 01..16
 # The live view re-derives its pipeline tables when the picture settings change: the frame
@@ -298,7 +297,7 @@ RECORD = 20                             # magic, 12 codes, ~(xor of the four wor
 PAGE, CODES, TITLE_KIND, STAMP_LAST, LENT, OVERRIDES, BADGE = 0, 4, 16, 20, 24, 28, 40
 LENT_CARRIER, STRIP_EXT, EXT_DESCS = 44, 52, 56
 BADGE_BOX = 56 + 6 * 48                       # 344: 4 x s16 physical box of last drawn badge
-STRIP_DIRTY = BADGE_BOX + 8                   # 352: dirty bits (0=plut, 1=grain, 2=soft, 3=skin) flushed on State-2 exit
+STRIP_DIRTY = BADGE_BOX + 8                   # 352: dirty bits (0=plut, 1=grain, 2=soft, 3=skin, 4=stamp) flushed on State-2 exit
 STRIP_TW = STRIP_DIRTY + 4                    # 356: widest LUT strip title width since strip opened (B112 space-padding)
 STRIP_CNT = STRIP_TW + 4                      # 360: active bottom-row count in LUT strip (1..17)
 STRIP_VALS = STRIP_CNT + 4                    # 364: u8[17] slot numbers in LUT strip (padded to 20 bytes)
@@ -568,6 +567,10 @@ def add(plan):
             lv_first = images.register(plan, [(icon_file(f'grain_lv_{k}'), images.MASK) for k in range(6)])
             b['bot_ids'] = plan.alloc(struct.pack('<6H', *(lv_first + k for k in range(6))))
             b['top_ids'] = b['strip_ids']  # OFF / FUJI / HP5
+        elif item['key'] == 'stamp':
+            st_first = images.register(plan, [(icon_file(f'stamp_st_{k}'), images.MASK) for k in range(STAMP_STYLES)])
+            b['top_ids'] = plan.alloc(struct.pack(f'<{STAMP_STYLES}H', *(st_first + k for k in range(STAMP_STYLES))))
+            b['bot_ids'] = b['strip_ids']  # OFF + the 5 formats
         elif item['key'] == 'soft':
             st_first = images.register(plan, [(icon_file(f'soft_st_{k}'), images.MASK) for k in range(3)])
             lv_first = images.register(plan, [(icon_file(f'soft_lv_{k}'), images.MASK) for k in range(3)])
@@ -577,8 +580,8 @@ def add(plan):
             str_first = images.register(plan, [(icon_file(f'plut_str_{k}'), images.MASK) for k in range(4)])
             b['top_ids'] = plan.alloc(struct.pack('<4H', *(str_first + k for k in range(4))))
             b['bot_ids'] = b['strip_ids']  # OFF, 1..16
-        handler = GENERIC_HANDLER if b.get('sub_page') else (f['imenu_strip_dial_step'] | 1)
-        need_gen = 1 if b.get('sub_page') else 0
+        handler = f['imenu_strip_dial_step'] | 1
+        need_gen = 0
         # The LUT cell's title (grid focus and the dial strip) is the dynamic LUT name slot, so
         # every stock redraw of the title shows "NN <name>" (imenu_plut_text keeps it current).
         title_slot = (PLUT_TITLE_SLOT if item['key'] == 'plut' and 'core_cell' in providers['plut']
@@ -794,8 +797,7 @@ def add(plan):
             go:{draw_tail}'''
     else:
         codes['imenu_draw'] = draw_tail
-    # OK on the photo grid (either page): strip items open the native State-2 dial strip directly;
-    # date-stamp uses its dynamically lent stock-style sub-page.
+    # OK on the photo grid (either page): our items open the native State-2 dial strip directly.
     stamp_b = by_key.get('stamp')
     stepped = []
     stripped = [b for b in borrows if b['key'] in STRIP_ITEMS]
@@ -819,18 +821,14 @@ def add(plan):
     get_cases = set_cases = ''
     if stamp_b:
         stamp = fns['stamp']
-        # 1 while a format is on; writing 0 remembers the format and turns it off, 1 brings the
-        # remembered one back (Y M D the first time), and the stamp settings are saved.
+        # The format (0 OFF, 1..5); writing one selects it and saves, as the date stamp page does.
         get_cases += f'''movw r12,#{stamp_b['vkey']};cmp r0,r12;bne g_stamp;
-            push {{r4,lr}};{n(stamp['stamp_get'])}cmp r0,#0;beq g_stamp_got;ldr r0,[r0];cmp r0,#0;it ne;movne r0,#1;
+            push {{r4,lr}};{n(stamp['stamp_get'])}cmp r0,#0;beq g_stamp_got;ldr r0,[r0];
+            cmp r0,#{STAMP_FORMATS - 1};it hi;movhi r0,#0;
             g_stamp_got:pop {{r4,pc}};g_stamp:'''
         set_cases += f'''movw r12,#{stamp_b['vkey']};cmp r2,r12;bne s_stamp;
-            push {{r4-r6,lr}};mov r6,r1;{n(ensure)}{n(stamp['stamp_get'])}cmp r0,#0;beq s_stamp_done;mov r4,r0;
-            {fn('imenu_state')}mov r5,r0;ldr r1,[r4];
-            cmp r6,#0;bne s_on;cmp r1,#0;beq s_stamp_done;cmp r5,#0;beq s_off;str r1,[r5,#{STAMP_LAST}];
-            s_off:movs r1,#0;b s_store;
-            s_on:cmp r1,#0;bne s_stamp_done;movs r1,#1;cmp r5,#0;beq s_store;ldr r2,[r5,#{STAMP_LAST}];cmp r2,#0;it ne;movne r1,r2;
-            s_store:str r1,[r4];dmb ish;{n(stamp['stamp_save'])}
+            push {{r4-r6,lr}};mov r6,r1;cmp r6,#{STAMP_FORMATS - 1};bhi s_stamp_done;{n(ensure)}{n(stamp['stamp_get'])}
+            cmp r0,#0;beq s_stamp_done;str r6,[r0];dmb ish;{n(stamp['stamp_save'])}
             s_stamp_done:movs r0,#1;pop {{r4-r6,pc}};s_stamp:'''
     if 'aspect' in by_key:
         # The selected profile (0 OFF .. 6); writing one selects it like the aspect page.
@@ -1064,6 +1062,10 @@ def add(plan):
         ds_cases += f"cmp r5,#{by_key['aspect']['code']};beq ds_ok;"
     if 'skin' in by_key:
         ds_cases += f"cmp r5,#{by_key['skin']['code']};beq ds_ok;"
+    if 'stamp' in by_key:
+        ds_cases += (f"cmp r5,#{by_key['stamp']['code']};bne ds_nd;"
+                     f"cmp r4,#0x45;beq ds_ok;cmp r4,#0x46;beq ds_ok;"
+                     f"{n(fns['stamp']['stamp_get'])}cmp r0,#0;beq ds_no;ldr r0,[r0];cmp r0,#0;bne ds_ok;b ds_no;ds_nd:")
     if 'grain' in by_key:
         ds_cases += (f"cmp r5,#{by_key['grain']['code']};bne ds_ng;"
                      f"cmp r4,#0x47;beq ds_ok;cmp r4,#0x48;beq ds_ok;"
@@ -1099,6 +1101,14 @@ def add(plan):
                       f"{n(fns['skin']['skin_get'])}cmp r0,#0;beq c0_out;ldr r1,[r0];cmp r1,r4;beq c0_out;"
                       f"str r4,[r0];dmb ish;"
                       f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#8;str r0,[r7,#{STRIP_DIRTY}];b c0_out;c0_nk:")
+    if 'stamp' in by_key:
+        # The format (0 OFF, 1..5) applies at once (the next shot); saved on State-2 exit.
+        cb0_cases += (f"cmp r6,#{by_key['stamp']['code']};bne c0_nd;"
+                      f"cmp r4,#{STAMP_FORMATS - 1};bhi c0_out;"
+                      f"{n(ensure)}{n(fns['stamp']['stamp_get'])}cmp r0,#0;beq c0_out;ldr r1,[r0];cmp r1,r4;beq c0_out;"
+                      f"str r4,[r0];dmb ish;"
+                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#16;str r0,[r7,#{STRIP_DIRTY}];"
+                      f"{n(STRIP_REFRESH_DIM)}b c0_out;c0_nd:")
     if 'grain' in by_key:
         # bot_idx 0..5 = strength 1..6 -> strength_code = (bot_idx + 4) % 6 at [grain_state + 8].
         cb0_cases += (f"cmp r6,#{by_key['grain']['code']};bne c0_ng;"
@@ -1156,6 +1166,14 @@ def add(plan):
                       f"ldr r1,[r5];cmp r1,r4;beq c1_out;str r4,[r5];dmb ish;"
                       f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#4;str r0,[r7,#{STRIP_DIRTY}];"
                       f"{n(STRIP_REFRESH_DIM)}b c1_out;c1_ns:")
+    if 'stamp' in by_key:
+        # Top row: the style (color, then color with glow), the same on every format column.
+        cb1_cases += (f"cmp r6,#{by_key['stamp']['code']};bne c1_nd;"
+                      f"cmp r4,#{STAMP_STYLE_MAX};bhi c1_out;{n(ensure)}{n(fns['stamp']['stamp_get'])}cmp r0,#0;beq c1_out;mov r5,r0;"
+                      f"{c('r1', STRIP_TOP)}movs r2,#{STAMP_FORMATS};"
+                      f"c1_dl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_dl;"
+                      f"ldr r1,[r5,#{STAMP_STYLE_FIELD}];cmp r1,r4;beq c1_out;str r4,[r5,#{STAMP_STYLE_FIELD}];dmb ish;"
+                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#16;str r0,[r7,#{STRIP_DIRTY}];b c1_out;c1_nd:")
     if 'plut' in by_key:
         plut_prev_cb1 = (
             f"{c('r3', plut_core_cell)}ldr r3,[r3];cmp r3,#0;beq c1_p_ok;"
@@ -1192,6 +1210,9 @@ def add(plan):
     if 'plut' in by_key:
         cb4_cases += (f"cmp r4,#{by_key['plut']['code']};bne c4_np;"
                       f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq c4_dim;ldr r0,[r0];cmp r0,#0;beq c4_dim;b c4_ok;c4_np:")
+    if 'stamp' in by_key:
+        cb4_cases += (f"cmp r4,#{by_key['stamp']['code']};bne c4_nd;"
+                      f"{n(fns['stamp']['stamp_get'])}cmp r0,#0;beq c4_dim;ldr r0,[r0];cmp r0,#0;beq c4_dim;b c4_ok;c4_nd:")
     codes['imenu_strip_cb4'] = f'''push {{r4,lr}};{fn('imenu_state')}cmp r0,#0;beq c4_ok;ldr r4,[r0,#{STRIP_EXT}];
         {cb4_cases}
         c4_ok:movs r0,#0;pop {{r4,pc}};
@@ -1219,6 +1240,21 @@ def add(plan):
             {c('r0', f['imenu_strip_cb0'] | 1)}movs r1,#0;movs r2,#0;movs r3,#0;str r1,[sp];{n(STRIP_SET_CBS)}
             movs r0,#{b['count']};{c('r1', b['strip_ids'])}movs r2,#0;movs r3,#0;{n(STRIP_SET_ITEMS)}
             movs r7,#{b['slot']};b sd_finish;sd_nk:'''
+    if 'stamp' in by_key:
+        b = by_key['stamp']
+        # Top: style (4 colors, then with glow; wrap=1); Bottom: format OFF + 5 (wrap=1).
+        sd_branches += f'''cmp r6,#{b['code']};bne sd_nd;
+            movs r7,#0;movs r8,#0;{n(fns['stamp']['stamp_get'])}cmp r0,#0;beq sd_d0;
+            ldr r8,[r0];cmp r8,#{STAMP_FORMATS - 1};it hi;movhi r8,#0;
+            ldr r7,[r0,#{STAMP_STYLE_FIELD}];cmp r7,#{STAMP_STYLE_MAX};it hi;movhi r7,#0;
+            sd_d0:{c('r1', IMENU + 0x80)}movs r2,#1;movs r3,#1;strd r8,r2,[r1,#4];str r3,[r1,#12];
+            movs r0,#3;{n(STRIP_SET_TYPE)}
+            {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
+            {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
+            {c('r0', STRIP_TOP)}movs r1,#{STAMP_FORMATS};movs r2,#{STAMP_STYLES};movs r3,#1;{c('r8', b['top_ids'])}
+            sd_dl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r3,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_dl;
+            movs r0,#0;str r0,[sp];movs r0,#{STAMP_FORMATS};movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
+            movs r7,#{b['slot']};b sd_finish;sd_nd:'''
     if 'grain' in by_key:
         b = by_key['grain']
         # Top: style (OFF/FUJI/HP5, wrap=1); Bottom: strength 1..6 (clamp=0), bot = (sc + 2) % 6.
@@ -1329,6 +1365,8 @@ def add(plan):
         flush_cases += f"tst r5,#4;beq se_ns;{n(fns['soft']['soft_save'])}se_ns:"
     if 'skin' in by_key:
         flush_cases += f"tst r5,#8;beq se_nk;{n(fns['skin']['skin_save'])}se_nk:"
+    if 'stamp' in by_key:
+        flush_cases += f"tst r5,#16;beq se_nd;{n(fns['stamp']['stamp_save'])}se_nd:"
     codes['imenu_strip_exit'] = f'''push {{r0-r5,lr}};
         {fn('imenu_state')}cmp r0,#0;beq se_done;mov r4,r0;
         movs r1,#0;str r1,[r4,#{STRIP_EXT}];str r1,[r4,#{STRIP_TW}];
@@ -1421,6 +1459,6 @@ def add(plan):
         flip='up on the top row / down on the bottom row of the photo i menu and the f1 grid',
         page1_items='extension items on page 1 too (WIM1), the stock setting keeps its item',
         always_available=hex(AVAIL[0]), lut_picker=False,
-        double_row_strips=['grain', 'soft', 'plut'],
+        double_row_strips=['grain', 'soft', 'plut', 'stamp'],
         badge=(dict(box=[BADGE_X, BADGE_Y, BADGE_W, BADGE_H], text=['1/2', '2/2']) if overlay else None),
         stock_setting_written=False, camera_verified=False)
