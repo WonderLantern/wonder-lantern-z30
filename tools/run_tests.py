@@ -41,9 +41,14 @@ def run_module(module: str, verbose: bool):
     cmd = [sys.executable, '-m', 'unittest', f'tests.{module}']
     if verbose:
         cmd.append('-v')
+    # Test this checkout's src/, not a copy pip installed into site-packages (CI installs the
+    # package non-editable; repository-only paths such as mods/ exist only next to src/).
+    env = dict(os.environ)
+    env['PYTHONPATH'] = os.pathsep.join(p for p in (str(ROOT / 'src'), env.get('PYTHONPATH', '')) if p)
     proc = subprocess.run(
         cmd,
         cwd=ROOT,
+        env=env,
         capture_output=True,
         text=True,
         encoding='utf-8',

@@ -535,7 +535,7 @@ def selftest(source, folder):
             raise WorkerError('no features')
     except Exception as error:  # noqa: BLE001 - reported to the file, the program has no console
         check, status = {'error': repr(error)}, 1
-    data = {'error': data['error'], 'worker': check} if isinstance(data, dict) else data + [{'worker': check}]
+    data = {**data, 'worker': check} if isinstance(data, dict) else data + [{'worker': check}]
     report.write_text(json.dumps(data, indent=2), encoding='utf-8')
     return status
 

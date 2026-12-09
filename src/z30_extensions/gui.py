@@ -726,7 +726,8 @@ def selftest(source, folder):
         if Path(result[1]['patch']).read_bytes() != Path(result[2]['patch']).read_bytes():
             raise ValueError('The card file built without a loader folder differs')
     except Exception as error:  # noqa: BLE001 - reported to the file, the exe has no console
-        result = {'error': repr(error)}
+        import traceback
+        result = {'error': repr(error), 'traceback': traceback.format_exc().splitlines()[-40:]}
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'selftest.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
     return 0 if isinstance(result, list) else 1
