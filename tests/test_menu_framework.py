@@ -87,14 +87,14 @@ class MenuFrameworkTests(unittest.TestCase):
                          ['status', 'photo', 'effects', 'focus', 'video', 'sound'])
         self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 985, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
-        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
+        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'plutst', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
                                                              'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'level', 'isodbl', 'sound', 'status']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):
                 self.assertEqual(step['opens'], following['page'])
         for index, page in menu['pages'].items():
-            self.assertLessEqual(page['count'], MAX_ROWS, index)
+            self.assertLessEqual(page['visible'], MAX_ROWS, index)
         root = menu['pages']['955']
         self.assertEqual(root['count'], 6)
         # Category rows run the label to the right edge; the status and sound rows keep a value column.

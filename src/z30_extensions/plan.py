@@ -116,6 +116,16 @@ class Plan:
             raise ValueError('Load-time functions exist only in SD card builds')
         self.init_functions.append(function)
 
+    def on_load_first(self, function):
+        """Like on_load, but run before every load-time function registered so far or later.
+
+        Every edit (the menu hooks included) is live from the moment the loader writes
+        them, while the load-time functions still run one after another for seconds (LUT
+        slot scan, mods). Work the UI task must never do itself goes here.
+        """
+        self.on_load(function)
+        self.init_functions.insert(0, self.init_functions.pop())
+
     def copy_table(self, address, size, patches=()):
         """Copy stock data into the tail with (offset, bytes, expected) patches applied."""
         data = bytearray(self.image.read(address, size))

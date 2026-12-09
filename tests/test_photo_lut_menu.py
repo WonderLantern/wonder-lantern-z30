@@ -1,4 +1,4 @@
-"""The extension menu's Photo LUT page as a choice list (photo/photo_lut_ui.py).
+"""The extension menu's Photo LUT page as a scrolling choice list (photo/photo_lut_ui.py).
 
 Unicorn, optional: the real page code, framework state block and settings file; the LUT core
 (card scan, next LUT, names, preview) and the stock menu services are modelled.
@@ -23,7 +23,7 @@ try:
 except ImportError:  # pragma: no cover
     UC_HOOK_CODE = None
 
-ON_CARD = (2, 5, 9, 10, 11, 12, 14)          # slots with a LUT file
+ON_CARD = (1, 2, 5, 7, 9, 10, 11, 12, 14, 16)   # slots with a LUT file: 11 rows with OFF
 NAMES = {slot: f'FILM {slot}' for slot in ON_CARD}
 PAGE_OBJECT = 0x50007000
 
@@ -70,64 +70,88 @@ class LutMenuTest(unittest.TestCase):
         hook(self.framework['text_ascii'], text_ascii)
         hook(self.framework['text'], lambda: (fx.texts.__setitem__(u.reg_read(UC_ARM_REG_R1), 'text'), fx.ret(0)))
         hook(0x1045F732, lambda: fx.ret(0))
+
+        def move(step):
+            # The stock list: the cursor moves one row and the window follows it (no wrap here).
+            page = u.reg_read(UC_ARM_REG_R0)
+            cursor, first = struct.unpack('<2H', u.mem_read(page + 22, 4))
+            total, shown = struct.unpack('<2H', u.mem_read(struct.unpack('<I', u.mem_read(page + 40, 4))[0] + 20, 4))
+            row = min(max(cursor + first + step, 0), total - 1)
+            first = min(max(first, row - shown + 1), row)
+            u.mem_write(page + 22, struct.pack('<2H', row - first, first))
+            fx.log.append(('move', step))
+            fx.ret(0)
+        hook(0x1045FA64, lambda: move(-1))
+        hook(0x1045FA70, lambda: move(1))
         hook(0x1045D54C, lambda: (fx.log.append(('focus', u.reg_read(UC_ARM_REG_R1))), fx.ret(0)))
+        hook(0x10453FAC, lambda: (fx.log.append('redraw'), fx.ret(0)))
         hook(self.framework['page_return'], lambda: (fx.log.append('return'), fx.ret(0)))
         return fx
 
+    def page(self, fx):
+        return fx.state + self.control['page_offset']
+
+    def window(self, fx):
+        cursor, first = struct.unpack('<2H', fx.u.mem_read(self.page(fx) + 22, 4))
+        return cursor, first
+
     def rows(self, fx):
-        return [(fx.texts[label], fx.texts[mark]) for label, mark in zip(pl.CHOICE_LABEL_SLOTS, pl.CHOICE_MARK_SLOTS)]
+        """The eight rows on screen: (label, mark) from the slots of rows first..first+7."""
+        first = self.window(fx)[1]
+        return [(fx.texts[pl.ROW_SLOTS[r][0]], fx.texts[pl.ROW_SLOTS[r][1]]) for r in range(first, first + 8)]
 
     def slot(self, fx):
         return fx.word(self.control['state_offset'])
 
     def act(self, fx, row):
-        fx.u.mem_write(PAGE_OBJECT + 22, struct.pack('<2H', row, 0))
+        first = min(self.window(fx)[1], row)
+        fx.u.mem_write(self.page(fx) + 22, struct.pack('<2H', row - first, first))
         fx.log = []
-        return fx.call(self.fn['plut_action'], (PAGE_OBJECT,))
+        return fx.call(self.fn['plut_action'], (self.page(fx),))
 
-    def down(self, fx):
-        """Down on the last row (Strength) shows the next page of LUTs (badbc8d)."""
-        fx.u.mem_write(PAGE_OBJECT + 22, struct.pack('<2H', pl.NEXT_ROW, 0))
-        fx.log = []
-        return fx.call(self.fn['plut_down'], (PAGE_OBJECT,))
+    def test_slots_on_screen_differ(self):
+        for first in range(len(pl.ROW_SLOTS) - 7):
+            shown = [slot for row in pl.ROW_SLOTS[first:first + 8] for slot in row]
+            self.assertEqual(len(set(shown)), 16)
+        self.assertNotIn(287, [slot for row in pl.ROW_SLOTS for slot in row])   # the i menu's LUT title
 
-    def test_list_and_pages(self):
+    def test_list_sized_to_the_card_and_scrolls(self):
         fx = self.fixture()
         fx.call(self.fn['plut_open'])
-        self.assertEqual(self.rows(fx), [('OFF', '*'), ('02 FILM 2', ''), ('05 FILM 5', ''), ('09 FILM 9', ''),
-                                         ('10 FILM 10', ''), ('11 FILM 11', ''), ('12 FILM 12', '')])
-        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '100% 1/2')     # Strength row: strength and page
-        self.down(fx)
-        self.assertEqual(self.rows(fx), [('14 FILM 14', '')] + [('', '')] * 6)
-        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '100% 2/2')
-        self.assertEqual(fx.log, [('focus', fx.log[-1][1])])           # row 0 of the new page
-        self.down(fx)                                   # wraps to the first page
-        self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], '100% 1/2')
-        # OK on the Strength row steps 100% -> 75% -> 50% -> 25% -> 100%.
-        for shown in ('75%', '50%', '25%', '100%'):
-            self.act(fx, pl.NEXT_ROW)
-            self.assertEqual(fx.texts[pl.NEXT_VALUE_SLOT], f'{shown} 1/2')
+        page, header = self.page(fx), fx.state + self.control['state_offset'] + pl.HEADER
+        self.assertEqual(struct.unpack('<I', fx.u.mem_read(page + 40, 4))[0], header)
+        self.assertEqual(struct.unpack('<2H', fx.u.mem_read(header + 20, 4)), (11, 8))   # 11 rows, 8 a screen
+        self.assertEqual(self.window(fx), (0, 0))
+        self.assertEqual(self.rows(fx), [('OFF', '*'), ('01 FILM 1', ''), ('02 FILM 2', ''), ('05 FILM 5', ''),
+                                         ('07 FILM 7', ''), ('09 FILM 9', ''), ('10 FILM 10', ''), ('11 FILM 11', '')])
+        for _ in range(8):                               # down past the last row on screen
+            fx.call(self.fn['plut_down'], (page,))
+        self.assertEqual(self.window(fx), (7, 1))
+        self.assertEqual(self.rows(fx)[-1], ('12 FILM 12', ''))
+        self.assertEqual(self.rows(fx)[0], ('01 FILM 1', ''))
+        for _ in range(9):
+            fx.call(self.fn['plut_up'], (page,))
+        self.assertEqual(self.window(fx), (0, 0))
+        self.assertEqual(self.rows(fx)[0], ('OFF', '*'))
 
     def test_choose_and_reopen(self):
         files = {}
         fx = self.fixture(files)
         fx.call(self.fn['plut_open'])
-        self.down(fx)
-        self.act(fx, 0)                                 # 14 FILM 14
-        self.assertEqual((self.slot(fx), fx.log), (14, [('preview', 14), 'return']))
+        self.act(fx, 10)                                # 16 FILM 16
+        self.assertEqual((self.slot(fx), fx.log), (16, [('preview', 16), 'return']))
         self.assertTrue(files)
-        self.act(fx, 3)                                 # an empty row: nothing chosen
-        self.assertEqual(self.slot(fx), 14)
-        # Reopened: the page holding LUT 14, its row focused and marked.
+        self.act(fx, 11)                                # past the list: nothing chosen
+        self.assertEqual(self.slot(fx), 16)
+        # Reopened: on the 8-row screen holding LUT 16 (first=8, cursor=2), focused and marked.
         fx.log = []
         fx.call(self.fn['plut_open'])
-        self.assertEqual(self.rows(fx)[0], ('14 FILM 14', '*'))
-        ids = [fx.log[-1][1]]
-        # Back to OFF.
-        self.down(fx)
-        self.act(fx, 0)
+        self.assertEqual(self.window(fx), (2, 8))
+        self.assertEqual(self.rows(fx)[:3], [('12 FILM 12', ''), ('14 FILM 14', ''), ('16 FILM 16', '*')])
+        self.assertEqual(self.rows(fx)[3:], [('', '')] * 5)
+        self.assertEqual(fx.log[-1][0], 'focus')
+        self.act(fx, 0)                                 # back to OFF
         self.assertEqual((self.slot(fx), fx.log), (0, [('preview', 0), 'return']))
-        self.assertTrue(ids[0])
 
 
 if __name__ == '__main__':

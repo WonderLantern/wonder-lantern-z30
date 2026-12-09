@@ -69,7 +69,7 @@ def header(magic=MIPU_MAGIC, title='', yf4_magic=YF4_MAGIC, tag=1):
 
 @unittest.skipUnless(Uc, 'needs unicorn')
 class BootPreviewTest(unittest.TestCase):
-    def make_vm(self, state_ok, slot, files, short=False, pc_val=1):
+    def make_vm(self, state_ok, slot, files, short=False, pc_val=1, scan=False):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x10000000, 0x01000000)
         uc.mem_map(0x20000000, 0x40000)
@@ -80,7 +80,8 @@ class BootPreviewTest(unittest.TestCase):
             ENSURE, PLUT_GET, is_card=True, stock_snap=STOCK_SNAP,
         )
         boot = assemble(
-            pl._boot_preview_asm(ENSURE, PLUT_GET, CORE + pl.ENTRY_OPEN, HDR_BUF, MIPU, STOCK_SNAP),
+            pl._boot_preview_asm(ENSURE, PLUT_GET, CORE + pl.ENTRY_OPEN, HDR_BUF, MIPU, STOCK_SNAP,
+                                 scan_fn=CORE + pl.ENTRY_SCAN if scan else None),
             BOOT, pl.BOOT_BYTES,
         )
         uc.mem_write(CORE, core)
@@ -130,6 +131,12 @@ class BootPreviewTest(unittest.TestCase):
             elif address == pl.PROP_SET:
                 calls.append(('set', r[0], r[1]))
                 ret(0)
+            elif address == pl.LV_REFRESH:
+                calls.append(('lv_refresh', r[0], r[1]))
+                ret(1)
+            elif address == pl.LV_COMMIT:
+                calls.append(('lv_commit', r[0]))
+                ret(0)
         uc.hook_add(UC_HOOK_CODE, hook)
         return uc, calls
 
@@ -168,13 +175,37 @@ class BootPreviewTest(unittest.TestCase):
             ('set', pl.PICTURE_CONTROL_KEY, 3),
         ])
 
+    def test_boot_fills_the_slot_cache_so_ui_lookups_never_open_files(self):
+        # Card builds scan the 16 slot headers at load (loader task); afterwards the slot
+        # names, stepping and a UI preview read only the RAM cache (no FS_OPEN on the UI task).
+        files = {'A:\\Z30\\LUT\\LUT03.YF4': header(title='Cine 03', tag=3),
+                 'A:\\Z30\\LUT\\LUT09.YF4': header(title='Cine 09', tag=9)}
+        uc, calls = self.make_vm(True, 3, files, scan=True)
+        self.assertEqual(self.call(uc, BOOT), 1)
+        self.assertEqual(struct.unpack('<I', uc.mem_read(CACHE, 4))[0] & 0xFF01, 0x0201)
+        calls.clear()
+        ptr = self.call(uc, CORE + pl.ENTRY_NAME, 9)
+        self.assertEqual(bytes(uc.mem_read(ptr, 8)).split(b'\0')[0], b'Cine 09')
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_NEXT, 3, 1), 9)
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 9, 1), 1)
+        # No card access on the UI task (the Picture Control nudge is expected in live view).
+        self.assertEqual([c for c in calls if c[0] == 'open'], [])
+
+    def test_ui_preview_never_scans_an_unscanned_cache(self):
+        uc, calls = self.make_vm(True, 0, {'A:\\Z30\\LUT\\LUT02.YF4': header(tag=2)})
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 2, 1), 0)
+        ptr = self.call(uc, CORE + pl.ENTRY_NAME, 2)
+        self.assertEqual(bytes(uc.mem_read(ptr, 8)).split(b'\0')[0], b'(Empty)')
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_NEXT, 0, 1), 1)
+        self.assertEqual([c for c in calls if c[0] == 'open'], [])
+
     def test_custom_names_step_skip_empty_and_instant_off_clear(self):
         files = {
-            'A:\\Z30\\LUT\\LUT01.YF4': header(title='Kodak Portra 400 Warm Vintage', tag=1),
+            'A:\\Z30\\LUT\\LUT01.YF4': header(title='Kodak Portra 400 Warm Vintage  ', tag=1),
             'A:\\Z30\\LUT\\LUT05.YF4': header(title='', tag=5),
             'A:\\Z30\\LUT\\LUT14.YF4': header(title='Fuji Classic Chrome', tag=14),
         }
-        uc, calls = self.make_vm(True, 1, files)
+        uc, calls = self.make_vm(True, 1, files, scan=True)
         self.assertEqual(self.call(uc, BOOT), 1)
         # Read custom names via plut_slot_name (entry +20).
         def name_of(s):
@@ -194,7 +225,7 @@ class BootPreviewTest(unittest.TestCase):
         self.assertEqual(self.call(uc, CORE + pl.ENTRY_NEXT, 14, -1), 5)
         # Switching to OFF clears MP01 magic and nudges Picture Control (0x0526) with 40ms gap when snap not yet filled.
         calls.clear()
-        self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 0), 1)
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 0, 0), 1)
         self.assertEqual(bytes(uc.mem_read(MIPU, 4)), b'\0\0\0\0')
         self.assertEqual(calls, [
             ('get', pl.PICTURE_CONTROL_KEY),
@@ -202,6 +233,27 @@ class BootPreviewTest(unittest.TestCase):
             ('sleep', 20),
             ('set', pl.PICTURE_CONTROL_KEY, 1),
         ])
+        # UI callers (flags bit 0: LUT page, i menu, Fn+dial) in live view: the generation moves
+        # in both instance blocks and the stock Picture Control nudge runs at once (tables only
+        # take through the live view's own reconfigure); never LV_REFRESH / LV_COMMIT or the card.
+        # In standby (VG_UI_PHASE 0) only the generation moves.
+        def gens():
+            return [struct.unpack('<I', uc.mem_read(STOCK_SNAP + k * pl.STOCK_SNAP_BYTES + pl.SNAP_GEN, 4))[0]
+                    for k in range(pl.SNAP_INSTANCES)]
+
+        nudge = [('get', pl.PICTURE_CONTROL_KEY), ('set', pl.PICTURE_CONTROL_KEY, 2),
+                 ('sleep', 20), ('set', pl.PICTURE_CONTROL_KEY, 1)]
+        for view, phase in ((0, 1), (3, 1), (3, 2), (3, 0)):
+            for slot in (0, 1, 0):
+                calls.clear()
+                uc.mem_write(pl.VG_VIEW_KIND, bytes([view]))
+                uc.mem_write(pl.VG_UI_PHASE, bytes([phase]))
+                before = gens()
+                self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, slot, 1), 1)
+                self.assertEqual(gens(), [before[0] + 1] * pl.SNAP_INSTANCES, (view, phase, slot))
+                self.assertEqual(calls, nudge if phase else [], (view, phase, slot))
+        uc.mem_write(pl.VG_VIEW_KIND, bytes([0]))
+        uc.mem_write(pl.VG_UI_PHASE, bytes([1]))
         # Inside i-menu (VG_VIEW_KIND == 3) or standby (VG_UI_PHASE == 0): plut_apply_preview
         # bumps SNAP_GEN without calling PROP_SET(0x0526) or RTOS_SLEEP (prevents UI deadlock).
         for view, phase in ((3, 1), (0, 0)):
@@ -209,7 +261,7 @@ class BootPreviewTest(unittest.TestCase):
             uc.mem_write(pl.VG_VIEW_KIND, bytes([view]))
             uc.mem_write(pl.VG_UI_PHASE, bytes([phase]))
             gen_before = struct.unpack('<I', uc.mem_read(STOCK_SNAP + pl.SNAP_GEN, 4))[0]
-            self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 1), 1)
+            self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 1, 0), 1)
             gen_after = struct.unpack('<I', uc.mem_read(STOCK_SNAP + pl.SNAP_GEN, 4))[0]
             self.assertEqual(gen_after, gen_before + 1)
             self.assertEqual(calls, [], (view, phase))
@@ -230,7 +282,154 @@ class BootPreviewTest(unittest.TestCase):
             self.assertEqual(self.call(uc, BOOT), 1)
             self.assertEqual(bytes(uc.mem_read(MIPU, MIPU_BLOCK_BYTES)), empty, (state_ok, slot, short))
 
+    def test_cmat_snapshot_covers_settings_refresh_and_off(self):
+        # Exact 100 % compose: the live-view preview mix is checked on its own.
+        self.addCleanup(setattr, pl, 'PREVIEW_MIX_QUARTERS', pl.PREVIEW_MIX_QUARTERS)
+        pl.PREVIEW_MIX_QUARTERS = 4
+        # The i-menu switch runs the live view's settings refresh, whose frames pass no CMAT
+        # (param+0x54 = 0). The overlay must compose the new LUT onto the snapshotted stock
+        # CMAT, and OFF must write the stock CMAT back (it used to keep the old LUT's matrix).
+        from z30_extensions.host import photo_lut as hl
+        hook, get_fn, param, handle = 0x20018000, 0x20017F00, 0x20040000, 0x20050000
+        uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        uc.mem_map(0x100C0000, 0x00070000)
+        uc.mem_map(0x20000000, 0x00080000)
+        uc.mem_write(hook, assemble(pl._mipu_hook_asm(get_fn, 0, MIPU, STOCK_SNAP), hook, pl.MIPU_HOOK_BYTES))
+        uc.mem_write(pl.MIPU_APPLY_RESUME, assemble('movs r0,#0;pop.w {r4-r8,pc};', pl.MIPU_APPLY_RESUME, 16))
+        uc.mem_write(get_fn, assemble(f'movw r0,#{STATE & 0xffff};movt r0,#{STATE >> 16};bx lr;', get_fn, 16))
+        for stub in (pl.MIPU_WRITE_CMAT, pl.MIPU_WRITE_TONE, pl.MIPU_WRITE_Y2C, pl.MIPU_WRITE_HSL):
+            uc.mem_write(stub, assemble('movs r0,#0;bx lr;', stub, 8))
+        cmat_writes = []
+        uc.hook_add(UC_HOOK_CODE, lambda u, a, sz, _: cmat_writes.append(
+            struct.unpack('<10h', bytes(u.mem_read(u.reg_read(UC_ARM_REG_R1), 20)))),
+            begin=pl.MIPU_WRITE_CMAT, end=pl.MIPU_WRITE_CMAT)
+        stock = (1300, -200, -76, -150, 1250, -76, -20, -300, 1344, 77)
+        uc.mem_write(param + 0x100, struct.pack('<10h', *stock))
+
+        def mp01(cmat):
+            return hl.pack_mipu_block(dict(flags=hl.MIPU_FLAG_VALID, cmat=cmat,
+                                           tone_r=[i * 256 for i in range(17)], tone_g=[i * 256 for i in range(17)],
+                                           tone_b=[i * 256 for i in range(17)], y2c=[1024] * 5))
+
+        def compose(ours):
+            out = []
+            for r in range(3):
+                for col in range(3):
+                    v = sum(ours[r * 3 + k] * stock[k * 3 + col] for k in range(3))
+                    out.append(max(-4096, min(4095, (v + 512) >> 10)))
+            return tuple(out) + (stock[9],)
+
+        def frame(slot, gen, with_cmat, cmat=None, inst=0, stock_at=0x100, entry=hook):
+            if cmat is not None:
+                uc.mem_write(MIPU, mp01(cmat) + bytes(hl.HSL_BLOCK_BYTES))
+            uc.mem_write(STATE, struct.pack('<I', slot))
+            for k in range(pl.SNAP_INSTANCES):
+                uc.mem_write(STOCK_SNAP + k * pl.STOCK_SNAP_BYTES + pl.SNAP_GEN, struct.pack('<I', gen))
+            uc.mem_write(param + 0x54, struct.pack('<I', param + stock_at if with_cmat else 0))
+            uc.mem_write(handle + 4, struct.pack('<I', inst))
+            cmat_writes.clear()
+            uc.reg_write(UC_ARM_REG_SP, STACK)
+            uc.reg_write(UC_ARM_REG_R0, handle)
+            uc.reg_write(UC_ARM_REG_R1, param)
+            lr = pl.MIPU_LV_RETURN_SITES[3]
+            uc.reg_write(UC_ARM_REG_LR, lr)
+            uc.emu_start(entry | 1, lr & ~1)
+            return list(cmat_writes)
+
+        lut_a = [1200, -100, -76, 0, 1024, 0, 0, 0, 1024]
+        lut_b = [900, 100, 24, 50, 950, 24, 0, 60, 964]
+        self.assertEqual(frame(1, 1, True, lut_a), [compose(lut_a)])
+        self.assertEqual(struct.unpack('<10h', bytes(uc.mem_read(STOCK_SNAP + pl.SNAP_CMAT, 20))), stock)
+        # LUT switch on a settings-refresh frame (no CMAT): the new LUT on the stock snapshot.
+        self.assertEqual(frame(2, 2, False, lut_b), [compose(lut_b)])
+        # OFF on such a frame: the stock CMAT back, not the last composed one.
+        self.assertEqual(frame(0, 3, False), [stock])
+
+        # Preview mix 50 % (the shipped PREVIEW_MIX_QUARTERS = 2): half the LUT over the stock.
+        pl.PREVIEW_MIX_QUARTERS = 2
+        half_hook = 0x2001C000
+        uc.mem_write(half_hook, assemble(pl._mipu_hook_asm(get_fn, 0, MIPU, STOCK_SNAP), half_hook, pl.MIPU_HOOK_BYTES))
+        pl.PREVIEW_MIX_QUARTERS = 4
+        half = tuple(max(-4096, min(4095, (f * 2 + s0 * 2 + 2) >> 2)) for f, s0 in zip(compose(lut_a)[:9], stock[:9]))
+        self.assertEqual(frame(1, 10, True, lut_a, entry=half_hook), [half + (stock[9],)])
+        # Instance 1 keeps its own stock tables and applied generation (Wonder Lantern Z5):
+        # instance 0 applying a generation must not stop instance 1 from composing it, and
+        # instance 0's stock CMAT must never be composed onto instance 1.
+        stock1 = (1100, -60, -16, -90, 1150, -36, -10, -120, 1154, 55)
+        uc.mem_write(param + 0x200, struct.pack('<10h', *stock1))
+        frame(1, 4, True, lut_a, inst=1, stock_at=0x200)
+        self.assertEqual(struct.unpack('<10h', bytes(uc.mem_read(
+            STOCK_SNAP + pl.STOCK_SNAP_BYTES + pl.SNAP_CMAT, 20))), stock1)
+        self.assertEqual(struct.unpack('<10h', bytes(uc.mem_read(STOCK_SNAP + pl.SNAP_CMAT, 20))), stock)
+        self.assertEqual(frame(2, 5, False, lut_b, inst=0), [compose(lut_b)])   # instance 0 applies gen 5
+        stock_saved = stock
+        stock = stock1
+        self.assertEqual(frame(2, 5, False, inst=1), [compose(lut_b)])          # instance 1 still does
+        stock = stock_saved
+
+    def test_new_generation_hands_the_stock_the_snapshot_tables(self):
+        # Tables written only after the stock apply do not take on the camera: on a LUT switch
+        # the hook passes the snapshot TONE / Y2C / HSL to the stock apply (as a Picture Control
+        # change does), HSL as a 22-entry array (the stock walks 22 slots), then clears them.
+        hook, get_fn, param, handle, seen = 0x20018000, 0x20017F00, 0x20040000, 0x20050000, 0x20060000
+        uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        uc.mem_map(0x100C0000, 0x00070000)
+        uc.mem_map(0x20000000, 0x00080000)
+        uc.mem_write(hook, assemble(pl._mipu_hook_asm(get_fn, 0, MIPU, STOCK_SNAP), hook, pl.MIPU_HOOK_BYTES))
+        # Stock apply stub (r5 = param): record the three table pointers and the HSL array.
+        stub = (f'movw r3,#{seen & 0xffff};movt r3,#{seen >> 16};'
+                'ldr r0,[r5,#0x5c];str r0,[r3,#0];ldr r0,[r5,#0x78];str r0,[r3,#4];'
+                'ldr r0,[r5,#0x68];str r0,[r3,#8];cbz r0,st_end;movs r1,#0;add r2,r3,#16;'
+                'st_cp:ldr r12,[r0,r1,lsl #2];str r12,[r2,r1,lsl #2];adds r1,#1;cmp r1,#22;blo st_cp;'
+                'st_end:movs r0,#0;pop.w {r4-r8,pc};')
+        uc.mem_write(pl.MIPU_APPLY_RESUME, assemble(stub, pl.MIPU_APPLY_RESUME, 128))
+        uc.mem_write(get_fn, assemble(f'movw r0,#{STATE & 0xffff};movt r0,#{STATE >> 16};bx lr;', get_fn, 16))
+        for w in (pl.MIPU_WRITE_CMAT, pl.MIPU_WRITE_TONE, pl.MIPU_WRITE_Y2C, pl.MIPU_WRITE_HSL):
+            uc.mem_write(w, assemble('movs r0,#0;bx lr;', w, 8))
+        snap = STOCK_SNAP
+        tone_ptrs = [snap + pl.SNAP_TONE_DATA + i * 412 for i in range(6)]
+        hsl_ptrs = [snap + pl.SNAP_HSL_DATA + i * 64 for i in range(12)]
+        uc.mem_write(snap + pl.SNAP_TONE_PTRS, struct.pack('<6I', *tone_ptrs))
+        uc.mem_write(snap + pl.SNAP_Y2C_PTRS, struct.pack('<4I', 0, 0, 0x20070000, 0x20070400))
+        uc.mem_write(snap + pl.SNAP_HSL_PTRS, struct.pack('<12I', *hsl_ptrs))
+        for i in range(6):
+            uc.mem_write(tone_ptrs[i] + 408, struct.pack('<H', 4095))
+        uc.mem_write(snap + pl.SNAP_HSL_DATA + 12 * 64, b'\xAB' * 64)   # what follows the 12 pointers
+        uc.mem_write(STATE, struct.pack('<I', 0))                         # LUT OFF: restore path
+
+        def frame(applied, gen):
+            uc.mem_write(snap + pl.SNAP_FLAGS, struct.pack('<3I', 7, applied, gen))
+            uc.mem_write(seen, bytes(128))
+            for off in (0x54, 0x5c, 0x68, 0x78):
+                uc.mem_write(param + off, bytes(4))
+            uc.mem_write(handle + 4, struct.pack('<I', 0))
+            uc.reg_write(UC_ARM_REG_SP, STACK)
+            uc.reg_write(UC_ARM_REG_R0, handle)
+            uc.reg_write(UC_ARM_REG_R1, param)
+            lr = pl.MIPU_LV_RETURN_SITES[3]
+            uc.reg_write(UC_ARM_REG_LR, lr)
+            uc.emu_start(hook | 1, lr & ~1)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_SP), STACK)
+            got = struct.unpack('<3I', bytes(uc.mem_read(seen, 12)))
+            hsl = struct.unpack('<22I', bytes(uc.mem_read(seen + 16, 88)))
+            left = [struct.unpack('<I', bytes(uc.mem_read(param + off, 4)))[0] for off in (0x5c, 0x68, 0x78)]
+            return got, hsl, left
+
+        got, hsl, left = frame(1, 2)
+        self.assertEqual(got[0], snap + pl.SNAP_TONE_PTRS)
+        self.assertEqual(got[1], snap + pl.SNAP_Y2C_PTRS)
+        self.assertNotEqual(got[2], 0)
+        self.assertEqual(list(hsl), hsl_ptrs + [0] * 10)
+        self.assertEqual(left, [0, 0, 0])
+        # Same generation: nothing is handed over.
+        got, hsl, left = frame(2, 2)
+        self.assertEqual(got, (0, 0, 0))
+        self.assertEqual(left, [0, 0, 0])
+
     def test_mipu_overlay_14bit_y2c_and_hs01_compose_restore(self):
+        # Exact 100 % compose: the live-view preview mix is checked on its own.
+        self.addCleanup(setattr, pl, 'PREVIEW_MIX_QUARTERS', pl.PREVIEW_MIX_QUARTERS)
+        pl.PREVIEW_MIX_QUARTERS = 4
         from z30_extensions.host import photo_lut as hl
         mipu_hook_addr = 0x20018000
         get_fn = 0x20017F00
@@ -305,8 +504,12 @@ class BootPreviewTest(unittest.TestCase):
 
         # 1. Verify 14-bit Y2C_GAIN is NOT clamped to 4095!
         self.assertIn((0, 1), y2c_writes)
-        self.assertEqual(y2c_writes[(0, 1)][0], 6075)    # 1.0x * 6075 = 6075
-        self.assertEqual(y2c_writes[(0, 1)][128], 9113)  # 1.5x * 6075 = 9112.5 -> 9113
+        # Our gain is trimmed first (PREVIEW_CHROMA_TRIM_Q10), then multiplies the stock table.
+        from z30_extensions.features.photo.photo_lut import PREVIEW_CHROMA_TRIM_Q10 as trim
+        for i, ours in ((0, 1024), (128, 1536)):
+            g = (ours * trim + 512) >> 10
+            self.assertEqual(y2c_writes[(0, 1)][i], (g * 6075 + 512) >> 10)
+        self.assertGreater(y2c_writes[(0, 1)][128], 4095)  # 14-bit, not clamped to 12 bits
 
         # 2. Verify HS01 32-sector 3x3 YCbCr compose for both banks (slots 0..11)
         exp_a = (320 * 252 + 32 * (-22) + 128) >> 8   # 312

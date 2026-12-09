@@ -133,6 +133,7 @@ class Harness:
         u.mem_write(photo_lut.LCD_ALPHA_ADDR, struct.pack('<I', 0xED1CFC00))
         u.mem_write(photo_lut.LCD_COLOR_STRIDE, struct.pack('<I', 0x5A0))
         u.mem_write(photo_lut.LCD_ALPHA_STRIDE, struct.pack('<I', 0x2D0))
+        u.mem_write(photo_lut.VG_UI_PHASE, b'')   # live view: plut_draw_popup paints only then
 
         self.par_attr = UNCACHED
         self.par_override = {}
@@ -504,6 +505,14 @@ def main():
     h.run_encode(fw, fh, fw, fw, 1, photo_lut.KIND_JPEG, photo_lut.SITE_MAIN, yb, ub)
     shown, stamp = struct.unpack('<2I', h.u.mem_read(pstate, 8))
     assert shown == 1 and h.popup_alpha(), 'dialog not left up after the main image'
+    assert struct.unpack('<I', h.u.mem_read(pstate + 12, 4))[0] == 0, 'work flag left set'
+    # While the work flag is set (a shot in progress) the tick keeps the dialog well past the
+    # hold time, up to POPUP_WORK_TIMEOUT_MS since the last repaint.
+    h.u.mem_write(pstate + 12, struct.pack('<I', 1))
+    h.u.mem_write(photo_lut.MS_CLOCK, struct.pack('<I', stamp + photo_lut.POPUP_WORK_TIMEOUT_MS - 1))
+    h.call(tick)
+    assert h.popup_alpha(), 'dialog erased while LUT work is under way'
+    h.u.mem_write(pstate + 12, struct.pack('<I', 0))
     h.u.mem_write(photo_lut.MS_CLOCK, struct.pack('<I', stamp + photo_lut.POPUP_HOLD_MS - 1))
     h.call(tick)
     assert h.popup_alpha(), 'dialog erased before the hold time'

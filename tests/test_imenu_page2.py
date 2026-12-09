@@ -545,6 +545,28 @@ class PageTest(unittest.TestCase):
             self.assertEqual(fx.call(ip.OK[0]), 0 if strip else 0x77, (page, substate, cell))
             self.assertEqual(fx.log, [('strip', 2)] if strip else [('stock', cell)], (page, substate, cell))
 
+    def test_lut_title_is_the_lut_name_slot(self):
+        # The LUT cell's title entry points at the dynamic name slot (287), and every grid build
+        # writes the current LUT there, so stock title redraws (grid focus and the dial strip)
+        # show the LUT name, not the item name.
+        fx = self.fixture({}, {})
+        u = fx.u
+        writes = []
+        text_ascii = int(self.report['features']['menu_framework']['functions']['text_ascii'], 16) & ~1
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (
+            writes.append((bytes(u.mem_read(u.reg_read(UC_ARM_REG_R0), 16)).split(b'\0')[0], u.reg_read(UC_ARM_REG_R1))),
+            fx.ret(0)), begin=text_ascii, end=text_ascii)
+        codes = list(PAGE2_DEFAULTS)
+        codes[0] = 0x52
+        self.build_grid(fx, 1, codes)
+        lent = self.lent(fx)
+        self.assertIn('plut', lent)
+        self.assertEqual(struct.unpack('<3I', u.mem_read(lent['plut'][5], 12))[2], ip.PLUT_TITLE_SLOT)
+        self.assertIn((b'LUT: OFF', ip.PLUT_TITLE_SLOT), writes)
+        writes.clear()
+        self.build_grid(fx, 1, PAGE2_DEFAULTS)                               # LUT not on the grid
+        self.assertEqual(writes, [])
+
     def test_lend_follows_the_page(self):
         properties = {}
         fx = self.fixture({}, properties)

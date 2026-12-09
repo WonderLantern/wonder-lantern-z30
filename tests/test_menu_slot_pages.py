@@ -148,7 +148,7 @@ class PageTextTests(unittest.TestCase):
             written = self.run_logged(fx, address)
             fresh[page] = {slot: fx.slots[slot] for slot in written & POOLED}
             self.assertTrue(fresh[page], page)
-        self.assertEqual(set(fresh), {'aftrk', 'level', 'isodbl', 'soft', 'flock', 'skin', 'status'})
+        self.assertEqual(set(fresh), {'aftrk', 'cdisp', 'isodbl', 'soft', 'flock', 'skin', 'status', 'plut', 'plutst'})
         fx = self.fixture()
         order = list(self.pages)
         for page in order + order[::-1]:

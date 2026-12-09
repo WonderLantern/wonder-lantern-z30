@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
-"""Pre-rendered 1:1 Nikon-style modal dialog sprite (384x88, 16-color indexed).
+"""1:1 stock-style "Applying LUT..." dialog sprite (384x88, 16-color indexed).
 
-Displays a centered dark translucent Nikon dialog with crisp double border,
-amber hourglass icon, and anti-aliased Chinese/English "正在应用 LUT..." text.
+render(image) draws it at build time like the camera's own message boxes: a square black
+box with a thin grey frame, a white hourglass and white text in the camera's own UI font
+(photo/font_raster.py), anti-aliased over 13 white levels. English only, so one sprite
+serves every menu language. The pre-rendered sprite below (a PC font) stays as the
+fallback when the firmware image is not at hand.
 """
 import base64
 import struct
@@ -38,11 +41,116 @@ _DATA_B64 = (
 )
 
 
-def palette_bytes():
-    return struct.pack(f"<{len(PALETTE)}I", *PALETTE)
+TEXT = 'Applying LUT...'
+TEXT_PX = 30                 # em height in pixels (stock dialog body text size)
+BOX_ALPHA = 0xE0
+FRAME_Y = 0xA0               # light grey frame, like the stock back button outline
+AA_LEVELS = 13               # palette 3..15: white over the box, coverage 1/13..13/13
+WHITE_Y = 0xEB
+BLACK_Y = 0x10
+
+
+def _ycc(y, alpha):
+    return y | (0x80 << 8) | (0x80 << 16) | (alpha << 24)
+
+
+def stock_palette():
+    pal = [0, _ycc(BLACK_Y, BOX_ALPHA), _ycc(FRAME_Y, 0xFF)]
+    for k in range(1, AA_LEVELS + 1):
+        t = k / AA_LEVELS
+        pal.append(_ycc(round(BLACK_Y + t * (WHITE_Y - BLACK_Y)), round(BOX_ALPHA + t * (0xFF - BOX_ALPHA))))
+    return tuple(pal)
+
+
+def _hourglass(x0, y0):
+    """Outline hourglass (glass with a hole) and the sand heap, as polygons in pixels."""
+    w, h, cap = 22, 32, 3
+    cx = x0 + w / 2
+    top, bot = y0 + cap, y0 + h - cap
+    mid = y0 + h / 2
+    neck, t = 2.0, 2.2
+    outer = [(x0 + 1, top), (x0 + w - 1, top), (cx + neck + t / 2, mid), (x0 + w - 1, bot),
+             (x0 + 1, bot), (cx - neck - t / 2, mid)]
+    inner = [(x0 + 1 + t, top), (cx - neck + 0.3, mid), (x0 + 1 + t, bot), (x0 + w - 1 - t, bot),
+             (cx + neck - 0.3, mid), (x0 + w - 1 - t, top)]
+    caps = [[(x0 - 1, y0), (x0 + w + 1, y0), (x0 + w + 1, top), (x0 - 1, top)],
+            [(x0 - 1, bot), (x0 + w + 1, bot), (x0 + w + 1, y0 + h), (x0 - 1, y0 + h)]]
+    sand = [(cx, bot - 7), (x0 + w - 3.5, bot), (x0 + 3.5, bot)]
+    trickle = [(cx - 0.8, mid), (cx + 0.8, mid), (cx + 0.8, bot - 6), (cx - 0.8, bot - 6)]
+    return [outer, inner] + caps + [sand, trickle]
+
+
+def render(image):
+    """(sprite bytes, palette tuple) for the dialog drawn with the camera's font from IMAGE."""
+    from ...platform.fonts import HANS_FONT
+    from . import font_raster as art
+    S = art.SAMPLES
+    scale = TEXT_PX / art.EM_SIZE
+    # The stock CJK font's Latin is fixed-width; space letters by their ink (proportional,
+    # like the stock English UI): ink width + SIDE on both sides, a space is SPACE em.
+    side, space = 0.06 * art.EM_SIZE, 0.28 * art.EM_SIZE
+    glyphs, pen = [], 0.0
+    for ch in TEXT:
+        glyph, advance = art._glyph(image, HANS_FONT, ch)
+        xs = [x for contour in glyph.contours for x, _y, _on in contour]
+        if not xs:
+            pen += space * scale
+            continue
+        lo, hi = min(xs), max(xs)
+        glyphs.append((pen + (side - lo) * scale, glyph))
+        pen += (hi - lo + 2 * side) * scale
+    text_w = pen
+    icon_w, gap = 22, 14
+    left = (WIDTH - (icon_w + gap + text_w)) / 2
+    text_x = left + icon_w + gap
+    # Centre the cap height (~0.72 em) vertically in the box.
+    baseline = HEIGHT / 2 + 0.36 * TEXT_PX
+    polys = []
+    for gx, glyph in glyphs:
+        for contour in glyph.contours:
+            pts = art._flatten(contour)
+            if pts:
+                polys.append([((text_x + gx + x * scale) * S, (baseline - y * scale) * S) for x, y in pts])
+    for poly in _hourglass(round(left), round(HEIGHT / 2 - 16)):
+        polys.append([(x * S, y * S) for x, y in poly])
+    cover = art._fill(art._edges(polys), WIDTH, HEIGHT)
+    full = S * S
+    idx = bytearray(WIDTH * HEIGHT)
+    for y in range(HEIGHT):
+        for x in range(WIDTH):
+            # Square box with a 2 px frame and its outermost corner pixels cut (stock look).
+            edge = min(x, y, WIDTH - 1 - x, HEIGHT - 1 - y)
+            corner = (x in (0, WIDTH - 1)) and (y in (0, HEIGHT - 1))
+            if corner:
+                v = 0
+            elif edge < 2:
+                v = 2
+            else:
+                level = round(min(cover[y * WIDTH + x], full) * AA_LEVELS / full)
+                v = 2 + level if level else 1
+            idx[y * WIDTH + x] = v
+    out = bytearray(WIDTH * HEIGHT // 2)
+    for i in range(0, WIDTH * HEIGHT, 2):
+        out[i // 2] = idx[i] | (idx[i + 1] << 4)
+    return bytes(out), stock_palette()
+
+
+def palette_bytes(palette=PALETTE):
+    return struct.pack(f"<{len(palette)}I", *palette)
 
 
 def sprite_bytes():
     raw = zlib.decompress(base64.b64decode(_DATA_B64))
     assert len(raw) == (WIDTH * HEIGHT) // 2
     return raw
+
+
+def sprite_and_palette(image=None):
+    """Build-time sprite and palette bytes: the camera-font dialog, else the stored sprite."""
+    if image is not None:
+        try:
+            sprite, palette = render(image)
+            return sprite, palette_bytes(palette)
+        except (ValueError, KeyError, AttributeError):
+            pass
+    return sprite_bytes(), palette_bytes()

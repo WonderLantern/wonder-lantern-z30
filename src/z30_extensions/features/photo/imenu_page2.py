@@ -175,9 +175,15 @@ BORROWS = dict(
 # Native State-2 horizontal dial-strip dispatcher (single hook at 0x103DFD5E, works with any dynamic carrier!).
 STRIP_DISPATCH = (0x103DFD5E, bytes.fromhex('4bf0e4fb4bf07cfc0446'))  # bl 0x1042b52a; bl 0x1042b65e; mov r4,r0
 STRIP_DISPATCH_DONE = 0x103DFDC0
+# Stock State-2 highlight-change title updater (0x103DF0A0): runs on every D-pad / touch / dial move
+# with r7 = highlighted bottom-row index, r6 = top-row index, r4 = stock item kind.
+STRIP_MOVE = (0x103DF0CA, bytes.fromhex('202c38d006dc092c35d0'))       # cmp r4,#0x20; beq +0x70; bgt +0xc; cmp r4,#9; beq +0x6a
+STRIP_MOVE_DONE = 0x103DF1F0                  # restore display 0 if mode==1 and return from 0x103DF0A0
+# State-2 exit (0x103DFE0E): runs on OK / cancel / half-press when leaving the dial strip.
+STRIP_EXIT = (0x103DFE0E, bytes.fromhex('70b500212c206ef03afc'))       # push {r4-r6,lr}; movs r1,#0; movs r0,#0x2c; bl 0x1044e68c
 STRIP_ENTER = 0x103DD60A                      # (2) enter State 2 dial strip
 STRIP_OBJ = 0xC201A288
-STRIP_TOP = 0xC2019A5C                        # 20-byte per-bottom-item top-row descriptor array (up to 30 entries)
+STRIP_TOP = 0xC2019A5C                        # 20-byte per-bottom-item top-row descriptor array (up to 37 entries)
 STRIP_BIND = 0x1042E196
 STRIP_CUR_IDX = 0x1042E1C6
 STRIP_SET_TYPE = 0x103DFEAC                   # (4) single-row, (3) double-row
@@ -188,6 +194,14 @@ STRIP_SET_ITEMS_2ROW = 0x103DFF4A             # (cnt, 1, u16_ids, STRIP_TOP, 0) 
 STRIP_REFRESH = 0x104C1002                    # (STRIP_OBJ)
 STRIP_REFRESH_DIM = 0x104C0A46                # () refresh top/bottom row dim & highlight state
 STRIP_ORIENT = 0x104C194A                     # () -> 2 when portrait
+STRIP_DISP_SEL = 0x104C1950                   # (disp: 0=LCD, 2=EVF/HDMI) select strip display container
+STRIP_CONT_GET = 0x104C1944                   # () -> State-2 strip container for selected display
+STRIP_TITLE_PREP = 0x103DF02C                 # (0) stock strip title prep
+STRIP_TITLE_CREATE = 0x103E0026               # (0) create stock State-2 strip title widget on selected display
+STRIP_DISP_MODE = 0x1045C3EE                  # () -> 1=LCD, 4=EVF/HDMI
+STRIP_LCD_ACTIVE = 0x103DEDDA                 # () -> non-zero when LCD strip should repaint
+STRIP_CONT_REPAINT = 0x10454218               # (cont, 0x10453AFD) repaint strip container
+STRIP_REPAINT_CB = 0x10453AFD
 STRIP_CONSUME = 0x103DFF9E                    # (action: 0 = show, 0x45..0x48 = dial step)
 STRIP_ITEMS = ('aspect', 'grain', 'plut', 'soft', 'skin')
 STEPPED = ()                                  # all 5 items use native State-2 dial strips (single or double row)
@@ -202,7 +216,7 @@ LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LU
 # live view is not running. A LUT changed from the i menu asks for the same refresh and then
 # the commit the loop does after it (0x1009DFBA).
 from .photo_lut import (ENTRY_NAME, ENTRY_NEXT, ENTRY_PICKER, ENTRY_PICKER_ON,   # noqa: E402  (latch: MIPU 0x1011C15A)
-                         LV_REFRESH, LV_SETTINGS, LV_COMMIT)
+                         ENTRY_PREVIEW, LV_REFRESH, LV_SETTINGS, LV_COMMIT)
 # The LUT picker (photo_lut core, drawn by the overlay hook of card builds): OK on the LUT cell
 # opens it, left / right and the dials choose the previous / next LUT on the card (live preview),
 # OK, up or down close it. Without the overlay hook OK steps the LUT as before.
@@ -284,7 +298,12 @@ RECORD = 20                             # magic, 12 codes, ~(xor of the four wor
 PAGE, CODES, TITLE_KIND, STAMP_LAST, LENT, OVERRIDES, BADGE = 0, 4, 16, 20, 24, 28, 40
 LENT_CARRIER, STRIP_EXT, EXT_DESCS = 44, 52, 56
 BADGE_BOX = 56 + 6 * 48                       # 344: 4 x s16 physical box of last drawn badge
-STATE_BYTES = BADGE_BOX + 8                   # 352 bytes (per-extension 32B desc + 16B opt header + badge box)
+STRIP_DIRTY = BADGE_BOX + 8                   # 352: dirty bits (0=plut, 1=grain, 2=soft, 3=skin) flushed on State-2 exit
+STRIP_TW = STRIP_DIRTY + 4                    # 356: widest LUT strip title width since strip opened (B112 space-padding)
+STRIP_CNT = STRIP_TW + 4                      # 360: active bottom-row count in LUT strip (1..17)
+STRIP_VALS = STRIP_CNT + 4                    # 364: u8[17] slot numbers in LUT strip (padded to 20 bytes)
+STRIP_BOT_IDS = STRIP_VALS + 20               # 384: u16[17] image IDs in LUT strip (padded to 36 bytes)
+STATE_BYTES = STRIP_BOT_IDS + 36              # 420 bytes
 SUCCESS = 0x04370080
 STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
 SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
@@ -296,10 +315,11 @@ SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
              imenu_f1_up=160, imenu_f1_down=160, imenu_choose=320,
              imenu_avail=128, imenu_avail_stock=32, imenu_left=320, imenu_right=320,
              imenu_left_stock=32, imenu_right_stock=48, imenu_badge=416,
-             imenu_badge_erase=256, imenu_badge_clear=224, imenu_strip_title=160,
-             imenu_plut_title=256,
-             imenu_strip_dispatch=1344, imenu_strip_dial_step=384,
-             imenu_strip_cb0=800, imenu_strip_cb1=512, imenu_strip_cb3=256, imenu_strip_cb4=192)
+             imenu_badge_erase=256, imenu_badge_clear=224, imenu_strip_title=320,
+             imenu_plut_title=96, imenu_plut_text=416,
+             imenu_strip_dispatch=1664, imenu_strip_move=192, imenu_strip_exit=256,
+             imenu_strip_dial_step=384,
+             imenu_strip_cb0=896, imenu_strip_cb1=640, imenu_strip_cb3=256, imenu_strip_cb4=192)
 # The page badge (card builds with the overlay hook): "1/2" / "2/2" right of the i-menu title
 # (title clear 88..632 x 228..272), drawn after the stock images while the photo grid shows.
 BADGE_X, BADGE_Y, BADGE_W, BADGE_H = 644, 234, 64, 32
@@ -329,7 +349,7 @@ def page2_defaults(im):
 
 def check_stock(im):
     for site, stock in (UP, DOWN, OK, BUILD, DRAW, F1_UP, F1_DOWN, SETTING_GET, SETTING_SET, LEFT, RIGHT, AVAIL,
-                        STRIP_DISPATCH, CLEAR_SITE,
+                        STRIP_DISPATCH, STRIP_MOVE, STRIP_EXIT, CLEAR_SITE,
                         *F1_READS.values(), *((site, stock) for site, stock, _ in DIALS)):
         if im.read(site, len(stock)) != stock:
             raise ValueError(f'Unexpected stock i-menu code at {site:#x}')
@@ -559,7 +579,11 @@ def add(plan):
             b['bot_ids'] = b['strip_ids']  # OFF, 1..16
         handler = GENERIC_HANDLER if b.get('sub_page') else (f['imenu_strip_dial_step'] | 1)
         need_gen = 1 if b.get('sub_page') else 0
-        ext_recs[ext_idx] = struct.pack('<8I', b['code'], b['slot'], b['vkey'], b['cell_images'],
+        # The LUT cell's title (grid focus and the dial strip) is the dynamic LUT name slot, so
+        # every stock redraw of the title shows "NN <name>" (imenu_plut_text keeps it current).
+        title_slot = (PLUT_TITLE_SLOT if item['key'] == 'plut' and 'core_cell' in providers['plut']
+                      else b['slot'])
+        ext_recs[ext_idx] = struct.pack('<8I', b['code'], title_slot, b['vkey'], b['cell_images'],
                                         b['count'], b['option_table'], handler, need_gen)
         borrows.append(b)
     ext_tbl = plan.alloc(b''.join(ext_recs))
@@ -689,6 +713,12 @@ def add(plan):
     # Dynamic carrier lending: runs on every photo grid build (r5 == 0). Restores any previously
     # lent carriers, scans the 12 cells on the active page, and assigns each extension item a
     # completely unused carrier from CARRIER_POOL (never colliding with stock items on that page).
+    plut_lend_text = ''
+    if 'plut' in by_key and plut_core_cell:
+        plut_get_fn = int(providers['plut']['functions']['plut_get'], 16) & ~1
+        plut_lend_text = (f"ldr r0,[r7,#{LENT}];tst r0,#{by_key['plut']['bit']};beq lend_out;"
+                          f"{n(plut_get_fn)}movs r1,#0;cmp r0,#0;beq pl_txt;ldr r1,[r0];"
+                          f"pl_txt:mov r0,r1;{fn('imenu_plut_text')}")
     if borrows:
         n_car = len(carriers)
         codes['imenu_lend'] = f'''push {{r4-r11,lr}};sub sp,#12;{fn('imenu_state')}mov r7,r0;cmp r7,#0;beq lend_out;
@@ -740,7 +770,7 @@ def add(plan):
             b as_nx;
             as_cin:add r10,r10,#1;cmp r10,#{n_car};blo as_ci;
             as_nx:adds r4,#1;cmp r4,#{len(EXTENSIONS)};blo as_lp;
-            lend_done:dmb ish;
+            lend_done:dmb ish;{plut_lend_text}
             lend_out:add sp,#12;pop {{r4-r11,pc}};'''
     else:
         codes['imenu_lend'] = 'bx lr;'
@@ -824,7 +854,7 @@ def add(plan):
             push {{r4,lr}};{n(fns['plut']['plut_get'])}cmp r0,#0;beq g_plut_got;ldr r0,[r0];
             g_plut_got:pop {{r4,pc}};g_plut:'''
         set_cases += f'''movw r12,#{by_key['plut']['vkey']};cmp r2,r12;bne s_plut;
-            push {{r4,lr}};mov r4,r1;{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}movs r0,#1;pop {{r4,pc}};s_plut:'''
+            push {{r4,lr}};mov r4,r1;{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}mov r0,r4;{fn('imenu_plut_title')}movs r0,#1;pop {{r4,pc}};s_plut:'''
     if 'soft' in by_key:
         # Combined soft mode (0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S).
         get_cases += f'''movw r12,#{by_key['soft']['vkey']};cmp r0,r12;bne g_soft;
@@ -951,41 +981,80 @@ def add(plan):
             cl_out:pop {{r0-r4,lr}};
             str r5,[r4,#0x18];{back(CLEAR_SITE[0] + len(CLEAR_SITE[1]))}'''
         plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [f['imenu_badge']]
-    # imenu_strip_title(r0=slot): bind the State-2 dial-strip title widget to our own text slot
-    # and mark its parent dirty so shrinking dynamic titles (e.g. LUT names) clear old pixels.
-    codes['imenu_strip_title'] = f'''push {{r4-r6,lr}};mov r6,r0;
-        {c('r4', IMENU)}ldr r5,[r4,#0x14];{n(STRIP_ORIENT)}cmp r0,#2;it eq;ldreq r5,[r4,#0x18];
-        ldr r1,[r4,#0x10];cmp r1,#0;beq done;
-        mov r0,r5;{n(FIND_CONTROL)}cmp r0,#0;beq done;
-        mov r4,r0;mov r1,r6;{n(text_bind)}
-        ldr r0,[r4,#0x48];cmp r0,#0;beq done;movs r1,#1;str r1,[r0,#0x44];
-        done:pop {{r4-r6,pc}};'''
+    # imenu_strip_title(r0=slot): bind the State-2 dial-strip title widget on both LCD (disp 0)
+    # and EVF/HDMI (disp 2) strip containers (0x104C1950 / 0x104C1944, matching Z30 stock
+    # 0x103DF0EA..0x103DF1FE and Z5 imenu_strip_title) and repaint only the active display's
+    # container via stock 0x10454218(cont, 0x10453AFD).
+    codes['imenu_strip_title'] = f'''push {{r4-r10,lr}};mov r6,r0;
+        {n(STRIP_DISP_MODE)}mov r9,r0;
+        movs r0,#0;{n(STRIP_TITLE_PREP)}
+        {c('r10', IMENU)}movs r7,#0;
+        st_loop:lsls r0,r7,#1;{n(STRIP_DISP_SEL)}{n(STRIP_CONT_GET)}mov r8,r0;cmp r8,#0;beq st_next;
+        ldr r0,[r10,#0x94];cmp r0,#1;beq st_port;
+        cmp r7,#0;ite eq;ldreq r0,[r10,#0x14];ldrne r0,[r10,#0x18];b st_find;
+        st_port:movw r0,#0x911;
+        st_find:mov r1,r8;{n(FIND_CONTROL)}cmp r0,#0;beq st_next;mov r4,r0;
+        movs r1,#0;movs r2,#0;{n(WIDGET_SET)}
+        mov r0,r4;mov r1,r6;{n(text_bind)}
+        movs r1,#1;str r1,[r4,#0x28];str r1,[r4,#0x44];
+        cmp r7,#0;bne st_p1;
+        cmp r9,#1;beq st_paint;{n(STRIP_LCD_ACTIVE)}cmp r0,#0;beq st_next;b st_paint;
+        st_p1:cmp r9,#4;bne st_next;
+        st_paint:mov r0,r8;{c('r1', STRIP_REPAINT_CB)}{n(STRIP_CONT_REPAINT)}
+        st_next:adds r7,#1;cmp r7,#2;blo st_loop;
+        cmp r9,#1;bne st_done;movs r0,#0;{n(STRIP_DISP_SEL)}
+        st_done:pop {{r4-r10,pc}};'''
     # imenu_plut_title(r0=slot): format "LUT: OFF" or "NN <custom LUT name>" into PLUT_TITLE_SLOT
     # and bind the State-2 strip title widget to it so switching LUTs in the i-menu shows the name.
     if 'plut' in by_key:
         plut_fallback_slot = by_key['plut']['slot']
         if plut_core_cell:
-            codes['imenu_plut_title'] = f'''push {{r4-r6,lr}};sub sp,#48;mov r4,r0;
-                {c('r5', plut_core_cell)}ldr r5,[r5];cmp r5,#0;beq pt_fb;
+            codes['imenu_plut_title'] = f'''push {{r4,lr}};mov r4,r0;{fn('imenu_plut_text')}
+                cmp r0,#0;beq pt_fb;movw r0,#{PLUT_TITLE_SLOT};{fn('imenu_strip_title')}pop {{r4,pc}};
+                pt_fb:movs r0,#{plut_fallback_slot};{fn('imenu_strip_title')}pop {{r4,pc}};'''
+            # imenu_plut_text(r0=slot) -> 1 when PLUT_TITLE_SLOT holds "LUT: OFF" / "NN <name>",
+            # 0 without the photo_lut core. While in State 2 (dial strip), pads with spaces on both
+            # sides to STRIP_TW (widest title drawn since strip opened, matching Z5 B112) so
+            # shrinking titles cleanly erase old tail pixels.
+            codes['imenu_plut_text'] = f'''push {{r4-r8,lr}};sub sp,#64;mov r4,r0;
+                cmp r4,#{LUT_SLOTS - 1};it hi;movhi r4,#0;
+                {c('r5', plut_core_cell)}ldr r5,[r5];cmp r5,#0;beq pt_no;
                 mov r0,sp;cmp r4,#0;bne pt_slot;
                 {c('r1', int.from_bytes(b'LUT:', 'little'))}str r1,[r0,#0];
                 {c('r1', int.from_bytes(b' OFF', 'little'))}str r1,[r0,#4];
-                movs r1,#0;strb r1,[r0,#8];b pt_put;
+                movs r1,#0;strb r1,[r0,#8];movs r6,#8;b pt_pad;
                 pt_slot:movs r1,#10;udiv r2,r4,r1;mls r3,r2,r1,r4;
                 adds r2,#48;strb r2,[r0,#0];adds r3,#48;strb r3,[r0,#1];
                 movs r1,#32;strb r1,[r0,#2];movs r1,#0;strb r1,[r0,#3];
                 mov r0,r4;add r12,r5,#{ENTRY_NAME + 1};blx r12;
                 add r1,sp,#3;movs r2,#0;
-                pt_cp:ldrb r3,[r0,r2];strb r3,[r1,r2];cmp r3,#0;beq pt_put;
-                adds r2,#1;cmp r2,#35;blo pt_cp;movs r3,#0;strb r3,[r1,r2];
-                pt_put:mov r0,sp;movw r1,#{PLUT_TITLE_SLOT};movs r2,#0;{n(text_ascii)}
-                movw r0,#{PLUT_TITLE_SLOT};{fn('imenu_strip_title')}b pt_done;
-                pt_fb:movs r0,#{plut_fallback_slot};{fn('imenu_strip_title')}
-                pt_done:add sp,#48;pop {{r4-r6,pc}};'''
+                pt_cp:ldrb r3,[r0,r2];strb r3,[r1,r2];cmp r3,#0;beq pt_len;
+                adds r2,#1;cmp r2,#16;blo pt_cp;movs r3,#0;strb r3,[r1,r2];
+                pt_len:adds r6,r2,#3;
+                pt_pad:mov r0,sp;
+                {c('r1', IMENU)}ldrb r1,[r1,#0];cmp r1,#2;bne pt_put;
+                {fn('imenu_state')}cmp r0,#0;beq pt_raw;mov r7,r0;
+                ldr r8,[r7,#{STRIP_TW}];cmp r6,r8;bhi pt_grow;
+                cmp r8,r6;beq pt_raw;cmp r8,#24;bhi pt_raw;
+                subs r1,r8,r6;lsrs r2,r1,#1;subs r3,r1,r2;
+                add r0,sp,#24;mov r1,r0;movs r5,#32;
+                pt_pl:cmp r2,#0;beq pt_pm;strb r5,[r1],#1;subs r2,#1;b pt_pl;
+                pt_pm:mov r2,sp;mov r4,r6;
+                pt_pmc:cmp r4,#0;beq pt_pr;ldrb r12,[r2],#1;strb r12,[r1],#1;subs r4,#1;b pt_pmc;
+                pt_pr:cmp r3,#0;beq pt_pz;strb r5,[r1],#1;subs r3,#1;b pt_pr;
+                pt_pz:movs r5,#0;strb r5,[r1];b pt_put;
+                pt_grow:str r6,[r7,#{STRIP_TW}];
+                pt_raw:mov r0,sp;
+                pt_put:movw r1,#{PLUT_TITLE_SLOT};movs r2,#0;{n(text_ascii)}
+                movs r0,#1;b pt_done;
+                pt_no:movs r0,#0;
+                pt_done:add sp,#64;pop {{r4-r8,pc}};'''
         else:
             codes['imenu_plut_title'] = f'''push {{r4,lr}};movs r0,#{plut_fallback_slot};{fn('imenu_strip_title')}pop {{r4,pc}};'''
+            codes['imenu_plut_text'] = 'movs r0,#0;bx lr;'
     else:
         codes['imenu_plut_title'] = 'bx lr;'
+        codes['imenu_plut_text'] = 'movs r0,#0;bx lr;'
 
     # imenu_strip_dial_step(r0=kind, r1=action, r2=wrap_bot, r3=wrap_top, [sp]=steps_out) -> 1/0:
     # Called by stock 0x1042E234 via desc[5] during State-2 dial turns (0x45..0x48).
@@ -1005,16 +1074,19 @@ def add(plan):
                      f"{n(fns['soft']['soft_get'])}cmp r0,#0;beq ds_no;ldr r0,[r0];cmp r0,#0;bne ds_ok;b ds_no;ds_ns:")
     if 'plut' in by_key:
         ds_cases += (f"cmp r5,#{by_key['plut']['code']};bne ds_np;"
-                     f"cmp r4,#0x45;beq ds_ok;cmp r4,#0x46;beq ds_ok;"
-                     f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq ds_no;ldr r0,[r0];cmp r0,#0;bne ds_ok;b ds_no;ds_np:")
-    codes['imenu_strip_dial_step'] = f'''push {{r4-r6,lr}};mov r4,r1;ldr r6,[sp,#16];movs r0,#0;str r0,[r6];
+                     f"cmp r4,#0x45;beq ds_p_bot;cmp r4,#0x46;beq ds_p_bot;"
+                     f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq ds_no;ldr r0,[r0];cmp r0,#0;bne ds_ok;b ds_no;"
+                     f"ds_p_bot:ldr r0,[r7,#{STRIP_CNT}];cmp r0,#2;bhs ds_ok;b ds_no;ds_np:")
+    codes['imenu_strip_dial_step'] = f'''push {{r4-r7,lr}};mov r4,r1;ldr r6,[sp,#20];movs r0,#0;str r0,[r6];
         subs r0,r4,#0x45;cmp r0,#3;bhi ds_no;
-        {fn('imenu_state')}cmp r0,#0;beq ds_no;ldr r5,[r0,#{STRIP_EXT}];
+        {fn('imenu_state')}cmp r0,#0;beq ds_no;mov r7,r0;ldr r5,[r7,#{STRIP_EXT}];
         {ds_cases}
-        ds_no:movs r0,#0;pop {{r4-r6,pc}};
-        ds_ok:movs r0,#1;str r0,[r6];pop {{r4-r6,pc}};'''
+        ds_no:movs r0,#0;pop {{r4-r7,pc}};
+        ds_ok:movs r0,#1;str r0,[r6];pop {{r4-r7,pc}};'''
 
-    # imenu_strip_cb0(r0=bot_idx, r1=top_idx): rear dial (or single-row strip) value commit.
+    # imenu_strip_cb0(r0=bot_idx, r1=top_idx): rear dial (or single-row strip) live update.
+    # Deferred SD save (matching Z5): updates RAM + live-view preview only and sets STRIP_DIRTY;
+    # imenu_strip_exit flushes once when exiting State 2 (zero SD I/O during rapid switching).
     cb0_cases = ''
     if 'aspect' in by_key:
         cb0_cases += (f"cmp r6,#{by_key['aspect']['code']};bne c0_na;"
@@ -1025,59 +1097,82 @@ def add(plan):
         cb0_cases += (f"cmp r6,#{by_key['skin']['code']};bne c0_nk;"
                       f"cmp r4,#{SKIN_LEVELS - 1};bhi c0_out;"
                       f"{n(fns['skin']['skin_get'])}cmp r0,#0;beq c0_out;ldr r1,[r0];cmp r1,r4;beq c0_out;"
-                      f"str r4,[r0];dmb ish;{n(fns['skin']['skin_save'])}b c0_out;c0_nk:")
+                      f"str r4,[r0];dmb ish;"
+                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#8;str r0,[r7,#{STRIP_DIRTY}];b c0_out;c0_nk:")
     if 'grain' in by_key:
         # bot_idx 0..5 = strength 1..6 -> strength_code = (bot_idx + 4) % 6 at [grain_state + 8].
         cb0_cases += (f"cmp r6,#{by_key['grain']['code']};bne c0_ng;"
                       f"cmp r4,#5;bhi c0_out;{n(fns['grain']['grain_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
                       f"ldr r1,[r5];cmp r1,#0;beq c0_out;"
                       f"adds r2,r4,#4;cmp r2,#6;it hs;subhs r2,r2,#6;"
-                      f"ldr r1,[r5,#8];cmp r1,r2;beq c0_out;str r2,[r5,#8];dmb ish;{n(fns['grain']['grain_save'])}b c0_out;c0_ng:")
+                      f"ldr r1,[r5,#8];cmp r1,r2;beq c0_out;str r2,[r5,#8];dmb ish;"
+                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#2;str r0,[r7,#{STRIP_DIRTY}];b c0_out;c0_ng:")
     if 'soft' in by_key:
         # bot_idx 0..2 = level Low/Mid/Strong at [soft_state + 8].
         cb0_cases += (f"cmp r6,#{by_key['soft']['code']};bne c0_ns;"
                       f"cmp r4,#2;bhi c0_out;{n(fns['soft']['soft_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
                       f"ldr r1,[r5];cmp r1,#0;beq c0_out;"
-                      f"ldr r1,[r5,#8];cmp r1,r4;beq c0_out;str r4,[r5,#8];dmb ish;{n(fns['soft']['soft_save'])}b c0_out;c0_ns:")
+                      f"ldr r1,[r5,#8];cmp r1,r4;beq c0_out;str r4,[r5,#8];dmb ish;"
+                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#4;str r0,[r7,#{STRIP_DIRTY}];b c0_out;c0_ns:")
     if 'plut' in by_key:
-        # bot_idx 0..16 = LUT slot (OFF, 1..16). Refresh dim state and update strip title with LUT name.
+        # bot_idx maps through STRIP_VALS[0..STRIP_CNT-1] -> slot (0=OFF or installed 1..16).
+        # Instant RAM MIPU preview (flags=1, zero SD I/O); WL.CFG save deferred to imenu_strip_exit.
+        plut_prev_cb0 = (
+            f"{c('r3', plut_core_cell)}ldr r3,[r3];cmp r3,#0;beq c0_p_ok;"
+            f"adds r3,#{ENTRY_PREVIEW + 1};mov r0,r5;mov r1,r4;movs r2,#1;blx r3;c0_p_ok:"
+            if plut_core_cell else ''
+        )
         cb0_cases += (f"cmp r6,#{by_key['plut']['code']};bne c0_np;"
-                      f"cmp r4,#{LUT_SLOTS - 1};bhi c0_out;{n(fns['plut']['plut_get'])}cmp r0,#0;beq c0_out;"
-                      f"ldr r1,[r0];cmp r1,r4;beq c0_out;"
-                      f"{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}{n(STRIP_REFRESH_DIM)}"
-                      f"mov r0,r4;{fn('imenu_plut_title')}b c0_out;c0_np:")
-    codes['imenu_strip_cb0'] = f'''push {{r4-r6,lr}};mov r4,r0;
-        {fn('imenu_state')}cmp r0,#0;beq c0_out;ldr r6,[r0,#{STRIP_EXT}];
+                      f"ldr r1,[r7,#{STRIP_CNT}];cmp r4,r1;bhs c0_out;"
+                      f"add r1,r7,#{STRIP_VALS};ldrb r4,[r1,r4];"
+                      f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
+                      f"ldr r1,[r5];cmp r1,r4;beq c0_p_title;"
+                      f"str r4,[r5];dmb ish;{plut_prev_cb0}"
+                      f"cmp r4,#0;bne c0_p_dirty;movs r0,#0;str r0,[r5,#24];"
+                      f"c0_p_dirty:ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#1;str r0,[r7,#{STRIP_DIRTY}];"
+                      f"{n(STRIP_REFRESH_DIM)}"
+                      f"c0_p_title:mov r0,r4;{fn('imenu_plut_title')}b c0_out;c0_np:")
+    codes['imenu_strip_cb0'] = f'''push {{r4-r7,lr}};mov r4,r0;
+        {fn('imenu_state')}cmp r0,#0;beq c0_out;mov r7,r0;ldr r6,[r7,#{STRIP_EXT}];
         {cb0_cases}
-        c0_out:pop {{r4-r6,pc}};'''
+        c0_out:pop {{r4-r7,pc}};'''
 
-    # imenu_strip_cb1(r0=bot_idx, r1=top_idx): front dial value commit on double-row strips.
+    # imenu_strip_cb1(r0=bot_idx, r1=top_idx): front dial live update on double-row strips.
+    # Deferred SD save: sets STRIP_DIRTY, flushed once on State-2 exit.
     cb1_cases = ''
     if 'grain' in by_key:
         cb1_cases += (f"cmp r6,#{by_key['grain']['code']};bne c1_ng;"
                       f"cmp r4,#2;bhi c1_out;{n(fns['grain']['grain_get'])}cmp r0,#0;beq c1_out;mov r5,r0;"
                       f"{c('r1', STRIP_TOP)}movs r2,#6;"
                       f"c1_gl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_gl;"
-                      f"ldr r1,[r5];cmp r1,r4;beq c1_out;str r4,[r5];dmb ish;{n(fns['grain']['grain_save'])}"
+                      f"ldr r1,[r5];cmp r1,r4;beq c1_out;str r4,[r5];dmb ish;"
+                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#2;str r0,[r7,#{STRIP_DIRTY}];"
                       f"{n(STRIP_REFRESH_DIM)}b c1_out;c1_ng:")
     if 'soft' in by_key:
         cb1_cases += (f"cmp r6,#{by_key['soft']['code']};bne c1_ns;"
                       f"cmp r4,#2;bhi c1_out;{n(fns['soft']['soft_get'])}cmp r0,#0;beq c1_out;mov r5,r0;"
                       f"{c('r1', STRIP_TOP)}movs r2,#3;"
                       f"c1_sl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_sl;"
-                      f"ldr r1,[r5];cmp r1,r4;beq c1_out;str r4,[r5];dmb ish;{n(fns['soft']['soft_save'])}"
+                      f"ldr r1,[r5];cmp r1,r4;beq c1_out;str r4,[r5];dmb ish;"
+                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#4;str r0,[r7,#{STRIP_DIRTY}];"
                       f"{n(STRIP_REFRESH_DIM)}b c1_out;c1_ns:")
     if 'plut' in by_key:
+        plut_prev_cb1 = (
+            f"{c('r3', plut_core_cell)}ldr r3,[r3];cmp r3,#0;beq c1_p_ok;"
+            f"adds r3,#{ENTRY_PREVIEW + 1};mov r0,r5;ldr r1,[r5];movs r2,#1;blx r3;c1_p_ok:"
+            if plut_core_cell else ''
+        )
         cb1_cases += (f"cmp r6,#{by_key['plut']['code']};bne c1_np;"
                       f"cmp r4,#3;bhi c1_out;{n(fns['plut']['plut_get'])}cmp r0,#0;beq c1_out;mov r5,r0;"
-                      f"{c('r1', STRIP_TOP)}movs r2,#{LUT_SLOTS};"
+                      f"ldr r2,[r7,#{STRIP_CNT}];cmp r2,#0;beq c1_out;{c('r1', STRIP_TOP)}"
                       f"c1_pl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_pl;"
                       f"ldr r1,[r5,#64];cmp r1,r4;beq c1_out;"
-                      f"{n(ensure)}mov r0,r4;{n(fns['plut']['plut_set_strength'])}b c1_out;c1_np:")
-    codes['imenu_strip_cb1'] = f'''push {{r4-r6,lr}};mov r4,r1;
-        {fn('imenu_state')}cmp r0,#0;beq c1_out;ldr r6,[r0,#{STRIP_EXT}];
+                      f"str r4,[r5,#64];dmb ish;{plut_prev_cb1}"
+                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#1;str r0,[r7,#{STRIP_DIRTY}];b c1_out;c1_np:")
+    codes['imenu_strip_cb1'] = f'''push {{r4-r7,lr}};mov r4,r1;
+        {fn('imenu_state')}cmp r0,#0;beq c1_out;mov r7,r0;ldr r6,[r7,#{STRIP_EXT}];
         {cb1_cases}
-        c1_out:pop {{r4-r6,pc}};'''
+        c1_out:pop {{r4-r7,pc}};'''
 
     # imenu_strip_cb3(r0=bot_idx) -> 1 when bottom row should be dimmed (grain/soft OFF), else 0.
     cb3_cases = ''
@@ -1110,7 +1205,7 @@ def add(plan):
         b = by_key['aspect']
         sd_branches += f'''cmp r6,#{b['code']};bne sd_na;
             movs r0,#0;{n(fns['aspect']['aspect_get'])}cmp r0,#0;it ne;ldrne r0,[r0];
-            {c('r1', IMENU + 0x80)}movs r2,#1;strd r0,r2,[r1,#4];
+            {c('r1', IMENU + 0x80)}movs r2,#1;movs r3,#0;strd r0,r2,[r1,#4];str r3,[r1,#12];
             movs r0,#4;{n(STRIP_SET_TYPE)}
             {c('r0', f['imenu_strip_cb0'] | 1)}movs r1,#0;movs r2,#0;movs r3,#0;str r1,[sp];{n(STRIP_SET_CBS)}
             movs r0,#{b['count']};{c('r1', b['strip_ids'])}movs r2,#0;movs r3,#0;{n(STRIP_SET_ITEMS)}
@@ -1119,7 +1214,7 @@ def add(plan):
         b = by_key['skin']
         sd_branches += f'''cmp r6,#{b['code']};bne sd_nk;
             movs r0,#0;{n(fns['skin']['skin_get'])}cmp r0,#0;it ne;ldrne r0,[r0];
-            {c('r1', IMENU + 0x80)}movs r2,#1;strd r0,r2,[r1,#4];
+            {c('r1', IMENU + 0x80)}movs r2,#1;movs r3,#0;strd r0,r2,[r1,#4];str r3,[r1,#12];
             movs r0,#4;{n(STRIP_SET_TYPE)}
             {c('r0', f['imenu_strip_cb0'] | 1)}movs r1,#0;movs r2,#0;movs r3,#0;str r1,[sp];{n(STRIP_SET_CBS)}
             movs r0,#{b['count']};{c('r1', b['strip_ids'])}movs r2,#0;movs r3,#0;{n(STRIP_SET_ITEMS)}
@@ -1131,7 +1226,7 @@ def add(plan):
             movs r7,#0;movs r8,#2;{n(fns['grain']['grain_get'])}cmp r0,#0;beq sd_g0;
             ldr r7,[r0];cmp r7,#2;it hi;movhi r7,#0;
             ldr r8,[r0,#8];cmp r8,#5;it hi;movhi r8,#0;adds r8,#2;cmp r8,#6;it hs;subhs r8,r8,#6;
-            sd_g0:{c('r1', IMENU + 0x80)}movs r2,#0;strd r8,r2,[r1,#4];
+            sd_g0:{c('r1', IMENU + 0x80)}movs r2,#0;movs r3,#1;strd r8,r2,[r1,#4];str r3,[r1,#12];
             movs r0,#3;{n(STRIP_SET_TYPE)}
             {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
             {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
@@ -1146,7 +1241,7 @@ def add(plan):
             movs r7,#0;movs r8,#1;{n(fns['soft']['soft_get'])}cmp r0,#0;beq sd_s0;
             ldr r7,[r0];cmp r7,#2;it hi;movhi r7,#0;
             ldr r8,[r0,#8];cmp r8,#2;it hi;movhi r8,#1;
-            sd_s0:{c('r1', IMENU + 0x80)}movs r2,#0;strd r8,r2,[r1,#4];
+            sd_s0:{c('r1', IMENU + 0x80)}movs r2,#0;movs r3,#1;strd r8,r2,[r1,#4];str r3,[r1,#12];
             movs r0,#3;{n(STRIP_SET_TYPE)}
             {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
             {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
@@ -1156,39 +1251,92 @@ def add(plan):
             movs r7,#{b['slot']};b sd_finish;sd_ns:'''
     if 'plut' in by_key:
         b = by_key['plut']
-        # Top: strength 100/75/50/25% (clamp=0); Bottom: LUT slot OFF/1..16 (wrap=1).
+        # Top: strength 100/75/50/25% (clamp=0); Bottom: OFF + installed LUTs on card (wrap=1,
+        # built from RAM cache via plut_list with zero SD I/O, matching Z5).
         sd_branches += f'''cmp r6,#{b['code']};bne sd_np;
-            movs r7,#0;movs r8,#0;{n(fns['plut']['plut_get'])}cmp r0,#0;beq sd_p0;
+            movs r7,#0;movs r8,#0;{n(fns['plut']['plut_get'])}cmp r0,#0;beq sd_p_ls;
             ldr r8,[r0];cmp r8,#{LUT_SLOTS - 1};it hi;movhi r8,#0;
             ldr r7,[r0,#64];cmp r7,#3;it hi;movhi r7,#0;
-            sd_p0:str r8,[sp,#4];{c('r1', IMENU + 0x80)}movs r2,#1;strd r8,r2,[r1,#4];
+            sd_p_ls:add r0,r9,#{STRIP_VALS};{n(fns['plut']['plut_list'])}
+            cmp r0,#0;bne sd_p_cnt;movs r0,#1;movs r1,#0;strb r1,[r9,#{STRIP_VALS}];
+            sd_p_cnt:str r0,[r9,#{STRIP_CNT}];mov r5,r0;
+            movs r0,#0;movs r1,#0;add r2,r9,#{STRIP_VALS};add r3,r9,#{STRIP_BOT_IDS};{c('r12', b['bot_ids'])}
+            sd_p_map:ldrb r10,[r2,r0];cmp r10,r8;it eq;moveq r1,r0;
+            ldrh r10,[r12,r10,lsl #1];strh r10,[r3,r0,lsl #1];
+            adds r0,#1;cmp r0,r5;blo sd_p_map;
+            ldrb r10,[r2,r1];str r10,[sp,#4];
+            {c('r0', IMENU + 0x80)}movs r2,#1;movs r3,#0;strd r1,r2,[r0,#4];str r3,[r0,#12];
             movs r0,#3;{n(STRIP_SET_TYPE)}
             {c('r0', f['imenu_strip_cb4'] | 1)}str r0,[sp];
             {c('r0', f['imenu_strip_cb0'] | 1)}{c('r1', f['imenu_strip_cb1'] | 1)}{c('r2', STRIP_CB2_STOCK)}{c('r3', f['imenu_strip_cb3'] | 1)}{n(STRIP_SET_CBS)}
-            {c('r0', STRIP_TOP)}movs r1,#{LUT_SLOTS};movs r2,#4;movs r3,#1;movs r5,#0;{c('r8', b['top_ids'])}
-            sd_pl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r5,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_pl;
-            movs r0,#0;str r0,[sp];movs r0,#{LUT_SLOTS};movs r1,#1;{c('r2', b['bot_ids'])}{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
+            {c('r0', STRIP_TOP)}mov r1,r5;movs r2,#4;movs r3,#1;movs r10,#0;{c('r8', b['top_ids'])}
+            sd_pl:str r2,[r0,#0];strb r3,[r0,#4];str r7,[r0,#8];str r10,[r0,#12];str r8,[r0,#16];adds r0,#20;subs r1,#1;bne sd_pl;
+            movs r0,#0;str r0,[sp];mov r0,r5;movs r1,#1;add r2,r9,#{STRIP_BOT_IDS};{c('r3', STRIP_TOP)}{n(STRIP_SET_ITEMS_2ROW)}
             movs r7,#{b['slot']};b sd_finish;sd_np:'''
     plut_finish_title = (
         f"cmp r6,#{by_key['plut']['code']};bne sd_t_std;ldr r0,[sp,#4];{fn('imenu_plut_title')}b sd_t_done;sd_t_std:"
         if 'plut' in by_key else ''
     )
-    codes['imenu_strip_dispatch'] = f'''push {{r5-r8,lr}};sub sp,#8;
+    codes['imenu_strip_dispatch'] = f'''push {{r5-r10,lr}};sub sp,#8;
         {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi sd_stock;
         movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r6,r0;
         {sd_check}b sd_stock;
-        sd_mine:{fn('imenu_state')}cmp r0,#0;beq sd_stock;str r6,[r0,#{STRIP_EXT}];
+        sd_mine:{fn('imenu_state')}cmp r0,#0;beq sd_stock;mov r9,r0;
+        str r6,[r9,#{STRIP_EXT}];movs r0,#0;str r0,[r9,#{STRIP_TW}];
         {c('r0', IMENU)}ldr r4,[r0,#0x3c];
         {c('r0', STRIP_OBJ + 0x18)}{c('r1', IMENU + 0x90)}{n(STRIP_BIND)}
         {sd_branches}
         b sd_stock;
         sd_finish:{c('r0', STRIP_OBJ)}{n(STRIP_REFRESH)}
+        movs r0,#0;{n(STRIP_DISP_SEL)}movs r0,#0;{n(STRIP_TITLE_CREATE)}
+        movs r0,#2;{n(STRIP_DISP_SEL)}movs r0,#0;{n(STRIP_TITLE_CREATE)}
         {plut_finish_title}
         mov r0,r7;{fn('imenu_strip_title')}
         sd_t_done:mov r0,r4;{n(STRIP_CONSUME)}
-        add sp,#8;pop {{r5-r8,lr}};{back(STRIP_DISPATCH_DONE)}
+        add sp,#8;pop {{r5-r10,lr}};{back(STRIP_DISPATCH_DONE)}
         sd_stock:{n(CURRENT)}{n(0x1042B65E)}mov r4,r0;
-        add sp,#8;pop {{r5-r8,lr}};{back(STRIP_DISPATCH[0] + 10)}'''
+        add sp,#8;pop {{r5-r10,lr}};{back(STRIP_DISPATCH[0] + 10)}'''
+    # Hook inside stock State-2 cursor-move title updater (0x103DF0CA): r7 = highlighted bottom-row
+    # index, r4 = stock item kind. For Photo LUT, map r7 through STRIP_VALS[] -> slot, update the
+    # strip title immediately on every D-pad / touch / dial move (before OK is pressed), and jump
+    # to STRIP_MOVE_DONE (0x103DF1F0) so stock does not overwrite our dynamic title.
+    if 'plut' in by_key:
+        codes['imenu_strip_move'] = f'''push {{r0-r3,lr}};
+            {fn('imenu_state')}cmp r0,#0;beq sm_done;
+            ldr r1,[r0,#{STRIP_EXT}];cmp r1,#{by_key['plut']['code']};bne sm_done;
+            ldr r1,[r0,#{STRIP_CNT}];cmp r7,r1;bhs sm_zero;
+            add r1,r0,#{STRIP_VALS};ldrb r0,[r1,r7];b sm_go;
+            sm_zero:movs r0,#0;
+            sm_go:{fn('imenu_plut_title')}
+            pop {{r0-r3,lr}};{back(STRIP_MOVE_DONE)}
+            sm_done:pop {{r0-r3,lr}};
+            cmp r4,#0x20;beq sm_live;bgt sm_gt;cmp r4,#9;beq sm_live;
+            {back(STRIP_MOVE[0] + 10)}
+            sm_gt:{back(0x103DF0DE)}
+            sm_live:{back(0x103DF140)}'''
+    else:
+        codes['imenu_strip_move'] = (f'cmp r4,#0x20;beq sm_live;bgt sm_gt;cmp r4,#9;beq sm_live;'
+                                     f'{back(STRIP_MOVE[0] + 10)}'
+                                     f'sm_gt:{back(0x103DF0DE)}sm_live:{back(0x103DF140)}')
+    # Hook at State-2 exit (0x103DFE0E): flush any deferred WL.CFG writes once when leaving the
+    # dial strip (OK, cancel, half-press) and clear STRIP_EXT / STRIP_TW.
+    flush_cases = ''
+    if 'plut' in by_key:
+        flush_cases += f"tst r5,#1;beq se_np;{n(fns['plut']['plut_save'])}se_np:"
+    if 'grain' in by_key:
+        flush_cases += f"tst r5,#2;beq se_ng;{n(fns['grain']['grain_save'])}se_ng:"
+    if 'soft' in by_key:
+        flush_cases += f"tst r5,#4;beq se_ns;{n(fns['soft']['soft_save'])}se_ns:"
+    if 'skin' in by_key:
+        flush_cases += f"tst r5,#8;beq se_nk;{n(fns['skin']['skin_save'])}se_nk:"
+    codes['imenu_strip_exit'] = f'''push {{r0-r5,lr}};
+        {fn('imenu_state')}cmp r0,#0;beq se_done;mov r4,r0;
+        movs r1,#0;str r1,[r4,#{STRIP_EXT}];str r1,[r4,#{STRIP_TW}];
+        ldr r5,[r4,#{STRIP_DIRTY}];cmp r5,#0;beq se_done;
+        str r1,[r4,#{STRIP_DIRTY}];dmb ish;
+        {flush_cases}
+        se_done:pop {{r0-r5,lr}};
+        push {{r4-r6,lr}};movs r1,#0;movs r0,#0x2c;{n(0x1044E68C)}{back(STRIP_EXIT[0] + 10)}'''
 
     for name, source in codes.items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
@@ -1249,6 +1397,7 @@ def add(plan):
     for name, (site, stock) in (('imenu_up', UP), ('imenu_down', DOWN), ('imenu_ok', OK),
                                 ('imenu_setting_get', SETTING_GET), ('imenu_setting_set', SETTING_SET),
                                 ('imenu_draw', DRAW), ('imenu_strip_dispatch', STRIP_DISPATCH),
+                                ('imenu_strip_move', STRIP_MOVE), ('imenu_strip_exit', STRIP_EXIT),
                                 *((f'imenu_dial{k}', (site, stock)) for k, (site, stock, _) in enumerate(DIALS)),
                                 ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN), ('imenu_avail', AVAIL),
                                 *((('imenu_badge_clear', CLEAR_SITE),) if overlay else ())):

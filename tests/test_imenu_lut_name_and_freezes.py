@@ -61,12 +61,13 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
         u.mem_write(ip.UI_SERVICE_PHASE, bytes([1]))
         u.mem_write(ip.VIEW_KIND, bytes([3]))  # i-menu
 
-        # Title widget + parent widget in RAM
+        # Title widget + LCD/EVF strip containers in RAM
         WIDGET = 0x80004000
-        PARENT = 0x80004100
+        CONT_LCD = 0x80004100
+        CONT_EVF = 0x80004200
         u.mem_map(0x80000000, 0x8000)
-        u.mem_write(WIDGET + 0x48, struct.pack('<I', PARENT))
         u.mem_write(ip.IMENU + 0x10, struct.pack('<3I', 0x1111, 0x2222, 0x3333))
+        u.mem_write(ip.IMENU + 0x94, struct.pack('<I', 0))  # landscape
 
         # Put fake LUT names in RAM
         NAMES_BASE = 0x80005000
@@ -85,21 +86,27 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
         # Point core_cell to a fake core jump table at 0x80006000
         FAKE_CORE = 0x80006000
         u.mem_write(core_cell, struct.pack('<I', FAKE_CORE))
-        for entry in (pl.ENTRY_PREVIEW, pl.ENTRY_NAME):
+        for entry in (pl.ENTRY_PREVIEW, pl.ENTRY_NAME, pl.ENTRY_NEXT):
             u.mem_write(FAKE_CORE + entry, bytes.fromhex('7047'))  # bx lr
 
         # Stub stock functions with bx lr
+        plut_save_fn = int(plut_ctrl['functions']['plut_save'], 16) & ~1
+        plut_list_fn = int(plut_ctrl['functions']['plut_list'], 16) & ~1
         for addr in (
             ip.STRIP_ORIENT, ip.FIND_CONTROL, ip.STRIP_REFRESH_DIM,
             ip.STRIP_BIND, ip.STRIP_SET_TYPE, ip.STRIP_SET_CBS,
             ip.STRIP_SET_ITEMS_2ROW, ip.STRIP_REFRESH, ip.STRIP_CONSUME,
+            ip.STRIP_DISP_SEL, ip.STRIP_CONT_GET, ip.STRIP_TITLE_PREP,
+            ip.STRIP_TITLE_CREATE, ip.STRIP_DISP_MODE, ip.STRIP_LCD_ACTIVE,
+            ip.STRIP_CONT_REPAINT, 0x1044E68C,
             ip.CURRENT, ip.GET, fw_fn['text_ascii'] & ~1, fw_fn['text_bind'] & ~1,
-            int(plut_ctrl['functions']['plut_select'], 16) & ~1,
-            fw_fn['ensure'] & ~1,
+            plut_save_fn, plut_list_fn,
+            fw_fn['ensure'] & ~1, ip.WIDGET_SET,
         ):
             u.mem_write(addr & ~1, bytes.fromhex('7047'))
 
         events = []
+        disp_sel = [0]
 
         def ret(val):
             u.reg_write(UC_ARM_REG_R0, val & 0xFFFFFFFF)
@@ -110,7 +117,7 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
             if addr == FAKE_CORE + pl.ENTRY_NAME:
                 ret(name_ptrs.get(r0, name_ptrs[0]))
             elif addr == FAKE_CORE + pl.ENTRY_PREVIEW:
-                events.append(('preview', r1))
+                events.append(('preview', r1, r2))
                 ret(1)
             elif addr == (fw_fn['text_ascii'] & ~1):
                 s = bytes(uc.mem_read(r0, 48)).split(b'\0')[0].decode('ascii')
@@ -119,9 +126,28 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
             elif addr == (fw_fn['text_bind'] & ~1):
                 events.append(('text_bind', r0, r1))
                 ret(0)
-            elif addr == ip.STRIP_ORIENT:
+            elif addr == ip.WIDGET_SET:
+                events.append(('clear_kind', r0, r1, r2))
+                ret(0)
+            elif addr == ip.STRIP_DISP_MODE:
+                ret(1)  # LCD active
+            elif addr == ip.STRIP_TITLE_PREP:
+                ret(0)
+            elif addr == ip.STRIP_DISP_SEL:
+                disp_sel[0] = r0
+                ret(0)
+            elif addr == ip.STRIP_CONT_GET:
+                ret(CONT_EVF if disp_sel[0] == 2 else CONT_LCD)
+            elif addr == ip.STRIP_TITLE_CREATE:
+                events.append(('title_create', disp_sel[0]))
+                ret(0)
+            elif addr == ip.STRIP_LCD_ACTIVE:
+                ret(1)
+            elif addr == ip.STRIP_CONT_REPAINT:
+                events.append(('repaint', r0, r1))
                 ret(0)
             elif addr == ip.FIND_CONTROL:
+                events.append(('find_control', r0, r1))
                 ret(WIDGET)
             elif addr == ip.STRIP_REFRESH_DIM:
                 events.append(('refresh_dim',))
@@ -141,13 +167,18 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
                 ret(0)  # cell 0
             elif addr == (fw_fn['ensure'] & ~1):
                 ret(STATE_RAM)
-            elif addr == (int(plut_ctrl['functions']['plut_select'], 16) & ~1):
-                uc.mem_write(STATE_RAM + plut_off, struct.pack('<I', r0))
-                events.append(('plut_select', r0))
+            elif addr == plut_save_fn:
+                events.append(('plut_save',))
                 ret(1)
+            elif addr == plut_list_fn:
+                # Simulate card with OFF + slots 1 and 5 installed (3 items)
+                uc.mem_write(r0, bytes([0, 1, 5]))
+                ret(3)
+            elif addr == 0x1044E68C:
+                ret(0)
 
         u.hook_add(UC_HOOK_CODE, hook)
-        return u, imenu_fn, STATE_RAM, imenu_off, plut_off, PARENT, events
+        return u, imenu_fn, STATE_RAM, imenu_off, plut_off, CONT_LCD, events
 
     def _call(self, u, addr, *args, stack_args=()):
         STOP = 0x80001000
@@ -163,26 +194,66 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
         return u.reg_read(UC_ARM_REG_R0)
 
     def test_imenu_plut_title_shows_lut_name_and_marks_parent_dirty(self):
-        u, fn, ram, imenu_off, plut_off, parent, events = self._make_imenu_uc()
-        # Set STRIP_EXT = 0x52 (Photo LUT)
+        u, fn, ram, imenu_off, plut_off, cont_lcd, events = self._make_imenu_uc()
+        # State 2 open with OFF + slots 1 and 5 in STRIP_VALS
+        u.mem_write(ip.IMENU, bytes([2, 0]))
         u.mem_write(ram + imenu_off + ip.STRIP_EXT, struct.pack('<I', 0x52))
+        u.mem_write(ram + imenu_off + ip.STRIP_CNT, struct.pack('<I', 3))
+        u.mem_write(ram + imenu_off + ip.STRIP_VALS, bytes([0, 1, 5]))
+        u.mem_write(ram + imenu_off + ip.STRIP_TW, struct.pack('<I', 0))
+        u.mem_write(ram + imenu_off + ip.STRIP_DIRTY, struct.pack('<I', 0))
         u.mem_write(ram + plut_off, struct.pack('<I', 0))
 
-        # Switch 0 -> 1 -> 5 -> 0 via imenu_strip_cb0
-        for slot, expected_text in ((1, '01 Kodak Portra 400'), (5, '05 Fuji Classic Chrome'), (0, 'LUT: OFF')):
+        # Switch 0 -> idx 1 (slot 1) -> idx 2 (slot 5) -> idx 0 (OFF) via imenu_strip_cb0:
+        # ZERO SD writes (no plut_save), instant RAM preview (flags=1), real strip container repainted,
+        # and shrinking title ("LUT: OFF") space-padded to widest title drawn since open!
+        for idx, slot, expected_text in (
+            (1, 1, '01 Kodak Portra 400'),
+            (2, 5, '05 Fuji Classic Chr'),
+            (0, 0, '     LUT: OFF      '),
+        ):
             events.clear()
-            u.mem_write(parent + 0x44, struct.pack('<I', 0))
-            self._call(u, fn['imenu_strip_cb0'], slot, 0)
-            self.assertIn(('plut_select', slot), events)
+            self._call(u, fn['imenu_strip_cb0'], idx, 0)
+            self.assertEqual(struct.unpack('<I', u.mem_read(ram + plut_off, 4))[0], slot)
+            self.assertIn(('preview', slot, 1), events)
+            self.assertNotIn(('plut_save',), events)
             self.assertIn(('text_ascii', expected_text, ip.PLUT_TITLE_SLOT), events)
+            self.assertIn(('find_control', 0x2222, cont_lcd), events)
             self.assertIn(('text_bind', 0x80004000, ip.PLUT_TITLE_SLOT), events)
-            self.assertEqual(struct.unpack('<I', u.mem_read(parent + 0x44, 4))[0], 1)
+            self.assertIn(('repaint', cont_lcd, ip.STRIP_REPAINT_CB), events)
+
+        # Exiting State 2 flushes the deferred WL.CFG save ONCE and clears STRIP_EXT / STRIP_DIRTY.
+        events.clear()
+        u.reg_write(UC_ARM_REG_CPSR, 0x30)
+        u.reg_write(UC_ARM_REG_SP, 0x80003800)
+        u.reg_write(UC_ARM_REG_LR, 0x80001001)
+        u.emu_start(fn['imenu_strip_exit'], ip.STRIP_EXIT[0] + 10, count=20000)
+        self.assertIn(('plut_save',), events)
+        self.assertEqual(struct.unpack('<I', u.mem_read(ram + imenu_off + ip.STRIP_DIRTY, 4))[0], 0)
+        self.assertEqual(struct.unpack('<I', u.mem_read(ram + imenu_off + ip.STRIP_EXT, 4))[0], 0)
+
+        # Highlight move (0x103DF0CA hook) maps r7 through STRIP_VALS[], updates the strip title
+        # immediately before OK is pressed, and jumps to STRIP_MOVE_DONE (0x103DF1F0).
+        u.mem_write(ram + imenu_off + ip.STRIP_EXT, struct.pack('<I', 0x52))
+        u.mem_write(ram + imenu_off + ip.STRIP_TW, struct.pack('<I', 0))
+        from unicorn.arm_const import UC_ARM_REG_R4, UC_ARM_REG_R7
+        for idx, expected_text in ((2, '05 Fuji Classic Chr'), (1, '01 Kodak Portra 400'), (0, '     LUT: OFF      ')):
+            events.clear()
+            u.reg_write(UC_ARM_REG_CPSR, 0x30)
+            u.reg_write(UC_ARM_REG_R4, 0x10)
+            u.reg_write(UC_ARM_REG_R7, idx)
+            u.reg_write(UC_ARM_REG_SP, 0x80003800)
+            u.emu_start(fn['imenu_strip_move'], ip.STRIP_MOVE_DONE, count=20000)
+            self.assertIn(('text_ascii', expected_text, ip.PLUT_TITLE_SLOT), events)
+            self.assertIn(('repaint', cont_lcd, ip.STRIP_REPAINT_CB), events)
+            self.assertNotIn(('plut_save',), events)
 
     def test_imenu_strip_dial_step_rejects_action_zero(self):
         u, fn, ram, imenu_off, plut_off, _, _ = self._make_imenu_uc()
         STEPS_OUT = 0x80003E00
-        # Active LUT (slot = 1): action=0 (OK open) MUST return 0, *steps_out = 0!
+        # Active LUT (slot = 1, 3 items in strip): action=0 (OK open) MUST return 0, *steps_out = 0!
         u.mem_write(ram + imenu_off + ip.STRIP_EXT, struct.pack('<I', 0x52))
+        u.mem_write(ram + imenu_off + ip.STRIP_CNT, struct.pack('<I', 3))
         u.mem_write(ram + plut_off, struct.pack('<I', 1))
         rc = self._call(u, fn['imenu_strip_dial_step'], 0x35, 0, 1, 0, stack_args=(STEPS_OUT,))
         self.assertEqual(rc, 0)
@@ -198,8 +269,9 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
         self.assertEqual(self._call(u, fn['imenu_strip_dial_step'], 0x35, 0x45, 1, 0, stack_args=(STEPS_OUT,)), 1)
 
     def test_imenu_strip_dispatch_inits_strip_top_before_set_items_and_sets_lut_title(self):
-        u, fn, ram, imenu_off, plut_off, _, events = self._make_imenu_uc()
-        # Page 1 override: cell 0 = 0x52 (Photo LUT), selected slot = 1
+        u, fn, ram, imenu_off, plut_off, cont_lcd, events = self._make_imenu_uc()
+        # Page 1 override: cell 0 = 0x52 (Photo LUT), selected slot = 1 (in State 2)
+        u.mem_write(ip.IMENU, bytes([2, 0]))
         u.mem_write(ram + imenu_off + ip.OVERRIDES, bytes([0x52]))
         u.mem_write(ram + plut_off, struct.pack('<I', 1))
         u.mem_write(ip.STRIP_TOP, bytes(20))  # zero before open
@@ -210,10 +282,14 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
         u.reg_write(UC_ARM_REG_LR, 0x80001001)
         u.emu_start(fn['imenu_strip_dispatch'], ip.STRIP_DISPATCH_DONE, count=20000)
 
-        # STRIP_TOP[0].count == 4 was already written BEFORE STRIP_SET_ITEMS_2ROW ran!
-        self.assertIn(('set_items_2row', 17, 4), events)
-        # LUT name was formatted into the strip title on open!
+        # Strip sized to installed LUTs only (3 items: OFF, 1, 5) with STRIP_TOP[0].count == 4!
+        self.assertIn(('set_items_2row', 3, 4), events)
+        # Stock State-2 title widgets created on both displays before binding our title!
+        self.assertIn(('title_create', 0), events)
+        self.assertIn(('title_create', 2), events)
+        # LUT name was formatted into the strip title and repainted on LCD!
         self.assertIn(('text_ascii', '01 Kodak Portra 400', ip.PLUT_TITLE_SLOT), events)
+        self.assertIn(('repaint', cont_lcd, ip.STRIP_REPAINT_CB), events)
 
     def test_card_full_build_succeeds(self):
         from z30_extensions.card import build_card, build_resident
