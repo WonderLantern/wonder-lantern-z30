@@ -10,6 +10,17 @@ from ...assembly import constant, invoke
 CACHE_CLEAN = 0x10204B0C
 CACHE_CLEAN_INVALIDATE = 0x10204B7C
 WAV_BUF_SIZE = PCM_OFFSET - WAV_OFFSET  # 17344 bytes (64B-aligned, >= 17325)
+# Volume gain in quarters per code, one nibble each (100% = 4/4); convert scales by it.
+if any(level % 25 or not 0 < level <= 375 for level in VOLUME_LEVELS) or len(VOLUME_LEVELS) > 8:
+    raise ValueError('Volume levels must be multiples of 25% up to 375%')
+VOLUME_QUARTERS = sum((level // 25) << (4 * code) for code, level in enumerate(VOLUME_LEVELS))
+
+
+def volume_factor(state='r4'):
+    """r3 = gain in quarters for the state's volume code (out of range = 100%); uses r1."""
+    return f"""ldr r3,[{state},#{VOLUME}]; cmp r3,#{len(VOLUME_LEVELS) - 1}; bls volume_ok; movs r3,#0;
+            volume_ok: lsls r3,r3,#2; {constant('r1',VOLUME_QUARTERS)} lsr r3,r1,r3; and r3,r3,#15;"""
+
 
 def audio_code(addresses, path_table, anchor_table):
     codes = {}
@@ -44,7 +55,7 @@ def audio_code(addresses, path_table, anchor_table):
             add r11,r2,r2,lsl #1; lsl r11,r11,#2; movs r10,#6;
             outer: ldrsh r7,[r4]; mov r8,r7; cmp r6,#1; beq last;
             ldrsh r8,[r4,#2]; last: sub r8,r8,r7; mul r7,r7,r10; movs r9,#0;
-            inner: mla r0,r8,r9,r7; sdiv r0,r0,r10;
+            inner: mla r0,r8,r9,r7; sdiv r0,r0,r10; mul r0,r0,r3; asr r0,r0,#2; ssat r0,#16,r0;
             strh r0,[r5],#2; strh r0,[r5],#2; adds r9,#1; cmp r9,#6; bne inner;
             adds r4,#2; subs r6,#1; bne outer;
             mov r0,r11; add sp,#4; pop {r4-r11,pc};
@@ -60,7 +71,7 @@ def audio_code(addresses, path_table, anchor_table):
             mvn r0,#0; str r0,[sp,#8]; {c('r0',path_table)} ldr r1,[r0,r7,lsl #2];
             mov r0,sp; {native(0x1033829e)} mov r0,sp; movs r1,#0; movs r2,#0; {native(0x103382a2)}
             {c('r1',SUCCESS)} cmp r0,r1; bne open_failed;
-            ldr r8,[sp,#8];
+            ldr r8,[sp,#8]; movs r0,#0; str r0,[r4,#{WAV_READY}];
             add r0,r4,#{WAV_OFFSET}; {c('r1',WAV_BUF_SIZE)} {native(CACHE_CLEAN_INVALIDATE)}
             movs r5,#0;
             read_loop: {c('r2',17325)} subs r2,r2,r5; beq read_end;
@@ -75,9 +86,9 @@ def audio_code(addresses, path_table, anchor_table):
             closed: {c('r1',SUCCESS)} cmp r6,r1; bne read_failed;
             add r0,r4,#{WAV_OFFSET}; {c('r1',WAV_BUF_SIZE)} {native(CACHE_CLEAN_INVALIDATE)}
             add r0,r4,#{WAV_OFFSET}; mov r1,r5; {call('validate')} cmp r0,#0; beq invalid;
-            mov r2,r0; add r0,r4,#{WAV_OFFSET+44}; {c('r1',PCM_OFFSET)} add r1,r4,r1; {call('convert')}
+            mov r2,r0; {volume_factor()} add r0,r4,#{WAV_OFFSET+44}; {c('r1',PCM_OFFSET)} add r1,r4,r1; {call('convert')}
             mov r5,r0; {c('r0',PCM_OFFSET)} add r0,r4,r0; mov r1,r5; {native(CACHE_CLEAN)}
-            str r5,[r4,#{LENGTH}]; str r7,[r4,#{SELECTED}]; movs r0,#0; str r0,[r4,#{RESULT}];
+            str r5,[r4,#{LENGTH}]; str r7,[r4,#{SELECTED}]; movs r0,#1; str r0,[r4,#{WAV_READY}]; movs r0,#0; str r0,[r4,#{RESULT}];
             dmb ish; str r0,[r4,#{BUSY}]; movs r0,#1; b done;
             open_failed: ldr r8,[sp,#8]; cmp r8,#0; blt missing;
             mov r0,sp; {native(0x1033832e)} {c('r1',SUCCESS)} cmp r0,r1; beq missing;
@@ -90,6 +101,27 @@ def audio_code(addresses, path_table, anchor_table):
             busy: movs r0,#5; str r0,[r4,#{RESULT}];
             failed: movs r0,#0;
             done: add sp,#64; pop {{r4-r8,pc}};
+        """
+
+    # Re-convert the loaded sound at the current volume from the WAV still in RAM: no SD
+    # access in the menu task. The WAV is used only when the last load converted it
+    # (WAV_READY) and its data size still matches LENGTH; otherwise reload from the card.
+    # Playback reads the PCM by DMA, so a busy sound refuses (RESULT 5).
+    codes['rescale']=f"""
+            push {{r4-r6,lr}}; {call('get')} mov r4,r0; cmp r4,#0; beq failed;
+            ldr r0,[r4,#{LENGTH}]; cmp r0,#0; beq ok;
+            ldr r0,[r4,#{WAV_READY}]; cmp r0,#1; bne reload;
+            add r0,r4,#{BUSY}; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne busy;
+            ldr r2,[r4,#{WAV_OFFSET+40}]; add r0,r2,r2,lsl #1; lsls r0,r0,#2;
+            ldr r1,[r4,#{LENGTH}]; cmp r0,r1; bne stale;
+            {volume_factor()} add r0,r4,#{WAV_OFFSET+44}; {c('r1',PCM_OFFSET)} add r1,r4,r1; {call('convert')}
+            mov r5,r0; {c('r0',PCM_OFFSET)} add r0,r4,r0; mov r1,r5; {native(CACHE_CLEAN)}
+            movs r0,#0; dmb ish; str r0,[r4,#{BUSY}];
+            ok: movs r0,#0; str r0,[r4,#{RESULT}]; movs r0,#1; pop {{r4-r6,pc}};
+            stale: movs r0,#0; dmb ish; str r0,[r4,#{BUSY}];
+            reload: ldr r0,[r4,#{SELECTED}]; {call('load')} pop {{r4-r6,pc}};
+            busy: movs r0,#5; str r0,[r4,#{RESULT}];
+            failed: movs r0,#0; pop {{r4-r6,pc}};
         """
 
     codes['start']=f"""

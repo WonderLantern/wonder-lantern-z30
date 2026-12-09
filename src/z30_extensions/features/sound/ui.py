@@ -20,7 +20,7 @@ class SoundFragments:
     route_pages: str       # the file and switch objects are owned too
 
 
-def fragments(f, strings, fixed, file_names, file_ids, switch_ids, child_templates, group=None):
+def fragments(f, strings, fixed, file_names, file_ids, switch_ids, child_templates, group=None, volumes=None):
     c = constant
     def call(name): return invoke(f[name])
     native = lambda address: invoke(address, thumb=address != 0x10199bdc)
@@ -34,7 +34,7 @@ def fragments(f, strings, fixed, file_names, file_ids, switch_ids, child_templat
             {c('r5',SWITCH_OFFSET)} add r5,r4,r5; mov r0,r5;
             {c('r1',child[SWITCH_INDEX])} movs r2,#44; {native(0x10199bdc)} {sound_parent}str r0,[r5,#4];"""
     labels = f"""{c('r4',fixed)} ldr r0,[r4],#4;
-            movs r1,#{ENTRY_SLOT};movs r2,#0;{call('text_entry')} movs r5,#{TITLE_SLOT};movs r6,#14;
+            movs r1,#{ENTRY_SLOT};movs r2,#0;{call('text_entry')} movs r5,#{TITLE_SLOT};movs r6,#13;
             fixed_loop: ldr r0,[r4],#4;mov r1,r5;movs r2,#0;{call('text')}
             adds r5,#1;subs r6,#1;bne fixed_loop;
             {call('get')} mov r4,r0;{c('r0',strings['off'])} cmp r4,#0;beq enabled;
@@ -45,6 +45,9 @@ def fragments(f, strings, fixed, file_names, file_ids, switch_ids, child_templat
             ldr r1,[r4,#{SELECTED}];cmp r1,#4;bhi selected;
             {c('r0',file_names)} ldr r0,[r0,r1,lsl #2];
             selected: movs r1,#{FILE_VALUE_SLOT};movs r2,#0;{call('text')}
+            movs r1,#0;cmp r4,#0;beq volume_put;ldr r1,[r4,#{VOLUME}];
+            cmp r1,#{len(VOLUME_LEVELS) - 1};bls volume_put;movs r1,#0;
+            volume_put: {c('r0',volumes)} ldr r0,[r0,r1,lsl #2];movs r1,#{VOLUME_VALUE_SLOT};movs r2,#0;{call('text')}
             {c('r0',strings['empty'])} movs r1,#{EMPTY_SLOT};movs r2,#0;{call('text')}
             {c('r0',strings['current'])} movs r1,#{CURRENT_SLOT};movs r2,#0;{call('text')}
             movs r5,#0;
@@ -61,7 +64,7 @@ def fragments(f, strings, fixed, file_names, file_ids, switch_ids, child_templat
     action_pages = f"""{c('r0',FILES_INDEX)}cmp r6,r0;beq file_apply;
             {c('r0',SWITCH_INDEX)}cmp r6,r0;beq switch_apply;"""
     action_controls = f"""cmp r5,#0;beq open_switch;cmp r5,#1;beq open_files;
-            cmp r5,#2;beq preview;cmp r5,#3;bne redraw;
+            cmp r5,#2;beq preview;cmp r5,#4;beq volume_step;cmp r5,#3;bne redraw;
             ldr r0,[r4,#{LENGTH}];cmp r0,#0;beq reload;
             reload:ldr r0,[r4,#{SELECTED}];{call('load')}b redraw;
             open_switch:movs r0,#0;str r0,[r4,#{RESULT}];{list_top(SWITCH_OFFSET, 'r4')}movs r0,#2;{c('r1',SWITCH_INDEX)}{native(0x1045f732)}
@@ -79,6 +82,11 @@ def fragments(f, strings, fixed, file_names, file_ids, switch_ids, child_templat
             return_root:movs r0,#2;{c('r1',sound_page)}{native(0x1045f732)}
             ldr r0,[r4,#{RESULT}];cmp r0,#0;beq draw;
             {sound_parent}{call('show_error')}b done;
+            volume_step:ldr r6,[r4,#{VOLUME}];cmp r6,#{len(VOLUME_LEVELS) - 1};bls volume_valid;movs r6,#0;
+            volume_valid:adds r0,r6,#1;cmp r0,#{len(VOLUME_LEVELS) - 1};bls volume_next;movs r0,#0;
+            volume_next:str r0,[r4,#{VOLUME}];movs r0,#0;str r0,[r4,#{RESULT}];{call('rescale')}
+            cmp r0,#1;beq volume_save;str r6,[r4,#{VOLUME}];b redraw;
+            volume_save:{call('save_settings')}b redraw;
             preview:ldr r0,[r4,#{LENGTH}];cmp r0,#0;beq no_file;
             ldr r0,[r4,#{BUSY}];cmp r0,#0;bne busy;
             {c('r0',0x188c)}{native(0x101993de)}cmp r0,#0;bne busy;

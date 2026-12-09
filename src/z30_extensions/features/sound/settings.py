@@ -15,12 +15,18 @@ from ...assembly import constant, invoke
 def settings_code(f, path, *, state_get='get', close='settings_close',
                   magic=CONFIG_MAGIC, enabled_offset=ENABLED, selected_offset=SELECTED,
                   fd_offset=SETTINGS_FD, enabled_max=1, selected_max=4,
-                  load_sound=True, restore_enabled=False, flag_offset=None):
+                  load_sound=True, restore_enabled=False, flag_offset=None,
+                  extra_offset=None, extra_max=0):
     """Emit a checked SD record; optional layout supports independent video state.
 
     flag_offset: a 0/1 state word kept in bit 8 of the record's enabled word.
     Records without the bit (written before it existed) restore it as 0; a
     module without flag_offset rejects a record that has it set.
+
+    extra_offset: a state word (0..extra_max) kept in the third payload word of the
+    unified WL.CFG record, which older builds write as 0 and never read. A missing or
+    out-of-range value restores as 0, before the sound loads; the legacy 16-byte
+    record has no room for it and leaves the word as it is.
     """
     CONFIG_MAGIC, ENABLED, SELECTED, SETTINGS_FD = magic, enabled_offset, selected_offset, fd_offset
     c = constant
@@ -47,6 +53,12 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
         mov r0,sp;movs r1,#48;{n(0x10199c40)}
         mvn r0,#0;str r0,[sp,#8];mov r0,sp;{c('r1',path)}{n(0x1033829e)}
     """
+    if extra_offset is None:
+        save_extra, restore_extra = 'movs r1,#0;str r1,[sp,#8];', ''
+    else:
+        save_extra = f'ldr r1,[r4,#{extra_offset}];str r1,[sp,#8];'
+        restore_extra = (f'ldr r1,[sp,#56];cmp r1,#{extra_max};bls extra_ok;movs r1,#0;'
+                         f'extra_ok:str r1,[r4,#{extra_offset}];')
     use_unified = 'cfg_write' in f and 'cfg_read' in f
     # Native wrapper 10338414 converts raw zero-success to SUCCESS.
     # Raw write 102c8a6a is operation 9, with the same count-out convention.
@@ -54,7 +66,7 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
         save_body = f"""
             push {{r4-r6,lr}};sub sp,#24;{call('get')}mov r4,r0;cmp r4,#0;beq failed;
             {save_enabled}str r1,[sp];ldr r1,[r4,#{SELECTED}];str r1,[sp,#4];
-            movs r1,#0;str r1,[sp,#8];str r1,[sp,#12];
+            {save_extra}movs r1,#0;str r1,[sp,#12];
             {c('r0',CONFIG_MAGIC)}mov r1,sp;{invoke(f['cfg_write'])}cmp r0,#1;bne failed;
             {report_success}movs r0,#1;b done;
             failed:cmp r4,#0;beq no_state;
@@ -65,7 +77,7 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
             push {{r4-r8,lr}};sub sp,#72;{call('get')}mov r4,r0;cmp r4,#0;beq done;
             {c('r0',CONFIG_MAGIC)}add r1,sp,#48;{invoke(f['cfg_read'])}cmp r0,#1;bne legacy;
             ldr r5,[sp,#48];{check_enabled}ldr r6,[sp,#52];cmp r6,#{selected_max};bhi done;
-            {restore}
+            {restore_extra}{restore}
             legacy:
             {initialize}
             mov r0,r4;{call('settings_close')}cmp r0,#1;bne done;

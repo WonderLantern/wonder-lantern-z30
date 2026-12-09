@@ -117,5 +117,159 @@ class ShutterSoundLoadTests(unittest.TestCase):
         self.assertEqual(fx.word(LENGTH), (len(good_wav) - 44) * 12)
 
 
+@unittest.skipUnless(Uc and SOURCE.is_file(), 'requires Unicorn and stock Z_30_0120.bin')
+class ShutterSoundVolumeTests(unittest.TestCase):
+    """Volume: PCM scaled at convert, re-scaled from RAM, kept in the WLS1 record's third word."""
+
+    @classmethod
+    def setUpClass(cls):
+        from z30_extensions.build import build
+        from z30_extensions.container import extract_eg
+        cls.stock = extract_eg(SOURCE.read_bytes())
+        cls.image, cls.report = build(cls.stock, 'full', menu_tab=True)
+
+    def _fixture(self, files, **kwargs):
+        from verify_sound_settings import Fixture
+        return Fixture(self.stock, self.image, self.report, files, properties={}, **kwargs)
+
+    @staticmethod
+    def _wav(samples):
+        import io
+        import struct
+        import wave
+        out = io.BytesIO()
+        with wave.open(out, 'wb') as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(8000)
+            w.writeframes(struct.pack(f'<{len(samples)}h', *samples))
+        return out.getvalue()
+
+    def _pcm(self, fx):
+        import struct
+        from z30_extensions.features.menu.layout import LENGTH, PCM_OFFSET
+        length = fx.word(LENGTH)
+        return struct.unpack(f'<{length // 2}h', bytes(fx.u.mem_read(fx.state + PCM_OFFSET, length)))
+
+    def _expected(self, samples, level):
+        """The 6x interpolated stereo PCM the native convert makes, scaled and saturated."""
+        out = []
+        for i, a in enumerate(samples):
+            b = samples[i + 1] if i + 1 < len(samples) else a
+            for k in range(6):
+                v = int(((b - a) * k + a * 6) / 6)          # sdiv truncates toward zero
+                v = max(-32768, min(32767, (v * (level // 25)) >> 2))
+                out += [v, v]
+        return out
+
+    SAMPLES = [0, 1000, -1000, 12000, -12000, 32767, -32768, 7, -7, 20000]
+
+    def test_volume_levels_and_report(self):
+        from z30_extensions.features.menu.layout import VOLUME_LEVELS
+        sound = self.report['features']['shutter_sound']
+        self.assertEqual(VOLUME_LEVELS[0], 100)   # code 0: zeroed state and old records
+        self.assertEqual(sound['volume_levels'], [f'{v}%' for v in VOLUME_LEVELS])
+        self.assertIn('rescale', sound['functions'])
+        page = sound['pages'][str(sound['sound_settings_page'])]
+        self.assertEqual(page['count'], 5)
+        self.assertEqual(page['value_rectangles'][4][0], 366)   # the volume row shows its value
+
+    def test_load_scales_pcm_for_every_level(self):
+        from z30_extensions.features.menu.layout import RESULT, VOLUME, VOLUME_LEVELS
+        wav = self._wav(self.SAMPLES)
+        for code, level in enumerate(VOLUME_LEVELS):
+            with self.subTest(level=level):
+                fx = self._fixture({'A:\\SHUTTER\\1.WAV': wav})
+                fx.set(VOLUME, code)
+                self.assertEqual(fx.call(fx.f['load'], (1,)), 1)
+                self.assertEqual(fx.word(RESULT), 0)
+                self.assertEqual(list(self._pcm(fx)), self._expected(self.SAMPLES, level))
+
+    def test_out_of_range_volume_plays_at_full_level(self):
+        from z30_extensions.features.menu.layout import VOLUME
+        wav = self._wav(self.SAMPLES)
+        fx = self._fixture({'A:\\SHUTTER\\1.WAV': wav})
+        fx.set(VOLUME, 99)
+        self.assertEqual(fx.call(fx.f['load'], (1,)), 1)
+        self.assertEqual(list(self._pcm(fx)), self._expected(self.SAMPLES, 100))
+
+    def test_rescale_uses_ram_wav_without_sd_access(self):
+        from z30_extensions.features.menu.layout import BUSY, RESULT, VOLUME, VOLUME_LEVELS
+        from z30_extensions.features.sound.audio import CACHE_CLEAN
+        wav = self._wav(self.SAMPLES)
+        fx = self._fixture({'A:\\SHUTTER\\1.WAV': wav})
+        self.assertEqual(fx.call(fx.f['load'], (1,)), 1)
+        for code, level in enumerate(VOLUME_LEVELS):
+            fx.calls.clear()
+            fx.set(VOLUME, code)
+            self.assertEqual(fx.call(fx.f['rescale']), 1)
+            self.assertEqual((fx.word(RESULT), fx.word(BUSY)), (0, 0))
+            self.assertEqual(list(self._pcm(fx)), self._expected(self.SAMPLES, level))
+            self.assertNotIn('0x103382a2', fx.calls)    # no open, no read: RAM only
+            self.assertNotIn('0x10338414', fx.calls)
+            self.assertIn(hex(CACHE_CLEAN), fx.calls)    # the PCM is cleaned for audio DMA
+
+    def test_rescale_refuses_while_the_sound_plays(self):
+        from z30_extensions.features.menu.layout import BUSY, RESULT, VOLUME
+        wav = self._wav(self.SAMPLES)
+        fx = self._fixture({'A:\\SHUTTER\\1.WAV': wav})
+        self.assertEqual(fx.call(fx.f['load'], (1,)), 1)
+        before = self._pcm(fx)
+        fx.set(BUSY, 3)
+        fx.set(VOLUME, 3)
+        self.assertEqual(fx.call(fx.f['rescale']), 0)
+        self.assertEqual((fx.word(RESULT), fx.word(BUSY)), (5, 3))
+        self.assertEqual(self._pcm(fx), before)
+
+    def test_rescale_reloads_when_the_wav_buffer_was_overwritten(self):
+        from z30_extensions.features.menu.layout import LENGTH, RESULT, SELECTED, VOLUME
+        wav = self._wav(self.SAMPLES)
+        fx = self._fixture({'A:\\SHUTTER\\1.WAV': wav, 'A:\\SHUTTER\\2.WAV': b'RIFF' + bytes(100)})
+        self.assertEqual(fx.call(fx.f['load'], (1,)), 1)
+        self.assertEqual(fx.call(fx.f['load'], (2,)), 0)      # invalid file read over the WAV buffer
+        self.assertEqual((fx.word(SELECTED), fx.word(LENGTH)), (1, (len(wav) - 44) * 12))
+        fx.calls.clear()
+        fx.set(VOLUME, 4)                                       # 50%
+        self.assertEqual(fx.call(fx.f['rescale']), 1)
+        self.assertIn('0x10338414', fx.calls)                   # read SHUTTER/1.WAV again
+        self.assertEqual(fx.word(RESULT), 0)
+        self.assertEqual(list(self._pcm(fx)), self._expected(self.SAMPLES, 50))
+
+    def test_rescale_without_a_sound_only_keeps_the_setting(self):
+        from z30_extensions.features.menu.layout import RESULT, VOLUME
+        fx = self._fixture({})
+        fx.set(VOLUME, 2)
+        fx.calls.clear()
+        self.assertEqual(fx.call(fx.f['rescale']), 1)
+        self.assertEqual(fx.word(RESULT), 0)
+        self.assertNotIn('0x103382a2', fx.calls)
+
+    def test_volume_persists_in_the_unified_record(self):
+        from z30_extensions.features.menu.layout import CONFIG_MAGIC, ENABLED, LENGTH, SELECTED, VOLUME
+        from z30_extensions.host.config import CFG_CAMERA_PATH, unpack_config
+        wav = self._wav(self.SAMPLES)
+        files = {'A:\\SHUTTER\\1.WAV': wav}
+        first = self._fixture(files)
+        self.assertEqual(first.call(first.f['load'], (1,)), 1)
+        first.set(ENABLED, 1)
+        first.set(VOLUME, 5)                                    # 75%
+        self.assertEqual(first.call(first.f['save_settings']), 1)
+        self.assertEqual(unpack_config(files[CFG_CAMERA_PATH])[CONFIG_MAGIC], (1, 1, 5, 0))
+        second = self._fixture(files)                           # fresh RAM boot restores, then loads
+        self.assertEqual((second.word(ENABLED), second.word(SELECTED), second.word(VOLUME)), (1, 1, 5))
+        self.assertEqual(second.word(LENGTH), (len(wav) - 44) * 12)
+        self.assertEqual(list(self._pcm(second)), self._expected(self.SAMPLES, 75))
+
+    def test_old_and_out_of_range_records_restore_full_volume(self):
+        from z30_extensions.features.menu.layout import CONFIG_MAGIC, ENABLED, SELECTED, VOLUME
+        from z30_extensions.host.config import CFG_CAMERA_PATH, pack_config
+        wav = self._wav(self.SAMPLES)
+        for third in (0, 6, 0xFFFFFFFF):                        # 0: records written before the volume
+            with self.subTest(third=third):
+                files = {'A:\\SHUTTER\\1.WAV': wav,
+                         CFG_CAMERA_PATH: pack_config({CONFIG_MAGIC: (1, 1, third, 0)})}
+                fx = self._fixture(files)
+                self.assertEqual((fx.word(ENABLED), fx.word(SELECTED), fx.word(VOLUME)), (1, 1, 0))
+                self.assertEqual(list(self._pcm(fx)), self._expected(self.SAMPLES, 100))
+
+
 if __name__ == '__main__':
     unittest.main()
