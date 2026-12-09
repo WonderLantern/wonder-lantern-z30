@@ -724,7 +724,11 @@ def add(plan):
                           f"pl_txt:mov r0,r1;{fn('imenu_plut_text')}")
     if borrows:
         n_car = len(carriers)
+        # The grid title of a lent cell reads our text slot (kind 2 ASCII / 3 Unicode by the
+        # language), so the labels are written here, on every photo grid build: after power-on
+        # (page 1 can hold our items; no flip has written them yet) and after a language change.
         codes['imenu_lend'] = f'''push {{r4-r11,lr}};sub sp,#12;{fn('imenu_state')}mov r7,r0;cmp r7,#0;beq lend_out;
+            {fn('imenu_labels')}
             movs r4,#0;
             rst_lp:add r0,r7,#{LENT_CARRIER};ldrb r1,[r0,r4];cmp r1,#0;beq rst_nx;
             movs r2,#0;strb r2,[r0,r4];subs r1,#1;movs r2,#{CARRIER_REC_BYTES};mul r1,r1,r2;

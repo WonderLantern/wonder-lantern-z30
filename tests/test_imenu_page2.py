@@ -674,6 +674,19 @@ class PageTest(unittest.TestCase):
                    begin=ip.SETTING_GET_CHECK, end=ip.SETTING_GET_CHECK)
         fx.call(ip.SETTING_GET[0], (0x529,))
         self.assertEqual(fx.log, [('check', 0x529)])
+    def test_grid_build_writes_the_labels(self):
+        # The grid title of our cells reads our text slots. A photo grid build writes them
+        # itself: right after power-on on page 1 (no flip, no f1 yet) and in the current language.
+        slots = [i['slot'] for i in self.items().values()]
+        for language in (3, 26, 27):
+            fx = self.fixture({}, {0x1400: language})
+            overrides = [0] * 12
+            overrides[2] = 0x53
+            fx.texts = []
+            self.build_grid(fx, 0, overrides=overrides)
+            self.assertEqual(fx.texts[:len(slots)], slots, language)
+            self.assertIn('stamp', self.lent(fx))
+
     def test_stamp_double_row_strip(self):
         # OK on the date stamp cell opens our own double-row State-2 strip (no lent stock
         # sub-page): the bottom row is the format (rear dial), the top row the style, 4 colors
