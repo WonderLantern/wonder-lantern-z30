@@ -19,7 +19,7 @@ from ...host import skin_soften as host
 from . import date_stamp, encode_timing, parallel, pipeline
 from .skin_soften_payload import CODE, SHA256, SIZE
 
-HOOK_BYTES = 128
+HOOK_BYTES = 192
 GATE_BYTES = 256
 LATCH_BYTES = 256
 DETECT_CAVE_BYTES = 64
@@ -41,14 +41,16 @@ ST_LATCH_CNT = 14 * 4
 ST_LATCH_BOX = 15 * 4
 
 
-def _hook(get, state_offset, code):
-    """skin_hook(r0=args, r1=ctx, r2=lr): fast-path return when level == OFF."""
+def _hook(get, state_offset, code, busy=0):
+    """skin_hook(r0=args, r1=ctx, r2=lr): fast-path return when level == OFF. busy
+    (parallel.par_busy, 0 without it) shows the shared effects dialog over a full-size image."""
     return (f'push {{r4-r7,lr}};sub sp,#16;mov r4,r0;mov r5,r1;mov r6,r2;'
             f'{n(get)}cmp r0,#0;beq out;'
             + c('r1', state_offset) + 'add r7,r0,r1;ldr r0,[r7];cmp r0,#0;beq out;'
             'str r4,[sp];str r5,[sp,#4];str r6,[sp,#8];str r7,[sp,#12];'
-            'mov r0,sp;'
+            + parallel.busy_open(busy) + 'mov r0,sp;'
             + c('r12', code | 1) + 'blx r12;'
+            + parallel.busy_close(busy) +
             'out:add sp,#16;pop {r4-r7,pc};')
 
 
@@ -120,7 +122,7 @@ def add(plan, downstream=False, shared_detect=False):
             raise ValueError(f'Unexpected stock encode call at {site:#x}')
     code = plan.alloc(CODE)
     hook = plan.alloc(bytes(HOOK_BYTES))
-    plan.put(hook, assemble(_hook(get, control['state_offset'], code), hook, HOOK_BYTES))
+    plan.put(hook, assemble(_hook(get, control['state_offset'], code, parallel.busy(plan)), hook, HOOK_BYTES))
     plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [encode_timing.wrap(plan, hook, 'skin soften')]
 
     latch = plan.alloc(bytes(LATCH_BYTES))

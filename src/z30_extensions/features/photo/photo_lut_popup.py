@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
-"""1:1 stock-style "Applying LUT..." dialog sprite (384x88, 16-color indexed).
+"""1:1 stock-style "Processing..." dialog sprite (384x88, 16-color indexed).
+
+One dialog for every pre-JPEG effect (skin soften, soft focus, photo LUT, film grain):
+photo_lut.plut_draw_popup paints it, parallel.par_busy is how the other effects reach it.
 
 render(image) draws it at build time like the camera's own message boxes: a square black
 box with a thin grey frame, a white hourglass and white text in the camera's own UI font
@@ -41,7 +44,7 @@ _DATA_B64 = (
 )
 
 
-TEXT = 'Applying LUT...'
+TEXT = 'Processing...'
 TEXT_PX = 30                 # em height in pixels (stock dialog body text size)
 BOX_ALPHA = 0xE0
 FRAME_Y = 0xA0               # light grey frame, like the stock back button outline
@@ -143,6 +146,46 @@ def sprite_bytes():
     raw = zlib.decompress(base64.b64decode(_DATA_B64))
     assert len(raw) == (WIDTH * HEIGHT) // 2
     return raw
+
+
+# Rows of the box plut_draw_popup compares before it skips a repaint: (first, step, count) in
+# physical rows of the landscape box (WIDTH wide) and of the portrait box (HEIGHT wide).
+CHECK_LAND = (2, 8, 11)      # rows 2, 10, ..., 82 (clear of rounded corners)
+CHECK_PORT = (4, 16, 24)     # rows 4, 20, ..., 372
+
+
+def _index(sprite, x, y):
+    i = y * WIDTH + x
+    return (sprite[i // 2] >> (4 * (i & 1))) & 15
+
+
+def _alpha_rows(sprite, palette, width, rows, pixel_of):
+    """Alpha bytes the blit leaves on ROWS of a box WIDTH wide; pixel_of(px, py) -> sprite
+    (x, y). None when a pixel pair of a row is skipped (left as the overlay had it)."""
+    alpha = [struct.unpack_from('<I', palette, 4 * k)[0] >> 24 for k in range(16)]
+    out = bytearray()
+    for py in rows:
+        for px in range(0, width, 2):
+            idx = [_index(sprite, *pixel_of(x, py)) for x in (px, px + 1)]
+            if idx == [0, 0]:
+                return None
+            out += bytes(alpha[k] for k in idx)
+    return bytes(out)
+
+
+def check_table(sprite, palette):
+    """Expected alpha of the sampled rows: landscape, portrait 90 deg, portrait 270 deg, one
+    after the other (CHECK_LAND / CHECK_PORT rows); None when a sampled row has skipped pixels
+    (then plut_draw_popup always repaints)."""
+    def rows(first, step, count):
+        return [first + step * k for k in range(count)]
+    parts = (
+        _alpha_rows(sprite, palette, WIDTH, rows(*CHECK_LAND), lambda x, y: (x, y)),
+        # Portrait 90 deg: physical (px, py) <- sprite (WIDTH-1-py, px); 270 deg: (py, HEIGHT-1-px).
+        _alpha_rows(sprite, palette, HEIGHT, rows(*CHECK_PORT), lambda x, y: (WIDTH - 1 - y, x)),
+        _alpha_rows(sprite, palette, HEIGHT, rows(*CHECK_PORT), lambda x, y: (y, HEIGHT - 1 - x)),
+    )
+    return None if None in parts else b''.join(parts)
 
 
 def sprite_and_palette(image=None):

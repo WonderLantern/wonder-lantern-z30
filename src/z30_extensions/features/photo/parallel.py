@@ -18,6 +18,12 @@ through the menu getter, so it is writable RAM on flash and card builds alike. L
 +28 worker state (0 none, 1 ready, 2 failed), +32 the failing step's result, +64 task object
 (event at +32, callback +44, mask +48), +192 task config.
 
+The shared effects dialog: par_busy(r0=mode) calls the photo LUT core's plut_draw_popup
+(photo_lut.POP_*) through a cell photo_lut fills (set_popup), and does nothing while it is 0.
+Effects call it with POP_PAINT / POP_DONE around their work on a full-size image
+(busy_open / busy_close); par_for calls POP_KEEP on the caller after each of its chunks, so
+one cheap check keeps the dialog up through every effect's passes.
+
 Publishing a job first parks the row counter at 0xFFFFFFFF (nothing to take), then writes
 fn/arg/step/count, then resets the counter: a worker waking up late can only ever take chunks
 of the job it then reads.
@@ -42,11 +48,15 @@ MS_CLOCK = 0xC18EB098
 RTOS_SLEEP = 0x1021994A
 TASK_BUILD, TASK_START, ZERO_FILL = 0x10219876, 0x10199CD6, 0x10199C40
 EVENT_CREATE, EVENT_POST, DISPATCH = 0x10199D78, 0x10199CDC, 0x10199C90
-CODE_BYTES = 768
+CODE_BYTES = 800
+ENTRY_BUSY = 4           # par_for at +0 (b.w), par_busy at +4
+POP_PAINT, POP_DONE, POP_KEEP = 0, 2, 3      # photo_lut plut_draw_popup modes
+BUSY_MIN_ROWS = 512      # the dialog is for full-size images (the LUT kernels' rule)
 
 
-def par_asm(get, state_offset):
-    """par_for at offset 0, then its helpers."""
+def par_asm(get, state_offset, popup_cell=0):
+    """par_for at offset 0, then its helpers (par_busy only with popup_cell)."""
+    keep = f'movs r0,#{POP_KEEP};bl par_busy;' if popup_cell else ''
     return (
         # par_for(fn, arg, count, step)
         'par_for:push {r4-r11,lr};sub sp,#8;mov r4,r0;mov r5,r1;mov r6,r2;mov r10,r3;'
@@ -57,10 +67,10 @@ def par_asm(get, state_offset):
         f'str r4,[r7,#{P_FN}];str r5,[r7,#{P_ARG}];str r10,[r7,#{P_STEP}];str r6,[r7,#{P_COUNT}];'
         f'movs r0,#0;str r0,[r7,#{P_DONE}];dmb sy;str r0,[r7,#{P_NEXT}];dmb sy;'
         f'add r0,r7,#{P_TASK};movs r1,#1;{n(EVENT_POST)}'
-        'pf_lp:bl par_take;cmp r0,#0;blt pf_fin;mov r2,r1;mov r1,r0;mov r0,r5;movs r3,#0;blx r4;b pf_lp;'
+        f'pf_lp:bl par_take;cmp r0,#0;blt pf_fin;mov r2,r1;mov r1,r0;mov r0,r5;movs r3,#0;blx r4;{keep}b pf_lp;'
         # Wait for the worker's chunk in progress, sleeping so that core's lower tasks run.
         f'pf_fin:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp];movs r8,#0;'
-        f'pf_wait:dmb sy;ldr r0,[r7,#{P_BUSY}];cmp r0,#0;beq pf_done;'
+        f'pf_wait:{keep}dmb sy;ldr r0,[r7,#{P_BUSY}];cmp r0,#0;beq pf_done;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[sp];subs r0,r0,r1;{c("r1", PAR_TIMEOUT_MS)}cmp r0,r1;'
         f'bhs pf_late;movs r0,#1;{n(RTOS_SLEEP)}b pf_wait;'
         'pf_late:mov r8,#0x80000000;'
@@ -104,6 +114,9 @@ def par_asm(get, state_offset):
         f'mov r0,r6;{n(TASK_START)}cmp r0,#0;bne pi_fail;'
         f'dmb sy;movs r0,#1;str r0,[r4,#{P_READY}];pi_out:pop {{r4-r6,pc}};'
         f'pi_fail:str r0,[r4,#{P_RC}];pop {{r4-r6,pc}};'
+        # par_busy(r0=mode): tail-call the dialog through its cell (0 = no dialog in the build).
+        + (f'par_busy:{c("r1", popup_cell)}ldr r1,[r1];cbz r1,pb_out;bx r1;pb_out:bx lr;' if popup_cell else
+           'par_busy:bx lr;')
     )
 
 
@@ -116,9 +129,43 @@ def ensure(plan):
     if control is None:
         return 0
     get = int(plan.features['menu_framework']['functions']['get'], 16)
+    cell = plan.alloc(bytes(4))
     addr = plan.alloc(bytes(CODE_BYTES))
-    plan.put(addr, assemble(par_asm(get, control['state_offset']), addr, CODE_BYTES))
+    src = 'b.w par_for;b.w par_busy;' + par_asm(get, control['state_offset'], cell)
+    plan.put(addr, assemble(src, addr, CODE_BYTES))
     plan.features['photo_parallel'] = dict(
-        par_for=hex(addr | 1), job=f'photo LUT state + {PAR_OFFSET} (64-aligned)',
+        par_for=hex(addr | 1), par_busy=hex((addr + ENTRY_BUSY) | 1), popup_cell=hex(cell),
+        job=f'photo LUT state + {PAR_OFFSET} (64-aligned)',
         worker=f'core field {WORKER_CORE}, priority {WORKER_PRIORITY}, stack {WORKER_STACK}')
     return addr
+
+
+def busy(plan):
+    """par_busy's address (even), 0 without par_for in the build."""
+    par_for = ensure(plan)
+    return par_for + ENTRY_BUSY if par_for else 0
+
+
+def set_popup(plan, popup):
+    """Point par_busy at the dialog (photo_lut's plut_draw_popup entry)."""
+    import struct
+    if ensure(plan):
+        plan.put(int(plan.features['photo_parallel']['popup_cell'], 16), struct.pack('<I', popup | 1))
+        plan.features['photo_parallel']['popup'] = hex(popup | 1)
+
+
+def busy_open(busy_fn, args='r4', label='bo'):
+    """Hook fragment: show the dialog when the image (args[0] = descriptor, rows at +12) is
+    full size. ARGS holds the stock encode argument block; clobbers r0-r3, r12."""
+    if not busy_fn:
+        return ''
+    return (f'ldr r0,[{args}];cbz r0,{label}_x;ldrh r0,[r0,#12];cmp r0,#{BUSY_MIN_ROWS};blo {label}_x;'
+            f'movs r0,#{POP_PAINT};{n(busy_fn)}{label}_x:')
+
+
+def busy_close(busy_fn, args='r4', label='bc'):
+    """Hook fragment: the effect's work is over (same full-size test as busy_open)."""
+    if not busy_fn:
+        return ''
+    return (f'ldr r0,[{args}];cbz r0,{label}_x;ldrh r0,[r0,#12];cmp r0,#{BUSY_MIN_ROWS};blo {label}_x;'
+            f'movs r0,#{POP_DONE};{n(busy_fn)}{label}_x:')

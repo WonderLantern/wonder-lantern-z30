@@ -231,6 +231,7 @@ ENTRY_OPEN = 36
 ENTRY_PICKER = 40
 ENTRY_PICKER_ON = 44   # plut_picker_on() -> 1 while the i-menu LUT picker is up
 ENTRY_POPUP_TICK = 48  # plut_popup_tick(): erase the capture dialog after the shot's LUT work
+ENTRY_POPUP = 52       # plut_draw_popup(mode): the dialog every pre-JPEG effect shares
 # The i-menu photo grid (imenu_page2): the picker is drawn only while it shows.
 IMENU_VIEW, IMENU_SUBSTATE, IMENU_NAV_STATE = 3, 0xC1829070 + 1, 0xC182D8C4
 
@@ -276,16 +277,25 @@ LCD_VRAM_LO = 0xCD900000
 POP_X, POP_Y, POP_W, POP_H = popup_art.POS_X, popup_art.POS_Y, popup_art.WIDTH, popup_art.HEIGHT
 POP_P_X, POP_P_Y, POP_P_W, POP_P_H = 316, 48, POP_H, POP_W
 PORTRAIT_ORIENTATION = 0x1021B5F6
-# plut_draw_popup modes; the popup stays up until POPUP_HOLD_MS after the last LUT work of a shot.
-POP_PAINT, POP_CLEAR, POP_DONE = 0, 1, 2
+# plut_draw_popup modes; the popup stays up until POPUP_HOLD_MS after the last effect work of a
+# shot. One dialog serves every pre-JPEG effect (skin soften, soft focus, LUT, grain): the others
+# reach it through parallel.par_busy, and par_for keeps it up (POP_KEEP) after each chunk.
+#   POP_PAINT  show it (and mark work under way)
+#   POP_CLEAR  erase it now
+#   POP_DONE   work over: stamp the time (the tick erases POPUP_HOLD_MS later)
+#   POP_KEEP   if it is shown and POPUP_CHECK_MS passed since the last check: repaint it, but
+#              only when the overlay lost it (sampled alpha rows differ): cheap from hot loops
+POP_PAINT, POP_CLEAR, POP_DONE, POP_KEEP = 0, 1, 2, 3
 POPUP_HOLD_MS = 500
-# While LUT work is under way (+12 working) the tick never erases the dialog, unless nothing
+POPUP_CHECK_MS = 20
+# While effect work is under way (+12 working) the tick never erases the dialog, unless nothing
 # repainted it for this long (a stuck flag must not leave it on screen for good).
 POPUP_WORK_TIMEOUT_MS = 5000
-# The kernels repaint every POPUP_REPAINT_ROWS rows and the table load every 4 MiB: the stock
-# UI flips between two overlay banks and redraws them, which wiped a dialog painted only once.
+# The kernels keep it every POPUP_REPAINT_ROWS rows and the table load after every chunk: the
+# stock UI flips between two overlay banks and redraws them, which wiped a dialog painted once.
 POPUP_REPAINT_ROWS = 128
-POPUP_STATE_BYTES = 16  # +0 shown, +4 ms of last paint/work, +8 shape (1=land, 2=port), +12 working
+# +0 shown, +4 ms of last paint/work, +8 shape (1=land, 2=port), +12 working, +16 ms of last keep check
+POPUP_STATE_BYTES = 20
 
 # Flash builds (v105): the buffers the code writes live in RAM, in the extension menu block
 # (photo_lut_ui reserves RAM_BYTES at ram_offset). The EG range, the tail included, is
@@ -351,7 +361,7 @@ def ramify(src, ram_offset):
     return out
 
 
-def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portrait_offset=None):
+def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portrait_offset=None, check=0):
     """plut_draw_popup(r0=mode): centered 384x88 stock-style Nikon modal dialog.
 
     Modes: POP_PAINT draws it (and marks it shown), POP_CLEAR erases it now, POP_DONE only
@@ -362,6 +372,14 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
     When Portrait UI is enabled and the camera is held upright (ori 1 = 270 deg or ori 2 = 90 deg),
     blits the sprite rotated on the fly into the centered 88x384 physical box (316, 48) and records
     shape=2 in popup_state+8 so pop_clear_alpha erases the exact painted box even if rotated mid-shot.
+
+    POP_KEEP (hot loops, par_for after each chunk) does nothing unless the dialog is shown and
+    POPUP_CHECK_MS passed since its last check. A paint over a dialog already shown in the same
+    shape first compares sampled rows of the live alpha bank with what the blit leaves there
+    (check = photo_lut_popup.check_table, 11 landscape / 24 portrait rows across the whole box
+    width): when all match, the overlay lost none of it and the 33 K-pixel blit is skipped; any
+    difference (the overlay redrew all or part of the box) repaints. Without check every paint
+    blits.
     """
     if portrait_offset is not None and get:
         ori_check = (
@@ -372,11 +390,37 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         )
     else:
         ori_check = 'movs r5,#0;'
+    sentinel_check = ''
+    if check:
+        lf, ls, ln = popup_art.CHECK_LAND
+        pf, ps, pn = popup_art.CHECK_PORT
+        land_bytes, port_bytes = ln * POP_W, pn * POP_P_W
+        # r8 = first sampled alpha row, r9 = expected bytes, r10 = rows left, r11 = words per
+        # row, r1 / [sp,#20] = alpha bytes between sampled rows. Each row is cleaned +
+        # invalidated first: the stock UI redraws the banks behind the cache.
+        sentinel_check = (
+            'cmp r9,#0;beq pop_blit;cmp r5,#0;bne pop_sn_port;'
+            f'{c("r8", (POP_Y + lf) * 0x2d0 + POP_X)}{c("r9", check)}movs r10,#{ln};movs r11,#{POP_W // 4};'
+            f'{c("r0", ls * 0x2d0)}b pop_sn_go;'
+            f'pop_sn_port:{c("r8", (POP_P_Y + pf) * 0x2d0 + POP_P_X)}{c("r9", check + land_bytes)}'
+            f'cmp r5,#2;beq pop_sn_p90;{c("r9", check + land_bytes + port_bytes)}'
+            f'pop_sn_p90:movs r10,#{pn};movs r11,#{POP_P_W // 4};{c("r0", ps * 0x2d0)}'
+            'pop_sn_go:str r0,[sp,#20];add r8,r8,r7;'
+            f'pop_sn_row:mov r0,r8;lsls r1,r11,#2;{n(CACHE_CLEAN_INVALIDATE)}'
+            'mov r0,r8;mov r1,r11;'
+            'pop_sn_w:ldr r2,[r0],#4;ldr r3,[r9],#4;cmp r2,r3;bne pop_blit;subs r1,#1;bne pop_sn_w;'
+            'ldr r0,[sp,#20];add r8,r8,r0;subs r10,#1;bne pop_sn_row;'
+            'b pop_out;'
+            'pop_blit:')
     return (
         'plut_draw_popup:push {r4-r11,lr};sub sp,#24;'
         'mov r4,r0;'
-        f'cmp r4,#{POP_DONE};bne pop_go;'
+        f'cmp r4,#{POP_DONE};bne pop_keep;'
         f'{c("r0", popup_state)}{c("r1", MS_CLOCK)}ldr r1,[r1];str r1,[r0,#4];movs r1,#0;str r1,[r0,#12];b pop_out;'
+        f'pop_keep:cmp r4,#{POP_KEEP};bne pop_go;'
+        f'{c("r0", popup_state)}ldr r1,[r0,#0];cmp r1,#0;beq pop_out;'
+        f'{c("r2", MS_CLOCK)}ldr r2,[r2];ldr r1,[r0,#16];subs r1,r2,r1;cmp r1,#{POPUP_CHECK_MS};blo pop_out;'
+        'str r2,[r0,#16];movs r4,#0;'
         'pop_go:'
         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq pop_ph_ok;cmp r0,#2;bne pop_out;'
         'pop_ph_ok:'
@@ -417,7 +461,10 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         # Paint mode: check orientation, clear old box if shape changed, then record alpha_base.
         f'pop_paint:{ori_check}'
         'movs r4,#1;cmp r5,#0;it ne;movne r4,#2;'
-        f'{c("r0", popup_state)}ldr r1,[r0,#8];cmp r1,#0;beq pop_shape_ok;cmp r1,r4;beq pop_shape_ok;'
+        # r9 = 1: already shown in this shape, so the sentinels may say the blit can be skipped.
+        f'{c("r0", popup_state)}movs r9,#0;ldr r1,[r0,#0];cmp r1,#1;bne pop_fresh;'
+        'ldr r1,[r0,#8];cmp r1,r4;bne pop_fresh;mov r9,#1;pop_fresh:'
+        'ldr r1,[r0,#8];cmp r1,#0;beq pop_shape_ok;cmp r1,r4;beq pop_shape_ok;'
         # Orientation changed while popup was up: erase old shape from live + recorded banks first.
         'mov r0,r7;bl pop_clear_alpha;'
         f'{c("r8", banks_addr)}ldr r0,[r8,#0];cmp r0,#0;beq pop_sc_b1;cmp r0,r7;beq pop_sc_b1;bl pop_clear_alpha;'
@@ -427,7 +474,7 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         'ldr r1,[r0,#0];cmp r1,#0;beq pop_rec0;cmp r1,r7;beq pop_rec_ok;'
         'str r7,[r0,#4];b pop_rec_ok;'
         'pop_rec0:str r7,[r0,#0];'
-        'pop_rec_ok:cmp r5,#0;bne pop_paint_port;'
+        f'pop_rec_ok:{sentinel_check}cmp r5,#0;bne pop_paint_port;'
 
         # Landscape blit: 384x88 4-bit indexed sprite 1:1 (192 pixel pairs per row) + CACHE_CLEAN each row.
         f'{c("r0", POP_Y * 0x5a0 + POP_X * 2)}add r6,r6,r0;'
@@ -725,7 +772,7 @@ def _apply_nv16_src():
         'movs r0,#0;bl plut_draw_popup;'
         'nv16_row:ldr r7,[sp,#12];cmp r7,#0;beq nv16_done;'
         f'tst r7,#{POPUP_REPAINT_ROWS - 1};bne nv16_np;ldr r1,[sp,#28];cmp r1,#512;blo nv16_np;'
-        'movs r0,#0;bl plut_draw_popup;'
+        f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
         'nv16_np:'
         'ldr r6,[sp,#8];str r4,[sp,#16];str r5,[sp,#20];str r6,[sp,#24];'
 
@@ -823,7 +870,7 @@ def _apply_nv12_src():
         'ldr r8,[r0,#24];'
         'nv12_row:ldr r7,[sp,#12];cmp r7,#2;blo nv12_done;'
         f'tst r7,#{POPUP_REPAINT_ROWS - 2};bne nv12_np;ldr r1,[sp,#136];cmp r1,#512;blo nv12_np;'
-        'movs r0,#0;bl plut_draw_popup;'
+        f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
         'nv12_np:'
         'ldr r1,[sp,#0];add r12,r4,r1;str r4,[sp,#16];str r5,[sp,#20];str r12,[sp,#28];'
         'ldr r6,[sp,#8];str r6,[sp,#24];'
@@ -929,7 +976,7 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
         f'mov r3,r5;ldr r0,[r4,#{S_FMT}];cmp r0,#2;it eq;lsreq r3,r3,#1;ldr r12,[r4,#20];mul r3,r3,r12;'
         f'ldr r12,[r4,#4];add r3,r3,r12;str r3,[sp,#4];mov r0,sp;ldr r1,[r4,#{S_KERNEL}];bl plut_kcall;'
         f'cmp r8,#0;bne sf_out;ldr r1,[r4,#{S_ROWS}];add r1,r1,r6;cmp r1,#128;blo sf_keep;'
-        f'movs r1,#0;str r1,[r4,#{S_ROWS}];movs r0,#0;bl plut_draw_popup;b sf_out;'
+        f'movs r1,#0;str r1,[r4,#{S_ROWS}];movs r0,#{POP_KEEP};bl plut_draw_popup;b sf_out;'
         f'sf_keep:str r1,[r4,#{S_ROWS}];sf_out:add sp,#48;pop {{r4-r8,pc}};'
 
         # plut_stage_fn(r0=arg, r1=strip, r2=who): the pipeline's strip (its own planes and pitches).
@@ -940,7 +987,7 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
         f'mov r0,sp;ldr r1,[r4,#{S_KERNEL}];ldr r2,[r5,#{pipeline.S_CACHED}];cmp r2,#0;it ne;addne r1,#{KERNEL_IN_PLACE};'
         'bl plut_kcall;'
         f'cmp r8,#0;bne sg_out;ldr r1,[r4,#{S_ROWS}];add r1,r1,r6;cmp r1,#128;blo sg_keep;'
-        f'movs r1,#0;str r1,[r4,#{S_ROWS}];movs r0,#0;bl plut_draw_popup;b sg_out;'
+        f'movs r1,#0;str r1,[r4,#{S_ROWS}];movs r0,#{POP_KEEP};bl plut_draw_popup;b sg_out;'
         f'sg_keep:str r1,[r4,#{S_ROWS}];sg_out:add sp,#48;pop {{r4-r8,pc}};'
 
         'plut_split:push {r4-r7,lr};sub sp,#68;mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;'
@@ -1045,7 +1092,7 @@ def _pool_and_load_asm(mipu_buf):
         f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];{c("r1", LOAD_CHUNK)}cmp r0,r1;bne read_fail;'
         f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
         f'{c("r0", LOAD_CHUNK)}add r7,r7,r0;'
-        f'tst r7,#0x003c0000;bne chunk_loop;movs r0,#0;bl plut_draw_popup;movs r0,#1;{n(RTOS_SLEEP)}b chunk_loop;'
+        f'movs r0,#{POP_KEEP};bl plut_draw_popup;tst r7,#0x003c0000;bne chunk_loop;movs r0,#1;{n(RTOS_SLEEP)}b chunk_loop;'
         # Reduced table (shift s in [sp,#520]): read every (1 << s)-th Cr plane (256 Cb rows of
         # 1 KiB) into the staging chunk after the table, keep every (1 << s)-th Cb row of it.
         # [sp,#512] rows left, [sp,#516] staging, [sp,#524] next table row; r7 = kept planes.
@@ -1067,7 +1114,7 @@ def _pool_and_load_asm(mipu_buf):
         'sl_word:ldmia r2!,{r6,r10,r11,lr};stmia r1!,{r6,r10,r11,lr};cmp r2,r3;blo sl_word;'
         'ldr r3,[sp,#512];subs r3,#1;str r3,[sp,#512];bne sl_row;'
         'str r1,[sp,#524];adds r7,#1;'
-        f'tst r7,#15;bne sl_plane;movs r0,#0;bl plut_draw_popup;movs r0,#1;{n(RTOS_SLEEP)}b sl_plane;'
+        f'movs r0,#{POP_KEEP};bl plut_draw_popup;tst r7,#15;bne sl_plane;movs r0,#1;{n(RTOS_SLEEP)}b sl_plane;'
 
         'chunks_done:'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
@@ -2065,7 +2112,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
-               par_for=0, pipe_stage=0):
+               par_for=0, pipe_stage=0, popup_check=0):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -2082,10 +2129,11 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
       +40: plut_draw_picker(slot) (<0 erases)
       +44: plut_picker_on()       (1 while the i-menu picker is shown or pending)
       +48: plut_popup_tick()      (erase the capture dialog once the shot's LUT work is over)
+      +52: plut_draw_popup(mode)  (the shared effects dialog; parallel.par_busy calls it)
     """
     entries = ('photo_lut_hook', 'plut_release_pool', 'plut_ensure_loaded', 'plut_scan_slots',
                'plut_apply_preview', 'plut_slot_name', 'plut_next_slot', 'plut_draw_hud', 'plut_hud_tick',
-               'plut_open_slot', 'plut_draw_picker', 'plut_picker_on', 'plut_popup_tick')
+               'plut_open_slot', 'plut_draw_picker', 'plut_picker_on', 'plut_popup_tick', 'plut_draw_popup')
     if ram_offset is None:
         table, guards = ''.join(f'b.w {e};' for e in entries), ''
     else:
@@ -2117,7 +2165,8 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
         + _split_asm(par_for, pipe_stage=pipe_stage)
         + _blend_asm()
         + kernels_asm()
-        + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=get, portrait_offset=portrait_offset)
+        + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=get, portrait_offset=portrait_offset,
+                     check=popup_check)
         + _check_pages_asm()
     )
     if ram_offset is not None:
@@ -2156,6 +2205,8 @@ def add(plan, downstream=False):
     sprite, palette = popup_art.sprite_and_palette(plan.image)
     bitmap_addr = plan.alloc(sprite)
     palette_addr = plan.alloc(palette)
+    check = popup_art.check_table(sprite, palette)
+    popup_check = plan.alloc(check) if check else 0
     ram_offset = control.get('ram_offset')
     if ram_offset is not None:
         # Flash builds: markers for the RAM area in the menu block (ramify, ram_layout).
@@ -2197,8 +2248,11 @@ def add(plan, downstream=False):
         hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc, popup_state=popup_state,
         ram_offset=ram_offset, portrait_offset=portrait_offset,
         par_for=par_for, pipe_stage=pipe_stage,
+        popup_check=popup_check,
     )
     plan.alloc(core_code)
+    # The other effects reach the dialog through parallel.par_busy's cell.
+    parallel.set_popup(plan, core_addr + ENTRY_POPUP)
     hook_addr = core_addr + ENTRY_HOOK
     release_addr = core_addr + ENTRY_RELEASE
     scan_addr = core_addr + ENTRY_SCAN
@@ -2259,6 +2313,7 @@ def add(plan, downstream=False):
         draw_picker=hex(picker_addr | 1),
         hud_tick=hex(tick_addr | 1),
         popup_tick=hex((core_addr + ENTRY_POPUP_TICK) | 1),
+        popup=hex((core_addr + ENTRY_POPUP) | 1),
         popup_state=hex(popup_state),
         table_shifts=list(TABLE_SHIFTS),
         core_bytes=len(core_code),

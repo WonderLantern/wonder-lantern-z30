@@ -186,6 +186,63 @@ class FullBuildAndEmulationTest(unittest.TestCase):
             self.assertEqual(sum(1 for b in alpha_after if b != 0), 0,
                              f'Portrait popup ori={ori} left alpha pixels after POP_CLEAR')
 
+    def test_popup_keep_skips_blit_while_shown(self):
+        # POP_KEEP: throttled, and a paint over an intact dialog skips the blit (sampled alpha
+        # rows); a dialog the overlay lost, all of it or a part, is painted again.
+        from z30_extensions.assembly import assemble
+        from z30_extensions.features.photo import photo_lut_popup as popup_art
+
+        CODE, DATA, VRAM = 0x10500000, 0x10510000, 0xCE000000
+        sprite, palette = popup_art.sprite_bytes(), popup_art.palette_bytes()
+        check = popup_art.check_table(sprite, palette)
+        self.assertIsNotNone(check)
+        banks_addr, popup_state, check_addr = DATA + 0x6000, DATA + 0x6040, DATA + 0x8000
+        code = assemble(pl._popup_asm(DATA, DATA + 0x5000, banks_addr, popup_state, check=check_addr), CODE, 0x1000)
+
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        for base, size in ((CODE, 0x2000), (DATA, 0x10000), (VRAM, 0x200000), (0x20146000, 0x1000),
+                           (0xC18EB000, 0x1000), (pl.VG_UI_PHASE & ~0xFFF, 0x1000), (0x10204000, 0x1000),
+                           (0x80000000, 0x4000)):
+            u.mem_map(base, size)
+        u.mem_write(pl.VG_UI_PHASE, bytes([1]))
+        u.mem_write(CODE, code)
+        u.mem_write(DATA, sprite)
+        u.mem_write(DATA + 0x5000, palette)
+        u.mem_write(check_addr, check)
+        u.mem_write(pl.CACHE_CLEAN, bytes.fromhex('7047'))
+        u.mem_write(pl.CACHE_CLEAN_INVALIDATE, bytes.fromhex('7047'))
+        alpha_vram = VRAM + 0x100000
+        for reg, val in ((pl.LCD_OVERLAY_EN, 1), (pl.LCD_COLOR_STRIDE, 0x5A0), (pl.LCD_ALPHA_STRIDE, 0x2D0),
+                         (pl.LCD_COLOR_ADDR, VRAM), (pl.LCD_ALPHA_ADDR, alpha_vram)):
+            u.mem_write(reg, struct.pack('<I', val))
+        def call(mode, ms):
+            u.mem_write(pl.MS_CLOCK, struct.pack('<I', ms))
+            before = bytes(u.mem_read(VRAM + pl.POP_Y * 0x5A0, pl.POP_H * 0x5A0))
+            u.mem_write(VRAM + pl.POP_Y * 0x5A0, bytes(pl.POP_H * 0x5A0))   # see what this call writes
+            u.reg_write(UC_ARM_REG_R0, mode)
+            u.reg_write(UC_ARM_REG_SP, 0x80003F00)
+            u.reg_write(UC_ARM_REG_LR, 0x80001001)
+            u.emu_start(CODE | 1, 0x80001000)
+            wrote = any(u.mem_read(VRAM + pl.POP_Y * 0x5A0, pl.POP_H * 0x5A0))
+            u.mem_write(VRAM + pl.POP_Y * 0x5A0, before)
+            return wrote
+
+        u.mem_write(popup_state, bytes(pl.POPUP_STATE_BYTES))
+        self.assertFalse(call(pl.POP_KEEP, 1000))        # not shown: keep does nothing
+        self.assertTrue(call(pl.POP_PAINT, 1000))        # first paint blits
+        self.assertFalse(call(pl.POP_PAINT, 1010))       # intact: no blit
+        self.assertFalse(call(pl.POP_KEEP, 1020))        # intact
+        u.mem_write(alpha_vram + pl.POP_Y * 0x2D0, bytes(pl.POP_H * 0x2D0))  # the overlay lost it
+        self.assertFalse(call(pl.POP_KEEP, 1030))        # within POPUP_CHECK_MS of the last check
+        self.assertTrue(call(pl.POP_KEEP, 1020 + pl.POPUP_CHECK_MS))   # checked: painted again
+        self.assertFalse(call(pl.POP_KEEP, 1020 + 2 * pl.POPUP_CHECK_MS))
+        # Part of it lost: a 40x12 patch in the box (an overlay icon) clears its alpha.
+        for y in range(pl.POP_Y + 30, pl.POP_Y + 42):
+            u.mem_write(alpha_vram + y * 0x2D0 + pl.POP_X + 300, bytes(40))
+        self.assertTrue(call(pl.POP_KEEP, 1020 + 3 * pl.POPUP_CHECK_MS))
+        self.assertFalse(call(pl.POP_KEEP, 1020 + 4 * pl.POPUP_CHECK_MS))
+        self.assertEqual(struct.unpack_from('<I', u.mem_read(popup_state, 16), 12)[0], 1)  # working
+
     def test_imenu_badge_portrait_erase_exact_box(self):
         from unicorn import UC_HOOK_CODE
         from z30_extensions.features.photo import imenu_page2 as ip

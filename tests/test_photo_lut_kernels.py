@@ -87,7 +87,9 @@ class LutKernelTest(unittest.TestCase):
             src = ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled,
                                                      pipe_stage=PIPE + pipe.ENTRY_STAGE if pipe_on else 0)
                    + pl._blend_asm() + pl.kernels_asm()
-                   + f'plut_draw_popup:push {{r4,lr}};cmp r0,#0;bne pp_out;movw r1,#{COUNTER & 0xFFFF};'
+                   # Counts the paints and keeps (the strips keep the dialog up) to wake the worker.
+                   + f'plut_draw_popup:push {{r4,lr}};cmp r0,#{pl.POP_CLEAR};beq pp_out;cmp r0,#{pl.POP_DONE};'
+                   f'beq pp_out;movw r1,#{COUNTER & 0xFFFF};'
                    f'movt r1,#{COUNTER >> 16};ldr r2,[r1];adds r2,#1;str r2,[r1];cmp r2,#{wake_at};bne pp_out;'
                    f'{c("r12", CODE + 0x6FF1)}blx r12;pp_out:pop {{r4,pc}};')
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
