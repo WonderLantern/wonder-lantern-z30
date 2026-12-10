@@ -44,6 +44,7 @@ A_SP_ENTRY, A_SP_LOW = 104, 108   # diagnostics: top of the chain stack, lowest 
 A_SWRAP, A_SIDX = 112, 116        # pool wrapper and index of the chain stack
 A_DEPTH = 120                     # bytes of the chain stack the last chain wrote (zeroed first, then scanned)
 A_PAR_BUF, A_PAR_STACK, A_PAR_PLANE = 124, 128, 132   # diagnostics: PAR (ATS1CPR) of buffer 0, sp, luma plane
+A_PAR_STAGE_CODE, A_PAR_PIPE_CODE = 136, 140          # PAR of stage 0's code and of the pipeline code
 # Strip time per core (who 0, who 1; 32 bytes each), ms summed over the strips of the last pass:
 # +0 copy in, +4..+16 stage 0..3, +20 copy out, +24 strips, +28 the last clock reading.
 A_TIMES = 144
@@ -238,7 +239,7 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
             f'str r4,[r7,#{A_WRAP}];str r5,[r7,#{A_IDX}];adds r0,#31;bic r0,r0,#31;str r0,[r7,#{A_BUF0}];'
             f'subs r6,#32;lsrs r6,r6,#1;add r0,r0,r6;str r0,[r7,#{A_BUF1}];movs r0,#1;str r0,[r7,#{A_BUFFERED}];'
             if buffered else '') +
-        f'pr_go:ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};{n(par_for)}'
+        f'pr_go:ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};{n(par_for)}'
         f'str r0,[r7,#{A_RESULT}];'
         f'ldrh r0,[r8,#12];cmp r0,#{MAIN_ROWS};blo pr_keep;add r1,r7,#{A_TIMES};add r2,r7,#{A_TIMES_MAIN};movs r3,#16;'
         'pr_cp:ldr r0,[r1],#4;str r0,[r2],#4;subs r3,#1;bne pr_cp;'

@@ -274,21 +274,39 @@ static void soft_rowv(const u16 *g, u32 gw, u32 gh, u32 lb, u32 y, u16 *rv)
     for (u32 x = 0u; x < gw; ++x) rv[x] = (u16)((a[x] * (256u - f) + b[x] * f) >> 8);
 }
 
+static inline __attribute__((always_inline)) u32 soft_usat8(s32 v)
+{
+    u32 r;
+    __asm__("usat %0, #8, %1" : "=r"(r) : "r"(v));
+    return r;
+}
+
+/* One pixel of the blend; mode 1 pulls y toward the glow G (= 16 * luma), mode 2 screens it. */
+static inline __attribute__((always_inline)) u32 soft_px(u32 y, s32 G, u32 mode, s32 k)
+{
+    if (mode == 1u) return soft_usat8((s32)y + ((k * (G - 16 * (s32)y) + 2048) >> 12));
+    return soft_usat8((s32)y + ((k * G * (255 - (s32)y)) >> 20));
+}
+
+/* The run's pixels, four per word load / store once the pointer is aligned. */
+static inline __attribute__((always_inline)) void soft_run_mode(u8 *p, u32 cnt, s32 acc, s32 dacc, u32 mode, s32 k)
+{
+    while (cnt && ((u32)p & 3u)) { *p = (u8)soft_px(*p, acc >> 8, mode, k); ++p; --cnt; acc += dacc; }
+    for (; cnt >= 4u; cnt -= 4u, p += 4) {
+        u32 w = *(u32 *)p, o;
+        o = soft_px(w & 255u, acc >> 8, mode, k); acc += dacc;
+        o |= soft_px((w >> 8) & 255u, acc >> 8, mode, k) << 8; acc += dacc;
+        o |= soft_px((w >> 16) & 255u, acc >> 8, mode, k) << 16; acc += dacc;
+        o |= soft_px(w >> 24, acc >> 8, mode, k) << 24; acc += dacc;
+        *(u32 *)p = o;
+    }
+    for (; cnt; --cnt, ++p, acc += dacc) *p = (u8)soft_px(*p, acc >> 8, mode, k);
+}
+
 static inline __attribute__((always_inline)) void soft_run(u8 *p, u32 cnt, s32 acc, s32 dacc, u32 mode, s32 k)
 {
-    if (mode == 1u) {
-        for (u32 t = 0u; t < cnt; ++t, acc += dacc) {
-            s32 y = p[t], G = acc >> 8;
-            y += (k * (G - 16 * y) + 2048) >> 12;
-            p[t] = (u8)(y < 0 ? 0 : y > 255 ? 255 : y);
-        }
-    } else {
-        for (u32 t = 0u; t < cnt; ++t, acc += dacc) {
-            s32 y = p[t], G = acc >> 8;
-            y += (k * G * (255 - y)) >> 20;
-            p[t] = (u8)(y > 255 ? 255 : y);
-        }
-    }
+    if (mode == 1u) soft_run_mode(p, cnt, acc, dacc, 1u, k);
+    else soft_run_mode(p, cnt, acc, dacc, 2u, k);
 }
 
 static void soft_row(u8 *row, u32 W, const u16 *rv, const u32 *xt, u32 gw, u32 mode, u32 k, u32 lb)

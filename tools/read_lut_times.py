@@ -118,7 +118,8 @@ def diag_lines(dev, offset):
                  7: 'write-back'}.get((par >> 4) & 7, 'reserved')
         return f'{inner} (outer {(par >> 2) & 3})'
     out.append('  page attributes: ' + ', '.join(f'{name} {w(off):#010x} {attr(w(off))}' for name, off in (
-        ('buffer', pipe.A_PAR_BUF), ('stack', pipe.A_PAR_STACK), ('luma plane', pipe.A_PAR_PLANE))))
+        ('buffer', pipe.A_PAR_BUF), ('stack', pipe.A_PAR_STACK), ('luma plane', pipe.A_PAR_PLANE), ('stage 0 code', pipe.A_PAR_STAGE_CODE),
+        ('pipeline code', pipe.A_PAR_PIPE_CODE))))
     for label, times in (('last pass', pipe.A_TIMES), ('last main image', pipe.A_TIMES_MAIN)):
         for who in (0, 1):
             t = [w(times + 32 * who + 4 * k) for k in range(7)]
