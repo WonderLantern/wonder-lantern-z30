@@ -15,9 +15,15 @@ rows, and the page object points at the copy. Row i takes text slots ROW_SLOTS[i
 eight rows on screen are always eight different slots, written for the rows from the first
 visible one (page +24) whenever the page opens, draws (the framework's render calls
 plut_rows) or moves.
+
+Moving is the stock list's own (keys, dial and touch alike): every stock path that changes
+the first visible row stores it and then rebuilds the row widgets with 0x1045C99C(page, 0).
+plut_rows_hook runs at that entry, so the slots hold the new screen's rows before the
+widgets read them (2026-12-10: the old own up / down handlers repainted too late, and touch
+paging bypassed them and showed the previous screen's text).
 """
 import struct
-from ...assembly import assemble, constant as c, invoke as n
+from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host.photo_lut import SLOTS
 from .encode_timing import TL_BYTES
 from .parallel import PAR_BYTES
@@ -43,10 +49,14 @@ HEADER = 104        # state: the page header copy (7 words; the core uses +0..+8
 # photo_lut keeps its history of the last photos' LUT times after the header copy.
 STATE_BYTES = HEADER + 28 + 8 * 32 + TL_BYTES + PAR_BYTES + PIPE_BYTES   # history, timeline, par_for, pipeline
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
-             plut_open=352, plut_action=352, plut_up=128, plut_down=128, plut_select=224,
+             plut_open=352, plut_action=352, plut_rows_hook=96, plut_select=224,
              plut_set_strength=192,
              plut_save=640, plut_restore=640, plut_close=128)
 TITLE = ('照片 LUT', '照片 LUT')
+# Stock list row-widget rebuild (page, hide): hooked at its entry; the first ten bytes
+# (push.w {r0,r1,r4-r11,lr}; movs r5,r0; mov.w r6,#0) are replayed by plut_rows_hook.
+ROWS_BUILD = 0x1045C99C
+ROWS_BUILD_ENTRY = bytes.fromhex('2de9f34f 0500 4ff00006')
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -171,17 +181,17 @@ def prepare(plan, f, resources, allocation_size):
         f'redraw:mov r0,r4;{call("plut_rows")}'
         'done:movs r0,#0;add sp,#28;pop {r4-r7,pc};'
     )
-    # Up / down: the stock list moves the cursor and scrolls (0x1045FA65 / 0x1045FA71). When
-    # the window moved (page +24 changed), re-run render (which writes the new rows via
-    # plut_rows and binds their widgets), mark the page widget tree dirty and repaint.
-    for name, stock in (('plut_up', 0x1045FA65), ('plut_down', 0x1045FA71)):
-        codes[name] = (f'push {{r4-r6,lr}};mov r4,r0;ldrh r6,[r4,#24];{c("r12", stock)}blx r12;mov r5,r0;'
-                       f'ldrh r1,[r4,#24];cmp r1,r6;beq done;'
-                       f'mov r0,r4;{call("render")}'
-                       f'ldr r6,[r4,#12];cmp r6,#0;beq draw;'
-                       f'mov r0,r6;movs r1,#1;{n(0x104546b0)}mov r0,r6;{n(0x10454226)}'
-                       f'draw:{c("r0", 0x10453ac3)}movs r1,#3;movs r2,#7;{n(0x10453fac)}'
-                       f'done:mov r0,r5;pop {{r4-r6,pc}};')
+    # plut_rows_hook: at 0x1045C99C(page r0, hide r1). Showing (hide 0) the Photo LUT page's
+    # rows: write them for the page's current first row first. Then the displaced entry
+    # (movs r5,r0 sets the flags the next beq reads; movw / movt and bx keep them).
+    codes['plut_rows_hook'] = (
+        'cmp r1,#0;bne original;cmp r0,#0;beq original;push {r0-r4,lr};mov r4,r0;'
+        f'ldrh r2,[r4,#2];{c("r3", PAGE_INDEX)}cmp r2,r3;bne skip;'
+        f'{call("plut_get")}cmp r0,#0;beq skip;subs r0,#{state_offset - page_offset};cmp r0,r4;bne skip;'
+        f'mov r0,r4;{call("plut_rows")}'
+        'skip:pop {r0-r4,lr};'
+        f'original:push.w {{r0,r1,r4-r11,lr}};movs r5,r0;mov.w r6,#0;{c("r12", ROWS_BUILD + 10 + 1)}bx r12;'
+    )
     # plut_set_strength(strength 0..3) -> 1: used by imenu-page2 double-row strip.
     # Also refreshes live-view MIPU preview immediately so strength changes show in real time.
     codes['plut_set_strength'] = (
@@ -218,6 +228,10 @@ def finish(plan, f, extension, identifiers):
         extension['codes'][name] = extension['codes'][name].replace('PLUT_IDS;', c('r1', ids))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
+    if plan.image.read(ROWS_BUILD, len(ROWS_BUILD_ENTRY)) != ROWS_BUILD_ENTRY:
+        raise ValueError('Unexpected stock list row rebuild entry')
+    plan.edit(ROWS_BUILD, jump(ROWS_BUILD, f['plut_rows_hook'], len(ROWS_BUILD_ENTRY)),
+              'Photo LUT: list rows follow the stock scroll (keys and touch)')
     plan.features['photo_lut_control'] = dict(
         default=0, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
         state_offset=extension['state_offset'], core_cell=hex(f['plut_core_cell']),

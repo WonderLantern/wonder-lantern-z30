@@ -19,7 +19,9 @@ SOURCE = ROOT / 'Z_30_0120.bin'
 
 try:
     from unicorn import UC_HOOK_CODE
-    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
+    from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_SP
+    from unicorn import arm_const
+    SAVED = [getattr(arm_const, f'UC_ARM_REG_R{i}') for i in range(4, 12)]
 except ImportError:  # pragma: no cover
     UC_HOOK_CODE = None
 
@@ -71,18 +73,16 @@ class LutMenuTest(unittest.TestCase):
         hook(self.framework['text'], lambda: (fx.texts.__setitem__(u.reg_read(UC_ARM_REG_R1), 'text'), fx.ret(0)))
         hook(0x1045F732, lambda: fx.ret(0))
 
-        def move(step):
-            # The stock list: the cursor moves one row and the window follows it (no wrap here).
-            page = u.reg_read(UC_ARM_REG_R0)
-            cursor, first = struct.unpack('<2H', u.mem_read(page + 22, 4))
-            total, shown = struct.unpack('<2H', u.mem_read(struct.unpack('<I', u.mem_read(page + 40, 4))[0] + 20, 4))
-            row = min(max(cursor + first + step, 0), total - 1)
-            first = min(max(first, row - shown + 1), row)
-            u.mem_write(page + 22, struct.pack('<2H', row - first, first))
-            fx.log.append(('move', step))
-            fx.ret(0)
-        hook(0x1045FA64, lambda: move(-1))
-        hook(0x1045FA70, lambda: move(1))
+        def rows_built():
+            # The stock row rebuild past the replayed entry: log it and return to its caller.
+            sp = u.reg_read(UC_ARM_REG_SP)
+            fx.log.append(('build', u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
+            saved = struct.unpack('<11I', u.mem_read(sp, 44))       # r0, r1, r4..r11, lr
+            for reg, value in zip(SAVED, saved[2:10]):
+                u.reg_write(reg, value)
+            u.reg_write(UC_ARM_REG_SP, sp + 44)
+            u.reg_write(UC_ARM_REG_PC, struct.unpack('<I', u.mem_read(sp + 40, 4))[0])
+        hook(pl.ROWS_BUILD + 10, rows_built)
         hook(0x1045D54C, lambda: (fx.log.append(('focus', u.reg_read(UC_ARM_REG_R1))), fx.ret(0)))
         hook(0x10453FAC, lambda: (fx.log.append('redraw'), fx.ret(0)))
         hook(self.framework['page_return'], lambda: (fx.log.append('return'), fx.ret(0)))
@@ -124,15 +124,28 @@ class LutMenuTest(unittest.TestCase):
         self.assertEqual(self.window(fx), (0, 0))
         self.assertEqual(self.rows(fx), [('OFF', '*'), ('01 FILM 1', ''), ('02 FILM 2', ''), ('05 FILM 5', ''),
                                          ('07 FILM 7', ''), ('09 FILM 9', ''), ('10 FILM 10', ''), ('11 FILM 11', '')])
-        for _ in range(8):                               # down past the last row on screen
-            fx.call(self.fn['plut_down'], (page,))
-        self.assertEqual(self.window(fx), (7, 1))
-        self.assertEqual(self.rows(fx)[-1], ('12 FILM 12', ''))
-        self.assertEqual(self.rows(fx)[0], ('01 FILM 1', ''))
-        for _ in range(9):
-            fx.call(self.fn['plut_up'], (page,))
-        self.assertEqual(self.window(fx), (0, 0))
+        # The stock list paged down (first visible row 8): its row rebuild writes the rows.
+        fx.u.mem_write(page + 22, struct.pack('<2H', 0, 8))
+        fx.log = []
+        fx.call(pl.ROWS_BUILD, (page, 0))
+        self.assertEqual(fx.log, [('build', page, 0)])
+        self.assertEqual(self.rows(fx)[:3], [('12 FILM 12', ''), ('14 FILM 14', ''), ('16 FILM 16', '')])
+        self.assertEqual(self.rows(fx)[3:], [('', '')] * 5)
+        # Hiding rows, or another page, leaves the slots alone.
+        fx.u.mem_write(page + 22, struct.pack('<2H', 0, 0))
+        fx.call(pl.ROWS_BUILD, (page, 1))
+        self.assertEqual(self.rows(fx)[0], ('12 FILM 12', ''))
+        other = PAGE_OBJECT
+        fx.u.mem_write(other, bytes(0x30))
+        fx.call(pl.ROWS_BUILD, (other, 0))
+        self.assertEqual(self.rows(fx)[0], ('12 FILM 12', ''))
+        # Back up to the first screen.
+        fx.call(pl.ROWS_BUILD, (page, 0))
         self.assertEqual(self.rows(fx)[0], ('OFF', '*'))
+
+    def test_stock_navigation_kept(self):
+        self.assertNotIn('plut_up', self.fn)
+        self.assertNotIn('plut_down', self.fn)
 
     def test_choose_and_reopen(self):
         files = {}

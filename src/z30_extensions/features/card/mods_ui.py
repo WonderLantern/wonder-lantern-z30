@@ -153,7 +153,7 @@ def prepare(plan, f, resources, allocation_size):
         mov r0,r4;{call('show_error')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
     # Up / down: past the ends of a list that does not fit, core_mods_scroll moves the
-    # window by a page and gives the row to focus (as photo_lut_ui plut_up / plut_down);
+    # window by a page and gives the row to focus;
     # otherwise (0xFFFFFFFF) the key goes on to the stock navigation.
     for name, which, down, labels, index, ids in (
             ('mods_up', 0, 0, 'mods_page_labels', LIST_INDEX, 'MODS_IDS;'),

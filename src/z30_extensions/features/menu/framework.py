@@ -603,9 +603,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     entry_events = events(f['open'])
     owned_events = events(f['action'])
     # Scrolling list pages (as the Photo LUT page): their own up / down at the list ends.
+    # (The Photo LUT list keeps the stock up / down: its rows follow via plut_rows_hook.)
     scroll_events = {}
-    if plut:
-        scroll_events[pl.PAGE_INDEX] = events(f['action'], up=f['plut_up'], down=f['plut_down'])
     if mods:
         scroll_events[mods_ui.LIST_INDEX] = events(f['action'], up=f['mods_up'], down=f['mods_down'])
         scroll_events[mods_ui.DETAIL_INDEX] = events(f['action'], up=f['modsd_up'], down=f['modsd_down'])
