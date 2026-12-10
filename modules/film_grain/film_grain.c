@@ -25,7 +25,12 @@ struct call {
     u32 site;            /* return address of the encode call (site + 5) */
     u32 *state;          /* this page's words in the extension menu state */
     const u8 *data;      /* host.film_grain.data_blob() */
+    /* features/photo/parallel.py par_for, 0 without it: runs fn(arg, begin, end, who) over
+     * [0, count) in chunks of step on both cores (who 0 = this task, 1 = the worker task). */
+    u32 (*par_for)(void (*fn)(void *, u32, u32, u32), void *arg, u32 count, u32 step);
 };
+
+#define GRAIN_ROW_STEP 32u   /* rows per par_for chunk */
 
 /* State words (features/photo/film_grain_ui.py lays them out). */
 enum { ST_STYLE = 0, ST_FD = 1, ST_STRENGTH = 2, ST_CODE = 3, ST_MS = 4, ST_COUNT = 5,
@@ -81,11 +86,12 @@ static inline __attribute__((always_inline)) u32 grain_word(u32 v, u32 n, const 
     return (u32)__qadd8((int)(v ^ 0x80808080u), (int)delta) ^ 0x80808080u;
 }
 
-static void grain_rows(u8 *luma, u32 pitch, u32 words, u32 rows, u32 seed,
+/* Rows [y0, y1) of the plane: each row depends only on its index and the seed. */
+static void grain_rows(u8 *luma, u32 pitch, u32 words, u32 y0, u32 y1, u32 seed,
                        const u8 *field, const u8 *lut, u32 maintain)
 {
     u32 block[8];
-    for (u32 y = 0; y < rows; ++y) {
+    for (u32 y = y0; y < y1; ++y) {
         u32 *row = (u32 *)(luma + y * pitch);
         const u32 *tile = (const u32 *)field;
         u32 offset = 0u;
@@ -118,6 +124,19 @@ static void grain_rows(u8 *luma, u32 pitch, u32 words, u32 rows, u32 seed,
         if (maintain)
             CACHE_CLEAN(row, 4u * words);
     }
+}
+
+struct grain_job {
+    u8 *luma;
+    u32 pitch, words, seed, maintain;
+    const u8 *field, *lut;
+};
+
+static void grain_part(void *arg, u32 y0, u32 y1, u32 who)
+{
+    const struct grain_job *j = (const struct grain_job *)arg;
+    (void)who;
+    grain_rows(j->luma, j->pitch, j->words, y0, y1, j->seed, j->field, j->lut, j->maintain);
 }
 
 static u32 translate(u32 va)
@@ -269,8 +288,12 @@ __attribute__((section(".text.entry"))) u32 film_grain(const struct call *c)
                 cached = pages == 2u;
                 u32 lut = LUTS_OFFSET + (((style - 1u) * STRENGTHS + strength - 1u) * 2u + preview) * LUT_BYTES;
                 u32 seed = (MS_CLOCK ^ yb ^ (calls * SEED_ROW)) | 1u;
-                grain_rows((u8 *)yb, pitch, width / 4u, rows, seed,
-                           c->data + (style - 1u) * FIELD_BYTES, c->data + lut, cached);
+                struct grain_job job = { (u8 *)yb, pitch, width / 4u, seed, cached,
+                                         c->data + (style - 1u) * FIELD_BYTES, c->data + lut };
+                if (c->par_for)
+                    c->par_for(grain_part, &job, rows, GRAIN_ROW_STEP);
+                else
+                    grain_part(&job, 0u, rows, 0u);
                 result = R_OK;
             }
         }

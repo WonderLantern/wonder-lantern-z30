@@ -3,8 +3,8 @@ import random
 import struct
 import unittest
 
-from z30_extensions.assembly import assemble
-from z30_extensions.features.photo import photo_lut as pl
+from z30_extensions.assembly import assemble, constant as c
+from z30_extensions.features.photo import parallel as par, photo_lut as pl
 
 try:
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
@@ -21,20 +21,22 @@ STACK = 0x21000000
 DONE = 0x30000000
 W = 72              # two 32-pixel bursts and an 8-pixel tail
 PITCH = 96
-# plut_split's worker task, stubbed: the kernel services succeed (or the builder fails), the
-# event post does nothing, and the popup stub runs the worker callback once, at the hook's
-# second paint (after its first 128 rows), so both sides take strips.
+# plut_split through the real par_for, with the kernel services stubbed (they succeed, or the
+# builder fails); the event post does nothing, and the popup stub runs the worker callback
+# once, at the caller's second paint (after its first 128 rows), so both sides take strips.
 SVC = 0x10190000
-JOB = 0x22010000
+GET = 0x1000F000
+STATE = 0x22010000
+JOB = (STATE + par.PAR_OFFSET + 63) & ~63
 COUNTER = 0x22000000
 WAKE_AT = 2
 STUBS = {
-    pl.EVENT_CREATE: 'movs r1,#5;str r1,[r0];bx lr;',
-    pl.TASK_BUILD: 'movs r3,#7;str r3,[r0];movs r0,#0;bx lr;',
-    pl.TASK_START: 'movs r0,#0;bx lr;',
-    pl.EVENT_POST: 'movs r0,#0;bx lr;',
-    pl.ZERO_FILL: 'cbz r1,zf_end;movs r2,#0;zf_lp:strb r2,[r0],#1;subs r1,#1;bne zf_lp;zf_end:bx lr;',
-    pl.RTOS_SLEEP: 'bx lr;',
+    par.EVENT_CREATE: 'movs r1,#5;str r1,[r0];bx lr;',
+    par.TASK_BUILD: 'movs r3,#7;str r3,[r0];movs r0,#0;bx lr;',
+    par.TASK_START: 'movs r0,#0;bx lr;',
+    par.EVENT_POST: 'movs r0,#0;bx lr;',
+    par.ZERO_FILL: 'cbz r1,zf_end;movs r2,#0;zf_lp:strb r2,[r0],#1;subs r1,#1;bne zf_lp;zf_end:bx lr;',
+    par.RTOS_SLEEP: 'bx lr;',
 }
 FAILING_BUILD = 'movs r0,#1;bx lr;'
 
@@ -72,20 +74,26 @@ class LutKernelTest(unittest.TestCase):
                    + (pl._apply_nv16_asm(shift) if fmt == 16 else pl._apply_nv12_asm(shift))
                    + 'plut_draw_popup:bx lr;')
         else:
-            src = ('b.w plut_split;' + pl._split_asm(JOB, enabled=split_enabled)
+            src = ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled)
                    + pl._blend_asm() + ''.join(pl._apply_nv16_asm(k) + pl._apply_nv12_asm(k) for k in pl.TABLE_SHIFTS)
                    + f'plut_draw_popup:push {{r4,lr}};cmp r0,#0;bne pp_out;movw r1,#{COUNTER & 0xFFFF};'
                    f'movt r1,#{COUNTER >> 16};ldr r2,[r1];adds r2,#1;str r2,[r1];cmp r2,#{wake_at};bne pp_out;'
-                   'bl plut_worker_cb;pp_out:pop {r4,pc};')
+                   f'{c("r12", CODE + 0x6FF1)}blx r12;pp_out:pop {{r4,pc}};')
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for base, size in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
                            (STACK - 0x20000, 0x20000), (DONE, 0x1000), (TABLE, 0x4000000),
                            (SVC, 0x10000), (0x10210000, 0x10000), (0x22000000, 0x20000),
                            (pl.MS_CLOCK & ~0xFFF, 0x1000)):
             u.mem_map(base, size)
-        u.mem_write(CODE, assemble(src, CODE, 0x8000))
+        u.mem_write(CODE, assemble(src, CODE, 0x7000))
+        if split is not None:
+            par_code = assemble('b.w par_for;.word par_worker_cb;' + par.par_asm(GET, 0), CODE + 0x7000, 0x1000)
+            u.mem_write(CODE + 0x7000, par_code)
+            u.mem_write(GET, assemble(f'{c("r0", STATE)}bx lr;', GET, 64))
+            cb = struct.unpack_from('<I', par_code, 4)[0]      # the popup stub's worker call
+            u.mem_write(CODE + 0x6FF0, assemble(f'{c("r12", cb | 1)}bx r12;', CODE + 0x6FF0, 16))
         for addr, stub in STUBS.items():
-            stub = FAILING_BUILD if addr == pl.TASK_BUILD and split is False else stub
+            stub = FAILING_BUILD if addr == par.TASK_BUILD and split is False else stub
             u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
         u.mem_write(YB, bytes(y))
         u.mem_write(CB, bytes(uv))
@@ -171,8 +179,8 @@ class LutKernelTest(unittest.TestCase):
                 self.assertEqual(got_y, want_y)
                 self.assertEqual(got_uv, want_uv)
                 self.assertEqual(self.peer_strips, strips)
-                self.assertEqual(self.job_word(pl.J_READY), 1 if ready else 2)
-                self.assertEqual(self.job_word(pl.J_BUSY), 0)
+                self.assertEqual(self.job_word(par.P_READY), 1 if ready else 2)
+                self.assertEqual(self.job_word(par.P_BUSY), 0)
 
     def test_split_disabled(self):
         """SPLIT_ENABLED off: one kernel run, no worker created."""
@@ -183,7 +191,7 @@ class LutKernelTest(unittest.TestCase):
         got_y, got_uv, entries = self.run_kernel(16, 0, 2, rows, y, uv, split=True, split_enabled=False)
         self.assertEqual((got_y, got_uv), self.model(16, 0, 2, rows, y, uv, entries))
         self.assertEqual(self.peer_strips, 0)
-        self.assertEqual(self.job_word(pl.J_READY), 0)
+        self.assertEqual(self.job_word(par.P_READY), 0)
 
     def job_word(self, off):
         return struct.unpack('<I', self.u.mem_read(JOB + off, 4))[0]

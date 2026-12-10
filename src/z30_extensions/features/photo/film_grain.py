@@ -42,7 +42,7 @@ Lightroom calibration: FUJI400 level n -> 8(n+1)/40/65, HP5 -> (28(n+1)+1)/3/33/
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host import film_grain as host
-from . import date_stamp
+from . import date_stamp, encode_timing, parallel
 from .film_grain_payload import CODE, SHA256, SIZE
 from .film_grain_ui import CRD_LEFT, CRD_SKIPPED, CRD_WRITTEN, NEF_FIELD, STRENGTH_FIELD
 
@@ -69,14 +69,17 @@ def lightroom_grain(style, strength):
     return amount, GRAIN_SIZE[style - 1], GRAIN_FREQUENCY
 
 
-def _hook(get, state_offset, data, code):
-    return (f'push {{r4-r7,lr}};sub sp,#20;mov r4,r0;mov r5,r1;mov r6,r2;'
+def _hook(get, state_offset, data, code, par_for=0):
+    """Call block {args, ctx, lr, state, data, par_for}: par_for (parallel.py, 0 without it)
+    lets the payload grain the rows on both cores."""
+    return (f'push {{r4-r7,lr}};sub sp,#28;mov r4,r0;mov r5,r1;mov r6,r2;'
             f'{n(get)}cmp r0,#0;beq out;'
             + c('r1', state_offset) + 'add r7,r0,r1;ldr r0,[r7];cmp r0,#0;beq out;'
             'str r4,[sp];str r5,[sp,#4];str r6,[sp,#8];str r7,[sp,#12];'
-            + c('r0', data) + 'str r0,[sp,#16];mov r0,sp;'
+            + c('r0', data) + 'str r0,[sp,#16];'
+            + c('r0', par_for | 1 if par_for else 0) + 'str r0,[sp,#20];mov r0,sp;'
             + c('r12', code | 1) + 'blx r12;'
-            'out:add sp,#20;pop {r4-r7,pc};')
+            'out:add sp,#28;pop {r4-r7,pc};')
 
 
 def gate_call(hook):
@@ -179,7 +182,7 @@ def add(plan, stamp=False):
     data = plan.alloc(host.data_blob())
     code = plan.alloc(CODE)
     hook = plan.alloc(bytes(HOOK_BYTES))
-    plan.put(hook, assemble(_hook(get, control['state_offset'], data, code), hook, HOOK_BYTES))
+    plan.put(hook, assemble(_hook(get, control['state_offset'], data, code, parallel.ensure(plan)), hook, HOOK_BYTES))
     report = dict(hook=hex(hook | 1), payload=hex(code | 1), payload_bytes=SIZE, payload_sha256=SHA256,
                   data=hex(data), data_bytes=host.DATA_BYTES, styles=list(host.STYLES[1:]),
                   strengths=host.STRENGTHS, call_sites=[hex(site) for site in date_stamp.CALL_SITES],
@@ -189,7 +192,7 @@ def add(plan, stamp=False):
                                'Grain is part of the JPEG pixels and cannot be removed afterwards.',
                                'Off until the extension menu has initialised after power-on (as the date stamp).',
                                'Retouch copies through the same step family get grain again while it is on.'])
-    plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [hook]
+    plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [encode_timing.wrap(plan, hook, 'film grain')]
     from ..card.core_api import owns_gates
     if owns_gates(plan):
         report['gate'] = 'Core pre-JPEG bus (priority 40)'

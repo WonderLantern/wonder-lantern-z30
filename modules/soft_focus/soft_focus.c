@@ -19,6 +19,9 @@ struct call {
     const u8 *ctx;     /* capture context (r4) */
     u32 site;          /* return address of the encode call (site + 5) */
     u32 *state;        /* this page's words in the extension menu state */
+    /* features/photo/parallel.py par_for, 0 without it: runs fn(arg, begin, end, who) over
+     * [0, count) in chunks of step on both cores (who 0 = this task, 1 = the worker task). */
+    u32 (*par_for)(void (*fn)(void *, u32, u32, u32), void *arg, u32 count, u32 step);
 };
 
 /* State words (features/photo/soft_focus_ui.py lays them out). */
@@ -72,14 +75,19 @@ enum { R_OK = 1, R_POOL = 2, R_DESCRIPTOR = 3, R_MODE = 4, R_TRANSLATION = 5, R_
 #define SOFT_GRID_MAX 76800u    /* 320 x 240 u16 */
 #define SOFT_SIDE_MAX 512u
 #define SOFT_W_MAX    6144u
-#define SOFT_MEM      0x30000u  /* 192 KiB */
+#define SOFT_MEM      0x31000u  /* 196 KiB: one row buffer, rv and accumulator per core */
+#define SOFT_GRID_STEP 2u       /* grid rows per par_for chunk of the first pass */
+#define SOFT_ROW_STEP  16u      /* image rows per par_for chunk of the second pass */
 
 typedef struct {
-    u16 *grid, *tmp, *rv;
-    u32 *acc, *xt;
-    u8 *row;
+    u16 *grid, *tmp, *rv[2];
+    u32 *acc[2], *xt;
+    u8 *row[2];
     u32 lb, passes, s, n, gw, gh, mode, k;
+    u32 yb, pitch, W, H, words, cached, yield_en;
 } soft_ctx;
+
+typedef u32 (*par_for_fn)(void (*fn)(void *, u32, u32, u32), void *arg, u32 count, u32 step);
 
 static inline u32 pool_candidate(u32 i)
 {
@@ -306,14 +314,67 @@ static u32 soft_k(u32 style, u32 level)
 static void soft_layout(u8 *m, soft_ctx *x)
 {
     x->grid = (u16 *)m;
-    x->acc = (u32 *)(m + SOFT_GRID_MAX * 2u);
-    x->tmp = (u16 *)(x->acc + SOFT_SIDE_MAX);
-    x->rv = x->tmp + SOFT_SIDE_MAX;
-    x->xt = (u32 *)(x->rv + SOFT_SIDE_MAX);
-    x->row = (u8 *)(((u32)(x->xt + SOFT_W_MAX) + 31u) & ~31u);
+    x->acc[0] = (u32 *)(m + SOFT_GRID_MAX * 2u);
+    x->acc[1] = x->acc[0] + SOFT_SIDE_MAX;
+    x->tmp = (u16 *)(x->acc[1] + SOFT_SIDE_MAX);
+    x->rv[0] = x->tmp + SOFT_SIDE_MAX;
+    x->rv[1] = x->rv[0] + SOFT_SIDE_MAX;
+    x->xt = (u32 *)(x->rv[1] + SOFT_SIDE_MAX);
+    x->row[0] = (u8 *)(((u32)(x->xt + SOFT_W_MAX) + 31u) & ~31u);
+    x->row[1] = x->row[0] + ((SOFT_W_MAX + 31u) & ~31u);
 }
 
-static u32 apply_soft(u8 *mem, u32 yb, u32 pitch, u32 W, u32 H, u32 style, u32 level, u32 cached)
+/* First pass, grid rows [g0, g1): sample the rows of each cell into this core's accumulator.
+ * The caller (who 0) yields every 32 sampled rows, counted over the whole image as before. */
+static void soft_pass1(void *arg, u32 g0, u32 g1, u32 who)
+{
+    soft_ctx *x = (soft_ctx *)arg;
+    u32 *acc = x->acc[who];
+    u8 *row = x->row[who];
+    u32 row_bytes = x->words << 2;
+    for (u32 gy = g0; gy < g1; ++gy) {
+        for (u32 j = 0u; j < x->n; ++j) {
+            u32 y = (gy << x->lb) + (x->s >> 1) + j * x->s;
+            if (y >= x->H) y = x->H - 1u;
+            u8 *plane_row = (u8 *)(x->yb + y * x->pitch);
+            if (x->cached) CACHE_CLEAN_INVALIDATE(plane_row, row_bytes);
+            copy_words_in((u32 *)row, (const volatile u32 *)plane_row, x->words);
+            soft_acc(acc, row, x->W, x->lb, x->s, x->n, x->mode == 2u);
+            if (!who && x->yield_en && ((gy * x->n + j + 1u) & 31u) == 0u) RTOS_SLEEP(1u);
+        }
+        soft_cell(acc, x->grid + gy * x->gw, x->gw, x->n);
+    }
+}
+
+/* Second pass, image rows [y0, y1): blend each row with the blurred grid. */
+static void soft_pass2(void *arg, u32 y0, u32 y1, u32 who)
+{
+    soft_ctx *x = (soft_ctx *)arg;
+    u8 *row = x->row[who];
+    u16 *rv = x->rv[who];
+    u32 row_bytes = x->words << 2;
+    for (u32 y = y0; y < y1; ++y) {
+        u8 *plane_row = (u8 *)(x->yb + y * x->pitch);
+        if (x->cached) CACHE_CLEAN_INVALIDATE(plane_row, row_bytes);
+        copy_words_in((u32 *)row, (const volatile u32 *)plane_row, x->words);
+        soft_rowv(x->grid, x->gw, x->gh, x->lb, y, rv);
+        soft_row(row, x->W, rv, x->xt, x->gw, x->mode, x->k, x->lb);
+        copy_words_out((volatile u32 *)plane_row, (const u32 *)row, x->words);
+        if (x->cached) CACHE_CLEAN(plane_row, row_bytes);
+        if (!who && x->yield_en && (y & 31u) == 31u) RTOS_SLEEP(1u);
+    }
+}
+
+static u32 soft_run_rows(par_for_fn par, void (*fn)(void *, u32, u32, u32), soft_ctx *x, u32 count, u32 step)
+{
+    if (par)
+        return par(fn, x, count, step);
+    fn(x, 0u, count, 0u);
+    return 0u;
+}
+
+static u32 apply_soft(u8 *mem, u32 yb, u32 pitch, u32 W, u32 H, u32 style, u32 level, u32 cached,
+                      par_for_fn par)
 {
     if (W > SOFT_W_MAX || !W || !H) return 0u;
     soft_ctx x;
@@ -325,38 +386,21 @@ static u32 apply_soft(u8 *mem, u32 yb, u32 pitch, u32 W, u32 H, u32 style, u32 l
     if (x.gw > SOFT_SIDE_MAX || x.gh > SOFT_SIDE_MAX || x.gw * x.gh > SOFT_GRID_MAX) return 0u;
     x.mode = style;
     x.k = soft_k(style, level);
-    u32 words = ((W + 3u) & ~3u) >> 2;
-    u32 row_bytes = words << 2;
-    u32 yield_en = H >= 512u;
-    u32 rows_seen = 0u;
+    x.yb = yb;
+    x.pitch = pitch;
+    x.W = W;
+    x.H = H;
+    x.words = ((W + 3u) & ~3u) >> 2;
+    x.cached = cached;
+    x.yield_en = H >= 512u;
 
-    for (u32 g = 0u; g < x.gw; ++g) x.acc[g] = 0u;
-    for (u32 gy = 0u; gy < x.gh; ++gy) {
-        for (u32 j = 0u; j < x.n; ++j) {
-            u32 y = (gy << x.lb) + (x.s >> 1) + j * x.s;
-            if (y >= H) y = H - 1u;
-            u8 *plane_row = (u8 *)(yb + y * pitch);
-            if (cached) CACHE_CLEAN_INVALIDATE(plane_row, row_bytes);
-            copy_words_in((u32 *)x.row, (const volatile u32 *)plane_row, words);
-            soft_acc(x.acc, x.row, W, x.lb, x.s, x.n, x.mode == 2u);
-            if (yield_en && (++rows_seen & 31u) == 0u) RTOS_SLEEP(1u);
-        }
-        soft_cell(x.acc, x.grid + gy * x.gw, x.gw, x.n);
-    }
+    for (u32 g = 0u; g < x.gw; ++g) { x.acc[0][g] = 0u; x.acc[1][g] = 0u; }
+    soft_run_rows(par, soft_pass1, &x, x.gh, SOFT_GRID_STEP);
 
     soft_blur(x.grid, x.gw, x.gh, x.passes, x.tmp);
     for (u32 col = 0u; col < W; ++col) x.xt[col] = soft_coord(col, x.lb, x.gw);
 
-    for (u32 y = 0u; y < H; ++y) {
-        u8 *plane_row = (u8 *)(yb + y * pitch);
-        if (cached) CACHE_CLEAN_INVALIDATE(plane_row, row_bytes);
-        copy_words_in((u32 *)x.row, (const volatile u32 *)plane_row, words);
-        soft_rowv(x.grid, x.gw, x.gh, x.lb, y, x.rv);
-        soft_row(x.row, W, x.rv, x.xt, x.gw, x.mode, x.k, x.lb);
-        copy_words_out((volatile u32 *)plane_row, (const u32 *)x.row, words);
-        if (cached) CACHE_CLEAN(plane_row, row_bytes);
-        if (yield_en && (y & 31u) == 31u) RTOS_SLEEP(1u);
-    }
+    soft_run_rows(par, soft_pass2, &x, H, SOFT_ROW_STEP);
     __asm__ volatile ("dsb sy" ::: "memory");
     return 1u;
 }
@@ -430,7 +474,7 @@ __attribute__((section(".text.entry"))) u32 soft_focus(const struct call *c)
                 if (!mem) {
                     result = R_POOL;
                 } else {
-                    if (apply_soft(mem, yb, pitch, width, rows, style, level, pages == 2u))
+                    if (apply_soft(mem, yb, pitch, width, rows, style, level, pages == 2u, c->par_for))
                         result = R_OK;
                     POOL_FREE(wrap, pool_idx);
                 }

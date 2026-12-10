@@ -1,5 +1,10 @@
 """Read the Photo LUT segment times of the last 8 photos over USB (ReadMem 0x9FF1, needs Z30/WL.DEV).
 
+It also prints the encode timeline of the last 4 shots (features/photo/encode_timing.py): each
+effect's time on each image of the shot (main, previews), with the start offset in the shot,
+so the gaps show the stock work in between (mostly the JPEG encoder). The date stamp and the
+stock work after the last image (encoding it, writing the card) are not in the timeline.
+
 The LUT hook keeps, for each of the last 8 main images (previews excluded), the total time and
 its segments (photo_lut.ST_HIST). The camera does not shoot while USB is connected: shoot with
 USB unplugged, then plug in and run this; the times stay in RAM until the camera powers off.
@@ -18,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'tools'))
-from z30_extensions.features.photo import photo_lut as pl
+from z30_extensions.features.photo import encode_timing as et, photo_lut as pl
 
 STATE_BYTES = pl.ST_HIST + pl.HIST_ENTRIES * pl.HIST_ENTRY_BYTES
 
@@ -43,12 +48,16 @@ def read(dev, addr, size):
     return bytes(data)
 
 
-def history(dev, offset):
-    """(photos so far, entries oldest first, ST_PEER) from the LUT state."""
+def menu_base(dev):
     base = struct.unpack('<I', read(dev, pl.MENU_BLOCK_CELL, 4))[0]
     if not base:
         raise SystemExit('Menu block not allocated yet')
-    state = read(dev, base + offset, STATE_BYTES)
+    return base
+
+
+def history(dev, offset):
+    """(photos so far, entries oldest first, ST_PEER) from the LUT state."""
+    state = read(dev, menu_base(dev) + offset, STATE_BYTES)
     count = struct.unpack_from('<I', state, pl.ST_COUNT)[0]
     entries = [struct.unpack_from('<8I', state, pl.ST_HIST + k * pl.HIST_ENTRY_BYTES)
                for k in range(pl.HIST_ENTRIES)]
@@ -65,6 +74,28 @@ def line(entry):
             f"+ kernel {kernel} + post-cache {post}; worker {peer} strips")
 
 
+def timeline(dev, offset):
+    """encode_timing.parse() of the timeline block after the LUT state."""
+    return et.parse(read(dev, menu_base(dev) + offset + et.TL_OFFSET, et.TL_BYTES))
+
+
+def shot_lines(shots):
+    out = []
+    for k, (_, entries) in enumerate(shots, 1):
+        end = max(off + ms for _, _, off, ms in entries)
+        per = {}
+        for _, effect, _, ms in entries:
+            per[effect] = per.get(effect, 0) + ms
+        busy = sum(per.values())
+        out.append(f'Shot {k}: {end} ms from the first effect to the last one done, effects {busy} ms '
+                   f'({", ".join(f"{et.EFFECTS[e]} {ms}" for e, ms in sorted(per.items()))}), '
+                   f'stock work in between {end - busy} ms')
+        for site, effect, off, ms in entries:
+            name = et.SITES[site] if site < len(et.SITES) else 'other'
+            out.append(f'  +{off:>5} ms  {name:<13} {et.EFFECTS[effect]:<11} {ms:>5} ms')
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--presets', nargs='+', default=['full'])
@@ -74,7 +105,8 @@ def main():
     offset = args.state_offset if args.state_offset is not None else state_offset(args.source, args.presets)
     print(f'state_offset {offset} ({offset:#x})')
     import ptp_wpd
-    count, entries, peer_word = history(ptp_wpd.Camera(), offset)
+    dev = ptp_wpd.Camera()
+    count, entries, peer_word = history(dev, offset)
     if not entries:
         print('No photo through the LUT yet')
     for entry in entries:
@@ -85,6 +117,11 @@ def main():
         print('Last photo: the hook itself ran on core 1 (same core as the worker)')
     if count > len(entries):
         print(f'({count} photos so far; the last {len(entries)} shown)')
+    shots = timeline(dev, offset)
+    print()
+    print('Encode timeline (last 4 shots, oldest first):' if shots else 'No encode timeline yet')
+    for text in shot_lines(shots):
+        print(text)
 
 
 if __name__ == '__main__':

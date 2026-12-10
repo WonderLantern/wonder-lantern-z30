@@ -16,7 +16,7 @@ Port of Wonder Lantern Z5 skin_softening (B84 / F5):
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host import skin_soften as host
-from . import date_stamp
+from . import date_stamp, encode_timing
 from .skin_soften_payload import CODE, SHA256, SIZE
 
 HOOK_BYTES = 128
@@ -121,7 +121,7 @@ def add(plan, downstream=False, shared_detect=False):
     code = plan.alloc(CODE)
     hook = plan.alloc(bytes(HOOK_BYTES))
     plan.put(hook, assemble(_hook(get, control['state_offset'], code), hook, HOOK_BYTES))
-    plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [hook]
+    plan.jpeg_encode_hooks = list(getattr(plan, 'jpeg_encode_hooks', ())) + [encode_timing.wrap(plan, hook, 'skin soften')]
 
     latch = plan.alloc(bytes(LATCH_BYTES))
     plan.put(latch, assemble(_latch(get, control['state_offset']), latch, LATCH_BYTES))

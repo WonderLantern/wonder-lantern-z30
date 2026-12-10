@@ -38,6 +38,7 @@ C_BASE = 0x91000000
 POOL_BUF = 0xA0000000
 POOL_META = 0xC1B00000
 STOP_ADDR = 0x10000100
+FAKE_PAR = 0x10000200
 
 POOL_INACTIVE = 0x100CC4F2
 POOL_ALLOC = 0x100CC512
@@ -181,6 +182,19 @@ class Harness:
             return True
         return False
 
+    def use_par_for(self):
+        """Rebuild the hook with a par_for stand-in at FAKE_PAR that runs the chunks last to first,
+        alternately as the caller (who 0) and the worker (who 1): the payload must give the same
+        bytes in any chunk order with per-core scratch."""
+        from z30_extensions.assembly import assemble
+        fake = ('push {r4-r9,lr};mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;'
+                'add r8,r6,r7;subs r8,#1;udiv r8,r8,r7;'
+                'fp_lp:subs r8,#1;blt fp_out;mul r1,r8,r7;add r2,r1,r7;cmp r2,r6;it hi;movhi r2,r6;'
+                'and r3,r8,#1;mov r0,r5;blx r4;b fp_lp;fp_out:movs r0,#0;pop {r4-r9,pc};')
+        self.u.mem_write(FAKE_PAR, assemble(fake, FAKE_PAR, 0x100))
+        hook = soft_focus._hook(self.get_addr, self.ctrl['state_offset'], int(self.sf['payload'], 16) & ~1, FAKE_PAR)
+        self.u.mem_write(self.hook_addr, assemble(hook, self.hook_addr, soft_focus.HOOK_BYTES))
+
     def set_mode(self, style, level):
         self.u.mem_write(self.state_addr + 0, struct.pack('<I', style))
         self.u.mem_write(self.state_addr + 8, struct.pack('<I', level))
@@ -277,6 +291,20 @@ def main():
     got = h.run_shot(src, 64, 64, 64)
     assert got == bytes(src) and h.pool_allocs == allocs_before
     print('[PASS] OFF fast-path skips pool and leaves photo untouched')
+    # 6. par_for: both passes in chunks, any order, per-core scratch -> the same bytes.
+    h.use_par_for()
+    for style, (w, ht, pitch), mode in ((host.STYLE_WHITE, (600, 530, 608), 'uncached'),
+                                        (host.STYLE_BLACK, (192, 128, 256), 'cached')):
+        src = bytearray(rng.randrange(256) for _ in range(ht * pitch))
+        ref = bytearray(src)
+        host.soft_plane(ref, w, ht, pitch, style, 1)
+        h.par_mode = mode
+        h.set_mode(style, 1)
+        got = h.run_shot(src, w, ht, pitch)
+        assert got == bytes(ref), f'par_for mismatch for style={style} {w}x{ht}'
+        assert h.pool_allocs == h.pool_frees, 'Pool leak detected!'
+    print('[PASS] par_for chunks (reverse order, both who) byte-exact parity')
+
     print('ALL SOFT FOCUS VERIFICATION CHECKS PASSED!')
 
 
