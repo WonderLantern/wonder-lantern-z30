@@ -18,6 +18,15 @@ typedef unsigned int u32;
 typedef unsigned short u16;
 typedef unsigned char u8;
 
+/* features/photo/pipeline.py strip: rows [y0, y0 + rows) of the image at y (pitch ys) and
+ * their chroma at c (pitch cs); a cached buffer of this core or the plane itself. */
+struct strip {
+    u8 *y, *c;
+    u32 ys, cs, y0, rows, width, fmt;
+};
+typedef u32 (*pipe_stage_fn)(void (*fn)(void *, const struct strip *, u32), void *arg,
+                             const volatile u8 *desc, u32 flags);
+
 /* The call block the encode gate builds on its stack. */
 struct call {
     const u32 *args;     /* stock encode argument block; args[0] = image descriptor */
@@ -28,6 +37,10 @@ struct call {
     /* features/photo/parallel.py par_for, 0 without it: runs fn(arg, begin, end, who) over
      * [0, count) in chunks of step on both cores (who 0 = this task, 1 = the worker task). */
     u32 (*par_for)(void (*fn)(void *, u32, u32, u32), void *arg, u32 count, u32 step);
+    /* features/photo/pipeline.py pipe_stage, 0 without it: queue the grain as a stage of the
+     * fused strip pass. */
+    u32 (*pipe_stage)(void (*fn)(void *, const struct strip *, u32), void *arg,
+                      const volatile u8 *desc, u32 flags);
 };
 
 #define GRAIN_ROW_STEP 32u   /* rows per par_for chunk */
@@ -137,6 +150,15 @@ static void grain_part(void *arg, u32 y0, u32 y1, u32 who)
     const struct grain_job *j = (const struct grain_job *)arg;
     (void)who;
     grain_rows(j->luma, j->pitch, j->words, y0, y1, j->seed, j->field, j->lut, j->maintain);
+}
+
+/* As a pipeline stage: the strip's rows in this core's buffer, with their image row numbers
+ * (the phase of each 256x256 region depends on them). */
+static void grain_stage(void *arg, const struct strip *s, u32 who)
+{
+    const struct grain_job *j = (const struct grain_job *)arg;
+    (void)who;
+    grain_rows(s->y - s->y0 * s->ys, s->ys, j->words, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u);
 }
 
 static u32 translate(u32 va)
@@ -290,7 +312,9 @@ __attribute__((section(".text.entry"))) u32 film_grain(const struct call *c)
                 u32 seed = (MS_CLOCK ^ yb ^ (calls * SEED_ROW)) | 1u;
                 struct grain_job job = { (u8 *)yb, pitch, width / 4u, seed, cached,
                                          c->data + (style - 1u) * FIELD_BYTES, c->data + lut };
-                if (c->par_for)
+                if (c->pipe_stage)
+                    c->pipe_stage(grain_stage, &job, d, cached ? 2u : 0u);
+                else if (c->par_for)
                     c->par_for(grain_part, &job, rows, GRAIN_ROW_STEP);
                 else
                     grain_part(&job, 0u, rows, 0u);

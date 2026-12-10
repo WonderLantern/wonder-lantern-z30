@@ -1,0 +1,315 @@
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+"""Fused strip pipeline for the pre-JPEG effects (soft focus, photo LUT, film grain).
+
+The plane the encoder reads is uncached, so each effect's full pass costs a slow read and
+write of the whole plane. With the pipeline the gate calls chain_run(args, ctx, site), which
+calls the effect hooks in order (CHAIN table). An effect that is ready to touch pixels calls
+pipe_stage(fn, arg, desc, flags) instead: the stage is queued and pipe_stage runs the rest of
+the chain (later effects queue their stages the same way), then the fused pass, and returns;
+the effect then finishes (frees its memory, records times) as before, innermost first.
+
+The fused pass (pipe_runner, timed as 'fused strips') goes over the image in PIPE_ROWS-row
+strips through par_for (both cores): it copies a strip of the luma plane (and of the chroma
+plane when a stage needs it) into a cached buffer of its core, runs every queued stage on it
+in queue order, and writes it back once. Stages get fn(arg, strip, who) with
+strip = {+0 y, +4 c, +8 y pitch, +12 c pitch, +16 first row y0, +20 rows, +24 width, +28 fmt}
+(fmt 1 = 4:2:2 chroma rows = luma rows, 2 = 4:2:0 chroma rows = half, from c row y0 / 2).
+Without the buffers (the pool refused) the strip points at the plane itself: same bytes,
+just no saving. On a cacheable plane each row is cleaned + invalidated before it is read and
+cleaned after it is written, so stages do no cache maintenance of their own.
+
+Rules for stages: queue (never process in place) whenever pipe_stage exists, so that queue
+order is chain order; touch only columns below the width (bytes past it are copied back as
+read); flags bit 0 = needs the chroma plane, bit 1 = the plane is cacheable. Outside a chain
+(a gate without chain_run) pipe_stage runs its stage alone at once.
+
+State (photo LUT menu state + PIPE_OFFSET): +0 active, +4 next hook, +8 stages, +12 ran,
++16 args, +20 ctx, +24 site, +28 image descriptor, +32 flags, +36/+40 buffers, +44 pool
+wrapper, +48 pool index, +52 buffered, +56 par_for result, +60 luma bytes per row,
++64 chroma bytes per row, +68 chroma offset in a buffer, +72 stages {fn, arg} x MAX_STAGES,
++104 top of the chain stack, +108 lowest sp seen in the chain (diagnostics), +112/+116 the chain
+stack's pool wrapper and index, +120 bytes of it the last chain used.
+"""
+
+from ...assembly import assemble, constant as c, invoke as n
+from . import encode_timing, parallel
+
+PIPE_OFFSET = parallel.PAR_OFFSET + parallel.PAR_BYTES
+PIPE_BYTES = 272
+(A_ACTIVE, A_NEXT, A_NST, A_RAN, A_ARGS, A_CTX, A_SITE, A_DESC, A_FLAGS, A_BUF0, A_BUF1, A_WRAP, A_IDX,
+ A_BUFFERED, A_RESULT, A_YLEN, A_CLEN, A_COFF) = range(0, 72, 4)
+A_STAGES = 72
+A_SP_ENTRY, A_SP_LOW = 104, 108   # diagnostics: top of the chain stack, lowest sp seen in the chain
+A_SWRAP, A_SIDX = 112, 116        # pool wrapper and index of the chain stack
+A_DEPTH = 120                     # bytes of the chain stack the last chain wrote (zeroed first, then scanned)
+A_PAR_BUF, A_PAR_STACK, A_PAR_PLANE = 124, 128, 132   # diagnostics: PAR (ATS1CPR) of buffer 0, sp, luma plane
+# Strip time per core (who 0, who 1; 32 bytes each), ms summed over the strips of the last pass:
+# +0 copy in, +4..+16 stage 0..3, +20 copy out, +24 strips, +28 the last clock reading.
+A_TIMES = 144
+A_TIMES_MAIN = 208          # A_TIMES of the last pass over an image of MAIN_ROWS rows or more
+MAIN_ROWS = 2048
+MS_CLOCK = 0xC18EB098
+CHAIN_STACK = 32768               # the chain runs on this much image-pool memory, not the capture task's stack
+MAX_STAGES = 4
+MAX_HOOKS = 8
+PIPE_ROWS = 8
+BUFFERED = True
+CHAIN_ENABLED = True    # False = the gate calls the hooks itself (each stage alone, no nesting)
+CHAIN_STACK_ENABLED = False   # True = the chain runs on CHAIN_STACK bytes of image pool (not needed)
+
+CACHE_CLEAN_INVALIDATE = 0x10204B7C
+CACHE_CLEAN = 0x10204B0C
+POOL_INACTIVE, POOL_ALLOC, POOL_FREE, POOL_AVAIL = 0x100CC4F2, 0x100CC512, 0x100CC588, 0x100CC63C
+POOL_CANDIDATES = (0x10, 0x00, 0x11, 0x2C)
+POOL_DRAM_LO, POOL_DRAM_HI = 0x8A600000, 0xBF300000
+CODE_BYTES = 2560
+TABLE_BYTES = 4 * (2 + MAX_HOOKS)
+# Strip fields
+S_Y, S_C, S_YS, S_CS, S_Y0, S_ROWS, S_W, S_FMT = range(0, 32, 4)
+
+
+def _pool_alloc():
+    """r6 = bytes -> r0 = base (0 when every candidate refuses); r4 = wrapper, r5 = index."""
+    out = 'pipe_alloc:push {r7,lr};'
+    for k, idx in enumerate(POOL_CANDIDATES):
+        nxt = f'pa_{k + 1}'
+        out += (f'pa_{k}:movs r5,#{idx};mov r0,r5;{n(POOL_INACTIVE)}cmp r0,#0;bne {nxt};'
+                f'mov r0,r5;mov r1,r6;{n(POOL_AVAIL)}cmp r0,#0;beq {nxt};'
+                f'movs r0,#0;mov r1,r5;mov r2,r6;{n(POOL_ALLOC)}movs r4,r0;beq {nxt};'
+                f'ldr r1,[r4,#4];cmp r1,#0;beq pa_free{k};ldr r0,[r1];ldr r2,[r1,#4];cmp r2,r6;blo pa_free{k};'
+                f'{c("r3", POOL_DRAM_LO)}cmp r0,r3;blo pa_free{k};add r2,r0,r6;{c("r3", POOL_DRAM_HI)}cmp r2,r3;'
+                f'bhi pa_free{k};pop {{r7,pc}};'
+                f'pa_free{k}:mov r0,r4;mov r1,r5;{n(POOL_FREE)}b {nxt};')
+    return out + f'pa_{len(POOL_CANDIDATES)}:movs r0,#0;pop {{r7,pc}};'
+
+
+def _xfer(dst, dpitch, src, spitch, nbytes, rows, pre, post):
+    """Fill pipe_strip's pipe_rows argument block at [sp,#32] from operand strings, then call it.
+    Each operand is 'r<n>', '[sp,#k]' (a frame word), '[r7,#k]' (a state word) or '#k'."""
+    out = ''
+    for k, v in enumerate((dst, dpitch, src, spitch, nbytes, rows, pre, post)):
+        if v.startswith('r'):
+            out += f'str {v},[sp,#{32 + 4 * k}];'
+        elif v.startswith('#'):
+            out += f'movs r0,{v};str r0,[sp,#{32 + 4 * k}];'
+        elif v.startswith('h['):                 # halfword of the image descriptor (r8)
+            out += f'ldrh r0,[r8,#{v[2:-1]}];str r0,[sp,#{32 + 4 * k}];'
+        else:
+            out += f'ldr r0,{v};str r0,[sp,#{32 + 4 * k}];'
+    return out + 'add r0,sp,#32;bl pipe_rows;'
+
+
+def _strip_asm():
+    """pipe_strip(state, begin, end, who): one strip through every stage.
+
+    Frame: [0..31] strip, [32..63] pipe_rows arguments, [64] plane luma row, [68] plane
+    chroma row, [72] chroma rows, [76] maintenance before, [80] maintenance after.
+    r7 state, r8 image descriptor, r9 rows, r10 who, r11 format.
+    """
+    y, cpl, ys, cs = f'[sp,#{S_Y}]', f'[sp,#{S_C}]', f'[sp,#{S_YS}]', f'[sp,#{S_CS}]'
+    return (
+        'pipe_strip:push {r4-r11,lr};sub sp,#92;mov r7,r0;mov r10,r3;sub r9,r2,r1;'
+        f'ldr r8,[r7,#{A_DESC}];str r1,[sp,#{S_Y0}];str r9,[sp,#{S_ROWS}];ldrh r0,[r8,#10];str r0,[sp,#{S_W}];'
+        f'ldrb r11,[r8];str r11,[sp,#{S_FMT}];'
+        'ldrh r2,[r8,#2];ldr r0,[r8,#20];mla r0,r1,r2,r0;str r0,[sp,#64];'
+        'mov r3,r9;cmp r11,#2;itt eq;lsreq r1,r1,#1;lsreq r3,r3,#1;str r3,[sp,#72];'
+        'ldrh r2,[r8,#4];ldr r0,[r8,#24];mla r0,r1,r2,r0;str r0,[sp,#68];'
+        f'bl pipe_mark;movs r4,#0;movs r5,#0;ldr r0,[r7,#{A_FLAGS}];tst r0,#2;beq st_nm;'
+        f'{c("r4", CACHE_CLEAN_INVALIDATE | 1)}{c("r5", CACHE_CLEAN | 1)}st_nm:str r4,[sp,#76];str r5,[sp,#80];'
+        f'ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq st_direct;'
+        # Buffered: this core's buffer, luma rows then chroma rows.
+        f'cmp r10,#0;ite eq;ldreq r4,[r7,#{A_BUF0}];ldrne r4,[r7,#{A_BUF1}];str r4,[sp,#{S_Y}];'
+        f'ldr r0,[r7,#{A_YLEN}];str r0,[sp,#{S_YS}];ldr r0,[r7,#{A_COFF}];add r0,r0,r4;str r0,[sp,#{S_C}];'
+        f'ldr r0,[r7,#{A_CLEN}];str r0,[sp,#{S_CS}];'
+        + _xfer(y, ys, '[sp,#64]', 'h[2]', ys, 'r9', '[sp,#76]', '#0') +
+        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_run;'
+        + _xfer(cpl, cs, '[sp,#68]', 'h[4]', cs, '[sp,#72]', '[sp,#76]', '#0') +
+        'b st_run;'
+        # Direct (no buffers): the strip is the plane; maintenance by copying rows onto themselves.
+        'st_direct:ldr r0,[sp,#64];str r0,[sp,#0];ldrh r0,[r8,#2];str r0,[sp,#8];'
+        'ldr r0,[sp,#68];str r0,[sp,#4];ldrh r0,[r8,#4];str r0,[sp,#12];'
+        'ldr r0,[sp,#76];cmp r0,#0;beq st_run;'
+        + _xfer(y, ys, y, ys, f'[r7,#{A_YLEN}]', 'r9', '[sp,#76]', '#0') +
+        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_run;'
+        + _xfer(cpl, cs, cpl, cs, f'[r7,#{A_CLEN}]', '[sp,#72]', '[sp,#76]', '#0') +
+        # Every queued stage, in queue order.
+        'st_run:movs r0,#0;bl pipe_tick;movs r6,#0;'
+        f'st_lp:ldr r0,[r7,#{A_NST}];cmp r6,r0;bhs st_back;add r1,r7,#{A_STAGES};add r1,r1,r6,lsl #3;'
+        'ldr r3,[r1];ldr r0,[r1,#4];mov r1,sp;mov r2,r10;blx r3;lsls r0,r6,#2;adds r0,#4;bl pipe_tick;adds r6,#1;b st_lp;'
+        # Write back (buffered), or clean in place (direct, cacheable).
+        f'st_back:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq st_dback;'
+        + _xfer('[sp,#64]', 'h[2]', y, ys, ys, 'r9', '#0', '[sp,#80]') +
+        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_out;'
+        + _xfer('[sp,#68]', 'h[4]', cpl, cs, cs, '[sp,#72]', '#0', '[sp,#80]') +
+        'b st_out;'
+        'st_dback:ldr r0,[sp,#80];cmp r0,#0;beq st_out;'
+        + _xfer(y, ys, y, ys, f'[r7,#{A_YLEN}]', 'r9', '#0', '[sp,#80]') +
+        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_out;'
+        + _xfer(cpl, cs, cpl, cs, f'[r7,#{A_CLEN}]', '[sp,#72]', '#0', '[sp,#80]') +
+        'st_out:movs r0,#20;bl pipe_tick;add sp,#92;pop {r4-r11,pc};'
+    )
+
+
+def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=None):
+    """Entry table: +0 chain_run, +4 pipe_stage, +8 pipe_runner; then the code."""
+    state = state_offset + PIPE_OFFSET
+    if chain_stack is None:
+        chain_stack = CHAIN_STACK_ENABLED
+    # Without the chain stack: as if the pool always gave CHAIN_STACK bytes at the current sp
+    # (no switch, no zero fill or depth scan).
+    direct = '' if chain_stack else (
+        'chain_run:push {r4-r9,lr};sub sp,#4;mov r4,r0;mov r5,r1;mov r6,r2;bl pipe_state;movs r7,r0;beq cr_plain;'
+        f'ldr r0,[r7,#{A_ACTIVE}];cmp r0,#0;bne cr_plain;'
+        f'str r4,[r7,#{A_ARGS}];str r5,[r7,#{A_CTX}];str r6,[r7,#{A_SITE}];'
+        f'movs r0,#0;str r0,[r7,#{A_NEXT}];str r0,[r7,#{A_NST}];str r0,[r7,#{A_RAN}];str r0,[r7,#{A_DEPTH}];'
+        f'mov r1,sp;str r1,[r7,#{A_SP_ENTRY}];str r1,[r7,#{A_SP_LOW}];movs r0,#1;str r0,[r7,#{A_ACTIVE}];'
+        f'bl pipe_next;movs r0,#0;str r0,[r7,#{A_ACTIVE}];str r0,[r7,#{A_NST}];add sp,#4;pop {{r4-r9,pc}};')
+    return (
+        'b.w chain_run;b.w pipe_stage;b.w pipe_runner;' + direct + (
+        # chain_run(args, ctx, site): the hooks nest (each pipe_stage runs the rest of the chain), so
+        # the chain runs on CHAIN_STACK bytes of image pool, not on the capture task's stack; when the
+        # pool refuses, the hooks run one after the other (each stage alone, as before the pipeline).
+        'chain_run:push {r4-r9,lr};sub sp,#4;mov r4,r0;mov r5,r1;mov r6,r2;bl pipe_state;movs r7,r0;beq cr_plain;'
+        f'ldr r0,[r7,#{A_ACTIVE}];cmp r0,#0;bne cr_plain;'
+        f'str r4,[r7,#{A_ARGS}];str r5,[r7,#{A_CTX}];str r6,[r7,#{A_SITE}];'
+        f'{c("r6", CHAIN_STACK)}bl pipe_alloc;'
+        f'ldr r6,[r7,#{A_SITE}];cmp r0,#0;bne cr_stack;ldr r4,[r7,#{A_ARGS}];ldr r5,[r7,#{A_CTX}];b cr_plain;'
+        f'cr_stack:{c("r1", CHAIN_STACK)}add r1,r1,r0;bic r9,r1,#7;str r4,[r7,#{A_SWRAP}];str r5,[r7,#{A_SIDX}];'
+        f'{c("r1", CHAIN_STACK - 8)}sub r0,r9,r1;{n(parallel.ZERO_FILL)}mov r1,r9;'
+        f'movs r0,#0;str r0,[r7,#{A_NEXT}];str r0,[r7,#{A_NST}];str r0,[r7,#{A_RAN}];'
+        f'str r1,[r7,#{A_SP_ENTRY}];str r1,[r7,#{A_SP_LOW}];movs r0,#1;str r0,[r7,#{A_ACTIVE}];'
+        # Switch: the old sp is kept on the new stack (two words, 8-aligned).
+        'mov r8,sp;mov sp,r1;push {r8,r9};bl pipe_next;pop {r8,r9};mov sp,r8;'
+        # Depth: the lowest word written (stacks store zeros too, so at worst a little short).
+        f'{c("r1", CHAIN_STACK - 8)}sub r0,r9,r1;'
+        'cr_scan:cmp r0,r9;bhs cr_depth;ldr r2,[r0];cmp r2,#0;bne cr_depth;adds r0,#4;b cr_scan;'
+        f'cr_depth:sub r0,r9,r0;str r0,[r7,#{A_DEPTH}];'
+        f'movs r0,#0;str r0,[r7,#{A_ACTIVE}];str r0,[r7,#{A_NST}];'
+        f'ldr r0,[r7,#{A_SWRAP}];ldr r1,[r7,#{A_SIDX}];{n(POOL_FREE)}'
+        'add sp,#4;pop {r4-r9,pc};' if chain_stack else '') +
+        # No state: the hooks one after the other (their pipe_stage calls run alone).
+        f'cr_plain:{c("r8", table)}movs r7,#0;'
+        'cr_lp:ldr r0,[r8];cmp r7,r0;bhs cr_out;add r0,r8,r7,lsl #2;ldr r3,[r0,#4];adds r7,#1;'
+        'mov r0,r4;mov r1,r5;mov r2,r6;blx r3;b cr_lp;cr_out:add sp,#4;pop {r4-r9,pc};'
+
+        # pipe_state() -> state block, 0 before the menu state exists
+        f'pipe_state:push {{r4,lr}};{n(get)}cmp r0,#0;beq pst_out;{c("r1", state)}add r0,r0,r1;pst_out:pop {{r4,pc}};'
+
+        # pipe_next(): the remaining hooks, then (once) the fused pass when a stage is queued.
+        f'pipe_next:push {{r4-r8,lr}};bl pipe_state;mov r7,r0;mov r0,sp;ldr r1,[r7,#108];cmp r0,r1;it lo;strlo r0,[r7,#108];{c("r8", table)}'
+        f'pn_lp:ldr r0,[r7,#{A_NEXT}];ldr r1,[r8];cmp r0,r1;bhs pn_end;add r2,r8,r0,lsl #2;ldr r4,[r2,#4];'
+        f'adds r0,#1;str r0,[r7,#{A_NEXT}];ldr r0,[r7,#{A_ARGS}];ldr r1,[r7,#{A_CTX}];ldr r2,[r7,#{A_SITE}];'
+        'blx r4;b pn_lp;'
+        f'pn_end:ldr r0,[r7,#{A_NST}];cmp r0,#0;beq pn_out;ldr r0,[r7,#{A_RAN}];cmp r0,#0;bne pn_out;'
+        f'movs r0,#1;str r0,[r7,#{A_RAN}];ldr r4,[r8,#{4 + 4 * MAX_HOOKS}];'
+        f'ldr r0,[r7,#{A_ARGS}];ldr r1,[r7,#{A_CTX}];ldr r2,[r7,#{A_SITE}];blx r4;pn_out:pop {{r4-r8,pc}};'
+
+        # pipe_stage(fn, arg, desc, flags) -> par_for's result of the fused pass
+        'pipe_stage:push {r4-r8,lr};mov r4,r0;mov r5,r1;mov r6,r2;mov r8,r3;bl pipe_state;movs r7,r0;beq ps_bare;mov r0,sp;ldr r1,[r7,#108];cmp r0,r1;it lo;strlo r0,[r7,#108];'
+        f'ldr r0,[r7,#{A_NST}];cmp r0,#{MAX_STAGES};bhs ps_bare;cmp r0,#0;bne ps_more;'
+        f'str r6,[r7,#{A_DESC}];str r8,[r7,#{A_FLAGS}];b ps_add;'
+        f'ps_more:ldr r1,[r7,#{A_FLAGS}];orr r1,r1,r8;str r1,[r7,#{A_FLAGS}];'
+        f'ps_add:add r1,r7,#{A_STAGES};add r1,r1,r0,lsl #3;str r4,[r1];str r5,[r1,#4];adds r0,#1;str r0,[r7,#{A_NST}];'
+        f'ldr r0,[r7,#{A_ACTIVE}];cmp r0,#0;beq ps_alone;bl pipe_next;ldr r0,[r7,#{A_RESULT}];pop {{r4-r8,pc}};'
+        # Outside a chain: this stage alone, now.
+        f'ps_alone:bl pipe_runner;movs r0,#0;str r0,[r7,#{A_NST}];ldr r0,[r7,#{A_RESULT}];pop {{r4-r8,pc}};'
+        # No state block at all: the whole plane as one strip.
+        f'ps_bare:sub sp,#32;ldr r0,[r6,#20];str r0,[sp,#{S_Y}];ldr r0,[r6,#24];str r0,[sp,#{S_C}];'
+        f'ldrh r0,[r6,#2];str r0,[sp,#{S_YS}];ldrh r0,[r6,#4];str r0,[sp,#{S_CS}];movs r0,#0;str r0,[sp,#{S_Y0}];'
+        f'ldrh r0,[r6,#12];str r0,[sp,#{S_ROWS}];ldrh r0,[r6,#10];str r0,[sp,#{S_W}];ldrb r0,[r6];str r0,[sp,#{S_FMT}];'
+        'mov r0,r5;mov r1,sp;movs r2,#0;blx r4;add sp,#32;movs r0,#0;pop {r4-r8,pc};'
+
+        # pipe_runner(args, ctx, site): the fused pass over the queued stages (a chain 'hook').
+        'pipe_runner:push {r4-r8,lr};bl pipe_state;movs r7,r0;beq pr_out;mov r0,sp;ldr r1,[r7,#108];cmp r0,r1;it lo;strlo r0,[r7,#108];'
+        f'movs r0,#0;str r0,[r7,#{A_BUFFERED}];str r0,[r7,#{A_RESULT}];ldr r8,[r7,#{A_DESC}];'
+        f'add r1,r7,#{A_TIMES};movs r2,#16;pr_zt:str r0,[r1],#4;subs r2,#1;bne pr_zt;'
+        # Bytes per row: the width rounded up to words, never past the pitch.
+        'ldrh r0,[r8,#10];adds r0,#3;bic r0,r0,#3;ldrh r1,[r8,#2];cmp r0,r1;it hi;movhi r0,r1;'
+        f'str r0,[r7,#{A_YLEN}];'
+        'ldrh r0,[r8,#10];adds r0,#3;bic r0,r0,#3;ldrh r1,[r8,#4];cmp r0,r1;it hi;movhi r0,r1;'
+        f'str r0,[r7,#{A_CLEN}];'
+        + (
+            # Buffer per core: PIPE_ROWS luma rows, then (when needed) PIPE_ROWS chroma rows, 32-aligned.
+            f'ldr r0,[r7,#{A_YLEN}];movs r1,#{PIPE_ROWS};mul r0,r0,r1;adds r0,#31;bic r0,r0,#31;'
+            f'str r0,[r7,#{A_COFF}];mov r6,r0;ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq pr_size;'
+            f'ldr r0,[r7,#{A_CLEN}];movs r1,#{PIPE_ROWS};mul r0,r0,r1;adds r0,#31;bic r0,r0,#31;add r6,r6,r0;'
+            'pr_size:lsls r6,r6,#1;adds r6,#32;push {r6};bl pipe_alloc;pop {r6};cmp r0,#0;beq pr_go;'
+            f'str r4,[r7,#{A_WRAP}];str r5,[r7,#{A_IDX}];adds r0,#31;bic r0,r0,#31;str r0,[r7,#{A_BUF0}];'
+            f'subs r6,#32;lsrs r6,r6,#1;add r0,r0,r6;str r0,[r7,#{A_BUF1}];movs r0,#1;str r0,[r7,#{A_BUFFERED}];'
+            if buffered else '') +
+        f'pr_go:ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};{n(par_for)}'
+        f'str r0,[r7,#{A_RESULT}];'
+        f'ldrh r0,[r8,#12];cmp r0,#{MAIN_ROWS};blo pr_keep;add r1,r7,#{A_TIMES};add r2,r7,#{A_TIMES_MAIN};movs r3,#16;'
+        'pr_cp:ldr r0,[r1],#4;str r0,[r2],#4;subs r3,#1;bne pr_cp;'
+        f'pr_keep:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq pr_out;'
+        f'ldr r0,[r7,#{A_WRAP}];ldr r1,[r7,#{A_IDX}];{n(POOL_FREE)}'
+        'pr_out:pop {r4-r8,pc};'
+        + _pool_alloc() +
+
+        # pipe_rows(r0=args {+0 dst, +4 dst pitch, +8 src, +12 src pitch, +16 bytes, +20 rows,
+        # +24 maintenance before (on src), +28 maintenance after (on dst); 0 = none}): copy rows,
+        # eight words per load (one 32-byte burst from an uncached plane).
+        # Frame: [0] dst row, [4] dst pitch, [8] src row, [12] src pitch, [16] rows left.
+        'pipe_rows:push {r4-r11,lr};sub sp,#28;mov r11,r0;ldmia r11,{r0-r3};stmia sp,{r0-r3};'
+        'ldr r0,[r11,#20];str r0,[sp,#16];'
+        'prw_lp:ldr r0,[sp,#16];cmp r0,#0;beq prw_out;'
+        'ldr r3,[r11,#24];cbz r3,prw_copy;ldr r0,[sp,#8];ldr r1,[r11,#16];blx r3;'
+        'prw_copy:ldr r0,[sp];ldr r1,[sp,#8];ldr r2,[r11,#16];'
+        'prw_32:cmp r2,#32;blo prw_4;ldmia r1!,{r3-r10};stmia r0!,{r3-r10};subs r2,#32;b prw_32;'
+        'prw_4:cbz r2,prw_after;ldr r3,[r1],#4;str r3,[r0],#4;subs r2,#4;b prw_4;'
+        'prw_after:ldr r3,[r11,#28];cbz r3,prw_next;ldr r0,[sp];ldr r1,[r11,#16];blx r3;'
+        'prw_next:ldr r0,[sp];ldr r1,[sp,#4];add r0,r0,r1;str r0,[sp];'
+        'ldr r0,[sp,#8];ldr r1,[sp,#12];add r0,r0,r1;str r0,[sp,#8];'
+        'ldr r0,[sp,#16];subs r0,#1;str r0,[sp,#16];b prw_lp;'
+        'prw_out:add sp,#28;pop {r4-r11,pc};'
+        # pipe_mark / pipe_tick(r0=slot offset): strip timing of this core (r7 state, r10 who).
+        f'pipe_mark:add r1,r7,#{A_TIMES};add r1,r1,r10,lsl #5;{c("r2", MS_CLOCK)}ldr r2,[r2];str r2,[r1,#28];'
+        'ldr r2,[r1,#24];adds r2,#1;str r2,[r1,#24];bx lr;'
+        f'pipe_tick:add r1,r7,#{A_TIMES};add r1,r1,r10,lsl #5;{c("r2", MS_CLOCK)}ldr r2,[r2];ldr r3,[r1,#28];'
+        'str r2,[r1,#28];subs r2,r2,r3;ldr r3,[r1,r0];add r3,r3,r2;str r3,[r1,r0];bx lr;'
+        + _strip_asm()
+    )
+
+
+ENTRY_CHAIN, ENTRY_STAGE, ENTRY_RUNNER = 0, 4, 8
+
+
+def ensure(plan):
+    """pipe_stage's address (even), assembled once per build; 0 without the photo LUT menu
+    state (which holds the pipeline state): effects then process as before."""
+    if 'photo_pipeline' in plan.features:
+        return int(plan.features['photo_pipeline']['code'], 16) + ENTRY_STAGE
+    control = plan.features.get('photo_lut_control')
+    par_for = parallel.ensure(plan)
+    if control is None or not par_for:
+        return 0
+    get = int(plan.features['menu_framework']['functions']['get'], 16)
+    table = plan.alloc(bytes(TABLE_BYTES))
+    code = plan.alloc(bytes(CODE_BYTES))
+    plan.put(code, assemble(pipe_asm(get, control['state_offset'], table, par_for), code, CODE_BYTES))
+    # The runner's timing thunk is allocated here, not in gate_hooks: a gate builder may take
+    # plan.address as its own entry before calling gate_hooks.
+    runner = encode_timing.wrap(plan, code + ENTRY_RUNNER, 'fused strips') | 1
+    plan.features['photo_pipeline'] = dict(code=hex(code), table=hex(table), strip_rows=PIPE_ROWS,
+                                           buffered=BUFFERED, state=f'photo LUT state + {PIPE_OFFSET}',
+                                           runner=hex(runner))
+    return code + ENTRY_STAGE
+
+
+def gate_hooks(plan, hooks):
+    """What a gate calls for the encode hooks: [chain_run] with the hooks in its table when the
+    pipeline is in the build, else the hooks themselves. The last gate built fills the table.
+    Allocates nothing, so a gate may take plan.address before or after calling it."""
+    info = plan.features.get('photo_pipeline')
+    if info is None or not CHAIN_ENABLED:
+        return list(hooks)
+    if len(hooks) > MAX_HOOKS:
+        raise ValueError(f'{len(hooks)} encode hooks, the chain holds {MAX_HOOKS}')
+    import struct
+    code, table = int(info['code'], 16), int(info['table'], 16)
+    runner = int(info['runner'], 16) | 1      # allocates nothing (see ensure)
+    words = [len(hooks)] + [h | 1 for h in hooks] + [0] * (MAX_HOOKS - len(hooks)) + [runner]
+    plan.put(table, struct.pack(f'<{len(words)}I', *words))
+    info['chain'] = [hex(h | 1) for h in hooks]
+    return [code + ENTRY_CHAIN]

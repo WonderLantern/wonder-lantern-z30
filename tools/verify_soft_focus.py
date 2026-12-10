@@ -39,6 +39,18 @@ POOL_BUF = 0xA0000000
 POOL_META = 0xC1B00000
 STOP_ADDR = 0x10000100
 FAKE_PAR = 0x10000200
+FAKE_PIPE = FAKE_PAR + 0x100
+# pipe_stage stand-in: the whole plane in PIPE_ROWS-row strips on the plane itself, last to
+# first, alternately as caller (who 0) and worker (who 1).
+FAKE_PIPE_SRC = ('push {r4-r11,lr};sub sp,#36;mov r4,r0;mov r5,r1;mov r6,r2;'
+                 'ldrh r7,[r6,#12];add r8,r7,#7;lsrs r8,r8,#3;'
+                 'fs_lp:subs r8,#1;blt fs_out;lsls r9,r8,#3;add r10,r9,#8;cmp r10,r7;it hi;movhi r10,r7;'
+                 'sub r10,r10,r9;ldrh r0,[r6,#2];str r0,[sp,#8];ldr r1,[r6,#20];mla r1,r9,r0,r1;str r1,[sp,#0];'
+                 'ldrb r11,[r6];str r11,[sp,#28];mov r2,r9;cmp r11,#2;it eq;lsreq r2,r2,#1;'
+                 'ldrh r0,[r6,#4];str r0,[sp,#12];ldr r1,[r6,#24];mla r1,r2,r0,r1;str r1,[sp,#4];'
+                 'str r9,[sp,#16];str r10,[sp,#20];ldrh r0,[r6,#10];str r0,[sp,#24];'
+                 'mov r0,r5;mov r1,sp;and r2,r8,#1;blx r4;b fs_lp;'
+                 'fs_out:movs r0,#0;add sp,#36;pop {r4-r11,pc};')
 
 POOL_INACTIVE = 0x100CC4F2
 POOL_ALLOC = 0x100CC512
@@ -182,7 +194,7 @@ class Harness:
             return True
         return False
 
-    def use_par_for(self):
+    def use_par_for(self, pipe=False):
         """Rebuild the hook with a par_for stand-in at FAKE_PAR that runs the chunks last to first,
         alternately as the caller (who 0) and the worker (who 1): the payload must give the same
         bytes in any chunk order with per-core scratch."""
@@ -192,7 +204,9 @@ class Harness:
                 'fp_lp:subs r8,#1;blt fp_out;mul r1,r8,r7;add r2,r1,r7;cmp r2,r6;it hi;movhi r2,r6;'
                 'and r3,r8,#1;mov r0,r5;blx r4;b fp_lp;fp_out:movs r0,#0;pop {r4-r9,pc};')
         self.u.mem_write(FAKE_PAR, assemble(fake, FAKE_PAR, 0x100))
-        hook = soft_focus._hook(self.get_addr, self.ctrl['state_offset'], int(self.sf['payload'], 16) & ~1, FAKE_PAR)
+        self.u.mem_write(FAKE_PIPE, assemble(FAKE_PIPE_SRC, FAKE_PIPE, 0x100))
+        hook = soft_focus._hook(self.get_addr, self.ctrl['state_offset'], int(self.sf['payload'], 16) & ~1, FAKE_PAR,
+                                FAKE_PIPE if pipe else 0)
         self.u.mem_write(self.hook_addr, assemble(hook, self.hook_addr, soft_focus.HOOK_BYTES))
 
     def set_mode(self, style, level):
@@ -304,6 +318,19 @@ def main():
         assert got == bytes(ref), f'par_for mismatch for style={style} {w}x{ht}'
         assert h.pool_allocs == h.pool_frees, 'Pool leak detected!'
     print('[PASS] par_for chunks (reverse order, both who) byte-exact parity')
+    # 7. Fused pipeline: the second pass as a strip stage -> the same bytes.
+    h.use_par_for(pipe=True)
+    for style, (w, ht, pitch), mode in ((host.STYLE_WHITE, (600, 530, 608), 'uncached'),
+                                        (host.STYLE_BLACK, (192, 126, 256), 'uncached')):
+        src = bytearray(rng.randrange(256) for _ in range(ht * pitch))
+        ref = bytearray(src)
+        host.soft_plane(ref, w, ht, pitch, style, 1)
+        h.par_mode = mode
+        h.set_mode(style, 1)
+        got = h.run_shot(src, w, ht, pitch)
+        assert got == bytes(ref), f'pipeline mismatch for style={style} {w}x{ht}'
+        assert h.pool_allocs == h.pool_frees, 'Pool leak detected!'
+    print('[PASS] pipeline strips (reverse order, both who) byte-exact parity')
 
     print('ALL SOFT FOCUS VERIFICATION CHECKS PASSED!')
 

@@ -28,7 +28,7 @@ from ...host.photo_lut import (
     YF4_MAGIC,
     YF4_PAYLOAD_BYTES,
 )
-from . import date_stamp, encode_timing, parallel, photo_lut_hud as hud_art, photo_lut_popup as popup_art
+from . import date_stamp, encode_timing, parallel, pipeline, photo_lut_hud as hud_art, photo_lut_popup as popup_art
 
 # Stock Z30 C 1.20 addresses
 MS_CLOCK = 0xC18EB098
@@ -828,8 +828,13 @@ def _apply_nv12_src():
     )
 
 
-def _split_asm(par_for, enabled=SPLIT_ENABLED):
-    """plut_split(r0=desc, r1=kernel index, r2=fmt, r3=unused) -> par_for's result (ST_PEER).
+def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
+    """plut_split(r0=desc, r1=kernel index, r2=fmt, r3=stock image descriptor) -> worker strips.
+
+    With the fused pipeline (pipe_stage, pipeline.py) the LUT is queued as a stage
+    (plut_stage_fn, on whatever strip the pipeline hands it) for every image, and the result
+    is the pipeline's par_for result; the kernel descriptor's word 28 (plane cacheable) goes
+    into the stage flags with bit 0 (needs the chroma plane).
 
     Images of SPLIT_MIN_ROWS rows or more go through par_for in SPLIT_ROWS-row strips
     (plut_strip_fn); smaller ones run the kernel once as before. Strips never reach the
@@ -854,8 +859,25 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED):
         f'movs r1,#0;str r1,[r4,#{S_ROWS}];movs r0,#0;bl plut_draw_popup;b sf_out;'
         f'sf_keep:str r1,[r4,#{S_ROWS}];sf_out:add sp,#48;pop {{r4-r8,pc}};'
 
-        'plut_split:push {r4-r6,lr};sub sp,#64;mov r4,r0;mov r5,r1;mov r6,r2;'
+        # plut_stage_fn(r0=arg, r1=strip, r2=who): the pipeline's strip (its own planes and pitches).
+        'plut_stage_fn:push {r4-r8,lr};sub sp,#48;mov r4,r0;mov r5,r1;mov r8,r2;'
+        'movs r0,#0;sg_cp:ldr r1,[r4,r0];str r1,[sp,r0];adds r0,#4;cmp r0,#48;blo sg_cp;'
+        'ldr r0,[r5,#0];str r0,[sp,#0];ldr r0,[r5,#4];str r0,[sp,#4];ldr r6,[r5,#20];str r6,[sp,#12];'
+        'ldr r0,[r5,#8];str r0,[sp,#16];ldr r0,[r5,#12];str r0,[sp,#20];'
+        f'mov r0,sp;ldr r1,[r4,#{S_KERNEL}];bl plut_kcall;'
+        f'cmp r8,#0;bne sg_out;ldr r1,[r4,#{S_ROWS}];add r1,r1,r6;cmp r1,#128;blo sg_keep;'
+        f'movs r1,#0;str r1,[r4,#{S_ROWS}];movs r0,#0;bl plut_draw_popup;b sg_out;'
+        f'sg_keep:str r1,[r4,#{S_ROWS}];sg_out:add sp,#48;pop {{r4-r8,pc}};'
+
+        'plut_split:push {r4-r7,lr};sub sp,#68;mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;'
         + ('' if enabled and par_for else 'b sp_one;') +
+        ('' if not (enabled and pipe_stage) else
+         'movs r0,#0;sq_cp:ldr r1,[r4,r0];str r1,[sp,r0];adds r0,#4;cmp r0,#48;blo sq_cp;'
+         f'str r5,[sp,#{S_KERNEL}];str r6,[sp,#{S_FMT}];movs r0,#0;str r0,[sp,#{S_ROWS}];bl plut_draw_popup;'
+         'adr.w r0,plut_stage_fn;adds r0,#1;mov r1,sp;mov r2,r7;'
+         'movs r3,#1;ldr r12,[r4,#28];cmp r12,#0;it ne;movne r3,#3;'
+         + n(pipe_stage) +
+         f'mov r4,r0;movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r4;b sp_out;') +
         f'ldr r0,[r4,#12];cmp r0,#{SPLIT_MIN_ROWS};blo sp_one;'
         'movs r0,#0;sp_cp:ldr r1,[r4,r0];str r1,[sp,r0];adds r0,#4;cmp r0,#48;blo sp_cp;'
         f'str r5,[sp,#{S_KERNEL}];str r6,[sp,#{S_FMT}];movs r0,#0;str r0,[sp,#{S_ROWS}];'
@@ -864,7 +886,7 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED):
         + (n(par_for) if par_for else '') +
         f'mov r4,r0;movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r4;b sp_out;'
         'sp_one:mov r0,r4;mov r1,r5;bl plut_kcall;movs r0,#0;'
-        'sp_out:add sp,#64;pop {r4-r6,pc};'
+        'sp_out:add sp,#68;pop {r4-r7,pc};'
     )
 
 
@@ -1545,7 +1567,7 @@ def _hook_asm(get, state_offset):
         # Kernel index (plut_kcall): table shift 0..2, +3 for NV12; an unknown shift runs the full table.
         f'ldr r1,[r7,#{ST_SHIFT}];cmp r1,#{TABLE_SHIFTS[-1]};it hi;movhi r1,#0;'
         'cmp r11,#2;it eq;addeq r1,#3;'
-        'mov r0,sp;mov r2,r11;mov r3,r9;bl plut_split;str r0,[sp,#60];'
+        'mov r0,sp;mov r2,r11;mov r3,r10;bl plut_split;str r0,[sp,#60];'
         # Batch plane cache clean once after LUT transform (in 256 KiB chunks).
         f'apply_done:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#56];'
         'ldr r0,[sp,#28];cbz r0,no_post_cl;'
@@ -1968,7 +1990,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
-               par_for=0):
+               par_for=0, pipe_stage=0):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -2017,7 +2039,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
             font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
             hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc,
         )
-        + _split_asm(par_for)
+        + _split_asm(par_for, pipe_stage=pipe_stage)
         + _blend_asm()
         + ''.join(_apply_nv16_asm(shift) + _apply_nv12_asm(shift) for shift in TABLE_SHIFTS)
         + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=get, portrait_offset=portrait_offset)
@@ -2091,13 +2113,15 @@ def add(plan, downstream=False):
 
     portrait_ctrl = plan.features.get('portrait_ui_control')
     portrait_offset = portrait_ctrl['state_offset'] if portrait_ctrl else None
+    # Both may allocate on their first call: before core_addr is taken.
+    par_for, pipe_stage = parallel.ensure(plan), pipeline.ensure(plan)
     core_addr = plan.address
     core_code = build_core(
         core_addr, get, control['state_offset'], bitmap_addr, palette_addr, banks_addr, mipu_buf,
         cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
         hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc, popup_state=popup_state,
         ram_offset=ram_offset, portrait_offset=portrait_offset,
-        par_for=parallel.ensure(plan),
+        par_for=par_for, pipe_stage=pipe_stage,
     )
     plan.alloc(core_code)
     hook_addr = core_addr + ENTRY_HOOK
@@ -2184,7 +2208,7 @@ def add(plan, downstream=False):
         info['gate'] = 'Core pre-JPEG bus (priority 30)'
     elif not downstream:
         gate_addr = plan.address
-        gate_code = assemble(_gate_asm(plan.jpeg_encode_hooks), gate_addr, GATE_BYTES)
+        gate_code = assemble(_gate_asm(pipeline.gate_hooks(plan, plan.jpeg_encode_hooks)), gate_addr, GATE_BYTES)
         plan.alloc(gate_code)
         address, expected, _ = date_stamp.GATE
         plan.edit(address, jump(address, gate_addr, len(expected)),

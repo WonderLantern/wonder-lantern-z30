@@ -14,6 +14,15 @@ typedef int s32;
 typedef unsigned short u16;
 typedef unsigned char u8;
 
+/* features/photo/pipeline.py strip: rows [y0, y0 + rows) of the image at y (pitch ys) and
+ * their chroma at c (pitch cs); a cached buffer of this core or the plane itself. */
+struct strip {
+    u8 *y, *c;
+    u32 ys, cs, y0, rows, width, fmt;
+};
+typedef u32 (*pipe_stage_fn)(void (*fn)(void *, const struct strip *, u32), void *arg,
+                             const volatile u8 *desc, u32 flags);
+
 struct call {
     const u32 *args;   /* stock encode argument block; args[0] = image descriptor */
     const u8 *ctx;     /* capture context (r4) */
@@ -22,6 +31,10 @@ struct call {
     /* features/photo/parallel.py par_for, 0 without it: runs fn(arg, begin, end, who) over
      * [0, count) in chunks of step on both cores (who 0 = this task, 1 = the worker task). */
     u32 (*par_for)(void (*fn)(void *, u32, u32, u32), void *arg, u32 count, u32 step);
+    /* features/photo/pipeline.py pipe_stage, 0 without it: queue the second pass as a stage of
+     * the fused strip pass (soft focus -> LUT -> grain, one read and write of the plane). */
+    u32 (*pipe_stage)(void (*fn)(void *, const struct strip *, u32), void *arg,
+                      const volatile u8 *desc, u32 flags);
 };
 
 /* State words (features/photo/soft_focus_ui.py lays them out). */
@@ -365,6 +378,19 @@ static void soft_pass2(void *arg, u32 y0, u32 y1, u32 who)
     }
 }
 
+/* Second pass as a pipeline stage: the strip's rows, already in this core's buffer. */
+static void soft_stage(void *arg, const struct strip *s, u32 who)
+{
+    soft_ctx *x = (soft_ctx *)arg;
+    u16 *rv = x->rv[who];
+    for (u32 k = 0u; k < s->rows; ++k) {
+        u32 y = s->y0 + k;
+        soft_rowv(x->grid, x->gw, x->gh, x->lb, y, rv);
+        soft_row(s->y + k * s->ys, x->W, rv, x->xt, x->gw, x->mode, x->k, x->lb);
+        if (!who && x->yield_en && (y & 31u) == 31u) RTOS_SLEEP(1u);
+    }
+}
+
 static u32 soft_run_rows(par_for_fn par, void (*fn)(void *, u32, u32, u32), soft_ctx *x, u32 count, u32 step)
 {
     if (par)
@@ -374,7 +400,7 @@ static u32 soft_run_rows(par_for_fn par, void (*fn)(void *, u32, u32, u32), soft
 }
 
 static u32 apply_soft(u8 *mem, u32 yb, u32 pitch, u32 W, u32 H, u32 style, u32 level, u32 cached,
-                      par_for_fn par)
+                      par_for_fn par, pipe_stage_fn pipe, const volatile u8 *desc)
 {
     if (W > SOFT_W_MAX || !W || !H) return 0u;
     soft_ctx x;
@@ -400,7 +426,10 @@ static u32 apply_soft(u8 *mem, u32 yb, u32 pitch, u32 W, u32 H, u32 style, u32 l
     soft_blur(x.grid, x.gw, x.gh, x.passes, x.tmp);
     for (u32 col = 0u; col < W; ++col) x.xt[col] = soft_coord(col, x.lb, x.gw);
 
-    soft_run_rows(par, soft_pass2, &x, H, SOFT_ROW_STEP);
+    if (pipe)
+        pipe(soft_stage, &x, desc, cached ? 2u : 0u);
+    else
+        soft_run_rows(par, soft_pass2, &x, H, SOFT_ROW_STEP);
     __asm__ volatile ("dsb sy" ::: "memory");
     return 1u;
 }
@@ -474,7 +503,7 @@ __attribute__((section(".text.entry"))) u32 soft_focus(const struct call *c)
                 if (!mem) {
                     result = R_POOL;
                 } else {
-                    if (apply_soft(mem, yb, pitch, width, rows, style, level, pages == 2u, c->par_for))
+                    if (apply_soft(mem, yb, pitch, width, rows, style, level, pages == 2u, c->par_for, c->pipe_stage, d))
                         result = R_OK;
                     POOL_FREE(wrap, pool_idx);
                 }

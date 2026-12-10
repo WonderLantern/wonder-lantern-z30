@@ -29,6 +29,18 @@ sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tools')]
 
 Y_BASE, C_BASE = 0x70000000, 0x74000000
 FAKE_PAR = Y_BASE + 0x1F00000     # inside the mapped luma area, past any test frame
+FAKE_PIPE = FAKE_PAR + 0x100
+# pipe_stage stand-in: the whole plane in PIPE_ROWS-row strips on the plane itself, last to
+# first, alternately as caller (who 0) and worker (who 1).
+FAKE_PIPE_SRC = ('push {r4-r11,lr};sub sp,#36;mov r4,r0;mov r5,r1;mov r6,r2;'
+                 'ldrh r7,[r6,#12];add r8,r7,#7;lsrs r8,r8,#3;'
+                 'fs_lp:subs r8,#1;blt fs_out;lsls r9,r8,#3;add r10,r9,#8;cmp r10,r7;it hi;movhi r10,r7;'
+                 'sub r10,r10,r9;ldrh r0,[r6,#2];str r0,[sp,#8];ldr r1,[r6,#20];mla r1,r9,r0,r1;str r1,[sp,#0];'
+                 'ldrb r11,[r6];str r11,[sp,#28];mov r2,r9;cmp r11,#2;it eq;lsreq r2,r2,#1;'
+                 'ldrh r0,[r6,#4];str r0,[sp,#12];ldr r1,[r6,#24];mla r1,r2,r0,r1;str r1,[sp,#4];'
+                 'str r9,[sp,#16];str r10,[sp,#20];ldrh r0,[r6,#10];str r0,[sp,#24];'
+                 'mov r0,r5;mov r1,sp;and r2,r8,#1;blx r4;b fs_lp;'
+                 'fs_out:movs r0,#0;add sp,#36;pop {r4-r11,pc};')
 DESCRIPTOR, ARGS, CTX, INFO, FAKE_STATE = 0x50000000, 0x50000100, 0x50000200, 0x50010000, 0x50020000
 MS_CLOCK = 0xC18EB098
 CLOCK = 0x0012D687
@@ -219,7 +231,7 @@ class Frame:
         assert frame == (CTX, frame[1], frame[2], 0x77770007, 0x77770008, lr), frame
         assert u.reg_read(UC_ARM_REG_CPSR) & 0x80 == masked, 'interrupt mask changed'
 
-    def use_par_for(self):
+    def use_par_for(self, pipe=False):
         """Rebuild the grain hook with a par_for stand-in at FAKE_PAR that runs the chunks last to
         first, alternately as the caller (who 0) and the worker (who 1). Returns the old hook bytes."""
         from z30_extensions.assembly import assemble
@@ -232,7 +244,9 @@ class Frame:
         addr = int(self.grain['hook'], 16) & ~1
         old = bytes(self.u.mem_read(addr, film_grain.HOOK_BYTES))
         get = int(self.report['features']['menu_framework']['functions']['get'], 16)
-        hook = film_grain._hook(get, self.control['state_offset'], int(self.grain['data'], 16), self.payload, FAKE_PAR)
+        self.u.mem_write(FAKE_PIPE, assemble(FAKE_PIPE_SRC, FAKE_PIPE, 0x100))
+        hook = film_grain._hook(get, self.control['state_offset'], int(self.grain['data'], 16), self.payload, FAKE_PAR,
+                                FAKE_PIPE if pipe else 0)
         self.u.mem_write(addr, assemble(hook, addr, film_grain.HOOK_BYTES))
         return old
 
@@ -338,6 +352,15 @@ def check_pixels(frame):
         if cached:
             check_cache_order(frame)
         cases.append(dict(par_for_chunks=True, width=width, height=height, cached=cached))
+    frame.restore_hook(hook)
+    # Fused pipeline: the grain as a strip stage (rows given by their image numbers) -> same pixels.
+    hook = frame.use_par_for(pipe=True)
+    for width, height, stride in ((1032, 600, 1040), (640, 421, 640)):
+        frame.setup(width, height, stride, host.STYLE_HP5, 2, 3)
+        frame.par_attributes = UNCACHED
+        frame.run(SITE_MAIN)
+        assert frame.luma() == frame.expected(host.STYLE_HP5, 2, False), ('pipeline', width, height)
+        cases.append(dict(pipeline_strips=True, width=width, height=height))
     frame.restore_hook(hook)
     return cases
 

@@ -280,12 +280,13 @@ def add(plan):
     control = plan.features['date_stamp_control']
     get = int(plan.features['menu_framework']['functions']['get'], 16)
     table = plan.alloc(host.font_table())
-    entry = plan.address
+    from .pipeline import gate_hooks
+    pre_hooks = tuple(gate_hooks(plan, getattr(plan, 'jpeg_encode_hooks', ())))
+    entry = plan.address          # after anything gate_hooks may allocate: the gate goes here
     grain = plan.features.get('film_grain')
     grain_hook = int(grain['hook'], 16) if grain and 'gate_entry' not in grain else None
     plut = plan.features.get('photo_lut')
     plut_hook = int(plut['hook'], 16) if plut and 'gate_entry' not in plut else None
-    pre_hooks = tuple(getattr(plan, 'jpeg_encode_hooks', ()))
     from ..card.core_api import owns_gates
     if owns_gates(plan):
         code = build_bus_core(entry, table, get, control['state_offset'])

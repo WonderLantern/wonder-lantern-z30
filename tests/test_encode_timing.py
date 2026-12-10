@@ -93,5 +93,23 @@ class EncodeTimingTest(unittest.TestCase):
         self.assertEqual(self.clock, 1090)
 
 
+class ExclusiveTest(unittest.TestCase):
+    def test_nested_calls(self):
+        # main: skin 40; soft focus contains LUT, which contains grain, which contains the fused
+        # strips; preview A soft focus alone.
+        entries = [(0, 0, 0, 40), (0, 1, 40, 2000), (0, 2, 300, 1700), (0, 3, 400, 1500), (0, 4, 420, 1400),
+                   (2, 1, 2100, 100)]
+        self.assertEqual(et.exclusive(entries), [40, 300, 200, 100, 1400, 100])
+
+    def test_equal_spans(self):
+        # Grain's call holds only the fused strips: both span 1708..5610; LUT keeps its load.
+        entries = [(0, 0, 0, 0), (0, 1, 0, 5610), (0, 2, 168, 5442), (0, 3, 1708, 3902), (0, 4, 1708, 3902)]
+        self.assertEqual(et.exclusive(entries), [0, 168, 1540, 0, 3902])
+
+    def test_sequential_calls(self):
+        entries = [(0, 1, 0, 500), (0, 2, 500, 300), (1, 1, 900, 50)]
+        self.assertEqual(et.exclusive(entries), [500, 300, 50])
+
+
 if __name__ == '__main__':
     unittest.main()

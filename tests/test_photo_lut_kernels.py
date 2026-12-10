@@ -5,6 +5,7 @@ import unittest
 
 from z30_extensions.assembly import assemble, constant as c
 from z30_extensions.features.photo import parallel as par, photo_lut as pl
+from z30_extensions.features.photo import pipeline as pipe
 
 try:
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
@@ -39,6 +40,12 @@ STUBS = {
     par.RTOS_SLEEP: 'bx lr;',
 }
 FAILING_BUILD = 'movs r0,#1;bx lr;'
+# The fused pipeline (pipe_on): the real pipeline code at PIPE, called outside a chain, so the
+# LUT runs alone as its stage over 8-row strips in the per-core buffers (pitch W, not PITCH).
+PIPE = CODE + 0x9000
+STOCK_DESC = DESC + 0x100
+POOL_WRAP = 0x22018000
+POOL_BUF = 0x8A600000
 
 
 
@@ -65,7 +72,8 @@ def _index(y, cb, cr, shift):
 
 @unittest.skipUnless(Uc, 'needs unicorn')
 class LutKernelTest(unittest.TestCase):
-    def run_kernel(self, fmt, shift, strength, rows, y, uv, split=None, split_enabled=True, wake_at=WAKE_AT):
+    def run_kernel(self, fmt, shift, strength, rows, y, uv, split=None, split_enabled=True, wake_at=WAKE_AT,
+                   pipe_on=False):
         """Run one kernel, or plut_split over all kernels (split: True = worker task ready,
         False = the task builder fails)."""
         name = f'plut_apply_nv{fmt}' + (f'_s{shift}' if shift else '')
@@ -74,7 +82,8 @@ class LutKernelTest(unittest.TestCase):
                    + (pl._apply_nv16_asm(shift) if fmt == 16 else pl._apply_nv12_asm(shift))
                    + 'plut_draw_popup:bx lr;')
         else:
-            src = ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled)
+            src = ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled,
+                                                     pipe_stage=PIPE + pipe.ENTRY_STAGE if pipe_on else 0)
                    + pl._blend_asm() + ''.join(pl._apply_nv16_asm(k) + pl._apply_nv12_asm(k) for k in pl.TABLE_SHIFTS)
                    + f'plut_draw_popup:push {{r4,lr}};cmp r0,#0;bne pp_out;movw r1,#{COUNTER & 0xFFFF};'
                    f'movt r1,#{COUNTER >> 16};ldr r2,[r1];adds r2,#1;str r2,[r1];cmp r2,#{wake_at};bne pp_out;'
@@ -83,7 +92,7 @@ class LutKernelTest(unittest.TestCase):
         for base, size in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
                            (STACK - 0x20000, 0x20000), (DONE, 0x1000), (TABLE, 0x4000000),
                            (SVC, 0x10000), (0x10210000, 0x10000), (0x22000000, 0x20000),
-                           (pl.MS_CLOCK & ~0xFFF, 0x1000)):
+                           (pl.MS_CLOCK & ~0xFFF, 0x1000), (0x100C0000, 0x10000), (POOL_BUF, 0x10000)):
             u.mem_map(base, size)
         u.mem_write(CODE, assemble(src, CODE, 0x7000))
         if split is not None:
@@ -92,6 +101,19 @@ class LutKernelTest(unittest.TestCase):
             u.mem_write(GET, assemble(f'{c("r0", STATE)}bx lr;', GET, 64))
             cb = struct.unpack_from('<I', par_code, 4)[0]      # the popup stub's worker call
             u.mem_write(CODE + 0x6FF0, assemble(f'{c("r12", cb | 1)}bx r12;', CODE + 0x6FF0, 16))
+        if pipe_on:
+            u.mem_write(PIPE, assemble(pipe.pipe_asm(GET, 0, STATE + 0x8000, CODE + 0x7000), PIPE, pipe.CODE_BYTES))
+            pool = {pipe.POOL_INACTIVE: 'movs r0,#0;bx lr;', pipe.POOL_AVAIL: 'movs r0,#1;bx lr;',
+                    pipe.POOL_ALLOC: f'{c("r0", POOL_WRAP)}bx lr;', pipe.POOL_FREE: 'bx lr;'}
+            for addr, stub in pool.items():
+                u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
+            u.mem_write(POOL_WRAP, struct.pack('<4I', 0, POOL_WRAP + 8, POOL_BUF + 4, 0x10000 - 4))
+            stock = bytearray(32)
+            stock[0] = 1 if fmt == 16 else 2
+            struct.pack_into('<HH', stock, 2, PITCH, PITCH)
+            struct.pack_into('<HH', stock, 10, W, rows)
+            struct.pack_into('<II', stock, 20, YB, CB)
+            u.mem_write(STOCK_DESC, bytes(stock))
         for addr, stub in STUBS.items():
             stub = FAILING_BUILD if addr == par.TASK_BUILD and split is False else stub
             u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
@@ -106,7 +128,7 @@ class LutKernelTest(unittest.TestCase):
         u.reg_write(UC_ARM_REG_R0, DESC)
         u.reg_write(UC_ARM_REG_R1, shift + (3 if fmt == 12 else 0))
         u.reg_write(UC_ARM_REG_R2, 1 if fmt == 16 else 2)
-        u.reg_write(UC_ARM_REG_R3, 0)
+        u.reg_write(UC_ARM_REG_R3, STOCK_DESC if pipe_on else 0)
         u.reg_write(UC_ARM_REG_SP, STACK)
         u.reg_write(UC_ARM_REG_LR, DONE | 1)
         u.emu_start(CODE | 1, DONE, count=200_000_000)
@@ -192,6 +214,20 @@ class LutKernelTest(unittest.TestCase):
         self.assertEqual((got_y, got_uv), self.model(16, 0, 2, rows, y, uv, entries))
         self.assertEqual(self.peer_strips, 0)
         self.assertEqual(self.job_word(par.P_READY), 0)
+
+    def test_pipeline_stage(self):
+        """As a stage of the fused pipeline (strips in buffers of another pitch, both cores): the
+        single-kernel bytes."""
+        rng = random.Random(33)
+        rows = 260
+        for fmt, shift, strength in ((16, 0, 2), (12, 1, 0), (12, 2, 3)):
+            with self.subTest(fmt=fmt, shift=shift, strength=strength):
+                y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
+                uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
+                got_y, got_uv, entries = self.run_kernel(fmt, shift, strength, rows, y, uv, split=True, pipe_on=True)
+                self.assertEqual((got_y, got_uv), self.model(fmt, shift, strength, rows, y, uv, entries))
+                self.assertEqual(struct.unpack('<I', self.u.mem_read(STATE + pipe.PIPE_OFFSET + pipe.A_BUFFERED, 4))[0], 1)
+                self.assertGreater(self.peer_strips, 0)
 
     def job_word(self, off):
         return struct.unpack('<I', self.u.mem_read(JOB + off, 4))[0]

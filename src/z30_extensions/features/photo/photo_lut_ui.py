@@ -21,6 +21,7 @@ from ...assembly import assemble, constant as c, invoke as n
 from ...host.photo_lut import SLOTS
 from .encode_timing import TL_BYTES
 from .parallel import PAR_BYTES
+from .pipeline import PIPE_BYTES
 from ..menu.layout import MAX_ROWS
 from ..menu.slots import BLOCKS, page_slots, shared
 from ..menu.ui import list_top
@@ -40,7 +41,7 @@ MAGIC = 0x324C5057  # 'WPL2'
 STRENGTH = 64       # state: 0=100%, 1=75%, 2=50%, 3=25% (matches photo_lut.ST_STRENGTH)
 HEADER = 104        # state: the page header copy (7 words; the core uses +0..+83)
 # photo_lut keeps its history of the last photos' LUT times after the header copy.
-STATE_BYTES = HEADER + 28 + 8 * 32 + TL_BYTES + PAR_BYTES   # LUT history, encode timeline, par_for job
+STATE_BYTES = HEADER + 28 + 8 * 32 + TL_BYTES + PAR_BYTES + PIPE_BYTES   # history, timeline, par_for, pipeline
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
              plut_open=352, plut_action=352, plut_up=128, plut_down=128, plut_select=224,
              plut_set_strength=192,

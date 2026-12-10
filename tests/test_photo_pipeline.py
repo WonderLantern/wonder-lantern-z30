@@ -1,0 +1,253 @@
+"""The fused strip pipeline (features/photo/pipeline.py), run on unicorn with the real par_for.
+
+Two test stages that do not commute (A: luma 3y + row, chroma + x + 7; B: luma xor (x + 5 row))
+are queued by two test hooks; the fused pass must give the bytes of A then B over the whole
+plane, for 4:2:2 and 4:2:0, with and without the per-core buffers, with a cacheable plane, and
+with the worker core taking strips part way through."""
+import struct
+import unittest
+
+from z30_extensions.assembly import assemble, constant as c
+from z30_extensions.features.photo import parallel as par
+from z30_extensions.features.photo import pipeline as pipe
+
+try:
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
+    from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, \
+        UC_ARM_REG_SP
+except ImportError:  # pragma: no cover
+    Uc = None
+
+CODE = 0x10000000             # pipeline
+PAR = 0x10004000              # par_for + the test code
+GET = 0x10008000
+TABLE = 0x10009000
+STATE = 0x20000000
+STATE_OFFSET = 0x104
+LOG = 0x20010000              # [0] count, then one byte per event
+COUNTS = 0x20010100           # clean+invalidate rows, clean rows, pool frees
+DESC = 0x20010200
+Y_PLANE, C_PLANE = 0x22000000, 0x22008000
+BUF = 0x8A600000
+WRAP = 0x20010300
+STACK = 0x21000000
+DONE = 0x30000000
+W, YS, CS = 38, 48, 44
+
+
+def _test_code(wake_at):
+    log = f'logc:{c("r1", LOG)}ldr r2,[r1];add r3,r1,r2;strb r0,[r3,#4];adds r2,#1;str r2,[r1];bx lr;'
+    count = lambda k: f'{c("r1", COUNTS + 4 * k)}ldr r2,[r1];adds r2,#1;str r2,[r1];'
+
+    def hook(name, stage, flags):
+        lo, hi = ord(name), ord(name.upper())
+        return (f'hook_{name}:push {{r4,lr}};movs r0,#{lo};bl logc;'
+                f'adr.w r0,{stage};adds r0,#1;movs r1,#0;{c("r2", DESC)}movs r3,#{flags};'
+                f'{c("r12", CODE + pipe.ENTRY_STAGE + 1)}blx r12;movs r0,#{hi};bl logc;pop {{r4,pc}};')
+    return (
+        log +
+        # stage_a(arg, strip, who): luma 3y + row; chroma + x + 7. Wakes the worker on the
+        # caller's wake_at-th strip.
+        'stage_a:push {r4-r11,lr};mov r4,r1;mov r11,r2;'
+        'ldr r5,[r4,#0];ldr r6,[r4,#8];ldr r7,[r4,#16];ldr r8,[r4,#20];ldr r9,[r4,#24];movs r10,#0;'
+        'a_row:cmp r10,r8;bhs a_c;mla r0,r10,r6,r5;add r1,r7,r10;movs r2,#0;'
+        'a_px:cmp r2,r9;bhs a_next;ldrb r3,[r0,r2];add r3,r3,r3,lsl #1;add r3,r3,r1;strb r3,[r0,r2];'
+        'adds r2,#1;b a_px;a_next:adds r10,#1;b a_row;'
+        'a_c:ldr r5,[r4,#4];ldr r6,[r4,#12];ldr r0,[r4,#28];cmp r0,#2;it eq;lsreq r8,r8,#1;movs r10,#0;'
+        'c_row:cmp r10,r8;bhs a_wake;mla r0,r10,r6,r5;movs r2,#0;'
+        'c_px:cmp r2,r9;bhs c_next;ldrb r3,[r0,r2];add r3,r3,r2;adds r3,#7;strb r3,[r0,r2];'
+        'adds r2,#1;b c_px;c_next:adds r10,#1;b c_row;'
+        f'a_wake:cmp r11,#0;bne a_out;{c("r1", COUNTS + 12)}ldr r2,[r1];adds r2,#1;str r2,[r1];'
+        f'cmp r2,#{wake_at};bne a_out;bl par_worker_cb;'
+        'a_out:pop {r4-r11,pc};'
+        # stage_b: luma xor (x + 5 row)
+        'stage_b:push {r4-r11,lr};mov r4,r1;'
+        'ldr r5,[r4,#0];ldr r6,[r4,#8];ldr r7,[r4,#16];ldr r8,[r4,#20];ldr r9,[r4,#24];movs r10,#0;'
+        'b_row:cmp r10,r8;bhs b_out;mla r0,r10,r6,r5;add r1,r7,r10;movs r2,#0;'
+        'b_px:cmp r2,r9;bhs b_next;ldrb r3,[r0,r2];add r12,r2,r1,lsl #2;add r12,r12,r1;eor r3,r3,r12;'
+        'strb r3,[r0,r2];adds r2,#1;b b_px;b_next:adds r10,#1;b b_row;'
+        'b_out:pop {r4-r11,pc};'
+        + hook('a', 'stage_a', 1) + hook('b', 'stage_b', 0) +
+        'hook_n:push {r4,lr};movs r0,#110;bl logc;pop {r4,pc};'
+        f'runner:push {{r4-r6,lr}};mov r4,r0;mov r5,r1;mov r6,r2;movs r0,#82;bl logc;'
+        f'mov r0,r4;mov r1,r5;mov r2,r6;{c("r12", CODE + pipe.ENTRY_RUNNER + 1)}blx r12;pop {{r4-r6,pc}};'
+        'cache_ci:' + count(0) + 'bx lr;cache_c:' + count(1) + 'bx lr;pool_free:' + count(2) + 'bx lr;'
+    )
+
+
+def _reference(y, cpl, rows, fmt):
+    y, cpl = bytearray(y), bytearray(cpl)
+    for r in range(rows):
+        for x in range(W):
+            v = (3 * y[r * YS + x] + r) & 255
+            y[r * YS + x] = v ^ ((x + 5 * r) & 255)
+    for r in range(rows // 2 if fmt == 2 else rows):
+        for x in range(W):
+            cpl[r * CS + x] = (cpl[r * CS + x] + x + 7) & 255
+    return bytes(y), bytes(cpl)
+
+
+@unittest.skipUnless(Uc, 'needs unicorn')
+class PipelineTest(unittest.TestCase):
+    def run_chain(self, fmt, rows, pool=True, cached=False, wake_at=99, direct_stage=False, chain_stack=True):
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        for base in (CODE, 0x100C0000, 0x10190000, 0x10200000, 0x10210000, STATE, 0x20010000,
+                     Y_PLANE, STACK - 0x10000, DONE, par.MS_CLOCK & ~0xFFF):
+            u.mem_map(base, 0x10000)
+        u.mem_map(BUF, 0x40000)
+        par_src = par.par_asm(GET, STATE_OFFSET) + _test_code(wake_at)
+        par_code = assemble(par_src, PAR, 0x4000)
+        u.mem_write(PAR, par_code)
+        label = lambda name: PAR + len(assemble(par_src[:par_src.index(f'{name}:')] + 'nop;', PAR, 0x4000)) - 2
+        u.mem_write(CODE, assemble(pipe.pipe_asm(GET, STATE_OFFSET, TABLE, PAR, chain_stack=chain_stack), CODE, pipe.CODE_BYTES))
+        u.mem_write(GET, assemble(f'{c("r0", STATE)}bx lr;', GET, 64))
+        stubs = {
+            par.EVENT_CREATE: 'movs r1,#5;str r1,[r0];bx lr;',
+            par.TASK_BUILD: 'movs r3,#7;str r3,[r0];movs r0,#0;bx lr;',
+            par.TASK_START: 'movs r0,#0;bx lr;', par.EVENT_POST: 'movs r0,#0;bx lr;',
+            par.ZERO_FILL: 'cbz r1,zf_end;movs r2,#0;zf_lp:strb r2,[r0],#1;subs r1,#1;bne zf_lp;zf_end:bx lr;',
+            par.RTOS_SLEEP: 'bx lr;',
+            pipe.POOL_INACTIVE: 'movs r0,#0;bx lr;',
+            pipe.POOL_AVAIL: f'movs r0,#{1 if pool else 0};bx lr;',
+            # Each allocation its own 64 KiB block (wrapper k at WRAP + 16 k).
+            pipe.POOL_ALLOC: f'{c("r1", COUNTS + 16)}ldr r2,[r1];adds r3,r2,#1;str r3,[r1];'
+                             f'{c("r0", WRAP)}add r0,r0,r2,lsl #4;bx lr;',
+            pipe.POOL_FREE: f'{c("r12", label("pool_free") | 1)}bx r12;',
+            pipe.CACHE_CLEAN_INVALIDATE: f'{c("r12", label("cache_ci") | 1)}bx r12;',
+            pipe.CACHE_CLEAN: f'{c("r12", label("cache_c") | 1)}bx r12;',
+        }
+        for addr, stub in stubs.items():
+            u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
+        for k in range(4):
+            u.mem_write(WRAP + 16 * k, struct.pack('<4I', 0, WRAP + 16 * k + 8, BUF + 0x10000 * k + 4, 0x10000 - 4))
+        hooks = [label('hook_a'), label('hook_b'), label('hook_n')]
+        table = [len(hooks)] + [h | 1 for h in hooks] + [0] * (pipe.MAX_HOOKS - len(hooks)) + [label('runner') | 1]
+        u.mem_write(TABLE, struct.pack(f'<{len(table)}I', *table))
+        desc = bytearray(32)
+        desc[0] = fmt
+        struct.pack_into('<HH', desc, 2, YS, CS)
+        struct.pack_into('<HH', desc, 10, W, rows)
+        struct.pack_into('<II', desc, 20, Y_PLANE, C_PLANE)
+        u.mem_write(DESC, bytes(desc))
+        y = bytes((i * 37 + 11) & 255 for i in range(YS * rows))
+        cpl = bytes((i * 53 + 5) & 255 for i in range(CS * rows))
+        u.mem_write(Y_PLANE, y)
+        u.mem_write(C_PLANE, cpl)
+        if direct_stage:      # pipe_stage outside a chain: stage A alone
+            entry, regs = CODE + pipe.ENTRY_STAGE, (label('stage_a') | 1, 0, DESC, 3 if cached else 1)
+        else:
+            entry, regs = CODE + pipe.ENTRY_CHAIN, (0x1234, 0x5678, 0x9ABC, 0)
+        if cached and not direct_stage:
+            # hook_b passes the cacheable flag (bit 1).
+            src = par_src.replace(f'{c("r2", DESC)}movs r3,#0;', f'{c("r2", DESC)}movs r3,#2;', 1)
+            u.mem_write(PAR, assemble(src, PAR, 0x4000))
+        for reg, val in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), regs):
+            u.reg_write(reg, val)
+        u.reg_write(UC_ARM_REG_SP, STACK)
+        u.reg_write(UC_ARM_REG_LR, DONE | 1)
+        u.emu_start(entry | 1, DONE)
+        n = struct.unpack('<I', u.mem_read(LOG, 4))[0]
+        state = STATE + STATE_OFFSET + pipe.PIPE_OFFSET
+        word = lambda off: struct.unpack('<I', u.mem_read(state + off, 4))[0]
+        return dict(y=(y, bytes(u.mem_read(Y_PLANE, len(y)))), c=(cpl, bytes(u.mem_read(C_PLANE, len(cpl)))),
+                    log=bytes(u.mem_read(LOG + 4, n)).decode(), counts=struct.unpack('<4I', u.mem_read(COUNTS, 16)),
+                    word=word, r0=u.reg_read(UC_ARM_REG_R0))
+
+    def check(self, out, rows, fmt):
+        (y0, y1), (c0, c1) = out['y'], out['c']
+        ry, rc = _reference(y0, c0, rows, fmt)
+        self.assertEqual(y1, ry)
+        self.assertEqual(c1, rc)
+
+    def test_fused_matches_sequential(self):
+        for fmt, rows in ((1, 21), (2, 22), (1, 8), (2, 2)):
+            for pool in (True, False):
+                with self.subTest(fmt=fmt, rows=rows, pool=pool):
+                    out = self.run_chain(fmt, rows, pool=pool)
+                    self.check(out, rows, fmt)
+                    # Hooks nest on the chain stack; the fused pass runs once, after the last hook.
+                    # Without the pool: no chain stack, so each hook's stage runs alone, in order.
+                    self.assertEqual(out['log'], 'abnRBA' if pool else 'aAbBn')
+                    self.assertEqual(out['counts'][2], 2 if pool else 0)     # chain stack + buffers freed
+                    self.assertEqual(out['word'](pipe.A_ACTIVE), 0)
+                    self.assertEqual(out['word'](pipe.A_NST), 0)
+                    self.assertEqual(out['word'](pipe.A_BUFFERED), 1 if pool else 0)
+                    if pool:
+                        top, low = out['word'](pipe.A_SP_ENTRY), out['word'](pipe.A_SP_LOW)
+                        self.assertEqual(top, (BUF + 4 + pipe.CHAIN_STACK) & ~7)   # the first block, 8-aligned
+                        self.assertTrue(0 < top - low < 1024)
+                        self.assertTrue(top - low < out['word'](pipe.A_DEPTH) < 2048)
+
+    def test_without_chain_stack(self):
+        # The chain nests on the capture task's own stack; only the buffers come from the pool.
+        for fmt, rows in ((1, 21), (2, 22)):
+            with self.subTest(fmt=fmt):
+                out = self.run_chain(fmt, rows, chain_stack=False)
+                self.check(out, rows, fmt)
+                self.assertEqual(out['log'], 'abnRBA')
+                self.assertEqual(out['counts'][2], 1)
+                self.assertEqual(out['word'](pipe.A_ACTIVE), 0)
+                self.assertEqual(out['word'](pipe.A_SP_ENTRY), STACK - 32)
+
+    def test_worker_takes_strips(self):
+        out = self.run_chain(2, 46, wake_at=2)
+        self.check(out, 46, 2)
+        self.assertEqual(out['word'](pipe.A_RESULT), 4)     # strips 2..5 of 0..5 on core 1
+
+    def test_cacheable_plane(self):
+        for pool in (True, False):
+            with self.subTest(pool=pool):
+                out = self.run_chain(2, 22, pool=pool, cached=True)
+                self.check(out, 22, 2)
+                # Fused: luma and chroma rows of the one pass. Alone (no pool): only stage B asks for
+                # maintenance, and it needs no chroma.
+                rows = 22 + 11 if pool else 22
+                self.assertEqual(out['counts'][:2], (rows, rows))
+
+    def test_stage_outside_chain(self):
+        out = self.run_chain(1, 13, direct_stage=True)
+        (y0, y1), (c0, c1) = out['y'], out['c']
+        y, cpl = bytearray(y0), bytearray(c0)
+        for r in range(13):
+            for x in range(W):
+                y[r * YS + x] = (3 * y[r * YS + x] + r) & 255
+                cpl[r * CS + x] = (cpl[r * CS + x] + x + 7) & 255
+        self.assertEqual((y1, c1), (bytes(y), bytes(cpl)))
+        self.assertEqual(out['log'], '')
+        self.assertEqual(out['word'](pipe.A_NST), 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class FullBuildGateTest(unittest.TestCase):
+    """In the full build the pre-JPEG gate jumps to the date stamp gate, which calls chain_run.
+    (Regression: the gate's entry was taken before the runner's timing thunk was allocated at
+    the same address, so every JPEG entered the runner with nothing queued.)"""
+
+    def test_gate_entry_holds_the_gate(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        source = root / 'Z_30_0120.bin'
+        if not source.exists():
+            self.skipTest('needs Z_30_0120.bin')
+        try:
+            from native_runtime import Context
+        except ImportError:
+            self.skipTest('needs tools on the path')
+        from z30_extensions.build import build
+        from z30_extensions.container import extract_eg
+        stock = extract_eg(source.read_bytes())
+        image, report = build(stock, ['full'])
+        features = report['features']
+        entry = int(features['date_stamp']['gate_entry'], 16) & ~1
+        info = features['photo_pipeline']
+        u = Context(stock, image).u
+        push = assemble('push {r0-r3,r5,lr};mov r5,lr;', entry, 16)
+        self.assertEqual(bytes(u.mem_read(entry, len(push))), push)
+        self.assertNotEqual(int(info['runner'], 16) & ~1, entry)
+        # The gate calls chain_run (the pipeline code's first entry).
+        self.assertEqual(len(info['chain']), 4)
+        chain_call = assemble(c('r12', int(info['code'], 16) | 1), entry, 16)
+        self.assertIn(chain_call, bytes(u.mem_read(entry, 256)))

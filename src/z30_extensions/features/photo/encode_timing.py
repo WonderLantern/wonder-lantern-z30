@@ -11,7 +11,9 @@ state exists, and the hook still runs.
 
 Shots: a call starts a new shot when the current one is empty-ringed, when the same
 (site, effect) pair already opened it (the next shot's first call), or after GAP_MS
-without any call. The gaps between a shot's entries are the stock work in between
+without any call. Entries are in call-start order; with the fused pipeline (pipeline.py)
+calls nest (soft focus contains the photo LUT call, which contains film grain, which
+contains 'fused strips'), and exclusive() takes the nested time out. The gaps between a shot's entries are the stock work in between
 (the encoder of the previous image, mostly). The date stamp draws inside the gate
 itself and is not timed.
 
@@ -24,7 +26,7 @@ index in date_stamp.CALL_SITES (main, NEF full-size, previews A..C), 7 another c
 from ...assembly import assemble, constant as c, invoke as n
 from . import date_stamp
 
-EFFECTS = ('skin soften', 'soft focus', 'photo LUT', 'film grain')
+EFFECTS = ('skin soften', 'soft focus', 'photo LUT', 'film grain', 'fused strips')
 SITES = ('main', 'NEF full-size', 'preview A', 'preview B', 'preview C')
 SHOTS = 4
 ENTRIES = 20
@@ -33,7 +35,7 @@ TL_OFFSET = 388                     # photo_lut ST_HIST + HIST_ENTRIES * HIST_EN
 TL_BYTES = 8 + SHOTS * SHOT_BYTES
 GAP_MS = 5000
 MS_CLOCK = 0xC18EB098
-THUNK_BYTES = 320
+THUNK_BYTES = 384
 
 
 def thunk_asm(hook, effect, get, state_offset):
@@ -53,12 +55,15 @@ def thunk_asm(hook, effect, get, state_offset):
         f'ldr r1,[r7,#4];subs r1,r8,r1;{c("r2", GAP_MS)}cmp r1,r2;bls tl_go;'
         f'tl_new:ldr r0,[r7];adds r0,#1;and r0,r0,#{SHOTS - 1};str r0,[r7];' + shot('r3') +
         'tl_init:str r8,[r3];movs r0,#0;str r0,[r3,#4];'
-        'tl_go:str r3,[sp];'
+        # The entry is taken when the call starts (calls can nest: the pipeline chain), and
+        # its duration filled in when it returns.
+        f'tl_go:movs r2,#0;ldr r1,[r3,#4];cmp r1,#{ENTRIES};bhs tl_call;'
+        'add r2,r3,r1,lsl #3;adds r2,#8;adds r1,#1;str r1,[r3,#4];'
+        'ldr r1,[r3];subs r1,r8,r1;uxth r1,r1;orr r1,r1,r9;str r1,[r2];movs r1,#0;str r1,[r2,#4];'
+        'tl_call:str r2,[sp];'
         f'mov r0,r4;mov r1,r5;mov r2,r6;{n(hook)}'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r7,#4];'
-        f'ldr r3,[sp];ldr r1,[r3,#4];cmp r1,#{ENTRIES};bhs tl_out;'
-        'add r2,r3,r1,lsl #3;adds r1,#1;str r1,[r3,#4];subs r0,r0,r8;str r0,[r2,#12];'
-        'ldr r1,[r3];subs r1,r8,r1;uxth r1,r1;orr r1,r1,r9;str r1,[r2,#8];'
+        'ldr r2,[sp];cbz r2,tl_out;subs r0,r0,r8;str r0,[r2,#4];'
         'tl_out:add sp,#4;pop {r4-r9,pc};'
         f'tl_plain:mov r0,r4;mov r1,r5;mov r2,r6;{n(hook)}b tl_out;'
     )
@@ -95,3 +100,19 @@ def parse(block):
         if entries:
             shots.append((start, entries))
     return shots
+
+
+def exclusive(entries):
+    """Each entry's own ms: its duration less its direct children's. Entries are in call-start
+    order, so an entry's parent is the latest earlier entry of the same site whose span holds
+    it (1 ms rounding allowed); equal spans nest in call order."""
+    parent = []
+    for j, (site, _, off, ms) in enumerate(entries):
+        parent.append(next((i for i in range(j - 1, -1, -1)
+                            if entries[i][0] == site and entries[i][2] <= off
+                            and off + ms <= entries[i][2] + entries[i][3] + 1), None))
+    own = [ms for _, _, _, ms in entries]
+    for j, i in enumerate(parent):
+        if i is not None:
+            own[i] -= entries[j][3]
+    return [max(0, ms) for ms in own]

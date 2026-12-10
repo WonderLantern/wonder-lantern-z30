@@ -16,7 +16,7 @@ Port of Wonder Lantern Z5 skin_softening (B84 / F5):
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host import skin_soften as host
-from . import date_stamp, encode_timing
+from . import date_stamp, encode_timing, parallel, pipeline
 from .skin_soften_payload import CODE, SHA256, SIZE
 
 HOOK_BYTES = 128
@@ -161,7 +161,7 @@ def add(plan, downstream=False, shared_detect=False):
         report['gate'] = 'shared with downstream pre-JPEG features (skin-soften first)'
     else:
         entry = plan.alloc(bytes(GATE_BYTES))
-        plan.put(entry, assemble(_gate(plan.jpeg_encode_hooks), entry, GATE_BYTES))
+        plan.put(entry, assemble(_gate(pipeline.gate_hooks(plan, plan.jpeg_encode_hooks)), entry, GATE_BYTES))
         address, expected, _ = date_stamp.GATE
         plan.edit(address, jump(address, entry, len(expected)),
                   'Skin softening gate at the stock JPEG encode gateway', expected)

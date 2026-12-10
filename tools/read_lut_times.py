@@ -83,16 +83,63 @@ def shot_lines(shots):
     out = []
     for k, (_, entries) in enumerate(shots, 1):
         end = max(off + ms for _, _, off, ms in entries)
+        own = et.exclusive(entries)
         per = {}
-        for _, effect, _, ms in entries:
+        for (_, effect, _, _), ms in zip(entries, own):
             per[effect] = per.get(effect, 0) + ms
         busy = sum(per.values())
         out.append(f'Shot {k}: {end} ms from the first effect to the last one done, effects {busy} ms '
                    f'({", ".join(f"{et.EFFECTS[e]} {ms}" for e, ms in sorted(per.items()))}), '
                    f'stock work in between {end - busy} ms')
-        for site, effect, off, ms in entries:
+        for (site, effect, off, ms), mine in zip(entries, own):
             name = et.SITES[site] if site < len(et.SITES) else 'other'
-            out.append(f'  +{off:>5} ms  {name:<13} {et.EFFECTS[effect]:<11} {ms:>5} ms')
+            nested = f'  (call {ms} ms incl. the later effects)' if mine != ms else ''
+            out.append(f'  +{off:>5} ms  {name:<13} {et.EFFECTS[effect]:<12} {mine:>5} ms{nested}')
+    return out
+
+
+def diag_lines(dev, offset):
+    """The pipeline and par_for words (a hung shot: active 1, the stages queued, the worker
+    busy or not) and the raw timeline entries (a call still running has 0 ms)."""
+    from z30_extensions.features.photo import parallel as par, pipeline as pipe
+    base = menu_base(dev) + offset
+    p = read(dev, base + pipe.PIPE_OFFSET, pipe.PIPE_BYTES)
+    w = lambda off: struct.unpack_from('<I', p, off)[0]
+    names = ('active', 'next hook', 'stages', 'ran', 'args', 'ctx', 'site', 'desc', 'flags', 'buf0', 'buf1',
+             'pool wrap', 'pool idx', 'buffered', 'result', 'y bytes', 'c bytes', 'c offset')
+    out = ['Pipeline: ' + ', '.join(f'{n} {w(4 * k):#x}' for k, n in enumerate(names))]
+    out.append(f'  chain stack top {w(pipe.A_SP_ENTRY):#x}, lowest sp {w(pipe.A_SP_LOW):#x}: '
+               f'{w(pipe.A_SP_ENTRY) - w(pipe.A_SP_LOW)} bytes at the pipeline calls; whole chain used '
+               f'{w(pipe.A_DEPTH)} of {pipe.CHAIN_STACK} bytes')
+    def attr(par):
+        if par & 1:
+            return 'fault'
+        inner = {0: 'non-cacheable', 1: 'strongly-ordered', 3: 'device', 5: 'write-back WA', 6: 'write-through',
+                 7: 'write-back'}.get((par >> 4) & 7, 'reserved')
+        return f'{inner} (outer {(par >> 2) & 3})'
+    out.append('  page attributes: ' + ', '.join(f'{name} {w(off):#010x} {attr(w(off))}' for name, off in (
+        ('buffer', pipe.A_PAR_BUF), ('stack', pipe.A_PAR_STACK), ('luma plane', pipe.A_PAR_PLANE))))
+    for label, times in (('last pass', pipe.A_TIMES), ('last main image', pipe.A_TIMES_MAIN)):
+        for who in (0, 1):
+            t = [w(times + 32 * who + 4 * k) for k in range(7)]
+            out.append(f'  {label}, core {"caller" if who == 0 else "worker"}: {t[6]} strips, copy in {t[0]} ms, '
+                       + ', '.join(f'stage {k} {t[1 + k]} ms' for k in range(pipe.MAX_STAGES))
+                       + f', copy out {t[5]} ms')
+    out.append('  stages: ' + ', '.join(f'{w(pipe.A_STAGES + 8 * k):#x}({w(pipe.A_STAGES + 8 * k + 4):#x})'
+                                        for k in range(pipe.MAX_STAGES)))
+    job = (base + par.PAR_OFFSET + 63) & ~63
+    j = read(dev, job, 64)
+    jw = lambda off: struct.unpack_from('<I', j, off)[0]
+    out.append(f'par_for job: fn {jw(par.P_FN):#x} arg {jw(par.P_ARG):#x} count {jw(par.P_COUNT)} '
+               f'step {jw(par.P_STEP)} next {jw(par.P_NEXT):#x} busy {jw(par.P_BUSY)} done {jw(par.P_DONE)} '
+               f'ready {jw(par.P_READY)} rc {jw(par.P_RC):#x}')
+    t = read(dev, base + et.TL_OFFSET, et.TL_BYTES)
+    out.append('Timeline raw (per shot: start ms, count, then site/effect/offset/ms):')
+    for k in range(et.SHOTS):
+        start, cnt = struct.unpack_from('<2I', t, 8 + k * et.SHOT_BYTES)
+        ents = [struct.unpack_from('<2I', t, 16 + k * et.SHOT_BYTES + 8 * i) for i in range(min(cnt, et.ENTRIES))]
+        out.append(f'  shot slot {k}: start {start} count {cnt}: ' + ' '.join(
+            f'[{key >> 24}/{(key >> 16) & 0xFF}/+{key & 0xFFFF}/{ms}]' for key, ms in ents))
     return out
 
 
@@ -121,6 +168,9 @@ def main():
     print()
     print('Encode timeline (last 4 shots, oldest first):' if shots else 'No encode timeline yet')
     for text in shot_lines(shots):
+        print(text)
+    print()
+    for text in diag_lines(dev, offset):
         print(text)
 
 
