@@ -113,6 +113,22 @@ ST_BUSY = 52
 ST_LOAD_MS = 56
 ST_SHIFT = 60          # chroma bits dropped by the loaded table: 0 (64 MiB), 1 (16 MiB), 2 (4 MiB)
 ST_STRENGTH = 64       # LUT strength: 0=100%, 1=75%, 2=50%, 3=25%
+# Segment times (ms) of the last main image (previews excluded), written with ST_MS: the table
+# check/load (non-zero only when the table was read from the card), the cache clean+invalidate
+# before the kernel, the kernel itself (lookups + strength blending), and the cache clean after.
+ST_T_LOAD = 68
+ST_T_PRE = 72
+ST_T_KERNEL = 76
+ST_T_POST = 80
+# History of the last HIST_ENTRIES main images, so several photos can be read in one USB session
+# (the camera does not shoot while USB is connected): ST_HIST_POS is the next entry (0..7), the
+# entries sit after the UI's page header copy (photo_lut_ui.HEADER + 28 = 132). Entry words:
+#   +0 count (ST_COUNT after this photo)  +4 size (w | h << 16)
+#   +8 strength | shift << 8 | slot << 16  +12 total ms  +16 load  +20 pre  +24 kernel  +28 post
+ST_HIST_POS = 84
+ST_HIST = 132
+HIST_ENTRIES = 8
+HIST_ENTRY_BYTES = 32
 
 # Result codes
 R_OK = 1
@@ -570,11 +586,12 @@ def _blend_asm():
       strength 2 (50%): half(orig, lut)
       strength 3 (25%): half(orig, half(orig, lut))
 
-    plut_blend_wb32(r0=plane_ptr, r1=lut_buf, r2=strength) -> r0 = plane_ptr + 32 (preserves r2):
-    blends the 32 LUT-mapped bytes of lut_buf with the 32 original bytes still at plane_ptr and
-    writes the result straight to the plane (it replaces the burst's write-back). One loop per
-    strength, 4 words per LDM/STM, no call per word: the blend used to cost more than the
-    lookups it follows on cached bursts.
+    plut_blend_wb32(r0=plane_ptr, r1=lut_buf, r2=strength, r3=orig_buf) -> r0 = plane_ptr + 32
+    (preserves r2): blends the 32 LUT-mapped bytes of lut_buf with the 32 original bytes the
+    kernel copied to orig_buf and writes the result straight to the plane (it replaces the
+    burst's write-back). The originals come from the stack copy, not from the plane: main
+    images sit in uncached memory, where reading the plane a second time made 25-75 % take
+    1.1 s longer than 100 % on a 20.7 MP photo. One body per strength, 4 words per LDM/STM.
     """
     o, lut = ('r4', 'r5', 'r6', 'r7'), ('r8', 'r9', 'r10', 'r11')
     body = {
@@ -582,11 +599,8 @@ def _blend_asm():
         1: ''.join(_half('lr', a, l) + _half(l, l, 'lr') for a, l in zip(o, lut)),
         3: ''.join(_half(l, a, l) + _half(l, a, l) for a, l in zip(o, lut)),
     }
-    loops = ''.join(
-        f'pbw_s{k}:movs r3,#2;'
-        f'pbw_s{k}_lp:ldmia r0,{{r4-r7}};ldmia r1!,{{r8-r11}};{body[k]}stmia r0!,{{r8-r11}};'
-        f'subs r3,#1;bne pbw_s{k}_lp;pop {{r4-r11,pc}};'
-        for k in (2, 1, 3))
+    half = lambda k: f'ldmia r3!,{{r4-r7}};ldmia r1!,{{r8-r11}};{body[k]}stmia r0!,{{r8-r11}};'
+    loops = ''.join(f'pbw_s{k}:{half(k)}{half(k)}pop {{r4-r11,pc}};' for k in (2, 1, 3))
     return (
         'plut_blend_word:'
         'eor r3,r0,r1;bic r3,r3,#0x01010101;orr r12,r0,r1;sub r3,r12,r3,lsr #1;'
@@ -608,11 +622,12 @@ def _apply_nv16_src():
     and bit-exact SWAR rounded chroma averaging: (a|b) - ((a^b)>>1) == (a+b+1)>>1.
     Plane cache maintenance is batched in _hook_asm via plut_cache_range.
     """
-    # Stack layout (104 bytes):
+    # Stack layout (168 bytes):
     # [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y_row, [20]=uv_row, [24]=x_rem, [28]=total_rows
     # [32..63]=y_buf (32B), [64..95]=uv_buf (32B), [96]=strength
+    # [104..135]=y_orig, [136..167]=uv_orig: the burst's original bytes for strength blending
     return (
-        'plut_apply_nv16:push {r4-r11,lr};sub sp,#104;'
+        'plut_apply_nv16:push {r4-r11,lr};sub sp,#168;'
         'ldr r4,[r0,#0];ldr r5,[r0,#4];'
         'ldr r1,[r0,#8];str r1,[sp,#8];'
         'ldr r1,[r0,#12];str r1,[sp,#12];str r1,[sp,#28];'
@@ -632,7 +647,9 @@ def _apply_nv16_src():
         # 32-byte burst loop: 8 iterations of 4 pixels (2 pairs) with 2-quad lookahead PLD.
         'nv16_burst:ldr r11,[sp,#24];cmp r11,#32;blo nv16_tail;'
         'add r12,sp,#32;ldmia r4,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+        'add r12,sp,#104;stmia r12,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#64;ldmia r5,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+        'add r12,sp,#136;stmia r12,{r0-r3,r6,r7,r9,r10};'
         'add r6,sp,#32;add r7,sp,#64;'
         # Prime quad 1 (at +4) before entering the 8-quad loop.
         'ldr r0,[r6,#4];ldr r1,[r7,#4];'
@@ -665,8 +682,8 @@ def _apply_nv16_src():
         'lsrs r2,r2,#8;' + _pkhbt_lsl8('r2', 'r2', 'r3') + 'str r2,[r7],#4;'
         'subs r11,#1;bne nv16_bquad;'
         'ldr r2,[sp,#96];cbz r2,nv16_wb;'
-        'mov r0,r4;add r1,sp,#32;bl plut_blend_wb32;mov r4,r0;'
-        'mov r0,r5;add r1,sp,#64;bl plut_blend_wb32;mov r5,r0;b nv16_bnext;'
+        'mov r0,r4;add r1,sp,#32;add r3,sp,#104;bl plut_blend_wb32;mov r4,r0;'
+        'mov r0,r5;add r1,sp,#64;add r3,sp,#136;bl plut_blend_wb32;mov r5,r0;b nv16_bnext;'
         'nv16_wb:add r12,sp,#32;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#64;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};'
         'nv16_bnext:ldr r11,[sp,#24];subs r11,#32;str r11,[sp,#24];b nv16_burst;'
@@ -695,7 +712,7 @@ def _apply_nv16_src():
         'ldr r7,[sp,#12];subs r7,#1;str r7,[sp,#12];b nv16_row;'
         'nv16_done:ldr r1,[sp,#28];cmp r1,#512;blo nv16_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        'nv16_exit:add sp,#104;pop {r4-r11,pc};'
+        'nv16_exit:add sp,#168;pop {r4-r11,pc};'
     )
 
 
@@ -706,11 +723,12 @@ def _apply_nv12_src():
     with 2-pair lookahead PLD prefetch and same-Y lookup reuse (0 LSB exact).
     Plane cache maintenance is batched in _hook_asm via plut_cache_range.
     """
-    # Stack layout (136 bytes):
+    # Stack layout (240 bytes):
     # [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y0_row, [20]=uv_row, [24]=x_rem, [28]=y1_ptr, [32]=cb_sum
-    # [40..71]=y0_buf (32B), [72..103]=y1_buf (32B), [104..135]=uv_buf (32B)
+    # [40..71]=y0_buf (32B), [72..103]=y1_buf (32B), [104..135]=uv_buf (32B), [136]=total_rows
+    # [144..175]=y0_orig, [176..207]=y1_orig, [208..239]=uv_orig: originals for strength blending
     return (
-        'plut_apply_nv12:push {r4-r11,lr};sub sp,#144;'
+        'plut_apply_nv12:push {r4-r11,lr};sub sp,#240;'
         'ldr r4,[r0,#0];ldr r5,[r0,#4];'
         'ldr r1,[r0,#8];str r1,[sp,#8];'
         'ldr r1,[r0,#12];str r1,[sp,#12];str r1,[sp,#136];'
@@ -728,8 +746,11 @@ def _apply_nv12_src():
         # 32-byte burst loop: 16 iterations of 2x2 pixel blocks with 2-pair lookahead PLD.
         'nv12_burst:ldr r11,[sp,#24];cmp r11,#32;blo nv12_tail;'
         'add r12,sp,#40;ldmia r4,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+        'add r12,sp,#144;stmia r12,{r0-r3,r6,r7,r9,r10};'
         'ldr r12,[sp,#28];ldmia r12,{r0-r3,r6,r7,r9,r10};add r12,sp,#72;stmia r12,{r0-r3,r6,r7,r9,r10};'
+        'add r12,sp,#176;stmia r12,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#104;ldmia r5,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+        'add r12,sp,#208;stmia r12,{r0-r3,r6,r7,r9,r10};'
         'add r6,sp,#40;add r7,sp,#104;movs r11,#16;'
         'nv12_bpair:cmp r11,#2;bls nv12_nopfd;'
         'ldrh r2,[r7,#4];lsls r2,r2,#8;'
@@ -753,9 +774,9 @@ def _apply_nv12_src():
         'orr r3,r3,r12,lsl #8;strh r3,[r7],#2;adds r6,#2;'
         'subs r11,#1;bne nv12_bpair;'
         'ldr r2,[sp,#36];cbz r2,nv12_wb;'
-        'mov r0,r4;add r1,sp,#40;bl plut_blend_wb32;mov r4,r0;'
-        'ldr r0,[sp,#28];add r1,sp,#72;bl plut_blend_wb32;str r0,[sp,#28];'
-        'mov r0,r5;add r1,sp,#104;bl plut_blend_wb32;mov r5,r0;b nv12_bnext;'
+        'mov r0,r4;add r1,sp,#40;add r3,sp,#144;bl plut_blend_wb32;mov r4,r0;'
+        'ldr r0,[sp,#28];add r1,sp,#72;add r3,sp,#176;bl plut_blend_wb32;str r0,[sp,#28];'
+        'mov r0,r5;add r1,sp,#104;add r3,sp,#208;bl plut_blend_wb32;mov r5,r0;b nv12_bnext;'
         'nv12_wb:add r12,sp,#40;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
         'add r12,sp,#72;ldmia r12,{r0-r3,r6,r7,r9,r10};ldr r12,[sp,#28];stmia r12!,{r0-r3,r6,r7,r9,r10};str r12,[sp,#28];'
         'add r12,sp,#104;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};'
@@ -789,7 +810,7 @@ def _apply_nv12_src():
         'ldr r7,[sp,#12];subs r7,#2;str r7,[sp,#12];b nv12_row;'
         'nv12_done:ldr r1,[sp,#136];cmp r1,#512;blo nv12_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        'nv12_exit:add sp,#144;pop {r4-r11,pc};'
+        'nv12_exit:add sp,#240;pop {r4-r11,pc};'
     )
 
 
@@ -1372,7 +1393,7 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
 def _hook_asm(get, state_offset):
     """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate."""
     return (
-        'photo_lut_hook:push {r4-r11,lr};sub sp,#48;'
+        'photo_lut_hook:push {r4-r11,lr};sub sp,#64;'
         'mov r4,r0;mov r5,r1;mov r6,r2;'
         f'{n(get)}cmp r0,#0;beq hook_out;'
         f'{c("r1", state_offset)}add r7,r0,r1;'
@@ -1456,6 +1477,7 @@ def _hook_asm(get, state_offset):
         # Ensure the 64 MiB .YF4 table for slot r8 is resident in image pool.
         'uv_cache_done:mov r0,r7;mov r1,r8;bl plut_ensure_loaded;'
         'cmp r0,#1;bne err_code;'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#48];'
         f'ldr r0,[r7,#{ST_TABLE}];str r0,[sp,#24];'
 
         # Batch plane cache clean+invalidate once before LUT transform (in 256 KiB chunks).
@@ -1464,7 +1486,8 @@ def _hook_asm(get, state_offset):
         f'ldr r0,[sp,#4];ldr r1,[sp,#40];{c("r2", CACHE_CLEAN_INVALIDATE | 1)}bl plut_cache_range;'
 
         # Apply YF4 transform in place, with the kernel for the loaded table size.
-        f'no_pre_ci:ldr r0,[r7,#{ST_STRENGTH}];cmp r0,#3;it hi;movhi r0,#0;str r0,[sp,#44];'
+        f'no_pre_ci:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#52];'
+        f'ldr r0,[r7,#{ST_STRENGTH}];cmp r0,#3;it hi;movhi r0,#0;str r0,[sp,#44];'
         f'ldr r1,[r7,#{ST_SHIFT}];mov r0,sp;cmp r11,#2;beq run_nv12;'
         + ''.join(f'cmp r1,#{k};bne ap16_{k};bl plut_apply_nv16_s{k};b apply_done;ap16_{k}:' for k in TABLE_SHIFTS[1:])
         + 'bl plut_apply_nv16;b apply_done;'
@@ -1472,7 +1495,8 @@ def _hook_asm(get, state_offset):
         + ''.join(f'cmp r1,#{k};bne ap12_{k};bl plut_apply_nv12_s{k};b apply_done;ap12_{k}:' for k in TABLE_SHIFTS[1:])
         + 'bl plut_apply_nv12;'
         # Batch plane cache clean once after LUT transform (in 256 KiB chunks).
-        'apply_done:ldr r0,[sp,#28];cbz r0,no_post_cl;'
+        f'apply_done:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#56];'
+        'ldr r0,[sp,#28];cbz r0,no_post_cl;'
         f'ldr r0,[sp,#0];ldr r1,[sp,#36];{c("r2", CACHE_CLEAN | 1)}bl plut_cache_range;'
         f'ldr r0,[sp,#4];ldr r1,[sp,#40];{c("r2", CACHE_CLEAN | 1)}bl plut_cache_range;'
         f'no_post_cl:movs r0,#{R_OK};b record_done;'
@@ -1484,10 +1508,23 @@ def _hook_asm(get, state_offset):
         'err_code:'
         'record_done:cmp r9,#0;bne release_busy;'
         f'str r0,[r7,#{ST_CODE}];cmp r0,#{R_OK};bne release_busy;'
-        f'{c("r1", MS_CLOCK)}ldr r1,[r1];ldr r2,[sp,#32];subs r1,r1,r2;str r1,[r7,#{ST_MS}];'
+        # Only r7 is needed past this point: r4-r6, r8, r10, r11 are free. r0 = mode word.
+        f'ldr r0,[sp,#44];ldr r2,[r7,#{ST_SHIFT}];orr r0,r0,r2,lsl #8;orr r0,r0,r8,lsl #16;'
+        f'{c("r1", MS_CLOCK)}ldr r1,[r1];'
+        # Segments from the four timestamps [sp,#32] start, #48 loaded, #52 pre, #56 kernel; r1 = now.
+        'ldr r3,[sp,#32];ldr r2,[sp,#48];subs r4,r2,r3;'     # r4 load
+        'ldr r5,[sp,#52];subs r6,r5,r2;'                     # r6 pre-cache
+        'ldr r2,[sp,#56];subs r8,r2,r5;'                     # r8 kernel
+        'subs r10,r1,r2;subs r11,r1,r3;'                     # r10 post-cache, r11 total
+        f'str r4,[r7,#{ST_T_LOAD}];str r6,[r7,#{ST_T_PRE}];str r8,[r7,#{ST_T_KERNEL}];'
+        f'str r10,[r7,#{ST_T_POST}];str r11,[r7,#{ST_MS}];'
         f'ldr r1,[r7,#{ST_COUNT}];adds r1,#1;str r1,[r7,#{ST_COUNT}];'
+        f'ldr r2,[r7,#{ST_HIST_POS}];and r2,r2,#{HIST_ENTRIES - 1};add r3,r7,r2,lsl #5;'
+        f'adds r2,#1;and r2,r2,#{HIST_ENTRIES - 1};str r2,[r7,#{ST_HIST_POS}];add r3,r3,#{ST_HIST};'
+        f'ldr r2,[r7,#{ST_SIZE}];str r1,[r3,#0];str r2,[r3,#4];str r0,[r3,#8];str r11,[r3,#12];'
+        'str r4,[r3,#16];str r6,[r3,#20];str r8,[r3,#24];str r10,[r3,#28];'
         f'release_busy:dmb sy;movs r0,#0;str r0,[r7,#{ST_BUSY}];'
-        'hook_out:add sp,#48;pop {r4-r11,pc};'
+        'hook_out:add sp,#64;pop {r4-r11,pc};'
     )
 
 

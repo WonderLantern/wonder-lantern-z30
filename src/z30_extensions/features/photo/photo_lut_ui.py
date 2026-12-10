@@ -36,8 +36,9 @@ SCREEN_MARK_SLOTS = (MARK_SLOT, *range(_ROWS_BASE + 7, _ROWS_BASE + 11), _SPARE,
 ROW_SLOTS = tuple((SCREEN_LABEL_SLOTS[i % VISIBLE], SCREEN_MARK_SLOTS[i % VISIBLE]) for i in range(ROWS))
 MAGIC = 0x324C5057  # 'WPL2'
 STRENGTH = 64       # state: 0=100%, 1=75%, 2=50%, 3=25% (matches photo_lut.ST_STRENGTH)
-HEADER = 104        # state: the page header copy (7 words; the core uses +0..+67)
-STATE_BYTES = HEADER + 28
+HEADER = 104        # state: the page header copy (7 words; the core uses +0..+83)
+# photo_lut keeps its history of the last photos' LUT times after the header copy.
+STATE_BYTES = HEADER + 28 + 8 * 32   # photo_lut.ST_HIST, HIST_ENTRIES * HIST_ENTRY_BYTES
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
              plut_open=352, plut_action=352, plut_up=128, plut_down=128, plut_select=224,
              plut_set_strength=192,
