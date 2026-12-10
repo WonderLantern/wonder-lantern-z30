@@ -320,14 +320,14 @@ def _check_capabilities(plan, resident):
 # --- card patch ---------------------------------------------------------------
 
 def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_banner=True, banner_debug=False,
-               ptp_xfer=False, universal=False, core_api=False):
+               ptp_xfer=False, universal=False, core_api=False, slow_preview=False):
     """Link the preset at LINK_BASE, derive relocations, check them at a third base."""
     links = {}
     for base in (LINK_BASE,) + CHECK_BASES:
         plan, report = build(source, preset, card=True, tail_base=base, resident=resident.symbols,
                              menu_tab=menu_tab, build_tag=build_tag, resident_id=resident.identity,
                              ready_banner=ready_banner, banner_debug=banner_debug, ptp_xfer=ptp_xfer,
-                             core_api=core_api)
+                             core_api=core_api, slow_preview=slow_preview)
         links[base] = plan
     first, second, third = (links[b] for b in (LINK_BASE,) + CHECK_BASES)
     patch, summary = link_plans(first, second, third, resident, universal)

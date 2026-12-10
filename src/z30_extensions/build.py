@@ -66,7 +66,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           evr_hook=False, imu_hook=False, face_hook=False, dsp_hook=False, tail_base=None, card=False, resident=None,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
-          trkui_hook=False, prune_languages=None, core_api=False):
+          trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -341,6 +341,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add(plan)
     if trkui_hook:
         from .features.research.trkui_hook import add
+        add(plan)
+    if slow_preview:
+        # research (card builds): movie slow shutter P1, docs/movie-slow-shutter-research.md
+        from .features.research.slow_preview import add
         add(plan)
     if dsp_hook:
         from .features.modules.dsp_hook import add
