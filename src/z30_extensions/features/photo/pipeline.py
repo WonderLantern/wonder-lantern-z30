@@ -36,7 +36,7 @@ from ...assembly import assemble, constant as c, invoke as n
 from . import encode_timing, parallel
 
 PIPE_OFFSET = parallel.PAR_OFFSET + parallel.PAR_BYTES
-PIPE_BYTES = 272
+PIPE_BYTES = 304
 (A_ACTIVE, A_NEXT, A_NST, A_RAN, A_ARGS, A_CTX, A_SITE, A_DESC, A_FLAGS, A_BUF0, A_BUF1, A_WRAP, A_IDX,
  A_BUFFERED, A_RESULT, A_YLEN, A_CLEN, A_COFF) = range(0, 72, 4)
 A_STAGES = 72
@@ -50,6 +50,9 @@ A_PAR_STAGE_CODE, A_PAR_PIPE_CODE = 136, 140          # PAR of stage 0's code an
 A_TIMES = 144
 A_TIMES_MAIN = 208          # A_TIMES of the last pass over an image of MAIN_ROWS rows or more
 MAIN_ROWS = 2048
+# Diagnostics of the calling core: SCTLR, ACTLR, PMCR (as found), PMCCNTR and ms clock at the start of
+# the last pass, then the cycles and ms of the last main pass (PMCCNTR switched on here).
+A_SCTLR, A_ACTLR, A_PMCR, A_CYC0, A_MS0, A_CYC_MAIN, A_MS_MAIN = range(272, 300, 4)
 MS_CLOCK = 0xC18EB098
 CHAIN_STACK = 32768               # the chain runs on this much image-pool memory, not the capture task's stack
 MAX_STAGES = 4
@@ -68,6 +71,8 @@ CODE_BYTES = 2560
 TABLE_BYTES = 4 * (2 + MAX_HOOKS)
 # Strip fields
 S_Y, S_C, S_YS, S_CS, S_Y0, S_ROWS, S_W, S_FMT = range(0, 32, 4)
+S_CACHED = 84   # strip word: nonzero when its rows are in cacheable memory (this core's buffer,
+                # or a cacheable plane): a stage may then work on them in place
 
 
 def _pool_alloc():
@@ -105,7 +110,7 @@ def _strip_asm():
     """pipe_strip(state, begin, end, who): one strip through every stage.
 
     Frame: [0..31] strip, [32..63] pipe_rows arguments, [64] plane luma row, [68] plane
-    chroma row, [72] chroma rows, [76] maintenance before, [80] maintenance after.
+    chroma row, [72] chroma rows, [76] maintenance before, [80] maintenance after, [84] S_CACHED.
     r7 state, r8 image descriptor, r9 rows, r10 who, r11 format.
     """
     y, cpl, ys, cs = f'[sp,#{S_Y}]', f'[sp,#{S_C}]', f'[sp,#{S_YS}]', f'[sp,#{S_CS}]'
@@ -135,7 +140,8 @@ def _strip_asm():
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_run;'
         + _xfer(cpl, cs, cpl, cs, f'[r7,#{A_CLEN}]', '[sp,#72]', '[sp,#76]', '#0') +
         # Every queued stage, in queue order.
-        'st_run:movs r0,#0;bl pipe_tick;movs r6,#0;'
+        f'st_run:ldr r0,[r7,#{A_BUFFERED}];ldr r1,[r7,#{A_FLAGS}];and r1,r1,#2;orrs r0,r0,r1;str r0,[sp,#{S_CACHED}];'
+        'movs r0,#0;bl pipe_tick;movs r6,#0;'
         f'st_lp:ldr r0,[r7,#{A_NST}];cmp r6,r0;bhs st_back;add r1,r7,#{A_STAGES};add r1,r1,r6,lsl #3;'
         'ldr r3,[r1];ldr r0,[r1,#4];mov r1,sp;mov r2,r10;blx r3;lsls r0,r6,#2;adds r0,#4;bl pipe_tick;adds r6,#1;b st_lp;'
         # Write back (buffered), or clean in place (direct, cacheable).
@@ -239,9 +245,16 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
             f'str r4,[r7,#{A_WRAP}];str r5,[r7,#{A_IDX}];adds r0,#31;bic r0,r0,#31;str r0,[r7,#{A_BUF0}];'
             f'subs r6,#32;lsrs r6,r6,#1;add r0,r0,r6;str r0,[r7,#{A_BUF1}];movs r0,#1;str r0,[r7,#{A_BUFFERED}];'
             if buffered else '') +
-        f'pr_go:ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};{n(par_for)}'
+        f'pr_go:mrc p15,#0,r0,c1,c0,#0;str r0,[r7,#{A_SCTLR}];mrc p15,#0,r0,c1,c0,#1;str r0,[r7,#{A_ACTLR}];'
+        f'mrc p15,#0,r0,c9,c12,#0;str r0,[r7,#{A_PMCR}];orr r0,r0,#1;mcr p15,#0,r0,c9,c12,#0;'
+        f'mov r0,#0x80000000;mcr p15,#0,r0,c9,c12,#1;isb sy;mrc p15,#0,r0,c9,c13,#0;str r0,[r7,#{A_CYC0}];'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r7,#{A_MS0}];'
+        f'ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};{n(par_for)}'
         f'str r0,[r7,#{A_RESULT}];'
-        f'ldrh r0,[r8,#12];cmp r0,#{MAIN_ROWS};blo pr_keep;add r1,r7,#{A_TIMES};add r2,r7,#{A_TIMES_MAIN};movs r3,#16;'
+        f'ldrh r0,[r8,#12];cmp r0,#{MAIN_ROWS};blo pr_keep;'
+        f'mrc p15,#0,r0,c9,c13,#0;ldr r1,[r7,#{A_CYC0}];subs r0,r0,r1;str r0,[r7,#{A_CYC_MAIN}];'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r7,#{A_MS0}];subs r0,r0,r1;str r0,[r7,#{A_MS_MAIN}];'
+        f'add r1,r7,#{A_TIMES};add r2,r7,#{A_TIMES_MAIN};movs r3,#16;'
         'pr_cp:ldr r0,[r1],#4;str r0,[r2],#4;subs r3,#1;bne pr_cp;'
         f'pr_keep:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq pr_out;'
         f'ldr r0,[r7,#{A_WRAP}];ldr r1,[r7,#{A_IDX}];{n(POOL_FREE)}'

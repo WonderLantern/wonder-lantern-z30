@@ -126,6 +126,14 @@ def diag_lines(dev, offset):
             out.append(f'  {label}, core {"caller" if who == 0 else "worker"}: {t[6]} strips, copy in {t[0]} ms, '
                        + ', '.join(f'stage {k} {t[1 + k]} ms' for k in range(pipe.MAX_STAGES))
                        + f', copy out {t[5]} ms')
+    sctlr, actlr, pmcr = w(pipe.A_SCTLR), w(pipe.A_ACTLR), w(pipe.A_PMCR)
+    cyc, ms = w(pipe.A_CYC_MAIN), w(pipe.A_MS_MAIN)
+    div = 64 if pmcr & 8 else 1
+    out.append(f'  caller core: SCTLR {sctlr:#010x} (MMU {sctlr & 1}, D-cache {sctlr >> 2 & 1}, branch prediction '
+               f'{sctlr >> 11 & 1}, I-cache {sctlr >> 12 & 1}), ACTLR {actlr:#010x} (SMP {actlr >> 6 & 1}), '
+               f'PMCR {pmcr:#010x}')
+    if ms:
+        out.append(f'  last main pass: {cyc * div} cycles in {ms} ms on the caller = {cyc * div / ms / 1000:.0f} MHz')
     out.append('  stages: ' + ', '.join(f'{w(pipe.A_STAGES + 8 * k):#x}({w(pipe.A_STAGES + 8 * k + 4):#x})'
                                         for k in range(pipe.MAX_STAGES)))
     job = (base + par.PAR_OFFSET + 63) & ~63

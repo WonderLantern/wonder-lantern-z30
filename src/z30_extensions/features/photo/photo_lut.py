@@ -61,6 +61,7 @@ LOAD_CHUNK = 0x40000         # 256 KiB (< 0x45000 stock line-maintenance thresho
 # any image pool; the smaller tables still apply the LUT (chroma input step 2 or 4 of 256).
 # A reduced table is read one Cr plane (256 KiB) at a time into a staging chunk after it.
 TABLE_SHIFTS = (0, 1, 2)
+MIN_TABLE_SHIFT = 0          # 1 skips the 64 MiB tier (16 MiB table first): a test switch
 # Native Picture Control property nudge: toggling 0x0526 (eDSID_Setting_PictureControl) to an
 # adjacent valid value (1=Standard / 2=Neutral) and back with a 40ms gap makes Nikon's own
 # live-view loop rebuild fresh CMAT + TONE_LUT + Y2C_GAIN and pass them through our MIPU hook.
@@ -147,7 +148,7 @@ R_POOL_RANGE = 11
 R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
 
-CORE_BYTES = 14336
+CORE_BYTES = 20480
 
 # Dual-core images (docs/lut-dual-core-research.md): images of SPLIT_MIN_ROWS rows or more
 # (the main image and the largest preview) are processed in SPLIT_ROWS-row strips through
@@ -540,6 +541,76 @@ def _check_pages_asm():
     )
 
 
+def _in_place(src, prefix):
+    """The kernel working on cached rows in place (plut_apply_{prefix}i): the pipeline's strips sit in
+    a cacheable per-core buffer, so the copies to and from the stack bursts only cost time. The
+    originals still go to the stack when a strength blend needs them; the tail loop already works
+    in place. NV12 keeps its second luma row pointer in lr through the pair loop."""
+    s = src
+    def rep(old, new):
+        nonlocal s
+        if s.count(old) != 1:
+            raise AssertionError(f'in-place: {old[:50]} x{s.count(old)}')
+        s = s.replace(old, new)
+    if prefix == 'nv16':
+        rep('add r12,sp,#32;ldmia r4,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#104;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#64;ldmia r5,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#136;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r6,sp,#32;add r7,sp,#64;',
+            'ldr r12,[sp,#96];cmp r12,#0;beq nv16_noorig;'
+            'ldmia r4,{r0-r3,r6,r7,r9,r10};add r12,sp,#104;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'ldmia r5,{r0-r3,r6,r7,r9,r10};add r12,sp,#136;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'nv16_noorig:mov r6,r4;mov r7,r5;')
+        rep('mov r0,r4;add r1,sp,#32;add r3,sp,#104;', 'mov r0,r4;mov r1,r4;add r3,sp,#104;')
+        rep('mov r0,r5;add r1,sp,#64;add r3,sp,#136;', 'mov r0,r5;mov r1,r5;add r3,sp,#136;')
+        rep('nv16_wb:add r12,sp,#32;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#64;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};',
+            'nv16_wb:mov r4,r6;mov r5,r7;')
+    else:
+        rep('add r12,sp,#40;ldmia r4,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#144;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'ldr r12,[sp,#28];ldmia r12,{r0-r3,r6,r7,r9,r10};add r12,sp,#72;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#176;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#104;ldmia r5,{r0-r3,r6,r7,r9,r10};stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#208;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'add r6,sp,#40;add r7,sp,#104;',
+            'ldr r12,[sp,#36];cmp r12,#0;beq nv12_noorig;'
+            'ldmia r4,{r0-r3,r6,r7,r9,r10};add r12,sp,#144;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'ldr r12,[sp,#28];ldmia r12,{r0-r3,r6,r7,r9,r10};add r12,sp,#176;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'ldmia r5,{r0-r3,r6,r7,r9,r10};add r12,sp,#208;stmia r12,{r0-r3,r6,r7,r9,r10};'
+            'nv12_noorig:mov r6,r4;mov r7,r5;ldr lr,[sp,#28];')
+        rep('ldrb r0,[r6,#36];', 'ldrb r0,[lr,#4];')
+        rep('ldrh r1,[r6,#32];', 'ldrh r1,[lr,#0];')
+        rep('strh r3,[r6,#32];', 'strh r3,[lr,#0];')
+        rep('strh r3,[r7],#2;adds r6,#2;', 'strh r3,[r7],#2;adds r6,#2;add lr,lr,#2;')
+        rep('mov r0,r4;add r1,sp,#40;add r3,sp,#144;', 'mov r0,r4;mov r1,r4;add r3,sp,#144;')
+        rep('ldr r0,[sp,#28];add r1,sp,#72;add r3,sp,#176;', 'ldr r0,[sp,#28];mov r1,r0;add r3,sp,#176;')
+        rep('mov r0,r5;add r1,sp,#104;add r3,sp,#208;', 'mov r0,r5;mov r1,r5;add r3,sp,#208;')
+        rep('nv12_wb:add r12,sp,#40;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r4!,{r0-r3,r6,r7,r9,r10};'
+            'add r12,sp,#72;ldmia r12,{r0-r3,r6,r7,r9,r10};ldr r12,[sp,#28];stmia r12!,{r0-r3,r6,r7,r9,r10};str r12,[sp,#28];'
+            'add r12,sp,#104;ldmia r12,{r0-r3,r6,r7,r9,r10};stmia r5!,{r0-r3,r6,r7,r9,r10};',
+            'nv12_wb:mov r4,r6;mov r5,r7;str lr,[sp,#28];')
+    return s.replace(f'{prefix}_', f'{prefix}i_').replace(f'plut_apply_{prefix}:', f'plut_apply_{prefix}i:')
+
+
+def _apply_nv16_ip_asm(shift=0):
+    return _chroma_variant(_in_place(_apply_nv16_src(), 'nv16'), shift, 'nv16i')
+
+
+def _apply_nv12_ip_asm(shift=0):
+    return _chroma_variant(_in_place(_apply_nv12_src(), 'nv12'), shift, 'nv12i')
+
+
+def kernels_asm():
+    """Every LUT kernel: (nv16, nv12) x TABLE_SHIFTS, then the same in place (plut_kcall index + 6)."""
+    return (''.join(_apply_nv16_asm(k) + _apply_nv12_asm(k) for k in TABLE_SHIFTS)
+            + ''.join(_apply_nv16_ip_asm(k) + _apply_nv12_ip_asm(k) for k in TABLE_SHIFTS))
+
+
+KERNEL_IN_PLACE = 2 * len(TABLE_SHIFTS)
+
+
 def _chroma_variant(src, shift, prefix):
     """The kernel for a table that drops `shift` low bits of Cb and Cr (index y | cb' << 8 |
     cr' << (16 - shift)); shift 0 is the full 64 MiB table. Labels get their own names."""
@@ -841,9 +912,11 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
     kernel's popup paint (h < 512): the caller's strips paint it every 128 of their rows.
     Without par_for (no photo LUT menu state) the kernel runs once.
 
-    plut_kcall(r0=desc, r1=index) tail-calls the kernel.
+    plut_kcall(r0=desc, r1=index) tail-calls the kernel; the stage adds KERNEL_IN_PLACE when the
+    strip says its rows are cached (pipeline.S_CACHED), for the kernels that skip the stack copies.
     """
-    kernels = ['plut_apply_nv16'] + [f'plut_apply_nv16_s{k}' for k in TABLE_SHIFTS[1:]] +               ['plut_apply_nv12'] + [f'plut_apply_nv12_s{k}' for k in TABLE_SHIFTS[1:]]
+    kernels = [f'plut_apply_{f}' + (f'_s{k}' if k else '') for f in ('nv16', 'nv12', 'nv16i', 'nv12i')
+               for k in TABLE_SHIFTS]
     return (
         'plut_kcall:'
         + ''.join(f'cmp r1,#{i};beq.w {k};' for i, k in enumerate(kernels) if i)
@@ -864,7 +937,8 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
         'movs r0,#0;sg_cp:ldr r1,[r4,r0];str r1,[sp,r0];adds r0,#4;cmp r0,#48;blo sg_cp;'
         'ldr r0,[r5,#0];str r0,[sp,#0];ldr r0,[r5,#4];str r0,[sp,#4];ldr r6,[r5,#20];str r6,[sp,#12];'
         'ldr r0,[r5,#8];str r0,[sp,#16];ldr r0,[r5,#12];str r0,[sp,#20];'
-        f'mov r0,sp;ldr r1,[r4,#{S_KERNEL}];bl plut_kcall;'
+        f'mov r0,sp;ldr r1,[r4,#{S_KERNEL}];ldr r2,[r5,#{pipeline.S_CACHED}];cmp r2,#0;it ne;addne r1,#{KERNEL_IN_PLACE};'
+        'bl plut_kcall;'
         f'cmp r8,#0;bne sg_out;ldr r1,[r4,#{S_ROWS}];add r1,r1,r6;cmp r1,#128;blo sg_keep;'
         f'movs r1,#0;str r1,[r4,#{S_ROWS}];movs r0,#0;bl plut_draw_popup;b sg_out;'
         f'sg_keep:str r1,[r4,#{S_ROWS}];sg_out:add sp,#48;pop {{r4-r8,pc}};'
@@ -910,7 +984,7 @@ def _pool_and_load_asm(mipu_buf):
         # staging chunk after them) scan all 80 stock pools (0..0x4F) for an active pool with
         # that much available. [sp,#528] = shift, [sp,#532] = bytes. Record the most specific
         # failure reason of the last size in r9 (R_POOL_NO_AVAIL -> ALLOC_NULL -> RANGE -> PAGE).
-        'need_alloc:movs r0,#0;str r0,[sp,#528];'
+        f'need_alloc:movs r0,#{MIN_TABLE_SHIFT};str r0,[sp,#528];'
         f'tier_loop:ldr r0,[sp,#528];lsls r0,r0,#1;{c("r1", YF4_PAYLOAD_BYTES)}lsrs r1,r1,r0;'
         f'cmp r0,#0;beq tier_size;{c("r2", LOAD_CHUNK)}add r1,r1,r2;'
         f'tier_size:str r1,[sp,#532];movs r7,#0;movs r9,#{R_POOL_NO_AVAIL};'
@@ -980,8 +1054,9 @@ def _pool_and_load_asm(mipu_buf):
         'movs r7,#0;'
         'sl_plane:ldr r0,[sp,#520];mov.w r1,#256;lsrs r1,r1,r0;cmp r7,r1;bhs chunks_done;'
         f'lsl r1,r7,r0;lsls r1,r1,#18;add r1,r1,#{YF4_HEADER_BYTES};'
+        # FS_SEEK's r0 is not a status (the firmware's own reader at 0x10595570 never checks it;
+        # on the camera it is nonzero after a good seek): the full-size read below checks the load.
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;movs r2,#0;add r3,sp,#536;{n(FS_SEEK)}'
-        'cmp r0,#0;bne read_fail;'
         f'ldr r0,[sp,#516];{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;ldr r1,[sp,#516];{c("r2", LOAD_CHUNK)}add r3,sp,#536;{n(FS_READ)}'
         f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];{c("r1", LOAD_CHUNK)}cmp r0,r1;bne read_fail;'
@@ -2041,7 +2116,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
         )
         + _split_asm(par_for, pipe_stage=pipe_stage)
         + _blend_asm()
-        + ''.join(_apply_nv16_asm(shift) + _apply_nv12_asm(shift) for shift in TABLE_SHIFTS)
+        + kernels_asm()
         + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=get, portrait_offset=portrait_offset)
         + _check_pages_asm()
     )

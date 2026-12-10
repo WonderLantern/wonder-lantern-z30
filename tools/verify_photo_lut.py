@@ -221,7 +221,7 @@ class Harness:
             pos = fsize if whence == 2 else off
             self.fd_pos[fd] = pos
             u.mem_write(outp, struct.pack('<I', pos))
-            leave(0)
+            leave(pos)        # like the camera: r0 is not a status, nonzero after a good seek
 
         def on_read(uc, addr, size, data):
             fd = u.reg_read(UC_ARM_REG_R0)

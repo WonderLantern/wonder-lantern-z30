@@ -1,4 +1,5 @@
 """The Photo LUT NV16 / NV12 kernels match a Python model byte for byte, at every strength and table size."""
+import itertools
 import random
 import struct
 import unittest
@@ -73,18 +74,19 @@ def _index(y, cb, cr, shift):
 @unittest.skipUnless(Uc, 'needs unicorn')
 class LutKernelTest(unittest.TestCase):
     def run_kernel(self, fmt, shift, strength, rows, y, uv, split=None, split_enabled=True, wake_at=WAKE_AT,
-                   pipe_on=False):
+                   pipe_on=False, in_place=False):
         """Run one kernel, or plut_split over all kernels (split: True = worker task ready,
         False = the task builder fails)."""
-        name = f'plut_apply_nv{fmt}' + (f'_s{shift}' if shift else '')
+        name = f'plut_apply_nv{fmt}' + ('i' if in_place else '') + (f'_s{shift}' if shift else '')
         if split is None:
-            src = (f'b.w {name};' + pl._blend_asm()
-                   + (pl._apply_nv16_asm(shift) if fmt == 16 else pl._apply_nv12_asm(shift))
+            kernel = ((pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm) if in_place else
+                      (pl._apply_nv16_asm if fmt == 16 else pl._apply_nv12_asm))
+            src = (f'b.w {name};' + pl._blend_asm() + kernel(shift)
                    + 'plut_draw_popup:bx lr;')
         else:
             src = ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled,
                                                      pipe_stage=PIPE + pipe.ENTRY_STAGE if pipe_on else 0)
-                   + pl._blend_asm() + ''.join(pl._apply_nv16_asm(k) + pl._apply_nv12_asm(k) for k in pl.TABLE_SHIFTS)
+                   + pl._blend_asm() + pl.kernels_asm()
                    + f'plut_draw_popup:push {{r4,lr}};cmp r0,#0;bne pp_out;movw r1,#{COUNTER & 0xFFFF};'
                    f'movt r1,#{COUNTER >> 16};ldr r2,[r1];adds r2,#1;str r2,[r1];cmp r2,#{wake_at};bne pp_out;'
                    f'{c("r12", CODE + 0x6FF1)}blx r12;pp_out:pop {{r4,pc}};')
@@ -176,11 +178,12 @@ class LutKernelTest(unittest.TestCase):
         rng = random.Random(30)
         for fmt, rows in ((16, 3), (12, 4)):
             for shift in pl.TABLE_SHIFTS:
-                for strength in range(4):
-                    with self.subTest(fmt=fmt, shift=shift, strength=strength):
+                for strength, in_place in itertools.product(range(4), (False, True)):
+                    with self.subTest(fmt=fmt, shift=shift, strength=strength, in_place=in_place):
                         y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
                         uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
-                        got_y, got_uv, entries = self.run_kernel(fmt, shift, strength, rows, y, uv)
+                        got_y, got_uv, entries = self.run_kernel(fmt, shift, strength, rows, y, uv,
+                                                                 in_place=in_place)
                         want_y, want_uv = self.model(fmt, shift, strength, rows, y, uv, entries)
                         self.assertEqual(got_y, want_y)
                         self.assertEqual(got_uv, want_uv)
@@ -220,7 +223,7 @@ class LutKernelTest(unittest.TestCase):
         single-kernel bytes."""
         rng = random.Random(33)
         rows = 260
-        for fmt, shift, strength in ((16, 0, 2), (12, 1, 0), (12, 2, 3)):
+        for fmt, shift, strength in ((16, 0, 2), (12, 1, 0), (12, 2, 3), (16, 0, 0), (12, 0, 1), (16, 1, 3)):
             with self.subTest(fmt=fmt, shift=shift, strength=strength):
                 y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
                 uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
