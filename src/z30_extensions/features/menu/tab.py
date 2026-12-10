@@ -17,14 +17,18 @@ reader, and both readers of the stock icon-set table use a copy with a tenth set
 
 On menu exit the stock code stores the tab bar row as property 0x3D07 and reads
 it back without a range check, so the store is hooked: a row >= 7 is saved as
-the setup tab (4), and a camera without the extension never reads 7.
+the setup tab (4), and a camera without the extension never reads 7. Card builds
+remember the extension tab in RAM instead (LAST_CELL, cleared by a stock-tab exit):
+the restore on MENU (0x10428A64) is wrapped, and after it the tab bar is put back
+on the extension tab and the root page on its first row (the stock restore gives
+an unknown page the row of 0x3D01). A restart forgets it, as the card's RAM does.
 The framework gives the root page the top-level layout (no back icon) and drops
 the setup-menu row. See docs/menu-framework.md and docs/menu-tab-research.md.
 """
 import struct
 from importlib.resources import files
 
-from ...assembly import assemble, jump
+from ...assembly import assemble, constant, jump
 from .layout import PAGE_INDEX as ROOT_PAGE
 from . import images
 
@@ -58,6 +62,11 @@ STORE_SITE = 0x1042898A         # movw r0,#0x3d07; bl 0x10465990; movs r1,#0x12
 STORE_STOCK = bytes.fromhex('43f607503cf0ffff1221')
 STORE_RESUME = 0x10428994
 PROPERTY_SET = 0x10465990
+PAGE_GET = 0x104571FE           # (2, page index) -> page object (the framework's getter hook)
+TAB_BAR = 1                     # stock page index of the tab bar
+RESTORE = 0x1042897A + 0xEA     # 0x10428A64: on MENU, the tab bar and its page from 0x3D07
+RESTORE_STOCK = bytes.fromhex('0121 0220 10b5 2ef0c8fb')   # movs r1,#1; movs r0,#2; push {r4,lr}; bl PAGE_GET
+RESTORE_RESUME = RESTORE + len(RESTORE_STOCK)
 
 
 def icon_files():
@@ -168,16 +177,45 @@ def add(plan, open_function):
                            (TAB_META + 16, new_dispatch), (TAB_META + 20, (8 << 16) | 8)):
         plan.edit(address, struct.pack('<I', value), 'Menu tab: eight tabs')
     # Never store the extension tab as the last tab: a stock camera would read 7.
-    stub = plan.alloc(bytes(48))
+    # Card builds note it in LAST_CELL (halfword: 1 = the extension tab) for the restore.
+    remember = bool(getattr(plan, 'card', False))
+    last = plan.alloc(bytes(4)) if remember else None
+    note = (f'{constant("r2", last)}movs r3,#0;cmp r1,#{TABS};it hs;movhs r3,#1;strh r3,[r2];'
+            if remember else '')
+    stub = plan.alloc(bytes(64))
     plan.put(stub, assemble(f'''
-        cmp r1,#{TABS}; blo store; movs r1,#{SETUP_TAB};
+        {note}cmp r1,#{TABS}; blo store; movs r1,#{SETUP_TAB};
         store: movw r0,#0x3d07; ldr.w r12,={PROPERTY_SET | 1}; blx r12;
         movs r1,#0x12; ldr.w pc,={STORE_RESUME | 1};
-    ''', stub, 48))
+    ''', stub, 64))
     plan.edit(STORE_SITE, jump(STORE_SITE, stub, len(STORE_STOCK)), 'Menu tab: last-tab store clamp',
               expected=STORE_STOCK)
+    restore = None
+    if remember:
+        if im.read(RESTORE, len(RESTORE_STOCK)) != RESTORE_STOCK:
+            raise ValueError('Unexpected stock last-tab restore')
+        # after: the stock restore returned (it read 4); back on the extension tab when noted.
+        after = plan.alloc(bytes(96))
+        plan.put(after, assemble(f'''
+            {constant("r4", last)}ldrh r0,[r4];cmp r0,#0;beq done;
+            movs r0,#2;movs r1,#{TAB_BAR};{constant("r12", PAGE_GET | 1)}blx r12;cmp r0,#0;beq done;
+            movs r1,#0;strh r1,[r0,#24];movs r1,#{TABS};strh r1,[r0,#22];
+            movs r0,#2;{constant("r1", ROOT_PAGE)}{constant("r12", PAGE_GET | 1)}blx r12;cmp r0,#0;beq done;
+            movs r1,#0;strh r1,[r0,#24];strh r1,[r0,#22];
+            done:pop {{r4,pc}};
+        ''', after, 96))
+        # The wrapper: the stock restore runs with `after` as its return address.
+        restore = plan.alloc(bytes(48))
+        plan.put(restore, assemble(f'''
+            push {{r4,lr}};{constant("r3", after | 1)}mov lr,r3;
+            movs r1,#1;movs r0,#2;push {{r4,lr}};{constant("r12", PAGE_GET | 1)}blx r12;
+            {constant("r12", RESTORE_RESUME | 1)}bx r12;
+        ''', restore, 48))
+        plan.edit(RESTORE, jump(RESTORE, restore, len(RESTORE_STOCK)), 'Menu tab: reopen on the extension tab',
+                  expected=RESTORE_STOCK)
     plan.features['menu_tab'] = dict(
         tab_index=TABS, root_events=[hex(e) for e in redirected], root_page=ROOT_PAGE, control_id=hex(CONTROL_ID), icon=hex(ICON),
         row_height=TAB_ROW, controls=hex(new_controls), geometry=hex(new_geometry),
         dispatch=hex(new_dispatch), events=hex(events), page_table=hex(new_pages), store_clamp=hex(stub),
+        last_tab_cell=hex(last) if remember else None, restore_wrapper=hex(restore) if remember else None,
         last_tab_property='0x3d07', **icon_report)
