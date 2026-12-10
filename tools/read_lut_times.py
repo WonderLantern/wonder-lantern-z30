@@ -44,7 +44,7 @@ def read(dev, addr, size):
 
 
 def history(dev, offset):
-    """(photos so far, entries oldest first) from the LUT state."""
+    """(photos so far, entries oldest first, ST_PEER) from the LUT state."""
     base = struct.unpack('<I', read(dev, pl.MENU_BLOCK_CELL, 4))[0]
     if not base:
         raise SystemExit('Menu block not allocated yet')
@@ -54,15 +54,15 @@ def history(dev, offset):
                for k in range(pl.HIST_ENTRIES)]
     # Unused entries are zero; a count outside the last 8 photos is stale or garbage.
     entries = sorted(e for e in entries if 0 < e[0] <= count and count - e[0] < pl.HIST_ENTRIES)
-    return count, entries
+    return count, entries, struct.unpack_from('<I', state, pl.ST_PEER)[0]
 
 
 def line(entry):
     n, size, mode, total, load, pre, kernel, post = entry
-    strength, shift, slot = mode & 0xFF, (mode >> 8) & 0xFF, mode >> 16
+    strength, shift, slot, peer = mode & 0xFF, (mode >> 8) & 0xFF, (mode >> 16) & 0xFF, mode >> 24
     return (f"#{n:<3} LUT {slot:<2} {size & 0xFFFF}x{size >> 16} {(4 - strength) * 25:>3}% "
             f"table/{1 << (2 * shift)}: total {total:>5} ms = load {load} + pre-cache {pre} "
-            f"+ kernel {kernel} + post-cache {post}")
+            f"+ kernel {kernel} + post-cache {post}; worker {peer} strips")
 
 
 def main():
@@ -74,11 +74,15 @@ def main():
     offset = args.state_offset if args.state_offset is not None else state_offset(args.source, args.presets)
     print(f'state_offset {offset} ({offset:#x})')
     import ptp_wpd
-    count, entries = history(ptp_wpd.Camera(), offset)
+    count, entries, peer_word = history(ptp_wpd.Camera(), offset)
     if not entries:
         print('No photo through the LUT yet')
     for entry in entries:
         print(line(entry))
+    if peer_word >> 31:
+        print(f'Last photo: the worker task timed out ({peer_word & 0xFFFF} strips done)')
+    if (peer_word >> 30) & 1:
+        print('Last photo: the hook itself ran on core 1 (same core as the worker)')
     if count > len(entries):
         print(f'({count} photos so far; the last {len(entries)} shown)')
 

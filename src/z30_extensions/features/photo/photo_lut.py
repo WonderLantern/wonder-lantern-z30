@@ -126,6 +126,8 @@ ST_T_POST = 80
 #   +0 count (ST_COUNT after this photo)  +4 size (w | h << 16)
 #   +8 strength | shift << 8 | slot << 16  +12 total ms  +16 load  +20 pre  +24 kernel  +28 post
 ST_HIST_POS = 84
+ST_PEER = 88           # strips the worker did on the last main image (bit 30: the hook ran on core 1,
+                       # bit 31: the worker timed out)
 ST_HIST = 132
 HIST_ENTRIES = 8
 HIST_ENTRY_BYTES = 32
@@ -145,7 +147,34 @@ R_POOL_RANGE = 11
 R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
 
-CORE_BYTES = 12288
+CORE_BYTES = 14336
+
+# Dual-core main images (docs/lut-dual-core-research.md): a worker task bound to the other core
+# (config core field 2 = processor 2, i.e. MPIDR core 1; measured on the camera) at a low priority,
+# so the stock tasks there always preempt it and its IRQs stay on. The first main image creates
+# it (an event flag and the stock dispatcher, like the precapture research task). For each main
+# image the hook publishes the image in the job block, posts the event and takes SPLIT_ROWS-row
+# strips from the shared row counter (LDREX/STREX) like the worker does; at the end it waits
+# for the worker's strip in progress. (An earlier version handed strips over with the stock IPI
+# call: 2.2x faster, but the other core ran them with IRQs masked and the live view shook and
+# sometimes hung after the shot.)
+SPLIT_ENABLED = True
+SPLIT_ROWS = 16
+SPLIT_MIN_ROWS = 512
+WORKER_CORE = 2          # task config core field: bit mask of processors, 2 = the second core
+WORKER_PRIORITY = 120
+WORKER_STACK = 2048
+WORKER_TIMEOUT_MS = 2000
+WORKER_NAME = b'WL-LUTW\0'
+# Job block: +0 the image's kernel descriptor (48 bytes, the hook's layout), +48 kernel index,
+# +52 next row, +56 worker busy, +60 strips the worker did, +64 format, +68 worker state
+# (0 not created, 1 ready, 2 failed), +72 the failing step's result, +128 task object (event at
+# +32, callback +44, mask +48), +192 task config (28 bytes).
+J_KERNEL, J_NEXT, J_BUSY, J_STRIPS, J_FMT, J_READY, J_RC = 48, 52, 56, 60, 64, 68, 72
+J_TASK, J_CONFIG = 128, 192
+SPLIT_JOB_BYTES = 256
+TASK_BUILD, TASK_START, ZERO_FILL = 0x10219876, 0x10199CD6, 0x10199C40
+EVENT_CREATE, EVENT_POST, DISPATCH = 0x10199D78, 0x10199CDC, 0x10199C90
 GATE_BYTES = 256
 TEARDOWN_GATE_BYTES = 160
 MIPU_HOOK_BYTES = 3072
@@ -292,7 +321,8 @@ def ram_layout():
     from .photo_lut_hud import PICKER_PIXEL_BYTES
     parts = (('banks', 8), ('popup_state', POPUP_STATE_BYTES), ('mipu_buf', MIPU_TOTAL_BYTES),
              ('cache', CACHE_BYTES), ('hdr_buf', YF4_HEADER_BYTES), ('hud_state', HUD_STATE_BYTES),
-             ('stock_snap', SNAP_INSTANCES * STOCK_SNAP_BYTES), ('hud_pixels', PICKER_PIXEL_BYTES + 256))
+             ('stock_snap', SNAP_INSTANCES * STOCK_SNAP_BYTES), ('hud_pixels', PICKER_PIXEL_BYTES + 256),
+             ('split_job', SPLIT_JOB_BYTES))
     layout, offset = {}, 0
     for name, size in parts:
         layout[name] = offset
@@ -811,6 +841,91 @@ def _apply_nv12_src():
         'nv12_done:ldr r1,[sp,#136];cmp r1,#512;blo nv12_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
         'nv12_exit:add sp,#240;pop {r4-r11,pc};'
+    )
+
+
+def _split_asm(job, enabled=SPLIT_ENABLED):
+    """plut_split(r0=desc, r1=kernel index, r2=fmt, r3=preview) -> worker strips | flags (ST_PEER).
+
+    Main images of SPLIT_MIN_ROWS rows or more are processed in SPLIT_ROWS-row strips shared with
+    the worker task once it is ready; everything else runs the kernel once as before. Strips never
+    reach the kernel's popup paint (h < 512): the hook paints the popup here every 128 of its rows.
+
+    plut_kcall(r0=desc, r1=index) tail-calls the kernel. plut_take(r7=job) -> next row or -1.
+    plut_strip(r0=row, r1=desc to fill) -> rows, with r4 = image desc, r6 = fmt, r9 = rows.
+    plut_worker_cb runs in the worker task (stock dispatcher callback, r0 = event bits).
+    """
+    kernels = ['plut_apply_nv16'] + [f'plut_apply_nv16_s{k}' for k in TABLE_SHIFTS[1:]] + \
+              ['plut_apply_nv12'] + [f'plut_apply_nv12_s{k}' for k in TABLE_SHIFTS[1:]]
+    copy = lambda dst, tag: f'movs r0,#0;cp_{tag}:ldr r1,[r4,r0];str r1,[{dst},r0];adds r0,#4;cmp r0,#48;blo cp_{tag};'
+    return (
+        'plut_kcall:'
+        + ''.join(f'cmp r1,#{i};beq.w {k};' for i, k in enumerate(kernels) if i)
+        + f'b.w {kernels[0]};'
+
+        f'plut_take:add r2,r7,#{J_NEXT};'
+        'tk_lp:ldrex r0,[r2];ldr r1,[r7,#12];cmp r0,r1;bhs tk_none;'
+        f'add r3,r0,#{SPLIT_ROWS};strex r12,r3,[r2];cmp r12,#0;bne tk_lp;dmb sy;bx lr;'
+        'tk_none:clrex;dmb sy;mvn r0,#0;bx lr;'
+
+        f'plut_strip:subs r2,r9,r0;cmp r2,#{SPLIT_ROWS};it hi;movhi r2,#{SPLIT_ROWS};str r2,[r1,#12];'
+        'ldr r3,[r4,#16];ldr r12,[r4,#0];mla r12,r0,r3,r12;str r12,[r1,#0];'
+        'mov r3,r0;cmp r6,#2;it eq;lsreq r3,r3,#1;ldr r12,[r4,#20];mul r3,r3,r12;'
+        'ldr r12,[r4,#4];add r3,r3,r12;str r3,[r1,#4];mov r0,r2;bx lr;'
+
+        # Worker task: the callback takes strips until none is left. The image fields are read
+        # after each take, so a late wake-up only ever works on the image the hook published.
+        f'plut_worker_cb:push {{r4-r11,lr}};sub sp,#52;{c("r7", job)}mov r4,r7;'
+        f'movs r0,#1;str r0,[r7,#{J_BUSY}];dmb sy;'
+        'wc_lp:bl plut_take;cmp r0,#0;blt wc_done;mov r8,r0;'
+        f'ldr r6,[r7,#{J_FMT}];ldr r9,[r7,#12];' + copy('sp', 'wk') +
+        f'mov r0,r8;mov r1,sp;bl plut_strip;mov r0,sp;ldr r1,[r7,#{J_KERNEL}];bl plut_kcall;'
+        f'ldr r0,[r7,#{J_STRIPS}];adds r0,#1;str r0,[r7,#{J_STRIPS}];b wc_lp;'
+        f'wc_done:dmb sy;movs r0,#0;str r0,[r7,#{J_BUSY}];dmb sy;add sp,#52;pop {{r4-r11,pc}};'
+        f'plut_worker_entry:{c("r0", job + J_TASK)}{n(DISPATCH)}wk_hold:b wk_hold;'
+
+        # Once: event flag + task bound to WORKER_CORE, started on the stock dispatcher.
+        f'plut_worker_init:push {{r4-r6,lr}};{c("r4", job)}ldr r0,[r4,#{J_READY}];cmp r0,#0;bne wi_out;'
+        f'movs r0,#2;str r0,[r4,#{J_READY}];add r6,r4,#{J_TASK};add r5,r4,#{J_CONFIG};'
+        f'mov r0,r6;movs r1,#{SPLIT_JOB_BYTES - J_TASK};{n(ZERO_FILL)}'
+        f'movs r0,#{WORKER_CORE};str r0,[r5];movs r0,#{WORKER_PRIORITY};str r0,[r5,#4];'
+        f'movw r0,#{WORKER_STACK};str r0,[r5,#8];'
+        f'{c("r0", int.from_bytes(WORKER_NAME[:4], "little"))}str r0,[r5,#16];'
+        f'{c("r0", int.from_bytes(WORKER_NAME[4:], "little"))}str r0,[r5,#20];'
+        f'add r0,r6,#32;add r1,r5,#16;{n(EVENT_CREATE)}ldr r0,[r6,#32];cmp r0,#0;ble wi_fail;'
+        'adr.w r0,plut_worker_cb;adds r0,#1;str r0,[r6,#44];movs r0,#1;str r0,[r6,#48];'
+        f'mov r0,r6;adr.w r1,plut_worker_entry;adds r1,#1;mov r2,r5;{n(TASK_BUILD)}cmp r0,#0;bne wi_fail;'
+        'ldr r0,[r6];cmp r0,#0;ble wi_fail;'
+        f'mov r0,r6;{n(TASK_START)}cmp r0,#0;bne wi_fail;'
+        f'dmb sy;movs r0,#1;str r0,[r4,#{J_READY}];wi_out:pop {{r4-r6,pc}};'
+        f'wi_fail:str r0,[r4,#{J_RC}];pop {{r4-r6,pc}};'
+
+        # Stack: [0..47] the hook's strip desc, [48] wait start.
+        'plut_split:push {r4-r11,lr};sub sp,#52;mov r4,r0;mov r5,r1;mov r6,r2;'
+        + ('' if enabled else 'b sp_one;') +
+        f'cmp r3,#0;bne sp_one;ldr r9,[r4,#12];cmp r9,#{SPLIT_MIN_ROWS};blo sp_one;'
+        f'bl plut_worker_init;{c("r7", job)}ldr r0,[r7,#{J_READY}];cmp r0,#1;bne sp_one;'
+        f'dmb sy;ldr r0,[r7,#{J_BUSY}];cmp r0,#0;bne sp_one;'
+        # Publish: image desc, kernel, format, zero strips, then the row counter, then wake.
+        + copy('r7', 'job') + copy('sp', 'own') +
+        f'str r5,[r7,#{J_KERNEL}];str r6,[r7,#{J_FMT}];movs r0,#0;str r0,[r7,#{J_STRIPS}];dmb sy;'
+        f'str r0,[r7,#{J_NEXT}];dmb sy;'
+        f'add r0,r7,#{J_TASK};movs r1,#1;{n(EVENT_POST)}'
+        'movs r0,#0;bl plut_draw_popup;movs r10,#0;'
+        'sp_lp:bl plut_take;cmp r0,#0;blt sp_finish;'
+        'mov r1,sp;bl plut_strip;add r10,r10,r0;mov r0,sp;mov r1,r5;bl plut_kcall;'
+        'cmp r10,#128;blo sp_lp;movs r10,#0;movs r0,#0;bl plut_draw_popup;b sp_lp;'
+        # Wait for the worker's strip in progress (sleeping, so lower tasks here keep running).
+        f'sp_finish:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#48];movs r8,#0;'
+        f'sp_wait:dmb sy;ldr r0,[r7,#{J_BUSY}];cmp r0,#0;beq sp_done;'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[sp,#48];subs r0,r0,r1;{c("r1", WORKER_TIMEOUT_MS)}cmp r0,r1;'
+        'bhs sp_late;movs r0,#1;' + n(RTOS_SLEEP) + 'b sp_wait;'
+        'sp_late:mov r8,#0x80000000;'
+        f'sp_done:dmb sy;movs r0,#{POP_DONE};bl plut_draw_popup;'
+        f'ldr r0,[r7,#{J_STRIPS}];orr r0,r0,r8;'
+        'mrc p15,#0,r1,c0,c0,#5;and r1,r1,#3;cmp r1,#1;it eq;orreq r0,r0,#0x40000000;b sp_out;'
+        'sp_one:mov r0,r4;mov r1,r5;bl plut_kcall;movs r0,#0;'
+        'sp_out:add sp,#52;pop {r4-r11,pc};'
     )
 
 
@@ -1488,12 +1603,10 @@ def _hook_asm(get, state_offset):
         # Apply YF4 transform in place, with the kernel for the loaded table size.
         f'no_pre_ci:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#52];'
         f'ldr r0,[r7,#{ST_STRENGTH}];cmp r0,#3;it hi;movhi r0,#0;str r0,[sp,#44];'
-        f'ldr r1,[r7,#{ST_SHIFT}];mov r0,sp;cmp r11,#2;beq run_nv12;'
-        + ''.join(f'cmp r1,#{k};bne ap16_{k};bl plut_apply_nv16_s{k};b apply_done;ap16_{k}:' for k in TABLE_SHIFTS[1:])
-        + 'bl plut_apply_nv16;b apply_done;'
-        'run_nv12:'
-        + ''.join(f'cmp r1,#{k};bne ap12_{k};bl plut_apply_nv12_s{k};b apply_done;ap12_{k}:' for k in TABLE_SHIFTS[1:])
-        + 'bl plut_apply_nv12;'
+        # Kernel index (plut_kcall): table shift 0..2, +3 for NV12; an unknown shift runs the full table.
+        f'ldr r1,[r7,#{ST_SHIFT}];cmp r1,#{TABLE_SHIFTS[-1]};it hi;movhi r1,#0;'
+        'cmp r11,#2;it eq;addeq r1,#3;'
+        'mov r0,sp;mov r2,r11;mov r3,r9;bl plut_split;str r0,[sp,#60];'
         # Batch plane cache clean once after LUT transform (in 256 KiB chunks).
         f'apply_done:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#56];'
         'ldr r0,[sp,#28];cbz r0,no_post_cl;'
@@ -1510,6 +1623,8 @@ def _hook_asm(get, state_offset):
         f'str r0,[r7,#{ST_CODE}];cmp r0,#{R_OK};bne release_busy;'
         # Only r7 is needed past this point: r4-r6, r8, r10, r11 are free. r0 = mode word.
         f'ldr r0,[sp,#44];ldr r2,[r7,#{ST_SHIFT}];orr r0,r0,r2,lsl #8;orr r0,r0,r8,lsl #16;'
+        # Bits 24..31: strips the worker did (saturated; ST_PEER keeps the flags).
+        f'ldr r2,[sp,#60];str r2,[r7,#{ST_PEER}];ubfx r2,r2,#0,#16;usat r2,#8,r2;orr r0,r0,r2,lsl #24;'
         f'{c("r1", MS_CLOCK)}ldr r1,[r1];'
         # Segments from the four timestamps [sp,#32] start, #48 loaded, #52 pre, #56 kernel; r1 = now.
         'ldr r3,[sp,#32];ldr r2,[sp,#48];subs r4,r2,r3;'     # r4 load
@@ -1913,7 +2028,8 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
-               hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None):
+               hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
+               split_job=0):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -1962,6 +2078,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
             font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
             hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc,
         )
+        + _split_asm(split_job)
         + _blend_asm()
         + ''.join(_apply_nv16_asm(shift) + _apply_nv12_asm(shift) for shift in TABLE_SHIFTS)
         + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=get, portrait_offset=portrait_offset)
@@ -2010,6 +2127,7 @@ def add(plan, downstream=False):
         banks_addr, popup_state = RAM_MARK + ram['banks'], RAM_MARK + ram['popup_state']
         mipu_buf, cache_addr = RAM_MARK + ram['mipu_buf'], RAM_MARK + ram['cache']
         hdr_buf = RAM_MARK + ram['hdr_buf']          # 64-byte aligned: FS_READ uses DMA
+        split_job = RAM_MARK + ram['split_job']
     else:
         banks_addr = plan.alloc(bytes(8))
         popup_state = plan.alloc(bytes(POPUP_STATE_BYTES))
@@ -2017,6 +2135,7 @@ def add(plan, downstream=False):
         cache_addr = plan.alloc(bytes(CACHE_BYTES))
         hdr_raw = plan.alloc(bytes(YF4_HEADER_BYTES + 64))
         hdr_buf = (hdr_raw + 63) & ~63  # 64-byte aligned: FS_READ uses DMA
+        split_job = (plan.alloc(bytes(SPLIT_JOB_BYTES + 64)) + 63) & ~63
     off_str = plan.alloc(b'OFF\0')
     empty_str = plan.alloc(b'(Empty)\0')
     font_addr = plan.alloc(hud_art.build_font_bitmap(plan.image))
@@ -2041,6 +2160,7 @@ def add(plan, downstream=False):
         cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
         hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc, popup_state=popup_state,
         ram_offset=ram_offset, portrait_offset=portrait_offset,
+        split_job=split_job,
     )
     plan.alloc(core_code)
     hook_addr = core_addr + ENTRY_HOOK

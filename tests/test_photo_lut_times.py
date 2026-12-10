@@ -35,9 +35,7 @@ def _image():
         'plut_release_pool:bx lr;'
         f'plut_cache_range:push {{lr}};{c("r3", pl.CACHE_CLEAN | 1)}cmp r2,r3;beq cr_clean;'
         f'{_bump(PRE)}pop {{pc}};cr_clean:{_bump(POST)}pop {{pc}};'
-        + ''.join(f'{k}:push {{lr}};{_bump(KERNEL)}pop {{pc}};' for k in (
-            ['plut_apply_nv16', 'plut_apply_nv12']
-            + [f'plut_apply_nv{f}_s{s}' for f in (16, 12) for s in pl.TABLE_SHIFTS[1:]])))
+        f'plut_split:push {{lr}};{_bump(KERNEL)}movs r0,#3;pop {{pc}};')   # 3 strips done by the worker
     return assemble(pl._hook_asm(GET, STATE_OFFSET) + stubs, CODE, 0x1000)
 
 
@@ -87,12 +85,13 @@ class LutTimesTest(unittest.TestCase):
         total = LOAD + 2 * PRE + KERNEL + 2 * POST
         self.assertEqual(self.word(pl.ST_MS), total)
         self.assertEqual(self.word(pl.ST_BUSY), 0)
+        self.assertEqual(self.word(pl.ST_PEER), 3)
         self.assertEqual(self.word(pl.ST_HIST_POS), 10 % pl.HIST_ENTRIES)
         counts = []
         for k in range(pl.HIST_ENTRIES):
             entry = [self.word(pl.ST_HIST + k * pl.HIST_ENTRY_BYTES + 4 * i) for i in range(8)]
             counts.append(entry[0])
-            self.assertEqual(entry[1:], [64 | 8 << 16, 1 | 0 << 8 | 2 << 16, total, LOAD, 2 * PRE, KERNEL, 2 * POST])
+            self.assertEqual(entry[1:], [64 | 8 << 16, 1 | 0 << 8 | 2 << 16 | 3 << 24, total, LOAD, 2 * PRE, KERNEL, 2 * POST])
         # Entries 0 and 1 were overwritten by photos 9 and 10.
         self.assertEqual(counts, [9, 10, 3, 4, 5, 6, 7, 8])
 
