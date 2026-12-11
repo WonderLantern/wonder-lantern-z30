@@ -104,7 +104,7 @@ class Frame:
         self.cache.clear()
         self.writes.clear()
         resume = self.feature.RESUME
-        u.emu_start(self.entry, resume, timeout=120000000, count=60000000)
+        u.emu_start(self.entry, resume, timeout=120000000, count=600000000)
         # The displaced stock window must have run exactly once with the caller's state.
         assert u.reg_read(UC_ARM_REG_PC) == resume
         assert u.reg_read(UC_ARM_REG_SP) == top - 24
@@ -130,11 +130,14 @@ class Frame:
 
 
 def _glow_branches(frame, y_plane, style):
+    """With the glow, light reaches darker pixels outside the digits and white ones stay white."""
     from z30_extensions.host import date_stamp as host
     before = background_y(frame.stride, frame.height)
-    glow = {triple[0] for triple in host.PASS_COLORS[style % host.GLOW_FLAG][:-1]}
-    raised = any(new in glow and new > old for new, old in zip(y_plane, before))
-    kept = any(old > max(glow) and new == old for new, old in zip(y_plane, before))
+    plain = bytearray(before), bytearray(bytes((BACKGROUND_C,)) * (frame.stride * frame.height))
+    host.stamp_frame(*plain, frame.width, frame.height, frame.stride, frame.stride, frame.image_format,
+                     DATE, host.MODE_DATE, style & ~host.GLOW_FLAG)
+    raised = any(new > old == drawn for new, old, drawn in zip(y_plane, before, plain[0]))
+    kept = any(old >= host.Y_WHITE and new == old for new, old in zip(y_plane, before))
     return raised and kept
 
 
@@ -246,7 +249,8 @@ def check_passthrough_cases(frame):
         frame.setup(*good, DATE, host.MODE_DATE, style)
         frame.run()
         once = frame.planes()
-        frame.run()
+        # The probe finds the stamp already there and nothing is written again.
+        assert frame.run()['writes'] == 0, style
         assert frame.planes() == once, style
     cases.append(dict(second_encode_of_same_planes_is_identical=True))
     return cases

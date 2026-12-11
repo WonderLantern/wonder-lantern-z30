@@ -8,9 +8,12 @@ menu mode is on; every other caller and mode continues into the stock function
 with registers intact. The date is the shot time the EXIF writer uses, at
 capture info +0x2624 (u16 year, u8 month, day, hour, minute, second).
 
-Register plan in stamp_draw: r4 descriptor, r5 date then grid cursor, r6 mode then
-glyph count, r8 scale, r9 style table, r11 frame. The pixel contract is
-z30_extensions.host.date_stamp.stamp_frame.
+stamp_draw checks the request, lays out the box, then renders it twice through
+stamp_render: once over a single probe row (planes that already carry this stamp
+are left alone), then over every row. Each pixel sums bilinear samples of the
+core and halation maps of the glyph under it and both neighbours (r8, r10) and
+stamp_pixel blends them in. r9 holds the font table and r11 the frame throughout.
+The pixel contract is z30_extensions.host.date_stamp.stamp_frame.
 """
 import struct
 
@@ -35,13 +38,14 @@ CACHE_CLEAN = 0x10204B0C
 
 F_YB, F_CB, F_YS, F_CS, F_FMT, F_X0, F_Y0, F_TW, F_TH = 0, 4, 8, 12, 16, 20, 24, 28, 32
 F_TEXT = 36     # up to 15 glyph codes
-F_LUMA, F_CHROMA_B, F_CHROMA_R = 52, 53, 54
-F_END = 56      # end of the primitive runs
-F_OX, F_OY, F_GROW = 60, 64, 68     # this pass: run origin, and growth added to each size
-F_PASS, F_COLOR = 72, 76            # pass index, the color's row of pass triples
-F_BORDER = 80                       # glow border in grid units, 0 without the glow
+F_PAD, F_GLOW, F_RAMP = 52, 56, 60  # map pad in grid units, halation on, the color's palette row
+F_STEP, F_G0, F_GY = 64, 68, 72     # 16.16 grid units per pixel, grid of pixel 0, grid of this row
+F_V, F_COUNT, F_BASE = 76, 80, 84   # row in the upright box, glyph count, maps of the glyph sampled
 F_DW, F_DH, F_ORIENT = 88, 92, 96   # upright text box, and the capture orientation
-FRAME = 104
+F_LOCAL, F_ALPHA, F_LIGHT = 100, 104, 108   # glyph-relative grid x, palette tables
+F_CURS = 112    # glyph start in grid units, one word per glyph
+F_VEND, F_PROBE, F_SEEN, F_MISS = 176, 180, 184, 188    # rows to render; the already-stamped probe
+FRAME = 192
 
 
 def _thumb_bl(site, target):
@@ -85,52 +89,100 @@ def _cache_rows():
             f'rows_done:pop {{r4-r7,pc}};')
 
 
-def _rect():
-    """Fill r0=x, r1=y, r2=w, r3=h on both planes; matches host._fill."""
-    return (f'stamp_rect:push {{r4-r10,lr}};mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;'
-            f'ldr r8,[r11,#{F_YS}];ldr r9,[r11,#{F_YB}];mla r9,r8,r5,r9;add r9,r9,r4;'
-            f'mov r10,r7;ldrb r1,[r11,#{F_LUMA}];'
-            f'luma_row:movs r0,#0;'
-            f'luma_col:strb r1,[r9,r0];adds r0,#1;cmp r0,r6;blo luma_col;'
-            f'add r9,r9,r8;subs r10,#1;bne luma_row;'
-            # r6 becomes the chroma byte span of one row; r4 its even start.
-            f'adds r6,r6,r4;adds r6,#1;bic r6,r6,#1;bic r4,r4,#1;subs r6,r6,r4;'
-            f'ldr r8,[r11,#{F_CS}];ldr r9,[r11,#{F_CB}];ldr r10,[r11,#{F_FMT}];'
-            f'chroma_row:mov r0,r5;cmp r10,#2;bne chroma_addr;lsrs r0,r0,#1;'
-            f'chroma_addr:mla r2,r0,r8,r9;adds r2,r2,r4;movs r0,#0;'
-            f'chroma_col:ldrb r1,[r11,#{F_CHROMA_B}];strb r1,[r2,r0];adds r0,#1;'
-            f'ldrb r1,[r11,#{F_CHROMA_R}];strb r1,[r2,r0];adds r0,#1;cmp r0,r6;blo chroma_col;'
-            f'adds r5,#1;subs r7,#1;bne chroma_row;'
-            f'pop {{r4-r10,pc}};')
+def _sample(name, width, height, origin, shift):
+    """r0 = bilinear byte of the map at r0 for glyph-relative 16.16 grid r1, r2; matches host._sample."""
+    return (f'{name}:push {{r4,lr}};' + c('r3', origin << 16) + 'add r1,r1,r3;add r2,r2,r3;'
+            + (f'asr r1,r1,#{shift};asr r2,r2,#{shift};' if shift else '')
+            + f'sub r1,r1,#0x8000;sub r2,r2,#0x8000;'
+            f'asr r3,r1,#16;cmp r3,#{width - 1};bhs {name}_zero;'
+            f'asr r12,r2,#16;cmp r12,#{height - 1};bhs {name}_zero;'
+            f'movs r4,#{width};mla r0,r12,r4,r0;add r0,r0,r3;ubfx r1,r1,#8,#8;ubfx r2,r2,#8,#8;'
+            f'ldrb r3,[r0];ldrb r4,[r0,#1];subs r4,r4,r3;mul r4,r4,r1;add r3,r3,r4,asr #8;'
+            f'ldrb r12,[r0,#{width}];ldrb r4,[r0,#{width + 1}];subs r4,r4,r12;mul r4,r4,r1;add r12,r12,r4,asr #8;'
+            f'subs r12,r12,r3;mul r12,r12,r2;add r0,r3,r12,asr #8;pop {{r4,pc}};'
+            f'{name}_zero:movs r0,#0;pop {{r4,pc}};')
 
 
-def _place():
-    """Map r0=u, r1=v, r2=w, r3=h in the upright text box to stored pixels; matches host place()."""
-    return (f'stamp_place:push {{r4,lr}};ldr r12,[r11,#{F_ORIENT}];'
-            f'cmp r12,#{host.ORIENT_CW};beq place_cw;cmp r12,#{host.ORIENT_CCW};beq place_ccw;'
-            f'ldr r12,[r11,#{F_X0}];add r0,r0,r12;ldr r12,[r11,#{F_Y0}];add r1,r1,r12;pop {{r4,pc}};'
-            # Clockwise view: x = x0 + v, y = y0 + box width - u - w.
-            f'place_cw:ldr r4,[r11,#{F_DW}];subs r4,r4,r0;subs r4,r4,r2;'
-            f'ldr r12,[r11,#{F_X0}];add r0,r1,r12;ldr r12,[r11,#{F_Y0}];add r1,r4,r12;b place_swap;'
-            # Counter-clockwise view: x = x0 + box height - v - h, y = y0 + u.
-            f'place_ccw:ldr r4,[r11,#{F_DH}];subs r4,r4,r1;subs r4,r4,r3;'
-            f'ldr r12,[r11,#{F_Y0}];add r1,r0,r12;ldr r12,[r11,#{F_X0}];add r0,r4,r12;'
-            f'place_swap:mov r4,r2;mov r2,r3;mov r3,r4;pop {{r4,pc}};')
+def _pixel():
+    """Blend r2 = core, r3 = halation values into stored pixel r0 = x, r1 = y; matches host.stamp_frame."""
+    return (f'stamp_pixel:push {{r4-r8,lr}};mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;'
+            f'ldr r0,[r11,#{F_YS}];ldr r1,[r11,#{F_YB}];mla r8,r5,r0,r1;add r8,r8,r4;ldrb r0,[r8];'
+            # Halation adds light in proportion to the headroom; its share of the result is the tint.
+            f'movs r12,#0;cmp r7,#0;beq px_core;cmp r0,#{host.Y_WHITE};bhs px_core;'
+            f'ldr r1,[r11,#{F_LIGHT}];ldrb r1,[r1,r7];rsb r2,r0,#{host.Y_WHITE};mul r2,r2,r1;lsrs r2,r2,#8;'
+            f'adds r0,r0,r2;lsls r2,r2,#8;adds r1,r0,#1;udiv r12,r2,r1;usat r12,#8,r12;'
+            f'px_core:ldr r1,[r11,#{F_ALPHA}];ldrb r7,[r1,r6];'
+            f'ldr r3,[r11,#{F_RAMP}];add r6,r6,r6,lsl #1;add r6,r6,r3;'
+            f'cmp r7,#0;beq px_luma;ldrb r1,[r6];cmp r7,#255;beq px_opaque;subs r1,r1,r0;mul r1,r1,r7;add r0,r0,r1,asr #8;'
+            f'b px_luma;px_opaque:mov r0,r1;'
+            f'px_luma:strb r0,[r8];'
+            # One chroma pair per even column, and per even row of a 4:2:0 frame.
+            f'tst r4,#1;bne px_out;ldr r1,[r11,#{F_FMT}];cmp r1,#2;bne px_pair;tst r5,#1;bne px_out;lsrs r5,r5,#1;'
+            f'px_pair:ldr r0,[r11,#{F_CS}];ldr r1,[r11,#{F_CB}];mla r8,r5,r0,r1;add r8,r8,r4;'
+            f'ldrb r0,[r8];ldrb r1,[r8,#1];cmp r12,#0;beq px_chroma_core;'
+            f'ldrb r2,[r3,#768];subs r2,r2,r0;mul r2,r2,r12;add r0,r0,r2,asr #8;'
+            f'ldrb r2,[r3,#769];subs r2,r2,r1;mul r2,r2,r12;add r1,r1,r2,asr #8;'
+            f'px_chroma_core:cmp r7,#0;beq px_store;cmp r7,#255;bne px_blend;ldrb r0,[r6,#1];ldrb r1,[r6,#2];b px_store;'
+            f'px_blend:'
+            f'ldrb r2,[r6,#1];subs r2,r2,r0;mul r2,r2,r7;add r0,r0,r2,asr #8;'
+            f'ldrb r2,[r6,#2];subs r2,r2,r1;mul r2,r2,r7;add r1,r1,r2,asr #8;'
+            f'px_store:strb r0,[r8];strb r1,[r8,#1];'
+            f'px_out:pop {{r4-r8,pc}};')
 
 
-def _lighten():
-    """Glow r0=x, r1=y, r2=w, r3=h: raise darker luma, recolor its pair; matches host._lighten."""
-    return (f'stamp_lighten:push {{r4-r10,lr}};mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;'
-            f'ldr r8,[r11,#{F_YS}];ldr r9,[r11,#{F_YB}];mla r9,r8,r5,r9;add r9,r9,r4;'
-            f'ldr r10,[r11,#{F_FMT}];'
-            f'light_row:mov r0,r5;cmp r10,#2;bne light_addr;lsrs r0,r0,#1;'
-            f'light_addr:ldr r1,[r11,#{F_CS}];ldr r2,[r11,#{F_CB}];mla r2,r0,r1,r2;movs r0,#0;'
-            f'light_col:ldrb r1,[r9,r0];ldrb r3,[r11,#{F_LUMA}];cmp r1,r3;bhs light_next;'
-            f'strb r3,[r9,r0];adds r1,r0,r4;bic r1,r1,#1;add r1,r1,r2;'
-            f'ldrb r3,[r11,#{F_CHROMA_B}];strb r3,[r1];ldrb r3,[r11,#{F_CHROMA_R}];strb r3,[r1,#1];'
-            f'light_next:adds r0,#1;cmp r0,r6;blo light_col;'
-            f'add r9,r9,r8;adds r5,#1;subs r7,#1;bne light_row;'
-            f'pop {{r4-r10,pc}};')
+def _check():
+    """Probe r0 = x, r1 = y, r2 = core: count opaque pixels that already hold their exact color."""
+    return (f'stamp_check:push {{r4-r6,lr}};mov r4,r0;mov r5,r1;'
+            f'ldr r3,[r11,#{F_ALPHA}];ldrb r3,[r3,r2];cmp r3,#255;bne chk_out;'
+            f'ldr r3,[r11,#{F_RAMP}];add r2,r2,r2,lsl #1;add r6,r2,r3;'
+            f'ldr r0,[r11,#{F_YS}];ldr r1,[r11,#{F_YB}];mla r0,r5,r0,r1;ldrb r0,[r0,r4];ldrb r1,[r6];'
+            f'cmp r0,r1;bne chk_miss;'
+            f'tst r4,#1;bne chk_seen;ldr r1,[r11,#{F_FMT}];cmp r1,#2;bne chk_pair;tst r5,#1;bne chk_seen;lsrs r5,r5,#1;'
+            f'chk_pair:ldr r0,[r11,#{F_CS}];ldr r1,[r11,#{F_CB}];mla r0,r5,r0,r1;add r0,r0,r4;'
+            f'ldrb r1,[r0];ldrb r2,[r6,#1];cmp r1,r2;bne chk_miss;ldrb r1,[r0,#1];ldrb r2,[r6,#2];cmp r1,r2;bne chk_miss;'
+            f'chk_seen:ldr r0,[r11,#{F_SEEN}];adds r0,#1;str r0,[r11,#{F_SEEN}];b chk_out;'
+            f'chk_miss:movs r0,#1;str r0,[r11,#{F_MISS}];'
+            f'chk_out:pop {{r4-r6,pc}};')
+
+
+def _render():
+    """Every pixel of the upright box: sum the maps of the glyph under it and both neighbours.
+
+    r4 = u, r5 = its 16.16 grid x, r7 = glyph under it, r6 = glyph sampled,
+    r8 = core sum, r10 = halation sum.
+    """
+    return (
+        f'stamp_render:push {{r4-r10,lr}};'
+        f'row_loop:ldr r0,[r11,#{F_V}];ldr r1,[r11,#{F_VEND}];cmp r0,r1;bhs render_done;'
+        f'ldr r1,[r11,#{F_STEP}];ldr r2,[r11,#{F_G0}];mla r0,r0,r1,r2;str r0,[r11,#{F_GY}];'
+        f'movs r4,#0;mov r5,r2;movs r7,#0;'
+        f'col_loop:ldr r0,[r11,#{F_DW}];cmp r4,r0;bhs row_next;'
+        f'advance:adds r0,r7,#1;ldr r1,[r11,#{F_COUNT}];cmp r0,r1;bhs advanced;'
+        f'add r1,r11,#{F_CURS};ldr r1,[r1,r0,lsl #2];lsls r1,r1,#16;cmp r5,r1;blt advanced;mov r7,r0;b advance;'
+        f'advanced:movs r8,#0;movs r10,#0;subs r6,r7,#1;'
+        f'near_loop:adds r0,r7,#1;cmp r6,r0;bgt near_done;'
+        f'cmp r6,#0;blt near_next;ldr r0,[r11,#{F_COUNT}];cmp r6,r0;bhs near_next;'
+        f'add r0,r11,#{F_TEXT};ldrb r0,[r0,r6];movw r1,#{host.GLYPH_BYTES};mul r0,r0,r1;add r0,r0,r9;'
+        f'add r1,r11,#{F_CURS};ldr r1,[r1,r6,lsl #2];sub r1,r5,r1,lsl #16;'
+        f'str r0,[r11,#{F_BASE}];str r1,[r11,#{F_LOCAL}];ldr r2,[r11,#{F_GY}];bl sample_core;add r8,r8,r0;'
+        f'ldr r0,[r11,#{F_GLOW}];cmp r0,#0;beq near_next;'
+        f'ldr r0,[r11,#{F_BASE}];movw r1,#{host.CORE_BYTES};add r0,r0,r1;'
+        f'ldr r1,[r11,#{F_LOCAL}];ldr r2,[r11,#{F_GY}];bl sample_halo;add r10,r10,r0;'
+        f'near_next:adds r6,#1;b near_loop;'
+        f'near_done:orrs r0,r8,r10;beq px_next;'
+        # Upright (u, v) to stored (x, y), as host.stamp_frame turns a portrait stamp.
+        f'ldr r0,[r11,#{F_V}];ldr r12,[r11,#{F_ORIENT}];'
+        f'cmp r12,#{host.ORIENT_CW};beq xy_cw;cmp r12,#{host.ORIENT_CCW};beq xy_ccw;'
+        f'ldr r2,[r11,#{F_X0}];add r2,r2,r4;ldr r3,[r11,#{F_Y0}];add r3,r3,r0;b xy_set;'
+        f'xy_cw:ldr r2,[r11,#{F_X0}];add r2,r2,r0;ldr r3,[r11,#{F_DW}];subs r3,r3,r4;subs r3,#1;'
+        f'ldr r1,[r11,#{F_Y0}];add r3,r3,r1;b xy_set;'
+        f'xy_ccw:ldr r2,[r11,#{F_DH}];subs r2,r2,r0;subs r2,#1;ldr r1,[r11,#{F_X0}];add r2,r2,r1;'
+        f'ldr r3,[r11,#{F_Y0}];add r3,r3,r4;'
+        f'xy_set:mov r0,r2;mov r1,r3;usat r2,#8,r8;usat r3,#8,r10;'
+        f'ldr r12,[r11,#{F_PROBE}];cmp r12,#0;bne xy_probe;bl stamp_pixel;b px_next;xy_probe:bl stamp_check;'
+        f'px_next:adds r4,#1;ldr r0,[r11,#{F_STEP}];add r5,r5,r0;b col_loop;'
+        f'row_next:ldr r0,[r11,#{F_V}];adds r0,#1;str r0,[r11,#{F_V}];b row_loop;'
+        f'render_done:pop {{r4-r10,pc}};')
 
 
 def _draw(table):
@@ -138,14 +190,16 @@ def _draw(table):
         f'stamp_draw:push {{r4-r11,lr}};sub sp,#{FRAME + 4};mov r11,sp;'
         f'mov r4,r1;mov r6,r2;movw r1,#{DATE_OFFSET};adds r5,r0,r1;'
         + c('r9', table)
-        # r3 = saved style: range-checked, then the glow flag picks the first pass and
-        # the border, and the color index selects a table row.
+        # r3 = saved style: range-checked, then the glow flag picks the pad and the
+        # halation, and the color index selects a palette row.
         + f'cmp r3,#{host.STYLE_MAX};bhi stamp_out;'
-        f'movs r0,#{len(host.PASS_GROWTH) - 1};movs r1,#0;tst r3,#{host.GLOW_FLAG};beq style_set;'
-        f'movs r0,#0;movs r1,#{host.PASS_GROWTH[0]};'
-        f'style_set:str r0,[r11,#{F_PASS}];str r1,[r11,#{F_BORDER}];and r3,r3,#{host.GLOW_FLAG - 1};'
-        f'movs r0,#{host.COLOR_BYTES};mul r3,r3,r0;add r3,r3,r9;'
-        f'add r3,r3,#{host.TABLE_COLORS};str r3,[r11,#{F_COLOR}];'
+        f'movs r0,#{host.CORE_PAD};movs r1,#0;tst r3,#{host.GLOW_FLAG};beq style_set;'
+        f'movs r0,#{host.HALO_PAD};movs r1,#1;'
+        f'style_set:str r0,[r11,#{F_PAD}];str r1,[r11,#{F_GLOW}];and r3,r3,#{host.GLOW_FLAG - 1};'
+        f'movw r0,#{host.RAMP_BYTES};mul r3,r3,r0;add r3,r3,r9;'
+        + c('r0', host.TABLE_RAMPS) + f'add r3,r3,r0;str r3,[r11,#{F_RAMP}];'
+        + c('r0', host.TABLE_ALPHA) + f'add r0,r0,r9;str r0,[r11,#{F_ALPHA}];'
+        + c('r0', host.TABLE_LIGHT) + f'add r0,r0,r9;str r0,[r11,#{F_LIGHT}];'
         # Descriptor: only the formats the stock encoder accepts, full planes.
         f'ldrb r0,[r4];cmp r0,#1;beq format_ok;cmp r0,#2;bne stamp_out;'
         f'format_ok:str r0,[r11,#{F_FMT}];'
@@ -164,18 +218,18 @@ def _draw(table):
         f'ldrb r0,[r5,#-{DATE_OFFSET - ORIENTATION_OFFSET}];cmp r0,#{host.ORIENT_CW};it hi;movhi r0,#0;'
         f'str r0,[r11,#{F_ORIENT}];'
         f'add r7,r11,#{F_TEXT};subs r3,r6,#1;movs r0,#{host.FORMAT_BYTES};mul r3,r3,r0;add r3,r3,r9;'
-        f'add r3,r3,#{host.TABLE_FORMATS};'
+        + c('r0', host.TABLE_FORMATS) + 'add r3,r3,r0;'
         + _text()
-        + f'add r6,r11,#{F_TEXT};subs r6,r7,r6;'
-        # Geometry, signed so a stamp that cannot fit is skipped.
+        + f'add r6,r11,#{F_TEXT};subs r6,r7,r6;str r6,[r11,#{F_COUNT}];'
+        # Geometry, signed so a stamp that cannot fit is skipped. Each glyph's start is kept.
         + f'ldrh r8,[r4,#0xA];movw r0,#{host.MIN_SCALE};cmp r8,r0;it lo;movlo r8,r0;'
-        f'add r2,r11,#{F_TEXT};add r3,r9,#{host.TABLE_ADVANCES};movs r0,#0;movs r1,#0;'
-        f'width_loop:ldrb r10,[r2,r1];ldrb r10,[r3,r10];add r0,r0,r10;adds r1,#1;cmp r1,r6;blo width_loop;'
-        f'subs r0,#{host.TRAILING_GAP};mul r0,r0,r8;movw r1,#{host.SCALE_DIVISOR};udiv r0,r0,r1;'
-        # With the glow, the box keeps a border for its outermost pass on every side.
-        f'ldr r2,[r11,#{F_BORDER}];mul r2,r2,r8;udiv r2,r2,r1;add r0,r0,r2,lsl #1;str r0,[r11,#{F_DW}];'
-        f'movs r0,#{host.GLYPH_HEIGHT};mul r0,r0,r8;movw r1,#{host.SCALE_DIVISOR};udiv r0,r0,r1;'
-        f'ldr r2,[r11,#{F_BORDER}];mul r2,r2,r8;udiv r2,r2,r1;add r0,r0,r2,lsl #1;str r0,[r11,#{F_DH}];'
+        f'add r2,r11,#{F_TEXT};' + c('r3', host.TABLE_ADVANCES) + 'add r3,r3,r9;movs r0,#0;movs r1,#0;'
+        f'width_loop:add r10,r11,#{F_CURS};str r0,[r10,r1,lsl #2];'
+        f'ldrb r10,[r2,r1];ldrb r10,[r3,r10];add r0,r0,r10;adds r1,#1;cmp r1,r6;blo width_loop;'
+        # The box reaches the maps' pad on every side.
+        f'subs r0,#{host.TRAILING_GAP};ldr r2,[r11,#{F_PAD}];add r0,r0,r2,lsl #1;mul r0,r0,r8;'
+        f'movw r1,#{host.SCALE_DIVISOR};udiv r0,r0,r1;str r0,[r11,#{F_DW}];'
+        f'movs r0,#{host.GLYPH_HEIGHT};add r0,r0,r2,lsl #1;mul r0,r0,r8;udiv r0,r0,r1;str r0,[r11,#{F_DH}];'
         # The stored box turns a quarter for portrait; each stored edge keeps its margin.
         f'ldr r0,[r11,#{F_DW}];ldr r1,[r11,#{F_DH}];ldr r2,[r11,#{F_ORIENT}];cmp r2,#0;beq box_set;'
         f'mov r12,r0;mov r0,r1;mov r1,r12;'
@@ -188,44 +242,24 @@ def _draw(table):
         f'cmp r2,#{host.ORIENT_CW};beq y_set;subs r12,r3,r12;subs r12,r12,r1;'
         f'y_set:cmp r12,#0;blt stamp_out;add r2,r12,r1;cmp r2,r3;bgt stamp_out;'
         f'bic r12,r12,#1;str r12,[r11,#{F_Y0}];'
+        # Sampling step and the grid position of the first pixel's centre.
+        + c('r0', host.SCALE_DIVISOR << 16) + f'udiv r0,r0,r8;str r0,[r11,#{F_STEP}];'
+        f'ldr r1,[r11,#{F_PAD}];lsls r1,r1,#16;rsb r1,r1,r0,lsr #1;str r1,[r11,#{F_G0}];'
         # Hardware wrote these planes, so drop stale lines before the CPU dirties any.
         + c('r0', CACHE_INVALIDATE | 1) + 'bl stamp_rows;'
-        + c('r0', host.TABLE_PRIMITIVES + host.PRIMITIVE_BYTES * len(host.PRIMITIVES))
-        + f'add r0,r0,r9;str r0,[r11,#{F_END}];'
-        # Each pass: its color triple, then its growth in pixels inside the border.
-        f'pass_loop:ldr r0,[r11,#{F_PASS}];cmp r0,#{len(host.PASS_GROWTH)};bhs passes_done;'
-        f'ldr r1,[r11,#{F_COLOR}];add r2,r0,r0,lsl #1;add r1,r1,r2;'
-        f'ldrb r2,[r1];strb r2,[r11,#{F_LUMA}];ldrb r2,[r1,#1];strb r2,[r11,#{F_CHROMA_B}];'
-        f'ldrb r2,[r1,#2];strb r2,[r11,#{F_CHROMA_R}];'
-        f'add r1,r9,#{host.TABLE_GROWTH};ldrb r1,[r1,r0];mul r1,r1,r8;movw r3,#{host.SCALE_DIVISOR};udiv r1,r1,r3;'
-        f'ldr r2,[r11,#{F_BORDER}];mul r2,r2,r8;udiv r2,r2,r3;subs r2,r2,r1;'
-        f'str r2,[r11,#{F_OX}];str r2,[r11,#{F_OY}];lsls r1,r1,#1;str r1,[r11,#{F_GROW}];'
-        f'movs r5,#0;movs r4,#0;'
-        f'glyph_loop:cmp r4,r6;bhs glyphs_done;'
-        f'add r0,r11,#{F_TEXT};ldrb r7,[r0,r4];'
-        f'lsls r0,r7,#1;ldrh r10,[r9,r0];'
-        f'mov r3,r9;add r3,r3,#{host.TABLE_PRIMITIVES};'
-        # Each run is (segment bit, x, y, w, h) in grid units; its edges scale to pixels.
-        f'prim_loop:ldr r0,[r11,#{F_END}];cmp r3,r0;bhs prim_done;'
-        f'ldrb r0,[r3];lsr r0,r10,r0;tst r0,#1;beq prim_next;push {{r3}};'
-        f'ldrb r0,[r3,#1];adds r0,r0,r5;ldrb r1,[r3,#3];adds r1,r1,r0;mul r0,r0,r8;mul r1,r1,r8;'
-        f'movw r12,#{host.SCALE_DIVISOR};udiv r0,r0,r12;udiv r1,r1,r12;subs r2,r1,r0;'
-        f'ldr r1,[r11,#{F_OX}];adds r0,r0,r1;'
-        f'ldrb r1,[r3,#2];ldrb r3,[r3,#4];adds r3,r3,r1;mul r1,r1,r8;mul r3,r3,r8;'
-        f'udiv r1,r1,r12;udiv r3,r3,r12;subs r3,r3,r1;ldr r12,[r11,#{F_OY}];add r1,r1,r12;'
-        f'cmp r2,#0;beq prim_skip;cmp r3,#0;beq prim_skip;'
-        f'ldr r12,[r11,#{F_GROW}];add r2,r2,r12;add r3,r3,r12;bl stamp_place;'
-        f'ldr r12,[r11,#{F_PASS}];cmp r12,#{len(host.PASS_GROWTH) - 1};beq prim_opaque;'
-        f'bl stamp_lighten;b prim_skip;prim_opaque:bl stamp_rect;'
-        f'prim_skip:pop {{r3}};'
-        f'prim_next:adds r3,#{host.PRIMITIVE_BYTES};b prim_loop;'
-        f'prim_done:add r0,r9,#{host.TABLE_ADVANCES};ldrb r0,[r0,r7];adds r5,r5,r0;'
-        f'adds r4,#1;b glyph_loop;'
-        f'glyphs_done:ldr r0,[r11,#{F_PASS}];adds r0,#1;str r0,[r11,#{F_PASS}];b pass_loop;'
-        f'passes_done:' + c('r0', CACHE_CLEAN | 1) + 'bl stamp_rows;'
+        # Planes that already carry this stamp are left alone: probe one row first.
+        f'movs r0,#0;str r0,[r11,#{F_SEEN}];str r0,[r11,#{F_MISS}];movs r0,#1;str r0,[r11,#{F_PROBE}];'
+        f'ldr r0,[r11,#{F_PAD}];adds r0,#{host.PROBE_ROW};mul r0,r0,r8;movw r1,#{host.SCALE_DIVISOR};udiv r0,r0,r1;'
+        f'str r0,[r11,#{F_V}];adds r0,#1;str r0,[r11,#{F_VEND}];bl stamp_render;'
+        f'ldr r0,[r11,#{F_MISS}];cmp r0,#0;bne draw_all;ldr r0,[r11,#{F_SEEN}];cmp r0,#0;bne draw_done;'
+        f'draw_all:movs r0,#0;str r0,[r11,#{F_PROBE}];str r0,[r11,#{F_V}];ldr r0,[r11,#{F_DH}];str r0,[r11,#{F_VEND}];'
+        f'bl stamp_render;draw_done:'
+        + c('r0', CACHE_CLEAN | 1) + 'bl stamp_rows;'
         f'stamp_out:add sp,#{FRAME + 4};pop {{r4-r11,pc}};'
         f'stamp_two:movs r1,#10;udiv r2,r0,r1;mls r0,r2,r1,r0;strb r2,[r7],#1;strb r0,[r7],#1;bx lr;'
-        + _cache_rows() + _rect() + _lighten() + _place())
+        + _cache_rows() + _render() + _pixel() + _check()
+        + _sample('sample_core', host.CORE_W, host.CORE_H, host.CORE_PAD, 0)
+        + _sample('sample_halo', host.HALO_W, host.HALO_H, host.HALO_PAD, 1))
 
 
 def _gate(get, state_offset, grain=None, lut=None, pre_hooks=()):
@@ -305,7 +339,7 @@ def add(plan):
         film_grain_first=bool(grain_hook), photo_lut_first=bool(plut_hook),
         date_source=f'capture info +{DATE_OFFSET:#x}, validated before drawing',
         colors_rgb=[list(rgb) for rgb in host.COLORS_RGB], colors_ycbcr=[list(color) for color in host.COLORS],
-        pixel_contract='Opaque Y/C writes; Cb-first interleaving pending on-device check',
+        pixel_contract='Blended Y/C writes from baked glyph maps; Cb-first interleaving pending on-device check',
         native_parity='tools/verify_date_stamp.py', camera_verified=False,
         limitations=['JPEG only: NEF raw data is never altered.',
                      'Stamped into pixels and cannot be removed from the JPEG afterwards.',

@@ -28,13 +28,16 @@ class DateStampTests(unittest.TestCase):
         self.assertEqual((stamp.MODE_OFF, stamp.MODE_DATE, stamp.MODE_DATE_TIME), (0, 1, 2))
 
     def test_every_color_draws_its_own_values_and_bad_colors_are_skipped(self):
-        for index, (luma, cb, cr) in enumerate(stamp.COLORS):
+        for index, ramp in enumerate(stamp.CORE_RAMPS):
             with self.subTest(color=index):
                 y_plane, c_plane = planes(800, 600)
                 self.assertTrue(stamp.stamp_frame(y_plane, c_plane, 800, 600, 800, 800, 1, DATE,
                                                   stamp.MODE_DATE, index))
-                self.assertIn(luma, y_plane)
-                self.assertIn(bytes((cb, cr)), c_plane)
+                # Where the core is opaque, pixels take the color's palette entry exactly.
+                opaque = [ramp[i] for i in range(256) if stamp.CORE_ALPHA[i] == 255]
+                self.assertTrue({luma for luma, _, _ in opaque} & set(y_plane))
+                pairs = {bytes(c_plane[i:i + 2]) for i in range(0, len(c_plane), 2)}
+                self.assertTrue({bytes((cb, cr)) for _, cb, cr in opaque} & pairs)
         self.assertEqual(len(set(stamp.COLORS)), len(stamp.COLORS))
         y_plane, c_plane = planes(800, 600)
         self.assertFalse(stamp.stamp_frame(y_plane, c_plane, 800, 600, 800, 800, 1, DATE,
@@ -44,14 +47,18 @@ class DateStampTests(unittest.TestCase):
     def test_glow_is_off_unless_its_flag_is_set(self):
         text = stamp.stamp_text(DATE, stamp.MODE_DATE)
         plain, glowing = stamp.layout(5568, 3712, text), stamp.layout(5568, 3712, text, glow=True)
-        border = stamp.PASS_GROWTH[0] * 5568 // stamp.SCALE_DIVISOR
-        self.assertEqual(glowing[3:], (plain[3] + 2 * border, plain[4] + 2 * border))
+        extra = 2 * (stamp.HALO_PAD - stamp.CORE_PAD) * 5568 // stamp.SCALE_DIVISOR
+        self.assertAlmostEqual(glowing[3] - plain[3], extra, delta=2)
+        self.assertAlmostEqual(glowing[4] - plain[4], extra, delta=2)
+        lit = {}
         for style in range(stamp.STYLE_MAX + 1):
-            with self.subTest(style=style):
-                y_plane, c_plane = (bytearray(b'\x10' * (800 * 600)), bytearray(b'\x80' * (800 * 600)))
-                stamp.stamp_frame(y_plane, c_plane, 800, 600, 800, 800, 1, DATE, stamp.MODE_DATE, style)
-                passes = stamp.PASS_COLORS[style % stamp.GLOW_FLAG]
-                self.assertEqual(set(y_plane) - {0x10, passes[-1][0]} != set(), bool(style & stamp.GLOW_FLAG))
+            y_plane, c_plane = (bytearray(b'\x10' * (800 * 600)), bytearray(b'\x80' * (800 * 600)))
+            stamp.stamp_frame(y_plane, c_plane, 800, 600, 800, 800, 1, DATE, stamp.MODE_DATE, style)
+            lit[style] = {i for i, v in enumerate(y_plane) if v != 0x10}
+        for color in range(stamp.GLOW_FLAG):
+            with self.subTest(color=color):
+                # The halation lights shadow pixels well beyond the digits.
+                self.assertGreater(len(lit[color | stamp.GLOW_FLAG]), 2 * len(lit[color]))
 
     def test_stamp_sits_in_the_lower_right_of_every_stock_size(self):
         for width, height in ((5568, 3712), (4176, 2784), (2784, 1856), (4952, 3712),
@@ -80,9 +87,6 @@ class DateStampTests(unittest.TestCase):
         self.assertLess(max(x for x, _ in touched), x0 + total_width)
         self.assertGreaterEqual(min(y for _, y in touched), y0)
         self.assertLess(max(y for _, y in touched), y0 + total_height)
-        glow = {triple[0] for triple in stamp.PASS_COLORS[0]}
-        self.assertLessEqual({y_plane[y * stride + x] for x, y in touched}, glow)
-        self.assertIn(stamp.COLORS[0][0], {y_plane[y * stride + x] for x, y in touched})
 
     def test_portrait_stamps_turn_into_the_corner_the_viewer_sees_lower_right(self):
         width, height = 5568, 3712
@@ -126,14 +130,35 @@ class DateStampTests(unittest.TestCase):
         stamp.stamp_frame(*unknown, 800, 600, 800, 800, 1, DATE, stamp.MODE_DATE, 0, 3)
         self.assertEqual(once, unknown)
 
-    def test_glyph_runs_fit_the_grid_and_their_advance(self):
-        for bit, x, y, w, h in stamp.PRIMITIVES:
-            self.assertTrue(w and h)
-            self.assertLessEqual(y + h, stamp.GLYPH_HEIGHT)
-            if bit < 7:
-                self.assertLessEqual(x + w, stamp.ADVANCES[0] - stamp.TRAILING_GAP)
-        # Every segment and both colon dots exist, so each digit draws all its parts.
-        self.assertEqual({p[0] for p in stamp.PRIMITIVES}, set(range(10)))
+    def test_glyph_maps_fade_out_before_their_edges(self):
+        table = stamp.font_table()
+        for glyph in range(len(stamp.GLYPH_MASKS)):
+            base = glyph * stamp.GLYPH_BYTES
+            core = table[base:base + stamp.CORE_BYTES]
+            halo = table[base + stamp.CORE_BYTES:base + stamp.CORE_BYTES + stamp.HALO_BYTES]
+            for name, data, width, height in (('core', core, stamp.CORE_W, stamp.CORE_H),
+                                              ('halo', halo, stamp.HALO_W, stamp.HALO_H)):
+                with self.subTest(glyph=glyph, map=name):
+                    rows = [data[r * width:(r + 1) * width] for r in range(height)]
+                    # Bilinear sampling reads outside the map as zero, so its border must be zero.
+                    self.assertFalse(any(rows[0]) or any(rows[-1]))
+                    self.assertFalse(any(row[0] or row[-1] for row in rows))
+                    self.assertEqual(any(data), glyph != stamp.SPACE)
+        # Every digit has segment b or f, so the already-stamped probe row crosses each one.
+        for digit in range(10):
+            self.assertTrue(stamp.SEGMENTS[digit] & 0b100010)
+
+    def test_glyph_ink_stays_inside_its_advance(self):
+        table = stamp.font_table()
+        for glyph in range(len(stamp.GLYPH_MASKS)):
+            core = table[glyph * stamp.GLYPH_BYTES:glyph * stamp.GLYPH_BYTES + stamp.CORE_BYTES]
+            opaque = [i % stamp.CORE_W - stamp.CORE_PAD for i, v in enumerate(core)
+                      if stamp.CORE_ALPHA[v] == 255]
+            with self.subTest(glyph=glyph):
+                if glyph != stamp.SPACE:
+                    self.assertTrue(opaque)
+                    self.assertGreaterEqual(min(opaque), 0)
+                    self.assertLess(max(opaque), stamp.ADVANCES[glyph])
 
     def test_drawing_is_idempotent(self):
         for image_format in (1, 2):
@@ -146,17 +171,21 @@ class DateStampTests(unittest.TestCase):
                     stamp.stamp_frame(*twice, 800, 600, 800, 800, image_format, DATE, stamp.MODE_DATE, style)
                     self.assertEqual(once, twice)
 
-    def test_glow_only_lightens_dark_pixels(self):
+    def test_glow_lights_shadows_and_leaves_white_alone(self):
         width, height = 1280, 720
-        dark, bright = ((bytearray(bytes((luma,)) * (width * height)), bytearray(b'\x80' * (width * height)))
-                        for luma in (0x10, 0xF0))
-        for y_plane, c_plane in (dark, bright):
-            stamp.stamp_frame(y_plane, c_plane, width, height, width, width, 1, DATE, stamp.MODE_DATE,
-                              stamp.GLOW_FLAG)
-        glow = {triple[0] for triple in stamp.PASS_COLORS[0][:-1]}
-        self.assertTrue(glow & set(dark[0]))
-        # A bright frame only receives the digits themselves.
-        self.assertEqual(set(bright[0]), {0xF0, stamp.COLORS[0][0]})
+        results = {}
+        for luma in (0x10, 0xF0):
+            for style in (0, stamp.GLOW_FLAG):
+                y_plane, c_plane = bytearray(bytes((luma,)) * (width * height)), bytearray(b'\x80' * (width * height))
+                stamp.stamp_frame(y_plane, c_plane, width, height, width, width, 1, DATE, stamp.MODE_DATE, style)
+                results[luma, style] = (y_plane, c_plane)
+        self.assertNotEqual(results[0x10, 0], results[0x10, stamp.GLOW_FLAG])
+        self.assertGreater(max(results[0x10, stamp.GLOW_FLAG][0]), 0x10)
+        # Above the white level there is no headroom, so only the digits change a bright frame.
+        # (The glow box is wider, so the digits sit at another subpixel phase: compare counts.)
+        changed = {key: sum(v != key[0] for v in planes[0]) for key, planes in results.items()}
+        self.assertLess(changed[0xF0, stamp.GLOW_FLAG], changed[0xF0, 0] * 1.1)
+        self.assertGreater(changed[0x10, stamp.GLOW_FLAG], changed[0x10, 0] * 2)
 
     def test_invalid_input_leaves_the_frame_untouched(self):
         cases = (dict(mode=stamp.MODE_OFF), dict(image_format=3), dict(date=(1999, 1, 1, 0, 0, 0)),
@@ -175,17 +204,19 @@ class DateStampTests(unittest.TestCase):
 
     def test_font_table_offsets_match_its_layout(self):
         table = stamp.font_table()
+        self.assertEqual(stamp.GLYPH_BYTES % 4, 0)
         self.assertEqual(stamp.TABLE_ADVANCES % 4, 0)
         self.assertEqual(table[stamp.TABLE_ADVANCES:stamp.TABLE_ADVANCES + len(stamp.ADVANCES)],
                          bytes(stamp.ADVANCES))
-        self.assertEqual(table[stamp.TABLE_PRIMITIVES:stamp.TABLE_PRIMITIVES + stamp.PRIMITIVE_BYTES],
-                         bytes(stamp.PRIMITIVES[0]))
         self.assertEqual(table[stamp.TABLE_FORMATS:stamp.TABLE_FORMATS + 6],
                          bytes(stamp.FORMATS[stamp.MODE_DATE] + (stamp.TOKEN_END,)))
-        core = stamp.TABLE_COLORS + stamp.COLOR_BYTES - 3
-        self.assertEqual(table[core:core + 3], bytes(stamp.COLORS[0]))
-        self.assertEqual(table[stamp.TABLE_GROWTH:], bytes(stamp.PASS_GROWTH))
-        self.assertEqual(stamp.TABLE_GROWTH, stamp.TABLE_COLORS + stamp.COLOR_BYTES * len(stamp.COLORS))
+        self.assertEqual(table[stamp.TABLE_ALPHA:stamp.TABLE_ALPHA + 256], stamp.CORE_ALPHA)
+        self.assertEqual(table[stamp.TABLE_LIGHT:stamp.TABLE_LIGHT + 256], stamp.HALO_LIGHT)
+        for color, ramp in enumerate(stamp.CORE_RAMPS):
+            row = stamp.TABLE_RAMPS + color * stamp.RAMP_BYTES
+            self.assertEqual(table[row + 3 * 255:row + 3 * 256], bytes(ramp[255]))
+            self.assertEqual(table[row + 768:row + 770], bytes(stamp.HALO_COLORS[color]))
+        self.assertEqual(len(table), stamp.TABLE_RAMPS + stamp.RAMP_BYTES * len(stamp.CORE_RAMPS))
         self.assertTrue(all(len(tokens) < stamp.FORMAT_BYTES for tokens in stamp.FORMATS.values()))
 
 

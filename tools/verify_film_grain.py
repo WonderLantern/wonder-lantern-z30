@@ -455,7 +455,7 @@ def check_passthrough(frame):
 
 
 def check_with_stamp(frame):
-    """Both features: grain first, then the date drawn opaque on top."""
+    """Both features: grain first, then the date blended on top."""
     from z30_extensions.host import date_stamp as stamp_host, film_grain as host
     if not frame.stamp:
         return []
