@@ -25,12 +25,41 @@ MIPU_BLOCK_BYTES = 144
 MIPU_MAGIC = 0x3130504D  # 'MP01'
 MIPU_FLAG_VALID = 1
 MIPU_FLAG_BW = 2
+MIPU_FLAG_DIRECT_ISP = 4
+MIPU_FLAG_RGB65 = 8
 HSL_BLOCK_OFFSET = MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES  # 0xF0 (240)
 HSL_SECTORS = 32
 HSL_BLOCK_BYTES = 8 + HSL_SECTORS * 8                    # 264 bytes (0xF0..0x1F7)
 HSL_MAGIC = 0x31305348                                   # 'HS01'
 HSL_FLAG_VALID = 1
 MIPU_TOTAL_BYTES = MIPU_BLOCK_BYTES + HSL_BLOCK_BYTES    # 408 bytes
+RGB65_MAGIC = 0x31304752                                 # 'RG01'
+RGB65_FLAG_VALID = 1
+RGB65_POINTS = 65
+RGB65_BLOCK_BYTES = 8 + 3 * RGB65_POINTS * 2 + 2         # 400 bytes (8B hdr + 390B curves + 2B pad)
+RGB65_FILE_BYTES = YF4_HEADER_BYTES + 512                # 1024 bytes (1 KiB Direct-ISP RGB65 .YF4)
+MIPU_EXT_TOTAL_BYTES = MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES  # 808 bytes (MP01 + HS01 + RG01 in RAM)
+
+# Verified Z30 C 1.20 Standard Picture Control downstream ROM tables (E:\Z_30_0120.bin):
+# B16_0 (0x116C8164, 257-pt / 32767 -> 33-pt) late luma S-curve & A6_0/B17_0 (0x116C869C / 4096 * 1.30).
+# Calibrated jointly against real Z30 param+0x64 captures (Scene 1 & Scene 2, 2026-12-11).
+Z30_STD_B16_33 = (
+    0.00000, 0.00467, 0.01996, 0.04266, 0.07581, 0.11728, 0.16645, 0.22379, 0.28755,
+    0.35426, 0.42073, 0.48531, 0.54707, 0.60497, 0.65804, 0.70595, 0.74850, 0.78619,
+    0.81954, 0.84927, 0.87640, 0.90002, 0.92056, 0.93854, 0.95444, 0.96844, 0.98038,
+    0.99069, 0.99939, 1.00000, 1.00000, 1.00000, 1.00000,
+)
+Z30_STD_A6_33 = (
+    0.2324, 0.7083, 1.1648, 1.5818, 1.9401, 2.2282, 2.4469, 2.5971, 2.6803,
+    2.7003, 2.6732, 2.6164, 2.5490, 2.4855, 2.4253, 2.3640, 2.2989, 2.2334,
+    2.1736, 2.1206, 2.0733, 2.0303, 1.9901, 1.9514, 1.9140, 1.8773, 1.8406,
+    1.8040, 1.7676, 1.7316, 1.6961, 1.6605, 1.6254,
+)
+Z30_STD_B16_17 = Z30_STD_B16_33[::2]
+Z30_STD_A6_17 = Z30_STD_A6_33[::2]
+Z30_STD_Y_SCALE_IN = 1.04
+Z30_STD_Y_SCALE_OUT = 1.00
+Z30_STD_Y_SCALE = Z30_STD_Y_SCALE_OUT
 
 # Verified on-device via CAL_HSL_SEC / CAL_HSL_EF (2026-12-07):
 # EXPEED 6 indexes the 32 HSL sectors by (Cr >= 0)<<4 | (Cb >= 0)<<3 | sub(atan2(|Cr|, |Cb|)).
@@ -41,7 +70,7 @@ HSL_HUE_TO_HW = (
      0,  1,  2,  3,  4,  5,  6,  7,   # Q2: 180..270 deg (Cb <  0, Cr <  0)
     15, 14, 13, 12, 11, 10,  9,  8,   # Q3: 270..360 deg (Cb >= 0, Cr <  0)
 )
-HSL_EF_GAIN = 1.25       # Measured dY = 1.25 * (E*Cb + F*Cr) / 256 on Z30 hardware
+HSL_EF_GAIN = 1.35       # Calibrated dY = 1.35 * (E*Cb + F*Cr) / 256 on Z30 hardware
 # Verified on-device via CAL_TONE + CAL_JOINT_V2 (2026-12-07):
 # EXPEED 6 TONE_LUT sits before stock Y2C_GAIN (ROM A6 ~1.8x midtone chroma boost),
 # amplifying per-channel TONE_LUT chroma splits while leaving CMAT and pure luma 1.0x.
@@ -432,6 +461,28 @@ def pack_hs01_block(hs01):
     return buf
 
 
+def pack_rg01_block(rg01):
+    """Pack a compiled 3x65-point 12-bit RGB curve dict into the 400-byte 'RG01' block."""
+    if not rg01 or not (rg01.get('flags', 0) & RGB65_FLAG_VALID):
+        return b'\0' * RGB65_BLOCK_BYTES
+    curves = []
+    for key in ('rgb_r', 'rgb_g', 'rgb_b'):
+        seq = rg01[key]
+        if len(seq) != RGB65_POINTS:
+            raise ValueError(f'{key} expected {RGB65_POINTS} entries, got {len(seq)}')
+        prev = 0
+        out = []
+        for v in seq:
+            q = max(prev, min(4095, int(v)))
+            out.append(q)
+            prev = q
+        curves.append(out)
+    buf = struct.pack('<2I65H65H65HH', RGB65_MAGIC, int(rg01['flags']),
+                      *curves[0], *curves[1], *curves[2], 0)
+    assert len(buf) == RGB65_BLOCK_BYTES
+    return buf
+
+
 def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
     """Convert a .cube document string to a 64 MiB + 512 B .YF4 file ready for A:\\Z30\\LUT\\."""
     size, rows = parse_cube_text(cube_text)
@@ -454,6 +505,68 @@ def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
     out_path.write_bytes(bytes(header) + payload)
     return dict(source=str(source), output=str(out_path), source_size=size,
                 bytes=YF4_FILE_BYTES, payload_sha256=digest.hex(), mipu=mipu, hs01=hs01)
+
+
+def build_direct_isp_yf4_from_grid65(grid65, out_path, title=None, source='<direct-isp>'):
+    """Compile a 65^3 LUT into a 512-byte Direct-ISP .YF4 (MIPU hardware only, 0 payload)."""
+    mipu, hs01 = compile_grid65_to_preview(grid65)
+    mipu = dict(mipu, flags=int(mipu['flags']) | MIPU_FLAG_DIRECT_ISP)
+    mipu_blob = pack_mipu_block(mipu)
+    hs01_blob = pack_hs01_block(hs01)
+    digest = hashlib.sha256(mipu_blob + hs01_blob).digest()
+    label = (title or Path(source).stem).encode('ascii', 'replace')[:32].ljust(32, b'\0')
+    header = bytearray(YF4_HEADER_BYTES)
+    struct.pack_into('<4I', header, 0, YF4_MAGIC, 1, YF4_HEADER_BYTES, 0)
+    header[16:48] = digest
+    header[48:80] = label
+    header[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES] = mipu_blob
+    header[HSL_BLOCK_OFFSET:HSL_BLOCK_OFFSET + HSL_BLOCK_BYTES] = hs01_blob
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(header))
+    return dict(source=str(source), output=str(out_path), bytes=YF4_HEADER_BYTES,
+                header_sha256=digest.hex(), mipu=mipu, hs01=hs01)
+
+
+def build_direct_isp_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
+    """Convert a .cube document string to a 512-byte Direct-ISP .YF4 file."""
+    size, rows = parse_cube_text(cube_text)
+    grid65 = resample_to_65_u16(size, rows)
+    info = build_direct_isp_yf4_from_grid65(grid65, out_path, title=title, source=source)
+    info['source_size'] = size
+    return info
+
+
+def build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=None, source='<rgb65-isp>'):
+    """Compile a 65^3 LUT into a 1024-byte Direct-ISP RGB65 .YF4 (param+0x64 65/129-pt + HS01 + Y2C)."""
+    mipu, hs01, rg01 = compile_grid65_to_rgb65_isp(grid65)
+    mipu = dict(mipu, flags=int(mipu['flags']) | MIPU_FLAG_DIRECT_ISP | MIPU_FLAG_RGB65)
+    mipu_blob = pack_mipu_block(mipu)
+    hs01_blob = pack_hs01_block(hs01)
+    rg01_blob = pack_rg01_block(rg01)
+    digest = hashlib.sha256(mipu_blob + hs01_blob + rg01_blob).digest()
+    label = (title or Path(source).stem).encode('ascii', 'replace')[:32].ljust(32, b'\0')
+    header = bytearray(RGB65_FILE_BYTES)
+    struct.pack_into('<4I', header, 0, YF4_MAGIC, 1, YF4_HEADER_BYTES, 0)
+    header[16:48] = digest
+    header[48:80] = label
+    header[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES] = mipu_blob
+    header[HSL_BLOCK_OFFSET:HSL_BLOCK_OFFSET + HSL_BLOCK_BYTES] = hs01_blob
+    header[YF4_HEADER_BYTES:YF4_HEADER_BYTES + RGB65_BLOCK_BYTES] = rg01_blob
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(header))
+    return dict(source=str(source), output=str(out_path), bytes=RGB65_FILE_BYTES,
+                header_sha256=digest.hex(), mipu=mipu, hs01=hs01, rg01=rg01)
+
+
+def build_rgb65_isp_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
+    """Convert a .cube document string to a 1024-byte Direct-ISP RGB65 .YF4 file."""
+    size, rows = parse_cube_text(cube_text)
+    grid65 = resample_to_65_u16(size, rows)
+    info = build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=title, source=source)
+    info['source_size'] = size
+    return info
 
 
 def build_yf4_file(cube_path, out_path, title=None):
@@ -879,3 +992,317 @@ def compile_grid65_to_preview(grid65_u16):
     if cost_joint < best_mp_cost * 0.98:
         return mp2, dict(flags=HSL_FLAG_VALID, sectors=sectors2)
     return best_mp_only, dict(flags=0, sectors=identity)
+
+
+def _b16_stage12_ycc(rgb_pre_lin, curve65, cmat_6, y_scale=Z30_STD_Y_SCALE):
+    """EXPEED 6 early RGB stage (CMAT -> param+0x64 RGB65) + downstream B16_0 luma & A6_0 chroma."""
+    import numpy as np
+    b16_x = np.linspace(0.0, 1.0, len(Z30_STD_B16_33))
+    b16_y = np.asarray(Z30_STD_B16_33, dtype=np.float64)
+    a6_g = np.asarray(Z30_STD_A6_33, dtype=np.float64)
+    u65 = np.linspace(0.0, 1.0, RGB65_POINTS)
+
+    a01, a02, a10, a12, a20, a21 = cmat_6
+    M = np.array([
+        [1.0 - a01 - a02, a01, a02],
+        [a10, 1.0 - a10 - a12, a12],
+        [a20, a21, 1.0 - a20 - a21],
+    ], dtype=np.float64)
+    cm = np.clip(np.einsum('ij,...j->...i', M, rgb_pre_lin), 0.0, 1.0)
+    x = np.power(cm, 1.0 / 2.2)
+    out = np.stack([np.interp(x[..., ch], u65, curve65[ch]) for ch in range(3)], axis=-1)
+    y_raw = 0.299 * out[..., 0] + 0.587 * out[..., 1] + 0.114 * out[..., 2]
+    cb_raw = -0.168736 * out[..., 0] - 0.331264 * out[..., 1] + 0.5 * out[..., 2]
+    cr_raw = 0.5 * out[..., 0] - 0.418688 * out[..., 1] - 0.081312 * out[..., 2]
+    y_post = np.interp(np.clip(y_raw / y_scale, 0.0, 1.0), b16_x, b16_y)
+    g_post = np.interp(np.clip(y_raw, 0.0, 1.0), b16_x, a6_g)
+    return y_post, cb_raw * g_post, cr_raw * g_post
+
+
+def _b16_forward_rgb65_hsl(rgb_pre_lin, curve65, cmat_6, y2c_5, sectors_q8=None, y_scale=Z30_STD_Y_SCALE):
+    """Forward simulation of EXPEED 6 RGB65 Direct-ISP: CMAT -> RGB65 -> B16/A6 -> HS01 -> Y2C(Y_post)."""
+    import numpy as np
+    y, cb, cr = _b16_stage12_ycc(rgb_pre_lin, curve65, cmat_6, y_scale=y_scale)
+    if sectors_q8 is not None:
+        sec = np.asarray(sectors_q8, dtype=np.float64) / 256.0
+        hw_map = np.asarray(HSL_HUE_TO_HW, dtype=np.int32)
+        ang = np.arctan2(cr, cb) % (2.0 * np.pi)
+        hf = ang * (HSL_SECTORS / (2.0 * np.pi))
+        h0 = np.floor(hf).astype(np.int32) % HSL_SECTORS
+        h1 = (h0 + 1) % HSL_SECTORS
+        fr = hf - np.floor(hf)
+        k0, k1 = hw_map[h0], hw_map[h1]
+        a = sec[k0, 0] * (1.0 - fr) + sec[k1, 0] * fr
+        b = sec[k0, 1] * (1.0 - fr) + sec[k1, 1] * fr
+        e = sec[k0, 2] * (1.0 - fr) + sec[k1, 2] * fr
+        f = sec[k0, 3] * (1.0 - fr) + sec[k1, 3] * fr
+        y = y + HSL_EF_GAIN * (e * cb + f * cr)
+        cb, cr = a * cb + b * cr, -b * cb + a * cr
+    ax = np.array([0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0])
+    ay = np.array([y2c_5[0], y2c_5[0], y2c_5[1], y2c_5[2], y2c_5[3], y2c_5[4], y2c_5[4]])
+    scale = np.interp(np.clip(y, 0.0, 1.0), ax, ay)
+    cb = cb * scale
+    cr = cr * scale
+    return np.clip(np.stack((y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb), axis=-1), 0.0, 1.0)
+
+
+def compile_grid65_to_rgb65_isp(grid65_u16, y_scale=Z30_STD_Y_SCALE_OUT, y_scale_in=Z30_STD_Y_SCALE_IN):
+    """Compile a 65^3 LUT into EXPEED 6 Direct-ISP RGB65 tables (MP01 + HS01 + 3x65 RG01).
+
+    Forward-samples the exact Z30 B16_0 + A6_0 downstream pipeline (zero clipping bias) and
+    jointly optimizes CMAT, 33-knot->65-point 12-bit RGB curves (preserving fine shadow-knee
+    detail while keeping deep black toes neutral), Y_post-indexed 5-anchor Y2C_GAIN, and
+    32-sector HS01 using CIEDE2000 perceptual weighting over 4 LM <-> HS01 rounds.
+    """
+    import numpy as np
+    identity_hs = dict(flags=0, sectors=[(256, 0, 0, 0)] * HSL_SECTORS)
+    cube65_f = grid65_u16.astype(np.float64) / 65535.0
+    b16_x = np.linspace(0.0, 1.0, len(Z30_STD_B16_33))
+    b16_y = np.asarray(Z30_STD_B16_33, dtype=np.float64)
+    a6_g = np.asarray(Z30_STD_A6_33, dtype=np.float64)
+    idx_max = int(np.argmax(b16_y >= 1.0)) + 1
+    u65 = np.linspace(0.0, 1.0, RGB65_POINTS)
+    u33 = np.linspace(0.0, 1.0, 33)
+
+    # Pure monochrome check
+    cl17 = cube65_f[::4, ::4, ::4]
+    max_chroma = float(np.max(np.abs(cl17[..., 0] - cl17[..., 1]) + np.abs(cl17[..., 1] - cl17[..., 2])))
+    is_bw = max_chroma < 0.04
+
+    # Compute exact 65-point neutral pre-B16 curve (captures steep shadow knees at 4x resolution!)
+    s65 = np.interp(np.clip(u65 / y_scale_in, 0.0, 1.0), b16_x, b16_y)
+    tgt_diag65 = trilinear_cube_numpy(cube65_f, np.stack((s65, s65, s65), axis=-1))
+    yt65 = 0.299 * tgt_diag65[:, 0] + 0.587 * tgt_diag65[:, 1] + 0.114 * tgt_diag65[:, 2]
+    y_pre65 = np.interp(np.clip(yt65, 0.0, 1.0), b16_y[:idx_max], b16_x[:idx_max]) * y_scale
+    for k in range(RGB65_POINTS):
+        if u65[k] > 0.875 * y_scale_in:
+            y_pre65[k] = max(y_pre65[k], u65[k] * (y_scale / y_scale_in))
+    if is_bw:
+        c65_bw = np.maximum.accumulate(np.clip(y_pre65, 0.0, 1.0))
+        q65 = [max(0, min(4095, int(round(float(v) * 4095.0)))) for v in c65_bw]
+        q17 = [max(0, min(4096, int(round(float(v) * 4096.0)))) for v in c65_bw[::4]]
+        mp_bw = dict(
+            flags=MIPU_FLAG_VALID | MIPU_FLAG_BW | MIPU_FLAG_DIRECT_ISP | MIPU_FLAG_RGB65,
+            cmat=[1024, 0, 0, 0, 1024, 0, 0, 0, 1024],
+            tone_r=q17, tone_g=q17, tone_b=q17,
+            y2c=[0, 0, 0, 0, 0],
+        )
+        rg_bw = dict(flags=RGB65_FLAG_VALID, rgb_r=q65, rgb_g=q65, rgb_b=q65)
+        return mp_bw, identity_hs, rg_bw
+
+    g65 = np.maximum(0.8, np.interp(np.clip(y_pre65, 0.0, 1.0), b16_x, a6_g))
+    # Damp chroma split only in deepest black toe (u < 0.08) so downstream A6 never causes green blacks.
+    shadow_damp = np.clip((u65 - 0.03) / 0.10, 0.0, 1.0)
+    cb65 = shadow_damp * (-0.168736 * tgt_diag65[:, 0] - 0.331264 * tgt_diag65[:, 1] + 0.5 * tgt_diag65[:, 2]) / g65
+    cr65 = shadow_damp * (0.5 * tgt_diag65[:, 0] - 0.418688 * tgt_diag65[:, 1] - 0.081312 * tgt_diag65[:, 2]) / g65
+    init_c65 = np.clip(np.stack([
+        y_pre65 + 1.402 * cr65,
+        y_pre65 - 0.344136 * cb65 - 0.714136 * cr65,
+        y_pre65 + 1.772 * cb65,
+    ], axis=0), 0.0, 1.0)
+    for ch in range(3):
+        init_c65[ch] = np.maximum.accumulate(init_c65[ch])
+    init_c33 = init_c65[:, ::2]
+    # Luma-only odd-sample residual above 33-knot base (preserves exact 65-pt black toe knee)
+    y_pre65_mono = np.maximum.accumulate(np.clip(y_pre65, 0.0, 1.0))
+    fine_luma65 = y_pre65_mono - np.interp(u65, u33, y_pre65_mono[::2])
+    fine_res65 = np.tile(fine_luma65, (3, 1))
+
+    # Forward-sample rgb_pre in [0, 0.95]^3 with denser shadow coverage
+    u_samp = np.array([0.0, 0.04, 0.08, 0.125, 0.17, 0.22, 0.27, 0.33, 0.39, 0.46, 0.53, 0.60, 0.68, 0.75, 0.82, 0.88, 0.95])
+    B, G, R = np.meshgrid(u_samp, u_samp, u_samp, indexing='ij')
+    rgb_pre = np.stack((R, G, B), axis=-1).reshape(-1, 3)
+    rgb_pre_lin = np.power(rgb_pre, 2.2)
+    id_c65 = np.tile(u65, (3, 1))
+    rgb_stock = _b16_forward_rgb65_hsl(rgb_pre_lin, id_c65, [0.0] * 6, [1.0] * 5, None, y_scale=y_scale_in)
+
+    chroma_pre = np.max(rgb_pre, axis=1) - np.min(rgb_pre, axis=1)
+    valid = (chroma_pre < 0.01) | ((rgb_stock.min(axis=1) > 0.002) & (rgb_stock.max(axis=1) < 0.998))
+    rgb_pre_lin, rgb_stock = rgb_pre_lin[valid], rgb_stock[valid]
+
+    tgt = trilinear_cube_numpy(cube65_f, rgb_stock)
+    tgt_lab = _srgb_to_lab(tgt)
+    w = photo_weight(rgb_stock)
+    sw = np.sqrt(w / np.mean(w))
+
+    def _de2000_weights(lab_ref):
+        Lr = lab_ref[:, 0]
+        Cr = np.sqrt(lab_ref[:, 1] ** 2 + lab_ref[:, 2] ** 2)
+        SL = 1.0 + 0.015 * (Lr - 50.0) ** 2 / np.sqrt(20.0 + (Lr - 50.0) ** 2)
+        SC = 1.0 + 0.045 * Cr
+        SH = 1.0 + 0.015 * Cr
+        cos_h = np.where(Cr > 1e-4, lab_ref[:, 1] / np.maximum(Cr, 1e-4), 1.0)
+        sin_h = np.where(Cr > 1e-4, lab_ref[:, 2] / np.maximum(Cr, 1e-4), 0.0)
+        return 1.0 / SL, 1.0 / SC, 1.0 / SH, cos_h, sin_h
+
+    wL, wC, wH, ch_r, sh_r = _de2000_weights(tgt_lab)
+
+    # Dedicated 33-point neutral-axis targets so chromatic fitting never pollutes neutral shadows
+    s33 = np.interp(np.clip(u33 / y_scale_in, 0.0, 1.0), b16_x, b16_y)
+    neut_pre_lin = np.power(np.stack((u33, u33, u33), axis=-1), 2.2)
+    neut_tgt = trilinear_cube_numpy(cube65_f, np.stack((s33, s33, s33), axis=-1))
+    neut_tgt_lab = _srgb_to_lab(neut_tgt)
+    nwL, nwC, nwH, nch_r, nsh_r = _de2000_weights(neut_tgt_lab)
+
+    blk_y = float(0.299 * cube65_f[0, 0, 0, 0] + 0.587 * cube65_f[0, 0, 0, 1] + 0.114 * cube65_f[0, 0, 0, 2])
+    blk_pre = float(np.interp(blk_y, b16_y[:idx_max], b16_x[:idx_max]) * y_scale)
+
+    # Parameter vector: [0:6] CMAT off-diagonals, [6:105] 3x33 RGB curves, [105:110] 5 Y2C anchors
+    def params_to_c65(p):
+        c33 = p[6:105].reshape(3, 33)
+        c65 = np.stack([np.interp(u65, u33, c33[ch]) for ch in range(3)], axis=0) + fine_res65
+        c65 = np.clip(c65, 0.0, 1.0)
+        for ch in range(3):
+            c65[ch] = np.maximum.accumulate(c65[ch])
+        return c65
+
+    def project_clean(p):
+        q = p.copy()
+        q[:6] = np.clip(q[:6], -0.30, 0.30)
+        t = np.clip(q[6:105].reshape(3, 33), 0.0, 1.0)
+        for ch in range(3):
+            t[ch, 0] = min(t[ch, 0], blk_pre + 0.015)
+            t[ch] = np.maximum.accumulate(t[ch])
+        q[6:105] = t.ravel()
+        q[105] = np.clip(q[105], 0.65, 1.05)
+        q[106:110] = np.clip(q[106:110], 0.60, 1.25)
+        return q
+
+    def solve_hs(p):
+        c65 = params_to_c65(p)
+        y2c_5 = list(p[105:110])
+        y, cb, cr = _b16_stage12_ycc(rgb_pre_lin, c65, list(p[:6]), y_scale=y_scale)
+        ax = np.array([0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0])
+        ay = np.array([y2c_5[0], y2c_5[0], y2c_5[1], y2c_5[2], y2c_5[3], y2c_5[4], y2c_5[4]])
+        y2c_s = np.interp(np.clip(y, 0.0, 1.0), ax, ay)
+        yt = 0.299 * tgt[:, 0] + 0.587 * tgt[:, 1] + 0.114 * tgt[:, 2]
+        cbt = -0.168736 * tgt[:, 0] - 0.331264 * tgt[:, 1] + 0.5 * tgt[:, 2]
+        crt = 0.5 * tgt[:, 0] - 0.418688 * tgt[:, 1] - 0.081312 * tgt[:, 2]
+        ang = np.arctan2(cr, cb) % (2.0 * np.pi)
+        hf = ang * (HSL_SECTORS / (2.0 * np.pi))
+        h0 = np.floor(hf).astype(np.int32) % HSL_SECTORS
+        h1 = (h0 + 1) % HSL_SECTORS
+        fr = hf - np.floor(hf)
+        Phi = np.zeros((len(y), HSL_SECTORS), dtype=np.float64)
+        idx_n = np.arange(len(y))
+        Phi[idx_n, h0] += (1.0 - fr)
+        Phi[idx_n, h1] += fr
+        D1 = np.zeros((HSL_SECTORS, HSL_SECTORS), dtype=np.float64)
+        for k in range(HSL_SECTORS):
+            D1[k, k] = -1.0
+            D1[k, (k + 1) % HSL_SECTORS] = 1.0
+        S = D1.T @ D1
+        I32 = np.eye(HSL_SECTORS)
+        Z32 = np.zeros((HSL_SECTORS, HSL_SECTORS))
+        A_ab = np.vstack([
+            np.hstack([Phi * (y2c_s * cb * sw)[:, None], Phi * (y2c_s * cr * sw)[:, None]]),
+            np.hstack([Phi * (y2c_s * cr * sw)[:, None], Phi * (-y2c_s * cb * sw)[:, None]]),
+        ])
+        b_ab = np.concatenate([cbt * sw, crt * sw])
+        H_ab = A_ab.T @ A_ab + np.block([[0.30 * S + 0.03 * I32, Z32], [Z32, 0.30 * S + 0.03 * I32]])
+        rhs_ab = A_ab.T @ b_ab + np.concatenate([np.full(HSL_SECTORS, 0.03), np.zeros(HSL_SECTORS)])
+        sol_ab = np.linalg.solve(H_ab, rhs_ab)
+        a32 = np.clip(sol_ab[:HSL_SECTORS], 0.25, 2.0)
+        b32 = np.clip(sol_ab[HSL_SECTORS:], -1.0, 1.0)
+        A_ef = np.hstack([Phi * (HSL_EF_GAIN * cb * sw)[:, None], Phi * (HSL_EF_GAIN * cr * sw)[:, None]])
+        H_ef = A_ef.T @ A_ef + np.block([[0.40 * S + 0.06 * I32, Z32], [Z32, 0.40 * S + 0.06 * I32]])
+        sol_ef = np.linalg.solve(H_ef, A_ef.T @ ((yt - y) * sw))
+        e32 = np.clip(sol_ef[:HSL_SECTORS], -0.90, 0.90)
+        f32 = np.clip(sol_ef[HSL_SECTORS:], -0.90, 0.90)
+        hw_s = [(256, 0, 0, 0)] * HSL_SECTORS
+        for h in range(HSL_SECTORS):
+            hw_s[HSL_HUE_TO_HW[h]] = (
+                max(64, min(512, int(round(float(a32[h]) * 256.0)))),
+                max(-256, min(256, int(round(float(b32[h]) * 256.0)))),
+                max(-230, min(230, int(round(float(e32[h]) * 256.0)))),
+                max(-230, min(230, int(round(float(f32[h]) * 256.0)))),
+            )
+        return hw_s
+
+    def lm_fit(start, sectors=None, iters=18):
+        def residuals(p):
+            c65 = params_to_c65(p)
+            tones = p[6:105].reshape(3, 33)
+            y2c_v = p[105:110]
+            rgb_p = _b16_forward_rgb65_hsl(rgb_pre_lin, c65, list(p[:6]), list(y2c_v), sectors, y_scale=y_scale)
+            pred = _srgb_to_lab(rgb_p)
+            d = pred - tgt_lab
+            dL = d[:, 0] * wL
+            dC = (d[:, 1] * ch_r + d[:, 2] * sh_r) * wC
+            dH = (-d[:, 1] * sh_r + d[:, 2] * ch_r) * wH
+            n_rgb = _b16_forward_rgb65_hsl(neut_pre_lin, c65, list(p[:6]), list(y2c_v), sectors, y_scale=y_scale)
+            n_pred = _srgb_to_lab(n_rgb)
+            nd = n_pred - neut_tgt_lab
+            ndL = nd[:, 0] * nwL
+            ndC = (nd[:, 1] * nch_r + nd[:, 2] * nsh_r) * nwC
+            ndH = (-nd[:, 1] * nsh_r + nd[:, 2] * nch_r) * nwH
+            n0_rgb = _b16_forward_rgb65_hsl(neut_pre_lin, c65, list(p[:6]), list(y2c_v), None, y_scale=y_scale)
+            n0_d = _srgb_to_lab(n0_rgb) - neut_tgt_lab
+            n0_a = n0_d[:, 1] * 6.0
+            n0_b = n0_d[:, 2] * 6.0
+            bend = (tones[:, 3:] - 2 * tones[:, 2:-1] + tones[:, 1:-2]).ravel() * 16.0
+            creg = p[:6] * 22.0
+            t_mean = tones.mean(axis=0, keepdims=True)
+            # Strong neutral lock on deepest black toe k=0..2 (u<=0.0625)
+            s_toe = ((tones[:, :3] - t_mean[:, :3]) * 140.0).ravel()
+            y2_diff = (y2c_v[1:] - y2c_v[:-1]) * 12.0
+            y2_reg = (y2c_v - 1.0) * 8.0
+            return np.concatenate((
+                (dL * sw), (dC * sw), (dH * sw),
+                (ndL * 11.0), (ndC * 11.0), (ndH * 11.0),
+                n0_a, n0_b,
+                bend, creg, s_toe, y2_diff, y2_reg,
+            ))
+
+        def cost(p):
+            r = residuals(p)
+            return float(r @ r)
+
+        p = project_clean(start)
+        c, lam, eps = cost(p), 1e-3, 1e-4
+        for _ in range(iters):
+            r = residuals(p)
+            jac = np.empty((r.size, p.size))
+            for k in range(p.size):
+                q = p.copy()
+                q[k] += eps
+                jac[:, k] = (residuals(q) - r) / eps
+            jtj, jtr = jac.T @ jac, jac.T @ r
+            improved = False
+            for _ in range(8):
+                step = np.linalg.solve(jtj + lam * np.diag(np.diag(jtj) + 1e-9), -jtr)
+                cand = project_clean(p + step)
+                cc = cost(cand)
+                if cc < c:
+                    p, c, lam, improved = cand, cc, max(lam / 3, 1e-7), True
+                    break
+                lam *= 4
+            if not improved or lam > 1e6:
+                break
+        return p
+
+    p0 = np.concatenate([np.zeros(6), init_c33.ravel(), np.ones(5)])
+    p1 = lm_fit(p0, sectors=None, iters=16)
+    sec1 = solve_hs(p1)
+    p2 = lm_fit(p1, sectors=sec1, iters=16)
+    sec2 = solve_hs(p2)
+    p3 = lm_fit(p2, sectors=sec2, iters=14)
+    sec3 = solve_hs(p3)
+    p4 = lm_fit(p3, sectors=sec3, iters=10)
+
+    c65_final = params_to_c65(p4)
+    # Build 17-pt fallback tone curves + quantized CMAT/Y2C in MP01
+    p_mp = np.concatenate([p4[:6], c65_final[:, ::4].ravel(), p4[105:110]])
+    mp_out = _mipu_quantize(p_mp)
+    mp_out['flags'] = int(mp_out['flags']) | MIPU_FLAG_DIRECT_ISP | MIPU_FLAG_RGB65
+    q65_all = []
+    for ch in range(3):
+        prev = 0
+        row = []
+        for v in c65_final[ch]:
+            q = max(prev, min(4095, int(round(float(v) * 4095.0))))
+            row.append(q)
+            prev = q
+        q65_all.append(row)
+    rg_out = dict(flags=RGB65_FLAG_VALID, rgb_r=q65_all[0], rgb_g=q65_all[1], rgb_b=q65_all[2])
+    return mp_out, dict(flags=HSL_FLAG_VALID, sectors=sec3), rg_out
