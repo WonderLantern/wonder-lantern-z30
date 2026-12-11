@@ -583,19 +583,32 @@ class Api:
             self._busy.release()
 
     def inspect_cube(self, path):
-        from .host import photo_lut
+        from .host import np3, photo_lut
         path = (path or '').strip()
         if not path:
             return dict(ok=False, error='empty')
+        p = Path(path)
+        if p.suffix.lower() == '.np3':
+            try:
+                info = np3.inspect_np3(p)
+            except (OSError, ValueError) as error:
+                return dict(ok=False, error=str(error))
+            return dict(
+                ok=True, kind='np3', path=str(p), name=p.name,
+                stem=(info['name'] or p.stem)[:32], size=65,
+                version=info['version'], base_name=info['base_name'],
+                monochrome=info['monochrome'], has_curve=info['has_curve'],
+                sharpening=info['sharpening'], mid_range_sharpening=info['mid_range_sharpening'],
+                clarity=info['clarity'],
+            )
         try:
             size, _ = photo_lut.read_cube(path)
         except (OSError, ValueError) as error:
             return dict(ok=False, error=str(error))
-        p = Path(path)
-        return dict(ok=True, path=str(p), name=p.name, stem=p.stem[:32], size=size)
+        return dict(ok=True, kind='cube', path=str(p), name=p.name, stem=p.stem[:32], size=size)
 
     def convert_lut(self, cube_path, folder, slot, title='', overwrite=True):
-        """Convert CUBE_PATH (.cube) into <FOLDER>/Z30/LUT/LUT<slot>.YF4."""
+        """Convert CUBE_PATH (.cube -> 64 MiB .YF4, or .NP3 -> 1 KiB Direct-ISP .YF4)."""
         from .host import photo_lut
         cube_path = (cube_path or '').strip()
         folder = (folder or '').strip()
@@ -615,7 +628,9 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            res = photo_lut.build_yf4_file(cube_path, target, title=(title or '').strip() or None)
+            res = photo_lut.build_yf4_file(
+                cube_path, target, title=(title or '').strip() or None,
+            )
         except (ImportError, ValueError, OSError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))
         finally:
@@ -628,13 +643,15 @@ class Api:
             slot=idx,
             source_size=res['source_size'],
             bytes=res['bytes'],
+            isp_only=bool(res.get('isp_only')),
             sha256=res['payload_sha256'],
             is_bw=bool(res['mipu']['flags'] & photo_lut.MIPU_FLAG_BW),
+            np3=res.get('np3'),
             lut_slots=card.inspect_lut_slots(Path(folder)),
         )
 
     def convert_builtin_lut(self, preset_id, folder, slot, title='', overwrite=True):
-        """Convert a bundled LUT preset into <FOLDER>/Z30/LUT/LUT<slot>.YF4."""
+        """Convert a bundled LUT preset into <FOLDER>/Z30/LUT/LUT<slot>.YF4 (classic 64 MiB)."""
         from .host import photo_lut
         folder = (folder or '').strip()
         if not folder:

@@ -569,10 +569,36 @@ def build_rgb65_isp_yf4_from_cube_text(cube_text, out_path, title=None, source='
     return info
 
 
-def build_yf4_file(cube_path, out_path, title=None):
-    """Convert a .cube file to a 64 MiB + 512 B .YF4 file ready for A:\\Z30\\LUT\\."""
-    text = Path(cube_path).read_text(encoding='utf-8-sig')
-    return build_yf4_from_cube_text(text, out_path, title=title or Path(cube_path).stem, source=str(cube_path))
+def build_yf4_from_np3(np3_path, out_path, title=None):
+    """Convert a Nikon .NP3 recipe into a 1 KiB Direct-ISP RGB65 .YF4 (MP01 + HS01 + RG01)."""
+    from . import np3
+    recipe = np3.read_np3(np3_path)
+    grid65 = np3.evaluate_np3_grid65(recipe)
+    final_title = title or recipe['name'] or Path(np3_path).stem
+    res = build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=final_title, source=str(np3_path))
+    res['source_size'] = 65
+    res['isp_only'] = True
+    res['payload_sha256'] = res['header_sha256']
+    res['np3'] = dict(
+        version=recipe['version'],
+        name=recipe['name'],
+        base_name=recipe['base_name'],
+        monochrome=recipe['monochrome'],
+        has_curve=recipe['tone_curve'] is not None,
+        sharpening=recipe['params']['sharpening'],
+        mid_range_sharpening=recipe['params']['mid_range_sharpening'],
+        clarity=recipe['params']['clarity'],
+    )
+    return res
+
+
+def build_yf4_file(source_path, out_path, title=None):
+    """Convert .NP3 to 1 KiB Direct-ISP RGB65 .YF4, or .cube to classic 64 MiB + 512 B .YF4."""
+    p = Path(source_path)
+    if p.suffix.lower() == '.np3':
+        return build_yf4_from_np3(p, out_path, title=title)
+    text = p.read_text(encoding='utf-8-sig')
+    return build_yf4_from_cube_text(text, out_path, title=title or p.stem, source=str(p))
 
 
 def apply_yf4_plane(y_plane, uv_plane, width, height, y_stride, uv_stride, fmt, table, vu=0):

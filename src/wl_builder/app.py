@@ -468,8 +468,13 @@ class Api:
 
     def choose_cube(self):
         import webview
-        picked = self._window.create_file_dialog(webview.FileDialog.OPEN, directory=str(self._base),
-                                                 file_types=('3D LUT (*.cube;*.CUBE)', 'All files (*.*)'))
+        picked = self._window.create_file_dialog(
+            webview.FileDialog.OPEN, directory=str(self._base),
+            file_types=('LUT / Nikon NP3 (*.cube;*.CUBE;*.np3;*.NP3)',
+                        'Nikon NP3 (*.np3;*.NP3)',
+                        '3D LUT (*.cube;*.CUBE)',
+                        'All files (*.*)'),
+        )
         return picked[0] if picked else None
 
     def open_folder(self, folder):

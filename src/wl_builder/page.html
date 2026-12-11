@@ -349,7 +349,7 @@ const TEXT = {
     need_source: '请先完成第 2 步', need_preset: '至少选择一项功能', need_folder: '请先选择存储卡或文件夹',
     kit_exists: '文件已存在：{d}', half_resident: '文件夹里加载器文件不完整，请换一个文件夹', busy: '正在忙，请稍候',
     failed: '失败：{d}', loader_mismatch: '卡上加载器与此版本不匹配（{d}），请先刷入加载器', no_version: '代码版本尚未就绪',
-    lut_src: '选择 LUT', lut_builtin: '内置', lut_cube: '.cube 文件', lut_first16: '全选前 16 个', clear: '清空',
+    lut_src: '选择 LUT', lut_builtin: '内置', lut_cube: '.cube / .NP3', lut_first16: '全选前 16 个', clear: '清空',
     lut_sel: '已选 {n}/16 · 多选会依次写入 LUT01 起', lut_none: '点选预设（可多选）', lut_title_ph: '名称（可选，英文）',
     lut_where: '写到哪里', lut_slot_hint: '选择槽位', go_lut: '写入 LUT', go_lut_n: '写入 {n} 个 LUT', converting: '转换中…',
     lut_batch: '{cur}/{total} {name}', lut_bad: '无法读取：{d}', lut_done: '已写入 {n} 个 LUT', lut_failed: 'LUT 转换失败：{d}',
@@ -395,7 +395,7 @@ const TEXT = {
     need_source: 'Finish step 2 first', need_preset: 'Select at least one feature', need_folder: 'Choose a card or folder first',
     kit_exists: 'Already exists: {d}', half_resident: 'Incomplete loader files in this folder — pick another', busy: 'Busy, please wait',
     failed: 'Failed: {d}', loader_mismatch: 'Card loader does not match this version ({d}) — flash the loader first', no_version: 'Code version not ready',
-    lut_src: 'Choose LUTs', lut_builtin: 'Built in', lut_cube: '.cube file', lut_first16: 'First 16', clear: 'Clear',
+    lut_src: 'Choose LUTs', lut_builtin: 'Built in', lut_cube: '.cube / .NP3', lut_first16: 'First 16', clear: 'Clear',
     lut_sel: '{n}/16 selected · several go to LUT01 onwards', lut_none: 'Click presets (several allowed)', lut_title_ph: 'Name (optional, ASCII)',
     lut_where: 'Where to', lut_slot_hint: 'Pick a slot', go_lut: 'Write LUT', go_lut_n: 'Write {n} LUTs', converting: 'Converting…',
     lut_batch: '{cur}/{total} {name}', lut_bad: 'Cannot read: {d}', lut_done: '{n} LUT(s) written', lut_failed: 'LUT conversion failed: {d}',
@@ -933,7 +933,11 @@ function renderLut() {
     return `<button class="lp ${i >= 0 ? 'on' : ''}" data-lut="${esc(p.id)}" ${lutBusy ? 'disabled' : ''}>
       <div class="n">${esc(lutName(p))}</div><div class="s">${esc(p.title)} · ${p.size}³</div>${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
   }).join('');
-  $('cubeState').innerHTML = cubeInfo ? `<span class="okc">✓</span> ${esc(cubeInfo.name)} · ${cubeInfo.size}³` : cubeError ? `<span class="badc">${esc(t('lut_bad', {d: cubeError}))}</span>` : '';
+  $('cubeState').innerHTML = cubeInfo
+    ? (cubeInfo.kind === 'np3'
+        ? `<span class="okc">✓</span> ${esc(cubeInfo.name)} · NP3 ${esc(cubeInfo.version)} · 1 KiB ISP (${esc(cubeInfo.base_name)})${cubeInfo.has_curve ? ' · 257pt' : ''}`
+        : `<span class="okc">✓</span> ${esc(cubeInfo.name)} · ${cubeInfo.size}³`)
+    : cubeError ? `<span class="badc">${esc(t('lut_bad', {d: cubeError}))}</span>` : '';
   $('lutTitle').placeholder = t('lut_title_ph');
   const items = lutItems(), multi = items.length > 1;
   const slots = [];
@@ -988,7 +992,7 @@ async function runLut() {
     const r = it.cube
       ? await call('convert_lut', $('cubePath').value, folder, slot, it.title, true)
       : await call('convert_builtin_lut', it.id, folder, slot, it.title, true);
-    if (r && r.ok) { written.push(`LUT${pad2(slot)} · ${r.title || it.title}`); if (r.lut_slots) lutSlotsInfo = r.lut_slots; }
+    if (r && r.ok) { written.push(`LUT${pad2(slot)} · ${r.title || it.title}${r.isp_only ? ' (1 KiB NP3 ISP)' : ''}`); if (r.lut_slots) lutSlotsInfo = r.lut_slots; }
     else errors.push(`LUT${pad2(slot)}: ${msg(r)}`);
   }
   lutBusy = false; lutProg = null;

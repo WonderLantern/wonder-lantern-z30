@@ -726,7 +726,18 @@ def loader_info_payload(resident, build_tag=None):
 
 def inspect_lut_slots(card_root):
     """Return status of Z30/LUT/LUT01..16.YF4 (falling back to legacy LUT1..9.YF4) on CARD_ROOT."""
-    from .host.photo_lut import LUT_SLOTS, YF4_FILE_BYTES, YF4_MAGIC, legacy_slot_filename, slot_filename
+    from .host.photo_lut import (
+        LUT_SLOTS,
+        MIPU_BLOCK_OFFSET,
+        MIPU_FLAG_DIRECT_ISP,
+        MIPU_MAGIC,
+        RGB65_FILE_BYTES,
+        YF4_FILE_BYTES,
+        YF4_HEADER_BYTES,
+        YF4_MAGIC,
+        legacy_slot_filename,
+        slot_filename,
+    )
     root = Path(card_root)
     slots = []
     for idx in range(1, LUT_SLOTS + 1):
@@ -737,17 +748,24 @@ def inspect_lut_slots(card_root):
             if legacy and (root / LUT_DIR / legacy).is_file():
                 rel = LUT_DIR / legacy
                 path = root / rel
-        info = dict(slot=idx, rel=rel.as_posix(), exists=False, bytes=0, title='')
+        info = dict(slot=idx, rel=rel.as_posix(), exists=False, bytes=0, title='', isp_only=False)
         if path.is_file():
             try:
                 size = path.stat().st_size
                 info['exists'] = True
                 info['bytes'] = size
                 with path.open('rb') as f:
-                    hdr = f.read(80)
+                    hdr = f.read(MIPU_BLOCK_OFFSET + 8)
                 if len(hdr) >= 80 and struct.unpack_from('<I', hdr, 0)[0] == YF4_MAGIC:
                     info['title'] = hdr[48:80].split(b'\0', 1)[0].decode('ascii', 'replace').strip()
-                    info['valid'] = (size == YF4_FILE_BYTES)
+                    is_direct = (
+                        size in (YF4_HEADER_BYTES, RGB65_FILE_BYTES)
+                        and len(hdr) >= MIPU_BLOCK_OFFSET + 8
+                        and struct.unpack_from('<I', hdr, MIPU_BLOCK_OFFSET)[0] == MIPU_MAGIC
+                        and bool(struct.unpack_from('<I', hdr, MIPU_BLOCK_OFFSET + 4)[0] & MIPU_FLAG_DIRECT_ISP)
+                    )
+                    info['isp_only'] = is_direct
+                    info['valid'] = (size == YF4_FILE_BYTES) or is_direct
                 else:
                     info['valid'] = False
             except OSError:
