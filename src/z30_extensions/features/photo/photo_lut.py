@@ -1620,6 +1620,7 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
         f'movs r1,#1;cmp r6,#1;it eq;moveq r1,#2;{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_SET)}'
         f'movs r0,#40;{n(RTOS_SLEEP)}'
         f'{c("r0", PICTURE_CONTROL_KEY)}mov r1,r6;{n(PROP_SET)}'
+        'b boot_done;'
         f'boot_close_done:mov r0,r8;{n(FS_CLOSE)}'
         'boot_done:movs r0,#1;add sp,#16;pop {r4-r8,pc};'
     )
