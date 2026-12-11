@@ -37,6 +37,10 @@ C_BASE = 0x74000000
 POOL_BUF = 0x8A600000
 POOL_WRAPPER = 0x50030000
 POOL_DESC = 0x50030040
+SCRATCH_WRAPPER = 0x50030080
+SCRATCH_DESC = 0x500300C0
+SCRATCH_BUF = POOL_BUF + host.YF4_PAYLOAD_BYTES
+SCRATCH_BYTES = 0x100000
 DESCRIPTOR = 0x50000000
 ARGS = 0x50000100
 CTX = 0x50000200
@@ -103,7 +107,7 @@ def test_host_yf4_parity():
 
 
 class Harness:
-    def __init__(self, stock, image, report, yf4_payload):
+    def __init__(self, stock, image, report, yf4_payload, card_tail=None):
         from native_runtime import Context
         from unicorn import UC_HOOK_CODE
         from unicorn.arm_const import (
@@ -121,10 +125,15 @@ class Harness:
 
         self.ctx = Context(stock, image)
         self.u = u = self.ctx.u
+        if card_tail is not None:
+            address, data = card_tail
+            self.ctx.map(address, len(data))
+            u.mem_write(address, data)
         u.mem_map(Y_BASE, 0x200000)
         u.mem_map(C_BASE, 0x200000)
         u.mem_map(FAKE_STATE, 0x40000)
         u.mem_map(POOL_BUF, host.YF4_PAYLOAD_BYTES)
+        u.mem_map(SCRATCH_BUF, SCRATCH_BYTES)
         # Map DISP1 overlay registers + fake LCD color/alpha VRAM to verify plut_draw_bar
         u.mem_map(0x20146000, 0x1000)
         u.mem_map(0xED127000, 0x200000)
@@ -142,6 +151,7 @@ class Harness:
         self.pool_allocs = 0
         self.pool_frees = 0
         self.pool_held = False
+        self.scratch_held = False
         self.pool_limit = host.YF4_PAYLOAD_BYTES   # largest block the mock pool 0x10 still has
         self.pool_sizes = []
         self.fs_opens = []
@@ -150,6 +160,8 @@ class Harness:
         self.fs_bad_size = False
         self.fd_pos = {}
         self.next_fd = 10
+        self.before_read = None
+        self.on_sleep = None
 
         def leave(val):
             u.reg_write(UC_ARM_REG_R0, val & 0xFFFFFFFF)
@@ -164,8 +176,12 @@ class Harness:
 
         for ca in (photo_lut.CACHE_CLEAN_INVALIDATE, photo_lut.CACHE_CLEAN):
             u.hook_add(UC_HOOK_CODE, on_cache, begin=ca, end=ca)
-        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: leave(0),
-                   begin=photo_lut.RTOS_SLEEP, end=photo_lut.RTOS_SLEEP)
+        def on_sleep(uc, addr, size, data):
+            if self.on_sleep is not None:
+                self.on_sleep()
+            leave(0)
+
+        u.hook_add(UC_HOOK_CODE, on_sleep, begin=photo_lut.RTOS_SLEEP, end=photo_lut.RTOS_SLEEP)
 
         # Mock image pool manager: only pool 0x10 has >= 64 MiB available
         u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: leave(0),
@@ -179,6 +195,15 @@ class Harness:
             pidx = u.reg_read(UC_ARM_REG_R1)
             nbytes = u.reg_read(UC_ARM_REG_R2)
             assert owner == photo_lut.POOL_OWNER_TAG and nbytes <= self.pool_limit
+            if nbytes <= SCRATCH_BYTES:
+                # The fused chain leases per-frame scratch from the same manager.
+                assert not self.scratch_held
+                self.scratch_held = True
+                u.mem_write(SCRATCH_DESC, struct.pack('<2I', SCRATCH_BUF, nbytes))
+                u.mem_write(SCRATCH_WRAPPER, struct.pack('<2I', owner, SCRATCH_DESC))
+                leave(SCRATCH_WRAPPER)
+                return
+            assert not self.pool_held
             self.pool_allocs += 1
             self.pool_sizes.append(nbytes)
             self.pool_held = True
@@ -188,7 +213,12 @@ class Harness:
 
         def on_pool_free(uc, addr, size, data):
             w = u.reg_read(UC_ARM_REG_R0)
-            assert w == POOL_WRAPPER
+            if w == SCRATCH_WRAPPER:
+                assert self.scratch_held
+                self.scratch_held = False
+                leave(1)
+                return
+            assert w == POOL_WRAPPER and self.pool_held
             self.pool_frees += 1
             self.pool_held = False
             leave(1)
@@ -229,6 +259,9 @@ class Harness:
             n = u.reg_read(UC_ARM_REG_R2)
             outp = u.reg_read(UC_ARM_REG_R3)
             pos = self.fd_pos[fd]
+            if self.before_read is not None and self.before_read(n):
+                leave(1)
+                return
             chunk = self.yf4_file[pos:pos + n]
             u.mem_write(buf, chunk)
             self.fd_pos[fd] = pos + len(chunk)

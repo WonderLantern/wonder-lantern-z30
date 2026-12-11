@@ -121,8 +121,8 @@ ST_LOAD_MS = 56
 ST_SHIFT = 60          # chroma bits dropped by the loaded table: 0 (64 MiB), 1 (16 MiB), 2 (4 MiB)
 ST_STRENGTH = 64       # LUT strength: 0=100%, 1=75%, 2=50%, 3=25%
 # Segment times (ms) of the last main image (previews excluded), written with ST_MS: the table
-# check/load (non-zero only when the table was read from the card), the cache clean+invalidate
-# before the kernel, the kernel itself (lookups + strength blending), and the cache clean after.
+# check/load (including any wait for the worker), the cache clean+invalidate before the kernel,
+# the kernel itself (lookups + strength blending), and the cache clean after.
 ST_T_LOAD = 68
 ST_T_PRE = 72
 ST_T_KERNEL = 76
@@ -135,9 +135,22 @@ ST_T_POST = 80
 ST_HIST_POS = 84
 ST_PEER = 88           # strips the worker did on the last main image (bit 30: the hook ran on core 1,
                        # bit 31: the worker timed out)
+# +104 begins photo_lut_ui.HEADER. These words are transient, never saved to SD.
+ST_PREFETCH_SLOT = 92   # latest eligible selection, or zero on cancellation
+ST_PREFETCH_TRIED = 96  # slot last attempted by the worker
+ST_PREFETCH_POOL = 100  # candidate pool index + 1 during allocation
 ST_HIST = 132
 HIST_ENTRIES = 8
 HIST_ENTRY_BYTES = 32
+
+BUSY_PREFETCH = 2      # ST_BUSY=1 is the foreground/capture owner
+
+# Nikon event task object and its persistent config; see parallel.py.
+PREFETCH_TASK_CONFIG = 52
+PREFETCH_TASK_STATUS = PREFETCH_TASK_CONFIG + 28
+PREFETCH_TASK_BYTES = PREFETCH_TASK_STATUS + 4
+PREFETCH_TASK_NAME = b'WL-LUT\0\0'
+PREFETCH_TASK_STACK = 16384
 
 # Result codes
 R_OK = 1
@@ -152,6 +165,7 @@ R_FS_READ = 9
 R_POOL_ALLOC_NULL = 10
 R_POOL_RANGE = 11
 R_POOL_PAGE = 12
+R_PREFETCH_SKIPPED = 13  # internal to the worker
 R_POOL_ALLOC = R_POOL_NO_AVAIL
 
 CORE_BYTES = 20480
@@ -167,7 +181,7 @@ SPLIT_MIN_ROWS = 512
 # plut_split's strip argument on its stack: the image descriptor (48 bytes), then these.
 S_KERNEL, S_FMT, S_ROWS = 48, 52, 56
 GATE_BYTES = 256
-TEARDOWN_GATE_BYTES = 160
+TEARDOWN_GATE_BYTES = 224
 MIPU_HOOK_BYTES = 4608
 
 # Snapshot of the camera's live stock TONE_LUT (6x412B), Y2C_GAIN (2x516B), and 32-sector
@@ -240,6 +254,7 @@ ENTRY_PICKER = 40
 ENTRY_PICKER_ON = 44   # plut_picker_on() -> 1 while the i-menu LUT picker is up
 ENTRY_POPUP_TICK = 48  # plut_popup_tick(): erase the capture dialog after the shot's LUT work
 ENTRY_POPUP = 52       # plut_draw_popup(mode): the dialog every pre-JPEG effect shares
+ENTRY_PREFETCH_TICK = 56
 # The i-menu photo grid (imenu_page2): the picker is drawn only while it shows.
 IMENU_VIEW, IMENU_SUBSTATE, IMENU_NAV_STATE = 3, 0xC1829070 + 1, 0xC182D8C4
 
@@ -1038,11 +1053,17 @@ def _pool_and_load_asm(mipu_buf):
         f'dmb sy;mov r0,r5;{n(POOL_FREE)}'
         'rel_done:pop {r4-r5,pc};'
 
-        'plut_ensure_loaded:push {r4-r11,lr};sub sp,#544;'
-        'mov r4,r0;mov r5,r1;'
-        f'ldr r6,[r4,#{ST_TABLE}];cmp r6,#0;beq need_alloc;'
+        # Both entry points own ST_BUSY. The background path opens the file first and
+        # will only use the full-size tier. +540 is the background flag; r8 is the FD.
+        'plut_ensure_loaded:movs r2,#0;b el_enter;'
+        'plut_preload:movs r2,#1;'
+        'el_enter:push {r4-r11,lr};sub sp,#548;'
+        'mov r4,r0;mov r5,r1;str r2,[sp,#540];'
+        f'ldr r6,[r4,#{ST_TABLE}];cmp r6,#0;beq el_no_table;'
         f'ldr r0,[r4,#{ST_LOADED_SLOT}];cmp r0,r5;beq load_ok;'
-        'b do_sd_load;'
+        'cmp r2,#0;beq do_sd_load;'
+        f'ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;bne prefetch_skip_closed;b do_sd_load;'
+        'el_no_table:cmp r2,#0;beq need_alloc;b do_sd_load;'
 
         # For each table size (TABLE_SHIFTS: 64, 16, 4 MiB; the reduced ones with a 256 KiB
         # staging chunk after them) scan all 80 stock pools (0..0x4F) for an active pool with
@@ -1055,9 +1076,13 @@ def _pool_and_load_asm(mipu_buf):
         'pool_scan:cmp r7,#0x50;bhs pool_scan_fail;'
         f'mov r0,r7;{n(POOL_INACTIVE)}cmp r0,#0;bne pool_next;'
         f'mov r0,r7;ldr r1,[sp,#532];{n(POOL_AVAIL)}cmp r0,#1;blo pool_next;'
+        'ldr r0,[sp,#540];cmp r0,#0;beq el_allocate;'
+        f'adds r0,r7,#1;str r0,[r4,#{ST_PREFETCH_POOL}];dmb sy;'
+        'bl plut_prefetch_current;cmp r0,#0;beq prefetch_skip;'
+        'el_allocate:'
         f'{c("r0", POOL_OWNER_TAG)}mov r1,r7;ldr r2,[sp,#532];{n(POOL_ALLOC)}'
         f'cmp r0,#0;bne got_wrapper;movs r9,#{R_POOL_ALLOC_NULL};b pool_next;'
-        'got_wrapper:mov r8,r0;ldr r1,[r8,#4];cmp r1,#0;beq bad_range;'
+        'got_wrapper:mov r11,r0;ldr r1,[r11,#4];cmp r1,#0;beq bad_range;'
         'ldr r6,[r1,#0];ldr r2,[r1,#4];'
         'ldr r3,[sp,#532];cmp r2,r3;blo bad_range;'
         f'{c("r3", POOL_DRAM_LO)}cmp r6,r3;blo bad_range;'
@@ -1066,19 +1091,21 @@ def _pool_and_load_asm(mipu_buf):
         'mov r0,r6;add r1,r0,#0x1000;movs r2,#0;bl plut_check_pages;'
         'cmp r0,#2;bne bad_page;'
         f'ldr r0,[sp,#528];str r0,[r4,#{ST_SHIFT}];'
-        f'str r8,[r4,#{ST_WRAPPER}];str r7,[r4,#{ST_POOL_IDX}];str r6,[r4,#{ST_TABLE}];dmb sy;'
-        'b do_sd_load;'
+        f'str r7,[r4,#{ST_POOL_IDX}];str r6,[r4,#{ST_TABLE}];dmb sy;str r11,[r4,#{ST_WRAPPER}];'
+        f'dmb sy;movs r0,#0;str r0,[r4,#{ST_PREFETCH_POOL}];'
+        'ldr r0,[sp,#540];cmp r0,#0;beq do_sd_load;b header_read;'
         f'bad_range:movs r9,#{R_POOL_RANGE};b free_try_next;'
         f'bad_page:movs r9,#{R_POOL_PAGE};'
-        f'free_try_next:mov r0,r8;mov r1,r7;{n(POOL_FREE)}'
-        'pool_next:adds r7,#1;b pool_scan;'
-        f'pool_scan_fail:ldr r0,[sp,#528];adds r0,#1;str r0,[sp,#528];cmp r0,#{len(TABLE_SHIFTS)};blo tier_loop;'
+        f'free_try_next:movs r0,#0;str r0,[r4,#{ST_PREFETCH_POOL}];dmb sy;mov r0,r11;mov r1,r7;{n(POOL_FREE)}'
+        f'pool_next:movs r0,#0;str r0,[r4,#{ST_PREFETCH_POOL}];adds r7,#1;b pool_scan;'
+        'pool_scan_fail:ldr r0,[sp,#540];cmp r0,#0;bne prefetch_skip;'
+        f'ldr r0,[sp,#528];adds r0,#1;str r0,[sp,#528];cmp r0,#{len(TABLE_SHIFTS)};blo tier_loop;'
         'mov r0,r9;b load_exit;'
 
         # Open A:\Z30\LUT\LUT%02d.YF4 (or legacy LUT%d.YF4 for 1..9) via shared helper.
-        'do_sd_load:'
+        'do_sd_load:ldr r0,[sp,#540];cmp r0,#0;bne el_open;'
         f'movs r0,#0;str r0,[r4,#{ST_LOADED_SLOT}];'
-        f'{c("r0", MS_CLOCK)}ldr r9,[r0];'
+        'el_open:'
         'mov r0,r5;bl plut_open_slot;'
         f'mov r8,r0;cmp r8,#0;bge open_ok;movs r0,#{R_FS_OPEN};b load_exit;'
         'open_ok:movs r0,#0;str r0,[sp,#536];'
@@ -1087,13 +1114,24 @@ def _pool_and_load_asm(mipu_buf):
         f'mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_SIZE};b load_exit;'
         'size_ok:movs r0,#0;str r0,[sp,#536];'
         f'mov r0,r8;movs r1,#0;movs r2,#0;add r3,sp,#536;{n(FS_SEEK)}'
+        'ldr r0,[sp,#540];cmp r0,#0;beq header_read;'
+        'bl plut_prefetch_current;cmp r0,#0;beq prefetch_skip;'
+        'cmp r6,#0;bne header_read;movs r0,#0;str r0,[sp,#528];b tier_loop;'
+        'header_read:ldr r0,[sp,#540];cmp r0,#0;beq header_start;'
+        'bl plut_prefetch_current;cmp r0,#0;beq prefetch_skip;'
+        # A DMA read into the pool destroys the old resident table, even if it fails.
+        f'movs r0,#0;str r0,[r4,#{ST_LOADED_SLOT}];dmb sy;'
+        f'header_start:{c("r0", MS_CLOCK)}ldr r9,[r0];'
         # Read 512-byte header into 64B-aligned pool buffer r6 with cache maintenance (FS_READ uses DMA!),
         # then extract optional 'MP01' MIPU preview block at +0x60 before streaming the 64 MiB payload.
         f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};add r3,sp,#536;{n(FS_READ)}'
         f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];cmp r0,#{YF4_HEADER_BYTES};bne read_fail;'
         f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'{c("r2", mipu_buf)}movs r0,#0;str r0,[r2,#0];str r0,[r2,#{MIPU_TOTAL_BYTES}];dmb sy;'
+        # Leave the live preview alone. The UI published it when the slot was selected.
+        'ldr r0,[sp,#540];cmp r0,#0;beq el_preview;'
+        f'ldr r0,[r6];{c("r1", YF4_MAGIC)}cmp r0,r1;bne prefetch_skip;b yf4_dispatch;'
+        f'el_preview:{c("r2", mipu_buf)}movs r0,#0;str r0,[r2,#0];str r0,[r2,#{MIPU_TOTAL_BYTES}];dmb sy;'
         f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne no_mipu_hdr;'
         f'add r0,r6,#{MIPU_BLOCK_OFFSET + 4};adds r1,r2,#4;movs r3,#{(MIPU_TOTAL_BYTES - 4) // 4};'
         'mipu_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne mipu_cp;'
@@ -1101,15 +1139,20 @@ def _pool_and_load_asm(mipu_buf):
         'no_mipu_hdr:'
         # Stream 64 MiB payload in 256 KiB chunks directly into image-pool buffer r6.
         'movs r0,#0;bl plut_draw_popup;'
-        f'ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;bne small_load;'
+        f'yf4_dispatch:ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;bne small_load;'
         'movs r7,#0;'
         f'chunk_loop:{c("r0", YF4_PAYLOAD_BYTES)}cmp r7,r0;bhs chunks_done;'
+        'ldr r0,[sp,#540];cmp r0,#0;beq chunk_read;'
+        'bl plut_prefetch_current;cmp r0,#0;beq prefetch_skip;'
+        'chunk_read:'
         f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;add r1,r6,r7;{c("r2", LOAD_CHUNK)}add r3,sp,#536;{n(FS_READ)}'
         f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];{c("r1", LOAD_CHUNK)}cmp r0,r1;bne read_fail;'
         f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
         f'{c("r0", LOAD_CHUNK)}add r7,r7,r0;'
-        f'movs r0,#{POP_KEEP};bl plut_draw_popup;tst r7,#0x003c0000;bne chunk_loop;movs r0,#1;{n(RTOS_SLEEP)}b chunk_loop;'
+        'ldr r0,[sp,#540];cmp r0,#0;bne chunk_yield;'
+        f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
+        f'chunk_yield:tst r7,#0x003c0000;bne chunk_loop;movs r0,#1;{n(RTOS_SLEEP)}b chunk_loop;'
         # Reduced table (shift s in [sp,#520]): read every (1 << s)-th Cr plane (256 Cb rows of
         # 1 KiB) into the staging chunk after the table, keep every (1 << s)-th Cb row of it.
         # [sp,#512] rows left, [sp,#516] staging, [sp,#524] next table row; r7 = kept planes.
@@ -1133,14 +1176,26 @@ def _pool_and_load_asm(mipu_buf):
         'str r1,[sp,#524];adds r7,#1;'
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;tst r7,#15;bne sl_plane;movs r0,#1;{n(RTOS_SLEEP)}b sl_plane;'
 
-        'chunks_done:'
+        'chunks_done:ldr r0,[sp,#540];cmp r0,#0;bne load_close;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        f'mov r0,r8;{n(FS_CLOSE)}'
-        f'dmb sy;str r5,[r4,#{ST_LOADED_SLOT}];'
+        f'load_close:mov r0,r8;{n(FS_CLOSE)}ldr r0,[sp,#540];cmp r0,#0;beq load_publish;'
+        'bl plut_prefetch_current;cmp r0,#0;beq prefetch_skip_closed;'
+        f'load_publish:dmb sy;str r5,[r4,#{ST_LOADED_SLOT}];'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];subs r0,r0,r9;str r0,[r4,#{ST_LOAD_MS}];'
         'load_ok:movs r0,#1;b load_exit;'
-        f'read_fail:movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_READ};'
-        'load_exit:add sp,#544;pop {r4-r11,pc};'
+        'read_fail:ldr r0,[sp,#540];cmp r0,#0;bne read_close;'
+        f'movs r0,#{POP_DONE};bl plut_draw_popup;'
+        f'read_close:mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_READ};b load_exit;'
+        f'prefetch_skip:mov r0,r8;{n(FS_CLOSE)}'
+        f'prefetch_skip_closed:movs r0,#{R_PREFETCH_SKIPPED};'
+        'load_exit:add sp,#548;pop {r4-r11,pc};'
+
+        # Called before each background DMA read and again before publishing the table.
+        'plut_prefetch_current:'
+        f'ldr r0,[r4,#{ST_PREFETCH_SLOT}];cmp r0,r5;bne pc_no;'
+        f'ldr r0,[r4,#{ST_SLOT}];cmp r0,r5;bne pc_no;'
+        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];subs r0,#1;cmp r0,#1;bhi pc_no;'
+        'movs r0,#1;bx lr;pc_no:movs r0,#0;bx lr;'
     )
 
 
@@ -1298,11 +1353,23 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         'ap_cp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne ap_cp;'
         f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r8,#0];dmb sy;'
         'ap_clr_done:and r7,r7,#1;'
+        # Queue confirmed 3D selections only. The IMU tick wakes the worker.
+        'ap_refresh:'
+        + (
+            'cmp r4,#0;beq ap_bump;movs r1,#0;cmp r7,#0;beq ap_request;'
+            f'ldr r0,[r8];{c("r2", MIPU_MAGIC)}cmp r0,r2;bne ap_request_slot;'
+            f'ldr r0,[r8,#4];tst r0,#{MIPU_FLAG_DIRECT_ISP};bne ap_request;'
+            'ap_request_slot:mov r1,r5;'
+            f'ap_request:ldr r0,[r4,#{ST_PREFETCH_SLOT}];cmp r0,r1;beq ap_bump;'
+            f'movs r0,#0;str r0,[r4,#{ST_PREFETCH_TRIED}];'
+            f'dmb sy;str r1,[r4,#{ST_PREFETCH_SLOT}];'
+            if is_card and MIN_TABLE_SHIFT == 0 else ''
+        )
         # Bump mipu_gen. Never sleep or call PROP_SET(0x0526) during standby/early boot
         # (VG_UI_PHASE not in {1, 2}) or while inside the i-menu (VG_VIEW_KIND == 3, where
         # calling PROP_SET from the UI task can re-enter/stall the i-menu; 60Hz LV MIPU picks
         # up mipu_gen on the very next frame with zero stall).
-        f'ap_refresh:{c("r4", stock_snap)}ldr r0,[r4,#{SNAP_GEN}];adds r0,#1;str r0,[r4,#{SNAP_GEN}];'
+        + f'ap_bump:{c("r4", stock_snap)}ldr r0,[r4,#{SNAP_GEN}];adds r0,#1;str r0,[r4,#{SNAP_GEN}];'
         f'{c("r1", stock_snap + STOCK_SNAP_BYTES)}str r0,[r1,#{SNAP_GEN}];dmb sy;mov r5,r0;'
         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq ap_ph_ok;cmp r0,#2;bne ap_ret;'
         # UI callers (i-menu dial, picker, Fn+dial, menu page) in live view: the stock Picture
@@ -1563,6 +1630,55 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
     )
 
 
+def _prefetch_task_asm(plut_get, task_addr):
+    if task_addr is None:
+        return 'plut_prefetch_tick:bx lr;'
+    # The IMU tick posts an event. The second-core task does the blocking reads.
+    return (
+        'plut_prefetch_tick:push {r4-r8,lr};'
+        f'{n(plut_get)}movs r4,r0;beq pf_tick_done;'
+        f'ldr r5,[r4,#{ST_PREFETCH_SLOT}];cmp r5,#0;beq pf_tick_done;'
+        f'ldr r0,[r4,#{ST_PREFETCH_TRIED}];cmp r0,r5;beq pf_tick_done;'
+        f'ldr r0,[r4,#{ST_BUSY}];cmp r0,#0;bne pf_tick_done;'
+        'bl plut_prefetch_current;cmp r0,#0;beq pf_tick_done;'
+        f'{c("r6", task_addr)}ldr r0,[r6,#{PREFETCH_TASK_STATUS}];cmp r0,#1;beq pf_post;'
+        'cmp r0,#2;beq pf_tick_done;'
+        # The storage is initially zero-filled; the task and config stay live until power-off.
+        f'add r7,r6,#{PREFETCH_TASK_CONFIG};movs r0,#{parallel.WORKER_CORE};str r0,[r7];'
+        f'movs r0,#{parallel.WORKER_PRIORITY};str r0,[r7,#4];'
+        f'movw r0,#{PREFETCH_TASK_STACK};str r0,[r7,#8];'
+        f'{c("r0", int.from_bytes(PREFETCH_TASK_NAME[:4], "little"))}str r0,[r7,#16];'
+        f'{c("r0", int.from_bytes(PREFETCH_TASK_NAME[4:], "little"))}str r0,[r7,#20];'
+        f'add r0,r6,#32;add r1,r7,#16;{n(parallel.EVENT_CREATE)}'
+        'ldr r0,[r6,#32];cmp r0,#0;ble pf_failed;'
+        'adr.w r0,plut_prefetch_worker;orr r0,r0,#1;str r0,[r6,#44];'
+        'movs r0,#1;str r0,[r6,#48];'
+        f'mov r0,r6;adr.w r1,plut_prefetch_entry;orr r1,r1,#1;mov r2,r7;{n(parallel.TASK_BUILD)}'
+        'cmp r0,#0;bne pf_failed;ldr r0,[r6];cmp r0,#0;ble pf_failed;'
+        f'mov r0,r6;{n(parallel.TASK_START)}cmp r0,#0;bne pf_failed;'
+        f'movs r0,#1;str r0,[r6,#{PREFETCH_TASK_STATUS}];'
+        f'pf_post:mov r0,r6;movs r1,#1;{n(parallel.EVENT_POST)}cmp r0,#0;beq pf_tick_done;'
+        f'pf_failed:movs r0,#2;str r0,[r6,#{PREFETCH_TASK_STATUS}];'
+        'pf_tick_done:pop {r4-r8,pc};'
+
+        'plut_prefetch_entry:push {r4,lr};'
+        f'{c("r0", task_addr)}{n(parallel.DISPATCH)}pop {{r4,pc}};'
+
+        'plut_prefetch_worker:push {r4-r8,lr};tst r0,#1;beq pf_worker_done;'
+        f'{n(plut_get)}movs r4,r0;beq pf_worker_done;'
+        f'ldr r5,[r4,#{ST_PREFETCH_SLOT}];cmp r5,#0;beq pf_worker_done;'
+        f'ldr r0,[r4,#{ST_PREFETCH_TRIED}];cmp r0,r5;beq pf_worker_done;'
+        'bl plut_prefetch_current;cmp r0,#0;beq pf_worker_done;'
+        f'add r6,r4,#{ST_BUSY};ldrex r0,[r6];cmp r0,#0;bne pf_worker_locked;'
+        f'movs r0,#{BUSY_PREFETCH};strex r1,r0,[r6];cmp r1,#0;bne pf_worker_done;dmb sy;'
+        'bl plut_prefetch_current;cmp r0,#0;beq pf_worker_release;'
+        f'str r5,[r4,#{ST_PREFETCH_TRIED}];mov r0,r4;mov r1,r5;bl plut_preload;'
+        f'pf_worker_release:movs r0,#0;str r0,[r4,#{ST_PREFETCH_POOL}];dmb sy;str r0,[r6];b pf_worker_done;'
+        'pf_worker_locked:clrex;'
+        'pf_worker_done:movs r0,#0;pop {r4-r8,pc};'
+    )
+
+
 def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_snap, scan_fn=None, dev_path=0):
     """Load-time (IMU task): if a LUT is selected, read ONLY its 512-byte header (fast,
     no 16-slot scan at boot), populate mipu_buf, bump mipu_gen, and nudge Picture Control
@@ -1675,10 +1791,12 @@ def _hook_asm(get, state_offset, mipu_buf=0):
         'ldr r0,[r0,r2];cmp r0,#0;bne hook_out;'
         'prev_ok:movs r9,#1;'
 
-        # Acquire busy guard so pool teardown cannot free our table mid-frame.
-        f'site_ok:add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;bne hook_clrex;'
-        'movs r2,#1;strex r3,r2,[r0];cmp r3,#0;bne hook_out;dmb sy;'
-        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#32];'
+        # If the first shot catches the worker, yield until it releases the pool.
+        # The normal loader then reuses a complete table or falls back to SD.
+        f'site_ok:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#32];'
+        f'capture_retry:add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;beq capture_lock;clrex;'
+        f'cmp r1,#{BUSY_PREFETCH};bne hook_out;movs r0,#1;{n(RTOS_SLEEP)}b capture_retry;'
+        'capture_lock:movs r2,#1;strex r3,r2,[r0];cmp r3,#0;bne capture_retry;dmb sy;'
         f'ldr r0,[r7,#{ST_CALLS}];adds r0,#1;str r0,[r7,#{ST_CALLS}];'
 
         # Validate image descriptor at args[0].
@@ -1783,19 +1901,35 @@ def _gate_asm(hooks):
     )
 
 
+def _pool_release_lock_asm(prefix):
+    """Lock a matching lease before a stock pool notification proceeds."""
+    return (
+        f'{prefix}_retry:ldr r2,[r1,#{ST_WRAPPER}];cmp r2,#0;beq {prefix}_candidate;'
+        f'ldr r2,[r1,#{ST_POOL_IDX}];cmp r2,r4;beq {prefix}_try;'
+        f'{prefix}_candidate:ldr r2,[r1,#{ST_PREFETCH_POOL}];subs r2,#1;cmp r2,r4;bne {prefix}_out;'
+        f'ldr r2,[r1,#{ST_BUSY}];cmp r2,#{BUSY_PREFETCH};bne {prefix}_out;b {prefix}_cancel;'
+        f'{prefix}_try:'
+        f'add r2,r1,#{ST_BUSY};ldrex r3,[r2];cmp r3,#0;beq {prefix}_acquire;clrex;'
+        # The notification runs before the stock pool operation. Cancel further
+        # chunks, and let an in-flight DMA finish before the lease can be freed.
+        f'cmp r3,#{BUSY_PREFETCH};bne {prefix}_out;'
+        f'{prefix}_cancel:movs r3,#0;'
+        f'str r3,[r1,#{ST_PREFETCH_SLOT}];dmb sy;push {{r1,r2}};'
+        f'movs r0,#1;{n(RTOS_SLEEP)}pop {{r1,r2}};b {prefix}_retry;'
+        f'{prefix}_acquire:movs r0,#1;strex r3,r0,[r2];cmp r3,#0;'
+        f'bne {prefix}_retry;dmb sy;'
+    )
+
+
 def _is_empty_gate_asm(get, state_offset, release_fn):
     """Hook at 0x100CC6F6(r0=pool_idx): release our 64 MiB lease when stock checks emptiness."""
     return (
         'push {r0-r3,r4,lr};mov r4,r0;'
         f'{n(get)}cmp r0,#0;beq emp_out;'
         f'{c("r1", state_offset)}add r1,r0,r1;'
-        f'ldr r2,[r1,#{ST_WRAPPER}];cmp r2,#0;beq emp_out;'
-        f'ldr r2,[r1,#{ST_POOL_IDX}];cmp r2,r4;bne emp_out;'
-        f'add r2,r1,#{ST_BUSY};ldrex r3,[r2];cmp r3,#0;bne emp_clrex;'
-        'movs r0,#1;strex r3,r0,[r2];cmp r3,#0;bne emp_out;dmb sy;'
-        f'push {{r1,r2}};mov r0,r1;{n(release_fn)}pop {{r1,r2}};'
+        + _pool_release_lock_asm('emp')
+        + f'push {{r1,r2}};mov r0,r1;{n(release_fn)}pop {{r1,r2}};'
         'dmb sy;movs r0,#0;str r0,[r2];b emp_out;'
-        'emp_clrex:clrex;'
         'emp_out:pop {r0-r3,r4,lr};'
         f'push {{r4,r5,r6,lr}};mov r5,r0;{n(0x100CC890)}mov r0,r5;'
         f'.balign 4;ldr.w pc,[pc,#0];.word {POOL_IS_EMPTY_RESUME | 1};'
@@ -1808,13 +1942,9 @@ def _teardown_gate_asm(get, state_offset, release_fn):
         'push {r0-r3,r4,lr};mov r4,r0;'
         f'{n(get)}cmp r0,#0;beq td_out;'
         f'{c("r1", state_offset)}add r1,r0,r1;'
-        f'ldr r2,[r1,#{ST_WRAPPER}];cmp r2,#0;beq td_out;'
-        f'ldr r2,[r1,#{ST_POOL_IDX}];cmp r2,r4;bne td_out;'
-        f'add r2,r1,#{ST_BUSY};ldrex r3,[r2];cmp r3,#0;bne td_clrex;'
-        'movs r0,#1;strex r3,r0,[r2];cmp r3,#0;bne td_out;dmb sy;'
-        f'push {{r1,r2}};mov r0,r1;{n(release_fn)}pop {{r1,r2}};'
+        + _pool_release_lock_asm('td')
+        + f'push {{r1,r2}};mov r0,r1;{n(release_fn)}pop {{r1,r2}};'
         'dmb sy;movs r0,#0;str r0,[r2];b td_out;'
-        'td_clrex:clrex;'
         'td_out:pop {r0-r3,r4,lr};'
         f'push {{r4,r5,r6,lr}};movs r4,#1;mov r6,r0;{n(0x100CC890)}'
         f'.balign 4;ldr.w pc,[pc,#0];.word {POOL_TEARDOWN_RESUME | 1};'
@@ -1827,13 +1957,9 @@ def _pool_listener_asm(get, state_offset, release_fn):
         'push {r4,lr};mov r4,r0;'
         f'{n(get)}cmp r0,#0;beq pl_out;'
         f'{c("r1", state_offset)}add r1,r0,r1;'
-        f'ldr r2,[r1,#{ST_WRAPPER}];cmp r2,#0;beq pl_out;'
-        f'ldr r2,[r1,#{ST_POOL_IDX}];cmp r2,r4;bne pl_out;'
-        f'add r2,r1,#{ST_BUSY};ldrex r3,[r2];cmp r3,#0;bne pl_clrex;'
-        'movs r0,#1;strex r3,r0,[r2];cmp r3,#0;bne pl_out;dmb sy;'
-        f'push {{r1,r2}};mov r0,r1;{n(release_fn)}pop {{r1,r2}};'
+        + _pool_release_lock_asm('pl')
+        + f'push {{r1,r2}};mov r0,r1;{n(release_fn)}pop {{r1,r2}};'
         'dmb sy;movs r0,#0;str r0,[r2];b pl_out;'
-        'pl_clrex:clrex;'
         'pl_out:pop {r4,pc};'
     )
 
@@ -2261,7 +2387,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
-               par_for=0, pipe_stage=0, popup_check=0):
+               par_for=0, pipe_stage=0, popup_check=0, prefetch_task=None):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -2279,10 +2405,11 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
       +44: plut_picker_on()       (1 while the i-menu picker is shown or pending)
       +48: plut_popup_tick()      (erase the capture dialog once the shot's LUT work is over)
       +52: plut_draw_popup(mode)  (the shared effects dialog; parallel.par_busy calls it)
+      +56: plut_prefetch_tick()  (wake the card worker)
     """
     entries = ('photo_lut_hook', 'plut_release_pool', 'plut_ensure_loaded', 'plut_scan_slots',
                'plut_apply_preview', 'plut_slot_name', 'plut_next_slot', 'plut_draw_hud', 'plut_hud_tick',
-               'plut_open_slot', 'plut_draw_picker', 'plut_picker_on', 'plut_popup_tick', 'plut_draw_popup')
+               'plut_open_slot', 'plut_draw_picker', 'plut_picker_on', 'plut_popup_tick', 'plut_draw_popup', 'plut_prefetch_tick')
     if ram_offset is None:
         table, guards = ''.join(f'b.w {e};' for e in entries), ''
     else:
@@ -2306,6 +2433,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
         table + guards
         + _hook_asm(get, state_offset, mipu_buf)
         + _pool_and_load_asm(mipu_buf)
+        + _prefetch_task_asm(plut_get, prefetch_task)
         + _slot_cache_and_hud_asm(
             mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
             font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
@@ -2390,6 +2518,7 @@ def add(plan, downstream=False):
     portrait_offset = portrait_ctrl['state_offset'] if portrait_ctrl else None
     # Both may allocate on their first call: before core_addr is taken.
     par_for, pipe_stage = parallel.ensure(plan), pipeline.ensure(plan)
+    prefetch_task = plan.alloc(bytes(PREFETCH_TASK_BYTES)) if is_card and MIN_TABLE_SHIFT == 0 else None
     core_addr = plan.address
     core_code = build_core(
         core_addr, get, control['state_offset'], bitmap_addr, palette_addr, banks_addr, mipu_buf,
@@ -2397,7 +2526,7 @@ def add(plan, downstream=False):
         hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc, popup_state=popup_state,
         ram_offset=ram_offset, portrait_offset=portrait_offset,
         par_for=par_for, pipe_stage=pipe_stage,
-        popup_check=popup_check,
+        popup_check=popup_check, prefetch_task=prefetch_task,
     )
     plan.alloc(core_code)
     # The other effects reach the dialog through parallel.par_busy's cell.
@@ -2495,6 +2624,10 @@ def add(plan, downstream=False):
         info.update(gate=hex(address), gate_entry=hex(gate_addr | 1),
                     resume=hex(date_stamp.RESUME | 1))
     if is_card:
+        if prefetch_task is not None:
+            prefetch_tick = core_addr + ENTRY_PREFETCH_TICK
+            plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [prefetch_tick]
+            info.update(prefetch_tick=hex(prefetch_tick | 1), prefetch_task=hex(prefetch_task))
         # Card builds: at load, restore the extension settings and read ONLY the selected slot's
         # 512-byte header (fast, 0 SD I/O when OFF) and nudge Picture Control with a 40ms gap.
         open_addr = core_addr + ENTRY_OPEN

@@ -312,9 +312,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if imu_hook:
         from .features.modules.imu_hook import add
         add(plan)
-    if not card and getattr(plan, 'imu_extras', None) and 'imu_hook' not in plan.features:
-        # every-tick calls (net-priority, focus-lock's settings load) without gyro-evr,
-        # af-tracker or imu-embedding: the plain IMU stub with only them
+    photo_lut_tick = plan.features.get('photo_lut', {}).get('prefetch_tick')
+    if (not card or photo_lut_tick) and getattr(plan, 'imu_extras', None) and 'imu_hook' not in plan.features:
+        # Use the plain IMU stub when these tick callbacks have no IMU module host.
         from .features.modules.imu_hook import add
         add(plan)
     if face_hook:
