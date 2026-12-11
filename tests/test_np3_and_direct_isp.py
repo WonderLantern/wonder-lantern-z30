@@ -9,7 +9,7 @@ import unittest
 from z30_extensions import card, gui
 from z30_extensions.assembly import assemble
 from z30_extensions.features.photo import photo_lut as pl
-from z30_extensions.host import np3, photo_lut as host
+from z30_extensions.host import np3, np3_basis, photo_lut as host
 
 try:
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
@@ -115,6 +115,61 @@ class Np3HostTest(unittest.TestCase):
             self.assertTrue(conv['ok'])
             self.assertTrue(conv['isp_only'])
             self.assertEqual(conv['bytes'], 1024)
+            self.assertEqual(res['compiler'], 'flexible_basis')
+
+    def test_flexible_basis_identity_is_exact(self):
+        raw = _make_np3(
+            name='ZeroFC', fc_contrast=0, fc_saturation=0,
+            blender_red=(0, 0, 0), grading_sh=(0, 0, 0),
+        )
+        rec = np3.parse_np3_bytes(raw)
+        self.assertTrue(np3_basis.can_compile_flexible_basis(rec))
+        mp, hs, rg = np3_basis.compile_np3_flexible_to_isp(rec)
+        self.assertEqual(mp['cmat'], [1024, 0, 0, 0, 1024, 0, 0, 0, 1024])
+        self.assertEqual(mp['y2c'], [1024, 1024, 1024, 1024, 1024])
+        self.assertEqual(hs['sectors'], [(256, 0, 0, 0)] * 32)
+        expected_rg = [4095 if i == 64 else i * 64 for i in range(65)]
+        self.assertEqual(rg['rgb_r'], expected_rg)
+        self.assertEqual(rg['rgb_g'], expected_rg)
+        self.assertEqual(rg['rgb_b'], expected_rg)
+
+    def test_flexible_basis_bw_and_luma_only_modes(self):
+        # Master B&W (fc_saturation = -100) sets MIPU_FLAG_BW and zeroes Y2C
+        raw_bw = _make_np3(name='MasterBW', fc_contrast=10, fc_saturation=-100, blender_red=(0, 0, 0), grading_sh=(0, 0, 0))
+        mp, hs, rg = np3_basis.compile_np3_flexible_to_isp(np3.parse_np3_bytes(raw_bw))
+        self.assertTrue(mp['flags'] & host.MIPU_FLAG_BW)
+        self.assertEqual(mp['y2c'], [0, 0, 0, 0, 0])
+
+        # 8-band luma-only B&W (all 8 Color Blender saturations = -100, Red brightness = +60)
+        rec = np3.parse_np3_bytes(_make_np3(name='MixerBW', fc_contrast=0, fc_saturation=0, blender_red=(0, -100, 60), grading_sh=(0, 0, 0)))
+        for row in rec['color_blender']:
+            row['chroma'] = -100
+        mp2, hs2, _ = np3_basis.compile_np3_flexible_to_isp(rec)
+        self.assertFalse(mp2['flags'] & host.MIPU_FLAG_BW)
+        self.assertTrue(all(a == 0 and b == 0 for a, b, _, _ in hs2['sectors']))
+        self.assertTrue(any(e != 0 or f != 0 for _, _, e, f in hs2['sectors']))
+
+    def test_flexible_basis_lifted_curve_and_0300_fallback(self):
+        curve = [min(32767, 2824 + int(i * (32767 - 2824) / 256)) for i in range(257)]
+        raw = _make_np3(name='LiftedToe', curve=curve, fc_contrast=0, fc_saturation=0, blender_red=(0, 0, 0), grading_sh=(0, 0, 0))
+        _, _, rg = np3_basis.compile_np3_flexible_to_isp(np3.parse_np3_bytes(raw))
+        expected_blk = (2824 * 4095 + 16383) // 32767
+        self.assertEqual(rg['rgb_r'][0], expected_blk)
+        self.assertEqual(rg['rgb_g'][0], expected_blk)
+        self.assertEqual(rg['rgb_b'][0], expected_blk)
+        for ch in ('rgb_r', 'rgb_g', 'rgb_b'):
+            self.assertEqual(rg[ch], sorted(rg[ch]))
+
+        # Legacy 0300 recipe falls back to grid65_lm
+        raw_0300 = _make_np3(version='0300', name='Legacy0300', base_id=195)
+        rec_0300 = np3.parse_np3_bytes(raw_0300)
+        self.assertFalse(np3_basis.can_compile_flexible_basis(rec_0300))
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'leg.NP3'
+            p.write_bytes(raw_0300)
+            res = host.build_yf4_from_np3(p, Path(td) / 'LUT01.YF4')
+            self.assertEqual(res['compiler'], 'grid65_lm')
+            self.assertEqual(res['bytes'], host.RGB65_FILE_BYTES)
 
 
 @unittest.skipUnless(Uc, 'needs unicorn')

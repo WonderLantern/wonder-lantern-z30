@@ -537,9 +537,8 @@ def build_direct_isp_yf4_from_cube_text(cube_text, out_path, title=None, source=
     return info
 
 
-def build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=None, source='<rgb65-isp>'):
-    """Compile a 65^3 LUT into a 1024-byte Direct-ISP RGB65 .YF4 (param+0x64 65/129-pt + HS01 + Y2C)."""
-    mipu, hs01, rg01 = compile_grid65_to_rgb65_isp(grid65)
+def build_rgb65_isp_yf4_from_tables(mipu, hs01, rg01, out_path, title=None, source='<rgb65-isp>'):
+    """Pack precompiled (MP01, HS01, RG01) tables into a 1024-byte Direct-ISP RGB65 .YF4."""
     mipu = dict(mipu, flags=int(mipu['flags']) | MIPU_FLAG_DIRECT_ISP | MIPU_FLAG_RGB65)
     mipu_blob = pack_mipu_block(mipu)
     hs01_blob = pack_hs01_block(hs01)
@@ -560,6 +559,12 @@ def build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=None, source='<rgb65
                 header_sha256=digest.hex(), mipu=mipu, hs01=hs01, rg01=rg01)
 
 
+def build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=None, source='<rgb65-isp>'):
+    """Compile a 65^3 LUT into a 1024-byte Direct-ISP RGB65 .YF4 (param+0x64 65/129-pt + HS01 + Y2C)."""
+    mipu, hs01, rg01 = compile_grid65_to_rgb65_isp(grid65)
+    return build_rgb65_isp_yf4_from_tables(mipu, hs01, rg01, out_path, title=title, source=source)
+
+
 def build_rgb65_isp_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
     """Convert a .cube document string to a 1024-byte Direct-ISP RGB65 .YF4 file."""
     size, rows = parse_cube_text(cube_text)
@@ -570,12 +575,23 @@ def build_rgb65_isp_yf4_from_cube_text(cube_text, out_path, title=None, source='
 
 
 def build_yf4_from_np3(np3_path, out_path, title=None):
-    """Convert a Nikon .NP3 recipe into a 1 KiB Direct-ISP RGB65 .YF4 (MP01 + HS01 + RG01)."""
-    from . import np3
+    """Convert a Nikon .NP3 recipe into a 1 KiB Direct-ISP RGB65 .YF4 (MP01 + HS01 + RG01).
+
+    0310 Flexible Color (0x0020) recipes use the 60-control NX Studio-calibrated EXPEED 6
+    basis directly (fast, zero-dependency, calibrated against Nikon NX Studio). Legacy 0300
+    and non-Flexible bases fall back to the 65^3 sRGB evaluator + RGB65 LM compiler.
+    """
+    from . import np3, np3_basis
     recipe = np3.read_np3(np3_path)
-    grid65 = np3.evaluate_np3_grid65(recipe)
     final_title = title or recipe['name'] or Path(np3_path).stem
-    res = build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=final_title, source=str(np3_path))
+    if np3_basis.can_compile_flexible_basis(recipe):
+        mipu, hs01, rg01 = np3_basis.compile_np3_flexible_to_isp(recipe)
+        res = build_rgb65_isp_yf4_from_tables(mipu, hs01, rg01, out_path, title=final_title, source=str(np3_path))
+        res['compiler'] = 'flexible_basis'
+    else:
+        grid65 = np3.evaluate_np3_grid65(recipe)
+        res = build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=final_title, source=str(np3_path))
+        res['compiler'] = 'grid65_lm'
     res['source_size'] = 65
     res['isp_only'] = True
     res['payload_sha256'] = res['header_sha256']
@@ -588,6 +604,7 @@ def build_yf4_from_np3(np3_path, out_path, title=None):
         sharpening=recipe['params']['sharpening'],
         mid_range_sharpening=recipe['params']['mid_range_sharpening'],
         clarity=recipe['params']['clarity'],
+        compiler=res['compiler'],
     )
     return res
 
