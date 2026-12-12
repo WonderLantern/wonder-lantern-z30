@@ -84,6 +84,8 @@ VG_BLEND, VG_BLEND_SRC = 0x1104, 0x2000
 VG_TARGET, VG_OSD_TARGET = 0xC1808758, 2
 VG_VIEW_KIND = 0xC18292AC
 VG_UI_PHASE = 0xC181F6FC
+AF_WORKING = 0xC237F680      # 1 while half-pressed / AF-ON (tracking3d/tracking.py)
+BOOT_AF_WAIT, BOOT_AF_POLL_MS = 40, 50   # boot nudge waits up to ~2 s for AF to end
 VG_BUSY0, VG_BUSY1 = 0xC2016904, 0xC20168F8
 HUD_IDLE, HUD_SHOWING, HUD_ERASE, HUD_PICKER, HUD_ERASE_PICKER = 0, 1, 2, 3, 4
 
@@ -1616,7 +1618,11 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
         f'ldr r0,[r4,#{SNAP_FLAGS}];tst r0,#1;bne boot_done;'
         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq boot_ph_ok;cmp r0,#2;bne boot_done;'
         f'boot_ph_ok:{c("r0", VG_VIEW_KIND)}ldrb r0,[r0];cmp r0,#0;bne boot_done;'
-        f'{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_GET)}mov r6,r0;'
+        # Not while AF runs (half-press right after power-on): wait up to BOOT_AF_WAIT polls.
+        f'movs r7,#{BOOT_AF_WAIT};'
+        f'boot_af:{c("r0", AF_WORKING)}ldr r0,[r0];cbz r0,boot_nudge;'
+        f'subs r7,#1;beq boot_done;movs r0,#{BOOT_AF_POLL_MS};{n(RTOS_SLEEP)}b boot_af;'
+        f'boot_nudge:{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_GET)}mov r6,r0;'
         f'movs r1,#1;cmp r6,#1;it eq;moveq r1,#2;{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_SET)}'
         f'movs r0,#40;{n(RTOS_SLEEP)}'
         f'{c("r0", PICTURE_CONTROL_KEY)}mov r1,r6;{n(PROP_SET)}'

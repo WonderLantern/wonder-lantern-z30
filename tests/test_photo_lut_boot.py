@@ -69,11 +69,15 @@ def header(magic=MIPU_MAGIC, title='', yf4_magic=YF4_MAGIC, tag=1):
 
 @unittest.skipUnless(Uc, 'needs unicorn')
 class BootPreviewTest(unittest.TestCase):
-    def make_vm(self, state_ok, slot, files, short=False, pc_val=1, scan=False):
+    def make_vm(self, state_ok, slot, files, short=False, pc_val=1, scan=False, af_sleeps=0):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x10000000, 0x01000000)
         uc.mem_map(0x20000000, 0x40000)
         uc.mem_map(0xC1800000, 0x100000)
+        uc.mem_map(pl.AF_WORKING & ~0xFFFFF, 0x100000)
+        # af_sleeps: AF (half-press) runs for that many sleeps; -1 = all the time.
+        uc.mem_write(pl.AF_WORKING, struct.pack('<I', 1 if af_sleeps else 0))
+        af = [af_sleeps]
         core = pl.build_core(
             CORE, PLUT_GET, 0, BITMAP, PALETTE, BANKS, MIPU,
             CACHE, HDR_BUF, OFF_STR, EMPTY_STR, FONT, HUD_STATE,
@@ -124,6 +128,10 @@ class BootPreviewTest(unittest.TestCase):
                 ret(0)
             elif address == pl.RTOS_SLEEP:
                 calls.append(('sleep', r[0]))
+                if af[0] > 0:
+                    af[0] -= 1
+                    if af[0] == 0:
+                        u.mem_write(pl.AF_WORKING, struct.pack('<I', 0))
                 ret(0)
             elif address == pl.PROP_GET:
                 calls.append(('get', r[0]))
@@ -174,6 +182,27 @@ class BootPreviewTest(unittest.TestCase):
             ('set', pl.PICTURE_CONTROL_KEY, 1),
             ('set', pl.PICTURE_CONTROL_KEY, 3),
         ])
+
+    def test_boot_nudge_waits_for_a_half_press_to_end(self):
+        # A half-press right after power-on: the Picture Control toggle waits for AF to end.
+        path = 'A:\\Z30\\LUT\\LUT01.YF4'
+        uc, calls = self.make_vm(True, 1, {path: header(tag=1)}, af_sleeps=3)
+        self.assertEqual(self.call(uc, BOOT), 1)
+        sleeps = [c for c in calls if c[0] == 'sleep']
+        self.assertEqual(sleeps[:3], [('sleep', pl.BOOT_AF_POLL_MS)] * 3)
+        first_set = next(i for i, c in enumerate(calls) if c[0] == 'set')
+        self.assertLess(calls.index(('sleep', pl.BOOT_AF_POLL_MS)), first_set)
+        self.assertEqual([c for c in calls if c[0] == 'set'],
+                         [('set', pl.PICTURE_CONTROL_KEY, 2), ('set', pl.PICTURE_CONTROL_KEY, 1)])
+
+    def test_boot_nudge_skipped_while_af_keeps_running(self):
+        # AF still running after the wait: no Picture Control change at all (preview still loaded).
+        path = 'A:\\Z30\\LUT\\LUT01.YF4'
+        uc, calls = self.make_vm(True, 1, {path: header(tag=1)}, af_sleeps=-1)
+        self.assertEqual(self.call(uc, BOOT), 1)
+        self.assertEqual(bytes(uc.mem_read(MIPU, 4)), struct.pack('<I', MIPU_MAGIC))
+        self.assertEqual([c for c in calls if c[0] in ('get', 'set')], [])
+        self.assertEqual(len([c for c in calls if c[0] == 'sleep']), pl.BOOT_AF_WAIT - 1)
 
     def test_boot_fills_the_slot_cache_so_ui_lookups_never_open_files(self):
         # Card builds scan the 16 slot headers at load (loader task); afterwards the slot
