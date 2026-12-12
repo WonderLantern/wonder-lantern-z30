@@ -97,7 +97,11 @@ class PageTextTests(unittest.TestCase):
         for name in [k for k in self.fn if k.startswith('text') and k != 'text_bind']:
             u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d, name=name: text(name), begin=self.fn[name], end=self.fn[name])
         fx.map(LENS_RAM, 0x1000)
-        for address, value in ((self.fn['text_bind'], 0), (PAGE_OPEN, 0), (PAGE_FOCUS, 0), (FILE_OPEN, 0xFFFFFFFF)):
+        from z30_extensions.features.menu import diag
+        for addr in (diag.BATTERY_MV, diag.FOCAL_TENTHS, diag.TEMP_SZ, diag.TEMP_MAIN, diag.TEMP_WIFI):
+            fx.map(addr, 16)
+        for address, value in ((self.fn['text_bind'], 0), (PAGE_OPEN, 0), (PAGE_FOCUS, 0), (FILE_OPEN, 0xFFFFFFFF),
+                               (diag.IMAGE_POOL_INACTIVE, 1), (diag.IMAGE_POOL_AVAIL, 0)):
             u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d, value=value: fx.ret(value), begin=address, end=address)
         return fx
 

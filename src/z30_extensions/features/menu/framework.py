@@ -46,31 +46,32 @@ STATUS_INDEX = 974
 # The status page only shows information: no row opens a page or changes a setting
 # (2026-11-25; the feature values are on the category pages).
 STATUS_FEATURES = ()
-STATUS_ROWS = ('card', 'host', 'version', 'features', 'settings', 'copyright', 'project')
+STATUS_ROWS = (
+    'card', 'version', 'features', 'settings',
+    'battery', 'focal', 'temp', 'uptime',
+    'pool', 'ui_state', 'log_export', 'log_auto',
+    'host', 'copyright', 'project',
+)
 STATUS_SLOTS = tuple(base + i for name in ('status', 'status2', 'status3')
                      for base, size in [BLOCKS[name]] for i in range(size))
 STATUS_TITLE_SLOT, STATUS_ROOT_VALUE_SLOT = STATUS_SLOTS[:2]
-# Original 4 rows keep their dedicated low slots; the 3 info rows (host, copyright, project)
-# take 6 slots of the shared pool choice6 (Focus limit / skin softening labels). Pool slots
-# are written only while their page draws: STATUS_SHARED_ROWS are written by status_info,
-# which the Status page's draw (render) and its root row run, never by the global refresh.
-STATUS_SHARED_ROWS = ('host', 'copyright', 'project')
-_STATUS_SHARED = shared('choice6', 'status')[1:7]
-STATUS_LABEL_SLOTS = {
-    'card': STATUS_SLOTS[2], 'version': STATUS_SLOTS[3],
-    'features': STATUS_SLOTS[4], 'settings': STATUS_SLOTS[5],
-    'host': _STATUS_SHARED[0], 'copyright': _STATUS_SHARED[1], 'project': _STATUS_SHARED[2],
-}
-STATUS_VALUE_SLOTS = {
-    'card': STATUS_SLOTS[6], 'version': STATUS_SLOTS[7],
-    'features': STATUS_SLOTS[8], 'settings': STATUS_SLOTS[9],
-    'host': _STATUS_SHARED[3], 'copyright': _STATUS_SHARED[4], 'project': _STATUS_SHARED[5],
-}
+# Scrolling 8-row screen ring: screen rows 0..3 keep the 8 dedicated low slots;
+# screen rows 4..7 take 8 slots of the shared pool choice6 (266..273). Pool slots
+# are written only while the Status page opens, draws or scrolls, never by the global refresh.
+_STATUS_SHARED = shared('choice6', 'status')[1:9]
+STATUS_SCREEN_LABELS = (*STATUS_SLOTS[2:6], *_STATUS_SHARED[:4])
+STATUS_SCREEN_VALUES = (*STATUS_SLOTS[6:10], *_STATUS_SHARED[4:8])
+STATUS_SHARED_ROWS = tuple(row for i, row in enumerate(STATUS_ROWS) if i % MAX_ROWS >= 4)
+STATUS_LABEL_SLOTS = {row: STATUS_SCREEN_LABELS[i % MAX_ROWS] for i, row in enumerate(STATUS_ROWS)}
+STATUS_VALUE_SLOTS = {row: STATUS_SCREEN_VALUES[i % MAX_ROWS] for i, row in enumerate(STATUS_ROWS)}
 STATUS_TEXTS = dict(
     title='Status', card='Card file', host='Host', version='Version',
     features='Features', settings='Settings', copyright='Copyright', project='Project',
+    battery='Battery', focal='Focal length', temp='Temp LSB', uptime='Uptime',
+    pool='Image pool', ui_state='UI / View', log_export='Export log', log_auto='Auto log',
     loaded='Loaded', check='Check', built_in='Built in',
     saved='Saved', not_saved='Not saved', normal='Normal',
+    ready='Ready', failed='Failed', inactive='Inactive', off='OFF', on='ON',
 )
 # Load state the resident loader leaves in its cell (card_loader.CELL): DONE | code << 8.
 CARD_LOADED = 0x8000 | 1 << 8
@@ -228,16 +229,18 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     card = bool(getattr(plan, 'card', False))
     status = None
     if grouped:
+        from . import diag
         # Card builds show the loader's result and the resident id; flash builds have neither.
         system = STATUS_ROWS
         status = dict(key='status', title=STATUS_TEXTS['title'], index=STATUS_INDEX, title_slot=STATUS_TITLE_SLOT,
                       system=system, members=tuple(k for k in STATUS_FEATURES if k in present), card=card,
                       banner_debug=getattr(plan, 'banner_debug', None))
         root_keys = ['status'] + list(root_keys)
-        sizes.update(ensure=sizes['ensure'] + 64, getter=sizes['getter'] + 48, route=sizes['route'] + 32,
+        sizes.update(ensure=sizes['ensure'] + 96, getter=sizes['getter'] + 48, route=sizes['route'] + 64,
                      action=sizes['action'] + 128 + 64 * len(status['members']),
-                     labels=sizes['labels'] + 640, show_error=sizes['show_error'] + 32,
-                     render=sizes['render'] + 32, status_info=192)
+                     labels=sizes['labels'] + 384, show_error=sizes['show_error'] + 64,
+                     render=sizes['render'] + 64, status_info=96, rows_build_hook=144)
+        sizes.update(diag.SIZES)
     if categories:
         n = len(categories)
         members = sum(len(cat['members']) for cat in categories)
@@ -491,10 +494,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         group['categories'] = categories
         if status:
             declare(STATUS_INDEX)
+            diag_offset = (group['allocation_size'] + 48 + 63) & ~63
             status.update(page_offset=group['allocation_size'], template=child_templates[STATUS_INDEX],
                           root_row=order.index('status'), first_id_word=plan.alloc(bytes(4)),
-                          flag_offset=group['allocation_size'] + 44)   # set once a settings save failed
-            group['allocation_size'] += 48
+                          flag_offset=group['allocation_size'] + 44,   # set once a settings save failed
+                          diag_offset=diag_offset)
+            group['allocation_size'] = diag_offset + diag.DIAG_STATE_BYTES
             group['labels']['status'], group['values']['status'] = STATUS_TITLE_SLOT, STATUS_ROOT_VALUE_SLOT
         group['status'] = status
         for page in pages:
@@ -526,6 +531,31 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     check_refresh(refresh)
     codes = shutter_sound.code(plan, f, parts, anchor_table) if sound else {}
     codes.update(config_store.code(f, cfg_paths, cfg_buf_offset, cfg_lock_offset))
+    if status:
+        diag_data = diag.prepare_data(plan)
+        status_label_table = plan.alloc(struct.pack(
+            f'<{len(STATUS_ROWS)}I', *(status['strings'][k] for k in STATUS_ROWS)))
+        status_screen_slots = plan.alloc(struct.pack(
+            f'<{2 * MAX_ROWS}H', *STATUS_SCREEN_LABELS, *STATUS_SCREEN_VALUES))
+        codes.update(diag.build_code(
+            f, status, status['diag_offset'], diag_data, status_label_table, status_screen_slots))
+        # Unified stock list row-widget rebuild hook at 0x1045C99C(page r0, hide r1):
+        # dispatches scrolling row updates for Status (and Photo LUT when present).
+        from ..photo.photo_lut_ui import PAGE_INDEX as PLUT_PAGE_INDEX, ROWS_BUILD, ROWS_BUILD_ENTRY
+        plut_check = (
+            f"{constant('r3', PLUT_PAGE_INDEX)} cmp r2,r3; bne rb_skip;"
+            f"mov r0,r4; {invoke(f['plut_rows'])} b rb_skip;"
+            if plut else ''
+        )
+        codes['rows_build_hook'] = (
+            'cmp r1,#0; bne rb_orig; cmp r0,#0; beq rb_orig; push {r0-r4,lr}; mov r4,r0;'
+            f"ldrh r2,[r4,#2]; {constant('r3', STATUS_INDEX)} cmp r2,r3; bne rb_not_status;"
+            f"mov r0,r4; {invoke(f['status_rows'])} b rb_skip;"
+            f"rb_not_status: {plut_check}"
+            'rb_skip: pop {r0-r4,lr};'
+            f"rb_orig: push.w {{r0,r1,r4-r11,lr}}; movs r5,r0; mov.w r6,#0;"
+            f"{constant('r12', ROWS_BUILD + 10 + 1)} bx r12;"
+        )
     from .ui import ui_code
     fragments = shutter_sound.fragments(f, strings, parts, child_templates, group) if sound else None
     codes.update(ui_code(f, strings, errors, anchor_table, template, child_templates, pages,
@@ -734,7 +764,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                                SOUND_GROUP_TITLE_SLOT,shutter_sound.ROW_IDS))
     # Pages longer than one screen scroll as the stock lists do (stock moves the window and
     # draws the scrollbar): geometry for one screen, the header's high half rows per screen.
-    scrolling = {pl.PAGE_INDEX} if plut else set()
+    scrolling = ({pl.PAGE_INDEX} if plut else set()) | ({STATUS_INDEX} if status else set())
     for index, count, label, value, title, identifiers in page_specs:
         if count > MAX_ROWS and index not in scrolling:
             raise ValueError(f'Owned menu page {index} has {count} rows; only {MAX_ROWS} fit one screen')
@@ -836,6 +866,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         if name in f:
             plan.edit(site, jump(site, f[name], length),
                       ('Sound hook: ' if name in ('shot', 'config', 'data') else 'Menu hook: ') + name)
+    if status:
+        from ..photo.photo_lut_ui import ROWS_BUILD, ROWS_BUILD_ENTRY
+        if plan.image.read(ROWS_BUILD, len(ROWS_BUILD_ENTRY)) != ROWS_BUILD_ENTRY:
+            raise ValueError('Unexpected stock list row rebuild entry')
+        plan.edit(ROWS_BUILD, jump(ROWS_BUILD, f['rows_build_hook'], len(ROWS_BUILD_ENTRY)),
+                  'Status: list rows follow the stock scroll (keys and touch)')
     report = {
         'functions': {k: hex(v | 1) for k, v in f.items()}, 'code_sizes': code_sizes,
         'pages': page_report, 'state_anchor': hex(STATE_ANCHOR + 16), 'anchor_table': hex(anchor_table),
@@ -860,7 +896,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Rows to activate from the root to reach each page: one (page, row, control id) per step.
         'menu_paths': menu_paths(group, categories, category_ids, by_key) if grouped else {},
         'status_page': (dict(index=STATUS_INDEX, page_offset=status['page_offset'], root_row=status['root_row'],
-                             flag_offset=status['flag_offset'], rows=list(status['system'] + status['members']),
+                             flag_offset=status['flag_offset'], diag_offset=status['diag_offset'],
+                             diag_log_path=diag.DIAG_LOG_PRIMARY,
+                             rows=list(status['system'] + status['members']),
                              control_ids=list(status['ids']), title_slot=STATUS_TITLE_SLOT,
                              root_value_slot=STATUS_ROOT_VALUE_SLOT, label_slots=STATUS_LABEL_SLOTS,
                              value_slots=STATUS_VALUE_SLOTS, build_tag=build_tag, card=card,

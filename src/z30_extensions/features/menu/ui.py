@@ -105,34 +105,29 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
     status_draw = ''
     if status:
         s, card = status['strings'], status['card']
-        def put(string, slot):
-            load_slot = f'movw r1,#{slot};' if slot >= 256 else f'movs r1,#{slot};'
-            return f"{c('r0',s[string])}{load_slot}movs r2,#0;{call('text')}"
-        from .framework import (STATUS_LABEL_SLOTS as L, STATUS_VALUE_SLOTS as V, STATUS_ROOT_VALUE_SLOT,
-                                CARD_LOADED, STATUS_SHARED_ROWS)
+        from .framework import STATUS_ROOT_VALUE_SLOT, CARD_LOADED
         from ..card.loader import CELL
-        category_labels += ''.join(put(key, L[key]) for key in status['system'] if key not in STATUS_SHARED_ROWS)
-        # The info rows sit in a shared slot pool (menu/slots.py choice6): written only while the
-        # Status page draws, never by the global refresh, which every extension page runs.
+        # The Status rows sit in a scrolling 8-row screen ring (4 dedicated low slots +
+        # 4 shared pool choice6 slots): written by status_rows when the Status page opens,
+        # draws or scrolls, never by the global refresh.
         code['status_info'] = f"""push {{r4,lr}};
-            {''.join(put(key, L[key]) + put(f'{key}_value', V[key]) for key in status['system'] if key in STATUS_SHARED_ROWS)}
+            {call('get')}cmp r0,#0;beq si_zero;
+            {c('r1', status['page_offset'])}add r0,r0,r1;
+            si_zero:{call('status_rows')}
             pop {{r4,pc}};"""
-        status_draw = f"ldrh r0,[r4,#2];{c('r1',status['index'])}cmp r0,r1;bne status_done;{call('status_info')}status_done:"
-        if status.get('banner_debug'):
-            # Diagnostic builds: the ready banner's readout instead of the build tag.
-            category_labels += f"{invoke(status['banner_debug']['text'])}movs r1,#{V['version']};movs r2,#0;{call('text')}"
-        else:
-            category_labels += put('version_value', V['version'])
-        category_labels += put('features_value', V['features'])
-        # r6 counts problems: a card patch not cleanly loaded, a settings save that failed.
-        card_value = (f"""{c('r0',CELL)}ldrh r1,[r0];movw r2,#{CARD_LOADED};cmp r1,r2;beq st_card_ok;
-            adds r6,#1;{c('r0',s['check'])}b st_card_put;st_card_ok:{c('r0',s['loaded'])}st_card_put:"""
-                      if card else c('r0', s['built_in']))
+        status_draw = (f"ldrh r0,[r4,#2];{c('r1',status['index'])}cmp r0,r1;bne status_done;"
+                       f"mov r0,r4;{call('status_rows')}status_done:{call('diag_tick')}")
+        route_action = (f"ldrh r2,[r4,#2];{c('r12',status['index'])}cmp r2,r12;bne not_status;"
+                        f"{call('status_action')}b action_done;not_status:") + route_action
+        page_restore += call('diag_restore')
+        # Global refresh writes only the Status root value (Normal / Check); never touches pool slots.
+        card_check = (f"""{c('r0',CELL)}ldrh r1,[r0];movw r2,#{CARD_LOADED};cmp r1,r2;beq st_card_ok;
+            adds r6,#1;st_card_ok:""" if card else '')
         category_labels += f"""{call('get')}mov r5,r0;movs r6,#0;
-            {card_value}movs r1,#{V['card']};movs r2,#0;{call('text')}
-            {c('r0',s['saved'])}cmp r5,#0;beq st_saved_put;{c('r1',status['flag_offset'])}ldr r1,[r5,r1];cmp r1,#0;beq st_saved_put;
-            adds r6,#1;{c('r0',s['not_saved'])}st_saved_put:movs r1,#{V['settings']};movs r2,#0;{call('text')}
-            {c('r0',s['normal'])}cmp r6,#0;beq st_root_put;{c('r0',s['check'])}
+            {card_check}
+            cmp r5,#0;beq st_root_chk;{c('r1',status['flag_offset'])}ldr r1,[r5,r1];cmp r1,#0;beq st_root_chk;
+            adds r6,#1;
+            st_root_chk:{c('r0',s['normal'])}cmp r6,#0;beq st_root_put;{c('r0',s['check'])}
             st_root_put:movs r1,#{STATUS_ROOT_VALUE_SLOT};movs r2,#0;{call('text')}"""
     group_copy = group_labels = ''
     if group:
@@ -303,9 +298,11 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
             original:pop {{r0-r4,lr}};push {{r4-r10,lr}};movs r5,r0;mov r6,r1;
             .balign 4;ldr.w pc,[pc,#0];.word 0x103ce80d;
         """
-    # A failed settings save (RESULT 8) also marks the status page until the next start.
+    # A failed settings save (RESULT 8) also marks the status page until the next start;
+    # any error popup also notifies the diagnostic logger (immediate flush when Auto log is ON).
     save_flag = (f"""ldr r1,[r0,#{RESULT}];cmp r1,#8;bne no_save_flag;
-        {c('r1',status['flag_offset'])}movs r2,#1;str r2,[r0,r1];no_save_flag:""" if status else '')
+        {c('r1',status['flag_offset'])}movs r2,#1;str r2,[r0,r1];no_save_flag:
+        push {{r0,r1}};{call('diag_on_error')}pop {{r0,r1}};""" if status else '')
     code['show_error']=f"""
         push {{r4,lr}};mov r4,r0;{call('get')}cmp r0,#0;beq done;{save_flag}
         {c('r1',popup_offset)}add r1,r0,r1;str r4,[r1,#4];

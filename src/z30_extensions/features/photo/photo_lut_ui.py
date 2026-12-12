@@ -228,10 +228,6 @@ def finish(plan, f, extension, identifiers):
         extension['codes'][name] = extension['codes'][name].replace('PLUT_IDS;', c('r1', ids))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
-    if plan.image.read(ROWS_BUILD, len(ROWS_BUILD_ENTRY)) != ROWS_BUILD_ENTRY:
-        raise ValueError('Unexpected stock list row rebuild entry')
-    plan.edit(ROWS_BUILD, jump(ROWS_BUILD, f['plut_rows_hook'], len(ROWS_BUILD_ENTRY)),
-              'Photo LUT: list rows follow the stock scroll (keys and touch)')
     plan.features['photo_lut_control'] = dict(
         default=0, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
         state_offset=extension['state_offset'], core_cell=hex(f['plut_core_cell']),

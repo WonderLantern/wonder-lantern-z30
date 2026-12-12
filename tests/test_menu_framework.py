@@ -166,6 +166,7 @@ class MenuFrameworkTests(unittest.TestCase):
         # A tab build brings the framework even without feature pages (GUI kits always
         # have the tab): the root holds the status page, plus the sound group with sound.
         from z30_extensions.build import build
+        from z30_extensions.features.menu.framework import STATUS_ROWS
         self.assertNotIn('menu_framework', build(self.stock, 'focal-length')[1]['features'])
         for preset, rows in (('focal-length', ['status']), (['liveview-dual', 'focal-length'], ['status']),
                              ('shutter-sound', ['status', 'sound'])):
@@ -173,8 +174,7 @@ class MenuFrameworkTests(unittest.TestCase):
             self.assertIn('menu_tab', features)
             menu = features['menu_framework']
             self.assertEqual([row['key'] for row in menu['menu_categories']], rows)
-            self.assertEqual(menu['status_page']['rows'],
-                             ['card', 'host', 'version', 'features', 'settings', 'copyright', 'project'])
+            self.assertEqual(menu['status_page']['rows'], list(STATUS_ROWS))
 
     def test_menu_tab_icons(self):
         from z30_extensions.features.menu import tab as menu_tab
