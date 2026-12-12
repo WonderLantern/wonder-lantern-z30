@@ -159,6 +159,27 @@ def lut_symbol(d):
         d.rectangle((1 * S + o, 4 * S + o, 19 * S + o, 18 * S + o), outline=255, width=2 * S)
 
 
+def draw_dial_plut(label):
+    """64x32 Fn+dial horizontal strip tile matching Nikon's Picture Control tiles (64x32 MASK)."""
+    dw, dh = 64, 32
+    big = Image.new('L', (dw * S, dh * S), 0)
+    d = ImageDraw.Draw(big)
+    for k in range(3):
+        o = k * 4 * S
+        d.rectangle((1 * S + o, 4 * S + o, 17 * S + o, 18 * S + o), outline=255, width=2 * S)
+    size = 28 * S
+    f = font(size)
+    box = d.textbbox((0, 0), label, font=f)
+    while box[3] - box[1] > 24 * S or box[2] - box[0] > (dw - 31) * S:
+        size -= S
+        f = font(size)
+        box = d.textbbox((0, 0), label, font=f)
+    tx = 29 * S + ((dw - 30) * S - (box[2] - box[0])) // 2 - box[0]
+    ty = (dh * S - (box[3] - box[1])) // 2 - box[1]
+    d.text((tx, ty), label, font=f, fill=255)
+    return big.resize((dw, dh), Image.LANCZOS)
+
+
 def soft_symbol(d):
     """Concentric glowing halo circles representing soft focus mist."""
     cx, cy = 16 * S, 16 * S
@@ -210,11 +231,17 @@ def main():
     icons.update({f'soft_st_{n}': draw_labelled(soft_symbol, label) for n, label in enumerate(('OFF', 'W', 'B'))})
     icons.update({f'soft_lv_{n}': draw_badge(label) for n, label in enumerate(('L', 'M', 'S'))})
     icons.update({f'plut_str_{n}': draw_badge(label) for n, label in enumerate(('100%', '75%', '50%', '25%'))})
+    dial_plut = {n: draw_dial_plut('OFF' if n == 0 else f'{n:02d}') for n in range(17)}
     for item, image in icons.items():
         out = io.BytesIO()
         image.save(out, 'PNG', optimize=True)
         (OUT / f'imenu_icon_{item}.png').write_bytes(out.getvalue())
         print(f'imenu_icon_{item}.png {len(out.getvalue())} bytes')
+    for n, image in dial_plut.items():
+        out = io.BytesIO()
+        image.save(out, 'PNG', optimize=True)
+        (OUT / f'dial_icon_plut_{n}.png').write_bytes(out.getvalue())
+        print(f'dial_icon_plut_{n}.png {len(out.getvalue())} bytes')
     if a.preview:
         sheet = Image.new('L', (sum(i.width + 8 for i in icons.values()), H), 40)
         x = 0

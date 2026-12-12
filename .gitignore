@@ -31,6 +31,7 @@
 !/src/z30_extensions/platform/menu_tab_icon_*.png
 !/src/z30_extensions/platform/menu_tab_strip.png
 !/src/z30_extensions/platform/imenu_icon_*.png
+!/src/z30_extensions/platform/dial_icon_*.png
 # Screenshots for the GUI packaging tutorial (docs/gui-tutorial.md).
 !/docs/images/gui-tutorial/*.png
 # Screenshots for the shutter sound tutorial (docs/shutter-sound-tutorial.md).

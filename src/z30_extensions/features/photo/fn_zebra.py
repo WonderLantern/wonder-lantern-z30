@@ -80,7 +80,7 @@ def prepare(plan, f, resources, allocation_size):
         root:mov r0,r4;{call('page_return')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
     return dict(page_offset=page_offset, state_offset=state_offset,
-                allocation_size=state_offset + 16, codes=codes)
+                allocation_size=state_offset + 448, codes=codes)
 
 
 def finish(plan, f, extension, identifiers):
@@ -117,6 +117,19 @@ ACTION_FILTER_RESUME = ACTION_FILTER + len(ACTION_FILTER_STOCK)
 DIAL_MAP_FN = 0x103063D0
 DIAL_MAP_STOCK = bytes.fromhex('362817d025dc0d284cd009dc')
 UI_STATE_FN = 0x10310C4C   # returns 0 in live view
+# Stock "Fn held" state (0x1008xxxx module, 2026-12-11 research): each button binding (76 bytes)
+# keeps at +0x2C the key of its hold + dial function and at +0x38 the dial mode looked up from it
+# (0x10085B40, table 0x107251B8: function code -> mode 0..0x16, None -> 0). A press stores the
+# mode in [0xC1811B3C + 0x1D] (0x10083544); while it is non-zero the dials go to the mode
+# dispatch (0x10085426) and not to exposure (0x1008570C). A shadow Photo LUT button gets
+# BIND_MODE, which no stock function uses: the stock blocks exposure and draws no list of its
+# own (UI id 0); every mode reader takes it (validity 0x10081B72 says yes, the dispatch returns).
+# Checked on each key event in the binding scan (0x100836C2), so it follows WL-FNKEY.CFG.
+BIND_MODE = 0x19
+BIND_SCAN = 0x100836C2
+BIND_SCAN_STOCK = bytes.fromhex('9af83800d0b1e26857f82810')  # ldrb.w r0,[sl,#0x38]; cbz r0,skip; ldr r2,[r4,#0xc]; ldr.w r1,[r7,r8,lsl #2]
+BIND_SCAN_RESUME, BIND_SCAN_SKIP = BIND_SCAN + 12, 0x100836FE
+BIND_GET = 0x101990A0      # the module's settings read (key) -> value
 KEY_MAP_FN = 0x10359810    # called by stock ACTION_FILTER
 # Physical key-hold state struct at 0xC200A7A0 (returned by 0x102F1412(1), literal at 0x102F15EC;
 # checked at 0x102F1560 / 0x102F2EDE): bit 14 (0x4000) of u16 at +0x04 = Fn1 held, +0x2C = Fn2 held.
@@ -169,7 +182,8 @@ SIZES_HOOK = dict(fn_shadow=160, fn_plut_shadow=160, fn_key_shadow=96, fn_take=1
                   fn_choose1=96, fn_choose2=96, fn_choose_plut1=96, fn_choose_plut2=96,
                   fn_tail1=128, fn_tail2=128, fn_icon=112, fn_name=112, fn_name_set=112,
                   fn_post=96, fn_press1=64, fn_press2=64, fn_screen1=48, fn_screen2=48,
-                  fn_dial_try=288, fn_dial_filter=96, fn_dial_map=128)
+                  fn_dial_try=576, fn_dial_filter=96, fn_dial_map=128,
+                  fn_lut_mode=96, fn_bind_scan=96)
 
 
 def free_ids(plan, count):
@@ -257,6 +271,11 @@ def add(plan):
 
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES_HOOK.items()}
     plut_ascii_label = plan.alloc(b'Photo LUT\0') if has_plut else 0
+    strip_info = None
+    if has_plut:
+        from . import fn_lut_strip
+        strip_info = fn_lut_strip.add(plan, control, plut_ctrl, plut_feat, menu,
+                                      plut_ascii_label, PLUT_TITLE_SLOT)
     fn = lambda name: n(f[name])
     codes = {}
     # fn_shadow(button): 1 while stock function is None and zebra record (offset 0) names the button.
@@ -373,12 +392,19 @@ def add(plan):
         plut_fns = plut_ctrl['functions']
         next_slot_fn = int(plut_feat['next_slot'], 16) & ~1
         draw_hud_fn = int(plut_feat['draw_hud'], 16) & ~1
-        codes['fn_dial_try'] = f'''push {{r4-r6,lr}};mov r4,r0;
-            cmp r4,#0x45;beq d_back;cmp r4,#0x48;beq d_back;
-            cmp r4,#0x46;beq d_fwd;cmp r4,#0x47;bne d_no;
-            d_fwd:movs r5,#1;b d_chk_lv;
-            d_back:mvn r5,#0;
-            d_chk_lv:{n(UI_STATE_FN)}cmp r0,#0;bne d_no;
+        strip_name_cb = int(strip_info['functions']['strip_name_cb'], 16) & ~1
+        codes['fn_dial_try'] = f'''push {{r4-r9,lr}};sub sp,#4;mov r4,r0;
+            subs r0,r4,#0x45;cmp r0,#4;blo d_grp;
+            subs r0,r4,#0x83;cmp r0,#4;blo d_grp;
+            subs r0,r4,#0x8a;cmp r0,#4;blo d_grp;
+            subs r0,r4,#0x99;cmp r0,#4;blo d_grp;
+            subs r0,r4,#0x9d;cmp r0,#4;bhs d_no;
+            d_grp:movs r9,#0;cmp r0,#2;blo d_main;
+            movs r9,#1;cmp r0,#2;beq d_fwd;b d_back;
+            d_main:cmp r0,#1;beq d_fwd;
+            d_back:mvn r5,#0;b d_chk_st;
+            d_fwd:movs r5,#1;
+            d_chk_st:{n(UI_STATE_FN)}cmp r0,#9;beq d_state9;cmp r0,#0;bne d_no;
             {c('r0',MODE)}ldrb r0,[r0,#0x44];cmp r0,#0;bne d_no;
             {c('r0',FN1_HOLD_ADDR)}ldrh r0,[r0];tst r0,#{FN_HOLD_MASK};beq d_chk_fn2;
             movs r0,#1;{fn('fn_plut_shadow')}cmp r0,#0;bne d_take;
@@ -389,8 +415,34 @@ def add(plan):
             ldr r0,[r0];mov r1,r5;{n(next_slot_fn)}mov r6,r0;
             {ext(plut_fns,'plut_select')}
             mov r0,r6;{n(draw_hud_fn)}
-            d_yes:movs r0,#1;pop {{r4-r6,pc}};
-            d_no:movs r0,#0;pop {{r4-r6,pc}};'''
+            b d_yes;
+            d_state9:{c('r0',fn_lut_strip.STRIP_STATE)}ldrb r0,[r0,#1];
+            cmp r0,#{fn_lut_strip.STRIP_TYPE};bne d_no;
+            {ext(control,'fnkey_get')}mov r7,r0;cmp r7,#0;beq d_yes;
+            cmp r9,#0;beq d_s9_str;
+            ldr r8,[r7,#{fn_lut_strip.ST_COUNT}];cmp r8,#1;bhi d_s9_move;
+            movs r0,#0;movs r1,#0;{n(strip_name_cb)}{n(fn_lut_strip.STRIP_COMMIT_OSD)}
+            b d_yes;
+            d_s9_move:{ext(plut_fns,'plut_get')}cmp r0,#0;beq d_yes;
+            ldr r6,[r0];add r1,r7,#{fn_lut_strip.ST_SLOTS};movs r2,#0;
+            d_s9_find:ldrb r3,[r1,r2];cmp r3,r6;beq d_s9_found;
+            adds r2,#1;cmp r2,r8;blo d_s9_find;
+            ldr r2,[r7,#{fn_lut_strip.ST_LAST_IDX}];cmp r2,r8;it hs;movhs r2,#0;
+            d_s9_found:adds r2,r2,r5;cmp r2,#0;bge d_s9_hi;subs r2,r8,#1;b d_s9_pick;
+            d_s9_hi:cmp r2,r8;it hs;movhs r2,#0;
+            d_s9_pick:ldrb r6,[r1,r2];str r5,[r7,#{fn_lut_strip.ST_LAST_DIR}];
+            mov r0,r6;{ext(plut_fns,'plut_select')}
+            {n(fn_lut_strip.STRIP_TICK_FN)}{n(fn_lut_strip.STRIP_COMMIT_OSD)}
+            b d_yes;
+            d_s9_str:{ext(plut_fns,'plut_get')}cmp r0,#0;beq d_yes;
+            ldr r1,[r0];cmp r1,#0;beq d_yes;
+            ldr r2,[r0,#{fn_lut_strip.PLUT_STRENGTH_OFF}];cmp r2,#{fn_lut_strip.STR_COUNT - 1};it hi;movhi r2,#0;
+            adds r2,r2,r5;and r2,r2,#{fn_lut_strip.STR_COUNT - 1};
+            str r5,[r7,#{fn_lut_strip.ST_STR_DIR}];
+            mov r0,r2;{ext(plut_fns,'plut_set_strength')}
+            {n(fn_lut_strip.STRIP_TICK_FN)}{n(fn_lut_strip.STRIP_COMMIT_OSD)}
+            d_yes:movs r0,#1;add sp,#4;pop {{r4-r9,pc}};
+            d_no:movs r0,#0;add sp,#4;pop {{r4-r9,pc}};'''
         codes['fn_dial_filter'] = f'''push {{r0,lr}};{fn('fn_dial_try')}cmp r0,#0;beq df_stock;
             pop {{r0,lr}};movs r0,#0;bx lr;
             df_stock:pop {{r0,lr}};
@@ -406,7 +458,25 @@ def add(plan):
             dm_gt36:ldr.w pc,={0x10306422 | 1};
             dm_0d:ldr.w pc,={0x10306474 | 1};
             dm_gt0d:ldr.w pc,={0x103063F0 | 1};'''
+        # fn_lut_mode(key) -> BIND_MODE for the photo Fn1 / Fn2 key of a shadow Photo LUT button, else 0.
+        # Runs in the dial module's task: no file access (no ensure), the module's own settings read.
+        codes['fn_lut_mode'] = f'''push {{r4,lr}};
+            {c('r1',BUTTONS[0]['key'])}cmp r0,r1;bne lm2;movs r4,#1;b lm_go;
+            lm2:{c('r1',BUTTONS[1]['key'])}cmp r0,r1;bne lm_no;movs r4,#2;
+            lm_go:{n(BIND_GET)}uxtb r0,r0;cmp r0,#0;bne lm_no;
+            {c('r0',MODE)}ldrb r0,[r0,#0x44];cmp r0,#0;bne lm_no;
+            {ext(control,'fnkey_get')}cmp r0,#0;beq lm_no;
+            ldr r0,[r0,#8];cmp r0,r4;bne lm_no;movs r0,#{BIND_MODE};pop {{r4,pc}};
+            lm_no:movs r0,#0;pop {{r4,pc}};'''
+        # Binding scan: a binding without a stock mode (or with ours) gets fn_lut_mode of its key.
+        codes['fn_bind_scan'] = f'''ldrb.w r0,[sl,#0x38];cbz r0,bs_chk;cmp r0,#{BIND_MODE};bne bs_have;
+            bs_chk:push {{r1-r4,r12,lr}};ldr.w r0,[sl,#0x2c];{fn('fn_lut_mode')}strb.w r0,[sl,#0x38];
+            pop {{r1-r4,r12,lr}};cmp r0,#0;beq bs_skip;
+            bs_have:ldr r2,[r4,#0xc];ldr.w r1,[r7,r8,lsl #2];ldr.w pc,={BIND_SCAN_RESUME | 1};
+            bs_skip:ldr.w pc,={BIND_SCAN_SKIP | 1};'''
     else:
+        codes['fn_lut_mode'] = 'movs r0,#0;bx lr;'
+        codes['fn_bind_scan'] = 'bx lr;'
         codes['fn_dial_try'] = 'movs r0,#0;bx lr;'
         codes['fn_dial_filter'] = 'movs r0,#0;bx lr;'
         codes['fn_dial_map'] = 'movs r0,#0;bx lr;'
@@ -524,6 +594,10 @@ def add(plan):
                   'Fn+dial: switch Photo LUT in live view (action filter)', ACTION_FILTER_STOCK)
         plan.edit(DIAL_MAP_FN, jump(DIAL_MAP_FN, f['fn_dial_map'], len(DIAL_MAP_STOCK)),
                   'Fn+dial: switch Photo LUT in live view (multi-key dial map)', DIAL_MAP_STOCK)
+        if im.read(BIND_SCAN, len(BIND_SCAN_STOCK)) != BIND_SCAN_STOCK:
+            raise ValueError('Unexpected stock Fn binding scan')
+        plan.edit(BIND_SCAN, jump(BIND_SCAN, f['fn_bind_scan'], len(BIND_SCAN_STOCK)),
+                  'Fn+dial: Photo LUT button holds the dials (stock Fn state, no exposure)', BIND_SCAN_STOCK)
     report_rows.sort(key=lambda r: (0 if r['key'] == 'zebra' else 1, r['button']))
     plan.features['fn_zebra'] = dict(
         rows=report_rows, steps=hex(step_copies[0]), steps_fn2=hex(step_copies[1]),
@@ -533,6 +607,7 @@ def add(plan):
         handlers=[dict(button=f"Fn{b['button']}", site=hex(b['press']), resume=hex(b['press'] + PRESS_BYTES),
                        photo_key=hex(b['key']), entry=hex(f[f"fn_press{b['button']}"] | 1)) for b in BUTTONS],
         dial_filter=dict(site=hex(ACTION_FILTER), entry=hex(f['fn_dial_filter'] | 1)) if has_plut else None,
+        bind_mode=hex(BIND_MODE) if has_plut else None,
         functions={k: hex(v | 1) for k, v in f.items()},
         condition='photo mode, stock function None (0), WL-FNKEY.CFG names this button',
         action='toggle photo zebra (press) / cycle Photo LUT with live preview HUD (Fn hold + dial)',
