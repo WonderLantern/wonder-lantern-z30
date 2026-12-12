@@ -101,7 +101,15 @@ def app_folder():
         bundle = next((p for p in folder.parents if p.suffix == '.app'), None)
         if bundle:
             folder = bundle.parent
-    return folder if _writable(folder / 'output') else Path.home() / 'WonderLanternZ30'
+    if _writable(folder / 'output'):
+        return folder
+    # The worker process starts with this folder as its working directory, so it has to exist.
+    fallback = Path.home() / 'WonderLanternZ30'
+    try:
+        fallback.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return Path.home()
+    return fallback
 
 
 def bundled_src():

@@ -210,6 +210,38 @@ class ApiRuleTests(unittest.TestCase):
             self.assertFalse(os.path.exists(ads))
 
 
+class AppFolderTests(unittest.TestCase):
+    """A packaged program whose own folder cannot be written uses ~/WonderLanternZ30;
+    the worker process is started there, so that folder has to exist."""
+
+    def app_folder(self, tmp, writable):
+        root = Path(tmp).resolve()             # /var is a link to /private/var on macOS
+        executable = root / 'Downloads' / 'WonderLanternZ30' / 'WonderLanternZ30.app' / 'Contents' / 'MacOS' / 'WonderLanternZ30'
+        with patch.object(app, 'frozen', return_value=True), \
+                patch.object(app.sys, 'platform', 'darwin'), \
+                patch.object(app.sys, 'executable', str(executable)), \
+                patch.object(Path, 'home', return_value=root), \
+                patch.object(app, '_writable', return_value=writable):
+            return app.app_folder()
+
+    def test_fallback_folder_is_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.app_folder(tmp, writable=False)
+            self.assertEqual(folder, Path(tmp).resolve() / 'WonderLanternZ30')
+            self.assertTrue(folder.is_dir())
+
+    def test_writable_app_folder_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            folder = self.app_folder(tmp, writable=True)
+            self.assertEqual(folder, root / 'Downloads' / 'WonderLanternZ30')
+            self.assertFalse((root / 'WonderLanternZ30').exists())
+
+    def test_home_when_the_fallback_cannot_be_created(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'mkdir', side_effect=OSError('read-only')):
+            self.assertEqual(self.app_folder(tmp, writable=False), Path(tmp).resolve())
+
+
 class WorkerTests(unittest.TestCase):
     def test_fit_args_drops_what_older_versions_do_not_take(self):
         def build(mode, source, states, output):
