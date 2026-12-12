@@ -22,8 +22,14 @@ When Custom DISP is ON and actual_disp in 0..3, byte p = pages[actual_disp]:
       accept when cdisp_hist_for_disp(actual_disp) != 0.
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
+from . import waveform_blob
 from .dual import GATE, WIDGET_GATE, HISTOGRAM, HOOKS as HIST_HOOKS, VIDEO_STOCK_WINDOWS
 from .full_info_windows import WINDOWS, PREFIXES
+
+HIST_DRAW_SITE = 0x103245FE
+HIST_DRAW_EXPECTED = bytes.fromhex('2de9ff5f' 'dff84890' '0646')
+HIST_DRAW_CONTINUE = HIST_DRAW_SITE + len(HIST_DRAW_EXPECTED)
+HIST_DRAW_SB = 0x1073F830
 
 
 def add(plan):
@@ -208,10 +214,49 @@ def add(plan):
         disp_hooks.append(dict(site=hex(site), entry=hex(entry | 1), size=len(code),
                                dest=dest, mode=mode, classifier=classifier))
 
+    # Exposure graph painter hook at 0x103245FE (Stock / Luma Wave / RGB Parade / RGB Hist).
+    graph_mode = getattr(plan, 'cdisp_graph_mode', None)
+    graph_info = None
+    if graph_mode:
+        if im.read(HIST_DRAW_SITE, len(HIST_DRAW_EXPECTED)) != HIST_DRAW_EXPECTED:
+            raise ValueError('Unexpected native histogram draw prologue at 0x103245FE')
+        plan.alloc(bytes((-plan.address) % 8))
+        wf_payload = plan.alloc(waveform_blob.PAYLOAD)
+        wf_hook = plan.alloc(bytes(80))
+        plan.put(wf_hook, assemble(f'''
+            push {{r0-r3, r12, lr}};
+            {n(graph_mode)}
+            cmp r0, #0;
+            beq fallback;
+            mov r1, r0;
+            ldr r0, [sp];
+            {c('r12', wf_payload | 1)}
+            blx r12;
+            cmp r0, #0;
+            beq fallback;
+            pop {{r0-r3, r12, lr}};
+            movs r0, #1;
+            bx lr;
+          fallback:
+            pop {{r0-r3, r12, lr}};
+            push.w {{r0-r12, lr}};
+            {c('sb', HIST_DRAW_SB)}
+            mov r6, r0;
+            .balign 4;
+            ldr.w pc, [pc, #0];
+            .word {HIST_DRAW_CONTINUE | 1};
+        ''', wf_hook, 80))
+        plan.edit(HIST_DRAW_SITE, jump(HIST_DRAW_SITE, wf_hook, len(HIST_DRAW_EXPECTED)),
+                  'Custom DISP: exposure graph painter (Luma Wave / RGB Parade / RGB Hist)',
+                  HIST_DRAW_EXPECTED)
+        graph_info = dict(site=hex(HIST_DRAW_SITE), hook=hex(wf_hook | 1),
+                          payload=hex(wf_payload), payload_bytes=len(waveform_blob.PAYLOAD))
+
     plan.features['custom_disp'] = dict(
         helpers=dict(map_info=hex(map_info | 1), map_level=hex(map_level | 1), map_class=hex(map_class | 1)),
         gate_hooks=gate_hooks,
         disp_hooks=disp_hooks,
         disp_hook_count=len(disp_hooks),
+        exposure_graph=graph_info,
     )
     return plan.features['custom_disp']

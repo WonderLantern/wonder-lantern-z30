@@ -1,0 +1,467 @@
+/*
+ * Multi-mode Exposure Graph payload for Z30 C 1.20 (position-independent Thumb-2).
+ *
+ * Hooks Z30's native HISTOGRAM_DRAW painter (0x103245FE).
+ *   mode == 0: return 0 (fall back to stock monochrome histogram)
+ *   mode == 1: Luma Waveform (64x32 BT.601 studio-swing luminance, Z7 II style)
+ *   mode == 2: RGB Parade (3-pane R | G | B waveforms, 32x32 per channel)
+ *   mode == 3: RGB Overlay Waveform (64x32 full-width additive R/G/B waveform)
+ *   mode == 4: RGB Overlay Histogram (64-bin additive R/G/B overlay with Y/C/M/W mixing)
+ *
+ * Zero pool allocation, zero VG_IMAGE / scissor conflicts, zero recursion.
+ */
+#include <stdint.h>
+
+#define LUMA_COLS   64u
+#define PARADE_COLS 32u
+#define HIST_BINS   64u
+#define WF_LEVELS   32u
+#define SAMPLE_ROWS 64u
+
+#define SRC_W 720u
+#define SRC_H 480u
+
+/* Z30 C 1.20 verified addresses (0x103245FE disassembly & af_tracker.c). */
+#define LCD_BASE        0x20144000u
+#define HIST_TABLE_PTR  0x1073F8ACu   /* *(0x1073F830 + 0x7C) */
+#define HIST_CTX_BYTE   0xC1821E29u   /* output context: 0 / 1 / 2 */
+
+#define RD32(a) (*(const volatile uint32_t *)(uintptr_t)(a))
+#define RD8(a)  (*(const volatile uint8_t *)(uintptr_t)(a))
+
+typedef int32_t (*range_fn)(uint32_t addr, uint32_t len, uint32_t op, uint32_t scope);
+typedef void (*rect_fn)(const int16_t *rect4, uint32_t color, uint32_t zero);
+typedef void (*commit_fn)(uint32_t flag);
+
+#define RANGE_SERVICE ((range_fn)0x10035AACu)  /* ARM mode: even address */
+#define DRAW_RECT     ((rect_fn)0x1032B86Du)   /* Thumb */
+#define DRAW_COMMIT   ((commit_fn)0x10455E1Bu) /* Thumb */
+
+/* Stock Z30 palette IDs (verified from palette table at 0x107298DC). */
+#define COL_BG     0x2F4u /* (  0,   0,   0, 128) */
+#define COL_GRID   0x2DAu /* (112, 112, 112, 255) */
+#define COL_BORDER 0x2D9u /* (160, 160, 160, 255) */
+#define COL_W_LOW  0x2D9u /* (160, 160, 160, 255) */
+#define COL_W_MID  0x2D7u /* (216, 216, 216, 255) */
+#define COL_W_HIGH 0x001u /* (255, 255, 255, 255) */
+
+/* R / G / B 3-tier density palettes (low / mid / high). */
+#define COL_R_LOW  0x002u /* (255,   0,   0, 255) */
+#define COL_R_MID  0x025u /* (251,  68,  68, 255) */
+#define COL_R_HIGH 0x28Du /* (240,  84,  84, 255) */
+
+#define COL_G_LOW  0x027u /* (  0, 196,  56, 255) */
+#define COL_G_MID  0x004u /* (  0, 255,   0, 255) */
+#define COL_G_HIGH 0x1DAu /* ( 67, 255,  36, 255) */
+
+#define COL_B_LOW  0x02Au /* (  0, 110, 248, 255) */
+#define COL_B_MID  0x2FAu /* (  0, 121, 255, 255) */
+#define COL_B_HIGH 0x05Du /* ( 52, 119, 255, 255) */
+
+/* Additive RGB mix colours for RGB Overlay Histogram. */
+#define COL_YELLOW  0x008u /* R + G */
+#define COL_CYAN    0x006u /* G + B */
+#define COL_MAGENTA 0x007u /* R + B */
+#define COL_WHITE   0x001u /* R + G + B */
+
+__attribute__((optimize("no-tree-loop-distribute-patterns")))
+static void zero_bytes(uint8_t *dst, uint32_t n) {
+    while (n--) *dst++ = 0u;
+}
+
+static int valid_dram(uint32_t addr, uint32_t span) {
+    if (!span || (addr & 3u)) return 0;
+    if (addr < 0x40000000u || addr + span <= addr || addr + span > 0xFF800000u) return 0;
+    return 1;
+}
+
+static int invalidate_plane(uint32_t addr, uint32_t bytes) {
+    if (addr < 0x80000000u) return 1;
+    uint32_t start = addr & ~63u;
+    uint32_t end = (addr + bytes + 63u) & ~63u;
+    return RANGE_SERVICE(start, end - start, 2u, 2u) > 0;
+}
+
+static int read_lcd_planes(uint32_t *y_out, uint32_t *yp_out,
+                           uint32_t *uv_out, uint32_t *uvp_out, int need_uv) {
+    uint32_t size = RD32(LCD_BASE + 0x204u);
+    if ((size & 0xFFFFu) != SRC_W || (size >> 16) != SRC_H) return 0;
+
+    uint32_t slot = (RD32(LCD_BASE + 0x260u) >> 8) & 3u;
+    uint32_t y = RD32(LCD_BASE + 0x210u + 4u * slot);
+    uint32_t yp = RD32(LCD_BASE + 0x240u);
+    if (yp < SRC_W || yp > 2048u || (yp & 3u) || !valid_dram(y, yp * SRC_H)) return 0;
+    *y_out = y;
+    *yp_out = yp;
+
+    if (need_uv) {
+        uint32_t uv = RD32(LCD_BASE + 0x220u + 4u * slot);
+        uint32_t uvp = RD32(LCD_BASE + 0x250u);
+        if (uvp < SRC_W || uvp > 2048u || (uvp & 3u) || !valid_dram(uv, uvp * (SRC_H / 2u))) return 0;
+        *uv_out = uv;
+        *uvp_out = uvp;
+    }
+    return 1;
+}
+
+static int read_hist_box(int16_t box[4]) {
+    uint32_t obj = RD32(HIST_TABLE_PTR);
+    if (obj < 0x10000000u || obj > 0xEE000000u || (obj & 3u)) return 0;
+    uint32_t geom = RD32(obj + 0x30u);
+    if (geom < 0x10000000u || geom > 0xEE000000u || (geom & 1u)) return 0;
+
+    uint32_t ctx = RD8(HIST_CTX_BYTE);
+    if (ctx > 1u) ctx = 2u;
+    const volatile int16_t *src = (const volatile int16_t *)(uintptr_t)(geom + 0x0Au + (ctx << 3));
+    box[0] = src[0];
+    box[1] = src[1];
+    box[2] = src[2];
+    box[3] = src[3];
+
+    int32_t w = (int32_t)box[2] - (int32_t)box[0];
+    int32_t h = (int32_t)box[3] - (int32_t)box[1];
+    if (box[0] < 0 || box[1] < 0 || w < 96 || h < (int32_t)WF_LEVELS + 2 ||
+        box[2] > 2048 || box[3] > 2048) {
+        return 0;
+    }
+    return 1;
+}
+
+static void fill_box(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color) {
+    int16_t r[4];
+    r[0] = (int16_t)x0;
+    r[1] = (int16_t)y0;
+    r[2] = (int16_t)x1;
+    r[3] = (int16_t)y1;
+    DRAW_RECT(r, color, 0u);
+}
+
+static uint32_t luma_level(uint32_t y) {
+    if (y <= 16u) return 0u;
+    if (y >= 235u) return WF_LEVELS - 1u;
+    return ((y - 16u) * (WF_LEVELS - 1u)) / 219u;
+}
+
+static uint32_t clamp_u8(int32_t v) {
+    if (v <= 0) return 0u;
+    if (v >= 255) return 255u;
+    return (uint32_t)v;
+}
+
+static uint32_t luma_ink(uint32_t density) {
+    if (density >= 4u) return COL_W_HIGH;
+    if (density >= 2u) return COL_W_MID;
+    if (density >= 1u) return COL_W_LOW;
+    return 0u;
+}
+
+static uint32_t parade_ink(uint32_t ch, uint32_t density) {
+    if (!density) return 0u;
+    if (ch == 0u) return (density >= 5u) ? COL_R_HIGH : ((density >= 2u) ? COL_R_MID : COL_R_LOW);
+    if (ch == 1u) return (density >= 5u) ? COL_G_HIGH : ((density >= 2u) ? COL_G_MID : COL_G_LOW);
+    return (density >= 5u) ? COL_B_HIGH : ((density >= 2u) ? COL_B_MID : COL_B_LOW);
+}
+
+static void draw_luma_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
+                               uint32_t y_addr, uint32_t yp) {
+    uint8_t plot[WF_LEVELS][LUMA_COLS];
+    zero_bytes(&plot[0][0], sizeof(plot));
+
+    for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
+        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+        const volatile uint8_t *line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+        for (uint32_t col = 0u; col < LUMA_COLS; ++col) {
+            uint32_t sx = ((2u * col + 1u) * SRC_W) / (2u * LUMA_COLS);
+            uint32_t lv = luma_level(line[sx]);
+            if (plot[lv][col] < 255u) plot[lv][col]++;
+        }
+    }
+
+    fill_box(bx, by, bx + bw, by + bh, COL_BG);
+    for (int32_t line = 0; line <= 4; ++line) {
+        int32_t gy = by + ((bh - 1) * line) / 4;
+        fill_box(bx, gy, bx + bw, gy + 1, COL_GRID);
+    }
+    fill_box(bx, by, bx + 1, by + bh, COL_BORDER);
+    fill_box(bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
+
+    for (uint32_t row = 0u; row < WF_LEVELS; ++row) {
+        int32_t y0 = by + 1 + (int32_t)((WF_LEVELS - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+        int32_t y1 = by + 1 + (int32_t)((WF_LEVELS - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+        if (y1 <= y0) y1 = y0 + 1;
+
+        uint32_t col = 0u;
+        while (col < LUMA_COLS) {
+            uint32_t start = col++;
+            uint32_t ink = luma_ink(plot[row][start]);
+            while (col < LUMA_COLS && luma_ink(plot[row][col]) == ink) ++col;
+            if (ink) {
+                int32_t x0 = bx + 1 + (int32_t)(start * (uint32_t)(bw - 2)) / (int32_t)LUMA_COLS;
+                int32_t x1 = bx + 1 + (int32_t)(col * (uint32_t)(bw - 2)) / (int32_t)LUMA_COLS;
+                if (x1 <= x0) x1 = x0 + 1;
+                fill_box(x0, y0, x1, y1, ink);
+            }
+        }
+    }
+}
+
+static void draw_rgb_parade(int32_t bx, int32_t by, int32_t bw, int32_t bh,
+                            uint32_t y_addr, uint32_t yp, uint32_t uv_addr, uint32_t uvp) {
+    uint8_t plot[3][WF_LEVELS][PARADE_COLS];
+    zero_bytes(&plot[0][0][0], sizeof(plot));
+
+    for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
+        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+        const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+        const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
+
+        for (uint32_t col = 0u; col < PARADE_COLS; ++col) {
+            uint32_t sx = ((2u * col + 1u) * SRC_W) / (2u * PARADE_COLS);
+            uint32_t uv_x = sx & ~1u;
+            int32_t yv = (int32_t)y_line[sx];
+            int32_t cb = (int32_t)uv_line[uv_x] - 128;
+            int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
+
+            int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
+            uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
+            uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
+            uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
+
+            uint8_t *pr = &plot[0][(r * (WF_LEVELS - 1u)) / 255u][col];
+            uint8_t *pg = &plot[1][(g * (WF_LEVELS - 1u)) / 255u][col];
+            uint8_t *pb = &plot[2][(b * (WF_LEVELS - 1u)) / 255u][col];
+            if (*pr < 255u) (*pr)++;
+            if (*pg < 255u) (*pg)++;
+            if (*pb < 255u) (*pb)++;
+        }
+    }
+
+    fill_box(bx, by, bx + bw, by + bh, COL_BG);
+    for (int32_t line = 0; line <= 4; ++line) {
+        int32_t gy = by + ((bh - 1) * line) / 4;
+        fill_box(bx, gy, bx + bw, gy + 1, COL_GRID);
+    }
+
+    int32_t pane_w = (bw - 4) / 3;
+    int32_t div1 = bx + 1 + pane_w;
+    int32_t div2 = div1 + 1 + pane_w;
+    fill_box(bx, by, bx + 1, by + bh, COL_BORDER);
+    fill_box(div1, by, div1 + 1, by + bh, COL_GRID);
+    fill_box(div2, by, div2 + 1, by + bh, COL_GRID);
+    fill_box(bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
+
+    int32_t pane_x[3] = { bx + 1, div1 + 1, div2 + 1 };
+    int32_t pane_widths[3] = { pane_w, pane_w, (bx + bw - 1) - (div2 + 1) };
+
+    for (uint32_t ch = 0u; ch < 3u; ++ch) {
+        int32_t px = pane_x[ch];
+        int32_t pw = pane_widths[ch];
+        for (uint32_t row = 0u; row < WF_LEVELS; ++row) {
+            int32_t y0 = by + 1 + (int32_t)((WF_LEVELS - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+            int32_t y1 = by + 1 + (int32_t)((WF_LEVELS - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+            if (y1 <= y0) y1 = y0 + 1;
+
+            uint32_t col = 0u;
+            while (col < PARADE_COLS) {
+                uint32_t start = col++;
+                uint32_t ink = parade_ink(ch, plot[ch][row][start]);
+                while (col < PARADE_COLS && parade_ink(ch, plot[ch][row][col]) == ink) ++col;
+                if (ink) {
+                    int32_t x0 = px + (int32_t)(start * (uint32_t)pw) / (int32_t)PARADE_COLS;
+                    int32_t x1 = px + (int32_t)(col * (uint32_t)pw) / (int32_t)PARADE_COLS;
+                    if (x1 <= x0) x1 = x0 + 1;
+                    fill_box(x0, y0, x1, y1, ink);
+                }
+            }
+        }
+    }
+}
+
+static uint32_t mask_to_color(uint32_t mask) {
+    /* bit 0 = R, bit 1 = G, bit 2 = B */
+    if (mask == 7u) return COL_WHITE;
+    if (mask == 3u) return COL_YELLOW;
+    if (mask == 6u) return COL_CYAN;
+    if (mask == 5u) return COL_MAGENTA;
+    if (mask == 1u) return COL_R_MID;
+    if (mask == 2u) return COL_G_MID;
+    return COL_B_MID;
+}
+
+static void draw_rgb_histogram(int32_t bx, int32_t by, int32_t bw, int32_t bh,
+                               uint32_t y_addr, uint32_t yp, uint32_t uv_addr, uint32_t uvp) {
+    uint16_t bins[3][HIST_BINS];
+    zero_bytes((uint8_t *)&bins[0][0], sizeof(bins));
+
+    /* Sample 64 x 64 = 4,096 pixels across the frame. */
+    for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
+        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+        const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+        const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
+
+        for (uint32_t col = 0u; col < HIST_BINS; ++col) {
+            uint32_t sx = ((2u * col + 1u) * SRC_W) / (2u * HIST_BINS);
+            uint32_t uv_x = sx & ~1u;
+            int32_t yv = (int32_t)y_line[sx];
+            int32_t cb = (int32_t)uv_line[uv_x] - 128;
+            int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
+
+            int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
+            uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
+            uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
+            uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
+
+            bins[0][r >> 2]++;
+            bins[1][g >> 2]++;
+            bins[2][b >> 2]++;
+        }
+    }
+
+    /* Scale cap: min(peak, 4 * mean) across all 3 channels (same as stock histogram). */
+    uint32_t peak = 1u;
+    for (uint32_t ch = 0u; ch < 3u; ++ch) {
+        for (uint32_t i = 0u; i < HIST_BINS; ++i) {
+            if (bins[ch][i] > peak) peak = bins[ch][i];
+        }
+    }
+    uint32_t cap = (SAMPLE_ROWS * HIST_BINS * 4u) / HIST_BINS; /* 4 * mean = 256 */
+    if (peak > cap) peak = cap;
+
+    fill_box(bx, by, bx + bw, by + bh, COL_BG);
+    for (int32_t i = 1; i <= 3; ++i) {
+        int32_t gx = bx + (bw * i) / 4;
+        fill_box(gx, by, gx + 1, by + bh, COL_GRID);
+    }
+    fill_box(bx, by, bx + bw, by + 1, COL_BORDER);
+    fill_box(bx, by + bh - 1, bx + bw, by + bh, COL_BORDER);
+    fill_box(bx, by, bx + 1, by + bh, COL_BORDER);
+    fill_box(bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
+
+    int32_t inner_h = bh - 2;
+    int32_t bot = by + bh - 1;
+
+    for (uint32_t i = 0u; i < HIST_BINS; ++i) {
+        int32_t x0 = bx + 1 + (int32_t)(i * (uint32_t)(bw - 2)) / (int32_t)HIST_BINS;
+        int32_t x1 = bx + 1 + (int32_t)((i + 1u) * (uint32_t)(bw - 2)) / (int32_t)HIST_BINS;
+        if (x1 <= x0) x1 = x0 + 1;
+
+        /* Heights for R, G, B in 0..inner_h */
+        int32_t h[3];
+        uint32_t id[3] = { 0u, 1u, 2u };
+        for (uint32_t ch = 0u; ch < 3u; ++ch) {
+            uint32_t v = ((uint32_t)bins[ch][i] * (uint32_t)inner_h) / peak;
+            if (v > (uint32_t)inner_h) v = (uint32_t)inner_h;
+            h[ch] = (int32_t)v;
+        }
+
+        /* Sort 3 channels ascending by height so we draw 3 non-overlapping additive bands. */
+        if (h[id[0]] > h[id[1]]) { uint32_t t = id[0]; id[0] = id[1]; id[1] = t; }
+        if (h[id[1]] > h[id[2]]) { uint32_t t = id[1]; id[1] = id[2]; id[2] = t; }
+        if (h[id[0]] > h[id[1]]) { uint32_t t = id[0]; id[0] = id[1]; id[1] = t; }
+
+        int32_t h0 = h[id[0]], h1 = h[id[1]], h2 = h[id[2]];
+        if (h0 > 0) {
+            fill_box(x0, bot - h0, x1, bot, COL_WHITE);
+        }
+        if (h1 > h0) {
+            uint32_t m = (1u << id[1]) | (1u << id[2]);
+            fill_box(x0, bot - h1, x1, bot - h0, mask_to_color(m));
+        }
+        if (h2 > h1) {
+            uint32_t m = (1u << id[2]);
+            fill_box(x0, bot - h2, x1, bot - h1, mask_to_color(m));
+        }
+    }
+}
+
+static void draw_rgb_overlay_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
+                                      uint32_t y_addr, uint32_t yp, uint32_t uv_addr, uint32_t uvp) {
+    uint8_t mask[WF_LEVELS][LUMA_COLS];
+    zero_bytes(&mask[0][0], sizeof(mask));
+
+    for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
+        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+        const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+        const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
+
+        for (uint32_t col = 0u; col < LUMA_COLS; ++col) {
+            uint32_t sx = ((2u * col + 1u) * SRC_W) / (2u * LUMA_COLS);
+            uint32_t uv_x = sx & ~1u;
+            int32_t yv = (int32_t)y_line[sx];
+            int32_t cb = (int32_t)uv_line[uv_x] - 128;
+            int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
+
+            int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
+            uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
+            uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
+            uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
+
+            mask[(r * (WF_LEVELS - 1u)) / 255u][col] |= 1u;
+            mask[(g * (WF_LEVELS - 1u)) / 255u][col] |= 2u;
+            mask[(b * (WF_LEVELS - 1u)) / 255u][col] |= 4u;
+        }
+    }
+
+    fill_box(bx, by, bx + bw, by + bh, COL_BG);
+    for (int32_t line = 0; line <= 4; ++line) {
+        int32_t gy = by + ((bh - 1) * line) / 4;
+        fill_box(bx, gy, bx + bw, gy + 1, COL_GRID);
+    }
+    fill_box(bx, by, bx + 1, by + bh, COL_BORDER);
+    fill_box(bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
+
+    for (uint32_t row = 0u; row < WF_LEVELS; ++row) {
+        int32_t y0 = by + 1 + (int32_t)((WF_LEVELS - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+        int32_t y1 = by + 1 + (int32_t)((WF_LEVELS - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+        if (y1 <= y0) y1 = y0 + 1;
+
+        uint32_t col = 0u;
+        while (col < LUMA_COLS) {
+            uint32_t start = col++;
+            uint32_t m = mask[row][start];
+            while (col < LUMA_COLS && mask[row][col] == m) ++col;
+            if (m) {
+                int32_t x0 = bx + 1 + (int32_t)(start * (uint32_t)(bw - 2)) / (int32_t)LUMA_COLS;
+                int32_t x1 = bx + 1 + (int32_t)(col * (uint32_t)(bw - 2)) / (int32_t)LUMA_COLS;
+                if (x1 <= x0) x1 = x0 + 1;
+                fill_box(x0, y0, x1, y1, mask_to_color(m));
+            }
+        }
+    }
+}
+
+__attribute__((section(".text.entry"), used))
+uint32_t wf_paint(uint32_t object, uint32_t mode) {
+    if (mode == 0u || mode > 4u) return 0u;
+    if (object < 0x80000000u || object > 0xEE000000u || (object & 3u)) return 0u;
+    if (RD32(object + 0x28u) == 0u) return 0u;
+
+    int16_t box[4];
+    if (!read_hist_box(box)) return 0u;
+
+    int need_uv = (mode != 1u);
+    uint32_t y_addr = 0u, yp = 0u, uv_addr = 0u, uvp = 0u;
+    if (!read_lcd_planes(&y_addr, &yp, &uv_addr, &uvp, need_uv)) return 0u;
+
+    if (!invalidate_plane(y_addr, yp * SRC_H)) return 0u;
+    if (need_uv && !invalidate_plane(uv_addr, uvp * (SRC_H / 2u))) return 0u;
+    __asm__ volatile("dsb" ::: "memory");
+
+    int32_t bx = box[0];
+    int32_t by = box[1];
+    int32_t bw = (int32_t)box[2] - bx;
+    int32_t bh = (int32_t)box[3] - by;
+
+    if (mode == 1u) {
+        draw_luma_waveform(bx, by, bw, bh, y_addr, yp);
+    } else if (mode == 2u) {
+        draw_rgb_parade(bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
+    } else if (mode == 3u) {
+        draw_rgb_overlay_waveform(bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
+    } else {
+        draw_rgb_histogram(bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
+    }
+
+    DRAW_COMMIT(RD8(HIST_CTX_BYTE) == 1u ? 1u : 0u);
+    return 1u;
+}

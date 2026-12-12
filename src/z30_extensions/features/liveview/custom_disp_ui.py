@@ -12,9 +12,9 @@ Menu under Focus & display -> Custom DISP (two pages):
     4: DISP 3         summary -> opens detail subpage for DISP 3
     (DISP 4 stays stock Monitor Off.)
 
-  Detail subpage (988, 3 rows, shared for DISP 0..3):
+  Detail subpage (989, 3 rows, shared for DISP 0..3):
     0: Level          OFF / Stock / Type A
-    1: Histogram      OFF / ON
+    1: Histogram      OFF / Stock / Luma Wave / RGB Parade / RGB Wave / RGB Hist
     2: Detailed info  OFF / ON (OFF = Simple info)
 
 State block after the 44-byte root page object (32 bytes):
@@ -23,6 +23,8 @@ State block after the 44-byte root page object (32 bytes):
                     bits 1:0 = level (0 OFF, 1 Stock, 2 Type A)
                     bit 2    = histogram (0 OFF, 1 ON)
                     bit 3    = detailed info (0 Simple, 1 Detailed)
+                    bits 6:4 = graph style when bit 2 is set:
+                               0 Stock, 1 Luma Wave, 2 RGB Parade, 3 RGB Wave, 4 RGB Hist
                     default 0x0E060008:
                       DISP 0 = 0x08 (Detailed)
                       DISP 1 = 0x00 (Simple)
@@ -76,6 +78,7 @@ TITLE = 'Custom DISP'
 DISP_TITLES = ('DISP 0', 'DISP 1', 'DISP 2', 'DISP 3')
 LEVEL_LABELS = ('OFF', 'Stock', 'Type A')
 TOGGLE_LABELS = ('OFF', 'ON')
+HIST_LABELS = ('OFF', 'Stock', 'Luma Wave', 'RGB Parade', 'RGB Wave', 'RGB Hist')
 DETAIL_LABELS = ('Level', 'Histogram', 'Detailed info')
 # 12 summary strings indexed by detail * 6 + hist * 3 + level (level in 0..2).
 SUMMARY_LABELS = (
@@ -99,6 +102,7 @@ SIZES = dict(
     cdisp_level_get=112,
     cdisp_hist_for_disp=96,
     cdisp_hist_on=48,
+    cdisp_graph_mode=96,
     cdisp_apply=144,
     cdisp_save=144,
     cdisp_restore=224,
@@ -107,9 +111,9 @@ SIZES = dict(
     cdisp_open=160,
     cdisp_action=288,
     cdispd_labels=16,
-    cdispd_page_labels=352,
+    cdispd_page_labels=384,
     cdispd_open=160,
-    cdispd_action=320,
+    cdispd_action=384,
 )
 
 # Page descriptors for menu/framework.py register().
@@ -139,6 +143,7 @@ def prepare(plan, f, resources, allocation_size):
     s_title = resources.alloc(TITLE)
     disp_tbl = plan.alloc(struct.pack('<4I', *(resources.alloc(s) for s in DISP_TITLES)))
     toggle_tbl = plan.alloc(struct.pack('<2I', *(resources.alloc(s) for s in TOGGLE_LABELS)))
+    hist_tbl = plan.alloc(struct.pack('<6I', *(resources.alloc(s) for s in HIST_LABELS)))
     level_tbl = plan.alloc(struct.pack('<3I', *(resources.alloc(s) for s in LEVEL_LABELS)))
     detail_tbl = plan.alloc(struct.pack('<3I', *(resources.alloc(s) for s in DETAIL_LABELS)))
     summary_tbl = plan.alloc(struct.pack('<12I', *(resources.alloc(s) for s in SUMMARY_LABELS)))
@@ -181,6 +186,15 @@ def prepare(plan, f, resources, allocation_size):
         {c('r0', SNAPSHOT)}ldrb.w r0,[r0,#{DISP_OFFSET}];
         {call('cdisp_hist_for_disp')}pop {{r4,pc}};'''
 
+    # cdisp_graph_mode() -> r0 = 0 Stock, 1 Luma Wave, 2 RGB Parade, 3 RGB Wave, 4 RGB Hist.
+    codes['cdisp_graph_mode'] = f'''push {{r4,lr}};
+        {call('cdisp_get')}cbz r0,zero;
+        ldr r1,[r0];cmp r1,#1;bne zero;
+        {c('r2', SNAPSHOT)}ldrb.w r2,[r2,#{DISP_OFFSET}];cmp r2,#3;bhi zero;
+        add r1,r0,#4;ldrb r1,[r1,r2];tst r1,#4;beq zero;
+        ubfx r0,r1,#4,#3;cmp r0,#4;bhi zero;pop {{r4,pc}};
+        zero:movs r0,#0;pop {{r4,pc}};'''
+
     # cdisp_apply() -> writes the 9 histogram visibility mask words at 0xC1826718.
     # If Custom DISP is OFF (or state missing), writes stock 0x444.
     # If ON, writes union of (0x111 << p) for each DISP p in 0..3 with bit 2 set.
@@ -214,7 +228,8 @@ def prepare(plan, f, resources, allocation_size):
         ldr r6,[sp,#4];
         movs r2,#0;
         check:lsl r3,r2,#3;lsr r1,r6,r3;and r1,r1,#0xFF;
-        tst r1,#0xF0;bne apply;
+        tst r1,#0x80;bne apply;
+        ubfx r3,r1,#4,#3;cmp r3,#4;bhi apply;
         and r1,r1,#3;cmp r1,#2;bhi apply;
         adds r2,#1;cmp r2,#4;blo check;
         str r5,[r4];str r6,[r4,#4];
@@ -285,7 +300,9 @@ def prepare(plan, f, resources, allocation_size):
         adds r4,#1;cmp r4,#{DETAIL_ROWS};blo lbl_loop;
         and r0,r6,#3;cmp r0,#2;it hi;movhi r0,#0;
         {c('r2', level_tbl)}ldr r0,[r2,r0,lsl #2];{c('r1', DETAIL_MARK_SLOTS[0])}movs r2,#0;{call('text')}
-        ubfx r0,r6,#2,#1;{c('r2', toggle_tbl)}ldr r0,[r2,r0,lsl #2];{c('r1', DETAIL_MARK_SLOTS[1])}movs r2,#0;{call('text')}
+        movs r0,#0;tst r6,#4;beq put_hist;
+        ubfx r0,r6,#4,#3;cmp r0,#4;it hi;movhi r0,#0;adds r0,r0,#1;
+        put_hist:{c('r2', hist_tbl)}ldr r0,[r2,r0,lsl #2];{c('r1', DETAIL_MARK_SLOTS[1])}movs r2,#0;{call('text')}
         ubfx r0,r6,#3,#1;{c('r2', toggle_tbl)}ldr r0,[r2,r0,lsl #2];{c('r1', DETAIL_MARK_SLOTS[2])}movs r2,#0;{call('text')}
         movs r0,#0;pop {{r4-r6,pc}};'''
 
@@ -308,7 +325,11 @@ def prepare(plan, f, resources, allocation_size):
         and r2,r1,#3;adds r2,#1;cmp r2,#3;it hs;movhs r2,#0;
         bic r1,r1,#3;orr r1,r1,r2;b store;
         not_lvl:cmp r5,#1;bne not_hist;
-        eor r1,r1,#4;b store;
+        tst r1,#4;bne hist_was_on;
+        bic r1,r1,#0x70;orr r1,r1,#4;b store;
+        hist_was_on:ubfx r2,r1,#4,#3;adds r2,#1;cmp r2,#5;bhs hist_turn_off;
+        bic r1,r1,#0x70;lsl r2,r2,#4;orr r1,r1,r2;b store;
+        hist_turn_off:bic r1,r1,#0x74;b store;
         not_hist:eor r1,r1,#8;
         store:strb r1,[r0,r7];dmb ish;
         {call('cdisp_apply')}{call('cdisp_save')}mov r6,r0;
@@ -328,6 +349,7 @@ def prepare(plan, f, resources, allocation_size):
     plan.cdisp_get = f['cdisp_get']
     plan.cdisp_hist_for_disp = f['cdisp_hist_for_disp']
     plan.cdisp_hist_on = f['cdisp_hist_on']
+    plan.cdisp_graph_mode = f['cdisp_graph_mode']
 
     root_page = dict(page_offset=root_offset, state_offset=state_offset, fd_offset=8,
                      allocation_size=detail_offset, codes=codes)
