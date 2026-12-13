@@ -43,50 +43,52 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 
 ## 功能一览
 
-`full` 包含下表全部十八项功能，也可以单独选择或任意组合。画幅、斑马纹、码率、日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色和 AF-C 跟踪会自动带上扩展菜单框架；菜单框架不再依赖快门声音，不选 `shutter-sound` 时不包含声音功能。
+`full` 包含下表全部二十四项功能，也可以单独选择或任意组合。带菜单页的功能会自动带上扩展菜单框架；菜单框架不再依赖快门声音，不选 `shutter-sound` 时不包含声音功能。
 
 | 预设 | 功能 | 说明 |
 | --- | --- | --- |
-| `liveview-dual` | 在水平仪页后新增“顶部信息＋直方图＋水平仪”全信息 DISP 页 | [文档](docs/liveview-full-info.md) |
-| `shutter-sound` | 从 SD 卡读取自定义电子快门声音，可开关、选择文件、预听、重新加载 | [图文制作教程](docs/shutter-sound-tutorial.md) · [技术文档](docs/shutter-sound.md) |
+| `custom-disp` | 自定义 DISP 与实时曝光示波器：在 对焦与显示 → 自定义 DISP 中为 `DISP 0–3` 每页单独设置水平仪（关闭 / 原厂 / Type A）、曝光图表（关闭 / 原厂直方图 / 亮度波形图 Luma Wave / RGB 分量图 RGB Parade / RGB 叠加波形 RGB Wave / RGB 叠加直方图 RGB Hist）和详细 / 简洁信息；`DISP 4` 保持关闭显示屏；总开关关闭时与原厂完全一致；在 `full` 中取代 `liveview-dual` 与 `level-type-a` | [文档](docs/custom-disp.md) |
+| `shutter-sound` | 从 SD 卡读取自定义电子快门声音，可开关、选择文件、调节音量（25%–200%）、预听、重新加载 | [图文制作教程](docs/shutter-sound-tutorial.md) · [技术文档](docs/shutter-sound.md) |
 | `m900` | 启用原厂已有的 M 档长曝光路径，最长 900 秒 | — |
 | `mtp-fast` | 加速 MTP 属性列表查询，返回数据不变 | [验证](docs/verification.md) |
 | `video-rot` | 为新录像写入方向元数据，锁定开始录制时的方向 | [文档](docs/video-rotation.md) |
 | `bitrate-slowmo-uncap` | 机内三档码率并记忆，提高 4K/1080p 高画质码率；慢动作录制上限延长到 25 分钟 | [文档](docs/bitrate-slowmo-uncap.md) |
-| `aspect-profiles` | 六种照片比例，带半透明取景遮幅，保留原厂网格 | [文档](docs/aspect-profiles.md) |
-| `photo-zebra` | 把原厂斑马纹扩展到照片取景，独立开关 | [文档](docs/photo-zebra.md) |
+| `aspect-profiles` | 六种照片比例，由相机原生裁切取景并显示原厂黑边（同原厂 1:1 / 16:9），保留原厂内部网格 | [文档](docs/aspect-profiles.md) |
+| `photo-zebra` | 把原厂斑马纹扩展到照片取景，独立开关，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键切换 | [文档](docs/photo-zebra.md) |
 | `wifi-5ghz` | 全部有效无线配置请求 US/-1 国家码，解锁 5 GHz 连接 | 见注¹ |
 | `date-stamp` | JPEG 右下角的胶片风格日期水印，五种格式、四种颜色、可选光晕，随竖拍转向 | [文档](docs/date-stamp.md) |
 | `film-grain` | 机内 JPEG 加胶片颗粒，FUJI400 / HP5 两种风格、强度 1–6，移植自 Wonder Lantern Z5；可选“NEF 写入”，把对应的 Lightroom 颗粒写进 NEF 自带的 XMP；机内菜单默认关闭 | [文档](docs/film-grain.md)，已有实机确认（NEF 写入在 Lightroom Classic 和 Adobe Camera Raw 中确认） |
+| `soft-focus` | 机内柔焦（白柔 / 黑柔，弱 / 中 / 强，移植自 Wonder Lantern Z5），在 3D LUT 与颗粒之前作用于 JPEG 亮度平面，支持 i 菜单快捷项，默认关闭 | — |
+| `skin-soften` | 机内人像美颜磨皮（关闭 / 弱 / 中 / 强，移植自 Wonder Lantern Z5），基于原厂人脸框做保边平滑与羽化椭圆融合，支持 i 菜单快捷项，默认关闭 | — |
 | `portrait-ui` | 竖拿时照片取景信息和 i 菜单改为竖版，转动后自动补全，默认关闭；触摸跟着竖版位置，i 菜单设置页按 2/3 竖版显示；快门、光圈、ISO 滑条页竖版；直方图页竖拿时显示竖版直方图 | [文档](docs/portrait-ui.md) |
-| `nef-menu` | 在扩展菜单里选择 NEF 压缩类型（无失真压缩／压缩／未压缩），保存到 `WL-NEF.CFG` | [文档](docs/nef-compression.md)，12/14 位下三个选项已有实机确认 |
-| `gyro-evr` | 陀螺仪电子防抖：录像时打开电子减震即生效，修正偏航、俯仰、滚转，与镜头 VR 协同；裁切后对焦框 / 主体识别框跟着画面缩放；自定义菜单选标准 / 增强 / 原厂裁切 / 关闭 | [文档](docs/gyro-evr.md) |
+| `nef-menu` | 在扩展菜单里选择 NEF 压缩类型（无失真压缩／压缩／未压缩），保存到 `Z30/WL.CFG` | [文档](docs/nef-compression.md)，12/14 位下三个选项已有实机确认 |
+| `gyro-evr` | 陀螺仪电子防抖与 Gyroflow 元数据：录像时打开电子减震即生效，修正偏航、俯仰、滚转，与镜头 VR 协同，对焦框/主体识别框跟随裁切缩放；自定义菜单可选标准 / 增强 / 原厂裁切 / 关闭，并独立开关 Gyroflow 元数据写入（200 Hz 陀螺仪、加速度计及逐帧焦距/曝光） | [防抖文档](docs/gyro-evr.md) · [Gyroflow 元数据](docs/imu-embedding.md) |
 | `3d-tracking` | 3D 跟踪：按 OK 或半按快门开始的跟踪，识别到人物或动物后像触摸跟踪一样转为主体识别（细框），半按时也有效；照片拍摄菜单里选关闭 / 开启，默认关闭；**需要把 AF 区域模式设为"自动区域 AF（人物）"或"（动物）"** | [文档](docs/3d-tracking.md)，研究模块已实机验证，固件版待实机确认 |
 | `af-frame-colour` | 对焦框颜色改为类似尼康 EXPEED 7 机型（Z9、Z8、Z6III 等）的风格：跟踪框和人物 / 动物框平时白色，半按对上绿色、没对上红色，AF-S 和 AF-C 相同；录像模式的人物 / 动物框为白色；AF-C 普通自动区域框对上时绿色；其他框不变；照片拍摄菜单里可选开启 / 关闭（默认开启） | [文档](docs/af-frame-colour.md)，待实机确认 |
 | `af-tracker` | AF-C 跟踪：仿 EXPEED 7 机型的无主体跟踪对焦。照片模式自动区域 AF-C 半按时，图像跟踪器锁定相机最先对上的区域并跟住它，把对焦点、搜索窗口和绿格引到主体上，画面里更近的物体不会抢焦点；场景无法跟踪（平坦、虚化、太暗）时交还原厂 AF；照片拍摄菜单 / 对焦与显示：关闭 / 开启（框组固定 3×3） | [文档](docs/af-tracker.md)，待实机确认 |
 | `focus-lock` | 对焦范围锁与距离显示：照片取景时转动对焦环会显示 EXPEED 7 式距离标尺（花朵 … ∞，标记上方显示 x.x m）；对焦与显示 → Focus limit 可把当前距离设为这支镜头的近限 / 远限，AF 不越过；每支镜头按序列号存在 `WL-FOCUS.CFG`；第三方镜头不报告距离时不可用 | [文档](docs/lens-focus-lock.md)，待实机确认 |
-| `level-type-a` | Type A 水平仪：对焦与显示 → 水平线类型 选 Type A 时，照片后屏的原厂水平仪换成 EXPEED 7（Z8）式样：贯穿屏幕的横滚线、随俯仰移动的短标、中心参考，放平变绿；默认原厂；需要 `focus-lock`，卡加载版不含 | [文档](docs/level-type-a-research.md)，待实机确认 |
-| `iso-double-click` | 双击 ISO 切换自动 ISO：拍摄画面上快速按两下机身 ISO 按钮，照片模式切换 ISO 感光度自动控制开 / 关，视频模式切换 M 档自动 ISO；按住 ISO 转拨盘照旧；照片 → 连按ISO切换自动 可关闭（默认开启）；卡加载版不含 | [文档](docs/iso-double-click.md)，待实机确认 |
+| `iso-double-click` | 双击 ISO 切换自动 ISO：拍摄画面上快速按两下机身 ISO 按钮，照片模式切换 ISO 感光度自动控制开 / 关，视频模式切换 M 档自动 ISO；按住 ISO 转拨盘照旧；照片 → 连按ISO切换自动 可关闭（默认开启） | [文档](docs/iso-double-click.md)，待实机确认 |
 | `focal-length` | 照片取景对所有 CPU 镜头显示当前焦距（原厂只对电动变焦镜头显示），常开 | [文档](docs/focal-length.md)，已有实机确认 |
-| `photo-lut` | 拍摄直出 64 MiB 预展开 3D LUT（`.YF4`），在 JPEG 编码前精确套用，并通过 EXPEED 6 MIPU 硬件实现 60fps 实时取景预览；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）与自定义名称 | [LUT 使用教程](docs/lut-tutorial.md) |
+| `photo-lut` | 拍摄直出 3D LUT：支持 64 MiB 预展开 `.YF4`（双核加速直出＋EXPEED 6 MIPU 60fps 实时取景预览）与 1 KiB Direct-ISP 硬件模式（支持导入尼康 Flexible Color `.NP3`）；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）、自定义名称、LUT 强度（100/75/50/25%）及 Fn＋拨盘双行快捷条 | [LUT 使用教程](docs/lut-tutorial.md) |
 | `imenu-page2` | 拍照 i 菜单扩展至两页 24 格（支持自定义设定 f1 自定义第 2 页） | — |
 
 ¹ `wifi-5ghz` 只改无线国家请求，不写整机销售地区或 NVRAM。原本可用 2.4 GHz 第 12、13 信道的机身可能无法再连接这些信道（推断，未实测）。它不保证相机自身的 5 GHz 热点，也不保证提速；有效信道与功率需符合使用地点的规定。
 
 ### 可选预设（不在 `full` 中）
 
-下面两个预设把 NEF 固定为某种压缩类型，没有菜单，互斥，默认不包含在 `full` 中。和 `full` 一起选时会替换其中的 `nef-menu`，例如 `full nef-uncompressed`。
+以下预设不包含在 `full` 中，可按需单独选用或搭配组合：
 
 | 预设 | 功能 | 说明 |
 | --- | --- | --- |
-| `nef-uncompressed` | 构建时把 NEF 固定为未压缩 | [文档](docs/nef-compression.md)，已有实机确认 |
-| `nef-compressed` | 构建时把 NEF 固定为压缩（有损） | [文档](docs/nef-compression.md)，已有实机确认 |
+| `liveview-dual` | 旧版全信息 DISP 页：在水平仪页后新增“顶部信息＋直方图＋水平仪”页；已在 `full` 中被 `custom-disp` 取代，不能与 `custom-disp` 同选 | [文档](docs/liveview-full-info.md) |
+| `level-type-a` | 旧版全局 Type A 水平仪（EXPEED 7 / Z8 风格，需要 `focus-lock`）；已在 `full` 中被 `custom-disp` 的逐页 Type A 取代，不能与 `custom-disp` 同选 | [文档](docs/level-type-a-research.md) |
+| `nef-uncompressed` | 构建时把 NEF 固定为未压缩（无菜单）；与 `full` 同选时替换其中的 `nef-menu` | [文档](docs/nef-compression.md)，已有实机确认 |
+| `nef-compressed` | 构建时把 NEF 固定为压缩（有损，无菜单）；与 `full` 同选时替换其中的 `nef-menu` | [文档](docs/nef-compression.md)，已有实机确认 |
+| `battery-percent` | 实验性：照片取景电池图标显示精确电量百分比（≤20% 变红），常开 | — |
+| `net-priority` | 实验性：网络优先级菜单（默认 / 较高 / 激进），调节 Wi-Fi / PTP-IP 任务优先级 | — |
+| `af-priority` | 实验性：提升连续对焦任务 CONTAF / AF_AREA 优先级（仅整机刷写） | — |
 
-下面这个预设是实验性的 IMU 元数据（陀螺仪 + 加速度计）：录像时始终开启，没有菜单项。与 `gyro-evr` 互斥，只能选一个；和 `full` 一起选（`full imu-embedding`）时替换 `full` 里的 `gyro-evr`。
-
-| 预设 | 功能 | 说明 |
-| --- | --- | --- |
-| `imu-embedding` | 录像时记录机身陀螺仪、加速度计、逐帧焦距和曝光时间，录完后作为 Gyroflow 元数据轨道追加在视频文件后面（原厂文件一个字节不改，相机照常回放），供 Gyroflow 后期增稳；不改画面 | [文档](docs/imu-embedding.md)，实机（一台 Z30）：24–120p、慢动作、4K 各模式的陀螺仪与画面对齐在 +4～+7 ms，逐帧焦距跟着变焦；telemetry-parser 2026-12-02 起直接读原样的片段，Gyroflow 1.7.1 及更早的版本要先用随附脚本隐藏 `NCTG`（已弃用的 `--hide-nctg`）；嵌入让路等几项未在相机上验证，见文档；与 `gyro-evr` 互斥 |
+> 注：早期独立的 `imu-embedding` 预设已整合为 `gyro-evr` 菜单内的 Gyroflow 元数据开关，现作为 `gyro-evr` 的兼容别名保留。详情见[Gyroflow 元数据文档](docs/imu-embedding.md)。
 
 ## 快速开始
 
@@ -130,7 +132,7 @@ python patch.py liveview-dual m900 mtp-fast --card --patch-only --source "Z_30_0
 ```
 
 - `.[sound]` 安装 Keystone 汇编器。
-- 省略预设时会显示多选菜单：编号 1–22 依次是 `full`、上表十八项和三个可选预设；直接回车选 `full`。多个预设用空格分隔，重复的功能只应用一次。
+- 省略预设时会显示交互式多选菜单，包含 `full`、上表各项功能及可选预设；直接回车选 `full`。多个预设用空格分隔，重复的功能只应用一次。
 - GUI 打包程序打出的卡文件总是带第 8 个标签。即使所选功能都没有菜单页，第 8 个标签里也有“状态”页。
 - `tools/build_card.py` 提供同样的功能和几个额外选项，例如 `--menu-tab`（扩展菜单放到菜单左侧第 8 个标签，GUI 总是打开）和 `--no-banner`（去掉取景就绪提示）。
 - **macOS：** 如果安装后报 `fail to load the dynamic library`，在构建用的 Python 环境里执行：
@@ -205,7 +207,7 @@ SD 卡根目录/
 ### 其他功能
 
 - **视频方向**：开始录制时锁定 0°、90°、180° 或 270°，只写方向元数据，不旋转像素（[文档](docs/video-rotation.md)）。
-- **照片画幅**：遮幅强度约 50%，选“关闭”即恢复原厂画幅（[文档](docs/aspect-profiles.md)）。
+- **照片画幅**：由相机原生裁切取景并显示原厂黑边，选“关闭”即恢复原厂画幅（[文档](docs/aspect-profiles.md)）。
 - **日期水印**：默认关闭，只作用于机内生成的 JPEG（[文档](docs/date-stamp.md)）。
 
 ## 验证状态
@@ -242,6 +244,7 @@ SD 卡根目录/
 | [验证说明](docs/verification.md) | 单元测试、原厂指令执行与机身证据 |
 | [UI 验证记录](docs/ui-qemu.md) | 菜单、中文显示、字库与补字、语言页与固件升级页检查 |
 | [SD 卡加载说明](docs/card-loader.md) | 常驻 EG、卡文件格式、加载过程、日志代码与实机记录；前期内存探测见 [MMU 探测](docs/card-loader-probe.md) |
+| [自定义 DISP 与曝光示波器](docs/custom-disp.md) | 逐页自定义 DISP（水平仪含 Type A、Luma Wave / RGB Parade / RGB Wave / RGB Hist 实时示波器、详细/简洁信息） |
 | [扩展菜单框架](docs/menu-framework.md) | 框架与快门声音分离、分类根页、状态页、第 8 个标签；布局方案见 [menu-layout](docs/menu-layout.md) |
 | [取景就绪提示](docs/ready-banner.md) | 卡文件加载后的取景提示、图像对齐要求 |
 | [NOR 引导区读取](docs/nor-dump.md) | 在 `ptp_xfer` 上加只读窗口读 `0x10000000..0x1001FFFF`，为找 `SAPP` 式恢复通道准备 |

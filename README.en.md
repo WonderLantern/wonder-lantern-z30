@@ -15,8 +15,9 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 > Join QQ group **1134317265** to discuss usage, share LUTs/shutter sounds, report bugs, or get recovery help if something goes wrong during flashing.
 
 > [!IMPORTANT]
-> ### 💾 The SD card must be formatted as **exFAT**
-> The stock Z30 FAT32 driver only supports 8.3 short filenames and cannot open `Z30/WL.PATCH`. **A FAT32-formatted SD card will fail to load the feature patch.** Format your SD card as **exFAT** on a computer (cards 32 GB or smaller can also be formatted as exFAT on a PC/Mac; avoid formatting them in-camera, as the camera formats ≤ 32 GB cards back to FAT32).
+> ### 💾 SD card filesystem (exFAT / FAT32)
+> - **Loader v2.3+**: supports both **FAT32** (automatically falls back to 8.3 short filenames `Z30/WL~1.PAT` and `Z30/WL.PAT` under the stock FAT32 driver) and **exFAT**.
+> - **Older loaders (v2.2 and earlier)**: **exFAT** only; FAT32 cards cannot load `Z30/WL.PATCH`. Upgrade to loader v2.3+ or format the card as exFAT on a computer.
 
 > [!WARNING]
 > Modified firmware carries risk. Before flashing the loader:
@@ -42,50 +43,52 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 
 ## Features
 
-`full` enables all eighteen features below; each one can also be selected alone or in any combination. Aspect, zebra, bitrate, date stamp, film grain, portrait UI, the NEF compression menu, gyro e-VR, 3D tracking, AF frame colour and AF-C tracking automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
+`full` enables all twenty-four features below; each one can also be selected alone or in any combination. Features with a menu page automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
 
 | Preset | What it does | Notes |
 | --- | --- | --- |
-| `liveview-dual` | Adds a full-information DISP page (top info + histogram + level) after the level page | [Doc](docs/liveview-full-info.md) |
-| `shutter-sound` | Custom electronic-shutter sound from the SD card, with on/off, file choice, preview and reload | [Audio tutorial (ZH)](docs/shutter-sound-tutorial.md) · [Doc](docs/shutter-sound.md) |
+| `custom-disp` | Custom DISP & live exposure scopes: in Focus & display → Custom DISP, configure per-page level (OFF / Stock / Type A), exposure graph (OFF / Stock histogram / Luma Wave / RGB Parade / RGB Wave / RGB Hist) and Detailed / Simple info for `DISP 0–3`; `DISP 4` stays Monitor off; turning Custom DISP OFF restores 100% stock behavior; replaces `liveview-dual` and `level-type-a` in `full` | [Doc (Chinese)](docs/custom-disp.md) |
+| `shutter-sound` | Custom electronic-shutter sound from the SD card, with on/off, file choice, volume (25%–200%), preview and reload | [Audio tutorial (ZH)](docs/shutter-sound-tutorial.md) · [Doc](docs/shutter-sound.md) |
 | `m900` | Enables the stock M-mode long-exposure path, up to 900 s | — |
 | `mtp-fast` | Faster MTP property-list queries with identical replies | [Verification](docs/verification.md) |
 | `video-rot` | Writes orientation metadata for new videos, locked when recording starts | [Doc](docs/video-rotation.md) |
 | `bitrate-slowmo-uncap` | Three in-camera bitrate profiles with memory, higher 4K/1080p high-quality bitrates, 25-minute slow-motion limit | [Doc](docs/bitrate-slowmo-uncap.md) |
-| `aspect-profiles` | Six photo aspect ratios with a translucent live-view mask; the stock grid stays | [Doc](docs/aspect-profiles.md) |
-| `photo-zebra` | Extends the stock zebra pattern to photo live view, with its own switch | [Doc](docs/photo-zebra.md) |
+| `aspect-profiles` | Six photo aspect ratios with native camera live-view cropping and stock black bars (like stock 1:1 / 16:9); stock grid stays | [Doc](docs/aspect-profiles.md) |
+| `photo-zebra` | Extends the stock zebra pattern to photo live view, with its own switch and a Custom Setting f2 Fn1/Fn2 toggle | [Doc](docs/photo-zebra.md) |
 | `wifi-5ghz` | Requests the US/-1 country code on every valid wireless profile to unlock 5 GHz connections | See note¹ |
 | `date-stamp` | Film-style date stamp in the lower right of JPEGs: five formats, four colors, optional glow, follows portrait orientation | [Doc](docs/date-stamp.md) |
 | `film-grain` | Film grain on in-camera JPEGs: FUJI400 / HP5 styles, strength 1–6, ported from Wonder Lantern Z5; optional "Write to NEF" puts the matching Lightroom grain in the NEF's own XMP; off by default in the camera menu | [Doc (Chinese)](docs/film-grain.md), confirmed on a camera (Write to NEF checked in Lightroom Classic and Adobe Camera Raw) |
+| `soft-focus` | In-camera soft focus (White / Black, Low / Mid / High, ported from Wonder Lantern Z5) applied to JPEG luma before LUT & grain, with i-menu shortcut; off by default | — |
+| `skin-soften` | In-camera portrait skin softening (OFF / Low / Mid / High, ported from Wonder Lantern Z5) using stock face boxes with edge-preserving smoothing and feathered blending, with i-menu shortcut; off by default | — |
 | `portrait-ui` | Photo live-view info and the i menu turn to a portrait layout when the camera is held upright and fill in on their own after a turn; off by default; touch follows the portrait layout and i-menu setting pages show upright at 2/3; the shutter, aperture and ISO slider pages turn upright too; the histogram pages show an upright histogram | [Doc](docs/portrait-ui.md) |
-| `nef-menu` | Choose the NEF compression type (lossless / compressed / uncompressed) in the extension menu, saved to `WL-NEF.CFG` | [Doc](docs/nef-compression.md), all three choices confirmed on a camera in 12-bit and 14-bit |
-| `gyro-evr` | Gyro e-VR: in-body gyro stabilization while recording with electronic VR on; yaw, pitch and roll, cooperates with lens VR; AF and subject frames follow the extra crop; Extensions menu: Standard / Enhanced / Native crop / OFF | [Doc](docs/gyro-evr.md) |
+| `nef-menu` | Choose the NEF compression type (lossless / compressed / uncompressed) in the extension menu, saved to `Z30/WL.CFG` | [Doc](docs/nef-compression.md), all three choices confirmed on a camera in 12-bit and 14-bit |
+| `gyro-evr` | Gyro e-VR & Gyroflow metadata: in-body gyro stabilization while recording with electronic VR on (yaw, pitch, roll, cooperates with lens VR, AF/subject boxes follow crop); Extensions menu: Standard / Enhanced / Native crop / OFF, plus an independent toggle to embed 200 Hz gyro, accelerometer and per-frame focal length / exposure metadata for Gyroflow | [Gyro e-VR](docs/gyro-evr.md) · [Gyroflow metadata](docs/imu-embedding.md) |
 | `3d-tracking` | 3D tracking: tracking started with OK or a half-press hands over to a detected person or animal (the fine subject box) as touch tracking does, also during a half-press; photo shooting menu Disable / Enable, OFF by default; **needs the AF-area mode Auto-area AF (people) or (animals)** | [Doc](docs/3d-tracking.md); research module confirmed on a camera, firmware build to be confirmed |
 | `af-frame-colour` | AF frame colours in the style of Nikon EXPEED 7 cameras (Z9, Z8, Z6III and others): the tracking and person / animal boxes are white, green when a half-press focuses and red when it does not, in AF-S and AF-C alike; the movie-mode person / animal box is white; plain auto-area AF-C frames turn green in focus; other frames unchanged; photo shooting menu Enable / Disable (Enable by default) | [Doc](docs/af-frame-colour.md); to be confirmed on a camera |
 | `af-tracker` | AF-C tracking: subject-free tracking AF after the EXPEED 7 bodies. In photo auto-area AF-C a half-press locks an image tracker on the region the camera first focused on and steers the focus point, the search window and the green zones with it, so nearer objects elsewhere do not take the focus; scenes it cannot track (flat, defocused, too dark) are left to stock AF; photo shooting menu / Focus & display: OFF / ON (zone group always 3x3) | [Doc](docs/af-tracker.md); to be confirmed on a camera |
 | `focus-lock` | Focus limit and distance scale: turning the focus ring shows an EXPEED 7-style distance scale on the photo live view (flower ... infinity, x.x m above the marker); Focus & display -> Focus limit sets the current distance as this lens's near / far limit and AF stays inside; kept per lens (serial number) in `WL-FOCUS.CFG`; lenses that report no distance (third-party) are not supported | [Doc](docs/lens-focus-lock.md); to be confirmed on a camera |
-| `level-type-a` | Type A virtual horizon: with Focus & display -> Level type set to Type A, the stock level of the photo LCD live view becomes the EXPEED 7 (Z8) style: a roll line across the screen, pitch marks that move, a centre reference, green when level; Stock by default; needs `focus-lock`, not in card builds | [Doc](docs/level-type-a-research.md); to be confirmed on a camera |
-| `iso-double-click` | Double press of the body ISO button on the shooting screen toggles Auto ISO: ISO sensitivity auto control in photo mode, auto ISO in M in movie mode; holding ISO and turning a dial works as before; Photo -> ISO x2: Auto can turn it off (Enable by default); not in card builds | [Doc](docs/iso-double-click.md); to be confirmed on a camera |
+| `iso-double-click` | Double press of the body ISO button on the shooting screen toggles Auto ISO: ISO sensitivity auto control in photo mode, auto ISO in M in movie mode; holding ISO and turning a dial works as before; Photo -> ISO x2: Auto can turn it off (Enable by default) | [Doc](docs/iso-double-click.md); to be confirmed on a camera |
 | `focal-length` | Shows the focal length for every CPU lens in photo live view (stock: power-zoom lenses only); always on | [Doc](docs/focal-length.md), confirmed on a camera |
-| `photo-lut` | Direct-capture 64 MiB pre-expanded 3D LUT (`.YF4`) applied before JPEG encoding with EXPEED 6 MIPU live-view preview; 16 card slots (`Z30/LUT/LUT01..16.YF4`) and custom labels | [LUT tutorial (ZH)](docs/lut-tutorial.md) |
+| `photo-lut` | Direct-capture 3D LUTs: supports 64 MiB pre-expanded `.YF4` (dual-core accelerated JPEG capture + EXPEED 6 MIPU 60fps live-view preview) and 1 KiB Direct-ISP hardware mode (including Nikon Flexible Color `.NP3` import); 16 card slots (`Z30/LUT/LUT01..16.YF4`), custom labels, LUT strength (100/75/50/25%) and native 2-row Fn+dial strip | [LUT tutorial (ZH)](docs/lut-tutorial.md) |
 | `imenu-page2` | Extends the photo i-menu to 2 pages (24 cells, customizable via Custom Setting f1) | — |
 
 ¹ `wifi-5ghz` only changes the wireless country request; it does not write the camera's sales region or NVRAM. Cameras that could use 2.4 GHz channels 12 and 13 may no longer connect on them (inferred, not tested). It does not promise a 5 GHz access point from the camera itself or faster transfers, and the channels and power in use must suit local rules.
 
 ### Optional presets (not in `full`)
 
-The two presets below fix NEF to one compression type at build time, without a menu. They are mutually exclusive and are not part of `full`. Selected together with `full`, they replace the `nef-menu` inside it, for example `full nef-uncompressed`.
+The presets below are not included in `full` and can be selected individually or combined as needed:
 
 | Preset | What it does | Notes |
 | --- | --- | --- |
-| `nef-uncompressed` | Fixes NEF to uncompressed at build time | [Doc](docs/nef-compression.md), confirmed on a camera |
-| `nef-compressed` | Fixes NEF to compressed (lossy) at build time | [Doc](docs/nef-compression.md), confirmed on a camera |
+| `liveview-dual` | Legacy full-info DISP page (top info + histogram + level after the level page); replaced by `custom-disp` in `full`, cannot be combined with `custom-disp` | [Doc](docs/liveview-full-info.md) |
+| `level-type-a` | Legacy global Type A virtual horizon (EXPEED 7 / Z8 style, needs `focus-lock`); replaced by per-page Type A in `custom-disp`, cannot be combined with `custom-disp` | [Doc](docs/level-type-a-research.md) |
+| `nef-uncompressed` | Fixes NEF to uncompressed at build time (no menu); replaces `nef-menu` when combined with `full` | [Doc](docs/nef-compression.md), confirmed on a camera |
+| `nef-compressed` | Fixes NEF to compressed (lossy) at build time (no menu); replaces `nef-menu` when combined with `full` | [Doc](docs/nef-compression.md), confirmed on a camera |
+| `battery-percent` | Experimental: displays exact battery percentage on the photo live-view battery icon (red at ≤20%); always on | — |
+| `net-priority` | Experimental: network priority menu (Stock / Higher / Aggressive) for Wi-Fi / PTP-IP tasks | — |
+| `af-priority` | Experimental: raises CONTAF / AF_AREA task priorities for AF-C (full-flash builds only) | — |
 
-The preset below is experimental IMU metadata (gyro + accelerometer): always on while recording, with no menu row. It excludes `gyro-evr`, so only one of the two can be selected; chosen with `full` (`full imu-embedding`), it replaces the `gyro-evr` inside full.
-
-| Preset | What it does | Notes |
-| --- | --- | --- |
-| `imu-embedding` | While recording, records the body gyro, the accelerometer and every frame's focal length and exposure time, and after the stop appends them to the clip as a Gyroflow metadata track (the camera's file is not changed by a byte, so the camera still plays it) for stabilization in Gyroflow; the image is not changed | [Doc](docs/imu-embedding.md); on one camera: gyro-to-image alignment within +4 to +7 ms in 24-120p, slow motion and 4K, per-frame focal length follows the zoom. telemetry-parser reads the clip as recorded since 2026-12-02; Gyroflow 1.7.1 and older need a copy with `NCTG` hidden (the deprecated `--hide-nctg` of the included script); a few paths (the embed yielding to a new recording, ...) are not verified on a camera, see the doc; excludes `gyro-evr` |
+> Note: the former standalone `imu-embedding` preset has been integrated into `gyro-evr` as a menu toggle and is kept as a legacy alias for `gyro-evr`. See [Gyroflow metadata](docs/imu-embedding.md).
 
 ## Quick start
 
@@ -129,7 +132,7 @@ python patch.py liveview-dual m900 mtp-fast --card --patch-only --source "Z_30_0
 ```
 
 - `.[sound]` installs the Keystone assembler.
-- Without presets the builder shows a multi-select menu: entries 1–22 are `full`, the eighteen features above and the three optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
+- Without presets the builder shows an interactive multi-select menu covering `full`, the features above and optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
 - Card files from the GUI packaging program always have the eighth tab. Even when no selected feature has a menu page, the tab holds the Status page.
 - `tools/build_card.py` does the same with a few extra options, such as `--menu-tab` (the extension menu as an eighth tab on the left of the menu; the GUI always turns it on) and `--no-banner` (no live-view ready banner).
 - **macOS:** if you see `fail to load the dynamic library` after installation, run this in the Python environment used for building:
@@ -204,7 +207,7 @@ Pick a profile in **Extensions → Video bitrate**. The default is High quality,
 ### Other features
 
 - **Video orientation:** locks 0°, 90°, 180° or 270° when recording starts and writes orientation metadata only, without rotating pixels ([doc](docs/video-rotation.md)).
-- **Photo aspect:** masks at about 50% strength; choosing Off restores the stock frame ([doc](docs/aspect-profiles.md)).
+- **Photo aspect:** native camera live-view cropping with stock black bars; choosing Off restores the stock frame ([doc](docs/aspect-profiles.md)).
 - **Date stamp:** off by default, and applies to in-camera JPEGs only ([doc](docs/date-stamp.md)).
 
 ## Verification status
@@ -240,6 +243,7 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | [Verification](docs/verification.md) | Unit tests, stock instruction execution, camera evidence |
 | [UI verification log](docs/ui-qemu.md) | Menus, Chinese text, fonts and added glyphs, Language and firmware update pages |
 | [SD card loading](docs/card-loader.md) | Resident EG, card file format, loading steps, log codes and camera record; the earlier memory probe is in [MMU probe](docs/card-loader-probe.md) |
+| [Custom DISP & exposure scopes](docs/custom-disp.md) | Per-page DISP customization (Stock / Type A level, Luma Wave / RGB Parade / RGB Wave / RGB Hist scopes, Detailed / Simple info) (Chinese) |
 | [Extension menu framework](docs/menu-framework.md) | Framework split from the shutter sound, category root page, Status page, eighth tab; layout plan in [menu-layout](docs/menu-layout.md) |
 | [Ready banner](docs/ready-banner.md) | Live-view banner after the card file loads, image alignment rule |
 | [NOR boot region read-out](docs/nor-dump.md) | A read-only window on `0x10000000..0x1001FFFF` inside `ptp_xfer`, the groundwork for a `SAPP`-style recovery path |

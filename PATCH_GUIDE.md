@@ -34,36 +34,21 @@ python -m pip install '.[sound]'
 python patch.py --card --source "Z_30_0120.bin" --output "output/card"
 ```
 
-第一条命令安装依赖，只需首次执行。第二条会显示预设菜单，选好后在 `output/card` 生成加载器固件 `EG209020.BIN`（和它的报告 `EG209020.json`）以及卡文件 `Z30/WL.PATCH`。预设可自由组合：
+第一条命令安装依赖，只需首次执行。第二条会显示交互式预设菜单，选好后在 `output/card` 生成加载器固件 `EG209020.BIN`（和它的报告 `EG209020.json`）以及卡文件 `Z30/WL.PATCH`。预设可自由组合（完整功能列表见 [README](README.md#功能一览)）：
 
-| 编号 | 预设 | 内容 |
-| --- | --- | --- |
-| 1 | `full` | 全部十七项：同屏＋快门声音＋M900＋MTP 加速＋视频方向＋高码率与慢动作扩展＋多画幅＋照片斑马纹＋Wi-Fi 5 GHz＋日期水印＋胶片颗粒＋竖拍显示＋陀螺仪电子防抖＋3D 跟踪＋对焦框颜色＋焦距显示＋NEF 压缩菜单 |
-| 2 | `liveview-dual` | 直方图与水平仪同屏，新增全信息 DISP 页 |
-| 3 | `shutter-sound` | 自定义电子快门声音 |
-| 4 | `m900` | M 档 900 秒曝光 |
-| 5 | `mtp-fast` | MTP 属性列表加速 |
-| 6 | `video-rot` | 自动视频方向元数据，在新录像对象配置时锁定姿态 |
-| 7 | `bitrate-slowmo-uncap` | 提高 4K 与 1080p 高画质码率；慢动作录制上限 25 分钟，支持分段或大文件 |
-| 8 | `aspect-profiles` | 自定义画幅与半透明取景遮幅；包含在 full 中，具体实机范围见专题 |
-| 9 | `photo-zebra` | 照片取景斑马纹和独立照片开关；包含在 full 中，也可单独选择，新增开关待机身复验 |
-| 10 | `wifi-5ghz` | 全部 22 个有效配置请求 US/-1，5 GHz 地区解锁；包含在 full 中，也可单独选择 |
-| 11 | `date-stamp` | JPEG 胶片风格日期水印，五种格式、四种颜色和柔光，竖拍自动转向；包含在 full 中，菜单里默认关闭，见[日期水印说明](docs/date-stamp.md) |
-| 12 | `film-grain` | JPEG 胶片颗粒（FUJI400 / HP5，强度 1–6，可选把 Lightroom 颗粒写进 NEF，移植自 Wonder Lantern Z5）；包含在 full 中，菜单里默认关闭，见[胶片颗粒说明](docs/film-grain.md) |
-| 13 | `portrait-ui` | 竖拿相机时照片取景信息改为竖版，转动后自动重排；包含在 full 中，菜单里默认关闭，见[竖拍显示说明](docs/portrait-ui.md) |
-| 14 | `gyro-evr` | 陀螺仪电子防抖：录像时打开电子减震即生效；扩展菜单选标准 / 增强 / 原厂裁切 / 关闭；包含在 full 中，见[陀螺仪电子防抖](docs/gyro-evr.md) |
-| 15 | `3d-tracking` | 3D 跟踪：按 OK 或半按快门开始的跟踪，识别到人物或动物后像触摸跟踪一样转为主体识别（细框）；照片拍摄菜单里选关闭 / 开启，默认关闭；包含在 full 中，见[3D 跟踪](docs/3d-tracking.md) |
-| 16 | `af-frame-colour` | 对焦框颜色改为类似尼康 EXPEED 7 机型（Z9、Z8、Z6III 等）的风格：跟踪框和人物 / 动物框平时白色，半按对上绿色、没对上红色，AF-S 和 AF-C 相同；录像模式的人物 / 动物框为白色；AF-C 普通自动区域框对上时绿色；其他框不变；照片拍摄菜单里可选开启 / 关闭（默认开启），没有菜单；包含在 full 中，见[对焦框颜色](docs/af-frame-colour.md)  |
-| 17 | `focal-length` | 照片取景对所有 CPU 镜头显示当前焦距（原厂只对电动变焦镜头显示），常开；包含在 full 中，见[焦距显示](docs/focal-length.md) |
-| 18 | `nef-menu` | 扩展菜单里选择 NEF 压缩类型（无失真压缩／压缩／未压缩），保存到 `WL-NEF.CFG`；包含在 full 中，12/14 位下三个选项实机已确认，见[NEF 压缩说明](docs/nef-compression.md) |
-| 19 | `nef-uncompressed` | 构建时把 NEF 固定为未压缩，没有菜单；不包含在 full 中，和 full 一起选时替换其中的 `nef-menu`；实机已确认 |
-| 20 | `nef-compressed` | 构建时把 NEF 固定为压缩（有损），没有菜单；不包含在 full 中，和 full 一起选时替换其中的 `nef-menu`；实机已确认 |
+- **`full`**（默认，直接回车即可）：启用全部二十四项主力功能，包括：
+  - `custom-disp`：自定义 DISP（每页独立设置水平仪含 Type A、曝光图表含原厂直方图 / 亮度波形图 / RGB 分量图 / RGB 叠加波形 / RGB 叠加直方图、详细/简洁信息；见[自定义 DISP 文档](docs/custom-disp.md)）
+  - `shutter-sound`（自定义快门声音与 25%–200% 音量）、`m900`（M 档 900 秒）、`mtp-fast`（MTP 加速）、`video-rot`（视频自动方向）、`bitrate-slowmo-uncap`（高码率与 25 分钟慢动作）
+  - `aspect-profiles`（自定义画幅与原生黑边取景）、`photo-zebra`（照片斑马纹与 Fn 一键开关）、`imenu-page2`（拍照 i 菜单两页 24 格）、`wifi-5ghz`（Wi-Fi 5 GHz 地区解锁）
+  - `photo-lut`（64 MiB `.YF4` 与 1 KiB Direct-ISP / 尼康 `.NP3` 导入、强度、Fn+拨盘切换）、`soft-focus`（柔焦）、`skin-soften`（美颜磨皮）、`film-grain`（胶片颗粒）、`date-stamp`（胶片风格日期水印）、`portrait-ui`（竖拍显示）
+  - `gyro-evr`（陀螺仪电子防抖与可选 Gyroflow 元数据）、`3d-tracking`（3D 跟踪）、`af-frame-colour`（对焦框颜色）、`af-tracker`（AF-C 跟踪）、`focus-lock`（对焦范围锁与距离标尺）、`iso-double-click`（双击 ISO 切换自动 ISO）、`focal-length`（CPU 镜头焦距显示）、`nef-menu`（NEF 压缩菜单）
+- **可选预设（不在 `full` 中）**：
+  - `liveview-dual`、`level-type-a`：旧版独立预设，已在 `full` 中被 `custom-disp` 取代，不能与 `custom-disp` 同选。
+  - `nef-uncompressed`、`nef-compressed`：构建时固定 NEF 压缩类型，无菜单；与 `full` 同选时替换其中的 `nef-menu`。
+  - `battery-percent`、`net-priority`、`af-priority`：实验性可选预设。
+  - 旧别名 `modular`（同屏＋M900＋快门声音）、`imu-embedding`（现映射为 `gyro-evr`）仍可手动输入。
 
-例如输入 `2 4 5` 或 `liveview-dual,m900,mtp-fast`；输入 `1` 或直接回车选完整功能 full，重复功能自动去重。
-
-`aspect-profiles` 是同一个自定义画幅预设，同时包含照片裁切和半透明取景遮幅；默认 `full` 包含它。遮幅按当前比例压暗成片范围外的区域，强度为 `128/255`（约 50%），内部网格与原厂图标保留；关闭网格仍显示遮幅，选择“关闭”恢复原厂画幅并清除遮幅。
-
-菜单包含完整组合、十七个功能入口和两个可选预设。第 10 项 `wifi-5ghz` 可单独启用 5 GHz 地区解锁，默认 `full` 也包含它。覆盖无线配置 1–10、14–25 及未保存编号的回落请求为 US/-1，保留编号字段和保留槽，不改整机销售地区或 NVRAM；2.4 GHz 第 12、13 信道的网络可能受影响（推断，尚未实测）。输入 `1` 或直接回车启用全部十七项功能；第 8 项可单独选择多画幅，使用说明见[多画幅说明](docs/aspect-profiles.md)。第 9 项可单独选择照片斑马纹，验证范围见[照片斑马纹说明](docs/photo-zebra.md)。第 11 项可单独选择日期水印，第 12 项可单独选择胶片颗粒，第 13 项可单独选择竖拍显示。第 14–16 项是陀螺仪电子防抖、3D 跟踪和对焦框颜色，第 17 项是焦距显示，均包含在 full 中。第 18 项是 NEF 压缩菜单，包含在 full 中；第 19、20 项把 NEF 固定为未压缩或压缩，和 full 一起选时替换其中的第 18 项，三者互斥，说明见[NEF 压缩说明](docs/nef-compression.md)。旧名称 `modular` 仍可手动输入，现为同屏、M900 和快门声音三项组合，不占用菜单编号。
+多个预设可用空格或逗号分隔（例如 `custom-disp m900 mtp-fast`），重复功能自动去重。
 
 `full` 已包含 `video-rot`，旧别名 `modular` 不包含它。第二阶段读取原厂姿态，为每个新录像封装对象锁定方向；不改像素或已有文件，未知姿态回退横向。播放器需支持方向元数据；用户已反馈横拍、两侧竖拍及录制期间方向锁定实机正常。单独使用先安装 `python -m pip install '.[video]'`；原有 `.[sound]` 也包含所需汇编依赖。
 
