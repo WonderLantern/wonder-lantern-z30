@@ -210,6 +210,7 @@ def main():
         '--add-data', f'{ROOT / "src" / "wl_builder" / "page.html"}{os.pathsep}wl_builder',
         '--add-data', f'{builder_version}{os.pathsep}wl_builder',
         '--add-data', f'{PACKAGE / "builtin_luts.zip"}{os.pathsep}z30_extensions',
+        '--add-data', f'{PACKAGE / "host" / "data"}{os.pathsep}z30_extensions/host/data',
         '--add-data', f'{package_version}{os.pathsep}z30_extensions',
         # pywebview picks its backend at run time.
         '--collect-all', 'webview',

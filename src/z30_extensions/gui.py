@@ -599,6 +599,7 @@ class Api:
                 info = np3.inspect_np3(p)
             except (OSError, ValueError) as error:
                 return dict(ok=False, error=str(error))
+            from .host import np3_nx_hald
             return dict(
                 ok=True, kind='np3', path=str(p), name=p.name,
                 stem=(info['name'] or p.stem)[:32], size=65,
@@ -606,6 +607,7 @@ class Api:
                 monochrome=info['monochrome'], has_curve=info['has_curve'],
                 sharpening=info['sharpening'], mid_range_sharpening=info['mid_range_sharpening'],
                 clarity=info['clarity'],
+                nx_hald_available=bool(np3_nx_hald.find_nx_saveprocess()),
             )
         try:
             size, _ = photo_lut.read_cube(path)
@@ -613,7 +615,7 @@ class Api:
             return dict(ok=False, error=str(error))
         return dict(ok=True, kind='cube', path=str(p), name=p.name, stem=p.stem[:32], size=size)
 
-    def convert_lut(self, cube_path, folder, slot, title='', overwrite=True):
+    def convert_lut(self, cube_path, folder, slot, title='', overwrite=True, np3_mode='auto'):
         """Convert CUBE_PATH (.cube -> 64 MiB .YF4, or .NP3 -> 1 KiB Direct-ISP .YF4)."""
         from .host import photo_lut
         cube_path = (cube_path or '').strip()
@@ -636,6 +638,7 @@ class Api:
         try:
             res = photo_lut.build_yf4_file(
                 cube_path, target, title=(title or '').strip() or None,
+                np3_mode=(np3_mode or 'auto'),
             )
         except (ImportError, ValueError, OSError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))
@@ -650,6 +653,8 @@ class Api:
             source_size=res['source_size'],
             bytes=res['bytes'],
             isp_only=bool(res.get('isp_only')),
+            compiler=res.get('compiler'),
+            nx_fallback_reason=res.get('nx_fallback_reason'),
             sha256=res['payload_sha256'],
             is_bw=bool(res['mipu']['flags'] & photo_lut.MIPU_FLAG_BW),
             np3=res.get('np3'),
