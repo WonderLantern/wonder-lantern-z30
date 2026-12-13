@@ -25,6 +25,7 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ..research.lensdrv_hook import SITES, stock as drive_stock, BUFFER
 from .focus_lock_payload import CODE, SHA256, SIZE
 from ...platform.z30_120 import BASE
+from ..card import ready_banner
 
 STATE_CELL = 0xC1832D3C   # v83: +0x18 of the page-0 record; D34 / D38 (+0x10 / +0x14) are the menu framework's block and lock
 DRAW_SITE = 0x103BC4D0
@@ -68,7 +69,7 @@ def add(plan, readout=True):
     if plan.image.words(STATE_CELL, 1) != (0,):
         raise ValueError('Focus limit state cell is not zero in stock data')
     overlay = getattr(plan, 'overlay_available', False)
-    if readout and not overlay and any(edit.offset == DRAW_SITE - BASE for edit in plan.edits):
+    if readout and not overlay and ready_banner.draw_hooked(plan):
         raise ValueError('focus-lock and battery-percent / the ready banner use the same draw call')
     site = SITES[0x48]
     if plan.image.read(site, 12) != drive_stock(0x48, site):
@@ -170,5 +171,5 @@ def add_readout(plan, entries):
         pop {{r0, r1}};
         add sp, #0x5c; pop {{pc}};
     ''', draw, 160))
-    plan.edit(DRAW_SITE, jump(DRAW_SITE, draw, len(DRAW_EXPECTED)), 'Focus limit: distance readout', DRAW_EXPECTED)
+    ready_banner.hook_draw_call(plan, draw, 'Focus limit: distance readout')
     return draw

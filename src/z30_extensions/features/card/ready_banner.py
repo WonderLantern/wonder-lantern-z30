@@ -43,6 +43,15 @@ from . import ready_banner_image as art
 SITE = 0x103BC4D0
 EXPECTED = bytes.fromhex('bbf0e4fb' '17b0' '00bd')  # bl IMAGE; add sp,#0x5c; pop {pc}
 IMAGE = 0x10477C9C
+# The hook is written at the wrapper's entry, not at SITE: the card loader patches code
+# while tasks are live, and a graphics task inside IMAGE at that moment would return to
+# SITE + 4, i.e. into the literal of a jump written over SITE (2026-12-13 freeze: the
+# dispatcher then loops through the next wrapper, the live view crawls and no key works).
+# The entry window holds no call, so nothing can be returning into it. The tail runs a
+# verbatim copy of the wrapper's descriptor copy (ENTRY..SITE, PC-independent), then the
+# draw code with the same frame as before (sp = descriptor copy, lr pushed).
+ENTRY = 0x103BC43E
+ENTRY_EXPECTED = bytes.fromhex('00b5' '97b0' '0168' '0091' '4168')  # push {lr}; sub sp,#0x5c; ldr; str; ldr
 RECT = 0x1047743C        # r0 -> x, y-up, w, h, rgba, 0, 0
 VG_GETI, VG_SETI = 0x1050A47C, 0x1050A406
 VG_BLEND, VG_BLEND_SRC = 0x1104, 0x2000
@@ -63,6 +72,33 @@ REPAINT_TRIGGER = False
 QEMU_TEST_STATE = 0xC1832D40
 TOP = 64                          # y (down) of the mark's top edge, below the top icon row
 ARMED, SHOWING, ERASE, DONE = 1, 2, 3, 4
+
+
+def draw_hooked(plan):
+    """True when an edit already takes over the image-draw call (SITE or ENTRY)."""
+    return any(edit.offset in (SITE - BASE, ENTRY - BASE) for edit in plan.edits)
+
+
+def hook_draw_call(plan, target, name):
+    """Route the wrapper's `bl IMAGE` (SITE) to TARGET, which runs with the stock frame
+    (r0 = sp = descriptor copy, lr pushed) and ends with `add sp,#0x5c; pop {pc}`.
+
+    Flash builds rewrite SITE (written before anything runs). Card builds hook ENTRY and
+    run a verbatim copy of ENTRY..SITE in the tail first, so no task inside IMAGE can return
+    into a jump literal while the loader writes code (see ENTRY). Returns the tail copy's
+    address in card builds, else None."""
+    if (plan.image.read(SITE, len(EXPECTED)) != EXPECTED
+            or plan.image.read(ENTRY, len(ENTRY_EXPECTED)) != ENTRY_EXPECTED):
+        raise ValueError('Unexpected stock bytes in the image-draw wrapper')
+    if not getattr(plan, 'card', False):
+        plan.edit(SITE, jump(SITE, target, len(EXPECTED)), name, EXPECTED)
+        return None
+    prologue = plan.image.read(ENTRY, SITE - ENTRY)
+    entry = plan.alloc(bytes(len(prologue) + 10))
+    after = entry + len(prologue)
+    plan.put(entry, prologue + jump(after, target, 8 if after % 4 == 0 else 10))
+    plan.edit(ENTRY, jump(ENTRY, entry, len(ENTRY_EXPECTED)), name, ENTRY_EXPECTED)
+    return entry
 
 
 def badge():
@@ -193,7 +229,7 @@ def add(plan, count, qemu_test=False, debug=None):
     debug: prepare_debug's allocation; the draw hook then counts calls, draws and the last context."""
     if not getattr(plan, 'card', False) and not qemu_test:
         raise ValueError('The ready banner exists only in SD card builds')
-    if any(edit.offset == SITE - BASE for edit in plan.edits):
+    if draw_hooked(plan):
         raise ValueError('The ready banner and battery-percent use the same draw call')
     width, height, pixels = badge()
     x = (720 - width) // 2
@@ -294,9 +330,9 @@ def add(plan, count, qemu_test=False, debug=None):
         {overlay_extras}
         add sp,#0x5c;pop {{pc}};
     ''', draw, 768))
-    plan.edit(SITE, jump(SITE, draw, len(EXPECTED)), 'Ready banner on the live view', EXPECTED)
+    entry = hook_draw_call(plan, draw, 'Ready banner on the live view')
     plan.features['ready_banner'] = dict(
-        site=hex(SITE), draw=hex(draw | 1), on_load=hex(start | 1), state=hex(state), template=hex(template),
+        site=hex(SITE), entry=hex(ENTRY), clone=hex(entry | 1) if entry else None, draw=hex(draw | 1), on_load=hex(start | 1), state=hex(state), template=hex(template),
         pixels=hex(pixel), size=[width, height], box=[x, TOP, width, height],
         features=count, badge='check with a dark edge, OSD size, one image for every language',
         show_ms=SHOW_MS, live_view='photo live view only (view 0, screen layer)',

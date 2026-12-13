@@ -335,6 +335,57 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
     return patch, report
 
 
+# Hook windows that still wrap a call (see _check_return_into_patch); each is a live-patch
+# race to move to a call-free window. Do not add to this list: fix the hook instead.
+KNOWN_RETURN_INTO_PATCH = frozenset({
+    0x1032427E,                                         # ready_banner repaint trigger (portrait builds)
+    0x101777F2, 0x1017791E,                             # photo/zebra.py
+    0x103D303E, 0x103D2E0E, 0x103D30A6, 0x103DF620, 0x103DF6B4, 0x10219F32,
+    0x103DFD5E, 0x103DF7EE, 0x103DF822, 0x103BC194,     # photo/imenu_page2.py
+    0x100CC6F6,                                         # photo/photo_lut.py
+    0x103D3694, 0x103D32AA, 0x103D3316, 0x103D3C74, 0x103D4044, 0x103598AE,  # photo/fn_zebra.py
+    0x1054E652, 0x10310C08,                             # portrait/layout.py
+    0x1015E6E4,                                         # gyro/evr.py, imu_embedding
+    0x1032AC58,                                         # photo/focal_length.py
+    0x1042898A,                                         # menu/tab.py last-tab store clamp
+})
+
+
+def thumb_calls(code):
+    """(offset, size) of each BL/BLX in Thumb CODE, walking from its first byte."""
+    calls, i = [], 0
+    while i + 2 <= len(code):
+        hw = int.from_bytes(code[i:i + 2], 'little')
+        if hw >> 11 in (0x1D, 0x1E, 0x1F):
+            if i + 4 <= len(code) and hw >> 11 == 0x1E:
+                if int.from_bytes(code[i + 2:i + 4], 'little') & 0xC000 == 0xC000:
+                    calls.append((i, 4))
+            i += 4
+        else:
+            if hw & 0xFF87 == 0x4780:
+                calls.append((i, 2))
+            i += 2
+    return calls
+
+
+def _check_return_into_patch(edits):
+    """Refuse code hooks whose window holds a call returning inside it.
+
+    The card loader writes code while tasks run. A task that is inside a call made from
+    the window when the jump is written returns into the middle of the new bytes (the jump
+    literal) and runs data as code: 2026-12-13, the ready banner's old window at 0x103BC4D0
+    (bl IMAGE; add sp; pop {pc}) left the graphics dispatcher looping, so the live view
+    crawled and no key, not even the power switch, worked until the battery came out."""
+    for edit in edits:
+        if not card_loader.CODE_LO <= edit.address < card_loader.CODE_HI or edit.replacement[:2] != b'\xdf\xf8':
+            continue
+        size = len(edit.expected)
+        inside = [edit.address + i for i, n in thumb_calls(edit.expected) if i + n < size]
+        if inside and edit.address not in KNOWN_RETURN_INTO_PATCH:
+            raise ValueError(f'{edit.name}: the hook window at {edit.address:#x} holds a call at '
+                             f'{inside[0]:#x} that returns inside it (live-patch race); hook a call-free window')
+
+
 def link_plans(first, second, third, resident, universal=False, name='tail'):
     """Card Plans linked at LINK_BASE and both CHECK_BASES -> (CardPatch, summary).
 
@@ -387,6 +438,7 @@ def link_plans(first, second, third, resident, universal=False, name='tail'):
         if relocate(edit.replacement, edit.relocs, moved) != other:
             raise ValueError(f'{edit.name}: relocations do not reproduce the third link')
     _check_overlaps(edits)
+    _check_return_into_patch(edits)
     patch = CardPatch(0 if universal else resident.identity, bytes(first.tail), tail_relocs, edits, init)
     return patch, dict(tail_bytes=len(patch.tail), tail_relocs=len(tail_relocs),
                        edits=len(edits), ram_edits=len(first.ram_edits), init_functions=len(init),

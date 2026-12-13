@@ -35,6 +35,7 @@ portrait-ui hooks; combining the two is not yet verified.
 """
 import struct
 from ...assembly import assemble, constant as c, invoke as n, jump
+from ..card import ready_banner
 
 SITE = 0x103BC4D0
 EXPECTED = bytes.fromhex('bbf0e4fb' '17b0' '00bd')  # bl IMAGE; add sp,#0x5c; pop {pc}
@@ -177,7 +178,7 @@ def add(plan):
     entry = plan.address
     body = code(entry, glyphs, run_table, curve)
     plan.alloc(body)
-    plan.edit(SITE, jump(SITE, entry, len(EXPECTED)), 'Battery icon with percent', EXPECTED)
+    ready_banner.hook_draw_call(plan, entry, 'Battery icon with percent')
     plan.features['battery_percent'] = dict(
         site=hex(SITE), entry=hex(entry | 1), size=len(body), voltage_address=hex(VOLTAGE), voltage_range_mv=[VOLT_MIN, VOLT_MAX], curve=[list(p) for p in CURVE],
         percent_is_estimate=True,
