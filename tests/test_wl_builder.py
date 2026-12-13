@@ -208,6 +208,26 @@ class ApiRuleTests(unittest.TestCase):
         self.assertFalse(self.api.open_url('javascript:alert(1)'))
         self.assertEqual(self.api.call('build', [])['key'], 'no_version')
 
+    def test_file_dialog_filters_are_valid_for_pywebview(self):
+        try:
+            from webview.util import parse_file_type
+        except ImportError:
+            self.skipTest('pywebview not installed')
+        captured = []
+
+        class FakeWindow:
+            def create_file_dialog(self, kind, directory='', file_types=()):
+                captured.extend(file_types)
+                return None
+
+        self.api._window = FakeWindow()
+        self.api.choose_source()
+        self.api.choose_cube()
+        self.assertTrue(captured)
+        for ft in captured:
+            desc, exts = parse_file_type(ft)
+            self.assertTrue(desc and exts)
+
     def test_builder_update_check(self):
         payload = json.dumps({'tag_name': 'v0.9.0', 'html_url': 'https://github.com/x/releases/tag/v0.9.0', 'assets': [
             {'name': f'WonderLanternZ30-{app._platform_token()}-x64.zip',
