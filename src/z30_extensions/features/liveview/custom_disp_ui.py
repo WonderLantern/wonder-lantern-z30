@@ -50,16 +50,20 @@ ROOT_ROWS = 5
 DETAIL_ROWS = 3
 
 ROOT_SLOT, CURRENT_SLOT = BLOCKS['level_root'][0], BLOCKS['level_value'][0]
-_SHARED6 = shared('choice6', 'cdisp')
+_SHARED_PLUT = shared('plut_rows', 'cdisp')
 _SHARED2 = shared('choice2', 'cdisp')
-TITLE_SLOT = _SHARED6[0]
-LABEL_SLOTS = _SHARED6[1:1 + ROOT_ROWS]          # 266..270
-MARK_SLOTS = _SHARED6[7:7 + ROOT_ROWS]           # 272..276
-# Detail subpage (989) is a child of root (981), so both pages live in the widget tree at once.
-# Give detail 7 completely disjoint slots: 5 from choice2 + the 2 unused slots of choice6 (271, 277).
+# Root (981), detail subpage (989), and the shared choice picker (990, on choice6 263, 266..277)
+# can all be stacked in the widget tree at once, so their text slots must be pairwise disjoint:
+#   - Root (981): title & row 0 label reuse dedicated ROOT_SLOT (71), row 0 value reuses
+#     dedicated CURRENT_SLOT (78), and DISP 0..3 rows take plut_rows[0..7] (289..296).
+#   - Detail (989): takes all 5 slots of choice2 (256, 258..261) + plut_rows[8..9] (297, 298).
+#   - Picker (990): owns choice6 (263, 266..277) exclusively while open from either page.
+TITLE_SLOT = ROOT_SLOT
+LABEL_SLOTS = (ROOT_SLOT, *_SHARED_PLUT[0:4])    # 71, 289..292
+MARK_SLOTS = (CURRENT_SLOT, *_SHARED_PLUT[4:8])  # 78, 293..296
 DETAIL_TITLE_SLOT = _SHARED2[0]                  # 256
 DETAIL_LABEL_SLOTS = _SHARED2[1:1 + DETAIL_ROWS] # 258, 259, 260
-DETAIL_MARK_SLOTS = (_SHARED2[4], _SHARED6[6], _SHARED6[12])  # 261, 271, 277
+DETAIL_MARK_SLOTS = (_SHARED2[4], _SHARED_PLUT[8], _SHARED_PLUT[9])  # 261, 297, 298
 
 MAGIC = 0x31534443        # CDS1
 STATE_BYTES = 32
@@ -254,10 +258,9 @@ def prepare(plan, f, resources, allocation_size):
         put_val:{c('r0', toggle_tbl)}ldr r0,[r0,r4,lsl #2];{c('r1', CURRENT_SLOT)}movs r2,#0;{call('text')}
         movs r0,#0;pop {{r4,pc}};'''
 
-    # cdisp_page_labels() -> writes shared choice6 slots for the 5-row Custom DISP root page.
+    # cdisp_page_labels() -> writes dedicated + shared plut_rows slots for the 5-row Custom DISP root page.
     codes['cdisp_page_labels'] = f'''push {{r4-r7,lr}};
         {c('r0', s_title)}{c('r1', TITLE_SLOT)}movs r2,#0;{call('text')}
-        {c('r0', s_title)}{c('r1', LABEL_SLOTS[0])}movs r2,#0;{call('text')}
         {call('cdisp_get')}mov r4,r0;
         movs r5,#{DEFAULT_ENABLED};{c('r6', DEFAULT_PAGES)}
         cbz r4,have_state;ldr r5,[r4];cmp r5,#1;it hi;movhi r5,#1;ldr r6,[r4,#4];

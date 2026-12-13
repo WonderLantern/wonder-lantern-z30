@@ -275,12 +275,28 @@ class ChoicePickerTests(unittest.TestCase):
 
         # Detail row 1 (Histogram): 6 options -> pick RGB Parade (3 -> bit 2 + (2 << 4) = 0x24).
         self._activate_row(fx, detail_act, detail_page, 1)
-        self._assert_picker_open(
-            fx, detail_page, 'Histogram',
-            ['OFF', 'Stock', 'Luma Wave', 'RGB Parade', 'RGB Wave', 'RGB Hist'], 0,
-        )
+        hist_opts = ['OFF', 'Stock', 'Luma Wave', 'RGB Parade', 'RGB Wave', 'RGB Hist']
+        self._assert_picker_open(fx, detail_page, 'Histogram', hist_opts, 0)
+        # Re-rendering ancestor pages (cdisp root / cdispd detail) while picker is open
+        # must never overwrite any of picker's 6 labels or marks (regression: slots 271 & 277).
+        fx.call(self.fn['render'], (root_page,))
+        fx.call(self.fn['render'], (detail_page,))
+        ts = self.picker['text_slots']
+        self.assertEqual(fx.slots[ts['title']], 'Histogram')
+        for i, opt in enumerate(hist_opts):
+            self.assertEqual(fx.slots[ts['labels'][i]], opt)
+            self.assertEqual(fx.slots[ts['marks'][i]], '*' if i == 0 else '')
         self._pick_and_expect_return(fx, cdisp['detail_index'], 3)
         self.assertEqual(fx.u.mem_read(st + 4, 1)[0], 0x2E)
+
+        # Verify Custom DISP root, detail, and choice picker text slots are pairwise disjoint.
+        picker_slots = {ts['title'], *ts['labels'], *ts['marks']}
+        cts = cdisp['text_slots']
+        root_slots = {cts['title'], *cts['root_labels'], *cts['root_values']}
+        detail_slots = {cts['detail_labels'][0] - 2, *cts['detail_labels'], *cts['detail_values']}
+        self.assertTrue(root_slots.isdisjoint(picker_slots))
+        self.assertTrue(detail_slots.isdisjoint(picker_slots))
+        self.assertTrue(root_slots.isdisjoint(detail_slots))
 
         # Detail row 2 (Detailed info): currently ON (1) -> pick OFF (0 -> clears bit 3 -> 0x26).
         self._activate_row(fx, detail_act, detail_page, 2)

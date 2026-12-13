@@ -92,7 +92,12 @@ SHARED_POOLS = dict(
     # Three- to six-row pages: Focus limit's title, six labels and six marks (its root label
     # 264 and current value 265 stay its own); the Status page's three info rows take labels.
     # The Photo LUT list takes two marks (276, 277) and the LUT strength page the skin shape.
-    choice6=dict(slots=(263, *range(266, 278)), pages=('flock', 'skin', 'status', 'plut', 'plutst', 'cdisp', 'picker')),
+    choice6=dict(slots=(263, *range(266, 278)), pages=('flock', 'skin', 'status', 'plut', 'plutst', 'picker')),
+    # Photo LUT scrolling list rows (289..299): written only on open / draw / scroll, never in
+    # global refresh. Shared with Custom DISP root + detail subpage so Custom DISP (981), its
+    # detail subpage (989), and the shared choice picker (990, on choice6) are all mutually
+    # disjoint while stacked in the widget tree.
+    plut_rows=dict(slots=tuple(range(289, 300)), pages=('plut', 'cdisp')),
 )
 _pooled = [slot for pool in SHARED_POOLS.values() for slot in pool['slots']]
 if len(set(_pooled)) != len(_pooled) or not set(_pooled) <= set(_high):

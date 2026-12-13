@@ -33,8 +33,10 @@ LENS_RAM = 0xC2502000           # stock lens state block (distance / serial, rea
 
 class PoolTests(unittest.TestCase):
     def test_pools_sit_in_their_owners_blocks(self):
-        for name, owner in (('choice2', 'aftrk'), ('choice6', 'flock')):
-            base, size = menu_slots.BLOCKS[owner]
+        for name, block, owner in (('choice2', 'aftrk', 'aftrk'),
+                                   ('choice6', 'flock', 'flock'),
+                                   ('plut_rows', 'plut_rows', 'plut')):
+            base, size = menu_slots.BLOCKS[block]
             self.assertTrue(set(SHARED_POOLS[name]['slots']) <= set(range(base, base + size)), name)
             self.assertEqual(SHARED_POOLS[name]['pages'][0], owner)
 
