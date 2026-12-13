@@ -109,11 +109,16 @@ SIZES = dict(
     cdisp_labels=144,
     cdisp_page_labels=352,
     cdisp_open=160,
-    cdisp_action=288,
+    cdisp_action=224,
     cdispd_labels=16,
     cdispd_page_labels=384,
     cdispd_open=160,
-    cdispd_action=384,
+    cdispd_action=288,
+    cdisp_commit=112,
+    cdisp_pick_enable=96,
+    cdisp_pick_level=112,
+    cdisp_pick_hist=128,
+    cdisp_pick_detail=112,
 )
 
 # Page descriptors for menu/framework.py register().
@@ -145,8 +150,13 @@ def prepare(plan, f, resources, allocation_size):
     toggle_tbl = plan.alloc(struct.pack('<2I', *(resources.alloc(s) for s in TOGGLE_LABELS)))
     hist_tbl = plan.alloc(struct.pack('<6I', *(resources.alloc(s) for s in HIST_LABELS)))
     level_tbl = plan.alloc(struct.pack('<3I', *(resources.alloc(s) for s in LEVEL_LABELS)))
-    detail_tbl = plan.alloc(struct.pack('<3I', *(resources.alloc(s) for s in DETAIL_LABELS)))
+    detail_ptrs = [resources.alloc(s) for s in DETAIL_LABELS]
+    detail_tbl = plan.alloc(struct.pack('<3I', *detail_ptrs))
     summary_tbl = plan.alloc(struct.pack('<12I', *(resources.alloc(s) for s in SUMMARY_LABELS)))
+    enable_desc = plan.alloc(struct.pack('<4I', 2, s_title, toggle_tbl, f['cdisp_pick_enable'] | 1))
+    level_desc = plan.alloc(struct.pack('<4I', len(LEVEL_LABELS), detail_ptrs[0], level_tbl, f['cdisp_pick_level'] | 1))
+    hist_desc = plan.alloc(struct.pack('<4I', len(HIST_LABELS), detail_ptrs[1], hist_tbl, f['cdisp_pick_hist'] | 1))
+    detail_desc = plan.alloc(struct.pack('<4I', 2, detail_ptrs[2], toggle_tbl, f['cdisp_pick_detail'] | 1))
 
     call = lambda name: n(f[name])
     redraw = f"{c('r0', 0x10453ac3)}movs r1,#3;movs r2,#7;{n(0x10453fac)}"
@@ -269,20 +279,14 @@ def prepare(plan, f, resources, allocation_size):
         done:movs r0,#0;pop {{r4,pc}};'''
 
     # cdisp_action(r0 = page object):
-    #   row 0 -> toggle enabled, apply, save, redraw
+    #   row 0 -> open OFF/ON choice picker
     #   row 1..4 -> set editing = row - 1, open cdispd
     codes['cdisp_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{ROOT_ROWS - 1};bhi done;
         {call('cdisp_get')}cmp r0,#0;beq done;mov r6,r0;
         cmp r5,#0;bne open_sub;
-        ldr r1,[r6];eor r1,r1,#1;str r1,[r6];dmb ish;
-        {call('cdisp_apply')}{call('cdisp_save')}mov r6,r0;
-        {call('cdisp_labels')}{call('cdisp_page_labels')}
-        movs r0,#2;{c('r1', PAGE_INDEX)}{n(0x1045f732)}
-        mov r0,r4;CDISP_IDS;ldr r1,[r1];{n(0x1045d54c)}
-        cmp r6,#1;beq done;
-        {call('get')}cmp r0,#0;beq done;movs r1,#8;str r1,[r0,#{RESULT}];
-        mov r0,r4;{call('show_error')}b done;
+        ldr r1,[r6];cmp r1,#1;it hi;movhi r1,#1;
+        {c('r0', enable_desc)}mov r2,r4;{call('picker_show')}b done;
         open_sub:subs r5,r5,#1;str r5,[r6,#12];
         {call('cdispd_open')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
@@ -313,33 +317,61 @@ def prepare(plan, f, resources, allocation_size):
         done:movs r0,#0;pop {{r4,pc}};'''
 
     # cdispd_action(r0 = detail page object):
-    #   row 0 -> cycle level (0 -> 1 -> 2 -> 0)
-    #   row 1 -> toggle histogram (bit 2)
-    #   row 2 -> toggle detailed info (bit 3)
+    #   row 0 -> open Level choice picker (OFF / Stock / Type A)
+    #   row 1 -> open Histogram choice picker (OFF / Stock / Luma Wave / RGB Parade / RGB Wave / RGB Hist)
+    #   row 2 -> open Detailed info choice picker (OFF / ON)
     codes['cdispd_action'] = f'''push {{r4-r7,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{DETAIL_ROWS - 1};bhi done;
         {call('cdisp_get')}cmp r0,#0;beq done;mov r6,r0;
         ldr r7,[r6,#12];cmp r7,#3;it hi;movhi r7,#0;
-        add r0,r6,#4;ldrb r1,[r0,r7];
+        add r0,r6,#4;ldrb r6,[r0,r7];
         cmp r5,#0;bne not_lvl;
-        and r2,r1,#3;adds r2,#1;cmp r2,#3;it hs;movhs r2,#0;
-        bic r1,r1,#3;orr r1,r1,r2;b store;
+        and r1,r6,#3;cmp r1,#2;it hi;movhi r1,#0;
+        {c('r0', level_desc)}mov r2,r4;{call('picker_show')}b done;
         not_lvl:cmp r5,#1;bne not_hist;
-        tst r1,#4;bne hist_was_on;
-        bic r1,r1,#0x70;orr r1,r1,#4;b store;
-        hist_was_on:ubfx r2,r1,#4,#3;adds r2,#1;cmp r2,#5;bhs hist_turn_off;
-        bic r1,r1,#0x70;lsl r2,r2,#4;orr r1,r1,r2;b store;
-        hist_turn_off:bic r1,r1,#0x74;b store;
-        not_hist:eor r1,r1,#8;
-        store:strb r1,[r0,r7];dmb ish;
-        {call('cdisp_apply')}{call('cdisp_save')}mov r6,r0;
-        {call('cdisp_page_labels')}{call('cdispd_page_labels')}
-        movs r0,#2;{c('r1', DETAIL_INDEX)}{n(0x1045f732)}
-        mov r0,r4;CDISPD_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}
-        cmp r6,#1;beq done;
-        {call('get')}cmp r0,#0;beq done;movs r1,#8;str r1,[r0,#{RESULT}];
-        mov r0,r4;{call('show_error')}
+        movs r1,#0;tst r6,#4;beq show_hist;
+        ubfx r1,r6,#4,#3;cmp r1,#4;it hi;movhi r1,#0;adds r1,r1,#1;
+        show_hist:{c('r0', hist_desc)}mov r2,r4;{call('picker_show')}b done;
+        not_hist:ubfx r1,r6,#3,#1;
+        {c('r0', detail_desc)}mov r2,r4;{call('picker_show')}
         done:movs r0,#0;pop {{r4-r7,pc}};'''
+
+    # cdisp_commit(r0 = picker_page) -> apply, save, show error if failed; returns 1 on ok, 0 on error.
+    codes['cdisp_commit'] = f'''push {{r4,lr}};mov r4,r0;
+        dmb ish;{call('cdisp_apply')}{call('cdisp_save')}cmp r0,#1;beq ok;
+        {call('get')}cmp r0,#0;beq fail;movs r1,#8;str r1,[r0,#{RESULT}];
+        mov r0,r4;{call('show_error')}
+        fail:movs r0,#0;pop {{r4,pc}};
+        ok:movs r0,#1;pop {{r4,pc}};'''
+
+    codes['cdisp_pick_enable'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('cdisp_get')}cmp r0,#0;beq fail;
+        str r4,[r0];mov r0,r5;{call('cdisp_commit')}pop {{r4-r5,pc}};
+        fail:movs r0,#0;pop {{r4-r5,pc}};'''
+
+    codes['cdisp_pick_level'] = f'''push {{r4-r6,lr}};mov r4,r0;mov r5,r1;
+        {call('cdisp_get')}cmp r0,#0;beq fail;mov r6,r0;
+        ldr r2,[r6,#12];cmp r2,#3;it hi;movhi r2,#0;
+        add r0,r6,#4;ldrb r1,[r0,r2];bic r1,r1,#3;orr r1,r1,r4;strb r1,[r0,r2];
+        mov r0,r5;{call('cdisp_commit')}pop {{r4-r6,pc}};
+        fail:movs r0,#0;pop {{r4-r6,pc}};'''
+
+    codes['cdisp_pick_hist'] = f'''push {{r4-r6,lr}};mov r4,r0;mov r5,r1;
+        {call('cdisp_get')}cmp r0,#0;beq fail;mov r6,r0;
+        ldr r2,[r6,#12];cmp r2,#3;it hi;movhi r2,#0;
+        add r0,r6,#4;ldrb r1,[r0,r2];bic r1,r1,#0x74;
+        cmp r4,#0;beq put_h;subs r3,r4,#1;lsl r3,r3,#4;orr r1,r1,#4;orr r1,r1,r3;
+        put_h:strb r1,[r0,r2];
+        mov r0,r5;{call('cdisp_commit')}pop {{r4-r6,pc}};
+        fail:movs r0,#0;pop {{r4-r6,pc}};'''
+
+    codes['cdisp_pick_detail'] = f'''push {{r4-r6,lr}};mov r4,r0;mov r5,r1;
+        {call('cdisp_get')}cmp r0,#0;beq fail;mov r6,r0;
+        ldr r2,[r6,#12];cmp r2,#3;it hi;movhi r2,#0;
+        add r0,r6,#4;ldrb r1,[r0,r2];bic r1,r1,#8;
+        cmp r4,#0;it ne;orrne r1,r1,#8;strb r1,[r0,r2];
+        mov r0,r5;{call('cdisp_commit')}pop {{r4-r6,pc}};
+        fail:movs r0,#0;pop {{r4-r6,pc}};'''
 
     # Export level_get / level_choice / level_restore so photo/level.py and photo/focus_lock.py
     # seamlessly draw Type A level per DISP page, and cdisp_hist_on for portrait/layout.py.

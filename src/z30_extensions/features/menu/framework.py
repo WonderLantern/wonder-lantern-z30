@@ -204,7 +204,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if soft:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
-                     route=sizes['route'] + 64, action=sizes['action'] + 128)
+                     route=sizes['route'] + 64, action=sizes['action'] + 128,
+                     render=sizes['render'] + 64)
     if skin:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
@@ -221,6 +222,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Two pages (Custom DISP root and the shared DISP 0..3 options subpage).
         sizes.update(ensure=sizes['ensure'] + 256, getter=sizes['getter'] + 128,
                      route=sizes['route'] + 128, action=sizes['action'] + 256,
+                     render=sizes['render'] + 64)
+    has_picker = bool(soft or grain or stamp or gyro or cdisp)
+    if has_picker:
+        sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
+                     route=sizes['route'] + 64, action=sizes['action'] + 128,
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
     present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, soft=soft, skin=skin,
@@ -385,6 +391,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if portrait:
         from ..portrait import menu as pm
         register('portrait', pm, pm.ROWS, restore=('portrait_restore',), refresh_blocks=('portrait',))
+    if has_picker:
+        from . import picker as pk
+        register('picker', pk, pk.ROWS,
+                 prepare=lambda: pk.prepare(plan, f, text_resources, allocation_size, metas[pk.PAGE_INDEX]))['draw'] = 'picker_page_labels'
     if stamp:
         from ..photo import date_stamp_ui as su
         register('stamp', su, su.ROWS, restore=('stamp_restore',), refresh_blocks=('stamp',))
@@ -400,7 +410,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('plutst', pst, pst.ROWS)
     if soft:
         from ..photo import soft_focus_ui as sf
-        register('soft', sf, sf.ROWS, restore=('soft_restore',))
+        register('soft', sf, sf.ROWS, restore=('soft_restore',))['draw'] = 'soft_page_labels'
     if skin:
         from ..photo import skin_soften_ui as sk
         register('skin', sk, sk.ROWS, restore=('skin_restore',))

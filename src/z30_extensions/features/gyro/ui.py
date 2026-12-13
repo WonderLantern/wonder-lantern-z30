@@ -27,7 +27,7 @@ GYROFLOW_OFFSET = 8
 TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('gyro', ROWS)
 MAGIC = 0x33475957  # WYG3 (WYG1 / WYG2 = older row orders, ignored)
 SIZES = dict(gyro_get=96, gyro_choice=112, gyro_labels=448, gyro_open=160,
-             gyro_action=384, gyro_save=640, gyro_restore=640, gyro_close=128)
+             gyro_action=256, gyro_pick_gf=128, gyro_save=640, gyro_restore=640, gyro_close=128)
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -35,8 +35,10 @@ def prepare(plan, f, resources, allocation_size):
         f[name] = plan.alloc(bytes(size))
     page_offset, state_offset = allocation_size, allocation_size + 44
     strings = {k: resources.alloc(v) for k, v in dict(title='Gyro e-VR', empty='', mark='*').items()}
-    labels = plan.alloc(struct.pack(f'<{ROWS}I', *(resources.alloc(s) for s in LABELS)))
+    label_ptrs = [resources.alloc(s) for s in LABELS]
+    labels = plan.alloc(struct.pack(f'<{ROWS}I', *label_ptrs))
     switch = plan.alloc(struct.pack('<2I', resources.alloc('OFF'), resources.alloc('ON')))
+    gf_desc = plan.alloc(struct.pack('<4I', 2, label_ptrs[GYROFLOW_ROW], switch, f['gyro_pick_gf'] | 1))
     path = plan.alloc(b'A:\\WL-GYRO.CFG\0')
     call = lambda name: n(f[name])
     from ..sound.settings import settings_code
@@ -74,22 +76,25 @@ def prepare(plan, f, resources, allocation_size):
         {call('get')}{c('r1',page_offset)}add r0,r0,r1;
         GYRO_IDS;ldr r1,[r1];{n(0x1045d54c)}
         done:movs r0,#0;pop {{r4,pc}};'''
-    # Rows 0..3 pick e-VR mode and return to parent; row 4 toggles Gyroflow data in place.
+    # Rows 0..3 pick e-VR mode and return to parent; row 4 opens the OFF/ON choice picker.
     codes['gyro_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{ROWS - 1};bhi done;
         {call('gyro_get')}cmp r0,#0;beq done;
-        cmp r5,#{GYROFLOW_ROW};beq toggle_gf;
+        cmp r5,#{GYROFLOW_ROW};beq open_gf;
         str r5,[r0];dmb ish;
         {call('gyro_save')}cmp r0,#1;beq root;
         mov r0,r4;{call('show_error')}b done;
         root:mov r0,r4;{call('page_return')}b done;
-        toggle_gf:ldr r1,[r0,#{GYROFLOW_OFFSET}];cmp r1,#0;ite eq;moveq r1,#1;movne r1,#0;
-        str r1,[r0,#{GYROFLOW_OFFSET}];dmb ish;
-        {call('gyro_save')}cmp r0,#1;beq redraw;
-        mov r0,r4;{call('show_error')}b done;
-        redraw:{call('gyro_labels')}movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
-        mov r0,r4;GYRO_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}
+        open_gf:ldr r1,[r0,#{GYROFLOW_OFFSET}];cmp r1,#1;it hi;movhi r1,#0;
+        {c('r0', gf_desc)}mov r2,r4;{call('picker_show')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
+    codes['gyro_pick_gf'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('gyro_get')}cmp r0,#0;beq fail;
+        str r4,[r0,#{GYROFLOW_OFFSET}];dmb ish;
+        {call('gyro_save')}cmp r0,#1;beq ok;
+        mov r0,r5;{call('show_error')}
+        fail:movs r0,#0;pop {{r4-r5,pc}};
+        ok:movs r0,#1;pop {{r4-r5,pc}};'''
     plan.gyro_choice = f['gyro_choice']
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset + 16, codes=codes)
@@ -97,8 +102,7 @@ def prepare(plan, f, resources, allocation_size):
 
 def finish(plan, f, extension, identifiers):
     ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
-    for name in ('gyro_open', 'gyro_action'):
-        extension['codes'][name] = extension['codes'][name].replace('GYRO_IDS;', c('r1', ids))
+    extension['codes']['gyro_open'] = extension['codes']['gyro_open'].replace('GYRO_IDS;', c('r1', ids))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['gyro_evr_control'] = dict(

@@ -22,7 +22,8 @@ ROWS = GLOW_ROW + 1
 TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('stamp', ROWS)
 MAGIC = 0x31544457  # WDT1
 SIZES = dict(stamp_get=96, stamp_labels=448, stamp_open=160,
-             stamp_action=384, stamp_save=640, stamp_restore=640, stamp_close=128)
+             stamp_action=320, stamp_pick_color=144, stamp_pick_glow=144,
+             stamp_save=640, stamp_restore=640, stamp_close=128)
 if len(FORMAT_LABELS) != len(FORMATS) + 1 or len(COLOR_LABELS) != len(COLORS):
     raise ValueError('Date stamp labels must match its styles')
 
@@ -36,6 +37,9 @@ def prepare(plan, f, resources, allocation_size):
     labels = plan.alloc(struct.pack(f'<{ROWS}I', *(resources.alloc(s) for s in FORMAT_LABELS),
                                     strings['color'], strings['glow']))
     colors = plan.alloc(struct.pack(f'<{len(COLOR_LABELS)}I', *(resources.alloc(s) for s in COLOR_LABELS)))
+    switch = plan.alloc(struct.pack('<2I', strings['off'], strings['on']))
+    color_desc = plan.alloc(struct.pack('<4I', len(COLOR_LABELS), strings['color'], colors, f['stamp_pick_color'] | 1))
+    glow_desc = plan.alloc(struct.pack('<4I', 2, strings['glow'], switch, f['stamp_pick_glow'] | 1))
     path = plan.alloc(b'A:\\WL-STAMP.CFG\0')
     call = lambda name: n(f[name])
     from ..sound.settings import settings_code
@@ -68,33 +72,44 @@ def prepare(plan, f, resources, allocation_size):
         {call('get')}{c('r1',page_offset)}add r0,r0,r1;
         STAMP_IDS;ldr r1,[r1];{n(0x1045d54c)}
         done:movs r0,#0;pop {{r4,pc}};'''
-    # A format choice returns to the parent; the color and glow rows stay here so
-    # the user can step through them. The list keeps showing the old value until
-    # its widgets are rebuilt, so the page is reopened with focus back on that row.
+    # A format choice returns to the parent; Color and Glow open the shared choice picker.
     codes['stamp_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{GLOW_ROW};bhi done;
         {call('stamp_get')}cmp r0,#0;beq done;
-        cmp r5,#{COLOR_ROW};bhs style;str r5,[r0];b store;
-        style:ldr r1,[r0,#{COLOR_FIELD}];cmp r1,#{STYLE_MAX};it hi;movhi r1,#0;
-        cmp r5,#{GLOW_ROW};beq toggle_glow;
-        and r2,r1,#{GLOW_FLAG};adds r1,#1;and r1,r1,#{GLOW_FLAG - 1};orr r1,r1,r2;b put_style;
-        toggle_glow:eor r1,r1,#{GLOW_FLAG};
-        put_style:str r1,[r0,#{COLOR_FIELD}];
-        store:dmb ish;{call('stamp_save')}cmp r0,#1;beq saved;
+        cmp r5,#{COLOR_ROW};bhs style;
+        str r5,[r0];dmb ish;{call('stamp_save')}cmp r0,#1;beq saved;
         mov r0,r4;{call('show_error')}b done;
-        saved:cmp r5,#{COLOR_ROW};bhs redraw;
-        mov r0,r4;{call('page_return')}b done;
-        redraw:{call('stamp_labels')}movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
-        mov r0,r4;STAMP_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}
+        saved:mov r0,r4;{call('page_return')}b done;
+        style:ldr r1,[r0,#{COLOR_FIELD}];cmp r1,#{STYLE_MAX};it hi;movhi r1,#0;
+        cmp r5,#{GLOW_ROW};beq open_glow;
+        and r1,r1,#{GLOW_FLAG - 1};{c('r0', color_desc)}mov r2,r4;{call('picker_show')}b done;
+        open_glow:tst r1,#{GLOW_FLAG};ite ne;movne r1,#1;moveq r1,#0;
+        {c('r0', glow_desc)}mov r2,r4;{call('picker_show')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
+    codes['stamp_pick_color'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('stamp_get')}cmp r0,#0;beq fail;
+        ldr r1,[r0,#{COLOR_FIELD}];cmp r1,#{STYLE_MAX};it hi;movhi r1,#0;
+        and r1,r1,#{GLOW_FLAG};orr r1,r1,r4;str r1,[r0,#{COLOR_FIELD}];dmb ish;
+        {call('stamp_save')}cmp r0,#1;beq ok;
+        mov r0,r5;{call('show_error')}
+        fail:movs r0,#0;pop {{r4-r5,pc}};
+        ok:movs r0,#1;pop {{r4-r5,pc}};'''
+    codes['stamp_pick_glow'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('stamp_get')}cmp r0,#0;beq fail;
+        ldr r1,[r0,#{COLOR_FIELD}];cmp r1,#{STYLE_MAX};it hi;movhi r1,#0;
+        bic r1,r1,#{GLOW_FLAG};cmp r4,#0;it ne;orrne r1,r1,#{GLOW_FLAG};
+        str r1,[r0,#{COLOR_FIELD}];dmb ish;
+        {call('stamp_save')}cmp r0,#1;beq ok;
+        mov r0,r5;{call('show_error')}
+        fail:movs r0,#0;pop {{r4-r5,pc}};
+        ok:movs r0,#1;pop {{r4-r5,pc}};'''
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset+16, codes=codes)
 
 
 def finish(plan, f, extension, identifiers):
     ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
-    for name in ('stamp_open', 'stamp_action'):
-        extension['codes'][name] = extension['codes'][name].replace('STAMP_IDS;', c('r1',ids))
+    extension['codes']['stamp_open'] = extension['codes']['stamp_open'].replace('STAMP_IDS;', c('r1', ids))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['date_stamp_control'] = dict(

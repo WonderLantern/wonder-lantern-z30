@@ -4,7 +4,7 @@
 """Film grain page: grain style, strength and NEF write, remembered on the SD card.
 
 Rows: Style (OFF / FUJI400 / HP5), Strength (1..6) and Write to NEF (OFF / ON)
-step to the next value in place. Write to NEF adds the matching Lightroom grain
+open the shared choice picker subpage (stock ON/OFF list style). Write to NEF adds the matching Lightroom grain
 to each NEF's own XMP crd: block (film_grain.add_crd); it does nothing while the
 style is OFF.
 
@@ -35,7 +35,8 @@ NEF_FIELD = 64
 CRD_WRITTEN, CRD_SKIPPED, CRD_LEFT = 68, 72, 76
 STATE_BYTES = 80
 SIZES = dict(grain_get=96, grain_labels=448, grain_open=160,
-             grain_action=448, grain_save=640, grain_restore=640, grain_close=128)
+             grain_action=320, grain_pick_style=128, grain_pick_strength=128, grain_pick_nef=128,
+             grain_save=640, grain_restore=640, grain_close=128)
 # 胶/颗/粒 are not stock glyphs: card builds draw them from the resident common
 # characters; a flash build with this page adds them to its fonts (menu_framework
 # sets plan.feature_labels), builds without it keep their fonts unchanged.
@@ -52,6 +53,10 @@ def prepare(plan, f, resources, allocation_size):
     switch = plan.alloc(struct.pack('<2I', resources.alloc('OFF'), resources.alloc('ON')))
     styles = plan.alloc(struct.pack(f'<{len(STYLES)}I', *(resources.alloc(s) for s in STYLES)))
     strengths = plan.alloc(struct.pack(f'<{STRENGTHS}I', *(resources.alloc(str(s)) for s in STRENGTH_ORDER)))
+    strength_choices = plan.alloc(struct.pack(f'<{STRENGTHS}I', *(resources.alloc(str(s)) for s in range(1, STRENGTHS + 1))))
+    style_desc = plan.alloc(struct.pack('<4I', len(STYLES), strings['style'], styles, f['grain_pick_style'] | 1))
+    strength_desc = plan.alloc(struct.pack('<4I', STRENGTHS, strings['strength'], strength_choices, f['grain_pick_strength'] | 1))
+    nef_desc = plan.alloc(struct.pack('<4I', 2, strings['nef'], switch, f['grain_pick_nef'] | 1))
     path = plan.alloc(b'A:\\WL-FILM.CFG\0')
     call = lambda name: n(f[name])
     from ..sound.settings import settings_code
@@ -86,30 +91,46 @@ def prepare(plan, f, resources, allocation_size):
         {call('get')}{c('r1',page_offset)}add r0,r0,r1;
         GRAIN_IDS;ldr r1,[r1];{n(0x1045d54c)}
         done:movs r0,#0;pop {{r4,pc}};'''
-    # Every row stays on the page: the list shows a new value only once its widgets
-    # are rebuilt, so the page is reopened with focus back on the row (as the date stamp).
+    # Every row opens the shared choice picker subpage (stock ON/OFF list style).
     codes['grain_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{NEF_ROW};bhi done;
         {call('grain_get')}cmp r0,#0;beq done;
         cmp r5,#{STYLE_ROW};bne strength;
-        ldr r1,[r0];adds r1,#1;cmp r1,#{len(STYLES) - 1};it hi;movhi r1,#0;str r1,[r0];b store;
+        ldr r1,[r0];cmp r1,#{len(STYLES) - 1};it hi;movhi r1,#0;
+        {c('r0', style_desc)}mov r2,r4;{call('picker_show')}b done;
         strength:cmp r5,#{STRENGTH_ROW};bne nef;
-        ldr r1,[r0,#{STRENGTH_FIELD}];adds r1,#1;cmp r1,#{STRENGTHS - 1};it hi;movhi r1,#0;
-        str r1,[r0,#{STRENGTH_FIELD}];b store;
-        nef:ldr r1,[r0,#{NEF_FIELD}];cmp r1,#0;ite eq;moveq r1,#1;movne r1,#0;str r1,[r0,#{NEF_FIELD}];
-        store:dmb ish;{call('grain_save')}cmp r0,#1;beq redraw;
-        mov r0,r4;{call('show_error')}b done;
-        redraw:{call('grain_labels')}movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
-        mov r0,r4;GRAIN_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}
+        ldr r1,[r0,#{STRENGTH_FIELD}];cmp r1,#{STRENGTHS - 1};it hi;movhi r1,#0;
+        adds r1,#2;cmp r1,#{STRENGTHS};it hs;subhs r1,r1,#{STRENGTHS};
+        {c('r0', strength_desc)}mov r2,r4;{call('picker_show')}b done;
+        nef:ldr r1,[r0,#{NEF_FIELD}];cmp r1,#1;it hi;movhi r1,#0;
+        {c('r0', nef_desc)}mov r2,r4;{call('picker_show')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
+    codes['grain_pick_style'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('grain_get')}cmp r0,#0;beq fail;
+        str r4,[r0];dmb ish;{call('grain_save')}cmp r0,#1;beq ok;
+        mov r0,r5;{call('show_error')}
+        fail:movs r0,#0;pop {{r4-r5,pc}};
+        ok:movs r0,#1;pop {{r4-r5,pc}};'''
+    codes['grain_pick_strength'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('grain_get')}cmp r0,#0;beq fail;
+        adds r4,#4;cmp r4,#{STRENGTHS};it hs;subhs r4,r4,#{STRENGTHS};
+        str r4,[r0,#{STRENGTH_FIELD}];dmb ish;{call('grain_save')}cmp r0,#1;beq ok;
+        mov r0,r5;{call('show_error')}
+        fail:movs r0,#0;pop {{r4-r5,pc}};
+        ok:movs r0,#1;pop {{r4-r5,pc}};'''
+    codes['grain_pick_nef'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('grain_get')}cmp r0,#0;beq fail;
+        str r4,[r0,#{NEF_FIELD}];dmb ish;{call('grain_save')}cmp r0,#1;beq ok;
+        mov r0,r5;{call('show_error')}
+        fail:movs r0,#0;pop {{r4-r5,pc}};
+        ok:movs r0,#1;pop {{r4-r5,pc}};'''
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset + STATE_BYTES, codes=codes)
 
 
 def finish(plan, f, extension, identifiers):
     ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
-    for name in ('grain_open', 'grain_action'):
-        extension['codes'][name] = extension['codes'][name].replace('GRAIN_IDS;', c('r1', ids))
+    extension['codes']['grain_open'] = extension['codes']['grain_open'].replace('GRAIN_IDS;', c('r1', ids))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['film_grain_control'] = dict(

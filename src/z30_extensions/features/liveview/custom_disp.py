@@ -222,6 +222,7 @@ def add(plan):
             raise ValueError('Unexpected native histogram draw prologue at 0x103245FE')
         plan.alloc(bytes((-plan.address) % 8))
         wf_payload = plan.alloc(waveform_blob.PAYLOAD)
+        plan.wf_payload = wf_payload
         wf_hook = plan.alloc(bytes(80))
         plan.put(wf_hook, assemble(f'''
             push {{r0-r3, r12, lr}};
@@ -230,6 +231,8 @@ def add(plan):
             beq fallback;
             mov r1, r0;
             ldr r0, [sp];
+            movs r2, #0;
+            movs r3, #0;
             {c('r12', wf_payload | 1)}
             blx r12;
             cmp r0, #0;

@@ -4,7 +4,7 @@
 """Soft focus page (White Mist / Black Mist, Low / Mid / Strong), saved in Z30/WL.CFG (tag WLS1).
 
 Rows: Style (OFF / White Mist / Black Mist) and Strength (Low / Mid / Strong)
-step to the next value in place, mirroring film_grain_ui.py.
+open the shared choice picker subpage (stock ON/OFF list style).
 State after the 44-byte page object (64 bytes, 16 words):
   +0 style (0 OFF, 1 White Mist, 2 Black Mist)
   +4 settings fd
@@ -30,7 +30,8 @@ LEVEL_FIELD = 8
 STATE_BYTES = 64
 TITLE = 'Soft focus'
 SIZES = dict(soft_get=96, soft_labels=384, soft_page_labels=448, soft_open=160,
-             soft_action=448, soft_save=640, soft_restore=640, soft_close=128)
+             soft_action=256, soft_pick_style=128, soft_pick_level=128,
+             soft_save=640, soft_restore=640, soft_close=128)
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -38,9 +39,13 @@ def prepare(plan, f, resources, allocation_size):
         f[name] = plan.alloc(bytes(size))
     page_offset, state_offset = allocation_size, allocation_size + 44
     title = resources.alloc(TITLE)
-    labels = plan.alloc(struct.pack(f'<{ROWS}I', resources.alloc('Style'), resources.alloc('Strength')))
+    s_style = resources.alloc('Style')
+    s_strength = resources.alloc('Strength')
+    labels = plan.alloc(struct.pack(f'<{ROWS}I', s_style, s_strength))
     styles = plan.alloc(struct.pack(f'<{len(STYLES)}I', *(resources.alloc(s) for s in STYLES)))
     levels = plan.alloc(struct.pack(f'<{len(LEVELS)}I', *(resources.alloc(s) for s in LEVELS)))
+    style_desc = plan.alloc(struct.pack('<4I', len(STYLES), s_style, styles, f['soft_pick_style'] | 1))
+    level_desc = plan.alloc(struct.pack('<4I', len(LEVELS), s_strength, levels, f['soft_pick_level'] | 1))
     path = plan.alloc(b'A:\\WL-SOFT.CFG\0')
     call = lambda name: n(f[name])
     from ..sound.settings import settings_code
@@ -85,22 +90,30 @@ def prepare(plan, f, resources, allocation_size):
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{LEVEL_ROW};bhi done;
         {call('soft_get')}cmp r0,#0;beq done;
         cmp r5,#{STYLE_ROW};bne level;
-        ldr r1,[r0];adds r1,#1;cmp r1,#{len(STYLES) - 1};it hi;movhi r1,#0;str r1,[r0];b store;
-        level:ldr r1,[r0,#{LEVEL_FIELD}];adds r1,#1;cmp r1,#{len(LEVELS) - 1};it hi;movhi r1,#0;
-        str r1,[r0,#{LEVEL_FIELD}];
-        store:dmb ish;{call('soft_save')}cmp r0,#1;beq redraw;
-        mov r0,r4;{call('show_error')}b done;
-        redraw:{call('soft_page_labels')}movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
-        mov r0,r4;SOFT_IDS;ldr r1,[r1,r5,lsl #2];{n(0x1045d54c)}
+        ldr r1,[r0];cmp r1,#{len(STYLES) - 1};it hi;movhi r1,#0;
+        {c('r0', style_desc)}mov r2,r4;{call('picker_show')}b done;
+        level:ldr r1,[r0,#{LEVEL_FIELD}];cmp r1,#{len(LEVELS) - 1};it hi;movhi r1,#1;
+        {c('r0', level_desc)}mov r2,r4;{call('picker_show')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
+    codes['soft_pick_style'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('soft_get')}cmp r0,#0;beq fail;
+        str r4,[r0];dmb ish;{call('soft_save')}cmp r0,#1;beq ok;
+        mov r0,r5;{call('show_error')}
+        fail:movs r0,#0;pop {{r4-r5,pc}};
+        ok:movs r0,#1;pop {{r4-r5,pc}};'''
+    codes['soft_pick_level'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
+        {call('soft_get')}cmp r0,#0;beq fail;
+        str r4,[r0,#{LEVEL_FIELD}];dmb ish;{call('soft_save')}cmp r0,#1;beq ok;
+        mov r0,r5;{call('show_error')}
+        fail:movs r0,#0;pop {{r4-r5,pc}};
+        ok:movs r0,#1;pop {{r4-r5,pc}};'''
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset + STATE_BYTES, codes=codes)
 
 
 def finish(plan, f, extension, identifiers):
     ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
-    for name in ('soft_open', 'soft_action'):
-        extension['codes'][name] = extension['codes'][name].replace('SOFT_IDS;', c('r1', ids))
+    extension['codes']['soft_open'] = extension['codes']['soft_open'].replace('SOFT_IDS;', c('r1', ids))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['soft_focus_control'] = dict(

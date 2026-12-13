@@ -15,6 +15,8 @@ SIMPLIFIED, TRADITIONAL = 26, 27
 # label characters and ASCII (see platform/fonts.py), and every label is
 # checked against the extended fonts.
 UNICODE_STYLE = 120
+OUTLINE_STYLE = 101          # centered 36px with 2px black outline (0x000000FF), used by stock strips
+UNICODE_OUTLINE_STYLE = 89   # identical centered 36px 2px black outline, dedicated runtime slot for CJK
 TRANSLATIONS = {
     'Photo LUT': ('照片 LUT', '照片 LUT'),
     'Load SD LUT': ('加载 SD LUT', '載入 SD LUT'),
@@ -205,9 +207,12 @@ def prepare(plan, functions):
     slot_base, style_base = plan.image.words(0x104552c4, 2)
     if plan.image.read(style_base + UNICODE_STYLE*16, 4) != bytes.fromhex('0f240264'):
         raise ValueError('Unexpected native Unicode style')
+    if plan.image.read(style_base + UNICODE_OUTLINE_STYLE*16, 12) != bytes.fromhex('1324006402000000ff000000'):
+        raise ValueError('Unexpected native Unicode outline style')
     runtime_style = slot_base + 0xe10 + UNICODE_STYLE*16
-    functions['text'] = plan.alloc(bytes(192))
-    functions['text_ascii'] = plan.alloc(bytes(320))
+    runtime_outline_style = slot_base + 0xe10 + UNICODE_OUTLINE_STYLE*16
+    functions['text'] = plan.alloc(bytes(224))
+    functions['text_ascii'] = plan.alloc(bytes(352))
     functions['text_bind'] = plan.alloc(bytes(160))
     functions['text_entry'] = functions['text']
     functions['entry_select'] = plan.alloc(bytes(128))
@@ -223,28 +228,31 @@ def prepare(plan, functions):
     '''
     plan.put(functions['text_bind'], assemble(code, functions['text_bind'], 160))
     code = f'''
-        push {{r4-r6,lr}}; mov r4,r0; mov r5,r1; mov r6,r2;
+        push {{r4-r7,lr}}; mov r4,r0; mov r5,r1; mov r6,r2;
         {c('r0',LANGUAGE_KEY)} {native(0x10465984)}
         cmp r0,#{SIMPLIFIED}; beq hans; cmp r0,#{TRADITIONAL}; beq hant;
         ldr r0,[r4]; mov r1,r5; mov r2,r6; {native(0x10454efe)} b done;
-        hans: movs r6,#{HANS_FONT}; ldr r0,[r4,#4]; b chinese;
-        hant: movs r6,#{HANT_FONT}; ldr r0,[r4,#8];
-        chinese: mov r1,r5; movs r2,#{UNICODE_STYLE}; {native(0x10454f5a)}
-        {c('r0',runtime_style)} strb r6,[r0];
-        done: pop {{r4-r6,pc}};
+        hans: movs r7,#{HANS_FONT}; ldr r0,[r4,#4]; b chinese;
+        hant: movs r7,#{HANT_FONT}; ldr r0,[r4,#8];
+        chinese: mov r1,r5; cmp r6,#{OUTLINE_STYLE}; beq chinese_out;
+        movs r2,#{UNICODE_STYLE}; {native(0x10454f5a)}
+        {c('r0',runtime_style)} strb r7,[r0]; b done;
+        chinese_out: movs r2,#{UNICODE_OUTLINE_STYLE}; {native(0x10454f5a)}
+        {c('r0',runtime_outline_style)} strb r7,[r0];
+        done: pop {{r4-r7,pc}};
     '''
-    plan.put(functions['text'], assemble(code, functions['text'], 192))
+    plan.put(functions['text'], assemble(code, functions['text'], 224))
     # Runtime text (module output, card mod menus): ASCII in other languages; in Chinese
     # UTF-8 (Core API v6 mod menus pass Chinese text), converted to a bounded UTF-16 copy
     # for the Chinese fonts. ASCII is its own UTF-8. Sequences past the BMP and broken
     # ones show '?'; a stray continuation byte is skipped.
     code = f'''
-        push {{r4-r6,lr}}; sub sp,#56; mov r4,r0; mov r5,r1; mov r6,r2;
+        push {{r4-r7,lr}}; sub sp,#56; mov r4,r0; mov r5,r1; mov r6,r2;
         {c('r0',LANGUAGE_KEY)} {native(0x10465984)}
         cmp r0,#{SIMPLIFIED}; beq hans; cmp r0,#{TRADITIONAL}; beq hant;
         mov r0,r4; mov r1,r5; mov r2,r6; {native(0x10454efe)} b done;
-        hans: movs r6,#{HANS_FONT}; b chinese;
-        hant: movs r6,#{HANT_FONT};
+        hans: movs r7,#{HANS_FONT}; b chinese;
+        hant: movs r7,#{HANT_FONT};
         chinese: mov r0,sp; movs r2,#24;
         copy: ldrb r1,[r4],#1; cmp r1,#0x80; blo store;
         cmp r1,#0xC0; blo copy;
@@ -259,11 +267,14 @@ def prepare(plan, functions):
         bad: movs r1,#63;
         store: strh r1,[r0],#2; cmp r1,#0; beq put;
         subs r2,#1; bne copy; movs r1,#0; strh r1,[r0];
-        put: mov r0,sp; mov r1,r5; movs r2,#{UNICODE_STYLE}; {native(0x10454f5a)}
-        {c('r0',runtime_style)} strb r6,[r0];
-        done: add sp,#56; pop {{r4-r6,pc}};
+        put: mov r0,sp; mov r1,r5; cmp r6,#{OUTLINE_STYLE}; beq put_out;
+        movs r2,#{UNICODE_STYLE}; {native(0x10454f5a)}
+        {c('r0',runtime_style)} strb r7,[r0]; b done;
+        put_out: movs r2,#{UNICODE_OUTLINE_STYLE}; {native(0x10454f5a)}
+        {c('r0',runtime_outline_style)} strb r7,[r0];
+        done: add sp,#56; pop {{r4-r7,pc}};
     '''
-    plan.put(functions['text_ascii'], assemble(code, functions['text_ascii'], 320))
+    plan.put(functions['text_ascii'], assemble(code, functions['text_ascii'], 352))
     return TextResources(plan)
 
 
