@@ -624,8 +624,8 @@ class EndToEndTest(unittest.TestCase):
             int(strip_feat['functions']['strip_str_name_cb'], 16),
             0, fls.STRIP_RET0, 0,
         ))
-        self.assertEqual(struct.unpack('<H', fixture.u.mem_read(fls.STRIP_ROW0_GEO + 0x0C, 2))[0], fls.DIAL_ICON_FRONT)
-        self.assertEqual(struct.unpack('<H', fixture.u.mem_read(fls.STRIP_ROW1_GEO + 0x0C, 2))[0], fls.DIAL_ICON_REAR)
+        self.assertEqual(struct.unpack('<H', fixture.u.mem_read(fls.STRIP_ROW0_GEO + 0x0C, 2))[0], fls.DIAL_ICON_REAR)
+        self.assertEqual(struct.unpack('<H', fixture.u.mem_read(fls.STRIP_ROW1_GEO + 0x0C, 2))[0], fls.DIAL_ICON_FRONT)
         fnkey_state_off = self.report['features']['fn_zebra_control']['state_offset']
         block = struct.unpack('<I', fixture.u.mem_read(pl.MENU_BLOCK_CELL, 4))[0]
         expected_sub_p = block + fnkey_state_off + fls.ST_SUBS
@@ -672,56 +672,56 @@ class EndToEndTest(unittest.TestCase):
         fixture.u.mem_write(fls.STRIP_STATE + 1, bytes([fls.STRIP_TYPE]))
 
         # 6. End-to-end dial clicks in UI State 9 (through DIAL_MAP_FN + ACTION_FILTER + real 0x1030C750 + 0x1030C55E!):
-        # Front dial (sub: 0x47/0x48, 0x85/0x86, 0x8C/0x8D) switches LUT (Row 0);
-        # Rear dial (main: 0x45/0x46, 0x83/0x84, 0x8A/0x8B) adjusts Strength (Row 1, inactive when LUT == OFF).
+        # Rear dial (main: 0x45/0x46, 0x83/0x84, 0x8A/0x8B) switches LUT (Row 0);
+        # Front dial (sub: 0x47/0x48, 0x85/0x86, 0x8C/0x8D) adjusts Strength (Row 1, inactive when LUT == OFF).
         # Note Fn2 is NOT physically held -> verifies f5 release-button mode works too.
         fixture.u.mem_write(fz.FN1_HOLD_ADDR, struct.pack('<H', 0))
         fixture.u.mem_write(fz.FN2_HOLD_ADDR, struct.pack('<H', 0))
         plut_state = self.report['features']['photo_lut_control']['state_offset']
 
-        # Rear dial while LUT is OFF: consumed cleanly, no-op (strength stays 0, no animation).
+        # Front dial while LUT is OFF: consumed cleanly, no-op (strength stays 0, no animation).
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x46, 0)), 0xBB)
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8B,)), 0)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x47, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8C,)), 0)
         self.assertEqual(fixture.word(plut_state), 0)
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 0)
         self.assertEqual(events, [])
 
-        # Front dial +1 (0x47): OFF (idx 0) -> slot 2 (idx 1, "02 Fuji Velvia").
+        # Rear dial +1 (0x46): OFF (idx 0) -> slot 2 (idx 1, "02 Fuji Velvia").
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x47, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x46, 0)), 0xBB)
         self.assertEqual(fixture.word(plut_state), 2)
         self.assertEqual(events, [('anim', 0x46), ('show_ascii', 1, '02 Fuji Velvia'), ('strip_draw',), ('commit_osd',)])
         self.assertEqual(fixture.u.mem_read(fls.STRIP_STATE, 1)[0], 1)
 
-        # Front dial +1 (0x47): slot 2 (idx 1) -> slot 5 (idx 2, empty title -> "LUT 05").
+        # Rear dial +1 (0x46): slot 2 (idx 1) -> slot 5 (idx 2, empty title -> "LUT 05").
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x47, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x46, 0)), 0xBB)
         self.assertEqual(fixture.word(plut_state), 5)
         self.assertEqual(events, [('anim', 0x46), ('show_ascii', 1, 'LUT 05'), ('strip_draw',), ('commit_osd',)])
 
-        # Front dial +1 (wrap forward 0x47): slot 5 (idx 2) -> OFF (idx 0, "OFF").
+        # Rear dial +1 (wrap forward 0x46): slot 5 (idx 2) -> OFF (idx 0, "OFF").
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x47, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x46, 0)), 0xBB)
         self.assertEqual(fixture.word(plut_state), 0)
         self.assertEqual(events, [('anim', 0x46), ('show_ascii', 1, 'OFF'), ('strip_draw',), ('commit_osd',)])
 
-        # Front dial -1 (wrap backward 0x48): OFF (idx 0) -> slot 5 (idx 2, "LUT 05").
+        # Rear dial -1 (wrap backward 0x45): OFF (idx 0) -> slot 5 (idx 2, "LUT 05").
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x48, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x45, 0)), 0xBB)
         self.assertEqual(fixture.word(plut_state), 5)
         self.assertEqual(events, [('anim', 0x45), ('show_ascii', 1, 'LUT 05'), ('strip_draw',), ('commit_osd',)])
 
-        # Front dial -1 (0x48): slot 5 (idx 2) -> slot 2 (idx 1, "02 Fuji Velvia").
+        # Rear dial -1 (0x45): slot 5 (idx 2) -> slot 2 (idx 1, "02 Fuji Velvia").
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x48, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x45, 0)), 0xBB)
         self.assertEqual(fixture.word(plut_state), 2)
         self.assertEqual(events, [('anim', 0x45), ('show_ascii', 1, '02 Fuji Velvia'), ('strip_draw',), ('commit_osd',)])
 
-        # Rear dial (Strength, Row 1) while slot 2 is active:
-        # 0x46 (Main+): 0 (100%) -> 1 (75%), syncs sub[1].sel and sub[2].sel, sets [STRIP_STATE] = 2.
+        # Front dial (Strength, Row 1) while slot 2 is active:
+        # 0x47 (Sub+): 0 (100%) -> 1 (75%), syncs sub[1].sel and sub[2].sel, sets [STRIP_STATE] = 2.
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x46, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x47, 0)), 0xBB)
         self.assertEqual(fixture.word(plut_state), 2)
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 1)
         self.assertEqual(events, [('anim', 0x47), ('show_ascii', 1, 'Strength: 75%'), ('strip_draw',), ('commit_osd',)])
@@ -729,59 +729,59 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<I', fixture.u.mem_read(sub_p + 1 * 20 + 8, 4))[0], 1)
         self.assertEqual(struct.unpack('<I', fixture.u.mem_read(sub_p + 2 * 20 + 8, 4))[0], 1)
 
-        # Fn2 + Main+ (0x8B via ACTION_FILTER): 1 (75%) -> 2 (50%).
+        # Fn2 + Sub+ (0x8C via ACTION_FILTER): 1 (75%) -> 2 (50%).
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8B,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8C,)), 0)
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 2)
         self.assertEqual(events, [('anim', 0x47), ('show_ascii', 1, 'Strength: 50%'), ('strip_draw',), ('commit_osd',)])
 
-        # Fn1 + Main+ (0x84 via ACTION_FILTER): 2 (50%) -> 3 (25%).
+        # Fn1 + Sub+ (0x85 via ACTION_FILTER): 2 (50%) -> 3 (25%).
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x84,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x85,)), 0)
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 3)
         self.assertEqual(events, [('anim', 0x47), ('show_ascii', 1, 'Strength: 25%'), ('strip_draw',), ('commit_osd',)])
 
-        # Fn2 + Main+ (wrap forward 0x8B): 3 (25%) -> 0 (100%).
+        # Fn2 + Sub+ (wrap forward 0x8C): 3 (25%) -> 0 (100%).
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8B,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8C,)), 0)
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 0)
         self.assertEqual(events, [('anim', 0x47), ('show_ascii', 1, 'Strength: 100%'), ('strip_draw',), ('commit_osd',)])
 
-        # Fn2 + Main- (wrap backward 0x8A): 0 (100%) -> 3 (25%).
+        # Fn2 + Sub- (wrap backward 0x8D): 0 (100%) -> 3 (25%).
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8A,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8D,)), 0)
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 3)
         self.assertEqual(events, [('anim', 0x48), ('show_ascii', 1, 'Strength: 25%'), ('strip_draw',), ('commit_osd',)])
         self.assertEqual(struct.unpack('<I', fixture.u.mem_read(sub_p + 1 * 20 + 8, 4))[0], 3)
         self.assertEqual(struct.unpack('<I', fixture.u.mem_read(sub_p + 2 * 20 + 8, 4))[0], 3)
 
-        # Fn1 + Main- (0x83): 3 (25%) -> 2 (50%); plain Main- (0x45): 2 -> 1 (75%).
+        # Fn1 + Sub- (0x86): 3 (25%) -> 2 (50%); plain Sub- (0x48): 2 -> 1 (75%).
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x83,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x86,)), 0)
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 2)
         self.assertEqual(events, [('anim', 0x48), ('show_ascii', 1, 'Strength: 50%'), ('strip_draw',), ('commit_osd',)])
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x45, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x48, 0)), 0xBB)
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 1)
         self.assertEqual(events, [('anim', 0x48), ('show_ascii', 1, 'Strength: 75%'), ('strip_draw',), ('commit_osd',)])
 
-        # State 9 combo front-dial codes via ACTION_FILTER (Fn2 + Sub+/Sub-, Fn1 + Sub+/Sub-):
-        # Fn2 + Sub+ (0x8C) -> slot 5; Fn2 + Sub- (0x8D) -> slot 2.
+        # State 9 combo rear-dial codes via ACTION_FILTER (Fn2 + Main+/Main-, Fn1 + Main+/Main-):
+        # Fn2 + Main+ (0x8B) -> slot 5; Fn2 + Main- (0x8A) -> slot 2.
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8C,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8B,)), 0)
         self.assertEqual(fixture.word(plut_state), 5)
         self.assertEqual(events, [('anim', 0x46), ('show_ascii', 1, 'LUT 05'), ('strip_draw',), ('commit_osd',)])
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8D,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x8A,)), 0)
         self.assertEqual(fixture.word(plut_state), 2)
         self.assertEqual(events, [('anim', 0x45), ('show_ascii', 1, '02 Fuji Velvia'), ('strip_draw',), ('commit_osd',)])
-        # Fn1 + Sub+ (0x85) -> slot 5; Fn1 + Sub- (0x86) -> slot 2.
+        # Fn1 + Main+ (0x84) -> slot 5; Fn1 + Main- (0x83) -> slot 2.
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x85,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x84,)), 0)
         self.assertEqual(fixture.word(plut_state), 5)
         self.assertEqual(events, [('anim', 0x46), ('show_ascii', 1, 'LUT 05'), ('strip_draw',), ('commit_osd',)])
         events.clear()
-        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x86,)), 0)
+        self.assertEqual(fixture.call(fz.ACTION_FILTER, (0x83,)), 0)
         self.assertEqual(fixture.word(plut_state), 2)
         self.assertEqual(events, [('anim', 0x45), ('show_ascii', 1, '02 Fuji Velvia'), ('strip_draw',), ('commit_osd',)])
 
@@ -796,11 +796,11 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(fixture.word(plut_state + fls.PLUT_STRENGTH_OFF), 1)
         self.assertEqual(events, [])
 
-        # 8. Single-item strip (count == 1): front dial shows "OFF" + commits OSD, no crash.
+        # 8. Single-item strip (count == 1): rear dial shows "OFF" + commits OSD, no crash.
         fixture.u.mem_write(fls.STRIP_STATE + 1, bytes([fls.STRIP_TYPE]))
         fixture.u.mem_write(block + fnkey_state_off + fls.ST_COUNT, struct.pack('<I', 1))
         events.clear()
-        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x47, 0)), 0xBB)
+        self.assertEqual(fixture.call(fz.DIAL_MAP_FN, (0x46, 0)), 0xBB)
         self.assertEqual(events, [('show_ascii', 1, 'OFF'), ('commit_osd',)])
 
 

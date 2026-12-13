@@ -165,6 +165,8 @@ NAV_MOVE, NAV_MOVE_EXPECTED = 0x1051B654, bytes.fromhex('ec49' '0a78' '091d' '01
 CURSOR_GET_EXPECTED, CURSOR_SET_EXPECTED = bytes.fromhex('5e485b4990300078'), bytes.fromhex('2de9fc41c84c0546')
 NAV_MOVE_RESUME = NAV_MOVE + len(NAV_MOVE_EXPECTED)
 NAV_TABLE, NAV_BLOCK = 0xC182D8C4, 0xC201D198
+IMENU_STATE = 0xC1829070           # +0: 0 grid, 1 sub-page, 2 State-2 dial strip; +1: 0 photo, 0x30 movie
+FN_STRIP_VIEW = 9                  # UI State 9: Fn+dial horizontal strip (stock + Photo LUT 2-row strip)
 CURSOR_GET, CURSOR_SET = 0x1042B52A, 0x1042BBFC
 # Physical direction (0 up, 1 down, 2 right, 3 left) to the direction on the
 # portrait screen, one nibble each, per orientation (as panel_box turns the screen).
@@ -557,7 +559,7 @@ def hist_page_test(reg, pages, yes):
     return ''.join(f'cmp {reg},#{page};beq {yes};' for page in pages)
 
 
-def hist_sources(f, hst, pages=(HIST_PAGE,), hist_fn=None):
+def hist_sources(f, hst, pages=(HIST_PAGE,), hist_fn=None, graph_mode_fn=None, wf_payload=None):
     """The portrait histogram (modelled by hist_bars / hist_prims); hst: the block's offset in the state block."""
     code = {}
     bx = {ori: hist_box(ori, HIST_X, HIST_Y, HIST_W, HIST_H) for ori in (1, 2)}
@@ -588,7 +590,23 @@ def hist_sources(f, hst, pages=(HIST_PAGE,), hist_fn=None):
     # r0 state block, r1 grip (1/2), r2 -> the current clear's panel box (x, y-up, w, h), already
     # turned. Called on screen-layer clears while upright. r4 block, r5 bar index, r6 height,
     # r8 changed, r9 full, r10 grip, r11 box (then the column x); the bars on the stack.
-    code['portrait_hist'] = f"""push {{r4-r11,lr}};sub sp,#72;ldr r9,[r0,#{R_MODE}];{c('r3',hst)}add r4,r0,r3;mov r10,r1;mov r11,r2;
+    wf_branch = (
+        f'''{n(graph_mode_fn)}cmp r0,#0;beq stock_mono;
+        mov r5,r0;
+        ldr r0,[r4,#{H_ON}];cmp r0,#0;beq wf_go;
+        ldr r0,[r4,#{H_DIRTY}];cmp r0,#0;bne wf_go;
+        ldr r0,[r4,#{H_MS}];sub r0,r8,r0;cmp r0,#{HIST_INTERVAL * 2};blo done;
+        wf_go:str r8,[r4,#{H_MS}];
+        {c('r0',VG_BLEND_MODE)}{n(VG_GETI)}str r0,[r4,#{H_BLEND}];
+        movw r0,#{VG_BLEND_MODE};movw r1,#{VG_BLEND_SRC};{n(VG_SETI)}
+        movs r0,#0;mov r1,r5;mov r2,r10;{c('r3', f['raw_rect'] | 1)}
+        {c('r12', wf_payload | 1)}blx r12;
+        cmp r0,#0;bne settled;
+        movw r0,#{VG_BLEND_MODE};ldr r1,[r4,#{H_BLEND}];{n(VG_SETI)}
+        stock_mono:'''
+        if (graph_mode_fn is not None and wf_payload is not None) else ''
+    )
+    code['portrait_hist'] = f"""push {{r4-r11,lr}};sub sp,#76;ldr r9,[r0,#{R_MODE}];{c('r3',hst)}add r4,r0,r3;mov r10,r1;mov r11,r2;
         movs r5,#0;tst r9,#{LAYOUT_BITS};bne decided;ldr r0,[r4,#{H_SAVED}];cmp r0,#0;beq decided;
         {hist_check}
         decided:ldr r6,[r4,#{H_ON}];cmp r6,#0;beq fresh;cmp r5,#0;beq erase;cmp r6,r10;beq fresh;
@@ -602,7 +620,8 @@ def hist_sources(f, hst, pages=(HIST_PAGE,), hist_fn=None):
         clear_ok:{c('r0',MS_CLOCK)}ldr r8,[r0];
         ldr r0,[r4,#{H_ON}];cmp r0,#0;beq go;ldr r0,[r4,#{H_DIRTY}];cmp r0,#0;bne go;
         ldr r0,[r4,#{H_MS}];sub r0,r8,r0;cmp r0,#{HIST_INTERVAL};blo done;
-        go:str r8,[r4,#{H_MS}];
+        go:{wf_branch}
+        str r8,[r4,#{H_MS}];
         {c('r0',HIST_BINS)}movs r1,#0;movs r2,#0;movs r3,#0;
         total:ldr r6,[r0,r3,lsl #2];add r1,r1,r6;cmp r6,r2;it hi;movhi r2,r6;adds r3,#1;cmp r3,#256;blo total;
         lsr r1,r1,#6;cmp r2,r1;it hi;movhi r2,r1;lsl r7,r2,#2;
@@ -624,8 +643,8 @@ def hist_sources(f, hst, pages=(HIST_PAGE,), hist_fn=None):
         next_bar:ldrb r6,[sp,r5];add r0,r4,#{H_PREV};strb r6,[r0,r5];adds r5,#1;cmp r5,#64;blo column;
         cmp r8,#0;beq settled;cmp r9,#0;bne lines;ldr r0,[r4,#{H_PART}];adds r0,#1;str r0,[r4,#{H_PART}];
         lines:{lines}
-        settled:movw r0,#{VG_BLEND_MODE};ldr r1,[r4,#{H_BLEND}];{n(VG_SETI)}str r10,[r4,#{H_ON}];movs r0,#0;str r0,[r4,#{H_DIRTY}];
-        done:add sp,#72;pop {{r4-r11,pc}};"""
+        settled:movw r0,#{VG_BLEND_MODE};ldr r1,[r4,#{H_BLEND}];{n(VG_SETI)}{c('r0',MS_CLOCK)}ldr r0,[r0];str r0,[r4,#{H_MS}];str r10,[r4,#{H_ON}];movs r0,#0;str r0,[r4,#{H_DIRTY}];
+        done:add sp,#76;pop {{r4-r11,pc}};"""
     # r0 state block: hide the stock histogram (save and clear its 9 masks) while the
     # switch is on, upright, the live-view layout (no menu, setting or slider page) and DISP 2;
     # restore them otherwise.
@@ -643,7 +662,8 @@ def hist_sources(f, hst, pages=(HIST_PAGE,), hist_fn=None):
     return code
 
 
-def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hst=None, hist_pages=(HIST_PAGE,), hist_fn=None):
+def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hst=None, hist_pages=(HIST_PAGE,),
+            hist_fn=None, graph_mode_fn=None, wf_payload=None):
     if slider_layout is None:
         slider_layout = layout
     if runtime != R_MODE:
@@ -674,7 +694,7 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
         lsrs r2,r0,#24;ubfx r3,r0,#16,#8;ubfx r12,r0,#8,#8;
         cmp r2,#0xc0;blo green;cmp r3,#0x80;bhs green;cmp r12,#0x60;blo box;
         green:cmp r3,#0xc0;blo no;cmp r2,#0x40;bhs no;cmp r12,#0x40;bhs no;
-        box:{c('r2',VIEW_KIND)}ldrb r2,[r2];cmp r2,#{MENU_VIEW};beq no;
+        box:{c('r2',VIEW_KIND)}ldrb r2,[r2];cmp r2,#{MENU_VIEW};beq no;cmp r2,#{FN_STRIP_VIEW};beq no;
         ldr r2,[r1];cmp r2,#{AF_X0};blt no;
         ldr r3,[r1,#8];add r2,r2,r3;movw r3,#{AF_X1};cmp r2,r3;bgt no;
         ldr r2,[r1,#4];cmp r2,#{AF_Y0};blt no;
@@ -686,6 +706,7 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
     code['portrait_locate'] = f'''push {{r4-r8,lr}};mov r12,r0;ldm r0,{{r0-r3}};
         movw r4,#{FULL_W};cmp r2,r4;blt sized;movw r4,#{FULL_H};cmp r3,r4;bge keep;
         sized:{c('r4',VIEW_KIND)}ldrb r4,[r4];cmp r4,#{MENU_VIEW};beq menu;
+        cmp r4,#{FN_STRIP_VIEW};beq mini;
         {c('r6',layout)}sub r4,r4,#{SLIDER_VIEWS[0]};cmp r4,#{len(SLIDER_VIEWS) - 1};bhi rules;{c('r6',slider_layout)}
         rules:add r4,r0,r2,asr #1;add r5,r1,r3,asr #1;
         rule:ldrsh r7,[r6];movw r8,#0x7fff;cmp r7,r8;beq zones;
@@ -711,6 +732,7 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
         mul r3,r3,r4;asr r3,r3,#{MINI_SHIFT};cmp r3,#1;it lt;movlt r3,#1;
         stm r12,{{r0-r3}};movs r0,#4;pop {{r4-r8,pc}};
         menu:{c('r4',NAV_TABLE)}ldrb r4,[r4];cmp r4,#0;bne mini;
+        {c('r4',IMENU_STATE)}ldrb r4,[r4];cmp r4,#0;bne mini;
         cmp r0,#{MENU_BACKDROP[0]};bne m_cy;movw r4,#700;cmp r2,r4;blt m_cy;
         movw r4,#260;cmp r1,r4;blt m_cy;movw r4,#300;cmp r1,r4;bgt m_cy;
         movs r0,#0;movw r1,#{MENU_GRID_Y};movw r2,#480;movw r3,#{3 * MENU_CELL_H};b m_store;
@@ -742,7 +764,7 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
     # there, and a clear that is not part of the menu (status 3) is dropped, as the
     # live-view icons under the menu must not punch holes into it.
     code['portrait_rect'] = f'''push {{r4-r6,lr}};sub sp,#24;mov r4,r0;mov r5,r1;str r2,[sp,#16];
-        cmp r2,#{k['clear']};bne not_thin;{c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};beq not_thin;
+        cmp r2,#{k['clear']};bne not_thin;{c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};beq not_thin;cmp r0,#{FN_STRIP_VIEW};beq not_thin;
         ldr r0,[r4,#8];cmp r0,#{THIN};ble done;ldr r0,[r4,#12];cmp r0,#{THIN};ble done;
         not_thin:ldm r4,{{r0-r3}};rsb r1,r1,#480;sub r1,r1,r3;
         stm sp,{{r0-r3}};ldr r2,[sp,#16];cmp r2,#{k['rect']};bne locate;
@@ -856,7 +878,8 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
     if hst is None:
         hmask = hist_off = hist_draw = ''
     else:
-        code.update(hist_sources(f, hst, hist_pages, hist_fn=hist_fn))
+        code.update(hist_sources(f, hst, hist_pages, hist_fn=hist_fn,
+                                 graph_mode_fn=graph_mode_fn, wf_payload=wf_payload))
         hmask = f"mov r0,r6;{n(f['portrait_hmask'])}"
         hist_off = f"{c('r1',hst + H_ON)}str r0,[r6,r1];"
         hist_draw = f"mov r0,r6;mov r1,r7;ldr r2,[r5];{n(f['portrait_hist'])}"
@@ -877,14 +900,19 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
         ldr r3,[r6,#{R_COPIES}];orr r3,r3,r2;str r3,[r6,#{R_COPIES}];
         gate:{c('r1',UI_SERVICE_PHASE)}ldrb r0,[r1];cmp r0,#1;beq phase;cmp r0,#2;bne context;
         phase:{c('r1',VIEW_KIND)}ldrb r0,[r1];cmp r0,#0;beq view_ok;cmp r0,#{MENU_VIEW};beq view_ok;
+        cmp r0,#{FN_STRIP_VIEW};beq view_ok;
         sub r0,r0,#{SLIDER_VIEWS[0]};cmp r0,#{len(SLIDER_VIEWS) - 1};bhi context;
         view_ok:{c('r1',PHOTO_BACKEND)}ldr r0,[r1];cmp r0,#1;bne context;
         {c('r1',OVERLAY_BUSY[0])}ldr r0,[r1];cmp r0,#0;bne context;
         {c('r1',OVERLAY_BUSY[1])}ldr r0,[r1];cmp r0,#0;bne context;movs r8,#1;
         context:movs r0,#0;cmp r8,#0;beq mode;cmp r7,#1;beq portrait;cmp r7,#2;bne mode;
         portrait:mov r0,r7;{c('r1',VIEW_KIND)}ldrb r1,[r1];cmp r1,#{MENU_VIEW};beq menu_bits;
+        cmp r1,#{FN_STRIP_VIEW};beq mini_bits;
         sub r1,r1,#{SLIDER_VIEWS[0]};cmp r1,#{len(SLIDER_VIEWS) - 1};it ls;orrls r0,r0,#{SLIDER_MODE};b mode;
-        menu_bits:{c('r1',NAV_TABLE)}ldrb r1,[r1];cmp r1,#0;ite eq;orreq r0,r0,#{MENU_MODE};orrne r0,r0,#{MINI_MODE};
+        menu_bits:{c('r1',NAV_TABLE)}ldrb r1,[r1];cmp r1,#0;bne mini_bits;
+        {c('r1',IMENU_STATE)}ldrb r1,[r1];cmp r1,#0;bne mini_bits;
+        orr r0,r0,#{MENU_MODE};b mode;
+        mini_bits:orr r0,r0,#{MINI_MODE};
         mode:ldr r2,[r6,#{R_MODE}];cmp r0,r2;beq same;str r0,[r6,#{R_MODE}];
         movs r2,#1;str r2,[r6,#{R_PENDING}];str r2,[r6,#{R_REPAINT}];
         same:and r7,r0,#3;cmp r8,#0;bne live;movs r2,#0;str r2,[r6,#{R_PENDING}];b out;
@@ -1015,9 +1043,12 @@ def add(plan):
                  live=plan.alloc(rows(live_rows)), menu=plan.alloc(rows(menu_rows)), slider=plan.alloc(rows(slider_rows)))
     # custom-disp supplies a dynamic per-DISP histogram predicate; liveview-dual uses DISP 2, 3 and 5; stock only 2.
     hist_fn = getattr(plan, 'cdisp_hist_on', None)
+    graph_mode_fn = getattr(plan, 'cdisp_graph_mode', None)
+    wf_payload = getattr(plan, 'wf_payload', None)
     hist_pages = HIST_DUAL_PAGES if 'liveview_dual' in plan.features else (HIST_PAGE,)
     for name, source in sources(f, control['state_offset'], control['runtime_offset'], layout, touch, slider_layout,
-                                control['histogram_offset'], hist_pages, hist_fn=hist_fn).items():
+                                control['histogram_offset'], hist_pages, hist_fn=hist_fn,
+                                graph_mode_fn=graph_mode_fn, wf_payload=wf_payload).items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     hooks = []
     for name, site, expected, replay in HOOKS:
@@ -1090,8 +1121,10 @@ def add(plan):
             act = f'''
             ldr r1,[r2,#{R_MODE}];tst r1,#{MINI_MODE};bne mini_keys;tst r1,#{SLIDER_MODE};beq no_turn;
             {c('r0',VIEW_KIND)}ldrb r0,[r0];sub r0,r0,#{SLIDER_VIEWS[0]};cmp r0,#{len(SLIDER_VIEWS) - 1};bhi no_turn;b turn_keys;
-            mini_keys:{c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne no_turn;
-            {c('r0',NAV_TABLE)}ldrb r0,[r0];cmp r0,#0;beq no_turn;
+            mini_keys:{c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{FN_STRIP_VIEW};beq turn_keys;
+            cmp r0,#{MENU_VIEW};bne no_turn;
+            {c('r0',NAV_TABLE)}ldrb r0,[r0];cmp r0,#0;bne turn_keys;
+            {c('r0',IMENU_STATE)}ldrb r0,[r0];cmp r0,#0;beq no_turn;
             turn_keys:ldr r0,[sp,#8];subs r3,r0,#2;cmp r3,#3;bhi no_turn;
             and r1,r1,#3;movw r0,#{CODE_TURN[1]};cmp r1,#2;bne turn;movw r0,#{CODE_TURN[2]};
             turn:lsl r3,r3,#2;lsr r0,r0,r3;and r0,r0,#15;str r0,[sp,#8];
@@ -1114,7 +1147,7 @@ def add(plan):
             {c('r1',PHOTO_BACKEND)}ldr r1,[r1];cmp r1,#1;bne skip;
             {c('r1',0xC2016904)}ldr r1,[r1];cmp r1,#0;bne skip;
             {c('r1',0xC20168F8)}ldr r1,[r1];cmp r1,#0;bne skip;
-            push {{r2,r12}};{n(0x103051A0)}pop {{r2,r12}};cmp r0,#0;beq skip;
+            ldr r1,[sp,#8];cmp r1,#0;bne skip;
             movs r1,#0;str r1,[r2,#{R_REPAINT}];
             ldr r1,[r12,#12];adds r1,#1;str r1,[r12,#12];
             movs r1,#1;str r1,[sp,#4];'''
@@ -1261,32 +1294,57 @@ def add(plan):
         plan.edit(DRAW_SITE, jump(DRAW_SITE, entry, len(DRAW_EXPECTED)), 'Portrait UI: remember drawn live-view widgets', DRAW_EXPECTED)
         hooks.append(dict(name='draw_record', site=hex(DRAW_SITE), entry=hex(entry | 1), window=len(DRAW_EXPECTED)))
     # i-menu direction keys: portrait, the slot moves in the 4x3 layout (nav_target).
+    # When imenu_page2 is in the build, Up from row 0 or Down from row 2 on the photo
+    # grid flips between page 1 and page 2 (matching landscape 6x2 page flipping).
     if (im.read(NAV_MOVE, len(NAV_MOVE_EXPECTED)) != NAV_MOVE_EXPECTED
             or im.words(((NAV_MOVE + 4) & ~3) + 0x3B0, 1)[0] != NAV_TABLE
             or im.read(CURSOR_GET, len(CURSOR_GET_EXPECTED)) != CURSOR_GET_EXPECTED
             or im.read(CURSOR_SET, len(CURSOR_SET_EXPECTED)) != CURSOR_SET_EXPECTED):
         raise ValueError('Unexpected i-menu cursor functions')
     state = control['state_offset']
+    imenu_feat = plan.features.get('imenu_page2')
+    imenu_state_feat = plan.features.get('imenu_page2_state')
+    if imenu_feat and imenu_state_feat:
+        from ..photo import imenu_page2 as ip2
+        ensure_fn = int(plan.features['menu_framework']['functions']['ensure'], 16) & ~1
+        imenu_state_fn = int(imenu_state_feat['functions']['imenu_state'], 16) & ~1
+        imenu_labels_fn = int(imenu_feat['functions']['imenu_labels'], 16) & ~1
+        up_edge = f'cmp r3,#0;beq edge_up;sub r3,r3,#1;b place;edge_up:movs r3,#2;b check_flip;'
+        down_edge = f'cmp r3,#2;beq edge_down;add r3,r3,#1;b place;edge_down:movs r3,#0;b check_flip;'
+        flip_block = f'''check_flip:{c('r0',IMENU_STATE)}ldrb r0,[r0,#1];cmp r0,#0;bne place;
+            add r6,r2,r3,lsl #2;{n(ensure_fn)}{n(imenu_state_fn)}cmp r0,#0;beq place_r6;
+            ldr r1,[r0,#{ip2.PAGE}];eor r1,r1,#1;str r1,[r0,#{ip2.PAGE}];dmb ish;
+            str r6,[r7,#4];{c('r0',ip2.CURSOR_KEY)}mov r1,r6;{n(ip2.SET)}
+            {n(imenu_labels_fn)}{n(ip2.GRID_SUBSTATE)}{n(ip2.REBUILD)}
+            movs r0,#0;pop {{r1-r7,pc}};
+            place_r6:mov r0,r6;str r0,[r7,#4];{n(CURSOR_SET)}
+            movs r0,#0;pop {{r1-r7,pc}};'''
+    else:
+        up_edge = 'cmp r3,#0;ite eq;moveq r3,#2;subne r3,r3,#1;b place;'
+        down_edge = 'cmp r3,#2;ite eq;moveq r3,#0;addne r3,r3,#1;b place;'
+        flip_block = ''
     entry = plan.address
     code = assemble(f'''push {{r1-r7,lr}};mov r4,r0;cmp r4,#3;bhi stock;
         {n(f['get'])}cmp r0,#0;beq stock;{c('r1',state)}add r5,r0,r1;ldr r0,[r5];cmp r0,#1;bne stock;
         ldr r6,[r5,#{R_MODE}];tst r6,#{MENU_MODE};beq stock;and r6,r6,#3;
         {c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne stock;
         {c('r0',NAV_TABLE)}ldrb r0,[r0];cmp r0,#0;bne stock;
+        {c('r0',IMENU_STATE)}ldrb r0,[r0];cmp r0,#0;bne stock;
         {c('r7',NAV_BLOCK)}ldr r0,[r7];cmp r0,#12;bne stock;
         {n(CURSOR_GET)}cmp r0,#11;bhi stock;
         movw r1,#{NAV_TURN[1]};cmp r6,#2;bne turned;movw r1,#{NAV_TURN[2]};
         turned:lsl r2,r4,#2;lsr r1,r1,r2;and r1,r1,#15;
         and r2,r0,#3;lsr r3,r0,#2;
-        cmp r1,#0;bne not_up;cmp r3,#0;ite eq;moveq r3,#2;subne r3,r3,#1;b place;
-        not_up:cmp r1,#1;bne not_down;cmp r3,#2;ite eq;moveq r3,#0;addne r3,r3,#1;b place;
+        cmp r1,#0;bne not_up;{up_edge}
+        not_up:cmp r1,#1;bne not_down;{down_edge}
         not_down:cmp r1,#2;bne left;adds r2,#1;and r2,r2,#3;b place;
         left:adds r2,#3;and r2,r2,#3;
         place:add r0,r2,r3,lsl #2;str r0,[r7,#4];{n(CURSOR_SET)}
         movs r0,#0;pop {{r1-r7,pc}};
+        {flip_block}
         stock:mov r0,r4;pop {{r1-r7,lr}};
         {c('r1',NAV_TABLE)}ldrb r2,[r1];adds r1,r1,#4;add.w r1,r1,r2,lsl #3;
-        ldr.w pc,={NAV_MOVE_RESUME | 1};''', entry, 320)
+        ldr.w pc,={NAV_MOVE_RESUME | 1};''', entry, 448)
     plan.alloc(code)
     plan.edit(NAV_MOVE, jump(NAV_MOVE, entry, len(NAV_MOVE_EXPECTED)), 'Portrait UI: i-menu keys follow the screen', NAV_MOVE_EXPECTED)
     hooks.append(dict(name='menu_keys', site=hex(NAV_MOVE), entry=hex(entry | 1), window=len(NAV_MOVE_EXPECTED)))
@@ -1355,6 +1413,6 @@ def add(plan):
                    menu_bar=list(MENU_BAR_BOX), ring=dict(magic=hex(TCH_MAGIC), capacity=TCH_CAPACITY),
                    source='static analysis of 102F7678/104F1AD4, QEMU (menu path only: QEMU live view does not deliver touch)',
                    camera_verified=False),
-        scope='photo live view, its i menu (4x3), the i-menu setting pages (2/3) and the shutter/aperture/ISO slider pages on the rear screen, with touch; menus, playback and movie stay landscape',
+        scope='photo live view, its i menu (4x3 with page 2 flip), i-menu setting pages and State-2 dial strips (2/3), Fn+dial strips (UI State 9, 2/3), and the shutter/aperture/ISO slider pages on the rear screen, with touch; menus, playback and movie stay landscape',
         default=0, inert_when_off=True,
         camera_verified=False, osd_target_camera_verified=False, orientation_side_camera_verified=False)

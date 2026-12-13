@@ -12,14 +12,27 @@
  */
 #include <stdint.h>
 
-#define LUMA_COLS   64u
-#define PARADE_COLS 32u
-#define HIST_BINS   64u
-#define WF_LEVELS   32u
-#define SAMPLE_ROWS 32u
+#define LUMA_COLS    64u
+#define PARADE_COLS  32u
+#define HIST_BINS    64u
+#define WF_LEVELS    32u
+#define SAMPLE_ROWS  32u
+
+/* Compact portrait grid for the 192x72 OpenVG box (cuts OpenVG path count ~4x). */
+#define P_LUMA_COLS    32u
+#define P_PARADE_COLS  16u
+#define P_HIST_BINS    32u
+#define P_WF_LEVELS    16u
+#define P_SAMPLE_ROWS  16u
 
 #define SRC_W 720u
 #define SRC_H 480u
+
+/* Portrait histogram box in portrait coordinates (matches portrait/layout.py HIST_*). */
+#define PORTRAIT_HIST_X 288
+#define PORTRAIT_HIST_Y 550
+#define PORTRAIT_HIST_W 192
+#define PORTRAIT_HIST_H 72
 
 /* Z30 C 1.20 verified addresses (0x103245FE disassembly & af_tracker.c). */
 #define LCD_BASE         0x20144000u
@@ -35,7 +48,13 @@
 
 typedef int32_t (*range_fn)(uint32_t addr, uint32_t len, uint32_t op, uint32_t scope);
 typedef void (*rect_fn)(const int16_t *rect4, uint32_t color, uint32_t zero);
+typedef void (*raw_rect_fn)(const uint32_t *desc8);
 typedef void (*commit_fn)(uint32_t flag);
+
+typedef struct {
+    uint32_t ori;        /* 0 = landscape (DRAW_RECT), 1/2 = portrait (raw_rect) */
+    raw_rect_fn raw_rect;
+} draw_ctx_t;
 
 #define RANGE_SERVICE ((range_fn)0x10035AACu)  /* ARM mode: even address */
 #define DRAW_RECT     ((rect_fn)0x1032B86Du)   /* Thumb */
@@ -131,13 +150,57 @@ static int read_hist_box(int16_t box[4]) {
     return 1;
 }
 
-static void fill_box(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color) {
-    int16_t r[4];
-    r[0] = (int16_t)x0;
-    r[1] = (int16_t)y0;
-    r[2] = (int16_t)x1;
-    r[3] = (int16_t)y1;
-    DRAW_RECT(r, color, 0u);
+static uint32_t pal_to_rgba(uint32_t pal) {
+    switch (pal) {
+    case COL_BG:      return 0x00000080u;
+    case COL_GRID:    return 0x707070FFu;
+    case COL_BORDER:  return 0xA0A0A0FFu; /* also COL_W_LOW */
+    case COL_W_MID:   return 0xD8D8D8FFu;
+    case COL_W_HIGH:  return 0xFFFFFFFFu; /* also COL_WHITE */
+    case COL_R_LOW:   return 0xFF0000FFu;
+    case COL_R_MID:   return 0xFB4444FFu;
+    case COL_R_HIGH:  return 0xF05454FFu;
+    case COL_G_LOW:   return 0x00C438FFu;
+    case COL_G_MID:   return 0x00FF00FFu;
+    case COL_G_HIGH:  return 0x43FF24FFu;
+    case COL_B_LOW:   return 0x006EF8FFu;
+    case COL_B_MID:   return 0x0079FFFFu;
+    case COL_B_HIGH:  return 0x3477FFFFu;
+    case COL_YELLOW:  return 0xFFFF00FFu;
+    case COL_CYAN:    return 0x00FFFFFFu;
+    case COL_MAGENTA: return 0xFF00FFFFu;
+    default:          return 0xFFFFFFFFu;
+    }
+}
+
+static void fill_box(const draw_ctx_t *ctx, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t color) {
+    if (ctx->ori == 0u) {
+        int16_t r[4];
+        r[0] = (int16_t)x0;
+        r[1] = (int16_t)y0;
+        r[2] = (int16_t)x1;
+        r[3] = (int16_t)y1;
+        DRAW_RECT(r, color, 0u);
+        return;
+    }
+    int32_t w = x1 - x0;
+    int32_t h = y1 - y0;
+    if (w <= 0 || h <= 0) return;
+    uint32_t desc[8];
+    if (ctx->ori == 2u) {
+        desc[0] = (uint32_t)y0;
+        desc[1] = (uint32_t)x0;
+    } else {
+        desc[0] = (uint32_t)(720 - y1);
+        desc[1] = (uint32_t)(480 - x1);
+    }
+    desc[2] = (uint32_t)h;
+    desc[3] = (uint32_t)w;
+    desc[4] = pal_to_rgba(color);
+    desc[5] = 0u;
+    desc[6] = 0u;
+    desc[7] = 0u;
+    ctx->raw_rect(desc);
 }
 
 static uint32_t luma_level(uint32_t y) {
@@ -179,103 +242,150 @@ static inline uint32_t sat2_get(const uint8_t *row, uint32_t col) {
     return (row[col >> 2] >> ((col & 3u) << 1)) & 3u;
 }
 
-static void draw_luma_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
+static void draw_luma_waveform(const draw_ctx_t *ctx, int32_t bx, int32_t by, int32_t bw, int32_t bh,
                                uint32_t y_addr, uint32_t yp) {
     uint8_t plot[WF_LEVELS][LUMA_COLS / 4u];
     uint16_t sx_lut[LUMA_COLS];
     int16_t x_lut[LUMA_COLS + 1u];
+    uint32_t cols = (ctx->ori == 0u) ? LUMA_COLS : P_LUMA_COLS;
+    uint32_t levels = (ctx->ori == 0u) ? WF_LEVELS : P_WF_LEVELS;
     zero_bytes(&plot[0][0], sizeof(plot));
 
-    for (uint32_t col = 0u; col < LUMA_COLS; ++col) {
-        sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * LUMA_COLS));
-    }
-    for (uint32_t col = 0u; col <= LUMA_COLS; ++col) {
-        x_lut[col] = (int16_t)(bx + 1 + (int32_t)(col * (uint32_t)(bw - 2)) / (int32_t)LUMA_COLS);
+    for (uint32_t col = 0u; col <= cols; ++col) {
+        x_lut[col] = (int16_t)(bx + 1 + (int32_t)(col * (uint32_t)(bw - 2)) / (int32_t)cols);
     }
 
-    for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
-        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
-        const volatile uint8_t *line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
-        for (uint32_t col = 0u; col < LUMA_COLS; ++col) {
-            uint32_t lv = luma_level(line[sx_lut[col]]);
-            sat2_inc(plot[lv], col);
+    if (ctx->ori == 0u) {
+        for (uint32_t col = 0u; col < cols; ++col) {
+            sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * cols));
+        }
+        for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
+            uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+            const volatile uint8_t *line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+            for (uint32_t col = 0u; col < cols; ++col) {
+                uint32_t lv = luma_level(line[sx_lut[col]]);
+                sat2_inc(plot[lv], col);
+            }
+        }
+    } else {
+        for (uint32_t sr = 0u; sr < P_SAMPLE_ROWS; ++sr) {
+            sx_lut[sr] = (uint16_t)(((2u * sr + 1u) * SRC_W) / (2u * P_SAMPLE_ROWS));
+        }
+        for (uint32_t col = 0u; col < cols; ++col) {
+            uint32_t sc = (ctx->ori == 2u) ? (cols - 1u - col) : col;
+            uint32_t sy = ((2u * sc + 1u) * SRC_H) / (2u * cols);
+            const volatile uint8_t *line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+            for (uint32_t sr = 0u; sr < P_SAMPLE_ROWS; ++sr) {
+                uint32_t lv = luma_level(line[sx_lut[sr]]) >> 1;
+                sat2_inc(plot[lv], col);
+            }
         }
     }
 
-    fill_box(bx, by, bx + bw, by + bh, COL_BG);
+    fill_box(ctx, bx, by, bx + bw, by + bh, COL_BG);
     for (int32_t line = 0; line <= 4; ++line) {
         int32_t gy = by + ((bh - 1) * line) / 4;
-        fill_box(bx, gy, bx + bw, gy + 1, COL_GRID);
+        fill_box(ctx, bx, gy, bx + bw, gy + 1, COL_GRID);
     }
-    fill_box(bx, by, bx + 1, by + bh, COL_BORDER);
-    fill_box(bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
+    fill_box(ctx, bx, by, bx + 1, by + bh, COL_BORDER);
+    fill_box(ctx, bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
 
-    for (uint32_t row = 0u; row < WF_LEVELS; ++row) {
-        int32_t y0 = by + 1 + (int32_t)((WF_LEVELS - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
-        int32_t y1 = by + 1 + (int32_t)((WF_LEVELS - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+    for (uint32_t row = 0u; row < levels; ++row) {
+        int32_t y0 = by + 1 + (int32_t)((levels - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)levels;
+        int32_t y1 = by + 1 + (int32_t)((levels - row) * (uint32_t)(bh - 2)) / (int32_t)levels;
         if (y1 <= y0) y1 = y0 + 1;
 
         uint32_t col = 0u;
-        while (col < LUMA_COLS) {
+        while (col < cols) {
             uint32_t start = col++;
             uint32_t ink = luma_ink(sat2_get(plot[row], start));
-            while (col < LUMA_COLS && luma_ink(sat2_get(plot[row], col)) == ink) ++col;
+            while (col < cols && luma_ink(sat2_get(plot[row], col)) == ink) ++col;
             if (ink) {
                 int32_t x0 = x_lut[start];
                 int32_t x1 = x_lut[col];
                 if (x1 <= x0) x1 = x0 + 1;
-                fill_box(x0, y0, x1, y1, ink);
+                fill_box(ctx, x0, y0, x1, y1, ink);
             }
         }
     }
 }
 
-static void draw_rgb_parade(int32_t bx, int32_t by, int32_t bw, int32_t bh,
+static void draw_rgb_parade(const draw_ctx_t *ctx, int32_t bx, int32_t by, int32_t bw, int32_t bh,
                             uint32_t y_addr, uint32_t yp, uint32_t uv_addr, uint32_t uvp) {
     uint8_t plot[3][WF_LEVELS][PARADE_COLS / 4u];
     uint16_t sx_lut[PARADE_COLS];
+    uint32_t cols = (ctx->ori == 0u) ? PARADE_COLS : P_PARADE_COLS;
+    uint32_t levels = (ctx->ori == 0u) ? WF_LEVELS : P_WF_LEVELS;
     zero_bytes(&plot[0][0][0], sizeof(plot));
 
-    for (uint32_t col = 0u; col < PARADE_COLS; ++col) {
-        sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * PARADE_COLS));
-    }
+    if (ctx->ori == 0u) {
+        for (uint32_t col = 0u; col < cols; ++col) {
+            sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * cols));
+        }
+        for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
+            uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+            const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+            const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
-    for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
-        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
-        const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
-        const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
+            for (uint32_t col = 0u; col < cols; ++col) {
+                uint32_t sx = sx_lut[col];
+                uint32_t uv_x = sx & ~1u;
+                int32_t yv = (int32_t)y_line[sx];
+                int32_t cb = (int32_t)uv_line[uv_x] - 128;
+                int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
 
-        for (uint32_t col = 0u; col < PARADE_COLS; ++col) {
-            uint32_t sx = sx_lut[col];
-            uint32_t uv_x = sx & ~1u;
-            int32_t yv = (int32_t)y_line[sx];
-            int32_t cb = (int32_t)uv_line[uv_x] - 128;
-            int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
+                int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
+                uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
+                uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
+                uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
 
-            int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
-            uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
-            uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
-            uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
+                sat2_inc(plot[0][r >> 3], col);
+                sat2_inc(plot[1][g >> 3], col);
+                sat2_inc(plot[2][b >> 3], col);
+            }
+        }
+    } else {
+        for (uint32_t sr = 0u; sr < P_SAMPLE_ROWS; ++sr) {
+            sx_lut[sr] = (uint16_t)(((2u * sr + 1u) * SRC_W) / (2u * P_SAMPLE_ROWS));
+        }
+        for (uint32_t col = 0u; col < cols; ++col) {
+            uint32_t sc = (ctx->ori == 2u) ? (cols - 1u - col) : col;
+            uint32_t sy = ((2u * sc + 1u) * SRC_H) / (2u * cols);
+            const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+            const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
-            sat2_inc(plot[0][r >> 3], col);
-            sat2_inc(plot[1][g >> 3], col);
-            sat2_inc(plot[2][b >> 3], col);
+            for (uint32_t sr = 0u; sr < P_SAMPLE_ROWS; ++sr) {
+                uint32_t sx = sx_lut[sr];
+                uint32_t uv_x = sx & ~1u;
+                int32_t yv = (int32_t)y_line[sx];
+                int32_t cb = (int32_t)uv_line[uv_x] - 128;
+                int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
+
+                int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
+                uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
+                uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
+                uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
+
+                sat2_inc(plot[0][r >> 4], col);
+                sat2_inc(plot[1][g >> 4], col);
+                sat2_inc(plot[2][b >> 4], col);
+            }
         }
     }
 
-    fill_box(bx, by, bx + bw, by + bh, COL_BG);
+    fill_box(ctx, bx, by, bx + bw, by + bh, COL_BG);
     for (int32_t line = 0; line <= 4; ++line) {
         int32_t gy = by + ((bh - 1) * line) / 4;
-        fill_box(bx, gy, bx + bw, gy + 1, COL_GRID);
+        fill_box(ctx, bx, gy, bx + bw, gy + 1, COL_GRID);
     }
 
     int32_t pane_w = (bw - 4) / 3;
     int32_t div1 = bx + 1 + pane_w;
     int32_t div2 = div1 + 1 + pane_w;
-    fill_box(bx, by, bx + 1, by + bh, COL_BORDER);
-    fill_box(div1, by, div1 + 1, by + bh, COL_GRID);
-    fill_box(div2, by, div2 + 1, by + bh, COL_GRID);
-    fill_box(bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
+    fill_box(ctx, bx, by, bx + 1, by + bh, COL_BORDER);
+    fill_box(ctx, div1, by, div1 + 1, by + bh, COL_GRID);
+    fill_box(ctx, div2, by, div2 + 1, by + bh, COL_GRID);
+    fill_box(ctx, bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
 
     int32_t pane_x[3] = { bx + 1, div1 + 1, div2 + 1 };
     int32_t pane_widths[3] = { pane_w, pane_w, (bx + bw - 1) - (div2 + 1) };
@@ -283,21 +393,21 @@ static void draw_rgb_parade(int32_t bx, int32_t by, int32_t bw, int32_t bh,
     for (uint32_t ch = 0u; ch < 3u; ++ch) {
         int32_t px = pane_x[ch];
         int32_t pw = pane_widths[ch];
-        for (uint32_t row = 0u; row < WF_LEVELS; ++row) {
-            int32_t y0 = by + 1 + (int32_t)((WF_LEVELS - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
-            int32_t y1 = by + 1 + (int32_t)((WF_LEVELS - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+        for (uint32_t row = 0u; row < levels; ++row) {
+            int32_t y0 = by + 1 + (int32_t)((levels - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)levels;
+            int32_t y1 = by + 1 + (int32_t)((levels - row) * (uint32_t)(bh - 2)) / (int32_t)levels;
             if (y1 <= y0) y1 = y0 + 1;
 
             uint32_t col = 0u;
-            while (col < PARADE_COLS) {
+            while (col < cols) {
                 uint32_t start = col++;
                 uint32_t ink = parade_ink(ch, sat2_get(plot[ch][row], start));
-                while (col < PARADE_COLS && parade_ink(ch, sat2_get(plot[ch][row], col)) == ink) ++col;
+                while (col < cols && parade_ink(ch, sat2_get(plot[ch][row], col)) == ink) ++col;
                 if (ink) {
-                    int32_t x0 = px + (int32_t)(start * (uint32_t)pw) / (int32_t)PARADE_COLS;
-                    int32_t x1 = px + (int32_t)(col * (uint32_t)pw) / (int32_t)PARADE_COLS;
+                    int32_t x0 = px + (int32_t)(start * (uint32_t)pw) / (int32_t)cols;
+                    int32_t x1 = px + (int32_t)(col * (uint32_t)pw) / (int32_t)cols;
                     if (x1 <= x0) x1 = x0 + 1;
-                    fill_box(x0, y0, x1, y1, ink);
+                    fill_box(ctx, x0, y0, x1, y1, ink);
                 }
             }
         }
@@ -315,23 +425,26 @@ static uint32_t mask_to_color(uint32_t mask) {
     return COL_B_MID;
 }
 
-static void draw_rgb_histogram(int32_t bx, int32_t by, int32_t bw, int32_t bh,
+static void draw_rgb_histogram(const draw_ctx_t *ctx, int32_t bx, int32_t by, int32_t bw, int32_t bh,
                                uint32_t y_addr, uint32_t yp, uint32_t uv_addr, uint32_t uvp) {
     uint16_t bins[3][HIST_BINS];
     uint16_t sx_lut[HIST_BINS];
+    uint32_t nbins = (ctx->ori == 0u) ? HIST_BINS : P_HIST_BINS;
+    uint32_t srows = (ctx->ori == 0u) ? SAMPLE_ROWS : P_SAMPLE_ROWS;
+    uint32_t shift = (ctx->ori == 0u) ? 2u : 3u;
     zero_bytes((uint8_t *)&bins[0][0], sizeof(bins));
 
-    for (uint32_t col = 0u; col < HIST_BINS; ++col) {
-        sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * HIST_BINS));
+    for (uint32_t col = 0u; col < nbins; ++col) {
+        sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * nbins));
     }
 
-    /* Sample SAMPLE_ROWS x 64 pixels across the frame. */
-    for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
-        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+    /* Sample srows x nbins pixels across the frame. */
+    for (uint32_t sr = 0u; sr < srows; ++sr) {
+        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * srows);
         const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
         const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
-        for (uint32_t col = 0u; col < HIST_BINS; ++col) {
+        for (uint32_t col = 0u; col < nbins; ++col) {
             uint32_t sx = sx_lut[col];
             uint32_t uv_x = sx & ~1u;
             int32_t yv = (int32_t)y_line[sx];
@@ -343,38 +456,38 @@ static void draw_rgb_histogram(int32_t bx, int32_t by, int32_t bw, int32_t bh,
             uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
             uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
 
-            bins[0][r >> 2]++;
-            bins[1][g >> 2]++;
-            bins[2][b >> 2]++;
+            bins[0][r >> shift]++;
+            bins[1][g >> shift]++;
+            bins[2][b >> shift]++;
         }
     }
 
     /* Scale cap: min(peak, 4 * mean) across all 3 channels (same as stock histogram). */
     uint32_t peak = 1u;
     for (uint32_t ch = 0u; ch < 3u; ++ch) {
-        for (uint32_t i = 0u; i < HIST_BINS; ++i) {
+        for (uint32_t i = 0u; i < nbins; ++i) {
             if (bins[ch][i] > peak) peak = bins[ch][i];
         }
     }
-    uint32_t cap = (SAMPLE_ROWS * HIST_BINS * 4u) / HIST_BINS; /* 4 * mean = 256 */
+    uint32_t cap = srows * 4u; /* 4 * mean = (srows * nbins * 4) / nbins */
     if (peak > cap) peak = cap;
 
-    fill_box(bx, by, bx + bw, by + bh, COL_BG);
+    fill_box(ctx, bx, by, bx + bw, by + bh, COL_BG);
     for (int32_t i = 1; i <= 3; ++i) {
         int32_t gx = bx + (bw * i) / 4;
-        fill_box(gx, by, gx + 1, by + bh, COL_GRID);
+        fill_box(ctx, gx, by, gx + 1, by + bh, COL_GRID);
     }
-    fill_box(bx, by, bx + bw, by + 1, COL_BORDER);
-    fill_box(bx, by + bh - 1, bx + bw, by + bh, COL_BORDER);
-    fill_box(bx, by, bx + 1, by + bh, COL_BORDER);
-    fill_box(bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
+    fill_box(ctx, bx, by, bx + bw, by + 1, COL_BORDER);
+    fill_box(ctx, bx, by + bh - 1, bx + bw, by + bh, COL_BORDER);
+    fill_box(ctx, bx, by, bx + 1, by + bh, COL_BORDER);
+    fill_box(ctx, bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
 
     int32_t inner_h = bh - 2;
     int32_t bot = by + bh - 1;
 
-    for (uint32_t i = 0u; i < HIST_BINS; ++i) {
-        int32_t x0 = bx + 1 + (int32_t)(i * (uint32_t)(bw - 2)) / (int32_t)HIST_BINS;
-        int32_t x1 = bx + 1 + (int32_t)((i + 1u) * (uint32_t)(bw - 2)) / (int32_t)HIST_BINS;
+    for (uint32_t i = 0u; i < nbins; ++i) {
+        int32_t x0 = bx + 1 + (int32_t)(i * (uint32_t)(bw - 2)) / (int32_t)nbins;
+        int32_t x1 = bx + 1 + (int32_t)((i + 1u) * (uint32_t)(bw - 2)) / (int32_t)nbins;
         if (x1 <= x0) x1 = x0 + 1;
 
         /* Heights for R, G, B in 0..inner_h */
@@ -393,15 +506,15 @@ static void draw_rgb_histogram(int32_t bx, int32_t by, int32_t bw, int32_t bh,
 
         int32_t h0 = h[id[0]], h1 = h[id[1]], h2 = h[id[2]];
         if (h0 > 0) {
-            fill_box(x0, bot - h0, x1, bot, COL_WHITE);
+            fill_box(ctx, x0, bot - h0, x1, bot, COL_WHITE);
         }
         if (h1 > h0) {
             uint32_t m = (1u << id[1]) | (1u << id[2]);
-            fill_box(x0, bot - h1, x1, bot - h0, mask_to_color(m));
+            fill_box(ctx, x0, bot - h1, x1, bot - h0, mask_to_color(m));
         }
         if (h2 > h1) {
             uint32_t m = (1u << id[2]);
-            fill_box(x0, bot - h2, x1, bot - h1, mask_to_color(m));
+            fill_box(ctx, x0, bot - h2, x1, bot - h1, mask_to_color(m));
         }
     }
 }
@@ -416,76 +529,105 @@ static inline uint32_t nib_get(const uint8_t *row, uint32_t col) {
     return (row[col >> 1] >> ((col & 1u) << 2)) & 0xFu;
 }
 
-static void draw_rgb_overlay_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
+static void draw_rgb_overlay_waveform(const draw_ctx_t *ctx, int32_t bx, int32_t by, int32_t bw, int32_t bh,
                                       uint32_t y_addr, uint32_t yp, uint32_t uv_addr, uint32_t uvp) {
     uint8_t mask[WF_LEVELS][LUMA_COLS / 2u];
     uint16_t sx_lut[LUMA_COLS];
     int16_t x_lut[LUMA_COLS + 1u];
+    uint32_t cols = (ctx->ori == 0u) ? LUMA_COLS : P_LUMA_COLS;
+    uint32_t levels = (ctx->ori == 0u) ? WF_LEVELS : P_WF_LEVELS;
     zero_bytes(&mask[0][0], sizeof(mask));
 
-    for (uint32_t col = 0u; col < LUMA_COLS; ++col) {
-        sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * LUMA_COLS));
-    }
-    for (uint32_t col = 0u; col <= LUMA_COLS; ++col) {
-        x_lut[col] = (int16_t)(bx + 1 + (int32_t)(col * (uint32_t)(bw - 2)) / (int32_t)LUMA_COLS);
+    for (uint32_t col = 0u; col <= cols; ++col) {
+        x_lut[col] = (int16_t)(bx + 1 + (int32_t)(col * (uint32_t)(bw - 2)) / (int32_t)cols);
     }
 
-    for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
-        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
-        const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
-        const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
+    if (ctx->ori == 0u) {
+        for (uint32_t col = 0u; col < cols; ++col) {
+            sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * cols));
+        }
+        for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
+            uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+            const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+            const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
-        for (uint32_t col = 0u; col < LUMA_COLS; ++col) {
-            uint32_t sx = sx_lut[col];
-            uint32_t uv_x = sx & ~1u;
-            int32_t yv = (int32_t)y_line[sx];
-            int32_t cb = (int32_t)uv_line[uv_x] - 128;
-            int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
+            for (uint32_t col = 0u; col < cols; ++col) {
+                uint32_t sx = sx_lut[col];
+                uint32_t uv_x = sx & ~1u;
+                int32_t yv = (int32_t)y_line[sx];
+                int32_t cb = (int32_t)uv_line[uv_x] - 128;
+                int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
 
-            int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
-            uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
-            uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
-            uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
+                int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
+                uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
+                uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
+                uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
 
-            nib_or(mask[r >> 3], col, 1u);
-            nib_or(mask[g >> 3], col, 2u);
-            nib_or(mask[b >> 3], col, 4u);
+                nib_or(mask[r >> 3], col, 1u);
+                nib_or(mask[g >> 3], col, 2u);
+                nib_or(mask[b >> 3], col, 4u);
+            }
+        }
+    } else {
+        for (uint32_t sr = 0u; sr < P_SAMPLE_ROWS; ++sr) {
+            sx_lut[sr] = (uint16_t)(((2u * sr + 1u) * SRC_W) / (2u * P_SAMPLE_ROWS));
+        }
+        for (uint32_t col = 0u; col < cols; ++col) {
+            uint32_t sc = (ctx->ori == 2u) ? (cols - 1u - col) : col;
+            uint32_t sy = ((2u * sc + 1u) * SRC_H) / (2u * cols);
+            const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
+            const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
+
+            for (uint32_t sr = 0u; sr < P_SAMPLE_ROWS; ++sr) {
+                uint32_t sx = sx_lut[sr];
+                uint32_t uv_x = sx & ~1u;
+                int32_t yv = (int32_t)y_line[sx];
+                int32_t cb = (int32_t)uv_line[uv_x] - 128;
+                int32_t cr = (int32_t)uv_line[uv_x + 1u] - 128;
+
+                int32_t c = (yv <= 16) ? 0 : ((yv - 16) * 298);
+                uint32_t r = clamp_u8((c + 409 * cr + 128) >> 8);
+                uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
+                uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
+
+                nib_or(mask[r >> 4], col, 1u);
+                nib_or(mask[g >> 4], col, 2u);
+                nib_or(mask[b >> 4], col, 4u);
+            }
         }
     }
 
-    fill_box(bx, by, bx + bw, by + bh, COL_BG);
+    fill_box(ctx, bx, by, bx + bw, by + bh, COL_BG);
     for (int32_t line = 0; line <= 4; ++line) {
         int32_t gy = by + ((bh - 1) * line) / 4;
-        fill_box(bx, gy, bx + bw, gy + 1, COL_GRID);
+        fill_box(ctx, bx, gy, bx + bw, gy + 1, COL_GRID);
     }
-    fill_box(bx, by, bx + 1, by + bh, COL_BORDER);
-    fill_box(bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
+    fill_box(ctx, bx, by, bx + 1, by + bh, COL_BORDER);
+    fill_box(ctx, bx + bw - 1, by, bx + bw, by + bh, COL_BORDER);
 
-    for (uint32_t row = 0u; row < WF_LEVELS; ++row) {
-        int32_t y0 = by + 1 + (int32_t)((WF_LEVELS - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
-        int32_t y1 = by + 1 + (int32_t)((WF_LEVELS - row) * (uint32_t)(bh - 2)) / (int32_t)WF_LEVELS;
+    for (uint32_t row = 0u; row < levels; ++row) {
+        int32_t y0 = by + 1 + (int32_t)((levels - 1u - row) * (uint32_t)(bh - 2)) / (int32_t)levels;
+        int32_t y1 = by + 1 + (int32_t)((levels - row) * (uint32_t)(bh - 2)) / (int32_t)levels;
         if (y1 <= y0) y1 = y0 + 1;
 
         uint32_t col = 0u;
-        while (col < LUMA_COLS) {
+        while (col < cols) {
             uint32_t start = col++;
             uint32_t m = nib_get(mask[row], start);
-            while (col < LUMA_COLS && nib_get(mask[row], col) == m) ++col;
+            while (col < cols && nib_get(mask[row], col) == m) ++col;
             if (m) {
                 int32_t x0 = x_lut[start];
                 int32_t x1 = x_lut[col];
                 if (x1 <= x0) x1 = x0 + 1;
-                fill_box(x0, y0, x1, y1, mask_to_color(m));
+                fill_box(ctx, x0, y0, x1, y1, mask_to_color(m));
             }
         }
     }
 }
 
 __attribute__((section(".text.entry"), used))
-uint32_t wf_paint(uint32_t object, uint32_t mode) {
+uint32_t wf_paint(uint32_t object, uint32_t mode, uint32_t ori, uint32_t raw_rect_addr) {
     if (mode == 0u || mode > 4u) return 0u;
-    if (object < 0x80000000u || object > 0xEE000000u || (object & 3u)) return 0u;
-    if (RD32(object + 0x28u) == 0u) return 0u;
 
     /* Guard LCD MMIO (0x20144000) so standby/early boot/wake transitions never read gated clocks. */
     uint32_t phase = RD8(UI_SERVICE_PHASE);
@@ -493,8 +635,27 @@ uint32_t wf_paint(uint32_t object, uint32_t mode) {
     if (RD8(VIEW_KIND) != 0u) return 0u;
     if (RD32(OVERLAY_BUSY0) != 0u || RD32(OVERLAY_BUSY1) != 0u) return 0u;
 
-    int16_t box[4];
-    if (!read_hist_box(box)) return 0u;
+    draw_ctx_t ctx;
+    int32_t bx, by, bw, bh;
+    if (object == 0u && (ori == 1u || ori == 2u) && (raw_rect_addr & 1u) != 0u) {
+        ctx.ori = ori;
+        ctx.raw_rect = (raw_rect_fn)(uintptr_t)raw_rect_addr;
+        bx = PORTRAIT_HIST_X;
+        by = PORTRAIT_HIST_Y;
+        bw = PORTRAIT_HIST_W;
+        bh = PORTRAIT_HIST_H;
+    } else {
+        if (object < 0x80000000u || object > 0xEE000000u || (object & 3u)) return 0u;
+        if (RD32(object + 0x28u) == 0u) return 0u;
+        ctx.ori = 0u;
+        ctx.raw_rect = (raw_rect_fn)0;
+        int16_t box[4];
+        if (!read_hist_box(box)) return 0u;
+        bx = box[0];
+        by = box[1];
+        bw = (int32_t)box[2] - bx;
+        bh = (int32_t)box[3] - by;
+    }
 
     int need_uv = (mode != 1u);
     uint32_t y_addr = 0u, yp = 0u, uv_addr = 0u, uvp = 0u;
@@ -504,21 +665,18 @@ uint32_t wf_paint(uint32_t object, uint32_t mode) {
     if (need_uv && !invalidate_plane(uv_addr, uvp * (SRC_H / 2u))) return 0u;
     __asm__ volatile("dsb" ::: "memory");
 
-    int32_t bx = box[0];
-    int32_t by = box[1];
-    int32_t bw = (int32_t)box[2] - bx;
-    int32_t bh = (int32_t)box[3] - by;
-
     if (mode == 1u) {
-        draw_luma_waveform(bx, by, bw, bh, y_addr, yp);
+        draw_luma_waveform(&ctx, bx, by, bw, bh, y_addr, yp);
     } else if (mode == 2u) {
-        draw_rgb_parade(bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
+        draw_rgb_parade(&ctx, bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
     } else if (mode == 3u) {
-        draw_rgb_overlay_waveform(bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
+        draw_rgb_overlay_waveform(&ctx, bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
     } else {
-        draw_rgb_histogram(bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
+        draw_rgb_histogram(&ctx, bx, by, bw, bh, y_addr, yp, uv_addr, uvp);
     }
 
-    DRAW_COMMIT(RD8(HIST_CTX_BYTE) == 1u ? 1u : 0u);
+    if (ctx.ori == 0u) {
+        DRAW_COMMIT(RD8(HIST_CTX_BYTE) == 1u ? 1u : 0u);
+    }
     return 1u;
 }

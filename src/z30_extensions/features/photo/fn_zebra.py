@@ -434,7 +434,7 @@ def add(plan):
             d_state9:{c('r0',fn_lut_strip.STRIP_STATE)}ldrb r0,[r0,#1];
             cmp r0,#{fn_lut_strip.STRIP_TYPE};bne d_no;
             {ext(control,'fnkey_get')}mov r7,r0;cmp r7,#0;beq d_yes;
-            cmp r9,#0;beq d_s9_str;
+            cmp r9,#1;beq d_s9_str;
             ldr r8,[r7,#{fn_lut_strip.ST_COUNT}];cmp r8,#1;bhi d_s9_move;
             movs r0,#0;movs r1,#0;{n(strip_name_cb)}{n(fn_lut_strip.STRIP_COMMIT_OSD)}
             b d_yes;

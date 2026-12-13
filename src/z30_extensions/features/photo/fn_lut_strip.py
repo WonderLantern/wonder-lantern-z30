@@ -11,11 +11,11 @@ Picture Control) using dedicated unused IDs so no stock Fn function is borrowed 
   - STRIP_TYPE = 0x19 (stock 0x00..0x18, mapped in 0x10310120 when entering UI State 9)
 
 Two-row layout & dial controls while Fn1/Fn2 (assigned to Photo LUT) is active:
-  - Top row (Row 0, front-dial icon 0x1081): active SD-card Photo LUTs (OFF + 01..16, 64x32 MASK
-    icons), scrolled by the front / sub-command dial (0x47/0x48, 0x85/0x86, 0x8C/0x8D, ...).
-  - Bottom row (Row 1, rear-dial icon 0x1082): LUT strength ("100%", "75%", "50%", "25%", native
-    mode-3 ASCII tiles; hidden when LUT is OFF), scrolled by the rear / main command dial
-    (0x45/0x46, 0x83/0x84, 0x8A/0x8B, ...).
+  - Top row (Row 0, rear-dial icon 0x1082): active SD-card Photo LUTs (OFF + 01..16, 64x32 MASK
+    icons), scrolled by the rear / main command dial (0x45/0x46, 0x83/0x84, 0x8A/0x8B, ...).
+  - Bottom row (Row 1, front-dial icon 0x1081): LUT strength ("100%", "75%", "50%", "25%", native
+    mode-3 ASCII tiles; hidden when LUT is OFF), scrolled by the front / sub-command dial
+    (0x47/0x48, 0x85/0x86, 0x8C/0x8D, ...).
   - Bottom caption bar: starts on centered "Photo LUT" (widget 0x100, style 101); turning either
     dial hides widget 0x100 and displays the LUT name ("OFF" / "01 <name>" / "LUT NN") or
     "Strength: 100%" via 0x1030CEAC.
@@ -56,8 +56,8 @@ UI_SET_PROP = 0x104270BE      # (prop_id, value)
 
 STRIP_STATE = 0xC1828BE4      # +0 = subtitle mode (0=title, 1=main name, 2=sub name), +1 = strip_type
 STRIP_FLAG_ADDR = 0xC20195EC  # +0 = layout flag (0 = 2-row strip with sub-row)
-STRIP_ROW0_GEO = 0xC2019310   # +0x0C (u16) = Row 0 dial icon (default 0x1082 rear -> swap to 0x1081 front)
-STRIP_ROW1_GEO = 0xC2019338   # +0x0C (u16) = Row 1 dial icon (default 0x1081 front -> swap to 0x1082 rear)
+STRIP_ROW0_GEO = 0xC2019310   # +0x0C (u16) = Row 0 dial icon (0x1082 rear/main, matching stock & i-menu)
+STRIP_ROW1_GEO = 0xC2019338   # +0x0C (u16) = Row 1 dial icon (0x1081 front/sub, matching stock & i-menu)
 DIAL_ICON_FRONT = 0x1081      # stock front/sub-command dial icon (44x40 MASK)
 DIAL_ICON_REAR = 0x1082       # stock rear/main-command dial icon (44x40 MASK)
 STRIP_CBS_DST = 0xC201936C    # active 5-word callback table
@@ -143,11 +143,11 @@ def add(plan, control, plut_ctrl, plut_feat, menu, plut_ascii_label, plut_title_
 
     codes = {}
 
-    # strip_init(): swap Row 0 / Row 1 dial icons (front dial = LUT on top, rear dial = Strength on
-    # bottom), populate RAM strip_state (slots, icons, 20B sub-strip descriptors) and STRIP_DESC.
+    # strip_init(): keep stock Row 0 / Row 1 dial icons (rear/main dial = LUT on top, front/sub dial
+    # = Strength on bottom, matching stock Fn strips and i-menu), populate RAM strip_state & STRIP_DESC.
     codes['strip_init'] = f'''push {{r4-r9,lr}};sub sp,#4;
-        {c('r0', STRIP_ROW0_GEO)}movw r1,#{DIAL_ICON_FRONT};strh r1,[r0,#0xc];
-        {c('r0', STRIP_ROW1_GEO)}movw r1,#{DIAL_ICON_REAR};strh r1,[r0,#0xc];
+        {c('r0', STRIP_ROW0_GEO)}movw r1,#{DIAL_ICON_REAR};strh r1,[r0,#0xc];
+        {c('r0', STRIP_ROW1_GEO)}movw r1,#{DIAL_ICON_FRONT};strh r1,[r0,#0xc];
         {ext(menu, 'ensure')}
         {ext(control, 'fnkey_get')}mov r4,r0;cmp r4,#0;beq si_fallback;
         add r0,r4,#{ST_SLOTS};{ext(plut_fns, 'plut_list')}mov r5,r0;

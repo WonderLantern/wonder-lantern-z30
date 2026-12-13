@@ -80,14 +80,29 @@ class Machine:
         u.mem_map(0xC201A000, 0x1000)  # UI handler table read by the event windows
         u.mem_map(pu.NAV_BLOCK & ~0xFFF, 0x1000)  # i-menu navigation block (count, slot)
         self.slot, self.set_calls = 0, []
+        self.setting_sets, self.rebuilds, self.labels_calls = [], [], 0
         def cursor_get(mu, address, size, data):   # 1042B52A: the current slot is an input
             mu.reg_write(UC_ARM_REG_R0, self.slot)
             mu.reg_write(UC_ARM_REG_PC, mu.reg_read(UC_ARM_REG_LR))
         def cursor_set(mu, address, size, data):   # 1042BBFC: record the slot it is asked to show
             self.set_calls.append(mu.reg_read(UC_ARM_REG_R0))
             mu.reg_write(UC_ARM_REG_PC, mu.reg_read(UC_ARM_REG_LR))
+        def setting_set(mu, address, size, data):  # 10465990: record (key, value)
+            self.setting_sets.append((mu.reg_read(UC_ARM_REG_R0), mu.reg_read(UC_ARM_REG_R1)))
+            mu.reg_write(UC_ARM_REG_R0, 0)
+            mu.reg_write(UC_ARM_REG_PC, mu.reg_read(UC_ARM_REG_LR))
+        def grid_substate(mu, address, size, data):  # 103E44BC: photo grid substate = 0
+            mu.reg_write(UC_ARM_REG_R0, 0)
+            mu.reg_write(UC_ARM_REG_PC, mu.reg_read(UC_ARM_REG_LR))
+        def grid_rebuild(mu, address, size, data):   # 103DE6BE: record rebuild(substate)
+            self.rebuilds.append(mu.reg_read(UC_ARM_REG_R0))
+            mu.reg_write(UC_ARM_REG_R0, 0)
+            mu.reg_write(UC_ARM_REG_PC, mu.reg_read(UC_ARM_REG_LR))
         u.hook_add(UC_HOOK_CODE, cursor_get, begin=pu.CURSOR_GET, end=pu.CURSOR_GET)
         u.hook_add(UC_HOOK_CODE, cursor_set, begin=pu.CURSOR_SET, end=pu.CURSOR_SET)
+        u.hook_add(UC_HOOK_CODE, setting_set, begin=0x10465990, end=0x10465990)
+        u.hook_add(UC_HOOK_CODE, grid_substate, begin=0x103E44BC, end=0x103E44BC)
+        u.hook_add(UC_HOOK_CODE, grid_rebuild, begin=0x103DE6BE, end=0x103DE6BE)
         u.mem_map(0xC1D41000, 0x1000)  # pose byte the event trace records
         u.mem_map(0xC6100000, 0x2000)  # fake widgets for the draw-record tests
         self.refreshes = []
@@ -99,7 +114,7 @@ class Machine:
         self.state_offset = state_offset
 
     def context(self, switch=1, present=True, phase=2, kind=0, backend=1, target=2, orientation=0, busy=(0, 0),
-                nav_state=0, nav_count=12, draw_busy=0):
+                nav_state=0, nav_count=12, draw_busy=0, imenu_state=(0, 0)):
         u = self.u
         u.mem_write(STATE, bytes(0x100000))
         if present and self.state_offset is not None:
@@ -115,10 +130,14 @@ class Machine:
         for address, value in zip(pu.OVERLAY_BUSY, busy):
             u.mem_write(address, struct.pack('<I', value))
         u.mem_write(pu.NAV_TABLE, bytes([nav_state]))
+        u.mem_write(pu.IMENU_STATE, bytes(imenu_state))
         u.mem_write(pu.NAV_BLOCK, struct.pack('<2I', nav_count, 0))
         u.mem_write(pu.DRAW_BUSY, struct.pack('<I', draw_busy))
         self.orientation = orientation
         self.set_calls.clear()
+        self.setting_sets.clear()
+        self.rebuilds.clear()
+        self.labels_calls = 0
 
     def words(self, offset, count):
         return struct.unpack(f'<{count}I', self.u.mem_read(STATE + self.state_offset + offset, count * 4))
@@ -352,7 +371,7 @@ def main():
     failures = []
 
     entries = [(name, site, site + len(bytes.fromhex(expected))) for name, site, expected, _ in pu.HOOKS]
-    entries.append(('text', pu.TEXT_CALL, pu.TEXT_CALL + len(pu.TEXT_EXPECTED)))
+    entries.append(('text', pu.TEXT_CALL, pu.TEXT_CALL + len(pu.TEXT_EXPECTED) + 4))
 
     def random_input(name):
         if name in ('rect', 'clear'):
@@ -381,6 +400,8 @@ def main():
         regs = [rng.getrandbits(32) for _ in range(13)]
         if name == 'frame':
             regs[:4] = [rng.randrange(0, 700), rng.randrange(0, 460), rng.randrange(4, 100), rng.randrange(4, 60)]
+        elif name == 'text':
+            regs[0] = struct.unpack_from('<I', data, 28)[0]
         else:
             regs[0] = DESC
         return data, regs
@@ -389,6 +410,12 @@ def main():
         machine.u.mem_write(DESC, (data + bytes(0x60))[:0x60])
         if stack is None:
             stack = bytes(rng.getrandbits(8) for _ in range(64))
+        if name == 'text':
+            buf = bytearray(stack)
+            if len(buf) < 0x30:
+                buf.extend(bytes(0x30 - len(buf)))
+            buf[0x0c:0x0c + 28] = data[:28]
+            stack = bytes(buf)
         return machine.run(site, stop, regs, stack=stack, pushed=PUSHED[name])
 
     # 1. Inert in every state that must leave the stock path alone.
@@ -396,7 +423,9 @@ def main():
                         landscape=dict(orientation=0), inverted=dict(orientation=3),
                         playback_phase=dict(phase=4, orientation=1), other_view=dict(kind=5, orientation=2),
                         menu_setting_level=dict(kind=pu.MENU_VIEW, nav_state=3, nav_count=7, orientation=0),
+                        menu_state2_level=dict(kind=pu.MENU_VIEW, imenu_state=(2, 0), orientation=0),
                         menu_level=dict(kind=pu.MENU_VIEW, orientation=0),
+                        fn_strip_level=dict(kind=pu.FN_STRIP_VIEW, orientation=0),
                         slider_level=dict(kind=13, orientation=0), slider_view_10=dict(kind=10, orientation=1),
                         slider_view_14=dict(kind=14, orientation=2),
                         no_backend=dict(backend=0, orientation=1), off_screen_target=dict(target=5, orientation=2),
@@ -510,7 +539,16 @@ def main():
     results['menu_cases'] = menu_cases
 
     # 2c. i-menu keys: the slot moves in 4x3 with the screen; elsewhere the stock window runs unchanged.
-    key_cases = dict(moved=0, stock=0)
+    # When imenu_page2 is in the build, Up from row 0 or Down from row 2 on the photo grid flips pages.
+    imenu_feat = report['features'].get('imenu_page2')
+    imenu_state_feat = report['features'].get('imenu_page2_state')
+    if imenu_feat:
+        labels_addr = int(imenu_feat['functions']['imenu_labels'], 16) & ~1
+        def stub_labels(mu, address, size, data):
+            patched.labels_calls += 1
+            mu.reg_write(UC_ARM_REG_PC, mu.reg_read(UC_ARM_REG_LR))
+        patched.u.hook_add(UC_HOOK_CODE, stub_labels, begin=labels_addr, end=labels_addr)
+    key_cases = dict(moved=0, flipped=0, stock=0)
     key_stop = pu.NAV_MOVE_RESUME
     for ori in (1, 2):
         for direction in range(4):
@@ -522,15 +560,37 @@ def main():
                 out = patched.run(pu.NAV_MOVE, SENTINEL_LR & ~1, regs, lr=SENTINEL_LR)
                 stored = struct.unpack('<I', patched.u.mem_read(pu.NAV_BLOCK + 4, 4))[0]
                 want = pu.nav_target(ori, direction, slot)
-                if (out['pc'] | 1) != SENTINEL_LR or out['regs'][0] != 0 or stored != want or patched.set_calls != [want] \
-                        or out['regs'][1:4] != regs[1:4]:
-                    failures.append(dict(test='menu_keys', ori=ori, direction=direction, slot=slot,
-                                         stored=stored, set=patched.set_calls, want=want, pc=hex(out['pc'])))
-                key_cases['moved'] += 1
+                turned = (pu.NAV_TURN[ori] >> (direction * 4)) & 15
+                expect_flip = bool(imenu_feat and ((turned == 0 and slot < 4) or (turned == 1 and slot >= 8)))
+                if expect_flip:
+                    page_val = struct.unpack('<I', patched.u.mem_read(STATE + imenu_state_feat['state_offset'], 4))[0]
+                    if ((out['pc'] | 1) != SENTINEL_LR or out['regs'][0] != 0 or stored != want
+                            or page_val != 1 or patched.setting_sets != [(0x3D0A, want)]
+                            or patched.rebuilds != [0] or patched.labels_calls != 1 or patched.set_calls
+                            or out['regs'][1:4] != regs[1:4]):
+                        failures.append(dict(test='menu_keys_flip', ori=ori, direction=direction, slot=slot,
+                                             stored=stored, page=page_val, sets=patched.setting_sets,
+                                             rebuilds=patched.rebuilds, want=want, pc=hex(out['pc'])))
+                    key_cases['flipped'] += 1
+                else:
+                    if (out['pc'] | 1) != SENTINEL_LR or out['regs'][0] != 0 or stored != want or patched.set_calls != [want] \
+                            or patched.rebuilds or out['regs'][1:4] != regs[1:4]:
+                        failures.append(dict(test='menu_keys', ori=ori, direction=direction, slot=slot,
+                                             stored=stored, set=patched.set_calls, want=want, pc=hex(out['pc'])))
+                    key_cases['moved'] += 1
+    if imenu_feat:
+        # Movie i-menu (IMENU_STATE[1] == 0x30) must wrap on the same page and never flip.
+        patched.context(orientation=1, kind=pu.MENU_VIEW, imenu_state=(0, 0x30))
+        patched.u.mem_write(STATE + control['state_offset'] + 16, struct.pack('<I', 1 | pu.MENU_MODE))
+        patched.slot = 1  # row 0, col 1; grip 1 direction 2 = screen-Up -> wraps to slot 9 without flip
+        out = patched.run(pu.NAV_MOVE, SENTINEL_LR & ~1, [2] + [0] * 12, lr=SENTINEL_LR)
+        if (out['pc'] | 1) != SENTINEL_LR or patched.set_calls != [9] or patched.rebuilds:
+            failures.append(dict(test='menu_keys_movie_no_flip', set=list(patched.set_calls), rebuilds=list(patched.rebuilds)))
     stock_states = dict(switch_off=(dict(switch=0, kind=3, orientation=1), 1 | pu.MENU_MODE),
                         live_view_mode=(dict(kind=3, orientation=1), 1),
                         live_view=(dict(kind=0, orientation=2), 2 | pu.MENU_MODE),
                         setting_page=(dict(kind=3, nav_state=3, nav_count=7, orientation=2), 2 | pu.MENU_MODE),
+                        imenu_state2=(dict(kind=3, imenu_state=(2, 0), orientation=1), 1 | pu.MENU_MODE),
                         other_count=(dict(kind=3, nav_count=7, orientation=2), 2 | pu.MENU_MODE),
                         no_state=(dict(present=False, kind=3, orientation=1), 1 | pu.MENU_MODE))
     for label, (state, mode) in stock_states.items():
@@ -586,13 +646,49 @@ def main():
                 count += 1
             mini_cases[f'{name}-{ori}'] = count
     results['mini_cases'] = mini_cases
-    # The drawing hooks enter the 2/3 mode on a setting page, with one full clear.
-    patched.context(orientation=1, kind=pu.MENU_VIEW, nav_state=3, nav_count=7)
+    # The drawing hooks enter the 2/3 mode on a setting page, an i-menu State-2 dial strip,
+    # and a Fn+dial strip (UI State 9), each with one full clear.
     clear_site0, clear_stop0 = next((s, e) for n, s, e in entries if n == 'clear')
-    out = run(patched, 'clear', clear_site0, clear_stop0, rect_bytes(100, 400, 40, 20), [DESC] + [0] * 12)
-    got_mode = patched.runtime()
-    if (struct.unpack('<4i', out['desc'][:16]), got_mode) != ((0, 0, 720, 480), (1 | pu.MINI_MODE, 0)):
-        failures.append(dict(test='mini_enter', box=struct.unpack('<4i', out['desc'][:16]), runtime=got_mode))
+    for label, ctx in (('mini_enter', dict(orientation=1, kind=pu.MENU_VIEW, nav_state=3, nav_count=7)),
+                       ('imenu_state2_enter', dict(orientation=2, kind=pu.MENU_VIEW, nav_state=0, imenu_state=(2, 0))),
+                       ('fn_strip_enter', dict(orientation=1, kind=pu.FN_STRIP_VIEW))):
+        patched.context(**ctx)
+        out = run(patched, 'clear', clear_site0, clear_stop0, rect_bytes(100, 400, 40, 20), [DESC] + [0] * 12)
+        got_mode = patched.runtime()
+        if (struct.unpack('<4i', out['desc'][:16]), got_mode) != ((0, 0, 720, 480), (ctx['orientation'] | pu.MINI_MODE, 0)):
+            failures.append(dict(test=label, box=struct.unpack('<4i', out['desc'][:16]), runtime=got_mode))
+
+    # 2d''. i-menu State-2 dial strip & Fn+dial strip (UI State 9): both use the 2/3 upright MINI_MODE layout.
+    for test_name, extra_ctx in (('imenu_state2', dict(kind=pu.MENU_VIEW, nav_state=0, imenu_state=(2, 0))),
+                                 ('fn_strip', dict(kind=pu.FN_STRIP_VIEW))):
+        for ori in (1, 2):
+            for name, site, stop in entries:
+                if name == 'image3':
+                    continue
+                for _ in range(a.cases // 4):
+                    data, regs = random_input(name)
+                    patched.context(orientation=ori, **extra_ctx)
+                    patched.u.mem_write(STATE + control['state_offset'] + 16, struct.pack('<2I', ori | pu.MINI_MODE, 0))
+                    out = run(patched, name, site, stop, data, regs)
+                    if out['pc'] != stop:
+                        failures.append(dict(test=test_name, entry=name, ori=ori, field='pc', pc=hex(out['pc'])))
+                        continue
+                    if name in ('rect', 'clear'):
+                        want = model_rect(ori, name, data, menu='mini')
+                        got = out['desc'][:len(want)]
+                    elif name == 'frame':
+                        box = struct.pack('<4i', *[v - (1 << 32) if v >> 31 else v for v in regs[:4]]) + bytes(4)
+                        want = model_rect(ori, 'frame', box, menu='mini')[:16]
+                        got = struct.pack('<4I', *out['regs'][:4])
+                        want = struct.pack('<4I', *[v & 0xFFFFFFFF for v in struct.unpack('<4i', want)])
+                    elif name == 'text':
+                        want = struct.pack('<9I', *model_text(ori, data, menu='mini'))
+                        got = patched.loaded[0] if patched.loaded else b''
+                    else:
+                        want = model_image(ori, name, data, menu='mini')
+                        got = out['desc'][:len(want)]
+                    if got != want:
+                        failures.append(dict(test=test_name, entry=name, ori=ori, got=got.hex(), want=want.hex()))
 
     # 2d'. Slider pages (view kinds 11..13): the boxes read on the camera, then random ones.
     slider_boxes = [(93, 358, 80, 48), (203, 358, 314, 48), (547, 358, 80, 48), (204, 359, 62, 46), (454, 359, 62, 46),
@@ -744,6 +840,8 @@ def main():
     key_turn = 0
     for ori in (1, 2):
         for label, state, mode, turned in (('setting_page', dict(kind=3, nav_state=3, nav_count=7), ori | pu.MINI_MODE, True),
+                                           ('imenu_state2', dict(kind=3, nav_state=0, imenu_state=(2, 0)), ori | pu.MINI_MODE, True),
+                                           ('fn_strip', dict(kind=pu.FN_STRIP_VIEW), ori | pu.MINI_MODE, True),
                                            ('grid', dict(kind=3), ori | pu.MENU_MODE, False),
                                            ('live', dict(kind=0), ori, False),
                                            ('slider', dict(kind=12), ori | pu.SLIDER_MODE, True),
@@ -1075,7 +1173,7 @@ def main():
                ('image', image_bytes(600, 430, 640, 466, 40, 36, mode=1, angle=360), [DESC] + [0] * 12,
                 (pu.KINDS['image'], 600, 430, 40, 36)),
                ('text', struct.pack('<9I', f32(20.0), 0, 0, 0, f32(20.0), 0, f32(150.0), f32(30.0), f32(1)),
-                [DESC] + [0] * 12, (pu.KINDS['text'], 150, 450, 20, 20))]
+                [f32(30.0)] + [0] * 12, (pu.KINDS['text'], 150, 450, 20, 20))]
     log = STATE + control['state_offset'] + pu.LOG
     for name, data, regs, _ in samples:
         site, stop = entries_by_name[name]
@@ -1135,10 +1233,12 @@ def main():
     event_cases = 0
     for number, (name, site, expected, _) in enumerate(pu.EVENT_HOOKS):
         stop = site + len(bytes.fromhex(expected))
-        pushed = 8 if name == 'update' else 0
+        pushed = 0
         for label, state in (('switch_off', dict(switch=0)), ('no_state', dict(present=False)), ('on', {})):
             for _ in range(12):
                 regs = [rng.getrandbits(32) for _ in range(13)]
+                if name == 'update':  # 0x10310C0E is right after bl 0x103051A0; r0 == 0 falls through
+                    regs[0] = 0
                 stack = bytes(rng.getrandbits(8) for _ in range(64))
                 table = bytes(rng.getrandbits(8) for _ in range(0x100))
                 ui = bytes([rng.randrange(0, 16)])
@@ -1189,7 +1289,7 @@ def main():
     sequence = []
     for tick in range(pu.HOLD_UPDATES + 3):
         dispatched.clear()
-        patched.run(update_site, update_resume, [0] * 13, pushed=8)
+        patched.run(update_site, update_resume, [0] * 13)
         sequence.append([hex(v) for v in dispatched])
     want_sequence = ([['0x13']] + [[]] * (pu.HOLD_UPDATES - 1) + [['0x0']] + [[], []]
                      if pu.INJECT_HALF_PRESS else [[]] * (pu.HOLD_UPDATES + 3))
@@ -1227,7 +1327,7 @@ def main():
         stamps = (1, 5, 2, 3)
         patched.u.mem_write(widgets_at, struct.pack('<2I', len(fake), 9) + bytes(8)
                             + b''.join(struct.pack('<2I', w, s) for w, s in zip(fake, stamps)))
-        out = patched.run(update_site, update_resume, [0] * 13, pushed=8)
+        out = patched.run(update_site, update_resume, [0] * 13)
         flags = [struct.unpack('<I', patched.u.mem_read(w + 0x44, 4))[0] for w in fake]
         kept = struct.unpack('<I', patched.u.mem_read(widgets_at, 4))[0]
         injected = struct.unpack('<I', patched.u.mem_read(events_at + 12, 4))[0]
@@ -1257,7 +1357,7 @@ def main():
             if fired:
                 lefts = []
                 for _ in range(pu.PASS_GAP + 1):
-                    patched.run(update_site, update_resume, [0] * 13, pushed=8)
+                    patched.run(update_site, update_resume, [0] * 13)
                     lefts.append(struct.unpack('<I', patched.u.mem_read(base + pu.R_REPAINT, 4))[0])
                 flags = [struct.unpack('<I', patched.u.mem_read(w + 0x44, 4))[0] for w in fake]
                 injected = struct.unpack('<I', patched.u.mem_read(events_at + 12, 4))[0]
@@ -1268,12 +1368,12 @@ def main():
                 for w in fake:
                     patched.u.mem_write(w + 0x44, bytes(4))
                 patched.u.mem_write(base + pu.R_REPAINT, struct.pack('<I', 1))
-                patched.run(update_site, update_resume, [0] * 13, pushed=8)
+                patched.run(update_site, update_resume, [0] * 13)
                 waiting = [struct.unpack('<I', patched.u.mem_read(w + 0x44, 4))[0] for w in fake]
-                patched.run(update_site, update_resume, [0] * 13, pushed=8)  # flag still set: keep waiting
+                patched.run(update_site, update_resume, [0] * 13)  # flag still set: keep waiting
                 still = struct.unpack('<I', patched.u.mem_read(base + pu.R_REPAINT, 4))[0]
                 patched.u.mem_write(fake[3] + 0x44, bytes(4))
-                patched.run(update_site, update_resume, [0] * 13, pushed=8)
+                patched.run(update_site, update_resume, [0] * 13)
                 early = struct.unpack('<I', patched.u.mem_read(base + pu.R_REPAINT, 4))[0]
                 flags = [struct.unpack('<I', patched.u.mem_read(w + 0x44, 4))[0] for w in fake]
                 ok = (ok and waiting == [0, 0, 0, 1] and still == 1 + pu.PASS_GAP
@@ -1282,6 +1382,24 @@ def main():
             failures.append(dict(test='inject', case=label, dispatched=[hex(v) for v in dispatched],
                                  refresh=[[hex(v) for v in r] for r in got_refresh], injected=injected, repaint_left=left))
         inject_cases.append(dict(case=label, dispatched=[hex(v) for v in dispatched], passed=ok))
+    # Standby/inhibited (0x103051A0 returned non-zero in r0): must NOT trigger FULL_PAGE_REDRAW
+    # and must exit via pop {r4, pc} (returning to SENTINEL_LR on the caller's stack).
+    patched.context()
+    patched.u.mem_write(pu.UI_TABLE, bytes(0x100))
+    patched.u.mem_write(base + pu.R_PENDING, struct.pack('<2I', 0, 1))
+    patched.u.mem_write(events_at, struct.pack('<4I', pu.EVT_MAGIC, 0, 0, 0))
+    patched.refreshes.clear()
+    inhibited_out = patched.run(update_site, SENTINEL_LR & ~1, [1] + [0] * 12,
+                                stack=struct.pack('<2I', 0x11223344, SENTINEL_LR))
+    inhibited_injected = struct.unpack('<I', patched.u.mem_read(events_at + 12, 4))[0]
+    inhibited_left = struct.unpack('<I', patched.u.mem_read(base + pu.R_REPAINT, 4))[0]
+    inhibited_ok = (inhibited_out['pc'] == (SENTINEL_LR & ~1) and not patched.refreshes
+                    and inhibited_injected == 0 and inhibited_left == 1)
+    if not inhibited_ok:
+        failures.append(dict(test='inject', case='standby_inhibited',
+                             pc=hex(inhibited_out['pc']), refresh=len(patched.refreshes),
+                             injected=inhibited_injected, repaint_left=inhibited_left))
+    inject_cases.append(dict(case='standby_inhibited', dispatched=[], passed=inhibited_ok))
     # The action entry itself never injects any more, also not on 0x49.
     for action, want_held in ((0x49, 0), (0x13, 1), (0x00, 0)):
         patched.context()

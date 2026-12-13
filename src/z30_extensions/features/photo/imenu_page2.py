@@ -42,7 +42,7 @@ from importlib.resources import files
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ..menu import images
 from ..menu.slots import BLOCKS
-from ..menu.text import TextResources
+from ..menu.text import OUTLINE_STYLE, TextResources
 
 GET, SET = 0x10465984, 0x10465990
 FIRST_KEY, SLOTS = 0x1135, 12            # CustomizeImenuStill_* : cell i -> key 0x1135 + i
@@ -658,14 +658,18 @@ def add(plan):
         done:pop {{r4-r6,pc}};'''
     # Labels into the text slots; the f1 list gets its ASCII or Unicode row table and its 35
     # stock rows + ours (on both pages). Runs each time the f1 grid draws its title (on
-    # opening and on every move), so before the list, which only opens from the grid.
-    put_labels = ''.join(f"{c('r0',record)}movs r1,#{item['slot']};movs r2,#0;{n(text)}"
+    # opening and on every move) and on every live i-menu grid build (imenu_lend).
+    # In the live i-menu (VIEW_KIND == MENU_VIEW), use OUTLINE_STYLE (101 / CJK 89) so our
+    # item titles have the same 2px black outline as stock titles; in the f1 menu keep style 0.
+    put_labels = ''.join(f"{c('r0',record)}movs r1,#{item['slot']};mov r2,r5;{n(text)}"
                          for item, record in zip(items, records))
-    codes['imenu_labels'] = f'''push {{r4,lr}};{put_labels}
+    codes['imenu_labels'] = f'''push {{r4,r5,lr}};
+        movs r5,#0;{c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};it eq;moveq r5,#{OUTLINE_STYLE};
+        {put_labels}
         {c('r0',LANGUAGE_KEY)}{n(GET)}cmp r0,#{SIMPLIFIED};beq uni;cmp r0,#{TRADITIONAL};beq uni;
         {c('r1',ascii_table)}b put;uni:{c('r1',unicode_table)}
         put:{c('r4',list_header)}str r1,[r4,#12];
-        movs r1,#{LIST_ROWS + len(items)};strh r1,[r4,#20];pop {{r4,pc}};'''
+        movs r1,#{LIST_ROWS + len(items)};strh r1,[r4,#20];pop {{r4,r5,pc}};'''
     # One of our list rows: on page 2 the item goes to page 2, on page 1 it becomes the cell's
     # extension item (the stock setting keeps its item); no stock call.
     codes['imenu_choose_ext'] = f'''push {{r4,lr}};mov r4,r1;
@@ -1067,7 +1071,7 @@ def add(plan):
                 pt_pz:movs r5,#0;strb r5,[r1];b pt_put;
                 pt_grow:str r6,[r7,#{STRIP_TW}];
                 pt_raw:mov r0,sp;
-                pt_put:movw r1,#{PLUT_TITLE_SLOT};movs r2,#0;{n(text_ascii)}
+                pt_put:movw r1,#{PLUT_TITLE_SLOT};movs r2,#{OUTLINE_STYLE};{n(text_ascii)}
                 movs r0,#1;b pt_done;
                 pt_no:movs r0,#0;
                 pt_done:add sp,#64;pop {{r4-r8,pc}};'''

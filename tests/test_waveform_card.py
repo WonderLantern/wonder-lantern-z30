@@ -182,6 +182,72 @@ class WaveformCardTests(unittest.TestCase):
         self.assertEqual(self.rects, [])
         self.assertEqual(self.commits, [])
 
+    def test_portrait_all_four_modes(self):
+        cam = self._boot()
+        sp_base = 0xE0010000 - 0x200
+        # Ensure live-view steady guards pass (UI_SERVICE_PHASE=2, VIEW_KIND=0, OVERLAY_BUSY=0).
+        cam.uc.mem_write(0xC181F6FC, b'\x02')
+        cam.uc.mem_write(0xC18292AC, b'\x00')
+        cam.uc.mem_write(0xC2016904, struct.pack('<I', 0))
+        cam.uc.mem_write(0xC20168F8, struct.pack('<I', 0))
+
+        # Map the prebuilt PIC waveform_blob.PAYLOAD directly and invoke wf_paint(0, mode, ori, raw_rect).
+        from z30_extensions.features.liveview import waveform_blob
+        wf_addr = 0xD0DF0000
+        cam.uc.mem_map(wf_addr, 0x4000)
+        cam.uc.mem_write(wf_addr, waveform_blob.PAYLOAD)
+
+        # Intercept raw_rect(desc8) at a mapped Thumb address inside the same page.
+        raw_rect_addr = wf_addr + 0x3F00
+        cam.uc.mem_write(raw_rect_addr, b'\x70\x47')  # bx lr
+        raw_rects = []
+
+        def svc_raw_rect():
+            ptr = cam.r(UC_ARM_REG_R0)
+            desc = struct.unpack('<8I', bytes(cam.uc.mem_read(ptr, 32)))
+            raw_rects.append(desc)
+            return 0
+
+        cam.services[raw_rect_addr] = svc_raw_rect
+        cam.uc.hook_add(UC_HOOK_CODE, cam._service, begin=raw_rect_addr, end=raw_rect_addr)
+
+        for ori, exp_box in ((2, (550, 288, 72, 192)), (1, (98, 0, 72, 192))):
+            for mode in (1, 2, 3, 4):
+                self.rects.clear()
+                self.commits.clear()
+                self.range_calls.clear()
+                raw_rects.clear()
+
+                cam.uc.reg_write(UC_ARM_REG_SP, sp_base)
+                cam.uc.reg_write(UC_ARM_REG_R0, 0)
+                cam.uc.reg_write(UC_ARM_REG_R1, mode)
+                cam.uc.reg_write(UC_ARM_REG_R2, ori)
+                cam.uc.reg_write(UC_ARM_REG_R3, raw_rect_addr | 1)
+                cam.uc.reg_write(UC_ARM_REG_LR, RET_STOP | 1)
+                cam.uc.emu_start(wf_addr | 1, RET_STOP, count=2_000_000)
+
+                self.assertEqual(cam.r(UC_ARM_REG_PC), RET_STOP)
+                self.assertEqual(cam.r(UC_ARM_REG_R0), 1)
+                self.assertEqual(cam.r(UC_ARM_REG_SP), sp_base)
+                self.assertEqual(self.rects, [], f'DRAW_RECT called in portrait mode={mode} ori={ori}')
+                self.assertEqual(self.commits, [], f'DRAW_COMMIT called in portrait mode={mode} ori={ori}')
+                self.assertEqual(len(self.range_calls), 1 if mode == 1 else 2)
+                self.assertGreater(len(raw_rects), 10, f'mode={mode} ori={ori}')
+
+                # First rect is the rotated portrait box background (0x00000080).
+                self.assertEqual(raw_rects[0][:5], (*exp_box, 0x00000080), f'mode={mode} ori={ori}')
+                # Every drawn rect must stay inside the rotated portrait box.
+                bx, by, bw, bh = exp_box
+                for d in raw_rects:
+                    rx, ry, rw, rh, rgba = d[:5]
+                    self.assertGreater(rw, 0)
+                    self.assertGreater(rh, 0)
+                    self.assertGreaterEqual(rx, bx)
+                    self.assertGreaterEqual(ry, by)
+                    self.assertLessEqual(rx + rw, bx + bw)
+                    self.assertLessEqual(ry + rh, by + bh)
+                    self.assertEqual(d[5:], (0, 0, 0))
+
 
 if __name__ == '__main__':
     unittest.main()
