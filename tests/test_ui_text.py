@@ -27,6 +27,8 @@ class TextExecutionTests(unittest.TestCase):
             def words(self, address, count):
                 return (0xc2013368, 0xc18202d0)
             def read(self, address, size):
+                if size == 12:
+                    return bytes.fromhex('1324006402000000ff000000')
                 return bytes.fromhex('0f240264')
         class Plan:
             image = Image()

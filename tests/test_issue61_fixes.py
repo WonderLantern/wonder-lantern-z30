@@ -257,7 +257,7 @@ class FullBuildAndEmulationTest(unittest.TestCase):
         # The whole image: features also live in space reclaimed inside the EG (4a959bd).
         u.mem_map(BASE, (BASE + len(img) + 0x80000 + 0xFFF & ~0xFFF) - BASE)
         u.mem_write(BASE, img)
-        for page in (0xC1808000, 0xC181F000, 0xC1829000, 0xC182D000, 0xC1832000):
+        for page in (0xC1808000, 0xC181F000, 0xC1829000, 0xC182D000, 0xC1832000, 0xC18EB000):
             u.mem_map(page, 0x1000)
         u.mem_write(ip.UI_SERVICE_PHASE, bytes([1]))
         u.mem_map(0x80000000, 0x4000)
@@ -295,7 +295,11 @@ class FullBuildAndEmulationTest(unittest.TestCase):
         for addr in (pl.VG_GETI, pl.VG_SETI):
             u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: u.reg_write(UC_ARM_REG_R0, 0), begin=addr, end=addr)
 
+        clock = [0]
+
         def call_badge(view=3, state=0, substate=0, nav=0):
+            clock[0] += 500
+            u.mem_write(0xC18EB098, struct.pack('<I', clock[0]))
             u.mem_write(ip.TARGET, bytes([2]))
             u.mem_write(ip.VIEW_KIND, bytes([view]))
             u.mem_write(ip.IMENU, bytes([state, substate]))

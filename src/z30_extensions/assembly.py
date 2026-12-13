@@ -1,10 +1,12 @@
 """Checked assembly helpers for optional Keystone-backed target features."""
 import gzip
 import hashlib
+import os
 import re
 import struct
 import sys
 from importlib.resources import files
+from pathlib import Path
 
 CACHE_NAME = 'asm_cache.gz'
 _cache = None
@@ -41,6 +43,12 @@ def cache_key(source, address):
 
 def load_cache():
     """Read the optional pre-assembled code; source checkouts normally have none."""
+    env_path = os.environ.get('WL_ASM_CACHE', '').strip()
+    if env_path:
+        path = Path(env_path)
+        if path.is_file():
+            lines = gzip.decompress(path.read_bytes()).decode('ascii').splitlines()
+            return {key: bytes.fromhex(code) for key, code in (line.split(' ') for line in lines) if key}
     resource = files('z30_extensions').joinpath(CACHE_NAME)
     if not resource.is_file():
         return {}
@@ -109,6 +117,7 @@ def assemble(source, address, capacity):
         raw = keystone_assemble(source, address)
         if raw is not None:
             check_short_branches(source, address)
+            _cache[key] = raw
     if raw is None or len(raw) > capacity:
         raise ValueError(f'Assembled function exceeds its {capacity}-byte slot')
     if recorder is not None:
