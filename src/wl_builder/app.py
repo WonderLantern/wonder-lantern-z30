@@ -7,6 +7,8 @@ Mainland mirror); see repo.py and worker.py."""
 import json
 import locale
 import os
+import platform
+import shutil
 import subprocess
 import sys
 import threading
@@ -22,6 +24,7 @@ SOURCE_NAME = 'Z_30_0120.bin'
 BUILDER_VERSION_FILE = 'builder_version.txt'
 WORKER_FLAG = '--wl-worker'
 WORKER_START_TIMEOUT = 120
+FAT_FILESYSTEMS = frozenset({'FAT', 'FAT12', 'FAT16', 'FAT32', 'VFAT', 'MSDOS'})
 
 
 # ---------------------------------------------------------------- settings
@@ -243,19 +246,110 @@ class Worker:
                 pass
 
 
+# ---------------------------------------------------------------- FAT32 helper (also covers older workers)
+
+def _volume_filesystem(path):
+    """Normalized uppercase filesystem name for PATH (e.g. 'FAT32', 'EXFAT', 'NTFS'), or ''."""
+    try:
+        target = Path(path).resolve()
+        while not target.exists() and target != target.parent:
+            target = target.parent
+    except OSError:
+        return ''
+    if sys.platform == 'win32':
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        root_buf = ctypes.create_unicode_buffer(261)
+        root = root_buf.value if k32.GetVolumePathNameW(str(target), root_buf, len(root_buf)) else target.anchor
+        if not root:
+            return ''
+        fs_buf = ctypes.create_unicode_buffer(64)
+        if k32.GetVolumeInformationW(root, None, 0, None, None, None, fs_buf, len(fs_buf)):
+            return fs_buf.value.strip().upper()
+        return ''
+    if sys.platform == 'darwin':
+        try:
+            out = subprocess.run(['/sbin/mount'], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ''
+        target_str = str(target)
+        best_len, best_fs = -1, ''
+        for line in out.splitlines():
+            if ' on ' not in line or ' (' not in line:
+                continue
+            rest = line.split(' on ', 1)[1]
+            mp, _, tail = rest.rpartition(' (')
+            fstype = tail.split(',', 1)[0].rstrip(')').strip().upper()
+            if (target_str == mp or target_str.startswith(mp.rstrip('/') + '/')) and len(mp) > best_len:
+                best_len, best_fs = len(mp), fstype
+        return best_fs
+    try:
+        mounts = Path('/proc/mounts').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return ''
+    target_str = str(target)
+    best_len, best_fs = -1, ''
+    for line in mounts.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mp = parts[1].replace('\\040', ' ')
+        fstype = parts[2].strip().upper()
+        if (target_str == mp or target_str.startswith(mp.rstrip('/') + '/')) and len(mp) > best_len:
+            best_len, best_fs = len(mp), fstype
+    return best_fs
+
+
+def _sync_fat32_pat(folder, result):
+    """Ensure Z30/WL.PAT is written/updated on FAT32 volumes (or if it already exists),
+    even when the build ran in an older downloaded z30_extensions worker (issue #78)."""
+    if not folder:
+        return result
+    root = Path(folder)
+    patch_file = root / 'Z30' / 'WL.PATCH'
+    pat_file = root / 'Z30' / 'WL.PAT'
+    if not patch_file.is_file():
+        return result
+    fs = _volume_filesystem(root)
+    need_pat = (fs in FAT_FILESYSTEMS) or pat_file.is_file()
+    if not need_pat:
+        return result
+    try:
+        data = patch_file.read_bytes()
+        if not pat_file.is_file() or pat_file.stat().st_size != len(data) or pat_file.read_bytes() != data:
+            pat_file.write_bytes(data)
+    except OSError:
+        return result
+    files_list = list(result.get('files') or [])
+    pat_str = str(pat_file)
+    if pat_str not in files_list:
+        files_list.append(pat_str)
+    result['files'] = files_list
+    result['pat'] = pat_str
+    result['fat32_compat'] = True
+    if fs and not result.get('filesystem'):
+        result['filesystem'] = fs
+    return result
+
+
 # ---------------------------------------------------------------- builder self-update
 
 def _platform_token():
     return 'windows' if sys.platform == 'win32' else 'macos' if sys.platform == 'darwin' else 'linux'
 
 
-def check_builder_update(mirrors, current):
-    data, used = repo.fetch(f'{repo.API}/releases/latest', mirrors)
-    rel = json.loads(data.decode('utf-8'))
-    tag = (rel.get('tag_name') or '').strip()
-    html_url = rel.get('html_url') or f'{repo.GITHUB}/releases/latest'
-    asset = next((a for a in rel.get('assets') or [] if _platform_token() in (a.get('name') or '').lower()), None)
-    url = (asset or {}).get('browser_download_url') or html_url
+def _platform_asset_name():
+    tok = _platform_token()
+    arch = {'amd64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}.get(
+        platform.machine().lower(), 'x64')
+    if tok == 'windows':
+        return f'WonderLanternZ30-windows-{arch}.zip'
+    if tok == 'macos':
+        return f'WonderLanternZ30-macos-{arch}.zip'
+    return f'WonderLanternZ30-linux-{arch}.tar.gz'
+
+
+def _builder_update_result(tag, url, current, mirrors, used):
     latest, mine = repo.release_key(tag), repo.release_key(current)
     if not latest or current == 'dev':
         newer = False                       # running from source: git pull instead
@@ -264,8 +358,42 @@ def check_builder_update(mirrors, current):
     else:
         newer = mine < latest
     prefix = next((p for m, p in mirrors if m == used), '')
+    if not prefix:
+        prefix = next((p for _, p in mirrors if p), '')
     return dict(ok=True, latest=tag, current=current, newer=newer, url=url,
                 mirror_url=(prefix + url) if prefix and url.startswith('https://github.com/') else url)
+
+
+def _valid_release_json(data):
+    parsed = json.loads(data.decode('utf-8'))
+    return isinstance(parsed, dict) and bool((parsed.get('tag_name') or '').strip())
+
+
+def check_builder_update(mirrors, current, refs=None, mirror_used=''):
+    """Check whether a newer builder release exists.
+
+    Prefers git-upload-pack tags (works reliably through all China Mainland mirrors with
+    no GitHub API rate limits), falling back to the GitHub Releases API when needed."""
+    releases = (refs or {}).get('releases') or []
+    used = mirror_used
+    if not releases:
+        try:
+            fetched_refs, used = repo.list_refs(mirrors)
+            releases = fetched_refs.get('releases') or []
+        except OSError:
+            releases = []
+    if releases:
+        tag = (releases[0].get('name') or '').strip()
+        if tag:
+            url = f'{repo.GITHUB}/releases/download/{tag}/{_platform_asset_name()}'
+            return _builder_update_result(tag, url, current, mirrors, used)
+    data, used = repo.fetch(f'{repo.API}/releases/latest', mirrors, validate=_valid_release_json)
+    rel = json.loads(data.decode('utf-8'))
+    tag = (rel.get('tag_name') or '').strip()
+    html_url = rel.get('html_url') or f'{repo.GITHUB}/releases/latest'
+    asset = next((a for a in rel.get('assets') or [] if _platform_token() in (a.get('name') or '').lower()), None)
+    url = (asset or {}).get('browser_download_url') or html_url
+    return _builder_update_result(tag, url, current, mirrors, used)
 
 
 # ---------------------------------------------------------------- page API
@@ -279,7 +407,11 @@ class Api:
         self._lang = ui_language()
         self._lock = threading.Lock()
         self._worker = None
-        self._refs = None             # last summarize_refs() result
+        cached = repo.load_refs_cache()
+        self._refs = cached['refs'] if cached else None
+        self._refs_fetched = cached['fetched'] if cached else 0.0
+        self._refs_mirror = cached['mirror'] if cached else ''
+        self._online = False
         self._job = 0
         self._status = dict(state='idle')
         self._cancel = False
@@ -321,24 +453,38 @@ class Api:
 
     # -- versions
     def versions(self, refresh=True):
-        """Releases, tags and branches of the repository plus downloaded and bundled versions."""
-        error, used = '', ''
-        if refresh or self._refs is None:
+        """Releases, tags and branches of the repository plus downloaded and bundled versions.
+
+        When REFRESH is False, returns immediately using cached refs and local/downloaded
+        versions with zero network traffic so startup never blocks."""
+        error, used = '', self._refs_mirror
+        if refresh:
             try:
                 self._refs, used = repo.list_refs(self._mirrors())
+                self._refs_fetched = time.time()
+                self._refs_mirror = used
+                self._online = True
                 self._note_mirror(used)
+                repo.save_refs_cache(self._refs, used)
             except OSError as exc:
+                self._online = False
                 error = str(exc)
         refs = self._refs or dict(releases=[], tags=[], branches=[])
         have = {m['sha']: m for m in repo.list_cached()}
         for group in refs.values():
             for item in group:
                 item['cached'] = item['sha'] in have
-        return dict(online=self._refs is not None, error=error, mirror=used,
-                    latest=refs['releases'][0] if refs['releases'] else None,
+        stale = (not self._refs_fetched) or ((time.time() - self._refs_fetched) > repo.REFS_CACHE_TTL)
+        builtin_label = builder_version() if frozen() else 'local'
+        latest = refs['releases'][0] if refs['releases'] else None
+        builtin_key = repo.release_key(builder_version()) if frozen() else None
+        latest_key = repo.release_key(latest['name']) if latest else None
+        return dict(online=self._online, error=error, mirror=used,
+                    checked_at=self._refs_fetched, stale=stale,
+                    latest=latest,
                     releases=refs['releases'], tags=refs['tags'], branches=refs['branches'],
                     downloaded=list(have.values()),
-                    builtin=dict(label=builder_version() if frozen() else 'local'))
+                    builtin=dict(label=builtin_label, is_latest=bool(builtin_key and latest_key and builtin_key >= latest_key)))
 
     def commits(self, branch='main'):
         try:
@@ -356,11 +502,17 @@ class Api:
         if self._settings()['advanced']:
             return None if kind in ('release', 'tag', 'branch', 'commit', 'builtin', 'local') else 'bad_version'
         releases = (self._refs or {}).get('releases') or []
-        if releases:
+        if self._online and releases:
             latest = releases[0]
-            ok = kind == 'release' and sel.get('sha') == latest['sha']
-            return None if ok else 'only_latest'
-        # Offline: the newest downloaded release, or the version inside this program.
+            if kind == 'release' and sel.get('sha') == latest['sha']:
+                return None
+            # The bundled version is allowed when it is already up to date with the latest release.
+            mine_key = repo.release_key(builder_version())
+            latest_key = repo.release_key(latest['name'])
+            if kind == 'builtin' and mine_key is not None and latest_key is not None and mine_key >= latest_key:
+                return None
+            return 'only_latest'
+        # Offline or instant local startup: the newest downloaded release, or the version inside this program.
         if kind == 'builtin':
             return None
         cached = sorted((m for m in repo.list_cached() if repo.release_key(m.get('label', ''))),
@@ -453,10 +605,15 @@ class Api:
         worker = self._worker
         if not worker or not worker.alive():
             return dict(ok=False, key='no_version', _error=True)
+        args = list(args or [])
         try:
-            return worker.call(method, args or [])
+            res = worker.call(method, args)
         except WorkerError as exc:
             return dict(ok=False, key='failed', detail=str(exc), _error=True)
+        if method == 'build' and isinstance(res, dict) and res.get('ok') and res.get('kind') == 'patch':
+            folder = res.get('folder') or (args[3] if len(args) > 3 else '')
+            _sync_fat32_pat(folder, res)
+        return res
 
     # -- dialogs and the desktop
     def choose_source(self):
@@ -503,7 +660,9 @@ class Api:
 
     def builder_update(self):
         try:
-            return check_builder_update(self._mirrors(), builder_version())
+            return check_builder_update(self._mirrors(), builder_version(),
+                                        refs=self._refs if self._online else None,
+                                        mirror_used=self._refs_mirror)
         except (OSError, ValueError) as exc:
             return dict(ok=False, error=str(exc), current=builder_version())
 

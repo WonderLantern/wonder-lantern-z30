@@ -83,7 +83,9 @@ class RepoTests(unittest.TestCase):
 
     def test_mirror_candidates(self):
         ids = lambda c: [m for m, _ in c]  # noqa: E731
-        self.assertEqual(ids(repo.candidates('auto', chinese=True)), ['ghfast', 'ghproxy', 'ghproxynet', 'direct'])
+        expected_cn = [m['id'] for m in repo.MIRRORS if m['cn']] + ['direct']
+        self.assertEqual(ids(repo.candidates('auto', chinese=True)), expected_cn)
+        self.assertGreaterEqual(len(expected_cn), 8)
         self.assertEqual(ids(repo.candidates('auto', chinese=False))[0], 'direct')
         self.assertEqual(ids(repo.candidates('auto', chinese=True, preferred='ghproxy'))[0], 'ghproxy')
         self.assertEqual(ids(repo.candidates('direct'))[0], 'direct')
@@ -95,13 +97,37 @@ class RepoTests(unittest.TestCase):
 
         def fake_open(url, timeout):
             calls.append(url)
-            if 'ghfast' in url:
+            if 'gh-proxy.org' in url and 'hk.' not in url:
                 raise OSError('down')
             return FakeResp(b'ok')
         with patch.object(repo, '_open', side_effect=fake_open):
             data, used = repo.fetch('https://github.com/x', repo.candidates('auto'))
-        self.assertEqual((data, used), (b'ok', 'ghproxy'))
-        self.assertEqual(calls, ['https://ghfast.top/https://github.com/x', 'https://gh-proxy.com/https://github.com/x'])
+        self.assertEqual((data, used), (b'ok', 'ghproxyhk'))
+        self.assertEqual(calls, ['https://gh-proxy.org/https://github.com/x',
+                                 'https://hk.gh-proxy.org/https://github.com/x'])
+
+    def test_fetch_rejects_invalid_payload_and_falls_through(self):
+        calls = []
+
+        def fake_open(url, timeout):
+            calls.append(url)
+            if 'gh-proxy.org' in url and 'hk.' not in url:
+                return FakeResp(b'<html>200 error page</html>')
+            return FakeResp(advertisement())
+        with patch.object(repo, '_open', side_effect=fake_open):
+            refs, used = repo.list_refs(repo.candidates('auto'))
+        self.assertEqual(used, 'ghproxyhk')
+        self.assertEqual(refs['releases'][0]['name'], 'v0.10.0')
+        self.assertEqual(len(calls), 2)
+
+    def test_refs_cache_roundtrip(self):
+        self.assertIsNone(repo.load_refs_cache())
+        refs = repo.summarize_refs(repo.parse_refs(advertisement()))
+        repo.save_refs_cache(refs, 'ghproxyorg')
+        loaded = repo.load_refs_cache()
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded['mirror'], 'ghproxyorg')
+        self.assertEqual(loaded['refs']['releases'][0]['name'], 'v0.10.0')
 
     def test_download_extracts_src_and_stamps_version(self):
         zipped = archive(SHA_A, GOOD_FILES)
@@ -193,6 +219,66 @@ class ApiRuleTests(unittest.TestCase):
             self.assertEqual(r['mirror_url'], 'https://gh-proxy.com/https://github.com/x/releases/download/v0.9.0/a.zip')
             self.assertFalse(app.check_builder_update(mirrors, 'v0.9.0')['newer'])
             self.assertFalse(app.check_builder_update(mirrors, 'dev')['newer'])
+
+    def test_builder_update_uses_refs_without_api_call(self):
+        refs = repo.summarize_refs(repo.parse_refs(advertisement()))
+        mirrors = repo.candidates('auto')
+        with patch.object(repo, 'fetch', side_effect=AssertionError('should not call fetch')):
+            r = app.check_builder_update(mirrors, 'v0.8.0', refs=refs, mirror_used='ghproxyorg')
+        self.assertTrue(r['ok'])
+        self.assertTrue(r['newer'])
+        self.assertEqual(r['latest'], 'v0.10.0')
+        self.assertTrue(r['mirror_url'].startswith('https://gh-proxy.org/https://github.com/'))
+
+    def test_versions_no_refresh_uses_cache_without_network(self):
+        refs = repo.summarize_refs(repo.parse_refs(advertisement()))
+        with patch.object(repo, 'list_refs', return_value=(refs, 'ghproxyorg')):
+            v1 = self.api.versions(True)
+        self.assertTrue(v1['online'])
+        self.assertEqual(v1['latest']['name'], 'v0.10.0')
+        # A fresh Api loads cached refs immediately without touching the network
+        api2 = app.Api()
+        with patch.object(repo, 'list_refs', side_effect=AssertionError('should not hit network')):
+            v2 = api2.versions(False)
+        self.assertFalse(v2['online'])
+        self.assertEqual(v2['latest']['name'], 'v0.10.0')
+        self.assertFalse(v2['stale'])
+        # Builtin is allowed during non-blocking startup before online refresh
+        self.assertIsNone(api2._allowed(dict(kind='builtin')))
+
+    def test_builtin_allowed_when_matching_latest_release(self):
+        refs = repo.summarize_refs(repo.parse_refs(advertisement()))
+        with patch.object(repo, 'list_refs', return_value=(refs, 'ghproxyorg')), \
+             patch.object(app, 'builder_version', return_value='v0.10.0'), \
+             patch.object(app, 'frozen', return_value=True):
+            v = self.api.versions(True)
+            self.assertTrue(v['builtin']['is_latest'])
+            self.assertIsNone(self.api._allowed(dict(kind='builtin')))
+
+    def test_sync_fat32_pat_safety_net(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            z30 = root / 'Z30'
+            z30.mkdir()
+            (z30 / 'WL.PATCH').write_bytes(b'PATCH_DATA_V2')
+            res = dict(ok=True, kind='patch', folder=str(root), files=[str(z30 / 'WL.PATCH')])
+            # Non-FAT32 and no existing WL.PAT -> does not create WL.PAT
+            with patch.object(app, '_volume_filesystem', return_value='EXFAT'):
+                app._sync_fat32_pat(str(root), dict(res))
+            self.assertFalse((z30 / 'WL.PAT').exists())
+            # FAT32 -> automatically creates identical WL.PAT
+            res_fat = dict(res, files=list(res['files']))
+            with patch.object(app, '_volume_filesystem', return_value='FAT32'):
+                app._sync_fat32_pat(str(root), res_fat)
+            self.assertTrue(res_fat['fat32_compat'])
+            self.assertEqual((z30 / 'WL.PAT').read_bytes(), b'PATCH_DATA_V2')
+            self.assertIn(str(z30 / 'WL.PAT'), res_fat['files'])
+            # Existing stale WL.PAT on any FS -> automatically synced on update
+            (z30 / 'WL.PATCH').write_bytes(b'PATCH_DATA_V3')
+            res_sync = dict(res, files=list(res['files']))
+            with patch.object(app, '_volume_filesystem', return_value='NTFS'):
+                app._sync_fat32_pat(str(root), res_sync)
+            self.assertEqual((z30 / 'WL.PAT').read_bytes(), b'PATCH_DATA_V3')
 
     @unittest.skipUnless(sys.platform == 'win32', 'Windows NTFS Zone.Identifier only')
     def test_unblock_windows_dlls(self):

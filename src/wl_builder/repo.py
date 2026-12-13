@@ -23,8 +23,13 @@ API = f'https://api.github.com/repos/{REPO}'
 
 # Prefixes put in front of a https://github.com/... URL. 'auto' tries them in order.
 MIRRORS = (
+    dict(id='ghproxyorg', name='gh-proxy.org', prefix='https://gh-proxy.org/', cn=True),
+    dict(id='ghproxyhk', name='hk.gh-proxy.org (香港)', prefix='https://hk.gh-proxy.org/', cn=True),
+    dict(id='ghproxyeo', name='edgeone.gh-proxy.org (EdgeOne)', prefix='https://edgeone.gh-proxy.org/', cn=True),
+    dict(id='ghproxycdn', name='cdn.gh-proxy.org (CDN)', prefix='https://cdn.gh-proxy.org/', cn=True),
     dict(id='ghfast', name='ghfast.top', prefix='https://ghfast.top/', cn=True),
     dict(id='ghproxy', name='gh-proxy.com', prefix='https://gh-proxy.com/', cn=True),
+    dict(id='tvv', name='tvv.tw', prefix='https://tvv.tw/', cn=True),
     dict(id='ghproxynet', name='ghproxy.net', prefix='https://ghproxy.net/', cn=True),
     dict(id='direct', name='GitHub', prefix='', cn=False),
 )
@@ -33,6 +38,8 @@ USER_AGENT = 'WonderLanternZ30-Builder'
 RELEASE_TAG = re.compile(r'^v(\d+)\.(\d+)(?:\.(\d+))?$')
 SHA = re.compile(r'^[0-9a-f]{40}$')
 SOURCE_MARK = '.wl-source.json'
+REFS_CACHE_FILE = 'refs_cache.json'
+REFS_CACHE_TTL = 1800                   # seconds before background auto-refresh checks GitHub again
 VERSION_FILE = 'build_version.txt'      # z30_extensions.card.VERSION_FILE
 KEEP_SOURCES = 4
 
@@ -86,15 +93,21 @@ def _open(url, timeout):
     return urllib.request.urlopen(req, timeout=timeout)
 
 
-def fetch(url, mirrors, timeout=8):
+def fetch(url, mirrors, timeout=8, validate=None):
     """GET URL (a https://github.com/... or api.github.com URL) through the first mirror that answers.
 
+    When VALIDATE is given, validate(bytes) must return truthy (or not raise ValueError) for the
+    response to be accepted; otherwise the next mirror is tried (guards against HTTP 200 HTML
+    error/parking pages from broken proxies).
     Returns (bytes, mirror id); raises OSError listing every failure."""
     errors = []
     for mid, prefix in mirrors:
         try:
             with _open(prefix + url, timeout) as resp:
-                return resp.read(), mid
+                data = resp.read()
+            if validate is not None and not validate(data):
+                raise ValueError('invalid response payload')
+            return data, mid
         except (urllib.error.URLError, OSError, ValueError) as error:
             errors.append(f'{mid}: {getattr(error, "reason", error)}')
     raise OSError('; '.join(errors) or 'no mirror')
@@ -148,16 +161,50 @@ def summarize_refs(refs):
     return dict(releases=releases, tags=tags, branches=branches)
 
 
-def list_refs(mirrors, timeout=8):
-    data, used = fetch(f'{GITHUB}.git/info/refs?service=git-upload-pack', mirrors, timeout)
+def _valid_refs_payload(data):
+    return bool(data and parse_refs(data))
+
+
+def list_refs(mirrors, timeout=6):
+    data, used = fetch(f'{GITHUB}.git/info/refs?service=git-upload-pack', mirrors, timeout,
+                       validate=_valid_refs_payload)
     return summarize_refs(parse_refs(data)), used
+
+
+def load_refs_cache():
+    """Return {refs, mirror, fetched} from disk, or None when absent/invalid."""
+    path = user_data_dir() / REFS_CACHE_FILE
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    refs = data.get('refs') if isinstance(data, dict) else None
+    if not isinstance(refs, dict) or not all(isinstance(refs.get(k), list) for k in ('releases', 'tags', 'branches')):
+        return None
+    return dict(refs=refs, mirror=str(data.get('mirror') or ''), fetched=float(data.get('fetched') or 0))
+
+
+def save_refs_cache(refs, mirror=''):
+    """Persist the last successful summarize_refs() result so startups do not block on network."""
+    path = user_data_dir() / REFS_CACHE_FILE
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(dict(refs=refs, mirror=mirror or '', fetched=time.time()), ensure_ascii=False)
+        path.write_text(payload, encoding='utf-8')
+    except OSError:
+        pass
+
+
+def _valid_json_list(data):
+    parsed = json.loads(data.decode('utf-8'))
+    return isinstance(parsed, list)
 
 
 def recent_commits(mirrors, branch='main', count=30, timeout=8):
     """[{sha, title, date}] from the GitHub API (advanced mode only; may be rate limited)."""
     from urllib.parse import quote
     url = f'{API}/commits?sha={quote(branch, safe="")}&per_page={int(count)}'
-    data, used = fetch(url, mirrors, timeout)
+    data, used = fetch(url, mirrors, timeout, validate=_valid_json_list)
     out = []
     for item in json.loads(data.decode('utf-8')):
         commit = item.get('commit') or {}

@@ -271,9 +271,12 @@ def _drive_flags(p):
         or (p / card.LOADER_INFO_PATH).is_file()
         or (p / card.REPORT_NAME).is_file()
     )
-    has_patch = (p / card.PATCH_PATH).is_file()
+    has_pat = (p / card.PAT_PATH).is_file()
+    has_patch = (p / card.PATCH_PATH).is_file() or has_pat
+    fs = card.volume_filesystem(p)
     return dict(has_dcim=has_dcim, has_z30=has_z30,
-                has_loader_info=has_loader_info, has_patch=has_patch)
+                has_loader_info=has_loader_info, has_patch=has_patch,
+                has_pat=has_pat, filesystem=fs, is_fat32=fs in card.FAT_FILESYSTEMS)
 
 
 def list_drives():
@@ -450,6 +453,9 @@ def run_build(mode, source, presets, output, overwrite=False, mods=()):
                 resident_from=kit['resident_from'],
                 sha256=kit['resident_sha256'], resident_id=f'{kit["resident"].identity:#010x}',
                 patch=str(output / card.PATCH_PATH), patch_bytes=kit['patch_bytes'],
+                pat=str(output / card.PAT_PATH) if kit.get('fat32_compat') else '',
+                fat32_compat=bool(kit.get('fat32_compat')),
+                filesystem=kit.get('filesystem', ''),
                 mods=[m['file'] for m in kit.get('mods', [])], restore=kit.get('restore', []))
 
 

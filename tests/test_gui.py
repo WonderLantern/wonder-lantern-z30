@@ -368,6 +368,41 @@ class GuiHelperTests(unittest.TestCase):
                 self.assertEqual(api.convert_builtin_lut('no-such-lut', str(root), 1)['key'], 'lut_failed')
                 self.assertEqual(api.convert_builtin_lut('fuji-nc', str(root), 17)['key'], 'lut_failed')
 
+    def test_fat32_pat_detection_and_inspection(self):
+        from z30_extensions import card
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'Z30').mkdir()
+            (root / card.PATCH_PATH).write_bytes(b'NEW_PATCH')
+
+            # FAT32 without WL.PAT -> fat32_pat_sync == 'missing'
+            with patch.object(card, 'volume_filesystem', return_value='FAT32'):
+                self.assertTrue(card.needs_fat32_pat(root))
+                outs = card.kit_outputs(root, patch_only=True)
+                self.assertIn(root / card.PAT_PATH, outs)
+                info = card.inspect_card_loader(root, None, include_luts=False)
+                self.assertTrue(info['is_fat32'])
+                self.assertEqual(info['fat32_pat_sync'], 'missing')
+                self.assertFalse(info['has_pat'])
+                self.assertTrue(info['has_patch'])
+
+                # Stale WL.PAT -> fat32_pat_sync == 'mismatch'
+                (root / card.PAT_PATH).write_bytes(b'OLD_PATCH')
+                info2 = card.inspect_card_loader(root, None, include_luts=False)
+                self.assertEqual(info2['fat32_pat_sync'], 'mismatch')
+
+                # Synced WL.PAT -> fat32_pat_sync == 'ok'
+                (root / card.PAT_PATH).write_bytes(b'NEW_PATCH')
+                info3 = card.inspect_card_loader(root, None, include_luts=False)
+                self.assertEqual(info3['fat32_pat_sync'], 'ok')
+                self.assertTrue(info3['has_pat'])
+
+            # exFAT with existing WL.PAT -> needs_fat32_pat stays True so updates stay synced
+            with patch.object(card, 'volume_filesystem', return_value='EXFAT'):
+                self.assertTrue(card.needs_fat32_pat(root))
+                (root / card.PAT_PATH).unlink()
+                self.assertFalse(card.needs_fat32_pat(root))
+
 
 if __name__ == '__main__':
     unittest.main()

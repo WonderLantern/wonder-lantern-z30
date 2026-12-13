@@ -701,9 +701,91 @@ def load(patch, memory, base, resident_id, call=None):
 # --- kit on disk ----------------------------------------------------------------
 
 RESIDENT_NAME, REPORT_NAME, PATCH_PATH = 'EG209020.BIN', 'EG209020.json', Path('Z30') / 'WL.PATCH'
+PAT_PATH = Path('Z30') / 'WL.PAT'
 LOADER_INFO_PATH = Path('Z30') / 'WL-LOADER.JSON'
 LOG_PATH = Path('Z30') / 'WL.LOG'
 LUT_DIR = Path('Z30') / 'LUT'
+FAT_FILESYSTEMS = frozenset({'FAT', 'FAT12', 'FAT16', 'FAT32', 'VFAT', 'MSDOS'})
+
+
+def _existing_ancestor(path):
+    p = Path(path).resolve()
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return p
+
+
+def volume_filesystem(path):
+    """Normalized uppercase filesystem name for PATH (e.g. 'FAT32', 'EXFAT', 'NTFS'), or ''."""
+    import subprocess
+    import sys
+    try:
+        target = _existing_ancestor(path)
+    except OSError:
+        return ''
+    if sys.platform == 'win32':
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        root_buf = ctypes.create_unicode_buffer(261)
+        if k32.GetVolumePathNameW(str(target), root_buf, len(root_buf)):
+            root = root_buf.value
+        else:
+            root = target.anchor
+        if not root:
+            return ''
+        fs_buf = ctypes.create_unicode_buffer(64)
+        if k32.GetVolumeInformationW(root, None, 0, None, None, None, fs_buf, len(fs_buf)):
+            return fs_buf.value.strip().upper()
+        return ''
+    if sys.platform == 'darwin':
+        try:
+            out = subprocess.run(['/sbin/mount'], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ''
+        target_str = str(target)
+        best_len, best_fs = -1, ''
+        for line in out.splitlines():
+            # Format: <dev> on <mountpoint> (<fstype>, ...)
+            if ' on ' not in line or ' (' not in line:
+                continue
+            rest = line.split(' on ', 1)[1]
+            mp, _, tail = rest.rpartition(' (')
+            fstype = tail.split(',', 1)[0].rstrip(')').strip().upper()
+            if (target_str == mp or target_str.startswith(mp.rstrip('/') + '/')) and len(mp) > best_len:
+                best_len, best_fs = len(mp), fstype
+        return best_fs
+    try:
+        mounts = Path('/proc/mounts').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return ''
+    target_str = str(target)
+    best_len, best_fs = -1, ''
+    for line in mounts.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        mp = parts[1].replace('\\040', ' ')
+        fstype = parts[2].strip().upper()
+        if (target_str == mp or target_str.startswith(mp.rstrip('/') + '/')) and len(mp) > best_len:
+            best_len, best_fs = len(mp), fstype
+    return best_fs
+
+
+def is_fat_filesystem(path):
+    """True when PATH lives on a FAT/FAT32 volume where 8.3 short names may not match WL~1.PAT."""
+    return volume_filesystem(path) in FAT_FILESYSTEMS
+
+
+def needs_fat32_pat(folder, fat32_compat=None):
+    """Whether Z30/WL.PAT should be written alongside Z30/WL.PATCH in FOLDER.
+
+    On FAT32 volumes, Windows may assign a hash-based 8.3 short name (e.g. WL2E3A~1.PAT)
+    to WL.PATCH that the camera's FAT32 driver cannot find via WL~1.PAT (issue #78).
+    Also returns True if Z30/WL.PAT already exists so updates never leave a stale copy.
+    """
+    if fat32_compat is not None:
+        return bool(fat32_compat)
+    return is_fat_filesystem(folder) or (Path(folder) / PAT_PATH).is_file()
 
 
 def _log_fields(line):
@@ -776,6 +858,7 @@ def inspect_lut_slots(card_root):
         YF4_FILE_BYTES,
         YF4_HEADER_BYTES,
         YF4_MAGIC,
+        YF4_RGB65_FILE_BYTES,
         legacy_slot_filename,
         slot_filename,
     )
@@ -806,7 +889,7 @@ def inspect_lut_slots(card_root):
                         and bool(struct.unpack_from('<I', hdr, MIPU_BLOCK_OFFSET + 4)[0] & MIPU_FLAG_DIRECT_ISP)
                     )
                     info['isp_only'] = is_direct
-                    info['valid'] = (size == YF4_FILE_BYTES) or is_direct
+                    info['valid'] = (size in (YF4_FILE_BYTES, YF4_RGB65_FILE_BYTES)) or is_direct
                 else:
                     info['valid'] = False
             except OSError:
@@ -911,8 +994,25 @@ def inspect_card_loader(card_root, expected_resident=None, include_luts=True):
             status = 'unknown'
 
     patch_file = root / PATCH_PATH
+    pat_file = root / PAT_PATH
     cfg_file = root / CFG_REL_PATH
     eg_file = root / RESIDENT_NAME
+    filesystem = volume_filesystem(root)
+    is_fat32 = filesystem in FAT_FILESYSTEMS
+    has_patch_file = patch_file.is_file()
+    has_pat = pat_file.is_file()
+    if has_patch_file and has_pat:
+        try:
+            same = (patch_file.stat().st_size == pat_file.stat().st_size
+                    and patch_file.read_bytes() == pat_file.read_bytes())
+        except OSError:
+            same = False
+        fat32_pat_sync = 'ok' if same else 'mismatch'
+    elif is_fat32 and has_patch_file and not has_pat:
+        fat32_pat_sync = 'missing'
+    else:
+        fat32_pat_sync = 'ok'
+    active_patch = patch_file if has_patch_file else (pat_file if has_pat else None)
     return dict(
         status=status,
         source=source,
@@ -923,8 +1023,12 @@ def inspect_card_loader(card_root, expected_resident=None, include_luts=True):
         last_load_status=last_load_status,
         last_load_status_text=card_loader.RESULTS.get(last_load_status) if last_load_status is not None else None,
         has_resident_eg=eg_file.is_file(),
-        has_patch=patch_file.is_file(),
-        patch_bytes=patch_file.stat().st_size if patch_file.is_file() else 0,
+        has_patch=has_patch_file or has_pat,
+        has_pat=has_pat,
+        patch_bytes=active_patch.stat().st_size if active_patch is not None else 0,
+        filesystem=filesystem,
+        is_fat32=is_fat32,
+        fat32_pat_sync=fat32_pat_sync,
         has_cfg=cfg_file.is_file(),
         lut_slots=inspect_lut_slots(root) if include_luts else [],
     )
@@ -972,11 +1076,13 @@ def default_build_tag():
     return f'{datetime.date.today():%m-%d} {version or "app"}'
 
 
-def kit_outputs(folder, patch_only=False, loader_only=False, mods=()):
+def kit_outputs(folder, patch_only=False, loader_only=False, mods=(), fat32_compat=None):
     """Files a kit writes. MODS: ModFile list (mod_set) whose Z30/MODS files come with WL.PATCH."""
     folder = Path(folder)
     resident = [folder / RESIDENT_NAME, folder / REPORT_NAME]
     patch = [folder / PATCH_PATH]
+    if not loader_only and needs_fat32_pat(folder, fat32_compat):
+        patch.append(folder / PAT_PATH)
     if mods and not loader_only:
         from . import mod_set
         patch += [folder / path for path in mod_set.files(mods)]
@@ -985,7 +1091,7 @@ def kit_outputs(folder, patch_only=False, loader_only=False, mods=()):
 
 def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, build_tag=None,
               ready_banner=True, banner_debug=False, loader_only=False, rebuild_resident=False,
-              ptp_xfer=False, overwrite=False, core_api=False, mods=()):
+              ptp_xfer=False, overwrite=False, core_api=False, mods=(), fat32_compat=None):
     """Write FOLDER/EG209020.BIN + .json + Z30/WL-LOADER.JSON (resident loader EG) and FOLDER/Z30/WL.PATCH.
 
     With patch_only only WL.PATCH is written, built for the resident EG already in
@@ -996,6 +1102,10 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
     built deterministically from the stock firmware, so that is the one flashed from
     this program. Never overwrites a file unless overwrite=True.
 
+    On FAT/FAT32 volumes (or when Z30/WL.PAT already exists), also writes/syncs
+    Z30/WL.PAT with identical bytes so the camera's 8.3 FAT32 driver always loads
+    the latest patch (issue #78).
+
     MODS (Phase 5): mod specs for mod_set.load (catalog names, .c or .PAT files, or
     ModFile objects); they need and imply core_api. Their .PAT files and MODS.LST go to
     FOLDER/Z30/MODS after every mod passed mod_set.check against this WL.PATCH."""
@@ -1003,13 +1113,16 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
     from .container import CONTAINER_SHA256, extract_eg
     folder = Path(folder)
     eg, meta, patch_path = folder / RESIDENT_NAME, folder / REPORT_NAME, folder / PATCH_PATH
+    pat_path = folder / PAT_PATH
     loader_info_path = folder / LOADER_INFO_PATH
     if patch_only and loader_only:
         raise ValueError('patch_only and loader_only exclude each other')
+    write_pat = False if loader_only else needs_fat32_pat(folder, fat32_compat)
     mods = [] if loader_only else [m if isinstance(m, mod_set.ModFile) else mod_set.load(m) for m in mods]
     core_api = bool(core_api or mods)
     if not overwrite:
-        existing = [str(path) for path in kit_outputs(folder, patch_only, loader_only, mods) if path.exists()]
+        existing = [str(path) for path in kit_outputs(folder, patch_only, loader_only, mods, fat32_compat=write_pat)
+                    if path.exists()]
         if existing:
             raise ValueError(f'Refusing to overwrite: {", ".join(existing)}')
     stock = extract_eg(Path(source_path).read_bytes())
@@ -1071,6 +1184,10 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         with patch_path.open(bin_mode) as f:
             f.write(blob)
         written.append(patch_path)
+        if write_pat:
+            with pat_path.open(bin_mode) as f:
+                f.write(blob)
+            written.append(pat_path)
         for relative, data in (mod_set.files(mods) if mods else {}).items():
             path = folder / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1079,6 +1196,8 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
             written.append(path)
     return dict(resident=resident, resident_from=resident_from, resident_sha256=hashlib.sha256(resident.image).hexdigest(),
                 patch_bytes=None if blob is None else len(blob),
+                fat32_compat=bool(blob is not None and write_pat),
+                filesystem=volume_filesystem(folder),
                 card=card_report and card_report['card'],
                 enabled=card_report.get('enabled_features', []) if card_report else [], written=written,
                 core_api=bool(card_report and 'core_api' in card_report['features']),

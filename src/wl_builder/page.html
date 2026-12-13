@@ -326,7 +326,8 @@ const TEXT = {
     s1: '代码版本', s2: '原厂固件', s3: '存储卡', s4_patch: '写入功能', s4_loader: '刷入加载器',
     ver_loading: '获取版本…', ver_dl: '下载 {v} {p}', ver_starting: '加载 {v}…', ver_ready: '{v}', ver_err: '无法获取',
     latest: '最新', offline: '离线', builtin: '程序内置', local_src: '本地源码',
-    retry: '重试', change: '更换', change_mirror: '换下载源', cancel: '取消',
+    retry: '重试', refresh: '刷新', refreshing: '刷新中…', update_to: '更新到 {v}', new_ver: '有新版本 {v}',
+    change: '更换', change_mirror: '换下载源', cancel: '取消',
     ver_title: '选择版本', only_latest: '仅可使用最新版本（高级模式可选其他）', releases: '发布版本', other_tags: '其他标签',
     branches: '分支', commits: '最近提交', load_commits: '加载 {b} 的提交', commit_sha: '提交 SHA（40 位）', use: '使用',
     downloaded: '已下载', local_pick: '选择本地源码文件夹…',
@@ -343,6 +344,10 @@ const TEXT = {
     go_patch: '写入功能', go_loader: '生成加载器固件', building: '正在构建…', to: '→ {p}',
     done: '完成', failed_t: '未写入', open: '打开文件夹', details: '详情', overwrite: '覆盖已有文件',
     next_patch_card: ['弹出存储卡，插回相机开机即可。', '删除卡上的 Z30/WL.PATCH 即可恢复原厂。'],
+    next_patch_card_fat32: ['弹出存储卡，插回相机开机即可。', '删除卡上的 Z30/WL.PATCH 和 Z30/WL.PAT 即可恢复原厂。'],
+    fat32_pat_written: '已检测到 FAT32，自动同步生成兼容文件 Z30/WL.PAT（避免 8.3 短文件名不匹配导致无法加载）。',
+    fat32_pat_missing: 'FAT32 卡缺少兼容文件 Z30/WL.PAT，可能导致相机无法加载；重新写入功能将自动补齐。',
+    fat32_pat_mismatch: '卡上 Z30/WL.PAT 与 WL.PATCH 内容不一致，重新写入功能将自动同步更新。',
     next_patch_local: ['把生成的 Z30 文件夹复制到存储卡根目录，重启相机。'],
     next_loader: ['弹出存储卡插入相机：设定菜单 › 固件版本 › 更新。', '更新完插回电脑，点「重新检测」。'],
     after_flash: '已刷好，重新检测', write_now: '直接写入功能',
@@ -372,7 +377,8 @@ const TEXT = {
     s1: 'Code version', s2: 'Stock firmware', s3: 'Memory card', s4_patch: 'Write features', s4_loader: 'Flash the loader',
     ver_loading: 'Fetching…', ver_dl: 'Downloading {v} {p}', ver_starting: 'Loading {v}…', ver_ready: '{v}', ver_err: 'Unavailable',
     latest: 'latest', offline: 'offline', builtin: 'Built in', local_src: 'Local source',
-    retry: 'Retry', change: 'Change', change_mirror: 'Change source', cancel: 'Cancel',
+    retry: 'Retry', refresh: 'Refresh', refreshing: 'Refreshing…', update_to: 'Update to {v}', new_ver: '{v} available',
+    change: 'Change', change_mirror: 'Change source', cancel: 'Cancel',
     ver_title: 'Choose version', only_latest: 'Only the latest release (advanced mode unlocks others)', releases: 'Releases', other_tags: 'Other tags',
     branches: 'Branches', commits: 'Recent commits', load_commits: 'Load commits on {b}', commit_sha: 'Commit SHA (40 hex)', use: 'Use',
     downloaded: 'Downloaded', local_pick: 'Choose a local source folder…',
@@ -389,6 +395,10 @@ const TEXT = {
     go_patch: 'Write features', go_loader: 'Build loader firmware', building: 'Building…', to: '→ {p}',
     done: 'Done', failed_t: 'Nothing written', open: 'Open folder', details: 'Details', overwrite: 'Overwrite',
     next_patch_card: ['Eject the card, put it in the camera and power on.', 'Delete Z30/WL.PATCH from the card for stock behaviour.'],
+    next_patch_card_fat32: ['Eject the card, put it in the camera and power on.', 'Delete both Z30/WL.PATCH and Z30/WL.PAT from the card for stock behaviour.'],
+    fat32_pat_written: 'FAT32 detected: automatically wrote compatible Z30/WL.PAT alongside WL.PATCH (prevents 8.3 short-name mismatch).',
+    fat32_pat_missing: 'FAT32 card is missing Z30/WL.PAT, which may prevent loading; writing features again will add it automatically.',
+    fat32_pat_mismatch: 'Z30/WL.PAT on this card differs from WL.PATCH; writing features again will sync both files.',
     next_patch_local: ['Copy the Z30 folder to the card root and restart the camera.'],
     next_loader: ['Eject, insert into the camera: Setup menu › Firmware version › Update.', 'Then reinsert the card here and press "Re-check".'],
     after_flash: 'Flashed — re-check', write_now: 'Write features now',
@@ -428,7 +438,7 @@ const tl = k => TEXT[lang][k] || TEXT.en[k] || [];
 let api;
 const S = {
   boot: null, settings: {mirror: 'auto', custom_prefix: '', advanced: false},
-  vers: null, vstat: {state: 'idle'}, info: null, methods: [],
+  vers: null, checkingVers: false, vstat: {state: 'idle'}, info: null, methods: [],
   source: '', srcState: 'empty', drives: [], target: {mode: null, path: ''}, card: null, cardBusy: false,
   override: null, states: {full: true}, customOpen: false, mods: {}, running: false, result: null, opened: null,
   tab: 'build', commits: null, commitBranch: 'main',
@@ -457,16 +467,35 @@ function verLabel(sel) {
   return sel.name;
 }
 function isLatest(sel) {
-  return sel && S.vers && S.vers.latest && sel.sha === S.vers.latest.sha;
+  if (!sel || !S.vers || !S.vers.latest) return false;
+  if (sel.sha && sel.sha === S.vers.latest.sha) return true;
+  if (sel.kind === 'builtin' && S.vers.builtin && S.vers.builtin.is_latest) return true;
+  if (sel.kind === 'release' && /^v\d+\.\d+(\.\d+)?$/.test(sel.name || '') && /^v\d+\.\d+(\.\d+)?$/.test(S.vers.latest.name || '')) {
+    return cmpVer(sel.name, S.vers.latest.name) >= 0;
+  }
+  return false;
 }
-function defaultSelection() {
-  const v = S.vers;
+function availableUpdate() {
+  if (!S.vers || !S.vers.latest || S.vstat.state !== 'ready') return null;
+  const sel = S.vstat.sel;
+  if (!sel || isLatest(sel)) return null;
+  if (sel.kind === 'builtin' && S.boot && !S.boot.frozen) return null;
+  if (sel.kind === 'local' || sel.kind === 'branch' || sel.kind === 'commit') return null;
+  return S.vers.latest;
+}
+function pickInstantSelection() {
+  const v = S.vers || {downloaded: [], builtin: {label: ''}};
   const saved = S.boot && S.boot.selection;
-  if (S.settings.advanced && saved && saved.kind) return saved;
-  if (v.latest) return {kind: 'release', name: v.latest.name, sha: v.latest.sha};
+  const cachedShas = new Set((v.downloaded || []).map(d => d.sha));
+  if (S.settings.advanced && saved && saved.kind) {
+    if (saved.kind === 'builtin' || saved.kind === 'local' || (saved.sha && cachedShas.has(saved.sha))) return saved;
+  }
   const rel = (v.downloaded || []).filter(d => /^v\d+\.\d+(\.\d+)?$/.test(d.label || ''))
     .sort((a, b) => cmpVer(b.label, a.label))[0];
-  if (rel) return {kind: 'release', name: rel.label, sha: rel.sha};
+  const builtinVer = S.boot && S.boot.frozen ? (v.builtin && v.builtin.label) || '' : '';
+  if (rel && (!/^v\d+\.\d+(\.\d+)?$/.test(builtinVer) || cmpVer(rel.label, builtinVer) > 0)) {
+    if (S.boot && S.boot.frozen) return {kind: 'release', name: rel.label, sha: rel.sha};
+  }
   return {kind: 'builtin', name: ''};
 }
 function cmpVer(a, b) {
@@ -475,9 +504,23 @@ function cmpVer(a, b) {
   return 0;
 }
 async function loadVersions(refresh = true) {
-  S.vers = null; S.vstat = {state: 'listing'}; render();
+  S.checkingVers = !!refresh; render();
   S.vers = await api.versions(refresh);
+  S.checkingVers = false;
+  render();
+  if (!$('verModal').classList.contains('hidden')) renderVersionModal();
   return S.vers;
+}
+async function refreshVersionsBg() {
+  if (S.checkingVers) return;
+  S.checkingVers = true; render();
+  try {
+    S.vers = await api.versions(true);
+  } catch (e) {}
+  S.checkingVers = false;
+  render();
+  if (!$('verModal').classList.contains('hidden')) renderVersionModal();
+  if (S.boot && S.boot.frozen) api.builder_update().then(r => showBuilderUpdate(r, false)).catch(() => {});
 }
 async function chooseVersion(sel) {
   const r = await api.select_version(sel);
@@ -531,10 +574,13 @@ function renderVersionChip() {
     const p = st.total ? Math.round(st.done * 100 / st.total) + '%' : (st.done / 1048576).toFixed(1) + ' MB';
     text = t('ver_dl', {v: verLabel(st.sel), p}); cls = 'busy';
   } else if (st.state === 'starting') { text = t('ver_starting', {v: verLabel(st.sel)}); cls = 'busy'; }
-  else if (st.state === 'ready') { text = verLabel(st.sel) + (isLatest(st.sel) ? ` · ${t('latest')}` : ''); cls = 'ok'; }
-  else if (st.state === 'error') { text = t('ver_err'); cls = 'bad'; }
+  else if (st.state === 'ready') {
+    const upd = availableUpdate();
+    text = verLabel(st.sel) + (isLatest(st.sel) ? ` · ${t('latest')}` : upd ? ` · ${t('new_ver', {v: upd.name})}` : '');
+    cls = 'ok';
+  } else if (st.state === 'error') { text = t('ver_err'); cls = 'bad'; }
   else text = '—';
-  if (S.vers && !S.vers.online && st.state === 'ready') text += ` · ${t('offline')}`;
+  if (S.vers && !S.vers.online && S.vers.error && st.state === 'ready') text += ` · ${t('offline')}`;
   $('verText').textContent = text;
   dot.className = 'dot ' + cls;
 }
@@ -553,9 +599,11 @@ function renderVersionStep() {
       <span class="faint">${esc(st.mirror || '')}</span><span class="sp"></span><button class="btn sm" id="vCancel">${t('cancel')}</button></div>
       <div class="progress"><i style="width:${st.total ? pct : 15}%"></i></div>`);
   } else if (st.state === 'ready') {
+    const upd = availableUpdate();
     parts.push(`<div class="row"><span class="okc">✓</span><b>${esc(verLabel(st.sel))}</b>
-      ${isLatest(st.sel) ? `<span class="tag ok">${t('latest')}</span>` : ''}${S.vers && !S.vers.online ? `<span class="tag">${t('offline')}</span>` : ''}
-      <span class="sp"></span><button class="btn sm" id="vPick">${t('change')}</button></div>`);
+      ${isLatest(st.sel) ? `<span class="tag ok">${t('latest')}</span>` : ''}${S.vers && !S.vers.online && S.vers.error ? `<span class="tag">${t('offline')}</span>` : ''}
+      ${upd ? `<button class="btn sm" id="vUpdate">⬆ ${esc(t('update_to', {v: upd.name}))}</button>` : ''}
+      <span class="sp"></span><button class="btn sm" id="vRefresh" ${S.checkingVers ? 'disabled' : ''}>${S.checkingVers ? t('refreshing') : t('refresh')}</button><button class="btn sm" id="vPick">${t('change')}</button></div>`);
   } else {
     parts.push(`<div class="row"><span class="spin"></span><span>${esc(st.state === 'starting' ? t('ver_starting', {v: verLabel(st.sel)}) : t('ver_loading'))}</span></div>`);
   }
@@ -564,6 +612,8 @@ function renderVersionStep() {
   on('vRetry', () => boot2());
   on('vMirror', () => openSettings());
   on('vPick', () => openVersions());
+  on('vRefresh', () => refreshVersionsBg());
+  on('vUpdate', () => { const u = availableUpdate(); if (u) chooseVersion({kind: 'release', name: u.name, sha: u.sha}); });
   on('vCancel', async () => { await api.cancel_download(); });
 }
 
@@ -582,7 +632,8 @@ function renderVersionModal() {
   const adv = S.settings.advanced;
   const out = [];
   const cachedTag = x => x.cached ? `<span class="tag">${t('downloaded')}</span>` : '';
-  if (!adv) out.push(`<div class="faint" style="margin-bottom:10px">🔒 ${esc(t('only_latest'))}</div>`);
+  if (!adv) out.push(`<div class="row" style="margin-bottom:10px"><span class="faint">🔒 ${esc(t('only_latest'))}</span><span class="sp"></span><button class="btn sm" id="vmRefresh" ${S.checkingVers ? 'disabled' : ''}>${S.checkingVers ? t('refreshing') : t('refresh')}</button></div>`);
+  else out.push(`<div class="row" style="margin-bottom:10px"><span class="sp"></span><button class="btn sm" id="vmRefresh" ${S.checkingVers ? 'disabled' : ''}>${S.checkingVers ? t('refreshing') : t('refresh')}</button></div>`);
   out.push(`<div class="vgroup">${t('releases')}</div><div class="vlist">`);
   const rels = v.releases.length ? v.releases : (v.downloaded || []).filter(d => /^v\d/.test(d.label)).map(d => ({name: d.label, sha: d.sha, cached: true}));
   rels.forEach((r, i) => {
@@ -621,6 +672,7 @@ function renderVersionModal() {
     chooseVersion(JSON.parse(b.dataset.sel));
   });
   const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
+  on('vmRefresh', () => refreshVersionsBg());
   on('cLoad', async () => {
     S.commitBranch = $('cBranch').value;
     $('cLoad').innerHTML = '<span class="spin"></span>';
@@ -767,12 +819,13 @@ function renderResult() {
     return;
   }
   const isCard = S.target.mode === 'drive';
-  const steps = r.job === 'loader' ? tl('next_loader') : tl(isCard ? 'next_patch_card' : 'next_patch_local');
+  const steps = r.job === 'loader' ? tl('next_loader') : tl(isCard ? (r.fat32_compat ? 'next_patch_card_fat32' : 'next_patch_card') : 'next_patch_local');
   const detail = [...(r.files || []), r.resident_id ? `loader ${r.resident_id}` : '', r.sha256 ? `SHA-256 ${r.sha256}` : '',
     r.patch_bytes ? `WL.PATCH ${r.patch_bytes.toLocaleString()} B` : '', (r.mods || []).length ? `mods ${r.mods.join(', ')}` : '']
     .filter(Boolean).map(esc).join('<br>');
   el.innerHTML = `<div class="result ok"><h3><span class="okc">✓</span>${t('done')}<span class="sp"></span>
       <button class="btn sm" id="rOpen">${t('open')}</button></h3>
+    ${r.fat32_compat ? `<div class="faint" style="margin-bottom:6px">${esc(t('fat32_pat_written'))}</div>` : ''}
     <ol>${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
     ${r.job === 'loader' ? `<div class="row"><button class="btn" id="rRecheck">${t('after_flash')}</button><button class="btn" id="rPatch">${t('write_now')}</button></div>` : ''}
     <details><summary>${t('details')}</summary>${detail}</details></div>`;
@@ -842,6 +895,7 @@ function renderDrives() {
     const tags = [];
     if (d.has_patch) tags.push(`<span class="tag ok">WL.PATCH</span>`);
     else if (d.has_loader_info) tags.push(`<span class="tag">${t('card_loader')}</span>`);
+    if (d.is_fat32) tags.push('<span class="tag">FAT32</span>');
     if (d.has_dcim) tags.push('<span class="tag">DCIM</span>');
     tiles.push(`<button class="tile ${sel ? 'sel' : ''}" data-drive="${esc(d.path)}">${ICON_SD}<div><div class="tn">${esc(d.name)}</div>
       ${tags.length ? `<div class="tags">${tags.join('')}</div>` : ''}</div></button>`);
@@ -865,6 +919,11 @@ function renderDrives() {
   else if (st === 'legacy') html = '';
   else html = `<div class="verdict"><span class="vi">?</span><span class="vt">${t(st === 'missing' ? 'v_missing' : 'v_unknown')}</span>
       ${act === 'loader' ? btn('vToPatch', 'flashed') : btn('vToLoader', 'reflash')}${btn('vRecheck', 'recheck')}</div>`;
+  if (S.card && S.card.fat32_pat_sync === 'missing') {
+    html += `<div class="verdict warn mt"><span class="vi warnc">!</span><span class="vt">${esc(t('fat32_pat_missing'))}</span></div>`;
+  } else if (S.card && S.card.fat32_pat_sync === 'mismatch') {
+    html += `<div class="verdict warn mt"><span class="vi warnc">!</span><span class="vt">${esc(t('fat32_pat_mismatch'))}</span></div>`;
+  }
   el.innerHTML = html;
   const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
   on('vToPatch', () => { S.override = 'patch'; S.result = null; S.opened = 'st4'; render(); });
@@ -1406,10 +1465,10 @@ function showBuilderUpdate(r, manual) {
 }
 
 async function boot2() {
-  const v = await loadVersions(true);
-  if (S.settings.advanced || v.latest || !v.error || (v.downloaded || []).length || v.builtin) {
-    await chooseVersion(defaultSelection());
-  }
+  const v = await loadVersions(false);
+  await chooseVersion(pickInstantSelection());
+  if (!v || v.stale) refreshVersionsBg();
+  else if (S.boot && S.boot.frozen) api.builder_update().then(r => showBuilderUpdate(r, false)).catch(() => {});
 }
 
 async function start(bridge) {
@@ -1421,7 +1480,6 @@ async function start(bridge) {
   render();
   boot2();
   pollDrives();
-  if (S.boot.frozen) api.builder_update().then(r => showBuilderUpdate(r, false)).catch(() => {});
 }
 
 let started = false;
