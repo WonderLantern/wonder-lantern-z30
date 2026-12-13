@@ -11,6 +11,7 @@ PRESET_LABELS = {
     'full': '全部二十四项功能，包含自定义 DISP（每页直方图、水平仪含 Type A、详细 / 简洁信息）、自定义画幅与原生黑边取景、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、双击 ISO 切换自动 ISO 及焦距显示',
     'liveview-dual': '直方图与水平仪同屏，新增全信息 DISP 页；已被 custom-disp 取代，不含在 full 中，不能与 custom-disp 同选',
     'custom-disp': '自定义 DISP：对焦与显示 → 自定义 DISP 里为 DISP 0–3 每页单独设置水平仪（关闭 / 原厂 / Type A）、直方图和详细 / 简洁信息，DISP 4 仍是关闭显示屏；关闭时与原厂完全相同，设置存在 Z30/WL.CFG；包含在 full 中，取代 liveview-dual 和 level-type-a',
+    'red-night': '星空红光模式：对焦与显示 → 星空红光模式，通过 LCD 硬件输出矩阵将整屏（取景、菜单、回放）切为纯红光（关闭 / 红光 / 暗红 / 极暗红），零 CPU 占用、不影响拍照/录像和 HDMI 输出，保护暗视觉；包含在 full 中',
     'shutter-sound': '自定义电子快门声音',
     'm900': 'M 档 900 秒曝光',
     'mtp-fast': 'MTP 属性列表加速',

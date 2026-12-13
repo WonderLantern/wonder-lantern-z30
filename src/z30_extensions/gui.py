@@ -33,6 +33,7 @@ PRESET_LABELS_EN = {
     'liveview-dual': 'Histogram and level together on a new full-info DISP page; replaced by custom-disp, not in full, cannot be combined with custom-disp',
     'custom-disp': 'Custom DISP: Focus & display -> Custom DISP sets the level (OFF / Stock / Type A), the histogram and detailed / simple info for each of DISP 0-3; DISP 4 stays Monitor off; OFF is exactly stock; saved in Z30/WL.CFG; included in full, replaces liveview-dual and level-type-a',
     'shutter-sound': 'Custom electronic shutter sound',
+    'red-night': 'Astro Red Night Mode (Focus & display -> Red night mode): hardware LCD output matrix switches the entire display (live view, menus, playback) to pure red (OFF / Red light / Dim red / Ultra-dim) with zero CPU cost and no effect on photos, videos, or HDMI; included in full',
     'm900': '900-second exposure in M mode',
     'mtp-fast': 'Faster MTP property list queries',
     'video-rot': 'Automatic video orientation, locked when recording starts',
@@ -66,7 +67,7 @@ PRESET_LABELS_EN = {
 # Short titles for the feature cards; PRESET_LABELS / PRESET_LABELS_EN hold the details.
 PRESET_TITLES = {
     'zh': {
-        'full': '全部功能', 'liveview-dual': '直方图＋水平仪同屏', 'custom-disp': '自定义 DISP', 'shutter-sound': '自定义快门声音',
+        'full': '全部功能', 'liveview-dual': '直方图＋水平仪同屏', 'custom-disp': '自定义 DISP', 'red-night': '星空红光模式', 'shutter-sound': '自定义快门声音',
         'm900': 'M 档 900 秒曝光', 'mtp-fast': 'MTP 加速', 'video-rot': '视频自动方向',
         'bitrate-slowmo-uncap': '高码率与慢动作扩展', 'aspect-profiles': '多画幅',
         'photo-zebra': '照片斑马纹', 'wifi-5ghz': 'Wi-Fi 5 GHz', 'date-stamp': '日期水印',
@@ -76,7 +77,7 @@ PRESET_TITLES = {
         'battery-percent': '电量百分比', 'net-priority': '网络优先级', 'film-grain': '胶片颗粒', 'soft-focus': '柔焦', 'skin-soften': '美颜磨皮', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
     },
     'en': {
-        'full': 'Everything', 'liveview-dual': 'Histogram + level', 'custom-disp': 'Custom DISP', 'shutter-sound': 'Custom shutter sound',
+        'full': 'Everything', 'liveview-dual': 'Histogram + level', 'custom-disp': 'Custom DISP', 'red-night': 'Red night mode', 'shutter-sound': 'Custom shutter sound',
         'm900': '900 s in M mode', 'mtp-fast': 'Faster MTP', 'video-rot': 'Video orientation',
         'bitrate-slowmo-uncap': 'Bitrate & slow motion', 'aspect-profiles': 'Aspect profiles',
         'photo-zebra': 'Photo zebra', 'wifi-5ghz': 'Wi-Fi 5 GHz', 'date-stamp': 'Date stamp',

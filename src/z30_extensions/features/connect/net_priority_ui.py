@@ -11,18 +11,19 @@ root row (menu/framework.py CATEGORIES 'net'). Its text slots are a block above 
 import struct
 from ...assembly import constant as c, invoke as n, assemble
 from ..menu.ui import list_top
-from ..menu.slots import page_slots
+from ..menu.slots import BLOCKS, shared_choice_multi
 
 PAGE_INDEX = 980   # 978 Enhanced AF-C, 979 focus limit
 LABELS = ('Default', 'High', 'Aggressive')
 ROWS = len(LABELS)
 DEFAULT = 0
-TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('netpr', ROWS)   # slots 256.. (menu/slots.py HIGH_BLOCKS)
+TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice_multi('netpr')
+ROOT_SLOT, CURRENT_SLOT = BLOCKS['netpr_root'][0], BLOCKS['netpr_value'][0]
 MAGIC = 0x3150454E  # NEP1
 TITLE = 'Network priority'
 APPLIED = 12        # state word: the level the tick applied last, + 1 (0: never)
 LAST_WINDOW = 16    # state word: the 2 s window the tick ran in last
-SIZES = dict(netpr_get=96, netpr_choice=96, netpr_labels=384, netpr_open=160,
+SIZES = dict(netpr_get=96, netpr_choice=96, netpr_labels=384, netpr_page_labels=448, netpr_open=160,
              netpr_action=320, netpr_save=640, netpr_restore=640, netpr_close=128)
 
 
@@ -48,19 +49,24 @@ def prepare(plan, f, resources, allocation_size):
         {call('netpr_get')}movs r4,#{DEFAULT};cmp r0,#0;beq done;
         ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#{DEFAULT};
         done:mov r0,r4;pop {{r4,pc}};'''
-    codes['netpr_labels'] = f'''push {{r4-r6,lr}};
+    codes['netpr_labels'] = f'''push {{r4-r5,lr}};
+        {c('r0',strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
+        {call('netpr_get')}movs r4,#0;cmp r0,#0;beq ready;ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;
+        ready:{c('r0',labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
+        movs r0,#0;pop {{r4-r5,pc}};'''
+    codes['netpr_page_labels'] = f'''push {{r4-r6,lr}};
         {c('r0',strings['title'])}{c('r1',TITLE_SLOT)};movs r2,#0;{call('text')}
         {c('r0',strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
         {call('netpr_get')}movs r4,#0;cmp r0,#0;beq ready;ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;
         ready:movs r5,#0;
-        loop:{c('r0',labels)}ldr r0,[r0,r5,lsl #2];add r1,r5,#{LABEL_SLOT};movs r2,#0;{call('text')}
+        loop:{c('r0',labels)}ldr r0,[r0,r5,lsl #2];{c('r1',LABEL_SLOT)}add r1,r1,r5;movs r2,#0;{call('text')}
         {c('r0',strings['empty'])}cmp r5,r4;bne put;{c('r0',strings['mark'])}
-        put:add r1,r5,#{MARK_SLOT};movs r2,#0;{call('text')}
+        put:{c('r1',MARK_SLOT)}add r1,r1,r5;movs r2,#0;{call('text')}
         adds r5,#1;cmp r5,#{ROWS};bne loop;
         {c('r0',labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
         movs r0,#0;pop {{r4-r6,pc}};'''
     codes['netpr_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}
-        movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
+        {call('netpr_page_labels')}movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
         {call('get')}{c('r1',page_offset)}add r0,r0,r1;
         NETPR_IDS;ldr r1,[r1];{n(0x1045d54c)}
         done:movs r0,#0;pop {{r4,pc}};'''
