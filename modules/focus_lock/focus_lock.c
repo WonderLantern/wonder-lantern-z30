@@ -101,6 +101,7 @@ struct state {
         int32_t c, s, shift, hidden;        /* the angle drawn (Q14 direction), pitch shift, hidden */
         uint32_t roll_ink, pitch_ink, reach;
         uint32_t shown, disp, nbox, used;
+        uint32_t checked_at, outer_at;
         uint32_t *buf;                      /* v101: per box the screen before (U) and after (D) the drawing */
         struct { int16_t x, y, w, h; uint32_t at; } box[LV_BOXES];   /* x, y (up), w, h; pixels at buf + at */
     } lv;
@@ -525,7 +526,9 @@ __attribute__((used)) const char *fl_text(uint32_t row)
 #define LV_PX_PER_DEG10 2                   /* pitch: 2 px / deg (deg x 10 -> /10 below) */
 #define LV_HIDE 550                         /* hidden past 55 deg pitch (deg x 10) */
 #define LV_GREEN 5                          /* 0.5 deg */
-#define LV_STILL 40                         /* |dc| + |ds| (Q14) under ~0.14 deg: the drawn angle stays */
+#define LV_STILL 64                         /* |dc| + |ds| (Q14) under ~0.22 deg (~1 px at tip): outer horizon stays */
+#define LV_CHECK_MS 500u                    /* re-verify outer horizon pixels via vgReadPixels at most every 500 ms */
+#define LV_OUTER_MS 100u                    /* throttle multi-box outer-horizon GPU readbacks on tiny hand tremor */
 #define LV_AREA 6000                        /* pixels in one box at most */
 #define LV_PIX 40000                        /* pixels in all boxes at most */
 #define LV_BUF ((2u * LV_PIX + LV_AREA) * 4u)
@@ -851,12 +854,20 @@ __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
         lrect(LV_BX, LV_BY, LV_BW, LV_BW, 0);
         VG_SETI(VG_BLEND, blend);
     }
-    /* v101: about the same angle and the outer parts still on the screen: the box only */
-    if (s->lv.shown && disp == s->lv.disp && hidden == s->lv.hidden && shift == s->lv.shift &&
-        roll_ink == s->lv.roll_ink && pitch_ink == s->lv.pitch_ink &&
-        absl(c - s->lv.c) + absl(sn - s->lv.s) < LV_STILL) {
+    /* v101+: pitch dashes live strictly inside the stock box, so pitch-only changes never need
+     * outer-box vgReadPixels/vgWritePixels. Re-verify outer-box integrity at most every LV_CHECK_MS
+     * instead of stalling the GPU on every tick, and throttle tiny tilted hand-tremor redraws. */
+    uint32_t now = RD32(MS_CLOCK);
+    int32_t delta = absl(c - s->lv.c) + absl(sn - s->lv.s);
+    if (s->lv.shown && disp == s->lv.disp && hidden == s->lv.hidden &&
+        roll_ink == s->lv.roll_ink &&
+        (delta < LV_STILL || (s->lv.nbox > 2u && delta < 256 && now - s->lv.outer_at < LV_OUTER_MS))) {
+        s->lv.shift = shift; s->lv.pitch_ink = pitch_ink;
         int intact = 1;
-        for (uint32_t i = 0; i < s->lv.nbox && intact; i++) intact = level_box_back(s, i, 0);
+        if (now - s->lv.checked_at >= LV_CHECK_MS) {
+            for (uint32_t i = 0; i < s->lv.nbox && intact; i++) intact = level_box_back(s, i, 0);
+            if (intact) s->lv.checked_at = now;
+        }
         if (intact) {
             if (!hidden) level_draw(s, 1);
             return 1;
@@ -870,6 +881,7 @@ __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
     if (!hidden) level_draw(s, 0);
     for (uint32_t i = 0; i < s->lv.nbox; i++) read_box(s, i, drawn(s, i));
     s->lv.shown = 1; s->lv.disp = disp;
+    s->lv.checked_at = now; s->lv.outer_at = now;
     return 1;
 }
 

@@ -502,16 +502,16 @@ class FocusLockPayloadTest(unittest.TestCase):
         boxes = {p[1:5] for p in self.pixels if p[0] == 'read'}
         before = self.outside()
         self.pixels = []; self.rects = []
-        self.tilt(3.05)                                                # noise: under LV_STILL
+        self.tilt(3.05, pitch=1500)                                    # noise under LV_STILL + pitch change
         self.assertEqual(self.level(), 1)
-        self.assertEqual([p for p in self.pixels if p[0] == 'write'], [])
-        self.assertEqual(sorted(p[1:5] for p in self.pixels), sorted(boxes))    # one read per box
+        self.assertEqual(self.pixels, [])                              # zero GPU readbacks within LV_CHECK_MS
         self.assertTrue(self.ours())                                   # drawn again, scissored to the stock box
         self.assertEqual(self.outside(), before)
         self.assertEqual((self.scissoring, self.scissor), (0, []))      # the scissor put back
-        # an icon over the outer horizon since: the full path, which keeps the icon
+        # an icon over the outer horizon since: detected on the periodic LV_CHECK_MS check, keeps the icon
         self.stock_icon(20, 225, 20, 30)
         self.pixels = []
+        self.clock(1600)
         self.assertEqual(self.level(), 1)
         self.assertTrue([p for p in self.pixels if p[0] == 'read' and p[1:5] in boxes])
         self.assertEqual(self.fb[230 * 720 + 25], 0x12345678)

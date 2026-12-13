@@ -302,7 +302,9 @@ STRIP_TW = STRIP_DIRTY + 4                    # 356: widest LUT strip title widt
 STRIP_CNT = STRIP_TW + 4                      # 360: active bottom-row count in LUT strip (1..17)
 STRIP_VALS = STRIP_CNT + 4                    # 364: u8[17] slot numbers in LUT strip (padded to 20 bytes)
 STRIP_BOT_IDS = STRIP_VALS + 20               # 384: u16[17] image IDs in LUT strip (padded to 36 bytes)
-STATE_BYTES = STRIP_BOT_IDS + 36              # 420 bytes
+BADGE_PAGE = STRIP_BOT_IDS + 36               # 420: last drawn page (0/1, or 0xFFFFFFFF after in-grid CLEAR)
+BADGE_TIME = BADGE_PAGE + 4                   # 424: MS_CLOCK of last badge draw
+STATE_BYTES = BADGE_TIME + 4                  # 428 bytes
 SUCCESS = 0x04370080
 STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
 SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
@@ -324,6 +326,7 @@ SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
 BADGE_X, BADGE_Y, BADGE_W, BADGE_H = 644, 234, 64, 32
 VIEW_KIND, TARGET, OSD_TARGET, MENU_VIEW = 0xC18292AC, 0xC1808758, 2, 3
 UI_SERVICE_PHASE = 0xC181F6FC
+MS_CLOCK, BADGE_REDRAW_MS = 0xC18EB098, 150
 PLUT_TITLE_SLOT = BLOCKS['plut_name'][0]        # high slot 287: dynamic LUT name in State-2 strip title
 VG_CLEAR = 0x1047797E
 # Graphics dispatcher CLEAR call: mov r0,sp; bl 0x1047797E; str r5,[r4,#0x18]
@@ -957,19 +960,24 @@ def add(plan):
             {c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne hide;
             {c('r0',IMENU)}ldrh r0,[r0];cmp r0,#0;bne hide;
             {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;bne hide;
-            ldr r0,[r4,#{PAGE}];cmp r0,#1;beq two;{c('r1',badge_descriptors[0])}b draw;two:{c('r1',badge_descriptors[1])}
+            ldr r5,[r4,#{PAGE}];{c('r0',MS_CLOCK)}ldr r6,[r0];
+            ldr r0,[r4,#{BADGE}];cmp r0,#0;beq do_draw;
+            ldr r0,[r4,#{BADGE_PAGE}];cmp r0,r5;bne do_draw;
+            ldr r0,[r4,#{BADGE_TIME}];subs r0,r6,r0;cmp r0,#{BADGE_REDRAW_MS};blo out;
+            do_draw:cmp r5,#1;beq two;{c('r1',badge_descriptors[0])}b draw;two:{c('r1',badge_descriptors[1])}
             draw:mov r0,sp;movs r2,#0x5c;{n(0x10199BDC, thumb=False)}mov r0,sp;{n(VG_IMAGE)}
             ldr r0,[r4,#{BADGE}];cmp r0,#0;beq save_box;
             ldrd r0,r1,[sp,#0x18];ldrd r2,r3,[r4,#{BADGE_BOX}];
             cmp r0,r2;bne erase_old;cmp r1,r3;beq mark_on;
             erase_old:mov r0,r4;{fn('imenu_badge_erase')}
             save_box:ldrd r0,r1,[sp,#0x18];strd r0,r1,[r4,#{BADGE_BOX}];
-            mark_on:movs r0,#1;str r0,[r4,#{BADGE}];b out;
+            mark_on:movs r0,#1;str r0,[r4,#{BADGE}];str r5,[r4,#{BADGE_PAGE}];str r6,[r4,#{BADGE_TIME}];b out;
             hide:ldr r0,[r4,#{BADGE}];cmp r0,#0;beq out;
             mov r0,r4;{fn('imenu_badge_erase')}
             out:add sp,#0x60;pop {{r4-r6,pc}};'''
         # Graphics dispatcher CLEAR hook: erase the badge immediately when a CLEAR runs outside
         # the photo i-menu grid (e.g. closing i-menu to a clean live view with no VG_IMAGE draw).
+        # On an in-grid CLEAR, invalidate BADGE_PAGE so the next VG_IMAGE redraws the badge once.
         codes['imenu_badge_clear'] = f'''mov r0,sp;{n(VG_CLEAR)}
             push {{r0-r4,lr}};
             {c('r0',TARGET)}ldrb r0,[r0];cmp r0,#{OSD_TARGET};bne cl_out;
@@ -978,7 +986,8 @@ def add(plan):
             ldr r0,[r4,#{BADGE}];cmp r0,#0;beq cl_out;
             {c('r0',VIEW_KIND)}ldrb r0,[r0];cmp r0,#{MENU_VIEW};bne cl_hide;
             {c('r0',IMENU)}ldrh r0,[r0];cmp r0,#0;bne cl_hide;
-            {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;beq cl_out;
+            {c('r0',NAV_STATE)}ldrb r0,[r0];cmp r0,#0;bne cl_hide;
+            mvn r0,#0;str r0,[r4,#{BADGE_PAGE}];b cl_out;
             cl_hide:mov r0,r4;{fn('imenu_badge_erase')}
             cl_out:pop {{r0-r4,lr}};
             str r5,[r4,#0x18];{back(CLEAR_SITE[0] + len(CLEAR_SITE[1]))}'''

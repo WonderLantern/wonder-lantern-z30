@@ -995,6 +995,9 @@ class PickerTest(unittest.TestCase):
         self.assertEqual((one[0], one[2:]), ('image', box))
         self.assertEqual((two[0], two[2:]), ('image', box))
         self.assertNotEqual(one[1], two[1])                    # "1/2" and "2/2"
+        self.assertEqual(frame(page=1), [])                    # throttled within BADGE_REDRAW_MS: no redundant VG_IMAGE
+        u.mem_write(ip.MS_CLOCK, struct.pack('<I', ip.BADGE_REDRAW_MS + 10))
+        self.assertEqual(len(frame(page=1)), 1)                # after BADGE_REDRAW_MS: refreshed once
         self.assertEqual(frame(target=1), [])                  # another layer: nothing
         u.mem_write(ip.UI_SERVICE_PHASE, b'\0')
         self.assertEqual(frame(), [])                          # before the UI service: nothing
