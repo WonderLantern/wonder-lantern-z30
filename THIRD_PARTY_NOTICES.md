@@ -80,6 +80,12 @@
 
 另：`src/z30_extensions/host/np3.py` 在解析 0300/0310 `.NP3` 容器 TLV 标签与核对显影管线阶段顺序时，参考了开源社区文档 [ssssota/np3](https://github.com/ssssota/np3) 与 [YCX81/lut-to-np3](https://github.com/YCX81/lut-to-np3)（代码为本项目独立实现）。
 
+## z30-direct-isp-tool（可选 NX Studio 色卡高精度 `.NP3` 编译模式）
+
+可选的本地 NX Studio 色卡高精度 `.NP3` 编译路径（`src/z30_extensions/host/np3_nx_hald.py` 及基准数据 `src/z30_extensions/host/data/z30_std_v2_base.npz`、`z30_hald_v2_template.nksc`）与 `v5` EXPEED 6 硅片标定参数源自 [Miku-Z/z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)，按 MIT License 授权（Copyright (c) 2026 Mikuder）。
+
+该可选模式**不捆绑或分发任何 Nikon NX Studio 二进制文件**，仅在用户主动勾选时探测并调用其本机已安装的 Nikon NX Studio（`SaveProcess.exe`）；45 MiB 母色卡（`Z30_HaldMaster_v2.NEF`）不随安装包分发，仅在首次启用时按需缓存至用户本地目录。
+
 ## Nikon 固件
 
 原厂固件和原厂资源由使用者自行提供。菜单模板在构建时从匹配输入读取，仓库不附完整固件或模板镜像。代码中的原字节窗口用于校验补丁目标，零填充位置用于匹配输入的解码。本项目许可证不授予 Nikon 固件、资源或商标的权利。
