@@ -58,9 +58,9 @@ STRIP_LITERAL = 0x1045DAEC      # its only reference (0x1045D79A)
 SETUP_TAB = 4
 TEMPLATE_TAB = SETUP_TAB        # event table copied from the setup tab
 PAGE_TABLE_LITERAL = 0x10428A40  # literal of the tab -> page halfword table (0x1074BFAC)
-STORE_SITE = 0x1042898A         # movw r0,#0x3d07; bl 0x10465990; movs r1,#0x12
-STORE_STOCK = bytes.fromhex('43f607503cf0ffff1221')
-STORE_RESUME = 0x10428994
+STORE_SITE = 0x10428984         # ldrh r1,[r0,#0x18]; ldrh r0,[r0,#0x16]; add r1,r0; movw r0,#0x3d07 (call-free)
+STORE_STOCK = bytes.fromhex('018bc08a014443f60750')
+STORE_RESUME = 0x1042898E       # bl 0x10465990
 PROPERTY_SET = 0x10465990
 PAGE_GET = 0x104571FE           # (2, page index) -> page object (the framework's getter hook)
 TAB_BAR = 1                     # stock page index of the tab bar
@@ -184,9 +184,10 @@ def add(plan, open_function):
             if remember else '')
     stub = plan.alloc(bytes(64))
     plan.put(stub, assemble(f'''
+        ldrh r1,[r0,#0x18]; ldrh r0,[r0,#0x16]; add r1,r0;
         {note}cmp r1,#{TABS}; blo store; movs r1,#{SETUP_TAB};
-        store: movw r0,#0x3d07; ldr.w r12,={PROPERTY_SET | 1}; blx r12;
-        movs r1,#0x12; ldr.w pc,={STORE_RESUME | 1};
+        store: movw r0,#0x3d07;
+        ldr.w pc,={STORE_RESUME | 1};
     ''', stub, 64))
     plan.edit(STORE_SITE, jump(STORE_SITE, stub, len(STORE_STOCK)), 'Menu tab: last-tab store clamp',
               expected=STORE_STOCK)

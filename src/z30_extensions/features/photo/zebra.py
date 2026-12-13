@@ -5,8 +5,12 @@
 from ...assembly import assemble, invoke, jump, constant
 
 GATES = (
-    (0x101777F2, bytes.fromhex('ecf798fe9db1032c11d106e0'), 'Photo zebra effective-pattern gate'),
-    (0x1017791E, bytes.fromhex('ecf702fe9db1032f11d106e0'), 'Photo zebra availability gate'),
+    # Each window starts at the return address of bl 0x1016fef4 and ends right after bl 0x10164526
+    # (no call returns inside the window).
+    (0x101777EC, bytes.fromhex('0446' '0bf0ff00' 'ecf798fe'),
+     'mov r4, r0; and r0, fp, #0xff;', 'Photo zebra effective-pattern gate'),
+    (0x10177916, bytes.fromhex('0746' '1198' '0024' 'c0b2' 'ecf702fe'),
+     'mov r7, r0; ldr r0, [sp, #0x44]; movs r4, #0; uxtb r0, r0;', 'Photo zebra availability gate'),
 )
 
 
@@ -27,10 +31,11 @@ def add(plan):
         disabled:pop {{r0-r3,r12,lr}};b reject;
         switch_done:"""
     hooks = []
-    for (address, expected, name), peaking, accept, reject in zip(
+    for (address, expected, preamble, name), peaking, accept, reject in zip(
             GATES, ('r4', 'r7'), (0x1017780C, 0x10177938), (0x10177820, 0x1017794C)):
         entry = plan.address
         code = assemble(f'''
+            {preamble}
             push {{r2, r12}};
             {invoke(0x10164526)}
             pop {{r2, r12}};
@@ -47,14 +52,14 @@ def add(plan):
             ldr.w pc, ={accept | 1};
           reject:
             ldr.w pc, ={reject | 1};
-        ''', entry, 128)
+        ''', entry, 144)
         plan.alloc(code)
         plan.edit(address, jump(address, entry, len(expected)), name, expected)
         hooks.append(dict(site=hex(address), entry=hex(entry | 1), size=len(code)))
     plan.features['photo_zebra'] = dict(
         pattern_property='0x1182', threshold_property='0x1183',
         effective_pattern_property='0x189a', native_threshold_levels=8,
-        patches=[hex(address) for address, _, _ in GATES],
+        patches=[hex(address) for address, _, _, _ in GATES],
         hooks=hooks,
         controls='Independent photo switch plus native highlight pattern and threshold',
         switch_default=0, switch_settings_file='WL-ZEBRA.CFG',

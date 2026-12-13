@@ -127,8 +127,9 @@ DEBUG_TEXT = 24                   # characters of the readout, NUL included
 # should appear and once when it should go; the stock traversal then redraws them.
 LIVE_CONTAINER, BACKGROUND_DRAW, DIRTY = 0xC2017AB8, 0x104B45DB, 0x44
 PHOTO_BACKEND = 0xC181B278
-REFRESH, REFRESH_CHECK = 0x1032427E, 0x1032B7D0     # stock shooting-info refresh (UI task)
-REFRESH_EXPECTED = bytes.fromhex('2de9f041' '07f0a5fa' '0028')   # push.w {r4-r8,lr}; bl 0x1032B7D0; cmp r0,#0
+REFRESH, REFRESH_EARLY_RET, REFRESH_NEXT_CALL = 0x10324286, 0x10324356, 0x104C0200  # stock shooting-info refresh (UI task)
+# cmp r0,#0; beq 0x10324356; movs r5,#0; mov r4,r5; bl 0x104C0200 (starts at bl 0x1032B7D0's return; ends right after bl)
+REFRESH_EXPECTED = bytes.fromhex('0028' '65d0' '0025' '2c46' '9bf1b7ff')
 RING = 8                          # recorded widgets (not the background-only ones)
 MARK_SHOW, MARK_ERASE = 1, 2      # state +24 bits
 
@@ -251,16 +252,18 @@ def add(plan, count, qemu_test=False, debug=None):
         record, tick = _hook_code(hooks)
         plan.put(hooks['record'], assemble(record, hooks['record'], 160))
         plan.put(hooks['tick'], assemble(tick, hooks['tick'], 384))
-        # The tick runs at the start of the stock shooting-info refresh (UI task), before its
-        # early return: portrait-ui's UI update event does not run in an idle live view
-        # (camera, 2026-11-25). Window: push.w {r4-r8,lr}; bl 0x1032B7D0; cmp r0,#0.
+        # The tick runs in the stock shooting-info refresh (UI task), right after bl 0x1032B7D0
+        # and before its early return: portrait-ui's UI update event does not run in an idle live view
+        # (camera, 2026-11-25). Window ends right after bl 0x104C0200 (no return-into-patch race).
         if plan.image.read(REFRESH, len(REFRESH_EXPECTED)) != REFRESH_EXPECTED:
             raise ValueError('Unexpected shooting-info refresh prologue')
-        stub = plan.alloc(bytes(96))
-        plan.put(stub, assemble(f'''push {{r0-r3,r12,lr}};mrs r0,apsr;push {{r0,r1}};{n(hooks['tick'])}
-            pop {{r0,r1}};msr apsr_nzcvq,r0;pop {{r0-r3,r12,lr}};
-            push.w {{r4-r8,lr}};{n(REFRESH_CHECK)}cmp r0,#0;
-            ldr.w pc,={(REFRESH + len(REFRESH_EXPECTED)) | 1};''', stub, 96))
+        stub = plan.alloc(bytes(112))
+        plan.put(stub, assemble(f'''push {{r0-r3,r12,lr}};{n(hooks['tick'])}
+            pop {{r0-r3,r12,lr}};
+            cmp r0,#0;beq early_ret;
+            movs r5,#0;mov r4,r5;{n(REFRESH_NEXT_CALL)}
+            ldr.w pc,={(REFRESH + len(REFRESH_EXPECTED)) | 1};
+            early_ret:ldr.w pc,={REFRESH_EARLY_RET | 1};''', stub, 112))
         plan.edit(REFRESH, jump(REFRESH, stub, len(REFRESH_EXPECTED)), 'Ready banner: repaint trigger in the shooting-info refresh',
                   REFRESH_EXPECTED)
     if debug:

@@ -44,16 +44,15 @@ OPEN_CALL = 0x102CAAF6
 OPEN_CALL_BYTES = bytes.fromhex('584620f0ddfe')
 OPEN_NEXT = 0x102CA4C8        # the same call for the next file of a clip (0x102CA3B2)
 OPEN_NEXT_BYTES = bytes.fromhex('404621f0f4f9')
-SIZES = dict(imu=160, frame=96)
+SIZES = dict(imu=160, frame=112)
 # The frame hook: 0x1015DF9E calls the per-frame routine 0x102872F8 (through the
-# thunk 0x104762A8) for frames whose metadata starts with 1. Its 8 bytes there
-#   mov r0, r4; bl 0x104762A8; b 0x1015E6F6
-# become a jump to a stub that makes the same call, then hands the frame's metadata
-# ([r4 + 0x144]) to the module's imu_frame_hook and goes on at 0x1015E6F6. After the
-# call: the routine counts the clip's frames (0xC18C9D80), and the hook takes the
-# frames it counted.
-FRAME_SITE = 0x1015E6E4
-FRAME_STOCK = bytes.fromhex('204617f3dffd04e0')
+# thunk 0x104762A8) for frames whose metadata starts with 1. We hook the call-free
+# 10-byte guard right before it at 0x1015E6DA:
+#   ldr.w r0, [r4, #0x144]; ldrb r0, [r0]; cmp r0, #1; bne 0x1015E6F6
+# so loading cannot return into the jump. When byte 0 == 1, the stub makes the
+# stock call, hands [r4 + 0x144] to imu_frame_hook, and goes on at 0x1015E6F6.
+FRAME_SITE = 0x1015E6DA
+FRAME_STOCK = bytes.fromhex('d4f84401' '0078' '0128' '08d1')
 FRAME_ROUTINE = 0x104762A8     # the stock thunk the site calls (b.w 0x102872F8)
 FRAME_RESUME = 0x1015E6F6
 FRAME_META = 0x144
@@ -95,6 +94,10 @@ def frame_source(hook_offset, slot_offset):
     and the entry fills the slot after that."""
     c = constant
     return f'''
+        ldr.w r0,[r4,#{FRAME_META}];
+        ldrb r0,[r0];
+        cmp r0,#1;
+        bne done;
         mov r0,r4;
         ldr.w r12,={FRAME_ROUTINE | 1}; blx r12;
         {c('r0', evr_builtin.AUTO_CELL)} ldr r0,[r0];
@@ -170,7 +173,7 @@ def add(plan):
         if (target | 1).to_bytes(4, 'little') not in raw:
             raise ValueError('imu-embedding frame hook lost the stock call or its return')
     plan.put(frame, raw)
-    plan.edit(FRAME_SITE, jump(FRAME_SITE, frame, 8), 'frame-hook', expected=FRAME_STOCK)
+    plan.edit(FRAME_SITE, jump(FRAME_SITE, frame, len(FRAME_STOCK)), 'frame-hook', expected=FRAME_STOCK)
     plan.features['imu_hook'] = dict(
         site=hex(imu_hook.SITE), code=hex(stub), cell=hex(imu_hook.IMU_CELL),
         callback='cb(stock_accel_result r0) in the stock IMU task after its accel read',

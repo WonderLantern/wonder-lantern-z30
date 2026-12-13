@@ -52,7 +52,7 @@ MODS_OPS = ('core_mods_open', 'core_mods_list_action', 'core_mods_detail_action'
 RT_FUNCTIONS = ('register_tick', 'register_overlay', 'register_jpeg', 'ptp_register', 'drop_owner',
                 'seal', 'ptp_dispatch', 'ptp_mod_lookup', 'ptp_mod_file', 'ptp_mod_idle',
                 'load_mods', 'init')
-SIZES = dict(tick_dispatch=8, overlay_dispatch=8, jpeg_gate=192, pool_empty_gate=64, pool_teardown_gate=64)
+SIZES = dict(tick_dispatch=8, overlay_dispatch=8, jpeg_gate=192, pool_empty_gate=128, pool_teardown_gate=64)
 
 
 def shared_hook(plan, site, expected, hook, priority, name, after=False):
@@ -286,6 +286,8 @@ def finish(plan):
     p = plan.profile
     gateway, empty, teardown = p.anchor('jpeg_encode'), p.anchor('pool_is_empty'), p.anchor('pool_teardown')
     inner = p.natives['image_pool_inner']
+    unlock = p.natives['image_pool_unlock']
+    check_locked = p.natives['image_pool_check_locked']
     sites = ''.join(c('r1', site + 5) + 'cmp r5,r1;beq jg_hit;' for site in p.data['jpeg_encode_calls'])
     codes = dict(
         tick_dispatch=f"ldr.w pc,[pc,#0]; .word {rt['core_tick_dispatch']};",
@@ -296,9 +298,11 @@ def finish(plan):
             f'jg_out:pop {{r0-r3,r5,lr}};push.w {{r4-r8,lr}};movs r6,#1;mov r5,r0;movs r1,#0;'
             f'.balign 4;ldr.w pc,[pc,#0];.word {(gateway.address + len(gateway.stock)) | 1};'),
         pool_empty_gate=(
-            f'push {{r0-r3,r4,lr}};{n(rt["core_pool_event"])}pop {{r0-r3,r4,lr}};'
-            f'push {{r4,r5,r6,lr}};mov r5,r0;{n(inner)}mov r0,r5;'
-            f'.balign 4;ldr.w pc,[pc,#0];.word {(empty.address + len(empty.stock)) | 1};'),
+            f'mov r4,r0;mov r0,r5;{n(unlock)}'
+            f'cmp r4,#0;bne pe_done;'
+            f'mov r0,r5;{n(rt["core_pool_event"])}'
+            f'mov r0,r5;{n(inner)}mov r0,r5;{n(check_locked)}mov r4,r0;mov r0,r5;{n(unlock)}'
+            f'pe_done:.balign 4;ldr.w pc,[pc,#0];.word {(empty.address + len(empty.stock)) | 1};'),
         pool_teardown_gate=(
             f'push {{r0-r3,r4,lr}};{n(rt["core_pool_event"])}pop {{r0-r3,r4,lr}};'
             f'push {{r4,r5,r6,lr}};movs r4,#1;mov r6,r0;{n(inner)}'

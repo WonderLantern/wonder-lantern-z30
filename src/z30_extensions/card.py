@@ -335,20 +335,9 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
     return patch, report
 
 
-# Hook windows that still wrap a call (see _check_return_into_patch); each is a live-patch
-# race to move to a call-free window. Do not add to this list: fix the hook instead.
-KNOWN_RETURN_INTO_PATCH = frozenset({
-    0x1032427E,                                         # ready_banner repaint trigger (portrait builds)
-    0x101777F2, 0x1017791E,                             # photo/zebra.py
-    0x103D303E, 0x103D2E0E, 0x103D30A6, 0x103DF620, 0x103DF6B4, 0x10219F32,
-    0x103DFD5E, 0x103DF7EE, 0x103DF822, 0x103BC194,     # photo/imenu_page2.py
-    0x100CC6F6,                                         # photo/photo_lut.py
-    0x103D3694, 0x103D32AA, 0x103D3316, 0x103D3C74, 0x103D4044, 0x103598AE,  # photo/fn_zebra.py
-    0x1054E652, 0x10310C08,                             # portrait/layout.py
-    0x1015E6E4,                                         # gyro/evr.py, imu_embedding
-    0x1032AC58,                                         # photo/focal_length.py
-    0x1042898A,                                         # menu/tab.py last-tab store clamp
-})
+# All known return-into-patch hook windows have been moved to call-free windows.
+# Do not add to this set: fix the hook instead.
+KNOWN_RETURN_INTO_PATCH = frozenset()
 
 
 def thumb_calls(code):

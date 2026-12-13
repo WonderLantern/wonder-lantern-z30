@@ -28,7 +28,7 @@ FRAME = 0x104777FC    # rounded outline; r0-r3 = x, y-up, w, h
 IMAGE = 0x10477C9C    # image 1: reads the angle at +0x40
 IMAGE2 = 0x104787F2   # image 2: also reads the angle; full-layer copies come here
 IMAGE3 = 0x10479022   # image 3: no angle; redrawn through image 1
-TEXT_CALL = 0x1054E652  # bl vgLoadMatrix with the text object's 3x3 matrix
+TEXT_CALL = 0x1054E648  # call-free window right before bl vgLoadMatrix (0x1054E652)
 LOAD_MATRIX = 0x1050A336
 # The clear entry draws some clears with the rectangle entry and the same
 # descriptor; that inner call must not be moved a second time.
@@ -126,7 +126,8 @@ DRAW_CALL, DRAW_SKIP = 0x102BD3F8, 0x102BD3FA
 WID_CAPACITY = 256  # 234 widgets of the container have a draw function (camera, 2026-11-13); 128 filled up
 EVENT_HOOKS = (
     ('action', 0x10310BF8, '014678480278784850f82200'[:16], f'mov r1,r0;ldr r0,={UI_STATE:#x};ldrb r2,[r0];ldr r0,={UI_TABLE:#x};'),
-    ('update', 0x10310C08, '10b5f4f7c9fa0028', 'push {r4,lr};CALL103051A0cmp r0,#0;'),
+    ('update', 0x10310C0E, '002808d1724801787248',
+     f'cmp r0,#0;beq upd_go;pop {{r4,pc}};upd_go:ldr r0,={UI_STATE:#x};ldrb r1,[r0];ldr r0,={UI_TABLE:#x};'),
     ('pair', 0x10310C26, '03466c4802786c4850f82200', f'mov r3,r0;ldr r0,={UI_STATE:#x};ldrb r2,[r0];ldr r0,={UI_TABLE:#x};ldr.w r0,[r0,r2,lsl #2];'),
     ('slot20', 0x10310C3A, '0146674802786748' + '50f82200', f'mov r1,r0;ldr r0,={UI_STATE:#x};ldrb r2,[r0];ldr r0,={UI_TABLE:#x};ldr.w r0,[r0,r2,lsl #2];'),
 )
@@ -425,7 +426,7 @@ HOOKS = (
     ('image2', IMAGE2, '2de9f04fbdb00446406a', 'push.w {r4-r11,lr};sub sp,#0xf4;mov r4,r0;ldr r0,[r0,#0x24];'),
     ('image3', IMAGE3, '2de9f04faa4904464068', None),
 )
-TEXT_EXPECTED = bytes.fromhex('bbf770fe022141f22210')
+TEXT_EXPECTED = bytes.fromhex('4ff07e57cde90a0703a8')
 
 SIZES = dict(portrait_f2fix=96, portrait_fix2f=96, portrait_focus=128, portrait_locate=768,
              portrait_rect=320, portrait_image=320, portrait_image3=320, portrait_text=448,
@@ -1031,7 +1032,8 @@ def add(plan):
         plan.edit(site, jump(site, entry, len(expected)), f'Portrait UI: {name} entry', expected)
         hooks.append(dict(name=name, site=hex(site), entry=hex(entry | 1), window=len(expected)))
     entry = plan.address
-    code = assemble(f'''{call_hook(f, KINDS['text'])}{n(LOAD_MATRIX)}movs r1,#2;movw r0,#0x1122;
+    code = assemble(f'''mov.w r7,#0x3f800000;strd r0,r7,[sp,#0x28];add r0,sp,#0xc;
+        {call_hook(f, KINDS['text'])}
         ldr.w pc,={(TEXT_CALL + len(TEXT_EXPECTED)) | 1};''', entry, STUB_SIZE)
     plan.alloc(code)
     plan.edit(TEXT_CALL, jump(TEXT_CALL, entry, len(TEXT_EXPECTED)), 'Portrait UI: text matrix', TEXT_EXPECTED)

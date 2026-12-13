@@ -106,11 +106,14 @@ PSEUDO = 0x60              # function code the overview sees for a shadow zebra 
 PLUT_TITLE_SLOT = BLOCKS['fn_plut'][0]  # dedicated ASCII text slot 288 ("Photo LUT", all languages)
 PLUT_TEXT = 0xFFFF         # sentinel in NAMES table -> rendered via PLUT_TITLE_SLOT in f2 overview
 PLUT_PSEUDO = 0x61         # function code the overview sees for a shadow Photo LUT assignment
-# Shooting loop upstream action filter (0x102F763E -> 0x103598AE(action)): returning 0 drops the
-# action (r4 = 0xBB) before exposure/shutter/aperture/UI handlers see it.
+# Shooting loop upstream action filter (0x102F763E -> 0x103598AE(action)): hook the call-free
+# window at 0x103598BA (after bl KEY_MAP_FN and bl UI_STATE_FN; KEY_MAP_FN leaves all dial codes
+# untouched). Returning 0 drops the action (r4 = 0xBB) before exposure/shutter/aperture/UI handlers.
 ACTION_FILTER = 0x103598AE
-ACTION_FILTER_STOCK = bytes.fromhex('10b5fff7aeff0446b7f7c9f9')
-ACTION_FILTER_RESUME = ACTION_FILTER + len(ACTION_FILTER_STOCK)
+ACTION_FILTER_HOOK = 0x103598BA
+ACTION_FILTER_STOCK = bytes.fromhex('1128204603d2bde81040')  # cmp r0,#0x11; mov r0,r4; bhs 0x103598c8; pop.w {r4,lr}
+ACTION_FILTER_RESUME = 0x103598C4
+ACTION_FILTER_BHS = 0x103598C8
 # Multi-key/hold action mapper (0x102F7536 -> 0x103063D0(action, flag)): when Fn1/Fn2 is held,
 # stock calls this BEFORE ACTION_FILTER and converts dial codes 0x45..0x48 into 1! Hooking here
 # catches Fn+dial before it is swallowed and returns 0xBB (drop) when consumed.
@@ -142,17 +145,20 @@ ROW_ENTRY_DYNAMIC = 0x1201 # flags of a dynamic ASCII text slot row (icon at +20
 FIND_CONTROL = 0x10454210  # (control id, registry) -> widget
 WIDGET_SET = 0x104546C2    # (widget, text_id_or_slot, kind: 1=stock, 2=dynamic ASCII)
 TEXT_SLOT_ASCII = 0x10454EFE  # (char* ascii, slot, style=0): always writes 1-byte ASCII in all languages
-OVERVIEW_NAME_SET = (0x103D3316, bytes.fromhex('80f07bff514681f0d3f9'))  # bl FIND_CONTROL; mov r1,sl; bl WIDGET_SET_KEEP
+# Hook starts at bl 0x104546c6's return (0x103D3310) and ends right after bl FIND_CONTROL (0x103D331A).
+OVERVIEW_NAME_SET = (0x103D3310, bytes.fromhex('e16840f6400080f07bff'))  # ldr r1,[r4,#0xc]; movw r0,#0x840; bl FIND_CONTROL
+OVERVIEW_NAME_SET_RESUME = 0x103D3320
 
 # Per button: list page, key, None row callback, init tail, row info table and its users.
+# Each tail window starts at bl 0x10460B34's return and ends right after bl 0x1045D54C.
 BUTTONS = (
     dict(button=1, page=0x14F, key=0x1141, none=0x103D9022,
-         tail=0x103D3C74, tail_stock=bytes.fromhex('8cf05eff012803d0'),
+         tail=0x103D3C78, tail_stock=bytes.fromhex('012803d02146304689f064fc'),
          info=0x1074D1C0, info_literals=(0x103DB1D8, 0x103DB5E8, 0x103D3D6C, 0x103D392C),
          info_array=0xC182E900,
          press=0x1036938C, press_stock=bytes.fromhex('70b50546c748002490f84400')),
     dict(button=2, page=0x151, key=0x1144, none=0x103D9876,
-         tail=0x103D4044, tail_stock=bytes.fromhex('8cf076fd012803d0'),
+         tail=0x103D4048, tail_stock=bytes.fromhex('012803d02146304689f07cfa'),
          info=0x1074D508, info_literals=(0x103DB5F4, 0x103D3D70, 0x103D41C4, 0x103D3934),
          info_array=0xC182E904,
          press=0x103693EE, press_stock=bytes.fromhex('70b50546af48002490f84400')),
@@ -173,16 +179,17 @@ NAMES = 0x1074CBD8         # (function code, name text, icon), 47 rows
 NAME_LITERALS = (0x103D3510, 0x103D3944)
 NAME_COUNTS = ((0x103D332A, bytes.fromhex('2f21')), (0x103D3634, bytes.fromhex('2f26')))
 NAME_ROWS = 47
-OVERVIEW_ICON = (0x103D3694, bytes.fromhex('c08992f075f904a9'))     # ldrh r0,[r0,#14]; bl get; add r1,sp,#16
-OVERVIEW_NAME = (0x103D32AA, bytes.fromhex('f88992f06afb04900421'))  # ldrh r0,[r7,#14]; bl get; str r0,[sp,#16]; movs r1,#4
+OVERVIEW_ICON = (0x103D367E, bytes.fromhex('696a01293ed0298a02293fd0'))  # call-free 3-way table select before bl GET
+OVERVIEW_ICON_RESUME = 0x103D369A
+OVERVIEW_NAME = (0x103D32B0, bytes.fromhex('0490042104aa3046'))          # call-free window right after bl GET (r7 still live)
 POST = (0x103D8D30, bytes.fromhex('10b540f24d1468b1'))              # push {r4,lr}; movw r4,#0x14d; cbz r0,...
 POST_ZERO = 0x103D8D54
 PRESS_BYTES = 12
 SIZES_HOOK = dict(fn_shadow=160, fn_plut_shadow=160, fn_key_shadow=96, fn_take=160, fn_toggle=192, fn_clear=160,
                   fn_choose1=96, fn_choose2=96, fn_choose_plut1=96, fn_choose_plut2=96,
-                  fn_tail1=128, fn_tail2=128, fn_icon=112, fn_name=112, fn_name_set=112,
+                  fn_tail1=144, fn_tail2=144, fn_icon=144, fn_name=112, fn_name_set=128,
                   fn_post=96, fn_press1=64, fn_press2=64, fn_screen1=48, fn_screen2=48,
-                  fn_dial_try=576, fn_dial_filter=96, fn_dial_map=128,
+                  fn_dial_try=576, fn_dial_filter=112, fn_dial_map=128,
                   fn_lut_mode=96, fn_bind_scan=96)
 
 
@@ -207,7 +214,7 @@ def free_ids(plan, count):
 
 def check_stock(im):
     for b in BUTTONS:
-        if im.read(b['tail'], 8) != b['tail_stock'] or im.read(b['press'], PRESS_BYTES) != b['press_stock']:
+        if im.read(b['tail'], len(b['tail_stock'])) != b['tail_stock'] or im.read(b['press'], PRESS_BYTES) != b['press_stock']:
             raise ValueError('Unexpected stock Fn list or press handler')
         if any(im.words(a, 1)[0] != b['info'] for a in b['info_literals'] + (b['info_array'],)):
             raise ValueError('Unexpected stock Fn row info table')
@@ -228,7 +235,7 @@ def check_stock(im):
     names = [struct.unpack('<3I', im.read(NAMES + i * 12, 12)) for i in range(NAME_ROWS)]
     if names[0] != (0, 0x22C, 0xD1) or any(code in (PSEUDO, PLUT_PSEUDO) for code, _, _ in names):
         raise ValueError('Unexpected stock function name table')
-    if im.read(ACTION_FILTER, len(ACTION_FILTER_STOCK)) != ACTION_FILTER_STOCK:
+    if im.read(ACTION_FILTER_HOOK, len(ACTION_FILTER_STOCK)) != ACTION_FILTER_STOCK:
         raise ValueError('Unexpected stock action filter entry')
     if im.read(DIAL_MAP_FN, len(DIAL_MAP_STOCK)) != DIAL_MAP_STOCK:
         raise ValueError('Unexpected stock dial map entry')
@@ -339,20 +346,27 @@ def add(plan):
         stock:pop {{r0-r4,lr}};push {{r4,lr}};movw r4,#0x14d;cmp r0,#0;beq zero;
         ldr.w pc,={POST[0] + 8 | 1};zero:ldr.w pc,={POST_ZERO | 1};'''
     # Overview: the function code read for a button row; PSEUDO/PLUT_PSEUDO for shadow assignments.
-    for name, (site, stock), reg, tail in (
-            ('fn_icon', OVERVIEW_ICON, 'r0', 'add r1,sp,#16;'),
-            ('fn_name', OVERVIEW_NAME, 'r7', 'str r0,[sp,#16];movs r1,#4;')):
-        codes[name] = f'''ldrh r0,[{reg},#14];push {{r0,r1}};{n(GET)}ldr r1,[sp];cmp r0,#0;bne done;
-            mov r0,r1;{fn('fn_key_shadow')}
-            done:add sp,#8;{tail}ldr.w pc,={site + len(stock) | 1};'''
+    codes['fn_icon'] = f'''ldr r1,[r5,#0x24];cmp r1,#1;beq ic_p2;
+        ldrh r1,[r5,#0x10];cmp r1,#2;beq ic_p3;
+        {c('r1',0x1074c89c)}b ic_calc;
+        ic_p2:{c('r1',0x1074c9dc)}b ic_calc;
+        ic_p3:{c('r1',0x1074c93c)}
+        ic_calc:add.w r0,r0,r0,lsl #2;add.w r0,r1,r0,lsl #2;
+        ldrh r0,[r0,#14];push {{r0,r1}};{n(GET)}ldr r1,[sp];cmp r0,#0;bne done;
+        mov r0,r1;{fn('fn_key_shadow')}
+        done:add sp,#8;ldr.w pc,={OVERVIEW_ICON_RESUME | 1};'''
+    codes['fn_name'] = f'''cmp r0,#0;bne done;
+        ldrh r0,[r7,#14];{fn('fn_key_shadow')}
+        done:str r0,[sp,#16];movs r1,#4;add r2,sp,#16;mov r0,r6;
+        ldr.w pc,={OVERVIEW_NAME[0] + len(OVERVIEW_NAME[1]) | 1};'''
     # Overview name widget: PLUT_TEXT (0xFFFF) renders dynamic ASCII slot PLUT_TITLE_SLOT ("Photo LUT").
     codes['fn_name_set'] = (
-        f'''{n(FIND_CONTROL)}movw r12,#{PLUT_TEXT};cmp sl,r12;bne ns_stock;
+        f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}movw r12,#{PLUT_TEXT};cmp sl,r12;bne ns_stock;
         push {{r0}};{c('r0',plut_ascii_label)}{c('r1',PLUT_TITLE_SLOT)}movs r2,#0;{n(TEXT_SLOT_ASCII)}pop {{r0}};
         {c('r1',PLUT_TITLE_SLOT)}movs r2,#2;b ns_go;
         ns_stock:mov r1,sl;movs r2,#1;
-        ns_go:{n(WIDGET_SET)}ldr.w pc,={OVERVIEW_NAME_SET[0] + len(OVERVIEW_NAME_SET[1]) | 1};'''
-        if has_plut else f'''{n(FIND_CONTROL)}mov r1,sl;{n(0x104546C6)}ldr.w pc,={OVERVIEW_NAME_SET[0] + len(OVERVIEW_NAME_SET[1]) | 1};'''
+        ns_go:{n(WIDGET_SET)}ldr.w pc,={OVERVIEW_NAME_SET_RESUME | 1};'''
+        if has_plut else f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}mov r1,sl;{n(0x104546C6)}ldr.w pc,={OVERVIEW_NAME_SET_RESUME | 1};'''
     )
     for bi, b in enumerate(BUTTONS):
         k = b['button']
@@ -376,9 +390,10 @@ def add(plan):
         for ei, edef in enumerate(extra_defs):
             ident = ids_by_btn[bi][ei]
             tail_checks += f"movs r0,#{k};{fn(edef['shadow_fn'])}cmp r0,#0;beq nxt_{ei};movw r4,#{ident};b keep;nxt_{ei}:"
-        codes[f'fn_tail{k}'] = f'''{plut_lbl_init}{tail_checks}
-            keep:{n(0x10460B34)}cmp r0,#1;beq skip;
-            ldr.w pc,={b['tail'] + 8 | 1};skip:ldr.w pc,={b['tail'] + 16 | 1};'''
+        codes[f'fn_tail{k}'] = f'''push {{r0,r5}};{plut_lbl_init}{tail_checks}
+            keep:pop {{r0,r5}};cmp r0,#1;beq skip;
+            mov r1,r4;mov r0,r6;{n(0x1045D54C)}
+            skip:ldr.w pc,={b['tail'] + len(b['tail_stock']) | 1};'''
         # Press in live view: taken by zebra, or the stock entry replayed.
         codes[f'fn_press{k}'] = f'''push {{r4-r6,lr}};mov r5,r0;push {{r1-r3}};
             movs r0,#{k};{fn('fn_take')}pop {{r1-r3}};cmp r0,#0;beq stock;
@@ -443,11 +458,12 @@ def add(plan):
             {n(fn_lut_strip.STRIP_TICK_FN)}{n(fn_lut_strip.STRIP_COMMIT_OSD)}
             d_yes:movs r0,#1;add sp,#4;pop {{r4-r9,pc}};
             d_no:movs r0,#0;add sp,#4;pop {{r4-r9,pc}};'''
-        codes['fn_dial_filter'] = f'''push {{r0,lr}};{fn('fn_dial_try')}cmp r0,#0;beq df_stock;
-            pop {{r0,lr}};movs r0,#0;bx lr;
-            df_stock:pop {{r0,lr}};
-            push {{r4,lr}};{n(KEY_MAP_FN)}mov r4,r0;{n(UI_STATE_FN)}
-            ldr.w pc,={ACTION_FILTER_RESUME | 1};'''
+        codes['fn_dial_filter'] = f'''push {{r0,r1}};mov r0,r4;{fn('fn_dial_try')}cmp r0,#0;beq df_stock;
+            pop {{r0,r1}};movs r0,#0;pop {{r4,pc}};
+            df_stock:pop {{r0,r1}};
+            cmp r0,#0x11;mov r0,r4;bhs df_bhs;pop.w {{r4,lr}};
+            ldr.w pc,={ACTION_FILTER_RESUME | 1};
+            df_bhs:ldr.w pc,={ACTION_FILTER_BHS | 1};'''
         codes['fn_dial_map'] = f'''push {{r0,r1,lr}};{fn('fn_dial_try')}cmp r0,#0;beq dm_stock;
             pop {{r0,r1,lr}};movs r0,#0xbb;bx lr;
             dm_stock:pop {{r0,r1,lr}};
@@ -585,12 +601,12 @@ def add(plan):
                   'Fn overview: dynamic Photo LUT name', OVERVIEW_NAME_SET[1])
     for b in BUTTONS:
         k = b['button']
-        plan.edit(b['tail'], jump(b['tail'], f[f'fn_tail{k}'], 8), f'Fn{k} list: mark the shadow row', b['tail_stock'])
+        plan.edit(b['tail'], jump(b['tail'], f[f'fn_tail{k}'], len(b['tail_stock'])), f'Fn{k} list: mark the shadow row', b['tail_stock'])
         if zebra:
             plan.edit(b['press'], jump(b['press'], f[f'fn_press{k}'], PRESS_BYTES), f'Fn{k} press: highlight display',
                       b['press_stock'])
     if has_plut:
-        plan.edit(ACTION_FILTER, jump(ACTION_FILTER, f['fn_dial_filter'], len(ACTION_FILTER_STOCK)),
+        plan.edit(ACTION_FILTER_HOOK, jump(ACTION_FILTER_HOOK, f['fn_dial_filter'], len(ACTION_FILTER_STOCK)),
                   'Fn+dial: switch Photo LUT in live view (action filter)', ACTION_FILTER_STOCK)
         plan.edit(DIAL_MAP_FN, jump(DIAL_MAP_FN, f['fn_dial_map'], len(DIAL_MAP_STOCK)),
                   'Fn+dial: switch Photo LUT in live view (multi-key dial map)', DIAL_MAP_STOCK)

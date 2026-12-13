@@ -220,8 +220,14 @@ class PageTest(unittest.TestCase):
                 for name, (site, _) in ip.F1_READS.items():
                     if name == 'imenu_f1_title':   # the whole tail of its function: test_title
                         continue
-                    fx.u.reg_write(UC_ARM_REG_R5 if name == 'imenu_f1_icons' else UC_ARM_REG_R0, entry)
-                    fx.block(site, site + 10)
+                    if name == 'imenu_f1_icons':
+                        fx.u.reg_write(UC_ARM_REG_R5, entry)
+                        resume = 0x103D3048
+                    else:
+                        fx.u.reg_write(UC_ARM_REG_R1, entry)
+                        fx.u.reg_write(UC_ARM_REG_R0, 0)
+                        resume = 0x103D30B0
+                    fx.block(site, resume)
                     self.assertEqual(fx.u.reg_read(UC_ARM_REG_R0), FAKE_ROWS + expected * 16, (name, page, index))
         # No state block yet: always the stock settings.
         bare = self.fixture({}, properties, image=self.image)
@@ -530,10 +536,12 @@ class PageTest(unittest.TestCase):
         # strip, never a lent stock sub-page; stock cells run the stock handler.
         fx = self.fixture({}, {})
         u = fx.u
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: fx.ret(0), begin=0x1042B65E, end=0x1042B65E)
+        u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: fx.ret(0), begin=ip.OK_NEXT_CALL, end=ip.OK_NEXT_CALL)
         u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (fx.log.append(('stock', u.reg_read(UC_ARM_REG_R5))),
                                                       u.reg_write(UC_ARM_REG_R0, 0x77),
                                                       u.reg_write(UC_ARM_REG_PC, ip.OK[0] + 0x136 | 1)),
-                   begin=ip.OK[0] + 10, end=ip.OK[0] + 10)
+                   begin=ip.OK_HOOK[0] + len(ip.OK_HOOK[1]), end=ip.OK_HOOK[0] + len(ip.OK_HOOK[1]))
         u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (fx.log.append(('strip', u.reg_read(UC_ARM_REG_R0))), fx.ret(0)),
                    begin=ip.STRIP_ENTER, end=ip.STRIP_ENTER)
         codes = list(PAGE2_DEFAULTS)
@@ -1018,7 +1026,7 @@ class PickerTest(unittest.TestCase):
         u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (clear_calls.append(1), fx.ret(0)),
                    begin=ip.VG_CLEAR, end=ip.VG_CLEAR)
         # Resume point after CLEAR_SITE (0x103BC19C): stop emulation cleanly.
-        resume = ip.CLEAR_SITE[0] + len(ip.CLEAR_SITE[1])
+        resume = ip.CLEAR_RESUME
         frame()                                                # badge is now on screen
         u.mem_write(ip.TARGET, bytes([2]))
         u.mem_write(ip.VIEW_KIND, bytes([3]))
@@ -1029,6 +1037,7 @@ class PickerTest(unittest.TestCase):
         r4_buf = 0x80002000
         fx.map(r4_buf, 0x2000)
         sp_addr = r4_buf + 0x1800
+        u.reg_write(UC_ARM_REG_R0, r4_buf)
         u.reg_write(UC_ARM_REG_R4, r4_buf)
         u.reg_write(UC_ARM_REG_R5, 0x12345678)
         u.reg_write(UC_ARM_REG_SP, sp_addr)
@@ -1040,6 +1049,7 @@ class PickerTest(unittest.TestCase):
         u.mem_write(ip.VIEW_KIND, bytes([0]))
         drawn.clear()
         clear_calls.clear()
+        u.reg_write(UC_ARM_REG_R0, r4_buf)
         u.reg_write(UC_ARM_REG_R4, r4_buf)
         u.reg_write(UC_ARM_REG_R5, 0x87654321)
         u.reg_write(UC_ARM_REG_SP, sp_addr)
@@ -1049,6 +1059,7 @@ class PickerTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<I', u.mem_read(r4_buf + 0x18, 4))[0], 0x87654321)
         # Second CLEAR: already erased, no extra VG_RECT.
         drawn.clear()
+        u.reg_write(UC_ARM_REG_R0, r4_buf)
         u.reg_write(UC_ARM_REG_SP, sp_addr)
         u.emu_start(ip.CLEAR_SITE[0] | 1, resume, count=2000)
         self.assertEqual(drawn, [])

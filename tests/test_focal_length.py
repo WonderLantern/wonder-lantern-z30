@@ -49,24 +49,27 @@ class FocalLengthTests(unittest.TestCase):
         return bytes(u.mem_read(element, 4)), u.reg_read(UC_ARM_REG_PC)
 
     def test_show_byte_is_set_and_flow_resumes_at_the_stock_branch(self):
+        from z30_extensions.features.photo import focal_length as fl
         data, pc = self.run_hook(1)
         self.assertEqual(data[1], 1)
-        self.assertEqual(pc, 0x1032AC60)
+        self.assertEqual(pc, fl.RESUME)
 
     def test_null_element_pointer_is_left_alone(self):
+        from z30_extensions.features.photo import focal_length as fl
         data, pc = self.run_hook(None)
         self.assertEqual(data, bytes(4))
-        self.assertEqual(pc, 0x1032AC60)
+        self.assertEqual(pc, fl.RESUME)
 
     def test_only_the_gate_window_changes(self):
+        from z30_extensions.features.photo import focal_length as fl
         base = 0x10020000
         mine = own_edits(self.stock, self.report)
         self.assertTrue(mine)
-        self.assertGreaterEqual(min(a for a, _ in mine), 0x1032AC58)
-        self.assertLessEqual(max(b for _, b in mine), 0x1032AC60)
+        self.assertGreaterEqual(min(a for a, _ in mine), fl.SITE)
+        self.assertLessEqual(max(b for _, b in mine), fl.RESUME)
         changed = [i + base for i in range(0x1032AC40 - base, 0x1032AC80 - base) if self.stock[i] != self.image[i]]
-        self.assertGreaterEqual(min(changed), 0x1032AC58)
-        self.assertLessEqual(max(changed), 0x1032AC5F)
+        self.assertGreaterEqual(min(changed), fl.SITE)
+        self.assertLessEqual(max(changed), fl.RESUME - 1)
 
 
 if __name__ == '__main__':

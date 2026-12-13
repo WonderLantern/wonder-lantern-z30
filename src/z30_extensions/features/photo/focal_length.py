@@ -21,9 +21,9 @@ first build; the menu switch comes later.
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
 
-SITE = 0x1032AC58
-EXPECTED = bytes.fromhex('3b20' 'fbf7edfa' '0028')  # movs r0,#0x3b; bl 0x10326238; cmp r0,#0
-RESUME = 0x1032AC60                                   # beq (flags from the replayed cmp)
+SITE = 0x1032AC50
+EXPECTED = bytes.fromhex('0020' '0190' '0290' '0390')  # movs r0,#0; str r0,[sp,#4/#8/#0xc] (call-free)
+RESUME = 0x1032AC58                                     # movs r0,#0x3b; bl 0x10326238; cmp r0,#0
 GATE = 0x10326238
 WIDGET = 0x3B
 TABLE = 0x1073F830
@@ -33,6 +33,7 @@ RAM_LO, RAM_HI = 0xC1800000, 0xC3000000
 
 def code(entry):
     return assemble(f'''
+        movs r0,#0;str r0,[sp,#4];str r0,[sp,#8];str r0,[sp,#0xc];
         push {{r1-r3}};
         {c('r0', TABLE + WIDGET * 4)}ldr r0,[r0];
         {c('r1', RAM_LO)}cmp r0,r1;blo skip;{c('r1', RAM_HI)}cmp r0,r1;bhs skip;
@@ -41,9 +42,6 @@ def code(entry):
         movs r1,#1;strb r1,[r0,#1];
         skip:
         pop {{r1-r3}};
-        movs r0,#{WIDGET};
-        {n(GATE)}
-        cmp r0,#0;
         ldr.w pc,={RESUME | 1};
     ''', entry, 96)
 

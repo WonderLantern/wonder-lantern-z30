@@ -83,7 +83,7 @@ class MenuTabRestoreTest(unittest.TestCase):
 
     def leave_on(self, row):
         self.mu.mem_write(self.page(self.tab.TAB_BAR) + 22, struct.pack('<2H', row, 0))
-        self.call(self.tab.STORE_SITE - 0x10)
+        self.call(self.tab.STORE_SITE - 0xA)
 
     def test_reopens_on_the_extension_tab(self):
         self.emulator({0x3D07: 2, 0x3D01: 5})

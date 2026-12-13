@@ -79,7 +79,7 @@ class ImuEmbeddingFirmwareTest(unittest.TestCase):
         for site in (evr_hook.SITE, evr_hook.SITE2, imu_hook.SITE, imu_embedding.FRAME_SITE):
             new, old = self.stock_window(self.image, site)
             self.assertNotEqual(new, old)
-        new, old = self.stock_window(self.image, imu_embedding.FRAME_SITE)
+        new, old = self.stock_window(self.image, imu_embedding.FRAME_SITE, len(imu_embedding.FRAME_STOCK))
         self.assertEqual(old, imu_embedding.FRAME_STOCK)
 
     def test_full_includes_unified_gyro_evr_and_gyroflow(self):
@@ -117,7 +117,7 @@ class ImuEmbeddingFirmwareTest(unittest.TestCase):
         from z30_extensions.features.gyro import imu_embedding
         from z30_extensions.platform.z30_120 import BASE
         site = imu_embedding.FRAME_SITE - BASE
-        self.assertEqual(self.stock[site:site + 8], imu_embedding.FRAME_STOCK)
+        self.assertEqual(self.stock[site:site + len(imu_embedding.FRAME_STOCK)], imu_embedding.FRAME_STOCK)
         thunk = imu_embedding.FRAME_ROUTINE - BASE
         self.assertEqual(self.stock[thunk:thunk + 4], bytes.fromhex('11f626b8'))
 

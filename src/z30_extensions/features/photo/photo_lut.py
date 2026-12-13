@@ -51,8 +51,8 @@ POOL_INACTIVE = 0x100CC4F2   # (pool_idx) -> 0 if active
 POOL_ALLOC = 0x100CC512      # (owner, pool_idx, bytes) -> wrapper* (wrapper[1] -> {base, bytes})
 POOL_FREE = 0x100CC588       # (wrapper*, pool_idx) -> rc
 POOL_AVAIL = 0x100CC63C      # (pool_idx, bytes) -> free contiguous count
-POOL_IS_EMPTY = 0x100CC6F6
-POOL_IS_EMPTY_EXPECTED = bytes.fromhex('70b5054600f0c9f82846')
+POOL_IS_EMPTY = 0x100CC704
+POOL_IS_EMPTY_EXPECTED = bytes.fromhex('0446284600f0b6f8')
 POOL_IS_EMPTY_RESUME = POOL_IS_EMPTY + len(POOL_IS_EMPTY_EXPECTED)
 POOL_TEARDOWN = 0x100CC710
 POOL_TEARDOWN_EXPECTED = bytes.fromhex('70b50124064600f0bbf8')
@@ -169,7 +169,7 @@ SPLIT_MIN_ROWS = 512
 # plut_split's strip argument on its stack: the image descriptor (48 bytes), then these.
 S_KERNEL, S_FMT, S_ROWS = 48, 52, 56
 GATE_BYTES = 256
-TEARDOWN_GATE_BYTES = 160
+TEARDOWN_GATE_BYTES = 208
 MIPU_HOOK_BYTES = 4608
 
 # Snapshot of the camera's live stock TONE_LUT (6x412B), Y2C_GAIN (2x516B), and 32-sector
@@ -1780,20 +1780,23 @@ def _gate_asm(hooks):
 
 
 def _is_empty_gate_asm(get, state_offset, release_fn):
-    """Hook at 0x100CC6F6(r0=pool_idx): release our 64 MiB lease when stock checks emptiness."""
+    """Hook at 0x100CC704 (post-check unlock, r0=is_empty, r5=pool_idx): if not empty,
+    unlock, release our 64 MiB lease if held in r5, and re-check emptiness."""
     return (
-        'push {r0-r3,r4,lr};mov r4,r0;'
+        f'mov r4,r0;mov r0,r5;{n(0x100CC878)}'
+        'cmp r4,#0;bne emp_out;'
         f'{n(get)}cmp r0,#0;beq emp_out;'
         f'{c("r1", state_offset)}add r1,r0,r1;'
         f'ldr r2,[r1,#{ST_WRAPPER}];cmp r2,#0;beq emp_out;'
-        f'ldr r2,[r1,#{ST_POOL_IDX}];cmp r2,r4;bne emp_out;'
+        f'ldr r2,[r1,#{ST_POOL_IDX}];cmp r2,r5;bne emp_out;'
         f'add r2,r1,#{ST_BUSY};ldrex r3,[r2];cmp r3,#0;bne emp_clrex;'
         'movs r0,#1;strex r3,r0,[r2];cmp r3,#0;bne emp_out;dmb sy;'
         f'push {{r1,r2}};mov r0,r1;{n(release_fn)}pop {{r1,r2}};'
-        'dmb sy;movs r0,#0;str r0,[r2];b emp_out;'
+        'dmb sy;movs r0,#0;str r0,[r2];'
+        f'mov r0,r5;{n(0x100CC890)}mov r0,r5;{n(0x100CC6B6)}mov r4,r0;mov r0,r5;{n(0x100CC878)}'
+        'b emp_out;'
         'emp_clrex:clrex;'
-        'emp_out:pop {r0-r3,r4,lr};'
-        f'push {{r4,r5,r6,lr}};mov r5,r0;{n(0x100CC890)}mov r0,r5;'
+        'emp_out:'
         f'.balign 4;ldr.w pc,[pc,#0];.word {POOL_IS_EMPTY_RESUME | 1};'
     )
 

@@ -56,7 +56,7 @@ def add(plan, install_imu=True):
         if (target | 1).to_bytes(4, 'little') not in raw:
             raise ValueError('gyro-evr frame hook lost the stock call or its return')
     plan.put(frame, raw)
-    plan.edit(gf.FRAME_SITE, jump(gf.FRAME_SITE, frame, 8), 'frame-hook', expected=gf.FRAME_STOCK)
+    plan.edit(gf.FRAME_SITE, jump(gf.FRAME_SITE, frame, len(gf.FRAME_STOCK)), 'frame-hook', expected=gf.FRAME_STOCK)
     frames.add(plan, SIZE)
     plan.features['gyro_evr'] = dict(payload_sha256=SHA256, payload_bytes=SIZE,
                                      source='modules/gyro_evr/gyro_evr.c (-DEVR_PRODUCT)')

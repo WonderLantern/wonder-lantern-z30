@@ -346,7 +346,8 @@ class EndToEndTest(unittest.TestCase):
         fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.CACHE_CLEAN, end=pl.CACHE_CLEAN)
         fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.RTOS_SLEEP, end=pl.RTOS_SLEEP)
         fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(1), begin=0x1044FC20, end=0x1044FC20)
-        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=fz.KEY_MAP_FN, end=fz.KEY_MAP_FN)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(u.reg_read(UC_ARM_REG_R0)),
+                           begin=fz.KEY_MAP_FN, end=fz.KEY_MAP_FN)
         properties[pl.PICTURE_CONTROL_KEY] = 1
         orig_set_hook = None
 
@@ -472,7 +473,8 @@ class EndToEndTest(unittest.TestCase):
         fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.CACHE_CLEAN, end=pl.CACHE_CLEAN)
         fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=pl.RTOS_SLEEP, end=pl.RTOS_SLEEP)
         fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(1), begin=0x1044FC20, end=0x1044FC20)
-        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(0), begin=fz.KEY_MAP_FN, end=fz.KEY_MAP_FN)
+        fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(u.reg_read(UC_ARM_REG_R0)),
+                           begin=fz.KEY_MAP_FN, end=fz.KEY_MAP_FN)
 
         ui_state = [9]
         fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(ui_state[0]), begin=fz.UI_STATE_FN, end=fz.UI_STATE_FN)
