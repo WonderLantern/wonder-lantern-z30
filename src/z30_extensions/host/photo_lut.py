@@ -485,35 +485,27 @@ def pack_rg01_block(rg01):
 
 
 def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
-    """Convert a .cube document string to a 64 MiB + 1024 B .YF4 file ready for A:\\Z30\\LUT\\.
-
-    Uses the EXPEED 6 RGB65 compiler (MP01 + HS01 + 3x65 RG01) for high-accuracy live-view
-    preview while keeping MIPU_FLAG_DIRECT_ISP cleared so still capture uses the exact 64 MiB 3D LUT.
-    """
+    """Convert a .cube document string to a 64 MiB + 512 B .YF4 file ready for A:\\Z30\\LUT\\."""
     size, rows = parse_cube_text(cube_text)
     grid65 = resample_to_65_u16(size, rows)
     payload = generate_yf4_payload(grid65)
     assert len(payload) == YF4_PAYLOAD_BYTES
-    mipu, hs01, rg01 = compile_grid65_to_rgb65_isp(grid65)
-    mipu = dict(mipu, flags=int(mipu['flags']) & ~MIPU_FLAG_DIRECT_ISP)
+    mipu, hs01 = compile_grid65_to_preview(grid65)
     mipu_blob = pack_mipu_block(mipu)
     hs01_blob = pack_hs01_block(hs01)
-    rg01_blob = pack_rg01_block(rg01)
     digest = hashlib.sha256(payload).digest()
     label = (title or Path(source).stem).encode('ascii', 'replace')[:32].ljust(32, b'\0')
-    header = bytearray(RGB65_FILE_BYTES)
-    struct.pack_into('<4I', header, 0, YF4_MAGIC, 1, RGB65_FILE_BYTES, YF4_PAYLOAD_BYTES)
+    header = bytearray(YF4_HEADER_BYTES)
+    struct.pack_into('<4I', header, 0, YF4_MAGIC, 1, YF4_HEADER_BYTES, YF4_PAYLOAD_BYTES)
     header[16:48] = digest
     header[48:80] = label
     header[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES] = mipu_blob
     header[HSL_BLOCK_OFFSET:HSL_BLOCK_OFFSET + HSL_BLOCK_BYTES] = hs01_blob
-    header[YF4_HEADER_BYTES:YF4_HEADER_BYTES + RGB65_BLOCK_BYTES] = rg01_blob
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(bytes(header) + payload)
     return dict(source=str(source), output=str(out_path), source_size=size,
-                bytes=YF4_RGB65_FILE_BYTES, payload_sha256=digest.hex(),
-                mipu=mipu, hs01=hs01, rg01=rg01)
+                bytes=YF4_FILE_BYTES, payload_sha256=digest.hex(), mipu=mipu, hs01=hs01)
 
 
 def build_direct_isp_yf4_from_grid65(grid65, out_path, title=None, source='<direct-isp>'):
