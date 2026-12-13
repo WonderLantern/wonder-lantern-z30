@@ -169,40 +169,17 @@ class BootPreviewTest(unittest.TestCase):
             self.assertEqual(self.call(uc, BOOT), 1)
             mipu = bytes(uc.mem_read(MIPU, MIPU_BLOCK_BYTES))
             self.assertEqual(mipu, hdr[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES])
-            # Nudges Picture Control (0x0526) 1 -> 2 -> 1 so native LV rebuilds CMAT + TONE + Y2C.
-            self.assertIn(('get', pl.PICTURE_CONTROL_KEY), calls)
-            self.assertIn(('set', pl.PICTURE_CONTROL_KEY, 2), calls)
-            self.assertIn(('set', pl.PICTURE_CONTROL_KEY, 1), calls)
-        # When Picture Control is 3 (Vivid), nudges 3 -> 1 -> 3.
-        uc, calls = self.make_vm(True, 2, {'A:\\Z30\\LUT\\LUT02.YF4': header(tag=2)}, pc_val=3)
-        self.assertEqual(self.call(uc, BOOT), 1)
-        self.assertEqual(bytes(uc.mem_read(MIPU, 4)), struct.pack('<I', MIPU_MAGIC))
-        self.assertEqual([c for c in calls if c[0] in ('get', 'set')], [
-            ('get', pl.PICTURE_CONTROL_KEY),
-            ('set', pl.PICTURE_CONTROL_KEY, 1),
-            ('set', pl.PICTURE_CONTROL_KEY, 3),
-        ])
+            # Never calls PROP_SET or RTOS_SLEEP from the IMU task during boot on_load.
+            self.assertEqual([c for c in calls if c[0] in ('get', 'set', 'sleep')], [])
 
-    def test_boot_nudge_waits_for_a_half_press_to_end(self):
-        # A half-press right after power-on: the Picture Control toggle waits for AF to end.
-        path = 'A:\\Z30\\LUT\\LUT01.YF4'
-        uc, calls = self.make_vm(True, 1, {path: header(tag=1)}, af_sleeps=3)
-        self.assertEqual(self.call(uc, BOOT), 1)
-        sleeps = [c for c in calls if c[0] == 'sleep']
-        self.assertEqual(sleeps[:3], [('sleep', pl.BOOT_AF_POLL_MS)] * 3)
-        first_set = next(i for i, c in enumerate(calls) if c[0] == 'set')
-        self.assertLess(calls.index(('sleep', pl.BOOT_AF_POLL_MS)), first_set)
-        self.assertEqual([c for c in calls if c[0] == 'set'],
-                         [('set', pl.PICTURE_CONTROL_KEY, 2), ('set', pl.PICTURE_CONTROL_KEY, 1)])
-
-    def test_boot_nudge_skipped_while_af_keeps_running(self):
-        # AF still running after the wait: no Picture Control change at all (preview still loaded).
+    def test_boot_never_nudges_or_sleeps_even_while_af_runs(self):
+        # Even if AF is active right after power-on, boot loads the MIPU header and bumps
+        # SNAP_GEN without calling PROP_SET or sleeping on the IMU task.
         path = 'A:\\Z30\\LUT\\LUT01.YF4'
         uc, calls = self.make_vm(True, 1, {path: header(tag=1)}, af_sleeps=-1)
         self.assertEqual(self.call(uc, BOOT), 1)
         self.assertEqual(bytes(uc.mem_read(MIPU, 4)), struct.pack('<I', MIPU_MAGIC))
-        self.assertEqual([c for c in calls if c[0] in ('get', 'set')], [])
-        self.assertEqual(len([c for c in calls if c[0] == 'sleep']), pl.BOOT_AF_WAIT - 1)
+        self.assertEqual([c for c in calls if c[0] in ('get', 'set', 'sleep')], [])
 
     def test_boot_fills_the_slot_cache_so_ui_lookups_never_open_files(self):
         # Card builds scan the 16 slot headers at load (loader task); afterwards the slot

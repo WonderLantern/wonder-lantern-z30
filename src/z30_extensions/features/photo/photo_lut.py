@@ -1613,19 +1613,9 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
         f'{c("r2", mipu_buf)}dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r2,#0];dmb sy;'
         f'{c("r4", stock_snap)}ldr r0,[r4,#{SNAP_GEN}];adds r0,#1;str r0,[r4,#{SNAP_GEN}];'
         f'{c("r1", stock_snap + STOCK_SNAP_BYTES)}str r0,[r1,#{SNAP_GEN}];dmb sy;'
-        # Only nudge Picture Control (0x0526) when stock TONE has not been snapped yet AND
-        # the camera is settled in live view (VG_UI_PHASE in {1, 2}, VG_VIEW_KIND == 0).
-        f'ldr r0,[r4,#{SNAP_FLAGS}];tst r0,#1;bne boot_done;'
-        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq boot_ph_ok;cmp r0,#2;bne boot_done;'
-        f'boot_ph_ok:{c("r0", VG_VIEW_KIND)}ldrb r0,[r0];cmp r0,#0;bne boot_done;'
-        # Not while AF runs (half-press right after power-on): wait up to BOOT_AF_WAIT polls.
-        f'movs r7,#{BOOT_AF_WAIT};'
-        f'boot_af:{c("r0", AF_WORKING)}ldr r0,[r0];cbz r0,boot_nudge;'
-        f'subs r7,#1;beq boot_done;movs r0,#{BOOT_AF_POLL_MS};{n(RTOS_SLEEP)}b boot_af;'
-        f'boot_nudge:{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_GET)}mov r6,r0;'
-        f'movs r1,#1;cmp r6,#1;it eq;moveq r1,#2;{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_SET)}'
-        f'movs r0,#40;{n(RTOS_SLEEP)}'
-        f'{c("r0", PICTURE_CONTROL_KEY)}mov r1,r6;{n(PROP_SET)}'
+        # Never call PROP_SET(0x0526) or RTOS_SLEEP from the IMU task during on_load:
+        # calling the UI/property setter 0.5 s into boot can deadlock the shooting/UI
+        # controller before WL.PATCH finishes loading. mipu_lv_hit picks up mipu_gen safely.
         'b boot_done;'
         f'boot_close_done:mov r0,r8;{n(FS_CLOSE)}'
         'boot_done:movs r0,#1;add sp,#16;pop {r4-r8,pc};'
@@ -1855,8 +1845,8 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
     compose or restore all 3 tables (CMAT + TONE + Y2C) identically to LV_START!
     """
     def cur(reg):
-        """reg = the snapshot block of the instance being served."""
-        return f'{c(reg, stock_snap + SNAP_CUR)}ldr {reg},[{reg}];'
+        """reg = the snapshot block of the instance being served (per-call stack slot in plut_mipu_overlay)."""
+        return f'ldr {reg},[sp,#536];'
 
     lv_checks = ''.join(f'{c("r12", site)}cmp lr,r12;beq mipu_lv_hit;' for site in MIPU_LV_RETURN_SITES)
     still_checks = ''.join(f'{c("r12", site)}cmp lr,r12;beq mipu_still_chk;' for site in MIPU_STILL_RETURN_SITES)
@@ -1908,7 +1898,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         # from the snapshot after the apply, only showed the CMAT change). The stock walks 22
         # HSL slots (0x100C969C), our snapshot keeps 12: those go through a 22-entry array on
         # this frame. r8 = injected mask; the pointers are cleared again after the overlay.
-        'mipu_lv_hit:push {r4-r8,lr};sub sp,#88;mov r4,r0;mov r5,r1;movs r8,#0;push {r2,r3};'
+        'mipu_lv_hit:push {r4-r8,lr};sub sp,#96;mov r4,r0;mov r5,r1;movs r8,#0;push {r2,r3};'
         f'ldrb r0,[r4,#4];cmp r0,#1;bhi inj_done;{c("r1", stock_snap)}bne inj_k0;{c("r2", STOCK_SNAP_BYTES)}add r1,r1,r2;'
         f'inj_k0:ldr r2,[r1,#{SNAP_APPLIED}];ldr r3,[r1,#{SNAP_GEN}];cmp r2,r3;beq inj_done;'
         f'ldr r2,[r1,#{SNAP_FLAGS}];'
@@ -1925,13 +1915,13 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'inj_done:pop {r2,r3};mov r0,r4;mov r1,r5;dmb sy;'
         'bl mipu_call_stock;'
         'mov r6,r0;cmp r6,#0;bne mipu_ret;'
-        'ldr r0,[r4,#4];cmp r0,#1;bne mipu_lv_go;ldr r0,[r5,#0xcc];cmp r0,#0;bne mipu_ret;'
+        'ldrb r0,[r4,#4];cmp r0,#1;bne mipu_lv_go;ldr r0,[r5,#0xcc];cmp r0,#0;bne mipu_ret;'
         'mipu_lv_go:'
         f'{n(get)}cmp r0,#0;beq mipu_ret;'
         + hud_check +
-        # Select this instance's snapshot block (handle byte +4) for snap / overlay / restore.
+        # Select this instance's snapshot block (handle byte +4) in per-call stack slot [sp,#88].
         f'ldrb r0,[r4,#4];{c("r1", stock_snap)}cmp r0,#1;bne mipu_k0;{c("r2", STOCK_SNAP_BYTES)}add r1,r1,r2;'
-        f'mipu_k0:{c("r2", stock_snap + SNAP_CUR)}str r1,[r2];'
+        'mipu_k0:str r1,[sp,#88];'
         f'{c("r2", SNAP_DIAG)}ldr r0,[r1,r2];adds r0,#1;str r0,[r1,r2];'
         'mov r0,r5;bl plut_snap_stock;'
         f'{c("r0", mipu_buf)}ldr r0,[r0,#0];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne mipu_chk_off;'
@@ -1941,16 +1931,15 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'ldr r2,[r0,#{ST_STRENGTH}];cmp r2,#3;it hi;movhi r2,#0;'
         'mov r0,r4;mov r1,r5;movs r3,#0;bl plut_mipu_overlay;b mipu_ret;'
         # LUT is OFF: if mipu_gen != applied_gen, restore stock TONE + Y2C from stock_snap!
-        f'mipu_chk_off:{cur("r0")}ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq mipu_ret;'
-        'mov r0,r4;bl plut_restore_stock;'
+        f'mipu_chk_off:ldr r0,[sp,#88];ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq mipu_ret;'
+        'mov r1,r0;mov r0,r4;bl plut_restore_stock;'
         'mipu_ret:cmp r8,#0;beq mipu_ret2;movs r0,#0;'
         'tst r8,#1;it ne;strne r0,[r5,#0x5c];tst r8,#2;it ne;strne r0,[r5,#0x78];'
         'tst r8,#4;it ne;strne r0,[r5,#0x68];tst r8,#8;it ne;strne r0,[r5,#0x64];'
-        'mipu_ret2:mov r0,r6;add sp,#88;pop {r4-r8,pc};'
+        'mipu_ret2:mov r0,r6;add sp,#96;pop {r4-r8,pc};'
 
-        # plut_snap_stock(r0=param_struct): snapshot any non-null stock TONE/Y2C tables into stock_snap.
-        'plut_snap_stock:push {r4-r9,lr};mov r4,r0;'
-        f'{cur("r5")}'
+        # plut_snap_stock(r0=param_struct, r1=snap_ptr): snapshot any non-null stock TONE/Y2C tables into snap_ptr.
+        'plut_snap_stock:push {r4-r9,lr};mov r4,r0;mov r5,r1;'
         'ldr r6,[r4,#0x5c];cmp r6,#0;beq sn_y2c;'
         f'{c("r1", SNAP_DIAG + 4)}ldr r0,[r5,r1];adds r0,#1;str r0,[r5,r1];'
         'movs r7,#0;'
@@ -1998,9 +1987,9 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'sn_rg_n:adds r7,#1;cmp r7,#6;blo sn_rg;'
         'sn_done:dmb sy;pop {r4-r9,pc};'
 
-        # plut_restore_stock(r0=mipu_handle): restore raw stock TONE + Y2C + HSL when switching LUT to OFF.
-        'plut_restore_stock:push {r4-r7,lr};mov r4,r0;'
-        f'{cur("r5")}ldr r6,[r5,#{SNAP_FLAGS}];'
+        # plut_restore_stock(r0=mipu_handle, r1=snap_ptr): restore raw stock TONE + Y2C + HSL when switching LUT to OFF.
+        'plut_restore_stock:push {r4-r7,lr};mov r4,r0;mov r5,r1;'
+        f'ldr r6,[r5,#{SNAP_FLAGS}];'
         f'tst r6,#8;beq rs_tone;mov r0,r4;{c("r1", SNAP_CMAT)}add r1,r5,r1;{n(MIPU_WRITE_CMAT)}'
         'rs_tone:tst r6,#1;beq rs_y2c;'
         'movs r7,#0;'
@@ -2031,8 +2020,10 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         # When MIPU_FLAG_DIRECT_ISP is set in mipu_buf+4, uses full strength weight and 1.00x
         # chroma gain (no preview mix / trim) so Live View, Video, and Still Capture match 1:1.
         # When is_still (sp+528) is 1, never reads or mutates Live View's stock_snap block.
-        'plut_mipu_overlay:push {r4-r11,lr};sub sp,#536;'
+        'plut_mipu_overlay:push {r4-r11,lr};sub sp,#544;'
         'mov r4,r0;mov r5,r1;str r3,[sp,#528];'
+        f'ldrb r0,[r4,#4];{c("r1", stock_snap)}cmp r0,#1;bne ov_k0;{c("r0", STOCK_SNAP_BYTES)}add r1,r1,r0;'
+        'ov_k0:str r1,[sp,#536];'
         f'{c("r6", mipu_buf)}ldr r0,[r6,#4];and r0,r0,#{MIPU_FLAG_DIRECT_ISP};str r0,[sp,#532];'
         'rsb r2,r2,#4;cmp r0,#0;bne ov_w_ok;'
         f'movs r3,#{PREVIEW_MIX_QUARTERS};mul r2,r2,r3;adds r2,#2;lsrs r2,r2,#2;'
@@ -2260,7 +2251,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'{c("r1", SNAP_DIAG + 28)}ldr r2,[r0,r1];adds r2,#1;str r2,[r0,r1];'
         f'ov_mk2:ldr r1,[r0,#{SNAP_FLAGS}];tst r1,#1;beq ov_done;'
         f'ldr r1,[r0,#{SNAP_GEN}];str r1,[r0,#{SNAP_APPLIED}];dmb sy;'
-        'ov_done:add sp,#536;pop {r4-r11,pc};'
+        'ov_done:add sp,#544;pop {r4-r11,pc};'
     )
 
 

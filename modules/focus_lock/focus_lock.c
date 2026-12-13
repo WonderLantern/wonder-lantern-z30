@@ -788,6 +788,13 @@ static int stock_angles(int32_t *c, int32_t *s, int32_t *pitch10, uint32_t *roll
 __attribute__((used)) uint32_t fl_level(const uint8_t *desc, uint32_t choice)
 {
     if (!desc) return 0;
+    uint32_t ph = RD8(UI_PHASE);
+    if ((ph != 1u && ph != 2u) || RD8(VIEW_KIND) != 0u || RD32(BUSY0) || RD32(BUSY1)) {
+        /* Never call vgReadPixels / vgWritePixels during boot, standby/wake, or overlay transitions. */
+        struct state *t = state(0);
+        if (t && t->lv.shown) t->lv.shown = 0;
+        return 0;
+    }
     int level = is_level_image(desc);
     if (!level && !is_level_dot(desc)) {
         /* v101: another image on the screen layer while our lines are up on another DISP page

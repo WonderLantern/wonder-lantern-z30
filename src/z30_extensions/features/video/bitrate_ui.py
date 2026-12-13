@@ -82,10 +82,13 @@ def prepare(plan, f, resources, allocation_size):
         done:movs r0,#0;pop {{r4-r6,pc}};'''
     # Reproduce the native record getter, then replace only the two rate words.
     # Width, height, timing and GOP come from the native table unchanged.
+    # In card builds, menu_framework's on_load_first already runs ensure() on the IMU task;
+    # never trigger blocking SD card restore from this stock movie-config getter.
+    state_lookup = call('get') if getattr(plan, 'card', False) else call('ensure')
     codes['bitrate_copy'] = f'''push {{r3-r7,lr}};mov r4,r1;mov r1,sp;{n(0x1035566c)}
         ldrb r5,[sp];movs r2,#28;{c('r1',MODE_TABLE)}mul r0,r5,r2;add r1,r0;
         mov r0,r4;{n(0x10199bdc,thumb=False)}
-        {call('ensure')}movs r6,#2;cmp r0,#0;beq choose;
+        {state_lookup}movs r6,#2;cmp r0,#0;beq choose;
         {c('r1',state_offset)}ldr r6,[r0,r1];cmp r6,#2;it hi;movhi r6,#2;
         choose:cmp r5,#29;bhi done;movs r0,#240;mul r0,r6,r0;
         {c('r1',pairs_address)}add r1,r0;add r1,r1,r5,lsl #3;

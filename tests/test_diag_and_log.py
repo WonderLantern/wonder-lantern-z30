@@ -164,12 +164,11 @@ class DiagAndLogTests(unittest.TestCase):
         self.assertIn('] ERR ', lines_err[-1])
         self.assertIn('E=1', lines_err[-1])
 
-        # Fresh RAM boot restores Auto log = ON from WL.CFG and appends BOOT while preserving history.
+        # Fresh RAM boot restores Auto log = ON from WL.CFG without performing SD log I/O during boot.
         fx2 = self.fixture(files)
         self.assertEqual(fx2.word(self.status['diag_offset'] + diag.DIAG_AUTO), 1)
         lines_boot = files[diag.DIAG_LOG_PRIMARY].decode('ascii').splitlines()
-        self.assertEqual(len(lines_boot), 4)
-        self.assertIn('] BOOT ', lines_boot[-1])
+        self.assertEqual(len(lines_boot), 3)
 
     def test_rolling_buffer_bounds_file_size_and_keeps_complete_lines(self):
         from z30_extensions.features.menu import diag

@@ -457,7 +457,7 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         out: add sp,#208; pop {{r4-r11,pc}};
     '''
 
-    # diag_restore(): read DIAG_AUTO from WL.CFG; if ON, write a BOOT log record.
+    # diag_restore(): read DIAG_AUTO from WL.CFG; never perform SD write / pool scan during boot ensure().
     code['diag_restore'] = f'''
         push {{r4,lr}}; sub sp,#16;
         {call('get')} cmp r0,#0; beq done;
@@ -466,8 +466,6 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         cmp r0,#1; bne done;
         ldr r0,[sp]; cmp r0,#1; it hi; movhi r0,#0;
         str r0,[r4,#{DIAG_AUTO}];
-        cmp r0,#1; bne done;
-        movs r0,#{TAG_BOOT}; {call('diag_log_write')}
         done: add sp,#16; pop {{r4,pc}};
     '''
 

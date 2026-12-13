@@ -22,9 +22,13 @@
 #define SRC_H 480u
 
 /* Z30 C 1.20 verified addresses (0x103245FE disassembly & af_tracker.c). */
-#define LCD_BASE        0x20144000u
-#define HIST_TABLE_PTR  0x1073F8ACu   /* *(0x1073F830 + 0x7C) */
-#define HIST_CTX_BYTE   0xC1821E29u   /* output context: 0 / 1 / 2 */
+#define LCD_BASE         0x20144000u
+#define HIST_TABLE_PTR   0x1073F8ACu   /* *(0x1073F830 + 0x7C) */
+#define HIST_CTX_BYTE    0xC1821E29u   /* output context: 0 / 1 / 2 */
+#define UI_SERVICE_PHASE 0xC181F6FCu   /* u8: 1 or 2 while live view is settled */
+#define VIEW_KIND        0xC18292ACu   /* u8: 0 in photo/video live view */
+#define OVERLAY_BUSY0    0xC2016904u   /* u32: non-zero while overlay/dialog busy */
+#define OVERLAY_BUSY1    0xC20168F8u   /* u32: non-zero while overlay/dialog busy */
 
 #define RD32(a) (*(const volatile uint32_t *)(uintptr_t)(a))
 #define RD8(a)  (*(const volatile uint8_t *)(uintptr_t)(a))
@@ -163,9 +167,21 @@ static uint32_t parade_ink(uint32_t ch, uint32_t density) {
     return (density >= 3u) ? COL_B_HIGH : ((density >= 2u) ? COL_B_MID : COL_B_LOW);
 }
 
+/* 2-bit saturating counter (0..3) packed 4 columns per byte: cuts UI stack usage 4x. */
+static inline void sat2_inc(uint8_t *row, uint32_t col) {
+    uint32_t idx = col >> 2;
+    uint32_t shift = (col & 3u) << 1;
+    uint32_t v = (row[idx] >> shift) & 3u;
+    if (v < 3u) row[idx] = (uint8_t)(row[idx] + (1u << shift));
+}
+
+static inline uint32_t sat2_get(const uint8_t *row, uint32_t col) {
+    return (row[col >> 2] >> ((col & 3u) << 1)) & 3u;
+}
+
 static void draw_luma_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
                                uint32_t y_addr, uint32_t yp) {
-    uint8_t plot[WF_LEVELS][LUMA_COLS];
+    uint8_t plot[WF_LEVELS][LUMA_COLS / 4u];
     uint16_t sx_lut[LUMA_COLS];
     int16_t x_lut[LUMA_COLS + 1u];
     zero_bytes(&plot[0][0], sizeof(plot));
@@ -182,7 +198,7 @@ static void draw_luma_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
         const volatile uint8_t *line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
         for (uint32_t col = 0u; col < LUMA_COLS; ++col) {
             uint32_t lv = luma_level(line[sx_lut[col]]);
-            if (plot[lv][col] < 255u) plot[lv][col]++;
+            sat2_inc(plot[lv], col);
         }
     }
 
@@ -202,8 +218,8 @@ static void draw_luma_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
         uint32_t col = 0u;
         while (col < LUMA_COLS) {
             uint32_t start = col++;
-            uint32_t ink = luma_ink(plot[row][start]);
-            while (col < LUMA_COLS && luma_ink(plot[row][col]) == ink) ++col;
+            uint32_t ink = luma_ink(sat2_get(plot[row], start));
+            while (col < LUMA_COLS && luma_ink(sat2_get(plot[row], col)) == ink) ++col;
             if (ink) {
                 int32_t x0 = x_lut[start];
                 int32_t x1 = x_lut[col];
@@ -216,7 +232,7 @@ static void draw_luma_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
 
 static void draw_rgb_parade(int32_t bx, int32_t by, int32_t bw, int32_t bh,
                             uint32_t y_addr, uint32_t yp, uint32_t uv_addr, uint32_t uvp) {
-    uint8_t plot[3][WF_LEVELS][PARADE_COLS];
+    uint8_t plot[3][WF_LEVELS][PARADE_COLS / 4u];
     uint16_t sx_lut[PARADE_COLS];
     zero_bytes(&plot[0][0][0], sizeof(plot));
 
@@ -241,12 +257,9 @@ static void draw_rgb_parade(int32_t bx, int32_t by, int32_t bw, int32_t bh,
             uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
             uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
 
-            uint8_t *pr = &plot[0][r >> 3][col];
-            uint8_t *pg = &plot[1][g >> 3][col];
-            uint8_t *pb = &plot[2][b >> 3][col];
-            if (*pr < 255u) (*pr)++;
-            if (*pg < 255u) (*pg)++;
-            if (*pb < 255u) (*pb)++;
+            sat2_inc(plot[0][r >> 3], col);
+            sat2_inc(plot[1][g >> 3], col);
+            sat2_inc(plot[2][b >> 3], col);
         }
     }
 
@@ -278,8 +291,8 @@ static void draw_rgb_parade(int32_t bx, int32_t by, int32_t bw, int32_t bh,
             uint32_t col = 0u;
             while (col < PARADE_COLS) {
                 uint32_t start = col++;
-                uint32_t ink = parade_ink(ch, plot[ch][row][start]);
-                while (col < PARADE_COLS && parade_ink(ch, plot[ch][row][col]) == ink) ++col;
+                uint32_t ink = parade_ink(ch, sat2_get(plot[ch][row], start));
+                while (col < PARADE_COLS && parade_ink(ch, sat2_get(plot[ch][row], col)) == ink) ++col;
                 if (ink) {
                     int32_t x0 = px + (int32_t)(start * (uint32_t)pw) / (int32_t)PARADE_COLS;
                     int32_t x1 = px + (int32_t)(col * (uint32_t)pw) / (int32_t)PARADE_COLS;
@@ -393,9 +406,19 @@ static void draw_rgb_histogram(int32_t bx, int32_t by, int32_t bw, int32_t bh,
     }
 }
 
+static inline void nib_or(uint8_t *row, uint32_t col, uint32_t bit) {
+    uint32_t idx = col >> 1;
+    uint32_t shift = (col & 1u) << 2;
+    row[idx] = (uint8_t)(row[idx] | (bit << shift));
+}
+
+static inline uint32_t nib_get(const uint8_t *row, uint32_t col) {
+    return (row[col >> 1] >> ((col & 1u) << 2)) & 0xFu;
+}
+
 static void draw_rgb_overlay_waveform(int32_t bx, int32_t by, int32_t bw, int32_t bh,
                                       uint32_t y_addr, uint32_t yp, uint32_t uv_addr, uint32_t uvp) {
-    uint8_t mask[WF_LEVELS][LUMA_COLS];
+    uint8_t mask[WF_LEVELS][LUMA_COLS / 2u];
     uint16_t sx_lut[LUMA_COLS];
     int16_t x_lut[LUMA_COLS + 1u];
     zero_bytes(&mask[0][0], sizeof(mask));
@@ -424,9 +447,9 @@ static void draw_rgb_overlay_waveform(int32_t bx, int32_t by, int32_t bw, int32_
             uint32_t g = clamp_u8((c - 100 * cb - 208 * cr + 128) >> 8);
             uint32_t b = clamp_u8((c + 516 * cb + 128) >> 8);
 
-            mask[r >> 3][col] |= 1u;
-            mask[g >> 3][col] |= 2u;
-            mask[b >> 3][col] |= 4u;
+            nib_or(mask[r >> 3], col, 1u);
+            nib_or(mask[g >> 3], col, 2u);
+            nib_or(mask[b >> 3], col, 4u);
         }
     }
 
@@ -446,8 +469,8 @@ static void draw_rgb_overlay_waveform(int32_t bx, int32_t by, int32_t bw, int32_
         uint32_t col = 0u;
         while (col < LUMA_COLS) {
             uint32_t start = col++;
-            uint32_t m = mask[row][start];
-            while (col < LUMA_COLS && mask[row][col] == m) ++col;
+            uint32_t m = nib_get(mask[row], start);
+            while (col < LUMA_COLS && nib_get(mask[row], col) == m) ++col;
             if (m) {
                 int32_t x0 = x_lut[start];
                 int32_t x1 = x_lut[col];
@@ -463,6 +486,12 @@ uint32_t wf_paint(uint32_t object, uint32_t mode) {
     if (mode == 0u || mode > 4u) return 0u;
     if (object < 0x80000000u || object > 0xEE000000u || (object & 3u)) return 0u;
     if (RD32(object + 0x28u) == 0u) return 0u;
+
+    /* Guard LCD MMIO (0x20144000) so standby/early boot/wake transitions never read gated clocks. */
+    uint32_t phase = RD8(UI_SERVICE_PHASE);
+    if (phase != 1u && phase != 2u) return 0u;
+    if (RD8(VIEW_KIND) != 0u) return 0u;
+    if (RD32(OVERLAY_BUSY0) != 0u || RD32(OVERLAY_BUSY1) != 0u) return 0u;
 
     int16_t box[4];
     if (!read_hist_box(box)) return 0u;
