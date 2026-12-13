@@ -565,6 +565,43 @@ class BootPreviewTest(unittest.TestCase):
             self.assertEqual(hsl_writes[bank + 0][0], exp_a)
             self.assertEqual(hsl_writes[bank + 2][0], exp_b)
 
+    def test_boot_nudge_tick_waits_for_settle_and_nudges_once(self):
+        uc, calls = self.make_vm(True, 1, {'A:\\Z30\\LUT\\LUT01.YF4': header(tag=1)}, pc_val=1)
+        done_addr = 0x20013000
+        nudge_addr = 0x20013100
+        uc.mem_write(done_addr, b'\0' * 4)
+        uc.mem_write(nudge_addr, assemble(
+            pl._boot_nudge_tick_asm(MIPU, STOCK_SNAP, done_addr), nudge_addr, pl.BOOT_NUDGE_BYTES))
+
+        # Populate mipu_buf via on_load (must NOT call PROP_SET during on_load)
+        self.assertEqual(self.call(uc, BOOT), 1)
+        self.assertFalse([c for c in calls if c[0] == 'set'])
+
+        # Before BOOT_NUDGE_AFTER_MS -> does nothing, done stays 0
+        uc.mem_write(pl.MS_CLOCK, struct.pack('<I', 500))
+        self.call(uc, nudge_addr)
+        self.assertFalse([c for c in calls if c[0] == 'set'])
+        self.assertEqual(struct.unpack('<I', bytes(uc.mem_read(done_addr, 4)))[0], 0)
+
+        # Past BOOT_NUDGE_AFTER_MS while AF is working -> waits
+        uc.mem_write(pl.MS_CLOCK, struct.pack('<I', 2500))
+        uc.mem_write(pl.AF_WORKING, struct.pack('<I', 1))
+        self.call(uc, nudge_addr)
+        self.assertFalse([c for c in calls if c[0] == 'set'])
+        self.assertEqual(struct.unpack('<I', bytes(uc.mem_read(done_addr, 4)))[0], 0)
+
+        # AF idle, live view settled, SNAP_FLAGS==0 -> nudges Picture Control once and marks done=1
+        uc.mem_write(pl.AF_WORKING, struct.pack('<I', 0))
+        self.call(uc, nudge_addr)
+        sets = [c for c in calls if c[0] == 'set']
+        self.assertEqual(sets, [('set', pl.PICTURE_CONTROL_KEY, 2), ('set', pl.PICTURE_CONTROL_KEY, 1)])
+        self.assertEqual(struct.unpack('<I', bytes(uc.mem_read(done_addr, 4)))[0], 1)
+
+        # Second call -> no-op (no extra PROP_SET)
+        calls.clear()
+        self.call(uc, nudge_addr)
+        self.assertEqual(calls, [])
+
 
 if __name__ == '__main__':
     unittest.main()

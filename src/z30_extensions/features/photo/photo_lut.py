@@ -1637,6 +1637,40 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
     )
 
 
+BOOT_NUDGE_BYTES = 320
+BOOT_NUDGE_AFTER_MS = 2000  # 2 s after boot: WL.PATCH loaded and camera settled in live view
+
+
+def _boot_nudge_tick_asm(mipu_buf, stock_snap, done_addr):
+    """One-shot IMU-task tick (card builds): once the camera settles in live view
+    (>= BOOT_NUDGE_AFTER_MS, VG_UI_PHASE in {1, 2}, VG_VIEW_KIND == 0, AF idle), if a boot
+    LUT is loaded in mipu_buf and stock_snap still lacks TONE_LUT (SNAP_FLAGS bit 0 == 0),
+    nudge Picture Control (0x0526) once so live view rebuilds and applies the boot LUT.
+    """
+    return (
+        'push {r4-r6,lr};'
+        f'{c("r4", done_addr)}ldr r0,[r4];cmp r0,#0;bne bn_done;'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];{c("r1", BOOT_NUDGE_AFTER_MS)}cmp r0,r1;blo bn_done;'
+        f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq bn_ph_ok;cmp r0,#2;bne bn_done;'
+        f'bn_ph_ok:{c("r0", VG_VIEW_KIND)}ldrb r0,[r0];cmp r0,#0;bne bn_done;'
+        f'{c("r0", AF_WORKING)}ldr r0,[r0];cmp r0,#0;bne bn_done;'
+        f'{c("r5", mipu_buf)}ldr r0,[r5,#0];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne bn_mark;'
+        f'{c("r5", stock_snap)}ldr r0,[r5,#{SNAP_FLAGS}];tst r0,#1;bne bn_mark;'
+        'ldrex r0,[r4];cmp r0,#0;bne bn_clrex;'
+        'movs r1,#1;strex r2,r1,[r4];cmp r2,#0;bne bn_done;dmb sy;'
+        f'ldr r0,[r5,#{SNAP_GEN}];adds r0,#1;str r0,[r5,#{SNAP_GEN}];'
+        f'{c("r1", stock_snap + STOCK_SNAP_BYTES)}str r0,[r1,#{SNAP_GEN}];dmb sy;'
+        f'{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_GET)}mov r6,r0;'
+        f'movs r1,#1;cmp r6,#1;it eq;moveq r1,#2;{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_SET)}'
+        f'movs r0,#20;{n(RTOS_SLEEP)}'
+        f'{c("r0", PICTURE_CONTROL_KEY)}mov r1,r6;{n(PROP_SET)}'
+        'b bn_done;'
+        'bn_clrex:clrex;b bn_done;'
+        'bn_mark:movs r0,#1;str r0,[r4];dmb sy;'
+        'bn_done:pop {r4-r6,pc};'
+    )
+
+
 def _hook_asm(get, state_offset, mipu_buf=0):
     """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate."""
     direct_isp_skip = '' if not mipu_buf else (
@@ -2516,14 +2550,21 @@ def add(plan, downstream=False):
                     resume=hex(date_stamp.RESUME | 1))
     if is_card:
         # Card builds: at load, restore the extension settings and read ONLY the selected slot's
-        # 512-byte header (fast, 0 SD I/O when OFF) and nudge Picture Control with a 40ms gap.
+        # 512-byte header (fast, 0 SD I/O when OFF). Never call PROP_SET/RTOS_SLEEP during on_load;
+        # instead schedule a one-shot deferred boot nudge on plan.imu_extras once live view settles.
         open_addr = core_addr + ENTRY_OPEN
         boot = plan.alloc(bytes(BOOT_BYTES))
         dev_path = plan.alloc(DEV_PATH) if DEV_PROBE else 0
         plan.put(boot, assemble(_boot_preview_asm(ensure, plut_get, open_addr, hdr_buf, mipu_buf, stock_snap,
                                              scan_fn=core_addr + ENTRY_SCAN, dev_path=dev_path), boot, BOOT_BYTES))
         plan.on_load(boot)
-        info.update(boot_preview=hex(boot | 1), boot_buffer=hex(hdr_buf), slot_cache=hex(cache_addr),
+        nudge_done = plan.alloc(bytes(4))
+        nudge_addr = plan.alloc(bytes(BOOT_NUDGE_BYTES))
+        plan.put(nudge_addr, assemble(_boot_nudge_tick_asm(mipu_buf, stock_snap, nudge_done),
+                                      nudge_addr, BOOT_NUDGE_BYTES))
+        plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [nudge_addr]
+        info.update(boot_preview=hex(boot | 1), boot_nudge=hex(nudge_addr | 1),
+                    boot_buffer=hex(hdr_buf), slot_cache=hex(cache_addr),
                     stock_snap=hex(stock_snap), mipu_buf=hex(mipu_buf))
     else:
         # Flash builds: run plut_hud_tick from the IMU task (applies boot preview once after 3 s
