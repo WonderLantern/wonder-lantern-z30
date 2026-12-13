@@ -27,12 +27,14 @@ from ...host.photo_lut import (
     MIPU_MAGIC,
     MIPU_TOTAL_BYTES,
     RGB65_BLOCK_BYTES,
+    RGB65_FILE_BYTES,
     RGB65_FLAG_VALID,
     RGB65_MAGIC,
     YF4_FILE_BYTES,
     YF4_HEADER_BYTES,
     YF4_MAGIC,
     YF4_PAYLOAD_BYTES,
+    YF4_RGB65_FILE_BYTES,
 )
 from . import date_stamp, encode_timing, parallel, pipeline, photo_lut_hud as hud_art, photo_lut_popup as popup_art
 
@@ -1085,12 +1087,15 @@ def _pool_and_load_asm(mipu_buf):
         f'mov r8,r0;cmp r8,#0;bge open_ok;movs r0,#{R_FS_OPEN};b load_exit;'
         'open_ok:movs r0,#0;str r0,[sp,#536];'
         f'mov r0,r8;movs r1,#0;movs r2,#2;add r3,sp,#536;{n(FS_SEEK)}'
-        f'ldr r0,[sp,#536];{c("r1", YF4_FILE_BYTES)}cmp r0,r1;beq size_ok;'
+        f'ldr r0,[sp,#536];{c("r1", YF4_FILE_BYTES)}cmp r0,r1;beq size_512;'
+        f'{c("r1", YF4_RGB65_FILE_BYTES)}cmp r0,r1;beq size_1024;'
         f'mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_SIZE};b load_exit;'
+        f'size_512:movw r0,#{YF4_HEADER_BYTES};str r0,[sp,#508];b size_ok;'
+        f'size_1024:movw r0,#{RGB65_FILE_BYTES};str r0,[sp,#508];'
         'size_ok:movs r0,#0;str r0,[sp,#536];'
         f'mov r0,r8;movs r1,#0;movs r2,#0;add r3,sp,#536;{n(FS_SEEK)}'
         # Read 512-byte header into 64B-aligned pool buffer r6 with cache maintenance (FS_READ uses DMA!),
-        # then extract optional 'MP01' MIPU preview block at +0x60 before streaming the 64 MiB payload.
+        # then extract optional 'MP01' + 'HS01' preview blocks at +0x60 before streaming the 64 MiB payload.
         f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};add r3,sp,#536;{n(FS_READ)}'
         f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];cmp r0,#{YF4_HEADER_BYTES};bne read_fail;'
@@ -1101,6 +1106,16 @@ def _pool_and_load_asm(mipu_buf):
         'mipu_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne mipu_cp;'
         f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r2,#0];dmb sy;'
         'no_mipu_hdr:'
+        # For 1024-byte RGB65 headers, read the second 512-byte block (RG01 + pad) so file offset lands at +0x400.
+        f'ldr r0,[sp,#508];movw r1,#{RGB65_FILE_BYTES};cmp r0,r1;bne no_rg01_hdr;'
+        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'movs r0,#0;str r0,[sp,#536];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};add r3,sp,#536;{n(FS_READ)}'
+        f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];cmp r0,#{YF4_HEADER_BYTES};bne read_fail;'
+        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'ldr r0,[r6,#0];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne no_rg01_hdr;'
+        f'{c("r2", mipu_buf)}mov r0,r6;add r1,r2,#{MIPU_TOTAL_BYTES};movs r3,#{RGB65_BLOCK_BYTES // 4};'
+        'rg01_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne rg01_cp;dmb sy;'
+        'no_rg01_hdr:'
         # Stream 64 MiB payload in 256 KiB chunks directly into image-pool buffer r6.
         'movs r0,#0;bl plut_draw_popup;'
         f'ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;bne small_load;'
@@ -1119,7 +1134,7 @@ def _pool_and_load_asm(mipu_buf):
         f'lsls r0,r0,#1;{c("r1", YF4_PAYLOAD_BYTES)}lsrs r1,r1,r0;add r0,r6,r1;str r0,[sp,#516];'
         'movs r7,#0;'
         'sl_plane:ldr r0,[sp,#520];mov.w r1,#256;lsrs r1,r1,r0;cmp r7,r1;bhs chunks_done;'
-        f'lsl r1,r7,r0;lsls r1,r1,#18;add r1,r1,#{YF4_HEADER_BYTES};'
+        'lsl r1,r7,r0;lsls r1,r1,#18;ldr r2,[sp,#508];add r1,r1,r2;'
         # FS_SEEK's r0 is not a status (the firmware's own reader at 0x10595570 never checks it;
         # on the camera it is nonzero after a good seek): the full-size read below checks the load.
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;movs r2,#0;add r3,sp,#536;{n(FS_SEEK)}'
@@ -2027,7 +2042,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'mov r4,r0;mov r5,r1;str r3,[sp,#528];'
         f'ldrb r0,[r4,#4];{c("r1", stock_snap)}cmp r0,#1;bne ov_k0;{c("r0", STOCK_SNAP_BYTES)}add r1,r1,r0;'
         'ov_k0:str r1,[sp,#536];'
-        f'{c("r6", mipu_buf)}ldr r0,[r6,#4];and r0,r0,#{MIPU_FLAG_DIRECT_ISP};str r0,[sp,#532];'
+        f'{c("r6", mipu_buf)}ldr r0,[r6,#4];and r0,r0,#{MIPU_FLAG_DIRECT_ISP | MIPU_FLAG_RGB65};str r0,[sp,#532];'
         'rsb r2,r2,#4;cmp r0,#0;bne ov_w_ok;'
         f'movs r3,#{PREVIEW_MIX_QUARTERS};mul r2,r2,r3;adds r2,#2;lsrs r2,r2,#2;'
         'cmp r2,#1;it lo;movlo r2,#1;'

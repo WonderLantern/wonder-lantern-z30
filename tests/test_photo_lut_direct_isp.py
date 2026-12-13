@@ -425,6 +425,35 @@ class DirectIspMipuTest(unittest.TestCase):
         got_mipu = bytes(uc.mem_read(MIPU_BUF, hl.MIPU_EXT_TOTAL_BYTES))
         self.assertEqual(got_mipu, payload)
 
+    def test_classic_64m_yf4_uses_rgb65_preview_header(self):
+        import tempfile
+        from pathlib import Path
+        from z30_extensions import card
+        cube = '\n'.join([
+            'TITLE "WarmTest"',
+            'LUT_3D_SIZE 2',
+            '0.0 0.0 0.0', '1.0 0.0 0.0', '0.0 1.0 0.0', '1.0 1.0 0.0',
+            '0.0 0.0 1.0', '1.0 0.0 1.0', '0.0 1.0 1.0', '1.0 1.0 1.0',
+        ]) + '\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / card.LUT_DIR / 'LUT01.YF4'
+            res = hl.build_yf4_from_cube_text(cube, out, title='WarmTest')
+            self.assertEqual(res['bytes'], hl.YF4_RGB65_FILE_BYTES)
+            self.assertEqual(out.stat().st_size, hl.YF4_RGB65_FILE_BYTES)
+            self.assertTrue(res['mipu']['flags'] & hl.MIPU_FLAG_RGB65)
+            self.assertFalse(res['mipu']['flags'] & hl.MIPU_FLAG_DIRECT_ISP)
+            hdr = out.read_bytes()[:hl.RGB65_FILE_BYTES]
+            magic, ver, hdr_bytes, pay_bytes = struct.unpack_from('<4I', hdr, 0)
+            self.assertEqual((magic, ver, hdr_bytes, pay_bytes),
+                             (hl.YF4_MAGIC, 1, hl.RGB65_FILE_BYTES, hl.YF4_PAYLOAD_BYTES))
+            self.assertEqual(struct.unpack_from('<I', hdr, hl.MIPU_BLOCK_OFFSET)[0], hl.MIPU_MAGIC)
+            self.assertEqual(struct.unpack_from('<I', hdr, hl.HSL_BLOCK_OFFSET)[0], hl.HSL_MAGIC)
+            self.assertEqual(struct.unpack_from('<I', hdr, hl.YF4_HEADER_BYTES)[0], hl.RGB65_MAGIC)
+            slots = card.inspect_lut_slots(root)
+            self.assertTrue(slots[0]['exists'] and slots[0]['valid'])
+            self.assertFalse(slots[0]['isp_only'])
+
 
 if __name__ == '__main__':
     unittest.main()
