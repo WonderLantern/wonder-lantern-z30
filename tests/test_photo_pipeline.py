@@ -216,6 +216,124 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(out['log'], '')
         self.assertEqual(out['word'](pipe.A_NST), 0)
 
+    def test_unaligned_width_equals_pitch(self):
+        """Regression (#82): when width == pitch == 38 (not a multiple of 4), pipe_rows must copy
+        the exact width with byte tails and never underflow prw_4 or write out of bounds."""
+        for fmt, rows in ((1, 10), (2, 10)):
+            for pool in (True, False):
+                with self.subTest(fmt=fmt, pool=pool):
+                    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                    for base in (CODE, 0x100C0000, 0x10190000, 0x10200000, 0x10210000, STATE, 0x20010000,
+                                 Y_PLANE, STACK - 0x10000, DONE, par.MS_CLOCK & ~0xFFF):
+                        u.mem_map(base, 0x10000)
+                    u.mem_map(BUF, 0x40000)
+                    par_src = par.par_asm(GET, STATE_OFFSET) + _test_code(99)
+                    u.mem_write(PAR, assemble(par_src, PAR, 0x4000))
+                    label = lambda name: PAR + len(assemble(par_src[:par_src.index(f'{name}:')] + 'nop;', PAR, 0x4000)) - 2
+                    u.mem_write(CODE, assemble(pipe.pipe_asm(GET, STATE_OFFSET, TABLE, PAR, chain_stack=False), CODE, pipe.CODE_BYTES))
+                    u.mem_write(GET, assemble(f'{c("r0", STATE)}bx lr;', GET, 64))
+                    stubs = {
+                        par.EVENT_CREATE: 'movs r1,#5;str r1,[r0];bx lr;',
+                        par.TASK_BUILD: 'movs r3,#7;str r3,[r0];movs r0,#0;bx lr;',
+                        par.TASK_START: 'movs r0,#0;bx lr;', par.EVENT_POST: 'movs r0,#0;bx lr;',
+                        par.ZERO_FILL: 'cbz r1,zf_end;movs r2,#0;zf_lp:strb r2,[r0],#1;subs r1,#1;bne zf_lp;zf_end:bx lr;',
+                        par.RTOS_SLEEP: 'bx lr;',
+                        pipe.POOL_INACTIVE: 'movs r0,#0;bx lr;',
+                        pipe.POOL_AVAIL: f'movs r0,#{1 if pool else 0};bx lr;',
+                        pipe.POOL_ALLOC: f'{c("r0", WRAP)}bx lr;',
+                        pipe.POOL_FREE: f'{c("r12", label("pool_free") | 1)}bx r12;',
+                        pipe.CACHE_CLEAN_INVALIDATE: f'{c("r12", label("cache_ci") | 1)}bx r12;',
+                        pipe.CACHE_CLEAN: f'{c("r12", label("cache_c") | 1)}bx r12;',
+                    }
+                    for addr, stub in stubs.items():
+                        u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
+                    u.mem_write(WRAP, struct.pack('<4I', 0, WRAP + 8, BUF + 4, 0x10000 - 4))
+                    hooks = [label('hook_a'), label('hook_b')]
+                    table = [len(hooks)] + [h | 1 for h in hooks] + [0] * (pipe.MAX_HOOKS - len(hooks)) + [label('runner') | 1]
+                    u.mem_write(TABLE, struct.pack(f'<{len(table)}I', *table))
+                    desc = bytearray(32)
+                    desc[0] = fmt
+                    struct.pack_into('<HH', desc, 2, W, W)      # pitch == width == 38
+                    struct.pack_into('<HH', desc, 10, W, rows)
+                    struct.pack_into('<II', desc, 20, Y_PLANE, C_PLANE)
+                    u.mem_write(DESC, bytes(desc))
+                    y = bytes((i * 37 + 11) & 255 for i in range(W * rows))
+                    cpl = bytes((i * 53 + 5) & 255 for i in range(W * rows))
+                    guard = b'\xA5' * 16
+                    u.mem_write(Y_PLANE, y + guard)
+                    u.mem_write(C_PLANE, cpl + guard)
+                    for reg, val in ((UC_ARM_REG_R0, 0), (UC_ARM_REG_R1, 0), (UC_ARM_REG_R2, 0),
+                                     (UC_ARM_REG_SP, STACK), (UC_ARM_REG_LR, DONE | 1)):
+                        u.reg_write(reg, val)
+                    u.emu_start((CODE + pipe.ENTRY_CHAIN) | 1, DONE)
+                    # Verify exact pixels and untouched guard bytes right after row N-1.
+                    ey, ec = bytearray(y), bytearray(cpl)
+                    for r in range(rows):
+                        for x in range(W):
+                            ey[r * W + x] = ((3 * ey[r * W + x] + r) & 255) ^ ((x + 5 * r) & 255)
+                    for r in range(rows // 2 if fmt == 2 else rows):
+                        for x in range(W):
+                            ec[r * W + x] = (ec[r * W + x] + x + 7) & 255
+                    self.assertEqual(bytes(u.mem_read(Y_PLANE, len(y))), bytes(ey))
+                    self.assertEqual(bytes(u.mem_read(C_PLANE, len(cpl))), bytes(ec))
+                    self.assertEqual(bytes(u.mem_read(Y_PLANE + len(y), 16)), guard)
+                    self.assertEqual(bytes(u.mem_read(C_PLANE + len(cpl), 16)), guard)
+
+    def test_timeout_reclamation_waits_for_worker_busy_clear(self):
+        """Regression (#82): when the worker stays busy past PAR_TIMEOUT_MS (2000 ms), par_for
+        records bit 31 and keeps waiting until P_BUSY clears so POOL_FREE is never called while
+        the worker still holds the per-core buffer."""
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        for base in (CODE, 0x100C0000, 0x10190000, 0x10200000, 0x10210000, STATE, 0x20010000,
+                     Y_PLANE, STACK - 0x10000, DONE, par.MS_CLOCK & ~0xFFF):
+            u.mem_map(base, 0x10000)
+        u.mem_map(BUF, 0x40000)
+        job = (STATE + STATE_OFFSET + par.PAR_OFFSET + 63) & ~63
+        # On EVENT_POST, mark worker busy (simulating core 1 taking a slow strip).
+        # On RTOS_SLEEP, advance MS_CLOCK by 500 ms; once elapsed >= 2500 ms, clear P_BUSY = 0.
+        # On POOL_FREE, record P_BUSY at the moment of free into COUNTS + 20.
+        par_src = par.par_asm(GET, STATE_OFFSET) + _test_code(99)
+        u.mem_write(PAR, assemble(par_src, PAR, 0x4000))
+        label = lambda name: PAR + len(assemble(par_src[:par_src.index(f'{name}:')] + 'nop;', PAR, 0x4000)) - 2
+        u.mem_write(CODE, assemble(pipe.pipe_asm(GET, STATE_OFFSET, TABLE, PAR, chain_stack=False), CODE, pipe.CODE_BYTES))
+        u.mem_write(GET, assemble(f'{c("r0", STATE)}bx lr;', GET, 64))
+        stubs = {
+            par.EVENT_CREATE: 'movs r1,#5;str r1,[r0];bx lr;',
+            par.TASK_BUILD: 'movs r3,#7;str r3,[r0];movs r0,#0;bx lr;',
+            par.TASK_START: 'movs r0,#0;bx lr;',
+            par.EVENT_POST: f'{c("r2", job + par.P_BUSY)}movs r3,#1;str r3,[r2];movs r0,#0;bx lr;',
+            par.ZERO_FILL: 'cbz r1,zf_end;movs r2,#0;zf_lp:strb r2,[r0],#1;subs r1,#1;bne zf_lp;zf_end:bx lr;',
+            par.RTOS_SLEEP: (f'{c("r1", par.MS_CLOCK)}ldr r2,[r1];add r2,r2,#500;str r2,[r1];'
+                             f'movw r3,#2500;cmp r2,r3;blo rs_keep;'
+                             f'{c("r1", job + par.P_BUSY)}movs r2,#0;str r2,[r1];rs_keep:bx lr;'),
+            pipe.POOL_INACTIVE: 'movs r0,#0;bx lr;',
+            pipe.POOL_AVAIL: 'movs r0,#1;bx lr;',
+            pipe.POOL_ALLOC: f'{c("r0", WRAP)}bx lr;',
+            pipe.POOL_FREE: (f'{c("r1", job + par.P_BUSY)}ldr r2,[r1];'
+                             f'{c("r3", COUNTS + 20)}str r2,[r3];'
+                             f'{c("r12", label("pool_free") | 1)}bx r12;'),
+        }
+        for addr, stub in stubs.items():
+            u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
+        u.mem_write(WRAP, struct.pack('<4I', 0, WRAP + 8, BUF + 4, 0x10000 - 4))
+        desc = bytearray(32)
+        desc[0] = 1
+        struct.pack_into('<HH', desc, 2, YS, CS)
+        struct.pack_into('<HH', desc, 10, W, 16)
+        struct.pack_into('<II', desc, 20, Y_PLANE, C_PLANE)
+        u.mem_write(DESC, bytes(desc))
+        u.mem_write(COUNTS + 20, struct.pack('<I', 0xDEAD))
+        for reg, val in ((UC_ARM_REG_R0, label('stage_a') | 1), (UC_ARM_REG_R1, 0),
+                         (UC_ARM_REG_R2, DESC), (UC_ARM_REG_R3, 1),
+                         (UC_ARM_REG_SP, STACK), (UC_ARM_REG_LR, DONE | 1)):
+            u.reg_write(reg, val)
+        u.emu_start((CODE + pipe.ENTRY_STAGE) | 1, DONE)
+        res = u.reg_read(UC_ARM_REG_R0)
+        self.assertTrue(res & 0x80000000, f'expected timeout bit 31 set, got {res:#x}')
+        self.assertEqual(struct.unpack('<I', u.mem_read(COUNTS + 8, 4))[0], 1)     # POOL_FREE called once
+        self.assertEqual(struct.unpack('<I', u.mem_read(COUNTS + 20, 4))[0], 0)    # P_BUSY was 0 at POOL_FREE!
+        self.assertEqual(struct.unpack('<I', u.mem_read(job + par.P_BUSY, 4))[0], 0)
+
 
 if __name__ == '__main__':
     unittest.main()

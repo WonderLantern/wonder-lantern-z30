@@ -107,15 +107,22 @@ def _xfer(dst, dpitch, src, spitch, nbytes, rows, pre, post):
 
 
 def _strip_asm():
-    """pipe_strip(state, begin, end, who): one strip through every stage.
+    """pipe_strip(state, begin, end, who): slice [begin, end) into at most PIPE_ROWS-row sub-strips
+    (guards the single-core pf_one fallback where end - begin can be the full image height) and run
+    each sub-strip through every queued stage.
 
-    Frame: [0..31] strip, [32..63] pipe_rows arguments, [64] plane luma row, [68] plane
-    chroma row, [72] chroma rows, [76] maintenance before, [80] maintenance after, [84] S_CACHED.
-    r7 state, r8 image descriptor, r9 rows, r10 who, r11 format.
+    pipe_strip_one frame: [0..31] strip, [32..63] pipe_rows arguments, [64] plane luma row,
+    [68] plane chroma row, [72] chroma rows, [76] maintenance before, [80] maintenance after,
+    [84] S_CACHED. r7 state, r8 image descriptor, r9 rows, r10 who, r11 format.
     """
-    y, cpl, ys, cs = f'[sp,#{S_Y}]', f'[sp,#{S_C}]', f'[sp,#{S_YS}]', f'[sp,#{S_CS}]'
+    y, cpl, ys, cs, w = f'[sp,#{S_Y}]', f'[sp,#{S_C}]', f'[sp,#{S_YS}]', f'[sp,#{S_CS}]', f'[sp,#{S_W}]'
     return (
-        'pipe_strip:push {r4-r11,lr};sub sp,#92;mov r7,r0;mov r10,r3;sub r9,r2,r1;'
+        'pipe_strip:push {r4-r7,lr};mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;'
+        f'ps_sub:cmp r5,r6;bhs ps_sub_done;adds r2,r5,#{PIPE_ROWS};cmp r2,r6;it hi;movhi r2,r6;'
+        'mov r0,r4;mov r1,r5;mov r3,r7;bl pipe_strip_one;'
+        f'adds r5,#{PIPE_ROWS};b ps_sub;ps_sub_done:pop {{r4-r7,pc}};'
+
+        'pipe_strip_one:push {r4-r11,lr};sub sp,#92;mov r7,r0;mov r10,r3;sub r9,r2,r1;'
         f'ldr r8,[r7,#{A_DESC}];str r1,[sp,#{S_Y0}];str r9,[sp,#{S_ROWS}];ldrh r0,[r8,#10];str r0,[sp,#{S_W}];'
         f'ldrb r11,[r8];str r11,[sp,#{S_FMT}];'
         'ldrh r2,[r8,#2];ldr r0,[r8,#20];mla r0,r1,r2,r0;str r0,[sp,#64];'
@@ -124,21 +131,21 @@ def _strip_asm():
         f'bl pipe_mark;movs r4,#0;movs r5,#0;ldr r0,[r7,#{A_FLAGS}];tst r0,#2;beq st_nm;'
         f'{c("r4", CACHE_CLEAN_INVALIDATE | 1)}{c("r5", CACHE_CLEAN | 1)}st_nm:str r4,[sp,#76];str r5,[sp,#80];'
         f'ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq st_direct;'
-        # Buffered: this core's buffer, luma rows then chroma rows.
+        # Buffered: this core's buffer, luma rows then chroma rows (copy effective width only).
         f'cmp r10,#0;ite eq;ldreq r4,[r7,#{A_BUF0}];ldrne r4,[r7,#{A_BUF1}];str r4,[sp,#{S_Y}];'
         f'ldr r0,[r7,#{A_YLEN}];str r0,[sp,#{S_YS}];ldr r0,[r7,#{A_COFF}];add r0,r0,r4;str r0,[sp,#{S_C}];'
         f'ldr r0,[r7,#{A_CLEN}];str r0,[sp,#{S_CS}];'
-        + _xfer(y, ys, '[sp,#64]', 'h[2]', ys, 'r9', '[sp,#76]', '#0') +
+        + _xfer(y, ys, '[sp,#64]', 'h[2]', w, 'r9', '[sp,#76]', '#0') +
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_run;'
-        + _xfer(cpl, cs, '[sp,#68]', 'h[4]', cs, '[sp,#72]', '[sp,#76]', '#0') +
+        + _xfer(cpl, cs, '[sp,#68]', 'h[4]', w, '[sp,#72]', '[sp,#76]', '#0') +
         'b st_run;'
-        # Direct (no buffers): the strip is the plane; maintenance by copying rows onto themselves.
+        # Direct (no buffers): the strip is the plane; pipe_rows skips copy when dst == src.
         'st_direct:ldr r0,[sp,#64];str r0,[sp,#0];ldrh r0,[r8,#2];str r0,[sp,#8];'
         'ldr r0,[sp,#68];str r0,[sp,#4];ldrh r0,[r8,#4];str r0,[sp,#12];'
         'ldr r0,[sp,#76];cmp r0,#0;beq st_run;'
-        + _xfer(y, ys, y, ys, f'[r7,#{A_YLEN}]', 'r9', '[sp,#76]', '#0') +
+        + _xfer(y, ys, y, ys, w, 'r9', '[sp,#76]', '#0') +
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_run;'
-        + _xfer(cpl, cs, cpl, cs, f'[r7,#{A_CLEN}]', '[sp,#72]', '[sp,#76]', '#0') +
+        + _xfer(cpl, cs, cpl, cs, w, '[sp,#72]', '[sp,#76]', '#0') +
         # Every queued stage, in queue order.
         f'st_run:ldr r0,[r7,#{A_BUFFERED}];ldr r1,[r7,#{A_FLAGS}];and r1,r1,#2;orrs r0,r0,r1;str r0,[sp,#{S_CACHED}];'
         'movs r0,#0;bl pipe_tick;movs r6,#0;'
@@ -146,14 +153,14 @@ def _strip_asm():
         'ldr r3,[r1];ldr r0,[r1,#4];mov r1,sp;mov r2,r10;blx r3;lsls r0,r6,#2;adds r0,#4;bl pipe_tick;adds r6,#1;b st_lp;'
         # Write back (buffered), or clean in place (direct, cacheable).
         f'st_back:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq st_dback;'
-        + _xfer('[sp,#64]', 'h[2]', y, ys, ys, 'r9', '#0', '[sp,#80]') +
+        + _xfer('[sp,#64]', 'h[2]', y, ys, w, 'r9', '#0', '[sp,#80]') +
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_out;'
-        + _xfer('[sp,#68]', 'h[4]', cpl, cs, cs, '[sp,#72]', '#0', '[sp,#80]') +
+        + _xfer('[sp,#68]', 'h[4]', cpl, cs, w, '[sp,#72]', '#0', '[sp,#80]') +
         'b st_out;'
         'st_dback:ldr r0,[sp,#80];cmp r0,#0;beq st_out;'
-        + _xfer(y, ys, y, ys, f'[r7,#{A_YLEN}]', 'r9', '#0', '[sp,#80]') +
+        + _xfer(y, ys, y, ys, w, 'r9', '#0', '[sp,#80]') +
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_out;'
-        + _xfer(cpl, cs, cpl, cs, f'[r7,#{A_CLEN}]', '[sp,#72]', '#0', '[sp,#80]') +
+        + _xfer(cpl, cs, cpl, cs, w, '[sp,#72]', '#0', '[sp,#80]') +
         'st_out:movs r0,#20;bl pipe_tick;add sp,#92;pop {r4-r11,pc};'
     )
 
@@ -231,11 +238,9 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         'pipe_runner:push {r4-r8,lr};bl pipe_state;movs r7,r0;beq pr_out;mov r0,sp;ldr r1,[r7,#108];cmp r0,r1;it lo;strlo r0,[r7,#108];'
         f'movs r0,#0;str r0,[r7,#{A_BUFFERED}];str r0,[r7,#{A_RESULT}];ldr r8,[r7,#{A_DESC}];'
         f'add r1,r7,#{A_TIMES};movs r2,#16;pr_zt:str r0,[r1],#4;subs r2,#1;bne pr_zt;'
-        # Bytes per row: the width rounded up to words, never past the pitch.
-        'ldrh r0,[r8,#10];adds r0,#3;bic r0,r0,#3;ldrh r1,[r8,#2];cmp r0,r1;it hi;movhi r0,r1;'
-        f'str r0,[r7,#{A_YLEN}];'
-        'ldrh r0,[r8,#10];adds r0,#3;bic r0,r0,#3;ldrh r1,[r8,#4];cmp r0,r1;it hi;movhi r0,r1;'
-        f'str r0,[r7,#{A_CLEN}];'
+        # Buffer row pitch: width rounded up to words (pipe_rows copies only the effective width).
+        'ldrh r0,[r8,#10];adds r0,#3;bic r0,r0,#3;'
+        f'str r0,[r7,#{A_YLEN}];str r0,[r7,#{A_CLEN}];'
         + (
             # Buffer per core: PIPE_ROWS luma rows, then (when needed) PIPE_ROWS chroma rows, 32-aligned.
             f'ldr r0,[r7,#{A_YLEN}];movs r1,#{PIPE_ROWS};mul r0,r0,r1;adds r0,#31;bic r0,r0,#31;'
@@ -263,15 +268,20 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
 
         # pipe_rows(r0=args {+0 dst, +4 dst pitch, +8 src, +12 src pitch, +16 bytes, +20 rows,
         # +24 maintenance before (on src), +28 maintenance after (on dst); 0 = none}): copy rows,
-        # eight words per load (one 32-byte burst from an uncached plane).
+        # unrolled 8x32-byte LDM/STM bursts, with 4-byte / 1-byte tail and dst==src skip.
         # Frame: [0] dst row, [4] dst pitch, [8] src row, [12] src pitch, [16] rows left.
         'pipe_rows:push {r4-r11,lr};sub sp,#28;mov r11,r0;ldmia r11,{r0-r3};stmia sp,{r0-r3};'
         'ldr r0,[r11,#20];str r0,[sp,#16];'
         'prw_lp:ldr r0,[sp,#16];cmp r0,#0;beq prw_out;'
         'ldr r3,[r11,#24];cbz r3,prw_copy;ldr r0,[sp,#8];ldr r1,[r11,#16];blx r3;'
-        'prw_copy:ldr r0,[sp];ldr r1,[sp,#8];ldr r2,[r11,#16];'
+        'prw_copy:ldr r0,[sp];ldr r1,[sp,#8];cmp r0,r1;beq prw_after;'
+        'ldr r2,[r11,#16];orr r3,r0,r1;tst r3,#3;bne prw_1;'
+        'prw_256:cmp r2,#256;blo prw_32;'
+        + 'ldmia r1!,{r3-r10};stmia r0!,{r3-r10};' * 8 +
+        'subs r2,#256;b prw_256;'
         'prw_32:cmp r2,#32;blo prw_4;ldmia r1!,{r3-r10};stmia r0!,{r3-r10};subs r2,#32;b prw_32;'
-        'prw_4:cbz r2,prw_after;ldr r3,[r1],#4;str r3,[r0],#4;subs r2,#4;b prw_4;'
+        'prw_4:cmp r2,#4;blo prw_1;ldr r3,[r1],#4;str r3,[r0],#4;subs r2,#4;b prw_4;'
+        'prw_1:cbz r2,prw_after;ldrb r3,[r1],#1;strb r3,[r0],#1;subs r2,#1;b prw_1;'
         'prw_after:ldr r3,[r11,#28];cbz r3,prw_next;ldr r0,[sp];ldr r1,[r11,#16];blx r3;'
         'prw_next:ldr r0,[sp];ldr r1,[sp,#4];add r0,r0,r1;str r0,[sp];'
         'ldr r0,[sp,#8];ldr r1,[sp,#12];add r0,r0,r1;str r0,[sp,#8];'

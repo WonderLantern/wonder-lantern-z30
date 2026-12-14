@@ -39,7 +39,10 @@ P_TASK, P_CONFIG = 64, 192
 JOB_BYTES = 256
 
 WORKER_CORE = 2          # task config core field: bit mask of processors, 2 = the second core
-WORKER_PRIORITY = 120
+# Stock Z30 static priorities (0x1206AC78..0x1206CBDC): live-view/AF/ISP 10-24, WTDG_C1/C2 & STGEN_A 22,
+# AWB 26, FILESRV/CARDPS/OPENVG 28, SCN_ANLZ/SCN_DTCT/USB 30, Wi-Fi/BLE/PTP/logs 32-40.
+# 29 stays below watchdog, live-view, AF, SD card I/O and OpenVG while preempting background work on core 1.
+WORKER_PRIORITY = 29
 WORKER_STACK = 2048
 WORKER_NAME = b'WL-PARW\0'
 PAR_TIMEOUT_MS = 2000
@@ -69,11 +72,13 @@ def par_asm(get, state_offset, popup_cell=0):
         f'add r0,r7,#{P_TASK};movs r1,#1;{n(EVENT_POST)}'
         f'pf_lp:bl par_take;cmp r0,#0;blt pf_fin;mov r2,r1;mov r1,r0;mov r0,r5;movs r3,#0;blx r4;{keep}b pf_lp;'
         # Wait for the worker's chunk in progress, sleeping so that core's lower tasks run.
-        f'pf_fin:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp];movs r8,#0;'
+        # Park P_NEXT first so a late wakeup takes nothing; if the wait outlives PAR_TIMEOUT_MS,
+        # record bit 31 and keep waiting until P_BUSY clears so callers never free buffers in use.
+        f'pf_fin:mvn r0,#0;str r0,[r7,#{P_NEXT}];dmb sy;{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp];movs r8,#0;'
         f'pf_wait:{keep}dmb sy;ldr r0,[r7,#{P_BUSY}];cmp r0,#0;beq pf_done;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[sp];subs r0,r0,r1;{c("r1", PAR_TIMEOUT_MS)}cmp r0,r1;'
-        f'bhs pf_late;movs r0,#1;{n(RTOS_SLEEP)}b pf_wait;'
-        'pf_late:mov r8,#0x80000000;'
+        f'blo pf_sleep;mov r8,#0x80000000;'
+        f'pf_sleep:movs r0,#1;{n(RTOS_SLEEP)}b pf_wait;'
         f'pf_done:dmb sy;ldr r0,[r7,#{P_DONE}];orr r0,r0,r8;'
         'mrc p15,#0,r1,c0,c0,#5;and r1,r1,#3;cmp r1,#1;it eq;orreq r0,r0,#0x40000000;b pf_out;'
         'pf_one:mov r0,r5;movs r1,#0;mov r2,r6;movs r3,#0;blx r4;movs r0,#0;'

@@ -304,6 +304,27 @@ class DirectIspMipuTest(unittest.TestCase):
         self.assertEqual(writes['rgb65'][(0, 0)][32], 2048)
         self.assertEqual(writes['rgb65'][(0, 0)][64], 4095)
 
+    def test_rgb65_invalid_rg01_falls_back_to_mp01_tone(self):
+        """Regression (#82): when MP01 sets MIPU_FLAG_RGB65 but RG01 is missing/bad-magic/invalid,
+        ov_tone must NOT skip the 17-pt MP01 tone curve (otherwise neither curve is written)."""
+        for case, corrupt in (
+            ('zero_rg01', lambda b: b[:pl.MIPU_TOTAL_BYTES] + b'\0' * hl.RGB65_BLOCK_BYTES),
+            ('bad_magic', lambda b: b[:pl.MIPU_TOTAL_BYTES] + b'XXXX' + b[pl.MIPU_TOTAL_BYTES + 4:]),
+            ('not_valid', lambda b: b[:pl.MIPU_TOTAL_BYTES + 4] + b'\0\0\0\0' + b[pl.MIPU_TOTAL_BYTES + 8:]),
+        ):
+            with self.subTest(case=case):
+                uc, writes = self._setup_mipu_vm()
+                payload = corrupt(_make_mipu_payload(direct_isp=True, rgb65=True))
+                uc.mem_write(MIPU_BUF, payload)
+                uc.mem_write(STATE, struct.pack('<I', 1))
+                uc.mem_write(STATE + pl.ST_STRENGTH, struct.pack('<I', 0))
+                uc.mem_write(STOCK_SNAP, bytes(2 * pl.STOCK_SNAP_BYTES))
+                uc.mem_write(STOCK_SNAP + pl.SNAP_GEN, struct.pack('<I', 1))
+                # Still capture path (is_still=1): must write all 6 MP01 tone slots, 0 RGB65 slots.
+                self._run_mipu(uc, pl.MIPU_STILL_RETURN_SITES[1], inst=0, dual_flag=1)
+                self.assertEqual(len(writes['tone']), 6)
+                self.assertEqual(len(writes['rgb65']), 0)
+
     def test_rgb65_still_capture_split129_monotonic_and_strength_blend(self):
         uc, writes = self._setup_mipu_vm()
         uc.mem_write(MIPU_BUF, _make_mipu_payload(direct_isp=True, rgb65=True))

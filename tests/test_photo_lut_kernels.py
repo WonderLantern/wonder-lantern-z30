@@ -234,6 +234,111 @@ class LutKernelTest(unittest.TestCase):
                 self.assertEqual(struct.unpack('<I', self.u.mem_read(STATE + pipe.PIPE_OFFSET + pipe.A_BUFFERED, 4))[0], 1)
                 self.assertGreater(self.peer_strips, 0)
 
+    def test_pipeline_single_core_fallback(self):
+        """Regression (#82): when worker task creation fails (split=False) under the buffered
+        pipeline, pf_one hands all 260 rows to pipe_strip, which must slice them to <= PIPE_ROWS
+        instead of overflowing the 8-row buffer."""
+        rng = random.Random(30)
+        rows = 260
+        for fmt in (16, 12):
+            with self.subTest(fmt=fmt):
+                y = rng.randbytes(rows * PITCH)
+                uv = rng.randbytes(rows * PITCH)
+                got_y, got_uv, entries = self.run_kernel(fmt, 0, 2, rows, y, uv,
+                                                         split=False, wake_at=99, pipe_on=True)
+                self.assertEqual((got_y, got_uv), self.model(fmt, 0, 2, rows, y, uv, entries))
+                self.assertEqual(self.peer_strips, 0)
+                self.assertEqual(self.job_word(par.P_READY), 2)
+
+    def test_in_place_fast_edge_widths(self):
+        """Cached in-place 64 MiB kernels match the Python model across narrow, unaligned, and
+        exact-multiple widths (2, 4, 6, 8, 10, 16, 38) for all 4 strengths."""
+        rng = random.Random(34)
+        for fmt, rows in ((16, 3), (12, 4)):
+            kernel = pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm
+            src = f'b.w plut_apply_nv{fmt}i;' + pl._blend_asm() + kernel(0) + 'plut_draw_popup:bx lr;'
+            code = assemble(src, CODE, 0x4000)
+            for width in (2, 4, 6, 8, 10, 16, 38):
+                pitch = (width + 3) & ~3
+                for strength in range(4):
+                    with self.subTest(fmt=fmt, width=width, strength=strength):
+                        y = rng.randbytes(rows * pitch)
+                        uv = rng.randbytes(rows * pitch)
+                        entries = {}
+                        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                        for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
+                                         (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, 0x4000000)):
+                            u.mem_map(base, sz)
+                        u.mem_write(CODE, code)
+                        u.mem_write(YB, y)
+                        u.mem_write(CB, uv)
+                        for r in range(rows):
+                            for x in range(0, width, 2):
+                                cpos = (r if fmt == 16 else r // 2) * pitch + x
+                                for dy in (r * pitch + x, r * pitch + x + 1):
+                                    idx = _index(y[dy], uv[cpos], uv[cpos + 1], 0)
+                                    if idx not in entries:
+                                        entries[idx] = _entry(idx)
+                                        u.mem_write(TABLE + 4 * idx, struct.pack('<I', entries[idx]))
+                        desc = struct.pack('<7I', YB, CB, width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', strength)
+                        u.mem_write(DESC, desc)
+                        u.reg_write(UC_ARM_REG_R0, DESC)
+                        u.reg_write(UC_ARM_REG_SP, STACK)
+                        u.reg_write(UC_ARM_REG_LR, DONE | 1)
+                        u.emu_start(CODE | 1, DONE)
+                        oy, ouv = bytearray(y), bytearray(uv)
+                        byte = lambda e, k: (e >> (8 * k)) & 0xFF
+                        step = 1 if fmt == 16 else 2
+                        for r in range(0, rows, step):
+                            c0 = (r if fmt == 16 else r // 2) * pitch
+                            for x in range(0, width, 2):
+                                cb, cr = uv[c0 + x], uv[c0 + x + 1]
+                                pos = [r * pitch + x, r * pitch + x + 1]
+                                if fmt == 12:
+                                    pos += [(r + 1) * pitch + x, (r + 1) * pitch + x + 1]
+                                e = [entries[_index(y[p], cb, cr, 0)] for p in pos]
+                                for p, ent in zip(pos, e):
+                                    oy[p] = _blend(y[p], byte(ent, 0), strength)
+                                if fmt == 16:
+                                    ncb = _half(byte(e[0], 1), byte(e[1], 1))
+                                    ncr = _half(byte(e[0], 2), byte(e[1], 2))
+                                else:
+                                    ncb = (sum(byte(v, 1) for v in e) + 2) >> 2
+                                    ncr = (sum(byte(v, 2) for v in e) + 2) >> 2
+                                ouv[c0 + x] = _blend(cb, ncb, strength)
+                                ouv[c0 + x + 1] = _blend(cr, ncr, strength)
+                        self.assertEqual(bytearray(u.mem_read(YB, len(y))), oy)
+                        self.assertEqual(bytearray(u.mem_read(CB, len(uv))), ouv)
+
+    def test_dsp_blend_exhaustive_65536(self):
+        """Exhaustively verify all 65,536 byte pairs for UHSUB8+USUB8 (50%) and UHSUB8+SHADD8+USUB8 (75%/25%)."""
+        src = (
+            'push {r4-r8,lr};movs r8,#0;movw r7,#16384;'
+            'lp:ldr r4,[r0],#4;ldr r5,[r1],#4;'
+            + pl._uhsub8('r6', 'r4', 'r5') + pl._usub8('r12', 'r4', 'r6') + 'str r12,[r2],#4;'
+            + pl._shadd8('r6', 'r6', 'r8') + pl._usub8('r12', 'r4', 'r6') + 'str r12,[r3],#4;'
+            + 'subs r7,#1;bne lp;pop {r4-r8,pc};'
+        )
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        data = 0x20000000
+        u.mem_map(CODE, 0x1000)
+        u.mem_map(data, 0x100000)
+        u.mem_map(DONE, 0x1000)
+        u.mem_write(CODE, assemble(src, CODE, 256))
+        a = bytes(i & 255 for i in range(65536))
+        b = bytes(i >> 8 for i in range(65536))
+        u.mem_write(data, a)
+        u.mem_write(data + 0x10000, b)
+        u.reg_write(UC_ARM_REG_R0, data)
+        u.reg_write(UC_ARM_REG_R1, data + 0x10000)
+        u.reg_write(UC_ARM_REG_R2, data + 0x20000)
+        u.reg_write(UC_ARM_REG_R3, data + 0x30000)
+        u.reg_write(UC_ARM_REG_SP, data + 0xF0000)
+        u.reg_write(UC_ARM_REG_LR, DONE | 1)
+        u.emu_start(CODE | 1, DONE)
+        self.assertEqual(bytes(u.mem_read(data + 0x20000, 65536)), bytes(_half(x, y) for x, y in zip(a, b)))
+        self.assertEqual(bytes(u.mem_read(data + 0x30000, 65536)), bytes(_half(x, _half(x, y)) for x, y in zip(a, b)))
+
     def job_word(self, off):
         return struct.unpack('<I', self.u.mem_read(JOB + off, 4))[0]
 

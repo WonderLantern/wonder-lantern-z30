@@ -663,10 +663,14 @@ def _in_place(src, prefix):
 
 
 def _apply_nv16_ip_asm(shift=0):
+    if not shift:
+        return _apply_nv16_ip_fast_asm()
     return _chroma_variant(_in_place(_apply_nv16_src(), 'nv16'), shift, 'nv16i')
 
 
 def _apply_nv12_ip_asm(shift=0):
+    if not shift:
+        return _apply_nv12_ip_fast_asm()
     return _chroma_variant(_in_place(_apply_nv12_src(), 'nv12'), shift, 'nv12i')
 
 
@@ -712,6 +716,13 @@ def _reg(r):
     return {'r12': 12, 'lr': 14}.get(r) if r in ('r12', 'lr') else int(r[1:])
 
 
+def _uxtab(rd, rn, rm, ror=0):
+    """UXTAB rd, rn, rm[, ROR #n] (n in 0, 8, 16, 24) as raw Thumb-2."""
+    hw1 = 0xFA50 | _reg(rn)
+    hw2 = 0xF080 | _reg(rd) << 8 | ((ror // 8) << 4) | _reg(rm)
+    return f'.hword {hw1:#06x};.hword {hw2:#06x};'
+
+
 def _uxtab16(rd, rn, rm, ror8=False):
     """UXTAB16 rd, rn, rm[, ROR #8] (rn=None: UXTB16) as raw Thumb-2: keystone's Thumb mode
     has no DSP instructions. rd/rm lanes: bytes 0 and 2 of rm (ROR #8: bytes 1 and 3)."""
@@ -720,14 +731,233 @@ def _uxtab16(rd, rn, rm, ror8=False):
     return f'.hword {hw1:#06x};.hword {hw2:#06x};'
 
 
+def _uhsub8(rd, rn, rm):
+    """UHSUB8 rd, rn, rm (unsigned halving subtract per byte: floor((rn - rm) / 2)) as raw Thumb-2."""
+    return f'.hword {0xFAC0 | _reg(rn):#06x};.hword {0xF060 | _reg(rd) << 8 | _reg(rm):#06x};'
+
+
+def _usub8(rd, rn, rm):
+    """USUB8 rd, rn, rm (unsigned bytewise subtract) as raw Thumb-2."""
+    return f'.hword {0xFAC0 | _reg(rn):#06x};.hword {0xF040 | _reg(rd) << 8 | _reg(rm):#06x};'
+
+
+def _shadd8(rd, rn, rm):
+    """SHADD8 rd, rn, rm (signed halving add per byte: floor((rn + rm) / 2)) as raw Thumb-2."""
+    return f'.hword {0xFA80 | _reg(rn):#06x};.hword {0xF020 | _reg(rd) << 8 | _reg(rm):#06x};'
+
+
 def _pkhbt_lsl8(rd, rn, rm):
     """PKHBT rd, rn, rm, LSL #8 (rd = rn[15:0] | (rm << 8)[31:16]) as raw Thumb-2."""
     return f'.hword {0xEAC0 | _reg(rn):#06x};.hword {0x2000 | _reg(rd) << 8 | _reg(rm):#06x};'
 
 
 def _half(dst, a, b):
-    """dst = (a + b + 1) >> 1 per byte (SWAR); clobbers r12. dst may be a or b."""
-    return f'eor r12,{a},{b};bic r12,r12,#0x01010101;orr {dst},{a},{b};sub {dst},{dst},r12,lsr #1;'
+    """dst = (a + b + 1) >> 1 per byte (exact via a - floor((a - b) / 2)); clobbers r12."""
+    return _uhsub8('r12', a, b) + _usub8(dst, a, 'r12')
+
+
+def _apply_nv16_ip_fast_asm():
+    """Cached in-place 64 MiB (shift=0) NV16 kernel with ping-pong prefetched index reuse
+    and fused single-write-back strength blending (all 4 strengths, bit-exact rounding).
+
+    Stack layout (40 bytes):
+    [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y_row, [20]=uv_row, [24]=total_rows, [28]=strength
+    """
+    def prep_quad(regs, off):
+        b0, b1, b2, b3 = regs
+        return (
+            f'ldr r12,[r4,#{off}];ldr lr,[r5,#{off}];'
+            f'uxth {b0},lr;lsl {b0},{b0},#8;lsr {b2},lr,#16;lsl {b2},{b2},#8;'
+            + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0) + f'pld [r8,{b0},lsl #2];'
+            + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16) + f'pld [r8,{b2},lsl #2];'
+        )
+
+    def step(cur, nxt, strength, prep_next=True):
+        a0, a1, a2, a3 = cur
+        s = (
+            f'ldr {a0},[r8,{a0},lsl #2];ldr {a1},[r8,{a1},lsl #2];'
+            f'ldr {a2},[r8,{a2},lsl #2];ldr {a3},[r8,{a3},lsl #2];'
+            + (prep_quad(nxt, 4) if prep_next else '')
+            + f'uxtb r12,{a0};bfi r12,{a1},#8,#8;bfi r12,{a2},#16,#8;bfi r12,{a3},#24,#8;'
+            + _uhsub8('lr', a0, a1) + _usub8(a0, a0, 'lr')
+            + _uhsub8('lr', a2, a3) + _usub8(a2, a2, 'lr')
+            + f'lsr lr,{a0},#8;' + _pkhbt_lsl8('lr', 'lr', a2)
+        )
+        if strength == 0:
+            return s + 'str r12,[r4],#4;str lr,[r5],#4;'
+        if strength == 2:
+            return (s + f'ldr {a0},[r4];ldr {a1},[r5];'
+                    + _uhsub8(a2, a0, 'r12') + _usub8(a0, a0, a2) + f'str {a0},[r4],#4;'
+                    + _uhsub8(a2, a1, 'lr') + _usub8(a1, a1, a2) + f'str {a1},[r5],#4;')
+        if strength == 1:
+            return (s + f'ldr {a0},[r4];ldr {a1},[r5];mov {a3},#0;'
+                    + _uhsub8(a2, 'r12', a0) + _shadd8(a2, a2, a3) + _usub8(a0, 'r12', a2) + f'str {a0},[r4],#4;'
+                    + _uhsub8(a2, 'lr', a1) + _shadd8(a2, a2, a3) + _usub8(a1, 'lr', a2) + f'str {a1},[r5],#4;')
+        return (s + f'ldr {a0},[r4];ldr {a1},[r5];mov {a3},#0;'
+                + _uhsub8(a2, a0, 'r12') + _shadd8(a2, a2, a3) + _usub8(a0, a0, a2) + f'str {a0},[r4],#4;'
+                + _uhsub8(a2, a1, 'lr') + _shadd8(a2, a2, a3) + _usub8(a1, a1, a2) + f'str {a1},[r5],#4;')
+
+    ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
+    loops = ''.join(
+        f'nv16i_s{k}:'
+        + step(ga, gb, k, True) + step(gb, ga, k, True)
+        + f'subs r11,#1;bne nv16i_s{k};'
+        + 'b nv16i_tail_chk;'
+        for k in (0, 2, 1, 3)
+    )
+    return (
+        'plut_apply_nv16i:push {r4-r11,lr};sub sp,#40;'
+        'ldr r4,[r0,#0];ldr r5,[r0,#4];'
+        'ldr r1,[r0,#8];str r1,[sp,#8];'
+        'ldr r1,[r0,#12];str r1,[sp,#12];str r1,[sp,#24];'
+        'ldr r1,[r0,#16];str r1,[sp,#0];'
+        'ldr r1,[r0,#20];str r1,[sp,#4];'
+        'ldr r1,[r0,#44];str r1,[sp,#28];'
+        'ldr r8,[r0,#24];'
+        'ldr r1,[sp,#24];cmp r1,#512;blo nv16i_row;'
+        'movs r0,#0;bl plut_draw_popup;'
+        'nv16i_row:ldr r7,[sp,#12];cmp r7,#0;beq nv16i_done;'
+        f'tst r7,#{POPUP_REPAINT_ROWS - 1};bne nv16i_np;ldr r1,[sp,#24];cmp r1,#512;blo nv16i_np;'
+        f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
+        'nv16i_np:'
+        'str r4,[sp,#16];str r5,[sp,#20];ldr r11,[sp,#8];cmp r11,#12;blo nv16i_tail;'
+        + prep_quad(ga, 0) +
+        'subs r11,#4;lsrs r11,r11,#3;'
+        'ldr r12,[sp,#28];cmp r12,#0;beq nv16i_s0;cmp r12,#2;beq nv16i_s2;cmp r12,#1;beq nv16i_s1;b nv16i_s3;'
+        + loops +
+        'nv16i_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;b nv16i_col;'
+        'nv16i_tail:mov r9,r11;'
+        'nv16i_col:cmp r9,#0;beq nv16i_row_end;'
+        'ldrb r0,[r4,#0];ldrb r1,[r4,#1];ldrb r2,[r5,#0];ldrb r3,[r5,#1];'
+        'lsls r2,r2,#8;orr r2,r2,r3,lsl #16;'
+        'orr r10,r2,r0;ldr r10,[r8,r10,lsl #2];'
+        'cmp r0,r1;beq nv16i_same;'
+        'orr r11,r2,r1;ldr r11,[r8,r11,lsl #2];b nv16i_store;'
+        'nv16i_same:mov r11,r10;'
+        'nv16i_store:' + _uhsub8('r0', 'r10', 'r11') + _usub8('r0', 'r10', 'r0') +
+        'uxtb r1,r10;bfi r1,r11,#8,#8;ubfx r0,r0,#8,#16;orr r1,r1,r0,lsl #16;'
+        'ldr r2,[sp,#28];cbz r2,nv16i_twb;'
+        'ldrh r0,[r4];ldrh r3,[r5];orr r0,r0,r3,lsl #16;'
+        'bl plut_blend_word;mov r1,r0;'
+        'nv16i_twb:strh r1,[r4],#2;lsrs r1,r1,#16;strh r1,[r5],#2;'
+        'subs r9,#2;b nv16i_col;'
+        'nv16i_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
+        'ldr r0,[sp,#0];add r4,r4,r0;ldr r0,[sp,#4];add r5,r5,r0;'
+        'ldr r7,[sp,#12];subs r7,#1;str r7,[sp,#12];b nv16i_row;'
+        'nv16i_done:ldr r1,[sp,#24];cmp r1,#512;blo nv16i_exit;'
+        f'movs r0,#{POP_DONE};bl plut_draw_popup;'
+        'nv16i_exit:add sp,#40;pop {r4-r11,pc};'
+    )
+
+
+def _apply_nv12_ip_fast_asm():
+    """Cached in-place 64 MiB (shift=0) NV12 kernel with ping-pong prefetched index reuse
+    and fused single-write-back strength blending (all 4 strengths, bit-exact rounding).
+
+    Stack layout (44 bytes):
+    [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y0_row, [20]=uv_row, [24]=y0_end,
+    [28]=cb_sum, [32]=strength, [36]=total_rows
+    """
+    def prep_blk(regs, off):
+        b0, b1, b2, b3 = regs
+        return (
+            f'ldrh {b2},[r5,#{off}];lsl {b2},{b2},#8;'
+            f'ldrh r12,[r4,#{off}];'
+            + _uxtab(b1, b2, 'r12', 8) + _uxtab(b0, b2, 'r12', 0) + f'pld [r8,{b0},lsl #2];'
+            + f'ldrh r12,[lr,#{off}];'
+            + _uxtab(b3, b2, 'r12', 8) + _uxtab(b2, b2, 'r12', 0) + f'pld [r8,{b2},lsl #2];'
+        )
+
+    def blend_store(ptr, strength):
+        if strength == 0:
+            return f'strh r12,[{ptr}],#2;'
+        if strength == 2:
+            return (f'ldrh r11,[{ptr}];'
+                    + _uhsub8('r11', 'r12', 'r11') + _usub8('r12', 'r12', 'r11')
+                    + f'strh r12,[{ptr}],#2;')
+        if strength == 1:
+            return (f'ldrh r11,[{ptr}];'
+                    + _uhsub8('r11', 'r12', 'r11') + _usub8('r11', 'r12', 'r11')
+                    + _uhsub8('r11', 'r12', 'r11') + _usub8('r12', 'r12', 'r11')
+                    + f'strh r12,[{ptr}],#2;')
+        return (f'ldrh r11,[{ptr}];'
+                + _uhsub8('r12', 'r11', 'r12') + _usub8('r12', 'r11', 'r12')
+                + _uhsub8('r12', 'r11', 'r12') + _usub8('r12', 'r11', 'r12')
+                + f'strh r12,[{ptr}],#2;')
+
+    def step(cur, nxt, strength, prep_next=True):
+        a0, a1, a2, a3 = cur
+        return (
+            f'ldr {a0},[r8,{a0},lsl #2];ldr {a1},[r8,{a1},lsl #2];'
+            f'ldr {a2},[r8,{a2},lsl #2];ldr {a3},[r8,{a3},lsl #2];'
+            + (prep_blk(nxt, 2) if prep_next else '')
+            + f'uxtb r12,{a0};bfi r12,{a1},#8,#8;' + blend_store('r4', strength)
+            + f'uxtb r12,{a2};bfi r12,{a3},#8,#8;' + blend_store('lr', strength)
+            + _uxtab16('r12', None, a0, True) + _uxtab16('r12', 'r12', a1, True)
+            + _uxtab16('r12', 'r12', a2, True) + _uxtab16('r12', 'r12', a3, True)
+            + _uxtab16(a0, None, a0) + _uxtab16(a0, a0, a1)
+            + _uxtab16(a0, a0, a2) + _uxtab16(a0, a0, a3)
+            + f'uxth r12,r12;add r12,r12,#2;lsr r12,r12,#2;lsr {a0},{a0},#16;add {a0},{a0},#2;lsr {a0},{a0},#2;'
+            + f'orr r12,r12,{a0},lsl #8;' + blend_store('r5', strength)
+        )
+
+    ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
+    loops = ''.join(
+        f'nv12i_s{k}:'
+        + step(ga, gb, k, True) + step(gb, ga, k, True)
+        + f'ldr r12,[sp,#24];cmp r4,r12;blo nv12i_s{k};'
+        + 'b nv12i_tail_chk;'
+        for k in (0, 2, 1, 3)
+    )
+    return (
+        'plut_apply_nv12i:push {r4-r11,lr};sub sp,#44;'
+        'ldr r4,[r0,#0];ldr r5,[r0,#4];'
+        'ldr r1,[r0,#8];str r1,[sp,#8];'
+        'ldr r1,[r0,#12];str r1,[sp,#12];str r1,[sp,#36];'
+        'ldr r1,[r0,#16];str r1,[sp,#0];'
+        'ldr r1,[r0,#20];str r1,[sp,#4];'
+        'ldr r1,[r0,#44];str r1,[sp,#32];'
+        'ldr r8,[r0,#24];'
+        'nv12i_row:ldr r7,[sp,#12];cmp r7,#2;blo nv12i_done;'
+        f'tst r7,#{POPUP_REPAINT_ROWS - 2};bne nv12i_np;ldr r1,[sp,#36];cmp r1,#512;blo nv12i_np;'
+        f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
+        'nv12i_np:'
+        'ldr r1,[sp,#0];add lr,r4,r1;str r4,[sp,#16];str r5,[sp,#20];'
+        'ldr r11,[sp,#8];cmp r11,#6;blo nv12i_tail;'
+        'subs r12,r11,#2;bic r12,r12,#3;add r12,r4,r12;str r12,[sp,#24];'
+        + prep_blk(ga, 0) +
+        'ldr r12,[sp,#32];cmp r12,#0;beq nv12i_s0;cmp r12,#2;beq nv12i_s2;cmp r12,#1;beq nv12i_s1;b nv12i_s3;'
+        + loops +
+        'nv12i_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;mov r12,lr;b nv12i_col;'
+        'nv12i_tail:mov r9,r11;mov r12,lr;'
+        'nv12i_col:cmp r9,#0;beq nv12i_row_end;'
+        'ldrb r2,[r5,#0];ldrb r3,[r5,#1];lsls r2,r2,#8;orr r2,r2,r3,lsl #16;'
+        'ldrb r0,[r4,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
+        'ldrb r0,[r4,#1];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];'
+        'uxtb r6,r10;bfi r6,r11,#8,#8;'
+        'ubfx r0,r10,#8,#8;ubfx r1,r11,#8,#8;add r0,r0,r1;str r0,[sp,#28];'
+        'ubfx r0,r10,#16,#8;ubfx r1,r11,#16,#8;add r3,r0,r1;'
+        'ldrb r0,[r12,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
+        'ldrb r0,[r12,#1];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];'
+        'bfi r6,r10,#16,#8;bfi r6,r11,#24,#8;'
+        'ldr r0,[sp,#28];ubfx r1,r10,#8,#8;add r0,r0,r1;ubfx r1,r11,#8,#8;add r0,r0,r1;adds r0,#2;lsrs r0,#2;'
+        'ubfx r1,r10,#16,#8;add r3,r3,r1;ubfx r1,r11,#16,#8;add r3,r3,r1;adds r3,#2;lsrs r3,#2;'
+        'orr r7,r0,r3,lsl #8;'
+        'ldr r2,[sp,#32];cbz r2,nv12i_twb;'
+        'push {r12};'
+        'ldrh r0,[r4];ldrh r1,[r12];orr r0,r0,r1,lsl #16;mov r1,r6;bl plut_blend_word;mov r6,r0;'
+        'ldrh r0,[r5];mov r1,r7;bl plut_blend_word;mov r7,r0;'
+        'pop {r12};'
+        'nv12i_twb:strh r6,[r4],#2;lsrs r6,r6,#16;strh r6,[r12],#2;'
+        'strh r7,[r5],#2;'
+        'subs r9,#2;b nv12i_col;'
+        'nv12i_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
+        'ldr r0,[sp,#0];add r4,r4,r0,lsl #1;ldr r0,[sp,#4];add r5,r5,r0;'
+        'ldr r7,[sp,#12];subs r7,#2;str r7,[sp,#12];b nv12i_row;'
+        'nv12i_done:ldr r1,[sp,#36];cmp r1,#512;blo nv12i_exit;'
+        f'movs r0,#{POP_DONE};bl plut_draw_popup;'
+        'nv12i_exit:add sp,#44;pop {r4-r11,pc};'
+    )
 
 
 def _blend_asm():
@@ -756,10 +986,10 @@ def _blend_asm():
     loops = ''.join(f'pbw_s{k}:{half(k)}{half(k)}pop {{r4-r11,pc}};' for k in (2, 1, 3))
     return (
         'plut_blend_word:'
-        'eor r3,r0,r1;bic r3,r3,#0x01010101;orr r12,r0,r1;sub r3,r12,r3,lsr #1;'
+        + _uhsub8('r12', 'r0', 'r1') + _usub8('r3', 'r0', 'r12') +
         'cmp r2,#2;beq pbw_50;'
         'cmp r2,#1;it eq;moveq r0,r1;'
-        'eor r12,r0,r3;bic r12,r12,#0x01010101;orr r0,r0,r3;sub r0,r0,r12,lsr #1;bx lr;'
+        + _uhsub8('r12', 'r0', 'r3') + _usub8('r0', 'r0', 'r12') + 'bx lr;'
         'pbw_50:mov r0,r3;bx lr;'
         'plut_blend_wb32:push {r4-r11,lr};'
         'cmp r2,#2;beq pbw_s2;cmp r2,#1;beq pbw_s1;b pbw_s3;'
@@ -825,13 +1055,13 @@ def _apply_nv16_src():
         # Branch-free: all four lookups issued back to back (a0 r9, a1 r10, b0 r1, b1 r12), so the
         # in-order A7 overlaps their latency. A same-Y lookup is an L1 hit; skipping it saved
         # under 0.3 instructions per pixel on photos and cost a branch per pair.
-        'uxtb r9,r0;orr r9,r2,r9;ubfx r10,r0,#8,#8;orr r10,r2,r10;'
-        'ubfx r1,r0,#16,#8;orr r1,r3,r1;lsrs r12,r0,#24;orr r12,r3,r12;'
+        + _uxtab('r9', 'r2', 'r0', 0) + _uxtab('r10', 'r2', 'r0', 8)
+        + _uxtab('r1', 'r3', 'r0', 16) + _uxtab('r12', 'r3', 'r0', 24) +
         'ldr r9,[r8,r9,lsl #2];ldr r10,[r8,r10,lsl #2];ldr r1,[r8,r1,lsl #2];ldr r12,[r8,r12,lsl #2];'
-        # Y bytes -> one word; exact SWAR rounded UV per pair -> one word (PKHBT packs the halves).
+        # Y bytes -> one word; exact rounded UV per pair -> one word (PKHBT packs the halves).
         'uxtb r0,r9;bfi r0,r10,#8,#8;bfi r0,r1,#16,#8;bfi r0,r12,#24,#8;str r0,[r6],#4;'
-        'eor r2,r9,r10;bic r2,r2,#0x01010101;orr r3,r9,r10;sub r2,r3,r2,lsr #1;'
-        'eor r3,r1,r12;bic r3,r3,#0x01010101;orr r9,r1,r12;sub r3,r9,r3,lsr #1;'
+        + _uhsub8('r2', 'r9', 'r10') + _usub8('r2', 'r9', 'r2')
+        + _uhsub8('r3', 'r1', 'r12') + _usub8('r3', 'r1', 'r3') +
         'lsrs r2,r2,#8;' + _pkhbt_lsl8('r2', 'r2', 'r3') + 'str r2,[r7],#4;'
         'subs r11,#1;bne nv16_bquad;'
         'ldr r2,[sp,#96];cbz r2,nv16_wb;'
@@ -2113,10 +2343,12 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'ldr r0,[sp,#528];cmp r0,#0;bne ov_tone;'
         f'{cur("r0")}{c("r1", SNAP_DIAG + 16)}ldr r2,[r0,r1];adds r2,#1;str r2,[r0,r1];'
 
-        # 2. TONE_LUT R/G/B: skipped only for Direct-ISP RGB65 (uses param+0x64 65/129-pt instead);
-        # 64 MiB .YF4 (both 512 B and 1024 B headers) always uses the 17-pt MP01 fallback TONE_LUT.
+        # 2. TONE_LUT R/G/B: skipped only for Direct-ISP RGB65 when RG01 is actually valid
+        # (uses param+0x64 65/129-pt instead); otherwise falls back to 17-pt MP01 TONE_LUT.
         f'ov_tone:ldr r0,[sp,#532];cmp r0,#0;beq tn_use_mp01;'
-        f'ldr r0,[r6,#4];tst r0,#{MIPU_FLAG_RGB65};bne tn_skip_rgb65;'
+        f'ldr r0,[r6,#4];tst r0,#{MIPU_FLAG_RGB65};beq tn_use_mp01;'
+        f'ldr r0,[r6,#{MIPU_TOTAL_BYTES}];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne tn_use_mp01;'
+        f'ldr r0,[r6,#{MIPU_TOTAL_BYTES + 4}];tst r0,#{RGB65_FLAG_VALID};bne tn_skip_rgb65;'
         'tn_use_mp01:'
         'ldr r7,[r5,#0x5c];cmp r7,#0;bne tn_have;'
         'ldr r0,[sp,#528];cmp r0,#0;bne ov_rgb65;'
