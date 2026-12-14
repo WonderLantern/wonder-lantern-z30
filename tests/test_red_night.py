@@ -11,9 +11,10 @@ from unicorn.arm_const import (
 from z30_extensions.build import build
 from z30_extensions.container import extract_eg
 from z30_extensions.features.liveview.red_night_ui import (
-    DISP_SET_RGB_GAMMA, LCD_MGR, LCD_OUT_TRG, LCD_TBLCTL, MENU_STACK,
-    OVERLAY_BUSY0, OVERLAY_BUSY1, R_SCALES, STATE_APPLIED_LVL, STATE_APPLIES,
-    STATE_HOOKS, STATE_LAST_BANK, STATE_LAST_RET, VIEW_KIND,
+    DISP_SET_RGB_GAMMA, GR_Y2R_DIM, GR_Y2R_RED, GR_Y2R_STOCK, LCD_GR_RPGEN,
+    LCD_GR_TRG, LCD_GR_Y2R0, LCD_GR_Y2R1, LCD_GR_Y2R2, LCD_MGR, LCD_OUT_TRG,
+    LCD_TBLCTL, R_SCALES, STATE_APPLIED_LVL, STATE_APPLIES, STATE_HOOKS,
+    STATE_LAST_BANK, STATE_LAST_RET,
 )
 from z30_extensions.features.menu.layout import MAGIC, STATE_ANCHOR
 from z30_extensions.platform.z30_120 import BASE
@@ -63,9 +64,11 @@ def _make_uc(image, report):
     for addr in (0xC1D62EF0, 0xC1D62F74, 0xC1D62FF8, 0xC1D6307C, 0xC1D63100, 0xC1D63184):
         uc.mem_write(addr, struct.pack('<33I', *lin))
 
-    # LCD running, active bank = 0 (bit 16 = 0), TBLCTL = 0x00000202
+    # LCD running, active bank = 0 (bit 16 = 0), TBLCTL = 0x00000202, GR0 running with stock BT.601 Y2R
     uc.mem_write(LCD_OUT_TRG, struct.pack('<I', 0x00000013))
     uc.mem_write(LCD_TBLCTL, struct.pack('<I', 0x00000202))
+    uc.mem_write(LCD_GR_TRG, struct.pack('<I', 0x00000003))
+    uc.mem_write(LCD_GR_Y2R0, struct.pack('<3I', *GR_Y2R_STOCK))
 
     ctrl = report['features']['red_night_control']
     rn_state = state_base + ctrl['state_offset']
@@ -163,52 +166,38 @@ class RedNightTests(unittest.TestCase):
         self.assertEqual(_read_lut(uc, BANK1_G), ramp)
         self.assertEqual(_read_lut(uc, BANK1_B), ramp)
 
-    def test_mode2_tick_switches_red_in_menu_and_normal_in_liveview(self):
+    def test_mode2_programs_hardware_osd_gry2r_and_keeps_image_normal(self):
         uc, _, rn_state, sp = _make_uc(self.image, self.report)
+        apply_fn = int(self.report['features']['red_night_control']['functions']['rednight_apply'], 16)
         tick_fn = int(self.report['features']['red_night']['tick'], 16)
 
-        # Select Mode 2: Menu dim (mode = 5 -> effective level 2 in menu, 0 in liveview/playback)
-        uc.mem_write(rn_state, struct.pack('<I', 5))
-        menu_hdr = 0xC3040000
-        uc.mem_write(MENU_STACK, struct.pack('<I', menu_hdr))
-        uc.mem_write(menu_hdr, struct.pack('<4I', 4, 40, 0, 0xC3041000))  # count = 0
-        uc.mem_write(VIEW_KIND, b'\x00')
-        uc.mem_write(OVERLAY_BUSY0, struct.pack('<I', 0))
-        uc.mem_write(OVERLAY_BUSY1, struct.pack('<I', 0))
-
-        # In LiveView (stack count=0, view_kind=0, busy=0): applied_lvl is already 0 -> no write!
-        _call(uc, tick_fn, sp)
-        self.assertEqual(struct.unpack('<I', uc.mem_read(rn_state + STATE_APPLIES, 4))[0], 0)
-
-        # Open full-screen menu (MENU_STACK->count = 2, even with OVERLAY_BUSY0/1 == 0!) -> Dim red!
-        uc.mem_write(menu_hdr + 8, struct.pack('<I', 2))
-        _call(uc, tick_fn, sp)
-        self.assertEqual(struct.unpack('<I', uc.mem_read(rn_state + STATE_APPLIES, 4))[0], 1)
-        self.assertEqual(struct.unpack('<I', uc.mem_read(rn_state + STATE_APPLIED_LVL, 4))[0], 2)
-        self.assertEqual(_read_lut(uc, BANK1_G), [0] * 33)
-        self.assertEqual(_read_lut(uc, BANK1_B), [0] * 33)
-
-        # Next tick while still in menu -> no redundant write!
-        _call(uc, tick_fn, sp)
-        self.assertEqual(struct.unpack('<I', uc.mem_read(rn_state + STATE_APPLIES, 4))[0], 1)
-
-        # Exit menu to LiveView/Playback (MENU_STACK->count = 0), simulate hardware VSYNC active bank = 1
-        uc.mem_write(LCD_TBLCTL, struct.pack('<I', 0x00010206))
-        uc.mem_write(menu_hdr + 8, struct.pack('<I', 0))
-        _call(uc, tick_fn, sp)
-        self.assertEqual(struct.unpack('<I', uc.mem_read(rn_state + STATE_APPLIES, 4))[0], 2)
+        # Select Mode 2: Menu/UI red (mode = 4) -> GR0 Y2R becomes pure red (0x40, 0, 0),
+        # while LCD RGB Output Gamma LUT stays stock so LiveView/Playback image stays normal!
+        uc.mem_write(rn_state, struct.pack('<I', 4))
+        self.assertEqual(_call(uc, apply_fn, sp, r0=4), 1)
+        self.assertEqual(struct.unpack('<3I', uc.mem_read(LCD_GR_Y2R0, 12)), (GR_Y2R_RED, 0, 0))
+        self.assertEqual(struct.unpack('<I', uc.mem_read(LCD_GR_RPGEN, 4))[0], 1)
         self.assertEqual(struct.unpack('<I', uc.mem_read(rn_state + STATE_APPLIED_LVL, 4))[0], 0)
-        self.assertGreater(_read_lut(uc, BANK0_G)[-1], 200)
-        self.assertGreater(_read_lut(uc, BANK0_B)[-1], 200)
+        self.assertGreater(_read_lut(uc, BANK1_G)[-1], 200)
+        self.assertGreater(_read_lut(uc, BANK1_B)[-1], 200)
 
-        # Open i-menu (VIEW_KIND = 3) -> also turns red!
-        uc.mem_write(LCD_TBLCTL, struct.pack('<I', 0x00000202))
-        uc.mem_write(VIEW_KIND, b'\x03')
+        # Select Mode 2: Menu/UI dim (mode = 5) -> GR0 Y2R becomes 55% red (0x23, 0, 0)
+        uc.mem_write(rn_state, struct.pack('<I', 5))
+        uc.mem_write(LCD_TBLCTL, struct.pack('<I', 0x00010206))
+        self.assertEqual(_call(uc, apply_fn, sp, r0=5), 1)
+        self.assertEqual(struct.unpack('<3I', uc.mem_read(LCD_GR_Y2R0, 12)), (GR_Y2R_DIM, 0, 0))
+
+        # Simulate DISP reset on standby wake (GRY2R reset back to stock BT.601) -> tick restores dim red!
+        uc.mem_write(LCD_GR_Y2R0, struct.pack('<3I', *GR_Y2R_STOCK))
+        uc.mem_write(LCD_GR_RPGEN, struct.pack('<I', 0))
         _call(uc, tick_fn, sp)
-        self.assertEqual(struct.unpack('<I', uc.mem_read(rn_state + STATE_APPLIES, 4))[0], 3)
-        self.assertEqual(struct.unpack('<I', uc.mem_read(rn_state + STATE_APPLIED_LVL, 4))[0], 2)
-        self.assertEqual(_read_lut(uc, BANK1_G), [0] * 33)
-        self.assertEqual(_read_lut(uc, BANK1_B), [0] * 33)
+        self.assertEqual(struct.unpack('<3I', uc.mem_read(LCD_GR_Y2R0, 12)), (GR_Y2R_DIM, 0, 0))
+        self.assertEqual(struct.unpack('<I', uc.mem_read(LCD_GR_RPGEN, 4))[0], 1)
+
+        # Turn OFF (mode = 0) -> restores stock BT.601 GRY2R!
+        uc.mem_write(rn_state, struct.pack('<I', 0))
+        self.assertEqual(_call(uc, apply_fn, sp, r0=0), 1)
+        self.assertEqual(struct.unpack('<3I', uc.mem_read(LCD_GR_Y2R0, 12)), GR_Y2R_STOCK)
 
 
 if __name__ == '__main__':

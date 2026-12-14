@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
-"""Astro Red Night Mode hook on disp_set_output_rgb_gamma (0x1028A05C), Mode 2 tick, and boot restore.
+"""Astro Red Night Mode hook on disp_set_output_rgb_gamma (0x1028A05C), GR0 Y2R keepalive tick, and boot restore.
 
-  - Mode 1 (1..3): pure red on all LCD screens (LiveView, Menus, Playback).
-  - Mode 2 (4..5): pure red ONLY while a menu/setting page is open (OVERLAY_BUSY0/1 != 0);
-    rednight_tick on plan.imu_extras watches for menu enter/exit edges and switches the LCD
-    RGB Output Gamma LUT automatically on the next VSYNC.
+  - Mode 1 (1..3): pure red on all LCD screens (LiveView, Menus, Playback) via RGB gamma LUT.
+  - Mode 2 (4..5): pure red on the hardware LCD GR0 (OSD) plane via GRY2R (0x20146840..48),
+    making Menus, i-menu, LiveView HUD icons/text/AF boxes, and Playback EXIF/histogram
+    pure red while keeping LiveView video & Playback photos 100% normal color!
+    rednight_tick on plan.imu_extras re-applies GRY2R if DISP resets on standby wake.
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
 from .red_night_ui import (
     DISP_SET_RGB_GAMMA,
     DISP_SET_RGB_GAMMA_RESUME,
+    GR_Y2R_DIM,
+    GR_Y2R_RED,
+    LCD_GR_TRG,
+    LCD_GR_Y2R0,
     LCD_MGR,
     LCD_OUT_TRG,
     LCD_TBLCTL,
@@ -66,29 +71,28 @@ def wrapper_source(rednight_get, rednight_effective, stock_gamma, scales_addr):
     '''
 
 
-def tick_source(rednight_get, rednight_effective, rednight_apply):
-    """Periodic tick (plan.imu_extras): in Mode 2 (mode 4..5), switch LCD gamma on menu enter/exit."""
+def tick_source(rednight_get, rednight_apply_osd):
+    """Periodic tick (plan.imu_extras): in Mode 2 (mode 4..5), re-apply GR0 Y2R if DISP reset it."""
     return f'''
-        push {{r4, r5, lr}};
+        push {{r4, lr}};
         {n(rednight_get)} cmp r0, #0; beq done;
-        mov r4, r0;
-        ldr r0, [r4, #0];
-        cmp r0, #4; blo done;
-        {n(rednight_effective)}
-        ldr r1, [r4, #{STATE_APPLIED_LVL}];
-        cmp r0, r1; beq done;
-        {n(rednight_apply)}
-        done: pop {{r4, r5, pc}};
+        ldr r4, [r0, #0];
+        cmp r4, #4; blo done;
+        cmp r4, #5; bhi done;
+        {c('r1', LCD_GR_TRG)} ldr r2, [r1]; tst r2, #1; beq done;
+        movs r2, #{GR_Y2R_RED}; cmp r4, #5; it eq; moveq r2, #{GR_Y2R_DIM};
+        {c('r1', LCD_GR_Y2R0)} ldr r3, [r1]; cmp r3, r2; beq done;
+        mov r0, r4; {n(rednight_apply_osd)}
+        done: pop {{r4, pc}};
     '''
 
 
-def boot_restore_source(ensure, rednight_get, rednight_effective, rednight_apply):
+def boot_restore_source(ensure, rednight_get, rednight_apply):
     return f'''
         push {{r4, lr}};
         {n(ensure)} cmp r0, #0; beq done;
         {n(rednight_get)} cmp r0, #0; beq done;
         ldr r0, [r0]; cmp r0, #0; beq done;
-        {n(rednight_effective)} cmp r0, #0; beq done;
         {n(rednight_apply)}
         done: pop {{r4, pc}};
     '''
@@ -97,11 +101,12 @@ def boot_restore_source(ensure, rednight_get, rednight_effective, rednight_apply
 def add(plan):
     get = getattr(plan, 'rednight_get', None)
     apply_fn = getattr(plan, 'rednight_apply', None)
+    apply_osd_fn = getattr(plan, 'rednight_apply_osd', None)
     effective_fn = getattr(plan, 'rednight_effective', None)
     stock_gamma = getattr(plan, 'rednight_stock_gamma', None)
     ensure = getattr(plan, 'rednight_ensure', None)
     scales_addr = getattr(plan, 'rednight_scales', None)
-    if not get or not apply_fn or not effective_fn or not stock_gamma or not scales_addr:
+    if not get or not apply_fn or not apply_osd_fn or not effective_fn or not stock_gamma or not scales_addr:
         raise ValueError('red-night needs its menu page (the menu framework)')
     if plan.image.read(DISP_SET_RGB_GAMMA, len(DISP_SET_RGB_GAMMA_EXPECTED)) != DISP_SET_RGB_GAMMA_EXPECTED:
         raise ValueError('Unexpected stock disp_set_output_rgb_gamma prologue at 0x1028A05C')
@@ -114,12 +119,12 @@ def add(plan):
         DISP_SET_RGB_GAMMA_EXPECTED,
     )
     tick = plan.alloc(bytes(TICK_BYTES))
-    plan.put(tick, assemble(tick_source(get, effective_fn, apply_fn), tick, TICK_BYTES))
+    plan.put(tick, assemble(tick_source(get, apply_osd_fn), tick, TICK_BYTES))
     plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [tick]
     boot = 0
     if plan.card and ensure:
         boot = plan.alloc(bytes(BOOT_BYTES))
-        plan.put(boot, assemble(boot_restore_source(ensure, get, effective_fn, apply_fn), boot, BOOT_BYTES))
+        plan.put(boot, assemble(boot_restore_source(ensure, get, apply_fn), boot, BOOT_BYTES))
         plan.on_load(boot)
     plan.features['red_night'] = dict(
         hook=hex(DISP_SET_RGB_GAMMA),

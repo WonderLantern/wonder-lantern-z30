@@ -1,31 +1,28 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
-"""Astro Red Night Mode menu page (Z8-style Mode 1 all-display & Mode 2 menu-only).
+"""Astro Red Night Mode menu page (Z8-style Mode 1 all-display & Mode 2 OSD/Menu/HUD-only).
 
-Hardware mechanism (Z30 C 1.20 Milbeaut DISP LCD Output RGB Gamma LUT, verified on real
-Z30 C 1.20 hardware + DISPFULL.BIN):
-  - Stock 0x10281b4c(r_u16[33], g_u16[33], b_u16[33]) computes the current stock LCD RGB
-    gamma curves (including the user's Monitor Color Balance).
-  - Stock 0x1028a05c(ctx, bank, r_u16[33], g_u16[33], b_u16[33]) writes all 33 entries of
-    R, G, B into the inactive DISP LUT SRAM bank (0x24045000..0x240453FF + ctx->tbl_offset).
-  - Flipping bit 2 of 0x20145510 (TBLCTL) commits the bank atomically on the next VSYNC.
-  - Mode 1 (1..3): applies pure red (100% / 55% / 28%) on ALL LCD screens (LiveView, Menus,
-    Playback) — matching Nikon Z8 Warm Display Colors Mode 1.
-  - Mode 2 (4..5): applies pure red (100% / 55%) ONLY when a menu/setting screen is open
-    (MENU_STACK count > 0, i-menu VIEW_KIND == 3, or OVERLAY_BUSY0/1 != 0) and restores
-    stock color on Shooting LiveView and Playback — matching Nikon Z8 Warm Display Colors
-    Mode 2.
+Hardware mechanism (Z30 C 1.20 Milbeaut DISP1, verified on real Z30 C 1.20 + DISPFULL.BIN):
+  - Mode 1 (1..3, All screens): uses LCD Output RGB Gamma LUT (0x10281b4c + 0x1028a05c +
+    0x20145510) to scale R (100% / 55% / 28%) and zero G & B on ALL LCD screens (LiveView,
+    Menus, Playback) — matching Nikon Z8 Warm Display Colors Mode 1.
+  - Mode 2 (4..5, Menu + LiveView HUD + Playback info): keeps LCD Output RGB Gamma LUT at
+    stock (so LiveView video & Playback photos stay 100% normal color!) and programs the
+    dedicated hardware LCD GR0 (OSD) YCbCr->RGB matrix (GRY2R at 0x20146840..0x20146848,
+    latched via GRRPGEN 0x20146110) to pure luminance-to-red (R = 1.0*Y or 0.55*Y, G = 0,
+    B = 0). Zero CPU overhead; turns all menus, i-menu, LiveView HUD icons/text/AF boxes,
+    and Playback EXIF/histogram overlays pure red while leaving the image untouched!
 
 State block after the 44-byte page object (36 bytes):
-  +0   mode        (0 OFF, 1 M1 Red, 2 M1 Dim, 3 M1 Ultra-dim, 4 M2 Menu red, 5 M2 Menu dim)
+  +0   mode        (0 OFF, 1 M1 Red, 2 M1 Dim, 3 M1 Ultra-dim, 4 M2 Menu/UI red, 5 M2 Menu/UI dim)
   +4   fd          (settings file handle)
   +8   unused      (enabled_max = 0)
-  +12  apply_count (number of hardware gamma updates performed)
+  +12  apply_count (number of hardware gamma/GRY2R updates performed)
   +16  hook_count  (number of disp_set_output_rgb_gamma interceptions)
-  +20  last_bank   (last bank written, 0 or 1)
+  +20  last_bank   (last gamma bank written, 0 or 1)
   +24  last_ret    (last return code from disp_set_output_rgb_gamma)
-  +28  applied_lvl (effective level currently loaded in LCD gamma: 0..3)
+  +28  applied_lvl (effective gamma level currently loaded: 0..3)
 
 Persisted in Z30/WL.CFG under tag RNM1 (0x314D4E52).
 """
@@ -40,8 +37,8 @@ LABELS = (
     'Mode 1: Red',
     'Mode 1: Dim',
     'Mode 1: Ultra-dim',
-    'Mode 2: Menu red',
-    'Mode 2: Menu dim',
+    'Mode 2: Menu/UI red',
+    'Mode 2: Menu/UI dim',
 )
 ROWS = len(LABELS)
 DEFAULT = 0
@@ -54,10 +51,14 @@ TITLE = 'Red night mode'
 LCD_MGR = 0xC1808170            # [LCD_MGR + 0x1C] = LCD DISP ctx
 LCD_OUT_TRG = 0x20145200        # bit 0 = LCD Output Data Block active
 LCD_TBLCTL = 0x20145510         # bit 1 = RGB gamma EN, bit 2 = bank sel, bit 16 = active bank
-MENU_STACK = 0xC181E4F0         # [MENU_STACK] = stack hdr; [hdr + 8] > 0 while full-screen menu open
-VIEW_KIND = 0xC18292AC          # u8: 0=photo LV, 3=i-menu, 6=video LV
-OVERLAY_BUSY0 = 0xC2016904      # non-zero when setting popup overlay is over LiveView
-OVERLAY_BUSY1 = 0xC20168F8      # non-zero when setting popup overlay is over LiveView
+LCD_GR_TRG = 0x20146100         # bit 0 = LCD GR0 (OSD) block active (0x3 when running)
+LCD_GR_RPGEN = 0x20146110       # bit 0 = LCD GR0 register reflection enable
+LCD_GR_Y2R0 = 0x20146840        # LCD GR0 Y2R Row 0 (R): stock 0x005A0040 (+64*Y + 90*Cr)
+LCD_GR_Y2R1 = 0x20146844        # LCD GR0 Y2R Row 1 (G): stock 0x00D2EA40 (+64*Y - 22*Cb - 46*Cr)
+LCD_GR_Y2R2 = 0x20146848        # LCD GR0 Y2R Row 2 (B): stock 0x00007140 (+64*Y + 113*Cb)
+GR_Y2R_STOCK = (0x005A0040, 0x00D2EA40, 0x00007140)
+GR_Y2R_RED = 0x00000040         # R = +64*Y (100% pure luminance -> red), G = 0, B = 0
+GR_Y2R_DIM = 0x00000023         # R = +35*Y (~55% pure luminance -> red), G = 0, B = 0
 COMPUTE_LCD_GAMMA = 0x10281B4C  # (u16 r[33], u16 g[33], u16 b[33]) -> pure leaf
 DISP_SET_RGB_GAMMA = 0x1028A05C
 DISP_SET_RGB_GAMMA_RESUME = 0x1028A064
@@ -75,8 +76,9 @@ STATE_APPLIED_LVL = 28
 SIZES = dict(
     rednight_get=96,
     rednight_stock_gamma=32,
-    rednight_effective=128,
-    rednight_apply=416,
+    rednight_effective=48,
+    rednight_apply_osd=144,
+    rednight_apply=480,
     rednight_labels=384,
     rednight_page_labels=448,
     rednight_open=160,
@@ -112,26 +114,34 @@ def prepare(plan, f, resources, allocation_size):
         {c('r2', DISP_OUT_BASE)}
         mov r5, r1;
         ldr.w pc, ={DISP_SET_RGB_GAMMA_RESUME | 1};'''
-    # rednight_effective(r0=mode 0..5) -> r0 = effective red level (0..3) for current screen.
-    # Mode 1..3: returns 1..3 always. Mode 4..5 (Mode 2): returns (mode - 3) iff full-screen
-    # menu stack is non-empty (MENU_STACK->count > 0), i-menu is open (VIEW_KIND == 3), or
-    # a setting overlay is active (OVERLAY_BUSY0/1 != 0); else 0.
-    codes['rednight_effective'] = f'''
-        cmp r0,#3;bls ret_ok;
-        cmp r0,#{ROWS - 1};bhi ret_zero;
-        {c('r1',MENU_STACK)}ldr r1,[r1];cmp r1,#0;beq chk_view;
-        ldr r1,[r1,#8];cmp r1,#0;bne m2_on;
-        chk_view:{c('r1',VIEW_KIND)}ldrb r1,[r1];cmp r1,#3;beq m2_on;
-        {c('r1',OVERLAY_BUSY0)}ldr r1,[r1];cmp r1,#0;bne m2_on;
-        {c('r1',OVERLAY_BUSY1)}ldr r1,[r1];cmp r1,#0;beq ret_zero;
-        m2_on:subs r0,r0,#3;bx lr;
-        ret_zero:movs r0,#0;
-        ret_ok:bx lr;'''
-    # rednight_apply(r0=effective_level 0..3) -> r0 = 1 if applied, 0 otherwise.
-    codes['rednight_apply'] = f'''push {{r4-r8,lr}};sub sp,#216;mov r4,r0;
+    # rednight_effective(r0=mode 0..5) -> r0 = effective LCD output gamma level (0..3).
+    # Mode 1..3: returns 1..3 (all-screen red via RGB gamma LUT).
+    # Mode 0 or Mode 2 (4..5): returns 0 (stock LCD RGB gamma LUT; Mode 2 tints OSD via GRY2R).
+    codes['rednight_effective'] = '''
+        cmp r0,#3;it hi;movhi r0,#0;bx lr;'''
+    # rednight_apply_osd(r0=mode 0..5): program LCD GR0 (OSD) hardware Y2R matrix (0x20146840..48).
+    # Mode 4 -> pure red 100%, Mode 5 -> pure red 55%, all other modes -> stock BT.601.
+    codes['rednight_apply_osd'] = f'''
+        {c('r1',LCD_GR_TRG)}ldr r2,[r1];tst r2,#1;beq osd_ret;
+        {c('r1',LCD_GR_Y2R0)}
+        cmp r0,#4;beq osd_red;
+        cmp r0,#5;beq osd_dim;
+        {c('r2',GR_Y2R_STOCK[0])}str r2,[r1,#0];
+        {c('r2',GR_Y2R_STOCK[1])}str r2,[r1,#4];
+        {c('r2',GR_Y2R_STOCK[2])}str r2,[r1,#8];
+        b osd_latch;
+        osd_red:movs r2,#{GR_Y2R_RED};b osd_mono;
+        osd_dim:movs r2,#{GR_Y2R_DIM};
+        osd_mono:movs r3,#0;str r2,[r1,#0];str r3,[r1,#4];str r3,[r1,#8];
+        osd_latch:{c('r1',LCD_GR_RPGEN)}movs r2,#1;str r2,[r1];dsb sy;
+        osd_ret:bx lr;'''
+    # rednight_apply(r0=mode 0..5) -> r0 = 1 if applied, 0 otherwise.
+    # Applies both LCD GR0 Y2R (for Mode 2 OSD-only) and LCD RGB Output Gamma LUT (for Mode 1).
+    codes['rednight_apply'] = f'''push {{r4-r8,lr}};sub sp,#216;mov r5,r0;
+        {call('rednight_apply_osd')}
+        mov r0,r5;{call('rednight_effective')}mov r4,r0;
         {c('r0',LCD_OUT_TRG)}ldr r1,[r0];tst r1,#1;beq fail;
         {c('r0',LCD_MGR)}ldr r6,[r0,#0x1c];cmp r6,#0;beq fail;
-        cmp r4,#3;it hi;movhi r4,#0;
         add r0,sp,#8;add r1,sp,#76;add r2,sp,#144;{n(COMPUTE_LCD_GAMMA)}
         cmp r4,#0;beq do_write;
         {c('r0',scales)}ldr r5,[r0,r4,lsl #2];
@@ -184,13 +194,14 @@ def prepare(plan, f, resources, allocation_size):
     codes['rednight_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{ROWS - 1};bhi done;
         {call('rednight_get')}cmp r0,#0;beq done;str r5,[r0];dmb ish;
-        mov r0,r5;{call('rednight_effective')}{call('rednight_apply')}
+        mov r0,r5;{call('rednight_apply')}
         {call('rednight_save')}cmp r0,#1;beq root;
         mov r0,r4;{call('show_error')}b done;
         root:mov r0,r4;{call('page_return')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
     plan.rednight_get = f['rednight_get']
     plan.rednight_apply = f['rednight_apply']
+    plan.rednight_apply_osd = f['rednight_apply_osd']
     plan.rednight_effective = f['rednight_effective']
     plan.rednight_stock_gamma = f['rednight_stock_gamma']
     plan.rednight_ensure = f['ensure']
