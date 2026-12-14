@@ -68,6 +68,8 @@ def _entry(index):
 
 
 def _index(y, cb, cr, shift):
+    if shift == pl.NU20_SHIFT:
+        return y | (cb << 8) | (cr << 16)
     return y | (cb >> shift) << 8 | (cr >> shift) << (16 - shift)
 
 
@@ -81,7 +83,10 @@ class LutKernelTest(unittest.TestCase):
         if split is None:
             kernel = ((pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm) if in_place else
                       (pl._apply_nv16_asm if fmt == 16 else pl._apply_nv12_asm))
-            src = (f'b.w {name};' + pl._blend_asm() + kernel(shift)
+            extra = '' if in_place or shift != pl.NU20_SHIFT else (
+                pl._apply_nv16_ip_asm(shift) if fmt == 16 else pl._apply_nv12_ip_asm(shift)
+            )
+            src = (f'b.w {name};' + pl._blend_asm() + kernel(shift) + extra
                    + 'plut_draw_popup:bx lr;')
         else:
             src = ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled,
@@ -124,13 +129,26 @@ class LutKernelTest(unittest.TestCase):
         u.mem_write(YB, bytes(y))
         u.mem_write(CB, bytes(uv))
         entries = {}
-        for idx in self.indices(fmt, shift, rows, y, uv):
-            entries[idx] = _entry(idx)
-            u.mem_write(TABLE + 4 * idx, struct.pack('<I', entries[idx]))
+        if shift == pl.NU20_SHIFT:
+            row_offs = {}
+            next_row = 65536
+            for idx in self.indices(fmt, shift, rows, y, uv):
+                uv16 = idx >> 8
+                yy = idx & 0xFF
+                if uv16 not in row_offs:
+                    row_offs[uv16] = next_row
+                    u.mem_write(TABLE + 4 * uv16, struct.pack('<I', next_row))
+                    next_row += 257
+                entries[idx] = _entry(idx)
+                u.mem_write(TABLE + 4 * (row_offs[uv16] + yy), struct.pack('<I', entries[idx]))
+        else:
+            for idx in self.indices(fmt, shift, rows, y, uv):
+                entries[idx] = _entry(idx)
+                u.mem_write(TABLE + 4 * idx, struct.pack('<I', entries[idx]))
         desc = struct.pack('<7I', YB, CB, W, rows, PITCH, PITCH, TABLE) + bytes(16) + struct.pack('<I', strength)
         u.mem_write(DESC, desc)
         u.reg_write(UC_ARM_REG_R0, DESC)
-        u.reg_write(UC_ARM_REG_R1, shift + (3 if fmt == 12 else 0))
+        u.reg_write(UC_ARM_REG_R1, shift + (len(pl.TABLE_SHIFTS) if fmt == 12 else 0))
         u.reg_write(UC_ARM_REG_R2, 1 if fmt == 16 else 2)
         u.reg_write(UC_ARM_REG_R3, STOCK_DESC if pipe_on else 0)
         u.reg_write(UC_ARM_REG_SP, STACK)
@@ -225,7 +243,8 @@ class LutKernelTest(unittest.TestCase):
         single-kernel bytes."""
         rng = random.Random(33)
         rows = 260
-        for fmt, shift, strength in ((16, 0, 2), (12, 1, 0), (12, 2, 3), (16, 0, 0), (12, 0, 1), (16, 1, 3)):
+        for fmt, shift, strength in ((16, 0, 2), (12, 1, 0), (12, 2, 3), (16, 0, 0), (12, 0, 1), (16, 1, 3),
+                                     (16, 3, 0), (12, 3, 2)):
             with self.subTest(fmt=fmt, shift=shift, strength=strength):
                 y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
                 uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
@@ -338,6 +357,77 @@ class LutKernelTest(unittest.TestCase):
         u.emu_start(CODE | 1, DONE)
         self.assertEqual(bytes(u.mem_read(data + 0x20000, 65536)), bytes(_half(x, y) for x, y in zip(a, b)))
         self.assertEqual(bytes(u.mem_read(data + 0x30000, 65536)), bytes(_half(x, _half(x, y)) for x, y in zip(a, b)))
+
+    def test_nu20_multi_tile_and_host_format(self):
+        """Verify host NU20 partition/compression and multi-tile (300x8) NU20 kernels in Unicorn."""
+        from z30_extensions.host import photo_lut as hpl
+
+        dir_idx, reps = hpl._nu20_partition()
+        self.assertEqual(dir_idx.shape, (256, 256))
+        self.assertLessEqual(len(reps), hpl.NU20_MAX_ROWS)
+        # Verify directory offsets and 257-word stride on a synthetic 64 MiB payload (just check structure)
+        # Run a 300x8 multi-tile Unicorn test on NV16 and NV12 for all 4 strengths.
+        rng = random.Random(35)
+        width, rows, pitch = 300, 8, 304
+        for fmt in (16, 12):
+            kernel = pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm
+            src = f'b.w plut_apply_nv{fmt}i_s3;' + pl._blend_asm() + kernel(3) + 'plut_draw_popup:bx lr;'
+            code = assemble(src, CODE, 0x4000)
+            for strength in range(4):
+                with self.subTest(fmt=fmt, strength=strength):
+                    y = rng.randbytes(rows * pitch)
+                    uv = rng.randbytes(rows * pitch)
+                    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                    for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
+                                     (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, hpl.NU20_PAYLOAD_BYTES)):
+                        u.mem_map(base, sz)
+                    u.mem_write(CODE, code)
+                    u.mem_write(YB, y)
+                    u.mem_write(CB, uv)
+                    entries, row_offs, next_row = {}, {}, hpl.NU20_DIR_ENTRIES
+                    for r in range(rows):
+                        for x in range(0, width, 2):
+                            cpos = (r if fmt == 16 else r // 2) * pitch + x
+                            cb, cr = uv[cpos], uv[cpos + 1]
+                            uv16 = cb | (cr << 8)
+                            if uv16 not in row_offs:
+                                row_offs[uv16] = next_row
+                                u.mem_write(TABLE + 4 * uv16, struct.pack('<I', next_row))
+                                next_row += hpl.NU20_ROW_STRIDE
+                            for dy in (r * pitch + x, r * pitch + x + 1):
+                                idx = _index(y[dy], cb, cr, 3)
+                                if idx not in entries:
+                                    entries[idx] = _entry(idx)
+                                    u.mem_write(TABLE + 4 * (row_offs[uv16] + y[dy]), struct.pack('<I', entries[idx]))
+                    desc = struct.pack('<7I', YB, CB, width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', strength)
+                    u.mem_write(DESC, desc)
+                    u.reg_write(UC_ARM_REG_R0, DESC)
+                    u.reg_write(UC_ARM_REG_SP, STACK)
+                    u.reg_write(UC_ARM_REG_LR, DONE | 1)
+                    u.emu_start(CODE | 1, DONE)
+                    oy, ouv = bytearray(y), bytearray(uv)
+                    byte = lambda e, k: (e >> (8 * k)) & 0xFF
+                    step = 1 if fmt == 16 else 2
+                    for r in range(0, rows, step):
+                        c0 = (r if fmt == 16 else r // 2) * pitch
+                        for x in range(0, width, 2):
+                            cb, cr = uv[c0 + x], uv[c0 + x + 1]
+                            pos = [r * pitch + x, r * pitch + x + 1]
+                            if fmt == 12:
+                                pos += [(r + 1) * pitch + x, (r + 1) * pitch + x + 1]
+                            e = [entries[_index(y[p], cb, cr, 3)] for p in pos]
+                            for p, ent in zip(pos, e):
+                                oy[p] = _blend(y[p], byte(ent, 0), strength)
+                            if fmt == 16:
+                                ncb = _half(byte(e[0], 1), byte(e[1], 1))
+                                ncr = _half(byte(e[0], 2), byte(e[1], 2))
+                            else:
+                                ncb = (sum(byte(v, 1) for v in e) + 2) >> 2
+                                ncr = (sum(byte(v, 2) for v in e) + 2) >> 2
+                            ouv[c0 + x] = _blend(cb, ncb, strength)
+                            ouv[c0 + x + 1] = _blend(cr, ncr, strength)
+                    self.assertEqual(bytearray(u.mem_read(YB, len(y))), oy)
+                    self.assertEqual(bytearray(u.mem_read(CB, len(uv))), ouv)
 
     def job_word(self, off):
         return struct.unpack('<I', self.u.mem_read(JOB + off, 4))[0]

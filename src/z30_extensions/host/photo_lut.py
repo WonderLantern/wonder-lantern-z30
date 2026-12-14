@@ -39,6 +39,12 @@ RGB65_POINTS = 65
 RGB65_BLOCK_BYTES = 8 + 3 * RGB65_POINTS * 2 + 2         # 400 bytes (8B hdr + 390B curves + 2B pad)
 RGB65_FILE_BYTES = YF4_HEADER_BYTES + 512                # 1024 bytes (1 KiB Direct-ISP RGB65 .YF4)
 YF4_RGB65_FILE_BYTES = RGB65_FILE_BYTES + YF4_PAYLOAD_BYTES  # 64 MiB + 1024 B (64 MiB LUT + MP01/HS01/RG01 preview)
+NU20_PAYLOAD_BYTES = 20 * 1024 * 1024                        # 20,971,520 B (80 x 256 KiB; 65536 dir + <=20145 x 257 rows)
+NU20_DIR_ENTRIES = 65536
+NU20_ROW_STRIDE = 257
+NU20_MAX_ROWS = (NU20_PAYLOAD_BYTES // 4 - NU20_DIR_ENTRIES) // NU20_ROW_STRIDE  # 20,145
+NU20_FILE_BYTES = YF4_HEADER_BYTES + NU20_PAYLOAD_BYTES      # 20 MiB + 512 B
+NU20_RGB65_FILE_BYTES = RGB65_FILE_BYTES + NU20_PAYLOAD_BYTES  # 20 MiB + 1024 B
 MIPU_EXT_TOTAL_BYTES = MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES  # 808 bytes (MP01 + HS01 + RG01 in RAM)
 
 # Verified Z30 C 1.20 Standard Picture Control downstream ROM tables (E:\Z_30_0120.bin):
@@ -482,6 +488,109 @@ def pack_rg01_block(rg01):
                       *curves[0], *curves[1], *curves[2], 0)
     assert len(buf) == RGB65_BLOCK_BYTES
     return buf
+
+
+def _nu20_partition():
+    """Deterministic BT.601 RGB-gamut-aware UV partition (<= NU20_MAX_ROWS = 20,145 rows).
+    Returns (row_ids[256, 256] uint32, groups list of lists of (cr, cb) pairs).
+    Zone 1 (1x1): RGB chroma span <= 110 (near-neutral & low-sat, exact 1x1 precision).
+    Zone 2 (2x2): 110 < span <= 265 (reachable RGB gamut, 2x2 averaged).
+    Zone 3 (4x4): span > 265 (outside reachable gamut, 4x4 averaged).
+    """
+    import numpy as np
+    cb, cr = np.meshgrid(np.arange(256, dtype=np.float32), np.arange(256, dtype=np.float32), indexing='xy')
+    u, v = cb - 128.0, cr - 128.0
+    dr = 1.402 * v
+    dg = -0.344136 * u - 0.714136 * v
+    db = 1.772 * u
+    span = np.maximum(np.maximum(dr, dg), db) - np.minimum(np.minimum(dr, dg), db)
+    rows = {}
+    groups = []
+    row_ids = np.zeros((256, 256), dtype=np.uint32)
+    for r in range(256):
+        for c in range(256):
+            s = span[r, c]
+            key = (1, r, c) if s <= 110.0 else ((2, r & ~1, c & ~1) if s <= 265.0 else (4, r & ~3, c & ~3))
+            rid = rows.get(key)
+            if rid is None:
+                rid = len(groups)
+                rows[key] = rid
+                groups.append([])
+            groups[rid].append((r, c))
+            row_ids[r, c] = rid
+    assert len(groups) <= NU20_MAX_ROWS, f'NU20 partition exceeded {NU20_MAX_ROWS}: {len(groups)}'
+    return row_ids, groups
+
+
+def compress_yf4_payload_to_nu20(payload):
+    """Compress a 64 MiB linear YF4 payload into a 20 MiB NU20 payload (20,971,520 bytes).
+    Layout: 65,536 uint32 word offsets (indexed by (Cr<<8)|Cb), followed by N x 257 uint32 rows
+    (256 Y entries + 1 pad word), zero-padded to exact 20 MiB."""
+    import numpy as np
+    assert len(payload) == YF4_PAYLOAD_BYTES
+    src = np.frombuffer(payload, dtype=np.uint8).reshape(256, 256, 256, 4)
+    row_ids, groups = _nu20_partition()
+    out = np.zeros(NU20_PAYLOAD_BYTES // 4, dtype=np.uint32)
+    # Directory: word offset 65536 + row_id * 257 for each (Cr << 8) | Cb
+    out[:NU20_DIR_ENTRIES] = NU20_DIR_ENTRIES + row_ids.reshape(-1) * NU20_ROW_STRIDE
+    # Fill each unique row by channel-wise rounded mean over all (Cr, Cb) in its group.
+    for rid, coords in enumerate(groups):
+        base = NU20_DIR_ENTRIES + rid * NU20_ROW_STRIDE
+        if len(coords) == 1:
+            r, c = coords[0]
+            out[base:base + 256] = src[r, c].view(np.uint32).reshape(256)
+        else:
+            rs = [p[0] for p in coords]
+            cs = [p[1] for p in coords]
+            blk = src[rs, cs, :, :3].astype(np.uint32)  # (K, 256, 3)
+            k = len(coords)
+            avg = (blk.sum(axis=0) + (k // 2)) // k     # (256, 3)
+            out[base:base + 256] = avg[:, 0] | (avg[:, 1] << 8) | (avg[:, 2] << 16)
+    return out.tobytes()
+
+
+def build_nu20_from_yf4(yf4_path, out_path):
+    """Convert an existing 64 MiB .YF4 file (512 B or 1024 B header) into a 20 MiB NU20 .YF4."""
+    raw = Path(yf4_path).read_bytes()
+    if len(raw) == YF4_FILE_BYTES:
+        hdr_len = YF4_HEADER_BYTES
+    elif len(raw) == YF4_RGB65_FILE_BYTES:
+        hdr_len = RGB65_FILE_BYTES
+    else:
+        raise ValueError(f'Unsupported YF4 size {len(raw)} for {yf4_path}')
+    header = bytearray(raw[:hdr_len])
+    nu20_payload = compress_yf4_payload_to_nu20(raw[hdr_len:])
+    digest = hashlib.sha256(nu20_payload).digest()
+    struct.pack_into('<4I', header, 0, YF4_MAGIC, 2, hdr_len, NU20_PAYLOAD_BYTES)
+    header[16:48] = digest
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(header) + nu20_payload)
+    return dict(source=str(yf4_path), output=str(out_path), bytes=hdr_len + NU20_PAYLOAD_BYTES,
+                payload_sha256=digest.hex())
+
+
+def build_nu20_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
+    """Convert a .cube string directly into a 20 MiB + 1024 B NU20 .YF4 file."""
+    size, rows = parse_cube_text(cube_text)
+    grid65 = resample_to_65_u16(size, rows)
+    payload = compress_yf4_payload_to_nu20(generate_yf4_payload(grid65))
+    mipu, hs01, rg01 = compile_grid65_to_rgb65_isp(grid65)
+    mipu = dict(mipu, flags=int(mipu['flags']) & ~MIPU_FLAG_DIRECT_ISP)
+    digest = hashlib.sha256(payload).digest()
+    label = (title or Path(source).stem).encode('ascii', 'replace')[:32].ljust(32, b'\0')
+    header = bytearray(RGB65_FILE_BYTES)
+    struct.pack_into('<4I', header, 0, YF4_MAGIC, 2, RGB65_FILE_BYTES, NU20_PAYLOAD_BYTES)
+    header[16:48] = digest
+    header[48:80] = label
+    header[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES] = pack_mipu_block(mipu)
+    header[HSL_BLOCK_OFFSET:HSL_BLOCK_OFFSET + HSL_BLOCK_BYTES] = pack_hs01_block(hs01)
+    header[YF4_HEADER_BYTES:YF4_HEADER_BYTES + RGB65_BLOCK_BYTES] = pack_rg01_block(rg01)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(header) + payload)
+    return dict(source=str(source), output=str(out_path), source_size=size,
+                bytes=NU20_RGB65_FILE_BYTES, payload_sha256=digest.hex())
 
 
 def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):

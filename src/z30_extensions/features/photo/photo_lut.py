@@ -26,6 +26,10 @@ from ...host.photo_lut import (
     MIPU_FLAG_RGB65,
     MIPU_MAGIC,
     MIPU_TOTAL_BYTES,
+    NU20_DIR_ENTRIES,
+    NU20_FILE_BYTES,
+    NU20_PAYLOAD_BYTES,
+    NU20_RGB65_FILE_BYTES,
     RGB65_BLOCK_BYTES,
     RGB65_FILE_BYTES,
     RGB65_FLAG_VALID,
@@ -68,7 +72,9 @@ LOAD_CHUNK = 0x40000         # 256 KiB (< 0x45000 stock line-maintenance thresho
 # dropped (16 MiB, 4 MiB). RAW+JPEG and other memory-hungry modes can leave no 64 MiB block in
 # any image pool; the smaller tables still apply the LUT (chroma input step 2 or 4 of 256).
 # A reduced table is read one Cr plane (256 KiB) at a time into a staging chunk after it.
-TABLE_SHIFTS = (0, 1, 2)
+TABLE_SHIFTS = (0, 1, 2, 3)  # 0: 64 MiB, 1: 16 MiB, 2: 4 MiB, 3: 20 MiB non-uniform (NU20)
+UNIFORM_SHIFTS = 3           # shifts 0..2 are uniform tiers for 64 MiB .YF4 files
+NU20_SHIFT = 3               # 20 MiB non-uniform table (65536-entry dir + 257-word stride rows)
 MIN_TABLE_SHIFT = 0          # 1 skips the 64 MiB tier (16 MiB table first): a test switch
 # Native Picture Control property nudge: toggling 0x0526 (eDSID_Setting_PictureControl) to an
 # adjacent valid value (1=Standard / 2=Neutral) and back with a 40ms gap makes Nikon's own
@@ -139,6 +145,7 @@ ST_T_POST = 80
 ST_HIST_POS = 84
 ST_PEER = 88           # strips the worker did on the last main image (bit 30: the hook ran on core 1,
                        # bit 31: the worker timed out)
+ST_MODE = 92           # table quality mode: 0 = High Quality (64 MiB lossless), 1 = High Efficiency (16 MiB)
 ST_HIST = 132
 HIST_ENTRIES = 8
 HIST_ENTRY_BYTES = 32
@@ -158,7 +165,7 @@ R_POOL_RANGE = 11
 R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
 
-CORE_BYTES = 20480
+CORE_BYTES = 24576
 
 # Dual-core images (docs/lut-dual-core-research.md): images of SPLIT_MIN_ROWS rows or more
 # (the main image and the largest preview) are processed in SPLIT_ROWS-row strips through
@@ -663,14 +670,14 @@ def _in_place(src, prefix):
 
 
 def _apply_nv16_ip_asm(shift=0):
-    if not shift:
-        return _apply_nv16_ip_fast_asm()
+    if shift in (0, 1, 3):
+        return _apply_nv16_ip_fast_asm(shift)
     return _chroma_variant(_in_place(_apply_nv16_src(), 'nv16'), shift, 'nv16i')
 
 
 def _apply_nv12_ip_asm(shift=0):
-    if not shift:
-        return _apply_nv12_ip_fast_asm()
+    if shift in (0, 1, 3):
+        return _apply_nv12_ip_fast_asm(shift)
     return _chroma_variant(_in_place(_apply_nv12_src(), 'nv12'), shift, 'nv12i')
 
 
@@ -705,10 +712,14 @@ def _chroma_variant(src, shift, prefix):
 
 
 def _apply_nv16_asm(shift=0):
+    if shift == NU20_SHIFT:
+        return 'plut_apply_nv16_s3:b.w plut_apply_nv16i_s3;'
     return _chroma_variant(_apply_nv16_src(), shift, 'nv16')
 
 
 def _apply_nv12_asm(shift=0):
+    if shift == NU20_SHIFT:
+        return 'plut_apply_nv12_s3:b.w plut_apply_nv12i_s3;'
     return _chroma_variant(_apply_nv12_src(), shift, 'nv12')
 
 
@@ -756,19 +767,38 @@ def _half(dst, a, b):
     return _uhsub8('r12', a, b) + _usub8(dst, a, 'r12')
 
 
-def _apply_nv16_ip_fast_asm():
-    """Cached in-place 64 MiB (shift=0) NV16 kernel with dual-group interleaved index reuse
-    (no explicit PLD) and fused single-write-back strength blending (all 4 strengths, bit-exact).
+def _apply_nv16_ip_fast_asm(shift=0):
+    """Cached in-place 64 MiB (shift=0) or 16 MiB (shift=1) NV16 kernel with dual-group
+    interleaved index reuse (no explicit PLD) and fused single-write-back strength blending
+    (all 4 strengths, bit-exact).
 
     Stack layout (40 bytes):
     [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y_row, [20]=uv_row, [24]=total_rows, [28]=strength
     """
+    pfx = f'nv16is{shift}' if shift else 'nv16i'
+    entry = f'plut_apply_nv16i_s{shift}' if shift else 'plut_apply_nv16i'
+
     def prep_quad(regs, off):
         b0, b1, b2, b3 = regs
+        if shift == 0:
+            return (
+                f'ldr r12,[r4,#{off}];ldrh {b0},[r5,#{off}];ldrh {b2},[r5,#{off + 2}];'
+                f'lsl {b0},{b0},#8;lsl {b2},{b2},#8;'
+                + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0)
+                + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16)
+            )
+        if shift == NU20_SHIFT:
+            return (
+                f'ldr r12,[r4,#{off}];ldrh {b0},[r5,#{off}];ldrh {b2},[r5,#{off + 2}];'
+                f'ldr {b0},[r8,{b0},lsl #2];ldr {b2},[r8,{b2},lsl #2];'
+                + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0)
+                + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16)
+            )
         return (
             f'ldr r12,[r4,#{off}];ldrh {b0},[r5,#{off}];ldrh {b2},[r5,#{off + 2}];'
-            f'lsl {b0},{b0},#8;lsl {b2},{b2},#8;'
+            f'ubfx lr,{b0},#1,#7;lsr {b0},{b0},#9;lsl lr,lr,#8;orr {b0},lr,{b0},lsl #15;'
             + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0)
+            + f'ubfx lr,{b2},#1,#7;lsr {b2},{b2},#9;lsl lr,lr,#8;orr {b2},lr,{b2},lsl #15;'
             + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16)
         )
 
@@ -799,69 +829,91 @@ def _apply_nv16_ip_fast_asm():
 
     ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
     loops = ''.join(
-        f'nv16i_s{k}:'
+        f'{pfx}_s{k}:'
         + step(ga, gb, k, True) + step(gb, ga, k, True)
-        + f'subs r11,#1;bne nv16i_s{k};'
-        + 'b nv16i_tail_chk;'
+        + f'subs r11,#1;bne {pfx}_s{k};'
+        + f'b {pfx}_tail_chk;'
         for k in (0, 2, 1, 3)
     )
+    tail_uv = (
+        'lsls r2,r2,#8;orr r2,r2,r3,lsl #16;' if shift == 0 else
+        'orr r2,r2,r3,lsl #8;ldr r2,[r8,r2,lsl #2];' if shift == NU20_SHIFT else
+        'lsrs r2,r2,#1;lsrs r3,r3,#1;lsls r2,r2,#8;orr r2,r2,r3,lsl #15;'
+    )
     return (
-        'plut_apply_nv16i:push {r4-r11,lr};sub sp,#40;'
-        'ldr r4,[r0,#0];ldr r5,[r0,#4];'
-        'ldr r1,[r0,#8];str r1,[sp,#8];'
-        'ldr r1,[r0,#12];str r1,[sp,#12];str r1,[sp,#24];'
+        f'{entry}:push {{r4-r11,lr}};sub sp,#56;'
+        'ldr r4,[r0,#0];ldr r5,[r0,#4];str r4,[sp,#32];str r5,[sp,#36];'
+        'ldr r1,[r0,#8];str r1,[sp,#40];'
+        'ldr r1,[r0,#12];str r1,[sp,#24];'
         'ldr r1,[r0,#16];str r1,[sp,#0];'
         'ldr r1,[r0,#20];str r1,[sp,#4];'
         'ldr r1,[r0,#44];str r1,[sp,#28];'
-        'ldr r8,[r0,#24];'
-        'ldr r1,[sp,#24];cmp r1,#512;blo nv16i_row;'
+        'ldr r8,[r0,#24];movs r1,#0;str r1,[sp,#44];'
+        f'ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_tile;'
         'movs r0,#0;bl plut_draw_popup;'
-        'nv16i_row:ldr r7,[sp,#12];cmp r7,#0;beq nv16i_done;'
-        f'tst r7,#{POPUP_REPAINT_ROWS - 1};bne nv16i_np;ldr r1,[sp,#24];cmp r1,#512;blo nv16i_np;'
+        # 2D tile loop (128 cols x strip rows) when rows <= 16: keeps vertically adjacent colors
+        # hot in L1/L2 instead of evicting them across a 5568-pixel row scan.
+        f'{pfx}_tile:ldr r0,[sp,#44];ldr r1,[sp,#40];cmp r0,r1;bhs {pfx}_done;'
+        'sub r1,r1,r0;ldr r2,[sp,#24];cmp r2,#16;bhi ' + f'{pfx}_tw_ok;'
+        'cmp r1,#128;it hi;movhi r1,#128;'
+        f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#32];add r4,r4,r0;ldr r5,[sp,#36];add r5,r5,r0;'
+        'str r2,[sp,#12];'
+        f'{pfx}_row:ldr r7,[sp,#12];cmp r7,#0;beq {pfx}_tile_next;'
+        f'tst r7,#{POPUP_REPAINT_ROWS - 1};bne {pfx}_np;ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_np;'
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
-        'nv16i_np:'
-        'str r4,[sp,#16];str r5,[sp,#20];ldr r11,[sp,#8];cmp r11,#12;blo nv16i_tail;'
+        f'{pfx}_np:'
+        f'str r4,[sp,#16];str r5,[sp,#20];ldr r11,[sp,#8];cmp r11,#12;blo {pfx}_tail;'
         + prep_quad(ga, 0) +
         'subs r11,#4;lsrs r11,r11,#3;'
-        'ldr r12,[sp,#28];cmp r12,#0;beq nv16i_s0;cmp r12,#2;beq nv16i_s2;cmp r12,#1;beq nv16i_s1;b nv16i_s3;'
+        f'ldr r12,[sp,#28];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
         + loops +
-        'nv16i_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;b nv16i_col;'
-        'nv16i_tail:mov r9,r11;'
-        'nv16i_col:cmp r9,#0;beq nv16i_row_end;'
+        f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;b {pfx}_col;'
+        f'{pfx}_tail:mov r9,r11;'
+        f'{pfx}_col:cmp r9,#0;beq {pfx}_row_end;'
         'ldrb r0,[r4,#0];ldrb r1,[r4,#1];ldrb r2,[r5,#0];ldrb r3,[r5,#1];'
-        'lsls r2,r2,#8;orr r2,r2,r3,lsl #16;'
-        'orr r10,r2,r0;ldr r10,[r8,r10,lsl #2];'
-        'cmp r0,r1;beq nv16i_same;'
-        'orr r11,r2,r1;ldr r11,[r8,r11,lsl #2];b nv16i_store;'
-        'nv16i_same:mov r11,r10;'
-        'nv16i_store:' + _uhsub8('r0', 'r10', 'r11') + _usub8('r0', 'r10', 'r0') +
+        + tail_uv +
+        'add r10,r2,r0;ldr r10,[r8,r10,lsl #2];'
+        f'cmp r0,r1;beq {pfx}_same;'
+        f'add r11,r2,r1;ldr r11,[r8,r11,lsl #2];b {pfx}_store;'
+        f'{pfx}_same:mov r11,r10;'
+        f'{pfx}_store:' + _uhsub8('r0', 'r10', 'r11') + _usub8('r0', 'r10', 'r0') +
         'uxtb r1,r10;bfi r1,r11,#8,#8;ubfx r0,r0,#8,#16;orr r1,r1,r0,lsl #16;'
-        'ldr r2,[sp,#28];cbz r2,nv16i_twb;'
+        f'ldr r2,[sp,#28];cbz r2,{pfx}_twb;'
         'ldrh r0,[r4];ldrh r3,[r5];orr r0,r0,r3,lsl #16;'
         'bl plut_blend_word;mov r1,r0;'
-        'nv16i_twb:strh r1,[r4],#2;lsrs r1,r1,#16;strh r1,[r5],#2;'
-        'subs r9,#2;b nv16i_col;'
-        'nv16i_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
+        f'{pfx}_twb:strh r1,[r4],#2;lsrs r1,r1,#16;strh r1,[r5],#2;'
+        f'subs r9,#2;b {pfx}_col;'
+        f'{pfx}_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
         'ldr r0,[sp,#0];add r4,r4,r0;ldr r0,[sp,#4];add r5,r5,r0;'
-        'ldr r7,[sp,#12];subs r7,#1;str r7,[sp,#12];b nv16i_row;'
-        'nv16i_done:ldr r1,[sp,#24];cmp r1,#512;blo nv16i_exit;'
+        f'ldr r7,[sp,#12];subs r7,#1;str r7,[sp,#12];b {pfx}_row;'
+        f'{pfx}_tile_next:ldr r0,[sp,#44];ldr r1,[sp,#8];add r0,r0,r1;str r0,[sp,#44];b {pfx}_tile;'
+        f'{pfx}_done:ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        'nv16i_exit:add sp,#40;pop {r4-r11,pc};'
+        f'{pfx}_exit:add sp,#56;pop {{r4-r11,pc}};'
     )
 
 
-def _apply_nv12_ip_fast_asm():
-    """Cached in-place 64 MiB (shift=0) NV12 kernel with dual-group interleaved index reuse
-    (no explicit PLD) and fused single-write-back strength blending (all 4 strengths, bit-exact).
+def _apply_nv12_ip_fast_asm(shift=0):
+    """Cached in-place 64 MiB (shift=0) or 16 MiB (shift=1) NV12 kernel with dual-group
+    interleaved index reuse (no explicit PLD) and fused single-write-back strength blending
+    (all 4 strengths, bit-exact).
 
     Stack layout (44 bytes):
     [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y0_row, [20]=uv_row, [24]=unused,
     [28]=cb_sum, [32]=strength, [36]=total_rows
     """
+    pfx = f'nv12is{shift}' if shift else 'nv12i'
+    entry = f'plut_apply_nv12i_s{shift}' if shift else 'plut_apply_nv12i'
+
     def prep_blk(regs, off):
         b0, b1, b2, b3 = regs
+        uv_load = (
+            f'ldrh {b2},[r5,#{off}];lsl {b2},{b2},#8;' if shift == 0 else
+            f'ldrh {b2},[r5,#{off}];ldr {b2},[r8,{b2},lsl #2];' if shift == NU20_SHIFT else
+            f'ldrh {b2},[r5,#{off}];ubfx r12,{b2},#1,#7;lsr {b2},{b2},#9;lsl r12,r12,#8;orr {b2},r12,{b2},lsl #15;'
+        )
         return (
-            f'ldrh {b2},[r5,#{off}];lsl {b2},{b2},#8;'
+            uv_load +
             f'ldrh r12,[r4,#{off}];'
             + _uxtab(b1, b2, 'r12', 8) + _uxtab(b0, b2, 'r12', 0)
             + f'ldrh r12,[lr,#{off}];'
@@ -904,60 +956,71 @@ def _apply_nv12_ip_fast_asm():
 
     ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
     loops = ''.join(
-        f'nv12i_s{k}:'
+        f'{pfx}_s{k}:'
         + step(ga, gb, k, True) + step(gb, ga, k, True)
-        + f'subs r11,#1;bne nv12i_s{k};'
-        + 'b nv12i_tail_chk;'
+        + f'subs r11,#1;bne {pfx}_s{k};'
+        + f'b {pfx}_tail_chk;'
         for k in (0, 2, 1, 3)
     )
+    tail_uv = (
+        'lsls r2,r2,#8;orr r2,r2,r3,lsl #16;' if shift == 0 else
+        'orr r2,r2,r3,lsl #8;ldr r2,[r8,r2,lsl #2];' if shift == NU20_SHIFT else
+        'lsrs r2,r2,#1;lsrs r3,r3,#1;lsls r2,r2,#8;orr r2,r2,r3,lsl #15;'
+    )
     return (
-        'plut_apply_nv12i:push {r4-r11,lr};sub sp,#44;'
-        'ldr r4,[r0,#0];ldr r5,[r0,#4];'
-        'ldr r1,[r0,#8];str r1,[sp,#8];'
-        'ldr r1,[r0,#12];str r1,[sp,#12];str r1,[sp,#36];'
+        f'{entry}:push {{r4-r11,lr}};sub sp,#60;'
+        'ldr r4,[r0,#0];ldr r5,[r0,#4];str r4,[sp,#40];str r5,[sp,#44];'
+        'ldr r1,[r0,#8];str r1,[sp,#48];'
+        'ldr r1,[r0,#12];str r1,[sp,#36];'
         'ldr r1,[r0,#16];str r1,[sp,#0];'
         'ldr r1,[r0,#20];str r1,[sp,#4];'
         'ldr r1,[r0,#44];str r1,[sp,#32];'
-        'ldr r8,[r0,#24];'
-        'nv12i_row:ldr r7,[sp,#12];cmp r7,#2;blo nv12i_done;'
-        f'tst r7,#{POPUP_REPAINT_ROWS - 2};bne nv12i_np;ldr r1,[sp,#36];cmp r1,#512;blo nv12i_np;'
+        'ldr r8,[r0,#24];movs r1,#0;str r1,[sp,#52];'
+        f'{pfx}_tile:ldr r0,[sp,#52];ldr r1,[sp,#48];cmp r0,r1;bhs {pfx}_done;'
+        f'sub r1,r1,r0;ldr r2,[sp,#36];cmp r2,#16;bhi {pfx}_tw_ok;'
+        'cmp r1,#128;it hi;movhi r1,#128;'
+        f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#40];add r4,r4,r0;ldr r5,[sp,#44];add r5,r5,r0;'
+        'str r2,[sp,#12];'
+        f'{pfx}_row:ldr r7,[sp,#12];cmp r7,#2;blo {pfx}_tile_next;'
+        f'tst r7,#{POPUP_REPAINT_ROWS - 2};bne {pfx}_np;ldr r1,[sp,#36];cmp r1,#512;blo {pfx}_np;'
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
-        'nv12i_np:'
+        f'{pfx}_np:'
         'ldr r1,[sp,#0];add lr,r4,r1;str r4,[sp,#16];str r5,[sp,#20];'
-        'ldr r11,[sp,#8];cmp r11,#6;blo nv12i_tail;'
+        f'ldr r11,[sp,#8];cmp r11,#6;blo {pfx}_tail;'
         'subs r11,#2;lsrs r11,r11,#2;'
         + prep_blk(ga, 0) +
-        'ldr r12,[sp,#32];cmp r12,#0;beq nv12i_s0;cmp r12,#2;beq nv12i_s2;cmp r12,#1;beq nv12i_s1;b nv12i_s3;'
+        f'ldr r12,[sp,#32];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
         + loops +
-        'nv12i_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;mov r12,lr;b nv12i_col;'
-        'nv12i_tail:mov r9,r11;mov r12,lr;'
-        'nv12i_col:cmp r9,#0;beq nv12i_row_end;'
-        'ldrb r2,[r5,#0];ldrb r3,[r5,#1];lsls r2,r2,#8;orr r2,r2,r3,lsl #16;'
-        'ldrb r0,[r4,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
-        'ldrb r0,[r4,#1];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];'
+        f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;mov r12,lr;b {pfx}_col;'
+        f'{pfx}_tail:mov r9,r11;mov r12,lr;'
+        f'{pfx}_col:cmp r9,#0;beq {pfx}_row_end;'
+        'ldrb r2,[r5,#0];ldrb r3,[r5,#1];' + tail_uv +
+        'ldrb r0,[r4,#0];add r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
+        'ldrb r0,[r4,#1];add r0,r2,r0;ldr r11,[r8,r0,lsl #2];'
         'uxtb r6,r10;bfi r6,r11,#8,#8;'
         'ubfx r0,r10,#8,#8;ubfx r1,r11,#8,#8;add r0,r0,r1;str r0,[sp,#28];'
         'ubfx r0,r10,#16,#8;ubfx r1,r11,#16,#8;add r3,r0,r1;'
-        'ldrb r0,[r12,#0];orr r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
-        'ldrb r0,[r12,#1];orr r0,r2,r0;ldr r11,[r8,r0,lsl #2];'
+        'ldrb r0,[r12,#0];add r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
+        'ldrb r0,[r12,#1];add r0,r2,r0;ldr r11,[r8,r0,lsl #2];'
         'bfi r6,r10,#16,#8;bfi r6,r11,#24,#8;'
         'ldr r0,[sp,#28];ubfx r1,r10,#8,#8;add r0,r0,r1;ubfx r1,r11,#8,#8;add r0,r0,r1;adds r0,#2;lsrs r0,#2;'
         'ubfx r1,r10,#16,#8;add r3,r3,r1;ubfx r1,r11,#16,#8;add r3,r3,r1;adds r3,#2;lsrs r3,#2;'
         'orr r7,r0,r3,lsl #8;'
-        'ldr r2,[sp,#32];cbz r2,nv12i_twb;'
+        f'ldr r2,[sp,#32];cbz r2,{pfx}_twb;'
         'push {r12};'
         'ldrh r0,[r4];ldrh r1,[r12];orr r0,r0,r1,lsl #16;mov r1,r6;bl plut_blend_word;mov r6,r0;'
         'ldrh r0,[r5];mov r1,r7;bl plut_blend_word;mov r7,r0;'
         'pop {r12};'
-        'nv12i_twb:strh r6,[r4],#2;lsrs r6,r6,#16;strh r6,[r12],#2;'
+        f'{pfx}_twb:strh r6,[r4],#2;lsrs r6,r6,#16;strh r6,[r12],#2;'
         'strh r7,[r5],#2;'
-        'subs r9,#2;b nv12i_col;'
-        'nv12i_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
+        f'subs r9,#2;b {pfx}_col;'
+        f'{pfx}_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
         'ldr r0,[sp,#0];add r4,r4,r0,lsl #1;ldr r0,[sp,#4];add r5,r5,r0;'
-        'ldr r7,[sp,#12];subs r7,#2;str r7,[sp,#12];b nv12i_row;'
-        'nv12i_done:ldr r1,[sp,#36];cmp r1,#512;blo nv12i_exit;'
+        f'ldr r7,[sp,#12];subs r7,#2;str r7,[sp,#12];b {pfx}_row;'
+        f'{pfx}_tile_next:ldr r0,[sp,#52];ldr r1,[sp,#8];add r0,r0,r1;str r0,[sp,#52];b {pfx}_tile;'
+        f'{pfx}_done:ldr r1,[sp,#36];cmp r1,#512;blo {pfx}_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        'nv12i_exit:add sp,#44;pop {r4-r11,pc};'
+        f'{pfx}_exit:add sp,#60;pop {{r4-r11,pc}};'
     )
 
 
@@ -1275,15 +1338,43 @@ def _pool_and_load_asm(mipu_buf):
 
         'plut_ensure_loaded:push {r4-r11,lr};sub sp,#544;'
         'mov r4,r0;mov r5,r1;'
-        f'ldr r6,[r4,#{ST_TABLE}];cmp r6,#0;beq need_alloc;'
+        f'ldr r6,[r4,#{ST_TABLE}];cmp r6,#0;beq do_open;'
         f'ldr r0,[r4,#{ST_LOADED_SLOT}];cmp r0,r5;beq load_ok;'
-        'b do_sd_load;'
 
-        # For each table size (TABLE_SHIFTS: 64, 16, 4 MiB; the reduced ones with a 256 KiB
-        # staging chunk after them) scan all 80 stock pools (0..0x4F) for an active pool with
-        # that much available. [sp,#528] = shift, [sp,#532] = bytes. Record the most specific
-        # failure reason of the last size in r9 (R_POOL_NO_AVAIL -> ALLOC_NULL -> RANGE -> PAGE).
-        f'need_alloc:movs r0,#{MIN_TABLE_SHIFT};str r0,[sp,#528];'
+        # Open A:\Z30\LUT\LUT%02d.YF4 (or legacy LUT%d.YF4 for 1..9) and inspect file size first
+        # so we know whether to allocate a 20 MiB NU20 pool (ST_SHIFT=3) or a 64/16/4 MiB uniform pool.
+        'do_open:'
+        f'movs r0,#0;str r0,[r4,#{ST_LOADED_SLOT}];'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#500];'
+        'mov r0,r5;bl plut_open_slot;'
+        f'mov r8,r0;cmp r8,#0;bge open_ok;movs r0,#{R_FS_OPEN};b load_exit;'
+        'open_ok:movs r0,#0;str r0,[sp,#536];'
+        f'mov r0,r8;movs r1,#0;movs r2,#2;add r3,sp,#536;{n(FS_SEEK)}'
+        f'ldr r0,[sp,#536];movs r2,#0;'
+        f'{c("r1", YF4_FILE_BYTES)}cmp r0,r1;beq size_512;'
+        f'{c("r1", YF4_RGB65_FILE_BYTES)}cmp r0,r1;beq size_1024;'
+        'movs r2,#1;'
+        f'{c("r1", NU20_FILE_BYTES)}cmp r0,r1;beq size_512;'
+        f'{c("r1", NU20_RGB65_FILE_BYTES)}cmp r0,r1;beq size_1024;'
+        f'mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_SIZE};b load_exit;'
+        f'size_512:movw r0,#{YF4_HEADER_BYTES};str r0,[sp,#508];b size_ok;'
+        f'size_1024:movw r0,#{RGB65_FILE_BYTES};str r0,[sp,#508];'
+        'size_ok:str r2,[sp,#504];movs r0,#0;str r0,[sp,#536];'
+        f'mov r0,r8;movs r1,#0;movs r2,#0;add r3,sp,#536;{n(FS_SEEK)}'
+
+        # Reuse existing pool if its kind (NU20 vs uniform) matches; otherwise release and reallocate.
+        'cmp r6,#0;beq need_alloc;'
+        f'ldr r0,[r4,#{ST_SHIFT}];ldr r1,[sp,#504];'
+        'cmp r1,#0;bne chk_nu20_pool;'
+        f'cmp r0,#{NU20_SHIFT};bne have_pool;b rel_and_alloc;'
+        f'chk_nu20_pool:cmp r0,#{NU20_SHIFT};beq have_pool;'
+        'rel_and_alloc:mov r0,r4;bl plut_release_pool;'
+
+        # Scan all 80 stock pools (0..0x4F) for an active pool with enough contiguous RAM.
+        # [sp,#496] = saved fd, [sp,#528] = shift (0..2 uniform, 3 NU20), [sp,#532] = bytes.
+        'need_alloc:str r8,[sp,#496];ldr r0,[sp,#504];cmp r0,#0;beq alloc_uniform;'
+        f'movs r0,#{NU20_SHIFT};str r0,[sp,#528];{c("r1", NU20_PAYLOAD_BYTES)}b tier_size;'
+        f'alloc_uniform:ldr r0,[r4,#{ST_MODE}];cmp r0,#{UNIFORM_SHIFTS - 1};it hi;movhi r0,#0;str r0,[sp,#528];'
         f'tier_loop:ldr r0,[sp,#528];lsls r0,r0,#1;{c("r1", YF4_PAYLOAD_BYTES)}lsrs r1,r1,r0;'
         f'cmp r0,#0;beq tier_size;{c("r2", LOAD_CHUNK)}add r1,r1,r2;'
         f'tier_size:str r1,[sp,#532];movs r7,#0;movs r9,#{R_POOL_NO_AVAIL};'
@@ -1302,31 +1393,17 @@ def _pool_and_load_asm(mipu_buf):
         'cmp r0,#2;bne bad_page;'
         f'ldr r0,[sp,#528];str r0,[r4,#{ST_SHIFT}];'
         f'str r8,[r4,#{ST_WRAPPER}];str r7,[r4,#{ST_POOL_IDX}];str r6,[r4,#{ST_TABLE}];dmb sy;'
-        'b do_sd_load;'
+        'ldr r8,[sp,#496];b have_pool;'
         f'bad_range:movs r9,#{R_POOL_RANGE};b free_try_next;'
         f'bad_page:movs r9,#{R_POOL_PAGE};'
         f'free_try_next:mov r0,r8;mov r1,r7;{n(POOL_FREE)}'
         'pool_next:adds r7,#1;b pool_scan;'
-        f'pool_scan_fail:ldr r0,[sp,#528];adds r0,#1;str r0,[sp,#528];cmp r0,#{len(TABLE_SHIFTS)};blo tier_loop;'
-        'mov r0,r9;b load_exit;'
+        f'pool_scan_fail:ldr r0,[sp,#528];adds r0,#1;str r0,[sp,#528];cmp r0,#{UNIFORM_SHIFTS};blo tier_loop;'
+        f'ldr r0,[sp,#496];{n(FS_CLOSE)}mov r0,r9;b load_exit;'
 
-        # Open A:\Z30\LUT\LUT%02d.YF4 (or legacy LUT%d.YF4 for 1..9) via shared helper.
-        'do_sd_load:'
-        f'movs r0,#0;str r0,[r4,#{ST_LOADED_SLOT}];'
-        f'{c("r0", MS_CLOCK)}ldr r9,[r0];'
-        'mov r0,r5;bl plut_open_slot;'
-        f'mov r8,r0;cmp r8,#0;bge open_ok;movs r0,#{R_FS_OPEN};b load_exit;'
-        'open_ok:movs r0,#0;str r0,[sp,#536];'
-        f'mov r0,r8;movs r1,#0;movs r2,#2;add r3,sp,#536;{n(FS_SEEK)}'
-        f'ldr r0,[sp,#536];{c("r1", YF4_FILE_BYTES)}cmp r0,r1;beq size_512;'
-        f'{c("r1", YF4_RGB65_FILE_BYTES)}cmp r0,r1;beq size_1024;'
-        f'mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_SIZE};b load_exit;'
-        f'size_512:movw r0,#{YF4_HEADER_BYTES};str r0,[sp,#508];b size_ok;'
-        f'size_1024:movw r0,#{RGB65_FILE_BYTES};str r0,[sp,#508];'
-        'size_ok:movs r0,#0;str r0,[sp,#536];'
-        f'mov r0,r8;movs r1,#0;movs r2,#0;add r3,sp,#536;{n(FS_SEEK)}'
         # Read 512-byte header into 64B-aligned pool buffer r6 with cache maintenance (FS_READ uses DMA!),
-        # then extract optional 'MP01' + 'HS01' preview blocks at +0x60 before streaming the 64 MiB payload.
+        # then extract optional 'MP01' + 'HS01' preview blocks at +0x60 before streaming the payload.
+        'have_pool:'
         f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};add r3,sp,#536;{n(FS_READ)}'
         f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];cmp r0,#{YF4_HEADER_BYTES};bne read_fail;'
@@ -1347,17 +1424,24 @@ def _pool_and_load_asm(mipu_buf):
         f'{c("r2", mipu_buf)}mov r0,r6;add r1,r2,#{MIPU_TOTAL_BYTES};movs r3,#{RGB65_BLOCK_BYTES // 4};'
         'rg01_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne rg01_cp;dmb sy;'
         'no_rg01_hdr:'
-        # Stream 64 MiB payload in 256 KiB chunks directly into image-pool buffer r6.
+        # Stream 64 MiB (ST_SHIFT=0) or 20 MiB NU20 (ST_SHIFT=3) payload in 256 KiB chunks.
         'movs r0,#0;bl plut_draw_popup;'
-        f'ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;bne small_load;'
-        'movs r7,#0;'
-        f'chunk_loop:{c("r0", YF4_PAYLOAD_BYTES)}cmp r7,r0;bhs chunks_done;'
+        f'ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;beq load_64m;cmp r0,#{NU20_SHIFT};bne small_load;'
+        f'{c("r1", NU20_PAYLOAD_BYTES)}b start_chunks;'
+        f'load_64m:{c("r1", YF4_PAYLOAD_BYTES)}'
+        'start_chunks:str r1,[sp,#512];movs r7,#0;'
+        'chunk_loop:ldr r0,[sp,#512];cmp r7,r0;bhs chunks_verify;'
         f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;add r1,r6,r7;{c("r2", LOAD_CHUNK)}add r3,sp,#536;{n(FS_READ)}'
         f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];{c("r1", LOAD_CHUNK)}cmp r0,r1;bne read_fail;'
         f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
         f'{c("r0", LOAD_CHUNK)}add r7,r7,r0;'
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;tst r7,#0x003c0000;bne chunk_loop;movs r0,#1;{n(RTOS_SLEEP)}b chunk_loop;'
+        # Verify NU20 directory word offsets stay within [NU20_DIR_ENTRIES, NU20_PAYLOAD_BYTES//4 - 256].
+        f'chunks_verify:ldr r0,[r4,#{ST_SHIFT}];cmp r0,#{NU20_SHIFT};bne chunks_done;'
+        f'{c("r1", NU20_DIR_ENTRIES)}{c("r2", NU20_PAYLOAD_BYTES // 4 - 256)}movs r3,#0;'
+        'nu20_chk:ldr r0,[r6,r3,lsl #2];cmp r0,r1;blo read_fail;cmp r0,r2;bhi read_fail;'
+        'adds r3,#1;cmp r3,r1;blo nu20_chk;b chunks_done;'
         # Reduced table (shift s in [sp,#520]): read every (1 << s)-th Cr plane (256 Cb rows of
         # 1 KiB) into the staging chunk after the table, keep every (1 << s)-th Cb row of it.
         # [sp,#512] rows left, [sp,#516] staging, [sp,#524] next table row; r7 = kept planes.
@@ -1385,7 +1469,7 @@ def _pool_and_load_asm(mipu_buf):
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
         f'mov r0,r8;{n(FS_CLOSE)}'
         f'dmb sy;str r5,[r4,#{ST_LOADED_SLOT}];'
-        f'{c("r0", MS_CLOCK)}ldr r0,[r0];subs r0,r0,r9;str r0,[r4,#{ST_LOAD_MS}];'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[sp,#500];subs r0,r0,r1;str r0,[r4,#{ST_LOAD_MS}];'
         'load_ok:movs r0,#1;b load_exit;'
         f'read_fail:movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_READ};'
         'load_exit:add sp,#544;pop {r4-r11,pc};'
@@ -2006,9 +2090,9 @@ def _hook_asm(get, state_offset, mipu_buf=0):
         # Apply YF4 transform in place, with the kernel for the loaded table size.
         f'no_pre_ci:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#52];'
         f'ldr r0,[r7,#{ST_STRENGTH}];cmp r0,#3;it hi;movhi r0,#0;str r0,[sp,#44];'
-        # Kernel index (plut_kcall): table shift 0..2, +3 for NV12; an unknown shift runs the full table.
+        # Kernel index (plut_kcall): table shift 0..3, +len(TABLE_SHIFTS) for NV12; an unknown shift runs the full table.
         f'ldr r1,[r7,#{ST_SHIFT}];cmp r1,#{TABLE_SHIFTS[-1]};it hi;movhi r1,#0;'
-        'cmp r11,#2;it eq;addeq r1,#3;'
+        f'cmp r11,#2;it eq;addeq r1,#{len(TABLE_SHIFTS)};'
         'mov r0,sp;mov r2,r11;mov r3,r10;bl plut_split;str r0,[sp,#60];'
         # Batch plane cache clean once after LUT transform (in 256 KiB chunks).
         f'apply_done:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#56];'

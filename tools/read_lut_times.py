@@ -69,8 +69,9 @@ def history(dev, offset):
 def line(entry):
     n, size, mode, total, load, pre, kernel, post = entry
     strength, shift, slot, peer = mode & 0xFF, (mode >> 8) & 0xFF, (mode >> 16) & 0xFF, mode >> 24
+    tbl = 'NU20' if shift == 3 else f'table/{1 << (2 * shift)}'
     return (f"#{n:<3} LUT {slot:<2} {size & 0xFFFF}x{size >> 16} {(4 - strength) * 25:>3}% "
-            f"table/{1 << (2 * shift)}: total {total:>5} ms = load {load} + pre-cache {pre} "
+            f"{tbl}: total {total:>5} ms = load {load} + pre-cache {pre} "
             f"+ kernel {kernel} + post-cache {post}; worker {peer} strips")
 
 

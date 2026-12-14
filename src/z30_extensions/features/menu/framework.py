@@ -24,7 +24,7 @@ from .slots import BLOCKS, check_refresh, shared
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
 CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl')),
-              ('effects', 'Image effects', ('plut', 'plutst', 'soft', 'skin', 'grain', 'stamp')),
+              ('effects', 'Image effects', ('plut', 'plutst', 'plutmode', 'soft', 'skin', 'grain', 'stamp')),
               ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'flock', 'level', 'cdisp', 'rednight', 'portrait')),
               ('video', 'Video', ('bitrate', 'gyro')),
               ('sound', None, ('sound',)),
@@ -232,7 +232,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
-    present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, soft=soft, skin=skin,
+    present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, plutmode=plut, soft=soft, skin=skin,
                portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, isodbl=isodbl, sound=sound and grouped).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
@@ -411,6 +411,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('plut', pl, pl.ROWS, restore=('plut_restore',))['draw'] = 'plut_rows'
         from ..photo import photo_lut_strength_ui as pst
         register('plutst', pst, pst.ROWS)
+        from ..photo import photo_lut_mode_ui as pmd
+        register('plutmode', pmd, pmd.ROWS)
     if soft:
         from ..photo import soft_focus_ui as sf
         register('soft', sf, sf.ROWS, restore=('soft_restore',))['draw'] = 'soft_page_labels'
