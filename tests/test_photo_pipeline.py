@@ -334,6 +334,45 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(struct.unpack('<I', u.mem_read(COUNTS + 20, 4))[0], 0)    # P_BUSY was 0 at POOL_FREE!
         self.assertEqual(struct.unpack('<I', u.mem_read(job + par.P_BUSY, 4))[0], 0)
 
+    def test_ps_bare_initializes_cached_flag(self):
+        """Regression (#82 round 5): when pipe_state returns 0, ps_bare must allocate the full
+        strip descriptor, zero offsets 32..80, and set S_CACHED = flags & 2 instead of leaving
+        uninitialized stack garbage at [strip, #84]."""
+        for flags, want_cached in ((1, 0), (3, 2)):
+            with self.subTest(flags=flags):
+                u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                for base in (CODE, 0x20010000, STACK - 0x10000, DONE):
+                    u.mem_map(base, 0x10000)
+                u.mem_write(CODE, assemble(pipe.pipe_asm(GET, STATE_OFFSET, TABLE, PAR, chain_stack=False),
+                                           CODE, pipe.CODE_BYTES))
+                # pipe_state returns 0 -> forces ps_bare
+                u.mem_write(GET, assemble('movs r0,#0;bx lr;', GET, 64))
+                # Stage reads [r1, #84] (S_CACHED) and ORs [r1, #32..80] into COUNTS+0/+4
+                stage_addr = 0x20010800
+                stage_src = (
+                    f'ldr r2,[r1,#{pipe.S_CACHED}];{c("r3", COUNTS)}str r2,[r3];'
+                    'movs r2,#0;movs r0,#32;lp:ldr r12,[r1,r0];orrs r2,r2,r12;adds r0,#4;cmp r0,#84;blo lp;'
+                    f'str r2,[r3,#4];bx lr;'
+                )
+                u.mem_write(stage_addr, assemble(stage_src, stage_addr, 256))
+                desc = bytearray(32)
+                desc[0] = 1
+                struct.pack_into('<HH', desc, 2, YS, CS)
+                struct.pack_into('<HH', desc, 10, W, 16)
+                struct.pack_into('<II', desc, 20, Y_PLANE, C_PLANE)
+                u.mem_write(DESC, bytes(desc))
+                # Poison the stack below STACK so any uninitialized read shows 0xA5A5A5A5.
+                u.mem_write(STACK - 256, b'\xA5' * 256)
+                for reg, val in ((UC_ARM_REG_R0, stage_addr | 1), (UC_ARM_REG_R1, 0),
+                                 (UC_ARM_REG_R2, DESC), (UC_ARM_REG_R3, flags),
+                                 (UC_ARM_REG_SP, STACK), (UC_ARM_REG_LR, DONE | 1)):
+                    u.reg_write(reg, val)
+                u.emu_start((CODE + pipe.ENTRY_STAGE) | 1, DONE)
+                self.assertEqual(u.reg_read(UC_ARM_REG_SP), STACK)
+                got_cached, got_mid = struct.unpack('<2I', u.mem_read(COUNTS, 8))
+                self.assertEqual(got_cached, want_cached)
+                self.assertEqual(got_mid, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

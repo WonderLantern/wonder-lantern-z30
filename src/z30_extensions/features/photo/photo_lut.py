@@ -757,8 +757,8 @@ def _half(dst, a, b):
 
 
 def _apply_nv16_ip_fast_asm():
-    """Cached in-place 64 MiB (shift=0) NV16 kernel with ping-pong prefetched index reuse
-    and fused single-write-back strength blending (all 4 strengths, bit-exact rounding).
+    """Cached in-place 64 MiB (shift=0) NV16 kernel with dual-group interleaved index reuse
+    (no explicit PLD) and fused single-write-back strength blending (all 4 strengths, bit-exact).
 
     Stack layout (40 bytes):
     [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y_row, [20]=uv_row, [24]=total_rows, [28]=strength
@@ -766,10 +766,10 @@ def _apply_nv16_ip_fast_asm():
     def prep_quad(regs, off):
         b0, b1, b2, b3 = regs
         return (
-            f'ldr r12,[r4,#{off}];ldr lr,[r5,#{off}];'
-            f'uxth {b0},lr;lsl {b0},{b0},#8;lsr {b2},lr,#16;lsl {b2},{b2},#8;'
-            + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0) + f'pld [r8,{b0},lsl #2];'
-            + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16) + f'pld [r8,{b2},lsl #2];'
+            f'ldr r12,[r4,#{off}];ldrh {b0},[r5,#{off}];ldrh {b2},[r5,#{off + 2}];'
+            f'lsl {b0},{b0},#8;lsl {b2},{b2},#8;'
+            + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0)
+            + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16)
         )
 
     def step(cur, nxt, strength, prep_next=True):
@@ -778,24 +778,24 @@ def _apply_nv16_ip_fast_asm():
             f'ldr {a0},[r8,{a0},lsl #2];ldr {a1},[r8,{a1},lsl #2];'
             f'ldr {a2},[r8,{a2},lsl #2];ldr {a3},[r8,{a3},lsl #2];'
             + (prep_quad(nxt, 4) if prep_next else '')
-            + f'uxtb r12,{a0};bfi r12,{a1},#8,#8;bfi r12,{a2},#16,#8;bfi r12,{a3},#24,#8;'
-            + _uhsub8('lr', a0, a1) + _usub8(a0, a0, 'lr')
-            + _uhsub8('lr', a2, a3) + _usub8(a2, a2, 'lr')
-            + f'lsr lr,{a0},#8;' + _pkhbt_lsl8('lr', 'lr', a2)
+            + _uhsub8('r12', a0, a1) + _usub8('lr', a0, 'r12')
+            + f'bfi {a0},{a1},#8,#8;bfi {a0},{a2},#16,#8;bfi {a0},{a3},#24,#8;'
+            + _uhsub8('r12', a2, a3) + _usub8(a2, a2, 'r12')
+            + f'lsr lr,lr,#8;' + _pkhbt_lsl8('lr', 'lr', a2)
         )
         if strength == 0:
-            return s + 'str r12,[r4],#4;str lr,[r5],#4;'
+            return s + f'str {a0},[r4],#4;str lr,[r5],#4;'
         if strength == 2:
-            return (s + f'ldr {a0},[r4];ldr {a1},[r5];'
-                    + _uhsub8(a2, a0, 'r12') + _usub8(a0, a0, a2) + f'str {a0},[r4],#4;'
-                    + _uhsub8(a2, a1, 'lr') + _usub8(a1, a1, a2) + f'str {a1},[r5],#4;')
+            return (s + f'ldr {a1},[r4];ldr {a2},[r5];'
+                    + _uhsub8(a3, a1, a0) + _usub8(a1, a1, a3) + f'str {a1},[r4],#4;'
+                    + _uhsub8(a3, a2, 'lr') + _usub8(a2, a2, a3) + f'str {a2},[r5],#4;')
         if strength == 1:
-            return (s + f'ldr {a0},[r4];ldr {a1},[r5];mov {a3},#0;'
-                    + _uhsub8(a2, 'r12', a0) + _shadd8(a2, a2, a3) + _usub8(a0, 'r12', a2) + f'str {a0},[r4],#4;'
-                    + _uhsub8(a2, 'lr', a1) + _shadd8(a2, a2, a3) + _usub8(a1, 'lr', a2) + f'str {a1},[r5],#4;')
-        return (s + f'ldr {a0},[r4];ldr {a1},[r5];mov {a3},#0;'
-                + _uhsub8(a2, a0, 'r12') + _shadd8(a2, a2, a3) + _usub8(a0, a0, a2) + f'str {a0},[r4],#4;'
-                + _uhsub8(a2, a1, 'lr') + _shadd8(a2, a2, a3) + _usub8(a1, a1, a2) + f'str {a1},[r5],#4;')
+            return (s + f'ldr {a1},[r4];ldr {a2},[r5];mov {a3},#0;'
+                    + _uhsub8('r12', a0, a1) + _shadd8('r12', 'r12', a3) + _usub8(a1, a0, 'r12') + f'str {a1},[r4],#4;'
+                    + _uhsub8('r12', 'lr', a2) + _shadd8('r12', 'r12', a3) + _usub8(a2, 'lr', 'r12') + f'str {a2},[r5],#4;')
+        return (s + f'ldr {a1},[r4];ldr {a2},[r5];mov {a3},#0;'
+                + _uhsub8('r12', a1, a0) + _shadd8('r12', 'r12', a3) + _usub8(a1, a1, 'r12') + f'str {a1},[r4],#4;'
+                + _uhsub8('r12', a2, 'lr') + _shadd8('r12', 'r12', a3) + _usub8(a2, a2, 'r12') + f'str {a2},[r5],#4;')
 
     ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
     loops = ''.join(
@@ -851,11 +851,11 @@ def _apply_nv16_ip_fast_asm():
 
 
 def _apply_nv12_ip_fast_asm():
-    """Cached in-place 64 MiB (shift=0) NV12 kernel with ping-pong prefetched index reuse
-    and fused single-write-back strength blending (all 4 strengths, bit-exact rounding).
+    """Cached in-place 64 MiB (shift=0) NV12 kernel with dual-group interleaved index reuse
+    (no explicit PLD) and fused single-write-back strength blending (all 4 strengths, bit-exact).
 
     Stack layout (44 bytes):
-    [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y0_row, [20]=uv_row, [24]=y0_end,
+    [0]=ys, [4]=cs, [8]=width, [12]=rows_left, [16]=y0_row, [20]=uv_row, [24]=unused,
     [28]=cb_sum, [32]=strength, [36]=total_rows
     """
     def prep_blk(regs, off):
@@ -863,27 +863,27 @@ def _apply_nv12_ip_fast_asm():
         return (
             f'ldrh {b2},[r5,#{off}];lsl {b2},{b2},#8;'
             f'ldrh r12,[r4,#{off}];'
-            + _uxtab(b1, b2, 'r12', 8) + _uxtab(b0, b2, 'r12', 0) + f'pld [r8,{b0},lsl #2];'
+            + _uxtab(b1, b2, 'r12', 8) + _uxtab(b0, b2, 'r12', 0)
             + f'ldrh r12,[lr,#{off}];'
-            + _uxtab(b3, b2, 'r12', 8) + _uxtab(b2, b2, 'r12', 0) + f'pld [r8,{b2},lsl #2];'
+            + _uxtab(b3, b2, 'r12', 8) + _uxtab(b2, b2, 'r12', 0)
         )
 
-    def blend_store(ptr, strength):
+    def blend_store(val, tmp, ptr, strength):
         if strength == 0:
-            return f'strh r12,[{ptr}],#2;'
+            return f'strh {val},[{ptr}],#2;'
         if strength == 2:
-            return (f'ldrh r11,[{ptr}];'
-                    + _uhsub8('r11', 'r12', 'r11') + _usub8('r12', 'r12', 'r11')
-                    + f'strh r12,[{ptr}],#2;')
+            return (f'ldrh {tmp},[{ptr}];'
+                    + _uhsub8(tmp, val, tmp) + _usub8(val, val, tmp)
+                    + f'strh {val},[{ptr}],#2;')
         if strength == 1:
-            return (f'ldrh r11,[{ptr}];'
-                    + _uhsub8('r11', 'r12', 'r11') + _usub8('r11', 'r12', 'r11')
-                    + _uhsub8('r11', 'r12', 'r11') + _usub8('r12', 'r12', 'r11')
-                    + f'strh r12,[{ptr}],#2;')
-        return (f'ldrh r11,[{ptr}];'
-                + _uhsub8('r12', 'r11', 'r12') + _usub8('r12', 'r11', 'r12')
-                + _uhsub8('r12', 'r11', 'r12') + _usub8('r12', 'r11', 'r12')
-                + f'strh r12,[{ptr}],#2;')
+            return (f'ldrh {tmp},[{ptr}];'
+                    + _uhsub8(tmp, val, tmp) + _usub8(tmp, val, tmp)
+                    + _uhsub8(tmp, val, tmp) + _usub8(val, val, tmp)
+                    + f'strh {val},[{ptr}],#2;')
+        return (f'ldrh {tmp},[{ptr}];'
+                + _uhsub8(val, tmp, val) + _usub8(val, tmp, val)
+                + _uhsub8(val, tmp, val) + _usub8(val, tmp, val)
+                + f'strh {val},[{ptr}],#2;')
 
     def step(cur, nxt, strength, prep_next=True):
         a0, a1, a2, a3 = cur
@@ -891,21 +891,22 @@ def _apply_nv12_ip_fast_asm():
             f'ldr {a0},[r8,{a0},lsl #2];ldr {a1},[r8,{a1},lsl #2];'
             f'ldr {a2},[r8,{a2},lsl #2];ldr {a3},[r8,{a3},lsl #2];'
             + (prep_blk(nxt, 2) if prep_next else '')
-            + f'uxtb r12,{a0};bfi r12,{a1},#8,#8;' + blend_store('r4', strength)
-            + f'uxtb r12,{a2};bfi r12,{a3},#8,#8;' + blend_store('lr', strength)
             + _uxtab16('r12', None, a0, True) + _uxtab16('r12', 'r12', a1, True)
             + _uxtab16('r12', 'r12', a2, True) + _uxtab16('r12', 'r12', a3, True)
-            + _uxtab16(a0, None, a0) + _uxtab16(a0, a0, a1)
-            + _uxtab16(a0, a0, a2) + _uxtab16(a0, a0, a3)
-            + f'uxth r12,r12;add r12,r12,#2;lsr r12,r12,#2;lsr {a0},{a0},#16;add {a0},{a0},#2;lsr {a0},{a0},#2;'
-            + f'orr r12,r12,{a0},lsl #8;' + blend_store('r5', strength)
+            + f'bfi {a0},{a1},#8,#8;bfi {a2},{a3},#8,#8;'
+            + _uxtab16(a1, None, a1) + _uxtab16(a1, a1, a0)
+            + _uxtab16(a1, a1, a2) + _uxtab16(a1, a1, a3)
+            + blend_store(a0, a3, 'r4', strength)
+            + blend_store(a2, a3, 'lr', strength)
+            + f'add r12,r12,#2;ubfx r12,r12,#2,#8;add {a1},{a1},#0x20000;lsr {a1},{a1},#18;'
+            + f'orr r12,r12,{a1},lsl #8;' + blend_store('r12', a3, 'r5', strength)
         )
 
     ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
     loops = ''.join(
         f'nv12i_s{k}:'
         + step(ga, gb, k, True) + step(gb, ga, k, True)
-        + f'ldr r12,[sp,#24];cmp r4,r12;blo nv12i_s{k};'
+        + f'subs r11,#1;bne nv12i_s{k};'
         + 'b nv12i_tail_chk;'
         for k in (0, 2, 1, 3)
     )
@@ -924,7 +925,7 @@ def _apply_nv12_ip_fast_asm():
         'nv12i_np:'
         'ldr r1,[sp,#0];add lr,r4,r1;str r4,[sp,#16];str r5,[sp,#20];'
         'ldr r11,[sp,#8];cmp r11,#6;blo nv12i_tail;'
-        'subs r12,r11,#2;bic r12,r12,#3;add r12,r4,r12;str r12,[sp,#24];'
+        'subs r11,#2;lsrs r11,r11,#2;'
         + prep_blk(ga, 0) +
         'ldr r12,[sp,#32];cmp r12,#0;beq nv12i_s0;cmp r12,#2;beq nv12i_s2;cmp r12,#1;beq nv12i_s1;b nv12i_s3;'
         + loops +

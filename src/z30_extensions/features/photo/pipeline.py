@@ -235,11 +235,13 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'ldr r0,[r7,#{A_ACTIVE}];cmp r0,#0;beq ps_alone;bl pipe_next;ldr r0,[r7,#{A_RESULT}];pop {{r4-r8,pc}};'
         # Outside a chain: this stage alone, now.
         f'ps_alone:bl pipe_runner;movs r0,#0;str r0,[r7,#{A_NST}];ldr r0,[r7,#{A_RESULT}];pop {{r4-r8,pc}};'
-        # No state block at all: the whole plane as one strip.
-        f'ps_bare:sub sp,#32;ldr r0,[r6,#20];str r0,[sp,#{S_Y}];ldr r0,[r6,#24];str r0,[sp,#{S_C}];'
+        # No state block at all: the whole plane as one strip (full 96-byte frame with S_CACHED).
+        f'ps_bare:sub sp,#96;movs r0,#0;add r1,sp,#32;movs r2,#16;ps_z:str r0,[r1],#4;subs r2,#1;bne ps_z;'
+        f'ldr r0,[r6,#20];str r0,[sp,#{S_Y}];ldr r0,[r6,#24];str r0,[sp,#{S_C}];'
         f'ldrh r0,[r6,#2];str r0,[sp,#{S_YS}];ldrh r0,[r6,#4];str r0,[sp,#{S_CS}];movs r0,#0;str r0,[sp,#{S_Y0}];'
         f'ldrh r0,[r6,#12];str r0,[sp,#{S_ROWS}];ldrh r0,[r6,#10];str r0,[sp,#{S_W}];ldrb r0,[r6];str r0,[sp,#{S_FMT}];'
-        'mov r0,r5;mov r1,sp;movs r2,#0;blx r4;add sp,#32;movs r0,#0;pop {r4-r8,pc};'
+        f'and r0,r8,#2;str r0,[sp,#{S_CACHED}];'
+        'mov r0,r5;mov r1,sp;movs r2,#0;blx r4;add sp,#96;movs r0,#0;pop {r4-r8,pc};'
 
         # pipe_runner(args, ctx, site): the fused pass over the queued stages (a chain 'hook').
         'pipe_runner:push {r4-r8,lr};bl pipe_state;movs r7,r0;beq pr_out;mov r0,sp;ldr r1,[r7,#108];cmp r0,r1;it lo;strlo r0,[r7,#108];'
@@ -298,29 +300,29 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'pal_w5:{c("r2", 0xBF300000)}cmp r0,r2;blo pal_no;{c("r2", 0xC1800000)}cmp r4,r2;bhi pal_no;{c("r5", 0x54100000)}'
         'pal_map:mrc p15,#0,r6,c2,c0,#0;bic r6,r6,#0x3f00;bic r6,r6,#0x00ff;'
         'lsrs r1,r0,#20;sub r2,r4,#1;lsrs r2,r2,#20;lsrs r3,r5,#20;push {r0,r1,r2,r3};movs r7,#0;'
+        # Pass 1: validate every section in the plane before writing any L1 entry.
         'pal_mlp:cmp r1,r2;bhi pal_mdone;ldr r12,[r6,r1,lsl #2];sub r0,r12,r1,lsl #20;'
         f'{c("lr", 0x14422)}cmp r0,lr;bne pal_mfail;sub r0,r1,r3;ldr lr,[r6,r0,lsl #2];'
-        'orr r12,r12,#4;tst lr,#3;bne pal_mchk;str r12,[r6,r0,lsl #2];movs r7,#1;b pal_mnxt;'
+        'orr r12,r12,#4;tst lr,#3;bne pal_mchk;movs r7,#1;b pal_mnxt;'
         'pal_mchk:cmp lr,r12;bne pal_mfail;pal_mnxt:adds r1,#1;b pal_mlp;'
-        'pal_mdone:pop {r0,r1,r2,r3};cmp r7,#0;beq pal_chk;push {r0,r4,r5};'
+        'pal_mdone:pop {r0,r1,r2,r3};cmp r7,#0;beq pal_chk;mov r7,r1;'
+        # Pass 2: all sections verified; populate unmapped alias slots, clean L1, flush TLB.
+        'pal_wlp:cmp r7,r2;bhi pal_wdone;sub r12,r7,r3;ldr lr,[r6,r12,lsl #2];tst lr,#3;bne pal_wnxt;'
+        'ldr lr,[r6,r7,lsl #2];orr lr,lr,#4;str lr,[r6,r12,lsl #2];pal_wnxt:adds r7,#1;b pal_wlp;'
+        'pal_wdone:push {r0,r4,r5};'
         f'sub r0,r1,r3;add r0,r6,r0,lsl #2;sub r1,r2,r1;adds r1,#1;lsls r1,r1,#2;{n(CACHE_CLEAN)}'
         'dsb sy;movs r0,#0;mcr p15,#0,r0,c8,c3,#0;dsb sy;isb sy;pop {r0,r4,r5};'
-        'pal_chk:sub r6,r0,r5;sub r7,r4,#1;'
-        'mrs r3,cpsr;cpsid i;'
-        'mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r1,c7,c4,#0;'
-        'mcr p15,#0,r6,c7,c8,#0;isb sy;mrc p15,#0,r2,c7,c4,#0;'
-        'tst r3,#0x80;bne pal_i1;cpsie i;pal_i1:'
+        # Verify every 4 KiB page via ATS1CPW: writable, identical PA, and Inner WBWA (PAR[6:4] == 5).
+        'pal_chk:sub r6,r0,r5;lsrs r7,r0,#12;lsls r7,r7,#12;sub r4,r4,#1;lsrs r4,r4,#12;lsls r4,r4,#12;'
+        'pal_plp:sub r0,r7,r5;mrs r3,cpsr;cpsid i;'
+        'mcr p15,#0,r7,c7,c8,#1;isb sy;mrc p15,#0,r1,c7,c4,#0;'
+        'mcr p15,#0,r0,c7,c8,#1;isb sy;mrc p15,#0,r2,c7,c4,#0;'
+        'tst r3,#0x80;bne pal_pi;cpsie i;pal_pi:'
         'tst r1,#1;bne pal_no;tst r2,#1;bne pal_no;'
-        'ubfx r3,r2,#4,#3;cmp r3,#5;blo pal_no;'
-        'bic r1,r1,#0xff0;bic r1,r1,#0x00f;bic r2,r2,#0xff0;bic r2,r2,#0x00f;cmp r1,r2;bne pal_no;'
-        'sub r0,r7,r5;mrs r3,cpsr;cpsid i;'
-        'mcr p15,#0,r7,c7,c8,#0;isb sy;mrc p15,#0,r1,c7,c4,#0;'
-        'mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r2,c7,c4,#0;'
-        'tst r3,#0x80;bne pal_i2;cpsie i;pal_i2:'
-        'tst r1,#1;bne pal_no;tst r2,#1;bne pal_no;'
-        'ubfx r3,r2,#4,#3;cmp r3,#5;blo pal_no;'
-        'bic r1,r1,#0xff0;bic r1,r1,#0x00f;bic r2,r2,#0xff0;bic r2,r2,#0x00f;cmp r1,r2;bne pal_no;'
-        'mov r0,r6;pop {r4-r7,pc};pal_mfail:pop {r0,r1,r2,r3};pal_no:movs r0,#0;pop {r4-r7,pc};'
+        'ubfx r3,r2,#4,#3;cmp r3,#5;bne pal_no;'
+        'lsrs r1,r1,#12;lsrs r2,r2,#12;cmp r1,r2;bne pal_no;'
+        'cmp r7,r4;beq pal_ok;add r7,r7,#0x1000;b pal_plp;'
+        'pal_ok:mov r0,r6;pop {r4-r7,pc};pal_mfail:pop {r0,r1,r2,r3};pal_no:movs r0,#0;pop {r4-r7,pc};'
         + _pool_alloc() +
 
         # pipe_rows(r0=args {+0 dst, +4 dst pitch, +8 src, +12 src pitch, +16 bytes, +20 rows,
