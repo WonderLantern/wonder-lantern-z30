@@ -68,6 +68,8 @@ def _entry(index):
 
 
 def _index(y, cb, cr, shift):
+    if shift == 0:
+        return y + (cb << 8) + (cr << 16) + (cr << 5)
     if shift == pl.NU20_SHIFT:
         return y | (cb << 8) | (cr << 16)
     return y | (cb >> shift) << 8 | (cr >> shift) << (16 - shift)
@@ -83,7 +85,7 @@ class LutKernelTest(unittest.TestCase):
         if split is None:
             kernel = ((pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm) if in_place else
                       (pl._apply_nv16_asm if fmt == 16 else pl._apply_nv12_asm))
-            extra = '' if in_place or shift != pl.NU20_SHIFT else (
+            extra = '' if in_place or shift not in (0, pl.NU20_SHIFT) else (
                 pl._apply_nv16_ip_asm(shift) if fmt == 16 else pl._apply_nv12_ip_asm(shift)
             )
             src = (f'b.w {name};' + pl._blend_asm() + kernel(shift) + extra
@@ -99,7 +101,7 @@ class LutKernelTest(unittest.TestCase):
                    f'{c("r12", CODE + 0x6FF1)}blx r12;pp_out:pop {{r4,pc}};')
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for base, size in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
-                           (STACK - 0x20000, 0x20000), (DONE, 0x1000), (TABLE, 0x4000000),
+                           (STACK - 0x20000, 0x20000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES),
                            (SVC, 0x10000), (0x10210000, 0x10000), (0x22000000, 0x20000),
                            (pl.MS_CLOCK & ~0xFFF, 0x1000), (0x100C0000, 0x10000), (POOL_BUF, 0x10000)):
             u.mem_map(base, size)
@@ -286,7 +288,7 @@ class LutKernelTest(unittest.TestCase):
                         entries = {}
                         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
                         for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
-                                         (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, 0x4000000)):
+                                         (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES)):
                             u.mem_map(base, sz)
                         u.mem_write(CODE, code)
                         u.mem_write(YB, y)

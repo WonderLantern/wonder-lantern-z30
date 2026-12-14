@@ -68,6 +68,9 @@ POOL_DRAM_LO = 0x8A600000
 POOL_DRAM_HI = 0xBF300000
 POOL_CANDIDATES = (0x10, 0x00, 0x11, 0x2C)
 LOAD_CHUNK = 0x40000         # 256 KiB (< 0x45000 stock line-maintenance threshold)
+D2_CR_PAD = 128              # D2: 128 B (32 words / 2 cache lines) pad after each Cr plane to break 256 KiB set aliasing
+D2_PLANE_STRIDE = LOAD_CHUNK + D2_CR_PAD
+D2_PAYLOAD_BYTES = 256 * D2_PLANE_STRIDE  # 64 MiB + 32 KiB (0x04008000)
 # Table sizes tried in turn: the full 64 MiB table, then with the low 1 or 2 bits of Cb and Cr
 # dropped (16 MiB, 4 MiB). RAW+JPEG and other memory-hungry modes can leave no 64 MiB block in
 # any image pool; the smaller tables still apply the LUT (chroma input step 2 or 4 of 256).
@@ -711,14 +714,18 @@ def _chroma_variant(src, shift, prefix):
 
 
 def _apply_nv16_asm(shift=0):
-    if shift == NU20_SHIFT:
-        return 'plut_apply_nv16_s3:b.w plut_apply_nv16i_s3;'
+    if shift in (0, NU20_SHIFT):
+        dst = 'plut_apply_nv16i' if shift == 0 else 'plut_apply_nv16i_s3'
+        src_lbl = 'plut_apply_nv16' if shift == 0 else 'plut_apply_nv16_s3'
+        return f'{src_lbl}:b.w {dst};'
     return _chroma_variant(_apply_nv16_src(), shift, 'nv16')
 
 
 def _apply_nv12_asm(shift=0):
-    if shift == NU20_SHIFT:
-        return 'plut_apply_nv12_s3:b.w plut_apply_nv12i_s3;'
+    if shift in (0, NU20_SHIFT):
+        dst = 'plut_apply_nv12i' if shift == 0 else 'plut_apply_nv12i_s3'
+        src_lbl = 'plut_apply_nv12' if shift == 0 else 'plut_apply_nv12_s3'
+        return f'{src_lbl}:b.w {dst};'
     return _chroma_variant(_apply_nv12_src(), shift, 'nv12')
 
 
@@ -780,9 +787,11 @@ def _apply_nv16_ip_fast_asm(shift=0):
     def prep_quad(regs, off):
         b0, b1, b2, b3 = regs
         if shift == 0:
+            # D2-128: u = Cb + 256*Cr -> (u + (u << 11)) >> 3 & 0x01FFFFE0 == 256*u + 32*Cr
             return (
                 f'ldr r12,[r4,#{off}];ldrh {b0},[r5,#{off}];ldrh {b2},[r5,#{off + 2}];'
-                f'lsl {b0},{b0},#8;lsl {b2},{b2},#8;'
+                f'add.w {b0},{b0},{b0},lsl #11;and.w {b0},r11,{b0},lsr #3;'
+                f'add.w {b2},{b2},{b2},lsl #11;and.w {b2},r11,{b2},lsr #3;'
                 + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0)
                 + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16)
             )
@@ -827,18 +836,23 @@ def _apply_nv16_ip_fast_asm(shift=0):
                 + _uhsub8('r12', a2, 'lr') + _shadd8('r12', 'r12', a3) + _usub8(a2, a2, 'r12') + f'str {a2},[r5],#4;')
 
     ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
+    loop_end = (lambda k: f'subs.w r11,r11,#0x02000000;bhs {pfx}_s{k};') if shift == 0 else (
+        lambda k: f'subs r11,#1;bne {pfx}_s{k};'
+    )
     loops = ''.join(
         f'{pfx}_s{k}:'
         + step(ga, gb, k, True) + step(gb, ga, k, True)
-        + f'subs r11,#1;bne {pfx}_s{k};'
+        + loop_end(k)
         + f'b {pfx}_tail_chk;'
         for k in (0, 2, 1, 3)
     )
     tail_uv = (
-        'lsls r2,r2,#8;orr r2,r2,r3,lsl #16;' if shift == 0 else
+        'lsls r2,r2,#8;orr r2,r2,r3,lsl #16;add r2,r2,r3,lsl #5;' if shift == 0 else
         'orr r2,r2,r3,lsl #8;ldr r2,[r8,r2,lsl #2];' if shift == NU20_SHIFT else
         'lsrs r2,r2,#1;lsrs r3,r3,#1;lsls r2,r2,#8;orr r2,r2,r3,lsl #15;'
     )
+    cnt_init = ('subs r11,#1;movw r0,#0xffe0;movt r0,#0x01ff;orr r11,r0,r11,lsl #25;'
+                if shift == 0 else '')
     return (
         f'{entry}:push {{r4-r11,lr}};sub sp,#56;'
         'ldr r4,[r0,#0];ldr r5,[r0,#4];str r4,[sp,#32];str r5,[sp,#36];'
@@ -850,11 +864,11 @@ def _apply_nv16_ip_fast_asm(shift=0):
         'ldr r8,[r0,#24];movs r1,#0;str r1,[sp,#44];'
         f'ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_tile;'
         'movs r0,#0;bl plut_draw_popup;'
-        # 2D tile loop (128 cols x strip rows) when rows <= 16: keeps vertically adjacent colors
-        # hot in L1/L2 instead of evicting them across a 5568-pixel row scan.
+        # 2D tile loop (128 cols x strip rows when rows <= 16; capped at 512 cols otherwise).
         f'{pfx}_tile:ldr r0,[sp,#44];ldr r1,[sp,#40];cmp r0,r1;bhs {pfx}_done;'
-        'sub r1,r1,r0;ldr r2,[sp,#24];cmp r2,#16;bhi ' + f'{pfx}_tw_ok;'
-        'cmp r1,#128;it hi;movhi r1,#128;'
+        f'sub r1,r1,r0;ldr r2,[sp,#24];cmp r2,#16;bhi {pfx}_tw_big;'
+        f'cmp r1,#128;it hi;movhi r1,#128;b {pfx}_tw_ok;'
+        f'{pfx}_tw_big:cmp r1,#512;it hi;movhi r1,#512;'
         f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#32];add r4,r4,r0;ldr r5,[sp,#36];add r5,r5,r0;'
         'str r2,[sp,#12];'
         f'{pfx}_row:ldr r7,[sp,#12];cmp r7,#0;beq {pfx}_tile_next;'
@@ -862,8 +876,7 @@ def _apply_nv16_ip_fast_asm(shift=0):
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
         f'{pfx}_np:'
         f'str r4,[sp,#16];str r5,[sp,#20];ldr r11,[sp,#8];cmp r11,#12;blo {pfx}_tail;'
-        + prep_quad(ga, 0) +
-        'subs r11,#4;lsrs r11,r11,#3;'
+        'subs r11,#4;lsrs r11,r11,#3;' + cnt_init + prep_quad(ga, 0) +
         f'ldr r12,[sp,#28];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
         + loops +
         f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;b {pfx}_col;'
@@ -907,7 +920,7 @@ def _apply_nv12_ip_fast_asm(shift=0):
     def prep_blk(regs, off):
         b0, b1, b2, b3 = regs
         uv_load = (
-            f'ldrh {b2},[r5,#{off}];lsl {b2},{b2},#8;' if shift == 0 else
+            f'ldrh {b2},[r5,#{off}];add.w {b2},{b2},{b2},lsl #11;and.w {b2},r11,{b2},lsr #3;' if shift == 0 else
             f'ldrh {b2},[r5,#{off}];ldr {b2},[r8,{b2},lsl #2];' if shift == NU20_SHIFT else
             f'ldrh {b2},[r5,#{off}];ubfx r12,{b2},#1,#7;lsr {b2},{b2},#9;lsl r12,r12,#8;orr {b2},r12,{b2},lsl #15;'
         )
@@ -954,18 +967,23 @@ def _apply_nv12_ip_fast_asm(shift=0):
         )
 
     ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
+    loop_end = (lambda k: f'subs.w r11,r11,#0x02000000;bhs {pfx}_s{k};') if shift == 0 else (
+        lambda k: f'subs r11,#1;bne {pfx}_s{k};'
+    )
     loops = ''.join(
         f'{pfx}_s{k}:'
         + step(ga, gb, k, True) + step(gb, ga, k, True)
-        + f'subs r11,#1;bne {pfx}_s{k};'
+        + loop_end(k)
         + f'b {pfx}_tail_chk;'
         for k in (0, 2, 1, 3)
     )
     tail_uv = (
-        'lsls r2,r2,#8;orr r2,r2,r3,lsl #16;' if shift == 0 else
+        'lsls r2,r2,#8;orr r2,r2,r3,lsl #16;add r2,r2,r3,lsl #5;' if shift == 0 else
         'orr r2,r2,r3,lsl #8;ldr r2,[r8,r2,lsl #2];' if shift == NU20_SHIFT else
         'lsrs r2,r2,#1;lsrs r3,r3,#1;lsls r2,r2,#8;orr r2,r2,r3,lsl #15;'
     )
+    cnt_init = ('subs r11,#1;movw r0,#0xffe0;movt r0,#0x01ff;orr r11,r0,r11,lsl #25;'
+                if shift == 0 else '')
     return (
         f'{entry}:push {{r4-r11,lr}};sub sp,#60;'
         'ldr r4,[r0,#0];ldr r5,[r0,#4];str r4,[sp,#40];str r5,[sp,#44];'
@@ -976,8 +994,9 @@ def _apply_nv12_ip_fast_asm(shift=0):
         'ldr r1,[r0,#44];str r1,[sp,#32];'
         'ldr r8,[r0,#24];movs r1,#0;str r1,[sp,#52];'
         f'{pfx}_tile:ldr r0,[sp,#52];ldr r1,[sp,#48];cmp r0,r1;bhs {pfx}_done;'
-        f'sub r1,r1,r0;ldr r2,[sp,#36];cmp r2,#16;bhi {pfx}_tw_ok;'
-        'cmp r1,#128;it hi;movhi r1,#128;'
+        f'sub r1,r1,r0;ldr r2,[sp,#36];cmp r2,#16;bhi {pfx}_tw_big;'
+        f'cmp r1,#128;it hi;movhi r1,#128;b {pfx}_tw_ok;'
+        f'{pfx}_tw_big:cmp r1,#512;it hi;movhi r1,#512;'
         f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#40];add r4,r4,r0;ldr r5,[sp,#44];add r5,r5,r0;'
         'str r2,[sp,#12];'
         f'{pfx}_row:ldr r7,[sp,#12];cmp r7,#2;blo {pfx}_tile_next;'
@@ -986,8 +1005,7 @@ def _apply_nv12_ip_fast_asm(shift=0):
         f'{pfx}_np:'
         'ldr r1,[sp,#0];add lr,r4,r1;str r4,[sp,#16];str r5,[sp,#20];'
         f'ldr r11,[sp,#8];cmp r11,#6;blo {pfx}_tail;'
-        'subs r11,#2;lsrs r11,r11,#2;'
-        + prep_blk(ga, 0) +
+        'subs r11,#2;lsrs r11,r11,#2;' + cnt_init + prep_blk(ga, 0) +
         f'ldr r12,[sp,#32];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
         + loops +
         f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;mov r12,lr;b {pfx}_col;'
@@ -1374,8 +1392,8 @@ def _pool_and_load_asm(mipu_buf):
         'need_alloc:str r8,[sp,#496];ldr r0,[sp,#504];cmp r0,#0;beq alloc_uniform;'
         f'movs r0,#{NU20_SHIFT};str r0,[sp,#528];{c("r1", NU20_PAYLOAD_BYTES)}b tier_size;'
         f'alloc_uniform:movs r0,#{MIN_TABLE_SHIFT};str r0,[sp,#528];'
-        f'tier_loop:ldr r0,[sp,#528];lsls r0,r0,#1;{c("r1", YF4_PAYLOAD_BYTES)}lsrs r1,r1,r0;'
-        f'cmp r0,#0;beq tier_size;{c("r2", LOAD_CHUNK)}add r1,r1,r2;'
+        f'tier_loop:ldr r0,[sp,#528];cmp r0,#0;bne tier_small;{c("r1", D2_PAYLOAD_BYTES)}b tier_size;'
+        f'tier_small:lsls r0,r0,#1;{c("r1", YF4_PAYLOAD_BYTES)}lsrs r1,r1,r0;{c("r2", LOAD_CHUNK)}add r1,r1,r2;'
         f'tier_size:str r1,[sp,#532];movs r7,#0;movs r9,#{R_POOL_NO_AVAIL};'
         'pool_scan:cmp r7,#0x50;bhs pool_scan_fail;'
         f'mov r0,r7;{n(POOL_INACTIVE)}cmp r0,#0;bne pool_next;'
@@ -1423,18 +1441,18 @@ def _pool_and_load_asm(mipu_buf):
         f'{c("r2", mipu_buf)}mov r0,r6;add r1,r2,#{MIPU_TOTAL_BYTES};movs r3,#{RGB65_BLOCK_BYTES // 4};'
         'rg01_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne rg01_cp;dmb sy;'
         'no_rg01_hdr:'
-        # Stream 64 MiB (ST_SHIFT=0) or 20 MiB NU20 (ST_SHIFT=3) payload in 256 KiB chunks.
+        # Stream 64 MiB D2 (ST_SHIFT=0, 0x40080 stride) or 20 MiB NU20 (ST_SHIFT=3, 0x40000 stride).
         'movs r0,#0;bl plut_draw_popup;'
         f'ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;beq load_64m;cmp r0,#{NU20_SHIFT};bne small_load;'
-        f'{c("r1", NU20_PAYLOAD_BYTES)}b start_chunks;'
-        f'load_64m:{c("r1", YF4_PAYLOAD_BYTES)}'
-        'start_chunks:str r1,[sp,#512];movs r7,#0;'
+        f'{c("r1", NU20_PAYLOAD_BYTES)}{c("r2", LOAD_CHUNK)}b start_chunks;'
+        f'load_64m:{c("r1", D2_PAYLOAD_BYTES)}{c("r2", D2_PLANE_STRIDE)}'
+        'start_chunks:str r1,[sp,#512];str r2,[sp,#516];movs r7,#0;'
         'chunk_loop:ldr r0,[sp,#512];cmp r7,r0;bhs chunks_verify;'
         f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;add r1,r6,r7;{c("r2", LOAD_CHUNK)}add r3,sp,#536;{n(FS_READ)}'
         f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];{c("r1", LOAD_CHUNK)}cmp r0,r1;bne read_fail;'
         f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
-        f'{c("r0", LOAD_CHUNK)}add r7,r7,r0;'
+        'ldr r0,[sp,#516];add r7,r7,r0;'
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;tst r7,#0x003c0000;bne chunk_loop;movs r0,#1;{n(RTOS_SLEEP)}b chunk_loop;'
         # Verify NU20 directory word offsets stay within [NU20_DIR_ENTRIES, NU20_PAYLOAD_BYTES//4 - 256].
         f'chunks_verify:ldr r0,[r4,#{ST_SHIFT}];cmp r0,#{NU20_SHIFT};bne chunks_done;'
