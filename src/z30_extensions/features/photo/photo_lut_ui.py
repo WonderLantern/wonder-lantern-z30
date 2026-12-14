@@ -45,8 +45,7 @@ SCREEN_MARK_SLOTS = (MARK_SLOT, *range(_ROWS_BASE + 7, _ROWS_BASE + 11), _SPARE,
 ROW_SLOTS = tuple((SCREEN_LABEL_SLOTS[i % VISIBLE], SCREEN_MARK_SLOTS[i % VISIBLE]) for i in range(ROWS))
 MAGIC = 0x324C5057  # 'WPL2'
 STRENGTH = 64       # state: 0=100%, 1=75%, 2=50%, 3=25% (matches photo_lut.ST_STRENGTH)
-MODE = 92           # state: 0=High Quality (64M), 1=High Efficiency (16M) (matches photo_lut.ST_MODE)
-HEADER = 104        # state: the page header copy (7 words; the core uses +0..+95)
+HEADER = 104        # state: the page header copy (7 words; the core uses +0..+83)
 # photo_lut keeps its history of the last photos' LUT times after the header copy.
 STATE_BYTES = HEADER + 28 + 8 * 32 + TL_BYTES + PAR_BYTES + PIPE_BYTES   # history, timeline, par_for, pipeline
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
@@ -77,7 +76,7 @@ def prepare(plan, f, resources, allocation_size):
         f, path, state_get='plut_get', close='plut_close',
         magic=MAGIC, enabled_offset=STRENGTH, selected_offset=0, fd_offset=4,
         enabled_max=3, selected_max=len(SLOTS) - 1,
-        load_sound=False, restore_enabled=True, flag_offset=MODE,
+        load_sound=False, restore_enabled=True,
     )
     codes = {new: persistence[old] for old, new in (
         ('save_settings', 'plut_save'), ('restore_settings', 'plut_restore'),

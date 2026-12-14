@@ -145,7 +145,6 @@ ST_T_POST = 80
 ST_HIST_POS = 84
 ST_PEER = 88           # strips the worker did on the last main image (bit 30: the hook ran on core 1,
                        # bit 31: the worker timed out)
-ST_MODE = 92           # table quality mode: 0 = High Quality (64 MiB lossless), 1 = High Efficiency (16 MiB)
 ST_HIST = 132
 HIST_ENTRIES = 8
 HIST_ENTRY_BYTES = 32
@@ -1374,7 +1373,7 @@ def _pool_and_load_asm(mipu_buf):
         # [sp,#496] = saved fd, [sp,#528] = shift (0..2 uniform, 3 NU20), [sp,#532] = bytes.
         'need_alloc:str r8,[sp,#496];ldr r0,[sp,#504];cmp r0,#0;beq alloc_uniform;'
         f'movs r0,#{NU20_SHIFT};str r0,[sp,#528];{c("r1", NU20_PAYLOAD_BYTES)}b tier_size;'
-        f'alloc_uniform:ldr r0,[r4,#{ST_MODE}];cmp r0,#{UNIFORM_SHIFTS - 1};it hi;movhi r0,#0;str r0,[sp,#528];'
+        f'alloc_uniform:movs r0,#{MIN_TABLE_SHIFT};str r0,[sp,#528];'
         f'tier_loop:ldr r0,[sp,#528];lsls r0,r0,#1;{c("r1", YF4_PAYLOAD_BYTES)}lsrs r1,r1,r0;'
         f'cmp r0,#0;beq tier_size;{c("r2", LOAD_CHUNK)}add r1,r1,r2;'
         f'tier_size:str r1,[sp,#532];movs r7,#0;movs r9,#{R_POOL_NO_AVAIL};'
