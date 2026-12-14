@@ -18,7 +18,7 @@ import webbrowser
 from importlib.resources import files
 from pathlib import Path
 
-from . import PROTOCOL, repo
+from . import PROTOCOL, macos, repo
 
 PAGE = 'page.html'
 SOURCE_NAME = 'Z_30_0120.bin'
@@ -407,6 +407,7 @@ class Api:
         self._base = app_folder()
         self._window = None
         self._lang = ui_language()
+        self._cards = macos.CardAccess() if sys.platform == 'darwin' else None
         self._lock = threading.Lock()
         self._worker = None
         cached = repo.load_refs_cache()
@@ -602,16 +603,32 @@ class Api:
         with self._lock:
             return dict(self._status)
 
-    def call(self, method, args=None):
+    def call(self, method, args=None, request_access=False):
         """Forward METHOD of z30_extensions.gui.Api to the loaded version."""
+        if method.startswith('_'):
+            return dict(ok=False, key='failed', _error=True)
         worker = self._worker
         if not worker or not worker.alive():
             return dict(ok=False, key='no_version', _error=True)
         args = list(args or [])
+        index = macos.FOLDERS.get(method) if self._cards else None
+        path = macos.volume_path(args[index]) if index is not None and index < len(args) else None
         try:
+            if path:
+                problem = self._cards.prepare(path, worker, self._lang, writing=method in macos.OUTPUTS,
+                                              request_access=request_access)
+                if problem:
+                    return problem
+                # Older downloaded backends strip whitespace. Protect a trailing
+                # space in a volume label (e.g. "NIKON Z 30 ") with a separator.
+                args[index] = str(path) + '/'
             res = worker.call(method, args)
         except WorkerError as exc:
-            return dict(ok=False, key='failed', detail=str(exc), _error=True)
+            res = dict(ok=False, key='failed', detail=str(exc), _error=True)
+        if path:
+            res = self._cards.check_result(path, res)
+        if self._cards and method == 'list_drives' and isinstance(res, list):
+            self._cards.forget_missing(res)
         if method == 'build' and isinstance(res, dict) and res.get('ok') and res.get('kind') == 'patch':
             folder = res.get('folder') or (args[3] if len(args) > 3 else '')
             _sync_fat32_pat(folder, res)
@@ -631,6 +648,8 @@ class Api:
             start = start.parent
         picked = self._window.create_file_dialog(webview.FileDialog.FOLDER,
                                                  directory=str(start if start.is_dir() else self._base))
+        if picked and self._cards:
+            self._cards.remember(picked[0])
         return picked[0] if picked else None
 
     def choose_cube(self):

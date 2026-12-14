@@ -255,6 +255,7 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
       <h2 data-t="lut_where"></h2>
       <label class="row" id="lutPreciseRow"><input type="checkbox" id="lutPrecise"><span data-t="lut_precise"></span></label>
       <div class="row"><select id="lutDrive"></select><input id="lutOut" spellcheck="false"><button class="btn" data-pick="lutOut" data-t="browse"></button></div>
+      <div id="lutAccess"></div>
       <div class="slots mt" id="lutSlots"></div>
       <div class="build-bar">
         <span class="target-line" id="lutTarget"></span>
@@ -337,6 +338,10 @@ const TEXT = {
     src_ok: '✓ 已校验', src_wait: '校验中…', src_missing: '✗ 找不到文件', src_bad: '✗ 不是原版 Z30 C 1.20', src_empty: '',
     no_card: '未检测到存储卡，插卡后会自动出现', local: '本地文件夹', local_sub: '先生成到电脑',
     card_has_patch: '已装', card_loader: '加载器',
+    grant: '允许访问…', card_access: '请在 macOS 窗口中确认存储卡，才能检查并写入文件。',
+    card_cancelled: '已取消授权。要继续，请重新确认存储卡。', card_wrong: '选择的目录不匹配，请确认 {d}。',
+    card_missing: '存储卡已移除或更换，请重新选择。', card_readonly: '存储卡只读，请检查卡上的写保护开关后重新插卡。',
+    card_denied: '无法访问存储卡。请在系统设置 › 隐私与安全性 › 文件与文件夹中允许访问可移除宗卷，再重试。',
     v_match: '卡上加载器是最新的', v_mismatch: '卡上加载器版本旧了，需要重新刷入',
     v_unknown: '卡上没有加载器记录', v_missing: '新文件夹', v_present: '先完成第 2 步，才能比对加载器',
     v_checking: '检测中…', recheck: '重新检测', flashed: '相机已刷过，直接写入功能', reflash: '重新刷加载器',
@@ -390,6 +395,10 @@ const TEXT = {
     src_ok: '✓ Verified', src_wait: 'Checking…', src_missing: '✗ File not found', src_bad: '✗ Not the original Z30 C 1.20', src_empty: '',
     no_card: 'No memory card found — it appears here when inserted', local: 'Local folder', local_sub: 'Build to this computer',
     card_has_patch: 'Installed', card_loader: 'Loader',
+    grant: 'Allow access…', card_access: 'Confirm the card in the macOS dialog to check and write files.',
+    card_cancelled: 'Access cancelled. Confirm the card to continue.', card_wrong: 'Different folder selected. Confirm {d}.',
+    card_missing: 'Card removed or replaced. Select it again.', card_readonly: 'Read-only card. Check the write-protect switch and reinsert it.',
+    card_denied: 'Cannot access the card. Allow Removable Volumes in System Settings › Privacy & Security › Files & Folders, then retry.',
     v_match: 'The card\'s loader is up to date', v_mismatch: 'The card\'s loader is outdated — flash it again',
     v_unknown: 'No loader record on this card', v_missing: 'New folder', v_present: 'Finish step 2 to compare the loader',
     v_checking: 'Checking…', recheck: 'Re-check', flashed: 'Already flashed — write features', reflash: 'Flash the loader again',
@@ -449,7 +458,11 @@ const S = {
   tab: 'build', commits: null, commitBranch: 'main',
 };
 const has = m => S.methods.includes(m);
-const call = async (m, ...args) => { try { return await api.call(m, args); } catch (e) { return {ok: false, key: 'failed', detail: String(e), _error: true}; } };
+const callApi = async (m, args, requestAccess = false) => {
+  try { return await api.call(m, args, requestAccess); }
+  catch (e) { return {ok: false, key: 'failed', detail: String(e), _error: true}; }
+};
+const call = (m, ...args) => callApi(m, args);
 const msg = r => r && r.key ? t(r.key, {d: r.detail || ''}) : (r && (r.error || r.detail)) || 'error';
 
 // ------------------------------------------------------------------ theme
@@ -734,42 +747,48 @@ async function checkSource() {
 }
 
 // ------------------------------------------------------------------ target
-function targetPath() {
-  return S.target.mode === 'drive' ? S.target.path : S.target.mode === 'local' ? ($('targetOut').value || '').trim() : '';
+function outputPath(value) {
+  // Some Nikon volume labels have a trailing space that is part of the mount path.
+  return value.startsWith('/Volumes/') ? value : value.trim();
 }
-function selectTarget(mode, path = '', inspect = true) {
+function targetPath() {
+  return S.target.mode === 'drive' ? S.target.path : S.target.mode === 'local' ? outputPath($('targetOut').value) : '';
+}
+function selectTarget(mode, path = '', inspect = true, requestAccess = false) {
   S.target = {mode, path: mode === 'drive' ? path : ''};
   S.override = null; S.result = null; S.card = null; S.opened = null;
   if (mode === 'drive') {
     $('lutOut').value = path; $('soundOut').value = path;
     lutSlotAuto = true;
-    checkLutFolder();
+    if (!requestAccess) checkLutFolder();
   }
   render();
-  if (inspect) inspectTarget();
+  if (inspect) inspectTarget(requestAccess);
 }
 let inspectTicket = 0;
-async function inspectTarget() {
+async function inspectTarget(requestAccess = false) {
   const folder = targetPath();
-  if (!folder) { S.card = null; render(); return; }
   const ticket = ++inspectTicket;
+  if (!folder) { S.card = null; S.cardBusy = false; render(); return; }
   S.cardBusy = true; render();
   let ci = {ok: false, status: 'unknown'};
-  if (has('inspect_card')) ci = await call('inspect_card', folder, S.srcState === 'ok' ? S.source : '', false);
+  if (has('inspect_card')) ci = await callApi('inspect_card', [folder, S.srcState === 'ok' ? S.source : '', false], requestAccess);
   else if (has('folder_state')) ci = {ok: true, status: 'legacy'};
   if (ticket !== inspectTicket) return;
   S.card = ci && !ci._error ? ci : {ok: false, status: 'unknown'};
   S.cardBusy = false;
   render();
+  if (requestAccess && folder === $('lutOut').value) checkLutFolder();
 }
 function cardStatus() {
   if (!S.card) return null;
+  if (S.card.status === 'access') return 'access';
   if (S.card.ok) return S.card.status;
   return S.card.status === 'missing' ? 'missing' : 'unknown';
 }
 function action() {
   const st = cardStatus();
-  if (!S.target.mode || !st) return null;
+  if (!S.target.mode || !st || st === 'access' || S.cardBusy) return null;
   if (st === 'legacy') return S.override === 'loader' ? 'loader' : 'patch';
   if (st === 'match') return S.override === 'loader' ? 'loader' : 'patch';
   if (st === 'mismatch') return S.override === 'patch' ? 'patch' : 'loader';
@@ -810,6 +829,11 @@ async function runBuild(job, overwrite) {
   if (mods.length) args.push(mods);
   const r = await call('build', ...args);
   S.running = false;
+  if (r.status === 'access' && targetPath() === args[3]) {
+    // A passive re-check would hide the actual error behind a generic prompt.
+    S.card = r; S.opened = 'st3'; render();
+    return;
+  }
   S.result = Object.assign({job}, r);
   await inspectTarget();
   if (job === 'loader' && r.ok) S.override = null;
@@ -844,7 +868,7 @@ function renderResult() {
 function stepState() {
   const v = S.vstat.state === 'ready';
   const s = S.srcState === 'ok';
-  const tgt = !!targetPath() && !!S.card && !S.cardBusy;
+  const tgt = !!targetPath() && !!S.card && !S.cardBusy && cardStatus() !== 'access';
   return {v, s, tgt};
 }
 function setStep(id, cls, open, summary) {
@@ -914,6 +938,10 @@ function renderDrives() {
   const st = cardStatus(), el = $('verdict');
   if (!targetPath()) { el.innerHTML = ''; return; }
   if (S.cardBusy || !st) { el.innerHTML = `<div class="verdict"><span class="spin"></span><span class="vt">${t('v_checking')}</span></div>`; return; }
+  if (st === 'access') {
+    renderAccess(el, S.card, () => inspectTarget(true));
+    return;
+  }
   const act = action();
   const btn = (id, k) => `<button class="btn sm" id="${id}">${t(k)}</button>`;
   let html = '';
@@ -960,16 +988,20 @@ function renderFeatures() {
   $('mods').innerHTML = mods.map(m => `<button class="feat ${S.mods[m.id] ? 'on' : ''}" data-m="${esc(m.id)}">${esc(m.title)} <span class="faint">${esc(m.file)}</span></button>`).join('');
 }
 function joinPath(base, rel) {
-  const b = (base || '').trim();
+  const b = outputPath(base || '');
   if (!b) return rel;
   const sep = b.includes('\\') ? '\\' : '/';
   return b.replace(/[\\/]+$/, '') + sep + (sep === '\\' ? rel.replace(/\//g, '\\') : rel);
 }
 
 // ------------------------------------------------------------------ shared drive selects (LUT / sound)
+function renderAccess(el, result, retry) {
+  el.innerHTML = `<div class="verdict"><span class="vt">${esc(msg(result))}</span><button class="btn sm">${t('grant')}</button></div>`;
+  el.querySelector('button').onclick = retry;
+}
 function renderDriveSelects() {
   for (const [selId, inId] of [['lutDrive', 'lutOut'], ['soundDrive', 'soundOut']]) {
-    const sel = $(selId), cur = $(inId).value.trim();
+    const sel = $(selId), cur = outputPath($(inId).value);
     sel.innerHTML = [`<option value="">${esc(t('drive_custom'))}</option>`, ...S.drives.map(d => `<option value="${esc(d.path)}">${esc(d.name)}</option>`)].join('');
     sel.value = S.drives.some(d => d.path === cur) ? cur : '';
     $(inId).classList.toggle('hidden', !!sel.value);
@@ -981,7 +1013,7 @@ function renderDriveSelects() {
 const LUT_SLOTS = 16;
 let builtinLuts = [], lutPicked = [], lutMode = 'builtin', cubeInfo = null, cubeError = '', lutSlot = 1, lutSlotsInfo = [];
 let lutSlotAuto = true, lutCheckTicket = 0;
-let lutBusy = false, lutCancel = false, lutProg = null, lutResult = null;
+let lutBusy = false, lutCancel = false, lutProg = null, lutResult = null, lutAccess = null;
 const lutName = p => lang === 'zh' ? p.zh : p.en;
 function firstFreeLutSlot(slots) {
   for (let i = 1; i <= LUT_SLOTS; i++) {
@@ -1023,7 +1055,9 @@ function renderLut() {
     slots.push(`<button class="slot ${s && s.exists ? 'filled' : ''} ${target ? 'on' : ''}" data-slot="${i}" title="${esc(s && s.exists ? (s.title || 'YF4') : '')}">${pad2(i)}</button>`);
   }
   $('lutSlots').innerHTML = slots.join('');
-  const out = $('lutOut').value.trim();
+  const out = outputPath($('lutOut').value);
+  if (lutAccess) renderAccess($('lutAccess'), lutAccess, () => checkLutFolder(true));
+  else $('lutAccess').innerHTML = '';
   const willOverwrite = [];
   if (count > 0 && !lutBusy) {
     const end = Math.min(LUT_SLOTS, lutSlot + Math.max(1, count) - 1);
@@ -1047,7 +1081,7 @@ function renderLut() {
   }
   const go = $('goLut');
   go.innerHTML = lutBusy ? `<span class="spin"></span>${t('converting')}` : (multi ? t('go_lut_n', {n: items.length}) : t('go_lut'));
-  go.disabled = lutBusy || !items.length || !out || overflow;
+  go.disabled = lutBusy || !!lutAccess || !items.length || !out || overflow;
   $('lutStop').classList.toggle('hidden', !(lutBusy && multi));
   const prog = $('lutProg');
   prog.classList.toggle('hidden', !lutProg);
@@ -1068,19 +1102,21 @@ function renderLutResult() {
     <details><summary>${t('details')}</summary>${r.written.map(esc).join('<br>')}</details></div>`;
   $('lutOpen').onclick = () => api.open_folder(r.folder);
 }
-async function checkLutFolder() {
-  const folder = $('lutOut').value.trim();
-  const ticket = ++lutCheckTicket;
+async function checkLutFolder(requestAccess = false) {
+  const folder = outputPath($('lutOut').value), ticket = ++lutCheckTicket;
+  lutAccess = null;
   if (!folder || !has('inspect_card')) { lutSlotsInfo = []; if (lutSlotAuto) lutSlot = firstFreeLutSlot(lutSlotsInfo); renderLut(); return; }
-  const r = await call('inspect_card', folder, '');
-  if (ticket !== lutCheckTicket || $('lutOut').value.trim() !== folder) return;
+  const r = await callApi('inspect_card', [folder, '', true], requestAccess);
+  if (ticket !== lutCheckTicket || outputPath($('lutOut').value) !== folder) return;
+  if (r && r.status === 'access') lutAccess = r;
+  else if (requestAccess && folder === targetPath()) inspectTarget();
   lutSlotsInfo = (r && r.lut_slots) || [];
   if (lutSlotAuto) lutSlot = firstFreeLutSlot(lutSlotsInfo);
   renderLut();
 }
 async function runLut() {
-  const items = lutItems(), folder = $('lutOut').value.trim();
-  if (lutBusy || !items.length || !folder) return;
+  const items = lutItems(), folder = outputPath($('lutOut').value);
+  if (lutBusy || lutAccess || !items.length || !folder) return;
   if (lutSlot + items.length - 1 > LUT_SLOTS) {
     lutResult = {folder, written: [], errors: [t('lut_slot_range')]};
     renderLut();
@@ -1097,7 +1133,13 @@ async function runLut() {
       ? await call('convert_lut', $('cubePath').value, folder, slot, it.title, true, precise)
       : await call('convert_builtin_lut', it.id, folder, slot, it.title, true, precise);
     if (r && r.ok) { written.push(`LUT${pad2(slot)} · ${r.title || it.title}${r.isp_only ? ' (1 KiB NP3 ISP)' : ''}`); if (r.lut_slots) lutSlotsInfo = r.lut_slots; }
-    else errors.push(`LUT${pad2(slot)}: ${msg(r)}`);
+    else {
+      errors.push(`LUT${pad2(slot)}: ${msg(r)}`);
+      if (r && r.status === 'access') {
+        if (folder === outputPath($('lutOut').value)) lutAccess = r;
+        break;
+      }
+    }
   }
   lutBusy = false; lutProg = null;
   lutResult = {folder, written, errors};
@@ -1284,7 +1326,7 @@ function renderSound() {
   const gv = parseFloat($('sndGain').value) || 0;
   $('sndGainVal').textContent = (gv > 0 ? '+' : '') + gv + ' dB';
   $('soundSlots').innerHTML = SOUND_SLOTS.map(([id, n]) => `<button class="slot ${id === sndSlot ? 'on' : ''}" data-snd="${id}">${n}</button>`).join('');
-  const out = $('soundOut').value.trim();
+  const out = outputPath($('soundOut').value);
   $('soundTarget').textContent = out ? t('to', {p: joinPath(out, sndRel(sndSlot))}) : '';
   const go = $('goSound');
   go.innerHTML = sndSaving ? `<span class="spin"></span>${t('saving')}` : t('go_sound');
@@ -1311,6 +1353,7 @@ async function exportSound(overwrite) {
     r = await call('save_sound', $('soundOut').value, sndSlot, bytesToB64(new Uint8Array(int16.buffer)), overwrite === true || !!$('soundDrive').value);
   } catch (e) { r = {ok: false, key: 'sound_failed', detail: String(e)}; }
   sndSaving = false; sndResult = r; renderSound();
+  if (r.ok && r.folder === targetPath() && cardStatus() === 'access') inspectTarget();
 }
 function wireSound() {
   const dz = $('dropzone'), fi = $('audioFile');
@@ -1407,7 +1450,7 @@ function wire() {
   $('driveTiles').onclick = e => {
     const b = e.target.closest('[data-drive]'); if (!b) return;
     S.opened = null;
-    if (b.dataset.drive === '__local__') selectTarget('local'); else selectTarget('drive', b.dataset.drive);
+    if (b.dataset.drive === '__local__') selectTarget('local'); else selectTarget('drive', b.dataset.drive, true, true);
   };
   $('targetOut').oninput = () => { S.target = {mode: 'local', path: ''}; inspectTarget(); };
   $('pickTarget').onclick = async () => { const p = await api.choose_folder($('targetOut').value); if (p) { $('targetOut').value = p; selectTarget('local'); } };
@@ -1447,7 +1490,7 @@ function wire() {
       const v = $(selId).value;
       $(inId).value = v || (S.info && S.info.outputs ? S.info.outputs[inId === 'lutOut' ? 'lut' : 'sound'] : '');
       if (inId === 'lutOut') lutSlotAuto = true;
-      render(); if (inId === 'lutOut') checkLutFolder();
+      render(); if (inId === 'lutOut') checkLutFolder(!!v);
     };
     $(inId).oninput = () => { if (inId === 'lutOut') lutSlotAuto = true; render(); if (inId === 'lutOut') checkLutFolder(); };
   }

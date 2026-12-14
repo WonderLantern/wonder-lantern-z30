@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import os
@@ -8,9 +9,9 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from wl_builder import PROTOCOL, app, repo, worker
+from wl_builder import PROTOCOL, app, macos, repo, worker
 from z30_extensions import gui
 
 SHA_A = 'a' * 40
@@ -317,6 +318,93 @@ class ApiRuleTests(unittest.TestCase):
             self.assertFalse(os.path.exists(ads))
 
 
+class MacCardTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.card = root / 'NIKON Z 30 '
+        self.card.mkdir()
+        self.path = str(self.card)
+        self.mount = Mock(return_value=42)
+        self.panel = Mock(return_value=self.card)
+        for target in (patch.object(macos, 'VOLUMES', root),
+                       patch.object(macos, 'mount_id', self.mount),
+                       patch.object(macos, 'choose_directory', self.panel),
+                       patch.object(repo, 'user_data_dir', return_value=root),
+                       patch.object(app, 'app_folder', return_value=root)):
+            target.start()
+            self.addCleanup(target.stop)
+        with patch.object(sys, 'platform', 'darwin'):
+            self.api = app.Api()
+        self.worker = self.api._worker = Mock()
+        self.worker.call.side_effect = lambda m, args: None if m == '__check_folder__' else dict(ok=True)
+
+    def test_automatic_detection_waits_for_consent_then_preserves_path_for_old_workers(self):
+        r = self.api.call('inspect_card', [self.path])
+        self.assertEqual(r['key'], 'card_access')
+        self.panel.assert_not_called()
+        self.worker.call.assert_not_called()
+        self.assertTrue(self.api.call('inspect_card', [self.path], True)['ok'])
+        for method, args, index in (
+                ('folder_state', [self.path], 0),
+                ('inspect_card', [self.path, 'src', False], 0),
+                ('build', ['loader', 'src', {}, self.path], 3),
+                ('build', ['patch', 'src', {}, self.path, True, True], 3),
+                ('convert_lut', ['a.cube', self.path, 1], 1),
+                ('convert_builtin_lut', ['id', self.path, 2], 1),
+                ('save_sound', [self.path, 'root', 'AAA='], 0)):
+            self.assertTrue(self.api.call(method, args)['ok'])
+            forwarded = self.worker.call.call_args.args[1]
+            self.assertEqual(Path(forwarded[index].strip()), self.card)
+            self.assertEqual(forwarded[:index] + forwarded[index + 1:], args[:index] + args[index + 1:])
+        self.panel.assert_called_once()
+
+    def test_cancel_wrong_card_and_disconnection_never_write(self):
+        for picked, key in ((None, 'card_cancelled'), (self.card.parent, 'card_wrong')):
+            self.panel.return_value = picked
+            r = self.api.call('convert_lut', ['a.cube', self.path, 1])
+            self.assertEqual((r['status'], r['key']), ('access', key))
+        self.panel.return_value = self.card
+        self.mount.side_effect = [42, 43, FileNotFoundError()]
+        for _ in range(2):
+            self.assertEqual(self.api.call('save_sound', [self.path])['key'], 'card_missing')
+        self.worker.call.assert_not_called()
+
+    def test_remember_selection_until_unmounted_and_recheck_worker_permissions(self):
+        self.api._cards.remember(self.path)
+        self.assertTrue(self.api.call('inspect_card', [self.path])['ok'])
+        self.api._cards.forget_missing([])
+        self.assertEqual(self.api.call('inspect_card', [self.path])['key'], 'card_access')
+        self.panel.assert_not_called()
+        self.worker.call.reset_mock()
+        self.worker.call.side_effect = [errno.EPERM, None, dict(ok=False, detail=f'[Errno {errno.EROFS}] read-only')]
+        self.assertEqual(self.api.call('save_sound', [self.path])['key'], 'card_denied')
+        self.worker.call.assert_called_once_with('__check_folder__', [self.path, True])
+        self.assertEqual(self.api.call('save_sound', [self.path])['key'], 'card_readonly')
+        self.assertEqual(self.panel.call_count, 2)
+
+    def test_eject_during_browse_and_read_only_before_build(self):
+        self.mount.side_effect = [FileNotFoundError(), FileNotFoundError(), 43, 43]
+        self.api._cards.remember(self.path)
+        self.assertEqual(self.api.call('inspect_card', [self.path])['key'], 'card_missing')
+        self.worker.call.side_effect = [errno.EROFS]
+        r = self.api.call('build', ['loader', 'src', {}, self.path])
+        self.assertEqual(r['key'], 'card_readonly')
+        self.worker.call.assert_called_once_with('__check_folder__', [self.path, True])
+
+    def test_local_paths_and_other_platforms_do_not_prompt(self):
+        args = ['patch', 'src', {}, 'output/card']
+        self.api.call('build', args)
+        self.worker.call.assert_called_once_with('build', args)
+        with patch.object(sys, 'platform', 'linux'):
+            api = app.Api()
+            api._worker = self.worker
+            api.call('save_sound', [self.path])
+            self.worker.call.assert_called_with('save_sound', [self.path])
+        self.panel.assert_not_called()
+
+
 class AppFolderTests(unittest.TestCase):
     """A packaged program whose own folder cannot be written uses ~/WonderLanternZ30;
     the worker process is started there, so that folder has to exist."""
@@ -420,6 +508,8 @@ class WorkerTests(unittest.TestCase):
                 r = w.call('resolve', [{'full': True}])
                 self.assertTrue(r['ok'] and r['features'])
                 self.assertEqual(w.call('initial')['version'], 'v9.9.9')
+                self.assertIsNone(w.call('__check_folder__', [tmp, sys.platform == 'darwin']))
+                self.assertEqual(w.call('__check_folder__', [str(Path(tmp) / 'absent'), False]), errno.ENOENT)
                 self.assertEqual(w.call('build', ['patch', 'missing.bin', {'full': True}, tmp, False, False, [], 'x'])['key'],
                                  'need_source')
                 with self.assertRaises(app.WorkerError):
@@ -481,7 +571,7 @@ class Issue81LutMultiSlotTests(unittest.TestCase):
             self.assertNotIn(buggy, page)
         self.assertIn('const it = items[i], slot = lutSlot + i;', page)
         self.assertIn('lutSlot + items.length - 1 > LUT_SLOTS', page)
-        self.assertIn('go.disabled = lutBusy || !items.length || !out || overflow;', page)
+        self.assertIn('go.disabled = lutBusy || !!lutAccess || !items.length || !out || overflow;', page)
 
         zh = page.split('  zh: {')[1].split('\n  en: {')[0]
         en = page.split('\n  en: {')[1].split('\n};')[0]
@@ -552,6 +642,8 @@ const ctx = {
   call: async () => ({ ok: false }),
   console,
   S: { info: {} },
+  lutAccess: null,
+  outputPath: v => v.trim(),
 };
 vm.createContext(ctx);
 vm.runInContext(

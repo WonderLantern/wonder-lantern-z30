@@ -88,10 +88,16 @@ Three tabs at the top: **Build**, **Photo LUT** and **Shutter sound**; at the to
 | --- | --- |
 | 1 Code version | The program fetches the newest release (e.g. `v0.8.0`) from the repository and downloads it; normally nothing to do |
 | 2 Stock firmware | Choose `Z_30_0120.bin` once; it is remembered after the check |
-| 3 Memory card | An inserted card appears and is picked by itself, and its loader is checked at once; or pick "Local folder" |
+| 3 Memory card | Select the inserted card to check its loader once access is granted, or choose "Local folder" |
 | 4 Write features / Flash the loader | What this step does follows from the check; press the button |
 
 Hover a feature name for its description.
+
+**Writing directly to a card on macOS**
+
+Click the card name, or **Allow access…** if the card was selected automatically. Confirm the card root in the macOS dialog and click **Allow Access**. Keep any trailing spaces in the volume name and avoid selecting the `Z30` subfolder. The window reuses this selection for the loader, feature patch, photo LUTs and shutter sounds. If you cancel, select the card again to retry.
+
+If access is denied, check the builder's Removable Volumes permission in **System Settings → Privacy & Security → Files & Folders**. For a read-only card, check its write-protect switch. Update the `.app` to get the access dialog. Changing the code version in step 1 alone does not update the window.
 
 ## 3. Code version and download source
 

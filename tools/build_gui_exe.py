@@ -190,10 +190,10 @@ def main():
     for old in (DIST / NAME, DIST / f'{NAME}.app', DIST / 'macos'):
         shutil.rmtree(old, ignore_errors=True)
     work = ROOT / 'build' / 'pyinstaller'
-    status = subprocess.call([
+    spec_args = [
         # One-folder mode: a one-file program must unpack to a temp directory at
         # startup and refuses to run when it cannot create one.
-        sys.executable, '-m', 'PyInstaller', '--noconfirm', '--onedir', '--windowed',
+        '--onedir', '--windowed',
         '--name', NAME, '--paths', str(ROOT / 'src'),
         # Keystone ships inside the program and assembles at build time, so
         # asm_cache.gz is not bundled. keystone.py loads its library from its
@@ -216,9 +216,27 @@ def main():
         '--exclude-module', 'tkinter',
         *switches,
         *platform_data,
-        '--distpath', str(DIST if SYSTEM != 'macos' else DIST / 'macos'), '--workpath', str(work),
         '--specpath', str(work),
         str(ROOT / 'patch_gui.py'),
+    ]
+    if SYSTEM == 'macos':
+        # BUNDLE merges info_plist before signing. Editing the built .app would
+        # invalidate the signature used by macOS to identify the requesting app.
+        subprocess.run([sys.executable, '-m', 'PyInstaller.utils.cliutils.makespec', *spec_args],
+                       cwd=ROOT, check=True)
+        spec = work / f'{NAME}.spec'
+        text = spec.read_text(encoding='utf-8')
+        if text.count('bundle_identifier=') != 1:
+            raise SystemExit('Missing or ambiguous macOS bundle identifier in the PyInstaller spec')
+        plist = {'NSRemovableVolumesUsageDescription':
+                 '检查存储卡并写入加载器、补丁、LUT 和声音。 / Check the card and write the loader, patch, LUTs and sounds.'}
+        text = text.replace('bundle_identifier=', f'info_plist={plist!r},\n    bundle_identifier=')
+        spec.write_text(text, encoding='utf-8')
+        spec_args = [str(spec)]
+    status = subprocess.call([
+        sys.executable, '-m', 'PyInstaller', '--noconfirm',
+        '--distpath', str(DIST if SYSTEM != 'macos' else DIST / 'macos'), '--workpath', str(work),
+        *spec_args,
     ], cwd=ROOT)
     if status:
         raise SystemExit(status)

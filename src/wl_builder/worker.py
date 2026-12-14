@@ -11,6 +11,7 @@ z30_extensions.gui.Api (only those in METHODS); replies are {'id', 'ok', 'result
 Kept free of package-relative imports so it also runs as a plain script.
 """
 import datetime
+import errno
 import importlib.util
 import os
 import sys
@@ -95,6 +96,14 @@ def serve(conn, api, gui):
         try:
             if method == 'hello':
                 result = hello(api, gui)
+            elif method == '__check_folder__':
+                try:
+                    with os.scandir(args[0]) as entries:
+                        next(entries, None)
+                    result = (errno.EROFS if args[1] and os.statvfs(args[0]).f_flag & os.ST_RDONLY
+                              else None)
+                except OSError as error:
+                    result = error.errno
             elif method in METHODS and callable(getattr(api, method, None)):
                 func = getattr(api, method)
                 result = func(*fit_args(func, args))

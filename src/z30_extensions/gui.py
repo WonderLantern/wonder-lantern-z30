@@ -264,6 +264,12 @@ def output_problem(mode, output):
     return None
 
 
+def _output_folder(value):
+    # Camera volume labels can end in a space, including on exFAT.
+    value = value or ''
+    return value if sys.platform == 'darwin' and value.startswith('/Volumes/') else value.strip()
+
+
 def _drive_flags(p):
     has_dcim = (p / 'DCIM').is_dir()
     has_z30 = (p / 'Z30').is_dir()
@@ -310,10 +316,13 @@ def list_drives():
         vols = Path('/Volumes')
         if vols.is_dir():
             for p in sorted(vols.iterdir()):
-                if not p.is_dir() or p.is_symlink():
+                if not p.is_mount() or p.is_symlink():
                     continue
                 try:
                     flags = _drive_flags(p)
+                except PermissionError:
+                    # The user needs to see the card in order to grant access.
+                    flags = dict(has_loader_info=False, has_z30=False, has_dcim=False, has_patch=False)
                 except OSError:
                     continue
                 drives.append(dict(path=str(p), name=p.name, label=p.name, **flags))
@@ -524,13 +533,14 @@ class Api:
 
     def folder_state(self, folder):
         """What a card file built into FOLDER is made for: 'both' (its loader EG), 'none', 'partial'."""
-        return has_resident(folder.strip()) if folder.strip() else 'none'
+        folder = _output_folder(folder)
+        return has_resident(folder) if folder else 'none'
 
     def list_drives(self):
         return list_drives()
 
     def inspect_card(self, folder, source='', include_luts=True):
-        folder = (folder or '').strip()
+        folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, status='missing', lut_slots=[])
         expected = None
@@ -551,7 +561,8 @@ class Api:
     def build(self, mode, source, states, output, overwrite=False, check_loader=False, mods=None):
         """MODE 'loader' writes the loader EG to OUTPUT; 'patch' writes OUTPUT/Z30/WL.PATCH for it
         (and MODS, ids from initial()['mods'], to OUTPUT/Z30/MODS)."""
-        if mode not in MODES or not output.strip():
+        output = _output_folder(output)
+        if mode not in MODES or not output:
             return dict(ok=False, key='need_folder')
         mods = list(mods or [])
         if mods:
@@ -563,7 +574,7 @@ class Api:
         presets = selected_presets(gui_states(states))
         if not presets and mode == 'patch':
             return dict(ok=False, key='need_preset')
-        output = Path(output.strip())
+        output = Path(output)
         if not overwrite:
             problem = output_problem(mode, output)
             if problem:
@@ -619,7 +630,7 @@ class Api:
         """Convert CUBE_PATH (.cube -> DLTP v5 .YF4, or .NP3 -> 1 KiB Direct-ISP .YF4)."""
         from .host import photo_lut
         cube_path = (cube_path or '').strip()
-        folder = (folder or '').strip()
+        folder = _output_folder(folder)
         if not cube_path:
             return dict(ok=False, key='lut_need_cube')
         if not folder:
@@ -661,7 +672,7 @@ class Api:
     def convert_builtin_lut(self, preset_id, folder, slot, title='', overwrite=True, precise=False):
         """Convert a bundled LUT preset into <FOLDER>/Z30/LUT/LUT<slot>.YF4 (the camera's DLTP table)."""
         from .host import photo_lut
-        folder = (folder or '').strip()
+        folder = _output_folder(folder)
         if not folder:
             return dict(ok=False, key='need_folder')
         try:
@@ -712,7 +723,7 @@ class Api:
 
     def save_sound(self, folder, slot, pcm_b64, overwrite=False):
         """Encode and save 8 kHz mono 16-bit PCM bytes to the chosen camera WAV slot."""
-        folder = (folder or '').strip()
+        folder = _output_folder(folder)
         if not folder:
             return dict(ok=False, key='need_folder')
         try:
