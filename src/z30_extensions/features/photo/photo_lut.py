@@ -714,18 +714,16 @@ def _chroma_variant(src, shift, prefix):
 
 
 def _apply_nv16_asm(shift=0):
-    if shift in (0, NU20_SHIFT):
-        dst = 'plut_apply_nv16i' if shift == 0 else 'plut_apply_nv16i_s3'
-        src_lbl = 'plut_apply_nv16' if shift == 0 else 'plut_apply_nv16_s3'
-        return f'{src_lbl}:b.w {dst};'
+    if shift in (0, 1, NU20_SHIFT):
+        sfx = f'_s{shift}' if shift else ''
+        return f'plut_apply_nv16{sfx}:b.w plut_apply_nv16i{sfx};'
     return _chroma_variant(_apply_nv16_src(), shift, 'nv16')
 
 
 def _apply_nv12_asm(shift=0):
-    if shift in (0, NU20_SHIFT):
-        dst = 'plut_apply_nv12i' if shift == 0 else 'plut_apply_nv12i_s3'
-        src_lbl = 'plut_apply_nv12' if shift == 0 else 'plut_apply_nv12_s3'
-        return f'{src_lbl}:b.w {dst};'
+    if shift in (0, 1, NU20_SHIFT):
+        sfx = f'_s{shift}' if shift else ''
+        return f'plut_apply_nv12{sfx}:b.w plut_apply_nv12i{sfx};'
     return _chroma_variant(_apply_nv12_src(), shift, 'nv12')
 
 
@@ -787,11 +785,12 @@ def _apply_nv16_ip_fast_asm(shift=0):
     def prep_quad(regs, off):
         b0, b1, b2, b3 = regs
         if shift == 0:
-            # D2-128: u = Cb + 256*Cr -> (u + (u << 11)) >> 3 & 0x01FFFFE0 == 256*u + 32*Cr
+            # D2-128: u = Cb + 256*Cr -> (u + (u << 11)) >> 3 & 0x01FFFFE0 == 256*u + 32*Cr.
+            # Interleave b0/b2 to avoid back-to-back shifted-operand stalls on Cortex-A7.
             return (
                 f'ldr r12,[r4,#{off}];ldrh {b0},[r5,#{off}];ldrh {b2},[r5,#{off + 2}];'
-                f'add.w {b0},{b0},{b0},lsl #11;and.w {b0},r11,{b0},lsr #3;'
-                f'add.w {b2},{b2},{b2},lsl #11;and.w {b2},r11,{b2},lsr #3;'
+                f'add.w {b0},{b0},{b0},lsl #11;add.w {b2},{b2},{b2},lsl #11;'
+                f'and.w {b0},r11,{b0},lsr #3;and.w {b2},r11,{b2},lsr #3;'
                 + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0)
                 + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16)
             )
@@ -816,10 +815,10 @@ def _apply_nv16_ip_fast_asm(shift=0):
             f'ldr {a0},[r8,{a0},lsl #2];ldr {a1},[r8,{a1},lsl #2];'
             f'ldr {a2},[r8,{a2},lsl #2];ldr {a3},[r8,{a3},lsl #2];'
             + (prep_quad(nxt, 4) if prep_next else '')
-            + _uhsub8('r12', a0, a1) + _usub8('lr', a0, 'r12')
+            + _uhsub8('r12', a0, a1) + _uhsub8('lr', a2, a3)
+            + _usub8('r12', a0, 'r12') + _usub8('lr', a2, 'lr')
             + f'bfi {a0},{a1},#8,#8;bfi {a0},{a2},#16,#8;bfi {a0},{a3},#24,#8;'
-            + _uhsub8('r12', a2, a3) + _usub8(a2, a2, 'r12')
-            + f'lsr lr,lr,#8;' + _pkhbt_lsl8('lr', 'lr', a2)
+            + 'lsr r12,r12,#8;' + _pkhbt_lsl8('lr', 'r12', 'lr')
         )
         if strength == 0:
             return s + f'str {a0},[r4],#4;str lr,[r5],#4;'
@@ -843,6 +842,7 @@ def _apply_nv16_ip_fast_asm(shift=0):
         f'{pfx}_s{k}:'
         + step(ga, gb, k, True) + step(gb, ga, k, True)
         + loop_end(k)
+        + step(ga, gb, k, False)
         + f'b {pfx}_tail_chk;'
         for k in (0, 2, 1, 3)
     )
@@ -864,11 +864,12 @@ def _apply_nv16_ip_fast_asm(shift=0):
         'ldr r8,[r0,#24];movs r1,#0;str r1,[sp,#44];'
         f'ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_tile;'
         'movs r0,#0;bl plut_draw_popup;'
-        # 2D tile loop (128 cols x strip rows when rows <= 16; capped at 512 cols otherwise).
+        # 2D tile loop (132 = 16*8+4 cols x strip rows when rows <= 16: zero tail per tile;
+        # capped at 516 = 64*8+4 cols otherwise to fit r11's 7-bit counter).
         f'{pfx}_tile:ldr r0,[sp,#44];ldr r1,[sp,#40];cmp r0,r1;bhs {pfx}_done;'
         f'sub r1,r1,r0;ldr r2,[sp,#24];cmp r2,#16;bhi {pfx}_tw_big;'
-        f'cmp r1,#128;it hi;movhi r1,#128;b {pfx}_tw_ok;'
-        f'{pfx}_tw_big:cmp r1,#512;it hi;movhi r1,#512;'
+        f'cmp r1,#132;it hi;movhi r1,#132;b {pfx}_tw_ok;'
+        f'{pfx}_tw_big:movw r3,#516;cmp r1,r3;it hi;movhi r1,r3;'
         f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#32];add r4,r4,r0;ldr r5,[sp,#36];add r5,r5,r0;'
         'str r2,[sp,#12];'
         f'{pfx}_row:ldr r7,[sp,#12];cmp r7,#0;beq {pfx}_tile_next;'
@@ -879,7 +880,7 @@ def _apply_nv16_ip_fast_asm(shift=0):
         'subs r11,#4;lsrs r11,r11,#3;' + cnt_init + prep_quad(ga, 0) +
         f'ldr r12,[sp,#28];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
         + loops +
-        f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;b {pfx}_col;'
+        f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;subs r9,r9,r0;beq {pfx}_row_end;b {pfx}_col;'
         f'{pfx}_tail:mov r9,r11;'
         f'{pfx}_col:cmp r9,#0;beq {pfx}_row_end;'
         'ldrb r0,[r4,#0];ldrb r1,[r4,#1];ldrb r2,[r5,#0];ldrb r3,[r5,#1];'
@@ -974,6 +975,7 @@ def _apply_nv12_ip_fast_asm(shift=0):
         f'{pfx}_s{k}:'
         + step(ga, gb, k, True) + step(gb, ga, k, True)
         + loop_end(k)
+        + step(ga, gb, k, False)
         + f'b {pfx}_tail_chk;'
         for k in (0, 2, 1, 3)
     )
@@ -995,8 +997,8 @@ def _apply_nv12_ip_fast_asm(shift=0):
         'ldr r8,[r0,#24];movs r1,#0;str r1,[sp,#52];'
         f'{pfx}_tile:ldr r0,[sp,#52];ldr r1,[sp,#48];cmp r0,r1;bhs {pfx}_done;'
         f'sub r1,r1,r0;ldr r2,[sp,#36];cmp r2,#16;bhi {pfx}_tw_big;'
-        f'cmp r1,#128;it hi;movhi r1,#128;b {pfx}_tw_ok;'
-        f'{pfx}_tw_big:cmp r1,#512;it hi;movhi r1,#512;'
+        f'cmp r1,#130;it hi;movhi r1,#130;b {pfx}_tw_ok;'
+        f'{pfx}_tw_big:movw r3,#510;cmp r1,r3;it hi;movhi r1,r3;'
         f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#40];add r4,r4,r0;ldr r5,[sp,#44];add r5,r5,r0;'
         'str r2,[sp,#12];'
         f'{pfx}_row:ldr r7,[sp,#12];cmp r7,#2;blo {pfx}_tile_next;'
@@ -1008,7 +1010,7 @@ def _apply_nv12_ip_fast_asm(shift=0):
         'subs r11,#2;lsrs r11,r11,#2;' + cnt_init + prep_blk(ga, 0) +
         f'ldr r12,[sp,#32];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
         + loops +
-        f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;sub r9,r9,r0;mov r12,lr;b {pfx}_col;'
+        f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;subs r9,r9,r0;beq {pfx}_row_end;mov r12,lr;b {pfx}_col;'
         f'{pfx}_tail:mov r9,r11;mov r12,lr;'
         f'{pfx}_col:cmp r9,#0;beq {pfx}_row_end;'
         'ldrb r2,[r5,#0];ldrb r3,[r5,#1];' + tail_uv +

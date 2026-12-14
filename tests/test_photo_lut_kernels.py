@@ -85,7 +85,7 @@ class LutKernelTest(unittest.TestCase):
         if split is None:
             kernel = ((pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm) if in_place else
                       (pl._apply_nv16_asm if fmt == 16 else pl._apply_nv12_asm))
-            extra = '' if in_place or shift not in (0, pl.NU20_SHIFT) else (
+            extra = '' if in_place or shift not in (0, 1, pl.NU20_SHIFT) else (
                 pl._apply_nv16_ip_asm(shift) if fmt == 16 else pl._apply_nv12_ip_asm(shift)
             )
             src = (f'b.w {name};' + pl._blend_asm() + kernel(shift) + extra
