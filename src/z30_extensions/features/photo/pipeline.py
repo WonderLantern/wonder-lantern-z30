@@ -67,7 +67,7 @@ CACHE_CLEAN = 0x10204B0C
 POOL_INACTIVE, POOL_ALLOC, POOL_FREE, POOL_AVAIL = 0x100CC4F2, 0x100CC512, 0x100CC588, 0x100CC63C
 POOL_CANDIDATES = (0x10, 0x00, 0x11, 0x2C)
 POOL_DRAM_LO, POOL_DRAM_HI = 0x8A600000, 0xBF300000
-CODE_BYTES = 2560
+CODE_BYTES = 3328
 TABLE_BYTES = 4 * (2 + MAX_HOOKS)
 # Strip fields
 S_Y, S_C, S_YS, S_CS, S_Y0, S_ROWS, S_W, S_FMT = range(0, 32, 4)
@@ -130,7 +130,7 @@ def _strip_asm():
         'ldrh r2,[r8,#4];ldr r0,[r8,#24];mla r0,r1,r2,r0;str r0,[sp,#68];'
         f'bl pipe_mark;movs r4,#0;movs r5,#0;ldr r0,[r7,#{A_FLAGS}];tst r0,#2;beq st_nm;'
         f'{c("r4", CACHE_CLEAN_INVALIDATE | 1)}{c("r5", CACHE_CLEAN | 1)}st_nm:str r4,[sp,#76];str r5,[sp,#80];'
-        f'ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq st_direct;'
+        f'ldr r0,[r7,#{A_BUFFERED}];cmp r0,#2;beq st_alias;cmp r0,#0;beq st_direct;'
         # Buffered: this core's buffer, luma rows then chroma rows (copy effective width only).
         f'cmp r10,#0;ite eq;ldreq r4,[r7,#{A_BUF0}];ldrne r4,[r7,#{A_BUF1}];str r4,[sp,#{S_Y}];'
         f'ldr r0,[r7,#{A_YLEN}];str r0,[sp,#{S_YS}];ldr r0,[r7,#{A_COFF}];add r0,r0,r4;str r0,[sp,#{S_C}];'
@@ -139,6 +139,13 @@ def _strip_asm():
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_run;'
         + _xfer(cpl, cs, '[sp,#68]', 'h[4]', w, '[sp,#72]', '[sp,#76]', '#0') +
         'b st_run;'
+        # Cached alias (zero-copy): strip points at the stock WBWA VA alias; pipe_runner does
+        # whole-cache clean+invalidate once before and once after par_for (0 per-strip overhead).
+        f'st_alias:ldr r0,[r7,#{A_BUF0}];ldrh r2,[r8,#2];ldr r1,[sp,#{S_Y0}];mla r0,r1,r2,r0;'
+        f'str r0,[sp,#{S_Y}];str r2,[sp,#{S_YS}];'
+        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_run;'
+        f'ldr r0,[r7,#{A_BUF1}];ldrh r2,[r8,#4];ldr r1,[sp,#{S_Y0}];cmp r11,#2;it eq;lsreq r1,r1,#1;'
+        f'mla r0,r1,r2,r0;str r0,[sp,#{S_C}];str r2,[sp,#{S_CS}];b st_run;'
         # Direct (no buffers): the strip is the plane; pipe_rows skips copy when dst == src.
         'st_direct:ldr r0,[sp,#64];str r0,[sp,#0];ldrh r0,[r8,#2];str r0,[sp,#8];'
         'ldr r0,[sp,#68];str r0,[sp,#4];ldrh r0,[r8,#4];str r0,[sp,#12];'
@@ -151,8 +158,8 @@ def _strip_asm():
         'movs r0,#0;bl pipe_tick;movs r6,#0;'
         f'st_lp:ldr r0,[r7,#{A_NST}];cmp r6,r0;bhs st_back;add r1,r7,#{A_STAGES};add r1,r1,r6,lsl #3;'
         'ldr r3,[r1];ldr r0,[r1,#4];mov r1,sp;mov r2,r10;blx r3;lsls r0,r6,#2;adds r0,#4;bl pipe_tick;adds r6,#1;b st_lp;'
-        # Write back (buffered), or clean in place (direct, cacheable).
-        f'st_back:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq st_dback;'
+        # Write back (buffered), skip per-strip flush for alias (flushed once after par_for), or clean direct.
+        f'st_back:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#2;beq st_out;cmp r0,#0;beq st_dback;'
         + _xfer('[sp,#64]', 'h[2]', y, ys, w, 'r9', '#0', '[sp,#80]') +
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_out;'
         + _xfer('[sp,#68]', 'h[4]', cpl, cs, w, '[sp,#72]', '#0', '[sp,#80]') +
@@ -241,6 +248,20 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         # Buffer row pitch: width rounded up to words (pipe_rows copies only the effective width).
         'ldrh r0,[r8,#10];adds r0,#3;bic r0,r0,#3;'
         f'str r0,[r7,#{A_YLEN}];str r0,[r7,#{A_CLEN}];'
+        # Zero-copy cached-alias fast path: if the non-cacheable plane sits inside a stock WBWA VA
+        # alias window (verified via ATS1CPR) and strip boundaries are 64-byte aligned, work directly
+        # on the alias with per-strip cache maintenance (A_BUFFERED = 2, no pool alloc or copy).
+        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#2;bne pr_try_buf;'
+        f'ldrh r1,[r8,#2];movs r2,#{PIPE_ROWS};mul r2,r1,r2;tst r2,#63;bne pr_try_buf;'
+        'ldrh r2,[r8,#12];mul r1,r1,r2;ldr r0,[r8,#20];bl pipe_alias;cmp r0,#0;beq pr_try_buf;mov r4,r0;'
+        f'movs r5,#0;ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq pr_alias_ok;'
+        f'ldrh r1,[r8,#4];movs r2,#{PIPE_ROWS};ldrb r0,[r8];cmp r0,#2;it eq;lsreq r2,r2,#1;'
+        'mul r2,r1,r2;tst r2,#63;bne pr_try_buf;'
+        'ldrh r2,[r8,#12];ldrb r0,[r8];cmp r0,#2;it eq;lsreq r2,r2,#1;'
+        'mul r1,r1,r2;ldr r0,[r8,#24];bl pipe_alias;cmp r0,#0;beq pr_try_buf;mov r5,r0;'
+        f'pr_alias_ok:str r4,[r7,#{A_BUF0}];str r5,[r7,#{A_BUF1}];movs r0,#2;str r0,[r7,#{A_BUFFERED}];'
+        f'mov r0,r4;{c("r1", 0x50000)}{n(CACHE_CLEAN_INVALIDATE)}b pr_go;'
+        'pr_try_buf:'
         + (
             # Buffer per core: PIPE_ROWS luma rows, then (when needed) PIPE_ROWS chroma rows, 32-aligned.
             f'ldr r0,[r7,#{A_YLEN}];movs r1,#{PIPE_ROWS};mul r0,r0,r1;adds r0,#31;bic r0,r0,#31;'
@@ -261,9 +282,45 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r7,#{A_MS0}];subs r0,r0,r1;str r0,[r7,#{A_MS_MAIN}];'
         f'add r1,r7,#{A_TIMES};add r2,r7,#{A_TIMES_MAIN};movs r3,#16;'
         'pr_cp:ldr r0,[r1],#4;str r0,[r2],#4;subs r3,#1;bne pr_cp;'
-        f'pr_keep:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#0;beq pr_out;'
+        f'pr_keep:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#2;bne pr_free_chk;'
+        f'ldr r0,[r7,#{A_BUF0}];{c("r1", 0x50000)}{n(CACHE_CLEAN_INVALIDATE)}b pr_out;'
+        f'pr_free_chk:cmp r0,#1;bne pr_out;'
         f'ldr r0,[r7,#{A_WRAP}];ldr r1,[r7,#{A_IDX}];{n(POOL_FREE)}'
         'pr_out:pop {r4-r8,pc};'
+        # pipe_alias(r0=va, r1=bytes) -> stock or on-demand WBWA cached alias VA, or 0.
+        'pipe_alias:push {r4-r7,lr};cmp r1,#0;beq pal_no;tst r0,#63;bne pal_no;'
+        'add r4,r0,r1;cmp r4,r0;bls pal_no;'
+        f'{c("r2", 0xCEA00000)}cmp r0,r2;blo pal_w2;{c("r2", 0xD4E00000)}cmp r4,r2;bhi pal_w2;{c("r5", 0x9AA00000)}b pal_chk;'
+        f'pal_w2:{c("r2", 0xCD900000)}cmp r0,r2;blo pal_w3;{c("r2", 0xCEA00000)}cmp r4,r2;bhi pal_w3;{c("r5", 0xB4F00000)}b pal_chk;'
+        f'pal_w3:{c("r2", 0xC7A00000)}cmp r0,r2;blo pal_w4;{c("r2", 0xCC400000)}cmp r4,r2;bhi pal_w4;{c("r5", 0xB3A00000)}b pal_chk;'
+        # Unaliased Normal Non-Cacheable (0x14422) DRAM: map on demand into unused VA 0x40000000..0x6D6FFFFF.
+        f'pal_w4:{c("r2", 0xD4E00000)}cmp r0,r2;blo pal_w5;{c("r2", 0xFFF00000)}cmp r4,r2;bhi pal_w5;{c("r5", 0x94E00000)}b pal_map;'
+        f'pal_w5:{c("r2", 0xBF300000)}cmp r0,r2;blo pal_no;{c("r2", 0xC1800000)}cmp r4,r2;bhi pal_no;{c("r5", 0x54100000)}'
+        'pal_map:mrc p15,#0,r6,c2,c0,#0;bic r6,r6,#0x3f00;bic r6,r6,#0x00ff;'
+        'lsrs r1,r0,#20;sub r2,r4,#1;lsrs r2,r2,#20;lsrs r3,r5,#20;push {r0,r1,r2,r3};movs r7,#0;'
+        'pal_mlp:cmp r1,r2;bhi pal_mdone;ldr r12,[r6,r1,lsl #2];sub r0,r12,r1,lsl #20;'
+        f'{c("lr", 0x14422)}cmp r0,lr;bne pal_mfail;sub r0,r1,r3;ldr lr,[r6,r0,lsl #2];'
+        'orr r12,r12,#4;tst lr,#3;bne pal_mchk;str r12,[r6,r0,lsl #2];movs r7,#1;b pal_mnxt;'
+        'pal_mchk:cmp lr,r12;bne pal_mfail;pal_mnxt:adds r1,#1;b pal_mlp;'
+        'pal_mdone:pop {r0,r1,r2,r3};cmp r7,#0;beq pal_chk;push {r0,r4,r5};'
+        f'sub r0,r1,r3;add r0,r6,r0,lsl #2;sub r1,r2,r1;adds r1,#1;lsls r1,r1,#2;{n(CACHE_CLEAN)}'
+        'dsb sy;movs r0,#0;mcr p15,#0,r0,c8,c3,#0;dsb sy;isb sy;pop {r0,r4,r5};'
+        'pal_chk:sub r6,r0,r5;sub r7,r4,#1;'
+        'mrs r3,cpsr;cpsid i;'
+        'mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r1,c7,c4,#0;'
+        'mcr p15,#0,r6,c7,c8,#0;isb sy;mrc p15,#0,r2,c7,c4,#0;'
+        'tst r3,#0x80;bne pal_i1;cpsie i;pal_i1:'
+        'tst r1,#1;bne pal_no;tst r2,#1;bne pal_no;'
+        'ubfx r3,r2,#4,#3;cmp r3,#5;blo pal_no;'
+        'bic r1,r1,#0xff0;bic r1,r1,#0x00f;bic r2,r2,#0xff0;bic r2,r2,#0x00f;cmp r1,r2;bne pal_no;'
+        'sub r0,r7,r5;mrs r3,cpsr;cpsid i;'
+        'mcr p15,#0,r7,c7,c8,#0;isb sy;mrc p15,#0,r1,c7,c4,#0;'
+        'mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r2,c7,c4,#0;'
+        'tst r3,#0x80;bne pal_i2;cpsie i;pal_i2:'
+        'tst r1,#1;bne pal_no;tst r2,#1;bne pal_no;'
+        'ubfx r3,r2,#4,#3;cmp r3,#5;blo pal_no;'
+        'bic r1,r1,#0xff0;bic r1,r1,#0x00f;bic r2,r2,#0xff0;bic r2,r2,#0x00f;cmp r1,r2;bne pal_no;'
+        'mov r0,r6;pop {r4-r7,pc};pal_mfail:pop {r0,r1,r2,r3};pal_no:movs r0,#0;pop {r4-r7,pc};'
         + _pool_alloc() +
 
         # pipe_rows(r0=args {+0 dst, +4 dst pitch, +8 src, +12 src pitch, +16 bytes, +20 rows,
