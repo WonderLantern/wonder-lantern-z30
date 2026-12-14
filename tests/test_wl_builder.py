@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import ssl
 import sys
 import tempfile
 import unittest
@@ -346,6 +347,58 @@ class AppFolderTests(unittest.TestCase):
     def test_home_when_the_fallback_cannot_be_created(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'mkdir', side_effect=OSError('read-only')):
             self.assertEqual(self.app_folder(tmp, writable=False), Path(tmp).resolve())
+
+
+class CaBundleTests(unittest.TestCase):
+    """The OpenSSL bundled with the program finds no root certificate on the user's
+    computer, so every HTTPS request fails; the system trust store is used instead."""
+
+    def ensure(self, tmp, roots):
+        bundle = Path(tmp) / 'cert.pem'
+        bundle.write_text('')
+        with patch.dict(os.environ) as env, \
+                patch.object(app, 'SYSTEM_CA_BUNDLE', str(bundle)), \
+                patch.object(app.ssl, 'create_default_context') as context:
+            context.return_value.cert_store_stats.return_value = dict(x509=roots, crl=0, x509_ca=roots)
+            env.pop('SSL_CERT_FILE', None)
+            app._ensure_ca_bundle()
+            return os.environ.get('SSL_CERT_FILE')
+
+    def test_system_bundle_when_no_root_is_trusted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.ensure(tmp, 0), str(Path(tmp) / 'cert.pem'))
+
+    def test_interpreter_certificates_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(self.ensure(tmp, 123))
+
+    def test_setting_of_the_user_is_kept(self):
+        with patch.dict(os.environ, {'SSL_CERT_FILE': '/custom/ca.pem'}), \
+                patch.object(app.ssl, 'create_default_context') as context:
+            app._ensure_ca_bundle()
+            self.assertEqual(os.environ['SSL_CERT_FILE'], '/custom/ca.pem')
+            context.assert_not_called()
+
+    def test_nothing_set_without_a_system_bundle(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ) as env, \
+                patch.object(app, 'SYSTEM_CA_BUNDLE', str(Path(tmp) / 'missing.pem')), \
+                patch.object(app.ssl, 'create_default_context') as context:
+            context.return_value.cert_store_stats.return_value = dict(x509=0, crl=0, x509_ca=0)
+            env.pop('SSL_CERT_FILE', None)
+            app._ensure_ca_bundle()
+            self.assertIsNone(os.environ.get('SSL_CERT_FILE'))
+
+    @unittest.skipUnless(sys.platform == 'darwin' and Path(app.SYSTEM_CA_BUNDLE).is_file(),
+                         'needs the macOS system trust store')
+    def test_the_setting_takes_effect_after_startup(self):
+        """The bundled OpenSSL must honour SSL_CERT_FILE set from inside the program, not only before it starts."""
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ) as env:
+            empty = Path(tmp) / 'empty.pem'
+            empty.write_text('')
+            env['SSL_CERT_FILE'] = str(empty)
+            self.assertEqual(ssl.create_default_context().cert_store_stats()['x509_ca'], 0)
+            env['SSL_CERT_FILE'] = app.SYSTEM_CA_BUNDLE
+            self.assertGreater(ssl.create_default_context().cert_store_stats()['x509_ca'], 0)
 
 
 class WorkerTests(unittest.TestCase):
