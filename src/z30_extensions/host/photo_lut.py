@@ -59,6 +59,30 @@ DLT8_PAYLOAD_BYTES = DLT8_BLOCK_BYTES + 256 * DLT8_PLANE_BYTES  # 17,041,408 B
 DLT8_FILE_BYTES = YF4_HEADER_BYTES + DLT8_PAYLOAD_BYTES
 DLT8_RGB65_FILE_BYTES = RGB65_FILE_BYTES + DLT8_PAYLOAD_BYTES
 
+# DLTC (version 4): DLT8 plus 64 B group copies. Per Cr batch of 4 planes (DLTC_BATCH_PLANES), each
+# row (fixed Cr, Cb) is a stream of u32 words: base, op mask (2 bits a 16-word group, group 0 in
+# bits 31..30), then per group in order: op 0 (literal) 4 words = 16 DLT8 byte indices (word k =
+# previous + dict[index], the base standing before word 0); op 1 (the same 16 words as the row
+# above, same Cr plane, never in row 0) nothing; op 2 (the same 16 words found earlier in this
+# Cr plane's output) 1 word = byte offset of that group from the plane's first output byte in the
+# D2 layout. The encoder leaves op 2
+# out by default: on the camera a far source misses the cache (~300 cycles a group, more than
+# expanding it), while op 1 reads a 1 KiB copy of the row above that stays in L1. A copied group's last word is the next group's previous.
+# Each batch is padded to 512 B with zeros in front, so its stream ends at the top of its region
+# when read in place (expanded output stops 128 B below that, never reaching unread input).
+# Block: dict (256 u32), per Cr plane the sum mod 2^32 of its rows' stream words (256 u32), per
+# batch its padded byte count + the zero bytes in front (< 512; 64 u32), zeros to 2560 B
+# (so every card read starts on a sector). The payload is
+# padded to the fixed DLTC_PAYLOAD_BYTES, which the camera recognises; it reads only what is used.
+DLTC_VERSION = 4
+DLTC_BATCH_PLANES = 4
+DLTC_BLOCK_BYTES = 2560
+DLTC_PLANE_STRIDE = 0x40080                                       # the camera's D2 layout
+DLTC_MAX_BATCH_BYTES = 1024 * (8 + 16 * 16)                       # every group literal
+DLTC_PAYLOAD_BYTES = DLTC_BLOCK_BYTES + 64 * DLTC_MAX_BATCH_BYTES  # 17,304,064 B: any table fits
+DLTC_FILE_BYTES = YF4_HEADER_BYTES + DLTC_PAYLOAD_BYTES
+DLTC_RGB65_FILE_BYTES = RGB65_FILE_BYTES + DLTC_PAYLOAD_BYTES
+
 # Verified Z30 C 1.20 Standard Picture Control downstream ROM tables (E:\Z_30_0120.bin):
 # B16_0 (0x116C8164, 257-pt / 32767 -> 33-pt) late luma S-curve & A6_0/B17_0 (0x116C869C / 4096 * 1.30).
 # Calibrated jointly against real Z30 param+0x64 captures (Scene 1 & Scene 2, 2026-12-11).
@@ -651,6 +675,134 @@ def expand_dlt8_payload(blob):
     return words.astype('<u4').tobytes()
 
 
+def compress_yf4_payload_to_dltc(payload, with_stats=False, offset_copies=False):
+    """Losslessly compress a 64 MiB YF4 payload into a DLTC payload (DLTC_PAYLOAD_BYTES, see
+    above). Raises ValueError for more than 256 distinct row deltas or a payload that does not fit."""
+    import numpy as np
+    assert len(payload) == YF4_PAYLOAD_BYTES
+    words = np.frombuffer(payload, dtype='<u4').reshape(65536, 256)
+    deltas = words[:, 1:] - words[:, :-1]
+    values = np.unique(deltas)
+    if len(values) > DLT8_DICT_ENTRIES:
+        raise ValueError(f'{len(values)} distinct row deltas (DLTC holds {DLT8_DICT_ENTRIES})')
+    dictionary = np.zeros(DLT8_DICT_ENTRIES, dtype='<u4')
+    dictionary[:len(values)] = values
+    idx = np.zeros((65536, 256), dtype=np.uint8)
+    idx[:, 1:] = np.searchsorted(values, deltas)
+    lit = np.ascontiguousarray(idx).view('<u4').reshape(256, 256, 16, 4)     # [Cr][Cb][group][4]
+    bases = (words[:, 0] - dictionary[0]).reshape(256, 256)
+    groups = words.reshape(256, 256, 16, 16)
+    stride = DLTC_PLANE_STRIDE // 4 * 4
+    batches, sums, sizes = [], np.zeros(256, np.uint64), []
+    counts = np.zeros(3, np.int64)
+    n_rows = DLTC_BATCH_PLANES * 256
+    for b in range(256 // DLTC_BATCH_PLANES):
+        cr = slice(b * DLTC_BATCH_PLANES, (b + 1) * DLTC_BATCH_PLANES)
+        g = groups[cr]                                                   # [q][r][g][16]
+        above = np.zeros(g.shape[:3], bool)
+        above[:, 1:] = np.all(g[:, 1:] == g[:, :-1], axis=3)
+        keys = np.ascontiguousarray(g).reshape(-1, 16).view([('', '<u4')] * 16).ravel()
+        _, inv = np.unique(keys, return_inverse=True)
+        order = np.lexsort((np.arange(len(inv)), inv))                   # by key, then output order
+        prev = np.full(len(inv), -1, np.int64)
+        same = inv[order[1:]] == inv[order[:-1]]
+        prev[order[1:][same]] = order[:-1][same]                         # latest earlier occurrence
+        op = np.where(above.ravel(), 1, np.where((prev >= 0) & (prev // 4096 == np.arange(len(prev)) // 4096) & offset_copies, 2, 0))
+        src = np.maximum(prev, 0)
+        own = np.arange(len(prev)) // 4096 * stride
+        offs = ((src // 4096) * stride + (src // 16 % 256) * 1024 + (src % 16) * 64 - own) & 0xFFFFFFFF
+        counts += np.bincount(op, minlength=3)
+        op = op.reshape(n_rows, 16)
+        mask = (op.astype(np.uint64) << (30 - 2 * np.arange(16, dtype=np.uint64))).sum(axis=1)
+        glen = np.choose(op, [4, 0, 1])
+        rlen = 2 + glen.sum(axis=1)
+        rstart = np.concatenate(([0], np.cumsum(rlen)[:-1]))
+        gpos = rstart[:, None] + 2 + np.cumsum(glen, axis=1) - glen
+        out = np.zeros(int(rlen.sum()), '<u4')
+        out[rstart] = bases[cr].ravel()
+        out[rstart + 1] = mask.astype('<u4')
+        l = op == 0
+        out[(gpos[l][:, None] + np.arange(4)).ravel()] = lit[cr].reshape(n_rows, 16, 4)[l].ravel()
+        c = op == 2
+        out[gpos[c]] = offs.reshape(n_rows, 16)[c].astype('<u4')
+        ends = np.cumsum(rlen)
+        plane_ends = ends[255::256]
+        plane_starts = np.concatenate(([0], plane_ends[:-1]))
+        sums[cr] = np.add.reduceat(out.astype(np.uint64), plane_starts)
+        pad = -len(out) % 128
+        blob = np.concatenate((np.zeros(pad, '<u4'), out)).tobytes()
+        assert len(blob) <= DLTC_MAX_BATCH_BYTES
+        # In place: at every row, the output written so far stays below the input not yet read
+        # (+16 B: the decoder's one-word read-ahead and 64 B group stores never get closer).
+        region = DLTC_BATCH_PLANES * DLTC_PLANE_STRIDE
+        rows = np.arange(n_rows)
+        out_end = (rows // 256) * DLTC_PLANE_STRIDE + (rows % 256 + 1) * 1024
+        in_next = region - 4 * len(out) + 4 * ends
+        assert np.all(out_end + 16 <= np.minimum(in_next, region)), 'DLTC batch would overwrite its input'
+        batches.append(blob)
+        sizes.append(len(blob) + 4 * pad)
+    block = (dictionary.tobytes() + (sums & 0xFFFFFFFF).astype('<u4').tobytes()
+             + np.array(sizes, '<u4').tobytes() + bytes(256))
+    data = block + b''.join(batches)
+    if len(data) > DLTC_PAYLOAD_BYTES:
+        raise ValueError(f'DLTC data {len(data)} B exceeds {DLTC_PAYLOAD_BYTES} B')
+    blob = data + bytes(DLTC_PAYLOAD_BYTES - len(data))
+    stats = dict(dict_entries=len(values), used_bytes=len(data), literal=int(counts[0]),
+                 copy_above=int(counts[1]), copy_offset=int(counts[2]))
+    return (blob, stats) if with_stats else blob
+
+
+def expand_dltc_payload(blob, batches=None):
+    """Reference expansion of a DLTC payload (batches = the Cr batches to expand, default all):
+    returns {batch: its 4 Cr planes, 1 MiB of YF4 payload}; checks the plane sums."""
+    import numpy as np
+    assert len(blob) == DLTC_PAYLOAD_BYTES
+    dictionary = [int(v) for v in np.frombuffer(blob, '<u4', count=256)]
+    sums = np.frombuffer(blob, '<u4', count=256, offset=1024)
+    words = np.frombuffer(blob, '<u4', count=64, offset=2048)
+    sizes, pads = words & np.uint32(0xFFFFFE00), words & np.uint32(511)
+    starts = DLTC_BLOCK_BYTES + np.concatenate(([0], np.cumsum(sizes)[:-1])) + pads
+    out = {}
+    for b in (range(64) if batches is None else batches):
+        stream = np.frombuffer(blob, '<u4', count=int(sizes[b] - pads[b]) // 4, offset=int(starts[b])).tolist()
+        mem = {}      # D2 byte offset in the batch -> 16 words
+        pos, planes = 0, []
+        for q in range(DLTC_BATCH_PLANES):
+            first = pos
+            table = []
+            for r in range(256):
+                prev, mask = stream[pos], stream[pos + 1]
+                pos += 2
+                row = []
+                for gi in range(16):
+                    op = (mask >> (30 - 2 * gi)) & 3
+                    dst = q * DLTC_PLANE_STRIDE + r * 1024 + gi * 64
+                    if op == 0:
+                        idx = b''.join(w.to_bytes(4, 'little') for w in stream[pos:pos + 4])
+                        pos += 4
+                        grp = []
+                        for i in idx:
+                            prev = (prev + dictionary[i]) & 0xFFFFFFFF
+                            grp.append(prev)
+                    elif op == 1:
+                        grp = mem[dst - 1024]
+                    elif op == 2:
+                        off = stream[pos] - (1 << 32 if stream[pos] >> 31 else 0)
+                        grp = mem[q * DLTC_PLANE_STRIDE + off]
+                        pos += 1
+                    else:
+                        raise ValueError(f'DLTC op 3 in batch {b}')
+                    mem[dst] = grp
+                    prev = grp[-1]
+                    row += grp
+                table += row
+            if sum(stream[first:pos]) & 0xFFFFFFFF != int(sums[b * DLTC_BATCH_PLANES + q]):
+                raise ValueError(f'DLTC plane sum mismatch in Cr plane {b * DLTC_BATCH_PLANES + q}')
+            planes.append(np.array(table, '<u4').tobytes())
+        out[b] = b''.join(planes)
+    return out
+
+
 def _write_dlt8(header, hdr_len, payload, out_path, source):
     """Write header (512 or 1024 B, from a 64 MiB file) + DLT8 payload. sha256 is of the 64 MiB table."""
     blob, entries = compress_yf4_payload_to_dlt8(payload, with_count=True)
@@ -663,6 +815,39 @@ def _write_dlt8(header, hdr_len, payload, out_path, source):
     out_path.write_bytes(bytes(header) + blob)
     return dict(source=str(source), output=str(out_path), bytes=hdr_len + DLT8_PAYLOAD_BYTES,
                 table_sha256=digest.hex(), dict_entries=entries)
+
+
+def _write_dltc(header, hdr_len, payload, out_path, source):
+    """Write header (512 or 1024 B, from a 64 MiB file) + DLTC payload. sha256 is of the 64 MiB table."""
+    blob, stats = compress_yf4_payload_to_dltc(payload, with_stats=True)
+    digest = hashlib.sha256(payload).digest()
+    header = bytearray(header)
+    struct.pack_into('<4I', header, 0, YF4_MAGIC, DLTC_VERSION, hdr_len, DLTC_PAYLOAD_BYTES)
+    header[16:48] = digest
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(header) + blob)
+    return dict(stats, source=str(source), output=str(out_path), bytes=hdr_len + DLTC_PAYLOAD_BYTES,
+                table_sha256=digest.hex())
+
+
+def build_dltc_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
+    """Convert a .cube string into a lossless DLTC .YF4 (1024 B RGB65 header + DLTC payload)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        full = Path(tmp) / 'full.YF4'
+        build_yf4_from_cube_text(cube_text, full, title=title, source=source)
+        info = build_dltc_from_yf4(full, out_path)
+    return dict(info, source=str(source))
+
+
+def build_dltc_from_yf4(yf4_path, out_path):
+    """Convert a 64 MiB .YF4 (512 or 1024 B header) into a lossless DLTC .YF4 with the same header."""
+    data = Path(yf4_path).read_bytes()
+    if len(data) not in (YF4_FILE_BYTES, RGB65_FILE_BYTES + YF4_PAYLOAD_BYTES):
+        raise ValueError(f'{yf4_path}: not a 64 MiB YF4 ({len(data)} B)')
+    hdr_len = len(data) - YF4_PAYLOAD_BYTES
+    return _write_dltc(data[:hdr_len], hdr_len, data[hdr_len:], out_path, yf4_path)
 
 
 def build_dlt8_from_yf4(yf4_path, out_path):

@@ -16,6 +16,10 @@ WonderLantern Z6-Testflight onto Z30's verified pre-JPEG encode gateway:
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host.photo_lut import (
     DLT8_BLOCK_BYTES,
+    DLTC_BLOCK_BYTES,
+    DLTC_FILE_BYTES,
+    DLTC_MAX_BATCH_BYTES,
+    DLTC_RGB65_FILE_BYTES,
     DLT8_FILE_BYTES,
     DLT8_PLANE_BYTES,
     DLT8_RGB65_FILE_BYTES,
@@ -80,13 +84,15 @@ D2_PAYLOAD_BYTES = 256 * D2_PLANE_STRIDE  # 64 MiB + 32 KiB (0x04008000)
 # 2 KiB dictionary + plane sums sit after the table, so the 64 MiB tier allocates DLT8_BLOCK_BYTES more.
 DLT8_BATCH = 4
 DLT8_BATCH_BYTES = DLT8_BATCH * DLT8_PLANE_BYTES   # 266,240 B (< 0x45000 line-maintenance threshold)
-# DLT8 decode statistics after the dictionary + sums (zeroed by each DLT8 load): 4 records of
+# DLT8 / DLTC decode statistics after the block (DLT8_STATS_OFFSET; zeroed by each such load): 4 records of
 # DLT8_STAT_BYTES, record (who * 2 + phase), phase 0 = batches claimed while the card is still
 # being read, 1 = after the last read. Each: +0 batches, +4 cycles, +8 instructions, +12 L2 refills
 # (this core's PMU), +16 ms, +20 fewest cycles in a batch, +24 most.
 DLT8_STAT_BYTES = 32
 DLT8_STATS_BYTES = 4 * DLT8_STAT_BYTES
-D2_POOL_BYTES = D2_PAYLOAD_BYTES + DLT8_BLOCK_BYTES + DLT8_STATS_BYTES
+DLT8_STATS_OFFSET = DLTC_BLOCK_BYTES   # from the block (pool + D2_PAYLOAD_BYTES)
+DLTC_RING_OFFSET = DLT8_STATS_OFFSET + DLT8_STATS_BYTES   # 1 KiB a core (who): DLTC's row above
+D2_POOL_BYTES = D2_PAYLOAD_BYTES + DLTC_RING_OFFSET + 2 * 1024
 DLT8_BATCHES = 256 // DLT8_BATCH
 # Dual-core DLT8 (plut_d8_fn through parallel.par_for): the caller reads batches and publishes
 # how many are in (J_READ); both cores claim the next batch (J_NEXT, LDREX/STREX) once it is in
@@ -98,7 +104,7 @@ DLT8_BATCHES = 256 // DLT8_BATCH
 J_POOL, J_DICT, J_FD, J_STATE, J_READ, J_NEXT, J_ERR, J_WPLANES, J_WAITS, J_STARTED, J_T0, J_TEND = range(0, 48, 4)
 J_READFN, J_TIMEFN, J_KEEPFN = 48, 52, 56   # the core's plut_ld_read / plut_ld_time / plut_ld_keep (Thumb)
 J_BYTES = 60
-DLT8_CODE_BYTES = 1024   # plut_d8_fn + plut_dlt8_plane, assembled outside the core (_dlt8_asm)
+DLT8_CODE_BYTES = 1536   # plut_d8_fn + plut_dlt8_plane, assembled outside the core (_dlt8_asm)
 DLT8_WAIT_LIMIT = 2000
 DLT8_READER_WAIT = 50   # ms the caller leaves the reading to a worker that has not claimed it yet   # a decoder gives up after this many 1 ms sleeps without a plane to take
 # Table sizes tried in turn: the full 64 MiB table, then with the low 1 or 2 bits of Cb and Cr
@@ -1415,6 +1421,9 @@ def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
         'movs r2,#2;'
         f'{c("r1", DLT8_FILE_BYTES)}cmp r0,r1;beq size_512;'
         f'{c("r1", DLT8_RGB65_FILE_BYTES)}cmp r0,r1;beq size_1024;'
+        'movs r2,#3;'
+        f'{c("r1", DLTC_FILE_BYTES)}cmp r0,r1;beq size_512;'
+        f'{c("r1", DLTC_RGB65_FILE_BYTES)}cmp r0,r1;beq size_1024;'
         f'mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_SIZE};b load_exit;'
         f'size_512:movw r0,#{YF4_HEADER_BYTES};str r0,[sp,#508];b size_ok;'
         f'size_1024:movw r0,#{RGB65_FILE_BYTES};str r0,[sp,#508];'
@@ -1424,7 +1433,7 @@ def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
         # Reuse existing pool if its kind (NU20 vs uniform) matches; otherwise release and reallocate.
         'cmp r6,#0;beq need_alloc;'
         f'ldr r0,[r4,#{ST_SHIFT}];ldr r1,[sp,#504];'
-        'cmp r1,#1;beq chk_nu20_pool;cmp r1,#2;beq chk_dlt8_pool;'
+        'cmp r1,#1;beq chk_nu20_pool;cmp r1,#2;bhs chk_dlt8_pool;'
         f'cmp r0,#{NU20_SHIFT};bne have_pool;b rel_and_alloc;'
         'chk_dlt8_pool:cmp r0,#0;beq have_pool;b rel_and_alloc;'
         f'chk_nu20_pool:cmp r0,#{NU20_SHIFT};beq have_pool;'
@@ -1460,7 +1469,7 @@ def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
         f'bad_page:movs r9,#{R_POOL_PAGE};'
         f'free_try_next:mov r0,r8;mov r1,r7;{n(POOL_FREE)}'
         'pool_next:adds r7,#1;b pool_scan;'
-        f'pool_scan_fail:ldr r0,[sp,#504];cmp r0,#2;beq tiers_out;'
+        f'pool_scan_fail:ldr r0,[sp,#504];cmp r0,#2;bhs tiers_out;'
         f'ldr r0,[sp,#528];adds r0,#1;str r0,[sp,#528];cmp r0,#{UNIFORM_SHIFTS};blo tier_loop;'
         'tiers_out:'
         f'ldr r0,[sp,#496];{n(FS_CLOSE)}mov r0,r9;b load_exit;'
@@ -1485,7 +1494,7 @@ def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
         # Stream 64 MiB D2 (ST_SHIFT=0, 0x40080 stride) or 20 MiB NU20 (ST_SHIFT=3, 0x40000 stride).
         'movs r0,#0;bl plut_draw_popup;'
         f'movs r0,#0;str r0,[r4,#{ST_LD_READ}];str r0,[r4,#{ST_LD_DEC}];ldr r0,[sp,#504];str r0,[r4,#{ST_LD_KIND}];'
-        'cmp r0,#2;beq load_dlt8;'
+        'cmp r0,#2;bhs load_dlt8;'
         f'ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;beq load_64m;cmp r0,#{NU20_SHIFT};bne small_load;'
         f'{c("r1", NU20_PAYLOAD_BYTES)}{c("r2", LOAD_CHUNK)}b start_chunks;'
         f'load_64m:{c("r1", D2_PAYLOAD_BYTES)}{c("r2", D2_PLANE_STRIDE)}'
@@ -1531,7 +1540,8 @@ def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
         f'adr.w r0,plut_ld_read;adds r0,#1;str r0,[sp,#{J_READFN}];adr.w r0,plut_ld_time;adds r0,#1;str r0,[sp,#{J_TIMEFN}];'
         f'adr.w r0,plut_ld_keep;adds r0,#1;str r0,[sp,#{J_KEEPFN}];'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#{J_T0}];'
-        f'mov r0,r9;movw r1,#{DLT8_BLOCK_BYTES};bl plut_ld_read;cmp r0,#0;bne read_fail;'
+        f'ldr r1,[sp,#504];cmp r1,#3;movw r1,#{DLT8_BLOCK_BYTES};bne d8_blk;movw r1,#{DLTC_BLOCK_BYTES};'
+        f'd8_blk:mov r0,r9;bl plut_ld_read;cmp r0,#0;bne read_fail;'
         f'movs r0,#{ST_LD_READ};add r1,sp,#{J_T0};bl plut_ld_time;'
         + ('' if not par_for else
            f'{c("r0", dlt8_fn | 1)}mov r1,sp;movs r2,#2;movs r3,#1;{n(par_for)}') +
@@ -1539,7 +1549,7 @@ def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
         f'mov r0,sp;movs r1,#0;movs r2,#2;movs r3,#0;{n(dlt8_fn)}'
         # Record the split (also on a failure: then ST_LD_DEC = bit 31 | J_ERR).
         f'ldr r0,[sp,#{J_WPLANES}];usat r0,#12,r0;ldr r1,[sp,#{J_WAITS}];usat r1,#12,r1;'
-        f'movs r2,#2;orr r2,r2,r0,lsl #8;orr r2,r2,r1,lsl #20;str r2,[r4,#{ST_LD_KIND}];'
+        f'ldr r2,[sp,#504];orr r2,r2,r0,lsl #8;orr r2,r2,r1,lsl #20;str r2,[r4,#{ST_LD_KIND}];'
         f'ldr r0,[sp,#{J_ERR}];cmp r0,#0;beq d8_ok;orr r0,r0,#0x80000000;str r0,[r4,#{ST_LD_DEC}];b read_fail;'
         f'd8_ok:ldr r0,[sp,#{J_NEXT}];cmp r0,#{DLT8_BATCHES};blo read_fail;'
         f'{c("r1", MS_CLOCK)}ldr r1,[r1];ldr r2,[sp,#{J_TEND}];subs r1,r1,r2;str r1,[r4,#{ST_LD_DEC}];'
@@ -1571,6 +1581,15 @@ def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
     )
 
 
+# 4 output words from one DLT8 index word (r11, the next one loaded behind it), r7 = previous word.
+_D8_LIT = ('uxtb r4,r11;ubfx r5,r11,#8,#8;ubfx r6,r11,#16,#8;lsr r12,r11,#24;'
+           'ldr r4,[r2,r4,lsl #2];add r9,r9,r11;ldr r5,[r2,r5,lsl #2];ldr r11,[r0],#4;'
+           'ldr r6,[r2,r6,lsl #2];add r4,r4,r7;ldr r12,[r2,r12,lsl #2];add r5,r5,r4;'
+           'add r6,r6,r5;add r7,r12,r6;stmia r1!,{r4-r7};')
+# The same for DLTC, also storing to the row ring (r8).
+_DC_LIT = _D8_LIT.replace('stmia r1!,{r4-r7};', 'stmia r1!,{r4-r7};stmia r8!,{r4-r7};')
+
+
 def _dlt8_asm():
     """plut_d8_fn (par_for's fn for a DLT8 load) and plut_dlt8_plane, outside the core: they reach
     the core's read / timing / dialog helpers through the job block (J_READFN..J_KEEPFN)."""
@@ -1589,12 +1608,16 @@ def _dlt8_asm():
         'cmp r5,#0;bne d8f_claim;subs r0,r2,r1;cmp r0,#2;blo d8f_dec;'
         f'd8f_claim:add r2,r11,#{J_STARTED};d8c_lp:ldrex r0,[r2];cmp r0,#0;bne d8c_lost;movs r0,#1;'
         'strex r1,r0,[r2];cmp r1,#0;bne d8c_lp;dmb sy;'
-        f'add r0,r9,#{DLT8_BLOCK_BYTES};movs r1,#0;movs r2,#{DLT8_STATS_BYTES // 4};d8z:str r1,[r0],#4;subs r2,#1;bne d8z;'
+        f'add r0,r9,#{DLT8_STATS_OFFSET};movs r1,#0;movs r2,#{DLT8_STATS_BYTES // 4};d8z:str r1,[r0],#4;subs r2,#1;bne d8z;'
         f'd8r_lp:ldr r7,[r11,#{J_READ}];cmp r7,#{DLT8_BATCHES};bhs d8r_end;ldr r0,[r11,#{J_ERR}];cmp r0,#0;bne d8r_end;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r11,#{J_T0}];'
-        f'adds r0,r7,#1;{c("r1", DLT8_BATCH * D2_PLANE_STRIDE)}mla r0,r0,r1,r6;{c("r1", DLT8_BATCH_BYTES)}subs r0,r0,r1;'
+        # Batch bytes: DLT8 fixed, DLTC from the block (bits 9+; <= DLTC_MAX_BATCH_BYTES); read to the top of its region.
+        f'{c("r1", DLT8_BATCH_BYTES)}ldrb r0,[r4,#{ST_LD_KIND}];cmp r0,#3;bne d8r_sz;'
+        f'add r1,r9,#{DLT8_BLOCK_BYTES};ldr r1,[r1,r7,lsl #2];lsrs r1,r1,#9;lsls r1,r1,#9;'
+        f'{c("r0", DLTC_MAX_BATCH_BYTES)}cmp r1,r0;bhi d8r_bad;'
+        f'd8r_sz:adds r0,r7,#1;{c("r2", DLT8_BATCH * D2_PLANE_STRIDE)}mla r0,r0,r2,r6;subs r0,r0,r1;'
         f'ldr r12,[r11,#{J_READFN}];blx r12;cmp r0,#0;beq d8r_ok;'
-        f'movs r0,#1;str r0,[r11,#{J_ERR}];b d8r_end;'
+        f'd8r_bad:movs r0,#1;str r0,[r11,#{J_ERR}];b d8r_end;'
         f'd8r_ok:movs r0,#{ST_LD_READ};add r1,r11,#{J_T0};ldr r12,[r11,#{J_TIMEFN}];blx r12;'
         f'adds r7,#1;dmb sy;str r7,[r11,#{J_READ}];dmb sy;'
         f'cmp r5,#0;bne d8r_lp;ldr r12,[r11,#{J_KEEPFN}];blx r12;tst r7,#{16 // DLT8_BATCH - 1};bne d8r_lp;movs r0,#1;{n(RTOS_SLEEP)}b d8r_lp;'
@@ -1618,13 +1641,22 @@ def _dlt8_asm():
         'movs r2,#1;mcr p15,#0,r2,c9,c12,#5;isb sy;mrc p15,#0,r2,c9,c13,#2;'
         f'{c("r3", MS_CLOCK)}ldr r3,[r3];'
         f'ldr r12,[r11,#{J_TEND}];cmp r12,#0;beq d8p_ph;mov r12,#1;d8p_ph:push {{r0-r3,r12,lr}};'
-        # r7 = Cr plane: its source = output + 4 strides - batch - (r7 & 3) * (stride - plane).
-        f'd8d_plane:{c("r1", D2_PLANE_STRIDE)}mla r1,r7,r1,r6;and r2,r7,#{DLT8_BATCH - 1};'
+        # DLTC (r10 = 3): the batch's stream starts its padded size below the top of its region,
+        # after the zeros in front (the size word's bits 0..8);
+        # its cursor lives in the frame's spare word [sp,#20] from plane to plane.
+        f'ldrb r10,[r4,#{ST_LD_KIND}];cmp r10,#3;bne d8d_plane;'
+        f'adds r0,r7,#{DLT8_BATCH};{c("r1", D2_PLANE_STRIDE)}mla r0,r0,r1,r6;'
+        f'add r1,r9,#{DLT8_BLOCK_BYTES};ldr r1,[r1,r7];ubfx r2,r1,#0,#9;lsrs r1,r1,#9;lsls r1,r1,#9;'
+        'subs r0,r0,r1;add r0,r0,r2;str r0,[sp,#20];'
+        # r7 = Cr plane: DLT8 source = output + 4 strides - batch - (r7 & 3) * (stride - plane).
+        f'd8d_plane:{c("r1", D2_PLANE_STRIDE)}mla r1,r7,r1,r6;cmp r10,#3;beq d8d_c;and r2,r7,#{DLT8_BATCH - 1};'
         f'{c("r3", D2_PLANE_STRIDE - DLT8_PLANE_BYTES)}mul r2,r2,r3;'
         f'{c("r0", DLT8_BATCH * D2_PLANE_STRIDE - DLT8_BATCH_BYTES)}add r0,r0,r1;subs r0,r0,r2;'
-        'mov r2,r9;bl plut_dlt8_plane;'
-        f'add r1,r9,r7,lsl #2;ldr r1,[r1,#{DLT8_BLOCK_BYTES // 2}];cmp r0,r1;beq d8d_ok;'
-        f'orr r0,r7,r5,lsl #16;orr r0,r0,#0x8000;str r0,[r11,#{J_ERR}];add sp,#24;b d8f_out;'
+        'mov r2,r9;bl plut_dlt8_plane;b d8d_sum;'
+        f'd8d_c:ldr r0,[sp,#20];add r3,r9,#{DLTC_RING_OFFSET};add r3,r3,r5,lsl #10;'
+        'mov r2,r9;bl plut_dltc_plane;str r1,[sp,#20];cmp r1,#0;beq d8d_bad;'
+        f'd8d_sum:add r1,r9,r7,lsl #2;ldr r1,[r1,#{DLT8_BLOCK_BYTES // 2}];cmp r0,r1;beq d8d_ok;'
+        f'd8d_bad:orr r0,r7,r5,lsl #16;orr r0,r0,#0x8000;str r0,[r11,#{J_ERR}];add sp,#24;b d8f_out;'
         f'd8d_ok:adds r7,#1;tst r7,#{DLT8_BATCH - 1};bne d8d_plane;'
         # End of the batch: add its counts to record (who * 2 + phase).
         'mrc p15,#0,r0,c9,c13,#0;movs r1,#0;mcr p15,#0,r1,c9,c12,#5;isb sy;mrc p15,#0,r1,c9,c13,#2;'
@@ -1632,7 +1664,7 @@ def _dlt8_asm():
         f'{c("r3", MS_CLOCK)}ldr r3,[r3];'
         'ldr r12,[sp];subs r0,r0,r12;ldr r12,[sp,#4];subs r1,r1,r12;ldr r12,[sp,#8];subs r2,r2,r12;'
         'ldr r12,[sp,#12];subs r3,r3,r12;ldr r12,[sp,#16];add sp,#24;'
-        f'add r12,r9,r12,lsl #5;add r12,r12,r5,lsl #6;add r12,r12,#{DLT8_BLOCK_BYTES};'
+        f'add r12,r9,r12,lsl #5;add r12,r12,r5,lsl #6;add r12,r12,#{DLT8_STATS_OFFSET};'
         'ldr r7,[r12];adds r7,#1;str r7,[r12];ldr r7,[r12,#4];add r7,r0;str r7,[r12,#4];'
         'ldr r7,[r12,#8];add r7,r1;str r7,[r12,#8];ldr r7,[r12,#12];add r7,r2;str r7,[r12,#12];'
         'ldr r7,[r12,#16];add r7,r3;str r7,[r12,#16];'
@@ -1648,6 +1680,27 @@ def _dlt8_asm():
         'd8d_none:clrex;'
         'd8f_out:pop {r4-r11,pc};'
 
+        # plut_dltc_plane(r0 = compressed plane, r1 = output plane, r2 = dictionary, r3 = this core's
+        # 1 KiB row ring) -> r0 = sum of the plane's stream words, r1 = where the next plane's stream
+        # starts, or 0 for a bad op (3) or an op 2 offset outside this plane. Per row: base, op mask
+        # (2 bits a group, MSB first), then per 16-word group: op 0 4 index words (as
+        # plut_dlt8_plane), op 1 the row above, op 2 an offset word (from this plane's first output
+        # byte) then a copy from there. Every group also goes to the ring, which so holds the row
+        # above: op 1 copies from it (the output itself is written past the cache, streaming).
+        # r7 = previous word, r8 = ring position, r11 = next stream word (one ahead), [sp] = plane.
+        'plut_dltc_plane:push {r4-r11,lr};sub sp,#8;str r1,[sp];mov r8,r3;movs r9,#0;mov lr,#256;ldr r11,[r0],#4;'
+        'dc_row:mov r7,r11;add r9,r9,r11;ldr r11,[r0],#4;mov r3,r11;add r9,r9,r11;ldr r11,[r0],#4;movs r10,#16;'
+        'dc_grp:lsls r3,r3,#1;bcs dc_hi;lsls r3,r3,#1;bcs dc_up;'
+        + _DC_LIT * 4 + 'b dc_next;'
+        'dc_up:' + 'ldmia r8,{r4-r7};stmia r1!,{r4-r7};add r8,r8,#16;' * 4 + 'b dc_next;'
+        f'dc_hi:lsls r3,r3,#1;bcs dc_bad;{c("r12", D2_PLANE_STRIDE)}cmp r11,r12;bhs dc_bad;'
+        'ldr r12,[sp];add r12,r12,r11;add r9,r9,r11;ldr r11,[r0],#4;'
+        + 'ldmia r12!,{r4-r7};stmia r1!,{r4-r7};stmia r8!,{r4-r7};' * 4 +
+        'dc_next:subs r10,#1;bne dc_grp;sub r8,r8,#1024;subs lr,#1;bne dc_row;'
+        'subs r1,r0,#4;b dc_out;'
+        'dc_bad:movs r1,#0;'
+        'dc_out:mov r0,r9;add sp,#8;pop {r4-r11,pc};'
+
         # plut_dlt8_plane(r0 = compressed plane, r1 = output plane, r2 = dictionary) -> r0 = sum
         # of the plane's compressed words. 256 rows: a base word, then 64 words of 4 indices,
         # each output word = previous + dict[index] (the base stands before word 0). r7 holds
@@ -1656,10 +1709,7 @@ def _dlt8_asm():
         # one word past it, unused). Groups are unrolled 4x.
         'plut_dlt8_plane:push {r4-r11,lr};movs r9,#0;mov lr,#256;ldr r11,[r0],#4;'
         'd8_row:mov r7,r11;add r9,r9,r11;ldr r11,[r0],#4;movs r10,#16;'
-        'd8_grp:' + ('uxtb r4,r11;ubfx r5,r11,#8,#8;ubfx r6,r11,#16,#8;lsr r12,r11,#24;'
-                     'ldr r4,[r2,r4,lsl #2];add r9,r9,r11;ldr r5,[r2,r5,lsl #2];ldr r11,[r0],#4;'
-                     'ldr r6,[r2,r6,lsl #2];add r4,r4,r7;ldr r12,[r2,r12,lsl #2];add r5,r5,r4;'
-                     'add r6,r6,r5;add r7,r12,r6;stmia r1!,{r4-r7};') * 4 +
+        'd8_grp:' + _D8_LIT * 4 +
         'subs r10,#1;bne d8_grp;'
         'subs lr,#1;bne d8_row;'
         'mov r0,r9;pop {r4-r11,pc};'

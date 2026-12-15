@@ -852,6 +852,8 @@ def inspect_lut_slots(card_root):
     from .host.photo_lut import (
         DLT8_FILE_BYTES,
         DLT8_RGB65_FILE_BYTES,
+        DLTC_FILE_BYTES,
+        DLTC_RGB65_FILE_BYTES,
         LUT_SLOTS,
         MIPU_BLOCK_OFFSET,
         MIPU_FLAG_DIRECT_ISP,
@@ -895,7 +897,8 @@ def inspect_lut_slots(card_root):
                     info['isp_only'] = is_direct
                     info['valid'] = size in (YF4_FILE_BYTES, YF4_RGB65_FILE_BYTES, NU20_FILE_BYTES,
                                              NU20_RGB65_FILE_BYTES, DLT8_FILE_BYTES,
-                                             DLT8_RGB65_FILE_BYTES) or is_direct
+                                             DLT8_RGB65_FILE_BYTES, DLTC_FILE_BYTES,
+                                             DLTC_RGB65_FILE_BYTES) or is_direct
                 else:
                     info['valid'] = False
             except OSError:

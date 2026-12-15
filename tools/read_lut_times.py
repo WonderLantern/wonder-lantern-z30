@@ -73,9 +73,9 @@ def load_line(dev, offset):
     total, rd, tail, kind = (struct.unpack_from('<I', state, o)[0]
                              for o in (pl.ST_LOAD_MS, pl.ST_LD_READ, pl.ST_LD_DEC, pl.ST_LD_KIND))
     fmt = kind & 0xFF
-    name = {0: '64 MiB (or reduced)', 1: 'NU20', 2: 'DLT8'}.get(fmt, f'kind {fmt}')
+    name = {0: '64 MiB (or reduced)', 1: 'NU20', 2: 'DLT8', 3: 'DLTC'}.get(fmt, f'kind {fmt}')
     text = f'Last table load: {name}, total {total} ms, card reads {rd} ms'
-    if fmt == 2:
+    if fmt in (2, 3):
         if tail >> 31:
             err = tail & 0x7FFFFFFF
             why = ('a card read failed' if err == 1 else
@@ -87,7 +87,7 @@ def load_line(dev, offset):
         text += f'; worker expanded {(kind >> 8) & 0xFFF}/256 planes, decoders waited {kind >> 20} x 1 ms'
         table = struct.unpack_from('<I', read(dev, menu_base(dev) + offset + pl.ST_TABLE, 4))[0]
         if table:
-            text += '\n' + dlt8_stats(read(dev, table + pl.D2_PAYLOAD_BYTES + 2048, pl.DLT8_STATS_BYTES))
+            text += '\n' + dlt8_stats(read(dev, table + pl.D2_PAYLOAD_BYTES + pl.DLT8_STATS_OFFSET, pl.DLT8_STATS_BYTES))
     return text
 
 
@@ -95,7 +95,7 @@ def dlt8_stats(raw):
     """Per core and phase (photo_lut.DLT8_STAT_BYTES records): each batch's cycles, instructions
     and L2 refills on the decoding core's own PMU, and ms. A plain expansion runs ~1.02 M
     instructions a batch (3.9 a word); many more mean other code ran on that core inside the batch."""
-    lines = ['DLT8 expansion by core and phase (per 4-plane batch):']
+    lines = ['Expansion by core and phase (per 4-plane batch):']
     for who in (0, 1):
         for phase in (0, 1):
             n, cyc, ins, l2, ms, cmin, cmax = struct.unpack_from('<7I', raw, (who * 2 + phase) * pl.DLT8_STAT_BYTES)
