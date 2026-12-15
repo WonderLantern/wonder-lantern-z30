@@ -2083,15 +2083,18 @@ def _hook_asm(get, state_offset, mipu_buf=0):
         # Check Y plane pages via ATS1CPW and save plane span in [sp,#36].
         'ldr r0,[sp,#0];ldr r1,[sp,#12];subs r1,#1;ldr r2,[sp,#16];mla r1,r1,r2,r0;ldr r2,[sp,#8];add r1,r1,r2;'
         'cmp r1,r0;bls err_desc;subs r2,r1,r0;str r2,[sp,#36];'
-        'ldr r2,[sp,#4];cmp r2,r0;bls no_ov1;cmp r1,r2;bhi err_desc;'
-        f'no_ov1:add r2,r7,#{ST_PAR};bl plut_check_pages;'
+        f'add r2,r7,#{ST_PAR};bl plut_check_pages;'
         'cmp r0,#0;beq err_mode;cmp r0,#0x100;beq err_trans;cmp r0,#0x200;beq err_mem;'
         'subs r0,#1;str r0,[sp,#28];'                # cached = (pages == 2)
 
         # Check UV plane pages via ATS1CPW and save plane span in [sp,#40].
         'ldr r0,[sp,#4];ldr r1,[sp,#12];cmp r11,#2;it eq;lsreq r1,r1,#1;'
         'subs r1,#1;ldr r2,[sp,#20];mla r1,r1,r2,r0;ldr r2,[sp,#8];add r1,r1,r2;'
-        'cmp r1,r0;bls err_desc;subs r2,r1,r0;str r2,[sp,#40];movs r2,#0;bl plut_check_pages;'
+        'cmp r1,r0;bls err_desc;subs r2,r1,r0;str r2,[sp,#40];'
+        # Reject any Y/UV overlap: [yb, yb+ylen) and [cb, cend) intersect iff yb < cend && cb < yend.
+        # Covers same base and UV below Y (the old check only caught cb inside Y).
+        'ldr r2,[sp,#0];cmp r2,r1;bhs no_ov;ldr r3,[sp,#36];add r3,r3,r2;cmp r0,r3;blo err_desc;'
+        'no_ov:movs r2,#0;bl plut_check_pages;'
         'cmp r0,#0;beq err_mode;cmp r0,#0x100;beq err_trans;cmp r0,#0x200;beq err_mem;'
         'cmp r0,#2;bne uv_cache_done;movs r0,#1;str r0,[sp,#28];'
 

@@ -95,6 +95,37 @@ class LutTimesTest(unittest.TestCase):
         # Entries 0 and 1 were overwritten by photos 9 and 10.
         self.assertEqual(counts, [9, 10, 3, 4, 5, 6, 7, 8])
 
+    def _shoot_planes(self, fmt, yb, cb):
+        """Shoot one 64x8 frame (stride 64) with the given format and plane bases; return ST_CODE."""
+        desc = bytearray(self.u.mem_read(DESC, 32))
+        desc[0] = fmt
+        struct.pack_into('<II', desc, 20, yb, cb)
+        self.u.mem_write(DESC, bytes(desc))
+        self.u.mem_write(STATE + STATE_OFFSET + pl.ST_CODE, struct.pack('<I', 0xFFFFFFFF))
+        self.shoot()
+        self.assertEqual(self.word(pl.ST_BUSY), 0)
+        return self.word(pl.ST_CODE)
+
+    def test_plane_overlap_is_rejected(self):
+        # Y span = 7*64+64 = 512 B; UV span = 512 B (NV16, fmt 1) or 256 B (NV12, fmt 2).
+        for fmt, uv_span in ((1, 512), (2, 256)):
+            cases = {
+                'same base': (YB, YB),
+                'UV inside Y': (YB, YB + 256),
+                'UV ends inside Y': (YB + 256, YB + 256 - uv_span + 4),
+                'Y inside UV tail': (YB + uv_span - 4, YB),
+            }
+            for name, (yb, cb) in cases.items():
+                with self.subTest(fmt=fmt, case=name):
+                    self.assertEqual(self._shoot_planes(fmt, yb, cb), pl.R_DESCRIPTOR)
+
+    def test_adjacent_planes_are_accepted(self):
+        for fmt, uv_span in ((1, 512), (2, 256)):
+            for name, (yb, cb) in {'UV right after Y': (YB, YB + 512),
+                                   'UV right before Y': (YB + uv_span, YB)}.items():
+                with self.subTest(fmt=fmt, case=name):
+                    self.assertEqual(self._shoot_planes(fmt, yb, cb), pl.R_OK)
+
 
 if __name__ == '__main__':
     unittest.main()
