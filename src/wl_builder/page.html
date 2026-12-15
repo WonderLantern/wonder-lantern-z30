@@ -357,7 +357,8 @@ const TEXT = {
     failed: '失败：{d}', loader_mismatch: '卡上加载器与此版本不匹配（{d}），请先刷入加载器', no_version: '代码版本尚未就绪',
     lut_src: '选择 LUT', lut_builtin: '内置', lut_cube: '.cube / .NP3', lut_first16: '全选前 16 个', clear: '清空',
     lut_precise: '高精度制表（实验性，仅影响成片，取景预览不变）',
-    lut_sel: '已选 {n}/16 · 多选会依次写入 LUT01 起', lut_none: '点选预设（可多选）', lut_title_ph: '名称（可选，英文）',
+    lut_sel: '已选 {n}/16 · 从 {slot} 起依次写入', lut_none: '点选预设（可多选）', lut_title_ph: '名称（可选，英文）',
+    lut_slot_range: '超出 LUT16，请减少预设或选择更早的起始槽位', lut_will_overwrite: '将覆盖已有：{d}',
     lut_where: '写到哪里', lut_slot_hint: '选择槽位', go_lut: '写入 LUT', go_lut_n: '写入 {n} 个 LUT', converting: '转换中…',
     lut_batch: '{cur}/{total} {name}', lut_bad: '无法读取：{d}', lut_done: '已写入 {n} 个 LUT', lut_failed: 'LUT 转换失败：{d}',
     lut_exists: '槽位已有文件：{d}', lut_need_cube: '请先选择 LUT', stop: '停止',
@@ -409,7 +410,8 @@ const TEXT = {
     failed: 'Failed: {d}', loader_mismatch: 'Card loader does not match this version ({d}) — flash the loader first', no_version: 'Code version not ready',
     lut_src: 'Choose LUTs', lut_builtin: 'Built in', lut_cube: '.cube / .NP3', lut_first16: 'First 16', clear: 'Clear',
     lut_precise: 'High-precision table (experimental, capture only, preview unchanged)',
-    lut_sel: '{n}/16 selected · several go to LUT01 onwards', lut_none: 'Click presets (several allowed)', lut_title_ph: 'Name (optional, ASCII)',
+    lut_sel: '{n}/16 selected · writing from {slot}', lut_none: 'Click presets (several allowed)', lut_title_ph: 'Name (optional, ASCII)',
+    lut_slot_range: 'Runs past LUT16 — pick fewer presets or an earlier start slot', lut_will_overwrite: 'Will overwrite: {d}',
     lut_where: 'Where to', lut_slot_hint: 'Pick a slot', go_lut: 'Write LUT', go_lut_n: 'Write {n} LUTs', converting: 'Converting…',
     lut_batch: '{cur}/{total} {name}', lut_bad: 'Cannot read: {d}', lut_done: '{n} LUT(s) written', lut_failed: 'LUT conversion failed: {d}',
     lut_exists: 'Slot already used: {d}', lut_need_cube: 'Choose a LUT first', stop: 'Stop',
@@ -740,6 +742,7 @@ function selectTarget(mode, path = '', inspect = true) {
   S.override = null; S.result = null; S.card = null; S.opened = null;
   if (mode === 'drive') {
     $('lutOut').value = path; $('soundOut').value = path;
+    lutSlotAuto = true;
     checkLutFolder();
   }
   render();
@@ -977,8 +980,16 @@ function renderDriveSelects() {
 // ------------------------------------------------------------------ LUT
 const LUT_SLOTS = 16;
 let builtinLuts = [], lutPicked = [], lutMode = 'builtin', cubeInfo = null, cubeError = '', lutSlot = 1, lutSlotsInfo = [];
+let lutSlotAuto = true, lutCheckTicket = 0;
 let lutBusy = false, lutCancel = false, lutProg = null, lutResult = null;
 const lutName = p => lang === 'zh' ? p.zh : p.en;
+function firstFreeLutSlot(slots) {
+  for (let i = 1; i <= LUT_SLOTS; i++) {
+    const s = (slots || []).find(x => x.slot === i);
+    if (!s || !s.exists) return i;
+  }
+  return 1;
+}
 function lutItems() {
   if (lutMode === 'cube') return cubeInfo ? [{cube: true, title: $('lutTitle').value.trim() || cubeInfo.stem, name: cubeInfo.name}] : [];
   return lutPicked.map(id => builtinLuts.find(p => p.id === id)).filter(Boolean);
@@ -989,7 +1000,7 @@ function renderLut() {
   document.querySelectorAll('[data-lsrc]').forEach(b => b.classList.toggle('on', b.dataset.lsrc === lutMode));
   $('lutBuiltinBox').classList.toggle('hidden', lutMode !== 'builtin');
   $('lutCubeBox').classList.toggle('hidden', lutMode !== 'cube');
-  $('lutSelInfo').textContent = lutPicked.length ? t('lut_sel', {n: lutPicked.length}) : t('lut_none');
+  $('lutSelInfo').textContent = lutPicked.length ? t('lut_sel', {n: lutPicked.length, slot: 'LUT' + pad2(lutSlot)}) : t('lut_none');
   $('lutGrid').innerHTML = builtinLuts.map(p => {
     const i = lutPicked.indexOf(p.id);
     return `<button class="lp ${i >= 0 ? 'on' : ''}" data-lut="${esc(p.id)}" ${lutBusy ? 'disabled' : ''}>
@@ -1003,20 +1014,40 @@ function renderLut() {
   $('lutTitle').placeholder = t('lut_title_ph');
   $('lutPreciseRow').classList.toggle('hidden', !S.info?.lut_precise || (lutMode === 'cube' && cubeInfo?.kind === 'np3'));
   $('lutPrecise').disabled = lutBusy;
-  const items = lutItems(), multi = items.length > 1;
+  const items = lutItems(), count = items.length, multi = count > 1;
+  const overflow = count > 0 && lutSlot + count - 1 > LUT_SLOTS;
   const slots = [];
   for (let i = 1; i <= LUT_SLOTS; i++) {
     const s = lutSlotsInfo.find(x => x.slot === i);
-    const target = multi ? i <= items.length : i === lutSlot;
+    const target = count > 0 ? (i >= lutSlot && i < lutSlot + count) : i === lutSlot;
     slots.push(`<button class="slot ${s && s.exists ? 'filled' : ''} ${target ? 'on' : ''}" data-slot="${i}" title="${esc(s && s.exists ? (s.title || 'YF4') : '')}">${pad2(i)}</button>`);
   }
   $('lutSlots').innerHTML = slots.join('');
   const out = $('lutOut').value.trim();
-  const first = multi ? 1 : lutSlot;
-  $('lutTarget').textContent = out ? t('to', {p: joinPath(out, multi ? `Z30/LUT/LUT01–${pad2(items.length)}.YF4` : `Z30/LUT/LUT${pad2(first)}.YF4`)}) : '';
+  const willOverwrite = [];
+  if (count > 0 && !lutBusy) {
+    const end = Math.min(LUT_SLOTS, lutSlot + Math.max(1, count) - 1);
+    for (let i = lutSlot; i <= end; i++) {
+      const s = lutSlotsInfo.find(x => x.slot === i);
+      if (s && s.exists) willOverwrite.push('LUT' + pad2(i));
+    }
+  }
+  if (overflow) {
+    $('lutTarget').textContent = t('lut_slot_range');
+    $('lutTarget').className = 'target-line badc';
+  } else if (out) {
+    const range = count <= 1 ? `LUT${pad2(lutSlot)}` : `LUT${pad2(lutSlot)}–${pad2(lutSlot + count - 1)}`;
+    let targetText = t('to', {p: joinPath(out, `Z30/LUT/${range}.YF4`)});
+    if (willOverwrite.length) targetText += ' · ' + t('lut_will_overwrite', {d: willOverwrite.join(', ')});
+    $('lutTarget').textContent = targetText;
+    $('lutTarget').className = 'target-line' + (willOverwrite.length ? ' warnc' : '');
+  } else {
+    $('lutTarget').textContent = '';
+    $('lutTarget').className = 'target-line';
+  }
   const go = $('goLut');
   go.innerHTML = lutBusy ? `<span class="spin"></span>${t('converting')}` : (multi ? t('go_lut_n', {n: items.length}) : t('go_lut'));
-  go.disabled = lutBusy || !items.length || !out;
+  go.disabled = lutBusy || !items.length || !out || overflow;
   $('lutStop').classList.toggle('hidden', !(lutBusy && multi));
   const prog = $('lutProg');
   prog.classList.toggle('hidden', !lutProg);
@@ -1039,19 +1070,27 @@ function renderLutResult() {
 }
 async function checkLutFolder() {
   const folder = $('lutOut').value.trim();
-  if (!folder || !has('inspect_card')) { lutSlotsInfo = []; renderLut(); return; }
+  const ticket = ++lutCheckTicket;
+  if (!folder || !has('inspect_card')) { lutSlotsInfo = []; if (lutSlotAuto) lutSlot = firstFreeLutSlot(lutSlotsInfo); renderLut(); return; }
   const r = await call('inspect_card', folder, '');
+  if (ticket !== lutCheckTicket || $('lutOut').value.trim() !== folder) return;
   lutSlotsInfo = (r && r.lut_slots) || [];
+  if (lutSlotAuto) lutSlot = firstFreeLutSlot(lutSlotsInfo);
   renderLut();
 }
 async function runLut() {
   const items = lutItems(), folder = $('lutOut').value.trim();
   if (lutBusy || !items.length || !folder) return;
+  if (lutSlot + items.length - 1 > LUT_SLOTS) {
+    lutResult = {folder, written: [], errors: [t('lut_slot_range')]};
+    renderLut();
+    return;
+  }
   lutBusy = true; lutCancel = false; lutResult = null;
   const precise = !!S.info?.lut_precise && $('lutPrecise').checked && !(lutMode === 'cube' && cubeInfo?.kind === 'np3');
   const multi = items.length > 1, written = [], errors = [];
   for (let i = 0; i < items.length && !lutCancel; i++) {
-    const it = items[i], slot = multi ? i + 1 : lutSlot;
+    const it = items[i], slot = lutSlot + i;
     lutProg = multi ? {cur: i, total: items.length, text: t('lut_batch', {cur: i + 1, total: items.length, name: it.cube ? it.name : lutName(it)})} : null;
     renderLut();
     const r = it.cube
@@ -1062,6 +1101,7 @@ async function runLut() {
   }
   lutBusy = false; lutProg = null;
   lutResult = {folder, written, errors};
+  if (written.length > 0) { lutSlot = firstFreeLutSlot(lutSlotsInfo); lutSlotAuto = true; }
   renderLut();
 }
 async function pickCube() {
@@ -1395,9 +1435,9 @@ function wire() {
     if (i >= 0) lutPicked.splice(i, 1); else if (lutPicked.length < LUT_SLOTS) lutPicked.push(b.dataset.lut);
     lutResult = null; renderLut();
   };
-  $('lutFirst16').onclick = () => { lutPicked = builtinLuts.slice(0, LUT_SLOTS).map(p => p.id); renderLut(); };
-  $('lutClear').onclick = () => { lutPicked = []; renderLut(); };
-  $('lutSlots').onclick = e => { const b = e.target.closest('[data-slot]'); if (b && lutItems().length <= 1) { lutSlot = Number(b.dataset.slot); renderLut(); } };
+  $('lutFirst16').onclick = () => { lutPicked = builtinLuts.slice(0, LUT_SLOTS).map(p => p.id); lutResult = null; renderLut(); };
+  $('lutClear').onclick = () => { lutPicked = []; lutResult = null; renderLut(); };
+  $('lutSlots').onclick = e => { const b = e.target.closest('[data-slot]'); if (b && !lutBusy) { lutSlot = Number(b.dataset.slot); lutSlotAuto = false; lutResult = null; renderLut(); } };
   $('pickCube').onclick = pickCube;
   $('lutTitle').oninput = () => renderLut();
   $('goLut').onclick = runLut;
@@ -1406,13 +1446,14 @@ function wire() {
     $(selId).onchange = () => {
       const v = $(selId).value;
       $(inId).value = v || (S.info && S.info.outputs ? S.info.outputs[inId === 'lutOut' ? 'lut' : 'sound'] : '');
+      if (inId === 'lutOut') lutSlotAuto = true;
       render(); if (inId === 'lutOut') checkLutFolder();
     };
-    $(inId).oninput = () => { render(); if (inId === 'lutOut') checkLutFolder(); };
+    $(inId).oninput = () => { if (inId === 'lutOut') lutSlotAuto = true; render(); if (inId === 'lutOut') checkLutFolder(); };
   }
   document.querySelectorAll('[data-pick]').forEach(b => b.onclick = async () => {
     const f = $(b.dataset.pick), p = await api.choose_folder(f.value);
-    if (p) { f.value = p; render(); if (f.id === 'lutOut') checkLutFolder(); }
+    if (p) { f.value = p; if (f.id === 'lutOut') lutSlotAuto = true; render(); if (f.id === 'lutOut') checkLutFolder(); }
   });
 
   // settings

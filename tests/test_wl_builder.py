@@ -401,5 +401,169 @@ class PageTests(unittest.TestCase):
         self.assertIn('/mock/.test(location.hash', boot)
 
 
+class Issue81LutMultiSlotTests(unittest.TestCase):
+    """Regression tests for Issue #81: multi-LUT writes start at the first free slot."""
+
+    def _extract_js_function(self, page, name):
+        start = page.index('function ' + name + '(')
+        brace = page.index('{', start)
+        depth = 0
+        for i in range(brace, len(page)):
+            if page[i] == '{':
+                depth += 1
+            elif page[i] == '}':
+                depth -= 1
+                if depth == 0:
+                    return page[start:i + 1]
+        self.fail('unbalanced braces in function ' + name)
+
+    def test_lut_multi_slot_starts_from_selected_or_next_free(self):
+        import shutil
+        import subprocess
+
+        page = (Path(app.__file__).with_name('page.html')).read_text(encoding='utf-8')
+        for needed in ('firstFreeLutSlot', 'lutSlotAuto', 'lut_slot_range', 'lut_will_overwrite'):
+            self.assertIn(needed, page)
+        for buggy in ('multi ? i + 1 : lutSlot', 'multi ? 1 : lutSlot', 'lutItems().length <= 1'):
+            self.assertNotIn(buggy, page)
+        self.assertIn('const it = items[i], slot = lutSlot + i;', page)
+        self.assertIn('lutSlot + items.length - 1 > LUT_SLOTS', page)
+        self.assertIn('go.disabled = lutBusy || !items.length || !out || overflow;', page)
+
+        zh = page.split('  zh: {')[1].split('\n  en: {')[0]
+        en = page.split('\n  en: {')[1].split('\n};')[0]
+        for block in (zh, en):
+            self.assertIn("lut_slot_range:", block)
+            self.assertIn("lut_will_overwrite:", block)
+        self.assertIn('从 {slot} 起依次写入', zh)
+        self.assertIn('writing from {slot}', en)
+
+        script_match = re.search(r'<script>(.*)</script>', page, re.S)
+        self.assertIsNotNone(script_match)
+        script = script_match.group(1)
+        self.assertEqual(script.count('{'), script.count('}'))
+        for name in ('firstFreeLutSlot', 'renderLut', 'runLut'):
+            fn = self._extract_js_function(page, name)
+            self.assertEqual(fn.count('{'), fn.count('}'))
+
+        node = shutil.which('node')
+        if not node:
+            return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            js_path = Path(tmp) / 'page_script.js'
+            js_path.write_text(script, encoding='utf-8')
+            chk = subprocess.run([node, '--check', str(js_path)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+
+            harness_path = Path(tmp) / 'lut_harness.js'
+            harness_path.write_text(r'''
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const page = fs.readFileSync(process.argv[2], 'utf8');
+function extractFunction(name) {
+  const start = page.indexOf('function ' + name + '(');
+  if (start < 0) throw new Error('missing function ' + name);
+  const brace = page.indexOf('{', start);
+  let depth = 0;
+  for (let i = brace; i < page.length; i++) {
+    if (page[i] === '{') depth++;
+    else if (page[i] === '}') { depth--; if (depth === 0) return page.slice(start, i + 1); }
+  }
+  throw new Error('unbalanced function ' + name);
+}
+
+const ctx = {
+  LUT_SLOTS: 16,
+  lutSlot: 1,
+  lutSlotAuto: true,
+  lutSlotsInfo: [],
+  lutBusy: false,
+  lutCancel: false,
+  lutProg: null,
+  lutResult: null,
+  lutPicked: [],
+  builtinLuts: [],
+  lutMode: 'builtin',
+  cubeInfo: null,
+  $: () => ({ value: 'E:\\WL' }),
+  pad2: n => String(n).padStart(2, '0'),
+  t: (k, v) => k === 'lut_slot_range' ? 'lut_slot_range' : k,
+  msg: r => (r && r.error) || 'error',
+  lutName: p => p.name || p.id || 'lut',
+  renderLut: () => {},
+  lutItems: () => [],
+  call: async () => ({ ok: false }),
+  console,
+};
+vm.createContext(ctx);
+vm.runInContext(
+  extractFunction('firstFreeLutSlot') + '\n' + extractFunction('runLut') +
+  '\nthis.firstFreeLutSlot = firstFreeLutSlot; this.runLut = runLut;',
+  ctx
+);
+
+(async () => {
+  const occupied = [1, 2, 3, 4].map(slot => ({ slot, exists: true }));
+  assert.strictEqual(ctx.firstFreeLutSlot(occupied), 5);
+  assert.strictEqual(ctx.firstFreeLutSlot(null), 1);
+
+  let converted = [];
+  ctx.$ = id => id === 'lutOut' ? { value: 'E:\\WL' } : { value: '' };
+  ctx.lutItems = () => [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'c', title: 'C' }];
+  ctx.call = async (method, folder, slot, title) => {
+    converted.push(slot);
+    const next = ctx.lutSlotsInfo.filter(x => x.slot !== slot)
+      .concat([{ slot, exists: true, title: title || 'YF4' }])
+      .sort((a, b) => a.slot - b.slot);
+    return { ok: true, title: title || 'YF4', lut_slots: next };
+  };
+
+  ctx.lutSlotsInfo = occupied.map(x => ({ ...x }));
+  ctx.lutSlot = ctx.firstFreeLutSlot(ctx.lutSlotsInfo);
+  ctx.lutSlotAuto = true;
+  ctx.lutBusy = false;
+  ctx.lutResult = null;
+  converted = [];
+  await ctx.runLut();
+  assert.deepStrictEqual(converted, [5, 6, 7]);
+  assert.strictEqual(ctx.lutSlot, 8);
+  assert.strictEqual(ctx.lutSlotAuto, true);
+
+  ctx.lutSlotsInfo = occupied.map(x => ({ ...x }));
+  ctx.lutSlot = 3;
+  ctx.lutSlotAuto = false;
+  ctx.lutBusy = false;
+  ctx.lutResult = null;
+  converted = [];
+  await ctx.runLut();
+  assert.deepStrictEqual(converted, [3, 4, 5]);
+
+  ctx.lutSlotsInfo = occupied.map(x => ({ ...x }));
+  ctx.lutSlot = 15;
+  ctx.lutSlotAuto = false;
+  ctx.lutBusy = false;
+  ctx.lutResult = null;
+  converted = [];
+  await ctx.runLut();
+  assert.deepStrictEqual(converted, []);
+  assert.ok(ctx.lutResult && ctx.lutResult.errors.includes('lut_slot_range'));
+
+  ctx.lutSlotsInfo = occupied.map(x => ({ ...x }));
+  ctx.lutSlot = 14;
+  ctx.lutBusy = false;
+  ctx.lutResult = null;
+  converted = [];
+  await ctx.runLut();
+  assert.deepStrictEqual(converted, [14, 15, 16]);
+})().catch(e => { console.error(e); process.exit(1); });
+''', encoding='utf-8')
+            run = subprocess.run([node, str(harness_path), str(Path(app.__file__).with_name('page.html'))],
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()
