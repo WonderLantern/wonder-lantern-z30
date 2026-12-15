@@ -273,6 +273,7 @@ class Dlt8LoaderTest(unittest.TestCase):
         batches = [stats[8 * r] for r in range(4)]
         self.assertEqual(sum(batches), pl.DLT8_BATCHES)
         self.assertEqual(4 * (batches[2] + batches[3]), worker_planes)
+        self.assertEqual(batches[3], 0)       # the worker stops at its last read
         self.assertGreater(batches[0], 0)     # the caller expanded during the reads
         self.assert_table()
 
@@ -297,11 +298,12 @@ class Dlt8LoaderTest(unittest.TestCase):
         self.assertEqual(self.load(self.dlt8_file(host.YF4_HEADER_BYTES)), 1)
         self.assertEqual(self.reads, [])
 
-    def test_worker_alone_reads_and_expands_everything(self):
-        # par_for never runs a chunk on the caller: the worker reads and expands it all.
+    def test_worker_alone_reads_and_the_caller_expands(self):
+        # par_for never runs a chunk on the caller: the worker reads it all, expands nothing after
+        # its last read, and the caller's own last call expands everything.
         self.assertEqual(self.load(self.dlt8_file(), 'worker only'), 1)
         self.assertEqual(self.readers, ['caller'] * 3 + ['worker'] * pl.DLT8_BATCHES)
-        self.assertEqual((self.word(pl.ST_LD_KIND) >> 8) & 0xFFF, 256)
+        self.assertEqual((self.word(pl.ST_LD_KIND) >> 8) & 0xFFF, 0)
         self.assert_table()
 
     def test_caller_reads_when_the_worker_is_late(self):
