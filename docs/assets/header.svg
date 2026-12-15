@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="520" viewBox="0 0 1600 520" role="img" aria-label="Wonder Lantern Z30">
+  <defs>
+    <pattern id="grid" width="80" height="80" patternUnits="userSpaceOnUse">
+      <path d="M80 0H0V80" fill="none" stroke="#ffffff" stroke-opacity="0.05"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="520" fill="#0b0d12"/>
+  <rect width="1600" height="520" fill="url(#grid)"/>
+  <rect width="10" height="520" fill="#ffaa3c"/>
+  <text x="90" y="168" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="92" font-weight="700" fill="#f5f7fa">Wonder Lantern</text>
+  <text x="88" y="330" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="150" font-weight="700" fill="none" stroke="#ffaa3c" stroke-width="2">Z30</text>
+  <text x="92" y="408" font-family="'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="40" fill="#cdd6e6">Nikon Z30 C 1.20 固件扩展</text>
+  <text x="92" y="462" font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="27" fill="#82dcAA">$ load WL.PATCH -&gt; 24 features on camera</text>
+  <g font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="25">
+    <text x="1020" y="121" font-size="23" fill="#ffaa3c">PLATFORM</text><text x="1210" y="121" fill="#dce2ee">Nikon Z30 / C 1.20</text>
+    <line x1="1020" y1="133" x2="1510" y2="133" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="1020" y="167" font-size="23" fill="#ffaa3c">LOADER</text><text x="1210" y="167" fill="#dce2ee">flash once, card-loaded</text>
+    <line x1="1020" y1="179" x2="1510" y2="179" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="1020" y="213" font-size="23" fill="#ffaa3c">FEATURES</text><text x="1210" y="213" fill="#dce2ee">24 in full preset</text>
+    <line x1="1020" y1="225" x2="1510" y2="225" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="1020" y="259" font-size="23" fill="#ffaa3c">PHOTO LUT</text><text x="1210" y="259" fill="#dce2ee">64 MiB YF4 + NP3</text>
+    <line x1="1020" y1="271" x2="1510" y2="271" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="1020" y="305" font-size="23" fill="#ffaa3c">PREVIEW</text><text x="1210" y="305" fill="#dce2ee">60 fps live view</text>
+    <line x1="1020" y1="317" x2="1510" y2="317" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="1020" y="351" font-size="23" fill="#ffaa3c">LICENSE</text><text x="1210" y="351" fill="#dce2ee">MIT</text>
+    <line x1="1020" y1="363" x2="1510" y2="363" stroke="#ffffff" stroke-opacity="0.14"/>
+  </g>
+</svg>
