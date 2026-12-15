@@ -446,7 +446,7 @@ class DirectIspMipuTest(unittest.TestCase):
         got_mipu = bytes(uc.mem_read(MIPU_BUF, hl.MIPU_EXT_TOTAL_BYTES))
         self.assertEqual(got_mipu, payload)
 
-    def test_classic_64m_yf4_uses_mp01_hs01_preview_header(self):
+    def test_64m_yf4_uses_rgb65_live_view_header(self):
         import tempfile
         from pathlib import Path
         from z30_extensions import card
@@ -460,20 +460,54 @@ class DirectIspMipuTest(unittest.TestCase):
             root = Path(tmp)
             out = root / card.LUT_DIR / 'LUT01.YF4'
             res = hl.build_yf4_from_cube_text(cube, out, title='WarmTest')
-            self.assertEqual(res['bytes'], hl.YF4_FILE_BYTES)
-            self.assertEqual(out.stat().st_size, hl.YF4_FILE_BYTES)
-            self.assertFalse(res['mipu']['flags'] & hl.MIPU_FLAG_RGB65)
+            self.assertEqual(res['bytes'], hl.YF4_RGB65_FILE_BYTES)
+            self.assertEqual(out.stat().st_size, hl.YF4_RGB65_FILE_BYTES)
+            self.assertTrue(res['mipu']['flags'] & hl.MIPU_FLAG_RGB65)
             self.assertFalse(res['mipu']['flags'] & hl.MIPU_FLAG_DIRECT_ISP)
-            hdr = out.read_bytes()[:hl.YF4_HEADER_BYTES]
+            hdr = out.read_bytes()[:hl.RGB65_FILE_BYTES]
             magic, ver, hdr_bytes, pay_bytes = struct.unpack_from('<4I', hdr, 0)
             self.assertEqual((magic, ver, hdr_bytes, pay_bytes),
-                             (hl.YF4_MAGIC, 1, hl.YF4_HEADER_BYTES, hl.YF4_PAYLOAD_BYTES))
+                             (hl.YF4_MAGIC, 1, hl.RGB65_FILE_BYTES, hl.YF4_PAYLOAD_BYTES))
             self.assertEqual(struct.unpack_from('<I', hdr, hl.MIPU_BLOCK_OFFSET)[0], hl.MIPU_MAGIC)
-            hs_magic = struct.unpack_from('<I', hdr, hl.HSL_BLOCK_OFFSET)[0]
-            self.assertIn(hs_magic, (0, hl.HSL_MAGIC))
+            self.assertEqual(struct.unpack_from('<I', hdr, hl.YF4_HEADER_BYTES)[0], hl.RGB65_MAGIC)
             slots = card.inspect_lut_slots(root)
             self.assertTrue(slots[0]['exists'] and slots[0]['valid'])
             self.assertFalse(slots[0]['isp_only'])
+
+    def test_64m_yf4_rgb65_live_view_uses_rg01_and_skips_still_mipu(self):
+        """64 MiB .YF4 with MIPU_FLAG_RGB65 (MIPU_FLAG_DIRECT_ISP=0) uses 65-pt RG01 in Live View
+        while leaving Still Capture untouched so the 64 MiB CPU 3D LUT handles still photos."""
+        uc, writes = self._setup_mipu_vm()
+        uc.mem_write(MIPU_BUF, _make_mipu_payload(direct_isp=False, rgb65=True))
+        uc.mem_write(STATE, struct.pack('<I', 1))
+        uc.mem_write(STATE + pl.ST_STRENGTH, struct.pack('<I', 0))
+        uc.mem_write(STOCK_SNAP, bytes(2 * pl.STOCK_SNAP_BYTES))
+        uc.mem_write(STOCK_SNAP + pl.SNAP_GEN, struct.pack('<I', 1))
+        # Live View: must write 65-pt RGB65 slots (not MP01 17-pt tone).
+        self._run_mipu(uc, pl.MIPU_LV_RETURN_SITES[3], inst=0, dual_flag=0)
+        self.assertEqual(len(writes['rgb65']), 6)
+        self.assertEqual(writes['rgb65'][(0, 0)][32], 2048 + 400)
+        # Still Capture: MIPU_FLAG_DIRECT_ISP is 0, so MIPU hook must NOT overlay Still Capture.
+        writes['rgb65'].clear()
+        writes['tone'].clear()
+        writes['cmat'].clear()
+        self._run_mipu(uc, pl.MIPU_STILL_RETURN_SITES[1], inst=0, dual_flag=1)
+        self.assertEqual(writes['rgb65'], {})
+        self.assertEqual(writes['tone'], [])
+        self.assertEqual(writes['cmat'], [])
+
+    def test_bw_rgb65_fits_hs01_luminance_terms(self):
+        """Monochrome LUTs with color-filter luminance response enable HS01 E/F terms while
+        preserving pure B&W (y2c=0) and neutral gray axis."""
+        from z30_extensions.host import builtin_luts as bl
+        cube = bl.read_preset_cube_text('leica-mono')
+        size, rows = hl.parse_cube_text(cube)
+        g65 = hl.resample_to_65_u16(size, rows)
+        mp, hs, rg = hl.compile_grid65_to_rgb65_isp(g65)
+        self.assertTrue(mp['flags'] & hl.MIPU_FLAG_BW)
+        self.assertEqual(mp['y2c'], [0, 0, 0, 0, 0])
+        self.assertEqual(hs['flags'], hl.HSL_FLAG_VALID)
+        self.assertTrue(any(e != 0 or f != 0 for _, _, e, f in hs['sectors']))
 
 
 if __name__ == '__main__':

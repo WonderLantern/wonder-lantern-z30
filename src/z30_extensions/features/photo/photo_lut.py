@@ -2413,9 +2413,10 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'mov r4,r0;mov r5,r1;str r3,[sp,#528];'
         f'ldrb r0,[r4,#4];{c("r1", stock_snap)}cmp r0,#1;bne ov_k0;{c("r0", STOCK_SNAP_BYTES)}add r1,r1,r0;'
         'ov_k0:str r1,[sp,#536];'
-        # Only Direct-ISP (1 KiB .NP3) uses full-strength / RGB65 mode; 64 MiB .YF4 always uses
-        # the classic v0.8.1 MP01+HS01 preview path (even if the file carries a 1024 B RG01 header).
-        f'{c("r6", mipu_buf)}ldr r0,[r6,#4];and r0,r0,#{MIPU_FLAG_DIRECT_ISP};str r0,[sp,#532];'
+        # Direct-ISP (.NP3 / 1 KiB .YF4) and 64 MiB RGB65 .YF4 (1024 B header) both use calibrated
+        # full-strength RGB65 + HS01 + 1.00x Y2C in Live View; legacy 512 B .YF4 stays on v0.8.1
+        # MP01+HS01 preview mix. Still capture only runs MIPU when MIPU_FLAG_DIRECT_ISP is set.
+        f'{c("r6", mipu_buf)}ldr r0,[r6,#4];and r0,r0,#{MIPU_FLAG_DIRECT_ISP | MIPU_FLAG_RGB65};str r0,[sp,#532];'
         'rsb r2,r2,#4;cmp r0,#0;bne ov_w_ok;'
         f'movs r3,#{PREVIEW_MIX_QUARTERS};mul r2,r2,r3;adds r2,#2;lsrs r2,r2,#2;'
         'cmp r2,#1;it lo;movlo r2,#1;'
@@ -2450,8 +2451,8 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'ldr r0,[sp,#528];cmp r0,#0;bne ov_tone;'
         f'{cur("r0")}{c("r1", SNAP_DIAG + 16)}ldr r2,[r0,r1];adds r2,#1;str r2,[r0,r1];'
 
-        # 2. TONE_LUT R/G/B: skipped only for Direct-ISP RGB65 when RG01 is actually valid
-        # (uses param+0x64 65/129-pt instead); otherwise falls back to 17-pt MP01 TONE_LUT.
+        # 2. TONE_LUT R/G/B: skipped when MIPU_FLAG_RGB65 + valid RG01 are active (uses param+0x64
+        # 65/129-pt instead); otherwise falls back to 17-pt MP01 TONE_LUT.
         f'ov_tone:ldr r0,[sp,#532];cmp r0,#0;beq tn_use_mp01;'
         f'ldr r0,[r6,#4];tst r0,#{MIPU_FLAG_RGB65};beq tn_use_mp01;'
         f'ldr r0,[r6,#{MIPU_TOTAL_BYTES}];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne tn_use_mp01;'
@@ -2499,8 +2500,8 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'tn_rsn:adds r8,#1;cmp r8,#6;blo tn_rs;'
 
         # 2b. 65/129-pt RGB curve (RG01 at mipu_buf+408 -> param+0x64 via MIPU_WRITE_RGB65):
-        # Active only for Direct-ISP RGB65 (.NP3); 64 MiB .YF4 falls through to rgb65_no so
-        # legacy 1024 B preview headers take the same v0.8.1 MP01+HS01 path as 512 B files.
+        # Active for both Direct-ISP RGB65 (.NP3) and 64 MiB RGB65 .YF4 (1024 B header);
+        # legacy 512 B .YF4 falls through to rgb65_no and restores stock param+0x64 on LV gen change.
         f'ov_rgb65:ldr r0,[sp,#532];cmp r0,#0;beq rgb65_no;'
         f'ldr r0,[r6,#{MIPU_TOTAL_BYTES}];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne rgb65_no;'
         f'ldr r0,[r6,#{MIPU_TOTAL_BYTES + 4}];tst r0,#{RGB65_FLAG_VALID};beq rgb65_no;'
