@@ -85,7 +85,29 @@ def load_line(dev, offset):
         else:
             text += f', expansion after the last read {tail} ms'
         text += f'; worker expanded {(kind >> 8) & 0xFFF}/256 planes, decoders waited {kind >> 20} x 1 ms'
+        table = struct.unpack_from('<I', read(dev, menu_base(dev) + offset + pl.ST_TABLE, 4))[0]
+        if table:
+            text += '\n' + dlt8_stats(read(dev, table + pl.D2_PAYLOAD_BYTES + 2048, pl.DLT8_STATS_BYTES))
     return text
+
+
+def dlt8_stats(raw):
+    """Per core and phase (photo_lut.DLT8_STAT_BYTES records): each batch's cycles, instructions
+    and L2 refills on the decoding core's own PMU, and ms. A plain expansion runs ~1.02 M
+    instructions a batch (3.9 a word); many more mean other code ran on that core inside the batch."""
+    lines = ['DLT8 expansion by core and phase (per 4-plane batch):']
+    for who in (0, 1):
+        for phase in (0, 1):
+            n, cyc, ins, l2, ms, cmin, cmax = struct.unpack_from('<7I', raw, (who * 2 + phase) * pl.DLT8_STAT_BYTES)
+            label = f'  {("caller", "worker")[who]:6} {("during reads", "after reads ")[phase]}'
+            if not n:
+                lines.append(f'{label}: no batches')
+                continue
+            lines.append(f'{label}: {n:2} batches, {ms / n:5.2f} ms, {cyc / n / 1e6:5.2f} M cycles '
+                         f'(fewest {cmin / 1e6:.2f} M, most {cmax / 1e6:.2f} M), {ins / n / 1e6:5.2f} M instructions '
+                         f'({cyc / max(ins, 1):.2f} cycles each), {l2 / n / 1e3:6.1f} k L2 refills; '
+                         f'{cyc / max(ms, 1) / 1e3:.0f} MHz')
+    return '\n'.join(lines)
 
 
 def line(entry):

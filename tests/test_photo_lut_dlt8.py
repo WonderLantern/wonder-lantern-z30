@@ -88,10 +88,11 @@ def _image():
     core = assemble('b.w plut_ensure_loaded;' + pl._pool_and_load_asm(MIPU, PAR_FOR, DLT8) + stubs, CODE, 0x3000)
     blob = assemble(pl._dlt8_asm(), DLT8, pl.DLT8_CODE_BYTES)
     # fake par_for(fn, arg, count, step): the test starts the worker at its entry (a hook), the
-    # caller runs chunk 0 (who 0) unless worker_only, then waits for the worker's FLAG.
+    # caller runs chunk [0, FLAG+8) (who 0) unless FLAG+4 says not, then waits for the worker's FLAG.
+    # Like par_for, without a worker the caller runs the whole range [0, 2) once.
     par = assemble('push {r4,r5,lr};mov r4,r0;mov r5,r1;'
-                   f'movw r0,#{FLAG & 0xFFFF};movt r0,#{FLAG >> 16};ldr r0,[r0,#4];cmp r0,#0;bne pf_wait;'
-                   'mov r0,r5;movs r1,#0;movs r2,#1;movs r3,#0;blx r4;'
+                   f'movw r0,#{FLAG & 0xFFFF};movt r0,#{FLAG >> 16};ldr r2,[r0,#8];ldr r0,[r0,#4];cmp r0,#0;bne pf_wait;'
+                   'mov r0,r5;movs r1,#0;movs r3,#0;blx r4;'
                    f'pf_wait:movw r0,#{FLAG & 0xFFFF};movt r0,#{FLAG >> 16};ldr r0,[r0];cmp r0,#0;beq pf_wait;'
                    'movs r0,#0;pop {r4,r5,pc};', PAR_FOR, 0x100)
     return core, blob, par
@@ -172,7 +173,7 @@ class Dlt8LoaderTest(unittest.TestCase):
         return 0, False
 
     def _read(self, cpu):
-        self.assertIs(cpu, self.cpu, 'the worker read the card')
+        self.readers.append('caller' if cpu is self.cpu else 'worker')
         buf, size, out = cpu.reg(UC_ARM_REG_R1), cpu.reg(UC_ARM_REG_R2), cpu.reg(UC_ARM_REG_R3)
         chunk = self.file[self.pos:self.pos + size]
         self.u.mem_write(buf, chunk)
@@ -186,7 +187,17 @@ class Dlt8LoaderTest(unittest.TestCase):
     def _sleep(self, cpu):
         if cpu is self.worker:
             self.sleeps += 1
+        else:
+            self.caller_sleeps += 1
+            if self.mode == 'late worker' and self.caller_sleeps == pl.DLT8_READER_WAIT + 5:
+                self._start_worker()
         return 0, True
+
+    def _start_worker(self):
+        fn, arg = self.pending
+        self.worker.start(fn, {UC_ARM_REG_R0: arg, UC_ARM_REG_R1: 1, UC_ARM_REG_R2: 2, UC_ARM_REG_R3: 1,
+                               UC_ARM_REG_SP: WSTACK, UC_ARM_REG_LR: WDONE | 1})
+        self.worker_on = True
 
     def _alloc(self, cpu):
         size = cpu.reg(UC_ARM_REG_R2)
@@ -195,15 +206,15 @@ class Dlt8LoaderTest(unittest.TestCase):
         return WRAPPER, False
 
     def _par_for(self, cpu):
-        """Entry of the fake par_for: start the worker on fn(arg, 1, 2, who 1), or not."""
-        fn, arg = cpu.reg(UC_ARM_REG_R0), cpu.reg(UC_ARM_REG_R1)
-        self.u.mem_write(FLAG, struct.pack('<II', 0, self.mode == 'worker only'))
-        if self.mode == 'no worker':
+        """Entry of the fake par_for: start the worker on fn(arg, 1, 2, who 1) now, later
+        ('late worker': after the caller's DLT8_READER_WAIT + 5th sleep) or never ('no worker')."""
+        self.pending = cpu.reg(UC_ARM_REG_R0), cpu.reg(UC_ARM_REG_R1)
+        alone = self.mode == 'no worker'
+        self.u.mem_write(FLAG, struct.pack('<III', 0, self.mode == 'worker only', 2 if alone else 1))
+        if alone:
             self.u.mem_write(FLAG, struct.pack('<I', 1))
-        else:
-            self.worker.start(fn, {UC_ARM_REG_R0: arg, UC_ARM_REG_R1: 1, UC_ARM_REG_R2: 2, UC_ARM_REG_R3: 1,
-                                   UC_ARM_REG_SP: WSTACK, UC_ARM_REG_LR: WDONE | 1})
-            self.worker_on = True
+        elif self.mode != 'late worker':
+            self._start_worker()
         return None, False
 
     def word(self, off):
@@ -216,6 +227,7 @@ class Dlt8LoaderTest(unittest.TestCase):
         rng = random.Random(seed)
         size = (lambda n: rng.randint(1, n)) if seed is not None else (lambda n: n)
         self.file, self.reads, self.sleeps, self.mode, self.worker_on = data, [], 0, mode, False
+        self.readers, self.caller_sleeps = [], 0
         self.cpu.start(CODE, {UC_ARM_REG_R0: STATE, UC_ARM_REG_R1: SLOT, UC_ARM_REG_SP: STACK,
                               UC_ARM_REG_LR: DONE | 1})
         for _ in range(10_000_000):
@@ -249,11 +261,19 @@ class Dlt8LoaderTest(unittest.TestCase):
         kind = self.word(pl.ST_LD_KIND)
         self.assertEqual(kind & 0xFF, 2)
         worker_planes = (kind >> 8) & 0xFFF
-        self.assertGreater(worker_planes, 0)
         self.assertLess(worker_planes, 256)
         self.assertEqual(self.reads, [512, 512, host.DLT8_BLOCK_BYTES] + [pl.DLT8_BATCH_BYTES] * pl.DLT8_BATCHES)
+        # The caller reads the header and the dictionary, the worker every batch.
+        self.assertEqual(self.readers, ['caller'] * 3 + ['worker'] * pl.DLT8_BATCHES)
         self.assertEqual(self.word(pl.ST_LD_READ), (1 + pl.DLT8_BATCHES) * READ_MS)
         self.assertEqual(self.word(pl.ST_LOAD_MS), (3 + pl.DLT8_BATCHES) * READ_MS)
+        # Decode statistics after the dictionary: every batch counted once, the worker's match its planes.
+        stats = struct.unpack('<32I', self.u.mem_read(POOL + pl.D2_PAYLOAD_BYTES + host.DLT8_BLOCK_BYTES,
+                                                       pl.DLT8_STATS_BYTES))
+        batches = [stats[8 * r] for r in range(4)]
+        self.assertEqual(sum(batches), pl.DLT8_BATCHES)
+        self.assertEqual(4 * (batches[2] + batches[3]), worker_planes)
+        self.assertGreater(batches[0], 0)     # the caller expanded during the reads
         self.assert_table()
 
     def test_dlt8_two_cores_at_uneven_speeds(self):
@@ -277,12 +297,25 @@ class Dlt8LoaderTest(unittest.TestCase):
         self.assertEqual(self.load(self.dlt8_file(host.YF4_HEADER_BYTES)), 1)
         self.assertEqual(self.reads, [])
 
-    def test_worker_gives_up_and_the_caller_finishes(self):
-        # par_for never runs chunk 0 on the caller: the worker waits for reads that do not come,
-        # gives up after DLT8_WAIT_LIMIT sleeps, and the caller then reads and expands alone.
+    def test_worker_alone_reads_and_expands_everything(self):
+        # par_for never runs a chunk on the caller: the worker reads and expands it all.
         self.assertEqual(self.load(self.dlt8_file(), 'worker only'), 1)
-        self.assertEqual(self.sleeps, pl.DLT8_WAIT_LIMIT - 1)   # gives up on the last wait
-        self.assertEqual((self.word(pl.ST_LD_KIND) >> 8) & 0xFFF, 0)
+        self.assertEqual(self.readers, ['caller'] * 3 + ['worker'] * pl.DLT8_BATCHES)
+        self.assertEqual((self.word(pl.ST_LD_KIND) >> 8) & 0xFFF, 256)
+        self.assert_table()
+
+    def test_caller_reads_when_the_worker_is_late(self):
+        # The worker starts only after DLT8_READER_WAIT ms of the caller waiting: by then the
+        # caller has claimed the reading; the worker, when it comes, only expands.
+        self.assertEqual(self.load(self.dlt8_file(), 'late worker'), 1)
+        self.assertEqual(self.readers, ['caller'] * (3 + pl.DLT8_BATCHES))
+        self.assertGreaterEqual(self.caller_sleeps, pl.DLT8_READER_WAIT)
+        self.assert_table()
+
+    def test_without_a_worker_the_caller_reads_at_once(self):
+        self.assertEqual(self.load(self.dlt8_file(), 'no worker'), 1)
+        self.assertEqual(self.readers, ['caller'] * (3 + pl.DLT8_BATCHES))
+        self.assertEqual(self.caller_sleeps, pl.DLT8_BATCHES // 4)   # only the reader's yields
         self.assert_table()
 
     def test_corrupt_plane_fails_the_load(self):

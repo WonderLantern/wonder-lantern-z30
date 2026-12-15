@@ -80,7 +80,13 @@ D2_PAYLOAD_BYTES = 256 * D2_PLANE_STRIDE  # 64 MiB + 32 KiB (0x04008000)
 # 2 KiB dictionary + plane sums sit after the table, so the 64 MiB tier allocates DLT8_BLOCK_BYTES more.
 DLT8_BATCH = 4
 DLT8_BATCH_BYTES = DLT8_BATCH * DLT8_PLANE_BYTES   # 266,240 B (< 0x45000 line-maintenance threshold)
-D2_POOL_BYTES = D2_PAYLOAD_BYTES + DLT8_BLOCK_BYTES
+# DLT8 decode statistics after the dictionary + sums (zeroed by each DLT8 load): 4 records of
+# DLT8_STAT_BYTES, record (who * 2 + phase), phase 0 = batches claimed while the card is still
+# being read, 1 = after the last read. Each: +0 batches, +4 cycles, +8 instructions, +12 L2 refills
+# (this core's PMU), +16 ms, +20 fewest cycles in a batch, +24 most.
+DLT8_STAT_BYTES = 32
+DLT8_STATS_BYTES = 4 * DLT8_STAT_BYTES
+D2_POOL_BYTES = D2_PAYLOAD_BYTES + DLT8_BLOCK_BYTES + DLT8_STATS_BYTES
 DLT8_BATCHES = 256 // DLT8_BATCH
 # Dual-core DLT8 (plut_d8_fn through parallel.par_for): the caller reads batches and publishes
 # how many are in (J_READ); both cores claim the next batch (J_NEXT, LDREX/STREX) once it is in
@@ -92,8 +98,9 @@ DLT8_BATCHES = 256 // DLT8_BATCH
 J_POOL, J_DICT, J_FD, J_STATE, J_READ, J_NEXT, J_ERR, J_WPLANES, J_WAITS, J_STARTED, J_T0, J_TEND = range(0, 48, 4)
 J_READFN, J_TIMEFN, J_KEEPFN = 48, 52, 56   # the core's plut_ld_read / plut_ld_time / plut_ld_keep (Thumb)
 J_BYTES = 60
-DLT8_CODE_BYTES = 768    # plut_d8_fn + plut_dlt8_plane, assembled outside the core (_dlt8_asm)
-DLT8_WAIT_LIMIT = 2000   # a decoder gives up after this many 1 ms sleeps without a plane to take
+DLT8_CODE_BYTES = 1024   # plut_d8_fn + plut_dlt8_plane, assembled outside the core (_dlt8_asm)
+DLT8_WAIT_LIMIT = 2000
+DLT8_READER_WAIT = 50   # ms the caller leaves the reading to a worker that has not claimed it yet   # a decoder gives up after this many 1 ms sleeps without a plane to take
 # Table sizes tried in turn: the full 64 MiB table, then with the low 1 or 2 bits of Cb and Cr
 # dropped (16 MiB, 4 MiB). RAW+JPEG and other memory-hungry modes can leave no 64 MiB block in
 # any image pool; the smaller tables still apply the LUT (chroma input step 2 or 4 of 256).
@@ -1568,14 +1575,21 @@ def _dlt8_asm():
     """plut_d8_fn (par_for's fn for a DLT8 load) and plut_dlt8_plane, outside the core: they reach
     the core's read / timing / dialog helpers through the job block (J_READFN..J_KEEPFN)."""
     return (
-        # plut_d8_fn(r0 = job, r1, r2 = chunk, r3 = who): par_for's fn for a DLT8 load. The first
-        # call on the caller (who 0) reads every batch, publishing J_READ after each; then (and on
-        # the worker, who 1, at once) claim batches that are in and expand their planes in order.
+        # plut_d8_fn(r0 = job, r1, r2 = chunk, r3 = who): par_for's fn for a DLT8 load. One call
+        # claims the reading (J_STARTED, LDREX/STREX) and reads every batch, publishing J_READ after
+        # each; every call then claims batches that are in and expands their planes in order.
+        # The worker (who 1) reads: card I/O (FILESRV / CARDPS, priority 28) preempts it on its core
+        # anyway, and while it waits in a read that core's other work runs, so the caller expands
+        # undisturbed and keeps the dialog up. The caller reads at once when it runs alone (one
+        # call over [0, 2)), else only once DLT8_READER_WAIT ms pass with nobody reading.
         # A failed read or plane sum sets J_ERR, which stops everyone. A decoder with nothing to
         # take yet sleeps 1 ms (DLT8_WAIT_LIMIT times at most); every call returns once all are claimed.
         'plut_d8_fn:push {r4-r11,lr};mov r11,r0;mov r5,r3;'
         f'ldr r4,[r11,#{J_STATE}];ldr r6,[r11,#{J_POOL}];ldr r8,[r11,#{J_FD}];ldr r9,[r11,#{J_DICT}];'
-        f'cmp r5,#0;bne d8f_dec;ldr r0,[r11,#{J_STARTED}];cmp r0,#0;bne d8f_dec;movs r0,#1;str r0,[r11,#{J_STARTED}];'
+        'cmp r5,#0;bne d8f_claim;subs r0,r2,r1;cmp r0,#2;blo d8f_dec;'
+        f'd8f_claim:add r2,r11,#{J_STARTED};d8c_lp:ldrex r0,[r2];cmp r0,#0;bne d8c_lost;movs r0,#1;'
+        'strex r1,r0,[r2];cmp r1,#0;bne d8c_lp;dmb sy;'
+        f'add r0,r9,#{DLT8_BLOCK_BYTES};movs r1,#0;movs r2,#{DLT8_STATS_BYTES // 4};d8z:str r1,[r0],#4;subs r2,#1;bne d8z;'
         f'd8r_lp:ldr r7,[r11,#{J_READ}];cmp r7,#{DLT8_BATCHES};bhs d8r_end;ldr r0,[r11,#{J_ERR}];cmp r0,#0;bne d8r_end;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r11,#{J_T0}];'
         f'adds r0,r7,#1;{c("r1", DLT8_BATCH * D2_PLANE_STRIDE)}mla r0,r0,r1,r6;{c("r1", DLT8_BATCH_BYTES)}subs r0,r0,r1;'
@@ -1583,24 +1597,50 @@ def _dlt8_asm():
         f'movs r0,#1;str r0,[r11,#{J_ERR}];b d8r_end;'
         f'd8r_ok:movs r0,#{ST_LD_READ};add r1,r11,#{J_T0};ldr r12,[r11,#{J_TIMEFN}];blx r12;'
         f'adds r7,#1;dmb sy;str r7,[r11,#{J_READ}];dmb sy;'
-        f'ldr r12,[r11,#{J_KEEPFN}];blx r12;tst r7,#{16 // DLT8_BATCH - 1};bne d8r_lp;movs r0,#1;{n(RTOS_SLEEP)}b d8r_lp;'
+        f'cmp r5,#0;bne d8r_lp;ldr r12,[r11,#{J_KEEPFN}];blx r12;tst r7,#{16 // DLT8_BATCH - 1};bne d8r_lp;movs r0,#1;{n(RTOS_SLEEP)}b d8r_lp;'
         f'd8r_end:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r11,#{J_TEND}];'
-        'd8f_dec:movs r10,#0;'
+        'd8c_lost:clrex;'
+        # This core's PMU: on, counter 0 = instructions (0x08), 1 = L2 data refills (0x17), + cycles.
+        'd8f_dec:mrc p15,#0,r0,c9,c12,#0;orr r0,r0,#1;mcr p15,#0,r0,c9,c12,#0;'
+        'movs r0,#0;mcr p15,#0,r0,c9,c12,#5;movs r0,#0x08;mcr p15,#0,r0,c9,c13,#1;'
+        'movs r0,#1;mcr p15,#0,r0,c9,c12,#5;movs r0,#0x17;mcr p15,#0,r0,c9,c13,#1;'
+        f'{c("r0", 0x80000003)}mcr p15,#0,r0,c9,c12,#1;isb sy;movs r10,#0;'
         f'd8d_lp:dmb sy;ldr r0,[r11,#{J_ERR}];cmp r0,#0;bne d8f_out;add r2,r11,#{J_NEXT};'
         f'd8d_claim:ldrex r7,[r2];cmp r7,#{DLT8_BATCHES};bhs d8d_none;'
         f'ldr r1,[r11,#{J_READ}];cmp r7,r1;bhs d8d_wait;'
         f'adds r3,r7,#1;strex r12,r3,[r2];cmp r12,#0;bne d8d_claim;dmb sy;lsls r7,r7,#{DLT8_BATCH.bit_length() - 1};'
+        # Start of the batch: cycles, instructions, L2 refills, ms and phase (reads still going) on the stack.
+        'mrc p15,#0,r0,c9,c13,#0;movs r1,#0;mcr p15,#0,r1,c9,c12,#5;isb sy;mrc p15,#0,r1,c9,c13,#2;'
+        'movs r2,#1;mcr p15,#0,r2,c9,c12,#5;isb sy;mrc p15,#0,r2,c9,c13,#2;'
+        f'{c("r3", MS_CLOCK)}ldr r3,[r3];'
+        f'ldr r12,[r11,#{J_TEND}];cmp r12,#0;beq d8p_ph;mov r12,#1;d8p_ph:push {{r0-r3,r12,lr}};'
         # r7 = Cr plane: its source = output + 4 strides - batch - (r7 & 3) * (stride - plane).
         f'd8d_plane:{c("r1", D2_PLANE_STRIDE)}mla r1,r7,r1,r6;and r2,r7,#{DLT8_BATCH - 1};'
         f'{c("r3", D2_PLANE_STRIDE - DLT8_PLANE_BYTES)}mul r2,r2,r3;'
         f'{c("r0", DLT8_BATCH * D2_PLANE_STRIDE - DLT8_BATCH_BYTES)}add r0,r0,r1;subs r0,r0,r2;'
         'mov r2,r9;bl plut_dlt8_plane;'
         f'add r1,r9,r7,lsl #2;ldr r1,[r1,#{DLT8_BLOCK_BYTES // 2}];cmp r0,r1;beq d8d_ok;'
-        f'orr r0,r7,r5,lsl #16;orr r0,r0,#0x8000;str r0,[r11,#{J_ERR}];b d8f_out;'
+        f'orr r0,r7,r5,lsl #16;orr r0,r0,#0x8000;str r0,[r11,#{J_ERR}];add sp,#24;b d8f_out;'
         f'd8d_ok:adds r7,#1;tst r7,#{DLT8_BATCH - 1};bne d8d_plane;'
-        f'cmp r5,#0;beq d8f_dec;ldr r0,[r11,#{J_WPLANES}];adds r0,#{DLT8_BATCH};str r0,[r11,#{J_WPLANES}];b d8f_dec;'
-        f'd8d_wait:clrex;ldr r0,[r11,#{J_WAITS}];adds r0,#1;str r0,[r11,#{J_WAITS}];'
-        f'adds r10,#1;cmp r10,#{DLT8_WAIT_LIMIT};bhs d8f_out;movs r0,#1;{n(RTOS_SLEEP)}b d8d_lp;'
+        # End of the batch: add its counts to record (who * 2 + phase).
+        'mrc p15,#0,r0,c9,c13,#0;movs r1,#0;mcr p15,#0,r1,c9,c12,#5;isb sy;mrc p15,#0,r1,c9,c13,#2;'
+        'movs r2,#1;mcr p15,#0,r2,c9,c12,#5;isb sy;mrc p15,#0,r2,c9,c13,#2;'
+        f'{c("r3", MS_CLOCK)}ldr r3,[r3];'
+        'ldr r12,[sp];subs r0,r0,r12;ldr r12,[sp,#4];subs r1,r1,r12;ldr r12,[sp,#8];subs r2,r2,r12;'
+        'ldr r12,[sp,#12];subs r3,r3,r12;ldr r12,[sp,#16];add sp,#24;'
+        f'add r12,r9,r12,lsl #5;add r12,r12,r5,lsl #6;add r12,r12,#{DLT8_BLOCK_BYTES};'
+        'ldr r7,[r12];adds r7,#1;str r7,[r12];ldr r7,[r12,#4];add r7,r0;str r7,[r12,#4];'
+        'ldr r7,[r12,#8];add r7,r1;str r7,[r12,#8];ldr r7,[r12,#12];add r7,r2;str r7,[r12,#12];'
+        'ldr r7,[r12,#16];add r7,r3;str r7,[r12,#16];'
+        'ldr r7,[r12,#20];cmp r7,#0;beq d8s_min;cmp r0,r7;bhs d8s_max;d8s_min:str r0,[r12,#20];'
+        'd8s_max:ldr r7,[r12,#24];cmp r0,r7;bls d8s_done;str r0,[r12,#24];d8s_done:'
+        f'cmp r5,#0;beq d8d_keep;ldr r0,[r11,#{J_WPLANES}];adds r0,#{DLT8_BATCH};str r0,[r11,#{J_WPLANES}];b d8f_dec;'
+        f'd8d_keep:ldr r12,[r11,#{J_KEEPFN}];blx r12;b d8f_dec;'
+        f'd8d_wait:clrex;ldr r0,[r11,#{J_WAITS}];adds r0,#1;str r0,[r11,#{J_WAITS}];adds r10,#1;'
+        # The caller: read itself if nobody has started after DLT8_READER_WAIT ms; keep the dialog up.
+        f'cmp r5,#0;bne d8w_sleep;ldr r0,[r11,#{J_STARTED}];cmp r0,#0;bne d8w_keep;cmp r10,#{DLT8_READER_WAIT};bhs d8f_claim;'
+        f'd8w_keep:ldr r12,[r11,#{J_KEEPFN}];blx r12;'
+        f'd8w_sleep:cmp r10,#{DLT8_WAIT_LIMIT};bhs d8f_out;movs r0,#1;{n(RTOS_SLEEP)}b d8d_lp;'
         'd8d_none:clrex;'
         'd8f_out:pop {r4-r11,pc};'
 
