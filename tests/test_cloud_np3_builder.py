@@ -1,0 +1,390 @@
+"""Tests for the standalone Cloud Color (.NP3 -> 1 KiB Direct-ISP .YF4) builder module."""
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from z30_extensions import card, gui
+from z30_extensions.host import np3
+from z30_extensions.host.cloud_np3 import compiler, service
+
+
+def _tlv(tag, payload):
+    return struct.pack('>II', tag, len(payload)) + payload
+
+
+def make_np3(name='CloudTest', version='0300', base_id=1):
+    parts = [
+        np3.NP3_MAGIC,
+        _tlv(np3.TAG_VERSION, version.encode('ascii')),
+        _tlv(np3.TAG_NAME, name.encode('ascii')[:20].ljust(20, b'\x00')),
+        _tlv(np3.TAG_BASE, struct.pack('>H', base_id)),
+        _tlv(0x00000600, bytes([128 + 4, 0x04])),
+        _tlv(0x00000A00, bytes([128 + 3, 0x04])),
+        b'\x00\x00\x00\x00',
+    ]
+    return b''.join(parts)
+
+
+def make_yf4(title='Test Title', size=compiler.RGB65_FILE_BYTES, flags=None):
+    if flags is None:
+        flags = compiler.MIPU_FLAG_VALID | compiler.MIPU_FLAG_DIRECT_ISP | compiler.MIPU_FLAG_RGB65
+    mipu = dict(
+        flags=flags,
+        cmat=[1024, 0, 0, 0, 1024, 0, 0, 0, 1024],
+        tone_r=[min(4096, i * 256) for i in range(17)],
+        tone_g=[min(4096, i * 256) for i in range(17)],
+        tone_b=[min(4096, i * 256) for i in range(17)],
+        y2c=[1024, 1024, 1024, 1024, 1024],
+    )
+    hs01 = dict(flags=0, sectors=[])
+    rg01 = dict(flags=0)
+    header = bytearray(size)
+    if size >= 16:
+        struct.pack_into('<4I', header, 0, compiler.YF4_MAGIC, 1, compiler.YF4_HEADER_BYTES, 0)
+    if size >= 80:
+        header[48:80] = title.encode('ascii', 'replace')[:31].ljust(32, b'\0')
+    if size >= compiler.MIPU_BLOCK_OFFSET + compiler.MIPU_BLOCK_BYTES:
+        header[compiler.MIPU_BLOCK_OFFSET:compiler.MIPU_BLOCK_OFFSET + compiler.MIPU_BLOCK_BYTES] = compiler.pack_mipu_block(mipu)
+    if size >= compiler.HSL_BLOCK_OFFSET + compiler.HSL_BLOCK_BYTES:
+        header[compiler.HSL_BLOCK_OFFSET:compiler.HSL_BLOCK_OFFSET + compiler.HSL_BLOCK_BYTES] = compiler.pack_hs01_block(hs01)
+    if size >= compiler.YF4_HEADER_BYTES + compiler.RGB65_BLOCK_BYTES:
+        header[compiler.YF4_HEADER_BYTES:compiler.YF4_HEADER_BYTES + compiler.RGB65_BLOCK_BYTES] = compiler.pack_rg01_block(rg01)
+    return bytes(header)
+
+
+class CardNp3SlotsTest(unittest.TestCase):
+    def test_empty_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            slots = card.inspect_np3_slots(Path(td))
+            self.assertEqual(len(slots), 16)
+            self.assertEqual([s['slot'] for s in slots], list(range(1, 17)))
+            self.assertEqual(slots[0]['rel'], 'Z30/NP3/B01.YF4')
+            self.assertEqual(slots[15]['rel'], 'Z30/NP3/B16.YF4')
+            self.assertTrue(all(not s['exists'] and not s['valid'] and not s['isp_only'] for s in slots))
+            self.assertEqual(card.NP3_DIR.as_posix(), 'Z30/NP3')
+            self.assertEqual(card.np3_slot_filename(1), 'B01.YF4')
+            self.assertEqual(card.np3_slot_filename(16), 'B16.YF4')
+
+    def test_valid_canonical_and_legacy_slots(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            np3_dir = root / card.NP3_DIR
+            np3_dir.mkdir(parents=True)
+            (np3_dir / card.np3_slot_filename(1)).write_bytes(make_yf4('Cloud One'))
+            (np3_dir / 'B2.YF4').write_bytes(make_yf4('Legacy B2'))
+            (np3_dir / 'C3.YF4').write_bytes(make_yf4('Legacy C3', size=compiler.YF4_HEADER_BYTES))
+            slots = card.inspect_np3_slots(root)
+            s1 = slots[0]
+            self.assertTrue(s1['exists'] and s1['valid'] and s1['isp_only'])
+            self.assertEqual(s1['bytes'], 1024)
+            self.assertEqual(s1['title'], 'Cloud One')
+            self.assertEqual(s1['rel'], 'Z30/NP3/B01.YF4')
+            s2 = slots[1]
+            self.assertTrue(s2['exists'] and s2['valid'])
+            self.assertEqual(s2['rel'], 'Z30/NP3/B2.YF4')
+            self.assertEqual(s2['title'], 'Legacy B2')
+            s3 = slots[2]
+            self.assertTrue(s3['exists'] and s3['valid'])
+            self.assertEqual(s3['rel'], 'Z30/NP3/C3.YF4')
+            self.assertEqual(s3['title'], 'Legacy C3')
+
+    def test_invalid_and_corrupt_files_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            np3_dir = root / card.NP3_DIR
+            np3_dir.mkdir(parents=True)
+            (np3_dir / 'B04.YF4').write_bytes(b'\x00' * 1024)
+            (np3_dir / 'B05.YF4').write_bytes(make_yf4('Bad Size', size=600))
+            (np3_dir / 'B06.YF4').write_bytes(make_yf4('Not ISP', flags=compiler.MIPU_FLAG_VALID))
+            (np3_dir / 'B07.YF4').write_bytes(b'ZYF4tiny')
+            slots = card.inspect_np3_slots(root)
+            for idx in (4, 5, 6, 7):
+                s = slots[idx - 1]
+                self.assertTrue(s['exists'], f'slot {idx} exists')
+                self.assertFalse(s['valid'], f'slot {idx} should be invalid')
+                self.assertFalse(s['isp_only'])
+            self.assertGreater(slots[4]['bytes'], 0)
+
+
+class ServiceConvertTest(unittest.TestCase):
+    def test_detect_environment_shape_and_asset_paths(self):
+        env = service.detect_environment()
+        self.assertTrue(env['ok'])
+        for key in ('nx_available', 'nx_path', 'hald_nef_ready', 'hald_nef_path', 'hald_nef_url', 'cache_dir'):
+            self.assertIn(key, env)
+        self.assertEqual(service.NP3_SLOTS, 16)
+        self.assertEqual(service.HALD_NEF_NAME, 'Z30_HaldMaster_v2.NEF')
+        self.assertIn('/releases/download/v6.0/Z30_HaldMaster_v2.NEF', service.HALD_NEF_URL)
+        self.assertTrue((service.bundled_assets_dir() / 'z30_hald_v2_template.nksc').is_file())
+        self.assertTrue((service.bundled_assets_dir() / 'z30_std_v2_base.npz').is_file())
+        self.assertEqual(service.default_cache_dir().name, 'cloud_np3_cache')
+
+    def test_convert_np3_math_produces_valid_1kib_yf4(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            np3_path = root / 'CloudTest.NP3'
+            np3_path.write_bytes(make_np3('CloudTest'))
+            out = root / 'out' / 'B01.YF4'
+            res = service.convert_np3_to_yf4(np3_path, out, title='MyTitle', engine='math')
+            self.assertEqual(res['bytes'], 1024)
+            self.assertEqual(res['title'], 'MyTitle')
+            self.assertEqual(res['engine_used'], 'math')
+            self.assertEqual(res['file'], str(out))
+            self.assertIsInstance(res['elapsed_s'], float)
+            raw = out.read_bytes()
+            self.assertEqual(len(raw), 1024)
+            self.assertEqual(struct.unpack_from('<I', raw, 0)[0], compiler.YF4_MAGIC)
+            self.assertEqual(struct.unpack_from('<I', raw, 0x60)[0], compiler.MIPU_MAGIC)
+            flags = struct.unpack_from('<I', raw, 0x64)[0]
+            self.assertTrue(flags & compiler.MIPU_FLAG_DIRECT_ISP)
+            self.assertTrue(flags & compiler.MIPU_FLAG_RGB65)
+            self.assertEqual(struct.unpack_from('<I', raw, 0xF0)[0], compiler.HSL_MAGIC)
+            self.assertEqual(struct.unpack_from('<I', raw, 512)[0], compiler.RGB65_MAGIC)
+            self.assertEqual(raw[48:80].split(b'\0', 1)[0].decode('ascii'), 'MyTitle')
+            with self.assertRaises(ValueError):
+                service.convert_np3_to_yf4(np3_path, root / 'x.YF4', engine='bogus')
+            with mock.patch.object(service, 'default_cache_dir', return_value=root / 'empty_cache'):
+                with self.assertRaises(ValueError):
+                    service.convert_np3_to_yf4(np3_path, root / 'y.YF4', engine='nx', hald_nef_path='')
+
+    def test_custom_nx_dir_detection(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            empty_dir = root / 'empty_nx'
+            empty_dir.mkdir()
+            env_bad = service.detect_environment(custom_nx_dir=str(empty_dir))
+            self.assertFalse(env_bad['nx_available'])
+            self.assertEqual(env_bad['nx_path'], '')
+
+            odd_dir = root / 'WeirdPath' / 'NikonCustom'
+            odd_dir.mkdir(parents=True)
+            sp = odd_dir / 'SaveProcess.exe'
+            sp.write_bytes(b'MZ')
+            env_ok = service.detect_environment(custom_nx_dir=str(odd_dir))
+            self.assertTrue(env_ok['nx_available'])
+            self.assertEqual(Path(env_ok['nx_path']), sp)
+            self.assertEqual(Path(env_ok['nx_dir']), odd_dir)
+
+            env_exe = service.detect_environment(custom_nx_dir=str(sp))
+            self.assertTrue(env_exe['nx_available'])
+            self.assertEqual(Path(env_exe['nx_dir']), odd_dir)
+
+
+class GuiCloudNp3Test(unittest.TestCase):
+    def test_api_env_inspect_convert_delete(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            np3_path = root / 'GuiLook.NP3'
+            np3_path.write_bytes(make_np3('GuiLook'))
+            api = gui.Api()
+            api._base = root
+            env = api.cloud_np3_env()
+            self.assertTrue(env['ok'])
+            self.assertIn('hald_nef_url', env)
+            self.assertEqual(api.cloud_np3_env(str(root / 'missing.nef'))['hald_nef_ready'], False)
+            missing = api.inspect_np3_slots(str(root / 'missing'))
+            self.assertFalse(missing['ok'])
+            self.assertEqual(missing['np3_slots'], [])
+            before = api.inspect_np3_slots(str(root))
+            self.assertTrue(before['ok'])
+            self.assertEqual(len(before['np3_slots']), 16)
+
+            info = api.inspect_np3_file(str(np3_path))
+            self.assertTrue(info['ok'])
+            self.assertEqual(info['version'], '0300')
+            self.assertEqual(info['name'], 'GuiLook.NP3')
+            self.assertEqual(info['stem'], 'GuiLook')
+            self.assertEqual(info['base_name'], 'Standard')
+            self.assertFalse(info['monochrome'])
+            self.assertFalse(info['has_curve'])
+            bad = root / 'bad.NP3'
+            bad.write_bytes(b'nope')
+            self.assertFalse(api.inspect_np3_file(str(bad))['ok'])
+            self.assertFalse(api.inspect_np3_file('')['ok'])
+
+            for bad_slot in (0, 17, 'x'):
+                r = api.convert_cloud_np3(str(np3_path), str(root), bad_slot, engine='math')
+                self.assertFalse(r['ok'])
+            r = api.convert_cloud_np3(str(np3_path), str(root), 1, title='GuiTitle', engine='math')
+            self.assertTrue(r['ok'], r)
+            self.assertEqual(r['slot'], 1)
+            self.assertEqual(r['rel'], 'Z30/NP3/B01.YF4')
+            self.assertEqual(r['title'], 'GuiTitle')
+            self.assertEqual(r['bytes'], 1024)
+            self.assertEqual(r['engine_used'], 'math')
+            self.assertIsInstance(r['elapsed_s'], float)
+            target = root / 'Z30' / 'NP3' / 'B01.YF4'
+            self.assertTrue(target.is_file())
+            self.assertEqual(target.stat().st_size, 1024)
+            slot1 = next(s for s in r['np3_slots'] if s['slot'] == 1)
+            self.assertTrue(slot1['exists'] and slot1['valid'])
+            self.assertEqual(slot1['title'], 'GuiTitle')
+
+            dup = api.convert_cloud_np3(str(np3_path), str(root), 1, title='GuiTitle', engine='math', overwrite=False)
+            self.assertFalse(dup['ok'])
+            self.assertEqual(dup['key'], 'np3_exists')
+
+            np3_dir = root / 'Z30' / 'NP3'
+            (np3_dir / 'B2.YF4').write_bytes(make_yf4('Legacy2'))
+            (np3_dir / 'C3.YF4').write_bytes(make_yf4('Legacy3'))
+            d2 = api.delete_cloud_np3_slot(str(root), 2)
+            self.assertTrue(d2['ok'])
+            self.assertFalse((np3_dir / 'B2.YF4').exists())
+            d3 = api.delete_cloud_np3_slot(str(root), 3)
+            self.assertTrue(d3['ok'])
+            self.assertFalse((np3_dir / 'C3.YF4').exists())
+            d1 = api.delete_cloud_np3_slot(str(root), 1)
+            self.assertTrue(d1['ok'])
+            self.assertFalse(target.exists())
+            self.assertTrue(all(not s['exists'] for s in d1['np3_slots']))
+            self.assertFalse(api.delete_cloud_np3_slot(str(root), 0)['ok'])
+            self.assertFalse(api.delete_cloud_np3_slot('', 1)['ok'])
+            self.assertFalse(api.delete_cloud_np3_slot(str(root / 'missing'), 1)['ok'])
+
+
+class PageNp3Test(unittest.TestCase):
+    def test_page_has_np3_tab_and_valid_script(self):
+        page = (Path(__file__).resolve().parents[1] / 'src' / 'wl_builder' / 'page.html').read_text(encoding='utf-8')
+        for token in ('data-tab=np3', 'id=tab-np3', 'convert_cloud_np3', 'cloud_np3_env',
+                      'inspect_np3_slots', 'delete_cloud_np3_slot', 'download_hald_nef',
+                      'choose_np3', 'choose_hald_nef', 'choose_nx_dir',
+                      'np3DetectEnv', 'np3PickNx', 'np3ResetNx',
+                      'np3SlotAuto', 'np3CheckTicket',
+                      'np3DownloadNef', 'np3PickNef',
+                      'np3FileList', 'np3Slots', 'goNp3', 'np3Target'):
+            self.assertIn(token, page, token)
+        zh_start = page.index('zh: {')
+        en_start = page.index('en: {', zh_start)
+        zh_block = page[zh_start:en_start]
+        en_block = page[en_start:]
+        self.assertIn('tab_np3:', zh_block)
+        self.assertIn('tab_np3:', en_block)
+        self.assertIn('云创色彩', zh_block)
+        self.assertIn('Cloud Color', en_block)
+        self.assertNotIn('\\u4e91', page)
+        scripts = re.findall(r'<script>(.*?)</script>', page, flags=re.S)
+        self.assertTrue(scripts)
+        script = scripts[-1]
+        node = shutil.which('node')
+        if node:
+            with tempfile.TemporaryDirectory() as td:
+                js = Path(td) / 'page.js'
+                js.write_text(script, encoding='utf-8')
+                proc = subprocess.run([node, '--check', str(js)], capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+        else:
+            self._check_balance(script)
+
+    @staticmethod
+    def _check_balance(script):
+        pairs = {')': '(', ']': '[', '}': '{'}
+        stack = []
+        i, n = 0, len(script)
+
+        def skip_string(i, quote):
+            i += 1
+            while i < n:
+                if script[i] == '\\':
+                    i += 2
+                    continue
+                if script[i] == quote:
+                    return i + 1
+                i += 1
+            raise AssertionError('unterminated string literal')
+
+        def scan_template(i):
+            while i < n:
+                ch = script[i]
+                if ch == '\\':
+                    i += 2
+                    continue
+                if ch == '`':
+                    return i + 1, False
+                if ch == '$' and i + 1 < n and script[i + 1] == '{':
+                    return i + 2, True
+                i += 1
+            raise AssertionError('unterminated template literal')
+
+        def prev_char(idx):
+            j = idx - 1
+            while j >= 0 and script[j] in ' \t\r\n':
+                j -= 1
+            return script[j] if j >= 0 else ''
+
+        def prev_word(idx):
+            j = idx - 1
+            while j >= 0 and script[j] in ' \t\r\n':
+                j -= 1
+            end = j + 1
+            while j >= 0 and (script[j].isalnum() or script[j] in '_$'):
+                j -= 1
+            return script[j + 1:end]
+
+        while i < n:
+            ch = script[i]
+            if ch in ('"', "'"):
+                i = skip_string(i, ch)
+                continue
+            if ch == '`':
+                i, interp = scan_template(i + 1)
+                if interp:
+                    stack.append('`')
+                continue
+            if ch == '/' and i + 1 < n and script[i + 1] == '/':
+                j = script.find('\n', i)
+                i = n if j < 0 else j + 1
+                continue
+            if ch == '/' and i + 1 < n and script[i + 1] == '*':
+                j = script.find('*/', i + 2)
+                if j < 0:
+                    raise AssertionError('unterminated block comment')
+                i = j + 2
+                continue
+            if ch == '/':
+                pc = prev_char(i)
+                pw = prev_word(i)
+                is_regex = (pc == '' or pc in '([{:;,=!?&|+-*%^~<>'
+                            or pw in ('return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void', 'throw', 'else', 'do'))
+                if is_regex:
+                    i += 1
+                    in_class = False
+                    while i < n:
+                        c = script[i]
+                        if c == '\\':
+                            i += 2
+                            continue
+                        if c == '[':
+                            in_class = True
+                        elif c == ']':
+                            in_class = False
+                        elif c == '/' and not in_class:
+                            i += 1
+                            break
+                        elif c == '\n':
+                            raise AssertionError('unterminated regex literal')
+                        i += 1
+                    continue
+            if ch in '([{':
+                stack.append(ch)
+            elif ch in ')]}':
+                if stack and stack[-1] == '`' and ch == '}':
+                    stack.pop()
+                    i, interp = scan_template(i + 1)
+                    if interp:
+                        stack.append('`')
+                    continue
+                if not stack or stack[-1] != pairs[ch]:
+                    raise AssertionError(f'Unbalanced {ch} at offset {i}')
+                stack.pop()
+            i += 1
+        if stack:
+            raise AssertionError(f'Unclosed delimiters: {stack}')
+
+
+if __name__ == '__main__':
+    unittest.main()

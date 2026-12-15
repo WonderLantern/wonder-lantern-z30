@@ -626,6 +626,117 @@ class Api:
             return dict(ok=False, error=str(error))
         return dict(ok=True, kind='cube', path=str(p), name=p.name, stem=p.stem[:32], size=size)
 
+    def cloud_np3_env(self, hald_nef_path='', nx_dir=''):
+        """Return NX Studio / Hald NEF availability for the Cloud Color tab."""
+        from .host.cloud_np3 import service
+        return service.detect_environment(hald_nef_path or '', nx_dir or '')
+
+    def download_hald_nef(self, nx_dir=''):
+        """Download Z30_HaldMaster_v2.NEF into the per-user cache."""
+        from .host.cloud_np3 import service
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='busy')
+        try:
+            service.download_hald_nef()
+            return service.detect_environment('', nx_dir or '')
+        except Exception as error:
+            return dict(ok=False, key='np3_failed', detail=str(error))
+        finally:
+            self._busy.release()
+
+    def inspect_np3_file(self, path):
+        """Validate an .NP3 file and return its UI summary."""
+        from .host import np3
+        path = (path or '').strip()
+        if not path:
+            return dict(ok=False, error='empty')
+        p = Path(path)
+        if not p.is_file():
+            return dict(ok=False, error=f'File not found: {p}')
+        try:
+            info = np3.inspect_np3(p)
+        except (OSError, ValueError) as error:
+            return dict(ok=False, error=str(error))
+        return dict(
+            ok=True, path=str(p), name=p.name, stem=(info['name'] or p.stem)[:31],
+            version=info['version'], base_name=info['base_name'],
+            monochrome=info['monochrome'], has_curve=info['has_curve'],
+        )
+
+    def inspect_np3_slots(self, folder):
+        """Return status of the 16 Z30/NP3 slots inside FOLDER."""
+        folder = (folder or '').strip()
+        if not folder or not Path(folder).is_dir():
+            return dict(ok=False, np3_slots=[])
+        return dict(ok=True, folder=str(Path(folder)), np3_slots=card.inspect_np3_slots(Path(folder)))
+
+    def convert_cloud_np3(self, np3_path, folder, slot, title='', engine='auto', hald_nef_path='', overwrite=True,
+                          nx_dir=''):
+        """Convert NP3_PATH into <FOLDER>/Z30/NP3/B<slot>.YF4."""
+        from .host.cloud_np3 import service
+        np3_path = (np3_path or '').strip()
+        folder = (folder or '').strip()
+        if not np3_path:
+            return dict(ok=False, key='np3_need_file')
+        if not folder:
+            return dict(ok=False, key='need_folder')
+        try:
+            idx = int(slot)
+            if not 1 <= idx <= 16:
+                raise ValueError(f'Invalid NP3 slot: {slot}')
+        except (TypeError, ValueError) as error:
+            return dict(ok=False, key='np3_failed', detail=str(error))
+        target = Path(folder) / card.NP3_DIR / card.np3_slot_filename(idx)
+        if target.exists() and not overwrite:
+            return dict(ok=False, key='np3_exists', detail=str(target))
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='busy')
+        try:
+            res = service.convert_np3_to_yf4(
+                np3_path, target, title=(title or '').strip(), engine=engine or 'auto',
+                hald_nef_path=(hald_nef_path or '').strip(), nx_dir=(nx_dir or '').strip(),
+            )
+        except Exception as error:
+            return dict(ok=False, key='np3_failed', detail=str(error))
+        finally:
+            self._busy.release()
+        return dict(
+            ok=True,
+            folder=str(Path(folder)),
+            file=str(target),
+            rel=(card.NP3_DIR / card.np3_slot_filename(idx)).as_posix(),
+            slot=idx,
+            title=res['title'],
+            bytes=res['bytes'],
+            engine_used=res['engine_used'],
+            elapsed_s=res['elapsed_s'],
+            np3_slots=card.inspect_np3_slots(Path(folder)),
+        )
+
+    def delete_cloud_np3_slot(self, folder, slot):
+        """Delete slot SLOT (canonical and legacy names) under <FOLDER>/Z30/NP3."""
+        folder = (folder or '').strip()
+        if not folder or not Path(folder).is_dir():
+            return dict(ok=False, key='need_folder', np3_slots=[])
+        try:
+            idx = int(slot)
+            if not 1 <= idx <= 16:
+                raise ValueError(f'Invalid NP3 slot: {slot}')
+        except (TypeError, ValueError) as error:
+            return dict(ok=False, key='np3_failed', detail=str(error))
+        root = Path(folder) / card.NP3_DIR
+        names = [card.np3_slot_filename(idx)]
+        if idx <= 9:
+            names += [f'B{idx}.YF4', f'C{idx}.YF4']
+        try:
+            for name in names:
+                p = root / name
+                if p.is_file():
+                    p.unlink()
+        except OSError as error:
+            return dict(ok=False, key='np3_failed', detail=str(error))
+        return dict(ok=True, np3_slots=card.inspect_np3_slots(Path(folder)))
+
     def convert_lut(self, cube_path, folder, slot, title='', overwrite=True, precise=False):
         """Convert CUBE_PATH (.cube -> DLTP v5 .YF4, or .NP3 -> 1 KiB Direct-ISP .YF4)."""
         from .host import photo_lut
