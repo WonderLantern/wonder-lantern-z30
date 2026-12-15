@@ -46,6 +46,18 @@ NU20_MAX_ROWS = (NU20_PAYLOAD_BYTES // 4 - NU20_DIR_ENTRIES) // NU20_ROW_STRIDE 
 NU20_FILE_BYTES = YF4_HEADER_BYTES + NU20_PAYLOAD_BYTES      # 20 MiB + 512 B
 NU20_RGB65_FILE_BYTES = RGB65_FILE_BYTES + NU20_PAYLOAD_BYTES  # 20 MiB + 1024 B
 MIPU_EXT_TOTAL_BYTES = MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES  # 808 bytes (MP01 + HS01 + RG01 in RAM)
+# DLT8: lossless 64 MiB table as per-row word deltas through a <= 256-entry dictionary (#82).
+# Payload: 1 KiB dictionary (256 u32) + 1 KiB plane sums (256 u32, the sum mod 2^32 of the
+# plane's compressed words), then 256 Cr planes of 256 Cb rows. A row is a u32 base and 256
+# dictionary indices: word[k] = base + dict[idx[0]] + ... + dict[idx[k]] (mod 2^32).
+DLT8_VERSION = 3
+DLT8_DICT_ENTRIES = 256
+DLT8_BLOCK_BYTES = 2048
+DLT8_ROW_BYTES = 4 + 256
+DLT8_PLANE_BYTES = 256 * DLT8_ROW_BYTES                         # 66,560 B
+DLT8_PAYLOAD_BYTES = DLT8_BLOCK_BYTES + 256 * DLT8_PLANE_BYTES  # 17,041,408 B
+DLT8_FILE_BYTES = YF4_HEADER_BYTES + DLT8_PAYLOAD_BYTES
+DLT8_RGB65_FILE_BYTES = RGB65_FILE_BYTES + DLT8_PAYLOAD_BYTES
 
 # Verified Z30 C 1.20 Standard Picture Control downstream ROM tables (E:\Z_30_0120.bin):
 # B16_0 (0x116C8164, 257-pt / 32767 -> 33-pt) late luma S-curve & A6_0/B17_0 (0x116C869C / 4096 * 1.30).
@@ -599,6 +611,80 @@ def build_nu20_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
     out_path.write_bytes(bytes(header) + payload)
     return dict(source=str(source), output=str(out_path), source_size=size,
                 bytes=NU20_RGB65_FILE_BYTES, payload_sha256=digest.hex())
+
+
+def compress_yf4_payload_to_dlt8(payload, with_count=False):
+    """Losslessly compress a 64 MiB YF4 payload into a DLT8 payload (DLT8_PAYLOAD_BYTES).
+    Raises ValueError when the table has more than 256 distinct row deltas."""
+    import numpy as np
+    assert len(payload) == YF4_PAYLOAD_BYTES
+    words = np.frombuffer(payload, dtype='<u4').reshape(65536, 256)
+    deltas = words[:, 1:] - words[:, :-1]               # uint32, wraps mod 2^32
+    values = np.unique(deltas)
+    if len(values) > DLT8_DICT_ENTRIES:
+        raise ValueError(f'{len(values)} distinct row deltas (DLT8 holds {DLT8_DICT_ENTRIES})')
+    dictionary = np.zeros(DLT8_DICT_ENTRIES, dtype='<u4')
+    dictionary[:len(values)] = values
+    idx = np.zeros((65536, 256), dtype=np.uint8)        # idx[:, 0] = 0
+    idx[:, 1:] = np.searchsorted(values, deltas)
+    rows = np.empty((65536, DLT8_ROW_BYTES // 4), dtype='<u4')
+    rows[:, 0] = words[:, 0] - dictionary[0]
+    rows[:, 1:] = np.ascontiguousarray(idx).view('<u4')
+    sums = rows.reshape(256, -1).sum(axis=1, dtype=np.uint64) & 0xFFFFFFFF
+    blob = dictionary.tobytes() + sums.astype('<u4').tobytes() + rows.tobytes()
+    return (blob, len(values)) if with_count else blob
+
+
+def expand_dlt8_payload(blob):
+    """Expand a DLT8 payload back to the 64 MiB YF4 payload (checks the plane sums)."""
+    import numpy as np
+    assert len(blob) == DLT8_PAYLOAD_BYTES
+    dictionary = np.frombuffer(blob, dtype='<u4', count=DLT8_DICT_ENTRIES)
+    sums = np.frombuffer(blob, dtype='<u4', count=256, offset=DLT8_DICT_ENTRIES * 4)
+    rows = np.frombuffer(blob, dtype='<u4', offset=DLT8_BLOCK_BYTES).reshape(65536, DLT8_ROW_BYTES // 4)
+    got = rows.reshape(256, -1).sum(axis=1, dtype=np.uint64) & 0xFFFFFFFF
+    bad = np.nonzero(got != sums)[0]
+    if len(bad):
+        raise ValueError(f'DLT8 plane sum mismatch in Cr plane {int(bad[0])}')
+    idx = np.ascontiguousarray(rows[:, 1:]).view(np.uint8)
+    words = np.cumsum(dictionary[idx], axis=1, dtype=np.uint32) + rows[:, :1]
+    return words.astype('<u4').tobytes()
+
+
+def _write_dlt8(header, hdr_len, payload, out_path, source):
+    """Write header (512 or 1024 B, from a 64 MiB file) + DLT8 payload. sha256 is of the 64 MiB table."""
+    blob, entries = compress_yf4_payload_to_dlt8(payload, with_count=True)
+    digest = hashlib.sha256(payload).digest()
+    header = bytearray(header)
+    struct.pack_into('<4I', header, 0, YF4_MAGIC, DLT8_VERSION, hdr_len, DLT8_PAYLOAD_BYTES)
+    header[16:48] = digest
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(header) + blob)
+    return dict(source=str(source), output=str(out_path), bytes=hdr_len + DLT8_PAYLOAD_BYTES,
+                table_sha256=digest.hex(), dict_entries=entries)
+
+
+def build_dlt8_from_yf4(yf4_path, out_path):
+    """Convert an existing 64 MiB .YF4 file (512 B or 1024 B header) into a lossless DLT8 .YF4."""
+    raw = Path(yf4_path).read_bytes()
+    if len(raw) == YF4_FILE_BYTES:
+        hdr_len = YF4_HEADER_BYTES
+    elif len(raw) == YF4_RGB65_FILE_BYTES:
+        hdr_len = RGB65_FILE_BYTES
+    else:
+        raise ValueError(f'Unsupported YF4 size {len(raw)} for {yf4_path} (needs a 64 MiB table)')
+    return _write_dlt8(raw[:hdr_len], hdr_len, raw[hdr_len:], out_path, yf4_path)
+
+
+def build_dlt8_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
+    """Convert a .cube string into a lossless DLT8 .YF4 (1024 B RGB65 header + DLT8 payload)."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        full = Path(tmp) / 'full.YF4'
+        build_yf4_from_cube_text(cube_text, full, title=title, source=source)
+        info = build_dlt8_from_yf4(full, out_path)
+    return dict(info, source=str(source))
 
 
 def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):

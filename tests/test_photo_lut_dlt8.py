@@ -1,0 +1,307 @@
+"""DLT8: the lossless compressed 64 MiB .YF4 (#82), host round trip and the camera loader in Unicorn."""
+import struct
+import unittest
+
+from z30_extensions.assembly import assemble
+from z30_extensions.features.photo import photo_lut as pl
+from z30_extensions.host import photo_lut as host
+
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None
+import ctypes
+
+try:
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE, UC_PROT_ALL
+    from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
+                                   UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP)
+except ImportError:  # pragma: no cover
+    Uc = None
+
+CODE = 0x30000000
+DATA = 0x31000000          # state, mipu buffer, pool wrapper
+STATE = DATA
+MIPU = DATA + 0x1000
+WRAPPER = DATA + 0x2000
+STACK = 0x32000000         # caller stack top; the worker's is WSTACK
+WSTACK = STACK - 0x8000
+DONE = 0x33000000          # caller returns here, the worker to WDONE
+WDONE = DONE + 0x100
+FLAG = DATA + 0x3000       # fake par_for: the worker finished
+DLT8 = CODE + 0x4000       # the decoder blob (outside the core on the camera)
+PAR_FOR = CODE + 0x6000    # fake par_for
+FW = 0x10000000            # stock functions: every halfword 'bx lr', side effects in a hook
+FW_BYTES = 0x400000
+POOL = pl.POOL_DRAM_LO
+POOL_IDX = 0x10
+FD = 3
+READ_MS = 3                # fake ms clock advance per FS_READ
+SLOT = 5
+
+
+def _table():
+    """A deterministic non-linear 64 MiB table with a handful of distinct row deltas."""
+    y = np.arange(256, dtype=np.int32)
+    cr, cb = np.meshgrid(np.arange(256, dtype=np.int32), np.arange(256, dtype=np.int32), indexing='ij')
+    oy = np.clip((y[None, None, :] * 9) // 8 - 12 + (cr[..., None] - 128) // 8, 0, 255)
+    ocb = np.clip(cb[..., None] + (y[None, None, :] >> 6) - 2, 0, 255)
+    ocr = np.clip(cr[..., None] - (y[None, None, :] >> 5) + (cb[..., None] & 3), 0, 255)
+    return (oy | (ocb << 8) | (ocr << 16)).astype('<u4').tobytes()
+
+
+def _header(hdr_len, version, payload_bytes):
+    hdr = bytearray(hdr_len)
+    struct.pack_into('<4I', hdr, 0, host.YF4_MAGIC, version, hdr_len, payload_bytes)
+    return bytes(hdr)
+
+
+@unittest.skipUnless(np is not None, 'needs numpy')
+class Dlt8HostTest(unittest.TestCase):
+    def test_round_trip_and_sizes(self):
+        table = _table()
+        blob, entries = host.compress_yf4_payload_to_dlt8(table, with_count=True)
+        self.assertEqual(len(blob), host.DLT8_PAYLOAD_BYTES)
+        self.assertLessEqual(entries, 256)
+        self.assertEqual(host.expand_dlt8_payload(blob), table)
+        sizes = {host.YF4_FILE_BYTES, host.YF4_RGB65_FILE_BYTES, host.NU20_FILE_BYTES,
+                 host.NU20_RGB65_FILE_BYTES, host.DLT8_FILE_BYTES, host.DLT8_RGB65_FILE_BYTES}
+        self.assertEqual(len(sizes), 6)
+
+    def test_plane_sum_catches_a_flipped_index(self):
+        blob = bytearray(host.compress_yf4_payload_to_dlt8(_table()))
+        blob[host.DLT8_BLOCK_BYTES + 7 * host.DLT8_PLANE_BYTES + 100] ^= 1
+        with self.assertRaises(ValueError):
+            host.expand_dlt8_payload(bytes(blob))
+
+    def test_too_many_deltas_is_refused(self):
+        rng = np.random.default_rng(1)
+        table = rng.integers(0, 1 << 24, size=host.YF4_ENTRIES, dtype=np.uint32).astype('<u4').tobytes()
+        with self.assertRaises(ValueError):
+            host.compress_yf4_payload_to_dlt8(table)
+
+
+def _image():
+    stubs = ('plut_open_slot:movs r0,#3;bx lr;'
+             'plut_draw_popup:bx lr;'
+             'plut_check_pages:movs r0,#2;bx lr;')
+    core = assemble('b.w plut_ensure_loaded;' + pl._pool_and_load_asm(MIPU, PAR_FOR, DLT8) + stubs, CODE, 0x3000)
+    blob = assemble(pl._dlt8_asm(), DLT8, pl.DLT8_CODE_BYTES)
+    # fake par_for(fn, arg, count, step): the test starts the worker at its entry (a hook), the
+    # caller runs chunk 0 (who 0) unless worker_only, then waits for the worker's FLAG.
+    par = assemble('push {r4,r5,lr};mov r4,r0;mov r5,r1;'
+                   f'movw r0,#{FLAG & 0xFFFF};movt r0,#{FLAG >> 16};ldr r0,[r0,#4];cmp r0,#0;bne pf_wait;'
+                   'mov r0,r5;movs r1,#0;movs r2,#1;movs r3,#0;blx r4;'
+                   f'pf_wait:movw r0,#{FLAG & 0xFFFF};movt r0,#{FLAG >> 16};ldr r0,[r0];cmp r0,#0;beq pf_wait;'
+                   'movs r0,#0;pop {r4,r5,pc};', PAR_FOR, 0x100)
+    return core, blob, par
+
+
+class _Cpu:
+    """One core: a Unicorn instance over the shared memory, run in slices."""
+    def __init__(self, regions, stubs):
+        self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        for base, buf in regions:
+            self.u.mem_map_ptr(base, ctypes.sizeof(buf), UC_PROT_ALL, ctypes.addressof(buf))
+        self.stubs = stubs
+        for addr in stubs:
+            self.u.hook_add(UC_HOOK_CODE, self._stub, begin=addr, end=addr)
+        self.pc = None
+
+    def reg(self, r):
+        return self.u.reg_read(r)
+
+    def _stub(self, u, addr, size, _):
+        rc, yield_ = self.stubs[addr](self)
+        if rc is not None:
+            u.reg_write(UC_ARM_REG_R0, rc)
+        if yield_:   # return to the caller now and end the slice: the other core runs
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR) & ~1)
+            u.emu_stop()
+
+    def start(self, pc, regs):
+        for r, v in regs.items():
+            self.u.reg_write(r, v)
+        self.pc = pc | 1
+
+    def run(self, until, count):
+        self.u.emu_start(self.pc, until, count=count)
+        pc = self.reg(UC_ARM_REG_PC)
+        self.pc = pc | 1   # all Thumb (CPSR.T is not reliable after emu_stop in a hook)
+        return pc == until
+
+
+@unittest.skipUnless(Uc and np is not None, 'needs unicorn and numpy')
+class Dlt8LoaderTest(unittest.TestCase):
+    """plut_ensure_loaded on a fake card and pool, with the decoder on a second (emulated) core:
+    the DLT8 file must expand to the D2 layout whatever the interleaving."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.table = _table()
+        cls.dlt8 = host.compress_yf4_payload_to_dlt8(cls.table)
+        cls.code = _image()
+
+    def setUp(self):
+        sizes = ((CODE, 0x10000), (DATA, 0x10000), (STACK - 0x10000, 0x10000), (DONE, 0x1000),
+                 (FW, FW_BYTES), (pl.MS_CLOCK & ~0xFFF, 0x1000), (POOL, (pl.D2_POOL_BYTES + 0xFFFF) & ~0xFFFF))
+        self.mem = [(base, (ctypes.c_ubyte * size)()) for base, size in sizes]
+        self.file, self.pos, self.reads, self.sleeps = b'', 0, [], 0
+        self.mode = 'worker'
+        stubs = {
+            pl.FS_SEEK & ~1: self._seek, pl.FS_READ & ~1: self._read, pl.FS_CLOSE & ~1: lambda c: (0, False),
+            pl.CACHE_CLEAN_INVALIDATE & ~1: lambda c: (0, False), pl.RTOS_SLEEP & ~1: self._sleep,
+            pl.POOL_INACTIVE & ~1: lambda c: (0 if c.reg(UC_ARM_REG_R0) == POOL_IDX else 1, False),
+            pl.POOL_AVAIL & ~1: lambda c: (1, False), pl.POOL_ALLOC & ~1: self._alloc,
+            pl.POOL_FREE & ~1: lambda c: (0, False),
+            PAR_FOR: self._par_for,
+        }
+        self.cpu = _Cpu(self.mem, stubs)
+        self.worker = _Cpu(self.mem, stubs)
+        self.u = self.cpu.u
+        core, blob, par = self.code
+        self.u.mem_write(CODE, core)
+        self.u.mem_write(DLT8, blob)
+        self.u.mem_write(PAR_FOR, par)
+        self.u.mem_write(FW, bytes.fromhex('7047') * (FW_BYTES // 2))
+
+    def _seek(self, cpu):
+        off, whence, out = cpu.reg(UC_ARM_REG_R1), cpu.reg(UC_ARM_REG_R2), cpu.reg(UC_ARM_REG_R3)
+        self.pos = len(self.file) if whence == 2 else off
+        self.u.mem_write(out, struct.pack('<I', self.pos))
+        return 0, False
+
+    def _read(self, cpu):
+        self.assertIs(cpu, self.cpu, 'the worker read the card')
+        buf, size, out = cpu.reg(UC_ARM_REG_R1), cpu.reg(UC_ARM_REG_R2), cpu.reg(UC_ARM_REG_R3)
+        chunk = self.file[self.pos:self.pos + size]
+        self.u.mem_write(buf, chunk)
+        self.u.mem_write(out, struct.pack('<I', len(chunk)))
+        self.pos += len(chunk)
+        self.reads.append(size)
+        clock = struct.unpack('<I', self.u.mem_read(pl.MS_CLOCK, 4))[0]
+        self.u.mem_write(pl.MS_CLOCK, struct.pack('<I', clock + READ_MS))
+        return 0, True
+
+    def _sleep(self, cpu):
+        if cpu is self.worker:
+            self.sleeps += 1
+        return 0, True
+
+    def _alloc(self, cpu):
+        size = cpu.reg(UC_ARM_REG_R2)
+        self.alloc_bytes = size
+        self.u.mem_write(WRAPPER, struct.pack('<4I', 0, WRAPPER + 8, POOL, size))
+        return WRAPPER, False
+
+    def _par_for(self, cpu):
+        """Entry of the fake par_for: start the worker on fn(arg, 1, 2, who 1), or not."""
+        fn, arg = cpu.reg(UC_ARM_REG_R0), cpu.reg(UC_ARM_REG_R1)
+        self.u.mem_write(FLAG, struct.pack('<II', 0, self.mode == 'worker only'))
+        if self.mode == 'no worker':
+            self.u.mem_write(FLAG, struct.pack('<I', 1))
+        else:
+            self.worker.start(fn, {UC_ARM_REG_R0: arg, UC_ARM_REG_R1: 1, UC_ARM_REG_R2: 2, UC_ARM_REG_R3: 1,
+                                   UC_ARM_REG_SP: WSTACK, UC_ARM_REG_LR: WDONE | 1})
+            self.worker_on = True
+        return None, False
+
+    def word(self, off):
+        return struct.unpack('<I', self.u.mem_read(STATE + off, 4))[0]
+
+    def load(self, data, mode='worker', slices=(20_000, 20_000), seed=None):
+        """Run plut_ensure_loaded, alternating the caller and the worker in slices of up to
+        SLICES instructions (random lengths up to those with SEED)."""
+        import random
+        rng = random.Random(seed)
+        size = (lambda n: rng.randint(1, n)) if seed is not None else (lambda n: n)
+        self.file, self.reads, self.sleeps, self.mode, self.worker_on = data, [], 0, mode, False
+        self.cpu.start(CODE, {UC_ARM_REG_R0: STATE, UC_ARM_REG_R1: SLOT, UC_ARM_REG_SP: STACK,
+                              UC_ARM_REG_LR: DONE | 1})
+        for _ in range(10_000_000):
+            if self.cpu.run(DONE, size(slices[0])):
+                break
+            if self.worker_on and self.worker.run(WDONE, size(slices[1])):
+                self.worker_on = False
+                self.u.mem_write(FLAG, struct.pack('<I', 1))
+        else:
+            self.fail('load did not finish')
+        self.assertFalse(self.worker_on)
+        self.assertEqual(self.cpu.reg(UC_ARM_REG_SP), STACK)
+        return self.cpu.reg(UC_ARM_REG_R0)
+
+    def assert_table(self):
+        mem = self.u.mem_read(POOL, pl.D2_PAYLOAD_BYTES)
+        plane = 256 * 1024
+        for p in range(256):
+            off = p * pl.D2_PLANE_STRIDE
+            if mem[off:off + plane] != self.table[p * plane:(p + 1) * plane]:
+                self.fail(f'Cr plane {p} differs')
+
+    def dlt8_file(self, hdr_len=host.RGB65_FILE_BYTES, blob=None):
+        return _header(hdr_len, host.DLT8_VERSION, host.DLT8_PAYLOAD_BYTES) + (blob or self.dlt8)
+
+    def test_dlt8_two_cores(self):
+        self.assertEqual(self.load(self.dlt8_file()), 1)
+        self.assertEqual(self.alloc_bytes, pl.D2_POOL_BYTES)
+        self.assertEqual(self.word(pl.ST_LOADED_SLOT), SLOT)
+        self.assertEqual(self.word(pl.ST_SHIFT), 0)
+        kind = self.word(pl.ST_LD_KIND)
+        self.assertEqual(kind & 0xFF, 2)
+        worker_planes = (kind >> 8) & 0xFFF
+        self.assertGreater(worker_planes, 0)
+        self.assertLess(worker_planes, 256)
+        self.assertEqual(self.reads, [512, 512, host.DLT8_BLOCK_BYTES] + [pl.DLT8_BATCH_BYTES] * pl.DLT8_BATCHES)
+        self.assertEqual(self.word(pl.ST_LD_READ), (1 + pl.DLT8_BATCHES) * READ_MS)
+        self.assertEqual(self.word(pl.ST_LOAD_MS), (3 + pl.DLT8_BATCHES) * READ_MS)
+        self.assert_table()
+
+    def test_dlt8_two_cores_at_uneven_speeds(self):
+        # Both cores expand batches after the last read; whatever their relative speed, a batch's
+        # planes must never be expanded by both (in place, later planes overwrite earlier input).
+        for slices, seed in (((20_000, 3_000), None), ((3_000, 20_000), None), ((60_000, 7_000), 1),
+                             ((7_000, 60_000), 2), ((30_000, 30_000), 3)):
+            with self.subTest(slices=slices, seed=seed):
+                self.setUp()
+                self.assertEqual(self.load(self.dlt8_file(), slices=slices, seed=seed), 1,
+                                 hex(self.word(pl.ST_LD_DEC)))
+                kind = self.word(pl.ST_LD_KIND)
+                self.assertEqual(((kind >> 8) & 0xFFF) % pl.DLT8_BATCH, 0)
+                self.assert_table()
+
+    def test_dlt8_without_worker(self):
+        self.assertEqual(self.load(self.dlt8_file(host.YF4_HEADER_BYTES), 'no worker'), 1)
+        self.assertEqual((self.word(pl.ST_LD_KIND) >> 8) & 0xFFF, 0)
+        self.assert_table()
+        # Same slot again: already resident, no read.
+        self.assertEqual(self.load(self.dlt8_file(host.YF4_HEADER_BYTES)), 1)
+        self.assertEqual(self.reads, [])
+
+    def test_worker_gives_up_and_the_caller_finishes(self):
+        # par_for never runs chunk 0 on the caller: the worker waits for reads that do not come,
+        # gives up after DLT8_WAIT_LIMIT sleeps, and the caller then reads and expands alone.
+        self.assertEqual(self.load(self.dlt8_file(), 'worker only'), 1)
+        self.assertEqual(self.sleeps, pl.DLT8_WAIT_LIMIT - 1)   # gives up on the last wait
+        self.assertEqual((self.word(pl.ST_LD_KIND) >> 8) & 0xFFF, 0)
+        self.assert_table()
+
+    def test_corrupt_plane_fails_the_load(self):
+        for mode in ('worker', 'no worker'):
+            with self.subTest(mode=mode):
+                blob = bytearray(self.dlt8)
+                blob[host.DLT8_BLOCK_BYTES + 200 * host.DLT8_PLANE_BYTES + 5000] ^= 0x10
+                self.assertEqual(self.load(self.dlt8_file(blob=bytes(blob)), mode), pl.R_FS_READ)
+                self.assertEqual(self.word(pl.ST_LOADED_SLOT), 0)
+                err = self.word(pl.ST_LD_DEC)
+                self.assertEqual(err & ~0x10000, 0x80000000 | 0x8000 | 200)
+
+    def test_plain_64m_still_loads_and_times_its_reads(self):
+        hdr = _header(host.YF4_HEADER_BYTES, 1, host.YF4_PAYLOAD_BYTES)
+        self.assertEqual(self.load(hdr + self.table), 1)
+        self.assertEqual(self.word(pl.ST_LD_KIND), 0)
+        self.assertEqual(self.word(pl.ST_LD_READ), 256 * READ_MS)
+        self.assert_table()
+
+
+if __name__ == '__main__':
+    unittest.main()

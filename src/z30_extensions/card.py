@@ -850,10 +850,14 @@ def loader_info_payload(resident, build_tag=None):
 def inspect_lut_slots(card_root):
     """Return status of Z30/LUT/LUT01..16.YF4 (falling back to legacy LUT1..9.YF4) on CARD_ROOT."""
     from .host.photo_lut import (
+        DLT8_FILE_BYTES,
+        DLT8_RGB65_FILE_BYTES,
         LUT_SLOTS,
         MIPU_BLOCK_OFFSET,
         MIPU_FLAG_DIRECT_ISP,
         MIPU_MAGIC,
+        NU20_FILE_BYTES,
+        NU20_RGB65_FILE_BYTES,
         RGB65_FILE_BYTES,
         YF4_FILE_BYTES,
         YF4_HEADER_BYTES,
@@ -889,7 +893,9 @@ def inspect_lut_slots(card_root):
                         and bool(struct.unpack_from('<I', hdr, MIPU_BLOCK_OFFSET + 4)[0] & MIPU_FLAG_DIRECT_ISP)
                     )
                     info['isp_only'] = is_direct
-                    info['valid'] = (size in (YF4_FILE_BYTES, YF4_RGB65_FILE_BYTES)) or is_direct
+                    info['valid'] = size in (YF4_FILE_BYTES, YF4_RGB65_FILE_BYTES, NU20_FILE_BYTES,
+                                             NU20_RGB65_FILE_BYTES, DLT8_FILE_BYTES,
+                                             DLT8_RGB65_FILE_BYTES) or is_direct
                 else:
                     info['valid'] = False
             except OSError:

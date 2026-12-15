@@ -15,6 +15,10 @@ WonderLantern Z6-Testflight onto Z30's verified pre-JPEG encode gateway:
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host.photo_lut import (
+    DLT8_BLOCK_BYTES,
+    DLT8_FILE_BYTES,
+    DLT8_PLANE_BYTES,
+    DLT8_RGB65_FILE_BYTES,
     HSL_FLAG_VALID,
     HSL_MAGIC,
     LUT_NAME_BYTES,
@@ -71,6 +75,25 @@ LOAD_CHUNK = 0x40000         # 256 KiB (< 0x45000 stock line-maintenance thresho
 D2_CR_PAD = 128              # D2: 128 B (32 words / 2 cache lines) pad after each Cr plane to break 256 KiB set aliasing
 D2_PLANE_STRIDE = LOAD_CHUNK + D2_CR_PAD
 D2_PAYLOAD_BYTES = 256 * D2_PLANE_STRIDE  # 64 MiB + 32 KiB (0x04008000)
+# DLT8 (lossless compressed 64 MiB, #82): DLT8_BATCH Cr planes are read at a time into the top of
+# their own D2 region and expanded in place (each 260 B row ends below the next row's input); the
+# 2 KiB dictionary + plane sums sit after the table, so the 64 MiB tier allocates DLT8_BLOCK_BYTES more.
+DLT8_BATCH = 4
+DLT8_BATCH_BYTES = DLT8_BATCH * DLT8_PLANE_BYTES   # 266,240 B (< 0x45000 line-maintenance threshold)
+D2_POOL_BYTES = D2_PAYLOAD_BYTES + DLT8_BLOCK_BYTES
+DLT8_BATCHES = 256 // DLT8_BATCH
+# Dual-core DLT8 (plut_d8_fn through parallel.par_for): the caller reads batches and publishes
+# how many are in (J_READ); both cores claim the next batch (J_NEXT, LDREX/STREX) once it is in
+# and expand its planes in order. A batch is one core's: expanding a plane in place overwrites
+# the compressed input of the batch's earlier planes (plane 2's last rows reach plane 0's input,
+# plane 3's reach planes 0-2), so two cores on one batch could corrupt each other.
+# J_ERR: 1 a failed read, else 0x8000 | who << 16 | Cr plane whose sum did not match.
+# The job block sits on plut_ensure_loaded's stack:
+J_POOL, J_DICT, J_FD, J_STATE, J_READ, J_NEXT, J_ERR, J_WPLANES, J_WAITS, J_STARTED, J_T0, J_TEND = range(0, 48, 4)
+J_READFN, J_TIMEFN, J_KEEPFN = 48, 52, 56   # the core's plut_ld_read / plut_ld_time / plut_ld_keep (Thumb)
+J_BYTES = 60
+DLT8_CODE_BYTES = 640    # plut_d8_fn + plut_dlt8_plane, assembled outside the core (_dlt8_asm)
+DLT8_WAIT_LIMIT = 2000   # a decoder gives up after this many 1 ms sleeps without a plane to take
 # Table sizes tried in turn: the full 64 MiB table, then with the low 1 or 2 bits of Cb and Cr
 # dropped (16 MiB, 4 MiB). RAW+JPEG and other memory-hungry modes can leave no 64 MiB block in
 # any image pool; the smaller tables still apply the LUT (chroma input step 2 or 4 of 256).
@@ -148,6 +171,13 @@ ST_T_POST = 80
 ST_HIST_POS = 84
 ST_PEER = 88           # strips the worker did on the last main image (bit 30: the hook ran on core 1,
                        # bit 31: the worker timed out)
+# Last card load of a table (ST_LOAD_MS is its total): ST_LD_READ = ms in the card reads (with
+# their cache maintenance, a sum of per-read ms-clock differences); for DLT8 files ST_LD_DEC = ms
+# from the last read until every plane is expanded. ST_LD_KIND = file kind (0 64 MiB or reduced,
+# 1 NU20, 2 DLT8) | planes the worker expanded << 8 (12 bits) | decoder 1 ms waits << 20 (12 bits).
+ST_LD_READ = 92
+ST_LD_DEC = 96
+ST_LD_KIND = 100
 ST_HIST = 132
 HIST_ENTRIES = 8
 HIST_ENTRY_BYTES = 32
@@ -1345,7 +1375,7 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
     )
 
 
-def _pool_and_load_asm(mipu_buf):
+def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
     """plut_release_pool(r0=state) and plut_ensure_loaded(r0=state, r1=slot) -> 1 or error."""
     return (
         'plut_release_pool:push {r4-r5,lr};mov r4,r0;'
@@ -1375,6 +1405,9 @@ def _pool_and_load_asm(mipu_buf):
         'movs r2,#1;'
         f'{c("r1", NU20_FILE_BYTES)}cmp r0,r1;beq size_512;'
         f'{c("r1", NU20_RGB65_FILE_BYTES)}cmp r0,r1;beq size_1024;'
+        'movs r2,#2;'
+        f'{c("r1", DLT8_FILE_BYTES)}cmp r0,r1;beq size_512;'
+        f'{c("r1", DLT8_RGB65_FILE_BYTES)}cmp r0,r1;beq size_1024;'
         f'mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_SIZE};b load_exit;'
         f'size_512:movw r0,#{YF4_HEADER_BYTES};str r0,[sp,#508];b size_ok;'
         f'size_1024:movw r0,#{RGB65_FILE_BYTES};str r0,[sp,#508];'
@@ -1384,17 +1417,20 @@ def _pool_and_load_asm(mipu_buf):
         # Reuse existing pool if its kind (NU20 vs uniform) matches; otherwise release and reallocate.
         'cmp r6,#0;beq need_alloc;'
         f'ldr r0,[r4,#{ST_SHIFT}];ldr r1,[sp,#504];'
-        'cmp r1,#0;bne chk_nu20_pool;'
+        'cmp r1,#1;beq chk_nu20_pool;cmp r1,#2;beq chk_dlt8_pool;'
         f'cmp r0,#{NU20_SHIFT};bne have_pool;b rel_and_alloc;'
+        'chk_dlt8_pool:cmp r0,#0;beq have_pool;b rel_and_alloc;'
         f'chk_nu20_pool:cmp r0,#{NU20_SHIFT};beq have_pool;'
         'rel_and_alloc:mov r0,r4;bl plut_release_pool;'
 
         # Scan all 80 stock pools (0..0x4F) for an active pool with enough contiguous RAM.
         # [sp,#496] = saved fd, [sp,#528] = shift (0..2 uniform, 3 NU20), [sp,#532] = bytes.
-        'need_alloc:str r8,[sp,#496];ldr r0,[sp,#504];cmp r0,#0;beq alloc_uniform;'
+        'need_alloc:str r8,[sp,#496];ldr r0,[sp,#504];cmp r0,#1;bne alloc_uniform;'
         f'movs r0,#{NU20_SHIFT};str r0,[sp,#528];{c("r1", NU20_PAYLOAD_BYTES)}b tier_size;'
-        f'alloc_uniform:movs r0,#{MIN_TABLE_SHIFT};str r0,[sp,#528];'
-        f'tier_loop:ldr r0,[sp,#528];cmp r0,#0;bne tier_small;{c("r1", D2_PAYLOAD_BYTES)}b tier_size;'
+        f'alloc_uniform:movs r0,#{MIN_TABLE_SHIFT};'
+        + ('' if MIN_TABLE_SHIFT == 0 else 'ldr r1,[sp,#504];cmp r1,#2;it eq;moveq r0,#0;') +
+        'str r0,[sp,#528];'
+        f'tier_loop:ldr r0,[sp,#528];cmp r0,#0;bne tier_small;{c("r1", D2_POOL_BYTES)}b tier_size;'
         f'tier_small:lsls r0,r0,#1;{c("r1", YF4_PAYLOAD_BYTES)}lsrs r1,r1,r0;{c("r2", LOAD_CHUNK)}add r1,r1,r2;'
         f'tier_size:str r1,[sp,#532];movs r7,#0;movs r9,#{R_POOL_NO_AVAIL};'
         'pool_scan:cmp r7,#0x50;bhs pool_scan_fail;'
@@ -1417,16 +1453,15 @@ def _pool_and_load_asm(mipu_buf):
         f'bad_page:movs r9,#{R_POOL_PAGE};'
         f'free_try_next:mov r0,r8;mov r1,r7;{n(POOL_FREE)}'
         'pool_next:adds r7,#1;b pool_scan;'
-        f'pool_scan_fail:ldr r0,[sp,#528];adds r0,#1;str r0,[sp,#528];cmp r0,#{UNIFORM_SHIFTS};blo tier_loop;'
+        f'pool_scan_fail:ldr r0,[sp,#504];cmp r0,#2;beq tiers_out;'
+        f'ldr r0,[sp,#528];adds r0,#1;str r0,[sp,#528];cmp r0,#{UNIFORM_SHIFTS};blo tier_loop;'
+        'tiers_out:'
         f'ldr r0,[sp,#496];{n(FS_CLOSE)}mov r0,r9;b load_exit;'
 
         # Read 512-byte header into 64B-aligned pool buffer r6 with cache maintenance (FS_READ uses DMA!),
         # then extract optional 'MP01' + 'HS01' preview blocks at +0x60 before streaming the payload.
         'have_pool:'
-        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'movs r0,#0;str r0,[sp,#536];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};add r3,sp,#536;{n(FS_READ)}'
-        f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];cmp r0,#{YF4_HEADER_BYTES};bne read_fail;'
-        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};bl plut_ld_read;cmp r0,#0;bne read_fail;'
         f'{c("r2", mipu_buf)}movs r0,#0;str r0,[r2,#0];str r0,[r2,#{MIPU_TOTAL_BYTES}];dmb sy;'
         f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne no_mipu_hdr;'
         f'add r0,r6,#{MIPU_BLOCK_OFFSET + 4};adds r1,r2,#4;movs r3,#{(MIPU_TOTAL_BYTES - 4) // 4};'
@@ -1435,25 +1470,23 @@ def _pool_and_load_asm(mipu_buf):
         'no_mipu_hdr:'
         # For 1024-byte RGB65 headers, read the second 512-byte block (RG01 + pad) so file offset lands at +0x400.
         f'ldr r0,[sp,#508];movw r1,#{RGB65_FILE_BYTES};cmp r0,r1;bne no_rg01_hdr;'
-        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'movs r0,#0;str r0,[sp,#536];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};add r3,sp,#536;{n(FS_READ)}'
-        f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];cmp r0,#{YF4_HEADER_BYTES};bne read_fail;'
-        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};bl plut_ld_read;cmp r0,#0;bne read_fail;'
         f'ldr r0,[r6,#0];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne no_rg01_hdr;'
         f'{c("r2", mipu_buf)}mov r0,r6;add r1,r2,#{MIPU_TOTAL_BYTES};movs r3,#{RGB65_BLOCK_BYTES // 4};'
         'rg01_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne rg01_cp;dmb sy;'
         'no_rg01_hdr:'
         # Stream 64 MiB D2 (ST_SHIFT=0, 0x40080 stride) or 20 MiB NU20 (ST_SHIFT=3, 0x40000 stride).
         'movs r0,#0;bl plut_draw_popup;'
+        f'movs r0,#0;str r0,[r4,#{ST_LD_READ}];str r0,[r4,#{ST_LD_DEC}];ldr r0,[sp,#504];str r0,[r4,#{ST_LD_KIND}];'
+        'cmp r0,#2;beq load_dlt8;'
         f'ldr r0,[r4,#{ST_SHIFT}];cmp r0,#0;beq load_64m;cmp r0,#{NU20_SHIFT};bne small_load;'
         f'{c("r1", NU20_PAYLOAD_BYTES)}{c("r2", LOAD_CHUNK)}b start_chunks;'
         f'load_64m:{c("r1", D2_PAYLOAD_BYTES)}{c("r2", D2_PLANE_STRIDE)}'
         'start_chunks:str r1,[sp,#512];str r2,[sp,#516];movs r7,#0;'
         'chunk_loop:ldr r0,[sp,#512];cmp r7,r0;bhs chunks_verify;'
-        f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
-        f'movs r0,#0;str r0,[sp,#536];mov r0,r8;add r1,r6,r7;{c("r2", LOAD_CHUNK)}add r3,sp,#536;{n(FS_READ)}'
-        f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];{c("r1", LOAD_CHUNK)}cmp r0,r1;bne read_fail;'
-        f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#520];'
+        f'add r0,r6,r7;{c("r1", LOAD_CHUNK)}bl plut_ld_read;cmp r0,#0;bne read_fail;'
+        f'movs r0,#{ST_LD_READ};add r1,sp,#520;bl plut_ld_time;'
         'ldr r0,[sp,#516];add r7,r7,r0;'
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;tst r7,#0x003c0000;bne chunk_loop;movs r0,#1;{n(RTOS_SLEEP)}b chunk_loop;'
         # Verify NU20 directory word offsets stay within [NU20_DIR_ENTRIES, NU20_PAYLOAD_BYTES//4 - 256].
@@ -1472,10 +1505,7 @@ def _pool_and_load_asm(mipu_buf):
         # FS_SEEK's r0 is not a status (the firmware's own reader at 0x10595570 never checks it;
         # on the camera it is nonzero after a good seek): the full-size read below checks the load.
         f'movs r0,#0;str r0,[sp,#536];mov r0,r8;movs r2,#0;add r3,sp,#536;{n(FS_SEEK)}'
-        f'ldr r0,[sp,#516];{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
-        f'movs r0,#0;str r0,[sp,#536];mov r0,r8;ldr r1,[sp,#516];{c("r2", LOAD_CHUNK)}add r3,sp,#536;{n(FS_READ)}'
-        f'cmp r0,#0;bne read_fail;ldr r0,[sp,#536];{c("r1", LOAD_CHUNK)}cmp r0,r1;bne read_fail;'
-        f'ldr r0,[sp,#516];{c("r1", LOAD_CHUNK)}{n(CACHE_CLEAN_INVALIDATE)}'
+        f'ldr r0,[sp,#516];{c("r1", LOAD_CHUNK)}bl plut_ld_read;cmp r0,#0;bne read_fail;'
         'ldr r2,[sp,#520];mov.w r3,#256;lsrs r3,r3,r2;str r3,[sp,#512];'
         'mov.w r12,#1024;lsl r12,r12,r2;ldr r0,[sp,#516];ldr r1,[sp,#524];'
         'sl_row:mov r2,r0;add r0,r0,r12;add r3,r2,#1024;'
@@ -1483,6 +1513,30 @@ def _pool_and_load_asm(mipu_buf):
         'ldr r3,[sp,#512];subs r3,#1;str r3,[sp,#512];bne sl_row;'
         'str r1,[sp,#524];adds r7,#1;'
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;tst r7,#15;bne sl_plane;movs r0,#1;{n(RTOS_SLEEP)}b sl_plane;'
+
+        # DLT8: read the 2 KiB dictionary + plane sums to r9 = table end, then per batch of
+        # DLT8_BATCH Cr planes read the compressed planes (r10) into the top of their own D2
+        # region and expand each plane in place; a plane whose compressed words do not add up
+        # to its stored sum fails the load (R_FS_READ), like a short read.
+        f'load_dlt8:{c("r0", D2_PAYLOAD_BYTES)}add r9,r6,r0;'
+        f'movs r0,#0;mov r1,sp;movs r2,#{J_BYTES // 4};d8_zero:str r0,[r1],#4;subs r2,#1;bne d8_zero;'
+        f'str r6,[sp,#{J_POOL}];str r9,[sp,#{J_DICT}];str r8,[sp,#{J_FD}];str r4,[sp,#{J_STATE}];'
+        f'adr.w r0,plut_ld_read;adds r0,#1;str r0,[sp,#{J_READFN}];adr.w r0,plut_ld_time;adds r0,#1;str r0,[sp,#{J_TIMEFN}];'
+        f'adr.w r0,plut_ld_keep;adds r0,#1;str r0,[sp,#{J_KEEPFN}];'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#{J_T0}];'
+        f'mov r0,r9;movw r1,#{DLT8_BLOCK_BYTES};bl plut_ld_read;cmp r0,#0;bne read_fail;'
+        f'movs r0,#{ST_LD_READ};add r1,sp,#{J_T0};bl plut_ld_time;'
+        + ('' if not par_for else
+           f'{c("r0", dlt8_fn | 1)}mov r1,sp;movs r2,#2;movs r3,#1;{n(par_for)}') +
+        # Then on this core whatever is left (everything without a worker; nothing after a full run).
+        f'mov r0,sp;movs r1,#0;movs r2,#2;movs r3,#0;{n(dlt8_fn)}'
+        # Record the split (also on a failure: then ST_LD_DEC = bit 31 | J_ERR).
+        f'ldr r0,[sp,#{J_WPLANES}];usat r0,#12,r0;ldr r1,[sp,#{J_WAITS}];usat r1,#12,r1;'
+        f'movs r2,#2;orr r2,r2,r0,lsl #8;orr r2,r2,r1,lsl #20;str r2,[r4,#{ST_LD_KIND}];'
+        f'ldr r0,[sp,#{J_ERR}];cmp r0,#0;beq d8_ok;orr r0,r0,#0x80000000;str r0,[r4,#{ST_LD_DEC}];b read_fail;'
+        f'd8_ok:ldr r0,[sp,#{J_NEXT}];cmp r0,#{DLT8_BATCHES};blo read_fail;'
+        f'{c("r1", MS_CLOCK)}ldr r1,[r1];ldr r2,[sp,#{J_TEND}];subs r1,r1,r2;str r1,[r4,#{ST_LD_DEC}];'
+        'b chunks_done;'
 
         'chunks_done:'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
@@ -1492,6 +1546,75 @@ def _pool_and_load_asm(mipu_buf):
         'load_ok:movs r0,#1;b load_exit;'
         f'read_fail:movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r8;{n(FS_CLOSE)}movs r0,#{R_FS_READ};'
         'load_exit:add sp,#544;pop {r4-r11,pc};'
+
+        # plut_ld_read(r0 = 64-byte aligned buffer, r1 = bytes), r8 = fd -> r0 = 0 when all bytes
+        # were read. FS_READ uses DMA: clean+invalidate the buffer before and after.
+        f'plut_ld_read:push {{r4,r5,lr}};sub sp,#12;mov r4,r0;mov r5,r1;{n(CACHE_CLEAN_INVALIDATE)}'
+        f'movs r0,#0;str r0,[sp];mov r0,r8;mov r1,r4;mov r2,r5;mov r3,sp;{n(FS_READ)}'
+        'ldr r1,[sp];cmp r0,#0;it eq;subeq r0,r1,r5;cbnz r0,ldr_out;'
+        f'mov r0,r4;mov r1,r5;{n(CACHE_CLEAN_INVALIDATE)}movs r0,#0;'
+        'ldr_out:add sp,#12;pop {r4,r5,pc};'
+
+        # plut_ld_time(r0 = state field, r1 = &start ms), r4 = state: field += now - start; start = now.
+        f'plut_ld_time:{c("r2", MS_CLOCK)}ldr r2,[r2];ldr r3,[r1];str r2,[r1];subs r2,r2,r3;'
+        'ldr r3,[r4,r0];add r3,r3,r2;str r3,[r4,r0];bx lr;'
+        f'plut_ld_keep:movs r0,#{POP_KEEP};b.w plut_draw_popup;'
+
+
+    )
+
+
+def _dlt8_asm():
+    """plut_d8_fn (par_for's fn for a DLT8 load) and plut_dlt8_plane, outside the core: they reach
+    the core's read / timing / dialog helpers through the job block (J_READFN..J_KEEPFN)."""
+    return (
+        # plut_d8_fn(r0 = job, r1, r2 = chunk, r3 = who): par_for's fn for a DLT8 load. The first
+        # call on the caller (who 0) reads every batch, publishing J_READ after each; then (and on
+        # the worker, who 1, at once) claim batches that are in and expand their planes in order.
+        # A failed read or plane sum sets J_ERR, which stops everyone. A decoder with nothing to
+        # take yet sleeps 1 ms (DLT8_WAIT_LIMIT times at most); every call returns once all are claimed.
+        'plut_d8_fn:push {r4-r11,lr};mov r11,r0;mov r5,r3;'
+        f'ldr r4,[r11,#{J_STATE}];ldr r6,[r11,#{J_POOL}];ldr r8,[r11,#{J_FD}];ldr r9,[r11,#{J_DICT}];'
+        f'cmp r5,#0;bne d8f_dec;ldr r0,[r11,#{J_STARTED}];cmp r0,#0;bne d8f_dec;movs r0,#1;str r0,[r11,#{J_STARTED}];'
+        f'd8r_lp:ldr r7,[r11,#{J_READ}];cmp r7,#{DLT8_BATCHES};bhs d8r_end;ldr r0,[r11,#{J_ERR}];cmp r0,#0;bne d8r_end;'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r11,#{J_T0}];'
+        f'adds r0,r7,#1;{c("r1", DLT8_BATCH * D2_PLANE_STRIDE)}mla r0,r0,r1,r6;{c("r1", DLT8_BATCH_BYTES)}subs r0,r0,r1;'
+        f'ldr r12,[r11,#{J_READFN}];blx r12;cmp r0,#0;beq d8r_ok;'
+        f'movs r0,#1;str r0,[r11,#{J_ERR}];b d8r_end;'
+        f'd8r_ok:movs r0,#{ST_LD_READ};add r1,r11,#{J_T0};ldr r12,[r11,#{J_TIMEFN}];blx r12;'
+        f'adds r7,#1;dmb sy;str r7,[r11,#{J_READ}];dmb sy;'
+        f'ldr r12,[r11,#{J_KEEPFN}];blx r12;tst r7,#{16 // DLT8_BATCH - 1};bne d8r_lp;movs r0,#1;{n(RTOS_SLEEP)}b d8r_lp;'
+        f'd8r_end:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r11,#{J_TEND}];'
+        'd8f_dec:movs r10,#0;'
+        f'd8d_lp:dmb sy;ldr r0,[r11,#{J_ERR}];cmp r0,#0;bne d8f_out;add r2,r11,#{J_NEXT};'
+        f'd8d_claim:ldrex r7,[r2];cmp r7,#{DLT8_BATCHES};bhs d8d_none;'
+        f'ldr r1,[r11,#{J_READ}];cmp r7,r1;bhs d8d_wait;'
+        f'adds r3,r7,#1;strex r12,r3,[r2];cmp r12,#0;bne d8d_claim;dmb sy;lsls r7,r7,#{DLT8_BATCH.bit_length() - 1};'
+        # r7 = Cr plane: its source = output + 4 strides - batch - (r7 & 3) * (stride - plane).
+        f'd8d_plane:{c("r1", D2_PLANE_STRIDE)}mla r1,r7,r1,r6;and r2,r7,#{DLT8_BATCH - 1};'
+        f'{c("r3", D2_PLANE_STRIDE - DLT8_PLANE_BYTES)}mul r2,r2,r3;'
+        f'{c("r0", DLT8_BATCH * D2_PLANE_STRIDE - DLT8_BATCH_BYTES)}add r0,r0,r1;subs r0,r0,r2;'
+        'mov r2,r9;bl plut_dlt8_plane;'
+        f'add r1,r9,r7,lsl #2;ldr r1,[r1,#{DLT8_BLOCK_BYTES // 2}];cmp r0,r1;beq d8d_ok;'
+        f'orr r0,r7,r5,lsl #16;orr r0,r0,#0x8000;str r0,[r11,#{J_ERR}];b d8f_out;'
+        f'd8d_ok:adds r7,#1;tst r7,#{DLT8_BATCH - 1};bne d8d_plane;'
+        f'cmp r5,#0;beq d8f_dec;ldr r0,[r11,#{J_WPLANES}];adds r0,#{DLT8_BATCH};str r0,[r11,#{J_WPLANES}];b d8f_dec;'
+        f'd8d_wait:clrex;ldr r0,[r11,#{J_WAITS}];adds r0,#1;str r0,[r11,#{J_WAITS}];'
+        f'adds r10,#1;cmp r10,#{DLT8_WAIT_LIMIT};bhs d8f_out;movs r0,#1;{n(RTOS_SLEEP)}b d8d_lp;'
+        'd8d_none:clrex;'
+        'd8f_out:pop {r4-r11,pc};'
+
+        # plut_dlt8_plane(r0 = compressed plane, r1 = output plane, r2 = dictionary) -> r0 = sum
+        # of the plane's compressed words. 256 rows: a base word, then 64 words of 4 indices,
+        # each output word = previous + dict[index] (the base stands before word 0).
+        'plut_dlt8_plane:push {r4-r11,lr};movs r9,#0;mov lr,#256;'
+        'd8_row:ldr r3,[r0],#4;add r9,r9,r3;movs r10,#64;'
+        'd8_grp:ldr r11,[r0],#4;uxtb r4,r11;ubfx r5,r11,#8,#8;add r9,r9,r11;ldr r4,[r2,r4,lsl #2];'
+        'ubfx r6,r11,#16,#8;ldr r5,[r2,r5,lsl #2];lsrs r7,r11,#24;ldr r6,[r2,r6,lsl #2];add r4,r4,r3;'
+        'ldr r7,[r2,r7,lsl #2];add r5,r5,r4;add r6,r6,r5;add r7,r7,r6;stmia r1!,{r4-r7};mov r3,r7;'
+        'subs r10,#1;bne d8_grp;'
+        'subs lr,#1;bne d8_row;'
+        'mov r0,r9;pop {r4-r11,pc};'
     )
 
 
@@ -2655,7 +2778,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
-               par_for=0, pipe_stage=0, popup_check=0):
+               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -2699,7 +2822,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
     src = (
         table + guards
         + _hook_asm(get, state_offset, mipu_buf)
-        + _pool_and_load_asm(mipu_buf)
+        + _pool_and_load_asm(mipu_buf, par_for, dlt8_fn)
         + _slot_cache_and_hud_asm(
             mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
             font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
@@ -2784,6 +2907,8 @@ def add(plan, downstream=False):
     portrait_offset = portrait_ctrl['state_offset'] if portrait_ctrl else None
     # Both may allocate on their first call: before core_addr is taken.
     par_for, pipe_stage = parallel.ensure(plan), pipeline.ensure(plan)
+    dlt8_fn = plan.alloc(bytes(DLT8_CODE_BYTES))
+    plan.put(dlt8_fn, assemble(_dlt8_asm(), dlt8_fn, DLT8_CODE_BYTES))
     core_addr = plan.address
     core_code = build_core(
         core_addr, get, control['state_offset'], bitmap_addr, palette_addr, banks_addr, mipu_buf,
@@ -2791,7 +2916,7 @@ def add(plan, downstream=False):
         hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc, popup_state=popup_state,
         ram_offset=ram_offset, portrait_offset=portrait_offset,
         par_for=par_for, pipe_stage=pipe_stage,
-        popup_check=popup_check,
+        popup_check=popup_check, dlt8_fn=dlt8_fn,
     )
     plan.alloc(core_code)
     # The other effects reach the dialog through parallel.par_busy's cell.

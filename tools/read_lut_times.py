@@ -66,6 +66,28 @@ def history(dev, offset):
     return count, entries, struct.unpack_from('<I', state, pl.ST_PEER)[0]
 
 
+def load_line(dev, offset):
+    """The last card load of a table (photo_lut.ST_LD_*): total, card reads and, for DLT8,
+    the expansion left after the last read, the worker's share and the decoders' 1 ms waits."""
+    state = read(dev, menu_base(dev) + offset, pl.ST_LD_KIND + 4)
+    total, rd, tail, kind = (struct.unpack_from('<I', state, o)[0]
+                             for o in (pl.ST_LOAD_MS, pl.ST_LD_READ, pl.ST_LD_DEC, pl.ST_LD_KIND))
+    fmt = kind & 0xFF
+    name = {0: '64 MiB (or reduced)', 1: 'NU20', 2: 'DLT8'}.get(fmt, f'kind {fmt}')
+    text = f'Last table load: {name}, total {total} ms, card reads {rd} ms'
+    if fmt == 2:
+        if tail >> 31:
+            err = tail & 0x7FFFFFFF
+            why = ('a card read failed' if err == 1 else
+                   f'Cr plane {err & 0xFF} failed its sum on the {"worker" if (err >> 16) & 1 else "caller"}'
+                   if err & 0x8000 else f'error {err:#x}')
+            text += f', FAILED: {why}'
+        else:
+            text += f', expansion after the last read {tail} ms'
+        text += f'; worker expanded {(kind >> 8) & 0xFFF}/256 planes, decoders waited {kind >> 20} x 1 ms'
+    return text
+
+
 def line(entry):
     n, size, mode, total, load, pre, kernel, post = entry
     strength, shift, slot, peer = mode & 0xFF, (mode >> 8) & 0xFF, (mode >> 16) & 0xFF, mode >> 24
@@ -174,6 +196,7 @@ def main():
         print('Last photo: the hook itself ran on core 1 (same core as the worker)')
     if count > len(entries):
         print(f'({count} photos so far; the last {len(entries)} shown)')
+    print(load_line(dev, offset))
     shots = timeline(dev, offset)
     print()
     print('Encode timeline (last 4 shots, oldest first):' if shots else 'No encode timeline yet')
