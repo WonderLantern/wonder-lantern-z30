@@ -179,6 +179,19 @@ def diag_lines(dev, offset):
                f'PMCR {pmcr:#010x}')
     if ms:
         out.append(f'  last main pass: {cyc * div} cycles in {ms} ms on the caller = {cyc * div / ms / 1000:.0f} MHz')
+        ev = [w(pipe.A_EV_MAIN + 4 * k) for k in range(4)]
+        if ev[0]:
+            names = {0x08: 'instructions', 0x03: 'L1D refills', 0x05: 'L1D TLB refills', 0x16: 'L2D accesses',
+                     0x17: 'L2D refills', 0x13: 'data accesses', 0x09: 'exceptions'}
+            out.append('  caller PMU over it: ' + ', '.join((f'{names.get(e, hex(e))} {v / 1e3:.1f} k' if e == 0x09 else f'{names.get(e, hex(e))} {v / 1e6:.2f} M')
+                                                           for e, v in zip(pipe.PMU_EVENTS, ev))
+                       + f'; {cyc * div / ev[0]:.2f} cycles an instruction, '
+                       + f'{cyc * div / max(ev[1], 1):.0f} cycles per L1D refill')
+        wv = [w(pipe.A_WMAIN + 4 * k) for k in range(5)]
+        if wv[1]:
+            out.append(f'  worker PMU over its strips: {wv[0] / 1e6:.2f} M cycles, '
+                       + ', '.join((f'{names.get(e, hex(e))} {v / 1e3:.1f} k' if e == 0x09 else f'{names.get(e, hex(e))} {v / 1e6:.2f} M') for e, v in zip(pipe.PMU_EVENTS, wv[1:]))
+                       + f'; {wv[0] / wv[1]:.2f} cycles an instruction')
     out.append('  stages: ' + ', '.join(f'{w(pipe.A_STAGES + 8 * k):#x}({w(pipe.A_STAGES + 8 * k + 4):#x})'
                                         for k in range(pipe.MAX_STAGES)))
     job = (base + par.PAR_OFFSET + 63) & ~63

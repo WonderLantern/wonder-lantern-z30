@@ -106,6 +106,7 @@ J_READFN, J_TIMEFN, J_KEEPFN = 48, 52, 56   # the core's plut_ld_read / plut_ld_
 J_BYTES = 60
 DLT8_CODE_BYTES = 1536   # plut_d8_fn + plut_dlt8_plane, assembled outside the core (_dlt8_asm)
 DLT8_WAIT_LIMIT = 2000
+DLT8_WORKER_MIN_LEFT = 4   # the worker expands after its last read only while this many batches are unclaimed
 DLT8_READER_WAIT = 50   # ms the caller leaves the reading to a worker that has not claimed it yet   # a decoder gives up after this many 1 ms sleeps without a plane to take
 # Table sizes tried in turn: the full 64 MiB table, then with the low 1 or 2 bits of Cb and Cr
 # dropped (16 MiB, 4 MiB). RAW+JPEG and other memory-hungry modes can leave no 64 MiB block in
@@ -1597,7 +1598,7 @@ def _dlt8_asm():
         # plut_d8_fn(r0 = job, r1, r2 = chunk, r3 = who): par_for's fn for a DLT8 load. One call
         # claims the reading (J_STARTED, LDREX/STREX) and reads every batch, publishing J_READ after
         # each; every call then claims batches that are in and expands their planes in order.
-        # The worker (who 1) reads, then stops (it expands only while someone else reads): card I/O (FILESRV / CARDPS, priority 28) preempts it on its core
+        # The worker (who 1) reads, then helps with all but the last few batches: card I/O (FILESRV / CARDPS, priority 28) preempts it on its core
         # anyway, and while it waits in a read that core's other work runs, so the caller expands
         # undisturbed and keeps the dialog up. The caller reads at once when it runs alone (one
         # call over [0, 2)), else only once DLT8_READER_WAIT ms pass with nobody reading.
@@ -1629,10 +1630,11 @@ def _dlt8_asm():
         'movs r0,#1;mcr p15,#0,r0,c9,c12,#5;movs r0,#0x17;mcr p15,#0,r0,c9,c13,#1;'
         f'{c("r0", 0x80000003)}mcr p15,#0,r0,c9,c12,#1;isb sy;movs r10,#0;'
         f'd8d_lp:dmb sy;ldr r0,[r11,#{J_ERR}];cmp r0,#0;bne d8f_out;'
-        # The worker expands only while the card is still being read: after the last read its core
-        # is busy with other work (a batch there took 12 ms against the caller's 4-6), so the caller
-        # finishes what is left (with par_for's last call on the caller if it ran none itself).
-        f'cbz r5,d8d_go;ldr r0,[r11,#{J_TEND}];cmp r0,#0;bne d8f_out;d8d_go:add r2,r11,#{J_NEXT};'
+        # After the last read the worker's core is still busy with other work (a batch there took
+        # 8-12 ms against the caller's 5), so the worker takes a batch then only while at least
+        # DLT8_WORKER_MIN_LEFT are unclaimed: never the last few, which the caller ends sooner.
+        f'cbz r5,d8d_go;ldr r0,[r11,#{J_TEND}];cbz r0,d8d_go;ldr r0,[r11,#{J_NEXT}];rsb r0,r0,#{DLT8_BATCHES};'
+        f'cmp r0,#{DLT8_WORKER_MIN_LEFT};blo d8f_out;d8d_go:add r2,r11,#{J_NEXT};'
         f'd8d_claim:ldrex r7,[r2];cmp r7,#{DLT8_BATCHES};bhs d8d_none;'
         f'ldr r1,[r11,#{J_READ}];cmp r7,r1;bhs d8d_wait;'
         f'adds r3,r7,#1;strex r12,r3,[r2];cmp r12,#0;bne d8d_claim;dmb sy;lsls r7,r7,#{DLT8_BATCH.bit_length() - 1};'

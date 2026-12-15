@@ -36,7 +36,7 @@ from ...assembly import assemble, constant as c, invoke as n
 from . import encode_timing, parallel
 
 PIPE_OFFSET = parallel.PAR_OFFSET + parallel.PAR_BYTES
-PIPE_BYTES = 304
+PIPE_BYTES = 400
 (A_ACTIVE, A_NEXT, A_NST, A_RAN, A_ARGS, A_CTX, A_SITE, A_DESC, A_FLAGS, A_BUF0, A_BUF1, A_WRAP, A_IDX,
  A_BUFFERED, A_RESULT, A_YLEN, A_CLEN, A_COFF) = range(0, 72, 4)
 A_STAGES = 72
@@ -53,6 +53,13 @@ MAIN_ROWS = 2048
 # Diagnostics of the calling core: SCTLR, ACTLR, PMCR (as found), PMCCNTR and ms clock at the start of
 # the last pass, then the cycles and ms of the last main pass (PMCCNTR switched on here).
 A_SCTLR, A_ACTLR, A_PMCR, A_CYC0, A_MS0, A_CYC_MAIN, A_MS_MAIN = range(272, 300, 4)
+# The caller's PMU event counters 0..3 over the pass (PMU_EVENTS): readings at the start, then the
+# counts of the last main pass.
+PMU_EVENTS = (0x08, 0x03, 0x05, 0x09)   # instructions, L1D refills, L1D TLB refills, exceptions taken
+A_EV0, A_EV_MAIN = 300, 316
+# The worker core's PMU over its own strips (stages only): cycles, then PMU_EVENTS; readings at
+# the strip's start, the sums of this pass, the sums of the last main pass.
+A_W0, A_WSUM, A_WMAIN = 332, 352, 372
 MS_CLOCK = 0xC18EB098
 CHAIN_STACK = 32768               # the chain runs on this much image-pool memory, not the capture task's stack
 MAX_STAGES = 4
@@ -67,7 +74,7 @@ CACHE_CLEAN = 0x10204B0C
 POOL_INACTIVE, POOL_ALLOC, POOL_FREE, POOL_AVAIL = 0x100CC4F2, 0x100CC512, 0x100CC588, 0x100CC63C
 POOL_CANDIDATES = (0x10, 0x00, 0x11, 0x2C)
 POOL_DRAM_LO, POOL_DRAM_HI = 0x8A600000, 0xBF300000
-CODE_BYTES = 3328
+CODE_BYTES = 3840
 TABLE_BYTES = 4 * (2 + MAX_HOOKS)
 # Strip fields
 S_Y, S_C, S_YS, S_CS, S_Y0, S_ROWS, S_W, S_FMT = range(0, 32, 4)
@@ -155,11 +162,11 @@ def _strip_asm():
         + _xfer(cpl, cs, cpl, cs, w, '[sp,#72]', '[sp,#76]', '#0') +
         # Every queued stage, in queue order.
         f'st_run:ldr r0,[r7,#{A_BUFFERED}];ldr r1,[r7,#{A_FLAGS}];and r1,r1,#2;orrs r0,r0,r1;str r0,[sp,#{S_CACHED}];'
-        'movs r0,#0;bl pipe_tick;movs r6,#0;'
+        'movs r0,#0;bl pipe_tick;cmp r10,#1;bne st_np0;bl pipe_wpmu0;st_np0:movs r6,#0;'
         f'st_lp:ldr r0,[r7,#{A_NST}];cmp r6,r0;bhs st_back;add r1,r7,#{A_STAGES};add r1,r1,r6,lsl #3;'
         'ldr r3,[r1];ldr r0,[r1,#4];mov r1,sp;mov r2,r10;blx r3;lsls r0,r6,#2;adds r0,#4;bl pipe_tick;adds r6,#1;b st_lp;'
         # Write back (buffered), skip per-strip flush for alias (flushed once after par_for), or clean direct.
-        f'st_back:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#2;beq st_out;cmp r0,#0;beq st_dback;'
+        f'st_back:cmp r10,#1;bne st_np1;bl pipe_wpmu1;st_np1:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#2;beq st_out;cmp r0,#0;beq st_dback;'
         + _xfer('[sp,#64]', 'h[2]', y, ys, w, 'r9', '#0', '[sp,#80]') +
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_out;'
         + _xfer('[sp,#68]', 'h[4]', cpl, cs, w, '[sp,#72]', '#0', '[sp,#80]') +
@@ -275,13 +282,23 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
             if buffered else '') +
         f'pr_go:mrc p15,#0,r0,c1,c0,#0;str r0,[r7,#{A_SCTLR}];mrc p15,#0,r0,c1,c0,#1;str r0,[r7,#{A_ACTLR}];'
         f'mrc p15,#0,r0,c9,c12,#0;str r0,[r7,#{A_PMCR}];orr r0,r0,#1;mcr p15,#0,r0,c9,c12,#0;'
-        f'mov r0,#0x80000000;mcr p15,#0,r0,c9,c12,#1;isb sy;mrc p15,#0,r0,c9,c13,#0;str r0,[r7,#{A_CYC0}];'
+        + ''.join(f'movs r0,#{k};mcr p15,#0,r0,c9,c12,#5;movs r0,#{e};mcr p15,#0,r0,c9,c13,#1;'
+          for k, e in enumerate(PMU_EVENTS)) +
+        f'{c("r0", 0x8000000F)}mcr p15,#0,r0,c9,c12,#1;isb sy;'
+        + ''.join(f'movs r0,#{k};mcr p15,#0,r0,c9,c12,#5;isb sy;mrc p15,#0,r0,c9,c13,#2;str r0,[r7,#{A_EV0 + 4 * k}];'
+                  for k in range(4)) +
+        f'movs r0,#0;' + ''.join(f'str r0,[r7,#{A_WSUM + 4 * k}];' for k in range(5)) +
+        f'mrc p15,#0,r0,c9,c13,#0;str r0,[r7,#{A_CYC0}];'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r7,#{A_MS0}];'
-        f'ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};{n(par_for)}'
+        f'ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};'
+        f'{n(par_for)}'
         f'str r0,[r7,#{A_RESULT}];'
         f'ldrh r0,[r8,#12];cmp r0,#{MAIN_ROWS};blo pr_keep;'
         f'mrc p15,#0,r0,c9,c13,#0;ldr r1,[r7,#{A_CYC0}];subs r0,r0,r1;str r0,[r7,#{A_CYC_MAIN}];'
+        + ''.join(f'movs r0,#{k};mcr p15,#0,r0,c9,c12,#5;isb sy;mrc p15,#0,r0,c9,c13,#2;ldr r1,[r7,#{A_EV0 + 4 * k}];'
+                  f'subs r0,r0,r1;str r0,[r7,#{A_EV_MAIN + 4 * k}];' for k in range(4)) +
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r7,#{A_MS0}];subs r0,r0,r1;str r0,[r7,#{A_MS_MAIN}];'
+        + ''.join(f'ldr r0,[r7,#{A_WSUM + 4 * k}];str r0,[r7,#{A_WMAIN + 4 * k}];' for k in range(5)) +
         f'add r1,r7,#{A_TIMES};add r2,r7,#{A_TIMES_MAIN};movs r3,#16;'
         'pr_cp:ldr r0,[r1],#4;str r0,[r2],#4;subs r3,#1;bne pr_cp;'
         f'pr_keep:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#2;bne pr_free_chk;'
@@ -346,6 +363,17 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         'ldr r0,[sp,#8];ldr r1,[sp,#12];add r0,r0,r1;str r0,[sp,#8];'
         'ldr r0,[sp,#16];subs r0,#1;str r0,[sp,#16];b prw_lp;'
         'prw_out:add sp,#28;pop {r4-r11,pc};'
+        # pipe_wpmu0 / pipe_wpmu1 (r7 state, on the worker): its PMU before / after a strip's stages.
+        'pipe_wpmu0:mrc p15,#0,r0,c9,c12,#0;orr r0,r0,#1;mcr p15,#0,r0,c9,c12,#0;'
+        + ''.join(f'movs r0,#{k};mcr p15,#0,r0,c9,c12,#5;movs r0,#{e};mcr p15,#0,r0,c9,c13,#1;'
+                  for k, e in enumerate(PMU_EVENTS)) +
+        f'{c("r0", 0x8000000F)}mcr p15,#0,r0,c9,c12,#1;isb sy;mrc p15,#0,r0,c9,c13,#0;str r0,[r7,#{A_W0}];'
+        + ''.join(f'movs r0,#{k};mcr p15,#0,r0,c9,c12,#5;isb sy;mrc p15,#0,r0,c9,c13,#2;str r0,[r7,#{A_W0 + 4 + 4 * k}];'
+                  for k in range(4)) + 'bx lr;'
+        f'pipe_wpmu1:mrc p15,#0,r0,c9,c13,#0;ldr r1,[r7,#{A_W0}];subs r0,r0,r1;ldr r1,[r7,#{A_WSUM}];add r0,r0,r1;str r0,[r7,#{A_WSUM}];'
+        + ''.join(f'movs r0,#{k};mcr p15,#0,r0,c9,c12,#5;isb sy;mrc p15,#0,r0,c9,c13,#2;ldr r1,[r7,#{A_W0 + 4 + 4 * k}];'
+                  f'subs r0,r0,r1;ldr r1,[r7,#{A_WSUM + 4 + 4 * k}];add r0,r0,r1;str r0,[r7,#{A_WSUM + 4 + 4 * k}];'
+                  for k in range(4)) + 'bx lr;'
         # pipe_mark / pipe_tick(r0=slot offset): strip timing of this core (r7 state, r10 who).
         f'pipe_mark:add r1,r7,#{A_TIMES};add r1,r1,r10,lsl #5;{c("r2", MS_CLOCK)}ldr r2,[r2];str r2,[r1,#28];'
         'ldr r2,[r1,#24];adds r2,#1;str r2,[r1,#24];bx lr;'
