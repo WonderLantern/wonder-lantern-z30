@@ -92,7 +92,7 @@ DLT8_BATCHES = 256 // DLT8_BATCH
 J_POOL, J_DICT, J_FD, J_STATE, J_READ, J_NEXT, J_ERR, J_WPLANES, J_WAITS, J_STARTED, J_T0, J_TEND = range(0, 48, 4)
 J_READFN, J_TIMEFN, J_KEEPFN = 48, 52, 56   # the core's plut_ld_read / plut_ld_time / plut_ld_keep (Thumb)
 J_BYTES = 60
-DLT8_CODE_BYTES = 640    # plut_d8_fn + plut_dlt8_plane, assembled outside the core (_dlt8_asm)
+DLT8_CODE_BYTES = 768    # plut_d8_fn + plut_dlt8_plane, assembled outside the core (_dlt8_asm)
 DLT8_WAIT_LIMIT = 2000   # a decoder gives up after this many 1 ms sleeps without a plane to take
 # Table sizes tried in turn: the full 64 MiB table, then with the low 1 or 2 bits of Cb and Cr
 # dropped (16 MiB, 4 MiB). RAW+JPEG and other memory-hungry modes can leave no 64 MiB block in
@@ -1606,12 +1606,16 @@ def _dlt8_asm():
 
         # plut_dlt8_plane(r0 = compressed plane, r1 = output plane, r2 = dictionary) -> r0 = sum
         # of the plane's compressed words. 256 rows: a base word, then 64 words of 4 indices,
-        # each output word = previous + dict[index] (the base stands before word 0).
-        'plut_dlt8_plane:push {r4-r11,lr};movs r9,#0;mov lr,#256;'
-        'd8_row:ldr r3,[r0],#4;add r9,r9,r3;movs r10,#64;'
-        'd8_grp:ldr r11,[r0],#4;uxtb r4,r11;ubfx r5,r11,#8,#8;add r9,r9,r11;ldr r4,[r2,r4,lsl #2];'
-        'ubfx r6,r11,#16,#8;ldr r5,[r2,r5,lsl #2];lsrs r7,r11,#24;ldr r6,[r2,r6,lsl #2];add r4,r4,r3;'
-        'ldr r7,[r2,r7,lsl #2];add r5,r5,r4;add r6,r6,r5;add r7,r7,r6;stmia r1!,{r4-r7};mov r3,r7;'
+        # each output word = previous + dict[index] (the base stands before word 0). r7 holds
+        # the previous word throughout; r11 the next compressed word, loaded one group ahead
+        # (the last group of a row so fetches the next row's base; the last of the plane reads
+        # one word past it, unused). Groups are unrolled 4x.
+        'plut_dlt8_plane:push {r4-r11,lr};movs r9,#0;mov lr,#256;ldr r11,[r0],#4;'
+        'd8_row:mov r7,r11;add r9,r9,r11;ldr r11,[r0],#4;movs r10,#16;'
+        'd8_grp:' + ('uxtb r4,r11;ubfx r5,r11,#8,#8;ubfx r6,r11,#16,#8;lsr r12,r11,#24;'
+                     'ldr r4,[r2,r4,lsl #2];add r9,r9,r11;ldr r5,[r2,r5,lsl #2];ldr r11,[r0],#4;'
+                     'ldr r6,[r2,r6,lsl #2];add r4,r4,r7;ldr r12,[r2,r12,lsl #2];add r5,r5,r4;'
+                     'add r6,r6,r5;add r7,r12,r6;stmia r1!,{r4-r7};') * 4 +
         'subs r10,#1;bne d8_grp;'
         'subs lr,#1;bne d8_row;'
         'mov r0,r9;pop {r4-r11,pc};'
