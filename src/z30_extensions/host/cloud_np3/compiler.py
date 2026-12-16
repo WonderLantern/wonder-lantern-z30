@@ -62,6 +62,8 @@ HSL_HUE_TO_HW = (
     15, 14, 13, 12, 11, 10,  9,  8,   # Q3: 270..360 deg (Cb >= 0, Cr <  0)
 )
 HSL_EF_GAIN = 1.18
+HSL_PHASE_OFFSET = -0.75
+HSL_MAX_NORM = 1.50
 
 
 def parse_cube_text(text: str):
@@ -299,11 +301,15 @@ def b16_stage12_ycc(rgb_pre_lin, curve65, cmat_6, y_scale=Z30_STD_Y_SCALE, retur
 def b16_forward_rgb65_hsl(rgb_pre_lin, curve65, cmat_6, y2c_5, sectors_q8=None, y_scale=Z30_STD_Y_SCALE):
     """Forward simulation of EXPEED 6 RGB65 Direct-ISP: CMAT -> RGB65 -> B16/A6 -> HS01 -> Y2C(Y_raw)."""
     y, cb, cr, y_raw = b16_stage12_ycc(rgb_pre_lin, curve65, cmat_6, y_scale=y_scale, return_y_raw=True)
+    b16_x = np.linspace(0.0, 1.0, len(Z30_STD_B16_33))
+    b16_y = np.asarray(Z30_STD_B16_33, dtype=np.float64)
+    a6_g = np.asarray(Z30_STD_A6_33, dtype=np.float64)
+    g0 = np.interp(np.clip(y_raw, 0.0, 1.0), b16_x, a6_g)
     if sectors_q8 is not None:
         sec = np.asarray(sectors_q8, dtype=np.float64) / 256.0
         hw_map = np.asarray(HSL_HUE_TO_HW, dtype=np.int32)
         ang = np.arctan2(cr, cb) % (2.0 * np.pi)
-        hf = ang * (HSL_SECTORS / (2.0 * np.pi))
+        hf = (ang * (HSL_SECTORS / (2.0 * np.pi)) + HSL_PHASE_OFFSET) % HSL_SECTORS
         h0 = np.floor(hf).astype(np.int32) % HSL_SECTORS
         h1 = (h0 + 1) % HSL_SECTORS
         fr = hf - np.floor(hf)
@@ -313,7 +319,10 @@ def b16_forward_rgb65_hsl(rgb_pre_lin, curve65, cmat_6, y2c_5, sectors_q8=None, 
         e = sec[k0, 2] * (1.0 - fr) + sec[k1, 2] * fr
         f = sec[k0, 3] * (1.0 - fr) + sec[k1, 3] * fr
         y = y + HSL_EF_GAIN * (e * cb + f * cr)
-        cb, cr = a * cb + b * cr, -b * cb + a * cr
+        g_eff = np.interp(np.clip(y, 0.0, 1.0), b16_y, a6_g)
+        ratio = np.where(g0 > 1e-4, g_eff / g0, 1.0)
+        cb, cr = (a * cb + b * cr) * ratio, (-b * cb + a * cr) * ratio
+        y = np.clip(y, 0.0, 1.0)
     ax = np.array([0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0])
     ay = np.array([y2c_5[0], y2c_5[0], y2c_5[1], y2c_5[2], y2c_5[3], y2c_5[4], y2c_5[4]])
     scale = np.interp(np.clip(y_raw, 0.0, 1.0), ax, ay)
@@ -437,7 +446,7 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
         cbt = -0.168736 * tgt[:, 0] - 0.331264 * tgt[:, 1] + 0.5 * tgt[:, 2]
         crt = 0.5 * tgt[:, 0] - 0.418688 * tgt[:, 1] - 0.081312 * tgt[:, 2]
         ang = np.arctan2(cr, cb) % (2.0 * np.pi)
-        hf = ang * (HSL_SECTORS / (2.0 * np.pi))
+        hf = (ang * (HSL_SECTORS / (2.0 * np.pi)) + HSL_PHASE_OFFSET) % HSL_SECTORS
         h0 = np.floor(hf).astype(np.int32) % HSL_SECTORS
         h1 = (h0 + 1) % HSL_SECTORS
         fr = hf - np.floor(hf)
@@ -460,8 +469,14 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
         H_ab = A_ab.T @ A_ab + np.block([[0.20 * S + 0.02 * I32, Z32], [Z32, 0.20 * S + 0.02 * I32]])
         rhs_ab = A_ab.T @ b_ab + np.concatenate([np.full(HSL_SECTORS, 0.02), np.zeros(HSL_SECTORS)])
         sol_ab = np.linalg.solve(H_ab, rhs_ab)
-        a32 = np.clip(sol_ab[:HSL_SECTORS], 0.25, 2.0)
+        a32 = np.clip(sol_ab[:HSL_SECTORS], 0.25, HSL_MAX_NORM)
         b32 = np.clip(sol_ab[HSL_SECTORS:], -1.0, 1.0)
+        ab_norm = np.hypot(a32, b32)
+        over = ab_norm > HSL_MAX_NORM
+        if np.any(over):
+            ab_scale = HSL_MAX_NORM / ab_norm[over]
+            a32[over] *= ab_scale
+            b32[over] *= ab_scale
 
         # Solve (E, F) via 3-step Gauss-Newton directly minimizing weighted post-HS01/Y2C CIE L* error.
         cb_rot = (Phi @ a32 * cb + Phi @ b32 * cr) * y2c_s
@@ -491,11 +506,21 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
             e32 = np.clip(e32 + delta[:HSL_SECTORS], -1.85, 1.85)
             f32 = np.clip(f32 + delta[HSL_SECTORS:], -1.85, 1.85)
 
+        max_q8 = int(round(HSL_MAX_NORM * 256.0))
         hw_s = [(256, 0, 0, 0)] * HSL_SECTORS
         for h in range(HSL_SECTORS):
+            aq = max(64, min(max_q8, int(round(float(a32[h]) * 256.0))))
+            bq = max(-256, min(256, int(round(float(b32[h]) * 256.0))))
+            mag_q = float(np.hypot(aq, bq))
+            if mag_q > max_q8:
+                s_q = max_q8 / mag_q
+                aq = max(64, min(max_q8, int(np.floor(aq * s_q))))
+                bq = max(-256, min(256, int(round(bq * s_q))))
+                while aq * aq + bq * bq > max_q8 * max_q8 and aq > 64:
+                    aq -= 1
             hw_s[HSL_HUE_TO_HW[h]] = (
-                max(64, min(512, int(round(float(a32[h]) * 256.0)))),
-                max(-256, min(256, int(round(float(b32[h]) * 256.0)))),
+                aq,
+                bq,
                 max(-475, min(475, int(round(float(e32[h]) * 256.0)))),
                 max(-475, min(475, int(round(float(f32[h]) * 256.0)))),
             )
@@ -675,8 +700,8 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
         q65_all.append(row)
     rg_out = dict(flags=RGB65_FLAG_VALID, rgb_r=q65_all[0], rgb_g=q65_all[1], rgb_b=q65_all[2])
 
-    # v6: Post-quantization joint 32-sector HS01 refinement with sparse 2-sector normal equations
-    # and strict independent Q8 holdout + gray-axis acceptance gate.
+    # v7-rc1: Post-quantization joint 32-sector HS01 refinement with sparse 2-sector normal
+    # equations, post-E/F A6 chroma coupling, radial Q8 norm cap, and holdout gate.
     def _refine_hs01_joint_q8(init_hw_sectors):
         cm_q = mp_out['cmat']
         cmat_q6 = [cm_q[1] / 1024.0, cm_q[2] / 1024.0, cm_q[3] / 1024.0,
@@ -685,6 +710,10 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
         c65_q = np.array([rg_out['rgb_r'], rg_out['rgb_g'], rg_out['rgb_b']], dtype=np.float64) / 4095.0
         ax = np.array([0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0])
         ay = np.array([y2c_q5[0], y2c_q5[0], y2c_q5[1], y2c_q5[2], y2c_q5[3], y2c_q5[4], y2c_q5[4]])
+        b16_x = np.linspace(0.0, 1.0, len(Z30_STD_B16_33))
+        b16_y = np.asarray(Z30_STD_B16_33, dtype=np.float64)
+        a6_g = np.asarray(Z30_STD_A6_33, dtype=np.float64)
+        max_q8 = int(round(HSL_MAX_NORM * 256.0))
 
         def _prep_set(seed, n_rand, n_gray):
             rng = np.random.default_rng(seed)
@@ -694,9 +723,10 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
             st = np.vstack((st_rand, st_gray))
             pre = invert_stock_to_pre_lin(st, y_scale=y_scale_in)
             y0, cb0, cr0, y_raw0 = b16_stage12_ycc(pre, c65_q, cmat_q6, y_scale=y_scale, return_y_raw=True)
+            g0 = np.interp(np.clip(y_raw0, 0.0, 1.0), b16_x, a6_g)
             y2c_s = np.interp(np.clip(y_raw0, 0.0, 1.0), ax, ay)
             ang = np.arctan2(cr0, cb0) % (2.0 * np.pi)
-            hf = ang * (HSL_SECTORS / (2.0 * np.pi))
+            hf = (ang * (HSL_SECTORS / (2.0 * np.pi)) + HSL_PHASE_OFFSET) % HSL_SECTORS
             h0 = np.floor(hf).astype(np.int32) % HSL_SECTORS
             h1 = (h0 + 1) % HSL_SECTORS
             fr = hf - np.floor(hf)
@@ -706,7 +736,7 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
             sw_s = np.sqrt(wt / np.mean(wt))
             sw_s[n_rand:] *= 1.5
             wL_s, wC_s, wH_s, ch_s, sh_s = _de2000_weights(tlab)
-            return dict(y0=y0, cb0=cb0, cr0=cr0, y2c_s=y2c_s, h0=h0, h1=h1, fr=fr,
+            return dict(y0=y0, cb0=cb0, cr0=cr0, g0=g0, y2c_s=y2c_s, h0=h0, h1=h1, fr=fr,
                         tlab=tlab, wt=wt, sw=sw_s, wL=wL_s, wC=wC_s, wH=wH_s, ch=ch_s, sh=sh_s, n_rand=n_rand)
 
         fit_d = _prep_set(20260601, 5888, 256)
@@ -714,8 +744,11 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
 
         def _eval_rgb_from_abef(d, a, b, e, f):
             y = d['y0'] + HSL_EF_GAIN * (e * d['cb0'] + f * d['cr0'])
-            cb = (a * d['cb0'] + b * d['cr0']) * d['y2c_s']
-            cr = (-b * d['cb0'] + a * d['cr0']) * d['y2c_s']
+            g_eff = np.interp(np.clip(y, 0.0, 1.0), b16_y, a6_g)
+            ratio = np.where(d['g0'] > 1e-4, g_eff / d['g0'], 1.0)
+            cb = (a * d['cb0'] + b * d['cr0']) * ratio * d['y2c_s']
+            cr = (-b * d['cb0'] + a * d['cr0']) * ratio * d['y2c_s']
+            y = np.clip(y, 0.0, 1.0)
             return np.clip(np.stack((
                 y + 1.402 * cr,
                 y - 0.344136 * cb - 0.714136 * cr,
@@ -725,9 +758,18 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
         def _theta_to_hw_q8(theta):
             hw = [(256, 0, 0, 0)] * HSL_SECTORS
             for h in range(HSL_SECTORS):
+                aq = max(64, min(max_q8, int(round(float(theta[h, 0]) * 256.0))))
+                bq = max(-256, min(256, int(round(float(theta[h, 1]) * 256.0))))
+                mag_q = float(np.hypot(aq, bq))
+                if mag_q > max_q8:
+                    s_q = max_q8 / mag_q
+                    aq = max(64, min(max_q8, int(np.floor(aq * s_q))))
+                    bq = max(-256, min(256, int(round(bq * s_q))))
+                    while aq * aq + bq * bq > max_q8 * max_q8 and aq > 64:
+                        aq -= 1
                 hw[HSL_HUE_TO_HW[h]] = (
-                    max(64, min(512, int(round(float(theta[h, 0]) * 256.0)))),
-                    max(-256, min(256, int(round(float(theta[h, 1]) * 256.0)))),
+                    aq,
+                    bq,
                     max(-475, min(475, int(round(float(theta[h, 2]) * 256.0)))),
                     max(-475, min(475, int(round(float(theta[h, 3]) * 256.0)))),
                 )
@@ -820,8 +862,14 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
             g_vec = g_blk.reshape(128) + (R_reg @ theta.ravel() - pr_diag * theta0.ravel())
             step = np.linalg.solve(H_mat + lam_h * np.eye(128), -g_vec).reshape(HSL_SECTORS, 4)
             cand_th = theta + step
-            cand_th[:, 0] = np.clip(cand_th[:, 0], 64.0 / 256.0, 512.0 / 256.0)
+            cand_th[:, 0] = np.clip(cand_th[:, 0], 64.0 / 256.0, HSL_MAX_NORM)
             cand_th[:, 1] = np.clip(cand_th[:, 1], -1.0, 1.0)
+            cand_norm = np.hypot(cand_th[:, 0], cand_th[:, 1])
+            over = cand_norm > HSL_MAX_NORM
+            if np.any(over):
+                cand_scale = HSL_MAX_NORM / cand_norm[over]
+                cand_th[over, 0] *= cand_scale
+                cand_th[over, 1] *= cand_scale
             cand_th[:, 2] = np.clip(cand_th[:, 2], -475.0 / 256.0, 475.0 / 256.0)
             cand_th[:, 3] = np.clip(cand_th[:, 3], -475.0 / 256.0, 475.0 / 256.0)
 

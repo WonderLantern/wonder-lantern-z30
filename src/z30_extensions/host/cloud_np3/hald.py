@@ -235,8 +235,12 @@ def load_or_build_base(base_npz: Path, base_tif: Path | None):
     return d['X'], d['sp_std']
 
 
-def tiff_to_cube_text(src_tif: Path, title: str, base_cache, apply_cam2nx: bool = True):
-    """Extract Hald patches from an NX Studio TIFF and fit a 33^3 .cube string."""
+def tiff_to_cube_text(src_tif: Path, title: str, base_cache, apply_cam2nx: bool = False):
+    """Extract Hald patches from an NX Studio TIFF and fit a 33^3 .cube string.
+
+    The bundled z30_std_v2_base.npz stores the Z30 in-camera Standard baseline, so
+    apply_cam2nx defaults to False (set True only when passing an NX Studio Standard cache).
+    """
     X_base, std_base = base_cache
     tgt_img = read_tiff_rgb(src_tif)
     Y_tgt, std_tgt = extract_hald_patches(tgt_img)

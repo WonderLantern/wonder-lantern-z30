@@ -240,7 +240,7 @@ def _render_grid65_via_nx(np3_path: Path, hald_nef: Path, title: str, custom_nx_
         tif_path = Path(tmp) / 'hald.TIF'
         nx_sidecar.render_np3_hald_headless(np3_path, tif_path, hald_nef, nksc_tpl, saveprocess)
         base_cache = hald.load_or_build_base(base_npz, None)
-        cube_text, _cube33, _holdout = hald.tiff_to_cube_text(tif_path, title, base_cache)
+        cube_text, _cube33, _holdout = hald.tiff_to_cube_text(tif_path, title, base_cache, apply_cam2nx=False)
     size, rows = compiler.parse_cube_text(cube_text)
     return compiler.resample_to_65_u16(size, rows)
 

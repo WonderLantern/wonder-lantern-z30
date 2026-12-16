@@ -1,4 +1,6 @@
 """Tests for the standalone Cloud Color (.NP3 -> 1 KiB Direct-ISP .YF4) builder module."""
+import inspect
+import math
 import re
 import shutil
 import struct
@@ -8,9 +10,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
+
 from z30_extensions import card, gui
 from z30_extensions.host import np3
-from z30_extensions.host.cloud_np3 import compiler, service
+from z30_extensions.host.cloud_np3 import compiler, hald, service
 
 
 def _tlv(tag, payload):
@@ -173,6 +177,65 @@ class ServiceConvertTest(unittest.TestCase):
             env_exe = service.detect_environment(custom_nx_dir=str(sp))
             self.assertTrue(env_exe['nx_available'])
             self.assertEqual(Path(env_exe['nx_dir']), odd_dir)
+
+    def test_v7_compiler_constants_hs01_cap_and_phase(self):
+        self.assertAlmostEqual(compiler.HSL_PHASE_OFFSET, -0.75)
+        self.assertAlmostEqual(compiler.HSL_MAX_NORM, 1.50)
+        # Hyper-saturated synthetic 17^3 LUT normalized to 65^3 must keep |A,B| <= 384 Q8.
+        xs = np.linspace(0.0, 1.0, 17)
+        b, g, r = np.meshgrid(xs, xs, xs, indexing='ij')
+        rgb = np.stack((r, g, b), axis=-1).reshape(-1, 3)
+        y = 0.299 * rgb[:, 0] + 0.587 * rgb[:, 1] + 0.114 * rgb[:, 2]
+        sat = np.clip(y[:, None] + 2.2 * (rgb - y[:, None]), 0.0, 1.0)
+        g65 = compiler.resample_to_65_u16(17, [tuple(p) for p in sat])
+        _, hs01, _ = compiler.compile_grid65_to_rgb65_isp(g65)
+        max_ab = max(math.hypot(a, b_) for a, b_, _, _ in hs01['sectors'])
+        self.assertLessEqual(max_ab, 384.0)
+
+    def test_v7_camera_standard_baseline_disables_cam2nx_by_default(self):
+        self.assertFalse(inspect.signature(hald.tiff_to_cube_text).parameters['apply_cam2nx'].default)
+        x_base, sp_std = hald.load_or_build_base(service.bundled_assets_dir() / 'z30_std_v2_base.npz', None)
+        self.assertEqual(x_base.shape, (4930, 3))
+        self.assertEqual(sp_std.shape, (4930,))
+        mid_gray_idx = 8 * 289 + 8 * 17 + 8
+        self.assertGreater(float(x_base[mid_gray_idx].mean()), 0.476)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            hald_nef = root / 'Hald.NEF'
+            hald_nef.write_bytes(b'NEF')
+            np3_path = root / 'Test.NP3'
+            np3_path.write_bytes(make_np3('Test'))
+            seen = {}
+
+            def fake_tiff(src_tif, title, base_cache, apply_cam2nx=False):
+                seen['apply_cam2nx'] = apply_cam2nx
+                cube = 'LUT_3D_SIZE 2\n' + '\n'.join(f'{r} {g} {b}' for b in (0, 1) for g in (0, 1) for r in (0, 1)) + '\n'
+                return cube, None, ''
+
+            with mock.patch.object(service, 'find_nx_studio', return_value='NX'), \
+                 mock.patch.object(service, '_find_saveprocess', return_value=Path('SaveProcess.exe')), \
+                 mock.patch('z30_extensions.host.cloud_np3.nx_sidecar.render_np3_hald_headless'), \
+                 mock.patch('z30_extensions.host.cloud_np3.hald.tiff_to_cube_text', side_effect=fake_tiff):
+                service._render_grid65_via_nx(np3_path, hald_nef, 'Test')
+            self.assertIs(seen.get('apply_cam2nx'), False)
+
+    def test_np3_color_grading_balance_expands_highlights_when_positive(self):
+        rec_hi = np3.parse_np3_bytes(make_np3('BalPos'))
+        rec_hi['color_grading'] = {
+            'zones': [
+                {'hue': 0, 'chroma': 0, 'brightness': -40},
+                {'hue': 180, 'chroma': 0, 'brightness': 0},
+                {'hue': 0, 'chroma': 0, 'brightness': 40},
+            ],
+            'blending': 50,
+            'balance': 80,
+        }
+        rec_lo = dict(rec_hi, color_grading=dict(rec_hi['color_grading'], balance=-80))
+        mid = np.array([[0.45, 0.45, 0.45]], dtype=np.float64)
+        out_hi = np3.evaluate_np3_rgb(mid, rec_hi)[0]
+        out_lo = np3.evaluate_np3_rgb(mid, rec_lo)[0]
+        self.assertGreater(float(out_hi.mean()), float(out_lo.mean()))
 
 
 class GuiCloudNp3Test(unittest.TestCase):
