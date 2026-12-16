@@ -1,3 +1,16 @@
+<p align="center">
+  <img src="docs/assets/header.svg" alt="Wonder Lantern Z30" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange" alt="Latest release"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=flat-square&color=yellow" alt="Stars"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/platform-Nikon%20Z30%20C%201.20-black?style=flat-square" alt="Platform: Nikon Z30 C 1.20">
+  <img src="https://img.shields.io/badge/QQ%E7%BE%A4-1134317265-12b7f5?style=flat-square" alt="QQ群 1134317265">
+</p>
+
 # Wonder Lantern Z30
 
 [简体中文](README.md) · **English**
