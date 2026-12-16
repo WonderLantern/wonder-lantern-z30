@@ -109,13 +109,15 @@ def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
         # Copy 408 B MP01+HS01 block into cache+36..+443
         f'nsc_cp_mp:add r0,r8,#{MIPU_BLOCK_OFFSET};adds r1,r6,#36;movs r2,#{MIPU_TOTAL_BYTES // 4};'
         'nsc_mp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne nsc_mp;'
-        # Read optional 400 B RG01 block into cache+36+408
+        # Read optional 400 B RG01 block into cache+36+408.
+        # If MIPU_FLAG_RGB65 is advertised but the second sector is missing/truncated/corrupt,
+        # reject the slot (nsc_close_empty) rather than exposing a dangling RGB65 flag.
         f'ldr r0,[r8,#{MIPU_BLOCK_OFFSET + 4}];tst r0,#{MIPU_FLAG_RGB65};beq nsc_close_ok;'
         f'mov r0,r8;movw r1,#{RGB65_BLOCK_BYTES};{n(pl.CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#0];mov r0,r7;mov r1,r8;movw r2,#{RGB65_BLOCK_BYTES};mov r3,sp;{n(pl.FS_READ)}'
-        f'cmp r0,#0;bne nsc_close_ok;ldr r0,[sp,#0];cmp r0,#{RGB65_BLOCK_BYTES};bne nsc_close_ok;'
+        f'cmp r0,#0;bne nsc_close_empty;ldr r0,[sp,#0];cmp r0,#{RGB65_BLOCK_BYTES};bne nsc_close_empty;'
         f'mov r0,r8;movw r1,#{RGB65_BLOCK_BYTES};{n(pl.CACHE_CLEAN_INVALIDATE)}'
-        f'ldr r0,[r8,#0];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne nsc_close_ok;'
+        f'ldr r0,[r8,#0];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne nsc_close_empty;'
         f'mov r0,r8;add r1,r6,#{36 + MIPU_TOTAL_BYTES};movs r2,#{RGB65_BLOCK_BYTES // 4};'
         'nsc_rg:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne nsc_rg;'
         f'nsc_close_ok:mov r0,r7;{n(pl.FS_CLOSE)}'

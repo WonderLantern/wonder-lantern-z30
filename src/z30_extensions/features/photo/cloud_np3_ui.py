@@ -136,18 +136,19 @@ def prepare(plan, f, resources, allocation_size):
         f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;'
         f'{call("np3_get")}movs r6,r0;beq redraw;'
         f'mov r0,sp;{call("np3_list")}mov r7,r0;cmp r5,r7;bhs redraw;ldrb r1,[sp,r5];'
-        f'str r1,[r6];dmb ish;{call("np3_save")}cmp r0,#1;beq preview;'
-        f'mov r0,r4;{call("show_error")}b done;'
+        f'ldr r7,[r6];str r1,[r6];dmb ish;{call("np3_save")}cmp r0,#1;beq preview;'
+        f'str r7,[r6];dmb ish;mov r0,r4;{call("show_error")}b done;'
         f'preview:{ui_preview("back")}'
         f'back:mov r0,r4;{call("page_return")}b done;'
         f'redraw:mov r0,r4;{call("np3_rows")}'
         'done:movs r0,#0;add sp,#28;pop {r4-r7,pc};'
     )
     codes['np3_select'] = (
-        f'push {{r4-r6,lr}};mov r5,r0;movs r4,#0;cmp r5,#{len(SLOTS) - 1};bhi done;'
-        f'{call("np3_get")}cmp r0,#0;beq done;mov r6,r0;str r5,[r6];dmb ish;{call("np3_save")}'
-        f'{ui_preview("chosen")}'
-        'chosen:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
+        f'push {{r4-r7,lr}};mov r5,r0;movs r4,#0;cmp r5,#{len(SLOTS) - 1};bhi done;'
+        f'{call("np3_get")}cmp r0,#0;beq done;mov r6,r0;ldr r7,[r6];str r5,[r6];dmb ish;'
+        f'{call("np3_save")}cmp r0,#1;beq apply;str r7,[r6];dmb ish;b done;'
+        f'apply:{ui_preview("chosen")}'
+        'chosen:movs r4,#1;done:mov r0,r4;pop {r4-r7,pc};'
     )
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset + STATE_BYTES, codes=codes)
