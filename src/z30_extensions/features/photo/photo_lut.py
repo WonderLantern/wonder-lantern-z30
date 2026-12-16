@@ -743,8 +743,13 @@ def _apply_nv16_asm():
     4 pixels alternate (ga, gb) so a group's table loads issue before the other's arithmetic.
     r11 = Q16_K, lr = groups left, r8 = pool + Q16_BASE_OFFSET.
 
+    At 100 % with word-aligned planes and pitches (the camera's main image) rows take the fast
+    path instead (_nv16_fast_asm): 8 pixels a group from one LDRD of Y and one of UV, written
+    back with STRD, 8 groups a loop pass.
+
     Stack (56 B): [0]=ys, [4]=cs, [8]=tile width, [12]=rows left, [16]=y_row, [20]=uv_row,
-    [24]=total rows, [28]=strength, [32]=Y base, [36]=UV base, [40]=width, [44]=tile column
+    [24]=total rows, [28]=strength, [32]=Y base, [36]=UV base, [40]=width, [44]=tile column,
+    [48]=fast path (1), [52]=fast path passes left
     """
     pfx = 'nv16'
 
@@ -787,14 +792,18 @@ def _apply_nv16_asm():
         'ldr r1,[r0,#16];str r1,[sp,#0];'
         'ldr r1,[r0,#20];str r1,[sp,#4];'
         'ldr r1,[r0,#44];str r1,[sp,#28];'
+        # Fast path: 100 % and every row start word-aligned (LDRD / STRD need it).
+        f'movs r2,#0;cmp r1,#0;bne {pfx}_nf;ldr r1,[r0,#0];ldr r3,[r0,#4];orrs r1,r1,r3;'
+        'ldr r3,[r0,#16];orrs r1,r1,r3;ldr r3,[r0,#20];orrs r1,r1,r3;tst r1,#3;it eq;moveq r2,#1;'
+        f'{pfx}_nf:str r2,[sp,#48];'
         f'ldr r8,[r0,#24];{_q16_base("r8")}movs r1,#0;str r1,[sp,#44];'
         f'movw r11,#{Q16_K & 0xFFFF};movt r11,#{Q16_K >> 16};'
         f'ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_tile;'
         'movs r0,#0;bl plut_draw_popup;'
-        # 2D tiles: 132 columns while a strip is at most 16 rows, else 516.
+        # 2D tiles: 128 columns while a strip is at most 64 rows, else 516.
         f'{pfx}_tile:ldr r0,[sp,#44];ldr r1,[sp,#40];cmp r0,r1;bhs {pfx}_done;'
-        f'sub r1,r1,r0;ldr r2,[sp,#24];cmp r2,#16;bhi {pfx}_tw_big;'
-        f'cmp r1,#132;it hi;movhi r1,#132;b {pfx}_tw_ok;'
+        f'sub r1,r1,r0;ldr r2,[sp,#24];cmp r2,#64;bhi {pfx}_tw_big;'
+        f'cmp r1,#128;it hi;movhi r1,#128;b {pfx}_tw_ok;'
         f'{pfx}_tw_big:movw r3,#516;cmp r1,r3;it hi;movhi r1,r3;'
         f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#32];add r4,r4,r0;ldr r5,[sp,#36];add r5,r5,r0;'
         'str r2,[sp,#12];'
@@ -803,10 +812,11 @@ def _apply_nv16_asm():
         f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
         f'{pfx}_np:'
         # Groups of 4 pixels: (w - 4) / 8 loop passes of two, one more group, then pairs.
-        f'str r4,[sp,#16];str r5,[sp,#20];ldr lr,[sp,#8];cmp lr,#12;blo {pfx}_tail;'
+        f'str r4,[sp,#16];str r5,[sp,#20];ldr r0,[sp,#48];cmp r0,#0;bne.w {pfx}_fr;'
+        f'ldr lr,[sp,#8];cmp lr,#12;blo {pfx}_tail;'
         'sub lr,lr,#4;lsr lr,lr,#3;' + prep(ga, 0) +
         f'ldr r12,[sp,#28];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
-        + loops +
+        + loops + _nv16_fast_asm(pfx) +
         f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;subs r9,r9,r0;beq {pfx}_row_end;b {pfx}_col;'
         f'{pfx}_tail:ldr r9,[sp,#8];'
         # A pixel pair: r1 = Y0 | Y1 << 8 | Cb << 16 | Cr << 24.
@@ -826,6 +836,46 @@ def _apply_nv16_asm():
         f'{pfx}_done:ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
         f'{pfx}_exit:add sp,#56;pop {{r4-r11,pc}};'
+    )
+
+
+def _nv16_group(off):
+    """8 NV16 pixels at 100 %: Y bytes [r4 + off, +8), UV [r5 + off, +8), in place.
+
+    One LDRD each brings 8 Y and 4 UV pairs; SMULWB / SMULWT give the 4 pairs' Q16 rows and 8
+    UXTABs the 8 entry indices, whose 8 table loads all issue before the first use. Each half
+    (4 pixels) then packs like the 4-pixel loop: BFI the odd Y into byte 1 (the entries' pad),
+    UHADD8 the pair (the BFI leaves the inverted chroma bytes 2 and 3 alone), PKHBT the Y word,
+    PKHTB + MVN the UV word. r11 = Q16_K, r8 = table base; r0-r3, r6, r7, r9, r10, r12, lr scratch.
+    """
+    return (
+        f'ldrd r0,r1,[r4,#{off}];ldrd r2,r3,[r5,#{off}];'
+        + _smulw('r6', 'r11', 'r2', True) + _smulw('r2', 'r11', 'r2')
+        + _smulw('r7', 'r11', 'r3', True) + _smulw('r3', 'r11', 'r3')
+        + _uxtab('r9', 'r2', 'r0', 8) + _uxtab('r2', 'r2', 'r0', 0)
+        + _uxtab('r10', 'r6', 'r0', 24) + _uxtab('r6', 'r6', 'r0', 16)
+        + _uxtab('r12', 'r3', 'r1', 8) + _uxtab('r3', 'r3', 'r1', 0)
+        + _uxtab('lr', 'r7', 'r1', 24) + _uxtab('r7', 'r7', 'r1', 16)
+        + ''.join(f'ldr {r},[r8,{r},lsl #2];' for r in ('r2', 'r9', 'r6', 'r10', 'r3', 'r12', 'r7', 'lr'))
+        + 'bfi r2,r9,#8,#8;' + _uhadd8('r9', 'r2', 'r9') + 'bfi r6,r10,#8,#8;' + _uhadd8('r10', 'r6', 'r10')
+        + 'bfi r3,r12,#8,#8;' + _uhadd8('r12', 'r3', 'r12') + 'bfi r7,lr,#8,#8;' + _uhadd8('lr', 'r7', 'lr')
+        + _pkh('r0', 'r2', 'r6') + _pkh('r1', 'r3', 'r7')
+        + _pkh('r2', 'r10', 'r9', top=True) + _pkh('r3', 'lr', 'r12', top=True)
+        + f'mvn r2,r2;mvn r3,r3;strd r0,r1,[r4,#{off}];strd r2,r3,[r5,#{off}];'
+    )
+
+
+def _nv16_fast_asm(pfx):
+    """The NV16 100 % row of a tile ([sp,#8] pixels at r4 / r5): passes of 64 pixels (8 groups),
+    then single groups, then the last (< 8) pixels by pairs ({pfx}_col)."""
+    return (
+        f'{pfx}_fr:ldr r0,[sp,#8];lsrs r0,r0,#6;beq {pfx}_f8;str r0,[sp,#52];'
+        f'{pfx}_f64:' + ''.join(_nv16_group(8 * k) for k in range(8))
+        + f'adds r4,#64;adds r5,#64;ldr r0,[sp,#52];subs r0,#1;str r0,[sp,#52];bne.w {pfx}_f64;'
+        f'{pfx}_f8:ldr r0,[sp,#8];ubfx r0,r0,#3,#3;cmp r0,#0;beq {pfx}_fpx;str r0,[sp,#52];'
+        f'{pfx}_f8l:' + _nv16_group(0)
+        + f'adds r4,#8;adds r5,#8;ldr r0,[sp,#52];subs r0,#1;str r0,[sp,#52];bne {pfx}_f8l;'
+        f'{pfx}_fpx:ldr r9,[sp,#8];and r9,r9,#7;b {pfx}_col;'
     )
 
 
@@ -1012,7 +1062,7 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
          'movs r0,#0;sq_cp:ldr r1,[r4,r0];str r1,[sp,r0];adds r0,#4;cmp r0,#48;blo sq_cp;'
          f'str r5,[sp,#{S_KERNEL}];str r6,[sp,#{S_FMT}];movs r0,#0;str r0,[sp,#{S_ROWS}];bl plut_draw_popup;'
          'adr.w r0,plut_stage_fn;adds r0,#1;mov r1,sp;mov r2,r7;'
-         'movs r3,#1;ldr r12,[r4,#28];cmp r12,#0;it ne;movne r3,#3;'
+         f'movs r3,#{1 | pipeline.FLAG_TALL};ldr r12,[r4,#28];cmp r12,#0;it ne;movne r3,#{3 | pipeline.FLAG_TALL};'
          + n(pipe_stage) +
          f'mov r4,r0;movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r4;b sp_out;') +
         f'ldr r0,[r4,#12];cmp r0,#{SPLIT_MIN_ROWS};blo sp_one;'

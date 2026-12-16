@@ -29,7 +29,12 @@ State (photo LUT menu state + PIPE_OFFSET): +0 active, +4 next hook, +8 stages, 
 wrapper, +48 pool index, +52 buffered, +56 par_for result, +60 luma bytes per row,
 +64 chroma bytes per row, +68 chroma offset in a buffer, +72 stages {fn, arg} x MAX_STAGES,
 +104 top of the chain stack, +108 lowest sp seen in the chain (diagnostics), +112/+116 the chain
-stack's pool wrapper and index, +120 bytes of it the last chain used.
+stack's pool wrapper and index, +120 bytes of it the last chain used, +392 rows a strip of the
+last pass.
+
+Tall strips (#82): a pass of one stage that sets FLAG_TALL (the photo LUT) over an image of
+MAIN_ROWS rows or more, not through the per-core buffers (they hold PIPE_ROWS rows), goes in
+PIPE_ROWS_TALL-row strips: fewer, larger tasks, and the LUT's 2D tiles reuse more table lines.
 """
 
 from ...assembly import assemble, constant as c, invoke as n
@@ -60,11 +65,14 @@ A_EV0, A_EV_MAIN = 300, 316
 # The worker core's PMU over its own strips (stages only): cycles, then PMU_EVENTS; readings at
 # the strip's start, the sums of this pass, the sums of the last main pass.
 A_W0, A_WSUM, A_WMAIN = 332, 352, 372
+A_STRIP = 392               # rows a strip of the last pass (PIPE_ROWS or PIPE_ROWS_TALL)
 MS_CLOCK = 0xC18EB098
 CHAIN_STACK = 32768               # the chain runs on this much image-pool memory, not the capture task's stack
 MAX_STAGES = 4
 MAX_HOOKS = 8
 PIPE_ROWS = 8
+PIPE_ROWS_TALL = 32
+FLAG_TALL = 4           # stage flag: the stage takes strips of any height (see the module doc)
 BUFFERED = True
 CHAIN_ENABLED = True    # False = the gate calls the hooks itself (each stage alone, no nesting)
 CHAIN_STACK_ENABLED = False   # True = the chain runs on CHAIN_STACK bytes of image pool (not needed)
@@ -125,9 +133,9 @@ def _strip_asm():
     y, cpl, ys, cs, w = f'[sp,#{S_Y}]', f'[sp,#{S_C}]', f'[sp,#{S_YS}]', f'[sp,#{S_CS}]', f'[sp,#{S_W}]'
     return (
         'pipe_strip:push {r4-r7,lr};mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;'
-        f'ps_sub:cmp r5,r6;bhs ps_sub_done;adds r2,r5,#{PIPE_ROWS};cmp r2,r6;it hi;movhi r2,r6;'
+        f'ps_sub:cmp r5,r6;bhs ps_sub_done;ldr r2,[r4,#{A_STRIP}];adds r2,r2,r5;cmp r2,r6;it hi;movhi r2,r6;'
         'mov r0,r4;mov r1,r5;mov r3,r7;bl pipe_strip_one;'
-        f'adds r5,#{PIPE_ROWS};b ps_sub;ps_sub_done:pop {{r4-r7,pc}};'
+        f'ldr r0,[r4,#{A_STRIP}];adds r5,r5,r0;b ps_sub;ps_sub_done:pop {{r4-r7,pc}};'
 
         'pipe_strip_one:push {r4-r11,lr};sub sp,#92;mov r7,r0;mov r10,r3;sub r9,r2,r1;'
         f'ldr r8,[r7,#{A_DESC}];str r1,[sp,#{S_Y0}];str r9,[sp,#{S_ROWS}];ldrh r0,[r8,#10];str r0,[sp,#{S_W}];'
@@ -290,7 +298,12 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'movs r0,#0;' + ''.join(f'str r0,[r7,#{A_WSUM + 4 * k}];' for k in range(5)) +
         f'mrc p15,#0,r0,c9,c13,#0;str r0,[r7,#{A_CYC0}];'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r7,#{A_MS0}];'
-        f'ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};'
+        f'ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];'
+        # Strip height: PIPE_ROWS_TALL for one FLAG_TALL stage over a main image, not buffered.
+        f'ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};ldr r0,[r7,#{A_BUFFERED}];cmp r0,#1;beq pr_rows;'
+        f'ldr r0,[r7,#{A_NST}];cmp r0,#1;bne pr_rows;ldr r0,[r7,#{A_FLAGS}];tst r0,#{FLAG_TALL};beq pr_rows;'
+        f'cmp r2,#{MAIN_ROWS};it hs;movhs r3,#{PIPE_ROWS_TALL};'
+        f'pr_rows:str r3,[r7,#{A_STRIP}];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;'
         f'{n(par_for)}'
         f'str r0,[r7,#{A_RESULT}];'
         f'ldrh r0,[r8,#12];cmp r0,#{MAIN_ROWS};blo pr_keep;'

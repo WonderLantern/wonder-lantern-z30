@@ -117,7 +117,7 @@ def _fill(u, fmt, rows, width, pitch, y, uv):
 @unittest.skipUnless(Uc, 'needs unicorn')
 class LutKernelTest(unittest.TestCase):
     def run_kernel(self, fmt, strength, rows, y, uv, split=None, split_enabled=True, wake_at=WAKE_AT,
-                   pipe_on=False):
+                   pipe_on=False, pool_ok=True):
         """Run one kernel, or plut_split over both kernels (split: True = worker task ready,
         False = the task builder fails)."""
         if split is None:
@@ -146,7 +146,7 @@ class LutKernelTest(unittest.TestCase):
             u.mem_write(CODE + 0x6FF0, assemble(f'{c("r12", cb | 1)}bx r12;', CODE + 0x6FF0, 16))
         if pipe_on:
             u.mem_write(PIPE, assemble(pipe.pipe_asm(GET, 0, STATE + 0x8000, CODE + 0x7000), PIPE, pipe.CODE_BYTES))
-            pool = {pipe.POOL_INACTIVE: 'movs r0,#0;bx lr;', pipe.POOL_AVAIL: 'movs r0,#1;bx lr;',
+            pool = {pipe.POOL_INACTIVE: 'movs r0,#0;bx lr;', pipe.POOL_AVAIL: f'movs r0,#{int(pool_ok)};bx lr;',
                     pipe.POOL_ALLOC: f'{c("r0", POOL_WRAP)}bx lr;', pipe.POOL_FREE: 'bx lr;'}
             for addr, stub in pool.items():
                 u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
@@ -253,6 +253,33 @@ class LutKernelTest(unittest.TestCase):
                 self.assertEqual(self.peer_strips, 0)
                 self.assertEqual(self.job_word(par.P_READY), 2)
 
+    def test_pipeline_tall_strips(self):
+        """Not buffered (the pool refuses) over an image of pipeline.MAIN_ROWS rows or more, the LUT
+        alone takes PIPE_ROWS_TALL-row strips (MAIN_ROWS lowered to fit the test image); buffered,
+        or on a smaller image, PIPE_ROWS."""
+        rng = random.Random(36)
+        rows = 260
+        main_rows = pipe.MAIN_ROWS
+        try:
+            for fmt, strength, pool_ok, low, want in ((16, 0, False, True, pipe.PIPE_ROWS_TALL),
+                                                      (12, 0, False, True, pipe.PIPE_ROWS_TALL),
+                                                      (16, 2, False, True, pipe.PIPE_ROWS_TALL),
+                                                      (16, 0, True, True, pipe.PIPE_ROWS),
+                                                      (16, 0, False, False, pipe.PIPE_ROWS)):
+                pipe.MAIN_ROWS = 64 if low else main_rows
+                with self.subTest(fmt=fmt, strength=strength, pool_ok=pool_ok, low=low):
+                    y = rng.randbytes(rows * PITCH)
+                    uv = rng.randbytes(rows * PITCH)
+                    got_y, got_uv, entries = self.run_kernel(fmt, strength, rows, y, uv, split=True,
+                                                             pipe_on=True, pool_ok=pool_ok)
+                    self.assertEqual((got_y, got_uv), self.model(fmt, strength, rows, y, uv, entries))
+                    word = lambda off: struct.unpack('<I', self.u.mem_read(STATE + pipe.PIPE_OFFSET + off, 4))[0]
+                    self.assertEqual(word(pipe.A_BUFFERED), int(pool_ok))
+                    self.assertEqual(word(pipe.A_STRIP), want)
+                    self.assertGreater(self.peer_strips, 0)
+        finally:
+            pipe.MAIN_ROWS = main_rows
+
     def run_alone(self, fmt, strength, rows, width, pitch, y, uv, code):
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
@@ -290,12 +317,13 @@ class LutKernelTest(unittest.TestCase):
         """300 x 8 (three tiles of a strip) at every strength, and every chroma corner: Cb, Cr in
         {0, 1, 7, 8, 127, 128, 255} with entries at both ends of each byte."""
         rng = random.Random(35)
-        width, rows, pitch = 300, 8, 304
-        for fmt in (16, 12):
+        width, rows = 300, 8
+        # Pitch 304: NV16 100 % takes the LDRD fast path; 302 (rows not word-aligned) cannot.
+        for fmt, pitch in ((16, 304), (16, 302), (12, 304)):
             code = assemble(f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm()
                             + 'plut_draw_popup:bx lr;', CODE, 0x4000)
             for strength in range(4):
-                with self.subTest(fmt=fmt, strength=strength):
+                with self.subTest(fmt=fmt, pitch=pitch, strength=strength):
                     y = rng.randbytes(rows * pitch)
                     corners = (0, 1, 7, 8, 127, 128, 254, 255)
                     uv = bytearray(rng.randbytes(rows * pitch))
