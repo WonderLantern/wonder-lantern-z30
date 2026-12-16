@@ -280,7 +280,10 @@ class LutKernelTest(unittest.TestCase):
         finally:
             pipe.MAIN_ROWS = main_rows
 
-    def run_alone(self, fmt, strength, rows, width, pitch, y, uv, code):
+    def run_alone(self, fmt, word, rows, width, pitch, y, uv, code, strength=None):
+        """Run one kernel on its own; word is the descriptor's strength word (strength: its
+        strength, when word carries more bits)."""
+        strength = word if strength is None else strength
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
                          (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES)):
@@ -289,7 +292,7 @@ class LutKernelTest(unittest.TestCase):
         u.mem_write(YB, y)
         u.mem_write(CB, uv)
         entries = _fill(u, fmt, rows, width, pitch, y, uv)
-        desc = struct.pack('<7I', YB, CB, width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', strength)
+        desc = struct.pack('<7I', YB, CB, width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', word)
         u.mem_write(DESC, desc)
         u.reg_write(UC_ARM_REG_R0, DESC)
         u.reg_write(UC_ARM_REG_SP, STACK)
@@ -331,6 +334,20 @@ class LutKernelTest(unittest.TestCase):
                         if rng.random() < 0.5:
                             uv[i], uv[i + 1] = rng.choice(corners), rng.choice(corners)
                     self.run_alone(fmt, strength, rows, width, pitch, y, bytes(uv), code)
+
+    def test_fast_tile_loop_and_pld(self):
+        """NV16 100 %: tiles whose width is a multiple of 64 run the whole-tile loop, with PLD
+        (strength word bit 8) or without, and give the same bytes; bit 8 is ignored elsewhere."""
+        rng = random.Random(37)
+        code = {fmt: assemble(f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm()
+                              + 'plut_draw_popup:bx lr;', CODE, 0x8000) for fmt in (16, 12)}
+        for fmt, width, rows, pitch, word in ((16, 320, 9, 320, 0), (16, 320, 9, 320, 0x100),
+                                              (16, 192, 5, 200, 0x100), (16, 136, 4, 136, 0x100),
+                                              (16, 64, 3, 64, 0x100), (16, 128, 6, 132, 0x102),
+                                              (12, 128, 6, 128, 0x100)):
+            with self.subTest(fmt=fmt, width=width, pitch=pitch, word=hex(word)):
+                y, uv = rng.randbytes(rows * pitch), rng.randbytes(rows * pitch)
+                self.run_alone(fmt, word, rows, width, pitch, y, uv, code[fmt], strength=word & 0xFF)
 
     def test_q16_index_every_chroma(self):
         """SMULWB / SMULWT by Q16_K over every Cb | Cr << 8 halfword, both halves, in Unicorn, is

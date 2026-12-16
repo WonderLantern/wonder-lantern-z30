@@ -91,7 +91,9 @@ class LutTimesTest(unittest.TestCase):
         for k in range(pl.HIST_ENTRIES):
             entry = [self.word(pl.ST_HIST + k * pl.HIST_ENTRY_BYTES + 4 * i) for i in range(8)]
             counts.append(entry[0])
-            self.assertEqual(entry[1:], [64 | 8 << 16, 1 | 0 << 8 | 2 << 16 | 3 << 24, total, LOAD, 2 * PRE, KERNEL, 2 * POST])
+            # Bit 8: PLD (photo_lut.KERNEL_PLD; 'ab' = on when the count before the photo is odd).
+            pld = {'off': 0, 'on': 1, 'ab': (entry[0] - 1) & 1}[pl.KERNEL_PLD]
+            self.assertEqual(entry[1:], [64 | 8 << 16, 1 | pld << 8 | 2 << 16 | 3 << 24, total, LOAD, 2 * PRE, KERNEL, 2 * POST])
         # Entries 0 and 1 were overwritten by photos 9 and 10.
         self.assertEqual(counts, [9, 10, 3, 4, 5, 6, 7, 8])
 

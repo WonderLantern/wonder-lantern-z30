@@ -112,8 +112,9 @@ def dlt8_stats(raw):
 
 def line(entry):
     n, size, mode, total, load, pre, kernel, post = entry
-    strength, shift, slot, peer = mode & 0xFF, (mode >> 8) & 0xFF, (mode >> 16) & 0xFF, mode >> 24
-    tbl = 'NU20' if shift == 3 else f'table/{1 << (2 * shift)}'
+    strength, bits, slot, peer = mode & 0xFF, (mode >> 8) & 0xFF, (mode >> 16) & 0xFF, mode >> 24
+    # Bits 8..15: the reduced-table shift of older builds; since DLTP bit 0 = PLD (photo_lut.KERNEL_PLD).
+    tbl = 'PLD on ' if bits & 1 else 'PLD off'
     return (f"#{n:<3} LUT {slot:<2} {size & 0xFFFF}x{size >> 16} {(4 - strength) * 25:>3}% "
             f"{tbl}: total {total:>5} ms = load {load} + pre-cache {pre} "
             f"+ kernel {kernel} + post-cache {post}; worker {peer} strips")

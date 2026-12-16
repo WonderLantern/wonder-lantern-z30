@@ -203,6 +203,10 @@ R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
 
 CORE_BYTES = 24576
+# NV16 100 % fast tiles prefetch each next row (PLD): 'on', 'off', or 'ab' = on for every other
+# photo (ST_COUNT odd before the photo), for an on-camera comparison in one sitting. The history
+# entry's bits 8..15 (mode >> 8) record it: 1 = PLD.
+KERNEL_PLD = 'on'
 
 # Dual-core images (docs/lut-dual-core-research.md): images of SPLIT_MIN_ROWS rows or more
 # (the main image and the largest preview) are processed in SPLIT_ROWS-row strips through
@@ -749,7 +753,8 @@ def _apply_nv16_asm():
 
     Stack (56 B): [0]=ys, [4]=cs, [8]=tile width, [12]=rows left, [16]=y_row, [20]=uv_row,
     [24]=total rows, [28]=strength, [32]=Y base, [36]=UV base, [40]=width, [44]=tile column,
-    [48]=fast path (1), [52]=fast path passes left
+    [48]=fast path (1, 2 with PLD), [52]=fast path passes left / row end, [56] / [60]=Y / UV step
+    from a tile row's end to the next row's start (fast tile loop)
     """
     pfx = 'nv16'
 
@@ -785,16 +790,17 @@ def _apply_nv16_asm():
         for k in (0, 2, 1, 3)
     )
     return (
-        f'plut_apply_nv16:push {{r4-r11,lr}};sub sp,#56;'
+        f'plut_apply_nv16:push {{r4-r11,lr}};sub sp,#64;'
         'ldr r4,[r0,#0];ldr r5,[r0,#4];str r4,[sp,#32];str r5,[sp,#36];'
         'ldr r1,[r0,#8];str r1,[sp,#40];'
         'ldr r1,[r0,#12];str r1,[sp,#24];'
         'ldr r1,[r0,#16];str r1,[sp,#0];'
         'ldr r1,[r0,#20];str r1,[sp,#4];'
-        'ldr r1,[r0,#44];str r1,[sp,#28];'
-        # Fast path: 100 % and every row start word-aligned (LDRD / STRD need it).
-        f'movs r2,#0;cmp r1,#0;bne {pfx}_nf;ldr r1,[r0,#0];ldr r3,[r0,#4];orrs r1,r1,r3;'
-        'ldr r3,[r0,#16];orrs r1,r1,r3;ldr r3,[r0,#20];orrs r1,r1,r3;tst r1,#3;it eq;moveq r2,#1;'
+        'ldr r1,[r0,#44];uxtb r2,r1;str r2,[sp,#28];'
+        # Fast path: 100 % and every row start word-aligned (LDRD / STRD need it); 2 = with PLD
+        # (bit 8 of the strength word, KERNEL_PLD).
+        f'movs r2,#0;tst r1,#0xFF;bne {pfx}_nf;ubfx r12,r1,#8,#1;ldr r1,[r0,#0];ldr r3,[r0,#4];orrs r1,r1,r3;'
+        f'ldr r3,[r0,#16];orrs r1,r1,r3;ldr r3,[r0,#20];orrs r1,r1,r3;tst r1,#3;bne {pfx}_nf;adds r2,r12,#1;'
         f'{pfx}_nf:str r2,[sp,#48];'
         f'ldr r8,[r0,#24];{_q16_base("r8")}movs r1,#0;str r1,[sp,#44];'
         f'movw r11,#{Q16_K & 0xFFFF};movt r11,#{Q16_K >> 16};'
@@ -835,12 +841,13 @@ def _apply_nv16_asm():
         f'{pfx}_tile_next:ldr r0,[sp,#44];ldr r1,[sp,#8];add r0,r0,r1;str r0,[sp,#44];b {pfx}_tile;'
         f'{pfx}_done:ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_exit;'
         f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        f'{pfx}_exit:add sp,#56;pop {{r4-r11,pc}};'
+        f'{pfx}_exit:add sp,#64;pop {{r4-r11,pc}};'
     )
 
 
-def _nv16_group(off):
-    """8 NV16 pixels at 100 %: Y bytes [r4 + off, +8), UV [r5 + off, +8), in place.
+def _nv16_group(off, post=False):
+    """8 NV16 pixels at 100 %: Y bytes [r4 + off, +8), UV [r5 + off, +8), in place (post: off is
+    0 and the stores advance r4 and r5 by 64, a pass's first group).
 
     One LDRD each brings 8 Y and 4 UV pairs; SMULWB / SMULWT give the 4 pairs' Q16 rows and 8
     UXTABs the 8 entry indices, whose 8 table loads all issue before the first use. Each half
@@ -848,6 +855,8 @@ def _nv16_group(off):
     UHADD8 the pair (the BFI leaves the inverted chroma bytes 2 and 3 alone), PKHBT the Y word,
     PKHTB + MVN the UV word. r11 = Q16_K, r8 = table base; r0-r3, r6, r7, r9, r10, r12, lr scratch.
     """
+    store = ('strd r0,r1,[r4],#64;strd r2,r3,[r5],#64;' if post
+             else f'strd r0,r1,[r4,#{off}];strd r2,r3,[r5,#{off}];')
     return (
         f'ldrd r0,r1,[r4,#{off}];ldrd r2,r3,[r5,#{off}];'
         + _smulw('r6', 'r11', 'r2', True) + _smulw('r2', 'r11', 'r2')
@@ -861,21 +870,45 @@ def _nv16_group(off):
         + 'bfi r3,r12,#8,#8;' + _uhadd8('r12', 'r3', 'r12') + 'bfi r7,lr,#8,#8;' + _uhadd8('lr', 'r7', 'lr')
         + _pkh('r0', 'r2', 'r6') + _pkh('r1', 'r3', 'r7')
         + _pkh('r2', 'r10', 'r9', top=True) + _pkh('r3', 'lr', 'r12', top=True)
-        + f'mvn r2,r2;mvn r3,r3;strd r0,r1,[r4,#{off}];strd r2,r3,[r5,#{off}];'
+        + 'mvn r2,r2;mvn r3,r3;' + store
     )
 
 
+def _nv16_pass(pld):
+    """64 pixels at r4 / r5, which end 64 bytes further on. pld: first prefetch the same 64 bytes
+    of the next row of both planes ([sp,#0] / [sp,#4] are the pitches): rows go down a tile, so
+    the line is in L1 by the time the next row reaches it."""
+    return (('ldr r0,[sp,#0];pld [r4,r0];ldr r0,[sp,#4];pld [r5,r0];' if pld else '')
+            + _nv16_group(0, post=True) + ''.join(_nv16_group(8 * k - 64) for k in range(1, 8)))
+
+
 def _nv16_fast_asm(pfx):
-    """The NV16 100 % row of a tile ([sp,#8] pixels at r4 / r5): passes of 64 pixels (8 groups),
-    then single groups, then the last (< 8) pixels by pairs ({pfx}_col)."""
+    """NV16 at 100 %, word-aligned rows ([sp,#48] = 1, or 2 with PLD), entered per row of a tile.
+
+    A tile of a strip (< 512 rows: no popup repaint) whose width is a multiple of 64 runs all its
+    remaining rows here ({pfx}_ft0 / _ft1, with PLD): per row only the passes and the step to the
+    next row ([sp,#56] / [sp,#60] = pitch - tile width). Otherwise one row: passes of 64 pixels,
+    single groups, then the last (< 8) pixels by pairs ({pfx}_col)."""
+    def tile(k, pld):
+        return (
+            f'{pfx}_ft{k}:ldr r0,[sp,#0];ldr r1,[sp,#8];sub r0,r0,r1;str r0,[sp,#56];'
+            'ldr r0,[sp,#4];sub r0,r0,r1;str r0,[sp,#60];'
+            f'{pfx}_ft{k}_row:ldr r0,[sp,#8];add r0,r0,r4;str r0,[sp,#52];'
+            f'{pfx}_ft{k}_pass:' + _nv16_pass(pld) + f'ldr r0,[sp,#52];cmp r4,r0;bne.w {pfx}_ft{k}_pass;'
+            'ldr r0,[sp,#56];add r4,r4,r0;ldr r0,[sp,#60];add r5,r5,r0;'
+            f'ldr r0,[sp,#12];subs r0,#1;str r0,[sp,#12];bne.w {pfx}_ft{k}_row;b.w {pfx}_tile_next;'
+        )
     return (
-        f'{pfx}_fr:ldr r0,[sp,#8];lsrs r0,r0,#6;beq {pfx}_f8;str r0,[sp,#52];'
-        f'{pfx}_f64:' + ''.join(_nv16_group(8 * k) for k in range(8))
-        + f'adds r4,#64;adds r5,#64;ldr r0,[sp,#52];subs r0,#1;str r0,[sp,#52];bne.w {pfx}_f64;'
+        f'{pfx}_fr:ldr r1,[sp,#24];cmp r1,#512;bhs {pfx}_frow;ldr r1,[sp,#8];tst r1,#63;bne {pfx}_frow;'
+        f'cmp r0,#2;beq.w {pfx}_ft1;b.w {pfx}_ft0;'
+        f'{pfx}_frow:ldr r0,[sp,#8];lsrs r0,r0,#6;beq {pfx}_f8;str r0,[sp,#52];'
+        f'{pfx}_f64:' + _nv16_pass(False)
+        + f'ldr r0,[sp,#52];subs r0,#1;str r0,[sp,#52];bne.w {pfx}_f64;'
         f'{pfx}_f8:ldr r0,[sp,#8];ubfx r0,r0,#3,#3;cmp r0,#0;beq {pfx}_fpx;str r0,[sp,#52];'
         f'{pfx}_f8l:' + _nv16_group(0)
         + f'adds r4,#8;adds r5,#8;ldr r0,[sp,#52];subs r0,#1;str r0,[sp,#52];bne {pfx}_f8l;'
-        f'{pfx}_fpx:ldr r9,[sp,#8];and r9,r9,#7;b {pfx}_col;'
+        f'{pfx}_fpx:ldr r9,[sp,#8];and r9,r9,#7;b.w {pfx}_col;'
+        + tile(0, False) + tile(1, True)
     )
 
 
@@ -952,7 +985,7 @@ def _apply_nv12_asm():
         'ldr r1,[r0,#12];str r1,[sp,#36];'
         'ldr r1,[r0,#16];str r1,[sp,#0];'
         'ldr r1,[r0,#20];str r1,[sp,#4];'
-        'ldr r1,[r0,#44];str r1,[sp,#32];'
+        'ldr r1,[r0,#44];uxtb r1,r1;str r1,[sp,#32];'
         f'ldr r8,[r0,#24];{_q16_base("r8")}movs r1,#0;str r1,[sp,#52];'
         f'movw r11,#{Q16_K & 0xFFFF};movt r11,#{Q16_K >> 16};'
         f'{pfx}_tile:ldr r0,[sp,#52];ldr r1,[sp,#48];cmp r0,r1;bhs {pfx}_done;'
@@ -1940,7 +1973,10 @@ def _hook_asm(get, state_offset, mipu_buf=0):
 
         # Apply the DLTP table in place: kernel 0 NV16, 1 NV12.
         f'no_pre_ci:{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#52];'
-        f'ldr r0,[r7,#{ST_STRENGTH}];cmp r0,#3;it hi;movhi r0,#0;str r0,[sp,#44];'
+        f'ldr r0,[r7,#{ST_STRENGTH}];cmp r0,#3;it hi;movhi r0,#0;'
+        + {'off': '', 'on': 'orr r0,r0,#0x100;',
+           'ab': f'ldr r1,[r7,#{ST_COUNT}];and r1,r1,#1;orr r0,r0,r1,lsl #8;'}[KERNEL_PLD] +
+        'str r0,[sp,#44];'
         'movs r1,#0;cmp r11,#2;it eq;moveq r1,#1;'
         'mov r0,sp;mov r2,r11;mov r3,r10;bl plut_split;str r0,[sp,#60];'
         # Batch plane cache clean once after LUT transform (in 256 KiB chunks).
