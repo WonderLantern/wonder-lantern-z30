@@ -345,7 +345,8 @@ def evaluate_np3_rgb(rgb_in, recipe):
     grading = recipe.get('color_grading')
     if grading and any((z['chroma'] or z['brightness']) for z in grading['zones']):
         y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
-        pivot = 0.5 + (grading['balance'] / 100.0) * 0.25
+        # Higher balance expands the highlight zone (lower pivot) per NX Studio spec.
+        pivot = 0.5 - (grading['balance'] / 100.0) * 0.25
         blend_w = 0.15 + (grading['blending'] / 100.0) * 0.35
         w_sh = np.clip((pivot - y) / max(pivot, 1e-4), 0.0, 1.0)
         w_sh = np.power(w_sh, 1.0 / (0.6 + blend_w))
