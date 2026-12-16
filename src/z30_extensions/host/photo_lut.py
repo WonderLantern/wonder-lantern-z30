@@ -83,6 +83,23 @@ DLTC_PAYLOAD_BYTES = DLTC_BLOCK_BYTES + 64 * DLTC_MAX_BATCH_BYTES  # 17,304,064 
 DLTC_FILE_BYTES = YF4_HEADER_BYTES + DLTC_PAYLOAD_BYTES
 DLTC_RGB65_FILE_BYTES = RGB65_FILE_BYTES + DLTC_PAYLOAD_BYTES
 
+# DLTP (version 5, #82): the only table the camera loads. The DLTC stream of a PC-permuted table,
+# every entry [Y, 0, 255 - Cb, 255 - Cr] (byte 0 first): the kernel averages two pixels' chroma
+# with one UHADD8 of the inverted bytes and one MVN, exactly (a + b + 1) >> 1.
+# The camera expands it straight into the Q16 layout its kernel addresses with SMULWB / SMULWT
+# (Q16_K * signed(Cb | Cr << 8) >> 16, + Y): word 256 * Cb + Cb // 8 + 65568 * (Cr ^ 128) from
+# the pool, so the Cr halves swap and every 8 Cb rows leave one word free (the D2 pad spread over
+# the plane, same 64 MiB + 32 KiB pool). Op 2 (offset copies) is not allowed. The payload is the
+# DLTC payload plus DLTP_TRAILER_BYTES zeros, so neither firmware takes the other's file by size.
+DLTP_VERSION = 5
+DLTP_TRAILER_BYTES = 1024
+DLTP_PAYLOAD_BYTES = DLTC_PAYLOAD_BYTES + DLTP_TRAILER_BYTES
+DLTP_FILE_BYTES = YF4_HEADER_BYTES + DLTP_PAYLOAD_BYTES
+DLTP_RGB65_FILE_BYTES = RGB65_FILE_BYTES + DLTP_PAYLOAD_BYTES
+Q16_K = 0x01002000                                                   # 256 + 1/8 in Q16
+Q16_PLANE_STRIDE = DLTC_PLANE_STRIDE
+Q16_BASE_OFFSET = 128 * Q16_PLANE_STRIDE                             # 0x02004000: signed Cr 0
+
 # Verified Z30 C 1.20 Standard Picture Control downstream ROM tables (E:\Z_30_0120.bin):
 # B16_0 (0x116C8164, 257-pt / 32767 -> 33-pt) late luma S-curve & A6_0/B17_0 (0x116C869C / 4096 * 1.30).
 # Calibrated jointly against real Z30 param+0x64 captures (Scene 1 & Scene 2, 2026-12-11).
@@ -675,11 +692,14 @@ def expand_dlt8_payload(blob):
     return words.astype('<u4').tobytes()
 
 
-def compress_yf4_payload_to_dltc(payload, with_stats=False, offset_copies=False):
+def compress_yf4_payload_to_dltc(payload, with_stats=False, offset_copies=False, layout='d2'):
     """Losslessly compress a 64 MiB YF4 payload into a DLTC payload (DLTC_PAYLOAD_BYTES, see
-    above). Raises ValueError for more than 256 distinct row deltas or a payload that does not fit."""
+    above). Raises ValueError for more than 256 distinct row deltas or a payload that does not fit.
+    layout 'q16' checks the in-place expansion against the DLTP camera layout (a free word after
+    every 8 rows) instead of D2, group by group; it allows no op 2."""
     import numpy as np
     assert len(payload) == YF4_PAYLOAD_BYTES
+    assert layout in ('d2', 'q16') and not (offset_copies and layout == 'q16')
     words = np.frombuffer(payload, dtype='<u4').reshape(65536, 256)
     deltas = words[:, 1:] - words[:, :-1]
     values = np.unique(deltas)
@@ -732,13 +752,26 @@ def compress_yf4_payload_to_dltc(payload, with_stats=False, offset_copies=False)
         pad = -len(out) % 128
         blob = np.concatenate((np.zeros(pad, '<u4'), out)).tobytes()
         assert len(blob) <= DLTC_MAX_BATCH_BYTES
-        # In place: at every row, the output written so far stays below the input not yet read
-        # (+16 B: the decoder's one-word read-ahead and 64 B group stores never get closer).
         region = DLTC_BATCH_PLANES * DLTC_PLANE_STRIDE
-        rows = np.arange(n_rows)
-        out_end = (rows // 256) * DLTC_PLANE_STRIDE + (rows % 256 + 1) * 1024
-        in_next = region - 4 * len(out) + 4 * ends
-        assert np.all(out_end + 16 <= np.minimum(in_next, region)), 'DLTC batch would overwrite its input'
+        if layout == 'd2':
+            # In place: at every row, the output written so far stays below the input not yet read
+            # (+16 B: the decoder's one-word read-ahead and 64 B group stores never get closer).
+            rows = np.arange(n_rows)
+            out_end = (rows // 256) * DLTC_PLANE_STRIDE + (rows % 256 + 1) * 1024
+            in_next = region - 4 * len(out) + 4 * ends
+            if not np.all(out_end + 16 <= np.minimum(in_next, region)):
+                raise ValueError(f'DLTC batch {b} would overwrite its input')
+        else:
+            # Q16, per group: plut_dltc_plane holds the next stream word in r11 with r0 one past it,
+            # so a group's last 16 B store (literal: after reading its 4th word ahead) may reach the
+            # word after that: end of group <= address of stream word (group end + 1).
+            rows = np.arange(n_rows)[:, None]
+            r = rows % 256
+            dst_end = ((rows // 256) * Q16_PLANE_STRIDE + (r * 256 + r // 8) * 4
+                       + np.arange(16)[None, :] * 64 + 64)
+            limit = region - 4 * len(out) + 4 * (gpos + glen + 1)
+            if not np.all(dst_end <= limit):
+                raise ValueError(f'DLTP batch {b} would overwrite its input')
         batches.append(blob)
         sizes.append(len(blob) + 4 * pad)
     block = (dictionary.tobytes() + (sums & 0xFFFFFFFF).astype('<u4').tobytes()
@@ -750,6 +783,49 @@ def compress_yf4_payload_to_dltc(payload, with_stats=False, offset_copies=False)
     stats = dict(dict_entries=len(values), used_bytes=len(data), literal=int(counts[0]),
                  copy_above=int(counts[1]), copy_offset=int(counts[2]))
     return (blob, stats) if with_stats else blob
+
+
+def dltp_permute(payload):
+    """The DLTP entry order of a 64 MiB YF4 payload: [Y, Cb, Cr, x] -> [Y, 0, 255 - Cb, 255 - Cr]."""
+    import numpy as np
+    w = np.frombuffer(payload, '<u4')
+    out = (w & 0xFF) | ((0xFF - ((w >> 8) & 0xFF)) << 16) | ((0xFF - ((w >> 16) & 0xFF)) << 24)
+    return out.astype('<u4').tobytes()
+
+
+def dltp_unpermute(payload):
+    """dltp_permute back to [Y, Cb, Cr, 0]."""
+    import numpy as np
+    w = np.frombuffer(payload, '<u4')
+    out = (w & 0xFF) | ((0xFF - ((w >> 16) & 0xFF)) << 8) | ((0xFF - (w >> 24)) << 16)
+    return out.astype('<u4').tobytes()
+
+
+def compress_yf4_payload_to_dltp(payload, with_stats=False):
+    """A 64 MiB YF4 payload ([Y, Cb, Cr, x] entries) as a DLTP payload (DLTP_PAYLOAD_BYTES)."""
+    blob, stats = compress_yf4_payload_to_dltc(dltp_permute(payload), with_stats=True, layout='q16')
+    blob += bytes(DLTP_TRAILER_BYTES)
+    return (blob, stats) if with_stats else blob
+
+
+def expand_dltp_payload(blob):
+    """The 64 MiB YF4 payload ([Y, Cb, Cr, 0] entries) of a DLTP payload."""
+    assert len(blob) == DLTP_PAYLOAD_BYTES
+    planes = expand_dltc_payload(blob[:DLTC_PAYLOAD_BYTES])
+    return dltp_unpermute(b''.join(planes[b] for b in range(64)))
+
+
+def q16_layout(permuted):
+    """The camera's pool (D2_PAYLOAD_BYTES, from the pool base) holding a dltp_permute'd payload."""
+    import numpy as np
+    src = np.frombuffer(permuted, '<u4').reshape(256, 256, 256)
+    pool = np.zeros(256 * Q16_PLANE_STRIDE // 4, '<u4')
+    for cr in range(256):
+        base = (cr ^ 128) * Q16_PLANE_STRIDE // 4
+        for g in range(32):                      # 8 rows of 256 words, then a free word
+            start = base + g * 2049
+            pool[start:start + 2048] = src[cr, g * 8:g * 8 + 8].ravel()
+    return pool.tobytes()
 
 
 def expand_dltc_payload(blob, batches=None):
@@ -829,6 +905,56 @@ def _write_dltc(header, hdr_len, payload, out_path, source):
     out_path.write_bytes(bytes(header) + blob)
     return dict(stats, source=str(source), output=str(out_path), bytes=hdr_len + DLTC_PAYLOAD_BYTES,
                 table_sha256=digest.hex())
+
+
+def _write_dltp(header, hdr_len, payload, out_path, source):
+    """Write header (512 or 1024 B) + DLTP payload. sha256 is of the 64 MiB [Y, Cb, Cr] table."""
+    blob, stats = compress_yf4_payload_to_dltp(payload, with_stats=True)
+    digest = hashlib.sha256(payload).digest()
+    header = bytearray(header)
+    struct.pack_into('<4I', header, 0, YF4_MAGIC, DLTP_VERSION, hdr_len, DLTP_PAYLOAD_BYTES)
+    header[16:48] = digest
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(header) + blob)
+    return dict(stats, source=str(source), output=str(out_path), bytes=hdr_len + DLTP_PAYLOAD_BYTES,
+                table_sha256=digest.hex(), payload_sha256=digest.hex())
+
+
+def read_table_file(yf4_path):
+    """(header, header bytes, 64 MiB [Y, Cb, Cr, x] payload) of a 64 MiB .YF4 (version 1), a DLTC
+    (version 4) or a DLTP (version 5) file."""
+    data = Path(yf4_path).read_bytes()
+    hdr_len = struct.unpack_from('<I', data, 8)[0] if len(data) >= 16 else 0
+    if hdr_len not in (YF4_HEADER_BYTES, RGB65_FILE_BYTES) or struct.unpack_from('<I', data, 0)[0] != YF4_MAGIC:
+        raise ValueError(f'{yf4_path}: not a .YF4 table')
+    body = data[hdr_len:]
+    if len(body) == YF4_PAYLOAD_BYTES:
+        payload = body
+    elif len(body) == DLTC_PAYLOAD_BYTES:
+        planes = expand_dltc_payload(body)
+        payload = b''.join(planes[b] for b in range(64))
+    elif len(body) == DLTP_PAYLOAD_BYTES:
+        payload = expand_dltp_payload(body)
+    else:
+        raise ValueError(f'{yf4_path}: not a 64 MiB, DLTC or DLTP table ({len(data)} B)')
+    return data[:hdr_len], hdr_len, payload
+
+
+def build_dltp_from_yf4(yf4_path, out_path):
+    """Convert a 64 MiB .YF4, a DLTC or a DLTP file into a DLTP .YF4 with the same header."""
+    header, hdr_len, payload = read_table_file(yf4_path)
+    return _write_dltp(header, hdr_len, payload, out_path, yf4_path)
+
+
+def build_dltp_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
+    """Convert a .cube string into a DLTP .YF4 (1024 B RGB65 header + DLTP payload), the camera's table."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        full = Path(tmp) / 'full.YF4'
+        res = build_yf4_from_cube_text(cube_text, full, title=title, source=source)
+        info = build_dltp_from_yf4(full, out_path)
+    return dict(res, **info, source=str(source))
 
 
 def build_dltc_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
@@ -1008,12 +1134,12 @@ def build_yf4_from_np3(np3_path, out_path, title=None):
 
 
 def build_yf4_file(source_path, out_path, title=None):
-    """Convert .NP3 to 1 KiB Direct-ISP RGB65 .YF4, or .cube to classic 64 MiB + 512 B .YF4."""
+    """Convert .NP3 to 1 KiB Direct-ISP RGB65 .YF4, or .cube to the camera's DLTP table."""
     p = Path(source_path)
     if p.suffix.lower() == '.np3':
         return build_yf4_from_np3(p, out_path, title=title)
     text = p.read_text(encoding='utf-8-sig')
-    return build_yf4_from_cube_text(text, out_path, title=title or p.stem, source=str(p))
+    return build_dltp_from_cube_text(text, out_path, title=title or p.stem, source=str(p))
 
 
 def apply_yf4_plane(y_plane, uv_plane, width, height, y_stride, uv_stride, fmt, table, vu=0):

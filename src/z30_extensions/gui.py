@@ -658,7 +658,7 @@ class Api:
         )
 
     def convert_builtin_lut(self, preset_id, folder, slot, title='', overwrite=True):
-        """Convert a bundled LUT preset into <FOLDER>/Z30/LUT/LUT<slot>.YF4 (classic 64 MiB)."""
+        """Convert a bundled LUT preset into <FOLDER>/Z30/LUT/LUT<slot>.YF4 (the camera's DLTP table)."""
         from .host import photo_lut
         folder = (folder or '').strip()
         if not folder:
@@ -678,7 +678,7 @@ class Api:
         try:
             cube_text = builtin_luts.read_preset_cube_text(preset['id'])
             final_title = (title or '').strip() or preset['title']
-            res = photo_lut.build_yf4_from_cube_text(
+            res = photo_lut.build_dltp_from_cube_text(
                 cube_text, target, title=final_title, source=f'builtin:{preset["id"]}',
             )
         except (ImportError, ValueError, OSError) as error:

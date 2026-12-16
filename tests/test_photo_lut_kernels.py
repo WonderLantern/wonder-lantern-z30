@@ -1,4 +1,5 @@
-"""The Photo LUT NV16 / NV12 kernels match a Python model byte for byte, at every strength and table size."""
+"""The Photo LUT NV16 / NV12 kernels (DLTP: Q16 layout, inverted chroma) match a Python model byte for
+byte, at every strength."""
 import itertools
 import random
 import struct
@@ -62,34 +63,65 @@ def _blend(orig, lut, strength):
 
 
 def _entry(index):
-    """A table entry: Y, Cb, Cr bytes from a hash of the index, top byte junk."""
+    """A table entry as the camera holds it, [Y, pad, ~Cb, ~Cr], from a hash of the index (the pad junk)."""
     h = (index * 2654435761) & 0xFFFFFFFF
     return h ^ (h >> 13)
 
 
-def _index(y, cb, cr, shift):
-    if shift == 0:
-        return y + (cb << 8) + (cr << 16) + (cr << 5)
-    if shift == pl.NU20_SHIFT:
-        return y | (cb << 8) | (cr << 16)
-    return y | (cb >> shift) << 8 | (cr >> shift) << (16 - shift)
+def _index(y, cb, cr):
+    """Word of (Y, Cb, Cr) in the Q16 layout, from the pool."""
+    return (cr ^ 128) * (pl.D2_PLANE_STRIDE // 4) + cb * 256 + cb // 8 + y
+
+
+def _ycc(e):
+    """(Y, Cb, Cr) of an entry."""
+    return e & 0xFF, 255 - ((e >> 16) & 0xFF), 255 - (e >> 24)
+
+
+def _model(fmt, strength, rows, width, pitch, y, uv, entries):
+    oy, ouv = bytearray(y), bytearray(uv)
+    for r in range(0, rows, 1 if fmt == 16 else 2):
+        c0 = (r if fmt == 16 else r // 2) * pitch
+        for x in range(0, width, 2):
+            cb, cr = uv[c0 + x], uv[c0 + x + 1]
+            pos = [r * pitch + x, r * pitch + x + 1]
+            if fmt == 12:
+                pos += [(r + 1) * pitch + x, (r + 1) * pitch + x + 1]
+            e = [_ycc(entries[_index(y[p], cb, cr)]) for p in pos]
+            for p, ent in zip(pos, e):
+                oy[p] = _blend(y[p], ent[0], strength)
+            if fmt == 16:
+                ncb, ncr = _half(e[0][1], e[1][1]), _half(e[0][2], e[1][2])
+            else:
+                ncb = (sum(v[1] for v in e) + 2) >> 2
+                ncr = (sum(v[2] for v in e) + 2) >> 2
+            ouv[c0 + x] = _blend(cb, ncb, strength)
+            ouv[c0 + x + 1] = _blend(cr, ncr, strength)
+    return oy, ouv
+
+
+def _fill(u, fmt, rows, width, pitch, y, uv):
+    """Write the entries the image uses; returns {word: entry}."""
+    entries = {}
+    for r in range(rows):
+        for x in range(0, width, 2):
+            c = (r if fmt == 16 else r // 2) * pitch + x
+            for dy in (r * pitch + x, r * pitch + x + 1):
+                idx = _index(y[dy], uv[c], uv[c + 1])
+                if idx not in entries:
+                    entries[idx] = _entry(idx)
+                    u.mem_write(TABLE + 4 * idx, struct.pack('<I', entries[idx]))
+    return entries
 
 
 @unittest.skipUnless(Uc, 'needs unicorn')
 class LutKernelTest(unittest.TestCase):
-    def run_kernel(self, fmt, shift, strength, rows, y, uv, split=None, split_enabled=True, wake_at=WAKE_AT,
-                   pipe_on=False, in_place=False):
-        """Run one kernel, or plut_split over all kernels (split: True = worker task ready,
+    def run_kernel(self, fmt, strength, rows, y, uv, split=None, split_enabled=True, wake_at=WAKE_AT,
+                   pipe_on=False):
+        """Run one kernel, or plut_split over both kernels (split: True = worker task ready,
         False = the task builder fails)."""
-        name = f'plut_apply_nv{fmt}' + ('i' if in_place else '') + (f'_s{shift}' if shift else '')
         if split is None:
-            kernel = ((pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm) if in_place else
-                      (pl._apply_nv16_asm if fmt == 16 else pl._apply_nv12_asm))
-            extra = '' if in_place or shift not in (0, 1, pl.NU20_SHIFT) else (
-                pl._apply_nv16_ip_asm(shift) if fmt == 16 else pl._apply_nv12_ip_asm(shift)
-            )
-            src = (f'b.w {name};' + pl._blend_asm() + kernel(shift) + extra
-                   + 'plut_draw_popup:bx lr;')
+            src = f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm() + 'plut_draw_popup:bx lr;'
         else:
             src = ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled,
                                                      pipe_stage=PIPE + pipe.ENTRY_STAGE if pipe_on else 0)
@@ -130,27 +162,11 @@ class LutKernelTest(unittest.TestCase):
             u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
         u.mem_write(YB, bytes(y))
         u.mem_write(CB, bytes(uv))
-        entries = {}
-        if shift == pl.NU20_SHIFT:
-            row_offs = {}
-            next_row = 65536
-            for idx in self.indices(fmt, shift, rows, y, uv):
-                uv16 = idx >> 8
-                yy = idx & 0xFF
-                if uv16 not in row_offs:
-                    row_offs[uv16] = next_row
-                    u.mem_write(TABLE + 4 * uv16, struct.pack('<I', next_row))
-                    next_row += 257
-                entries[idx] = _entry(idx)
-                u.mem_write(TABLE + 4 * (row_offs[uv16] + yy), struct.pack('<I', entries[idx]))
-        else:
-            for idx in self.indices(fmt, shift, rows, y, uv):
-                entries[idx] = _entry(idx)
-                u.mem_write(TABLE + 4 * idx, struct.pack('<I', entries[idx]))
+        entries = _fill(u, fmt, rows, W, PITCH, y, uv)
         desc = struct.pack('<7I', YB, CB, W, rows, PITCH, PITCH, TABLE) + bytes(16) + struct.pack('<I', strength)
         u.mem_write(DESC, desc)
         u.reg_write(UC_ARM_REG_R0, DESC)
-        u.reg_write(UC_ARM_REG_R1, shift + (len(pl.TABLE_SHIFTS) if fmt == 12 else 0))
+        u.reg_write(UC_ARM_REG_R1, 1 if fmt == 12 else 0)
         u.reg_write(UC_ARM_REG_R2, 1 if fmt == 16 else 2)
         u.reg_write(UC_ARM_REG_R3, STOCK_DESC if pipe_on else 0)
         u.reg_write(UC_ARM_REG_SP, STACK)
@@ -162,67 +178,34 @@ class LutKernelTest(unittest.TestCase):
         return bytearray(u.mem_read(YB, len(y))), bytearray(u.mem_read(CB, len(uv))), entries
 
     @staticmethod
-    def indices(fmt, shift, rows, y, uv):
-        out = set()
-        for r in range(rows):
-            for x in range(0, W, 2):
-                c = (r if fmt == 16 else r // 2) * PITCH + x
-                for dy in (r * PITCH + x, r * PITCH + x + 1):
-                    out.add(_index(y[dy], uv[c], uv[c + 1], shift))
-        return out
-
-    @staticmethod
-    def model(fmt, shift, strength, rows, y, uv, entries):
-        oy, ouv = bytearray(y), bytearray(uv)
-        byte = lambda e, k: (e >> (8 * k)) & 0xFF
-        step = 1 if fmt == 16 else 2
-        for r in range(0, rows, step):
-            c0 = (r if fmt == 16 else r // 2) * PITCH
-            for x in range(0, W, 2):
-                cb, cr = uv[c0 + x], uv[c0 + x + 1]
-                pos = [r * PITCH + x, r * PITCH + x + 1]
-                if fmt == 12:
-                    pos += [(r + 1) * PITCH + x, (r + 1) * PITCH + x + 1]
-                e = [entries[_index(y[p], cb, cr, shift)] for p in pos]
-                for p, ent in zip(pos, e):
-                    oy[p] = _blend(y[p], byte(ent, 0), strength)
-                if fmt == 16:
-                    ncb = _half(byte(e[0], 1), byte(e[1], 1))
-                    ncr = _half(byte(e[0], 2), byte(e[1], 2))
-                else:
-                    ncb = (sum(byte(v, 1) for v in e) + 2) >> 2
-                    ncr = (sum(byte(v, 2) for v in e) + 2) >> 2
-                ouv[c0 + x] = _blend(cb, ncb, strength)
-                ouv[c0 + x + 1] = _blend(cr, ncr, strength)
-        return oy, ouv
+    def model(fmt, strength, rows, y, uv, entries):
+        return _model(fmt, strength, rows, W, PITCH, y, uv, entries)
 
     def test_kernels(self):
         rng = random.Random(30)
         for fmt, rows in ((16, 3), (12, 4)):
-            for shift in pl.TABLE_SHIFTS:
-                for strength, in_place in itertools.product(range(4), (False, True)):
-                    with self.subTest(fmt=fmt, shift=shift, strength=strength, in_place=in_place):
-                        y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
-                        uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
-                        got_y, got_uv, entries = self.run_kernel(fmt, shift, strength, rows, y, uv,
-                                                                 in_place=in_place)
-                        want_y, want_uv = self.model(fmt, shift, strength, rows, y, uv, entries)
-                        self.assertEqual(got_y, want_y)
-                        self.assertEqual(got_uv, want_uv)
+            for strength in range(4):
+                with self.subTest(fmt=fmt, strength=strength):
+                    y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
+                    uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
+                    got_y, got_uv, entries = self.run_kernel(fmt, strength, rows, y, uv)
+                    want_y, want_uv = self.model(fmt, strength, rows, y, uv, entries)
+                    self.assertEqual(got_y, want_y)
+                    self.assertEqual(got_uv, want_uv)
 
     def test_split(self):
         """Strips shared with the worker give the single-kernel bytes; without a worker, one kernel run."""
         rng = random.Random(31)
         rows = 520                       # 32 strips of 16 and one of 8
-        # (fmt, shift, strength, worker ready, wake at paint, worker strips): the hook does 8 strips
+        # (fmt, strength, worker ready, wake at paint, worker strips): the hook does 8 strips
         # (128 rows) before the worker wakes and takes the other 25; never woken: the hook does all.
-        for fmt, shift, strength, ready, wake, strips in ((16, 0, 0, True, WAKE_AT, 25), (12, 1, 2, True, WAKE_AT, 25),
-                                                          (16, 2, 1, True, 99, 0), (16, 0, 3, False, WAKE_AT, 0)):
-            with self.subTest(fmt=fmt, shift=shift, strength=strength, ready=ready, wake=wake):
+        for fmt, strength, ready, wake, strips in ((16, 0, True, WAKE_AT, 25), (12, 2, True, WAKE_AT, 25),
+                                                   (16, 1, True, 99, 0), (16, 3, False, WAKE_AT, 0)):
+            with self.subTest(fmt=fmt, strength=strength, ready=ready, wake=wake):
                 y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
                 uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
-                got_y, got_uv, entries = self.run_kernel(fmt, shift, strength, rows, y, uv, split=ready, wake_at=wake)
-                want_y, want_uv = self.model(fmt, shift, strength, rows, y, uv, entries)
+                got_y, got_uv, entries = self.run_kernel(fmt, strength, rows, y, uv, split=ready, wake_at=wake)
+                want_y, want_uv = self.model(fmt, strength, rows, y, uv, entries)
                 self.assertEqual(got_y, want_y)
                 self.assertEqual(got_uv, want_uv)
                 self.assertEqual(self.peer_strips, strips)
@@ -235,8 +218,8 @@ class LutKernelTest(unittest.TestCase):
         rows = 520
         y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
         uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
-        got_y, got_uv, entries = self.run_kernel(16, 0, 2, rows, y, uv, split=True, split_enabled=False)
-        self.assertEqual((got_y, got_uv), self.model(16, 0, 2, rows, y, uv, entries))
+        got_y, got_uv, entries = self.run_kernel(16, 2, rows, y, uv, split=True, split_enabled=False)
+        self.assertEqual((got_y, got_uv), self.model(16, 2, rows, y, uv, entries))
         self.assertEqual(self.peer_strips, 0)
         self.assertEqual(self.job_word(par.P_READY), 0)
 
@@ -245,13 +228,12 @@ class LutKernelTest(unittest.TestCase):
         single-kernel bytes."""
         rng = random.Random(33)
         rows = 260
-        for fmt, shift, strength in ((16, 0, 2), (12, 1, 0), (12, 2, 3), (16, 0, 0), (12, 0, 1), (16, 1, 3),
-                                     (16, 3, 0), (12, 3, 2)):
-            with self.subTest(fmt=fmt, shift=shift, strength=strength):
+        for fmt, strength in ((16, 2), (12, 0), (12, 3), (16, 0), (12, 1), (16, 3)):
+            with self.subTest(fmt=fmt, strength=strength):
                 y = bytes(rng.randrange(256) for _ in range(rows * PITCH))
                 uv = bytes(rng.randrange(256) for _ in range(rows * PITCH))
-                got_y, got_uv, entries = self.run_kernel(fmt, shift, strength, rows, y, uv, split=True, pipe_on=True)
-                self.assertEqual((got_y, got_uv), self.model(fmt, shift, strength, rows, y, uv, entries))
+                got_y, got_uv, entries = self.run_kernel(fmt, strength, rows, y, uv, split=True, pipe_on=True)
+                self.assertEqual((got_y, got_uv), self.model(fmt, strength, rows, y, uv, entries))
                 self.assertEqual(struct.unpack('<I', self.u.mem_read(STATE + pipe.PIPE_OFFSET + pipe.A_BUFFERED, 4))[0], 1)
                 self.assertGreater(self.peer_strips, 0)
 
@@ -265,80 +247,106 @@ class LutKernelTest(unittest.TestCase):
             with self.subTest(fmt=fmt):
                 y = rng.randbytes(rows * PITCH)
                 uv = rng.randbytes(rows * PITCH)
-                got_y, got_uv, entries = self.run_kernel(fmt, 0, 2, rows, y, uv,
+                got_y, got_uv, entries = self.run_kernel(fmt, 2, rows, y, uv,
                                                          split=False, wake_at=99, pipe_on=True)
-                self.assertEqual((got_y, got_uv), self.model(fmt, 0, 2, rows, y, uv, entries))
+                self.assertEqual((got_y, got_uv), self.model(fmt, 2, rows, y, uv, entries))
                 self.assertEqual(self.peer_strips, 0)
                 self.assertEqual(self.job_word(par.P_READY), 2)
 
-    def test_in_place_fast_edge_widths(self):
-        """Cached in-place 64 MiB kernels match the Python model across narrow, unaligned, and
-        exact-multiple widths (2, 4, 6, 8, 10, 16, 38) for all 4 strengths."""
+    def run_alone(self, fmt, strength, rows, width, pitch, y, uv, code):
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
+                         (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES)):
+            u.mem_map(base, sz)
+        u.mem_write(CODE, code)
+        u.mem_write(YB, y)
+        u.mem_write(CB, uv)
+        entries = _fill(u, fmt, rows, width, pitch, y, uv)
+        desc = struct.pack('<7I', YB, CB, width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', strength)
+        u.mem_write(DESC, desc)
+        u.reg_write(UC_ARM_REG_R0, DESC)
+        u.reg_write(UC_ARM_REG_SP, STACK)
+        u.reg_write(UC_ARM_REG_LR, DONE | 1)
+        u.emu_start(CODE | 1, DONE)
+        self.assertEqual(u.reg_read(UC_ARM_REG_SP), STACK)
+        oy, ouv = _model(fmt, strength, rows, width, pitch, y, uv, entries)
+        self.assertEqual(bytearray(u.mem_read(YB, len(y))), oy)
+        self.assertEqual(bytearray(u.mem_read(CB, len(uv))), ouv)
+
+    def test_edge_widths(self):
+        """Narrow, unaligned and exact-multiple widths (2 .. 38) for all 4 strengths."""
         rng = random.Random(34)
         for fmt, rows in ((16, 3), (12, 4)):
-            kernel = pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm
-            src = f'b.w plut_apply_nv{fmt}i;' + pl._blend_asm() + kernel(0) + 'plut_draw_popup:bx lr;'
-            code = assemble(src, CODE, 0x4000)
-            for width in (2, 4, 6, 8, 10, 16, 38):
+            code = assemble(f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm()
+                            + 'plut_draw_popup:bx lr;', CODE, 0x4000)
+            for width in (2, 4, 6, 8, 10, 12, 14, 16, 20, 38):
                 pitch = (width + 3) & ~3
                 for strength in range(4):
                     with self.subTest(fmt=fmt, width=width, strength=strength):
-                        y = rng.randbytes(rows * pitch)
-                        uv = rng.randbytes(rows * pitch)
-                        entries = {}
-                        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-                        for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
-                                         (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES)):
-                            u.mem_map(base, sz)
-                        u.mem_write(CODE, code)
-                        u.mem_write(YB, y)
-                        u.mem_write(CB, uv)
-                        for r in range(rows):
-                            for x in range(0, width, 2):
-                                cpos = (r if fmt == 16 else r // 2) * pitch + x
-                                for dy in (r * pitch + x, r * pitch + x + 1):
-                                    idx = _index(y[dy], uv[cpos], uv[cpos + 1], 0)
-                                    if idx not in entries:
-                                        entries[idx] = _entry(idx)
-                                        u.mem_write(TABLE + 4 * idx, struct.pack('<I', entries[idx]))
-                        desc = struct.pack('<7I', YB, CB, width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', strength)
-                        u.mem_write(DESC, desc)
-                        u.reg_write(UC_ARM_REG_R0, DESC)
-                        u.reg_write(UC_ARM_REG_SP, STACK)
-                        u.reg_write(UC_ARM_REG_LR, DONE | 1)
-                        u.emu_start(CODE | 1, DONE)
-                        oy, ouv = bytearray(y), bytearray(uv)
-                        byte = lambda e, k: (e >> (8 * k)) & 0xFF
-                        step = 1 if fmt == 16 else 2
-                        for r in range(0, rows, step):
-                            c0 = (r if fmt == 16 else r // 2) * pitch
-                            for x in range(0, width, 2):
-                                cb, cr = uv[c0 + x], uv[c0 + x + 1]
-                                pos = [r * pitch + x, r * pitch + x + 1]
-                                if fmt == 12:
-                                    pos += [(r + 1) * pitch + x, (r + 1) * pitch + x + 1]
-                                e = [entries[_index(y[p], cb, cr, 0)] for p in pos]
-                                for p, ent in zip(pos, e):
-                                    oy[p] = _blend(y[p], byte(ent, 0), strength)
-                                if fmt == 16:
-                                    ncb = _half(byte(e[0], 1), byte(e[1], 1))
-                                    ncr = _half(byte(e[0], 2), byte(e[1], 2))
-                                else:
-                                    ncb = (sum(byte(v, 1) for v in e) + 2) >> 2
-                                    ncr = (sum(byte(v, 2) for v in e) + 2) >> 2
-                                ouv[c0 + x] = _blend(cb, ncb, strength)
-                                ouv[c0 + x + 1] = _blend(cr, ncr, strength)
-                        self.assertEqual(bytearray(u.mem_read(YB, len(y))), oy)
-                        self.assertEqual(bytearray(u.mem_read(CB, len(uv))), ouv)
+                        self.run_alone(fmt, strength, rows, width, pitch, rng.randbytes(rows * pitch),
+                                       rng.randbytes(rows * pitch), code)
+
+    def test_multi_tile_and_extremes(self):
+        """300 x 8 (three tiles of a strip) at every strength, and every chroma corner: Cb, Cr in
+        {0, 1, 7, 8, 127, 128, 255} with entries at both ends of each byte."""
+        rng = random.Random(35)
+        width, rows, pitch = 300, 8, 304
+        for fmt in (16, 12):
+            code = assemble(f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm()
+                            + 'plut_draw_popup:bx lr;', CODE, 0x4000)
+            for strength in range(4):
+                with self.subTest(fmt=fmt, strength=strength):
+                    y = rng.randbytes(rows * pitch)
+                    corners = (0, 1, 7, 8, 127, 128, 254, 255)
+                    uv = bytearray(rng.randbytes(rows * pitch))
+                    for i in range(0, len(uv), 2):
+                        if rng.random() < 0.5:
+                            uv[i], uv[i + 1] = rng.choice(corners), rng.choice(corners)
+                    self.run_alone(fmt, strength, rows, width, pitch, y, bytes(uv), code)
+
+    def test_q16_index_every_chroma(self):
+        """SMULWB / SMULWT by Q16_K over every Cb | Cr << 8 halfword, both halves, in Unicorn, is
+        the Q16 row from the table's signed-Cr base, and stays inside the pool."""
+        from z30_extensions.host import photo_lut as host
+        src = ('push {r4-r6,lr};movw r4,#0x2000;movt r4,#0x0100;movw r5,#32768;'
+               'lp:ldr r6,[r0],#4;' + pl._smulw('r3', 'r4', 'r6') + 'str r3,[r1],#4;'
+               + pl._smulw('r3', 'r4', 'r6', True) + 'str r3,[r2],#4;subs r5,#1;bne lp;pop {r4-r6,pc};')
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        data = 0x20000000
+        u.mem_map(CODE, 0x1000)
+        u.mem_map(data, 0x100000)
+        u.mem_map(DONE, 0x1000)
+        u.mem_write(CODE, assemble(src, CODE, 256))
+        halves = list(range(65536))
+        u.mem_write(data, struct.pack('<65536H', *halves))
+        u.reg_write(UC_ARM_REG_R0, data)
+        u.reg_write(UC_ARM_REG_R1, data + 0x20000)
+        u.reg_write(UC_ARM_REG_R2, data + 0x40000)
+        u.reg_write(UC_ARM_REG_SP, data + 0xF0000)
+        u.reg_write(UC_ARM_REG_LR, DONE | 1)
+        u.emu_start(CODE | 1, DONE)
+        lo = struct.unpack('<32768i', u.mem_read(data + 0x20000, 0x20000))
+        hi = struct.unpack('<32768i', u.mem_read(data + 0x40000, 0x20000))
+        got = [v for pair in zip(lo, hi) for v in pair]
+        base = host.Q16_BASE_OFFSET // 4
+        self.assertEqual(host.Q16_K, 0x01002000)
+        for h, v in zip(halves, got):
+            cb, cr = h & 0xFF, h >> 8
+            self.assertEqual(base + v, _index(0, cb, cr), hex(h))
+        top = max(_index(255, cb, 255) for cb in range(256))
+        self.assertLess(4 * top + 4, pl.D2_PAYLOAD_BYTES)
+        self.assertEqual(min(_index(0, 0, cr) for cr in range(256)), 0)
 
     def test_dsp_blend_exhaustive_65536(self):
-        """Exhaustively verify all 65,536 byte pairs for UHSUB8+USUB8 (50%) and UHSUB8+SHADD8+USUB8 (75%/25%)."""
+        """Exhaustively verify all 65,536 byte pairs for UHSUB8+USUB8 (50%) and UHSUB8+SHADD8+USUB8
+        (75%/25%), and the DLTP chroma average ~UHADD8(~a, ~b) == (a + b + 1) >> 1."""
         src = (
-            'push {r4-r8,lr};movs r8,#0;movw r7,#16384;'
+            'push {r4-r9,lr};movs r8,#0;movw r7,#16384;movw r9,#0;movt r9,#0x2005;'
             'lp:ldr r4,[r0],#4;ldr r5,[r1],#4;'
             + pl._uhsub8('r6', 'r4', 'r5') + pl._usub8('r12', 'r4', 'r6') + 'str r12,[r2],#4;'
             + pl._shadd8('r6', 'r6', 'r8') + pl._usub8('r12', 'r4', 'r6') + 'str r12,[r3],#4;'
-            + 'subs r7,#1;bne lp;pop {r4-r8,pc};'
+            + 'mvn r4,r4;mvn r5,r5;' + pl._uhadd8('r6', 'r4', 'r5') + 'mvn r6,r6;str r6,[r9],#4;'
+            + 'subs r7,#1;bne lp;pop {r4-r9,pc};'
         )
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         data = 0x20000000
@@ -359,77 +367,7 @@ class LutKernelTest(unittest.TestCase):
         u.emu_start(CODE | 1, DONE)
         self.assertEqual(bytes(u.mem_read(data + 0x20000, 65536)), bytes(_half(x, y) for x, y in zip(a, b)))
         self.assertEqual(bytes(u.mem_read(data + 0x30000, 65536)), bytes(_half(x, _half(x, y)) for x, y in zip(a, b)))
-
-    def test_nu20_multi_tile_and_host_format(self):
-        """Verify host NU20 partition/compression and multi-tile (300x8) NU20 kernels in Unicorn."""
-        from z30_extensions.host import photo_lut as hpl
-
-        dir_idx, reps = hpl._nu20_partition()
-        self.assertEqual(dir_idx.shape, (256, 256))
-        self.assertLessEqual(len(reps), hpl.NU20_MAX_ROWS)
-        # Verify directory offsets and 257-word stride on a synthetic 64 MiB payload (just check structure)
-        # Run a 300x8 multi-tile Unicorn test on NV16 and NV12 for all 4 strengths.
-        rng = random.Random(35)
-        width, rows, pitch = 300, 8, 304
-        for fmt in (16, 12):
-            kernel = pl._apply_nv16_ip_asm if fmt == 16 else pl._apply_nv12_ip_asm
-            src = f'b.w plut_apply_nv{fmt}i_s3;' + pl._blend_asm() + kernel(3) + 'plut_draw_popup:bx lr;'
-            code = assemble(src, CODE, 0x4000)
-            for strength in range(4):
-                with self.subTest(fmt=fmt, strength=strength):
-                    y = rng.randbytes(rows * pitch)
-                    uv = rng.randbytes(rows * pitch)
-                    u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-                    for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
-                                     (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, hpl.NU20_PAYLOAD_BYTES)):
-                        u.mem_map(base, sz)
-                    u.mem_write(CODE, code)
-                    u.mem_write(YB, y)
-                    u.mem_write(CB, uv)
-                    entries, row_offs, next_row = {}, {}, hpl.NU20_DIR_ENTRIES
-                    for r in range(rows):
-                        for x in range(0, width, 2):
-                            cpos = (r if fmt == 16 else r // 2) * pitch + x
-                            cb, cr = uv[cpos], uv[cpos + 1]
-                            uv16 = cb | (cr << 8)
-                            if uv16 not in row_offs:
-                                row_offs[uv16] = next_row
-                                u.mem_write(TABLE + 4 * uv16, struct.pack('<I', next_row))
-                                next_row += hpl.NU20_ROW_STRIDE
-                            for dy in (r * pitch + x, r * pitch + x + 1):
-                                idx = _index(y[dy], cb, cr, 3)
-                                if idx not in entries:
-                                    entries[idx] = _entry(idx)
-                                    u.mem_write(TABLE + 4 * (row_offs[uv16] + y[dy]), struct.pack('<I', entries[idx]))
-                    desc = struct.pack('<7I', YB, CB, width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', strength)
-                    u.mem_write(DESC, desc)
-                    u.reg_write(UC_ARM_REG_R0, DESC)
-                    u.reg_write(UC_ARM_REG_SP, STACK)
-                    u.reg_write(UC_ARM_REG_LR, DONE | 1)
-                    u.emu_start(CODE | 1, DONE)
-                    oy, ouv = bytearray(y), bytearray(uv)
-                    byte = lambda e, k: (e >> (8 * k)) & 0xFF
-                    step = 1 if fmt == 16 else 2
-                    for r in range(0, rows, step):
-                        c0 = (r if fmt == 16 else r // 2) * pitch
-                        for x in range(0, width, 2):
-                            cb, cr = uv[c0 + x], uv[c0 + x + 1]
-                            pos = [r * pitch + x, r * pitch + x + 1]
-                            if fmt == 12:
-                                pos += [(r + 1) * pitch + x, (r + 1) * pitch + x + 1]
-                            e = [entries[_index(y[p], cb, cr, 3)] for p in pos]
-                            for p, ent in zip(pos, e):
-                                oy[p] = _blend(y[p], byte(ent, 0), strength)
-                            if fmt == 16:
-                                ncb = _half(byte(e[0], 1), byte(e[1], 1))
-                                ncr = _half(byte(e[0], 2), byte(e[1], 2))
-                            else:
-                                ncb = (sum(byte(v, 1) for v in e) + 2) >> 2
-                                ncr = (sum(byte(v, 2) for v in e) + 2) >> 2
-                            ouv[c0 + x] = _blend(cb, ncb, strength)
-                            ouv[c0 + x + 1] = _blend(cr, ncr, strength)
-                    self.assertEqual(bytearray(u.mem_read(YB, len(y))), oy)
-                    self.assertEqual(bytearray(u.mem_read(CB, len(uv))), ouv)
+        self.assertEqual(bytes(u.mem_read(data + 0x50000, 65536)), bytes(_half(x, y) for x, y in zip(a, b)))
 
     def job_word(self, off):
         return struct.unpack('<I', self.u.mem_read(JOB + off, 4))[0]

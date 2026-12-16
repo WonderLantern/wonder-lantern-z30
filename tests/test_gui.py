@@ -346,7 +346,7 @@ class GuiHelperTests(unittest.TestCase):
                 return dict(source=source, output=str(out_path), source_size=size,
                             bytes=photo_lut.YF4_FILE_BYTES, payload_sha256='b' * 64, mipu=dict(flags=1))
 
-            with patch('z30_extensions.host.photo_lut.build_yf4_from_cube_text', side_effect=fake_build_from_text):
+            with patch('z30_extensions.host.photo_lut.build_dltp_from_cube_text', side_effect=fake_build_from_text):
                 r1 = api.convert_builtin_lut('fuji-nc', str(root), 1, overwrite=False)
                 self.assertTrue(r1['ok'])
                 self.assertEqual(r1['rel'], 'Z30/LUT/LUT01.YF4')

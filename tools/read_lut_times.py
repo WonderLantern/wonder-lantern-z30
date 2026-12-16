@@ -67,15 +67,15 @@ def history(dev, offset):
 
 
 def load_line(dev, offset):
-    """The last card load of a table (photo_lut.ST_LD_*): total, card reads and, for DLT8,
+    """The last card load of a table (photo_lut.ST_LD_*): total, card reads and, for DLT8 / DLTC / DLTP,
     the expansion left after the last read, the worker's share and the decoders' 1 ms waits."""
     state = read(dev, menu_base(dev) + offset, pl.ST_LD_KIND + 4)
     total, rd, tail, kind = (struct.unpack_from('<I', state, o)[0]
                              for o in (pl.ST_LOAD_MS, pl.ST_LD_READ, pl.ST_LD_DEC, pl.ST_LD_KIND))
     fmt = kind & 0xFF
-    name = {0: '64 MiB (or reduced)', 1: 'NU20', 2: 'DLT8', 3: 'DLTC'}.get(fmt, f'kind {fmt}')
+    name = {0: '64 MiB (or reduced)', 1: 'NU20', 2: 'DLT8', 3: 'DLTC', pl.LD_KIND_DLTP: 'DLTP'}.get(fmt, f'kind {fmt}')
     text = f'Last table load: {name}, total {total} ms, card reads {rd} ms'
-    if fmt in (2, 3):
+    if fmt in (2, 3, pl.LD_KIND_DLTP):
         if tail >> 31:
             err = tail & 0x7FFFFFFF
             why = ('a card read failed' if err == 1 else

@@ -1,4 +1,4 @@
-"""DLT8 / DLTC: the lossless compressed 64 MiB .YF4 (#82), host round trip and the camera loader in Unicorn."""
+"""DLTP: the camera's 64 MiB .YF4 (#82), host round trip and the camera loader in Unicorn."""
 import struct
 import unittest
 
@@ -68,49 +68,74 @@ def _header(hdr_len, version, payload_bytes):
 
 
 @unittest.skipUnless(np is not None, 'needs numpy')
-class Dlt8HostTest(unittest.TestCase):
+class DltpHostTest(unittest.TestCase):
     def test_round_trip_and_sizes(self):
-        table = _table()
-        blob, entries = host.compress_yf4_payload_to_dlt8(table, with_count=True)
-        self.assertEqual(len(blob), host.DLT8_PAYLOAD_BYTES)
-        self.assertLessEqual(entries, 256)
-        self.assertEqual(host.expand_dlt8_payload(blob), table)
-        sizes = {host.YF4_FILE_BYTES, host.YF4_RGB65_FILE_BYTES, host.NU20_FILE_BYTES,
-                 host.NU20_RGB65_FILE_BYTES, host.DLT8_FILE_BYTES, host.DLT8_RGB65_FILE_BYTES}
-        self.assertEqual(len(sizes), 6)
-
-    def test_plane_sum_catches_a_flipped_index(self):
-        blob = bytearray(host.compress_yf4_payload_to_dlt8(_table()))
-        blob[host.DLT8_BLOCK_BYTES + 7 * host.DLT8_PLANE_BYTES + 100] ^= 1
-        with self.assertRaises(ValueError):
-            host.expand_dlt8_payload(bytes(blob))
-
-    def test_dltc_round_trip(self):
-        for table, offsets in ((_table(), True), (_copy_table(), False), (_copy_table(), True)):
-            blob, stats = host.compress_yf4_payload_to_dltc(table, with_stats=True, offset_copies=offsets)
-            self.assertEqual(stats['copy_offset'] > 0, offsets)
-            self.assertEqual(len(blob), host.DLTC_PAYLOAD_BYTES)
-            self.assertLessEqual(stats['used_bytes'], host.DLTC_PAYLOAD_BYTES)
-            for b, data in host.expand_dltc_payload(blob, batches=[0, 1, 40, 63]).items():
-                self.assertEqual(data, table[b << 20:(b + 1) << 20], b)
-        self.assertGreater(stats['copy_above'], 0)
-        self.assertGreater(stats['copy_offset'], 0)
+        for table in (_table(), _copy_table()):
+            blob, stats = host.compress_yf4_payload_to_dltp(table, with_stats=True)
+            self.assertEqual(len(blob), host.DLTP_PAYLOAD_BYTES)
+            self.assertEqual(stats['copy_offset'], 0)
+            self.assertEqual(host.expand_dltp_payload(blob), table)
         sizes = {host.YF4_FILE_BYTES, host.YF4_RGB65_FILE_BYTES, host.NU20_FILE_BYTES, host.NU20_RGB65_FILE_BYTES,
-                 host.DLT8_FILE_BYTES, host.DLT8_RGB65_FILE_BYTES, host.DLTC_FILE_BYTES, host.DLTC_RGB65_FILE_BYTES}
-        self.assertEqual(len(sizes), 8)
+                 host.DLT8_FILE_BYTES, host.DLT8_RGB65_FILE_BYTES, host.DLTC_FILE_BYTES, host.DLTC_RGB65_FILE_BYTES,
+                 host.DLTP_FILE_BYTES, host.DLTP_RGB65_FILE_BYTES, host.YF4_HEADER_BYTES, host.RGB65_FILE_BYTES}
+        self.assertEqual(len(sizes), 12)
 
-    def test_dltc_plane_sum_catches_a_flipped_word(self):
-        blob = bytearray(host.compress_yf4_payload_to_dltc(_copy_table()))
+    def test_permutation(self):
+        table = _table()
+        perm = host.dltp_permute(table)
+        w = np.frombuffer(perm, '<u4')[:70000]
+        t = np.frombuffer(table, '<u4')[:70000]
+        self.assertTrue(np.all(w & 0xFF == t & 0xFF))
+        self.assertTrue(np.all((w >> 8) & 0xFF == 0))
+        self.assertTrue(np.all((w >> 16) & 0xFF == 255 - ((t >> 8) & 0xFF)))
+        self.assertTrue(np.all(w >> 24 == 255 - ((t >> 16) & 0xFF)))
+        self.assertEqual(host.dltp_unpermute(perm), table)
+
+    def test_q16_layout(self):
+        pool = np.frombuffer(host.q16_layout(host.dltp_permute(_table())), '<u4')
+        src = np.frombuffer(host.dltp_permute(_table()), '<u4').reshape(256, 256, 256)
+        for cr, cb, y in ((0, 0, 0), (0, 7, 255), (0, 8, 0), (127, 255, 255), (128, 0, 0), (255, 255, 255), (200, 99, 3)):
+            word = (cr ^ 128) * (host.Q16_PLANE_STRIDE // 4) + cb * 256 + cb // 8 + y
+            self.assertEqual(pool[word], src[cr, cb, y], (cr, cb, y))
+
+    def test_plane_sum_catches_a_flipped_word(self):
+        blob = bytearray(host.compress_yf4_payload_to_dltp(_copy_table()))
         pad = struct.unpack_from('<I', blob, 2048)[0] & 511      # zeros in front of batch 0's stream
         blob[host.DLTC_BLOCK_BYTES + pad + 100] ^= 1
         with self.assertRaises(ValueError):
-            host.expand_dltc_payload(bytes(blob), batches=[0])
+            host.expand_dltp_payload(bytes(blob))
 
     def test_too_many_deltas_is_refused(self):
         rng = np.random.default_rng(1)
         table = rng.integers(0, 1 << 24, size=host.YF4_ENTRIES, dtype=np.uint32).astype('<u4').tobytes()
         with self.assertRaises(ValueError):
-            host.compress_yf4_payload_to_dlt8(table)
+            host.compress_yf4_payload_to_dltp(table)
+
+    def test_files_convert_to_dltp(self):
+        """A 64 MiB, a DLTC and a DLTP file all become the same DLTP file (header kept)."""
+        import tempfile
+        from pathlib import Path
+        table = _copy_table()
+        hdr = bytearray(_header(host.RGB65_FILE_BYTES, 1, host.YF4_PAYLOAD_BYTES))
+        hdr[48:52] = b'Test'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / 'v1.YF4').write_bytes(bytes(hdr) + table)
+            v4 = bytearray(hdr)
+            struct.pack_into('<II', v4, 4, host.DLTC_VERSION, host.RGB65_FILE_BYTES)
+            (tmp / 'v4.YF4').write_bytes(bytes(v4) + host.compress_yf4_payload_to_dltc(table))
+            outs = []
+            for name in ('v1', 'v4'):
+                info = host.build_dltp_from_yf4(tmp / f'{name}.YF4', tmp / f'{name}-5.YF4')
+                self.assertEqual(info['bytes'], host.DLTP_RGB65_FILE_BYTES)
+                outs.append((tmp / f'{name}-5.YF4').read_bytes())
+            host.build_dltp_from_yf4(tmp / 'v1-5.YF4', tmp / 'again.YF4')
+            outs.append((tmp / 'again.YF4').read_bytes())
+        self.assertEqual(outs[0], outs[1])
+        self.assertEqual(outs[0], outs[2])
+        self.assertEqual(struct.unpack_from('<4I', outs[0]), (host.YF4_MAGIC, host.DLTP_VERSION,
+                                                                host.RGB65_FILE_BYTES, host.DLTP_PAYLOAD_BYTES))
+        self.assertEqual(outs[0][48:52], b'Test')
 
 
 def _image():
@@ -165,18 +190,18 @@ class _Cpu:
 
 
 @unittest.skipUnless(Uc and np is not None, 'needs unicorn and numpy')
-class Dlt8LoaderTest(unittest.TestCase):
+class DltpLoaderTest(unittest.TestCase):
     """plut_ensure_loaded on a fake card and pool, with the decoder on a second (emulated) core:
-    the DLT8 file must expand to the D2 layout whatever the interleaving."""
+    the DLTP file must expand to the Q16 layout whatever the interleaving."""
 
     @classmethod
     def setUpClass(cls):
         cls.table = _table()
-        cls.dlt8 = host.compress_yf4_payload_to_dlt8(cls.table)
         cls.copies = _copy_table()
-        cls.dltc = {'literal': host.compress_yf4_payload_to_dltc(cls.table),
-                    'copies': host.compress_yf4_payload_to_dltc(cls.copies, offset_copies=True),
-                    'default': host.compress_yf4_payload_to_dltc(cls.copies)}
+        cls.dltp = {'literal': host.compress_yf4_payload_to_dltp(cls.table),
+                    'copies': host.compress_yf4_payload_to_dltp(cls.copies)}
+        cls.pools = {id(cls.table): host.q16_layout(host.dltp_permute(cls.table)),
+                     id(cls.copies): host.q16_layout(host.dltp_permute(cls.copies))}
         cls.code = _image()
 
     def setUp(self):
@@ -201,6 +226,7 @@ class Dlt8LoaderTest(unittest.TestCase):
         self.u.mem_write(DLT8, blob)
         self.u.mem_write(PAR_FOR, par)
         self.u.mem_write(FW, bytes.fromhex('7047') * (FW_BYTES // 2))
+        self.alloc_bytes = None
 
     def _seek(self, cpu):
         off, whence, out = cpu.reg(UC_ARM_REG_R1), cpu.reg(UC_ARM_REG_R2), cpu.reg(UC_ARM_REG_R3)
@@ -279,139 +305,112 @@ class Dlt8LoaderTest(unittest.TestCase):
         return self.cpu.reg(UC_ARM_REG_R0)
 
     def assert_table(self, table=None):
+        """The pool holds the Q16 layout of the table (the free words are not checked)."""
         table = table or self.table
-        mem = self.u.mem_read(POOL, pl.D2_PAYLOAD_BYTES)
-        plane = 256 * 1024
-        for p in range(256):
-            off = p * pl.D2_PLANE_STRIDE
-            if mem[off:off + plane] != table[p * plane:(p + 1) * plane]:
-                self.fail(f'Cr plane {p} differs')
+        want = np.frombuffer(self.pools[id(table)], '<u4')
+        got = np.frombuffer(bytes(self.u.mem_read(POOL, pl.D2_PAYLOAD_BYTES)), '<u4')
+        used = np.ones(len(want), bool)
+        plane = pl.D2_PLANE_STRIDE // 4
+        for g in range(32):
+            used[g * 2049 + 2048::plane] = False
+        bad = np.nonzero((got != want) & used)[0]
+        if len(bad):
+            w = int(bad[0])
+            self.fail(f'word {w} (slot {w // plane}) differs: {got[w]:#x} != {want[w]:#x}')
 
-    def dlt8_file(self, hdr_len=host.RGB65_FILE_BYTES, blob=None):
-        return _header(hdr_len, host.DLT8_VERSION, host.DLT8_PAYLOAD_BYTES) + (blob or self.dlt8)
+    def file_(self, which, hdr_len=host.RGB65_FILE_BYTES, blob=None, version=host.DLTP_VERSION):
+        return _header(hdr_len, version, host.DLTP_PAYLOAD_BYTES) + (blob or self.dltp[which])
 
-    def test_dlt8_two_cores(self):
-        self.assertEqual(self.load(self.dlt8_file()), 1)
-        self.assertEqual(self.alloc_bytes, pl.D2_POOL_BYTES)
-        self.assertEqual(self.word(pl.ST_LOADED_SLOT), SLOT)
-        self.assertEqual(self.word(pl.ST_SHIFT), 0)
-        kind = self.word(pl.ST_LD_KIND)
-        self.assertEqual(kind & 0xFF, 2)
-        worker_planes = (kind >> 8) & 0xFFF
-        self.assertLess(worker_planes, 256)
-        self.assertEqual(self.reads, [512, 512, host.DLT8_BLOCK_BYTES] + [pl.DLT8_BATCH_BYTES] * pl.DLT8_BATCHES)
-        # The caller reads the header and the dictionary, the worker every batch.
-        self.assertEqual(self.readers, ['caller'] * 3 + ['worker'] * pl.DLT8_BATCHES)
-        self.assertEqual(self.word(pl.ST_LD_READ), (1 + pl.DLT8_BATCHES) * READ_MS)
-        self.assertEqual(self.word(pl.ST_LOAD_MS), (3 + pl.DLT8_BATCHES) * READ_MS)
-        # Decode statistics after the dictionary: every batch counted once, the worker's match its planes.
-        stats = struct.unpack('<32I', self.u.mem_read(POOL + pl.D2_PAYLOAD_BYTES + pl.DLT8_STATS_OFFSET,
-                                                       pl.DLT8_STATS_BYTES))
-        batches = [stats[8 * r] for r in range(4)]
-        self.assertEqual(sum(batches), pl.DLT8_BATCHES)
-        self.assertEqual(4 * (batches[2] + batches[3]), worker_planes)
-        self.assertLessEqual(batches[3], pl.DLT8_BATCHES - pl.DLT8_WORKER_MIN_LEFT + 1)
-        self.assertGreater(batches[0], 0)     # the caller expanded during the reads
-        self.assert_table()
+    def dltp_reads(self, which):
+        sizes = [w & ~511 for w in struct.unpack_from('<64I', self.dltp[which], 2048)]
+        return [512, 512, host.DLTC_BLOCK_BYTES] + sizes
 
-    def test_dlt8_two_cores_at_uneven_speeds(self):
+    def test_two_cores(self):
+        # Some batches carry most of a sector of zeros in front: their streams end at the top of
+        # the region, which the last plane's output reaches to 4 B.
+        pads = [w & 511 for which in self.dltp for w in struct.unpack_from('<64I', self.dltp[which], 2048)]
+        self.assertGreater(max(pads), 128)
+        for which, table in (('copies', self.copies), ('literal', self.table)):
+            with self.subTest(which=which):
+                self.setUp()
+                self.assertEqual(self.load(self.file_(which)), 1, hex(self.word(pl.ST_LD_DEC)))
+                self.assertEqual(self.alloc_bytes, pl.D2_POOL_BYTES)
+                self.assertEqual(self.word(pl.ST_LOADED_SLOT), SLOT)
+                self.assertEqual(self.word(pl.ST_SHIFT), 0)
+                kind = self.word(pl.ST_LD_KIND)
+                self.assertEqual(kind & 0xFF, pl.LD_KIND_DLTP)
+                worker_planes = (kind >> 8) & 0xFFF
+                self.assertLess(worker_planes, 256)
+                self.assertEqual(self.reads, self.dltp_reads(which))
+                # The caller reads the header and the block, the worker every batch.
+                self.assertEqual(self.readers, ['caller'] * 3 + ['worker'] * pl.DLT8_BATCHES)
+                self.assertEqual(self.word(pl.ST_LD_READ), (1 + pl.DLT8_BATCHES) * READ_MS)
+                self.assertEqual(self.word(pl.ST_LOAD_MS), (3 + pl.DLT8_BATCHES) * READ_MS)
+                # Decode statistics after the block: every batch counted once, the worker's match its planes.
+                stats = struct.unpack('<32I', self.u.mem_read(POOL + pl.D2_PAYLOAD_BYTES + pl.DLT8_STATS_OFFSET,
+                                                               pl.DLT8_STATS_BYTES))
+                batches = [stats[8 * r] for r in range(4)]
+                self.assertEqual(sum(batches), pl.DLT8_BATCHES)
+                self.assertEqual(4 * (batches[2] + batches[3]), worker_planes)
+                self.assertLessEqual(batches[3], pl.DLT8_BATCHES - pl.DLT8_WORKER_MIN_LEFT + 1)
+                self.assertGreater(batches[0], 0)     # the caller expanded during the reads
+                self.assert_table(table)
+
+    def test_uneven_speeds(self):
         # Both cores expand batches after the last read; whatever their relative speed, a batch's
         # planes must never be expanded by both (in place, later planes overwrite earlier input).
         for slices, seed in (((20_000, 3_000), None), ((3_000, 20_000), None), ((60_000, 7_000), 1),
                              ((7_000, 60_000), 2), ((30_000, 30_000), 3)):
             with self.subTest(slices=slices, seed=seed):
                 self.setUp()
-                self.assertEqual(self.load(self.dlt8_file(), slices=slices, seed=seed), 1,
+                self.assertEqual(self.load(self.file_('copies'), slices=slices, seed=seed), 1,
                                  hex(self.word(pl.ST_LD_DEC)))
                 kind = self.word(pl.ST_LD_KIND)
                 self.assertEqual(((kind >> 8) & 0xFFF) % pl.DLT8_BATCH, 0)
-                self.assert_table()
+                self.assert_table(self.copies)
 
-    def test_dlt8_without_worker(self):
-        self.assertEqual(self.load(self.dlt8_file(host.YF4_HEADER_BYTES), 'no worker'), 1)
+    def test_without_worker(self):
+        self.assertEqual(self.load(self.file_('literal', host.YF4_HEADER_BYTES), 'no worker'), 1)
         self.assertEqual((self.word(pl.ST_LD_KIND) >> 8) & 0xFFF, 0)
+        self.assertEqual(self.readers, ['caller'] * (2 + pl.DLT8_BATCHES))
+        self.assertEqual(self.caller_sleeps, pl.DLT8_BATCHES // 4)   # only the reader's yields
         self.assert_table()
         # Same slot again: already resident, no read.
-        self.assertEqual(self.load(self.dlt8_file(host.YF4_HEADER_BYTES)), 1)
+        self.assertEqual(self.load(self.file_('literal', host.YF4_HEADER_BYTES)), 1)
         self.assertEqual(self.reads, [])
 
     def test_worker_alone_reads_and_the_caller_expands(self):
         # par_for never runs a chunk on the caller: the worker reads it all and expands all but the
         # last DLT8_WORKER_MIN_LEFT - 1 batches, which the caller's own last call expands.
-        self.assertEqual(self.load(self.dlt8_file(), 'worker only'), 1)
+        self.assertEqual(self.load(self.file_('copies'), 'worker only'), 1)
         self.assertEqual(self.readers, ['caller'] * 3 + ['worker'] * pl.DLT8_BATCHES)
         self.assertEqual((self.word(pl.ST_LD_KIND) >> 8) & 0xFFF,
                          4 * (pl.DLT8_BATCHES - pl.DLT8_WORKER_MIN_LEFT + 1))
-        self.assert_table()
+        self.assert_table(self.copies)
 
     def test_caller_reads_when_the_worker_is_late(self):
         # The worker starts only after DLT8_READER_WAIT ms of the caller waiting: by then the
         # caller has claimed the reading; the worker, when it comes, only expands.
-        self.assertEqual(self.load(self.dlt8_file(), 'late worker'), 1)
+        self.assertEqual(self.load(self.file_('copies'), 'late worker'), 1)
         self.assertEqual(self.readers, ['caller'] * (3 + pl.DLT8_BATCHES))
         self.assertGreaterEqual(self.caller_sleeps, pl.DLT8_READER_WAIT)
-        self.assert_table()
+        self.assert_table(self.copies)
 
-    def test_without_a_worker_the_caller_reads_at_once(self):
-        self.assertEqual(self.load(self.dlt8_file(), 'no worker'), 1)
-        self.assertEqual(self.readers, ['caller'] * (3 + pl.DLT8_BATCHES))
-        self.assertEqual(self.caller_sleeps, pl.DLT8_BATCHES // 4)   # only the reader's yields
-        self.assert_table()
-
-    def test_corrupt_plane_fails_the_load(self):
-        for mode in ('worker', 'no worker'):
-            with self.subTest(mode=mode):
-                blob = bytearray(self.dlt8)
-                blob[host.DLT8_BLOCK_BYTES + 200 * host.DLT8_PLANE_BYTES + 5000] ^= 0x10
-                self.assertEqual(self.load(self.dlt8_file(blob=bytes(blob)), mode), pl.R_FS_READ)
-                self.assertEqual(self.word(pl.ST_LOADED_SLOT), 0)
-                err = self.word(pl.ST_LD_DEC)
-                self.assertEqual(err & ~0x10000, 0x80000000 | 0x8000 | 200)
-
-    def dltc_file(self, which, hdr_len=host.RGB65_FILE_BYTES, blob=None):
-        return _header(hdr_len, host.DLTC_VERSION, host.DLTC_PAYLOAD_BYTES) + (blob or self.dltc[which])
-
-    def dltc_reads(self, which):
-        sizes = [w & ~511 for w in struct.unpack_from('<64I', self.dltc[which], 2048)]
-        return [512, 512, host.DLTC_BLOCK_BYTES] + sizes
-
-    def test_dltc_two_cores(self):
-        # Some batches carry most of a sector of zeros in front: their streams end at the top of
-        # the region, where expanded output never reaches.
-        pads = [w & 511 for which in self.dltc for w in struct.unpack_from('<64I', self.dltc[which], 2048)]
-        self.assertGreater(max(pads), 128)   # more than the 128 B the output stops short of the top
-        for which, table in (('copies', self.copies), ('default', self.copies), ('literal', self.table)):
-            with self.subTest(which=which):
-                self.setUp()
-                self.assertEqual(self.load(self.dltc_file(which)), 1, hex(self.word(pl.ST_LD_DEC)))
-                self.assertEqual(self.word(pl.ST_LD_KIND) & 0xFF, 3)
-                self.assertEqual(self.reads, self.dltc_reads(which))
-                self.assertEqual(self.readers, ['caller'] * 3 + ['worker'] * pl.DLT8_BATCHES)
-                self.assert_table(table)
-
-    def test_dltc_at_uneven_speeds_and_alone(self):
-        for mode, slices, seed in (('worker', (20_000, 3_000), 4), ('worker', (3_000, 20_000), 5),
-                                   ('no worker', (20_000, 20_000), None), ('late worker', (20_000, 20_000), None)):
-            with self.subTest(mode=mode, slices=slices):
-                self.setUp()
-                self.assertEqual(self.load(self.dltc_file('copies', host.YF4_HEADER_BYTES), mode,
-                                           slices=slices, seed=seed), 1, hex(self.word(pl.ST_LD_DEC)))
-                self.assert_table(self.copies)
-
-    def test_dltc_bad_streams_fail_the_load(self):
-        blob = self.dltc['copies']
+    def test_bad_streams_fail_the_load(self):
+        blob = self.dltp['copies']
         words = struct.unpack_from('<64I', blob, 2048)
         start9 = host.DLTC_BLOCK_BYTES + sum(w & ~511 for w in words[:9]) + (words[9] & 511)   # Cr planes 36..39
         cases = {}
         b = bytearray(blob); b[start9 + 40] ^= 0x04; cases['flipped word'] = (b, 36)
         b = bytearray(blob); struct.pack_into('<I', b, start9 + 4, 0xFFFFFFFF); cases['op 3'] = (b, 36)
+        b = bytearray(blob); struct.pack_into('<I', b, start9 + 4, 0x80000000); cases['op 2'] = (b, 36)
         b = bytearray(blob); struct.pack_into('<I', b, 2048 + 4 * 9, host.DLTC_MAX_BATCH_BYTES + 512)
         cases['batch too big'] = (b, None)
         for name, (data, plane) in cases.items():
             for mode in ('worker', 'no worker'):
                 with self.subTest(name=name, mode=mode):
                     self.setUp()
-                    self.assertEqual(self.load(self.dltc_file('copies', blob=bytes(data)), mode), pl.R_FS_READ)
+                    self.assertEqual(self.load(self.file_('copies', blob=bytes(data)), mode), pl.R_FS_READ)
                     self.assertEqual(self.word(pl.ST_LOADED_SLOT), 0)
                     err = self.word(pl.ST_LD_DEC)
                     if plane is None:
@@ -419,12 +418,29 @@ class Dlt8LoaderTest(unittest.TestCase):
                     else:
                         self.assertEqual(err & ~0x10000, 0x80000000 | 0x8000 | plane)
 
-    def test_plain_64m_still_loads_and_times_its_reads(self):
-        hdr = _header(host.YF4_HEADER_BYTES, 1, host.YF4_PAYLOAD_BYTES)
-        self.assertEqual(self.load(hdr + self.table), 1)
-        self.assertEqual(self.word(pl.ST_LD_KIND), 0)
-        self.assertEqual(self.word(pl.ST_LD_READ), 256 * READ_MS)
-        self.assert_table()
+    def test_other_tables_are_refused(self):
+        """Every earlier table format (by size) and a DLTP-sized file of another version: R_FS_SIZE,
+        before any pool is taken or anything is read."""
+        cases = {
+            '64 MiB': _header(host.RGB65_FILE_BYTES, 1, host.YF4_PAYLOAD_BYTES) + self.table,
+            'DLTC v4': (_header(host.RGB65_FILE_BYTES, host.DLTC_VERSION, host.DLTC_PAYLOAD_BYTES)
+                        + self.dltp['copies'][:host.DLTC_PAYLOAD_BYTES]),
+            'DLT8': bytes(host.DLT8_RGB65_FILE_BYTES),
+            'NU20': bytes(host.NU20_FILE_BYTES),
+        }
+        for name, data in cases.items():
+            with self.subTest(name=name):
+                self.setUp()
+                self.assertEqual(self.load(data), pl.R_FS_SIZE)
+                self.assertIsNone(self.alloc_bytes)
+                self.assertEqual(self.reads, [])
+        for name, data in (('version 4', self.file_('copies', version=host.DLTC_VERSION)),
+                           ('no magic', bytes(16) + self.file_('copies')[16:])):
+            with self.subTest(name=name):
+                self.setUp()
+                self.assertEqual(self.load(data), pl.R_FS_SIZE)
+                self.assertEqual(self.reads, [512])
+                self.assertEqual(self.word(pl.ST_LOADED_SLOT), 0)
 
 
 if __name__ == '__main__':

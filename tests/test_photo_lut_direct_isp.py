@@ -470,9 +470,18 @@ class DirectIspMipuTest(unittest.TestCase):
                              (hl.YF4_MAGIC, 1, hl.RGB65_FILE_BYTES, hl.YF4_PAYLOAD_BYTES))
             self.assertEqual(struct.unpack_from('<I', hdr, hl.MIPU_BLOCK_OFFSET)[0], hl.MIPU_MAGIC)
             self.assertEqual(struct.unpack_from('<I', hdr, hl.YF4_HEADER_BYTES)[0], hl.RGB65_MAGIC)
+            # The camera loads DLTP tables only (#82): a 64 MiB file is not valid on the card until converted.
             slots = card.inspect_lut_slots(root)
-            self.assertTrue(slots[0]['exists'] and slots[0]['valid'])
+            self.assertTrue(slots[0]['exists'])
+            self.assertFalse(slots[0]['valid'])
             self.assertFalse(slots[0]['isp_only'])
+            info = hl.build_dltp_from_yf4(out, out.with_name('LUT02.YF4'))
+            self.assertEqual(info['bytes'], hl.DLTP_RGB65_FILE_BYTES)
+            dltp = out.with_name('LUT02.YF4').read_bytes()
+            self.assertEqual(dltp[hl.MIPU_BLOCK_OFFSET:hl.RGB65_FILE_BYTES], hdr[hl.MIPU_BLOCK_OFFSET:])
+            slots = card.inspect_lut_slots(root)
+            self.assertTrue(slots[1]['exists'] and slots[1]['valid'])
+            self.assertFalse(slots[1]['isp_only'])
 
     def test_64m_yf4_rgb65_live_view_uses_rg01_and_skips_still_mipu(self):
         """64 MiB .YF4 with MIPU_FLAG_RGB65 (MIPU_FLAG_DIRECT_ISP=0) uses 65-pt RG01 in Live View
