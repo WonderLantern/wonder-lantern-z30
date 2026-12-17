@@ -153,12 +153,15 @@ def prepare(plan, f, resources, allocation_size):
     disp_tbl = plan.alloc(struct.pack('<4I', *(resources.alloc(s) for s in DISP_TITLES)))
     toggle_tbl = plan.alloc(struct.pack('<2I', *(resources.alloc(s) for s in TOGGLE_LABELS)))
     hist_tbl = plan.alloc(struct.pack('<6I', *(resources.alloc(s) for s in HIST_LABELS)))
-    level_tbl = plan.alloc(struct.pack('<3I', *(resources.alloc(s) for s in LEVEL_LABELS)))
+    type_a = bool(getattr(plan, 'focus_lock_entries', None))
+    levels = LEVEL_LABELS if type_a else ('OFF', 'Stock', 'Stock')
+    summaries = SUMMARY_LABELS if type_a else tuple(x.replace('Type A', 'Stock') for x in SUMMARY_LABELS)
+    level_tbl = plan.alloc(struct.pack('<3I', *(resources.alloc(s) for s in levels)))
     detail_ptrs = [resources.alloc(s) for s in DETAIL_LABELS]
     detail_tbl = plan.alloc(struct.pack('<3I', *detail_ptrs))
-    summary_tbl = plan.alloc(struct.pack('<12I', *(resources.alloc(s) for s in SUMMARY_LABELS)))
+    summary_tbl = plan.alloc(struct.pack('<12I', *(resources.alloc(s) for s in summaries)))
     enable_desc = plan.alloc(struct.pack('<4I', 2, s_title, toggle_tbl, f['cdisp_pick_enable'] | 1))
-    level_desc = plan.alloc(struct.pack('<4I', len(LEVEL_LABELS), detail_ptrs[0], level_tbl, f['cdisp_pick_level'] | 1))
+    level_desc = plan.alloc(struct.pack('<4I', 3 if type_a else 2, detail_ptrs[0], level_tbl, f['cdisp_pick_level'] | 1))
     hist_desc = plan.alloc(struct.pack('<4I', len(HIST_LABELS), detail_ptrs[1], hist_tbl, f['cdisp_pick_hist'] | 1))
     detail_desc = plan.alloc(struct.pack('<4I', 2, detail_ptrs[2], toggle_tbl, f['cdisp_pick_detail'] | 1))
 
@@ -175,13 +178,13 @@ def prepare(plan, f, resources, allocation_size):
     codes['cdisp_choice'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;
         {c('r1', state_offset)}ldr r0,[r0,r1];done:pop {{r4,pc}};'''
 
-    # cdisp_level_get() -> pointer to u32 (1 = draw Type A level on current DISP page, 0 = stock), or 0.
+    # cdisp_level_get() -> pointer to u32 (bit 0 = Type A, bit 2 = protect graph, 0 = stock), or 0.
     # Exported as plan.level_get so photo/level.py and photo/focus_lock.py work per DISP page unchanged.
     codes['cdisp_level_get'] = f'''push {{r4,lr}};{call('cdisp_get')}cbz r0,done;
         mov r4,r0;movs r3,#0;
         ldr r1,[r4];cmp r1,#1;bne store;
         {c('r2', SNAPSHOT)}ldrb.w r2,[r2,#{DISP_OFFSET}];cmp r2,#3;bhi store;
-        add r1,r4,#4;ldrb r1,[r1,r2];and r1,r1,#3;cmp r1,#2;it eq;moveq r3,#1;
+        add r1,r4,#4;ldrb r1,[r1,r2];and r2,r1,#3;cmp r2,#2;itt eq;andeq r3,r1,#4;orreq r3,r3,#1;
         store:str r3,[r4,#16];add r0,r4,#16;
         done:pop {{r4,pc}};'''
 

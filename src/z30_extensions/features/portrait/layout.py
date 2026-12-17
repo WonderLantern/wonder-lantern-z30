@@ -983,16 +983,17 @@ def touch_source(f, state_offset, offset, magic, capacity, live, menu, slider):
         out:pop {{r4-r11,pc}};'''
 
 
-def call_hook(f, kind):
+def call_hook(f, kind, clear_observer=None):
     """Save r0-r3, r12, lr and the flags; the hook sees the registers and may rewrite them."""
+    observe = f'ldr r0,[sp,#8];{n(clear_observer)}' if clear_observer else ''
     return f'''push {{r0-r3,r12,lr}};mrs r0,apsr;push {{r0,r1}};movs r0,#{kind};add r1,sp,#8;
-        {n(f['portrait_hook'])}pop {{r0,r1}};msr apsr_nzcvq,r0;pop {{r0-r3,r12,lr}};'''
+        {n(f['portrait_hook'])}{observe}pop {{r0,r1}};msr apsr_nzcvq,r0;pop {{r0-r3,r12,lr}};'''
 
 
-def stub(f, kind, replay, resume, skip=False):
+def stub(f, kind, replay, resume, skip=False, clear_observer=None):
     # A cleared r0 means the hook drew this command itself (image 3): return to the caller.
     tail = 'cbnz r0,stock;bx lr;stock:' if skip else ''
-    return f'''{call_hook(f, kind)}{tail}{replay}ldr.w pc,={resume | 1};'''
+    return f'''{call_hook(f, kind, clear_observer)}{tail}{replay}ldr.w pc,={resume | 1};'''
 
 
 def add(plan):
@@ -1057,7 +1058,10 @@ def add(plan):
             literal = im.words(((site + 6) & ~3) + 0x2A8, 1)[0]
             replay = f"push.w {{r4-r11,lr}};{c('r1', literal)}mov r4,r0;ldr r0,[r0,#4];"
         entry = plan.address
-        code = assemble(stub(f, KINDS[name], replay, site + len(expected), skip=name == 'image3'),
+        # The portrait hook may expand a clear to the full LCD on rotation.
+        observer = plan.level_clear if name == 'clear' and 'level_type_a' in plan.features else None
+        code = assemble(stub(f, KINDS[name], replay, site + len(expected), skip=name == 'image3',
+                             clear_observer=observer),
                         entry, STUB_SIZE)
         plan.alloc(code)
         plan.edit(site, jump(site, entry, len(expected)), f'Portrait UI: {name} entry', expected)

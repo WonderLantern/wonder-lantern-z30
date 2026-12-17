@@ -45,6 +45,7 @@ def prepare(plan):
     plan.alloc(bytes(-plan.address % 8))
     entries = plan.alloc(code)
     plan.focus_lock_entries = entries
+    plan.level_clear = entries + 24
     if not getattr(plan, 'card', False):
         # v97 (review of PR 50: no blocking SD access in the renderer hook): flash builds read
         # WL-FOCUS.CFG from the stock IMU task, once, LOAD_AFTER_MS after boot, through
@@ -124,8 +125,17 @@ def add_readout(plan, entries):
     portrait_ctrl = plan.features.get('portrait_ui_control')
     if portrait_ctrl:
         p_get = int(portrait_ctrl['functions']['portrait_get'], 16) & ~1
-        bypass_on = f'push {{r0, r1}}; {n(p_get)} cbz r0, fl_byp_on; movs r1, #1; str r1, [r0, #12]; fl_byp_on: pop {{r0, r1}};'
-        bypass_off = f'push {{r0, r1}}; {n(p_get)} cbz r0, fl_byp_off; movs r1, #0; str r1, [r0, #12]; fl_byp_off: pop {{r0, r1}};'
+        # Pass the active live-view grip in bits 3..4. Preserve an enclosing
+        # bypass on reentry and reuse the same state pointer on return.
+        bypass_on = f"""
+            push {{r0, r1}}; {n(p_get)}
+            ldr r1, [sp, #4]; movs r2, #0; cbz r0, fl_byp_on;
+            ldr r2, [r0, #12]; movs r3, #1; str r3, [r0, #12];
+            ldr r3, [r0]; cmp r3, #1; bne fl_byp_on;
+            ldr r3, [r0, #{portrait_ctrl['runtime_offset']}]; cmp r3, #2; bhi fl_byp_on;
+            orr r1, r1, r3, lsl #3;
+            fl_byp_on: str r0, [sp]; str r2, [sp, #4];"""
+        bypass_off = 'pop {r1, r2}; cbz r1, fl_byp_off; str r2, [r1, #12]; fl_byp_off:'
     else:
         bypass_on = bypass_off = ''
     if getattr(plan, 'overlay_available', False):
@@ -158,7 +168,7 @@ def add_readout(plan, entries):
         push {{r0, r1, r2, r3}};
         {choice}
         {bypass_on}
-        ldr r0, [sp]; ldr.w r3, ={(entries + LEVEL) | 1}; blx r3;
+        ldr r0, [sp, #{8 if portrait_ctrl else 0}]; ldr.w r3, ={(entries + LEVEL) | 1}; blx r3;
         {bypass_off}
         cmp r0, #0;
         pop {{r0, r1, r2, r3}};

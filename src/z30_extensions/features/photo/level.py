@@ -73,7 +73,8 @@ def add(plan):
         raise ValueError('Unexpected stock bytes at the level painter')
     lines = plan.alloc(bytes(96))
     plan.put(lines, assemble(f'''
-        ldr.w r3, ={get | 1}; blx r3; cbz r0, stock; ldr r0, [r0]; cmp r0, #1; beq done;
+        ldr.w r3, ={get | 1}; blx r3; cbz r0, stock; ldr r1, [r0]; cbz r1, stock;
+        movs r0, #0; {n(plan.focus_lock_entries + 20)} cbnz r0, done;
         stock: cmp r4, #6; beq done;
         mov r3, r4; mov r2, r6; mov r1, r8; mov r0, sb; str r7, [sp];
         ldr.w ip, ={ROLL_LINES | 1}; blx ip;

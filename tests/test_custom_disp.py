@@ -100,7 +100,7 @@ def test_custom_disp_runtime_mapping_and_level_get():
     expected_info = {0: 0, 1: 1, 2: 1, 3: 0, 4: 4}
     expected_level = {0: 0, 1: 0, 2: 3, 3: 3, 4: 4}
     expected_hist = {0: 0, 1: 0, 2: 1, 3: 1, 4: 0}
-    expected_type_a = {0: 0, 1: 0, 2: 1, 3: 1, 4: 0}
+    expected_type_a = {0: 0, 1: 0, 2: 5, 3: 5, 4: 0}
 
     # Test APSR flag preservation (Z=1, N=1 -> 0xC0000000 in NZCV).
     base_cpsr = (uc.reg_read(UC_ARM_REG_CPSR) & 0x0FFFFFFF) | 0xC0000000
