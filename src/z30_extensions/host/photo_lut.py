@@ -721,16 +721,21 @@ def compress_yf4_payload_to_dltc(payload, with_stats=False, offset_copies=False,
         g = groups[cr]                                                   # [q][r][g][16]
         above = np.zeros(g.shape[:3], bool)
         above[:, 1:] = np.all(g[:, 1:] == g[:, :-1], axis=3)
-        keys = np.ascontiguousarray(g).reshape(-1, 16).view([('', '<u4')] * 16).ravel()
-        _, inv = np.unique(keys, return_inverse=True)
-        order = np.lexsort((np.arange(len(inv)), inv))                   # by key, then output order
-        prev = np.full(len(inv), -1, np.int64)
-        same = inv[order[1:]] == inv[order[:-1]]
-        prev[order[1:][same]] = order[:-1][same]                         # latest earlier occurrence
-        op = np.where(above.ravel(), 1, np.where((prev >= 0) & (prev // 4096 == np.arange(len(prev)) // 4096) & offset_copies, 2, 0))
-        src = np.maximum(prev, 0)
-        own = np.arange(len(prev)) // 4096 * stride
-        offs = ((src // 4096) * stride + (src // 16 % 256) * 1024 + (src % 16) * 64 - own) & 0xFFFFFFFF
+        # DLTP and default DLTC can only copy from the previous row. Only
+        # legacy offset copies need to look up earlier 64-byte groups.
+        if not offset_copies:
+            op = above.ravel().astype(np.intp)
+        else:
+            keys = np.ascontiguousarray(g).reshape(-1, 16).view([('', '<u4')] * 16).ravel()
+            _, inv = np.unique(keys, return_inverse=True)
+            order = np.lexsort((np.arange(len(inv)), inv))                   # by key, then output order
+            prev = np.full(len(inv), -1, np.int64)
+            same = inv[order[1:]] == inv[order[:-1]]
+            prev[order[1:][same]] = order[:-1][same]                         # latest earlier occurrence
+            op = np.where(above.ravel(), 1, np.where((prev >= 0) & (prev // 4096 == np.arange(len(prev)) // 4096), 2, 0))
+            src = np.maximum(prev, 0)
+            own = np.arange(len(prev)) // 4096 * stride
+            offs = ((src // 4096) * stride + (src // 16 % 256) * 1024 + (src % 16) * 64 - own) & 0xFFFFFFFF
         counts += np.bincount(op, minlength=3)
         op = op.reshape(n_rows, 16)
         mask = (op.astype(np.uint64) << (30 - 2 * np.arange(16, dtype=np.uint64))).sum(axis=1)
@@ -743,8 +748,9 @@ def compress_yf4_payload_to_dltc(payload, with_stats=False, offset_copies=False,
         out[rstart + 1] = mask.astype('<u4')
         l = op == 0
         out[(gpos[l][:, None] + np.arange(4)).ravel()] = lit[cr].reshape(n_rows, 16, 4)[l].ravel()
-        c = op == 2
-        out[gpos[c]] = offs.reshape(n_rows, 16)[c].astype('<u4')
+        if offset_copies:
+            c = op == 2
+            out[gpos[c]] = offs.reshape(n_rows, 16)[c].astype('<u4')
         ends = np.cumsum(rlen)
         plane_ends = ends[255::256]
         plane_starts = np.concatenate(([0], plane_ends[:-1]))
@@ -762,14 +768,13 @@ def compress_yf4_payload_to_dltc(payload, with_stats=False, offset_copies=False,
             if not np.all(out_end + 16 <= np.minimum(in_next, region)):
                 raise ValueError(f'DLTC batch {b} would overwrite its input')
         else:
-            # Q16, per group: plut_dltc_plane holds the next stream word in r11 with r0 one past it,
-            # so a group's last 16 B store (literal: after reading its 4th word ahead) may reach the
-            # word after that: end of group <= address of stream word (group end + 1).
+            # Q16: after each group, leave all unread input intact. Within a
+            # literal the second pair is loaded after just 32 B of stores.
             rows = np.arange(n_rows)[:, None]
             r = rows % 256
             dst_end = ((rows // 256) * Q16_PLANE_STRIDE + (r * 256 + r // 8) * 4
                        + np.arange(16)[None, :] * 64 + 64)
-            limit = region - 4 * len(out) + 4 * (gpos + glen + 1)
+            limit = region - 4 * len(out) + 4 * (gpos + glen)
             if not np.all(dst_end <= limit):
                 raise ValueError(f'DLTP batch {b} would overwrite its input')
         batches.append(blob)
@@ -811,7 +816,7 @@ def compress_yf4_payload_to_dltp(payload, with_stats=False):
 def expand_dltp_payload(blob):
     """The 64 MiB YF4 payload ([Y, Cb, Cr, 0] entries) of a DLTP payload."""
     assert len(blob) == DLTP_PAYLOAD_BYTES
-    planes = expand_dltc_payload(blob[:DLTC_PAYLOAD_BYTES])
+    planes = expand_dltc_payload(blob[:DLTC_PAYLOAD_BYTES], offset_copies=False)
     return dltp_unpermute(b''.join(planes[b] for b in range(64)))
 
 
@@ -828,7 +833,7 @@ def q16_layout(permuted):
     return pool.tobytes()
 
 
-def expand_dltc_payload(blob, batches=None):
+def expand_dltc_payload(blob, batches=None, *, offset_copies=True):
     """Reference expansion of a DLTC payload (batches = the Cr batches to expand, default all):
     returns {batch: its 4 Cr planes, 1 MiB of YF4 payload}; checks the plane sums."""
     import numpy as np
@@ -837,6 +842,8 @@ def expand_dltc_payload(blob, batches=None):
     sums = np.frombuffer(blob, '<u4', count=256, offset=1024)
     words = np.frombuffer(blob, '<u4', count=64, offset=2048)
     sizes, pads = words & np.uint32(0xFFFFFE00), words & np.uint32(511)
+    if np.any((sizes == 0) | (sizes > DLTC_MAX_BATCH_BYTES) | ((pads & 3) != 0)):
+        raise ValueError('Invalid DLTC batch size or padding')
     starts = DLTC_BLOCK_BYTES + np.concatenate(([0], np.cumsum(sizes)[:-1])) + pads
     out = {}
     for b in (range(64) if batches is None else batches):
@@ -847,6 +854,8 @@ def expand_dltc_payload(blob, batches=None):
             first = pos
             table = []
             for r in range(256):
+                if pos + 2 > len(stream):
+                    raise ValueError(f'Truncated row in batch {b}')
                 prev, mask = stream[pos], stream[pos + 1]
                 pos += 2
                 row = []
@@ -854,6 +863,8 @@ def expand_dltc_payload(blob, batches=None):
                     op = (mask >> (30 - 2 * gi)) & 3
                     dst = q * DLTC_PLANE_STRIDE + r * 1024 + gi * 64
                     if op == 0:
+                        if pos + 4 > len(stream):
+                            raise ValueError(f'Truncated literal in batch {b}')
                         idx = b''.join(w.to_bytes(4, 'little') for w in stream[pos:pos + 4])
                         pos += 4
                         grp = []
@@ -861,9 +872,15 @@ def expand_dltc_payload(blob, batches=None):
                             prev = (prev + dictionary[i]) & 0xFFFFFFFF
                             grp.append(prev)
                     elif op == 1:
+                        if not r:
+                            raise ValueError(f'First row cannot copy above in batch {b}')
                         grp = mem[dst - 1024]
                     elif op == 2:
+                        if not offset_copies or pos >= len(stream):
+                            raise ValueError(f'Invalid offset copy in batch {b}')
                         off = stream[pos] - (1 << 32 if stream[pos] >> 31 else 0)
+                        if off < 0 or off % 64 or off >= r * 1024 + gi * 64:
+                            raise ValueError(f'Invalid copy source in batch {b}')
                         grp = mem[q * DLTC_PLANE_STRIDE + off]
                         pos += 1
                     else:
@@ -875,6 +892,8 @@ def expand_dltc_payload(blob, batches=None):
             if sum(stream[first:pos]) & 0xFFFFFFFF != int(sums[b * DLTC_BATCH_PLANES + q]):
                 raise ValueError(f'DLTC plane sum mismatch in Cr plane {b * DLTC_BATCH_PLANES + q}')
             planes.append(np.array(table, '<u4').tobytes())
+        if pos != len(stream):
+            raise ValueError(f'Trailing words in batch {b}')
         out[b] = b''.join(planes)
     return out
 

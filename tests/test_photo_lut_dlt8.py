@@ -1,6 +1,7 @@
 """DLTP: the camera's 64 MiB .YF4 (#82), host round trip and the camera loader in Unicorn."""
 import struct
 import unittest
+from unittest.mock import patch
 
 from z30_extensions.assembly import assemble
 from z30_extensions.features.photo import photo_lut as pl
@@ -69,6 +70,22 @@ def _header(hdr_len, version, payload_bytes):
 
 @unittest.skipUnless(np is not None, 'needs numpy')
 class DltpHostTest(unittest.TestCase):
+    def test_default_skips_offset_search(self):
+        table = _copy_table()
+        with patch.object(np, 'lexsort', side_effect=AssertionError('unexpected offset search')):
+            blob, stats = host.compress_yf4_payload_to_dltp(table, with_stats=True)
+        self.assertGreater(stats['copy_above'], 0)
+        self.assertEqual(stats['copy_offset'], 0)
+        legacy, stats = host.compress_yf4_payload_to_dltc(table, True, True)
+        self.assertGreater(stats['copy_offset'], 0)
+        self.assertEqual(host.expand_dltc_payload(legacy, [0])[0], table[:4 * 256 * 1024])
+        bad = bytearray(blob)
+        pad = struct.unpack_from('<I', bad, 2048)[0] & 511
+        for op in (1, 2, 3):
+            struct.pack_into('<I', bad, host.DLTC_BLOCK_BYTES + pad + 4, op << 30)
+            with self.assertRaises(ValueError):
+                host.expand_dltp_payload(bad)
+
     def test_round_trip_and_sizes(self):
         for table in (_table(), _copy_table()):
             blob, stats = host.compress_yf4_payload_to_dltp(table, with_stats=True)
@@ -406,6 +423,19 @@ class DltpLoaderTest(unittest.TestCase):
         b = bytearray(blob); struct.pack_into('<I', b, start9 + 4, 0x80000000); cases['op 2'] = (b, 36)
         b = bytearray(blob); struct.pack_into('<I', b, 2048 + 4 * 9, host.DLTC_MAX_BATCH_BYTES + 512)
         cases['batch too big'] = (b, None)
+        for change in (0, words[9] | 1):
+            b = bytearray(blob)
+            struct.pack_into('<I', b, 2048 + 4 * 9, change)
+            cases[f'invalid size {change}'] = (b, None)
+        # One extra word in front of the final batch, with every plane and
+        # checksum unchanged. Only the final cursor check catches the excess.
+        if words[-1] & 511:
+            b = bytearray(blob)
+            end = host.DLTC_BLOCK_BYTES + sum(w & ~511 for w in words)
+            start = end - (words[-1] & ~511) + (words[-1] & 511)
+            b[start - 4:end - 4] = b[start:end]
+            struct.pack_into('<I', b, 2048 + 4 * 63, words[-1] - 4)
+            cases['trailing word'] = (b, 255)
         for name, (data, plane) in cases.items():
             for mode in ('worker', 'no worker'):
                 with self.subTest(name=name, mode=mode):
@@ -441,6 +471,40 @@ class DltpLoaderTest(unittest.TestCase):
                 self.assertEqual(self.load(data), pl.R_FS_SIZE)
                 self.assertEqual(self.reads, [512])
                 self.assertEqual(self.word(pl.ST_LOADED_SLOT), 0)
+
+
+@unittest.skipUnless(Uc, 'needs unicorn')
+class DltpPlaneTest(unittest.TestCase):
+    def test_guard_page_and_mask(self):
+        from unicorn.arm_const import UC_ARM_REG_R12
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        end = DATA + 0x20000  # unmapped at the very next byte
+        for address, size in ((CODE, 4096), (DATA, end - DATA), (POOL, 0x41000),
+                              (STACK - 4096, 4096), (DONE, 4096)):
+            u.mem_map(address, size)
+        source = pl._dlt8_asm().split('plut_dltc_plane:')[1]
+        u.mem_write(CODE, assemble(source, CODE, 4096))
+
+        def decode(stream):
+            u.mem_write(end - len(stream), stream)
+            for reg, value in ((UC_ARM_REG_SP, STACK), (UC_ARM_REG_LR, DONE | 1),
+                               (UC_ARM_REG_R0, end - len(stream)), (UC_ARM_REG_R1, POOL),
+                               (UC_ARM_REG_R2, DATA), (UC_ARM_REG_R3, DATA + 1024),
+                               (UC_ARM_REG_R12, end)):
+                u.reg_write(reg, value)
+            u.emu_start(CODE | 1, DONE, count=500000)
+            self.assertEqual(u.reg_read(UC_ARM_REG_PC), DONE)
+            return u.reg_read(UC_ARM_REG_R1)
+
+        prefix = bytes(264) + struct.pack('<II', 0, 0x55555555) * 254
+        for literals in range(17):
+            mask = 0x55555555 & ((1 << (32 - literals * 2)) - 1)
+            stream = prefix + struct.pack('<II', 0, mask) + bytes(literals * 16)
+            self.assertEqual(decode(stream), end)
+            self.assertEqual(decode(stream[:-4]), 0)
+        for group in range(16):
+            for op in (1, 2, 3):
+                self.assertEqual(decode(struct.pack('<II', 0, op << (group * 2)) + bytes(256 * 264 - 8)), 0)
 
 
 if __name__ == '__main__':

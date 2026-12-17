@@ -1269,13 +1269,12 @@ def _pool_and_load_asm(mipu_buf, par_for=0, dlt8_fn=0):
     )
 
 
-# 4 output words from one DLT8 index word (r11, the next one loaded behind it), r7 = previous word.
-_D8_LIT = ('uxtb r4,r11;ubfx r5,r11,#8,#8;ubfx r6,r11,#16,#8;lsr r12,r11,#24;'
-           'ldr r4,[r2,r4,lsl #2];add r9,r9,r11;ldr r5,[r2,r5,lsl #2];ldr r11,[r0],#4;'
-           'ldr r6,[r2,r6,lsl #2];add r4,r4,r7;ldr r12,[r2,r12,lsl #2];add r5,r5,r4;'
-           'add r6,r6,r5;add r7,r12,r6;stmia r1!,{r4-r7};')
-# The same for DLTC, also storing to the row ring (r8).
-_DC_LIT = _D8_LIT.replace('stmia r1!,{r4-r7};', 'stmia r1!,{r4-r7};stmia r8!,{r4-r7};')
+# Two packed index words per load. r7 carries the last output across groups.
+_DC_WORD = ('uxtb r4,r10;ubfx r5,r10,#8,#8;ubfx r6,r10,#16,#8;lsr r12,r10,#24;'
+            'ldr r4,[r2,r4,lsl #2];add r9,r9,r10;ldr r5,[r2,r5,lsl #2];'
+            'ldr r6,[r2,r6,lsl #2];add r4,r4,r7;ldr r12,[r2,r12,lsl #2];add r5,r5,r4;'
+            'add r6,r6,r5;add r7,r12,r6;stmia r1!,{r4-r7};stmia r8!,{r4-r7};')
+_DC_PAIR = 'ldmia r0!,{r10,r11};' + _DC_WORD + _DC_WORD.replace('r10', 'r11')
 
 
 def _dlt8_asm():
@@ -1301,7 +1300,7 @@ def _dlt8_asm():
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r11,#{J_T0}];'
         # Batch bytes from the block (bits 9+; <= DLTC_MAX_BATCH_BYTES), read to the top of its region
         # (Q16: batch b's planes sit in slots (4 b .. 4 b + 3) ^ 128, the region of batch b ^ 32).
-        f'add r1,r9,#{DLT8_BLOCK_BYTES};ldr r1,[r1,r7,lsl #2];lsrs r1,r1,#9;lsls r1,r1,#9;'
+        f'add r1,r9,#{DLT8_BLOCK_BYTES};ldr r1,[r1,r7,lsl #2];tst r1,#3;bne d8r_bad;lsrs r1,r1,#9;beq d8r_bad;lsls r1,r1,#9;'
         f'{c("r0", DLTC_MAX_BATCH_BYTES)}cmp r1,r0;bhi d8r_bad;'
         f'eor r0,r7,#{DLT8_BATCHES // 2};adds r0,#1;{c("r2", DLT8_BATCH * D2_PLANE_STRIDE)}mla r0,r0,r2,r6;subs r0,r0,r1;'
         f'ldr r12,[r11,#{J_READFN}];blx r12;cmp r0,#0;beq d8r_ok;'
@@ -1331,18 +1330,19 @@ def _dlt8_asm():
         f'{c("r3", MS_CLOCK)}ldr r3,[r3];'
         f'ldr r12,[r11,#{J_TEND}];cmp r12,#0;beq d8p_ph;mov r12,#1;d8p_ph:push {{r0-r3,r12,lr}};'
         # The batch's stream starts its padded size below the top of its region, after the zeros in
-        # front (the size word's bits 0..8); its cursor lives in the frame's spare word [sp,#20]
+        # front (the size word's bits 0..8); its exclusive end lives in the frame's spare word [sp,#20]
         # from plane to plane.
-        f'eor r0,r7,#128;adds r0,#{DLT8_BATCH};{c("r1", D2_PLANE_STRIDE)}mla r0,r0,r1,r6;'
+        f'eor r0,r7,#128;adds r0,#{DLT8_BATCH};{c("r1", D2_PLANE_STRIDE)}mla r0,r0,r1,r6;str r0,[sp,#20];'
         f'add r1,r9,#{DLT8_BLOCK_BYTES};ldr r1,[r1,r7];ubfx r2,r1,#0,#9;lsrs r1,r1,#9;lsls r1,r1,#9;'
-        'subs r0,r0,r1;add r0,r0,r2;str r0,[sp,#20];'
+        'subs r0,r0,r1;add r0,r0,r2;'
         # r7 = Cr plane, expanded to its Q16 slot r7 ^ 128.
         f'd8d_plane:eor r2,r7,#128;{c("r1", D2_PLANE_STRIDE)}mla r1,r2,r1,r6;'
-        f'ldr r0,[sp,#20];add r3,r9,#{DLTC_RING_OFFSET};add r3,r3,r5,lsl #10;'
-        'mov r2,r9;bl plut_dltc_plane;str r1,[sp,#20];cmp r1,#0;beq d8d_bad;'
-        f'add r1,r9,r7,lsl #2;ldr r1,[r1,#{DLT8_BLOCK_BYTES // 2}];cmp r0,r1;beq d8d_ok;'
+        f'ldr r12,[sp,#20];add r3,r9,#{DLTC_RING_OFFSET};add r3,r3,r5,lsl #10;'
+        'mov r2,r9;bl plut_dltc_plane;cmp r1,#0;beq d8d_bad;mov r12,r1;'
+        f'add r1,r9,r7,lsl #2;ldr r1,[r1,#{DLT8_BLOCK_BYTES // 2}];cmp r0,r1;bne d8d_bad;mov r0,r12;'
+        f'adds r7,#1;tst r7,#{DLT8_BATCH - 1};bne d8d_plane;ldr r1,[sp,#20];cmp r0,r1;beq d8d_ok;subs r7,#1;'
         f'd8d_bad:orr r0,r7,r5,lsl #16;orr r0,r0,#0x8000;str r0,[r11,#{J_ERR}];add sp,#24;b d8f_out;'
-        f'd8d_ok:adds r7,#1;tst r7,#{DLT8_BATCH - 1};bne d8d_plane;'
+        'd8d_ok:'
         # End of the batch: add its counts to record (who * 2 + phase).
         'mrc p15,#0,r0,c9,c13,#0;movs r1,#0;mcr p15,#0,r1,c9,c12,#5;isb sy;mrc p15,#0,r1,c9,c13,#2;'
         'movs r2,#1;mcr p15,#0,r2,c9,c12,#5;isb sy;mrc p15,#0,r2,c9,c13,#2;'
@@ -1365,26 +1365,28 @@ def _dlt8_asm():
         'd8d_none:clrex;'
         'd8f_out:pop {r4-r11,pc};'
 
-        # plut_dltc_plane(r0 = compressed plane, r1 = output plane, r2 = dictionary, r3 = this core's
-        # 1 KiB row ring) -> r0 = sum of the plane's stream words, r1 = where the next plane's stream
-        # starts, or 0 for a bad op (2 and 3: DLTP has no offset copies). Per row: base, op mask
-        # (2 bits a group, MSB first), then per 16-word group: op 0 4 words of 16 dictionary indices
-        # (each output word = previous + dict[index], the base standing before word 0), op 1 the row
-        # above. Every group also goes to the ring, which so holds the row above: op 1 copies from
-        # it (the output itself is written past the cache, streaming). After every 8 rows the
-        # output skips a word (the Q16 layout). r7 = previous word, r8 = ring position, r11 = next
-        # stream word (one ahead: the last group of a row fetches the next row's base, the last of
-        # the plane one word past it).
-        'plut_dltc_plane:push {r4-r11,lr};mov r8,r3;movs r9,#0;mov lr,#256;ldr r11,[r0],#4;'
-        'dc_row:mov r7,r11;add r9,r9,r11;ldr r11,[r0],#4;mov r3,r11;add r9,r9,r11;ldr r11,[r0],#4;movs r10,#16;'
-        'dc_grp:lsls r3,r3,#1;bcs dc_bad;lsls r3,r3,#1;bcs dc_up;'
-        + _DC_LIT * 4 + 'b dc_next;'
-        'dc_up:' + 'ldmia r8,{r4-r7};stmia r1!,{r4-r7};add r8,r8,#16;' * 4 +
-        'dc_next:subs r10,#1;bne dc_grp;sub r8,r8,#1024;subs lr,#1;beq dc_end;'
+        # r0 stream, r1 Q16 output, r2 dictionary, r3 row ring, r12 exclusive batch end.
+        # Return r0 sum and r1 next cursor (zero on failure). No read past a group.
+        # Most rows have at least 264 bytes left. Near the end count literal groups
+        # before touching their data. An op with its high bit set is always invalid.
+        'plut_dltc_plane:push {r4-r12,lr};mov r8,r3;movs r9,#0;mov lr,#256;'
+        'dc_row:ldr r12,[sp,#32];subs r12,r12,r0;blo dc_bad;cmp r12,#264;bhs dc_read;'
+        'cmp r12,#8;blo dc_bad;ldr r3,[r0,#4];movs r4,#8;movs r5,#16;'
+        'dc_len:lsls r3,r3,#2;bcs dc_copied;adds r4,#16;'
+        'dc_copied:subs r5,#1;bne dc_len;cmp r4,r12;bhi dc_bad;'
+        'dc_read:ldr r7,[r0],#4;ldr r3,[r0],#4;add r9,r9,r7;add r9,r9,r3;'
+        # Shift out the first high bit and inject a sentinel. N selects the
+        # current op. Each subsequent shift puts the next high bit into C.
+        'lsls r3,r3,#1;bcs dc_bad;adds r3,#1;'
+        'dc_grp:bmi dc_up;' + _DC_PAIR * 2 +
+        'dc_next:lsls r3,r3,#2;bcc dc_grp;cbnz r3,dc_bad;'
+        'sub r8,r8,#1024;subs lr,#1;beq dc_end;'
         'tst lr,#7;bne dc_row;adds r1,#4;b dc_row;'
-        'dc_end:subs r1,r0,#4;b dc_out;'
-        'dc_bad:movs r1,#0;'
-        'dc_out:mov r0,r9;pop {r4-r11,pc};'
+        'dc_up:cmp lr,#256;beq dc_bad;'
+        + 'ldmia r8!,{r4-r7,r10,r12};stmia r1!,{r4-r7,r10,r12};' * 2 +
+        'ldmia r8!,{r4-r7};stmia r1!,{r4-r7};b dc_next;'
+        'dc_end:mov r1,r0;b dc_out;dc_bad:movs r1,#0;'
+        'dc_out:mov r0,r9;pop {r4-r12,pc};'
     )
 
 
