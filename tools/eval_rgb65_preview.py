@@ -7,8 +7,9 @@ strength (photo_lut.py kernels). Taken here as the .cube itself (trilinear), so 
 The preview: the RGB65 + HS01 + Y2C + CMAT parameters compile_grid65_to_rgb65_isp packs into
 the header, quantised as the camera reads them, through the host's v5 model of the EXPEED 6
 live-view pipeline (_b16_forward_rgb65_hsl). Strength blends the parameters the way
-plut_mipu_overlay does: CMAT, RGB65 curve and Y2C gain toward the stock values, HS01 A toward
-256 and B, E, F toward 0, each by w = (4 - strength) / 4.
+plut_mipu_overlay does: CMAT and RGB65 curve toward the stock values, HS01 A toward 256 and
+B, E, F toward 0, each by w = (4 - strength) / 4; Y2C at 75 / 50 / 25 % is the YS01 row
+compile_strength_y2c fitted for it.
 
 Colours: stock-pipeline outputs the compiler never fitted on (seeded uniform RGB plus a grey
 ramp), kept only where the model's stock inversion reproduces them. Reports CIE dE2000 of
@@ -63,7 +64,8 @@ def unpack(mp, hs, rg):
     return cmat6, curve, y2c, sectors
 
 
-def preview(pre, params, w):
+def preview(pre, params, w, ys01=None):
+    """The live view at strength w; ys01 (YS01 dict) replaces the blended Y2C below 100 %."""
     cmat6, curve, y2c, sectors = params
     c = w * curve + (1 - w) * U65
     for ch in range(3):
@@ -73,7 +75,10 @@ def preview(pre, params, w):
         s = sectors.copy()
         s[:, 0] = w * s[:, 0] + (1 - w) * 256.0
         s[:, 1:] *= w
-    return hl._b16_forward_rgb65_hsl(pre, c, list(w * cmat6), list(w * y2c + (1 - w)), s, **FWD)
+    y = w * y2c + (1 - w)
+    if ys01 and w in hl.YS01_STRENGTHS:
+        y = np.asarray(ys01['y2c'][hl.YS01_STRENGTHS.index(w)], dtype=np.float64) / 1024.0
+    return hl._b16_forward_rgb65_hsl(pre, c, list(w * cmat6), list(y), s, **FWD)
 
 
 def regions(stock, lab_photo):
@@ -100,6 +105,7 @@ def evaluate(source):
     grid = hl.resample_to_65_u16(size, rows)
     cube = grid.astype(np.float64) / 65535.0
     mp, hs, rg = hl.compile_grid65_to_rgb65_isp(grid)
+    ys01 = hl.compile_strength_y2c(grid, mp, hs, rg)
     params = unpack(mp, hs, rg)
     stock, pre = samples()
     full = hl.trilinear_cube_numpy(cube, stock)
@@ -107,7 +113,7 @@ def evaluate(source):
     for w in STRENGTHS:
         photo = stock + w * (full - stock)
         lab_photo = srgb_to_lab(photo)
-        de = delta_e2000(lab_photo, srgb_to_lab(preview(pre, params, w)))
+        de = delta_e2000(lab_photo, srgb_to_lab(preview(pre, params, w, ys01)))
         look = delta_e2000(lab_photo, srgb_to_lab(stock))
         row = dict(all=stats(de), look=float(look.mean()),
                    de_over_5=float(np.mean(de > 5.0)))

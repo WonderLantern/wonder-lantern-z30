@@ -55,7 +55,7 @@ def _make_mipu_payload(direct_isp=True, rgb65=False):
     ))
     hs01 = hl.pack_hs01_block(dict(flags=hl.HSL_FLAG_VALID, sectors=[(320, 32, 16, -8)] * 32))
     if not rgb65:
-        return mp01 + hs01 + b'\0' * hl.RGB65_BLOCK_BYTES
+        return mp01 + hs01 + b'\0' * hl.RGB65_EXT_BYTES
     # Distinct per-channel 65-pt curves in 0..4095 (R lifted +400, G lifted +200, B lowered -200)
     def _mk(delta):
         out, prev = [], 0
@@ -66,7 +66,7 @@ def _make_mipu_payload(direct_isp=True, rgb65=False):
             prev = v
         return out
     rg01 = hl.pack_rg01_block(dict(flags=hl.RGB65_FLAG_VALID, rgb_r=_mk(400), rgb_g=_mk(200), rgb_b=_mk(-200)))
-    return mp01 + hs01 + rg01
+    return mp01 + hs01 + rg01 + b'\0' * hl.YS01_BLOCK_BYTES
 
 
 @unittest.skipUnless(Uc, 'needs unicorn')
@@ -382,12 +382,13 @@ class DirectIspMipuTest(unittest.TestCase):
         uc.mem_write(EMPTY_STR, b'(Empty)\0')
 
         # Build a valid 1024-byte RGB65 .YF4 file in memory for slot 1 (LUT01.YF4)
-        payload = _make_mipu_payload(direct_isp=True, rgb65=True)
+        ys01 = hl.pack_ys01_block(dict(flags=hl.YS01_FLAG_VALID, y2c=[[900 + 10 * i + k for k in range(5)] for i in range(3)]))
+        payload = _make_mipu_payload(direct_isp=True, rgb65=True)[:hl.MIPU_TOTAL_BYTES + hl.RGB65_BLOCK_BYTES] + ys01
         yf4 = bytearray(hl.RGB65_FILE_BYTES)
         struct.pack_into('<4I', yf4, 0, hl.YF4_MAGIC, 1, hl.YF4_HEADER_BYTES, 0)
         yf4[48:80] = b'Hidamari_65'.ljust(32, b'\0')
         yf4[hl.MIPU_BLOCK_OFFSET:hl.MIPU_BLOCK_OFFSET + hl.MIPU_TOTAL_BYTES] = payload[:hl.MIPU_TOTAL_BYTES]
-        yf4[hl.YF4_HEADER_BYTES:hl.YF4_HEADER_BYTES + hl.RGB65_BLOCK_BYTES] = payload[hl.MIPU_TOTAL_BYTES:]
+        yf4[hl.YF4_HEADER_BYTES:hl.YF4_HEADER_BYTES + hl.RGB65_EXT_BYTES] = payload[hl.MIPU_TOTAL_BYTES:]
         files = {'A:\\Z30\\LUT\\LUT01.YF4': bytes(yf4)}
         fds = {}
         next_fd = [10]
@@ -442,7 +443,7 @@ class DirectIspMipuTest(unittest.TestCase):
         uc.emu_start((CORE + pl.ENTRY_PREVIEW) | 1, STOP, count=50000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 1)
 
-        # Verify all 808 bytes (MP01 + HS01 + RG01) landed verbatim in MIPU_BUF!
+        # Verify all 848 bytes (MP01 + HS01 + RG01 + YS01) landed verbatim in MIPU_BUF!
         got_mipu = bytes(uc.mem_read(MIPU_BUF, hl.MIPU_EXT_TOTAL_BYTES))
         self.assertEqual(got_mipu, payload)
 

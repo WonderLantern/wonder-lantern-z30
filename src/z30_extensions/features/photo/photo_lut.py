@@ -35,9 +35,12 @@ from ...host.photo_lut import (
     Q16_BASE_OFFSET,
     Q16_K,
     RGB65_BLOCK_BYTES,
+    RGB65_EXT_BYTES,
     RGB65_FILE_BYTES,
     RGB65_FLAG_VALID,
     RGB65_MAGIC,
+    YS01_FLAG_VALID,
+    YS01_MAGIC,
     YF4_HEADER_BYTES,
     YF4_MAGIC,
 )
@@ -276,6 +279,7 @@ SNAP_RGB65_DATA = 0x1168   # 6 x 66 u16 (792 B) stock param+0x64 65/129-pt RGB c
 # previous complete copy instead of reading a half-written one.
 SNAP_PRM = 0x1480
 PRM_BYTES = 16 + 2 * MIPU_EXT_TOTAL_BYTES
+YS01_OFF = MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES   # YS01 in mipu_buf (and its private copies)
 STOCK_SNAP_BYTES = (SNAP_PRM + PRM_BYTES + 63) // 64 * 64  # per instance (64-byte aligned)
 # Still captures (Direct ISP) keep their own private copies after the two live-view blocks.
 SNAP_STILL_PRM = SNAP_INSTANCES * STOCK_SNAP_BYTES
@@ -1483,7 +1487,7 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'sc_loop:cmp r5,#{LUT_SLOTS};bhi sc_done;'
         f'subs r0,r5,#1;movw r1,#{CACHE_ENTRY_BYTES};mul r0,r0,r1;adds r0,#4;add r6,r4,r0;'
         'movs r0,#0;str r0,[r6,#0];str r0,[r6,#36];'
-        f'str r0,[r6,#{36 + MIPU_TOTAL_BYTES}];'
+        f'str r0,[r6,#{36 + MIPU_TOTAL_BYTES}];str r0,[r6,#{36 + MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES}];'
         'mov r0,r5;bl plut_open_slot;mov r7,r0;cmp r7,#0;blt sc_empty;'
         f'{c("r8", hdr_buf)}mov r0,r8;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#0];mov r0,r7;mov r1,r8;movw r2,#{YF4_HEADER_BYTES};mov r3,sp;{n(FS_READ)}'
@@ -1508,14 +1512,15 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'add r0,r8,#{MIPU_BLOCK_OFFSET};adds r1,r6,#36;movs r2,#{MIPU_TOTAL_BYTES // 4};'
         'sc_mcp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne sc_mcp;'
         'orr r9,r9,#2;'
-        # Optional RG01 (400 B, 3x65-pt RGB curve) at file offset +0x200 when MIPU_FLAG_RGB65 is set.
+        # Optional RG01 (400 B, 3x65-pt RGB curve) at file offset +0x200 when MIPU_FLAG_RGB65 is set,
+        # with YS01 (40 B, per-strength Y2C) right after it: an older header has zeros there.
         f'ldr r0,[r8,#{MIPU_BLOCK_OFFSET + 4}];tst r0,#{MIPU_FLAG_RGB65};beq sc_close_ok;'
-        f'mov r0,r8;movw r1,#{RGB65_BLOCK_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'movs r0,#0;str r0,[sp,#0];mov r0,r7;mov r1,r8;movw r2,#{RGB65_BLOCK_BYTES};mov r3,sp;{n(FS_READ)}'
-        f'cmp r0,#0;bne sc_close_ok;ldr r0,[sp,#0];cmp r0,#{RGB65_BLOCK_BYTES};bne sc_close_ok;'
-        f'mov r0,r8;movw r1,#{RGB65_BLOCK_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'mov r0,r8;movw r1,#{RGB65_EXT_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'movs r0,#0;str r0,[sp,#0];mov r0,r7;mov r1,r8;movw r2,#{RGB65_EXT_BYTES};mov r3,sp;{n(FS_READ)}'
+        f'cmp r0,#0;bne sc_close_ok;ldr r0,[sp,#0];cmp r0,#{RGB65_EXT_BYTES};bne sc_close_ok;'
+        f'mov r0,r8;movw r1,#{RGB65_EXT_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
         f'ldr r0,[r8,#0];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne sc_close_ok;'
-        f'mov r0,r8;add r1,r6,#{36 + MIPU_TOTAL_BYTES};movs r2,#{RGB65_BLOCK_BYTES // 4};'
+        f'mov r0,r8;add r1,r6,#{36 + MIPU_TOTAL_BYTES};movs r2,#{RGB65_EXT_BYTES // 4};'
         'sc_rcp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne sc_rcp;'
         f'sc_close_ok:mov r0,r7;{n(FS_CLOSE)}'
         'sc_store:str r9,[r6,#0];adds r10,#1;b sc_next;'
@@ -1856,16 +1861,17 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
         f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
         f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne boot_close_done;'
         f'{c("r2", stock_snap + SNAP_SEQ)}ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
-        f'{c("r2", mipu_buf)}movs r0,#0;str r0,[r2,#0];str r0,[r2,#{MIPU_TOTAL_BYTES}];dmb sy;'
+        f'{c("r2", mipu_buf)}movs r0,#0;str r0,[r2,#0];str r0,[r2,#{MIPU_TOTAL_BYTES}];'
+        f'str r0,[r2,#{MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES}];dmb sy;'
         f'add r0,r6,#{MIPU_BLOCK_OFFSET + 4};adds r1,r2,#4;movs r3,#{(MIPU_TOTAL_BYTES - 4) // 4};'
         'boot_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne boot_cp;'
         f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET + 4}];tst r0,#{MIPU_FLAG_RGB65};beq boot_rg_done;'
-        f'mov r0,r6;movw r1,#{RGB65_BLOCK_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'movs r0,#0;str r0,[sp,#0];mov r0,r8;mov r1,r6;movw r2,#{RGB65_BLOCK_BYTES};mov r3,sp;{n(FS_READ)}'
-        f'cmp r0,#0;bne boot_rg_done;ldr r0,[sp,#0];cmp r0,#{RGB65_BLOCK_BYTES};bne boot_rg_done;'
-        f'mov r0,r6;movw r1,#{RGB65_BLOCK_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'mov r0,r6;movw r1,#{RGB65_EXT_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
+        f'movs r0,#0;str r0,[sp,#0];mov r0,r8;mov r1,r6;movw r2,#{RGB65_EXT_BYTES};mov r3,sp;{n(FS_READ)}'
+        f'cmp r0,#0;bne boot_rg_done;ldr r0,[sp,#0];cmp r0,#{RGB65_EXT_BYTES};bne boot_rg_done;'
+        f'mov r0,r6;movw r1,#{RGB65_EXT_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
         f'ldr r0,[r6,#0];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne boot_rg_done;'
-        f'{c("r2", mipu_buf)}mov r0,r6;add r1,r2,#{MIPU_TOTAL_BYTES};movs r3,#{RGB65_BLOCK_BYTES // 4};'
+        f'{c("r2", mipu_buf)}mov r0,r6;add r1,r2,#{MIPU_TOTAL_BYTES};movs r3,#{RGB65_EXT_BYTES // 4};'
         'boot_rcp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne boot_rcp;'
         f'boot_rg_done:mov r0,r8;{n(FS_CLOSE)}'
         f'{c("r2", mipu_buf)}dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r2,#0];dmb sy;'
@@ -2486,8 +2492,18 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'ldr r0,[sp,#528];cmp r0,#0;bne ov_hsl;'
         f'{cur("r0")}ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq ov_hsl;'
         f'ldr r1,[r0,#{SNAP_FLAGS}];tst r1,#2;beq ov_hsl;add r7,r0,#{SNAP_Y2C_PTRS};'
-        'y2_have:movs r8,#0;'    # r8 = bank (0..1)
+        # sp+540 = the 5 Y2C anchors to use: MP01's (blended with the strength below), or at
+        # 75 / 50 / 25 % the YS01 row for it, fitted for that strength, tagged with bit 0 (as is).
+        'y2_have:add r0,r6,#0x82;'
+        'ldr r2,[sp,#524];cmp r2,#4;beq y2_src;'
+        f'ldr r1,[r6,#{YS01_OFF}];{c("r3", YS01_MAGIC)}cmp r1,r3;bne y2_src;'
+        f'ldr r1,[r6,#{YS01_OFF + 4}];tst r1,#{YS01_FLAG_VALID};beq y2_src;'
+        'rsb r1,r2,#3;movs r3,#10;mul r1,r1,r3;add r0,r6,r1;'
+        f'addw r0,r0,#{YS01_OFF + 8 + 1};'
+        'y2_src:str r0,[sp,#540];'
+        'movs r8,#0;'    # r8 = bank (0..1)
         'y2_bank:adds r0,r8,#2;ldr r9,[r7,r0,lsl #2];cmp r9,#0;beq y2_next;'
+        'ldr r0,[sp,#540];tst r0,#1;bne y2_color;'
         'ldr r0,[r6,#4];tst r0,#2;beq y2_color;'
         # B&W mode: at 100% zero all 129 words; at <100% scale stock chroma by (4-w)/4!
         'ldr r2,[sp,#524];cmp r2,#4;bne y2_bw_blend;'
@@ -2497,7 +2513,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'y2_bwl:ldrh r0,[r9,r3,lsl #1];mul r0,r0,r2;add r0,r0,#2;lsrs r0,r0,#2;'
         'strh r0,[sp,r3,lsl #1];adds r3,#1;movw r1,#257;cmp r3,r1;blo y2_bwl;'
         'movs r0,#0;strh r0,[sp,#514];b y2_write;'
-        'y2_color:add r10,r6,#0x82;movs r3,#0;'             # r10 = y2c[0..4], r3 = i (0..256)
+        'y2_color:ldr r10,[sp,#540];bic r10,r10,#1;movs r3,#0;'   # r10 = y2c[0..4], r3 = i (0..256)
         'y2_i:cmp r3,#32;bhi y2_s1;ldrh r0,[r10,#0];b y2_mul;'
         'y2_s1:cmp r3,#64;bhi y2_s2;ldrh r0,[r10,#0];ldrh r1,[r10,#2];subs r1,r1,r0;subs r2,r3,#32;mul r1,r1,r2;add r0,r0,r1,asr #5;b y2_mul;'
         'y2_s2:cmp r3,#128;bhi y2_s3;ldrh r0,[r10,#2];ldrh r1,[r10,#4];subs r1,r1,r0;subs r2,r3,#64;mul r1,r1,r2;add r0,r0,r1,asr #6;b y2_mul;'
@@ -2506,7 +2522,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'y2_s5:ldrh r0,[r10,#8];'
         'y2_mul:ldr r1,[sp,#532];cmp r1,#0;bne y2_notrim;'
         f'movw r1,#{PREVIEW_CHROMA_TRIM_Q10};mul r0,r0,r1;add r0,r0,#512;lsrs r0,r0,#10;'
-        'y2_notrim:ldr r2,[sp,#524];cmp r2,#4;beq y2_m2;'
+        'y2_notrim:ldr r2,[sp,#540];tst r2,#1;bne y2_m2;ldr r2,[sp,#524];cmp r2,#4;beq y2_m2;'
         'rsb r1,r2,#4;lsls r1,r1,#10;mla r0,r0,r2,r1;add r0,r0,#2;lsrs r0,r0,#2;'
         'y2_m2:ldrh r1,[r9,r3,lsl #1];mul r0,r0,r1;add r0,r0,#512;lsrs r0,r0,#10;'
         f'movw r1,#{MIPU_Y2C_MAX};cmp r0,r1;it hi;movhi r0,r1;'

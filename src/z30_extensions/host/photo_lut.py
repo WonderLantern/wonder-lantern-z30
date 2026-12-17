@@ -46,7 +46,18 @@ NU20_ROW_STRIDE = 257
 NU20_MAX_ROWS = (NU20_PAYLOAD_BYTES // 4 - NU20_DIR_ENTRIES) // NU20_ROW_STRIDE  # 20,145
 NU20_FILE_BYTES = YF4_HEADER_BYTES + NU20_PAYLOAD_BYTES      # 20 MiB + 512 B
 NU20_RGB65_FILE_BYTES = RGB65_FILE_BYTES + NU20_PAYLOAD_BYTES  # 20 MiB + 1024 B
-MIPU_EXT_TOTAL_BYTES = MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES  # 808 bytes (MP01 + HS01 + RG01 in RAM)
+# YS01: the preview chroma gain (5 Y2C anchors, Q10) per partial strength, fitted against the
+# blended photo. The camera blends the other preview parameters linearly with the strength, but
+# chroma scales with the curve slope times Y2C, so a linear Y2C blend leaves too much chroma
+# (B&W at 75 %: the curves amplify what the 0.25 Y2C lets through). Right after RG01, in the
+# file at +0x390 and in RAM at mipu_buf+808; a header without it keeps the linear Y2C blend.
+YS01_MAGIC = 0x31305359                                    # 'YS01'
+YS01_FLAG_VALID = 1
+YS01_STRENGTHS = (0.75, 0.50, 0.25)                        # rows: strength 3/4, 2/4, 1/4
+YS01_BLOCK_BYTES = 8 + len(YS01_STRENGTHS) * 5 * 2 + 2     # 40 bytes
+YS01_FILE_OFFSET = YF4_HEADER_BYTES + RGB65_BLOCK_BYTES    # 0x390
+RGB65_EXT_BYTES = RGB65_BLOCK_BYTES + YS01_BLOCK_BYTES     # 440 bytes read after the 512 B header
+MIPU_EXT_TOTAL_BYTES = MIPU_TOTAL_BYTES + RGB65_EXT_BYTES  # 848 bytes (MP01 + HS01 + RG01 + YS01 in RAM)
 # DLT8: lossless 64 MiB table as per-row word deltas through a <= 256-entry dictionary (#82).
 # Payload: 1 KiB dictionary (256 u32) + 1 KiB plane sums (256 u32, the sum mod 2^32 of the
 # plane's compressed words), then 256 Cr planes of 256 Cb rows. A row is a u32 base and 256
@@ -608,6 +619,19 @@ def pack_rg01_block(rg01):
     return buf
 
 
+def pack_ys01_block(ys01):
+    """Pack per-strength Y2C anchors (rows for 75 / 50 / 25 %) into the 40-byte 'YS01' block."""
+    if not ys01 or not (ys01.get('flags', 0) & YS01_FLAG_VALID):
+        return b'\0' * YS01_BLOCK_BYTES
+    rows = ys01['y2c']
+    if len(rows) != len(YS01_STRENGTHS) or any(len(r) != 5 for r in rows):
+        raise ValueError('YS01 needs 3 rows of 5 Y2C anchors')
+    vals = [max(0, min(2560, int(v))) for r in rows for v in r]
+    buf = struct.pack('<2I15HH', YS01_MAGIC, int(ys01['flags']), *vals, 0)
+    assert len(buf) == YS01_BLOCK_BYTES
+    return buf
+
+
 def _nu20_partition():
     """Deterministic BT.601 RGB-gamut-aware UV partition (<= NU20_MAX_ROWS = 20,145 rows).
     Returns (row_ids[256, 256] uint32, groups list of lists of (cr, cb) pairs).
@@ -1092,6 +1116,7 @@ def _compile_capture(cube_text, title, source, precise):
     payload = generate_precise_payload(size, rows) if precise else generate_yf4_payload(grid65)
     assert len(payload) == YF4_PAYLOAD_BYTES
     mipu, hs01, rg01 = compile_grid65_to_rgb65_isp(grid65)
+    ys01 = compile_strength_y2c(grid65, mipu, hs01, rg01)
     mipu = dict(mipu, flags=int(mipu['flags']) & ~MIPU_FLAG_DIRECT_ISP)
     mipu_blob = pack_mipu_block(mipu)
     hs01_blob = pack_hs01_block(hs01)
@@ -1105,7 +1130,8 @@ def _compile_capture(cube_text, title, source, precise):
     header[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES] = mipu_blob
     header[HSL_BLOCK_OFFSET:HSL_BLOCK_OFFSET + HSL_BLOCK_BYTES] = hs01_blob
     header[YF4_HEADER_BYTES:YF4_HEADER_BYTES + RGB65_BLOCK_BYTES] = rg01_blob
-    return header, payload, dict(source_size=size, mipu=mipu, hs01=hs01, rg01=rg01)
+    header[YS01_FILE_OFFSET:YS01_FILE_OFFSET + YS01_BLOCK_BYTES] = pack_ys01_block(ys01)
+    return header, payload, dict(source_size=size, mipu=mipu, hs01=hs01, rg01=rg01, ys01=ys01)
 
 
 def build_direct_isp_yf4_from_grid65(grid65, out_path, title=None, source='<direct-isp>'):
@@ -1728,6 +1754,19 @@ RGB65_FIT = dict(iters=(12, 12, 10), creg=22.0, bend=16.0, y2_reg=8.0, y2_diff=1
                  wide=(), wide_lim=0.45)
 
 
+def _de2000_weights(lab_ref):
+    """dE2000 SL / SC / SH scales (as 1/S) and the hue direction of reference Lab colours."""
+    import numpy as np
+    Lr = lab_ref[:, 0]
+    Cr = np.sqrt(lab_ref[:, 1] ** 2 + lab_ref[:, 2] ** 2)
+    SL = 1.0 + 0.015 * (Lr - 50.0) ** 2 / np.sqrt(20.0 + (Lr - 50.0) ** 2)
+    SC = 1.0 + 0.045 * Cr
+    SH = 1.0 + 0.015 * Cr
+    cos_h = np.where(Cr > 1e-4, lab_ref[:, 1] / np.maximum(Cr, 1e-4), 1.0)
+    sin_h = np.where(Cr > 1e-4, lab_ref[:, 2] / np.maximum(Cr, 1e-4), 0.0)
+    return 1.0 / SL, 1.0 / SC, 1.0 / SH, cos_h, sin_h
+
+
 def compile_grid65_to_rgb65_isp(
     grid65_u16, y_scale=Z30_STD_Y_SCALE_OUT, y_scale_in=Z30_STD_Y_SCALE_IN, direct_isp_v5=True, fit=None,
 ):
@@ -1901,16 +1940,6 @@ def compile_grid65_to_rgb65_isp(
     tgt_lab = _srgb_to_lab(tgt)
     w = photo_weight(rgb_stock)
     sw = np.sqrt(w / np.mean(w))
-
-    def _de2000_weights(lab_ref):
-        Lr = lab_ref[:, 0]
-        Cr = np.sqrt(lab_ref[:, 1] ** 2 + lab_ref[:, 2] ** 2)
-        SL = 1.0 + 0.015 * (Lr - 50.0) ** 2 / np.sqrt(20.0 + (Lr - 50.0) ** 2)
-        SC = 1.0 + 0.045 * Cr
-        SH = 1.0 + 0.015 * Cr
-        cos_h = np.where(Cr > 1e-4, lab_ref[:, 1] / np.maximum(Cr, 1e-4), 1.0)
-        sin_h = np.where(Cr > 1e-4, lab_ref[:, 2] / np.maximum(Cr, 1e-4), 0.0)
-        return 1.0 / SL, 1.0 / SC, 1.0 / SH, cos_h, sin_h
 
     wL, wC, wH, ch_r, sh_r = _de2000_weights(tgt_lab)
 
@@ -2162,3 +2191,78 @@ def compile_grid65_to_rgb65_isp(
         q65_all.append(row)
     rg_out = dict(flags=RGB65_FLAG_VALID, rgb_r=q65_all[0], rgb_g=q65_all[1], rgb_b=q65_all[2])
     return mp_out, dict(flags=HSL_FLAG_VALID, sectors=sec_final), rg_out
+
+
+def compile_strength_y2c(grid65_u16, mipu, hs01, rg01, samples=15, iters=12, reg=1.0, weighted=True):
+    """Fit the YS01 preview chroma gains: 5 Y2C anchors per partial strength (75 / 50 / 25 %).
+
+    The camera blends the packed CMAT, RGB65 curves and HS01 linearly with the strength; this
+    keeps that and only re-fits Y2C so the preview matches the photo blended the same way (stock
+    + w * (LUT - stock)), by Levenberg-Marquardt on photo-weighted, dE2000-scaled Lab differences over
+    stock colours (the v5 model). reg (per sample) pulls the anchors toward the linear blend, so
+    an anchor few colours reach stays put. Returns dict(flags, y2c=[[5] * 3]) in Q10.
+    """
+    import numpy as np
+    fwd = dict(y_scale=1.0, a6_table=Z30_STD_A6_V5_33, ef_gain=HSL_EF_GAIN_V5, y2c_by_yraw=True)
+    us = np.linspace(0.015, 0.985, samples)
+    bb, gg, rr = np.meshgrid(us, us, us, indexing='ij')
+    stock = np.stack((rr, gg, bb), axis=-1).reshape(-1, 3)
+    pre = _invert_stock_to_pre_lin(stock, y_scale=1.0, a6_table=Z30_STD_A6_V5_33)
+    back = _b16_forward_rgb65_hsl(pre, np.tile(np.linspace(0.0, 1.0, RGB65_POINTS), (3, 1)),
+                                  [0.0] * 6, [1.0] * 5, None, **fwd)
+    keep = np.abs(back - stock).max(axis=1) < 1.0 / 255
+    stock, pre = stock[keep], pre[keep]
+    full = trilinear_cube_numpy(grid65_u16.astype(np.float64) / 65535.0, stock)
+    sw = np.sqrt(photo_weight(stock))[:, None] if weighted else np.ones((len(stock), 1))
+
+    q = np.asarray(mipu['cmat'], dtype=np.float64) / 1024.0
+    cmat6 = np.array([q[1], q[2], q[3], q[5], q[6], q[7]])
+    curve = np.stack([np.asarray(rg01[k], dtype=np.float64) / 4095.0 for k in ('rgb_r', 'rgb_g', 'rgb_b')])
+    y2c = np.asarray(mipu['y2c'], dtype=np.float64) / 1024.0
+    if mipu['flags'] & MIPU_FLAG_BW:
+        y2c = np.zeros(5)
+    sectors = np.asarray(hs01['sectors'], dtype=np.float64) if hs01 and hs01.get('flags') else None
+    u65 = np.linspace(0.0, 1.0, RGB65_POINTS)
+
+    rows = []
+    for w in YS01_STRENGTHS:
+        c = w * curve + (1.0 - w) * u65
+        for ch in range(3):
+            c[ch] = np.maximum.accumulate(c[ch])
+        s = None
+        if sectors is not None:
+            s = sectors.copy()
+            s[:, 0] = w * s[:, 0] + (1.0 - w) * 256.0
+            s[:, 1:] *= w
+        target = _srgb_to_lab(stock + w * (full - stock))
+        wL, wC, wH, ch_r, sh_r = _de2000_weights(target)
+        lin = w * y2c + (1.0 - w)
+        reg_w = reg * np.sqrt(len(stock))
+
+        def resid(y):
+            out = _b16_forward_rgb65_hsl(pre, c, list(w * cmat6), list(y), s, **fwd)
+            d = _srgb_to_lab(out) - target
+            parts = (d[:, 0] * wL, (d[:, 1] * ch_r + d[:, 2] * sh_r) * wC, (-d[:, 1] * sh_r + d[:, 2] * ch_r) * wH)
+            return np.concatenate([(np.stack(parts, -1) * sw).ravel(), reg_w * (y - lin)])
+
+        p, r = lin.copy(), resid(lin)
+        cost, lam = float(r @ r), 1e-3
+        for _ in range(iters):
+            jac = np.empty((r.size, 5))
+            for k in range(5):
+                d = p.copy()
+                d[k] += 1e-3
+                jac[:, k] = (resid(d) - r) / 1e-3
+            jtj, jtr = jac.T @ jac, jac.T @ r
+            for _ in range(8):
+                cand = np.clip(p + np.linalg.solve(jtj + lam * np.diag(np.diag(jtj) + 1e-9), -jtr), 0.0, 2.5)
+                rc = resid(cand)
+                cc = float(rc @ rc)
+                if cc < cost:
+                    p, r, cost, lam = cand, rc, cc, max(lam / 3.0, 1e-7)
+                    break
+                lam *= 4.0
+            else:
+                break
+        rows.append([max(0, min(2560, int(round(v * 1024.0)))) for v in p])
+    return dict(flags=YS01_FLAG_VALID, y2c=rows)
