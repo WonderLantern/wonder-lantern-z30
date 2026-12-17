@@ -8,7 +8,9 @@ from unicorn.arm_const import (
     UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP,
 )
 
+from z30_extensions.assembly import assemble, constant
 from z30_extensions.build import build
+from z30_extensions.features.liveview import red_night
 from z30_extensions.container import extract_eg
 from z30_extensions.features.liveview.red_night_ui import (
     DISP_SET_RGB_GAMMA, GR_Y2R_DIM, GR_Y2R_RED, GR_Y2R_STOCK, LCD_GR_RPGEN,
@@ -98,6 +100,29 @@ def _read_lut(uc, base_addr):
         out.append((w >> 16) & 0xFF)
     out.append(words[16] & 0xFF)
     return out
+
+
+class RedNightCardBootTests(unittest.TestCase):
+    def test_boot_result_and_apply_calls(self):
+        boot, ensure, get, apply = (BASE + off for off in (0x100, 0x200, 0x300, 0x400))
+        state = BASE + 0x1000
+        code = assemble(red_night.boot_restore_source(ensure, get, apply), boot, red_night.BOOT_BYTES)
+        for ready, found, mode, applied, expected in (
+            (0, 1, 1, 1, 0), (1, 0, 1, 1, 0), (1, 1, 0, 0, 1),
+            (1, 1, 1, 1, 1), (1, 1, 4, 1, 1), (1, 1, 5, 0, 0),
+        ):
+            with self.subTest(ready=ready, found=found, mode=mode, applied=applied):
+                uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                uc.mem_map(BASE, 0x3000)
+                uc.mem_write(boot, code)
+                uc.mem_write(state, struct.pack('<II', mode, 0xFFFFFFFF))
+                for addr, result in ((ensure, ready), (get, state if found else 0)):
+                    uc.mem_write(addr, assemble(constant('r0', result) + 'bx lr;', addr, 32))
+                stub = constant('r1', state) + f'str r0,[r1,#4];movs r0,#{applied};bx lr;'
+                uc.mem_write(apply, assemble(stub, apply, 32))
+                self.assertEqual(_call(uc, boot, BASE + 0x3000), expected)
+                seen, = struct.unpack('<I', uc.mem_read(state + 4, 4))
+                self.assertEqual(seen, mode if ready and found and mode else 0xFFFFFFFF)
 
 
 @unittest.skipUnless(STOCK_BIN.exists(), 'Requires local stock Z_30_0120.bin')

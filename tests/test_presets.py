@@ -11,7 +11,7 @@ from z30_extensions.cli import choose_presets, main
 
 # Everything 'full' enables, in build order (skin-soften / soft-focus since 79bec10; custom-disp
 # replaces liveview-dual and level-type-a, which stay opt-in).
-FULL = ['custom-disp', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot', 'bitrate-slowmo-uncap',
+FULL = ['custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot', 'bitrate-slowmo-uncap',
         'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut',
         'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker',
         'focus-lock', 'iso-double-click', 'focal-length', 'nef-menu']
@@ -24,7 +24,7 @@ class PresetTests(unittest.TestCase):
         self.assertIn('wifi-5ghz', resolve_presets('full')[1])
         self.assertEqual(resolve_presets(['wifi-5ghz', 'full', 'wifi-5ghz'])[1],
                          resolve_presets('full')[1])
-        with patch('builtins.input', return_value='11'), patch('sys.stdout', new=io.StringIO()):
+        with patch('builtins.input', return_value='12'), patch('sys.stdout', new=io.StringIO()):
             self.assertEqual(choose_presets(), ['wifi-5ghz'])
 
     def test_date_stamp_is_in_full_and_brings_the_menu_framework(self):
@@ -32,7 +32,7 @@ class PresetTests(unittest.TestCase):
         self.assertIn('date-stamp', resolve_presets('full')[1])
         self.assertEqual(resolve_presets('date-stamp')[1], ['date-stamp'])
         self.assertEqual(resolve_presets(['full', 'date-stamp'])[1], resolve_presets('full')[1])
-        with patch('builtins.input', return_value='12'), patch('sys.stdout', new=io.StringIO()):
+        with patch('builtins.input', return_value='13'), patch('sys.stdout', new=io.StringIO()):
             self.assertEqual(choose_presets(), ['date-stamp'])
 
     def test_photo_zebra_is_in_full_and_composes_without_duplicates(self):
@@ -104,7 +104,7 @@ class PresetTests(unittest.TestCase):
                          resolve_presets('full')[1])
         self.assertEqual(resolve_presets(['full', 'video-rot'])[1],
                          resolve_presets(['video-rot', 'full'])[1])
-        with patch('builtins.input', return_value='7'), patch('sys.stdout', new=io.StringIO()):
+        with patch('builtins.input', return_value='8'), patch('sys.stdout', new=io.StringIO()):
             self.assertEqual(choose_presets(), ['video-rot'])
 
     def test_bitrate_slowmo_uncap_is_in_full_and_composes_in_stable_order(self):
@@ -113,7 +113,7 @@ class PresetTests(unittest.TestCase):
         self.assertEqual(resolve_presets('bitrate-slowmo-uncap')[1], ['bitrate-slowmo-uncap'])
         self.assertEqual(resolve_presets(['bitrate-slowmo-uncap', 'video-rot'])[1],
                          ['video-rot', 'bitrate-slowmo-uncap'])
-        with patch('builtins.input', return_value='8'), patch('sys.stdout', new=io.StringIO()):
+        with patch('builtins.input', return_value='9'), patch('sys.stdout', new=io.StringIO()):
             self.assertEqual(choose_presets(), ['bitrate-slowmo-uncap'])
 
     def test_interactive_numbers_names_and_retry(self):
@@ -142,7 +142,7 @@ class PresetTests(unittest.TestCase):
             source = Path(folder) / 'stock.bin'
             source.write_bytes(b'eg')
             with patch('sys.stdin.isatty', return_value=True), \
-                 patch('builtins.input', return_value='2 5'), \
+                 patch('builtins.input', return_value='2 6'), \
                  patch('z30_extensions.cli.build', return_value=(b'patched', {'sha256': 'test'})) as builder, \
                  patch('sys.stdout', new=io.StringIO()):
                 main(['--extracted-eg', '--source', str(source), '--output', str(Path(folder) / 'out.bin')])

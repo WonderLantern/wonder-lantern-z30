@@ -328,12 +328,14 @@ class CardLoaderTests(unittest.TestCase):
     def test_ready_banner_is_armed(self):
         from z30_extensions.features.card import ready_banner
         patch, report = card.build_card(self.stock, 'full', self.resident)
-        # menu framework boot ensure (first) + level-type-a + photo-lut + focus-lock + ready-banner
-        self.assertEqual(report['card']['init_functions'], 5)
+        # Menu ensure, red-night OFF, level, photo LUT, focus lock, ready banner.
+        self.assertEqual(report['card']['init_functions'], 6)
         # The menu state block is made before every other load-time function (photo LUT slot
         # scan, mods): a MENU press during them must never run ensure()'s card reads on the UI task.
         framework = report['features']['menu_framework']
         framework_base = (int(framework['boot_ensure'], 16) & ~1) - patch.init[0]
+        night = int(report['features']['red_night']['boot_restore'], 16) & ~1
+        self.assertEqual(night - framework_base, patch.init[1])
         self.assertEqual((int(report['features']['ready_banner']['on_load'], 16) & ~1) - patch.init[-1],
                          framework_base)
         self.assertIn('level_type_a', report['features'])

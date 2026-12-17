@@ -88,12 +88,16 @@ def tick_source(rednight_get, rednight_apply_osd):
 
 
 def boot_restore_source(ensure, rednight_get, rednight_apply):
+    """An OFF setting needs no display writes and is a successful card init.
+    Preserve failures from menu allocation, state lookup and an actual apply.
+    """
     return f'''
         push {{r4, lr}};
         {n(ensure)} cmp r0, #0; beq done;
         {n(rednight_get)} cmp r0, #0; beq done;
-        ldr r0, [r0]; cmp r0, #0; beq done;
-        {n(rednight_apply)}
+        ldr r0, [r0]; cbnz r0, apply;
+        movs r0, #1; b done;
+        apply: {n(rednight_apply)}
         done: pop {{r4, pc}};
     '''
 
