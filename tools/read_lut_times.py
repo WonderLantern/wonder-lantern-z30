@@ -16,6 +16,9 @@ Usage:
   python tools/read_lut_times.py --state-offset 238032 (skip the build)
 """
 import argparse
+import json
+from collections import defaultdict
+from statistics import median
 import struct
 import sys
 from pathlib import Path
@@ -211,17 +214,112 @@ def diag_lines(dev, offset):
     return out
 
 
+def summarize(batches, cold_ms=50):
+    """One power-on/session per series. Overlapping history windows count once."""
+    seen = {}
+    groups = defaultdict(list)
+    for batch in batches:
+        for entry in batch:
+            n, size, mode, total, load, pre, kernel, post = entry
+            if n in seen:
+                if seen[n] != entry:
+                    raise ValueError(f'Conflicting shot #{n}: use one camera session per summary')
+                continue
+            seen[n] = entry
+            key = (size, mode & 0xFFFFFF, load >= cold_ms)
+            groups[key].append((total, kernel, load))
+    if not seen:
+        raise ValueError('No LUT shots')
+    yield f'{len(seen)} unique shots, {max(seen)-min(seen)+1-len(seen)} missing within range'
+    for (size, mode, cold), rows in sorted(groups.items()):
+        yield (f'LUT {mode >> 16} {size & 65535}x{size >> 16} {(4 - (mode & 255))*25}% '
+               f'PLD {"on" if mode & 256 else "off"} {"cold" if cold else "hot"} '
+               f'(load threshold {cold_ms} ms), n={len(rows)}')
+        for label, values in zip(('total', 'kernel', 'load'), zip(*rows)):
+            p95 = sorted(values)[(95 * len(values) - 1) // 100]
+            yield (f'  {label}: P50 {median(values):g}, P95 {p95}, max {max(values)} ms, '
+                   f'>=500 ms: {sum(v >= 500 for v in values)}')
+
+
+def capture_times(shots, events, limit=10000):
+    """Match isolated single shots only. Times are unsigned camera milliseconds.
+
+    Require exactly one press, one main timeline and one successful save.
+    Reject missing events, bursts and retry paths instead of guessing a latency.
+    """
+    def elapsed(end, start):
+        return (end - start) & 0xFFFFFFFF
+
+    for i, (press, _) in enumerate(events['press']):
+        stop = limit
+        if i + 1 < len(events['press']):
+            stop = min(stop, elapsed(events['press'][i + 1][0], press))
+
+        def window(rows):
+            return [(elapsed(t, press), value) for t, value in rows if elapsed(t, press) < stop]
+
+        gates = window(shots)
+        if len(gates) != 1:
+            continue
+        gate, entries = gates[0]
+        if not entries or entries[0][0] != 0:
+            continue
+        last = gate + max(off + duration for _, _, off, duration in entries)
+        starts = [(sel, t) for sel in (0, 1) for t, _ in window(events[f'in{sel}'])]
+        ends = [(sel, t, rc) for sel in (0, 1) for t, rc in window(events[f'out{sel}'])]
+        if len(starts) != 1 or len(ends) != 1:
+            continue
+        sel, start = starts[0]
+        kind, end, rc = ends[0]
+        if kind == sel and rc == 0 and last <= start <= end:
+            yield dict(press=press, selector=sel, before_gate=gate, effects_span=last - gate,
+                       after_gate=start - last, save=end - start, total=end)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--presets', nargs='+', default=['full'])
     parser.add_argument('--source', default=str(ROOT / 'Z_30_0120.bin'))
     parser.add_argument('--state-offset', type=lambda v: int(v, 0))
+    parser.add_argument('--shot-timing', action='store_true', help='Read optional WLT1 single-JPEG trace')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--save-history', type=Path, help='Save last 8 entries to a new JSON file')
+    action.add_argument('--summary', type=Path, nargs='+', help='Offline, one power-on and scene per series')
+    parser.add_argument('--cold-ms', type=int, default=50, help='Classify load >= this many ms as cold')
     args = parser.parse_args()
+    if args.summary:
+        try:
+            batches = [json.loads(path.read_text(encoding='utf-8'))['entries'] for path in args.summary]
+            for row in summarize(batches, args.cold_ms):
+                print(row)
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            parser.error(str(exc))
+        return
     offset = args.state_offset if args.state_offset is not None else state_offset(args.source, args.presets)
     print(f'state_offset {offset} ({offset:#x})')
     import ptp_wpd
     dev = ptp_wpd.Camera()
     count, entries, peer_word = history(dev, offset)
+    shots = timeline(dev, offset)
+    snapshot = dict(count=count, entries=entries, peer_word=peer_word, timeline=shots)
+    if args.shot_timing:
+        from z30_extensions.features.photo import shot_timing as st
+        addr = menu_base(dev) + offset + st.STATE_BYTES
+        try:
+            events = st.parse(read(dev, addr, st.TRACE_BYTES))
+        except ValueError as error:
+            parser.error(str(error))
+        captures = list(capture_times(shots, events))
+        snapshot.update(events=events, captures=captures)
+        print('Full press to successful firmware save return (ms), isolated JPEG shots only')
+        for item in captures:
+            print(('  {press}  to gate {before_gate} + gate span {effects_span} + '
+                   'to save {after_gate} + save{selector} {save} = {total} ms').format(**item))
+        if len(captures) < len(shots) or not captures:
+            print('Unmatched timeline or missing events. Check raw events and save status in the JSON.')
+    if args.save_history:
+        with args.save_history.open('x', encoding='utf-8') as file:
+            json.dump(snapshot, file, indent=2)
     if not entries:
         print('No photo through the LUT yet')
     for entry in entries:
@@ -233,7 +331,6 @@ def main():
     if count > len(entries):
         print(f'({count} photos so far; the last {len(entries)} shown)')
     print(load_line(dev, offset))
-    shots = timeline(dev, offset)
     print()
     print('Encode timeline (last 4 shots, oldest first):' if shots else 'No encode timeline yet')
     for text in shot_lines(shots):

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
-"""Photo LUT menu page: choose OFF or one of the LUTs on the card (LUT01..16 .YF4, 64 MiB),
+"""Photo LUT menu page: choose OFF or one of the LUTs on the card (LUT01..16 .YF4),
 saved to WL-PLUT.CFG (tag WPL2).
 
 A scrolling choice list as the stock menus (2026-12-08): OFF and the LUTs on the card only
@@ -202,7 +202,7 @@ def prepare(plan, f, resources, allocation_size):
         'st_ok:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
     )
     # plut_select(slot) -> 1 when the slot is stored: used by imenu-page2 and Fn+dial.
-    # Saves, then immediately refreshes the MIPU live-view preview (<1ms) without blocking on 64 MiB I/O.
+    # Saves, then immediately refreshes the MIPU live-view preview (<1ms) without waiting for the full table.
     codes['plut_select'] = (
         f'push {{r4-r6,lr}};mov r5,r0;movs r4,#0;cmp r5,#{len(SLOTS) - 1};bhi done;'
         f'{call("plut_get")}cmp r0,#0;beq done;mov r6,r0;str r5,[r6];dmb ish;{call("plut_save")}'
@@ -211,6 +211,9 @@ def prepare(plan, f, resources, allocation_size):
         'chosen:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
     )
     end = state_offset + STATE_BYTES
+    if getattr(plan, 'shot_timing', False):
+        from .shot_timing import TRACE_BYTES
+        end += TRACE_BYTES
     ram_offset = None
     if not getattr(plan, 'card', False):
         # v105: photo_lut's writable buffers (the tail is read-only on the camera), 64-aligned

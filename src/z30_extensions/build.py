@@ -67,7 +67,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False, fn_dial_log=False,
-          oversampled_1080p=False):
+          oversampled_1080p=False, shot_timing=False):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -140,6 +140,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
                       selected_presets=selected, enabled_features=features)
         return output, report
     plan = Plan(source, tail_base=tail_base, card=card, resident=resident)
+    if shot_timing and (not card or 'photo-lut' not in features or core_api):
+        raise ValueError('Shot timing requires a standalone Photo LUT card patch')
+    plan.shot_timing = shot_timing
     use_prune = (prune_languages if prune_languages is not None
                  else (not card and tail_base is None
                        and len(plan.source) == STOCK_SIZE and sha256(plan.source) == STOCK_SHA256))
@@ -252,6 +255,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # Third on 0x10096EE6: LUT grades pixels before film-grain and date-stamp.
         from .features.photo.photo_lut import add
         add(plan, downstream=('film-grain' in features or 'date-stamp' in features))
+        if shot_timing:
+            from .features.photo import shot_timing as timing
+            timing.add(plan)
     if 'photo-zebra' in features or 'photo-lut' in features:
         # Adds "Highlight display" (photo-zebra) and/or "Photo LUT" (Fn+dial) to stock f2 Fn1 / Fn2 lists.
         from .features.photo.fn_zebra import add as add_fn_zebra

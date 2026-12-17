@@ -1,9 +1,29 @@
 """The Photo LUT hook records the segment times of the main image and keeps the last 8 photos."""
 import struct
+import sys
+from pathlib import Path
 import unittest
 
 from z30_extensions.assembly import assemble, constant as c
 from z30_extensions.features.photo import photo_lut as pl
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from read_lut_times import summarize
+
+
+class HistorySummaryTest(unittest.TestCase):
+    def test_overlapping_windows_and_cold_split(self):
+        hot = [[i, 5568 | 3712 << 16, 0x10100 | (i << 24), 300+i, 1, 0, 299+i, 0]
+               for i in range(1, 21)]
+        cold = [22, hot[0][1], 0x10100, 700, 380, 0, 320, 0]
+        rows = list(summarize([hot[:8], hot[5:13], hot[12:], [cold]]))
+        self.assertIn('21 unique shots, 1 missing', rows[0])
+        self.assertIn('hot', rows[1])
+        self.assertIn('P50 310.5, P95 319, max 320', rows[2])
+        self.assertIn('cold', rows[5])
+        self.assertIn('>=500 ms: 1', rows[6])
+        with self.assertRaisesRegex(ValueError, 'Conflicting'):
+            list(summarize([hot, [[1, *cold[1:]]]]))
 
 try:
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
