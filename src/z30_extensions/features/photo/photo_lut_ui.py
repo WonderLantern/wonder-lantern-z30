@@ -167,14 +167,15 @@ def prepare(plan, f, resources, allocation_size):
         'done:movs r0,#0;add sp,#24;pop {r4-r6,pc};'
     )
     # OK on a row: choose it (save, instant live-view preview; the 64 MiB table loads on the
-    # first capture) and go back.
+    # first capture) and go back. A failed save puts the previous LUT back: the preview is not
+    # refreshed then, and captures used the new slot under the old LUT's live view (#93).
     codes['plut_action'] = (
         f'push {{r4-r7,lr}};sub sp,#28;mov r4,r0;'
         f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;'
         f'{call("plut_get")}movs r6,r0;beq redraw;'
         f'mov r0,sp;{call("plut_list")}mov r7,r0;cmp r5,r7;bhs redraw;ldrb r1,[sp,r5];'
-        f'str r1,[r6];dmb ish;{call("plut_save")}cmp r0,#1;beq preview;'
-        f'mov r0,r4;{call("show_error")}b done;'
+        f'ldr r7,[r6];str r1,[r6];dmb ish;{call("plut_save")}cmp r0,#1;beq preview;'
+        f'str r7,[r6];dmb ish;mov r0,r4;{call("show_error")}b done;'
         f'preview:{ui_preview("back")}'
         'ldr r1,[r6];cmp r1,#0;bne back;movs r0,#0;str r0,[r6,#24];'
         f'back:mov r0,r4;{call("page_return")}b done;'

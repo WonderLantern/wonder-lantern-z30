@@ -166,6 +166,26 @@ class LutMenuTest(unittest.TestCase):
         self.act(fx, 0)                                 # back to OFF
         self.assertEqual((self.slot(fx), fx.log), (0, [('preview', 0), 'return']))
 
+    def test_failed_save_keeps_the_previous_lut(self):
+        """#93: the slot stayed changed with no preview, so captures used another LUT than shown."""
+        fx = self.fixture({})
+        failing = []
+
+        def save():
+            if failing:
+                fx.log.append('save failed')
+                fx.ret(0)
+        # Hooks go in before the first run: Unicorn does not hook blocks already translated.
+        fx.u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: save(), begin=self.fn['plut_save'], end=self.fn['plut_save'])
+        fx.u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: (fx.log.append('error'), fx.ret(0)),
+                      begin=self.framework['show_error'], end=self.framework['show_error'])
+        fx.call(self.fn['plut_open'])
+        self.act(fx, 1)                                 # 01 FILM 1, saved
+        self.assertEqual((self.slot(fx), fx.log), (1, [('preview', 1), 'return']))
+        failing.append(1)
+        self.act(fx, 10)                                # 16 FILM 16, the save fails
+        self.assertEqual((self.slot(fx), fx.log), (1, ['save failed', 'error']))
+
 
 if __name__ == '__main__':
     unittest.main()
