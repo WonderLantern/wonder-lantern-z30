@@ -35,6 +35,8 @@ last pass.
 Tall strips (#82): a pass of one stage that sets FLAG_TALL (the photo LUT) over an image of
 MAIN_ROWS rows or more, not through the per-core buffers (they hold PIPE_ROWS rows), goes in
 PIPE_ROWS_TALL-row strips: fewer, larger tasks, and the LUT's 2D tiles reuse more table lines.
+For eligible full-size NV16 LUT passes, rect1 instead divides each 64 rows into three
+rectangles. In that case A_STRIP is a step of one task, not a height in rows.
 """
 
 from ...assembly import assemble, constant as c, invoke as n
@@ -65,13 +67,16 @@ A_EV0, A_EV_MAIN = 300, 316
 # The worker core's PMU over its own strips (stages only): cycles, then PMU_EVENTS; readings at
 # the strip's start, the sums of this pass, the sums of the last main pass.
 A_W0, A_WSUM, A_WMAIN = 332, 352, 372
-A_STRIP = 392               # rows a strip of the last pass (PIPE_ROWS or PIPE_ROWS_TALL)
+A_STRIP = 392               # step in rows (PIPE_ROWS or PIPE_ROWS_TALL), or 1 for rectangles
 MS_CLOCK = 0xC18EB098
 CHAIN_STACK = 32768               # the chain runs on this much image-pool memory, not the capture task's stack
 MAX_STAGES = 4
 MAX_HOOKS = 8
 PIPE_ROWS = 8
 PIPE_ROWS_TALL = 32
+# #82: 1 = rect1, 0 = strips only, 2 = experimental two-row loop.
+LUT_RECT_ROWS_PER_LOOP = 1
+FLAG_RECT = 8
 FLAG_TALL = 4           # stage flag: the stage takes strips of any height (see the module doc)
 BUFFERED = True
 CHAIN_ENABLED = True    # False = the gate calls the hooks itself (each stage alone, no nesting)
@@ -82,7 +87,7 @@ CACHE_CLEAN = 0x10204B0C
 POOL_INACTIVE, POOL_ALLOC, POOL_FREE, POOL_AVAIL = 0x100CC4F2, 0x100CC512, 0x100CC588, 0x100CC63C
 POOL_CANDIDATES = (0x10, 0x00, 0x11, 0x2C)
 POOL_DRAM_LO, POOL_DRAM_HI = 0x8A600000, 0xBF300000
-CODE_BYTES = 3840
+CODE_BYTES = 4096  # rect1 with the optional chain stack needs 3870 bytes
 TABLE_BYTES = 4 * (2 + MAX_HOOKS)
 # Strip fields
 S_Y, S_C, S_YS, S_CS, S_Y0, S_ROWS, S_W, S_FMT = range(0, 32, 4)
@@ -121,6 +126,37 @@ def _xfer(dst, dpitch, src, spitch, nbytes, rows, pre, post):
     return out + 'add r0,sp,#32;bl pipe_rows;'
 
 
+def _rect_dispatch():
+    """After the single tall stage checks. Only the on-demand 1 MiB section aliases
+    fall in 0x40000000..0x6D6FFFFF. Keep 32-row strips for stock aliases and direct IO.
+    r2/r3 = par_for count/step. Step 1 denotes a rectangle index, never a row count.
+    """
+    return (
+        f'tst r0,#{FLAG_RECT};beq pr_rows;ldr r0,[r7,#{A_BUFFERED}];cmp r0,#2;bne pr_rows;'
+        'ldrb r0,[r8];cmp r0,#1;bne pr_rows;cmp r2,#3712;bne pr_rows;'
+        'ldrh r0,[r8,#10];cmp r0,#5568;bne pr_rows;'
+        'ldrh r1,[r8,#2];cmp r1,r0;bne pr_rows;ldrh r1,[r8,#4];cmp r1,r0;bne pr_rows;'
+        + ''.join(f'ldr r1,[r7,#{off}];tst r1,#63;bne pr_rows;cmp r1,#0x40000000;blo pr_rows;'
+                  'lsrs r1,#20;movw r0,#0x6D7;cmp r1,r0;bhs pr_rows;' for off in (A_BUF0, A_BUF1)) +
+        'movs r2,#174;movs r3,#1;'
+    )
+
+
+def _rect_strip():
+    """Map task i to y=64*(i//3), x=1856*(i%3). pipe_strip already splits
+    a single-worker handoff into individual tasks. Both planes have pitch 5568.
+    """
+    return (
+        f'ldr r0,[r7,#{A_STRIP}];cmp r0,#1;bne st_regular;'
+        f'ldr r1,[sp,#{S_Y0}];movs r0,#3;udiv r2,r1,r0;mls r1,r2,r0,r1;'
+        f'lsls r2,#6;str r2,[sp,#{S_Y0}];movs r9,#64;str r9,[sp,#{S_ROWS}];'
+        f'movw r0,#1856;str r0,[sp,#{S_W}];mul r1,r0,r1;movw r0,#5568;mla r1,r0,r2,r1;'
+        f'str r0,[sp,#{S_YS}];str r0,[sp,#{S_CS}];'
+        f'ldr r2,[r7,#{A_BUF0}];add r2,r1;str r2,[sp,#{S_Y}];'
+        f'ldr r2,[r7,#{A_BUF1}];add r2,r1;str r2,[sp,#{S_C}];b st_run;st_regular:'
+    )
+
+
 def _strip_asm():
     """pipe_strip(state, begin, end, who): slice [begin, end) into at most PIPE_ROWS-row sub-strips
     (guards the single-core pf_one fallback where end - begin can be the full image height) and run
@@ -156,7 +192,8 @@ def _strip_asm():
         'b st_run;'
         # Cached alias (zero-copy): strip points at the stock WBWA VA alias; pipe_runner does
         # whole-cache clean+invalidate once before and once after par_for (0 per-strip overhead).
-        f'st_alias:ldr r0,[r7,#{A_BUF0}];ldrh r2,[r8,#2];ldr r1,[sp,#{S_Y0}];mla r0,r1,r2,r0;'
+        'st_alias:' + (_rect_strip() if LUT_RECT_ROWS_PER_LOOP else '') +
+        f'ldr r0,[r7,#{A_BUF0}];ldrh r2,[r8,#2];ldr r1,[sp,#{S_Y0}];mla r0,r1,r2,r0;'
         f'str r0,[sp,#{S_Y}];str r2,[sp,#{S_YS}];'
         f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;beq st_run;'
         f'ldr r0,[r7,#{A_BUF1}];ldrh r2,[r8,#4];ldr r1,[sp,#{S_Y0}];cmp r11,#2;it eq;lsreq r1,r1,#1;'
@@ -303,6 +340,7 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};ldr r0,[r7,#{A_BUFFERED}];cmp r0,#1;beq pr_rows;'
         f'ldr r0,[r7,#{A_NST}];cmp r0,#1;bne pr_rows;ldr r0,[r7,#{A_FLAGS}];tst r0,#{FLAG_TALL};beq pr_rows;'
         f'cmp r2,#{MAIN_ROWS};it hs;movhs r3,#{PIPE_ROWS_TALL};'
+        + (_rect_dispatch() if LUT_RECT_ROWS_PER_LOOP else '') +
         f'pr_rows:str r3,[r7,#{A_STRIP}];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;'
         f'{n(par_for)}'
         f'str r0,[r7,#{A_RESULT}];'

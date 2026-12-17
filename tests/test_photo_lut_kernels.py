@@ -4,6 +4,7 @@ import itertools
 import random
 import struct
 import unittest
+from unittest.mock import patch
 
 from z30_extensions.assembly import assemble, constant as c
 from z30_extensions.features.photo import parallel as par, photo_lut as pl
@@ -285,7 +286,8 @@ class LutKernelTest(unittest.TestCase):
         strength, when word carries more bits)."""
         strength = word if strength is None else strength
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-        for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
+        plane = (rows * pitch + 4095) & ~4095
+        for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, plane), (CB, plane),
                          (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES)):
             u.mem_map(base, sz)
         u.mem_write(CODE, code)
@@ -348,6 +350,56 @@ class LutKernelTest(unittest.TestCase):
             with self.subTest(fmt=fmt, width=width, pitch=pitch, word=hex(word)):
                 y, uv = rng.randbytes(rows * pitch), rng.randbytes(rows * pitch)
                 self.run_alone(fmt, word, rows, width, pitch, y, uv, code[fmt], strength=word & 0xFF)
+
+    def test_rect_kernel(self):
+        rng = random.Random(82)
+        # Include the two adjacent rectangles as untouched padding.
+        y, uv = rng.randbytes(5568 * 64), rng.randbytes(5568 * 64)
+        for unroll in (1, 2):
+            with self.subTest(unroll=unroll), patch.object(pipe, 'LUT_RECT_ROWS_PER_LOOP', unroll):
+                code = assemble('b.w plut_apply_nv16;' + pl._blend_asm() + pl.kernels_asm()
+                                + 'plut_draw_popup:bx lr;', CODE, 0x8000)
+                self.run_alone(16, 256, 64, 1856, 5568, y, uv, code, strength=0)
+                self.run_alone(16, 256, 32, 128, 128, y[:4096], uv[:4096], code, strength=0)
+
+    def test_rect_dispatch_and_offsets(self):
+        # Exercise the generated Thumb guards and every task in a full main image.
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        u.mem_map(CODE, 0x1000)
+        u.mem_map(DESC, 0x1000)
+        u.mem_map(DONE, 0x1000)
+        state, sp = DESC + 512, DESC + 1024
+        y, uv = 0x41000000, 0x43000000
+        src = ('mov r7,r0;mov r8,r1;ldrh r2,[r8,#12];movs r3,#32;'
+               f'ldr r0,[r7,#{pipe.A_FLAGS}];' + pipe._rect_dispatch() +
+               'pr_rows:bx lr;')
+        u.mem_write(CODE, assemble(src, CODE, 512))
+        u.mem_write(CODE + 512, assemble('mov r7,r0;' + pipe._rect_strip() +
+                                         'bkpt #0;st_run:bx lr;', CODE + 512, 512))
+        u.reg_write(UC_ARM_REG_SP, sp)
+        u.reg_write(UC_ARM_REG_LR, DONE | 1)
+        for fmt, stride, buf, alias, flags, step in (
+                (2, 5568, 2, uv, 13, 32), (1, 5632, 2, uv, 13, 32),
+                (1, 5568, 0, uv, 13, 32), (1, 5568, 2, 0x31000000, 13, 32),
+                (1, 5568, 2, uv+4, 13, 32), (1, 5568, 2, uv, 5, 32),
+                (1, 5568, 2, uv, 13, 1)):
+            u.mem_write(DESC, struct.pack('<BxHH4xHH', fmt, stride, stride, 5568, 3712))
+            u.mem_write(state + pipe.A_FLAGS, struct.pack('<3I', flags, y, alias))
+            u.mem_write(state + pipe.A_BUFFERED, struct.pack('<I', buf))
+            u.reg_write(UC_ARM_REG_R0, state)
+            u.reg_write(UC_ARM_REG_R1, DESC)
+            u.emu_start(CODE | 1, DONE)
+            self.assertEqual(u.reg_read(UC_ARM_REG_R3), step)
+            self.assertEqual(u.reg_read(UC_ARM_REG_R2), 174 if step == 1 else 3712)
+        u.mem_write(state + pipe.A_STRIP, struct.pack('<I', 1))
+        for task in range(174):
+            u.mem_write(sp + pipe.S_Y0, struct.pack('<I', task))
+            u.reg_write(UC_ARM_REG_R0, state)
+            u.emu_start((CODE + 512) | 1, DONE)
+            top = (task // 3) * 64
+            off = top * 5568 + (task % 3) * 1856
+            self.assertEqual(struct.unpack('<7I', u.mem_read(sp, 28)),
+                             (y+off, uv+off, 5568, 5568, top, 64, 1856))
 
     def test_q16_index_every_chroma(self):
         """SMULWB / SMULWT by Q16_K over every Cb | Cr << 8 halfword, both halves, in Unicorn, is

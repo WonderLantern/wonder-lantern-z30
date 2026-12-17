@@ -5,8 +5,8 @@
 Ports the 64 MiB pre-expanded YUV 3D LUT (.YF4) lookup architecture from
 WonderLantern Z6-Testflight onto Z30's verified pre-JPEG encode gateway:
   - Runs BEFORE film-grain and date-stamp when combined on 0x10096EE6.
-  - Allocates one reusable 64 MiB buffer from Z30's 845 MiB image pool
-    (0x100CC512) and streams A:\\Z30\\LUT\\LUT1..4.YF4 in 256 KiB chunks.
+  - Streams DLTP v5 batches from Z30/LUT/LUT01..16.YF4 and expands the
+    64 MiB table in place in a reusable image pool allocation.
   - Hooks stock pool deactivation 0x100CC710 to automatically release the
     64 MiB lease before mode switches (Photo <-> Video <-> Playback) so
     teardown never blocks and stale pool pointers are never dereferenced.
@@ -751,7 +751,7 @@ def _apply_nv16_asm():
     path instead (_nv16_fast_asm): 8 pixels a group from one LDRD of Y and one of UV, written
     back with STRD, 8 groups a loop pass.
 
-    Stack (56 B): [0]=ys, [4]=cs, [8]=tile width, [12]=rows left, [16]=y_row, [20]=uv_row,
+    Stack (64 B): [0]=ys, [4]=cs, [8]=tile width, [12]=rows left, [16]=y_row, [20]=uv_row,
     [24]=total rows, [28]=strength, [32]=Y base, [36]=UV base, [40]=width, [44]=tile column,
     [48]=fast path (1, 2 with PLD), [52]=fast path passes left / row end, [56] / [60]=Y / UV step
     from a tile row's end to the next row's start (fast tile loop)
@@ -804,6 +804,7 @@ def _apply_nv16_asm():
         f'{pfx}_nf:str r2,[sp,#48];'
         f'ldr r8,[r0,#24];{_q16_base("r8")}movs r1,#0;str r1,[sp,#44];'
         f'movw r11,#{Q16_K & 0xFFFF};movt r11,#{Q16_K >> 16};'
+        + (_rect_kernel(pipeline.LUT_RECT_ROWS_PER_LOOP) if pipeline.LUT_RECT_ROWS_PER_LOOP else '') +
         f'ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_tile;'
         'movs r0,#0;bl plut_draw_popup;'
         # 2D tiles: 128 columns while a strip is at most 64 rows, else 516.
@@ -880,6 +881,33 @@ def _nv16_pass(pld):
     the line is in L1 by the time the next row reaches it."""
     return (('ldr r0,[sp,#0];pld [r4,r0];ldr r0,[sp,#4];pld [r5,r0];' if pld else '')
             + _nv16_group(0, post=True) + ''.join(_nv16_group(8 * k - 64) for k in range(1, 8)))
+
+
+def _rect_kernel(unroll):
+    """Experimental 29 columns of 64x64, alternating down/up. r4/r5 finish
+    each pass at x+64, so at a turn only the pitch changes sign. PLD stays
+    inside this task, including the final row. Reuse the existing pixel math.
+    """
+    if unroll not in (1, 2):
+        raise ValueError('Expected 1 or 2 rows per rectangle loop')
+    row = _nv16_pass(False)
+    return (
+        'ldr r0,[sp,#48];cmp r0,#2;bne.w rect_skip;ldr r0,[sp,#40];cmp r0,#1856;bne.w rect_skip;'
+        'ldr r0,[sp,#24];cmp r0,#64;bne.w rect_skip;ldr r0,[sp,#0];cmp r0,#5568;bne.w rect_skip;'
+        'ldr r1,[sp,#4];cmp r1,r0;bne.w rect_skip;movs r1,#29;str r1,[sp,#8];'
+        f'rect_col:str r0,[sp,#56];subs r0,#64;str r0,[sp,#60];movs r0,#{64 // unroll};str r0,[sp,#12];'
+        'rect_rows:'
+        + ''.join(
+            ('ldr r0,[sp,#12];cmp r0,#1;beq rect_last;' if i == unroll-1 else '') +
+            'ldr r0,[sp,#56];pld [r4,r0];pld [r5,r0];'
+            + ('rect_last:' if i == unroll-1 else '') + row +
+            ('ldr r0,[sp,#60];add r4,r0;add r5,r0;' if i != unroll-1 else '')
+            for i in range(unroll)) +
+        'ldr r0,[sp,#12];subs r0,#1;str r0,[sp,#12];beq rect_turn;'
+        'ldr r0,[sp,#60];add r4,r0;add r5,r0;b.w rect_rows;'
+        'rect_turn:ldr r1,[sp,#8];subs r1,#1;str r1,[sp,#8];beq.w nv16_exit;'
+        'ldr r0,[sp,#56];rsbs r0,r0,#0;b.w rect_col;rect_skip:'
+    )
 
 
 def _nv16_fast_asm(pfx):
@@ -1083,6 +1111,7 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
         'plut_stage_fn:push {r4-r8,lr};sub sp,#48;mov r4,r0;mov r5,r1;mov r8,r2;'
         'movs r0,#0;sg_cp:ldr r1,[r4,r0];str r1,[sp,r0];adds r0,#4;cmp r0,#48;blo sg_cp;'
         'ldr r0,[r5,#0];str r0,[sp,#0];ldr r0,[r5,#4];str r0,[sp,#4];ldr r6,[r5,#20];str r6,[sp,#12];'
+        + (f'ldr r0,[r5,#{pipeline.S_W}];str r0,[sp,#8];' if pipeline.LUT_RECT_ROWS_PER_LOOP else '') +
         'ldr r0,[r5,#8];str r0,[sp,#16];ldr r0,[r5,#12];str r0,[sp,#20];'
         f'mov r0,sp;ldr r1,[r4,#{S_KERNEL}];bl plut_kcall;'
         f'cmp r8,#0;bne sg_out;ldr r1,[r4,#{S_ROWS}];add r1,r1,r6;cmp r1,#128;blo sg_keep;'
@@ -1096,7 +1125,9 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
          f'str r5,[sp,#{S_KERNEL}];str r6,[sp,#{S_FMT}];movs r0,#0;str r0,[sp,#{S_ROWS}];bl plut_draw_popup;'
          'adr.w r0,plut_stage_fn;adds r0,#1;mov r1,sp;mov r2,r7;'
          f'movs r3,#{1 | pipeline.FLAG_TALL};ldr r12,[r4,#28];cmp r12,#0;it ne;movne r3,#{3 | pipeline.FLAG_TALL};'
-         + n(pipe_stage) +
+         + (f'ldr r12,[r4,#44];cmp r12,#256;it eq;orreq r3,r3,#{pipeline.FLAG_RECT};'
+            if pipeline.LUT_RECT_ROWS_PER_LOOP else '') +
+         n(pipe_stage) +
          f'mov r4,r0;movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r4;b sp_out;') +
         f'ldr r0,[r4,#12];cmp r0,#{SPLIT_MIN_ROWS};blo sp_one;'
         'movs r0,#0;sp_cp:ldr r1,[r4,r0];str r1,[sp,r0];adds r0,#4;cmp r0,#48;blo sp_cp;'
