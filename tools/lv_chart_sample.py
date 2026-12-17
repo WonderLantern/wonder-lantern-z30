@@ -59,7 +59,8 @@ def find_markers(img):
     dark = grey < 0.25 * np.percentile(grey, 99.5)
 
     def box_mean(y0, y1, x0, x1):
-        return grey[max(0, y0):max(0, y1), max(0, x0):max(0, x1)].mean()
+        box = grey[max(0, y0):max(0, y1), max(0, x0):max(0, x1)]
+        return box.mean() if box.size else np.nan
 
     candidates = []
     min_count = max(4, int(0.00008 * h * w))

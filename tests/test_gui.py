@@ -268,15 +268,16 @@ class GuiHelperTests(unittest.TestCase):
             self.assertEqual(info['size'], 17)
             self.assertEqual(info['stem'], 'warm')
 
-            def fake_build_yf4(cube_path, out_path, title=None):
+            def fake_build_yf4(cube_path, out_path, title=None, *, precise):
                 out_path = Path(out_path)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 out_path.write_bytes(b'ZYF4' + bytes(76))
                 return dict(source=str(cube_path), output=str(out_path), source_size=17,
                             bytes=67109376, payload_sha256='a' * 64, mipu=dict(flags=1))
 
-            with patch('z30_extensions.host.photo_lut.build_yf4_file', side_effect=fake_build_yf4):
+            with patch('z30_extensions.host.photo_lut.build_yf4_file', side_effect=fake_build_yf4) as convert:
                 r_lut = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=False)
+                self.assertFalse(convert.call_args.kwargs['precise'])
                 self.assertTrue(r_lut['ok'])
                 self.assertEqual(r_lut['rel'], 'Z30/LUT/LUT02.YF4')
                 self.assertTrue((card_dir / 'Z30' / 'LUT' / 'LUT02.YF4').is_file())
@@ -285,7 +286,8 @@ class GuiHelperTests(unittest.TestCase):
                 self.assertFalse(r_dup['ok'])
                 self.assertEqual(r_dup['key'], 'lut_exists')
                 # Allow overwrite when overwrite=True
-                r_ov = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=True)
+                r_ov = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=True, precise=True)
+                self.assertTrue(convert.call_args.kwargs['precise'])
                 self.assertTrue(r_ov['ok'])
 
     def test_inspect_card_legacy_log_and_drive_flags(self):
@@ -334,8 +336,9 @@ class GuiHelperTests(unittest.TestCase):
             api._base = root
             init = api.initial()
             self.assertEqual(len(init['builtin_luts']), 34)
+            self.assertTrue(init['lut_precise'])
 
-            def fake_build_from_text(cube_text, out_path, title=None, source='<cube>'):
+            def fake_build_from_text(cube_text, out_path, title=None, source='<cube>', *, precise):
                 size, _ = photo_lut.parse_cube_text(cube_text)
                 out_path = Path(out_path)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -346,15 +349,17 @@ class GuiHelperTests(unittest.TestCase):
                 return dict(source=source, output=str(out_path), source_size=size,
                             bytes=photo_lut.YF4_FILE_BYTES, payload_sha256='b' * 64, mipu=dict(flags=1))
 
-            with patch('z30_extensions.host.photo_lut.build_dltp_from_cube_text', side_effect=fake_build_from_text):
+            with patch('z30_extensions.host.photo_lut.build_dltp_from_cube_text', side_effect=fake_build_from_text) as convert:
                 r1 = api.convert_builtin_lut('fuji-nc', str(root), 1, overwrite=False)
+                self.assertFalse(convert.call_args.kwargs['precise'])
                 self.assertTrue(r1['ok'])
                 self.assertEqual(r1['rel'], 'Z30/LUT/LUT01.YF4')
                 self.assertEqual(r1['source_size'], 33)
                 self.assertEqual(r1['title'], 'Fuji Classic Neg')
 
                 # 32^3 built-in preset also converts cleanly
-                r2 = api.convert_builtin_lut('sony-fl-film', str(root), 16, overwrite=False)
+                r2 = api.convert_builtin_lut('sony-fl-film', str(root), 16, overwrite=False, precise=True)
+                self.assertTrue(convert.call_args.kwargs['precise'])
                 self.assertTrue(r2['ok'])
                 self.assertEqual(r2['rel'], 'Z30/LUT/LUT16.YF4')
                 self.assertEqual(r2['source_size'], 32)

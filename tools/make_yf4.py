@@ -1,7 +1,7 @@
 """Convert a 3D .cube file (17/33/65) into the camera's .YF4 table for Z30 Photo LUT.
 
 The camera loads one table format, DLTP (version 5, #82): the full 64 MiB lossless table,
-PC-permuted and compressed to ~12 MiB. The input may also be an existing 64 MiB (version 1),
+compressed into a padded 16.5 MiB file. The input may also be an existing 64 MiB (version 1),
 DLTC (version 4) or DLTP .YF4, which is converted with its header (title, preview) kept.
 --direct-isp builds a 1 KiB Direct-ISP preset instead (no 3D table).
 
@@ -33,7 +33,11 @@ def main():
     parser.add_argument('--title', default=None, help='Optional ASCII title stored in header')
     parser.add_argument('--direct-isp', action='store_true',
                         help='Build a 1 KiB EXPEED 6 Direct-ISP RGB65 .YF4 instead of a 3D LUT')
+    parser.add_argument('--precise', action='store_true',
+                        help='Sample the original .cube in float64 for capture (experimental, DLTP only)')
     args = parser.parse_args()
+    if args.precise and (args.direct_isp or args.cube.suffix.lower() != '.cube'):
+        parser.error('--precise requires .cube input and DLTP output')
     if args.direct_isp:
         text = args.cube.read_text(encoding='utf-8')
         info = build_rgb65_isp_yf4_from_cube_text(text, args.output, title=args.title, source=args.cube.name)
@@ -41,7 +45,8 @@ def main():
         info = build_dltp_from_yf4(args.cube, args.output)
     else:
         text = args.cube.read_text(encoding='utf-8-sig')
-        info = build_dltp_from_cube_text(text, args.output, title=args.title, source=args.cube.name)
+        info = build_dltp_from_cube_text(text, args.output, title=args.title, source=args.cube.name,
+                                         precise=args.precise)
     keep = ('source', 'output', 'bytes', 'table_sha256', 'dict_entries', 'used_bytes', 'literal', 'copy_above')
     print(json.dumps({k: info[k] for k in keep if k in info}, indent=2, ensure_ascii=False))
 

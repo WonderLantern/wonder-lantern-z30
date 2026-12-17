@@ -50,7 +50,7 @@ PRESET_LABELS_EN = {
     'skin-soften': 'In-camera Portrait Skin Softening (OFF / Low / Mid / Strong, F5 edge-preserving face smoothing ported from Wonder Lantern Z5), uses detected human face boxes, off by default in Photo -> Skin softening; included in full',
     'net-priority': 'Network priority menu: Default (stock) / High (26-30) / Aggressive (25-29) for the Wi-Fi / remote (PTP-IP) tasks, set at run time, still below live view, AF, detection, recording; flashed EG only',
     'battery-percent': 'Experimental: battery icon with the charge in percent in photo live view (red at 20% and below); always on; not in full',
-    'photo-lut': 'Direct-capture 64 MiB pre-expanded 3D LUT (.YF4, ported from Z6-Testflight) applied before JPEG encoding with MIPU live-view preview, 16 card slots (Z30/LUT/LUT01..16.YF4, custom names, Fn+dial switch); included in full',
+    'photo-lut': 'Direct-capture 3D LUT (DLTP v5 .YF4, 64 MiB in memory) applied before JPEG encoding with MIPU live-view preview, 16 card slots (Z30/LUT/LUT01..16.YF4, custom names, Fn+dial switch); included in full',
     'imenu-page2': 'A second page of 12 cells for the photo i menu (24 in all); up on the top row or down on the bottom row flips the page, in the i menu and in custom setting f1, saved in Z30/WL.CFG; without the card the i menu is stock; included in full',
     'nef-menu': 'Experimental: choose NEF compression (lossless/compressed/uncompressed) in the extension menu, saved to WL-NEF.CFG; included in full, all three choices confirmed on the camera',
     'date-stamp': 'Film-style date stamp on JPEGs, five formats, four colors and an optional glow, turned for portrait, off by default; included in full',
@@ -485,6 +485,7 @@ class Api:
                      'lut': str(self._base / 'output' / 'lut')},
             drives=list_drives(),
             builtin_luts=builtin_luts.list_presets(),
+            lut_precise=True,
             version=current_app_version(),
             mods=available_mods(self._base))
 
@@ -614,8 +615,8 @@ class Api:
             return dict(ok=False, error=str(error))
         return dict(ok=True, kind='cube', path=str(p), name=p.name, stem=p.stem[:32], size=size)
 
-    def convert_lut(self, cube_path, folder, slot, title='', overwrite=True):
-        """Convert CUBE_PATH (.cube -> 64 MiB .YF4, or .NP3 -> 1 KiB Direct-ISP .YF4)."""
+    def convert_lut(self, cube_path, folder, slot, title='', overwrite=True, precise=False):
+        """Convert CUBE_PATH (.cube -> DLTP v5 .YF4, or .NP3 -> 1 KiB Direct-ISP .YF4)."""
         from .host import photo_lut
         cube_path = (cube_path or '').strip()
         folder = (folder or '').strip()
@@ -636,7 +637,7 @@ class Api:
             return dict(ok=False, key='busy')
         try:
             res = photo_lut.build_yf4_file(
-                cube_path, target, title=(title or '').strip() or None,
+                cube_path, target, title=(title or '').strip() or None, precise=precise,
             )
         except (ImportError, ValueError, OSError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))
@@ -657,7 +658,7 @@ class Api:
             lut_slots=card.inspect_lut_slots(Path(folder)),
         )
 
-    def convert_builtin_lut(self, preset_id, folder, slot, title='', overwrite=True):
+    def convert_builtin_lut(self, preset_id, folder, slot, title='', overwrite=True, precise=False):
         """Convert a bundled LUT preset into <FOLDER>/Z30/LUT/LUT<slot>.YF4 (the camera's DLTP table)."""
         from .host import photo_lut
         folder = (folder or '').strip()
@@ -679,7 +680,7 @@ class Api:
             cube_text = builtin_luts.read_preset_cube_text(preset['id'])
             final_title = (title or '').strip() or preset['title']
             res = photo_lut.build_dltp_from_cube_text(
-                cube_text, target, title=final_title, source=f'builtin:{preset["id"]}',
+                cube_text, target, title=final_title, source=f'builtin:{preset["id"]}', precise=precise,
             )
         except (ImportError, ValueError, OSError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))

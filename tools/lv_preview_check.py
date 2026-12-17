@@ -17,7 +17,6 @@ fit promises) and measured vs model (how far the camera is from the model).
 """
 import argparse
 import json
-import mmap
 import struct
 import sys
 from pathlib import Path
@@ -44,16 +43,11 @@ def ycc_to_rgb(ycc):
 def apply_yf4(path, rgb255):
     """Exact table lookup at the rounded YCbCr of each colour (0..255 RGB in, 0..255 RGB out)."""
     ycc = np.clip(np.round(rgb_to_ycc(rgb255)), 0, 255).astype(np.int64)
-    with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-        header = struct.unpack_from('<4I', m, 0)
-        if header[0] != hl.YF4_MAGIC:
-            raise SystemExit(f'{path} is not a .YF4')
-        base = header[2]
-        out = []
-        for y, cb, cr in ycc:
-            v = struct.unpack_from('<I', m, base + 4 * ((cr << 16) | (cb << 8) | y))[0]
-            out.append((v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF))
-    return np.clip(ycc_to_rgb(np.array(out, np.float64)), 0, 255)
+    # The v5 file contains a compressed, permuted stream, not raw Y-fast words.
+    _, _, payload = hl.read_table_file(path)
+    table = np.frombuffer(payload, np.uint8).reshape(256, 256, 256, 4)
+    y, cb, cr = ycc.T
+    return np.clip(ycc_to_rgb(table[cr, cb, y, :3].astype(np.float64)), 0, 255)
 
 
 def read_mp01(header):
@@ -81,6 +75,8 @@ def main():
     off = json.loads(a.off.read_text())['patches']
     on = json.loads(a.on.read_text())['patches']
     names = [q['name'] for q in off]
+    if not names or names != [q['name'] for q in on]:
+        p.error('Both images must contain the same nonempty patch list in the same order')
     rgb_off = np.array([q['rgb'] for q in off])
     rgb_on = np.array([q['rgb'] for q in on])
     ideal = apply_yf4(a.yf4, rgb_off)

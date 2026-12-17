@@ -4,12 +4,12 @@
 
 Ports the 64 MiB full-domain YUV pre-expanded 3D LUT format from WonderLantern
 Z6-Testflight (lut_yuv_preexpand_v1) to Nikon Z30:
-  - File layout: 512-byte header + 67,108,864-byte payload (256^3 uint32 LE).
+  - Reference layout: 512 or 1024 header bytes + 256^3 uint32 LE entries.
   - Table index: (Cr << 16) | (Cb << 8) | Y  (Y fastest for NV16 cache locality).
   - Entry value: outY | (outCb << 8) | (outCr << 16)  (top byte 0).
 
-Both Z6-Testflight .YF4 files and files produced by this module share the exact
-same 512 + 64 MiB binary payload layout and are directly interchangeable.
+The current Z30 card build reads full tables as DLTP v5. The host keeps the
+linear v1 representation for reference, conversion and comparison.
 """
 from pathlib import Path
 import hashlib
@@ -251,6 +251,35 @@ def resample_to_65_u16(size, rows):
         nodes = np.stack((x, y, z), axis=-1)
         t = trilinear_cube_numpy(t, nodes)
     return np.floor(np.clip(t, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16)
+
+
+def generate_precise_payload(size, rows):
+    """Sample the original .cube in float64 using full-range BT.601, Y fastest.
+
+    Only the final Y/Cb/Cr channels are quantized. Keep the RGB65 preview and
+    Z6-compatible integer generator independent of this optional capture path.
+    """
+    import numpy as np
+    cube = np.asarray(rows, dtype=np.float64).reshape(size, size, size, 3)
+    if not np.isfinite(cube).all():
+        raise ValueError('Non-finite RGB value in .cube')
+    y = np.arange(256, dtype=np.float64)[None, :]
+    u = np.arange(256, dtype=np.float64)[:, None] - 128
+    out = np.zeros((256, 256, 256, 4), dtype=np.uint8)
+    # One Cr plane at a time to bound the interpolation scratch space.
+    coords = np.empty((256, 256, 3), dtype=np.float64)
+    coords[..., 2] = (y + 1.772 * u) / 255
+    for cr in range(256):
+        v = cr - 128
+        coords[..., 0] = (y + 1.402 * v) / 255
+        coords[..., 1] = (y - 0.344136 * u - 0.714136 * v) / 255
+        rgb = trilinear_cube_numpy(cube, coords)
+        np.clip(rgb, 0, 1, out=rgb)
+        r, g, b = np.moveaxis(rgb * 255, -1, 0)
+        luma = 0.299 * r + 0.587 * g + 0.114 * b
+        for channel, value in enumerate((luma, 128 + (b - luma) / 1.772, 128 + (r - luma) / 1.402)):
+            out[cr, ..., channel] = np.clip(np.floor(value + 0.5), 0, 255)
+    return out.tobytes()
 
 
 def generate_yf4_payload(grid65_u16):
@@ -966,14 +995,11 @@ def build_dltp_from_yf4(yf4_path, out_path):
     return _write_dltp(header, hdr_len, payload, out_path, yf4_path)
 
 
-def build_dltp_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
+def build_dltp_from_cube_text(cube_text, out_path, title=None, source='<cube>', *, precise=False):
     """Convert a .cube string into a DLTP .YF4 (1024 B RGB65 header + DLTP payload), the camera's table."""
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp:
-        full = Path(tmp) / 'full.YF4'
-        res = build_yf4_from_cube_text(cube_text, full, title=title, source=source)
-        info = build_dltp_from_yf4(full, out_path)
-    return dict(res, **info, source=str(source))
+    header, payload, metadata = _compile_capture(cube_text, title, source, precise)
+    info = _write_dltp(header, len(header), payload, out_path, source)
+    return {**metadata, **info}
 
 
 def build_dltc_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
@@ -1017,16 +1043,25 @@ def build_dlt8_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
     return dict(info, source=str(source))
 
 
-def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
-    """Convert a .cube document string to a 64 MiB + 1024 B .YF4 file ready for A:\\Z30\\LUT\\.
+def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>', *, precise=False):
+    """Convert a .cube document to a legacy v1 file for offline comparison.
 
     Uses the EXPEED 6 RGB65 compiler (MP01 + HS01 + 3x65 RG01, including B&W HS01 luminance
     terms) for high-accuracy live-view preview while keeping MIPU_FLAG_DIRECT_ISP cleared so
     still capture runs the exact 64 MiB 3D LUT.
     """
+    header, payload, metadata = _compile_capture(cube_text, title, source, precise)
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(bytes(header) + payload)
+    return dict(metadata, source=str(source), output=str(out_path),
+                bytes=YF4_RGB65_FILE_BYTES, payload_sha256=header[16:48].hex())
+
+
+def _compile_capture(cube_text, title, source, precise):
     size, rows = parse_cube_text(cube_text)
     grid65 = resample_to_65_u16(size, rows)
-    payload = generate_yf4_payload(grid65)
+    payload = generate_precise_payload(size, rows) if precise else generate_yf4_payload(grid65)
     assert len(payload) == YF4_PAYLOAD_BYTES
     mipu, hs01, rg01 = compile_grid65_to_rgb65_isp(grid65)
     mipu = dict(mipu, flags=int(mipu['flags']) & ~MIPU_FLAG_DIRECT_ISP)
@@ -1042,12 +1077,7 @@ def build_yf4_from_cube_text(cube_text, out_path, title=None, source='<cube>'):
     header[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES] = mipu_blob
     header[HSL_BLOCK_OFFSET:HSL_BLOCK_OFFSET + HSL_BLOCK_BYTES] = hs01_blob
     header[YF4_HEADER_BYTES:YF4_HEADER_BYTES + RGB65_BLOCK_BYTES] = rg01_blob
-    out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(bytes(header) + payload)
-    return dict(source=str(source), output=str(out_path), source_size=size,
-                bytes=YF4_RGB65_FILE_BYTES, payload_sha256=digest.hex(),
-                mipu=mipu, hs01=hs01, rg01=rg01)
+    return header, payload, dict(source_size=size, mipu=mipu, hs01=hs01, rg01=rg01)
 
 
 def build_direct_isp_yf4_from_grid65(grid65, out_path, title=None, source='<direct-isp>'):
@@ -1152,13 +1182,15 @@ def build_yf4_from_np3(np3_path, out_path, title=None):
     return res
 
 
-def build_yf4_file(source_path, out_path, title=None):
+def build_yf4_file(source_path, out_path, title=None, *, precise=False):
     """Convert .NP3 to 1 KiB Direct-ISP RGB65 .YF4, or .cube to the camera's DLTP table."""
     p = Path(source_path)
     if p.suffix.lower() == '.np3':
+        if precise:
+            raise ValueError('Precise capture tables require a .cube input')
         return build_yf4_from_np3(p, out_path, title=title)
     text = p.read_text(encoding='utf-8-sig')
-    return build_dltp_from_cube_text(text, out_path, title=title or p.stem, source=str(p))
+    return build_dltp_from_cube_text(text, out_path, title=title or p.stem, source=str(p), precise=precise)
 
 
 def apply_yf4_plane(y_plane, uv_plane, width, height, y_stride, uv_stride, fmt, table, vu=0):
