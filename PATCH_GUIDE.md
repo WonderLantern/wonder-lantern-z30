@@ -40,7 +40,7 @@ python patch.py --card --source "Z_30_0120.bin" --output "output/card"
   - `custom-disp`：自定义 DISP（每页独立设置水平仪含 Type A、曝光图表含原厂直方图 / 亮度波形图 / RGB 分量图 / RGB 叠加波形 / RGB 叠加直方图、详细/简洁信息；见[自定义 DISP 文档](docs/custom-disp.md)）
   - `shutter-sound`（自定义快门声音与 25%–200% 音量）、`m900`（M 档 900 秒）、`mtp-fast`（MTP 加速）、`video-rot`（视频自动方向）、`bitrate-slowmo-uncap`（高码率与 25 分钟慢动作）
   - `aspect-profiles`（自定义画幅与原生黑边取景）、`photo-zebra`（照片斑马纹与 Fn 一键开关）、`imenu-page2`（拍照 i 菜单两页 24 格）、`wifi-5ghz`（Wi-Fi 5 GHz 地区解锁）
-  - `photo-lut`（64 MiB `.YF4` 与 1 KiB Direct-ISP / 尼康 `.NP3` 导入、强度、Fn+拨盘切换）、`soft-focus`（柔焦）、`skin-soften`（美颜磨皮）、`film-grain`（胶片颗粒）、`date-stamp`（胶片风格日期水印）、`portrait-ui`（竖拍显示）
+  - `photo-lut`（DLTP v5 `.YF4` 完整表与 1 KiB Direct-ISP / 尼康 `.NP3` 导入、强度、Fn+拨盘切换）、`soft-focus`（柔焦）、`skin-soften`（美颜磨皮）、`film-grain`（胶片颗粒）、`date-stamp`（胶片风格日期水印）、`portrait-ui`（竖拍显示）
   - `gyro-evr`（陀螺仪电子防抖与可选 Gyroflow 元数据）、`3d-tracking`（3D 跟踪）、`af-frame-colour`（对焦框颜色）、`af-tracker`（AF-C 跟踪）、`focus-lock`（对焦范围锁与距离标尺）、`iso-double-click`（双击 ISO 切换自动 ISO）、`focal-length`（CPU 镜头焦距显示）、`nef-menu`（NEF 压缩菜单）
 - **可选预设（不在 `full` 中）**：
   - `liveview-dual`、`level-type-a`：旧版独立预设，已在 `full` 中被 `custom-disp` 取代，不能与 `custom-disp` 同选。
