@@ -1717,8 +1717,19 @@ def _b16_forward_rgb65_hsl(
     return np.clip(np.stack((y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb), axis=-1), 0.0, 1.0)
 
 
+# Fit settings of compile_grid65_to_rgb65_isp (fit= overrides them, tools/eval_rgb65_preview.py
+# measures them). samples: stock colours per axis fitted on (17: one more than 15 cut the
+# live-view vs photo error of the 34 built-ins further, 12.8 s a LUT). keep_best: keep the best
+# (curves, sectors) pair over the stages; False is the earlier last-stage result. wide: extra LM
+# stages with the matrix off-diagonals in +-wide_lim. Not the default: the camera multiplies
+# the matrix onto the stock one with a 13-bit clamp, and the stock values are not measured yet.
+RGB65_FIT = dict(iters=(12, 12, 10), creg=22.0, bend=16.0, y2_reg=8.0, y2_diff=12.0,
+                 cmat_lim=0.30, y2c0_hi=1.00, y2c_hi=1.25, samples=17, keep_best=True,
+                 wide=(), wide_lim=0.45)
+
+
 def compile_grid65_to_rgb65_isp(
-    grid65_u16, y_scale=Z30_STD_Y_SCALE_OUT, y_scale_in=Z30_STD_Y_SCALE_IN, direct_isp_v5=True,
+    grid65_u16, y_scale=Z30_STD_Y_SCALE_OUT, y_scale_in=Z30_STD_Y_SCALE_IN, direct_isp_v5=True, fit=None,
 ):
     """Compile a 65^3 LUT into EXPEED 6 RGB65 tables (MP01 + HS01 + 3x65 RG01).
 
@@ -1737,6 +1748,8 @@ def compile_grid65_to_rgb65_isp(
         a6_table = Z30_STD_A6_33
         ef_gain = HSL_EF_GAIN
 
+    opt = dict(RGB65_FIT, **(fit or {}))
+    opt['lim_now'] = opt['cmat_lim']
     identity_hs = dict(flags=0, sectors=[(256, 0, 0, 0)] * HSL_SECTORS)
     cube65_f = grid65_u16.astype(np.float64) / 65535.0
     b16_x = np.linspace(0.0, 1.0, len(Z30_STD_B16_33))
@@ -1867,7 +1880,7 @@ def compile_grid65_to_rgb65_isp(
     fine_res65 = np.tile(fine_luma65, (3, 1))
 
     if direct_isp_v5:
-        us = np.linspace(0.015, 0.985, 15)
+        us = np.linspace(0.015, 0.985, opt['samples'])
         Bs, Gs, Rs = np.meshgrid(us, us, us, indexing='ij')
         rgb_stock = np.stack((Rs, Gs, Bs), axis=-1).reshape(-1, 3)
         rgb_pre_lin = _invert_stock_to_pre_lin(rgb_stock, y_scale=y_scale_in, a6_table=a6_table)
@@ -1922,14 +1935,14 @@ def compile_grid65_to_rgb65_isp(
 
     def project_clean(p):
         q = p.copy()
-        q[:6] = np.clip(q[:6], -0.30, 0.30)
+        q[:6] = np.clip(q[:6], -opt['lim_now'], opt['lim_now'])
         t = np.clip(q[6:105].reshape(3, 33), 0.0, 1.0)
         for ch in range(3):
             t[ch, 0] = min(t[ch, 0], blk_pre + 0.015)
             t[ch] = np.maximum.accumulate(t[ch])
         q[6:105] = t.ravel()
-        q[105] = np.clip(q[105], 0.65, 1.00)
-        q[106:110] = np.clip(q[106:110], 0.60, 1.25)
+        q[105] = np.clip(q[105], 0.65, opt['y2c0_hi'])
+        q[106:110] = np.clip(q[106:110], 0.60, opt['y2c_hi'])
         return q
 
     def solve_hs(p):
@@ -2038,8 +2051,8 @@ def compile_grid65_to_rgb65_isp(
             n0_d = _srgb_to_lab(n0_rgb) - neut_tgt_lab
             n0_a = n0_d[:, 1] * 6.0
             n0_b = n0_d[:, 2] * 6.0
-            bend = (tones[:, 3:] - 2 * tones[:, 2:-1] + tones[:, 1:-2]).ravel() * 16.0
-            creg = p[:6] * 22.0
+            bend = (tones[:, 3:] - 2 * tones[:, 2:-1] + tones[:, 1:-2]).ravel() * opt['bend']
+            creg = p[:6] * opt['creg']
             t_mean = tones.mean(axis=0, keepdims=True)
             if direct_isp_v5:
                 # Light deep-black neutral lock (k=0..3) + gentle guard against unintended green shift (>0.5 a* unit)
@@ -2058,8 +2071,8 @@ def compile_grid65_to_rgb65_isp(
                 g_n0 = np.minimum(0.0, n0_d[:, 1]) * n_sh * 18.0
                 sh_m = np.clip((35.0 - tgt_lab[:, 0]) / 18.0, 0.0, 1.0)
                 g_sh = np.minimum(0.0, d[:, 1]) * sh_m * sw * 4.0
-            y2_diff = (y2c_v[1:] - y2c_v[:-1]) * 12.0
-            y2_reg = (y2c_v - 1.0) * 8.0
+            y2_diff = (y2c_v[1:] - y2c_v[:-1]) * opt['y2_diff']
+            y2_reg = (y2c_v - 1.0) * opt['y2_reg']
             return np.concatenate((
                 (dL * sw), (dC * sw), (dH * sw),
                 (ndL * 11.0), (ndC * 11.0), (ndH * 11.0),
@@ -2092,16 +2105,37 @@ def compile_grid65_to_rgb65_isp(
                 lam *= 4
             if not improved or lam > 1e6:
                 break
+        opt['_cost'] = c
         return p
+
+    def pair_cost(p, sectors):
+        lm_fit(p, sectors=sectors, iters=0)
+        return opt['_cost']
 
     p0 = np.concatenate([np.zeros(6), init_c33.ravel(), np.ones(5)])
     if direct_isp_v5:
-        p1 = lm_fit(p0, sectors=None, iters=12)
-        sec1 = solve_hs(p1)
-        p2 = lm_fit(p1, sectors=sec1, iters=12)
-        sec2 = solve_hs(p2)
-        p_final = lm_fit(p2, sectors=sec2, iters=10)
-        sec_final = solve_hs(p_final)
+        # LM fits the curves, matrix and Y2C for fixed HS01 sectors; solve_hs re-fits the sectors
+        # by its own linear criterion, which can raise the LM objective. Keep the best pair seen:
+        # (LM result, the sectors it was fitted with) never costs more than the stage started at.
+        p_final, sec = p0, None
+        stages = [(i, opt['cmat_lim']) for i in opt['iters']] + [(i, opt['wide_lim']) for i in opt['wide']]
+        best = None
+        for iters, lim in stages:
+            opt['lim_now'] = lim
+            p_lm = lm_fit(p_final, sectors=sec, iters=iters)
+            cands = [(opt['_cost'], p_lm, sec)] if sec is not None else []
+            sec_new = solve_hs(p_lm)
+            cands.append((pair_cost(p_lm, sec_new), p_lm, sec_new))
+            if not opt['keep_best']:
+                best = cands[-1]
+            else:
+                for cand in cands:
+                    if best is None or cand[0] < best[0]:
+                        best = cand
+            _, p_final, sec = best
+        sec_final = sec
+        if 'debug' in opt:
+            opt['debug']['cost'] = best[0]
     else:
         p1 = lm_fit(p0, sectors=None, iters=16)
         sec1 = solve_hs(p1)
