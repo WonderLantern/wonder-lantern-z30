@@ -377,6 +377,8 @@ def evaluate_np3_rgb(rgb_in, recipe):
     fc_sat = pr.get('fc_saturation') or 0
     base_comp = FLAT_CHROMA_COMP if (recipe.get('ptp_base') == 0 and not recipe.get('monochrome')) else 1.0
     sat_scale = (1.0 + sat * 0.032) * (1.0 + (fc_sat / 100.0) * 0.65) * base_comp
+    if fc_sat <= -100:
+        sat_scale = 0.0   # an explicit -100 removes colour; the 0.65 slope left up to 45 codes (#94)
     if abs(sat_scale - 1.0) > 1e-6:
         y = (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2])[..., None]
         rgb = np.clip(y + (rgb - y) * sat_scale, 0.0, 1.0)
@@ -416,6 +418,11 @@ def evaluate_np3_rgb(rgb_in, recipe):
         s_new = np.clip(s * (1.0 + ds * chroma_gate), 0.0, 1.0)
         v_new = np.clip(v + dv * chroma_gate * v * (1.0 - 0.5 * v), 0.0, 1.0)
         rgb = np.clip(_hsv_to_rgb(h_new, s_new, v_new), 0.0, 1.0)
+
+    if blender and len(blender) >= 8 and all(b['chroma'] <= -100 for b in blender[:8]):
+        # Every band at chroma -100 is an explicit desaturation, not a tint (#94).
+        y = (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2])[..., None]
+        rgb = np.repeat(np.clip(y, 0.0, 1.0), 3, axis=-1)
 
     # [4a] Flexible Color tonal shaping (black/white level, shadows, highlights, fc_contrast)
     fc_bl = pr.get('fc_black_level') or 0

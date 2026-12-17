@@ -13,6 +13,7 @@ linear v1 representation for reference, conversion and comparison.
 """
 from pathlib import Path
 import hashlib
+import math
 import struct
 
 YF4_HEADER_BYTES = 512
@@ -183,6 +184,7 @@ def parse_cube_text(text):
     size = None
     domain_min = [0.0, 0.0, 0.0]
     domain_max = [1.0, 1.0, 1.0]
+    seen_domain = set()
     for raw_line in text.splitlines():
         line = raw_line.split('#', 1)[0].strip()
         if not line:
@@ -196,15 +198,27 @@ def parse_cube_text(text):
                 raise ValueError('Duplicate LUT_3D_SIZE')
             size = int(parts[1])
             continue
-        if key == 'DOMAIN_MIN':
-            domain_min = [float(x) for x in parts[1:4]]
-            continue
-        if key == 'DOMAIN_MAX':
-            domain_max = [float(x) for x in parts[1:4]]
+        if key.startswith('LUT_1D'):
+            raise ValueError('1D LUTs are not supported (expected a 3D .cube)')
+        if key in ('DOMAIN_MIN', 'DOMAIN_MAX'):
+            if key in seen_domain:
+                raise ValueError(f'Duplicate {key}')
+            seen_domain.add(key)
+            values = [float(x) for x in parts[1:]]
+            if len(values) != 3 or not all(math.isfinite(x) for x in values):
+                raise ValueError(f'Invalid {key}: {line}')
+            if key == 'DOMAIN_MIN':
+                domain_min = values
+            else:
+                domain_max = values
             continue
         if len(parts) != 3 or key.startswith('LUT_'):
             raise ValueError(f'Unsupported .cube line: {line}')
-        rows.append((float(parts[0]), float(parts[1]), float(parts[2])))
+        row = (float(parts[0]), float(parts[1]), float(parts[2]))
+        if not all(math.isfinite(x) for x in row):
+            # A NaN / inf survives float() and would compile into a corrupt table.
+            raise ValueError(f'Non-finite value in .cube: {line}')
+        rows.append(row)
     if size is None or not (2 <= size <= 65):
         raise ValueError(f'Unsupported LUT_3D_SIZE: {size} (expected 2..65)')
     if len(rows) != size ** 3:
@@ -401,6 +415,21 @@ def photo_weight(rgb_in):
     return (1.0 / (0.20 + in_chroma * in_chroma)) * (0.4 + 0.6 * np.sin(np.pi * np.clip(in_luma, 0.05, 0.95)))
 
 
+MONO_SPREAD = 1.0 / 255   # largest R/G/B spread anywhere on the grid that still counts as pure B&W
+
+
+def is_pure_mono(grid65_u16):
+    """True when every node of the 65^3 grid is neutral within MONO_SPREAD.
+
+    The B&W preview path writes Y2C = 0 (no chroma at all), so a toned monochrome (sepia,
+    selenium: small but deliberate chroma) must not take it. The old 17^3 sample with a 0.04 sum
+    of differences let a sepia NP3 through (#94).
+    """
+    import numpy as np
+    g = np.asarray(grid65_u16)
+    return int((g.max(axis=-1).astype(np.int32) - g.min(axis=-1)).max()) <= MONO_SPREAD * 65535
+
+
 def compile_grid65_to_mipu_legacy(grid65_u16):
     """Compile a (65, 65, 65, 3) uint16 3D LUT into EXPEED 6 MIPU hardware tables.
 
@@ -414,8 +443,7 @@ def compile_grid65_to_mipu_legacy(grid65_u16):
     cl = grid65_u16[::4, ::4, ::4].astype(np.float64) / 65535.0  # (17, 17, 17, 3) indexed [b, g, r, c]
 
     # 1. Pure monochrome check
-    max_chroma = float(np.max(np.abs(cl[..., 0] - cl[..., 1]) + np.abs(cl[..., 1] - cl[..., 2])))
-    is_bw = max_chroma < 0.04
+    is_bw = is_pure_mono(grid65_u16)
 
     # 2. 3-channel 17-point TONE_LUT along neutral diagonal cl[k, k, k],
     #    pre-compensated for downstream stock Y2C chroma amplification so grey-axis tints match.
@@ -1719,9 +1747,7 @@ def compile_grid65_to_rgb65_isp(
     u33 = np.linspace(0.0, 1.0, 33)
 
     # Pure monochrome check
-    cl17 = cube65_f[::4, ::4, ::4]
-    max_chroma = float(np.max(np.abs(cl17[..., 0] - cl17[..., 1]) + np.abs(cl17[..., 1] - cl17[..., 2])))
-    is_bw = max_chroma < 0.04
+    is_bw = is_pure_mono(grid65_u16)
 
     # Compute exact 65-point neutral pre-B16 curve (captures steep shadow knees at 4x resolution!)
     s65 = np.interp(np.clip(u65 / y_scale_in, 0.0, 1.0), b16_x, b16_y)

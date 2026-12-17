@@ -492,6 +492,9 @@ def _cloud_tint(hue, saturation, strength):
     return out
 
 
+LEGACY_SLIDERS = ('contrast', 'brightness', 'saturation', 'hue')
+
+
 def _extract_values(recipe):
     p = recipe['params']
     vals = [
@@ -537,6 +540,11 @@ def can_compile_flexible_basis(recipe):
     if recipe.get('internal_base') != FLEXIBLE_BASE_ID:
         return False
     if recipe.get('monochrome'):
+        return False
+    # The basis has no terms for the legacy Picture Control sliders a 0310 file can still carry;
+    # with any of them set the generic grid (which applies them) is used instead (#94).
+    params = recipe.get('params') or {}
+    if any(params.get(k) for k in LEGACY_SLIDERS):
         return False
     tc = recipe.get('tone_curve')
     if tc is not None:
