@@ -714,7 +714,7 @@ class Api:
         )
 
     def delete_cloud_np3_slot(self, folder, slot):
-        """Delete slot SLOT (canonical and legacy names) under <FOLDER>/Z30/NP3."""
+        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/NP3 and refresh."""
         folder = (folder or '').strip()
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, key='need_folder', np3_slots=[])
@@ -733,6 +733,7 @@ class Api:
                 p = root / name
                 if p.is_file():
                     p.unlink()
+                    break
         except OSError as error:
             return dict(ok=False, key='np3_failed', detail=str(error))
         return dict(ok=True, np3_slots=card.inspect_np3_slots(Path(folder)))

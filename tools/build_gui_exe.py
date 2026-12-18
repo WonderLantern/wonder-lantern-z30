@@ -183,6 +183,14 @@ def main():
     platform_data = [arg for path in sorted((PACKAGE / 'platform').glob('*'))
                      if path.suffix in ('.json', '.png')
                      for arg in ('--add-data', f'{path}{os.pathsep}z30_extensions/platform')]
+    cloud_np3_assets_dir = PACKAGE / 'host' / 'cloud_np3' / 'assets'
+    cloud_np3_asset_names = ('z30_hald_v2_template.nksc', 'z30_std_v2_base.npz')
+    cloud_np3_data = []
+    for asset_name in cloud_np3_asset_names:
+        asset_path = cloud_np3_assets_dir / asset_name
+        if not asset_path.is_file():
+            raise SystemExit(f'Missing Cloud NP3 asset: {asset_path}')
+        cloud_np3_data.extend(('--add-data', f'{asset_path}{os.pathsep}z30_extensions/host/cloud_np3/assets'))
     switches, licences = backend()
     package_version, builder_version = version_file(version)
     # PyInstaller writes the onedir program to dist/NAME (and dist/NAME.app on macOS);
@@ -216,6 +224,7 @@ def main():
         '--exclude-module', 'tkinter',
         *switches,
         *platform_data,
+        *cloud_np3_data,
         '--specpath', str(work),
         str(ROOT / 'patch_gui.py'),
     ]

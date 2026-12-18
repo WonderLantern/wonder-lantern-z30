@@ -34,7 +34,7 @@ def make_np3(name='CloudTest', version='0300', base_id=1):
     return b''.join(parts)
 
 
-def make_yf4(title='Test Title', size=compiler.RGB65_FILE_BYTES, flags=None):
+def make_yf4(title='Test Title', size=compiler.RGB65_FILE_BYTES, flags=None, rg01=None):
     if flags is None:
         flags = compiler.MIPU_FLAG_VALID | compiler.MIPU_FLAG_DIRECT_ISP | compiler.MIPU_FLAG_RGB65
     mipu = dict(
@@ -46,7 +46,12 @@ def make_yf4(title='Test Title', size=compiler.RGB65_FILE_BYTES, flags=None):
         y2c=[1024, 1024, 1024, 1024, 1024],
     )
     hs01 = dict(flags=0, sectors=[])
-    rg01 = dict(flags=0)
+    if rg01 is None:
+        if (flags & compiler.MIPU_FLAG_RGB65) and size >= compiler.YF4_HEADER_BYTES + compiler.RGB65_BLOCK_BYTES:
+            id65 = [min(4095, round(i * 4095 / 64)) for i in range(compiler.RGB65_POINTS)]
+            rg01 = dict(flags=compiler.RGB65_FLAG_VALID, rgb_r=id65, rgb_g=id65, rgb_b=id65)
+        else:
+            rg01 = dict(flags=0)
     header = bytearray(size)
     if size >= 16:
         struct.pack_into('<4I', header, 0, compiler.YF4_MAGIC, 1, compiler.YF4_HEADER_BYTES, 0)
@@ -81,7 +86,10 @@ class CardNp3SlotsTest(unittest.TestCase):
             np3_dir.mkdir(parents=True)
             (np3_dir / card.np3_slot_filename(1)).write_bytes(make_yf4('Cloud One'))
             (np3_dir / 'B2.YF4').write_bytes(make_yf4('Legacy B2'))
-            (np3_dir / 'C3.YF4').write_bytes(make_yf4('Legacy C3', size=compiler.YF4_HEADER_BYTES))
+            (np3_dir / 'C3.YF4').write_bytes(
+                make_yf4('Legacy C3', size=compiler.YF4_HEADER_BYTES,
+                         flags=compiler.MIPU_FLAG_VALID | compiler.MIPU_FLAG_DIRECT_ISP)
+            )
             slots = card.inspect_np3_slots(root)
             s1 = slots[0]
             self.assertTrue(s1['exists'] and s1['valid'] and s1['isp_only'])
@@ -113,6 +121,30 @@ class CardNp3SlotsTest(unittest.TestCase):
                 self.assertFalse(s['valid'], f'slot {idx} should be invalid')
                 self.assertFalse(s['isp_only'])
             self.assertGreater(slots[4]['bytes'], 0)
+
+    def test_rgb65_second_sector_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            np3_dir = root / card.NP3_DIR
+            np3_dir.mkdir(parents=True)
+            (np3_dir / 'B01.YF4').write_bytes(make_yf4('Trunc512', size=compiler.YF4_HEADER_BYTES))
+            (np3_dir / 'B02.YF4').write_bytes(
+                make_yf4('ZeroRG01', size=compiler.RGB65_FILE_BYTES, rg01=dict(flags=0))
+            )
+            (np3_dir / 'B03.YF4').write_bytes(
+                make_yf4('Legacy512', size=compiler.YF4_HEADER_BYTES,
+                         flags=compiler.MIPU_FLAG_VALID | compiler.MIPU_FLAG_DIRECT_ISP)
+            )
+            slots = card.inspect_np3_slots(root)
+            self.assertTrue(slots[0]['exists'])
+            self.assertFalse(slots[0]['valid'])
+            self.assertFalse(slots[0]['isp_only'])
+            self.assertTrue(slots[1]['exists'])
+            self.assertFalse(slots[1]['valid'])
+            self.assertFalse(slots[1]['isp_only'])
+            self.assertTrue(slots[2]['exists'])
+            self.assertTrue(slots[2]['valid'])
+            self.assertTrue(slots[2]['isp_only'])
 
 
 class ServiceConvertTest(unittest.TestCase):
@@ -237,6 +269,23 @@ class ServiceConvertTest(unittest.TestCase):
         out_lo = np3.evaluate_np3_rgb(mid, rec_lo)[0]
         self.assertGreater(float(out_hi.mean()), float(out_lo.mean()))
 
+    def test_compile_grid65_pure_gray_vs_subtle_sepia(self):
+        xs = np.linspace(0.0, 1.0, 65)
+        b, g, r = np.meshgrid(xs, xs, xs, indexing='ij')
+        rgb = np.stack((r, g, b), axis=-1)
+        luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+        gray = np.repeat(luma[..., None], 3, axis=-1)
+        gray_u16 = np.floor(np.clip(gray, 0.0, 1.0) * 65535.0 + 0.5).astype(np.uint16)
+        mp_gray, _, _ = compiler.compile_grid65_to_rgb65_isp(gray_u16)
+        self.assertTrue(mp_gray['flags'] & compiler.MIPU_FLAG_BW)
+        self.assertEqual(mp_gray['y2c'], [0, 0, 0, 0, 0])
+
+        sepia = np.clip(luma[..., None] + 0.012 * np.sin(np.pi * luma)[..., None] * np.array([1.0, 0.0, -1.0]), 0.0, 1.0)
+        sepia_u16 = np.floor(sepia * 65535.0 + 0.5).astype(np.uint16)
+        mp_sepia, _, _ = compiler.compile_grid65_to_rgb65_isp(sepia_u16)
+        self.assertFalse(mp_sepia['flags'] & compiler.MIPU_FLAG_BW)
+        self.assertTrue(any(mp_sepia['y2c']))
+
 
 class GuiCloudNp3Test(unittest.TestCase):
     def test_api_env_inspect_convert_delete(self):
@@ -308,6 +357,49 @@ class GuiCloudNp3Test(unittest.TestCase):
             self.assertFalse(api.delete_cloud_np3_slot(str(root), 0)['ok'])
             self.assertFalse(api.delete_cloud_np3_slot('', 1)['ok'])
             self.assertFalse(api.delete_cloud_np3_slot(str(root / 'missing'), 1)['ok'])
+
+    def test_delete_cloud_np3_slot_sequential_legacy_surfacing(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            np3_dir = root / 'Z30' / 'NP3'
+            np3_dir.mkdir(parents=True)
+            (np3_dir / 'B01.YF4').write_bytes(make_yf4('Canon B01'))
+            (np3_dir / 'B1.YF4').write_bytes(make_yf4('Legacy B1'))
+            (np3_dir / 'C1.YF4').write_bytes(
+                make_yf4('Legacy C1', size=compiler.YF4_HEADER_BYTES,
+                         flags=compiler.MIPU_FLAG_VALID | compiler.MIPU_FLAG_DIRECT_ISP)
+            )
+            api = gui.Api()
+            init_s1 = card.inspect_np3_slots(root)[0]
+            self.assertEqual(init_s1['rel'], 'Z30/NP3/B01.YF4')
+            self.assertEqual(init_s1['title'], 'Canon B01')
+
+            r1 = api.delete_cloud_np3_slot(str(root), 1)
+            self.assertTrue(r1['ok'])
+            self.assertFalse((np3_dir / 'B01.YF4').exists())
+            self.assertTrue((np3_dir / 'B1.YF4').exists())
+            self.assertTrue((np3_dir / 'C1.YF4').exists())
+            s1_after_1 = r1['np3_slots'][0]
+            self.assertTrue(s1_after_1['exists'] and s1_after_1['valid'])
+            self.assertEqual(s1_after_1['rel'], 'Z30/NP3/B1.YF4')
+            self.assertEqual(s1_after_1['title'], 'Legacy B1')
+
+            r2 = api.delete_cloud_np3_slot(str(root), 1)
+            self.assertTrue(r2['ok'])
+            self.assertFalse((np3_dir / 'B1.YF4').exists())
+            self.assertTrue((np3_dir / 'C1.YF4').exists())
+            s1_after_2 = r2['np3_slots'][0]
+            self.assertTrue(s1_after_2['exists'] and s1_after_2['valid'])
+            self.assertEqual(s1_after_2['rel'], 'Z30/NP3/C1.YF4')
+            self.assertEqual(s1_after_2['title'], 'Legacy C1')
+
+            r3 = api.delete_cloud_np3_slot(str(root), 1)
+            self.assertTrue(r3['ok'])
+            self.assertFalse((np3_dir / 'C1.YF4').exists())
+            s1_after_3 = r3['np3_slots'][0]
+            self.assertFalse(s1_after_3['exists'])
+            self.assertFalse(s1_after_3['valid'])
+            self.assertEqual(s1_after_3['rel'], 'Z30/NP3/B01.YF4')
 
 
 class PageNp3Test(unittest.TestCase):

@@ -331,6 +331,15 @@ def b16_forward_rgb65_hsl(rgb_pre_lin, curve65, cmat_6, y2c_5, sectors_q8=None, 
     return np.clip(np.stack((y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb), axis=-1), 0.0, 1.0)
 
 
+MONO_SPREAD = 1.0 / 255.0
+
+
+def is_pure_mono(grid65_u16: np.ndarray) -> bool:
+    """True when every node of the 65^3 grid is neutral within MONO_SPREAD."""
+    g = np.asarray(grid65_u16)
+    return int((g.max(axis=-1).astype(np.int32) - g.min(axis=-1)).max()) <= MONO_SPREAD * 65535
+
+
 def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD_Y_SCALE_OUT, y_scale_in: float = Z30_STD_Y_SCALE_IN):
     """Compile a 65^3 uint16 LUT into EXPEED 6 Direct-ISP RGB65 tables (MP01 + HS01 + 3x65 RG01)."""
     identity_hs = dict(flags=0, sectors=[(256, 0, 0, 0)] * HSL_SECTORS)
@@ -342,9 +351,7 @@ def compile_grid65_to_rgb65_isp(grid65_u16: np.ndarray, y_scale: float = Z30_STD
     u65 = np.linspace(0.0, 1.0, RGB65_POINTS)
     u33 = np.linspace(0.0, 1.0, 33)
 
-    cl17 = cube65_f[::4, ::4, ::4]
-    max_chroma = float(np.max(np.abs(cl17[..., 0] - cl17[..., 1]) + np.abs(cl17[..., 1] - cl17[..., 2])))
-    is_bw = max_chroma < 0.04
+    is_bw = is_pure_mono(grid65_u16)
 
     s65 = np.interp(np.clip(u65 / y_scale_in, 0.0, 1.0), b16_x, b16_y)
     tgt_diag65 = trilinear_cube_numpy(cube65_f, np.stack((s65, s65, s65), axis=-1))

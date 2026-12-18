@@ -932,18 +932,28 @@ def inspect_np3_slots(card_root):
                 info['exists'] = True
                 info['bytes'] = size
                 with path.open('rb') as f:
-                    hdr = f.read(np3_compiler.MIPU_BLOCK_OFFSET + 8)
+                    hdr = f.read(np3_compiler.RGB65_FILE_BYTES)
                 is_direct = False
                 if len(hdr) >= np3_compiler.MIPU_BLOCK_OFFSET + 8:
                     magic = struct.unpack_from('<I', hdr, 0)[0]
                     if magic == np3_compiler.YF4_MAGIC and len(hdr) >= 80:
                         info['title'] = hdr[48:80].split(b'\0', 1)[0].decode('ascii', 'replace').strip()
-                    is_direct = (
-                        size in (np3_compiler.YF4_HEADER_BYTES, np3_compiler.RGB65_FILE_BYTES)
-                        and magic == np3_compiler.YF4_MAGIC
-                        and struct.unpack_from('<I', hdr, np3_compiler.MIPU_BLOCK_OFFSET)[0] == np3_compiler.MIPU_MAGIC
-                        and bool(struct.unpack_from('<I', hdr, np3_compiler.MIPU_BLOCK_OFFSET + 4)[0] & np3_compiler.MIPU_FLAG_DIRECT_ISP)
+                    mp_magic = struct.unpack_from('<I', hdr, np3_compiler.MIPU_BLOCK_OFFSET)[0]
+                    mp_flags = struct.unpack_from('<I', hdr, np3_compiler.MIPU_BLOCK_OFFSET + 4)[0]
+                    has_base_hdr = (
+                        magic == np3_compiler.YF4_MAGIC
+                        and mp_magic == np3_compiler.MIPU_MAGIC
+                        and bool(mp_flags & np3_compiler.MIPU_FLAG_DIRECT_ISP)
                     )
+                    if has_base_hdr:
+                        if mp_flags & np3_compiler.MIPU_FLAG_RGB65:
+                            is_direct = (
+                                size == np3_compiler.RGB65_FILE_BYTES
+                                and len(hdr) >= np3_compiler.YF4_HEADER_BYTES + np3_compiler.RGB65_BLOCK_BYTES
+                                and struct.unpack_from('<I', hdr, np3_compiler.YF4_HEADER_BYTES)[0] == np3_compiler.RGB65_MAGIC
+                            )
+                        else:
+                            is_direct = size in (np3_compiler.YF4_HEADER_BYTES, np3_compiler.RGB65_FILE_BYTES)
                 info['isp_only'] = is_direct
                 info['valid'] = is_direct
             except OSError:
