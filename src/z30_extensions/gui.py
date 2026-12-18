@@ -709,6 +709,7 @@ class Api:
             title=res['title'],
             bytes=res['bytes'],
             engine_used=res['engine_used'],
+            nx_error=res.get('nx_error', ''),
             elapsed_s=res['elapsed_s'],
             np3_slots=card.inspect_np3_slots(Path(folder)),
         )

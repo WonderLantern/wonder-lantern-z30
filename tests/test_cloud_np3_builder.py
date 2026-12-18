@@ -147,6 +147,38 @@ class CardNp3SlotsTest(unittest.TestCase):
             self.assertTrue(slots[2]['isp_only'])
 
 
+class NxFallbackTest(unittest.TestCase):
+    """'auto' picks NX Studio when it is installed; a refused render must not lose the conversion."""
+
+    def _convert(self, engine, render):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        np3_path = root / 'CloudTest.NP3'
+        np3_path.write_bytes(make_np3('CloudTest'))
+        with mock.patch.object(service, 'find_nx_studio', return_value=root / 'NXStudio.exe'), \
+                mock.patch.object(service, '_find_saveprocess', return_value=root / 'SaveProcess.exe'), \
+                mock.patch.object(service, 'find_hald_nef', return_value=str(root / 'hald.NEF')), \
+                mock.patch.object(service, '_render_grid65_via_nx', side_effect=render):
+            return service.convert_np3_to_yf4(np3_path, root / 'B01.YF4', engine=engine), root / 'B01.YF4'
+
+    def test_auto_falls_back_to_math_and_says_why(self):
+        refused = RuntimeError('NX Studio headless export failed for CloudTest.NP3: FINISH ERROR_NotSupported')
+        res, out = self._convert('auto', refused)
+        self.assertEqual(res['engine_used'], 'math')
+        self.assertIn('ERROR_NotSupported', res['nx_error'])
+        self.assertEqual(out.stat().st_size, 1024)
+
+    def test_explicit_nx_still_reports_the_failure(self):
+        with self.assertRaises(RuntimeError):
+            self._convert('nx', RuntimeError('FINISH ERROR_NotSupported'))
+
+    def test_page_shows_the_fallback(self):
+        from wl_builder import app as wl_app
+        page = (Path(wl_app.__file__).with_name('page.html')).read_text(encoding='utf-8')
+        self.assertIn("t('np3_nx_fallback', {d: r.nx_error})", page)
+
+
 class HaldNefDownloadTest(unittest.TestCase):
     """The master Hald NEF comes from one pinned release and is kept only if its SHA-256 matches."""
 

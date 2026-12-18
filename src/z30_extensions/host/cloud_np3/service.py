@@ -301,6 +301,8 @@ def convert_np3_to_yf4(np3_path, out_path, title='', engine='auto', hald_nef_pat
     engine = (engine or 'auto').strip().lower()
     if engine not in ('auto', 'nx', 'math'):
         raise ValueError(f'Unknown Cloud NP3 engine: {engine}')
+    requested = engine
+    nx_error = ''
     if engine == 'auto':
         nx_exe = find_nx_studio(nx_dir)
         used = 'nx' if (_find_saveprocess(nx_exe, nx_dir) and find_hald_nef(hald_nef_path)) else 'math'
@@ -317,8 +319,16 @@ def convert_np3_to_yf4(np3_path, out_path, title='', engine='auto', hald_nef_pat
         nef = find_hald_nef(hald_nef_path)
         if not nef:
             raise ValueError('Missing Z30_HaldMaster_v2.NEF; download or select it first')
-        grid65_u16 = _render_grid65_via_nx(np3_path, Path(nef), clean_title, custom_nx_dir=nx_dir)
-    else:
+        try:
+            grid65_u16 = _render_grid65_via_nx(np3_path, Path(nef), clean_title, custom_nx_dir=nx_dir)
+        except Exception as error:
+            # 'auto' must still produce a file when NX Studio refuses the render (e.g. SaveProcess
+            # answering ERROR_NotSupported): fall back to the math engine and say why.
+            if requested != 'auto':
+                raise
+            nx_error = str(error) or type(error).__name__
+            used = 'math'
+    if used == 'math':
         grid65_u16 = np3.evaluate_np3_grid65(recipe)
 
     mipu, hs01, rg01 = compiler.compile_grid65_to_rgb65_isp(grid65_u16)
@@ -345,6 +355,7 @@ def convert_np3_to_yf4(np3_path, out_path, title='', engine='auto', hald_nef_pat
         bytes=len(blob),
         title=clean_title,
         engine_used=used,
+        nx_error=nx_error,
         elapsed_s=round(elapsed, 2),
         file=str(out_path),
     )

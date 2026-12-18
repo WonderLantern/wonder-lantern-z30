@@ -431,7 +431,7 @@ const TEXT = {
     np3_no_files: '尚未选择 .NP3 文件', np3_title_ph: '名称（ASCII，最多 31 字符）', np3_remove: '移除',
     np3_where: '写入 SD 卡 Z30\\NP3\\（B01 ~ B16）', np3_slot_hint: '选择起始槽位',
     np3_delete_title: '删除槽位', np3_go: '写入云创色彩', np3_go_n: '写入 {n} 个预设', np3_converting: '转换中…',
-    np3_batch: '{cur}/{total} {name}', np3_done: '已写入 {n} 个云创色彩预设',
+    np3_batch: '{cur}/{total} {name}', np3_done: '已写入 {n} 个云创色彩预设', np3_nx_fallback: 'NX Studio 渲染失败，已改用数学引擎：{d}',
     np3_failed: '云创色彩转换失败：{d}', np3_exists: '槽位已有文件：{d}',
     np3_need_file: '请先选择 .NP3 文件', np3_bad: '无法读取：{d}',
     np3_slot_range: '槽位超出 B16，请减少文件或选择更早的起始槽位',
@@ -506,7 +506,7 @@ const TEXT = {
     np3_no_files: 'No .NP3 files selected', np3_title_ph: 'Name (ASCII, max 31)', np3_remove: 'Remove',
     np3_where: 'Write to SD card Z30\\NP3\\ (B01 ~ B16)', np3_slot_hint: 'Starting slot',
     np3_delete_title: 'Delete slot', np3_go: 'Write Cloud Color', np3_go_n: 'Write {n} presets', np3_converting: 'Converting…',
-    np3_batch: '{cur}/{total} {name}', np3_done: '{n} Cloud Color preset(s) written',
+    np3_batch: '{cur}/{total} {name}', np3_done: '{n} Cloud Color preset(s) written', np3_nx_fallback: 'NX Studio render failed, used the math engine: {d}',
     np3_failed: 'Cloud Color conversion failed: {d}', np3_exists: 'Slot already used: {d}',
     np3_need_file: 'Choose an .NP3 file first', np3_bad: 'Cannot read: {d}',
     np3_slot_range: 'Runs past B16 — pick fewer files or an earlier start slot',
@@ -1496,7 +1496,7 @@ async function runNp3() {
     renderNp3();
     const r = await call('convert_cloud_np3', it.path, folder, slot, it.title, engine, haldPath, true, nxDir);
     if (r && r.ok) {
-      written.push(`B${pad2(slot)} · ${r.title || it.title}${r.engine_used ? ' (' + r.engine_used + ')' : ''}`);
+      written.push(`B${pad2(slot)} · ${r.title || it.title}${r.engine_used ? ' (' + r.engine_used + ')' : ''}` + (r.nx_error ? ' · ' + t('np3_nx_fallback', {d: r.nx_error}) : ''));
       if (r.np3_slots) np3SlotsInfo = r.np3_slots;
     } else {
       errors.push(`B${pad2(slot)}: ${msg(r)}`);
