@@ -289,12 +289,12 @@ DEV_PROBE = False
 DEV_PATH = b'A:\\Z30\\WL.DEV\0'
 
 # In-RAM LUT slot cache: 4-byte header (bit 0 = scanned, bits 8..15 = found count)
-# followed by LUT_SLOTS entries of 844 bytes each:
+# followed by LUT_SLOTS entries of 884 bytes each:
 #   +0   u32 flags  (bit 0 = exists, bit 1 = valid MP01 preview block)
 #   +4   char[32]   NUL-terminated ASCII custom title (from YF4 header +48..+79)
-#   +36  u8[808]    MP01 (144 B) + HS01 (264 B) + optional RG01 (400 B)
-CACHE_ENTRY_BYTES = 4 + LUT_NAME_BYTES + MIPU_EXT_TOTAL_BYTES  # 844
-CACHE_BYTES = 4 + LUT_SLOTS * CACHE_ENTRY_BYTES                # 13508
+#   +36  u8[848]    MP01 (144 B) + HS01 (264 B) + optional RG01 (400 B) + optional YS01 (40 B)
+CACHE_ENTRY_BYTES = 4 + LUT_NAME_BYTES + MIPU_EXT_TOTAL_BYTES  # 884
+CACHE_BYTES = 4 + LUT_SLOTS * CACHE_ENTRY_BYTES                # 14148
 HUD_STATE_BYTES = 16  # +0 phase (0=IDLE, 1=SHOWING, 2=ERASE, 3=PICKER, 4=ERASE_PICKER), +4 shown_ms, +8 boot_done, +12 pad
 BOOT_LOAD_AFTER_MS = 3000
 
