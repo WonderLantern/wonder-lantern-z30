@@ -20,7 +20,7 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 **New features load from a patch file on the memory card.** You flash the **loader firmware** into the camera once; after that, adding, removing or updating features only means replacing `Z30/WL.PATCH` on the card, with no further flashing. The loader itself needs flashing again only when it gets a low-level update, and the packaging tool tells you when.
 
 > [!TIP]
-> ### 📖 [GUI packaging tutorial →](docs/gui-tutorial.en.md) · 🎨 [Photo LUT tutorial (ZH) →](docs/lut-tutorial.md) · 🔊 [Custom shutter sound tutorial (ZH) →](docs/shutter-sound-tutorial.md)
+> ### 📖 [GUI packaging tutorial →](docs/gui-tutorial.en.md) · 🎨 [Photo LUT tutorial (ZH) →](docs/lut-tutorial.md) · 🌈 [Cloud Color (.NP3) guide (ZH) →](docs/cloud-color.md) · 🔊 [Custom shutter sound tutorial (ZH) →](docs/shutter-sound-tutorial.md)
 > New here? Follow it step by step: download the packaging program → select your SD card to auto-check the loader → build and flash the loader / write the feature card file. The GUI app also includes a built-in **LUT Converter** (34 curated 3D LUT presets + batch write to 16 slots) and **Shutter Audio** converter.
 
 > [!NOTE]
