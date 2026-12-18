@@ -11,8 +11,13 @@ from pathlib import Path
 
 NP3_SLOTS = 16
 HALD_NEF_NAME = 'Z30_HaldMaster_v2.NEF'
+# One pinned release asset. Every release from v0.1.0 to v6.0 carries the same file; GitHub reports
+# its digest in the release API. A file that does not match is never used from the cache.
 HALD_NEF_URL = 'https://github.com/Miku-Z/z30-direct-isp-tool/releases/download/v6.0/Z30_HaldMaster_v2.NEF'
+HALD_NEF_SHA256 = 'f70137901e93dc92773e1f7fb8fd95824a9aa099c3094cb2e0b9cf0965e40037'
+HALD_NEF_BYTES = 38380160
 HALD_NEF_MIN_BYTES = 10 * 1024 * 1024
+_verified = {}   # (path, size, mtime_ns) of files whose SHA-256 matched
 
 
 def bundled_assets_dir():
@@ -129,29 +134,59 @@ def find_hald_nef(custom_path='') -> str:
         return ''
     cached = default_cache_dir() / HALD_NEF_NAME
     try:
-        if cached.is_file() and cached.stat().st_size >= HALD_NEF_MIN_BYTES:
+        if cached.is_file() and is_genuine_hald_nef(cached):
             return str(cached)
     except OSError:
         pass
     return ''
 
 
-def download_hald_nef(dest_dir=None, timeout=180) -> Path:
-    """Download Z30_HaldMaster_v2.NEF atomically into DEST_DIR (default: the cache)."""
-    dest = Path(dest_dir) if dest_dir is not None else default_cache_dir()
+def is_genuine_hald_nef(path) -> bool:
+    """True if PATH is the pinned master Hald NEF (size and SHA-256). A match is remembered per
+    size and mtime so the page does not hash 38 MB on every refresh; a mismatch is checked again."""
+    path = Path(path)
+    st = path.stat()
+    if st.st_size != HALD_NEF_BYTES:
+        return False
+    key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
+    if key in _verified:
+        return True
+    digest = hashlib.sha256()
+    with path.open('rb') as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b''):
+            digest.update(chunk)
+    if digest.hexdigest() != HALD_NEF_SHA256:
+        return False
+    _verified[key] = True
+    return True
+
+
+def download_hald_nef(dest_dir=None, timeout=180, dest_path=None) -> Path:
+    """Download Z30_HaldMaster_v2.NEF atomically into DEST_DIR (default: the cache), or to DEST_PATH.
+
+    The file is kept only if its size and SHA-256 match the pinned release asset."""
+    if dest_path is not None:
+        final = Path(dest_path)
+        dest = final.parent
+    else:
+        dest = Path(dest_dir) if dest_dir is not None else default_cache_dir()
+        final = dest / HALD_NEF_NAME
     dest.mkdir(parents=True, exist_ok=True)
-    final = dest / HALD_NEF_NAME
-    part = dest / (HALD_NEF_NAME + '.part')
+    part = final.with_name(final.name + '.part')
     try:
+        digest, size = hashlib.sha256(), 0
         with urllib.request.urlopen(HALD_NEF_URL, timeout=timeout) as resp, part.open('wb') as fh:
             while True:
                 chunk = resp.read(1024 * 1024)
                 if not chunk:
                     break
                 fh.write(chunk)
-        size = part.stat().st_size
-        if size < HALD_NEF_MIN_BYTES:
-            raise ValueError(f'Downloaded {HALD_NEF_NAME} is too small ({size} bytes)')
+                digest.update(chunk)
+                size += len(chunk)
+        if size != HALD_NEF_BYTES:
+            raise ValueError(f'Downloaded {HALD_NEF_NAME} has {size} bytes, expected {HALD_NEF_BYTES}')
+        if digest.hexdigest() != HALD_NEF_SHA256:
+            raise ValueError(f'Downloaded {HALD_NEF_NAME} does not match its SHA-256 ({digest.hexdigest()})')
         part.replace(final)
         return final
     except Exception:

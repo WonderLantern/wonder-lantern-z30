@@ -5,13 +5,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-import urllib.request
 from pathlib import Path
-
-HALD_NEF_URLS = (
-    'https://github.com/Miku-Z/z30-direct-isp-tool/releases/latest/download/Z30_HaldMaster_v2.NEF',
-    'https://github.com/Miku-Z/z30-direct-isp-tool/releases/download/v0.1.0/Z30_HaldMaster_v2.NEF',
-)
 
 DEFAULT_SAVEPROCESS_PATHS = (
     Path(r'C:\Program Files\Nikon\NXStudio\SaveProcess.exe'),
@@ -21,28 +15,18 @@ DEFAULT_SAVEPROCESS_PATHS = (
 
 
 def ensure_hald_master_nef(hald_nef: Path) -> Path:
-    """Ensure Z30_HaldMaster_v2.NEF exists locally, downloading from GitHub Releases if missing."""
+    """Ensure Z30_HaldMaster_v2.NEF exists locally, downloading the pinned, SHA-256-checked release if missing."""
+    from . import service
     hald_nef = Path(hald_nef)
-    if hald_nef.is_file() and hald_nef.stat().st_size > 10_000_000:
+    if hald_nef.is_file() and hald_nef.stat().st_size >= service.HALD_NEF_MIN_BYTES:
         return hald_nef
-    hald_nef.parent.mkdir(parents=True, exist_ok=True)
-    tmp_p = hald_nef.with_suffix('.NEF.part')
-    last_err = None
-    for url in HALD_NEF_URLS:
-        try:
-            print(f'[Setup] Downloading master Hald NEF (~37 MB) -> {hald_nef} ...')
-            urllib.request.urlretrieve(url, tmp_p)
-            if tmp_p.is_file() and tmp_p.stat().st_size > 10_000_000:
-                tmp_p.replace(hald_nef)
-                return hald_nef
-        except Exception as exc:
-            last_err = exc
-            if tmp_p.exists():
-                tmp_p.unlink()
-    raise FileNotFoundError(
-        f'Missing master Hald NEF: {hald_nef} (auto-download failed: {last_err}). '
-        'Please download Z30_HaldMaster_v2.NEF from GitHub Releases and put it in assets/.'
-    )
+    try:
+        return service.download_hald_nef(dest_path=hald_nef)
+    except Exception as exc:
+        raise FileNotFoundError(
+            f'Missing master Hald NEF: {hald_nef} (auto-download failed: {exc}). '
+            f'Please download {service.HALD_NEF_NAME} from {service.HALD_NEF_URL} and select it.'
+        ) from exc
 
 
 def _find_saveprocess_via_registry() -> Path | None:

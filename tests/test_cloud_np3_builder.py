@@ -147,6 +147,68 @@ class CardNp3SlotsTest(unittest.TestCase):
             self.assertTrue(slots[2]['isp_only'])
 
 
+class HaldNefDownloadTest(unittest.TestCase):
+    """The master Hald NEF comes from one pinned release and is kept only if its SHA-256 matches."""
+
+    BODY = b'hald-nef-test-body' * 4096
+
+    def _response(self, body):
+        resp = mock.MagicMock()
+        resp.__enter__.return_value = resp
+        chunks = [body[i:i + 1024 * 1024] for i in range(0, len(body), 1024 * 1024)] + [b'']
+        resp.read.side_effect = chunks
+        return resp
+
+    def _pin(self, body):
+        import hashlib
+        return mock.patch.multiple(service, HALD_NEF_SHA256=hashlib.sha256(body).hexdigest(),
+                                   HALD_NEF_BYTES=len(body), _verified={})
+
+    def test_one_pinned_url_with_its_digest(self):
+        from z30_extensions.host.cloud_np3 import nx_sidecar
+        self.assertEqual(service.HALD_NEF_URL,
+                         'https://github.com/Miku-Z/z30-direct-isp-tool/releases/download/v6.0/Z30_HaldMaster_v2.NEF')
+        self.assertRegex(service.HALD_NEF_SHA256, r'^[0-9a-f]{64}$')
+        self.assertEqual(service.HALD_NEF_BYTES, 38380160)
+        self.assertFalse(hasattr(nx_sidecar, 'HALD_NEF_URLS'))
+        self.assertNotIn('releases/latest', inspect.getsource(nx_sidecar))
+
+    def test_download_keeps_only_a_matching_file(self):
+        with tempfile.TemporaryDirectory() as td, self._pin(self.BODY):
+            dest = Path(td)
+            for body in (self.BODY[:-1] + b'X', self.BODY[:-5]):
+                with mock.patch.object(service.urllib.request, 'urlopen', return_value=self._response(body)):
+                    with self.assertRaises(ValueError):
+                        service.download_hald_nef(dest)
+                self.assertEqual(list(dest.iterdir()), [])
+            with mock.patch.object(service.urllib.request, 'urlopen', return_value=self._response(self.BODY)) as get:
+                final = service.download_hald_nef(dest)
+            get.assert_called_once_with(service.HALD_NEF_URL, timeout=180)
+            self.assertEqual(final, dest / service.HALD_NEF_NAME)
+            self.assertEqual(final.read_bytes(), self.BODY)
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), [service.HALD_NEF_NAME])
+
+    def test_cached_file_must_match(self):
+        with tempfile.TemporaryDirectory() as td, self._pin(self.BODY), \
+                mock.patch.object(service, 'default_cache_dir', return_value=Path(td)):
+            cached = Path(td) / service.HALD_NEF_NAME
+            cached.write_bytes(self.BODY[:-1] + b'X')
+            self.assertEqual(service.find_hald_nef(), '')
+            cached.write_bytes(self.BODY)
+            self.assertEqual(service.find_hald_nef(), str(cached))
+
+    def test_sidecar_download_goes_through_the_checked_path(self):
+        from z30_extensions.host.cloud_np3 import nx_sidecar
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / 'assets' / 'Z30_HaldMaster_v2.NEF'
+            with mock.patch.object(service, 'download_hald_nef', return_value=target) as down:
+                self.assertEqual(nx_sidecar.ensure_hald_master_nef(target), target)
+            down.assert_called_once_with(dest_path=target)
+            with mock.patch.object(service, 'download_hald_nef', side_effect=ValueError('digest')):
+                with self.assertRaises(FileNotFoundError):
+                    nx_sidecar.ensure_hald_master_nef(target)
+
+
 class ServiceConvertTest(unittest.TestCase):
     def test_detect_environment_shape_and_asset_paths(self):
         env = service.detect_environment()
