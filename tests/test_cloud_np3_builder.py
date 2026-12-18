@@ -193,6 +193,29 @@ class NxFallbackTest(unittest.TestCase):
                 service.convert_np3_to_yf4(np3_path, root / 'B02.YF4', engine='nx')
         render.assert_not_called()
 
+    def test_flexible_color_uses_the_photo_lut_basis(self):
+        from z30_extensions.host import photo_lut
+        from test_np3_and_direct_isp import _make_np3
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        np3_path = root / 'Flex.NP3'
+        np3_path.write_bytes(_make_np3(version='0310', name='Flex'))
+        render = mock.Mock()
+        with mock.patch.object(service, 'find_nx_studio', return_value=root / 'NXStudio.exe'), \
+                mock.patch.object(service, '_find_saveprocess', return_value=root / 'SaveProcess.exe'), \
+                mock.patch.object(service, 'find_hald_nef', return_value=str(root / 'hald.NEF')), \
+                mock.patch.object(service, '_render_grid65_via_nx', render):
+            for engine in ('auto', 'math'):
+                res = service.convert_np3_to_yf4(np3_path, root / f'{engine}.YF4', engine=engine)
+                self.assertEqual((res['engine_used'], res['nx_error']), ('flexible_basis', ''))
+        render.assert_not_called()
+        ref = photo_lut.build_yf4_from_np3(np3_path, root / 'photo_lut.YF4')
+        self.assertEqual(ref['compiler'], 'flexible_basis')
+        cloud, photo = (root / 'auto.YF4').read_bytes(), (root / 'photo_lut.YF4').read_bytes()
+        self.assertEqual(cloud[:48], photo[:48])     # magic, sizes and the tables' SHA-256
+        self.assertEqual(cloud[80:], photo[80:])     # MP01 + HS01 + RG01
+
     def test_page_shows_the_fallback(self):
         from wl_builder import app as wl_app
         page = (Path(wl_app.__file__).with_name('page.html')).read_text(encoding='utf-8')

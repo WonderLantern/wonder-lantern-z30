@@ -309,13 +309,19 @@ def convert_np3_to_yf4(np3_path, out_path, title='', engine='auto', hald_nef_pat
     else:
         used = engine
     recipe = np3.read_np3(np3_path)
-    if used == 'nx' and str(recipe.get('version') or '').startswith('031'):
+    if str(recipe.get('version') or '').startswith('031'):
         # NX Studio 1.11 will not put a Flexible Color (0310) recipe on the Z30 master NEF: SaveProcess
-        # answers ERROR_NotSupported. The math engine evaluates those recipes itself.
-        flexible = 'NX Studio cannot apply a Flexible Color (.NP3 0310) recipe to the Z30 master NEF'
-        if requested != 'auto':
-            raise ValueError(flexible + '; use the math engine')
-        used, nx_error = 'math', flexible
+        # answers ERROR_NotSupported. Those recipes go through the same NX Studio-calibrated 60-control
+        # EXPEED 6 basis as Photo LUT's .NP3 import (host/np3_basis.py); the few it cannot take
+        # (monochrome, legacy Picture Control sliders) use the math engine's 65^3 grid.
+        no_nx = 'NX Studio cannot apply a Flexible Color (.NP3 0310) recipe to the Z30 master NEF'
+        if requested == 'nx':
+            raise ValueError(no_nx + '; use auto or the math engine')
+        from .. import np3_basis
+        if np3_basis.can_compile_flexible_basis(recipe):
+            used, nx_error = 'flexible_basis', ''
+        elif used == 'nx':
+            used, nx_error = 'math', no_nx
     fallback_name = recipe.get('name') or np3_path.stem
     clean_title = _clean_title((title or '').strip() or fallback_name, fallback=fallback_name)
 
@@ -335,10 +341,13 @@ def convert_np3_to_yf4(np3_path, out_path, title='', engine='auto', hald_nef_pat
                 raise
             nx_error = str(error) or type(error).__name__
             used = 'math'
-    if used == 'math':
-        grid65_u16 = np3.evaluate_np3_grid65(recipe)
-
-    mipu, hs01, rg01 = compiler.compile_grid65_to_rgb65_isp(grid65_u16)
+    if used == 'flexible_basis':
+        from .. import np3_basis
+        mipu, hs01, rg01 = np3_basis.compile_np3_flexible_to_isp(recipe)
+    else:
+        if used == 'math':
+            grid65_u16 = np3.evaluate_np3_grid65(recipe)
+        mipu, hs01, rg01 = compiler.compile_grid65_to_rgb65_isp(grid65_u16)
     blob = _pack_rgb65_yf4(mipu, hs01, rg01, clean_title)
     if len(blob) != compiler.RGB65_FILE_BYTES:
         raise ValueError(f'Compiled .YF4 has {len(blob)} bytes, expected {compiler.RGB65_FILE_BYTES}')
