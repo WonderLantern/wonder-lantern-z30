@@ -707,6 +707,7 @@ PAT_PATH = Path('Z30') / 'WL.PAT'
 LOADER_INFO_PATH = Path('Z30') / 'WL-LOADER.JSON'
 LOG_PATH = Path('Z30') / 'WL.LOG'
 LUT_DIR = Path('Z30') / 'LUT'
+NP3_DIR = Path('Z30') / 'NP3'
 FAT_FILESYSTEMS = frozenset({'FAT', 'FAT12', 'FAT16', 'FAT32', 'VFAT', 'MSDOS'})
 
 
@@ -898,6 +899,63 @@ def inspect_lut_slots(card_root):
                                      and struct.unpack_from('<I', hdr, 4)[0] == DLTP_VERSION) or is_direct
                 else:
                     info['valid'] = False
+            except OSError:
+                info['valid'] = False
+        slots.append(info)
+    return slots
+
+
+def np3_slot_filename(slot):
+    """Canonical .YF4 filename for a 1-based Cloud Color NP3 slot (B01.YF4 .. B16.YF4)."""
+    return f'B{int(slot):02d}.YF4'
+
+
+def inspect_np3_slots(card_root):
+    """Return status of Z30/NP3/B01..16.YF4 (falling back to legacy B1..9.YF4 / C1..9.YF4) on CARD_ROOT."""
+    from .host.cloud_np3 import compiler as np3_compiler
+    root = Path(card_root)
+    slots = []
+    for idx in range(1, 17):
+        rel = NP3_DIR / np3_slot_filename(idx)
+        path = root / rel
+        if not path.is_file() and 1 <= idx <= 9:
+            for legacy in (f'B{idx}.YF4', f'C{idx}.YF4'):
+                cand_rel = NP3_DIR / legacy
+                if (root / cand_rel).is_file():
+                    rel = cand_rel
+                    path = root / cand_rel
+                    break
+        info = dict(slot=idx, rel=rel.as_posix(), exists=False, bytes=0, title='', valid=False, isp_only=False)
+        if path.is_file():
+            try:
+                size = path.stat().st_size
+                info['exists'] = True
+                info['bytes'] = size
+                with path.open('rb') as f:
+                    hdr = f.read(np3_compiler.RGB65_FILE_BYTES)
+                is_direct = False
+                if len(hdr) >= np3_compiler.MIPU_BLOCK_OFFSET + 8:
+                    magic = struct.unpack_from('<I', hdr, 0)[0]
+                    if magic == np3_compiler.YF4_MAGIC and len(hdr) >= 80:
+                        info['title'] = hdr[48:80].split(b'\0', 1)[0].decode('ascii', 'replace').strip()
+                    mp_magic = struct.unpack_from('<I', hdr, np3_compiler.MIPU_BLOCK_OFFSET)[0]
+                    mp_flags = struct.unpack_from('<I', hdr, np3_compiler.MIPU_BLOCK_OFFSET + 4)[0]
+                    has_base_hdr = (
+                        magic == np3_compiler.YF4_MAGIC
+                        and mp_magic == np3_compiler.MIPU_MAGIC
+                        and bool(mp_flags & np3_compiler.MIPU_FLAG_DIRECT_ISP)
+                    )
+                    if has_base_hdr:
+                        if mp_flags & np3_compiler.MIPU_FLAG_RGB65:
+                            is_direct = (
+                                size == np3_compiler.RGB65_FILE_BYTES
+                                and len(hdr) >= np3_compiler.YF4_HEADER_BYTES + np3_compiler.RGB65_BLOCK_BYTES
+                                and struct.unpack_from('<I', hdr, np3_compiler.YF4_HEADER_BYTES)[0] == np3_compiler.RGB65_MAGIC
+                            )
+                        else:
+                            is_direct = size in (np3_compiler.YF4_HEADER_BYTES, np3_compiler.RGB65_FILE_BYTES)
+                info['isp_only'] = is_direct
+                info['valid'] = is_direct
             except OSError:
                 info['valid'] = False
         slots.append(info)
