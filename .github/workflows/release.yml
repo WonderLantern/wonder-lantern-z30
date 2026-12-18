@@ -10,11 +10,20 @@
 # not reproducible elsewhere). Restore the ubuntu-22.04 matrix entry, the table row
 # and the program count below to bring it back.
 #
-# Publishing a release (GitHub > Releases > Publish) starts it: the programs
-# are built from the release's tag, the tag is stamped into them as their
-# version, and a download table is added to the release notes. A manual run
-# builds Actions artifacts only, or uploads to the release named in "tag"
-# (created as a draft when it does not exist yet).
+# Two kinds of release, with independent version lines:
+#
+#   builder-vX.Y.Z  the builder program. X.Y.Z must equal wl_builder.VERSION; the
+#                   programs built from the tag are attached. Publish one only when
+#                   the builder itself changes.
+#   vX.Y.Z          the firmware code (WL.PATCH). The programs are still built and
+#                   self-tested from the tag (as Actions artifacts), but the release
+#                   gets the newest published builder-v release's programs, unchanged:
+#                   builders before the split (<= v0.8.x) look for their update in
+#                   the newest vX.Y.Z release, and this hands them the current builder.
+#
+# Publishing a release (GitHub > Releases > Publish) starts it and adds a download
+# table to the release notes. A manual run builds Actions artifacts only, or uploads
+# to the release named in "tag" (created as a draft when it does not exist yet).
 #
 # The stock firmware is never stored in the repository or uploaded anywhere by
 # this workflow. It is fetched from Nikon's official download server; the
@@ -70,6 +79,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
+          # A builder release names the firmware tag its bundled code is at, if any (git describe).
+          fetch-tags: true
 
       - uses: actions/setup-python@v5
         with:
@@ -211,16 +222,36 @@ jobs:
         if: matrix.tests
         run: python tools/run_tests.py
 
-      # The release tag; on manual runs without one, the commit.
+      # Two stamps: the builder's own X.Y.Z and the bundled firmware code's version.
       - name: Program version
         id: version
         run: |
-          $version = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { git rev-parse --short=7 HEAD }
-          "value=$version" >> $env:GITHUB_OUTPUT
-          "Program version: $version"
+          $commit = git rev-parse --short=7 HEAD
+          $builder = python -c "import sys; sys.path.insert(0, 'src'); from wl_builder import VERSION; print(VERSION)"
+          if ($env:RELEASE_TAG -like 'builder-v*') {
+            $kind = 'builder'
+            if ($env:RELEASE_TAG -ne "builder-v$builder") {
+              throw "Tag $env:RELEASE_TAG does not match wl_builder.VERSION $builder"
+            }
+            $code = git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>$null
+            if ($LASTEXITCODE -or -not $code) { $code = $commit }
+          } elseif ($env:RELEASE_TAG) {
+            $kind = 'firmware'
+            $code = $env:RELEASE_TAG
+          } else {
+            $kind = 'none'
+            $code = $commit
+            $builder = "$builder+$commit"
+          }
+          "kind=$kind" >> $env:GITHUB_OUTPUT
+          "value=$code" >> $env:GITHUB_OUTPUT
+          "builder=$builder" >> $env:GITHUB_OUTPUT
+          "Release kind: $kind, builder $builder, bundled code $code"
+          # git describe fails when the commit has no firmware tag; that is not a step failure.
+          $global:LASTEXITCODE = 0
 
       - name: Build packaging tool
-        run: python tools/build_gui_exe.py --version '${{ steps.version.outputs.value }}'
+        run: python tools/build_gui_exe.py --version '${{ steps.version.outputs.value }}' --builder-version '${{ steps.version.outputs.builder }}'
 
       # The packaged program builds the loader EG, a full card file for it and a
       # full card file without a loader folder (it must be the same bytes), with
@@ -256,7 +287,7 @@ jobs:
           "$archiveHash  $($archive.Name)" | Set-Content "sums/$($archive.Name).sha256"
           "$loaderHash" | Set-Content "sums/loader-$($build.system).sha256"
           @"
-          ## ${{ steps.version.outputs.value }} ($($build.system)-$($build.arch))
+          ## Builder ${{ steps.version.outputs.builder }}, code ${{ steps.version.outputs.value }} ($($build.system)-$($build.arch))
           | File | SHA-256 |
           | --- | --- |
           | $($archive.Name) | ``$archiveHash`` |
@@ -294,33 +325,57 @@ jobs:
           # The release that was published (empty on manual runs).
           RELEASE_ID: ${{ github.event.release.id }}
         run: |
-          $archives = @(Get-ChildItem artifacts/dist -File)
-          if ($archives.Count -ne 2) { throw "Expected 2 programs, got: $($archives.Name -join ', ')" }
           $loaders = @(Get-ChildItem artifacts/sums -Filter 'loader-*.sha256' | ForEach-Object { (Get-Content $_).Trim() } | Sort-Object -Unique)
           if ($loaders.Count -ne 1) { throw "Loader EG differs between systems: $loaders" }
+          $tick = '`'
+          $names = @('WonderLanternZ30-windows-x64.zip', 'WonderLanternZ30-macos-arm64.zip')
+
+          if ($env:TAG -like 'builder-v*') {
+            # A builder release: the programs this run built from the tag.
+            $builderTag = $env:TAG
+            $archives = @(Get-ChildItem artifacts/dist -File)
+          } else {
+            # A firmware release: carry the newest published builder release's programs, unchanged.
+            $builderTag = gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' |
+              Where-Object { $_ -match '^builder-v(\d+)\.(\d+)\.(\d+)$' } |
+              Sort-Object { [version]($_ -replace '^builder-v', '') } -Descending | Select-Object -First 1
+            if (-not $builderTag) { throw 'No published builder-v release yet: publish builder-vX.Y.Z first' }
+            New-Item -ItemType Directory -Force carried | Out-Null
+            foreach ($name in $names) {
+              gh release download $builderTag --pattern $name --dir carried --clobber
+              if ($LASTEXITCODE) { throw "Cannot download $name from $builderTag" }
+            }
+            $archives = @(Get-ChildItem carried -File)
+          }
+          if ($archives.Count -ne 2) { throw "Expected 2 programs, got: $($archives.Name -join ', ')" }
 
           $sums = @{}
-          Get-ChildItem artifacts/sums -Filter 'WonderLanternZ30-*.sha256' | ForEach-Object {
-            $hash, $name = (Get-Content $_).Trim() -split '\s+', 2
-            $sums[$name] = $hash
-          }
-          $tick = '`'
+          foreach ($archive in $archives) { $sums[$archive.Name] = (Get-FileHash $archive.FullName -Algorithm SHA256).Hash.ToLower() }
           $rows = @(
-            @('Windows 10/11', 'WonderLanternZ30-windows-x64.zip'),
-            @('macOS 11+ (Apple silicon)', 'WonderLanternZ30-macos-arm64.zip')
+            @('Windows 10/11', $names[0]),
+            @('macOS 11+ (Apple silicon)', $names[1])
           ) | ForEach-Object { "| $($_[0]) | $tick$($_[1])$tick | $tick$($sums[$_[1]])$tick |" }
           $docs = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/blob/$env:TAG/docs"
+          $builderVersion = $builderTag -replace '^builder-v', ''
           $marker = '<!-- wl-downloads -->'
           # One flat list of lines (a nested array would print as System.Object[]).
           $lines = [System.Collections.Generic.List[string]]::new()
-          $lines.AddRange([string[]]@($marker, '## 下载 / Downloads', '', '| 系统 / System | 文件 / File | SHA-256 |', '| --- | --- | --- |'))
+          $lines.AddRange([string[]]@($marker, "## 构建器 / Builder $builderVersion", '', '| 系统 / System | 文件 / File | SHA-256 |', '| --- | --- | --- |'))
           $lines.AddRange([string[]]$rows)
-          $lines.AddRange([string[]]@('',
-            "加载器 / Loader ${tick}EG209020.BIN${tick} SHA-256（两个程序和源码构建相同 / the same from both programs and from source）:", '',
-            "$tick$($loaders[0])$tick", '',
-            '构建器会从仓库（或大陆镜像）下载最新 v 版本的代码再构建，以后的新版本一般无需重新下载构建器。',
-            'The builder downloads the latest v-tagged code from the repository (or a mainland China mirror) and builds with it, so later versions usually need no new builder download.', '',
-            "图文教程 / Tutorial: [中文]($docs/gui-tutorial.md) · [English]($docs/gui-tutorial.en.md)"))
+          $lines.Add('')
+          if ($env:TAG -like 'builder-v*') {
+            $lines.AddRange([string[]]@(
+              '构建器有自己的版本号，与固件 / WL.PATCH 的 vX.Y.Z 无关：它会从仓库（或大陆镜像）下载所选固件版本的代码再构建，只有构建器本身更新时才需要重新下载。',
+              'The builder has its own version, unrelated to the firmware / WL.PATCH vX.Y.Z: it downloads the chosen firmware version''s code from the repository (or a mainland China mirror) and builds with it, so a new download is needed only when the builder itself changes.'))
+          } else {
+            $lines.AddRange([string[]]@(
+              "已经装有构建器的话无需重新下载：打开构建器，在「代码版本」中选择 $env:TAG 即可。上表是当前构建器 $builderVersion，与 $builderTag 的发布文件相同。",
+              "Already have the builder? No new download is needed: open it and pick $env:TAG under Code version. The files above are the current builder $builderVersion, the same as in $builderTag.",
+              '',
+              "加载器 / Loader ${tick}EG209020.BIN${tick} SHA-256（$env:TAG 的代码，两个系统和源码构建相同 / built from $env:TAG, the same on both systems and from source）:", '',
+              "$tick$($loaders[0])$tick"))
+          }
+          $lines.AddRange([string[]]@('', "图文教程 / Tutorial: [中文]($docs/gui-tutorial.md) · [English]($docs/gui-tutorial.en.md)"))
           $downloads = $lines -join "`n"
           if ($downloads -match 'System\.Object') { throw 'Download table was not flattened' }
 
@@ -340,8 +395,9 @@ jobs:
             gh release view $env:TAG *> $null
             if ($LASTEXITCODE) {
               # Manual run naming a tag with no release yet: a draft, so the notes can be written first.
+              $title = if ($env:TAG -like 'builder-v*') { "Wonder Lantern Z30 Builder $builderVersion" } else { "Wonder Lantern Z30 $env:TAG" }
               $downloads | Set-Content -NoNewline notes.md
-              gh release create $env:TAG --draft --verify-tag --title "Wonder Lantern Z30 $env:TAG" --notes-file notes.md
+              gh release create $env:TAG --draft --verify-tag --title $title --notes-file notes.md
               if ($LASTEXITCODE) { throw 'gh release create failed' }
             }
           }

@@ -368,7 +368,8 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
       <div class="faint" data-t="advanced_hint"></div></div>
     <div class="field row"><button class="btn" id="langBtn"></button><button class="btn" id="themeBtn"></button></div>
     <div class="field"><label data-t="builder"></label>
-      <div class="row"><span class="mono" id="builderVer"></span><button class="btn sm" id="btnUpdate" data-t="check_update"></button><span id="updState" class="muted"></span></div></div>
+      <div class="row"><span class="mono" id="builderVer"></span><button class="btn sm" id="btnUpdate" data-t="check_update"></button><span id="updState" class="muted"></span></div>
+      <div class="faint" id="codeVer"></div></div>
   </div>
 </div></div>
 <div class="tip" id="tip"></div>
@@ -446,7 +447,8 @@ const TEXT = {
     drive_custom: '本地文件夹', not_supported: '此版本不支持该功能',
     settings: '设置', mirror: '下载源', m_auto: '自动（推荐）', m_custom: '自定义前缀…', advanced: '高级模式',
     advanced_hint: '可构建任意标签、分支或提交', builder: '构建器', check_update: '检查更新', checking: '检查中…',
-    up_to_date: '已是最新', update_found: '构建器有新版本 {v}', dl_mirror: '镜像下载', dl_github: 'GitHub',
+    up_to_date: '已是最新', update_found: '构建器有新版本 {v}',
+    bundled_code: '程序内置的固件代码：{v}。构建器版本与 WL.PATCH 版本无关，构建时可在「代码版本」中选择任一固件版本。', dl_mirror: '镜像下载', dl_github: 'GitHub',
     lang: 'English', theme_auto: '主题：自动', theme_light: '主题：浅色', theme_dark: '主题：深色', browse: '浏览…',
     bad_version: '无效的版本', select_first: '先在第 1 步选择版本',
   },
@@ -521,7 +523,8 @@ const TEXT = {
     drive_custom: 'Local folder', not_supported: 'This version does not support this',
     settings: 'Settings', mirror: 'Download source', m_auto: 'Automatic (recommended)', m_custom: 'Custom prefix…', advanced: 'Advanced mode',
     advanced_hint: 'Build any tag, branch or commit', builder: 'Builder', check_update: 'Check for updates', checking: 'Checking…',
-    up_to_date: 'Up to date', update_found: 'Builder {v} is available', dl_mirror: 'Mirror download', dl_github: 'GitHub',
+    up_to_date: 'Up to date', update_found: 'Builder {v} is available',
+    bundled_code: 'Firmware code built in: {v}. The builder version is unrelated to the WL.PATCH version; pick any firmware version under Code version.', dl_mirror: 'Mirror download', dl_github: 'GitHub',
     lang: '中文', theme_auto: 'Theme: auto', theme_light: 'Theme: light', theme_dark: 'Theme: dark', browse: 'Browse…',
     bad_version: 'Invalid version', select_first: 'Choose a version in step 1 first',
   },
@@ -819,6 +822,7 @@ function openSettings() {
 function renderSettingsText() {
   $('langBtn').textContent = t('lang');
   $('themeBtn').textContent = t('theme_' + theme);
+  $('codeVer').textContent = S.boot && S.boot.code ? t('bundled_code', {v: S.boot.code}) : '';
 }
 async function saveSettings(upd) {
   S.settings = await api.save_settings(upd);
@@ -1959,8 +1963,9 @@ function showBuilderUpdate(r, manual) {
   const b = $('updateBanner');
   if (!r || !r.ok) { if (manual) $('updState').textContent = (r && r.error) || 'error'; return; }
   if (!r.newer) { if (manual) $('updState').textContent = t('up_to_date'); return; }
-  $('updState').textContent = t('update_found', {v: r.latest});
-  b.innerHTML = `<span>⬆ ${esc(t('update_found', {v: r.latest}))}</span><span class="sp"></span>
+  const latest = String(r.latest || '').replace(/^builder-v/, '');
+  $('updState').textContent = t('update_found', {v: latest});
+  b.innerHTML = `<span>⬆ ${esc(t('update_found', {v: latest}))}</span><span class="sp"></span>
     <button class="btn sm" id="uMirror">${t('dl_mirror')}</button><button class="btn sm" id="uGithub">${t('dl_github')}</button><button class="btn sm" id="uClose">✕</button>`;
   b.classList.remove('hidden');
   $('uMirror').onclick = () => api.open_url(r.mirror_url || r.url);

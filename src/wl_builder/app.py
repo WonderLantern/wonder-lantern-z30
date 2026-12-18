@@ -22,7 +22,8 @@ from . import PROTOCOL, macos, repo
 
 PAGE = 'page.html'
 SOURCE_NAME = 'Z_30_0120.bin'
-BUILDER_VERSION_FILE = 'builder_version.txt'
+BUILDER_VERSION_FILE = 'builder_version.txt'    # the builder's own version (wl_builder.VERSION, builder-vX.Y.Z)
+CODE_VERSION_FILE = 'code_version.txt'          # the firmware code bundled with it (vX.Y.Z or a commit)
 WORKER_FLAG = '--wl-worker'
 WORKER_START_TIMEOUT = 120
 FAT_FILESYSTEMS = frozenset({'FAT', 'FAT12', 'FAT16', 'FAT32', 'VFAT', 'MSDOS'})
@@ -54,11 +55,23 @@ def write_settings(**updates):
         pass
 
 
-def builder_version():
+def _stamp(name):
     try:
-        return files('wl_builder').joinpath(BUILDER_VERSION_FILE).read_text(encoding='utf-8').strip() or 'dev'
+        return files('wl_builder').joinpath(name).read_text(encoding='utf-8').strip()
     except OSError:
-        return 'dev'
+        return ''
+
+
+def builder_version():
+    """The builder program's own version (X.Y.Z, released as builder-vX.Y.Z); 'dev' from source."""
+    return _stamp(BUILDER_VERSION_FILE) or 'dev'
+
+
+def bundled_code_version():
+    """Version of the z30_extensions packed into this program ('' from source).
+
+    It is unrelated to builder_version(): one builder builds every firmware release."""
+    return _stamp(CODE_VERSION_FILE)
 
 
 def frozen():
@@ -352,11 +365,11 @@ def _platform_asset_name():
 
 
 def _builder_update_result(tag, url, current, mirrors, used):
-    latest, mine = repo.release_key(tag), repo.release_key(current)
+    latest, mine = repo.builder_key(tag), repo.builder_key(current)
     if not latest or current == 'dev':
-        newer = False                       # running from source: git pull instead
+        newer = False                       # no builder release yet, or running from source
     elif mine is None:
-        newer = True                        # a commit build: any release is worth a look
+        newer = True                        # a local build (X.Y.Z+commit): any release is worth a look
     else:
         newer = mine < latest
     prefix = next((p for m, p in mirrors if m == used), '')
@@ -366,35 +379,16 @@ def _builder_update_result(tag, url, current, mirrors, used):
                 mirror_url=(prefix + url) if prefix and url.startswith('https://github.com/') else url)
 
 
-def _valid_release_json(data):
-    parsed = json.loads(data.decode('utf-8'))
-    return isinstance(parsed, dict) and bool((parsed.get('tag_name') or '').strip())
+def check_builder_update(mirrors, current):
+    """Whether a newer builder has been released.
 
-
-def check_builder_update(mirrors, current, refs=None, mirror_used=''):
-    """Check whether a newer builder release exists.
-
-    Prefers git-upload-pack tags (works reliably through all China Mainland mirrors with
-    no GitHub API rate limits), falling back to the GitHub Releases API when needed."""
-    releases = (refs or {}).get('releases') or []
-    used = mirror_used
-    if not releases:
-        try:
-            fetched_refs, used = repo.list_refs(mirrors)
-            releases = fetched_refs.get('releases') or []
-        except OSError:
-            releases = []
-    if releases:
-        tag = (releases[0].get('name') or '').strip()
-        if tag:
-            url = f'{repo.GITHUB}/releases/download/{tag}/{_platform_asset_name()}'
-            return _builder_update_result(tag, url, current, mirrors, used)
-    data, used = repo.fetch(f'{repo.API}/releases/latest', mirrors, validate=_valid_release_json)
-    rel = json.loads(data.decode('utf-8'))
-    tag = (rel.get('tag_name') or '').strip()
-    html_url = rel.get('html_url') or f'{repo.GITHUB}/releases/latest'
-    asset = next((a for a in rel.get('assets') or [] if _platform_token() in (a.get('name') or '').lower()), None)
-    url = (asset or {}).get('browser_download_url') or html_url
+    Only published GitHub Releases of the builder (builder-vX.Y.Z) count: firmware releases
+    (vX.Y.Z) and bare tags never ask for a new builder. A firmware version that needs a newer
+    builder says so itself (z30_extensions.gui.MIN_BUILDER > PROTOCOL: 'need_new_builder')."""
+    tag, used = repo.latest_builder_release(mirrors)
+    if not tag:
+        return dict(ok=True, latest='', current=current, newer=False, url='', mirror_url='')
+    url = f'{repo.GITHUB}/releases/download/{tag}/{_platform_asset_name()}'
     return _builder_update_result(tag, url, current, mirrors, used)
 
 
@@ -437,7 +431,8 @@ class Api:
 
     def boot(self):
         s = self._settings()
-        return dict(language=self._lang, builder=builder_version(), settings=s, frozen=frozen(),
+        return dict(language=self._lang, builder=builder_version(), code=bundled_code_version(),
+                    settings=s, frozen=frozen(),
                     mirrors=[dict(id=m['id'], name=m['name']) for m in repo.MIRRORS],
                     selection=read_settings().get('selection'))
 
@@ -483,9 +478,9 @@ class Api:
             for item in group:
                 item['cached'] = item['sha'] in have
         stale = (not self._refs_fetched) or ((time.time() - self._refs_fetched) > repo.REFS_CACHE_TTL)
-        builtin_label = builder_version() if frozen() else 'local'
+        builtin_label = (bundled_code_version() or builder_version()) if frozen() else 'local'
         latest = refs['releases'][0] if refs['releases'] else None
-        builtin_key = repo.release_key(builder_version()) if frozen() else None
+        builtin_key = repo.release_key(bundled_code_version()) if frozen() else None
         latest_key = repo.release_key(latest['name']) if latest else None
         return dict(online=self._online, error=error, mirror=used,
                     checked_at=self._refs_fetched, stale=stale,
@@ -514,8 +509,8 @@ class Api:
             latest = releases[0]
             if kind == 'release' and sel.get('sha') == latest['sha']:
                 return None
-            # The bundled version is allowed when it is already up to date with the latest release.
-            mine_key = repo.release_key(builder_version())
+            # The bundled code is allowed when it is already up to date with the latest release.
+            mine_key = repo.release_key(bundled_code_version())
             latest_key = repo.release_key(latest['name'])
             if kind == 'builtin' and mine_key is not None and latest_key is not None and mine_key >= latest_key:
                 return None
@@ -555,7 +550,7 @@ class Api:
         label = sel.get('name') or ''
         try:
             if kind == 'builtin':
-                src, label = bundled_src(), ('' if not frozen() else builder_version())
+                src, label = bundled_src(), (bundled_code_version() if frozen() else '')
             elif kind == 'local':
                 src = self._local_src(sel.get('path', ''))
                 label = ''
@@ -711,9 +706,7 @@ class Api:
 
     def builder_update(self):
         try:
-            return check_builder_update(self._mirrors(), builder_version(),
-                                        refs=self._refs if self._online else None,
-                                        mirror_used=self._refs_mirror)
+            return check_builder_update(self._mirrors(), builder_version())
         except (OSError, ValueError) as exc:
             return dict(ok=False, error=str(exc), current=builder_version())
 

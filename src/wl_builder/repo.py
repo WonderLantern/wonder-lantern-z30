@@ -8,6 +8,7 @@ Downloaded trees are kept under user_data_dir()/sources/<commit>/.
 import json
 import os
 import re
+import xml.etree.ElementTree as ET
 import shutil
 import sys
 import tempfile
@@ -36,6 +37,9 @@ MIRRORS = (
 MIRROR_IDS = ('auto', 'custom') + tuple(m['id'] for m in MIRRORS)
 USER_AGENT = 'WonderLanternZ30-Builder'
 RELEASE_TAG = re.compile(r'^v(\d+)\.(\d+)(?:\.(\d+))?$')
+# The builder has its own version line, released as builder-vX.Y.Z (wl_builder.VERSION);
+# vX.Y.Z tags are the firmware code (WL.PATCH) only. A suffix (builder-v1.1.0-rc1) is a test.
+BUILDER_TAG = re.compile(r'^(?:builder-v)?(\d+)\.(\d+)\.(\d+)$')
 SHA = re.compile(r'^[0-9a-f]{40}$')
 SOURCE_MARK = '.wl-source.json'
 REFS_CACHE_FILE = 'refs_cache.json'
@@ -146,12 +150,26 @@ def release_key(tag):
     return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else None
 
 
+def builder_key(version):
+    """(X, Y, Z) of a builder release tag builder-vX.Y.Z or of a builder version X.Y.Z, else None."""
+    m = BUILDER_TAG.match(version or '')
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+def is_builder_tag(tag):
+    return bool(tag and tag.startswith('builder-v'))
+
+
 def summarize_refs(refs):
-    """Releases (vX.Y[.Z] tags, newest first), other tags and branches from parse_refs()."""
+    """Releases (vX.Y[.Z] tags, newest first), other tags and branches from parse_refs().
+
+    Builder release tags (builder-v*) are not firmware code and are left out."""
     releases, tags, branches = [], [], []
     for name, sha in refs.items():
         if name.startswith('refs/tags/'):
             tag = name[len('refs/tags/'):]
+            if is_builder_tag(tag):
+                continue
             (releases if release_key(tag) else tags).append(dict(name=tag, sha=sha))
         elif name.startswith('refs/heads/'):
             branches.append(dict(name=name[len('refs/heads/'):], sha=sha))
@@ -169,6 +187,66 @@ def list_refs(mirrors, timeout=6):
     data, used = fetch(f'{GITHUB}.git/info/refs?service=git-upload-pack', mirrors, timeout,
                        validate=_valid_refs_payload)
     return summarize_refs(parse_refs(data)), used
+
+
+# ---------------------------------------------------------------- builder releases
+
+ATOM = '{http://www.w3.org/2005/Atom}'
+
+
+def parse_release_feed(data):
+    """Tag names of the published releases in GitHub's releases.atom, newest first.
+
+    The feed lists published releases only (no drafts, no bare tags); each entry's id ends
+    in its tag name."""
+    root = ET.fromstring(data)
+    if root.tag != f'{ATOM}feed':
+        raise ValueError('not an Atom feed')
+    return [entry.findtext(f'{ATOM}id', '').rsplit('/', 1)[-1] for entry in root.iter(f'{ATOM}entry')]
+
+
+def _valid_feed(data):
+    try:
+        parse_release_feed(data)
+    except (ET.ParseError, ValueError):
+        return False
+    return True
+
+
+def _valid_release_list(data):
+    try:
+        return isinstance(json.loads(data.decode('utf-8')), list)
+    except ValueError:
+        return False
+
+
+def latest_builder_release(mirrors, timeout=8):
+    """(tag, mirror id) of the newest published builder release (builder-vX.Y.Z), tag '' if none.
+
+    Only GitHub Releases count, never a tag alone. The Atom feed comes through every mirror
+    without an API rate limit but holds only the 10 newest releases; when it has no builder
+    release, the Releases API (drafts and pre-releases skipped) is asked instead."""
+    def newest(tags):
+        found = [t for t in tags if is_builder_tag(t) and builder_key(t)]
+        return max(found, key=builder_key) if found else ''
+
+    errors = []
+    try:
+        data, used = fetch(f'{GITHUB}/releases.atom', mirrors, timeout, validate=_valid_feed)
+        tag = newest(parse_release_feed(data))
+        if tag:
+            return tag, used
+    except OSError as error:
+        errors.append(str(error))
+    try:
+        data, used = fetch(f'{API}/releases?per_page=100', mirrors, timeout, validate=_valid_release_list)
+    except OSError as error:
+        if errors:
+            raise OSError('; '.join(errors + [str(error)])) from error
+        raise
+    published = [r.get('tag_name') or '' for r in json.loads(data.decode('utf-8'))
+                 if isinstance(r, dict) and not r.get('draft') and not r.get('prerelease')]
+    return newest(published), used
 
 
 def load_refs_cache():

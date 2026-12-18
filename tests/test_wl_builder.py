@@ -36,6 +36,7 @@ def advertisement():
         pkt(f'{SHA_B} refs/tags/v0.10.0\n'),
         pkt(f'{SHA_A} refs/tags/v0.6\n'),
         pkt(f'{SHA_B} refs/tags/nightly-1\n'),
+        pkt(f'{SHA_A} refs/tags/builder-v9.9.9\n'),     # the builder's own line, not firmware code
         pkt(f'{SHA_B} refs/pull/3/head\n'),
         b'0000',
     ])
@@ -82,6 +83,11 @@ class RepoTests(unittest.TestCase):
         self.assertEqual([r['name'] for r in info['tags']], ['nightly-1'])
         self.assertEqual([b['name'] for b in info['branches']], ['main', 'experimental'])
         self.assertIsNone(repo.release_key('v1.2.3-rc1'))
+        self.assertIsNone(repo.release_key('builder-v1.0.0'))
+        self.assertEqual(repo.builder_key('builder-v1.2.3'), (1, 2, 3))
+        self.assertEqual(repo.builder_key('1.2.3'), (1, 2, 3))
+        for not_builder in ('v1.2.3', 'builder-v1.2', 'builder-v1.2.3-rc1', '1.0.0+94a8521', 'dev'):
+            self.assertIsNone(repo.builder_key(not_builder), not_builder)
 
     def test_mirror_candidates(self):
         ids = lambda c: [m for m, _ in c]  # noqa: E731
@@ -230,27 +236,71 @@ class ApiRuleTests(unittest.TestCase):
             desc, exts = parse_file_type(ft)
             self.assertTrue(desc and exts)
 
-    def test_builder_update_check(self):
-        payload = json.dumps({'tag_name': 'v0.9.0', 'html_url': 'https://github.com/x/releases/tag/v0.9.0', 'assets': [
-            {'name': f'WonderLanternZ30-{app._platform_token()}-x64.zip',
-             'browser_download_url': 'https://github.com/x/releases/download/v0.9.0/a.zip'}]}).encode()
-        mirrors = repo.candidates('auto')
-        with patch.object(repo, 'fetch', return_value=(payload, 'ghproxy')):
-            r = app.check_builder_update(mirrors, 'v0.8.0')
-            self.assertTrue(r['newer'])
-            self.assertEqual(r['mirror_url'], 'https://gh-proxy.com/https://github.com/x/releases/download/v0.9.0/a.zip')
-            self.assertFalse(app.check_builder_update(mirrors, 'v0.9.0')['newer'])
-            self.assertFalse(app.check_builder_update(mirrors, 'dev')['newer'])
+    @staticmethod
+    def _feed(*tags):
+        entries = ''.join(
+            f'<entry><id>tag:github.com,2008:Repository/1/{t}</id><title>{t}</title></entry>' for t in tags)
+        return f'<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'.encode()
 
-    def test_builder_update_uses_refs_without_api_call(self):
-        refs = repo.summarize_refs(repo.parse_refs(advertisement()))
+    def test_release_feed_lists_published_releases(self):
+        self.assertEqual(repo.parse_release_feed(self._feed('v0.9.0', 'builder-v1.0.0')), ['v0.9.0', 'builder-v1.0.0'])
+        with self.assertRaises(ValueError):
+            repo.parse_release_feed(b'<html xmlns="http://www.w3.org/1999/xhtml"></html>')
+
+    def test_builder_update_check_reads_builder_releases_only(self):
         mirrors = repo.candidates('auto')
-        with patch.object(repo, 'fetch', side_effect=AssertionError('should not call fetch')):
-            r = app.check_builder_update(mirrors, 'v0.8.0', refs=refs, mirror_used='ghproxyorg')
+        # Firmware releases and newer firmware tags never ask for a new builder.
+        feed = self._feed('v0.10.0', 'builder-v1.1.0', 'v0.9.0', 'builder-v1.0.0', 'builder-v2.0.0-rc1')
+        with patch.object(repo, 'fetch', return_value=(feed, 'ghproxy')) as fetch:
+            r = app.check_builder_update(mirrors, '1.0.0')
+            self.assertEqual(fetch.call_args[0][0], f'{repo.GITHUB}/releases.atom')
+        self.assertTrue(r['ok'] and r['newer'])
+        self.assertEqual(r['latest'], 'builder-v1.1.0')
+        asset = app._platform_asset_name()
+        self.assertEqual(r['url'], f'{repo.GITHUB}/releases/download/builder-v1.1.0/{asset}')
+        self.assertEqual(r['mirror_url'], 'https://gh-proxy.com/' + r['url'])
+        with patch.object(repo, 'fetch', return_value=(feed, 'ghproxy')):
+            self.assertFalse(app.check_builder_update(mirrors, '1.1.0')['newer'])
+            self.assertFalse(app.check_builder_update(mirrors, 'dev')['newer'])
+            self.assertTrue(app.check_builder_update(mirrors, '1.1.0+94a8521')['newer'])   # a local build
+        # Only firmware releases so far: nothing to offer, whatever the firmware version.
+        api = json.dumps([{'tag_name': 'v0.10.0', 'draft': False, 'prerelease': False}]).encode()
+        with patch.object(repo, 'fetch', side_effect=[(self._feed('v0.10.0', 'v0.9.0'), 'ghproxy'), (api, 'ghproxy')]):
+            r = app.check_builder_update(mirrors, '1.0.0')
         self.assertTrue(r['ok'])
-        self.assertTrue(r['newer'])
-        self.assertEqual(r['latest'], 'v0.10.0')
-        self.assertTrue(r['mirror_url'].startswith('https://gh-proxy.org/https://github.com/'))
+        self.assertFalse(r['newer'])
+        self.assertEqual(r['latest'], '')
+
+    def test_builder_release_falls_back_to_the_api_past_the_feed(self):
+        mirrors = repo.candidates('auto')
+        feed = self._feed(*[f'v0.{n}.0' for n in range(20, 10, -1)])     # 10 firmware releases, no builder
+        api = json.dumps([
+            {'tag_name': 'builder-v1.3.0', 'draft': True, 'prerelease': False},
+            {'tag_name': 'builder-v1.2.1', 'draft': False, 'prerelease': True},
+            {'tag_name': 'v0.20.0', 'draft': False, 'prerelease': False},
+            {'tag_name': 'builder-v1.2.0', 'draft': False, 'prerelease': False},
+            {'tag_name': 'builder-v1.10.0', 'draft': False, 'prerelease': False},
+        ]).encode()
+        with patch.object(repo, 'fetch', side_effect=[(feed, 'ghproxy'), (api, 'direct')]) as fetch:
+            self.assertEqual(repo.latest_builder_release(mirrors), ('builder-v1.10.0', 'direct'))
+        self.assertEqual(fetch.call_args[0][0], f'{repo.API}/releases?per_page=100')
+
+    def test_builder_and_bundled_code_versions_are_separate(self):
+        with patch.object(app, 'frozen', return_value=True), \
+                patch.object(app, '_stamp', side_effect=lambda name: {
+                    app.BUILDER_VERSION_FILE: '1.0.0', app.CODE_VERSION_FILE: 'v0.9.0'}[name]):
+            self.assertEqual(app.builder_version(), '1.0.0')
+            self.assertEqual(app.bundled_code_version(), 'v0.9.0')
+            boot = self.api.boot()
+            self.assertEqual((boot['builder'], boot['code']), ('1.0.0', 'v0.9.0'))
+            with patch.object(repo, 'list_refs', return_value=(repo.summarize_refs(repo.parse_refs(advertisement())), 'ghproxyorg')):
+                v = self.api.versions(True)
+            self.assertEqual(v['builtin']['label'], 'v0.9.0')
+            self.assertFalse(v['builtin']['is_latest'])                  # v0.10.0 is out
+            self.assertEqual(self.api._allowed(dict(kind='builtin')), 'only_latest')
+        with patch.object(app, '_stamp', return_value=''):
+            self.assertEqual(app.builder_version(), 'dev')
+            self.assertEqual(app.bundled_code_version(), '')
 
     def test_versions_no_refresh_uses_cache_without_network(self):
         refs = repo.summarize_refs(repo.parse_refs(advertisement()))
@@ -271,7 +321,8 @@ class ApiRuleTests(unittest.TestCase):
     def test_builtin_allowed_when_matching_latest_release(self):
         refs = repo.summarize_refs(repo.parse_refs(advertisement()))
         with patch.object(repo, 'list_refs', return_value=(refs, 'ghproxyorg')), \
-             patch.object(app, 'builder_version', return_value='v0.10.0'), \
+             patch.object(app, 'bundled_code_version', return_value='v0.10.0'), \
+             patch.object(app, 'builder_version', return_value='1.0.0'), \
              patch.object(app, 'frozen', return_value=True):
             v = self.api.versions(True)
             self.assertTrue(v['builtin']['is_latest'])
