@@ -54,6 +54,7 @@ TRANSLATIONS = {
     'Style': ('风格', '風格'),
     'Strength': ('强度', '強度'),
     'LUT strength': ('LUT 强度', 'LUT 強度'),
+    'Cloud Color': ('云创色彩', '雲創色彩'),
     'Soft focus': ('柔焦', '柔焦'),
     'White Mist': ('白柔', '白柔'),
     'Black Mist': ('黑柔', '黑柔'),

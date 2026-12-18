@@ -341,9 +341,9 @@ class PageTest(unittest.TestCase):
         return {item['key']: item for item in self.feature['items']}
 
     def test_items_follow_the_build(self):
-        self.assertEqual(list(self.items()), ['aspect', 'grain', 'plut', 'stamp', 'soft', 'skin'])
+        self.assertEqual(list(self.items()), ['aspect', 'grain', 'plut', 'stamp', 'soft', 'skin', 'np3'])
         first = int(self.report['features']['menu_tab']['first_image'], 16) + 6   # after the tab icon
-        self.assertEqual([int(i['image'], 16) for i in self.items().values()], [first + n for n in range(6)])
+        self.assertEqual([int(i['image'], 16) for i in self.items().values()], [first + n for n in range(7)])
 
     def test_lookup_icons_and_mark(self):
         fx = self.fixture({}, {})
@@ -479,7 +479,7 @@ class PageTest(unittest.TestCase):
         good = [0] * 12
         good[0] = 0x51
         self.assertEqual(self.overrides(self.fixture({CFG_CAMERA_PATH: unified_record(good, magic=ip.MAGIC1)}, {})), good)
-        for bad in (0x07, 0x56, 0x60, 0xFF):                  # a stock item, not an item of this build, beyond
+        for bad in (0x07, 0x57, 0x60, 0xFF):                  # a stock item, not an item of this build, beyond
             codes = list(good)
             codes[11] = bad
             fx = self.fixture({CFG_CAMERA_PATH: unified_record(codes, magic=ip.MAGIC1)}, {})
@@ -846,7 +846,7 @@ class LutTest(unittest.TestCase):
         lut = self.report['features']['photo_lut_control']
         vkey = int(self.feature['borrows']['plut']['vkey'], 16)
         self.assertEqual(fx.call(ip.SETTING_GET[0], (vkey,)), fx.word(lut['state_offset']))
-        self.assertEqual(list(self.feature['borrows']), ['plut'])
+        self.assertEqual(list(self.feature['borrows']), ['plut', 'np3'])
         self.assertFalse(self.feature['lut_picker'])
         self.assertIn('plut', self.feature['double_row_strips'])
 

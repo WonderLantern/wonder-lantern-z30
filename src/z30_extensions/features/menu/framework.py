@@ -24,7 +24,7 @@ from .slots import BLOCKS, check_refresh, shared
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
 CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl')),
-              ('effects', 'Image effects', ('plut', 'plutst', 'soft', 'skin', 'grain', 'stamp')),
+              ('effects', 'Image effects', ('plut', 'plutst', 'np3', 'soft', 'skin', 'grain', 'stamp')),
               ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'flock', 'level', 'cdisp', 'rednight', 'portrait')),
               ('video', 'Video', ('bitrate', 'gyro')),
               ('sound', None, ('sound',)),
@@ -232,7 +232,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
-    present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, soft=soft, skin=skin,
+    present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, np3=plut, soft=soft, skin=skin,
                portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, isodbl=isodbl, sound=sound and grouped).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
@@ -411,6 +411,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('plut', pl, pl.ROWS, restore=('plut_restore',))['draw'] = 'plut_rows'
         from ..photo import photo_lut_strength_ui as pst
         register('plutst', pst, pst.ROWS)
+        from ..photo import cloud_np3_ui as np3u
+        register('np3', np3u, np3u.ROWS, restore=('np3_restore',))['draw'] = 'np3_rows'
     if soft:
         from ..photo import soft_focus_ui as sf
         register('soft', sf, sf.ROWS, restore=('soft_restore',))['draw'] = 'soft_page_labels'
@@ -470,7 +472,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Experimental: the i menu's second page (photo/imenu_page2.py).
         from ..photo import imenu_page2 as ip
         states.append(ip.prepare_state(plan, f, allocation_size,
-                                       items=ip.built_items(aspect=aspect, grain=grain, plut=plut, stamp=stamp, soft=soft, skin=skin)))
+                                       items=ip.built_items(aspect=aspect, grain=grain, plut=plut, np3=plut, stamp=stamp, soft=soft, skin=skin)))
         allocation_size = states[-1]['allocation_size']
     by_key = {page['key']: page for page in pages}
     # Scan stock row IDs now: direct rows need theirs before the row hook assembles.
@@ -559,9 +561,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Unified stock list row-widget rebuild hook at 0x1045C99C(page r0, hide r1):
         # dispatches scrolling row updates for Status (and Photo LUT when present).
         from ..photo.photo_lut_ui import PAGE_INDEX as PLUT_PAGE_INDEX, ROWS_BUILD, ROWS_BUILD_ENTRY
+        from ..photo.cloud_np3_ui import PAGE_INDEX as NP3_PAGE_INDEX
         plut_check = (
-            f"{constant('r3', PLUT_PAGE_INDEX)} cmp r2,r3; bne rb_skip;"
+            f"{constant('r3', PLUT_PAGE_INDEX)} cmp r2,r3; bne rb_not_plut;"
             f"mov r0,r4; {invoke(f['plut_rows'])} b rb_skip;"
+            f"rb_not_plut: {constant('r3', NP3_PAGE_INDEX)} cmp r2,r3; bne rb_skip;"
+            f"mov r0,r4; {invoke(f['np3_rows'])} b rb_skip;"
             if plut else ''
         )
         codes['rows_build_hook'] = (
@@ -748,6 +753,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if plut:
         row_slots[pl.PAGE_INDEX] = list(pl.ROW_SLOTS)      # a choice list (photo_lut_ui)
         choice_rows.add(pl.PAGE_INDEX)
+        row_slots[np3u.PAGE_INDEX] = list(np3u.ROW_SLOTS)  # Cloud Color choice list (cloud_np3_ui)
+        choice_rows.add(np3u.PAGE_INDEX)
     for page in pages:                    # choice pages whose rows take scattered slots (focus limit, network priority)
         module = page['module']
         if hasattr(module, 'LABEL_SLOTS'):
@@ -781,7 +788,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                                SOUND_GROUP_TITLE_SLOT,shutter_sound.ROW_IDS))
     # Pages longer than one screen scroll as the stock lists do (stock moves the window and
     # draws the scrollbar): geometry for one screen, the header's high half rows per screen.
-    scrolling = ({pl.PAGE_INDEX} if plut else set()) | ({STATUS_INDEX} if status else set())
+    scrolling = ({pl.PAGE_INDEX, np3u.PAGE_INDEX} if plut else set()) | ({STATUS_INDEX} if status else set())
     for index, count, label, value, title, identifiers in page_specs:
         if count > MAX_ROWS and index not in scrolling:
             raise ValueError(f'Owned menu page {index} has {count} rows; only {MAX_ROWS} fit one screen')

@@ -60,6 +60,8 @@ HIGH_BLOCKS = dict(
     netpr_root=(278, 1), netpr_value=(279, 1),
     # Red night mode (4 rows, liveview/red_night_ui.py): root + value, borrows choice6 on open.
     rednight_root=(280, 1), rednight_value=(281, 1),
+    # Cloud Color / NP3 Direct-ISP (photo/cloud_np3_ui.py): root + value, shares plut_rows + choice6 on open.
+    np3_root=(282, 1), np3_value=(283, 1),
     # The i menu's LUT strip title: "LUT: OFF" / "NN <name>" (photo/imenu_page2.py)
     plut_name=(287, 1),
     # f2 Fn1/Fn2 Photo LUT ASCII label (photo/fn_zebra.py), loaded with movw
@@ -95,12 +97,12 @@ SHARED_POOLS = dict(
     # Three- to six-row pages: Focus limit's title, six labels and six marks (its root label
     # 264 and current value 265 stay its own); the Status page's three info rows take labels.
     # The Photo LUT list takes two marks (276, 277) and the LUT strength page the skin shape.
-    choice6=dict(slots=(263, *range(266, 278)), pages=('flock', 'skin', 'status', 'plut', 'plutst', 'picker', 'netpr', 'rednight')),
+    choice6=dict(slots=(263, *range(266, 278)), pages=('flock', 'skin', 'status', 'plut', 'plutst', 'picker', 'netpr', 'rednight', 'np3')),
     # Photo LUT scrolling list rows (289..299): written only on open / draw / scroll, never in
     # global refresh. Shared with Custom DISP root + detail subpage so Custom DISP (981), its
     # detail subpage (989), and the shared choice picker (990, on choice6) are all mutually
     # disjoint while stacked in the widget tree.
-    plut_rows=dict(slots=tuple(range(289, 300)), pages=('plut', 'cdisp')),
+    plut_rows=dict(slots=tuple(range(289, 300)), pages=('plut', 'cdisp', 'np3')),
 )
 _pooled = [slot for pool in SHARED_POOLS.values() for slot in pool['slots']]
 if len(set(_pooled)) != len(_pooled) or not set(_pooled) <= set(_high):
