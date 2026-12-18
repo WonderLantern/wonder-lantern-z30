@@ -464,8 +464,9 @@ const assert = require('assert');
 
 const page = fs.readFileSync(process.argv[2], 'utf8');
 function extractFunction(name) {
-  const start = page.indexOf('function ' + name + '(');
+  let start = page.indexOf('function ' + name + '(');
   if (start < 0) throw new Error('missing function ' + name);
+  if (page.slice(start - 6, start) === 'async ') start -= 6;
   const brace = page.indexOf('{', start);
   let depth = 0;
   for (let i = brace; i < page.length; i++) {
@@ -497,6 +498,7 @@ const ctx = {
   lutItems: () => [],
   call: async () => ({ ok: false }),
   console,
+  S: { info: {} },
 };
 vm.createContext(ctx);
 vm.runInContext(
@@ -513,7 +515,7 @@ vm.runInContext(
   let converted = [];
   ctx.$ = id => id === 'lutOut' ? { value: 'E:\\WL' } : { value: '' };
   ctx.lutItems = () => [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'c', title: 'C' }];
-  ctx.call = async (method, folder, slot, title) => {
+  ctx.call = async (method, id, folder, slot, title) => {
     converted.push(slot);
     const next = ctx.lutSlotsInfo.filter(x => x.slot !== slot)
       .concat([{ slot, exists: true, title: title || 'YF4' }])
