@@ -407,7 +407,7 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         uc.emu_start((NP3_CORE + 4) | 1, STOP, count=50000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0)
 
-        # 3. Valid slot 1 loads 808 B (MP01+HS01+RG01) into NP3_MIPU_BUF and forces Standard=1.
+        # 3. Valid slot 1 loads MP01+HS01+RG01 into NP3_MIPU_BUF (YS01 stays empty) and forces Standard=1.
         uc.reg_write(UC_ARM_REG_SP, STACK)
         uc.reg_write(UC_ARM_REG_R0, STATE)
         uc.reg_write(UC_ARM_REG_R1, 1)
@@ -415,7 +415,8 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         uc.reg_write(UC_ARM_REG_LR, STOP | 1)
         uc.emu_start((NP3_CORE + 4) | 1, STOP, count=50000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 1)
-        self.assertEqual(bytes(uc.mem_read(NP3_MIPU_BUF, hl.MIPU_EXT_TOTAL_BYTES)), valid_rgb65_payload)
+        self.assertEqual(bytes(uc.mem_read(NP3_MIPU_BUF, hl.MIPU_EXT_TOTAL_BYTES)),
+                         valid_rgb65_payload.ljust(hl.MIPU_EXT_TOTAL_BYTES, b'\0'))
         self.assertEqual(prop_val[0], 1)
 
         # 4. Slot 0 (OFF) clears NP3_MIPU_BUF magic.
