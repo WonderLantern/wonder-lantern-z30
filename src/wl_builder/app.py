@@ -9,6 +9,7 @@ import locale
 import os
 import platform
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -25,6 +26,7 @@ BUILDER_VERSION_FILE = 'builder_version.txt'
 WORKER_FLAG = '--wl-worker'
 WORKER_START_TIMEOUT = 120
 FAT_FILESYSTEMS = frozenset({'FAT', 'FAT12', 'FAT16', 'FAT32', 'VFAT', 'MSDOS'})
+SYSTEM_CA_BUNDLE = '/etc/ssl/cert.pem'   # the system trust store on macOS
 
 
 # ---------------------------------------------------------------- settings
@@ -672,6 +674,28 @@ class Api:
             worker.close()
 
 
+def _ensure_ca_bundle():
+    """Make HTTPS work when the packaged program trusts no root certificate.
+
+    The OpenSSL bundled with the program looks for root certificates in the Python it
+    was built with (.../Python.framework/Versions/x/etc/openssl/cert.pem), a folder that
+    does not exist on the user's computer; the program package carries no certificate
+    file either. Every HTTPS request then fails with CERTIFICATE_VERIFY_FAILED, the
+    version list stays empty and the builder only offers the code built into it.
+    OpenSSL reads SSL_CERT_FILE when a connection context is created, so pointing it at
+    the system bundle before the first request is enough. A setting made by the user is
+    kept, and an interpreter that already has certificates is left alone."""
+    if os.environ.get('SSL_CERT_FILE'):
+        return
+    try:
+        if ssl.create_default_context().cert_store_stats()['x509_ca']:
+            return
+    except (OSError, ssl.SSLError):
+        pass
+    if Path(SYSTEM_CA_BUNDLE).is_file():
+        os.environ['SSL_CERT_FILE'] = SYSTEM_CA_BUNDLE
+
+
 def _unblock_windows_dlls(base=None):
     """Remove the Mark of the Web from bundled DLLs so pythonnet (WebView2 host) can load them."""
     if sys.platform != 'win32':
@@ -714,6 +738,7 @@ def selftest(source, folder):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    _ensure_ca_bundle()
     if argv[:1] == [WORKER_FLAG]:
         from . import worker
         return worker.main()
