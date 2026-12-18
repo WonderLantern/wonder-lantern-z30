@@ -80,6 +80,10 @@
 
 另：`src/z30_extensions/host/np3.py` 在解析 0300/0310 `.NP3` 容器 TLV 标签与核对显影管线阶段顺序时，参考了开源社区文档 [ssssota/np3](https://github.com/ssssota/np3) 与 [YCX81/lut-to-np3](https://github.com/YCX81/lut-to-np3)（代码为本项目独立实现）。
 
+## z30-direct-isp-tool（云创色彩）
+
+云创色彩（`.NP3` → 1 KiB Direct-ISP `.YF4`）的转换引擎（`src/z30_extensions/host/cloud_np3/`）及其校准资料来自 [Miku-Z/z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)。打包版构建器内附该项目 v6.0 release 中的 Hald 母片 `Z30_HaldMaster_v2.NEF`，构建时按固定的 SHA-256 校验。原项目按 [MIT License](licenses/Z30-Direct-ISP-Tool-MIT.txt) 授权（Copyright (c) 2026 Mikuder），许可文本随附。
+
 ## Nikon 固件
 
 原厂固件和原厂资源由使用者自行提供。菜单模板在构建时从匹配输入读取，仓库不附完整固件或模板镜像。代码中的原字节窗口用于校验补丁目标，零填充位置用于匹配输入的解码。本项目许可证不授予 Nikon 固件、资源或商标的权利。

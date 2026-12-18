@@ -122,8 +122,19 @@ def find_nx_studio(custom_dir='') -> str:
     return ''
 
 
+def bundled_hald_nef_paths():
+    """Where a packaged builder carries the NEF: next to this module, or in the program itself when the
+    worker runs a downloaded version (its src/ has no NEF; git never carries it)."""
+    paths = [bundled_assets_dir() / HALD_NEF_NAME]
+    meipass = getattr(sys, '_MEIPASS', None)
+    if meipass:
+        paths.append(Path(meipass) / 'z30_extensions' / 'host' / 'cloud_np3' / 'assets' / HALD_NEF_NAME)
+    return paths
+
+
 def find_hald_nef(custom_path='') -> str:
-    """Return a usable Z30_HaldMaster_v2.NEF path (custom only if specified, else the cache), or ''."""
+    """Return a usable Z30_HaldMaster_v2.NEF path (custom only if specified, else the one the program
+    carries, else the cache), or ''."""
     if custom_path:
         p = Path(custom_path)
         try:
@@ -132,12 +143,12 @@ def find_hald_nef(custom_path='') -> str:
         except OSError:
             pass
         return ''
-    cached = default_cache_dir() / HALD_NEF_NAME
-    try:
-        if cached.is_file() and is_genuine_hald_nef(cached):
-            return str(cached)
-    except OSError:
-        pass
+    for candidate in (*bundled_hald_nef_paths(), default_cache_dir() / HALD_NEF_NAME):
+        try:
+            if candidate.is_file() and is_genuine_hald_nef(candidate):
+                return str(candidate)
+        except OSError:
+            pass
     return ''
 
 

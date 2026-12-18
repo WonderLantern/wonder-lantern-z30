@@ -197,6 +197,32 @@ class HaldNefDownloadTest(unittest.TestCase):
             cached.write_bytes(self.BODY)
             self.assertEqual(service.find_hald_nef(), str(cached))
 
+    def test_program_carried_nef_comes_before_the_cache(self):
+        with tempfile.TemporaryDirectory() as td, self._pin(self.BODY):
+            root = Path(td)
+            program = root / 'program' / 'z30_extensions' / 'host' / 'cloud_np3' / 'assets'
+            program.mkdir(parents=True)
+            cache = root / 'cache'
+            cache.mkdir()
+            (cache / service.HALD_NEF_NAME).write_bytes(self.BODY)
+            carried = program / service.HALD_NEF_NAME
+            carried.write_bytes(self.BODY[:-1] + b'X')
+            with mock.patch.object(service, 'default_cache_dir', return_value=cache), \
+                    mock.patch.object(service, 'bundled_assets_dir', return_value=root / 'downloaded-src'), \
+                    mock.patch.object(service.sys, '_MEIPASS', str(root / 'program'), create=True):
+                self.assertEqual(service.find_hald_nef(), str(cache / service.HALD_NEF_NAME))
+                carried.write_bytes(self.BODY)
+                self.assertEqual(service.find_hald_nef(), str(carried))
+
+    def test_packaged_builder_carries_the_checked_nef_and_its_licence(self):
+        root = Path(service.__file__).resolve().parents[4]
+        build = (root / 'tools' / 'build_gui_exe.py').read_text(encoding='utf-8')
+        self.assertIn('hald_nef = hald_master_nef()', build)
+        self.assertIn('service.is_genuine_hald_nef(path)', build)
+        self.assertIn("'Z30-Direct-ISP-Tool-MIT.txt'", build)
+        self.assertTrue((root / 'licenses' / 'Z30-Direct-ISP-Tool-MIT.txt').is_file())
+        self.assertIn('licenses/Z30-Direct-ISP-Tool-MIT.txt', (root / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8'))
+
     def test_sidecar_download_goes_through_the_checked_path(self):
         from z30_extensions.host.cloud_np3 import nx_sidecar
         with tempfile.TemporaryDirectory() as td:
