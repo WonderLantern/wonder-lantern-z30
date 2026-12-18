@@ -175,7 +175,7 @@ class NxFallbackTest(unittest.TestCase):
             self._convert('nx', RuntimeError('FINISH ERROR_NotSupported'))
 
     def _flexible(self, engine, render, nx_installed=True):
-        from test_np3_and_direct_isp import _make_np3
+        from tests.test_np3_and_direct_isp import _make_np3
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         root = Path(td.name)
@@ -212,7 +212,7 @@ class NxFallbackTest(unittest.TestCase):
 
     def test_auto_sharpness_gets_the_values_nx_studio_writes(self):
         from z30_extensions.host.cloud_np3 import nx_sidecar
-        from test_np3_and_direct_isp import _make_np3
+        from tests.test_np3_and_direct_isp import _make_np3
 
         def with_auto(raw):
             out = bytearray(raw)
