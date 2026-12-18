@@ -122,8 +122,8 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 1. 从 [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) 按系统下载 `WonderLanternZ30-windows-x64.zip`、`WonderLanternZ30-linux-x64.tar.gz` 或 `WonderLanternZ30-macos-arm64.zip`（Apple 芯片原生），**完整解压**后再运行。
 2. 把 `Z_30_0120.bin` 放进解压后的文件夹，或在程序里手动选择。
 3. 打开 `WonderLanternZ30`（Windows 是 `WonderLanternZ30.exe`，macOS 是 `WonderLanternZ30.app`），等待固件校验通过。界面可切换中文或英文、深色或浅色。
-4. **第一次：打包加载器固件。** 点“打包加载器 EG”，把 `output/card` 里的 `EG209020.BIN` 刷进相机（设定菜单 → 固件版本）。先不放卡文件，确认相机和原厂一样、固件版本页正常。
-5. **打包功能卡文件。** 勾选功能，点“打包卡文件”，把生成的 `Z30` 文件夹复制到存储卡根目录，重启相机。
+4. **首次安装加载器固件。** 选择存储卡，macOS 上按提示确认卡的根目录并点“允许访问”。点“生成加载器固件”，将 `EG209020.BIN` 直接写入卡根目录。弹出卡，插入相机刷入（设定菜单 → 固件版本）。先不放卡文件，确认相机和原厂一样、固件版本页正常。
+5. **写入功能卡文件。** 把卡插回电脑，勾选功能，点“写入功能”，将 `Z30/WL.PATCH` 直接写入卡中。若选择了“本地文件夹”，再把生成的 `Z30` 文件夹复制到卡根目录。弹出卡，插回相机并开机。
 6. **以后换功能：** 直接打包卡文件即可，不用再打包或重刷加载器——输出文件夹里没有加载器 EG 时，卡文件按本程序打包出的加载器构建（同一版本程序每次打包出的加载器完全相同）。相机里刷的是**更早版本**程序打包的加载器时，把输出文件夹选成那次的文件夹（先移走旧的 `Z30/WL.PATCH`）。程序提示需要更新加载器时，才重复第 4 步。
 
 程序没有代码签名，可以先核对 Release 页面列出的 SHA-256。Windows SmartScreen 可能提示风险，程序需要 Windows 10/11 自带的 Microsoft Edge WebView2 运行时；如果 Windows 启动时报错 `Failed to resolve Python.Runtime.Loader.Initialize`（多见于直接解压网络下载的压缩包后文件带有安全锁定标记），请在压缩包上右键 → 属性 → 勾选“解除锁定”后再解压，或在解压目录的 PowerShell 中运行 `Get-ChildItem -Recurse | Unblock-File`。macOS 第一次请在 Finder 里右键 → 打开；Linux 版自带 Qt WebEngine，只需要系统装有 `libnss3`。各系统的细节见教程第 1 节。也可以从源码运行 `python patch_gui.py`，或改用命令行。
