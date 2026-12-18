@@ -165,20 +165,24 @@ class Display:
         return True
 
     def scan(self):
-        """Reconstruct YYUV + alpha solely from the simulated register page."""
-        out = np.zeros((H, W//2, 4), np.uint8)
-        alpha = np.zeros((H, W), np.uint8)
-        for i in range(1, 9):
-            if not self.word(MASK) & (1 << i):
-                continue
-            size, ca, aa, cs, stride, pos = (self.word(GR1 + off + 4*i)
-                                             for off in (0x400, 0x47C, 0x4C0, 0x500, 0x540, 0x580))
-            w, h = size & 65535, size >> 16
-            x, y = pos & 65535, pos >> 16
-            require((cs, stride) == (2*w, w) and x+w <= W and y+h <= H, 'bad scan bounds')
-            out[y:y+h, x//2:(x+w)//2] = np.frombuffer(self.u.mem_read(ca, cs*h), np.uint8).reshape(h, w//2, 4)
-            alpha[y:y+h, x:x+w] = np.frombuffer(self.u.mem_read(aa, stride*h), np.uint8).reshape(h, w)
-        return out, alpha
+        return scan_regions(self.u, self.word)
+
+
+def scan_regions(u, word):
+    """Reconstruct YYUV + alpha solely from the simulated register page."""
+    out = np.zeros((H, W//2, 4), np.uint8)
+    alpha = np.zeros((H, W), np.uint8)
+    for i in range(1, 9):
+        if not word(MASK) & (1 << i):
+            continue
+        size, ca, aa, cs, stride, pos = (word(GR1 + off + 4*i)
+                                         for off in (0x400, 0x47C, 0x4C0, 0x500, 0x540, 0x580))
+        w, h = size & 65535, size >> 16
+        x, y = pos & 65535, pos >> 16
+        require((cs, stride) == (2*w, w) and x+w <= W and y+h <= H, 'bad scan bounds')
+        out[y:y+h, x//2:(x+w)//2] = np.frombuffer(u.mem_read(ca, cs*h), np.uint8).reshape(h, w//2, 4)
+        alpha[y:y+h, x:x+w] = np.frombuffer(u.mem_read(aa, stride*h), np.uint8).reshape(h, w)
+    return out, alpha
 
 
 def level(roll, pitch=0, grip=0):
