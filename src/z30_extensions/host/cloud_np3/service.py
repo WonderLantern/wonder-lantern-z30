@@ -309,6 +309,13 @@ def convert_np3_to_yf4(np3_path, out_path, title='', engine='auto', hald_nef_pat
     else:
         used = engine
     recipe = np3.read_np3(np3_path)
+    if used == 'nx' and str(recipe.get('version') or '').startswith('031'):
+        # NX Studio 1.11 will not put a Flexible Color (0310) recipe on the Z30 master NEF: SaveProcess
+        # answers ERROR_NotSupported. The math engine evaluates those recipes itself.
+        flexible = 'NX Studio cannot apply a Flexible Color (.NP3 0310) recipe to the Z30 master NEF'
+        if requested != 'auto':
+            raise ValueError(flexible + '; use the math engine')
+        used, nx_error = 'math', flexible
     fallback_name = recipe.get('name') or np3_path.stem
     clean_title = _clean_title((title or '').strip() or fallback_name, fallback=fallback_name)
 

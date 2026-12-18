@@ -173,6 +173,26 @@ class NxFallbackTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self._convert('nx', RuntimeError('FINISH ERROR_NotSupported'))
 
+    def test_flexible_color_recipes_skip_nx(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        np3_path = root / 'Flex.NP3'
+        np3_path.write_bytes(make_np3('Flex'))
+        recipe = dict(np3.read_np3(np3_path), version='0310')
+        render = mock.Mock()
+        with mock.patch.object(service, 'find_nx_studio', return_value=root / 'NXStudio.exe'), \
+                mock.patch.object(service, '_find_saveprocess', return_value=root / 'SaveProcess.exe'), \
+                mock.patch.object(service, 'find_hald_nef', return_value=str(root / 'hald.NEF')), \
+                mock.patch.object(service, '_render_grid65_via_nx', render), \
+                mock.patch.object(np3, 'read_np3', return_value=recipe):
+            res = service.convert_np3_to_yf4(np3_path, root / 'B01.YF4', engine='auto')
+            self.assertEqual(res['engine_used'], 'math')
+            self.assertIn('Flexible Color', res['nx_error'])
+            with self.assertRaises(ValueError):
+                service.convert_np3_to_yf4(np3_path, root / 'B02.YF4', engine='nx')
+        render.assert_not_called()
+
     def test_page_shows_the_fallback(self):
         from wl_builder import app as wl_app
         page = (Path(wl_app.__file__).with_name('page.html')).read_text(encoding='utf-8')
