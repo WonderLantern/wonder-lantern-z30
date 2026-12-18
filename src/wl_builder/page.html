@@ -307,6 +307,7 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
     <div class="panel">
       <h2 data-t="np3_where"></h2>
       <div class="row"><select id="np3Drive"></select><input id="np3Out" spellcheck="false"><button class="btn" data-pick="np3Out" data-t="browse"></button></div>
+      <div id="np3Access"></div>
       <div class="slots mt" id="np3Slots"></div>
       <div class="build-bar">
         <span class="target-line" id="np3Target"></span>
@@ -671,7 +672,7 @@ async function onVersionReady() {
   if (S.target.mode) await inspectTarget();
   checkLutFolder();
   if (has('cloud_np3_env')) refreshNp3Env();
-  if ($('np3Out').value.trim()) checkNp3Folder();
+  if (outputPath($('np3Out').value)) checkNp3Folder();
 }
 
 function renderVersionChip() {
@@ -850,8 +851,7 @@ function selectTarget(mode, path = '', inspect = true, requestAccess = false) {
   if (mode === 'drive') {
     $('lutOut').value = path; $('soundOut').value = path; $('np3Out').value = path;
     lutSlotAuto = true; np3SlotAuto = true;
-    if (!requestAccess) checkLutFolder();
-    checkNp3Folder();
+    if (!requestAccess) { checkLutFolder(); checkNp3Folder(); }
   }
   render();
   if (inspect) inspectTarget(requestAccess);
@@ -870,6 +870,7 @@ async function inspectTarget(requestAccess = false) {
   S.cardBusy = false;
   render();
   if (requestAccess && folder === $('lutOut').value) checkLutFolder();
+  if (requestAccess && folder === outputPath($('np3Out').value)) checkNp3Folder();
 }
 function cardStatus() {
   if (!S.card) return null;
@@ -900,7 +901,7 @@ async function pollDrives() {
         if (S.target.mode === 'drive' && !d.some(x => x.path === S.target.path)) {
           const gone = S.target.path;
           S.target = {mode: null, path: ''}; S.card = null;
-          if ($('np3Out').value.trim() === gone) $('np3Out').value = '';
+          if (outputPath($('np3Out').value) === gone) $('np3Out').value = '';
           np3SlotAuto = true;
           checkNp3Folder();
         }
@@ -1257,7 +1258,7 @@ async function pickCube() {
 const NP3_SLOTS = 16;
 let np3Files = [], np3Engine = 'auto', np3HaldPath = '', np3NxDir = '', np3Env = null;
 let np3SlotsInfo = [], np3Slot = 1, np3SlotAuto = true, np3CheckTicket = 0, np3EnvTicket = 0;
-let np3Busy = false, np3Cancel = false, np3Prog = null, np3Result = null;
+let np3Busy = false, np3Cancel = false, np3Prog = null, np3Result = null, np3Access = null;
 let np3Downloading = false, np3Detecting = false;
 
 function firstFreeNp3Slot(slots) {
@@ -1341,7 +1342,9 @@ function renderNp3() {
     slots.push(`<div class="${cls}" data-np3slot="${i}" title="${esc(title)}">B${pad2(i)}${occupied && s.title ? `<span class="t">${esc(s.title)}</span>` : ''}${occupied ? `<button class="x" data-np3del="${i}" title="${esc(t('np3_delete_title'))}" ${np3Busy ? 'disabled' : ''}>×</button>` : ''}</div>`);
   }
   $('np3Slots').innerHTML = slots.join('');
-  const out = $('np3Out').value.trim();
+  const out = outputPath($('np3Out').value);
+  if (np3Access) renderAccess($('np3Access'), np3Access, () => checkNp3Folder(true));
+  else $('np3Access').innerHTML = '';
   const willOverwrite = [];
   if (count > 0 && !np3Busy) {
     const end = Math.min(NP3_SLOTS, np3Slot + Math.max(1, count) - 1);
@@ -1366,7 +1369,7 @@ function renderNp3() {
   }
   const go = $('goNp3');
   go.innerHTML = np3Busy ? `<span class="spin"></span>${t('np3_converting')}` : (count > 1 ? t('np3_go_n', {n: count}) : t('np3_go'));
-  go.disabled = np3Busy || !count || !out || overflow;
+  go.disabled = np3Busy || !!np3Access || !count || !out || overflow;
   $('np3Stop').classList.toggle('hidden', !(np3Busy && (np3Prog ? np3Prog.total > 1 : count > 1)));
   const prog = $('np3Prog');
   prog.classList.toggle('hidden', !np3Prog);
@@ -1401,14 +1404,17 @@ async function refreshNp3Env() {
   renderNp3();
 }
 
-async function checkNp3Folder() {
-  const folder = $('np3Out').value.trim();
+async function checkNp3Folder(requestAccess = false) {
+  const folder = outputPath($('np3Out').value);
   const ticket = ++np3CheckTicket;
+  np3Access = null;
   if (!folder || !has('inspect_np3_slots') || !S.vstat || S.vstat.state !== 'ready') {
     np3SlotsInfo = []; if (np3SlotAuto) np3Slot = firstFreeNp3Slot(np3SlotsInfo); renderNp3(); return;
   }
-  const r = await call('inspect_np3_slots', folder);
-  if (ticket !== np3CheckTicket || $('np3Out').value.trim() !== folder) return;
+  const r = await callApi('inspect_np3_slots', [folder], requestAccess);
+  if (ticket !== np3CheckTicket || outputPath($('np3Out').value) !== folder) return;
+  if (r && r.status === 'access') np3Access = r;
+  else if (requestAccess && folder === targetPath()) inspectTarget();
   np3SlotsInfo = (r && r.np3_slots) || [];
   if (np3SlotAuto) np3Slot = firstFreeNp3Slot(np3SlotsInfo);
   renderNp3();
@@ -1473,9 +1479,9 @@ async function resetNp3NxDir() {
 }
 
 async function runNp3() {
-  const folder = $('np3Out').value.trim();
+  const folder = outputPath($('np3Out').value);
   const items = np3Files.filter(it => !it.error).map(it => ({...it}));
-  if (np3Busy || !items.length || !folder) return;
+  if (np3Busy || np3Access || !items.length || !folder) return;
   if (np3Slot + items.length - 1 > NP3_SLOTS) {
     np3Result = {folder, written: [], errors: [t('np3_slot_range')]};
     renderNp3();
@@ -1494,6 +1500,10 @@ async function runNp3() {
       if (r.np3_slots) np3SlotsInfo = r.np3_slots;
     } else {
       errors.push(`B${pad2(slot)}: ${msg(r)}`);
+      if (r && r.status === 'access') {
+        if (folder === outputPath($('np3Out').value)) np3Access = r;
+        break;
+      }
     }
   }
   np3Busy = false; np3Prog = null;
@@ -1503,14 +1513,17 @@ async function runNp3() {
 }
 
 async function deleteNp3Slot(slot) {
-  const folder = $('np3Out').value.trim();
+  const folder = outputPath($('np3Out').value);
   if (!folder || np3Busy) return;
   const r = await call('delete_cloud_np3_slot', folder, slot);
   if (r && r.ok) {
     np3SlotsInfo = r.np3_slots || [];
     np3Result = null;
     if (np3SlotAuto) np3Slot = firstFreeNp3Slot(np3SlotsInfo);
-  } else np3Result = {folder, written: [], errors: [msg(r)]};
+  } else {
+    if (r && r.status === 'access') np3Access = r;
+    np3Result = {folder, written: [], errors: [msg(r)]};
+  }
   renderNp3();
 }
 
@@ -1788,7 +1801,7 @@ function switchTab(tab) {
   if (tab === 'lut') checkLutFolder();
   if (tab === 'np3') {
     refreshNp3Env();
-    if ($('np3Out').value.trim()) checkNp3Folder();
+    if (outputPath($('np3Out').value)) checkNp3Folder();
   }
 }
 
@@ -1855,7 +1868,7 @@ function wire() {
       $(inId).value = v || (S.info && S.info.outputs ? (S.info.outputs[outKey] || '') : '');
       if (inId === 'lutOut') lutSlotAuto = true;
       if (inId === 'np3Out') np3SlotAuto = true;
-      render(); if (inId === 'lutOut') checkLutFolder(!!v); else if (inId === 'np3Out') checkNp3Folder();
+      render(); if (inId === 'lutOut') checkLutFolder(!!v); else if (inId === 'np3Out') checkNp3Folder(!!v);
     };
     $(inId).oninput = () => {
       if (inId === 'lutOut') lutSlotAuto = true;

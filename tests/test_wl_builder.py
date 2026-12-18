@@ -360,6 +360,26 @@ class MacCardTests(unittest.TestCase):
             self.assertEqual(forwarded[:index] + forwarded[index + 1:], args[:index] + args[index + 1:])
         self.panel.assert_called_once()
 
+    def test_cloud_color_slots_use_the_same_card_access(self):
+        r = self.api.call('inspect_np3_slots', [self.path])
+        self.assertEqual((r['status'], r['key'], r['np3_slots']), ('access', 'card_access', []))
+        self.panel.assert_not_called()
+        self.worker.call.assert_not_called()
+        self.panel.return_value = None
+        r = self.api.call('convert_cloud_np3', ['a.np3', self.path, 1])
+        self.assertEqual((r['key'], r['np3_slots']), ('card_cancelled', []))
+        self.worker.call.assert_not_called()
+        self.panel.return_value = self.card
+        for method, args, index in (
+                ('convert_cloud_np3', ['a.np3', self.path, 1, 'T', 'auto', '', True, ''], 1),
+                ('inspect_np3_slots', [self.path], 0),
+                ('delete_cloud_np3_slot', [self.path, 3], 0)):
+            self.assertTrue(self.api.call(method, args)['ok'])
+            forwarded = self.worker.call.call_args.args[1]
+            self.assertEqual(Path(forwarded[index].strip()), self.card)
+            self.assertEqual(forwarded[:index] + forwarded[index + 1:], args[:index] + args[index + 1:])
+        self.assertEqual(self.panel.call_count, 2)
+
     def test_cancel_wrong_card_and_disconnection_never_write(self):
         for picked, key in ((None, 'card_cancelled'), (self.card.parent, 'card_wrong')):
             self.panel.return_value = picked
@@ -534,6 +554,13 @@ class PageTests(unittest.TestCase):
         for key in set(re.findall(r"key: '(\w+)'", page)) | {'need_source', 'kit_exists', 'loader_mismatch', 'lut_failed',
                                                               'sound_exists', 'busy', 'half_resident', 'need_preset'}:
             self.assertIn(key, zh)
+
+    def test_cloud_color_tab_keeps_volume_names_and_asks_for_access(self):
+        page = (Path(app.__file__).with_name('page.html')).read_text(encoding='utf-8')
+        self.assertNotIn("$('np3Out').value.trim()", page)
+        self.assertIn('<div id="np3Access"></div>', page)
+        self.assertIn("callApi('inspect_np3_slots', [folder], requestAccess)", page)
+        self.assertIn('go.disabled = np3Busy || !!np3Access', page)
 
     def test_fake_data_only_on_request(self):
         """A slow WebView2 start must not drop the real window onto the canned preview data."""

@@ -665,7 +665,7 @@ class Api:
 
     def inspect_np3_slots(self, folder):
         """Return status of the 16 Z30/NP3 slots inside FOLDER."""
-        folder = (folder or '').strip()
+        folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, np3_slots=[])
         return dict(ok=True, folder=str(Path(folder)), np3_slots=card.inspect_np3_slots(Path(folder)))
@@ -675,7 +675,7 @@ class Api:
         """Convert NP3_PATH into <FOLDER>/Z30/NP3/B<slot>.YF4."""
         from .host.cloud_np3 import service
         np3_path = (np3_path or '').strip()
-        folder = (folder or '').strip()
+        folder = _output_folder(folder)
         if not np3_path:
             return dict(ok=False, key='np3_need_file')
         if not folder:
@@ -715,7 +715,7 @@ class Api:
 
     def delete_cloud_np3_slot(self, folder, slot):
         """Delete the currently displayed file for SLOT under <FOLDER>/Z30/NP3 and refresh."""
-        folder = (folder or '').strip()
+        folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, key='need_folder', np3_slots=[])
         try:
