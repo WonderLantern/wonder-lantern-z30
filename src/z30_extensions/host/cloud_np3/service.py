@@ -309,19 +309,12 @@ def convert_np3_to_yf4(np3_path, out_path, title='', engine='auto', hald_nef_pat
     else:
         used = engine
     recipe = np3.read_np3(np3_path)
-    if str(recipe.get('version') or '').startswith('031'):
-        # NX Studio 1.11 will not put a Flexible Color (0310) recipe on the Z30 master NEF: SaveProcess
-        # answers ERROR_NotSupported. Those recipes go through the same NX Studio-calibrated 60-control
-        # EXPEED 6 basis as Photo LUT's .NP3 import (host/np3_basis.py); the few it cannot take
-        # (monochrome, legacy Picture Control sliders) use the math engine's 65^3 grid.
-        no_nx = 'NX Studio cannot apply a Flexible Color (.NP3 0310) recipe to the Z30 master NEF'
-        if requested == 'nx':
-            raise ValueError(no_nx + '; use auto or the math engine')
-        from .. import np3_basis
-        if np3_basis.can_compile_flexible_basis(recipe):
-            used, nx_error = 'flexible_basis', ''
-        elif used == 'nx':
-            used, nx_error = 'math', no_nx
+    # Without NX Studio, Flexible Color (0310) recipes use the same NX Studio-calibrated 60-control
+    # EXPEED 6 basis as Photo LUT's .NP3 import (host/np3_basis.py); the 65^3 grid is for the rest.
+    from .. import np3_basis
+    offline = 'flexible_basis' if np3_basis.can_compile_flexible_basis(recipe) else 'math'
+    if used == 'math':
+        used = offline
     fallback_name = recipe.get('name') or np3_path.stem
     clean_title = _clean_title((title or '').strip() or fallback_name, fallback=fallback_name)
 
@@ -340,7 +333,7 @@ def convert_np3_to_yf4(np3_path, out_path, title='', engine='auto', hald_nef_pat
             if requested != 'auto':
                 raise
             nx_error = str(error) or type(error).__name__
-            used = 'math'
+            used = offline
     if used == 'flexible_basis':
         from .. import np3_basis
         mipu, hs01, rg01 = np3_basis.compile_np3_flexible_to_isp(recipe)

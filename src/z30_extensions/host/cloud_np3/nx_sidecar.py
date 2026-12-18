@@ -3,6 +3,7 @@ import base64
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -140,10 +141,38 @@ def sanitize_title(stem: str, prefix: str = '') -> str:
     return clean[:31]
 
 
+# Flexible Color (.NP3 0310) sharpening, clarity and mid-range sharpening may be left at 0xFF ("auto").
+# SaveProcess answers ERROR_NotSupported for such a recipe on the Z30 master NEF; NX Studio's own editor
+# writes these explicit values into the sidecar when it applies the recipe, and renders the same image.
+FLEXIBLE_AUTO_SHARPNESS = {0x00000600: 128 + 8, 0x00000700: 128 + 0, 0x00001600: 128 + 4}
+
+
+def resolve_auto_sharpness(np3_bytes: bytes) -> bytes:
+    """Give a 0310 recipe the explicit sharpness values NX Studio picks for 'auto'; other recipes pass unchanged."""
+    out = bytearray(np3_bytes)
+    version, auto = b'', []
+    i = 4
+    while i + 8 <= len(out):
+        tag, n = struct.unpack_from('>II', out, i)
+        if i + 8 + n > len(out):
+            break
+        if tag == 0x00000100:
+            version = bytes(out[i + 8:i + 8 + n]).split(b'\0', 1)[0]
+        elif n and tag in FLEXIBLE_AUTO_SHARPNESS and out[i + 8] == 0xFF:
+            auto.append((i + 8, FLEXIBLE_AUTO_SHARPNESS[tag]))
+        i += 8 + n
+    if version != b'0310':
+        return np3_bytes
+    for at, value in auto:
+        out[at] = value
+    return bytes(out)
+
+
 def inject_np3_into_nksc(template_xml: str, np3_bytes: bytes) -> str:
     """Inject raw .NP3 bytes into an NX Studio .nksc sidecar template."""
     if len(np3_bytes) < 24 or np3_bytes[:3] not in (b'NCP', b'NP3'):
         raise ValueError('Not a valid Nikon .NP3 / NCP Picture Control file')
+    np3_bytes = resolve_auto_sharpness(np3_bytes)
     b64_raw = base64.b64encode(np3_bytes).decode('ascii')
     lines = [b64_raw[i:i + 60] for i in range(0, len(b64_raw), 60)]
     unescaped_size = sum(len(line) + 1 for line in lines)
