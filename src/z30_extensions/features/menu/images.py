@@ -33,7 +33,15 @@ def register(plan, images):
     return first
 
 
+def defer(plan, images, done):
+    """Register images after every register() call (the menu tab icon must stay first);
+    done(first_id) runs in install(), before the table is written."""
+    plan.__dict__.setdefault('deferred_images', []).append((images, done))
+
+
 def install(plan):
+    for images, done in plan.__dict__.pop('deferred_images', []):
+        done(register(plan, images))
     images = getattr(plan, 'extra_images', [])
     if not images:
         return
@@ -43,19 +51,24 @@ def install(plan):
         raise ValueError('Unexpected stock image table')
     entries = b''.join(kind + struct.pack('<I8xI', len(data), plan.alloc(data)) for data, kind in images)
     table = plan.alloc(entries)
-    stub = plan.alloc(bytes(96))
+    # A feature may remap IDs first (plan.image_remap: r0 = ID in, ID out; r1-r3 free).
+    remap_fn = getattr(plan, 'image_remap', None)
+    stub_size = 112 if remap_fn else 96   # builds without a remap keep their layout
+    stub = plan.alloc(bytes(stub_size))
+    remap = f'mov r0,r1; ldr.w r12,={remap_fn | 1}; blx r12; mov r1,r0;' if remap_fn else ''
     plan.put(stub, assemble(f'''
         push {{r4,r5,r6,lr}}; mov r4,r1; mov r5,r0; movs r1,#0;
         ldr.w r12,={IMAGE_CLAMP | 1}; blx r12;
-        ldr r1,[r5]; ldr r2,={RESOURCES}; ldr r2,[r2,#0x28];
+        ldr r1,[r5]; {remap}
+        ldr r2,={RESOURCES}; ldr r2,[r2,#0x28];
         movw r3,#{FIRST_IMAGE}; subs r0,r1,r3; blo lookup; cmp r0,#{len(images)}; bhs lookup;
         mov r1,r0; ldr r2,={table};
         lookup: add.w r1,r1,r1,lsl #2; add.w r2,r2,r1,lsl #2;
         ldrb r1,[r2]; strb r1,[r4]; ldrb r1,[r2,#1]; strb r1,[r4,#1];
         ldr r1,[r2,#4]; str r1,[r4,#4]; ldr r1,[r2,#16]; str r1,[r4,#16];
         pop {{r4,r5,r6,pc}};
-    ''', stub, 96))
+    ''', stub, stub_size))
     stock_lookup = im.read(IMAGE_LOOKUP, 10)
     plan.edit(IMAGE_LOOKUP, jump(IMAGE_LOOKUP, stub, 10), 'Images: lookup with our images', expected=stock_lookup)
     plan.features['images'] = dict(first_image=hex(FIRST_IMAGE), count=len(images), table=hex(table),
-                                   image_lookup=hex(stub))
+                                   image_lookup=hex(stub), remap=hex(remap_fn | 1) if remap_fn else None)
