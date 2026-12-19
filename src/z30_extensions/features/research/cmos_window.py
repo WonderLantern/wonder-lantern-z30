@@ -16,8 +16,8 @@ with the presets). The status column shows the active preset; logs are read over
 USB (ptp_read).
 """
 import struct
-from ...assembly import constant as c, invoke as n
-from ..menu.slots import page_slots
+from ...assembly import assemble, constant as c, invoke as n
+from ..menu.slots import BLOCKS, page_slots
 from . import cmos_dump as cd
 from . import cmos_spi as cs
 
@@ -246,6 +246,24 @@ SIZES = dict(cs.SIZES, bitrate_labels=448, bitrate_action=256, spi_hook=1024, wi
              preview_match=208, preview_isp=160, preview_body=144, preview_submit=192,
              preview_probe=128, tkhd_height=160,
              window_set=1024, window_pick=64)
+# Open gate rows at the end of the stock Frame size/frame rate list (page 205, 13 rows:
+# 4K 30/25/24p, 1080 120..24p, three slow-motion). Each stock row's OK handler stores the
+# (size, rate, 0) triple through 0x10465998 and returns to the movie menu; the page's init
+# (record word 0, 0x104860A8) focuses the row of the current triple. An Open gate row sets
+# the Full preset, then runs the stock 4K row of its rate; every stock row first clears a
+# preset. The init focus moves from the stock 4K row to its Open gate row while Full is set.
+FRAME_PAGE = 0xC1835060
+FRAME_ROWS = 13
+FRAME_HANDLERS = (0x10487487, 0x1048749D, 0x104874B3, 0x104874C9, 0x104874DF, 0x104874F5, 0x1048750B,
+                  0x1048751F, 0x10487535, 0x10487565, 0x1048757B, 0x10487591, 0x104875A7)
+OG_SOURCE_ROWS = (0, 1, 2)
+OG_LABELS = ('Open gate 3:2; 30p', 'Open gate 3:2; 25p', 'Open gate 3:2; 24p')
+OG_SLOT = BLOCKS['open_gate'][0]
+REFRESH_BLOCKS = ('open_gate',)
+OK_EVENTS = (0x256, 0x25B, 0x27E)
+SIZES.update({f'og_row{i}': 64 for i in range(len(OG_LABELS))})
+SIZES.update({f'fs_wrap{i}': 64 for i in range(FRAME_ROWS)})
+SIZES.update(og_focus=128, init_framesize=96, select_framesize=128, image_remap=160)
 # Stock 0x10132128(request, size_out, offset_out) returns the sensor raw size per capture
 # code (5600x3174 for the 4K codes 4 and 8). With a preset active the wrapper reports
 # the preset's line count for exactly that size, so capture is configured for the taller
@@ -391,6 +409,193 @@ def _movie_aspect(plan, f, page):
               'Full 4K MOV video track display height', TKHD_BYTES)
 
 
+def _frame_rows(f, codes):
+    """OK handlers of the Open gate rows and the wrapped stock rows (r0-r3 kept for the stock tail)."""
+    call = lambda name: n(f[name])
+    for i, row in enumerate(OG_SOURCE_ROWS):
+        codes[f'og_row{i}'] = f"""push {{r0-r4,lr}};{call('bitrate_get')}cbz r0,skip;
+            movs r1,#{FULL_PRESET};{call('window_set')}
+        skip:pop {{r0-r4,lr}};{c('r12',FRAME_HANDLERS[row])}bx r12;"""
+    for row, handler in enumerate(FRAME_HANDLERS):
+        codes[f'fs_wrap{row}'] = f"""push {{r0-r4,lr}};{call('bitrate_get')}cbz r0,skip;
+            {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cbz r1,skip;movs r1,#0;{call('window_set')}
+        skip:pop {{r0-r4,lr}};{c('r12',handler)}bx r12;"""
+
+
+FRAME_ICONS = (0xB09, 0xB07, 0xB05)     # stock 4K 30/25/24p list icons: 72x36 8-bit grey masks
+ICON_LOG_ENTRIES = 512
+ICON_LOG = None
+
+
+def _grey_png(data):
+    """(width, height, rows) of a non-interlaced 8-bit greyscale PNG."""
+    import zlib
+    width, height, depth, kind, _, _, interlace = struct.unpack('>2I5B', data[16:29])
+    if (depth, kind, interlace) != (8, 0, 0):
+        raise ValueError('Expected an 8-bit greyscale PNG')
+    raw, at = b'', 8
+    while at < len(data):
+        size, tag = struct.unpack('>I4s', data[at:at + 8])
+        if tag == b'IDAT':
+            raw += data[at + 8:at + 8 + size]
+        at += size + 12
+    raw = zlib.decompress(raw)
+    rows, prior = [], bytearray(width)
+    for y in range(height):
+        kind, line = raw[y * (width + 1)], bytearray(raw[y * (width + 1) + 1:(y + 1) * (width + 1)])
+        for x in range(width):
+            a = line[x - 1] if x else 0
+            b, c = prior[x], prior[x - 1] if x else 0
+            if kind == 1: line[x] = (line[x] + a) & 255
+            elif kind == 2: line[x] = (line[x] + b) & 255
+            elif kind == 3: line[x] = (line[x] + (a + b) // 2) & 255
+            elif kind == 4:
+                p0 = a + b - c; pa, pb, pc = abs(p0 - a), abs(p0 - b), abs(p0 - c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+            elif kind:
+                raise ValueError('Unknown PNG filter')
+        rows.append(line); prior = line
+    return width, height, rows
+
+
+def _png(width, height, rows):
+    import zlib
+    chunk = lambda tag, body: (struct.pack('>I', len(body)) + tag + body
+                               + struct.pack('>I', zlib.crc32(tag + body) & 0xFFFFFFFF))
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', width, height, 8, 0, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + bytes(r) for r in rows), 9)) + chunk(b'IEND', b''))
+
+
+def open_gate_icons(im):
+    """The stock 4K 30/25/24p icons with "OG" in place of "2160" (its "0" as O, and a G made from it)."""
+    from ..menu.images import IMAGE_TABLE
+    out = []
+    for icon in FRAME_ICONS:
+        entry = im.read(IMAGE_TABLE + icon * 20, 20)
+        size, pointer = struct.unpack_from('<I', entry, 4)[0], struct.unpack_from('<I', entry, 16)[0]
+        width, height, rows = _grey_png(im.read(pointer, size))
+        if (width, height, entry[:4]) != (72, 36, bytes.fromhex('00010000')):
+            raise ValueError('Unexpected stock frame size icon')
+        letter_o = [bytearray(rows[y][32:41]) for y in range(9, 27)]     # the "0" of 2160, 18 x 9
+        letter_g = [bytearray(line) for line in letter_o]
+        for y in (4, 5, 6):                       # open the right side below the top arc
+            letter_g[y][5:] = bytes(4)
+        for y in (7, 8):                          # the bar into the bowl
+            letter_g[y][4:] = bytes([255] * 5)
+        # A taller film frame than the stock 44 x 36 strip: 32 wide, thinner sprocket bands
+        # (solid, holes, holes, solid) so the opening is 28 rows instead of 24.
+        left, right = 6, 38
+        for y in range(36):
+            line = bytearray(44)
+            band = y if y < 4 else 35 - y if y >= 32 else None
+            if band is not None:
+                for x in range(left, right):
+                    line[x] = 255 if band in (0, 3) or (x - left) % 4 in (1, 2) else 0
+            rows[y][0:44] = line
+        x = left + (right - left - 22) // 2
+        for glyph in (letter_o, letter_g):
+            for y in range(9, 27):
+                rows[y][x:x + len(glyph[0])] = glyph[y - 9]
+            x += len(glyph[0]) + 4
+        out.append(_png(width, height, rows))
+    return out
+
+
+def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_entry_flags=0x3001):
+    """Append the Open gate rows to the stock frame size list (framework native-menu hook)."""
+    from ..menu import text as ui_text
+    from ..menu.framework import seed_record
+    im = plan.image
+    source = im.rom(im.words(FRAME_PAGE + 40, 1)[0])
+    header = im.words(source, 7)
+    if header[5] & 65535 != FRAME_ROWS:
+        raise ValueError('Unexpected stock frame size list')
+    stock = im.read(header[3], FRAME_ROWS * 28)
+    def events(table, handler, replacement):
+        words, seen = [], False
+        for k in range(64):
+            event, fn, predicate, destination = im.words(table + 16 * k, 4)
+            if event in OK_EVENTS and fn == handler:
+                fn, seen = replacement | 1, True
+            words += (event, fn, predicate, destination)
+            if event == 0x31E:
+                break
+        else:
+            raise ValueError('Missing frame size event terminator')
+        if not seen:
+            raise ValueError('Unexpected frame size OK handler')
+        return plan.alloc(struct.pack(f'<{len(words)}I', *words))
+    tables = im.words(header[4], FRAME_ROWS)
+    dispatch = [events(tables[row], FRAME_HANDLERS[row], f[f'fs_wrap{row}']) for row in range(FRAME_ROWS)]
+    dispatch += [events(tables[row], FRAME_HANDLERS[row], f[f'og_row{i}']) for i, row in enumerate(OG_SOURCE_ROWS)]
+    from ..menu.images import MASK, defer
+    report = dict(icons=[])
+    def added(flags):
+        out = bytearray()
+        for i, (row, ident) in enumerate(zip(OG_SOURCE_ROWS, menu['ids'])):
+            entry = bytearray(stock[row * 28:(row + 1) * 28])
+            struct.pack_into('<I', entry, 0, OG_SLOT + i)
+            struct.pack_into('<I', entry, 16, flags)
+            struct.pack_into('<I', entry, 24, ident)
+            out += entry
+        return bytes(out)
+    unicode_table = plan.alloc(stock + added(unicode_entry_flags))
+    ascii_table = plan.alloc(stock + added(ascii_entry_flags))
+    def icons(first):
+        # The image IDs are known only once the menu tab icon has registered.
+        for i in range(len(OG_LABELS)):
+            for table in (unicode_table, ascii_table):
+                plan.put(table + (FRAME_ROWS + i) * 28 + 20, struct.pack('<I', first + i))
+        report['icons'] += [hex(first + i) for i in range(len(OG_LABELS))]
+        # Everywhere else (movie menu value, live view, i menu) the stock 4K icons stand for
+        # the Open gate rate while Full is set; the frame size list keeps its stock rows.
+        pairs = ''.join(f"movw r1,#{stock_icon};cmp r4,r1;bne n{i};movw r4,#{first + i};b done;n{i}:"
+                        for i, stock_icon in enumerate(FRAME_ICONS))
+        plan.put(f['image_remap'], assemble(f"""push {{r4,lr}};mov r4,r0;
+            {c('r2',ICON_LOG)}ldr r3,[r2];ubfx r1,r3,#0,#{ICON_LOG_ENTRIES.bit_length() - 1};add.w r1,r2,r1,lsl #1;
+            strh r4,[r1,#4];adds r3,#1;str r3,[r2];
+            movw r1,#{min(FRAME_ICONS)};cmp r4,r1;blo done;movw r1,#{max(FRAME_ICONS)};cmp r4,r1;bhi done;
+            {n(f['bitrate_get'])}cbz r0,done;{c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne done;
+            {n(0x1046109A)}{c('r1',FRAME_PAGE)}cmp r0,r1;beq done;
+            {pairs}
+        done:mov r0,r4;pop {{r4,pc}};""", f['image_remap'], SIZES['image_remap']))
+        report['remap'] = dict(function=hex(f['image_remap'] | 1), log=hex(ICON_LOG), entries=ICON_LOG_ENTRIES)
+    global ICON_LOG
+    ICON_LOG = plan.alloc(bytes(4 + 2 * ICON_LOG_ENTRIES))   # index, then the last requested image IDs
+    plan.image_remap = f['image_remap']
+    defer(plan, [(data, MASK) for data in open_gate_icons(im)], icons)
+    ui_text.configure_entry(plan, f, ascii_table, unicode_table, 'select_framesize')
+    dispatch_table = plan.alloc(struct.pack(f'<{len(dispatch)}I', *dispatch))
+    plan.edit(source + 12, struct.pack('<2I', ascii_table, dispatch_table), 'Frame size list: Open gate rows')
+    plan.edit(source + 20, struct.pack('<I', (header[5] & 0xFFFF0000) | (FRAME_ROWS + len(OG_LABELS))),
+              'Frame size list: row count with Open gate')
+    original = im.words(im.words(FRAME_PAGE + 16, 1)[0], 1)[0]
+    if original != 0x104860A9:
+        raise ValueError('Unexpected frame size list init')
+    ids = plan.alloc(struct.pack(f'<{len(menu["ids"])}H', *menu['ids']) + bytes(2 * (len(menu['ids']) & 1)))
+    call = lambda name: n(f[name])
+    codes = page['codes']
+    # Select the label kind and write the labels before the stock init builds the rows.
+    codes['init_framesize'] = f"""push {{r4,r5,r6,lr}};mov r4,r0;{call('select_framesize')}{call('labels')}
+        mov r0,r4;{n(original)}mov r5,r0;mov r0,r4;{call('og_focus')}mov r0,r5;pop {{r4,r5,r6,pc}};"""
+    # og_focus(page): with Full set and a stock 4K row chosen, focus its Open gate row the
+    # way the stock init does (0x1045D54C scroll unless 0x10460B34 says touch, 0x1045F7C8).
+    codes['og_focus'] = f"""push {{r4,r5,r6,lr}};mov r4,r0;{call('bitrate_get')}cbz r0,done;
+        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne done;
+        ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r0;cmp r5,#{len(OG_SOURCE_ROWS) - 1};bhi done;
+        {c('r0',ids)}ldrh r5,[r0,r5,lsl #1];
+        {n(0x10460B34)}cmp r0,#1;beq focus;mov r0,r4;mov r1,r5;{n(0x1045D54C)}
+    focus:mov r0,r4;mov r1,r5;movs r2,#1;{n(0x1045F7C8)}
+    done:pop {{r4,r5,r6,pc}};"""
+    seed_record(plan, FRAME_PAGE, f['init_framesize'], 'Seed the Open gate frame size rows')
+    return dict(object=hex(FRAME_PAGE), first_row=FRAME_ROWS, ids=[hex(i) for i in menu['ids']],
+                labels=list(OG_LABELS), label_slot=OG_SLOT, icons=report['icons'], icon_remap=report, source_rows=list(OG_SOURCE_ROWS),
+                handlers=[hex(h) for h in FRAME_HANDLERS], source=hex(source),
+                og_rows=[hex(f[f'og_row{i}'] | 1) for i in range(len(OG_LABELS))],
+                wraps=[hex(f[f'fs_wrap{i}'] | 1) for i in range(FRAME_ROWS)],
+                og_focus=hex(f['og_focus'] | 1), init=hex(f['init_framesize'] | 1))
+
+
 def prepare(plan, f, resources, allocation_size):
     table = plan.alloc(b''.join(struct.pack('<2H', *value[:2]) for _, value in PRESETS[1:]))
     # Same layout; the high halfword is the downstream line count.
@@ -411,6 +616,11 @@ def prepare(plan, f, resources, allocation_size):
     picker_desc = plan.alloc(struct.pack('<4I', len(PICKER_LABELS), resources.alloc('Window test'), options,
                                          f['window_pick'] | 1))
     statuses = plan.alloc(struct.pack(f'<{len(STATUS)}I', *(resources.alloc(s) for s in STATUS)))
+    og_strings = [resources.alloc(label) for label in OG_LABELS]
+    for name in ('og_focus', 'init_framesize', 'select_framesize', 'image_remap',
+                 *(f'og_row{i}' for i in range(len(OG_LABELS))), *(f'fs_wrap{i}' for i in range(FRAME_ROWS))):
+        f[name] = plan.alloc(bytes(SIZES[name]))
+    _frame_rows(f, codes)
     rows = plan.alloc(struct.pack('<3I', strings['action'], resources.alloc('Arm SPI log'),
                                   resources.alloc('Window test')))
     call = lambda name: n(f[name])
@@ -421,6 +631,7 @@ def prepare(plan, f, resources, allocation_size):
     rows:{c('r0',rows)}ldr r0,[r0,r5,lsl #2];add r1,r5,#{LABEL_SLOT};movs r2,#0;{call('text')}
         {c('r0',strings['empty'])}add r1,r5,#{MARK_SLOT};movs r2,#0;{call('text')}
         adds r5,#1;cmp r5,#{ROWS};blo rows;
+        {''.join(f"{c('r0',og)}movw r1,#{OG_SLOT + i};movs r2,#0;{call('text')}" for i, og in enumerate(og_strings))}
         {call('bitrate_get')}movs r4,#{WINDOW_STATUS};cmp r0,#0;beq put;
         ldr r4,[r0,#{cd.STATUS_OFF}];cmp r4,#{len(STATUS)-1};it hi;movhi r4,#0;
         put:{c('r0',statuses)}ldr r0,[r0,r4,lsl #2];movs r1,#{CURRENT_SLOT};movs r2,#0;{call('text')}
@@ -718,12 +929,14 @@ def finish(plan, f, extension, identifiers):
         raw_size_getter=dict(site=hex(RAW_SIZE), displaced=RAW_SIZE_PROLOGUE.hex(),
                              rule=f'{RAW_WIDTH}x{STOCK_LINES} reported as {RAW_WIDTH}x<preset lines> while a preset is active')))
     feature['status_codes'] = list(STATUS)
+    if 'frame_rows' in extension:
+        feature['frame_size_rows'] = extension['frame_rows']
     feature['preview'] = dict(preset=FULL_PRESET, isp=[1392, PREVIEW_H], active=[1390, PREVIEW_H],
                               reference=[1920, PREVIEW_REF_H], lcd=[720, PREVIEW_LCD_H], top=PREVIEW_TOP,
                               stats_offset=PREVIEW_STATS, counters=PREVIEW_COUNTERS, probes_offset=PREVIEW_PROBES,
                               sites={name: hex(site) for name, (site, _) in PREVIEW_SITES.items()})
     feature['movie_aspect'] = dict(site=hex(TKHD_SITE), stats_offset=TKHD_STATS, preset=FULL_PRESET,
-                                   coded=[3840, 2160], display=[3840, TKHD_HEIGHT], timescale=24000)
+                                   coded=[3840, 2160], display=[3840, TKHD_HEIGHT], timescales=[24000, 25000, 30000])
     feature['auxiliary'] = dict(table=hex(AUX_TABLE), heights=AUX_HEIGHTS, stats_offset=AUX_STATS,
                                 standby_table=hex(AUX_STANDBY), standby_heights=AUX_STANDBY_HEIGHTS,
                                 standby_stats_offset=AUX_STANDBY_STATS,

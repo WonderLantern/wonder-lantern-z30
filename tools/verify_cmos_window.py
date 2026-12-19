@@ -169,6 +169,133 @@ def verify_movie_aspect(reference, patched, state, cases):
     cases.append(dict(name='movie_tkhd_full_only_two_bytes_24_25_30p', passed=True))
 
 
+def verify_frame_rows(stock, image, patched, state, rows, cases, report_images):
+    """Open gate rows in the stock frame size list: tables, OK handlers, init focus."""
+    from z30_extensions.platform.z30_120 import StockImage
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_PC, UC_ARM_REG_LR
+    before, after = StockImage(stock), StockImage(stock)
+    after.data = bytes(image)   # same layout; only the bytes differ
+    source = int(rows['source'], 16)
+    header, got = before.words(source, 7), after.words(source, 7)
+    count = len(cw.OG_LABELS)
+    assert got[5] == (header[5] & 0xFFFF0000) | (cw.FRAME_ROWS + count)
+    assert got[0:3] == header[0:3] and got[6] == header[6]
+    table = after.read(got[3], (cw.FRAME_ROWS + count) * 28)
+    assert table[:cw.FRAME_ROWS * 28] == before.read(header[3], cw.FRAME_ROWS * 28)
+    ids = [int(i, 16) for i in rows['ids']]
+    for i, row in enumerate(cw.OG_SOURCE_ROWS):
+        w = struct.unpack_from('<7I', table, (cw.FRAME_ROWS + i) * 28)
+        stock_w = struct.unpack_from('<7I', table, row * 28)
+        assert w == (cw.OG_SLOT + i, *stock_w[1:4], 0x1201, int(rows['icons'][i], 16), ids[i]), w
+    # The icons are served from our image table: the stock rate half, our OG frame half.
+    from z30_extensions.features.menu.images import FIRST_IMAGE
+    from z30_extensions.features.research.cmos_window import open_gate_icons, _grey_png
+    table = int(report_images['table'], 16)
+    for i, data in enumerate(open_gate_icons(before)):
+        entry = after.read(table + (int(rows['icons'][i], 16) - FIRST_IMAGE) * 20, 20)
+        assert entry[:4] == bytes.fromhex('00010000')
+        size, pointer = struct.unpack_from('<I', entry, 4)[0], struct.unpack_from('<I', entry, 16)[0]
+        assert after.read(pointer, size) == data
+        got_rows = _grey_png(data)[2]
+        stock_rows = _grey_png(before.read(struct.unpack_from('<I', before.read(0x10E41BFC + cw.FRAME_ICONS[i] * 20, 20), 16)[0],
+                                           struct.unpack_from('<I', before.read(0x10E41BFC + cw.FRAME_ICONS[i] * 20, 20), 4)[0]))[2]
+        assert all(g[44:] == s_[44:] for g, s_ in zip(got_rows, stock_rows))      # rate half unchanged
+        assert any(g[:44] != s_[:44] for g, s_ in zip(got_rows, stock_rows))           # the frame half is ours
+    def events(address):
+        out = []
+        for k in range(64):
+            out.append(tuple(after.words(address + 16 * k, 4)) if after is not None else None)
+            if out[-1][0] == 0x31E:
+                return out
+        raise AssertionError('no terminator')
+    def stock_events(address):
+        out = []
+        for k in range(64):
+            out.append(tuple(before.words(address + 16 * k, 4)))
+            if out[-1][0] == 0x31E:
+                return out
+    old_tables, new_tables = before.words(header[4], cw.FRAME_ROWS), after.words(got[4], cw.FRAME_ROWS + count)
+    targets = [int(a, 16) for a in rows['wraps']] + [int(a, 16) for a in rows['og_rows']]
+    sources = list(range(cw.FRAME_ROWS)) + list(cw.OG_SOURCE_ROWS)
+    for k, (row, target) in enumerate(zip(sources, targets)):
+        want = [(e, target if e in cw.OK_EVENTS and fn == cw.FRAME_HANDLERS[row] else fn, p, d)
+                for e, fn, p, d in stock_events(old_tables[row])]
+        assert events(new_tables[k]) == want, k
+        assert sum(1 for e in want if e[1] == target) >= 1
+    cases.append(dict(name='frame_size_list_tables_rows_icons_and_ok_events', passed=True))
+
+    hits = []
+    def handler(u, address, size, machine):
+        hits.append((address, tuple(u.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))))
+        machine.stub(u)
+    hooks = [patched.u.hook_add(UC_HOOK_CODE, handler, patched, begin=h & ~1, end=h & ~1) for h in cw.FRAME_HANDLERS]
+    args = (0x11, 0x22, 0x33, 0x44)
+    for i, row in enumerate(cw.OG_SOURCE_ROWS):
+        for start in (0, 1, cw.FULL_PRESET):
+            patched.put(state + cw.WINDOW_PRESET, start); hits.clear()
+            patched.cx.call(int(rows['og_rows'][i], 16), args)
+            assert hits == [(cw.FRAME_HANDLERS[row] & ~1, args)], hits
+            assert struct.unpack('<I', patched.u.mem_read(state + cw.WINDOW_PRESET, 4))[0] == cw.FULL_PRESET
+    for row in range(cw.FRAME_ROWS):
+        for start in (0, 2, cw.FULL_PRESET):
+            patched.put(state + cw.WINDOW_PRESET, start); hits.clear()
+            patched.cx.call(int(rows['wraps'][row], 16), args)
+            assert hits == [(cw.FRAME_HANDLERS[row] & ~1, args)], hits
+            assert struct.unpack('<I', patched.u.mem_read(state + cw.WINDOW_PRESET, 4))[0] == 0
+    for hook in hooks:
+        patched.u.hook_del(hook)
+    cases.append(dict(name='frame_size_ok_handlers_set_or_clear_preset_then_run_stock', passed=True))
+
+    calls = []
+    def record(u, address, size, machine):
+        calls.append((address, u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1), u.reg_read(UC_ARM_REG_R2)))
+        u.reg_write(UC_ARM_REG_R0, touch[0]); u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+    hooks = [patched.u.hook_add(UC_HOOK_CODE, record, patched, begin=a, end=a) for a in (0x10460B34, 0x1045D54C, 0x1045F7C8)]
+    page = 0x50040000
+    patched.cx.map(page, 0x1000)
+    touch = [0]
+    for preset in range(len(cw.PRESETS)):
+        for cursor, top in ((0, 0), (1, 0), (2, 0), (1, 1), (3, 0), (5, 3), (13, 8)):
+            for touch[0] in (0, 1):
+                patched.put(state + cw.WINDOW_PRESET, preset)
+                patched.u.mem_write(page + 22, struct.pack('<2H', cursor - top, top))
+                calls.clear()
+                patched.cx.call(int(rows['og_focus'], 16), (page,))
+                if preset == cw.FULL_PRESET and cursor <= 2:
+                    want = [(0x10460B34,)] + ([] if touch[0] == 1 else [(0x1045D54C, page, ids[cursor])]) + [(0x1045F7C8, page, ids[cursor], 1)]
+                    assert [c[:len(w)] for c, w in zip(calls, want)] == want and len(calls) == len(want), calls
+                else:
+                    assert calls == [], calls
+    for hook in hooks:
+        patched.u.hook_del(hook)
+    cases.append(dict(name='frame_size_init_focuses_open_gate_row_only_under_full', passed=True))
+
+    # Image remap: the stock 4K icons become the Open gate icons under Full, except on the list.
+    remap = rows['icon_remap']['remap']
+    showing = [0]
+    def active_page(u, address, size, machine):
+        u.reg_write(UC_ARM_REG_R0, showing[0]); u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+    hook = patched.u.hook_add(UC_HOOK_CODE, active_page, patched, begin=0x1046109A, end=0x1046109A)
+    log = int(remap['log'], 16)
+    og = [int(i, 16) for i in rows['icons']]
+    for preset in range(len(cw.PRESETS)):
+        for showing[0] in (0, cw.FRAME_PAGE, 0xC1834FDC):
+            patched.put(state + cw.WINDOW_PRESET, preset)
+            for ident in (0, 0xB04, 0xB05, 0xB06, 0xB07, 0xB08, 0xB09, 0xB0A, 0x27B, og[0]):
+                start = struct.unpack('<I', patched.u.mem_read(log, 4))[0]
+                got = patched.cx.call(int(remap['function'], 16), (ident,))
+                want = ident
+                if preset == cw.FULL_PRESET and showing[0] != cw.FRAME_PAGE and ident in cw.FRAME_ICONS:
+                    want = og[cw.FRAME_ICONS.index(ident)]
+                assert got == want, (preset, hex(showing[0]), hex(ident), hex(got))
+                assert struct.unpack('<I', patched.u.mem_read(log, 4))[0] == start + 1
+                slot = start % remap['entries']
+                assert struct.unpack('<H', patched.u.mem_read(log + 4 + 2 * slot, 2))[0] == ident
+    patched.u.hook_del(hook)
+    cases.append(dict(name='image_remap_open_gate_icons_outside_the_list_and_logs_ids', passed=True))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--source', type=Path, default=Path('Z_30_0120.bin'))
@@ -685,6 +812,7 @@ def main():
 
     verify_preview(reference, patched, state, cases)
     verify_movie_aspect(reference, patched, state, cases)
+    verify_frame_rows(stock, image, patched, state, feature['frame_size_rows'], cases, report['features']['images'])
     result = dict(image_sha256=hashlib.sha256(image).hexdigest(), feature=feature['window'], cases=cases, passed=True,
                   limitations=['SIO and GPIO are stubbed. Sensor behaviour requires a camera test.',
                                'Preview settings are synthetic. LCD queue and locks are stubbed.',

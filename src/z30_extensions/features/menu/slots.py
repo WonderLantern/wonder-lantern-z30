@@ -62,6 +62,8 @@ HIGH_BLOCKS = dict(
     rednight_root=(280, 1), rednight_value=(281, 1),
     # Cloud Color / NP3 Direct-ISP (photo/cloud_np3_ui.py): root + value, shares plut_rows + choice6 on open.
     np3_root=(282, 1), np3_value=(283, 1),
+    # Open gate rows appended to the stock Frame size/frame rate list (research/cmos_window.py).
+    open_gate=(284, 3),
     # The i menu's LUT strip title: "LUT: OFF" / "NN <name>" (photo/imenu_page2.py)
     plut_name=(287, 1),
     # f2 Fn1/Fn2 Photo LUT ASCII label (photo/fn_zebra.py), loaded with movw

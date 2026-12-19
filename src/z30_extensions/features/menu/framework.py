@@ -258,8 +258,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      labels=sizes['labels'] + 32 * n)
     native_menus = () if wireless or lut_sd or precapture_probe or cmos_dump else tuple(
         menu for menu in NATIVE_MENUS if any(dict(aspect=aspect, zebra=zebra, portrait=portrait, stamp=stamp, bitrate=bitrate, trk3d=trk3d, afcol=afcol, aftrk=aftrk)[key] for key in menu[3]))
-    if native_menus:
+    if native_menus or cmos_window:
         sizes.update(row=768)
+    if native_menus:
         for name, _, _, keys in native_menus:
             sizes[f'select_{name}'] = 128
             sizes[f'init_{name}'] = 128
@@ -369,7 +370,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         else:
             from ..video import bitrate_ui as bu
         video = register('bitrate', bu, getattr(bu, 'ROWS', 4 if wireless or lut_sd else 3), restore=('bitrate_restore',),
-                         refresh_blocks=('video',),
+                         refresh_blocks=('video',) + getattr(bu, 'REFRESH_BLOCKS', ()),
                          **(dict(cube_text=lut_cube_text, size=lut_size) if lut_sd else {}))
         video['default'] = video.get('default', 2)
     if grain and aspect:
@@ -493,6 +494,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
             by_key[key]['direct'] = True
         native.append(dict(name=name, object=page_object, first_row=stock_rows, keys=present,
                            select=f'select_{name}', ids=tuple(itertools.islice(native_ids, len(present)))))
+    if cmos_window:
+        # Open gate rows in the stock Frame size/frame rate list (research/cmos_window.py).
+        from ..research import cmos_window as cw
+        native.append(dict(name='framesize', object=cw.FRAME_PAGE, first_row=cw.FRAME_ROWS, keys=(),
+                           select='select_framesize', custom=True,
+                           ids=tuple(itertools.islice(native_ids, len(cw.OG_LABELS)))))
     group = None
     if grouped:
         order = list(root_keys)
@@ -593,6 +600,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     owned_pages += [cat['index'] for cat in categories] + ([STATUS_INDEX] if status else [])
     codes['row'] = ui_text.row_code(f, SETUP_OBJECT, ENTRY_ID, owned_pages, native)
     for menu in native:
+        if menu.get('custom'):
+            continue
         # Stock menu leaves parent to the tab container, whose current child is the
         # menu the row was opened from, so back and a confirmed choice both return there.
         for key in menu['keys']:
@@ -667,6 +676,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         plan.edit(SETUP_META_SOURCE + 20, struct.pack('<I', (setup_header[5] & 0xFFFF0000) | 39), 'Settings row count with the extension entry')
         seed_record(plan, SETUP_OBJECT, f['setup_init'], 'Seed the extension entry before settings rows')
     for menu in native:
+        if menu.get('custom'):
+            by_key['bitrate']['frame_rows'] = cw.install_frame_rows(plan, f, by_key['bitrate'], menu)
+            continue
         source = im.rom(im.words(menu['object'] + 40, 1)[0])
         header = im.words(source, 7)
         count = header[5] & 65535
@@ -940,7 +952,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                                                       label_slot=by_key[key]['root_slot'], page_index=by_key[key]['index'],
                                                       direct=hex(f[f'direct_{key}'] | 1))
                                                  for i, key in enumerate(menu['keys'])])
-                        for menu in native},
+                        for menu in native if not menu.get('custom')},
         'control_identifiers': {str(index): list(identifiers) for index, _, _, _, _, identifiers in page_specs},
         'setup_entry_id': hex(ENTRY_ID), 'settings_count': 39,
         'setup_entry_controls': {'ascii': hex(controls_address), 'utf16': hex(unicode_controls)},
