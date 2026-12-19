@@ -226,7 +226,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sizes.update(ensure=sizes['ensure'] + 256, getter=sizes['getter'] + 128,
                      route=sizes['route'] + 128, action=sizes['action'] + 256,
                      render=sizes['render'] + 64)
-    has_picker = bool(soft or grain or stamp or gyro or cdisp)
+    has_picker = bool(soft or grain or stamp or gyro or cdisp or cmos_window)
     if has_picker:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,

@@ -11,8 +11,9 @@ the copy. Every other packet, the drive data in RAM and NOR are unchanged.
 Sensor registers are volatile: power-cycling restores stock behaviour, and
 selecting Stock stops the rewrite at the next drive-mode change.
 
-Rows: Save CMOS data, Arm SPI log, Window test (cycles the presets). The
-status column shows the active preset; logs are read over USB (ptp_read).
+Rows: Save CMOS data, Arm SPI log, Window test (opens the shared choice picker
+with the presets). The status column shows the active preset; logs are read over
+USB (ptp_read).
 """
 import struct
 from ...assembly import constant as c, invoke as n
@@ -25,7 +26,59 @@ ROWS = 3
 TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('video', ROWS)
 SIGNATURE = (0x81, 0x00, 0x00, 0x0C, 0x21)
 STOCK_START, STOCK_LINES = 308, 3174
-PRESETS = (('Window: stock', None), ('Window: +64 lines', (276, 3238)), ('Window: 3:2 test', (106, 3396)))
+# window12 (2026-12-19): moving the start row (308 -> 106, with or without extra lines) gave faint
+# yellow stripes and false AF; reading 222 more lines below row 308 did not. The focus-pixel
+# correction and the AF readout follow rows inside the readout window. window13 probes the row
+# period of that pattern: start-row shifts only (line count unchanged), at most 6 picker choices.
+# window13: shifts 48 and 96 clean, 32/64/128 striped, AF fine in all -> period 6, 12, 24 or 48 (even
+# shifts only: an odd one swaps the Bayer row phase). window14 separates them near the ~111-row shift
+# a centred 3:2 window needs, plus one taller candidate (200 / 3396, needs 24p).
+# window14: shifts 108/114/120/144 all clean with AF -> period 6 (or 3); 200 / 3396 clean but AF
+# failed. window15 separates the sensor reading more lines from the downstream size changes: a
+# preset value is (start, sensor lines) or (start, sensor lines, downstream lines); the capture,
+# crop, live-view and drive-data heights follow the downstream lines (3174 = stock downstream).
+# window16: AF fails only for the 108 shift with 3396 lines (0/48/96 fine) -> with extra lines
+# keep the shift a multiple of 24; 212 / 3396 (shift 96) is the working 3:2 readout window.
+# window17 (recording): a preset value is (start, sensor lines[, downstream lines[, record]]); with
+# record set, the 4K recording intermediate (front-end record b code 8, 5600 x lines -> 4000 x
+# REC; buffer plan 4000 x 2268) carries every line read. The encoder output stays 3840 x 2160.
+# window17 on camera: the taller intermediate recorded fine but the output field of view did not
+# change. window18 stretched 0x101449CE's crop: no effect (its consumer 0x100F6DEA is `bx lr`).
+# window19 stretches the resizer geometry built by 0x10145752 instead.
+# window19 on camera: recording carries every line (vertical squeeze 0.935 = 2240/2396).
+# window20: full 3:2. Photo live view starts at row 106 and spans the 3728-line photo height, so
+# 116 / 3726 (rows 116..3842; shift 192 = 8 x 24, lines a multiple of 6) is the full-height window;
+# 164 / 3558 (shift 144) is a step between. Readout at the 4K line rate: 3726 x 10.5 us = 39.2 ms < 41.7 ms.
+# window20 on camera: recording fine, but below a fixed sensor row (~3430-3480, the stock 4K window's
+# bottom) defect / focus-pixel correction and shading are missing; extra rows above are clean.
+# window21 keeps the bottom at the stock end row 3482 and only grows upward (shift a multiple of 24).
+PICKER_LABELS = ('Stock', 'Up 192 rec', 'Up 288 rec', '3:2 full rec')
+PRESETS = (('Window: stock', None),
+           ('Window: up 192 rec', (116, 3366, 3366, True)),
+           ('Window: up 288 rec', (20, 3462, 3462, True)),
+           ('Window: 3:2 full rec', (116, 3726, 3726, True)))
+
+
+def rec_lines(value):
+    """Recording-intermediate lines for a preset value, 0 = stock 2268. The code 8 front end
+    decimates vertically 14 -> 10 with a fixed phase pattern; round down to a multiple of 8."""
+    if len(value) < 4 or not value[3]:
+        return 0
+    return (down_lines(value) * 10 // 14) & ~7
+
+
+def down_lines(value):
+    """Line count the downstream (capture, crop, live view, drive data) is set to for a preset value."""
+    return value[2] if len(value) > 2 else value[1]
+
+
+def lv_lines(lines):
+    """4K live-view lines for a readout height: stock 794, otherwise lines/4 rounded down to even."""
+    return 794 if lines == STOCK_LINES else (lines // 4) & ~1
+
+
+LV_LINES = (794,) + tuple(lv_lines(down_lines(v)) for _, v in PRESETS[1:])
+assert len(PICKER_LABELS) == len(PRESETS)
 WINDOW_PRESET = cs.STATE_BYTES
 WINDOW_BUFFER = cs.STATE_BYTES + 4
 # Per-mode capture records (ROM): the lookups 0x100F6630 (0x178-byte records, table 0x115A81E4,
@@ -38,12 +91,19 @@ LOOKUPS = dict(
     a=dict(site=0x100F6630, prologue=bytes.fromhex('10b50446fff7e2ff'), table=0x115A81E4, size=0x178, height=0,
            records=(0x115A67E0, 0x115A6C48)),
     b=dict(site=0x100F665A, prologue=bytes.fromhex('10b50446fff7cdfff449'), table=0x115A8274, size=0x94, height=0x16,
-           records=(0x115A7B80, 0x115A7D3C), lv_output=0x6C))
+           records=(0x115A7B80, 0x115A7D3C), lv_output=0x6C,
+           # A card patch is applied live, so its hook window may not hold a call that returns inside
+           # it: record b is hooked after its bl 0x100F65FC and the ldr of the table base, at
+           # 0x100F6664 (adds r1,#0x90; adds.w r1,r1,r4,lsl #3; beq). Entered there with r0 = the
+           # split result, r1 = table base - 0x90, r4 = capture code and {r4,lr} on the stack.
+           hook=0x100F6664, hook_prologue=bytes.fromhex('903111ebc40102d0')))
 # Record b is the front-end resize: +0x16 input lines, +0x1A output width, +0x6C output lines.
 # The 4K live-view record (code 4) decimates 4:1 with a fixed phase pattern (5600x3174 -> 1400x794),
 # the same pattern photo live view uses for 3728 -> 932. With a preset its output is preset/4 lines
 # (even), so the live view carries the whole readout instead of its top 3174 lines.
 LV_RECORD = 0x115A7B80
+REC_RECORD = 0x115A7D3C    # record b, capture code 8: 4K recording, 5600 x 3174 -> 4000 x 2268 (+0x6C)
+REC_STOCK = 2268
 # Live-view frame size: 0x1020C010(aspect) returns &table[0x115A4CC0 + aspect*4] (u16 width, height;
 # 1400x932 for 3:2, 1400x794 for 16:9). Its callers derive the live-view buffer pitch and size.
 # With a preset the 16:9 entry is served as 1400 x (preset/4, even); every other entry unchanged.
@@ -58,8 +118,61 @@ LV_SIZE_TABLE, LV_SIZE_ENTRY = 0x115A4CC0, 0x115A4CC8
 # crop w, crop h} as u32): the two 4K live-view entries are source 1400x794 cropped to 139x x 782.
 # Window test rewrites their heights per preset (source preset/4, crop source-12) and only over a value
 # it recognises; Stock restores 794/782.
-DISPLAY_FIELDS = tuple((entry + off, values) for entry in (0xC18DCF00, 0xC18DCF20)
-                       for off, values in ((4, (794, 808, 848)), (0x14, (782, 796, 836)), (0x1C, (782, 796, 836))))
+# Values are per preset (index 0 = Stock); any of them is recognised as the field's current value.
+DISPLAY_FIELDS = tuple((entry + off, tuple(h - trim for h in LV_LINES)) for entry in (0xC18DCF00, 0xC18DCF20)
+                       for off, trim in ((4, 0), (0x14, 12), (0x1C, 12)))
+# Resize geometry 0x10145752(obj, settings, kind): in 4K movie mode (settings[0] = 1, [4] = 0,
+# [0x4D5] = 2, [0x4D6] >= 2) the block at 0x10145A44 picks per-rate entries from the ROM tables at
+# 0x115720AC: input 3980x2240 at (10,14) of the 4000x2268 intermediate (obj +0x1E..+0x28) and
+# output 3976x2236 at (2,2) (+0x38..+0x3E); pitch and the buffer layout below are derived from
+# them. With a recording preset the hook serves both heights + the intermediate's extra lines.
+GEOMETRY = 0x10145752
+GEOMETRY_SITE = 0x10145A44
+GEOMETRY_RESUME = 0x1014598E
+GEOMETRY_BYTES = bytes.fromhex('95f8d454714e71488c3606eb85077830143606eb8508143600eb850095e7')
+GEOMETRY_TABLE = 0x115720AC
+# Full 4K preview on the internal LCD. Keep the native 6-line vertical
+# margins and 1-pixel horizontal trim on the 1392-wide ISP surface.
+FULL_PRESET = PICKER_LABELS.index('3:2 full rec')
+PREVIEW_H = LV_LINES[FULL_PRESET] - 12
+PREVIEW_REF_H = 1268
+PREVIEW_LCD_H = 476
+PREVIEW_TOP = (480 - PREVIEW_LCD_H) // 2
+PREVIEW_BODY = 0x10145DBA
+PREVIEW_SITES = {
+    'preview_isp': (0x10145938, bytes.fromhex('dff8d4c295f8d4540cf1500cf5e7')),
+    'preview_body': (0x10145E3C, bytes.fromhex('0420009404aa3b46')),
+    'preview_submit': (0x1009E58C, bytes.fromhex('1d9a41f24471444863181832')),
+}
+PREVIEW_COUNTERS = ('standby_isp', 'standby_body', 'standby_submit', 'rec_body', 'rec_submit')
+# The native MOV video constructor writes the integer half of the 16.16
+# tkhd height here. The displaced BL returns exactly at the end of the edit.
+TKHD_SITE = 0x102EEEEE
+TKHD_BYTES = bytes.fromhex('d4f8341404f2311062f131fb')
+TKHD_HEIGHT = 2532  # measured Full field of view, tested on DSC_1195.MOV
+assert PREVIEW_H == 918 and 2 * 1392 * PREVIEW_H <= 0x1105800
+assert 768 * 512 <= 0x12D400 and 0x12D400 + 768 * 256 <= 0x1C4000
+# Recording ring 0x100B33EC -> 0x101452DA(obj, 4): 4 x 0x351A00 from the pool at 0x87AB1400 (next pool at
+# 0x88800000). Fixed-rate line store: 0x351A00 / 1504 bytes = 2313 lines, the intermediate row where
+# processing stopped on camera in every recording preset (window16-23). Under a recording preset the
+# request becomes 3 x 4 MiB (2789 lines) in the same pool.
+ALLOC_SITE = 0x101452FC
+ALLOC_RESUME = 0x10145304
+ALLOC_BYTES = bytes.fromhex('3d48cde902040146')
+ALLOC_STOCK = (4, 0x351A00)
+ALLOC_REC = (3, 0x400000)
+ALLOC_POOL = 0xD46800
+# Per-mode sensor size 0x10132128(mode, size, offset): codes 4 and 8 (4K live view / recording) get
+# 5600 x 3174 via `movw r6,#0xc66` at 0x10132158. window25 on camera: the RAW intermediate itself has
+# uncorrected focus-pixel rows from row ~2265 (= 3174 / 1.4) down, so under a preset the height
+# becomes the preset's readout lines.
+SENSOR_SIZE = 0x10132128
+SENSOR_SITE = 0x10132158
+SENSOR_RESUME = 0x10132162
+SENSOR_BYTES = bytes.fromhex('40f66646092d40f22240')   # movw r6,#0xc66; cmp r5,#9; movw r0,#0x422
+SENSOR_STOCK = 3174
+RESIZE_IN = (3980, 2240)
+RESIZE_OUT = (3976, 2236)
 PLANNER = 0x10143CD2
 PLANNER_PROLOGUE = bytes.fromhex('2de9f05f044602220326')
 LOOKUP_XY = 0x100F6CE0
@@ -76,12 +189,63 @@ CROP_WRITER = 0x1011FD80
 CROP_CONTEXT = 0xC180913C
 CROP_BYTES = 0x28
 CROP_COPY = WINDOW_RECORDS + 2 * (LOOKUPS['a']['size'] + LOOKUPS['b']['size'])
-STATE_BYTES = CROP_COPY + CROP_BYTES
+# The two auxiliary descriptor builders share five 4K rate entries (1000x567,
+# 500x284). Only the heights change. Stock code computes pitches, crops and bases.
+AUX_SINGLE = 0x101451CA
+AUX_PAIR = 0x101454DC
+AUX_SITES = {
+    'aux_single': (0x10145238, bytes.fromhex('02278180072642880021')),
+    'aux_pair': (0x101455A0, bytes.fromhex('3988e18379882184318861867188a186')),
+}
+AUX_TABLE = 0x11571D50
+AUX_HEIGHTS = tuple(((rec_lines(v) if v else REC_STOCK) // 4,
+                     ((rec_lines(v) if v else REC_STOCK) + 7) // 8) for _, v in PRESETS)
+assert all(q * 4512 <= ALLOC_STOCK[1] and q * 4512 <= 0x5B3200
+           and 0x5B3200 + e * 1504 <= 0x6ABC00 for q, e in AUX_HEIGHTS)
+# 4K movie standby (settings[0] = 1, [4] != 0, [0x4D5] = 2) takes the same builders from
+# base + 0x50: five 350x199 entries, pair 175x100 at +0x78 (pitches 1584 / 528). window29
+# users saw a dirty translucent band over exactly the extra standby rows while recording
+# (aux fixed by window28) was clean. Heights follow the live view: ceil(lines/4), ceil(lines/8);
+# Full gives 350x233 / 175x117, the stock 3:2 photo standby entries of the same table.
+AUX_STANDBY = 0x11571D3C
+AUX_STANDBY_HEIGHTS = tuple(((lv + 3) // 4, (lv + 7) // 8) for lv in LV_LINES)
+assert AUX_STANDBY_HEIGHTS[0] == (199, 100) and AUX_STANDBY_HEIGHTS[-1] == (233, 117)
+assert all(q * 1584 <= 0x5B3200 and e * 528 <= 0x6ABC00 - 0x5B3200 for q, e in AUX_STANDBY_HEIGHTS)
+
+# Window27 captured live view after 2000 writes. Gate on the recording DMA
+# dimensions and keep the original object address for identification only.
+SNAP_COUNT = CROP_COPY + CROP_BYTES
+SNAP_OBJ = SNAP_COUNT + 4
+SNAP_SEQ = SNAP_OBJ + 4
+SNAP_BUF = SNAP_SEQ + 4         # runtime slot buffer (allocated on the first 4K geometry call)
+SNAP_PRESET = SNAP_BUF + 4
+AUX_STATS = SNAP_PRESET + 4       # cumulative hits and last heights for each builder
+PREVIEW_STATS = AUX_STATS + 16
+PREVIEW_PROBES = PREVIEW_STATS + 4 * len(PREVIEW_COUNTERS)
+TKHD_STATS = PREVIEW_PROBES + 2 * 32
+AUX_STANDBY_STATS = TKHD_STATS + 16   # standby single hits/heights, pair hits/heights
+PDAF_FLAG = AUX_STANDBY_STATS + 16    # focus-pixel start row for this sequence, 0 = leave packets
+PDAF_BUFFER = PDAF_FLAG + 4           # 0x0800 packet copy at +0, 0x081D at +16
+PDAF_STATS = PDAF_BUFFER + 32         # rewrites of the 0x0800 and 0x081D packets
+STATE_BYTES = PDAF_STATS + 8
+SNAP_DELAY = 48                  # earliest sample, in CMOS serial writes
+SNAP_FALLBACK = 96               # capture the front end even if both ISP channels are idle
+SNAP_LIMIT = 2000
+SNAP_WINDOWS = ((0x20068000, 0x4000), (0x20200000, 0x6000), (0x20380000, 0x10000), (0x203C0000, 0x10000),
+                (0x2C011000, 0x1000))
+SNAP_ALLOC = 0x10211F4C          # (bytes, 0) -> pinned buffer or 0; called once from the geometry hook
+SNAP_OBJ_BYTES = 0
+SNAP_HEADER = 32                  # seq, armed preset, object pointer, tick, AUX_STATS
+SNAP_SLOT = SNAP_HEADER + SNAP_OBJ_BYTES + sum(size for _, size in SNAP_WINDOWS)
 STATUS = cs.STATUS + tuple(label for label, _ in PRESETS)
 WINDOW_STATUS = len(cs.STATUS)
 SIZES = dict(cs.SIZES, bitrate_labels=448, bitrate_action=256, spi_hook=1024, window_cycle=1024,
-             size_hook=192, size_original=32, record_fix_a=192, record_fix_b=192, lookup_a=96, lookup_b=96,
-             lookup_xy=64, crop_hook=160, lv_size=96, plan_hook=128, plan_original=24)
+             size_hook=192, size_original=32, record_fix_a=192, record_fix_b=256, lookup_a=96, lookup_b=96, lookup_b_tail=96,
+             lookup_xy=64, crop_hook=160, lv_size=96, plan_hook=192, plan_original=24, geometry_hook=320, sensor_hook=128, snap_tick=512,
+             aux_single=192, aux_pair=224, aux_heights=128,
+             preview_match=208, preview_isp=160, preview_body=144, preview_submit=192,
+             preview_probe=128, tkhd_height=160,
+             window_set=1024, window_pick=64)
 # Stock 0x10132128(request, size_out, offset_out) returns the sensor raw size per capture
 # code (5600x3174 for the 4K codes 4 and 8). With a preset active the wrapper reports
 # the preset's line count for exactly that size, so capture is configured for the taller
@@ -93,24 +257,159 @@ RAW_WIDTH = 5600
 # 0x5000 + type*0x80; +0x40..+0x46 are the capture window x, y, width, height. Window test
 # writes the 4K record height (type 6) in RAM only, and only over a value it recognises.
 GEOMETRY_HEIGHT = 0x5000 + 6 * 0x80 + 0x46
-# Two further 4K line counts in drive data: the 0xA0-byte SIF record (0x8E0 + 6*0xA0,
-# fields 5656, 5600, 56, 186, 3174 ...) and the size table at 0xF01AA (5600 at +0xC, 3174 at +0x10).
-HEIGHT_OFFSETS = (GEOMETRY_HEIGHT, 0x8E0 + 6 * 0xA0 + 0x58, 0xF01B6)
+# Two further 4K line counts in drive data: the 4K SIF record (fields 1, 707, 260, 0, 0, 850, 28, 0,
+# 5656, 5600, 56, 186, 3174, 2828, 3, 512, 7, 12, 12, 12, 7 from 0xCE0) and the size table at 0xF01AA
+# (5600 at +0xC, 3174 at +0x10). window35 and earlier used 0x8E0 + 6*0xA0 + 0x58 = 0xD38 for the SIF
+# height, which holds 0, so that field was never rewritten. The SIF height is at 0xCF8. With the
+# focus-pixel first row 7 and period 12, (3174 - 7) / 12 rounds up to 264, the number of
+# focus-pixel rows corrected in every preset; the yellow rows start at window row 7 + 12 * 264.
+SIF_HEIGHT = 0xCE0 + 2 * 12
+HEIGHT_OFFSETS = (GEOMETRY_HEIGHT, SIF_HEIGHT, 0xF01B6)
+# window37: the SIF focus-pixel phase. In 4K, SIF 0x20061274 = (mode 2, first row 7) and 0x2006127C = 7
+# come from SIF record fields 16 and 20 (both 7, periods 12/12/12 between them); photo live view
+# has mode 0 there. With a preset both fields become 7 + upward shift (same phase, period 12), so
+# the corrected rows follow the sensor rows. Rewritten only over 7/199/295 with 12/12/12 between.
+SIF_PDAF = (0xCE0 + 2 * 16, 0xCE0 + 2 * 20)
+SIF_PDAF_FIRST = (7,) + tuple(7 + STOCK_START - v[0] for _, v in PRESETS[1:])
+assert SIF_PDAF_FIRST == (7, 199, 295, 199)
+# Drive data 0xF0208 holds 3 u16 per mode (photo 285/12/264, 4K 7/12/264, 1080p 0). window32
+# rewrote the 4K first row (7 -> 199) in RAM when a preset was picked: the value reached RAM but
+# the yellow rows in DSC_1207 did not move and no RAM copy of the table exists, so it is not
+# read while recording. Not installed any more.
+# Sensor registers 0x0802 and 0x081E are 315 in the 4K (and photo live-view) main sequence:
+# 308 + 7, and 315 + 88 * 36 = 3483 ends at the stock 4K window bottom (0x0804 = 88). If the
+# sensor's focus-pixel correction counts these from the readout start, moving the start up by
+# 192 rows leaves the lowest 192 focus-pixel rows uncorrected, as seen. window33 sent
+# 315 + upward shift in the 0x0800 / 0x081D packets after a rewritten 4K main packet: the
+# rewrite reached the sensor but the yellow rows in DSC_1209 did not move and no new rows
+# appeared at the top. Not installed any more (cmos_spi keeps the optional rewrite).
+PDAF_STOCK_FIRST = 315
+PDAF_FIRST = (PDAF_STOCK_FIRST,) + tuple(PDAF_STOCK_FIRST + STOCK_START - v[0] for _, v in PRESETS[1:])
+assert PDAF_FIRST == (315, 507, 603, 507)
+
+
+def _preview(plan, f, page):
+    """Adjust native preview descriptors before planning and match the queued LCD rectangle."""
+    from ...assembly import jump
+    for name in ('preview_match', 'preview_probe', *PREVIEW_SITES):
+        f[name] = plan.alloc(bytes(SIZES[name]))
+    sizes = plan.alloc(struct.pack('<6H', 1392, PREVIEW_H, 1390, PREVIEW_H, 1920, PREVIEW_REF_H))
+    rect = plan.alloc(struct.pack('<4H', 0, PREVIEW_TOP, 720, PREVIEW_TOP + PREVIEW_LCD_H))
+    codes = page['codes']
+    # Sample before matching so a rejected recording frame is diagnosable
+    # even if no delayed register snapshot was published. No saved pointers.
+    # r0 = settings, r1 = packed size, r2 = stage offset, r3 = slot bytes / route.
+    codes['preview_probe'] = f'''push {{r4-r6,lr}};mov r4,r0;mov r5,r1;mov r6,r2;
+        push {{r2,r3}};{n(f['get'])}pop {{r2,r3}};cbz r0,done;
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne done;
+        {c('r1',page['state_offset'] + PREVIEW_PROBES)}add r0,r1;add r0,r6;
+        str r5,[r0,#4];str r3,[r0,#8];
+        ldr.w r1,[r4,#0x4d4];str r1,[r0,#12];ldrb.w r1,[r4,#0xac];str r1,[r0,#16];
+        ldr.w r1,[r4,#0xcc];str r1,[r0,#20];ldr.w r1,[r4,#0xd0];str r1,[r0,#24];
+        ldrb.w r1,[r4,#0x46c];str r1,[r0,#28];ldr r1,[r0];adds r1,#1;str r1,[r0];
+    done:pop {{r4-r6,pc}};'''
+    # r0 = capture settings, r1 = byte offset in the standby counters.
+    # During recording only the LCD branch is eligible, with the same mode
+    # (+0x4D6: 6 at 24p, 4 at 30p measured on DSC_1213, 5 assumed for 25p)
+    # checks as the recording geometry. Require the measured internal panel,
+    # normal movie view and stock rectangle. Never edit shared settings.
+    codes['preview_match'] = f'''push {{r4,lr}};mov r4,r1;
+        ldrh r1,[r0];cmp r1,#1;bne skip;
+        ldrh.w r1,[r0,#0x4d4];movw r2,#0x202;cmp r1,r2;bne skip;
+        ldrb.w r1,[r0,#0xac];cmp r1,#1;beq panel;
+        cmp r1,#5;bne skip;ldr r1,[r0,#4];cmp r1,#0;bne skip;
+        ldrb.w r1,[r0,#0x46c];cmp r1,#1;bne skip;
+    panel:
+        ldrh.w r1,[r0,#0xb6];cmp r1,#720;bne skip;
+        ldrh.w r1,[r0,#0xb8];cmp r1,#480;bne skip;
+        ldr.w r1,[r0,#0xcc];cmp r1,#{38 << 16};bne skip;
+        ldr.w r1,[r0,#0xd0];{c('r2',720 | (442 << 16))}cmp r1,r2;bne skip;
+        ldr r1,[r0,#4];cmp r1,#1;beq standby;cmp r1,#0;bne skip;
+        cmp r4,#0;beq skip;ldrb.w r1,[r0,#0x4d6];cmp r1,#2;beq recording;cmp r1,#4;blo skip;cmp r1,#6;bhi skip;
+    recording:adds r4,#8;
+    standby:{n(f['get'])}cmp r0,#0;beq skip;
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne skip;
+        {c('r1',page['state_offset'] + PREVIEW_STATS)}add r1,r0;
+        ldr r2,[r1,r4];adds r2,#1;str r2,[r1,r4];movs r0,#1;pop {{r4,pc}};
+    skip:movs r0,#0;pop {{r4,pc}};'''
+    # The stock tail derives pitch and UV from the selected input. Leave the
+    # half-height path and the separate recording geometry hook untouched.
+    codes['preview_isp'] = f'''push {{r0-r3,r12,lr}};
+        ldrb.w r1,[r5,#0x4d4];{c('r2',GEOMETRY_TABLE + 0x50)}add.w r9,r2,r1,lsl #2;
+        cmp.w r10,#0x1b;bne keep;
+        {c('r2',GEOMETRY_TABLE + 8)}cmp r0,r2;bne keep;adds r2,#0x28;cmp r8,r2;bne keep;
+        ldr r1,[r4,#4];ldr r1,[r1,#4];{c('r2',0x1105800)}cmp r1,r2;bne keep;
+        mov r0,r5;movs r1,#0;{n(f['preview_match'])}cbz r0,keep;
+        {c('r0',sizes)}str r0,[sp];add.w r8,r0,#4;add.w r9,r0,#8;
+    keep:ldrb.w r5,[r5,#0x4d4];pop {{r0-r3,r12,lr}};{c('r12',0x10145993)}bx r12;'''
+    # Give the native allocator the active size before it rounds to 768x512.
+    # The class 0x1c slot and fixed UV offset are unchanged.
+    codes['preview_body'] = f'''ldrh r0,[r6];cmp r0,#1;bne keep;ldr r0,[r6,#4];cbnz r0,match;
+        mov r0,r6;ldr r1,[sp,#0x10];movs r2,#0;ldr r3,[r5,#4];ldr r3,[r3,#4];{n(f['preview_probe'])}
+    match:ldr r0,[sp,#0x10];{c('r1',720 | (404 << 16))}cmp r0,r1;bne keep;
+        ldr r0,[r5,#4];ldr r0,[r0,#4];cmp r0,#0x1c4000;bne keep;
+        mov r0,r6;movs r1,#4;{n(f['preview_match'])}cbz r0,keep;
+        movw r0,#{PREVIEW_LCD_H};strh.w r0,[sp,#0x12];
+    keep:movs r0,#4;str r4,[sp];add r2,sp,#0x10;mov r3,r7;{c('r12',0x10145E45)}bx r12;'''
+    # Submit copies two rectangle words. Only replace the pointer when the
+    # local surface really contains the expanded image for this LCD.
+    codes['preview_submit'] = f'''ldr r2,[sp,#0x74];adds r2,#0x18;
+        add.w r1,r4,#0xcc;cmp r2,r1;bne keep;
+        ldrh r1,[r4];cmp r1,#1;bne keep;ldr r1,[r4,#4];cbnz r1,match;
+        mov r0,r4;ldrh.w r1,[sp,#0x12];ldrh.w r3,[sp,#0x14];orr.w r1,r1,r3,lsl #16;
+        ldr r3,[sp,#0x6c];push {{r2,lr}};movs r2,#32;{n(f['preview_probe'])}pop {{r2,lr}};
+    match:
+        ldrh.w r1,[sp,#8];cmp r1,#2;bne keep;
+        ldrh.w r1,[sp,#0x12];cmp r1,#720;bne keep;
+        ldrh.w r1,[sp,#0x14];cmp r1,#{PREVIEW_LCD_H};bne keep;
+        push {{r2,lr}};mov r0,r4;movs r1,#8;{n(f['preview_match'])}pop {{r2,lr}};cbz r0,keep;
+        {c('r2',rect)}
+    keep:movw r1,#0x1744;{c('r0',0x10098F61)}adds r3,r4,r1;{c('r12',0x1009E599)}bx r12;'''
+    for name, (site, original) in PREVIEW_SITES.items():
+        plan.edit(site, jump(site, f[name], len(original)), '4K Full preview: ' + name, original)
+
+
+def _movie_aspect(plan, f, page):
+    """Set only the display height of the current Full 4K MOV video track (24p, 25p or 30p timescale)."""
+    from ...assembly import jump
+    f['tkhd_height'] = plan.alloc(bytes(SIZES['tkhd_height']))
+    # Use the stock big-endian writer. Keep the shared configuration, avc1,
+    # SPS, matrix and fractional half of the track dimensions unchanged.
+    page['codes']['tkhd_height'] = f'''ldr.w r1,[r4,#0x434];cmp r1,#2160;bne write;
+        ldr.w r0,[r4,#0x430];cmp r0,#3840;bne write;
+        {n(f['get'])}cbz r0,stock;
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne stock;
+        {c('r1',page['state_offset'] + TKHD_STATS)}add r0,r1;
+        ldr r1,[r0];adds r1,#1;str r1,[r0];ldrb r1,[r4];str r1,[r0,#4];
+        ldr.w r2,[r4,#0x43c];str r2,[r0,#8];cmp r1,#0;bne stock;
+        movw r3,#24000;cmp r2,r3;beq rate;movw r3,#25000;cmp r2,r3;beq rate;movw r3,#30000;cmp r2,r3;bne stock;
+    rate:
+        ldr r1,[r0,#12];adds r1,#1;str r1,[r0,#12];movw r1,#{TKHD_HEIGHT};b write;
+    stock:ldr.w r1,[r4,#0x434];
+    write:addw r0,r4,#0x131;{c('lr',(TKHD_SITE + len(TKHD_BYTES)) | 1)}{c('r12',0x1045155D)}bx r12;'''
+    plan.edit(TKHD_SITE, jump(TKHD_SITE, f['tkhd_height'], len(TKHD_BYTES)),
+              'Full 4K MOV video track display height', TKHD_BYTES)
 
 
 def prepare(plan, f, resources, allocation_size):
-    table = plan.alloc(b''.join(struct.pack('<2H', start, lines) for _, value in PRESETS[1:]
-                                for start, lines in [value]))
+    table = plan.alloc(b''.join(struct.pack('<2H', *value[:2]) for _, value in PRESETS[1:]))
+    # Same layout; the high halfword is the downstream line count.
+    down_table = plan.alloc(b''.join(struct.pack('<2H', value[0], down_lines(value)) for _, value in PRESETS[1:]))
     stock = struct.pack('<2H', STOCK_START, STOCK_LINES)
     page = cs.prepare(plan, f, resources, allocation_size, sizes=SIZES,
                       window=dict(preset_offset=WINDOW_PRESET, buffer_offset=WINDOW_BUFFER, table=table,
                                   presets=len(PRESETS) - 1, signature=SIGNATURE, stock=stock))
-    for name in ('window_cycle', 'size_hook', 'size_original'):
+    for name in ('window_cycle', 'window_set', 'window_pick', 'size_hook', 'size_original'):
         f[name] = plan.alloc(bytes(SIZES[name]))
     for name in ('bitrate_labels', 'bitrate_action'):
         f[name] = plan.alloc(bytes(SIZES[name]))
     codes, strings = page['codes'], page['strings']
     page['allocation_size'] = page['state_offset'] + STATE_BYTES
+    _preview(plan, f, page)
+    _movie_aspect(plan, f, page)
+    options = plan.alloc(struct.pack(f'<{len(PICKER_LABELS)}I', *(resources.alloc(s) for s in PICKER_LABELS)))
+    picker_desc = plan.alloc(struct.pack('<4I', len(PICKER_LABELS), resources.alloc('Window test'), options,
+                                         f['window_pick'] | 1))
     statuses = plan.alloc(struct.pack(f'<{len(STATUS)}I', *(resources.alloc(s) for s in STATUS)))
     rows = plan.alloc(struct.pack('<3I', strings['action'], resources.alloc('Arm SPI log'),
                                   resources.alloc('Window test')))
@@ -131,30 +430,45 @@ def prepare(plan, f, resources, allocation_size):
         {call('bitrate_get')}cmp r0,#0;beq done;
         cmp r5,#0;bne row1;{call('cmos_export')}b refresh;
         row1:cmp r5,#1;bne row2;{call('spi_arm')}b refresh;
-        row2:{call('window_cycle')}
+        row2:{c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];{c('r0',picker_desc)}mov r2,r4;PICKER_SHOW;b done;
         refresh:{call('bitrate_labels')}mov r0,r4;{call('page_return')}
         done:movs r0,#0;add sp,#4;pop {{r4,r5,pc}};'''
     # Menu task: next preset (wraps to Stock); the status column names it.
-    heights = [STOCK_LINES] + [value[1] for _, value in PRESETS[1:]]
+    heights = [STOCK_LINES] + [down_lines(value) for _, value in PRESETS[1:]]
     known = ''.join(f'movw r1,#{h};cmp r3,r1;beq known;' for h in heights)
-    display_tables = [plan.alloc(struct.pack('<3H', *values) + bytes(2)) for _, values in DISPLAY_FIELDS]
+    display_tables = [plan.alloc(struct.pack(f'<{len(values)}H', *values) + bytes(2 * (len(values) & 1)))
+                      for _, values in DISPLAY_FIELDS]
     display_block = ''.join(
         f"{c('r2',address)}ldrh r3,[r2];"
-        + ''.join(f"movw r1,#{v};cmp r3,r1;beq dm{i};" for v in values)
+        + ''.join(f"movw r1,#{v};cmp r3,r1;beq dm{i};" for v in sorted(set(values)))
         + f"b dn{i};dm{i}:{c('r1',display_tables[i])}ldrh r1,[r1,r0,lsl #1];strh r1,[r2];dn{i}:"
         for i, (address, values) in enumerate(DISPLAY_FIELDS))
-    codes['window_cycle'] = f'''push {{r4,lr}};mov r4,r0;
-        {c('r1',WINDOW_PRESET)}ldr r0,[r4,r1];adds r0,#1;cmp r0,#{len(PRESETS)-1};it hi;movhi r0,#0;
+    # window_cycle(state): next preset (wraps to Stock); kept for the offline checks.
+    codes['window_cycle'] = f'''{c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];adds r1,#1;
+        {c('r12', f['window_set'] | 1)}bx r12;'''
+    # Picker callback (row, picker page): apply the chosen preset; nonzero returns to the CMOS page.
+    codes['window_pick'] = f'''push {{r4,lr}};mov r4,r0;{call('bitrate_get')}cmp r0,#0;beq done;
+        mov r1,r4;{call('window_set')}movs r0,#1;done:pop {{r4,pc}};'''
+    # window_set(state, preset): store it (out of range -> Stock), name it in the status column,
+    # rewrite the display crop entries and the three 4K heights in the drive data.
+    sif_first = plan.alloc(struct.pack(f'<{len(SIF_PDAF_FIRST)}H', *SIF_PDAF_FIRST) + bytes(2 * (len(SIF_PDAF_FIRST) & 1)))
+    codes['window_set'] = f'''push {{r4,lr}};mov r4,r0;mov r0,r1;
+        cmp r0,#{len(PRESETS)-1};it hi;movhi r0,#0;{c('r1',WINDOW_PRESET)}
         dmb ish;str r0,[r4,r1];adds r0,#{WINDOW_STATUS};str r0,[r4,#{cd.STATUS_OFF}];
         {c('r1',WINDOW_PRESET)}ldr r0,[r4,r1];
         {display_block}
         {c('r2',cd.CTX + cd.BLOB_FIELD)}ldr r2,[r2];tst r2,#3;bne done;
         {c('r1',cd.RAM_LOW)}cmp r2,r1;blo done;{c('r1',cd.RAM_HIGH - cd.BLOB_BYTES)}cmp r2,r1;bhi done;
         mov r12,r2;
-        {c('r1',WINDOW_PRESET)}ldr r0,[r4,r1];movw r3,#{STOCK_LINES};cmp r0,#0;beq chosen;
-        {c('r1',table)}subs r0,#1;ldr r3,[r1,r0,lsl #2];lsrs r3,r3,#16;
+        {c('r1',WINDOW_PRESET)}ldr r0,[r4,r1];mov lr,r0;movw r3,#{STOCK_LINES};cmp r0,#0;beq chosen;
+        {c('r1',down_table)}subs r0,#1;ldr r3,[r1,r0,lsl #2];lsrs r3,r3,#16;
     chosen:mov r4,r3;
         {''.join(f"{c('r2',off)}add r2,r12;ldrh r3,[r2];{known.replace('known', f'k{i}')}b s{i};k{i}:strh r4,[r2];s{i}:" for i, off in enumerate(HEIGHT_OFFSETS))}
+        {c('r2',SIF_PDAF[0] + 2)}add r2,r12;ldrh r3,[r2];cmp r3,#12;bne pdone;ldrh r3,[r2,#2];cmp r3,#12;bne pdone;
+        ldrh r3,[r2,#4];cmp r3,#12;bne pdone;
+        {c('r1',sif_first)}mov r0,lr;ldrh r4,[r1,r0,lsl #1];
+        {''.join(f"{c('r2',off)}add r2,r12;ldrh r3,[r2];{''.join(f'movw r1,#{v};cmp r3,r1;beq pk{i};' for v in sorted(set(SIF_PDAF_FIRST)))}b ps{i};pk{i}:strh r4,[r2];ps{i}:" for i, off in enumerate(SIF_PDAF))}
+    pdone:
         dmb ish;
     done:pop {{r4,pc}};'''
     codes['size_original'] = f'''push {{r4-r7,lr}};movs r4,#0;strh r4,[r2];strh r4,[r2,#2];
@@ -164,14 +478,23 @@ def prepare(plan, f, resources, allocation_size):
         ldrh r0,[r4,#2];movw r1,#{STOCK_LINES};cmp r0,r1;bne done;
         {call('get')}cmp r0,#0;beq done;{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r0,[r0,r1];
         cmp r0,#0;beq done;cmp r0,#{len(PRESETS)-1};bhi done;
-        {c('r1',table)}subs r0,#1;ldr r1,[r1,r0,lsl #2];lsrs r1,r1,#16;strh r1,[r4,#2];
+        {c('r1',down_table)}subs r0,#1;ldr r1,[r1,r0,lsl #2];lsrs r1,r1,#16;strh r1,[r4,#2];
         done:ldr r0,[sp];add sp,#4;pop {{r4,r5,pc}};'''
-    for name in ('record_fix_a', 'record_fix_b', 'lookup_a', 'lookup_b', 'lookup_xy', 'crop_hook', 'lv_size', 'plan_hook', 'plan_original'):
+    rec_table = plan.alloc(struct.pack(f'<{len(PRESETS) - 1}H', *(rec_lines(v) for _, v in PRESETS[1:]))
+                           + bytes(2 * ((len(PRESETS) - 1) & 1)))
+    lv_table = plan.alloc(struct.pack(f'<{len(LV_LINES) - 1}H', *LV_LINES[1:]) + bytes(2 * ((len(LV_LINES) - 1) & 1)))
+    f['lookup_b_tail'] = plan.alloc(bytes(SIZES['lookup_b_tail']))
+    for name in ('record_fix_a', 'record_fix_b', 'lookup_a', 'lookup_b', 'lookup_xy', 'crop_hook', 'lv_size', 'plan_hook', 'plan_original',
+                 'geometry_hook', 'sensor_hook', 'snap_tick', 'aux_heights', *AUX_SITES):
         f[name] = plan.alloc(bytes(SIZES[name]))
     def lv_patch(spec):
         if 'lv_output' not in spec:
             return ''
-        return f'''{c('r1',LV_RECORD)}cmp r4,r1;bne lvskip;lsrs r3,r6,#2;bic r3,r3,#1;strh r3,[r7,#{spec['lv_output']}];lvskip:'''
+        # r2 = preset index - 1 (still live from the table load above).
+        return f'''{c('r1',LV_RECORD)}cmp r4,r1;bne lvskip;{c('r1',lv_table)}ldrh r3,[r1,r2,lsl #1];
+            strh r3,[r7,#{spec['lv_output']}];lvskip:
+            {c('r1',REC_RECORD)}cmp r4,r1;bne recskip;{c('r1',rec_table)}ldrh r3,[r1,r2,lsl #1];cbz r3,recskip;
+            strh r3,[r7,#{spec['lv_output']}];recskip:'''
     for key, spec in LOOKUPS.items():
         first, second = spec['records']
         word, shift = spec['height'] & ~3, (spec['height'] & 2) * 8
@@ -180,7 +503,7 @@ def prepare(plan, f, resources, allocation_size):
             movs r7,#0;{c('r1',first)}cmp r4,r1;beq found;movs r7,#{spec['size']};{c('r1',second)}cmp r4,r1;bne done;
         found:{call('get')}cmp r0,#0;beq done;{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
             cmp r2,#0;beq done;cmp r2,#{len(PRESETS)-1};bhi done;
-            {c('r1',table)}subs r2,#1;ldr r6,[r1,r2,lsl #2];lsrs r6,r6,#16;
+            {c('r1',down_table)}subs r2,#1;ldr r6,[r1,r2,lsl #2];lsrs r6,r6,#16;
             {c('r1',page['state_offset'] + RECORD_OFFSETS[key])}add r0,r1;add r7,r0;
             movs r5,#0;
         copy:ldr r3,[r4,r5];cmp r5,#{word};bne store;bfi r3,r6,#{shift},#16;
@@ -188,10 +511,12 @@ def prepare(plan, f, resources, allocation_size):
             {lv_patch(spec)}dmb ish;mov r4,r7;
         done:mov r0,r4;pop {{r4-r7,pc}};'''
         # Same contract as the stock lookup (r0 = capture code, r1 = variant); record via the fix.
-        codes[f'lookup_{key}'] = f'''push {{r4,lr}};mov r4,r0;{n(LOOKUP_SPLIT)}
-            {c('r1',spec['table'])}add r1,r1,r4,lsl #3;ldr r2,[r1,#4];cmp r2,r0;ble none;
+        tail = f'''{c('r1',spec['table'])}add r1,r1,r4,lsl #3;ldr r2,[r1,#4];cmp r2,r0;ble none;
             movw r2,#{spec['size']};muls r0,r2,r0;ldr r1,[r1];add r0,r1;{call(f'record_fix_{key}')}pop {{r4,pc}};
         none:movs r0,#0;pop {{r4,pc}};'''
+        codes[f'lookup_{key}'] = f'''push {{r4,lr}};mov r4,r0;{n(LOOKUP_SPLIT)}{tail}'''
+        if 'hook' in spec:
+            codes[f'lookup_{key}_tail'] = tail
     codes['lookup_xy'] = f'''push {{r4,lr}};mov r4,r2;{call('lookup_a')}cmp r0,#0;beq done;
         ldrh r1,[r0,#6];strh r1,[r4];ldrh r0,[r0,#2];strh r0,[r4,#2];movs r0,#1;
         done:pop {{r4,pc}};'''
@@ -200,12 +525,12 @@ def prepare(plan, f, resources, allocation_size):
         ldrh r1,[r4,#0x24];movw r2,#{STOCK_LINES};cmp r1,r2;bne go;
         {call('get')}cmp r0,#0;beq go;{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
         cmp r2,#0;beq go;cmp r2,#{len(PRESETS)-1};bhi go;
-        {c('r1',table)}subs r2,#1;ldr r6,[r1,r2,lsl #2];lsrs r6,r6,#16;
+        {c('r1',down_table)}subs r2,#1;ldr r6,[r1,r2,lsl #2];lsrs r6,r6,#16;
         {c('r1',page['state_offset'] + CROP_COPY)}add r5,r0,r1;movs r1,#0;
     copy:ldr r2,[r4,r1];str r2,[r5,r1];adds r1,#4;cmp r1,#{CROP_BYTES};blo copy;
         strh r6,[r5,#0x24];dmb ish;mov r4,r5;
     go:mov r1,r4;{c('r0',CROP_CONTEXT)}ldr r0,[r0];{c('r12',CROP_WRITER | 1)}pop {{r4-r6,lr}};bx r12;'''
-    lv_sizes = plan.alloc(b''.join(struct.pack('<2H', 1400, (v[1] // 4) & ~1) for _, v in PRESETS[1:]))
+    lv_sizes = plan.alloc(b''.join(struct.pack('<2H', 1400, h) for h in LV_LINES[1:]))
     codes['lv_size'] = f'''push {{r2-r4,lr}};{c('r4',LV_SIZE_TABLE)}add r4,r4,r0,lsl #2;
         {c('r1',LV_SIZE_ENTRY)}cmp r4,r1;bne done;
         {call('get')}cmp r0,#0;beq done;{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
@@ -214,14 +539,124 @@ def prepare(plan, f, resources, allocation_size):
     done:mov r0,r4;pop {{r2-r4,pc}};'''
     codes['plan_original'] = f'''push.w {{r4-r12,lr}};mov r4,r0;movs r2,#2;movs r6,#3;
         {c('r12', PLANNER + len(PLANNER_PROLOGUE) + 1)}bx r12;'''
-    codes['plan_hook'] = f'''push {{r4,r5,r6,lr}};mov r4,r0;{call('plan_original')}mov r5,r0;
-        ldrh r1,[r4,#4];movw r2,#1400;cmp r1,r2;bne done;ldrh r1,[r4,#6];movw r2,#794;cmp r1,r2;bne done;
-        {call('get')}cmp r0,#0;beq done;{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
+    # 1400x794 (4K live view) -> lv_table; 4000x2268 (4K recording intermediate) -> rec_table (0 = keep).
+    codes['plan_hook'] = f'''push {{r3-r7,lr}};mov r4,r0;{call('plan_original')}mov r5,r0;
+        ldrh r1,[r4,#4];movw r2,#1400;cmp r1,r2;bne rec;ldrh r1,[r4,#6];movw r2,#794;cmp r1,r2;bne done;
+        movw r7,#794;{c('r6',lv_table)}b pick;
+    rec:movw r2,#4000;cmp r1,r2;bne done;ldrh r1,[r4,#6];movw r2,#{REC_STOCK};cmp r1,r2;bne done;
+        movw r7,#{REC_STOCK};{c('r6',rec_table)}
+    pick:{call('get')}cmp r0,#0;beq done;{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
         cmp r2,#0;beq done;cmp r2,#{len(PRESETS)-1};bhi done;
-        {c('r1',table)}subs r2,#1;ldr r6,[r1,r2,lsl #2];lsrs r6,r6,#19;lsls r6,r6,#1;
-        strh r6,[r4,#6];ldrh r1,[r4,#0xa];movw r2,#794;cmp r1,r2;bne done;strh r6,[r4,#0xa];
-    done:mov r0,r5;pop {{r4,r5,r6,pc}};'''
+        subs r2,#1;ldrh r6,[r6,r2,lsl #1];cmp r6,#0;beq done;
+        strh r6,[r4,#6];ldrh r1,[r4,#0xa];cmp r1,r7;bne done;strh r6,[r4,#0xa];
+    done:mov r0,r5;pop {{r3-r7,pc}};'''
+    # r0 = statistics offset from the state base, r1 = per-preset height table
+    # (index 0 = stock). Return the two heights packed in r0. The original
+    # builders do the remaining calculations.
+    aux_table = plan.alloc(b''.join(struct.pack('<2H', *heights) for heights in AUX_HEIGHTS))
+    standby_table = plan.alloc(b''.join(struct.pack('<2H', *heights) for heights in AUX_STANDBY_HEIGHTS))
+    codes['aux_heights'] = f'''push {{r4,r5,r6,lr}};mov r4,r0;mov r5,r1;{call('get')}cmp r0,#0;beq stock;
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
+        cmp r2,#{len(PRESETS)-1};bhi stock;ldr r3,[r5,r2,lsl #2];
+        {c('r1',page['state_offset'])}add r1,r0;add r1,r4;
+        ldr r2,[r1];adds r2,#1;str r3,[r1,#4];str r2,[r1];mov r0,r3;pop {{r4,r5,r6,pc}};
+    stock:ldr r0,[r5];pop {{r4,r5,r6,pc}};'''
+    single, pair = AUX_SITES.values()
+    # Single builder has already pushed five words. Save five here for aligned calls.
+    codes['aux_single'] = f'''push {{r0,r2-r4,lr}};{c('r3',AUX_TABLE)}subs r3,r2,r3;cmp r3,#16;bhi standby;
+        {c('r0',AUX_STATS)}{c('r1',aux_table)}b look;
+    standby:{c('r3',AUX_STANDBY)}subs r3,r2,r3;cmp r3,#16;bhi keep;
+        {c('r0',AUX_STANDBY_STATS)}{c('r1',standby_table)}
+    look:{call('aux_heights')}uxth r1,r0;
+    keep:pop {{r0,r2-r4,lr}};movs r7,#2;strh r1,[r0,#4];movs r6,#7;ldrh r2,[r0,#2];movs r1,#0;
+        {c('r12',(single[0] + len(single[1])) | 1)}bx r12;'''
+    codes['aux_pair'] = f'''ldrh r1,[r7];strh r1,[r4,#0x1e];ldrh r1,[r6];strh r1,[r4,#0x32];
+        push {{r0,r2,r3,lr}};add.w r3,r7,#0x78;cmp r3,r6;bne keep;
+        {c('r3',AUX_TABLE)}subs r3,r7,r3;cmp r3,#16;bhi standby;
+        {c('r0',AUX_STATS + 8)}{c('r1',aux_table)}b look;
+    standby:{c('r3',AUX_STANDBY)}subs r3,r7,r3;cmp r3,#16;bhi keep;
+        {c('r0',AUX_STANDBY_STATS + 8)}{c('r1',standby_table)}
+    look:{call('aux_heights')}
+        strh r0,[r4,#0x20];lsrs r1,r0,#16;b save;
+    keep:ldrh r1,[r7,#2];strh r1,[r4,#0x20];ldrh r1,[r6,#2];
+    save:strh r1,[r4,#0x34];pop {{r0,r2,r3,lr}};
+        {c('r12',(pair[0] + len(pair[1])) | 1)}bx r12;'''
+    geo = b''
+    for _, v in PRESETS[1:]:
+        d = rec_lines(v) - REC_STOCK if v and rec_lines(v) else 0
+        geo += struct.pack('<4H', RESIZE_IN[0], RESIZE_IN[1] + d, RESIZE_OUT[0], RESIZE_OUT[1] + d)
+    geo_table = plan.alloc(geo)
+    # Replaces the movie-path block 0x10145A44..0x10145A62 (same register results), then may point
+    # r0 (input size) and r8 (output size) at the preset's entries; resumes at 0x1014598E.
+    codes['geometry_hook'] = f'''ldrb.w r5,[r5,#0x4d4];{c('r6',GEOMETRY_TABLE + 0x8c)}add.w r7,r6,r5,lsl #2;
+        adds r6,#0x14;add.w r8,r6,r5,lsl #2;adds r6,#0x14;{c('r0',GEOMETRY_TABLE + 0x78)}add.w r0,r0,r5,lsl #2;
+        push {{r0-r3,r5,r12}};ldr r1,[r0];{c('r2',RESIZE_IN[0] | RESIZE_IN[1] << 16)}cmp r1,r2;bne out;
+        ldr r1,[r8];{c('r2',RESIZE_OUT[0] | RESIZE_OUT[1] << 16)}cmp r1,r2;bne out;
+        {call('get')}cmp r0,#0;beq out;
+        {c('r1',page['state_offset'] + SNAP_OBJ)}str r4,[r0,r1];
+        mov r5,r0;{c('r1',page['state_offset'] + SNAP_BUF)}ldr r2,[r0,r1];cbnz r2,armed;
+        {c('r0',2 * SNAP_SLOT)}movs r1,#0;{n(SNAP_ALLOC)}cbz r0,noarm;{c('r1',page['state_offset'] + SNAP_BUF)}str r0,[r5,r1];
+    armed:{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r5,r1];
+        {c('r1',page['state_offset'] + SNAP_PRESET)}str r2,[r5,r1];dmb ish;
+        {c('r1',page['state_offset'] + SNAP_COUNT)}{c('r2',SNAP_LIMIT)}str r2,[r5,r1];
+    noarm:mov r0,r5;
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
+        cmp r2,#0;beq out;cmp r2,#{len(PRESETS)-1};bhi out;
+        {c('r1',geo_table)}subs r2,#1;add.w r1,r1,r2,lsl #3;str r1,[sp];add.w r8,r1,#4;
+    out:pop {{r0-r3,r5,r12}};{c('r12',GEOMETRY_RESUME | 1)}bx r12;'''
+    # Replaces 0x10132158..0x10132162 (movw r6,#0xc66; cmp r5,#9; movw r0,#0x422), resumes at the bhs.
+    sensor_table = plan.alloc(b''.join(struct.pack('<H', down_lines(v) if v else SENSOR_STOCK) for _, v in PRESETS)
+                              + bytes(2 * (len(PRESETS) & 1)))
+    codes['sensor_hook'] = f'''push {{r0-r3,r12,lr}};{call('get')}movw r6,#{SENSOR_STOCK};cmp r0,#0;beq out;
+        {c('r2',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r2];cmp r2,#{len(PRESETS)-1};bhi out;
+        {c('r1',sensor_table)}ldrh r6,[r1,r2,lsl #1];
+    out:pop {{r0-r3,r12,lr}};movw r0,#0x422;{c('r12',SENSOR_RESUME | 1)}cmp r5,#9;bx r12;'''
+    copy_windows = ''.join(f'''{c('r1',base)}{c('r2',size)}
+    w{i}:ldr r3,[r1],#4;str r3,[r6],#4;subs r2,#4;bne w{i};''' for i, (base, size) in enumerate(SNAP_WINDOWS))
+    # Bound the polling period. Never commit a 1400-wide live-view sample.
+    # Prefer a configured auxiliary bank or 4K ISP, but record the front end
+    # alone if these blocks stay idle. Never dereference the old object pointer.
+    rec_heights = plan.alloc(b''.join(struct.pack('<H', rec_lines(v) if v else REC_STOCK) for _, v in PRESETS))
+    codes['snap_tick'] = f'''push {{r4-r6,lr}};mov r4,r0;{c('r1',SNAP_COUNT)}ldr r0,[r4,r1];cmp r0,#0;beq done;
+        subs r0,#1;str r0,[r4,r1];movw r3,#{SNAP_LIMIT};subs r3,r3,r0;cmp r3,#{SNAP_DELAY};blo done;
+        {c('r1',0x20069208)}ldr r0,[r1];movw r2,#4000;cmp r0,r2;bne done;
+        ldr r0,[r1,#4];{c('r1',SNAP_PRESET)}ldr r5,[r4,r1];cmp r5,#{len(PRESETS)-1};bhi done;
+        {c('r1',rec_heights)}ldrh r6,[r1,r5,lsl #1];cmp r0,r6;bne done;
+        cmp r3,#{SNAP_FALLBACK};bhs take;
+        {c('r1',0x20380048)}ldr r0,[r1];lsrs r0,r0,#16;cmp r0,r2;beq take;
+        {c('r1',0x203C0048)}ldr r0,[r1];lsrs r0,r0,#16;cmp r0,r2;beq take;
+        {c('r1',0x20203280)}movs r2,#4;movw r6,#1000;
+    bank:ldr r0,[r1];uxth r0,r0;cmp r0,r6;beq take;add.w r1,r1,#0x400;subs r2,#1;bne bank;b done;
+    take:{c('r1',SNAP_COUNT)}movs r0,#0;str r0,[r4,r1];
+        {c('r1',SNAP_SEQ)}ldr r5,[r4,r1];adds r5,#1;
+        {c('r1',SNAP_BUF)}ldr r6,[r4,r1];cmp r6,#0;beq done;
+        and r0,r5,#1;{c('r1',SNAP_SLOT)}muls r0,r1,r0;add r6,r0;
+        movs r0,#0;str r0,[r6];add r6,#4;
+        {c('r1',SNAP_PRESET)}ldr r0,[r4,r1];str r0,[r6],#4;
+        {c('r1',SNAP_OBJ)}ldr r1,[r4,r1];str r1,[r6],#4;str r3,[r6],#4;
+        {c('r1',AUX_STATS)}add r1,r4;movs r2,#4;
+    stats:ldr r3,[r1],#4;str r3,[r6],#4;subs r2,#1;bne stats;
+        {copy_windows}
+        and r0,r5,#1;{c('r1',SNAP_SLOT)}muls r0,r1,r0;{c('r6',SNAP_BUF)}ldr r6,[r4,r6];add r6,r0;dmb ish;str r5,[r6];
+        {c('r1',SNAP_SEQ)}str r5,[r4,r1];
+    done:pop {{r4-r6,pc}};'''
+    hooked = codes['spi_hook']
+    assert hooked.count('nowin:') == 1, 'spi hook layout changed'
+    codes['spi_hook'] = hooked.replace('nowin:', f"nowin:mov r0,r4;{call('snap_tick')}")
     from ...assembly import jump as _jump
+    for name, (site, original) in AUX_SITES.items():
+        plan.edit(site, _jump(site, f[name], len(original)), '4K auxiliary descriptor: ' + name, original)
+    actual = plan.image.read(GEOMETRY_SITE, len(GEOMETRY_BYTES))
+    if actual != GEOMETRY_BYTES:
+        raise ValueError(f'Unexpected resize-geometry movie block: {actual.hex()}')
+    plan.edit(GEOMETRY_SITE, _jump(GEOMETRY_SITE, f['geometry_hook'], len(GEOMETRY_BYTES)),
+              'Preset-height 4K recording resize geometry', GEOMETRY_BYTES)
+    # window24 enlarged the ring at ALLOC_SITE (3 x 4 MiB): applied on camera, band unchanged -> not installed.
+    actual = plan.image.read(SENSOR_SITE, len(SENSOR_BYTES))
+    if actual != SENSOR_BYTES:
+        raise ValueError(f'Unexpected sensor size site: {actual.hex()}')
+    plan.edit(SENSOR_SITE, _jump(SENSOR_SITE, f['sensor_hook'], len(SENSOR_BYTES)),
+              'Preset readout height in the 4K sensor size', SENSOR_BYTES)
     actual = plan.image.read(PLANNER, len(PLANNER_PROLOGUE))
     if actual != PLANNER_PROLOGUE:
         raise ValueError(f'Unexpected buffer planner prologue: {actual.hex()}')
@@ -241,8 +676,12 @@ def prepare(plan, f, resources, allocation_size):
         actual = plan.image.read(spec['site'], len(spec['prologue']))
         if actual != spec['prologue']:
             raise ValueError(f"Unexpected capture-record lookup prologue at {spec['site']:#x}: {actual.hex()}")
-        plan.edit(spec['site'], _jump(spec['site'], f[f'lookup_{key}'], len(spec['prologue'])),
-                  'Serve preset-height 4K capture record', spec['prologue'])
+        site, displaced, target = spec['site'], spec['prologue'], f[f'lookup_{key}']
+        if 'hook' in spec:
+            site, displaced, target = spec['hook'], spec['hook_prologue'], f[f'lookup_{key}_tail']
+            if plan.image.read(site, len(displaced)) != displaced:
+                raise ValueError(f'Unexpected capture-record lookup body at {site:#x}')
+        plan.edit(site, _jump(site, target, len(displaced)), 'Serve preset-height 4K capture record', displaced)
     actual = plan.image.read(LOOKUP_XY, 8)
     if actual != LOOKUP_XY_PROLOGUE:
         raise ValueError(f'Unexpected capture-record offset lookup prologue: {actual.hex()}')
@@ -258,12 +697,16 @@ def prepare(plan, f, resources, allocation_size):
 
 
 def finish(plan, f, extension, identifiers):
+    # The picker registers after this page, so its entry is known only now.
+    codes = extension['codes']
+    codes['bitrate_action'] = codes['bitrate_action'].replace('PICKER_SHOW;', n(f['picker_show']))
     cs.finish(plan, f, extension, identifiers, sizes=SIZES)
     feature = plan.features.pop('cmos_spi')
     feature.update(rows=ROWS, window=dict(
         signature=bytes(SIGNATURE).hex(), registers=dict(start='0x000A', lines='0x000C'),
         stock=dict(start=STOCK_START, lines=STOCK_LINES),
-        presets=[dict(label=label, start=v[0], lines=v[1]) if v else dict(label=label) for label, v in PRESETS],
+        presets=[dict(label=label, start=v[0], lines=v[1], downstream_lines=down_lines(v)) if v else dict(label=label)
+                 for label, v in PRESETS],
         preset_offset=WINDOW_PRESET, buffer_offset=WINDOW_BUFFER, status_base=WINDOW_STATUS,
         behaviour='4K main drive-mode packet copied and rewritten in RAM; drive data and NOR unchanged',
         height_offsets=[hex(o) for o in HEIGHT_OFFSETS],
@@ -275,4 +718,20 @@ def finish(plan, f, extension, identifiers):
         raw_size_getter=dict(site=hex(RAW_SIZE), displaced=RAW_SIZE_PROLOGUE.hex(),
                              rule=f'{RAW_WIDTH}x{STOCK_LINES} reported as {RAW_WIDTH}x<preset lines> while a preset is active')))
     feature['status_codes'] = list(STATUS)
+    feature['preview'] = dict(preset=FULL_PRESET, isp=[1392, PREVIEW_H], active=[1390, PREVIEW_H],
+                              reference=[1920, PREVIEW_REF_H], lcd=[720, PREVIEW_LCD_H], top=PREVIEW_TOP,
+                              stats_offset=PREVIEW_STATS, counters=PREVIEW_COUNTERS, probes_offset=PREVIEW_PROBES,
+                              sites={name: hex(site) for name, (site, _) in PREVIEW_SITES.items()})
+    feature['movie_aspect'] = dict(site=hex(TKHD_SITE), stats_offset=TKHD_STATS, preset=FULL_PRESET,
+                                   coded=[3840, 2160], display=[3840, TKHD_HEIGHT], timescale=24000)
+    feature['auxiliary'] = dict(table=hex(AUX_TABLE), heights=AUX_HEIGHTS, stats_offset=AUX_STATS,
+                                standby_table=hex(AUX_STANDBY), standby_heights=AUX_STANDBY_HEIGHTS,
+                                standby_stats_offset=AUX_STANDBY_STATS,
+                                sites={name: hex(site) for name, (site, _) in AUX_SITES.items()})
+    feature['snapshot'] = dict(buffer='runtime', buffer_pointer_offset=SNAP_BUF, sequence_offset=SNAP_SEQ,
+                               slots=2, slot_bytes=SNAP_SLOT, header=SNAP_HEADER,
+                               object_bytes=SNAP_OBJ_BYTES, delay=SNAP_DELAY, fallback=SNAP_FALLBACK, limit=SNAP_LIMIT,
+                               windows=[[hex(b), size] for b, size in SNAP_WINDOWS],
+                               layout='slot = seq & 1: seq (written last), armed preset, geometry pointer, tick, '
+                                      'single hits/heights, pair hits/heights, then each window')
     plan.features['cmos_window'] = feature

@@ -34,13 +34,20 @@ WINDOWS = ((0x10000000, 0x14000000), (0x80000000, 0xE0000000))  # NOR XIP, DDR: 
 # Sensor front-end, CMOS/TG driver, capture gates and timer channels: 32-bit loads only,
 # word-aligned, at most MMIO_LIMIT bytes per request. The 0x20380000 block repeats per
 # channel every 0x40000 (writers add channel << 18); channel 1 is 0x203C0000.
-MMIO_WINDOWS = ((0x20380000, 0x20390000), (0x20200000, 0x20206000), (0x20068000, 0x2006C000),
-                (0x2C011000, 0x2C012000), (0x203C0000, 0x203D0000))
+MMIO_WINDOWS = ((0x20380000, 0x20390000), (0x20200000, 0x20206000), (0x20060000, 0x20080000),
+                (0x2C011000, 0x2C012000), (0x203C0000, 0x203D0000),
+                # window35: remaining blocks loaded by literal from other drivers. 0x20130000-0x2013D000 is
+                # left out: reading 0x20130000 hung the camera into a watchdog restart (2026-12-19).
+                (0x20010000, 0x20017000), (0x20023000, 0x20024000), (0x20043000, 0x20044000),
+                (0x20100000, 0x20103000), (0x20140000, 0x2014E000),
+                (0x20160000, 0x20180000), (0x201A0000, 0x201A1000))
 MMIO_LIMIT = 0x1000
 SIZES = dict(wrapper=96, execute=640, idle=8)
 
 
-def add(plan):
+def add(plan, fallback=None):
+    """FALLBACK: Thumb address that handles every other opcode instead of the stock lookup (a card
+    patch passes the resident EG's own lookup hook, which this edit replaces), entered with r0 = opcode."""
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
     record = plan.alloc(struct.pack('<7I', OPCODE, 1, 0, 0, f['execute'] | 1, f['idle'] | 1, f['idle'] | 1))
     checks = ''.join(f'''{c('r0', low)}cmp r5,r0;blo w{i};{c('r0', high)}cmp r1,r0;bls inside;w{i}:'''
@@ -48,9 +55,10 @@ def add(plan):
     mmio_checks = ''.join(f'''{c('r0', low)}cmp r5,r0;blo m{i};{c('r0', high)}cmp r1,r0;bls mmio;m{i}:'''
                           for i, (low, high) in enumerate(MMIO_WINDOWS))
     codes = {}
+    other = (f'''push {{r4,r5,r6,lr}};movs r4,#0;mov r6,r0;{n(LOOKUP_CALL)}
+        {c('r12', LOOKUP_RESUME | 1)}bx r12;''' if fallback is None else f"{c('r12', fallback | 1)}bx r12;")
     codes['wrapper'] = f'''movw r1,#{OPCODE};cmp r0,r1;bne stock;{c('r0', record)}bx lr;
-        stock:push {{r4,r5,r6,lr}};movs r4,#0;mov r6,r0;{n(LOOKUP_CALL)}
-        {c('r12', LOOKUP_RESUME | 1)}bx r12;'''
+        stock:{other}'''
     # execute(context, request): request +0 length, +6 code, +0xC parameters.
     codes['execute'] = f'''push {{r4-r8,lr}};sub sp,#8;mov r4,r1;
         ldr r0,[r4];subs r0,#12;lsrs r0,r0,#2;cmp r0,#2;blo invalid;

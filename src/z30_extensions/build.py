@@ -67,7 +67,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           build_tag='dev', resident_id=None, ready_banner=True, banner_debug=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False, fn_dial_log=False,
-          oversampled_1080p=False, shot_timing=False):
+          oversampled_1080p=False, shot_timing=False, cmos_window=None):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -201,7 +201,15 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
+            cmos_window=bool(cmos_window),
             build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
+    if cmos_window:
+        # research (card builds): CMOS readout-window page + read-only PTP 0x9FF1,
+        # docs/open-gate-32-readout.md. cmos_window = dict(ptp_fallback=resident PTP hook).
+        if not card or 'bitrate-slowmo-uncap' in features:
+            raise ValueError('The CMOS window page is a card research build without the bitrate page')
+        from .features.research.ptp_read import add as add_ptp_read
+        add_ptp_read(plan, fallback=cmos_window['ptp_fallback'])
     if 'mtp-fast' in features:
         from .features.connect.mtp_fast import add
         add(plan)
