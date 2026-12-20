@@ -70,7 +70,7 @@ class PageTextTests(unittest.TestCase):
         from z30_extensions.build import build
         from z30_extensions.container import extract_eg
         cls.stock = extract_eg(SOURCE.read_bytes())
-        cls.image, cls.report = build(cls.stock, ['full', 'imenu-page2', 'photo-lut'], menu_tab=True)
+        cls.image, cls.report = build(cls.stock, ['full', 'imenu-page2', 'photo-lut', 'starlight'], menu_tab=True)
         features = cls.report['features']
         menu = features['menu_framework']
         cls.fn = {k: int(v, 16) & ~1 for k, v in menu['functions'].items()}
@@ -154,7 +154,7 @@ class PageTextTests(unittest.TestCase):
             written = self.run_logged(fx, address)
             fresh[page] = {slot: fx.slots[slot] for slot in written & POOLED}
             self.assertTrue(fresh[page], page)
-        self.assertEqual(set(fresh), {'aftrk', 'cdisp', 'rednight', 'isodbl', 'soft', 'flock', 'skin', 'status', 'plut', 'plutst', 'np3'})
+        self.assertEqual(set(fresh), {'aftrk', 'cdisp', 'rednight', 'star', 'isodbl', 'soft', 'flock', 'skin', 'status', 'plut', 'plutst', 'np3'})
         fx = self.fixture()
         order = list(self.pages)
         for page in order + order[::-1]:

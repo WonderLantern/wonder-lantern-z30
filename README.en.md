@@ -100,6 +100,7 @@ The presets below are not included in `full` and can be selected individually or
 | `battery-percent` | Experimental: displays exact battery percentage on the photo live-view battery icon (red at ≤20%); always on | — |
 | `net-priority` | Experimental: network priority menu (Stock / Higher / Aggressive) for Wi-Fi / PTP-IP tasks | — |
 | `af-priority` | Experimental: raises CONTAF / AF_AREA task priorities for AF-C (full-flash builds only) | — |
+| `starlight` | Longer photo live-view exposure at a lower frame rate. Offline experiment, untested on hardware | [Timing and limits](docs/starlight.md) |
 
 > Note: the former standalone `imu-embedding` preset has been integrated into `gyro-evr` as a menu toggle and is kept as a legacy alias for `gyro-evr`. See [Gyroflow metadata](docs/imu-embedding.md).
 

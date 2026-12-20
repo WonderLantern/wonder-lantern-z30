@@ -188,8 +188,12 @@ def prepare(plan, f, resources, allocation_size, window=None, sizes=SIZES):
         {c('r2',window['table'])}subs r0,#1;ldr r3,[r2,r0,lsl #2];
         strb r3,[r1,#13];lsrs r3,r3,#8;strb r3,[r1,#14];lsrs r3,r3,#8;strb r3,[r1,#15];lsrs r3,r3,#8;strb r3,[r1,#16];
         str r1,[sp,#16];
+        REWRITE_COUNT
         PDAF_SET
     nowin:'''
+        counter = window.get('rewrite_counter')
+        rewrite = rewrite.replace('REWRITE_COUNT', '' if counter is None else
+            f"{c('r2',counter)}ldr r3,[r4,r2];adds r3,#1;str r3,[r4,r2];")
     if pd:
         rewrite = rewrite.replace('PDAF_SET', f'''ldrb r3,[r1,#13];ldrb r12,[r1,#14];orr r3,r3,r12,lsl #8;
         movw r12,#{pd['stock_first'] + window_stock_start(window)};subs r3,r12,r3;{c('r1',pd['flag'])}str r3,[r4,r1];''')

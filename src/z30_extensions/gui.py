@@ -33,6 +33,7 @@ PRESET_LABELS_EN = {
     'liveview-dual': 'Histogram and level together on a new full-info DISP page; replaced by custom-disp, not in full, cannot be combined with custom-disp',
     'custom-disp': 'Custom DISP: Focus & display -> Custom DISP sets the level (OFF / Stock / Type A), the histogram and detailed / simple info for each of DISP 0-3; DISP 4 stays Monitor off; OFF is exactly stock; saved in Z30/WL.CFG; included in full, replaces liveview-dual and level-type-a',
     'shutter-sound': 'Custom electronic shutter sound',
+    'starlight': 'Experimental photo LV integration at 1/15, 1/8 or 1/4 s. Fn toggle. Not camera tested. Off at startup, outside full.',
     'red-night': 'Astro Red Night Mode (Focus & display -> Red night mode): hardware LCD output matrix switches the entire display (live view, menus, playback) to pure red (OFF / Red light / Dim red / Ultra-dim) with zero CPU cost and no effect on photos, videos, or HDMI; included in full',
     'm900': '900-second exposure in M mode',
     'mtp-fast': 'Faster MTP property list queries',
@@ -74,7 +75,7 @@ PRESET_TITLES = {
         'portrait-ui': '竖拍显示', 'gyro-evr': '陀螺仪电子防抖', '3d-tracking': '3D 跟踪',
         'af-frame-colour': '对焦框颜色', 'af-tracker': 'AF-C 跟踪', 'focus-lock': '对焦范围锁', 'level-type-a': 'Type A 水平仪', 'iso-double-click': '双击 ISO 自动 ISO', 'af-priority': 'AF 优先级（实验）', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
         'nef-uncompressed': 'NEF 固定未压缩', 'nef-compressed': 'NEF 固定压缩',
-        'battery-percent': '电量百分比', 'net-priority': '网络优先级', 'film-grain': '胶片颗粒', 'soft-focus': '柔焦', 'skin-soften': '美颜磨皮', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
+        'starlight': '星光视图（实验）', 'battery-percent': '电量百分比', 'net-priority': '网络优先级', 'film-grain': '胶片颗粒', 'soft-focus': '柔焦', 'skin-soften': '美颜磨皮', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
     },
     'en': {
         'full': 'Everything', 'liveview-dual': 'Histogram + level', 'custom-disp': 'Custom DISP', 'red-night': 'Red night mode', 'shutter-sound': 'Custom shutter sound',
@@ -84,7 +85,7 @@ PRESET_TITLES = {
         'portrait-ui': 'Portrait layout', 'gyro-evr': 'Gyro e-VR', '3d-tracking': '3D tracking',
         'af-frame-colour': 'AF frame colours', 'af-tracker': 'Enhanced AF-C', 'focus-lock': 'Focus limit', 'level-type-a': 'Type A level', 'iso-double-click': 'ISO double press', 'af-priority': 'AF priority (experimental)', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
         'nef-uncompressed': 'NEF fixed uncompressed', 'nef-compressed': 'NEF fixed compressed',
-        'battery-percent': 'Battery percent', 'net-priority': 'Network priority', 'film-grain': 'Film grain', 'soft-focus': 'Soft focus', 'skin-soften': 'Skin softening', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
+        'starlight': 'Starlight view (trial)', 'battery-percent': 'Battery percent', 'net-priority': 'Network priority', 'film-grain': 'Film grain', 'soft-focus': 'Soft focus', 'skin-soften': 'Skin softening', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
     },
 }
 

@@ -87,7 +87,7 @@ def prepare(plan, f, resources, allocation_size):
     plan.level_get = f['level_get']
     plan.level_restore = f['level_restore']
     return dict(page_offset=page_offset, state_offset=state_offset,
-                allocation_size=state_offset + 16, codes=codes)
+                allocation_size=state_offset + 24, codes=codes)   # +16 / +20: photo/level.py refresh
 
 
 def finish(plan, f, extension, identifiers):

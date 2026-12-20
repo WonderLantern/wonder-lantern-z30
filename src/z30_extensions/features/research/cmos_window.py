@@ -104,12 +104,11 @@ LOOKUPS = dict(
 LV_RECORD = 0x115A7B80
 REC_RECORD = 0x115A7D3C    # record b, capture code 8: 4K recording, 5600 x 3174 -> 4000 x 2268 (+0x6C)
 REC_STOCK = 2268
-# Live-view frame size: 0x1020C010(aspect) returns &table[0x115A4CC0 + aspect*4] (u16 width, height;
-# 1400x932 for 3:2, 1400x794 for 16:9). Its callers derive the live-view buffer pitch and size.
-# With a preset the 16:9 entry is served as 1400 x (preset/4, even); every other entry unchanged.
+# Both direct callers of the aspect getter (0x10143D62 and 0x10143EB6)
+# are photo paths. Movie standby uses constants. Leave the getter stock.
 LV_SIZE_GETTER = 0x1020C010
-LV_SIZE_PROLOGUE = bytes.fromhex('7f49403101eb8000')
-LV_SIZE_TABLE, LV_SIZE_ENTRY = 0x115A4CC0, 0x115A4CC8
+FRAME_BYTES = 0x10143E72
+FRAME_BYTES_PROLOGUE = bytes.fromhex('70b5437800214e4c00f50052')
 # Buffer planner 0x10143CD2(plan, settings) fills {type u8, ..., pitch u16 @2, width @4, height @6,
 # width @8, height @0xA}. In 4K movie mode it hard-codes live view 1400x794 (0x10143DD0/DD4) and the
 # recording intermediate 4000x2268. With a preset a planned 1400x794 becomes 1400 x (preset/4, even);
@@ -143,6 +142,7 @@ PREVIEW_SITES = {
     'preview_isp': (0x10145938, bytes.fromhex('dff8d4c295f8d4540cf1500cf5e7')),
     'preview_body': (0x10145E3C, bytes.fromhex('0420009404aa3b46')),
     'preview_submit': (0x1009E58C, bytes.fromhex('1d9a41f24471444863181832')),
+    'preview_graph': (0x1009F5A8, bytes.fromhex('d5f8a800002801d0')),
 }
 PREVIEW_COUNTERS = ('standby_isp', 'standby_body', 'standby_submit', 'rec_body', 'rec_submit')
 # The native MOV video constructor writes the integer half of the 16.16
@@ -150,7 +150,30 @@ PREVIEW_COUNTERS = ('standby_isp', 'standby_body', 'standby_submit', 'rec_body',
 TKHD_SITE = 0x102EEEEE
 TKHD_BYTES = bytes.fromhex('d4f8341404f2311062f131fb')
 TKHD_HEIGHT = 2532  # measured Full field of view, tested on DSC_1195.MOV
-assert PREVIEW_H == 918 and 2 * 1392 * PREVIEW_H <= 0x1105800
+# MoviePlayApplicationService caches width, height and resolution class at
+# 0xC29024B8 +2/+4/+6. 0x103E5C5E derives UV from width * align16(height).
+# Normalize the local height before BOTH the store and the class switch.
+PLAYBACK_SITE = 0x104E58C6
+PLAYBACK_BYTES = bytes.fromhex('80b24ff0050804274ff00209')
+# window43: the application cache was already 3840x2160, but the independent
+# demux completion (event 0x43060010) copied 3840x2532 into the decoder.
+# Both start and restart classify the latter as 1080p at 0x10540B3E.
+DECODER_EVENT = 0x10540058
+DECODER_COPY = 0x105400AC
+DECODER_BYTES = bytes.fromhex('d7485c220c46f03859f492ed')
+DECODER_INFO = 0xC1F5C898
+DECODER_CLASS = 0x10540B3E
+# window44: the Z30 submitted 720x400 at y=40. Each LCD frame has
+# contiguous Y/UV planes and the observed pool step was 0x151800.
+MOVIE_LCD = 0xC290263C
+MOVIE_OUTPUT = 0xC290800C  # +0x1c in 0x10501C4C, cleared at 0x10501EE4
+MOVIE_SCALE = 0x10542BD0
+MOVIE_SCALE_BYTES = bytes.fromhex('05f154001c220546')
+MOVIE_SUBMIT = 0x1050182C
+MOVIE_SUBMIT_BYTES = bytes.fromhex('c4e91b10009204f16c02')
+MOVIE_LCD_H = 480  # 3:2, maintain the stock 16-line alignment
+assert 720 * MOVIE_LCD_H * 2 <= 0x151800
+assert PREVIEW_H == 918 and 2 * 1392 * PREVIEW_H <= 0xB7C600
 assert 768 * 512 <= 0x12D400 and 0x12D400 + 768 * 256 <= 0x1C4000
 # Recording ring 0x100B33EC -> 0x101452DA(obj, 4): 4 x 0x351A00 from the pool at 0x87AB1400 (next pool at
 # 0x88800000). Fixed-rate line store: 0x351A00 / 1504 bytes = 2313 lines, the intermediate row where
@@ -227,7 +250,15 @@ AUX_STANDBY_STATS = TKHD_STATS + 16   # standby single hits/heights, pair hits/h
 PDAF_FLAG = AUX_STANDBY_STATS + 16    # focus-pixel start row for this sequence, 0 = leave packets
 PDAF_BUFFER = PDAF_FLAG + 4           # 0x0800 packet copy at +0, 0x081D at +16
 PDAF_STATS = PDAF_BUFFER + 32         # rewrites of the 0x0800 and 0x081D packets
-STATE_BYTES = PDAF_STATS + 8
+PLAYBACK_STATS = PDAF_STATS + 8  # visits, last input w/h, matched clips (visits)
+SWITCH_STATS = PLAYBACK_STATS + 12  # rewritten SPI packets, standby plans, mode, pitch, height
+DECODER_STATS = SWITCH_STATS + 20  # valid headers, last width, original height, corrections
+GRAPH_STATS = DECODER_STATS + 16
+GRAPH_SLOTS = 16
+MOVIE_TAG = GRAPH_STATS + 32 * GRAPH_SLOTS
+ICON_LOG_ENTRIES = 512
+ICON_LOG_OFFSET = MOVIE_TAG + 4
+STATE_BYTES = ICON_LOG_OFFSET + 4 + 2 * ICON_LOG_ENTRIES
 SNAP_DELAY = 48                  # earliest sample, in CMOS serial writes
 SNAP_FALLBACK = 96               # capture the front end even if both ISP channels are idle
 SNAP_LIMIT = 2000
@@ -241,9 +272,11 @@ STATUS = cs.STATUS + tuple(label for label, _ in PRESETS)
 WINDOW_STATUS = len(cs.STATUS)
 SIZES = dict(cs.SIZES, bitrate_labels=448, bitrate_action=256, spi_hook=1024, window_cycle=1024,
              size_hook=192, size_original=32, record_fix_a=192, record_fix_b=256, lookup_a=96, lookup_b=96, lookup_b_tail=96,
-             lookup_xy=64, crop_hook=160, lv_size=96, plan_hook=192, plan_original=24, geometry_hook=320, sensor_hook=128, snap_tick=512,
+             lookup_xy=64, crop_hook=160, plan_hook=256, plan_original=24, geometry_hook=320, sensor_hook=128, snap_tick=512,
+             frame_bytes=160, frame_bytes_original=32, playback_height=160, decoder_copy=192,
+             movie_tag=64, movie_scale=208, movie_submit=144,
              aux_single=192, aux_pair=224, aux_heights=128,
-             preview_match=208, preview_isp=160, preview_body=144, preview_submit=192,
+             preview_match=240, preview_isp=176, preview_body=144, preview_submit=192, preview_graph=256,
              preview_probe=128, tkhd_height=160,
              window_set=1024, window_pick=64)
 # Open gate rows at the end of the stock Frame size/frame rate list (page 205, 13 rows:
@@ -263,7 +296,7 @@ REFRESH_BLOCKS = ('open_gate',)
 OK_EVENTS = (0x256, 0x25B, 0x27E)
 SIZES.update({f'og_row{i}': 64 for i in range(len(OG_LABELS))})
 SIZES.update({f'fs_wrap{i}': 64 for i in range(FRAME_ROWS)})
-SIZES.update(og_focus=128, init_framesize=96, select_framesize=128, image_remap=160)
+SIZES.update(og_focus=128, init_framesize=96, select_framesize=128, image_remap=224)
 # Stock 0x10132128(request, size_out, offset_out) returns the sensor raw size per capture
 # code (5600x3174 for the 4K codes 4 and 8). With a preset active the wrapper reports
 # the preset's line count for exactly that size, so capture is configured for the taller
@@ -329,11 +362,13 @@ def _preview(plan, f, page):
     # r0 = capture settings, r1 = byte offset in the standby counters.
     # During recording only the LCD branch is eligible, with the same mode
     # (+0x4D6: 6 at 24p, 4 at 30p measured on DSC_1213, 5 assumed for 25p)
-    # checks as the recording geometry. Require the measured internal panel,
-    # normal movie view and stock rectangle. Never edit shared settings.
+    # checks as the recording geometry. Only the LCD stages depend on the
+    # panel rectangle. The 4K standby ISP can be built before that is ready.
     codes['preview_match'] = f'''push {{r4,lr}};mov r4,r1;
         ldrh r1,[r0];cmp r1,#1;bne skip;
         ldrh.w r1,[r0,#0x4d4];movw r2,#0x202;cmp r1,r2;bne skip;
+        cmp r4,#0;bne outputs;ldr r1,[r0,#4];cmp r1,#0;beq skip;b standby;
+    outputs:
         ldrb.w r1,[r0,#0xac];cmp r1,#1;beq panel;
         cmp r1,#5;bne skip;ldr r1,[r0,#4];cmp r1,#0;bne skip;
         ldrb.w r1,[r0,#0x46c];cmp r1,#1;bne skip;
@@ -343,20 +378,22 @@ def _preview(plan, f, page):
         ldr.w r1,[r0,#0xcc];cmp r1,#{38 << 16};bne skip;
         ldr.w r1,[r0,#0xd0];{c('r2',720 | (442 << 16))}cmp r1,r2;bne skip;
         ldr r1,[r0,#4];cmp r1,#1;beq standby;cmp r1,#0;bne skip;
-        cmp r4,#0;beq skip;ldrb.w r1,[r0,#0x4d6];cmp r1,#2;beq recording;cmp r1,#4;blo skip;cmp r1,#6;bhi skip;
+        ldrb.w r1,[r0,#0x4d6];cmp r1,#2;beq recording;cmp r1,#4;blo skip;cmp r1,#6;bhi skip;
     recording:adds r4,#8;
     standby:{n(f['get'])}cmp r0,#0;beq skip;
         {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne skip;
         {c('r1',page['state_offset'] + PREVIEW_STATS)}add r1,r0;
         ldr r2,[r1,r4];adds r2,#1;str r2,[r1,r4];movs r0,#1;pop {{r4,pc}};
     skip:movs r0,#0;pop {{r4,pc}};'''
-    # The stock tail derives pitch and UV from the selected input. Leave the
-    # half-height path and the separate recording geometry hook untouched.
+    # The stock tail derives pitch and UV from the selected input. Support
+    # both 0x1b pool layouts from 0x10145B3A. Exclude half-height and record.
     codes['preview_isp'] = f'''push {{r0-r3,r12,lr}};
         ldrb.w r1,[r5,#0x4d4];{c('r2',GEOMETRY_TABLE + 0x50)}add.w r9,r2,r1,lsl #2;
         cmp.w r10,#0x1b;bne keep;
         {c('r2',GEOMETRY_TABLE + 8)}cmp r0,r2;bne keep;adds r2,#0x28;cmp r8,r2;bne keep;
-        ldr r1,[r4,#4];ldr r1,[r1,#4];{c('r2',0x1105800)}cmp r1,r2;bne keep;
+        ldr r1,[r4,#4];ldr r1,[r1,#4];{c('r2',0x1105800)}cmp r1,r2;beq match;
+        {c('r2',0xb7c600)}cmp r1,r2;bne keep;
+    match:
         mov r0,r5;movs r1,#0;{n(f['preview_match'])}cbz r0,keep;
         {c('r0',sizes)}str r0,[sp];add.w r8,r0,#4;add.w r9,r0,#8;
     keep:ldrb.w r5,[r5,#0x4d4];pop {{r0-r3,r12,lr}};{c('r12',0x10145993)}bx r12;'''
@@ -383,6 +420,36 @@ def _preview(plan, f, page):
         push {{r2,lr}};mov r0,r4;movs r1,#8;{n(f['preview_match'])}pop {{r2,lr}};cbz r0,keep;
         {c('r2',rect)}
     keep:movw r1,#0x1744;{c('r0',0x10098F61)}adds r3,r4,r1;{c('r12',0x1009E599)}bx r12;'''
+    # Observe the graph's own copies after all four native copies. Keep only
+    # dimensions and plane deltas per selector sequence, never frame pointers.
+    codes['preview_graph'] = f'''push {{r0-r3,r6-r8,lr}};
+        add.w r6,r4,#0x14;addw r7,r4,#0x254;
+        ldrh r1,[r6,#0x1a];cmp r1,#1392;bne done;
+        ldrh r1,[r7,#0x1a];cmp r1,#768;bne done;
+        {n(f['get'])}cmp r0,#0;beq done;
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne done;
+        {c('r1',page['state_offset'] + cs.ct.LOG_INDEX)}ldr r8,[r0,r1];cmp r8,#0;beq done;
+        {c('r1',page['state_offset'] + GRAPH_STATS)}add r0,r1;
+        and r1,r8,#{GRAPH_SLOTS - 1};add.w r0,r0,r1,lsl #5;
+        ldr r1,[r0];cmp r1,r8;beq update;
+        movs r1,#0;str r1,[r0,#4];str r1,[r0,#24];str r1,[r0,#28];
+    update:
+        movs r1,#0;str r1,[r0];dmb ish;
+        ldr r1,[r0,#4];adds r1,#1;str r1,[r0,#4];
+        ldrh r1,[r6,#0x20];str r1,[r0,#8];
+        ldr r2,[r6,#0x30];ldr r3,[r6,#0x2c];subs r2,r3;str r2,[r0,#12];
+        ldrh r3,[r7,#0x24];str r3,[r0,#16];
+        ldr r3,[r7,#0x30];ldr r7,[r7,#0x2c];subs r3,r7;str r3,[r0,#20];
+        movw r7,#{PREVIEW_H};cmp r1,r7;beq planes;
+        ldr r7,[r0,#24];adds r7,#1;str r7,[r0,#24];
+    planes:
+        movw r7,#1392;mul r1,r7,r1;cmp r1,r2;bne bad;
+        {c('r7',0x12d400)}cmp r3,r7;beq publish;
+    bad:ldr r7,[r0,#28];adds r7,#1;str r7,[r0,#28];
+    publish:dmb ish;str r8,[r0];
+    done:pop {{r0-r3,r6-r8,lr}};
+        ldr.w r0,[r5,#0xa8];cmp r0,#0;beq resume;str.w r0,[r4,#0x734];
+    resume:{c('r12',0x1009F5B5)}bx r12;'''
     for name, (site, original) in PREVIEW_SITES.items():
         plan.edit(site, jump(site, f[name], len(original)), '4K Full preview: ' + name, original)
 
@@ -390,6 +457,15 @@ def _preview(plan, f, page):
 def _movie_aspect(plan, f, page):
     """Set only the display height of the current Full 4K MOV video track (24p, 25p or 30p timescale)."""
     from ...assembly import jump
+    # Playback may precede menu allocation. The card payload is writable
+    # RAM. Direct EG builds must use the menu state instead of ROM.
+    f['movie_tag'] = plan.alloc(bytes(SIZES['movie_tag']))
+    if plan.card:
+        page['codes']['movie_tag'] = c('r0', plan.alloc(bytes(4))) + 'bx lr;'
+    else:
+        page['codes']['movie_tag'] = f'''push {{r4,lr}};{n(f['bitrate_get'])}cbz r0,done;
+            {c('r1',MOVIE_TAG)}add r0,r1;done:pop {{r4,pc}};'''
+    tag = n(f['movie_tag'])  # 0 unknown, 1 ordinary, 2 Full
     f['tkhd_height'] = plan.alloc(bytes(SIZES['tkhd_height']))
     # Use the stock big-endian writer. Keep the shared configuration, avc1,
     # SPS, matrix and fractional half of the track dimensions unchanged.
@@ -408,6 +484,81 @@ def _movie_aspect(plan, f, page):
     plan.edit(TKHD_SITE, jump(TKHD_SITE, f['tkhd_height'], len(TKHD_BYTES)),
               'Full 4K MOV video track display height', TKHD_BYTES)
 
+    # The clip may predate this boot. Do not depend on the current preset or
+    # an allocated menu state. Never write back to the file or media database.
+    f['playback_height'] = plan.alloc(bytes(SIZES['playback_height']))
+    page['codes']['playback_height'] = f'''uxth r0,r0;ldrh r1,[r4,#2];
+        push {{r0-r3,r12,lr}};{tag}cbz r0,stats;movs r3,#0;str r3,[r0];
+    stats:
+        {n(f['get'])}cbz r0,check;
+        {c('r1',page['state_offset'] + PLAYBACK_STATS)}add r0,r1;
+        ldr r1,[r0];adds r1,#1;str r1,[r0];ldrd r2,r3,[sp];strh r3,[r0,#4];strh r2,[r0,#6];
+    check:mov r2,r0;ldrd r0,r1,[sp];cmp r1,#3840;bne done;
+        movw r3,#{TKHD_HEIGHT};cmp r0,r3;bne done;
+        movw r0,#2160;str r0,[sp];cbz r2,done;
+        ldr r1,[r2,#8];adds r1,#1;str r1,[r2,#8];
+    done:pop {{r0-r3,r12,lr}};mov.w r8,#5;movs r7,#4;mov.w r9,#2;
+        {c('r12',(PLAYBACK_SITE + len(PLAYBACK_BYTES)) | 1)}bx r12;'''
+    plan.edit(PLAYBACK_SITE, jump(PLAYBACK_SITE, f['playback_height'], len(PLAYBACK_BYTES)),
+              'Decode Open Gate MOV using the coded 4K height', PLAYBACK_BYTES)
+
+    # Replay the original ARM memcpy, then normalize only its private result
+    # before the stock callback signals readiness. Never edit parser input.
+    f['decoder_copy'] = plan.alloc(bytes(SIZES['decoder_copy']))
+    page['codes']['decoder_copy'] = f'''mov r4,r1;movs r2,#0x5c;{c('r0',DECODER_INFO)}
+        {n(0x10199BDC, thumb=False)}
+        {tag}cbz r0,valid;movs r3,#1;str r3,[r0];
+    valid:
+        ldr r0,[r4,#0x58];cbnz r0,resume;
+        {n(f['get'])}cbz r0,check;
+        {c('r1',page['state_offset'] + DECODER_STATS)}add r0,r1;
+        ldr r1,[r0];adds r1,#1;str r1,[r0];ldrd r2,r3,[r4,#4];strd r2,r3,[r0,#4];
+    check:{c('r1',DECODER_INFO)}ldrd r2,r3,[r1,#4];cmp r2,#3840;bne resume;
+        movw r2,#{TKHD_HEIGHT};cmp r3,r2;bne resume;
+        movw r2,#2160;str r2,[r1,#8];push {{r0,r1}};{tag}cbz r0,publish;
+        movs r2,#2;str r2,[r0];
+    publish:pop {{r0,r1}};dmb ish;cbz r0,resume;
+        ldr r1,[r0,#12];adds r1,#1;str r1,[r0,#12];
+    resume:{c('r12',(DECODER_COPY + len(DECODER_BYTES)) | 1)}bx r12;'''
+    plan.edit(DECODER_COPY, jump(DECODER_COPY, f['decoder_copy'], len(DECODER_BYTES)),
+              'Use coded dimensions before movie decoder initialization', DECODER_BYTES)
+
+    # 0x1053FB88 has just copied the output configuration onto this job's
+    # stack. 0x10543C16 consumes it and 0x10542C1A computes UV = Y + w*h.
+    # Only change the measured internal LCD path, with no second output.
+    f['movie_scale'] = plan.alloc(bytes(SIZES['movie_scale']))
+    page['codes']['movie_scale'] = f'''
+        {tag}cmp r0,#0;beq keep;ldr r0,[r0];cmp r0,#2;bne keep;
+        ldr r0,[sp,#0x58];cmp r0,#1;bne keep;ldr r0,[sp,#0x64];cbnz r0,keep;
+        ldr r0,[sp,#0x60];cmp r0,#1;bne keep;
+        {c('r1',720 | (400 << 16))}ldr r0,[sp,#0x5c];cmp r0,r1;bne keep;
+        {c('r2',MOVIE_LCD)}ldr r0,[r2];cmp r0,#1;bne keep;
+        ldr r0,[r2,#4];cmp r0,r1;bne keep;ldr r0,[r2,#8];cmp r0,#{40 << 16};bne keep;
+        ldr r0,[r2,#12];{c('r1',720 | (440 << 16))}cmp r0,r1;bne keep;
+        {c('r0',DECODER_INFO)}ldr r1,[r0,#4];cmp r1,#3840;bne keep;
+        ldr r1,[r0,#8];cmp r1,#2160;bne keep;
+        movw r0,#{MOVIE_LCD_H};strh.w r0,[sp,#0x5e];
+    keep:add.w r0,r5,#0x54;movs r2,#0x1c;mov r5,r0;
+        {c('r12',MOVIE_SCALE + len(MOVIE_SCALE_BYTES) + 1)}bx r12;'''
+    plan.edit(MOVIE_SCALE, jump(MOVIE_SCALE, f['movie_scale'], len(MOVIE_SCALE_BYTES)),
+              'Scale Full movies to the 3:2 panel', MOVIE_SCALE_BYTES)
+    # Use the actual queued plane spacing, so a prior stock frame never
+    # inherits the new rectangle when the clip or output changes.
+    f['movie_submit'] = plan.alloc(bytes(SIZES['movie_submit']))
+    page['codes']['movie_submit'] = f'''
+        cmp r5,#0;bne keep;cmp r1,#{40 << 16};bne keep;
+        {c('r12',720 | (440 << 16))}cmp r0,r12;bne keep;
+        push {{r0-r3}};ldr r0,[r4,#0x24];ldr r1,[r4,#0x20];subs r0,r1;
+        {c('r1',720 * MOVIE_LCD_H)}cmp r0,r1;bne restore;
+        {tag}cbz r0,compare;ldr r0,[r0];
+    compare:cmp r0,#2;
+    restore:pop {{r0-r3}};bne keep;
+        movs r1,#0;{c('r0',720 | (MOVIE_LCD_H << 16))}
+    keep:strd r1,r0,[r4,#0x6c];str r2,[sp];add.w r2,r4,#0x6c;
+        {c('r12',MOVIE_SUBMIT + len(MOVIE_SUBMIT_BYTES) + 1)}bx r12;'''
+    plan.edit(MOVIE_SUBMIT, jump(MOVIE_SUBMIT, f['movie_submit'], len(MOVIE_SUBMIT_BYTES)),
+              'Match movie LCD rectangle to the scaled Y/UV frame', MOVIE_SUBMIT_BYTES)
+
 
 def _frame_rows(f, codes):
     """OK handlers of the Open gate rows and the wrapped stock rows (r0-r3 kept for the stock tail)."""
@@ -423,16 +574,17 @@ def _frame_rows(f, codes):
 
 
 FRAME_ICONS = (0xB09, 0xB07, 0xB05)     # stock 4K 30/25/24p list icons: 72x36 8-bit grey masks
-ICON_LOG_ENTRIES = 512
-ICON_LOG = None
+# Each rate has a large mask/colour pair and a compact family of four
+# (star/plain and their outlined variants). Keep each native canvas and rate.
+MOVIE_ICONS = FRAME_ICONS + tuple(i + 1 for i in FRAME_ICONS) + tuple(range(0xCEF, 0xCFB))
 
 
-def _grey_png(data):
-    """(width, height, rows) of a non-interlaced 8-bit greyscale PNG."""
+def _icon_pixels(data, indexed=False):
+    """Decode stock grey masks or two-colour, one-bit indexed icons."""
     import zlib
     width, height, depth, kind, _, _, interlace = struct.unpack('>2I5B', data[16:29])
-    if (depth, kind, interlace) != (8, 0, 0):
-        raise ValueError('Expected an 8-bit greyscale PNG')
+    if (depth, kind, interlace) != ((1, 3, 0) if indexed else (8, 0, 0)):
+        raise ValueError('Unexpected movie icon format')
     raw, at = b'', 8
     while at < len(data):
         size, tag = struct.unpack('>I4s', data[at:at + 8])
@@ -440,10 +592,11 @@ def _grey_png(data):
             raw += data[at + 8:at + 8 + size]
         at += size + 12
     raw = zlib.decompress(raw)
-    rows, prior = [], bytearray(width)
+    stride = (width + 7) // 8 if indexed else width
+    rows, prior = [], bytearray(stride)
     for y in range(height):
-        kind, line = raw[y * (width + 1)], bytearray(raw[y * (width + 1) + 1:(y + 1) * (width + 1)])
-        for x in range(width):
+        kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for x in range(stride):
             a = line[x - 1] if x else 0
             b, c = prior[x], prior[x - 1] if x else 0
             if kind == 1: line[x] = (line[x] + a) & 255
@@ -454,15 +607,28 @@ def _grey_png(data):
                 line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
             elif kind:
                 raise ValueError('Unknown PNG filter')
-        rows.append(line); prior = line
+        rows.append(bytearray(255 * ((line[x // 8] >> (7 - x % 8)) & 1) for x in range(width))
+                    if indexed else line)
+        prior = line
     return width, height, rows
 
 
-def _png(width, height, rows):
+def _grey_png(data):
+    return _icon_pixels(data)
+
+
+def _png(width, height, rows, indexed_source=None):
     import zlib
     chunk = lambda tag, body: (struct.pack('>I', len(body)) + tag + body
                                + struct.pack('>I', zlib.crc32(tag + body) & 0xFFFFFFFF))
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', width, height, 8, 0, 0, 0, 0))
+    if indexed_source is not None:
+        # Retain the original PLTE and transparent index, including focus colours.
+        head = indexed_source[:indexed_source.index(b'IDAT') - 4]
+        rows = [bytes(sum((v >= 128) << (7 - j) for j, v in enumerate(row[x:x + 8]))
+                      for x in range(0, width, 8)) for row in rows]
+    else:
+        head = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', width, height, 8, 0, 0, 0, 0))
+    return (head
             + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + bytes(r) for r in rows), 9)) + chunk(b'IEND', b''))
 
 
@@ -501,6 +667,43 @@ def open_gate_icons(im):
     return out
 
 
+def movie_icons(im):
+    """Use the existing OG film frame in every size, preserving each rate badge."""
+    from ..menu.images import IMAGE_TABLE, MASK, PALETTE
+    large = open_gate_icons(im)
+    yield from ((data, MASK) for data in large)
+    mark = _grey_png(large[0])[2]
+    for ident in MOVIE_ICONS[len(large):]:
+        entry = im.read(IMAGE_TABLE + ident * 20, 20)
+        kind = entry[:4]
+        if kind not in (MASK, PALETTE):
+            raise ValueError('Unknown video icon type')
+        data = im.read(struct.unpack_from('<I', entry, 16)[0], struct.unpack_from('<I', entry, 4)[0])
+        indexed = kind == PALETTE
+        w, h, pixels = _icon_pixels(data, indexed)
+        if (w, h) == (72, 36):
+            for y in range(h):
+                pixels[y][:44] = mark[y][:44]
+        elif (w, h) in ((64, 32), (68, 36)):
+            # The compact canvas has a 38x32 left part. Outlined icons
+            # add a two-pixel border on all sides for bright backgrounds.
+            pad = (h - 32) // 2
+            glyph = [bytearray(38 + 2 * pad) for _ in range(h)]
+            for y in range(32):
+                for x in range(28):
+                    glyph[y + pad][5 + x + pad] = mark[(y * 36 + 18) // 32][6 + (x * 32 + 16) // 28]
+            for y, line in enumerate(glyph):
+                if pad:
+                    for x, value in enumerate(line):
+                        edge = max(max(r[max(0, x - 2):x + 3]) for r in glyph[max(0, y - 2):y + 3])
+                        pixels[y][x] = edge - value
+                else:
+                    pixels[y][:38] = line
+        else:
+            raise ValueError('Unexpected 4K icon dimensions')
+        yield _png(w, h, pixels, data if indexed else None), kind
+
+
 def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_entry_flags=0x3001):
     """Append the Open gate rows to the stock frame size list (framework native-menu hook)."""
     from ..menu import text as ui_text
@@ -528,7 +731,7 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
     tables = im.words(header[4], FRAME_ROWS)
     dispatch = [events(tables[row], FRAME_HANDLERS[row], f[f'fs_wrap{row}']) for row in range(FRAME_ROWS)]
     dispatch += [events(tables[row], FRAME_HANDLERS[row], f[f'og_row{i}']) for i, row in enumerate(OG_SOURCE_ROWS)]
-    from ..menu.images import MASK, defer
+    from ..menu.images import defer
     report = dict(icons=[])
     def added(flags):
         out = bytearray()
@@ -547,23 +750,41 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
             for table in (unicode_table, ascii_table):
                 plan.put(table + (FRAME_ROWS + i) * 28 + 20, struct.pack('<I', first + i))
         report['icons'] += [hex(first + i) for i in range(len(OG_LABELS))]
-        # Everywhere else (movie menu value, live view, i menu) the stock 4K icons stand for
-        # the Open gate rate while Full is set; the frame size list keeps its stock rows.
-        pairs = ''.join(f"movw r1,#{stock_icon};cmp r4,r1;bne n{i};movw r4,#{first + i};b done;n{i}:"
-                        for i, stock_icon in enumerate(FRAME_ICONS))
-        plan.put(f['image_remap'], assemble(f"""push {{r4,lr}};mov r4,r0;
-            {c('r2',ICON_LOG)}ldr r3,[r2];ubfx r1,r3,#0,#{ICON_LOG_ENTRIES.bit_length() - 1};add.w r1,r2,r1,lsl #1;
+        # The parent menu can draw before the frame page loses focus. Give
+        # ordinary list choices their own IDs instead of testing active page.
+        for i, row in enumerate(OG_SOURCE_ROWS):
+            if struct.unpack_from('<I', stock, row * 28 + 20)[0] != FRAME_ICONS[i]:
+                raise ValueError('Unexpected stock 4K list row')
+            for table in (unicode_table, ascii_table):
+                plan.put(table + row * 28 + 20, struct.pack('<I', first + len(MOVIE_ICONS) + i))
+        # Keep non-video requests out of the ring. Repeated AF redraws
+        # exhausted the entire window44 log before USB was connected.
+        lut = plan.alloc(struct.pack('<6H', *(first + MOVIE_ICONS.index(i) for i in range(0xb05, 0xb0b))))
+        plan.put(f['image_remap'], assemble(f"""push {{r4-r6,lr}};mov r4,r0;
+            subw r1,r4,#0xb05;cmp r1,#6;bhs compact;
+            {c('r2',lut)}ldrh.w r5,[r2,r1,lsl #1];b matched;
+        compact:subw r1,r4,#0xcef;cmp r1,#12;bhs done;
+            movw r5,#{first + 6};add r5,r1;
+        matched:
+            {c('r1',MOVIE_OUTPUT)}ldrb r1,[r1];cbz r1,capture;
+            {n(f['movie_tag'])}cbz r0,capture;ldr r1,[r0];cmp r1,#2;beq use;cmp r1,#1;beq log;
+        capture:{n(f['bitrate_get'])}cbz r0,log;{c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne log;
+        use:mov r4,r5;
+        log:
+            {n(f['bitrate_get'])}cbz r0,done;{c('r2',ICON_LOG_OFFSET)}add r2,r0;
+            ldr r3,[r2];ubfx r1,r3,#0,#{ICON_LOG_ENTRIES.bit_length() - 1};add.w r1,r2,r1,lsl #1;
             strh r4,[r1,#4];adds r3,#1;str r3,[r2];
-            movw r1,#{min(FRAME_ICONS)};cmp r4,r1;blo done;movw r1,#{max(FRAME_ICONS)};cmp r4,r1;bhi done;
-            {n(f['bitrate_get'])}cbz r0,done;{c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne done;
-            {n(0x1046109A)}{c('r1',FRAME_PAGE)}cmp r0,r1;beq done;
-            {pairs}
-        done:mov r0,r4;pop {{r4,pc}};""", f['image_remap'], SIZES['image_remap']))
-        report['remap'] = dict(function=hex(f['image_remap'] | 1), log=hex(ICON_LOG), entries=ICON_LOG_ENTRIES)
-    global ICON_LOG
-    ICON_LOG = plan.alloc(bytes(4 + 2 * ICON_LOG_ENTRIES))   # index, then the last requested image IDs
+        done:mov r0,r4;pop {{r4-r6,pc}};""", f['image_remap'], SIZES['image_remap']))
+        report['remap'] = dict(function=hex(f['image_remap'] | 1), log_offset=ICON_LOG_OFFSET, entries=ICON_LOG_ENTRIES,
+                               mapping={hex(i): hex(first + j) for j, i in enumerate(MOVIE_ICONS)})
     plan.image_remap = f['image_remap']
-    defer(plan, [(data, MASK) for data in open_gate_icons(im)], icons)
+    from ..menu.images import IMAGE_TABLE
+    resources = list(movie_icons(im))
+    for ident in FRAME_ICONS:
+        entry = im.read(IMAGE_TABLE + ident * 20, 20)
+        size, ptr = struct.unpack_from('<I8xI', entry, 4)
+        resources.append((im.read(ptr, size), entry[:4]))
+    defer(plan, resources, icons)
     ui_text.configure_entry(plan, f, ascii_table, unicode_table, 'select_framesize')
     dispatch_table = plan.alloc(struct.pack(f'<{len(dispatch)}I', *dispatch))
     plan.edit(source + 12, struct.pack('<2I', ascii_table, dispatch_table), 'Frame size list: Open gate rows')
@@ -603,7 +824,8 @@ def prepare(plan, f, resources, allocation_size):
     stock = struct.pack('<2H', STOCK_START, STOCK_LINES)
     page = cs.prepare(plan, f, resources, allocation_size, sizes=SIZES,
                       window=dict(preset_offset=WINDOW_PRESET, buffer_offset=WINDOW_BUFFER, table=table,
-                                  presets=len(PRESETS) - 1, signature=SIGNATURE, stock=stock))
+                                  presets=len(PRESETS) - 1, signature=SIGNATURE, stock=stock,
+                                  rewrite_counter=SWITCH_STATS))
     for name in ('window_cycle', 'window_set', 'window_pick', 'size_hook', 'size_original'):
         f[name] = plan.alloc(bytes(SIZES[name]))
     for name in ('bitrate_labels', 'bitrate_action'):
@@ -695,7 +917,8 @@ def prepare(plan, f, resources, allocation_size):
                            + bytes(2 * ((len(PRESETS) - 1) & 1)))
     lv_table = plan.alloc(struct.pack(f'<{len(LV_LINES) - 1}H', *LV_LINES[1:]) + bytes(2 * ((len(LV_LINES) - 1) & 1)))
     f['lookup_b_tail'] = plan.alloc(bytes(SIZES['lookup_b_tail']))
-    for name in ('record_fix_a', 'record_fix_b', 'lookup_a', 'lookup_b', 'lookup_xy', 'crop_hook', 'lv_size', 'plan_hook', 'plan_original',
+    for name in ('record_fix_a', 'record_fix_b', 'lookup_a', 'lookup_b', 'lookup_xy', 'crop_hook',
+                 'frame_bytes', 'frame_bytes_original', 'plan_hook', 'plan_original',
                  'geometry_hook', 'sensor_hook', 'snap_tick', 'aux_heights', *AUX_SITES):
         f[name] = plan.alloc(bytes(SIZES[name]))
     def lv_patch(spec):
@@ -741,17 +964,32 @@ def prepare(plan, f, resources, allocation_size):
     copy:ldr r2,[r4,r1];str r2,[r5,r1];adds r1,#4;cmp r1,#{CROP_BYTES};blo copy;
         strh r6,[r5,#0x24];dmb ish;mov r4,r5;
     go:mov r1,r4;{c('r0',CROP_CONTEXT)}ldr r0,[r0];{c('r12',CROP_WRITER | 1)}pop {{r4-r6,lr}};bx r12;'''
-    lv_sizes = plan.alloc(b''.join(struct.pack('<2H', 1400, h) for h in LV_LINES[1:]))
-    codes['lv_size'] = f'''push {{r2-r4,lr}};{c('r4',LV_SIZE_TABLE)}add r4,r4,r0,lsl #2;
-        {c('r1',LV_SIZE_ENTRY)}cmp r4,r1;bne done;
-        {call('get')}cmp r0,#0;beq done;{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
-        cmp r2,#0;beq done;cmp r2,#{len(PRESETS)-1};bhi done;
-        subs r2,#1;{c('r4',lv_sizes)}add r4,r4,r2,lsl #2;
-    done:mov r0,r4;pop {{r2-r4,pc}};'''
+    # Match the auxiliary builders' normal 4K movie branch. The photo
+    # 16:9 and non-4K standby branches can also produce 1400x794.
+    movie_guard = '''ldrh r1,[r3];cmp r1,#1;bne done;
+        ldrb.w r1,[r3,#0x4d5];cmp r1,#2;bne done;'''
+    # The parallel byte-count function rounds to 512 before the pool
+    # applies its own minimum. Keep both calculations consistent without
+    # changing the pool count, minimum or stride. Relocate its literal load.
+    def frame_bytes(pitch, height):
+        return (pitch * height + 511) & ~511
+    sizes = plan.alloc(b''.join(struct.pack('<2I', frame_bytes(2112, LV_LINES[i]),
+                                           frame_bytes(6000, rec_lines(v) if v and rec_lines(v) else REC_STOCK))
+                               for i, (_, v) in enumerate(PRESETS)))
+    codes['frame_bytes_original'] = f'''push {{r4-r6,lr}};ldrb r3,[r0,#1];movs r1,#0;
+        {c('r4',0x2A446A0)}add.w r2,r0,#0x2000;{c('r12',(FRAME_BYTES + len(FRAME_BYTES_PROLOGUE)) | 1)}bx r12;'''
+    codes['frame_bytes'] = f'''push {{r4-r6,lr}};mov r4,r0;{call('frame_bytes_original')}mov r5,r0;
+        mov r3,r4;{movie_guard}
+        {c('r6',sizes)}ldr r1,[r6];cmp r5,r1;beq pick;
+        adds r6,#4;ldr r1,[r6];cmp r5,r1;bne done;
+    pick:{call('get')}cbz r0,done;{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];
+        cmp r1,#{len(PRESETS)-1};bhi done;ldr r5,[r6,r1,lsl #3];
+    done:mov r0,r5;pop {{r4-r6,pc}};'''
     codes['plan_original'] = f'''push.w {{r4-r12,lr}};mov r4,r0;movs r2,#2;movs r6,#3;
         {c('r12', PLANNER + len(PLANNER_PROLOGUE) + 1)}bx r12;'''
     # 1400x794 (4K live view) -> lv_table; 4000x2268 (4K recording intermediate) -> rec_table (0 = keep).
-    codes['plan_hook'] = f'''push {{r3-r7,lr}};mov r4,r0;{call('plan_original')}mov r5,r0;
+    codes['plan_hook'] = f'''mov r3,r1;push {{r3-r7,lr}};mov r4,r0;{call('plan_original')}mov r5,r0;
+        ldr r3,[sp];{movie_guard}
         ldrh r1,[r4,#4];movw r2,#1400;cmp r1,r2;bne rec;ldrh r1,[r4,#6];movw r2,#794;cmp r1,r2;bne done;
         movw r7,#794;{c('r6',lv_table)}b pick;
     rec:movw r2,#4000;cmp r1,r2;bne done;ldrh r1,[r4,#6];movw r2,#{REC_STOCK};cmp r1,r2;bne done;
@@ -760,6 +998,11 @@ def prepare(plan, f, resources, allocation_size):
         cmp r2,#0;beq done;cmp r2,#{len(PRESETS)-1};bhi done;
         subs r2,#1;ldrh r6,[r6,r2,lsl #1];cmp r6,#0;beq done;
         strh r6,[r4,#6];ldrh r1,[r4,#0xa];cmp r1,r7;bne done;strh r6,[r4,#0xa];
+        movw r1,#794;cmp r7,r1;bne done;
+        {c('r1',page['state_offset'] + SWITCH_STATS)}add r0,r1;
+        ldr r3,[sp];ldr.w r1,[r3,#0x4d4];str r1,[r0,#8];
+        ldrh r1,[r4,#2];str r1,[r0,#12];str r6,[r0,#16];
+        ldr r1,[r0,#4];adds r1,#1;str r1,[r0,#4];
     done:mov r0,r5;pop {{r3-r7,pc}};'''
     # r0 = statistics offset from the state base, r1 = per-preset height table
     # (index 0 = stock). Return the two heights packed in r0. The original
@@ -873,11 +1116,9 @@ def prepare(plan, f, resources, allocation_size):
         raise ValueError(f'Unexpected buffer planner prologue: {actual.hex()}')
     plan.edit(PLANNER, _jump(PLANNER, f['plan_hook'], len(PLANNER_PROLOGUE)), 'Preset-height 4K live-view plan',
               PLANNER_PROLOGUE)
-    actual = plan.image.read(LV_SIZE_GETTER, len(LV_SIZE_PROLOGUE))
-    if actual != LV_SIZE_PROLOGUE:
-        raise ValueError(f'Unexpected live-view size getter: {actual.hex()}')
-    plan.edit(LV_SIZE_GETTER, _jump(LV_SIZE_GETTER, f['lv_size']), 'Preset-height 16:9 live-view frame size',
-              LV_SIZE_PROLOGUE)
+    plan.edit(FRAME_BYTES, _jump(FRAME_BYTES, f['frame_bytes'], len(FRAME_BYTES_PROLOGUE)),
+              '4K movie buffer bytes match the planned height',
+              FRAME_BYTES_PROLOGUE)
     actual = plan.image.read(CROP_WRAPPER, len(CROP_WRAPPER_BYTES))
     if actual != CROP_WRAPPER_BYTES:
         raise ValueError(f'Unexpected crop writer wrapper: {actual.hex()}')
@@ -934,9 +1175,15 @@ def finish(plan, f, extension, identifiers):
     feature['preview'] = dict(preset=FULL_PRESET, isp=[1392, PREVIEW_H], active=[1390, PREVIEW_H],
                               reference=[1920, PREVIEW_REF_H], lcd=[720, PREVIEW_LCD_H], top=PREVIEW_TOP,
                               stats_offset=PREVIEW_STATS, counters=PREVIEW_COUNTERS, probes_offset=PREVIEW_PROBES,
+                              graph_offset=GRAPH_STATS, graph_slots=GRAPH_SLOTS,
                               sites={name: hex(site) for name, (site, _) in PREVIEW_SITES.items()})
     feature['movie_aspect'] = dict(site=hex(TKHD_SITE), stats_offset=TKHD_STATS, preset=FULL_PRESET,
                                    coded=[3840, 2160], display=[3840, TKHD_HEIGHT], timescales=[24000, 25000, 30000])
+    feature['playback'] = dict(site=hex(PLAYBACK_SITE), stats_offset=PLAYBACK_STATS,
+                               input=[3840, TKHD_HEIGHT], decoded=[3840, 2160],
+                               decoder_copy=hex(DECODER_COPY), decoder_stats_offset=DECODER_STATS,
+                               scale=hex(MOVIE_SCALE), submit=hex(MOVIE_SUBMIT), lcd=[720, MOVIE_LCD_H])
+    feature['movie_plan'] = dict(planner=hex(PLANNER), size=hex(FRAME_BYTES), stats_offset=SWITCH_STATS)
     feature['auxiliary'] = dict(table=hex(AUX_TABLE), heights=AUX_HEIGHTS, stats_offset=AUX_STATS,
                                 standby_table=hex(AUX_STANDBY), standby_heights=AUX_STANDBY_HEIGHTS,
                                 standby_stats_offset=AUX_STANDBY_STATS,

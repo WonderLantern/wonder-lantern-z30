@@ -28,7 +28,7 @@ class GuiHelperTests(unittest.TestCase):
         self.assertEqual(gui.selected_presets({'full': True, 'm900': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'date-stamp': True}), ['full'])
         self.assertEqual(gui.OPT_IN_PRESETS, ('liveview-dual', 'level-type-a', 'nef-uncompressed', 'nef-compressed',
-                                             'battery-percent', 'net-priority', 'af-priority'))
+                                             'battery-percent', 'net-priority', 'af-priority', 'starlight'))
         self.assertEqual(gui.selected_presets({'full': True, 'portrait-ui': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'nef-menu': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'nef-compressed': True}), ['full', 'nef-compressed'])

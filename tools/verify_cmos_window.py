@@ -74,7 +74,9 @@ def verify_preview(reference, patched, state, cases):
         machine.put(body + 4, slots + 8)
         machine.cx.call(cw.GEOMETRY, (isp, settings, kind))
         machine.cx.call(cw.PREVIEW_BODY, (body, settings))
+        machine.put(work + 0xa8, settings if standby else 0)
         machine.cx.call(0x1009f554, (work, graph))
+        assert machine.word(graph + 0x734) == (settings if standby else 0)
         for src, offset in ((isp, 0x14), (body, 0x254)):
             assert u.mem_read(graph + offset, 0x68) == u.mem_read(src, 0x68)
         queued.clear()
@@ -110,7 +112,7 @@ def verify_preview(reference, patched, state, cases):
     assert frame(patched) == stock
     cases.append(dict(name='preview_record_stop_and_stock', passed=True))
     patched.put(state + cw.WINDOW_PRESET, 3)
-    for options in (dict(mode=0), dict(quality=0), dict(rate=3), dict(lcd=3), dict(top=40),
+    for options in (dict(mode=0), dict(quality=0), dict(rate=3),
                     dict(standby=0, rec=1)):
         assert frame(patched, **options) == frame(reference, **options), options
     assert struct.unpack('<5I', patched.u.mem_read(stats, 20)) == (2, 2, 2, 1, 1)
@@ -119,6 +121,30 @@ def verify_preview(reference, patched, state, cases):
     assert frame(patched, kind=0x20)[0] == frame(reference, kind=0x20)[0]
     assert frame(patched, secondary=True)[2] == (0, 0, 1920, 1080)
     cases.append(dict(name='preview_mode_slot_and_output_guards', passed=True))
+    # The drive can already be in 4K before the internal display has its
+    # final rectangle. Keep Y/UV placement independent of panel readiness.
+    index = state + cw.cs.ct.LOG_INDEX
+    saved_index = patched.word(index)
+    patched.put(index, 13)
+    entry = state + cw.GRAPH_STATS + 13 * 32
+    for options in (dict(lcd=3), dict(top=40), dict(lcd=5, isp_bytes=0xb7c600)):
+        assert frame(patched, **options) == (full_isp, *frame(reference, **options)[1:]), options
+    assert frame(patched, isp_bytes=0xb7c600) == full
+    def graph_stats():
+        return struct.unpack('<8I', patched.u.mem_read(entry, 32))
+    expected = (13, 4, 918, 1392 * 918, 476, 0x12d400, 0, 0)
+    assert graph_stats() == expected, graph_stats()
+    patched.put(index, 13 + cw.GRAPH_SLOTS)
+    assert frame(patched, isp_bytes=0x100000)[0] == stock[0]
+    assert graph_stats() == (29, 1, 782, 1392 * 782, 476, 0x12d400, 1, 0), graph_stats()
+    patched.put(isp + 0x30, 0)
+    patched.cx.call(0x1009f554, (work, graph))
+    assert graph_stats()[-2:] == (2, 1)
+    patched.put(work + 0x94, 0)
+    patched.cx.call(0x1009f554, (work, graph))
+    assert graph_stats()[1] == 2
+    patched.put(index, saved_index)
+    cases.append(dict(name='preview_switch_pool_panel_and_graph_history', passed=True))
     # The retained non-standby template on the Z30 has mode bytes 02 02 06 06.
     patched.u.mem_write(state + cw.PREVIEW_PROBES, bytes(64))
     for lcd in (1, 5):
@@ -169,6 +195,200 @@ def verify_movie_aspect(reference, patched, state, cases):
     cases.append(dict(name='movie_tkhd_full_only_two_bytes_24_25_30p', passed=True))
 
 
+def verify_decoder(reference, patched, state, cases):
+    """Replay the separate demux callback, both class selections and decoder size branch."""
+    from native_runtime import STACK
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R5, UC_ARM_REG_R6
+
+    src, cfg = 0x50058000, STACK + 0xf0000 + 0xa4
+    stats = state + cw.DECODER_STATS
+    hooks = []
+    for m in (reference, patched):
+        m.cx.map(cw.DECODER_INFO, 0x100)
+        for site in (0x10199e04, 0x1053f6e8):  # OS event and error notification
+            hooks.append((m.u, m.u.hook_add(UC_HOOK_CODE, m.stub, begin=site, end=site)))
+
+    def event(m, w, h, error=0):
+        data = bytearray(range(0x5c))
+        struct.pack_into('<2I', data, 4, w, h)
+        struct.pack_into('<I', data, 0x58, error)
+        m.u.mem_write(src, bytes(data))
+        m.cx.call(cw.DECODER_EVENT, (0x43060010, src))
+        assert m.u.mem_read(src, len(data)) == data
+        return m.u.mem_read(cw.DECODER_INFO, len(data))
+
+    def decoder(m):
+        results = []
+        for start, end in ((0x10540b8a, 0x10540bb4), (0x10541092, 0x105410e4)):
+            m.u.reg_write(UC_ARM_REG_R5, cw.DECODER_INFO)
+            m.u.reg_write(UC_ARM_REG_R6, 0)
+            m.u.mem_write(cfg, bytes([255]))
+            m.cx.block(start, end)
+            m.u.reg_write(UC_ARM_REG_R5, cfg)
+            m.cx.block(0x1055ed8e, 0x1055eda0)
+            results.append((m.u.mem_read(cfg, 1)[0], m.u.reg_read(UC_ARM_REG_R0), m.u.reg_read(UC_ARM_REG_R1)))
+        return results
+
+    patched.u.mem_write(stats, bytes(16))
+    event(reference, 3840, 2532)
+    assert decoder(reference) == [(1, 0x1fe000, 1080)] * 2
+    normal = event(reference, 3840, 2160)
+    assert decoder(reference) == [(0, 0x7e9000, 2160)] * 2
+    for preset in (0, 3, 99, None):
+        if preset is None:
+            patched.put(STATE_ANCHOR + 16, 0)
+        else:
+            patched.put(state + cw.WINDOW_PRESET, preset)
+        assert event(patched, 3840, 2532) == normal
+        assert decoder(patched) == decoder(reference)
+    patched.put(STATE_ANCHOR + 16, SOUND_STATE)
+    assert struct.unpack('<4I', patched.u.mem_read(stats, 16)) == (3, 3840, 2532, 3)
+    cases.append(dict(name='decoder_open_gate_start_and_restart_4k', passed=True))
+    for args in ((3840, 2160), (1920, 1080), (1280, 720), (4096, 2532), (3840, 2533),
+                 (3840, 2531), (1920, 2532), (3840, 2532, 1)):
+        assert event(patched, *args) == event(reference, *args)
+    assert patched.word(stats + 12) == 3
+    cases.append(dict(name='decoder_other_sizes_and_error_unchanged', passed=True))
+
+    # Exercise the original scale job through UV derivation and the LCD
+    # queue arguments. Only the frame allocator and OS calls are stubbed.
+    from unicorn.arm_const import UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R8
+    sp, job, queue = STACK + 0xf0000, 0x50058000 + 0x200, 0x50058400
+    y = 0xf716a400
+    def allocate(u, address, size, m):
+        m.put(u.reg_read(UC_ARM_REG_R2), y)
+        m.stub(u)
+    for m in (reference, patched):
+        hooks.append((m.u, m.u.hook_add(UC_HOOK_CODE, allocate, m, begin=0x10542b20, end=0x10542b20)))
+        m.cx.map(cw.MOVIE_OUTPUT, 0x100)
+        m.put(cw.MOVIE_OUTPUT, 1)
+
+    def render(m, top=40, output=1, view=0, delta=None):
+        rect = (0, top, 720, top + 400)
+        panel = struct.pack('<I6H', 1, 720, 400, *rect)
+        m.u.mem_write(cw.MOVIE_LCD, panel)
+        m.u.mem_write(sp + 0x58, struct.pack('<I2HI16x', 1, 720, 400, output))
+        m.put(job + 0x30, 0xa3398000)
+        m.u.reg_write(UC_ARM_REG_R4, 0)
+        m.u.reg_write(UC_ARM_REG_R5, job + 0xc)
+        m.u.reg_write(UC_ARM_REG_R6, job)
+        m.cx.block(cw.MOVIE_SCALE, 0x10542c64)
+        pixels = struct.unpack('<12I', m.u.mem_read(sp + 0x20, 48))
+        assert pixels[:8] == (0xa3398000, 0xa3b81000, 3840, 2160, 0, 0, 0, 0), pixels
+        assert pixels[8] == y and pixels[10] == 720
+        m.put(queue + 0x20, y)
+        m.put(queue + 0x24, pixels[9] if delta is None else y + delta)
+        m.put(cw.MOVIE_OUTPUT - 0x1c + 0x28 + 12 * view, cw.MOVIE_LCD)
+        m.u.reg_write(UC_ARM_REG_R4, queue)
+        m.u.reg_write(UC_ARM_REG_R5, view)
+        m.u.reg_write(UC_ARM_REG_R8, job)
+        m.cx.block(0x1050181a, 0x1050183c)
+        assert m.u.reg_read(UC_ARM_REG_R1) == queue
+        assert m.u.reg_read(UC_ARM_REG_R2) == queue + 0x6c
+        assert m.u.reg_read(UC_ARM_REG_R3) == queue + 0x64 and m.word(sp) == 0x10501605
+        assert m.u.mem_read(cw.MOVIE_LCD, len(panel)) == panel
+        return pixels[11], pixels[9] - y, struct.unpack('<4H', m.u.mem_read(queue + 0x6c, 8))
+
+    event(reference, 3840, 2160)
+    ordinary = render(reference)
+    assert ordinary == (400, 720 * 400, (0, 40, 720, 440))
+    # Exercise the public image lookup with the opposite shooting preset.
+    # No dependence on the simulated menu page or a previous clip.
+    from z30_extensions.features.menu.images import RESOURCES, IMAGE_TABLE, IMAGE_LOOKUP
+    patched.cx.map(RESOURCES, 0x40)
+    patched.put(RESOURCES + 0x18, 0xffff)
+    patched.put(RESOURCES + 0x28, IMAGE_TABLE)
+    hooks.append((patched.u, patched.u.hook_add(UC_HOOK_CODE, patched.stub,
+                                                begin=0x1046109a, end=0x1046109a)))
+    def check_icons(full):
+        for ident in cw.MOVIE_ICONS:
+            patched.put(job, ident)
+            patched.cx.call(IMAGE_LOOKUP, (job, queue))
+            orig = IMAGE_TABLE + 20 * ident
+            assert patched.u.mem_read(queue, 2) == patched.u.mem_read(orig, 2)
+            assert (patched.word(queue + 16) != patched.word(orig + 16)) == full
+            assert patched.word(job) == ident
+    for preset in (0, 3):
+        patched.put(state + cw.WINDOW_PRESET, preset)
+        event(patched, 3840, 2532)
+        check_icons(True)
+        assert render(patched) == (480, 720 * 480, (0, 0, 720, 480))
+        assert render(patched, view=1)[2] == ordinary[2]
+        assert render(patched, delta=720 * 400)[2] == ordinary[2]
+        for change in (dict(top=38), dict(output=2)):
+            assert render(patched, **change) == render(reference, **change)
+        event(patched, 3840, 2160)
+        check_icons(False)
+        assert render(patched) == ordinary
+    patched.put(cw.MOVIE_OUTPUT, 0)
+    check_icons(True)
+    patched.put(state + cw.WINDOW_PRESET, 0)
+    check_icons(False)
+    cases.append(dict(name='movie_icon_lookup_tracks_clip_then_resumes_preset', passed=True))
+    for u, hook in hooks:
+        u.hook_del(hook)
+    cases.append(dict(name='movie_full_scale_planes_and_panel_then_ordinary', passed=True))
+
+
+def verify_playback(reference, patched, state, cases):
+    """Inject media metadata, then execute stock classification, pool query and UV address math."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_LR, UC_ARM_REG_PC
+
+    media, cache, pool = 0x50050000, 0xC29024B8, 0x50051000
+    info, base = 0xC29039D0, 0x82000000
+    def service(u, address, size, unused):
+        if address != 0x10461E40:  # identity handle lookup, synthetic file type, no I/O or release
+            u.reg_write(UC_ARM_REG_R0, 5 if address == 0x1046112C else 0)
+        u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+    def play(m, w, h):
+        # 0x10462264 -> 0x102B9DEC returns handle + 0x48.
+        header = bytearray(0x80)
+        struct.pack_into('<2H', header, 0x54, w, h)
+        m.u.mem_write(media, bytes(header))
+        m.u.mem_write(cache, bytes(0x9c))
+        assert m.cx.call(0x104E5884, (media, cache)) == 1
+        assert m.u.mem_read(media, len(header)) == header
+        meta = bytes(m.u.mem_read(cache, 0x9c))
+        m.put(0xC29023AC, 1)
+        m.put(0xC2902700 + 0xd5c, base)
+        m.cx.block(0x103E5C16, 0x103E5C6E)
+        selector = m.u.mem_read(0xC18C9CA9 + meta[6], 1)[0]
+        m.cx.call(0x104ED978, (0xb, selector, pool))
+        return meta, m.word(info + 0x18) - base, m.u.mem_read(pool, 1)[0], m.word(pool + 0x54)
+
+    hooks = []
+    for m in (reference, patched):
+        m.cx.map(0xC2902000, 0x2000)
+        m.cx.map(0xC1F5BAF4, 0x1000)
+        for site in (0x10461E40, 0x1046112C, 0x103A2128, 0x10461B20):
+            hooks.append((m.u, m.u.hook_add(UC_HOOK_CODE, service, begin=site, end=site)))
+    stats = state + cw.PLAYBACK_STATS
+    patched.u.mem_write(stats, bytes(12))
+    stock = play(reference, 3840, 2160)
+    og = play(reference, 3840, 2532)
+    assert stock[0][6] == 0 and stock[1:] == (0x7e9000, 7, 0xbdd800)
+    assert og[0][6] == 5 and og[1] == 0x951000
+    for preset in (0, 3, 99):
+        patched.put(state + cw.WINDOW_PRESET, preset)
+        assert play(patched, 3840, 2532) == stock
+    assert struct.unpack('<I2HI', patched.u.mem_read(stats, 12)) == (3, 3840, 2532, 3)
+    patched.put(STATE_ANCHOR + 16, 0)
+    assert play(patched, 3840, 2532) == stock
+    patched.put(STATE_ANCHOR + 16, SOUND_STATE)
+    cases.append(dict(name='playback_full_metadata_class_pool_and_uv', passed=True,
+                      original_uv=og[1], corrected_uv=stock[1], original_pool=list(og[2:])))
+    for dims in ((3840, 2160), (1920, 1080), (1280, 720), (1920, 2532), (4096, 2532),
+                 (3840, 2531), (3840, 2533)):
+        assert play(patched, *dims) == play(reference, *dims), dims
+    assert patched.word(stats + 8) == 3
+    for u, hook in hooks:
+        u.hook_del(hook)
+    cases.append(dict(name='playback_other_dimensions_unchanged', passed=True))
+
+
 def verify_frame_rows(stock, image, patched, state, rows, cases, report_images):
     """Open gate rows in the stock frame size list: tables, OK handlers, init focus."""
     from z30_extensions.platform.z30_120 import StockImage
@@ -182,7 +402,14 @@ def verify_frame_rows(stock, image, patched, state, rows, cases, report_images):
     assert got[5] == (header[5] & 0xFFFF0000) | (cw.FRAME_ROWS + count)
     assert got[0:3] == header[0:3] and got[6] == header[6]
     table = after.read(got[3], (cw.FRAME_ROWS + count) * 28)
-    assert table[:cw.FRAME_ROWS * 28] == before.read(header[3], cw.FRAME_ROWS * 28)
+    # The stock 4K rows keep everything but their icon, which becomes an
+    # unremapped copy of the stock 2160 icon (served after the movie icons).
+    stock_rows = bytearray(before.read(header[3], cw.FRAME_ROWS * 28))
+    first = int(rows['icons'][0], 16)
+    for i, row in enumerate(cw.OG_SOURCE_ROWS):
+        assert struct.unpack_from('<I', stock_rows, row * 28 + 20)[0] == cw.FRAME_ICONS[i]
+        struct.pack_into('<I', stock_rows, row * 28 + 20, first + len(cw.MOVIE_ICONS) + i)
+    assert table[:cw.FRAME_ROWS * 28] == stock_rows
     ids = [int(i, 16) for i in rows['ids']]
     for i, row in enumerate(cw.OG_SOURCE_ROWS):
         w = struct.unpack_from('<7I', table, (cw.FRAME_ROWS + i) * 28)
@@ -277,21 +504,40 @@ def verify_frame_rows(stock, image, patched, state, rows, cases, report_images):
     def active_page(u, address, size, machine):
         u.reg_write(UC_ARM_REG_R0, showing[0]); u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
     hook = patched.u.hook_add(UC_HOOK_CODE, active_page, patched, begin=0x1046109A, end=0x1046109A)
-    log = int(remap['log'], 16)
-    og = [int(i, 16) for i in rows['icons']]
+    log = state + remap['log_offset']
+    mapping = {int(k, 16): int(v, 16) for k, v in remap['mapping'].items()}
+    assert set(mapping) == set(cw.MOVIE_ICONS) and len(set(mapping.values())) == 18
+    for ident, target in mapping.items():
+        src = before.read(0x10E41BFC + ident * 20, 20)
+        dst = after.read(table + (target - FIRST_IMAGE) * 20, 20)
+        assert src[:4] == dst[:4]
+        def pixels(im, entry):
+            size, ptr = struct.unpack_from('<I8xI', entry, 4)
+            return cw._icon_pixels(im.read(ptr, size), entry[1] == 0)
+        w, h, orig = pixels(before, src)
+        ww, hh, changed = pixels(after, dst)
+        split = {72: 44, 64: 38, 68: 42}[w]
+        assert (w, h) == (ww, hh) and orig != changed
+        assert all(a[split:] == b[split:] for a, b in zip(orig, changed))
+    cases.append(dict(name='og_icon_formats_canvases_and_rate_badges', passed=True))
     for preset in range(len(cw.PRESETS)):
         for showing[0] in (0, cw.FRAME_PAGE, 0xC1834FDC):
             patched.put(state + cw.WINDOW_PRESET, preset)
-            for ident in (0, 0xB04, 0xB05, 0xB06, 0xB07, 0xB08, 0xB09, 0xB0A, 0x27B, og[0]):
+            for ident in (0, 0xB04, *cw.MOVIE_ICONS, 0xB0B, 0xCEE, 0xCFB, 0x27B, 0xe7f, mapping[0xb05]):
                 start = struct.unpack('<I', patched.u.mem_read(log, 4))[0]
                 got = patched.cx.call(int(remap['function'], 16), (ident,))
                 want = ident
-                if preset == cw.FULL_PRESET and showing[0] != cw.FRAME_PAGE and ident in cw.FRAME_ICONS:
-                    want = og[cw.FRAME_ICONS.index(ident)]
+                # Under Full every stock 4K request is remapped, on any page; the
+                # list's own 4K rows ask for unremapped copies instead.
+                if preset == cw.FULL_PRESET:
+                    want = mapping.get(ident, ident)
                 assert got == want, (preset, hex(showing[0]), hex(ident), hex(got))
+                if ident not in mapping:
+                    assert patched.word(log) == start
+                    continue
                 assert struct.unpack('<I', patched.u.mem_read(log, 4))[0] == start + 1
                 slot = start % remap['entries']
-                assert struct.unpack('<H', patched.u.mem_read(log + 4 + 2 * slot, 2))[0] == ident
+                assert struct.unpack('<H', patched.u.mem_read(log + 4 + 2 * slot, 2))[0] == want
     patched.u.hook_del(hook)
     cases.append(dict(name='image_remap_open_gate_icons_outside_the_list_and_logs_ids', passed=True))
 
@@ -442,7 +688,7 @@ def main():
                 assert ptr == REC and got == rec, (preset, width, height)
         cases.append(dict(name=f'crop_window_preset_{preset}', passed=True))
 
-    # Live-view frame size: only the 16:9 entry (aspect 2) follows the preset.
+    # The shared photo aspect getter must remain stock even with Full selected.
     def lv(machine):
         out = []
         for aspect in range(3):
@@ -454,44 +700,66 @@ def main():
     for preset, (label, value) in enumerate(cw.PRESETS):
         patched.put(state + cw.WINDOW_PRESET, preset)
         got = lv(patched)
-        assert got[:2] == stock_lv[:2]
-        if value is None:
-            assert got[2] == stock_lv[2]
-        else:
-            assert got[2][1] == (1400, cw.lv_lines(cw.down_lines(value))), got
+        assert got == stock_lv
         cases.append(dict(name=f'live_view_size_preset_{preset}', passed=True, size=list(got[2][1])))
 
     # Buffer planner: only a planned 1400x794 (4K live view) follows the preset.
     PLAN, SET = 0x57110000, 0x57120000
     for machine in (reference, patched):
         machine.cx.map(PLAN, 0x1000); machine.cx.map(SET, 0x4000)
-    def planned(machine, mode, movie, flags):
+    def planned(machine, mode, movie, flags, aspect=0, use_aspect=0):
         settings = bytearray(0x3000); settings[0] = mode; struct.pack_into('<I', settings, 4, movie)
+        settings[0x10], settings[0x4d4] = use_aspect, aspect
         settings[0x4d5], settings[0x4d6] = flags
         machine.u.mem_write(SET, bytes(settings)); machine.u.mem_write(PLAN, bytes(16))
         machine.cx.call(cw.PLANNER, (PLAN, SET))
         return struct.unpack('<8H', machine.u.mem_read(PLAN, 16))
     variants = [(m, mv, fl) for m in (0, 1, 2) for mv in (0, 1) for fl in ((0, 0), (2, 0), (2, 2), (1, 1))]
     stock_plans = {v: planned(reference, *v) for v in variants}
+    stock_bytes = {}
+    for v in variants:
+        planned(reference, *v)
+        stock_bytes[v] = reference.cx.call(cw.FRAME_BYTES, (SET,))
     assert any(p[2:4] == (1400, 794) for p in stock_plans.values()), stock_plans
     assert any(p[2:4] == (4000, cw.REC_STOCK) for p in stock_plans.values()), stock_plans
     for preset, (label, value) in enumerate(cw.PRESETS):
         patched.put(state + cw.WINDOW_PRESET, preset)
         for v, want in stock_plans.items():
             got = planned(patched, *v)
-            if value and want[2:4] == (4000, cw.REC_STOCK) and cw.rec_lines(value):
+            active = value and v[0] == 1 and v[2][0] == 2
+            if active and want[2:4] == (4000, cw.REC_STOCK) and cw.rec_lines(value):
                 h = cw.rec_lines(value)
                 exp = list(want); exp[3] = h
                 if want[5] == cw.REC_STOCK: exp[5] = h
                 assert got == tuple(exp), (v, got)
-            elif value and want[2:4] == (1400, 794):
+            elif active and want[2:4] == (1400, 794):
                 h = cw.lv_lines(cw.down_lines(value))
                 exp = list(want); exp[3] = h
                 if want[5] == 794: exp[5] = h
                 assert got == tuple(exp), (v, got)
             else:
                 assert got == want, (preset, v, got, want)
+            requested = patched.cx.call(cw.FRAME_BYTES, (SET,))
+            if got == want:
+                assert requested == stock_bytes[v], (preset, v)
+            else:
+                assert requested == (got[1] * got[3] + 511) & ~511, (preset, v, requested)
         cases.append(dict(name=f'planner_preset_{preset}', passed=True))
+
+    patched.put(state + cw.WINDOW_PRESET, cw.FULL_PRESET)
+    patched.u.mem_write(state + cw.SWITCH_STATS, bytes(20))
+    for aspect in (0, 2, 0, 2):
+        assert patched.select(4, 9) == expected[(4, 9)]
+        photo = (0, 1, (2, 6), aspect, 1)
+        assert planned(patched, *photo) == planned(reference, *photo)
+        assert patched.cx.call(cw.FRAME_BYTES, (SET,)) == reference.cx.call(cw.FRAME_BYTES, (SET,))
+        assert patched.select(4, 6)[1][0][13:17] == struct.pack('<2H', 116, 3726)
+        assert planned(patched, 1, 1, (2, 6), 2)[1:6] == (2112, 1400, 930, 1400, 930)
+        assert patched.cx.call(cw.FRAME_BYTES, (SET,)) == 0x1dfa00
+        assert planned(patched, 1, 0, (2, 6), 2)[1:6] == (6000, 4000, 2656, 4000, 2656)
+        assert patched.cx.call(cw.FRAME_BYTES, (SET,)) == 0xf32a00
+    assert struct.unpack('<5I', patched.u.mem_read(state + cw.SWITCH_STATS, 20)) == (4, 4, 0x60202, 2112, 930)
+    cases.append(dict(name='photo_32_and_169_to_full_4k_spi_plan_and_bytes', passed=True))
 
     # Resize geometry: only the 4K movie path (3980x2240 in, 3976x2236 out) follows a recording preset.
     OBJ, BASE = PLAN + 0x400, PLAN + 0x800
@@ -812,10 +1080,13 @@ def main():
 
     verify_preview(reference, patched, state, cases)
     verify_movie_aspect(reference, patched, state, cases)
+    verify_playback(reference, patched, state, cases)
+    verify_decoder(reference, patched, state, cases)
     verify_frame_rows(stock, image, patched, state, feature['frame_size_rows'], cases, report['features']['images'])
     result = dict(image_sha256=hashlib.sha256(image).hexdigest(), feature=feature['window'], cases=cases, passed=True,
                   limitations=['SIO and GPIO are stubbed. Sensor behaviour requires a camera test.',
                                'Preview settings are synthetic. LCD queue and locks are stubbed.',
+                               'Playback metadata is injected, not parsed from disk. No hardware decoder or mode switch.',
                                'SFLT context and MMIO inputs are synthetic. No hardware processing or DMA is executed.'])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2), encoding='utf-8')

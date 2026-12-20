@@ -11,6 +11,7 @@ import argparse
 import json
 import struct
 import sys
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -57,8 +58,12 @@ def main():
     from cmos_live import Live
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--report', type=Path, required=True)
-    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--out', type=Path)
+    parser.add_argument('--stats-only', action='store_true',
+                        help='Read counters only, without requiring a recording snapshot or output directory')
     args = parser.parse_args()
+    if not args.stats_only and args.out is None:
+        parser.error('--out is required unless --stats-only is used')
     report = json.loads(args.report.read_text(encoding='utf-8'))
     feature = report['features']['cmos_window']
     snap = feature['snapshot']
@@ -66,11 +71,59 @@ def main():
     page = live.state()
     if page is None:
         raise SystemExit('Page state not allocated: open the menu once after power-on')
+    if 'playback' in feature:
+        offset = feature['playback']['stats_offset']
+        visits, w, h, hits = struct.unpack('<I2HI', live.read(page + offset, 12))
+        print('Playback metadata', dict(visits=visits, last_input=[w, h], normalized=hits))
+        if 'decoder_stats_offset' in feature['playback']:
+            offset = feature['playback']['decoder_stats_offset']
+            visits, w, h, hits = struct.unpack('<4I', live.read(page + offset, 16))
+            print('Decoder headers', dict(visits=visits, last_input=[w, h], normalized=hits))
+        if 'scale' in feature['playback']:
+            # Z30 C1.20 retains the last movie scaler job and queue. Only
+            # report sizes/deltas when their known movie signatures match.
+            job = struct.unpack('<14I', live.read(0xc1f59ac0, 56))
+            if job[13] == 0x10542af3 and job[6] == 720:
+                print('Last playback scaler', dict(source=job[2:4], lcd=job[6:8],
+                      uv_delta=hex((job[5] - job[4]) & 0xffffffff)))
+            queue = live.read(0xc2908198, 8 * 0x74)
+            frames = Counter()
+            for pos in range(0, len(queue), 0x74):
+                y, uv = struct.unpack_from('<2I', queue, pos + 0x20)
+                rect = struct.unpack_from('<4H', queue, pos + 0x6c)
+                if y and uv > y and rect[2] == 720:
+                    frames[(rect, hex(uv - y))] += 1
+            print('Playback LCD slots (rect, UV delta)', dict(frames))
+    remap = feature.get('frame_size_rows', {}).get('icon_remap', {}).get('remap', {})
+    if 'log_offset' in remap:
+        slots = remap['entries']
+        total, *ids = struct.unpack(f'<I{slots}H', live.read(page + remap['log_offset'], 4 + slots * 2))
+        stock = {int(k, 16) for k in remap['mapping']}
+        og = {int(v, 16) for v in remap['mapping'].values()}
+        recent = Counter(ids[i % slots] for i in range(max(0, total - slots), total))
+        print('Movie icon lookups', dict(total=total, stock={hex(i): recent[i] for i in recent if i in stock},
+              og={hex(i): recent[i] for i in recent if i in og}))
+    if 'movie_plan' in feature:
+        offset = feature['movie_plan']['stats_offset']
+        spi, plans, mode, pitch, height = struct.unpack('<5I', live.read(page + offset, 20))
+        print('4K mode switch', dict(spi_rewrites=spi, standby_plans=plans,
+              last_mode=mode.to_bytes(4, 'little').hex(), pitch=pitch, height=height))
     if 'preview' in feature:
         preview = feature['preview']
         names = preview['counters']
         counts = struct.unpack(f'<{len(names)}I', live.read(page + preview['stats_offset'], 4 * len(names)))
         print('Full preview hits', dict(zip(names, counts)))
+        if 'graph_offset' in preview:
+            slots = preview['graph_slots']
+            data = live.read(page + preview['graph_offset'], 32 * slots)
+            latest, modes = live.mode_records(page)
+            drives = {row['index']: row['drive_type'] for row in modes}
+            records = [row for i, row in enumerate(struct.iter_unpack('<8I', data))
+                       if row[0] and row[0] % slots == i and 0 <= latest - row[0] < slots]
+            for seq, count, height, uv, lcd, lcd_uv, other, bad in sorted(records):
+                print('Full preview graph', dict(seq=seq, drive=drives.get(seq), copies=count,
+                      isp_height=height, isp_uv_delta=hex(uv), lcd_active=lcd, lcd_uv_delta=hex(lcd_uv),
+                      non_full_height=other, unexpected_plane_delta=bad))
         if 'probes_offset' in preview:
             probes = live.read(page + preview['probes_offset'], 64)
             for i, (stage, key) in enumerate((('body', 'slot_bytes'), ('submit', 'route'))):
@@ -93,6 +146,8 @@ def main():
         offset = feature['movie_aspect']['stats_offset']
         visits, container, scale, changes = struct.unpack('<4I', live.read(page + offset, 16))
         print('Full 4K tkhd', dict(visits=visits, container=container, timescale=scale, corrected=changes))
+    if args.stats_only:
+        return
     buffer, slot_bytes = live.word(page + snap['buffer_pointer_offset']), snap['slot_bytes']
     if not buffer:
         raise SystemExit('No snapshot taken yet: record a 4K clip first')

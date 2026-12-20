@@ -61,12 +61,12 @@ SIZE_LOOKUP_BFFC = 0x1020BFFC
 SIZE_LOOKUP_C006 = 0x1020C006
 
 
-def helper_source():
+def helper_source(table=MOVIE_SIZE_TABLE):
     return f'''
         cmp r0, #2;
         it eq;
         moveq r0, #1;
-        {c('r1', MOVIE_SIZE_TABLE)}
+        {c('r1', table)}
         add.w r0, r1, r0, lsl #2;
         bx lr;
     '''
@@ -75,7 +75,99 @@ def helper_source():
 HELPER_BYTES = 32
 
 
-def add(plan):
+POOL_SITES = (0x101469AA, 0x102AC532, 0x102AC706)
+TRACE_SITE = 0x1024C1A8
+TRACE_MAGIC = b'OSA3'
+OBSERVE_MAGIC = b'OSB2'
+MODE0_SITE = 0x1024E3BE
+JOB_SITE = 0x100EF886
+
+
+def add_trace(plan, *, observe=False):
+    """A3 groups by source width, B2 by output width for enabled mode 0 jobs."""
+    # At the common return from both packers, r4 still owns the entire
+    # parameter block. No deferred pointers or calls on the frame path.
+    state = plan.alloc(OBSERVE_MAGIC + bytes(256) if observe else TRACE_MAGIC + bytes(128))
+    site = MODE0_SITE if observe else TRACE_SITE
+    select = f'''
+        ldr r0,[r4,#0x388];cmp r0,#1;bne resume;
+        {c('r1', state + 4)}
+        ldr r0,[r4,#0x3a0];cmp r0,#1920;beq selected;
+        cmp r0,#3840;bne resume;adds r1,#64;
+    selected:
+    ''' if observe else f'''
+        ldr r0,[r4,#0x3a0];cmp r0,#1920;bne resume;
+        ldr r0,[r4,#0x3a4];cmp r0,#1080;bne resume;
+        {c('r1', state + 4)}
+        ldr r0,[r4,#0x398];cmp r0,#3072;it hs;addhs r1,#64;
+    '''
+    stub = plan.alloc(bytes(192))
+    fields = [0x394, *range(0x398, 0x3c0, 4), *range(0x430, 0x440, 4)]
+    copy = ''.join(f'ldr r0,[r4,#{offset}];str r0,[r1,#{4*i}];'
+                   for i, offset in enumerate(fields, 1))
+    # r0 is overwritten by the displaced code, flags by the next CMP.
+    plan.put(stub, assemble(f'''
+        push {{r1,r2}};
+        {select}
+        ldr r2,[r1];adds r2,#1;
+        {copy}
+        str r2,[r1];
+    resume:
+        pop {{r1,r2}};
+        ldr r0,[r4,#0x430];str r0,[r5,#4];
+        ldr r0,[r4,#0x434];str r0,[r5,#8];
+        ldr.w pc,={site + 13};
+    ''', stub, 192))
+    plan.edit(site, jump(site, stub, 12), '1080p: record scaler geometry',
+              bytes.fromhex('d4f830046860d4f83404a860'))
+    return state
+
+
+def observe_stock(plan):
+    """B2: preserve the entire stock video pipeline, including the two size tables."""
+    state = add_trace(plan, observe=True)
+    # After the stock builder returns: r6 is the class 0x4a allocation request,
+    # r4 = r8+0x4758. Read only job scalars and the existing buffer descriptor.
+    stub = plan.alloc(bytes(192))
+    copy = ''.join(f'ldr r0,[r8,#{off}];str r0,[r1,#{4*i}];'
+                   for i, off in enumerate((0xc, 0x10, 0x14, 0x30, 0x3c, 0x40, 0x44, 0x48), 1))
+    plan.put(stub, assemble(f'''
+        push {{r1,r2}};
+        ldr r0,[r8,#0x10];cmp r0,#1;bne resume;
+        ldrb r0,[r8,#0xc];cmp r0,#0;bne resume;
+        {c('r1', state + 132)}
+        ldr r0,[r8,#0x44];cmp r0,#1920;beq selected;
+        cmp r0,#3840;bne resume;adds r1,#64;
+    selected:
+        ldr r2,[r1];adds r2,#1;
+        {copy}
+        str r6,[r1,#36];
+        ldr r0,[r9,#4];ldr r0,[r0,#4];str r0,[r1,#40];
+        ldr r0,[r4,#4];str r0,[r1,#44];
+        ldr r0,[r4,#8];str r0,[r1,#48];
+        str r11,[r1,#52];
+        ldrb r0,[r5,#0x44];str r0,[r1,#56];
+        ldr r0,[r5,#4];cmp r0,#0;bne alternate;
+        ldr r0,[r5];ldr r0,[r0,#0x144];ldrb r0,[r0,#0x107];
+        cmp r0,#0;beq store;movs r0,#1;b store;
+    alternate:
+        movs r0,#2;
+    store:
+        str r0,[r1,#60];str r2,[r1];
+    resume:
+        pop {{r1,r2}};
+        ldr r0,[r4,#4];str r0,[r7,#0x144];
+        ldr r0,[r4,#8];str r0,[r7,#0x148];
+        ldr.w pc,={JOB_SITE + 13};
+    ''', stub, 192))
+    plan.edit(JOB_SITE, jump(JOB_SITE, stub, 12), 'B2: observe stock video job',
+              bytes.fromhex('6068c7f84401a068c7f84801'))
+    plan.features['stock_video_trace'] = dict(route='stock-B2', trace_offset=state-plan.tail_base,
+                                             sites=[hex(MODE0_SITE), hex(JOB_SITE)])
+
+
+def add(plan, *, diagnostic=False, square_tiles=False):
+    diagnostic = diagnostic or square_tiles
     helper = plan.alloc(bytes(HELPER_BYTES))
     plan.put(helper, assemble(helper_source(), helper, HELPER_BYTES))
 
@@ -85,10 +177,23 @@ def add(plan):
     plan.edit(SIZE_LOOKUP_BFFC, jump(SIZE_LOOKUP_BFFC, helper, 8),
               'Oversampled 1080p: 0x1020BFFC -> size lookup helper',
               bytes.fromhex('8449283101eb8000'))
-    plan.edit(SIZE_LOOKUP_C006, bytes.fromhex('f9e7'),
-              'Oversampled 1080p: 0x1020C006 -> 0x1020BFFC', bytes.fromhex('8249'))
+    if diagnostic:
+        # Keep the distinct secondary table and pointer identity for non-4K modes.
+        second = plan.alloc(bytes(HELPER_BYTES))
+        plan.put(second, assemble(helper_source(0x115A4CB4), second, HELPER_BYTES))
+        plan.edit(SIZE_LOOKUP_C006, jump(SIZE_LOOKUP_C006, second, 10),
+                  '1080p: secondary size table', bytes.fromhex('8249343101eb80007047'))
+    else:
+        plan.edit(SIZE_LOOKUP_C006, bytes.fromhex('f9e7'),
+                  'Oversampled 1080p: 0x1020C006 -> 0x1020BFFC', bytes.fromhex('8249'))
 
-    for address, replacement, label, expected in EDITS:
+    edits = [e for e in EDITS if not diagnostic or e[0] not in POOL_SITES]
+    for address, replacement, label, expected in edits:
+        if square_tiles and address == 0x100EF136:
+            # BEQ 0x100EF1BC. Reuse the stock 6/6 stores and 64-byte alignment.
+            # For enabled 1920x1080 this retains the 4K 32x17 grid and extra row.
+            replacement = bytes.fromhex('41d0')
+            label = 'A4: 64x64 IPU tiles for 4K selection'
         plan.edit(address, replacement, label, expected)
 
     plan.features['oversampled_1080p'] = {
@@ -96,5 +201,15 @@ def add(plan):
         'helper': hex(helper),
         'movie_size_table': hex(MOVIE_SIZE_TABLE),
         'sites': [hex(SIZE_LOOKUP_BFF2), hex(SIZE_LOOKUP_BFFC), hex(SIZE_LOOKUP_C006)]
-                 + [hex(addr) for addr, *_ in EDITS],
+                 + [hex(addr) for addr, *_ in edits],
     }
+    if square_tiles:
+        observe_stock(plan)
+        trace = plan.features['stock_video_trace']
+        info = plan.features['oversampled_1080p']
+        info.update(route='A4', trace_offset=trace['trace_offset'], stock_pools=True)
+        info['sites'].extend(trace['sites'])
+    elif diagnostic:
+        info = plan.features['oversampled_1080p']
+        info.update(trace_offset=add_trace(plan) - plan.tail_base, stock_pools=True)
+        info['sites'].append(hex(TRACE_SITE))

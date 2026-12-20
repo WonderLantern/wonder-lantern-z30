@@ -189,7 +189,8 @@ def prepare(plan, f, resources, allocation_size):
         done:pop {{r4,pc}};'''
 
     # cdisp_hist_for_disp(r0 = disp) -> r0 = 1 if histogram is enabled for disp, else 0.
-    codes['cdisp_hist_for_disp'] = f'''push {{r4,lr}};mov r4,r0;
+    guard = (call('star_active') + 'cmp r0,#0;bne no;') if 'star_active' in f else ''
+    codes['cdisp_hist_for_disp'] = f'''push {{r4,lr}};mov r4,r0;{guard}
         {call('cdisp_get')}cbz r0,stock;
         ldr r1,[r0];cmp r1,#1;bne stock;
         cmp r4,#3;bhi no;

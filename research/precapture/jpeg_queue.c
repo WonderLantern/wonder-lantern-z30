@@ -1,0 +1,1011 @@
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+// Z30 C 1.20, local SD JPEG only. No allocation, sleeping or I/O in the copy path.
+// A controller supplies proven exposure identities. Never infer ownership from
+// the shutter level, a return code, or merely seeing an arbitrary JPEG.
+#include <stdint.h>
+#include <stddef.h>
+
+typedef uint32_t u32;
+typedef uint8_t u8;
+#define WORD(p) (*(volatile u32 *)(uintptr_t)(p))
+#define BYTE(p) (*(volatile u8 *)(uintptr_t)(p))
+#define FW(a,ret,...) ((ret (*)(__VA_ARGS__))(uintptr_t)((a)|1u))
+#define LOAD(p) __atomic_load_n(&(p), __ATOMIC_ACQUIRE)
+#define STORE(p,v) __atomic_store_n(&(p), (v), __ATOMIC_RELEASE)
+#define SDK_OK 0x04370080u
+#define FILE_SLOT 0xc1885fc8u
+#define CAP 0xc18a6fe8u
+#define NOW WORD(0xc18eb098u)
+#define MAX_JOBS 64u
+#define SLOTS 3u
+#define MAGIC 0x314a5150u
+#define CANCEL 0xffffffffu
+// Z30 base pool table 0x11572a04. Pool 14 contains only eight 512 KiB
+// blocks for file jobs. The large photo pool is 16 (entry 0x11573194).
+#define JPEG_POOL 16u
+#define POOL (0xc1d8c1a0u + JPEG_POOL*0x2f70u)
+#define POOL_UNIT 0x34c800u
+#define FRAME_BYTES (3u*POOL_UNIT)
+#define STOCK_WORK 0x7c00000u
+#define BURST 8u
+#define COPY(dst,src,n) ((void (*)(void *, const void *, u32))0x10199cf0u)((void *)(dst),(const void *)(src),(n))
+
+enum phase { IDLE, LIVE, SEALED, FINISHED, FAULT };
+enum state { TRACKED, QUEUED, COPYING, CAPTURED, FORWARDED, RETIRED, NATIVE_DONE, WRITING, SAVED, CANCELLED };
+enum outcome { OK, BUSY, INVALID, STOP, IO_ERROR, TIMEOUT, DONE, NO_MEMORY, REFUSED, STARTED };
+struct block { u32 lease, node, address, capacity; };
+struct stamp {
+    u32 epoch, request, owner, info, id, lease, tick;
+};
+struct job {
+    struct stamp tag;
+    u32 state, slot, bytes;
+    u8 date[12], dimensions[4], detail[2], scene, flag;
+};
+struct queue {
+    u32 magic, phase, epoch, origin, window, arena, stride, edge;
+    u32 count, retired, cached, dropped, saved, cancelled, post, fault;
+    u32 active, lock, worker, expected, sealed_at, cursor, active_limit;
+    u32 watching, units, terminal, progress, callback, stopping, media, released;
+    u32 managed, complete, sdk_result;
+    struct block blocks[SLOTS];
+    // Persistent controller fields survive the per-burst reset.
+    u32 enabled, latch, pressed_at, pressed_media, running, key_serial, pressed_serial;
+    u32 task[8], config[7], installed, cycles, last_result, done_callback;
+    volatile u32 *media_source;
+    u32 automatic, monitor, measured, first, last, samples, rejection, media_serial;
+    u32 tracing, trace_rc, trace_gate[2], calling;
+    struct job jobs[MAX_JOBS];
+    u32 ticks[MAX_JOBS];
+    // Sparse reconstruction for the mode-0 metadata and finalizer calls.
+    u8 info[0x265c];
+};
+_Static_assert(sizeof(struct queue) <= 16384, "queue exceeds state allocation");
+struct part { u32 addr, logical, pad; };
+// Measure-mode trace, read over USB (ReadMemory) after a stock burst. It sits
+// after the queue, its 8-byte draw state and media word: q+16400. Header
+// {magic, next, capacity, 0}, then entries {seq, type, ms, a, b, c, d, e}.
+// Read-only observation: tracing never changes a hook's decision.
+#define TRACE_OFFSET 16400u
+#define TRACE_MAGIC 0x31545150u
+#define TRACE_ENTRIES 1024u
+enum trace_type { T_KEYS=1, T_EVENT, T_ENTER, T_OWNER, T_SAVE, T_LEAVE, T_CTRL, T_DECIDE, T_STEP, T_GATE };
+static u32 *trace_head(struct queue *q) { return (u32 *)((u8 *)q+TRACE_OFFSET); }
+static void trace(struct queue *q,u32 type,u32 a,u32 b,u32 c,u32 d,u32 e) {
+    u32 *h=trace_head(q);
+    if (!LOAD(q->tracing) || LOAD(h[0])!=TRACE_MAGIC) return;
+    u32 n=__atomic_fetch_add(&h[1],1,__ATOMIC_ACQ_REL);
+    if (n>=TRACE_ENTRIES) return;
+    u32 *x=h+4+n*8;
+    x[1]=type; x[2]=NOW; x[3]=a; x[4]=b; x[5]=c; x[6]=d; x[7]=e;
+    STORE(x[0],n+1);
+}
+static int ram(u32 p,u32 n);
+// Measure and Pre both trace; selecting either clears the trace, Off stops it.
+u32 pc_trace(struct queue *q,u32 on) {
+    u32 *h=trace_head(q);
+    STORE(q->tracing,0);
+    if (!on) return 0;
+    STORE(h[0],0);
+    FW(0x10199c40,void,void *,u32)(h,16+TRACE_ENTRIES*32);
+    h[2]=TRACE_ENTRIES;
+    q->trace_rc=0xffffffffu;
+    STORE(h[0],TRACE_MAGIC);
+    STORE(q->tracing,1);
+    return 1;
+}
+static int traced_event(u32 event) {
+    // 0x0410007b-7d come with every live-view frame (about 33 ms): not traced.
+    return (event&0xfffffff0u)==0x04100070u && (event<0x0410007bu || event>0x0410007du);
+}
+
+u32 pc_size(void) { return sizeof(struct queue); }
+// Display is read-only. The renderer owns its previous icon separately so
+// resetting a generation cannot lose a pending erase.
+u32 pc_icon(struct queue *q) {
+    if (!LOAD(q->enabled)) return 0;
+    u32 phase=LOAD(q->phase);
+    if (phase==FAULT) return 0;
+    if (phase==SEALED || (phase==LIVE && (LOAD(q->watching) || LOAD(q->count) ||
+                                        LOAD(q->edge)))) return 2;
+    return 1;
+}
+static int take(u32 *p) {
+    u32 zero=0;
+    return __atomic_compare_exchange_n(p,&zero,1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+}
+static u32 unlock(struct queue *q,u32 result) {
+    STORE(q->lock,0);
+    return result;
+}
+static u32 fault(struct queue *q,u32 code) {
+    STORE(q->fault,code);
+    STORE(q->phase,FAULT);
+    return code;
+}
+static int separate(u32 a,u32 n,u32 b,u32 m) {
+    return a+n<=b || b+m<=a;
+}
+static int ram(u32 p,u32 n) {
+    return p>=0xc0000000u && p<0xf0000000u && n<=0xf0000000u-p;
+}
+static int external(struct queue *q,u32 p,u32 n) {
+    if (!ram(p,n) || !separate(p,n,(u32)q,sizeof(*q))) return 0;
+    for (u32 i=0;i<SLOTS;i++) {
+        struct block *b=&q->blocks[i];
+        if (b->address && !separate(p,n,b->address,b->capacity)) return 0;
+    }
+    return 1;
+}
+static int private_space(u32 p,u32 n) {
+    // Reject known collisions even in a synthetic map. The allocator must
+    // still prove ownership and physical separation on the actual body.
+    return ram(p,n) && separate(p,n,FILE_SLOT-0x20,0x30) &&
+        separate(p,n,CAP,0x100) && separate(p,n,0xc18eb098,4) &&
+        separate(p,n,0xc1f87a74,4) && separate(p,n,0xc23a5504,0x120) &&
+        separate(p,n,0xc2897b20,512) && separate(p,n,POOL,0x2f70);
+}
+static void reset_batch(struct queue *q,u32 epoch,u32 origin,u32 window,u32 media) {
+    FW(0x10199c40,void,void *,u32)(q,offsetof(struct queue,enabled));
+    FW(0x10199c40,void,void *,u32)(q->jobs,sizeof(*q)-offsetof(struct queue,jobs));
+    q->epoch=epoch; q->origin=origin; q->window=window; q->media=media;
+    q->magic=MAGIC;
+}
+// Use the ordinary pool API, including its lock, notifications and release
+// path. A pool lease is an object; its pixel address is never a free handle.
+static int owns_block(struct block *b) {
+    return !(b->lease&3) && ram(b->lease,8) && WORD(b->lease)==(u32)b &&
+           WORD(b->lease+4)==b->node && !(b->node&3) && ram(b->node,16) &&
+           WORD(b->node+8)==b->lease && WORD(b->node)==b->address &&
+           WORD(b->node+4)==b->capacity;
+}
+static int pool_ready(void) {
+    // Only this verified variable-block layout. In particular, do not
+    // take the fixed block fallback, which ignores the requested size.
+    return !WORD(0xc18102a4) && !WORD(POOL+0x2f6c) &&
+           WORD(POOL)==0xd4e00000u && WORD(0xc2664734+JPEG_POOL*4)==WORD(POOL) &&
+           WORD(POOL+4)==80*POOL_UNIT && WORD(POOL+8)==POOL_UNIT &&
+           BYTE(POOL+0xd)==1 && BYTE(POOL+0x2f28)==1 &&
+           WORD(POOL+0x10)==80 && WORD(POOL+0x2f24)==0x13c;
+}
+static int release_blocks(struct queue *q) {
+    for (u32 i=SLOTS;i;i--) {
+        struct block *b=&q->blocks[i-1];
+        if (!b->lease) continue;
+        if (!pool_ready() || !owns_block(b)) return 0;
+        if (FW(0x100cc588,u32,u32,u32)(b->lease,JPEG_POOL)!=1) return 0;
+        b->lease=0; b->node=0; b->address=0; b->capacity=0;
+    }
+    return 1;
+}
+static int headroom(u32 slots) {
+    // Same contiguous-space question used by the stock 0x10146c54 gate.
+    return pool_ready() &&
+           FW(0x100cc63c,u32,u32,u32)(JPEG_POOL,FRAME_BYTES)>=slots+2 &&
+           FW(0x100cc63c,u32,u32,u32)(JPEG_POOL,STOCK_WORK+(slots ? FRAME_BYTES:0))>0;
+}
+static u32 reserve_blocks(struct queue *q) {
+    // Fixed pools ignore the requested byte count. Variable pools can round
+    // or clamp it. Validate the actual extent before touching a single byte.
+    q->stride=FRAME_BYTES;
+    for (u32 i=0;i<SLOTS;i++) {
+        if (!headroom(SLOTS-i)) return NO_MEMORY;
+        struct block *b=&q->blocks[i];
+        u32 lease=FW(0x100cc512,u32,void *,u32,u32)(b,JPEG_POOL,FRAME_BYTES);
+        if (!lease) return NO_MEMORY;
+        b->lease=lease;
+        if ((lease&3) || !ram(lease,8)) return IO_ERROR;
+        u32 node=b->node=WORD(lease+4);
+        if ((node&3) || !ram(node,16)) return IO_ERROR;
+        u32 addr=WORD(node), size=WORD(node+4);
+        int usable=addr>=WORD(POOL) && addr<=WORD(POOL)+WORD(POOL+4)-FRAME_BYTES &&
+                   !(addr&63) && size==FRAME_BYTES && private_space(addr,size) &&
+                   external(q,addr,size) && separate(addr,size,lease,8) &&
+                   separate(addr,size,node,16);
+        b->address=addr; b->capacity=size;
+        if (!owns_block(b)) return IO_ERROR;
+        if (!usable) return NO_MEMORY;
+    }
+    if (!headroom(0)) return NO_MEMORY;
+    for (u32 i=0;i<SLOTS;i++)
+        FW(0x10204b7c,void,u32,u32)(q->blocks[i].address,FRAME_BYTES);
+    return OK;
+}
+// Caller owns a zeroed state and an exclusive, aligned arena until FINISHED.
+// Begin is a quiescent operation, never concurrent with a previous generation.
+u32 pc_begin(struct queue *q,u32 epoch,u32 origin,const u32 *config) {
+    u32 arena=config[0],stride=config[1],window=config[2];
+    if (!LOAD(q->enabled) || !epoch || !config[3] || !window || window>1000 ||
+        (arena&63) || (stride&63) ||
+        stride<64 || stride>0x1000000 || !private_space(arena,SLOTS*stride) ||
+        !private_space((u32)q,sizeof(*q)) ||
+        !separate(arena,SLOTS*stride,(u32)q,sizeof(*q))) return INVALID;
+    if (q->installed || q->running || (q->magic==MAGIC && (q->phase!=FINISHED || (int32_t)(epoch-q->epoch)<=0 ||
+                            q->worker || q->lock))) return BUSY;
+    reset_batch(q,epoch,origin,window,config[3]);
+    q->arena=arena; q->stride=stride;
+    for (u32 i=0;i<SLOTS;i++) {
+        q->blocks[i].address=arena+i*stride;
+        q->blocks[i].capacity=stride;
+    }
+    STORE(q->phase,LIVE);
+    return OK;
+}
+// First physical decision wins, even while another task copies a large frame.
+// Store time relative to arm, biased by 1 so zero means no decision yet.
+u32 pc_edge(struct queue *q,u32 epoch,u32 tick,u32 full) {
+    u32 expected=0,delta=tick-q->origin;
+    if (LOAD(q->phase)!=LIVE || epoch!=q->epoch || delta>=0x7fffffffu || full>1) return INVALID;
+    return __atomic_compare_exchange_n(&q->edge,&expected,full ? delta+1 : CANCEL,
+            0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) ? OK : BUSY;
+}
+// The SW0 sample at 0x101e3388 sees a full press late: on the camera the
+// first stock count event (0x04100078) came 27 ms before it (H+, 90 ms per
+// frame, docs/jpeg-precapture-queue.md). Date the press half a frame earlier
+// so a frame exposed after the real press is not taken for a pre-capture one.
+#define KEY_LAG 45u
+static u32 press_tick(struct queue *q,u32 now) {
+    return now-q->origin>KEY_LAG && now-q->origin<0x80000000u ? now-KEY_LAG : q->origin;
+}
+// Called by the controller on an explicit setting change. Disabling must
+// not discard a full press or free a buffer that still belongs to the writer.
+u32 pc_enable(struct queue *q,u32 on) {
+    if (on>1 || (on && LOAD(q->phase)==FAULT)) return INVALID;
+    if (!on) {
+        STORE(q->latch,0);
+        __atomic_fetch_add(&q->key_serial,1,__ATOMIC_RELEASE);
+    }
+    STORE(q->enabled,on);
+    if (!on && LOAD(q->phase)==LIVE && !LOAD(q->edge))
+        pc_edge(q,q->epoch,NOW,0);
+    return OK;
+}
+// Key task: sample the original SW0 change before any UI remapping. Never
+// allocate, block, or submit a capture here. Remember brief presses that
+// would otherwise be lost while the owner waits inside the SDK.
+void pc_keys(struct queue *q,u32 current,u32 previous) {
+    u32 changed=(current^previous)&0xc0000000u;
+    if (!changed) return;
+    trace(q,T_KEYS,current,previous,0,0,0);
+    __atomic_fetch_add(&q->key_serial,1,__ATOMIC_RELEASE);
+    if (!LOAD(q->watching) || LOAD(q->phase)!=LIVE || !q->managed) return;
+    if (current&0x40000000u) pc_edge(q,q->epoch,press_tick(q,NOW),1);
+    else {
+        if (!(current&0x80000000u)) pc_edge(q,q->epoch,NOW,0);
+        if (previous&0x40000000u) STORE(q->released,1);
+    }
+}
+static int match(struct queue *q,const struct stamp *t,int retired) {
+    u32 r=t->request,o=t->owner,i=t->info;
+    if (((r|o|i)&3) || !external(q,r,0x4734) || !external(q,o,0x3a8) ||
+        !external(q,i,sizeof(q->info))) return 0;
+    return !WORD(r+4) && WORD(r+12)==o && WORD(o+0x3a4)==i &&
+        (!q->managed || BYTE(i+0x228)==3) &&
+        !BYTE(i+0xef) && !BYTE(i+0x25ba) && WORD(r+0xb0)==t->id &&
+        WORD(r+0xb8)==i && WORD(r+0x7c)==(retired ? 0u:1u) &&
+        WORD(o+0x324)==(retired ? 0u:t->lease) && (retired || WORD(o+0x320));
+}
+// Called by the serialized controller while this single-file request is valid.
+// All tracked exposures must be in order. Reserve eight terminal entries.
+u32 pc_track(struct queue *q,const struct stamp *t) {
+    if (t->epoch!=q->epoch || !t->id || (t->id&0xe000000fu) ||
+        !t->lease || (t->tick-q->origin)>=0x7fffffffu || !match(q,t,0)) return INVALID;
+    if (!take(&q->lock)) return BUSY;
+    u32 n=q->count,phase=LOAD(q->phase);
+    if (n>=MAX_JOBS || (phase!=LIVE && !(phase==SEALED && n<q->expected)))
+        return unlock(q,INVALID);
+    if (n && (int32_t)(t->tick-q->jobs[n-1].tag.tick)<=0) return unlock(q,INVALID);
+    for (u32 k=0;k<n;k++) {
+        struct job *j=&q->jobs[k];
+        if (t->id==j->tag.id || (LOAD(j->state)<RETIRED &&
+            (LOAD(j->tag.request)==t->request || LOAD(j->tag.owner)==t->owner ||
+             LOAD(j->tag.info)==t->info || LOAD(j->tag.lease)==t->lease)))
+            return unlock(q,INVALID);
+    }
+    struct job *j=&q->jobs[n];
+    j->tag=*t;
+    COPY(j->date,t->info+0x2624,12);
+    j->state=TRACKED;
+    STORE(q->count,n+1);
+    return unlock(q,n+1>=MAX_JOBS-8 ? STOP:OK);
+}
+static int owns_capture(u32 callback);
+
+// One published native count per local JPEG. The counter timestamps are
+// proxies for capture time, independent of how long SD scheduling takes.
+// A missing ticket or inconsistent file group must leave stock in control.
+static int bind_file(struct queue *q,u32 r) {
+    u32 n=LOAD(q->count);
+    if (n>=LOAD(q->units) || n>=MAX_JOBS || (r&3) || !external(q,r,0x4734) ||
+        (!LOAD(q->terminal) && !owns_capture(q->callback))) return 0;
+    u32 o=WORD(r+12);
+    if ((o&3) || !external(q,o,0x3a8) || WORD(o+0x10)!=1 ||
+        WORD(o+0x14)!=1 || WORD(o+0x18)!=WORD(r+0xb0)) return 0;
+    struct stamp t={q->epoch,r,o,WORD(o+0x3a4),WORD(o+0x18),WORD(o+0x324),q->ticks[n]};
+    u32 rc=pc_track(q,&t);
+    return rc==OK || rc==STOP;
+}
+// Report tenths of a frame/second without requiring a divide runtime.
+// Only count successive, individual notifications. A pause starts a new run.
+static void measure(struct queue *q,u32 now) {
+    if (!q->samples || now-q->last>1000 || q->samples>=256) {
+        q->first=now; q->samples=1;
+    } else {
+        u32 elapsed=now-q->first, score=10000*q->samples++;
+        if (elapsed && q->samples>=3) {
+            u32 lo=0,hi=1000;
+            while (hi-lo>1) {
+                u32 mid=(hi+lo)/2;
+                if (mid*elapsed<=score+elapsed/2) lo=mid;
+                else hi=mid;
+            }
+            STORE(q->measured,lo);
+        }
+    }
+    q->last=now;
+}
+u32 pc_rate(struct queue *q) { return LOAD(q->measured); }
+
+// 041a0030 runs before assigning FILE_SLOT. Do not claim unrelated jobs.
+void pc_enter(struct queue *q,u32 request) {
+    u32 phase=LOAD(q->phase);
+    if (LOAD(q->tracing) && !(request&3) && ram(request,0x4734)) {
+        u32 o=WORD(request+12);
+        trace(q,T_ENTER,request,WORD(request+0x7c),WORD(request+0xb0),o,WORD(FILE_SLOT));
+        if (!(o&3) && ram(o,0x3a8))
+            trace(q,T_OWNER,WORD(o+0x10),WORD(o+0x14),WORD(o+0x18),WORD(o+0x324),WORD(o+0x3a4));
+    }
+    if (LOAD(q->monitor) && WORD(request+0x7c)==1) measure(q,NOW);
+    if (q->automatic && q->managed && (phase==LIVE || phase==SEALED)) {
+        if (LOAD(q->active) || WORD(FILE_SLOT) || !bind_file(q,request)) {
+            fault(q,INVALID);
+            return;
+        }
+    }
+    // One native scheduler owns this slot. A controller publishing the
+    // next exposure must never force this frame through to the card.
+    if (phase!=LIVE && phase!=SEALED) return;
+    if (!LOAD(q->active) && !WORD(FILE_SLOT)) {
+        u32 n=LOAD(q->count);
+        for (u32 k=0;k<n;k++) {
+            struct job *j=&q->jobs[k];
+            if (LOAD(j->state)==TRACKED && j->tag.request==request && match(q,&j->tag,0)) {
+                q->active_limit=n;
+                STORE(j->state,QUEUED);
+                STORE(q->active,k+1);
+                break;
+            }
+        }
+    }
+}
+static int parts(struct queue *q,u32 record,struct part *p,u32 length) {
+    // Use the body's mode-0 order. Validate all lengths and marker bytes
+    // before choosing a victim, so a broken frame cannot evict a good one.
+    if (length<4 || length>q->stride || WORD(record+28) ||
+        FW(0x102b6fbe,u32,u32)(0)!=6) return 0;
+    u32 banks=WORD(record+12),headers=WORD(record+16);
+    if ((banks|headers)&3 || !external(q,banks,0x18) || !external(q,headers,0x24)) return 0;
+    u32 detail=WORD(banks+0x14);
+    if ((detail&1) || !external(q,detail,14)) return 0;
+    for (u32 k=0;k<3;k++) {
+        u32 node=WORD(banks+(k ? 8+4*k:0));
+        if ((!k || node) && ((node&3) || !external(q,node,16))) return 0;
+        if (node && (WORD(node+12)<2 || (k==2 && WORD(record+0x24)>WORD(node+12)-2)))
+            return 0;
+    }
+    u32 sum=0,first=0,last=0;
+    for (u32 k=0;k<6;k++) {
+        u32 kind=FW(0x102b68e0,u32,u32,u32)(0,k);
+        u32 rc=FW(0x102b688e,u32,u32,u32,u32,struct part *)(0,record,kind,&p[k]);
+        if (rc==1) { p[k].logical=0; continue; }
+        u32 n=p[k].logical,pad=p[k].pad;
+        if (rc || !n || n>length-sum || pad>512 || pad>n ||
+            !external(q,p[k].addr,n-pad)) return 0;
+        if (!sum) first=p[k].addr;
+        if ((!sum && n-pad<2) || (sum+n==length && (pad || n<2))) return 0;
+        last=p[k].addr+n-pad;
+        sum+=n;
+    }
+    return sum==length && BYTE(first)==255 && BYTE(first+1)==216 &&
+           BYTE(last-2)==255 && BYTE(last-1)==217;
+}
+static int keep(const struct queue *q,const struct job *j,u32 edge) {
+    u32 t=j->tag.tick-q->origin;
+    return edge!=CANCEL && (!edge || (t<edge && edge-1-t<=q->window));
+}
+static void copy_frame(struct queue *q,struct job *j,u32 record) {
+    struct part p[6];
+    u32 bytes=WORD(record+24);
+    if (!keep(q,j,LOAD(q->edge)) || !parts(q,record,p,bytes)) { q->dropped++; return; }
+    u32 banks=WORD(record+12);
+    COPY(j->dimensions,WORD(banks)+2,4);
+    COPY(j->detail,WORD(banks+0x14)+12,2);
+    j->scene=BYTE(j->tag.info+0x2658);
+    j->flag=BYTE(j->tag.info+0x344);
+    u32 used=0;
+    struct job *old=0;
+    // The SD task is the only ring producer. Choose the oldest exposure,
+    // not the first JPEG to finish encoding.
+    for (u32 k=0;k<q->active_limit;k++) {
+        struct job *f=&q->jobs[k];
+        if (!f->slot) continue;
+        used|=1u<<(f->slot-1);
+        if (!old) old=f;
+    }
+    u32 slot=1;
+    while (used & (1u<<(slot-1))) slot++;
+    if (slot>SLOTS) {
+        if (!old || old>j) { q->dropped++; return; }
+        slot=old->slot; old->slot=0; q->dropped++;
+    }
+    struct block *b=&q->blocks[slot-1];
+    if (q->managed && !owns_block(b)) { fault(q,IO_ERROR); return; }
+    u32 dst=b->address;
+    for (u32 k=0;k<6;k++) {
+        if (!p[k].logical) continue;
+        u32 n=p[k].logical-p[k].pad;
+        if (n) COPY(dst,p[k].addr,n);
+        if (p[k].pad) COPY(dst+n,0xc2897b20u,p[k].pad);
+        dst+=p[k].logical;
+    }
+    j->bytes=bytes;
+    j->slot=slot;
+    q->cached++;
+}
+
+// Return 1 only for a tracked pre-frame. The caller must still execute the
+// stock result store, pool 14 return, count decrement and ready notification.
+static u32 intercept(struct queue *q,u32 request,u32 mode,u32 record);
+u32 pc_intercept(struct queue *q,u32 request,u32 mode,u32 record) {
+    u32 ticket=LOAD(q->active);
+    trace(q,T_SAVE,request,mode,record,WORD(FILE_SLOT),ticket);
+    u32 taken=intercept(q,request,mode,record);
+    if (ticket && ticket<=MAX_JOBS) {
+        struct job *j=&q->jobs[ticket-1];
+        trace(q,T_DECIDE,request,ticket,taken,LOAD(j->state)|(j->tag.id<<8),
+              (j->tag.tick-q->origin)|(LOAD(q->edge)<<16));
+    }
+    return taken;
+}
+static u32 intercept(struct queue *q,u32 request,u32 mode,u32 record) {
+    u32 ticket=LOAD(q->active);
+    if (mode || !ticket || WORD(FILE_SLOT)!=request || record!=request+0xb0) return 0;
+    struct job *j=&q->jobs[ticket-1];
+    if (LOAD(j->state)!=QUEUED || j->tag.request!=request || !match(q,&j->tag,0))
+        return 0;
+    u32 edge=LOAD(q->edge);
+    if (edge && edge!=CANCEL && j->tag.tick-q->origin>=edge-1) {
+        STORE(j->state,FORWARDED);
+        return 0;
+    }
+    STORE(j->state,COPYING);
+    copy_frame(q,j,record);
+    STORE(j->state,CAPTURED);
+    return 1;
+}
+// Inspect while the native notification still owns the request. Publish the
+// drain count only AFTER forwarding that notification. Never read it again.
+u32 pc_leave(struct queue *q,u32 request) {
+    u32 ticket=LOAD(q->active);
+    if (LOAD(q->tracing) && !(request&3) && ram(request,0x4734))
+        trace(q,T_LEAVE,request,BYTE(request+0x10c),WORD(FILE_SLOT),ticket,0);
+    if (!ticket) return 0;
+    struct job *j=&q->jobs[ticket-1];
+    u32 state=LOAD(j->state);
+    if (request!=j->tag.request) return 0;
+    if ((state!=CAPTURED && state!=FORWARDED) || WORD(FILE_SLOT) ||
+        !match(q,&j->tag,1) || BYTE(request+0x10c)) {
+        fault(q,IO_ERROR);
+        return 0;
+    }
+    if (state==FORWARDED) q->post++;
+    STORE(j->tag.request,0); STORE(j->tag.owner,0);
+    STORE(j->tag.info,0); STORE(j->tag.lease,0);
+    STORE(j->state,state==FORWARDED ? NATIVE_DONE:RETIRED);
+    return ticket;
+}
+void pc_ack(struct queue *q,u32 ticket) {
+    if (!ticket || LOAD(q->active)!=ticket) return;
+    u32 state=LOAD(q->jobs[ticket-1].state);
+    if (state==RETIRED || state==NATIVE_DONE) {
+        STORE(q->retired,LOAD(q->retired)+1);
+        STORE(q->active,0);
+    }
+}
+// Terminal native capture accounting, not the return from the start request.
+static u32 seal(struct queue *q,u32 epoch,u32 expected,u32 now) {
+    if (epoch!=q->epoch || !LOAD(q->edge) || LOAD(q->phase)!=LIVE) return INVALID;
+    if (!take(&q->lock)) return BUSY;
+    if (expected<q->count || expected>MAX_JOBS) return unlock(q,fault(q,INVALID));
+    q->expected=expected;
+    q->sealed_at=now;
+    STORE(q->phase,SEALED);
+    return unlock(q,OK);
+}
+// Manual terminal input is only for isolated queue replay.
+u32 pc_end(struct queue *q,u32 epoch,u32 expected,u32 now) {
+    return LOAD(q->watching) ? INVALID:seal(q,epoch,expected,now);
+}
+static int native_busy(void) {
+    return BYTE(CAP+1) || BYTE(CAP+8) || BYTE(CAP+9);
+}
+// The caller must own this silent continuous capture before registering.
+// Don't attach to an arbitrary burst that happens to have the right flags.
+static int owns_capture(u32 callback) {
+    return callback && FW(0x10061064,u32,u32)(0x46)==callback &&
+           !FW(0x10061064,u32,u32)(0x47);
+}
+// The SDK entry starts the capture (0x1020a0aa) before it registers the
+// completion slot (0x1020ab7a). With AF already locked the first frame is
+// counted in between (pre-jpeg5, 45 ms into the call), so during the
+// controller's own call an empty slot also means ours. pc_start checks the
+// slot again after the call returns.
+static int owns_or_starting(struct queue *q) {
+    if (owns_capture(q->callback)) return 1;
+    return LOAD(q->calling) && q->callback && !FW(0x10061064,u32,u32)(0x46) &&
+           !FW(0x10061064,u32,u32)(0x47);
+}
+u32 pc_watch(struct queue *q,u32 epoch,u32 callback) {
+    if (epoch!=q->epoch || q->phase!=LIVE || q->watching || q->count ||
+        !owns_capture(callback) ||
+        WORD(CAP+0x40) || BYTE(CAP+8)!=2 || WORD(CAP+0x38)!=1 ||
+        FW(0x10188776,u32,u32)(0x57b)!=1 || WORD(FILE_SLOT) || WORD(FILE_SLOT+4))
+        return INVALID;
+    q->callback=callback; q->progress=NOW;
+    STORE(q->watching,1);
+    return OK;
+}
+// The native listener owns the argument. Never consume, replay or defer the event.
+static u32 input(struct queue *q,u32 event,u32 arg,u32 (*original)(u32,u32));
+u32 pc_input(struct queue *q,u32 event,u32 arg,u32 (*original)(u32,u32)) {
+    if (!LOAD(q->tracing) || !traced_event(event)) return input(q,event,arg,original);
+    u32 count=WORD(CAP+0x40), word=(arg && !(arg&3) && ram(arg,4)) ? WORD(arg):0;
+    u32 state=(count&0xffffu)|(BYTE(CAP+8)<<16)|((WORD(CAP+0x38)&255u)<<24);
+    u32 result=input(q,event,arg,original);
+    trace(q,T_EVENT,event,arg,word,state,WORD(CAP+0x40)|(LOAD(q->units)<<16));
+    return result;
+}
+static u32 input(struct queue *q,u32 event,u32 arg,u32 (*original)(u32,u32)) {
+    u32 watching=LOAD(q->watching), delta=0, before=0, stage=0, owned=0;
+    if (watching && (event==0x04100078 || event==0x04100079)) {
+        owned=owns_or_starting(q);
+        stage=BYTE(CAP+8);
+        before=WORD(CAP+0x40);
+        if (event==0x04100078 && arg) delta=WORD(arg);
+    }
+    u32 timestamp=NOW;
+    u32 result=original(event,arg);
+    if (!watching || (event!=0x04100078 && event!=0x04100079)) return result;
+    if (!owned || LOAD(q->phase)!=LIVE || LOAD(q->terminal) || (stage!=2 && stage!=3) ||
+        before!=LOAD(q->units)) {
+        fault(q,INVALID);
+    } else if (event==0x04100078) {
+        if (!delta || delta>MAX_JOBS-before || WORD(CAP+0x40)!=before+delta ||
+            (q->automatic && (delta!=1 || (before &&
+             (int32_t)(timestamp-q->ticks[before-1])<=0))))
+            fault(q,INVALID);
+        else {
+            if (q->automatic) {
+                q->ticks[before]=timestamp;
+                measure(q,timestamp);
+            }
+            STORE(q->units,before+delta);
+            STORE(q->progress,NOW);
+        }
+    } else if (!native_busy() && !WORD(CAP+0x40) && !FW(0x10061064,u32,u32)(0x46) &&
+               (!q->managed || LOAD(q->complete))) {
+        STORE(q->terminal,1);
+    } else fault(q,INVALID);
+    return result;
+}
+// Serialized owner task. STOP reports one stop request, never completion.
+u32 pc_poll(struct queue *q,u32 epoch) {
+    if (!LOAD(q->watching) || epoch!=q->epoch || LOAD(q->phase)!=LIVE) return INVALID;
+    u32 now=NOW, sw=WORD(FW(0x101e389c,u32,void)()+4);
+    if (!LOAD(q->edge)) {
+        if (sw&0x40000000u) pc_edge(q,epoch,press_tick(q,now),1);
+        else if (!(sw&0x80000000u) || LOAD(q->terminal)) pc_edge(q,epoch,now,0);
+    }
+    if (LOAD(q->terminal)) {
+        u32 result=seal(q,epoch,LOAD(q->units),now);
+        if (result==OK) STORE(q->watching,0);
+        return result;
+    }
+    u32 elapsed=now-LOAD(q->progress);
+    int expired=elapsed>=20000 && elapsed<0x80000000u;
+    if (q->stopping || BYTE(CAP+8)==3) return expired ? fault(q,TIMEOUT):BUSY;
+    u32 edge=LOAD(q->edge), n=LOAD(q->count), stop=edge==CANCEL;
+    if (edge && edge!=CANCEL) {
+        if (!(sw&0x40000000u)) STORE(q->released,1);
+        // A quick full press can end before the first post-trigger JPEG.
+        // Wait for its registration, bounded by two seconds and pressure.
+        u32 age=now-q->origin-(edge-1);
+        stop=LOAD(q->released) && ((n && q->jobs[n-1].tag.tick-q->origin>=edge-1) ||
+                             (age>=2000 && age<0x80000000u));
+    }
+    if (expired || !LOAD(q->enabled) || LOAD(q->units)>=MAX_JOBS-8 || n>=MAX_JOBS-8 || stop) {
+        if (BYTE(CAP+8)!=2 || WORD(CAP+0x38)!=1 || !owns_capture(q->callback))
+            return fault(q,INVALID);
+        u32 zero=0;
+        if (!LOAD(q->edge)) pc_edge(q,epoch,now,0);
+        q->stopping=1;
+        FW(0x1020ab86,u32,u32 *)(&zero);
+        return expired ? fault(q,TIMEOUT):STOP;
+    }
+    return BUSY;
+}
+static int rollback(u32 id) {
+    // The stock SD rejection path (0x102b692e) discards the flush result.
+    // Surface that failure even though ID cleanup itself has no useful ack.
+    FW(0x10461c6c,void,u32)(id);
+    return FW(0x103636ae,u32,u32)(0) || FW(0x10461fd0,u32,u32)(0)==SDK_OK;
+}
+static u32 store(struct queue *q,struct job *j) {
+    u32 id=j->tag.id;
+    struct block *b=&q->blocks[j->slot-1];
+    if (q->managed && !owns_block(b)) return IO_ERROR;
+    u32 data=b->address;
+    u32 record[14] __attribute__((aligned(8)));
+    FW(0x10199c40,void,void *,u32)(record,sizeof(record));
+    record[0]=id; record[2]=(u32)q->info; record[6]=j->bytes;
+    COPY(q->info+0x2624,j->date,12);
+    q->info[0x2658]=j->scene; q->info[0x344]=j->flag;
+    u32 node[2]={0},detail[4]={0},banks[6]={0},drive=0;
+    COPY((u32)node+2,j->dimensions,4);
+    COPY((u32)detail+12,j->detail,2);
+    banks[0]=(u32)node; banks[5]=(u32)detail; record[3]=(u32)banks;
+    FW(0x102b0724,void,u32,u32 *)(0x041e0001,&drive);
+    FW(0x102b274c,void,u32,u32 *)(0,record);
+    u32 object=FW(0x10461e40,u32,u32)(id);
+    if (!object) { rollback(id); return IO_ERROR; }
+    if (FW(0x10461ef4,u32,u32)(object)!=SDK_OK) {
+        rollback(id);
+        FW(0x10461b20,void,u32)(object);
+        return IO_ERROR;
+    }
+    u32 status=0;
+    // Unlike the stock segment loop, require the actual count as well as
+    // SDK_OK. A failed/short write is terminal, never replay a partial ID.
+    FW(0x10204b0c,void,u32,u32)(data,j->bytes);
+    for (u32 sent=0;sent<j->bytes;) {
+        u32 n=j->bytes-sent,actual=0;
+        if (n>0x100000) n=0x100000;
+        if (FW(0x102b6d1c,u32,u32)(id) ||
+            FW(0x10461ff0,u32,u32,u32,u32,u32 *)(object,data+sent,n,&actual)!=SDK_OK ||
+            actual!=n) { status=3; break; }
+        sent+=n;
+    }
+    // Native finalizer owns close, object release, conditional flush and
+    // notification. It also handles rollback on a write error.
+    u32 result=FW(0x102b6c7c,u32,u32,u32,u32 *)(object,status,record);
+    return (status || result) ? IO_ERROR:OK;
+}
+static u32 step(struct queue *q,u32 now,u32 media) {
+    if (LOAD(q->phase)==FAULT) return q->fault;
+    if (LOAD(q->phase)==FINISHED) return DONE;
+    if (LOAD(q->phase)!=SEALED || !take(&q->lock)) return BUSY;
+    if (media && media!=q->media) return unlock(q,fault(q,IO_ERROR));
+    if (LOAD(q->active) || LOAD(q->retired)!=q->expected || !media || native_busy() ||
+        WORD(FILE_SLOT) || WORD(FILE_SLOT+4)) {
+        u32 elapsed=now-q->sealed_at;
+        return unlock(q,elapsed>=20000 && elapsed<0x80000000u ? fault(q,TIMEOUT):BUSY);
+    }
+    q->sealed_at=now;
+    if (q->cursor==q->count) {
+        if (q->managed && !release_blocks(q)) return unlock(q,fault(q,IO_ERROR));
+        STORE(q->phase,FINISHED);
+        return unlock(q,DONE);
+    }
+    struct job *j=&q->jobs[q->cursor++];
+    if (j->state==NATIVE_DONE) return unlock(q,OK);
+    if (j->state!=RETIRED) return unlock(q,fault(q,INVALID));
+    // A late edge can share a millisecond with a cached exposure. Only an
+    // actual FORWARDED completion is evidence that stock wrote the JPEG.
+    u32 edge=LOAD(q->edge);
+    j->state=WRITING;
+    unlock(q,OK);
+    // Recheck the same drive and ID gates as 0x102b696a. Never act on an
+    // old reservation when media readiness or its generation is uncertain.
+    u32 status=0;
+    if (FW(0x1036361e,u32,u32,u32,u32 *)(0,1,&status)==SDK_OK+7 ||
+        !(FW(0x101993de,u32,u32)(0x3100)&255) ||
+        FW(0x102b6d1c,u32,u32)(j->tag.id)) return fault(q,IO_ERROR);
+    if (!j->slot || edge==CANCEL || (int32_t)(edge-1-(j->tag.tick-q->origin))>(int32_t)q->window) {
+        if (!rollback(j->tag.id)) return fault(q,IO_ERROR);
+        j->state=CANCELLED; q->cancelled++;
+    } else {
+        if (store(q,j)!=OK) return fault(q,IO_ERROR);
+        j->state=SAVED; q->saved++;
+    }
+    j->slot=0;
+    return OK;
+}
+// One reservation per worker turn. Synchronous firmware calls can re-enter
+// through notifications, so do not hold the producer lock across them.
+// media is a controller-issued generation, zero while blocked.
+u32 pc_step(struct queue *q,u32 epoch,u32 now,u32 media) {
+    if (epoch!=q->epoch || q->magic!=MAGIC) return INVALID;
+    if (!take(&q->worker)) return BUSY;
+    u32 result=step(q,now,media);
+    STORE(q->worker,0);
+    if (result!=BUSY)
+        trace(q,T_STEP,result,q->cursor,q->saved|(q->cancelled<<16),
+              q->dropped|(LOAD(q->fault)<<16),q->cursor ? q->jobs[q->cursor-1].tag.id:0);
+    return result;
+}
+
+// Owner task, driven periodically outside the key, file and SDK callbacks.
+// One rising edge, one attempt. Observe a complete release before rearming.
+enum shutter { WAIT_UP, READY, SETTLING };
+static u32 keys(void) {
+    return WORD(FW(0x101e389c,u32,void)()+4)&0xc0000000u;
+}
+static u32 attr(u32 key) { return FW(0x10188776,u32,u32)(key); }
+// Each failing condition sets one bit (eligible: ui value in bits 24-31).
+// Same checks and order as before; the masks only let the trace say which.
+static u32 eligible_mask(void) {
+    u32 ui=BYTE(0xc181f6fc), m=0;
+    if (BYTE(0xc18292ac)) m|=1u<<0;
+    if (ui!=1 && ui!=2) m|=1u<<1;
+    if (WORD(0xc2016904)) m|=1u<<2;
+    if (WORD(0xc20168f8)) m|=1u<<3;
+    if (m) return m|(ui<<24);
+    u32 drive=attr(0x1900);
+    if (drive!=1 && drive!=3) m|=1u<<4;
+    if (attr(0x57b)!=1) m|=1u<<5;
+    if (attr(0x181a)!=3) m|=1u<<6;
+    if (attr(0x188c)) m|=1u<<7;
+    if (attr(0x182a)) m|=1u<<8;
+    if (attr(0x182b)) m|=1u<<9;
+    if (attr(0x1d04)) m|=1u<<10;
+    if ((FW(0x101f5204,u32,u32)(0x11b)&255)==1) m|=1u<<11;
+    if ((FW(0x101993de,u32,u32)(0x3100)&255)!=1) m|=1u<<12;
+    return m ? m|(ui<<24):0;
+}
+static int eligible(void) { return !eligible_mask(); }
+static u32 admitted_mask(void) {
+    u32 m=0;
+    if (attr(0x1b2e)) m|=1u<<0;
+    if (FW(0x1020bbc4,u32,void)()) m|=1u<<1;
+    if (FW(0x1020bc2e,u32,void)()) m|=1u<<2;
+    if (FW(0x1020bb8a,u32,void)()) m|=1u<<3;
+    if (FW(0x1006316e,u32,void)()) m|=1u<<4;
+    if (FW(0x10063166,u32,void)()) m|=1u<<5;
+    if (FW(0x10065964,u32,void)()) m|=1u<<6;
+    if (FW(0x1020baec,u32,void)()) m|=1u<<7;
+    if (!FW(0x10062cec,u32,void)()) m|=1u<<8;
+    if (FW(0x10061064,u32,u32)(0x46)) m|=1u<<9;
+    if (FW(0x10061064,u32,u32)(0x47)) m|=1u<<10;
+    if (WORD(CAP+0x40)) m|=1u<<11;
+    if (WORD(FILE_SLOT)) m|=1u<<12;
+    if (WORD(FILE_SLOT+4)) m|=1u<<13;
+    return m;
+}
+// Half press keeps the AF state 0xc23a63c0 (+0, +0x8c) non-zero for the whole
+// press, and the stock SDK entry 0x1020a630 refuses with 0x1d while it is
+// (pre-jpeg4 trace, AF-S, 0.5 s per press). The controller starts its burst
+// during the half press it owns, so these two are not admission conditions
+// here. It calls a private copy of the entry in which only those two getters
+// read 0 (features/research/sdk_entry_copy.py); the stock entry and its other
+// callers keep the gate. Z7II copies its SDK entry for the same reason.
+#define AF_BITS ((1u<<4)|(1u<<5))
+#define SDK_ENTRY_OFFSET 16396u
+static int admitted(void) { return !(admitted_mask()&~AF_BITS); }
+u32 pc_complete(struct queue *q,u32 event) {
+    if (event==0x04100046 && LOAD(q->watching) && q->managed)
+        STORE(q->complete,1);
+    return 0;
+}
+static u32 abandon(struct queue *q,u32 reason) {
+    STORE(q->watching,0);
+    if (!release_blocks(q)) return fault(q,IO_ERROR);
+    STORE(q->phase,FINISHED);
+    return reason;
+}
+static u32 start(struct queue *q,volatile u32 *media,u32 callback) {
+    u32 epoch=q->epoch+1;
+    reset_batch(q,epoch ? epoch:1,q->pressed_at,300,q->pressed_media);
+    q->managed=1;
+    q->samples=0;
+    u32 result=reserve_blocks(q);
+    if (result!=OK) return abandon(q,result);
+    // Native five-word format. Do not override quality. Only the half-press AF
+    // gate is skipped (see admitted). A full press during admission belongs to stock.
+    u32 entry=*(volatile u32 *)((char *)q+SDK_ENTRY_OFFSET);
+    u32 request[5];
+    request[0]=request[1]=request[3]=0; request[2]=1; request[4]=q->automatic ? MAX_JOBS-8:BURST;
+    if (!(entry&1) || !headroom(0) || !eligible() || !admitted() ||
+        FW(0x10209f1a,u32,u32 *)(request)<2 || !LOAD(q->enabled) ||
+        *media!=q->media || NOW-q->origin>=500 || keys()!=0x80000000u ||
+        LOAD(q->key_serial)!=q->pressed_serial)
+        return abandon(q,REFUSED);
+    q->callback=callback; q->progress=NOW;
+    STORE(q->phase,LIVE);
+    STORE(q->watching,1);
+    STORE(q->calling,1);
+    u32 rc=((u32 (*)(u32 *,u32))(uintptr_t)entry)(request,callback);
+    STORE(q->calling,0);
+    q->sdk_result=rc;
+    if (LOAD(q->phase)==FAULT) return q->fault;
+    if (rc) {
+        // Only release after a proven rejection, never after partial admission.
+        if (native_busy() || LOAD(q->units) || LOAD(q->count) || LOAD(q->complete) ||
+            FW(0x10061064,u32,u32)(0x46) || FW(0x10061064,u32,u32)(0x47))
+            return fault(q,IO_ERROR);
+        return abandon(q,REFUSED);
+    }
+    if (LOAD(q->terminal)) return pc_poll(q,q->epoch);
+    u32 accepted=WORD(CAP+0x3c);
+    if (!owns_capture(callback) || BYTE(CAP+8)!=2 || BYTE(CAP+9) ||
+        WORD(CAP+0x38)!=1 || !accepted || accepted>(q->automatic ? MAX_JOBS-8:BURST)) return fault(q,INVALID);
+    // Sample again after the synchronous SDK call, which can wait for AF.
+    result=pc_poll(q,q->epoch);
+    return result==BUSY ? STARTED:result;
+}
+static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
+    u32 phase=LOAD(q->phase);
+    if (phase==FAULT) {
+        if (q->managed && q->watching && !q->stopping && BYTE(CAP+8)==2 &&
+            WORD(CAP+0x38)==1 && owns_capture(q->callback)) {
+            u32 stop[2]={0};
+            q->stopping=1;
+            FW(0x1020ab86,u32,u32 *)(stop);
+        }
+        return q->fault;
+    }
+    if (phase==LIVE || phase==SEALED) {
+        if (!q->managed || q->callback!=callback) return INVALID;
+        if (phase==SEALED) return pc_step(q,q->epoch,NOW,*media);
+        if (*media!=q->media) {
+            pc_enable(q,0);
+            pc_poll(q,q->epoch);
+            return fault(q,IO_ERROR);
+        }
+        return pc_poll(q,q->epoch);
+    }
+    u32 serial=LOAD(q->key_serial), sw=keys(), now=NOW;
+    if (!LOAD(q->enabled) || sw!=0x80000000u) {
+        STORE(q->latch,(!sw && LOAD(q->enabled)) ? READY:WAIT_UP);
+        return BUSY;
+    }
+    if (LOAD(q->latch)==WAIT_UP) return BUSY;
+    if (LOAD(q->latch)==READY) {
+        q->pressed_serial=serial;
+        q->pressed_at=now; q->pressed_media=*media; STORE(q->latch,SETTLING);
+        q->trace_gate[0]=q->trace_gate[1]=0xffffffffu;
+    }
+    u32 refuse=serial!=q->pressed_serial ? 1:!*media ? 2:*media!=q->pressed_media ? 3:0;
+    u32 emask=refuse ? 0:eligible_mask(), elapsed=now-q->pressed_at;
+    u32 amask=(refuse || emask || elapsed<80) ? 0:admitted_mask();
+    u32 blocked=amask&~AF_BITS;
+    // Trace the gates while settling, once per change, and on every refusal.
+    if (LOAD(q->tracing) && (refuse || emask || elapsed>=500 ||
+        emask!=q->trace_gate[0] || amask!=q->trace_gate[1])) {
+        q->trace_gate[0]=emask; q->trace_gate[1]=amask;
+        trace(q,T_GATE,refuse,emask,amask,elapsed,keys()|LOAD(q->latch));
+    }
+    if (refuse || emask) {
+        STORE(q->latch,WAIT_UP); return REFUSED;
+    }
+    if (elapsed>=500) { STORE(q->latch,WAIT_UP); return TIMEOUT; }
+    if (elapsed<80 || blocked) return BUSY;
+    STORE(q->latch,WAIT_UP);
+    return start(q,media,callback);
+}
+u32 pc_tick(struct queue *q,volatile u32 *media,u32 callback) {
+    if (!media || !(callback&1) || !private_space((u32)q,sizeof(*q))) return INVALID;
+    if (!take(&q->running)) return BUSY;
+    u32 result=tick(q,media,callback);
+    STORE(q->running,0);
+    if (LOAD(q->tracing) && result!=q->trace_rc) {
+        q->trace_rc=result;
+        u32 phase=LOAD(q->phase);
+        trace(q,T_CTRL,result,phase|(LOAD(q->fault)<<8)|(LOAD(q->enabled)<<16)|(LOAD(q->latch)<<24),
+              LOAD(q->units)|(LOAD(q->count)<<16),LOAD(q->edge),
+              pool_ready() ? FW(0x100cc63c,u32,u32,u32)(JPEG_POOL,POOL_UNIT):0xffffffffu);
+    }
+    return result;
+}
+
+// The card build owns its readiness generation. A sampled loss of SD
+// readiness permanently invalidates this batch, including during drain.
+// This is not a CID check and cannot see a swap between two samples.
+u32 pc_cycle(struct queue *q) {
+    if (LOAD(q->installed)!=2) return INVALID;
+    volatile u32 *media=q->media_source;
+    for (u32 i=0;;i++) {
+        if (q->automatic) {
+            if ((FW(0x101993de,u32,u32)(0x3100)&255)!=1) *media=0;
+            else if (!*media) {
+                if (!++q->media_serial) ++q->media_serial;
+                *media=q->media_serial;
+            }
+            if (!*media && LOAD(q->phase)==SEALED) return fault(q,IO_ERROR);
+        }
+        u32 rc=pc_tick(q,media,q->done_callback);
+        if (rc==REFUSED || rc==NO_MEMORY || rc==TIMEOUT) STORE(q->rejection,rc);
+        if (rc==STARTED) STORE(q->rejection,0);
+        // Skip up to eight retired/cancelled entries per turn. A real
+        // write still yields to the native scheduler before another one.
+        if (!q->automatic || rc!=OK || LOAD(q->phase)!=SEALED || i>=7 ||
+            (q->cursor && q->jobs[q->cursor-1].state==SAVED)) return rc;
+    }
+}
+
+// 0x1021986c loads the entry through r1+4 and passes the start argument in
+// r0. The native start wrapper supplies the task object itself. Only the
+// state, task and media cell persist. Pixel leases belong to one press.
+static void owner_task(u32 *task) {
+    struct queue *q=(struct queue *)((u8 *)task - offsetof(struct queue,task));
+    for (;;) {
+        if (LOAD(q->installed)==2 && (!q->automatic || LOAD(q->enabled) ||
+            LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED)) {
+            u32 rc=pc_cycle(q);
+            STORE(q->last_result,rc);
+            STORE(q->cycles,LOAD(q->cycles)+1);
+        }
+        FW(0x1021994a,void,u32)(50);
+    }
+}
+u32 pc_install(struct queue *q,volatile u32 *media,u32 callback) {
+    if (!private_space((u32)q,sizeof(*q)) || ((u32)media&3) ||
+        !ram((u32)media,4) || !separate((u32)media,4,(u32)q,sizeof(*q)) ||
+        !(callback&1) || q->phase!=IDLE) return INVALID;
+    if (!take(&q->installed)) return BUSY;
+    q->media_source=media; q->done_callback=callback;
+    q->config[0]=1; q->config[1]=32; q->config[2]=16384; q->config[3]=0;
+    q->config[4]=0x502d4c57; q->config[5]=0x4552; q->config[6]=0;
+    // The builder configures the task. It does not start it. Never retry a
+    // partially created RTOS object or query its private scheduler record.
+    if (FW(0x10219876,u32,u32 *,u32,u32 *)(q->task,(u32)owner_task,q->config) ||
+        (int32_t)q->task[0]<=0 || FW(0x10199cd6,u32,u32 *)(q->task)) {
+        STORE(q->installed,3);
+        return fault(q,IO_ERROR);
+    }
+    STORE(q->installed,2);
+    return OK;
+}
+
+// Menu selection is volatile. Observation never installs a capture task.
+u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
+    if (!mode) {
+        STORE(q->monitor,0);
+        pc_trace(q,0);
+        return pc_enable(q,0);
+    }
+    if (mode>2 || LOAD(q->phase)==FAULT) return INVALID;
+    if (LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED || LOAD(q->running) ||
+        native_busy() || WORD(FILE_SLOT) || WORD(FILE_SLOT+4)) return BUSY;
+    pc_enable(q,0);
+    STORE(q->monitor,0);
+    q->samples=0;
+    STORE(q->measured,0);
+    STORE(q->rejection,0);
+    pc_trace(q,1);
+    if (mode==1) {
+        STORE(q->monitor,1);
+        return OK;
+    }
+    if (!LOAD(q->installed)) {
+        q->automatic=1;
+        *media=0;
+        u32 result=pc_install(q,media,callback);
+        if (result!=OK) return result;
+    }
+    if (!q->automatic || q->media_source!=media || q->done_callback!=callback ||
+        LOAD(q->installed)!=2) return INVALID;
+    return pc_enable(q,1);
+}
+u32 pc_status(struct queue *q) {
+    if (LOAD(q->phase)==FAULT) return 3;
+    if (LOAD(q->monitor)) return 1;
+    if (!LOAD(q->enabled)) return 0;
+    if (LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED) return 4;
+    if (attr(0x57b)!=1) return 5;
+    if (attr(0x181a)!=3) return 6;
+    u32 drive=attr(0x1900);
+    if (drive!=1 && drive!=3) return 7;
+    if (LOAD(q->rejection)==NO_MEMORY) return 8;
+    if (LOAD(q->rejection)) return 9;
+    return 2;
+}

@@ -38,7 +38,7 @@ SIZES = dict(fnkey_get=96, fnkey_labels=384, fnkey_open=160, fnkey_action=384,
 
 
 
-def prepare(plan, f, resources, allocation_size):
+def prepare(plan, f, resources, allocation_size, star=False):
     for name, size in SIZES.items():
         f[name] = plan.alloc(bytes(size))
     page_offset, state_offset = allocation_size, allocation_size + 44
@@ -50,7 +50,8 @@ def prepare(plan, f, resources, allocation_size):
     from ..sound.settings import settings_code
     persistence = settings_code(f, path, state_get='fnkey_get', close='fnkey_close',
         magic=MAGIC, enabled_offset=8, selected_offset=0, fd_offset=4,
-        enabled_max=ROWS - 1, selected_max=ROWS - 1, load_sound=False, restore_enabled=True)
+        enabled_max=ROWS - 1, selected_max=ROWS - 1, load_sound=False, restore_enabled=True,
+        extra_offset=12 if star else None, extra_max=2)
     codes = {new: persistence[old] for old, new in (
         ('save_settings', 'fnkey_save'), ('restore_settings', 'fnkey_restore'),
         ('settings_close', 'fnkey_close'))}
@@ -79,6 +80,9 @@ def prepare(plan, f, resources, allocation_size):
         mov r0,r4;{call('show_error')}b done;
         root:mov r0,r4;{call('page_return')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
+    if star:
+        # Hidden page. Its three label slots belong to the visible starlight page.
+        codes['fnkey_labels'] = 'movs r0,#0;bx lr;'
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset + 448, codes=codes)
 
@@ -104,6 +108,7 @@ HIGHLIGHT_TEXT = 0x3F9     # stock "Highlight display" (custom setting g, movie 
 HIGHLIGHT_ICON = 0x111D    # its icon in the movie i-menu item list
 PSEUDO = 0x60              # function code the overview sees for a shadow zebra assignment
 PLUT_TITLE_SLOT = BLOCKS['fn_plut'][0]  # dedicated ASCII text slot 288 ("Photo LUT", all languages)
+STAR_PSEUDO, STAR_TEXT = 0x62, 0xFFFE
 PLUT_TEXT = 0xFFFF         # sentinel in NAMES table -> rendered via PLUT_TITLE_SLOT in f2 overview
 PLUT_PSEUDO = 0x61         # function code the overview sees for a shadow Photo LUT assignment
 # Shooting loop upstream action filter (0x102F763E -> 0x103598AE(action)): hook the call-free
@@ -251,7 +256,8 @@ def add(plan):
     plut_ctrl = plan.features.get('photo_lut_control')
     plut_feat = plan.features.get('photo_lut')
     has_plut = bool(plut_ctrl and plut_feat)
-    if not zebra and not has_plut:
+    star = plan.features.get('starlight')
+    if not zebra and not has_plut and not star:
         return
     control = plan.features['fn_zebra_control']['functions']
     ext = lambda table, name: n(int(table[name], 16))
@@ -269,6 +275,18 @@ def add(plan):
         extra_defs.append(dict(key='plut', pseudo=PLUT_PSEUDO, text=PLUT_TEXT, row_text=PLUT_TITLE_SLOT,
                                row_flags=ROW_ENTRY_DYNAMIC, icon=plut_icon,
                                state_off=8, choose_prefix='fn_choose_plut', shadow_fn='fn_plut_shadow'))
+    sizes = SIZES_HOOK.copy()
+    star_label = None
+    if star:
+        from ..liveview.starlight import FN_SLOT
+        if any(im.words(NAMES + i * 12, 1)[0] == STAR_PSEUDO for i in range(NAME_ROWS)):
+            raise ValueError('Starlight Fn code already used')
+        star_label = plan.alloc(b'Starlight view\0')
+        extra_defs.append(dict(key='star', pseudo=STAR_PSEUDO, text=STAR_TEXT, row_text=FN_SLOT,
+                               row_flags=ROW_ENTRY_DYNAMIC, icon=HIGHLIGHT_ICON,
+                               state_off=12, choose_prefix='fn_choose_star', shadow_fn='fn_star_shadow'))
+        sizes.update(fn_star_shadow=160, fn_choose_star1=96, fn_choose_star2=96,
+                     fn_key_shadow=160, fn_tail1=224, fn_tail2=224, fn_name_set=192)
     n_extra = len(extra_defs)
     total_rows = STOCK_ROWS + n_extra
     all_ids = free_ids(plan, len(BUTTONS) * n_extra)
@@ -276,7 +294,7 @@ def add(plan):
     ids_by_btn = [[all_ids[bi + ei * len(BUTTONS)] for ei in range(n_extra)] for bi in range(len(BUTTONS))]
     ids = [ids_by_btn[bi][0] for bi in range(len(BUTTONS))]
 
-    f = {name: plan.alloc(bytes(size)) for name, size in SIZES_HOOK.items()}
+    f = {name: plan.alloc(bytes(size)) for name, size in sizes.items()}
     plut_ascii_label = plan.alloc(b'Photo LUT\0') if has_plut else 0
     strip_info = None
     if has_plut:
@@ -308,6 +326,14 @@ def add(plan):
         key_checks += f"mov r0,r4;{fn('fn_shadow')}cmp r0,#0;beq chk_plut;movs r0,#{PSEUDO};pop {{r4,pc}};chk_plut:"
     if has_plut:
         key_checks += f"mov r0,r4;{fn('fn_plut_shadow')}cmp r0,#0;beq no;movs r0,#{PLUT_PSEUDO};pop {{r4,pc}};"
+    if star:
+        codes['fn_star_shadow'] = f'''push {{r4,lr}};mov r4,r0;
+            cmp r4,#1;bne fn2;{c('r0',BUTTONS[0]['key'])}b read;fn2:{c('r0',BUTTONS[1]['key'])}
+            read:{n(GET)}uxtb r0,r0;cmp r0,#0;bne no;
+            {ext(menu,'ensure')}{ext(control,'fnkey_get')}cmp r0,#0;beq no;
+            ldr r0,[r0,#12];cmp r0,r4;bne no;movs r0,#1;pop {{r4,pc}};
+            no:movs r0,#0;pop {{r4,pc}};'''
+        key_checks = f"mov r0,r4;{fn('fn_star_shadow')}cmp r0,#0;beq other;movs r0,#{STAR_PSEUDO};pop {{r4,pc}};other:" + key_checks
     codes['fn_key_shadow'] = f'''push {{r4,lr}};
         {c('r1',BUTTONS[0]['key'])}cmp r0,r1;bne k2;movs r4,#1;b go;
         k2:{c('r1',BUTTONS[1]['key'])}cmp r0,r1;bne no;movs r4,#2;
@@ -334,10 +360,21 @@ def add(plan):
         no:movs r0,#0;pop {{r4,pc}};'''
         if zebra else 'movs r0,#0;bx lr;'
     )
+    clear_star = ''
+    if star:
+        fallback = (f"mov r0,r4;{fn('fn_shadow')}cmp r0,#0;beq no;{fn('fn_toggle')}b taken;"
+                    if zebra else 'b no;')
+        codes['fn_take'] = f'''push {{r4,lr}};mov r4,r0;
+            {c('r0',MODE)}ldrb r0,[r0,#0x44];cmp r0,#0;bne no;
+            mov r0,r4;{fn('fn_star_shadow')}cmp r0,#0;beq other;
+            {ext(star['functions'],'star_toggle')}
+            taken:movs r0,#1;pop {{r4,pc}};
+            other:{fallback}no:movs r0,#0;pop {{r4,pc}};'''
+        clear_star = 'ldr r1,[r0,#12];cmp r1,r4;bne chk0;movs r1,#0;str r1,[r0,#12];movs r5,#1;chk0:'
     # fn_clear(button): a stock function was chosen for it; drop any shadow record pointing to it.
     codes['fn_clear'] = f'''push {{r4-r5,lr}};mov r4,r0;movs r5,#0;
         {ext(menu,'ensure')}{ext(control,'fnkey_get')}cmp r0,#0;beq done;
-        ldr r1,[r0];cmp r1,r4;bne chk8;movs r1,#0;str r1,[r0];movs r5,#1;
+        {clear_star}ldr r1,[r0];cmp r1,r4;bne chk8;movs r1,#0;str r1,[r0];movs r5,#1;
         chk8:ldr r1,[r0,#8];cmp r1,r4;bne maybe_save;movs r1,#0;str r1,[r0,#8];movs r5,#1;
         maybe_save:cmp r5,#0;beq done;dmb ish;{ext(control,'fnkey_save')}
         done:pop {{r4-r5,pc}};'''
@@ -360,13 +397,17 @@ def add(plan):
         done:str r0,[sp,#16];movs r1,#4;add r2,sp,#16;mov r0,r6;
         ldr.w pc,={OVERVIEW_NAME[0] + len(OVERVIEW_NAME[1]) | 1};'''
     # Overview name widget: PLUT_TEXT (0xFFFF) renders dynamic ASCII slot PLUT_TITLE_SLOT ("Photo LUT").
-    codes['fn_name_set'] = (
-        f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}movw r12,#{PLUT_TEXT};cmp sl,r12;bne ns_stock;
+    star_name = (f'''movw r12,#{STAR_TEXT};cmp sl,r12;bne ns_other;
+        push {{r0,r1}};{c('r0',star_label)}movs r1,#{FN_SLOT};movs r2,#0;{n(TEXT_SLOT_ASCII)}pop {{r0,r1}};
+        movs r1,#{FN_SLOT};movs r2,#2;b ns_go;ns_other:''' if star else '')
+    plut_name = (f'''movw r12,#{PLUT_TEXT};cmp sl,r12;bne ns_stock;
         push {{r0}};{c('r0',plut_ascii_label)}{c('r1',PLUT_TITLE_SLOT)}movs r2,#0;{n(TEXT_SLOT_ASCII)}pop {{r0}};
-        {c('r1',PLUT_TITLE_SLOT)}movs r2,#2;b ns_go;
+        {c('r1',PLUT_TITLE_SLOT)}movs r2,#2;b ns_go;''' if has_plut else '')
+    codes['fn_name_set'] = (
+        f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}{star_name}{plut_name}
         ns_stock:mov r1,sl;movs r2,#1;
         ns_go:{n(WIDGET_SET)}ldr.w pc,={OVERVIEW_NAME_SET_RESUME | 1};'''
-        if has_plut else f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}mov r1,sl;{n(0x104546C6)}ldr.w pc,={OVERVIEW_NAME_SET_RESUME | 1};'''
+        if has_plut or star else f'''ldr r1,[r4,#0xc];movw r0,#0x840;{n(FIND_CONTROL)}mov r1,sl;{n(0x104546C6)}ldr.w pc,={OVERVIEW_NAME_SET_RESUME | 1};'''
     )
     for bi, b in enumerate(BUTTONS):
         k = b['button']
@@ -386,6 +427,12 @@ def add(plan):
         # List init tail (r4: the control id to focus and mark). Populate pure 1-byte ASCII slot 288 first.
         plut_lbl_init = (f"{c('r0',plut_ascii_label)}{c('r1',PLUT_TITLE_SLOT)}movs r2,#0;{n(TEXT_SLOT_ASCII)}"
                          if has_plut else '')
+        if star:
+            codes[f'fn_choose_star{k}'] = f'''push {{r4,lr}};{n(b['none'])}mov r4,r0;
+                {ext(menu,'ensure')}{ext(control,'fnkey_get')}cmp r0,#0;beq done;
+                movs r1,#{k};str r1,[r0,#12];dmb ish;{ext(control,'fnkey_save')}
+                done:mov r0,r4;pop {{r4,pc}};'''
+            plut_lbl_init += f"{c('r0',star_label)}movs r1,#{FN_SLOT};movs r2,#0;{n(TEXT_SLOT_ASCII)}"
         tail_checks = ''
         for ei, edef in enumerate(extra_defs):
             ident = ids_by_btn[bi][ei]
@@ -506,7 +553,7 @@ def add(plan):
             ldr.w pc,={SCREEN_SEARCH | 1};'''
         plan.edit(pointer, struct.pack('<I', copy), f'Fn{k} list: screens by kind', struct.pack('<I', table))
     for name, source in codes.items():
-        plan.put(f[name], assemble(source, f[name], SIZES_HOOK[name]))
+        plan.put(f[name], assemble(source, f[name], sizes[name]))
     for k, (table, pointer, site, stock) in enumerate(SCREENS, 1):
         plan.edit(site, jump(site, f[f'fn_screen{k}'], len(stock)), f'Fn{k} list: screen search', stock)
 
@@ -596,13 +643,13 @@ def add(plan):
         plan.edit(site, bytes([NAME_ROWS + n_extra, stock[1]]), 'Fn overview: name count', stock)
     for name, (site, stock) in (('fn_icon', OVERVIEW_ICON), ('fn_name', OVERVIEW_NAME), ('fn_post', POST)):
         plan.edit(site, jump(site, f[name], len(stock)), f'Fn custom controls: {name}', stock)
-    if has_plut:
+    if has_plut or star:
         plan.edit(OVERVIEW_NAME_SET[0], jump(OVERVIEW_NAME_SET[0], f['fn_name_set'], len(OVERVIEW_NAME_SET[1])),
                   'Fn overview: dynamic Photo LUT name', OVERVIEW_NAME_SET[1])
     for b in BUTTONS:
         k = b['button']
         plan.edit(b['tail'], jump(b['tail'], f[f'fn_tail{k}'], len(b['tail_stock'])), f'Fn{k} list: mark the shadow row', b['tail_stock'])
-        if zebra:
+        if zebra or star:
             plan.edit(b['press'], jump(b['press'], f[f'fn_press{k}'], PRESS_BYTES), f'Fn{k} press: highlight display',
                       b['press_stock'])
     if has_plut:
@@ -626,5 +673,5 @@ def add(plan):
         bind_mode=hex(BIND_MODE) if has_plut else None,
         functions={k: hex(v | 1) for k, v in f.items()},
         condition='photo mode, stock function None (0), WL-FNKEY.CFG names this button',
-        action='toggle photo zebra (press) / cycle Photo LUT with live preview HUD (Fn hold + dial)',
+        action=('toggle starlight / ' if star else '') + 'toggle photo zebra (press) / cycle Photo LUT with live preview HUD (Fn hold + dial)',
         stock_setting_written=False, camera_verified=False)
