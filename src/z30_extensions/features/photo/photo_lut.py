@@ -1408,7 +1408,7 @@ def _dlt8_asm():
 
 def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
                             font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
-                            hud_pixels=0, hud_desc=0, picker_desc=0):
+                            hud_pixels=0, hud_desc=0, picker_desc=0, np3_get=0, np3_mipu_buf=0):
     """Shared slot open/scan/preview/name/step helpers + flicker-free OpenVG live-view HUD & Picker."""
     hx, hy, hw, hh = hud_art.HUD_X, hud_art.HUD_Y, hud_art.HUD_W, hud_art.HUD_H
     htx, hty = hud_art.HUD_TEXT_X, hud_art.HUD_TEXT_Y
@@ -1563,6 +1563,11 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         'ap_cp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne ap_cp;'
         f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r8,#0];dmb sy;'
         'ap_clr_done:and r7,r7,#1;'
+        # Photo LUT and Cloud Color are exclusive: a LUT that took switches Cloud Color OFF in
+        # RAM (its slot and np3_mipu_buf); the callers' plut_save / the i menu save WL-NP3.CFG.
+        + (f'cmp r7,#0;beq ap_np3_ok;{n(np3_get)}movs r1,#0;cmp r0,#0;beq ap_np3_buf;str r1,[r0];'
+           f'ap_np3_buf:{c("r0", np3_mipu_buf)}str r1,[r0,#0];str r1,[r0,#{MIPU_TOTAL_BYTES}];dmb sy;'
+           'ap_np3_ok:' if np3_get else '') +
         # Bump mipu_gen. Never sleep or call PROP_SET(0x0526) during standby/early boot
         # (VG_UI_PHASE not in {1, 2}) or while inside the i-menu (VG_VIEW_KIND == 3, where
         # calling PROP_SET from the UI task can re-enter/stall the i-menu; 60Hz LV MIPU picks
@@ -2209,10 +2214,13 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'ldr r1,[r0,#{ST_SLOT}];cmp r1,#0;beq still_try_np3;cmp r1,#{LUT_SLOTS};bhi still_try_np3;'
         f'ldr r2,[r0,#{ST_STRENGTH}];cmp r2,#3;it hi;movhi r2,#0;'
         'mov r0,r4;mov r1,r5;orr r3,r7,#1;bl plut_mipu_overlay;b still_ret;'
-        # Photo LUT not applied: standalone Cloud Color (np3_mipu_buf) at full strength.
+        # Photo LUT OFF: standalone Cloud Color (np3_mipu_buf) at full strength. The two are
+        # exclusive, so a chosen LUT slot never lets Cloud Color through (no stacking on a DLTP LUT).
         'still_try_np3:'
         + ('' if not np3_mipu_buf else (
-            f'{c("r0", np3_mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne still_ret;'
+            f'{n(get)}cmp r0,#0;beq still_np3_go;{c("r1", state_offset)}add r0,r0,r1;'
+            f'ldr r1,[r0,#{ST_SLOT}];cmp r1,#0;bne still_ret;'
+            f'still_np3_go:{c("r0", np3_mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne still_ret;'
             f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq still_ret;'
             f'mov r0,r4;mov r1,r5;movs r2,#0;{c("r3", np3_mipu_buf)}orr r3,r3,#1;bl plut_mipu_overlay;'
         ))
@@ -2267,7 +2275,9 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         # TONE + Y2C from stock_snap if mipu_gen != applied_gen.
         'mipu_chk_off:'
         + ('' if not np3_mipu_buf else (
-            f'{c("r0", np3_mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne mipu_chk_restore;'
+            f'{n(get)}cmp r0,#0;beq mipu_np3_go;{c("r1", state_offset)}add r0,r0,r1;'
+            f'ldr r1,[r0,#{ST_SLOT}];cmp r1,#0;bne mipu_chk_restore;'
+            f'mipu_np3_go:{c("r0", np3_mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne mipu_chk_restore;'
             f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq mipu_chk_restore;'
             f'mov r0,r4;mov r1,r5;movs r2,#0;{c("r3", np3_mipu_buf)}bl plut_mipu_overlay;b mipu_ret;'
         ))
@@ -2637,7 +2647,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
-               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0):
+               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0, np3_get=0, np3_mipu_buf=0):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -2686,6 +2696,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
             mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
             font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
             hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc,
+            np3_get=np3_get, np3_mipu_buf=np3_mipu_buf,
         )
         + _split_asm(par_for, pipe_stage=pipe_stage)
         + _blend_asm()
@@ -2697,6 +2708,37 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
     if ram_offset is not None:
         src = ramify(src, ram_offset)
     return assemble(src, address, CORE_BYTES)
+
+
+EXCL_BYTES = 96
+
+
+def _excl_asm(own_get, peer_get, peer_save, peer_clear=''):
+    """After a successful save of one side: if its slot is set and the other side's is too,
+    set the other side's slot to OFF and save its file (Photo LUT and Cloud Color are
+    exclusive). Calls the other side's save entry, whose own run of this finds its slot OFF."""
+    return (
+        f'push {{r4,lr}};{n(own_get)}cmp r0,#0;beq out;ldr r1,[r0];cmp r1,#0;beq out;'
+        f'{n(peer_get)}cmp r0,#0;beq out;ldr r1,[r0];cmp r1,#0;beq out;'
+        f'movs r1,#0;str r1,[r0];{peer_clear}dmb ish;{n(peer_save)}'
+        'out:pop {r4,pc};'
+    )
+
+
+def _install_exclusion(plan, plut_ctrl, np3_ctrl):
+    """plut_excl / np3_excl into the pages' excl cells (run by plut_save / np3_save)."""
+    import struct
+    fn = lambda ctrl, name: int(ctrl['functions'][name], 16) & ~1
+    plut_get, np3_get = fn(plut_ctrl, 'plut_get'), fn(np3_ctrl, 'np3_get')
+    plut_excl = plan.alloc(bytes(EXCL_BYTES))
+    plan.put(plut_excl, assemble(_excl_asm(plut_get, np3_get, fn(np3_ctrl, 'np3_save')), plut_excl, EXCL_BYTES))
+    np3_excl = plan.alloc(bytes(EXCL_BYTES))
+    # A LUT switched OFF also drops its last result code, as plut_select does for OFF.
+    plan.put(np3_excl, assemble(_excl_asm(np3_get, plut_get, fn(plut_ctrl, 'plut_save'),
+                                          peer_clear=f'str r1,[r0,#{ST_CODE}];'), np3_excl, EXCL_BYTES))
+    for ctrl, routine in ((plut_ctrl, plut_excl), (np3_ctrl, np3_excl)):
+        if 'excl_cell' in ctrl:
+            plan.put(int(ctrl['excl_cell'], 16), struct.pack('<I', routine | 1))
 
 
 def gate_call(hook):
@@ -2772,6 +2814,8 @@ def add(plan, downstream=False):
     portrait_offset = portrait_ctrl['state_offset'] if portrait_ctrl else None
     # Both may allocate on their first call: before core_addr is taken.
     par_for, pipe_stage = parallel.ensure(plan), pipeline.ensure(plan)
+    np3_ctrl = plan.features.get('cloud_np3_control')
+    np3_get = int(np3_ctrl['functions']['np3_get'], 16) & ~1 if np3_ctrl else 0
     dlt8_fn = plan.alloc(bytes(DLT8_CODE_BYTES))
     plan.put(dlt8_fn, assemble(_dlt8_asm(), dlt8_fn, DLT8_CODE_BYTES))
     core_addr = plan.address
@@ -2782,6 +2826,7 @@ def add(plan, downstream=False):
         ram_offset=ram_offset, portrait_offset=portrait_offset,
         par_for=par_for, pipe_stage=pipe_stage,
         popup_check=popup_check, dlt8_fn=dlt8_fn,
+        np3_get=np3_get, np3_mipu_buf=np3_mipu_buf if np3_ctrl else 0,
     )
     plan.alloc(core_code)
     # The other effects reach the dialog through parallel.par_busy's cell.
@@ -2812,7 +2857,9 @@ def add(plan, downstream=False):
     # Standalone Cloud Color (NP3 Direct-ISP) core + Standard-base guard (cloud_np3.py).
     from . import cloud_np3
     cloud_np3.install(plan, np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stock_snap,
-                      ram_offset, ensure, is_card)
+                      ram_offset, ensure, is_card, plut_get=plut_get, mipu_buf=mipu_buf)
+    if np3_ctrl:
+        _install_exclusion(plan, control, np3_ctrl)
     # Register flicker-free OpenVG HUD draw callback for ready_banner's 0x103BC4D0 hook.
     plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [tick_addr]
 

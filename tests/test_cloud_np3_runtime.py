@@ -193,8 +193,8 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         lut_payload = _make_payload(direct_isp=False, rgb65=True, cmat_diag=1124, y2c_mid=1536, rg_delta=(400, 200, -200))
         np3_payload = _make_payload(direct_isp=True, rgb65=True, cmat_diag=1224, y2c_mid=2048, rg_delta=(600, 300, -300))
 
-        # 1. Both 64 MiB Photo LUT (ST_SLOT=1) and Cloud Color (NP3_MIPU_BUF) active:
-        #    Live View selects MIPU_BUF (Photo LUT wins); Still Capture applies NP3_MIPU_BUF.
+        # 1. A stale Cloud Color buffer while a 64 MiB Photo LUT (ST_SLOT=1) is chosen (they are
+        #    exclusive): Live View selects MIPU_BUF, and Still Capture never stacks NP3_MIPU_BUF.
         uc.mem_write(MIPU_BUF, lut_payload)
         uc.mem_write(NP3_MIPU_BUF, np3_payload)
         uc.mem_write(STATE + pl.ST_SLOT, struct.pack('<I', 1))
@@ -206,14 +206,21 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         self.assertEqual(writes['rgb65'][(0, 0)][32], 2048 + 400)
         self.assertEqual(writes['y2c'][(0, 1)][128], 9000)
 
-        # Sentinel pattern in LV stock_snap: Still Capture must NOT mutate it, and must apply NP3_MIPU_BUF!
+        # Sentinel pattern in LV stock_snap: Still Capture must NOT mutate it, and applies nothing.
         self._clear_writes(writes)
         snap_before = bytes(uc.mem_read(STOCK_SNAP, 2 * pl.STOCK_SNAP_BYTES))
         self._run_mipu(uc, pl.MIPU_STILL_RETURN_SITES[1], inst=0, dual_flag=1)
         self.assertEqual(bytes(uc.mem_read(STOCK_SNAP, len(snap_before))), snap_before)
-        self.assertEqual(writes['cmat'], [(1224, -100, -100, 0, 1024, 0, 0, 0, 1024, 0)])
-        self.assertEqual(writes['rgb65'][(0, 0)][32], 2048 + 600)
-        self.assertEqual(writes['y2c'][(0, 1)][128], 12000)  # 2048/1024 * 6000 = 12000 (1.00x)
+        self.assertEqual(writes['cmat'], [])
+        self.assertEqual(writes['rgb65'], {})
+
+        # Same with a LUT slot whose preview is not loaded (invalid MIPU_BUF): Live View
+        # does not fall through to Cloud Color either.
+        self._clear_writes(writes)
+        uc.mem_write(MIPU_BUF, b'\0' * 8)
+        uc.mem_write(STOCK_SNAP + pl.SNAP_GEN, struct.pack('<I', 5))
+        self._run_mipu(uc, pl.MIPU_LV_RETURN_SITES[3], inst=0, dual_flag=0)
+        self.assertNotIn((1224, -100, -100, 0, 1024, 0, 0, 0, 1024, 0), writes['cmat'])
 
         # 2. Photo LUT OFF (ST_SLOT=0), Cloud Color active: both LV (r3=2) and Still (r3=3) apply NP3_MIPU_BUF.
         self._clear_writes(writes)

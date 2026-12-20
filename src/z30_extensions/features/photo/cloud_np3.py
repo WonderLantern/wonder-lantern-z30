@@ -2,10 +2,12 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 """Standalone Cloud Color (NP3 Direct-ISP) core runtime.
 
-Completely decoupled from the 64 MiB / NU20 Photo LUT pipeline (Z30\\LUT\\):
+Separate from the 64 MiB / NU20 Photo LUT pipeline (Z30\\LUT\\), and exclusive with it:
   - Scans A:\\Z30\\NP3\\B01..16.YF4 (fallback B1..9.YF4 / C1..9.YF4)
   - Stores titles and 1 KiB MP01+HS01+RG01 Direct-ISP tables in its own RAM cache
   - Populates its own np3_mipu_buf consumed by photo_lut's MIPU_APPLY hook when Photo LUT is OFF
+  - Choosing a preset switches Photo LUT OFF (np3_apply_preview in RAM, np3_excl on save);
+    at boot a saved Photo LUT wins over a saved preset
   - Locks Picture Control (0x0526) to Standard (1) while active so Creative/Monochrome bases
     never corrupt calibrated Direct-ISP overlays
 """
@@ -29,7 +31,8 @@ NP3_BOOT_BYTES = 256
 NP3_STD_GUARD_BYTES = 256
 
 
-def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stock_snap):
+def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stock_snap,
+                  plut_get=0, mipu_buf=0):
     """Standalone Cloud Color (NP3 Direct-ISP) core block.
 
     Entry table (from np3_core_addr):
@@ -40,6 +43,16 @@ def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
     """
     from . import photo_lut as pl
 
+    # A preset that took switches Photo LUT OFF in RAM: its slot (and last result code), and its
+    # preview parameters in mipu_buf, cleared inside a SNAP_SEQ pair as plut_apply_preview does.
+    # The callers' np3_save / the i menu save WL-PLUT.CFG.
+    lut_off = '' if not plut_get else (
+        f'{n(plut_get)}cmp r0,#0;beq nap_lut_buf;movs r1,#0;'
+        f'str r1,[r0,#{pl.ST_SLOT}];str r1,[r0,#{pl.ST_CODE}];'
+        f'nap_lut_buf:{c("r2", stock_snap + pl.SNAP_SEQ)}ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
+        f'movs r1,#0;{c("r3", mipu_buf)}str r1,[r3,#0];dmb sy;'
+        'ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
+    )
     return (
         'b.w np3_scan_slots;b.w np3_apply_preview;b.w np3_slot_name;b.w np3_next_slot;'
 
@@ -145,6 +158,7 @@ def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
         f'adds r0,r6,#40;adds r1,r8,#4;movs r2,#{(MIPU_EXT_TOTAL_BYTES - 4) // 4};'
         'nap_cp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne nap_cp;'
         f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r8,#0];dmb sy;'
+        + lut_off +
         f'nap_refresh:{c("r4", stock_snap)}ldr r0,[r4,#{pl.SNAP_GEN}];adds r0,#1;str r0,[r4,#{pl.SNAP_GEN}];'
         f'{c("r1", stock_snap + pl.STOCK_SNAP_BYTES)}str r0,[r1,#{pl.SNAP_GEN}];dmb sy;mov r5,r0;'
         f'{c("r0", pl.VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq nap_ph_ok;cmp r0,#2;bne nap_ret;'
@@ -189,8 +203,11 @@ def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
     )
 
 
-def _np3_boot_asm(ensure, np3_get, np3_core_addr):
-    """on_load: restore WL-NP3.CFG, scan Z30\\NP3\\, and load saved B01..B16 into np3_mipu_buf."""
+def _np3_boot_asm(ensure, np3_get, np3_core_addr, plut_get=0):
+    """on_load: restore WL-NP3.CFG, scan Z30\\NP3\\, and load saved B01..B16 into np3_mipu_buf.
+
+    A card written by an older build can hold both a Photo LUT and a preset: the LUT wins and
+    the preset is set OFF in RAM only (no card write at load; the next save writes it)."""
     from . import photo_lut as pl
 
     return (
@@ -199,6 +216,10 @@ def _np3_boot_asm(ensure, np3_get, np3_core_addr):
         f'{n(ensure)}cmp r0,#0;beq nb_done;'
         f'{n(np3_get)}cmp r0,#0;beq nb_done;mov r4,r0;'
         f'ldr r1,[r4];cmp r1,#0;beq nb_done;cmp r1,#{pl.LUT_SLOTS};bhi nb_done;'
+        + ('' if not plut_get else (
+            f'{n(plut_get)}cmp r0,#0;beq nb_apply;ldr r1,[r0,#{pl.ST_SLOT}];cmp r1,#0;beq nb_apply;'
+            'movs r1,#0;str r1,[r4];dmb ish;b nb_done;nb_apply:ldr r1,[r4];'
+        )) +
         f'mov r0,r4;movs r2,#1;{n(np3_core_addr + 4)}'
         'nb_done:movs r0,#1;pop {r4-r6,pc};'
     )
@@ -233,7 +254,7 @@ def _np3_std_guard_tick_asm(np3_mipu_buf, stock_snap, check_menu_block=False):
 
 
 def install(plan, np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stock_snap,
-            ram_offset, ensure, is_card):
+            ram_offset, ensure, is_card, plut_get=0, mipu_buf=0):
     """Install standalone Cloud Color core, Standard-base guard, and card boot restore."""
     from .photo_lut import ramify
 
@@ -241,7 +262,8 @@ def install(plan, np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
     if not np3_ctrl:
         return 0
     np3_core_addr = plan.alloc(bytes(NP3_CORE_BYTES))
-    np3_core_src = _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stock_snap)
+    np3_core_src = _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stock_snap,
+                                 plut_get=plut_get, mipu_buf=mipu_buf)
     if ram_offset is not None:
         np3_core_src = ramify(np3_core_src, ram_offset)
     plan.put(np3_core_addr, assemble(np3_core_src, np3_core_addr, NP3_CORE_BYTES))
@@ -257,7 +279,7 @@ def install(plan, np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
     if is_card:
         np3_get_fn = int(np3_ctrl['functions']['np3_get'], 16) & ~1
         np3_boot = plan.alloc(bytes(NP3_BOOT_BYTES))
-        plan.put(np3_boot, assemble(_np3_boot_asm(ensure, np3_get_fn, np3_core_addr), np3_boot, NP3_BOOT_BYTES))
+        plan.put(np3_boot, assemble(_np3_boot_asm(ensure, np3_get_fn, np3_core_addr, plut_get=plut_get), np3_boot, NP3_BOOT_BYTES))
         plan.on_load(np3_boot)
 
     plan.features['cloud_np3'] = dict(

@@ -3,8 +3,9 @@
 """Cloud Color (NP3 Direct-ISP) menu page: choose OFF or B01..B16 from A:\\Z30\\NP3\\*.YF4,
 saved to A:\\WL-NP3.CFG (tag WNP1).
 
-Completely independent from the 64 MiB Photo LUT (Z30\\LUT\\LUT01..16.YF4):
-uses its own state, config file, SD folder, and 1 KiB hardware Direct-ISP buffer.
+Separate from the 64 MiB Photo LUT (Z30\\LUT\\LUT01..16.YF4): its own state, config file,
+SD folder and 1 KiB hardware Direct-ISP buffer. The two are exclusive: choosing a preset here
+switches Photo LUT OFF (np3_excl after np3_save, and np3_apply_preview), and the reverse.
 """
 import struct
 from ...assembly import assemble, constant as c, invoke as n
@@ -31,7 +32,7 @@ HEADER = 64         # state: page header copy (7 words)
 STATE_BYTES = HEADER + 32
 SIZES = dict(np3_get=96, np3_list=128, np3_labels=160, np3_rows=640, np3_header=128,
              np3_open=352, np3_action=352, np3_select=224,
-             np3_save=640, np3_restore=640, np3_close=128)
+             np3_save=64, np3_save_raw=640, np3_restore=640, np3_close=128)
 TITLE = ('云创色彩', '雲創色彩')
 
 
@@ -45,6 +46,10 @@ def prepare(plan, f, resources, allocation_size):
     #   +0 scan, +4 apply_preview, +8 slot_name, +12 next_slot
     core_cell = plan.alloc(bytes(4))
     f['np3_core_cell'] = core_cell
+    # Filled by photo_lut.add(): np3_excl (Thumb), run after every successful save so a chosen
+    # Cloud Color preset switches Photo LUT OFF and saves WL-PLUT.CFG.
+    excl_cell = plan.alloc(bytes(4))
+    f['np3_excl_cell'] = excl_cell
     path = plan.alloc(b'A:\\WL-NP3.CFG\0')
     call = lambda name: n(f[name])
     from ..sound.settings import settings_code
@@ -55,8 +60,10 @@ def prepare(plan, f, resources, allocation_size):
         load_sound=False, restore_enabled=False,
     )
     codes = {new: persistence[old] for old, new in (
-        ('save_settings', 'np3_save'), ('restore_settings', 'np3_restore'),
+        ('save_settings', 'np3_save_raw'), ('restore_settings', 'np3_restore'),
         ('settings_close', 'np3_close'))}
+    from .photo_lut_ui import excl_save_code
+    codes['np3_save'] = excl_save_code(call('np3_save_raw'), excl_cell)
     codes['np3_get'] = (
         f'push {{r4,lr}};{call("get")}cmp r0,#0;beq done;'
         f'{c("r1", state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'
@@ -162,6 +169,7 @@ def finish(plan, f, extension, identifiers):
     plan.features['cloud_np3_control'] = dict(
         default=0, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
         state_offset=extension['state_offset'], core_cell=hex(f['np3_core_cell']),
+        excl_cell=hex(f['np3_excl_cell']),
         settings_file='WL-NP3.CFG', slots=list(SLOTS),
         functions={name: hex(f[name] | 1) for name in SIZES},
     )

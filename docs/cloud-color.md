@@ -2,7 +2,7 @@
 
 日期：2026-12-18。固件：Z30 C1.20。**已在 Z30 实机验证通过**：扩展菜单选择、`i` 菜单原生横向拨盘条快速切换、与小灯笼第 8 标签页共存；打包器转换的 `0300` 与 `0310`（Flexible Color）预设在取景和拍照下均正常。
 
-本功能的 1 KiB Direct-ISP 硬件色彩管线方案与 `.NP3` 编译流程来源于 **[z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)**（MIT）；详细的实拍对比图与色差（ΔE）评测请看该仓库。现在转换已经内置在 WonderLantern Z30 打包器的「云创色彩」页签里。在机身侧，本功能与 **照片 LUT（DLTP v5 / 64 MiB CPU 3D LUT）** 解耦，有独立的 SD 卡目录、配置文件、扩展菜单页面和 `i` 菜单横向拨盘条，两套色彩管线互不抢占槽位。
+本功能的 1 KiB Direct-ISP 硬件色彩管线方案与 `.NP3` 编译流程来源于 **[z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)**（MIT）；详细的实拍对比图与色差（ΔE）评测请看该仓库。现在转换已经内置在 WonderLantern Z30 打包器的「云创色彩」页签里。在机身侧，本功能与 **照片 LUT（DLTP v5 / 64 MiB CPU 3D LUT）** 分开实现，有独立的 SD 卡目录、配置文件、扩展菜单页面和 `i` 菜单横向拨盘条。两者**互斥**：任何入口选了其中一个，另一个会自动变成 `OFF`（见第三节）。
 
 ---
 
@@ -59,11 +59,12 @@
 | 配置文件 | `WL-NP3.CFG`（`WNP1`） | `WL-PLUT.CFG`（`WPL2`） |
 | 执行管线 | EXPEED 6 MIPU 硬件直出（0 ms） | ARM 双核零拷贝 3D LUT（JPEG 编码前） |
 
-- 单独使用云创色彩时，保持「照片 LUT」为 `OFF`，取景、拍照与录像均走 0 ms 硬件直出。
-- 单独使用照片 LUT 时，保持「云创色彩」为 `OFF`，行为与原版 100% 一致。
-- 两者同时开启时：
-  - 照片 LUT 槽位是 `.cube` 生成的 DLTP 表：拍照先在 MIPU 硬件层套用云创色彩，再在 JPEG 编码前叠加照片 3D LUT；取景只显示照片 LUT 的预览参数，看不到云创色彩。
-  - 照片 LUT 槽位本身是 1 KiB Direct-ISP 预设：取景和拍照都只用照片 LUT 的参数，云创色彩不生效。
+**两者互斥，后选的生效。** 云创色彩按「标准」优化校准拟合，再叠一层 3D LUT 的结果既不是 NP3 也不是 LUT；以前同时开启时拍照会叠加、取景却只显示 LUT，取景和成片不一致，所以现在只允许开一个：
+
+- 在任何入口（扩展菜单、`i` 菜单拨盘条、Fn LUT 快捷条）选了照片 LUT 的某个槽位，云创色彩自动变成 `OFF`；反过来选了云创色彩的 `B01..B16`，照片 LUT 自动变成 `OFF`。选 `OFF` 不影响另一个。
+- 两个配置文件都会更新：扩展菜单和快捷条在保存自己的配置后立即写入对方的；`i` 菜单拨盘条照旧在离开拨盘条时一起写入。
+- 旧版本写的存储卡上两个都不是 `OFF` 时，开机**保留照片 LUT**，云创色彩只在内存里置为 `OFF`（开机不写卡）。
+- 只开云创色彩时，取景、拍照与录像均走 0 ms 硬件直出；只开照片 LUT 时，行为与以前一致。
 
 ---
 
@@ -79,7 +80,7 @@ flowchart LR
     UI -->|"np3_apply_preview\n(安全 0x0526 轻推)"| BUF["np3_mipu_buf (848 B)\n独立硬件直出缓冲"]
     IMENU -->|"imenu_strip_cb0\n(退出时延迟写盘)"| BUF
     GUARD["_np3_std_guard_tick_asm\n(IMU 守护: 锁 0x0526=1 标准)"] -.->|"防黑炭/创意基底污染"| BUF
-    BUF -->|"r3 = np3_mipu_buf (拍照再置 bit 0)\nPhoto LUT 关闭，或拍照时其表非 Direct-ISP"| GATE["photo_lut.py mipu_gate\n0x100C93B6 (LV + Still)"]
+    BUF -->|"r3 = np3_mipu_buf (拍照再置 bit 0)\n仅当照片 LUT 槽位为 OFF"| GATE["photo_lut.py mipu_gate\n0x100C93B6 (LV + Still)"]
     GATE --> HW["EXPEED 6 MIPU 硬件直出\n(CMAT + RGB65 + HS01 + Y2C)"]
 ```
 
@@ -115,8 +116,12 @@ flowchart LR
 - **`mipu_gate` 桥接**：
   - 照片 LUT 的 DLTP 加载、零拷贝 WBWA 通道、查表内核与取景预览代码不受影响。
   - `plut_mipu_overlay` 的 `r3` 是参数指针，bit 0 表示拍照：照片 LUT 传入 `plut_take` 生成的私有副本（#93），云创色彩直接传入 `np3_mipu_buf`。
-  - 取景：照片 LUT 未选槽位时（`mipu_chk_off`）先检查 `np3_mipu_buf`，有效则以 `r3 = np3_mipu_buf` 套用，否则恢复原厂参数（`mipu_chk_restore`）。
-  - 拍照：照片 LUT 没有可用的 Direct-ISP 参数时（`still_try_np3`）以 `r3 = np3_mipu_buf | 1` 套用云创色彩。
+  - 取景：照片 LUT 没有可用参数时进入 `mipu_chk_off`；只有照片 LUT 槽位为 `0` 且 `np3_mipu_buf` 有效，才以 `r3 = np3_mipu_buf` 套用，否则恢复原厂参数（`mipu_chk_restore`）。
+  - 拍照：照片 LUT 没有可用的 Direct-ISP 参数时进入 `still_try_np3`；同样只在照片 LUT 槽位为 `0` 时以 `r3 = np3_mipu_buf | 1` 套用云创色彩，不再叠加在 DLTP 表上。
+- **互斥**：
+  - 内存：`plut_apply_preview` 选中有效槽位时把云创色彩的槽位清零并清空 `np3_mipu_buf`；`np3_apply_preview` 反过来把照片 LUT 的槽位和结果码清零，并在一对 `SNAP_SEQ` 递增之间清空 `mipu_buf`。
+  - 写卡：`plut_save` / `np3_save` 是一层外壳，先写自己的记录，成功后调用 `photo_lut.add()` 放进 `excl_cell` 的 `plut_excl` / `np3_excl`：自己和对方都不是 `0` 时把对方置 `0` 并调用对方的 `*_save`。`i` 菜单拨盘条（延迟写盘）在关掉对方时同时置位对方的 `STRIP_DIRTY` 位（bit 0 / bit 5）。
+  - 开机：`_np3_boot_asm` 发现照片 LUT 槽位不为 `0` 时，把云创色彩槽位置 `0`，不装载 `np3_mipu_buf`。
 - **`menu/slots.py`、`menu/text.py`、`menu/framework.py`**：分配高位槽 `282`/`283`、添加简繁词条「云创色彩 / 雲創色彩」、将 `np3` 挂入「图像效果」分类、滚动页集合及 `imenu_page2` 扩展列表。
 
 ---

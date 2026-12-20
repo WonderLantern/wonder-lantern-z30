@@ -51,12 +51,21 @@ STATE_BYTES = HEADER + 28 + 8 * 32 + TL_BYTES + PAR_BYTES + PIPE_BYTES   # histo
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
              plut_open=352, plut_action=352, plut_rows_hook=96, plut_select=224,
              plut_set_strength=192,
-             plut_save=640, plut_restore=640, plut_close=128)
+             plut_save=64, plut_save_raw=640, plut_restore=640, plut_close=128)
 TITLE = ('照片 LUT', '照片 LUT')
 # Stock list row-widget rebuild (page, hide): hooked at its entry; the first ten bytes
 # (push.w {r0,r1,r4-r11,lr}; movs r5,r0; mov.w r6,#0) are replayed by plut_rows_hook.
 ROWS_BUILD = 0x1045C99C
 ROWS_BUILD_ENTRY = bytes.fromhex('2de9f34f 0500 4ff00006')
+
+
+def excl_save_code(save_raw_call, excl_cell):
+    """The save entry of Photo LUT / Cloud Color: the record save, then (on success) the
+    exclusion routine photo_lut.add() put in excl_cell, which switches the other one OFF and
+    saves its file. Returns the record save's result."""
+    return (f'push {{r4,lr}};{save_raw_call}mov r4,r0;cmp r4,#1;bne out;'
+            f'{c("r3", excl_cell)}ldr r3,[r3];cmp r3,#0;beq out;blx r3;'
+            'out:mov r0,r4;pop {r4,pc};')
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -69,6 +78,10 @@ def prepare(plan, f, resources, allocation_size):
     #   +0 hook, +4 release, +8 ensure, +12 scan, +16 preview, +20 slot_name, +24 next_slot, +28 hud
     core_cell = plan.alloc(bytes(4))
     f['plut_core_cell'] = core_cell
+    # Filled by photo_lut.add() when Cloud Color is built: plut_excl (Thumb), run after every
+    # successful save so a chosen LUT switches Cloud Color OFF and saves WL-NP3.CFG.
+    excl_cell = plan.alloc(bytes(4))
+    f['plut_excl_cell'] = excl_cell
     path = plan.alloc(b'A:\\WL-PLUT.CFG\0')
     call = lambda name: n(f[name])
     from ..sound.settings import settings_code
@@ -79,8 +92,9 @@ def prepare(plan, f, resources, allocation_size):
         load_sound=False, restore_enabled=True,
     )
     codes = {new: persistence[old] for old, new in (
-        ('save_settings', 'plut_save'), ('restore_settings', 'plut_restore'),
+        ('save_settings', 'plut_save_raw'), ('restore_settings', 'plut_restore'),
         ('settings_close', 'plut_close'))}
+    codes['plut_save'] = excl_save_code(call('plut_save_raw'), excl_cell)
     codes['plut_get'] = (
         f'push {{r4,lr}};{call("get")}cmp r0,#0;beq done;'
         f'{c("r1", state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'
@@ -235,6 +249,7 @@ def finish(plan, f, extension, identifiers):
     plan.features['photo_lut_control'] = dict(
         default=0, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
         state_offset=extension['state_offset'], core_cell=hex(f['plut_core_cell']),
+        excl_cell=hex(f['plut_excl_cell']),
         ram_offset=extension['ram_offset'],
         settings_file='WL-PLUT.CFG', slots=list(SLOTS),
         functions={name: hex(f[name] | 1) for name in SIZES},
