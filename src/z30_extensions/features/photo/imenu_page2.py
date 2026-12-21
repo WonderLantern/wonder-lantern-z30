@@ -1221,14 +1221,7 @@ def add(plan):
     if 'plut' in by_key:
         # bot_idx maps through STRIP_VALS[0..STRIP_CNT-1] -> slot (0=OFF or installed 1..16).
         # Instant RAM MIPU preview (flags=1, zero SD I/O); WL.CFG save deferred to imenu_strip_exit.
-        # Photo LUT and Cloud Color are exclusive: the core switches the other one OFF in RAM,
-        # so mark its file dirty too (bit 5 / bit 0) before the preview when it was on.
-        plut_peer_cb0 = (
-            f"cmp r4,#0;beq c0_p_px;{n(fns['np3']['np3_get'])}cmp r0,#0;beq c0_p_px;"
-            f"ldr r0,[r0];cmp r0,#0;beq c0_p_px;"
-            f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#32;str r0,[r7,#{STRIP_DIRTY}];c0_p_px:"
-            if 'np3' in by_key else ''
-        )
+        # WCL1 includes both engines. Only mark the edited strip dirty on success.
         plut_prev_cb0 = (
             f"{c('r3', plut_core_cell)}ldr r3,[r3];cmp r3,#0;beq c0_p_ok;"
             f"adds r3,#{ENTRY_PREVIEW + 1};mov r0,r5;mov r1,r4;movs r2,#1;blx r3;c0_p_ok:"
@@ -1239,18 +1232,13 @@ def add(plan):
                       f"add r1,r7,#{STRIP_VALS};ldrb r4,[r1,r4];"
                       f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
                       f"ldr r1,[r5];cmp r1,r4;beq c0_p_title;"
-                      f"str r4,[r5];dmb ish;{plut_peer_cb0}{plut_prev_cb0}"
+                      f"push {{r1,r2}};str r4,[r5];dmb ish;{plut_prev_cb0}pop {{r1,r2}};"
+                      f"cmp r0,#1;beq c0_p_accepted;str r1,[r5];dmb ish;mov r4,r1;b c0_p_title;c0_p_accepted:"
                       f"cmp r4,#0;bne c0_p_dirty;movs r0,#0;str r0,[r5,#24];"
                       f"c0_p_dirty:ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#1;str r0,[r7,#{STRIP_DIRTY}];"
                       f"{n(STRIP_REFRESH_DIM)}"
                       f"c0_p_title:mov r0,r4;{fn('imenu_plut_title')}b c0_out;c0_np:")
     if 'np3' in by_key:
-        np3_peer_cb0 = (
-            f"cmp r4,#0;beq c0_n_px;{n(fns['plut']['plut_get'])}cmp r0,#0;beq c0_n_px;"
-            f"ldr r0,[r0];cmp r0,#0;beq c0_n_px;"
-            f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#1;str r0,[r7,#{STRIP_DIRTY}];c0_n_px:"
-            if 'plut' in by_key else ''
-        )
         np3_prev_cb0 = (
             f"{c('r3', np3_core_cell)}ldr r3,[r3];cmp r3,#0;beq c0_n_ok;"
             f"adds r3,#5;mov r0,r5;mov r1,r4;movs r2,#1;blx r3;c0_n_ok:"
@@ -1261,7 +1249,8 @@ def add(plan):
                       f"add r1,r7,#{STRIP_VALS};ldrb r4,[r1,r4];"
                       f"{n(fns['np3']['np3_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
                       f"ldr r1,[r5];cmp r1,r4;beq c0_n_title;"
-                      f"str r4,[r5];dmb ish;{np3_peer_cb0}{np3_prev_cb0}"
+                      f"push {{r1,r2}};str r4,[r5];dmb ish;{np3_prev_cb0}pop {{r1,r2}};"
+                      f"cmp r0,#1;beq c0_n_accepted;str r1,[r5];dmb ish;mov r4,r1;b c0_n_title;c0_n_accepted:"
                       f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#32;str r0,[r7,#{STRIP_DIRTY}];"
                       f"c0_n_title:mov r0,r4;{fn('imenu_np3_title')}b c0_out;c0_nn:")
     codes['imenu_strip_cb0'] = f'''push {{r4-r7,lr}};mov r4,r0;

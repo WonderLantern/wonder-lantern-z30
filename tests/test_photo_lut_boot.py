@@ -57,7 +57,7 @@ STACK = 0x2003F000
 
 def header(magic=MIPU_MAGIC, title='', yf4_magic=YF4_MAGIC, tag=1):
     data = bytearray(YF4_HEADER_BYTES)
-    struct.pack_into('<4I', data, 0, yf4_magic, 1, YF4_HEADER_BYTES, 64 * 1024 * 1024)
+    struct.pack_into('<4I', data, 0, yf4_magic, pl.DLTP_VERSION, YF4_HEADER_BYTES, pl.DLTP_PAYLOAD_BYTES)
     if title:
         raw = title.encode('ascii')[:32]
         data[48:48 + len(raw)] = raw
@@ -202,8 +202,19 @@ class BootPreviewTest(unittest.TestCase):
         self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 2, 1), 0)
         ptr = self.call(uc, CORE + pl.ENTRY_NAME, 2)
         self.assertEqual(bytes(uc.mem_read(ptr, 8)).split(b'\0')[0], b'(Empty)')
-        self.assertEqual(self.call(uc, CORE + pl.ENTRY_NEXT, 0, 1), 1)
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_NEXT, 0, 1), 0)  # no selectable slot before scan
         self.assertEqual([c for c in calls if c[0] == 'open'], [])
+
+    def test_broken_slot_does_not_replace_current_preview(self):
+        bad = bytearray(header(tag=2))
+        struct.pack_into('<I', bad, 4, 4)
+        files = {'A:\\Z30\\LUT\\LUT01.YF4': header(), 'A:\\Z30\\LUT\\LUT02.YF4': bytes(bad)}
+        uc, calls = self.make_vm(True, 1, files, scan=True)
+        self.call(uc, BOOT)
+        previous = bytes(uc.mem_read(MIPU, MIPU_BLOCK_BYTES))
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_NEXT, 1, 1), 0)
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_PREVIEW, STATE, 2, 1), 0)
+        self.assertEqual(bytes(uc.mem_read(MIPU, MIPU_BLOCK_BYTES)), previous)
 
     def test_custom_names_step_skip_empty_and_instant_off_clear(self):
         files = {

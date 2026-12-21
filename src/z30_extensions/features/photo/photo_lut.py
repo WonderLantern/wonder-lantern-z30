@@ -19,6 +19,7 @@ from ...host.photo_lut import (
     DLTC_BLOCK_BYTES,
     DLTC_MAX_BATCH_BYTES,
     DLTP_FILE_BYTES,
+    DLTP_PAYLOAD_BYTES,
     DLTP_RGB65_FILE_BYTES,
     DLTP_VERSION,
     HSL_FLAG_VALID,
@@ -1406,6 +1407,19 @@ def _dlt8_asm():
     )
 
 
+def _check_slot_header(reg, fail, prefix):
+    """Reject unsupported full tables before they can displace a working preset."""
+    return (
+        f'ldr r0,[{reg}];{c("r1", YF4_MAGIC)}cmp r0,r1;bne {fail};'
+        f'ldr r0,[{reg},#4];cmp r0,#{DLTP_VERSION};beq {prefix}_table;'
+        f'cmp r0,#1;bne {fail};ldr r0,[{reg},#12];cmp r0,#0;bne {fail};'
+        f'ldr r0,[{reg},#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne {fail};'
+        f'ldr r0,[{reg},#{MIPU_BLOCK_OFFSET + 4}];tst r0,#{MIPU_FLAG_DIRECT_ISP};beq {fail};b {prefix}_valid;'
+        f'{prefix}_table:ldr r0,[{reg},#12];{c("r1", DLTP_PAYLOAD_BYTES)}cmp r0,r1;bne {fail};'
+        f'{prefix}_valid:'
+    )
+
+
 def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
                             font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                             hud_pixels=0, hud_desc=0, picker_desc=0, np3_get=0, np3_mipu_buf=0):
@@ -1431,6 +1445,7 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
 
     # Direct builds: once, BOOT_LOAD_AFTER_MS into the UI, load the saved LUT's preview; until
     # then draw nothing. Once boot_done (+8) is set, go on to the HUD / picker drawing.
+    from .color_mode import PC
     flash_boot = '' if is_card else (
         f'ldr r0,[r4,#8];cmp r0,#0;bne ht_vg;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];{c("r1", BOOT_LOAD_AFTER_MS)}cmp r0,r1;blo ht_done;'
@@ -1443,7 +1458,7 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'{n(plut_get)}cmp r0,#0;beq ht_done;'
         'mov r5,r0;ldr r1,[r5,#0];cmp r1,#0;beq ht_done;'
         f'cmp r1,#{LUT_SLOTS};bhi ht_done;'
-        'mov r0,r5;movs r2,#0;bl plut_apply_preview;b ht_done;'
+        'mov r0,r5;movs r2,#0;bl plut_apply_preview;cmp r0,#1;beq ht_done;movs r0,#0;str r0,[r5];b ht_done;'
         'ht_fb_clrex:clrex;b ht_done;'
     )
 
@@ -1495,7 +1510,7 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'movs r0,#0;str r0,[sp,#0];mov r0,r7;mov r1,r8;movw r2,#{YF4_HEADER_BYTES};mov r3,sp;{n(FS_READ)}'
         f'cmp r0,#0;bne sc_close_empty;ldr r0,[sp,#0];cmp r0,#{YF4_HEADER_BYTES};bne sc_close_empty;'
         f'mov r0,r8;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'ldr r0,[r8,#0];{c("r1", YF4_MAGIC)}cmp r0,r1;bne sc_close_empty;'
+        + _check_slot_header('r8', 'sc_close_empty', 'sc') +
         # Valid YF4 header: copy up to 31 printable ASCII chars from +48..+78 into entry+4.
         'movs r9,#1;add r0,r8,#48;adds r1,r6,#4;movs r2,#0;'
         'sc_ncp:ldrb r3,[r0,r2];cmp r3,#0;beq sc_nend;'
@@ -1556,15 +1571,16 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         'tst r9,#1;bne ap_fail;'
         'movs r0,#0;bl plut_scan_slots;'
         f'ap_cached:subs r0,r5,#1;movw r1,#{CACHE_ENTRY_BYTES};mul r0,r0,r1;adds r0,#4;add r6,r6,r0;'
+        'ldr r7,[r6,#0];tst r7,#1;beq ap_fail;'
         f'{c("r1", stock_snap + SNAP_SEQ)}ldr r0,[r1];adds r0,#1;str r0,[r1];dmb sy;'
-        'ldr r7,[r6,#0];movs r0,#0;str r0,[r8,#0];dmb sy;'
+        'movs r0,#0;str r0,[r8,#0];dmb sy;'
         'tst r7,#2;beq ap_clr_done;'
         f'adds r0,r6,#40;adds r1,r8,#4;movs r2,#{(MIPU_EXT_TOTAL_BYTES - 4) // 4};'
         'ap_cp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne ap_cp;'
         f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r8,#0];dmb sy;'
         'ap_clr_done:and r7,r7,#1;'
         # Photo LUT and Cloud Color are exclusive: a LUT that took switches Cloud Color OFF in
-        # RAM (its slot and np3_mipu_buf); the callers' plut_save / the i menu save WL-NP3.CFG.
+        # RAM (its slot and np3_mipu_buf); WCL1 stores both selections.
         + (f'cmp r7,#0;beq ap_np3_ok;{n(np3_get)}movs r1,#0;cmp r0,#0;beq ap_np3_buf;str r1,[r0];'
            f'ap_np3_buf:{c("r0", np3_mipu_buf)}str r1,[r0,#0];str r1,[r0,#{MIPU_TOTAL_BYTES}];dmb sy;'
            'ap_np3_ok:' if np3_get else '') +
@@ -1591,6 +1607,9 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'ldr r0,[r4,#{SNAP_APPLIED}];cmp r0,r5;beq ap_ret;'
         'subs r6,#1;bne ap_wait;'
         f'ap_nudge:{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_GET)}mov r6,r0;'
+        + (f'{n(np3_get)}cmp r0,#0;beq ap_set;ldr r1,[r0];cmp r1,#0;bne ap_set;'
+           f'ldr r1,[r0,#{PC}];cmp r1,#0;beq ap_set;subs r6,r1,#1;movs r1,#0;str r1,[r0,#{PC}];ap_set:'
+           if np3_get else '') +
         f'movs r1,#1;cmp r6,#1;it eq;moveq r1,#2;{c("r0", PICTURE_CONTROL_KEY)}{n(PROP_SET)}'
         f'movs r0,#20;{n(RTOS_SLEEP)}'
         f'{c("r0", PICTURE_CONTROL_KEY)}mov r1,r6;{n(PROP_SET)}'
@@ -1608,17 +1627,17 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'sn_off:{c("r0", off_str)}pop {{r4-r5,pc}};'
 
         # plut_next_slot(r0=cur_slot, r1=delta) -> r0=next_slot (skips empty slots when any exist).
-        # Never scans SD on UI task: an unscanned cache steps 0..16 without card I/O.
+        # Never scans SD on UI task: before scanning, only OFF is selectable.
         'plut_next_slot:push {r4-r7,lr};mov r4,r0;movs r5,#1;cmp r1,#0;it lt;mvnlt r5,#0;'
         f'{c("r6", cache_addr)}ldr r0,[r6,#0];tst r0,#1;it eq;moveq r0,#0;'
         f'ns_ready:lsrs r7,r0,#8;movs r2,#{LUT_SLOTS + 1};'
         'ns_step:adds r4,r4,r5;'
         f'cmp r4,#0;it lt;movlt r4,#{LUT_SLOTS};'
         f'cmp r4,#{LUT_SLOTS};it gt;movgt r4,#0;'
-        'cmp r4,#0;beq ns_done;cmp r7,#0;beq ns_done;'
+        'cmp r4,#0;beq ns_done;cmp r7,#0;beq ns_empty;'
         f'subs r0,r4,#1;movw r1,#{CACHE_ENTRY_BYTES};mul r0,r0,r1;adds r0,#4;ldr r0,[r6,r0];'
         'tst r0,#1;bne ns_done;'
-        'subs r2,#1;bne ns_step;movs r4,#0;'
+        'subs r2,#1;bne ns_step;ns_empty:movs r4,#0;'
         'ns_done:mov r0,r4;pop {r4-r7,pc};'
 
         # plut_draw_hud(r0=slot; <0 requests erase).
@@ -1861,12 +1880,13 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
         f'{dev}sub sp,#16;'
         f'{scan}{n(ensure)}cmp r0,#0;beq boot_done;{n(plut_get)}cmp r0,#0;beq boot_done;'
         f'ldr r5,[r0,#{ST_SLOT}];cmp r5,#0;beq boot_done;cmp r5,#{LUT_SLOTS};bhi boot_done;'
-        f'mov r0,r5;{n(open_slot_fn)}mov r8,r0;cmp r8,#0;blt boot_done;'
+        f'mov r0,r5;{n(open_slot_fn)}mov r8,r0;cmp r8,#0;blt boot_invalid;'
         f'{c("r6", hdr_buf)}mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
         f'movs r0,#0;str r0,[sp,#0];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};mov r3,sp;{n(FS_READ)}'
         f'cmp r0,#0;bne boot_close_done;ldr r0,[sp,#0];cmp r0,#{YF4_HEADER_BYTES};bne boot_close_done;'
         f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne boot_close_done;'
+        + _check_slot_header('r6', 'boot_close_done', 'boot') +
+        f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne boot_no_preview;'
         f'{c("r2", stock_snap + SNAP_SEQ)}ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
         f'{c("r2", mipu_buf)}movs r0,#0;str r0,[r2,#0];str r0,[r2,#{MIPU_TOTAL_BYTES}];'
         f'str r0,[r2,#{MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES}];dmb sy;'
@@ -1889,7 +1909,9 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
         # calling the UI/property setter 0.5 s into boot can deadlock the shooting/UI
         # controller before WL.PATCH finishes loading. mipu_lv_hit picks up mipu_gen safely.
         'b boot_done;'
+        f'boot_no_preview:mov r0,r8;{n(FS_CLOSE)}b boot_done;'
         f'boot_close_done:mov r0,r8;{n(FS_CLOSE)}'
+        f'boot_invalid:{n(plut_get)}cmp r0,#0;beq boot_done;ldr r1,[r0];cmp r1,r5;bne boot_done;movs r1,#0;str r1,[r0];'
         'boot_done:movs r0,#1;add sp,#16;pop {r4-r8,pc};'
     )
 
@@ -1932,8 +1954,9 @@ def _boot_nudge_tick_asm(mipu_buf, stock_snap, done_addr, np3_mipu_buf=0):
     )
 
 
-def _hook_asm(get, state_offset, mipu_buf=0):
+def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
     """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate."""
+    from .photo_lut_ui import FAILED_SLOT
     direct_isp_skip = '' if not mipu_buf else (
         f'{c("r0", mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne slot_cpu;'
         f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};bne slot_off_rel;'
@@ -2027,6 +2050,8 @@ def _hook_asm(get, state_offset, mipu_buf=0):
 
         # Ensure the 64 MiB .YF4 table for slot r8 is resident in image pool.
         'uv_cache_done:mov r0,r7;mov r1,r8;bl plut_ensure_loaded;'
+        + (f'ldr r1,[r7];cmp r1,r8;bne err_code;movs r1,#0;cmp r0,#1;it ne;movne r1,r8;'
+           f'str r1,[r7,#{FAILED_SLOT}];' if track_failure else '') +
         'cmp r0,#1;bne err_code;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#48];'
         f'ldr r0,[r7,#{ST_TABLE}];str r0,[sp,#24];'
@@ -2690,7 +2715,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
                        f'g_{e}_go:pop {{r0-r5,r12,lr}};b.w {e};')
     src = (
         table + guards
-        + _hook_asm(get, state_offset, mipu_buf)
+        + _hook_asm(get, state_offset, mipu_buf, track_failure=bool(np3_get))
         + _pool_and_load_asm(mipu_buf, par_for, dlt8_fn)
         + _slot_cache_and_hud_asm(
             mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
@@ -2708,37 +2733,6 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
     if ram_offset is not None:
         src = ramify(src, ram_offset)
     return assemble(src, address, CORE_BYTES)
-
-
-EXCL_BYTES = 96
-
-
-def _excl_asm(own_get, peer_get, peer_save, peer_clear=''):
-    """After a successful save of one side: if its slot is set and the other side's is too,
-    set the other side's slot to OFF and save its file (Photo LUT and Cloud Color are
-    exclusive). Calls the other side's save entry, whose own run of this finds its slot OFF."""
-    return (
-        f'push {{r4,lr}};{n(own_get)}cmp r0,#0;beq out;ldr r1,[r0];cmp r1,#0;beq out;'
-        f'{n(peer_get)}cmp r0,#0;beq out;ldr r1,[r0];cmp r1,#0;beq out;'
-        f'movs r1,#0;str r1,[r0];{peer_clear}dmb ish;{n(peer_save)}'
-        'out:pop {r4,pc};'
-    )
-
-
-def _install_exclusion(plan, plut_ctrl, np3_ctrl):
-    """plut_excl / np3_excl into the pages' excl cells (run by plut_save / np3_save)."""
-    import struct
-    fn = lambda ctrl, name: int(ctrl['functions'][name], 16) & ~1
-    plut_get, np3_get = fn(plut_ctrl, 'plut_get'), fn(np3_ctrl, 'np3_get')
-    plut_excl = plan.alloc(bytes(EXCL_BYTES))
-    plan.put(plut_excl, assemble(_excl_asm(plut_get, np3_get, fn(np3_ctrl, 'np3_save')), plut_excl, EXCL_BYTES))
-    np3_excl = plan.alloc(bytes(EXCL_BYTES))
-    # A LUT switched OFF also drops its last result code, as plut_select does for OFF.
-    plan.put(np3_excl, assemble(_excl_asm(np3_get, plut_get, fn(plut_ctrl, 'plut_save'),
-                                          peer_clear=f'str r1,[r0,#{ST_CODE}];'), np3_excl, EXCL_BYTES))
-    for ctrl, routine in ((plut_ctrl, plut_excl), (np3_ctrl, np3_excl)):
-        if 'excl_cell' in ctrl:
-            plan.put(int(ctrl['excl_cell'], 16), struct.pack('<I', routine | 1))
 
 
 def gate_call(hook):
@@ -2858,8 +2852,6 @@ def add(plan, downstream=False):
     from . import cloud_np3
     cloud_np3.install(plan, np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stock_snap,
                       ram_offset, ensure, is_card, plut_get=plut_get, mipu_buf=mipu_buf)
-    if np3_ctrl:
-        _install_exclusion(plan, control, np3_ctrl)
     # Register flicker-free OpenVG HUD draw callback for ready_banner's 0x103BC4D0 hook.
     plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [tick_addr]
 

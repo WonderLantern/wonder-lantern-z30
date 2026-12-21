@@ -5,7 +5,7 @@
 right under Photo LUT (2026-12-08; it was the last row of the LUT list before).
 
 No state of its own: the strength is the Photo LUT state's STRENGTH word, saved with the LUT
-in WL-PLUT.CFG (plut_save). Choosing a strength refreshes the live-view preview the UI-task
+in WL.CFG (WCL1) via plut_save. Choosing a strength refreshes the live-view preview the UI-task
 way (plut_apply_preview flags 1: no card I/O, no sleep, no PROP_SET).
 
 Text slots: the root label and current value own plut_st; the title, 4 labels and 4 marks
@@ -24,7 +24,7 @@ TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice_multi('plutst')
 ROOT_SLOT = BLOCKS['plut_st'][0]
 CURRENT_SLOT = ROOT_SLOT + 1
 TITLE = 'LUT strength'
-SIZES = dict(plutst_labels=256, plutst_page_labels=384, plutst_open=160, plutst_action=320)
+SIZES = dict(plutst_labels=256, plutst_page_labels=384, plutst_open=224, plutst_action=320)
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -52,7 +52,7 @@ def prepare(plan, f, resources, allocation_size):
         adds r5,#1;cmp r5,#{ROWS};bne loop;
         {call('plutst_labels')}movs r0,#0;pop {{r4-r6,pc}};'''
     # Opens on the current strength's row.
-    codes['plutst_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}
+    codes['plutst_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;mov r4,r0;{call('plut_get')}cbz r0,done;ldr r0,[r0];cbz r0,done;mov r0,r4;{list_top(page_offset)}
         {call('plutst_page_labels')}movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
         {strength}{call('get')}{c('r1',page_offset)}add r0,r0,r1;
         PLUTST_IDS;ldr r1,[r1,r4,lsl #2];{n(0x1045d54c)}
@@ -60,8 +60,8 @@ def prepare(plan, f, resources, allocation_size):
     # OK: store, save, refresh the preview (UI-task form) and go back.
     codes['plutst_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
         ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{ROWS - 1};bhi done;
-        {call('plut_get')}movs r6,r0;beq done;str r5,[r6,#{pl.STRENGTH}];dmb ish;
-        {call('plut_save')}cmp r0,#1;beq preview;
+        {call('plut_get')}movs r6,r0;beq done;ldr r0,[r6];cbz r0,done;ldr r0,[r6,#{pl.STRENGTH}];push {{r0,r1}};str r5,[r6,#{pl.STRENGTH}];dmb ish;
+        {call('plut_save')}pop {{r1,r2}};cmp r0,#1;beq preview;str r1,[r6,#{pl.STRENGTH}];
         mov r0,r4;{call('show_error')}b done;
         preview:{c('r3',core_cell)}ldr r3,[r3];cmp r3,#0;beq root;adds r3,#17;
         mov r0,r6;ldr r1,[r6];movs r2,#1;blx r3;
@@ -80,7 +80,7 @@ def finish(plan, f, extension, identifiers):
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['photo_lut_strength_control'] = dict(
         page_index=PAGE_INDEX, page_offset=extension['page_offset'], levels=list(LEVELS),
-        state='photo_lut_control state + STRENGTH', settings_file='WL-PLUT.CFG',
+        state='photo_lut_control state + STRENGTH', settings_file='Z30/WL.CFG', settings_tag='WCL1',
         text_slots=dict(title=TITLE_SLOT, root=ROOT_SLOT, labels=LABEL_SLOT, marks=MARK_SLOT,
                         current=CURRENT_SLOT),
         functions={k: hex(f[k] | 1) for k in SIZES})

@@ -148,14 +148,18 @@ class PageTextTests(unittest.TestCase):
             self.assertEqual(written & POOLED, expected, index)
 
     def test_each_page_keeps_its_text_after_the_others_and_a_refresh(self):
+        # Strength is only accessible while a Photo LUT is selected.
+        lut_slot = self.report['features']['photo_lut_control']['state_offset']
         fresh = {}
         for page, address in self.pages.items():
             fx = self.fixture()
+            fx.set(lut_slot, 1)
             written = self.run_logged(fx, address)
             fresh[page] = {slot: fx.slots[slot] for slot in written & POOLED}
             self.assertTrue(fresh[page], page)
         self.assertEqual(set(fresh), {'aftrk', 'cdisp', 'rednight', 'star', 'isodbl', 'soft', 'flock', 'skin', 'status', 'plut', 'plutst', 'np3'})
         fx = self.fixture()
+        fx.set(lut_slot, 1)
         order = list(self.pages)
         for page in order + order[::-1]:
             fx.call(self.pages[page])

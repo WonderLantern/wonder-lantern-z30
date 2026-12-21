@@ -21,8 +21,6 @@ LUT_STATE = 0x20030000      # Photo LUT state (plut_get)
 NP3_STATE = 0x20030400      # Cloud Color state (np3_get)
 PLUT_GET = 0x10F00000
 NP3_GET = 0x10F00100
-PLUT_SAVE = 0x10F00200
-NP3_SAVE = 0x10F00300
 CORE_STUB = 0x10F00400
 ENSURE = 0x10F00500
 CODE = 0x10F10000
@@ -41,7 +39,7 @@ class LutCloudExclusiveTest(unittest.TestCase):
         uc.mem_map(0xC1800000, 0x00100000)
         uc.mem_map(0xC2300000, 0x00100000)
         calls = []
-        stubs = {PLUT_GET: LUT_STATE, NP3_GET: NP3_STATE, PLUT_SAVE: 1, NP3_SAVE: 1, ENSURE: 1, CORE_STUB: 1, CORE_STUB + 4: 1}
+        stubs = {PLUT_GET: LUT_STATE, NP3_GET: NP3_STATE, ENSURE: 1, CORE_STUB: 1, CORE_STUB + 4: 1}
         for addr in stubs:
             uc.mem_write(addr, assemble('bx lr;', addr, 4))
 
@@ -70,43 +68,6 @@ class LutCloudExclusiveTest(unittest.TestCase):
         uc.emu_start(entry | 1, STOP, count=count)
         self.assertEqual(uc.reg_read(UC_ARM_REG_SP), STACK)
         return uc.reg_read(UC_ARM_REG_R0)
-
-    def _excl(self, uc, own_get, peer_get, peer_save, peer_clear=''):
-        # A fresh address per routine: Unicorn keeps translated code for an address it has run.
-        self._next = getattr(self, '_next', CODE) + 0x100
-        uc.mem_write(self._next, assemble(pl._excl_asm(own_get, peer_get, peer_save, peer_clear),
-                                          self._next, pl.EXCL_BYTES))
-        return self._call(uc, self._next)
-
-    def test_excl_after_save_switches_the_other_off_and_saves_it(self):
-        uc, calls = self._vm()
-        # Both on: the LUT save switches Cloud Color OFF and saves WL-NP3.CFG.
-        uc.mem_write(LUT_STATE, struct.pack('<I', 3))
-        uc.mem_write(NP3_STATE, struct.pack('<I', 2))
-        self._excl(uc, PLUT_GET, NP3_GET, NP3_SAVE)
-        self.assertEqual(_u32(uc, NP3_STATE), 0)
-        self.assertEqual(_u32(uc, LUT_STATE), 3)
-        self.assertIn(NP3_SAVE, calls)
-
-        # The Cloud Color side also drops the LUT's last result code.
-        calls.clear()
-        uc.mem_write(LUT_STATE, struct.pack('<I', 3))
-        uc.mem_write(LUT_STATE + pl.ST_CODE, struct.pack('<I', 7))
-        uc.mem_write(NP3_STATE, struct.pack('<I', 2))
-        self._excl(uc, NP3_GET, PLUT_GET, PLUT_SAVE, peer_clear=f'str r1,[r0,#{pl.ST_CODE}];')
-        self.assertEqual(_u32(uc, LUT_STATE), 0)
-        self.assertEqual(_u32(uc, LUT_STATE + pl.ST_CODE), 0)
-        self.assertIn(PLUT_SAVE, calls)
-
-    def test_excl_leaves_the_other_alone_when_either_is_off(self):
-        uc, calls = self._vm()
-        for own, peer in ((0, 2), (3, 0)):
-            calls.clear()
-            uc.mem_write(LUT_STATE, struct.pack('<I', own))
-            uc.mem_write(NP3_STATE, struct.pack('<I', peer))
-            self._excl(uc, PLUT_GET, NP3_GET, NP3_SAVE)
-            self.assertEqual(_u32(uc, NP3_STATE), peer)
-            self.assertNotIn(NP3_SAVE, calls)
 
     def test_choosing_a_preset_switches_the_lut_off_in_ram(self):
         uc, calls = self._vm()

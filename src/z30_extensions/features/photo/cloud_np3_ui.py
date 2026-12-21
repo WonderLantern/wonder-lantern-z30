@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 """Cloud Color (NP3 Direct-ISP) menu page: choose OFF or B01..B16 from A:\\Z30\\NP3\\*.YF4,
-saved to A:\\WL-NP3.CFG (tag WNP1).
-
-Separate from the 64 MiB Photo LUT (Z30\\LUT\\LUT01..16.YF4): its own state, config file,
-SD folder and 1 KiB hardware Direct-ISP buffer. The two are exclusive: choosing a preset here
-switches Photo LUT OFF (np3_excl after np3_save, and np3_apply_preview), and the reverse.
+saved together with Photo LUT in WL.CFG (WCL1), importing legacy WNP1.
+The SD folder and Direct-ISP buffer remain independent.
 """
 import struct
+from . import color_mode
 from ...assembly import assemble, constant as c, invoke as n
 from ..menu.layout import MAX_ROWS
 from ..menu.slots import BLOCKS, shared
@@ -28,11 +26,12 @@ LABEL_SLOT = SCREEN_LABEL_SLOTS[0]
 MARK_SLOT = SCREEN_MARK_SLOTS[0]
 ROW_SLOTS = tuple((SCREEN_LABEL_SLOTS[i % VISIBLE], SCREEN_MARK_SLOTS[i % VISIBLE]) for i in range(ROWS))
 MAGIC = 0x31504E57  # 'WNP1'
+PENDING = 32
 HEADER = 64         # state: page header copy (7 words)
 STATE_BYTES = HEADER + 32
 SIZES = dict(np3_get=96, np3_list=128, np3_labels=160, np3_rows=640, np3_header=128,
              np3_open=352, np3_action=352, np3_select=224,
-             np3_save=64, np3_save_raw=640, np3_restore=640, np3_close=128)
+             color_restore=384, np3_save=64, np3_restore=640, np3_close=128)
 TITLE = ('云创色彩', '雲創色彩')
 
 
@@ -46,10 +45,6 @@ def prepare(plan, f, resources, allocation_size):
     #   +0 scan, +4 apply_preview, +8 slot_name, +12 next_slot
     core_cell = plan.alloc(bytes(4))
     f['np3_core_cell'] = core_cell
-    # Filled by photo_lut.add(): np3_excl (Thumb), run after every successful save so a chosen
-    # Cloud Color preset switches Photo LUT OFF and saves WL-PLUT.CFG.
-    excl_cell = plan.alloc(bytes(4))
-    f['np3_excl_cell'] = excl_cell
     path = plan.alloc(b'A:\\WL-NP3.CFG\0')
     call = lambda name: n(f[name])
     from ..sound.settings import settings_code
@@ -60,10 +55,12 @@ def prepare(plan, f, resources, allocation_size):
         load_sound=False, restore_enabled=False,
     )
     codes = {new: persistence[old] for old, new in (
-        ('save_settings', 'np3_save_raw'), ('restore_settings', 'np3_restore'),
+        ('restore_settings', 'np3_restore'),
         ('settings_close', 'np3_close'))}
-    from .photo_lut_ui import excl_save_code
-    codes['np3_save'] = excl_save_code(call('np3_save_raw'), excl_cell)
+    from .photo_lut_ui import LAST_LUT
+    plan.put(f['color_save'], assemble(color_mode.save(f, LAST_LUT), f['color_save'], color_mode.SAVE_BYTES))
+    codes['color_restore'] = color_mode.restore(f, LAST_LUT)
+    codes['np3_save'] = f"push {{r4,lr}};movs r0,#{color_mode.CLOUD};{call('color_save')}pop {{r4,pc}};"
     codes['np3_get'] = (
         f'push {{r4,lr}};{call("get")}cmp r0,#0;beq done;'
         f'{c("r1", state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'
@@ -129,7 +126,7 @@ def prepare(plan, f, resources, allocation_size):
         f'{c("r5", page_offset)}add r5,r0,r5;'
         f'{c("r2", core_cell)}ldr r2,[r2];cmp r2,#0;beq listed;movs r0,#1;{core(0)}blx r2;'
         f'listed:mov r0,sp;{call("np3_list")}mov r6,r0;movs r4,#0;'
-        f'{call("np3_get")}cmp r0,#0;beq sized;ldr r1,[r0];'
+        f'{call("np3_get")}cmp r0,#0;beq sized;ldr r1,[r0];cmp r1,#0;it eq;ldreq r1,[r0,#{color_mode.LAST_CLOUD}];'
         'find:ldrb r2,[sp,r4];cmp r2,r1;beq sized;adds r4,#1;cmp r4,r6;blo find;movs r4,#0;'
         f'sized:mov r0,r5;mov r1,r6;{call("np3_header")}'
         f'bic r0,r4,#{VISIBLE - 1};strh r0,[r5,#24];subs r1,r4,r0;strh r1,[r5,#22];'
@@ -143,8 +140,8 @@ def prepare(plan, f, resources, allocation_size):
         f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;'
         f'{call("np3_get")}movs r6,r0;beq redraw;'
         f'mov r0,sp;{call("np3_list")}mov r7,r0;cmp r5,r7;bhs redraw;ldrb r1,[sp,r5];'
-        f'ldr r7,[r6];str r1,[r6];dmb ish;{call("np3_save")}cmp r0,#1;beq preview;'
-        f'str r7,[r6];dmb ish;mov r0,r4;{call("show_error")}b done;'
+        f'adds r1,#1;str r1,[r6,#{PENDING}];dmb ish;{call("np3_save")}movs r1,#0;str r1,[r6,#{PENDING}];cmp r0,#1;beq preview;'
+        f'mov r0,r4;{call("show_error")}b done;'
         f'preview:{ui_preview("back")}'
         f'back:mov r0,r4;{call("page_return")}b done;'
         f'redraw:mov r0,r4;{call("np3_rows")}'
@@ -152,8 +149,10 @@ def prepare(plan, f, resources, allocation_size):
     )
     codes['np3_select'] = (
         f'push {{r4-r7,lr}};mov r5,r0;movs r4,#0;cmp r5,#{len(SLOTS) - 1};bhi done;'
-        f'{call("np3_get")}cmp r0,#0;beq done;mov r6,r0;ldr r7,[r6];str r5,[r6];dmb ish;'
-        f'{call("np3_save")}cmp r0,#1;beq apply;str r7,[r6];dmb ish;b done;'
+        f'{call("np3_get")}cmp r0,#0;beq done;mov r6,r0;cmp r5,#0;beq valid;'
+        f'{c("r2", core_cell)}ldr r2,[r2];cmp r2,#0;beq done;subs r0,r5,#1;movs r1,#1;{core(12)}blx r2;cmp r0,r5;bne done;'
+        f'valid:adds r1,r5,#1;str r1,[r6,#{PENDING}];dmb ish;'
+        f'{call("np3_save")}movs r1,#0;str r1,[r6,#{PENDING}];cmp r0,#1;bne done;'
         f'apply:{ui_preview("chosen")}'
         'chosen:movs r4,#1;done:mov r0,r4;pop {r4-r7,pc};'
     )
@@ -169,7 +168,6 @@ def finish(plan, f, extension, identifiers):
     plan.features['cloud_np3_control'] = dict(
         default=0, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
         state_offset=extension['state_offset'], core_cell=hex(f['np3_core_cell']),
-        excl_cell=hex(f['np3_excl_cell']),
-        settings_file='WL-NP3.CFG', slots=list(SLOTS),
+        settings_file='Z30/WL.CFG', settings_tag='WCL1', slots=list(SLOTS),
         functions={name: hex(f[name] | 1) for name in SIZES},
     )

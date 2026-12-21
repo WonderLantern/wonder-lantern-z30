@@ -434,6 +434,7 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         uc.reg_write(UC_ARM_REG_LR, STOP | 1)
         uc.emu_start((NP3_CORE + 4) | 1, STOP, count=50000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 1)
+        self.assertEqual(prop_val[0], 3)  # original Vivid restored
         self.assertEqual(struct.unpack('<I', bytes(uc.mem_read(NP3_MIPU_BUF, 4)))[0], 0)
 
 

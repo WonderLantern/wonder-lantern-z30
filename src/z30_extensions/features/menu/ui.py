@@ -225,14 +225,30 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
     page_draw = ''.join(f"ldrh r0,[r4,#2];{constant('r1',page['index'])}cmp r0,r1;bne {page['key']}_drawn;"
                         f"mov r0,r4;{invoke(f[page['draw']])}{page['key']}_drawn:"
                         for page in pages if page.get('draw'))
+    dim_strength = ''
+    if 'plutst_open' in f:
+        from ..photo.photo_lut_strength_ui import ROOT_SLOT, CURRENT_SLOT as ST_VALUE
+        # Native row enabled flag (+0x2c), for both the label and value widget.
+        dim_strength = f"""
+            push {{r0,r1}};{call('plut_get')}movs r1,#0;cbz r0,set_enabled;
+            ldr r0,[r0];cmp r0,#0;it ne;movne r1,#1;
+            set_enabled:mov r0,r8;{native(0x1045469e)}pop {{r0,r1}};
+        """
+    def bind(part):
+        if not dim_strength:
+            return call('text_bind')
+        slot = ROOT_SLOT if part == 'label' else ST_VALUE
+        return (f"cmp r1,#{slot};bne bind_{part};"
+                + dim_strength.replace('set_enabled', 'enabled_' + part)
+                + f"bind_{part}:" + call('text_bind'))
     code['render']=f"""
             push {{r4-r8,lr}};mov r4,r0;{call('labels')}{status_draw}{page_draw}
             ldr r5,[r4,#36];cmp r5,#0;beq done;ldr r6,[r4,#40];movs r7,#0;
             next_row:ldrh r0,[r6,#20];cmp r7,r0;bhs header;
             mov r0,r5;movs r1,#1;mov r2,r7;{native(0x1045745e)} movs r8,r0;beq no_label;
-            ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;ldr r1,[r0];mov r0,r8;{call('text_bind')}
+            ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;ldr r1,[r0];mov r0,r8;{bind('label')}
             no_label:mov r0,r5;mov r1,r7;movs r2,#0;{native(0x104574a8)} movs r8,r0;beq no_value;
-            ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;ldr r1,[r0,#20];mov r0,r8;{call('text_bind')}
+            ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;ldr r1,[r0,#20];mov r0,r8;{bind('value')}
             no_value:adds r7,#1;b next_row;
             header:ldr r1,[r4,#12];{c('r0',0xa18)}{native(0x10454210)}
             cmp r0,#0;beq done;mov r8,r0;

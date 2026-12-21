@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 """Photo LUT menu page: choose OFF or one of the LUTs on the card (LUT01..16 .YF4),
-saved to WL-PLUT.CFG (tag WPL2).
+saved with Cloud Color in WL.CFG (WCL1), importing legacy WPL2.
 
 A scrolling choice list as the stock menus (2026-12-08): OFF and the LUTs on the card only
-(photo_lut core: a slot with a valid .YF4 header; every slot when the card has none), each
+(photo_lut core: slots with valid .YF4 headers), each
 "NN <title from the .YF4 header>", '*' on the chosen one. Eight rows a screen; longer lists
 scroll with the stock list and its scrollbar. OK chooses and goes back. The strength is a
 row and page of its own (photo_lut_strength_ui).
@@ -23,6 +23,7 @@ widgets read them (2026-12-10: the old own up / down handlers repainted too late
 paging bypassed them and showed the previous screen's text).
 """
 import struct
+from . import color_mode
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host.photo_lut import SLOTS
 from .encode_timing import TL_BYTES
@@ -48,24 +49,19 @@ STRENGTH = 64       # state: 0=100%, 1=75%, 2=50%, 3=25% (matches photo_lut.ST_S
 HEADER = 104        # state: the page header copy (7 words; the core uses +0..+83)
 # photo_lut keeps its history of the last photos' LUT times after the header copy.
 STATE_BYTES = HEADER + 28 + 8 * 32 + TL_BYTES + PAR_BYTES + PIPE_BYTES   # history, timeline, par_for, pipeline
+LAST_LUT = STATE_BYTES
+FAILED_SLOT = LAST_LUT + 4
+PENDING = LAST_LUT + 8
+STATE_BYTES += 12
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
              plut_open=352, plut_action=352, plut_rows_hook=96, plut_select=224,
              plut_set_strength=192,
-             plut_save=64, plut_save_raw=640, plut_restore=640, plut_close=128)
+             plut_save=64, plut_restore=640, plut_close=128)
 TITLE = ('照片 LUT', '照片 LUT')
 # Stock list row-widget rebuild (page, hide): hooked at its entry; the first ten bytes
 # (push.w {r0,r1,r4-r11,lr}; movs r5,r0; mov.w r6,#0) are replayed by plut_rows_hook.
 ROWS_BUILD = 0x1045C99C
 ROWS_BUILD_ENTRY = bytes.fromhex('2de9f34f 0500 4ff00006')
-
-
-def excl_save_code(save_raw_call, excl_cell):
-    """The save entry of Photo LUT / Cloud Color: the record save, then (on success) the
-    exclusion routine photo_lut.add() put in excl_cell, which switches the other one OFF and
-    saves its file. Returns the record save's result."""
-    return (f'push {{r4,lr}};{save_raw_call}mov r4,r0;cmp r4,#1;bne out;'
-            f'{c("r3", excl_cell)}ldr r3,[r3];cmp r3,#0;beq out;blx r3;'
-            'out:mov r0,r4;pop {r4,pc};')
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -78,10 +74,7 @@ def prepare(plan, f, resources, allocation_size):
     #   +0 hook, +4 release, +8 ensure, +12 scan, +16 preview, +20 slot_name, +24 next_slot, +28 hud
     core_cell = plan.alloc(bytes(4))
     f['plut_core_cell'] = core_cell
-    # Filled by photo_lut.add() when Cloud Color is built: plut_excl (Thumb), run after every
-    # successful save so a chosen LUT switches Cloud Color OFF and saves WL-NP3.CFG.
-    excl_cell = plan.alloc(bytes(4))
-    f['plut_excl_cell'] = excl_cell
+    f['color_save'] = plan.alloc(bytes(color_mode.SAVE_BYTES))
     path = plan.alloc(b'A:\\WL-PLUT.CFG\0')
     call = lambda name: n(f[name])
     from ..sound.settings import settings_code
@@ -92,9 +85,9 @@ def prepare(plan, f, resources, allocation_size):
         load_sound=False, restore_enabled=True,
     )
     codes = {new: persistence[old] for old, new in (
-        ('save_settings', 'plut_save_raw'), ('restore_settings', 'plut_restore'),
+        ('restore_settings', 'plut_restore'),
         ('settings_close', 'plut_close'))}
-    codes['plut_save'] = excl_save_code(call('plut_save_raw'), excl_cell)
+    codes['plut_save'] = f"push {{r4,lr}};movs r0,#{color_mode.LUT};{call('color_save')}pop {{r4,pc}};"
     codes['plut_get'] = (
         f'push {{r4,lr}};{call("get")}cmp r0,#0;beq done;'
         f'{c("r1", state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'
@@ -170,7 +163,7 @@ def prepare(plan, f, resources, allocation_size):
         f'{c("r5", page_offset)}add r5,r0,r5;'
         f'{c("r2", core_cell)}ldr r2,[r2];cmp r2,#0;beq listed;movs r0,#1;{core(12)}blx r2;'
         f'listed:mov r0,sp;{call("plut_list")}mov r6,r0;movs r4,#0;'
-        f'{call("plut_get")}cmp r0,#0;beq sized;ldr r1,[r0];'
+        f'{call("plut_get")}cmp r0,#0;beq sized;ldr r1,[r0];cmp r1,#0;it eq;ldreq r1,[r0,#{LAST_LUT}];'
         'find:ldrb r2,[sp,r4];cmp r2,r1;beq sized;adds r4,#1;cmp r4,r6;blo find;movs r4,#0;'
         f'sized:mov r0,r5;mov r1,r6;{call("plut_header")}'
         # first visible row: the 8-row screen holding the chosen row (matches stock paging).
@@ -180,6 +173,7 @@ def prepare(plan, f, resources, allocation_size):
         f'mov r0,r5;PLUT_IDS;ldr r1,[r1,r4,lsl #2];{n(0x1045d54c)}'
         'done:movs r0,#0;add sp,#24;pop {r4-r6,pc};'
     )
+    # Stage the candidate until WCL1 is written.
     # OK on a row: choose it (save, instant live-view preview; the 64 MiB table loads on the
     # first capture) and go back. A failed save puts the previous LUT back: the preview is not
     # refreshed then, and captures used the new slot under the old LUT's live view (#93).
@@ -188,8 +182,8 @@ def prepare(plan, f, resources, allocation_size):
         f'ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;'
         f'{call("plut_get")}movs r6,r0;beq redraw;'
         f'mov r0,sp;{call("plut_list")}mov r7,r0;cmp r5,r7;bhs redraw;ldrb r1,[sp,r5];'
-        f'ldr r7,[r6];str r1,[r6];dmb ish;{call("plut_save")}cmp r0,#1;beq preview;'
-        f'str r7,[r6];dmb ish;mov r0,r4;{call("show_error")}b done;'
+        f'adds r1,#1;str r1,[r6,#{PENDING}];dmb ish;{call("plut_save")}movs r1,#0;str r1,[r6,#{PENDING}];cmp r0,#1;beq preview;'
+        f'mov r0,r4;{call("show_error")}b done;'
         f'preview:{ui_preview("back")}'
         'ldr r1,[r6];cmp r1,#0;bne back;movs r0,#0;str r0,[r6,#24];'
         f'back:mov r0,r4;{call("page_return")}b done;'
@@ -212,18 +206,20 @@ def prepare(plan, f, resources, allocation_size):
     codes['plut_set_strength'] = (
         'push {r4-r6,lr};mov r5,r0;movs r4,#0;cmp r5,#3;bhi done;'
         f'{call("plut_get")}cmp r0,#0;beq done;mov r6,r0;'
-        f'str r5,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}'
+        f'ldr r0,[r6];cbz r0,done;ldr r4,[r6,#{STRENGTH}];str r5,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}cmp r0,#1;beq st_apply;str r4,[r6,#{STRENGTH}];movs r4,#0;b done;st_apply:'
         f'{ui_preview("st_ok")}'
         'st_ok:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
     )
     # plut_select(slot) -> 1 when the slot is stored: used by imenu-page2 and Fn+dial.
     # Saves, then immediately refreshes the MIPU live-view preview (<1ms) without waiting for the full table.
     codes['plut_select'] = (
-        f'push {{r4-r6,lr}};mov r5,r0;movs r4,#0;cmp r5,#{len(SLOTS) - 1};bhi done;'
-        f'{call("plut_get")}cmp r0,#0;beq done;mov r6,r0;str r5,[r6];dmb ish;{call("plut_save")}'
+        f'push {{r3-r7,lr}};mov r5,r0;movs r4,#0;cmp r5,#{len(SLOTS) - 1};bhi done;'
+        f'{call("plut_get")}cmp r0,#0;beq done;mov r6,r0;cmp r5,#0;beq valid;'
+        f'{c("r2", core_cell)}ldr r2,[r2];cmp r2,#0;beq done;subs r0,r5,#1;movs r1,#1;{core(24)}blx r2;cmp r0,r5;bne done;'
+        f'valid:adds r1,r5,#1;str r1,[r6,#{PENDING}];dmb ish;{call("plut_save")}movs r1,#0;str r1,[r6,#{PENDING}];cmp r0,#1;bne done;'
         f'{ui_preview("chosen")}'
         'cmp r5,#0;bne chosen;movs r0,#0;str r0,[r6,#24];'
-        'chosen:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
+        'chosen:movs r4,#1;done:mov r0,r4;pop {r3-r7,pc};'
     )
     end = state_offset + STATE_BYTES
     if getattr(plan, 'shot_timing', False):
@@ -249,8 +245,7 @@ def finish(plan, f, extension, identifiers):
     plan.features['photo_lut_control'] = dict(
         default=0, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
         state_offset=extension['state_offset'], core_cell=hex(f['plut_core_cell']),
-        excl_cell=hex(f['plut_excl_cell']),
         ram_offset=extension['ram_offset'],
-        settings_file='WL-PLUT.CFG', slots=list(SLOTS),
+        settings_file='Z30/WL.CFG', settings_tag='WCL1', slots=list(SLOTS),
         functions={name: hex(f[name] | 1) for name in SIZES},
     )

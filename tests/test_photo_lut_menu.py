@@ -143,6 +143,99 @@ class LutMenuTest(unittest.TestCase):
         fx.call(pl.ROWS_BUILD, (page, 0))
         self.assertEqual(self.rows(fx)[0], ('OFF', '*'))
 
+    def test_color_record_roundtrip_and_legacy_conflict(self):
+        from z30_extensions.features.photo import color_mode as cm, cloud_np3_ui as cloud
+        from z30_extensions.host.config import CFG_CAMERA_PATH, pack_config, unpack_config
+        files = {CFG_CAMERA_PATH: pack_config({pl.MAGIC: (2, 5, 0, 0), cloud.MAGIC: (0, 3, 0, 0)})}
+        fx = self.fixture(files)
+        np = self.report['features']['cloud_np3_control']
+        lc, nc = self.control['state_offset'], np['state_offset']
+        self.assertEqual((fx.word(lc), fx.word(nc), fx.word(nc + cm.LAST_CLOUD)), (5, 0, 3))
+        self.assertEqual(fx.call(self.fn['plut_select'], (3,)), 0)  # unavailable
+        self.assertEqual(fx.word(lc), 5)
+        fx.set(nc, 4)
+        self.assertEqual(fx.call(int(np['functions']['np3_save'], 16) & ~1), 1)
+        self.assertEqual((fx.word(lc), fx.word(nc)), (0, 4))
+        record = unpack_config(files[CFG_CAMERA_PATH])[cm.TAG]
+        self.assertEqual(record[:3], (cm.CLOUD, 5, 4))
+        self.assertEqual(record[3] & 255, 2)
+        fx = self.fixture(files)
+        self.assertEqual((fx.word(lc), fx.word(nc), fx.word(nc + cm.PC)), (0, 4, 1))
+        self.assertEqual(fx.call(self.fn['plut_set_strength'], (3,)), 0)
+        self.assertEqual(fx.word(lc + pl.STRENGTH), 2)
+        fx.call(self.fn['plut_open'])
+        self.assertEqual(self.window(fx), (3, 0))
+        self.assertEqual(self.rows(fx)[0], ('OFF', '*'))
+        self.act(fx, 2)
+        fx = self.fixture(files)
+        self.assertEqual((fx.word(lc), fx.word(nc), fx.word(nc + cm.LAST_CLOUD)), (2, 0, 4))
+        self.assertEqual(fx.call(self.fn['plut_select'], (0,)), 1)
+        fx = self.fixture(files)
+        self.assertEqual((fx.word(lc), fx.word(nc), fx.word(lc + pl.LAST_LUT)), (0, 0, 2))
+
+    def test_failed_lut_load_restores_cloud_after_reboot(self):
+        from z30_extensions.features.photo import color_mode as cm
+        fx = self.fixture()
+        np = self.report['features']['cloud_np3_control']
+        nc = np['state_offset']
+        lc = self.control['state_offset']
+        fx.set(nc, 4)
+        self.assertEqual(fx.call(int(np['functions']['np3_save'], 16) & ~1), 1)
+        self.assertEqual(fx.call(self.fn['plut_select'], (5,)), 1)
+        fx = self.fixture(fx.files)
+        self.assertEqual((fx.word(lc), fx.word(nc), fx.word(nc + cm.PREVIOUS)), (5, 0, 20))
+        core = struct.unpack('<I', fx.u.mem_read(int(np['core_cell'], 16), 4))[0]
+        for entry, result in ((12, 4), (4, 1)):
+            fx.u.hook_add(UC_HOOK_CODE, lambda uc, a, size, d, v=result: fx.ret(v),
+                          begin=core + entry, end=core + entry)
+        fx.set(lc + pl.FAILED_SLOT, 5)
+        fx.call(int(self.report['features']['cloud_np3']['recovery'], 16) & ~1)
+        self.assertEqual((fx.word(lc), fx.word(nc)), (0, 4))
+        fx = self.fixture(fx.files)
+        self.assertEqual((fx.word(lc), fx.word(nc), fx.word(nc + cm.PREVIOUS)), (0, 4, 0))
+
+    def test_idle_recovery_ignores_stale_failure(self):
+        fx = self.fixture({})
+        for slot in (5, 7):
+            self.assertEqual(fx.call(self.fn['plut_select'], (slot,)), 1)
+        recovery = int(self.report['features']['cloud_np3']['recovery'], 16) & ~1
+        failed = self.control['state_offset'] + pl.FAILED_SLOT
+        fx.set(failed, 5)
+        fx.call(recovery)
+        self.assertEqual(self.slot(fx), 7)
+        fx.set(failed, 7)
+        fx.call(recovery)
+        self.assertEqual(self.slot(fx), 5)
+        self.assertEqual(self.slot(self.fixture(fx.files)), 5)
+
+    def test_strength_row_follows_lut_and_blocks_open_when_off(self):
+        from z30_extensions.features.photo import photo_lut_strength_ui as strength
+        fx = self.fixture()
+        u = fx.u
+        page, header, row = PAGE_OBJECT, PAGE_OBJECT + 64, PAGE_OBJECT + 96
+        u.mem_write(page + 36, struct.pack('<II', 1, header))
+        u.mem_write(header + 12, struct.pack('<3I', row, 0, 1))
+        u.mem_write(row, struct.pack('<6I', strength.ROOT_SLOT, 0, 0, 0, 0, strength.CURRENT_SLOT))
+        enabled = []
+        for addr, value in ((self.framework['labels'], 0), (self.framework['text_bind'], 0),
+                            (0x1045745E, 11), (0x104574A8, 12), (0x10454210, 0)):
+            u.hook_add(UC_HOOK_CODE, lambda uc, a, size, d, value=value: fx.ret(value), begin=addr, end=addr)
+
+        def record(uc, addr, size, data):
+            enabled.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+            fx.ret(0)
+        u.hook_add(UC_HOOK_CODE, record, begin=0x1045469E, end=0x1045469E)
+        control = self.report['features']['photo_lut_strength_control']
+        open_strength = int(control['functions']['plutst_open'], 16) & ~1
+        for slot in (0, 5, 0):
+            fx.set(self.control['state_offset'], slot)
+            enabled.clear()
+            fx.call(self.framework['render'], (page,))
+            self.assertEqual(enabled, [(11, int(bool(slot))), (12, int(bool(slot)))])
+            fx.log.clear()
+            fx.call(open_strength)
+            self.assertEqual(bool(fx.log), bool(slot))
+
     def test_stock_navigation_kept(self):
         self.assertNotIn('plut_up', self.fn)
         self.assertNotIn('plut_down', self.fn)

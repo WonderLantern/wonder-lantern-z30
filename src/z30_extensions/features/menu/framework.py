@@ -423,7 +423,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         from ..photo import photo_lut_strength_ui as pst
         register('plutst', pst, pst.ROWS)
         from ..photo import cloud_np3_ui as np3u
-        register('np3', np3u, np3u.ROWS, restore=('np3_restore',))['draw'] = 'np3_rows'
+        register('np3', np3u, np3u.ROWS, restore=('np3_restore', 'color_restore'))['draw'] = 'np3_rows'
     if soft:
         from ..photo import soft_focus_ui as sf
         register('soft', sf, sf.ROWS, restore=('soft_restore',))['draw'] = 'soft_page_labels'
