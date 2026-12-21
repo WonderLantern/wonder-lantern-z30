@@ -41,9 +41,11 @@ python -m pip install -e '.[sound,verify]'
 | `src/z30_extensions/features/` | Feature implementations, one subpackage per subsystem: `menu/` (the extension menu framework `framework.py`/`ui.py`, labels `text.py`, extra glyphs `cjk_fonts.py`, page and state layout `layout.py`, text slots `slots.py`; `tab.py` is the optional eighth tab of the stock menu, whose icons start at image ID `0x15E6`, so add further images after them), `card/` (resident loader `loader.py`, project name on the firmware version page `firmware_banner.py`, the card build's live-view ready banner `ready_banner*.py`), `sound/` (the optional shutter sound), `photo/`, `video/`, `liveview/`, `connect/`, `aspect/`, `portrait/`, `nef/`, `gyro/`, `tracking3d/` (features and their menu pages), `modules/` (research SD module host and hooks), `lut/` and `research/` (research pages and probes) |
 | `src/z30_extensions/host/` | Host-side reference models of camera code (date-stamp pixels, 3D LUT) |
 | `tests/` | Unit tests (`unittest`) |
-| `tools/` | Research and verification tools: `inspect_*` and `probe_*` analyze, `verify_*` check, `build_*` generate data and releases |
-| `docs/` | Design, evidence and verification records per feature (mostly Chinese) |
+| `tools/` | Research and verification tools (see [tools/README.md](tools/README.md) for the prefix conventions): `inspect_*` and `probe_*` analyze, `verify_*` check, `build_*` generate data and releases |
+| `docs/` | Design, evidence and verification records per feature (mostly Chinese); versioned research notes are archived in `docs/research/` |
 | `examples/modules/` | SD module interface header (research) |
+| `modules/` | Feature payloads that need cross-compilation: position-independent Thumb sources per subdirectory, with `build.sh` (occasionally `build.py`) and `module.ld`; needs arm-none-eabi-gcc |
+| `mods/` | C sources of the cross-camera mods (experimental, paused): one directory per mod, built into `Z30/MODS/*.PAT` by `tools/build_mod.py`; SDK in `sdk/` |
 
 `build/`, `output/`, `analysis/` and `dist/` hold local products and are all ignored by Git.
 

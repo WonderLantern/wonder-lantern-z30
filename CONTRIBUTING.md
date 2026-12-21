@@ -41,9 +41,11 @@ python -m pip install -e '.[sound,verify]'
 | `src/z30_extensions/features/` | 各功能实现，按子系统分包：`menu/`（扩展菜单框架 `framework.py`/`ui.py`、文字 `text.py`、补字 `cjk_fonts.py`、页面与状态布局 `layout.py`、文字槽 `slots.py`；`tab.py` 是可选的菜单左侧第 8 个标签，它从图像 ID `0x15E6` 起加了自己的图标，再加图像请接在后面）、`card/`（常驻加载器 `loader.py`、固件版本页项目名 `firmware_banner.py`、卡文件的取景就绪提示 `ready_banner*.py`）、`sound/`（可选的快门声音）、`photo/`、`video/`、`liveview/`、`connect/`、`aspect/`、`portrait/`、`nef/`、`gyro/`、`tracking3d/`（各项功能及其菜单页）、`modules/`（研究用 SD 模块宿主与钩子）、`lut/` 和 `research/`（研究页面与探针） |
 | `src/z30_extensions/host/` | 相机代码的主机参考实现（日期水印像素、3D LUT） |
 | `tests/` | 单元测试（`unittest`） |
-| `tools/` | 研究与验证工具：`inspect_*`、`probe_*` 用于分析，`verify_*` 用于检查，`build_*` 用于生成数据和发布 |
-| `docs/` | 各功能的设计、证据与验证记录（以中文为主） |
+| `tools/` | 研究与验证工具（前缀约定见 [tools/README.md](tools/README.md)）：`inspect_*`、`probe_*` 用于分析，`verify_*` 用于检查，`build_*` 用于生成数据和发布 |
+| `docs/` | 各功能的设计、证据与验证记录（以中文为主）；版本化研究稿归档在 `docs/research/` |
 | `examples/modules/` | SD 模块接口头文件（研究用） |
+| `modules/` | 需要交叉编译的功能 C 载荷：各子目录含位置无关 Thumb 源码、`build.sh`（个别为 `build.py`）与 `module.ld`，需 arm-none-eabi-gcc |
+| `mods/` | 跨机型 Mod 的 C 源码（实验性，暂停开发）：每个 Mod 一个目录，由 `tools/build_mod.py` 编成卡上的 `Z30/MODS/*.PAT`，SDK 在 `sdk/` |
 
 `build/`、`output/`、`analysis/`、`dist/` 用于存放本地产物，都已被 Git 忽略。
 
