@@ -40,7 +40,15 @@ def main():
     p.add_argument('--resident-dir', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--build-tag', default='cmos-window12')
+    p.add_argument('--preset', nargs='+', default=['shutter-sound'],
+                   help="presets for the card; 'full' is every full feature except bitrate-slowmo-uncap, "
+                        "whose video page the CMOS window page takes")
     a = p.parse_args()
+    from z30_extensions.build import FULL_FEATURES
+    presets = []
+    for name in a.preset:
+        presets += [f for f in FULL_FEATURES if f != 'bitrate-slowmo-uncap'] if name == 'full' else [name]
+    presets = list(dict.fromkeys(presets))
     from z30_extensions import card
     from build_card import print_kit
     if a.output.exists():
@@ -58,14 +66,14 @@ def main():
         return plan, report
 
     card.build = build
-    kit = card.write_kit(a.source, ['shutter-sound'], a.output, patch_only=True, menu_tab=True,
+    kit = card.write_kit(a.source, presets, a.output, patch_only=True, menu_tab=True,
                          build_tag=a.build_tag, fat32_compat=True)
     features = seen[card.LINK_BASE]
     # Build report for tools/cmos_live.py --report (page state offsets, ptp_read).
     (a.output / 'cmos-window-report.json').write_text(
         json.dumps(dict(features=features, link_base=hex(card.LINK_BASE), ptp_fallback=hex(option['ptp_fallback'])),
                    indent=2, default=str) + '\n', encoding='utf-8')
-    print_kit(kit, ['shutter-sound'])
+    print_kit(kit, presets)
 
 
 if __name__ == '__main__':
