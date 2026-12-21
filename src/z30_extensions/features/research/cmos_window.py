@@ -258,7 +258,7 @@ GRAPH_SLOTS = 16
 MOVIE_TAG = GRAPH_STATS + 32 * GRAPH_SLOTS
 ICON_LOG_ENTRIES = 512
 ICON_LOG_OFFSET = MOVIE_TAG + 4
-STATE_BYTES = ICON_LOG_OFFSET + 4 + 2 * ICON_LOG_ENTRIES
+HUD_ICON_STATS = ICON_LOG_OFFSET + 4 + 2 * ICON_LOG_ENTRIES  # selector calls, OG selections, last fill/outline pair
 SNAP_DELAY = 48                  # earliest sample, in CMOS serial writes
 SNAP_FALLBACK = 96               # capture the front end even if both ISP channels are idle
 SNAP_LIMIT = 2000
@@ -276,7 +276,7 @@ SIZES = dict(cs.SIZES, bitrate_labels=448, bitrate_action=256, spi_hook=1024, wi
              frame_bytes=160, frame_bytes_original=32, playback_height=160, decoder_copy=192,
              movie_tag=64, movie_scale=208, movie_submit=144,
              aux_single=192, aux_pair=224, aux_heights=128,
-             preview_match=240, preview_isp=176, preview_body=144, preview_submit=192, preview_graph=256,
+             preview_match=336, preview_isp=176, preview_body=144, preview_submit=192, preview_graph=288,
              preview_probe=128, tkhd_height=160,
              window_set=1024, window_pick=64)
 # Open gate rows at the end of the stock Frame size/frame rate list (page 205, 13 rows:
@@ -364,6 +364,9 @@ def _preview(plan, f, page):
     # (+0x4D6: 6 at 24p, 4 at 30p measured on DSC_1213, 5 assumed for 25p)
     # checks as the recording geometry. Only the LCD stages depend on the
     # panel rectangle. The 4K standby ISP can be built before that is ready.
+    # On i-menu changes the last standby jobs can still be from the
+    # preceding drive request. Keep their ISP, LCD and submit geometry
+    # together. A selector change is a request boundary, not a DMA fence.
     codes['preview_match'] = f'''push {{r4,lr}};mov r4,r1;
         ldrh r1,[r0];cmp r1,#1;bne skip;
         ldrh.w r1,[r0,#0x4d4];movw r2,#0x202;cmp r1,r2;bne skip;
@@ -381,7 +384,17 @@ def _preview(plan, f, page):
         ldrb.w r1,[r0,#0x4d6];cmp r1,#2;beq recording;cmp r1,#4;blo skip;cmp r1,#6;bhi skip;
     recording:adds r4,#8;
     standby:{n(f['get'])}cmp r0,#0;beq skip;
-        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne skip;
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];
+        cmp r4,#8;bhi selected;
+        {c('r2',page['state_offset'] + IMENU_PREVIEW)}add r2,r0;
+        ldr r3,[r2,#4];cbz r3,selected;
+        {c('r12',page['state_offset'] + cs.ct.LOG_INDEX)}ldr r12,[r0,r12];
+        ldr r1,[r2];cmp r1,r12;bne advanced;
+        ldr r1,[r2,#8];adds r1,#1;str r1,[r2,#8];
+        subs r1,r3,#1;b selected;
+    advanced:movs r1,#0;str r1,[r2,#4];str r12,[r2,#12];
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];
+    selected:cmp r1,#{FULL_PRESET};bne skip;
         {c('r1',page['state_offset'] + PREVIEW_STATS)}add r1,r0;
         ldr r2,[r1,r4];adds r2,#1;str r2,[r1,r4];movs r0,#1;pop {{r4,pc}};
     skip:movs r0,#0;pop {{r4,pc}};'''
@@ -427,7 +440,9 @@ def _preview(plan, f, page):
         ldrh r1,[r6,#0x1a];cmp r1,#1392;bne done;
         ldrh r1,[r7,#0x1a];cmp r1,#768;bne done;
         {n(f['get'])}cmp r0,#0;beq done;
-        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne done;
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};beq observe;
+        {c('r1',page['state_offset'] + IMENU_COMMITS)}ldr r1,[r0,r1];cmp r1,#0;beq done;
+    observe:
         {c('r1',page['state_offset'] + cs.ct.LOG_INDEX)}ldr r8,[r0,r1];cmp r8,#0;beq done;
         {c('r1',page['state_offset'] + GRAPH_STATS)}add r0,r1;
         and r1,r8,#{GRAPH_SLOTS - 1};add.w r0,r0,r1,lsl #5;
@@ -577,6 +592,352 @@ FRAME_ICONS = (0xB09, 0xB07, 0xB05)     # stock 4K 30/25/24p list icons: 72x36 8
 # Each rate has a large mask/colour pair and a compact family of four
 # (star/plain and their outlined variants). Keep each native canvas and rate.
 MOVIE_ICONS = FRAME_ICONS + tuple(i + 1 for i in FRAME_ICONS) + tuple(range(0xCEF, 0xCFB))
+
+# Live-view widget 0x18. The stock selector indexes a table of two u16s
+# after its switch on the display snapshot's movie-format byte.
+HUD_SELECTOR = 0x10327F06
+HUD_FORMAT = 0xC2016A68 + 0x1E2
+HUD_PAIR_SITE = 0x10327F74
+HUD_PAIR_BYTES = bytes.fromhex('a249 01eb8002 31f82030')
+HUD_PAIRS = 0x1073F3DA
+HUD_4K_IDS = (0xCF7, 0xCF8, 0xCF3, 0xCF4, 0xCEF, 0xCF0)
+MOVIE_MENU_TABLES = (0x10751710, 0x107517E0)
+MOVIE_MENU_SITE = 0x10489152
+MOVIE_MENU_BYTES = bytes.fromhex('01ebc000 a9b2 8088 86b2')
+IMENU_MOVIE_SYNC = 0x1042D1A4
+IMENU_OK_ROUTE = 0x103DF726
+IMENU_SAVED = 0xC201A2A0
+# Movie i menu, item 0x40 (frame size/frame rate). Its dial strip is built by
+# the movie strip table entry for movie item 1; the item descriptor's +0x14
+# handler steps the properties for dial events 0x45 (back) and 0x46 (next).
+# Both tables are in EG above the writable DRAM copy: hook the functions.
+IMENU_STRIP_TABLE = 0x112FE5E0
+IMENU_STRIP_FRAME = 0x103E329A
+IMENU_DESCRIPTOR = 0x112FC4A4
+IMENU_STEP = 0x1042EF24
+STRIP_FRAME_PROLOGUE = bytes.fromhex('2de9ff5f40f602468346')   # push.w {r0-r12,lr}; movw r6,#0xc02; mov fp,r0
+STEP_PROLOGUE = bytes.fromhex('2de9f04f40f602480c46')          # push.w {r4-r11,lr}; movw r8,#0xc02; mov r4,r1
+STRIP_IDS = 0xC1871C2C          # 13 u16 bottom-row image IDs; rows 5..9 per image quality
+STRIP_QUALITY_IDS = 0xC1871C46  # (row, quality) -> image ID for rows 5..9
+STRIP_ENABLED = 0xC1871C84      # 13 words, one per bottom item
+STRIP_TITLES = 0xC1871CB8       # 13 title text IDs
+STRIP_TOP = 0xC2019A5C          # 20-byte top-row record per bottom item
+STRIP_OBJ = 0xC201A288
+CELL_IMAGES = 0xC1864E04        # i-menu cell (value, 0, image, 0, 0); values 0..2 are the 4K rates
+CELL_4K = (0xCF7, 0xCF3, 0xCEF)
+STRIP_ITEMS = FRAME_ROWS + len(OG_LABELS)
+FORMAT_KEYS = 0x1074B104        # 0xC02, 0xC03, 0xC04
+IMENU_IDS = HUD_ICON_STATS + 12                  # u16[16] bottom-row IDs
+IMENU_ENABLED = IMENU_IDS + 2 * STRIP_ITEMS      # u32[16]
+IMENU_TITLES = IMENU_ENABLED + 4 * STRIP_ITEMS   # u32[16]
+IMENU_KIND = IMENU_TITLES + 4 * STRIP_ITEMS      # stock title widget kind
+IMENU_STATS = IMENU_KIND + 4                     # Open gate steps, last (from << 8 | to), strip builds
+IMENU_PENDING = IMENU_STATS + 12                 # one-based selection, zero outside a staged transition
+IMENU_COMMITS = IMENU_PENDING + 4
+# Old selector sequence, old preset + 1 while waiting, held lookups, new sequence.
+IMENU_PREVIEW = IMENU_COMMITS + 4
+STATE_BYTES = IMENU_PREVIEW + 16
+
+
+def og_compact(first):
+    """OG image IDs of the compact 30p/25p/24p family (strip items and i-menu cell)."""
+    return [first + MOVIE_ICONS.index(i) for i in CELL_4K]
+
+
+def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False):
+    """Keep the stock 13 choices and lock the size cell while Open Gate is active.
+
+    The experimental 16-item strip is retained for offline investigation.
+    It froze on hardware in both directions, even with delayed commit.
+    Production of card kits uses the default read-only behavior.
+    """
+    from ...assembly import jump
+    from ..menu.text import OUTLINE_STYLE
+    im = plan.image
+    if im.words(IMENU_STRIP_TABLE + 4, 1)[0] != IMENU_STRIP_FRAME | 1:
+        raise ValueError('Unexpected movie i-menu strip table')
+    if im.words(IMENU_DESCRIPTOR + 0x14, 1)[0] != IMENU_STEP | 1:
+        raise ValueError('Unexpected movie i-menu frame size handler')
+    if im.read(FORMAT_KEYS, 12) != struct.pack('<3I', 0xC02, 0xC03, 0xC04):
+        raise ValueError('Unexpected movie format keys')
+    if any(tuple(im.words(CELL_IMAGES + 20 * i, 3)) != (i, 0, ident) for i, ident in enumerate(CELL_4K)):
+        raise ValueError('Unexpected movie i-menu cell images')
+    if tuple(struct.unpack('<3H', im.read(STRIP_IDS, 6))) != CELL_4K:
+        raise ValueError('Unexpected movie i-menu strip images')
+    if im.read(IMENU_STRIP_FRAME, 10) != STRIP_FRAME_PROLOGUE or im.read(IMENU_STEP, 10) != STEP_PROLOGUE:
+        raise ValueError('Unexpected movie i-menu frame size prologues')
+    get, state = n(0x10465984), n(f['bitrate_get'])
+    full = f"{c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};"
+    def put(size, source):
+        address = plan.alloc(bytes(size))
+        plan.put(address, assemble(source, address, size))
+        return address
+    if not experimental_switch:
+        # The live strip can hang the camera when crossing the OG boundary.
+        # Keep both native lists and their exit handlers intact. While Full
+        # is active, block item 0x40 before OK or a dial can open a list.
+        route = put(96, f'''cmp r0,#1;bne photo;cmp r4,#0x40;bne movie;
+            {state}cbz r0,movie;{full}bne movie;
+            movs r0,#0;pop.w {{r1-r9,pc}};
+        movie:movs r0,#1;mov r3,sp;mov r2,r9;{c('r12',0x103DF7B3)}bx r12;
+        photo:mov r3,sp;mov r2,r9;{c('r0',0x112FE094)}{c('r12',0x103DF731)}bx r12;''')
+        plan.edit(IMENU_OK_ROUTE, jump(IMENU_OK_ROUTE, route, 10),
+                  'Open gate: keep the i-menu size cell read-only in Full',
+                  bytes.fromhex('01286b464a4641d0ed48'))
+        # Dispatch after the native item lookup. r4 is still the default
+        # deny result. Keep the original availability checks for other items.
+        dial = put(96, f'''mov r5,r0;cmp r5,#0x40;bne stock;
+            {state}cbz r0,stock;{full}beq done;
+        stock:mov r0,r5;cmp r0,#0x3e;beq done;bgt upper;
+            {c('r12',0x1042E0A1)}bx r12;
+        upper:{c('r12',0x1042E0C3)}bx r12;
+        done:{c('r12',0x1042E18D)}bx r12;''')
+        plan.edit(0x1042E098, jump(0x1042E098, dial),
+                  'Open gate: block dial entry to the movie size strip in Full',
+                  bytes.fromhex('3e28054676d010dc'))
+        # A directly dispatched step must not change an active OG rate.
+        step = put(96, f'''push {{r0-r4,lr}};{state}cbz r0,stock;{full}bne stock;
+            pop {{r0-r4,lr}};movs r0,#0;bx lr;
+        stock:pop {{r0-r4,lr}};push.w {{r4-r11,lr}};movw r8,#0xc02;mov r4,r1;
+            {c('r12',IMENU_STEP+11)}bx r12;''')
+        plan.edit(IMENU_STEP, jump(IMENU_STEP, step, len(STEP_PROLOGUE)),
+                  'Open gate: ignore direct i-menu size steps in Full', STEP_PROLOGUE)
+        return dict(items=FRAME_ROWS, og_read_only=True, ok_route=hex(route | 1),
+                    dial=hex(dial | 1), step=hex(step | 1), stats_offset=IMENU_STATS)
+    # The normal OK destination is a separate stock-only page. After the
+    # cell availability check, reuse the movie dial strip for this item only.
+    # Action zero opens it without advancing. Preserve the stock fallback
+    # for the photo grid, other movie items and an uninitialised extension.
+    if im.words(0x112FE518, 1) != (1,) or im.words(0x103DFAE4, 1) != (0x112FE094,):
+        raise ValueError('Unexpected i-menu movie key or photo table')
+    route = put(128, f'''cmp r0,#1;bne photo;cmp r4,#0x40;bne movie;
+        cmp r9,#1;bne movie;{state}cbz r0,movie;
+        {c('r1',0xC1829070)}movs r0,#0;str r0,[r1,#0x3c];
+        movs r0,#2;{n(0x103DD60A)}movs r0,#0;pop.w {{r1-r9,pc}};
+    movie:movs r0,#1;mov r3,sp;mov r2,r9;{c('r12',0x103DF7B3)}bx r12;
+    photo:mov r3,sp;mov r2,r9;{c('r0',0x112FE094)}{c('r12',0x103DF731)}bx r12;''')
+    plan.edit(IMENU_OK_ROUTE, jump(IMENU_OK_ROUTE, route, 10),
+              'Open gate: open the extended movie size strip on i-menu OK',
+              bytes.fromhex('01286b464a4641d0ed48'))
+    clear = put(96, f'''push {{r4,lr}};{state}cbz r0,done;{full}bne done;
+        movs r1,#0;{n(f['window_set'])}
+    done:pop {{r4,pc}};''')
+    # Apply at the native strip exit, before the stock final format lookup.
+    # Reuse the same preset + three-property batch as the shooting menu.
+    # List cancel (1042D570) and grid redraw must never commit a stale row.
+    handlers = plan.alloc(struct.pack('<16I', *(f['fs_wrap%d' % i] | 1 for i in range(FRAME_ROWS)),
+                                     *(f['og_row%d' % i] | 1 for i in range(len(OG_LABELS)))))
+    # Only on a boundary crossing, run the strip teardown before applying
+    # the row. Resume at the first grid context selection, with r0 restored
+    # to zero. The original caller saves r4-r6 and uses r5 as the UI base.
+    if im.read(0x103DFE5C, 28) != bytes.fromhex('4df0a2f9002052f078f9e1f003fafff74eff0120fff7dcf800202c70'):
+        raise ValueError('Unexpected movie strip teardown')
+    redraw = put(16, f'''movs r0,#0;{c('r12',0x103DFE79)}bx r12;''')
+    sync = put(384, f'''push {{r3-r5,lr}};mov r5,lr;{state}cmp r0,#0;beq resume;
+        {c('r4',IMENU_PENDING)}add r4,r0;ldr r1,[r4];movs r2,#0;str r2,[r4];
+        {c('r2',0x1042D409)}cmp r5,r2;bne strip;{n(clear)}b resume;
+    strip:{c('r2',0x103DFE61)}cmp r5,r2;bne resume;
+        subs r1,#1;cmp r1,#{STRIP_ITEMS};bhs resume;
+        {c('r2',WINDOW_PRESET)}ldr r2,[r0,r2];
+        cmp r1,#{FRAME_ROWS};blo stock_target;
+        cmp r2,#{FULL_PRESET};beq apply;b hold;
+    stock_target:cmp r2,#{FULL_PRESET};bne apply;
+    hold:
+        push {{r0-r3}};movs r0,#0;{n(0x10432156)}{n(0x104C1270)}{n(0x103DFD0A)}
+        movs r0,#1;{n(0x103DF02C)}
+        {c('r3',0xC1829070)}movs r0,#0;strb r0,[r3];pop {{r0-r3}};
+        {c('r3',redraw | 1)}str r3,[sp,#12];
+        {c('r3',cs.ct.LOG_INDEX)}ldr r3,[r0,r3];
+        ldr r5,[r4,#12];cbz r5,arm;ldr r5,[r4,#8];cmp r5,r3;beq apply;
+    arm:movs r5,#0;str r5,[r4,#16];str r5,[r4,#20];
+        str r3,[r4,#8];adds r2,#1;dmb ish;str r2,[r4,#12];dmb ish;
+    apply:
+        {c('r2',handlers)}ldr.w r2,[r2,r1,lsl #2];blx r2;
+        ldr r1,[r4,#4];adds r1,#1;str r1,[r4,#4];
+    resume:movs r4,#0;mov r0,sp;str r4,[sp];{c('r12',IMENU_MOVIE_SYNC+9)}bx r12;''')
+    plan.edit(IMENU_MOVIE_SYNC, jump(IMENU_MOVIE_SYNC, sync),
+              'Open gate: apply the staged i-menu format at strip exit', bytes.fromhex('38b5002468460094'))
+    # og_virtual(state) -> 0..15, or 0xff for an unknown triple.
+    virtual = put(192, f'''push {{r4-r6,lr}};sub sp,#8;mov r6,r0;
+        {c('r1',IMENU_PENDING)}ldr r0,[r6,r1];subs r0,#1;cmp r0,#{STRIP_ITEMS};blo out;
+        movw r0,#0xc02;{get}mov r4,r0;movw r0,#0xc03;{get}mov r5,r0;movw r0,#0xc04;{get}mov r2,r0;
+        movs r3,#0;str r3,[sp];mov r0,r4;mov r1,r5;mov r3,sp;{n(0x1042DFE0)}cbz r0,bad;
+        ldr r4,[sp];cmp r4,#{len(OG_LABELS)};bhs keep;mov r0,r6;{full}bne keep;adds r4,#{FRAME_ROWS};
+    keep:mov r0,r4;b out;
+    bad:movs r0,#0xff;
+    out:add sp,#8;pop {{r4-r6,pc}};''')
+    # A staged step does not write movie properties. Sending the native
+    # provisional notification here would set C290EB68 and defer the
+    # worker at 10287B9C while the row handler changes the drive geometry.
+    # Let the normal exit finish any earlier, genuinely native step.
+    stage = put(32, f'''{c('r2',IMENU_PENDING)}adds r1,#1;str r1,[r0,r2];bx lr;''')
+    # The stock handler and strip setup, past their hooked prologues.
+    stock_step = put(32, f'''push.w {{r4-r11,lr}};movw r8,#0xc02;mov r4,r1;{c('r12',IMENU_STEP + 11)}bx r12;''')
+    stock_setup = put(32, f'''push.w {{r0-r12,lr}};movw r6,#0xc02;mov r11,r0;{c('r12',IMENU_STRIP_FRAME + 11)}bx r12;''')
+    step = put(512, f'''push {{r4-r11,lr}};sub sp,#12;
+        mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;ldr.w r8,[sp,#48];
+        cmp r5,#0x45;beq ours;cmp r5,#0x46;bne stock;
+    ours:{state}movs r9,r0;beq stock;{n(virtual)}mov r10,r0;cmp r0,#0xff;beq stock;
+        movs r0,#0x48;movs r1,#0;{n(0x104BACBC)}cmp r0,#0;beq allowed;movs r0,#0;b ret;
+    allowed:cmp r5,#0x46;bne back;
+        add r11,r10,#1;cmp r11,#{STRIP_ITEMS};bne apply;mov.w r11,#0;b apply;
+    back:subs r11,r10,#1;bpl apply;mov.w r11,#{STRIP_ITEMS - 1};
+    apply:cmp r11,#{FRAME_ROWS};bhs stage;cmp r10,#{FRAME_ROWS};bhs stage;
+        {c('r1',IMENU_PENDING)}ldr r0,[r9,r1];cbz r0,step_stock;
+    stage:mov r0,r9;mov r1,r11;{n(stage)}b moved;
+    step_stock:mov r0,r4;mov r1,r5;mov r2,r6;mov r3,r7;add.w r12,sp,#8;str.w r12,[sp];
+        {n(stock_step)}cmp r0,#0;beq ret;
+    moved:mov r0,r9;{n(virtual)}cmp r5,#0x46;bne steps_back;sub r1,r0,r10;b steps;
+    steps_back:sub r1,r10,r0;
+    steps:ands r1,r1,#15;bne count;movs r1,#{STRIP_ITEMS};
+    count:cmp r0,#0xff;bne store;movs r1,#1;
+    store:str r1,[r8];{c('r2',IMENU_STATS)}add r2,r9;ldr r3,[r2];adds r3,#1;str r3,[r2];
+        lsl.w r1,r10,#8;orr.w r1,r1,r0;str r1,[r2,#4];movs r0,#1;b ret;
+    stock:mov r0,r4;mov r1,r5;mov r2,r6;mov r3,r7;str.w r8,[sp];{n(stock_step)}
+    ret:add sp,#12;pop {{r4-r11,pc}};''')
+    if STRIP_ITEMS != 16:
+        raise ValueError('The step count wraps modulo 16')
+    plan.edit(IMENU_STEP, jump(IMENU_STEP, step, len(STEP_PROLOGUE)), 'Open gate: i-menu frame size dial steps',
+              STEP_PROLOGUE)
+    # Strip title: the stock setter (0x103E0142) for both displays, binding the
+    # widget to the Open gate text slot instead of a text ID. The widget's own
+    # kind is kept for the stock titles.
+    strings = plan.alloc(struct.pack(f'<{len(og_strings)}I', *og_strings))
+    def bind(control, tag):
+        return f'''ldr r0,[r6,#{control}];{n(0x10454210)}cmp r0,#0;beq skip{tag};mov r4,r0;
+            ldr r0,[r4,#12];cmp r0,#2;beq set{tag};cmp r0,#3;beq set{tag};{c('r1',IMENU_KIND)}str r0,[r8,r1];
+        set{tag}:movs r0,#0;str r0,[r4,#0x3c];movs r0,#1;str r0,[r4,#0x28];str r0,[r4,#0x44];
+            movw r0,#{0x2ED if control == 0x14 else 0x2F4};str r0,[r4,#0x40];mov r0,r4;mov r1,r7;{n(f['text_bind'])}'''
+    title = put(576, f'''push {{r4-r8,lr}};mov r7,r0;{state}movs r8,r0;beq done;
+        {c('r0',strings)}ldr.w r0,[r0,r7,lsl #2];movw r1,#{OG_SLOT};add r7,r1;mov r1,r7;
+        movs r2,#{OUTLINE_STYLE};{n(f['text'])}
+        movs r0,#0;{n(0x103DF02C)}{c('r6',0xC1829070)}
+        movs r0,#0;{n(0x104C1950)}{n(0x104C1944)}movs r5,r0;beq done;mov r1,r0;
+        {bind(0x14, 0)}
+        {n(0x1045C3EE)}cmp r0,#1;beq paint0;{n(0x103DEDDA)}cmp r0,#0;beq skip0;
+    paint0:mov r0,r5;{c('r1',0x10453AFD)}{n(0x10454218)}
+    skip0:movs r0,#2;{n(0x104C1950)}{n(0x104C1944)}movs r5,r0;beq done;mov r1,r0;
+        {bind(0x18, 1)}
+        {n(0x1045C3EE)}cmp r0,#4;bne skip1;mov r0,r5;{c('r1',0x10453AFD)}{n(0x10454218)}
+    skip1:{n(0x1045C3EE)}cmp r0,#1;bne done;movs r0,#0;{n(0x104C1950)}
+    done:pop {{r4-r8,pc}};''')
+    # Before a stock title: give a widget bound to a text slot its kind back.
+    reset = put(320, f'''push {{r4-r8,lr}};{state}movs r5,r0;beq done;{c('r1',IMENU_KIND)}ldr r6,[r5,r1];
+        cmp r6,#0;beq done;{c('r8',0xC1829070)}movs r4,#0;
+    loop:lsls r0,r4,#1;{n(0x104C1950)}{n(0x104C1944)}cmp r0,#0;beq next;mov r1,r0;
+        ldr r0,[r8,#0x14];cmp r4,#0;beq find;ldr r0,[r8,#0x18];
+    find:{n(0x10454210)}cmp r0,#0;beq next;mov r7,r0;ldr r1,[r7,#12];cmp r1,#2;beq kind;cmp r1,#3;bne next;
+    kind:movs r1,#0;movs r2,#0;{n(0x104546C2)}mov r0,r7;movs r1,#0;mov r2,r6;{n(0x104546C2)}
+    next:adds r4,#1;cmp r4,#2;blo loop;
+        {n(0x1045C3EE)}cmp r0,#1;bne done;movs r0,#0;{n(0x104C1950)}
+    done:pop {{r4-r8,pc}};''')
+    cb0 = put(96, f'''push {{r4-r6,lr}};mov r4,r0;mov r5,r1;cmp r4,#{FRAME_ROWS};blo stock;
+        sub r0,r4,#{FRAME_ROWS};{n(title)}pop {{r4-r6,pc}};
+    stock:{n(reset)}mov r0,r4;mov r1,r5;pop {{r4-r6,lr}};{c('r12',0x103E328D)}bx r12;''')
+    # The stock dim test treats every bottom item below 13 alike.
+    cb3 = put(32, f'''movs r0,#0;{c('r12',0x103E3239)}bx r12;''')
+    # The stock setup (0x103E329A) with 16 bottom items, their IDs, enabled
+    # words, top-row records and titles in the page state; the cursor starts on
+    # the Open gate item when Full is set for a 4K rate.
+    setup = put(1024, f'''push {{r4-r11,lr}};sub sp,#20;mov r11,r0;{state}movs r10,r0;bne ours;
+        mov r0,r11;add sp,#20;pop {{r4-r11,lr}};{c('r12',stock_setup | 1)}bx r12;
+    ours:{c('r1',IMENU_PENDING)}movs r0,#0;str r0,[r10,r1];
+        movw r0,#0xc02;{get}mov r8,r0;movw r0,#0xc03;{get}mov r5,r0;
+        movw r0,#0xc04;{get}mov r4,r0;movw r0,#0xc05;{get}mov r9,r0;
+        {c('r2',0xC18290F0)}movs r3,#4;str r3,[r2,#0x10];
+        {c('r0',IMENU_SAVED)}movw r2,#0xc02;str r2,[r0];str r8,[r0,#4];movw r2,#0xc03;str r2,[r0,#8];
+        str r5,[r0,#12];movw r2,#0xc04;str r2,[r0,#16];str r4,[r0,#20];movw r2,#0xc05;str r2,[r0,#24];
+        str r9,[r0,#28];movs r3,#0;str r3,[sp,#12];mov r0,r8;mov r1,r5;mov r2,r4;add r3,sp,#12;{n(0x1042DFE0)}
+        ldr r0,[sp,#12];cmp r0,#{len(OG_LABELS)};bhs cursor;mov r0,r10;{full}bne cursor;
+        ldr r0,[sp,#12];adds r0,#{FRAME_ROWS};str r0,[sp,#12];
+    cursor:mov r0,r9;{n(0x1042EB82)}mov r5,r0;movs r0,#3;{n(0x103DFEAC)}
+        {c('r0',cb0 | 1)}{c('r1',0x103E324B)}{c('r2',0x103E043F)}{c('r3',cb3 | 1)}movs r6,#0;str r6,[sp];{n(0x103E4886)}
+        {c('r3',STRIP_QUALITY_IDS)}{c('r2',STRIP_IDS)}movs r1,#5;
+    quality:add.w r6,r3,r1,lsl #2;ldrh.w r6,[r6,r9,lsl #1];strh.w r6,[r2,r1,lsl #1];adds r1,#1;cmp r1,#9;bls quality;
+        {c('r3',IMENU_IDS)}add r3,r10;movs r1,#0;
+    ids:ldrh.w r6,[r2,r1,lsl #1];strh.w r6,[r3,r1,lsl #1];adds r1,#1;cmp r1,#{FRAME_ROWS};blo ids;
+        {c('r2',og_ids)}ldrh r6,[r2];strh r6,[r3,#{2 * FRAME_ROWS}];ldrh r6,[r2,#2];strh r6,[r3,#{2 * FRAME_ROWS + 2}];
+        ldrh r6,[r2,#4];strh r6,[r3,#{2 * FRAME_ROWS + 4}];
+        {c('r2',STRIP_ENABLED)}{c('r7',IMENU_ENABLED)}add r7,r10;movs r1,#0;
+    enabled:ldr.w r6,[r2,r1,lsl #2];str.w r6,[r7,r1,lsl #2];adds r1,#1;cmp r1,#{FRAME_ROWS};blo enabled;
+        movs r6,#1;str r6,[r7,#{4 * FRAME_ROWS}];str r6,[r7,#{4 * FRAME_ROWS + 4}];str r6,[r7,#{4 * FRAME_ROWS + 8}];
+        str r7,[sp];ldr r1,[sp,#12];str r1,[sp,#4];movs r1,#1;str r1,[sp,#8];
+        mov r2,r3;movs r0,#{STRIP_ITEMS};{c('r3',STRIP_TOP)}{n(0x103DFF66)}
+        mov r0,r5;{n(0x103E4A64)}
+        {c('r0',STRIP_TOP)}add.w r1,r0,#{20 * FRAME_ROWS};ldm r0,{{r2,r3,r4,r6,r7}};
+        stm r1!,{{r2,r3,r4,r6,r7}};stm r1!,{{r2,r3,r4,r6,r7}};stm r1!,{{r2,r3,r4,r6,r7}};
+        {c('r0',STRIP_OBJ)}{n(0x104C1002)}
+        {c('r2',STRIP_TITLES)}{c('r3',IMENU_TITLES)}add r3,r10;movs r1,#0;
+    titles:ldr.w r6,[r2,r1,lsl #2];str.w r6,[r3,r1,lsl #2];adds r1,#1;cmp r1,#{FRAME_ROWS};blo titles;
+        ldr r6,[r2];str r6,[r3,#{4 * FRAME_ROWS}];ldr r6,[r2,#4];str r6,[r3,#{4 * FRAME_ROWS + 4}];
+        ldr r6,[r2,#8];str r6,[r3,#{4 * FRAME_ROWS + 8}];
+        mov r0,r3;{n(0x103E00DC)}
+        ldr r0,[sp,#12];subs r0,#{FRAME_ROWS};bmi shown;{n(title)}
+    shown:mov r0,r11;{n(0x103DFF9E)}
+        {c('r1',IMENU_STATS + 8)}add r1,r10;ldr r0,[r1];adds r0,#1;str r0,[r1];
+        add sp,#20;pop {{r4-r11,pc}};''')
+    plan.edit(IMENU_STRIP_FRAME, jump(IMENU_STRIP_FRAME, setup, len(STRIP_FRAME_PROLOGUE)),
+              'Open gate: i-menu frame size strip items', STRIP_FRAME_PROLOGUE)
+    return dict(ok_route=hex(route | 1), setup=hex(setup | 1), step=hex(step | 1), cb0=hex(cb0 | 1), title=hex(title | 1),
+                virtual=hex(virtual | 1), stage=hex(stage | 1), sync=hex(sync | 1),
+                pending_offset=IMENU_PENDING, preview_offset=IMENU_PREVIEW, staged_notify=False,
+                commit_after_teardown=True,
+                ids_offset=IMENU_IDS, stats_offset=IMENU_STATS, items=STRIP_ITEMS)
+
+
+def _install_movie_menu_icon(plan, get_state, first):
+    """Select the summary icon before the shooting menu updates its widget."""
+    from ...assembly import jump
+    for table in MOVIE_MENU_TABLES:
+        if any(tuple(plan.image.words(table + 8 * i, 2)) != (i, icon)
+               for i, icon in enumerate(FRAME_ICONS)):
+            raise ValueError('Unexpected movie shooting menu icon table')
+    hook = plan.alloc(bytes(96))
+    # Both menu branches supply a row in r0 and a table in r1. Keep the
+    # stock icon for all other rows, independent of the playback tag.
+    plan.put(hook, assemble(f'''
+        push {{r4,lr}};mov r4,r0;add.w r0,r1,r0,lsl #3;ldrh r6,[r0,#4];
+        cmp r4,#3;bhs finish;{n(get_state)}cbz r0,finish;
+        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne finish;
+        movw r6,#{first};add r6,r4;
+    finish:
+        pop {{r4,lr}};mov r0,r6;uxth r1,r5;movs r2,#0;
+        {c('r12',MOVIE_MENU_SITE + len(MOVIE_MENU_BYTES) + 1)}bx r12;
+    ''', hook, 96))
+    plan.edit(MOVIE_MENU_SITE, jump(MOVIE_MENU_SITE, hook, len(MOVIE_MENU_BYTES)),
+              'Open gate: select movie shooting menu summary icon', MOVIE_MENU_BYTES)
+    return dict(site=hex(MOVIE_MENU_SITE), first=hex(first))
+
+
+def _install_hud_icons(plan, get_state, first):
+    """Bind distinct IDs before the widget compares its old and new image."""
+    from ...assembly import jump
+    im = plan.image
+    if (im.words(0x10328200, 1)[0] != HUD_PAIRS or
+            im.read(HUD_PAIRS, 12) != struct.pack('<6H', *HUD_4K_IDS)):
+        raise ValueError('Unexpected Z30 live-view movie icon pairs')
+    ids = [first + MOVIE_ICONS.index(i) for i in HUD_4K_IDS]
+    pairs = plan.alloc(struct.pack('<6H', *ids))
+    hook = plan.alloc(bytes(144))
+    # r0 is the stock row. Resume before ldrh r0,[r2,#2] so both layers
+    # come from the same row, including on the stock single-layer path.
+    plan.put(hook, assemble(f'''
+        push {{r4-r6,lr}};mov r4,r0;{c('r6',HUD_PAIRS)}
+        {n(get_state)}movs r5,r0;beq select_pair;
+        {c('r1',HUD_ICON_STATS)}add r5,r1;
+        ldr r2,[r5];adds r2,#1;str r2,[r5];
+        cmp r4,#3;bhs select_pair;
+        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne select_pair;
+        {c('r6',pairs)}ldr r2,[r5,#4];adds r2,#1;str r2,[r5,#4];
+    select_pair:
+        mov r0,r4;mov r1,r6;add.w r2,r1,r0,lsl #2;ldrh r3,[r2];
+        cbz r5,finish;ldrh r6,[r2,#2];strh r3,[r5,#8];strh r6,[r5,#10];
+    finish:
+        pop {{r4-r6,lr}};{c('r12',HUD_PAIR_SITE + len(HUD_PAIR_BYTES) + 1)}bx r12;
+    ''', hook, 144))
+    plan.edit(HUD_PAIR_SITE, jump(HUD_PAIR_SITE, hook, len(HUD_PAIR_BYTES)),
+              'Open gate: select live-view movie fill and outline IDs', HUD_PAIR_BYTES)
+    return dict(site=hex(HUD_PAIR_SITE), ids=list(map(hex, ids)), stats_offset=HUD_ICON_STATS)
 
 
 def _icon_pixels(data, indexed=False):
@@ -732,7 +1093,7 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
     dispatch = [events(tables[row], FRAME_HANDLERS[row], f[f'fs_wrap{row}']) for row in range(FRAME_ROWS)]
     dispatch += [events(tables[row], FRAME_HANDLERS[row], f[f'og_row{i}']) for i, row in enumerate(OG_SOURCE_ROWS)]
     from ..menu.images import defer
-    report = dict(icons=[])
+    report = dict(icons=[], imenu=_install_imenu(plan, f, page['og_ids'], page['og_strings']))
     def added(flags):
         out = bytearray()
         for i, (row, ident) in enumerate(zip(OG_SOURCE_ROWS, menu['ids'])):
@@ -746,6 +1107,11 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
     ascii_table = plan.alloc(stock + added(ascii_entry_flags))
     def icons(first):
         # The image IDs are known only once the menu tab icon has registered.
+        report['live_view'] = _install_hud_icons(plan, f['bitrate_get'], first)
+        report['shooting_menu'] = _install_movie_menu_icon(plan, f['bitrate_get'], first)
+        # Cell images while Full is set, also used by the experimental strip.
+        plan.put(page['og_ids'], struct.pack('<4H', *og_compact(first), 0))
+        report['imenu']['og_ids'] = [hex(i) for i in og_compact(first)]
         for i in range(len(OG_LABELS)):
             for table in (unicode_table, ascii_table):
                 plan.put(table + (FRAME_ROWS + i) * 28 + 20, struct.pack('<I', first + i))
@@ -757,6 +1123,8 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
                 raise ValueError('Unexpected stock 4K list row')
             for table in (unicode_table, ascii_table):
                 plan.put(table + row * 28 + 20, struct.pack('<I', first + len(MOVIE_ICONS) + i))
+        # The HUD, shooting menu and i menu select OG IDs directly. Only an
+        # active OG clip may reinterpret stock IDs.
         # Keep non-video requests out of the ring. Repeated AF redraws
         # exhausted the entire window44 log before USB was connected.
         lut = plan.alloc(struct.pack('<6H', *(first + MOVIE_ICONS.index(i) for i in range(0xb05, 0xb0b))))
@@ -766,10 +1134,9 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
         compact:subw r1,r4,#0xcef;cmp r1,#12;bhs done;
             movw r5,#{first + 6};add r5,r1;
         matched:
-            {c('r1',MOVIE_OUTPUT)}ldrb r1,[r1];cbz r1,capture;
-            {n(f['movie_tag'])}cbz r0,capture;ldr r1,[r0];cmp r1,#2;beq use;cmp r1,#1;beq log;
-        capture:{n(f['bitrate_get'])}cbz r0,log;{c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne log;
-        use:mov r4,r5;
+            {c('r1',MOVIE_OUTPUT)}ldrb r1,[r1];cbz r1,log;
+            {n(f['movie_tag'])}cbz r0,log;ldr r1,[r0];cmp r1,#2;bne log;
+            mov r4,r5;
         log:
             {n(f['bitrate_get'])}cbz r0,done;{c('r2',ICON_LOG_OFFSET)}add r2,r0;
             ldr r3,[r2];ubfx r1,r3,#0,#{ICON_LOG_ENTRIES.bit_length() - 1};add.w r1,r2,r1,lsl #1;
@@ -814,7 +1181,7 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
                 handlers=[hex(h) for h in FRAME_HANDLERS], source=hex(source),
                 og_rows=[hex(f[f'og_row{i}'] | 1) for i in range(len(OG_LABELS))],
                 wraps=[hex(f[f'fs_wrap{i}'] | 1) for i in range(FRAME_ROWS)],
-                og_focus=hex(f['og_focus'] | 1), init=hex(f['init_framesize'] | 1))
+                og_focus=hex(f['og_focus'] | 1), init=hex(f['init_framesize'] | 1), imenu=report['imenu'])
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -839,6 +1206,10 @@ def prepare(plan, f, resources, allocation_size):
                                          f['window_pick'] | 1))
     statuses = plan.alloc(struct.pack(f'<{len(STATUS)}I', *(resources.alloc(s) for s in STATUS)))
     og_strings = [resources.alloc(label) for label in OG_LABELS]
+    page['og_strings'] = og_strings
+    # Compact OG IDs, written once the images register (install_frame_rows).
+    page['og_ids'] = plan.alloc(bytes(8))
+    cell_stock = plan.alloc(struct.pack('<4H', *CELL_4K, 0))
     for name in ('og_focus', 'init_framesize', 'select_framesize', 'image_remap',
                  *(f'og_row{i}' for i in range(len(OG_LABELS))), *(f'fs_wrap{i}' for i in range(FRAME_ROWS))):
         f[name] = plan.alloc(bytes(SIZES[name]))
@@ -889,6 +1260,10 @@ def prepare(plan, f, resources, allocation_size):
         cmp r0,#{len(PRESETS)-1};it hi;movhi r0,#0;{c('r1',WINDOW_PRESET)}
         dmb ish;str r0,[r4,r1];adds r0,#{WINDOW_STATUS};str r0,[r4,#{cd.STATUS_OFF}];
         {c('r1',WINDOW_PRESET)}ldr r0,[r4,r1];
+        {c('r1',cell_stock)}cmp r0,#{FULL_PRESET};bne cell;{c('r1',page['og_ids'])}
+    cell:ldrh r2,[r1];cmp r2,#0;beq cell_done;{c('r3',CELL_IMAGES + 8)}str r2,[r3];
+        ldrh r2,[r1,#2];str r2,[r3,#20];ldrh r2,[r1,#4];str r2,[r3,#40];
+    cell_done:
         {display_block}
         {c('r2',cd.CTX + cd.BLOB_FIELD)}ldr r2,[r2];tst r2,#3;bne done;
         {c('r1',cd.RAM_LOW)}cmp r2,r1;blo done;{c('r1',cd.RAM_HIGH - cd.BLOB_BYTES)}cmp r2,r1;bhi done;

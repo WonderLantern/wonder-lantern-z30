@@ -11,6 +11,7 @@ import argparse
 import json
 import struct
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -54,14 +55,102 @@ def decode_slot(data, slot, latest, feature):
     return result
 
 
+LCD_QUEUE = 0xC1D8A450  # 102390D4, channel zero
+
+
+def lcd_queue(data, pool=()):
+    """Decode only resident queue entries. Never follow device pointers."""
+    capacity = struct.unpack_from('<I', data, 0x1c)[0]
+    head, tail = struct.unpack_from('<II', data, 0x80)
+    result = dict(enabled=data[0x588], capacity=capacity, head=head, tail=tail,
+                  policy=struct.unpack_from('<I', data, 0x594)[0],
+                  transition=data[0x5c0], previous_flag=data[0x590])
+    # 10239D52 gates 2 -> 3 on mode 1. In mode 2, the worker skips
+    # this check and goes straight to the regular consumer.
+    result.update(staged_image=bool(struct.unpack_from('<I', data, 0x634)[0]),
+                  staged_rect=bool(struct.unpack_from('<I', data, 0x5cc)[0]),
+                  flag_valid=bool(struct.unpack_from('<I', data, 0x58c)[0]),
+                  auxiliary_state=data[0x598])
+    # Only decode the embedded staging copy when both native references
+    # point to it. A retained copy can predate the current display frame.
+    if (struct.unpack_from('<I', data, 0x634)[0] == LCD_QUEUE + 0x5d0 and
+            struct.unpack_from('<I', data, 0x5cc)[0] == LCD_QUEUE + 0x5c2):
+        result['staging_copy'] = dict(flag=data[0x602], rect=struct.unpack_from('<4H', data, 0x5c2),
+                                      height=struct.unpack_from('<H', data, 0x5e0)[0])
+    if not (0 <= head < capacity <= 8 and tail < capacity):
+        return result
+    slots = {LCD_QUEUE + 0x108 + i * 0x7c: i for i in range(capacity)}
+    def describe(index):
+        slot = 0x108 + index * 0x7c
+        if not struct.unpack_from('<I', data, slot)[0]:
+            return dict(index=index, alternate_layout=True)
+        height = struct.unpack_from('<H', data, slot + 0x10)[0]
+        y, uv = struct.unpack_from('<2I', data, slot + 0x18)
+        rect = struct.unpack_from('<4H', data, slot + 0x64)
+        return dict(index=index, height=height, rect=rect, flag=data[slot+0x32],
+                    pool_slots=[i for i, address in enumerate(pool) if y and address == y],
+                    uv_delta=hex((uv-y) & 0xffffffff),
+                    preview=struct.unpack_from('<I', data, slot+0x78)[0] == 0x10098f61)
+    result['retained'] = [describe(slots[p]) if p in slots else ('other' if p else None)
+                          for p in struct.unpack_from('<3I', data, 0x6b4)]
+    entries = []
+    result['entries'] = entries
+    for i in range((tail - head) % capacity):
+        index = (head + i) % capacity
+        p = struct.unpack_from('<I', data, 0x20 + index * 4)[0]
+        entries.append(describe(index) if slots.get(p) == index else dict(index=index, unexpected_slot=True))
+    return result
+
+
+def sample_lcd(live):
+    """USB reads are sequential, never an atomic view of display ownership."""
+    queue = live.read(LCD_QUEUE, 0x6c0)
+    ring = live.read(0xC1885E30 + 0x2c, 8)
+    pool = struct.unpack('<12I', live.read(0xC2345AA8, 48))[::2]
+    return dict(queue=lcd_queue(queue, pool), cursors=struct.unpack('<2I', ring),
+                imenu_state=live.read(0xC1829070, 1)[0], ui_flags=hex(live.word(0xC1820060)),
+                display_route=live.read(0xC1808170, 1)[0])
+
+
+def follow_lcd(live, page, feature, seconds, out):
+    """Keep complete lines if the camera disconnects during a switch."""
+    imenu = feature.get('frame_size_rows', {}).get('imenu', {})
+    preview = feature['preview']
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open('x', encoding='utf-8') as stream:
+        start = time.monotonic()
+        count = 0
+        while time.monotonic() - start < seconds:
+            t = time.monotonic()
+            sample = sample_lcd(live)
+            sample['preset'] = live.word(page + feature['window']['preset_offset'])
+            if 'stats_offset' in imenu and not imenu.get('og_read_only'):
+                steps, last, builds = struct.unpack('<3I', live.read(page + imenu['stats_offset'], 12))
+                sample.update(steps=steps, last_rows=[last >> 8, last & 255] if steps else None, builds=builds)
+            if 'pending_offset' in imenu:
+                pending, commits = struct.unpack('<2I', live.read(page + imenu['pending_offset'], 8))
+                sample.update(pending_row=pending - 1 if pending else None, commits=commits)
+            names = preview['counters']
+            raw = live.read(page + preview['stats_offset'], len(names) * 4)
+            sample['hits'] = dict(zip(names, struct.unpack(f'<{len(names)}I', raw)))
+            sample.update(ms=round((t-start)*1000), span_ms=round((time.monotonic()-t)*1000))
+            print(json.dumps(sample), file=stream, flush=True)
+            count += 1
+            time.sleep(max(0, 0.1 - (time.monotonic() - t)))
+    print(f'Saved {count} LCD samples to {out}')
+
+
 def main():
     from cmos_live import Live
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--lcd-seconds', type=int, help='Sample channel 0 and menu state to a new JSONL --out file')
     parser.add_argument('--stats-only', action='store_true',
                         help='Read counters only, without requiring a recording snapshot or output directory')
     args = parser.parse_args()
+    if args.lcd_seconds is not None and (args.lcd_seconds <= 0 or args.stats_only or not args.out):
+        parser.error('--lcd-seconds needs a positive duration and --out, without --stats-only')
     if not args.stats_only and args.out is None:
         parser.error('--out is required unless --stats-only is used')
     report = json.loads(args.report.read_text(encoding='utf-8'))
@@ -71,6 +160,8 @@ def main():
     page = live.state()
     if page is None:
         raise SystemExit('Page state not allocated: open the menu once after power-on')
+    if args.lcd_seconds:
+        return follow_lcd(live, page, feature, args.lcd_seconds, args.out)
     if 'playback' in feature:
         offset = feature['playback']['stats_offset']
         visits, w, h, hits = struct.unpack('<I2HI', live.read(page + offset, 12))
@@ -94,7 +185,32 @@ def main():
                 if y and uv > y and rect[2] == 720:
                     frames[(rect, hex(uv - y))] += 1
             print('Playback LCD slots (rect, UV delta)', dict(frames))
-    remap = feature.get('frame_size_rows', {}).get('icon_remap', {}).get('remap', {})
+    rows = feature.get('frame_size_rows', {})
+    imenu = rows.get('imenu', {})
+    if 'stats_offset' in imenu:
+        steps, last, builds = struct.unpack('<3I', live.read(page + imenu['stats_offset'], 12))
+        stats = dict(builds=builds, steps=steps, last_rows=[last >> 8, last & 255] if steps else None)
+        if 'pending_offset' in imenu:
+            pending, commits = struct.unpack('<2I', live.read(page + imenu['pending_offset'], 8))
+            stats.update(pending_row=pending - 1 if pending else None, commits=commits)
+        if 'preview_offset' in imenu:
+            seq, old, hits, released = struct.unpack('<4I', live.read(page + imenu['preview_offset'], 16))
+            stats.update(previous_sequence=seq, held_preset=old - 1 if old else None,
+                         held_lookups=hits, resumed_sequence=released)
+        print('Movie i-menu', stats)
+        # Z30 C1.20. The native strip latch and the worker flags can be
+        # cleared before USB connects. This is a snapshot, not a history.
+        active, released, code, pending, size, rate = struct.unpack(
+            '<IIB3xIBB', live.read(0xC290EB68, 18))
+        print('Movie format notification snapshot', dict(strip_latch=live.word(0xC182DC94),
+              active=active, released=released, code=code, pending=pending, size=size, rate=rate))
+        print('LCD channel 0', sample_lcd(live))
+    icons = rows.get('icon_remap', {})
+    if 'live_view' in icons:
+        offset = icons['live_view']['stats_offset']
+        calls, matches, fill, edge = struct.unpack('<IIHH', live.read(page + offset, 12))
+        print('Live-view movie widget', dict(calls=calls, og=matches, fill=hex(fill), outline=hex(edge)))
+    remap = icons.get('remap', {})
     if 'log_offset' in remap:
         slots = remap['entries']
         total, *ids = struct.unpack(f'<I{slots}H', live.read(page + remap['log_offset'], 4 + slots * 2))
@@ -121,7 +237,7 @@ def main():
             records = [row for i, row in enumerate(struct.iter_unpack('<8I', data))
                        if row[0] and row[0] % slots == i and 0 <= latest - row[0] < slots]
             for seq, count, height, uv, lcd, lcd_uv, other, bad in sorted(records):
-                print('Full preview graph', dict(seq=seq, drive=drives.get(seq), copies=count,
+                print('Preview graph', dict(seq=seq, drive=drives.get(seq), copies=count,
                       isp_height=height, isp_uv_delta=hex(uv), lcd_active=lcd, lcd_uv_delta=hex(lcd_uv),
                       non_full_height=other, unexpected_plane_delta=bad))
         if 'probes_offset' in preview:
