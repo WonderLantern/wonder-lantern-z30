@@ -29,7 +29,7 @@ SOUND_STATE = 0x54000000
 
 
 def verify_preview(reference, patched, state, cases):
-    """Run the native constructors, Graph 6 copy and LCD submit up to the queue."""
+    """Run the native constructors, Graph 6 copy and LCD submission."""
     from native_runtime import STACK
     from unicorn import UC_HOOK_CODE
     from unicorn.arm_const import UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP
@@ -37,6 +37,7 @@ def verify_preview(reference, patched, state, cases):
     work, graph, settings = 0x57300000, 0x57301000, 0x57302000
     isp, body, slots = work + 0x400, work + 0x500, work + 0x800
     queued = []
+    native_queue = False
 
     def queue(u, address, size, machine):
         image = u.reg_read(UC_ARM_REG_R1)
@@ -45,7 +46,8 @@ def verify_preview(reference, patched, state, cases):
         assert struct.unpack('<I', u.mem_read(u.reg_read(UC_ARM_REG_SP), 4))[0] == 0x10098F61
         assert u.mem_read(image + 4, 0x1c) == u.mem_read(body + 0x18, 0x1c)
         queued.append(struct.unpack('<4H', u.mem_read(rect, 8)))
-        machine.stub(u)
+        if not native_queue:
+            machine.stub(u)
 
     hooks = []
     for machine in (reference, patched):
@@ -55,7 +57,8 @@ def verify_preview(reference, patched, state, cases):
             hooks.append((machine.u, machine.u.hook_add(UC_HOOK_CODE, callback, machine, begin=site, end=site)))
 
     def frame(machine, standby=1, rate=2, quality=2, mode=1, lcd=1, top=38,
-              isp_bytes=0x1105800, body_bytes=0x1c4000, kind=0x1b, rec=2, secondary=False, flag=1):
+              isp_bytes=0x1105800, body_bytes=0x1c4000, kind=0x1b, rec=2, secondary=False, flag=1,
+              surface=0xf1c5ac00, submit_mode=None):
         u = machine.u
         cfg = bytearray(0x3000)
         cfg[0], cfg[4], cfg[0xac] = mode, standby, lcd
@@ -69,7 +72,7 @@ def verify_preview(reference, patched, state, cases):
         machine.put(work + 0x94, isp)
         machine.put(work + 0x9c, body)
         machine.put(work + 0x144, settings)
-        u.mem_write(slots, struct.pack('<4I', 0xf3470400, isp_bytes, 0xf1c5ac00, body_bytes))
+        u.mem_write(slots, struct.pack('<4I', 0xf3470400, isp_bytes, surface, body_bytes))
         machine.put(isp + 4, slots)
         machine.put(body + 4, slots + 8)
         machine.cx.call(cw.GEOMETRY, (isp, settings, kind))
@@ -81,7 +84,8 @@ def verify_preview(reference, patched, state, cases):
             assert u.mem_read(graph + offset, 0x68) == u.mem_read(src, 0x68)
         queued.clear()
         machine.put(STACK + 0xf0000, 0)
-        machine.cx.call(0x1009e3c8, (2 if secondary else standby, settings,
+        route = standby if submit_mode is None else submit_mode
+        machine.cx.call(0x1009e3c8, (2 if secondary else route, settings,
                                      settings + (0xd4 if secondary else 0xb4), body))
         assert len(queued) == 1 and u.mem_read(settings, len(cfg)) == cfg
         return bytes(u.mem_read(isp, 0x68)), bytes(u.mem_read(body, 0x68)), queued[0]
@@ -145,6 +149,22 @@ def verify_preview(reference, patched, state, cases):
     assert graph_stats()[1] == 2
     patched.put(index, saved_index)
     cases.append(dict(name='preview_switch_pool_panel_and_graph_history', passed=True))
+    # Two old-sequence frames survived a real i-menu switch on full-og4.
+    # Replay either direction, including the actual UV offsets and LCD rect.
+    latch = state + cw.IMENU_PREVIEW
+    for old, new in ((3, 0), (0, 3)):
+        patched.put(index, 7)
+        patched.put(state + cw.WINDOW_PRESET, new)
+        patched.u.mem_write(latch, struct.pack('<4I', 7, old + 1, 0, 0))
+        for _ in range(2):
+            assert frame(patched) == (full if old else stock)
+        assert patched.word(latch + 8) >= 4
+        patched.put(index, 8)
+        assert frame(patched) == (full if new else stock)
+        assert not patched.word(latch + 4) and patched.word(latch + 12) == 8
+    patched.u.mem_write(latch, bytes(16))
+    patched.put(index, saved_index)
+    cases.append(dict(name='imenu_standby_old_selector_jobs_keep_isp_uv_and_lcd_both_directions', passed=True))
     # The retained non-standby template on the Z30 has mode bytes 02 02 06 06.
     patched.u.mem_write(state + cw.PREVIEW_PROBES, bytes(64))
     for lcd in (1, 5):
@@ -158,6 +178,129 @@ def verify_preview(reference, patched, state, cases):
     for options in (dict(rec=6, lcd=5, flag=0), dict(rec=6, lcd=3), dict(rec=6, rate=1), dict(rec=1), dict(rec=3), dict(rec=7)):
         assert frame(patched, standby=0, **options)[1:] == stock[1:]
     cases.append(dict(name='preview_record_mode_6_and_diagnostics', passed=True))
+    # Exercise the real channel-0 ring. Stub the display backend after dequeue.
+    from cmos_rec_snap import LCD_QUEUE as q, lcd_queue
+    from unicorn.arm_const import UC_ARM_REG_R0
+    native_queue = True
+    u = patched.u
+    patched.cx.map(q, 0x6c0)
+    pattern = work + 0x5800
+    results, callbacks, display = [], [], []
+    def monitor(u, addr, size, _):
+        if addr == 0x1009e5a2:
+            results.append(u.reg_read(UC_ARM_REG_R0))
+        elif addr == 0x10098f60:
+            callbacks.append((u.reg_read(UC_ARM_REG_R0), patched.word(u.reg_read(UC_ARM_REG_R1))))
+        elif addr == 0x1036471e:
+            block = u.reg_read(UC_ARM_REG_R1)
+            display.append((patched.word(block + 0xe4), struct.unpack('<4H', u.mem_read(block + 0x20, 8))))
+        elif addr == 0x102823a0:
+            backend.append(patched.word(u.reg_read(UC_ARM_REG_R0) + 0xe4))
+            patched.stub(u)
+    backend = []
+    for addr in (0x1009e5a2, 0x10098f60, 0x1036471e, 0x102823a0):
+        hooks.append((u, u.hook_add(UC_HOOK_CODE, monitor, begin=addr, end=addr)))
+    def read_queue():
+        return lcd_queue(u.mem_read(q, 0x6c0))['entries']
+    def submit(preset, flag=1):
+        patched.put(state + cw.WINDOW_PRESET, preset)
+        frame(patched, submit_mode=flag)
+        return read_queue()
+    u.mem_write(q, bytes(0x6c0))
+    patched.put(q + 0x1c, 8)
+    patched.put(q + 0x594, 2)
+    patched.put(q + 0x5ac, pattern)
+    u.mem_write(pattern, struct.pack('<II', 1, 1))
+    patched.put(q + 0x5bc, pattern + 8)
+    u.mem_write(pattern + 8, struct.pack('<II', 1, 0))  # defer consumption
+    assert not submit(3) and results == [0]
+    patched.put(q + 0x588, 2)
+    for old, new, flag in ((0, 3, 0), (3, 0, 0), (0, 3, 1), (3, 0, 1)):
+        u.mem_write(q + 0x1c, bytes(0x108 - 0x1c))
+        patched.put(q + 0x1c, 8)
+        patched.put(q + 0x58c, 0)
+        patched.put(q + 0x5c0, 0)
+        submit(old, flag)
+        entries = submit(new, flag)
+        assert results[-2:] == [1, 1] and len(entries) == 2, (results, entries)
+        for entry, preset in zip(entries, (old, new)):
+            assert entry['preview'] and entry['uv_delta'] == '0x12d400', entry
+            assert entry['height'] == (476 if preset else 404), entry
+            assert entry['rect'] == (full if preset else stock)[2], entry
+    cases.append(dict(name='lcd_native_queue_disabled_and_mixed_geometry_both_directions', passed=True))
+    # A transition of descriptor byte +0x32 from 0 to 1 drains old entries.
+    # A geometry change alone leaves that byte unchanged.
+    submit(0, 0)
+    callbacks.clear()
+    entries = submit(3)
+    assert len(entries) == 1 and entries[0]['flag'] == 1 and callbacks, (entries, callbacks)
+    cases.append(dict(name='lcd_native_flag_transition_drains_previous_entries', passed=True))
+    # Enable consumption and replay four distinct surfaces through the
+    # native display handoff, including the deferred callback for frame 0.
+    saved_route = patched.word(0xc1808170)
+    patched.put(0xc1808170, 0)
+    patched.put(q + 0x5bc, 0)
+    callbacks.clear()
+    for i, preset in enumerate((3, 0, 3, 0)):
+        surface = 0xf1c5ac00 + i * 0x200000
+        if i:
+            patched.put(state + cw.WINDOW_PRESET, preset)
+            frame(patched, surface=surface)
+        else:
+            patched.cx.call(0x102395d6, (0, 2))
+        assert not read_queue() and display[-1] == (surface, (full if preset else stock)[2]), display
+    assert len(display) == 4 and (0x430f0009, 0xf1c5ac00) in callbacks, callbacks
+    assert backend == [item[0] for item in display]
+    cases.append(dict(name='lcd_dequeue_surface_rect_and_delayed_callback', passed=True))
+    # With route 0 the producer queues only. Change the backend selector
+    # before the separate consumer tick: the descriptor still retires.
+    patched.put(0xc1808170, 1)
+    assert len(submit(3, 0)) == 1 and len(display) == 4
+    patched.cx.call(0x102395d6, (0, 0))
+    patched.put(0xc1808170, saved_route)
+    assert not read_queue() and len(display) == 5 and len(backend) == 4
+    assert display[-1][1] == full[2]
+    retained = lcd_queue(u.mem_read(q, 0x6c0), [0xf1c5ac00])['retained']
+    assert retained[0]['pool_slots'] == [0] and retained[0]['height'] == 476
+    cases.append(dict(name='lcd_route_mismatch_retires_without_backend', passed=True))
+    # Replay the worker called on channel 0 event 0x10 (1023A168).
+    # The producer can re-arm +5C0 in an already running queue.
+    def init_queue(mode, transition):
+        u.mem_write(q, bytes(0x6c0))
+        for offset, value in ((0x1c, 8), (0x588, mode), (0x594, 2),
+                              (0x5ac, pattern), (0x5c0, transition)):
+            patched.put(q + offset, value)
+        backend.clear()
+        display.clear()
+    def tick():
+        patched.cx.call(0x10239cfa, (0,))
+        snapshot = lcd_queue(u.mem_read(q, 0x6c0))
+        return snapshot['enabled'], snapshot['transition'], snapshot['staged_image']
+    patched.put(0xc1808170, 0)
+    init_queue(1, 2)
+    assert tick() == (1, 1, False)
+    submit(0, 0)
+    assert patched.word(q + 0x634) == q + 0x5d0
+    assert tick() == (1, 3, False)
+    assert not patched.word(q + 0x5cc)
+    submit(0, 0)
+    submit(0, 0)
+    assert tick() == (2, 3, False)
+    cases.append(dict(name='lcd_startup_requires_staged_image_then_queue_depth', passed=True))
+    for old, new in ((3, 0), (0, 3)):
+        for previous_flag in (0, 1):
+            init_queue(2, 3)
+            submit(old, previous_flag)
+            assert tick() == (2, 3, False)
+            expected = (2, 2, True) if previous_flag else (2, 3, False)
+            for _ in range(10):
+                submit(new, 0)
+                assert tick() == expected
+                assert not read_queue()
+            assert len(backend) == len(display) == 11
+            assert [rect for _, rect in display[1:]] == [(full if new else stock)[2]] * 10
+    patched.put(0xc1808170, saved_route)
+    cases.append(dict(name='lcd_running_flag_change_keeps_transition_two_and_delivers_frames', passed=True))
     for u, hook in hooks:
         u.hook_del(hook)
 
@@ -321,11 +464,13 @@ def verify_decoder(reference, patched, state, cases):
         event(patched, 3840, 2160)
         check_icons(False)
         assert render(patched) == ordinary
-    patched.put(cw.MOVIE_OUTPUT, 0)
+    event(patched, 3840, 2532)
     check_icons(True)
+    patched.put(cw.MOVIE_OUTPUT, 0)
+    check_icons(False)
     patched.put(state + cw.WINDOW_PRESET, 0)
     check_icons(False)
-    cases.append(dict(name='movie_icon_lookup_tracks_clip_then_resumes_preset', passed=True))
+    cases.append(dict(name='movie_icon_lookup_ignores_stale_og_tag_after_playback', passed=True))
     for u, hook in hooks:
         u.hook_del(hook)
     cases.append(dict(name='movie_full_scale_planes_and_panel_then_ordinary', passed=True))
@@ -387,6 +532,566 @@ def verify_playback(reference, patched, state, cases):
     for u, hook in hooks:
         u.hook_del(hook)
     cases.append(dict(name='playback_other_dimensions_unchanged', passed=True))
+
+
+def stock_triple(index):
+    """A property triple (size, rate, slow motion) of a stock strip item."""
+    if index < 3:
+        return [2, 4 + index, 0]
+    if index < 10:
+        return [1, index - 3, 0]
+    return [[1, 4, 1], [1, 5, 1], [1, 6, 2]][index - 10]
+
+
+def verify_imenu(m, state, cases, rows):
+    """Movie i-menu frame size: list commit, 16-item strip, every dial step, titles, cell icons."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+                                   UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP)
+    from native_runtime import STACK
+    from z30_extensions.features.research import cmos_dump as cd
+    u, imenu = m.u, rows['imenu']
+    blob = m.word(cd.CTX + cd.BLOB_FIELD)
+    full_lines = cw.down_lines(cw.PRESETS[cw.FULL_PRESET][1])
+    def lines():
+        return [m.word(blob + offset) & 0xffff for offset in cw.HEIGHT_OFFSETS]
+    for address, size in ((cw.IMENU_SAVED, 32), (0xC2019000, 0x2000), (0xC18290F0, 0x40)):
+        m.cx.map(address, size)
+    props = {0xc02: 2, 0xc03: 4, 0xc04: 0, 0xc05: 1, 0x1400: 0}
+    item, codes, calls = [0x40], [], []
+    def ret(uc, value=0):
+        uc.reg_write(UC_ARM_REG_R0, value)
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+    def regs(uc, count=4):
+        return [uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)[:count]]
+    def stub(uc, addr, size, data):
+        r0, r1, r2, r3 = regs(uc)
+        if addr == 0x10465984:
+            return ret(uc, props.get(r0, 0))
+        if addr == 0x10465990:
+            props[r0] = r1
+        elif addr == 0x10465998:
+            for i in range(r2):
+                props[struct.unpack('<I', uc.mem_read(r0 + 4 * i, 4))[0]] = struct.unpack('<I', uc.mem_read(r1 + 4 * i, 4))[0]
+        elif addr == 0x104317E2:
+            codes.append(uc.mem_read(r1, 1)[0])
+        elif addr == 0x1042B700:
+            return ret(uc, item[0])
+        sp = uc.reg_read(UC_ARM_REG_SP)
+        calls.append((addr, r0, r1, r2, r3, *struct.unpack('<3I', uc.mem_read(sp, 12))))
+        ret(uc, 0)
+    stubs = (0x10465984, 0x10465990, 0x10465998, 0x104317E2, 0x1042B700, 0x10484E2C, 0x104BACBC, 0x10431DDE,
+             0x103DFEAC, 0x103E4886, 0x103DFF66, 0x104C1002, 0x103E00DC, 0x103DFF9E, 0x103DF02C,
+             0x104C1950, 0x104C1944, 0x10454EFE, 0x10454F5A, 0x10432156, 0x104C1270, 0x103DFD0A)
+    hooks = [u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a) for a in stubs]
+    preset = state + cw.WINDOW_PRESET
+    def set_virtual(v):
+        triple = stock_triple(v - cw.FRAME_ROWS if v >= cw.FRAME_ROWS else v)
+        # Run the native row handler up to the property batch.
+        m.cx.call(int((rows['og_rows'] if v >= cw.FRAME_ROWS else rows['wraps'])[0], 16))
+        props.update(zip((0xc02, 0xc03, 0xc04), triple))
+    def virtual():
+        return m.cx.call(int(imenu['virtual'], 16), (state,))
+    # The i-menu cell shows OG images for the three rates while Full is set.
+    og_ids = [int(i, 16) for i in imenu['og_ids']]
+    def cell():
+        return [m.word(cw.CELL_IMAGES + 20 * i + 8) for i in range(3)]
+    assert cell() == list(cw.CELL_4K)
+    if imenu.get('og_read_only'):
+        assert imenu['items'] == 13 and 'sync' not in imenu
+        for site in (cw.IMENU_MOVIE_SYNC, cw.IMENU_STRIP_FRAME):
+            assert bytes(u.mem_read(site, 12)) == m.cx.stock.read(site, 12)
+        for site in (0x1042B52A, 0x10438B28, 0x104302F2, 0x103DE6BE, 0x103DD60A):
+            hooks.append(u.hook_add(UC_HOOK_CODE, stub, begin=site, end=site))
+        m.cx.map(0xc201d440, 0x400)
+        m.put(0xc201d6b4, 1)
+        m.put(0xc201d440 + 0x198, 0)
+        props[0x188c] = 1
+        out = 0x50083500
+        def step(event):
+            m.put(STACK + 0xf0000, out)
+            return m.cx.call(cw.IMENU_STEP, (0x40, event, 0, 0))
+        for row in range(3):
+            m.cx.call(int(rows['og_rows'][row], 16))
+            assert cell() == og_ids and m.word(preset) == cw.FULL_PRESET
+            before = (props.copy(), lines(), cell())
+            calls.clear()
+            codes.clear()
+            for entry in (0x103df6b4, 0x103df7ee, 0x103df808, 0x103df822, 0x103df83c):
+                m.cx.call(entry)
+            for event in range(0x45, 0x49):
+                assert not step(event)
+            assert not any(c[0] in (0x103de6be, 0x103dd60a, 0x10465998, 0x10465990) for c in calls)
+            assert not codes and before == (props, lines(), cell())
+            assert not m.word(state + cw.IMENU_PENDING) and not m.word(state + cw.IMENU_COMMITS)
+        cases.append(dict(name='imenu_full_read_only_all_rates_ok_dials_and_steps', passed=True))
+        item[0] = 8
+        calls.clear()
+        m.cx.call(0x103df6b4)
+        assert any(c[0] == 0x103de6be for c in calls)
+        item[0] = 0x40
+        m.cx.call(int(rows['wraps'][0], 16))
+        assert cell() == list(cw.CELL_4K) and m.word(preset) == 0
+        calls.clear()
+        m.cx.call(0x103df6b4)
+        m.cx.call(0x103df7ee)
+        assert {0x103de6be, 0x103dd60a} <= {c[0] for c in calls}, calls
+        for event, delta in ((0x45, -1), (0x46, 1)):
+            for v in range(cw.FRAME_ROWS):
+                set_virtual(v)
+                assert step(event) == 1
+                assert [props[k] for k in (0xc02, 0xc03, 0xc04)] == list(stock_triple((v + delta) % 13))
+                assert m.word(preset) == 0
+        cases.append(dict(name='imenu_native_ok_other_items_and_13_stock_choices', passed=True))
+        for hook in hooks:
+            u.hook_del(hook)
+        return
+    # Only the stock list commit (1042D404) clears Full. Its cancel (1042D570),
+    # the strip exit (103DFE5C) and the grid exit (103DF4A6) keep the preset.
+    for row in range(3):
+        for start, reset in ((0x1042D570, False), (0x103DFE5C, False), (0x103DF4A6, False), (0x1042D404, True)):
+            m.cx.call(int(rows['og_rows'][row], 16))
+            assert lines() == [full_lines] * 3 and cell() == og_ids
+            m.cx.block(start, start + 4)
+            assert m.word(preset) == (0 if reset else cw.FULL_PRESET), (row, hex(start))
+            assert lines() == [cw.STOCK_LINES if reset else full_lines] * 3
+            assert cell() == (list(cw.CELL_4K) if reset else og_ids)
+    cases.append(dict(name='imenu_list_commit_clears_full_other_exits_keep_it_cell_icons', passed=True))
+    # Every virtual item is recognised, and unknown triples are left to the stock handler.
+    for v in range(cw.STRIP_ITEMS):
+        set_virtual(v)
+        assert virtual() == v, v
+    props[0xc02] = 0
+    assert virtual() == 0xff
+    # Strip setup: 16 bottom items, IDs, enabled words, cursor, top rows and titles.
+    stock_ids = list(struct.unpack('<13H', u.mem_read(cw.STRIP_IDS, 26)))
+    stock_titles = list(struct.unpack('<13I', u.mem_read(cw.STRIP_TITLES, 52)))
+    quality = struct.unpack('<20H', u.mem_read(cw.STRIP_QUALITY_IDS, 40))
+    for q in (0, 1):
+        for v in range(cw.STRIP_ITEMS):
+            props[0xc05] = q
+            set_virtual(v)
+            u.mem_write(cw.STRIP_TOP + 20 * cw.FRAME_ROWS, bytes(60))
+            calls.clear()
+            m.cx.call(cw.IMENU_STRIP_FRAME, (0x1234,))
+            byname = {c[0]: c for c in calls}
+            assert byname[0x103DFEAC][1] == 3
+            cb = byname[0x103E4886]
+            assert cb[1:5] == (int(imenu['cb0'], 16), 0x103E324B, 0x103E043F, cb[4]) and cb[5] == 0
+            strip = byname[0x103DFF66]
+            assert strip[1:3] == (cw.STRIP_ITEMS, 1) and strip[4] == cw.STRIP_TOP
+            assert strip[6:8] == (v, 1), (q, v, strip)
+            ids = struct.unpack('<16H', u.mem_read(strip[3], 32))
+            want = [quality[2 * i + q] if 5 <= i <= 9 else stock_ids[i] for i in range(13)] + og_ids
+            assert list(ids) == want, (q, v)
+            assert struct.unpack('<16I', u.mem_read(strip[5], 64)) == (1,) * 16
+            top = bytes(u.mem_read(cw.STRIP_TOP, 20))
+            assert bytes(u.mem_read(cw.STRIP_TOP + 20 * cw.FRAME_ROWS, 60)) == top * 3
+            titles = struct.unpack('<16I', u.mem_read(byname[0x103E00DC][1], 64))
+            assert list(titles) == stock_titles + stock_titles[:3]
+            assert byname[0x103DFF9E][1] == 0x1234
+            assert m.cx.call(cb[4], (v,)) == 0 and 0x104BACBC in [c[0] for c in calls]
+            saved = struct.unpack('<8I', u.mem_read(cw.IMENU_SAVED, 32))
+            assert saved == (0xc02, props[0xc02], 0xc03, props[0xc03], 0xc04, props[0xc04], 0xc05, q)
+    cases.append(dict(name='imenu_strip_16_items_ids_cursor_top_rows_titles_both_qualities', passed=True))
+    # Enter from grid OK through the native state transition and dispatch
+    # table. Mock cell availability and display services, not the strip route.
+    blocked = [0]
+    def availability(uc, addr, size, data):
+        m.put(uc.reg_read(UC_ARM_REG_R0) + 4, blocked[0])
+        ret(uc)
+    grid = [u.hook_add(UC_HOOK_CODE, availability, begin=0x1042BBEC, end=0x1042BBEC)]
+    grid += [u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a) for a in
+             (0x1042B52A, 0x10438B28, 0x103DD5EC, 0x104B96DA, 0x102F228C, 0x10432156,
+              0x103DDB50, 0x103E4790, 0x1030507A, 0x104302F2, 0x103DE6BE)]
+    m.cx.map(0xC201D6B4, 4)
+    for mode, key, kind, unavailable in ((1, 1, 0x40, 0), (1, 1, 0x40, 1),
+                                         (1, 2, 8, 0), (0, 1, 8, 0)):
+        props[0x188c], item[0], blocked[0] = mode, kind, unavailable
+        m.put(0xC201D6B4, key)
+        for v in (0, 1, 2, 13, 14, 15):
+            set_virtual(v)
+            m.put(0xC1829070, 0x3000 if mode else 0)
+            m.put(0xC18290AC, 0x45)
+            calls.clear()
+            m.cx.call(0x103DF6B4)
+            byname = {c[0]: c for c in calls}
+            if kind == 0x40 and not unavailable:
+                assert byname[0x103DFF66][1] == 16 and byname[0x103DFF66][6] == v
+                assert byname[0x103DFF9E][1] == 0 and 0x103DE6BE not in byname
+            else:
+                assert 0x103DFF66 not in byname
+                assert (0x103DE6BE in byname) == (not unavailable)
+            assert virtual() == v
+    for hook in grid:
+        u.hook_del(hook)
+    item[0] = 0x40
+    props.pop(0x188c)
+    cases.append(dict(name='imenu_grid_ok_movie_strip_no_step_and_other_cells_native', passed=True))
+    # Only real stock property changes send provisional notifications.
+    table = {struct.unpack_from('<4I', m.cx.stock.read(0x1074B11C + 20 * i, 16))[:4]: m.cx.stock.read(0x1074B11C + 20 * i + 16, 1)[0]
+             for i in range(24)}
+    out = 0x50083500
+    step = cw.IMENU_STEP   # the hooked stock handler
+    def run_step(event):
+        m.put(out, 0xdead)
+        u.mem_write(STACK + 0xF0000, struct.pack('<I', out))
+        return m.cx.call(step, (0x40, event, 0, 0))
+    for q in (0, 1):
+        props[0xc05] = q
+        for v in range(cw.STRIP_ITEMS):
+            for event, delta in ((0x46, 1), (0x45, -1)):
+                set_virtual(v)
+                codes.clear()
+                before = (props.copy(), lines(), cell(), m.word(preset))
+                assert run_step(event) == 1, (q, v, event)
+                t = (v + delta) % cw.STRIP_ITEMS
+                assert virtual() == t, (q, v, hex(event), virtual())
+                assert m.word(out) == 1
+                og = t >= cw.FRAME_ROWS
+                if og or v >= cw.FRAME_ROWS:
+                    assert before == (props, lines(), cell(), m.word(preset))
+                    assert m.word(state + cw.IMENU_PENDING) == t + 1
+                    cross = og != (v >= cw.FRAME_ROWS)
+                    m.cx.block(0x103DFE5C, 0x103DFE78 if cross else 0x103DFE60)
+                    assert m.word(state + cw.IMENU_PENDING) == 0 and virtual() == t
+                assert m.word(preset) == (cw.FULL_PRESET if og else 0)
+                assert lines() == [full_lines if og else cw.STOCK_LINES] * 3
+                assert cell() == (og_ids if og else list(cw.CELL_4K))
+                key = (props[0xc02], props[0xc03], props[0xc04], q)
+                if (og or v >= cw.FRAME_ROWS) and not imenu.get('staged_notify', True):
+                    assert not codes
+                elif key in table:
+                    assert codes == [table[key]], (q, v, hex(event), codes, table[key])
+                else:
+                    assert len(codes) == 1, codes
+    # Other events and an unknown triple go to the stock handler unchanged.
+    set_virtual(14)
+    assert run_step(0x47) == 0 and m.word(preset) == cw.FULL_PRESET and virtual() == 14
+    stats = state + cw.IMENU_STATS
+    assert m.word(stats) == 2 * 2 * cw.STRIP_ITEMS
+    # Multiple steps across the OG boundary must not rewrite active geometry.
+    for src, event, count in ((15, 0x46, 3), (13, 0x45, 5), (0, 0x45, 2), (12, 0x46, 4)):
+        m.u.mem_write(state + cw.IMENU_PREVIEW, bytes(16))
+        set_virtual(src)
+        before = (props.copy(), lines(), cell(), m.word(preset))
+        commits = m.word(state + cw.IMENU_COMMITS)
+        for i in range(count):
+            assert run_step(event) == 1 and m.word(out) == 1
+            dst = (src + (i+1) * (1 if event == 0x46 else -1)) % cw.STRIP_ITEMS
+            assert virtual() == dst and before == (props, lines(), cell(), m.word(preset))
+        cross = (src >= cw.FRAME_ROWS) != (dst >= cw.FRAME_ROWS)
+        m.cx.block(0x103DFE5C, 0x103DFE78 if cross else 0x103DFE60)
+        assert virtual() == dst and m.word(state + cw.IMENU_COMMITS) == commits + 1
+        hold = m.word(state + cw.IMENU_PREVIEW + 4)
+        if (src >= cw.FRAME_ROWS) != (dst >= cw.FRAME_ROWS):
+            assert hold == before[-1] + 1
+            assert m.word(state + cw.IMENU_PREVIEW) == m.word(state + cw.cs.ct.LOG_INDEX)
+        else:
+            assert hold == 0
+        assert lines() == [full_lines if dst >= cw.FRAME_ROWS else cw.STOCK_LINES] * 3
+        m.cx.block(0x103DF4A6, 0x103DF4AA)
+        assert m.word(state + cw.IMENU_COMMITS) == commits + 1
+    set_virtual(15)
+    assert run_step(0x46) == 1 and virtual() == 0
+    m.cx.block(0x1042D570, 0x1042D574)
+    assert virtual() == 15 and not m.word(state + cw.IMENU_PENDING)
+    cases.append(dict(name='imenu_stage_until_strip_exit_commit_once_or_discard_on_restore', passed=True))
+    # Without the page state both hooks run the stock code: 13 items, stock steps.
+    anchor = m.word(STATE_ANCHOR + 16)
+    m.put(STATE_ANCHOR + 16, 0)
+    set_virtual(0)
+    assert run_step(0x46) == 1 and m.word(out) == 1 and props[0xc03] == 5
+    calls.clear()
+    m.cx.call(cw.IMENU_STRIP_FRAME, (0x1234,))
+    strip = {c[0]: c for c in calls}[0x103DFF66]
+    assert strip[1:4] == (cw.FRAME_ROWS, 1, cw.STRIP_IDS) and strip[5:7] == (cw.STRIP_ENABLED, 1)
+    m.put(STATE_ANCHOR + 16, anchor)
+    cases.append(dict(name='imenu_dial_steps_cycle_16_items_both_ways_presets_codes_heights', passed=True))
+    for hook in hooks:
+        u.hook_del(hook)
+    verify_imenu_title(m, state, cases, imenu)
+    verify_imenu_notifications(m, state, cases, rows)
+
+
+def verify_imenu_notifications(m, state, cases, rows):
+    """Replay the two entry points and the native movie update gate.
+
+    Schedule one worker pass explicitly after the property write and before
+    the strip's final notification. This is an interleaving test, not a
+    model of the camera's task scheduler or a reproduction of a lockup.
+    """
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_LR, UC_ARM_REG_PC
+    from native_runtime import STACK
+    gate, latch = 0xC290EB68, 0xC182DC94
+    m.cx.map(gate, 20)
+    m.cx.map(0xC29085F0, 4)
+    m.put(0xC29085F0, 0)
+    props = {0xc05: 1}
+    trace = []
+    def stub(u, addr, size, data):
+        a, b, count = (u.reg_read(reg) for reg in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        value = 0
+        if addr == 0x10465984:
+            value = props.get(a, 0)
+        elif addr == 0x10465998:
+            batch = tuple((m.word(a+4*i), m.word(b+4*i)) for i in range(count))
+            props.update(batch)
+            trace.append(('batch', batch, m.word(state + cw.WINDOW_PRESET)))
+        elif addr == 0x10465990:
+            props[a] = b
+        elif addr == 0x10199CDC:
+            trace.append(('event', b))
+        elif addr == 0x102850AA:
+            trace.append(('worker',))
+        elif addr == 0x102878A2:
+            trace.append(('notify', a, u.mem_read(b, 1)[0]))
+            return  # execute the real notification body
+        elif addr == 0x1042B700:
+            value = 0x40
+        elif addr in (0x104C1B8C, 0x1045422A, 0x103DDB50):
+            trace.append(('ui', hex(addr), m.word(0xc1829070) & 255, m.word(0xc1820060)))
+        u.reg_write(UC_ARM_REG_R0, value)
+        u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+    # Stub OS primitives and unrelated services. Leave 104317E2, 1042D132,
+    # 10484E2C, 102878A2 and the conditional branch in 10287B68 intact.
+    sites = (0x10465984, 0x10465990, 0x10465998, 0x104BACBC, 0x104BD3C0, 0x102878A2,
+             0x10199BB0, 0x10199BAA, 0x10199CDC, 0x10285994, 0x102853FE, 0x102879C4, 0x102850AA)
+    hooks = [m.u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a) for a in sites]
+    cleanup = [m.u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a)
+               for a in (0x10432156, 0x104C1270, 0x103DFD0A, 0x103DF02C)]
+    handlers = [int(x, 16) for x in rows['wraps'] + rows['og_rows']]
+    def start(src):
+        m.u.mem_write(gate, bytes(20))
+        m.put(latch, 0)
+        m.u.mem_write(state + cw.IMENU_PENDING, bytes(24))
+        m.cx.call(handlers[src])
+        trace.clear()
+    def turn(event):
+        m.put(STACK + 0xf0000, 0x50083500)
+        assert m.cx.call(cw.IMENU_STEP, (0x40, event, 0, 0)) == 1
+    def finish():
+        # Run the actual BL and stop before the stock final lookup.
+        from unicorn.arm_const import UC_ARM_REG_SP
+        sp = STACK + 0xf0000
+        m.u.reg_write(UC_ARM_REG_SP, sp)
+        pause = m.u.hook_add(UC_HOOK_CODE, lambda u, *_: u.emu_stop(), begin=0x1042D1AC, end=0x1042D1AC)
+        m.u.emu_start(0x103DFE5D, 0x103DFE60, count=100000)
+        m.u.hook_del(pause)
+        assert m.u.reg_read(UC_ARM_REG_PC) == 0x1042D1AC
+        saved = m.u.context_save()
+        m.u.reg_write(UC_ARM_REG_SP, sp - 0x1000)
+        from native_runtime import STOP
+        m.u.reg_write(UC_ARM_REG_LR, STOP | 1)
+        m.u.emu_start(0x10287B69, STOP, count=100000)
+        assert m.u.reg_read(UC_ARM_REG_PC) == STOP
+        m.u.context_restore(saved)
+        m.u.emu_start(0x1042D1AD, 0x103DFE78, count=100000)
+        assert m.u.reg_read(UC_ARM_REG_PC) == 0x103DFE78 and m.u.reg_read(UC_ARM_REG_SP) == sp
+        assert m.u.reg_read(UC_ARM_REG_R0) == 0
+        assert not m.word(latch) and not m.word(gate) and not m.word(gate + 12)
+    results = []
+    try:
+        for src, event, steps, dst in ((15, 0x46, 1, 0), (0, 0x45, 1, 15),
+                                       (13, 0x45, 1, 12), (12, 0x46, 1, 13),
+                                       (15, 0x46, 3, 2), (1, 0x45, 2, 15)):
+            start(src)
+            m.cx.call(handlers[dst])
+            direct = trace.copy()
+            assert len(direct) == 1 and direct[0][0] == 'batch'
+            start(src)
+            for _ in range(steps):
+                turn(event)
+            finish()
+            assert [e for e in trace if e[0] == 'batch'][-1] == direct[0]
+            # An ordinary step before reaching OG (row 1 -> 0 -> 15)
+            # must still finish its native notification. No other staged
+            # path should independently start that protocol.
+            delayed = rows['imenu'].get('staged_notify', True) or src == 1
+            assert sum(e[:2] == ('notify', 1) for e in trace) == int(delayed)
+            assert sum(e[:2] == ('notify', 0) for e in trace) == 1
+            assert trace.count(('event', 0x20000)) == int(delayed)
+            assert trace.count(('worker',)) == int(not delayed)
+            results.append(dict(src=src, dst=dst, direct=direct, strip=trace.copy()))
+        # Execute the strip exit itself, stubbing widget services, locks
+        # and event delivery. Keep the UI flag and state writes native.
+        for hook in cleanup:
+            m.u.hook_del(hook)
+        ui_sites = (0x1044e68c, 0x1021cd56, 0x1021cd38, 0x1042b700, 0x103dfdd6,
+                    0x10432156, 0x104c1b8c, 0x10460d56, 0x104574d4, 0x1045422a,
+                    0x10439cde, 0x103ddb50, 0x103de1a6, 0x1030507a, 0x104b96fe)
+        hooks.extend(m.u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a) for a in ui_sites)
+        exits = []
+        for src, event, dst in ((0, 0x45, 15), (15, 0x46, 0)):
+            start(src)
+            turn(event)
+            m.put(0xc1829070, 2)
+            m.put(0xc1829080, 1)
+            m.put(0xc1820060, 0x100)
+            m.cx.call(0x103dfe0e)
+            assert [e[0] for e in trace] == ['ui'] * 3 + ['batch', 'notify'] + ['ui'] * 2, trace
+            assert [e[2:] for e in trace if e[0] == 'ui'] == [(2, 0)] * 3 + [(0, 0)] * 2
+            assert not m.word(0xc1829080)
+            exits.append(dict(src=src, dst=dst, trace=trace.copy()))
+        cases.append(dict(name='imenu_commit_after_strip_teardown_before_grid_redraw', passed=True, routes=exits))
+    finally:
+        for hook in hooks:
+            m.u.hook_del(hook)
+    cases.append(dict(name='imenu_vs_shooting_menu_native_notify_gate', passed=True, routes=results))
+
+
+def verify_imenu_title(m, state, cases, imenu):
+    """Open gate strip titles bind the widget to the text slot; stock titles get their kind back."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_LR, UC_ARM_REG_PC
+    from z30_extensions.features.menu.text import OUTLINE_STYLE
+    u = m.u
+    containers, widgets = (0x50083600, 0x50083700), (0x50083800, 0x50083900)
+    for w in widgets:
+        u.mem_write(w, bytes(256))
+        m.put(w + 12, 1)
+    m.cx.map(0xC1829070, 0x40)
+    m.put(0xC1829070 + 0x14, 0x801)
+    m.put(0xC1829070 + 0x18, 0x802)
+    table = 0x50083A00
+    u.mem_write(table, struct.pack('<4I', 0x535, 0x536, 0x537, 0x538))
+    m.put(0xC1829070 + 0x1c, table)
+    m.put(state + cw.IMENU_KIND, 0)
+    display, texts, painted, titled = [0], [], [], []
+    def stub(uc, addr, size, data):
+        r0, r1, r2 = (uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2))
+        result = 0
+        if addr == 0x10465984:
+            result = 0
+        elif addr == 0x104C1950:
+            display[0] = r0
+        elif addr == 0x104C1944:
+            result = containers[display[0] // 2]
+        elif addr == 0x10454210:
+            result = dict(zip(((0x801, containers[0]), (0x802, containers[1])), widgets)).get((r0, r1), 0)
+        elif addr == 0x104546C2:
+            m.put(r0 + 8, r1)
+            m.put(r0 + 12, r2)
+        elif addr == 0x10454EFE:
+            texts.append((r0, r1, r2))
+        elif addr == 0x1045C3EE:
+            result = 1
+        elif addr == 0x10454218:
+            painted.append(r0)
+        elif addr == 0x103E0142:
+            titled.append(r0)
+        uc.reg_write(UC_ARM_REG_R0, result)
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+    stubs = (0x10465984, 0x104C1950, 0x104C1944, 0x10454210, 0x104546C2, 0x10454EFE, 0x1045C3EE, 0x10454218,
+             0x103DF02C, 0x103DEDDA, 0x103E0142)
+    hooks = [u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a) for a in stubs]
+    cb0 = int(imenu['cb0'], 16)
+    for k in range(len(cw.OG_LABELS)):
+        texts.clear(); painted.clear()
+        m.cx.call(cb0, (cw.FRAME_ROWS + k, 0))
+        assert len(texts) == 1 and texts[0][1:] == (cw.OG_SLOT + k, OUTLINE_STYLE)
+        for w in widgets:
+            assert (m.word(w + 8), m.word(w + 12)) == (cw.OG_SLOT + k, 2)
+            assert (m.word(w + 0x28), m.word(w + 0x3c), m.word(w + 0x44)) == (1, 0, 1)
+        assert (m.word(widgets[0] + 0x40), m.word(widgets[1] + 0x40)) == (0x2ED, 0x2F4)
+        assert painted == [containers[0]] and m.word(state + cw.IMENU_KIND) == 1
+    for row in (0, 3):
+        titled.clear()
+        m.cx.call(cb0, (row, 0))
+        assert titled == [0x535 if row == 0 else 0x538]
+        for w in widgets:
+            assert m.word(w + 12) == 1
+    for hook in hooks:
+        u.hook_del(hook)
+    cases.append(dict(name='imenu_strip_og_titles_bind_slots_stock_titles_restore_kind', passed=True))
+
+
+def verify_movie_menu_icons(patched, state, cases, first):
+    """Follow both parent menu branches through the native image setter."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                                   UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_PC, UC_ARM_REG_LR)
+    u = patched.u
+    page, widget = 0x50083300, 0x50083400
+    patched.put(page + 0x24, page)
+    u.mem_write(widget, bytes(256))
+    patched.put(widget + 4, 4)
+    def stub(uc, addr, size, data):
+        if addr == 0x104574A8:
+            assert (uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1),
+                    uc.reg_read(UC_ARM_REG_R2)) == (page, 7, 0)
+            uc.reg_write(UC_ARM_REG_R0, widget)
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+    hooks = [u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a)
+             for a in (0x104574A8, 0x104546E2, 0x104546B0, 0x10454684)]
+    for start, table in zip((0x1048910C, 0x1048914E), cw.MOVIE_MENU_TABLES):
+        for row in range(cw.FRAME_ROWS):
+            stock = patched.word(table + 8 * row + 4)
+            for preset in (0, cw.FULL_PRESET, 0):
+                patched.put(state + cw.WINDOW_PRESET, preset)
+                patched.put(widget + 0x44, 0)
+                u.reg_write(UC_ARM_REG_R0, row)
+                u.reg_write(UC_ARM_REG_R4, page)
+                u.reg_write(UC_ARM_REG_R5, 7)
+                patched.cx.block(start, 0x10489168)
+                expected = first + row if preset == cw.FULL_PRESET and row < 3 else stock
+                assert patched.word(widget + 8) == expected, (table, row, preset)
+                if row < 3:
+                    assert patched.word(widget + 0x44) == 1
+    for hook in hooks:
+        u.hook_del(hook)
+    cases.append(dict(name='movie_shooting_menu_both_tables_4k_og_4k_and_hd', passed=True))
+
+
+def verify_hud_icons(patched, state, cases, first):
+    """Run the stock selector and widget setters. Model visibility, not the GPU."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_LR
+    from z30_extensions.features.menu.images import IMAGE_LOOKUP, IMAGE_TABLE, RESOURCES
+    u = patched.u
+    patched.cx.map(cw.HUD_FORMAT, 1)
+    entries = patched.word(patched.word(0x1073F830 + 0x18 * 4) + 0x30)
+    widgets = (0x50083000, 0x50083100)
+    for index, widget in enumerate(widgets):
+        u.mem_write(entries + index * 48 + 1, b'\x01')
+        patched.put(entries + index * 48 + 36, widget)
+        u.mem_write(widget, bytes(256))
+        patched.put(widget + 4, 4)
+    patched.put(RESOURCES + 0x18, 0xffff)
+    patched.put(RESOURCES + 0x28, IMAGE_TABLE)
+    patched.cx.map(cw.MOVIE_OUTPUT, 1)
+    u.mem_write(cw.MOVIE_OUTPUT, b'\0')
+    def visible(uc, addr, size, data):
+        uc.reg_write(UC_ARM_REG_R0, int(addr == 0x10326238))
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+    hooks = [u.hook_add(UC_HOOK_CODE, visible, begin=a, end=a)
+             for a in (0x10326238, 0x10325E42, 0x10326320, 0x104546E2, 0x104546B0, 0x10454684)]
+    stats = state + cw.HUD_ICON_STATS
+    u.mem_write(stats, bytes(12))
+    for fmt, stock in ((2, 0xCF7), (3, 0xCF3), (4, 0xCEF), (5, 0x1284), (6, 0xCD7)):
+        u.mem_write(cw.HUD_FORMAT, bytes([fmt]))
+        for preset in (0, cw.FULL_PRESET, 0):
+            patched.put(state + cw.WINDOW_PRESET, preset)
+            for widget in widgets:
+                patched.put(widget + 0x44, 0)
+            patched.cx.call(cw.HUD_SELECTOR)
+            og = preset == cw.FULL_PRESET and fmt <= 4
+            fill = first + cw.MOVIE_ICONS.index(stock) if og else stock
+            assert struct.unpack('<HH', u.mem_read(stats + 8, 4)) == (fill, fill + 1)
+            for widget, ident in zip(widgets, (fill + 1, fill)):
+                assert patched.word(widget + 8) == ident, (fmt, preset, hex(ident))
+                if fmt <= 4:
+                    assert patched.word(widget + 0x44) == 1
+                patched.put(0x50083200, ident)
+                patched.cx.call(IMAGE_LOOKUP, (0x50083200, 0x50083210))
+                ptr = patched.word(0x50083220)
+                assert (ptr != patched.word(IMAGE_TABLE + (stock + ident - fill) * 20 + 16)) == og
+                assert bytes(u.mem_read(ptr, 8)) == bytes.fromhex('89504e470d0a1a0a')
+    assert (patched.word(stats), patched.word(stats + 4)) == (15, 3)
+    for hook in hooks:
+        u.hook_del(hook)
+    cases.append(dict(name='movie_hud_same_rate_4k_og_4k_both_layers_and_hd_passthrough', passed=True))
 
 
 def verify_frame_rows(stock, image, patched, state, rows, cases, report_images):
@@ -498,7 +1203,7 @@ def verify_frame_rows(stock, image, patched, state, rows, cases, report_images):
         patched.u.hook_del(hook)
     cases.append(dict(name='frame_size_init_focuses_open_gate_row_only_under_full', passed=True))
 
-    # Image remap: the stock 4K icons become the Open gate icons under Full, except on the list.
+    # Outside playback, stock requests must stay stock, including i menu options.
     remap = rows['icon_remap']['remap']
     showing = [0]
     def active_page(u, address, size, machine):
@@ -527,10 +1232,6 @@ def verify_frame_rows(stock, image, patched, state, rows, cases, report_images):
                 start = struct.unpack('<I', patched.u.mem_read(log, 4))[0]
                 got = patched.cx.call(int(remap['function'], 16), (ident,))
                 want = ident
-                # Under Full every stock 4K request is remapped, on any page; the
-                # list's own 4K rows ask for unremapped copies instead.
-                if preset == cw.FULL_PRESET:
-                    want = mapping.get(ident, ident)
                 assert got == want, (preset, hex(showing[0]), hex(ident), hex(got))
                 if ident not in mapping:
                     assert patched.word(log) == start
@@ -539,7 +1240,10 @@ def verify_frame_rows(stock, image, patched, state, rows, cases, report_images):
                 slot = start % remap['entries']
                 assert struct.unpack('<H', patched.u.mem_read(log + 4 + 2 * slot, 2))[0] == want
     patched.u.hook_del(hook)
-    cases.append(dict(name='image_remap_open_gate_icons_outside_the_list_and_logs_ids', passed=True))
+    cases.append(dict(name='stock_4k_choices_preserved_for_all_shooting_presets', passed=True))
+    verify_hud_icons(patched, state, cases, first)
+    verify_movie_menu_icons(patched, state, cases, first)
+    verify_imenu(patched, state, cases, rows)
 
 
 def main():
@@ -1085,7 +1789,7 @@ def main():
     verify_frame_rows(stock, image, patched, state, feature['frame_size_rows'], cases, report['features']['images'])
     result = dict(image_sha256=hashlib.sha256(image).hexdigest(), feature=feature['window'], cases=cases, passed=True,
                   limitations=['SIO and GPIO are stubbed. Sensor behaviour requires a camera test.',
-                               'Preview settings are synthetic. LCD queue and locks are stubbed.',
+                               'Synthetic preview. Native LCD ring in queue cases only. Locks and display task stubbed.',
                                'Playback metadata is injected, not parsed from disk. No hardware decoder or mode switch.',
                                'SFLT context and MMIO inputs are synthetic. No hardware processing or DMA is executed.'])
     args.output.parent.mkdir(parents=True, exist_ok=True)
