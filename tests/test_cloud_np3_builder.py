@@ -23,6 +23,34 @@ def _tlv(tag, payload):
     return struct.pack('>II', tag, len(payload)) + payload
 
 
+class BuiltinRecipeTests(unittest.TestCase):
+    def test_every_recipe_is_supported_and_listed(self):
+        from z30_extensions.host import builtin_np3
+        presets = builtin_np3.list_presets()
+        self.assertEqual(len({p['id'] for p in presets}), 16)
+        self.assertEqual({p.name for p in builtin_np3.FOLDER.iterdir()}, {p['id'] + '.np3' for p in presets})
+        for p in presets:
+            with self.subTest(p['id']):
+                service.read_supported_np3(builtin_np3.resolve(p['ref']))
+                self.assertEqual(service._clean_title(p['title']), p['title'])      # ASCII, fits a slot
+                self.assertTrue(p['author'] and p['zh'] and p['en'])
+        self.assertEqual(builtin_np3.resolve(' C:/x/My.NP3 '), 'C:/x/My.NP3')
+        for bad in ('builtin:nope', 'builtin:../assets/kaiji_fc_assets'):
+            with self.assertRaises(ValueError):
+                builtin_np3.resolve(bad)
+
+    def test_api_previews_and_converts_a_recipe(self):
+        from z30_extensions import gui
+        api = gui.Api()
+        self.assertTrue(api.preview_lut('file', 'builtin:filmic')['ok'])
+        self.assertFalse(api.preview_lut('file', 'builtin:nope')['ok'])
+        with tempfile.TemporaryDirectory() as td:
+            res = api.convert_cloud_np3('builtin:filmic', td, 3, 'Filmic')
+            self.assertTrue(res['ok'], res)
+            self.assertEqual((res['title'], Path(res['file']).stat().st_size), ('Filmic', 1024))
+            self.assertEqual(api.convert_cloud_np3('builtin:nope', td, 4)['key'], 'np3_failed')
+
+
 def make_np3(name='CloudTest', version='0310', base_id=0x20):
     parts = [
         np3.NP3_MAGIC,

@@ -22,7 +22,7 @@ from . import card, sound_wav
 from .build import FULL_FEATURES, PRESETS, resolve_presets
 from .cli import PRESET_LABELS
 from .container import CONTAINER_SHA256, CONTAINER_SIZE
-from .host import builtin_luts
+from .host import builtin_luts, builtin_np3
 
 SOURCE_NAME = 'Z_30_0120.bin'
 KIT_STEM = 'card'
@@ -502,6 +502,7 @@ class Api:
                      'np3': str(self._base / 'output' / 'np3')},
             drives=list_drives(),
             builtin_luts=builtin_luts.list_presets(),
+            builtin_np3=builtin_np3.list_presets(),
             lut_precise=True,
             version=current_app_version(),
             mods=available_mods(self._base))
@@ -666,7 +667,7 @@ class Api:
 
     def convert_cloud_np3(self, np3_path, folder, slot, title='', engine='', hald_nef_path='', overwrite=True,
                           nx_dir=''):
-        """Convert NP3_PATH into <FOLDER>/Z30/NP3/B<slot>.YF4.
+        """Convert NP3_PATH (or a built-in recipe, 'builtin:<id>') into <FOLDER>/Z30/NP3/B<slot>.YF4.
 
         ENGINE, HALD_NEF_PATH and NX_DIR are ignored: older builder pages still pass them."""
         from .host.cloud_np3 import service
@@ -688,7 +689,7 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            res = service.convert_np3_to_yf4(np3_path, target, title=(title or '').strip())
+            res = service.convert_np3_to_yf4(builtin_np3.resolve(np3_path), target, title=(title or '').strip())
         except Exception as error:
             return dict(ok=False, key='np3_failed', detail=str(error))
         finally:
@@ -732,14 +733,14 @@ class Api:
 
     def preview_lut(self, kind, ref):
         """The colours of a LUT for the page's preview: KIND 'builtin' (REF a preset id) or
-        'file' (REF a .cube / .NP3 path). GRID_B64 is SIZE^3 RGB bytes, red fastest."""
+        'file' (REF a .cube / .NP3 path or 'builtin:<id>' of a built-in recipe). GRID_B64 is SIZE^3 RGB bytes, red fastest."""
         from .host import lut_preview
         ref = (ref or '').strip()
         try:
             if kind == 'builtin':
                 size, grid = lut_preview.cube_grid(builtin_luts.read_preset_cube_text(ref))
             elif kind == 'file' and ref:
-                size, grid = lut_preview.file_grid(ref)
+                size, grid = lut_preview.file_grid(builtin_np3.resolve(ref))
             else:
                 raise ValueError(f'Nothing to preview: {kind!r}')
         except (ImportError, ValueError, OSError) as error:

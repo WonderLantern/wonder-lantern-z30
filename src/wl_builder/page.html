@@ -306,6 +306,11 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
   <!-- ===================== CLOUD COLOR (NP3) ===================== -->
   <main id=tab-np3 class=hidden>
     <div class="panel">
+      <div id="np3BuiltinBox">
+        <h2 data-t="np3_builtin"></h2>
+        <div class="faint" data-t="np3_builtin_hint"></div>
+        <div class="lut-grid" id="np3Grid" style="margin:10px 0 18px"></div>
+      </div>
       <h2 data-t="np3_env_title"></h2>
       <div class="faint" data-t="np3_support"></div>
       <div class="row mt">
@@ -437,15 +442,16 @@ const TEXT = {
     pv_title: '效果预览', pv_before: '原图', pv_after: '效果', pv_none: '选择后显示效果', pv_loading: '计算中…', pv_failed: '无法预览：{d}',
     pv_own: '用自己的照片…', pv_own_bad: '无法打开这张照片', pv_note: '左右拖动对比。近似效果，按用「标准」优化校准拍的照片计算；照片只在本机处理。',
     pv_img_temple: '建筑', pv_img_flower: '花卉', pv_img_chart: '肤色与色卡', pv_img_own: '自己的照片',
-    np3_env_title: '.NP3 文件', np3_support: '支持 Flexible Color（0310）配方，不需要 NX Studio。每个约 6 秒。',
+    np3_builtin: '内置配方', np3_builtin_hint: '尼康云创上的 Flexible Color 配方，由各位创作者制作。点选后写入相机，可多选。',
+    np3_env_title: '自己的 .NP3 文件', np3_support: '支持 Flexible Color（0310）配方，不需要 NX Studio。每个约 6 秒。',
     np3_unsupported: '只能转换 Flexible Color（0310）配方，且旧版「色相」滑块要保持默认',
     np3_pick: '选择 .NP3 文件…', np3_clear: '清空', np3_files: '已选 {n}/16',
-    np3_no_files: '尚未选择 .NP3 文件', np3_title_ph: '名称（ASCII，最多 31 字符）', np3_remove: '移除',
+    np3_no_files: '尚未选择配方', np3_title_ph: '名称（ASCII，最多 31 字符）', np3_remove: '移除',
     np3_where: '写入 SD 卡 Z30\\NP3\\（B01 ~ B16）', np3_slot_hint: '选择起始槽位',
     np3_delete_title: '删除槽位', np3_go: '写入云创色彩', np3_go_n: '写入 {n} 个预设', np3_converting: '转换中…',
     np3_batch: '{cur}/{total} {name}', np3_done: '已写入 {n} 个云创色彩预设',
     np3_failed: '云创色彩转换失败：{d}', np3_exists: '槽位已有文件：{d}',
-    np3_need_file: '请先选择 .NP3 文件', np3_bad: '无法读取：{d}',
+    np3_need_file: '请先选择内置配方或 .NP3 文件', np3_bad: '无法读取：{d}',
     np3_slot_range: '槽位超出 B16，请减少文件或选择更早的起始槽位',
     np3_will_overwrite: '将覆盖已有：{d}',
     next_np3: ['相机：扩展菜单 › 图像效果 › 云创色彩，选择槽位。'],
@@ -511,15 +517,16 @@ const TEXT = {
     pv_title: 'Preview', pv_before: 'Before', pv_after: 'After', pv_none: 'Pick one to see the effect', pv_loading: 'Working…', pv_failed: 'No preview: {d}',
     pv_own: 'Use my photo…', pv_own_bad: 'Cannot open this photo', pv_note: 'Drag to compare. Approximate; assumes a photo taken with the Standard Picture Control. Photos stay on this computer.',
     pv_img_temple: 'Architecture', pv_img_flower: 'Flower', pv_img_chart: 'Skin tones and chart', pv_img_own: 'My photo',
-    np3_env_title: '.NP3 files', np3_support: 'Flexible Color (0310) recipes. No NX Studio needed; about 6 s each.',
+    np3_builtin: 'Built-in recipes', np3_builtin_hint: 'Flexible Color recipes from Nikon Imaging Cloud, each by the creator named. Pick one or more to write.',
+    np3_env_title: 'Your .NP3 files', np3_support: 'Flexible Color (0310) recipes. No NX Studio needed; about 6 s each.',
     np3_unsupported: 'only Flexible Color (0310) recipes convert, with the legacy Hue slider at its default',
     np3_pick: 'Choose .NP3 files…', np3_clear: 'Clear', np3_files: '{n}/16 selected',
-    np3_no_files: 'No .NP3 files selected', np3_title_ph: 'Name (ASCII, max 31)', np3_remove: 'Remove',
+    np3_no_files: 'No recipes selected', np3_title_ph: 'Name (ASCII, max 31)', np3_remove: 'Remove',
     np3_where: 'Write to SD card Z30\\NP3\\ (B01 ~ B16)', np3_slot_hint: 'Starting slot',
     np3_delete_title: 'Delete slot', np3_go: 'Write Cloud Color', np3_go_n: 'Write {n} presets', np3_converting: 'Converting…',
     np3_batch: '{cur}/{total} {name}', np3_done: '{n} Cloud Color preset(s) written',
     np3_failed: 'Cloud Color conversion failed: {d}', np3_exists: 'Slot already used: {d}',
-    np3_need_file: 'Choose an .NP3 file first', np3_bad: 'Cannot read: {d}',
+    np3_need_file: 'Choose a built-in recipe or an .NP3 file first', np3_bad: 'Cannot read: {d}',
     np3_slot_range: 'Runs past B16 — pick fewer files or an earlier start slot',
     np3_will_overwrite: 'Will overwrite: {d}',
     next_np3: ['Camera: Extensions › Image effects › Cloud Color, pick the slot.'],
@@ -680,6 +687,7 @@ async function onVersionReady() {
   if (!$('soundOut').value) $('soundOut').value = (info.outputs && info.outputs.sound) || '';
   if (!$('np3Out').value && info.outputs && info.outputs.np3) $('np3Out').value = info.outputs.np3;
   builtinLuts = info.builtin_luts || [];
+  np3Files = np3Files.filter(it => !it.builtin || builtinNp3().some(p => p.ref === it.path));   // another version
   await checkSource();
   if (S.target.mode) await inspectTarget();
   checkLutFolder();
@@ -1464,6 +1472,18 @@ function firstFreeNp3Slot(slots) {
   return 1;
 }
 
+const builtinNp3 = () => (S.info && S.info.builtin_np3) || [];
+function toggleBuiltinNp3(ref) {
+  const at = np3Files.findIndex(it => it.path === ref), p = builtinNp3().find(x => x.ref === ref);
+  if (np3Busy || !p) return;
+  if (at >= 0) np3Files.splice(at, 1);
+  else if (np3Files.filter(it => !it.error).length < NP3_SLOTS) {
+    np3Files.push({path: ref, builtin: true, name: p.en, title: p.title, version: '0310', base_name: p.author});
+    pvSel.np3 = 'f:' + ref;
+  }
+  np3Result = null;
+  renderNp3();
+}
 function renderNp3() {
   const supported = has('convert_cloud_np3');
   document.querySelector('[data-tab="np3"]').classList.toggle('hidden', !supported && S.vstat.state === 'ready');
@@ -1484,6 +1504,13 @@ function renderNp3() {
     parts.push(`<div class="np3-file">${meta}${input}<button class="btn sm" data-np3rm="${i}" ${np3Busy ? 'disabled' : ''}>${esc(t('np3_remove'))}</button></div>`);
   });
   $('np3FileList').innerHTML = parts.join('');
+  $('np3BuiltinBox').classList.toggle('hidden', !builtinNp3().length);
+  const chosen = np3Files.filter(it => !it.error);
+  $('np3Grid').innerHTML = builtinNp3().map(p => {
+    const i = chosen.findIndex(it => it.path === p.ref), off = np3Busy || (i < 0 && chosen.length >= NP3_SLOTS);
+    return `<button class="lp ${i >= 0 ? 'on' : ''}" data-np3builtin="${esc(p.ref)}" title="${esc(p.en + ' · ' + p.author)}" ${off ? 'disabled' : ''}>
+      <div class="n">${esc(lang === 'zh' ? p.zh : p.en)}</div><div class="s">${esc(lang === 'zh' ? p.tags_zh : p.tags_en)}</div><div class="s">${esc(p.author)}</div>${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
+  }).join('');
   const count = validCount;
   const overflow = count > 0 && np3Slot + count - 1 > NP3_SLOTS;
   const slots = [];
@@ -1995,6 +2022,7 @@ function wire() {
 
   // Cloud Color (NP3)
   $('np3Pick').onclick = pickNp3;
+  $('np3Grid').onclick = e => { const b = e.target.closest('[data-np3builtin]'); if (b) toggleBuiltinNp3(b.dataset.np3builtin); };
   $('np3Clear').onclick = () => { if (np3Busy) return; np3Files = []; np3Result = null; renderNp3(); };
   $('np3FileList').oninput = e => {
     if (np3Busy) return;

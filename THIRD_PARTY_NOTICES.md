@@ -92,6 +92,29 @@
 
 该白盒引擎及其参数资产**仅限非商业用途**，不适用本项目的 MIT License 或 Wonder Lantern Community License；禁止销售、捆绑进付费产品/服务或提供商业预设转换服务。上文的 MIT License 说明仅适用于其余部分，不改变本节的非商业限制。
 
+## 内置云创色彩配方
+
+`src/z30_extensions/host/cloud_np3/presets/` 中的 16 个 `.NP3` 是 [Nikon Imaging Cloud](https://imagingcloud.nikon.com.cn/) 上发布的配方，取自 [Timor88/NikonNP3](https://github.com/Timor88/NikonNP3)（commit `fc795fd`），除文件名外未作修改。来源仓库没有许可证声明，本项目也没有取得单独授权；权利归 Nikon 及下列创作者所有，不适用本项目的许可证。权利人如有异议，请提交 issue，我们会移除。
+
+| 文件 | 配方 | 创作者 |
+| --- | --- | --- |
+| `filmic.np3` | Filmic | Fabio Oliveira |
+| `vitality-film.np3` | Vitality Film | Peng Mango |
+| `japanesque-film.np3` | Japanesque Film | Taishi Arashida |
+| `negative-cyan.np3` | Negative Film Cyan 01a | Nikon |
+| `vibrant-2383.np3` | Vibrant 2383 | Francois Lamoureux |
+| `vintage-portrait.np3` | Vintage Portrait | Kazu Fujisawa |
+| `vintage-flash.np3` | Vintage Flash | Kazu Fujisawa |
+| `teal-orange.np3` | Color Mode Teal&Orange 01b | Nikon |
+| `movie-green-orange.np3` | Movie Green Orange | Noise Woo |
+| `cinematic-night-red.np3` | Cinematic Night-Red | Kazu Fujisawa |
+| `hidamari.np3` | Hidamari Color | Haruka Koharu |
+| `air-green.np3` | Air Green | Takumi Gunji |
+| `pale-tale.np3` | Pale Tale | Yuri |
+| `cafe-cat.np3` | Café Cat | yomowasa |
+| `golden-brown.np3` | Golden Brown | Siinapse |
+| `faded-blue.np3` | Faded Blue Film | Kimura Hinami |
+
 ## 效果预览示例照片
 
 构建器的效果预览附带两张照片，均按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 授权，未作修改（程序运行时会套用所选 LUT 显示）：

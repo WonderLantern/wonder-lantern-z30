@@ -211,7 +211,9 @@ def main():
     whitebox_assets = PACKAGE / 'host' / 'cloud_np3' / 'assets' / 'kaiji_fc_assets.npz'
     if not whitebox_assets.is_file():
         raise SystemExit(f'Missing Cloud Color asset: {whitebox_assets}')
-    cloud_np3_data = ['--add-data', f'{whitebox_assets}{os.pathsep}z30_extensions/host/cloud_np3/assets']
+    cloud_np3_data = ['--add-data', f'{whitebox_assets}{os.pathsep}z30_extensions/host/cloud_np3/assets',
+                      '--add-data', f'{PACKAGE / "host" / "cloud_np3" / "presets"}{os.pathsep}'
+                                    'z30_extensions/host/cloud_np3/presets']
     switches, licences = backend()
     package_version, builder_stamp, code_stamp = version_file(version, builder_version)
     # PyInstaller writes the onedir program to dist/NAME (and dist/NAME.app on macOS);
