@@ -82,6 +82,7 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .tile:hover { border-color: var(--accent); }
 .tile.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); }
 .tile svg { flex: none; color: var(--muted); margin-top: 2px; }
+.tile.none { border-style: dashed; background: none; cursor: default; }
 .tile .tn { font-weight: 600; }
 .tile .ts { font-size: 12px; color: var(--muted); }
 .tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
@@ -280,6 +281,7 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
       <h2 data-t="lut_where"></h2>
       <label class="row" id="lutPreciseRow"><input type="checkbox" id="lutPrecise"><span data-t="lut_precise"></span></label>
       <div class="row"><select id="lutDrive"></select><input id="lutOut" spellcheck="false"><button class="btn" data-pick="lutOut" data-t="browse"></button></div>
+      <div class="faint mt hidden" data-t="no_card_tab"></div>
       <div id="lutAccess"></div>
       <div class="slots mt" id="lutSlots"></div>
       <div class="build-bar">
@@ -316,6 +318,7 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
     <div class="panel">
       <h2 data-t="np3_where"></h2>
       <div class="row"><select id="np3Drive"></select><input id="np3Out" spellcheck="false"><button class="btn" data-pick="np3Out" data-t="browse"></button></div>
+      <div class="faint mt hidden" data-t="no_card_tab"></div>
       <div id="np3Access"></div>
       <div class="slots mt" id="np3Slots"></div>
       <div class="build-bar">
@@ -352,6 +355,7 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
     <div class="panel">
       <h2 data-t="snd_where"></h2>
       <div class="row"><select id="soundDrive"></select><input id="soundOut" spellcheck="false"><button class="btn" data-pick="soundOut" data-t="browse"></button></div>
+      <div class="faint mt hidden" data-t="no_card_tab"></div>
       <div class="slots mt" id="soundSlots" style="grid-template-columns: repeat(5, 1fr)"></div>
       <div class="build-bar"><span class="target-line" id="soundTarget"></span><button class="go" id="goSound"></button></div>
       <div id="soundResult"></div>
@@ -398,7 +402,7 @@ const TEXT = {
     load_failed: '加载失败：{d}', need_new_builder: '此版本需要新版构建器，请先更新构建器',
     pick_file: '选择文件…', type_path: '手动输入路径', src_hint: '需要未修改的 Z30 C 1.20 固件 Z_30_0120.bin',
     src_ok: '✓ 已校验', src_wait: '校验中…', src_missing: '✗ 找不到文件', src_bad: '✗ 不是原版 Z30 C 1.20', src_empty: '',
-    no_card: '未检测到存储卡，插卡后会自动出现', local: '本地文件夹', local_sub: '先生成到电脑',
+    no_card: '请插入存储卡', no_card_sub: '未检测到存储卡，插入后会自动选中', no_card_tab: '未检测到存储卡。请插入存储卡，或先生成到本地文件夹。', local: '本地文件夹', local_sub: '先生成到电脑，再复制到卡上',
     card_has_patch: '已装', card_loader: '加载器',
     grant: '允许访问…', card_access: '请在 macOS 窗口中确认存储卡，才能检查并写入文件。',
     card_cancelled: '已取消授权。要继续，请重新确认存储卡。', card_wrong: '选择的目录不匹配，请确认 {d}。',
@@ -472,7 +476,7 @@ const TEXT = {
     load_failed: 'Could not load: {d}', need_new_builder: 'This version needs a newer builder — update the builder first',
     pick_file: 'Choose file…', type_path: 'Type a path', src_hint: 'Needs the unmodified Z30 C 1.20 firmware Z_30_0120.bin',
     src_ok: '✓ Verified', src_wait: 'Checking…', src_missing: '✗ File not found', src_bad: '✗ Not the original Z30 C 1.20', src_empty: '',
-    no_card: 'No memory card found — it appears here when inserted', local: 'Local folder', local_sub: 'Build to this computer',
+    no_card: 'Insert a memory card', no_card_sub: 'No card found; it is selected once inserted', no_card_tab: 'No memory card found. Insert one, or build to a local folder first.', local: 'Local folder', local_sub: 'Build to this computer, copy to the card later',
     card_has_patch: 'Installed', card_loader: 'Loader',
     grant: 'Allow access…', card_access: 'Confirm the card in the macOS dialog to check and write files.',
     card_cancelled: 'Access cancelled. Confirm the card to continue.', card_wrong: 'Different folder selected. Confirm {d}.',
@@ -919,6 +923,7 @@ function action() {
   return S.override === 'patch' ? 'patch' : 'loader';
 }
 
+const localOutput = kind => (S.info && S.info.outputs && S.info.outputs[kind]) || '';
 let lastDrivesKey = '';
 async function pollDrives() {
   if (S.vstat.state === 'ready' && has('list_drives') && !S.running) {
@@ -930,14 +935,18 @@ async function pollDrives() {
         const before = S.drives.map(x => x.path);
         S.drives = d;
         if (S.target.mode === 'drive' && !d.some(x => x.path === S.target.path)) {
-          const gone = S.target.path;
-          S.target = {mode: null, path: ''}; S.card = null;
-          if (outputPath($('np3Out').value) === gone) $('np3Out').value = '';
-          np3SlotAuto = true;
-          checkNp3Folder();
+          S.target = {mode: null, path: ''}; S.card = null; S.cardBusy = false; S.opened = null;
+          inspectTicket++;
         }
+        // The other tabs go back to the local folder when their card is gone.
+        const gone = before.filter(p => !d.some(x => x.path === p));
+        for (const kind of ['lut', 'sound', 'np3']) {
+          if (gone.includes(outputPath($(kind + 'Out').value))) $(kind + 'Out').value = localOutput(kind);
+        }
+        if (gone.length) { lutSlotAuto = true; np3SlotAuto = true; checkLutFolder(); checkNp3Folder(); }
         const fresh = d.find(x => !before.includes(x.path));
-        if (fresh && !S.target.mode && S.tab === 'build') selectTarget('drive', fresh.path);
+        const untouched = ['lut', 'sound', 'np3'].every(k => $(k + 'Out').value === localOutput(k)) && !lutBusy && !np3Busy;
+        if (fresh && !S.target.mode && (S.tab === 'build' || untouched)) selectTarget('drive', fresh.path);
         render();
       }
     }
@@ -1048,7 +1057,7 @@ function renderBuild() {
 }
 function renderDrives() {
   const tiles = [];
-  if (!S.drives.length) tiles.push(`<div class="empty"><span class="spin" style="opacity:.4"></span>${esc(t('no_card'))}</div>`);
+  if (!S.drives.length) tiles.push(`<div class="tile none">${ICON_SD}<div><div class="tn">${esc(t('no_card'))}</div><div class="ts">${esc(t('no_card_sub'))}</div></div></div>`);
   for (const d of S.drives) {
     const sel = S.target.mode === 'drive' && S.target.path === d.path;
     const tags = [];
@@ -1060,7 +1069,6 @@ function renderDrives() {
       ${tags.length ? `<div class="tags">${tags.join('')}</div>` : ''}</div></button>`);
   }
   tiles.push(`<button class="tile ${S.target.mode === 'local' ? 'sel' : ''}" data-drive="__local__">${ICON_FOLDER}<div><div class="tn">${t('local')}</div><div class="ts">${t('local_sub')}</div></div></button>`);
-  if (!S.drives.length) tiles.unshift(tiles.pop());
   $('driveTiles').innerHTML = tiles.join('');
   $('localRow').classList.toggle('hidden', S.target.mode !== 'local');
   // verdict
@@ -1134,6 +1142,7 @@ function renderDriveSelects() {
     sel.innerHTML = [`<option value="">${esc(t('drive_custom'))}</option>`, ...S.drives.map(d => `<option value="${esc(d.path)}">${esc(d.name)}</option>`)].join('');
     sel.value = S.drives.some(d => d.path === cur) ? cur : '';
     $(inId).classList.toggle('hidden', !!sel.value);
+    sel.parentElement.nextElementSibling.classList.toggle('hidden', S.drives.length > 0);
     sel.nextElementSibling.nextElementSibling.classList.toggle('hidden', !!sel.value);
   }
 }

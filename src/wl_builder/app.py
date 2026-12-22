@@ -399,6 +399,25 @@ def check_builder_update(mirrors, current):
 
 # ---------------------------------------------------------------- page API
 
+def has_media(root):
+    """Whether the drive ROOT holds a card. Windows keeps a card reader's letter while it is empty;
+    firmware versions up to v0.8.3 list those letters too, so the window checks them itself."""
+    if sys.platform != 'win32':
+        return True
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    old = ctypes.c_uint()
+    k32.SetThreadErrorMode(1, ctypes.byref(old))        # no "insert a disk" message box
+    try:
+        return bool(k32.GetVolumeInformationW(str(root), None, 0, None, None, None, None, 0))
+    finally:
+        k32.SetThreadErrorMode(old, None)
+
+
+def _with_media(drives):
+    return [d for d in drives if has_media(d['path'])]
+
+
 class Api:
     """Methods the page calls through window.pywebview.api; each runs on its own thread."""
 
@@ -636,6 +655,10 @@ class Api:
             res = dict(ok=False, key='failed', detail=str(exc), _error=True)
         if path:
             res = self._cards.check_result(path, res)
+        if method == 'list_drives' and isinstance(res, list):
+            res = _with_media(res)
+        elif method == 'initial' and isinstance(res, dict) and isinstance(res.get('drives'), list):
+            res['drives'] = _with_media(res['drives'])
         if self._cards and method == 'list_drives' and isinstance(res, list):
             self._cards.forget_missing(res)
         if method == 'build' and isinstance(res, dict) and res.get('ok') and res.get('kind') == 'patch':

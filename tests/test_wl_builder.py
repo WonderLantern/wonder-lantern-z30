@@ -239,6 +239,26 @@ class ApiRuleTests(unittest.TestCase):
             self.addCleanup(target.stop)
         self.api = app.Api()
 
+    def test_empty_card_readers_are_not_offered(self):
+        class Worker:
+            def alive(self):
+                return True
+
+            def call(self, method, args):
+                drives = [dict(path='F:\\'), dict(path='G:\\')]
+                return drives if method == 'list_drives' else dict(drives=drives)
+        self.api._worker, self.api._cards = Worker(), None
+        with patch.object(app, 'has_media', side_effect=lambda root: root == 'G:\\'):
+            self.assertEqual(self.api.call('list_drives'), [dict(path='G:\\')])
+            self.assertEqual(self.api.call('initial')['drives'], [dict(path='G:\\')])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'drive letters')
+    def test_has_media(self):
+        import os
+        free = next(c for c in 'ZYXWVUTSRQPONMLKJ' if not os.path.exists(c + ':\\'))
+        self.assertTrue(app.has_media(os.environ['SystemDrive'] + '\\'))
+        self.assertFalse(app.has_media(free + ':\\'))
+
     def test_only_the_latest_release_without_advanced_mode(self):
         with patch.object(repo, 'list_refs', return_value=(repo.summarize_refs(repo.parse_refs(advertisement())), 'ghfast')):
             v = self.api.versions(True)

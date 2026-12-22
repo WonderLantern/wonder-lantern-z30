@@ -308,9 +308,9 @@ def list_drives():
             if k32.GetDriveTypeW(root_str) != 2:  # DRIVE_REMOVABLE
                 continue
             vol = ctypes.create_unicode_buffer(261)
-            label = ''
-            if k32.GetVolumeInformationW(root_str, vol, len(vol), None, None, None, None, 0):
-                label = vol.value.strip()
+            if not k32.GetVolumeInformationW(root_str, vol, len(vol), None, None, None, None, 0):
+                continue                            # a card reader's letter without a (readable) card
+            label = vol.value.strip()
             p = Path(root_str)
             try:
                 flags = _drive_flags(p)
@@ -341,7 +341,7 @@ def list_drives():
             if not base.is_dir():
                 continue
             for p in sorted(base.iterdir()):
-                if not p.is_dir() or str(p) in seen:
+                if not p.is_mount() or str(p) in seen:      # a plain folder is not a card
                     continue
                 seen.add(str(p))
                 try:
@@ -498,7 +498,8 @@ class Api:
             outputs={'loader': str(next_free_kit(self._base / 'output')),
                      'patch': str(self.patch_folder()),
                      'sound': str(self._base / 'output' / 'sound'),
-                     'lut': str(self._base / 'output' / 'lut')},
+                     'lut': str(self._base / 'output' / 'lut'),
+                     'np3': str(self._base / 'output' / 'np3')},
             drives=list_drives(),
             builtin_luts=builtin_luts.list_presets(),
             lut_precise=True,

@@ -88,7 +88,7 @@ Three tabs at the top: **Build**, **Photo LUT** and **Shutter sound**; at the to
 | --- | --- |
 | 1 Code version | The program fetches the newest release (e.g. `v0.8.0`) from the repository and downloads it; normally nothing to do |
 | 2 Stock firmware | Choose `Z_30_0120.bin` once; it is remembered after the check |
-| 3 Memory card | Select the inserted card to check its loader once access is granted, or choose "Local folder" |
+| 3 Memory card | Lists inserted removable disks only, never an empty card reader; without one it asks you to insert a card and selects it once inserted. Its loader is checked once access is granted. You can also choose "Local folder" |
 | 4 Write features / Flash the loader | What this step does follows from the check; press the button |
 
 Hover a feature name for its description.
