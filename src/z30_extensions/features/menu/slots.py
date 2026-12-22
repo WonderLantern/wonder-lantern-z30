@@ -64,6 +64,8 @@ HIGH_BLOCKS = dict(
     # Cloud Color / NP3 Direct-ISP (photo/cloud_np3_ui.py): root + value, shares plut_rows + choice6 on open.
     np3_root=(282, 1), np3_value=(283, 1),
     # Open gate rows appended to the stock Frame size/frame rate list (research/cmos_window.py).
+    # Card builds with pre-capture, which exclude that page, use the first two for its root
+    # label and value (research/precapture_ui.py).
     open_gate=(284, 3),
     # The i menu's LUT strip title: "LUT: OFF" / "NN <name>" (photo/imenu_page2.py)
     plut_name=(287, 1),

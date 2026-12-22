@@ -36,7 +36,7 @@ ELIGIBLE = ('flag 0xC18292AC', 'UI state not 1/2', 'word 0xC2016904', 'word 0xC2
 ADMITTED = ('attr 0x1B2E', '0x1020BBC4()', '0x1020BC2E()', '0x1020BB8A()', '0x1006316E()',
             '0x10063166()', '0x10065964()', '0x1020BAEC()', '0x10062CEC() false',
             'callback slot 0x46 used', 'callback slot 0x47 used', 'CAP+0x40 count',
-            'file slot busy', 'file slot +4 busy')
+            'file slot busy', 'file slot +4 busy', 'waiting for AF to focus')
 REFUSE = ('', 'key changed', 'no media', 'media changed')
 
 

@@ -1082,6 +1082,13 @@ static u32 start(struct queue *q,volatile u32 *media,u32 callback) {
     result=pc_poll(q,q->epoch);
     return result==BUSY ? STARTED:result;
 }
+// The AF result: 0 none yet, 1 not in focus, 2 in focus (docs/af-tracking-research.md).
+// In manual focus (mode byte outside 1..4) there is none, so a half press alone is enough.
+#define AF_RESULT 0xc25a1e70u
+#define AF_MODE 0xc237c7f9u
+#define SETTLE 80u
+#define UNFOCUSED (1u<<14)                   // trace only, beside the admission bits
+static int focused(void) { return (u32)(BYTE(AF_MODE)-1)>3u || WORD(AF_RESULT)==2; }
 static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
     u32 phase=LOAD(q->phase);
     if (phase==FAULT) {
@@ -1120,8 +1127,13 @@ static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
     }
     u32 refuse=serial!=q->pressed_serial ? 1:!*media ? 2:*media!=q->pressed_media ? 3:0;
     u32 emask=refuse ? 0:eligible_mask(q), elapsed=now-q->pressed_at;
-    u32 amask=(refuse || emask || elapsed<80) ? 0:admitted_mask();
+    u32 amask=(refuse || emask || elapsed<SETTLE) ? 0:admitted_mask();
     u32 blocked=amask&~AF_BITS, hard=q->automatic ? emask&0xffffffu&~MODE_BITS:emask;
+    // A quick half press only to get back to live view must change nothing: the settings are
+    // borrowed and the burst started once the AF is in focus. One result is enough, because
+    // AF-C drops it between its cycles.
+    u32 waiting=q->automatic && !refuse && !hard && elapsed>=SETTLE && !q->adapted && !focused();
+    if (waiting) amask|=UNFOCUSED;
     // Trace the gates while settling, once per change, and on every refusal.
     if (LOAD(q->tracing) && (refuse || hard || elapsed>=press_limit(q) ||
         emask!=q->trace_gate[0] || amask!=q->trace_gate[1])) {
@@ -1131,7 +1143,9 @@ static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
     if (refuse || hard) {
         STORE(q->latch,WAIT_UP); return REFUSED;
     }
-    if (q->automatic && elapsed>=80 && !q->adapted) {
+    // The AF may take its time: the press only starts to age when it is in focus.
+    if (waiting) { q->pressed_at=now-SETTLE; return BUSY; }
+    if (q->automatic && elapsed>=SETTLE && !q->adapted) {
         q->adapted=1;
         if (keys()!=0x80000000u) return BUSY;
         if (too_slow(q)) { STORE(q->latch,WAIT_UP); return REFUSED; }
@@ -1140,7 +1154,7 @@ static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
         if (rc!=OK) return rc;
     }
     if (elapsed>=press_limit(q)) { STORE(q->latch,WAIT_UP); return TIMEOUT; }
-    if (elapsed<80 || emask || blocked) return BUSY;
+    if (elapsed<SETTLE || emask || blocked) return BUSY;
     if (q->automatic) {
         // The frame allowance follows the release mode a little later than the setting does.
         u32 request[5];

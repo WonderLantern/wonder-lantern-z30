@@ -52,6 +52,7 @@ KNOWN_TAGS = {
     0x31544C57: '3d-tracking',
     0x31424C57: 'bitrate-slowmo-uncap',
     0x31574C57: 'wireless-research',
+    0x31435057: 'pre-capture',
 }
 
 

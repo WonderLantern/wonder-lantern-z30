@@ -615,6 +615,7 @@ class QueueTests(unittest.TestCase):
         for site in (0x10465984, 0x10465990):
             self.u.hook_add(UC_HOOK_CODE, stock_setting, begin=site, end=site)
         self.follow()
+        self.focus(2)                                    # AF-S, in focus
         self.assertEqual(self.call('enable', 0), OK)
         self.assertEqual(self.call('select', row, MEDIA_CELL, self.plan.features['jpeg_callback']), OK)
         self.assertEqual(self.call('row'), row)
@@ -625,6 +626,10 @@ class QueueTests(unittest.TestCase):
         s = self.settings
         self.attrs.update({0x57b: s[0x57b], 0x209: s[0x209], 0x20a: s[0x20a], 8: s[8],
                            0x1900: 0 if s[8] or not s[0x209] else 1 if s[0x20a] else 2})
+
+    def focus(self, result, mode=1):
+        self.put(0xC25A1E70, result)                     # 0 no result, 1 not in focus, 2 in focus
+        self.u.mem_write(0xC237C7F9, bytes([mode]))      # 0 MF, 1 AF-S, 2 AF-C, 3 AF-A, 4 AF-F
 
     def cycle(self, ms, sw=HALF):
         self.key(ms, sw)
@@ -966,6 +971,64 @@ class QueueTests(unittest.TestCase):
         self.cycle(150)
         self.assertEqual(self.cycle(200), STARTED)
         self.assertFalse(self.writes)
+
+    def test_half_press_without_focus_changes_nothing(self):
+        for mode in (1, 2, 3, 4):
+            for result in (0, 1):
+                with self.subTest(mode=mode, result=result):
+                    self.reset_machine()
+                    self.automatic()
+                    self.focus(result, mode)
+                    for t in range(100, 3100, 50):       # no time limit, no setting touched
+                        self.assertEqual(self.cycle(t), BUSY, t)
+                    self.cycle(3100, 0)
+                    self.cycle(4700, 0)
+                    self.assertFalse(self.writes)
+                    self.assertFalse(self.bursts)
+                    # The next press, in focus, starts as usual.
+                    self.focus(2, mode)
+                    for t in (5000, 5050, 5100):
+                        self.assertEqual(self.cycle(t), BUSY, t)
+                    self.assertEqual(self.cycle(5150), STARTED)
+
+    def test_starts_when_a_slow_af_gets_there(self):
+        self.automatic()
+        self.focus(0)
+        for t in range(100, 2500, 50):
+            self.assertEqual(self.cycle(t), BUSY, t)
+        self.assertFalse(self.writes)
+        self.focus(2)
+        self.assertEqual(self.cycle(2500), BUSY)
+        self.assertEqual(self.writes, self.BORROW)
+        self.focus(0, 2)                                 # AF-C drops the result between cycles
+        self.assertEqual(self.cycle(2550), STARTED)
+        # The window counts from the focus, not from the key.
+        self.assertGreaterEqual(self.get(Q + 12), 2350)
+        self.expose(2600, 2690, 2780, 2870, 2960)
+        self.key(3000, FULL)
+        self.assertEqual(self.cycle(3010, FULL), STOP)
+        self.assertIsNotNone(self.end_burst(3050, FULL))
+        self.end_shot()
+        for i, t in enumerate((2600, 2690, 2780, 2870, 2960)):
+            self.file(16 * (i + 1), t)
+        self.assertGreaterEqual(len(self.saved), 4)
+        self.assertFalse(self.get(Q + 15 * 4))
+
+    def test_full_press_before_focus_is_a_stock_shot(self):
+        self.automatic()
+        self.focus(0)
+        self.cycle(100)
+        self.cycle(200)
+        self.focus(2)
+        for t in range(250, 1000, 50):
+            self.cycle(t, FULL)
+        self.assertFalse(self.writes)
+        self.assertFalse(self.bursts)
+
+    def test_manual_focus_needs_no_af_result(self):
+        self.automatic()
+        self.focus(0, 0)
+        self.start_burst()
 
     def test_waits_for_the_capture_side_and_gives_up_cleanly(self):
         self.automatic()

@@ -191,11 +191,11 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.photo.focus_lock import prepare
         prepare(plan)
     if precapture_jpeg:
-        # research (card builds): JPEG pre-capture controller on the menu's video page,
+        # research (card builds): pre-capture controller with its page in the Photo category,
         # docs/jpeg-precapture-queue.md. precapture_jpeg(plan) installs the queue and
         # sets plan.features['jpeg_controller'] before the menu page is built.
-        if not card or not menu_tab or 'bitrate-slowmo-uncap' in features or cmos_window:
-            raise ValueError('JPEG pre-capture is a card research build with the menu tab, without the bitrate page')
+        if not card or not menu_tab or not ready_banner or cmos_window:
+            raise ValueError('Pre-capture needs a card build with the menu tab and the ready banner, without the CMOS window page')
         precapture_jpeg(plan)
     if live_photo:
         # research (card builds): Live Photo on the menu's video page, docs/live-photo.md.
@@ -221,7 +221,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
             cmos_window=bool(cmos_window), native_og=bool(cmos_window and cmos_window.get('native_og')),
-            precapture_probe='jpeg' if precapture_jpeg else False, live_photo=bool(live_photo),
+            precapture=bool(precapture_jpeg), live_photo=bool(live_photo),
             build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
     if cmos_window:
         # research (card builds): CMOS readout-window page + read-only PTP 0x9FF1,
