@@ -649,7 +649,7 @@ class LivePhotoTests(unittest.TestCase):
         self.result(camera, 'probe')
         self.assertEqual((camera.finish(), camera.fed), ([], 0))
         self.assertEqual(len(camera.files['A:\\WL_LIVE.YUV']), 0x339800)
-        self.assertAlmostEqual(camera.call(camera.f['functions']['lp_rate'], camera.state), 300, delta=20)
+        self.assertAlmostEqual(camera.field('fps10'), 300, delta=20)
         camera = run(((1100, HALF), (4000, 0)), mode=PROBE, frames=False)
         self.result(camera, 'no_frames')
         self.assertEqual(camera.finish(), [])
@@ -668,7 +668,29 @@ class LivePhotoTests(unittest.TestCase):
         names = re.search(r'enum result \{(.*?)\}', lp.SOURCE.read_text(encoding='utf-8'), re.S)[1].split(',')
         self.assertEqual([n.strip() for n in names][1:12][-1], 'R_WRITE')
         self.assertEqual(len(ui.STATUS), 4 + 11)
-        self.assertLessEqual(set(ui.CHINESE), set(ui.STATUS + ui.CHOICES))
+
+    def test_icon_shows_that_live_photo_is_on(self):
+        camera = Camera()
+        icon = lambda: camera.call(camera.f['functions']['lp_icon'], camera.state)
+        self.assertEqual(icon(), 0)
+        camera.set('mode', LIVE)
+        for step in range(7):                          # idle, recording .. saving: one icon
+            camera.set('step', step)
+            self.assertEqual(icon(), 1)
+        camera.set('result', RESULT['no_jpeg'])
+        self.assertEqual(icon(), 1)
+        camera.set('mode', OFF)
+        self.assertEqual(icon(), 0)
+        camera.set('mode', LIVE)
+        camera.set('hold', 1)                          # needs a restart: not working any more
+        self.assertEqual(icon(), 0)
+
+    def test_icon_pixels(self):
+        from z30_extensions.features.research import live_photo_osd as osd
+        icon = osd.pixels()
+        self.assertEqual(len(icon), osd.W * osd.H * 4)
+        self.assertEqual(set(icon[3::4]), {0, 255})
+        self.assertEqual(len(shared()['plan'].features['live_photo_osd']['templates']), 1)
 
     # The hook sites run their real stock code here.
     def site(self, start, end, armed, stock=(), **registers):

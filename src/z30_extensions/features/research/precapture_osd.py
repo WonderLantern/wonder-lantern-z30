@@ -44,14 +44,16 @@ def pixels(working):
     return bytes(out)
 
 
-def add(plan, state, icon, previous):
-    """Register before ready_banner.add. The renderer alone owns previous[2]."""
+def add(plan, state, icon, previous, *, images=None, name='precapture_osd'):
+    """Register before ready_banner.add. The renderer alone owns previous[2].
+    icon(state) returns 0 for nothing, else the number of the image (one or two W x H RGBA images,
+    by default pre-capture's ready and working icons)."""
     templates = []
-    for working in (False, True):
+    for rgba in images or (pixels(False), pixels(True)):
         plan.alloc(bytes((-plan.address) % osd.PIXEL_ALIGN))
-        image = plan.alloc(pixels(working))
+        image = plan.alloc(rgba)
         if image % osd.PIXEL_ALIGN:
-            raise ValueError('Unaligned pre-capture icon')
+            raise ValueError('Unaligned live-view icon')
         templates.append(plan.alloc(osd.descriptor(image, W, H, X, Y)))
 
     # Never call OpenVG from capture or file tasks. Erase only a previously
@@ -85,7 +87,7 @@ def add(plan, state, icon, previous):
       paint:
         cmp r5,#2;beq working;{c('r1', templates[0])}b issue;
       working:
-        {c('r1', templates[1])}
+        {c('r1', templates[-1])}
       issue:
         mov r0,sp;movs r2,#0x5c;{call(0x10199BDC, thumb=False)}
         mov r0,sp;{call(osd.IMAGE)}
@@ -98,4 +100,4 @@ def add(plan, state, icon, previous):
         add sp,#0x60;pop {{r4-r8,pc}};
     ''', draw, 448))
     plan.overlay_draw_extras = [*getattr(plan, 'overlay_draw_extras', ()), draw]
-    plan.features['precapture_osd'] = dict(draw=draw, templates=templates, box=[X, Y, W, H])
+    plan.features[name] = dict(draw=draw, templates=templates, box=[X, Y, W, H])

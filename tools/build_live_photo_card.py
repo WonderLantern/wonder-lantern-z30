@@ -3,14 +3,14 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Build the Live Photo trial (Z30 C 1.20) as a card WL.PATCH. See docs/live-photo.md.
 
-Built through the normal card pipeline (build.py build(live_photo=...), card.write_kit). Its menu
-page takes the video/bitrate slot, so 'full' here is every full feature except
-bitrate-slowmo-uncap. The read-only PTP operation 0x9FF1 for tools/live_photo_trace.py is
+Built through the normal card pipeline (build.py build(live_photo=...), card.write_kit) with the 8th
+menu tab and, by default, every full feature. The extension menu gets the row Photo > Live Photo
+(OFF / ON), saved in Z30/WL.CFG; an icon on the photo live view shows that it is on. The read-only PTP operation 0x9FF1 for tools/live_photo_trace.py is
 included; every other opcode goes on to the resident EG's hook, so z30_ptp_xfer.py keeps working.
 
 RESIDENT_DIR holds the flashed resident EG209020.BIN + .json (any device kit folder).
 
-  python tools/build_live_photo_card.py --source Z_30_0120.bin --resident-dir build/kit-shared-popup2 --output build/kit-live-photo4
+  python tools/build_live_photo_card.py --source Z_30_0120.bin --resident-dir build/kit-shared-popup2 --output build/kit-live-photo5
 """
 import argparse
 import json
@@ -28,19 +28,14 @@ def main():
     p.add_argument('--source', type=Path, required=True)
     p.add_argument('--resident-dir', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--build-tag', default='live-photo4')
+    p.add_argument('--build-tag', default='live-photo5')
     p.add_argument('--preset', nargs='+', default=['full'])
     a = p.parse_args()
     from build_card import print_kit
     from build_cmos_window_card import resident_ptp_hook
     from z30_extensions import card
-    from z30_extensions.build import FULL_FEATURES
     from z30_extensions.features.research import live_photo
     from z30_extensions.features.research.ptp_read import add as add_ptp_read
-    presets = []
-    for name in a.preset:
-        presets += [f for f in FULL_FEATURES if f != 'bitrate-slowmo-uncap'] if name == 'full' else [name]
-    presets = list(dict.fromkeys(presets))
     if a.output.exists():
         p.error('Choose a new output folder')
     compiled = live_photo.compile_code()
@@ -62,14 +57,14 @@ def main():
 
     card.build = build
     try:
-        kit = card.write_kit(a.source, presets, a.output, patch_only=True, menu_tab=True,
+        kit = card.write_kit(a.source, a.preset, a.output, patch_only=True, menu_tab=True,
                              build_tag=a.build_tag, fat32_compat=True)
     finally:
         card.build = stock_build
-    info = dict(camera_verified=False, build_tag=a.build_tag, presets=presets, link_base=hex(card.LINK_BASE),
+    info = dict(camera_verified=False, build_tag=a.build_tag, presets=a.preset, link_base=hex(card.LINK_BASE),
                 live_photo=seen[card.LINK_BASE]['live_photo'])
     (a.output / 'live-photo-report.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
-    print_kit(kit, presets)
+    print_kit(kit, a.preset)
 
 
 if __name__ == '__main__':

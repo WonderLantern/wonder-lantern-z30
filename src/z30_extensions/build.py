@@ -198,10 +198,11 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             raise ValueError('Pre-capture needs a card build with the menu tab and the ready banner, without the CMOS window page')
         precapture_jpeg(plan)
     if live_photo:
-        # research (card builds): Live Photo on the menu's video page, docs/live-photo.md.
-        # live_photo(plan) installs the code and hooks and sets plan.features['live_photo'].
-        if not card or not menu_tab or 'bitrate-slowmo-uncap' in features or cmos_window or precapture_jpeg:
-            raise ValueError('Live Photo is a card research build with the menu tab, without the bitrate page')
+        # research (card builds): Live Photo with its page in the Photo category, docs/live-photo.md.
+        # live_photo(plan) installs the code, hooks and icon and sets plan.features['live_photo'].
+        # Pre-capture uses the same photo-file hook, memory pool, text slots and icon place.
+        if not card or not menu_tab or not ready_banner or cmos_window or precapture_jpeg:
+            raise ValueError('Live Photo needs a card build with the menu tab and the ready banner, without pre-capture and the CMOS window page')
         live_photo(plan)
     # The menu tab always brings the framework: its root has at least the status page.
     # The card Core brings it for its Mods page (Experimental > Mods, features/card/mods_ui.py).

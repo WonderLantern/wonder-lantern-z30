@@ -19,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 from ...assembly import assemble, constant as c, invoke
+from . import live_photo_osd
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / 'research/live_photo/live_photo.c'
@@ -28,8 +29,8 @@ CODE_LIMIT = 16384
 FLAGS = ['-Os', '-mthumb', '-mcpu=cortex-a9', '-mfloat-abi=soft', '-Wall', '-Wextra', '-Werror', '-fpie',
          '-fvisibility=hidden', '-ffreestanding', '-fno-builtin', '-fno-jump-tables', '-nostdlib']
 EXPORTS = ('lp_frames', 'lp_photo', 'lp_encoder', 'lp_closure', 'lp_merge', 'lp_tick', 'lp_select',
-           'lp_mode', 'lp_status', 'lp_rate')
-FIELDS = ('callback', 'magic', 'mode', 'step', 'result', 'hold', 'owned', 'saved', 'gen', 'p3_done', 'armed', 'watch', 'square', 'stopping', 'frame',
+           'lp_status', 'lp_icon')
+FIELDS = ('callback', 'magic', 'mode', 'step', 'result', 'hold', 'owned', 'saved', 'fps10', 'gen', 'p3_done', 'armed', 'watch', 'square', 'stopping', 'frame',
           'photo_id', 'wr', 'ring', 'pub', 'id1d', 'id2e', 'returned', 'stopped', 'error', 'au_count', 'au', 'src',
           'fed', 'real', 'clip', 'clip_lo', 'clip_first', 'clip_count', 'trace_head', 'trace')
 GATE, QUEUE, LEAVE = 0x10099434, 0x100EDF18, 0x100A6E8C
@@ -102,7 +103,8 @@ def compile_code():
 
 
 def add(plan, compiled):
-    """Code, state and hooks. Sets plan.features['live_photo'] for the menu page and the trace reader."""
+    """Code, state, hooks and the live-view icon. Sets plan.features['live_photo'] for the menu page and the
+    trace reader."""
     code = plan.alloc(compiled['code'])
     f = {name: code + offset for name, offset in compiled['functions'].items()}
     state = plan.alloc(bytes(STATE_SIZE))
@@ -167,6 +169,7 @@ def add(plan, compiled):
         mov r1,r4;{c('r0', 0x041A0031)}ldr r2,[r5,#0x14];{c('lr', (LEAVE + 10) | 1)}bx r2;''')
     plan.features['live_photo'] = dict(state=state, functions=f, fields=compiled['fields'],
                                        callback=callback, revision=compiled['revision'])
+    live_photo_osd.add(plan, state, f['lp_icon'])
 
 
 if __name__ == '__main__':

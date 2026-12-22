@@ -24,7 +24,7 @@ from .slots import BLOCKS, check_refresh, shared
 # whose build has one member puts that member straight on the root; an empty one
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
-CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'precap')),
+CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'precap', 'live')),
               ('effects', 'Image effects', ('plut', 'plutst', 'np3', 'soft', 'skin', 'grain', 'stamp')),
               ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'flock', 'level', 'cdisp', 'rednight', 'star', 'portrait')),
               ('video', 'Video', ('bitrate', 'gyro')),
@@ -156,19 +156,19 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if sum(map(bool, (cmos_dump, cmos_trace, cmos_spi, cmos_window))) > 1:
         raise ValueError('Choose one CMOS research page: dump, trace, spi or window')
     cmos_dump = cmos_dump or cmos_trace or cmos_spi or cmos_window
-    if live_photo and (wireless or bitrate or precapture_probe or lut_sd or cmos_dump or cmos_window):
-        raise ValueError('The Live Photo page takes the bitrate slot: build it without the bitrate, wireless and research pages')
     if cmos_dump and (wireless or bitrate or precapture_probe or lut_sd):
         raise ValueError('CMOS data dump needs the independent experimental page slot')
     if precapture and (cmos_window or not getattr(plan, 'card', False)):
         raise ValueError('The pre-capture page needs a card build without the CMOS window page (shared text slots)')
+    if live_photo and (precapture or cmos_window or not getattr(plan, 'card', False)):
+        raise ValueError('The Live Photo page needs a card build without the pre-capture and CMOS window pages (shared text slots)')
     if wireless and bitrate:
         raise ValueError('Wireless research menu and bitrate menu currently share one owned page slot')
     if mods and modules:
         raise ValueError('The card Mods page and the research SD module host share one text slot block')
-    bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump or live_photo
+    bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or precapture)
+    grouped = bool(menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or precapture or live_photo)
     if not (sound or grouped):
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -226,7 +226,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if fnkey:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
-    if precapture:
+    if precapture or live_photo:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if imenu:
@@ -240,14 +240,14 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sizes.update(ensure=sizes['ensure'] + 256, getter=sizes['getter'] + 128,
                      route=sizes['route'] + 128, action=sizes['action'] + 256,
                      render=sizes['render'] + 64)
-    has_picker = bool(zebra or soft or grain or stamp or gyro or cdisp or cmos_window or precapture)
+    has_picker = bool(zebra or soft or grain or stamp or gyro or cdisp or cmos_window or precapture or live_photo)
     if has_picker:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
     present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, np3=plut, soft=soft, skin=skin,
-               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, precap=precapture, sound=sound and grouped).items() if on}
+               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, precap=precapture, live=live_photo, sound=sound and grouped).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
     status = None
@@ -370,8 +370,6 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if bitrate:
         if lut_sd:
             from ..lut import ui as bu
-        elif live_photo:
-            from ..research import live_photo_ui as bu
         elif precapture_probe:
             from ..research import precapture_probe as bu
         elif cmos_window:
@@ -489,6 +487,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Pre-capture (docs/jpeg-precapture-queue.md): OFF / 3 / 5 frames, a row of the photo category.
         from ..research import precapture_ui as pcu
         register('precap', pcu, pcu.ROWS, restore=('precap_restore',))
+    if live_photo:
+        # Live Photo (docs/live-photo.md): OFF / ON, a row of the photo category.
+        from ..research import live_photo_ui as lpu
+        register('live', lpu, lpu.ROWS, restore=('live_restore',))
     if netpr:
         # Network priority (v96): always a root row; the IMU tick applies it.
         from ..connect import net_priority_ui as npu
