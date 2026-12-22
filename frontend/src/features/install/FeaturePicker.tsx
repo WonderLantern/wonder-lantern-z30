@@ -24,7 +24,9 @@ export function FeaturePicker(): JSX.Element | null {
   const full = !!states.full;
   const toggleEverything = (): void => {
     appStore.setState(s => {
-      if (!s.states.full) return { ...s, states: seedFull(s.info?.full ?? []), customOpen: true };
+      // 旧页 1998–2003：满选点击 → 退到逐项全开的自定义并展开面板；
+      // 非满选点击 → 恢复满选。开合状态只在退场分支设置。
+      if (s.states.full) return { ...s, states: seedFull(s.info?.full ?? []), customOpen: true };
       return { ...s, states: { full: true } };
     });
   };

@@ -128,7 +128,7 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
   const checkUpdate = async (): Promise<void> => {
     setUpdState(t('checking'));
     try {
-      showBuilderUpdate(await bridge.builder_update(), true);
+      showBuilderUpdate(await bridge.builder_update(), true, setUpdState);
     } catch (e) {
       setUpdState(String(e));
     }
@@ -240,7 +240,7 @@ function mergeSettings(r: unknown): void {
   }));
 }
 
-function showBuilderUpdate(r: unknown, manual: boolean): void {
+function showBuilderUpdate(r: unknown, manual: boolean, setUpdState: (msg: string) => void): void {
   const rec = r !== null && typeof r === 'object' && !Array.isArray(r) ? (r as Record<string, unknown>) : null;
   if (!rec || rec.ok !== true) {
     if (manual) setUpdState(typeof rec?.error === 'string' && rec.error ? rec.error : 'error');

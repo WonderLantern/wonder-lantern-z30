@@ -37,13 +37,14 @@ export function applyLutToPixels(src: PixSrc, grid: PvGrid | null): Uint8Clamped
   return applyTrilinear(src.data, grid.grid, grid.n);
 }
 
-/** 缩略图：照片中心 3:2 裁切缩到 192×128（旧 pvAdd 的 cover-crop）。
+/** 缩略图：照片中心 cover 裁切缩到 192×128（旧 pvAdd 的 canvas cover-crop）。
  *  最近邻重采样 —— 旧页走 canvas 平滑缩放，缩略图为装饰性差异。 */
 export function cropSmall(src: PixSrc, tw = 192, th = 128): PixSrc {
   const s = Math.max(tw / src.w, th / src.h);
   const data = new Uint8ClampedArray(tw * th * 4);
-  const ox = (src.w * s - tw) / 2;
-  const oy = (src.h * s - th) / 2;
+  // 中心窗起点换算到源像素：目标侧裁掉量 ÷ 缩放系数
+  const ox = (src.w - tw / s) / 2;
+  const oy = (src.h - th / s) / 2;
   for (let y = 0; y < th; y++) {
     for (let x = 0; x < tw; x++) {
       const sx = Math.min(src.w - 1, Math.floor(ox + x / s));

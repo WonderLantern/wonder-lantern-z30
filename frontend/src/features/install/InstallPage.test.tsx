@@ -74,9 +74,9 @@ function seedApp(over: Partial<AppState> = {}): void {
 }
 
 /** 版本就绪、源已校验、单卡自动选中的构建页场景；卡信息由调用方给定。 */
-function seedReady(card: CardInfo): BuilderBridge {
+function seedReady(card: CardInfo, info: FeatureInfo = INFO): BuilderBridge {
   seedApp({
-    info: INFO,
+    info,
     vstat: { state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['inspect_card', 'build'] },
     vers: {
       online: true,
@@ -244,4 +244,705 @@ test('版本模态框：选择后轮询进度，ready 后方法表更新', async
   expect(appStore.getState().vstat.state).toBe('ready');
   expect(has('convert_lut')).toBe(true);
   expect(bridge.call.mock.calls.some(c => c[0] === 'initial')).toBe(true);
+});
+
+// ---------------------------------------------------------------------------
+// 新增覆盖：设置模态框（测速轮询、自定义前缀、高级开关、检查更新、语言与
+// 主题）、版本模态框（占位、锁定、高级分组）、四个步骤组件的分支渲染。
+// ---------------------------------------------------------------------------
+
+const MODS_INFO: FeatureInfo = {
+  presets: ['full', 'liveview-dual'],
+  full: ['liveview-dual'],
+  titles: { zh: { full: '全部功能', 'liveview-dual': '直方图＋水平仪' }, en: {} },
+  labels: { zh: {}, en: {} },
+  mods: [{ id: 'm1', title: '实验模块', file: 'mod.lua' }],
+};
+const MISSING: CardInfo = { ok: false, status: 'missing' };
+const PRESENT: CardInfo = { ok: true, status: 'present' };
+const LATEST_SHA = 'b'.repeat(40);
+
+/** 与两个镜像源的完整版本列表（发布/标签/分支/提交/内置）。 */
+const VERS_FULL: VersionsInfo = {
+  online: true,
+  error: '',
+  mirror: 'auto',
+  checked_at: 0,
+  stale: false,
+  latest: { name: 'v1.2.0', sha: SHA },
+  releases: [
+    { name: 'v1.2.0', sha: SHA, cached: true },
+    { name: 'v1.1.0', sha: 'd'.repeat(40) },
+  ],
+  tags: [{ name: 'beta', sha: 'e'.repeat(40) }],
+  branches: [{ name: 'main', sha: SHA }],
+  downloaded: [{ sha: SHA, label: 'v1.2.0', cached: true }],
+  builtin: { label: '1.2.0', is_latest: false },
+};
+
+test('设置：测速按钮轮询 speed_state 并展示各行结果与最快标记', async () => {
+  vi.useFakeTimers();
+  try {
+    seedApp({
+      mirrors: [
+        { id: 'gh', name: 'GitHub' },
+        { id: 'jsd', name: 'jsDelivr' },
+      ],
+    });
+    const bridge = baseBridge();
+    bridge.speed_test = vi.fn(async () => ({
+      running: true,
+      everything: true,
+      best: '',
+      rows: { gh: { state: 'speed' }, jsd: { state: 'check' } },
+    }));
+    let polls = 0;
+    bridge.speed_state = vi.fn(async () => {
+      polls += 1;
+      if (polls <= 1) return { running: false, everything: false, best: '', rows: {} };
+      if (polls === 2) {
+        return { running: true, everything: true, best: '', rows: { gh: { state: 'ok', rate: 2e6 }, jsd: { state: 'wait' } } };
+      }
+      return { running: false, everything: true, best: 'gh', rows: { gh: { state: 'ok', rate: 3e6 }, jsd: { state: 'down' } } };
+    });
+    setBridgeForTesting(bridge);
+    render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    fireEvent.click(screen.getByRole('button', { name: '测速' }));
+    expect(bridge.speed_test).toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // 运行中：按钮显示已完成数，未完成的源显示等待测速
+    expect(screen.getByRole('button', { name: '1/2' })).toBeTruthy();
+    expect(screen.getByText('等待测速')).toBeTruthy();
+    expect(screen.getByText('2.0 MB/s')).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(screen.getByText('3.0 MB/s')).toBeTruthy();
+    expect(screen.getByText('最快')).toBeTruthy();
+    expect(screen.getByText('不可用')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '重新测速' })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('设置：自定义前缀输入触发保存，保存异常时显示原始错误', async () => {
+  seedApp({ settings: { mirror: 'custom', custom_prefix: '', advanced: false } });
+  const bridge = baseBridge();
+  let fail = false;
+  bridge.save_settings = vi.fn(async () => {
+    if (fail) throw new Error('disk full');
+    return null;
+  });
+  setBridgeForTesting(bridge);
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  const prefix = screen.getByPlaceholderText('https://example.com/');
+  fireEvent.change(prefix, { target: { value: 'https://mirror.example/' } });
+  await waitFor(() => expect(bridge.save_settings).toHaveBeenCalledWith({ custom_prefix: 'https://mirror.example/' }));
+  fail = true;
+  fireEvent.change(prefix, { target: { value: 'https://mirror2.example/' } });
+  await waitFor(() => expect(screen.getByText('Error: disk full')).toBeTruthy());
+});
+
+test('设置：关闭高级模式且当前为旧版本时自动改选最新发布版', async () => {
+  vi.useFakeTimers();
+  try {
+    seedApp({
+      settings: { mirror: 'auto', custom_prefix: '', advanced: true },
+      vstat: { state: 'ready', sel: { kind: 'release', name: 'v1.1.0', sha: SHA } },
+      vers: {
+        online: true,
+        error: '',
+        mirror: 'auto',
+        checked_at: 0,
+        stale: false,
+        latest: { name: 'v1.2.0', sha: LATEST_SHA },
+        releases: [{ name: 'v1.2.0', sha: LATEST_SHA }],
+        tags: [],
+        branches: [],
+        downloaded: [],
+        builtin: { label: '1.2.0', is_latest: false },
+      },
+    });
+    const bridge = baseBridge();
+    bridge.save_settings = vi.fn(async () => ({ mirror: 'auto', custom_prefix: '', advanced: false }));
+    bridge.select_version = vi.fn(async () => ({ ok: true }));
+    bridge.version_status = vi.fn(async () => ({ state: 'ready', sel: { kind: 'release', name: 'v1.2.0', sha: LATEST_SHA }, methods: ['inspect_card'] }));
+    setBridgeForTesting(bridge);
+    render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+    const adv = screen.getByRole('checkbox') as HTMLInputElement;
+    expect(adv.checked).toBe(true);
+    fireEvent.click(adv);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(bridge.select_version).toHaveBeenCalledWith({ kind: 'release', name: 'v1.2.0', sha: LATEST_SHA });
+    expect(appStore.getState().settings.advanced).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('设置：检查更新显示已是最新、新版本横幅与失败文案', async () => {
+  seedApp({ builder: '2.0.0', code: 'Z30C120' });
+  const bridge = baseBridge();
+  bridge.builder_update = vi.fn()
+    .mockResolvedValueOnce({ ok: true, newer: false })
+    .mockResolvedValueOnce({ ok: true, newer: true, latest: 'builder-v3.0.0', url: 'https://dl/x', mirror_url: '' })
+    .mockResolvedValueOnce({ ok: false, error: 'boom' });
+  setBridgeForTesting(bridge);
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  const btn = screen.getByRole('button', { name: '检查更新' });
+  // ok+not newer → 「已是最新」，无横幅
+  fireEvent.click(btn);
+  expect(await screen.findByText('已是最新')).toBeTruthy();
+  expect(appStore.getState().updateBanner).toBeNull();
+  // ok+newer → 横幅副作用 + 去前缀的更新文案
+  fireEvent.click(btn);
+  await waitFor(() => expect(appStore.getState().updateBanner?.latest).toBe('3.0.0'));
+  expect(await screen.findByText('构建器有新版本 3.0.0')).toBeTruthy();
+  // ok:false → 显示后端错误文案
+  fireEvent.click(btn);
+  expect(await screen.findByText('boom')).toBeTruthy();
+  // 真实拒绝路径：catch 显示 String(e)
+  bridge.builder_update = vi.fn(async () => {
+    throw new Error('offline');
+  });
+  fireEvent.click(btn);
+  expect(await screen.findByText('Error: offline')).toBeTruthy();
+});
+
+test('设置：主题三态循环写入 localStorage，语言按钮中英互换', () => {
+  seedApp();
+  const bridge = baseBridge();
+  bridge.save_settings = vi.fn(async (s: unknown) => s);
+  setBridgeForTesting(bridge);
+  const view = render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  expect(screen.getByRole('button', { name: '主题：自动' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '主题：自动' }));
+  expect(appStore.getState().theme).toBe('light');
+  expect(window.localStorage.getItem('theme')).toBe('light');
+  expect(screen.getByRole('button', { name: '主题：浅色' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '主题：浅色' }));
+  expect(appStore.getState().theme).toBe('dark');
+  expect(window.localStorage.getItem('theme')).toBe('dark');
+  fireEvent.click(screen.getByRole('button', { name: '主题：深色' }));
+  expect(appStore.getState().theme).toBe('auto');
+  expect(window.localStorage.getItem('theme')).toBe('auto');
+  // 模态框自身不订阅语言；rerender 后按钮文案翻转
+  fireEvent.click(screen.getByRole('button', { name: 'English' }));
+  expect(bridge.save_settings).toHaveBeenCalledWith({ language: 'en' });
+  view.rerender(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  expect(screen.getByRole('button', { name: '中文' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '中文' }));
+  expect(bridge.save_settings).toHaveBeenLastCalledWith({ language: 'zh' });
+  view.rerender(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  expect(screen.getByRole('button', { name: 'English' })).toBeTruthy();
+});
+
+test('版本模态框：vers 为空时显示占位并触发一次加载', async () => {
+  seedApp();
+  const bridge = baseBridge();
+  bridge.versions = vi.fn(async () => null);
+  setBridgeForTesting(bridge);
+  render(<VersionModal bridge={bridge} open onClose={() => undefined} />);
+  expect(screen.getByText('—')).toBeTruthy();
+  await waitFor(() => expect(bridge.versions).toHaveBeenCalledWith(false));
+});
+
+test('版本模态框：非高级模式锁定旧发布版并标出最新与已下载', () => {
+  seedApp({ vers: VERS_FULL, vstat: { state: 'ready', sel: { kind: 'builtin', name: '' } } });
+  const bridge = baseBridge();
+  setBridgeForTesting(bridge);
+  const onClose = vi.fn();
+  render(<VersionModal bridge={bridge} open onClose={onClose} />);
+  expect(screen.getByText('🔒 仅可使用最新版本（高级模式可选其他）')).toBeTruthy();
+  const latest = screen.getByRole('button', { name: /v1\.2\.0/ });
+  expect(latest.disabled).toBe(false);
+  expect(latest.textContent).toContain('最新');
+  expect(latest.textContent).toContain('已下载');
+  const older = screen.getByRole('button', { name: /v1\.1\.0/ }) as HTMLButtonElement;
+  expect(older.disabled).toBe(true);
+  expect(older.textContent).toContain('🔒');
+  fireEvent.click(older);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(latest);
+  expect(onClose).toHaveBeenCalled();
+  expect(bridge.select_version).toHaveBeenCalledWith({ kind: 'release', name: 'v1.2.0', sha: SHA });
+});
+
+test('版本模态框：高级模式分组齐全并走通提交/SHA/本地源码选择', async () => {
+  seedApp({
+    settings: { mirror: 'auto', custom_prefix: '', advanced: true },
+    vers: VERS_FULL,
+    vstat: { state: 'ready', sel: { kind: 'builtin', name: '' } },
+  });
+  const bridge = baseBridge();
+  bridge.commits = vi.fn()
+    .mockResolvedValueOnce({ ok: true, commits: [{ sha: 'c'.repeat(40), title: 'fix bug', cached: true }] })
+    .mockResolvedValueOnce({ ok: false, key: 'failed', detail: 'boom' });
+  bridge.choose_folder = vi.fn(async () => '/src/wl');
+  setBridgeForTesting(bridge);
+  const onClose = vi.fn();
+  render(<VersionModal bridge={bridge} open onClose={onClose} />);
+  expect(screen.getByText('其他标签')).toBeTruthy();
+  expect(screen.getByText('分支')).toBeTruthy();
+  expect(screen.getByText('最近提交')).toBeTruthy();
+  expect(screen.getByText('程序内置')).toBeTruthy();
+  expect(screen.getByRole('button', { name: /程序内置 1\.2\.0/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: /beta/ })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'main' })).toBeTruthy();
+  // 提交列表：成功展示标题与已下载徽标
+  fireEvent.click(screen.getByRole('button', { name: '加载 main 的提交' }));
+  await waitFor(() => expect(screen.getByText('fix bug')).toBeTruthy());
+  expect(screen.getByRole('button', { name: /fix bug/ }).textContent).toContain('已下载');
+  // 提交列表：失败文案
+  fireEvent.click(screen.getByRole('button', { name: '加载 main 的提交' }));
+  await waitFor(() => expect(screen.getByText('失败：boom')).toBeTruthy());
+  // SHA 输入：非法显示红框且不选择
+  const shaInput = screen.getByPlaceholderText('提交 SHA（40 位）');
+  fireEvent.change(shaInput, { target: { value: 'zz' } });
+  fireEvent.click(screen.getByRole('button', { name: '使用' }));
+  expect((shaInput as HTMLInputElement).style.borderColor).toBe('var(--bad)');
+  expect(onClose).not.toHaveBeenCalled();
+  // 合法 SHA（大写自动小写化）→ 选择 commit
+  fireEvent.change(shaInput, { target: { value: 'C'.repeat(40) } });
+  fireEvent.click(screen.getByRole('button', { name: '使用' }));
+  expect(onClose).toHaveBeenCalled();
+  expect(bridge.select_version).toHaveBeenCalledWith({ kind: 'commit', name: 'c'.repeat(7), sha: 'c'.repeat(40) });
+  // 本地源码文件夹
+  onClose.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: '选择本地源码文件夹…' }));
+  await waitFor(() => expect(bridge.select_version).toHaveBeenLastCalledWith({ kind: 'local', path: '/src/wl' }));
+  expect(bridge.choose_folder).toHaveBeenCalledWith('');
+});
+
+test('功能选择器：全选行两个方向、自定义开合与单选取消', () => {
+  const bridge = seedReady(MATCH);
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getByText('全部功能 · 3 项')).toBeTruthy();
+  // 满选状态点全选行 → 退到逐项全开的自定义（旧页 1998–2003 语义）：
+  // 面板展开、满选旗标清除、摘要变为已选计数
+  fireEvent.click(screen.getByText('全部功能'));
+  expect(appStore.getState().states.full).toBeUndefined();
+  expect(appStore.getState().customOpen).toBe(true);
+  expect(screen.getByText('已选 3 项')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
+  // 再点 → 恢复满选（自定义开合保留）
+  fireEvent.click(screen.getByText('全部功能'));
+  expect(appStore.getState().states.full).toBe(true);
+  expect(screen.getByText('全部功能 · 3 项')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
+  // 取消一项进入自定义摘要，再点全选行 → 再次恢复满选并全亮
+  fireEvent.click(screen.getByRole('button', { name: 'M 档 900 秒' }));
+  expect(screen.getByText('已选 2 项')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).not.toContain('on');
+  fireEvent.click(screen.getByText('全部功能'));
+  expect(appStore.getState().states.full).toBe(true);
+  expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
+});
+
+test('功能选择器：实验模块开关落库', () => {
+  const bridge = seedReady(MATCH, MODS_INFO);
+  render(<InstallPage bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: '自定义' }));
+  const mod = screen.getByRole('button', { name: /实验模块/ });
+  expect(mod.className).not.toContain('on');
+  fireEvent.click(mod);
+  expect(screen.getByRole('button', { name: /实验模块/ }).className).toContain('on');
+  expect(appStore.getState().mods.m1).toBe(true);
+});
+
+test('构建：文件已存在时提供覆盖按钮并携带 overwrite 重发', async () => {
+  const bridge = seedReady(MATCH);
+  let builds = 0;
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'build') {
+      builds += 1;
+      return builds === 1
+        ? { ok: false, job: 'patch', key: 'kit_exists', detail: 'E:/WL.PATCH' }
+        : { ok: true, job: 'patch', files: ['Z30/WL.PATCH'], folder: 'E:\\', sha256: SHA, patch_bytes: 4096, mods: [], fat32_compat: false };
+    }
+    return { ok: true, status: 'match', card_version: '1.2.0', expected_version: '1.2.0' };
+  });
+  render(<InstallPage bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: '写入功能' }));
+  await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
+  expect(screen.getByText('文件已存在：E:/WL.PATCH')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '覆盖已有文件' }));
+  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
+  const second = (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'build')[1];
+  expect((second[1] as unknown[])[4]).toBe(true);
+});
+
+test('构建：access 回复改为打开第 3 步并写入卡片状态', async () => {
+  const bridge = seedReady(MATCH);
+  bridge.call = vi.fn(async (method: string) =>
+    method === 'build'
+      ? { ok: false, status: 'access', key: 'card_access', detail: '' }
+      : null,
+  );
+  render(<InstallPage bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: '写入功能' }));
+  await waitFor(() => expect(appStore.getState().opened).toBe('st3'));
+  expect(appStore.getState().result).toBeNull();
+  expect(targetStore.getState().card?.status).toBe('access');
+  expect(screen.getByText('请在 macOS 窗口中确认存储卡，才能检查并写入文件。')).toBeTruthy();
+});
+
+test('构建：loader 完成后已刷好重检与直接写入两条路', async () => {
+  const bridge = seedReady(MISMATCH);
+  bridge.call = vi.fn(async (method: string) =>
+    method === 'build'
+      ? { ok: true, job: 'loader', files: ['Z30/EG209020.BIN'], folder: 'E:\\', resident_id: 'R9', sha256: SHA, patch_bytes: 0, mods: [] }
+      : { ok: true, status: 'mismatch', card_version: '1.0.0', expected_version: '1.2.0' },
+  );
+  const inspects = (): number =>
+    (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'inspect_card').length;
+  render(<InstallPage bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: '生成加载器固件' }));
+  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
+  expect(document.querySelector('details')?.textContent).toContain('loader R9');
+  // 已刷好，重新检测 → 清结果并重新检测卡片
+  const before = inspects();
+  fireEvent.click(screen.getByRole('button', { name: '已刷好，重新检测' }));
+  await waitFor(() => expect(inspects()).toBeGreaterThan(before));
+  expect(screen.queryByText('完成')).toBeNull();
+  // 重新构建后走「直接写入功能」：override patch，按钮回到写入功能
+  fireEvent.click(screen.getByRole('button', { name: '生成加载器固件' }));
+  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: '直接写入功能' }));
+  expect(targetStore.getState().override).toBe('patch');
+  expect(screen.getByRole('button', { name: '写入功能' })).toBeTruthy();
+});
+
+test('版本步骤：下载中显示进度与取消', () => {
+  const bridge = seedReady(MATCH);
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vstat: { state: 'downloading', sel: { kind: 'release', name: 'v1.2.0', sha: SHA }, done: 524288, total: 1048576, mirror: 'gh' },
+    }));
+  });
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getByText('下载 v1.2.0 50%')).toBeTruthy();
+  expect(screen.getByText('gh')).toBeTruthy();
+  expect((document.querySelector('.progress i') as HTMLElement).style.width).toBe('50%');
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(bridge.cancel_download).toHaveBeenCalled();
+});
+
+test('版本步骤：就绪旧版本行提供更新、更换与后台刷新', async () => {
+  const bridge = seedReady(MATCH);
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vers: { ...s.vers!, latest: { name: 'v1.2.0', sha: LATEST_SHA }, releases: [{ name: 'v1.2.0', sha: LATEST_SHA }] },
+      vstat: { state: 'ready', sel: { kind: 'release', name: 'v1.1.0', sha: SHA }, methods: ['inspect_card'] },
+    }));
+  });
+  render(<InstallPage bridge={bridge} />);
+  // 步骤摘要与版本行各出现一次
+  expect(screen.getAllByText('v1.1.0').length).toBe(2);
+  expect(screen.getByRole('button', { name: '⬆ 更新到 v1.2.0' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '更换' }));
+  expect(appStore.getState().verModalOpen).toBe(true);
+  act(() => {
+    appStore.setState(s => ({ ...s, verModalOpen: false }));
+  });
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  expect(screen.getByText('刷新中…')).toBeTruthy();
+  await waitFor(() => expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy());
+  expect(bridge.versions).toHaveBeenCalledWith(true);
+  // 更新按钮点击 → 选择最新发布版
+  bridge.select_version = vi.fn(async () => ({ ok: false, key: 'failed' }));
+  fireEvent.click(screen.getByRole('button', { name: '⬆ 更新到 v1.2.0' }));
+  await waitFor(() => expect(bridge.select_version).toHaveBeenCalledWith({ kind: 'release', name: 'v1.2.0', sha: LATEST_SHA }));
+});
+
+test('版本步骤：就绪最新版本显示徽标且无更新按钮', () => {
+  const bridge = seedReady(MATCH);
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vers: { ...s.vers!, latest: { name: 'v1.2.0', sha: LATEST_SHA }, releases: [{ name: 'v1.2.0', sha: LATEST_SHA }] },
+      vstat: { state: 'ready', sel: { kind: 'release', name: 'v1.2.0', sha: LATEST_SHA }, methods: ['inspect_card'] },
+    }));
+  });
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getAllByText('v1.2.0').length).toBeGreaterThan(0);
+  expect(screen.getByText('最新')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '⬆ 更新到 v1.2.0' })).toBeNull();
+});
+
+test('版本步骤：错误行的三种原因文案与三个出口按钮', () => {
+  const bridge = seedReady(MATCH);
+  act(() => {
+    appStore.setState(s => ({ ...s, vstat: { state: 'error', sel: null, key: 'load_failed', error: 'net down' } }));
+  });
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getByText('✗ 加载失败：net down')).toBeTruthy();
+  act(() => {
+    appStore.setState(s => ({ ...s, vstat: { state: 'error', sel: null, key: 'need_new_builder' } }));
+  });
+  expect(screen.getByText('✗ 此版本需要新版构建器，请先更新构建器')).toBeTruthy();
+  act(() => {
+    appStore.setState(s => ({ ...s, vstat: { state: 'error', sel: null, key: 'only_latest' } }));
+  });
+  expect(screen.getByText('✗ 仅可使用最新版本（高级模式可选其他）')).toBeTruthy();
+  act(() => {
+    appStore.setState(s => ({ ...s, vstat: { state: 'error', sel: null, key: 'load_failed', error: 'net down' } }));
+  });
+  fireEvent.click(screen.getByRole('button', { name: '换下载源' }));
+  expect(appStore.getState().setModalOpen).toBe(true);
+  act(() => {
+    appStore.setState(s => ({ ...s, setModalOpen: false }));
+  });
+  fireEvent.click(screen.getByRole('button', { name: '更换' }));
+  expect(appStore.getState().verModalOpen).toBe(true);
+  act(() => {
+    appStore.setState(s => ({ ...s, verModalOpen: false }));
+  });
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  expect(bridge.versions).toHaveBeenCalledWith(false);
+});
+
+test('目标步骤：missing 判定的新文件夹行、覆盖写入与重新检测请求访问', async () => {
+  const bridge = seedReady(MISSING);
+  const inspectCalls = (): unknown[][] =>
+    (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'inspect_card').map(c => c.slice(1) as unknown[]);
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getByText('新文件夹')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '相机已刷过，直接写入功能' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '相机已刷过，直接写入功能' }));
+  expect(targetStore.getState().override).toBe('patch');
+  expect(screen.getByRole('button', { name: '写入功能' })).toBeTruthy();
+  // 重新检测：以 requestAccess=true 调 inspect_card
+  const before = inspectCalls().length;
+  fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
+  await waitFor(() => expect(inspectCalls().length).toBeGreaterThan(before));
+  const last = inspectCalls()[inspectCalls().length - 1];
+  expect(last[0]).toEqual(['E:\\', 'C:/WL/Z_30_0120.bin', false]);
+  expect(last[1]).toBe(true);
+});
+
+test('目标步骤：未知记录、match 重刷与 FAT32 兼容提示', () => {
+  const bridge = seedReady({ ok: false, status: 'whatever' } as unknown as CardInfo);
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getByText('卡上没有加载器记录')).toBeTruthy();
+  // 未知记录默认 loader 动作 → 「相机已刷过，直接写入功能」
+  fireEvent.click(screen.getByRole('button', { name: '相机已刷过，直接写入功能' }));
+  expect(targetStore.getState().override).toBe('patch');
+  expect(screen.getByRole('button', { name: '写入功能' })).toBeTruthy();
+  // override patch 后判定行出现重刷按钮 → 回到 loader
+  fireEvent.click(screen.getByRole('button', { name: '重新刷加载器' }));
+  expect(targetStore.getState().override).toBe('loader');
+  expect(screen.getByRole('button', { name: '生成加载器固件' })).toBeTruthy();
+  // match + override loader → 「直接写入功能」
+  act(() => {
+    targetStore.setState(s => ({ ...s, card: { ok: true, status: 'match' } }));
+  });
+  expect(screen.getByRole('button', { name: '直接写入功能' })).toBeTruthy();
+  // mismatch + FAT32 不一致提示
+  act(() => {
+    targetStore.setState(s => ({
+      ...s,
+      card: { ok: true, status: 'mismatch', card_version: '1.0.0', expected_version: '1.2.0', fat32_pat_sync: 'mismatch' },
+    }));
+  });
+  expect(screen.getByText(/WL\.PAT 与 WL\.PATCH 内容不一致/)).toBeTruthy();
+  // match + FAT32 缺失提示 + override 清空 → 重刷按钮回到判定行
+  act(() => {
+    targetStore.setState(s => ({ ...s, override: null, card: { ok: true, status: 'match', fat32_pat_sync: 'missing' } }));
+  });
+  expect(screen.getByText(/FAT32 卡缺少兼容文件/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '重新刷加载器' }));
+  expect(targetStore.getState().override).toBe('loader');
+});
+
+test('目标步骤：present 判定提示先完成第 2 步', () => {
+  const bridge = seedReady(PRESENT);
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getByText('先完成第 2 步，才能比对加载器')).toBeTruthy();
+});
+
+test('源步骤：手动输入校验 bad 与选择文件缺失', async () => {
+  const bridge = baseBridge();
+  bridge.call = vi.fn(async (method: string, args?: unknown[]) =>
+    method === 'check_source'
+      ? (JSON.stringify(args ?? []).includes('none') ? 'missing' : 'bad')
+      : null,
+  );
+  seedApp({
+    info: INFO,
+    vstat: { state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['inspect_card', 'build'] },
+  });
+  setBridgeForTesting(bridge);
+  render(<InstallPage bridge={bridge} />);
+  // 空源：不显示校验徽标
+  expect(screen.queryByText('✓ 已校验')).toBeNull();
+  // 手动输入路径 → check_source('bad')
+  fireEvent.click(screen.getByRole('button', { name: '手动输入路径' }));
+  fireEvent.change(screen.getByPlaceholderText('Z_30_0120.bin'), { target: { value: 'C:/WL/bad.bin' } });
+  const calls = (): unknown[][] => (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+  await waitFor(() => expect(calls().some(c => c[0] === 'check_source')).toBe(true));
+  expect(calls().find(c => c[0] === 'check_source')?.[1]).toEqual(['C:/WL/bad.bin']);
+  expect(screen.getByText('✗ 不是原版 Z30 C 1.20')).toBeTruthy();
+  expect(screen.getByText('C:/WL/bad.bin')).toBeTruthy();
+  // 选择文件 → 校验缺失
+  bridge.choose_source = vi.fn(async () => 'C:/WL/none.bin');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件…' }));
+  await waitFor(() => expect(screen.getByText('✗ 找不到文件')).toBeTruthy());
+  expect(bridge.choose_source).toHaveBeenCalled();
+});
+
+test('目标步骤：legacy 判定不渲染判定行，mismatch 缺记录显示问号', () => {
+  const bridge = seedReady({ ok: true, status: 'legacy' } as unknown as CardInfo);
+  const { container } = render(<InstallPage bridge={bridge} />);
+  expect(container.querySelector('.verdict')).toBeNull();
+  // mismatch 且卡上没有版本记录：旧/新两侧都退化为 ?
+  act(() => {
+    targetStore.setState(s => ({ ...s, card: { ok: true, status: 'mismatch' } }));
+  });
+  expect(screen.getByText(/卡上加载器版本旧了/)).toBeTruthy();
+  expect(screen.getByText('? → ?')).toBeTruthy();
+});
+
+test('目标步骤：下拉换卡请求访问、清空转本地、浏览选择与手输路径', async () => {
+  const bridge = seedReady(MISSING);
+  const inspectCalls = (): unknown[][] =>
+    (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'inspect_card').map(c => c.slice(1) as unknown[]);
+  const { container } = render(<InstallPage bridge={bridge} />);
+  // 下拉选卡 → selectDrive：三个页签目录同步、覆盖与结果清空、请求访问重检
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'E:\\' } });
+  expect(targetStore.getState().mode).toBe('drive');
+  expect(targetStore.getState().path).toBe('E:\\');
+  expect(targetStore.getState().override).toBeNull();
+  await waitFor(() => {
+    const last = inspectCalls()[inspectCalls().length - 1];
+    expect(last[0]).toEqual(['E:\\', 'C:/WL/Z_30_0120.bin', false]);
+    expect(last[1]).toBe(true);
+  });
+  // 清空选择 → 本地文件夹模式；输出默认为空 → 判定行消失
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } });
+  expect(targetStore.getState().mode).toBe('local');
+  expect(targetStore.getState().path).toBe('');
+  expect(container.querySelector('.verdict')).toBeNull();
+  // 浏览…取消：choose_folder 返回空 → 状态不动
+  bridge.choose_folder = vi.fn(async () => '');
+  fireEvent.click(screen.getByRole('button', { name: '浏览…' }));
+  expect(targetStore.getState().path).toBe('');
+  // 浏览…选中 → 本地目标 + 重新检查
+  bridge.choose_folder = vi.fn(async () => 'D:/Out');
+  fireEvent.click(screen.getByRole('button', { name: '浏览…' }));
+  await waitFor(() => expect(targetStore.getState().path).toBe('D:/Out'));
+  await waitFor(() => {
+    const last = inspectCalls()[inspectCalls().length - 1];
+    expect(last[0]).toEqual(['D:/Out', 'C:/WL/Z_30_0120.bin', false]);
+  });
+  // 手输路径 → 同样触发检查
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'D:/Out2' } });
+  expect(targetStore.getState().path).toBe('D:/Out2');
+  await waitFor(() => {
+    const last = inspectCalls()[inspectCalls().length - 1];
+    expect(last[0]).toEqual(['D:/Out2', 'C:/WL/Z_30_0120.bin', false]);
+  });
+});
+
+test('设置：非最快行、测速中/太慢/连接中文案与自定义镜像单选', async () => {
+  vi.useFakeTimers();
+  try {
+    await runSpeedVariants();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+async function runSpeedVariants(): Promise<void> {
+  seedApp({
+    mirrors: [
+      { id: 'gh', name: 'GitHub' },
+      { id: 'jsd', name: 'jsDelivr' },
+      { id: 'slow', name: '慢源' },
+      { id: 'chk', name: '待连源' },
+      { id: 'spd', name: '测速源' },
+    ],
+  });
+  const bridge = baseBridge();
+  bridge.speed_state = vi.fn(async () => ({
+    running: false,
+    everything: true,
+    best: 'jsd',
+    rows: {
+      gh: { state: 'ok', rate: 2e6 },
+      jsd: { state: 'ok', rate: 3e6 },
+      slow: { state: 'slow' },
+      chk: { state: 'check' },
+      spd: { state: 'speed' },
+    },
+  }));
+  bridge.save_settings = vi.fn(async () => ({ mirror: 'custom', custom_prefix: '', advanced: false }));
+  setBridgeForTesting(bridge);
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  // 非最快的 ok 行只有速度条与数值；最快行有标记；自动行尾随最快源名
+  expect(screen.getByText('2.0 MB/s')).toBeTruthy();
+  expect(screen.getByText('最快')).toBeTruthy();
+  expect(screen.getAllByText('jsDelivr').length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByText('太慢')).toBeTruthy();
+  expect(screen.getByText('连接中')).toBeTruthy();
+  expect(screen.getByText('测速中')).toBeTruthy();
+  // 点自定义单选 → 保存镜像并显示前缀输入
+  fireEvent.click(screen.getByRole('radio', { name: '自定义前缀…' }));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(bridge.save_settings).toHaveBeenCalledWith({ mirror: 'custom' });
+  expect(screen.getByPlaceholderText('https://example.com/')).toBeTruthy();
+}
+
+test('版本模态框：发布为空回退已下载列表，刷新走后台更新', async () => {
+  seedApp({ vers: { ...VERS_FULL, releases: [], downloaded: [{ sha: SHA, label: 'v1.2.0', cached: true }] } });
+  const bridge = baseBridge();
+  bridge.versions = vi.fn(async () => null);
+  setBridgeForTesting(bridge);
+  render(<VersionModal bridge={bridge} open onClose={() => undefined} />);
+  expect(screen.getByRole('button', { name: /v1\.2\.0/ })).toBeTruthy();
+  expect(screen.getByText('已下载')).toBeTruthy();
+  // 连回退都为空 → 显示离线错误文案
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vers: { ...VERS_FULL, releases: [], downloaded: [], error: 'net down' },
+    }));
+  });
+  expect(screen.getByText('net down')).toBeTruthy();
+  // 刷新 → 后台 versions(true)
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  await waitFor(() => expect(bridge.versions).toHaveBeenCalledWith(true));
+});
+
+test('版本模态框：切换提交分支并处理提交接口异常', async () => {
+  seedApp({
+    settings: { mirror: 'auto', custom_prefix: '', advanced: true },
+    vers: { ...VERS_FULL, branches: [{ name: 'main', sha: SHA }, { name: 'dev', sha: 'e'.repeat(40) }] },
+  });
+  const bridge = baseBridge();
+  bridge.commits = vi.fn(async () => {
+    throw new Error('git off');
+  });
+  setBridgeForTesting(bridge);
+  render(<VersionModal bridge={bridge} open onClose={() => undefined} />);
+  expect(screen.getByRole('button', { name: '加载 main 的提交' })).toBeTruthy();
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'dev' } });
+  expect(screen.getByRole('button', { name: '加载 dev 的提交' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '加载 dev 的提交' }));
+  await waitFor(() => expect(screen.getByText('Error: git off')).toBeTruthy());
 });
