@@ -14,6 +14,8 @@ const TABS: { id: Page; key: TextKey }[] = [
 interface TabBarProps {
   tab: Page;
   onSelect(page: Page): void;
+  /** 旧页在版本就绪后按方法集隐藏不支持的页签（1209/1521/1857）；未就绪时全显。 */
+  hidden?: Partial<Record<Page, boolean>>;
 }
 
 /** The four page tabs (old .tab buttons), with tablist/tab semantics.
@@ -22,7 +24,7 @@ export function TabBar(props: TabBarProps): JSX.Element {
   useLang();
   return (
     <nav className="tabs" role="tablist">
-      {TABS.map(x => (
+      {TABS.filter(x => !props.hidden?.[x.id]).map(x => (
         <button
           key={x.id}
           type="button"

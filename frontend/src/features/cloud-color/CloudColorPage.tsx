@@ -14,6 +14,7 @@ import {
   inspectTarget,
   setCustomFolder,
   setNp3SlotAuto,
+  setPageBusy,
   targetStore,
   useTargetPage,
 } from '../../state/targetStore';
@@ -87,6 +88,8 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
   const [result, setResult] = useState<Np3Result | null>(null);
   const checkTicket = useRef(0);
   const cancelRef = useRef(false);
+  /** 手动选卡刚发起的检查（folder@drivesEpoch）：随后一次同签名 effect 不重复触发。 */
+  const manualCheckRef = useRef('');
 
   /** 槽位检查的异步核心（旧 checkNp3Folder 1657–1669）：所有 setState 都在
       await 之后，effect 挂载时可直接复用而不触发 set-state-in-effect。 */
@@ -112,17 +115,28 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
       if (targetStore.getState().np3SlotAuto) setSlot(firstFreeNp3Slot([]));
       return;
     }
+    // 手动发起的检查先记账：随后一次同签名（folder@drivesEpoch）effect 不重复触发。
+    manualCheckRef.current = `${folder}@${targetStore.getState().drivesEpoch}`;
     void runNp3Check(folder, requestAccess, ticket);
   }, [runNp3Check]);
 
   useEffect(() => {
-    // 进入页面（旧 switchTab）或版本就绪后补跑检查：页面常驻挂载，不能只
-    // 依赖挂载时机 —— 启动时方法集尚未就绪，首次切到本页时才是首次检查。
+    // 进入页面（旧 switchTab）、版本就绪、或换卡（np3 文件夹或驱动器集变化，
+    // 旧 pollDrives 982-994 / selectTarget 923-935）都补跑检查；页面常驻挂载，
+    // 不能只依赖挂载时机 —— 启动时方法集尚未就绪，首次切到本页时才是首次检查。
     if (tgt.page !== 'np3' || vstat.state !== 'ready') return;
-    const folder = outputPath(targetStore.getState().folders.np3);
-    if (!folder || !has('inspect_np3_slots')) return;
-    void runNp3Check(folder, false, ++checkTicket.current);
-  }, [tgt.page, vstat.state, runNp3Check]);
+    if (!page.out || !has('inspect_np3_slots')) return;
+    if (manualCheckRef.current === `${page.out}@${tgt.drivesEpoch}`) {
+      manualCheckRef.current = '';
+      return;
+    }
+    void runNp3Check(page.out, false, ++checkTicket.current);
+  }, [tgt.page, vstat.state, page.out, tgt.drivesEpoch, runNp3Check]);
+
+  useEffect(() => {
+    // 写入忙旗标同步进共享 store，供 App 的轮询 untouched 判定（旧页全局 np3Busy）。
+    setPageBusy('np3', busy);
+  }, [busy]);
 
   /** 旧 toggleBuiltinNp3 1509–1520：内置配方加入/移出写入列表，空位满则拦下。 */
   const toggleBuiltin = (p: BuiltinNp3): void => {
@@ -223,6 +237,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
     const multi = items.length > 1;
     const written: string[] = [];
     const errors: string[] = [];
+    let slots = slotsInfo;
     for (let i = 0; i < items.length && !cancelRef.current; i++) {
       const it = items[i];
       const cur = slot + i;
@@ -231,6 +246,11 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
       const rec = asRecord(r);
       if (rec && rec.ok) {
         written.push(`B${pad2(cur)} · ${(typeof rec.title === 'string' && rec.title) || it.title}`);
+        // ok 回复携带最新槽位占用：刷新网格（旧 runNp3 1658），起步槽据此跳过刚写过的槽。
+        if (Array.isArray(rec.np3_slots)) {
+          slots = rec.np3_slots as Np3SlotInfo[];
+          setSlotsInfo(slots);
+        }
       } else {
         errors.push(`B${pad2(cur)}: ${msgOf(r)}`);
         if (rec && rec.status === 'access') {
@@ -243,7 +263,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
     setProg(null);
     setResult({ folder, written, errors });
     if (written.length > 0) {
-      setSlot(firstFreeNp3Slot(slotsInfo));
+      setSlot(firstFreeNp3Slot(slots));
       setNp3SlotAuto(true);
     }
   };

@@ -31,6 +31,11 @@ export interface TargetState {
   source: string;
   srcState: SrcState;
   versionReady: boolean;
+  /** 驱动器集每次实际变化的计数：页面据此补跑槽位检查（旧 pollDrives 每次变化都重查）。 */
+  drivesEpoch: number;
+  /** LUT/NP3 写入进行中（旧页全局 lutBusy/np3Busy）：轮询的 untouched 判定据此不自动换卡。 */
+  lutBusy: boolean;
+  np3Busy: boolean;
 }
 
 export function initialTargetState(): TargetState {
@@ -49,6 +54,9 @@ export function initialTargetState(): TargetState {
     source: '',
     srcState: 'empty',
     versionReady: false,
+    drivesEpoch: 0,
+    lutBusy: false,
+    np3Busy: false,
   };
 }
 
@@ -156,6 +164,12 @@ export function setNp3SlotAuto(on: boolean): void {
   update({ np3SlotAuto: on });
 }
 
+/** LUT/NP3 写入忙旗标同步进共享 store（旧页全局 lutBusy/np3Busy）：App 的
+    轮询 untouched 判定据此在写入进行中不自动切换目标。 */
+export function setPageBusy(page: 'lut' | 'np3', busy: boolean): void {
+  update(page === 'lut' ? { lutBusy: busy } : { np3Busy: busy });
+}
+
 /** Page entry (the old switchTab): the shared card re-inspects for the page's
  *  own semantics; the sound page has no card inspection. */
 export function setActivePage(page: Page): void {
@@ -232,7 +246,8 @@ function applyDriveChanges(d: DriveInfo[], opts: PollOptions): void {
   const before = st.drives.map(x => x.path);
   const gone = before.filter(p => !d.some(y => y.path === p));
   const fresh = d.find(y => !before.includes(y.path));
-  let next: TargetState = { ...st, drives: d };
+  // 仅在驱动器集实际变化时进入（lastDrivesKey 门控），此处计数即变化次数。
+  let next: TargetState = { ...st, drives: d, drivesEpoch: st.drivesEpoch + 1 };
   if (next.mode === 'drive' && !d.some(y => y.path === next.path)) {
     next = { ...next, mode: null, path: '', card: null, cardBusy: false };
     inspectTicket++;

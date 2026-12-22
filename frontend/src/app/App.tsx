@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { useEffect, useRef } from 'react';
-import { setBridgeForTesting, setMethods, type BuilderBridge } from '../bridge/api';
+import { has, setBridgeForTesting, setMethods, type BuilderBridge } from '../bridge/api';
 import type { VersionStatus, VersionsInfo } from '../bridge/types';
 import { setLang, t, useLang, type TextKey } from '../i18n/i18n';
 import { appStore, useAppValue } from '../state/appStore';
@@ -81,7 +81,10 @@ export function App(props: AppProps): JSX.Element {
         isUntouched: () => {
           const st = targetStore.getState();
           const o = st.outputs;
-          return o !== null && ['lut', 'sound', 'np3'].every(k => outputPath(st.folders[k]) === o[k]);
+          // LUT/NP3 写入进行中不自动切换目标（旧 untouched 还含 !lutBusy && !np3Busy）。
+          return o !== null
+            && ['lut', 'sound', 'np3'].every(k => outputPath(st.folders[k]) === o[k])
+            && !st.lutBusy && !st.np3Busy;
         },
       });
     })();
@@ -111,6 +114,15 @@ export function App(props: AppProps): JSX.Element {
     setActivePage(p);
   };
 
+  // 旧页在版本就绪后按方法集隐藏不支持的页签（1209/1521/1857）；未就绪时全显。
+  const hiddenTabs: Partial<Record<Page, boolean>> = vstat.state === 'ready'
+    ? {
+        lut: !(has('convert_lut') || has('convert_builtin_lut')),
+        np3: !has('convert_cloud_np3'),
+        sound: !has('save_sound'),
+      }
+    : {};
+
   return (
     <div className="app">
       <header className="hdr">
@@ -120,7 +132,7 @@ export function App(props: AppProps): JSX.Element {
         <span className="sp" />
         <button type="button" className="btn sm" title={t('settings')} onClick={() => appStore.setState(s => ({ ...s, setModalOpen: true }))}>⚙</button>
       </header>
-      <TabBar tab={tab} onSelect={selectTab} />
+      <TabBar tab={tab} onSelect={selectTab} hidden={hiddenTabs} />
       {banner ? <UpdateBanner bridge={props.bridge} banner={banner} /> : null}
       {/* 构建页/照片 LUT 页/云创色彩页/快门声音页常驻隐藏挂载：切页保留各自状态（旧页全局变量同款）。 */}
       <div hidden={tab !== 'build'}><InstallPage bridge={props.bridge} /></div>

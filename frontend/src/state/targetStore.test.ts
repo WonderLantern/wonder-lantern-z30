@@ -17,6 +17,7 @@ import {
   setLutSlotAuto,
   setNp3SlotAuto,
   setOverride,
+  setPageBusy,
   setVersionReady,
   startPollDrives,
   targetStore,
@@ -281,4 +282,30 @@ test('驱动轮询：gate 或方法表关闭时不查询；新盘出现时按页
   await vi.waitFor(() => expect(targetStore.getState().drives.length).toBe(1));
   expect(targetStore.getState().mode).toBeNull();
   stopHeld();
+});
+
+test('驱动器集变化递增 drivesEpoch（页面据此补跑槽位检查）', async () => {
+  setMethods(['list_drives']);
+  let reply: unknown = [drive('E:\\')];
+  setBridgeForTesting(bridgeWith(async () => reply));
+  expect(targetStore.getState().drivesEpoch).toBe(0);
+  const stop = startPollDrives();
+  await vi.waitFor(() => expect(targetStore.getState().drivesEpoch).toBe(1));
+  reply = [drive('E:\\'), drive('F:\\')];
+  // 第二次变化要等 2.5s 轮询间隔，默认 1s 超时不够
+  await vi.waitFor(() => expect(targetStore.getState().drivesEpoch).toBe(2), { timeout: 4000 });
+  stop();
+});
+
+test('setPageBusy 记录 LUT/NP3 写入忙旗标（轮询 untouched 数据源）', () => {
+  expect(targetStore.getState().lutBusy).toBe(false);
+  expect(targetStore.getState().np3Busy).toBe(false);
+  setPageBusy('lut', true);
+  expect(targetStore.getState().lutBusy).toBe(true);
+  setPageBusy('np3', true);
+  expect(targetStore.getState().np3Busy).toBe(true);
+  setPageBusy('lut', false);
+  setPageBusy('np3', false);
+  expect(targetStore.getState().lutBusy).toBe(false);
+  expect(targetStore.getState().np3Busy).toBe(false);
 });

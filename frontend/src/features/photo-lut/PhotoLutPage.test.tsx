@@ -450,3 +450,54 @@ test('无存储卡时显示提示并回落默认本地目录；无 lut_precise �
   expect((screen.getByTestId('lut-folder-input') as HTMLInputElement).value).toBe('C:/DefOut');
   expect(screen.queryByRole('checkbox')).toBeNull();
 });
+
+test('换卡补跑 LUT 槽位检查：文件夹或驱动器集变化都会重查（旧 pollDrives 982-994）', async () => {
+  const bridge = seedLut();
+  const folders: string[] = [];
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
+    if (method === 'inspect_card') {
+      const folder = String(callArgs?.[0] ?? '');
+      folders.push(folder);
+      return folder === 'F:\\'
+        ? replyWith({ ok: true, lut_slots: [{ slot: 2, exists: true, title: 'New02' }] })
+        : replyWith({ ok: true, lut_slots: [{ slot: 1, exists: true, title: 'Cur01' }] });
+    }
+    return null;
+  });
+  render(<PhotoLutPage bridge={bridge} />);
+  await waitFor(() => expect(screen.getByRole('listitem', { name: 'Cur01' })).toBeTruthy());
+  // 换卡：驱动器集与 lut 文件夹同时变化（pollDrives 拔卡重置 + 新卡自动选中）
+  await act(async () => {
+    targetStore.setState(s => ({
+      ...s,
+      drives: [{ ...DRIVE, path: 'F:\\', name: 'F: (NIKON Z 30)' }],
+      folders: { ...s.folders, lut: 'F:\\' },
+      drivesEpoch: s.drivesEpoch + 1,
+    }));
+  });
+  await waitFor(() => expect(screen.getByRole('listitem', { name: 'New02' })).toBeTruthy());
+  expect(folders).toContain('F:\\');
+  // 仅驱动器集变化（同名卷换卡）也重查
+  await act(async () => {
+    targetStore.setState(s => ({ ...s, drivesEpoch: s.drivesEpoch + 1 }));
+  });
+  await waitFor(() => expect(folders.filter(f => f === 'F:\\').length).toBeGreaterThanOrEqual(2));
+});
+
+test('写入忙旗标同步进共享 store（轮询 untouched 门控数据源）', async () => {
+  const bridge = seedLut();
+  let release!: (r: unknown) => void;
+  const first = new Promise<unknown>(res => { release = res; });
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
+    if (method === 'inspect_card') return replyWith({ ok: true, lut_slots: [] });
+    if (method === 'convert_builtin_lut' && Number(callArgs?.[2]) === 1) return first;
+    return null;
+  });
+  render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(screen.getByText('预设1'));
+  fireEvent.click(screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement);
+  await waitFor(() => expect(targetStore.getState().lutBusy).toBe(true));
+  await act(async () => { release({ ok: true, title: 'A1' }); });
+  await waitFor(() => expect(targetStore.getState().lutBusy).toBe(false));
+});

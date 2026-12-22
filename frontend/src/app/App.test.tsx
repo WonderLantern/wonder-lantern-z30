@@ -411,7 +411,7 @@ test('启动即 ready：方法表注入、initial 落地，驱动器变化后自
       version_status: async () => ({
         state: 'ready',
         sel: { kind: 'builtin', name: '' },
-        methods: ['initial', 'list_drives', 'inspect_card'],
+        methods: ['initial', 'list_drives', 'inspect_card', 'convert_lut'],
       }),
       call,
     } as unknown as BuilderBridge;
@@ -467,4 +467,91 @@ test('顶栏：版本徽章打开版本模态框，齿轮打开设置模态框',
   expect(screen.getByText('设置')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '✕' }));
   expect(screen.queryByText('设置')).toBeNull();
+});
+
+test('方法集缺失且版本就绪时隐藏对应页签；未就绪时四签全显（旧 1209/1521/1857）', async () => {
+  const boot = async (): Promise<BootInfo> => ({
+    language: 'zh',
+    builder: '1',
+    code: 'preview',
+    frozen: false,
+    settings: { mirror: '', custom_prefix: '', advanced: false },
+    mirrors: [],
+    selection: null,
+  });
+  // 就绪但缺 convert_cloud_np3 与 save_sound：云创色彩与快门声音页签隐藏
+  const b = {
+    boot,
+    version_status: async () => ({ state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['inspect_card', 'convert_lut', 'list_drives'] }),
+    call: async (method: string) => method === 'initial'
+      ? { presets: ['full'], full: [], titles: {}, labels: {}, mods: [], drives: [], outputs: { patch: '', loader: '', lut: '', sound: '', np3: '' }, builtin_luts: [] }
+      : [],
+  } as unknown as BuilderBridge;
+  render(<App bridge={b} />);
+  await screen.findByRole('tab', { name: '构建' });
+  expect(screen.getByRole('tab', { name: '照片 LUT' })).toBeTruthy();
+  expect(screen.queryByRole('tab', { name: '云创色彩' })).toBeNull();
+  expect(screen.queryByRole('tab', { name: '快门声音' })).toBeNull();
+  cleanup();
+  // 版本未就绪：四签全显（旧页 !supported && ready 才隐藏）
+  const b2 = { boot, version_status: async () => ({ state: 'idle' }) } as unknown as BuilderBridge;
+  render(<App bridge={b2} />);
+  await screen.findByRole('tab', { name: '构建' });
+  expect(screen.getAllByRole('tab')).toHaveLength(4);
+});
+
+test('LUT 写入忙时新插卡不自动切换目标；忙结束后恢复自动选卡（旧 untouched 含 !lutBusy）', async () => {
+  vi.useFakeTimers();
+  try {
+    const vers: VersionsInfo = {
+      online: true, error: '', mirror: 'auto', checked_at: 0, stale: false,
+      latest: null, releases: [], tags: [], branches: [], downloaded: [],
+      builtin: { label: '1.2.0', is_latest: false },
+    };
+    appStore.setState(s => ({ ...s, vers }));
+    let drives: unknown[] = [];
+    const call = vi.fn(async (method: string) => {
+      if (method === 'initial') {
+        return { presets: ['full'], full: [], titles: {}, labels: {}, mods: [], drives: [], outputs: { patch: '', loader: '', lut: '', sound: '', np3: '' }, builtin_luts: [] };
+      }
+      if (method === 'inspect_card') return { ok: true, status: 'match', card_version: '1.2.0', expected_version: '1.2.0' };
+      return drives;
+    });
+    const b = {
+      ...idleBridge(),
+      versions: async () => vers,
+      version_status: async () => ({ state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['initial', 'list_drives', 'inspect_card', 'convert_lut'] }),
+      call,
+    } as unknown as BuilderBridge;
+    render(<App bridge={b} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    fireEvent.click(screen.getByRole('tab', { name: '照片 LUT' }));
+    // LUT 写入进行中：忙旗标已在共享 store（页面经 setPageBusy 同步）
+    await act(async () => { targetStore.setState(s => ({ ...s, lutBusy: true })); });
+    drives = [{ ...drive, path: 'F:\\', name: 'F: (NIKON Z 30)', has_loader_info: false }];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    // 忙 → 不自动切换目标
+    expect(targetStore.getState().mode).toBeNull();
+    // 写入结束 → 卡重新插拔（驱动器集再次变化）时恢复自动选卡
+    //（旧页只在列表变化时触发 auto-select，同列表重轮询不补选）
+    await act(async () => { targetStore.setState(s => ({ ...s, lutBusy: false })); });
+    drives = [];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(targetStore.getState().mode).toBeNull();
+    drives = [{ ...drive, path: 'F:\\', name: 'F: (NIKON Z 30)', has_loader_info: false }];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(targetStore.getState().mode).toBe('drive');
+    expect(targetStore.getState().path).toBe('F:\\');
+  } finally {
+    vi.useRealTimers();
+  }
 });

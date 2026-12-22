@@ -12,6 +12,7 @@ import {
   inspectTarget,
   setCustomFolder,
   setLutSlotAuto,
+  setPageBusy,
   targetStore,
   useTargetPage,
 } from '../../state/targetStore';
@@ -81,6 +82,8 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const [result, setResult] = useState<LutResult | null>(null);
   const checkTicket = useRef(0);
   const cancelRef = useRef(false);
+  /** 手动选卡刚发起的检查（folder@drivesEpoch）：随后一次同签名 effect 不重复触发。 */
+  const manualCheckRef = useRef('');
 
   /** 槽位检查的异步核心（旧 checkLutFolder 1287–1293）：所有 setState 都在
       await 之后，effect 挂载时可直接复用而不触发 set-state-in-effect。 */
@@ -106,17 +109,28 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
       if (targetStore.getState().lutSlotAuto) setSlot(firstFreeLutSlot([]));
       return;
     }
+    // 手动发起的检查先记账：随后一次同签名（folder@drivesEpoch）effect 不重复触发。
+    manualCheckRef.current = `${folder}@${targetStore.getState().drivesEpoch}`;
     void runLutCheck(folder, requestAccess, ticket);
   }, [runLutCheck]);
 
   useEffect(() => {
-    // 进入页面（旧 switchTab）或版本就绪后补跑检查：页面常驻挂载，不能只
-    // 依赖挂载时机 —— 启动时方法集尚未就绪，首次切到本页时才是首次检查。
+    // 进入页面（旧 switchTab）、版本就绪、或换卡（lut 文件夹或驱动器集变化，
+    // 旧 pollDrives 982-994 / selectTarget 923-935）都补跑检查；页面常驻挂载，
+    // 不能只依赖挂载时机 —— 启动时方法集尚未就绪，首次切到本页时才是首次检查。
     if (tgt.page !== 'lut' || vstat.state !== 'ready') return;
-    const folder = outputPath(targetStore.getState().folders.lut);
-    if (!folder || !has('inspect_card')) return;
-    void runLutCheck(folder, false, ++checkTicket.current);
-  }, [tgt.page, vstat.state, runLutCheck]);
+    if (!page.out || !has('inspect_card')) return;
+    if (manualCheckRef.current === `${page.out}@${tgt.drivesEpoch}`) {
+      manualCheckRef.current = '';
+      return;
+    }
+    void runLutCheck(page.out, false, ++checkTicket.current);
+  }, [tgt.page, vstat.state, page.out, tgt.drivesEpoch, runLutCheck]);
+
+  useEffect(() => {
+    // 写入忙旗标同步进共享 store，供 App 的轮询 untouched 判定（旧页全局 lutBusy）。
+    setPageBusy('lut', busy);
+  }, [busy]);
 
   const pickCube = async (): Promise<void> => {
     const p = await bridge.choose_cube();

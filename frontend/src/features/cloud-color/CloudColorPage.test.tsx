@@ -538,3 +538,82 @@ test('目标切换：自定义文件夹输入与浏览都会触发槽位检查',
   fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: 'E:\\' } });
   await waitFor(() => expect(accessChecks).toBeGreaterThan(0));
 });
+
+test('多选写入：回复 np3_slots 刷新占用，自动起始槽位跳过刚写过的槽（旧 runNp3 1658/1676）', async () => {
+  const bridge = seedNp3();
+  bridge.choose_np3 = vi.fn(async () => ['C:/a/Alpha.np3', 'C:/b/Beta.np3']);
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
+    if (method === 'inspect_np3_slots') return { ok: true, np3_slots: [] };
+    if (method === 'inspect_np3_file') return { ok: true, name: baseName(String(callArgs?.[0] ?? '')) };
+    if (method === 'convert_cloud_np3') {
+      const slot = Number(callArgs?.[2]);
+      return slot === 1
+        ? { ok: true, title: 'A1', np3_slots: [{ slot: 1, exists: true }, { slot: 2, exists: true }] }
+        : { ok: true, title: 'A2', np3_slots: [{ slot: 1, exists: true }, { slot: 2, exists: true }, { slot: 3, exists: true }] };
+    }
+    return null;
+  });
+  render(<CloudColorPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(screen.getByText('选择 .NP3 文件…'));
+  await waitFor(() => expect(screen.getByText('Alpha.np3')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: '写入 2 个预设' }) as HTMLButtonElement);
+  await waitFor(() => expect(screen.getByText('已写入 2 个云创色彩预设')).toBeTruthy());
+  // 最后一次 ok 回复携带 B01–B03 占用：自动起始槽位应落到 B04，网格出现 3 个占用槽
+  expect(screen.getByText(/B04–B05\.YF4/)).toBeTruthy();
+  expect(screen.getAllByText('×').length).toBe(3);
+});
+
+test('换卡补跑槽位检查：文件夹或驱动器集变化都会重查（旧 pollDrives 982-994 / selectTarget 923-935）', async () => {
+  const bridge = seedNp3();
+  const folders: string[] = [];
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
+    if (method === 'inspect_np3_slots') {
+      const folder = String(callArgs?.[0] ?? '');
+      folders.push(folder);
+      return folder === 'F:\\'
+        ? { ok: true, np3_slots: [{ slot: 2, exists: true, title: 'New02' }] }
+        : { ok: true, np3_slots: [{ slot: 1, exists: true, title: 'Cur01' }] };
+    }
+    return null;
+  });
+  render(<CloudColorPage bridge={bridge} />);
+  await waitFor(() => expect(screen.getByText('Cur01')).toBeTruthy());
+  // 换卡：驱动器集与 np3 文件夹同时变化（pollDrives 拔卡重置 + 新卡自动选中）
+  await act(async () => {
+    targetStore.setState(s => ({
+      ...s,
+      drives: [{ ...DRIVE, path: 'F:\\', name: 'F: (NIKON Z 30)' }],
+      folders: { ...s.folders, np3: 'F:\\' },
+      drivesEpoch: s.drivesEpoch + 1,
+    }));
+  });
+  await waitFor(() => expect(screen.getByText('New02')).toBeTruthy());
+  expect(folders).toContain('F:\\');
+  // 仅驱动器集变化（同名卷换卡）也重查
+  await act(async () => {
+    targetStore.setState(s => ({ ...s, drivesEpoch: s.drivesEpoch + 1 }));
+  });
+  await waitFor(() => expect(folders.filter(f => f === 'F:\\').length).toBeGreaterThanOrEqual(2));
+});
+
+test('写入忙旗标同步进共享 store（轮询 untouched 门控数据源）', async () => {
+  const bridge = seedNp3();
+  let release!: (r: ApiReply) => void;
+  const first = new Promise<ApiReply>(res => { release = res; });
+  bridge.choose_np3 = vi.fn(async () => ['C:/a/Alpha.np3']);
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
+    if (method === 'inspect_np3_slots') return { ok: true, np3_slots: [] };
+    if (method === 'inspect_np3_file') return { ok: true, name: baseName(String(callArgs?.[0] ?? '')) };
+    if (method === 'convert_cloud_np3' && Number(callArgs?.[2]) === 1) return first;
+    return null;
+  });
+  render(<CloudColorPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(screen.getByText('选择 .NP3 文件…'));
+  await waitFor(() => expect(screen.getByText('Alpha.np3')).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: '写入云创色彩' }) as HTMLButtonElement);
+  await waitFor(() => expect(targetStore.getState().np3Busy).toBe(true));
+  await act(async () => { release({ ok: true, title: 'A1' }); });
+  await waitFor(() => expect(targetStore.getState().np3Busy).toBe(false));
+});
