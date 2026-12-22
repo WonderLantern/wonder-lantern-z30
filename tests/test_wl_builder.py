@@ -136,7 +136,9 @@ class RepoTests(unittest.TestCase):
             calls = sample.call_count
             test.costs()
             self.assertEqual(sample.call_count, calls)          # recent: not tested again
+            self.assertFalse(test.state()['everything'])
             test.start(everything=True)                         # the button: all of them, again
+            self.assertTrue(test.state()['everything'])
             test.costs()
             self.assertEqual(test.state()['best'], 'ghproxy')
             self.assertEqual(set(overlaps), {1})
@@ -145,7 +147,78 @@ class RepoTests(unittest.TestCase):
             self.assertEqual(set(test.costs().values()), {None})
             self.assertEqual((test.state()['running'], test.state()['best']), (False, ''))
             test.costs()
-            self.assertEqual(sample.call_count, 2 * len(repo.MIRRORS))      # nothing worked: tested again
+            self.assertEqual(sample.call_count, 4 * len(repo.MIRRORS))      # nothing worked: tested again
+
+    def test_speed_test_passes_over_slow_sources(self):
+        import threading
+        import time
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def fake_sample(prefix, max_bytes, max_seconds=repo.PROBE_TIMEOUT):
+            measuring = max_bytes == repo.SPEED_BYTES
+            if prefix == 'https://ghproxy.net/' or prefix == 'https://tvv.tw/' and measuring:
+                release.wait(10)                    # no answer / stalls once measured
+            return (0.01, 9e6) if prefix == 'https://tvv.tw/' else (0.05, 2e6) if prefix in ('', 'https://ghproxy.net/') else None
+        with patch.object(repo, 'sample', side_effect=fake_sample), patch.object(repo, 'CHECK_WAIT', 0.3), \
+                patch.object(repo, 'SPEED_WAIT', 0.3):
+            test = repo.SpeedTest()
+            begin = time.monotonic()
+            test.start(everything=True)
+            ids = [m for m, _ in repo.candidates('auto', speeds=test.costs())]
+            self.assertLess(time.monotonic() - begin, 3)
+            rows = test.state()['rows']
+            self.assertEqual((rows['tvv']['state'], rows['ghproxynet']['state'], rows['direct']['state']),
+                             ('slow', 'slow', 'ok'))
+            self.assertEqual(ids[:3], ['direct', 'tvv', 'ghproxynet'])      # slow ones stay ahead of dead ones
+            release.set()                                                   # a late result still counts
+            deadline = time.monotonic() + 5
+            while test.state()['best'] != 'tvv' and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(test.state()['best'], 'tvv')
+
+    def test_speed_test_asks_twice_when_a_request_hangs(self):
+        import threading
+        import time
+        release, lock, calls = threading.Event(), threading.Lock(), {}
+        self.addCleanup(release.set)
+
+        def fake_sample(prefix, max_bytes, max_seconds=repo.PROBE_TIMEOUT):
+            if prefix not in ('', 'https://tvv.tw/'):
+                return None
+            with lock:
+                n = calls[prefix, max_bytes] = calls.get((prefix, max_bytes), 0) + 1
+            # tvv.tw: the first check and the first measurement hang; GitHub's first measurement fails.
+            if n == 1 and prefix:
+                release.wait(10)
+            return None if n == 1 and max_bytes == repo.SPEED_BYTES else (0.1, 5e6 if prefix else 2e6)
+        with patch.object(repo, 'sample', side_effect=fake_sample), patch.object(repo, 'CHECK_RETRY', 0.1), \
+                patch.object(repo, 'SPEED_WAIT', 0.3):
+            test = repo.SpeedTest()
+            begin = time.monotonic()
+            test.start(everything=True)
+            test.costs()
+            self.assertLess(time.monotonic() - begin, 4)
+            state = test.state()
+            self.assertEqual((state['best'], state['rows']['tvv']['state'], state['rows']['direct']['state']),
+                             ('tvv', 'ok', 'ok'))
+            self.assertEqual(state['rows']['ghfast']['state'], 'down')
+
+    def test_speed_test_has_a_time_limit(self):
+        import time
+
+        def fake_sample(prefix, max_bytes, max_seconds=repo.PROBE_TIMEOUT):
+            if max_bytes == repo.SPEED_BYTES:
+                time.sleep(0.2)
+            return 0.05, 2e6
+        with patch.object(repo, 'sample', side_effect=fake_sample), patch.object(repo, 'TEST_SECONDS', 0.3):
+            test = repo.SpeedTest()
+            test.start(everything=True)
+            test.costs()
+            states = [r['state'] for r in test.state()['rows'].values()]
+            self.assertFalse(test.state()['running'])
+            self.assertIn('ok', states)
+            self.assertIn('wait', states)           # answered, not measured: shown as available
 
     def test_sample_wants_an_archive(self):
         for body, good in ((b'PK' + bytes(300000), True), (b'PK\x03\x04', True), (b'<html>', False), (b'', False)):
