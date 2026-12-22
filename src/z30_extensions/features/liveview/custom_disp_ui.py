@@ -166,7 +166,6 @@ def prepare(plan, f, resources, allocation_size):
     detail_desc = plan.alloc(struct.pack('<4I', 2, detail_ptrs[2], toggle_tbl, f['cdisp_pick_detail'] | 1))
 
     call = lambda name: n(f[name])
-    redraw = f"{c('r0', 0x10453ac3)}movs r1,#3;movs r2,#7;{n(0x10453fac)}"
 
     codes = {}
 

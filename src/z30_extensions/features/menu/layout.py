@@ -2,7 +2,6 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Private sound page and state contracts; no Camera Status UI is included."""
-from ...platform.z30_120 import BASE
 from .slots import BLOCKS
 
 STATE_ANCHOR = 0xC1832D24  # Unused page-0 RAM pointer anchors sound state.

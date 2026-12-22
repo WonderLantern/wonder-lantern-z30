@@ -332,7 +332,7 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'{c("r0", 0x8000000F)}mcr p15,#0,r0,c9,c12,#1;isb sy;'
         + ''.join(f'movs r0,#{k};mcr p15,#0,r0,c9,c12,#5;isb sy;mrc p15,#0,r0,c9,c13,#2;str r0,[r7,#{A_EV0 + 4 * k}];'
                   for k in range(4)) +
-        f'movs r0,#0;' + ''.join(f'str r0,[r7,#{A_WSUM + 4 * k}];' for k in range(5)) +
+        'movs r0,#0;' + ''.join(f'str r0,[r7,#{A_WSUM + 4 * k}];' for k in range(5)) +
         f'mrc p15,#0,r0,c9,c13,#0;str r0,[r7,#{A_CYC0}];'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r7,#{A_MS0}];'
         f'ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];'

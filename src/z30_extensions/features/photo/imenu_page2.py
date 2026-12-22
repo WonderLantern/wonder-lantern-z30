@@ -225,7 +225,7 @@ LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LU
 # live view is not running. A LUT changed from the i menu asks for the same refresh and then
 # the commit the loop does after it (0x1009DFBA).
 from .photo_lut import (ENTRY_NAME, ENTRY_NEXT, ENTRY_PICKER, ENTRY_PICKER_ON,   # noqa: E402  (latch: MIPU 0x1011C15A)
-                         ENTRY_PREVIEW, LV_REFRESH, LV_SETTINGS, LV_COMMIT)
+                         ENTRY_PREVIEW, LV_SETTINGS)
 # The LUT picker (photo_lut core, drawn by the overlay hook of card builds): OK on the LUT cell
 # opens it, left / right and the dials choose the previous / next LUT on the card (live preview),
 # OK, up or down close it. Without the overlay hook OK steps the LUT as before.
@@ -547,7 +547,7 @@ def add(plan):
                 continue
             for ref in range(SCATTER_RAM, SCATTER_RAM + SCATTER_BYTES - 8, 4):
                 if struct.unpack_from('<2I', scatter, ref - SCATTER_RAM) == (copy, cnt):
-                    refs.append((ref, copy, count := cnt))
+                    refs.append((ref, copy, cnt))
         if not refs or tbl not in {copy for _, copy, _ in refs}:
             raise ValueError(f'Unexpected carrier {c_code:#x} image widgets')
         refs_addr = plan.alloc(b''.join(struct.pack('<3I', *r) for r in refs))
@@ -832,7 +832,6 @@ def add(plan):
         codes['imenu_draw'] = draw_tail
     # OK on the photo grid (either page): our items open the native State-2 dial strip directly.
     stamp_b = by_key.get('stamp')
-    stepped = []
     stripped = [b for b in borrows if b['key'] in STRIP_ITEMS]
     fns = {key: {k: int(v, 16) & ~1 for k, v in providers[key]['functions'].items()} for key in by_key}
     strip_ok_case = (
@@ -965,7 +964,7 @@ def add(plan):
         if portrait_ctrl:
             p_get = int(portrait_ctrl['functions']['portrait_get'], 16) & ~1
             bypass_on = f'{n(p_get)}mov r5,r0;cbz r0,byp_on;ldr r1,[r5,#12];str r1,[sp,#0x20];movs r1,#1;str r1,[r5,#12];byp_on:'
-            bypass_off = f'cbz r5,byp_off;ldr r1,[sp,#0x20];str r1,[r5,#12];byp_off:'
+            bypass_off = 'cbz r5,byp_off;ldr r1,[sp,#0x20];str r1,[r5,#12];byp_off:'
         else:
             bypass_on = bypass_off = ''
         # imenu_badge_erase(r0=imenu_state): erase the saved physical badge box and clear BADGE.

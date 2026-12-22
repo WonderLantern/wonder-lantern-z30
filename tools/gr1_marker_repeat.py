@@ -4,7 +4,7 @@ import struct
 import time
 
 from gr1_marker import (use_region, OUT, RID, STATE, RECORDS, CODE, MERGE, COLOR, HEADER, N,
-                        SITES, build, card, image, require, timing)
+                        build, card, image, require, timing)
 
 
 def rearm(base, data):

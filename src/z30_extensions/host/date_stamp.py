@@ -15,7 +15,6 @@ tools/verify_date_stamp.py checks that in Unicorn.
 """
 import functools
 import math
-import struct
 
 from .lut import rgb_to_ycbcr_int
 

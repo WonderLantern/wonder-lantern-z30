@@ -10,7 +10,7 @@ import struct
 from pathlib import Path
 
 from probe_wireless_band import machine
-from probe_wireless_config import DATA, STACK, STOP, runtime, SOURCE, DESTINATION
+from probe_wireless_config import DATA, STACK, STOP, runtime, SOURCE
 from z30_extensions.container import extract_eg
 from z30_extensions.platform.z30_120 import BASE, StockImage, sha256
 

@@ -21,12 +21,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from z30_extensions.container import extract_eg
 from z30_extensions.features.research import cmos_dump as cd, cmos_trace as ct
 from z30_extensions.features.menu.layout import STATE_ANCHOR, MAGIC as SOUND_MAGIC
-from native_runtime import RAM, Context
+from native_runtime import Context
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED
 from build_cmos_dump import build
 from decode_cmos_modes import Emulator, SELECTOR, SEQ_WRITER, COMMANDS, TYPES
-from verify_cmos_dump import Fixture as WriterFixture, BOUNCE, FD
-from unicorn.arm_const import UC_ARM_REG_R0
+from verify_cmos_dump import Fixture as WriterFixture, BOUNCE
 
 SOUND_STATE = 0x54000000
 PARAMETER_PATTERN = bytes(range(0x40, 0x40 + 40))

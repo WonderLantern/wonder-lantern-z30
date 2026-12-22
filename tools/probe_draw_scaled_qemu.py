@@ -109,7 +109,6 @@ def main():
         s.run_for(0.2)
         state['armed'] = True
         s.run_for(a.seconds)
-        first = records[0]['arg_words'] if records else []
         result = dict(probe='scaled surface draw argument structs', sites=SITES,
                       hits=state['hits'], records=records,
                       notes='QEMU-only; arg struct at r0 on entry to 0x10479022')

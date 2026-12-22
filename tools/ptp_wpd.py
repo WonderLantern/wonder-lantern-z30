@@ -11,8 +11,7 @@ Usage (Windows, camera connected over USB):
 """
 import argparse
 import ctypes
-import sys
-from ctypes import c_ubyte, c_ulong, c_ulonglong, c_ushort, POINTER, byref, Structure, Union, c_void_p, c_wchar_p
+from ctypes import c_ubyte, c_ushort, POINTER, byref, c_wchar_p
 
 import comtypes
 import comtypes.client

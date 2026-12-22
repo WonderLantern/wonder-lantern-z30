@@ -23,6 +23,7 @@ sound = ["keystone-engine==0.9.2"]
 video = ["keystone-engine==0.9.2"]
 verify = ["unicorn==2.1.4"]
 timing = ["comtypes>=1.4; sys_platform == 'win32'"]
+dev = ["black>=24.8", "coverage>=7.6", "ruff>=0.6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -32,3 +33,38 @@ where = ["src"]
 "wl_builder" = ["page.html"]
 "z30_extensions.host.cloud_np3" = ["assets/*.nksc", "assets/*.npz"]
 "z30_extensions.platform" = ["z30_120_zero_samples.json", "z30_120_fonts.json", "z30_120_extra_glyphs.json", "menu_tab_icon_*.png", "menu_tab_strip.png", "imenu_icon_*.png", "dial_icon_*.png"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+# Glob anchored to the repository root: a bare "research" would also match the
+# product package src/z30_extensions/features/research, which must stay linted.
+extend-exclude = ["research/**"]
+
+[tool.ruff.lint]
+# Correctness rules (pyflakes + bare-except etc.) over style policing: the codebase
+# deliberately writes compact script-style code — chained semicolon statements, lambda
+# assignments, single-letter register names, `from unicorn.*_const import *`, and
+# sys.path setup before imports in tools. Those house styles stay out of scope.
+select = ["E4", "E7", "E9", "F"]
+extend-ignore = ["E401", "E402", "E701", "E702", "E731", "E741", "F403", "F405"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]  # package re-export surface
+
+[tool.black]
+# The codebase quotes strings single throughout (assembly/byte payloads included),
+# so quote style stays as written; long lines wrap at 120. black matches exclude
+# patterns against absolute paths, so 'research/' also covers
+# src/z30_extensions/features/research; black is only run selectively on new
+# pure-Python modules, so the over-match is accepted knowingly.
+line-length = 120
+skip-string-normalization = true
+extend-exclude = 'research/'
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+
+[tool.coverage.report]
+show_missing = true

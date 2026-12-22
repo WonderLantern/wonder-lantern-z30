@@ -49,7 +49,7 @@ class BatteryPercentTests(unittest.TestCase):
     VOLTS = {100: 8480, 80: 8120, 85: 8240, 67: 7932, 21: 7548, 20: 7540, 15: 7500, 8: 7396, 0: 6000}
 
     def run_hook(self, percent, width=60, height=32, x=2, y=396, volts=None):
-        from native_runtime import Context, RAM, STACK, STOP
+        from native_runtime import Context, STACK, STOP
         from unicorn import UC_HOOK_CODE
         from unicorn.arm_const import UC_ARM_REG_SP, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_LR
         from z30_extensions.features.photo import battery_percent as bp

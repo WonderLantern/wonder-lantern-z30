@@ -20,7 +20,6 @@ def main():
     sys.path.insert(0,str(a.qemu_root.resolve()/'tools'))
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
     from display_session import Session,png_from_ppm
-    from z30_extensions.features.video.bitrate_ui import MAGIC
     from verify_bitrate_profiles import config,INPUTS
     from z30_extensions.features.video.bitrate import MODE_TABLE, RECORD, RATES, RECORDS, BITRATES_MBPS, rates
     from z30_extensions.features.video.bitrate_ui import BALANCED_MBPS
@@ -92,7 +91,7 @@ def main():
         s.input(0x10465990,[0x1400,lang]);s.input(0x10452cc0,[font])
         s.input(0x1045f732,[2,397]);s.input(int(sound['functions']['open'],16)&~1,[]);s.run_for(1)
         root=state+sound['page_offsets']['955'];page=state+video['page_offset']
-        root_ids=sound['control_identifiers']['955'];ids=sound['control_identifiers'][str(video['page_index'])]
+        ids=sound['control_identifiers'][str(video['page_index'])]
         # Through its category page when the root groups the pages; 'root' is then that page.
         from menu_path import enter_parent
         root,bitrate_control,bitrate_row=enter_parent(sound,'bitrate',state,

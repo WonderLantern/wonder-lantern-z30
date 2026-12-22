@@ -28,7 +28,6 @@ The SD host's Run row drives the built-in handler while no SD module is
 loaded (module_host builtin=True), and refuses to load CORE.ZMOD while the
 built-in copy is active.
 """
-import struct
 from ...assembly import assemble, constant, invoke
 from ..modules.files import ABI, API_BYTES, CONTEXT_BYTES
 # The built-in copy is copied out of the EG image, not loaded by the SD module host,

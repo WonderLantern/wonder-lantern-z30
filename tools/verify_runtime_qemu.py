@@ -43,7 +43,7 @@ def main():
     fixture = json.loads(a.fixture.read_text()) if a.fixture else None
     menu = report['features']['menu_framework']
     assert menu['category_pages'], 'the build has no category pages'
-    s = Session(str(a.output_dir.resolve())); checks = []
+    s = Session(str(a.output_dir.resolve()))
     s.audit.append({'candidate_sha256': hashlib.sha256(image).hexdigest(), 'selected_presets': report['selected_presets']})
 
     def write(address, data):

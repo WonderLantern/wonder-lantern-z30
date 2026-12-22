@@ -6,8 +6,8 @@ from pathlib import Path
 
 try:
     from unicorn import Uc, UC_HOOK_CODE  # noqa: F401
-    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
-                                   UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP)
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+                                   UC_ARM_REG_LR, UC_ARM_REG_SP)
     import keystone  # noqa: F401
 except ImportError:
     Uc = None
@@ -120,7 +120,7 @@ class PtpXferTests(unittest.TestCase):
         rec_begin = self._lookup(cam, px.OP_BEGIN)
         rec_chunk = self._lookup(cam, px.OP_CHUNK)
         rec_commit = self._lookup(cam, px.OP_COMMIT)
-        rec_abort = self._lookup(cam, px.OP_ABORT)
+        self._lookup(cam, px.OP_ABORT)
         rec_read = self._lookup(cam, px.OP_READ)
         self.assertEqual((rec_begin[0], rec_begin[1]), (px.OP_BEGIN, 1))
         self.assertEqual((rec_chunk[0], rec_chunk[1], rec_chunk[3]), (px.OP_CHUNK, 0, px.DATA_OUT_GETTER))

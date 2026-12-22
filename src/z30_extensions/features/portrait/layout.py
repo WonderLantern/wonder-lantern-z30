@@ -1099,7 +1099,6 @@ def add(plan):
     plan.alloc(code)
     plan.edit(REDRAW, jump(REDRAW, entry, len(REDRAW_EXPECTED)), 'Portrait UI: record redraw requests (no change)', REDRAW_EXPECTED)
     hooks.append(dict(name='request_trace', site=hex(REDRAW), entry=hex(entry | 1), window=len(REDRAW_EXPECTED)))
-    events = control['state_offset'] + control['event_offset']
     if im.read(MARK_ALL, 4) != MARK_ALL_EXPECTED or im.read(REDRAW_NOW, len(REDRAW_NOW_EXPECTED)) != REDRAW_NOW_EXPECTED:
         raise ValueError('Unexpected widget refresh entries')
     if im.read(FULL_PAGE_REDRAW, len(FULL_PAGE_REDRAW_EXPECTED)) != FULL_PAGE_REDRAW_EXPECTED:
@@ -1313,8 +1312,8 @@ def add(plan):
         ensure_fn = int(plan.features['menu_framework']['functions']['ensure'], 16) & ~1
         imenu_state_fn = int(imenu_state_feat['functions']['imenu_state'], 16) & ~1
         imenu_labels_fn = int(imenu_feat['functions']['imenu_labels'], 16) & ~1
-        up_edge = f'cmp r3,#0;beq edge_up;sub r3,r3,#1;b place;edge_up:movs r3,#2;b check_flip;'
-        down_edge = f'cmp r3,#2;beq edge_down;add r3,r3,#1;b place;edge_down:movs r3,#0;b check_flip;'
+        up_edge = 'cmp r3,#0;beq edge_up;sub r3,r3,#1;b place;edge_up:movs r3,#2;b check_flip;'
+        down_edge = 'cmp r3,#2;beq edge_down;add r3,r3,#1;b place;edge_down:movs r3,#0;b check_flip;'
         flip_block = f'''check_flip:{c('r0',IMENU_STATE)}ldrb r0,[r0,#1];cmp r0,#0;bne place;
             add r6,r2,r3,lsl #2;{n(ensure_fn)}{n(imenu_state_fn)}cmp r0,#0;beq place_r6;
             ldr r1,[r0,#{ip2.PAGE}];eor r1,r1,#1;str r1,[r0,#{ip2.PAGE}];dmb ish;

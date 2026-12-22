@@ -22,8 +22,7 @@ from z30_extensions.platform.z30_120 import BASE, SCATTER, StockImage, sha256
 class Context:
     def __init__(self, image):
         from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
-        from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC,
-                                       UC_ARM_REG_R0, UC_ARM_REG_R4,
+        from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R4,
                                        UC_ARM_REG_R5, UC_ARM_REG_R7)
         self.u = u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(BASE, (len(image) + 4095) & ~4095)

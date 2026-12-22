@@ -8,7 +8,7 @@ FIRMWARE = ROOT / 'Z_30_0120.bin'
 
 try:
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
-    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1,
                                    UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_SP,
                                    UC_ARM_REG_PC, UC_ARM_REG_CPSR)
 except ImportError:  # pragma: no cover

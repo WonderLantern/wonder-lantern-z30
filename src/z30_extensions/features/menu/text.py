@@ -156,7 +156,6 @@ TRANSLATIONS = {
     'Play failed': ('播放失败', '播放失敗'),
     'Audio failed': ('音频错误', '音訊錯誤'),
     'SD Modules': ('SD 卡功能', 'SD 卡功能'),
-    'Status': ('状态', '狀態'),
     'Load CORE.ZMOD': ('加载 CORE.ZMOD', '載入 CORE.ZMOD'),
     'Run module': ('运行功能', '執行功能'),
     'State': ('运行状态', '執行狀態'),

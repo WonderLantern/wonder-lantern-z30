@@ -419,7 +419,6 @@ class TrackerModuleTest(unittest.TestCase):
 
     def test_a_subject_coming_closer_is_held(self):
         # the subject grows 3 % a tick (a person walking towards the camera)
-        import itertools
         x, y, scale = 300, 180, 1.0
         held = 0
         for i in range(14):
@@ -514,7 +513,6 @@ class TrackerModuleTest(unittest.TestCase):
     def test_a_tick_on_a_frame_already_tracked_only_steers(self):
         # v61: ticks can come faster than live-view frames; the same buffer again: no search
         _, (x, y) = self.follow((200, 200), (4, 0), 8)
-        u = self.u
         n0 = self.reads; pos = (self.g('x'), self.g('y'))
         tick = self.cell(TRK)
         self.now_us += 16_000; self.call(tick, 0)              # no new frame written

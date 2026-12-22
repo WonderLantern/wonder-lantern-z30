@@ -117,7 +117,7 @@ def effect_to_main_encode(data, image=None):
     job, image, metadata, source, param, obj, derived, owner, service, stage, codec = [RAM + x for x in
         (0x1000, 0x6000, 0x7000, 0xB000, 0xB100, 0xB200, 0xB300, 0xB400, 0xC000, 0xC400, 0xD000)]
     y_in, c_in, y_out, c_out, compressed = [RAM + x for x in (0x20000, 0x21000, 0x22000, 0x23000, 0x30000)]
-    stock = StockImage(data)
+    StockImage(data)  # rejects anything but the unmodified stock module
     phase4 = word(u, word(u, SAVE_TABLE + 4 * 4) + 0x14)
     phase5 = word(u, word(u, SAVE_TABLE + 5 * 4) + 0x14)
     events, stopped_at, failed = [], 0, False

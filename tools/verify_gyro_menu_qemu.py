@@ -98,7 +98,7 @@ def main():
         s.input(int(sound['functions']['open'], 16) & ~1, []); s.run_for(1)
         state = word(int(sound['state_anchor'], 16)); assert state
         root = state + sound['page_offsets']['955']; page = state + gyro['page_offset']
-        root_ids = sound['control_identifiers']['955']; ids = sound['control_identifiers'][str(gyro['page_index'])]
+        ids = sound['control_identifiers'][str(gyro['page_index'])]
         slots = sound['text_slots'][str(gyro['page_index'])]
         def shown(slot):
             length, ptr, _ = struct.unpack('<3I', s.remote.memory(0xc2013368 + slot * 12, 12))

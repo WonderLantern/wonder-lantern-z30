@@ -5,7 +5,7 @@ import struct
 from pathlib import Path
 from verify_sound_settings import Fixture
 from z30_extensions.container import extract_eg
-from z30_extensions.features.portrait.menu import LABEL_SLOT, MAGIC, SETTINGS_FILE, TEXT_A, TEXT_B
+from z30_extensions.features.portrait.menu import LABEL_SLOT, MAGIC, SETTINGS_FILE
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
 

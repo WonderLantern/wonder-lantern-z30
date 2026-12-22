@@ -132,7 +132,6 @@ def main():
         raise
     finally:
         s.close()
-    same = lambda step: step['data'] == stock['data']
     by = dict(steps)
     # The assisted preview pattern moves between frames, so whole frames are
     # compared by eye (saved PNGs), not by hash; the runtime words are checked.

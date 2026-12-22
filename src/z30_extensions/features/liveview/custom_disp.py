@@ -23,7 +23,7 @@ When Custom DISP is ON and actual_disp in 0..3, byte p = pages[actual_disp]:
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
 from . import waveform_blob
-from .dual import GATE, WIDGET_GATE, HISTOGRAM, HOOKS as HIST_HOOKS, VIDEO_STOCK_WINDOWS
+from .dual import HISTOGRAM, HOOKS as HIST_HOOKS, VIDEO_STOCK_WINDOWS
 from .full_info_windows import WINDOWS, PREFIXES
 
 HIST_DRAW_SITE = 0x103245FE

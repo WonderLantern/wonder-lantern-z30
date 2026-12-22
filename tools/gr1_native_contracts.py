@@ -196,7 +196,7 @@ class Driver:
 
     def setup_worker(self, queue_full=False):
         """Exercise stock descriptor rotation. OS calls and unrelated channels are stubbed."""
-        pending, submitted, current = 0xC1D572C4, 0xC1D572D8, 0xC1D572E4
+        pending = 0xC1D572C4
         events = []
         callback = CTX + 0x800
         recycle = 0xC1D5E174
@@ -275,7 +275,7 @@ class Driver:
 
     def worker(self, queue_full=False):
         tick = self.setup_worker(queue_full)
-        pending, submitted, current = 0xC1D572C4, 0xC1D572D8, 0xC1D572E4
+        submitted, current = 0xC1D572D8, 0xC1D572E4
         callback = CTX + 0x800
         a, b = CTX+0x1000, CTX+0x2000
         # Cached GR1 region 1 geometry, 64x32 at (320,220).

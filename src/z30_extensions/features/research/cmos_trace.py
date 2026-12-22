@@ -17,7 +17,6 @@ record size, request address, parameter address, zero), then RECORDS records
 of 64 bytes: +0 sequence (1-based, 0 = empty), +4 command, +8 request[0:16],
 +24 parameters[0:40].
 """
-import struct
 from ...assembly import constant as c, invoke as n, jump
 from ..menu.slots import page_slots
 from . import cmos_dump as cd

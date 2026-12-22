@@ -614,7 +614,6 @@ class CardLoaderTests(unittest.TestCase):
         self.assertEqual(cam.cache_ops, [(body[0], body[1])] * 2)
 
     def test_firmware_version_suffix_hook(self):
-        from z30_extensions.features.card import firmware_banner as fb
         hook = int(self.resident.report['features']['firmware_banner']['functions']['hook'], 16)
         cam = Camera(self.image, self.functions, {})
         captured = []

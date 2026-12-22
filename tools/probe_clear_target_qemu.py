@@ -49,7 +49,6 @@ def main():
     from liveview_session import start, refresh, DEVICE_ENV
 
     records = []
-    pending = {}
 
     class ObservedSession(Session):
         def run_for(self, seconds):

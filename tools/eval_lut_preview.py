@@ -72,7 +72,6 @@ def _curve(x, lift=0.0, gain=1.0, contrast=0.0):
 
 def synthetic_looks():
     def film(rgb):
-        r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
         m = np.array([[1.10, -0.06, -0.04], [-0.03, 1.06, -0.03], [-0.02, -0.08, 1.10]])
         x = np.clip(rgb @ m.T, 0, 1)
         return np.stack((_curve(x[..., 0], 0.03, 0.98, 0.35), _curve(x[..., 1], 0.02, 0.97, 0.30),

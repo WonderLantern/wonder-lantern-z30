@@ -132,6 +132,19 @@ python tools/regress.py -k imenu --times -v   # modules named *imenu*, with time
 
 The slow modules are listed in `SLOW` in `tools/regress.py` (more than about 25 s each when run in parallel); re-measure with `--times` after big changes.
 
+### Static checks and coverage
+
+```powershell
+python -m pip install -e '.[dev]'
+python -m ruff check .
+python -m coverage run -m unittest discover -s tests   # serial full run, including firmware tests
+python -m coverage report
+```
+
+- ruff keeps correctness rules only (pyflakes, bare except, …); the repo's existing style — chained semicolon statements, lambda assignments, … — is explicitly exempt in `pyproject.toml`, and the top-level `research/` is excluded (the `features/research` product package under `src/` is not).
+- black is configured (120 columns, quotes kept as written) but a whole-tree format does not suit this repo (it would reflow ~600 files and split the tools' semicolon style); use it selectively on new pure-Python modules.
+- Daily CI (`.github/workflows/tests.yml`) runs `tools/run_tests.py` on Ubuntu with Python 3.12 on every push to main and pull request — a POSIX early warning; the full Windows suite and macOS packaging stay in release.yml. CI has no stock firmware, GCC or capstone, so the tests that need them skip.
+
 ### QEMU checks
 
 Run them in WSL with `--image`/`--report` pointing at a build. The common ones:
@@ -190,4 +203,5 @@ python tools/build_gui_exe.py
 - **Version:** `build_gui_exe.py --version v0.5.0` stamps the version into the program; the status page of every card file it builds shows "MM-DD v0.5.0" (the day the card file was built). Without `--version` the program gets the short git commit, with `+` when tracked files have changes. Card files built from source show "MM-DD commit" as well.
 - **Self-test:** `WonderLanternZ30.exe --selftest Z_30_0120.bin <empty folder>` builds the loader EG and a `full` card file without a window and writes `selftest.json`.
 - **Automatic release:** pushing a `v*` tag runs `.github/workflows/release.yml` on Windows: unit tests, packaging with the tag as version, the self-test and a check that the program's loader EG equals the source build, then the zip is uploaded to that tag's release (created as a draft when missing; publish it by hand). It can also run from Actions by hand: with a tag it uploads, without one it only leaves an Actions artifact.
+- **Types:** the method names and return shapes of both API layers (builder window and per-version backend) are declared in `src/wl_builder/api.d.ts`; page.html's inline script is not type-checked against it by default, so treat it as the contract reference (separate .js/.ts files can consume its types) and keep it in sync by hand.
 - **Preview:** open `gui_page.html` in a browser; without pywebview it shows the layout with canned data after 1.5 s.

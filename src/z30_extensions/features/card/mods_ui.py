@@ -101,7 +101,6 @@ def prepare(plan, f, resources, allocation_size):
     detail_offset = list_offset + 44 + 8
     call = lambda name: n(f[name])
     op = lambda index: f"{c('r12', ops)}ldr r12,[r12,#{4 * index}];blx r12;"
-    redraw = f"{c('r0', 0x10453AC3)}movs r1,#3;movs r2,#7;{n(0x10453FAC)}"
     codes = {}
     # Global labels pass: root label, root value and the list rows (own slots).
     codes['mods_labels'] = f'''push {{r4,lr}};

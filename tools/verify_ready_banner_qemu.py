@@ -72,7 +72,7 @@ def main():
         write(ram, s.remote.memory(pixels_at, size))
         write(int(banner['template'], 16) + 8, struct.pack('<I', ram))
         s.run_for(0.5)
-        before = frame('01-patched-before-start')
+        frame('01-patched-before-start')
         s.input(int(banner['on_load'], 16) & ~1, [0, 0, 0])
         phase = word(state)
         steps.append(dict(step='banner_start', phase=phase))

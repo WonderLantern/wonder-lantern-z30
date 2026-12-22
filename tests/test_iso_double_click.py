@@ -31,7 +31,7 @@ class PresetTest(unittest.TestCase):
         self.assertIn('iso-double-click', resolve_presets('full')[1])
 
     def test_slots_are_owned_and_free(self):
-        from z30_extensions.features.menu.slots import BLOCKS, HIGH_BLOCKS, STOCK_SLOTS, shared_choice
+        from z30_extensions.features.menu.slots import BLOCKS, STOCK_SLOTS, shared_choice
         from z30_extensions.features.photo import af_tracker_ui as aft, level_ui as lvl
         # own: root label and current value; shared with Enhanced AF-C: title, labels, marks
         own = {BLOCKS['isodbl_root'][0], BLOCKS['isodbl_value'][0]}

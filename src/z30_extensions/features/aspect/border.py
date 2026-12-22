@@ -52,7 +52,7 @@ def source_codes(f, geometry_table, cache_offset, *, diagnostic=False, lease=Fal
     # v21 (8,8) joined the sides on camera but produced protruding end caps.
     # v22 long-side=6 split again on camera. Keep the v23 trial settings while
     # soft-mask research proceeds; its cap protrusions remain unresolved.
-    code['aspect_border_rect'] = f'''push {{r4-r6,lr}};mov r4,r0;ldm r1,{{r0-r3}};
+    code['aspect_border_rect'] = '''push {r4-r6,lr};mov r4,r0;ldm r1,{r0-r3};
         adds r0,#1;bic r0,r0,#1;adds r1,#1;bic r1,r1,#1;
         bic r2,r2,#1;bic r3,r3,#1;subs r5,r2,r0;cmp r5,#8;blt bad;
         subs r5,r3,r1;cmp r5,#8;blt bad;
@@ -62,8 +62,8 @@ def source_codes(f, geometry_table, cache_offset, *, diagnostic=False, lease=Fal
         movs r5,#8;movs r6,#2;b strokes;
         horizontal_stroke:movs r5,#2;movs r6,#8;
         strokes:strh r5,[r4,#18];strh r6,[r4,#20];movs r5,#0;strh r5,[r4,#22];
-        movs r0,#1;str r0,[r4,#24];pop {{r4-r6,pc}};
-        bad:movs r0,#0;pop {{r4-r6,pc}};'''
+        movs r0,#1;str r0,[r4,#24];pop {r4-r6,pc};
+        bad:movs r0,#0;pop {r4-r6,pc};'''
     code['aspect_border_apply'] = f'''push {{r4-r11,lr}};subw sp,sp,#0x504;mov r4,r0;
         {call('aspect_get')}cmp r0,#0;beq bad;ldr r5,[r0];movs r1,#0;str r1,[r0,#12];
         subs r5,#1;cmp r5,#5;bhi bad;adds r5,#1;

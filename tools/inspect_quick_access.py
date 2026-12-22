@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from z30_extensions.container import extract_eg
-from z30_extensions.platform.z30_120 import BASE, StockImage, sha256
+from z30_extensions.platform.z30_120 import StockImage, sha256
 
 GET, SET = 0x10465984, 0x10465990
 PAGE_OBJECTS = 0xC1832D24          # 44-byte page objects; +40 -> page description
@@ -85,7 +85,7 @@ def choice_rows(md, stock, index):
 
 def button_map(md, stock):
     """Read the compare/branch chain of the mapper: button code -> setting key."""
-    pairs, pending = [], None
+    pairs = []
     for ins in md.disasm(stock.read(BUTTON_MAPPER, 0x9E), BUTTON_MAPPER):
         if ins.mnemonic == 'movw' and ins.op_str.startswith('r0, #'):
             pairs.append((ins.address, int(ins.op_str.split('#')[1], 0)))

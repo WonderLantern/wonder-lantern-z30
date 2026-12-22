@@ -13,7 +13,7 @@ and called the status word. The product's af-tracker no longer installs afwin_ho
 afsel_hook (its stock tracker never steers), and these checks include the card loader's
 and the ready banner's cells and a real full build.
 """
-import struct, unittest
+import unittest
 from pathlib import Path
 from z30_extensions.features.menu.layout import STATE_ANCHOR
 from z30_extensions.features.photo import focus_lock

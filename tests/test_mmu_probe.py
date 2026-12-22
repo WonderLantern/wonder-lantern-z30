@@ -5,7 +5,7 @@ import unittest
 try:
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
     from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_LR,
-                                   UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+                                   UC_ARM_REG_SP, UC_ARM_REG_CPSR)
     import keystone  # noqa: F401
 except ImportError:  # optional research dependencies
     Uc = None

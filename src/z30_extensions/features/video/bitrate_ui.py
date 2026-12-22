@@ -6,7 +6,6 @@ import struct
 from ...assembly import constant as c, invoke as n, assemble, jump
 from ..menu.ui import list_top
 from ..menu.slots import page_slots
-from ..menu.layout import RESULT
 
 PAGE_INDEX = 960
 TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('video', 3)

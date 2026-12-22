@@ -14,6 +14,11 @@ try:
 except ImportError:
     Uc = None
 
+try:
+    import capstone
+except ImportError:  # sdk_entry_copy, imported via precapture_queue_lab in setUpClass, disassembles stock code with it
+    capstone = None
+
 from z30_extensions.platform.z30_120 import BASE
 from z30_extensions.features.card import ready_banner as osd
 from z30_extensions.features.research import precapture_osd as badge
@@ -41,7 +46,8 @@ DETAIL = BANKS + 512
 STRIDE = 8*1024*1024
 
 
-@unittest.skipUnless(Uc and (EG or SOURCE.exists()), 'requires Unicorn and Z30 C1.20')
+@unittest.skipUnless(Uc and capstone and (EG or SOURCE.exists()),
+                     'requires Unicorn, capstone and Z30 C1.20')
 class QueueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

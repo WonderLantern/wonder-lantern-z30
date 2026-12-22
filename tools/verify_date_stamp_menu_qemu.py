@@ -81,7 +81,7 @@ def main():
         s.input(int(sound['functions']['open'],16)&~1,[]);s.run_for(1)
         state=word(int(sound['state_anchor'],16));assert state
         root=state+sound['page_offsets']['955'];page=state+stamp['page_offset']
-        root_ids=sound['control_identifiers']['955'];ids=sound['control_identifiers']['964']
+        ids=sound['control_identifiers']['964']
         assert current()==root
         frame('01-root')
         # Through its category page when the root groups the pages; 'root' is then that page.

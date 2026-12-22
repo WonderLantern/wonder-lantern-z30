@@ -8,7 +8,6 @@ tools/fn_dial_log.py relocates with the tail base from Z30/WL.LOG).
   python tools/build_fn_dial_log.py --source Z_30_0120.bin --output build/kit-fn-dial-log
 """
 import argparse
-import functools
 import json
 import sys
 from pathlib import Path

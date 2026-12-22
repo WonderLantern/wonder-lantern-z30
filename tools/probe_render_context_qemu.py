@@ -10,7 +10,6 @@ import argparse
 import hashlib
 import json
 import socket
-import struct
 import sys
 import time
 from pathlib import Path

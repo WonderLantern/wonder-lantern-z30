@@ -51,8 +51,8 @@ def main():
     window_size = kw.get('size', nor_dump.NOR_SIZE)
     print(f'Built {patch_path}: {len(blob)} bytes, tail {len(patch.tail)}, '
           f'{len(patch.relocs)} relocs, {len(patch.edits)} edits (resident id {resident.identity:#010x})')
-    print(f'  ptp_xfer: 0x9FF2 BeginWrite, 0x9FF3 WriteChunk, 0x9FF4 CommitWrite, '
-          f'0x9FF5 AbortWrite, 0x9FF6 ReadFile')
+    print('  ptp_xfer: 0x9FF2 BeginWrite, 0x9FF3 WriteChunk, 0x9FF4 CommitWrite, '
+          '0x9FF5 AbortWrite, 0x9FF6 ReadFile')
     print(f'  0x9FF7 ReadTrace: {window_base:#010x} + offset, up to '
           f'{min(window_size, nor_dump.TRACE_MAX):#x} bytes per call')
     print(f'  boot region: {nor_dump.BOOT_BASE:#010x}..{nor_dump.BOOT_BASE + nor_dump.BOOT_SIZE:#010x} '

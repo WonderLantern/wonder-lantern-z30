@@ -1470,7 +1470,6 @@ def main():
     buf = 0x5A000000
     patched.cx.map(buf, (2 * cw.SNAP_SLOT + 0xFFFF) & ~0xFFFF)
     from unicorn import UC_HOOK_CODE as _HC
-    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_LR, UC_ARM_REG_PC
     allocs = []
     def _alloc(u, addr, size, data):
         allocs.append((u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))

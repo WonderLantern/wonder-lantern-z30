@@ -132,6 +132,19 @@ python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块�
 
 慢模块列表在 `tools/regress.py` 的 `SLOW` 中（并行时单模块 > 约 25 秒），大改后用 `--times` 重新测量。
 
+### 静态检查与覆盖率
+
+```powershell
+python -m pip install -e '.[dev]'
+python -m ruff check .
+python -m coverage run -m unittest discover -s tests   # 串行全量，含固件相关测试
+python -m coverage report
+```
+
+- ruff 只保留正确性规则（pyflakes、裸 except 等）；分号连写、lambda 赋值等仓库既有写法在 `pyproject.toml` 中显式豁免，根目录 `research/` 整体排除（不影响 `src/` 下的 `features/research` 产品包）。
+- black 已配置（120 列、保留单引号），但全量格式化不适合本仓库（会重排约 600 个文件、拆掉工具脚本的分号风格），只建议对个别新写的纯 Python 模块单独使用。
+- 日常 CI（`.github/workflows/tests.yml`）：main 分支 push 和 PR 时在 Ubuntu + Python 3.12 上跑 `tools/run_tests.py`，作为 POSIX 侧的早期预警；Windows 全量测试与 macOS 打包仍在 release.yml。CI 没有原厂固件、GCC 和 capstone，相关测试自动跳过。
+
 ### QEMU 检查
 
 在 WSL 中运行，`--image`/`--report` 指向构建产物。常用的几个：
@@ -182,7 +195,7 @@ python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块�
 Windows 发布包内置 Keystone。图形界面分两层：
 
 - **构建器窗口** `src/wl_builder/`（`app.py` + `page.html`，pywebview）：不导入 `z30_extensions`，负责选择代码版本、从 GitHub 或大陆镜像（`repo.py`，经 `info/refs` 列标签、下载提交的 zip）拉取代码，并在工作进程（`worker.py`，打包程序用 `--wl-worker` 启动自身）里运行所选版本的代码。默认只允许最新的 `vX.Y.Z` 标签，高级模式可选任意标签/分支/提交/本地源码。
-- **每个版本自己的构建后端** `src/z30_extensions/gui.py` 的 `Api`：窗口按方法名调用它，所以要保持方法名与参数兼容（多余的尾部参数会被自动裁掉）；需要新窗口才能用的改动，提高 `gui.MIN_BUILDER` 和 `wl_builder.PROTOCOL`。
+- **每个版本自己的构建后端** `src/z30_extensions/gui.py` 的 `Api`：窗口按方法名调用它，所以要保持方法名与参数兼容（多余的尾部参数会被自动裁掉）；需要新窗口才能用的改动，提高 `gui.MIN_BUILDER` 和 `wl_builder.PROTOCOL`。两侧的方法名与返回结构有类型声明 `src/wl_builder/api.d.ts`（page.html 的内联脚本默认不受它约束；作为接口对照使用，改接口时手工同步，独立 JS/TS 文件可直接引用其类型）。
 
 ```powershell
 python -m pip install '.[gui-exe]'

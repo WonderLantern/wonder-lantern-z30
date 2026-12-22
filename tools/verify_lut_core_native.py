@@ -16,10 +16,9 @@ from z30_extensions.host import lut
 from z30_extensions.container import extract_eg
 from z30_extensions.features.lut import core as lut_core
 from z30_extensions.platform.z30_120 import StockImage, sha256
-from native_runtime import Context, RAM, STACK, STOP
+from native_runtime import Context, RAM
 from trace_lut_retouch import put, returning
 from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_PC
 
 CODE = RAM + 0x20000
 PARAMS = RAM + 0x19000
@@ -106,7 +105,6 @@ def run_case(data, name, width, height, stride_y, stride_c, binary, simd=False,
     y_diff = [(index, a, b) for index, (a, b) in enumerate(zip(y_got, y_want)) if a != b]
     c_diff = [(index, a, b) for index, (a, b) in enumerate(zip(c_got, c_want)) if a != b]
     assert not y_diff and not c_diff, (name, y_diff[:8], c_diff[:8])
-    spans = [r1 for address, r1 in cache]
     return dict(case=name, core='simd' if simd else 'scalar', width=width, height=height,
                 stride_y=stride_y, stride_c=stride_c, result=1, y_bytes=len(y_got),
                 cache_calls=[hex(a) for a, _ in cache], in_place=in_place, x0=x0, y0=y0,

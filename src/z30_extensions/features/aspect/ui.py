@@ -377,7 +377,7 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
     mask_state = None
     mask_offset = None
     if mask or mask_trial:
-        from .mask import SIZES as mask_sizes, STATE_SIZE, SUBMIT_SITE, SUBMIT_EXPECTED, SUBMIT_SIZE, trial_state, source_codes as mask_source_codes
+        from .mask import SIZES as mask_sizes, SUBMIT_SITE, SUBMIT_EXPECTED, SUBMIT_SIZE, trial_state, source_codes as mask_source_codes
         if mask and mask_trial:
             raise ValueError('Soft mask dynamic and trial modes are mutually exclusive')
         if mask and (border or border_diagnostic or border_lease):

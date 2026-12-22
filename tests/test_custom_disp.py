@@ -6,7 +6,7 @@ from pathlib import Path
 from unicorn import UC_ARCH_ARM, UC_MODE_THUMB, Uc
 from unicorn.arm_const import (
     UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1,
-    UC_ARM_REG_R2, UC_ARM_REG_R4, UC_ARM_REG_SP,
+    UC_ARM_REG_R2, UC_ARM_REG_SP,
 )
 
 from z30_extensions.build import build
@@ -178,6 +178,7 @@ def test_custom_disp_runtime_mapping_and_level_get():
         assert struct.unpack('<I', uc.mem_read(ptr, 4))[0] == 0
 
 
+@unittest.skipUnless(STOCK_BIN.exists(), 'needs Z_30_0120.bin')
 class CustomDispTests(unittest.TestCase):
     def test_custom_disp_runtime_mapping_and_level_get(self):
         test_custom_disp_runtime_mapping_and_level_get()
