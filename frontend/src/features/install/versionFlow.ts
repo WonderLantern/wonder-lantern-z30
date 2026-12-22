@@ -216,6 +216,7 @@ export async function landInitial(): Promise<void> {
     states,
     drives,
     builtinLuts: Array.isArray(ii.builtin_luts) ? ii.builtin_luts : [],
+    builtinNp3: Array.isArray(ii.builtin_np3) ? ii.builtin_np3 : [],
     outputs: outputs ?? s.outputs,
   }));
   applyInitial({ drives, outputs, source: typeof ii.source === 'string' ? ii.source : undefined });

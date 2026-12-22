@@ -75,6 +75,7 @@ export interface FeatureInfo {
   labels?: Partial<Record<Lang, Record<string, string>>>;
   mods: FeatureMod[];
   lut_precise?: boolean;
+  builtin_np3?: BuiltinNp3[];
 }
 
 export type MirrorSpeedRowState = 'check' | 'wait' | 'speed' | 'ok' | 'slow' | 'down';
@@ -185,6 +186,19 @@ export interface Np3SlotInfo {
   bytes?: number;
 }
 
+/** Built-in cloud-color recipe (builtin_np3.list_presets(); ref is the path
+ *  the page passes back for conversion). */
+export interface BuiltinNp3 {
+  ref: string;
+  id?: string;
+  zh: string;
+  en: string;
+  title: string;
+  author: string;
+  tags_zh: string;
+  tags_en: string;
+}
+
 /** Reply of inspect_card; an access-pending reply is
  *  {ok:false, status:'access', key:'card_access', detail} (macos.py). */
 export interface CardInfo {
@@ -215,6 +229,7 @@ export interface InitialInfo {
   labels?: Partial<Record<Lang, Record<string, string>>>;
   mods?: FeatureMod[];
   lut_precise?: boolean;
+  builtin_np3?: BuiltinNp3[];
 }
 
 export interface PreviewResult {

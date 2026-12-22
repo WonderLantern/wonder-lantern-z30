@@ -151,6 +151,11 @@ export function setLutSlotAuto(on: boolean): void {
   update({ lutSlotAuto: on });
 }
 
+/** 云创色彩页手动点选起始槽位后关闭自动跟随；写完后恢复自动。 */
+export function setNp3SlotAuto(on: boolean): void {
+  update({ np3SlotAuto: on });
+}
+
 /** Page entry (the old switchTab): the shared card re-inspects for the page's
  *  own semantics; the sound page has no card inspection. */
 export function setActivePage(page: Page): void {

@@ -81,7 +81,7 @@ function baseBridge(): BuilderBridge {
   };
 }
 
-/** LUT 页场景：版本就绪、单卡自动选中（folders.lut = 卡根目录）。 */
+/** LUT 页场景：版本就绪、lut 标签激活、单卡自动选中（folders.lut = 卡根目录）。 */
 function seedLut(): BuilderBridge {
   appStore.setState(() => ({
     ...initialAppState(),
@@ -91,7 +91,7 @@ function seedLut(): BuilderBridge {
     vstat: { state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['inspect_card', 'convert_builtin_lut', 'convert_lut'] },
     vers: VER,
   } as Partial<AppState>));
-  targetStore.setState(() => initialTargetState());
+  targetStore.setState(() => ({ ...initialTargetState(), page: 'lut' }));
   setLang('zh');
   setMethods(['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut']);
   applyInitial({ drives: [DRIVE], outputs: { patch: '', loader: '', lut: '', sound: '', np3: '' }, source: '' });
@@ -160,4 +160,31 @@ test('access 回复时显示授权提示且写入禁用', async () => {
   await waitFor(() => expect(screen.getByText('允许访问…')).toBeTruthy());
   fireEvent.click(screen.getByText('预设1'));
   expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('版本未就绪时不检查，就绪后补跑 LUT 槽位检查（常驻挂载不再错过时机）', async () => {
+  appStore.setState(() => ({
+    ...initialAppState(),
+    booted: true,
+    info: LUT_INFO,
+    builtinLuts: LUTS,
+    vstat: { state: 'idle' },
+    vers: VER,
+  } as Partial<AppState>));
+  targetStore.setState(() => ({ ...initialTargetState(), page: 'lut' }));
+  setLang('zh');
+  setMethods([]);
+  applyInitial({ drives: [DRIVE], outputs: { patch: '', loader: '', lut: '', sound: '', np3: '' }, source: '' });
+  const bridge = baseBridge();
+  const calls: string[] = [];
+  bridge.call = vi.fn(async (method: string) => { calls.push(method); return { ok: true, status: 'present', lut_slots: [] }; });
+  setBridgeForTesting(bridge);
+  render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(calls).toEqual([]);
+  await act(async () => {
+    setMethods(['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut']);
+    appStore.setState(s => ({ ...s, vstat: { state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['inspect_card', 'convert_builtin_lut', 'convert_lut'] } }));
+  });
+  await waitFor(() => expect(calls).toContain('inspect_card'));
 });

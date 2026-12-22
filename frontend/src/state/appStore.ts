@@ -8,6 +8,7 @@ import { useStoreValue } from './store';
 import { createStore, type Store } from './store';
 import type {
   BuiltinLut,
+  BuiltinNp3,
   BuildResult,
   DriveInfo,
   FeatureInfo,
@@ -45,6 +46,7 @@ export interface AppState {
   running: boolean;
   drives: DriveInfo[];
   builtinLuts: BuiltinLut[];
+  builtinNp3: BuiltinNp3[];
   outputs: Outputs | null;
   lang: Lang;
   theme: 'auto' | 'light' | 'dark';
@@ -93,6 +95,7 @@ export function initialAppState(): AppState {
     running: false,
     drives: [],
     builtinLuts: [],
+    builtinNp3: [],
     outputs: null,
     lang: 'zh',
     theme: readStoredTheme(),

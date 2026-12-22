@@ -11,6 +11,7 @@ import { setActivePage, setVersionReady, startPollDrives, targetStore, type Page
 import { availableUpdate, isLatest, landInitial, runBoot2, stopVersionPoll, verLabel } from '../features/install/versionFlow';
 import { InstallPage } from '../features/install/InstallPage';
 import { PhotoLutPage } from '../features/photo-lut/PhotoLutPage';
+import { CloudColorPage } from '../features/cloud-color/CloudColorPage';
 import { SettingsModal } from './SettingsModal';
 import { VersionModal } from './VersionModal';
 import type { BuilderUpdateBanner } from '../state/appStore';
@@ -120,10 +121,11 @@ export function App(props: AppProps): JSX.Element {
       </header>
       <TabBar tab={tab} onSelect={selectTab} />
       {banner ? <UpdateBanner bridge={props.bridge} banner={banner} /> : null}
-      {/* 构建页与照片 LUT 页常驻隐藏挂载：切页保留各自状态（旧页全局变量同款）。 */}
+      {/* 构建页/照片 LUT 页/云创色彩页常驻隐藏挂载：切页保留各自状态（旧页全局变量同款）。 */}
       <div hidden={tab !== 'build'}><InstallPage bridge={props.bridge} /></div>
       <div hidden={tab !== 'lut'}><PhotoLutPage bridge={props.bridge} /></div>
-      <main hidden={tab === 'build' || tab === 'lut'}><h2>{t(TAB_KEY[tab])}</h2></main>
+      <div hidden={tab !== 'np3'}><CloudColorPage bridge={props.bridge} /></div>
+      <main hidden={tab === 'build' || tab === 'lut' || tab === 'np3'}><h2>{t(TAB_KEY[tab])}</h2></main>
       <SettingsModal bridge={props.bridge} open={settingsOpen} onClose={() => appStore.setState(s => ({ ...s, setModalOpen: false }))} />
       <VersionModal bridge={props.bridge} open={verModalOpen} onClose={() => appStore.setState(s => ({ ...s, verModalOpen: false }))} />
       <div className="tip" id="tip"></div>

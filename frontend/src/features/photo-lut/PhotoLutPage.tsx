@@ -61,6 +61,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const lang = useLang();
   const info = useAppValue(s => s.info);
   const builtinLuts = useAppValue(s => s.builtinLuts);
+  const vstat = useAppValue(s => s.vstat);
   const tgt = useStoreValue(targetStore, s => s);
   const page = useTargetPage('lut');
 
@@ -108,12 +109,13 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   }, [runLutCheck]);
 
   useEffect(() => {
-    // 挂载检查（旧页进入 LUT 标签时同款）：只发请求；初始状态本就是空，
-    // 无需在 effect 内同步重置。
+    // 进入页面（旧 switchTab）或版本就绪后补跑检查：页面常驻挂载，不能只
+    // 依赖挂载时机 —— 启动时方法集尚未就绪，首次切到本页时才是首次检查。
+    if (tgt.page !== 'lut' || vstat.state !== 'ready') return;
     const folder = outputPath(targetStore.getState().folders.lut);
     if (!folder || !has('inspect_card')) return;
     void runLutCheck(folder, false, ++checkTicket.current);
-  }, [runLutCheck]);
+  }, [tgt.page, vstat.state, runLutCheck]);
 
   const pickCube = async (): Promise<void> => {
     const p = await bridge.choose_cube();
