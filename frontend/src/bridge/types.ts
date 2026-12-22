@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+/* API shapes, transcribed from src/wl_builder/app.py (the live backend).
+   api.d.ts was stale — do not copy np3_nx_dir / np3_hald_path / choose_hald_nef /
+   choose_nx_dir (methods that no longer exist); speed_state / speed_test /
+   sample_images are added. */
+
+export type Lang = 'zh' | 'en';
+
+export interface DriveInfo {
+  path: string;
+  name: string;
+  has_dcim: boolean;
+  has_z30: boolean;
+  has_loader_info: boolean;
+  has_patch: boolean;
+}
+
+export interface BuiltinLut {
+  id: string;
+  zh: string;
+  en: string;
+  title: string;
+  size: number;
+}
+
+export interface Outputs {
+  patch: string;
+  loader: string;
+  lut: string;
+  sound: string;
+  np3: string;
+}
+
+export interface Settings {
+  mirror: string;
+  custom_prefix: string;
+  advanced: boolean;
+}
+
+export interface MirrorInfo {
+  id: string;
+  name: string;
+}
+
+export type VersionKind = 'release' | 'tag' | 'branch' | 'commit' | 'builtin' | 'local';
+
+export interface VersionSel {
+  kind: VersionKind;
+  name?: string;
+  sha?: string;
+  path?: string;
+}
+
+export interface BootInfo {
+  language: Lang;
+  builder: string;
+  code: string;
+  settings: Settings;
+  frozen: boolean;
+  mirrors: MirrorInfo[];
+  selection: VersionSel | null;
+}
+
+export interface RefItem {
+  name: string;
+  sha: string;
+  cached?: boolean;
+}
+
+export interface DownloadedItem {
+  sha: string;
+  label?: string;
+  cached?: boolean;
+}
+
+export interface VersionsInfo {
+  online: boolean;
+  error: string;
+  mirror: string;
+  checked_at: number;
+  stale: boolean;
+  latest: RefItem | null;
+  releases: RefItem[];
+  tags: RefItem[];
+  branches: RefItem[];
+  downloaded: DownloadedItem[];
+  builtin: { label: string; is_latest: boolean };
+}
+
+export interface CommitItem {
+  sha: string;
+  title?: string;
+  date?: string;
+  cached?: boolean;
+}
+
+export interface CommitsResult {
+  ok: boolean;
+  commits: CommitItem[];
+  mirror?: string;
+  error?: string;
+}
+
+export type VersionState = 'idle' | 'starting' | 'downloading' | 'ready' | 'error';
+
+export interface VersionStatus {
+  state: VersionState;
+  sel?: VersionSel;
+  done?: number;
+  total?: number;
+  mirror?: string;
+  key?: string;
+  error?: string;
+  methods?: string[];
+  label?: string;
+}
+
+export interface LutSlot {
+  slot: number;
+  exists: boolean;
+  title?: string;
+  bytes?: number;
+}
+
+export interface Np3SlotInfo {
+  slot: number;
+  exists: boolean;
+  title?: string;
+  bytes?: number;
+}
+
+/** Reply of inspect_card; an access-pending reply is
+ *  {ok:false, status:'access', key:'card_access', detail} (macos.py). */
+export interface CardInfo {
+  ok: boolean;
+  status?: string;
+  card_version?: string;
+  expected_version?: string;
+  has_patch?: boolean;
+  lut_slots?: LutSlot[];
+  np3_slots?: Np3SlotInfo[];
+  key?: string;
+  detail?: string;
+}
+
+export interface InitialInfo {
+  drives: DriveInfo[];
+  builtin_luts: BuiltinLut[];
+  outputs: Outputs;
+  mods?: unknown[];
+}
+
+export interface PreviewResult {
+  ok: boolean;
+  size?: number;
+  grid_b64?: string;
+  key?: string;
+  detail?: string;
+}
+
+export interface SampleImage {
+  id: string;
+  url: string;
+}
+
+/** Any reply from the worker call chain: dict replies, string lists, or null. */
+export type ApiReply = Record<string, unknown> | string[] | null;
