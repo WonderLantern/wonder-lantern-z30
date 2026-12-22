@@ -412,9 +412,40 @@ jobs:
         working-directory: frontend
       - run: npm run e2e
         working-directory: frontend
+      # The probe jobs launch this exact verified file, so they need no Node at all.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-page-html
+          path: frontend/dist/page.html
+          if-no-files-found: error
+
+  probe:
+    needs: [tested, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, backend: '' }            # WKWebView
+          - { os: ubuntu-24.04, backend: 'gtk' }     # WebKitGTK
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: frontend-page-html, path: frontend/dist }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.14' }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q python3-gi gir1.2-webkit2-4.1 libwebkit2gtk-4.1-0 xvfb
+      - run: pip install pywebview
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/launch_probe.py --artifact frontend/dist/page.html --gui gtk
+      - if: runner.os == 'macOS'
+        run: python tools/launch_probe.py --artifact frontend/dist/page.html
 
   release:
-    needs: [tested, tests, build, frontend]
+    needs: [tested, tests, build, frontend, probe]
     # Skipped tests passed earlier on the same commit; failed ones stop the release.
     if: >-
       !cancelled() && needs.tested.result == 'success' && needs.build.result == 'success'
