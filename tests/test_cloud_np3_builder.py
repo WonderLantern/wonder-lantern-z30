@@ -322,7 +322,7 @@ class GuiCloudNp3Test(unittest.TestCase):
 class PageNp3Test(unittest.TestCase):
     def test_page_has_np3_tab_and_valid_script(self):
         page = (Path(__file__).resolve().parents[1] / 'src' / 'wl_builder' / 'page.html').read_text(encoding='utf-8')
-        for token in ('data-tab=np3', 'id=tab-np3', 'convert_cloud_np3', 'np3_unsupported',
+        for token in ('data-tab=np3', 'id="tab-np3"', 'convert_cloud_np3', 'np3_unsupported',
                       'inspect_np3_slots', 'delete_cloud_np3_slot', 'choose_np3',
                       'np3SlotAuto', 'np3CheckTicket',
                       'np3FileList', 'np3Slots', 'goNp3', 'np3Target'):

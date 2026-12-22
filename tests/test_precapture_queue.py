@@ -3,6 +3,7 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Replay the Z30 JPEG queue through the native scheduler, SD task and finalizer."""
 from pathlib import Path
+import gc
 import io
 import json
 import os
@@ -64,9 +65,16 @@ class QueueTests(unittest.TestCase):
             raise unittest.SkipTest(str(error)) from error
 
     def setUp(self):
+        self.addCleanup(self.free_machine)
         self.reset_machine()
 
+    def free_machine(self):
+        # The hooks and the machine refer to each other: without this every test keeps ~100 MB.
+        self.u = None
+        gc.collect()
+
     def reset_machine(self):
+        self.free_machine()
         self.u = u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(0x10000000, 0x3000000)
         u.mem_write(BASE, self.plan.source)

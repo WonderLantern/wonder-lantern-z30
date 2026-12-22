@@ -143,7 +143,7 @@ python -m coverage report
 
 - ruff 只保留正确性规则（pyflakes、裸 except 等）；分号连写、lambda 赋值等仓库既有写法在 `pyproject.toml` 中显式豁免，根目录 `research/` 整体排除（不影响 `src/` 下的 `features/research` 产品包）。
 - black 已配置（120 列、保留单引号），但全量格式化不适合本仓库（会重排约 600 个文件、拆掉工具脚本的分号风格），只建议对个别新写的纯 Python 模块单独使用。
-- 日常 CI（`.github/workflows/tests.yml`）：main 分支 push 和 PR 时在 Ubuntu + Python 3.12 上跑 `tools/run_tests.py`，作为 POSIX 侧的早期预警；Windows 全量测试与 macOS 打包仍在 release.yml。CI 没有原厂固件、GCC 和 capstone，相关测试自动跳过。
+- CI 并在 `.github/workflows/release.yml` 里（发布 Release 或在 Actions 手动触发时运行）：单元测试在 Windows 上分 3 片并行，同一提交已通过则跳过；没有按 push 触发的日常 CI。CI 没有原厂固件、GCC 和 capstone，相关测试自动跳过。
 
 ### QEMU 检查
 
@@ -203,8 +203,12 @@ python tools/build_gui_exe.py
 ```
 
 - **打包：** `build_gui_exe.py` 生成 `dist/WonderLanternZ30-windows-x64.zip`，附带全部许可证文本，包括 MIT、Wonder Lantern Community License、OFL、Python、PyInstaller、Keystone、pywebview 和 pythonnet。
-- **版本号：** `build_gui_exe.py --version v0.5.0` 把版本写进程序（构建器版本 + 内置离线版本）；从仓库下载的版本按其标签名（分支/提交用短提交号）显示。内置版本打包的每个卡文件，状态页“版本”都显示“月-日 v0.5.0”（日期是打包卡文件当天）。不加 `--version` 时用当前 git 短提交号，有未提交改动时加 `+`。从源码直接打包的卡文件同样显示“月-日 提交号”。
+- **版本号：** 两条独立的版本线。构建器是 `wl_builder.VERSION`，在 GitHub 上以 `builder-vX.Y.Z` 发布；固件代码是 `vX.Y.Z`，只打标签、不建 Release，构建器按标签列出并下载，更新说明写在标签信息里。`build_gui_exe.py` 用 `--builder-version` 和 `--version` 分别指定两者，都不加时用当前 git 短提交号，有未提交改动时加 `+`。每个卡文件的状态页“版本”显示“月-日 v0.9.0”（日期是打包卡文件当天）；分支、提交和源码打包的显示短提交号。
 - **自检：** `WonderLanternZ30.exe --selftest Z_30_0120.bin <空文件夹>` 不开窗口打包加载器 EG 和 `full` 卡文件，再经工作进程跑一次内置代码，结果写入 `selftest.json`。
-- **自动发布：** 在 GitHub 上发布 Release（Releases → Publish）后，`.github/workflows/release.yml` 用该 Release 的标签检出代码，在 Windows 上跑单元测试，为 Windows 和 macOS 用标签作版本打包（Linux 暂停：打包程序的自检只在 CI 上报 `KsError(512)`，别处无法复现），运行自检并核对打包的加载器 EG 与源码构建的相同，再把两个程序上传到该 Release，并在发布说明末尾追加（重跑时替换）下载表。也可以在 Actions 里手动运行：填上标签即上传（Release 不存在时新建草稿），留空只生成 Actions 构件。
+- **发布步骤：**
+  1. 改了构建器就提高 `wl_builder.VERSION`，推送 main，在 Actions 里手动运行 Release build（标签留空）试构建。
+  2. 通过后在同一提交上推送固件标签 `vX.Y.Z`（带更新说明），再推送 `builder-vX.Y.Z`。固件标签一推送，用户的构建器就会提示新版本。只更新固件时到此为止，不用发 Release。
+  3. 构建器有更新时，用 `builder-vX.Y.Z` 发布 Release。
+- **自动构建：** `.github/workflows/release.yml` 在发布 Release 后为 Windows 和 macOS 打包（Linux 暂停：打包程序的自检只在 CI 上报 `KsError(512)`，别处无法复现），运行自检并核对加载器 EG 与源码构建的相同，再上传程序并在发布说明末尾追加（重跑时替换）下载表。单元测试在 Windows 上分 3 份并行；同一提交已有通过的运行时跳过。手动运行时填 `builder-v` 标签即上传（Release 不存在时新建草稿），留空只生成 Actions 构件。
 - **界面预览：** 用浏览器打开 `src/wl_builder/page.html#mock`，会用假数据显示布局（不带 `#mock` 时页面只等待真正的 pywebview 接口，避免窗口启动慢时误用假数据）。
 - **缓存：** 下载的代码在 `%LOCALAPPDATA%\WonderLanternZ30\sources\<提交>`（保留最近 4 个），工作进程日志在同目录 `worker.log`。

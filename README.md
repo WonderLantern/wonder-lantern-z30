@@ -3,7 +3,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange" alt="Latest release"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&label=release" alt="Latest builder release"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&filter=v*&label=firmware" alt="Latest firmware version"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=flat-square&color=yellow" alt="Stars"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
@@ -21,7 +22,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 
 > [!TIP]
 > ### 📖 [图形界面打包教程 →](docs/gui-tutorial.md) · 🛠️ [从源码构建卡文件教程 →](docs/source-build-tutorial.md) · 🎨 [照片 LUT 教程 →](docs/lut-tutorial.md) · 🌈 [云创色彩（.NP3）教程 →](docs/cloud-color.md) · 🔊 [自定义快门声音教程 →](docs/shutter-sound-tutorial.md)
-> 第一次使用？跟着教程一步步完成：下载打包程序 → 选择 SD 卡盘符自动校验加载器 → 打包并刷入加载器 / 写入功能卡文件。打包程序同时内置 **「LUT 转换器」**（自带 34 款精选 3D LUT 预设并支持批量写入 16 个槽位）与 **「快门音频」**（支持 MP3/WAV/M4A 拖拽裁剪、8 kHz 试听与一键写卡）。
+> 第一次使用？跟着教程一步步完成：下载打包程序 → 选择 SD 卡盘符自动校验加载器 → 打包并刷入加载器 / 写入功能卡文件。打包程序同时内置 **「照片 LUT」**（34 款精选 3D LUT 预设，也可导入 `.cube`）、**「云创色彩」**（16 个尼康云创配方，也可导入 `.NP3`）与 **「快门声音」**（支持 MP3/WAV/M4A 拖拽裁剪、8 kHz 试听与一键写卡），前两项都能先在照片上预览效果。
 
 > [!NOTE]
 > ### 💬 QQ 交流与反馈群：`1134317265`
@@ -37,7 +38,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 > - 保留未经修改的 `Z_30_0120.bin`；
 > - 知道如何通过 **设定菜单 → 固件版本** 重新升级。
 >
-> 只要能进入升级页面，就能刷回原厂固件；项目交付的每个加载器固件都会先检查这一点。卡文件出问题时，拔卡或换文件重启即可恢复，不需要重刷。打包程序本身不连接相机，也不写 SD 卡。
+> 只要能进入升级页面，就能刷回原厂固件；项目交付的每个加载器固件都会先检查这一点。卡文件出问题时，拔卡或换文件重启即可恢复，不需要重刷。打包程序本身不连接相机。
 
 ## 工作方式
 
@@ -61,6 +62,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | 预设 | 功能 | 说明 |
 | --- | --- | --- |
 | `custom-disp` | 自定义 DISP 与实时曝光示波器：在 对焦与显示 → 自定义 DISP 中为 `DISP 0–3` 每页单独设置水平仪（关闭 / 原厂 / Type A）、曝光图表（关闭 / 原厂直方图 / 亮度波形图 Luma Wave / RGB 分量图 RGB Parade / RGB 叠加波形 RGB Wave / RGB 叠加直方图 RGB Hist）和详细 / 简洁信息；`DISP 4` 保持关闭显示屏；总开关关闭时与原厂完全一致；在 `full` 中取代 `liveview-dual` 与 `level-type-a` | [文档](docs/custom-disp.md) |
+| `red-night` | 星空红光模式：整块屏幕变红，或只让菜单和取景信息变红，保护夜间视力；只改屏幕，不影响照片、视频和 HDMI。对焦与显示 → 星空红光模式 | — |
 | `shutter-sound` | 从 SD 卡读取自定义电子快门声音，可开关、选择文件、调节音量（25%–200%）、预听、重新加载 | [图文制作教程](docs/shutter-sound-tutorial.md) · [技术文档](docs/shutter-sound.md) |
 | `m900` | 启用原厂已有的 M 档长曝光路径，最长 900 秒 | — |
 | `mtp-fast` | 加速 MTP 属性列表查询，返回数据不变 | [验证](docs/verification.md) |
@@ -82,7 +84,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | `focus-lock` | 对焦范围锁与距离显示：照片取景时转动对焦环会显示 EXPEED 7 式距离标尺（花朵 … ∞，标记上方显示 x.x m）；对焦与显示 → Focus limit 可把当前距离设为这支镜头的近限 / 远限，AF 不越过；每支镜头按序列号存在 `WL-FOCUS.CFG`；第三方镜头不报告距离时不可用 | [文档](docs/lens-focus-lock.md)，待实机确认 |
 | `iso-double-click` | 双击 ISO 切换自动 ISO：拍摄画面上快速按两下机身 ISO 按钮，照片模式切换 ISO 感光度自动控制开 / 关，视频模式切换 M 档自动 ISO；按住 ISO 转拨盘照旧；照片 → 连按ISO切换自动 可关闭（默认开启） | [文档](docs/iso-double-click.md)，待实机确认 |
 | `focal-length` | 照片取景对所有 CPU 镜头显示当前焦距（原厂只对电动变焦镜头显示），常开 | [文档](docs/focal-length.md)，已有实机确认 |
-| `photo-lut` | 拍摄直出 3D LUT：支持 DLTP v5 `.YF4`，在机内展开为 64 MiB 完整表（双核加速直出＋EXPEED 6 MIPU 60fps 实时取景预览）与 1 KiB Direct-ISP 硬件模式；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）、自定义名称、LUT 强度（100/75/50/25%）及 Fn＋拨盘双行快捷条 | [LUT 使用教程](docs/lut-tutorial.md) |
+| `photo-lut` | 拍摄直出 3D LUT：支持 DLTP v5 `.YF4`，在机内展开为 64 MiB 完整表（双核加速直出＋EXPEED 6 MIPU 60fps 实时取景预览）与 1 KiB Direct-ISP 硬件模式；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）、自定义名称、LUT 强度（100/75/50/25%）及 Fn＋拨盘双行快捷条；同时包含**云创色彩**：16 个 `.NP3` 预设槽位，与照片 LUT 同时只能开一个 | [LUT 使用教程](docs/lut-tutorial.md) · [云创色彩教程](docs/cloud-color.md) |
 | `imenu-page2` | 拍照 i 菜单扩展至两页 24 格（支持自定义设定 f1 自定义第 2 页） | — |
 | `pre-capture` | 预拍摄：半按并合焦后持续缓存，全按时保存之前的 3 或 5 张电子快门照片，再拍一张机械快门照片。拍照 → 预拍摄，默认关闭；快门不能慢于 1/60 秒 | [文档](docs/jpeg-precapture-queue.md)，仅卡加载版² |
 | `live-photo` | 实况照片：半按 0.3 秒后开始缓存，另存一张内嵌按快门前约 3 秒视频的 JPEG。拍照 → 实况照片，默认关闭 | [文档](docs/live-photo.md)，仅卡加载版² |
@@ -121,18 +123,29 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | 文件 | `Z_30_0120.bin`，34,496,798 字节 |
 | SHA-256 | `1a5449ef505f1f347ed4e066a6a3f588ea542240680e83f4ebcae3b16da3434a` |
 
-### 图形界面（Windows / Linux / macOS，推荐）
+### 图形界面（Windows / macOS，推荐）
 
 每一步的截图和常见问题见 **[图形界面打包教程](docs/gui-tutorial.md)**。
 
-1. 从 [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) 按系统下载 `WonderLanternZ30-windows-x64.zip`、`WonderLanternZ30-linux-x64.tar.gz` 或 `WonderLanternZ30-macos-arm64.zip`（Apple 芯片原生），**完整解压**后再运行。
+1. 从 [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) 按系统下载 `WonderLanternZ30-windows-x64.zip` 或 `WonderLanternZ30-macos-arm64.zip`（Apple 芯片原生），**完整解压**后再运行。Linux 暂时没有打包版，请从源码运行。
 2. 把 `Z_30_0120.bin` 放进解压后的文件夹，或在程序里手动选择。
 3. 打开 `WonderLanternZ30`（Windows 是 `WonderLanternZ30.exe`，macOS 是 `WonderLanternZ30.app`），等待固件校验通过。界面可切换中文或英文、深色或浅色。
 4. **首次安装加载器固件。** 选择存储卡，macOS 上按提示确认卡的根目录并点“允许访问”。点“生成加载器固件”，将 `EG209020.BIN` 直接写入卡根目录。弹出卡，插入相机刷入（设定菜单 → 固件版本）。先不放卡文件，确认相机和原厂一样、固件版本页正常。
 5. **写入功能卡文件。** 把卡插回电脑，勾选功能，点“写入功能”，将 `Z30/WL.PATCH` 直接写入卡中。若选择了“本地文件夹”，再把生成的 `Z30` 文件夹复制到卡根目录。弹出卡，插回相机并开机。
 6. **以后换功能：** 直接打包卡文件即可，不用再打包或重刷加载器——输出文件夹里没有加载器 EG 时，卡文件按本程序打包出的加载器构建（同一版本程序每次打包出的加载器完全相同）。相机里刷的是**更早版本**程序打包的加载器时，把输出文件夹选成那次的文件夹（先移走旧的 `Z30/WL.PATCH`）。程序提示需要更新加载器时，才重复第 4 步。
 
-程序没有代码签名，可以先核对 Release 页面列出的 SHA-256。Windows SmartScreen 可能提示风险，程序需要 Windows 10/11 自带的 Microsoft Edge WebView2 运行时；如果 Windows 启动时报错 `Failed to resolve Python.Runtime.Loader.Initialize`（多见于直接解压网络下载的压缩包后文件带有安全锁定标记），请在压缩包上右键 → 属性 → 勾选“解除锁定”后再解压，或在解压目录的 PowerShell 中运行 `Get-ChildItem -Recurse | Unblock-File`。macOS 第一次请在 Finder 里右键 → 打开；Linux 版自带 Qt WebEngine，只需要系统装有 `libnss3`。各系统的细节见教程第 1 节。也可以从源码运行 `python patch_gui.py`，或改用命令行。
+程序没有代码签名，可以先核对 Release 页面列出的 SHA-256。Windows SmartScreen 可能提示风险，程序需要 Windows 10/11 自带的 Microsoft Edge WebView2 运行时；如果 Windows 启动时报错 `Failed to resolve Python.Runtime.Loader.Initialize`（多见于直接解压网络下载的压缩包后文件带有安全锁定标记），请在压缩包上右键 → 属性 → 勾选“解除锁定”后再解压，或在解压目录的 PowerShell 中运行 `Get-ChildItem -Recurse | Unblock-File`。macOS 第一次请在 Finder 里右键 → 打开。各系统的细节见教程第 1 节。也可以从源码运行 `python patch_gui.py`，或改用命令行。
+
+### 版本号
+
+构建器和固件各有自己的版本号：
+
+| | 版本号 | 在哪里 | 什么时候更新 |
+| --- | --- | --- | --- |
+| 构建器（打包程序） | `builder-vX.Y.Z` | [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases) 下载 | 构建器本身有更新时，才需要重新下载 |
+| 固件功能（`WL.PATCH`） | `vX.Y.Z` | [标签](https://github.com/WonderLantern/wonder-lantern-z30/tags)，没有单独的下载 | 构建器启动时自动取最新版本，重新写入功能即可 |
+
+v0.8.x 及更早的构建器没有独立版本号，它的“检查更新”链接可能打不开，请直接从 [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) 下载一次新的构建器。
 
 ### 命令行
 

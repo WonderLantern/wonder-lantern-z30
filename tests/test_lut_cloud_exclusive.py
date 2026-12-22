@@ -3,15 +3,12 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Photo LUT and Cloud Color are exclusive: Unicorn runs of the pieces that keep only one on."""
 import struct
-import sys
 import unittest
-from pathlib import Path
 
 from z30_extensions.assembly import assemble
 from z30_extensions.features.photo import cloud_np3, photo_lut as pl
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_cloud_np3_runtime import (
+from tests.test_cloud_np3_runtime import (
     EMPTY_STR, NP3_CACHE, NP3_CORE, NP3_HDR_BUF, NP3_MIPU_BUF, MIPU_BUF, OFF_STR, STACK, STOCK_SNAP,
     STOP, Uc, _make_payload,
 )

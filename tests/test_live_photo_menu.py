@@ -35,10 +35,7 @@ class LivePhotoMenuTests(unittest.TestCase):
         from z30_extensions.build import build
         from z30_extensions.container import extract_eg
         cls.stock = extract_eg(SOURCE.read_bytes())
-        try:
-            compiled = lp.compile_code()
-        except FileNotFoundError as error:
-            raise unittest.SkipTest(str(error)) from error
+        from z30_extensions.features.research.live_photo_payload import PAYLOAD as compiled
 
         def make(**options):
             return build(cls.stock, ['shutter-sound', 'photo-zebra', 'bitrate-slowmo-uncap'], card=True,

@@ -22,6 +22,7 @@ TESTS_DIR = ROOT / 'tests'
 
 # Start the heaviest modules first so a slow module does not sit at the tail.
 HEAVY_FIRST = (
+    'test_af_log',
     'test_card_loader',
     'test_card',
     'test_imenu_page2',
@@ -50,14 +51,14 @@ def prewarm_asm_cache():
     sys.path.insert(0, str(ROOT / 'src'))
     try:
         from z30_extensions import assembly, card
-        from z30_extensions.build import build
+        from z30_extensions.build import CARD_FEATURES, FULL_FEATURES, build
         from z30_extensions.container import extract_eg
         stock = extract_eg(fw.read_bytes())
         rec = {}
         assembly.recorder = rec
         try:
             resident = card.build_resident(stock)
-            build(stock, ['full'], menu_tab=True)
+            build(stock, [f for f in FULL_FEATURES if f not in CARD_FEATURES], menu_tab=True)
             card.build_card(stock, ['full'], resident, menu_tab=True)
         finally:
             assembly.recorder = None
@@ -68,7 +69,8 @@ def prewarm_asm_cache():
         body = '\n'.join(f'{k} {v.hex()}' for k, v in sorted(rec.items())) + '\n'
         Path(tmp_path).write_bytes(gzip.compress(body.encode('ascii'), compresslevel=1))
         return tmp_path
-    except Exception:  # noqa: BLE001 - best-effort speedup only
+    except Exception as error:  # noqa: BLE001 - best-effort speedup only, but say so: without it the run is far slower
+        print(f'No shared assembly cache: {type(error).__name__}: {error}', flush=True)
         return None
 
 
@@ -111,9 +113,18 @@ def main():
     parser.add_argument('-v', '--verbose', action='store_true',
                         help='Pass -v to unittest and print output for all modules')
     parser.add_argument('modules', nargs='*', help='Optional specific test module names')
+    parser.add_argument('--shard', metavar='I/N', help='Run only part I of N (1-based), e.g. 1/3')
     args = parser.parse_args()
+    # Module output may hold characters a CI console's code page lacks.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors='replace')
 
     modules = discover_modules(args.modules)
+    if args.shard:
+        part, parts = (int(x) for x in args.shard.split('/'))
+        if not 1 <= part <= parts:
+            parser.error('--shard wants I/N with 1 <= I <= N')
+        modules = modules[part - 1::parts]      # the heavy ones come first, so every part gets its share
     jobs = max(1, min(args.jobs, len(modules)))
     asm_cache = ''
     if len(modules) >= 10 and not os.environ.get('WL_ASM_CACHE'):

@@ -20,21 +20,20 @@ A step-by-step walk through the packaging program `WonderLanternZ30`: building t
 | 2 | Build the **loader EG** (`EG209020.BIN`) and flash it | once (unless the program asks for a loader update) |
 | 3 | Build the **feature card file** (`Z30/WL.PATCH`) and copy it to the card | whenever you change features or update; **no** new loader build |
 
-The program only writes files on the computer. It never connects to the camera or writes the SD card; copying and flashing are up to you.
+The program can write directly to the selected SD card, or to a local folder that you copy yourself. It never connects to the camera; flashing is done in the camera.
 
 ## 1. Download the program and prepare the firmware
 
 ### 1.1 Download for your system
 
-Download one archive from the [Releases page](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest). All three build byte-identical loaders and card files, and the release build checks that:
-
-![The three downloads, how they start and what draws their window; they build the same loader and card file](images/gui-tutorial/12-platforms.en.png)
+Download one archive from the [Releases page](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) (`builder-vX.Y.Z` is the builder's own version). Both systems build byte-identical loaders and card files, and the release build checks that:
 
 | System | Download | Start after extracting |
 | --- | --- | --- |
 | Windows 10/11 | `WonderLanternZ30-windows-x64.zip` | `WonderLanternZ30\WonderLanternZ30.exe` |
-| Linux x86-64 | `WonderLanternZ30-linux-x64.tar.gz` | `WonderLanternZ30/WonderLanternZ30` |
 | macOS 11 or later (Apple silicon) | `WonderLanternZ30-macos-arm64.zip` | `WonderLanternZ30/WonderLanternZ30.app` |
+
+There is no Linux package at the moment; run `python patch_gui.py` from source there.
 
 Check the archive's SHA-256 against the Release page if you like. **Extract the whole archive** before starting the program; do not run it from inside the archive.
 
@@ -76,7 +75,6 @@ The program is not code-signed, so each system asks once:
 | --- | --- |
 | Windows | When SmartScreen warns, choose "More info → Run anyway". The window is drawn by the Microsoft Edge WebView2 runtime that comes with Windows 10/11 |
 | macOS | In Finder, **right-click `WonderLanternZ30.app` → Open** and confirm, or run `xattr -dr com.apple.quarantine WonderLanternZ30.app` |
-| Linux | Run `tar -xzf WonderLanternZ30-linux-x64.tar.gz`, then `./WonderLanternZ30/WonderLanternZ30`; later a double-click in the file manager works too. The window is drawn by the bundled Qt WebEngine; the system only needs NSS (`libnss3`, present on desktops with Firefox or Chrome; `sudo apt install libnss3` on Ubuntu/Debian) |
 
 ## 2. The window
 
@@ -86,7 +84,7 @@ Four tabs at the top: **Build**, **Photo LUT** (built-in looks or `.cube`), **Cl
 
 | Step | What |
 | --- | --- |
-| 1 Code version | The program fetches the newest release (e.g. `v0.8.0`) from the repository and downloads it; normally nothing to do |
+| 1 Code version | The program fetches the newest firmware version (e.g. `v0.9.0`) from the repository and downloads it; normally nothing to do |
 | 2 Stock firmware | Choose `Z_30_0120.bin` once; it is remembered after the check |
 | 3 Memory card | Lists inserted removable disks only, never an empty card reader; without one it asks you to insert a card and selects it once inserted. Its loader is checked once access is granted. You can also choose "Local folder" |
 | 4 Write features / Flash the loader | What this step does follows from the check; press the button |
@@ -103,11 +101,11 @@ If access is denied, check the builder's Removable Volumes permission in **Syste
 
 The program is only a builder: the code that builds the firmware is downloaded per version from the GitHub repository (about 13 MB; downloaded versions are kept), so **a new release does not need a new program**: it is used automatically the next time you start.
 
-- **Normally only the newest release** (a commit with a `v` tag) can be built. Click the version at the top right to see all releases; older ones are locked.
+- **Normally only the newest firmware version** (a commit with a `vX.Y.Z` tag) can be built. Click the version at the top right to see all of them; older ones are locked. Firmware versions are tags only, not entries on the Releases page.
 - **Download source**: ⚙ Settings → Download source. "Automatic" checks on each start which sources answer, measures the download speed of up to three of them one by one and uses the fastest, moving to the next one if it fails. **Test speed** in the settings measures every source within about 20 seconds and shows the results ("too slow" did not respond in time and stays a fallback); click a row to always use that source. You can also fix one mirror or enter your own prefix (such as `https://example.com/`, put in front of the GitHub address).
 - **Offline**: without a connection the newest release downloaded before is used, or the version built into the program.
 - **Advanced mode**: ⚙ Settings → Advanced mode. Unlocks any tag, branch, recent commit (or a 40-character commit SHA), the built-in version and a local source folder, for testing.
-- **Updating the builder itself**: ⚙ Settings → Check for updates. A new program is needed only when a version needs a newer builder (step 1 says so).
+- **Updating the builder itself**: the builder has its own version (`builder-vX.Y.Z`), see ⚙ Settings → Check for updates. The update link of builders up to v0.8.x may not open; download the new builder once from the [Releases page](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest). A new program is needed only when a version needs a newer builder (step 1 says so).
 
 ## 4. Flash the loader (first time, or when the loader is outdated)
 

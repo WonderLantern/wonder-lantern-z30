@@ -53,10 +53,8 @@ def shared():
     from z30_extensions.container import extract_eg
     if not (shutil.which('ffmpeg') and shutil.which('ffprobe')):
         raise unittest.SkipTest('requires ffmpeg')
-    try:
-        compiled = lp.compile_code()
-    except FileNotFoundError as error:
-        raise unittest.SkipTest(str(error)) from error
+    # The code users get; tests/test_capture_features.py checks that it belongs to the source.
+    from z30_extensions.features.research.live_photo_payload import PAYLOAD as compiled
     plan = Plan(extract_eg(SOURCE.read_bytes()), tail_base=TAIL)
     lp.add(plan, compiled)
     stream = subprocess.run(

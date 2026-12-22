@@ -143,7 +143,7 @@ python -m coverage report
 
 - ruff keeps correctness rules only (pyflakes, bare except, …); the repo's existing style — chained semicolon statements, lambda assignments, … — is explicitly exempt in `pyproject.toml`, and the top-level `research/` is excluded (the `features/research` product package under `src/` is not).
 - black is configured (120 columns, quotes kept as written) but a whole-tree format does not suit this repo (it would reflow ~600 files and split the tools' semicolon style); use it selectively on new pure-Python modules.
-- Daily CI (`.github/workflows/tests.yml`) runs `tools/run_tests.py` on Ubuntu with Python 3.12 on every push to main and pull request — a POSIX early warning; the full Windows suite and macOS packaging stay in release.yml. CI has no stock firmware, GCC or capstone, so the tests that need them skip.
+- CI lives in `.github/workflows/release.yml` (it runs when a release is published or by hand from Actions): the unit tests run on Windows in 3 parallel parts and are skipped when a run of the same commit already passed; there is no per-push CI. CI has no stock firmware, GCC or capstone, so the tests that need them skip.
 
 ### QEMU checks
 
@@ -192,7 +192,7 @@ When only a new `WL.PATCH` is handed out (resident EG unchanged):
 
 ## Releases
 
-The Windows release bundles Keystone; the interface is `src/z30_extensions/gui_page.html` (pywebview):
+The Windows release bundles Keystone; the interface is `src/wl_builder/page.html` (pywebview):
 
 ```powershell
 python -m pip install '.[gui-exe]'
@@ -200,8 +200,12 @@ python tools/build_gui_exe.py
 ```
 
 - **Package:** `build_gui_exe.py` produces `dist/WonderLanternZ30-windows-x64.zip` with every license text: MIT, the Wonder Lantern Community License, OFL, Python, PyInstaller, Keystone, pywebview and pythonnet.
-- **Version:** `build_gui_exe.py --version v0.5.0` stamps the version into the program; the status page of every card file it builds shows "MM-DD v0.5.0" (the day the card file was built). Without `--version` the program gets the short git commit, with `+` when tracked files have changes. Card files built from source show "MM-DD commit" as well.
+- **Versions:** two independent lines. The builder is `wl_builder.VERSION`, released on GitHub as `builder-vX.Y.Z`; the firmware code is `vX.Y.Z`, a tag without a release, which the builder lists and downloads, with its notes in the tag message. `build_gui_exe.py` takes them as `--builder-version` and `--version`; without them it uses the short git commit, with `+` when tracked files have changes. The status page of every card file shows "MM-DD v0.9.0" (the day the card file was built), or the commit for branches, commits and source builds.
 - **Self-test:** `WonderLanternZ30.exe --selftest Z_30_0120.bin <empty folder>` builds the loader EG and a `full` card file without a window and writes `selftest.json`.
-- **Automatic release:** pushing a `v*` tag runs `.github/workflows/release.yml` on Windows: unit tests, packaging with the tag as version, the self-test and a check that the program's loader EG equals the source build, then the zip is uploaded to that tag's release (created as a draft when missing; publish it by hand). It can also run from Actions by hand: with a tag it uploads, without one it only leaves an Actions artifact.
+- **Steps:**
+  1. If the builder changed, raise `wl_builder.VERSION`. Push main and run Release build by hand in Actions with no tag, as a trial.
+  2. When it passes, push the firmware tag `vX.Y.Z` (with its notes) on that commit, then `builder-vX.Y.Z`. Users' builders offer the new version as soon as the firmware tag is pushed. A firmware-only update ends here, without a release.
+  3. If the builder changed, publish a release for `builder-vX.Y.Z`.
+- **Automatic build:** once a release is published, `.github/workflows/release.yml` packages Windows and macOS (Linux is paused: its packaged self-test fails on CI only, with `KsError(512)`), runs the self-test, checks that the loader EG equals the source build, uploads the programs and appends the download table to the notes (replaced on a re-run). The unit tests run on Windows in 3 parallel parts and are skipped when a run of the same commit already passed. A manual run uploads when given a `builder-v` tag (creating a draft when there is no release) and only leaves Actions artifacts without one.
 - **Types:** the method names and return shapes of both API layers (builder window and per-version backend) are declared in `src/wl_builder/api.d.ts`; page.html's inline script is not type-checked against it by default, so treat it as the contract reference (separate .js/.ts files can consume its types) and keep it in sync by hand.
-- **Preview:** open `gui_page.html` in a browser; without pywebview it shows the layout with canned data after 1.5 s.
+- **Preview:** open `src/wl_builder/page.html#mock` in a browser to see the layout with canned data.
