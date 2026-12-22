@@ -211,6 +211,7 @@ export async function landInitial(): Promise<void> {
       titles: ii.titles ?? {},
       labels: ii.labels ?? {},
       mods: Array.isArray(ii.mods) ? ii.mods : [],
+      lut_precise: ii.lut_precise === true,
     },
     states,
     drives,

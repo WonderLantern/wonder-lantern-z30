@@ -74,6 +74,7 @@ export interface FeatureInfo {
   titles: Partial<Record<Lang, Record<string, string>>>;
   labels?: Partial<Record<Lang, Record<string, string>>>;
   mods: FeatureMod[];
+  lut_precise?: boolean;
 }
 
 export type MirrorSpeedRowState = 'check' | 'wait' | 'speed' | 'ok' | 'slow' | 'down';
@@ -213,6 +214,7 @@ export interface InitialInfo {
   titles?: Partial<Record<Lang, Record<string, string>>>;
   labels?: Partial<Record<Lang, Record<string, string>>>;
   mods?: FeatureMod[];
+  lut_precise?: boolean;
 }
 
 export interface PreviewResult {

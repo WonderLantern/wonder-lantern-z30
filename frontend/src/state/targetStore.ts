@@ -5,7 +5,6 @@
    selectTarget/inspectTarget/pollDrives (page.html 916–995, boot2 713–722).
    One shared card per active page: the inspect target follows the page's
    own semantics (build target vs lut/np3/sound folder). */
-import { useEffect } from 'react';
 import { callApi, has } from '../bridge/api';
 import type { ApiReply, CardInfo, DriveInfo, Outputs } from '../bridge/types';
 import { appStore } from './appStore';
@@ -147,6 +146,11 @@ export function setCustomFolder(page: Page, value: string): void {
   else update({ folders: { ...st.folders, sound: value } });
 }
 
+/** LUT 页手动点选起始槽位后关闭自动跟随；写完后恢复自动。 */
+export function setLutSlotAuto(on: boolean): void {
+  update({ lutSlotAuto: on });
+}
+
 /** Page entry (the old switchTab): the shared card re-inspects for the page's
  *  own semantics; the sound page has no card inspection. */
 export function setActivePage(page: Page): void {
@@ -255,7 +259,8 @@ export interface TargetPage {
 
 export function useTargetPage(page: Page): TargetPage {
   const state = useStoreValue(targetStore, s => s);
-  useEffect(() => { setActivePage(page); }, [page]);
+  // 页面挂载即翻页的逻辑已移除：构建页/LUT 页常驻隐藏挂载，翻页只由
+  // App 的 selectTab 调 setActivePage，避免启动时共享页被隐藏页顶掉。
   return {
     out: pageTarget(page, state),
     card: state.card,
