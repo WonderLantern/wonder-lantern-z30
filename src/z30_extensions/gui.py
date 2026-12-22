@@ -611,26 +611,13 @@ class Api:
             self._busy.release()
 
     def inspect_cube(self, path):
-        from .host import np3, photo_lut
+        from .host import photo_lut
         path = (path or '').strip()
         if not path:
             return dict(ok=False, error='empty')
         p = Path(path)
-        if p.suffix.lower() == '.np3':
-            try:
-                info = np3.inspect_np3(p)
-            except (OSError, ValueError) as error:
-                return dict(ok=False, error=str(error))
-            if info['unsupported']:
-                return dict(ok=False, key='np3_unsupported', error=info['unsupported'], detail=info['unsupported'])
-            return dict(
-                ok=True, kind='np3', path=str(p), name=p.name,
-                stem=(info['name'] or p.stem)[:32], size=65,
-                version=info['version'], base_name=info['base_name'],
-                monochrome=info['monochrome'], has_curve=info['has_curve'],
-                sharpening=info['sharpening'], mid_range_sharpening=info['mid_range_sharpening'],
-                clarity=info['clarity'],
-            )
+        if p.suffix.lower() == '.np3':          # recipes belong to the Cloud Color tab
+            return dict(ok=False, key='lut_np3', error='.NP3 recipes are imported as Cloud Color')
         try:
             size, _ = photo_lut.read_cube(path)
         except (OSError, ValueError) as error:
@@ -748,12 +735,14 @@ class Api:
         return dict(ok=True, size=size, grid_b64=base64.b64encode(grid).decode('ascii'))
 
     def convert_lut(self, cube_path, folder, slot, title='', overwrite=True, precise=False):
-        """Convert CUBE_PATH (.cube -> DLTP v5 .YF4, or .NP3 -> 1 KiB Direct-ISP .YF4)."""
+        """Convert CUBE_PATH into <FOLDER>/Z30/LUT/LUT<slot>.YF4 (the camera's DLTP table). No .NP3: see convert_cloud_np3."""
         from .host import photo_lut
         cube_path = (cube_path or '').strip()
         folder = _output_folder(folder)
         if not cube_path:
             return dict(ok=False, key='lut_need_cube')
+        if Path(cube_path).suffix.lower() == '.np3':
+            return dict(ok=False, key='lut_np3')
         if not folder:
             return dict(ok=False, key='need_folder')
         try:
@@ -786,7 +775,6 @@ class Api:
             isp_only=bool(res.get('isp_only')),
             sha256=res['payload_sha256'],
             is_bw=bool(res['mipu']['flags'] & photo_lut.MIPU_FLAG_BW),
-            np3=res.get('np3'),
             lut_slots=card.inspect_lut_slots(Path(folder)),
         )
 

@@ -15,7 +15,7 @@
 **新增**
 - **下载源自动测速**：启动时先检查 8 个镜像和 GitHub 直连哪些能用，再测下载速度，用最快的那个，中途失败自动换下一个。设置里可以点「测速」查看每个源的速度，也可以固定某个源。
 - **LUT 与 .NP3 效果预览**：选中后直接在示例照片（建筑、花卉、肤色与色卡）或自己的照片上看效果，左右拖动对比原图。照片只在本机处理。预览是近似效果，不等于相机成片。需要固件 v0.9.0 或更新版本。
-- **云创色彩页签**：把 Nikon `.NP3` 配方转换成相机预设并写入 16 个槽位，不需要 NX Studio。内置 16 个尼康云创配方，注明创作者，也可以用自己的文件。只支持 Flexible Color（`0310`）配方。需要固件 v0.9.0 或更新版本。
+- **云创色彩页签**：把 Nikon `.NP3` 配方转换成相机预设并写入 16 个槽位，不需要 NX Studio。内置 16 个尼康云创配方，注明创作者，也可以用自己的文件。只支持 Flexible Color（`0310`）配方。需要固件 v0.9.0 或更新版本。`.NP3` 只在这里导入，照片 LUT 页签只接受 `.cube`。
 
 **修复**
 - 一次写入多个 LUT 时，从选中的槽位或第一个空槽位开始，不再总从 01 开始覆盖（#81、#90）。
@@ -29,7 +29,7 @@ The builder now has its own version number, separate from the firmware's (`vX.Y.
 **New**
 - **Download source speed test**: on start, the builder checks which of 8 mirrors and GitHub answer, measures download speed and uses the fastest, with the others as fallbacks. **Test speed** in the settings shows every source's speed, and you can still fix one source.
 - **LUT and .NP3 preview**: see the picked look on sample photos (architecture, flower, skin tones and colour chart) or on your own photo, and drag to compare. Photos stay on your computer. The preview is approximate. Needs firmware v0.9.0 or newer.
-- **Cloud Color tab**: converts Nikon `.NP3` recipes into camera presets for 16 slots, without NX Studio. Comes with 16 Nikon Imaging Cloud recipes, credited to their creators, and takes your own files. Flexible Color (`0310`) recipes only. Needs firmware v0.9.0 or newer.
+- **Cloud Color tab**: converts Nikon `.NP3` recipes into camera presets for 16 slots, without NX Studio. Comes with 16 Nikon Imaging Cloud recipes, credited to their creators, and takes your own files. Flexible Color (`0310`) recipes only. Needs firmware v0.9.0 or newer. `.NP3` files are imported here only; the Photo LUT tab takes `.cube` files.
 
 **Fixed**
 - Writing several LUTs starts at the selected or first free slot instead of always overwriting from 01 (#81, #90).

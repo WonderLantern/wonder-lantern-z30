@@ -82,7 +82,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | `focus-lock` | 对焦范围锁与距离显示：照片取景时转动对焦环会显示 EXPEED 7 式距离标尺（花朵 … ∞，标记上方显示 x.x m）；对焦与显示 → Focus limit 可把当前距离设为这支镜头的近限 / 远限，AF 不越过；每支镜头按序列号存在 `WL-FOCUS.CFG`；第三方镜头不报告距离时不可用 | [文档](docs/lens-focus-lock.md)，待实机确认 |
 | `iso-double-click` | 双击 ISO 切换自动 ISO：拍摄画面上快速按两下机身 ISO 按钮，照片模式切换 ISO 感光度自动控制开 / 关，视频模式切换 M 档自动 ISO；按住 ISO 转拨盘照旧；照片 → 连按ISO切换自动 可关闭（默认开启） | [文档](docs/iso-double-click.md)，待实机确认 |
 | `focal-length` | 照片取景对所有 CPU 镜头显示当前焦距（原厂只对电动变焦镜头显示），常开 | [文档](docs/focal-length.md)，已有实机确认 |
-| `photo-lut` | 拍摄直出 3D LUT：支持 DLTP v5 `.YF4`，在机内展开为 64 MiB 完整表（双核加速直出＋EXPEED 6 MIPU 60fps 实时取景预览）与 1 KiB Direct-ISP 硬件模式（支持导入尼康 Flexible Color `.NP3`）；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）、自定义名称、LUT 强度（100/75/50/25%）及 Fn＋拨盘双行快捷条 | [LUT 使用教程](docs/lut-tutorial.md) |
+| `photo-lut` | 拍摄直出 3D LUT：支持 DLTP v5 `.YF4`，在机内展开为 64 MiB 完整表（双核加速直出＋EXPEED 6 MIPU 60fps 实时取景预览）与 1 KiB Direct-ISP 硬件模式；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）、自定义名称、LUT 强度（100/75/50/25%）及 Fn＋拨盘双行快捷条 | [LUT 使用教程](docs/lut-tutorial.md) |
 | `imenu-page2` | 拍照 i 菜单扩展至两页 24 格（支持自定义设定 f1 自定义第 2 页） | — |
 | `pre-capture` | 预拍摄：半按并合焦后持续缓存，全按时保存之前的 3 或 5 张电子快门照片，再拍一张机械快门照片。拍照 → 预拍摄，默认关闭；快门不能慢于 1/60 秒 | [文档](docs/jpeg-precapture-queue.md)，仅卡加载版² |
 | `live-photo` | 实况照片：半按 0.3 秒后开始缓存，另存一张内嵌按快门前约 3 秒视频的 JPEG。拍照 → 实况照片，默认关闭 | [文档](docs/live-photo.md)，仅卡加载版² |

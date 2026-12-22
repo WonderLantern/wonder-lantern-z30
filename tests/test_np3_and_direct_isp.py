@@ -107,17 +107,13 @@ class Np3HostTest(unittest.TestCase):
             self.assertTrue(slots[0]['isp_only'])
             self.assertEqual(slots[0]['title'], 'WarmNP3')
 
-            # GUI API inspect_cube + convert_lut for .NP3
-            api = gui.Api()
-            insp = api.inspect_cube(str(np3_path))
-            self.assertTrue(insp['ok'])
-            self.assertEqual(insp['kind'], 'np3')
-            self.assertEqual(insp['base_name'], 'Flexible (Standard)')
-            conv = api.convert_lut(str(np3_path), str(td), 2)
-            self.assertTrue(conv['ok'])
-            self.assertTrue(conv['isp_only'])
-            self.assertEqual(conv['bytes'], 1024)
             self.assertEqual(res['compiler'], 'whitebox')
+
+            # The Photo LUT tab takes .cube only; .NP3 goes through Cloud Color.
+            api = gui.Api()
+            for r in (api.inspect_cube(str(np3_path)), api.convert_lut(str(np3_path), str(td), 2)):
+                self.assertEqual((r['ok'], r['key']), (False, 'lut_np3'))
+            self.assertFalse((out.parent / 'LUT02.YF4').exists())
 
 
 @unittest.skipUnless(Uc, 'needs unicorn')

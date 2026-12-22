@@ -70,8 +70,8 @@ class SupportTest(unittest.TestCase):
                 root = Path(td)
                 src = root / 'a.NP3'
                 src.write_bytes(raw)
-                for info in (api.inspect_np3_file(str(src)), api.inspect_cube(str(src))):
-                    self.assertEqual((info['ok'], info['key']), (False, 'np3_unsupported'))
+                info = api.inspect_np3_file(str(src))
+                self.assertEqual((info['ok'], info['key']), (False, 'np3_unsupported'))
                 self.assertEqual(api.convert_cloud_np3(str(src), td, 1)['key'], 'np3_failed')
                 with self.assertRaises(ValueError):
                     photo_lut.build_yf4_from_np3(src, root / 'x.YF4')

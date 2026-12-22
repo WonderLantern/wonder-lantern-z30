@@ -80,7 +80,7 @@ The program is not code-signed, so each system asks once:
 
 ## 2. The window
 
-Three tabs at the top: **Build**, **Photo LUT** and **Shutter sound**; at the top right, the code version in use (green dot: ready) and ⚙ Settings.
+Four tabs at the top: **Build**, **Photo LUT** (built-in looks or `.cube`), **Cloud Color** (built-in recipes or `.NP3`) and **Shutter sound**; at the top right, the code version in use (green dot: ready) and ⚙ Settings.
 
 **Build** is four guided steps. Each finished step folds up and the next one opens; click a finished step to change it:
 

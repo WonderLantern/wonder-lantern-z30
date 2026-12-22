@@ -462,12 +462,12 @@ const TEXT = {
     need_source: '请先完成第 2 步', need_preset: '至少选择一项功能', need_folder: '请先选择存储卡或文件夹',
     kit_exists: '文件已存在：{d}', half_resident: '文件夹里加载器文件不完整，请换一个文件夹', busy: '正在忙，请稍候',
     failed: '失败：{d}', loader_mismatch: '卡上加载器与此版本不匹配（{d}），请先刷入加载器', no_version: '代码版本尚未就绪',
-    lut_src: '选择 LUT', lut_builtin: '内置', lut_cube: '.cube / .NP3', lut_first16: '全选前 16 个', clear: '清空',
+    lut_src: '选择 LUT', lut_builtin: '内置', lut_cube: '.cube 文件', lut_first16: '全选前 16 个', clear: '清空',
     lut_precise: '高精度制表（实验性，仅影响成片，取景预览不变）',
     lut_sel: '已选 {n}/16 · 从 {slot} 起依次写入', lut_none: '点选预设（可多选）', lut_title_ph: '名称（可选，英文）',
     lut_slot_range: '超出 LUT16，请减少预设或选择更早的起始槽位', lut_will_overwrite: '将覆盖已有：{d}',
     lut_where: '写到哪里', lut_slot_hint: '选择槽位', go_lut: '写入 LUT', go_lut_n: '写入 {n} 个 LUT', converting: '转换中…',
-    lut_batch: '{cur}/{total} {name}', lut_bad: '无法读取：{d}', lut_done: '已写入 {n} 个 LUT', lut_failed: 'LUT 转换失败：{d}',
+    lut_batch: '{cur}/{total} {name}', lut_bad: '无法读取：{d}', lut_np3: '这里只支持 .cube。.NP3 请到「云创色彩」页签导入', lut_np3_old: '这里只支持 .cube。.NP3 要用带「云创色彩」页签的代码版本导入', lut_done: '已写入 {n} 个 LUT', lut_failed: 'LUT 转换失败：{d}',
     lut_exists: '槽位已有文件：{d}', lut_need_cube: '请先选择 LUT', stop: '停止',
     next_lut: ['相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。'], next_lut_local: ['把 Z30/LUT 文件夹复制到存储卡根目录。', '相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。'],
     pv_title: '效果预览', pv_before: '原图', pv_after: '效果', pv_none: '选择后显示效果', pv_loading: '计算中…', pv_failed: '无法预览：{d}',
@@ -537,12 +537,12 @@ const TEXT = {
     need_source: 'Finish step 2 first', need_preset: 'Select at least one feature', need_folder: 'Choose a card or folder first',
     kit_exists: 'Already exists: {d}', half_resident: 'Incomplete loader files in this folder — pick another', busy: 'Busy, please wait',
     failed: 'Failed: {d}', loader_mismatch: 'Card loader does not match this version ({d}) — flash the loader first', no_version: 'Code version not ready',
-    lut_src: 'Choose LUTs', lut_builtin: 'Built in', lut_cube: '.cube / .NP3', lut_first16: 'First 16', clear: 'Clear',
+    lut_src: 'Choose LUTs', lut_builtin: 'Built in', lut_cube: '.cube file', lut_first16: 'First 16', clear: 'Clear',
     lut_precise: 'High-precision table (experimental, capture only, preview unchanged)',
     lut_sel: '{n}/16 selected · writing from {slot}', lut_none: 'Click presets (several allowed)', lut_title_ph: 'Name (optional, ASCII)',
     lut_slot_range: 'Runs past LUT16 — pick fewer presets or an earlier start slot', lut_will_overwrite: 'Will overwrite: {d}',
     lut_where: 'Where to', lut_slot_hint: 'Pick a slot', go_lut: 'Write LUT', go_lut_n: 'Write {n} LUTs', converting: 'Converting…',
-    lut_batch: '{cur}/{total} {name}', lut_bad: 'Cannot read: {d}', lut_done: '{n} LUT(s) written', lut_failed: 'LUT conversion failed: {d}',
+    lut_batch: '{cur}/{total} {name}', lut_bad: 'Cannot read: {d}', lut_np3: 'Only .cube files here. Import .NP3 files on the Cloud Color tab', lut_np3_old: 'Only .cube files here. .NP3 files need a code version with the Cloud Color tab', lut_done: '{n} LUT(s) written', lut_failed: 'LUT conversion failed: {d}',
     lut_exists: 'Slot already used: {d}', lut_need_cube: 'Choose a LUT first', stop: 'Stop',
     next_lut: ['Camera: Extensions › Photo › Photo LUT, pick the slot.'], next_lut_local: ['Copy the Z30/LUT folder to the card root.', 'Camera: Extensions › Photo › Photo LUT, pick the slot.'],
     pv_title: 'Preview', pv_before: 'Before', pv_after: 'After', pv_none: 'Pick one to see the effect', pv_loading: 'Working…', pv_failed: 'No preview: {d}',
@@ -1189,7 +1189,7 @@ function renderDriveSelects() {
 
 // ------------------------------------------------------------------ LUT
 const LUT_SLOTS = 16;
-let builtinLuts = [], lutPicked = [], lutMode = 'builtin', cubeInfo = null, cubeError = '', lutSlot = 1, lutSlotsInfo = [];
+let builtinLuts = [], lutPicked = [], lutMode = 'builtin', cubeInfo = null, cubeError = null, lutSlot = 1, lutSlotsInfo = [];
 let lutSlotAuto = true, lutCheckTicket = 0;
 let lutBusy = false, lutCancel = false, lutProg = null, lutResult = null, lutAccess = null;
 const lutName = p => lang === 'zh' ? p.zh : p.en;
@@ -1217,12 +1217,11 @@ function renderLut() {
       <div class="n">${esc(lutName(p))}</div>${lang === 'zh' ? `<div class="s">${esc(p.title)}</div>` : ''}${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
   }).join('');
   $('cubeState').innerHTML = cubeInfo
-    ? (cubeInfo.kind === 'np3'
-        ? `<span class="okc">✓</span> ${esc(cubeInfo.name)} · NP3 ${esc(cubeInfo.version)} · 1 KiB ISP (${esc(cubeInfo.base_name)})${cubeInfo.has_curve ? ' · 257pt' : ''}`
-        : `<span class="okc">✓</span> ${esc(cubeInfo.name)} · ${cubeInfo.size}³`)
-    : cubeError ? `<span class="badc">${esc(t('lut_bad', {d: cubeError}))}</span>` : '';
+    ? `<span class="okc">✓</span> ${esc(cubeInfo.name)} · ${cubeInfo.size}³`
+    : cubeError ? `<span class="badc">${esc(cubeError.key === 'lut_np3'
+        ? t(has('convert_cloud_np3') ? 'lut_np3' : 'lut_np3_old') : t('lut_bad', {d: msg(cubeError)}))}</span>` : '';
   $('lutTitle').placeholder = t('lut_title_ph');
-  $('lutPreciseRow').classList.toggle('hidden', !S.info?.lut_precise || (lutMode === 'cube' && cubeInfo?.kind === 'np3'));
+  $('lutPreciseRow').classList.toggle('hidden', !S.info?.lut_precise);
   $('lutPrecise').disabled = lutBusy;
   const items = lutItems(), count = items.length, multi = count > 1;
   const overflow = count > 0 && lutSlot + count - 1 > LUT_SLOTS;
@@ -1302,7 +1301,7 @@ async function runLut() {
     return;
   }
   lutBusy = true; lutCancel = false; lutResult = null;
-  const precise = !!S.info?.lut_precise && $('lutPrecise').checked && !(lutMode === 'cube' && cubeInfo?.kind === 'np3');
+  const precise = !!S.info?.lut_precise && $('lutPrecise').checked;
   const multi = items.length > 1, written = [], errors = [];
   for (let i = 0; i < items.length && !lutCancel; i++) {
     const it = items[i], slot = lutSlot + i;
@@ -1311,7 +1310,7 @@ async function runLut() {
     const r = it.cube
       ? await call('convert_lut', $('cubePath').value, folder, slot, it.title, true, precise)
       : await call('convert_builtin_lut', it.id, folder, slot, it.title, true, precise);
-    if (r && r.ok) { written.push(`LUT${pad2(slot)} · ${r.title || it.title}${r.isp_only ? ' (1 KiB NP3 ISP)' : ''}`); if (r.lut_slots) lutSlotsInfo = r.lut_slots; }
+    if (r && r.ok) { written.push(`LUT${pad2(slot)} · ${r.title || it.title}`); if (r.lut_slots) lutSlotsInfo = r.lut_slots; }
     else {
       errors.push(`LUT${pad2(slot)}: ${msg(r)}`);
       if (r && r.status === 'access') {
@@ -1330,9 +1329,10 @@ async function pickCube() {
   if (!p) return;
   $('cubePath').value = p;
   pvCache.delete('f:' + p);
-  const r = await call('inspect_cube', p);
-  if (r && r.ok) { cubeInfo = r; cubeError = ''; $('lutTitle').value = r.stem || ''; }
-  else { cubeInfo = null; cubeError = msg(r); }
+  // Older code versions would take an .NP3 here.
+  const r = /\.np3$/i.test(p) ? {ok: false, key: 'lut_np3'} : await call('inspect_cube', p);
+  if (r && r.ok) { cubeInfo = r; cubeError = null; $('lutTitle').value = r.stem || ''; }
+  else { cubeInfo = null; cubeError = r || {}; }
   renderLut();
 }
 
