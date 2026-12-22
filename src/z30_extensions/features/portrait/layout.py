@@ -165,7 +165,11 @@ NAV_MOVE, NAV_MOVE_EXPECTED = 0x1051B654, bytes.fromhex('ec49' '0a78' '091d' '01
 CURSOR_GET_EXPECTED, CURSOR_SET_EXPECTED = bytes.fromhex('5e485b4990300078'), bytes.fromhex('2de9fc41c84c0546')
 NAV_MOVE_RESUME = NAV_MOVE + len(NAV_MOVE_EXPECTED)
 NAV_TABLE, NAV_BLOCK = 0xC182D8C4, 0xC201D198
-IMENU_STATE = 0xC1829070           # +0: 0 grid, 1 sub-page, 2 State-2 dial strip; +1: 0 photo, 0x30 movie
+IMENU_STATE = 0xC1829070           # +0: 0 grid, 1 sub-page, 2 State-2 dial strip, 3 opening; +1: 0 photo, 0x30 movie
+# The stock open handler 103DE89C writes 3 (103DE926) before it enters state 0. Only 1 and 2 are
+# 2/3 pages: taking 3 for one changed the layout mode a second time as the grid came up, and the
+# full clear that goes with a mode change then wiped cells already drawn (only cells the cursor
+# passed over were drawn again).
 FN_STRIP_VIEW = 9                  # UI State 9: Fn+dial horizontal strip (stock + Photo LUT 2-row strip)
 CURSOR_GET, CURSOR_SET = 0x1042B52A, 0x1042BBFC
 # Physical direction (0 up, 1 down, 2 right, 3 left) to the direction on the
@@ -732,7 +736,7 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
         mul r3,r3,r4;asr r3,r3,#{MINI_SHIFT};cmp r3,#1;it lt;movlt r3,#1;
         stm r12,{{r0-r3}};movs r0,#4;pop {{r4-r8,pc}};
         menu:{c('r4',NAV_TABLE)}ldrb r4,[r4];cmp r4,#0;bne mini;
-        {c('r4',IMENU_STATE)}ldrb r4,[r4];cmp r4,#0;bne mini;
+        {c('r4',IMENU_STATE)}ldrb r4,[r4];subs r4,r4,#1;cmp r4,#1;bls mini;
         cmp r0,#{MENU_BACKDROP[0]};bne m_cy;movw r4,#700;cmp r2,r4;blt m_cy;
         movw r4,#260;cmp r1,r4;blt m_cy;movw r4,#300;cmp r1,r4;bgt m_cy;
         movs r0,#0;movw r1,#{MENU_GRID_Y};movw r2,#480;movw r3,#{3 * MENU_CELL_H};b m_store;
@@ -910,7 +914,7 @@ def sources(f, state_offset, runtime, layout, touch=None, slider_layout=None, hs
         cmp r1,#{FN_STRIP_VIEW};beq mini_bits;
         sub r1,r1,#{SLIDER_VIEWS[0]};cmp r1,#{len(SLIDER_VIEWS) - 1};it ls;orrls r0,r0,#{SLIDER_MODE};b mode;
         menu_bits:{c('r1',NAV_TABLE)}ldrb r1,[r1];cmp r1,#0;bne mini_bits;
-        {c('r1',IMENU_STATE)}ldrb r1,[r1];cmp r1,#0;bne mini_bits;
+        {c('r1',IMENU_STATE)}ldrb r1,[r1];subs r1,r1,#1;cmp r1,#1;bls mini_bits;
         orr r0,r0,#{MENU_MODE};b mode;
         mini_bits:orr r0,r0,#{MINI_MODE};
         mode:ldr r2,[r6,#{R_MODE}];cmp r0,r2;beq same;str r0,[r6,#{R_MODE}];

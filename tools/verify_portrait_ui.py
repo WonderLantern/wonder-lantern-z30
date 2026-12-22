@@ -658,6 +658,30 @@ def main():
         if (struct.unpack('<4i', out['desc'][:16]), got_mode) != ((0, 0, 720, 480), (ctx['orientation'] | pu.MINI_MODE, 0)):
             failures.append(dict(test=label, box=struct.unpack('<4i', out['desc'][:16]), runtime=got_mode))
 
+    # Opening the i menu: the stock handler writes state 3 (103DE926) and then 0. Both are the
+    # 4x3 grid, so the one full clear comes at the start and no later clear wipes drawn cells.
+    # Real sub-pages (1) and dial strips (2) still switch to the 2/3 layout.
+    for ori in (1, 2):
+        cell = rect_bytes(124, 480 - 284 - 66, 113, 66)
+        def step(state, name, data, runtime):
+            site, stop = next((s, e) for n, s, e in entries if n == name)
+            patched.context(orientation=ori, kind=pu.MENU_VIEW, nav_state=0, imenu_state=(state, 0))
+            patched.u.mem_write(STATE + control['state_offset'] + 16, struct.pack('<2I', *runtime))
+            out = run(patched, name, site, stop, data, [DESC] + [0] * 12)
+            return struct.unpack('<4i', out['desc'][:16]), patched.runtime()
+        want_cell = struct.unpack('<4i', model_rect(ori, 'clear', cell, menu=True)[:16])
+        grid, runtime = ori | pu.MENU_MODE, (0, 0)
+        for state, name, want_box in ((3, 'clear', (0, 0, 720, 480)), (3, 'rect', want_cell),
+                                      (0, 'rect', want_cell), (0, 'clear', want_cell)):
+            box, runtime = step(state, name, cell, runtime)
+            if (box, runtime) != (want_box, (grid, 0)):
+                failures.append(dict(test='imenu_open', ori=ori, state=state, entry=name, box=box, runtime=runtime))
+        for state in (1, 2):
+            box, got = step(state, 'clear', cell, (grid, 0))
+            if (box, got) != ((0, 0, 720, 480), (ori | pu.MINI_MODE, 0)):
+                failures.append(dict(test='imenu_leave_grid', ori=ori, state=state, box=box, runtime=got))
+    results['imenu_open'] = 'state 3 then 0: one full clear, both grips'
+
     # 2d''. i-menu State-2 dial strip & Fn+dial strip (UI State 9): both use the 2/3 upright MINI_MODE layout.
     for test_name, extra_ctx in (('imenu_state2', dict(kind=pu.MENU_VIEW, nav_state=0, imenu_state=(2, 0))),
                                  ('fn_strip', dict(kind=pu.FN_STRIP_VIEW))):
