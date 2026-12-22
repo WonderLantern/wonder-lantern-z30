@@ -29,6 +29,7 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: pyproject.toml
-      # numpy lives in the gui extras, but several test modules import it unguarded.
-      - run: python -m pip install -e '.[sound,verify]' numpy
+      # numpy lives in the gui extras and pillow is undeclared entirely, but test
+      # modules import both unguarded.
+      - run: python -m pip install -e '.[sound,verify]' numpy pillow
       - run: python tools/run_tests.py
