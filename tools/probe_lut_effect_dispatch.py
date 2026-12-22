@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute stock effect selection and completion dispatch with synthetic arguments.
 
 Stops at effect callbacks, message recycling and event services. No effect

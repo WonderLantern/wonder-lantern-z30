@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read-only Z30 USB capability inventory via the existing Windows WPD driver.
 
 Requires comtypes (the project's timing extra). Does not read photographs,

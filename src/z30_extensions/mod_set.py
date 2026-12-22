@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """A set of card mods for one kit: Z30/MODS/<NAME>.PAT files and Z30/MODS/MODS.LST (Phase 5).
 

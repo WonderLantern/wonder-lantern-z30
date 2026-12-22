@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Cloud Color (NP3 Direct-ISP) menu page: choose OFF or B01..B16 from A:\\Z30\\NP3\\*.YF4,
 saved together with Photo LUT in WL.CFG (WCL1), importing legacy WNP1.
 The SD folder and Direct-ISP buffer remain independent.

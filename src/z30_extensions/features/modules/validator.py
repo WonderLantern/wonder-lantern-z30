@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Target module validation with bounded reads and CRC32."""
 from ...thumb import Thumb
 from .files import MAX_CODE, MODEL, FIRMWARE, ABI

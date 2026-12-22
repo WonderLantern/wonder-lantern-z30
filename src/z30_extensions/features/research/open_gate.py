@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+"""Open gate as a feature: 3:2 4K at 24 / 25 / 30p, three rows at the end of the stock
+Frame size/frame rate list (docs/open-gate-32-readout.md).
+
+The code is research/cmos_window.py without what only observes: the serial packet log, the
+drive-mode log, the register snapshots and the page that starts them. That page takes the bitrate
+page's names, number and text slots. Here the functions are named og_*, and the page registered in
+the menu framework only holds the state: nothing opens it and it is in no category.
+"""
+from ...assembly import constant as c, invoke as n
+from ..menu.layout import EMPTY_SLOT
+from . import cmos_window as cw
+
+PAGE_INDEX = 996   # 995 Live Photo
+ROWS = 1
+TITLE_SLOT = ROOT_SLOT = LABEL_SLOT = MARK_SLOT = CURRENT_SLOT = EMPTY_SLOT
+# Functions of the research page; nothing calls them here.
+UNUSED = ('cmos_hook', 'cmos_write', 'cmos_close', 'cmos_export', 'cmos_log_export', 'spi_arm', 'spi_export',
+          'window_cycle', 'window_pick', 'snap_tick', 'preview_graph')
+
+
+class Names:
+    """The framework's function table with cmos_window's bitrate_* entries kept as og_*."""
+
+    def __init__(self, functions):
+        self.functions = functions
+
+    @staticmethod
+    def own(name):
+        return 'og_' + name[8:] if name.startswith('bitrate_') else name
+
+    def __getitem__(self, name):
+        return self.functions[self.own(name)]
+
+    def __setitem__(self, name, address):
+        self.functions[self.own(name)] = address
+
+    def __contains__(self, name):
+        return self.own(name) in self.functions
+
+
+def prepare(plan, f, resources, allocation_size):
+    if any(name in f for name in ('og_get', 'cmos_export')):
+        raise ValueError('Open gate is already in this build')
+    names = Names(f)
+    page = cw.prepare(plan, names, resources, allocation_size, native_og=True, observe=False)
+    codes = page['codes']
+    for name in UNUSED:
+        del codes[name]
+    codes['bitrate_open'] = codes['bitrate_action'] = 'movs r0,#0;bx lr;'
+    codes['bitrate_labels'] = 'push {r4,lr};' + ''.join(
+        f"{c('r0', text)}movw r1,#{cw.OG_SLOT + i};movs r2,#0;{n(f['text'])}"
+        for i, text in enumerate(page['og_strings'])) + 'movs r0,#0;pop {r4,pc};'
+    return page
+
+
+def install_frame_rows(plan, f, page, menu):
+    return cw.install_frame_rows(plan, Names(f), page, menu)
+
+
+def finish(plan, f, page, identifiers):
+    from ...assembly import assemble
+    for name, source in page['codes'].items():
+        plan.put(Names(f)[name], assemble(source, Names(f)[name], cw.SIZES[name]))
+    rows = page['frame_rows']
+    plan.features['open_gate'] = dict(
+        page_index=PAGE_INDEX, page_offset=page['page_offset'], state_offset=page['state_offset'],
+        preset_offset=cw.WINDOW_PRESET, frame_size_rows=rows,
+        **page['native_og'],
+        functions={name: hex(f[Names.own(name)] | 1) for name in page['codes']})

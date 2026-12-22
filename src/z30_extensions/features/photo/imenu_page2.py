@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Experimental: a second page of 12 cells for the photo i menu.
 
@@ -264,8 +265,6 @@ def built_items(**present):
 
 
 def icon_file(key):
-    if key == 'np3':
-        key = 'plut'
     return files('z30_extensions.platform').joinpath(f'imenu_icon_{key}.png').read_bytes()
 
 
@@ -574,8 +573,7 @@ def add(plan):
                  refs=cr['refs'], ref_count=cr['ref_count'])
         values = LUT_SLOTS if item['key'] in ('plut', 'np3') else len(b['images'])
         b['option_table'] = plan.alloc(b''.join(struct.pack('<2I', k, k) for k in range(values)))
-        icon_prefix = 'plut' if item['key'] == 'np3' else item['key']
-        names = [f"{icon_prefix}_{suffix}" for suffix in b['images']]
+        names = [f"{item['key']}_{suffix}" for suffix in b['images']]
         b['images'] = images.register(plan, [(icon_file(name), images.MASK) for name in names])
         b['cell_images'] = plan.alloc(b''.join(struct.pack('<5I', k, 0, b['images'] + min(k, len(names) - 1), 0, 0)
                                                for k in range(values)))

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Decode WL-VUI.DBG, written when the Portrait UI page opens.
 
 Prints the readout words and the last draw commands recorded while the camera

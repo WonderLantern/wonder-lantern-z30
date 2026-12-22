@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the portrait UI switch page: SD save/restore and menu actions; hardware services are fixtures."""
 import argparse
 import json

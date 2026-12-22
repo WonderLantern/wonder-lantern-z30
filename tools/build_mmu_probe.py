@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the MMU-probe research kit for the SD-card feature loader (step 0).
 
 Writes OUTDIR/Z30/CORE.ZMOD (src/z30_extensions/features/research/mmu_probe.py) and, unless

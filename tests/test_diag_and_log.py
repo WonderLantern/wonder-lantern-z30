@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn ARM execution tests for the extended Status / Diagnostics page and Write-Ahead logger."""
 import struct
 import sys
@@ -86,25 +89,33 @@ class DiagAndLogTests(unittest.TestCase):
         return fx.state + self.status['page_offset']
 
     def test_screen1_and_screen2_telemetry_rows(self):
-        from z30_extensions.features.menu.framework import STATUS_LABEL_SLOTS, STATUS_VALUE_SLOTS
+        from z30_extensions.features.menu.framework import STATUS_LABEL_SLOTS, STATUS_ROWS, STATUS_VALUE_SLOTS
         fx = self.fixture()
         page = self.status_page_ptr(fx)
         # Screen 1 (first_visible_row = 0): rows 0..7
         fx.u.mem_write(page + 24, struct.pack('<H', 0))
         fx.call(self.fn['status_rows'], (page,))
+        # The project, its author and its repository are the first rows on the page.
+        self.assertEqual(STATUS_ROWS[:3], ('project', 'copyright', 'github'))
+        for key, label, value in (('project', 'Project', 'Wonder Lantern Z30'),
+                                  ('copyright', 'Copyright', 'CaCl2 & contributors'),
+                                  ('github', 'GitHub', 'WonderLantern')):
+            self.assertEqual(fx.slots[STATUS_LABEL_SLOTS[key]], ('text', label))
+            self.assertEqual(fx.slots[STATUS_VALUE_SLOTS[key]], ('text', value))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['battery']], ('text_ascii', '8484mV 100%'))
+
+        # Screen 2 (first_visible_row = 8): rows 8..15
+        fx.u.mem_write(page + 24, struct.pack('<H', 8))
+        fx.call(self.fn['status_rows'], (page,))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['focal']], ('text_ascii', '16.5mm'))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['temp']], ('text_ascii', 'SZ:1234 M:1200 W:1180'))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['uptime']], ('text_ascii', '01:01:05'))
 
-        # Screen 2 (first_visible_row = 7): rows 7..14
-        fx.u.mem_write(page + 24, struct.pack('<H', 7))
-        fx.call(self.fn['status_rows'], (page,))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['pool']], ('text_ascii', '240 MB'))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['ui_state']], ('text_ascii', 'V:0 P:2 T:2'))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['log_export']], ('text', 'Ready'))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['log_auto']], ('text', 'OFF'))
-        self.assertEqual(fx.slots[STATUS_LABEL_SLOTS['project']], ('text', 'Project'))
+        self.assertEqual(fx.slots[STATUS_LABEL_SLOTS['host']], ('text', 'Host'))
 
     def test_inactive_pool_and_invalid_sensors(self):
         from z30_extensions.features.menu import diag
@@ -113,7 +124,7 @@ class DiagAndLogTests(unittest.TestCase):
         fx.u.mem_write(diag.BATTERY_MV, struct.pack('<I', 0))
         fx.u.mem_write(diag.FOCAL_TENTHS, struct.pack('<I', 500))  # exact 50mm
         page = self.status_page_ptr(fx)
-        fx.u.mem_write(page + 24, struct.pack('<H', 4))
+        fx.u.mem_write(page + 24, struct.pack('<H', 7))
         fx.call(self.fn['status_rows'], (page,))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['battery']], ('text_ascii', '--'))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['focal']], ('text_ascii', '50mm'))
@@ -125,8 +136,8 @@ class DiagAndLogTests(unittest.TestCase):
         files = {}
         fx = self.fixture(files)
         page = self.status_page_ptr(fx)
-        # Position cursor on ROW_LOG_EXPORT (10 = first 7 + cursor 3)
-        fx.u.mem_write(page + 22, struct.pack('<HH', 3, 7))
+        # Position cursor on Export log (first visible row 8)
+        fx.u.mem_write(page + 22, struct.pack('<HH', diag.ROW_LOG_EXPORT - 8, 8))
         fx.call(self.fn['status_action'], (page, 0x25B))
         self.assertFalse(fx.opened)  # Write-Ahead: file is closed immediately
         self.assertIn(diag.DIAG_LOG_PRIMARY, files)
@@ -139,8 +150,8 @@ class DiagAndLogTests(unittest.TestCase):
         files = {}
         fx = self.fixture(files)
         page = self.status_page_ptr(fx)
-        # Toggle Auto log ON (row 11 = first 7 + cursor 4)
-        fx.u.mem_write(page + 22, struct.pack('<HH', 4, 7))
+        # Toggle Auto log ON (first visible row 8)
+        fx.u.mem_write(page + 22, struct.pack('<HH', diag.ROW_LOG_AUTO - 8, 8))
         fx.call(self.fn['status_action'], (page, 0x25B))
         self.assertIn('A:\\Z30\\WL.CFG', files)
         self.assertIn('] START ', files[diag.DIAG_LOG_PRIMARY].decode('ascii'))
@@ -192,7 +203,7 @@ class DiagAndLogTests(unittest.TestCase):
         self.assertEqual(fx.word(self.status['diag_offset'] + diag.DIAG_LOCK), 0)
         self.assertEqual(fx.word(self.status['diag_offset'] + diag.DIAG_LAST_STATUS), 2)
         page = self.status_page_ptr(fx)
-        fx.u.mem_write(page + 24, struct.pack('<H', 7))
+        fx.u.mem_write(page + 24, struct.pack('<H', 8))
         fx.call(self.fn['status_rows'], (page,))
         self.assertEqual(fx.slots[STATUS_VALUE_SLOTS['log_export']], ('text', 'Failed'))
 

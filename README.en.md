@@ -56,7 +56,7 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 
 ## Features
 
-`full` enables all twenty-four features below; each one can also be selected alone or in any combination. Features with a menu page automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
+`full` enables all twenty-nine features below; each one can also be selected alone or in any combination. Features with a menu page automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
 
 | Preset | What it does | Notes |
 | --- | --- | --- |
@@ -82,10 +82,16 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 | `focus-lock` | Focus limit and distance scale: turning the focus ring shows an EXPEED 7-style distance scale on the photo live view (flower ... infinity, x.x m above the marker); Focus & display -> Focus limit sets the current distance as this lens's near / far limit and AF stays inside; kept per lens (serial number) in `WL-FOCUS.CFG`; lenses that report no distance (third-party) are not supported | [Doc](docs/lens-focus-lock.md); to be confirmed on a camera |
 | `iso-double-click` | Double press of the body ISO button on the shooting screen toggles Auto ISO: ISO sensitivity auto control in photo mode, auto ISO in M in movie mode; holding ISO and turning a dial works as before; Photo -> ISO x2: Auto can turn it off (Enable by default) | [Doc](docs/iso-double-click.md); to be confirmed on a camera |
 | `focal-length` | Shows the focal length for every CPU lens in photo live view (stock: power-zoom lenses only); always on | [Doc](docs/focal-length.md), confirmed on a camera |
-| `photo-lut` | Direct-capture 3D LUTs: supports DLTP v5 `.YF4` files expanded to 64 MiB in camera (dual-core accelerated JPEG capture + EXPEED 6 MIPU 60fps live-view preview) and 1 KiB Direct-ISP hardware mode (including Nikon Flexible Color `.NP3` import); 16 card slots (`Z30/LUT/LUT01..16.YF4`), custom labels, LUT strength (100/75/50/25%) and native 2-row Fn+dial strip | [LUT tutorial (ZH)](docs/lut-tutorial.md) |
+| `photo-lut` | Direct-capture 3D LUTs: supports DLTP v5 `.YF4` files expanded to 64 MiB in camera (dual-core accelerated JPEG capture + EXPEED 6 MIPU 60fps live-view preview) and 1 KiB Direct-ISP hardware mode; 16 card slots (`Z30/LUT/LUT01..16.YF4`), custom labels, LUT strength (100/75/50/25%) and native 2-row Fn+dial strip | [LUT tutorial (ZH)](docs/lut-tutorial.md) |
 | `imenu-page2` | Extends the photo i-menu to 2 pages (24 cells, customizable via Custom Setting f1) | — |
+| `pre-capture` | Pre-capture: a half press in focus keeps buffering; the full press saves the 3 or 5 electronic-shutter photos before it and takes one mechanical shot. Photo → Pre-capture, off by default; 1/60 s or faster | [Doc](docs/jpeg-precapture-queue.md), card files only² |
+| `live-photo` | Live Photo: buffers from 0.3 s into a half press and saves an extra JPEG with about 3 s of video from before the shot. Photo → Live Photo, off by default | [Doc](docs/live-photo.md), card files only² |
+| `open-gate` | Open gate: 3:2 full-sensor video, encoded as 3072×2048 (24p / 25p / 30p), at the end of the stock Frame size/frame rate list | [Doc](docs/open-gate-32-readout.md), card files only² |
+| `starlight` | Starlight view: photo live view exposed for 1/15, 1/8 or 1/4 s, stock again on a half press, while shooting and while recording; Fn toggle, off at every power-on | [Doc](docs/starlight.md) |
 
 ¹ `wifi-5ghz` only changes the wireless country request; it does not write the camera's sales region or NVRAM. Cameras that could use 2.4 GHz channels 12 and 13 may no longer connect on them (inferred, not tested). It does not promise a 5 GHz access point from the camera itself or faster transfers, and the channels and power in use must suit local rules.
+
+² Only in card files with the eighth menu tab and the ready banner (what the GUI and `--card` build); `full` as a flashed image leaves these three out. Pre-capture and Live Photo both start on a half press and need the same photo memory, so only one can be on: turning one on turns the other off.
 
 ### Optional presets (not in `full`)
 
@@ -100,7 +106,6 @@ The presets below are not included in `full` and can be selected individually or
 | `battery-percent` | Experimental: displays exact battery percentage on the photo live-view battery icon (red at ≤20%); always on | — |
 | `net-priority` | Experimental: network priority menu (Stock / Higher / Aggressive) for Wi-Fi / PTP-IP tasks | — |
 | `af-priority` | Experimental: raises CONTAF / AF_AREA task priorities for AF-C (full-flash builds only) | — |
-| `starlight` | Longer photo live-view exposure at a lower frame rate. Offline experiment, untested on hardware | [Timing and limits](docs/starlight.md) |
 
 > Note: the former standalone `imu-embedding` preset has been integrated into `gyro-evr` as a menu toggle and is kept as a legacy alias for `gyro-evr`. See [Gyroflow metadata](docs/imu-embedding.md).
 
@@ -185,7 +190,7 @@ Without `--card` the command line writes the features straight into one complete
 - **Direct rows:** Photo aspect, Photo zebra and Date stamp are also listed at the end of the photo shooting menu, and Video bitrate at the end of the video shooting menu; press up once from the first row to reach them. Direct rows show `--` on the right. These direct rows are verified in QEMU only.
 - **Language:** menus follow the stock **Language** setting and show Simplified Chinese, Traditional Chinese or English; other languages show English.
 - **Added glyphs:** the stock Chinese fonts only carry menu characters. The loader firmware adds every printable ASCII character, the characters the Chinese labels need, GB2312 level 1 and Big5 level 1 to the stock Chinese fonts. The glyphs are converted from Noto Sans CJK (SIL OFL 1.1). This does not provide arbitrary Chinese text input.
-- **Firmware version page:** the loader firmware shows the project name and copyright as two lines on Setup → Firmware version, with or without a card.
+- **Firmware version page:** the loader firmware adds `+WL` and the loader version after the version number on Setup → Firmware version, with or without a card. The project name, copyright and GitHub organization are the first three rows of the extension menu's Status page.
 
 ### Custom shutter sound
 

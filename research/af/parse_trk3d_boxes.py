@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Summarise A:\\Z30\\AFnnnnnn.BIN from af_log -DLOG11 (3D tracking grey box diagnostics).
 
 Usage: parse_trk3d_boxes.py AFnnnnnn.BIN

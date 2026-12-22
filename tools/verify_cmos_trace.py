@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the drive-selector observer and mode-log export offline; never a camera.
 
 The stock selector runs in Unicorn on the stock image and on the patched image

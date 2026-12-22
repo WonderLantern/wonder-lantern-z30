@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research ZMOD that answers whether the EG code region can be patched in RAM.
 
 The stock boot code (0x1002BCF0..0x1002BD14) loads TTBR0 = 0x10030000, a

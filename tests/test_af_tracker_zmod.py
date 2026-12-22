@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the research ZMOD (it also runs every tracker scenario of test_af_tracker_module) of the AF-C tracker (-DZMOD, af_tracker_zmod.inc).
 
 Run 1 arms the IMU and AF hook cells; ticks track a moving textured object and record

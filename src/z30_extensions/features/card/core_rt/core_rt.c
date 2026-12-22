@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /*
  * Core runtime v2 for Z30/WL.PATCH (Phase 3), linked into the card tail by
  * z30_extensions.features.card.core_rt at its allocated address.

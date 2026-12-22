@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """fn-zebra (experimental): "Highlight display" as a Fn1 / Fn2 function in the stock
 f2 lists. Presets and tables, an offline run of both Fn press handlers stock against
 patched, and the stock-list choice end to end (Unicorn, optional). The list drawing,

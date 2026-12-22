@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Live-view frame grab (research SD module, v47, 2026-11-23). Read only.
  *
  * v46 on a camera (LG000119): the registers read fine (format 0x300104,

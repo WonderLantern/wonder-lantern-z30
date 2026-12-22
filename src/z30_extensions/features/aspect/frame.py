@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Frame and selected thirds/quarters grid in the visible photo region.
 
 The hardware exposes one regular line sequence per axis. Borders and interior

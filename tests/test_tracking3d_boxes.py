@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """3D tracking screen-1 subject boxes (v49): the drawer in the stock UI renderer, run in
 Unicorn on the built images with the OpenVG entry points stubbed. Checks the gate, the
 four bars per box (position, OpenVG y, colour), eye-first boxes, white only on the

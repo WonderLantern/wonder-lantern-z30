@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build WL.PATCH containing poke: ptp_xfer (0x9FF2..0x9FF6) + Poke32 (0x9FF7).
 
 `0x9FF7` writes a 32-bit value to an address, reads the address back and returns

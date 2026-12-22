@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Compare native view-window updates and retain the v11 capture contract.
 
 This checks cached geometry, not camera sensor or LCD pixels.

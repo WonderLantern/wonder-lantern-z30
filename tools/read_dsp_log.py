@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read the DSP mailbox log from a camera running the dsp-log WL.PATCH.
 
 The patch (tools/build_dsp_log.py --card) logs from load (about 3 s after

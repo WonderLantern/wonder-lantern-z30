@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Render the screenshots and diagrams of docs/gui-tutorial*.md.
 
 usage: python tools/make_gui_screenshots.py [--browser msedge|chromium]

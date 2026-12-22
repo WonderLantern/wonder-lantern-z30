@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: map every GPU submit to its source/target surfaces.
 
 At 0x1055D112 read the 0x68-byte descriptor, dereference the child objects at

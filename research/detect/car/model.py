@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Z30TinyDet: ultra-lightweight single-class car detector for Nikon Z30 Cortex-A7.
 
 Input:  (N, 1, 112, 160) float32 in [0, 1]  (2x2 downsampled from Z30's 320x228 8-bit grey)

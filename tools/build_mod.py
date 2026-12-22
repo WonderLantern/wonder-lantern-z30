@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Compile a Wonder Lantern Z30 C Mod into a relocatable universal .PAT file.
 
 Sources: C files, .S files, and .py files whose mod_asm() returns {name: assembly}, so a

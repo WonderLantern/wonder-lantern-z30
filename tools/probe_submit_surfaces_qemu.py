@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: search GPU submit descriptors for surface framebuffers.
 
 Every OpenVG-backend submit funnels through 0x1055D112 with a 0x68-byte command

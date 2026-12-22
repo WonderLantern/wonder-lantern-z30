@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Draw the extension menu tab icon: five 64 x 60 palette PNGs in the stock tab style.
 
 The stock tab icons (image table 0x10E41BFC, icon sets at 0x10734DB4) are

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Movie slow shutter P2: what the stock recorder wrote while the sensor ran slow (needs ffprobe/ffmpeg).
 
 Prints the container's video and audio durations, the video frame count and the

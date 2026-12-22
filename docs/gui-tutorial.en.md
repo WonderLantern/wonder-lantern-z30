@@ -80,7 +80,7 @@ The program is not code-signed, so each system asks once:
 
 ## 2. The window
 
-Three tabs at the top: **Build**, **Photo LUT** and **Shutter sound**; at the top right, the code version in use (green dot: ready) and ⚙ Settings.
+Four tabs at the top: **Build**, **Photo LUT** (built-in looks or `.cube`), **Cloud Color** (built-in recipes or `.NP3`) and **Shutter sound**; at the top right, the code version in use (green dot: ready) and ⚙ Settings.
 
 **Build** is four guided steps. Each finished step folds up and the next one opens; click a finished step to change it:
 
@@ -88,7 +88,7 @@ Three tabs at the top: **Build**, **Photo LUT** and **Shutter sound**; at the to
 | --- | --- |
 | 1 Code version | The program fetches the newest release (e.g. `v0.8.0`) from the repository and downloads it; normally nothing to do |
 | 2 Stock firmware | Choose `Z_30_0120.bin` once; it is remembered after the check |
-| 3 Memory card | Select the inserted card to check its loader once access is granted, or choose "Local folder" |
+| 3 Memory card | Lists inserted removable disks only, never an empty card reader; without one it asks you to insert a card and selects it once inserted. Its loader is checked once access is granted. You can also choose "Local folder" |
 | 4 Write features / Flash the loader | What this step does follows from the check; press the button |
 
 Hover a feature name for its description.
@@ -104,7 +104,7 @@ If access is denied, check the builder's Removable Volumes permission in **Syste
 The program is only a builder: the code that builds the firmware is downloaded per version from the GitHub repository (about 13 MB; downloaded versions are kept), so **a new release does not need a new program**: it is used automatically the next time you start.
 
 - **Normally only the newest release** (a commit with a `v` tag) can be built. Click the version at the top right to see all releases; older ones are locked.
-- **Download source**: ⚙ Settings → Download source. "Automatic" tries the ghfast.top, gh-proxy.com and ghproxy.net mirrors and then GitHub directly (GitHub first on non-Chinese systems), and remembers the last one that worked. You can also fix one mirror or enter your own prefix (such as `https://example.com/`, put in front of the GitHub address).
+- **Download source**: ⚙ Settings → Download source. "Automatic" checks on each start which sources answer, measures the download speed of up to three of them one by one and uses the fastest, moving to the next one if it fails. **Test speed** in the settings measures every source within about 20 seconds and shows the results ("too slow" did not respond in time and stays a fallback); click a row to always use that source. You can also fix one mirror or enter your own prefix (such as `https://example.com/`, put in front of the GitHub address).
 - **Offline**: without a connection the newest release downloaded before is used, or the version built into the program.
 - **Advanced mode**: ⚙ Settings → Advanced mode. Unlocks any tag, branch, recent commit (or a 40-character commit SHA), the built-in version and a local source folder, for testing.
 - **Updating the builder itself**: ⚙ Settings → Check for updates. A new program is needed only when a version needs a newer builder (step 1 says so).

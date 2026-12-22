@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline Unicorn verification for Route A oversampled 1080p (WL.PATCH).
 
 Applies the linked card patch to a stock EG image in RAM (simulating the

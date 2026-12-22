@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: map copy wrappers to their source/target plane objects.
 
 Stops at the three copy wrappers (0x10514CFC, 0x10514D3E, 0x10514D8C) and at the

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Z30 C1.20 GR1 experiment. Unicorn only, no device or card output.
 
 Run with python tools/gr1_level_lab.py Z_30_0120.bin (numpy, unicorn).

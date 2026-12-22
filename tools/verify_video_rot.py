@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline checks for automatic video rotation; uses caller-supplied stock firmware.
 
 Checks the actual build/CRC path and stock-relative composition. --emulate

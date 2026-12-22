@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Small optional Unicorn fixture for target functions, with explicit RAM input.
 
 No filesystem, camera, MMIO or GPU model. Initialized stock scatter bytes are

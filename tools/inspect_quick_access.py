@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline Z30 C1.20 map of the i menu and custom-control (Fn) settings and choice pages.
 
 Static reading only: no camera, no emulation, no firmware changes. Prints JSON with

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the PTP ReadMemory record lookup and transaction offline.
 
 Lookup: the patched 0x102F8C74 must return the owned record for 0x9FF1 and

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the film grain gate, hook and C payload under Unicorn.
 
 Enters at the stock JPEG encode gateway 0x10096EE6 of the built image, as a

@@ -56,7 +56,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 
 ## 功能一览
 
-`full` 包含下表全部二十四项功能，也可以单独选择或任意组合。带菜单页的功能会自动带上扩展菜单框架；菜单框架不再依赖快门声音，不选 `shutter-sound` 时不包含声音功能。
+`full` 包含下表全部二十九项功能，也可以单独选择或任意组合。带菜单页的功能会自动带上扩展菜单框架；菜单框架不再依赖快门声音，不选 `shutter-sound` 时不包含声音功能。
 
 | 预设 | 功能 | 说明 |
 | --- | --- | --- |
@@ -82,10 +82,16 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | `focus-lock` | 对焦范围锁与距离显示：照片取景时转动对焦环会显示 EXPEED 7 式距离标尺（花朵 … ∞，标记上方显示 x.x m）；对焦与显示 → Focus limit 可把当前距离设为这支镜头的近限 / 远限，AF 不越过；每支镜头按序列号存在 `WL-FOCUS.CFG`；第三方镜头不报告距离时不可用 | [文档](docs/lens-focus-lock.md)，待实机确认 |
 | `iso-double-click` | 双击 ISO 切换自动 ISO：拍摄画面上快速按两下机身 ISO 按钮，照片模式切换 ISO 感光度自动控制开 / 关，视频模式切换 M 档自动 ISO；按住 ISO 转拨盘照旧；照片 → 连按ISO切换自动 可关闭（默认开启） | [文档](docs/iso-double-click.md)，待实机确认 |
 | `focal-length` | 照片取景对所有 CPU 镜头显示当前焦距（原厂只对电动变焦镜头显示），常开 | [文档](docs/focal-length.md)，已有实机确认 |
-| `photo-lut` | 拍摄直出 3D LUT：支持 DLTP v5 `.YF4`，在机内展开为 64 MiB 完整表（双核加速直出＋EXPEED 6 MIPU 60fps 实时取景预览）与 1 KiB Direct-ISP 硬件模式（支持导入尼康 Flexible Color `.NP3`）；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）、自定义名称、LUT 强度（100/75/50/25%）及 Fn＋拨盘双行快捷条 | [LUT 使用教程](docs/lut-tutorial.md) |
+| `photo-lut` | 拍摄直出 3D LUT：支持 DLTP v5 `.YF4`，在机内展开为 64 MiB 完整表（双核加速直出＋EXPEED 6 MIPU 60fps 实时取景预览）与 1 KiB Direct-ISP 硬件模式；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）、自定义名称、LUT 强度（100/75/50/25%）及 Fn＋拨盘双行快捷条 | [LUT 使用教程](docs/lut-tutorial.md) |
 | `imenu-page2` | 拍照 i 菜单扩展至两页 24 格（支持自定义设定 f1 自定义第 2 页） | — |
+| `pre-capture` | 预拍摄：半按并合焦后持续缓存，全按时保存之前的 3 或 5 张电子快门照片，再拍一张机械快门照片。拍照 → 预拍摄，默认关闭；快门不能慢于 1/60 秒 | [文档](docs/jpeg-precapture-queue.md)，仅卡加载版² |
+| `live-photo` | 实况照片：半按 0.3 秒后开始缓存，另存一张内嵌按快门前约 3 秒视频的 JPEG。拍照 → 实况照片，默认关闭 | [文档](docs/live-photo.md)，仅卡加载版² |
+| `open-gate` | Open Gate：原厂“画面尺寸/帧频”列表末尾增加 3:2 全画幅录像，实际编码 3072×2048（24p / 25p / 30p） | [文档](docs/open-gate-32-readout.md)，仅卡加载版² |
+| `starlight` | 星光视图：照片取景曝光延长到 1/15、1/8 或 1/4 秒，半按、拍摄和录像时恢复原厂；支持 Fn 切换，每次开机默认关闭 | [文档](docs/starlight.md) |
 
 ¹ `wifi-5ghz` 只改无线国家请求，不写整机销售地区或 NVRAM。原本可用 2.4 GHz 第 12、13 信道的机身可能无法再连接这些信道（推断，未实测）。它不保证相机自身的 5 GHz 热点，也不保证提速；有效信道与功率需符合使用地点的规定。
+
+² 只在带第 8 个菜单标签和启动提示的卡文件里提供（图形界面和 `--card` 都是），整机刷写版的 `full` 不含这三项。预拍摄和实况照片都由半按触发，又需要同一块照片内存，所以同时只能开一个：打开其中一个会自动关掉另一个。
 
 ### 可选预设（不在 `full` 中）
 
@@ -100,7 +106,6 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | `battery-percent` | 实验性：照片取景电池图标显示精确电量百分比（≤20% 变红），常开 | — |
 | `net-priority` | 实验性：网络优先级菜单（默认 / 较高 / 激进），调节 Wi-Fi / PTP-IP 任务优先级 | — |
 | `af-priority` | 实验性：提升连续对焦任务 CONTAF / AF_AREA 优先级（仅整机刷写） | — |
-| `starlight` | 星光视图，通过延长照片取景曝光降低帧率。仅供离线实验，未实机验证 | [时序与限制](docs/starlight.md) |
 
 > 注：早期独立的 `imu-embedding` 预设已整合为 `gyro-evr` 菜单内的 Gyroflow 元数据开关，现作为 `gyro-evr` 的兼容别名保留。详情见[Gyroflow 元数据文档](docs/imu-embedding.md)。
 
@@ -185,7 +190,7 @@ ln -s "$(brew --prefix keystone)/lib/libkeystone.dylib" "$(python -c 'import sys
 - **直达行：** 照片画幅、照片高光显示和日期水印也列在照片拍摄菜单末尾，视频码率列在视频拍摄菜单末尾，在列表第一行按一次上键即可到达。直达行右侧固定显示 `--`。这些直达行目前只有 QEMU 验证。
 - **语言：** 菜单跟随原厂 **语言 (Language)** 设置，显示简体中文、繁体中文或英文；其他语言显示英文。
 - **补字：** 原厂中文字库只有菜单用字。加载器固件为原厂中文字体补上全部可打印 ASCII、中文标签用到的缺字、GB2312 一级字和 Big5 常用字。字形由 Noto Sans CJK 转换而来（SIL OFL 1.1）。补字不提供任意中文输入。
-- **固件版本页：** 加载器固件在 设定 → 固件版本 页显示项目名和版权两行，不插卡也显示。
+- **固件版本页：** 加载器固件在 设定 → 固件版本 页的版本号后面加 `+WL` 和加载器版本，不插卡也显示。项目名、版权和 GitHub 组织在扩展菜单 状态 页的前三行。
 
 ### 自定义快门声音
 

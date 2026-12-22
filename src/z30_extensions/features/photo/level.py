@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Type A virtual horizon (v98, 2026-12-04, docs/level-type-a-research.md).
 
@@ -40,12 +41,23 @@ LAST_TRY = 12                                # state word: the 1 s window of the
 # 300 ms). The display task (worker 0x10283DE5, through two dispatch slots, every frame) posts
 # the same non-blocking GUI event the stock property listener 0x104579A0 posts:
 # 0x10462894(0x1046283C(), 4), mask 4 = bit 2 = event type 5 in 0x102F2AD2. The redraw stays in
-# the GUI task. Measured: a steady 10/s (gaps 100 ms, p90 103 ms); 20/s and 30/s give the same,
-# a 100 ms minimum interval caps it. Only while Type A drew within REFRESH_HOLD_MS, so the
+# the GUI task. Measured: a steady 10/s (gaps 100 ms, p90 103 ms), the same for 20/s and 30/s
+# (the 100 ms poll below). Only while Type A drew within REFRESH_HOLD_MS, so the
 # level must be on screen; every REFRESH_MS (3 frames at 59.94 Hz).
 WORKER, WORKER_SLOTS = 0x10283DE5, (0x1069DC50, 0x1069DC98)
 GUI_FLAG, SET_FLAG, PROPERTY_EVENT = 0x1046283C, 0x10462894, 4
 REFRESH_MS, REFRESH_HOLD_MS = 40, 500
+# v106 (camera: Type A looks slow). Two stock limits, both found statically:
+# - The level's widget group (0x1036F052) repaints only when an angle rounded to a whole degree
+#   (3 halfwords at ANGLES) differs from the previous refresh's copy (ANGLES_BEFORE), so a slow
+#   turn moved the line in 1 degree steps (~7 px at its ends). Before each post the worker stores
+#   the complement of the first one in the copy, as the stock does itself at 0x10369BBE.
+# - 0x10453CCE waits for the last composition before the next redraw, but polls every 100 ms: an
+#   event waiting right after a composition always lost 100 ms. Poll every 10 ms; the constant
+#   also divides the timeout, so that stays 10 s.
+ANGLES, ANGLES_BEFORE = 0xC1828BB4, 0xC1828BDC
+DRAW_POLL_SITE, DRAW_POLL_EXPECTED = 0x10453CD8, bytes.fromhex('6426')   # movs r6, #100
+DRAW_POLL_MS = 10
 LAST_DRAW, LAST_POST = 16, 20                # state words (menu block RAM): ms of the last Type A draw / post
 
 
@@ -109,10 +121,13 @@ def add(plan):
         ldr r0, [r4, #{LAST_DRAW}]; subs r0, r5, r0; cmp r0, #{REFRESH_HOLD_MS}; bhs out;
         ldr r0, [r4, #{LAST_POST}]; subs r0, r5, r0; cmp r0, #{REFRESH_MS}; blo out;
         str r5, [r4, #{LAST_POST}];
+        {c('r0', ANGLES)} ldrh r1, [r0]; mvns r1, r1; strh r1, [r0, #{ANGLES_BEFORE - ANGLES}];
         {n(GUI_FLAG)} movs r1, #{PROPERTY_EVENT}; {n(SET_FLAG)}
         out: pop {{r0, r1, r2, r3, r4, r5, r6, lr}};
         ldr.w pc, ={WORKER};
     ''', worker, 96))
+    plan.edit(DRAW_POLL_SITE, bytes((DRAW_POLL_MS, DRAW_POLL_EXPECTED[1])),
+              'Type A level: poll the last composition every 10 ms', DRAW_POLL_EXPECTED)
     for slot in WORKER_SLOTS:
         plan.edit(slot, struct.pack('<I', worker | 1), 'Type A level: steady UI refresh',
                   struct.pack('<I', WORKER))
@@ -122,5 +137,5 @@ def add(plan):
         accelerometer='[0xC1807DDC + 4] + 0x22, s16 x / y / z LE, 16384 = 1 g (camera LV000104)',
         settings_file='Z30/WL.CFG (tag LVL1)', default='Stock', camera_verified=False,
         level_get=hex(get), refresh=dict(stub=hex(worker), state_words=(LAST_DRAW, LAST_POST), slots=[hex(a) for a in WORKER_SLOTS],
-                     period_ms=REFRESH_MS, hold_ms=REFRESH_HOLD_MS, measured='10/s steady (probe)'))
+                     period_ms=REFRESH_MS, hold_ms=REFRESH_HOLD_MS, draw_poll_ms=DRAW_POLL_MS, measured='10/s steady before v106 (probe)'))
     return tick

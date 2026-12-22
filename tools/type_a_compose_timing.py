@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Measure stock UI composition on the camera (#89 Type A in-composition plan).
 
 A temporary TEST.PAT hooks six call-free windows and records the 48 MHz

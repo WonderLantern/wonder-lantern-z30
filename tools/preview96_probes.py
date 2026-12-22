@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read-only replay of existing Z30 HS01 probes. Never fits to the new presets."""
 import argparse
 import json

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: who calls the queued vgClear wrapper (0x104779F4)?
 
 Renderer clears canvas through the same wrapper, but per-cycle extra clears

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF auto-tracking (research SD module, 2026-11-17): Z9-like AF-C without a
  * subject. When auto-area AF-C comes into focus during a half-press and no
  * person / animal is detected, start the stock tracker on the in-focus area,

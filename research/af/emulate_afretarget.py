@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF retarget module (research/af/modules/af_retarget, v9) on a stubbed camera.
 
 Usage: emulate_afretarget.py AF_RETARGET.bin [OUT.BIN]

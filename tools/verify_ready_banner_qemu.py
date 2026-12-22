@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU: the live-view ready banner appears, goes after SHOW_MS and leaves the stock picture.
 
 Needs a flash build made with build(..., ready_banner='qemu-test') (the banner

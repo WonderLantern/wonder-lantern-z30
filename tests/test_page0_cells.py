@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The page-0 menu record 0xC1832D24 holds the RAM cells of several features.
 
 +0x10 / +0x14 belong to the menu framework (its block anchor and its open lock,

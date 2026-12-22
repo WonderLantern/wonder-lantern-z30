@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Run built trace code, ring wrap, freeze, menu write and I/O failure fixtures."""
 import argparse
 import json

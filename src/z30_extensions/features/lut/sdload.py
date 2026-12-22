@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Bounded Thumb-2 SD LUT loader with caller-owned writable workspace.
 
 Offline component; not installed into an effect worker. Candidate and input

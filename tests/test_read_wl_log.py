@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """WL.LOG with Core's mod report (O5): card.parse_wl_log and tools/read_wl_log.py."""
 import sys
 import tempfile

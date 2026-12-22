@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF log (research SD module, read only): where do the live AF and face boxes live?
  *
  * The stock debug screen at 0x101953xx prints, from the record at 0xC237F578,

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* DSP mailbox log (research, read only): what does the ARM send to the
  * subject-detection coprocessor, and where is the detector's input image?
  *

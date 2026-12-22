@@ -1,4 +1,7 @@
 <!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT
+     Copyright (c) 2026 Wonder Lantern Z30 contributors
+     https://github.com/WonderLantern/wonder-lantern-z30 -->
 <html lang="zh">
 <head>
 <meta charset="utf-8">
@@ -6,12 +9,14 @@
 <title>Wonder Lantern Z30</title>
 <style>
 :root {
-  --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a; --text: #e8eaef; --muted: #9aa1ad; --faint: #5d6472;
+  color-scheme: dark;
+  --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a; --text: #e8eaef; --muted: #9aa1ad; --faint: #7d8594;
   --accent: #f5b83d; --accent-ink: #1a1405; --ok: #3ccf7a; --bad: #ff6b6b; --warn: #f5b83d; --info: #5aa9ff;
   --radius: 12px; --shadow: 0 6px 24px rgba(0,0,0,.35);
 }
 [data-theme="light"] {
-  --bg: #f4f5f8; --panel: #ffffff; --panel2: #f0f2f6; --line: #dde1e8; --text: #1b1e24; --muted: #5f6673; --faint: #a3a9b4;
+  color-scheme: light;
+  --bg: #f4f5f8; --panel: #ffffff; --panel2: #f0f2f6; --line: #dde1e8; --text: #1b1e24; --muted: #5f6673; --faint: #7a8190;
   --accent: #e2a21f; --accent-ink: #1a1405; --ok: #1d9e57; --bad: #d64040; --warn: #c98a10; --info: #2b7de0;
   --shadow: 0 6px 24px rgba(20,30,50,.10);
 }
@@ -21,10 +26,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 input, select { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none; }
 input:focus, select:focus { border-color: var(--accent); }
 .hidden { display: none !important; }
-.wrap { max-width: 920px; margin: 0 auto; padding: 14px 18px 40px; }
+html { scrollbar-gutter: stable; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 18px 12px; }
+main:not(.split) { max-width: 920px; margin: 0 auto; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* header */
-header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+header { display: flex; align-items: center; gap: 14px; position: sticky; top: 0; z-index: 10; background: var(--bg); padding: 14px 0 12px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; white-space: nowrap; }
 .brand i { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
 .tabs { display: flex; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
@@ -79,6 +87,7 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .tile:hover { border-color: var(--accent); }
 .tile.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel2)); }
 .tile svg { flex: none; color: var(--muted); margin-top: 2px; }
+.tile.none { border-style: dashed; background: none; cursor: default; }
 .tile .tn { font-weight: 600; }
 .tile .ts { font-size: 12px; color: var(--muted); }
 .tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
@@ -123,12 +132,26 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 
 /* panels (tabs LUT/sound) */
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 10px; }
+/* LUT and Cloud Color: pick on the left, preview beside it, the write bar always in view */
+.cols { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 10px; align-items: start; }
+.pv-col { position: sticky; top: 64px; }
+#lutGrid { max-height: max(230px, calc(100vh - 480px)); overflow: auto; }
+@media (min-width: 800px) {
+  .cols:has(#preview:not(.hidden)) { grid-template-columns: minmax(0, 1.15fr) minmax(320px, 1fr); grid-template-rows: auto 1fr; }
+  .cols > .pv-col { grid-column: 2; grid-row: 1 / span 2; }
+}
+@media (max-width: 799px) { .pv-col { position: static; } }
+.dock { position: sticky; bottom: 0; z-index: 5; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 16px; box-shadow: var(--shadow); }
+.dock .build-bar { margin-top: 0; }
+.dock .result { margin-top: 10px; max-height: 38vh; overflow: auto; }
 .panel h2 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
 .seg { display: inline-flex; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
 .seg button { border: 0; background: none; padding: 4px 12px; border-radius: 7px; color: var(--muted); }
 .seg button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
-.lut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; max-height: 300px; overflow: auto; padding: 2px; }
+.lut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; padding: 2px; }
 .lp { border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 6px 10px; text-align: left; position: relative; }
+.lp:hover:not(:disabled), .feat:hover:not(.locked), .slot:hover { border-color: var(--accent); }
+.lp:disabled { opacity: .5; cursor: default; }
 .lp.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); }
 .lp .n { font-weight: 600; font-size: 13px; }
 .lp .s { font-size: 11px; color: var(--muted); }
@@ -140,12 +163,29 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .slot.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--panel2)); border-style: solid; }
 .slot.target { border-color: var(--accent); border-style: solid; }
 .np3-slot { display: flex; align-items: center; justify-content: center; gap: 3px; cursor: pointer; }
+.np3-slot.filled::after { content: none; }
 .np3-slot .t { overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
 .np3-slot .x { border: 0; background: none; color: var(--bad); padding: 0 2px; font-weight: 700; line-height: 1; cursor: pointer; }
-.np3-file { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 6px 8px; margin-top: 6px; }
-.np3-file input { flex: 1; min-width: 140px; }
+.np3-file { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) auto; align-items: center; gap: 8px; border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 4px 8px; margin-top: 5px; }
+.np3-file input { min-width: 0; padding: 4px 8px; }
+.np3-file .n, .np3-file .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np3-file .badc { grid-column: 1 / span 2; }
 .np3-file .n { font-weight: 600; font-size: 13px; }
 .np3-file .m { font-size: 12px; color: var(--muted); }
+.mirrors { display: grid; gap: 4px; margin-top: 6px; }
+.mr { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 5px 10px; font-size: 13px; }
+.mr.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); }
+.mr .mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mr .bar { width: 70px; height: 5px; border-radius: 9px; background: var(--line); overflow: hidden; flex: none; }
+.mr .bar i { display: block; height: 100%; background: var(--ok); }
+.mr .mv { width: 78px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+#pvPick { font-size: 13px; font-weight: 400; padding: 4px 8px; max-width: 60%; }
+.pv-stage { text-align: center; }
+.pv-stage canvas { max-width: 100%; max-height: min(560px, calc(100vh - 330px)); border-radius: 8px; cursor: ew-resize; touch-action: none; vertical-align: top; }
+.pv-thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+.pv-thumbs button.th { border: 2px solid var(--line); background: none; border-radius: 8px; padding: 0; overflow: hidden; line-height: 0; }
+.pv-thumbs button.th.on { border-color: var(--accent); }
+.pv-thumbs canvas { width: 84px; height: 56px; }
 .progress { height: 6px; background: var(--panel2); border-radius: 999px; overflow: hidden; margin-top: 10px; }
 .progress > i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
 .dropzone { border: 2px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; cursor: pointer; color: var(--muted); }
@@ -244,7 +284,8 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
   </main>
 
   <!-- ===================== LUT ===================== -->
-  <main id="tab-lut" class="hidden">
+  <main id="tab-lut" class="split hidden">
+    <div class="cols">
     <div class="panel">
       <h2><span data-t="lut_src"></span><span class="sp"></span>
         <span class="seg"><button data-lsrc="builtin" data-t="lut_builtin"></button><button data-lsrc="cube" data-t="lut_cube"></button></span></h2>
@@ -259,12 +300,17 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
         <div class="row"><input id="lutTitle" maxlength="32" spellcheck="false"></div>
       </div>
     </div>
+    <div class="pv-col" id="pvLut"></div>
     <div class="panel">
       <h2 data-t="lut_where"></h2>
-      <label class="row" id="lutPreciseRow"><input type="checkbox" id="lutPrecise"><span data-t="lut_precise"></span></label>
+      <label class="row" id="lutPreciseRow" style="flex-wrap:nowrap"><input type="checkbox" id="lutPrecise"><span data-t="lut_precise"></span></label>
       <div class="row"><select id="lutDrive"></select><input id="lutOut" spellcheck="false"><button class="btn" data-pick="lutOut" data-t="browse"></button></div>
+      <div class="faint mt hidden" data-t="no_card_tab"></div>
       <div id="lutAccess"></div>
       <div class="slots mt" id="lutSlots"></div>
+    </div>
+    </div>
+    <div class="dock">
       <div class="build-bar">
         <span class="target-line" id="lutTarget"></span>
         <button class="btn hidden" id="lutStop" data-t="stop"></button>
@@ -275,40 +321,42 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
     </div>
   </main>
 
+  <!-- Effect preview: one panel, moved into #pvLut or #pvNp3 of the open tab -->
+  <div class="panel hidden" id="preview">
+    <h2><span data-t="pv_title"></span><span class="sp"></span><span class="muted" id="pvState"></span><select id="pvPick" class="hidden"></select></h2>
+    <div class="pv-stage"><canvas id="pvCanvas"></canvas></div>
+    <div class="pv-thumbs"><span id="pvThumbs" style="display:contents"></span>
+      <button class="btn sm" id="pvOwn" data-t="pv_own"></button><input type="file" id="pvFile" accept="image/*" hidden></div>
+    <div class="faint" style="margin-top:8px" data-t="pv_note"></div>
+  </div>
+
   <!-- ===================== CLOUD COLOR (NP3) ===================== -->
-  <main id=tab-np3 class=hidden>
+  <main id="tab-np3" class="split hidden">
+    <div class="cols">
     <div class="panel">
+      <div id="np3BuiltinBox">
+        <h2 data-t="np3_builtin"></h2>
+        <div class="faint" data-t="np3_builtin_hint"></div>
+        <div class="lut-grid" id="np3Grid" style="margin:10px 0 18px"></div>
+      </div>
       <h2 data-t="np3_env_title"></h2>
-      <div class="row" id="np3EnvInfo">
-        <span id="np3NxState" class="muted"></span>
-        <span id="np3NefState" class="muted"></span>
-        <span class="sp"></span>
-        <button class="btn sm" id="np3DetectEnv" data-t="np3_detect_env"></button>
-        <button class="btn sm" id="np3PickNx" data-t="np3_pick_nx"></button>
-        <button class="btn sm hidden" id="np3ResetNx" data-t="np3_reset_nx"></button>
-        <button class="btn sm" id="np3DownloadNef" data-t="np3_download_nef"></button>
-        <button class="btn sm" id="np3PickNef" data-t="np3_pick_nef"></button>
-      </div>
-      <div class="row mt">
-        <span class="muted" data-t="np3_engine"></span>
-        <span class="seg">
-          <button data-np3eng="auto" data-t="np3_eng_auto"></button>
-          <button data-np3eng="nx" data-t="np3_eng_nx"></button>
-          <button data-np3eng="math" data-t="np3_eng_math"></button>
-        </span>
-        <span class="faint" id="np3HaldInfo"></span>
-      </div>
+      <div class="faint" data-t="np3_support"></div>
       <div class="row mt">
         <button class="btn" id="np3Pick" data-t="np3_pick"></button>
         <button class="btn sm" id="np3Clear" data-t="np3_clear"></button>
       </div>
       <div id="np3FileList"></div>
     </div>
+    <div class="pv-col" id="pvNp3"></div>
     <div class="panel">
       <h2 data-t="np3_where"></h2>
       <div class="row"><select id="np3Drive"></select><input id="np3Out" spellcheck="false"><button class="btn" data-pick="np3Out" data-t="browse"></button></div>
+      <div class="faint mt hidden" data-t="no_card_tab"></div>
       <div id="np3Access"></div>
-      <div class="slots mt" id="np3Slots"></div>
+      <div class="slots mt" id="np3Slots" style="grid-template-columns: repeat(4, minmax(0, 1fr))"></div>
+    </div>
+    </div>
+    <div class="dock">
       <div class="build-bar">
         <span class="target-line" id="np3Target"></span>
         <button class="btn hidden" id="np3Stop" data-t="stop"></button>
@@ -343,6 +391,7 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
     <div class="panel">
       <h2 data-t="snd_where"></h2>
       <div class="row"><select id="soundDrive"></select><input id="soundOut" spellcheck="false"><button class="btn" data-pick="soundOut" data-t="browse"></button></div>
+      <div class="faint mt hidden" data-t="no_card_tab"></div>
       <div class="slots mt" id="soundSlots" style="grid-template-columns: repeat(5, 1fr)"></div>
       <div class="build-bar"><span class="target-line" id="soundTarget"></span><button class="go" id="goSound"></button></div>
       <div id="soundResult"></div>
@@ -360,8 +409,8 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
 <div class="modal hidden" id="setModal"><div class="sheet">
   <div class="sheet-h"><span data-t="settings"></span><span class="sp"></span><button class="icon-btn" data-close>✕</button></div>
   <div class="sheet-b">
-    <div class="field"><label data-t="mirror"></label>
-      <select id="mirrorSel" style="width:100%"></select>
+    <div class="field"><div class="row"><label data-t="mirror" style="flex:1;font-weight:600"></label><button class="btn sm" id="speedBtn"></button></div>
+      <div class="mirrors" id="mirrorList" role="radiogroup"></div>
       <input id="customPrefix" class="mt hidden" style="width:100%" placeholder="https://example.com/" spellcheck="false">
     </div>
     <div class="field"><label class="toggle" style="color:var(--text)"><input type="checkbox" id="advToggle"><b data-t="advanced"></b></label>
@@ -389,7 +438,7 @@ const TEXT = {
     load_failed: '加载失败：{d}', need_new_builder: '此版本需要新版构建器，请先更新构建器',
     pick_file: '选择文件…', type_path: '手动输入路径', src_hint: '需要未修改的 Z30 C 1.20 固件 Z_30_0120.bin',
     src_ok: '✓ 已校验', src_wait: '校验中…', src_missing: '✗ 找不到文件', src_bad: '✗ 不是原版 Z30 C 1.20', src_empty: '',
-    no_card: '未检测到存储卡，插卡后会自动出现', local: '本地文件夹', local_sub: '先生成到电脑',
+    no_card: '请插入存储卡', no_card_sub: '未检测到存储卡，插入后会自动选中', no_card_tab: '未检测到存储卡。请插入存储卡，或先生成到本地文件夹。', local: '本地文件夹', local_sub: '先生成到电脑，再复制到卡上',
     card_has_patch: '已装', card_loader: '加载器',
     grant: '允许访问…', card_access: '请在 macOS 窗口中确认存储卡，才能检查并写入文件。',
     card_cancelled: '已取消授权。要继续，请重新确认存储卡。', card_wrong: '选择的目录不匹配，请确认 {d}。',
@@ -413,28 +462,27 @@ const TEXT = {
     need_source: '请先完成第 2 步', need_preset: '至少选择一项功能', need_folder: '请先选择存储卡或文件夹',
     kit_exists: '文件已存在：{d}', half_resident: '文件夹里加载器文件不完整，请换一个文件夹', busy: '正在忙，请稍候',
     failed: '失败：{d}', loader_mismatch: '卡上加载器与此版本不匹配（{d}），请先刷入加载器', no_version: '代码版本尚未就绪',
-    lut_src: '选择 LUT', lut_builtin: '内置', lut_cube: '.cube / .NP3', lut_first16: '全选前 16 个', clear: '清空',
+    lut_src: '选择 LUT', lut_builtin: '内置', lut_cube: '.cube 文件', lut_first16: '全选前 16 个', clear: '清空',
     lut_precise: '高精度制表（实验性，仅影响成片，取景预览不变）',
     lut_sel: '已选 {n}/16 · 从 {slot} 起依次写入', lut_none: '点选预设（可多选）', lut_title_ph: '名称（可选，英文）',
     lut_slot_range: '超出 LUT16，请减少预设或选择更早的起始槽位', lut_will_overwrite: '将覆盖已有：{d}',
     lut_where: '写到哪里', lut_slot_hint: '选择槽位', go_lut: '写入 LUT', go_lut_n: '写入 {n} 个 LUT', converting: '转换中…',
-    lut_batch: '{cur}/{total} {name}', lut_bad: '无法读取：{d}', lut_done: '已写入 {n} 个 LUT', lut_failed: 'LUT 转换失败：{d}',
+    lut_batch: '{cur}/{total} {name}', lut_bad: '无法读取：{d}', lut_np3: '这里只支持 .cube。.NP3 请到「云创色彩」页签导入', lut_np3_old: '这里只支持 .cube。.NP3 要用带「云创色彩」页签的代码版本导入', lut_done: '已写入 {n} 个 LUT', lut_failed: 'LUT 转换失败：{d}',
     lut_exists: '槽位已有文件：{d}', lut_need_cube: '请先选择 LUT', stop: '停止',
     next_lut: ['相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。'], next_lut_local: ['把 Z30/LUT 文件夹复制到存储卡根目录。', '相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。'],
-    np3_env_title: '转换引擎与 .NP3 文件',
-    np3_env_nx_ok: 'NX Studio：已就绪', np3_env_nx_missing: 'NX Studio：未找到', np3_env_checking: '检测中…',
-    np3_env_nef_ok: 'Hald NEF：已就绪', np3_env_nef_missing: 'Hald NEF：未下载',
-    np3_detect_env: '重新检测', np3_pick_nx: '指定 NX 目录…', np3_reset_nx: '恢复自动',
-    np3_download_nef: '下载 Z30_HaldMaster_v2.NEF', np3_downloading: '下载中…',
-    np3_pick_nef: '选择本地 NEF…', np3_engine: '引擎',
-    np3_eng_auto: '自动', np3_eng_nx: 'NX Studio（高精度）', np3_eng_math: '数学回退',
+    pv_title: '效果预览', pv_before: '原图', pv_after: '效果', pv_none: '选择后显示效果', pv_loading: '计算中…', pv_failed: '无法预览：{d}',
+    pv_own: '用自己的照片…', pv_own_bad: '无法打开这张照片', pv_note: '左右拖动对比。近似效果，按用「标准」优化校准拍的照片计算；照片只在本机处理。',
+    pv_img_temple: '建筑', pv_img_flower: '花卉', pv_img_chart: '肤色与色卡', pv_img_own: '自己的照片',
+    np3_builtin: '内置配方', np3_builtin_hint: '尼康云创上的 Flexible Color 配方，由各位创作者制作。点选后写入相机，可多选。',
+    np3_env_title: '自己的 .NP3 文件', np3_support: '支持 Flexible Color（0310）配方，不需要 NX Studio。每个约 6 秒。',
+    np3_unsupported: '只能转换 Flexible Color（0310）配方，且旧版「色相」滑块要保持默认',
     np3_pick: '选择 .NP3 文件…', np3_clear: '清空', np3_files: '已选 {n}/16',
-    np3_no_files: '尚未选择 .NP3 文件', np3_title_ph: '名称（ASCII，最多 31 字符）', np3_remove: '移除',
+    np3_no_files: '尚未选择配方', np3_title_ph: '名称（ASCII，最多 31 字符）', np3_remove: '移除',
     np3_where: '写入 SD 卡 Z30\\NP3\\（B01 ~ B16）', np3_slot_hint: '选择起始槽位',
     np3_delete_title: '删除槽位', np3_go: '写入云创色彩', np3_go_n: '写入 {n} 个预设', np3_converting: '转换中…',
-    np3_batch: '{cur}/{total} {name}', np3_done: '已写入 {n} 个云创色彩预设', np3_nx_fallback: 'NX Studio 渲染失败，已改用数学引擎：{d}',
+    np3_batch: '{cur}/{total} {name}', np3_done: '已写入 {n} 个云创色彩预设',
     np3_failed: '云创色彩转换失败：{d}', np3_exists: '槽位已有文件：{d}',
-    np3_need_file: '请先选择 .NP3 文件', np3_bad: '无法读取：{d}',
+    np3_need_file: '请先选择内置配方或 .NP3 文件', np3_bad: '无法读取：{d}',
     np3_slot_range: '槽位超出 B16，请减少文件或选择更早的起始槽位',
     np3_will_overwrite: '将覆盖已有：{d}',
     next_np3: ['相机：扩展菜单 › 图像效果 › 云创色彩，选择槽位。'],
@@ -445,7 +493,7 @@ const TEXT = {
     sound_exists: '文件已存在：{d}', sound_failed: '导出失败：{d}',
     next_sound: ['相机：扩展菜单 › 快门声音，选择该文件并开启静音拍摄。'], next_sound_local: ['把文件复制到存储卡根目录（SHUTTER 文件夹一起）。', '相机：扩展菜单 › 快门声音，选择该文件并开启静音拍摄。'],
     drive_custom: '本地文件夹', not_supported: '此版本不支持该功能',
-    settings: '设置', mirror: '下载源', m_auto: '自动（推荐）', m_custom: '自定义前缀…', advanced: '高级模式',
+    settings: '设置', mirror: '下载源', m_auto: '自动选最快的', m_test: '测速', m_retest: '重新测速', m_best: '最快', m_testing: '测速中', m_check: '连接中', m_wait: '等待测速', m_up: '可用', m_slow: '太慢', m_down: '不可用', m_custom: '自定义前缀…', advanced: '高级模式',
     advanced_hint: '可构建任意标签、分支或提交', builder: '构建器', check_update: '检查更新', checking: '检查中…',
     up_to_date: '已是最新', update_found: '构建器有新版本 {v}',
     bundled_code: '程序内置的固件代码：{v}。构建器版本与 WL.PATCH 版本无关，构建时可在「代码版本」中选择任一固件版本。', dl_mirror: '镜像下载', dl_github: 'GitHub',
@@ -465,7 +513,7 @@ const TEXT = {
     load_failed: 'Could not load: {d}', need_new_builder: 'This version needs a newer builder — update the builder first',
     pick_file: 'Choose file…', type_path: 'Type a path', src_hint: 'Needs the unmodified Z30 C 1.20 firmware Z_30_0120.bin',
     src_ok: '✓ Verified', src_wait: 'Checking…', src_missing: '✗ File not found', src_bad: '✗ Not the original Z30 C 1.20', src_empty: '',
-    no_card: 'No memory card found — it appears here when inserted', local: 'Local folder', local_sub: 'Build to this computer',
+    no_card: 'Insert a memory card', no_card_sub: 'No card found; it is selected once inserted', no_card_tab: 'No memory card found. Insert one, or build to a local folder first.', local: 'Local folder', local_sub: 'Build to this computer, copy to the card later',
     card_has_patch: 'Installed', card_loader: 'Loader',
     grant: 'Allow access…', card_access: 'Confirm the card in the macOS dialog to check and write files.',
     card_cancelled: 'Access cancelled. Confirm the card to continue.', card_wrong: 'Different folder selected. Confirm {d}.',
@@ -489,28 +537,27 @@ const TEXT = {
     need_source: 'Finish step 2 first', need_preset: 'Select at least one feature', need_folder: 'Choose a card or folder first',
     kit_exists: 'Already exists: {d}', half_resident: 'Incomplete loader files in this folder — pick another', busy: 'Busy, please wait',
     failed: 'Failed: {d}', loader_mismatch: 'Card loader does not match this version ({d}) — flash the loader first', no_version: 'Code version not ready',
-    lut_src: 'Choose LUTs', lut_builtin: 'Built in', lut_cube: '.cube / .NP3', lut_first16: 'First 16', clear: 'Clear',
+    lut_src: 'Choose LUTs', lut_builtin: 'Built in', lut_cube: '.cube file', lut_first16: 'First 16', clear: 'Clear',
     lut_precise: 'High-precision table (experimental, capture only, preview unchanged)',
     lut_sel: '{n}/16 selected · writing from {slot}', lut_none: 'Click presets (several allowed)', lut_title_ph: 'Name (optional, ASCII)',
     lut_slot_range: 'Runs past LUT16 — pick fewer presets or an earlier start slot', lut_will_overwrite: 'Will overwrite: {d}',
     lut_where: 'Where to', lut_slot_hint: 'Pick a slot', go_lut: 'Write LUT', go_lut_n: 'Write {n} LUTs', converting: 'Converting…',
-    lut_batch: '{cur}/{total} {name}', lut_bad: 'Cannot read: {d}', lut_done: '{n} LUT(s) written', lut_failed: 'LUT conversion failed: {d}',
+    lut_batch: '{cur}/{total} {name}', lut_bad: 'Cannot read: {d}', lut_np3: 'Only .cube files here. Import .NP3 files on the Cloud Color tab', lut_np3_old: 'Only .cube files here. .NP3 files need a code version with the Cloud Color tab', lut_done: '{n} LUT(s) written', lut_failed: 'LUT conversion failed: {d}',
     lut_exists: 'Slot already used: {d}', lut_need_cube: 'Choose a LUT first', stop: 'Stop',
     next_lut: ['Camera: Extensions › Photo › Photo LUT, pick the slot.'], next_lut_local: ['Copy the Z30/LUT folder to the card root.', 'Camera: Extensions › Photo › Photo LUT, pick the slot.'],
-    np3_env_title: 'Conversion engine & .NP3 files',
-    np3_env_nx_ok: 'NX Studio: ready', np3_env_nx_missing: 'NX Studio: not found', np3_env_checking: 'Checking…',
-    np3_env_nef_ok: 'Hald NEF: ready', np3_env_nef_missing: 'Hald NEF: not downloaded',
-    np3_detect_env: 'Re-detect', np3_pick_nx: 'NX folder…', np3_reset_nx: 'Auto',
-    np3_download_nef: 'Download Z30_HaldMaster_v2.NEF', np3_downloading: 'Downloading…',
-    np3_pick_nef: 'Choose local NEF…', np3_engine: 'Engine',
-    np3_eng_auto: 'Auto', np3_eng_nx: 'NX Studio (high precision)', np3_eng_math: 'Math fallback',
+    pv_title: 'Preview', pv_before: 'Before', pv_after: 'After', pv_none: 'Pick one to see the effect', pv_loading: 'Working…', pv_failed: 'No preview: {d}',
+    pv_own: 'Use my photo…', pv_own_bad: 'Cannot open this photo', pv_note: 'Drag to compare. Approximate; assumes a photo taken with the Standard Picture Control. Photos stay on this computer.',
+    pv_img_temple: 'Architecture', pv_img_flower: 'Flower', pv_img_chart: 'Skin tones and chart', pv_img_own: 'My photo',
+    np3_builtin: 'Built-in recipes', np3_builtin_hint: 'Flexible Color recipes from Nikon Imaging Cloud, each by the creator named. Pick one or more to write.',
+    np3_env_title: 'Your .NP3 files', np3_support: 'Flexible Color (0310) recipes. No NX Studio needed; about 6 s each.',
+    np3_unsupported: 'only Flexible Color (0310) recipes convert, with the legacy Hue slider at its default',
     np3_pick: 'Choose .NP3 files…', np3_clear: 'Clear', np3_files: '{n}/16 selected',
-    np3_no_files: 'No .NP3 files selected', np3_title_ph: 'Name (ASCII, max 31)', np3_remove: 'Remove',
+    np3_no_files: 'No recipes selected', np3_title_ph: 'Name (ASCII, max 31)', np3_remove: 'Remove',
     np3_where: 'Write to SD card Z30\\NP3\\ (B01 ~ B16)', np3_slot_hint: 'Starting slot',
     np3_delete_title: 'Delete slot', np3_go: 'Write Cloud Color', np3_go_n: 'Write {n} presets', np3_converting: 'Converting…',
-    np3_batch: '{cur}/{total} {name}', np3_done: '{n} Cloud Color preset(s) written', np3_nx_fallback: 'NX Studio render failed, used the math engine: {d}',
+    np3_batch: '{cur}/{total} {name}', np3_done: '{n} Cloud Color preset(s) written',
     np3_failed: 'Cloud Color conversion failed: {d}', np3_exists: 'Slot already used: {d}',
-    np3_need_file: 'Choose an .NP3 file first', np3_bad: 'Cannot read: {d}',
+    np3_need_file: 'Choose a built-in recipe or an .NP3 file first', np3_bad: 'Cannot read: {d}',
     np3_slot_range: 'Runs past B16 — pick fewer files or an earlier start slot',
     np3_will_overwrite: 'Will overwrite: {d}',
     next_np3: ['Camera: Extensions › Image effects › Cloud Color, pick the slot.'],
@@ -521,7 +568,7 @@ const TEXT = {
     sound_exists: 'File exists: {d}', sound_failed: 'Export failed: {d}',
     next_sound: ['Camera: Extensions › Shutter sound, pick the file and turn on silent photography.'], next_sound_local: ['Copy the file (with its SHUTTER folder) to the card root.', 'Camera: Extensions › Shutter sound, pick the file and turn on silent photography.'],
     drive_custom: 'Local folder', not_supported: 'This version does not support this',
-    settings: 'Settings', mirror: 'Download source', m_auto: 'Automatic (recommended)', m_custom: 'Custom prefix…', advanced: 'Advanced mode',
+    settings: 'Settings', mirror: 'Download source', m_auto: 'Automatic: fastest', m_test: 'Test speed', m_retest: 'Test again', m_best: 'Fastest', m_testing: 'testing', m_check: 'connecting', m_wait: 'waiting', m_up: 'available', m_slow: 'too slow', m_down: 'unavailable', m_custom: 'Custom prefix…', advanced: 'Advanced mode',
     advanced_hint: 'Build any tag, branch or commit', builder: 'Builder', check_update: 'Check for updates', checking: 'Checking…',
     up_to_date: 'Up to date', update_found: 'Builder {v} is available',
     bundled_code: 'Firmware code built in: {v}. The builder version is unrelated to the WL.PATCH version; pick any firmware version under Code version.', dl_mirror: 'Mirror download', dl_github: 'GitHub',
@@ -671,10 +718,10 @@ async function onVersionReady() {
   if (!$('soundOut').value) $('soundOut').value = (info.outputs && info.outputs.sound) || '';
   if (!$('np3Out').value && info.outputs && info.outputs.np3) $('np3Out').value = info.outputs.np3;
   builtinLuts = info.builtin_luts || [];
+  np3Files = np3Files.filter(it => !it.builtin || builtinNp3().some(p => p.ref === it.path));   // another version
   await checkSource();
   if (S.target.mode) await inspectTarget();
   checkLutFolder();
-  if (has('cloud_np3_env')) refreshNp3Env();
   if (outputPath($('np3Out').value)) checkNp3Folder();
 }
 
@@ -809,17 +856,41 @@ function renderVersionModal() {
 // ------------------------------------------------------------------ settings
 function openSettings() {
   $('setModal').classList.remove('hidden');
-  const sel = $('mirrorSel');
-  const opts = [['auto', t('m_auto')], ...S.boot.mirrors.map(m => [m.id, m.name]), ['custom', t('m_custom')]];
-  sel.innerHTML = opts.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('');
-  sel.value = S.settings.mirror;
+  pollSpeed();
   $('customPrefix').value = S.settings.custom_prefix || '';
   $('customPrefix').classList.toggle('hidden', S.settings.mirror !== 'custom');
   $('advToggle').checked = !!S.settings.advanced;
   $('builderVer').textContent = S.boot.builder;
   renderSettingsText();
 }
+let speedState = {running: false, best: '', rows: {}}, speedTimer = 0;
+function renderMirrors() {
+  if (!S.boot) return;
+  const st = speedState, rows = st.rows, top = Math.max(0, ...Object.values(rows).map(r => r.rate || 0));
+  const names = Object.fromEntries(S.boot.mirrors.map(m => [m.id, m.name]));
+  const total = S.boot.mirrors.length, done = Object.values(rows).filter(r => ['ok', 'slow', 'down'].includes(r.state)).length;
+  const row = (id, name, extra) => `<button class="mr ${S.settings.mirror === id ? 'on' : ''}" role="radio" aria-checked="${S.settings.mirror === id}" data-mirror="${id}"><span class="mn">${esc(name)}</span>${extra}</button>`;
+  const result = id => {
+    const r = rows[id];
+    if (!r) return '';
+    if (r.state === 'ok') return `${id === st.best ? `<span class="tag ok">${esc(t('m_best'))}</span>` : ''}<span class="bar"><i style="width:${Math.max(3, Math.round(r.rate * 100 / top))}%"></i></span><span class="mv">${(r.rate / 1e6).toFixed(1)} MB/s</span>`;
+    if (r.state === 'speed') return `<span class="spin"></span><span class="mv">${esc(t('m_testing'))}</span>`;
+    return `<span class="mv ${r.state === 'down' ? 'badc' : ''}">${esc(t(r.state === 'down' ? 'm_down' : r.state === 'slow' ? 'm_slow' : r.state === 'check' ? 'm_check' : st.running ? 'm_wait' : 'm_up'))}</span>`;
+  };
+  $('mirrorList').innerHTML = row('auto', t('m_auto'), st.best ? `<span class="muted">${esc(names[st.best])}</span>` : '')
+    + S.boot.mirrors.map(m => row(m.id, m.name, result(m.id))).join('') + row('custom', t('m_custom'), '');
+  const all = st.running && st.everything;      // the short test at start can be replaced by a full one
+  $('speedBtn').disabled = all;
+  $('speedBtn').innerHTML = all ? `<span class="spin"></span> ${done}/${total}` : esc(t(st.everything ? 'm_retest' : 'm_test'));
+}
+async function pollSpeed() {
+  clearTimeout(speedTimer);
+  speedState = await api.speed_state().catch(() => speedState);
+  renderMirrors();
+  if (speedState.running && !$('setModal').classList.contains('hidden')) speedTimer = setTimeout(pollSpeed, 300);
+}
 function renderSettingsText() {
+  renderMirrors();
   $('langBtn').textContent = t('lang');
   $('themeBtn').textContent = t('theme_' + theme);
   $('codeVer').textContent = S.boot && S.boot.code ? t('bundled_code', {v: S.boot.code}) : '';
@@ -892,6 +963,7 @@ function action() {
   return S.override === 'patch' ? 'patch' : 'loader';
 }
 
+const localOutput = kind => (S.info && S.info.outputs && S.info.outputs[kind]) || '';
 let lastDrivesKey = '';
 async function pollDrives() {
   if (S.vstat.state === 'ready' && has('list_drives') && !S.running) {
@@ -903,14 +975,18 @@ async function pollDrives() {
         const before = S.drives.map(x => x.path);
         S.drives = d;
         if (S.target.mode === 'drive' && !d.some(x => x.path === S.target.path)) {
-          const gone = S.target.path;
-          S.target = {mode: null, path: ''}; S.card = null;
-          if (outputPath($('np3Out').value) === gone) $('np3Out').value = '';
-          np3SlotAuto = true;
-          checkNp3Folder();
+          S.target = {mode: null, path: ''}; S.card = null; S.cardBusy = false; S.opened = null;
+          inspectTicket++;
         }
+        // The other tabs go back to the local folder when their card is gone.
+        const gone = before.filter(p => !d.some(x => x.path === p));
+        for (const kind of ['lut', 'sound', 'np3']) {
+          if (gone.includes(outputPath($(kind + 'Out').value))) $(kind + 'Out').value = localOutput(kind);
+        }
+        if (gone.length) { lutSlotAuto = true; np3SlotAuto = true; checkLutFolder(); checkNp3Folder(); }
         const fresh = d.find(x => !before.includes(x.path));
-        if (fresh && !S.target.mode && S.tab === 'build') selectTarget('drive', fresh.path);
+        const untouched = ['lut', 'sound', 'np3'].every(k => $(k + 'Out').value === localOutput(k)) && !lutBusy && !np3Busy;
+        if (fresh && !S.target.mode && (S.tab === 'build' || untouched)) selectTarget('drive', fresh.path);
         render();
       }
     }
@@ -1021,7 +1097,7 @@ function renderBuild() {
 }
 function renderDrives() {
   const tiles = [];
-  if (!S.drives.length) tiles.push(`<div class="empty"><span class="spin" style="opacity:.4"></span>${esc(t('no_card'))}</div>`);
+  if (!S.drives.length) tiles.push(`<div class="tile none">${ICON_SD}<div><div class="tn">${esc(t('no_card'))}</div><div class="ts">${esc(t('no_card_sub'))}</div></div></div>`);
   for (const d of S.drives) {
     const sel = S.target.mode === 'drive' && S.target.path === d.path;
     const tags = [];
@@ -1033,7 +1109,6 @@ function renderDrives() {
       ${tags.length ? `<div class="tags">${tags.join('')}</div>` : ''}</div></button>`);
   }
   tiles.push(`<button class="tile ${S.target.mode === 'local' ? 'sel' : ''}" data-drive="__local__">${ICON_FOLDER}<div><div class="tn">${t('local')}</div><div class="ts">${t('local_sub')}</div></div></button>`);
-  if (!S.drives.length) tiles.unshift(tiles.pop());
   $('driveTiles').innerHTML = tiles.join('');
   $('localRow').classList.toggle('hidden', S.target.mode !== 'local');
   // verdict
@@ -1107,13 +1182,14 @@ function renderDriveSelects() {
     sel.innerHTML = [`<option value="">${esc(t('drive_custom'))}</option>`, ...S.drives.map(d => `<option value="${esc(d.path)}">${esc(d.name)}</option>`)].join('');
     sel.value = S.drives.some(d => d.path === cur) ? cur : '';
     $(inId).classList.toggle('hidden', !!sel.value);
+    sel.parentElement.nextElementSibling.classList.toggle('hidden', S.drives.length > 0);
     sel.nextElementSibling.nextElementSibling.classList.toggle('hidden', !!sel.value);
   }
 }
 
 // ------------------------------------------------------------------ LUT
 const LUT_SLOTS = 16;
-let builtinLuts = [], lutPicked = [], lutMode = 'builtin', cubeInfo = null, cubeError = '', lutSlot = 1, lutSlotsInfo = [];
+let builtinLuts = [], lutPicked = [], lutMode = 'builtin', cubeInfo = null, cubeError = null, lutSlot = 1, lutSlotsInfo = [];
 let lutSlotAuto = true, lutCheckTicket = 0;
 let lutBusy = false, lutCancel = false, lutProg = null, lutResult = null, lutAccess = null;
 const lutName = p => lang === 'zh' ? p.zh : p.en;
@@ -1138,15 +1214,14 @@ function renderLut() {
   $('lutGrid').innerHTML = builtinLuts.map(p => {
     const i = lutPicked.indexOf(p.id);
     return `<button class="lp ${i >= 0 ? 'on' : ''}" data-lut="${esc(p.id)}" ${lutBusy ? 'disabled' : ''}>
-      <div class="n">${esc(lutName(p))}</div><div class="s">${esc(p.title)} · ${p.size}³</div>${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
+      <div class="n">${esc(lutName(p))}</div>${lang === 'zh' ? `<div class="s">${esc(p.title)}</div>` : ''}${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
   }).join('');
   $('cubeState').innerHTML = cubeInfo
-    ? (cubeInfo.kind === 'np3'
-        ? `<span class="okc">✓</span> ${esc(cubeInfo.name)} · NP3 ${esc(cubeInfo.version)} · 1 KiB ISP (${esc(cubeInfo.base_name)})${cubeInfo.has_curve ? ' · 257pt' : ''}`
-        : `<span class="okc">✓</span> ${esc(cubeInfo.name)} · ${cubeInfo.size}³`)
-    : cubeError ? `<span class="badc">${esc(t('lut_bad', {d: cubeError}))}</span>` : '';
+    ? `<span class="okc">✓</span> ${esc(cubeInfo.name)} · ${cubeInfo.size}³`
+    : cubeError ? `<span class="badc">${esc(cubeError.key === 'lut_np3'
+        ? t(has('convert_cloud_np3') ? 'lut_np3' : 'lut_np3_old') : t('lut_bad', {d: msg(cubeError)}))}</span>` : '';
   $('lutTitle').placeholder = t('lut_title_ph');
-  $('lutPreciseRow').classList.toggle('hidden', !S.info?.lut_precise || (lutMode === 'cube' && cubeInfo?.kind === 'np3'));
+  $('lutPreciseRow').classList.toggle('hidden', !S.info?.lut_precise);
   $('lutPrecise').disabled = lutBusy;
   const items = lutItems(), count = items.length, multi = count > 1;
   const overflow = count > 0 && lutSlot + count - 1 > LUT_SLOTS;
@@ -1189,6 +1264,7 @@ function renderLut() {
   prog.classList.toggle('hidden', !lutProg);
   if (lutProg) prog.firstElementChild.style.width = Math.round(lutProg.cur * 100 / lutProg.total) + '%';
   renderLutResult();
+  renderPreview();
 }
 function renderLutResult() {
   const el = $('lutResult'), r = lutResult;
@@ -1225,7 +1301,7 @@ async function runLut() {
     return;
   }
   lutBusy = true; lutCancel = false; lutResult = null;
-  const precise = !!S.info?.lut_precise && $('lutPrecise').checked && !(lutMode === 'cube' && cubeInfo?.kind === 'np3');
+  const precise = !!S.info?.lut_precise && $('lutPrecise').checked;
   const multi = items.length > 1, written = [], errors = [];
   for (let i = 0; i < items.length && !lutCancel; i++) {
     const it = items[i], slot = lutSlot + i;
@@ -1234,7 +1310,7 @@ async function runLut() {
     const r = it.cube
       ? await call('convert_lut', $('cubePath').value, folder, slot, it.title, true, precise)
       : await call('convert_builtin_lut', it.id, folder, slot, it.title, true, precise);
-    if (r && r.ok) { written.push(`LUT${pad2(slot)} · ${r.title || it.title}${r.isp_only ? ' (1 KiB NP3 ISP)' : ''}`); if (r.lut_slots) lutSlotsInfo = r.lut_slots; }
+    if (r && r.ok) { written.push(`LUT${pad2(slot)} · ${r.title || it.title}`); if (r.lut_slots) lutSlotsInfo = r.lut_slots; }
     else {
       errors.push(`LUT${pad2(slot)}: ${msg(r)}`);
       if (r && r.status === 'access') {
@@ -1252,18 +1328,173 @@ async function pickCube() {
   const p = await api.choose_cube();
   if (!p) return;
   $('cubePath').value = p;
-  const r = await call('inspect_cube', p);
-  if (r && r.ok) { cubeInfo = r; cubeError = ''; $('lutTitle').value = r.stem || ''; }
-  else { cubeInfo = null; cubeError = msg(r); }
+  pvCache.delete('f:' + p);
+  // Older code versions would take an .NP3 here.
+  const r = /\.np3$/i.test(p) ? {ok: false, key: 'lut_np3'} : await call('inspect_cube', p);
+  if (r && r.ok) { cubeInfo = r; cubeError = null; $('lutTitle').value = r.stem || ''; }
+  else { cubeInfo = null; cubeError = r || {}; }
   renderLut();
+}
+
+// ------------------------------------------------------------------ effect preview (LUT and Cloud Color tabs)
+const PV_MAX = 960;   // longest side a photo of the user's is scaled to
+let pvImages = [], pvImage = 0, pvSplit = 0.5, pvAfter = null, pvShown = '';
+const pvSel = {lut: '', np3: ''}, pvCache = new Map();   // key -> {grid} | {error} | {} while loading
+function pvItems() {
+  if (S.tab === 'np3') return np3Files.filter(it => !it.error).map(it => ({key: 'f:' + it.path, kind: 'file', ref: it.path, name: it.title || it.name}));
+  if (lutMode === 'cube') return cubeInfo ? [{key: 'f:' + $('cubePath').value, kind: 'file', ref: $('cubePath').value, name: cubeInfo.name}] : [];
+  return lutItems().map(p => ({key: 'b:' + p.id, kind: 'builtin', ref: p.id, name: lutName(p)}));
+}
+function pvCanvasOf(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d', {willReadFrequently: true}), w, h);
+  return c;
+}
+// Trilinear lookup of SRC (a canvas) in GRID {size, data}: RGB bytes, red fastest.
+function pvApply(src, grid) {
+  const n = grid.size, lut = grid.data, k = (n - 1) / 255, dg = n * 3, db = n * n * 3;
+  return pvCanvasOf(src.width, src.height, (ctx, w, h) => {
+    const img = src.getContext('2d').getImageData(0, 0, w, h), d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i] * k, g = d[i + 1] * k, b = d[i + 2] * k;
+      const r0 = Math.min(r | 0, n - 2), g0 = Math.min(g | 0, n - 2), b0 = Math.min(b | 0, n - 2);
+      const fr = r - r0, fg = g - g0, fb = b - b0, o = r0 * 3 + g0 * dg + b0 * db;
+      for (let c = 0; c < 3; c++) {
+        const p = o + c;
+        const c00 = lut[p] + (lut[p + 3] - lut[p]) * fr;
+        const c10 = lut[p + dg] + (lut[p + dg + 3] - lut[p + dg]) * fr;
+        const c01 = lut[p + db] + (lut[p + db + 3] - lut[p + db]) * fr;
+        const c11 = lut[p + db + dg] + (lut[p + db + dg + 3] - lut[p + db + dg]) * fr;
+        const lo = c00 + (c10 - c00) * fg, hi = c01 + (c11 - c01) * fg;
+        d[i + c] = lo + (hi - lo) * fb;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  });
+}
+function pvChart() {
+  return pvCanvasOf(640, 427, (x, w) => {
+    const row = (colors, y, h) => colors.forEach((c, i) => {
+      const a = Math.round(i * w / colors.length), b = Math.round((i + 1) * w / colors.length);
+      x.fillStyle = c; x.fillRect(a, y, b - a, h);
+    });
+    row(['#f6ddcc', '#ebc2a5', '#d9a583', '#c28a66', '#9c6847', '#74492f', '#4a2d1f'], 0, 120);
+    row(['#b23a34', '#d8743a', '#e3b52d', '#8fae3e', '#3f8f4c', '#2f9c98', '#3b7fc4', '#3d4f9f', '#7b4a9c', '#bb4f86'], 120, 100);
+    const hue = x.createLinearGradient(0, 0, w, 0);
+    for (let i = 0; i <= 12; i++) hue.addColorStop(i / 12, `hsl(${i * 30} 75% 55%)`);
+    x.fillStyle = hue; x.fillRect(0, 220, w, 87);
+    const gray = x.createLinearGradient(0, 0, w, 0);
+    gray.addColorStop(0, '#000'); gray.addColorStop(1, '#fff');
+    x.fillStyle = gray; x.fillRect(0, 307, w, 60);
+    row(Array.from({length: 11}, (_, i) => { const v = Math.round(i * 25.5); return `rgb(${v} ${v} ${v})`; }), 367, 60);
+  });
+}
+async function pvLoadImage(id, url) {
+  const im = new Image();
+  im.src = url;
+  await im.decode();
+  const s = Math.min(1, PV_MAX / Math.max(im.naturalWidth, im.naturalHeight));
+  const w = Math.max(1, Math.round(im.naturalWidth * s)), h = Math.max(1, Math.round(im.naturalHeight * s));
+  return {id, src: pvCanvasOf(w, h, x => { x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(im, 0, 0, w, h); })};
+}
+function pvAdd(entry) {
+  // Thumbnail source: the centre of the photo at 3:2.
+  entry.small = pvCanvasOf(192, 128, (x, w, h) => {
+    const c = entry.src, s = Math.max(w / c.width, h / c.height);
+    x.drawImage(c, (w - c.width * s) / 2, (h - c.height * s) / 2, c.width * s, c.height * s);
+  });
+  const old = pvImages.findIndex(p => p.id === entry.id);
+  if (old >= 0) pvImages[old] = entry; else pvImages.push(entry);
+  pvShown = '';
+}
+async function pvLoadSamples() {
+  const samples = await api.sample_images().catch(() => []);
+  for (const s of samples) { try { pvAdd(await pvLoadImage(s.id, s.url)); } catch (e) {} }
+  pvAdd({id: 'chart', src: pvChart()});
+  renderPreview();
+}
+async function pvFetch(item) {
+  const entry = {};
+  pvCache.set(item.key, entry);
+  const r = await call('preview_lut', item.kind, item.ref);
+  if (r && r.ok) entry.grid = {size: r.size, data: new Uint8Array(b64ToArrayBuffer(r.grid_b64))};
+  else entry.error = msg(r);
+  renderPreview();
+}
+function renderPreview() {
+  const host = S.tab === 'lut' ? $('pvLut') : S.tab === 'np3' ? $('pvNp3') : null, panel = $('preview');
+  panel.classList.toggle('hidden', !host || !has('preview_lut') || !pvImages.length);
+  if (!host || panel.classList.contains('hidden')) return;
+  if (panel.parentElement !== host) host.appendChild(panel);
+  const items = pvItems(), item = items.find(it => it.key === pvSel[S.tab]) || items[items.length - 1];
+  $('pvPick').classList.toggle('hidden', !item);
+  $('pvPick').innerHTML = items.map(it => `<option value="${esc(it.key)}">${esc(it.name)}</option>`).join('');
+  if (item) $('pvPick').value = item.key;
+  if (item && !pvCache.has(item.key)) pvFetch(item);
+  const entry = item ? pvCache.get(item.key) : null, grid = entry && entry.grid;
+  $('pvState').textContent = !item ? t('pv_none') : entry.error ? t('pv_failed', {d: entry.error}) : grid ? '' : t('pv_loading');
+  $('pvState').className = entry && entry.error ? 'badc' : 'muted';
+  const shown = [lang, pvImage, item ? item.key : '', !!grid].join('|');
+  if (shown === pvShown) return;
+  pvShown = shown;
+  pvAfter = grid ? pvApply(pvImages[pvImage].src, grid) : null;
+  $('pvThumbs').replaceChildren(...pvImages.map((p, i) => {
+    const b = document.createElement('button');
+    b.className = 'th' + (i === pvImage ? ' on' : '');
+    b.title = t('pv_img_' + p.id);
+    b.setAttribute('aria-label', b.title);
+    b.appendChild(grid ? pvApply(p.small, grid) : pvCanvasOf(192, 128, x => x.drawImage(p.small, 0, 0)));
+    b.onclick = () => { pvImage = i; renderPreview(); };
+    return b;
+  }));
+  drawPreview();
+}
+function drawPreview() {
+  const src = pvImages[pvImage].src, cv = $('pvCanvas'), w = src.width, h = src.height;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const x = cv.getContext('2d');
+  x.drawImage(src, 0, 0);
+  if (!pvAfter) return;
+  const cut = Math.round(pvSplit * w), fs = Math.max(12, Math.round(w / 45));
+  if (cut < w) x.drawImage(pvAfter, cut, 0, w - cut, h, cut, 0, w - cut, h);
+  x.fillStyle = '#fff'; x.fillRect(cut - 1, 0, 2, h);
+  x.font = `600 ${fs}px sans-serif`; x.textBaseline = 'middle';
+  const label = (text, left) => {
+    const tw = x.measureText(text).width + fs, y = h - fs * 2.4;
+    const at = left ? fs * 0.6 : w - tw - fs * 0.6;
+    if (left ? at + tw > cut : at < cut) return;
+    x.fillStyle = 'rgba(0,0,0,.55)'; x.fillRect(at, y, tw, fs * 1.8);
+    x.fillStyle = '#fff'; x.fillText(text, at + fs / 2, y + fs * 0.95);
+  };
+  label(t('pv_before'), true); label(t('pv_after'), false);
+}
+function wirePreview() {
+  const cv = $('pvCanvas');
+  const move = e => { const r = cv.getBoundingClientRect(); pvSplit = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); drawPreview(); };
+  cv.onpointerdown = e => { if (!pvAfter) return; cv.setPointerCapture(e.pointerId); move(e); };
+  cv.onpointermove = e => { if (pvAfter && cv.hasPointerCapture(e.pointerId)) move(e); };
+  $('pvPick').onchange = () => { pvSel[S.tab] = $('pvPick').value; renderPreview(); };
+  $('pvOwn').onclick = () => $('pvFile').click();
+  $('pvFile').onchange = async () => {
+    const f = $('pvFile').files[0]; $('pvFile').value = '';
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    try {
+      pvAdd(await pvLoadImage('own', url));
+      pvImage = pvImages.findIndex(p => p.id === 'own');
+      renderPreview();
+    } catch (e) {
+      $('pvState').textContent = t('pv_own_bad'); $('pvState').className = 'badc';
+    } finally { URL.revokeObjectURL(url); }
+  };
+  pvLoadSamples();
 }
 
 // ------------------------------------------------------------------ Cloud Color (NP3 Direct-ISP)
 const NP3_SLOTS = 16;
-let np3Files = [], np3Engine = 'auto', np3HaldPath = '', np3NxDir = '', np3Env = null;
-let np3SlotsInfo = [], np3Slot = 1, np3SlotAuto = true, np3CheckTicket = 0, np3EnvTicket = 0;
+let np3Files = [];
+let np3SlotsInfo = [], np3Slot = 1, np3SlotAuto = true, np3CheckTicket = 0;
 let np3Busy = false, np3Cancel = false, np3Prog = null, np3Result = null, np3Access = null;
-let np3Downloading = false, np3Detecting = false;
 
 function firstFreeNp3Slot(slots) {
   for (let i = 1; i <= NP3_SLOTS; i++) {
@@ -1273,67 +1504,45 @@ function firstFreeNp3Slot(slots) {
   return 1;
 }
 
-function renderNp3Env() {
-  const env = np3Env;
-  const nxEl = $('np3NxState'), nefEl = $('np3NefState');
-  if (np3Detecting) {
-    nxEl.textContent = t('np3_env_checking'); nxEl.className = 'muted';
-    nefEl.textContent = t(env && env.hald_nef_ready ? 'np3_env_nef_ok' : 'np3_env_nef_missing');
-    nefEl.className = env && env.hald_nef_ready ? 'okc' : 'warnc';
-  } else if (!env) {
-    nxEl.textContent = t('np3_env_nx_missing'); nxEl.className = 'muted'; nxEl.title = np3NxDir || '';
-    nefEl.textContent = t('np3_env_nef_missing'); nefEl.className = 'muted'; nefEl.title = '';
-  } else {
-    nxEl.textContent = t(env.nx_available ? 'np3_env_nx_ok' : 'np3_env_nx_missing');
-    nxEl.className = env.nx_available ? 'okc' : (np3NxDir ? 'badc' : 'muted');
-    nxEl.title = env.nx_path || np3NxDir || '';
-    nefEl.textContent = t(env.hald_nef_ready ? 'np3_env_nef_ok' : 'np3_env_nef_missing');
-    nefEl.className = env.hald_nef_ready ? 'okc' : (np3HaldPath ? 'badc' : 'warnc');
-    nefEl.title = env.hald_nef_path || env.cache_dir || '';
+const builtinNp3 = () => (S.info && S.info.builtin_np3) || [];
+function toggleBuiltinNp3(ref) {
+  const at = np3Files.findIndex(it => it.path === ref), p = builtinNp3().find(x => x.ref === ref);
+  if (np3Busy || !p) return;
+  if (at >= 0) np3Files.splice(at, 1);
+  else if (np3Files.filter(it => !it.error).length < NP3_SLOTS) {
+    np3Files.push({path: ref, builtin: true, name: p.en, title: p.title, version: '0310', base_name: p.author});
+    pvSel.np3 = 'f:' + ref;
   }
-  const det = $('np3DetectEnv');
-  det.disabled = np3Detecting || np3Busy;
-  $('np3PickNx').disabled = np3Busy || np3Downloading;
-  $('np3ResetNx').classList.toggle('hidden', !np3NxDir);
-  $('np3ResetNx').disabled = np3Busy || np3Downloading;
-  $('np3PickNef').disabled = np3Busy || np3Downloading;
-  const ready = !!(env && env.hald_nef_ready);
-  const dl = $('np3DownloadNef');
-  dl.classList.toggle('hidden', ready);
-  dl.disabled = np3Downloading || np3Busy;
-  dl.textContent = np3Downloading ? t('np3_downloading') : t('np3_download_nef');
-  const parts = [];
-  if (env && env.nx_available && env.nx_dir) parts.push(env.nx_dir);
-  else if (np3NxDir) parts.push(np3NxDir);
-  if (np3HaldPath || (env && env.hald_nef_path)) parts.push(np3HaldPath || env.hald_nef_path);
-  else if (env && env.cache_dir) parts.push(env.cache_dir);
-  const info = parts.join(' · ');
-  $('np3HaldInfo').textContent = info;
-  $('np3HaldInfo').title = info;
+  np3Result = null;
+  renderNp3();
 }
-
 function renderNp3() {
-  const supported = has('convert_cloud_np3') || has('cloud_np3_env');
+  const supported = has('convert_cloud_np3');
   document.querySelector('[data-tab="np3"]').classList.toggle('hidden', !supported && S.vstat.state === 'ready');
-  document.querySelectorAll('[data-np3eng]').forEach(b => { b.classList.toggle('on', b.dataset.np3eng === np3Engine); b.disabled = np3Busy; });
   $('np3Pick').disabled = np3Busy;
   $('np3Clear').disabled = np3Busy || !np3Files.length;
   $('np3Drive').disabled = np3Busy;
   $('np3Out').disabled = np3Busy;
   const np3Browse = document.querySelector('[data-pick="np3Out"]');
   if (np3Browse) np3Browse.disabled = np3Busy;
-  renderNp3Env();
   const validCount = np3Files.filter(it => !it.error).length;
   const parts = [`<div class="row" style="margin-top:8px"><span class="muted">${esc(t('np3_files', {n: validCount}))}</span></div>`];
   if (!np3Files.length) parts.push(`<div class="empty">${esc(t('np3_no_files'))}</div>`);
   np3Files.forEach((it, i) => {
     const meta = it.error
       ? `<span class="badc">${esc(t('np3_bad', {d: it.error}))}</span>`
-      : `<span class="n">${esc(it.name)}</span><span class="m">NP3 ${esc(it.version || '')} · ${esc(it.base_name || '')}${it.has_curve ? ' · 257pt' : ''}</span>`;
+      : `<div style="min-width:0"><div class="n">${esc(it.name)}</div><div class="m">NP3 ${esc(it.version || '')} · ${esc(it.base_name || '')}${it.has_curve ? ' · 257pt' : ''}</div></div>`;
     const input = it.error ? '' : `<input data-np3title="${i}" maxlength="31" spellcheck="false" placeholder="${esc(t('np3_title_ph'))}" value="${esc(it.title || '')}" ${np3Busy ? 'disabled' : ''}>`;
     parts.push(`<div class="np3-file">${meta}${input}<button class="btn sm" data-np3rm="${i}" ${np3Busy ? 'disabled' : ''}>${esc(t('np3_remove'))}</button></div>`);
   });
   $('np3FileList').innerHTML = parts.join('');
+  $('np3BuiltinBox').classList.toggle('hidden', !builtinNp3().length);
+  const chosen = np3Files.filter(it => !it.error);
+  $('np3Grid').innerHTML = builtinNp3().map(p => {
+    const i = chosen.findIndex(it => it.path === p.ref), off = np3Busy || (i < 0 && chosen.length >= NP3_SLOTS);
+    return `<button class="lp ${i >= 0 ? 'on' : ''}" data-np3builtin="${esc(p.ref)}" title="${esc(p.en + ' · ' + p.author)}" ${off ? 'disabled' : ''}>
+      <div class="n">${esc(lang === 'zh' ? p.zh : p.en)}</div><div class="s">${esc(lang === 'zh' ? p.tags_zh : p.tags_en)}</div><div class="s">${esc(p.author)}</div>${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
+  }).join('');
   const count = validCount;
   const overflow = count > 0 && np3Slot + count - 1 > NP3_SLOTS;
   const slots = [];
@@ -1379,6 +1588,7 @@ function renderNp3() {
   prog.classList.toggle('hidden', !np3Prog);
   if (np3Prog) prog.firstElementChild.style.width = Math.round(np3Prog.cur * 100 / Math.max(1, np3Prog.total)) + '%';
   renderNp3Result();
+  renderPreview();
 }
 
 function renderNp3Result() {
@@ -1394,18 +1604,6 @@ function renderNp3Result() {
     ${r.errors.length ? `<div class="badc">${r.errors.map(esc).join('<br>')}</div>` : ''}
     <details><summary>${t('details')}</summary>${r.written.map(esc).join('<br>')}</details></div>`;
   $('np3Open').onclick = () => api.open_folder(r.folder);
-}
-
-async function refreshNp3Env() {
-  if (!has('cloud_np3_env')) return;
-  const ticket = ++np3EnvTicket;
-  np3Detecting = true; renderNp3Env();
-  const r = await call('cloud_np3_env', np3HaldPath, np3NxDir);
-  if (ticket !== np3EnvTicket) return;
-  np3Detecting = false;
-  if (r && !r._error) np3Env = r;
-  else np3Env = null;
-  renderNp3();
 }
 
 async function checkNp3Folder(requestAccess = false) {
@@ -1434,6 +1632,7 @@ async function pickNp3() {
     const r = await call('inspect_np3_file', p);
     const name = String(p).split(/[\\/]/).pop();
     if (r && r.ok) {
+      pvCache.delete('f:' + (r.path || p)); pvSel.np3 = 'f:' + (r.path || p);
       np3Files.push({path: r.path || p, name: r.name || name, stem: r.stem || '', title: (r.stem || name.replace(/\.[^.]+$/, '')).slice(0, 31),
         version: r.version || '', base_name: r.base_name || '', monochrome: !!r.monochrome, has_curve: !!r.has_curve});
     } else {
@@ -1442,44 +1641,6 @@ async function pickNp3() {
   }
   np3Result = null;
   renderNp3();
-}
-
-async function downloadNp3Nef() {
-  if (np3Downloading || np3Busy) return;
-  np3Downloading = true; renderNp3();
-  const r = await call('download_hald_nef', np3NxDir);
-  np3Downloading = false;
-  if (r && r.ok) { np3Env = r; np3HaldPath = ''; await saveSettings({np3_hald_path: ''}); }
-  else {
-    const detail = r && r.key === 'np3_failed' ? (r.detail || '') : msg(r);
-    np3Result = {folder: '', written: [], errors: [t('np3_failed', {d: detail})]};
-  }
-  renderNp3();
-}
-
-async function pickNp3Nef() {
-  if (np3Busy || np3Downloading) return;
-  const p = await api.choose_hald_nef();
-  if (!p) return;
-  np3HaldPath = p;
-  await saveSettings({np3_hald_path: p});
-  await refreshNp3Env();
-}
-
-async function pickNp3NxDir() {
-  if (np3Busy || np3Downloading) return;
-  const d = await api.choose_nx_dir(np3NxDir || (np3Env && np3Env.nx_dir) || '');
-  if (!d) return;
-  np3NxDir = d;
-  await saveSettings({np3_nx_dir: d});
-  await refreshNp3Env();
-}
-
-async function resetNp3NxDir() {
-  if (np3Busy || np3Downloading) return;
-  np3NxDir = '';
-  await saveSettings({np3_nx_dir: ''});
-  await refreshNp3Env();
 }
 
 async function runNp3() {
@@ -1491,16 +1652,16 @@ async function runNp3() {
     renderNp3();
     return;
   }
-  const startSlot = np3Slot, engine = np3Engine, haldPath = np3HaldPath, nxDir = np3NxDir;
+  const startSlot = np3Slot;
   np3Busy = true; np3Cancel = false; np3Result = null;
   const written = [], errors = [];
   for (let i = 0; i < items.length && !np3Cancel; i++) {
     const it = items[i], slot = startSlot + i;
     np3Prog = items.length > 1 ? {cur: i, total: items.length, text: t('np3_batch', {cur: i + 1, total: items.length, name: it.name})} : null;
     renderNp3();
-    const r = await call('convert_cloud_np3', it.path, folder, slot, it.title, engine, haldPath, true, nxDir);
+    const r = await call('convert_cloud_np3', it.path, folder, slot, it.title);
     if (r && r.ok) {
-      written.push(`B${pad2(slot)} · ${r.title || it.title}${r.engine_used ? ' (' + r.engine_used + ')' : ''}` + (r.nx_error ? ' · ' + t('np3_nx_fallback', {d: r.nx_error}) : ''));
+      written.push(`B${pad2(slot)} · ${r.title || it.title}`);
       if (r.np3_slots) np3SlotsInfo = r.np3_slots;
     } else {
       errors.push(`B${pad2(slot)}: ${msg(r)}`);
@@ -1800,11 +1961,11 @@ function render() {
   renderSound();
 }
 function switchTab(tab) {
+  if (S.tab !== tab) window.scrollTo(0, 0);
   S.tab = tab; render();
   if (tab === 'sound') requestAnimationFrame(drawWave);
   if (tab === 'lut') checkLutFolder();
   if (tab === 'np3') {
-    refreshNp3Env();
     if (outputPath($('np3Out').value)) checkNp3Folder();
   }
 }
@@ -1855,7 +2016,7 @@ function wire() {
   $('lutGrid').onclick = e => {
     const b = e.target.closest('[data-lut]'); if (!b || lutBusy) return;
     const i = lutPicked.indexOf(b.dataset.lut);
-    if (i >= 0) lutPicked.splice(i, 1); else if (lutPicked.length < LUT_SLOTS) lutPicked.push(b.dataset.lut);
+    if (i >= 0) lutPicked.splice(i, 1); else if (lutPicked.length < LUT_SLOTS) { lutPicked.push(b.dataset.lut); pvSel.lut = 'b:' + b.dataset.lut; }
     lutResult = null; renderLut();
   };
   $('lutFirst16').onclick = () => { lutPicked = builtinLuts.slice(0, LUT_SLOTS).map(p => p.id); lutResult = null; renderLut(); };
@@ -1890,15 +2051,12 @@ function wire() {
     }
   });
 
+  wirePreview();
+
   // Cloud Color (NP3)
-  document.querySelectorAll('[data-np3eng]').forEach(b => b.onclick = () => { if (np3Busy) return; np3Engine = b.dataset.np3eng; np3Result = null; renderNp3(); });
   $('np3Pick').onclick = pickNp3;
+  $('np3Grid').onclick = e => { const b = e.target.closest('[data-np3builtin]'); if (b) toggleBuiltinNp3(b.dataset.np3builtin); };
   $('np3Clear').onclick = () => { if (np3Busy) return; np3Files = []; np3Result = null; renderNp3(); };
-  $('np3DetectEnv').onclick = refreshNp3Env;
-  $('np3PickNx').onclick = pickNp3NxDir;
-  $('np3ResetNx').onclick = resetNp3NxDir;
-  $('np3PickNef').onclick = pickNp3Nef;
-  $('np3DownloadNef').onclick = downloadNp3Nef;
   $('np3FileList').oninput = e => {
     if (np3Busy) return;
     const inp = e.target.closest('[data-np3title]');
@@ -1918,11 +2076,13 @@ function wire() {
   $('np3Stop').onclick = () => { np3Cancel = true; };
 
   // settings
-  $('mirrorSel').onchange = async () => {
-    const m = $('mirrorSel').value;
-    $('customPrefix').classList.toggle('hidden', m !== 'custom');
-    await saveSettings({mirror: m});
+  $('mirrorList').onclick = async e => {
+    const b = e.target.closest('[data-mirror]'); if (!b) return;
+    $('customPrefix').classList.toggle('hidden', b.dataset.mirror !== 'custom');
+    await saveSettings({mirror: b.dataset.mirror});
+    pollSpeed();
   };
+  $('speedBtn').onclick = async () => { speedState = await api.speed_test(); renderMirrors(); pollSpeed(); };
   $('customPrefix').onchange = async () => { await saveSettings({custom_prefix: $('customPrefix').value}); $('customPrefix').value = S.settings.custom_prefix; };
   $('advToggle').onchange = async () => {
     await saveSettings({advanced: $('advToggle').checked});
@@ -1985,8 +2145,6 @@ async function start(bridge) {
   S.boot = await api.boot();
   lang = S.boot.language;
   S.settings = S.boot.settings;
-  np3NxDir = S.settings.np3_nx_dir || '';
-  np3HaldPath = S.settings.np3_hald_path || '';
   wire();
   render();
   boot2();
@@ -2019,13 +2177,13 @@ function mockApi() {
     inspect_card: f => f === 'E:\\' ? {ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', has_patch: true, lut_slots: [{slot: 1, exists: true, title: 'Film'}]} : {ok: false, status: 'missing', lut_slots: []},
     build: m => ({ok: true, folder: 'E:\\', files: [m === 'loader' ? 'E:\\EG209020.BIN' : 'E:\\Z30\\WL.PATCH'], resident_id: '0xf9eb127c', patch_bytes: 409864}),
     example_sound: () => ({ok: false}), save_sound: () => ({ok: false, key: 'sound_failed', detail: 'preview'}),
+    // A 2^3 grid: warm, slightly faded.
+    preview_lut: () => ({ok: true, size: 2, grid_b64: bytesToB64(Uint8Array.from({length: 24}, (_, i) => ((i / 3 | 0) >> (i % 3) & 1) ? [255, 240, 205][i % 3] : [30, 20, 25][i % 3]))}),
     convert_builtin_lut: () => ({ok: false, key: 'lut_failed', detail: 'preview'}),
-    cloud_np3_env: () => ({ok: true, nx_available: true, nx_path: 'C:/Program Files/Nikon/NX Studio/NXStudio.exe', hald_nef_ready: false, hald_nef_path: '', hald_nef_url: 'https://github.com/Miku-Z/z30-direct-isp-tool/releases/download/v6.0/Z30_HaldMaster_v2.NEF', cache_dir: 'C:/WL/cloud_np3_cache'}),
     inspect_np3_file: p => ({ok: true, path: p, name: String(p).split(/[\\/]/).pop(), stem: 'MockNP3', version: '0310', base_name: 'Flexible (Standard)', monochrome: false, has_curve: true}),
     inspect_np3_slots: () => ({ok: true, folder: 'E:\\', np3_slots: Array.from({length: 16}, (_, i) => ({slot: i + 1, rel: `Z30/NP3/B${pad2(i + 1)}.YF4`, exists: false, bytes: 0, title: '', valid: false, isp_only: false}))}),
     convert_cloud_np3: () => ({ok: false, key: 'np3_failed', detail: 'preview'}),
     delete_cloud_np3_slot: () => ({ok: true, np3_slots: []}),
-    download_hald_nef: () => ({ok: true, nx_available: true, nx_path: 'C:/Program Files/Nikon/NX Studio/NXStudio.exe', hald_nef_ready: true, hald_nef_path: 'C:/WL/cloud_np3_cache/Z30_HaldMaster_v2.NEF', hald_nef_url: 'https://github.com/Miku-Z/z30-direct-isp-tool/releases/download/v6.0/Z30_HaldMaster_v2.NEF', cache_dir: 'C:/WL/cloud_np3_cache'}),
   };
   return {
     boot: async () => ({language: 'zh', builder: 'preview', settings, frozen: false, mirrors: [{id: 'ghfast', name: 'ghfast.top'}, {id: 'ghproxy', name: 'gh-proxy.com'}, {id: 'direct', name: 'GitHub'}], selection: null}),
@@ -2033,12 +2191,14 @@ function mockApi() {
     select_version: async sel => { status = {state: 'downloading', sel, done: 0, total: 12900000, mirror: 'ghfast'};
       const tick = () => { status.done += 2500000; if (status.done >= status.total) status = {state: 'ready', sel, methods: Object.keys(backend).concat(['convert_lut', 'inspect_cube'])}; else setTimeout(tick, 200); };
       setTimeout(tick, 200); return {ok: true}; },
+    speed_state: async () => ({running: false, best: 'ghproxy', rows: {ghfast: {state: 'ok', rate: 2.1e6}, ghproxy: {state: 'ok', rate: 5.2e6}, direct: {state: 'down'}}}),
+    speed_test: async () => ({running: false, best: '', rows: {}}),
     version_status: async () => status, cancel_download: async () => true,
     commits: async () => ({ok: true, commits: [{sha: '833b10f0000000000000000000000000000000ab', title: 'Core API v8', date: '2026-12-08'}]}),
     call: async (m, args) => backend[m] ? backend[m](...args) : {ok: false, key: 'failed', detail: 'preview'},
     save_settings: async u => (settings = Object.assign(settings, u)),
     choose_source: async () => null, choose_folder: async () => null, choose_cube: async () => null,
-    choose_np3: async () => [], choose_hald_nef: async () => null, choose_nx_dir: async () => null,
+    choose_np3: async () => [], sample_images: async () => [],
     open_folder: async () => true, open_url: async () => true, builder_update: async () => ({ok: true, newer: false}),
   };
 }

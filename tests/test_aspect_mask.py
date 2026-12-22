@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 import unittest
 
 from z30_extensions.features.aspect.mask import display_regions, grid_regions, regions

@@ -92,7 +92,7 @@ def add(plan):
 3. 命令行菜单和图形界面直接读取 `PRESETS`，但 `tests/test_presets.py` 里的编号与组合预期要更新。
 4. 为新代码写单元测试。能用 Unicorn 执行的补丁代码，尽量执行一遍（参考 `tests/test_ui_text.py`）。
 5. 在 `docs/` 写专题文档，写明挂点、证据和未验证范围，并更新两份 README 的功能表。
-6. 如果新文件采用 Wonder Lantern Community License，加上 SPDX 头，并列入 `THIRD_PARTY_NOTICES.md`；其他新文件默认 MIT。
+6. 如果新文件采用 Wonder Lantern Community License，并列入 `THIRD_PARTY_NOTICES.md`；其他新文件默认 MIT。每个源文件开头都要有 SPDX、版权和仓库地址三行（`tests/test_license_headers.py` 会检查前两项）；移植的代码保留原作者的版权行。
 
 ## 菜单文字与中文字库
 

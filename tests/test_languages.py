@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Tests for language pruning, duplicate font reclamation, and Plan ROM pools."""
 import binascii
 import struct

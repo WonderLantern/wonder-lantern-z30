@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Native text slots owned by the extension pages, one reserved block per page.
 
@@ -19,7 +20,9 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 7), stamp=(126, 19), sound=(145,
               # LUT strength page (photo/photo_lut_strength_ui.py): its root label and current value.
               plut_st=(14, 2),
               # Experimental Fn zebra key page (fn_zebra): no free run of 9 is left, so its
-              # labels, marks, title/root and current value take four small free runs.
+              # labels, marks, title/root and current value take four small free runs. The page is
+              # never shown. In builds with starlight, pre-capture or Live Photo it writes nothing
+              # and lends fnkey (starlight), fnkey2 and fnkey3's first slot (pre-capture, Live Photo).
               fnkey=(16, 3), fnkey2=(27, 3), fnkey3=(75, 2), fnkey4=(115, 1),
               # i-menu page 2 extension items (photo/imenu_page2.py): one label each.
               imenu=(19, 1), imenu2=(25, 1), imenu3=(39, 1), imenu4=(69, 1),

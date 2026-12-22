@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /*
  * The soft_focus pixel code of the built-in feature (modules/soft_focus/soft_focus.c), compiled into
  * this mod unchanged: one source for both. Its own translation unit, because the

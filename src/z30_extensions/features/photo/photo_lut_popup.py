@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """1:1 stock-style "Processing..." dialog sprite (384x88, 16-color indexed).
 
 One dialog for every pre-JPEG effect (skin soften, soft focus, photo LUT, film grain):

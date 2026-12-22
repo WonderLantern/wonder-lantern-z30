@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Print the drive-mode log WL-MODE.BIN saved by the CMOS research page.
 
 Each record is one stock command-4 call (main CMOS drive-mode write), oldest

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read native user-area and capture-area properties in an assisted stock guest.
 
 No substituted property APIs, no camera I/O and no claim of capture completion.

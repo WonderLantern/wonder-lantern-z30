@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Photo live-view integration on Z30 C 1.20. The camera owns all timing math.
 
 Only replace Tv in a stack copy of the live timing message. No register writes,
@@ -28,7 +30,7 @@ REQUEST, MESSAGE = 0xC18E4EBC, 0xC239BBC0
 REC, SW0 = 0xC18C9D71, 0xC1F87A74
 # Volatile page state: selected, reserved fd, previous nonzero selection.
 SIZES = dict(star_get=64, star_labels=160, star_page_labels=256, star_action=112,
-             star_open=144, star_toggle=96, star_active=192, star_timing=288)
+             star_open=144, star_toggle=96, star_active=256, star_timing=288)
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -79,6 +81,13 @@ def prepare(plan, f, resources, allocation_size):
     # The stock zoom toggle at 0x103684C4 checks UI state 7 as well as
     # the zoom flag. Keep all photo timing guards in the magnified view.
     # This getter does not initialize the menu, allocate memory or touch the card.
+    # Not while a pre-capture burst or a Live Photo session is still finishing after the key is up:
+    # they change the sensor mode and the memory profile.
+    busy = ''
+    for key, function, mask in (('jpeg_controller', 'pc_busy', 3), ('live_photo', 'lp_busy', 0xFF)):
+        if key in plan.features:
+            other = plan.features[key]
+            busy += f"{c('r0',other['state'])}{n(other['functions'][function])}tst r0,#{mask};bne no;"
     codes['star_active'] = f'''push {{r4,lr}};{call('star_get')}cmp r0,#0;beq no;
         ldr r4,[r0];subs r4,#1;cmp r4,#2;bhi no;
         {c('r1',REQUEST)}ldrb r0,[r1];cmp r0,#9;bne no;
@@ -89,9 +98,12 @@ def prepare(plan, f, resources, allocation_size):
         {c('r1',VIEW_KIND)}ldrb r0,[r1];cmp r0,#0;beq photo;cmp r0,#7;bne no;
         photo:
         {c('r1',SW0)}ldr r0,[r1];tst r0,#0xc0000000;bne no;
+        {busy}
         adds r0,r4,#1;pop {{r4,pc}};no:movs r0,#0;pop {{r4,pc}};'''
     # Keep the native caller's stack for unmodified requests. For an override,
     # reserve 64 bytes for 15 words, with the required eight-byte alignment.
+    controller = plan.features.get('jpeg_controller')
+    dark = f"{c('r0',controller['state'])}{n(controller['functions']['pc_dark'])}" if controller else ''
     codes['star_timing'] = f'''push {{r0-r6,lr}};mov r4,r0;
         {c('r1',CALLER)}cmp lr,r1;bne stock;
         {call('star_active')}cmp r0,#0;beq stock;
@@ -104,7 +116,7 @@ def prepare(plan, f, resources, allocation_size):
         ldrb r0,[sp,#0x38];cmp r0,#0;bne reject;
         ldr r0,[sp,#8];cmp r0,#192;bne reject;
         ldr r0,[sp,#12];cmp r0,r5;ble reject;cmp r0,#2496;bhi reject;
-        str r5,[sp,#12];mov r0,sp;bl replay;
+        str r5,[sp,#12];{dark}mov r0,sp;bl replay;
         add sp,#72;pop {{r2-r6,pc}};
         reject:add sp,#64;
         stock:pop {{r0-r6,lr}};

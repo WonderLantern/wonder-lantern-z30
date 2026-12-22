@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: what is inside the image surface at copy-submit time?
 
 Copy (2) in the display cycle reads 0xD0959600 (720x480 RGBA) before the UI

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Snapshot the recorded live-view widgets over USB, or compare two snapshots.
 
   python tools/portrait_widgets.py --report R.json snap --out a.json

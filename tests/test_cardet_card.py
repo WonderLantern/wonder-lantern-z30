@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn test of the cardet WL.PATCH on the resident card loader.
 
 Boots the real resident loader with the real patch (a synthetic CDT1 model, so the test does

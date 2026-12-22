@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay camera scalar observations and test retirement before GPU filtering.
 
 The recorded scalar values are real camera observations. GPU descriptors,

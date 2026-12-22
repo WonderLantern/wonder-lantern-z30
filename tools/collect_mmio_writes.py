@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Collect peripheral registers that stock firmware writes in QEMU traces.
 
 Scans z30-qemu devices.log files for `Z30_MMIO W` lines inside the ReadMemory

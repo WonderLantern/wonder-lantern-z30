@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Log the BatteryCheckService block over USB (0x9FF1 ReadMemory), read-only.
 
 Needs a build with ptp_read (build(..., ptp_read=True)) and the camera on USB.

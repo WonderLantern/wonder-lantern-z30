@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Network priority: a menu choice, Default / High / Aggressive (v96, 2026-11-29).
 
 v58 (experimental build, not in full): the RTOS task table (EG 0x1206AC78, copied to RAM

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build WL.PATCH containing nor_dump: ptp_xfer (0x9FF2..0x9FF6) + NOR read (0x9FF7).
 
 The patch keeps every `ptp_xfer` operation (push/pull whitelisted SD card files

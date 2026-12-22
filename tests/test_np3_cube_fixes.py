@@ -1,15 +1,13 @@
-"""NP3 and .cube bug fixes from #94: toned monochrome, explicit desaturation, legacy sliders,
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+""".cube bug fixes from #94: toned monochrome
 and .cube values that would compile into a corrupt table."""
-from pathlib import Path
-import sys
 import unittest
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_np3_and_direct_isp import _make_np3  # noqa: E402
-
-from z30_extensions.host import np3, np3_basis, photo_lut as lut  # noqa: E402
+from z30_extensions.host import photo_lut as lut
 
 
 class CubeParsingTest(unittest.TestCase):
@@ -50,28 +48,6 @@ class MonoTest(unittest.TestCase):
         mp, _, _ = lut.compile_grid65_to_rgb65_isp(to_u16(sepia))
         self.assertFalse(mp['flags'] & lut.MIPU_FLAG_BW)
         self.assertTrue(any(mp['y2c']))
-
-
-class Np3Test(unittest.TestCase):
-    def test_flexible_with_legacy_sliders_uses_the_grid(self):
-        rec = np3.parse_np3_bytes(_make_np3())
-        self.assertTrue(np3_basis.can_compile_flexible_basis(rec))
-        for key in np3_basis.LEGACY_SLIDERS:
-            with self.subTest(key):
-                r = dict(rec, params=dict(rec['params'], **{key: 2}))
-                self.assertFalse(np3_basis.can_compile_flexible_basis(r))
-
-    def test_explicit_desaturation_leaves_no_chroma(self):
-        x = np.random.default_rng(5).uniform(0, 1, (2000, 3))
-        flat = dict(grading_sh=(0, 0, 0), blender_red=(0, 0, 0))
-        out = np3.evaluate_np3_rgb(x, np3.parse_np3_bytes(_make_np3(fc_saturation=-100, **flat)))
-        self.assertLess(np.ptp(out, axis=1).max(), 1e-9)
-        rec = np3.parse_np3_bytes(_make_np3(fc_saturation=0, **flat))
-        rec = dict(rec, color_blender=[dict(hue=0, chroma=-100, brightness=0)] * 8)
-        self.assertLess(np.ptp(np3.evaluate_np3_rgb(x, rec), axis=1).max(), 1e-9)
-        # A partial desaturation still leaves colour.
-        out = np3.evaluate_np3_rgb(x, np3.parse_np3_bytes(_make_np3(fc_saturation=-50, **flat)))
-        self.assertGreater(np.ptp(out, axis=1).max(), 0.05)
 
 
 if __name__ == '__main__':

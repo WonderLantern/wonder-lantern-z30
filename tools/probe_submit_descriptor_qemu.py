@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: locate the plane/surface address fields used by copy submits.
 
 At the common submit entry 0x1055D112, dump the 0x68-byte descriptor at r0 and

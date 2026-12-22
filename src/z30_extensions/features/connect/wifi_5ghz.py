@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """US/-1 Wi-Fi country requests for all valid Z30 C 1.20 profiles.
 
 Only the country and revision fields change. The record's final index word is

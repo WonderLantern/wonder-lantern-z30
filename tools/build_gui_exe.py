@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the GUI program for this platform into dist/; firmware is never bundled.
 
 usage: python tools/build_gui_exe.py [--version TEXT] [--builder-version X.Y.Z]
@@ -119,6 +122,8 @@ def package(folder, licences):
                          (ROOT / 'licenses' / 'OFL-Noto-CJK.txt', 'OFL-Noto-CJK.txt'),
                          (ROOT / 'licenses' / 'Z7II-Extensions-MIT.txt', 'Z7II-Extensions-MIT.txt'),
                          (ROOT / 'licenses' / 'Z30-Direct-ISP-Tool-MIT.txt', 'Z30-Direct-ISP-Tool-MIT.txt'),
+                         (ROOT / 'licenses' / 'Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt',
+                          'Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt'),
                          (ROOT / 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md'),
                          (python_licence(), 'Python-LICENSE.txt'),
                          (dist_info_file(PyInstaller, 'pyinstaller-*.dist-info', 'COPYING.txt'),
@@ -188,19 +193,6 @@ def keystone_library():
     raise SystemExit(f'No Keystone library next to {keystone.__file__}')
 
 
-def hald_master_nef():
-    """build/cloud_np3/Z30_HaldMaster_v2.NEF, downloaded and checked against its pinned SHA-256 if missing."""
-    from z30_extensions.host.cloud_np3 import service
-    path = ROOT / 'build' / 'cloud_np3' / service.HALD_NEF_NAME
-    if path.is_file() and service.is_genuine_hald_nef(path):
-        return path
-    print(f'Downloading {service.HALD_NEF_NAME} from {service.HALD_NEF_URL}')
-    try:
-        return service.download_hald_nef(dest_path=path)
-    except Exception as error:
-        raise SystemExit(f'Cannot get {service.HALD_NEF_NAME}: {error}')
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--version', help='Version of the bundled firmware code, shown on the card status page '
@@ -216,18 +208,12 @@ def main():
     platform_data = [arg for path in sorted((PACKAGE / 'platform').glob('*'))
                      if path.suffix in ('.json', '.png')
                      for arg in ('--add-data', f'{path}{os.pathsep}z30_extensions/platform')]
-    cloud_np3_assets_dir = PACKAGE / 'host' / 'cloud_np3' / 'assets'
-    cloud_np3_asset_names = ('z30_hald_v2_template.nksc', 'z30_std_v2_base.npz')
-    cloud_np3_data = []
-    for asset_name in cloud_np3_asset_names:
-        asset_path = cloud_np3_assets_dir / asset_name
-        if not asset_path.is_file():
-            raise SystemExit(f'Missing Cloud NP3 asset: {asset_path}')
-        cloud_np3_data.extend(('--add-data', f'{asset_path}{os.pathsep}z30_extensions/host/cloud_np3/assets'))
-    # The 38 MB master Hald NEF is not in git: fetch the pinned release asset once (SHA-256 checked)
-    # into build/ and carry it in the program, so Cloud Color's NX engine works without a download.
-    hald_nef = hald_master_nef()
-    cloud_np3_data.extend(('--add-data', f'{hald_nef}{os.pathsep}z30_extensions/host/cloud_np3/assets'))
+    whitebox_assets = PACKAGE / 'host' / 'cloud_np3' / 'assets' / 'kaiji_fc_assets.npz'
+    if not whitebox_assets.is_file():
+        raise SystemExit(f'Missing Cloud Color asset: {whitebox_assets}')
+    cloud_np3_data = ['--add-data', f'{whitebox_assets}{os.pathsep}z30_extensions/host/cloud_np3/assets',
+                      '--add-data', f'{PACKAGE / "host" / "cloud_np3" / "presets"}{os.pathsep}'
+                                    'z30_extensions/host/cloud_np3/presets']
     switches, licences = backend()
     package_version, builder_stamp, code_stamp = version_file(version, builder_version)
     # PyInstaller writes the onedir program to dist/NAME (and dist/NAME.app on macOS);
@@ -253,6 +239,7 @@ def main():
         '--collect-submodules', 'wl_builder',
         *[arg for name in STDLIB_FOR_DOWNLOADS for arg in ('--hidden-import', name)],
         '--add-data', f'{ROOT / "src" / "wl_builder" / "page.html"}{os.pathsep}wl_builder',
+        '--add-data', f'{ROOT / "src" / "wl_builder" / "samples"}{os.pathsep}wl_builder/samples',
         '--add-data', f'{builder_stamp}{os.pathsep}wl_builder',
         '--add-data', f'{code_stamp}{os.pathsep}wl_builder',
         '--add-data', f'{PACKAGE / "builtin_luts.zip"}{os.pathsep}z30_extensions',

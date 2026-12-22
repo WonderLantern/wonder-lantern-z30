@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only diagnostic for #89: order of stock UI draws in assisted live view.
 
 Records, in guest order, vgClear / vgDrawImage / vgDrawPath / vgFinish, the

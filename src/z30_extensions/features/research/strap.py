@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Drive the SoC strap bit the bootloader samples, and report what it latches.
 
 The Z30 bootloader (`LAPP`, `0x100125a8`) takes the SAPP path when bit 9 of

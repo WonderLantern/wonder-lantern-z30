@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Generate 512-byte header-only .YF4 probe files for single-stage EXPEED 6 MIPU calibration.
 
 Each probe perturbs exactly ONE stage of the 4-stage live-view/video MIPU pipeline

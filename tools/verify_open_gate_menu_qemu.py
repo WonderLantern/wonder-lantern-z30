@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Native QEMU check of the Open gate rows in the stock Frame size/frame rate list.
 
 Builds on the stock UI with the research image's edits applied (as verify_native_rows_qemu):
@@ -40,7 +43,7 @@ def main():
     image = a.image.read_bytes()
     fixture = json.loads(a.fixture.read_text())
     framework = report['features']['menu_framework']
-    window = report['features']['cmos_window']
+    window = report['features'].get('open_gate') or report['features']['cmos_window']   # --release or --window image
     rows = window.get('frame_size_rows', dict(ids=['0x0']*3))
     ids = [int(i, 16) for i in rows['ids']]
     s = Session(str(a.output_dir.resolve()))

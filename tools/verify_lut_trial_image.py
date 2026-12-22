@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn verification of the built LUT trial image.
 
 Builds the trial firmware exactly as a user would, then extracts the gate,

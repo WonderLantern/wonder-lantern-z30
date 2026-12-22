@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Car detector kernel (research/detect/modules/cardet): the C code, scalar and NEON, in Unicorn
 must match the integer reference in research/detect/cardet.py byte for byte."""
 import shutil

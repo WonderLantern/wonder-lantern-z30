@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Gyro e-VR: AF and subject frames follow the extra crop (2026-11-27).
 
 Standard / Enhanced shrink the e-VR sampling quad about its centre (zoom 0.93 /

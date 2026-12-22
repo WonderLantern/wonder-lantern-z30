@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """IMU metadata for Gyroflow (Gyroflow data sub-switch of gyro-evr, shared gyro backend):
 a Gyroflow protobuf track inside each clip."""
 import hashlib

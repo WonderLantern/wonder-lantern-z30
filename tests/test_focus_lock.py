@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the focus limit payload (modules/focus_lock, features/photo/focus_lock.py).
 
 The payload itself, run with stubbed firmware calls: the distance text, the menu
@@ -25,6 +28,7 @@ TARGET, VIEW, PHASE, BUSY0, BUSY1 = 0xC1808758, 0xC18292AC, 0xC181F6FC, 0xC20169
 DRIVE, DRAW, MENU, STATE, TEXT, LEVEL = 0, 4, 8, 12, 16, 20
 ACC, LVDESC = 0xC1D413AC, 0x20017000
 ATLAS = 0x2001F000
+HORIZON = 436 - 60                         # one side of the Type A horizon (LV_HALF - LV_GAP)
 
 
 def code(metres):
@@ -487,29 +491,29 @@ class FocusLockPayloadTest(unittest.TestCase):
             self.assertEqual((self.scissoring, self.scissor), (1, clip))
             self.assertFalse(self.pixels + self.rects)
         self.scissoring, self.scissor = 0, []
-        self.tilt(-15)
-        self.stock_icon(475, 273, 200, 97)
+        self.tilt(15)
+        self.stock_icon(475, 110, 200, 101, 0x123456FF)
         self.stock_icon(300, 220, 40, 40, 0x00FF00FF)
         self.level(choice=5)
         self.level(choice=5)
-        for y in range(273, 370):
-            self.assertEqual(self.fb[y*720+475:y*720+675], [0x12345678]*200)
+        for y in range(110, 211):
+            self.assertEqual(self.fb[y*720+475:y*720+675], [0x123456FF]*200)
         for y in range(220, 260):
             self.assertEqual(self.fb[y*720+300:y*720+340], [0x00FF00FF]*40)
 
     def test_type_a_held_line_respects_stock_clip(self):
-        self.tilt(-15)
+        self.tilt(15)
         self.level()
         for enabled in (0, 1):
             clip = [0, 0, 720, 480]
             self.scissoring, self.scissor = enabled, clip
-            self.stock_icon(475, 273, 200, 97)
+            self.stock_icon(475, 110, 200, 101, 0x123456FF)
             self.pixels.clear()
             self.level()
             self.assertEqual((self.scissoring, self.scissor), (enabled, clip))
             self.assertFalse(self.pixels)
-            for y in range(273, 370):
-                self.assertEqual(self.fb[y*720+475:y*720+675], [0x12345678]*200)
+            for y in range(110, 211):
+                self.assertEqual(self.fb[y*720+475:y*720+675], [0x123456FF]*200)
 
     def test_type_a_both_image_stubs_preserve_portrait_bypass(self):
         from unittest.mock import Mock, patch
@@ -573,17 +577,53 @@ class FocusLockPayloadTest(unittest.TestCase):
     def test_type_a_panel_layout(self):
         from z30_extensions.features.portrait.layout import hist_box
         for grip in (0, 1, 2):
-            graph = hist_box(grip, 288, 550, 192, 72) if grip else (475, 273, 200, 97)
+            graph = hist_box(grip, 288, 550, 192, 72) if grip else (475, 110, 200, 101)
             battery = hist_box(grip, 2, 516, 60, 32) if grip else (2, 52, 60, 32)
             for x, y, w, h in (graph, battery):
                 import math
                 angle = math.degrees(math.atan2(y+h//2-240, x+w//2-360))
                 self.accel_at(angle, 0)
-                self.stock_icon(x, y, w, h)
+                self.stock_icon(x, y, w, h, 0x123456FF)
                 self.level(choice=5 | (grip << 3))
                 for row in range(y, y+h):
-                    self.assertEqual(self.fb[row*720+x:row*720+x+w], [0x12345678]*w)
+                    self.assertEqual(self.fb[row*720+x:row*720+x+w], [0x123456FF]*w)
                 self.level(choice=0)
+
+    def test_type_a_line_is_whole_with_the_graph_on(self):
+        """Nothing is cut out for the graph or the battery (camera, 2026-12-22): only drawn pixels stay on top."""
+        import math
+        for angle in (33.7, 15, -15, -20, -27):
+            self.accel_at(angle, 0)
+            self.level(choice=5)
+            slope = math.tan(math.radians(angle))
+            for x in [*range(2, 244), *range(476, 718)]:
+                y = 240 + (x + 0.5 - 360) * slope
+                if 2 < y < 477:
+                    self.assertTrue(any(self.fb[(int(y) + d) * 720 + x] in (0xF8F8F8FF, 0x00F800FF)
+                                        for d in (-1, 0, 1)), (angle, x))
+            self.level(choice=0)
+
+    def test_type_a_reaches_the_screen_corners(self):
+        import math
+        for corner in ((719, 479), (0, 0), (0, 479), (719, 0)):
+            self.accel_at(math.degrees(math.atan2(corner[1] + .5 - 240, corner[0] + .5 - 360)), 0)
+            self.level()
+            changed = self.changed_outside()
+            for x, y in (corner, (719 - corner[0], 479 - corner[1])):
+                near = {(i, j) for i, j in changed if abs(i - x) < 3 and abs(j - y) < 3}
+                self.assertTrue(near, (corner, x, y))
+            self.level(choice=0)
+            self.assertFalse(self.changed_outside())
+
+    def test_type_a_slow_turn_moves_on_every_20_hz_update(self):
+        self.tilt(20)
+        self.level()
+        for i in range(1, 5):
+            self.clock(1000 + 50 * i)
+            self.tilt(20 + 0.5 * i)
+            before = self.changed_outside()
+            self.level()
+            self.assertNotEqual(self.changed_outside(), before, i)
 
     def test_type_a_hysteresis(self):
         for angle, green in ((0.4, True), (0.55, True), (0.7, False), (0.55, False)):
@@ -591,7 +631,7 @@ class FocusLockPayloadTest(unittest.TestCase):
             self.stock_attitude(angle, 0)
             self.rects.clear()
             self.level()
-            self.assertEqual(any(r[2] == 360 and r[4] == 0x00F800FF for r in self.rects), green)
+            self.assertEqual(any(r[2] == HORIZON and r[4] == 0x00F800FF for r in self.rects), green)
         for angle, y in ((44, 9), (45.4, 9), (46.5, 13), (44.8, 13)):
             self.accel_at(angle, 5)
             self.stock_attitude(angle, 5, 7)
@@ -621,7 +661,7 @@ class FocusLockPayloadTest(unittest.TestCase):
             self.tilt(angle)
             self.stock_attitude(-angle, 0)
             self.level()
-            self.assertEqual(sum(r[2:4] == (360, 2) for r in self.rects), 2)
+            self.assertEqual(sum(r[2:4] == (HORIZON, 2) for r in self.rects), 2)
         self.stock_icon(30, 235, 1, 1)
         self.pixels.clear()
         self.clock(3200)
@@ -703,7 +743,7 @@ class FocusLockPayloadTest(unittest.TestCase):
         for _, x, y, w, h, stride, fmt, buf in reads:
             self.assertTrue(0 <= x and x + w <= 720 and 0 <= y and y + h <= 480 and 0 < w * h <= 6000)
             self.assertEqual((stride, fmt), (w * 4, 1))
-        # everything drawn outside the stock box lies in a saved box, and the horizon reaches 420 px
+        # everything drawn outside the stock box lies in a saved box, and the horizon passes 420 px
         for px, py in self.changed_outside():
             self.assertTrue(any(x <= px < x + w and y <= py < y + h for x, y, w, h in boxes), (px, py))
         for side in (-1, 1):

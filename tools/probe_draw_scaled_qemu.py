@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: the scaled surface draw (0x10479022) argument structs.
 
 The function at 0x10479022 performs a scaled vgDrawImage/vgDrawPath pass and is

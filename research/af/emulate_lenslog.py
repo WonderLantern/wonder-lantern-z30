@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the lens log module (research/af/modules/lens_log) on a stubbed camera.
 
 Usage: emulate_lenslog.py LENS_LOG.bin [OUT.BIN]

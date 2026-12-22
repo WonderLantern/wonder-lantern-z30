@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the network priority payload (modules/net_priority) and its IMU-task tick
 (features/connect/net_priority.py), v97 (review of PR 50).
 

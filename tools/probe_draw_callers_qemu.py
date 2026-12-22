@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: callers of the OpenVG draw entry points in live view.
 
 Record LR/thread for vgDrawImage (0x1050B5F0), vgDrawPath (0x1050AE18) and the

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the CMOS readout-window experiment (cmos-window12) as a card WL.PATCH.
 
 Built through the normal card pipeline (build.py, card.write_kit) with the
@@ -41,7 +44,7 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--build-tag', default='cmos-window12')
     p.add_argument('--native-og', action='store_true',
-                   help='experimental Full 3264x2160 square-pixel recording (offline testing only)')
+                   help='Full as 3072x2048 square-pixel recording, as in the open-gate preset')
     p.add_argument('--preset', nargs='+', default=['shutter-sound'],
                    help="presets for the card; 'full' is every full feature except bitrate-slowmo-uncap, "
                         "whose video page the CMOS window page takes")

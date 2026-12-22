@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant hooks on the coprocessor mailbox, for SD modules.
 
 The subject detector (face / eye / pet) runs on a coprocessor whose 0xD4680-byte

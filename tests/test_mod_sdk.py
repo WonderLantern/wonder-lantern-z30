@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end tests for SECTION_META, unified C Mod SDK, and CORE_API v1 in Unicorn."""
 import struct
 import sys

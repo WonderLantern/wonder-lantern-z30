@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Probe the lifetime of the extension settings block across a menu session.
 
 Replays a rebuilt image into the stock-gated QEMU machine, opens the extension

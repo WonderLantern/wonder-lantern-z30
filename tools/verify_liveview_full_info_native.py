@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Native UI service checks with the local research Unicorn fixtures.
 
 Property storage, DISP cycle, histogram processing, descriptor filtering and

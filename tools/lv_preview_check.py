@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Compare the live-view Photo LUT preview with the exact LUT, per colour-chart patch.
 
 Inputs: patch samples (tools/lv_chart_sample.py) of a live-view frame with the LUT

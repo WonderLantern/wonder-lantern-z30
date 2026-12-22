@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Custom DISP menu pages and state (Z5-style per-DISP customization).
 
@@ -33,6 +34,7 @@ State block after the 44-byte root page object (32 bytes):
   +8  fd            (u32: unused / reserved)
   +12 editing       (u32: 0..3, which DISP page is open in detail subpage)
   +16 type_a_flag   (u32: scratch word set by cdisp_level_get() for photo/level.py & focus_lock.py)
+  +32 last_draw, +36 last_post  (u32 ms: photo/level.py refresh, type_a_flag + 16 / + 20)
 
 Persisted in Z30/WL.CFG under tag CDS1 (0x31534443).
 """
@@ -66,7 +68,7 @@ DETAIL_LABEL_SLOTS = _SHARED2[1:1 + DETAIL_ROWS] # 258, 259, 260
 DETAIL_MARK_SLOTS = (_SHARED2[4], _SHARED_PLUT[8], _SHARED_PLUT[9])  # 261, 297, 298
 
 MAGIC = 0x31534443        # CDS1
-STATE_BYTES = 32
+STATE_BYTES = 40           # to the end of photo/level.py LAST_POST (+16 + 20 + 4)
 DEFAULT_ENABLED = 1
 # DISP 0 = Detail (0x08), DISP 1 = Simple (0x00), DISP 2 = Hist + Type A (0x06),
 # DISP 3 = Detail + Hist + Type A (0x0E).

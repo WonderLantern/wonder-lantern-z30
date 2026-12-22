@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Summarise an AF window builder probe (A:\\Z30\\WPnnnnnn.BIN from research/af/modules/af_winprobe, v40).
 
 Usage: parse_afwinprobe.py WPnnnnnn.BIN [--list]

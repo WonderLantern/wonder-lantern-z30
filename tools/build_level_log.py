@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the level-log research kit: an EG with the SD module host and the IMU-task hook,
 plus Z30/CORE.ZMOD from research/level/modules/level_log (needs arm-none-eabi-gcc).
 

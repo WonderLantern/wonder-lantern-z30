@@ -1,6 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Tests for the standalone Cloud Color (.NP3 -> 1 KiB Direct-ISP .YF4) builder module."""
-import base64
-import inspect
 import math
 import re
 import shutil
@@ -15,21 +16,48 @@ import numpy as np
 
 from z30_extensions import card, gui
 from z30_extensions.host import np3
-from z30_extensions.host.cloud_np3 import compiler, hald, service
+from z30_extensions.host.cloud_np3 import compiler, service
 
 
 def _tlv(tag, payload):
     return struct.pack('>II', tag, len(payload)) + payload
 
 
-def make_np3(name='CloudTest', version='0300', base_id=1):
+class BuiltinRecipeTests(unittest.TestCase):
+    def test_every_recipe_is_supported_and_listed(self):
+        from z30_extensions.host import builtin_np3
+        presets = builtin_np3.list_presets()
+        self.assertEqual(len({p['id'] for p in presets}), 16)
+        self.assertEqual({p.name for p in builtin_np3.FOLDER.iterdir()}, {p['id'] + '.np3' for p in presets})
+        for p in presets:
+            with self.subTest(p['id']):
+                service.read_supported_np3(builtin_np3.resolve(p['ref']))
+                self.assertEqual(service._clean_title(p['title']), p['title'])      # ASCII, fits a slot
+                self.assertTrue(p['author'] and p['zh'] and p['en'])
+        self.assertEqual(builtin_np3.resolve(' C:/x/My.NP3 '), 'C:/x/My.NP3')
+        for bad in ('builtin:nope', 'builtin:../assets/kaiji_fc_assets'):
+            with self.assertRaises(ValueError):
+                builtin_np3.resolve(bad)
+
+    def test_api_previews_and_converts_a_recipe(self):
+        from z30_extensions import gui
+        api = gui.Api()
+        self.assertTrue(api.preview_lut('file', 'builtin:filmic')['ok'])
+        self.assertFalse(api.preview_lut('file', 'builtin:nope')['ok'])
+        with tempfile.TemporaryDirectory() as td:
+            res = api.convert_cloud_np3('builtin:filmic', td, 3, 'Filmic')
+            self.assertTrue(res['ok'], res)
+            self.assertEqual((res['title'], Path(res['file']).stat().st_size), ('Filmic', 1024))
+            self.assertEqual(api.convert_cloud_np3('builtin:nope', td, 4)['key'], 'np3_failed')
+
+
+def make_np3(name='CloudTest', version='0310', base_id=0x20):
     parts = [
         np3.NP3_MAGIC,
         _tlv(np3.TAG_VERSION, version.encode('ascii')),
         _tlv(np3.TAG_NAME, name.encode('ascii')[:20].ljust(20, b'\x00')),
         _tlv(np3.TAG_BASE, struct.pack('>H', base_id)),
         _tlv(0x00000600, bytes([128 + 4, 0x04])),
-        _tlv(0x00000A00, bytes([128 + 3, 0x04])),
         b'\x00\x00\x00\x00',
     ]
     return b''.join(parts)
@@ -148,252 +176,7 @@ class CardNp3SlotsTest(unittest.TestCase):
             self.assertTrue(slots[2]['isp_only'])
 
 
-class NxFallbackTest(unittest.TestCase):
-    """'auto' picks NX Studio when it is installed; a refused render must not lose the conversion."""
-
-    def _convert(self, engine, render):
-        td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
-        root = Path(td.name)
-        np3_path = root / 'CloudTest.NP3'
-        np3_path.write_bytes(make_np3('CloudTest'))
-        with mock.patch.object(service, 'find_nx_studio', return_value=root / 'NXStudio.exe'), \
-                mock.patch.object(service, '_find_saveprocess', return_value=root / 'SaveProcess.exe'), \
-                mock.patch.object(service, 'find_hald_nef', return_value=str(root / 'hald.NEF')), \
-                mock.patch.object(service, '_render_grid65_via_nx', side_effect=render):
-            return service.convert_np3_to_yf4(np3_path, root / 'B01.YF4', engine=engine), root / 'B01.YF4'
-
-    def test_auto_falls_back_to_math_and_says_why(self):
-        refused = RuntimeError('NX Studio headless export failed for CloudTest.NP3: FINISH ERROR_NotSupported')
-        res, out = self._convert('auto', refused)
-        self.assertEqual(res['engine_used'], 'math')
-        self.assertIn('ERROR_NotSupported', res['nx_error'])
-        self.assertEqual(out.stat().st_size, 1024)
-
-    def test_explicit_nx_still_reports_the_failure(self):
-        with self.assertRaises(RuntimeError):
-            self._convert('nx', RuntimeError('FINISH ERROR_NotSupported'))
-
-    def _flexible(self, engine, render, nx_installed=True):
-        from tests.test_np3_and_direct_isp import _make_np3
-        td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
-        root = Path(td.name)
-        np3_path = root / 'Flex.NP3'
-        np3_path.write_bytes(_make_np3(version='0310', name='Flex'))
-        with mock.patch.object(service, 'find_nx_studio', return_value=root / 'NXStudio.exe'), \
-                mock.patch.object(service, '_find_saveprocess', return_value=(root / 'SaveProcess.exe') if nx_installed else None), \
-                mock.patch.object(service, 'find_hald_nef', return_value=str(root / 'hald.NEF')), \
-                mock.patch.object(service, '_render_grid65_via_nx', side_effect=render):
-            res = service.convert_np3_to_yf4(np3_path, root / 'B01.YF4', engine=engine)
-        return res, np3_path, root / 'B01.YF4'
-
-    def test_flexible_color_renders_with_nx(self):
-        grid = np.zeros((65, 65, 65, 3), dtype=np.uint16)
-        axis = np.round(np.linspace(0, 65535, 65)).astype(np.uint16)
-        grid[..., 0], grid[..., 1], grid[..., 2] = axis[:, None, None], axis[None, :, None], axis[None, None, :]
-        res, _np3, _out = self._flexible('auto', lambda *a, **k: grid)
-        self.assertEqual((res['engine_used'], res['nx_error']), ('nx', ''))
-
-    def test_flexible_color_without_nx_uses_the_photo_lut_basis(self):
-        from z30_extensions.host import photo_lut
-        render = mock.Mock()
-        for engine, installed, refused in (('auto', False, None), ('math', True, None),
-                                           ('auto', True, RuntimeError('FINISH ERROR_NotSupported'))):
-            render.side_effect = refused
-            res, np3_path, out = self._flexible(engine, render, nx_installed=installed)
-            self.assertEqual(res['engine_used'], 'flexible_basis')
-            self.assertEqual(bool(res['nx_error']), refused is not None)
-            ref = photo_lut.build_yf4_from_np3(np3_path, out.with_name('photo_lut.YF4'))
-            self.assertEqual(ref['compiler'], 'flexible_basis')
-            cloud, photo = out.read_bytes(), out.with_name('photo_lut.YF4').read_bytes()
-            self.assertEqual(cloud[:48], photo[:48])     # magic, sizes and the tables' SHA-256
-            self.assertEqual(cloud[80:], photo[80:])     # MP01 + HS01 + RG01
-
-    def test_auto_sharpness_gets_the_values_nx_studio_writes(self):
-        from z30_extensions.host.cloud_np3 import nx_sidecar
-        from tests.test_np3_and_direct_isp import _make_np3
-
-        def with_auto(raw):
-            out = bytearray(raw)
-            for tag in nx_sidecar.FLEXIBLE_AUTO_SHARPNESS:
-                at = raw.find(struct.pack('>II', tag, 2))
-                if at >= 0:
-                    out[at + 8] = 0xFF
-            return bytes(out)
-
-        flex = with_auto(_make_np3(version='0310'))
-        fixed = nx_sidecar.resolve_auto_sharpness(flex)
-        for tag, value in nx_sidecar.FLEXIBLE_AUTO_SHARPNESS.items():
-            at = fixed.find(struct.pack('>II', tag, 2))
-            self.assertEqual(fixed[at + 8], value)
-        self.assertEqual(sum(a != b for a, b in zip(flex, fixed)), 3)
-        explicit = _make_np3(version='0310')
-        self.assertEqual(nx_sidecar.resolve_auto_sharpness(explicit), explicit)
-        classic = with_auto(_make_np3(version='0300', base_id=1))
-        self.assertEqual(nx_sidecar.resolve_auto_sharpness(classic), classic)
-        xml = nx_sidecar.inject_np3_into_nksc(
-            '&lt;ExportData&gt;x&lt;/ExportData&gt;&lt;ExportDataSize&gt;1&lt;/ExportDataSize&gt;'
-            '&lt;CustomData&gt;x&lt;/CustomData&gt;&lt;CustomDataSize&gt;1&lt;/CustomDataSize&gt;', flex)
-        self.assertIn(base64.b64encode(fixed).decode()[:60], xml)
-
-    def test_page_shows_the_fallback(self):
-        from wl_builder import app as wl_app
-        page = (Path(wl_app.__file__).with_name('page.html')).read_text(encoding='utf-8')
-        self.assertIn("t('np3_nx_fallback', {d: r.nx_error})", page)
-
-
-class HaldNefDownloadTest(unittest.TestCase):
-    """The master Hald NEF comes from one pinned release and is kept only if its SHA-256 matches."""
-
-    BODY = b'hald-nef-test-body' * 4096
-
-    def _response(self, body):
-        resp = mock.MagicMock()
-        resp.__enter__.return_value = resp
-        chunks = [body[i:i + 1024 * 1024] for i in range(0, len(body), 1024 * 1024)] + [b'']
-        resp.read.side_effect = chunks
-        return resp
-
-    def _pin(self, body):
-        import hashlib
-        return mock.patch.multiple(service, HALD_NEF_SHA256=hashlib.sha256(body).hexdigest(),
-                                   HALD_NEF_BYTES=len(body), _verified={})
-
-    def test_one_pinned_url_with_its_digest(self):
-        from z30_extensions.host.cloud_np3 import nx_sidecar
-        self.assertEqual(service.HALD_NEF_URL,
-                         'https://github.com/Miku-Z/z30-direct-isp-tool/releases/download/v6.0/Z30_HaldMaster_v2.NEF')
-        self.assertRegex(service.HALD_NEF_SHA256, r'^[0-9a-f]{64}$')
-        self.assertEqual(service.HALD_NEF_BYTES, 38380160)
-        self.assertFalse(hasattr(nx_sidecar, 'HALD_NEF_URLS'))
-        self.assertNotIn('releases/latest', inspect.getsource(nx_sidecar))
-
-    def test_download_keeps_only_a_matching_file(self):
-        with tempfile.TemporaryDirectory() as td, self._pin(self.BODY):
-            dest = Path(td)
-            for body in (self.BODY[:-1] + b'X', self.BODY[:-5]):
-                with mock.patch.object(service.urllib.request, 'urlopen', return_value=self._response(body)):
-                    with self.assertRaises(ValueError):
-                        service.download_hald_nef(dest)
-                self.assertEqual(list(dest.iterdir()), [])
-            with mock.patch.object(service.urllib.request, 'urlopen', return_value=self._response(self.BODY)) as get:
-                final = service.download_hald_nef(dest)
-            get.assert_called_once_with(service.HALD_NEF_URL, timeout=180)
-            self.assertEqual(final, dest / service.HALD_NEF_NAME)
-            self.assertEqual(final.read_bytes(), self.BODY)
-            self.assertEqual(sorted(p.name for p in dest.iterdir()), [service.HALD_NEF_NAME])
-
-    def test_cached_file_must_match(self):
-        with tempfile.TemporaryDirectory() as td, self._pin(self.BODY), \
-                mock.patch.object(service, 'default_cache_dir', return_value=Path(td)):
-            cached = Path(td) / service.HALD_NEF_NAME
-            cached.write_bytes(self.BODY[:-1] + b'X')
-            self.assertEqual(service.find_hald_nef(), '')
-            cached.write_bytes(self.BODY)
-            self.assertEqual(service.find_hald_nef(), str(cached))
-
-    def test_program_carried_nef_comes_before_the_cache(self):
-        with tempfile.TemporaryDirectory() as td, self._pin(self.BODY):
-            root = Path(td)
-            program = root / 'program' / 'z30_extensions' / 'host' / 'cloud_np3' / 'assets'
-            program.mkdir(parents=True)
-            cache = root / 'cache'
-            cache.mkdir()
-            (cache / service.HALD_NEF_NAME).write_bytes(self.BODY)
-            carried = program / service.HALD_NEF_NAME
-            carried.write_bytes(self.BODY[:-1] + b'X')
-            with mock.patch.object(service, 'default_cache_dir', return_value=cache), \
-                    mock.patch.object(service, 'bundled_assets_dir', return_value=root / 'downloaded-src'), \
-                    mock.patch.object(service.sys, '_MEIPASS', str(root / 'program'), create=True):
-                self.assertEqual(service.find_hald_nef(), str(cache / service.HALD_NEF_NAME))
-                carried.write_bytes(self.BODY)
-                self.assertEqual(service.find_hald_nef(), str(carried))
-
-    def test_packaged_builder_carries_the_checked_nef_and_its_licence(self):
-        root = Path(service.__file__).resolve().parents[4]
-        build = (root / 'tools' / 'build_gui_exe.py').read_text(encoding='utf-8')
-        self.assertIn('hald_nef = hald_master_nef()', build)
-        self.assertIn('service.is_genuine_hald_nef(path)', build)
-        self.assertIn("'Z30-Direct-ISP-Tool-MIT.txt'", build)
-        self.assertTrue((root / 'licenses' / 'Z30-Direct-ISP-Tool-MIT.txt').is_file())
-        self.assertIn('licenses/Z30-Direct-ISP-Tool-MIT.txt', (root / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8'))
-
-    def test_sidecar_download_goes_through_the_checked_path(self):
-        from z30_extensions.host.cloud_np3 import nx_sidecar
-        with tempfile.TemporaryDirectory() as td:
-            target = Path(td) / 'assets' / 'Z30_HaldMaster_v2.NEF'
-            with mock.patch.object(service, 'download_hald_nef', return_value=target) as down:
-                self.assertEqual(nx_sidecar.ensure_hald_master_nef(target), target)
-            down.assert_called_once_with(dest_path=target)
-            with mock.patch.object(service, 'download_hald_nef', side_effect=ValueError('digest')):
-                with self.assertRaises(FileNotFoundError):
-                    nx_sidecar.ensure_hald_master_nef(target)
-
-
-class ServiceConvertTest(unittest.TestCase):
-    def test_detect_environment_shape_and_asset_paths(self):
-        env = service.detect_environment()
-        self.assertTrue(env['ok'])
-        for key in ('nx_available', 'nx_path', 'hald_nef_ready', 'hald_nef_path', 'hald_nef_url', 'cache_dir'):
-            self.assertIn(key, env)
-        self.assertEqual(service.NP3_SLOTS, 16)
-        self.assertEqual(service.HALD_NEF_NAME, 'Z30_HaldMaster_v2.NEF')
-        self.assertIn('/releases/download/v6.0/Z30_HaldMaster_v2.NEF', service.HALD_NEF_URL)
-        self.assertTrue((service.bundled_assets_dir() / 'z30_hald_v2_template.nksc').is_file())
-        self.assertTrue((service.bundled_assets_dir() / 'z30_std_v2_base.npz').is_file())
-        self.assertEqual(service.default_cache_dir().name, 'cloud_np3_cache')
-
-    def test_convert_np3_math_produces_valid_1kib_yf4(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            np3_path = root / 'CloudTest.NP3'
-            np3_path.write_bytes(make_np3('CloudTest'))
-            out = root / 'out' / 'B01.YF4'
-            res = service.convert_np3_to_yf4(np3_path, out, title='MyTitle', engine='math')
-            self.assertEqual(res['bytes'], 1024)
-            self.assertEqual(res['title'], 'MyTitle')
-            self.assertEqual(res['engine_used'], 'math')
-            self.assertEqual(res['file'], str(out))
-            self.assertIsInstance(res['elapsed_s'], float)
-            raw = out.read_bytes()
-            self.assertEqual(len(raw), 1024)
-            self.assertEqual(struct.unpack_from('<I', raw, 0)[0], compiler.YF4_MAGIC)
-            self.assertEqual(struct.unpack_from('<I', raw, 0x60)[0], compiler.MIPU_MAGIC)
-            flags = struct.unpack_from('<I', raw, 0x64)[0]
-            self.assertTrue(flags & compiler.MIPU_FLAG_DIRECT_ISP)
-            self.assertTrue(flags & compiler.MIPU_FLAG_RGB65)
-            self.assertEqual(struct.unpack_from('<I', raw, 0xF0)[0], compiler.HSL_MAGIC)
-            self.assertEqual(struct.unpack_from('<I', raw, 512)[0], compiler.RGB65_MAGIC)
-            self.assertEqual(raw[48:80].split(b'\0', 1)[0].decode('ascii'), 'MyTitle')
-            with self.assertRaises(ValueError):
-                service.convert_np3_to_yf4(np3_path, root / 'x.YF4', engine='bogus')
-            with mock.patch.object(service, 'default_cache_dir', return_value=root / 'empty_cache'):
-                with self.assertRaises(ValueError):
-                    service.convert_np3_to_yf4(np3_path, root / 'y.YF4', engine='nx', hald_nef_path='')
-
-    def test_custom_nx_dir_detection(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            empty_dir = root / 'empty_nx'
-            empty_dir.mkdir()
-            env_bad = service.detect_environment(custom_nx_dir=str(empty_dir))
-            self.assertFalse(env_bad['nx_available'])
-            self.assertEqual(env_bad['nx_path'], '')
-
-            odd_dir = root / 'WeirdPath' / 'NikonCustom'
-            odd_dir.mkdir(parents=True)
-            sp = odd_dir / 'SaveProcess.exe'
-            sp.write_bytes(b'MZ')
-            env_ok = service.detect_environment(custom_nx_dir=str(odd_dir))
-            self.assertTrue(env_ok['nx_available'])
-            self.assertEqual(Path(env_ok['nx_path']), sp)
-            self.assertEqual(Path(env_ok['nx_dir']), odd_dir)
-
-            env_exe = service.detect_environment(custom_nx_dir=str(sp))
-            self.assertTrue(env_exe['nx_available'])
-            self.assertEqual(Path(env_exe['nx_dir']), odd_dir)
-
+class CompilerTest(unittest.TestCase):
     def test_v7_compiler_constants_hs01_cap_and_phase(self):
         self.assertAlmostEqual(compiler.HSL_PHASE_OFFSET, -0.75)
         self.assertAlmostEqual(compiler.HSL_MAX_NORM, 1.50)
@@ -407,51 +190,6 @@ class ServiceConvertTest(unittest.TestCase):
         _, hs01, _ = compiler.compile_grid65_to_rgb65_isp(g65)
         max_ab = max(math.hypot(a, b_) for a, b_, _, _ in hs01['sectors'])
         self.assertLessEqual(max_ab, 384.0)
-
-    def test_v7_camera_standard_baseline_disables_cam2nx_by_default(self):
-        self.assertFalse(inspect.signature(hald.tiff_to_cube_text).parameters['apply_cam2nx'].default)
-        x_base, sp_std = hald.load_or_build_base(service.bundled_assets_dir() / 'z30_std_v2_base.npz', None)
-        self.assertEqual(x_base.shape, (4930, 3))
-        self.assertEqual(sp_std.shape, (4930,))
-        mid_gray_idx = 8 * 289 + 8 * 17 + 8
-        self.assertGreater(float(x_base[mid_gray_idx].mean()), 0.476)
-
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            hald_nef = root / 'Hald.NEF'
-            hald_nef.write_bytes(b'NEF')
-            np3_path = root / 'Test.NP3'
-            np3_path.write_bytes(make_np3('Test'))
-            seen = {}
-
-            def fake_tiff(src_tif, title, base_cache, apply_cam2nx=False):
-                seen['apply_cam2nx'] = apply_cam2nx
-                cube = 'LUT_3D_SIZE 2\n' + '\n'.join(f'{r} {g} {b}' for b in (0, 1) for g in (0, 1) for r in (0, 1)) + '\n'
-                return cube, None, ''
-
-            with mock.patch.object(service, 'find_nx_studio', return_value='NX'), \
-                 mock.patch.object(service, '_find_saveprocess', return_value=Path('SaveProcess.exe')), \
-                 mock.patch('z30_extensions.host.cloud_np3.nx_sidecar.render_np3_hald_headless'), \
-                 mock.patch('z30_extensions.host.cloud_np3.hald.tiff_to_cube_text', side_effect=fake_tiff):
-                service._render_grid65_via_nx(np3_path, hald_nef, 'Test')
-            self.assertIs(seen.get('apply_cam2nx'), False)
-
-    def test_np3_color_grading_balance_expands_highlights_when_positive(self):
-        rec_hi = np3.parse_np3_bytes(make_np3('BalPos'))
-        rec_hi['color_grading'] = {
-            'zones': [
-                {'hue': 0, 'chroma': 0, 'brightness': -40},
-                {'hue': 180, 'chroma': 0, 'brightness': 0},
-                {'hue': 0, 'chroma': 0, 'brightness': 40},
-            ],
-            'blending': 50,
-            'balance': 80,
-        }
-        rec_lo = dict(rec_hi, color_grading=dict(rec_hi['color_grading'], balance=-80))
-        mid = np.array([[0.45, 0.45, 0.45]], dtype=np.float64)
-        out_hi = np3.evaluate_np3_rgb(mid, rec_hi)[0]
-        out_lo = np3.evaluate_np3_rgb(mid, rec_lo)[0]
-        self.assertGreater(float(out_hi.mean()), float(out_lo.mean()))
 
     def test_compile_grid65_pure_gray_vs_subtle_sepia(self):
         xs = np.linspace(0.0, 1.0, 65)
@@ -479,10 +217,6 @@ class GuiCloudNp3Test(unittest.TestCase):
             np3_path.write_bytes(make_np3('GuiLook'))
             api = gui.Api()
             api._base = root
-            env = api.cloud_np3_env()
-            self.assertTrue(env['ok'])
-            self.assertIn('hald_nef_url', env)
-            self.assertEqual(api.cloud_np3_env(str(root / 'missing.nef'))['hald_nef_ready'], False)
             missing = api.inspect_np3_slots(str(root / 'missing'))
             self.assertFalse(missing['ok'])
             self.assertEqual(missing['np3_slots'], [])
@@ -492,10 +226,10 @@ class GuiCloudNp3Test(unittest.TestCase):
 
             info = api.inspect_np3_file(str(np3_path))
             self.assertTrue(info['ok'])
-            self.assertEqual(info['version'], '0300')
+            self.assertEqual(info['version'], '0310')
             self.assertEqual(info['name'], 'GuiLook.NP3')
             self.assertEqual(info['stem'], 'GuiLook')
-            self.assertEqual(info['base_name'], 'Standard')
+            self.assertEqual(info['base_name'], 'Flexible (Standard)')
             self.assertFalse(info['monochrome'])
             self.assertFalse(info['has_curve'])
             bad = root / 'bad.NP3'
@@ -504,15 +238,14 @@ class GuiCloudNp3Test(unittest.TestCase):
             self.assertFalse(api.inspect_np3_file('')['ok'])
 
             for bad_slot in (0, 17, 'x'):
-                r = api.convert_cloud_np3(str(np3_path), str(root), bad_slot, engine='math')
+                r = api.convert_cloud_np3(str(np3_path), str(root), bad_slot)
                 self.assertFalse(r['ok'])
-            r = api.convert_cloud_np3(str(np3_path), str(root), 1, title='GuiTitle', engine='math')
+            r = api.convert_cloud_np3(str(np3_path), str(root), 1, title='GuiTitle')
             self.assertTrue(r['ok'], r)
             self.assertEqual(r['slot'], 1)
             self.assertEqual(r['rel'], 'Z30/NP3/B01.YF4')
             self.assertEqual(r['title'], 'GuiTitle')
             self.assertEqual(r['bytes'], 1024)
-            self.assertEqual(r['engine_used'], 'math')
             self.assertIsInstance(r['elapsed_s'], float)
             target = root / 'Z30' / 'NP3' / 'B01.YF4'
             self.assertTrue(target.is_file())
@@ -521,7 +254,7 @@ class GuiCloudNp3Test(unittest.TestCase):
             self.assertTrue(slot1['exists'] and slot1['valid'])
             self.assertEqual(slot1['title'], 'GuiTitle')
 
-            dup = api.convert_cloud_np3(str(np3_path), str(root), 1, title='GuiTitle', engine='math', overwrite=False)
+            dup = api.convert_cloud_np3(str(np3_path), str(root), 1, title='GuiTitle', overwrite=False)
             self.assertFalse(dup['ok'])
             self.assertEqual(dup['key'], 'np3_exists')
 
@@ -589,12 +322,9 @@ class GuiCloudNp3Test(unittest.TestCase):
 class PageNp3Test(unittest.TestCase):
     def test_page_has_np3_tab_and_valid_script(self):
         page = (Path(__file__).resolve().parents[1] / 'src' / 'wl_builder' / 'page.html').read_text(encoding='utf-8')
-        for token in ('data-tab=np3', 'id=tab-np3', 'convert_cloud_np3', 'cloud_np3_env',
-                      'inspect_np3_slots', 'delete_cloud_np3_slot', 'download_hald_nef',
-                      'choose_np3', 'choose_hald_nef', 'choose_nx_dir',
-                      'np3DetectEnv', 'np3PickNx', 'np3ResetNx',
+        for token in ('data-tab=np3', 'id=tab-np3', 'convert_cloud_np3', 'np3_unsupported',
+                      'inspect_np3_slots', 'delete_cloud_np3_slot', 'choose_np3',
                       'np3SlotAuto', 'np3CheckTicket',
-                      'np3DownloadNef', 'np3PickNef',
                       'np3FileList', 'np3Slots', 'goNp3', 'np3Target'):
             self.assertIn(token, page, token)
         zh_start = page.index('zh: {')

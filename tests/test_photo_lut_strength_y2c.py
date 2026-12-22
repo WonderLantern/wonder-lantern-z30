@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Live-view Y2C below 100 % comes from the YS01 row fitted for the strength, when there is one.
 
 The camera blends the other preview parameters linearly with the strength; chroma scales with the

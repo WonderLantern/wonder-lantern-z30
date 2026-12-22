@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Validate a WL-CMOS.BIN saved by the CMOS dump page and split out its parts.
 
 The file holds Nikon drive data and per-body calibration. Keep it local; do not

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read the Photo LUT live-view counters from the camera (ReadMem 0x9FF1, needs Z30/WL.DEV).
 
 Usage:

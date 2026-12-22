@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute grouped-menu actions and parent contracts with explicit UI frontiers.
 
 The candidate getter/action, SD-WAV loading and preference save code execute.

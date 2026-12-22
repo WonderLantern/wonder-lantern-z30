@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Compose stock-relative firmware features."""
 from .plan import Plan
 from .patch import Edit
@@ -8,14 +11,16 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight')
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-                 'battery-percent', 'net-priority', 'af-priority', 'starlight')
+                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate')
 # Opt-in builds, not part of full.
-EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'starlight')
+EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority')
+# Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
+CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate')
 # Replaced in full by custom-disp (still available as standalone opt-in presets).
 SUPERSEDED_FEATURES = ('liveview-dual', 'level-type-a')
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
@@ -25,7 +30,7 @@ FULL_FEATURES = tuple(name for name in FEATURE_ORDER
 MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
-MENU_FEATURES = ('starlight', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
+MENU_FEATURES = ('starlight', 'pre-capture', 'live-photo', 'open-gate', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority')
 
 
@@ -74,6 +79,14 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     # module_host is a research option only: the SD module host is no longer a
     # patcher preset; its tools still build it as a page of the menu framework.
     selected, features = resolve_presets(preset)
+    research = precapture_jpeg or live_photo or cmos_window or oversampled_1080p
+    if research or not (card and menu_tab and ready_banner):
+        # The research builds bring one of these themselves, with its trace.
+        if not research and (named := [f for f in CARD_FEATURES if f in selected]):
+            raise ValueError(f'{", ".join(named)}: only in card files with the menu tab and the ready banner')
+        features = [f for f in features if f not in CARD_FEATURES]
+    if slow_preview and 'starlight' not in selected:
+        features = [f for f in features if f != 'starlight']
     if slow_preview and 'starlight' in features:
         raise ValueError('Starlight and movie slow preview use the same timing hook')
     if ready_banner == 'qemu-test':
@@ -188,18 +201,23 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.photo.focus_lock import prepare
         prepare(plan)
     if precapture_jpeg:
-        # research (card builds): JPEG pre-capture controller on the menu's video page,
+        # research (card builds): pre-capture controller with its page in the Photo category,
         # docs/jpeg-precapture-queue.md. precapture_jpeg(plan) installs the queue and
         # sets plan.features['jpeg_controller'] before the menu page is built.
-        if not card or not menu_tab or 'bitrate-slowmo-uncap' in features or cmos_window:
-            raise ValueError('JPEG pre-capture is a card research build with the menu tab, without the bitrate page')
+        if not card or not menu_tab or not ready_banner or cmos_window:
+            raise ValueError('Pre-capture needs a card build with the menu tab and the ready banner, without the CMOS window page')
         precapture_jpeg(plan)
     if live_photo:
-        # research (card builds): Live Photo on the menu's video page, docs/live-photo.md.
-        # live_photo(plan) installs the code and hooks and sets plan.features['live_photo'].
-        if not card or not menu_tab or 'bitrate-slowmo-uncap' in features or cmos_window or precapture_jpeg:
-            raise ValueError('Live Photo is a card research build with the menu tab, without the bitrate page')
+        # research (card builds): Live Photo with its page in the Photo category, docs/live-photo.md.
+        # live_photo(plan) installs the code, hooks and icon and sets plan.features['live_photo'].
+        # Pre-capture uses the same photo-file hook, memory pool, text slots and icon place.
+        if not card or not menu_tab or not ready_banner or cmos_window or precapture_jpeg:
+            raise ValueError('Live Photo needs a card build with the menu tab and the ready banner, without pre-capture and the CMOS window page')
         live_photo(plan)
+    if 'pre-capture' in features or 'live-photo' in features:
+        # Before the framework, whose pages call the two controllers.
+        from .features.research.capture import add
+        add(plan, precapture='pre-capture' in features, live_photo='live-photo' in features)
     # The menu tab always brings the framework: its root has at least the status page.
     # The card Core brings it for its Mods page (Experimental > Mods, features/card/mods_ui.py).
     if (menu_tab or module_host or (card and core_api) or 'shutter-sound' in features
@@ -218,7 +236,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
             cmos_window=bool(cmos_window), native_og=bool(cmos_window and cmos_window.get('native_og')),
-            precapture_probe='jpeg' if precapture_jpeg else False, live_photo=bool(live_photo),
+            precapture=bool(precapture_jpeg) or 'pre-capture' in features,
+            live_photo=bool(live_photo) or 'live-photo' in features, open_gate='open-gate' in features,
             build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
     if cmos_window:
         # research (card builds): CMOS readout-window page + read-only PTP 0x9FF1,
@@ -283,6 +302,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # Third on 0x10096EE6: LUT grades pixels before film-grain and date-stamp.
         from .features.photo.photo_lut import add
         add(plan, downstream=('film-grain' in features or 'date-stamp' in features))
+        # Cards: the live-view icon of the engine in use (Cloud Color / Photo LUT).
+        from .features.photo.color_badge import add as add_color_badge
+        add_color_badge(plan)
         if shot_timing:
             from .features.photo import shot_timing as timing
             timing.add(plan)

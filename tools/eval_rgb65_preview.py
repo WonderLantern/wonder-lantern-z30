@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """How close is the live-view preview of a 64 MiB Photo LUT to the photo it takes?
 
 The photo: the stock JPEG colour with the LUT applied, blended with the stock colour by the

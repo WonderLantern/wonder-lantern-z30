@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Linker script for Wonder Lantern Z30 C Mods (.PAT tail).
  *
  * tools/build_mod.py links the same object files at three 64 KiB-aligned bases

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
-// Z30 C 1.20, local SD JPEG (the automatic path also takes RAW without JPEG). No allocation, sleeping or I/O in the copy path.
+// Copyright (c) 2026 Wonder Lantern Z30 contributors, https://github.com/WonderLantern/wonder-lantern-z30. Z30 C 1.20, local SD JPEG (the automatic path also takes RAW without JPEG). No allocation, sleeping or I/O in the copy path.
 // A controller supplies proven exposure identities. Never infer ownership from
 // the shutter level, a return code, or merely seeing an arbitrary JPEG.
 #include <stdint.h>
@@ -69,6 +69,7 @@ struct queue {
     // selections already reported since the trace was cleared.
     u32 spi_open, spi_type, spi_reg, spi_count, spi_start, spi_last, spi_size, spi_tv;
     u32 sensor_seen[SENSOR_SEEN][3], sensor_next;
+    u32 dark_at;                         // last live-view frame that starlight view exposed longer
     struct job jobs[MAX_JOBS];
     u32 ticks[MAX_JOBS];
     // Sparse reconstruction for the mode-0 metadata and finalizer calls.
@@ -80,12 +81,16 @@ struct part { u32 addr, logical, pad; };
 // after the queue, its 8-byte draw state and media word: q+16400. Header
 // {magic, next, capacity, 0}, then entries {seq, type, ms, a, b, c, d, e}.
 // Read-only observation: tracing never changes a hook's decision.
+#ifndef PC_TRACE
+#define PC_TRACE 1                       // 0: the build inside full, no trace block and no A:\WL_PRE.TRC
+#endif
 #define TRACE_OFFSET 16400u
 #define TRACE_MAGIC 0x31545150u
 #define TRACE_ENTRIES 1024u
 enum trace_type { T_KEYS=1, T_EVENT, T_ENTER, T_OWNER, T_SAVE, T_LEAVE, T_CTRL, T_DECIDE, T_STEP, T_GATE, T_FAULT, T_MODE, T_SPI, T_SENSOR };
 static u32 *trace_head(struct queue *q) { return (u32 *)((u8 *)q+TRACE_OFFSET); }
 static void trace(struct queue *q,u32 type,u32 a,u32 b,u32 c,u32 d,u32 e) {
+    if (!PC_TRACE) return;
     u32 *h=trace_head(q);
     if (!LOAD(q->tracing) || LOAD(h[0])!=TRACE_MAGIC) return;
     u32 n=__atomic_fetch_add(&h[1],1,__ATOMIC_ACQ_REL);
@@ -1082,6 +1087,17 @@ static u32 start(struct queue *q,volatile u32 *media,u32 callback) {
     result=pc_poll(q,q->epoch);
     return result==BUSY ? STARTED:result;
 }
+// The AF result: 0 none yet, 1 not in focus, 2 in focus (docs/af-tracking-research.md).
+// In manual focus (mode byte outside 1..4) there is none, so a half press alone is enough.
+#define AF_RESULT 0xc25a1e70u
+#define AF_MODE 0xc237c7f9u
+#define SETTLE 80u
+// Starlight view gives a live-view frame up to 1/4 s and stops at the half press. Frames already
+// under way come out first, so a press waits this long after the last one. An estimate.
+#define DARK_SETTLE 600u
+void pc_dark(struct queue *q) { STORE(q->dark_at,NOW|1u); }
+#define UNFOCUSED (1u<<14)                   // trace only, beside the admission bits
+static int focused(void) { return (u32)(BYTE(AF_MODE)-1)>3u || WORD(AF_RESULT)==2; }
 static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
     u32 phase=LOAD(q->phase);
     if (phase==FAULT) {
@@ -1120,8 +1136,14 @@ static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
     }
     u32 refuse=serial!=q->pressed_serial ? 1:!*media ? 2:*media!=q->pressed_media ? 3:0;
     u32 emask=refuse ? 0:eligible_mask(q), elapsed=now-q->pressed_at;
-    u32 amask=(refuse || emask || elapsed<80) ? 0:admitted_mask();
+    u32 amask=(refuse || emask || elapsed<SETTLE) ? 0:admitted_mask();
     u32 blocked=amask&~AF_BITS, hard=q->automatic ? emask&0xffffffu&~MODE_BITS:emask;
+    // A quick half press only to get back to live view must change nothing: the settings are
+    // borrowed and the burst started once the AF is in focus. One result is enough, because
+    // AF-C drops it between its cycles.
+    u32 waiting=q->automatic && !refuse && !hard && elapsed>=SETTLE && !q->adapted &&
+        (!focused() || (LOAD(q->dark_at) && now-LOAD(q->dark_at)<DARK_SETTLE));
+    if (waiting) amask|=UNFOCUSED;
     // Trace the gates while settling, once per change, and on every refusal.
     if (LOAD(q->tracing) && (refuse || hard || elapsed>=press_limit(q) ||
         emask!=q->trace_gate[0] || amask!=q->trace_gate[1])) {
@@ -1131,7 +1153,9 @@ static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
     if (refuse || hard) {
         STORE(q->latch,WAIT_UP); return REFUSED;
     }
-    if (q->automatic && elapsed>=80 && !q->adapted) {
+    // The AF may take its time: the press only starts to age when it is in focus.
+    if (waiting) { q->pressed_at=now-SETTLE; return BUSY; }
+    if (q->automatic && elapsed>=SETTLE && !q->adapted) {
         q->adapted=1;
         if (keys()!=0x80000000u) return BUSY;
         if (too_slow(q)) { STORE(q->latch,WAIT_UP); return REFUSED; }
@@ -1140,7 +1164,7 @@ static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
         if (rc!=OK) return rc;
     }
     if (elapsed>=press_limit(q)) { STORE(q->latch,WAIT_UP); return TIMEOUT; }
-    if (elapsed<80 || emask || blocked) return BUSY;
+    if (elapsed<SETTLE || emask || blocked) return BUSY;
     if (q->automatic) {
         // The frame allowance follows the release mode a little later than the setting does.
         u32 request[5];
@@ -1228,7 +1252,7 @@ static void owner_task(u32 *task) {
             STORE(q->last_result,rc);
             STORE(q->cycles,LOAD(q->cycles)+1);
         }
-        if (LOAD(q->installed)==2 && q->automatic) pc_save(q);
+        if (PC_TRACE && LOAD(q->installed)==2 && q->automatic) pc_save(q);
         FW(0x1021994a,void,u32)(q->automatic && (LOAD(q->phase)==LIVE || LOAD(q->shot)) ? 10:50);
     }
 }
@@ -1266,7 +1290,7 @@ u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
     q->samples=0;
     STORE(q->measured,0);
     STORE(q->rejection,0);
-    pc_trace(q,1);
+    pc_trace(q,PC_TRACE);
     if (mode==1) {
         STORE(q->monitor,1);
         return OK;
@@ -1281,6 +1305,12 @@ u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
         LOAD(q->installed)!=2) return INVALID;
     q->limit=mode==3 ? 3:5;
     return pc_enable(q,1);
+}
+// What still has to finish after a press, also once the row is off. 1 the burst or its files,
+// 2 the user's own mechanical shot, 4 release settings not given back yet.
+u32 pc_busy(struct queue *q) {
+    u32 phase=LOAD(q->phase);
+    return (phase==LIVE || phase==SEALED ? 1u:0u)|(LOAD(q->shot) ? 2u:0u)|(LOAD(q->restore) ? 4u:0u);
 }
 // Menu row in use: 0 off, 1 measure, 2 five frames, 3 three frames.
 u32 pc_row(struct queue *q) {

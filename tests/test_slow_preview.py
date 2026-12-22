@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Movie slow shutter P1 (research slow_preview): the timing hook hands the native handler a
 private copy with the chosen Tv only in movie live view (types 6/7, 30/25/24p, policy 0,
 not recording, Tv faster than the choice); the producer's message is never written, and

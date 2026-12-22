@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF snapshot (research SD module, read only): how does a tracking started by
  * touch differ from one started with OK / a half-press?
  *

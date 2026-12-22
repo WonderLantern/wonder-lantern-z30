@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The fused strip pipeline (features/photo/pipeline.py), run on unicorn with the real par_for.
 
 Two test stages that do not commute (A: luma 3y + row, chroma + x + 7; B: luma xor (x + 5 row))

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read A3/A4 or stock B1/B2 video snapshots after stopping video, before power-off."""
 import argparse
 import json

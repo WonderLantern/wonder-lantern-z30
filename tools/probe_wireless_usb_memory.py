@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Audit the stock F032 memory-read route offline, with fixed ordinary RAM/ROM.
 
 Executes the service gate, original memory-type initializer/classifier, and

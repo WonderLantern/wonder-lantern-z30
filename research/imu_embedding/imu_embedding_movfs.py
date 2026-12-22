@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn check of the stock movie-writer state that the gyro log follows (stage 3).
 
 Usage: emulate_movfs.py Z_30_0120.bin   (or a decoded stock EG image)

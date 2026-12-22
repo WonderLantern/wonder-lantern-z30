@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn tests for the shared choice picker subpage (menu/picker.py).
 
 Verifies that every converted multi-option row opens the shared stock-style

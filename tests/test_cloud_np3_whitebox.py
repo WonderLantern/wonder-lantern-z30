@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+"""The bundled white-box Flexible Color engine is the only .NP3 converter (Cloud Color and Photo LUT)."""
+import hashlib
+import os
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from z30_extensions import gui
+from z30_extensions.host import np3, photo_lut
+from z30_extensions.host.cloud_np3 import compiler, nonfc_ops, service
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _tlv(tag, payload):
+    return struct.pack('>II', tag, len(payload)) + payload
+
+
+def make_np3(version='0310', base_id=0x20, extra=()):
+    return b''.join([np3.NP3_MAGIC, _tlv(np3.TAG_VERSION, version.encode()),
+                     _tlv(np3.TAG_NAME, b'White'.ljust(20, b'\0')), _tlv(np3.TAG_BASE, struct.pack('>H', base_id)),
+                     *(_tlv(tag, payload) for tag, payload in extra), bytes(4)])
+
+
+CLASSIC = make_np3('0300', 1)
+OTHER_BASE = make_np3('0310', 195)
+HUE = make_np3(extra=[(0x0B00, bytes([128 + 3, 4]))])
+
+
+class PackagingTest(unittest.TestCase):
+    def test_asset_is_the_pinned_one_and_is_packaged(self):
+        self.assertEqual(hashlib.sha256(service.WHITEBOX_ASSETS.read_bytes()).hexdigest(),
+                         '758a241fcf89912cdd9aaaea74f62c95434be14d68d36007098c5dff13f3a36a')
+        build = (ROOT / 'tools' / 'build_gui_exe.py').read_text(encoding='utf-8')
+        self.assertIn("'kaiji_fc_assets.npz'", build)
+        self.assertIn('Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt', build)
+
+    def test_licence_is_carried(self):
+        text = (ROOT / 'licenses' / 'Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt').read_text(encoding='utf-8')
+        self.assertIn('Copyright (c) 2026 Miku-Z', text)
+        notices = (ROOT / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8')
+        for token in ('MIT-NC', 'kaiji_fc_assets.npz', 'whitebox_fc.py'):
+            self.assertIn(token, notices)
+
+    def test_no_external_module_is_loaded(self):
+        with mock.patch.dict(os.environ, {'KAIII_NONFC_SPATIAL_MODULE': 'json'}):
+            self.assertFalse(nonfc_ops.spatial_model_status()['available'])
+        self.assertNotIn('importlib', Path(nonfc_ops.__file__).read_text(encoding='utf-8'))
+
+
+class SupportTest(unittest.TestCase):
+    def test_reasons(self):
+        for raw, word in ((make_np3(), ''), (CLASSIC, '0300'), (OTHER_BASE, 'Vivid'), (HUE, 'Hue')):
+            reason = service.unsupported_reason(np3.parse_np3_bytes(raw))
+            self.assertEqual(bool(reason), bool(word))
+            self.assertIn(word, reason)
+        # NX Studio renders these three legacy sliders as no-ops on Flexible Color (checked 2026-12-22).
+        sliders = make_np3(extra=[(tag, bytes([128 + 8, 4])) for tag in (0x0800, 0x0900, 0x0A00)])
+        self.assertEqual(service.unsupported_reason(np3.parse_np3_bytes(sliders)), '')
+
+    def test_unsupported_files_are_refused_everywhere_and_write_nothing(self):
+        api = gui.Api()
+        for raw in (CLASSIC, OTHER_BASE, HUE):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                src = root / 'a.NP3'
+                src.write_bytes(raw)
+                info = api.inspect_np3_file(str(src))
+                self.assertEqual((info['ok'], info['key']), (False, 'np3_unsupported'))
+                self.assertEqual(api.convert_cloud_np3(str(src), td, 1)['key'], 'np3_failed')
+                with self.assertRaises(ValueError):
+                    photo_lut.build_yf4_from_np3(src, root / 'x.YF4')
+                self.assertEqual([p.name for p in root.rglob('*') if p.is_file()], ['a.NP3'])
+
+
+class ConvertTest(unittest.TestCase):
+    def _convert(self, raw):
+        with tempfile.TemporaryDirectory() as td:
+            src, cloud, photo = (Path(td) / n for n in ('a.NP3', 'B01.YF4', 'LUT01.YF4'))
+            src.write_bytes(raw)
+            res = service.convert_np3_to_yf4(src, cloud, title='Same')
+            self.assertEqual((res['bytes'], res['title']), (1024, 'Same'))
+            self.assertEqual(photo_lut.build_yf4_from_np3(src, photo, title='Same')['compiler'], 'whitebox')
+            blob = cloud.read_bytes()
+            self.assertEqual(blob, photo.read_bytes())
+        flags = struct.unpack_from('<I', blob, 0x64)[0]
+        # A pure B&W table has no hue sectors.
+        hs01 = bytes(4) if flags & compiler.MIPU_FLAG_BW else b'HS01'
+        self.assertEqual((blob[:4], blob[0x60:0x64], blob[0xF0:0xF4], blob[512:516]),
+                         (b'ZYF4', b'MP01', hs01, b'RG01'))
+        self.assertTrue(flags & compiler.MIPU_FLAG_DIRECT_ISP and flags & compiler.MIPU_FLAG_RGB65)
+        return flags
+
+    def test_colour_recipe(self):
+        self.assertFalse(self._convert(make_np3()) & compiler.MIPU_FLAG_BW)
+
+    def test_curve_without_control_points_is_refused(self):
+        samples = struct.pack('>257H', *(i * 127 for i in range(257)))
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / 'a.NP3'
+            src.write_bytes(make_np3(extra=[(np3.TAG_CURVE, b'I0' + bytes(62) + samples)]))
+            with self.assertRaisesRegex(ValueError, 'control points'):
+                service.convert_np3_to_yf4(src, Path(td) / 'x.YF4')
+
+    def test_fully_desaturated_recipe_is_black_and_white(self):
+        raw = make_np3(extra=[(0x1E00, struct.pack('<H', 0x0180 - 100))])
+        self.assertTrue(self._convert(raw) & compiler.MIPU_FLAG_BW)
+
+
+if __name__ == '__main__':
+    unittest.main()

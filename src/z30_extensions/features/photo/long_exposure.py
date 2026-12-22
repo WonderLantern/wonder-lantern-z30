@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Enable native extended M-mode times through a narrow flag-read hook."""
 import struct
 from ...thumb import Thumb

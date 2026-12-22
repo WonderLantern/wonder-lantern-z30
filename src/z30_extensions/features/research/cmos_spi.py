@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """CMOS research page with a full SPI write log, on top of cmos_trace.
 
@@ -49,9 +50,10 @@ SIZES = dict(ct.SIZES, bitrate_labels=448, bitrate_action=256, spi_hook=640, spi
 assert LOG_BYTES % cd.CHUNK == 0 and SPI_HEADER <= cd.CHUNK and CAPACITY & (CAPACITY - 1) == 0
 
 
-def prepare(plan, f, resources, allocation_size, window=None, sizes=SIZES):
-    """window: optional dict(preset_offset, buffer_offset, table) for cmos_window's 4K rewrite."""
-    page = ct.prepare(plan, f, resources, allocation_size)
+def prepare(plan, f, resources, allocation_size, window=None, sizes=SIZES, observe=True):
+    """window: optional dict(preset_offset, buffer_offset, table) for cmos_window's 4K rewrite.
+    observe=False: only that rewrite, without the packet log and the drive-mode log."""
+    page = ct.prepare(plan, f, resources, allocation_size, observe=observe)
     # ct.prepare allocated with its own sizes and state; re-allocate ours on top.
     for name in ('bitrate_labels', 'bitrate_action', 'spi_hook', 'spi_arm', 'spi_export'):
         f[name] = plan.alloc(bytes(sizes[name]))
@@ -214,6 +216,9 @@ def prepare(plan, f, resources, allocation_size, window=None, sizes=SIZES):
     pddone:'''
     else:
         rewrite = rewrite.replace('PDAF_SET', '')
+    if not observe:
+        head, log = codes['spi_hook'].split('WINDOW_REWRITE')
+        codes['spi_hook'] = head + 'WINDOW_REWRITE' + log[log.index('resume:'):]
     codes['spi_hook'] = codes['spi_hook'].replace('WINDOW_REWRITE', rewrite)
     actual = plan.image.read(WRITER, 8)
     if actual != WRITER_PROLOGUE:

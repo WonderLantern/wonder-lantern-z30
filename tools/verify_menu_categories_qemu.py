@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU: the extension root lists categories; each opens, lists its pages and returns.
 
 From the Extensions root (opened through the framework `open`): for every
@@ -93,6 +96,9 @@ def main():
             write(address, new)
             if 0x11f81c94 <= address and address + len(old) <= 0x12079eec:
                 scatter.append((0xc1800000 + address - 0x11f81c94, new))
+        for region in report.get('reclaimed_writes', []):      # code and data placed over the stock fonts
+            offset = int(region['offset'], 16)
+            write(0x10020000 + offset, image[offset:offset + region['size']])
         size = (a.qemu_root / '.local/firmware/eg2090_0120a0.bi').stat().st_size
         write(0x10020000 + size - 2, image[size - 2:])
         s.input(0x102355ee, [0xc182e688, 1]); s.run_for(2)
@@ -130,6 +136,8 @@ def main():
             ids = menu['control_identifiers'][str(cat['index'])]
             visits = []
             for row, member in enumerate(cat['members']):
+                if member == 'plutst':
+                    continue                # the LUT strength page only opens with a LUT on
                 target = offsets[menu['menu_paths'][member][-1]['opens']]
                 activate(page, ids[row], row); settle(target)
                 assert current() == target, (key, member, hex(current()), hex(target))

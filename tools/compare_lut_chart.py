@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Compare aligned chart colours from a reference and multiple sRGB renders of one shot.
 
 Use a fixed neutral render of the same NEF as reference. The on-screen chart's

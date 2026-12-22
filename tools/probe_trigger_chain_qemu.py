@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: GPU trigger call chain via stack return addresses.
 
 Break at the GPU FIFO trigger 0x10581A4A (last guest step before the model

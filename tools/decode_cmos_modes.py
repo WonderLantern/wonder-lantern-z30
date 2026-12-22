@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Decode the CMOS register packets of every drive command and drive type.
 
 Runs the stock selector 0x10139F44(command, request) in Unicorn over drive data

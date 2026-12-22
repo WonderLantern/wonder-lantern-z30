@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Network priority (2026-11-29, docs/firmware-research-2026-11-28.md "network priority, v96").
  *
  * Built into the EG and run in place (features/connect/net_priority.py): no writable data.

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
 // Z30 C 1.20 Live Photo. The session order, encoder pacing, exit guards and file layout follow
 // the Live Photo feature of wonder-lantern-z5 (C140, MIT, Copyright (c) 2026 Z5 Extensions
 // contributors, licenses/Z5-Extensions-MIT.txt), rewritten for the Z30's addresses, encoder
@@ -61,7 +63,7 @@ typedef uint8_t u8;
 
 enum mode { OFF, PROBE, LIVE };
 enum step { IDLE, ENTERING, RECORDING, STOPPING, LEAVING, WAIT_JPEG, SAVING };
-// Page status texts (features/research/live_photo_ui.py STATUS) follow this order.
+// The menu row's texts (features/research/live_photo_ui.py STATUS) follow this order.
 enum result { R_NONE, R_SAVED, R_PROBE_OK, R_NO_FRAMES, R_NOT_READY, R_LOW_MEMORY, R_ENTER,
               R_ENCODER, R_TOO_SHORT, R_NO_JPEG, R_CLIP, R_WRITE, R_LONG };
 enum p3 { P3_OK=1, P3_REFUSED, P3_PARTIAL, P3_RETRY, P3_MOVIE, P3_QUEUE, P3_TIMEOUT };
@@ -882,7 +884,7 @@ static void worker(u32 *task) {
     for (;;) { lp_tick(s); sleep(10); }
 }
 
-// Menu: 0 Off, 1 test, 2 Live Photo. Volatile, so the camera always starts with it off.
+// 0 off, 1 test, 2 Live Photo. The menu offers 0 and 2, and starts the saved one after power-on.
 u32 lp_select(struct live *s,u32 mode) {
     if (mode>LIVE) return 0;
     if (mode && !LOAD(s->installed)) {
@@ -898,7 +900,6 @@ u32 lp_select(struct live *s,u32 mode) {
     STORE(s->mode,LOAD(s->installed)==2 ? mode:OFF);
     return 1;
 }
-u32 lp_mode(struct live *s) { return LOAD(s->mode); }
 // 0 off, 1 armed, 2 busy, 3 restart the camera, 4.. the last result.
 u32 lp_status(struct live *s) {
     if (LOAD(s->hold) || LOAD(s->installed)==3 || (LOAD(s->owned) && s->retries>=30)) return 3;
@@ -906,4 +907,7 @@ u32 lp_status(struct live *s) {
     if (LOAD(s->result)) return 3+LOAD(s->result);
     return LOAD(s->mode) ? 1:0;
 }
-u32 lp_rate(struct live *s) { return LOAD(s->mode) ? s->fps10:0; }
+// A session, or profile 3 still owned after one: the photo memory is not back yet.
+u32 lp_busy(struct live *s) { return LOAD(s->step) || LOAD(s->owned) || LOAD(s->armed); }
+// Live-view icon: shown while Live Photo is on and can work.
+u32 lp_icon(struct live *s) { return LOAD(s->mode) && lp_status(s)!=3; }

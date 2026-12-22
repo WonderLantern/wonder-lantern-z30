@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Dormant switch on the screen's "tracking" test: research SD modules (af_autotrack) and,
 since v91, the built-in AF-C tracker (features/photo/af_tracker.py, docs/af-tracker.md).
 

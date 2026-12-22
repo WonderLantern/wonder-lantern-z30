@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Convert a short integer-PCM WAV to the camera's canonical 8k mono format.
 
 No SD/camera writes. Also creates four original, procedurally synthesized

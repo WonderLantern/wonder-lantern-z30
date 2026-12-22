@@ -1,6 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 import base64
 import hashlib
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,7 +32,7 @@ class GuiHelperTests(unittest.TestCase):
         self.assertEqual(gui.selected_presets({'full': True, 'm900': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'date-stamp': True}), ['full'])
         self.assertEqual(gui.OPT_IN_PRESETS, ('liveview-dual', 'level-type-a', 'nef-uncompressed', 'nef-compressed',
-                                             'battery-percent', 'net-priority', 'af-priority', 'starlight'))
+                                             'battery-percent', 'net-priority', 'af-priority'))
         self.assertEqual(gui.selected_presets({'full': True, 'portrait-ui': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'nef-menu': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'nef-compressed': True}), ['full', 'nef-compressed'])
@@ -289,6 +293,23 @@ class GuiHelperTests(unittest.TestCase):
                 r_ov = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=True, precise=True)
                 self.assertTrue(convert.call_args.kwargs['precise'])
                 self.assertTrue(r_ov['ok'])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'drive letters')
+    def test_list_drives_skips_an_empty_card_reader(self):
+        import ctypes
+        from unittest.mock import MagicMock
+        roots = 'C:\\\0F:\\\0G:\\\0'
+        k32 = MagicMock()
+
+        def strings(size, buf):
+            buf[:len(roots)] = roots
+            return len(roots)
+        k32.GetLogicalDriveStringsW.side_effect = strings
+        k32.GetDriveTypeW.side_effect = lambda root: 3 if root == 'C:\\' else 2
+        k32.GetVolumeInformationW.side_effect = lambda root, *rest: root == 'G:\\'
+        with patch.object(ctypes, 'windll', SimpleNamespace(kernel32=k32)), \
+                patch.object(gui, '_drive_flags', return_value=dict(has_loader_info=False, has_z30=False, has_dcim=False)):
+            self.assertEqual([d['path'] for d in gui.list_drives()], ['G:\\'])
 
     def test_inspect_card_legacy_log_and_drive_flags(self):
         from z30_extensions import card

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """H.264 encoder parameter object -> register map (docs/h264-encoder-parameters.md): build the 4K 30p
 parameter object with the stock constructor 0x102DFBFE, flip each byte, rerun the stock serializer
 0x102DFF5C and print which encoder registers (0x24070000..) change. Uses the inspect_hevc_encoder.py setup."""

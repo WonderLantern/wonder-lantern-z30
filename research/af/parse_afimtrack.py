@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read an AF-C image tracker log (A:\\Z30\\ITnnnnnn.BIN from research/af/modules/af_imtrack, v48).
 
 Usage: parse_afimtrack.py ITnnnnnn.BIN [OUTDIR] [--list]

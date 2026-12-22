@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Propagate synchronous index-6 processing failure into the stock job error.
 
 Only the independent SD research image installs these edits. Guarded phase-4

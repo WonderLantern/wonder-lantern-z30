@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Experimental freestanding Thumb JPEG history core; no camera hooks.
 
 All entry points require one serialized owner task and stable readable input.

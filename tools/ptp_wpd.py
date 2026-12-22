@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Send raw PTP operations to a camera through Windows Portable Devices (WPD).
 
 Uses the MTP extension commands of the inbox WPD driver, so no driver change

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Lens log (research SD module, read only, 2026-11-27): find where the lens focus
  * position, the lens identity and the AF drive target live in RAM, for the per-lens
  * focus range lock (docs/lens-focus-lock.md).

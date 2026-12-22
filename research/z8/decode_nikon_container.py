@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Decode a Nikon Z firmware container (Z30 / Z8 scheme): XOR mask C[col] ^ R[row] ^ B[block]
 recovered from the plaintext statistics (zero bytes, zero-byte pairs, permutation masks).
 Usage: decode_nikon_container.py Z_8_0312.bin OUT.bin  (writes the decoded container; module CRCs are

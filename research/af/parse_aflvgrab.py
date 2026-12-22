@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read a live-view grab (A:\\Z30\\LGnnnnnn.BIN from research/af/modules/af_lvgrab, v46).
 
 Usage: parse_aflvgrab.py LGnnnnnn.BIN [OUTDIR]

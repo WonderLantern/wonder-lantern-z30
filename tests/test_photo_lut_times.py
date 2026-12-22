@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The Photo LUT hook records the segment times of the main image and keeps the last 8 photos."""
 import struct
 import sys

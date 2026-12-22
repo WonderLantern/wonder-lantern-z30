@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Observe the stock live-view UI renderer entry and factory clear calls.
 
 Read-only QEMU diagnostic: records renderer argument structures, call sites and

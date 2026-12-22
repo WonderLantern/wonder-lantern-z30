@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build a device kit WL.PATCH with the fn-dial-log research hooks (features/research/fn_dial_log.py).
 
 Same as the usual device kit (full, --patch-only, --menu-tab) plus the settings read/write

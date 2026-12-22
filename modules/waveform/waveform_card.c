@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /*
  * Multi-mode Exposure Graph payload for Z30 C 1.20 (position-independent Thumb-2).
  *
@@ -26,7 +29,9 @@
 #define P_SAMPLE_ROWS  16u
 
 #define SRC_W 720u
-#define SRC_H 480u
+/* The scanned-out frame is 720x480 in photo live view (3:2) and lower in movie (16:9). */
+#define SRC_H_MIN 360u
+#define SRC_H_MAX 480u
 
 /* Portrait histogram box in portrait coordinates (matches portrait/layout.py HIST_*). */
 #define PORTRAIT_HIST_X 288
@@ -53,6 +58,7 @@ typedef void (*commit_fn)(uint32_t flag);
 
 typedef struct {
     uint32_t ori;        /* 0 = landscape (DRAW_RECT), 1/2 = portrait (raw_rect) */
+    uint32_t src_h;      /* rows in the scanned-out frame */
     raw_rect_fn raw_rect;
 } draw_ctx_t;
 
@@ -105,22 +111,24 @@ static int invalidate_plane(uint32_t addr, uint32_t bytes) {
     return RANGE_SERVICE(start, end - start, 2u, 2u) > 0;
 }
 
-static int read_lcd_planes(uint32_t *y_out, uint32_t *yp_out,
+static int read_lcd_planes(uint32_t *h_out, uint32_t *y_out, uint32_t *yp_out,
                            uint32_t *uv_out, uint32_t *uvp_out, int need_uv) {
     uint32_t size = RD32(LCD_BASE + 0x204u);
-    if ((size & 0xFFFFu) != SRC_W || (size >> 16) != SRC_H) return 0;
+    uint32_t h = size >> 16;
+    if ((size & 0xFFFFu) != SRC_W || h < SRC_H_MIN || h > SRC_H_MAX) return 0;
+    *h_out = h;
 
     uint32_t slot = (RD32(LCD_BASE + 0x260u) >> 8) & 3u;
     uint32_t y = RD32(LCD_BASE + 0x210u + 4u * slot);
     uint32_t yp = RD32(LCD_BASE + 0x240u);
-    if (yp < SRC_W || yp > 2048u || (yp & 3u) || !valid_dram(y, yp * SRC_H)) return 0;
+    if (yp < SRC_W || yp > 2048u || (yp & 3u) || !valid_dram(y, yp * h)) return 0;
     *y_out = y;
     *yp_out = yp;
 
     if (need_uv) {
         uint32_t uv = RD32(LCD_BASE + 0x220u + 4u * slot);
         uint32_t uvp = RD32(LCD_BASE + 0x250u);
-        if (uvp < SRC_W || uvp > 2048u || (uvp & 3u) || !valid_dram(uv, uvp * (SRC_H / 2u))) return 0;
+        if (uvp < SRC_W || uvp > 2048u || (uvp & 3u) || !valid_dram(uv, uvp * (h / 2u))) return 0;
         *uv_out = uv;
         *uvp_out = uvp;
     }
@@ -260,7 +268,7 @@ static void draw_luma_waveform(const draw_ctx_t *ctx, int32_t bx, int32_t by, in
             sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * cols));
         }
         for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
-            uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+            uint32_t sy = ((2u * sr + 1u) * ctx->src_h) / (2u * SAMPLE_ROWS);
             const volatile uint8_t *line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
             for (uint32_t col = 0u; col < cols; ++col) {
                 uint32_t lv = luma_level(line[sx_lut[col]]);
@@ -273,7 +281,7 @@ static void draw_luma_waveform(const draw_ctx_t *ctx, int32_t bx, int32_t by, in
         }
         for (uint32_t col = 0u; col < cols; ++col) {
             uint32_t sc = (ctx->ori == 2u) ? (cols - 1u - col) : col;
-            uint32_t sy = ((2u * sc + 1u) * SRC_H) / (2u * cols);
+            uint32_t sy = ((2u * sc + 1u) * ctx->src_h) / (2u * cols);
             const volatile uint8_t *line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
             for (uint32_t sr = 0u; sr < P_SAMPLE_ROWS; ++sr) {
                 uint32_t lv = luma_level(line[sx_lut[sr]]) >> 1;
@@ -323,7 +331,7 @@ static void draw_rgb_parade(const draw_ctx_t *ctx, int32_t bx, int32_t by, int32
             sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * cols));
         }
         for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
-            uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+            uint32_t sy = ((2u * sr + 1u) * ctx->src_h) / (2u * SAMPLE_ROWS);
             const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
             const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
@@ -350,7 +358,7 @@ static void draw_rgb_parade(const draw_ctx_t *ctx, int32_t bx, int32_t by, int32
         }
         for (uint32_t col = 0u; col < cols; ++col) {
             uint32_t sc = (ctx->ori == 2u) ? (cols - 1u - col) : col;
-            uint32_t sy = ((2u * sc + 1u) * SRC_H) / (2u * cols);
+            uint32_t sy = ((2u * sc + 1u) * ctx->src_h) / (2u * cols);
             const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
             const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
@@ -440,7 +448,7 @@ static void draw_rgb_histogram(const draw_ctx_t *ctx, int32_t bx, int32_t by, in
 
     /* Sample srows x nbins pixels across the frame. */
     for (uint32_t sr = 0u; sr < srows; ++sr) {
-        uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * srows);
+        uint32_t sy = ((2u * sr + 1u) * ctx->src_h) / (2u * srows);
         const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
         const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
@@ -547,7 +555,7 @@ static void draw_rgb_overlay_waveform(const draw_ctx_t *ctx, int32_t bx, int32_t
             sx_lut[col] = (uint16_t)(((2u * col + 1u) * SRC_W) / (2u * cols));
         }
         for (uint32_t sr = 0u; sr < SAMPLE_ROWS; ++sr) {
-            uint32_t sy = ((2u * sr + 1u) * SRC_H) / (2u * SAMPLE_ROWS);
+            uint32_t sy = ((2u * sr + 1u) * ctx->src_h) / (2u * SAMPLE_ROWS);
             const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
             const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
@@ -574,7 +582,7 @@ static void draw_rgb_overlay_waveform(const draw_ctx_t *ctx, int32_t bx, int32_t
         }
         for (uint32_t col = 0u; col < cols; ++col) {
             uint32_t sc = (ctx->ori == 2u) ? (cols - 1u - col) : col;
-            uint32_t sy = ((2u * sc + 1u) * SRC_H) / (2u * cols);
+            uint32_t sy = ((2u * sc + 1u) * ctx->src_h) / (2u * cols);
             const volatile uint8_t *y_line = (const volatile uint8_t *)(uintptr_t)(y_addr + sy * yp);
             const volatile uint8_t *uv_line = (const volatile uint8_t *)(uintptr_t)(uv_addr + (sy >> 1) * uvp);
 
@@ -659,10 +667,10 @@ uint32_t wf_paint(uint32_t object, uint32_t mode, uint32_t ori, uint32_t raw_rec
 
     int need_uv = (mode != 1u);
     uint32_t y_addr = 0u, yp = 0u, uv_addr = 0u, uvp = 0u;
-    if (!read_lcd_planes(&y_addr, &yp, &uv_addr, &uvp, need_uv)) return 0u;
+    if (!read_lcd_planes(&ctx.src_h, &y_addr, &yp, &uv_addr, &uvp, need_uv)) return 0u;
 
-    if (!invalidate_plane(y_addr, yp * SRC_H)) return 0u;
-    if (need_uv && !invalidate_plane(uv_addr, uvp * (SRC_H / 2u))) return 0u;
+    if (!invalidate_plane(y_addr, yp * ctx.src_h)) return 0u;
+    if (need_uv && !invalidate_plane(uv_addr, uvp * (ctx.src_h / 2u))) return 0u;
     __asm__ volatile("dsb" ::: "memory");
 
     if (mode == 1u) {

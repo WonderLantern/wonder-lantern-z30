@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: which display-module copy path actually runs in live view.
 
 Break at every call site of the three plane-to-plane copy APIs in the display

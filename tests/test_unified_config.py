@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unit and Unicorn emulation tests for the unified Z30/WL.CFG settings store."""
 import struct
 import sys

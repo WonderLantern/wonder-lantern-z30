@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Rank the words of an AF scan (A:\\Z30\\SCnnnnnn.BIN from research/af/modules/af_scan).
 
 Usage: parse_afscan.py SCnnnnnn.BIN [--all]

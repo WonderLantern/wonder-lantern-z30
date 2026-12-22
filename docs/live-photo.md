@@ -1,4 +1,6 @@
-# 实况照片（Live Photo，研究构建）
+# 实况照片（Live Photo）
+
+> 2026-12-22 起是正式预设 `live-photo`，包含在 `full` 的卡文件里，见 [四项功能进入 full](capture-features-in-full.md)。
 
 日期：2026-12-22。固件：Z30 C1.20。**2026-12-22 上机：live-photo3 能正常保存，成片已核对。live-photo4 的 3:2 成片也已核对，画面不再压扁。**
 
@@ -6,23 +8,28 @@
 
 ## 用法
 
-扩展菜单 → 视频 → **实况照片**（这个研究构建里它占用码率页的位置，所以没有码率页）：
+自定义菜单 → 拍照 → **实况照片**，打开共享选择页（`menu/picker.py`）：
 
-| 行 | 说明 |
+| 选项 | 说明 |
 | --- | --- |
-| 关闭 | 默认。每次开机都是关闭 |
-| 仅测试 | 半按 0.3 秒后切到录像内存布局，数 1.5 秒的 1080p 帧，再切回来。不启动编码器，不合成照片。留下一帧原始画面 `A:\WL_LIVE.YUV` |
-| 实况照片 | 半按 0.3 秒后开始在内存里录 1632×1088（3:2，约 24 fps）；全按时停录，原厂照常拍照；随后写出 `LVP_nnnn.JPG` |
+| 关闭 | 默认 |
+| 开启 | 半按 0.3 秒后开始在内存里录 1632×1088（3:2，约 24 fps）；全按时停录，原厂照常拍照；随后写出 `LVP_nnnn.JPG` |
+
+选择保存在 `Z30/WL.CFG`（标记 WLP1），开机后回到取景页时自动生效。开启时，照片取景页左侧（横拍 x 48、y 232，色彩引擎图标右边）显示白色的实况图标（圆环加圆点），只有这一种状态；关闭或需要重启相机时不显示。
+
+live-photo4 及以前的版本里，这一页在“视频”下，占用码率页的位置，选择不保存，还多一档“仅测试”（只切换内存布局、数帧，留下 `A:\WL_LIVE.YUV`）。从 live-photo5 起菜单里没有“仅测试”，代码仍保留；码率页恢复。
+
+和预拍摄可以装在同一个卡包里，但同时只能开一个：打开其中一个会关掉另一个，因为两者都由半按触发，又都需要内存池 16。
 
 - 视频取全按之前的最后约 3–3.6 秒（24 fps，72–86 帧），没有声音。按得早就短一些，不足 10 帧不合成。
 - 半按后松开不拍，录像直接丢弃。快速一按到底等于普通拍照，不会切换内存布局。
 - `LVP_nnnn.JPG` 与原片在同一文件夹、同一编号。原来的 `DSC_nnnn.JPG` 不改动。
 - 需要画质里有 JPEG；只拍 RAW 时显示“没有 JPEG”。连拍只合成第一张。
-- 取景画面上没有录制标志，结果看菜单页的状态行。
+- 菜单行平时显示“关闭 / 开启”；开启后如果最近一次没有合成，显示原因（如“时间太短”），下次成功后恢复。
 
 `LVP_nnnn.JPG` 是普通 JPEG，尾部附 MP4，带 Google Motion Photo 的 XMP 和三星的 SEFT 尾块。照片数据原样复制，不重新编码。副本里去掉了原来的 XMP（含机内评级）和 MPF 预览；EXIF 注释为空时写入 OPPO 相册识别用的 `oplus_8388608`，有内容就不动。
 
-## 上机顺序
+## 上机顺序（live-photo4 及以前）
 
 1. 照片模式、单张拍摄、画质含 JPEG，选“仅测试”，半按约 2 秒后松开。预期状态“测试通过”，帧率约 24。
 2. 用读卡器取出 `WL_LIVE.YUV` 看画面是否完整、颜色是否正常（同时检查 UV 偏移和缓冲布局）：
@@ -93,6 +100,7 @@ live-photo4 实机（2026-12-22，日志 `build/research/live-photo-rec4.json`�
 
 ## 待实机确认
 
+- live-photo5（完整功能加菜单入口、取景图标）2026-12-22 用户实机确认正常；没有逐项记录。
 - 编码器空闲时 500 ms 定时器的效果。
 - 照片画幅设为 16:9、1:1 时视频的比例（只核对过 3:2）。
 - 录像内存布局下拍照的内存余量；与照片 LUT、颗粒等同时开的表现。
@@ -106,9 +114,10 @@ live-photo4 实机（2026-12-22，日志 `build/research/live-photo-rec4.json`�
 | 会话、编码、封装 | `research/live_photo/live_photo.c` |
 | 编译与挂点 | `src/z30_extensions/features/research/live_photo.py` |
 | 菜单页 | `src/z30_extensions/features/research/live_photo_ui.py` |
+| 取景图标 | `src/z30_extensions/features/research/live_photo_osd.py`（绘制共用 `precapture_osd.py`） |
 | 卡包 / 日志 | `tools/build_live_photo_card.py`、`tools/live_photo_trace.py` |
 | 离线验证 | `tools/verify_live_photo_frame.py` |
-| 测试 | `tests/test_live_photo.py`（需要 Unicorn、ffmpeg、GNU Arm 或 LLVM） |
+| 测试 | `tests/test_live_photo.py`、`tests/test_live_photo_menu.py`（需要 Unicorn、ffmpeg、GNU Arm 或 LLVM） |
 
 挂点未启用时都执行原厂指令：
 

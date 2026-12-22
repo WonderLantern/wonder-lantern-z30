@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Soft-mask geometry and the opt-in firmware drawing hook.
 
 Dynamic geometry reads the selected profile and the native viewport snapshot,

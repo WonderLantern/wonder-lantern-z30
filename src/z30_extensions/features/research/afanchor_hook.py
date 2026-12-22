@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant hook on the auto-area AF search window centre, for SD modules.
 
 Each AF cycle the point selector's window (block 0xC21A23C0 +0x92, docs

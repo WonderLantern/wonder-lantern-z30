@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute native channel ownership transitions from the camera-observed OFF.
 
 Native setters and bank reads execute. Visibility messages are captured and

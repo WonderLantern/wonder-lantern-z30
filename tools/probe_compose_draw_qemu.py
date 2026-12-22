@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only diagnostic: identify the guest path that composites display layers.
 
 Stops on the native draw entry (0x1050AE18) and on the candidate composition

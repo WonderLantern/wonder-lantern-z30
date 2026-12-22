@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF-C image tracker (research/af/modules/af_imtrack, v53).
 
 Usage: emulate_afimtrack.py AF_IMTRACK.bin

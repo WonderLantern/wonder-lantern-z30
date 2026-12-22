@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Photo live-view indicator for the offline JPEG pre-capture controller."""
+import struct
 from functools import lru_cache
 
 from ...assembly import assemble, constant as c, invoke as call
-from ..card import ready_banner as osd, ready_banner_image as art
+from ..card import icon_clip, ready_banner as osd, ready_banner_image as art
 
-X, Y, W, H = 76, 58, 48, 32
+X, Y, W, H = 48, 232, 48, 32     # same row as photo/color_badge.py, right of it
 WHITE, AMBER, DARK = (255, 255, 255, 255), (255, 199, 38, 255), (12, 14, 15, 255)
 
 
@@ -42,15 +45,14 @@ def pixels(working):
     return bytes(out)
 
 
-def add(plan, state, icon, previous):
-    """Register before ready_banner.add. The renderer alone owns previous[2]."""
-    templates = []
-    for working in (False, True):
-        plan.alloc(bytes((-plan.address) % osd.PIXEL_ALIGN))
-        image = plan.alloc(pixels(working))
-        if image % osd.PIXEL_ALIGN:
-            raise ValueError('Unaligned pre-capture icon')
-        templates.append(plan.alloc(osd.descriptor(image, W, H, X, Y)))
+def add(plan, state, icon, previous, *, images=None, name='precapture_osd'):
+    """Register before ready_banner.add. The renderer alone owns previous[2].
+    icon(state) returns 0 for nothing, else the number of the image (W x H RGBA images,
+    by default pre-capture's ready and working icons)."""
+    templates = [icon_clip.template(plan, rgba, W, H, X, Y)
+                 for rgba in images or (pixels(False), pixels(True))]
+    table = plan.alloc(struct.pack(f'<{1 + len(templates)}I', 0, *templates))
+    clip_draw = icon_clip.function(plan)
 
     # Never call OpenVG from capture or file tasks. Erase only a previously
     # painted box, and only on the next eligible photo draw. Unchanged icons
@@ -81,19 +83,16 @@ def add(plan, state, icon, previous):
         movw r0,#{osd.VG_BLEND};mov r1,r8;{call(osd.VG_SETI)}
         cmp r5,#0;beq remember;
       paint:
-        cmp r5,#2;beq working;{c('r1', templates[0])}b issue;
-      working:
-        {c('r1', templates[1])}
-      issue:
-        mov r0,sp;movs r2,#0x5c;{call(0x10199BDC, thumb=False)}
-        mov r0,sp;{call(osd.IMAGE)}
+        {c('r1', table)}ldr.w r1,[r1,r5,lsl #2];
+        mov r8,r1;mov r0,sp;movs r2,#0x5c;{call(0x10199BDC, thumb=False)}
+        mov r0,sp;add r1,r8,#{icon_clip.TABLE};{call(clip_draw)}
       remember:
         str r5,[r4];str r7,[r4,#4];b out;
       away:
         ldr r0,[r4];cmp r0,#0;beq out;
-        movs r0,#3;str r0,[r4];
+        movs r0,#255;str r0,[r4];
       out:
         add sp,#0x60;pop {{r4-r8,pc}};
     ''', draw, 448))
     plan.overlay_draw_extras = [*getattr(plan, 'overlay_draw_extras', ()), draw]
-    plan.features['precapture_osd'] = dict(draw=draw, templates=templates, box=[X, Y, W, H])
+    plan.features[name] = dict(draw=draw, templates=templates, box=[X, Y, W, H])

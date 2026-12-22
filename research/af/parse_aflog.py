@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Parse A:\\Z30\\AFnnnnnn.BIN written by research/af/modules/af_log (read-only AF record log, v1 to v9).
 
 Usage: parse_aflog.py AFnnnnnn.BIN [--words]

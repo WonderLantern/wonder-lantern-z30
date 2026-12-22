@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Fold BatchNorm, calibrate INT8 quantization, verify accuracy, and export for Z30 Cortex-A7.
 
 Supports both Z30TinyDet (v1, 160x112 single-scale) and Z30TinyDetV2 (v2, 192x128 dual-scale).

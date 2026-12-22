@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn parity proof: ARM LUT core vs the host integer reference.
 
 Runs the assembled gate + lut_core + lut_lookup from features/lut/core.py over synthetic

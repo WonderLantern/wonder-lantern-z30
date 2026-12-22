@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Run the v7 LUT gate and NEON core inside the real Z30 QEMU machine.
 
 Boots the stock module through the proven display Session, overlays the

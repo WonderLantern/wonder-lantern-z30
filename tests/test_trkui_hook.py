@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the research tracking-frame switch (features/research/trkui_hook.py) on the stock EG.
 
 The patched test at 0x101915A6 reads the AF message's box mode (+0x24 of r6) and

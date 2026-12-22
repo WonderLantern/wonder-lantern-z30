@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* ARM32 ABI 2. Native modules remain loaded until shutdown.
  * init must return 1 after registering a run handler. No asynchronous callbacks
  * or retained host stack pointers may be created through this interface. */

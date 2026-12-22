@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the 4K readout-window rewrite offline over real drive data; never a camera.
 
 The stock selector, sequence writer and serial writer run in Unicorn (SIO and
@@ -28,7 +31,7 @@ from verify_cmos_dump import Fixture as MenuFixture, STATE
 SOUND_STATE = 0x54000000
 
 
-def verify_preview(reference, patched, state, cases):
+def verify_preview(reference, patched, state, cases, observe=True):
     """Run the native constructors, Graph 6 copy and LCD submission."""
     from native_runtime import STACK
     from unicorn import UC_HOOK_CODE
@@ -137,16 +140,16 @@ def verify_preview(reference, patched, state, cases):
     def graph_stats():
         return struct.unpack('<8I', patched.u.mem_read(entry, 32))
     expected = (13, 4, 918, 1392 * 918, 476, 0x12d400, 0, 0)
-    assert graph_stats() == expected, graph_stats()
+    assert not observe or graph_stats() == expected, graph_stats()
     patched.put(index, 13 + cw.GRAPH_SLOTS)
     assert frame(patched, isp_bytes=0x100000)[0] == stock[0]
-    assert graph_stats() == (29, 1, 782, 1392 * 782, 476, 0x12d400, 1, 0), graph_stats()
+    assert not observe or graph_stats() == (29, 1, 782, 1392 * 782, 476, 0x12d400, 1, 0), graph_stats()
     patched.put(isp + 0x30, 0)
     patched.cx.call(0x1009f554, (work, graph))
-    assert graph_stats()[-2:] == (2, 1)
+    assert not observe or graph_stats()[-2:] == (2, 1)
     patched.put(work + 0x94, 0)
     patched.cx.call(0x1009f554, (work, graph))
-    assert graph_stats()[1] == 2
+    assert not observe or graph_stats()[1] == 2
     patched.put(index, saved_index)
     cases.append(dict(name='preview_switch_pool_panel_and_graph_history', passed=True))
     # Two old-sequence frames survived a real i-menu switch on full-og4.
@@ -305,7 +308,7 @@ def verify_preview(reference, patched, state, cases):
         u.hook_del(hook)
 
 
-def verify_movie_aspect(reference, patched, state, cases):
+def verify_movie_aspect(reference, patched, state, cases, native=False):
     from video_rot_fixture import CONFIGURE, VIDEO_CONSTRUCTOR, object_bytes, parameters
 
     obj, param = 0x50020000, 0x50030000
@@ -330,9 +333,15 @@ def verify_movie_aspect(reference, patched, state, cases):
         for preset in (0, 1, 2, 99, 3):
             patched.put(state + cw.WINDOW_PRESET, preset)
             expected = bytearray(original)
-            if preset == 3 and args[:2] == (3840, 2160) and args[2] in rates and args[3] == 0:
+            if native and preset == 3 and args[:2] == (3840, 2160):
+                expected = bytearray(construct(reference, 3072, 2048, *args[2:]))
+            elif not native and preset == 3 and args[:2] == (3840, 2160) and args[2] in rates and args[3] == 0:
                 struct.pack_into('>H', expected, 0x131, 2532)
             assert construct(patched, *args) == expected, (args, preset)
+    if native:
+        assert patched.cx.call(VIDEO_CONSTRUCTOR, (0,)) == 3
+        cases.append(dict(name='movie_header_full_only_3072x2048', passed=True))
+        return
     assert struct.unpack('<4I', patched.u.mem_read(state + cw.TKHD_STATS, 16)) == (5, 0, 30000, 3)
     assert patched.cx.call(VIDEO_CONSTRUCTOR, (0,)) == 3
     cases.append(dict(name='movie_tkhd_full_only_two_bytes_24_25_30p', passed=True))
@@ -1251,10 +1260,11 @@ def main():
     parser.add_argument('--source', type=Path, default=Path('Z_30_0120.bin'))
     parser.add_argument('--dump-dir', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--release', action='store_true', help='check the open-gate preset instead of the research page')
     args = parser.parse_args()
     stock = extract_eg(args.source.read_bytes())
-    image, report = build(stock, window=True)
-    feature = report['features']['cmos_window']
+    image, report = build(stock, window=not args.release, release=args.release)
+    feature = report['features']['open_gate' if args.release else 'cmos_window']
     header = json.loads((args.dump_dir / 'header.json').read_text(encoding='utf-8'))
     blob = (args.dump_dir / 'drive-data.bin').read_bytes()
     context = (args.dump_dir / 'context.bin').read_bytes()
@@ -1496,7 +1506,10 @@ def main():
             got = geometry(patched, *v)
             if v in movie and d:
                 assert (hw(got, 0x1e), hw(got, 0x20), hw(got, 0x22), hw(got, 0x24)) == (3980, 2240 + d, 3980, 2240 + d)
-                assert (hw(got, 0x26), hw(got, 0x28), hw(got, 0x3c), hw(got, 0x3e)) == (10, 14, 3976, 2236 + d)
+                # The release changes only the 4K movie scaler job's margins (native_og.py).
+                assert (hw(got, 0x26), hw(got, 0x28)) == (10, 14)
+                assert tuple(hw(got, o) for o in (0x38, 0x3a, 0x3c, 0x3e)) == (
+                    2, 2, 3976, 2236 + d)
                 assert 14 + 2240 + d <= cw.rec_lines(value)
                 diffs |= {o for o in range(0, 0x100, 2) if hw(got, o) != hw(want, o)}
             else:
@@ -1578,83 +1591,84 @@ def main():
         cases.append(dict(name=f'auxiliary_descriptors_preset_{preset}', passed=True, modes=len(modes), heights=heights_want,
                           standby=stand))
 
-    # Emulate the observed window27 live-view dimensions before the 4K front end is ready.
-    from cmos_rec_snap import decode_slot
-    base = state
-    for b, size in cw.SNAP_WINDOWS:
-        try:
-            patched.cx.map(b, size)
-        except Exception:
-            pass
-        patched.u.mem_write(b, bytes((i * 7 + (b >> 12)) & 0xFF for i in range(size)))
-    allocs.clear()
-    patched.u.mem_write(base + cw.SNAP_BUF, bytes(4))
-    tick = int(str(feature['functions']['snap_tick']), 0) | 1
-    def read_state(offset):
-        return struct.unpack('<I', patched.u.mem_read(base + offset, 4))[0]
-
-    for preset, trigger in ((0, 'aux'), (3, 'isp0'), (1, 'isp1'), (2, 'fallback')):
-        patched.put(state + cw.WINDOW_PRESET, preset)
-        auxiliary(patched, 1, 0, 0, 2, 2, 0)
-        geometry(patched, *movie[0])
-        assert read_state(cw.SNAP_COUNT) == cw.SNAP_LIMIT
-        assert read_state(cw.SNAP_OBJ) == OBJ
-        seq0 = read_state(cw.SNAP_SEQ)
-        lines = [2268, 2400, 2472, 2656][preset]
-        patched.put(0x20069208, 1400)
-        patched.put(0x2006920C, cw.LV_LINES[preset])
-        patched.put(0x20380048, (1400 << 16) | cw.LV_LINES[preset])
-        patched.put(0x203C0048, 0)
-        for bank in range(4):
-            patched.put(0x20203280 + bank * 0x400, 350 | (199 << 16))
-        after = cw.SNAP_FALLBACK if trigger == 'fallback' else cw.SNAP_DELAY + 4
-        for i in range(1, after + 1):
-            assert read_state(cw.SNAP_SEQ) == seq0
-            if i == cw.SNAP_DELAY + 1:
-                patched.put(0x20069208, 4000)
-            if i == cw.SNAP_DELAY + 2:
-                patched.put(0x2006920C, lines)
-            if i == after and trigger == 'aux':
-                patched.put(0x20203E80, 1000 | ((lines // 4) << 16))
-            if i == after and trigger.startswith('isp'):
-                patched.put(0x20380048 if trigger == 'isp0' else 0x203C0048, (4000 << 16) | lines)
-            patched.cx.call(tick, (base,))
-        seq = struct.unpack('<I', patched.u.mem_read(base + cw.SNAP_SEQ, 4))[0]
-        assert seq == seq0 + 1
-        assert struct.unpack('<I', patched.u.mem_read(base + cw.SNAP_BUF, 4))[0] == buf
-        slot = buf + (seq & 1) * cw.SNAP_SLOT
-        head = struct.unpack('<4I', patched.u.mem_read(slot, 16))
-        assert head == (seq, preset, OBJ, after), head
-        raw_slot = bytes(patched.u.mem_read(slot, cw.SNAP_SLOT))
-        decoded = decode_slot(raw_slot, seq & 1, seq, feature)
-        assert decoded['capture'] == [4000, lines] and decoded['mode'] == 'recording-front-end'
-        assert decoded['auxiliary']['pair']['heights'] == [lines // 4, (lines + 7) // 8]
-        for wrong_slot, latest in [(seq & 1, seq + 2), (1 - (seq & 1), seq)]:
-            try:
-                decode_slot(raw_slot, wrong_slot, latest, feature)
-            except ValueError:
-                pass
-            else:
-                raise AssertionError('stale or misdirected slot accepted')
-        assert patched.u.mem_read(slot + 16, 16) == patched.u.mem_read(base + cw.AUX_STATS, 16)
-        off = slot + cw.SNAP_HEADER
+    if not args.release:      # the research snapshots
+        # Emulate the observed window27 live-view dimensions before the 4K front end is ready.
+        from cmos_rec_snap import decode_slot
+        base = state
         for b, size in cw.SNAP_WINDOWS:
-            assert bytes(patched.u.mem_read(off, size)) == bytes(patched.u.mem_read(b, size)), hex(b)
-            off += size
-        patched.cx.call(tick, (base,))
-        assert struct.unpack('<I', patched.u.mem_read(base + cw.SNAP_SEQ, 4))[0] == seq
-    assert allocs == [(2 * cw.SNAP_SLOT, 0)], allocs
-    cases.append(dict(name='recording_snapshot_arms_and_fills_slots', passed=True, slot_bytes=cw.SNAP_SLOT))
-    # An entire live-view interval must expire without publishing or overwriting either slot.
-    before = patched.u.mem_read(buf, 2 * cw.SNAP_SLOT)
-    geometry(patched, *movie[0])
-    patched.put(0x20069208, 1400)
-    patched.put(0x2006920C, 930)
-    for _ in range(cw.SNAP_LIMIT + 1):
-        patched.cx.call(tick, (base,))
-    assert read_state(cw.SNAP_COUNT) == 0 and read_state(cw.SNAP_SEQ) == seq
-    assert before == patched.u.mem_read(buf, 2 * cw.SNAP_SLOT)
-    cases.append(dict(name='recording_snapshot_rejects_live_view_until_timeout', passed=True))
+            try:
+                patched.cx.map(b, size)
+            except Exception:
+                pass
+            patched.u.mem_write(b, bytes((i * 7 + (b >> 12)) & 0xFF for i in range(size)))
+        allocs.clear()
+        patched.u.mem_write(base + cw.SNAP_BUF, bytes(4))
+        tick = int(str(feature['functions']['snap_tick']), 0) | 1
+        def read_state(offset):
+            return struct.unpack('<I', patched.u.mem_read(base + offset, 4))[0]
+
+        for preset, trigger in ((0, 'aux'), (3, 'isp0'), (1, 'isp1'), (2, 'fallback')):
+            patched.put(state + cw.WINDOW_PRESET, preset)
+            auxiliary(patched, 1, 0, 0, 2, 2, 0)
+            geometry(patched, *movie[0])
+            assert read_state(cw.SNAP_COUNT) == cw.SNAP_LIMIT
+            assert read_state(cw.SNAP_OBJ) == OBJ
+            seq0 = read_state(cw.SNAP_SEQ)
+            lines = [2268, 2400, 2472, 2656][preset]
+            patched.put(0x20069208, 1400)
+            patched.put(0x2006920C, cw.LV_LINES[preset])
+            patched.put(0x20380048, (1400 << 16) | cw.LV_LINES[preset])
+            patched.put(0x203C0048, 0)
+            for bank in range(4):
+                patched.put(0x20203280 + bank * 0x400, 350 | (199 << 16))
+            after = cw.SNAP_FALLBACK if trigger == 'fallback' else cw.SNAP_DELAY + 4
+            for i in range(1, after + 1):
+                assert read_state(cw.SNAP_SEQ) == seq0
+                if i == cw.SNAP_DELAY + 1:
+                    patched.put(0x20069208, 4000)
+                if i == cw.SNAP_DELAY + 2:
+                    patched.put(0x2006920C, lines)
+                if i == after and trigger == 'aux':
+                    patched.put(0x20203E80, 1000 | ((lines // 4) << 16))
+                if i == after and trigger.startswith('isp'):
+                    patched.put(0x20380048 if trigger == 'isp0' else 0x203C0048, (4000 << 16) | lines)
+                patched.cx.call(tick, (base,))
+            seq = struct.unpack('<I', patched.u.mem_read(base + cw.SNAP_SEQ, 4))[0]
+            assert seq == seq0 + 1
+            assert struct.unpack('<I', patched.u.mem_read(base + cw.SNAP_BUF, 4))[0] == buf
+            slot = buf + (seq & 1) * cw.SNAP_SLOT
+            head = struct.unpack('<4I', patched.u.mem_read(slot, 16))
+            assert head == (seq, preset, OBJ, after), head
+            raw_slot = bytes(patched.u.mem_read(slot, cw.SNAP_SLOT))
+            decoded = decode_slot(raw_slot, seq & 1, seq, feature)
+            assert decoded['capture'] == [4000, lines] and decoded['mode'] == 'recording-front-end'
+            assert decoded['auxiliary']['pair']['heights'] == [lines // 4, (lines + 7) // 8]
+            for wrong_slot, latest in [(seq & 1, seq + 2), (1 - (seq & 1), seq)]:
+                try:
+                    decode_slot(raw_slot, wrong_slot, latest, feature)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError('stale or misdirected slot accepted')
+            assert patched.u.mem_read(slot + 16, 16) == patched.u.mem_read(base + cw.AUX_STATS, 16)
+            off = slot + cw.SNAP_HEADER
+            for b, size in cw.SNAP_WINDOWS:
+                assert bytes(patched.u.mem_read(off, size)) == bytes(patched.u.mem_read(b, size)), hex(b)
+                off += size
+            patched.cx.call(tick, (base,))
+            assert struct.unpack('<I', patched.u.mem_read(base + cw.SNAP_SEQ, 4))[0] == seq
+        assert allocs == [(2 * cw.SNAP_SLOT, 0)], allocs
+        cases.append(dict(name='recording_snapshot_arms_and_fills_slots', passed=True, slot_bytes=cw.SNAP_SLOT))
+        # An entire live-view interval must expire without publishing or overwriting either slot.
+        before = patched.u.mem_read(buf, 2 * cw.SNAP_SLOT)
+        geometry(patched, *movie[0])
+        patched.put(0x20069208, 1400)
+        patched.put(0x2006920C, 930)
+        for _ in range(cw.SNAP_LIMIT + 1):
+            patched.cx.call(tick, (base,))
+        assert read_state(cw.SNAP_COUNT) == 0 and read_state(cw.SNAP_SEQ) == seq
+        assert before == patched.u.mem_read(buf, 2 * cw.SNAP_SLOT)
+        cases.append(dict(name='recording_snapshot_rejects_live_view_until_timeout', passed=True))
 
     # Synthetic single-input SFLT context. Both stock planners call 0x100979EC.
     # Execute their descriptor arithmetic only, without dispatching a hardware job.
@@ -1693,100 +1707,101 @@ def main():
             assert sizes == expected_sizes, (preset, hex(func), sizes)
         cases.append(dict(name=f'sflt_auxiliary_plans_preset_{preset}', passed=True, dimensions=expected_sizes))
 
-    menu = MenuFixture(stock, image, dict(functions=dict(cmos_export=feature['functions']['window_cycle'])))
-    from verify_cmos_dump import BLOB
-    from z30_extensions.features.research import cmos_dump as cdump
-    menu.reset(); menu.u.mem_write(STATE, bytes(cw.STATE_BYTES))
-    heights = [BLOB + off for off in cw.HEIGHT_OFFSETS]
-    # Every rewritten offset must hold the stock 4K height in the real drive data (0xD38 did not).
-    assert [struct.unpack_from('<H', blob, off)[0] for off in cw.HEIGHT_OFFSETS] == [cw.STOCK_LINES] * 3
-    cases.append(dict(name='height_offsets_hold_stock_height_in_drive_data', passed=True,
-                      offsets=[hex(off) for off in cw.HEIGHT_OFFSETS]))
-    for h in heights:
-        menu.u.mem_write(h, struct.pack('<H', cw.STOCK_LINES))
-    sif = BLOB + cw.SIF_PDAF[0]
-    menu.u.mem_write(sif, struct.pack('<5H', 7, 12, 12, 12, 7))
-    sif_around = bytes(menu.u.mem_read(sif - 16, 42))
-    sif_seen = []
-    neighbours = [bytes(menu.u.mem_read(h - 6, 16)) for h in heights]
-    seen = []
-    display_seen = []
-    stock_display = [struct.unpack('<I', menu.u.mem_read(a, 4))[0] for a, _ in cw.DISPLAY_FIELDS]
-    assert stock_display == [v[0] for _, v in cw.DISPLAY_FIELDS], stock_display
-    order = tuple(range(1, len(cw.PRESETS))) + (0,)
-    for _ in order:
-        status = menu.run()
-        display_seen.append([struct.unpack('<I', menu.u.mem_read(a, 4))[0] for a, _ in cw.DISPLAY_FIELDS])
-        got = bytes(menu.u.mem_read(sif - 16, 42))
-        # 0xCF8 (sif - 8) is the SIF height, rewritten on purpose.
-        assert got[:8] == sif_around[:8] and got[10:16] == sif_around[10:16] and got[26:] == sif_around[26:], \
-            'SIF neighbours changed'
-        sif_seen.append(struct.unpack_from('<5H', got, 16))
-        values = tuple(struct.unpack('<H', menu.u.mem_read(h, 2))[0] for h in heights)
-        seen.append((struct.unpack('<I', menu.u.mem_read(STATE + cw.WINDOW_PRESET, 4))[0], status, values))
-        for h, before in zip(heights, neighbours):
-            around = bytes(menu.u.mem_read(h - 6, 16))
-            # Mask the SIF focus-pixel first-row fields, which window_set rewrites on purpose.
-            masked = lambda b: bytes(0 if any(h - 6 + i - off in (0, 1) for off in (BLOB + o for o in cw.SIF_PDAF)) else x
-                                     for i, x in enumerate(b))
-            assert masked(around)[:6] == masked(before)[:6] and masked(around)[8:] == masked(before)[8:], \
-                'neighbouring bytes changed'
-    three = lambda v: (v, v, v)
-    want = [(p, cw.WINDOW_STATUS + p, three(cw.down_lines(cw.PRESETS[p][1]) if p else cw.STOCK_LINES)) for p in order]
-    assert seen == want, seen
-    cases.append(dict(name='menu_cycles_presets_and_three_4k_heights', passed=True, sequence=seen))
-    assert sif_seen == [(cw.SIF_PDAF_FIRST[p], 12, 12, 12, cw.SIF_PDAF_FIRST[p]) for p in order], sif_seen
-    cases.append(dict(name='menu_cycles_sif_focus_pixel_first_row', passed=True, sequence=sif_seen))
-    assert display_seen == [[v[p] for _, v in cw.DISPLAY_FIELDS] for p in order], display_seen
-    cases.append(dict(name='menu_cycles_display_crop_table', passed=True, sequence=display_seen))
-    menu.u.mem_write(heights[1], struct.pack('<H', 1234))
-    menu.run()
-    assert struct.unpack('<H', menu.u.mem_read(heights[1], 2))[0] == 1234
-    assert struct.unpack('<H', menu.u.mem_read(heights[0], 2))[0] == cw.down_lines(cw.PRESETS[1][1])
-    menu.word(cdump.CTX + cdump.BLOB_FIELD, 0)
-    menu.run()
-    cases.append(dict(name='geometry_untouched_for_unknown_value_or_missing_data', passed=True))
+    if not args.release:      # the research page and its picker
+        menu = MenuFixture(stock, image, dict(functions=dict(cmos_export=feature['functions']['window_cycle'])))
+        from verify_cmos_dump import BLOB
+        from z30_extensions.features.research import cmos_dump as cdump
+        menu.reset(); menu.u.mem_write(STATE, bytes(cw.STATE_BYTES))
+        heights = [BLOB + off for off in cw.HEIGHT_OFFSETS]
+        # Every rewritten offset must hold the stock 4K height in the real drive data (0xD38 did not).
+        assert [struct.unpack_from('<H', blob, off)[0] for off in cw.HEIGHT_OFFSETS] == [cw.STOCK_LINES] * 3
+        cases.append(dict(name='height_offsets_hold_stock_height_in_drive_data', passed=True,
+                          offsets=[hex(off) for off in cw.HEIGHT_OFFSETS]))
+        for h in heights:
+            menu.u.mem_write(h, struct.pack('<H', cw.STOCK_LINES))
+        sif = BLOB + cw.SIF_PDAF[0]
+        menu.u.mem_write(sif, struct.pack('<5H', 7, 12, 12, 12, 7))
+        sif_around = bytes(menu.u.mem_read(sif - 16, 42))
+        sif_seen = []
+        neighbours = [bytes(menu.u.mem_read(h - 6, 16)) for h in heights]
+        seen = []
+        display_seen = []
+        stock_display = [struct.unpack('<I', menu.u.mem_read(a, 4))[0] for a, _ in cw.DISPLAY_FIELDS]
+        assert stock_display == [v[0] for _, v in cw.DISPLAY_FIELDS], stock_display
+        order = tuple(range(1, len(cw.PRESETS))) + (0,)
+        for _ in order:
+            status = menu.run()
+            display_seen.append([struct.unpack('<I', menu.u.mem_read(a, 4))[0] for a, _ in cw.DISPLAY_FIELDS])
+            got = bytes(menu.u.mem_read(sif - 16, 42))
+            # 0xCF8 (sif - 8) is the SIF height, rewritten on purpose.
+            assert got[:8] == sif_around[:8] and got[10:16] == sif_around[10:16] and got[26:] == sif_around[26:], \
+                'SIF neighbours changed'
+            sif_seen.append(struct.unpack_from('<5H', got, 16))
+            values = tuple(struct.unpack('<H', menu.u.mem_read(h, 2))[0] for h in heights)
+            seen.append((struct.unpack('<I', menu.u.mem_read(STATE + cw.WINDOW_PRESET, 4))[0], status, values))
+            for h, before in zip(heights, neighbours):
+                around = bytes(menu.u.mem_read(h - 6, 16))
+                # Mask the SIF focus-pixel first-row fields, which window_set rewrites on purpose.
+                masked = lambda b: bytes(0 if any(h - 6 + i - off in (0, 1) for off in (BLOB + o for o in cw.SIF_PDAF)) else x
+                                         for i, x in enumerate(b))
+                assert masked(around)[:6] == masked(before)[:6] and masked(around)[8:] == masked(before)[8:], \
+                    'neighbouring bytes changed'
+        three = lambda v: (v, v, v)
+        want = [(p, cw.WINDOW_STATUS + p, three(cw.down_lines(cw.PRESETS[p][1]) if p else cw.STOCK_LINES)) for p in order]
+        assert seen == want, seen
+        cases.append(dict(name='menu_cycles_presets_and_three_4k_heights', passed=True, sequence=seen))
+        assert sif_seen == [(cw.SIF_PDAF_FIRST[p], 12, 12, 12, cw.SIF_PDAF_FIRST[p]) for p in order], sif_seen
+        cases.append(dict(name='menu_cycles_sif_focus_pixel_first_row', passed=True, sequence=sif_seen))
+        assert display_seen == [[v[p] for _, v in cw.DISPLAY_FIELDS] for p in order], display_seen
+        cases.append(dict(name='menu_cycles_display_crop_table', passed=True, sequence=display_seen))
+        menu.u.mem_write(heights[1], struct.pack('<H', 1234))
+        menu.run()
+        assert struct.unpack('<H', menu.u.mem_read(heights[1], 2))[0] == 1234
+        assert struct.unpack('<H', menu.u.mem_read(heights[0], 2))[0] == cw.down_lines(cw.PRESETS[1][1])
+        menu.word(cdump.CTX + cdump.BLOB_FIELD, 0)
+        menu.run()
+        cases.append(dict(name='geometry_untouched_for_unknown_value_or_missing_data', passed=True))
 
-    # Picker: row 2 opens the shared choice picker on the current preset; its callback applies the row.
-    from unicorn.arm_const import UC_ARM_REG_R2
-    fn = lambda name: int(feature['functions'][name], 16) & ~1
-    picker_show = int(report['features']['choice_picker']['functions']['picker_show'], 16) & ~1
-    shown = []
-    def to_state(uc, *_):
-        uc.reg_write(UC_ARM_REG_R0, STATE); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
-    def at_show(uc, *_):
-        shown.append(tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2)))
-        uc.reg_write(UC_ARM_REG_R0, 0); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
-    menu.u.hook_add(UC_HOOK_CODE, to_state, begin=fn('bitrate_get'), end=fn('bitrate_get'))
-    menu.u.hook_add(UC_HOOK_CODE, at_show, begin=picker_show, end=picker_show)
-    menu.reset(); menu.u.mem_write(STATE, bytes(cw.STATE_BYTES))
-    for h in heights:
-        menu.u.mem_write(h, struct.pack('<H', cw.STOCK_LINES))
-    PAGE = STATE + cw.STATE_BYTES + 0x100
-    last = len(cw.PRESETS) - 1
-    for row in (last, 1, 0, last):
-        picked = menu.context.call(fn('window_pick') | 1, (row, PAGE), limit=60_000_000) & 0xFFFFFFFF
-        preset = struct.unpack('<I', menu.u.mem_read(STATE + cw.WINDOW_PRESET, 4))[0]
-        status = menu.read_word(STATE + cdump.STATUS_OFF)
-        values = tuple(struct.unpack('<H', menu.u.mem_read(h, 2))[0] for h in heights)
-        display = [struct.unpack('<I', menu.u.mem_read(a, 4))[0] for a, _ in cw.DISPLAY_FIELDS]
-        lines = cw.down_lines(cw.PRESETS[row][1]) if row else cw.STOCK_LINES
-        assert (picked, preset, status, values) == (1, row, cw.WINDOW_STATUS + row, (lines,) * 3), (row, picked, preset, status, values)
-        assert display == [v[row] for _, v in cw.DISPLAY_FIELDS], (row, display)
-        page = bytearray(0x40); struct.pack_into('<2H', page, 22, 2, 0)
-        menu.u.mem_write(PAGE, bytes(page)); shown.clear()
-        menu.context.call(fn('bitrate_action') | 1, (PAGE,), limit=60_000_000)
-        assert len(shown) == 1 and shown[0][1:] == (row, PAGE), shown
-        count, _, options, callback = struct.unpack('<4I', menu.u.mem_read(shown[0][0], 16))
-        assert (count, callback) == (len(cw.PRESETS), fn('window_pick') | 1), (count, hex(callback))
-    cases.append(dict(name='picker_opens_on_current_preset_and_callback_applies_row', passed=True))
+        # Picker: row 2 opens the shared choice picker on the current preset; its callback applies the row.
+        from unicorn.arm_const import UC_ARM_REG_R2
+        fn = lambda name: int(feature['functions'][name], 16) & ~1
+        picker_show = int(report['features']['choice_picker']['functions']['picker_show'], 16) & ~1
+        shown = []
+        def to_state(uc, *_):
+            uc.reg_write(UC_ARM_REG_R0, STATE); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+        def at_show(uc, *_):
+            shown.append(tuple(uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2)))
+            uc.reg_write(UC_ARM_REG_R0, 0); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+        menu.u.hook_add(UC_HOOK_CODE, to_state, begin=fn('bitrate_get'), end=fn('bitrate_get'))
+        menu.u.hook_add(UC_HOOK_CODE, at_show, begin=picker_show, end=picker_show)
+        menu.reset(); menu.u.mem_write(STATE, bytes(cw.STATE_BYTES))
+        for h in heights:
+            menu.u.mem_write(h, struct.pack('<H', cw.STOCK_LINES))
+        PAGE = STATE + cw.STATE_BYTES + 0x100
+        last = len(cw.PRESETS) - 1
+        for row in (last, 1, 0, last):
+            picked = menu.context.call(fn('window_pick') | 1, (row, PAGE), limit=60_000_000) & 0xFFFFFFFF
+            preset = struct.unpack('<I', menu.u.mem_read(STATE + cw.WINDOW_PRESET, 4))[0]
+            status = menu.read_word(STATE + cdump.STATUS_OFF)
+            values = tuple(struct.unpack('<H', menu.u.mem_read(h, 2))[0] for h in heights)
+            display = [struct.unpack('<I', menu.u.mem_read(a, 4))[0] for a, _ in cw.DISPLAY_FIELDS]
+            lines = cw.down_lines(cw.PRESETS[row][1]) if row else cw.STOCK_LINES
+            assert (picked, preset, status, values) == (1, row, cw.WINDOW_STATUS + row, (lines,) * 3), (row, picked, preset, status, values)
+            assert display == [v[row] for _, v in cw.DISPLAY_FIELDS], (row, display)
+            page = bytearray(0x40); struct.pack_into('<2H', page, 22, 2, 0)
+            menu.u.mem_write(PAGE, bytes(page)); shown.clear()
+            menu.context.call(fn('bitrate_action') | 1, (PAGE,), limit=60_000_000)
+            assert len(shown) == 1 and shown[0][1:] == (row, PAGE), shown
+            count, _, options, callback = struct.unpack('<4I', menu.u.mem_read(shown[0][0], 16))
+            assert (count, callback) == (len(cw.PRESETS), fn('window_pick') | 1), (count, hex(callback))
+        cases.append(dict(name='picker_opens_on_current_preset_and_callback_applies_row', passed=True))
 
-    verify_preview(reference, patched, state, cases)
-    verify_movie_aspect(reference, patched, state, cases)
+    verify_preview(reference, patched, state, cases, observe=not args.release)
+    verify_movie_aspect(reference, patched, state, cases, native=args.release)
     verify_playback(reference, patched, state, cases)
     verify_decoder(reference, patched, state, cases)
     verify_frame_rows(stock, image, patched, state, feature['frame_size_rows'], cases, report['features']['images'])
-    result = dict(image_sha256=hashlib.sha256(image).hexdigest(), feature=feature['window'], cases=cases, passed=True,
+    result = dict(image_sha256=hashlib.sha256(image).hexdigest(), feature=feature.get('window'), cases=cases, passed=True,
                   limitations=['SIO and GPIO are stubbed. Sensor behaviour requires a camera test.',
                                'Synthetic preview. Native LCD ring in queue cases only. Locks and display task stubbed.',
                                'Playback metadata is injected, not parsed from disk. No hardware decoder or mode switch.',

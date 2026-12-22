@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF auto-tracking module (research/af/modules/af_autotrack) on a stubbed camera.
 
 Usage: emulate_afautotrack.py AF_AUTOTRACK.bin [OUT.BIN]

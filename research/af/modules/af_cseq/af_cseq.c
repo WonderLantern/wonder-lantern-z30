@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF-C sequence (research SD module, read only, 2026-11-17).
  *
  * User (camera photos): auto-area AF-S in focus draws up to 42 zone frames,

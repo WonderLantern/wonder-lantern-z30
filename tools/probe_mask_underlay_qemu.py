@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only proof: a one-shot fill of the image surface becomes a persistent
 soft-mask layer under the UI canvas.
 

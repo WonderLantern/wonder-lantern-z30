@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay built reference-frame parameters through the stock grid driver.
 
 Requires the existing local research tools directory. Explicit palette, device,

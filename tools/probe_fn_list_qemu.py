@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer of the stock custom-controls pages: f2 overview (0x14E) and the
 Fn1 / Fn2 function lists (0x14F / 0x151).
 

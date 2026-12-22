@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only check of imenu-page2 on the stock f1 grid (custom setting f1, page 0x14C).
 
 Boots stock firmware, opens the menu, writes the build's edits and tail (as the card

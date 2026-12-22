@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn ARM emulation verification for in-camera Soft Focus (White/Black Mist).
 
 Verifies byte-exact pixel parity between the compiled Thumb-2 C payload

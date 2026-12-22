@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Summarize live-view element boxes from a portrait_live.py follow log.
 
 Groups the recorded landscape boxes (render target 2, view kind 0) by kind and

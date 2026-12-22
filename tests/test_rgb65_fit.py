@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The 64 MiB LUT live-view fit (compile_grid65_to_rgb65_isp) keeps its best stage.
 
 LM fits the curves, matrix and Y2C for fixed HS01 sectors; solve_hs re-fits the sectors by its

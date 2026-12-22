@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Parse an AF touch-flag log (A:\\Z30\\TFnnnnnn.BIN, research/af/modules/af_touchflag, AFTFLG1).
 
 Usage: parse_aftouchflag.py TFnnnnnn.BIN

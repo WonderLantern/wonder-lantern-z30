@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Trace stock Z30 acceptance/completion routing with offline ARM fixtures.
 
 Native IPC, queues, sockets and timing remain synthetic; no camera access.

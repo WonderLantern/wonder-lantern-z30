@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Standalone WL.PATCH: Z7 II-style Luma Waveform Monitor on Z30 C 1.20.
 
 Hooks Z30's native HISTOGRAM_DRAW painter (0x103245FE) directly — the exact

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the stock XMP camera-raw-defaults writer (0x101B862E) with the crop hook.
 
 The writer context is a synthetic fixture (zero-filled records); the real

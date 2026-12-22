@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Movie slow-shutter P0 probe: watch the sensor timing state over USB (ReadMem 0x9FF1).
 
 Read-only. Needs the resident loader and `Z30/WL.DEV` on the card (developer

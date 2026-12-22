@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Dump EG RAM over `0x9FF7` and diff two snapshots to find live state.
 
 `nor_dump` installs `ptp_xfer` plus one `0x9FF7 ReadTrace(offset, max_len)`

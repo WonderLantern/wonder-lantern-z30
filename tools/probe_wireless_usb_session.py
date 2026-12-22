@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline audit of stock USB service entry/exit; never touches a camera.
 
 Runs stock dispatch, entry/exit state writes and async-result validation.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay the camera-observed branch through native crop/scale preparation.
 
 The v10 camera trace selected info+0x228 == 3 and processing mode 0. This

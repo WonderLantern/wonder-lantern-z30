@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only check of the added Fn1 list row: does the list hold a widget for it, and
 can it be focused and reached with the keys. Research for fn-zebra; see
 docs/quick-access-research.md.

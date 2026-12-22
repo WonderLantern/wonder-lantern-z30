@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unified Noto Sans CJK UI font replacing stock CJK fonts 0-3.
 
 Replaces stock Simplified/Traditional UI fonts 0, 1, 2, 3 (779.7 KiB) with a

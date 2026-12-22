@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """imenu-page2 (experimental): a second page of 12 photo i-menu cells.
 
 Offline only (Unicorn, optional): the real framework state block, WL-IMENU.CFG save

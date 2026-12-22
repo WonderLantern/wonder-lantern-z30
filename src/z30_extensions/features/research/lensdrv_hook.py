@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant hooks on the lens drive command builders, for SD modules (2026-11-28).
 
 The lens link keeps 88 commands (table 0x115C4514, 24-byte entries {opcode, lengths,

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """photo-lut: the live-view preview fit (host/photo_lut.py compile_grid65_to_mipu).
 
 The refined fit must stay inside what the camera's overlay takes (photo_lut.py

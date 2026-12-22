@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """CMOS research page: the read-only drive-data dump plus a mode-change log.
 
@@ -42,7 +43,7 @@ SIZES = dict(cd.SIZES, bitrate_labels=320, bitrate_action=192, cmos_hook=224, cm
 assert LOG_HEADER + RECORDS * RECORD_BYTES <= cd.CHUNK and RECORDS & (RECORDS - 1) == 0
 
 
-def prepare(plan, f, resources, allocation_size):
+def prepare(plan, f, resources, allocation_size, observe=True):
     page = cd.prepare(plan, f, resources, allocation_size, sizes=SIZES,
                       state_bytes=STATE_BYTES, statuses=STATUS)
     codes, strings, statuses = page['codes'], page['strings'], page['statuses']
@@ -120,7 +121,8 @@ def prepare(plan, f, resources, allocation_size):
     actual = plan.image.read(SELECTOR, 8)
     if actual != SELECTOR_PROLOGUE:
         raise ValueError(f'Unexpected drive selector prologue: {actual.hex()}')
-    plan.edit(SELECTOR, jump(SELECTOR, f['cmos_hook']), 'Observe CMOS drive-mode selector', SELECTOR_PROLOGUE)
+    if observe:
+        plan.edit(SELECTOR, jump(SELECTOR, f['cmos_hook']), 'Observe CMOS drive-mode selector', SELECTOR_PROLOGUE)
     page.update(log_path=log_path)
     return page
 

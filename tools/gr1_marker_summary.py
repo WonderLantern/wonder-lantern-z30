@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Check a GR1 marker timeline without treating address readback as DMA completion."""
 import argparse
 from collections import Counter

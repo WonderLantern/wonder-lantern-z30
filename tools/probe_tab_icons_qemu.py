@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: which stock calls draw the menu tab bar icons.
 
 Boots stock firmware, opens the setup menu and records calls of the OpenVG

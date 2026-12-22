@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Static check: no extension code stores into the firmware image (EG code, data and tail).
 
 On the camera the whole EG range 0x10000000..0x13FFFFFF is privileged read-only

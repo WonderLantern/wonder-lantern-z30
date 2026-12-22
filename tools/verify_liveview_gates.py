@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Optional native gate execution. Requires caller's stock EG file and Unicorn.
 
 Stops at the native accept/reject continuation, before downstream drawing or

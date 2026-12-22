@@ -92,7 +92,7 @@ def add(plan):
 3. The command-line menu and GUI read `PRESETS` directly, but update the numbering and combination expectations in `tests/test_presets.py`.
 4. Write unit tests for new code. Where patch code can run under Unicorn, execute it (see `tests/test_ui_text.py`).
 5. Write a topic document in `docs/` covering hooks, evidence and what is unverified, and update the feature tables in both READMEs.
-6. If a new file uses the Wonder Lantern Community License, add the SPDX header and list it in `THIRD_PARTY_NOTICES.md`; other new files default to MIT.
+6. If a new file uses the Wonder Lantern Community License, list it in `THIRD_PARTY_NOTICES.md`; other new files default to MIT. Every source file starts with the SPDX, copyright and repository lines (`tests/test_license_headers.py` checks the first two); ported code keeps its original author's copyright line.
 
 ## Menu text and Chinese fonts
 

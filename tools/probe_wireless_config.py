@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute stock wireless wrappers offline, stopping at a stubbed driver command.
 
 Requires Unicorn. Uses the embedded ARM image's RAM mapping, not its ROM address.

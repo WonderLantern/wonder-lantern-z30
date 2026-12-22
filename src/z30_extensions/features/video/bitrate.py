@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Raise movie bitrates and lift the slow-motion limits by in-place edits.
 
 Add or change rows in BITRATES_MBPS to customize a build; the mode names are

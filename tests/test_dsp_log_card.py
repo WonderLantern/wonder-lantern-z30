@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn test of the dsp-log WL.PATCH on the resident card loader.
 
 Boots the real resident loader with the real patch, checks that it loads (S=01,

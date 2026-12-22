@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: can the stock "open a menu page from the i menu" request open an extension page?
 
 The photo i menu opens some menu pages itself (0x103DF73E and nearby): it records the

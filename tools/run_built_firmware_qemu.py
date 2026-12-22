@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay a rebuilt EG image into the stock-hash-gated QEMU machine.
 
 The nikon-z30-display machine refuses any ``-bios`` whose whole-file sha256 and

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Prune unused UI languages and duplicate fonts to reclaim ~3.66 MiB of ROM space.
 
 Stock Z30 C 1.20 carries 36 UI language slots (4.55 MiB) and 25 hif fonts

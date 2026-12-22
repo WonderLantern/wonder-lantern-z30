@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build a US-region plus 128 KiB socket-send-buffer trial; no device access."""
 import argparse
 import binascii

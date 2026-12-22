@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The menu reopens on the extension tab it was left on (features/menu/tab.py, card builds).
 
 Unicorn, optional: the stock last-tab store (0x1042897A) and restore (0x10428A64) with the

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build a device kit WL.PATCH with the N-Log trial (features/research/nlog_trial.py).
 
 Same as the usual device kit (full, --patch-only, --menu-tab) plus: the dormant setting

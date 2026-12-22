@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Owned UI labels using the native Chinese language/font configuration."""
 import struct
@@ -101,6 +102,16 @@ TRANSLATIONS = {
     'Detail+Hist': ('详细+直方图', '詳細+直方圖'),
     'All (Stock)': ('全部(原厂)', '全部(原廠)'),
     'All (Type A)': ('全部(Type A)', '全部(Type A)'),
+    'Pre-capture': ('预拍摄', '預拍攝'),
+    '3 frames': ('3 张', '3 張'), '5 frames': ('5 张', '5 張'),
+    'Restart camera': ('请重启相机', '請重啟相機'),
+    'No RAW+JPEG': ('不支持 RAW+JPEG', '不支援 RAW+JPEG'),
+    'Live Photo': ('实况照片', '實況照片'),
+    'No frames': ('没有画面', '沒有畫面'), 'Not ready': ('未就绪', '未就緒'),
+    'Cannot switch': ('无法切换', '無法切換'), 'Encoder error': ('编码错误', '編碼錯誤'),
+    'Too short': ('时间太短', '時間太短'), 'No JPEG': ('没有 JPEG', '沒有 JPEG'),
+    'Clip error': ('视频错误', '視訊錯誤'), 'Write error': ('写入失败', '寫入失敗'),
+    'Shutter too slow': ('快门过慢', '快門過慢'),
     'ISO x2: Auto': ('连按ISO切换自动', '連按ISO切換自動'),
     'Default': ('默认', '預設'), 'High': ('较高', '較高'), 'Aggressive': ('更高', '更高'),
     'Reset all lenses': ('重置所有镜头', '重置所有鏡頭'),

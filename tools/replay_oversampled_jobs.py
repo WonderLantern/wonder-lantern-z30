@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay B2/B3 mode-0 geometry and tile-list sizing offline. No camera I/O."""
 import argparse
 import json

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read the fn-dial-log research buffer over USB (tools/build_fn_dial_log.py kits).
 
 Finds the tail base in Z30/WL.LOG, reads the buffer with 0x9FF1 ReadMemory and prints

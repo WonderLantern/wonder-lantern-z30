@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The read-only AF log research kit (research/af/modules/af_log, tools/build_af_log.py)."""
 import runpy
 import subprocess

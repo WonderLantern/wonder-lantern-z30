@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn emulation tests for shutter sound WAV loading, D-cache coherency, and error isolation (issue #56)."""
 import sys
 import unittest

@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU end-to-end check of soft-aspect-mask EG trials.
 
 Loads build outputs themselves as the QEMU firmware image (the stock validator

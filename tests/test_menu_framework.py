@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The extension menu framework works without the shutter sound."""
 import unittest
 from pathlib import Path
@@ -88,7 +91,7 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 985, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
         self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'plutst', 'np3', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
-                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'status']))
+                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'star', 'status']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):
@@ -114,7 +117,8 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertEqual([c['key'] for c in grouped['menu_categories']], ['status', 'zebra', 'sound'])
 
     def test_status_page_is_the_first_root_row(self):
-        from z30_extensions.build import FULL_FEATURES
+        from z30_extensions.build import CARD_FEATURES, FULL_FEATURES
+        from z30_extensions.features.menu import diag
         from z30_extensions.features.menu.framework import STATUS_INDEX, STATUS_ROWS, STATUS_SLOTS
         from z30_extensions.features.menu.slots import STOCK_SLOTS
         menu = self.build('full')['features']['menu_framework']
@@ -123,7 +127,8 @@ class MenuFrameworkTests(unittest.TestCase):
                                                           page_index=STATUS_INDEX))
         # Information only: seven rows, none opens a page. Flash builds: the build tag defaults to 'dev'.
         self.assertEqual(status['rows'], list(STATUS_ROWS))
-        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', len(FULL_FEATURES)))
+        self.assertEqual([getattr(diag, f'ROW_{key.upper()}') for key in STATUS_ROWS], list(range(diag.ROW_COUNT)))
+        self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', len(FULL_FEATURES) - len(CARD_FEATURES)))
         self.assertEqual(menu['pages'][str(STATUS_INDEX)]['count'], len(STATUS_ROWS))
         self.assertFalse(any(step['page'] == STATUS_INDEX for path in menu['menu_paths'].values() for step in path))
         self.assertEqual(len(set(STATUS_SLOTS)), 10)

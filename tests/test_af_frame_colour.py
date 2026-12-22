@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """AF frame colour (af-frame-colour, v51): the stock style table stays untouched, the
 edited copy carries exactly the planned entries, and the lookup hook picks the copy
 when the photo-menu switch is on (Enable, the default) and the stock table when off."""

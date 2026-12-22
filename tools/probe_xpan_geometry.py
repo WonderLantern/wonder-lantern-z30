@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute stock dimension selectors and buffer setup with synthetic RAM inputs.
 
 Optional dependencies: capstone and unicorn. No camera, QEMU, JPEG encoding,

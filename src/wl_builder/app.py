@@ -1,9 +1,13 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The builder window (pywebview page in page.html).
 
 Never connects to a camera; writes only the folder or SD card the user picks.
 Builds run in a worker process on the version of the firmware code chosen on
 the page (normally the newest release tag, downloaded from GitHub or a China
 Mainland mirror); see repo.py and worker.py."""
+import base64
 import json
 import locale
 import os
@@ -20,6 +24,7 @@ from pathlib import Path
 from . import PROTOCOL, macos, repo
 
 PAGE = 'page.html'
+SAMPLES = ('temple', 'flower')            # samples/NAME.jpg, credits in THIRD_PARTY_NOTICES.md
 SOURCE_NAME = 'Z_30_0120.bin'
 BUILDER_VERSION_FILE = 'builder_version.txt'    # the builder's own version (wl_builder.VERSION, builder-vX.Y.Z)
 CODE_VERSION_FILE = 'code_version.txt'          # the firmware code bundled with it (vX.Y.Z or a commit)
@@ -393,6 +398,25 @@ def check_builder_update(mirrors, current):
 
 # ---------------------------------------------------------------- page API
 
+def has_media(root):
+    """Whether the drive ROOT holds a card. Windows keeps a card reader's letter while it is empty;
+    firmware versions up to v0.8.3 list those letters too, so the window checks them itself."""
+    if sys.platform != 'win32':
+        return True
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    old = ctypes.c_uint()
+    k32.SetThreadErrorMode(1, ctypes.byref(old))        # no "insert a disk" message box
+    try:
+        return bool(k32.GetVolumeInformationW(str(root), None, 0, None, None, None, None, 0))
+    finally:
+        k32.SetThreadErrorMode(old, None)
+
+
+def _with_media(drives):
+    return [d for d in drives if has_media(d['path'])]
+
+
 class Api:
     """Methods the page calls through window.pywebview.api; each runs on its own thread."""
 
@@ -411,25 +435,33 @@ class Api:
         self._job = 0
         self._status = dict(state='idle')
         self._cancel = False
+        self._speed = repo.SpeedTest()
 
     # -- settings and mirrors
     def _settings(self):
         s = read_settings()
         mirror = s.get('mirror') if s.get('mirror') in repo.MIRROR_IDS else 'auto'
-        return dict(mirror=mirror, custom_prefix=s.get('custom_prefix', ''), advanced=bool(s.get('advanced')),
-                    last_mirror=s.get('last_mirror', ''),
-                    np3_nx_dir=s.get('np3_nx_dir', ''), np3_hald_path=s.get('np3_hald_path', ''))
+        return dict(mirror=mirror, custom_prefix=s.get('custom_prefix', ''), advanced=bool(s.get('advanced')))
 
-    def _mirrors(self):
+    def _mirrors(self, large=False):
+        """The sources to try, best first. 'auto' waits for the speed test: for LARGE downloads until
+        it is done, for small requests only until a source answered."""
         s = self._settings()
-        return repo.candidates(s['mirror'], s['custom_prefix'], self._lang == 'zh', s['last_mirror'] or None)
+        speeds = self._speed.costs(measured=large) if s['mirror'] == 'auto' else None
+        return repo.candidates(s['mirror'], s['custom_prefix'], self._lang == 'zh', speeds)
 
-    def _note_mirror(self, mid):
-        if mid and mid not in ('cache', 'custom'):
-            write_settings(last_mirror=mid)
+    def speed_state(self):
+        return self._speed.state()
+
+    def speed_test(self):
+        """Measure every source now (the button in the settings); poll speed_state()."""
+        self._speed.start(everything=True)
+        return self._speed.state()
 
     def boot(self):
         s = self._settings()
+        if s['mirror'] == 'auto':
+            self._speed.start()
         return dict(language=self._lang, builder=builder_version(), code=bundled_code_version(),
                     settings=s, frozen=frozen(),
                     mirrors=[dict(id=m['id'], name=m['name']) for m in repo.MIRRORS],
@@ -446,11 +478,9 @@ class Api:
             clean['advanced'] = bool(updates['advanced'])
         if 'language' in updates and updates['language'] in ('zh', 'en'):
             self._lang = updates['language']
-        if 'np3_nx_dir' in updates:
-            clean['np3_nx_dir'] = str(updates['np3_nx_dir'] or '').strip()
-        if 'np3_hald_path' in updates:
-            clean['np3_hald_path'] = str(updates['np3_hald_path'] or '').strip()
         write_settings(**clean)
+        if clean.get('mirror') == 'auto':
+            self._speed.start()
         return self._settings()
 
     # -- versions
@@ -466,7 +496,6 @@ class Api:
                 self._refs_fetched = time.time()
                 self._refs_mirror = used
                 self._online = True
-                self._note_mirror(used)
                 repo.save_refs_cache(self._refs, used)
             except OSError as exc:
                 self._online = False
@@ -563,9 +592,8 @@ class Api:
 
                     def progress(done, total, mid):
                         self._set_status(job, state='downloading', sel=sel, done=done, total=total, mirror=mid)
-                    src, used = repo.download(sha, label, self._mirrors(), progress=progress,
+                    src, _ = repo.download(sha, label, self._mirrors(large=True), progress=progress,
                                               cancelled=lambda: self._cancel or job != self._job)
-                    self._note_mirror(used)
             self._set_status(job, state='starting', sel=sel)
             worker = Worker(src, label, self._base)
             if worker.info.get('min_builder', 1) > PROTOCOL:
@@ -626,12 +654,27 @@ class Api:
             res = dict(ok=False, key='failed', detail=str(exc), _error=True)
         if path:
             res = self._cards.check_result(path, res)
+        if method == 'list_drives' and isinstance(res, list):
+            res = _with_media(res)
+        elif method == 'initial' and isinstance(res, dict) and isinstance(res.get('drives'), list):
+            res['drives'] = _with_media(res['drives'])
         if self._cards and method == 'list_drives' and isinstance(res, list):
             self._cards.forget_missing(res)
         if method == 'build' and isinstance(res, dict) and res.get('ok') and res.get('kind') == 'patch':
             folder = res.get('folder') or (args[3] if len(args) > 3 else '')
             _sync_fat32_pat(folder, res)
         return res
+
+    def sample_images(self):
+        """The bundled photos of the effect preview, as data URLs (the page has no base URL to load from)."""
+        found = []
+        for name in SAMPLES:
+            try:
+                data = files('wl_builder').joinpath('samples', f'{name}.jpg').read_bytes()
+            except OSError:
+                continue
+            found.append(dict(id=name, url='data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')))
+        return found
 
     # -- dialogs and the desktop
     def choose_source(self):
@@ -655,10 +698,7 @@ class Api:
         import webview
         picked = self._window.create_file_dialog(
             webview.FileDialog.OPEN, directory=str(self._base),
-            file_types=('LUT or Nikon NP3 (*.cube;*.CUBE;*.np3;*.NP3)',
-                        '3D LUT (*.cube;*.CUBE)',
-                        'Nikon NP3 (*.np3;*.NP3)',
-                        'All files (*.*)'),
+            file_types=('3D LUT (*.cube;*.CUBE)', 'All files (*.*)'),
         )
         return picked[0] if picked else None
 
@@ -669,23 +709,6 @@ class Api:
             file_types=('Nikon NP3 (*.np3;*.NP3)', 'All files (*.*)'),
         )
         return list(picked) if picked else []
-
-    def choose_hald_nef(self):
-        import webview
-        picked = self._window.create_file_dialog(
-            webview.FileDialog.OPEN, directory=str(self._base),
-            file_types=('Nikon NEF (*.nef;*.NEF)', 'All files (*.*)'),
-        )
-        return picked[0] if picked else None
-
-    def choose_nx_dir(self, current=''):
-        import webview
-        start = Path(current) if current else self._base
-        while not start.is_dir() and start != start.parent:
-            start = start.parent
-        picked = self._window.create_file_dialog(webview.FileDialog.FOLDER,
-                                                 directory=str(start if start.is_dir() else self._base))
-        return picked[0] if picked else None
 
     def open_folder(self, folder):
         if not folder:
@@ -790,7 +813,7 @@ def main(argv=None):
     api = Api()
     page = files('wl_builder').joinpath(PAGE).read_text(encoding='utf-8')
     title = 'Wonder Lantern Z30 构建器' if api._lang == 'zh' else 'Wonder Lantern Z30 Builder'
-    api._window = webview.create_window(title, html=page, js_api=api, width=1000, height=760, min_size=(820, 600))
+    api._window = webview.create_window(title, html=page, js_api=api, width=1100, height=800, min_size=(820, 600))
     frozen_linux = frozen() and sys.platform.startswith('linux')
     try:
         webview.start(gui='qt' if frozen_linux else None)

@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # Build the gyro e-VR module payload (position-independent Thumb, no relocations).
 # Usage: build.sh OUT.bin [extra cflags]   e.g. build.sh gyro_evr.bin -DEVR_PRODUCT
 set -eu

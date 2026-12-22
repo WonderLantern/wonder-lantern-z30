@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: GPU submit call chain via stack return addresses.
 
 Break at the OpenVG-backend submit 0x1055D112 (synchronous) and dump stack

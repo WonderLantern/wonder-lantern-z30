@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read the Portrait UI state and draw log live over USB (0x9FF1 ReadMemory).
 
 Needs a build from tools/build_portrait_live.py and its JSON report, the camera

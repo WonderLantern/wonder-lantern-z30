@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Photo LUT strength page (100% / 75% / 50% / 25%): a row of the Image effects category,
 right under Photo LUT (2026-12-08; it was the last row of the LUT list before).

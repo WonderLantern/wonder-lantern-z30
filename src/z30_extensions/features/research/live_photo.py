@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Live Photo (docs/live-photo.md): compile research/live_photo/live_photo.c and hook it in.
 
 The hook sites are the Z30 C 1.20 counterparts of wonder-lantern-z5's (MIT). Every hook runs the
@@ -17,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 from ...assembly import assemble, constant as c, invoke
+from . import live_photo_osd
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / 'research/live_photo/live_photo.c'
@@ -26,8 +29,8 @@ CODE_LIMIT = 16384
 FLAGS = ['-Os', '-mthumb', '-mcpu=cortex-a9', '-mfloat-abi=soft', '-Wall', '-Wextra', '-Werror', '-fpie',
          '-fvisibility=hidden', '-ffreestanding', '-fno-builtin', '-fno-jump-tables', '-nostdlib']
 EXPORTS = ('lp_frames', 'lp_photo', 'lp_encoder', 'lp_closure', 'lp_merge', 'lp_tick', 'lp_select',
-           'lp_mode', 'lp_status', 'lp_rate')
-FIELDS = ('callback', 'magic', 'mode', 'step', 'result', 'hold', 'owned', 'saved', 'gen', 'p3_done', 'armed', 'watch', 'square', 'stopping', 'frame',
+           'lp_status', 'lp_busy', 'lp_icon')
+FIELDS = ('callback', 'magic', 'mode', 'step', 'result', 'hold', 'owned', 'saved', 'fps10', 'gen', 'p3_done', 'armed', 'watch', 'square', 'stopping', 'frame',
           'photo_id', 'wr', 'ring', 'pub', 'id1d', 'id2e', 'returned', 'stopped', 'error', 'au_count', 'au', 'src',
           'fed', 'real', 'clip', 'clip_lo', 'clip_first', 'clip_count', 'trace_head', 'trace')
 GATE, QUEUE, LEAVE = 0x10099434, 0x100EDF18, 0x100A6E8C
@@ -63,6 +66,11 @@ def toolchain():
     raise FileNotFoundError('Live Photo needs GNU Arm Embedded, or LLVM with LLD')
 
 
+def revision():
+    """Of the source and flags; line endings do not count (git may change them)."""
+    return hashlib.sha256(SOURCE.read_bytes().replace(b'\r\n', b'\n') + repr(FLAGS).encode()).hexdigest()
+
+
 def compile_code():
     """Position independent .text only: no data, no literals elsewhere, no library calls."""
     cc, objcopy, nm = toolchain()
@@ -96,12 +104,15 @@ def compile_code():
     if set(functions) != set(EXPORTS) or set(fields) != set(FIELDS) or len(code[0]) > CODE_LIMIT:
         raise ValueError(f'Unexpected Live Photo build: {len(code[0])} bytes, {sorted(functions)}')
     return dict(code=code[0], functions=functions, fields=fields,
-                revision=hashlib.sha256(SOURCE.read_bytes() + repr(FLAGS).encode()).hexdigest())
+                revision=revision())
 
 
-def add(plan, compiled):
-    """Code, state and hooks. Sets plan.features['live_photo'] for the menu page and the trace reader."""
-    code = plan.alloc(compiled['code'])
+def add(plan, compiled, *, alone=True):
+    """Code, state, hooks and the live-view icon. Sets plan.features['live_photo'] for the menu page and the
+    trace reader. alone=False: pre-capture is in the build too and brings the shared LEAVE hook and the
+    shared icon (capture.py)."""
+    text = compiled['code']                    # bytes from the compiler, hex in the payload module
+    code = plan.alloc(bytes.fromhex(text) if isinstance(text, str) else text)
     f = {name: code + offset for name, offset in compiled['functions'].items()}
     state = plan.alloc(bytes(STATE_SIZE))
     state_in = c('r0', state)
@@ -159,12 +170,15 @@ def add(plan, compiled):
         pop {{r0-r3}};cmp r1,#0;beq none;
         movs r4,#0;{c('r12', 0x100EDF3A | 1)}bx r12;
         none:pop {{r4-r6,pc}};''')
-    # ldr r0,=0x041A0030; mov r1,r4; ldr r2,[r5,#0x14]; adds r0,#1; blx r2
-    hook(LEAVE, 'e74821466a69401c9047', f'''
+    if alone:
+        # ldr r0,=0x041A0030; mov r1,r4; ldr r2,[r5,#0x14]; adds r0,#1; blx r2
+        hook(LEAVE, 'e74821466a69401c9047', f'''
         {state_in}mov r1,r4;{invoke(f['lp_photo'])}
         mov r1,r4;{c('r0', 0x041A0031)}ldr r2,[r5,#0x14];{c('lr', (LEAVE + 10) | 1)}bx r2;''')
     plan.features['live_photo'] = dict(state=state, functions=f, fields=compiled['fields'],
                                        callback=callback, revision=compiled['revision'])
+    if alone:
+        live_photo_osd.add(plan, state, f['lp_icon'])
 
 
 if __name__ == '__main__':

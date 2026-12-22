@@ -76,17 +76,51 @@
 
 实况照片研究构建（`research/live_photo/live_photo.c`、`src/z30_extensions/features/research/live_photo.py`）的会话顺序、取帧与编码节奏、退出保护和 LVP 文件格式来自 [wonder-lantern-z5](https://github.com/WonderLantern/wonder-lantern-z5) 的 Live Photo（C140），按 [MIT License](licenses/Z5-Extensions-MIT.txt) 授权（Copyright (c) 2026 Z5 Extensions contributors）。Z30 的地址、挂点、文件访问和菜单为本项目实现。
 
-## Z7 II Extensions（灵活色彩 NP3 基函数与波形图架构参考）
+## Z7 II Extensions（波形图架构参考）
 
-0310 灵活色彩（Flexible Color）`.NP3` 的 60 维 EXPEED 6 响应基与参数拟合公式（`src/z30_extensions/host/np3_basis.py`）移植自 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `flexible_cloud.h` 与 `flexible_cloud_basis.h`，原项目按 [MIT License](licenses/Z7II-Extensions-MIT.txt) 授权（Copyright (c) 2026 JKWTCN），许可文本随附。Z30 端的 32 扇区 `HS01` 方向投影、1 KiB Direct-ISP `.YF4` 打包、固件挂点与 GUI 集成为本项目实现。
-
-另：自定义 DISP 实时曝光示波器载荷（`modules/waveform/waveform_card.c`，支持 Luma Waveform、RGB Parade、RGB Wave 与 RGB Hist）直接挂钩原厂直方图绘制入口的架构参考了 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `rotation.c`，Z30 端代码与多模式示波器渲染为本项目独立实现。
+自定义 DISP 实时曝光示波器载荷（`modules/waveform/waveform_card.c`，支持 Luma Waveform、RGB Parade、RGB Wave 与 RGB Hist）直接挂钩原厂直方图绘制入口的架构参考了 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `rotation.c`，Z30 端代码与多模式示波器渲染为本项目独立实现。
 
 另：`src/z30_extensions/host/np3.py` 在解析 0300/0310 `.NP3` 容器 TLV 标签与核对显影管线阶段顺序时，参考了开源社区文档 [ssssota/np3](https://github.com/ssssota/np3) 与 [YCX81/lut-to-np3](https://github.com/YCX81/lut-to-np3)（代码为本项目独立实现）。
 
 ## z30-direct-isp-tool（云创色彩）
 
-云创色彩（`.NP3` → 1 KiB Direct-ISP `.YF4`）的转换引擎（`src/z30_extensions/host/cloud_np3/`）及其校准资料来自 [Miku-Z/z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)。打包版构建器内附该项目 v6.0 release 中的 Hald 母片 `Z30_HaldMaster_v2.NEF`，构建时按固定的 SHA-256 校验。原项目按 [MIT License](licenses/Z30-Direct-ISP-Tool-MIT.txt) 授权（Copyright (c) 2026 Mikuder），许可文本随附。
+云创色彩（`.NP3` → 1 KiB Direct-ISP `.YF4`）的转换引擎（`src/z30_extensions/host/cloud_np3/`）及其校准资料来自 [Miku-Z/z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)。原项目按 [MIT License](licenses/Z30-Direct-ISP-Tool-MIT.txt) 授权（Copyright (c) 2026 Mikuder），许可文本随附。
+
+### White-box Flexible Color 引擎（MIT-NC）
+
+云创色彩（Cloud Color）的离线 Flexible Color 白盒引擎，包括 `src/z30_extensions/host/cloud_np3/whitebox_fc.py`、`src/z30_extensions/host/cloud_np3/nonfc_ops.py` 与 `src/z30_extensions/host/cloud_np3/whitebox_compiler.py`，以及随附的参数资产 `kaiji_fc_assets.npz`（来源 commit `dde61cd`，SHA-256 `758a241fcf89912cdd9aaaea74f62c95434be14d68d36007098c5dff13f3a36a`，863,279 字节），来自 [Miku-Z/z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool) 的 `whitebox/` 目录，采用 [MIT Non-Commercial License (MIT-NC)](licenses/Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt) 授权（Copyright (c) 2026 Miku-Z），许可文本随附。
+
+该白盒引擎及其参数资产**仅限非商业用途**，不适用本项目的 MIT License 或 Wonder Lantern Community License；禁止销售、捆绑进付费产品/服务或提供商业预设转换服务。上文的 MIT License 说明仅适用于其余部分，不改变本节的非商业限制。
+
+## 内置云创色彩配方
+
+`src/z30_extensions/host/cloud_np3/presets/` 中的 16 个 `.NP3` 是 [Nikon Imaging Cloud](https://imagingcloud.nikon.com.cn/) 上发布的配方，取自 [Timor88/NikonNP3](https://github.com/Timor88/NikonNP3)（commit `fc795fd`），除文件名外未作修改。来源仓库没有许可证声明，本项目也没有取得单独授权；权利归 Nikon 及下列创作者所有，不适用本项目的许可证。权利人如有异议，请提交 issue，我们会移除。
+
+| 文件 | 配方 | 创作者 |
+| --- | --- | --- |
+| `filmic.np3` | Filmic | Fabio Oliveira |
+| `vitality-film.np3` | Vitality Film | Peng Mango |
+| `japanesque-film.np3` | Japanesque Film | Taishi Arashida |
+| `negative-cyan.np3` | Negative Film Cyan 01a | Nikon |
+| `vibrant-2383.np3` | Vibrant 2383 | Francois Lamoureux |
+| `vintage-portrait.np3` | Vintage Portrait | Kazu Fujisawa |
+| `vintage-flash.np3` | Vintage Flash | Kazu Fujisawa |
+| `teal-orange.np3` | Color Mode Teal&Orange 01b | Nikon |
+| `movie-green-orange.np3` | Movie Green Orange | Noise Woo |
+| `cinematic-night-red.np3` | Cinematic Night-Red | Kazu Fujisawa |
+| `hidamari.np3` | Hidamari Color | Haruka Koharu |
+| `air-green.np3` | Air Green | Takumi Gunji |
+| `pale-tale.np3` | Pale Tale | Yuri |
+| `cafe-cat.np3` | Café Cat | yomowasa |
+| `golden-brown.np3` | Golden Brown | Siinapse |
+| `faded-blue.np3` | Faded Blue Film | Kimura Hinami |
+
+## 效果预览示例照片
+
+构建器的效果预览附带两张照片，均按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 授权，未作修改（程序运行时会套用所选 LUT 显示）：
+
+- `src/wl_builder/samples/temple.jpg`：© [danielbuechele](https://www.flickr.com/photos/danielbuechele/6061409035/)
+- `src/wl_builder/samples/flower.jpg`：© [vultilion](https://www.flickr.com/photos/vultilion/6056698931/)
 
 ## Nikon 固件
 

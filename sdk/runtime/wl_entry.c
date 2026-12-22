@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 #include "wl_sdk.h"
 
 /* Filled in by tools/build_mod.py (located by its two magic words). */

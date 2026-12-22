@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the live-view grab module (research/af/modules/af_lvgrab, v47).
 
 Usage: emulate_aflvgrab.py AF_LVGRAB.bin

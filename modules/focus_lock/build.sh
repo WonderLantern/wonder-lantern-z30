@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # Build the focus limit payload (position-independent Thumb, run in place, no writable data).
 # Usage: build.sh OUT.bin [extra cflags]
 set -eu

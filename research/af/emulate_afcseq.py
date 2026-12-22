@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF-C sequence module (research/af/modules/af_cseq) on a stubbed camera.
 
 Usage: emulate_afcseq.py AF_CSEQ.bin [OUT.BIN] [--sel]

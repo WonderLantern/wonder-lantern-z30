@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Portrait layout for the photo live-view information, drawn by the stock renderer.
 
@@ -466,8 +467,15 @@ SPLIT_X, ROW = 360, 52
 # Elements no rule matches use the zones below.
 LAYOUT = (
     # cx0, cx1, cy0, cy1,  dx,  dy, status
+    # Flash mode (102, 2, 86, 36), shown only with a flash attached: the release and AF mode icons
+    # packed left would cover it, so it goes to the free right part of top row 2 -> (230, 46).
+    (130, 160, 10, 30, 128, 44, 2),
     (0, 200, 0, 52, 0, 0, 2),            # top row 1: shooting mode
-    (200, 490, 0, 52, -166, 0, 2),       # top row 1: release, AF mode, AF area, next icon, packed left
+    # Top row 1, packed left but clear of the U1 / U2 / U3 mark beside the mode letter (40..72):
+    (200, 270, 0, 52, -124, 0, 2),       # release mode -> x 74..142
+    (270, 345, 0, 52, -137, 0, 2),       # AF mode -> 146..196
+    (345, 411, 0, 52, -152, 0, 2),       # AF area -> 200..250
+    (411, 490, 0, 52, -166, 0, 2),       # next icon -> 254..322
     (490, 720, 0, 52, -506, 44, 2),      # top row 2: the three right-hand icons, left aligned
     (600, 720, 40, 90, -238, -44, 1),    # image quality (FINE L) to the right end of top row 1
     (350, 370, 68, 80, -120, 44, 1),     # photo LUT HUD toast (168, 58, 384, 32) -> (48, 102) below top rows

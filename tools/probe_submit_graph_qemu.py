@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: depth-limited pointer graph walk from a copy submit descriptor.
 
 At 0x1055D112, walk the 0x68-byte descriptor, following pointer-looking words up

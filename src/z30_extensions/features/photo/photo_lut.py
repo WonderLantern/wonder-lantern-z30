@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Direct-capture Photo LUT on Z30 before the stock JPEG encoder (0x10096EE6).
 
 Ports the 64 MiB pre-expanded YUV 3D LUT (.YF4) lookup architecture from

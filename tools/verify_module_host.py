@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute built SD-host functions with explicit SD, heap and cache fixtures.
 
 The candidate loader, validator, PIC payload and callback code execute. This

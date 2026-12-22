@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Convert a 3D .cube file (17/33/65) into the camera's .YF4 table for Z30 Photo LUT.
 
 The camera loads one table format, DLTP (version 5, #82): the full 64 MiB lossless table,

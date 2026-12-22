@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Temporarily use a saved camera Wi-Fi profile, preflight, then reconnect.
 
 Windows only. Never reads passwords or adds/deletes profiles. Default is a

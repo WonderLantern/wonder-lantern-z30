@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """par_for: run row chunks of a photo effect on both cores (docs/lut-dual-core-research.md).
 
 par_for(r0=fn, r1=arg, r2=count, r3=step) -> chunks the other core did | flags

@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # Build the car detector kernel (position-independent Thumb, no relocations).
 # Usage: build.sh OUT_DIR [neon|card] [extra cflags]
 #   writes OUT_DIR/cardet.bin (flat payload, functions at their ELF addresses) and cardet.elf

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 import struct
 from ...assembly import constant as c, invoke as n, assemble
 from ..menu.ui import list_top

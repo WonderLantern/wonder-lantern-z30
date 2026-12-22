@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Follow the CMOS research logs live over USB with the 0x9FF1 ReadMemory operation.
 
 Needs the cmos-ptp research build on the camera and the camera connected over

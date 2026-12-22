@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only, stock firmware: open the i menu from photo live view and record how it is drawn.
 
 Touches the on-screen i button (landscape 660..718, 128..176) with the stock

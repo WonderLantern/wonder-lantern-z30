@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: the stock renderer drawing the photo live-view info with the portrait hooks.
 
 Starts the assisted live-view session on stock firmware, saves a landscape

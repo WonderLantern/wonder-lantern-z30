@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research (card builds): Route A oversampled 1080p at 24/25/30p (Issue #63).
 
 Keeps the stock 4K 24/25/30p sensor readout (CMOS drive type 6: 5600x3174,

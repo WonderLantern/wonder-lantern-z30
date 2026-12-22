@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build a QEMU/Unicorn research EG for coordinated XPAN geometry experiments.
 
 Replaces existing area index 2 geometry. Not a camera update or a completed

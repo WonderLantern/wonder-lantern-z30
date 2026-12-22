@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: what the stock menu tab bar writes when tabs change.
 
 Boots stock firmware (or, with --image/--report, a build overlaid on it),

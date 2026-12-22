@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Photo LUT and Cloud Color are exclusive: Unicorn runs of the pieces that keep only one on."""
 import struct
 import sys

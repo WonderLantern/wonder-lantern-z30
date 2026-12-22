@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Keep one file record alive while MTP builds an object's property list.
 
 Stock GetObjectPropList reads every property through its own accessor, and each

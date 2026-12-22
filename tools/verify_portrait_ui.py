@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the portrait UI entries of a built image under Unicorn.
 
 Every entry runs from the patched stock site to the point where the displaced

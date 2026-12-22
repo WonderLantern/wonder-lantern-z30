@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /*
  * Heavy-algorithm mod template (Phase 3): the pattern a model-inference mod such as
  * bird-eye detection follows, with a toy "model" so it stays small.

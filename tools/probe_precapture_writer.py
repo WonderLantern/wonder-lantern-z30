@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline experiment with stock still-image extraction and chunk writer.
 
 Input descriptors and encoded image bytes are synthetic. File writes are

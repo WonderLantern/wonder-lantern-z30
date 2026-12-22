@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF scan module (research/af/modules/af_scan) on a stubbed camera.
 
 Usage: emulate_afscan.py AF_SCAN.bin [OUT.BIN]

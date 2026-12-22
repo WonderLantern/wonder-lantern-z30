@@ -1,17 +1,20 @@
-"""Build the opt-in Z30 C 1.20 JPEG pre-capture trial (pre-jpeg) as a card WL.PATCH.
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+"""Build a Z30 C 1.20 card WL.PATCH with the opt-in pre-capture.
 
 Built through the normal card pipeline (build.py build(precapture_jpeg=...), card.write_kit)
-with the shutter-sound preset and the 8th menu tab: the extension menu's video page becomes
-"JPEG pre-capture" (Off / Measure JPEG only / Pre 0.5s / 5 JPEG). Measure also records
-a read-only event trace that tools/precapture_trace.py reads over USB with the
-read-only PTP operation 0x9FF1 (every other opcode goes on to the resident EG's own
-hook, so z30_ptp_xfer.py push/pull keep working). It replaces the usual full
-WL.PATCH while the test runs. See docs/jpeg-precapture-queue.md.
+with the 8th menu tab and, by default, every full feature. The extension menu gets the row
+Photo > Pre-capture (OFF / 3 frames / 5 frames), saved in Z30/WL.CFG. While it is on, an
+event trace is kept, saved as A:\\WL_PRE.TRC after a press, and readable over USB by
+tools/precapture_trace.py with the read-only PTP operation 0x9FF1 (every other opcode goes on
+to the resident EG's own hook, so z30_ptp_xfer.py push/pull keep working).
+See docs/jpeg-precapture-queue.md.
 
 RESIDENT_DIR holds the flashed resident EG209020.BIN + .json (any device kit folder);
 they are copied into OUTDIR, as card.write_kit --patch-only expects.
 
-  python tools/build_precapture_card.py --source Z_30_0120.bin --resident-dir build/kit-type-a-refresh --output build/kit-pre-jpeg15
+  python tools/build_precapture_card.py --source Z_30_0120.bin --resident-dir build/kit-type-a-refresh --output build/kit-pre-jpeg16
 """
 import argparse
 import json
@@ -34,7 +37,8 @@ def main():
     p.add_argument('--source', type=Path, required=True)
     p.add_argument('--resident-dir', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--build-tag', default='pre-jpeg15')
+    p.add_argument('--build-tag', default='pre-jpeg18')
+    p.add_argument('--preset', nargs='+', default=['full'])
     a = p.parse_args()
     from z30_extensions import card
     from build_card import print_kit
@@ -65,7 +69,7 @@ def main():
         return plan, report
 
     card.build = build
-    kit = card.write_kit(a.source, ['shutter-sound'], a.output, patch_only=True, menu_tab=True,
+    kit = card.write_kit(a.source, a.preset, a.output, patch_only=True, menu_tab=True,
                          build_tag=a.build_tag)
     features = seen[card.LINK_BASE]
     info = dict(camera_verified=False, revision=compiled['revision'], link_base=hex(card.LINK_BASE),
@@ -73,7 +77,7 @@ def main():
                 **{k: v for k, v in features.items() if k.startswith(('jpeg_', 'precapture_'))})
     (a.output / 'pre-jpeg-report.json').write_text(json.dumps(info, indent=2, default=str) + '\n',
                                                    encoding='utf-8')
-    print_kit(kit, ['shutter-sound'])
+    print_kit(kit, a.preset)
 
 
 if __name__ == '__main__':

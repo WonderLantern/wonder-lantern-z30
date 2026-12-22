@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read the recording snapshots that the cmos-window patch takes after a 4K movie geometry call.
 
 The patch keeps two slots (slot = seq & 1); each holds a header (seq, preset, geometry object

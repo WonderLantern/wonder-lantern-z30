@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF-C tracker, product build (built into the EG with the photo shooting menu item
  * "AF-C tracking": OFF / 3x3 / 5x3 / 7x5, 2026-11-24; v54..v56 2026-11-27).
  *

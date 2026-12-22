@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Sixth DISP page, using native information, histogram and horizon widgets.
 
 State 5 is stored through the native DISP property service. Only presentation

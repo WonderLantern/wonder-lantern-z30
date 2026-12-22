@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Render text with the stock Z30 C 1.20 CJK UI fonts' decoded outlines.
 
   python tools/render_stock_glyphs.py --firmware Z_30_0120.bin --font hans 设定菜单 -o out.png

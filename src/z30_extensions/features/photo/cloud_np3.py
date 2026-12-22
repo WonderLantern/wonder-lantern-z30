@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Standalone Cloud Color (NP3 Direct-ISP) core runtime.
 
 Separate from the 64 MiB / NU20 Photo LUT pipeline (Z30\\LUT\\), and exclusive with it:

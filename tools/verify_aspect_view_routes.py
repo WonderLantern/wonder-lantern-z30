@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay three native view rectangle paths, including the v12 omissions.
 
 Two paths are bounded native blocks; the cached-window updater runs to return.

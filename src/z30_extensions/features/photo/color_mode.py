@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """One WL.CFG record for both colour engines. Only the active slot is exposed to hooks."""
 from ...assembly import constant as c, invoke as n
 from ..menu.layout import RESULT

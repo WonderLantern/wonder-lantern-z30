@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 import errno
 import io
 import json
@@ -95,10 +98,134 @@ class RepoTests(unittest.TestCase):
         self.assertEqual(ids(repo.candidates('auto', chinese=True)), expected_cn)
         self.assertGreaterEqual(len(expected_cn), 8)
         self.assertEqual(ids(repo.candidates('auto', chinese=False))[0], 'direct')
-        self.assertEqual(ids(repo.candidates('auto', chinese=True, preferred='ghproxy'))[0], 'ghproxy')
+        speeds = {'direct': 0.9, 'ghproxy': 0.4, 'ghproxyorg': None}
+        ranked = ids(repo.candidates('auto', chinese=True, speeds=speeds))
+        self.assertEqual((ranked[:2], ranked[-1]), (['ghproxy', 'direct'], 'ghproxyorg'))
+        self.assertEqual(sorted(ranked), sorted(expected_cn))
+        self.assertEqual(ids(repo.candidates('auto', chinese=True, speeds=dict.fromkeys(expected_cn))), expected_cn)
         self.assertEqual(ids(repo.candidates('direct'))[0], 'direct')
         self.assertEqual(repo.candidates('custom', 'https://m.example/gh'), [('custom', 'https://m.example/gh/'), ('direct', '')])
         self.assertEqual(repo.candidates('custom', 'ftp://x'), [('direct', '')])
+
+    def test_speed_test_measures_one_at_a_time_and_ranks_by_download_time(self):
+        import threading
+        import time
+        # first byte, rate: tvv answers first but is slow, gh-proxy.org wins on a whole download.
+        found = {'https://tvv.tw/': (0.1, 0.5e6), 'https://gh-proxy.org/': (0.5, 5e6), '': (0.3, 2e6),
+                 'https://gh-proxy.com/': (0.9, 9e6)}
+        lock, active, overlaps, measured = threading.Lock(), [0], [], []
+
+        def fake_sample(prefix, max_bytes, max_seconds=repo.PROBE_TIMEOUT):
+            if max_bytes == repo.SPEED_BYTES:
+                with lock:
+                    active[0] += 1
+                    overlaps.append(active[0])
+                    measured.append(prefix)
+                time.sleep(0.01)
+                with lock:
+                    active[0] -= 1
+            return found.get(prefix)
+        with patch.object(repo, 'sample', side_effect=fake_sample) as sample:
+            test = repo.SpeedTest()
+            self.assertIsNotNone(max(c or 0 for c in test.costs(measured=False).values()))
+            ids = [m for m, _ in repo.candidates('auto', speeds=test.costs())]
+            # Only the three quickest to answer are measured at start; the fourth comes after them.
+            self.assertEqual(measured, ['https://tvv.tw/', '', 'https://gh-proxy.org/'])
+            self.assertEqual(ids[:4], ['ghproxyorg', 'direct', 'tvv', 'ghproxy'])
+            self.assertEqual((test.state()['best'], test.state()['rows']['ghfast']['state']), ('ghproxyorg', 'down'))
+            calls = sample.call_count
+            test.costs()
+            self.assertEqual(sample.call_count, calls)          # recent: not tested again
+            self.assertFalse(test.state()['everything'])
+            test.start(everything=True)                         # the button: all of them, again
+            self.assertTrue(test.state()['everything'])
+            test.costs()
+            self.assertEqual(test.state()['best'], 'ghproxy')
+            self.assertEqual(set(overlaps), {1})
+        with patch.object(repo, 'sample', return_value=None) as sample:
+            test = repo.SpeedTest()
+            self.assertEqual(set(test.costs().values()), {None})
+            self.assertEqual((test.state()['running'], test.state()['best']), (False, ''))
+            test.costs()
+            self.assertEqual(sample.call_count, 4 * len(repo.MIRRORS))      # nothing worked: tested again
+
+    def test_speed_test_passes_over_slow_sources(self):
+        import threading
+        import time
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def fake_sample(prefix, max_bytes, max_seconds=repo.PROBE_TIMEOUT):
+            measuring = max_bytes == repo.SPEED_BYTES
+            if prefix == 'https://ghproxy.net/' or prefix == 'https://tvv.tw/' and measuring:
+                release.wait(10)                    # no answer / stalls once measured
+            return (0.01, 9e6) if prefix == 'https://tvv.tw/' else (0.05, 2e6) if prefix in ('', 'https://ghproxy.net/') else None
+        with patch.object(repo, 'sample', side_effect=fake_sample), patch.object(repo, 'CHECK_WAIT', 0.3), \
+                patch.object(repo, 'SPEED_WAIT', 0.3):
+            test = repo.SpeedTest()
+            begin = time.monotonic()
+            test.start(everything=True)
+            ids = [m for m, _ in repo.candidates('auto', speeds=test.costs())]
+            self.assertLess(time.monotonic() - begin, 3)
+            rows = test.state()['rows']
+            self.assertEqual((rows['tvv']['state'], rows['ghproxynet']['state'], rows['direct']['state']),
+                             ('slow', 'slow', 'ok'))
+            self.assertEqual(ids[:3], ['direct', 'tvv', 'ghproxynet'])      # slow ones stay ahead of dead ones
+            release.set()                                                   # a late result still counts
+            deadline = time.monotonic() + 5
+            while test.state()['best'] != 'tvv' and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(test.state()['best'], 'tvv')
+
+    def test_speed_test_asks_twice_when_a_request_hangs(self):
+        import threading
+        import time
+        release, lock, calls = threading.Event(), threading.Lock(), {}
+        self.addCleanup(release.set)
+
+        def fake_sample(prefix, max_bytes, max_seconds=repo.PROBE_TIMEOUT):
+            if prefix not in ('', 'https://tvv.tw/'):
+                return None
+            with lock:
+                n = calls[prefix, max_bytes] = calls.get((prefix, max_bytes), 0) + 1
+            # tvv.tw: the first check and the first measurement hang; GitHub's first measurement fails.
+            if n == 1 and prefix:
+                release.wait(10)
+            return None if n == 1 and max_bytes == repo.SPEED_BYTES else (0.1, 5e6 if prefix else 2e6)
+        with patch.object(repo, 'sample', side_effect=fake_sample), patch.object(repo, 'CHECK_RETRY', 0.1), \
+                patch.object(repo, 'SPEED_WAIT', 0.3):
+            test = repo.SpeedTest()
+            begin = time.monotonic()
+            test.start(everything=True)
+            test.costs()
+            self.assertLess(time.monotonic() - begin, 4)
+            state = test.state()
+            self.assertEqual((state['best'], state['rows']['tvv']['state'], state['rows']['direct']['state']),
+                             ('tvv', 'ok', 'ok'))
+            self.assertEqual(state['rows']['ghfast']['state'], 'down')
+
+    def test_speed_test_has_a_time_limit(self):
+        import time
+
+        def fake_sample(prefix, max_bytes, max_seconds=repo.PROBE_TIMEOUT):
+            if max_bytes == repo.SPEED_BYTES:
+                time.sleep(0.2)
+            return 0.05, 2e6
+        with patch.object(repo, 'sample', side_effect=fake_sample), patch.object(repo, 'TEST_SECONDS', 0.3):
+            test = repo.SpeedTest()
+            test.start(everything=True)
+            test.costs()
+            states = [r['state'] for r in test.state()['rows'].values()]
+            self.assertFalse(test.state()['running'])
+            self.assertIn('ok', states)
+            self.assertIn('wait', states)           # answered, not measured: shown as available
+
+    def test_sample_wants_an_archive(self):
+        for body, good in ((b'PK' + bytes(300000), True), (b'PK\x03\x04', True), (b'<html>', False), (b'', False)):
+            with patch.object(repo, '_open', return_value=FakeResp(body)):
+                self.assertEqual(repo.sample('https://m/', 1 << 17) is not None, good, body[:8])
+        with patch.object(repo, '_open', side_effect=OSError('down')):
+            self.assertIsNone(repo.sample('https://m/', 1))
 
     def test_fetch_falls_through_mirrors(self):
         calls = []
@@ -179,10 +306,31 @@ class ApiRuleTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         for target in (patch.object(repo, 'user_data_dir', return_value=Path(self.tmp.name)),
+                       patch.object(repo, 'sample', return_value=None),     # no network
                        patch.object(app, 'app_folder', return_value=Path(self.tmp.name))):
             target.start()
             self.addCleanup(target.stop)
         self.api = app.Api()
+
+    def test_empty_card_readers_are_not_offered(self):
+        class Worker:
+            def alive(self):
+                return True
+
+            def call(self, method, args):
+                drives = [dict(path='F:\\'), dict(path='G:\\')]
+                return drives if method == 'list_drives' else dict(drives=drives)
+        self.api._worker, self.api._cards = Worker(), None
+        with patch.object(app, 'has_media', side_effect=lambda root: root == 'G:\\'):
+            self.assertEqual(self.api.call('list_drives'), [dict(path='G:\\')])
+            self.assertEqual(self.api.call('initial')['drives'], [dict(path='G:\\')])
+
+    @unittest.skipUnless(sys.platform == 'win32', 'drive letters')
+    def test_has_media(self):
+        import os
+        free = next(c for c in 'ZYXWVUTSRQPONMLKJ' if not os.path.exists(c + ':\\'))
+        self.assertTrue(app.has_media(os.environ['SystemDrive'] + '\\'))
+        self.assertFalse(app.has_media(free + ':\\'))
 
     def test_only_the_latest_release_without_advanced_mode(self):
         with patch.object(repo, 'list_refs', return_value=(repo.summarize_refs(repo.parse_refs(advertisement())), 'ghfast')):
@@ -620,6 +768,43 @@ class PageTests(unittest.TestCase):
         self.assertIn('start(mockApi())', boot)
         self.assertNotIn('setTimeout', boot)
         self.assertIn('/mock/.test(location.hash', boot)
+
+
+class EffectPreviewTests(unittest.TestCase):
+    def test_builtin_cube_and_np3_grids(self):
+        import base64
+        import numpy as np
+        from tests.test_cloud_np3_builder import make_np3
+        from z30_extensions.host import builtin_luts, photo_lut
+        backend = gui.Api()
+        text = builtin_luts.read_preset_cube_text('fuji-nc')
+        size, rows = photo_lut.parse_cube_text(text)
+        want = np.clip(np.asarray(rows), 0, 1).reshape(-1) * 255
+        with tempfile.TemporaryDirectory() as folder:
+            cube, recipe, bad = (Path(folder) / n for n in ('a.cube', 'a.NP3', 'b.NP3'))
+            cube.write_text(text, encoding='utf-8')
+            recipe.write_bytes(make_np3())
+            bad.write_bytes(make_np3(base_id=0x01))
+            for args in (('builtin', 'fuji-nc'), ('file', str(cube))):
+                r = backend.preview_lut(*args)
+                self.assertTrue(r['ok'], r)
+                grid = np.frombuffer(base64.b64decode(r['grid_b64']), np.uint8)
+                self.assertEqual((r['size'], grid.size), (size, size ** 3 * 3))
+                self.assertLessEqual(np.abs(grid - want).max(), 0.51)
+            r = backend.preview_lut('file', str(recipe))
+            self.assertTrue(r['ok'], r)
+            grid = np.frombuffer(base64.b64decode(r['grid_b64']), np.uint8).reshape(33, 33, 33, 3)
+            # Red fastest: the red end of the first axis row is redder than its blue.
+            self.assertGreater(int(grid[0, 0, 32, 0]), int(grid[0, 0, 32, 2]) + 50)
+            self.assertGreater(int(grid[32, 0, 0, 2]), int(grid[32, 0, 0, 0]) + 50)
+            self.assertFalse(backend.preview_lut('file', str(bad))['ok'])
+        self.assertFalse(backend.preview_lut('builtin', 'nope')['ok'])
+        self.assertFalse(backend.preview_lut('file', '')['ok'])
+
+    def test_sample_photos_are_bundled(self):
+        found = app.Api.sample_images(None)
+        self.assertEqual([s['id'] for s in found], list(app.SAMPLES))
+        self.assertTrue(all(s['url'].startswith('data:image/jpeg;base64,/9j/') for s in found))
 
 
 class Issue81LutMultiSlotTests(unittest.TestCase):

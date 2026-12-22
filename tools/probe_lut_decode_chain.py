@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Bounded native execution of the upper JPEG decode chain that feeds effect input.
 
 Executes stock 0x10340766 mode 3 -> 0x10340440 -> 0x10390DCC with replaced

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF search-window builder probe (research SD module, v40, 2026-11-23).
  *
  * v39 showed that in auto-area AF-C the selection block window +0x92 follows
