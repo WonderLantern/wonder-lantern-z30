@@ -1205,21 +1205,13 @@ def build_rgb65_isp_yf4_from_cube_text(cube_text, out_path, title=None, source='
 def build_yf4_from_np3(np3_path, out_path, title=None):
     """Convert a Nikon .NP3 recipe into a 1 KiB Direct-ISP RGB65 .YF4 (MP01 + HS01 + RG01).
 
-    0310 Flexible Color (0x0020) recipes use the 60-control NX Studio-calibrated EXPEED 6
-    basis directly (fast, zero-dependency, calibrated against Nikon NX Studio). Legacy 0300
-    and non-Flexible bases fall back to the 65^3 sRGB evaluator + RGB65 LM compiler.
+    Only 0310 Flexible Color recipes: same white-box engine as Cloud Color (cloud_np3/service.py).
     """
-    from . import np3, np3_basis
-    recipe = np3.read_np3(np3_path)
+    from .cloud_np3 import service
+    recipe, tables = service.compile_np3(np3_path)
     final_title = title or recipe['name'] or Path(np3_path).stem
-    if np3_basis.can_compile_flexible_basis(recipe):
-        mipu, hs01, rg01 = np3_basis.compile_np3_flexible_to_isp(recipe)
-        res = build_rgb65_isp_yf4_from_tables(mipu, hs01, rg01, out_path, title=final_title, source=str(np3_path))
-        res['compiler'] = 'flexible_basis'
-    else:
-        grid65 = np3.evaluate_np3_grid65(recipe)
-        res = build_rgb65_isp_yf4_from_grid65(grid65, out_path, title=final_title, source=str(np3_path))
-        res['compiler'] = 'grid65_lm'
+    res = build_rgb65_isp_yf4_from_tables(*tables, out_path, title=final_title, source=str(np3_path))
+    res['compiler'] = 'whitebox'
     res['source_size'] = 65
     res['isp_only'] = True
     res['payload_sha256'] = res['header_sha256']

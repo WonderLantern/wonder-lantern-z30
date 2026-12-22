@@ -616,6 +616,8 @@ class Api:
                 info = np3.inspect_np3(p)
             except (OSError, ValueError) as error:
                 return dict(ok=False, error=str(error))
+            if info['unsupported']:
+                return dict(ok=False, key='np3_unsupported', error=info['unsupported'], detail=info['unsupported'])
             return dict(
                 ok=True, kind='np3', path=str(p), name=p.name,
                 stem=(info['name'] or p.stem)[:32], size=65,
@@ -630,24 +632,6 @@ class Api:
             return dict(ok=False, error=str(error))
         return dict(ok=True, kind='cube', path=str(p), name=p.name, stem=p.stem[:32], size=size)
 
-    def cloud_np3_env(self, hald_nef_path='', nx_dir=''):
-        """Return NX Studio / Hald NEF availability for the Cloud Color tab."""
-        from .host.cloud_np3 import service
-        return service.detect_environment(hald_nef_path or '', nx_dir or '')
-
-    def download_hald_nef(self, nx_dir=''):
-        """Download Z30_HaldMaster_v2.NEF into the per-user cache."""
-        from .host.cloud_np3 import service
-        if not self._busy.acquire(blocking=False):
-            return dict(ok=False, key='busy')
-        try:
-            service.download_hald_nef()
-            return service.detect_environment('', nx_dir or '')
-        except Exception as error:
-            return dict(ok=False, key='np3_failed', detail=str(error))
-        finally:
-            self._busy.release()
-
     def inspect_np3_file(self, path):
         """Validate an .NP3 file and return its UI summary."""
         from .host import np3
@@ -661,6 +645,8 @@ class Api:
             info = np3.inspect_np3(p)
         except (OSError, ValueError) as error:
             return dict(ok=False, error=str(error))
+        if info['unsupported']:
+            return dict(ok=False, key='np3_unsupported', error=info['unsupported'], detail=info['unsupported'])
         return dict(
             ok=True, path=str(p), name=p.name, stem=(info['name'] or p.stem)[:31],
             version=info['version'], base_name=info['base_name'],
@@ -674,9 +660,11 @@ class Api:
             return dict(ok=False, np3_slots=[])
         return dict(ok=True, folder=str(Path(folder)), np3_slots=card.inspect_np3_slots(Path(folder)))
 
-    def convert_cloud_np3(self, np3_path, folder, slot, title='', engine='auto', hald_nef_path='', overwrite=True,
+    def convert_cloud_np3(self, np3_path, folder, slot, title='', engine='', hald_nef_path='', overwrite=True,
                           nx_dir=''):
-        """Convert NP3_PATH into <FOLDER>/Z30/NP3/B<slot>.YF4."""
+        """Convert NP3_PATH into <FOLDER>/Z30/NP3/B<slot>.YF4.
+
+        ENGINE, HALD_NEF_PATH and NX_DIR are ignored: older builder pages still pass them."""
         from .host.cloud_np3 import service
         np3_path = (np3_path or '').strip()
         folder = _output_folder(folder)
@@ -696,10 +684,7 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            res = service.convert_np3_to_yf4(
-                np3_path, target, title=(title or '').strip(), engine=engine or 'auto',
-                hald_nef_path=(hald_nef_path or '').strip(), nx_dir=(nx_dir or '').strip(),
-            )
+            res = service.convert_np3_to_yf4(np3_path, target, title=(title or '').strip())
         except Exception as error:
             return dict(ok=False, key='np3_failed', detail=str(error))
         finally:
@@ -712,8 +697,6 @@ class Api:
             slot=idx,
             title=res['title'],
             bytes=res['bytes'],
-            engine_used=res['engine_used'],
-            nx_error=res.get('nx_error', ''),
             elapsed_s=res['elapsed_s'],
             np3_slots=card.inspect_np3_slots(Path(folder)),
         )

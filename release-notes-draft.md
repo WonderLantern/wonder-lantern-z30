@@ -21,11 +21,8 @@
 
 - **云创色彩（新功能，#88 / #92）**：
   - 机身：扩展菜单「图像效果 → 云创色彩」，以及可分配到自定义 `i` 菜单的原生横向拨盘条，用来切换 `Z30/NP3/B01..B16.YF4` 共 16 个 1 KiB Direct-ISP 预设。与照片 LUT 的目录、配置文件（`WL-NP3.CFG`）、槽位各自独立；开机恢复上次选中的槽位；开启时自动把原厂优化校准保持在「标准」，避免叠加偏色。
-  - 打包器：新增「云创色彩」页签，把 Nikon `.NP3` 配方直接转换成 1 KiB `.YF4` 并写进槽位。`0300` 和 `0310`（Flexible Color）配方都支持：
-    - 装了 NX Studio 时用它无界面渲染 Hald 色卡再拟合；
-    - 没装 NX Studio 或渲染失败时自动改用数学引擎，`0310` 配方用与照片 LUT `.NP3` 导入相同的 NX Studio 校准基函数。
-    - Hald 母片 NEF 已内置在打包好的程序里，下载版本固定并校验 SHA-256；macOS 上写卡同样会申请读卡权限。
-  - 已在 Z30 实机验证 `0300` 与 `0310` 预设的取景和拍照。转换方案来自 [z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)（MIT）。
+  - 打包器：新增「云创色彩」页签，把 Nikon `.NP3` 配方直接转换成 1 KiB `.YF4` 并写进槽位。使用内置的白盒引擎，不需要 NX Studio；5 个预设离线对比 NX Studio 渲染，平均 ΔE2000 为 1.4–2.2。只支持 `0310`（Flexible Color）配方，`0300` 和改过旧版色相滑块的配方会提示不支持。照片 LUT 的 `.NP3` 导入用同一引擎。引擎为 MIT-NC 许可，仅限非商业用途。
+  - 机身端已在 Z30 实机验证取景和拍照（用旧引擎转换的预设）；白盒引擎转换的预设待实机确认。转换方案来自 [z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)（MIT）。
 - **星空红光模式（新功能）**：扩展菜单「对焦与显示 → 星空红光模式」。
   - 模式 1：整块屏幕（取景、菜单、回放）变为纯红，有红光 / 暗红 / 极暗三档。
   - 模式 2：只让菜单、取景 HUD 和回放信息变红，有红 / 暗两档，使用硬件 GR0 Y2R 矩阵。
@@ -54,8 +51,8 @@
 
 - **Cloud Color (new, #88 / #92)**:
   - Camera: an extension menu page (Image effects → Cloud Color) and a native `i`-menu dial strip switch between 16 1 KiB Direct-ISP presets in `Z30/NP3/B01..B16.YF4`. Its folder, config (`WL-NP3.CFG`) and slots are separate from Photo LUT; the last slot is restored at boot, and the stock Picture Control is held at Standard while it is on.
-  - Builder: a new Cloud Color tab converts Nikon `.NP3` recipes (`0300` and `0310` Flexible Color) into 1 KiB `.YF4` slots. It renders a Hald chart headlessly with NX Studio when installed and falls back to a math engine otherwise; `0310` recipes then use the same NX Studio-calibrated basis as Photo LUT's `.NP3` import. The Hald master NEF ships inside the packaged builder, pinned and SHA-256 checked; macOS card access is requested as for LUTs.
-  - Verified on a Z30 with `0300` and `0310` presets. Based on [z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool) (MIT).
+  - Builder: a new Cloud Color tab converts Nikon `.NP3` recipes into 1 KiB `.YF4` slots with a built-in white-box engine; NX Studio is not needed. Mean ΔE2000 against NX Studio renders is 1.4–2.2 over 5 presets (offline). Only `0310` (Flexible Color) recipes are supported; `0300` recipes and ones with the legacy Hue slider changed are refused. Photo LUT's `.NP3` import uses the same engine. The engine is MIT-NC: non-commercial use only.
+  - The camera side is verified on a Z30 with presets from the previous engine; white-box presets still need a camera check. Based on [z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool) (MIT).
 - **Astro Red Night Mode (new)**: Focus & display → Red night mode. Mode 1 turns the whole display (live view, menus, playback) red, in red / dim / ultra-dim; Mode 2 tints only menus, the live-view HUD and playback info (red / dim) through the hardware GR0 Y2R matrix. Display only: photos, video and HDMI are unaffected. Included in `full`.
 - **Photo LUT (#82)**: one table format (DLTP v5); the 16/4 MiB reduced tiers and the in-camera LUT mode menu are gone, and a shot without a free 64 MiB block skips the LUT. In one scene (full-size JPEG 5568×3712, Pro400H, 100 %), the resident table processed the main image in 263–268 ms and full press to save return averaged 907.7 ms (600.5 ms with the LUT off); the first, cold DLTP load took about 340 ms. Small sample; high ISO, fine texture and bursts not yet covered (`docs/photo-lut-82.md`). New experimental high-precision table option (capture only): mean ΔE00 over the 34 built-ins 0.333 → 0.173, effective data 11.30 → 14.70 MiB. The capture hook rejects any overlapping Y/UV planes.
 - **Photo LUT live view**: 64 MiB tables get the `MP01 + HS01 + RG01` preview again (v5 EXPEED 6 model); the fit keeps its best stage and uses 17³ colours; new YS01 fits chroma per strength. Out-of-sample live view vs photo over the 34 built-ins, mean ΔE00: 1.72 / 1.43 / 1.14 / 0.68 at 100 / 75 / 50 / 25 %. A slot switch can no longer mix two LUTs in one live-view call (#93). Needs the new `WL.PATCH` and re-exported `.YF4` files; older files work as before.

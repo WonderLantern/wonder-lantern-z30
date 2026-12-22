@@ -421,8 +421,7 @@ class Api:
         s = read_settings()
         mirror = s.get('mirror') if s.get('mirror') in repo.MIRROR_IDS else 'auto'
         return dict(mirror=mirror, custom_prefix=s.get('custom_prefix', ''), advanced=bool(s.get('advanced')),
-                    last_mirror=s.get('last_mirror', ''),
-                    np3_nx_dir=s.get('np3_nx_dir', ''), np3_hald_path=s.get('np3_hald_path', ''))
+                    last_mirror=s.get('last_mirror', ''))
 
     def _mirrors(self):
         s = self._settings()
@@ -450,10 +449,6 @@ class Api:
             clean['advanced'] = bool(updates['advanced'])
         if 'language' in updates and updates['language'] in ('zh', 'en'):
             self._lang = updates['language']
-        if 'np3_nx_dir' in updates:
-            clean['np3_nx_dir'] = str(updates['np3_nx_dir'] or '').strip()
-        if 'np3_hald_path' in updates:
-            clean['np3_hald_path'] = str(updates['np3_hald_path'] or '').strip()
         write_settings(**clean)
         return self._settings()
 
@@ -673,23 +668,6 @@ class Api:
             file_types=('Nikon NP3 (*.np3;*.NP3)', 'All files (*.*)'),
         )
         return list(picked) if picked else []
-
-    def choose_hald_nef(self):
-        import webview
-        picked = self._window.create_file_dialog(
-            webview.FileDialog.OPEN, directory=str(self._base),
-            file_types=('Nikon NEF (*.nef;*.NEF)', 'All files (*.*)'),
-        )
-        return picked[0] if picked else None
-
-    def choose_nx_dir(self, current=''):
-        import webview
-        start = Path(current) if current else self._base
-        while not start.is_dir() and start != start.parent:
-            start = start.parent
-        picked = self._window.create_file_dialog(webview.FileDialog.FOLDER,
-                                                 directory=str(start if start.is_dir() else self._base))
-        return picked[0] if picked else None
 
     def open_folder(self, folder):
         if not folder:
