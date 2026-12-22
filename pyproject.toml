@@ -21,7 +21,7 @@ gui = ["keystone-engine==0.9.2", "numpy", "pywebview>=6", "PySide6>=6.5; sys_pla
 gui-exe = ["keystone-engine==0.9.2", "numpy", "pywebview>=6", "PySide6>=6.5; sys_platform == 'linux'", "QtPy; sys_platform == 'linux'", "pyinstaller>=6"]  # Keystone and NumPy ship inside the program.
 sound = ["keystone-engine==0.9.2"]
 video = ["keystone-engine==0.9.2"]
-verify = ["unicorn==2.1.4", "capstone>=5"]
+verify = ["unicorn==2.1.4", "capstone>=5", "pillow"]
 timing = ["comtypes>=1.4; sys_platform == 'win32'"]
 
 [tool.setuptools.packages.find]

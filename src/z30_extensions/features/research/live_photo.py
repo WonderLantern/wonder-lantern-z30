@@ -95,7 +95,8 @@ def compile_code():
         probe.write_text(f'#include "{SOURCE.as_posix()}"\n' + ''.join(
             f'char field_{name}[offsetof(struct live,{name})+1];\n' for name in FIELDS), encoding='utf-8')
         obj = temp / 'offsets.o'
-        subprocess.run([*cc, *FLAGS, '-c', str(probe), '-o', str(obj)], check=True)
+        compile_only = [flag for flag in cc if flag != '-fuse-ld=lld']      # clang rejects a linker flag here
+        subprocess.run([*compile_only, *FLAGS, '-c', str(probe), '-o', str(obj)], check=True)
         fields = {}
         for line in subprocess.check_output([nm, '-S', str(obj)], text=True).splitlines():
             part = line.split()
