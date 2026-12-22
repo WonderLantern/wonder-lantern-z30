@@ -21,6 +21,7 @@ import { t, tl, useLang } from '../../i18n/i18n';
 import { AccessCallout } from '../../shared/AccessCallout';
 import { SlotsGrid } from '../../shared/SlotsGrid';
 import { TargetCard } from '../../shared/TargetCard';
+import { PreviewPanel } from '../preview/PreviewPanel';
 import { firstFreeLutSlot, foldRange, LUT_SLOTS, lutOverflow, pad2 } from './lutState';
 
 /** .cube 检查回复里用到的字段（inspect_cube）。 */
@@ -236,6 +237,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   });
 
   return (
+    <>
     <div className="panel">
       <div className="seg-row" role="tablist" aria-label={t('tab_lut')}>
         <button
@@ -408,5 +410,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         )
       ) : null}
     </div>
+    <PreviewPanel bridge={bridge} />
+    </>
   );
 }
