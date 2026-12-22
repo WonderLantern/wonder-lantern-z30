@@ -1,0 +1,55 @@
+/* 设计 token —— 设计文档 §5.3。三种主题状态：系统浅色 / 系统深色（未显式选择时）/ 显式深色。 */
+
+:root {
+  color-scheme: light;
+
+  --canvas: #ffffff;
+  --panel: #fafafa;
+  --elev: #f5f5f7;
+  --hairline: #e3e3e6;
+  --ink: #1d1d1f;
+  --ink-2: #6e6e73;
+  --ink-3: #9a9aa0;
+  --accent: #f5b83d;
+  --accent-ink: #1a1405;
+  --accent-text: #8a6208;
+  --accent-soft: rgba(245, 184, 61, 0.13);
+
+  /* 预览区固定色，不随主题切换 */
+  --pv-bg: #202022;
+  --pv-line: #3a3a3e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    --canvas: #1c1c1e;
+    --panel: #242426;
+    --elev: #2a2a2d;
+    --hairline: #38383a;
+    --ink: #f2f2f2;
+    --ink-2: #9a9a9e;
+    --ink-3: #6c6c70;
+    --accent: #e2a21f;
+    --accent-ink: #1a1405;
+    --accent-text: #f0b543;
+    --accent-soft: rgba(226, 162, 31, 0.16);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --canvas: #1c1c1e;
+  --panel: #242426;
+  --elev: #2a2a2d;
+  --hairline: #38383a;
+  --ink: #f2f2f2;
+  --ink-2: #9a9a9e;
+  --ink-3: #6c6c70;
+  --accent: #e2a21f;
+  --accent-ink: #1a1405;
+  --accent-text: #f0b543;
+  --accent-soft: rgba(226, 162, 31, 0.16);
+}

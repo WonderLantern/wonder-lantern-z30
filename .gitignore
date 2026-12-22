@@ -52,6 +52,11 @@
 /reference/
 /deliverables/
 /vendor/
+node_modules/
+/frontend/dist/
+/frontend/coverage/
+/frontend/test-results/
+/frontend/playwright-report/
 *.asm
 *.dll
 *.DLL
