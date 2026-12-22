@@ -6,6 +6,7 @@ import { createMockApi, parseScenarios } from '../mock/mockApi';
 import type {
   ApiReply,
   BootInfo,
+  Lang,
   SampleImage,
   Settings,
   VersionSel,
@@ -16,7 +17,7 @@ export type { ApiReply };
 
 export interface BuilderBridge {
   boot(): Promise<BootInfo>;
-  save_settings(s: Partial<Settings>): Promise<unknown>;
+  save_settings(s: Partial<Settings> & { language?: Lang }): Promise<unknown>;
   versions(refresh?: boolean): Promise<ApiReply>;
   commits(branch?: string): Promise<ApiReply>;
   select_version(sel: VersionSel): Promise<unknown>;

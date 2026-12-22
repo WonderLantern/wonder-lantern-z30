@@ -8,10 +8,14 @@
 import { useEffect } from 'react';
 import { callApi, has } from '../bridge/api';
 import type { ApiReply, CardInfo, DriveInfo, Outputs } from '../bridge/types';
+import { appStore } from './appStore';
 import { useStoreValue, type Store, createStore } from './store';
 import { cardStatusOf, outputPath, type OverrideChoice } from './target';
 
 export type Page = 'build' | 'lut' | 'sound' | 'np3';
+
+/** Firmware source check states (old S.srcState). */
+export type SrcState = 'empty' | 'wait' | 'ok' | 'bad' | 'missing';
 
 export interface TargetState {
   page: Page;
@@ -26,7 +30,7 @@ export interface TargetState {
   drives: DriveInfo[];
   outputs: Outputs | null;
   source: string;
-  srcOk: boolean;
+  srcState: SrcState;
   versionReady: boolean;
 }
 
@@ -44,7 +48,7 @@ export function initialTargetState(): TargetState {
     drives: [],
     outputs: null,
     source: '',
-    srcOk: false,
+    srcState: 'empty',
     versionReady: false,
   };
 }
@@ -84,11 +88,34 @@ export function applyInitial(info: { drives?: DriveInfo[]; outputs?: Outputs; so
     });
     return;
   }
-  update({ drives, outputs, source: st.source || info.source || '', folders: { lut: outputs.lut, sound: outputs.sound, np3: outputs.np3 } });
+  // Without a card the per-page folders keep whatever the user had typed and
+  // fall back to the local defaults (old onVersionReady keeps non-empty values).
+  update({
+    drives, outputs, source: st.source || info.source || '',
+    folders: {
+      lut: st.folders.lut || outputs.lut,
+      sound: st.folders.sound || outputs.sound,
+      np3: st.folders.np3 || outputs.np3,
+    },
+  });
 }
 
-export function setFirmwareSource(value: string, ok: boolean): void {
-  update({ source: value, srcOk: ok });
+export function setFirmwareSource(value: string, state: SrcState): void {
+  update({ source: value, srcState: state });
+}
+
+/** Firmware source check (old checkSource): trims, then asks the worker; a
+ *  newer value typed meanwhile wins over a stale reply. */
+export async function checkSource(value?: string): Promise<void> {
+  const st0 = targetStore.getState();
+  const val = (value ?? st0.source).trim();
+  update({ source: val, srcState: val ? 'wait' : 'empty' });
+  if (!val) return;
+  const r = await callApi('check_source', [val]);
+  if (targetStore.getState().source !== val) return;
+  const state: SrcState = typeof r === 'string' && ['ok', 'missing', 'bad'].includes(r) ? (r as SrcState) : 'missing';
+  update({ srcState: state });
+  if (state === 'ok' && targetStore.getState().mode) void inspectTarget();
 }
 
 export function setVersionReady(ready: boolean): void {
@@ -100,13 +127,16 @@ export function setOverride(choice: OverrideChoice): void {
 }
 
 /** Build-page target selection: syncs all three page folders like the old
- *  selectTarget('drive'). Per-page drive selects go through setCustomFolder. */
-export function selectDrive(path: string): void {
+ *  selectTarget('drive'). Per-page drive selects go through setCustomFolder.
+ *  requestAccess asks macOS for card access during the inspect. */
+export function selectDrive(path: string, requestAccess = false): void {
   update({
     mode: 'drive', path, folders: { lut: path, sound: path, np3: path },
     lutSlotAuto: true, np3SlotAuto: true, card: null, override: null,
   });
-  void inspectTarget();
+  // The old selectTarget also dropped the finished result and the pinned step.
+  appStore.setState(s => ({ ...s, result: null, opened: null }));
+  void inspectTarget(requestAccess);
 }
 
 export function setCustomFolder(page: Page, value: string): void {
@@ -140,7 +170,7 @@ export async function inspectTarget(requestAccess = false): Promise<void> {
   update({ cardBusy: true });
   let ci: ApiReply = { ok: false, status: 'unknown' };
   if (page === 'build') {
-    if (has('inspect_card')) ci = await callApi('inspect_card', [folder, st0.srcOk ? st0.source : '', false], requestAccess);
+    if (has('inspect_card')) ci = await callApi('inspect_card', [folder, st0.srcState === 'ok' ? st0.source : '', false], requestAccess);
     else if (has('folder_state')) ci = { ok: true, status: 'legacy' };
   } else if (page === 'lut') {
     if (has('inspect_card')) ci = await callApi('inspect_card', [folder, '', true], requestAccess);

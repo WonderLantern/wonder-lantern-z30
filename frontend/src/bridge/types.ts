@@ -39,6 +39,59 @@ export interface Settings {
   advanced: boolean;
 }
 
+export interface BuildOk {
+  ok: true;
+  job: 'patch' | 'loader';
+  files?: string[];
+  resident_id?: string;
+  sha256?: string;
+  patch_bytes?: number;
+  mods?: string[];
+  folder?: string;
+  fat32_compat?: boolean;
+}
+
+export interface BuildFail {
+  ok: false;
+  job: 'patch' | 'loader';
+  key?: string;
+  detail?: string;
+  error?: string;
+}
+
+export type BuildResult = BuildOk | BuildFail;
+
+export interface FeatureMod {
+  id: string;
+  title: string;
+  file: string;
+}
+
+/** Feature metadata of the selected version (initial() reply extras). */
+export interface FeatureInfo {
+  presets: string[];
+  full: string[];
+  titles: Partial<Record<Lang, Record<string, string>>>;
+  labels?: Partial<Record<Lang, Record<string, string>>>;
+  mods: FeatureMod[];
+}
+
+export type MirrorSpeedRowState = 'check' | 'wait' | 'speed' | 'ok' | 'slow' | 'down';
+
+export interface MirrorSpeedRow {
+  state: MirrorSpeedRowState;
+  rate?: number;
+  first?: number;
+}
+
+/** Reply of speed_state/speed_test (repo.SpeedTest.state). */
+export interface SpeedState {
+  running: boolean;
+  everything: boolean;
+  best: string;
+  rows: Record<string, MirrorSpeedRow>;
+}
+
 export interface MirrorInfo {
   id: string;
   name: string;
@@ -138,9 +191,14 @@ export interface CardInfo {
   status?: string;
   card_version?: string;
   expected_version?: string;
+  /** Resident ids when the card predates versioned loaders. */
+  card_resident_id?: string;
+  expected_resident_id?: string;
   has_patch?: boolean;
   lut_slots?: LutSlot[];
   np3_slots?: Np3SlotInfo[];
+  /** PAT file sync state on FAT32 cards (old fat32_pat_sync). */
+  fat32_pat_sync?: 'missing' | 'mismatch' | 'ok';
   key?: string;
   detail?: string;
 }
@@ -149,7 +207,12 @@ export interface InitialInfo {
   drives: DriveInfo[];
   builtin_luts: BuiltinLut[];
   outputs: Outputs;
-  mods?: unknown[];
+  source?: string;
+  presets?: string[];
+  full?: string[];
+  titles?: Partial<Record<Lang, Record<string, string>>>;
+  labels?: Partial<Record<Lang, Record<string, string>>>;
+  mods?: FeatureMod[];
 }
 
 export interface PreviewResult {

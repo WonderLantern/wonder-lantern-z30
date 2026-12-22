@@ -2,12 +2,17 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { useEffect, useRef } from 'react';
-import { setMethods, type BuilderBridge } from '../bridge/api';
-import type { BuiltinLut, DriveInfo, Outputs } from '../bridge/types';
-import { setLang, t, type TextKey } from '../i18n/i18n';
+import { setBridgeForTesting, setMethods, type BuilderBridge } from '../bridge/api';
+import type { VersionStatus, VersionsInfo } from '../bridge/types';
+import { setLang, t, useLang, type TextKey } from '../i18n/i18n';
 import { appStore, useAppValue } from '../state/appStore';
 import { outputPath } from '../state/target';
-import { applyInitial, setActivePage, setVersionReady, startPollDrives, targetStore, type Page } from '../state/targetStore';
+import { setActivePage, setVersionReady, startPollDrives, targetStore, type Page } from '../state/targetStore';
+import { availableUpdate, isLatest, landInitial, runBoot2, stopVersionPoll, verLabel } from '../features/install/versionFlow';
+import { InstallPage } from '../features/install/InstallPage';
+import { SettingsModal } from './SettingsModal';
+import { VersionModal } from './VersionModal';
+import type { BuilderUpdateBanner } from '../state/appStore';
 import './tokens.css';
 import { TabBar } from './TabBar';
 
@@ -23,12 +28,18 @@ interface AppProps {
 }
 
 /** The app shell: one boot sequence on mount (old start/boot2/pollDrives),
- *  the tab bar, the active page placeholder and the status tip. Pages render
- *  nothing until real data arrives — no fake data without a bridge. */
+ *  the version chip + settings gear, the update banner, the tab bar and the
+ *  active page. Pages render nothing until real data arrives. */
 export function App(props: AppProps): JSX.Element {
   const started = useRef(false);
   const tab = useAppValue(s => s.tab);
   const theme = useAppValue(s => s.theme);
+  const vstat = useAppValue(s => s.vstat);
+  const vers = useAppValue(s => s.vers);
+  const verModalOpen = useAppValue(s => s.verModalOpen);
+  const settingsOpen = useAppValue(s => s.setModalOpen);
+  const banner = useAppValue(s => s.updateBanner);
+  useLang();
 
   useEffect(() => {
     if (started.current) return;
@@ -36,6 +47,7 @@ export function App(props: AppProps): JSX.Element {
     let stop: (() => void) | null = null;
     void (async () => {
       try {
+        setBridgeForTesting(props.bridge);
         const boot = await props.bridge.boot();
         setLang(boot.language);
         appStore.setState(s => ({
@@ -54,18 +66,9 @@ export function App(props: AppProps): JSX.Element {
         if (vstat.state === 'ready') {
           setMethods(vstat.methods ?? []);
           setVersionReady(true);
-          const info = await props.bridge.call('initial');
-          if (info && typeof info === 'object' && !Array.isArray(info)) {
-            const drives = Array.isArray(info.drives) ? (info.drives as DriveInfo[]) : [];
-            const outputs =
-              info.outputs && typeof info.outputs === 'object' && !Array.isArray(info.outputs)
-                ? (info.outputs as Outputs)
-                : null;
-            const builtinLuts = Array.isArray(info.builtin_luts) ? (info.builtin_luts as BuiltinLut[]) : [];
-            const source = typeof info.source === 'string' ? info.source : '';
-            applyInitial({ drives, outputs: outputs ?? undefined, source });
-            appStore.setState(s => ({ ...s, drives, outputs, builtinLuts }));
-          }
+          await landInitial();
+        } else {
+          await runBoot2(props.bridge);
         }
       } catch (e) {
         appStore.setState(s => ({ ...s, bootError: String(e) }));
@@ -81,6 +84,7 @@ export function App(props: AppProps): JSX.Element {
     })();
     return () => {
       stop?.();
+      stopVersionPoll();
     };
   }, [props.bridge]);
 
@@ -106,11 +110,60 @@ export function App(props: AppProps): JSX.Element {
 
   return (
     <div className="app">
+      <header className="hdr">
+        <button type="button" className="chip" onClick={() => appStore.setState(s => ({ ...s, verModalOpen: true }))}>
+          <span className={`dot ${verDotCls(vstat)}`} /> {verChipText(vstat, vers)}
+        </button>
+        <span className="sp" />
+        <button type="button" className="btn sm" title={t('settings')} onClick={() => appStore.setState(s => ({ ...s, setModalOpen: true }))}>⚙</button>
+      </header>
       <TabBar tab={tab} onSelect={selectTab} />
-      <main>
-        <h2>{t(TAB_KEY[tab])}</h2>
-      </main>
+      {banner ? <UpdateBanner bridge={props.bridge} banner={banner} /> : null}
+      {tab === 'build' ? <InstallPage bridge={props.bridge} /> : <main><h2>{t(TAB_KEY[tab])}</h2></main>}
+      <SettingsModal bridge={props.bridge} open={settingsOpen} onClose={() => appStore.setState(s => ({ ...s, setModalOpen: false }))} />
+      <VersionModal bridge={props.bridge} open={verModalOpen} onClose={() => appStore.setState(s => ({ ...s, verModalOpen: false }))} />
       <div className="tip" id="tip"></div>
+    </div>
+  );
+}
+
+function verDotCls(vstat: VersionStatus): string {
+  if (vstat.state === 'ready') return 'ok';
+  if (vstat.state === 'error') return 'bad';
+  return 'busy';
+}
+
+/** Old renderVersionChip 728–745: state text with the offline suffix. */
+function verChipText(vstat: VersionStatus, vers: VersionsInfo | null): string {
+  const pct = vstat.total ? Math.round(((vstat.done ?? 0) / vstat.total) * 100) : 0;
+  const prog = vstat.total ? `${pct}%` : `${Math.round((vstat.done ?? 0) / 1048576)} MB`;
+  switch (vstat.state) {
+    case 'idle':
+      return '—';
+    case 'downloading':
+      return t('ver_dl', { v: verLabel(vstat.sel), p: prog });
+    case 'starting':
+      return t('ver_starting');
+    case 'ready': {
+      const sel = vstat.sel;
+      const suffix = sel && !isLatest(sel) ? t('new_ver', { v: availableUpdate()?.name ?? '' }) : t('latest');
+      const offline = vers && !vers.online && vers.error ? ` · ${t('offline')}` : '';
+      return `${verLabel(sel)} · ${suffix}${offline}`;
+    }
+    case 'error':
+      return t('ver_err');
+  }
+}
+
+function UpdateBanner(props: { bridge: BuilderBridge; banner: BuilderUpdateBanner }): JSX.Element {
+  const b = props.banner;
+  return (
+    <div className="ubanner">
+      <span>⬆ {t('update_found', { v: b.latest })}</span>
+      <span className="sp" />
+      {b.mirrorUrl ? <button type="button" className="btn sm" onClick={() => void props.bridge.open_url(b.mirrorUrl)}>{t('dl_mirror')}</button> : null}
+      <button type="button" className="btn sm" onClick={() => void props.bridge.open_url(b.url)}>{t('dl_github')}</button>
+      <button type="button" className="btn sm" onClick={() => appStore.setState(s => ({ ...s, updateBanner: null }))}>✕</button>
     </div>
   );
 }
