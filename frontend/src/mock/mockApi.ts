@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+/* Port of the old page's canned backend (page.html mockApi), hung on the
+   BuilderBridge shape, plus scenario flags for tests: #mock+overflow widens
+   builtin_luts past the visible grid, #mock+access answers the access-pending
+   reply macOS sends before storage-card confirmation, #mock+sound makes the
+   shutter-sound example/save succeed. */
+import type { BuilderBridge } from '../bridge/api';
+import type { ApiReply, Settings, VersionSel, VersionStatus } from '../bridge/types';
+
+export interface Scenarios {
+  mock: boolean;
+  overflow: boolean;
+  access: boolean;
+  sound: boolean;
+}
+
+/** Flags live as plain words in the hash or the query string. */
+export function parseScenarios(hash: string, search: string): Scenarios {
+  const all = hash + search;
+  return {
+    mock: /mock/.test(all),
+    overflow: /overflow/.test(all),
+    access: /access/.test(all),
+    sound: /sound/.test(all),
+  };
+}
+
+function bytesToB64(bytes: Uint8Array): string {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+
+function writeAscii(data: Uint8Array, offset: number, text: string): void {
+  for (let i = 0; i < text.length; i++) data[offset + i] = text.charCodeAt(i);
+}
+
+/** 8 kHz mono 16-bit canonical WAV — 0.5 s of an 880 Hz test tone. */
+function exampleWavB64(): string {
+  const rate = 8000;
+  const samples = 4000;
+  const data = new Uint8Array(44 + samples * 2);
+  const view = new DataView(data.buffer);
+  writeAscii(data, 0, 'RIFF');
+  view.setUint32(4, 36 + samples * 2, true);
+  writeAscii(data, 8, 'WAVE');
+  writeAscii(data, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(data, 36, 'data');
+  view.setUint32(40, samples * 2, true);
+  for (let i = 0; i < samples; i++) {
+    view.setInt16(44 + i * 2, Math.round(12000 * Math.sin((2 * Math.PI * 880 * i) / rate)), true);
+  }
+  return bytesToB64(data);
+}
+
+const pad2 = (n: number): string => String(n).padStart(2, '0');
+
+/** Preview in a plain browser (no Python): canned answers for every call. */
+export function createMockApi(): BuilderBridge {
+  const sc = parseScenarios(window.location.hash, window.location.search);
+  const presets = ['full', 'liveview-dual', 'shutter-sound', 'm900', 'video-rot', 'aspect-profiles', 'photo-zebra', 'date-stamp', 'film-grain', 'photo-lut', 'gyro-evr'];
+  const titles = { zh: { full: '全部功能', 'liveview-dual': '直方图＋水平仪', 'shutter-sound': '自定义快门声', m900: 'M 档 900 秒', 'video-rot': '视频自动方向', 'aspect-profiles': '多画幅', 'photo-zebra': '照片斑马纹', 'date-stamp': '日期水印', 'film-grain': '胶片颗粒', 'photo-lut': '照片 LUT', 'gyro-evr': '陀螺仪防抖' }, en: { full: 'Everything' } };
+  const drives = [{ path: 'E:\\', name: 'E: (NIKON Z 30)', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: true }];
+  let settings: Settings = { mirror: 'auto', custom_prefix: '', advanced: false };
+  const builtinLuts = sc.overflow
+    ? Array.from({ length: 20 }, (_, i) => ({ id: `ov${i + 1}`, zh: `溢出预设 ${i + 1}`, en: `Overflow LUT ${i + 1}`, title: `Overflow LUT ${i + 1}`, size: 33 }))
+    : [{ id: 'a', zh: '电影质感', en: 'Film Look', title: 'Film Look', size: 33 }, { id: 'b', zh: '夜景', en: 'Night', title: 'Night', size: 33 }];
+  const vers = {
+    online: true, error: '', mirror: '', checked_at: 0, stale: false,
+    latest: { name: 'v0.7.0', sha: 'ffa4cc473d17553020dd17930937a44005e6b15a' },
+    releases: [{ name: 'v0.7.0', sha: 'ffa4cc473d17553020dd17930937a44005e6b15a', cached: true }, { name: 'v0.6.0', sha: '811ee9e7617f3a7cb59dea5773b0cef4c71b6e8e' }, { name: 'v0.5.0', sha: 'b59543cca72f26b4ad714b2b715e66e63ec693b6' }],
+    tags: [], branches: [{ name: 'main', sha: '81a3aff7a32514ef9b37913c1d019448e9c94a6f' }, { name: 'experimental', sha: 'd7bfb2dc60e3892d7b792d513c4ee6f6a4d3ef57' }], downloaded: [],
+    builtin: { label: 'v0.7.0', is_latest: true },
+  };
+  let status: VersionStatus = { state: 'idle' };
+  const accessReply = (detail: string): ApiReply => ({ ok: false, status: 'access', key: 'card_access', detail, lut_slots: [], np3_slots: [] });
+  const backend: Record<string, (...args: unknown[]) => ApiReply> = {
+    initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, mods: [] }),
+    check_source: () => 'ok',
+    list_drives: () => drives,
+    inspect_card: f => (sc.access ? accessReply(String(f)) : f === 'E:\\'
+      ? { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', has_patch: true, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] }
+      : { ok: false, status: 'missing', lut_slots: [] }),
+    build: m => ({ ok: true, folder: 'E:\\', files: [m === 'loader' ? 'E:\\EG209020.BIN' : 'E:\\Z30\\WL.PATCH'], resident_id: '0xf9eb127c', patch_bytes: 409864 }),
+    example_sound: () => (sc.sound ? { ok: true, name: '示例 1.wav', data_b64: exampleWavB64() } : { ok: false }),
+    save_sound: (...args) => (sc.sound
+      ? { ok: true, folder: String(args[0] ?? ''), file: 'SND00001.WAV', rel: 'SND00001.WAV', bytes: 8044, samples: 4000, duration_ms: 500 }
+      : { ok: false, key: 'sound_failed', detail: 'preview' }),
+    // A 2^3 grid: warm, slightly faded.
+    preview_lut: () => {
+      const warm = [255, 240, 205];
+      const dark = [30, 20, 25];
+      const grid = Uint8Array.from({ length: 24 }, (_, i) => ((((i / 3) | 0) >> (i % 3)) & 1 ? warm[i % 3] : dark[i % 3]) ?? 0);
+      return { ok: true, size: 2, grid_b64: bytesToB64(grid) };
+    },
+    convert_builtin_lut: () => ({ ok: false, key: 'lut_failed', detail: 'preview' }),
+    inspect_np3_file: p => ({ ok: true, path: p, name: String(p).split(/[\\/]/).pop(), stem: 'MockNP3', version: '0310', base_name: 'Flexible (Standard)', monochrome: false, has_curve: true }),
+    inspect_np3_slots: f => (sc.access
+      ? accessReply(String(f))
+      : { ok: true, folder: String(f ?? 'E:\\'), np3_slots: Array.from({ length: 16 }, (_, i) => ({ slot: i + 1, rel: `Z30/NP3/B${pad2(i + 1)}.YF4`, exists: false, bytes: 0, title: '', valid: false, isp_only: false })) }),
+    convert_cloud_np3: () => ({ ok: false, key: 'np3_failed', detail: 'preview' }),
+    delete_cloud_np3_slot: () => ({ ok: true, np3_slots: [] }),
+  };
+  return {
+    boot: async () => ({ language: 'zh', builder: 'preview', code: 'preview', settings, frozen: false, mirrors: [{ id: 'ghfast', name: 'ghfast.top' }, { id: 'ghproxy', name: 'gh-proxy.com' }, { id: 'direct', name: 'GitHub' }], selection: null }),
+    versions: async () => vers,
+    select_version: (sel: VersionSel) => {
+      status = { state: 'downloading', sel, done: 0, total: 12900000, mirror: 'ghfast' };
+      const tick = (): void => {
+        status = { ...status, done: (status.done ?? 0) + 2500000 };
+        if ((status.done ?? 0) >= 12900000) status = { state: 'ready', sel, methods: Object.keys(backend).concat(['convert_lut', 'inspect_cube']) };
+        else setTimeout(tick, 200);
+      };
+      setTimeout(tick, 200);
+      return Promise.resolve({ ok: true });
+    },
+    speed_state: async () => ({ running: false, best: 'ghproxy', rows: { ghfast: { state: 'ok', rate: 2.1e6 }, ghproxy: { state: 'ok', rate: 5.2e6 }, direct: { state: 'down' } } }),
+    speed_test: async () => ({ running: false, best: '', rows: {} }),
+    version_status: async () => status,
+    cancel_download: async () => true,
+    commits: async () => ({ ok: true, commits: [{ sha: '833b10f0000000000000000000000000000000ab', title: 'Core API v8', date: '2026-12-08' }] }),
+    call: async (m, args) => {
+      const fn = backend[m];
+      return fn ? fn(...(args ?? [])) : { ok: false, key: 'failed', detail: 'preview' };
+    },
+    save_settings: async u => {
+      settings = { ...settings, ...u };
+      return settings;
+    },
+    choose_source: async () => null,
+    choose_folder: async () => null,
+    choose_cube: async () => null,
+    choose_np3: async () => [],
+    sample_images: async () => [],
+    open_folder: async () => true,
+    open_url: async () => true,
+    builder_update: async () => ({ ok: true, newer: false }),
+    shutdown: async () => undefined,
+  };
+}

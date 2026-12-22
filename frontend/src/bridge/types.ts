@@ -165,5 +165,7 @@ export interface SampleImage {
   url: string;
 }
 
-/** Any reply from the worker call chain: dict replies, string lists, or null. */
-export type ApiReply = Record<string, unknown> | string[] | null;
+/** Any reply from the worker call chain: dict replies, bare strings
+ *  (check_source answers 'ok' | 'missing' | 'bad'), arrays (dict lists from
+ *  list_drives, string lists from choose_np3), or null. */
+export type ApiReply = Record<string, unknown> | string | unknown[] | null;

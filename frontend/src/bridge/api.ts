@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { t, type TextKey } from '../i18n/i18n';
+import { createMockApi, parseScenarios } from '../mock/mockApi';
 import type {
   ApiReply,
   BootInfo,
@@ -47,7 +48,8 @@ export function getBridge(): BuilderBridge | null {
 }
 
 function wrapPywebview(): BuilderBridge {
-  const api = window.pywebview.api;
+  const api = window.pywebview?.api;
+  if (!api) throw new Error('pywebview api unavailable');
   const invoke = (name: string): ((...args: unknown[]) => Promise<unknown>) => {
     const fn = api[name];
     if (typeof fn !== 'function') {
@@ -80,11 +82,16 @@ function wrapPywebview(): BuilderBridge {
 }
 
 /** Resolve the one bridge for this page. Hash/search containing "mock" selects
- *  the mock backend (wired by the mock module); otherwise the pywebview api is
- *  wrapped as soon as it is present — without any timeout fallback: until
- *  pywebviewready fires the promise stays pending and the page shows no data. */
+ *  the canned mock backend (page preview in a plain browser); otherwise the
+ *  pywebview api is wrapped as soon as it is present — without any timeout
+ *  fallback: until pywebviewready fires the promise stays pending and the page
+ *  shows no data. */
 export function resolveBridge(): Promise<BuilderBridge> {
   if (bridge) return Promise.resolve(bridge);
+  if (parseScenarios(window.location.hash, window.location.search).mock) {
+    bridge = createMockApi();
+    return Promise.resolve(bridge);
+  }
   return new Promise(resolve => {
     const ready = (): void => {
       bridge = wrapPywebview();
