@@ -405,6 +405,9 @@ jobs:
           cp dist/page.html /tmp/first.html
           npm run build
           cmp dist/page.html /tmp/first.html
+          # The page.html committed at src/wl_builder/page.html must equal the freshly
+          # built one too (the step runs in frontend/, hence the ../ prefix).
+          cmp dist/page.html ../src/wl_builder/page.html
       - uses: actions/setup-python@v5
         with: { python-version: '3.14' }
       - run: pip install pytest && python -m pytest tests/test_frontend_artifact.py -v
