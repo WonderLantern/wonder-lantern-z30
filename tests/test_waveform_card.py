@@ -251,6 +251,47 @@ class WaveformCardTests(unittest.TestCase):
                     self.assertLessEqual(ry + rh, by + bh)
                     self.assertEqual(d[5:], (0, 0, 0))
 
+    def test_movie_frame_height(self):
+        """The movie live view scans out fewer rows than 480: all modes draw, and only from those rows."""
+        from z30_extensions.features.liveview import waveform_blob
+        cam = self._boot()
+        sp_base = 0xE0010000 - 0x200
+        wf_addr = 0xD0DF0000
+        cam.uc.mem_map(wf_addr, 0x4000)
+        cam.uc.mem_write(wf_addr, waveform_blob.PAYLOAD)
+        cam.uc.mem_write(0xC181F6FC, b'\x02')
+        cam.uc.mem_write(HIST_OBJ + 0x28, struct.pack('<I', 1))
+
+        def paint(mode, width, height):
+            self.rects.clear()
+            self.commits.clear()
+            self.range_calls.clear()
+            cam.uc.mem_write(LCD_BASE + 0x204, struct.pack('<I', (height << 16) | width))
+            for reg, value in ((UC_ARM_REG_SP, sp_base), (UC_ARM_REG_R0, HIST_OBJ), (UC_ARM_REG_R1, mode),
+                               (UC_ARM_REG_R2, 0), (UC_ARM_REG_R3, 0), (UC_ARM_REG_LR, RET_STOP | 1)):
+                cam.uc.reg_write(reg, value)
+            cam.uc.emu_start(wf_addr | 1, RET_STOP, count=2_000_000)
+            self.assertEqual(cam.r(UC_ARM_REG_PC), RET_STOP)
+            return cam.r(UC_ARM_REG_R0)
+
+        for height in (400, 404, 408, 480):
+            # Black picture; white in the rows below it, which must not be sampled.
+            cam.uc.mem_write(Y_PLANE, bytes([16]) * (Y_PITCH * height) + bytes([235]) * (Y_PITCH * (482 - height)))
+            for mode in (1, 2, 3, 4):
+                with self.subTest(height=height, mode=mode):
+                    self.assertEqual(paint(mode, 720, height), 1)
+                    self.assertEqual(self.commits, [0])
+                    self.assertEqual(self.range_calls[0][:2], (Y_PLANE, Y_PITCH * height))
+                    if mode == 1:
+                        # Trace rects follow the background, 5 graticules and 2 borders.
+                        self.assertTrue(self.rects[8:])
+                        self.assertTrue(all(box[1] > 360 for box, _, _ in self.rects[8:]))
+
+        for width, height in ((720, 0), (720, 481), (640, 480), (0, 0)):
+            with self.subTest(width=width, height=height):
+                self.assertEqual(paint(1, width, height), 0)  # stock histogram instead
+                self.assertEqual((self.rects, self.commits), ([], []))
+
 
 if __name__ == '__main__':
     unittest.main()

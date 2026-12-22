@@ -51,7 +51,8 @@
   - 直方图采样与控件门控（`0x1044FF70`、`0x1036E8B4`）按当前 DISP 页的直方图位动态放行；同时兼容 `portrait-ui`（竖拿隐藏原厂直方图掩码时保持不叠加）。
 - **示波器绘制载荷**（[waveform_card.c](../modules/waveform/waveform_card.c)）：
   - 直接挂钩原厂直方图绘制入口 `HISTOGRAM_DRAW`（`0x103245FE`），借鉴了 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的挂点架构。
-  - 零内存池分配、零 `VG_IMAGE` / scissor 冲突、零递归：直接读取硬件 LCD 控制器（`0x20144000`）当前 720×480 活动帧槽的 Y / UV 平面，通过原厂缓存区间服务（`0x10035AAC`）执行 D-cache 失效，再读取原厂直方图几何框坐标（`0x1073F8AC` ＋ 输出上下文 `0xC1821E29`），调用原厂矩形绘制（`0x1032B86C`）与提交（`0x10455E1A`）完成绘制。
+  - 零内存池分配、零 `VG_IMAGE` / scissor 冲突、零递归：直接读取硬件 LCD 控制器（`0x20144000`）当前活动帧槽的 Y / UV 平面（宽 720；行数按 `+0x204` 报告的实际值取样，接受 360–480），通过原厂缓存区间服务（`0x10035AAC`）执行 D-cache 失效，再读取原厂直方图几何框坐标（`0x1073F8AC` ＋ 输出上下文 `0xC1821E29`），调用原厂矩形绘制（`0x1032B86C`）与提交（`0x10455E1A`）完成绘制。
+  - 照片和视频取景都显示。早期版本只接受 480 行，视频界面不显示示波器；放宽行数后，用户实机确认视频待机和录制中都正常（2026-12-22，`movie-wave1`）。USB 只读实测：照片取景 720×480，视频取景 720×404，格式（`0x300104`）和行距（768）相同；录制中的行数未单独读取。
   - 当模式为 `Stock`、控件不可见或任一地址边界检查失败时，自动回放被覆盖的 10 字节并无缝回退到原厂直方图绘制。
   - 载荷通过 `tools/gen_waveform_blob.py` 预编译为严格位置无关（PIC、无重定位、无 `.got`/`.plt`）的 Thumb-2 二进制并内嵌于 [waveform_blob.py](../src/z30_extensions/features/liveview/waveform_blob.py)，因此普通构建无需安装 `arm-none-eabi-gcc`。
 
