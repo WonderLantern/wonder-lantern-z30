@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """前端单文件产物的静态性质测试。
 
 只依赖标准库与 unittest，不 import 仓库任何包、不依赖 Node——CI 的 tests job
