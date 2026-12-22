@@ -48,6 +48,31 @@ class PortraitLayoutFixesTest(unittest.TestCase):
         self.assertEqual((status, px, py, pw, ph), (1, 408, 384, 64, 32))
         self.assertLessEqual(px + pw, 480)
 
+    def test_portrait_flash_mode_clear_of_the_top_row(self):
+        """The flash mode icon must not share space with the packed top rows or the LUT toast."""
+        def box(x, y, w, h):
+            _, px, py, pw, ph = pu.locate(x, y, w, h)
+            return px, py, px + pw, py + ph
+
+        flash = box(102, 2, 86, 36)
+        self.assertEqual(flash, (230, 46, 316, 82))
+        for other in ((0, 0, 40, 40), (198, 2, 68, 36), (283, 2, 50, 36), (352, 2, 50, 36), (420, 2, 68, 36),
+                      (506, 2, 68, 36), (592, 2, 68, 36), (660, 2, 36, 36), (678, 2, 40, 36), (580, 44, 48, 36),
+                      (614, 44, 68, 36), (682, 44, 36, 36), (168, 58, 384, 32), (0, 232, 48, 32), (48, 232, 48, 32)):
+            x0, y0, x1, y1 = box(*other)
+            self.assertFalse(flash[0] < x1 and x0 < flash[2] and flash[1] < y1 and y0 < flash[3], other)
+
+    def test_portrait_top_row_has_room_for_the_user_mode_mark(self):
+        """Mode letter, U1 / U2 / U3 mark, release, AF mode, AF area, next icon, image quality: in order, no overlap."""
+        row = [pu.locate(x, y, w, 36) for x, y, w in ((0, 2, 40), (40, 2, 32), (198, 2, 68), (283, 2, 50), (352, 2, 50),
+                                                      (420, 2, 68), (614, 44, 68), (682, 44, 36))]
+        right = 0
+        for _, x, y, w, _ in row:
+            self.assertGreaterEqual(x, right)
+            self.assertLess(y, 10)
+            right = x + w
+        self.assertLessEqual(right, 480)
+
     def test_photo_lut_hud_toast_below_top_rows(self):
         status, px, py, pw, ph = pu.locate(168, 58, 384, 32)
         self.assertEqual((status, px, py, pw, ph), (1, 48, 102, 384, 32))
