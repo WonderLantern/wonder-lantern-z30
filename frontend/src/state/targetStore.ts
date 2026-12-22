@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+/* Shared target/drive/card state, ported from the old page's
+   selectTarget/inspectTarget/pollDrives (page.html 916–995, boot2 713–722).
+   One shared card per active page: the inspect target follows the page's
+   own semantics (build target vs lut/np3/sound folder). */
+import { useEffect } from 'react';
+import { callApi, has } from '../bridge/api';
+import type { ApiReply, CardInfo, DriveInfo, Outputs } from '../bridge/types';
+import { useStoreValue, type Store, createStore } from './store';
+import { cardStatusOf, outputPath, type OverrideChoice } from './target';
+
+export type Page = 'build' | 'lut' | 'sound' | 'np3';
+
+export interface TargetState {
+  page: Page;
+  mode: 'drive' | 'local' | null;
+  path: string;
+  folders: { lut: string; sound: string; np3: string };
+  card: CardInfo | null;
+  cardBusy: boolean;
+  override: OverrideChoice;
+  lutSlotAuto: boolean;
+  np3SlotAuto: boolean;
+  drives: DriveInfo[];
+  outputs: Outputs | null;
+  source: string;
+  srcOk: boolean;
+  versionReady: boolean;
+}
+
+export function initialTargetState(): TargetState {
+  return {
+    page: 'build',
+    mode: null,
+    path: '',
+    folders: { lut: '', sound: '', np3: '' },
+    card: null,
+    cardBusy: false,
+    override: null,
+    lutSlotAuto: true,
+    np3SlotAuto: true,
+    drives: [],
+    outputs: null,
+    source: '',
+    srcOk: false,
+    versionReady: false,
+  };
+}
+
+export const targetStore: Store<TargetState> = createStore(initialTargetState());
+
+function update(patch: Partial<TargetState>): void {
+  targetStore.setState(prev => ({ ...prev, ...patch }));
+}
+
+/** The folder this page inspects: build uses the chosen target, the other
+ *  pages their own output folder. */
+function pageTarget(page: Page, st: TargetState): string {
+  if (page === 'build') return st.mode === 'drive' ? st.path : st.mode === 'local' ? outputPath(st.path) : '';
+  if (page === 'lut') return outputPath(st.folders.lut);
+  if (page === 'sound') return outputPath(st.folders.sound);
+  return outputPath(st.folders.np3);
+}
+
+/** initial() landing: drives, local output defaults, firmware source, and the
+ *  boot auto-select (a drive with loader info, else the only one) — the old
+ *  boot2 target block. */
+export function applyInitial(info: { drives?: DriveInfo[]; outputs?: Outputs; source?: string }): void {
+  const st = targetStore.getState();
+  const drives = info.drives ?? [];
+  const outputs: Outputs = { patch: '', loader: '', lut: '', sound: '', np3: '', ...(info.outputs ?? {}) };
+  if (st.mode) {
+    update({ drives, outputs, source: st.source || info.source || '' });
+    return;
+  }
+  const card = drives.find(d => d.has_loader_info) ?? (drives.length === 1 ? drives[0] : null);
+  if (card) {
+    update({
+      drives, outputs, source: st.source || info.source || '',
+      mode: 'drive', path: card.path, folders: { lut: card.path, sound: card.path, np3: card.path },
+      lutSlotAuto: true, np3SlotAuto: true,
+    });
+    return;
+  }
+  update({ drives, outputs, source: st.source || info.source || '', folders: { lut: outputs.lut, sound: outputs.sound, np3: outputs.np3 } });
+}
+
+export function setFirmwareSource(value: string, ok: boolean): void {
+  update({ source: value, srcOk: ok });
+}
+
+export function setVersionReady(ready: boolean): void {
+  update({ versionReady: ready });
+}
+
+export function setOverride(choice: OverrideChoice): void {
+  update({ override: choice });
+}
+
+/** Build-page target selection: syncs all three page folders like the old
+ *  selectTarget('drive'). Per-page drive selects go through setCustomFolder. */
+export function selectDrive(path: string): void {
+  update({
+    mode: 'drive', path, folders: { lut: path, sound: path, np3: path },
+    lutSlotAuto: true, np3SlotAuto: true, card: null, override: null,
+  });
+  void inspectTarget();
+}
+
+export function setCustomFolder(page: Page, value: string): void {
+  const st = targetStore.getState();
+  if (page === 'build') update({ mode: 'local', path: value });
+  else if (page === 'lut') update({ folders: { ...st.folders, lut: value }, lutSlotAuto: true });
+  else if (page === 'np3') update({ folders: { ...st.folders, np3: value }, np3SlotAuto: true });
+  else update({ folders: { ...st.folders, sound: value } });
+}
+
+/** Page entry (the old switchTab): the shared card re-inspects for the page's
+ *  own semantics; the sound page has no card inspection. */
+export function setActivePage(page: Page): void {
+  if (targetStore.getState().page === page) return;
+  update({ page });
+  if (page === 'build' || page === 'lut') void inspectTarget();
+  else if (page === 'np3' && outputPath(targetStore.getState().folders.np3)) void inspectTarget();
+}
+
+let inspectTicket = 0;
+
+export async function inspectTarget(requestAccess = false): Promise<void> {
+  const st0 = targetStore.getState();
+  const page = st0.page;
+  const folder = pageTarget(page, st0);
+  const ticket = ++inspectTicket;
+  if (!folder) {
+    update({ card: null, cardBusy: false });
+    return;
+  }
+  update({ cardBusy: true });
+  let ci: ApiReply = { ok: false, status: 'unknown' };
+  if (page === 'build') {
+    if (has('inspect_card')) ci = await callApi('inspect_card', [folder, st0.srcOk ? st0.source : '', false], requestAccess);
+    else if (has('folder_state')) ci = { ok: true, status: 'legacy' };
+  } else if (page === 'lut') {
+    if (has('inspect_card')) ci = await callApi('inspect_card', [folder, '', true], requestAccess);
+  } else if (page === 'np3') {
+    if (has('inspect_np3_slots') && st0.versionReady) ci = await callApi('inspect_np3_slots', [folder], requestAccess);
+  } else {
+    return;
+  }
+  const st1 = targetStore.getState();
+  if (ticket !== inspectTicket || pageTarget(page, st1) !== folder) return;
+  const card = ci && typeof ci === 'object' && !Array.isArray(ci) && !ci._error
+    ? (ci as unknown as CardInfo)
+    : ({ ok: false, status: 'unknown' } as CardInfo);
+  update({ card, cardBusy: false });
+}
+
+export interface PollOptions {
+  /** Act only when true — version ready and no job running (old pollDrives gate). */
+  gate?: () => boolean;
+  /** Folders at local defaults and no lut/np3 job busy — gates the auto-select
+   *  of a freshly inserted card on non-build pages. */
+  isUntouched?: () => boolean;
+}
+
+let lastDrivesKey = '';
+
+/** 2.5 s drive poll; returns a stop function for unmount (old pollDrives). */
+export function startPollDrives(opts: PollOptions = {}): () => void {
+  let stopped = false;
+  const tick = async (): Promise<void> => {
+    if (stopped) return;
+    if ((!opts.gate || opts.gate()) && has('list_drives')) {
+      const d = await callApi('list_drives');
+      if (!stopped && Array.isArray(d)) {
+        const key = JSON.stringify(d);
+        if (key !== lastDrivesKey) {
+          lastDrivesKey = key;
+          applyDriveChanges(d as DriveInfo[], opts);
+        }
+      }
+    }
+    if (!stopped) setTimeout(() => { void tick(); }, 2500);
+  };
+  void tick();
+  return () => { stopped = true; };
+}
+
+function applyDriveChanges(d: DriveInfo[], opts: PollOptions): void {
+  const st = targetStore.getState();
+  const before = st.drives.map(x => x.path);
+  const gone = before.filter(p => !d.some(y => y.path === p));
+  const fresh = d.find(y => !before.includes(y.path));
+  let next: TargetState = { ...st, drives: d };
+  if (next.mode === 'drive' && !d.some(y => y.path === next.path)) {
+    next = { ...next, mode: null, path: '', card: null, cardBusy: false };
+    inspectTicket++;
+  }
+  let folders = next.folders;
+  const outputs = next.outputs;
+  for (const kind of ['lut', 'sound', 'np3'] as const) {
+    if (outputs && gone.includes(outputPath(folders[kind]))) {
+      folders = { ...folders, [kind]: outputs[kind] };
+    }
+  }
+  next = { ...next, folders };
+  if (gone.length) next = { ...next, lutSlotAuto: true, np3SlotAuto: true };
+  targetStore.setState(() => next);
+  if (fresh && !next.mode && (next.page === 'build' || (opts.isUntouched?.() ?? true))) {
+    selectDrive(fresh.path);
+  }
+}
+
+export interface TargetPage {
+  out: string;
+  card: CardInfo | null;
+  cardStatus: ReturnType<typeof cardStatusOf>;
+  busy: boolean;
+  selectDrive: (path: string) => void;
+  setCustomFolder: (page: Page, value: string) => void;
+  inspect: (requestAccess?: boolean) => Promise<void>;
+}
+
+export function useTargetPage(page: Page): TargetPage {
+  const state = useStoreValue(targetStore, s => s);
+  useEffect(() => { setActivePage(page); }, [page]);
+  return {
+    out: pageTarget(page, state),
+    card: state.card,
+    cardStatus: cardStatusOf(state.card),
+    busy: state.cardBusy,
+    selectDrive,
+    setCustomFolder,
+    inspect: inspectTarget,
+  };
+}
