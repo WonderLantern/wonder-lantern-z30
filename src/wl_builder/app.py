@@ -817,7 +817,7 @@ def main(argv=None):
     api = Api()
     page = files('wl_builder').joinpath(PAGE).read_text(encoding='utf-8')
     title = 'Wonder Lantern Z30 构建器' if api._lang == 'zh' else 'Wonder Lantern Z30 Builder'
-    api._window = webview.create_window(title, html=page, js_api=api, width=1000, height=760, min_size=(820, 600))
+    api._window = webview.create_window(title, html=page, js_api=api, width=1100, height=800, min_size=(820, 600))
     frozen_linux = frozen() and sys.platform.startswith('linux')
     try:
         webview.start(gui='qt' if frozen_linux else None)

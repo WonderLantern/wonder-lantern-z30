@@ -9,12 +9,14 @@
 <title>Wonder Lantern Z30</title>
 <style>
 :root {
-  --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a; --text: #e8eaef; --muted: #9aa1ad; --faint: #5d6472;
+  color-scheme: dark;
+  --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --line: #2a2f3a; --text: #e8eaef; --muted: #9aa1ad; --faint: #7d8594;
   --accent: #f5b83d; --accent-ink: #1a1405; --ok: #3ccf7a; --bad: #ff6b6b; --warn: #f5b83d; --info: #5aa9ff;
   --radius: 12px; --shadow: 0 6px 24px rgba(0,0,0,.35);
 }
 [data-theme="light"] {
-  --bg: #f4f5f8; --panel: #ffffff; --panel2: #f0f2f6; --line: #dde1e8; --text: #1b1e24; --muted: #5f6673; --faint: #a3a9b4;
+  color-scheme: light;
+  --bg: #f4f5f8; --panel: #ffffff; --panel2: #f0f2f6; --line: #dde1e8; --text: #1b1e24; --muted: #5f6673; --faint: #7a8190;
   --accent: #e2a21f; --accent-ink: #1a1405; --ok: #1d9e57; --bad: #d64040; --warn: #c98a10; --info: #2b7de0;
   --shadow: 0 6px 24px rgba(20,30,50,.10);
 }
@@ -24,10 +26,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 input, select { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none; }
 input:focus, select:focus { border-color: var(--accent); }
 .hidden { display: none !important; }
-.wrap { max-width: 920px; margin: 0 auto; padding: 14px 18px 40px; }
+html { scrollbar-gutter: stable; }
+.wrap { max-width: 1240px; margin: 0 auto; padding: 0 18px 12px; }
+main:not(.split) { max-width: 920px; margin: 0 auto; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* header */
-header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+header { display: flex; align-items: center; gap: 14px; position: sticky; top: 0; z-index: 10; background: var(--bg); padding: 14px 0 12px; }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; white-space: nowrap; }
 .brand i { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
 .tabs { display: flex; gap: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
@@ -127,12 +132,26 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 
 /* panels (tabs LUT/sound) */
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 10px; }
+/* LUT and Cloud Color: pick on the left, preview beside it, the write bar always in view */
+.cols { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 10px; align-items: start; }
+.pv-col { position: sticky; top: 64px; }
+#lutGrid { max-height: max(230px, calc(100vh - 480px)); overflow: auto; }
+@media (min-width: 800px) {
+  .cols:has(#preview:not(.hidden)) { grid-template-columns: minmax(0, 1.15fr) minmax(320px, 1fr); grid-template-rows: auto 1fr; }
+  .cols > .pv-col { grid-column: 2; grid-row: 1 / span 2; }
+}
+@media (max-width: 799px) { .pv-col { position: static; } }
+.dock { position: sticky; bottom: 0; z-index: 5; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 16px; box-shadow: var(--shadow); }
+.dock .build-bar { margin-top: 0; }
+.dock .result { margin-top: 10px; max-height: 38vh; overflow: auto; }
 .panel h2 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
 .seg { display: inline-flex; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 2px; }
 .seg button { border: 0; background: none; padding: 4px 12px; border-radius: 7px; color: var(--muted); }
 .seg button.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
-.lut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; max-height: 300px; overflow: auto; padding: 2px; }
+.lut-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; padding: 2px; }
 .lp { border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 6px 10px; text-align: left; position: relative; }
+.lp:hover:not(:disabled), .feat:hover:not(.locked), .slot:hover { border-color: var(--accent); }
+.lp:disabled { opacity: .5; cursor: default; }
 .lp.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); }
 .lp .n { font-weight: 600; font-size: 13px; }
 .lp .s { font-size: 11px; color: var(--muted); }
@@ -144,10 +163,13 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .slot.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--panel2)); border-style: solid; }
 .slot.target { border-color: var(--accent); border-style: solid; }
 .np3-slot { display: flex; align-items: center; justify-content: center; gap: 3px; cursor: pointer; }
+.np3-slot.filled::after { content: none; }
 .np3-slot .t { overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
 .np3-slot .x { border: 0; background: none; color: var(--bad); padding: 0 2px; font-weight: 700; line-height: 1; cursor: pointer; }
-.np3-file { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 6px 8px; margin-top: 6px; }
-.np3-file input { flex: 1; min-width: 140px; }
+.np3-file { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) auto; align-items: center; gap: 8px; border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 4px 8px; margin-top: 5px; }
+.np3-file input { min-width: 0; padding: 4px 8px; }
+.np3-file .n, .np3-file .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np3-file .badc { grid-column: 1 / span 2; }
 .np3-file .n { font-weight: 600; font-size: 13px; }
 .np3-file .m { font-size: 12px; color: var(--muted); }
 .mirrors { display: grid; gap: 4px; margin-top: 6px; }
@@ -157,12 +179,13 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .mr .bar { width: 70px; height: 5px; border-radius: 9px; background: var(--line); overflow: hidden; flex: none; }
 .mr .bar i { display: block; height: 100%; background: var(--ok); }
 .mr .mv { width: 78px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+#pvPick { font-size: 13px; font-weight: 400; padding: 4px 8px; max-width: 60%; }
 .pv-stage { text-align: center; }
-.pv-stage canvas { max-width: 100%; max-height: 420px; border-radius: 8px; cursor: ew-resize; touch-action: none; vertical-align: top; }
+.pv-stage canvas { max-width: 100%; max-height: min(560px, calc(100vh - 330px)); border-radius: 8px; cursor: ew-resize; touch-action: none; vertical-align: top; }
 .pv-thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
 .pv-thumbs button.th { border: 2px solid var(--line); background: none; border-radius: 8px; padding: 0; overflow: hidden; line-height: 0; }
 .pv-thumbs button.th.on { border-color: var(--accent); }
-.pv-thumbs canvas { width: 96px; height: 64px; }
+.pv-thumbs canvas { width: 84px; height: 56px; }
 .progress { height: 6px; background: var(--panel2); border-radius: 999px; overflow: hidden; margin-top: 10px; }
 .progress > i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
 .dropzone { border: 2px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; cursor: pointer; color: var(--muted); }
@@ -261,7 +284,8 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
   </main>
 
   <!-- ===================== LUT ===================== -->
-  <main id="tab-lut" class="hidden">
+  <main id="tab-lut" class="split hidden">
+    <div class="cols">
     <div class="panel">
       <h2><span data-t="lut_src"></span><span class="sp"></span>
         <span class="seg"><button data-lsrc="builtin" data-t="lut_builtin"></button><button data-lsrc="cube" data-t="lut_cube"></button></span></h2>
@@ -276,14 +300,17 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
         <div class="row"><input id="lutTitle" maxlength="32" spellcheck="false"></div>
       </div>
     </div>
-    <div id="pvLut"></div>
+    <div class="pv-col" id="pvLut"></div>
     <div class="panel">
       <h2 data-t="lut_where"></h2>
-      <label class="row" id="lutPreciseRow"><input type="checkbox" id="lutPrecise"><span data-t="lut_precise"></span></label>
+      <label class="row" id="lutPreciseRow" style="flex-wrap:nowrap"><input type="checkbox" id="lutPrecise"><span data-t="lut_precise"></span></label>
       <div class="row"><select id="lutDrive"></select><input id="lutOut" spellcheck="false"><button class="btn" data-pick="lutOut" data-t="browse"></button></div>
       <div class="faint mt hidden" data-t="no_card_tab"></div>
       <div id="lutAccess"></div>
       <div class="slots mt" id="lutSlots"></div>
+    </div>
+    </div>
+    <div class="dock">
       <div class="build-bar">
         <span class="target-line" id="lutTarget"></span>
         <button class="btn hidden" id="lutStop" data-t="stop"></button>
@@ -304,7 +331,8 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
   </div>
 
   <!-- ===================== CLOUD COLOR (NP3) ===================== -->
-  <main id=tab-np3 class=hidden>
+  <main id="tab-np3" class="split hidden">
+    <div class="cols">
     <div class="panel">
       <div id="np3BuiltinBox">
         <h2 data-t="np3_builtin"></h2>
@@ -319,13 +347,16 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
       </div>
       <div id="np3FileList"></div>
     </div>
-    <div id="pvNp3"></div>
+    <div class="pv-col" id="pvNp3"></div>
     <div class="panel">
       <h2 data-t="np3_where"></h2>
       <div class="row"><select id="np3Drive"></select><input id="np3Out" spellcheck="false"><button class="btn" data-pick="np3Out" data-t="browse"></button></div>
       <div class="faint mt hidden" data-t="no_card_tab"></div>
       <div id="np3Access"></div>
-      <div class="slots mt" id="np3Slots"></div>
+      <div class="slots mt" id="np3Slots" style="grid-template-columns: repeat(4, minmax(0, 1fr))"></div>
+    </div>
+    </div>
+    <div class="dock">
       <div class="build-bar">
         <span class="target-line" id="np3Target"></span>
         <button class="btn hidden" id="np3Stop" data-t="stop"></button>
@@ -1182,7 +1213,7 @@ function renderLut() {
   $('lutGrid').innerHTML = builtinLuts.map(p => {
     const i = lutPicked.indexOf(p.id);
     return `<button class="lp ${i >= 0 ? 'on' : ''}" data-lut="${esc(p.id)}" ${lutBusy ? 'disabled' : ''}>
-      <div class="n">${esc(lutName(p))}</div><div class="s">${esc(p.title)} · ${p.size}³</div>${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
+      <div class="n">${esc(lutName(p))}</div>${lang === 'zh' ? `<div class="s">${esc(p.title)}</div>` : ''}${i >= 0 ? `<span class="badge">${pad2(i + 1)}</span>` : ''}</button>`;
   }).join('');
   $('cubeState').innerHTML = cubeInfo
     ? (cubeInfo.kind === 'np3'
@@ -1499,7 +1530,7 @@ function renderNp3() {
   np3Files.forEach((it, i) => {
     const meta = it.error
       ? `<span class="badc">${esc(t('np3_bad', {d: it.error}))}</span>`
-      : `<span class="n">${esc(it.name)}</span><span class="m">NP3 ${esc(it.version || '')} · ${esc(it.base_name || '')}${it.has_curve ? ' · 257pt' : ''}</span>`;
+      : `<div style="min-width:0"><div class="n">${esc(it.name)}</div><div class="m">NP3 ${esc(it.version || '')} · ${esc(it.base_name || '')}${it.has_curve ? ' · 257pt' : ''}</div></div>`;
     const input = it.error ? '' : `<input data-np3title="${i}" maxlength="31" spellcheck="false" placeholder="${esc(t('np3_title_ph'))}" value="${esc(it.title || '')}" ${np3Busy ? 'disabled' : ''}>`;
     parts.push(`<div class="np3-file">${meta}${input}<button class="btn sm" data-np3rm="${i}" ${np3Busy ? 'disabled' : ''}>${esc(t('np3_remove'))}</button></div>`);
   });
@@ -1929,6 +1960,7 @@ function render() {
   renderSound();
 }
 function switchTab(tab) {
+  if (S.tab !== tab) window.scrollTo(0, 0);
   S.tab = tab; render();
   if (tab === 'sound') requestAnimationFrame(drawWave);
   if (tab === 'lut') checkLutFolder();
