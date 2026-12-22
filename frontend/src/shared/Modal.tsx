@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+import { Dialog } from 'radix-ui';
+import type { ReactNode } from 'react';
+import './shared.css';
+
+interface ModalProps {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+export function Modal(props: ModalProps): JSX.Element {
+  return (
+    <Dialog.Root open={props.open} onOpenChange={o => { if (!o) props.onClose(); }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-overlay" />
+        <Dialog.Content className="modal-content" aria-label={props.title}>
+          <div className="modal-head">
+            <Dialog.Title className="modal-title">{props.title}</Dialog.Title>
+            <Dialog.Close className="modal-close" aria-label="✕">✕</Dialog.Close>
+          </div>
+          {props.children}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
