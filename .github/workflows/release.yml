@@ -382,8 +382,39 @@ jobs:
             sums/
           if-no-files-found: error
 
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run lint
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - name: Rebuild is byte-identical
+        working-directory: frontend
+        run: |
+          cp dist/page.html /tmp/first.html
+          npm run build
+          cmp dist/page.html /tmp/first.html
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.14' }
+      - run: pip install pytest && python -m pytest tests/test_frontend_artifact.py -v
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run e2e
+        working-directory: frontend
+
   release:
-    needs: [tested, tests, build]
+    needs: [tested, tests, build, frontend]
     # Skipped tests passed earlier on the same commit; failed ones stop the release.
     if: >-
       !cancelled() && needs.tested.result == 'success' && needs.build.result == 'success'
