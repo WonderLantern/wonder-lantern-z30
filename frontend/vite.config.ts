@@ -13,6 +13,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    // 单测都在 src 下；tests/e2e 是 Playwright 用例（npm run e2e），vitest 默认 glob 会误抓 .spec.ts
+    include: ['src/**/*.test.{ts,tsx}'],
     coverage: {
       provider: 'v8',
       include: ['src'],

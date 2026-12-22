@@ -18,12 +18,12 @@ test('应用根元素以 canvas token 作为底色', () => {
   expect(root.style.color).toContain('var(--ink)')
 })
 
-test('入口模块挂载后置 __APP_READY__ 并初始化 __wl', async () => {
+test('入口模块挂载后置 __APP_READY__ 并在 __wl 上挂调试入口', async () => {
   vi.resetModules()
   document.body.innerHTML = '<div id="app"></div>'
   await import('../main')
   expect(window.__APP_READY__).toBe(true)
-  expect(window.__wl).toEqual({})
+  expect(typeof window.__wl.applyTrilinear).toBe('function')
 })
 
 test('缺少 #app 挂载点时入口抛错', async () => {

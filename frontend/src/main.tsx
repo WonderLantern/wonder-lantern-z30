@@ -2,8 +2,9 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
 import App from './app/App'
+import { applyTrilinear } from './features/photo-lut/trilinear'
 
-window.__wl = {}
+window.__wl = { applyTrilinear }
 
 const container = document.getElementById('app')
 
