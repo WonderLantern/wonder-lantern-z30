@@ -10,6 +10,7 @@
     "dev": "vite",
     "build": "vite build && node scripts/rename-artifact.mjs",
     "test": "vitest run --coverage",
+    "e2e": "playwright test",
     "lint": "eslint ."
   },
   "dependencies": {
