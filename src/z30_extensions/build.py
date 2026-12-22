@@ -217,8 +217,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
-            cmos_window=bool(cmos_window), precapture_probe='jpeg' if precapture_jpeg else False,
-            live_photo=bool(live_photo),
+            cmos_window=bool(cmos_window), native_og=bool(cmos_window and cmos_window.get('native_og')),
+            precapture_probe='jpeg' if precapture_jpeg else False, live_photo=bool(live_photo),
             build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
     if cmos_window:
         # research (card builds): CMOS readout-window page + read-only PTP 0x9FF1,

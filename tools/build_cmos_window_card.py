@@ -40,6 +40,8 @@ def main():
     p.add_argument('--resident-dir', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--build-tag', default='cmos-window12')
+    p.add_argument('--native-og', action='store_true',
+                   help='experimental Full 3264x2160 square-pixel recording (offline testing only)')
     p.add_argument('--preset', nargs='+', default=['shutter-sound'],
                    help="presets for the card; 'full' is every full feature except bitrate-slowmo-uncap, "
                         "whose video page the CMOS window page takes")
@@ -57,7 +59,7 @@ def main():
     for name in (card.RESIDENT_NAME, card.REPORT_NAME):
         shutil.copyfile(a.resident_dir / name, a.output / name)
     resident = card.load_resident(a.output / card.RESIDENT_NAME, a.output / card.REPORT_NAME)
-    option = dict(ptp_fallback=resident_ptp_hook(resident))
+    option = dict(ptp_fallback=resident_ptp_hook(resident), native_og=a.native_og)
     stock_build, seen = card.build, {}
 
     def build(*args, **kwargs):

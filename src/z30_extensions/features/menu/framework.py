@@ -143,7 +143,7 @@ def seed_record(plan, menu_object, callback, name):
 
 
 def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
-        build_tag='dev', resident_id=None, feature_count=None):
+        build_tag='dev', resident_id=None, feature_count=None, native_og=False):
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
     if lut_sd and (wireless or bitrate or precapture_probe):
@@ -381,7 +381,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
             from ..video import bitrate_ui as bu
         video = register('bitrate', bu, getattr(bu, 'ROWS', 4 if wireless or lut_sd else 3), restore=('bitrate_restore',),
                          refresh_blocks=('video',) + getattr(bu, 'REFRESH_BLOCKS', ()),
-                         **(dict(cube_text=lut_cube_text, size=lut_size) if lut_sd else {}))
+                         **(dict(cube_text=lut_cube_text, size=lut_size) if lut_sd else {}),
+                         **(dict(native_og=True) if native_og and cmos_window else {}))
         video['default'] = video.get('default', 2)
     if grain and aspect:
         # Both write into the NEF crd XMP block at its closing 0x101B86B4: the aspect gate
