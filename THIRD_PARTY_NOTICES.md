@@ -72,6 +72,10 @@
 
 胶片颗粒（`film-grain`）移植自 [wonder-lantern-z5](https://github.com/WonderLantern/wonder-lantern-z5) 的 FILM 功能（A52）：颗粒场的生成方法和滤波系数、亮度强度曲线、每 4 像素的运算和分块相位都沿用该项目；“NEF 写入”沿用其 A48/A49 的做法（在 NEF XMP 的 crd: 区块收尾前追加 Lightroom 颗粒）和 Lightroom 数值校准。原项目按 [MIT License](licenses/Z5-Extensions-MIT.txt) 授权（Copyright (c) 2026 Z5 Extensions contributors），许可文本随附。Z30 上的挂点、调用方判断、页表检查、缓存维护、菜单和设置文件为本项目实现。
 
+## Wonder Lantern Z5 实况照片
+
+实况照片研究构建（`research/live_photo/live_photo.c`、`src/z30_extensions/features/research/live_photo.py`）的会话顺序、取帧与编码节奏、退出保护和 LVP 文件格式来自 [wonder-lantern-z5](https://github.com/WonderLantern/wonder-lantern-z5) 的 Live Photo（C140），按 [MIT License](licenses/Z5-Extensions-MIT.txt) 授权（Copyright (c) 2026 Z5 Extensions contributors）。Z30 的地址、挂点、文件访问和菜单为本项目实现。
+
 ## Z7 II Extensions（灵活色彩 NP3 基函数与波形图架构参考）
 
 0310 灵活色彩（Flexible Color）`.NP3` 的 60 维 EXPEED 6 响应基与参数拟合公式（`src/z30_extensions/host/np3_basis.py`）移植自 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `flexible_cloud.h` 与 `flexible_cloud_basis.h`，原项目按 [MIT License](licenses/Z7II-Extensions-MIT.txt) 授权（Copyright (c) 2026 JKWTCN），许可文本随附。Z30 端的 32 扇区 `HS01` 方向投影、1 KiB Direct-ISP `.YF4` 打包、固件挂点与 GUI 集成为本项目实现。

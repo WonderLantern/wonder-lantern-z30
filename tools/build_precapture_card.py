@@ -2,7 +2,7 @@
 
 Built through the normal card pipeline (build.py build(precapture_jpeg=...), card.write_kit)
 with the shutter-sound preset and the 8th menu tab: the extension menu's video page becomes
-"JPEG pre-capture" (Off / Measure JPEG only / Pre 0.3s / 3 JPEG). Measure also records
+"JPEG pre-capture" (Off / Measure JPEG only / Pre 0.5s / 5 JPEG). Measure also records
 a read-only event trace that tools/precapture_trace.py reads over USB with the
 read-only PTP operation 0x9FF1 (every other opcode goes on to the resident EG's own
 hook, so z30_ptp_xfer.py push/pull keep working). It replaces the usual full
@@ -11,7 +11,7 @@ WL.PATCH while the test runs. See docs/jpeg-precapture-queue.md.
 RESIDENT_DIR holds the flashed resident EG209020.BIN + .json (any device kit folder);
 they are copied into OUTDIR, as card.write_kit --patch-only expects.
 
-  python tools/build_precapture_card.py --source Z_30_0120.bin --resident-dir build/kit-type-a-refresh --output build/kit-pre-jpeg6
+  python tools/build_precapture_card.py --source Z_30_0120.bin --resident-dir build/kit-type-a-refresh --output build/kit-pre-jpeg15
 """
 import argparse
 import json
@@ -34,7 +34,7 @@ def main():
     p.add_argument('--source', type=Path, required=True)
     p.add_argument('--resident-dir', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--build-tag', default='pre-jpeg6')
+    p.add_argument('--build-tag', default='pre-jpeg15')
     a = p.parse_args()
     from z30_extensions import card
     from build_card import print_kit

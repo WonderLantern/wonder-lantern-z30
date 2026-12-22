@@ -142,8 +142,8 @@ def seed_record(plan, menu_object, callback, name):
         plan.edit(record, struct.pack('<I', callback | 1), name)
 
 
-def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
-        build_tag='dev', resident_id=None, feature_count=None):
+def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
+        build_tag='dev', resident_id=None, feature_count=None, native_og=False):
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
     if lut_sd and (wireless or bitrate or precapture_probe):
@@ -153,13 +153,15 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if sum(map(bool, (cmos_dump, cmos_trace, cmos_spi, cmos_window))) > 1:
         raise ValueError('Choose one CMOS research page: dump, trace, spi or window')
     cmos_dump = cmos_dump or cmos_trace or cmos_spi or cmos_window
+    if live_photo and (wireless or bitrate or precapture_probe or lut_sd or cmos_dump or cmos_window):
+        raise ValueError('The Live Photo page takes the bitrate slot: build it without the bitrate, wireless and research pages')
     if cmos_dump and (wireless or bitrate or precapture_probe or lut_sd):
         raise ValueError('CMOS data dump needs the independent experimental page slot')
     if wireless and bitrate:
         raise ValueError('Wireless research menu and bitrate menu currently share one owned page slot')
     if mods and modules:
         raise ValueError('The card Mods page and the research SD module host share one text slot block')
-    bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
+    bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump or live_photo
     # A menu tab is always grouped, so its root has the status page even without feature pages.
     grouped = bool(menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl)
     if not (sound or grouped):
@@ -230,7 +232,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sizes.update(ensure=sizes['ensure'] + 256, getter=sizes['getter'] + 128,
                      route=sizes['route'] + 128, action=sizes['action'] + 256,
                      render=sizes['render'] + 64)
-    has_picker = bool(soft or grain or stamp or gyro or cdisp or cmos_window)
+    has_picker = bool(zebra or soft or grain or stamp or gyro or cdisp or cmos_window)
     if has_picker:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
@@ -359,6 +361,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if bitrate:
         if lut_sd:
             from ..lut import ui as bu
+        elif live_photo:
+            from ..research import live_photo_ui as bu
         elif precapture_probe == 'jpeg':
             from ..research import precapture_ui as bu
         elif precapture_probe:
@@ -377,7 +381,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
             from ..video import bitrate_ui as bu
         video = register('bitrate', bu, getattr(bu, 'ROWS', 4 if wireless or lut_sd else 3), restore=('bitrate_restore',),
                          refresh_blocks=('video',) + getattr(bu, 'REFRESH_BLOCKS', ()),
-                         **(dict(cube_text=lut_cube_text, size=lut_size) if lut_sd else {}))
+                         **(dict(cube_text=lut_cube_text, size=lut_size) if lut_sd else {}),
+                         **(dict(native_og=True) if native_og and cmos_window else {}))
         video['default'] = video.get('default', 2)
     if grain and aspect:
         # Both write into the NEF crd XMP block at its closing 0x101B86B4: the aspect gate
@@ -389,9 +394,6 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('aspect', au, 7, restore=('aspect_restore', 'aspect_sync'), refresh_blocks=('aspect',), trace=aspect_trace,
                  border=aspect_border, border_diagnostic=aspect_border_diagnostic, border_lease=aspect_border_lease,
                  mask=aspect_mask, mask_trial=aspect_mask_trial, native_lv=aspect_native_lv)
-    if zebra:
-        from ..photo import zebra_ui as zu
-        register('zebra', zu, 2, restore=('zebra_restore',), refresh_blocks=('zebra',))
     if fnkey:
         # Experimental: which Fn button carries "Highlight display" (photo/fn_zebra.py). The
         # choice lives in the stock f2 lists; this page only holds the state and WL-FNKEY.CFG,
@@ -409,6 +411,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         from . import picker as pk
         register('picker', pk, pk.ROWS,
                  prepare=lambda: pk.prepare(plan, f, text_resources, allocation_size, metas[pk.PAGE_INDEX]))['draw'] = 'picker_page_labels'
+    if zebra:
+        from ..photo import zebra_ui as zu
+        register('zebra', zu, zu.ROWS, restore=('zebra_restore',), refresh_blocks=('zebra',))
     if stamp:
         from ..photo import date_stamp_ui as su
         register('stamp', su, su.ROWS, restore=('stamp_restore',), refresh_blocks=('stamp',))

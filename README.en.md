@@ -67,7 +67,7 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 | `video-rot` | Writes orientation metadata for new videos, locked when recording starts | [Doc](docs/video-rotation.md) |
 | `bitrate-slowmo-uncap` | Three in-camera bitrate profiles with memory, higher 4K/1080p high-quality bitrates, 25-minute slow-motion limit | [Doc](docs/bitrate-slowmo-uncap.md) |
 | `aspect-profiles` | Six photo aspect ratios with native camera live-view cropping and stock black bars (like stock 1:1 / 16:9); stock grid stays | [Doc](docs/aspect-profiles.md) |
-| `photo-zebra` | Extends the stock zebra pattern to photo live view, with its own switch and a Custom Setting f2 Fn1/Fn2 toggle | [Doc](docs/photo-zebra.md) |
+| `photo-zebra` | Extends the stock zebra pattern to photo live view, with its own switch, pattern and threshold, and a Custom Setting f2 Fn1/Fn2 toggle | [Doc](docs/photo-zebra.md) |
 | `wifi-5ghz` | Requests the US/-1 country code on every valid wireless profile to unlock 5 GHz connections | See note¹ |
 | `date-stamp` | Film-style date stamp in the lower right of JPEGs: five formats, four colors, optional glow, follows portrait orientation | [Doc](docs/date-stamp.md) |
 | `film-grain` | Film grain on in-camera JPEGs: FUJI400 / HP5 styles, strength 1–6, ported from Wonder Lantern Z5; optional "Write to NEF" puts the matching Lightroom grain in the NEF's own XMP; off by default in the camera menu | [Doc (Chinese)](docs/film-grain.md), confirmed on a camera (Write to NEF checked in Lightroom Classic and Adobe Camera Raw) |
@@ -238,7 +238,7 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | Video orientation | Camera feedback for landscape, both portrait sides and in-recording lock; no separate record for upside-down landscape |
 | Portrait UI | Layout, automatic fill-in after a turn (about 0.3–0.5 s by USB timing) and switching back and forth confirmed on camera; the release build without the diagnostic readout is confirmed separately |
 | Bitrate and slow motion | Profiles, Balanced and memory confirmed on camera; the 4K 200/168 row has no camera record yet |
-| Photo zebra | Live view, stock thresholds and file integrity verified on camera; the separate switch is checked in QEMU only |
+| Photo zebra | Live view, the separate switch, pattern and threshold, and file integrity verified on camera |
 | MTP acceleration | Matches stock on 590 property-list replies, with faster queries |
 | Wi-Fi 5 GHz | A user confirmed 5 GHz connections; throughput and long-term stability untested |
 | SD card loading | The loader matches the reference implementation byte for byte in Unicorn; the resident EG's Language and firmware version pages are checked in QEMU; loading the `full` card file, recovery by removing the card, rejection of a damaged file and firmware updates are confirmed on camera; the second loader version, the category root page, the eighth tab and the ready banner are confirmed on camera, the Status page is checked in QEMU only |

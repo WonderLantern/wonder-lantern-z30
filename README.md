@@ -67,7 +67,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | `video-rot` | 为新录像写入方向元数据，锁定开始录制时的方向 | [文档](docs/video-rotation.md) |
 | `bitrate-slowmo-uncap` | 机内三档码率并记忆，提高 4K/1080p 高画质码率；慢动作录制上限延长到 25 分钟 | [文档](docs/bitrate-slowmo-uncap.md) |
 | `aspect-profiles` | 六种照片比例，由相机原生裁切取景并显示原厂黑边（同原厂 1:1 / 16:9），保留原厂内部网格 | [文档](docs/aspect-profiles.md) |
-| `photo-zebra` | 把原厂斑马纹扩展到照片取景，独立开关，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键切换 | [文档](docs/photo-zebra.md) |
+| `photo-zebra` | 把原厂斑马纹扩展到照片取景，开关、样式和强度独立于视频，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键切换 | [文档](docs/photo-zebra.md) |
 | `wifi-5ghz` | 全部有效无线配置请求 US/-1 国家码，解锁 5 GHz 连接 | 见注¹ |
 | `date-stamp` | JPEG 右下角的胶片风格日期水印，五种格式、四种颜色、可选光晕，随竖拍转向 | [文档](docs/date-stamp.md) |
 | `film-grain` | 机内 JPEG 加胶片颗粒，FUJI400 / HP5 两种风格、强度 1–6，移植自 Wonder Lantern Z5；可选“NEF 写入”，把对应的 Lightroom 颗粒写进 NEF 自带的 XMP；机内菜单默认关闭 | [文档](docs/film-grain.md)，已有实机确认（NEF 写入在 Lightroom Classic 和 Adobe Camera Raw 中确认） |
@@ -238,7 +238,7 @@ SD 卡根目录/
 | 视频方向 | 横拍、两侧竖拍和录制中锁定有实机反馈；倒置横拍无单独记录 |
 | 竖拍显示 | 布局、转动后自动补全（USB 计时约 0.3–0.5 秒）和横竖来回切换已获实机确认；正式构建去掉诊断读数后的版本另行实机确认 |
 | 码率与慢动作 | 档位、均衡档和记忆功能已获实机确认；4K 200/168 码率行尚无实机记录 |
-| 照片斑马纹 | 取景、原厂阈值和文件完整性有机身验证；独立开关只有 QEMU 检查 |
+| 照片斑马纹 | 取景、独立的开关、样式和强度，以及文件完整性有机身验证 |
 | MTP 加速 | 与原厂对照，590 条属性列表响应一致，查询更快 |
 | Wi-Fi 5 GHz | 用户确认可连接 5 GHz；吞吐和长期稳定性未测 |
 | SD 卡加载 | 加载器在 Unicorn 中与参考实现逐字节一致；常驻 EG 的语言页和固件版本页有 QEMU 检查；`full` 卡文件加载、拔卡恢复、损坏文件拒绝和固件升级已获实机确认；第 2 版加载器、分类根页、第 8 个标签和取景就绪提示已获实机确认，状态页只有 QEMU 检查 |

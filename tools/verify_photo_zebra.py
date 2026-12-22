@@ -2,7 +2,8 @@
 
 Dependency snapshots and the observer index are modeled. All calculation
 helpers, queue construction and the callbacks execute original instructions,
-except for the two declared candidate mode-gate edits. No camera access.
+except for the declared candidate edits (two mode gates and the request builder's
+threshold). No camera access.
 """
 import argparse
 import binascii
@@ -15,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from z30_extensions.build import build, resolve_presets
 from z30_extensions.container import extract_eg
-from z30_extensions.features.photo.zebra import GATES
+from z30_extensions.features.photo.zebra import BUILDER, GATES
 from z30_extensions.platform.z30_120 import BASE, SCATTER, StockImage, sha256
 
 
@@ -157,7 +158,7 @@ def main():
         p.error('Selected presets must include photo-zebra')
     candidate, metadata = build(stock.data, args.preset)
     baseline = bytearray(candidate)
-    for address, expected, _ in GATES:
+    for address, expected in [gate[:2] for gate in GATES] + [BUILDER]:
         baseline[address-BASE:address-BASE+len(expected)] = expected
     if len(candidate) < len(stock.data) or binascii.crc_hqx(candidate, 0):
         raise AssertionError('Candidate size/CRC mismatch')
@@ -171,7 +172,13 @@ def main():
         patched.u.mem_write(STATE_ANCHOR+16, struct.pack('<I',state))
         patched.u.mem_write(state+56, struct.pack('<I',MAGIC))
         patched.u.mem_write(state+control['state_offset'], struct.pack('<I',value))
+    def own(pattern, threshold):
+        state = 0xC1840000
+        patched.u.mem_write(state+control['pattern_offset'], struct.pack('<I', pattern))
+        patched.u.mem_write(state+control['threshold_offset'], struct.pack('<I', threshold ^ 1))
+        return pattern + 1 | threshold + 1 << 8
     switch(1)
+    own(0, 1)
     count = 0
     photo_enabled = 0
     video_unchanged = 0
@@ -213,6 +220,8 @@ def main():
                     and not flags & (0x2000 | 0x4000 | 0x10000) and not suppress):
                 raise AssertionError('Candidate bypassed a non-mode restriction')
         value = b['properties'][0][1] if b['properties'] else current
+        if not movie and b['properties'] and value not in (0, 0x201):
+            raise AssertionError('Photo pattern does not come from the photo settings')
         if not movie and value:
             photo_enabled += 1
             if len(examples) < 4 and (scene, dirty, current) == (29, 0, 0):
@@ -222,13 +231,22 @@ def main():
         count += 1
     THRESHOLDS = (255, 248, 235, 224, 213, 202, 191, 180)
     handoffs = []
-    for pattern, threshold, action in itertools.product(range(3), range(8), range(2)):
+    # Photo: own pattern and threshold with every movie pattern (OFF too) and other movie
+    # thresholds. Movie: the movie pair, with other photo settings stored.
+    for movie, pattern, threshold, other, action in itertools.product(range(2), range(3), range(8), range(3), range(2)):
+        if not movie and pattern == 0:
+            continue
         fields = [0]*34
-        fields[1], fields[4], fields[5] = pattern, 3, 29
+        fields[1], fields[3], fields[4], fields[5], fields[16] = pattern if movie else other, movie, 3, 29, movie
+        if movie:
+            own(other & 1, 7 - threshold)
+            expected = pattern
+        else:
+            expected = own(pattern - 1, threshold)
         derived = patched.run(fields)['properties']
-        if derived != [(0x189A, pattern)]:
-            raise AssertionError('Photo pattern derivation failed')
-        requests = patched.request(derived[0][1], threshold, action)
+        if derived != [(0x189A, expected)]:
+            raise AssertionError('Pattern derivation failed')
+        requests = patched.request(derived[0][1], threshold if movie else (threshold + 1 + other) % 8, action)
         if [r['route'] for r in requests] != [1, 4]:
             raise AssertionError('Unexpected native builder outputs')
         for request in requests:
@@ -237,9 +255,11 @@ def main():
             value, = struct.unpack_from('<H', payload, 8)
             if enabled != int(bool(pattern and action)) or value != THRESHOLDS[threshold]:
                 raise AssertionError('Native property handoff/request mismatch')
-        handoffs.append(dict(pattern=pattern, threshold=threshold, action=action, requests=requests))
+            if pattern and payload[32:34] != bytes([pattern - 1] * 2):
+                raise AssertionError('Native pattern mismatch')
+        handoffs.append(dict(movie=movie, pattern=pattern, threshold=threshold, other=other, action=action, requests=requests))
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    report = dict(stock_eg_sha256=sha256(stock.data), baseline_sha256=sha256(bytes(baseline)), baseline_kind='Candidate with both original mode windows restored',
+    report = dict(stock_eg_sha256=sha256(stock.data), baseline_sha256=sha256(bytes(baseline)), baseline_kind='Candidate with the original windows restored',
                   selected_presets=args.preset, candidate_sha256=sha256(candidate),
                   cases=count, native_callback_executions=count*6, switch_off_comparisons=count,
                   video_comparisons_passed=video_unchanged, photo_nonzero_results=photo_enabled,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
-// Z30 C 1.20, local SD JPEG only. No allocation, sleeping or I/O in the copy path.
+// Z30 C 1.20, local SD JPEG (the automatic path also takes RAW without JPEG). No allocation, sleeping or I/O in the copy path.
 // A controller supplies proven exposure identities. Never infer ownership from
 // the shutter level, a return code, or merely seeing an arbitrary JPEG.
 #include <stdint.h>
@@ -17,7 +17,7 @@ typedef uint8_t u8;
 #define CAP 0xc18a6fe8u
 #define NOW WORD(0xc18eb098u)
 #define MAX_JOBS 64u
-#define SLOTS 3u
+#define SLOTS 5u
 #define MAGIC 0x314a5150u
 #define CANCEL 0xffffffffu
 // Z30 base pool table 0x11572a04. Pool 14 contains only eight 512 KiB
@@ -25,9 +25,11 @@ typedef uint8_t u8;
 #define JPEG_POOL 16u
 #define POOL (0xc1d8c1a0u + JPEG_POOL*0x2f70u)
 #define POOL_UNIT 0x34c800u
-#define FRAME_BYTES (3u*POOL_UNIT)
+#define FRAME_BYTES (4u*POOL_UNIT)       // 13.8 MB: a Fine L JPEG at high ISO is about 10 MB
+#define WINDOW 500u                      // about five frames at the measured 90 ms
 #define STOCK_WORK 0x7c00000u
 #define BURST 8u
+#define SENSOR_SEEN 24u
 #define COPY(dst,src,n) ((void (*)(void *, const void *, u32))0x10199cf0u)((void *)(dst),(const void *)(src),(n))
 
 enum phase { IDLE, LIVE, SEALED, FINISHED, FAULT };
@@ -55,6 +57,18 @@ struct queue {
     volatile u32 *media_source;
     u32 automatic, monitor, measured, first, last, samples, rejection, media_serial;
     u32 tracing, trace_rc, trace_gate[2], calling;
+    u32 save_seen, save_since, save_done, save_failed;
+    // Release settings changed for a press (bit per modes[] entry), and the user's values.
+    u32 restore, user[4], restore_since, adapted, single, again;
+    // The mechanical shot after a press: 1 give settings back, 2 fire, 3 stop at key-up,
+    // 4 stop after one frame.
+    u32 mechanical, held_burst, shot, shot_since, fired, quiet, slow;
+    // fired: 1 no mechanical shot to wait for (or it was given up), 2 it was taken.
+    u32 limit;                           // pre-capture frames to keep: 5 or 3
+    // Sensor timing observers (trace only): the open run of serial writes, and the mode
+    // selections already reported since the trace was cleared.
+    u32 spi_open, spi_type, spi_reg, spi_count, spi_start, spi_last, spi_size, spi_tv;
+    u32 sensor_seen[SENSOR_SEEN][3], sensor_next;
     struct job jobs[MAX_JOBS];
     u32 ticks[MAX_JOBS];
     // Sparse reconstruction for the mode-0 metadata and finalizer calls.
@@ -69,7 +83,7 @@ struct part { u32 addr, logical, pad; };
 #define TRACE_OFFSET 16400u
 #define TRACE_MAGIC 0x31545150u
 #define TRACE_ENTRIES 1024u
-enum trace_type { T_KEYS=1, T_EVENT, T_ENTER, T_OWNER, T_SAVE, T_LEAVE, T_CTRL, T_DECIDE, T_STEP, T_GATE };
+enum trace_type { T_KEYS=1, T_EVENT, T_ENTER, T_OWNER, T_SAVE, T_LEAVE, T_CTRL, T_DECIDE, T_STEP, T_GATE, T_FAULT, T_MODE, T_SPI, T_SENSOR };
 static u32 *trace_head(struct queue *q) { return (u32 *)((u8 *)q+TRACE_OFFSET); }
 static void trace(struct queue *q,u32 type,u32 a,u32 b,u32 c,u32 d,u32 e) {
     u32 *h=trace_head(q);
@@ -89,10 +103,49 @@ u32 pc_trace(struct queue *q,u32 on) {
     STORE(h[0],0);
     FW(0x10199c40,void,void *,u32)(h,16+TRACE_ENTRIES*32);
     h[2]=TRACE_ENTRIES;
+    q->save_done=0; q->save_failed=0;
     q->trace_rc=0xffffffffu;
+    q->spi_open=0; q->sensor_next=0;
     STORE(h[0],TRACE_MAGIC);
     STORE(q->tracing,1);
     return 1;
+}
+// Sensor request 0xc18e4ebc: +0 drive type (0-5, 10 full-size still; 9 photo live view), +0xa0
+// lines per frame, +0xa8 line length in 72 MHz clocks, +0x14 exposure. Entry of the stock serial
+// writer 0x1019d868(packet, bytes): one entry per run of writes, closed by a 3 ms pause or a new
+// type. Live-view frames count only while a burst is being tracked.
+#define SENSOR 0xc18e4ebcu
+void pc_spi(struct queue *q,u32 packet,u32 bytes) {
+    if (!LOAD(q->tracing)) return;
+    u32 type=BYTE(SENSOR), t=NOW;
+    if (q->spi_open && (type!=q->spi_type || t-q->spi_last>=3u)) {
+        trace(q,T_SPI,q->spi_type|((q->spi_count>255u ? 255u:q->spi_count)<<8)|(q->spi_reg<<16),
+              q->spi_size,q->spi_start,q->spi_last-q->spi_start,q->spi_tv);
+        q->spi_open=0;
+    }
+    if (type==9 && LOAD(q->phase)!=LIVE) return;
+    if (!q->spi_open) {
+        q->spi_type=type; q->spi_count=0; q->spi_start=t;
+        q->spi_reg=bytes>=3 ? (BYTE(packet+1)<<8)|BYTE(packet+2):0;
+        q->spi_open=1;
+    }
+    q->spi_count++; q->spi_last=t;
+    q->spi_size=(WORD(SENSOR+0xa0)&0xffffu)|(WORD(SENSOR+0xa8)<<16);
+    q->spi_tv=WORD(SENSOR+0x14);
+}
+// Entry of 0x1013d7de(kind, variant, c, d, e, f): kind 0 or 4 is a still; variant 2 selects the
+// 27.0 ms full-size readout instead of the 48.6 ms one. Each distinct request and caller once.
+void pc_sensor(struct queue *q,u32 *r,u32 caller) {
+    if (!LOAD(q->tracing) || ((r[0]&255u)!=0 && (r[0]&255u)!=4u)) return;
+    u32 a=(r[0]&255u)|((r[1]&255u)<<8)|((r[2]&255u)<<16)|(r[3]<<24);
+    u32 b=(r[6]&255u)|((r[7]&255u)<<8), n=q->sensor_next;
+    if (n>SENSOR_SEEN) return;
+    for (u32 i=0;i<n;i++)
+        if (q->sensor_seen[i][0]==a && q->sensor_seen[i][1]==b && q->sensor_seen[i][2]==caller) return;
+    if (n==SENSOR_SEEN) return;
+    q->sensor_seen[n][0]=a; q->sensor_seen[n][1]=b; q->sensor_seen[n][2]=caller;
+    q->sensor_next=n+1;
+    trace(q,T_SENSOR,a,b,caller&~1u,BYTE(SENSOR),LOAD(q->phase));
 }
 static int traced_event(u32 event) {
     // 0x0410007b-7d come with every live-view frame (about 33 ms): not traced.
@@ -118,7 +171,12 @@ static u32 unlock(struct queue *q,u32 result) {
     STORE(q->lock,0);
     return result;
 }
-static u32 fault(struct queue *q,u32 code) {
+// Most checks raise the same INVALID, so the trace keeps the source line that raised it.
+#define fault(q,code) fault_at(q,code,__LINE__)
+static __attribute__((noinline)) u32 fault_at(struct queue *q,u32 code,u32 line) {
+    trace(q,T_FAULT,code,line,
+          LOAD(q->phase)|(BYTE(CAP+8)<<8)|(BYTE(CAP+1)<<16)|(BYTE(CAP+9)<<24),
+          LOAD(q->units)|(WORD(CAP+0x40)<<16),WORD(CAP+0x3c));
     STORE(q->fault,code);
     STORE(q->phase,FAULT);
     return code;
@@ -275,12 +333,18 @@ void pc_keys(struct queue *q,u32 current,u32 previous) {
         if (previous&0x40000000u) STORE(q->released,1);
     }
 }
+// The low four bits of a file ID are its type, and the stock save mode follows them
+// (0x10338686): 0 JPEG, 1 RAW. RAW needs no copy, so only the holding path takes it.
+static int file_type(struct queue *q,u32 id) {
+    u32 type=id&15u;
+    return !type || (type==1 && q->automatic);
+}
 static int match(struct queue *q,const struct stamp *t,int retired) {
     u32 r=t->request,o=t->owner,i=t->info;
     if (((r|o|i)&3) || !external(q,r,0x4734) || !external(q,o,0x3a8) ||
         !external(q,i,sizeof(q->info))) return 0;
     return !WORD(r+4) && WORD(r+12)==o && WORD(o+0x3a4)==i &&
-        (!q->managed || BYTE(i+0x228)==3) &&
+        (!q->managed || (t->id&15u) || BYTE(i+0x228)==3) &&
         !BYTE(i+0xef) && !BYTE(i+0x25ba) && WORD(r+0xb0)==t->id &&
         WORD(r+0xb8)==i && WORD(r+0x7c)==(retired ? 0u:1u) &&
         WORD(o+0x324)==(retired ? 0u:t->lease) && (retired || WORD(o+0x320));
@@ -288,7 +352,7 @@ static int match(struct queue *q,const struct stamp *t,int retired) {
 // Called by the serialized controller while this single-file request is valid.
 // All tracked exposures must be in order. Reserve eight terminal entries.
 u32 pc_track(struct queue *q,const struct stamp *t) {
-    if (t->epoch!=q->epoch || !t->id || (t->id&0xe000000fu) ||
+    if (t->epoch!=q->epoch || !t->id || (t->id&0xe0000000u) || !file_type(q,t->id) ||
         !t->lease || (t->tick-q->origin)>=0x7fffffffu || !match(q,t,0)) return INVALID;
     if (!take(&q->lock)) return BUSY;
     u32 n=q->count,phase=LOAD(q->phase);
@@ -356,6 +420,8 @@ void pc_enter(struct queue *q,u32 request) {
             trace(q,T_OWNER,WORD(o+0x10),WORD(o+0x14),WORD(o+0x18),WORD(o+0x324),WORD(o+0x3a4));
     }
     if (LOAD(q->monitor) && WORD(request+0x7c)==1) measure(q,NOW);
+    // Every burst frame has its file job: this one belongs to the mechanical shot.
+    if (q->automatic && phase==SEALED && !LOAD(q->active) && LOAD(q->count)==LOAD(q->units)) { STORE(q->quiet,NOW); return; }
     if (q->automatic && q->managed && (phase==LIVE || phase==SEALED)) {
         if (LOAD(q->active) || WORD(FILE_SLOT) || !bind_file(q,request)) {
             fault(q,INVALID);
@@ -467,12 +533,53 @@ u32 pc_intercept(struct queue *q,u32 request,u32 mode,u32 record) {
     }
     return taken;
 }
+// The camera's automatic path never copies a frame. Copies took 0.3 s each and starved the
+// controller, and writing them back collided with the stock save of the mechanical shot
+// (pre-jpeg9 trace: both failed). Instead the file waits here, in the stock save queue, until
+// the press decides: too old, stock drops it; in the window, stock saves it like any photo.
+// Returns 1 to let stock save the file.
+static int hold(struct queue *q,struct job *j,u32 ticket) {
+    for (;;) {
+        u32 edge=LOAD(q->edge), t=j->tag.tick-q->origin, phase=LOAD(q->phase);
+        if (phase!=LIVE && phase!=SEALED) return 1;
+        if (edge==CANCEL) return 0;
+        // A press from now on is dated NOW-KEY_LAG at the earliest: too old by then, or already
+        // followed by enough frames that such a press would keep.
+        if (!edge) {
+            u32 now=NOW, newer=0;
+            if (now-j->tag.tick>q->window+KEY_LAG) return 0;
+            for (u32 k=ticket;k<LOAD(q->units);k++) newer+=now-q->ticks[k]>KEY_LAG;
+            if (newer>=q->limit) return 0;
+        }
+        if (edge) {
+            u32 press=edge-1, newer=0;
+            if (t<press) {
+                if (press-t>q->window) return 0;
+                for (u32 k=ticket;k<LOAD(q->units);k++) newer+=q->ticks[k]-q->origin<press;
+                if (newer>=q->limit) return 0;
+            } else if (q->single && ticket>1 && q->ticks[ticket-2]-q->origin>=press) return 0;
+            // The mechanical shot goes first: saving would take processor time from it.
+            // Once taken it is the photo of the press, so the silent frame after the press goes.
+            u32 fired=LOAD(q->fired);
+            if (fired==2 && q->mechanical && t>=press) return 0;
+            if (!q->mechanical || fired || NOW-q->origin-press>=1000) return 1;
+        }
+        FW(0x1021994a,void,u32)(5);
+    }
+}
 static u32 intercept(struct queue *q,u32 request,u32 mode,u32 record) {
     u32 ticket=LOAD(q->active);
-    if (mode || !ticket || WORD(FILE_SLOT)!=request || record!=request+0xb0) return 0;
+    if (!ticket || WORD(FILE_SLOT)!=request || record!=request+0xb0) return 0;
     struct job *j=&q->jobs[ticket-1];
+    if (mode!=(j->tag.id&15u)) return 0;
     if (LOAD(j->state)!=QUEUED || j->tag.request!=request || !match(q,&j->tag,0))
         return 0;
+    if (q->automatic) {
+        int stock=hold(q,j,ticket);
+        if (!stock) q->dropped++;
+        STORE(j->state,stock ? FORWARDED:CAPTURED);
+        return !stock;
+    }
     u32 edge=LOAD(q->edge);
     if (edge && edge!=CANCEL && j->tag.tick-q->origin>=edge-1) {
         STORE(j->state,FORWARDED);
@@ -608,7 +715,11 @@ u32 pc_poll(struct queue *q,u32 epoch) {
     }
     if (LOAD(q->terminal)) {
         u32 result=seal(q,epoch,LOAD(q->units),now);
-        if (result==OK) STORE(q->watching,0);
+        if (result==OK) {
+            STORE(q->watching,0);
+            if (q->mechanical && LOAD(q->edge)!=CANCEL) { q->shot_since=now; STORE(q->shot,1); }
+            else STORE(q->fired,1);
+        }
         return result;
     }
     u32 elapsed=now-LOAD(q->progress);
@@ -620,14 +731,22 @@ u32 pc_poll(struct queue *q,u32 epoch) {
         // A quick full press can end before the first post-trigger JPEG.
         // Wait for its registration, bounded by two seconds and pressure.
         u32 age=now-q->origin-(edge-1);
-        stop=LOAD(q->released) && ((n && q->jobs[n-1].tag.tick-q->origin>=edge-1) ||
-                             (age>=2000 && age<0x80000000u));
+        // Go by exposures where they are timed: file jobs run 0.5 s late.
+        u32 units=LOAD(q->units), late=age>=2000 && age<0x80000000u;
+        int post=q->automatic ? units && q->ticks[units-1]-q->origin>=edge-1 :
+                                n && q->jobs[n-1].tag.tick-q->origin>=edge-1;
+        // The mechanical shot is waiting; single release needs no key-up.
+        stop=q->mechanical || ((q->single || LOAD(q->released)) && (post || late));
     }
     if (expired || !LOAD(q->enabled) || LOAD(q->units)>=MAX_JOBS-8 || n>=MAX_JOBS-8 || stop) {
         if (BYTE(CAP+8)!=2 || WORD(CAP+0x38)!=1 || !owns_capture(q->callback))
             return fault(q,INVALID);
         u32 zero=0;
-        if (!LOAD(q->edge)) pc_edge(q,epoch,now,0);
+        if (!LOAD(q->edge)) {
+            // Still held when the ledger is full (about five seconds): go again after the drain.
+            if (!expired && LOAD(q->enabled)) q->again=1;
+            pc_edge(q,epoch,now,0);
+        }
         q->stopping=1;
         FW(0x1020ab86,u32,u32 *)(&zero);
         return expired ? fault(q,TIMEOUT):STOP;
@@ -683,7 +802,14 @@ static u32 store(struct queue *q,struct job *j) {
 static u32 step(struct queue *q,u32 now,u32 media) {
     if (LOAD(q->phase)==FAULT) return q->fault;
     if (LOAD(q->phase)==FINISHED) return DONE;
-    if (LOAD(q->phase)!=SEALED || !take(&q->lock)) return BUSY;
+    if (LOAD(q->phase)!=SEALED) return BUSY;
+    // Taking dropped frames back must not meet the stock save of the mechanical shot, whose
+    // file job starts about 0.5 s after the exposure.
+    if (q->automatic && q->mechanical && q->edge!=CANCEL) {
+        if (LOAD(q->shot) || native_busy() || WORD(FILE_SLOT) || WORD(FILE_SLOT+4)) STORE(q->quiet,now);
+        if (now-q->quiet<1000) { q->sealed_at=now; return BUSY; }
+    }
+    if (!take(&q->lock)) return BUSY;
     if (media && media!=q->media) return unlock(q,fault(q,IO_ERROR));
     if (LOAD(q->active) || LOAD(q->retired)!=q->expected || !media || native_busy() ||
         WORD(FILE_SLOT) || WORD(FILE_SLOT+4)) {
@@ -743,7 +869,12 @@ static u32 keys(void) {
 static u32 attr(u32 key) { return FW(0x10188776,u32,u32)(key); }
 // Each failing condition sets one bit (eligible: ui value in bits 24-31).
 // Same checks and order as before; the masks only let the trace say which.
-static u32 eligible_mask(void) {
+// 0x181A: 0 RAW+JPEG, 1 RAW, 3 JPEG. RAW+JPEG makes two file jobs per exposure: not handled.
+static int quality(struct queue *q) {
+    u32 v=attr(0x181a)&255u;
+    return v==3 || (v==1 && q->automatic);
+}
+static u32 eligible_mask(struct queue *q) {
     u32 ui=BYTE(0xc181f6fc), m=0;
     if (BYTE(0xc18292ac)) m|=1u<<0;
     if (ui!=1 && ui!=2) m|=1u<<1;
@@ -753,7 +884,7 @@ static u32 eligible_mask(void) {
     u32 drive=attr(0x1900);
     if (drive!=1 && drive!=3) m|=1u<<4;
     if (attr(0x57b)!=1) m|=1u<<5;
-    if (attr(0x181a)!=3) m|=1u<<6;
+    if (!quality(q)) m|=1u<<6;
     if (attr(0x188c)) m|=1u<<7;
     if (attr(0x182a)) m|=1u<<8;
     if (attr(0x182b)) m|=1u<<9;
@@ -762,7 +893,81 @@ static u32 eligible_mask(void) {
     if ((FW(0x101993de,u32,u32)(0x3100)&255)!=1) m|=1u<<12;
     return m ? m|(ui<<24):0;
 }
-static int eligible(void) { return !eligible_mask(); }
+static int eligible(struct queue *q) { return !eligible_mask(q); }
+// ---- Any release mode: silent H+ for the length of a press. ----
+// The values and order of the stock release menu's H+ item (0x104a15e4) and silent item
+// (0x1049c788). Borrow-and-restore follows the Z7II plugin (MIT, Copyright (c) 2026 JKWTCN).
+#define MODE_BITS ((1u<<4)|(1u<<5))      // eligible_mask bits the controller fixes itself
+#define MODES 4u
+static u32 mode_key(u32 i) { return i==0 ? 0x57bu:i==1 ? 0x209u:i==2 ? 0x20au:8u; }
+static u32 mode_want(u32 i) { return i==2 ? 2u:i==3 ? 0u:1u; }
+static u32 mode_max(u32 i) { return i==1 ? 4u:i==2 ? 2u:1u; }
+static u32 setting(u32 key) { return FW(0x10465984,u32,u32)(key); }
+static u32 set(u32 key,u32 value) { return FW(0x10465990,u32,u32,u32)(key,value); }
+static void trace_mode(struct queue *q,u32 op,u32 since) {
+    trace(q,T_MODE,op,q->restore,q->user[0]|(q->user[1]<<8)|(q->user[2]<<16)|(q->user[3]<<24),
+          NOW-since,(attr(0x57b)&255u)|((attr(0x1900)&255u)<<8)|((attr(0x20a)&255u)<<16));
+}
+// OK: already silent H+. BUSY: changed, wait for the capture side to follow. REFUSED: left alone.
+static u32 borrow_mode(struct queue *q) {
+    u32 now[MODES], changed=0, t=NOW;
+    // Silent photography cancels a flash bracket (0x1010b158): never do that to the user.
+    int bracket=setting(0x57b)!=1 && setting(0x570)==2 && (setting(0x571) || setting(0x57e));
+    for (u32 i=0;i<MODES;i++) { now[i]=setting(mode_key(i)); bracket|=now[i]>mode_max(i); }
+    if (bracket) { trace_mode(q,3,t); return REFUSED; }
+    for (u32 i=0;i<MODES;i++) if (now[i]!=mode_want(i)) {
+        q->user[i]=now[i]; changed|=1u<<i;
+        STORE(q->restore,q->restore|(1u<<i));
+    }
+    q->single=((q->restore&2u) && !q->user[1]) || ((q->restore&8u) && q->user[3]);
+    // Mechanical shutter: the burst ends at the press and the user's own shutter takes over.
+    q->held_burst=!q->single;
+    q->mechanical=q->restore&1u;
+    q->single|=q->mechanical;
+    if (!changed) return OK;
+    for (u32 i=0;i<MODES;i++)
+        if ((changed>>i&1u) && !set(mode_key(i),mode_want(i))) { trace_mode(q,4,t); return REFUSED; }
+    trace_mode(q,1,t);
+    return BUSY;
+}
+// Pre-capture stays off when the exposure is slower than 1/60 s (the limit Nikon gives its own pre-release capture modes), and
+// the press goes to the stock shutter without the wait for a silent frame. 0x1808 is the exposure
+// time in use in every mode, {s16 steps per EV, s32 value}, 0 = 1 s; the stock SDK entry reads it
+// the same way (0x1020ac80). 0x1818: 2 Bulb, 3 Time. Half a third-stop of slack keeps a metered
+// 1/60 in. An unreadable value does not block.
+#define SLOWEST_TV 140
+static int too_slow(struct queue *q) {
+    u32 kind=attr(0x1818)&255u, tv[2];
+    tv[0]=tv[1]=0;
+    FW(0x1018917c,u32,u32,u32,u32 *)(0x1808,8,tv);
+    int32_t unit=(int16_t)tv[0], value=(int32_t)tv[1];
+    int slow=kind==2 || kind==3 ||
+             (unit>0 && unit<=0x400 && value>-0x8000 && value<0x8000 && value*24<SLOWEST_TV*unit);
+    q->slow=slow;
+    if (slow) trace(q,T_MODE,7,tv[0],tv[1],kind,0);
+    return slow;
+}
+static int mode_ready(void) { return attr(0x20a)==2 && attr(0x209)==1 && !attr(8); }
+// Returns 0 when a setting could not be written yet.
+static int put_back(struct queue *q,u32 bits) {
+    for (u32 i=MODES;i--;) if (q->restore&bits&(1u<<i)) {
+        if (setting(mode_key(i))==mode_want(i) && !set(mode_key(i),q->user[i])) return 0;
+        STORE(q->restore,q->restore&~(1u<<i));
+    }
+    return 1;
+}
+// Give the settings back once the press and its files are done, also after a fault. A setting the
+// user has changed meanwhile is theirs. The pause keeps quick presses from toggling every time.
+static void return_mode(struct queue *q) {
+    u32 phase=LOAD(q->phase), now=NOW;
+    if (!q->restore || LOAD(q->shot)) return;
+    if (keys() || phase==LIVE || phase==SEALED || native_busy() || WORD(FILE_SLOT) || WORD(FILE_SLOT+4) ||
+        FW(0x10061064,u32,u32)(0x46) || FW(0x10061064,u32,u32)(0x47)) { q->restore_since=now; return; }
+    if (now-q->restore_since<(LOAD(q->enabled) ? 1500u:200u)) return;
+    if (!put_back(q,15u)) { q->restore_since=now; return; }
+    trace_mode(q,2,now);
+}
+static u32 press_limit(struct queue *q) { return q->automatic ? 1000u:500u; }
 static u32 admitted_mask(void) {
     u32 m=0;
     if (attr(0x1b2e)) m|=1u<<0;
@@ -789,8 +994,41 @@ static u32 admitted_mask(void) {
 // read 0 (features/research/sdk_entry_copy.py); the stock entry and its other
 // callers keep the gate. Z7II copies its SDK entry for the same reason.
 #define AF_BITS ((1u<<4)|(1u<<5))
+#define FILE_BITS ((1u<<12)|(1u<<13))
 #define SDK_ENTRY_OFFSET 16396u
 static int admitted(void) { return !(admitted_mask()&~AF_BITS); }
+// After the silent burst: the user's own release settings, then the shot the press asked for.
+// The burst's files may still be draining; pc_enter leaves the shot's own files to stock.
+static void mechanical_shot(struct queue *q) {
+    u32 state=LOAD(q->shot), now=NOW, age=now-q->shot_since;
+    if (!state) return;
+    if (state>=3) {
+        if (state==3 ? (keys()&0x40000000u)!=0 : BYTE(CAP+8)==2 && !WORD(CAP+0x40) && age<2000) return;
+        u32 zero=0;
+        if (BYTE(CAP+8)==2 && WORD(CAP+0x38)==1 && owns_capture(q->callback))
+            FW(0x1020ab86,u32,u32 *)(&zero);
+        STORE(q->shot,0);
+        return;
+    }
+    if (LOAD(q->phase)==FAULT || age>=2000) { trace_mode(q,6,q->shot_since); STORE(q->shot,0); STORE(q->fired,1); return; }
+    if (native_busy() || FW(0x10061064,u32,u32)(0x46) || FW(0x10061064,u32,u32)(0x47)) return;
+    if (state==1) {
+        if (!put_back(q,7u)) return;                  // the self-timer stays off for this shot
+        trace_mode(q,2,q->shot_since);
+        STORE(q->shot,2);
+    }
+    u32 drive=attr(0x1900), burst=q->held_burst && (keys()&0x40000000u);
+    if (attr(0x57b)==1 || (q->held_burst ? !drive:drive) || (admitted_mask()&~(AF_BITS|FILE_BITS))) return;
+    u32 request[5];
+    // With attribute 0x1818 at 2 or 3 the entry only takes requests with the burst word set
+    // (0x1020aa1a), so a single shot is then a burst of one.
+    u32 kind=attr(0x1818), word=burst || kind==2 || kind==3;
+    request[0]=request[1]=request[3]=0; request[2]=word; request[4]=burst ? MAX_JOBS-8:1;
+    u32 entry=*(volatile u32 *)((char *)q+SDK_ENTRY_OFFSET);
+    u32 rc=((u32 (*)(u32 *,u32))(uintptr_t)entry)(request,q->callback);
+    trace(q,T_MODE,5,rc,burst|(kind<<8),NOW-q->shot_since,NOW-now);
+    if (!rc) { STORE(q->fired,2); q->shot_since=NOW; STORE(q->shot,burst ? 3:word ? 4:0); }   // refused: try again next turn
+}
 u32 pc_complete(struct queue *q,u32 event) {
     if (event==0x04100046 && LOAD(q->watching) && q->managed)
         STORE(q->complete,1);
@@ -804,19 +1042,21 @@ static u32 abandon(struct queue *q,u32 reason) {
 }
 static u32 start(struct queue *q,volatile u32 *media,u32 callback) {
     u32 epoch=q->epoch+1;
-    reset_batch(q,epoch ? epoch:1,q->pressed_at,300,q->pressed_media);
+    reset_batch(q,epoch ? epoch:1,q->pressed_at,!q->automatic ? WINDOW:q->limit==3 ? 500u:800u,q->pressed_media);
+    q->again=0; q->shot=0; q->fired=0;
     q->managed=1;
     q->samples=0;
-    u32 result=reserve_blocks(q);
+    // The automatic path keeps frames in the stock queue (see hold) and leases nothing.
+    u32 result=q->automatic ? (headroom(0) ? OK:NO_MEMORY):reserve_blocks(q);
     if (result!=OK) return abandon(q,result);
     // Native five-word format. Do not override quality. Only the half-press AF
     // gate is skipped (see admitted). A full press during admission belongs to stock.
     u32 entry=*(volatile u32 *)((char *)q+SDK_ENTRY_OFFSET);
     u32 request[5];
     request[0]=request[1]=request[3]=0; request[2]=1; request[4]=q->automatic ? MAX_JOBS-8:BURST;
-    if (!(entry&1) || !headroom(0) || !eligible() || !admitted() ||
+    if (!(entry&1) || !headroom(0) || !eligible(q) || !admitted() ||
         FW(0x10209f1a,u32,u32 *)(request)<2 || !LOAD(q->enabled) ||
-        *media!=q->media || NOW-q->origin>=500 || keys()!=0x80000000u ||
+        *media!=q->media || NOW-q->origin>=press_limit(q) || keys()!=0x80000000u ||
         LOAD(q->key_serial)!=q->pressed_serial)
         return abandon(q,REFUSED);
     q->callback=callback; q->progress=NOW;
@@ -868,27 +1108,45 @@ static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
         STORE(q->latch,(!sw && LOAD(q->enabled)) ? READY:WAIT_UP);
         return BUSY;
     }
-    if (LOAD(q->latch)==WAIT_UP) return BUSY;
+    if (LOAD(q->latch)==WAIT_UP) {
+        if (!q->automatic || !q->again || serial!=q->pressed_serial) return BUSY;
+        STORE(q->latch,READY);
+    }
     if (LOAD(q->latch)==READY) {
         q->pressed_serial=serial;
         q->pressed_at=now; q->pressed_media=*media; STORE(q->latch,SETTLING);
         q->trace_gate[0]=q->trace_gate[1]=0xffffffffu;
+        q->adapted=0; q->again=0;
     }
     u32 refuse=serial!=q->pressed_serial ? 1:!*media ? 2:*media!=q->pressed_media ? 3:0;
-    u32 emask=refuse ? 0:eligible_mask(), elapsed=now-q->pressed_at;
+    u32 emask=refuse ? 0:eligible_mask(q), elapsed=now-q->pressed_at;
     u32 amask=(refuse || emask || elapsed<80) ? 0:admitted_mask();
-    u32 blocked=amask&~AF_BITS;
+    u32 blocked=amask&~AF_BITS, hard=q->automatic ? emask&0xffffffu&~MODE_BITS:emask;
     // Trace the gates while settling, once per change, and on every refusal.
-    if (LOAD(q->tracing) && (refuse || emask || elapsed>=500 ||
+    if (LOAD(q->tracing) && (refuse || hard || elapsed>=press_limit(q) ||
         emask!=q->trace_gate[0] || amask!=q->trace_gate[1])) {
         q->trace_gate[0]=emask; q->trace_gate[1]=amask;
         trace(q,T_GATE,refuse,emask,amask,elapsed,keys()|LOAD(q->latch));
     }
-    if (refuse || emask) {
+    if (refuse || hard) {
         STORE(q->latch,WAIT_UP); return REFUSED;
     }
-    if (elapsed>=500) { STORE(q->latch,WAIT_UP); return TIMEOUT; }
-    if (elapsed<80 || blocked) return BUSY;
+    if (q->automatic && elapsed>=80 && !q->adapted) {
+        q->adapted=1;
+        if (keys()!=0x80000000u) return BUSY;
+        if (too_slow(q)) { STORE(q->latch,WAIT_UP); return REFUSED; }
+        u32 rc=borrow_mode(q);
+        if (rc==REFUSED) STORE(q->latch,WAIT_UP);
+        if (rc!=OK) return rc;
+    }
+    if (elapsed>=press_limit(q)) { STORE(q->latch,WAIT_UP); return TIMEOUT; }
+    if (elapsed<80 || emask || blocked) return BUSY;
+    if (q->automatic) {
+        // The frame allowance follows the release mode a little later than the setting does.
+        u32 request[5];
+        request[0]=request[1]=request[3]=0; request[2]=1; request[4]=MAX_JOBS-8;
+        if (!mode_ready() || FW(0x10209f1a,u32,u32 *)(request)<2) return BUSY;
+    }
     STORE(q->latch,WAIT_UP);
     return start(q,media,callback);
 }
@@ -922,6 +1180,7 @@ u32 pc_cycle(struct queue *q) {
             }
             if (!*media && LOAD(q->phase)==SEALED) return fault(q,IO_ERROR);
         }
+        if (q->automatic) { mechanical_shot(q); return_mode(q); }
         u32 rc=pc_tick(q,media,q->done_callback);
         if (rc==REFUSED || rc==NO_MEMORY || rc==TIMEOUT) STORE(q->rejection,rc);
         if (rc==STARTED) STORE(q->rejection,0);
@@ -932,19 +1191,45 @@ u32 pc_cycle(struct queue *q) {
     }
 }
 
+// The trace only lives in RAM, so a restart loses it. Copy it to A:\WL_PRE.TRC once a press has
+// been quiet for a second. Same file calls as Live Photo, which are proven on the camera.
+// Returns 1 when it wrote the file.
+u32 pc_save(struct queue *q) {
+    u32 *h=trace_head(q), n=LOAD(h[1]), phase=LOAD(q->phase), now=NOW;
+    if (!LOAD(q->tracing) || LOAD(h[0])!=TRACE_MAGIC || !n || n==q->save_done || q->save_failed>=3) return 0;
+    if (n!=q->save_seen || keys() || phase==LIVE || phase==SEALED || WORD(FILE_SLOT) || WORD(FILE_SLOT+4)) {
+        q->save_seen=n; q->save_since=now;
+        return 0;
+    }
+    // A fault can leave the stock capture state set; its record is the one that matters most.
+    if (now-q->save_since<(native_busy() ? 10000u:1000u)) return 0;
+    if ((FW(0x101993de,u32,u32)(0x3100)&255)!=1) return 0;
+    volatile u32 path[4];
+    path[0]=0x575c3a41u; path[1]=0x52505f4cu; path[2]=0x52542e45u; path[3]=0x43u;
+    u32 size=16+TRACE_ENTRIES*32, done=0;
+    u32 fd=FW(0x102c89c4,u32,volatile u32 *,u32,u32)(path,0x301,0x20);
+    if ((int32_t)fd<0) { q->save_failed++; return 0; }
+    FW(0x10204b0c,void,void *,u32)(h,size);
+    u32 bad=FW(0x102c8a6a,u32,u32,void *,u32,u32 *)(fd,h,size,&done);
+    if (FW(0x102c89ee,u32,u32)(fd) || bad || done!=size) { q->save_failed++; return 0; }
+    q->save_done=n;
+    return 1;
+}
+
 // 0x1021986c loads the entry through r1+4 and passes the start argument in
 // r0. The native start wrapper supplies the task object itself. Only the
 // state, task and media cell persist. Pixel leases belong to one press.
 static void owner_task(u32 *task) {
     struct queue *q=(struct queue *)((u8 *)task - offsetof(struct queue,task));
     for (;;) {
-        if (LOAD(q->installed)==2 && (!q->automatic || LOAD(q->enabled) ||
+        if (LOAD(q->installed)==2 && (!q->automatic || LOAD(q->enabled) || LOAD(q->restore) || LOAD(q->shot) ||
             LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED)) {
             u32 rc=pc_cycle(q);
             STORE(q->last_result,rc);
             STORE(q->cycles,LOAD(q->cycles)+1);
         }
-        FW(0x1021994a,void,u32)(50);
+        if (LOAD(q->installed)==2 && q->automatic) pc_save(q);
+        FW(0x1021994a,void,u32)(q->automatic && (LOAD(q->phase)==LIVE || LOAD(q->shot)) ? 10:50);
     }
 }
 u32 pc_install(struct queue *q,volatile u32 *media,u32 callback) {
@@ -973,7 +1258,7 @@ u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
         pc_trace(q,0);
         return pc_enable(q,0);
     }
-    if (mode>2 || LOAD(q->phase)==FAULT) return INVALID;
+    if (mode>3 || LOAD(q->phase)==FAULT) return INVALID;
     if (LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED || LOAD(q->running) ||
         native_busy() || WORD(FILE_SLOT) || WORD(FILE_SLOT+4)) return BUSY;
     pc_enable(q,0);
@@ -994,18 +1279,21 @@ u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
     }
     if (!q->automatic || q->media_source!=media || q->done_callback!=callback ||
         LOAD(q->installed)!=2) return INVALID;
+    q->limit=mode==3 ? 3:5;
     return pc_enable(q,1);
+}
+// Menu row in use: 0 off, 1 measure, 2 five frames, 3 three frames.
+u32 pc_row(struct queue *q) {
+    return LOAD(q->monitor) ? 1:!LOAD(q->enabled) ? 0:q->limit==3 ? 3:2;
 }
 u32 pc_status(struct queue *q) {
     if (LOAD(q->phase)==FAULT) return 3;
     if (LOAD(q->monitor)) return 1;
     if (!LOAD(q->enabled)) return 0;
     if (LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED) return 4;
-    if (attr(0x57b)!=1) return 5;
-    if (attr(0x181a)!=3) return 6;
-    u32 drive=attr(0x1900);
-    if (drive!=1 && drive!=3) return 7;
+    // Silent and H+ are borrowed for each press; only the image quality is up to the user.
+    if (!quality(q)) return 6;
     if (LOAD(q->rejection)==NO_MEMORY) return 8;
-    if (LOAD(q->rejection)) return 9;
+    if (LOAD(q->rejection)) return q->slow ? 10:9;
     return 2;
 }

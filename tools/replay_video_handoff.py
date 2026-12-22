@@ -10,6 +10,7 @@ from unicorn import arm_const as arm
 
 from verify_oversampled_1080p import (RET_SENTINEL, STACK_TOP, TAIL_RUN,
                                       make_uc)
+from z30_extensions.platform.z30_120 import SCATTER
 
 SRC, DST, CTX, AUX, FRONT, BACK, PLAN, STAGE, TASK, JOB, POOL, GRID, NODES = (
     0xc3000000 + i*0x10000 for i in range(13))
@@ -19,8 +20,11 @@ REGS = [getattr(arm, f'UC_ARM_REG_R{i}') for i in range(13)]
 
 
 class Handoff:
-    def __init__(self, stock):
+    def __init__(self, stock, *, scatter=False):
         self.u = make_uc(stock, b'', TAIL_RUN)
+        if scatter:
+            source, destination, size, _ = SCATTER
+            self.copy(destination, source, size)
         self.node = NODES
         self.allocation = 0
         self.events = []

@@ -469,18 +469,9 @@ def _preview(plan, f, page):
         plan.edit(site, jump(site, f[name], len(original)), '4K Full preview: ' + name, original)
 
 
-def _movie_aspect(plan, f, page):
+def _legacy_track_height(plan, f, page):
     """Set only the display height of the current Full 4K MOV video track (24p, 25p or 30p timescale)."""
     from ...assembly import jump
-    # Playback may precede menu allocation. The card payload is writable
-    # RAM. Direct EG builds must use the menu state instead of ROM.
-    f['movie_tag'] = plan.alloc(bytes(SIZES['movie_tag']))
-    if plan.card:
-        page['codes']['movie_tag'] = c('r0', plan.alloc(bytes(4))) + 'bx lr;'
-    else:
-        page['codes']['movie_tag'] = f'''push {{r4,lr}};{n(f['bitrate_get'])}cbz r0,done;
-            {c('r1',MOVIE_TAG)}add r0,r1;done:pop {{r4,pc}};'''
-    tag = n(f['movie_tag'])  # 0 unknown, 1 ordinary, 2 Full
     f['tkhd_height'] = plan.alloc(bytes(SIZES['tkhd_height']))
     # Use the stock big-endian writer. Keep the shared configuration, avc1,
     # SPS, matrix and fractional half of the track dimensions unchanged.
@@ -498,6 +489,29 @@ def _movie_aspect(plan, f, page):
     write:addw r0,r4,#0x131;{c('lr',(TKHD_SITE + len(TKHD_BYTES)) | 1)}{c('r12',0x1045155D)}bx r12;'''
     plan.edit(TKHD_SITE, jump(TKHD_SITE, f['tkhd_height'], len(TKHD_BYTES)),
               'Full 4K MOV video track display height', TKHD_BYTES)
+
+
+def _movie_aspect(plan, f, page, native):
+    from ...assembly import jump
+    # Playback may precede menu allocation. The card payload is writable
+    # RAM. Direct EG builds must use the menu state instead of ROM.
+    f['movie_tag'] = plan.alloc(bytes(SIZES['movie_tag']))
+    if plan.card:
+        page['codes']['movie_tag'] = c('r0', plan.alloc(bytes(4))) + 'bx lr;'
+    else:
+        page['codes']['movie_tag'] = f'''push {{r4,lr}};{n(f['bitrate_get'])}cbz r0,done;
+            {c('r1',MOVIE_TAG)}add r0,r1;done:pop {{r4,pc}};'''
+    tag = n(f['movie_tag'])  # 0 unknown, 1 ordinary, 2 Full
+    native_clip = native_scale = ''
+    if native:
+        from . import native_og
+        page['native_og'] = native_og.add(plan, f['get'], page['state_offset'], WINDOW_PRESET,
+                                          FULL_PRESET, DECODER_CLASS, TKHD_STATS)
+        native_clip = f'''movw r12,#{native_og.WIDTH};cmp r2,r12;bne legacy;
+            cmp r3,#2160;bne resume;b mark;legacy:'''
+        native_scale = f'movw r2,#{native_og.WIDTH};cmp r1,r2;beq height;'
+    else:
+        _legacy_track_height(plan, f, page)
 
     # The clip may predate this boot. Do not depend on the current preset or
     # an allocated menu state. Never write back to the file or media database.
@@ -528,9 +542,10 @@ def _movie_aspect(plan, f, page):
         {n(f['get'])}cbz r0,check;
         {c('r1',page['state_offset'] + DECODER_STATS)}add r0,r1;
         ldr r1,[r0];adds r1,#1;str r1,[r0];ldrd r2,r3,[r4,#4];strd r2,r3,[r0,#4];
-    check:{c('r1',DECODER_INFO)}ldrd r2,r3,[r1,#4];cmp r2,#3840;bne resume;
+    check:{c('r1',DECODER_INFO)}ldrd r2,r3,[r1,#4];{native_clip}cmp r2,#3840;bne resume;
         movw r2,#{TKHD_HEIGHT};cmp r3,r2;bne resume;
-        movw r2,#2160;str r2,[r1,#8];push {{r0,r1}};{tag}cbz r0,publish;
+        movw r2,#2160;str r2,[r1,#8];
+    mark:push {{r0,r1}};{tag}cbz r0,publish;
         movs r2,#2;str r2,[r0];
     publish:pop {{r0,r1}};dmb ish;cbz r0,resume;
         ldr r1,[r0,#12];adds r1,#1;str r1,[r0,#12];
@@ -550,8 +565,8 @@ def _movie_aspect(plan, f, page):
         {c('r2',MOVIE_LCD)}ldr r0,[r2];cmp r0,#1;bne keep;
         ldr r0,[r2,#4];cmp r0,r1;bne keep;ldr r0,[r2,#8];cmp r0,#{40 << 16};bne keep;
         ldr r0,[r2,#12];{c('r1',720 | (440 << 16))}cmp r0,r1;bne keep;
-        {c('r0',DECODER_INFO)}ldr r1,[r0,#4];cmp r1,#3840;bne keep;
-        ldr r1,[r0,#8];cmp r1,#2160;bne keep;
+        {c('r0',DECODER_INFO)}ldr r1,[r0,#4];{native_scale}cmp r1,#3840;bne keep;
+    height:ldr r1,[r0,#8];cmp r1,#2160;bne keep;
         movw r0,#{MOVIE_LCD_H};strh.w r0,[sp,#0x5e];
     keep:add.w r0,r5,#0x54;movs r2,#0x1c;mov r5,r0;
         {c('r12',MOVIE_SCALE + len(MOVIE_SCALE_BYTES) + 1)}bx r12;'''
@@ -1184,7 +1199,7 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
                 og_focus=hex(f['og_focus'] | 1), init=hex(f['init_framesize'] | 1), imenu=report['imenu'])
 
 
-def prepare(plan, f, resources, allocation_size):
+def prepare(plan, f, resources, allocation_size, *, native_og=False):
     table = plan.alloc(b''.join(struct.pack('<2H', *value[:2]) for _, value in PRESETS[1:]))
     # Same layout; the high halfword is the downstream line count.
     down_table = plan.alloc(b''.join(struct.pack('<2H', value[0], down_lines(value)) for _, value in PRESETS[1:]))
@@ -1200,7 +1215,7 @@ def prepare(plan, f, resources, allocation_size):
     codes, strings = page['codes'], page['strings']
     page['allocation_size'] = page['state_offset'] + STATE_BYTES
     _preview(plan, f, page)
-    _movie_aspect(plan, f, page)
+    _movie_aspect(plan, f, page, native_og)
     options = plan.alloc(struct.pack(f'<{len(PICKER_LABELS)}I', *(resources.alloc(s) for s in PICKER_LABELS)))
     picker_desc = plan.alloc(struct.pack('<4I', len(PICKER_LABELS), resources.alloc('Window test'), options,
                                          f['window_pick'] | 1))
@@ -1527,7 +1542,10 @@ def finish(plan, f, extension, identifiers):
     # The picker registers after this page, so its entry is known only now.
     codes = extension['codes']
     codes['bitrate_action'] = codes['bitrate_action'].replace('PICKER_SHOW;', n(f['picker_show']))
-    cs.finish(plan, f, extension, identifiers, sizes=SIZES)
+    sizes = SIZES.copy()
+    if 'native_og' in extension:
+        del sizes['tkhd_height']
+    cs.finish(plan, f, extension, identifiers, sizes=sizes)
     feature = plan.features.pop('cmos_spi')
     feature.update(rows=ROWS, window=dict(
         signature=bytes(SIGNATURE).hex(), registers=dict(start='0x000A', lines='0x000C'),
@@ -1552,8 +1570,9 @@ def finish(plan, f, extension, identifiers):
                               stats_offset=PREVIEW_STATS, counters=PREVIEW_COUNTERS, probes_offset=PREVIEW_PROBES,
                               graph_offset=GRAPH_STATS, graph_slots=GRAPH_SLOTS,
                               sites={name: hex(site) for name, (site, _) in PREVIEW_SITES.items()})
-    feature['movie_aspect'] = dict(site=hex(TKHD_SITE), stats_offset=TKHD_STATS, preset=FULL_PRESET,
-                                   coded=[3840, 2160], display=[3840, TKHD_HEIGHT], timescales=[24000, 25000, 30000])
+    feature['movie_aspect'] = extension.get('native_og') or dict(
+        site=hex(TKHD_SITE), stats_offset=TKHD_STATS, preset=FULL_PRESET,
+        coded=[3840, 2160], display=[3840, TKHD_HEIGHT], timescales=[24000, 25000, 30000])
     feature['playback'] = dict(site=hex(PLAYBACK_SITE), stats_offset=PLAYBACK_STATS,
                                input=[3840, TKHD_HEIGHT], decoded=[3840, 2160],
                                decoder_copy=hex(DECODER_COPY), decoder_stats_offset=DECODER_STATS,

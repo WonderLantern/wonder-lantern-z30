@@ -4,11 +4,12 @@ from ...assembly import assemble, constant as c, invoke
 from ..menu.slots import page_slots
 
 PAGE_INDEX = 960
-TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('video', 3)
-PROFILES = ('Off', 'Measure JPEG only', 'Pre 0.3s / 3 JPEG')
+ROWS = 4
+TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('video', ROWS)
+PROFILES = ('Off', 'Measure only', 'Pre-capture 5 frames', 'Pre-capture 3 frames')
 STATUS = ('Off', 'Measure', 'Armed', 'Fault - restart', 'Working', 'Set silent',
-          'Set JPEG', 'Set H or H+', 'Low memory', 'Not ready')
-SIZES = dict(bitrate_labels=512, bitrate_open=160, bitrate_action=160, bitrate_restore=8)
+          'Set JPEG or RAW', 'Set H or H+', 'Low memory', 'Not ready', 'Slow shutter')
+SIZES = dict(bitrate_labels=640, bitrate_open=160, bitrate_action=160, bitrate_restore=8)
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -16,8 +17,8 @@ def prepare(plan, f, resources, allocation_size):
     q, api = p['state'], p['functions']
     for name, size in SIZES.items():
         f[name] = plan.alloc(bytes(size))
-    title = resources.alloc('JPEG pre-capture')
-    labels = plan.alloc(struct.pack('<3I', *(resources.alloc(s) for s in PROFILES)))
+    title, star = resources.alloc('Pre-capture'), resources.alloc('*')
+    labels = plan.alloc(struct.pack(f'<{ROWS}I', *(resources.alloc(s) for s in PROFILES)))
     statuses = plan.alloc(struct.pack(f'<{len(STATUS)}I', *(resources.alloc(s) for s in STATUS)))
     empty = resources.alloc('')
     rate = plan.alloc(b'00.0 fps\0')
@@ -31,10 +32,11 @@ def prepare(plan, f, resources, allocation_size):
       rows:
         {c('r0',labels)}ldr r0,[r0,r5,lsl #2];add r1,r5,#{LABEL_SLOT};movs r2,#0;{text}
         {c('r0',empty)}add r1,r5,#{MARK_SLOT};movs r2,#0;{text}
-        adds r5,#1;cmp r5,#3;blo rows;
+        adds r5,#1;cmp r5,#{ROWS};blo rows;
         {c('r0',q)}{invoke(api['pc_status'])}mov r4,r0;
         {c('r0',statuses)}ldr r0,[r0,r4,lsl #2];movs r1,#{CURRENT_SLOT};movs r2,#0;{text}
-        cmp r4,#0;beq done;
+        {c('r0',q)}{invoke(api['pc_row'])}cmp r0,#0;beq done;add r6,r0,#{MARK_SLOT};
+        {c('r0',star)}mov r1,r6;movs r2,#0;{text}
         {c('r0',q)}{invoke(api['pc_rate'])}cmp r0,#0;beq done;
         {c('r1',rate)}movs r2,#48;
       tens:
@@ -45,7 +47,7 @@ def prepare(plan, f, resources, allocation_size):
         cmp r0,#10;blo output;subs r0,#10;adds r2,#1;b digit;
       output:
         strb r2,[r1,#1];adds r0,#48;strb r0,[r1,#3];mov r0,r1;
-        movs r1,#{MARK_SLOT+2};cmp r4,#1;it eq;moveq r1,#{MARK_SLOT+1};
+        mov r1,r6;
         movs r2,#0;{invoke(f['text_ascii'])}
       done:
         movs r0,#0;pop {{r4-r6,pc}};'''
@@ -59,7 +61,7 @@ def prepare(plan, f, resources, allocation_size):
         movs r0,#0;pop {{r4,pc}};'''
     codes['bitrate_action'] = f'''
         push {{r4,lr}};ldrh r1,[r0,#22];ldrh r0,[r0,#24];add r1,r0;
-        cmp r1,#2;bhi done;{c('r0',q)}{c('r2',p['media'])}
+        cmp r1,#{ROWS-1};bhi done;{c('r0',q)}{c('r2',p['media'])}
         {c('r3',plan.features['jpeg_callback'])}{invoke(api['pc_select'])}
         {invoke(f['bitrate_labels'])}movs r0,#2;movw r1,#955;{invoke(0x1045F732)}
       done:
@@ -69,7 +71,7 @@ def prepare(plan, f, resources, allocation_size):
 
 
 def finish(plan, f, extension, identifiers):
-    ids = plan.alloc(struct.pack('<3I', *identifiers))
+    ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source.replace('PRE_IDS;', c('r1', ids)), f[name], SIZES[name]))
     plan.features['jpeg_menu'] = {k: f[k] for k in SIZES}

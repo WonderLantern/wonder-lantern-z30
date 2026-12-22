@@ -258,8 +258,12 @@ def main():
         flag = live.word(page + pdaf['flag_offset'])
         a, b = struct.unpack('<2I', live.read(page + pdaf['stats_offset'], 8))
         print('Focus-pixel start rewrite', dict(current=flag, packet_0800=a, packet_081d=b))
-    if 'movie_aspect' in feature:
-        offset = feature['movie_aspect']['stats_offset']
+    movie = feature.get('movie_aspect', {})
+    if 'native_stats_offset' in movie:
+        hits = struct.unpack('<3I', live.read(page + movie['native_stats_offset'], 12))
+        print('Native OG constructor hits', dict(zip(('yuv', 'encoder', 'mux'), hits)))
+    elif 'stats_offset' in movie:
+        offset = movie['stats_offset']
         visits, container, scale, changes = struct.unpack('<4I', live.read(page + offset, 16))
         print('Full 4K tkhd', dict(visits=visits, container=container, timescale=scale, corrected=changes))
     if args.stats_only:
