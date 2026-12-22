@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Live Photo page on the menu's video slot: Off / Test P3 only / Live Photo, plus a status row.
 
 The choice is volatile: the camera always starts with it off (docs/live-photo.md).

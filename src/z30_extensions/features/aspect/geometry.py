@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build independent emulator-only aspect experiments from identity-checked stock.
 
 Each trial borrows area 2. These are NOT multiple selectable menu entries.

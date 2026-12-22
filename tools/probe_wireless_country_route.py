@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute host country request and embedded SDK-to-country dispatch offline.
 
 Two emulator instances model the explicit IPC payload handoff. An explicit

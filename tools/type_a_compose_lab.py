@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """#89 prototype: draw a private Type A texture inside the stock UI composition.
 
 Unicorn only. Runs stock C1.20 image 2 (0x104787F2) on the two 720x480 layer

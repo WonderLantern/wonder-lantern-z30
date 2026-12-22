@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Own only an initially disabled, empty native rectangle channel.
 
 Use the native visibility setter, never MMIO. Native single/batch visibility

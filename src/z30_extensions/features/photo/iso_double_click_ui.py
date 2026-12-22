@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Auto ISO by a double press of the ISO button (v100, 2026-12-05): Enable / Disable,
 a row of the Photo category, saved in Z30/WL.CFG (tag WID1). Row 0 (Enable) is what a

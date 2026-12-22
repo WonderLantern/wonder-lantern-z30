@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observation of GPU copy submissions (0x1055D112).
 
 The overlay bank is built per display cycle from two GEOMETRY copies: the

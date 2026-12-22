@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Issue 96: offline, four-strength HS01 search for 64 MiB Photo LUT only.
 
 Run python tools/research_preview96.py [--jobs 4] [file.cube ...].

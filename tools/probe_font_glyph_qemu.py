@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: how the stock UI turns a CJK code point into a drawn glyph.
 
 Boots stock firmware in Simplified Chinese, opens the setup menu and records:

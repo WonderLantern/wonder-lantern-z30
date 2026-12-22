@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Worker process: loads one version's z30_extensions and answers the builder window.
 
 Started by app.Worker with the environment:

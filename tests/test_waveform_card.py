@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn test of the Z7 II-style waveform WL.PATCH on Z30 C 1.20.
 
 Boots the real resident loader with the real waveform WL.PATCH, verifies S=01,

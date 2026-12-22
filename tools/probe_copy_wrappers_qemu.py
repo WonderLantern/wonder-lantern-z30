@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observation of the two overlay copy-submission wrappers.
 
 The copy-submit entry (0x1055D112) is reached through small wrappers in

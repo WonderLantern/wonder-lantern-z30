@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the in-camera LUT trial firmware (research image, not camera-verified).
 
 Embeds a packed 3D LUT (identity by default, or converted from a .cube file)

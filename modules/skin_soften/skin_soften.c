@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30
  *
  * Portrait skin softening (F5) on the luma plane before the stock JPEG encoder
  * (Z30 C1.20).

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF record finder (research SD module, read only, 2026-11-17).
  *
  * The AF-C zone group is the AF engine's output record (count +0x34, zone

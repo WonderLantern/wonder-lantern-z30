@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute dynamic mask code with explicit view/source, real profile state.
 
 The original submit prologue executes; its device helper/continuation are

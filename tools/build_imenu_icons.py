@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Draw the i-menu item icons for imenu-page2's extension items.
 
 The stock i-menu / f1 item icons (image table 0x10E41BFC) are 8-bit grey PNGs

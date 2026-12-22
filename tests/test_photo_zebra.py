@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Photo zebra: its own pattern and threshold through the native derivation callback and
 request builder (Unicorn), without the movie highlight setting; the movie pair stays stock.
 The full input sweep is tools/verify_photo_zebra.py; the page is in test_choice_picker."""

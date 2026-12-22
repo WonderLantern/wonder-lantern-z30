@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Car detector (Z30TinyDet v1) for the camera CPU: model packer, integer reference, Unicorn runner.
 
 The C kernel in research/detect/modules/cardet/ and `reference()` here implement the same

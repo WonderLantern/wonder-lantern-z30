@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # Guarded stock C 1.20 windows and explicitly relocated branch continuations.
 WINDOWS = (
     (0x10325878, "95f8960130b10128", "r0", 0, 7,

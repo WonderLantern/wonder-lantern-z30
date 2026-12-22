@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 import struct
 import unittest
 from z30_extensions.features.modules.files import pack, parse, MAX_CODE

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read-only SD-card load-time probe that dumps the runtime ARMv7-A L1 page table.
 
 Runs as a zero-edit Z30/WL.PATCH loaded by the resident card loader (format 2,

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Research-only helpers for Z30 C 1.20 SD modules. Not a stable ABI. */
 #ifndef Z30_RESEARCH_H
 #define Z30_RESEARCH_H

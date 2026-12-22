@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Compile and insert the JPEG queue into an in-memory Z30 test image only.
 
 No real addresses are reserved for the state/arena. Never package this fixture.

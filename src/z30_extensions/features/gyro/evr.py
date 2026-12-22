@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Gyro e-VR: in-body gyroscope stabilization and optional Gyroflow metadata track, built in.
 
 What it installs (all dormant at boot, every cell is zero in stock data):

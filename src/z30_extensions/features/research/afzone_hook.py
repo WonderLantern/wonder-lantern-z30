@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant hook on the final AF zone list, for SD modules.
 
 0x101AADD8 ends by calling 0x101AA128(sl, block, count, block + 0xBC) at

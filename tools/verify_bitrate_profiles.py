@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute native mode selection and built profile/SD code with explicit file fixtures.
 
 All 30 records are checked, including unused native 720p rows. This is ARM

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Poll the traced redraw requests (0x10453FAC) and UI events (10310BF8 wrappers) over USB.
 
 Redraw requests from the periodic refresh are written to --out only; everything else is printed.

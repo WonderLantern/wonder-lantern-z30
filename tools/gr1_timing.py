@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Bounded LCD timing experiment for the Z30 C1.20 WL 2.5 test loader.
 
 Three checked callback pointers. No display writes, no queue operations by the

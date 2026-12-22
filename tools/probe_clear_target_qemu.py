@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: which surface does each renderer clear target?
 
 The renderer clears a surface just before drawing the element (vgClear at

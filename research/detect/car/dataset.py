@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Z30-matched grayscale dataset & augmentation (including Mosaic 4-in-1) for Z30TinyDet v1/v2.
 
 Reads train.jsonl / val.jsonl / distill_train.jsonl where each line has:

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: who binds framebuffer addresses into plane objects?
 
 0x1052F12A(plane, address) stores address into [plane+0x84] and 0x1052F14E does

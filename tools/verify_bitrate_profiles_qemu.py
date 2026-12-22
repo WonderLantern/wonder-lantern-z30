@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU native bitrate menu, record getter and preferences verification.
 
 Uses explicit diagnostic SD-service overlays, never a physical card or encoder.

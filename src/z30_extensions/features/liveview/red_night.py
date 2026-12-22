@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Astro Red Night Mode hook on disp_set_output_rgb_gamma (0x1028A05C), GR0 Y2R keepalive tick, and boot restore.
 

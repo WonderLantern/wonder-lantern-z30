@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn ARM emulation verification for in-camera Portrait Skin Softening (F5).
 
 Verifies byte-exact pixel parity between modules/skin_soften/skin_soften.c +

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* IMU metadata for Gyroflow (imu-embedding preset, docs/imu-embedding.md).
  *
  * While the stock movie writer has a clip open, every gyro and accel sample

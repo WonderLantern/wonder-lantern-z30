@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Locate the Z30 capture/sensor readout layer in the stock firmware; no camera access.
 
 The Z30 firmware ships as three modules. This tool maps each module's role,

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Glyphs for the stock CJK UI fonts from OFL OpenType fonts (build-time only).
 
 Noto Sans CJK Regular matches the stock CJK glyphs closely (1.02-1.05x the

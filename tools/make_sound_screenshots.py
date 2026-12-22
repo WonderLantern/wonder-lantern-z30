@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Generate real annotated screenshots and workflow diagram for docs/shutter-sound-tutorial.md.
 
 Uses the real src/z30_extensions/gui_page.html rendered in headless Microsoft Edge

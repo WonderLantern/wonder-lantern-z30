@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Film-style date stamp drawn on the planes just before the stock JPEG encoder.
 
 The gate replaces the entry of the stock encode gateway 0x10096EE6. Calls from the

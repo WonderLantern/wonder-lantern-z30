@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Download and prepare COCO 2017 val + PASCAL VOC 2007 datasets for Z30 car detector.
 
 Creates:

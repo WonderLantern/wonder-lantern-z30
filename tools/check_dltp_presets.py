@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Compare the two capture compilers on bundled cubes. No SD card or firmware needed."""
 import argparse
 from concurrent.futures import ProcessPoolExecutor

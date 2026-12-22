@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Mod developer tools (O6): tools/new_mod.py, tools/build_mod.py --check, tools/gen_sdk_docs.py."""
 import contextlib
 import io

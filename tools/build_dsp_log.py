@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the DSP mailbox log research kit (needs arm-none-eabi-gcc).
 
 --card (recommended): Z30/WL.PATCH for the resident card loader on the camera.

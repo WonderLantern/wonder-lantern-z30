@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the experimental Thumb history core and stock writer offline.
 
 No sensor, DMA, task scheduler, card filesystem or camera allocation is modeled.

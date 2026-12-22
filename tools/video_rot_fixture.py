@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Synthetic mux objects and pose RAM, executing native C1.20 helpers unchanged."""
 import struct
 RAM = 0x50000000

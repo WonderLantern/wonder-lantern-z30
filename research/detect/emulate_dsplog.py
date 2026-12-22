@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the DSP mailbox log module (research/detect/modules/dsp_log) init / Run /
 mailbox events / save on a stubbed camera.
 

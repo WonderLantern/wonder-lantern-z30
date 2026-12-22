@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay recorded live views (RCnnnnnn.BIN, af_imtrack preset 3) through the built-in
 tracker module (modules/af_tracker) itself, on Unicorn.
 

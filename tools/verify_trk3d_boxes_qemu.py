@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU: the 3D tracking screen-1 subject boxes drawn in the stock UI renderer.
 
 Loads a built EG (edits + tail) into the stock QEMU session, starts the stock live

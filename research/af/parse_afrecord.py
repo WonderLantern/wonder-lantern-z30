@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read a live-view recording (A:\\Z30\\RCnnnnnn.BIN from research/af/modules/af_imtrack preset 3, v51).
 
 Usage: parse_afrecord.py RCnnnnnn.BIN [OUTDIR]

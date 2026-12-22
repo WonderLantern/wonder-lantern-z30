@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Stock Z30 C 1.20 CJK UI fonts: character coverage and glyph outlines.
 
 Fonts are `hif` blobs listed by a pointer array; a native font engine parses

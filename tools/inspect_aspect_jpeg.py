@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Inspect primary and embedded JPEG dimensions without changing a photo.
 
 Candidate streams must contain a valid marker sequence through SOF. This is

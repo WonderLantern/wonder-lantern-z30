@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Resident, menu-owned SD native-module host for the modular preset.
 
 Only trusted PIC code is supported. Successful modules are pinned until power

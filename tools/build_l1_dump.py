@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the read-only L1 page-table dump card patch (Z30/WL.PATCH).
 
 Generates a zero-edit format-2 WL.PATCH that runs once in the IMU task after

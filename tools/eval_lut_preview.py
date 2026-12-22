@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """How close is the live-view LUT preview (the MP01 block) to the real LUT?
 
 The camera previews a photo LUT with three hardware stages laid over the stock live-view

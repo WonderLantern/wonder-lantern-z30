@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read-only pre-capture research leads from the identity-checked stock image.
 
 No camera access, code execution, patch creation or firmware output. Halfword

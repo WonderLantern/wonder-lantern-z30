@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
 // Z30 C 1.20 Live Photo. The session order, encoder pacing, exit guards and file layout follow
 // the Live Photo feature of wonder-lantern-z5 (C140, MIT, Copyright (c) 2026 Z5 Extensions
 // contributors, licenses/Z5-Extensions-MIT.txt), rewritten for the Z30's addresses, encoder

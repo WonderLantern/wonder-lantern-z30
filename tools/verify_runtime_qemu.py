@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU runtime check: every boot tick, the menu block, photo-LUT / level / ISO entry points and the
 stock menu run to completion in a full flash build (no call may hang: a store into the read-only EG
 range faults and never returns, docs/card-loader-probe.md).

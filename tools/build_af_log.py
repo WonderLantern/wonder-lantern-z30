@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the AF-log research kit: an EG with the SD module host and the IMU-task hook,
 plus Z30/CORE.ZMOD from research/af/modules/af_log, research/af/modules/af_scan (--module scan) or
 research/af/modules/af_handover (--module handover) or research/af/modules/af_retarget (--module retarget);

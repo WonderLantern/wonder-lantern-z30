@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Time the repaint after a turn over USB: prints every change of the pose byte,
 the layout mode, the pending clear and the two-pass repaint word, with a host
 timestamp relative to the start.

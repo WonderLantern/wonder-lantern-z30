@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Live Photo's 1632x1088 frames through the stock code, in Unicorn (docs/live-photo.md). No camera I/O.
 
 Runs the patched frame descriptor, the stock scaler job builder and the patched H.264 constructor,

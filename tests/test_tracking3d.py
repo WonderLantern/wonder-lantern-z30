@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """3D tracking (3d-tracking): the detection-writer cave, executed in Unicorn on the built
 full image, and the native photo-menu page."""
 import struct

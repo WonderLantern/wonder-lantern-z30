@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Version-bound PIC module files for the SD extension host.
 
 Payloads are trusted ARM Thumb code, not sandboxed scripts. The source digest

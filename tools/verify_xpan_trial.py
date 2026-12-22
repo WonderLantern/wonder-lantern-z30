@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Verify coordinated XPAN research geometry using original ARM instructions.
 
 This exercises synthetic configuration only, without capture hardware or JPEG

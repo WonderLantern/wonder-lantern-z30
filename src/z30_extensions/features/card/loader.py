@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Resident loader v2.5 for Z30/WL.PATCH (see card.py for the file and its checks).
 
 Runs from the stock IMU task: the accelerometer call at 0x1021C360 jumps to a

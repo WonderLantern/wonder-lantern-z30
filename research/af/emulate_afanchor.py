@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF-C anchor module (research/af/modules/af_anchor) and the afanchor_hook stub.
 
 Usage: emulate_afanchor.py AF_ANCHOR.bin

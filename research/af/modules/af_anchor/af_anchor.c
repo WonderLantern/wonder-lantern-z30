@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF-C region anchor (research SD module, 2026-11-17).
  *
  * User: "track" the region found at the first in-focus half-press (or the first

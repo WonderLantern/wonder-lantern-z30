@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the GUI program for this platform into dist/; firmware is never bundled.
 
 usage: python tools/build_gui_exe.py [--version TEXT] [--builder-version X.Y.Z]

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Bounded read-only PTP/IP preflight for a Z30 C1.20 camera hotspot.
 
 Default prints a plan. Only DeviceInfo, ordinary session open/close and the

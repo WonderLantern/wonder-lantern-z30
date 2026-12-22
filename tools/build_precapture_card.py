@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the opt-in Z30 C 1.20 JPEG pre-capture trial (pre-jpeg) as a card WL.PATCH.
 
 Built through the normal card pipeline (build.py build(precapture_jpeg=...), card.write_kit)

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF handover module (research/af/modules/af_handover, v7) on a stubbed camera.
 
 Usage: emulate_afhandover.py AF_HANDOVER.bin [OUT.BIN]

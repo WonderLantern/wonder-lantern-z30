@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: find where the live-view surface addresses are stored in guest RAM.
 
 Pauses once at a copy submit entry (0x1055D112) and scans a few likely heap /

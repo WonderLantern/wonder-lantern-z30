@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Parse A:\\Z30\\L1DUMP.BIN and print CPU/MMU registers + Memory/MMIO map.
 
 Also supports comparing the runtime L1 table against the stock boot L1 table at

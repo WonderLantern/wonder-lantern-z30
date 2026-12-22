@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF-C background tracker (research SD module, v45, 2026-11-23).
  *
  * User: the auto-area AF-C zone group should follow a background tracker

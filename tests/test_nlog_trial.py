@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """N-Log trial (research, card builds): the record-check branch encodes to the stock
 continuation, and on top of m900 the settings-read hook answers only the forced key and
 chains every other key to m900's hook."""

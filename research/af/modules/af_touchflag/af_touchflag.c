@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF touch flag (research SD module, method B): make a tracking started with OK
  * or a half-press behave like one started by touch.
  *

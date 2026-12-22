@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Prepare or run one bounded Z30 C1.20 USB diagnostic service session.
 
 Default is a plan with no device access. --check-transport only repeats the

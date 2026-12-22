@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only check that the native font engine draws glyphs from rebuilt fonts.
 
 Rebuilds stock fonts 0 and 2 with `extend_font`: 设/設 (setup-menu title) is

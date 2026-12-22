@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """One-command regression: run the test modules in parallel and compare with the baseline.
 
     python tools/regress.py              # everything (fast + slow modules)

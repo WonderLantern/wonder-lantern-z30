@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only diagnostic: where do mask fills land and what do they cover?
 
 The SRC probe showed the injection paints into the UI canvas (d045f200) with

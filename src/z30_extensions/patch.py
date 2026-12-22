@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Checked equal-length edits and aligned code append with a fresh EG CRC."""
 import binascii
 from dataclasses import dataclass

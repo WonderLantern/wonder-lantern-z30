@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the Live Photo trial (Z30 C 1.20) as a card WL.PATCH. See docs/live-photo.md.
 
 Built through the normal card pipeline (build.py build(live_photo=...), card.write_kit). Its menu

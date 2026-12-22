@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """One opt-in half-press capture on a dedicated native event task.
 
 Uses the current camera image settings and requires silent photography already

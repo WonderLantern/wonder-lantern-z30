@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Host-side 3D LUT core: .cube parsing, trilinear lookup, camera binary format.
 
 The supported on-camera subset is 3D integer-size tables (2..65 per side),

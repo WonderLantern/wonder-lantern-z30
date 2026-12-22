@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # Build the imu-embedding payload from modules/imu_embedding/imu_embedding.c.
 # Position-independent Thumb, no relocations, same checks and linker script as
 # modules/gyro_evr/build.sh (headers and module.ld come from modules/gyro_evr).

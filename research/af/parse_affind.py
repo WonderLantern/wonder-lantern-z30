@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """List the AF record finder hits (A:\\Z30\\FDnnnnnn.BIN from research/af/modules/af_find).
 
 Usage: parse_affind.py FDnnnnnn.BIN [--dump]

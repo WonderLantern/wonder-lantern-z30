@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Lens identity and focus position from lens logs (LNnnnnnn.BIN, research/af/modules/lens_log).
 
 Usage: lens_summary.py LN*.BIN

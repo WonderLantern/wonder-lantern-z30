@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: Setup -> Firmware version must open and reach its update action.
 
 Every build handed over for camera tests must keep the stock update path, the

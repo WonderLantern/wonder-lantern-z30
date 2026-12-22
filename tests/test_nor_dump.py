@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn test for nor_dump: ptp_xfer (0x9FF2..0x9FF6) plus ReadTrace (0x9FF7).
 
 The patch must keep every file operation and expose the NOR window, so the tests

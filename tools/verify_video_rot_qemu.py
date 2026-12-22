@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Native automatic-orientation checks on an existing Z30 QEMU Linux/WSL build.
 
 Uses synthetic mux objects and native pose RAM. The BIOS stock guard remains

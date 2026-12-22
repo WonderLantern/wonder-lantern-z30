@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /*
  * Guard test (debug mod): fails on purpose so the Core guards can be checked on the
  * camera (docs/device-test-checklist.md, section "Mod guards"). Never ship it in a

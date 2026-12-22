@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn check of the built-in gyro e-VR (gyro-evr feature) on a real built EG image.
 
 Usage: emulate_builtin.py EG.bin CHOICE_FN

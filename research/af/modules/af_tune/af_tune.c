@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF-C tuning (research SD module, writes two AF engine constants in RAM only, 2026-11-17).
  *
  * CQ000064 (af_cseq -DSEL): in auto-area AF-C the selector 0x101AAB98 searches

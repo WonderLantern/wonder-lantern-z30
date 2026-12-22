@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Menu text slots are owned per page (menu/slots.py SHARED_POOLS, check_refresh).
 
 The global refresh (menu `labels`) runs on every extension page draw. Before O4 it also

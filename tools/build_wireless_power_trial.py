@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build a stock-only experimental 2.4 GHz power-backoff trial EG module.
 
 Changes four NVRAM rate-backoff fields by 0.5 or 1 dB, without changing board

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only experiment E25: dim the image surface in-place, force a display
 compose with refresh(), then verify dim -> erase -> baseline recovery.
 

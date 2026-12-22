@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Mappings recovered from the unmodified Z30 C 1.20 EG module."""
 import binascii
 import hashlib

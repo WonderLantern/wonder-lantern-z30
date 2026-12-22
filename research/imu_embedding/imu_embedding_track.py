@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The IMU track imu-embedding puts into each Z30 clip (docs/imu-embedding.md).
 
 Where it is: early internal builds put the trak into the camera's moov (the camera then

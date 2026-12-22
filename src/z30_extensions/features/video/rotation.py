@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Latch native orientation when a new movie mux context is configured.
 
 The native video tkhd matrix slot owns the snapshot for that context. Header

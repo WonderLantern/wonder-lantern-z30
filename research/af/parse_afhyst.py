@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Summarise an AF-C hysteresis log (A:\\Z30\\HYnnnnnn.BIN from research/af/modules/af_hyst).
 
 Usage: parse_afhyst.py HYnnnnnn.BIN [--list]

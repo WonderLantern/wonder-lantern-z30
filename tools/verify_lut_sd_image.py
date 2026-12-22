@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute built SD LUT menu dispatch, RAM session and patched pixel gate.
 
 Heap, filesystem, cache and display endpoints are fixtures. This does not

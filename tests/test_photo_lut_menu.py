@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The extension menu's Photo LUT page as a scrolling choice list (photo/photo_lut_ui.py).
 
 Unicorn, optional: the real page code, framework state block and settings file; the LUT core

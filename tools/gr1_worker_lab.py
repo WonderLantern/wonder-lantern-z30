@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay Type A frames through the C1.20 GR1 worker. Unicorn only, no device I/O."""
 import json
 from pathlib import Path

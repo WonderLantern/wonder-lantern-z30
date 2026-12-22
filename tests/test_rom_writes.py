@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """No code of a flashed full build stores into the read-only EG range (tools/check_rom_writes.py).
 
 The camera maps 0x10000000..0x13FFFFFF read-only (docs/card-loader-probe.md); a store there is a

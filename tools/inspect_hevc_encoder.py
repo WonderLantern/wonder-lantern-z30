@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline Z30 C1.20 encoder configuration/MMIO tracing; never accesses a camera.
 
 Runs stock parameter construction and register serialization with synthetic

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Phase 5 host side: mod sets (mod_set), the reverse-restore check, USB mod sync and write_kit."""
 import binascii
 import contextlib

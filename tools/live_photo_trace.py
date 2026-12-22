@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read the Live Photo session log over USB (docs/live-photo.md). Read-only: only 0x9FF1 is sent.
 
   python tools/live_photo_trace.py --report build/kit-live-photo1/live-photo-report.json --out build/research/live-photo.json

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline Z30 C1.20 4K 50p/60p encoder capability probe; never accesses a camera.
 
 Runs the stock encoder parameter constructor with synthetic 4K 50p/60p inputs,

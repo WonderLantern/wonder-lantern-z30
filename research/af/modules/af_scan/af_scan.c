@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF scan (research SD module, read only): which RAM words change only while
  * the stock subject tracking runs? The tracking box must be among them.
  *

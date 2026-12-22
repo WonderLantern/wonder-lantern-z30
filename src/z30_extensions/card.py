@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """SD-card feature patches: a small resident firmware plus Z30/WL.PATCH.
 
 Camera facts this relies on (docs/card-loader-probe.md, measured on a Z30):

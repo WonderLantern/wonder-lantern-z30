@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline execution of the stock queued-send loop under synthetic backpressure.
 
 Starts at an internal loop boundary with explicit fixture state. Socket status,

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU guest execution of native highlight derivation with diagnostic inputs.
 
 No artificial zebra pixels are drawn. This does not validate the sensor or

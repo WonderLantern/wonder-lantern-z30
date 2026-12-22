@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build a research WL.PATCH: full (or given presets) + Route A oversampled 1080p (Issue #63).
 
 Keeps the stock 4K 24/25/30p sensor readout (type 6: 5600x3174) and frontend

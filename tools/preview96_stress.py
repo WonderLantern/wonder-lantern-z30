@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Issue 96, phase 2. Stress-test HS01 choices without changing camera code.
 
 python tools/preview96_stress.py --jobs 4 --synthetic [--chart patches.json] [--photo image.jpg]

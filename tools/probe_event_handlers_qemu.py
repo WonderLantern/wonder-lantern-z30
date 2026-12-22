@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: display-module dispatcher event order in live view.
 
 Static analysis of the 0x104E8xxx-0x104E9Exx display module found several

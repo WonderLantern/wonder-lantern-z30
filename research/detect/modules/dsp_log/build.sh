@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # Build the DSP mailbox log module payload (position-independent Thumb, no relocations).
 # Usage: build.sh OUT.bin [extra cflags]   e.g. build.sh dsp_log.bin
 set -eu

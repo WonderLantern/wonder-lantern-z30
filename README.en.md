@@ -185,7 +185,7 @@ Without `--card` the command line writes the features straight into one complete
 - **Direct rows:** Photo aspect, Photo zebra and Date stamp are also listed at the end of the photo shooting menu, and Video bitrate at the end of the video shooting menu; press up once from the first row to reach them. Direct rows show `--` on the right. These direct rows are verified in QEMU only.
 - **Language:** menus follow the stock **Language** setting and show Simplified Chinese, Traditional Chinese or English; other languages show English.
 - **Added glyphs:** the stock Chinese fonts only carry menu characters. The loader firmware adds every printable ASCII character, the characters the Chinese labels need, GB2312 level 1 and Big5 level 1 to the stock Chinese fonts. The glyphs are converted from Noto Sans CJK (SIL OFL 1.1). This does not provide arbitrary Chinese text input.
-- **Firmware version page:** the loader firmware shows the project name and copyright as two lines on Setup → Firmware version, with or without a card.
+- **Firmware version page:** the loader firmware adds `+WL` and the loader version after the version number on Setup → Firmware version, with or without a card. The project name, copyright and GitHub organization are the first three rows of the extension menu's Status page.
 
 ### Custom shutter sound
 

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* NEON inner loops for cardet.c (built with build.sh OUT neon). Same integer results as the
  * scalar code: uint8 inputs widen to int16 (exact, <= 255), products accumulate in int32. */
 #include <arm_neon.h>

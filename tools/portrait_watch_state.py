@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Poll the portrait runtime words over USB and print each change (mode, pending clear,
 repaint flag, injected repaints, half-press flag, event count, pose).
 

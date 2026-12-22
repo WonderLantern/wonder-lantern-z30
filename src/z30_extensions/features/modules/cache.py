@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Experimental Z30 C1.20 two-core cache adapter with registry preflight.
 
 This synchronous native service was camera-tested in the working configuration.

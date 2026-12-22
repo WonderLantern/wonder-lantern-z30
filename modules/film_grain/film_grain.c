@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30
  *
  * Film grain on the luma plane just before the stock JPEG encoder (Z30 C1.20).
  *

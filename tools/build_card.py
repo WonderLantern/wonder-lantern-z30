@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build the SD-card feature kit: resident EG + Z30/WL.PATCH (docs/card-loader.md).
 
 Writes OUTDIR/EG209020.BIN and .json (the resident firmware: stock, CJK fonts and

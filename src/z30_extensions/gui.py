@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The build backend of one version of this code, driven by the builder window.
 
 The window (src/wl_builder) runs this module's Api in a worker process of the

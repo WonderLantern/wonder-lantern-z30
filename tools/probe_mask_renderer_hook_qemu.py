@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only experiment E27: fill the live-view image surface from the UI
 renderer hook point (0x10477D68, the pre-copy vgFinish call), discovering the
 image surface through the display-state slot at 0xC18200C0.

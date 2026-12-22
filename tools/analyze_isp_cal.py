@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Analyze single-stage EXPEED 6 MIPU calibration captures (OFF + 7 probes).
 
 Reads sampled patch JSONs produced by tools/lv_chart_sample.py (or directly samples

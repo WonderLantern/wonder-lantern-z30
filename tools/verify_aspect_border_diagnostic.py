@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Verify border failure counters and the backward-compatible menu trace tail.
 
 Includes the channel-disabled start omitted from v18's producer fixtures.

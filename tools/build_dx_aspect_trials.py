@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build and verify isolated DX horizontal-trim experiments for Z30 C1.20.
 
 Changes stock area 0 tables only, without extension menus or injected code.

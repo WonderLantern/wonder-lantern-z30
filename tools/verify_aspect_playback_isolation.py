@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay native file geometry with a fixed file and changing shooting profiles.
 
 Synthetic parsed file records are explicit fixtures. Native preview scaling,

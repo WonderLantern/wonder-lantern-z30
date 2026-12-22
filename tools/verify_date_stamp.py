@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the date stamp gate, ARM core and menu state under Unicorn.
 
 Each frame case compares both planes byte for byte with date_stamp.stamp_frame.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline ISP capacity experiment for #96. NumPy + SciPy, no camera access.
 
 Compare shared and strength-specific fits. Evaluate the same four strengths and

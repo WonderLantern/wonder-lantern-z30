@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The level-log research module (research/level/modules/level_log) in Unicorn:
 it must find the planted angle word, skip the always-changing one, log the
 accelerometer, and write nothing outside its pool and the file."""

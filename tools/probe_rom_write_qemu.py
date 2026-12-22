@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Check whether QEMU's gdbstub can write the -bios ROM region.
 
 The z30 QEMU machine hash-gates the -bios file, so a rebuilt EG image cannot

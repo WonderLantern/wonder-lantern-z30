@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Opt-in mask-context trace; no file I/O from the graphics callback.
 
 This records defined scalar fields used by native getters, not arbitrary RAM

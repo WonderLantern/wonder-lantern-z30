@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Issue 38: custom profiles keep a stock NEF RAW plane, JPEG geometry unchanged.
 
 Executes the stock processing configuration (0x1014237A, default and

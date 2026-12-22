@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Volatile Z30 JPEG controller. The queue is pinned in the card tail."""
 import struct
 from ...assembly import assemble, constant as c, invoke

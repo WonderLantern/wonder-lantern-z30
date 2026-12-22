@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Host reference and offline .cube -> .YF4 pre-expander for in-camera Photo LUT.
 
 Ports the 64 MiB full-domain YUV pre-expanded 3D LUT format from WonderLantern

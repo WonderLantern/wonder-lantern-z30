@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant hook on the stock subject-detection result writer, for SD modules.
 
 0x101944B0(result /* 0xF0 bytes */, xy /* int16[2] */, wh /* int16[2] */) is

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Host reference for the film-style date stamp: font, layout and pixel contract.
 
 The digits imitate a film data back: slanted seven-segment LCD shapes whose

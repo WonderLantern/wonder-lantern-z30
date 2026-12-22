@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Check saved guest LCD frames for unchanged native UI above the soft mask.
 
 Consumes verify_mask_menu_qemu evidence; does not render or alter images.

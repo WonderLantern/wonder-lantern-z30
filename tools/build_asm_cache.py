@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Pre-assemble every preset combination so the GUI program can ship without Keystone.
 
 Writes src/z30_extensions/asm_cache.gz, then rebuilds every combination from that

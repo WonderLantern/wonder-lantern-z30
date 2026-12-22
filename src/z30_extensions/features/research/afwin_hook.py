@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant probe on the AF search-window builder, for SD modules.
 
 v39 on a camera (docs/af-tracking-research.md): in auto-area AF-C the window

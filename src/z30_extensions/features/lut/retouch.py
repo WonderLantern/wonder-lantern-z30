@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """CPU 3D LUT processing in the stock retouch effect slot.
 
 Replaces the entry of the stock index-6 processing function (0x1025FB8E) with

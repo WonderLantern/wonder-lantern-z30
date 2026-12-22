@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """The extension menu framework: one entry row in the stock setup menu, a root
 page listing the feature pages, an error popup, native direct rows in the photo
@@ -46,11 +47,13 @@ STATUS_INDEX = 974
 # The status page only shows information: no row opens a page or changes a setting
 # (2026-11-25; the feature values are on the category pages).
 STATUS_FEATURES = ()
+# Project, author and repository come first, so they are on the first screen.
 STATUS_ROWS = (
+    'project', 'copyright', 'github',
     'card', 'version', 'features', 'settings',
     'battery', 'focal', 'temp', 'uptime',
     'pool', 'ui_state', 'log_export', 'log_auto',
-    'host', 'copyright', 'project',
+    'host',
 )
 STATUS_SLOTS = tuple(base + i for name in ('status', 'status2', 'status3')
                      for base, size in [BLOCKS[name]] for i in range(size))
@@ -66,7 +69,7 @@ STATUS_LABEL_SLOTS = {row: STATUS_SCREEN_LABELS[i % MAX_ROWS] for i, row in enum
 STATUS_VALUE_SLOTS = {row: STATUS_SCREEN_VALUES[i % MAX_ROWS] for i, row in enumerate(STATUS_ROWS)}
 STATUS_TEXTS = dict(
     title='Status', card='Card file', host='Host', version='Version',
-    features='Features', settings='Settings', copyright='Copyright', project='Project',
+    features='Features', settings='Settings', copyright='Copyright', project='Project', github='GitHub',
     battery='Battery', focal='Focal length', temp='Temp LSB', uptime='Uptime',
     pool='Image pool', ui_state='UI / View', log_export='Export log', log_auto='Auto log',
     loaded='Loaded', check='Check', built_in='Built in',
@@ -297,8 +300,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         status['strings']['version_value'] = text_resources.alloc(build_tag)
         status['features'] = total = feature_count if feature_count is not None else len(present)
         status['strings']['features_value'] = text_resources.alloc(f'{total} features', (f'{total} 项', f'{total} 項'))
-        status['strings']['copyright_value'] = text_resources.alloc('(c) 2026 CaCl2')
+        status['strings']['copyright_value'] = text_resources.alloc('CaCl2 & contributors')
         status['strings']['project_value'] = text_resources.alloc('Wonder Lantern Z30')
+        status['strings']['github_value'] = text_resources.alloc('WonderLantern')
         status['string'] = status['strings']['title']
     if sound:
         parts = shutter_sound.prepare(plan, text_resources, strings, grouped)

@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Car detector on the camera (WL.PATCH research build): run cardet on the stock detector's frame.
  *
  * card_start(window, model) is called once by the WL.PATCH load-time function (IMU task). It

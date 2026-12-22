@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn verification of Astro Red Night Mode (red-night) LCD RGB output gamma LUT."""
 import struct
 import unittest

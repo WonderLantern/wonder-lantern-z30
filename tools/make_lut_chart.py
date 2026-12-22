@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Make an on-screen colour chart for checking the live-view LUT preview against the photo.
 
 Show the PNG full screen on a computer monitor and photograph or capture it with the

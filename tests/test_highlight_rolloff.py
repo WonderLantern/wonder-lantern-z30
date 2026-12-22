@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Highlights roll off smoothly into overexposure in both RGB65 compilers.
 
 Above the stock highlight shoulder (RG01 input 0.875) the target LUT says almost nothing, so the

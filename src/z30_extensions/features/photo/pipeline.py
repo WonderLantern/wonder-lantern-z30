@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Fused strip pipeline for the pre-JPEG effects (soft focus, photo LUT, film grain).
 
 The plane the encoder reads is uncached, so each effect's full pass costs a slow read and

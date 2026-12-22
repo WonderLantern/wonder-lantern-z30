@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: who writes the image surface and the UI canvas?
 
 Hardware write watchpoints on one sampled word of each surface report the PC of

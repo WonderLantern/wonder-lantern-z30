@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Regression tests for i-menu LUT name display and boot/wake/i-menu freeze fixes."""
 import struct
 import unittest

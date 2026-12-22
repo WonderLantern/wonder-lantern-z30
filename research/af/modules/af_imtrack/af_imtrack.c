@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF-C image tracker (research SD module, v53, 2026-11-24).
  *
  * v52 on a camera (IT000025 / IT000054 / RC000097): ticks median 4 ms; setting

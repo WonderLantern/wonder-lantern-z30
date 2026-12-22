@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Sample the colour-chart patches in a photo or live-view frame of tools/make_lut_chart.py.
 
 Finds the four corner markers (white squares with a black centre), maps the chart's

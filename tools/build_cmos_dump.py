@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build a research EG whose only addition is a read-only CMOS drive-data dump page.
 
 The image contains the owned menu framework (shutter-sound) and one custom-menu

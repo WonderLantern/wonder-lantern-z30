@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Live Photo (docs/live-photo.md): hooks, LVP file layout and the whole session against a simulated Z30.
 
 The compiled code runs in Unicorn. Firmware calls end in the Camera model below: it keeps the time,

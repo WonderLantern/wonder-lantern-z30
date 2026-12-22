@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Line up the AF-C zone group with the AF state (A:\\Z30\\CQnnnnnn.BIN, research/af/modules/af_cseq).
 
 Usage: parse_afcseq.py CQnnnnnn.BIN [--show N]

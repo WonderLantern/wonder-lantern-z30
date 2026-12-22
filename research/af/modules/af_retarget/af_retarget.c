@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF retarget (research SD module, method B): when the stock subject tracking
  * (started with OK) runs and a face / pet shows up that was not there when the
  * tracking started, move the tracker onto the subject -- no key press, so the

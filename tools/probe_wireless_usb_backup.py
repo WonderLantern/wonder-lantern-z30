@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline contract for service F02D block-8 backup and F02E restoration.
 
 Runs stock table dispatch, range checks, settings descriptor lookup and copy.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU: the Gyro e-VR extension page opens, every choice saves and returns to the root.
 
 Uses the diagnostic SD services fixture of verify_sound_settings_qemu.py

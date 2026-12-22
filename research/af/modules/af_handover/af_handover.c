@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF handover (research SD module): when the stock subject tracking (started
  * with OK) runs and a face / pet is detected that was not there when the
  * tracking started, press OK once: the tracking ends and the stock auto-area AF

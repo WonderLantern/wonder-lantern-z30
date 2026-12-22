@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline Teacher labeling for High-Res RGB -> Low-Res Grayscale Knowledge Distillation.
 
 Runs a pretrained high-accuracy RGB Teacher (torchvision Faster R-CNN ResNet50-FPN-v2,

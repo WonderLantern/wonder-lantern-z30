@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the 4K readout-window rewrite offline over real drive data; never a camera.
 
 The stock selector, sequence writer and serial writer run in Unicorn (SIO and

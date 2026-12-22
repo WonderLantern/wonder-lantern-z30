@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant e-VR result hooks for SD modules.
 
 The VrMx task (entry 0x100B9862) has two e-VR paths, both running the image

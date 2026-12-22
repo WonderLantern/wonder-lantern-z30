@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the built-in AF-C tracker module (modules/af_tracker, v56) on synthetic live views.
 
 The live view sits in the camera's four rotating Y buffers (v46 / v47: 720 x 480,

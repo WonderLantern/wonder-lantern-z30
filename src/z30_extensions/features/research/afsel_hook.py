@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant hook on the auto-area main-point pick, for SD modules.
 
 The AF point selector 0x101AAB98 sorts the candidates of the chosen class and

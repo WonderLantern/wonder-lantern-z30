@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research (card builds): movie slow shutter P1 -- slow Tv in the movie live view only (2026-12-10).
 
 docs/movie-slow-shutter-research.md. The sensor task hands the timing message

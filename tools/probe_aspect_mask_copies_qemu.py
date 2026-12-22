@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only diagnostic: copy cadence and alpha accumulation of the UI canvas.
 
 The SRC probe proved a replace fill of the UI canvas is idempotent on the

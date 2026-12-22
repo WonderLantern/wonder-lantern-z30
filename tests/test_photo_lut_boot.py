@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """photo-lut: 16-slot header scan, custom names, instant MIPU preview and boot restore.
 
 Runs the assembled Photo LUT core + boot preview routine in Unicorn with the framework,

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """RAM ownership and serialization around the offline SD loader component.
 
 The caller supplies a writable, initialized 48-byte session and a valid path.

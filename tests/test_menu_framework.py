@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The extension menu framework works without the shutter sound."""
 import unittest
 from pathlib import Path
@@ -115,6 +118,7 @@ class MenuFrameworkTests(unittest.TestCase):
 
     def test_status_page_is_the_first_root_row(self):
         from z30_extensions.build import FULL_FEATURES
+        from z30_extensions.features.menu import diag
         from z30_extensions.features.menu.framework import STATUS_INDEX, STATUS_ROWS, STATUS_SLOTS
         from z30_extensions.features.menu.slots import STOCK_SLOTS
         menu = self.build('full')['features']['menu_framework']
@@ -123,6 +127,7 @@ class MenuFrameworkTests(unittest.TestCase):
                                                           page_index=STATUS_INDEX))
         # Information only: seven rows, none opens a page. Flash builds: the build tag defaults to 'dev'.
         self.assertEqual(status['rows'], list(STATUS_ROWS))
+        self.assertEqual([getattr(diag, f'ROW_{key.upper()}') for key in STATUS_ROWS], list(range(diag.ROW_COUNT)))
         self.assertEqual((status['card'], status['build_tag'], status['features']), (False, 'dev', len(FULL_FEATURES)))
         self.assertEqual(menu['pages'][str(STATUS_INDEX)]['count'], len(STATUS_ROWS))
         self.assertFalse(any(step['page'] == STATUS_INDEX for path in menu['menu_paths'].values() for step in path))

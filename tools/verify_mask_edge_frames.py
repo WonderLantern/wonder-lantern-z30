@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Check continuous exterior mask edges in saved, unmodified guest LCD frames.
 
 Uses the assisted colour-bar source. Columns avoid native UI foreground and the

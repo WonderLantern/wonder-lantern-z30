@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Observe stock live-view graphics calls, with optional QEMU drawing probes.
 
 Uses the sibling assisted QEMU harness. Startup reports and the processed

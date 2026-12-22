@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Capture native menu frames with the existing Z30 QEMU display machine.
 
 Run in WSL after building an EG and JSON report. Stock guard stays enabled;

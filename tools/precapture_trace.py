@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read the JPEG pre-capture trace over USB (pre-jpeg2 and later).
 
 Needs the pre-jpeg card patch on the camera, "Measure JPEG only" (pre-jpeg2) or either

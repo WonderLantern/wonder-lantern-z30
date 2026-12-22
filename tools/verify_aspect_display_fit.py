@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay the complete native display fit function at the camera-observed query.
 
 Geometry primitives run natively. Arguments are bounded fixtures, not camera

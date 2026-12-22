@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read the car detector log from a camera running the cardet WL.PATCH.
 
 The patch (tools/build_cardet.py) records the hook's CPU context, then (30 s after load) runs

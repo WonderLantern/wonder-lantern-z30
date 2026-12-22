@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Offline Unicorn ARM Thumb-2 runtime tests for Cloud Color (np3_mipu_buf) and merged MIPU hook."""
 import struct
 import unittest

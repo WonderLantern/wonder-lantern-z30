@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """One bounded GR1 experiment after the detailed Z30 timing observer.
 
 Merge a temporary region into the active LCD mask. The marker has fixed geometry and color.

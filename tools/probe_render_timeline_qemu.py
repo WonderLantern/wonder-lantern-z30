@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only diagnostic: timeline of the live-view UI renderer, its canvas
 clears, and the canvas->overlay copy submits.
 

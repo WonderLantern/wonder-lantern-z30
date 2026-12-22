@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Run the camera's own MOV reader (stock C1.20) on a file, in Unicorn: does the camera
 accept it for playback?
 

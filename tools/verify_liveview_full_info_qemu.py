@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Guest-rendered DISP checks using the existing assisted live-view fixture.
 
 The preview is a diagnostic pattern, not sensor output. Patches are loaded into

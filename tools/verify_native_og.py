@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay a linked --native-og card kit in Unicorn. No camera or SD card I/O.
 
 Synthetic menu state, B3 settings, pools, and SPS/PPS placeholders. This

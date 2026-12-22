@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute host wireless profile validation, lookup and request construction.
 
 The persistent settings loader/notification and hardware entry points are stubs.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Parse an AF retarget log (A:\\Z30\\RTnnnnnn.BIN, research/af/modules/af_retarget, AFRTGT8 / AFRTGT9).
 
 Usage: parse_afretarget.py RTnnnnnn.BIN [--all]

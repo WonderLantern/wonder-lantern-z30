@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute bounded mask tracing, wrap, freeze and deferred export in ARM.
 
 Scalar source values and file services are explicit fixtures. This validates

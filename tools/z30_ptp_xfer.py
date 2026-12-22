@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Push/pull whitelisted SD card files on Nikon Z30 over USB (WPD) or Wi-Fi (PTP/IP).
 
 Requires a WL.PATCH containing `ptp_xfer` (0x9FF2..0x9FF6) on the camera.

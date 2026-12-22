@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute stock crop consumers through request, parameter and scale generation.
 
 Stops at the tile packer: no image bytes, hardware or physical capture proof.

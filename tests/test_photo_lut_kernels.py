@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The Photo LUT NV16 / NV12 kernels (DLTP: Q16 layout, inverted chroma) match a Python model byte for
 byte, at every strength."""
 import itertools

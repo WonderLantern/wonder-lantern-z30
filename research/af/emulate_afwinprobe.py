@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF window builder probe (afwin_hook + research/af/modules/af_winprobe, v40).
 
 Usage: emulate_afwinprobe.py AF_WINPROBE.bin

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Research WL.PATCH: log the subject-detection coprocessor's mailbox, read it over USB.
 
 Card builds only. The patch carries

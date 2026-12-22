@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """The builder window: picks a version of the firmware code from the repository,
 downloads it (through a China Mainland mirror when needed) and builds with it.
 

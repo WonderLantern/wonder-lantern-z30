@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute sound save/restore with explicit SD fixtures, including a fresh RAM boot.
 No physical card/audio model; built ARM routines execute under Unicorn.
 """

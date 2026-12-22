@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Opt-in single-JPEG ownership experiment at stock save boundaries.
 
 Default off. No synthetic shutter input, mode writes, capture suppression,

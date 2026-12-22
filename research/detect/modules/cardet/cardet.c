@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Car detector (Z30TinyDet v1, 160 x 112 grey -> 20 x 14 grid) for the camera's Cortex-A7.
  *
  * Integer only: uint8 activations, int8 weights, int32 accumulators, 64-bit fixed-point

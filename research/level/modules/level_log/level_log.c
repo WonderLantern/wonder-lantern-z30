@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Level log (research SD module, read only, 2026-12-04): where does the stock
  * virtual horizon keep its roll / pitch, and what does the accelerometer say
  * meanwhile? For the EXPEED 7 "Type A" level (docs/level-type-a-research.md).

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute the opt-in border producer, native packer/converter and guards.
 
 Explicit photo readiness, viewport, display palette and register fixtures.

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute stock host mode dispatch and complete embedded AP callback offline.
 
 The two fixtures are independent: no UI, real queue/IPC, driver or camera is

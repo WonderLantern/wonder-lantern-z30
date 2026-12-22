@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF-C tuning module (research/af/modules/af_tune) on a stubbed camera.
 
 Usage: emulate_aftune.py AF_TUNE.bin [--log]

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only, stock firmware: which entries draw the photo live-view widgets.
 
 Breaks on the renderer entries the portrait hooks use, on the unhooked path

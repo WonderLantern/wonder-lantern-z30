@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Nikon NP3 (Picture Control / Flexible Color) parser and sRGB 3D grid evaluator.
 
 Parses NCP\\0 TLV containers (versions 0300 and 0310, with or without 257-point

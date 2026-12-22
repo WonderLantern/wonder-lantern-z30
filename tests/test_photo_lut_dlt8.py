@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """DLTP: the camera's 64 MiB .YF4 (#82), host round trip and the camera loader in Unicorn."""
 import struct
 import unittest

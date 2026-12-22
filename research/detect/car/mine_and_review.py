@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Active-learning error miner + local Web relabeling UI for Z30TinyDet.
 
 1. Mines suspicious images from a manifest using your trained checkpoint:

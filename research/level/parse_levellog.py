@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read a level log (A:\\Z30\\LVnnnnnn.BIN from research/level/modules/level_log).
 
 Usage: parse_levellog.py LVnnnnnn.BIN [--top N] [--csv OUT.csv]

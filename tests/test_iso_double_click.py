@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """iso-double-click (v100): a double press of the ISO button toggles Auto ISO (photo 0x509,
 movie 0xC08). Presets, slots, and the shooting task's switch dequeue run in Unicorn on the
 patched image: the wrapped 0x102F1412 must hand back the same entry as stock, and the

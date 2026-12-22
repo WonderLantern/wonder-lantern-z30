@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Download extra car & natural-scene images for Teacher distillation:
   1. Stanford Cars (16,185 crisp car photos across 196 models, ~1.96 GB from AWS S3)
   2. PASCAL VOC 2012 trainval (17,125 diverse street/nature/indoor photos, ~2.00 GB)

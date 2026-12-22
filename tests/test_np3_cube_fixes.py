@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """NP3 and .cube bug fixes from #94: toned monochrome, explicit desaturation, legacy sliders,
 and .cube values that would compile into a corrupt table."""
 from pathlib import Path

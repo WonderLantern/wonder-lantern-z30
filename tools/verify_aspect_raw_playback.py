@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute native file-preview preparation with explicit parsed-file fixtures.
 
 The file service is a fixture. This does not execute JPEG hardware or prove

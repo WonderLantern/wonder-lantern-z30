@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Level type (v98, 2026-12-04): Stock / Type A, the virtual horizon of the photo live view
 (docs/level-type-a-research.md). Saved in Z30/WL.CFG (tag LVL1); the focus-limit payload's

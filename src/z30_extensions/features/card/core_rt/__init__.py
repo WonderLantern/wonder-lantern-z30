@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """C part of the card Core runtime (Phase 3), compiled with arm-none-eabi-gcc.
 
 core_rt.c is compiled once per set of -D constants and linked at the exact tail
@@ -99,7 +100,9 @@ def link(address, defines, symbols):
     with tempfile.TemporaryDirectory(prefix='wl_core_rt_') as tmp:
         obj = _object(defines, tmp)
         elf, flat = Path(tmp) / 'core_rt.elf', Path(tmp) / 'core_rt.bin'
-        _run([gcc, '-mthumb', '-mcpu=cortex-a7', '-nostdlib', f'-T{LINKER}',
+        # ld's Cortex-A8 erratum veneers (on by default for ARMv7-A) appear when a branch happens
+        # to cross a 4 KiB page, so the size would depend on the address; the camera has Cortex-A7.
+        _run([gcc, '-mthumb', '-mcpu=cortex-a7', '-nostdlib', '-Wl,--no-fix-cortex-a8', f'-T{LINKER}',
               f'-Wl,--defsym=_rt_base={address:#x}',
               *(f'-Wl,--defsym={name}={value:#x}' for name, value in sorted(symbols.items())),
               str(obj), '-lgcc', '-o', str(elf)])

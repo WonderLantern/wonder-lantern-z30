@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only diagnostic: mask underlay below the stock UI elements.
 
 E5 proved the UI canvas is the frame buffer that carries the status icons and

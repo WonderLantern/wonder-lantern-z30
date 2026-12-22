@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build a research WL.PATCH: full (or the given presets) + movie slow shutter P1 (slow_preview).
 
 The P1 hook rewrites the Tv of the sensor timing message in the movie live view only

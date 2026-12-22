@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Locate the Z30 CMOS serial driver and its drive-mode data source; no camera access.
 
 Corrects the earlier "readout lives in the EX MCU" reading. Every fact below is

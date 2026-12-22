@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only: open Setup -> Language and report whether the UI keeps running.
 
 Without --image the stock firmware runs unmodified; with --image/--report the

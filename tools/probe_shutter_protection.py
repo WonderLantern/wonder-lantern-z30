@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Execute bounded stock logic offline with explicit synthetic service results.
 
 No camera, GPIO, timer, shutter mechanism, power rail or real OS scheduling.

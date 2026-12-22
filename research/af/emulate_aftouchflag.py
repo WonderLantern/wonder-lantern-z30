@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn: the AF touch-flag module (research/af/modules/af_touchflag) on a stubbed camera.
 
 Usage: emulate_aftouchflag.py AF_TOUCHFLAG.bin [OUT.BIN]

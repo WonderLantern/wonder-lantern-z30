@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Versions of the firmware code in the GitHub repository, fetched without git.
 
 Tags and branches come from git's smart-HTTP ref advertisement

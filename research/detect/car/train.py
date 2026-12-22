@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Train Z30TinyDet v1 (160x112) or v2 (192x128 dual-scale + Mosaic, <=80KB INT8) for Nikon Z30.
 
 Usage:

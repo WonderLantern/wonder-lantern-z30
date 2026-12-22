@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: source framebuffer of each per-cycle display copy.
 
 Break at the two 0x10509D10 call sites inside the live-view handlers

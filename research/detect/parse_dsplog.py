@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read a DSP mailbox log: A:\\Z30\\DSnnnnnn.BIN from the SD module, or the file
 tools/read_dsp_log.py writes from the card patch ("DSPLOG2", or "DSPLOG3" with frames).
 

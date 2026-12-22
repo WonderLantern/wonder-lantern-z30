@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """#93: a LUT switch while the live view composes must not mix two LUTs or confirm the new one.
 
 The UI task rewrites mipu_buf and bumps SNAP_GEN while the live-view task may be inside

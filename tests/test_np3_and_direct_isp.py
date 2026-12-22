@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Tests for Nikon NP3 parsing/evaluation and 512 B lightweight ISP-only (.YF4) direct mode."""
 from pathlib import Path
 import struct

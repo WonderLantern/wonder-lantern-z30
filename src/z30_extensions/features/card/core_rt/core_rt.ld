@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Core runtime (C part of WL.PATCH): linked at the tail address Core allocated for it.
  * .bss is folded into .data so the flat image carries its zero-initialised storage. */
 PROVIDE(_rt_base = 0x20000000);

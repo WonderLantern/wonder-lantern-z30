@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 import sys
 import numpy as np
 d=open(sys.argv[1] if len(sys.argv)>1 else 'eg2070_031200.bi','rb').read()

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay the Z30 JPEG queue through the native scheduler, SD task and finalizer."""
 from pathlib import Path
 import io

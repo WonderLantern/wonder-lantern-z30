@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Read-only wireless leads from identity-checked stock Z30 C 1.20.
 
 Strings identify bundled components, not executed settings or hardware behavior.

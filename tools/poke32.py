@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Poke a 32-bit register on the camera and print what the address reads back.
 
 A write that sticks answers with the value just written.  A read-only register

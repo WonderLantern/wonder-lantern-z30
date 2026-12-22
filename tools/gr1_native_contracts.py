@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Run stock C1.20 display routines in isolated Unicorn RAM. No device I/O."""
 from itertools import permutations
 import json

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Body info, diagnostics, and Write-Ahead SD logging for the extended Status page.
 
@@ -79,22 +80,23 @@ TAG_TICK = 4
 TAG_ERR = 5
 
 # Row indices in STATUS_ROWS (kept in sync with framework.STATUS_ROWS).
-ROW_CARD = 0
-ROW_VERSION = 1
-ROW_FEATURES = 2
-ROW_SETTINGS = 3
-ROW_BATTERY = 4
-ROW_FOCAL = 5
-ROW_TEMP = 6
-ROW_UPTIME = 7
-ROW_POOL = 8
-ROW_UI_STATE = 9
-ROW_LOG_EXPORT = 10
-ROW_LOG_AUTO = 11
-ROW_HOST = 12
-ROW_COPYRIGHT = 13
-ROW_PROJECT = 14
-ROW_COUNT = 15
+ROW_PROJECT = 0
+ROW_COPYRIGHT = 1
+ROW_GITHUB = 2
+ROW_CARD = 3
+ROW_VERSION = 4
+ROW_FEATURES = 5
+ROW_SETTINGS = 6
+ROW_BATTERY = 7
+ROW_FOCAL = 8
+ROW_TEMP = 9
+ROW_UPTIME = 10
+ROW_POOL = 11
+ROW_UI_STATE = 12
+ROW_LOG_EXPORT = 13
+ROW_LOG_AUTO = 14
+ROW_HOST = 15
+ROW_COUNT = 16
 
 SIZES = dict(
     diag_u32=128,
@@ -528,6 +530,7 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         cmp r7,#{ROW_HOST}; beq sr_host;
         cmp r7,#{ROW_COPYRIGHT}; beq sr_copy;
         cmp r7,#{ROW_PROJECT}; beq sr_proj;
+        cmp r7,#{ROW_GITHUB}; beq sr_git;
 
         mov r0,r7; mov r1,sp; mov r2,r5; {call('diag_fmt_val')}
         cmp r0,#1; bne sr_dyn_trans;
@@ -556,6 +559,7 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         sr_host: {c('r0', s['host_value'])} b sr_put_val;
         sr_copy: {c('r0', s['copyright_value'])} b sr_put_val;
         sr_proj: {c('r0', s['project_value'])} b sr_put_val;
+        sr_git: {c('r0', s['github_value'])} b sr_put_val;
 
         sr_put_val:
         mov r1,r10; movs r2,#0; {call('text')}
@@ -563,7 +567,7 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         sr_done: movs r0,#0; add sp,#64; pop {{r4-r10,pc}};
     '''
 
-    # status_action(r0=page, r1=event): OK on Export log (10) or Auto log (11).
+    # status_action(r0=page, r1=event): OK on Export log or Auto log.
     code['status_action'] = f'''
         push {{r4-r7,lr}}; sub sp,#16; mov r4,r0;
         {call('get')} mov r5,r0; cmp r5,#0; beq sa_done;

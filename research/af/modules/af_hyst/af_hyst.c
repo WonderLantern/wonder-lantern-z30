@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* AF-C main-point hysteresis (research SD module, 2026-11-17).
  *
  * Needs the research EG with afsel_hook (tools/build_af_log.py --module hyst):

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only observer: who runs the display compositing copy/fill helpers?
 
 Direct-BL xref found no caller for the plane-to-plane copy API (0x10509C38),

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Native QEMU checks of direct rows in the stock photo and movie menus.
 
 Rows are reached through the stock tab bar, then opened and left with synthetic

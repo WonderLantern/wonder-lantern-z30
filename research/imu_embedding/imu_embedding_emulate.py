@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn check of the imu-embedding built-in payload on a real built EG image.
 
 Usage: imu_embedding_emulate.py EG.bin [--keep DIR] [--real-clip CLIP.MOV]

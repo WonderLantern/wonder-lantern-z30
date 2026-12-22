@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Decode WL-SPI.BIN: CMOS register writes per Arm segment, and compare segments.
 
 Each entry is one call of the stock serial writer. Write packets are

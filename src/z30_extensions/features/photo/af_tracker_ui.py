@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """AF-C tracking (OFF / ON), a row in the photo shooting menu, saved to WL-AFTRK.CFG;
 read by the built-in tracker (features/photo/af_tracker.py).

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Native Free Wi-Fi STA toggle menu page embedded directly in WL.PATCH.
 
 Reads A:\\Z30\\LINUX\\WIFI.CONF and drives the stock RTOS CAM_WIFI* IPC stack

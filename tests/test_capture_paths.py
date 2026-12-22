@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Z30 C1.20 offline path checks. No camera connection, files or sensor I/O."""
 import os
 from pathlib import Path

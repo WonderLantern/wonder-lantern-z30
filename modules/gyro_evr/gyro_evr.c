@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Gyro e-VR stabilizer for Nikon Z30 C 1.20 (SD module and built-in firmware copy).
  *
  * EVR_PRODUCT (built into full, see docs/gyro-evr.md): diagnostics left out; the

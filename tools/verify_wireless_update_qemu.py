@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Replay an exact region trial into QEMU and open native firmware pages.
 
 Assisted task calls, not a natural boot or SD update acceptance test. No camera.

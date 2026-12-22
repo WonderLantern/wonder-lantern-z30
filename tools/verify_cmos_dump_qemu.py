@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Open the CMOS dump page in assisted QEMU and press its single action; no camera.
 
 Run inside WSL. Edits and the owned tail are replayed onto the stock boot.

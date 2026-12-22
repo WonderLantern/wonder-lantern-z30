@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """QEMU-only, stock firmware: the image renderer's descriptors and call rate in live view.
 
 Boots the stock photo live view (z30-qemu liveview_session) and, without forcing

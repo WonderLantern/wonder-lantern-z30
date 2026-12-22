@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Map how much of the Z30 C 1.20 EG code the project has looked at.
 
 Finds functions heuristically (Thumb/ARM BL targets plus push prologues),

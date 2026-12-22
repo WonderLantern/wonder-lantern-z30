@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Build WL.PATCH that drives the SoC strap bit and reports what it latches.
 
 The load-time function reads `0x0428201C`, writes `0x02000200` (bit 9 plus the

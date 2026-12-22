@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Live Photo (docs/live-photo.md): compile research/live_photo/live_photo.c and hook it in.
 
 The hook sites are the Z30 C 1.20 counterparts of wonder-lantern-z5's (MIT). Every hook runs the
