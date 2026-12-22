@@ -7,7 +7,7 @@ from functools import lru_cache
 from ...assembly import assemble, constant as c, invoke as call
 from ..card import ready_banner as osd, ready_banner_image as art
 
-X, Y, W, H = 76, 58, 48, 32
+X, Y, W, H = 48, 232, 48, 32     # same row as photo/color_badge.py, right of it
 WHITE, AMBER, DARK = (255, 255, 255, 255), (255, 199, 38, 255), (12, 14, 15, 255)
 
 

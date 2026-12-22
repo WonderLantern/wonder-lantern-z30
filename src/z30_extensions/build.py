@@ -286,6 +286,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # Third on 0x10096EE6: LUT grades pixels before film-grain and date-stamp.
         from .features.photo.photo_lut import add
         add(plan, downstream=('film-grain' in features or 'date-stamp' in features))
+        # Cards: the live-view icon of the engine in use (Cloud Color / Photo LUT).
+        from .features.photo.color_badge import add as add_color_badge
+        add_color_badge(plan)
         if shot_timing:
             from .features.photo import shot_timing as timing
             timing.add(plan)
