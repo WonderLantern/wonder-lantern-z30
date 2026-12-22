@@ -434,13 +434,20 @@ jobs:
         with: { ref: "${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}" }
       - uses: actions/download-artifact@v4
         with: { name: frontend-page-html, path: frontend/dist }
+      # gi comes from apt's python3-gi, which is only importable by the system
+      # interpreter; setup-python builds have their own sys.path, so the Linux
+      # leg must run under python3. setup-python stays for the macOS leg.
       - uses: actions/setup-python@v5
+        if: runner.os == 'macOS'
         with: { python-version: '3.14' }
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q python3-gi gir1.2-webkit2-4.1 libwebkit2gtk-4.1-0 xvfb
-      - run: pip install pywebview
+      - if: runner.os == 'macOS'
+        run: pip install pywebview
       - if: runner.os == 'Linux'
-        run: xvfb-run -a python tools/launch_probe.py --artifact frontend/dist/page.html --gui gtk
+        run: python3 -m pip install --break-system-packages pywebview
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python3 tools/launch_probe.py --artifact frontend/dist/page.html --gui gtk
       - if: runner.os == 'macOS'
         run: python tools/launch_probe.py --artifact frontend/dist/page.html
 
@@ -450,6 +457,7 @@ jobs:
     if: >-
       !cancelled() && needs.tested.result == 'success' && needs.build.result == 'success'
       && (needs.tests.result == 'success' || needs.tests.result == 'skipped')
+      && needs.frontend.result == 'success' && needs.probe.result == 'success'
       && (github.event_name == 'release' || inputs.tag != '')
     runs-on: ubuntu-latest
     defaults:
