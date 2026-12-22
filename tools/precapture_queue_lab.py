@@ -27,7 +27,7 @@ STATE = 0xc3000000
 FILE = 0xc1885fa8
 ENTER, LEAVE, SAVE = 0x100a6e32, 0x100a6e8c, 0x1009fc28
 FLAGS = ['-Os', '-mthumb', '-mcpu=cortex-a9', '-mfloat-abi=soft', '-Wall', '-Wextra',
-         '-Werror', '-fpie', '-fvisibility=hidden', '-ffreestanding', '-fno-builtin', '-nostdlib',
+         '-Werror', '-fpie', '-fvisibility=hidden', '-ffreestanding', '-fno-builtin', '-fno-jump-tables', '-nostdlib',
          f'-Wl,-Ttext={TEXT:#x},-e,pc_begin']
 
 
@@ -141,6 +141,16 @@ def add_hooks(plan, data, queue):
         movs r0,#0;{constant('lr', SAVE+13)}bx lr;
         original:movs r0,#0;mov r1,r7;add.w r2,r5,#0x30;
         {constant('r12', SAVE+9)}bx r12;''')
+    # Read-only sensor timing observers: the CMOS serial writer and the drive-type selector.
+    # pc_sensor sees r0-r3, r12, lr and then the two stacked arguments.
+    hook(0x1019d868, '2de9f04387b00746', f'''
+        push {{r0-r3,r12,lr}};mov r2,r1;mov r1,r0;{state}{invoke(f['pc_spi'])}
+        pop {{r0-r3,r12,lr}};push.w {{r4-r9,lr}};sub sp,#0x1c;mov r7,r0;
+        ldr.w pc,=0x1019d871;''')
+    hook(0x1013d7de, '70b503460020dde90445', f'''
+        push {{r0-r3,r12,lr}};mov r1,sp;mov r2,lr;{state}{invoke(f['pc_sensor'])}
+        pop {{r0-r3,r12,lr}};push {{r4-r6,lr}};mov r3,r0;movs r0,#0;ldrd r4,r5,[sp,#0x10];
+        ldr.w pc,=0x1013d7e9;''')
     # Private SDK entry without the half-press AF gate; its address lives in
     # the state block after the media word (+16396, relocated with the tail).
     f['sdk_entry'] = sdk_entry_copy.add(plan)

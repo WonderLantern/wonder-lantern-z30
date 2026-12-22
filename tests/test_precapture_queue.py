@@ -30,7 +30,7 @@ CAP, CLOCK, SW0 = 0xc18a6fe8, 0xc18eb098, 0xc1f87a74
 OK, BUSY, INVALID, STOP, IO_ERROR, TIMEOUT, DONE = range(7)
 NO_MEMORY, REFUSED, STARTED = range(7,10)
 POOL, MEDIA_CELL, NODES = 0xc1dbb8a0, TAG+512, 0xc2400000
-POOL_BASE, UNIT, SLOT_BYTES = 0xd4e00000, 0x34c800, 0x9e5800
+POOL_BASE, UNIT, SLOT_BYTES = 0xd4e00000, 0x34c800, 0xd32000
 HALF, FULL = 0x80000000, 0xc0000000
 SDK_OK = 0x04370080
 EPOCH = 51
@@ -66,15 +66,17 @@ class QueueTests(unittest.TestCase):
         u.mem_map(self.plan.tail_base, 0x10000)
         u.mem_write(self.plan.tail_base, bytes(self.plan.tail))
         u.mem_map(0xc1800000, 0x2000000)
-        u.mem_map(ARENA, STRIDE*3)
+        u.mem_map(ARENA, STRIDE*5)
         u.mem_map(DATA, STRIDE+4096)
         self.put(FILE+0x14, CALLBACK | 1)
         self.events, self.saved, self.chunks, self.rollback = [], {}, [], []
         self.releases, self.notices, self.closed, self.opens = [], [], [], []
         self.inject = None
         self.stops, self.completed, self.starts = [], [], []
-        self.attrs = {0x57b:1,0x181a:3,0x1900:1,0x1818:2}
+        self.attrs = {0x57b:1,0x181a:3,0x1900:1,0x1818:0}
+        self.tv = (6, 36)                                # 1/64 s
         self.bursts, self.buffers, self.returns, self.submissions = [], [], [], []
+        self.shot_modes, self.later = [], []
         self.busy = self.deferred = self.af = 0
         self.called, self.stock_calls = [], 0
         self.paused = None
@@ -93,7 +95,7 @@ class QueueTests(unittest.TestCase):
                      0x102c8dc6, 0x102c8e00, 0x104617f8, 0x104611c6, 0x102a2a2a,
                      0x103636ae, 0x10461fd0, 0x102b0724, 0x10461c6c, 0x1036361e,
                      0x101993de, 0x10363fe6, 0x10462264, 0x10462270, 0x10363026, 0x10199bb0, 0x10199baa,
-                     0x10188776, 0x101884be, 0x101883b2, 0x1018860a, 0x10196452,
+                     0x10188776, 0x1018917c, 0x101884be, 0x101883b2, 0x1018860a, 0x10196452,
                      0x10361fba, 0x10209202, 0x1022ff04, 0x10063a36, 0x1006316e, COMPLETE,
                      0x10211f4c, 0x10211f5e, 0x10204b7c, 0x101f5204, 0x10063166, 0x10065964,
                      0x10035fdc, 0x10035e6c, 0x10036440, 0x1021994a,
@@ -120,6 +122,7 @@ class QueueTests(unittest.TestCase):
         if pc == 0x1020a630:
             self.stock_calls += 1
         elif pc == self.sdk:
+            self.shot_modes.append((self.attrs.get(0x57b), self.attrs.get(0x1900)))
             self.bursts.append((struct.unpack('<5I',u.mem_read(a,20)),b))
         else:
             self.returns.append((a,b))
@@ -137,6 +140,11 @@ class QueueTests(unittest.TestCase):
         elif pc == 0x10036440:
             self.task_starts.append((a,b))
             result = int(self.inject=='task_start')
+        elif pc == 0x1021994a and a == 5:                # a file waiting in the save task
+            now = self.get(CLOCK) + 5
+            self.put(CLOCK, now)
+            while self.later and self.later[0][0] <= now:
+                self.later.pop(0)[1]()
         elif pc == 0x1021994a:
             self.delays.append(a)
             if not self.worker_input:
@@ -210,6 +218,9 @@ class QueueTests(unittest.TestCase):
             result = 1
         elif pc == 0x10188776:
             result = self.attrs.get(a,0)
+        elif pc == 0x1018917c:
+            self.assertEqual((a,b),(0x1808,8))
+            u.mem_write(c,struct.pack('<hHi',self.tv[0],0,self.tv[1]))
         elif pc == 0x10211f4c:  # metadata only, no JPEG allocations via the heap
             self.assertLess(a,65536)
             result = self.heap_next
@@ -332,7 +343,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(self.bursts),1)
         self.assertEqual(self.get(SLOT),callback)
         self.assertEqual(self.stops,[(0,0)])
-        self.assertEqual(self.available(),71)
+        self.assertEqual(self.available(),60)
         self.call(0x1020973c,0x04100079,0)
         self.assertEqual(self.tick(300,0),OK)
         self.assertEqual(self.tick(350,0),DONE)
@@ -382,15 +393,15 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.get(CAP+8)&255,2)
         self.assertEqual(self.get(CAP+0x38),1)
         self.assertEqual(self.get(CAP+0x3c),8)
-        self.assertEqual(self.available(),71)
+        self.assertEqual(self.available(),60)
         self.assertEqual(self.call('icon'),2)
-        self.assertEqual(self.buffers,[(POOL_BASE+i*UNIT,SLOT_BYTES) for i in (77,74,71)])
+        self.assertEqual(self.buffers,[(POOL_BASE+i*UNIT,SLOT_BYTES) for i in (76,72,68,64,60)])
         self.assertEqual(self.call(0x100cc63c,16,0x7c00000),1)
 
     def test_partial_allocation_rolls_back_under_pressure(self):
         # A stock work extent needs 38 consecutive units. Exercise failure
-        # before any lease and after one or two, then check coalescing.
-        for free,obtained in ((40,0),(43,1),(46,2)):
+        # before any lease and after one to four, then check coalescing.
+        for free,obtained in ((41,0),(45,1),(49,2),(57,4)):
             with self.subTest(free=free):
                 self.reset_machine()
                 self.controller(free=free)
@@ -450,8 +461,8 @@ class QueueTests(unittest.TestCase):
         self.u.mem_write(Q+16400,b'\xee'*64)
         self.assertEqual(self.call('trace',1),1)     # Pre traces too (pre-jpeg3)
         self.assertEqual(self.press(),STARTED)
-        first = 600                                   # first exposure after the real press
-        pre = [first-90*k for k in (4,3,2,1)]         # pre-capture frames, 90 ms apart
+        first = 1000                                  # first exposure after the real press
+        pre = [first-90*k for k in range(8,0,-1)]     # pre-capture frames, 90 ms apart
         exposures = pre+[first+o for o in self.H_PLUS]
         full = first+self.KEY_SEEN
         release = exposures[-1]+self.RELEASE_AFTER
@@ -479,7 +490,7 @@ class QueueTests(unittest.TestCase):
                     self.call(0x1020973c,0x04100079,0)
                     ended = True
         self.assertTrue(ended)
-        kept = [idents[t] for t in pre[-3:]]          # 300 ms window, three slots
+        kept = [idents[t] for t in pre[-5:]]          # 500 ms window, five slots
         posts = [idents[t] for t in exposures[len(pre):]]
         self.assertEqual(sorted(self.saved),sorted(kept+posts))
         self.assertEqual({k:self.saved[k] for k in kept+posts},{k:payloads[k] for k in kept+posts})
@@ -488,7 +499,7 @@ class QueueTests(unittest.TestCase):
         # frames after the burst, in exposure order.
         self.assertEqual(self.get(Q+7*4)-1,full-45-self.get(Q+3*4))
         self.assertEqual(self.opens,posts+kept)
-        self.assertEqual(self.rollback,[idents[pre[0]]])
+        self.assertEqual(self.rollback,[idents[t] for t in pre[:3]])
         self.assertEqual(self.available(),80)
         # The trace tells the same story without changing it.
         magic,count,capacity,rows = self.trace()
@@ -508,10 +519,10 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(ctrl[-1],BUSY)
         self.assertIn(DONE,ctrl)
         started = next(r for r in rows if r[1]==7 and r[3]==STARTED)
-        self.assertEqual(started[7],71)        # pool 16 free units after the three slots
+        self.assertEqual(started[7],60)        # pool 16 free units after the five slots
         steps = [r for r in rows if r[1]==9]
         self.assertEqual(steps[-1][3],DONE)
-        self.assertEqual(steps[-1][5],3|(1<<16))   # saved 3, cancelled 1
+        self.assertEqual(steps[-1][5],5|(3<<16))   # saved 5, cancelled 3
         # Off stops the trace.
         self.assertEqual(self.call('trace',0),0)
         self.key(5000,HALF)
@@ -577,6 +588,509 @@ class QueueTests(unittest.TestCase):
         self.units(2)    # later frames, slot registered
         self.assertEqual((self.get(Q+4),self.get(Q+15*4)),(1,0))
 
+    # ---- Any release mode (automatic controller, as the card build runs it). ----
+    USER = {0x57b: 0, 0x209: 0, 0x20a: 1, 8: 0, 0x570: 0, 0x571: 0, 0x57e: 0}   # single, mechanical
+    BORROW = [(0x57b, 1), (0x209, 1), (0x20a, 2)]
+
+    def automatic(self, row=2, **changes):
+        self.settings, self.writes, self.lag = dict(self.USER), [], False
+        self.settings.update({int(k[1:], 16): v for k, v in changes.items()})
+
+        def stock_setting(u, pc, size, data):
+            key, value = u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)
+            result = self.settings.get(key, 0)
+            if pc == 0x10465990:
+                self.settings[key] = value
+                self.writes.append((key, value))
+                if not self.lag:
+                    self.follow()
+                result = 1
+            u.reg_write(UC_ARM_REG_R0, result)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        self.controller(initial_tick=False)
+        for site in (0x10465984, 0x10465990):
+            self.u.hook_add(UC_HOOK_CODE, stock_setting, begin=site, end=site)
+        self.follow()
+        self.assertEqual(self.call('enable', 0), OK)
+        self.assertEqual(self.call('select', row, MEDIA_CELL, self.plan.features['jpeg_callback']), OK)
+        self.assertEqual(self.call('row'), row)
+        self.assertEqual(self.cycle(50, 0), BUSY)
+
+    def follow(self):
+        """The capture side's own copy of the settings; 0x1900: 0 single, 1 H/H+, 2 L."""
+        s = self.settings
+        self.attrs.update({0x57b: s[0x57b], 0x209: s[0x209], 0x20a: s[0x20a], 8: s[8],
+                           0x1900: 0 if s[8] or not s[0x209] else 1 if s[0x20a] else 2})
+
+    def cycle(self, ms, sw=HALF):
+        self.key(ms, sw)
+        return self.call('cycle')
+
+    def expose(self, *times):
+        for ms in times:
+            self.put(CLOCK, ms)
+            self.units(1)
+
+    def file(self, ident, ms, at=None, quality=3):
+        """One stock file job; the automatic queue binds it to its count event by itself."""
+        if at:
+            self.put(CLOCK, at)
+        payload = self.prepare(ident, ms)
+        self.u.mem_write(INFO+0x228, bytes([quality]))
+        self.put(OWNER + 0x10, 1, 1, ident)              # a group of one JPEG
+        self.schedule()
+        self.consume()
+        return payload
+
+    def start_burst(self, *steps):
+        for t in steps or (100, 150, 200):
+            self.assertEqual(self.cycle(t), BUSY, t)
+        self.assertEqual(self.cycle(250), STARTED)
+        self.assertFalse(self.buffers)                   # nothing leased from the photo pool
+
+    def end_burst(self, ms, sw=0):
+        """Stock ends the silent burst; run until the mechanical shot is requested, if any."""
+        self.call(0x1020973c, 0x04100079, 0)
+        shots = len(self.bursts)
+        for t in range(ms, ms + 200, 10):
+            self.cycle(t, sw)
+            if len(self.bursts) > shots:
+                return t
+        return None
+
+    def end_shot(self):
+        self.call(0x1020973c, 0x04100079, 0)
+        self.put(CAP + 0x40, 0)
+
+    def drain_cycles(self, sw=0, limit=3000):
+        begin = self.get(CLOCK)
+        for t in range(begin + 50, begin + limit, 50):
+            if self.cycle(t, sw) == DONE:
+                return t
+        self.fail('batch not finished')
+
+    def test_single_release_pre_frames_and_a_prompt_mechanical_shot(self):
+        self.automatic()
+        self.start_burst()
+        self.assertEqual(self.writes, self.BORROW)
+        self.expose(300, 390, 480, 570, 660, 750, 840)
+        self.assertEqual(self.cycle(845), BUSY)
+        self.key(850, FULL)                              # dated 805 after the key lag
+        self.assertEqual(self.cycle(860, FULL), STOP)    # at once, no frame to wait for
+        self.expose(930)                                 # the frame already under way
+        fired = self.end_burst(1000, FULL)
+        self.assertLessEqual(fired, 1020)
+        # The user's own settings are back before the one mechanical shot.
+        self.assertEqual(self.writes[3:], [(0x20a, 1), (0x209, 0), (0x57b, 0)])
+        self.assertEqual(self.settings, self.USER)
+        self.assertEqual([r for r, _ in self.bursts], [(0, 0, 1, 0, 56), (0, 0, 0, 0, 1)])
+        self.assertEqual(self.shot_modes[-1], (0, 0))
+        self.end_shot()
+        frames = {16 * (i + 1): self.file(16 * (i + 1), t)
+                  for i, t in enumerate((300, 390, 480, 570, 660, 750, 840, 930))}
+        shot = self.file(144, 1100)
+        # Stock saved all of them; the queue writes nothing itself.
+        self.assertEqual(self.opens, [32, 48, 64, 80, 96, 144])
+        self.assertEqual(self.saved, {k: frames[k] for k in (32, 48, 64, 80, 96)} | {144: shot})
+        self.assertFalse(self.rollback)
+        self.drain_cycles(FULL)
+        self.assertEqual(self.opens, [32, 48, 64, 80, 96, 144])
+        self.assertEqual(self.rollback, [16, 112, 128])   # 112, 128: silent frames after the press
+        for t in range(50, 2500, 50):
+            self.cycle(5000 + t, FULL if t < 1000 else 0)
+        self.assertEqual(len(self.bursts), 2)
+        self.assertEqual(self.available(), 80)
+
+    def test_dropped_frames_are_taken_back_after_the_shot_is_saved(self):
+        # Camera (pre-jpeg9): write-back met the stock save of the shot and both failed.
+        self.automatic()
+        self.start_burst()
+        self.expose(300, 1150)
+        self.key(1200, FULL)
+        self.assertEqual(self.cycle(1210, FULL), STOP)
+        self.assertIsNotNone(self.end_burst(1350, 0))
+        self.end_shot()
+        self.file(16, 300)
+        self.file(32, 1150)
+        at = self.get(CLOCK)
+        for t in range(50, 550, 50):
+            self.assertEqual(self.cycle(at + t, 0), BUSY)
+        self.assertFalse(self.rollback)
+        shot = self.file(48, 1400)                       # its file job comes 0.5 s after the exposure
+        self.assertFalse(self.rollback)
+        self.assertGreaterEqual(self.drain_cycles(), at + 1500)
+        self.assertEqual(self.rollback, [16])
+        self.assertEqual(self.saved[48], shot)
+        self.assertEqual(sorted(self.saved), [32, 48])
+
+    def test_file_waits_in_the_stock_queue_for_the_press(self):
+        for press, saved in ((700, True), (None, False)):
+            with self.subTest(press=press):
+                self.reset_machine()
+                self.automatic(k57b=1)                   # silent: saved as soon as it is decided
+                self.start_burst()
+                self.expose(300)
+                if press:
+                    self.later = [(press, lambda: self.put(Q + 7 * 4, press - 45 - self.get(Q + 3 * 4) + 1))]
+                self.file(16, 300, at=600)
+                self.assertEqual(self.opens, [16] if saved else [])
+                self.assertGreaterEqual(self.get(CLOCK), press or 1145)
+                self.assertLessEqual(self.get(CLOCK), (press or 1145) + 10)
+
+    def test_saving_waits_for_the_mechanical_shot_but_not_forever(self):
+        self.automatic()
+        self.start_burst()
+        self.expose(300)
+        self.key(400, FULL)
+        self.file(16, 300, at=600)                       # the shot never comes
+        self.assertEqual(self.opens, [16])
+        self.assertGreaterEqual(self.get(CLOCK), 1355)
+        self.assertLess(self.get(CLOCK), 1370)
+
+    def test_frame_option_keeps_the_newest_five_or_three(self):
+        times = tuple(range(300, 1200, 120))             # RAW pace: 118 ms; eight frames
+        for row, limit in ((2, 5), (3, 3)):
+            with self.subTest(limit=limit):
+                self.reset_machine()
+                self.automatic(row)
+                self.start_burst()
+                self.expose(*times)
+                self.key(1190, FULL)                     # dated 1145: seven frames before it
+                self.assertEqual(self.cycle(1200, FULL), STOP)
+                self.assertIsNotNone(self.end_burst(1210, FULL))
+                self.end_shot()
+                for i, t in enumerate(times):
+                    self.file(16 * (i + 1), t)
+                before = [16 * (i + 1) for i, t in enumerate(times) if t < 1145]
+                self.assertEqual(self.opens[:limit], before[-limit:])
+                self.assertNotIn(before[-limit - 1], self.opens)
+
+    def test_frame_with_enough_newer_ones_leaves_before_the_press(self):
+        for row, limit in ((2, 5), (3, 3)):
+            with self.subTest(limit=limit):
+                self.reset_machine()
+                self.automatic(row)
+                self.start_burst()
+                times = [300 + 50 * i for i in range(limit + 1)]
+                self.expose(*times)
+                self.file(16, 300)
+                self.assertFalse(self.opens)             # dropped, long before the time limit
+                self.assertLessEqual(self.get(CLOCK), times[-1] + 60)
+
+    def test_raw_frames_are_held_dropped_and_saved_by_stock(self):
+        self.automatic(3)
+        self.attrs[0x181a] = 1
+        written = []
+
+        def stock_save(u, pc, size, data):
+            written.append((u.reg_read(UC_ARM_REG_R1), self.get(u.reg_read(UC_ARM_REG_R2))))
+            u.reg_write(UC_ARM_REG_R0, 0)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        self.u.hook_add(UC_HOOK_CODE, stock_save, begin=0x102b696a, end=0x102b696a)
+        self.start_burst()
+        times = (300, 420, 540, 660, 780)
+        self.expose(*times)
+        self.key(850, FULL)
+        self.assertEqual(self.cycle(860, FULL), STOP)
+        self.assertIsNotNone(self.end_burst(870, FULL))
+        self.end_shot()
+        ids = [32 * (i + 1) + 1 for i in range(5)]       # type 1 in the low four bits
+        for ident, t in zip(ids, times):
+            self.file(ident, t, quality=1)
+        self.file(32 * 6 + 1, 1000, quality=1)           # the mechanical shot, stock's own
+        self.assertEqual(written, [(1, i) for i in ids[2:] + [193]])
+        self.assertEqual(self.get(Q + 15*4), 0)          # no fault
+        self.drain_cycles(FULL)
+        self.assertEqual(self.rollback, ids[:2])
+
+    def test_raw_plus_jpeg_is_refused(self):
+        self.automatic()
+        self.attrs[0x181a] = 0
+        self.assertEqual(self.call('status'), 6)
+        for t in (100, 200, 400):
+            self.cycle(t)
+        self.assertFalse(self.writes)
+        self.assertFalse(self.bursts)
+        self.attrs[0x181a] = 1
+        self.assertEqual(self.call('status') == 6, False)
+
+    def test_silent_frame_after_the_press_stays_without_a_mechanical_shot(self):
+        self.automatic()
+        self.start_burst()
+        self.expose(300, 390)
+        self.key(400, FULL)                              # dated 355
+        self.assertEqual(self.cycle(410, FULL), STOP)
+        self.attrs[0x1b2e] = 1                           # the SDK never admits the shot
+        self.assertIsNone(self.end_burst(500, FULL))
+        self.file(16, 300, at=2700)
+        self.file(32, 390)
+        self.assertEqual(self.opens, [16, 32])
+
+    def test_slow_shutter_is_left_to_stock(self):
+        # (steps per EV, value), 0x1818
+        for tv, kind in (((24, 139), 0), ((24, 136), 0), ((6, 34), 0), ((192, 960), 0), ((24, 0), 0),
+                         ((24, -120), 0), ((24, 288), 2), ((24, 288), 3)):
+            with self.subTest(tv=tv, kind=kind):
+                self.reset_machine()
+                self.automatic()
+                self.tv, self.attrs[0x1818] = tv, kind
+                for t in (100, 150, 200, 250, 400, 900):
+                    self.cycle(t)
+                self.cycle(950, FULL)
+                self.cycle(1000, 0)
+                self.assertFalse(self.writes)            # the user's settings were never touched
+                self.assertFalse(self.bursts)
+                self.assertFalse(self.stops)
+                self.assertEqual(self.call('status'), 10)
+                # Faster again: the next press works and the status clears.
+                self.tv, self.attrs[0x1818] = (24, 144), 0
+                self.cycle(1100, 0)
+                for t in (1200, 1290, 1340, 1390):
+                    self.cycle(t)
+                self.assertEqual(len(self.bursts), 1)
+                self.assertNotEqual(self.call('status'), 10)
+
+    def test_shutter_at_the_limit_or_unreadable_still_starts(self):
+        for tv in ((24, 144), (24, 140), (6, 36), (192, 1134), (24, 288), (0, 0), (-1, 5)):
+            with self.subTest(tv=tv):
+                self.reset_machine()
+                self.automatic()
+                self.tv = tv
+                self.start_burst()
+
+    def test_single_shot_request_follows_attribute_1818(self):
+        for kind, word in ((0, 0), (1, 0), (2, 1), (3, 1), (4, 0)):
+            with self.subTest(kind=kind):
+                self.reset_machine()
+                self.automatic()
+                self.start_burst()
+                self.attrs[0x1818] = kind                # Bulb / Time never start a burst
+                self.expose(290)
+                self.key(300, FULL)
+                self.assertEqual(self.cycle(350, FULL), STOP)
+                self.assertIsNotNone(self.end_burst(400, FULL))
+                self.assertEqual([r for r, _ in self.bursts[1:]], [(0, 0, word, 0, 1)])
+                stops = len(self.stops)
+                self.cycle(500, FULL)
+                self.assertEqual(len(self.stops), stops)
+                self.expose(510)
+                self.cycle(550, FULL)
+                self.assertEqual(len(self.stops), stops + 1)   # one frame, key still down
+
+    def test_mechanical_shot_gives_up_when_settings_do_not_follow(self):
+        self.automatic()
+        self.start_burst()
+        self.expose(290)
+        self.key(300, FULL)
+        self.assertEqual(self.cycle(350, 0), STOP)
+        self.lag = True
+        self.assertIsNone(self.end_burst(400))
+        for t in range(650, 2600, 50):
+            self.cycle(t, 0)
+        self.file(16, 290)
+        self.drain_cycles()
+        self.assertEqual(len(self.bursts), 1)
+        self.assertEqual(self.opens, [16])
+        self.assertEqual(self.settings, self.USER)
+
+    def test_mechanical_continuous_release_goes_on_with_the_own_shutter(self):
+        self.automatic(k209=1, k20a=0)                   # L
+        self.start_burst()
+        self.assertEqual(self.writes, [(0x57b, 1), (0x20a, 2)])
+        self.expose(300, 390)
+        self.key(400, FULL)
+        self.assertEqual(self.cycle(410, FULL), STOP)
+        self.assertIsNotNone(self.end_burst(500, FULL))
+        self.assertEqual(self.settings, self.USER | {0x209: 1, 0x20a: 0})
+        self.assertEqual(self.bursts[-1][0], (0, 0, 1, 0, 56))
+        self.assertEqual(self.shot_modes[-1], (0, 2))
+        stops = len(self.stops)
+        self.cycle(1500, FULL)
+        self.assertEqual(len(self.stops), stops)         # runs while held
+        self.cycle(1550, 0)
+        self.assertEqual(len(self.stops), stops + 1)
+        self.end_shot()
+        self.file(16, 300)
+        self.file(32, 390)
+        self.drain_cycles()
+        self.assertEqual(sorted(self.saved), [16])       # 32: the silent frame after the press
+        self.assertEqual(self.rollback, [32])
+
+    def test_silent_release_modes_keep_the_silent_shutter(self):
+        # Continuous goes on while held; single keeps one frame after the press. No other shot.
+        for single in (False, True):
+            with self.subTest(single=single):
+                self.reset_machine()
+                self.automatic(k57b=1, k209=int(not single), k20a=1)
+                self.start_burst()
+                self.expose(300)
+                self.key(400, FULL)                      # dated 355
+                self.assertEqual(self.cycle(410, FULL), BUSY)
+                self.expose(420)
+                self.assertEqual(self.cycle(430, FULL), STOP if single else BUSY)
+                self.expose(510)
+                if not single:
+                    self.assertEqual(self.cycle(520, FULL), BUSY)
+                    self.assertEqual(self.cycle(600, 0), STOP)
+                self.assertIsNone(self.end_burst(650))
+                for i, t in enumerate((300, 420, 510)):
+                    self.file(16 * (i + 1), t)
+                self.drain_cycles()
+                self.assertEqual(sorted(self.saved), [16, 32] if single else [16, 32, 48])
+                self.assertEqual(self.rollback, [48] if single else [])
+                self.assertEqual(len(self.bursts), 1)
+
+    def test_self_timer_release_without_a_shot_and_silent_h_plus(self):
+        self.automatic(k8=1)
+        self.start_burst()
+        self.assertEqual(self.writes, self.BORROW + [(8, 0)])
+        self.expose(300)
+        self.assertEqual(self.cycle(350, 0), STOP)
+        self.assertIsNone(self.end_burst(400))
+        self.file(16, 300)
+        end = self.drain_cycles()
+        self.assertFalse(self.saved)
+        self.assertEqual(self.rollback, [16])
+        self.assertEqual(len(self.bursts), 1)            # released: no mechanical shot
+        self.cycle(end + 50, 0)
+        self.cycle(end + 1600, 0)
+        self.assertEqual(self.settings, self.USER | {8: 1})
+        self.reset_machine()
+        self.automatic(k57b=1, k209=1, k20a=2)           # already silent H+: nothing to change
+        self.cycle(100)
+        self.cycle(150)
+        self.assertEqual(self.cycle(200), STARTED)
+        self.assertFalse(self.writes)
+
+    def test_waits_for_the_capture_side_and_gives_up_cleanly(self):
+        self.automatic()
+        self.lag = True
+        for t in range(100, 1100, 50):
+            self.assertEqual(self.cycle(t), BUSY, t)
+        self.assertFalse(self.bursts)
+        self.assertEqual(self.cycle(1100), TIMEOUT)
+        self.lag = False
+        self.cycle(1150, 0)
+        self.cycle(2700, 0)
+        self.assertEqual(self.settings, self.USER)
+        self.assertEqual(self.available(), 80)
+        for t in (3000, 3050, 3100):                     # the next press works again
+            self.cycle(t)
+        self.assertEqual(self.cycle(3150), STARTED)
+
+    def test_borrowed_settings_respect_the_user(self):
+        self.automatic(k570=2, k571=3)                   # silent mode would cancel this bracket
+        self.cycle(100)
+        self.cycle(150)
+        self.assertEqual(self.cycle(200), REFUSED)
+        self.assertFalse(self.writes)
+        # A quick full press never changes anything.
+        self.reset_machine()
+        self.automatic()
+        for t, sw in ((100, HALF), (150, FULL), (200, FULL), (250, 0)):
+            self.cycle(t, sw)
+        self.assertFalse(self.writes)
+        # The user picks L while H+ is borrowed: that choice stays.
+        for t, sw in ((300, HALF), (350, HALF), (400, HALF), (420, 0)):
+            self.cycle(t, sw)
+        self.assertEqual(self.writes, self.BORROW)
+        self.settings[0x20a] = 0
+        self.cycle(450, 0)
+        self.cycle(2000, 0)
+        self.assertEqual(self.settings, self.USER | {0x20a: 0})
+        # Switching the feature off gives them back too; so does a fault.
+        for fault in (False, True):
+            with self.subTest(fault=fault):
+                self.reset_machine()
+                self.automatic()
+                for t in (100, 150, 200):
+                    self.cycle(t)
+                if fault:
+                    self.assertEqual(self.cycle(250), STARTED)
+                    self.put(SLOT, CALLBACK | 1)
+                    self.put(TAG + 768, 1)
+                    self.call(0x1020973c, 0x04100078, TAG + 768)
+                    self.assertEqual(self.get(Q + 4), 4)
+                    self.put(SLOT, 0)
+                    self.put(CAP, 0)
+                    self.put(CAP + 8, 0)
+                else:
+                    self.cycle(210, 0)
+                    self.call('select', 0, MEDIA_CELL, 0)
+                self.cycle(300, 0)
+                self.cycle(1900, 0)
+                self.assertEqual(self.settings, self.USER)
+
+    def test_full_ledger_starts_again_while_still_held(self):
+        self.automatic()
+        self.start_burst()
+        for i in range(56):
+            self.expose(260 + 90 * i)
+        self.assertEqual(self.cycle(5300), STOP)
+        self.assertIsNone(self.end_burst(5350, HALF))
+        for i in range(56):
+            self.file(16 * (i + 1), 260 + 90 * i)
+        end = self.drain_cycles(HALF)
+        self.assertFalse(self.saved)
+        self.assertEqual(len(self.rollback), 56)
+        self.assertIn(STARTED, [self.cycle(end + t) for t in range(50, 300, 50)])
+        self.assertEqual(len(self.bursts), 2)
+
+    def test_trace_is_saved_to_the_card_after_a_fault(self):
+        files, writes = [], []
+
+        def file_call(u, pc, size, data):
+            a, b, c, d = [u.reg_read(reg) for reg in self.regs()]
+            result = 0
+            if pc == 0x102c89c4:
+                files.append((bytes(u.mem_read(a, 14)), b, c))
+                result = 7
+            elif pc == 0x102c8a6a:
+                self.assertEqual(a, 7)
+                writes.append(bytes(u.mem_read(b, c)))
+                self.put(d, c - short)
+            u.reg_write(UC_ARM_REG_R0, result)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        short = 0
+        for site in (0x102c89c4, 0x102c8a6a, 0x102c89ee):
+            self.u.hook_add(UC_HOOK_CODE, file_call, begin=site, end=site)
+        self.controller()
+        self.assertEqual(self.call('trace', 1), 1)
+        self.assertEqual(self.call('save'), 0)            # nothing recorded yet
+        self.assertEqual(self.tick(20, HALF), BUSY)
+        self.assertEqual(self.tick(101, HALF), STARTED)
+        self.put(CLOCK, 5000)
+        self.assertEqual(self.call('save'), 0)            # never during a burst
+        # A foreign completion callback: the count event faults the batch.
+        self.put(SLOT, CALLBACK | 1)
+        self.put(TAG + 768, 1)
+        self.call(0x1020973c, 0x04100078, TAG + 768)
+        self.put(CAP + 8, 0)                              # stage, and +9: stock is idle again
+        self.put(CAP, 0)
+        self.put(SW0, 0)
+        self.put(CLOCK, 6000)
+        self.assertEqual(self.call('save'), 0)            # starts the quiet second
+        self.put(CLOCK, 6900)
+        self.assertEqual(self.call('save'), 0)
+        self.put(CLOCK, 7000)
+        short = 4
+        self.assertEqual(self.call('save'), 0)            # short write: tried again
+        short = 0
+        self.assertEqual(self.call('save'), 1)
+        self.assertEqual(self.call('save'), 0)            # once per change
+        self.assertEqual(files, [(b'A:\\WL_PRE.TRC\0', 0x301, 0x20)] * 2)
+        import precapture_trace as reader
+        data = reader.parse(writes[-1][:16], writes[-1][16:])
+        faults = [r for r in data['rows'] if r['type'] == 'fault']
+        self.assertTrue(faults)
+        line = int(faults[0]['values'][1], 16)
+        source = (ROOT / 'research/precapture/jpeg_queue.c').read_text(encoding='utf-8').splitlines()
+        self.assertIn('fault(q,INVALID)', source[line - 1])
+        self.assertIn(f'jpeg_queue.c:{line}', reader.describe(faults[0]))
+
     def test_gate_trace_names_the_failing_condition(self):
         # pre-jpeg3 on the camera answered REFUSED, then TIMEOUT, on alternate
         # half presses. The gate entry says which check failed.
@@ -623,15 +1137,15 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.tick(20180),TIMEOUT)
         self.assertEqual(self.tick(20230),TIMEOUT)
         self.assertEqual(self.stops,[(0,0)])
-        self.assertEqual(self.available(),71)
+        self.assertEqual(self.available(),60)
         self.assertFalse(self.returns)
 
     def test_lost_lease_is_never_returned_to_pool(self):
         self.controller()
         self.assertEqual(self.press(),STARTED)
         # Change the first lease's owner to simulate a recycled descriptor.
-        node = NODES+77*0x3c
-        self.assertEqual(self.get(node),POOL_BASE+77*UNIT)
+        node = NODES+76*0x3c
+        self.assertEqual(self.get(node),POOL_BASE+76*UNIT)
         lease=self.get(node+8)
         self.put(lease,OBJ)
         self.assertEqual(self.tick(190,0),STOP)
@@ -662,7 +1176,7 @@ class QueueTests(unittest.TestCase):
         self.inject='short'
         self.assertEqual(self.tick(240,0),IO_ERROR)
         self.assertEqual(self.tick(250),IO_ERROR)
-        self.assertEqual(self.available(),71)
+        self.assertEqual(self.available(),60)
         self.assertFalse(self.returns)
         self.assertEqual(self.call('icon'),0)
 
@@ -682,9 +1196,9 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(self.bursts),1)
 
     def test_two_real_bursts_and_late_file(self):
-        self.controller(free=47)
+        self.controller(free=58)
         self.assertEqual(self.press(),STARTED)
-        self.assertEqual(len(set(self.buffers)),3)
+        self.assertEqual(len(set(self.buffers)),5)
         self.assertEqual(self.available(),38)
         self.units(1)
         pre = self.frame(16,190)
@@ -705,8 +1219,8 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.tick(320,0),DONE)
         self.assertEqual(self.saved,{16:pre,32:post})
         self.assertEqual(self.opens,[32,16])
-        self.assertEqual(self.available(),47)
-        self.assertEqual(len(set(self.returns)),3)
+        self.assertEqual(self.available(),58)
+        self.assertEqual(len(set(self.returns)),5)
         self.assertEqual(self.call('icon'),1)
         self.assertEqual(self.tick(330,0),BUSY)
         self.assertEqual(self.tick(340),BUSY)
@@ -720,20 +1234,20 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.tick(480,0),OK)
         self.assertEqual(self.tick(490,0),DONE)
         self.assertEqual(self.rollback,[48])
-        self.assertEqual(self.available(),47)
-        self.assertEqual(len(self.returns),6)
+        self.assertEqual(self.available(),58)
+        self.assertEqual(len(self.returns),10)
         self.assertEqual(len(self.bursts),2)
 
     def test_empty_cancel(self):
         self.controller()
         self.assertEqual(self.press(),STARTED)
-        self.assertEqual(self.available(),71)
+        self.assertEqual(self.available(),60)
         self.assertEqual(self.tick(210,0),STOP)
         self.call(0x1020973c,0x04100079,0)
         self.assertEqual(self.tick(220,0),OK)
         self.assertEqual(self.tick(230,0),DONE)
         self.assertEqual(self.available(),80)
-        self.assertEqual(len(self.returns),3)
+        self.assertEqual(len(self.returns),5)
         self.assertFalse(self.opens)
 
     def test_no_memory_no_request(self):
@@ -766,7 +1280,7 @@ class QueueTests(unittest.TestCase):
                 self.inject=injection
                 self.assertEqual(self.press(),REFUSED)
                 self.assertEqual(len(self.bursts),int(injection=='sdk_busy'))
-                self.assertEqual(len(self.returns),3)
+                self.assertEqual(len(self.returns),5)
                 self.assertEqual(self.available(),80)
                 self.assertFalse(self.submissions)
                 self.assertEqual(self.get(SLOT),0)
@@ -810,7 +1324,7 @@ class QueueTests(unittest.TestCase):
         self.put(0xc18a6ca8,1)
         self.assertEqual(self.press(),REFUSED)
         self.assertEqual(self.available(),80)
-        self.assertEqual(len(self.returns),3)
+        self.assertEqual(len(self.returns),5)
         self.assertFalse(self.bursts)
 
     def begin(self, epoch=EPOCH, start=0, window=300, stride=STRIDE):
@@ -972,9 +1486,9 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(self.opens,[])
             self.u.mem_write(r,bytes(0x30000))
         self.assertEqual(self.drain(),DONE)
-        self.assertEqual(self.opens,[48,64,80])
+        self.assertEqual(self.opens,[16,32,48,64,80])
         self.assertEqual(self.saved,{i:expected[i] for i in self.opens})
-        self.assertEqual(self.rollback,[16,32])
+        self.assertEqual(self.rollback,[])
 
     def test_reject_unusable_or_shared_inputs(self):
         self.put(TAG,Q,STRIDE,300,MEDIA)
@@ -1154,6 +1668,56 @@ class QueueTests(unittest.TestCase):
         magic,count,capacity,_ = struct.unpack('<4I',self.u.mem_read(Q+16400,16))
         rows = [struct.unpack('<8I',self.u.mem_read(Q+16416+i*32,32)) for i in range(min(count,capacity))]
         return magic,count,capacity,rows
+
+    def test_sensor_observers_leave_the_stock_code_alone(self):
+        from unicorn.arm_const import UC_ARM_REG_R7, UC_ARM_REG_R4
+        def select(args):                     # stock selector 0x1013d7de, two stacked arguments
+            sp = STACK-64
+            for r,v in zip((UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3),args): self.u.reg_write(r,v)
+            self.put(sp,args[4]); self.put(sp+4,args[5])
+            self.u.reg_write(UC_ARM_REG_SP,sp); self.u.reg_write(UC_ARM_REG_R4,0x44)
+            self.u.reg_write(UC_ARM_REG_LR,RETURN|1)
+            self.u.emu_start(0x1013d7df,RETURN,count=5000)
+            self.assertEqual((self.u.reg_read(UC_ARM_REG_SP),self.u.reg_read(UC_ARM_REG_R4)),(sp,0x44))
+            return self.u.reg_read(UC_ARM_REG_R0)
+        cases = [(k,v,c,0,e,f) for k in range(9) for v in range(4) for c in (0,1,2) for e in (0,3,7) for f in (0,1)]
+        self.assertEqual(self.call('trace',0),0)
+        quiet = [select(c) for c in cases]
+        original = self.plan.source[0x1013d7de-BASE:0x1013d7de-BASE+10]
+        patched = bytes(self.u.mem_read(0x1013d7de,10))
+        self.assertNotEqual(original,patched)
+        self.u.mem_write(0x1013d7de,original); self.u.ctl_remove_cache(0x1013d7de,0x1013d7e8)
+        stock = [select(c) for c in cases]
+        self.u.mem_write(0x1013d7de,patched); self.u.ctl_remove_cache(0x1013d7de,0x1013d7e8)
+        self.assertEqual(self.call('trace',1),1)
+        self.assertEqual([select(c) for c in cases],stock); self.assertEqual(quiet,stock)
+        self.assertEqual((select((0,0,0,0,0,0)),select((0,2,0,0,0,0))),(0,1))
+        rows = [r for r in self.trace()[3] if r[1]==14]
+        self.assertEqual(len(rows),24)                    # each request once, bounded
+        self.assertEqual(len({(r[3],r[4],r[5]) for r in rows}),24)
+        self.assertEqual({r[5] for r in rows},{RETURN})
+
+        packet, seen = INFO+0x800, []
+        self.u.mem_write(packet,bytes.fromhex('02000a6a00'))
+        def write(ms,kind,lines=3964,length=882):
+            self.put(CLOCK,ms); self.u.mem_write(0xc18e4ebc,bytes([kind]))
+            self.put(0xc18e4ebc+0xa0,lines); self.put(0xc18e4ebc+0xa8,length); self.put(0xc18e4ebc+0x14,1152)
+            self.u.reg_write(UC_ARM_REG_SP,STACK-64); self.u.reg_write(UC_ARM_REG_LR,RETURN|1)
+            self.u.reg_write(UC_ARM_REG_R0,packet); self.u.reg_write(UC_ARM_REG_R1,5)
+            self.u.reg_write(UC_ARM_REG_R4,0x1234)
+            self.u.emu_start(0x1019d869,0x1019d870,count=5000)
+            seen.append(tuple(self.u.reg_read(r) for r in (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R4,UC_ARM_REG_R7))
+                        +(self.u.reg_read(UC_ARM_REG_SP),))
+        for t,k in ((100,0),(101,0),(102,0),(120,0),(121,1),(140,9),(150,9)): write(t,k)
+        self.assertEqual(set(seen),{(packet,5,0x1234,packet,STACK-64-28-0x1c)})
+        self.assertEqual(self.get(STACK-64-28),0x1234)      # the stock prologue's saved r4
+        rows = [r for r in self.trace()[3] if r[1]==13]
+        self.assertEqual([(r[3]&255,r[3]>>8&255,r[3]>>16,r[5],r[6]) for r in rows],
+                         [(0,3,0x0a,100,2),(0,1,0x0a,120,0),(1,1,0x0a,121,0),(9,1,0x0a,140,0)])
+        self.put(Q+4,0)                                     # no burst: live view is not logged
+        for t in (200,220,240): write(t,9)
+        self.assertEqual(len([r for r in self.trace()[3] if r[1]==13]),5)   # only the run left open
+        self.assertEqual(rows[0][4],3964|(882<<16)); self.assertEqual(rows[0][7],1152)
 
     def test_measure_trace_observes_stock_burst(self):
         # Measure mode records keys, capture events and the stock file job
@@ -1365,8 +1929,8 @@ class QueueTests(unittest.TestCase):
         self.edge(66)
         self.seal(64)
         self.assertEqual(self.drain(),DONE)
-        self.assertEqual(len(self.saved),3)
-        self.assertEqual(len(self.rollback),61)
+        self.assertEqual(len(self.saved),5)
+        self.assertEqual(len(self.rollback),59)
         self.assertEqual(len(set(self.rollback)|set(self.saved)),64)
 
     def test_six_parts_and_two_fillers(self):
