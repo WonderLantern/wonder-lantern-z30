@@ -19,7 +19,7 @@ PRESET_LABELS = {
     'video-rot': '视频自动方向；锁定开始录制时的方向',
     'bitrate-slowmo-uncap': '机内码率档位与记忆；放宽慢动作时长和文件限制',
     'aspect-profiles': '自定义照片画幅，取景由相机原生裁切并显示原厂黑边（同原厂 1:1 / 16:9），保留原厂内部网格',
-    'photo-zebra': '照片取景斑马纹；独立开关，复用原厂样式和阈值，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键开关',
+    'photo-zebra': '照片取景斑马纹；开关、样式和强度独立于视频加亮显示，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键开关',
     'wifi-5ghz': 'Wi-Fi 5 GHz 地区解锁；全部有效配置请求 US/-1，包含在 full 中',
     'portrait-ui': '竖拿相机时照片取景信息改为竖版，转动后自动重排，默认关闭；包含在 full 中',
     'nef-uncompressed': '实验性：NEF 固定为未压缩（实机已确认变为 Packed 14-bit）；不包含在 full 中，与 full 同选时替换其中的 nef-menu',

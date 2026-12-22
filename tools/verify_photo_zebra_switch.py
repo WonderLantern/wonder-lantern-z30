@@ -15,14 +15,14 @@ def verify(stock, image, report):
     off = control['state_offset']
     functions = {k: int(v,16) for k,v in control['functions'].items()}
     cases = []
-    for value in (0,1):
+    for value,pattern,threshold in ((0,0,0),(1,0,0),(1,1,7),(0,1,3)):
         files = {}
         a = Fixture(stock,image,report,files,properties={})
-        a.set(off,value)
+        a.set(off,value);a.set(off+8,pattern);a.set(off+12,threshold)
         assert a.call(functions['zebra_save']) == 1
         b = Fixture(stock,image,report,files,properties={})
-        assert b.word(off) == value and not b.opened
-        cases.append(dict(fresh_state_restore=value))
+        assert (b.word(off),b.word(off+8),b.word(off+12)) == (value,pattern,threshold) and not b.opened
+        cases.append(dict(fresh_state_restore=[value,pattern,threshold]))
     valid = struct.pack('<4I',MAGIC,0,1,~(MAGIC^1)&0xffffffff)
     for payload in (b'',valid[:8],valid+b'X',valid[:-1]+b'\0',
                     struct.pack('<4I',MAGIC,0,2,~(MAGIC^2)&0xffffffff)):
@@ -39,11 +39,12 @@ def verify(stock, image, report):
             a.ret(0)
         for address in (a.f['labels']&~1,0x1045f732,0x1045d54c,0x10453fac):
             a.u.hook_add(UC_HOOK_CODE,boundary,begin=address,end=address)
-        page = a.state+control['page_offset']
+        picker = report['features']['choice_picker']
+        page = a.state+picker['page_offset']
+        a.u.mem_write(page+4,struct.pack('<I',a.state+control['page_offset']))
         for value in (1,0,1):
-            a.u.mem_write(page+22,struct.pack('<2H',value,0))
-            a.call(functions['zebra_action'],(page,))
-            assert a.word(off)==value and navigation[-1]==955, (a.word(off),value,navigation,a.word(52))
+            assert a.call(functions['zebra_pick_switch'],(value,page))==1
+            assert a.word(off)==value and not navigation, (a.word(off),value,navigation,a.word(52))
             assert properties=={0x1182:pattern,0x1183:7}
             a.call(functions['zebra_restore'])
             assert a.word(off)==value

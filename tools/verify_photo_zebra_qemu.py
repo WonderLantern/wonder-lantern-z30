@@ -117,7 +117,7 @@ def main():
                 write(0xC1832D34, struct.pack('<I',state))
                 write(state+56, struct.pack('<I',0x5A33534E))
                 write(state+report['features']['photo_zebra_control']['state_offset'],
-                      struct.pack('<I',int(phase=='candidate')))
+                      struct.pack('<4I',int(phase=='candidate'),0,0,0))
             for name, movie, pattern, peaking, scene, flags, suppress in cases:
                 fields = [0]*34
                 fields[1], fields[3], fields[4], fields[5], fields[6] = pattern, movie, peaking, scene, flags
@@ -131,7 +131,9 @@ def main():
                 key, = struct.unpack_from('<I', returned, 0x160)
                 value, = struct.unpack_from('<I', returned, 0x164)
                 dirty, = struct.unpack_from('<I', returned, 0x94)
-                expected = pattern if (movie or phase == 'candidate') and not (flags or suppress) and scene == 29 else 0
+                # In photo mode the candidate uses its own pattern 1 / threshold 248 (zeroed state).
+                native = pattern if movie else 0x201 if phase == 'candidate' else 0
+                expected = native if not (flags or suppress) and scene == 29 else 0
                 if (count, key, value, dirty) != (1, 0x189A, expected, 1):
                     raise AssertionError((phase, name, count, hex(key), value, dirty, expected))
                 observed[f'{phase}/{name}'] = value

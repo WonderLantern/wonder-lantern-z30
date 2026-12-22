@@ -232,7 +232,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sizes.update(ensure=sizes['ensure'] + 256, getter=sizes['getter'] + 128,
                      route=sizes['route'] + 128, action=sizes['action'] + 256,
                      render=sizes['render'] + 64)
-    has_picker = bool(soft or grain or stamp or gyro or cdisp or cmos_window)
+    has_picker = bool(zebra or soft or grain or stamp or gyro or cdisp or cmos_window)
     if has_picker:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
@@ -394,9 +394,6 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('aspect', au, 7, restore=('aspect_restore', 'aspect_sync'), refresh_blocks=('aspect',), trace=aspect_trace,
                  border=aspect_border, border_diagnostic=aspect_border_diagnostic, border_lease=aspect_border_lease,
                  mask=aspect_mask, mask_trial=aspect_mask_trial, native_lv=aspect_native_lv)
-    if zebra:
-        from ..photo import zebra_ui as zu
-        register('zebra', zu, 2, restore=('zebra_restore',), refresh_blocks=('zebra',))
     if fnkey:
         # Experimental: which Fn button carries "Highlight display" (photo/fn_zebra.py). The
         # choice lives in the stock f2 lists; this page only holds the state and WL-FNKEY.CFG,
@@ -414,6 +411,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         from . import picker as pk
         register('picker', pk, pk.ROWS,
                  prepare=lambda: pk.prepare(plan, f, text_resources, allocation_size, metas[pk.PAGE_INDEX]))['draw'] = 'picker_page_labels'
+    if zebra:
+        from ..photo import zebra_ui as zu
+        register('zebra', zu, zu.ROWS, restore=('zebra_restore',), refresh_blocks=('zebra',))
     if stamp:
         from ..photo import date_stamp_ui as su
         register('stamp', su, su.ROWS, restore=('stamp_restore',), refresh_blocks=('stamp',))

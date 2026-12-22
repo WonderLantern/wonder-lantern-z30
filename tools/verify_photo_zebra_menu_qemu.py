@@ -73,6 +73,7 @@ def main():
         state=word(int(sound['state_anchor'],16));assert state
         root=state+sound['page_offsets']['955'];page=state+zebra['page_offset']
         root_ids=sound['control_identifiers']['955'];ids=sound['control_identifiers']['963']
+        picker=report['features']['choice_picker'];chooser=state+picker['page_offset']
         assert current()==root
         frame('01-root')
         # Through its category page when the root groups the pages; 'root' is then that page.
@@ -81,25 +82,28 @@ def main():
         assert word(state+zebra['state_offset']) == 0
         for value in (1,0,1):
             activate(root,zebra_control,zebra_row);assert current()==page
+            activate(page,ids[0],0);assert current()==chooser
             frame(f'02-choices-{value}')
-            activate(page,ids[value],value);s.run_for(.5)
-            assert current()==root,(value,hex(current()),hex(root))
+            activate(chooser,picker['controls'][value],value);s.run_for(.5)
+            assert current()==page,(value,hex(current()),hex(page))
             assert word(state+zebra['state_offset'])==value
             config=s.remote.memory(fixture['config'],16)
             magic,reserved,selected,check=struct.unpack('<4I',config)
             assert (magic,reserved,selected,check)==(0x315a4c57,0,value,~(0x315a4c57^value)&0xffffffff)
             frame(f'03-selected-{value}')
-            activate(root,zebra_control,zebra_row);assert current()==page
+            activate(page,ids[0],0);assert current()==chooser
             marks=[]
-            for slot in range(sound['text_slots']['963']['value'],sound['text_slots']['963']['value']+2):
+            for slot in picker['text_slots']['marks'][:2]:
                 length,ptr,style=struct.unpack('<3I',s.remote.memory(0xc2013368+slot*12,12))
                 data=s.remote.memory(ptr,length*(2 if lang in (26,27) else 1)) if length else b''
                 marks.append(data.decode('utf-16-le' if lang in (26,27) else 'ascii'))
             assert marks==['*' if i==value else '' for i in range(2)]
             frame(f'04-marker-{value}')
-            for attempt in range(3):
-                touch(675,28)
-                if current()==root:break
+            for target in (page,root):
+                for attempt in range(3):
+                    touch(675,28)
+                    if current()==target:break
+                assert current()==target,(hex(current()),hex(target))
             assert current()==root,(hex(current()),hex(root),hex(word(page+4)))
             observations.append(dict(selected=value,config=config.hex(),marks=marks))
         s.audit.append(dict(photo_zebra_switch_menu=observations,language=a.language,

@@ -79,7 +79,7 @@ class ChoicePickerTests(unittest.TestCase):
                    begin=PAGE_FOCUS, end=PAGE_FOCUS)
         # Stub save functions to succeed (return 1) so tests focus on menu/state/picker logic.
         for feat_name in ('soft_focus_control', 'film_grain_control', 'date_stamp_control',
-                          'gyro_evr_control', 'custom_disp_control'):
+                          'gyro_evr_control', 'custom_disp_control', 'photo_zebra_control'):
             for k, v in self.features[feat_name]['functions'].items():
                 if k.endswith('_save'):
                     addr = int(v, 16) & ~1
@@ -148,6 +148,34 @@ class ChoicePickerTests(unittest.TestCase):
         picker_page = self._picker_page(fx)
         self._activate_row(fx, self.pfn['picker_action'], picker_page, chosen_row)
         self.assertEqual(fx.opened[-1], (2, parent_page_index))
+
+    def test_photo_zebra_picker(self):
+        fx = self._fixture()
+        zebra = self.features['photo_zebra_control']
+        page, st = fx.state + zebra['page_offset'], fx.state + zebra['state_offset']
+        act = int(zebra['functions']['zebra_action'], 16) & ~1
+        slots = self.menu['text_slots'][str(zebra['page_index'])]
+        word = lambda off: struct.unpack('<I', fx.u.mem_read(st + off, 4))[0]
+
+        def shown():
+            fx.call(self.fn['render'], (page,))
+            return [(fx.slots[slots['label'] + i], fx.slots[slots['value'] + i]) for i in range(3)]
+        self.assertEqual(shown(), [('Photo zebra', 'OFF'), ('Pattern', 'Pattern 1'), ('Threshold', '248')])
+        self._activate_row(fx, act, page, 0)
+        self._assert_picker_open(fx, page, 'Photo zebra', ['OFF', 'ON'], 0)
+        self._pick_and_expect_return(fx, zebra['page_index'], 1)
+        self._activate_row(fx, act, page, 1)
+        self._assert_picker_open(fx, page, 'Pattern', ['Pattern 1', 'Pattern 2'], 0)
+        self._pick_and_expect_return(fx, zebra['page_index'], 1)
+        current = 1
+        for choice in (*range(8), 7):
+            self._activate_row(fx, act, page, 2)
+            self._assert_picker_open(fx, page, 'Threshold', zebra['thresholds'], current)
+            self._pick_and_expect_return(fx, zebra['page_index'], choice)
+            self.assertEqual((word(0), word(8), word(12) ^ 1), (1, 1, choice))
+            self.assertEqual(shown(), [('Photo zebra', 'ON'), ('Pattern', 'Pattern 2'),
+                                       ('Threshold', zebra['thresholds'][choice])])
+            current = choice
 
     def test_soft_focus_picker(self):
         fx = self._fixture()
@@ -290,7 +318,8 @@ class ChoicePickerTests(unittest.TestCase):
         self.assertEqual(fx.u.mem_read(st + 4, 1)[0], 0x2E)
 
         # Verify Custom DISP root, detail, and choice picker text slots are pairwise disjoint.
-        picker_slots = {ts['title'], *ts['labels'], *ts['marks']}
+        # Custom DISP opens it with at most six choices; slots of choices 7 and 8 stay unwritten.
+        picker_slots = {ts['title'], *ts['labels'][:6], *ts['marks'][:6]}
         cts = cdisp['text_slots']
         root_slots = {cts['title'], *cts['root_labels'], *cts['root_values']}
         detail_slots = {cts['detail_labels'][0] - 2, *cts['detail_labels'], *cts['detail_values']}

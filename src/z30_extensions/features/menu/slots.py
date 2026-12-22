@@ -103,8 +103,10 @@ SHARED_POOLS = dict(
     # Photo LUT scrolling list rows (289..299): written only on open / draw / scroll, never in
     # global refresh. Shared with Custom DISP root + detail subpage so Custom DISP (981), its
     # detail subpage (989), and the shared choice picker (990, on choice6) are all mutually
-    # disjoint while stacked in the widget tree.
-    plut_rows=dict(slots=tuple(range(289, 300)), pages=('plut', 'cdisp', 'np3')),
+    # disjoint while stacked in the widget tree. The picker takes the last four for its 7th and
+    # 8th choice, which it writes only for a list that long (photo zebra threshold); Custom DISP
+    # opens it with at most six.
+    plut_rows=dict(slots=tuple(range(289, 300)), pages=('plut', 'cdisp', 'np3', 'picker')),
 )
 _pooled = [slot for pool in SHARED_POOLS.values() for slot in pool['slots']]
 if len(set(_pooled)) != len(_pooled) or not set(_pooled) <= set(_high):
