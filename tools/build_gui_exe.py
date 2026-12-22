@@ -237,6 +237,7 @@ def main():
         '--collect-submodules', 'wl_builder',
         *[arg for name in STDLIB_FOR_DOWNLOADS for arg in ('--hidden-import', name)],
         '--add-data', f'{ROOT / "src" / "wl_builder" / "page.html"}{os.pathsep}wl_builder',
+        '--add-data', f'{ROOT / "src" / "wl_builder" / "samples"}{os.pathsep}wl_builder/samples',
         '--add-data', f'{builder_stamp}{os.pathsep}wl_builder',
         '--add-data', f'{code_stamp}{os.pathsep}wl_builder',
         '--add-data', f'{PACKAGE / "builtin_luts.zip"}{os.pathsep}z30_extensions',

@@ -149,6 +149,12 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .np3-file input { flex: 1; min-width: 140px; }
 .np3-file .n { font-weight: 600; font-size: 13px; }
 .np3-file .m { font-size: 12px; color: var(--muted); }
+.pv-stage { text-align: center; }
+.pv-stage canvas { max-width: 100%; max-height: 420px; border-radius: 8px; cursor: ew-resize; touch-action: none; vertical-align: top; }
+.pv-thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+.pv-thumbs button.th { border: 2px solid var(--line); background: none; border-radius: 8px; padding: 0; overflow: hidden; line-height: 0; }
+.pv-thumbs button.th.on { border-color: var(--accent); }
+.pv-thumbs canvas { width: 96px; height: 64px; }
 .progress { height: 6px; background: var(--panel2); border-radius: 999px; overflow: hidden; margin-top: 10px; }
 .progress > i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
 .dropzone { border: 2px dashed var(--line); border-radius: 12px; padding: 22px; text-align: center; cursor: pointer; color: var(--muted); }
@@ -262,6 +268,7 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
         <div class="row"><input id="lutTitle" maxlength="32" spellcheck="false"></div>
       </div>
     </div>
+    <div id="pvLut"></div>
     <div class="panel">
       <h2 data-t="lut_where"></h2>
       <label class="row" id="lutPreciseRow"><input type="checkbox" id="lutPrecise"><span data-t="lut_precise"></span></label>
@@ -278,6 +285,15 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
     </div>
   </main>
 
+  <!-- Effect preview: one panel, moved into #pvLut or #pvNp3 of the open tab -->
+  <div class="panel hidden" id="preview">
+    <h2><span data-t="pv_title"></span><span class="sp"></span><span class="muted" id="pvState"></span><select id="pvPick" class="hidden"></select></h2>
+    <div class="pv-stage"><canvas id="pvCanvas"></canvas></div>
+    <div class="pv-thumbs"><span id="pvThumbs" style="display:contents"></span>
+      <button class="btn sm" id="pvOwn" data-t="pv_own"></button><input type="file" id="pvFile" accept="image/*" hidden></div>
+    <div class="faint" style="margin-top:8px" data-t="pv_note"></div>
+  </div>
+
   <!-- ===================== CLOUD COLOR (NP3) ===================== -->
   <main id=tab-np3 class=hidden>
     <div class="panel">
@@ -289,6 +305,7 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
       </div>
       <div id="np3FileList"></div>
     </div>
+    <div id="pvNp3"></div>
     <div class="panel">
       <h2 data-t="np3_where"></h2>
       <div class="row"><select id="np3Drive"></select><input id="np3Out" spellcheck="false"><button class="btn" data-pick="np3Out" data-t="browse"></button></div>
@@ -406,6 +423,9 @@ const TEXT = {
     lut_batch: '{cur}/{total} {name}', lut_bad: '无法读取：{d}', lut_done: '已写入 {n} 个 LUT', lut_failed: 'LUT 转换失败：{d}',
     lut_exists: '槽位已有文件：{d}', lut_need_cube: '请先选择 LUT', stop: '停止',
     next_lut: ['相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。'], next_lut_local: ['把 Z30/LUT 文件夹复制到存储卡根目录。', '相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。'],
+    pv_title: '效果预览', pv_before: '原图', pv_after: '效果', pv_none: '选择后显示效果', pv_loading: '计算中…', pv_failed: '无法预览：{d}',
+    pv_own: '用自己的照片…', pv_own_bad: '无法打开这张照片', pv_note: '左右拖动对比。近似效果，按用「标准」优化校准拍的照片计算；照片只在本机处理。',
+    pv_img_temple: '建筑', pv_img_flower: '花卉', pv_img_chart: '肤色与色卡', pv_img_own: '自己的照片',
     np3_env_title: '.NP3 文件', np3_support: '支持 Flexible Color（0310）配方，不需要 NX Studio。每个约 6 秒。',
     np3_unsupported: '只能转换 Flexible Color（0310）配方，且旧版「色相」滑块要保持默认',
     np3_pick: '选择 .NP3 文件…', np3_clear: '清空', np3_files: '已选 {n}/16',
@@ -477,6 +497,9 @@ const TEXT = {
     lut_batch: '{cur}/{total} {name}', lut_bad: 'Cannot read: {d}', lut_done: '{n} LUT(s) written', lut_failed: 'LUT conversion failed: {d}',
     lut_exists: 'Slot already used: {d}', lut_need_cube: 'Choose a LUT first', stop: 'Stop',
     next_lut: ['Camera: Extensions › Photo › Photo LUT, pick the slot.'], next_lut_local: ['Copy the Z30/LUT folder to the card root.', 'Camera: Extensions › Photo › Photo LUT, pick the slot.'],
+    pv_title: 'Preview', pv_before: 'Before', pv_after: 'After', pv_none: 'Pick one to see the effect', pv_loading: 'Working…', pv_failed: 'No preview: {d}',
+    pv_own: 'Use my photo…', pv_own_bad: 'Cannot open this photo', pv_note: 'Drag to compare. Approximate; assumes a photo taken with the Standard Picture Control. Photos stay on this computer.',
+    pv_img_temple: 'Architecture', pv_img_flower: 'Flower', pv_img_chart: 'Skin tones and chart', pv_img_own: 'My photo',
     np3_env_title: '.NP3 files', np3_support: 'Flexible Color (0310) recipes. No NX Studio needed; about 6 s each.',
     np3_unsupported: 'only Flexible Color (0310) recipes convert, with the legacy Hue slider at its default',
     np3_pick: 'Choose .NP3 files…', np3_clear: 'Clear', np3_files: '{n}/16 selected',
@@ -1163,6 +1186,7 @@ function renderLut() {
   prog.classList.toggle('hidden', !lutProg);
   if (lutProg) prog.firstElementChild.style.width = Math.round(lutProg.cur * 100 / lutProg.total) + '%';
   renderLutResult();
+  renderPreview();
 }
 function renderLutResult() {
   const el = $('lutResult'), r = lutResult;
@@ -1226,10 +1250,165 @@ async function pickCube() {
   const p = await api.choose_cube();
   if (!p) return;
   $('cubePath').value = p;
+  pvCache.delete('f:' + p);
   const r = await call('inspect_cube', p);
   if (r && r.ok) { cubeInfo = r; cubeError = ''; $('lutTitle').value = r.stem || ''; }
   else { cubeInfo = null; cubeError = msg(r); }
   renderLut();
+}
+
+// ------------------------------------------------------------------ effect preview (LUT and Cloud Color tabs)
+const PV_MAX = 960;   // longest side a photo of the user's is scaled to
+let pvImages = [], pvImage = 0, pvSplit = 0.5, pvAfter = null, pvShown = '';
+const pvSel = {lut: '', np3: ''}, pvCache = new Map();   // key -> {grid} | {error} | {} while loading
+function pvItems() {
+  if (S.tab === 'np3') return np3Files.filter(it => !it.error).map(it => ({key: 'f:' + it.path, kind: 'file', ref: it.path, name: it.title || it.name}));
+  if (lutMode === 'cube') return cubeInfo ? [{key: 'f:' + $('cubePath').value, kind: 'file', ref: $('cubePath').value, name: cubeInfo.name}] : [];
+  return lutItems().map(p => ({key: 'b:' + p.id, kind: 'builtin', ref: p.id, name: lutName(p)}));
+}
+function pvCanvasOf(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d', {willReadFrequently: true}), w, h);
+  return c;
+}
+// Trilinear lookup of SRC (a canvas) in GRID {size, data}: RGB bytes, red fastest.
+function pvApply(src, grid) {
+  const n = grid.size, lut = grid.data, k = (n - 1) / 255, dg = n * 3, db = n * n * 3;
+  return pvCanvasOf(src.width, src.height, (ctx, w, h) => {
+    const img = src.getContext('2d').getImageData(0, 0, w, h), d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i] * k, g = d[i + 1] * k, b = d[i + 2] * k;
+      const r0 = Math.min(r | 0, n - 2), g0 = Math.min(g | 0, n - 2), b0 = Math.min(b | 0, n - 2);
+      const fr = r - r0, fg = g - g0, fb = b - b0, o = r0 * 3 + g0 * dg + b0 * db;
+      for (let c = 0; c < 3; c++) {
+        const p = o + c;
+        const c00 = lut[p] + (lut[p + 3] - lut[p]) * fr;
+        const c10 = lut[p + dg] + (lut[p + dg + 3] - lut[p + dg]) * fr;
+        const c01 = lut[p + db] + (lut[p + db + 3] - lut[p + db]) * fr;
+        const c11 = lut[p + db + dg] + (lut[p + db + dg + 3] - lut[p + db + dg]) * fr;
+        const lo = c00 + (c10 - c00) * fg, hi = c01 + (c11 - c01) * fg;
+        d[i + c] = lo + (hi - lo) * fb;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  });
+}
+function pvChart() {
+  return pvCanvasOf(640, 427, (x, w) => {
+    const row = (colors, y, h) => colors.forEach((c, i) => {
+      const a = Math.round(i * w / colors.length), b = Math.round((i + 1) * w / colors.length);
+      x.fillStyle = c; x.fillRect(a, y, b - a, h);
+    });
+    row(['#f6ddcc', '#ebc2a5', '#d9a583', '#c28a66', '#9c6847', '#74492f', '#4a2d1f'], 0, 120);
+    row(['#b23a34', '#d8743a', '#e3b52d', '#8fae3e', '#3f8f4c', '#2f9c98', '#3b7fc4', '#3d4f9f', '#7b4a9c', '#bb4f86'], 120, 100);
+    const hue = x.createLinearGradient(0, 0, w, 0);
+    for (let i = 0; i <= 12; i++) hue.addColorStop(i / 12, `hsl(${i * 30} 75% 55%)`);
+    x.fillStyle = hue; x.fillRect(0, 220, w, 87);
+    const gray = x.createLinearGradient(0, 0, w, 0);
+    gray.addColorStop(0, '#000'); gray.addColorStop(1, '#fff');
+    x.fillStyle = gray; x.fillRect(0, 307, w, 60);
+    row(Array.from({length: 11}, (_, i) => { const v = Math.round(i * 25.5); return `rgb(${v} ${v} ${v})`; }), 367, 60);
+  });
+}
+async function pvLoadImage(id, url) {
+  const im = new Image();
+  im.src = url;
+  await im.decode();
+  const s = Math.min(1, PV_MAX / Math.max(im.naturalWidth, im.naturalHeight));
+  const w = Math.max(1, Math.round(im.naturalWidth * s)), h = Math.max(1, Math.round(im.naturalHeight * s));
+  return {id, src: pvCanvasOf(w, h, x => { x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(im, 0, 0, w, h); })};
+}
+function pvAdd(entry) {
+  // Thumbnail source: the centre of the photo at 3:2.
+  entry.small = pvCanvasOf(192, 128, (x, w, h) => {
+    const c = entry.src, s = Math.max(w / c.width, h / c.height);
+    x.drawImage(c, (w - c.width * s) / 2, (h - c.height * s) / 2, c.width * s, c.height * s);
+  });
+  const old = pvImages.findIndex(p => p.id === entry.id);
+  if (old >= 0) pvImages[old] = entry; else pvImages.push(entry);
+  pvShown = '';
+}
+async function pvLoadSamples() {
+  const samples = await api.sample_images().catch(() => []);
+  for (const s of samples) { try { pvAdd(await pvLoadImage(s.id, s.url)); } catch (e) {} }
+  pvAdd({id: 'chart', src: pvChart()});
+  renderPreview();
+}
+async function pvFetch(item) {
+  const entry = {};
+  pvCache.set(item.key, entry);
+  const r = await call('preview_lut', item.kind, item.ref);
+  if (r && r.ok) entry.grid = {size: r.size, data: new Uint8Array(b64ToArrayBuffer(r.grid_b64))};
+  else entry.error = msg(r);
+  renderPreview();
+}
+function renderPreview() {
+  const host = S.tab === 'lut' ? $('pvLut') : S.tab === 'np3' ? $('pvNp3') : null, panel = $('preview');
+  panel.classList.toggle('hidden', !host || !has('preview_lut') || !pvImages.length);
+  if (!host || panel.classList.contains('hidden')) return;
+  if (panel.parentElement !== host) host.appendChild(panel);
+  const items = pvItems(), item = items.find(it => it.key === pvSel[S.tab]) || items[items.length - 1];
+  $('pvPick').classList.toggle('hidden', !item);
+  $('pvPick').innerHTML = items.map(it => `<option value="${esc(it.key)}">${esc(it.name)}</option>`).join('');
+  if (item) $('pvPick').value = item.key;
+  if (item && !pvCache.has(item.key)) pvFetch(item);
+  const entry = item ? pvCache.get(item.key) : null, grid = entry && entry.grid;
+  $('pvState').textContent = !item ? t('pv_none') : entry.error ? t('pv_failed', {d: entry.error}) : grid ? '' : t('pv_loading');
+  $('pvState').className = entry && entry.error ? 'badc' : 'muted';
+  const shown = [lang, pvImage, item ? item.key : '', !!grid].join('|');
+  if (shown === pvShown) return;
+  pvShown = shown;
+  pvAfter = grid ? pvApply(pvImages[pvImage].src, grid) : null;
+  $('pvThumbs').replaceChildren(...pvImages.map((p, i) => {
+    const b = document.createElement('button');
+    b.className = 'th' + (i === pvImage ? ' on' : '');
+    b.title = t('pv_img_' + p.id);
+    b.setAttribute('aria-label', b.title);
+    b.appendChild(grid ? pvApply(p.small, grid) : pvCanvasOf(192, 128, x => x.drawImage(p.small, 0, 0)));
+    b.onclick = () => { pvImage = i; renderPreview(); };
+    return b;
+  }));
+  drawPreview();
+}
+function drawPreview() {
+  const src = pvImages[pvImage].src, cv = $('pvCanvas'), w = src.width, h = src.height;
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  const x = cv.getContext('2d');
+  x.drawImage(src, 0, 0);
+  if (!pvAfter) return;
+  const cut = Math.round(pvSplit * w), fs = Math.max(12, Math.round(w / 45));
+  if (cut < w) x.drawImage(pvAfter, cut, 0, w - cut, h, cut, 0, w - cut, h);
+  x.fillStyle = '#fff'; x.fillRect(cut - 1, 0, 2, h);
+  x.font = `600 ${fs}px sans-serif`; x.textBaseline = 'middle';
+  const label = (text, left) => {
+    const tw = x.measureText(text).width + fs, y = h - fs * 2.4;
+    const at = left ? fs * 0.6 : w - tw - fs * 0.6;
+    if (left ? at + tw > cut : at < cut) return;
+    x.fillStyle = 'rgba(0,0,0,.55)'; x.fillRect(at, y, tw, fs * 1.8);
+    x.fillStyle = '#fff'; x.fillText(text, at + fs / 2, y + fs * 0.95);
+  };
+  label(t('pv_before'), true); label(t('pv_after'), false);
+}
+function wirePreview() {
+  const cv = $('pvCanvas');
+  const move = e => { const r = cv.getBoundingClientRect(); pvSplit = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); drawPreview(); };
+  cv.onpointerdown = e => { if (!pvAfter) return; cv.setPointerCapture(e.pointerId); move(e); };
+  cv.onpointermove = e => { if (pvAfter && cv.hasPointerCapture(e.pointerId)) move(e); };
+  $('pvPick').onchange = () => { pvSel[S.tab] = $('pvPick').value; renderPreview(); };
+  $('pvOwn').onclick = () => $('pvFile').click();
+  $('pvFile').onchange = async () => {
+    const f = $('pvFile').files[0]; $('pvFile').value = '';
+    if (!f) return;
+    const url = URL.createObjectURL(f);
+    try {
+      pvAdd(await pvLoadImage('own', url));
+      pvImage = pvImages.findIndex(p => p.id === 'own');
+      renderPreview();
+    } catch (e) {
+      $('pvState').textContent = t('pv_own_bad'); $('pvState').className = 'badc';
+    } finally { URL.revokeObjectURL(url); }
+  };
+  pvLoadSamples();
 }
 
 // ------------------------------------------------------------------ Cloud Color (NP3 Direct-ISP)
@@ -1311,6 +1490,7 @@ function renderNp3() {
   prog.classList.toggle('hidden', !np3Prog);
   if (np3Prog) prog.firstElementChild.style.width = Math.round(np3Prog.cur * 100 / Math.max(1, np3Prog.total)) + '%';
   renderNp3Result();
+  renderPreview();
 }
 
 function renderNp3Result() {
@@ -1354,6 +1534,7 @@ async function pickNp3() {
     const r = await call('inspect_np3_file', p);
     const name = String(p).split(/[\\/]/).pop();
     if (r && r.ok) {
+      pvCache.delete('f:' + (r.path || p)); pvSel.np3 = 'f:' + (r.path || p);
       np3Files.push({path: r.path || p, name: r.name || name, stem: r.stem || '', title: (r.stem || name.replace(/\.[^.]+$/, '')).slice(0, 31),
         version: r.version || '', base_name: r.base_name || '', monochrome: !!r.monochrome, has_curve: !!r.has_curve});
     } else {
@@ -1736,7 +1917,7 @@ function wire() {
   $('lutGrid').onclick = e => {
     const b = e.target.closest('[data-lut]'); if (!b || lutBusy) return;
     const i = lutPicked.indexOf(b.dataset.lut);
-    if (i >= 0) lutPicked.splice(i, 1); else if (lutPicked.length < LUT_SLOTS) lutPicked.push(b.dataset.lut);
+    if (i >= 0) lutPicked.splice(i, 1); else if (lutPicked.length < LUT_SLOTS) { lutPicked.push(b.dataset.lut); pvSel.lut = 'b:' + b.dataset.lut; }
     lutResult = null; renderLut();
   };
   $('lutFirst16').onclick = () => { lutPicked = builtinLuts.slice(0, LUT_SLOTS).map(p => p.id); lutResult = null; renderLut(); };
@@ -1770,6 +1951,8 @@ function wire() {
       render(); if (f.id === 'lutOut') checkLutFolder(); else if (f.id === 'np3Out') checkNp3Folder();
     }
   });
+
+  wirePreview();
 
   // Cloud Color (NP3)
   $('np3Pick').onclick = pickNp3;
@@ -1892,6 +2075,8 @@ function mockApi() {
     inspect_card: f => f === 'E:\\' ? {ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', has_patch: true, lut_slots: [{slot: 1, exists: true, title: 'Film'}]} : {ok: false, status: 'missing', lut_slots: []},
     build: m => ({ok: true, folder: 'E:\\', files: [m === 'loader' ? 'E:\\EG209020.BIN' : 'E:\\Z30\\WL.PATCH'], resident_id: '0xf9eb127c', patch_bytes: 409864}),
     example_sound: () => ({ok: false}), save_sound: () => ({ok: false, key: 'sound_failed', detail: 'preview'}),
+    // A 2^3 grid: warm, slightly faded.
+    preview_lut: () => ({ok: true, size: 2, grid_b64: bytesToB64(Uint8Array.from({length: 24}, (_, i) => ((i / 3 | 0) >> (i % 3) & 1) ? [255, 240, 205][i % 3] : [30, 20, 25][i % 3]))}),
     convert_builtin_lut: () => ({ok: false, key: 'lut_failed', detail: 'preview'}),
     inspect_np3_file: p => ({ok: true, path: p, name: String(p).split(/[\\/]/).pop(), stem: 'MockNP3', version: '0310', base_name: 'Flexible (Standard)', monochrome: false, has_curve: true}),
     inspect_np3_slots: () => ({ok: true, folder: 'E:\\', np3_slots: Array.from({length: 16}, (_, i) => ({slot: i + 1, rel: `Z30/NP3/B${pad2(i + 1)}.YF4`, exists: false, bytes: 0, title: '', valid: false, isp_only: false}))}),
@@ -1909,7 +2094,7 @@ function mockApi() {
     call: async (m, args) => backend[m] ? backend[m](...args) : {ok: false, key: 'failed', detail: 'preview'},
     save_settings: async u => (settings = Object.assign(settings, u)),
     choose_source: async () => null, choose_folder: async () => null, choose_cube: async () => null,
-    choose_np3: async () => [],
+    choose_np3: async () => [], sample_images: async () => [],
     open_folder: async () => true, open_url: async () => true, builder_update: async () => ({ok: true, newer: false}),
   };
 }

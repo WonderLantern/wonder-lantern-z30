@@ -92,6 +92,13 @@
 
 该白盒引擎及其参数资产**仅限非商业用途**，不适用本项目的 MIT License 或 Wonder Lantern Community License；禁止销售、捆绑进付费产品/服务或提供商业预设转换服务。上文的 MIT License 说明仅适用于其余部分，不改变本节的非商业限制。
 
+## 效果预览示例照片
+
+构建器的效果预览附带两张照片，均按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 授权，未作修改（程序运行时会套用所选 LUT 显示）：
+
+- `src/wl_builder/samples/temple.jpg`：© [danielbuechele](https://www.flickr.com/photos/danielbuechele/6061409035/)
+- `src/wl_builder/samples/flower.jpg`：© [vultilion](https://www.flickr.com/photos/vultilion/6056698931/)
+
 ## Nikon 固件
 
 原厂固件和原厂资源由使用者自行提供。菜单模板在构建时从匹配输入读取，仓库不附完整固件或模板镜像。代码中的原字节窗口用于校验补丁目标，零填充位置用于匹配输入的解码。本项目许可证不授予 Nikon 固件、资源或商标的权利。

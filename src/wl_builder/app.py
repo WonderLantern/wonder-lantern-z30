@@ -7,6 +7,7 @@ Never connects to a camera; writes only the folder or SD card the user picks.
 Builds run in a worker process on the version of the firmware code chosen on
 the page (normally the newest release tag, downloaded from GitHub or a China
 Mainland mirror); see repo.py and worker.py."""
+import base64
 import json
 import locale
 import os
@@ -24,6 +25,7 @@ from pathlib import Path
 from . import PROTOCOL, macos, repo
 
 PAGE = 'page.html'
+SAMPLES = ('temple', 'flower')            # samples/NAME.jpg, credits in THIRD_PARTY_NOTICES.md
 SOURCE_NAME = 'Z_30_0120.bin'
 BUILDER_VERSION_FILE = 'builder_version.txt'    # the builder's own version (wl_builder.VERSION, builder-vX.Y.Z)
 CODE_VERSION_FILE = 'code_version.txt'          # the firmware code bundled with it (vX.Y.Z or a commit)
@@ -631,6 +633,17 @@ class Api:
             folder = res.get('folder') or (args[3] if len(args) > 3 else '')
             _sync_fat32_pat(folder, res)
         return res
+
+    def sample_images(self):
+        """The bundled photos of the effect preview, as data URLs (the page has no base URL to load from)."""
+        found = []
+        for name in SAMPLES:
+            try:
+                data = files('wl_builder').joinpath('samples', f'{name}.jpg').read_bytes()
+            except OSError:
+                continue
+            found.append(dict(id=name, url='data:image/jpeg;base64,' + base64.b64encode(data).decode('ascii')))
+        return found
 
     # -- dialogs and the desktop
     def choose_source(self):

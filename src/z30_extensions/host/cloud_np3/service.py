@@ -25,10 +25,9 @@ def unsupported_reason(recipe) -> str:
     return 'Flexible Color recipes with the legacy Hue slider changed are not supported'
 
 
-def compile_np3(np3_path):
-    """Return (recipe, (MP01, HS01, RG01)) for a Flexible Color .NP3; ValueError if unsupported."""
+def read_supported_np3(np3_path):
+    """Return the recipe of a Flexible Color .NP3 the engine can evaluate; ValueError if it cannot."""
     from .. import np3
-    from . import whitebox_compiler
     recipe = np3.read_np3(np3_path)
     reason = unsupported_reason(recipe)
     if reason:
@@ -40,6 +39,26 @@ def compile_np3(np3_path):
         # the control points, not the 257 stored samples.
         if head[3] <= head[2] or head[8] < 2:
             raise ValueError('The tone curve in this recipe has no control points; save it again in NX Studio')
+    return recipe
+
+
+def render_np3_grid(np3_path, size=33):
+    """The look of a Flexible Color .NP3 as a (size, size, size, 3) RGB grid indexed [b, g, r], 0..1.
+
+    This is what compile_np3 fits the camera's tables to, without the fit (about 6 s)."""
+    import numpy as np
+    from . import whitebox_compiler, whitebox_fc
+    read_supported_np3(np3_path)
+    evaluate = whitebox_compiler.WhiteboxDirectEvaluator(np3_path, assets=whitebox_fc.load_assets(WHITEBOX_ASSETS))
+    axis = np.linspace(0.0, 1.0, size)
+    b, g, r = np.meshgrid(axis, axis, axis, indexing='ij')
+    return evaluate(np.stack((r, g, b), axis=-1))
+
+
+def compile_np3(np3_path):
+    """Return (recipe, (MP01, HS01, RG01)) for a Flexible Color .NP3; ValueError if unsupported."""
+    from . import whitebox_compiler
+    recipe = read_supported_np3(np3_path)
     return recipe, whitebox_compiler.compile_np3_whitebox_to_isp(np3_path, asset_path=WHITEBOX_ASSETS)
 
 

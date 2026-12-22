@@ -625,6 +625,43 @@ class PageTests(unittest.TestCase):
         self.assertIn('/mock/.test(location.hash', boot)
 
 
+class EffectPreviewTests(unittest.TestCase):
+    def test_builtin_cube_and_np3_grids(self):
+        import base64
+        import numpy as np
+        from tests.test_cloud_np3_builder import make_np3
+        from z30_extensions.host import builtin_luts, photo_lut
+        backend = gui.Api()
+        text = builtin_luts.read_preset_cube_text('fuji-nc')
+        size, rows = photo_lut.parse_cube_text(text)
+        want = np.clip(np.asarray(rows), 0, 1).reshape(-1) * 255
+        with tempfile.TemporaryDirectory() as folder:
+            cube, recipe, bad = (Path(folder) / n for n in ('a.cube', 'a.NP3', 'b.NP3'))
+            cube.write_text(text, encoding='utf-8')
+            recipe.write_bytes(make_np3())
+            bad.write_bytes(make_np3(base_id=0x01))
+            for args in (('builtin', 'fuji-nc'), ('file', str(cube))):
+                r = backend.preview_lut(*args)
+                self.assertTrue(r['ok'], r)
+                grid = np.frombuffer(base64.b64decode(r['grid_b64']), np.uint8)
+                self.assertEqual((r['size'], grid.size), (size, size ** 3 * 3))
+                self.assertLessEqual(np.abs(grid - want).max(), 0.51)
+            r = backend.preview_lut('file', str(recipe))
+            self.assertTrue(r['ok'], r)
+            grid = np.frombuffer(base64.b64decode(r['grid_b64']), np.uint8).reshape(33, 33, 33, 3)
+            # Red fastest: the red end of the first axis row is redder than its blue.
+            self.assertGreater(int(grid[0, 0, 32, 0]), int(grid[0, 0, 32, 2]) + 50)
+            self.assertGreater(int(grid[32, 0, 0, 2]), int(grid[32, 0, 0, 0]) + 50)
+            self.assertFalse(backend.preview_lut('file', str(bad))['ok'])
+        self.assertFalse(backend.preview_lut('builtin', 'nope')['ok'])
+        self.assertFalse(backend.preview_lut('file', '')['ok'])
+
+    def test_sample_photos_are_bundled(self):
+        found = app.Api.sample_images(None)
+        self.assertEqual([s['id'] for s in found], list(app.SAMPLES))
+        self.assertTrue(all(s['url'].startswith('data:image/jpeg;base64,/9j/') for s in found))
+
+
 class Issue81LutMultiSlotTests(unittest.TestCase):
     """Regression tests for Issue #81: multi-LUT writes start at the first free slot."""
 

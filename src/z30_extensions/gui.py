@@ -729,6 +729,22 @@ class Api:
             return dict(ok=False, key='np3_failed', detail=str(error))
         return dict(ok=True, np3_slots=card.inspect_np3_slots(Path(folder)))
 
+    def preview_lut(self, kind, ref):
+        """The colours of a LUT for the page's preview: KIND 'builtin' (REF a preset id) or
+        'file' (REF a .cube / .NP3 path). GRID_B64 is SIZE^3 RGB bytes, red fastest."""
+        from .host import lut_preview
+        ref = (ref or '').strip()
+        try:
+            if kind == 'builtin':
+                size, grid = lut_preview.cube_grid(builtin_luts.read_preset_cube_text(ref))
+            elif kind == 'file' and ref:
+                size, grid = lut_preview.file_grid(ref)
+            else:
+                raise ValueError(f'Nothing to preview: {kind!r}')
+        except (ImportError, ValueError, OSError) as error:
+            return dict(ok=False, error=str(error))
+        return dict(ok=True, size=size, grid_b64=base64.b64encode(grid).decode('ascii'))
+
     def convert_lut(self, cube_path, folder, slot, title='', overwrite=True, precise=False):
         """Convert CUBE_PATH (.cube -> DLTP v5 .YF4, or .NP3 -> 1 KiB Direct-ISP .YF4)."""
         from .host import photo_lut
