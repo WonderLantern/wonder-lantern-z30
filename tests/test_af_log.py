@@ -390,9 +390,9 @@ class AfLogModuleTest(unittest.TestCase):
 class AfLogFirmwareTest(unittest.TestCase):
     def test_research_eg_has_host_and_imu_hook_without_gyro_evr(self):
         from z30_extensions.container import extract_eg
-        from z30_extensions.build import build, resolve_presets
+        from z30_extensions.build import CARD_FEATURES, build, resolve_presets
         _, features = resolve_presets('full')
-        _, report = build(extract_eg(FIRMWARE.read_bytes()), [f for f in features if f not in ('gyro-evr', 'af-tracker')],
+        _, report = build(extract_eg(FIRMWARE.read_bytes()), [f for f in features if f not in ('gyro-evr', 'af-tracker', *CARD_FEATURES)],
                           module_host=True, imu_hook=True)
         self.assertIn('module-host', report['enabled_features'])
         self.assertIn('imu-hook', report['enabled_features'])
@@ -400,16 +400,16 @@ class AfLogFirmwareTest(unittest.TestCase):
 
     def test_window_probe_eg_hooks_the_builder_entry_only(self):
         from z30_extensions.container import extract_eg
-        from z30_extensions.build import build, resolve_presets
+        from z30_extensions.build import CARD_FEATURES, build, resolve_presets
         from z30_extensions.features.research import afwin_hook
         _, features = resolve_presets('full')
         stock = extract_eg(FIRMWARE.read_bytes())
-        image, report = build(stock, [f for f in features if f not in ('gyro-evr', 'af-tracker')], module_host=True, imu_hook=True, win_hook=True)
+        image, report = build(stock, [f for f in features if f not in ('gyro-evr', 'af-tracker', *CARD_FEATURES)], module_host=True, imu_hook=True, win_hook=True)
         self.assertIn('afwin-hook', report['enabled_features'])
         site = afwin_hook.SITE - 0x10020000
         self.assertNotEqual(image[site:site + 8], stock[site:site + 8])
         self.assertEqual(image[site + 8:site + 0x44], stock[site + 8:site + 0x44])
-        both, report = build(stock, [f for f in features if f not in ('gyro-evr', 'af-tracker')], module_host=True, imu_hook=True,
+        both, report = build(stock, [f for f in features if f not in ('gyro-evr', 'af-tracker', *CARD_FEATURES)], module_host=True, imu_hook=True,
                              win_hook=True, afsel_hook=True, zone_hook=True)
         for feature in ('afsel-hook', 'afwin-hook', 'afzone-hook'):
             self.assertIn(feature, report['enabled_features'])

@@ -12,7 +12,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R2, UC_ARM_REG_SP,
 )
 
-from z30_extensions.build import FULL_FEATURES, build
+from z30_extensions.build import CARD_FEATURES, FULL_FEATURES, build
 from z30_extensions.container import extract_eg
 from z30_extensions.features.photo import photo_lut as pl
 from z30_extensions.features.portrait import layout as pu
@@ -84,7 +84,7 @@ class FullBuildAndEmulationTest(unittest.TestCase):
         if not STOCK_PATH.exists():
             raise unittest.SkipTest('Z_30_0120.bin not present')
         cls.stock = extract_eg(STOCK_PATH.read_bytes())
-        cls.image, cls.report = build(cls.stock, FULL_FEATURES, menu_tab=True)
+        cls.image, cls.report = build(cls.stock, [f for f in FULL_FEATURES if f not in CARD_FEATURES], menu_tab=True)
 
     def test_full_build_includes_all_fixed_features(self):
         feats = self.report['features']

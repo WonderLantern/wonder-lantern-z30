@@ -23,9 +23,10 @@ class TrackingFrameSwitchTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from z30_extensions.container import extract_eg
-        from z30_extensions.build import build, resolve_presets
+        from z30_extensions.build import CARD_FEATURES, build, resolve_presets
         from z30_extensions.platform.z30_120 import BASE
         _, feats = resolve_presets('full')
+        feats = [f for f in feats if f not in CARD_FEATURES]
         feats = [f for f in feats if f not in ('gyro-evr', 'af-tracker')]
         cls.eg, cls.report = build(extract_eg(SOURCE.read_bytes()), feats, module_host=True, imu_hook=True, trkui_hook=True)
         cls.BASE = BASE
