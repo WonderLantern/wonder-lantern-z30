@@ -33,15 +33,14 @@
 
 ### 1.1 按系统下载
 
-打开 [Releases 页面](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest)，按系统下载一个压缩包。三个版本打包出的加载器和卡文件逐字节相同，发布流程会核对这一点：
-
-![三个系统的下载文件、启动方式和界面后端；它们打包出相同的加载器和卡文件](images/gui-tutorial/12-platforms.png)
+打开 [Releases 页面](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest)，按系统下载一个压缩包（`builder-vX.Y.Z` 是构建器自己的版本号）。两个系统打包出的加载器和卡文件逐字节相同，发布流程会核对这一点：
 
 | 系统 | 下载 | 解压后运行 |
 | --- | --- | --- |
 | Windows 10/11 | `WonderLanternZ30-windows-x64.zip` | `WonderLanternZ30\WonderLanternZ30.exe` |
-| Linux x86-64 | `WonderLanternZ30-linux-x64.tar.gz` | `WonderLanternZ30/WonderLanternZ30` |
 | macOS 11 及以上（Apple 芯片） | `WonderLanternZ30-macos-arm64.zip` | `WonderLanternZ30/WonderLanternZ30.app` |
+
+Linux 暂时没有打包版，请从源码运行 `python patch_gui.py`。
 
 可以先核对 Release 页面列出的压缩包 SHA-256。**完整解压**后再运行，不要在压缩包里直接双击，程序需要旁边的其他文件。
 
@@ -83,7 +82,6 @@ WonderLanternZ30/
 | --- | --- |
 | Windows | SmartScreen 提示“已保护你的电脑”时，点“更多信息 → 仍要运行”。界面由 Windows 10/11 自带的 Microsoft Edge WebView2 运行时显示 |
 | macOS | 在 Finder 里**右键 `WonderLanternZ30.app` → 打开**，弹窗里再点“打开”；或在终端运行 `xattr -dr com.apple.quarantine WonderLanternZ30.app` |
-| Linux | 在终端运行 `tar -xzf WonderLanternZ30-linux-x64.tar.gz`，再运行 `./WonderLanternZ30/WonderLanternZ30`，以后也可以在文件管理器里双击。界面由程序自带的 Qt WebEngine 显示，只需要系统装有 NSS 库（`libnss3`，装了 Firefox 或 Chrome 的桌面一般都有；Ubuntu/Debian 上是 `sudo apt install libnss3`） |
 
 ## 2. 认识界面
 
@@ -93,7 +91,7 @@ WonderLanternZ30/
 
 | 步骤 | 做什么 |
 | --- | --- |
-| 1 代码版本 | 程序自动从仓库取最新的发布版本（如 `v0.8.0`）并下载，一般不用管 |
+| 1 代码版本 | 程序自动从仓库取最新的固件版本（如 `v0.9.0`）并下载，一般不用管 |
 | 2 原厂固件 | 选择一次 `Z_30_0120.bin`，校验通过后自动记住 |
 | 3 存储卡 | 只列出已插入的可移动磁盘，没有卡的读卡器盘符不会出现；没有找到时按提示插卡，插入后会自动选中。授权后会自动检测卡上的加载器。也可以选「本地文件夹」 |
 | 4 写入功能 / 刷入加载器 | 程序按检测结果决定这一步做什么，点按钮即可 |
@@ -110,11 +108,11 @@ WonderLanternZ30/
 
 程序本身只是一个“构建器”：真正打包固件的代码按版本从 GitHub 仓库下载（约 13 MB，下载过的版本会缓存），所以**新版本发布后不用重新下载程序**，打开时会自动用上最新版本。
 
-- **平时只能构建最新的发布版本**（带 `v` 标签的提交），点右上角的版本可以看到全部发布版本，旧版本是锁定的。
+- **平时只能构建最新的固件版本**（带 `vX.Y.Z` 标签的提交），点右上角的版本可以看到全部版本，旧版本是锁定的。固件版本只有标签，不在 Releases 页面单独发布。
 - **下载源**：⚙ 设置 → 下载源。默认「自动」：每次启动先检查哪些源能连上，再逐个测出其中最多 3 个的下载速度，用最快的那个，它中途失败再换下一个；在设置里点 **测速** 可以测全部源并看到各自的速度（约 20 秒内结束，「太慢」表示没能及时响应，仍会作为备用），点某一行就固定用它；也可以固定某个镜像，或填写自己的镜像前缀（形如 `https://example.com/`，程序会在 GitHub 地址前加上它）。
 - **离线**：连不上网络时，使用已下载过的最新发布版本，或程序内置的版本。
 - **高级模式**：⚙ 设置 → 高级模式。打开后可以构建任意标签、分支、最近提交（填写 40 位提交 SHA 也可以）、程序内置版本或本地源码文件夹，适合测试。
-- **构建器本身的更新**：⚙ 设置 → 检查更新。只有新版本需要更新的构建器时（第 1 步会提示），才必须下载新程序。
+- **构建器本身的更新**：构建器有独立的版本号（`builder-vX.Y.Z`），在 ⚙ 设置 → 检查更新。v0.8.x 及更早的构建器检查更新时，下载链接可能打不开，请直接到 [Releases 页面](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) 下载一次新的构建器。只有新版本需要更新的构建器时（第 1 步会提示），才必须下载新程序。
 
 ## 4. 刷入加载器（首次安装，或提示加载器旧了）
 

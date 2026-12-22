@@ -10,20 +10,23 @@
 # not reproducible elsewhere). Restore the ubuntu-22.04 matrix entry, the table row
 # and the program count below to bring it back.
 #
-# Two kinds of release, with independent version lines:
+# Only the builder is released on GitHub, under its own version:
 #
-#   builder-vX.Y.Z  the builder program. X.Y.Z must equal wl_builder.VERSION; the
-#                   programs built from the tag are attached. Publish one only when
-#                   the builder itself changes.
-#   vX.Y.Z          the firmware code (WL.PATCH). The programs are still built and
-#                   self-tested from the tag (as Actions artifacts), but the release
-#                   gets the newest published builder-v release's programs, unchanged:
-#                   builders before the split (<= v0.8.x) look for their update in
-#                   the newest vX.Y.Z release, and this hands them the current builder.
+#   builder-vX.Y.Z  a GitHub release with the programs built from the tag. X.Y.Z must
+#                   equal wl_builder.VERSION.
+#   vX.Y.Z          the firmware code (WL.PATCH): a tag without a release. The builder
+#                   lists these tags and downloads their code. Push it before the builder
+#                   release of the same commit, so that the program names it as its
+#                   bundled code. Its notes go into the tag message.
 #
 # Publishing a release (GitHub > Releases > Publish) starts it and adds a download
 # table to the release notes. A manual run builds Actions artifacts only, or uploads
 # to the release named in "tag" (created as a draft when it does not exist yet).
+#
+# The unit tests run in three parallel parts next to the packaging, and only once per
+# commit: when an earlier run of this workflow already passed on the same commit (a trial
+# run on main before tagging), they are skipped. The packaged programs are always
+# self-tested.
 #
 # The stock firmware is never stored in the repository or uploaded anywhere by
 # this workflow. It is fetched from Nikon's official download server; the
@@ -44,6 +47,7 @@ on:
 
 permissions:
   contents: write
+  actions: read      # look up earlier runs of the same commit
 
 concurrency:
   group: release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
@@ -56,19 +60,99 @@ env:
   FIRMWARE_SIZE: 34496798
 
 jobs:
+  tested:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
+      - name: Look for a passed run of this commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          # No answer means no passed run is known: the tests run.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?head_sha=$sha&status=success&per_page=1" \
+            --jq '.workflow_runs[0].html_url // empty') || passed=''
+          echo "skip=$([ -n "$passed" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "Unit tests of $sha: ${passed:-not passed yet, running them}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  tests:
+    needs: tested
+    if: needs.tested.outputs.skip != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install '.[gui,verify]'
+
+      - name: Restore stock firmware cache
+        id: firmware-cache
+        uses: actions/cache@v4
+        with:
+          path: Z_30_0120.bin
+          key: z30-firmware-${{ env.FIRMWARE_SHA256 }}
+          enableCrossOsArchive: true
+
+      - name: Download stock firmware
+        if: steps.firmware-cache.outputs.cache-hit != 'true'
+        env:
+          FIRMWARE_URL: ${{ secrets.Z30_FIRMWARE_URL || 'https://download.nikonimglib.com/archive7/0tErF003na2o07Cel9919YVUzB70/Z_30_0120.bin' }}
+        run: |
+          $download = Join-Path $env:RUNNER_TEMP 'firmware-download'
+          Invoke-WebRequest -Uri $env:FIRMWARE_URL -OutFile $download
+          $bytes = [IO.File]::ReadAllBytes($download)
+          if ($bytes.Length -ge 2 -and $bytes[0] -eq 0x50 -and $bytes[1] -eq 0x4B) {
+            $unpacked = Join-Path $env:RUNNER_TEMP 'firmware-unpacked'
+            Expand-Archive -Path $download -DestinationPath $unpacked -Force
+            $found = Get-ChildItem $unpacked -Recurse -Filter 'Z_30_0120.bin' | Select-Object -First 1
+            if (-not $found) { throw 'Z_30_0120.bin not found in the downloaded archive' }
+            Copy-Item $found.FullName Z_30_0120.bin
+          } else {
+            Copy-Item $download Z_30_0120.bin
+          }
+
+      - name: Verify stock firmware
+        run: |
+          $file = Get-Item Z_30_0120.bin
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          if ($file.Length -ne [int64]$env:FIRMWARE_SIZE -or $hash -ne $env:FIRMWARE_SHA256) {
+            throw "Unexpected firmware: $($file.Length) bytes, SHA-256 $hash"
+          }
+          "Firmware OK: $hash"
+
+      - name: Run tests
+        run: python tools/run_tests.py --shard ${{ matrix.part }}/3
+
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            tests: true
           # Linux paused (see the top): the oldest supported Ubuntu, for older glibc.
           # - os: ubuntu-22.04
-          #   tests: false
           # Apple silicon runner; libkeystone.dylib (0.9.2, ARM target) is built from source below.
           - os: macos-15
-            tests: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     defaults:
@@ -180,7 +264,7 @@ jobs:
           python -c "from keystone import Ks, KS_ARCH_ARM, KS_MODE_THUMB, KS_MODE_V8; b, _ = Ks(KS_ARCH_ARM, KS_MODE_THUMB | KS_MODE_V8).asm('nop', as_bytes=True); assert b == b'\x00\xbf', b"
 
       - name: Install dependencies
-        run: python -m pip install '.[gui-exe,verify]'
+        run: python -m pip install '.[gui-exe]'
 
       - name: Restore stock firmware cache
         id: firmware-cache
@@ -217,11 +301,6 @@ jobs:
           }
           "Firmware OK: $hash"
 
-      # The unit tests are the same on every system; they run once, on Windows.
-      - name: Run tests
-        if: matrix.tests
-        run: python tools/run_tests.py
-
       # Two stamps: the builder's own X.Y.Z and the bundled firmware code's version.
       - name: Program version
         id: version
@@ -236,8 +315,7 @@ jobs:
             $code = git describe --tags --exact-match --match 'v[0-9]*' HEAD 2>$null
             if ($LASTEXITCODE -or -not $code) { $code = $commit }
           } elseif ($env:RELEASE_TAG) {
-            $kind = 'firmware'
-            $code = $env:RELEASE_TAG
+            throw "Only builder-vX.Y.Z is released; firmware versions ($env:RELEASE_TAG) are tags without a release"
           } else {
             $kind = 'none'
             $code = $commit
@@ -305,8 +383,12 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
-    if: github.event_name == 'release' || inputs.tag != ''
+    needs: [tested, tests, build]
+    # Skipped tests passed earlier on the same commit; failed ones stop the release.
+    if: >-
+      !cancelled() && needs.tested.result == 'success' && needs.build.result == 'success'
+      && (needs.tests.result == 'success' || needs.tests.result == 'skipped')
+      && (github.event_name == 'release' || inputs.tag != '')
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -330,23 +412,7 @@ jobs:
           $tick = '`'
           $names = @('WonderLanternZ30-windows-x64.zip', 'WonderLanternZ30-macos-arm64.zip')
 
-          if ($env:TAG -like 'builder-v*') {
-            # A builder release: the programs this run built from the tag.
-            $builderTag = $env:TAG
-            $archives = @(Get-ChildItem artifacts/dist -File)
-          } else {
-            # A firmware release: carry the newest published builder release's programs, unchanged.
-            $builderTag = gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' |
-              Where-Object { $_ -match '^builder-v(\d+)\.(\d+)\.(\d+)$' } |
-              Sort-Object { [version]($_ -replace '^builder-v', '') } -Descending | Select-Object -First 1
-            if (-not $builderTag) { throw 'No published builder-v release yet: publish builder-vX.Y.Z first' }
-            New-Item -ItemType Directory -Force carried | Out-Null
-            foreach ($name in $names) {
-              gh release download $builderTag --pattern $name --dir carried --clobber
-              if ($LASTEXITCODE) { throw "Cannot download $name from $builderTag" }
-            }
-            $archives = @(Get-ChildItem carried -File)
-          }
+          $archives = @(Get-ChildItem artifacts/dist -File)
           if ($archives.Count -ne 2) { throw "Expected 2 programs, got: $($archives.Name -join ', ')" }
 
           $sums = @{}
@@ -356,25 +422,16 @@ jobs:
             @('macOS 11+ (Apple silicon)', $names[1])
           ) | ForEach-Object { "| $($_[0]) | $tick$($_[1])$tick | $tick$($sums[$_[1]])$tick |" }
           $docs = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/blob/$env:TAG/docs"
-          $builderVersion = $builderTag -replace '^builder-v', ''
+          $builderVersion = $env:TAG -replace '^builder-v', ''
           $marker = '<!-- wl-downloads -->'
           # One flat list of lines (a nested array would print as System.Object[]).
           $lines = [System.Collections.Generic.List[string]]::new()
           $lines.AddRange([string[]]@($marker, "## 构建器 / Builder $builderVersion", '', '| 系统 / System | 文件 / File | SHA-256 |', '| --- | --- | --- |'))
           $lines.AddRange([string[]]$rows)
           $lines.Add('')
-          if ($env:TAG -like 'builder-v*') {
-            $lines.AddRange([string[]]@(
-              '构建器有自己的版本号，与固件 / WL.PATCH 的 vX.Y.Z 无关：它会从仓库（或大陆镜像）下载所选固件版本的代码再构建，只有构建器本身更新时才需要重新下载。',
-              'The builder has its own version, unrelated to the firmware / WL.PATCH vX.Y.Z: it downloads the chosen firmware version''s code from the repository (or a mainland China mirror) and builds with it, so a new download is needed only when the builder itself changes.'))
-          } else {
-            $lines.AddRange([string[]]@(
-              "已经装有构建器的话无需重新下载：打开构建器，在「代码版本」中选择 $env:TAG 即可。上表是当前构建器 $builderVersion，与 $builderTag 的发布文件相同。",
-              "Already have the builder? No new download is needed: open it and pick $env:TAG under Code version. The files above are the current builder $builderVersion, the same as in $builderTag.",
-              '',
-              "加载器 / Loader ${tick}EG209020.BIN${tick} SHA-256（$env:TAG 的代码，两个系统和源码构建相同 / built from $env:TAG, the same on both systems and from source）:", '',
-              "$tick$($loaders[0])$tick"))
-          }
+          $lines.AddRange([string[]]@(
+            '构建器有自己的版本号，与固件 / WL.PATCH 的 vX.Y.Z 无关：它会从仓库（或大陆镜像）下载所选固件版本的代码再构建，只有构建器本身更新时才需要重新下载。',
+            'The builder has its own version, unrelated to the firmware / WL.PATCH vX.Y.Z: it downloads the chosen firmware version''s code from the repository (or a mainland China mirror) and builds with it, so a new download is needed only when the builder itself changes.'))
           $lines.AddRange([string[]]@('', "图文教程 / Tutorial: [中文]($docs/gui-tutorial.md) · [English]($docs/gui-tutorial.en.md)"))
           $downloads = $lines -join "`n"
           if ($downloads -match 'System\.Object') { throw 'Download table was not flattened' }
@@ -395,7 +452,7 @@ jobs:
             gh release view $env:TAG *> $null
             if ($LASTEXITCODE) {
               # Manual run naming a tag with no release yet: a draft, so the notes can be written first.
-              $title = if ($env:TAG -like 'builder-v*') { "Wonder Lantern Z30 Builder $builderVersion" } else { "Wonder Lantern Z30 $env:TAG" }
+              $title = "Wonder Lantern Z30 Builder $builderVersion"
               $downloads | Set-Content -NoNewline notes.md
               gh release create $env:TAG --draft --verify-tag --title $title --notes-file notes.md
               if ($LASTEXITCODE) { throw 'gh release create failed' }
