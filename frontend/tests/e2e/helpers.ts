@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
 import type { Page } from '@playwright/test'
 
 // 迁移对象：仓库里的旧页面。file:// 直开即可运行；#mock 时使用假接口

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
 /* 三线性插值——旧页 pvApply（src/wl_builder/page.html:1354）的移植。
  * 网格为 n³ 节点、每节点 RGB 三分量（0..255 标度），红色最快（.cube 顺序）；
  * pvApply 直接在 RGB 上插值，无 YCbCr 步骤，此处照搬。返回全新数组，不改入参。 */

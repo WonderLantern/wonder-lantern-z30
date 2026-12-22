@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
 // Editor-side type declarations for the two builder API layers. Nothing compiles or
 // ships this file; it exists so work on page.html gets completion and checks in
 // editors that pick up tsconfig.json. Keep it in sync by hand with:
