@@ -155,7 +155,7 @@ TKHD_HEIGHT = 2532  # measured Full field of view, tested on DSC_1195.MOV
 # 0xC29024B8 +2/+4/+6. 0x103E5C5E derives UV from width * align16(height).
 # Normalize the local height before BOTH the store and the class switch.
 PLAYBACK_SITE = 0x104E58C6
-PLAYBACK_BYTES = bytes.fromhex('80b24ff0050804274ff00209')
+PLAYBACK_BYTES = bytes.fromhex('80b24ff0050804274ff00209b0f5347f4ff0030aa080')
 # window43: the application cache was already 3840x2160, but the independent
 # demux completion (event 0x43060010) copied 3840x2532 into the decoder.
 # Both start and restart classify the latter as 1080p at 0x10540B3E.
@@ -196,6 +196,7 @@ SENSOR_RESUME = 0x10132162
 SENSOR_BYTES = bytes.fromhex('40f66646092d40f22240')   # movw r6,#0xc66; cmp r5,#9; movw r0,#0x422
 SENSOR_STOCK = 3174
 RESIZE_IN = (3980, 2240)
+RESIZE_AT = (2, 2)       # of the output rectangle in the input
 RESIZE_OUT = (3976, 2236)
 PLANNER = 0x10143CD2
 PLANNER_PROLOGUE = bytes.fromhex('2de9f05f044602220326')
@@ -273,9 +274,9 @@ STATUS = cs.STATUS + tuple(label for label, _ in PRESETS)
 WINDOW_STATUS = len(cs.STATUS)
 SIZES = dict(cs.SIZES, bitrate_labels=448, bitrate_action=256, spi_hook=1024, window_cycle=1024,
              size_hook=192, size_original=32, record_fix_a=192, record_fix_b=256, lookup_a=96, lookup_b=96, lookup_b_tail=96,
-             lookup_xy=64, crop_hook=160, plan_hook=256, plan_original=24, geometry_hook=320, sensor_hook=128, snap_tick=512,
-             frame_bytes=160, frame_bytes_original=32, playback_height=160, decoder_copy=192,
-             movie_tag=64, movie_scale=208, movie_submit=144,
+             lookup_xy=64, crop_hook=160, plan_hook=256, plan_original=24, geometry_hook=384, sensor_hook=128, snap_tick=512,
+             frame_bytes=160, frame_bytes_original=32, playback_height=224, decoder_copy=208,
+             movie_tag=64, movie_scale=240, movie_submit=144,
              aux_single=192, aux_pair=224, aux_heights=128,
              preview_match=336, preview_isp=176, preview_body=144, preview_submit=192, preview_graph=288,
              preview_probe=128, tkhd_height=160,
@@ -340,7 +341,7 @@ PDAF_FIRST = (PDAF_STOCK_FIRST,) + tuple(PDAF_STOCK_FIRST + STOCK_START - v[0] f
 assert PDAF_FIRST == (315, 507, 603, 507)
 
 
-def _preview(plan, f, page):
+def _preview(plan, f, page, observe=True):
     """Adjust native preview descriptors before planning and match the queued LCD rectangle."""
     from ...assembly import jump
     for name in ('preview_match', 'preview_probe', *PREVIEW_SITES):
@@ -467,6 +468,8 @@ def _preview(plan, f, page):
         ldr.w r0,[r5,#0xa8];cmp r0,#0;beq resume;str.w r0,[r4,#0x734];
     resume:{c('r12',0x1009F5B5)}bx r12;'''
     for name, (site, original) in PREVIEW_SITES.items():
+        if name == 'preview_graph' and not observe:
+            continue                    # only records what the graph got
         plan.edit(site, jump(site, f[name], len(original)), '4K Full preview: ' + name, original)
 
 
@@ -503,14 +506,18 @@ def _movie_aspect(plan, f, page, native):
         page['codes']['movie_tag'] = f'''push {{r4,lr}};{n(f['bitrate_get'])}cbz r0,done;
             {c('r1',MOVIE_TAG)}add r0,r1;done:pop {{r4,pc}};'''
     tag = n(f['movie_tag'])  # 0 unknown, 1 ordinary, 2 Full
-    native_clip = native_scale = ''
+    native_clip = native_scale = native_class = ''
     if native:
         from . import native_og
         page['native_og'] = native_og.add(plan, f['get'], page['state_offset'], WINDOW_PRESET,
                                           FULL_PRESET, DECODER_CLASS, TKHD_STATS)
         native_clip = f'''movw r12,#{native_og.WIDTH};cmp r2,r12;bne legacy;
-            cmp r3,#2160;bne resume;b mark;legacy:'''
-        native_scale = f'movw r2,#{native_og.WIDTH};cmp r1,r2;beq height;'
+            movw r12,#{native_og.HEIGHT};cmp r3,r12;bne resume;b mark;legacy:'''
+        native_scale = f'''movw r2,#{native_og.WIDTH};cmp r1,r2;bne legacy;
+            ldr r1,[r0,#8];movw r2,#{native_og.HEIGHT};cmp r1,r2;beq scale;b keep;legacy:'''
+        # The stock code goes on to pick the size class by the height: 2160 is 4K, unknown ones do not play.
+        native_class = f'''movw r12,#{native_og.HEIGHT};cmp r0,r12;bne known;
+            ldrh r1,[r4,#2];movw r12,#{native_og.WIDTH};cmp r1,r12;bne known;movw r0,#2160;known:'''
     else:
         _legacy_track_height(plan, f, page)
 
@@ -528,6 +535,7 @@ def _movie_aspect(plan, f, page, native):
         movw r0,#2160;str r0,[sp];cbz r2,done;
         ldr r1,[r2,#8];adds r1,#1;str r1,[r2,#8];
     done:pop {{r0-r3,r12,lr}};mov.w r8,#5;movs r7,#4;mov.w r9,#2;
+        mov.w sl,#3;strh r0,[r4,#4];{native_class}cmp.w r0,#720;
         {c('r12',(PLAYBACK_SITE + len(PLAYBACK_BYTES)) | 1)}bx r12;'''
     plan.edit(PLAYBACK_SITE, jump(PLAYBACK_SITE, f['playback_height'], len(PLAYBACK_BYTES)),
               'Decode Open Gate MOV using the coded 4K height', PLAYBACK_BYTES)
@@ -567,8 +575,8 @@ def _movie_aspect(plan, f, page, native):
         ldr r0,[r2,#4];cmp r0,r1;bne keep;ldr r0,[r2,#8];cmp r0,#{40 << 16};bne keep;
         ldr r0,[r2,#12];{c('r1',720 | (440 << 16))}cmp r0,r1;bne keep;
         {c('r0',DECODER_INFO)}ldr r1,[r0,#4];{native_scale}cmp r1,#3840;bne keep;
-    height:ldr r1,[r0,#8];cmp r1,#2160;bne keep;
-        movw r0,#{MOVIE_LCD_H};strh.w r0,[sp,#0x5e];
+        ldr r1,[r0,#8];cmp r1,#2160;bne keep;
+    scale:movw r0,#{MOVIE_LCD_H};strh.w r0,[sp,#0x5e];
     keep:add.w r0,r5,#0x54;movs r2,#0x1c;mov r5,r0;
         {c('r12',MOVIE_SCALE + len(MOVIE_SCALE_BYTES) + 1)}bx r12;'''
     plan.edit(MOVIE_SCALE, jump(MOVIE_SCALE, f['movie_scale'], len(MOVIE_SCALE_BYTES)),
@@ -1200,12 +1208,15 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
                 og_focus=hex(f['og_focus'] | 1), init=hex(f['init_framesize'] | 1), imenu=report['imenu'])
 
 
-def prepare(plan, f, resources, allocation_size, *, native_og=False):
+def prepare(plan, f, resources, allocation_size, *, native_og=False, observe=True):
+    """observe=False (features/research/open_gate.py): the rewrites only. No research page, packet or
+    drive-mode log, register snapshots or their buffer."""
+    from . import native_og as no
     table = plan.alloc(b''.join(struct.pack('<2H', *value[:2]) for _, value in PRESETS[1:]))
     # Same layout; the high halfword is the downstream line count.
     down_table = plan.alloc(b''.join(struct.pack('<2H', value[0], down_lines(value)) for _, value in PRESETS[1:]))
     stock = struct.pack('<2H', STOCK_START, STOCK_LINES)
-    page = cs.prepare(plan, f, resources, allocation_size, sizes=SIZES,
+    page = cs.prepare(plan, f, resources, allocation_size, sizes=SIZES, observe=observe,
                       window=dict(preset_offset=WINDOW_PRESET, buffer_offset=WINDOW_BUFFER, table=table,
                                   presets=len(PRESETS) - 1, signature=SIGNATURE, stock=stock,
                                   rewrite_counter=SWITCH_STATS))
@@ -1215,7 +1226,7 @@ def prepare(plan, f, resources, allocation_size, *, native_og=False):
         f[name] = plan.alloc(bytes(SIZES[name]))
     codes, strings = page['codes'], page['strings']
     page['allocation_size'] = page['state_offset'] + STATE_BYTES
-    _preview(plan, f, page)
+    _preview(plan, f, page, observe)
     _movie_aspect(plan, f, page, native_og)
     options = plan.alloc(struct.pack(f'<{len(PICKER_LABELS)}I', *(resources.alloc(s) for s in PICKER_LABELS)))
     picker_desc = plan.alloc(struct.pack('<4I', len(PICKER_LABELS), resources.alloc('Window test'), options,
@@ -1429,26 +1440,31 @@ def prepare(plan, f, resources, allocation_size, *, native_og=False):
     geo = b''
     for _, v in PRESETS[1:]:
         d = rec_lines(v) - REC_STOCK if v and rec_lines(v) else 0
-        geo += struct.pack('<4H', RESIZE_IN[0], RESIZE_IN[1] + d, RESIZE_OUT[0], RESIZE_OUT[1] + d)
+        out, at = (RESIZE_OUT[0], RESIZE_OUT[1] + d), RESIZE_AT
+        geo += struct.pack('<6H', RESIZE_IN[0], RESIZE_IN[1] + d, *out, *at)
     geo_table = plan.alloc(geo)
     # Replaces the movie-path block 0x10145A44..0x10145A62 (same register results), then may point
-    # r0 (input size) and r8 (output size) at the preset's entries; resumes at 0x1014598E.
+    # r0 (input size), r8 (output size) and r6 (output position, still without its index r5 * 4)
+    # at the preset's entries; resumes at 0x1014598E.
     codes['geometry_hook'] = f'''ldrb.w r5,[r5,#0x4d4];{c('r6',GEOMETRY_TABLE + 0x8c)}add.w r7,r6,r5,lsl #2;
         adds r6,#0x14;add.w r8,r6,r5,lsl #2;adds r6,#0x14;{c('r0',GEOMETRY_TABLE + 0x78)}add.w r0,r0,r5,lsl #2;
         push {{r0-r3,r5,r12}};ldr r1,[r0];{c('r2',RESIZE_IN[0] | RESIZE_IN[1] << 16)}cmp r1,r2;bne out;
         ldr r1,[r8];{c('r2',RESIZE_OUT[0] | RESIZE_OUT[1] << 16)}cmp r1,r2;bne out;
         {call('get')}cmp r0,#0;beq out;
-        {c('r1',page['state_offset'] + SNAP_OBJ)}str r4,[r0,r1];
+        SNAP_ARM
+        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
+        cmp r2,#0;beq out;cmp r2,#{len(PRESETS)-1};bhi out;
+        {c('r1',geo_table)}subs r2,#1;add.w r2,r2,r2,lsl #1;add.w r1,r1,r2,lsl #2;str r1,[sp];add.w r8,r1,#4;
+        ldr r2,[sp,#16];add.w r6,r1,#8;sub.w r6,r6,r2,lsl #2;
+    out:pop {{r0-r3,r5,r12}};{c('r12',GEOMETRY_RESUME | 1)}bx r12;'''
+    snap_arm = f'''{c('r1',page['state_offset'] + SNAP_OBJ)}str r4,[r0,r1];
         mov r5,r0;{c('r1',page['state_offset'] + SNAP_BUF)}ldr r2,[r0,r1];cbnz r2,armed;
         {c('r0',2 * SNAP_SLOT)}movs r1,#0;{n(SNAP_ALLOC)}cbz r0,noarm;{c('r1',page['state_offset'] + SNAP_BUF)}str r0,[r5,r1];
     armed:{c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r5,r1];
         {c('r1',page['state_offset'] + SNAP_PRESET)}str r2,[r5,r1];dmb ish;
         {c('r1',page['state_offset'] + SNAP_COUNT)}{c('r2',SNAP_LIMIT)}str r2,[r5,r1];
-    noarm:mov r0,r5;
-        {c('r1',page['state_offset'] + WINDOW_PRESET)}ldr r2,[r0,r1];
-        cmp r2,#0;beq out;cmp r2,#{len(PRESETS)-1};bhi out;
-        {c('r1',geo_table)}subs r2,#1;add.w r1,r1,r2,lsl #3;str r1,[sp];add.w r8,r1,#4;
-    out:pop {{r0-r3,r5,r12}};{c('r12',GEOMETRY_RESUME | 1)}bx r12;'''
+    noarm:mov r0,r5;'''
+    codes['geometry_hook'] = codes['geometry_hook'].replace('SNAP_ARM', snap_arm if observe else '')
     # Replaces 0x10132158..0x10132162 (movw r6,#0xc66; cmp r5,#9; movw r0,#0x422), resumes at the bhs.
     sensor_table = plan.alloc(b''.join(struct.pack('<H', down_lines(v) if v else SENSOR_STOCK) for _, v in PRESETS)
                               + bytes(2 * (len(PRESETS) & 1)))
@@ -1487,7 +1503,8 @@ def prepare(plan, f, resources, allocation_size, *, native_og=False):
     done:pop {{r4-r6,pc}};'''
     hooked = codes['spi_hook']
     assert hooked.count('nowin:') == 1, 'spi hook layout changed'
-    codes['spi_hook'] = hooked.replace('nowin:', f"nowin:mov r0,r4;{call('snap_tick')}")
+    if observe:
+        codes['spi_hook'] = hooked.replace('nowin:', f"nowin:mov r0,r4;{call('snap_tick')}")
     from ...assembly import jump as _jump
     for name, (site, original) in AUX_SITES.items():
         plan.edit(site, _jump(site, f[name], len(original)), '4K auxiliary descriptor: ' + name, original)

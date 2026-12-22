@@ -371,10 +371,11 @@ def _check_return_into_patch(edits):
     (bl IMAGE; add sp; pop {pc}) left the graphics dispatcher looping, so the live view
     crawled and no key, not even the power switch, worked until the battery came out."""
     for edit in edits:
-        if not card_loader.CODE_LO <= edit.address < card_loader.CODE_HI or edit.replacement[:2] != b'\xdf\xf8':
+        if not card_loader.CODE_LO <= edit.address < card_loader.CODE_HI:
             continue
-        size = len(edit.expected)
-        inside = [edit.address + i for i, n in thumb_calls(edit.expected) if i + n < size]
+        # A call may stay inside only when the code it returns to does not change.
+        inside = [edit.address + i for i, n in thumb_calls(edit.expected)
+                  if edit.replacement[i + n:] != edit.expected[i + n:]]
         if inside and edit.address not in KNOWN_RETURN_INTO_PATCH:
             raise ValueError(f'{edit.name}: the hook window at {edit.address:#x} holds a call at '
                              f'{inside[0]:#x} that returns inside it (live-patch race); hook a call-free window')

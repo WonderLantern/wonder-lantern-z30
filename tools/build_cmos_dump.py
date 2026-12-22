@@ -23,8 +23,15 @@ from z30_extensions.plan import Plan
 from z30_extensions.features.sound.shutter_sound import add
 
 
-def build(stock, trace=False, spi=False, ptp=False, window=False):
+def build(stock, trace=False, spi=False, ptp=False, window=False, release=False):
     plan = Plan(stock)
+    if release:                 # only for the offline checks of what the open-gate preset installs
+        add(plan, open_gate=True)
+        from z30_extensions.features.menu.images import install as install_images
+        install_images(plan)
+        image, report = plan.finish()
+        report.update(preset='open-gate-offline', research=True, includes_full_features=False)
+        return image, report
     ptp = ptp or window
     spi = spi or ptp
     if window:
@@ -57,11 +64,14 @@ def main():
     parser.add_argument('--spi', action='store_true', help='trace plus an armed log of every CMOS SPI write (WL-SPI.BIN)')
     parser.add_argument('--ptp', action='store_true', help='spi plus the read-only USB PTP operation 0x9FF1 ReadMemory')
     parser.add_argument('--window', action='store_true', help='ptp plus the 4K readout-window experiment page')
+    parser.add_argument('--release', action='store_true',
+                        help='the open-gate preset\'s code in an image for the offline checks, not for a camera')
     args = parser.parse_args()
     metadata = args.output.with_suffix('.json')
     if args.output.exists() or metadata.exists():
         parser.error('Choose new output paths')
-    image, report = build(extract_eg(args.source.read_bytes()), trace=args.trace, spi=args.spi, ptp=args.ptp, window=args.window)
+    image, report = build(extract_eg(args.source.read_bytes()), trace=args.trace, spi=args.spi, ptp=args.ptp, window=args.window,
+                          release=args.release)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open('xb') as handle:
         handle.write(image)

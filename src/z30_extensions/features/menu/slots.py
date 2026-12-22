@@ -20,7 +20,9 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 7), stamp=(126, 19), sound=(145,
               # LUT strength page (photo/photo_lut_strength_ui.py): its root label and current value.
               plut_st=(14, 2),
               # Experimental Fn zebra key page (fn_zebra): no free run of 9 is left, so its
-              # labels, marks, title/root and current value take four small free runs.
+              # labels, marks, title/root and current value take four small free runs. The page is
+              # never shown. In builds with starlight, pre-capture or Live Photo it writes nothing
+              # and lends fnkey (starlight), fnkey2 and fnkey3's first slot (pre-capture, Live Photo).
               fnkey=(16, 3), fnkey2=(27, 3), fnkey3=(75, 2), fnkey4=(115, 1),
               # i-menu page 2 extension items (photo/imenu_page2.py): one label each.
               imenu=(19, 1), imenu2=(25, 1), imenu3=(39, 1), imenu4=(69, 1),
@@ -64,8 +66,6 @@ HIGH_BLOCKS = dict(
     # Cloud Color / NP3 Direct-ISP (photo/cloud_np3_ui.py): root + value, shares plut_rows + choice6 on open.
     np3_root=(282, 1), np3_value=(283, 1),
     # Open gate rows appended to the stock Frame size/frame rate list (research/cmos_window.py).
-    # Card builds with pre-capture or Live Photo, which exclude that page and each other, use the
-    # first two for its root label and value (research/precapture_ui.py, live_photo_ui.py).
     open_gate=(284, 3),
     # The i menu's LUT strip title: "LUT: OFF" / "NN <name>" (photo/imenu_page2.py)
     plut_name=(287, 1),

@@ -45,7 +45,7 @@
  * crop, focal length and the samples of [centre - T/2, centre + T/2);
  * slot 0 also holds the Header (camera, sensor, clip size / rates / readout,
  * imu_orientation "XYZ"). The stock file stays as it is; the slots go into an
- * mdat appended to it and the trak into a second moov after that (the camera's player
+ * mdat appended to it and the trak into a second, complete moov after that (the camera's player
  * rejects any change to its moov); the temp file is removed. Diagnostics, only while
  * A:\WL-GLOG.ON is on the card: one report per clip, A:\WL-GLOG-DSC_nnnn.TXT ("WL-GLOG 3").
  * All card I/O goes through the stock file service
@@ -285,7 +285,7 @@ static void gz_keep(void)
  * video track's frame count, works out the capture period (each counted frame is 1,
  * 2 or 4 video frames: 30p / 60p / 120p and slow motion), builds one Gyroflow
  * protobuf sample per video frame from the temporary file and appends them as a new
- * mdat, followed by a second moov with the trak. Times are microseconds from the
+ * mdat, followed by a second, complete moov: the clip's own tracks and this one. Times are microseconds from the
  * clip's first frame (its stock frame time): Gyroflow draws its gyro graph on that
  * time line (the camera clock would put the graph off the clip). */
 #define LOG_BUF 32768u
@@ -445,6 +445,15 @@ typedef int32_t (*zf_path_fn)(const char *path);
 #define CROP_Y 289.0f
 #define CROP_W 5600.0f
 #define CROP_H 3150.0f
+/* Open gate 3:2 (3072 x 2048): 3840 x 2560 of the 1.4x reduced frame. The readout
+ * time is computed from the 4K line time and the rows, not measured. */
+#define OG_CROP_X 112.0f
+#define OG_CROP_Y 27.0f
+#define OG_CROP_W 5376.0f
+#define OG_CROP_H 3584.0f
+#define OG_READOUT_US 23900u
+#define IS_4K(width) ((width) > 1920u)
+#define IS_OG(width, height) (IS_4K(width) && (width) * 2u == (height) * 3u)
 
 struct cfg {                                     /* the samples' layout, worked out by the embed */
     uint32_t slot, c_us, readout_us, width, height, imu_hz, ratio, nf, vts, vdelta;
@@ -505,6 +514,7 @@ struct estate {
      * free box, and those it could not put in one */
     uint32_t left_free, left_raw;
     uint64_t lo, raw_pos, data_off, total;
+    uint64_t moov_at, moov_copy;                 /* the clip's moov, the length of its boxes before udta */
     uint64_t end;                                /* the clip's length as far as our writes went */
     struct raw nx;
     char mov[PATH_MAX_LEN], tmp[PATH_MAX_LEN];
@@ -843,7 +853,9 @@ static uint32_t build_slot(uint8_t *s, const struct cfg *c, uint32_t k, double s
     p = pb_f64(p, 2, start + (double)c->readout_us);
     p = pb_u32(p, 3, k + 1u);
     if (exp_us) p = pb_f64(p, 5, (double)exp_us);
-    p = pb_f32(p, 12, 0.0f); p = pb_f32(p, 13, CROP_Y); p = pb_f32(p, 14, CROP_W); p = pb_f32(p, 15, CROP_H);
+    int og = IS_OG(c->width, c->height);
+    p = pb_f32(p, 12, og ? OG_CROP_X : 0.0f); p = pb_f32(p, 13, og ? OG_CROP_Y : CROP_Y);
+    p = pb_f32(p, 14, og ? OG_CROP_W : CROP_W); p = pb_f32(p, 15, og ? OG_CROP_H : CROP_H);
     if (focal) {
         b = pb_open(p, 16);
         p = pb_f32(b, 2, (float)focal * 0.1f);
@@ -876,7 +888,7 @@ static uint32_t build_slot(uint8_t *s, const struct cfg *c, uint32_t k, double s
  * the optical-flow offsets of 39 clips (24-120 fps, 1/250-1/25 s) agree. */
 static uint32_t readout_centre(uint32_t width, double period_us)
 {
-    return (uint32_t)(period_us + (double)(width >= 3840u ? READ_DELAY_4K : READ_DELAY_1080));
+    return (uint32_t)(period_us + (double)(IS_4K(width) ? READ_DELAY_4K : READ_DELAY_1080));
 }
 
 /* META_TV -> µs (1e6 * 2^(-tv / 192)); 0 for 0 */
@@ -1208,8 +1220,11 @@ static void embed_abandon(int32_t fd)
 }
 
 /* The renamed clip stays byte for byte as the stock writer left it (ftyp, moov,
- * free, mdat); the track goes behind it: an mdat of the samples, then a second moov
- * holding only the trak. The camera's player reads the file with 0x10301510,
+ * free, mdat); the track goes behind it: an mdat of the samples, then a second moov:
+ * the boxes of the first one up to udta (mvhd, the camera's traks; their chunk offsets
+ * are absolute) and our trak. PotPlayer takes the last moov: with only our trak in
+ * it the clip had no picture and did not open (2026-12-22, DSC_2115; with the
+ * camera's traks in it, it plays). The camera's player reads the file with 0x10301510,
  * which stops at the first mdat after moov and never sees them; its moov reader
  * rejects any change to the stock moov (camera, 2026-11-25, imu_embedding_playtest.py
  * and imu_embedding_camreader.py: a box after udta, 0x10301034; a trak whose first
@@ -1260,7 +1275,8 @@ static uint32_t embed_start(void)
         r = EM_NOVIDEO;
         struct cfg *c = &E.c;
         if (!video_track(fd, moov, moov_size)) goto out;
-        c->readout_us = c->width >= 3840u ? 21000u : 9000u;        /* Gyroflow's Z30 readout times */
+        c->readout_us = IS_OG(c->width, c->height) ? OG_READOUT_US
+                        : IS_4K(c->width) ? 21000u : 9000u;         /* Gyroflow's Z30 readout times */
         /* the capture period */
         uint32_t nd = E.n_last - E.n0 + 1u, ratio = (E.nf + nd / 2u) / nd;
         if (ratio < 1u) ratio = 1u;
@@ -1286,7 +1302,12 @@ static uint32_t embed_start(void)
         uint64_t data = (uint64_t)E.nf * c->slot;
         E.data_off = size + 16u;
         E.trak = build_trak(b, E.next_id, E.movie_dur, E.data_off);   /* its size now, written last */
-        E.total = size + 16u + data + 8u + E.trak;
+        E.moov_at = moov; E.moov_copy = moov_size - 8u;
+        {
+            uint64_t u, us;
+            if (child(fd, moov + 8u, moov + moov_size, FOURCC('u', 'd', 't', 'a'), &u, &us)) E.moov_copy = u - moov - 8u;
+        }
+        E.total = size + 16u + data + 8u + E.moov_copy + E.trak;
         r = EM_TOOBIG;
         /* a clip under 4 GB that the track would take over it: FAT32 would refuse
          * (a clip already over 4 GB is on exFAT: camera, DSC_8173, 4.6 GB) */
@@ -1410,10 +1431,18 @@ static uint32_t embed_frames(int last)
         }
         ZF_CLOSE(d.fd); d.fd = -1;
         if (used && !m_write(E.mfd, b, used)) goto out;
-        /* 2. the second moov: the trak only */
-        wbe32(b, 8u + E.trak); wbe32(b + 4, FOURCC('m', 'o', 'o', 'v'));
-        build_trak(b + 8, E.next_id, E.movie_dur, E.data_off);
-        if (!m_write(E.mfd, b, 8u + E.trak)) goto out;
+        /* 2. the second moov: the clip's boxes up to udta, then the trak */
+        wbe32(b, 8u + (uint32_t)E.moov_copy + E.trak); wbe32(b + 4, FOURCC('m', 'o', 'o', 'v'));
+        if (!m_write(E.mfd, b, 8u)) goto out;
+        for (uint64_t at = 0; at < E.moov_copy;) {
+            uint32_t n = E.moov_copy - at > RBUF_AT ? RBUF_AT : (uint32_t)(E.moov_copy - at);
+            if (!f_at(E.mfd, E.moov_at + 8u + at, b, n, 0)) goto out;
+            if (!at) wbe32(b + 104, E.next_id + 1u);             /* mvhd, checked by embed_start() */
+            if (!f_seek(E.mfd, E.end) || !m_write(E.mfd, b, n)) goto out;
+            at += n;
+        }
+        build_trak(b, E.next_id, E.movie_dur, E.data_off);
+        if (!m_write(E.mfd, b, E.trak)) goto out;
         /* the close records the new length; the file must have kept it */
         ZF_CLOSE(E.mfd); writing = 0;
         E.mfd = ZF_OPEN(E.mov, ZO_READ, ATTR_ARCHIVE);

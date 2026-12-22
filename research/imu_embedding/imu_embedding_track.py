@@ -5,7 +5,8 @@
 
 Where it is: early internal builds put the trak into the camera's moov (the camera then
 refuses to play the clip: "无法显示此文件。"); the release leaves the camera's file as it is and appends an
-mdat and a second moov holding only the trak. Both are read here.
+mdat and a second moov: since 2026-12-22 the clip's own tracks and the trak, before that the trak only
+(PotPlayer takes the last moov and does not open those: --full-moov). All are read here.
 
 Usage:
   imu_embedding_track.py CLIP.MOV                   what the track holds: frames, IMU samples, timing, focal
@@ -38,6 +39,9 @@ Usage:
                                                      moov and free box get back the camera's bytes and the
                                                      track moves behind the file, so the camera plays the
                                                      copy again (--repair OUT alone)
+  imu_embedding_track.py CLIP.MOV --full-moov OUT   a copy whose second moov also holds the clip's own
+                                                     tracks, as the firmware writes it now: PotPlayer opens
+                                                     it. The track itself stays as it is
   --hide-nctg and --gcsv work on the repaired copy when given with --repair.
 
 --hide-nctg is deprecated: telemetry-parser tries GyroflowProtobuf first since
@@ -290,7 +294,7 @@ class Clip:
             s.record_fps, s.file_fps, s.imu_hz = clip.get(4), clip.get(6), clip.get(8)
         else:                                  # the first sample is lost: what the video track says
             s.width, s.height = s.video_size
-            s.readout = 21000.0 if s.width >= 3840 else 9000.0
+            s.readout = readout_time(s.width, s.height)
             s.record_fps, s.file_fps, s.imu_hz = 1e6 / s.period, s.video_rate, 200
             fr = s.frames[good[0]]
             s.readout = fr[2] - fr[1] or s.readout
@@ -454,7 +458,12 @@ def old_c(width, period):
 
 def readout_centre(width, period):
     """the firmware now: the centre row's readout after the stock frame time (us)"""
-    return int(period + (18600 if width >= 3840 else 11000))
+    return int(period + (18600 if width > 1920 else 11000))
+
+
+def readout_time(width, height):
+    """us; Open gate 3:2 is computed from the 4K line time, not measured"""
+    return 9000.0 if width <= 1920 else 23900.0 if width * 2 == height * 3 else 21000.0
 
 
 def repair(c, out, drop=0, focal_mm=None, chunk_starts=False, rebase=False):
@@ -480,7 +489,7 @@ def repair(c, out, drop=0, focal_mm=None, chunk_starts=False, rebase=False):
     vw, vh = c.video_size
     old_w = clip.get(1) or vw
     if clip.get(1) and vw and clip[1] != vw:
-        newR = 21000.0 if vw >= 3840 else 9000.0
+        newR = readout_time(vw, vh)
         shift = (old_c(vw, period) - newR / 2) - (old_c(clip[1], period) - R / 2)
         clip[1], clip[2], clip[11] = vw, vh, newR
         R, resize = newR, True
@@ -538,6 +547,8 @@ def repair(c, out, drop=0, focal_mm=None, chunk_starts=False, rebase=False):
         f.seek(c.track['off']); f.write(b''.join(slots))
         if c.layout != 'appended':
             to_appended(c, f)
+        else:
+            full_moov(c, f)
     print('%s: track written again (%d samples, %d without IMU data, frames moved %d earlier%s%s%s%s%s)%s'
           % (out, n, rebuilt, drop,
              ', focal %g mm where 0%s' % (focal_mm, ' (the clip\'s FocalLength tag)' if tagged else '') if focal_mm else '',
@@ -570,7 +581,45 @@ def to_appended(c, f):
     old_end = c.moov_at + moov_size - tl
     # the stock free box's header back where it was; zeros over the trak and the shrunk header
     f.seek(old_end); f.write(struct.pack('>I4s', free_size + tl, b'free') + bytes(tl))
-    f.seek(0, 2); f.write(struct.pack('>I4s', 8 + tl, b'moov') + c.trak)
+    f.seek(c.moov_at); moov = f.read(moov_size - tl)
+    f.seek(0, 2); f.write(second_moov(moov, c.trak))
+
+
+def second_moov(moov, trak):
+    """as the firmware writes it: the camera's boxes up to udta (chunk offsets are absolute), then the trak"""
+    end = next((at for typ, at, _, _ in boxes_in(moov, 8, len(moov)) if typ == b'udta'), len(moov))
+    own = bytearray(moov[8:end])
+    if own[4:8] != b'mvhd' or own[8]:
+        raise SystemExit('unexpected moov')
+    track_id = struct.unpack_from('>I', trak, find(trak, (8, len(trak)), [b'tkhd'])[0] + 12)[0]
+    struct.pack_into('>I', own, 104, track_id + 1)
+    return struct.pack('>I4s', 8 + len(own) + len(trak), b'moov') + own + trak
+
+
+def full_moov(c, f):
+    """the trak-only second moov of a clip (open copy f) becomes a complete one; False: it is one already"""
+    if c.layout != 'appended' or c.trak_in_moov != 8:
+        return False
+    typ, at, size, _ = c.top[-1]
+    if typ != b'moov' or size != 8 + len(c.trak):
+        raise SystemExit('the track\'s moov is not the last box of the file')
+    f.seek(at); f.write(second_moov(c.moov, c.trak)); f.truncate()
+    return True
+
+
+def copy_full_moov(c, out):
+    out = Path(out)
+    if out.exists():
+        raise SystemExit(f'{out} exists')
+    if c.layout != 'appended':
+        raise SystemExit('the track is inside the camera\'s moov: use --repair')
+    if c.trak_in_moov != 8:
+        raise SystemExit('the second moov already holds the clip\'s own tracks: nothing to do')
+    shutil.copyfile(c.path, out)
+    with open(out, 'r+b') as f:
+        full_moov(c, f)
+    print('%s: the second moov now holds the clip\'s own tracks too' % out)
+    return Clip(out)
 
 
 def gcsv(c, out):
@@ -609,6 +658,7 @@ def main():
                         'before 0c14d5e); newer ones read the clip itself')
     p.add_argument('--gcsv', metavar='OUT')
     p.add_argument('--repair', metavar='OUT')
+    p.add_argument('--full-moov', metavar='OUT')
     p.add_argument('--drop-first', type=int, default=0, metavar='N')
     p.add_argument('--focal-mm', type=float)
     p.add_argument('--chunk-starts', action='store_true')
@@ -616,6 +666,11 @@ def main():
     a = p.parse_args()
     c = Clip(a.clip)
     ok = summary(c)
+    if a.repair and a.full_moov:
+        raise SystemExit('--repair writes the complete moov already')
+    if a.full_moov:
+        c = copy_full_moov(c, a.full_moov)
+        ok = summary(c)
     if a.repair:
         c = repair(c, a.repair, a.drop_first, a.focal_mm, a.chunk_starts, a.rebase)
         ok = summary(c)

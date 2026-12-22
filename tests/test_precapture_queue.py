@@ -1014,6 +1014,17 @@ class QueueTests(unittest.TestCase):
         self.assertGreaterEqual(len(self.saved), 4)
         self.assertFalse(self.get(Q + 15 * 4))
 
+    def test_waits_for_the_long_frames_of_starlight_view(self):
+        self.automatic()
+        self.put(CLOCK, 100)
+        self.call('dark')                                # the last live-view frame of starlight view
+        for t in range(150, 700, 50):
+            self.assertEqual(self.cycle(t), BUSY, t)
+        self.assertFalse(self.writes)
+        self.assertEqual(self.cycle(750), BUSY)          # borrows the release settings
+        self.assertEqual(self.writes, self.BORROW)
+        self.assertEqual(self.cycle(800), STARTED)
+
     def test_full_press_before_focus_is_a_stock_shot(self):
         self.automatic()
         self.focus(0)

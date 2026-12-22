@@ -228,10 +228,13 @@ def nctg_exposure(data):
     return None
 
 
+def frame_height(width): return {3840: 2160, 3072: 2048}.get(width, 1080)
+
+
 def z30_mov(nf, fps, width, free=0x10000, moov_last=False, focal=12.0, exposure=(10, 500)):
     """ftyp, moov (mvhd, tmcd / vide / soun traks, udta / NCDT / NCTG), free, mdat of nf 64-byte frames"""
     vts, vd = file_rate(fps)
-    height = 2160 if width == 3840 else 1080
+    height = frame_height(width)
     dur = nf * vd
     matrix = struct.pack('>9I', 0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000)
     ftyp = box(b'ftyp', b'qt  ' + bytes(4) + b'qt  niko')
@@ -346,7 +349,7 @@ def decode_sample(buf):
 
 class Track:
     """The embedded clip: the original file byte for byte, then an mdat of the
-    samples and a second moov holding only the new trak; the track, its samples."""
+    samples and a second moov (the clip's boxes up to udta, then the new trak); the track, its samples."""
     def __init__(s, data, orig):
         data = bytes(data)
         assert data[:len(orig)] == bytes(orig), 'every byte of the stock file is kept'
@@ -358,10 +361,17 @@ class Track:
         nid = omoov[1] + 8 + 104
         s.next_id = struct.unpack_from('>I', orig, nid)[0]
         kids = boxes(data, moov2[1] + 8, moov2[1] + moov2[2])
-        assert [b[0] for b in kids] == [b'trak'], kids
-        t = kids[0]
+        own = []
+        for b in boxes(orig, omoov[1] + 8, omoov[1] + omoov[2]):
+            if b[0] == b'udta': break
+            own.append(b)
+        same = bytearray(orig[omoov[1] + 8:own[-1][1] + own[-1][2]])
+        struct.pack_into('>I', same, 104, s.next_id + 1)
+        assert [b[0] for b in kids] == [b[0] for b in own] + [b'trak'], kids
+        t = kids[-1]
         s.trak_len = t[2]
-        assert moov2[2] == 8 + t[2] and moov2[1] + moov2[2] == len(data)
+        assert data[moov2[1] + 8:t[1]] == same, 'the clip\'s own tracks, for players that take the last moov'
+        assert moov2[2] == 8 + len(same) + t[2] and moov2[1] + moov2[2] == len(data)
         tkhd = body(data, child(data, t, b'tkhd'))
         assert struct.unpack_from('>I', tkhd, 12)[0] == s.next_id
         mdia = child(data, t, b'mdia')
@@ -783,8 +793,8 @@ class Rig:
 def mode_of(width, period):
     """(C: the centre row's readout after the stock frame time = one capture period + 18.6 ms (4K) /
     11 ms (1080p), readout R, slot size)"""
-    c = int(period + (18600 if width >= 3840 else 11000))
-    return c, (21000 if width == 3840 else 9000), (640 if period > 25000 else 512 if period > 12000 else 384)
+    c = int(period + (18600 if width > 1920 else 11000))
+    return c, {3840: 21000, 3072: 23900}.get(width, 9000), (640 if period > 25000 else 512 if period > 12000 else 384)
 
 
 def f32(v): return struct.unpack('<f', struct.pack('<f', v))[0]
@@ -808,7 +818,7 @@ def check_clip(rig, c, imu_hz=200, synthetic_from=None):
     assert abs(T - c['cap']) < 0.002 * c['cap'], (T, c['cap'])
     C, R, slot = mode_of(c['width'], T)
     assert tr.slot == slot, (tr.slot, slot)
-    assert clip[1] == c['width'] and clip[2] == (2160 if c['width'] == 3840 else 1080) and clip[8] == imu_hz
+    assert clip[1] == c['width'] and clip[2] == frame_height(c['width']) and clip[8] == imu_hz
     assert clip[4] == clip[5] == f32(1e6 / T) and clip[6] == f32(tr.vts / tr.vdelta) and clip[11] == R, clip
     t1 = c['frames'][0][0]
     end = nf if synthetic_from is None else synthetic_from
@@ -819,7 +829,8 @@ def check_clip(rig, c, imu_hz=200, synthetic_from=None):
     pic = c['tvs'][:1] + c['tvs'][:nf - 1]
     want = [(tv_us(tv) or tag_us) if exp_mode == 'live' else tag_us for tv in pic]
     for k, fr in enumerate(tr.frames):
-        assert abs(fr[2] - fr[1] - R) < 0.01 and (fr[12], fr[13], fr[14], fr[15]) == (0.0, 289.0, 5600.0, 3150.0)
+        assert abs(fr[2] - fr[1] - R) < 0.01 and (fr[12], fr[13], fr[14], fr[15]) == (
+            (112.0, 27.0, 5376.0, 3584.0) if c['width'] == 3072 else (0.0, 289.0, 5600.0, 3150.0))
         assert abs(fr[1] - (C - R / 2 + k * T)) < 2, (k, fr[1], C - R / 2 + k * T)
         assert abs(fr[1] - (c['frames'][k][0] - t1 + C - R / 2)) < 300, (k, fr[1], c['frames'][k][0] - t1)
         # focal: the frame's, or (a record comes at the tick's end) the one before a change
@@ -1172,6 +1183,13 @@ def main(eg_path, choice_fn=None, keep_dir=None):
     c = rig.start('DSC_0040', fps=30000 / 1001, width=3840, ext='P4'); rig.run(1500); rig.stop(c); rig.settle(c)
     tr, rows, m = check_clip(rig, c)
     print("8f. e-VR sites stock; DSC_0040.~P4 -> DSC_0040.MP4 (4K, centre row %.1f ms after, readout 21 ms), %d samples" % (m['C'] / 1000, tr.nf))
+    stack.append(rig.stack_used())
+    # ---- 8h. Open gate 3:2 ------------------------------------------------------------
+    rig = Rig(img); rig.writer_init(width=3840)
+    c = rig.start('DSC_0041', fps=30000 / 1001, width=3072); rig.run(1500); rig.stop(c); rig.settle(c)
+    tr, rows, m = check_clip(rig, c)
+    check_embedded(rig, c, tr, glog(rig)[0])
+    print('8h. DSC_0041.MOV 3072x2048: 4K frame timing, the 3:2 area, readout %.1f ms, %d samples' % (m['R'] / 1000, tr.nf))
     stack.append(rig.stack_used())
     stack.append(stalls_and_failures(img))
     print('IMU-task stack used by the module (hook + embed + report): %d bytes' % max(stack))

@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Photo live-view indicator for the offline JPEG pre-capture controller."""
+import struct
 from functools import lru_cache
 
 from ...assembly import assemble, constant as c, invoke as call
@@ -46,10 +47,11 @@ def pixels(working):
 
 def add(plan, state, icon, previous, *, images=None, name='precapture_osd'):
     """Register before ready_banner.add. The renderer alone owns previous[2].
-    icon(state) returns 0 for nothing, else the number of the image (one or two W x H RGBA images,
+    icon(state) returns 0 for nothing, else the number of the image (W x H RGBA images,
     by default pre-capture's ready and working icons)."""
     templates = [icon_clip.template(plan, rgba, W, H, X, Y)
                  for rgba in images or (pixels(False), pixels(True))]
+    table = plan.alloc(struct.pack(f'<{1 + len(templates)}I', 0, *templates))
     clip_draw = icon_clip.function(plan)
 
     # Never call OpenVG from capture or file tasks. Erase only a previously
@@ -81,17 +83,14 @@ def add(plan, state, icon, previous, *, images=None, name='precapture_osd'):
         movw r0,#{osd.VG_BLEND};mov r1,r8;{call(osd.VG_SETI)}
         cmp r5,#0;beq remember;
       paint:
-        cmp r5,#2;beq working;{c('r1', templates[0])}b issue;
-      working:
-        {c('r1', templates[-1])}
-      issue:
+        {c('r1', table)}ldr.w r1,[r1,r5,lsl #2];
         mov r8,r1;mov r0,sp;movs r2,#0x5c;{call(0x10199BDC, thumb=False)}
         mov r0,sp;add r1,r8,#{icon_clip.TABLE};{call(clip_draw)}
       remember:
         str r5,[r4];str r7,[r4,#4];b out;
       away:
         ldr r0,[r4];cmp r0,#0;beq out;
-        movs r0,#3;str r0,[r4];
+        movs r0,#255;str r0,[r4];
       out:
         add sp,#0x60;pop {{r4-r8,pc}};
     ''', draw, 448))

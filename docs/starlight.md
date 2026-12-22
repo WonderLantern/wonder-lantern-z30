@@ -1,6 +1,6 @@
 # Z30 C 1.20 星光视图
 
-实验预设 `starlight` 需要在命令行显式选择，可以叠加到 `full`。默认构建不启用。参考 [Z8 的 d10 使用说明](https://onlinemanual.nikonimglib.com/z8/en/csmd_starlight_view_photo_lv_235.html) 的取景行为。三档时序由 Z30 原厂算法计算，Z8 的具体帧率和曝光策略未知。
+预设 `starlight` 从 2026-12-22 起包含在 `full` 中，每次开机默认关闭；与预拍摄、实况照片的配合见 [四项功能进入 full](capture-features-in-full.md)。参考 [Z8 的 d10 使用说明](https://onlinemanual.nikonimglib.com/z8/en/csmd_starlight_view_photo_lv_235.html) 的取景行为。三档时序由 Z30 原厂算法计算，Z8 的具体帧率和曝光策略未知。
 
 ## 用法与边界
 

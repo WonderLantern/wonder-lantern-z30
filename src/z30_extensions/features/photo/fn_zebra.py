@@ -39,7 +39,7 @@ SIZES = dict(fnkey_get=96, fnkey_labels=384, fnkey_open=160, fnkey_action=384,
 
 
 
-def prepare(plan, f, resources, allocation_size, star=False):
+def prepare(plan, f, resources, allocation_size, star=False, hidden=False):
     for name, size in SIZES.items():
         f[name] = plan.alloc(bytes(size))
     page_offset, state_offset = allocation_size, allocation_size + 44
@@ -81,8 +81,9 @@ def prepare(plan, f, resources, allocation_size, star=False):
         mov r0,r4;{call('show_error')}b done;
         root:mov r0,r4;{call('page_return')}
         done:movs r0,#0;pop {{r4-r6,pc}};'''
-    if star:
-        # Hidden page. Its three label slots belong to the visible starlight page.
+    if star or hidden:
+        # Hidden page. Its label, mark and title slots belong to the visible starlight,
+        # pre-capture and Live Photo pages.
         codes['fnkey_labels'] = 'movs r0,#0;bx lr;'
     return dict(page_offset=page_offset, state_offset=state_offset,
                 allocation_size=state_offset + 448, codes=codes)

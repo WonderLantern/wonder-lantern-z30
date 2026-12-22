@@ -907,5 +907,7 @@ u32 lp_status(struct live *s) {
     if (LOAD(s->result)) return 3+LOAD(s->result);
     return LOAD(s->mode) ? 1:0;
 }
+// A session, or profile 3 still owned after one: the photo memory is not back yet.
+u32 lp_busy(struct live *s) { return LOAD(s->step) || LOAD(s->owned) || LOAD(s->armed); }
 // Live-view icon: shown while Live Photo is on and can work.
 u32 lp_icon(struct live *s) { return LOAD(s->mode) && lp_status(s)!=3; }

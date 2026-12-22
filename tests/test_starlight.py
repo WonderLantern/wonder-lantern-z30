@@ -32,9 +32,8 @@ TRACE = ROOT / 'build/research/slow-p0.jsonl'
 
 
 class PresetTest(unittest.TestCase):
-    def test_opt_in(self):
-        self.assertNotIn('starlight', resolve_presets('full')[1])
-        self.assertIn('starlight', resolve_presets(['full', 'starlight'])[1])
+    def test_in_full(self):
+        self.assertIn('starlight', resolve_presets('full')[1])
         with self.assertRaisesRegex(ValueError, 'same timing hook'):
             build(b'', 'starlight', slow_preview=True)
 

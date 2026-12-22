@@ -15,8 +15,11 @@ The category row shows the choice, or why it cannot work: RAW+JPEG is selected, 
 is slower than 1/60 s, the image memory is taken, or a fault that only a restart clears.
 
 State after the 44-byte page object: +0 row, +4 fd, +8 unused, +12 row applied last + 1 (0: never).
-Text slots: root label and value use the Open gate rows' slots, which only the CMOS window research build writes;
+Text slots: root label and value take two that the hidden Fn page (photo/fn_zebra.py) lends;
 the picker has its own.
+
+With Live Photo in the build only one of the two is on: turning this one on turns Live Photo off
+and saves that too. It starts once Live Photo has given the photo memory back (precap_tick retries).
 """
 import struct
 from ...assembly import assemble, constant as c, invoke as n
@@ -27,7 +30,7 @@ PAGE_INDEX = 994   # 993 starlight
 LABELS = ('OFF', '3 frames', '5 frames')
 MODES = (0, 3, 2)  # pc_select values of the rows
 ROWS = 1           # the registered page; the choices are the picker's rows
-TITLE_SLOT = LABEL_SLOT = ROOT_SLOT = BLOCKS['open_gate'][0]
+TITLE_SLOT = LABEL_SLOT = ROOT_SLOT = BLOCKS['fnkey2'][0]
 MARK_SLOT = CURRENT_SLOT = ROOT_SLOT + 1
 MAGIC = 0x31435057  # WPC1
 TITLE = 'Pre-capture'
@@ -35,13 +38,14 @@ APPLIED = 12
 BUSY = 1           # pc_select: a burst or its files are still in progress
 # pc_status values the category row shows instead of the choice.
 PROBLEMS = {3: 'Restart camera', 6: 'No RAW+JPEG', 8: 'No memory', 10: 'Shutter too slow'}
-SIZES = dict(precap_get=96, precap_apply=128, precap_tick=96, precap_labels=384,
-             precap_open=160, precap_action=32, precap_pick=128, precap_save=640, precap_restore=640, precap_close=128)
+SIZES = dict(precap_get=96, precap_apply=160, precap_off=96, precap_tick=96, precap_labels=384,
+             precap_open=160, precap_action=32, precap_pick=160, precap_save=640, precap_restore=640, precap_close=128)
 
 
 def prepare(plan, f, resources, allocation_size):
     """After the choice picker, whose picker_show opens the choices."""
     controller = plan.features['jpeg_controller']
+    peer = plan.features.get('live_photo')
     queue, api = controller['state'], controller['functions']
     for name, size in SIZES.items():
         f[name] = plan.alloc(bytes(size))
@@ -66,12 +70,17 @@ def prepare(plan, f, resources, allocation_size):
         ldr r4,[r0];cmp r4,#{len(LABELS) - 1};it hi;movhi r4,#0;ready:'''
     codes['precap_get'] = f'''push {{r4,lr}};{call('get')}cmp r0,#0;beq done;
         {c('r1',state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'''
+    wait = f"cbz r4,go;{c('r0',peer['state'])}{n(peer['functions']['lp_busy'])}cmp r0,#0;bne done;go:" if peer else ''
     codes['precap_apply'] = f'''push {{r4-r6,lr}};{call('precap_get')}cmp r0,#0;beq done;
         mov r6,r0;ldr r5,[r6];mov r4,r5;cmp r4,#{len(LABELS) - 1};it hi;movhi r4,#0;
-        {c('r1',modes)}ldrb r1,[r1,r4];{c('r0',queue)}{c('r2',controller['media'])}
+        {wait}{c('r1',modes)}ldrb r1,[r1,r4];{c('r0',queue)}{c('r2',controller['media'])}
         {c('r3',plan.features['jpeg_callback'])}{n(api['pc_select'])}
         cmp r0,#{BUSY};beq done;adds r5,#1;str r5,[r6,#{APPLIED}];
         done:pop {{r4-r6,pc}};'''
+    # Live Photo is being turned on: this row off, applied and saved. Returns 1, or 0 when the save failed.
+    codes['precap_off'] = f'''push {{r4,lr}};{call('precap_get')}cbz r0,fine;ldr r1,[r0];cbz r1,fine;
+        movs r1,#0;str r1,[r0];str r1,[r0,#{APPLIED}];dmb ish;{call('precap_apply')}{call('precap_save')}pop {{r4,pc}};
+        fine:movs r0,#1;pop {{r4,pc}};'''
     # On every stock image draw: a few loads unless the saved row still has to be applied.
     codes['precap_tick'] = f'''push {{r4,lr}};
         {c('r0',UI_SERVICE_PHASE)}ldrb r0,[r0];subs r0,#1;cmp r0,#1;bhi done;
@@ -96,10 +105,10 @@ def prepare(plan, f, resources, allocation_size):
         done:movs r0,#0;pop {{r4,pc}};'''
     codes['precap_action'] = f"push {{r4,lr}};{call('precap_open')}pop {{r4,pc}};"
     # Picker callback (r0 choice, r1 picker page): 1 closes the picker, 0 leaves the error popup.
-    codes['precap_pick'] = f'''push {{r4-r6,lr}};mov r5,r0;mov r4,r1;
+    codes['precap_pick'] = f'''push {{r4-r6,lr}};mov r5,r0;mov r4,r1;movs r6,#1;PEER_OFF;
         {call('precap_get')}cmp r0,#0;beq done;str r5,[r0];movs r1,#0;str r1,[r0,#{APPLIED}];dmb ish;
         {call('precap_apply')}
-        {call('precap_save')}cmp r0,#1;beq done;
+        {call('precap_save')}ands r0,r6;cmp r0,#1;beq done;
         mov r0,r4;{call('show_error')}movs r0,#0;
         done:pop {{r4-r6,pc}};'''
     return dict(page_offset=page_offset, state_offset=state_offset,
@@ -107,6 +116,8 @@ def prepare(plan, f, resources, allocation_size):
 
 
 def finish(plan, f, extension, identifiers):
+    off = f"cbz r5,own;{n(f['live_off'])}mov r6,r0;own:" if 'live_off' in f else ''
+    extension['codes']['precap_pick'] = extension['codes']['precap_pick'].replace('PEER_OFF;', off)
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     # Registered before ready_banner.add, which calls every extra after a stock image draw.
