@@ -1,18 +1,38 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 import type { BuilderBridge } from './api';
-import { callApi, has, msgOf, setBridgeForTesting, setMethods } from './api';
+import { callApi, getBridge, has, msgOf, resolveBridge, setBridgeForTesting, setMethods } from './api';
 
 afterEach(() => {
   setBridgeForTesting(null);
   setMethods([]);
+  window.location.hash = '';
+  delete (window as { pywebview?: unknown }).pywebview;
 });
 
 function fakeBridge(call: BuilderBridge['call']): BuilderBridge {
   return { call } as unknown as BuilderBridge;
 }
+
+test('callApi 在无桥时也返回失败回复', async () => {
+  setBridgeForTesting(null);
+  await expect(callApi('anything')).resolves.toMatchObject({
+    ok: false,
+    key: 'failed',
+    detail: 'Error: bridge unavailable',
+    _error: true,
+  });
+});
+
+test('getBridge 返回注入的桥实例', () => {
+  const b = fakeBridge(async () => ({ ok: true }));
+  setBridgeForTesting(b);
+  expect(getBridge()).toBe(b);
+  setBridgeForTesting(null);
+  expect(getBridge()).toBeNull();
+});
 
 test('callApi 把桥异常包成失败回复而不 reject', async () => {
   setBridgeForTesting(fakeBridge(() => {
@@ -41,4 +61,111 @@ test('has 依赖 setMethods 注入的方法表', () => {
   expect(has('save_sound')).toBe(true);
   expect(has('convert_lut')).toBe(true);
   expect(has('boot')).toBe(false);
+});
+
+describe('resolveBridge', () => {
+  test('已注入测试桥时直接返回，不看 hash 也不包 pywebview', async () => {
+    const b = fakeBridge(async () => ({ ok: true }));
+    setBridgeForTesting(b);
+    window.location.hash = '#mock';
+    await expect(resolveBridge()).resolves.toBe(b);
+  });
+
+  test('hash 含 mock 时使用 canned mock 后端', async () => {
+    window.location.hash = '#mock';
+    const b = await resolveBridge();
+    const boot = await b.boot();
+    expect(boot).toMatchObject({ language: 'zh' });
+    expect(getBridge()).toBe(b);
+  });
+
+  test('pywebview 已就绪时包装其 api，缺方法时报错', async () => {
+    (window as { pywebview?: unknown }).pywebview = {
+      api: {
+        boot: async () => ({ language: 'en' }),
+        choose_folder: async (current: string) => current,
+      },
+    };
+    const b = await resolveBridge();
+    await expect(b.boot()).resolves.toEqual({ language: 'en' });
+    await expect(b.choose_folder('E:\\x')).resolves.toBe('E:\\x');
+    // 版本参数有默认值；未注册的方法返回 reject 而不是抛同步异常
+    await expect(b.commits()).rejects.toThrow('pywebview api has no method commits');
+    await expect(b.call('inspect_card')).rejects.toThrow('pywebview api has no method call');
+  });
+
+  test('pywebview 未就绪时等 pywebviewready 事件', async () => {
+    let resolved: BuilderBridge | null = null;
+    const p = resolveBridge().then(b => {
+      resolved = b;
+      return b;
+    });
+    // 事件未派发前 promise 挂起（无超时回落 —— 旧页同款语义）
+    await Promise.resolve();
+    expect(resolved).toBeNull();
+    (window as { pywebview?: unknown }).pywebview = { api: { boot: async () => ({ language: 'zh' }) } };
+    window.dispatchEvent(new Event('pywebviewready'));
+    const b = await p;
+    await expect(b.boot()).resolves.toEqual({ language: 'zh' });
+  });
+
+  test('包装后的每个命名方法都转发到 pywebview api（含默认参数）', async () => {
+    const seen: Array<[string, unknown[]]> = [];
+    const api = new Proxy({}, {
+      get(_target, prop: string) {
+        return (...args: unknown[]) => {
+          seen.push([prop, args]);
+          return Promise.resolve({ ok: true });
+        };
+      },
+    });
+    (window as { pywebview?: unknown }).pywebview = { api };
+    const b = await resolveBridge();
+    await b.boot();
+    await b.save_settings({ mirror: 'direct' });
+    await b.versions(false);
+    await b.commits();
+    await b.commits('dev');
+    await b.select_version({ kind: 'builtin', name: '' });
+    await b.cancel_download();
+    await b.version_status();
+    await b.speed_state();
+    await b.speed_test();
+    await b.sample_images();
+    await b.choose_source();
+    await b.choose_folder('E:\\x');
+    await b.choose_folder();
+    await b.choose_cube();
+    await b.choose_np3();
+    await b.open_folder('E:\\out');
+    await b.open_url('https://example.invalid');
+    await b.builder_update();
+    await b.shutdown();
+    await b.call('inspect_card', ['E:\\'], true);
+    await b.call('check_source');
+    expect(seen).toEqual([
+      ['boot', []],
+      ['save_settings', [{ mirror: 'direct' }]],
+      ['versions', [false]],
+      ['commits', ['main']],
+      ['commits', ['dev']],
+      ['select_version', [{ kind: 'builtin', name: '' }]],
+      ['cancel_download', []],
+      ['version_status', []],
+      ['speed_state', []],
+      ['speed_test', []],
+      ['sample_images', []],
+      ['choose_source', []],
+      ['choose_folder', ['E:\\x']],
+      ['choose_folder', ['']],
+      ['choose_cube', []],
+      ['choose_np3', []],
+      ['open_folder', ['E:\\out']],
+      ['open_url', ['https://example.invalid']],
+      ['builder_update', []],
+      ['shutdown', []],
+      ['call', ['inspect_card', ['E:\\'], true]],
+      ['call', ['check_source', [], false]],
+    ]);
+  });
 });

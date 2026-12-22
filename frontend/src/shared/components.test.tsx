@@ -37,6 +37,32 @@ test('CompareSlider 初始 50%，ArrowLeft 后变为 48%', () => {
   expect(slider.getAttribute('aria-valuenow')).toBe('50');
 });
 
+test('CompareSlider 指针拖动：按下捕获后跟随 clientX，未捕获的移动被忽略', () => {
+  const { container } = render(<CompareSlider left={<div>原图</div>} right={<div>效果</div>} />);
+  const box = container.querySelector('.cmp') as HTMLElement;
+  const slider = screen.getByRole('slider');
+  expect(slider.getAttribute('aria-valuenow')).toBe('50');
+  // jsdom 没有 pointer capture —— 按元素补齐，模拟浏览器“按下即捕获”的语义
+  const captured = new Set<number>();
+  const rect = { left: 100, top: 0, width: 200, height: 40, right: 300, bottom: 40, x: 100, y: 0 } as DOMRect;
+  box.getBoundingClientRect = () => rect;
+  box.setPointerCapture = (id: number) => { captured.add(id); };
+  box.hasPointerCapture = (id: number) => captured.has(id);
+  // 没有任何按下的 move 必须被忽略（拖动处理只认已捕获的 pointerId）
+  fireEvent.pointerMove(box, { pointerId: 9, clientX: 300 });
+  expect(slider.getAttribute('aria-valuenow')).toBe('50');
+  // 按下手柄：clientX 150 → (150-100)/200 = 25%，且该指针被捕获
+  fireEvent.pointerDown(slider, { pointerId: 7, clientX: 150 });
+  expect(slider.getAttribute('aria-valuenow')).toBe('25');
+  expect(captured.has(7)).toBe(true);
+  // 按住拖到容器右缘：clientX 300 → 100%
+  fireEvent.pointerMove(box, { pointerId: 7, clientX: 300 });
+  expect(slider.getAttribute('aria-valuenow')).toBe('100');
+  // 其他 pointerId 的 move 依旧被忽略
+  fireEvent.pointerMove(box, { pointerId: 8, clientX: 150 });
+  expect(slider.getAttribute('aria-valuenow')).toBe('100');
+});
+
 test('TargetCard 有驱动器时选择卡隐藏自定义输入', () => {
   const onSelectDrive = vi.fn();
   const onCustomChange = vi.fn();

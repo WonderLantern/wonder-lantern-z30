@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { resolveBridge, setBridgeForTesting } from '../bridge/api';
 import { createMockApi, parseScenarios } from './mockApi';
 
@@ -12,6 +12,7 @@ function asRec(r: unknown): Record<string, unknown> {
 afterEach(() => {
   window.location.hash = '';
   setBridgeForTesting(null);
+  vi.useRealTimers();
 });
 
 test('默认场景：inspect_card E:\\ 返回 match 且 16 个空 NP3 槽', async () => {
@@ -66,4 +67,56 @@ test('resolveBridge 在 #mock 时接入 mock 后端', async () => {
   const b = await resolveBridge();
   const boot = await b.boot();
   expect(boot.builder).toBe('preview');
+});
+
+test('模拟后端的其余方法：构建、预览、np3、设置合并与 choose 家族', async () => {
+  const api = createMockApi();
+  await expect(api.call('check_source')).resolves.toBe('ok');
+  await expect(api.call('list_drives')).resolves.toHaveLength(1);
+  await expect(api.call('build', ['loader'])).resolves.toMatchObject({ ok: true, files: ['E:\\EG209020.BIN'] });
+  await expect(api.call('build', ['patch'])).resolves.toMatchObject({ ok: true, files: ['E:\\Z30\\WL.PATCH'] });
+  await expect(api.call('preview_lut')).resolves.toMatchObject({ ok: true, size: 2 });
+  await expect(api.call('convert_builtin_lut')).resolves.toMatchObject({ ok: false, key: 'lut_failed', detail: 'preview' });
+  await expect(api.call('inspect_np3_file', ['C:/x/Flex.np3'])).resolves.toMatchObject({ ok: true, stem: 'MockNP3', name: 'Flex.np3', version: '0310' });
+  await expect(api.call('convert_cloud_np3')).resolves.toMatchObject({ ok: false, key: 'np3_failed' });
+  await expect(api.call('delete_cloud_np3_slot', ['E:\\', 3])).resolves.toMatchObject({ ok: true });
+  await expect(api.call('no_such_method')).resolves.toMatchObject({ ok: false, key: 'failed', detail: 'preview' });
+  const boot = await api.boot();
+  expect(boot).toMatchObject({ language: 'zh', builder: 'preview', frozen: false, selection: null });
+  expect(boot.mirrors).toHaveLength(3);
+  expect(boot.settings).toMatchObject({ mirror: 'auto', advanced: false });
+  await expect(api.speed_state()).resolves.toMatchObject({ running: false, best: 'ghproxy' });
+  await expect(api.speed_test()).resolves.toMatchObject({ running: false, best: '' });
+  await expect(api.commits()).resolves.toMatchObject({ ok: true });
+  await expect(api.save_settings({ mirror: 'ghfast', advanced: true })).resolves.toMatchObject({ mirror: 'ghfast', advanced: true });
+  // 合并而非整体替换：未提及的字段保留
+  await expect(api.save_settings({})).resolves.toMatchObject({ mirror: 'ghfast', advanced: true });
+  await expect(api.versions()).resolves.toMatchObject({ online: true, stale: false });
+  await expect(api.choose_source()).resolves.toBeNull();
+  await expect(api.choose_folder('E:\\')).resolves.toBeNull();
+  await expect(api.choose_cube()).resolves.toBeNull();
+  await expect(api.choose_np3()).resolves.toEqual([]);
+  await expect(api.sample_images()).resolves.toEqual([]);
+  await expect(api.open_folder('E:\\')).resolves.toBe(true);
+  await expect(api.open_url('https://x')).resolves.toBe(true);
+  await expect(api.builder_update()).resolves.toMatchObject({ ok: true, newer: false });
+  await expect(api.cancel_download()).resolves.toBe(true);
+  await expect(api.shutdown()).resolves.toBeUndefined();
+  await expect(api.version_status()).resolves.toMatchObject({ state: 'idle' });
+});
+
+test('select_version 模拟下载：200ms 增量直至就绪并携带方法表', async () => {
+  vi.useFakeTimers();
+  const api = createMockApi();
+  await api.select_version({ kind: 'release', name: 'v0.7.0', sha: 'x' });
+  await expect(api.version_status()).resolves.toMatchObject({ state: 'downloading', done: 0, total: 12900000 });
+  await vi.advanceTimersByTimeAsync(200);
+  await expect(api.version_status()).resolves.toMatchObject({ state: 'downloading', done: 2500000 });
+  // 5 个 tick 后累计 15 000 000 ≥ 12 900 000 → ready
+  await vi.advanceTimersByTimeAsync(1000);
+  const st = await api.version_status();
+  expect(st).toMatchObject({ state: 'ready', sel: { name: 'v0.7.0' } });
+  expect(st.methods).toContain('convert_lut');
+  expect(st.methods).toContain('inspect_cube');
+  await expect(api.cancel_download()).resolves.toBe(true);
 });

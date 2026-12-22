@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { has, setBridgeForTesting, setMethods, type BuilderBridge } from '../bridge/api';
-import type { BootInfo, VersionStatus } from '../bridge/types';
+import type { BootInfo, VersionStatus, VersionsInfo } from '../bridge/types';
 import { getLang, setLang } from '../i18n/i18n';
 import { appStore, initialAppState } from '../state/appStore';
 import { initialTargetState, targetStore } from '../state/targetStore';
@@ -123,4 +123,348 @@ test('缺少 #app 挂载点时入口抛错', async () => {
   vi.resetModules();
   document.body.innerHTML = '';
   await expect(import('../main')).rejects.toThrow('找不到 #app 挂载点');
+});
+
+// ---------------------------------------------------------------------------
+// 新增覆盖：boot 分支（boot 抛错 / idle→boot2 下载流）、版本 chip 全态、
+// 更新横幅、TabBar 切页与主题 effect。
+// ---------------------------------------------------------------------------
+
+/** 空闲桥：boot 成功、版本链路停在 idle，外壳完整渲染且零下载动作。 */
+function idleBridge(over: Partial<BuilderBridge> = {}): BuilderBridge {
+  return {
+    boot: async (): Promise<BootInfo> => ({
+      language: 'zh',
+      builder: '1.0.0',
+      code: 'preview',
+      frozen: false,
+      settings: { mirror: 'auto', custom_prefix: '', advanced: false },
+      mirrors: [],
+      selection: null,
+    }),
+    versions: async () => null,
+    select_version: async () => ({ ok: true }),
+    version_status: async () => ({ state: 'idle' }),
+    open_url: async () => null,
+    ...over,
+  } as BuilderBridge;
+}
+
+test('boot 抛错时 bootError 落库，chip 为 — 且版本点 busy', async () => {
+  const b = {
+    boot: async () => {
+      throw new Error('boom');
+    },
+  } as unknown as BuilderBridge;
+  render(<App bridge={b} />);
+  await waitFor(() => expect(appStore.getState().bootError).toContain('boom'));
+  const chip = document.querySelector('button.chip') as HTMLButtonElement;
+  expect(chip.textContent?.trim()).toBe('—');
+  expect(chip.querySelector('.dot')?.className).toContain('busy');
+});
+
+test('vstat idle → boot2 下载流：选内置版本→轮询下载→ready 落地 initial', async () => {
+  vi.useFakeTimers();
+  try {
+    const vers: VersionsInfo = {
+      online: true,
+      error: '',
+      mirror: 'auto',
+      checked_at: 0,
+      stale: false,
+      latest: null,
+      releases: [],
+      tags: [],
+      branches: [],
+      downloaded: [],
+      builtin: { label: '1.2.0', is_latest: false },
+    };
+    let polls = 0;
+    const selectVersion = vi.fn(async () => ({ ok: true }));
+    const call = vi.fn(async (method: string) =>
+      method === 'initial'
+        ? {
+            presets: ['full'],
+            full: [],
+            titles: {},
+            labels: {},
+            mods: [],
+            drives: [],
+            outputs: { patch: '', loader: '', lut: '', sound: '', np3: '' },
+            builtin_luts: [],
+          }
+        : [],
+    );
+    const b = {
+      ...idleBridge(),
+      versions: async () => vers,
+      select_version: selectVersion,
+      version_status: async () => {
+        polls += 1;
+        if (polls === 1) return { state: 'idle' };
+        if (polls === 2) {
+          return { state: 'downloading', sel: { kind: 'builtin', name: '' }, done: 524288, total: 1048576 };
+        }
+        return { state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['list_drives'] };
+      },
+      call,
+    } as unknown as BuilderBridge;
+    render(<App bridge={b} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(selectVersion).toHaveBeenCalledWith({ kind: 'builtin', name: '' });
+    expect(appStore.getState().vstat.state).toBe('downloading');
+    // chip 下载中：百分比进度 + busy 点
+    const chipDl = screen.getByRole('button', { name: /下载 程序内置 1\.2\.0 50%/ });
+    expect(chipDl.querySelector('.dot')?.className).toContain('busy');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(appStore.getState().vstat.state).toBe('ready');
+    expect(targetStore.getState().versionReady).toBe(true);
+    expect(call.mock.calls.some(c => c[0] === 'initial')).toBe(true);
+    // chip 就绪（latest 缺失 → 「有新版本」占位后缀）
+    expect(screen.getByRole('button', { name: /程序内置 1\.2\.0/ })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('版本 chip 全态：idle/下载(MB 与 %)/加载/就绪(最新·旧版·离线)/错误', async () => {
+  const SHA2 = 'b'.repeat(40);
+  const SHA3 = 'c'.repeat(40);
+  const vers: VersionsInfo = {
+    online: true,
+    error: '',
+    mirror: 'auto',
+    checked_at: 0,
+    stale: false,
+    latest: { name: 'v1.2.0', sha: SHA2 },
+    releases: [{ name: 'v1.2.0', sha: SHA2 }],
+    tags: [],
+    branches: [],
+    downloaded: [{ sha: SHA2, label: 'v1.2.0', cached: true }],
+    builtin: { label: '1.2.0', is_latest: false },
+  };
+  render(<App bridge={idleBridge()} />);
+  await screen.findByRole('tab', { name: '构建' });
+  const chip = (): HTMLButtonElement => document.querySelector('button.chip') as HTMLButtonElement;
+  const dot = (): string | undefined => chip().querySelector('.dot')?.className;
+  // idle：— + busy 点
+  expect(chip().textContent?.trim()).toBe('—');
+  expect(dot()).toContain('busy');
+  // downloading：无 total → MB 兜底；有 total → 百分比
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vstat: { state: 'downloading', sel: { kind: 'release', name: 'v1.1.0', sha: SHA3 }, done: 2097152 },
+    }));
+  });
+  expect(chip().textContent).toContain('下载 v1.1.0 2 MB');
+  act(() => {
+    appStore.setState(s => ({ ...s, vstat: { ...s.vstat, done: 786432, total: 1048576 } }));
+  });
+  expect(chip().textContent).toContain('下载 v1.1.0 75%');
+  // starting
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vstat: { state: 'starting', sel: { kind: 'release', name: 'v1.1.0', sha: SHA3 } },
+    }));
+  });
+  expect(chip().textContent).toContain('加载 …');
+  // ready：sha 命中 latest → 最新 + ok 点
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vers,
+      vstat: { state: 'ready', sel: { kind: 'release', name: 'v1.2.0', sha: SHA2 } },
+    }));
+  });
+  expect(chip().textContent).toContain('v1.2.0 · 最新');
+  expect(dot()).toContain('ok');
+  // ready 旧版本 + 离线：有新版本 + 离线后缀
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vers: { ...vers, online: false, error: 'net down' },
+      vstat: { state: 'ready', sel: { kind: 'release', name: 'v1.1.0', sha: SHA3 } },
+    }));
+  });
+  expect(chip().textContent).toContain('v1.1.0 · 有新版本 v1.2.0 · 离线');
+  // error → 无法获取 + bad 点
+  act(() => {
+    appStore.setState(s => ({ ...s, vstat: { state: 'error', sel: null, key: 'failed' } }));
+  });
+  expect(chip().textContent).toContain('无法获取');
+  expect(dot()).toContain('bad');
+});
+
+test('更新横幅：镜像与 GitHub 下载按钮、无镜像时隐藏镜像按钮、✕ 关闭', async () => {
+  const openUrl = vi.fn(async () => null);
+  render(<App bridge={idleBridge({ open_url: openUrl })} />);
+  await screen.findByRole('tab', { name: '构建' });
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      updateBanner: { latest: '2.1.0', url: 'https://github/x', mirrorUrl: 'https://mirror/x' },
+    }));
+  });
+  expect(screen.getByText('⬆ 构建器有新版本 2.1.0')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '镜像下载' }));
+  fireEvent.click(screen.getByRole('button', { name: 'GitHub' }));
+  expect(openUrl).toHaveBeenNthCalledWith(1, 'https://mirror/x');
+  expect(openUrl).toHaveBeenNthCalledWith(2, 'https://github/x');
+  fireEvent.click(screen.getByRole('button', { name: '✕' }));
+  expect(appStore.getState().updateBanner).toBeNull();
+  expect(screen.queryByText('⬆ 构建器有新版本 2.1.0')).toBeNull();
+  // 无镜像地址：仅 GitHub 按钮
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      updateBanner: { latest: '2.2.0', url: 'https://github/y', mirrorUrl: '' },
+    }));
+  });
+  expect(screen.getByText('⬆ 构建器有新版本 2.2.0')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '镜像下载' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'GitHub' }));
+  expect(openUrl).toHaveBeenLastCalledWith('https://github/y');
+});
+
+test('TabBar 切换标签更新 appStore 与 targetStore 页面', async () => {
+  render(<App bridge={idleBridge()} />);
+  await screen.findByRole('tab', { name: '构建' });
+  expect(screen.getByRole('tab', { name: '照片 LUT' }).getAttribute('aria-selected')).toBe('false');
+  fireEvent.click(screen.getByRole('tab', { name: '照片 LUT' }));
+  expect(screen.getByRole('tab', { name: '照片 LUT' }).getAttribute('aria-selected')).toBe('true');
+  expect(appStore.getState().tab).toBe('lut');
+  expect(targetStore.getState().page).toBe('lut');
+  fireEvent.click(screen.getByRole('tab', { name: '构建' }));
+  expect(targetStore.getState().page).toBe('build');
+  expect(screen.getByRole('tab', { name: '构建' }).getAttribute('aria-selected')).toBe('true');
+});
+
+test('主题 effect：jsdom 无 matchMedia 时 auto→dark，light→light', async () => {
+  render(<App bridge={idleBridge()} />);
+  await screen.findByRole('tab', { name: '构建' });
+  expect(document.documentElement.dataset.theme).toBe('dark');
+  act(() => {
+    appStore.setState(s => ({ ...s, theme: 'light' }));
+  });
+  expect(document.documentElement.dataset.theme).toBe('light');
+  act(() => {
+    appStore.setState(s => ({ ...s, theme: 'dark' }));
+  });
+  expect(document.documentElement.dataset.theme).toBe('dark');
+  // 存在 matchMedia 的真实浏览器：auto 跟随系统浅色
+  const mq = { matches: true, addEventListener: (): void => undefined, removeEventListener: (): void => undefined };
+  (window as unknown as { matchMedia?: unknown }).matchMedia = vi.fn(() => mq);
+  try {
+    act(() => {
+      appStore.setState(s => ({ ...s, theme: 'auto' }));
+    });
+    expect(document.documentElement.dataset.theme).toBe('light');
+  } finally {
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia;
+  }
+});
+
+test('启动即 ready：方法表注入、initial 落地，驱动器变化后自动选卡', async () => {
+  vi.useFakeTimers();
+  try {
+    const vers: VersionsInfo = {
+      online: true,
+      error: '',
+      mirror: 'auto',
+      checked_at: 0,
+      stale: false,
+      latest: null,
+      releases: [],
+      tags: [],
+      branches: [],
+      downloaded: [],
+      builtin: { label: '1.2.0', is_latest: false },
+    };
+    // ready 直达路径不经过 runBoot2 的 loadVersions —— 预置版本信息让 chip 带上内置标签
+    appStore.setState(s => ({ ...s, vers }));
+    let drives: unknown[] = [];
+    const call = vi.fn(async (method: string) => {
+      if (method === 'initial') {
+        return {
+          presets: ['full'],
+          full: [],
+          titles: {},
+          labels: {},
+          mods: [],
+          drives: [],
+          outputs: { patch: '', loader: '', lut: '', sound: '', np3: '' },
+          builtin_luts: [],
+        };
+      }
+      if (method === 'inspect_card') return { ok: true, status: 'match', card_version: '1.2.0', expected_version: '1.2.0' };
+      return drives;
+    });
+    const b = {
+      ...idleBridge(),
+      versions: async () => vers,
+      version_status: async () => ({
+        state: 'ready',
+        sel: { kind: 'builtin', name: '' },
+        methods: ['initial', 'list_drives', 'inspect_card'],
+      }),
+      call,
+    } as unknown as BuilderBridge;
+    render(<App bridge={b} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(appStore.getState().vstat.state).toBe('ready');
+    expect(targetStore.getState().versionReady).toBe(true);
+    expect(call.mock.calls.some(c => c[0] === 'initial')).toBe(true);
+    expect(screen.getByRole('button', { name: /程序内置 1\.2\.0/ })).toBeTruthy();
+    // 2.5 s 轮询发现新驱动器 → 无选中目标时自动选卡并检查
+    drives = [drive];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(targetStore.getState().mode).toBe('drive');
+    expect(targetStore.getState().path).toBe('E:\\');
+    const inspect = call.mock.calls.filter(c => c[0] === 'inspect_card').pop();
+    expect(inspect?.[1]).toEqual(['E:\\', '', false]);
+    // 非构建页的插卡门控（isUntouched）：切到 LUT 页，先拔卡再插新卡
+    fireEvent.click(screen.getByRole('tab', { name: '照片 LUT' }));
+    expect(targetStore.getState().page).toBe('lut');
+    drives = [];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(targetStore.getState().mode).toBeNull();
+    const second = { ...drive, path: 'F:\\', name: 'F: (NIKON Z 30)', has_loader_info: false };
+    drives = [second];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(targetStore.getState().mode).toBe('drive');
+    expect(targetStore.getState().path).toBe('F:\\');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('顶栏：版本徽章打开版本模态框，齿轮打开设置模态框', async () => {
+  render(<App bridge={idleBridge()} />);
+  await screen.findByRole('tab', { name: '构建' });
+  expect(screen.queryByText('选择版本')).toBeNull();
+  fireEvent.click(document.querySelector('button.chip') as HTMLButtonElement);
+  expect(screen.getByText('选择版本')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '✕' }));
+  expect(screen.queryByText('选择版本')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '⚙' }));
+  expect(screen.getByText('设置')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '✕' }));
+  expect(screen.queryByText('设置')).toBeNull();
 });

@@ -170,6 +170,8 @@ let inspectTicket = 0;
 export async function inspectTarget(requestAccess = false): Promise<void> {
   const st0 = targetStore.getState();
   const page = st0.page;
+  // 声音页没有共享卡检查语义：完全无操作，连 cardBusy 也不碰（旧页同款）。
+  if (page === 'sound') return;
   const folder = pageTarget(page, st0);
   const ticket = ++inspectTicket;
   if (!folder) {
@@ -185,8 +187,6 @@ export async function inspectTarget(requestAccess = false): Promise<void> {
     if (has('inspect_card')) ci = await callApi('inspect_card', [folder, '', true], requestAccess);
   } else if (page === 'np3') {
     if (has('inspect_np3_slots') && st0.versionReady) ci = await callApi('inspect_np3_slots', [folder], requestAccess);
-  } else {
-    return;
   }
   const st1 = targetStore.getState();
   if (ticket !== inspectTicket || pageTarget(page, st1) !== folder) return;
