@@ -142,7 +142,7 @@ def seed_record(plan, menu_object, callback, name):
         plan.edit(record, struct.pack('<I', callback | 1), name)
 
 
-def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, lut_sd=False, lut_cube_text=None, lut_size=17,
+def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
         build_tag='dev', resident_id=None, feature_count=None):
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
@@ -153,13 +153,15 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if sum(map(bool, (cmos_dump, cmos_trace, cmos_spi, cmos_window))) > 1:
         raise ValueError('Choose one CMOS research page: dump, trace, spi or window')
     cmos_dump = cmos_dump or cmos_trace or cmos_spi or cmos_window
+    if live_photo and (wireless or bitrate or precapture_probe or lut_sd or cmos_dump or cmos_window):
+        raise ValueError('The Live Photo page takes the bitrate slot: build it without the bitrate, wireless and research pages')
     if cmos_dump and (wireless or bitrate or precapture_probe or lut_sd):
         raise ValueError('CMOS data dump needs the independent experimental page slot')
     if wireless and bitrate:
         raise ValueError('Wireless research menu and bitrate menu currently share one owned page slot')
     if mods and modules:
         raise ValueError('The card Mods page and the research SD module host share one text slot block')
-    bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
+    bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump or live_photo
     # A menu tab is always grouped, so its root has the status page even without feature pages.
     grouped = bool(menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl)
     if not (sound or grouped):
@@ -359,6 +361,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if bitrate:
         if lut_sd:
             from ..lut import ui as bu
+        elif live_photo:
+            from ..research import live_photo_ui as bu
         elif precapture_probe == 'jpeg':
             from ..research import precapture_ui as bu
         elif precapture_probe:

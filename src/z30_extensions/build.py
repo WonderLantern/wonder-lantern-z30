@@ -68,7 +68,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False, fn_dial_log=False,
           oversampled_1080p=False, shot_timing=False, nlog_trial=None, cmos_window=None,
-          precapture_jpeg=None):
+          precapture_jpeg=None, live_photo=None):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -194,6 +194,12 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         if not card or not menu_tab or 'bitrate-slowmo-uncap' in features or cmos_window:
             raise ValueError('JPEG pre-capture is a card research build with the menu tab, without the bitrate page')
         precapture_jpeg(plan)
+    if live_photo:
+        # research (card builds): Live Photo on the menu's video page, docs/live-photo.md.
+        # live_photo(plan) installs the code and hooks and sets plan.features['live_photo'].
+        if not card or not menu_tab or 'bitrate-slowmo-uncap' in features or cmos_window or precapture_jpeg:
+            raise ValueError('Live Photo is a card research build with the menu tab, without the bitrate page')
+        live_photo(plan)
     # The menu tab always brings the framework: its root has at least the status page.
     # The card Core brings it for its Mods page (Experimental > Mods, features/card/mods_ui.py).
     if (menu_tab or module_host or (card and core_api) or 'shutter-sound' in features
@@ -212,6 +218,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
             cmos_window=bool(cmos_window), precapture_probe='jpeg' if precapture_jpeg else False,
+            live_photo=bool(live_photo),
             build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
     if cmos_window:
         # research (card builds): CMOS readout-window page + read-only PTP 0x9FF1,
