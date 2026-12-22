@@ -53,3 +53,9 @@
   --accent-text: #f0b543;
   --accent-soft: rgba(226, 162, 31, 0.16);
 }
+
+/* 页面底色与前景走 token（旧页 body 底色的等价物；深色 #1c1c1e）。 */
+body {
+  background: var(--canvas);
+  color: var(--ink);
+}

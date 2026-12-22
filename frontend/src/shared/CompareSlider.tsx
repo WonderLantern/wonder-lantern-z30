@@ -23,7 +23,15 @@ export function CompareSlider(props: CompareSliderProps): JSX.Element {
     setPct(Math.max(0, Math.min(100, p)));
   };
   return (
-    <div className="cmp" ref={box}>
+    <div
+      className="cmp"
+      ref={box}
+      onPointerMove={e => {
+        // 按下后 setPointerCapture 把后续 pointermove 重定向到容器本身，
+        // 移动处理必须挂在容器上才会触发；未拖动时 hasPointerCapture 为假。
+        if (box.current?.hasPointerCapture(e.pointerId)) move(e.clientX);
+      }}
+    >
       <div className="cmp-left">{props.left}</div>
       <div className="cmp-right" style={{ clipPath: `inset(0 0 0 ${pct}%)` }}>{props.right}</div>
       <div
@@ -41,9 +49,6 @@ export function CompareSlider(props: CompareSliderProps): JSX.Element {
         onPointerDown={e => {
           box.current?.setPointerCapture(e.pointerId);
           move(e.clientX);
-        }}
-        onPointerMove={e => {
-          if (box.current?.hasPointerCapture(e.pointerId)) move(e.clientX);
         }}
       />
     </div>

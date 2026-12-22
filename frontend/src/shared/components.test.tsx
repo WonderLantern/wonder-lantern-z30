@@ -40,20 +40,26 @@ test('CompareSlider 初始 50%，ArrowLeft 后变为 48%', () => {
 test('TargetCard 有驱动器时选择卡隐藏自定义输入', () => {
   const onSelectDrive = vi.fn();
   const onCustomChange = vi.fn();
-  const { rerender } = render(
-    <TargetCard page="build" drives={drives} out={'E:\\'} onSelectDrive={onSelectDrive} onBrowse={() => undefined} onCustomChange={onCustomChange} />,
-  );
+  const base = { page: 'build' as const, drives, onSelectDrive, onBrowse: () => undefined, onCustomChange };
+  const { rerender } = render(<TargetCard {...base} out={'E:\\'} />);
   const select = screen.getByRole('combobox') as HTMLSelectElement;
   expect(select.value).toBe('E:\\');
   expect(screen.queryByRole('textbox')).toBeNull();
   fireEvent.change(select, { target: { value: '' } });
+  expect(onSelectDrive).toHaveBeenCalledWith('');
+  // 真实页面对 '' 的处理是把 out 换成本地默认输出 —— 输入框随之出现
+  rerender(<TargetCard {...base} out={'C:/WL/output/patch'} />);
   const input = screen.getByRole('textbox') as HTMLInputElement;
-  expect(input.value).toBe('E:\\');
-  fireEvent.change(input, { target: { value: 'C:/out' } });
-  expect(onCustomChange).toHaveBeenCalledWith('C:/out');
+  expect(input.value).toBe('C:/WL/output/patch');
+  expect(select.value).toBe('');
+  fireEvent.change(input, { target: { value: '  E:\\  ' } });
+  expect(onCustomChange).toHaveBeenCalledWith('  E:\\  ');
+  // 输入的路径修剪后等于驱动器路径 → 下拉吸收该卷名并隐藏输入框（旧页行为）
+  rerender(<TargetCard {...base} out={'  E:\\  '} />);
+  expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('E:\\');
+  expect(screen.queryByRole('textbox')).toBeNull();
   fireEvent.change(select, { target: { value: 'E:\\' } });
   expect(onSelectDrive).toHaveBeenCalledWith('E:\\');
-  expect(screen.queryByRole('textbox')).toBeNull();
   // 无驱动器：只有输入框和浏览按钮
   rerender(<TargetCard page="lut" drives={[]} out="C:/o/lut" onSelectDrive={onSelectDrive} onBrowse={() => undefined} onCustomChange={onCustomChange} />);
   expect(screen.queryByRole('combobox')).toBeNull();

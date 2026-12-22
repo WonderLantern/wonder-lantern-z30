@@ -141,9 +141,8 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
 
   const togglePick = (id: string): void => {
     if (busy) return;
-    setPicked(prev => prev.includes(id)
-      ? prev.filter(x => x !== id)
-      : prev.length < LUT_SLOTS ? [...prev, id] : prev);
+    // 不在点选时设上限：超过 16 个由 goDisabled + 越界提示接管（旧页同款）。
+    setPicked(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
     setResult(null);
   };
 

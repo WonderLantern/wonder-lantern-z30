@@ -15,7 +15,7 @@ import type {
 } from '../../bridge/types';
 import { t } from '../../i18n/i18n';
 import { appStore, type BuilderUpdateBanner } from '../../state/appStore';
-import { applyInitial, checkSource, inspectTarget, targetStore } from '../../state/targetStore';
+import { applyInitial, checkSource, inspectTarget, setVersionReady, targetStore } from '../../state/targetStore';
 
 /** Poll cadence while a version downloads/starts (brief pins 2 s; the old
  *  page used 300 ms). */
@@ -173,7 +173,9 @@ async function pollVersion(bridge: BuilderBridge): Promise<void> {
   appStore.setState(s => ({ ...s, vstat: st }));
   if (st.state === 'ready') {
     setMethods(st.methods ?? []);
-    if (!prevReady) await landInitial(bridge);
+    // 版本就绪后解锁构建门槛与 NP3 检查（App 启动路径同款，旧页无此分叉）。
+    setVersionReady(true);
+    if (!prevReady) await landInitial();
     return;
   }
   if (st.state === 'downloading' || st.state === 'starting') {

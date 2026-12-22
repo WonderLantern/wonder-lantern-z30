@@ -430,6 +430,7 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
         <div className="wave">
           <canvas
             ref={canvasRef}
+            data-testid="wave-canvas"
             onPointerDown={onCanvasPointerDown}
             onPointerMove={onCanvasPointerMove}
             onPointerUp={onCanvasPointerEnd}
@@ -466,7 +467,7 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
               value={gainDb}
               onChange={e => { setGainDb(parseFloat(e.target.value) || 0); setClipped(false); }}
             />
-            <span className="mono">{`${gainDb > 0 ? '+' : ''}${gainDb} dB`}</span>
+            <span className="mono" data-testid="gain-value">{`${gainDb > 0 ? '+' : ''}${gainDb} dB`}</span>
           </label>
         </div>
       </div>

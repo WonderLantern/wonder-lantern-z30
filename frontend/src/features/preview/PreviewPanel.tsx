@@ -230,6 +230,7 @@ export function PreviewPanel(props: PreviewPanelProps): JSX.Element | null {
         <span className="sp" />
         <select
           className="sel"
+          data-testid="pv-pick"
           value={current?.key ?? ''}
           hidden={items.length === 0}
           onChange={e => setSelKey(e.target.value)}
@@ -240,11 +241,11 @@ export function PreviewPanel(props: PreviewPanelProps): JSX.Element | null {
       </h2>
       {img && afterData ? (
         <CompareSlider
-          left={<canvas ref={leftRef} width={img.src.w} height={img.src.h} style={CANVAS_MAX} />}
-          right={<canvas ref={rightRef} width={img.src.w} height={img.src.h} style={{ width: '100%', height: '100%', display: 'block' }} />}
+          left={<canvas ref={leftRef} data-testid="pv-canvas" width={img.src.w} height={img.src.h} style={CANVAS_MAX} />}
+          right={<canvas ref={rightRef} data-testid="pv-canvas-after" width={img.src.w} height={img.src.h} style={{ width: '100%', height: '100%', display: 'block' }} />}
         />
       ) : img ? (
-        <canvas ref={leftRef} width={img.src.w} height={img.src.h} style={CANVAS_MAX} />
+        <canvas ref={leftRef} data-testid="pv-canvas" width={img.src.w} height={img.src.h} style={CANVAS_MAX} />
       ) : null}
       <div className="pv-thumbs">
         {images.map((p, i) => (

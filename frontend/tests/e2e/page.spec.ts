@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+import { expect, test, type Locator, type Page } from '@playwright/test'
+
+import { PAGE_URL, openApp } from './helpers'
+
+// 断言一律落在用户可见行为上（可见文案、可点按钮、画布像素），选择器优先
+// accessible name / role；画布类控件用 data-testid。四个页面常驻挂载
+// （App.tsx 的 hidden div），跨页同名控件一律 filter({ visible: true }) 收窄
+// 到当前页。新前端在 #mock 下由假接口驱动（mockApi.ts:5 的场景旗标）。
+
+const vis = (loc: Locator): Locator => loc.filter({ visible: true })
+
+/** 画布上按比例取一点的颜色（新前端左右两层画布，分隔条是 clip 不是像素）。 */
+function pixelAt(page: Page, loc: Locator, fx: number, fy: number): Promise<[number, number, number] | null> {
+  return loc.evaluate(
+    (c: HTMLCanvasElement, p: { fx: number; fy: number }) => {
+      const g = c.getContext('2d')
+      if (!g) return null
+      const d = g.getImageData(Math.floor(c.width * p.fx), Math.floor(c.height * p.fy), 1, 1).data
+      return [d[0], d[1], d[2]] as [number, number, number]
+    },
+    { fx, fy },
+  )
+}
+
+test('四个标签页可切换', async ({ page }) => {
+  await openApp(page, '#mock')
+  await expect(page.getByRole('tab', { name: '构建' })).toBeVisible()
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  await expect(page.getByRole('button', { name: '内置' })).toBeVisible()
+  await expect(page.getByText('点选预设（可多选）')).toBeVisible()
+  await page.getByRole('tab', { name: '云创色彩' }).click()
+  await expect(page.getByRole('button', { name: '选择 .NP3 文件…' })).toBeVisible()
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await expect(vis(page.getByRole('button', { name: '导出快门声音' }))).toBeVisible()
+})
+
+test('不带 mock 时不落假数据', async ({ page }) => {
+  await page.goto(PAGE_URL)
+  // 桥缺席：main.tsx 等 resolveBridge 才渲染 —— 零渲染、零假数据
+  await expect(page.getByText('E: (NIKON Z 30)')).toHaveCount(0)
+  await expect(page.getByText('电影质感')).toHaveCount(0)
+  await expect(page.getByText('示例 1.wav')).toHaveCount(0)
+  const ready = await page.evaluate(() => (window as unknown as { __APP_READY__?: boolean }).__APP_READY__ === true)
+  expect(ready).toBe(false)
+})
+
+test('照片 LUT 页的多槽位写入', async ({ page }) => {
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  // 显式切到卡驱动器：卷名落卡后槽位检查看到槽 1 已占用 → 自动从 LUT02 起
+  const drive = page.getByTestId('lut-drive-select')
+  await drive.selectOption('')
+  await drive.selectOption('E:\\')
+  await page.getByRole('button', { name: '电影质感' }).click()
+  await expect(page.getByText('已选 1/16 · 从 LUT02 起依次写入')).toBeVisible()
+  await expect(page.getByText('→ E:\\Z30\\LUT\\LUT02.YF4')).toBeVisible()
+  const go = vis(page.getByRole('button', { name: '写入 LUT' }))
+  await expect(go).toBeEnabled()
+  await page.getByRole('button', { name: '夜景' }).click()
+  await expect(page.getByText('已选 2/16 · 从 LUT02 起依次写入')).toBeVisible()
+  await expect(page.getByText('→ E:\\Z30\\LUT\\LUT02–03.YF4')).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '写入 2 个 LUT' }))).toBeEnabled()
+  await vis(page.getByRole('button', { name: '清空' })).click()
+  await expect(page.getByText('点选预设（可多选）')).toBeVisible()
+  await expect(go).toBeDisabled()
+})
+
+test('云创色彩页的卷名与授权', async ({ page }) => {
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '云创色彩' }).click()
+  const drive = page.getByTestId('np3-drive-select')
+  const folder = page.getByTestId('np3-folder-input')
+  // 旧测试同款：先切本地文件夹拿到默认输出，再验卷名逐字与 E:\ 吸收
+  await drive.selectOption('')
+  await expect(folder).toHaveValue('C:/WL/output/np3')
+  await folder.fill('/Volumes/NIKON Z 30 ')
+  await expect(folder).toHaveValue('/Volumes/NIKON Z 30 ')
+  await folder.fill('  E:\\  ')
+  await expect(drive).toHaveValue('E:\\')
+  await expect(folder).toBeHidden()
+  await expect(page.getByText('尚未选择配方')).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '写入云创色彩' }))).toBeDisabled()
+})
+
+test('快门声音页冒烟', async ({ page }) => {
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await expect(page.getByText('示例：')).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '导出快门声音' }))).toBeDisabled()
+  for (const n of ['1', '2', '3', '4']) {
+    await expect(page.getByRole('button', { name: n, exact: true })).toBeVisible()
+  }
+  await page.locator('label:has-text("增益") input[type="range"]').fill('6')
+  await expect(page.getByTestId('gain-value')).toHaveText('+6 dB')
+})
+
+test('构建页冒烟：下载源与构建完成', async ({ page }) => {
+  await openApp(page, '#mock')
+  await page.getByRole('button', { name: '⚙' }).click()
+  await expect(page.getByText('下载源')).toBeVisible()
+  await expect(page.getByRole('radio', { name: 'ghfast.top' })).toBeVisible()
+  // “自动选最快的”行会显示当前最快镜像的名字，故用“镜像名+最快”收窄到镜像行
+  await expect(page.getByRole('radio', { name: /gh-proxy\.com最快/ })).toBeVisible()
+  await expect(page.getByRole('radio', { name: 'GitHub' })).toBeVisible()
+  await expect(page.getByText('不可用')).toBeVisible()
+  await page.getByRole('button', { name: '✕' }).click()
+  await page.getByRole('button', { name: '写入功能', exact: true }).click()
+  await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '打开文件夹' }))).toBeEnabled()
+})
+
+test('预览面板的基础行为', async ({ page }) => {
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  await expect(page.getByRole('button', { name: '肤色与色卡' })).toBeVisible()
+  const pick = page.getByTestId('pv-pick')
+  await expect(pick).toBeVisible()
+  await pick.selectOption({ label: '电影质感' })
+  await expect(pick).toContainText('电影质感')
+  const left = page.getByTestId('pv-canvas')
+  const right = page.getByTestId('pv-canvas-after')
+  await expect(right).toBeVisible()
+  // 左层是原图、右层是 LUT 结果：同一点像素必然漂移（网格取回后）
+  await expect
+    .poll(async () => {
+      const b = await pixelAt(page, left, 0.3, 0.3)
+      const a = await pixelAt(page, right, 0.3, 0.3)
+      if (!b || !a) return 0
+      return Math.abs(b[0] - a[0]) + Math.abs(b[1] - a[1]) + Math.abs(b[2] - a[2])
+    }, { timeout: 5000 })
+    .toBeGreaterThan(10)
+  // 拖动分隔条到 25%
+  const cmp = await page.locator('.cmp').boundingBox()
+  if (!cmp) throw new Error('对比视图未渲染')
+  await page.mouse.move(cmp.x + cmp.width * 0.5, cmp.y + cmp.height * 0.5)
+  await page.mouse.down()
+  await page.mouse.move(cmp.x + cmp.width * 0.25, cmp.y + cmp.height * 0.5)
+  await page.mouse.up()
+  await expect(page.locator('.cmp-handle')).toHaveAttribute('aria-valuenow', '25')
+})
+
+test('主题与语言切换', async ({ page }) => {
+  await openApp(page, '#mock')
+  await page.getByRole('button', { name: '⚙' }).click()
+  await page.getByRole('button', { name: '主题：自动' }).click()
+  await page.getByRole('button', { name: '主题：浅色' }).click()
+  await expect(page.getByRole('button', { name: '主题：深色' })).toBeVisible()
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(28, 28, 30)')
+  await page.getByRole('button', { name: '主题：深色' }).click()
+  await page.getByRole('button', { name: 'English' }).click()
+  // 模态框开着时 radix Dialog 会把背景从无障碍树里藏起来，先关再断言页签
+  await page.getByRole('button', { name: '✕' }).click()
+  await expect(page.getByRole('tab', { name: 'Build' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Shutter sound' })).toBeVisible()
+})
+
+test('照片 LUT 越界：17 个预设禁用写入并显示范围提示', async ({ page }) => {
+  await openApp(page, '#mock+overflow')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const drive = page.getByTestId('lut-drive-select')
+  await drive.selectOption('')
+  await drive.selectOption('E:\\')
+  const chips = page.locator('.lut-grid .lp')
+  for (let i = 0; i < 17; i++) await chips.nth(i).click()
+  await expect(page.getByText('已选 17/16 · 从 LUT02 起依次写入')).toBeVisible()
+  await expect(page.getByRole('button', { name: '写入 17 个 LUT' })).toBeDisabled()
+  await expect(page.getByText('超出 LUT16，请减少预设或选择更早的起始槽位').first()).toBeVisible()
+})
+
+test('云创色彩授权待决：显示允许访问且写入禁用', async ({ page }) => {
+  await openApp(page, '#mock+access')
+  await page.getByRole('tab', { name: '云创色彩' }).click()
+  const drive = page.getByTestId('np3-drive-select')
+  // 选中卡驱动器触发带 requestAccess 的槽位检查 → 授权待决
+  await drive.selectOption('')
+  await drive.selectOption('E:\\')
+  await expect(vis(page.getByText('请在 macOS 窗口中确认存储卡'))).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '允许访问…' }))).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '写入云创色彩' }))).toBeDisabled()
+})
+
+test('快门声音示例与导出成功反馈', async ({ page }) => {
+  await openApp(page, '#mock+sound')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await page.getByRole('button', { name: '1', exact: true }).click()
+  await expect(page.getByText(/示例 1\.wav/)).toBeVisible()
+  await vis(page.getByRole('button', { name: '导出快门声音' })).click()
+  await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '打开文件夹' }))).toBeEnabled()
+})
+
+test('预览分隔条支持键盘左右微调', async ({ page }) => {
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const handle = page.locator('.cmp-handle')
+  await expect(handle).toBeVisible()
+  await expect(handle).toHaveAttribute('aria-valuenow', '50')
+  await handle.focus()
+  await page.keyboard.press('ArrowLeft')
+  await expect(handle).toHaveAttribute('aria-valuenow', '48')
+})
