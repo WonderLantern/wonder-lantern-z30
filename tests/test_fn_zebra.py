@@ -293,7 +293,7 @@ class EndToEndTest(unittest.TestCase):
         from z30_extensions.features.photo import photo_lut as pl
         from z30_extensions.host.photo_lut import MIPU_BLOCK_BYTES, MIPU_BLOCK_OFFSET, MIPU_MAGIC, YF4_HEADER_BYTES, YF4_MAGIC
         hdr = bytearray(YF4_HEADER_BYTES)
-        struct.pack_into('<4I', hdr, 0, YF4_MAGIC, 1, YF4_HEADER_BYTES, 64 * 1024 * 1024)
+        struct.pack_into('<4I', hdr, 0, YF4_MAGIC, pl.DLTP_VERSION, YF4_HEADER_BYTES, pl.DLTP_PAYLOAD_BYTES)
         hdr[48:48 + 12] = b'Fuji Velvia\0'
         struct.pack_into('<I', hdr, MIPU_BLOCK_OFFSET, MIPU_MAGIC)
         files = {'A:\\Z30\\LUT\\LUT02.YF4': bytes(hdr)}
@@ -426,7 +426,7 @@ class EndToEndTest(unittest.TestCase):
 
         def make_yf4(title):
             hdr = bytearray(YF4_HEADER_BYTES)
-            struct.pack_into('<4I', hdr, 0, YF4_MAGIC, 1, YF4_HEADER_BYTES, 64 * 1024 * 1024)
+            struct.pack_into('<4I', hdr, 0, YF4_MAGIC, pl.DLTP_VERSION, YF4_HEADER_BYTES, pl.DLTP_PAYLOAD_BYTES)
             if title:
                 raw = title.encode('ascii') + b'\0'
                 hdr[48:48 + len(raw)] = raw
