@@ -8,6 +8,7 @@ Tags and branches come from git's smart-HTTP ref advertisement
 MIRRORS passes through; a version's code is GitHub's archive zip of one commit.
 Downloaded trees are kept under user_data_dir()/sources/<commit>/.
 """
+import http.client
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import xml.etree.ElementTree as ET
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -25,7 +27,8 @@ REPO = 'WonderLantern/wonder-lantern-z30'
 GITHUB = f'https://github.com/{REPO}'
 API = f'https://api.github.com/repos/{REPO}'
 
-# Prefixes put in front of a https://github.com/... URL. 'auto' tries them in order.
+# Prefixes put in front of a https://github.com/... URL. 'auto' uses the fastest one (SpeedTest);
+# this order only decides between sources without a result.
 MIRRORS = (
     dict(id='ghproxyorg', name='gh-proxy.org', prefix='https://gh-proxy.org/', cn=True),
     dict(id='ghproxyhk', name='hk.gh-proxy.org (香港)', prefix='https://hk.gh-proxy.org/', cn=True),
@@ -76,8 +79,11 @@ def normalize_prefix(prefix):
     return prefix if prefix.endswith('/') else prefix + '/'
 
 
-def candidates(mirror='auto', custom='', chinese=True, preferred=None):
-    """[(mirror id, prefix)] to try, best first."""
+def candidates(mirror='auto', custom='', chinese=True, speeds=None):
+    """[(mirror id, prefix)] to try, best first.
+
+    SPEEDS ({mirror id: seconds, or None when it failed}, SpeedTest.results()) orders 'auto':
+    fastest first, then the ones without a result yet, then the ones that failed."""
     by_id = {m['id']: m['prefix'] for m in MIRRORS}
     if mirror == 'custom':
         prefix = normalize_prefix(custom)
@@ -89,9 +95,11 @@ def candidates(mirror='auto', custom='', chinese=True, preferred=None):
     ids = [m['id'] for m in MIRRORS if m['cn']] + ['direct']
     if not chinese:
         ids = ['direct'] + [i for i in ids if i != 'direct']
-    if preferred in ids:
-        ids.remove(preferred)
-        ids.insert(0, preferred)
+    if speeds:
+        def rank(mid):
+            seconds = speeds.get(mid, -1)
+            return (2, 0) if seconds is None else (1, 0) if seconds < 0 else (0, seconds)
+        ids.sort(key=rank)
     return [(i, by_id[i]) for i in ids]
 
 
@@ -118,6 +126,79 @@ def fetch(url, mirrors, timeout=8, validate=None):
         except (urllib.error.URLError, OSError, ValueError) as error:
             errors.append(f'{mid}: {getattr(error, "reason", error)}')
     raise OSError('; '.join(errors) or 'no mirror')
+
+
+# ---------------------------------------------------------------- speed test
+
+PROBE_URL = f'{GITHUB}/archive/refs/heads/main.zip'    # the same kind of file download() fetches
+PROBE_BYTES = 256 * 1024
+PROBE_TIMEOUT = 8                       # seconds; a slower source counts as failed
+SPEED_TTL = 600                         # seconds a finished test is used before testing again
+
+
+def probe(prefix):
+    """Seconds to get the first PROBE_BYTES of a code archive through PREFIX, None if it fails."""
+    start = time.monotonic()
+    got = b''
+    try:
+        with _open(prefix + PROBE_URL, PROBE_TIMEOUT) as resp:
+            while len(got) < PROBE_BYTES:
+                chunk = resp.read(1 << 14)
+                if not chunk:
+                    break
+                got += chunk
+                if not got.startswith(b'PK'[:len(got)]) or time.monotonic() - start > PROBE_TIMEOUT:
+                    return None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    return time.monotonic() - start if got.startswith(b'PK') else None
+
+
+class SpeedTest:
+    """Probes every source at the same time.
+
+    The first one to finish is the fastest, so results() returns then; the others keep
+    filling in the order of the fallbacks."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._results = {}
+        self._started = None
+        self._run = 0
+
+    def _done(self):
+        return len(self._results) == len(MIRRORS)
+
+    def start(self):
+        """Begin a test unless one is running or its result is recent (and found a source)."""
+        with self._cond:
+            if self._started is not None:
+                if not self._done():
+                    return
+                if any(s is not None for s in self._results.values()) and time.monotonic() - self._started < SPEED_TTL:
+                    return
+            self._results, self._started = {}, time.monotonic()
+            self._run += 1
+            for m in MIRRORS:
+                threading.Thread(target=self._probe, args=(self._run, m['id'], m['prefix']), daemon=True).start()
+
+    def _probe(self, run, mid, prefix):
+        seconds = None
+        try:
+            seconds = probe(prefix)
+        finally:
+            with self._cond:
+                if run == self._run:
+                    self._results[mid] = seconds
+                    self._cond.notify_all()
+
+    def results(self, everything=False):
+        """{mirror id: seconds or None}, once the fastest source (or EVERYTHING) is in."""
+        self.start()
+        with self._cond:
+            self._cond.wait_for(lambda: self._done() or (
+                not everything and any(s is not None for s in self._results.values())), PROBE_TIMEOUT * 2)
+            return dict(self._results)
 
 
 # ---------------------------------------------------------------- refs

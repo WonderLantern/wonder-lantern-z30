@@ -445,7 +445,7 @@ const TEXT = {
     sound_exists: '文件已存在：{d}', sound_failed: '导出失败：{d}',
     next_sound: ['相机：扩展菜单 › 快门声音，选择该文件并开启静音拍摄。'], next_sound_local: ['把文件复制到存储卡根目录（SHUTTER 文件夹一起）。', '相机：扩展菜单 › 快门声音，选择该文件并开启静音拍摄。'],
     drive_custom: '本地文件夹', not_supported: '此版本不支持该功能',
-    settings: '设置', mirror: '下载源', m_auto: '自动（推荐）', m_custom: '自定义前缀…', advanced: '高级模式',
+    settings: '设置', mirror: '下载源', m_auto: '自动：测速后用最快的', m_testing: '测速中…', m_down: '不可用', m_custom: '自定义前缀…', advanced: '高级模式',
     advanced_hint: '可构建任意标签、分支或提交', builder: '构建器', check_update: '检查更新', checking: '检查中…',
     up_to_date: '已是最新', update_found: '构建器有新版本 {v}',
     bundled_code: '程序内置的固件代码：{v}。构建器版本与 WL.PATCH 版本无关，构建时可在「代码版本」中选择任一固件版本。', dl_mirror: '镜像下载', dl_github: 'GitHub',
@@ -519,7 +519,7 @@ const TEXT = {
     sound_exists: 'File exists: {d}', sound_failed: 'Export failed: {d}',
     next_sound: ['Camera: Extensions › Shutter sound, pick the file and turn on silent photography.'], next_sound_local: ['Copy the file (with its SHUTTER folder) to the card root.', 'Camera: Extensions › Shutter sound, pick the file and turn on silent photography.'],
     drive_custom: 'Local folder', not_supported: 'This version does not support this',
-    settings: 'Settings', mirror: 'Download source', m_auto: 'Automatic (recommended)', m_custom: 'Custom prefix…', advanced: 'Advanced mode',
+    settings: 'Settings', mirror: 'Download source', m_auto: 'Automatic: fastest by speed test', m_testing: 'testing…', m_down: 'unavailable', m_custom: 'Custom prefix…', advanced: 'Advanced mode',
     advanced_hint: 'Build any tag, branch or commit', builder: 'Builder', check_update: 'Check for updates', checking: 'Checking…',
     up_to_date: 'Up to date', update_found: 'Builder {v} is available',
     bundled_code: 'Firmware code built in: {v}. The builder version is unrelated to the WL.PATCH version; pick any firmware version under Code version.', dl_mirror: 'Mirror download', dl_github: 'GitHub',
@@ -810,11 +810,21 @@ function openSettings() {
   const opts = [['auto', t('m_auto')], ...S.boot.mirrors.map(m => [m.id, m.name]), ['custom', t('m_custom')]];
   sel.innerHTML = opts.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('');
   sel.value = S.settings.mirror;
+  showMirrorSpeeds();
   $('customPrefix').value = S.settings.custom_prefix || '';
   $('customPrefix').classList.toggle('hidden', S.settings.mirror !== 'custom');
   $('advToggle').checked = !!S.settings.advanced;
   $('builderVer').textContent = S.boot.builder;
   renderSettingsText();
+}
+async function showMirrorSpeeds() {
+  const names = Object.fromEntries(S.boot.mirrors.map(m => [m.id, m.name]));
+  const opt = id => $('mirrorSel').querySelector(`option[value="${id}"]`);
+  opt('auto').textContent = `${t('m_auto')} · ${t('m_testing')}`;
+  const ms = await api.mirror_speeds().catch(() => ({}));
+  const ok = Object.keys(ms).filter(id => ms[id] !== null).sort((a, b) => ms[a] - ms[b]);
+  for (const id of Object.keys(ms)) if (opt(id)) opt(id).textContent = `${names[id]} · ${ms[id] === null ? t('m_down') : (ms[id] / 1000).toFixed(1) + ' s'}`;
+  opt('auto').textContent = t('m_auto') + (ok.length ? ` · ${names[ok[0]]}` : '');
 }
 function renderSettingsText() {
   $('langBtn').textContent = t('lang');
@@ -2089,6 +2099,7 @@ function mockApi() {
     select_version: async sel => { status = {state: 'downloading', sel, done: 0, total: 12900000, mirror: 'ghfast'};
       const tick = () => { status.done += 2500000; if (status.done >= status.total) status = {state: 'ready', sel, methods: Object.keys(backend).concat(['convert_lut', 'inspect_cube'])}; else setTimeout(tick, 200); };
       setTimeout(tick, 200); return {ok: true}; },
+    mirror_speeds: async () => ({ghfast: 640, ghproxy: 420, direct: null}),
     version_status: async () => status, cancel_download: async () => true,
     commits: async () => ({ok: true, commits: [{sha: '833b10f0000000000000000000000000000000ab', title: 'Core API v8', date: '2026-12-08'}]}),
     call: async (m, args) => backend[m] ? backend[m](...args) : {ok: false, key: 'failed', detail: 'preview'},

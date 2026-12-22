@@ -417,24 +417,28 @@ class Api:
         self._job = 0
         self._status = dict(state='idle')
         self._cancel = False
+        self._speed = repo.SpeedTest()
 
     # -- settings and mirrors
     def _settings(self):
         s = read_settings()
         mirror = s.get('mirror') if s.get('mirror') in repo.MIRROR_IDS else 'auto'
-        return dict(mirror=mirror, custom_prefix=s.get('custom_prefix', ''), advanced=bool(s.get('advanced')),
-                    last_mirror=s.get('last_mirror', ''))
+        return dict(mirror=mirror, custom_prefix=s.get('custom_prefix', ''), advanced=bool(s.get('advanced')))
 
     def _mirrors(self):
+        """The sources to try, best first; 'auto' waits until the speed test has its fastest one."""
         s = self._settings()
-        return repo.candidates(s['mirror'], s['custom_prefix'], self._lang == 'zh', s['last_mirror'] or None)
+        speeds = self._speed.results() if s['mirror'] == 'auto' else None
+        return repo.candidates(s['mirror'], s['custom_prefix'], self._lang == 'zh', speeds)
 
-    def _note_mirror(self, mid):
-        if mid and mid not in ('cache', 'custom'):
-            write_settings(last_mirror=mid)
+    def mirror_speeds(self):
+        """{mirror id: milliseconds, or None when it failed} of every source, for the settings."""
+        return {mid: None if s is None else round(s * 1000) for mid, s in self._speed.results(everything=True).items()}
 
     def boot(self):
         s = self._settings()
+        if s['mirror'] == 'auto':
+            self._speed.start()
         return dict(language=self._lang, builder=builder_version(), code=bundled_code_version(),
                     settings=s, frozen=frozen(),
                     mirrors=[dict(id=m['id'], name=m['name']) for m in repo.MIRRORS],
@@ -467,7 +471,6 @@ class Api:
                 self._refs_fetched = time.time()
                 self._refs_mirror = used
                 self._online = True
-                self._note_mirror(used)
                 repo.save_refs_cache(self._refs, used)
             except OSError as exc:
                 self._online = False
@@ -564,9 +567,8 @@ class Api:
 
                     def progress(done, total, mid):
                         self._set_status(job, state='downloading', sel=sel, done=done, total=total, mirror=mid)
-                    src, used = repo.download(sha, label, self._mirrors(), progress=progress,
+                    src, _ = repo.download(sha, label, self._mirrors(), progress=progress,
                                               cancelled=lambda: self._cancel or job != self._job)
-                    self._note_mirror(used)
             self._set_status(job, state='starting', sel=sel)
             worker = Worker(src, label, self._base)
             if worker.info.get('min_builder', 1) > PROTOCOL:

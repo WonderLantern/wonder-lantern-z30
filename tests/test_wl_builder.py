@@ -98,10 +98,48 @@ class RepoTests(unittest.TestCase):
         self.assertEqual(ids(repo.candidates('auto', chinese=True)), expected_cn)
         self.assertGreaterEqual(len(expected_cn), 8)
         self.assertEqual(ids(repo.candidates('auto', chinese=False))[0], 'direct')
-        self.assertEqual(ids(repo.candidates('auto', chinese=True, preferred='ghproxy'))[0], 'ghproxy')
+        speeds = {'direct': 0.9, 'ghproxy': 0.4, 'ghproxyorg': None}
+        ranked = ids(repo.candidates('auto', chinese=True, speeds=speeds))
+        self.assertEqual((ranked[:2], ranked[-1]), (['ghproxy', 'direct'], 'ghproxyorg'))
+        self.assertEqual(sorted(ranked), sorted(expected_cn))
+        self.assertEqual(ids(repo.candidates('auto', chinese=True, speeds=dict.fromkeys(expected_cn))), expected_cn)
         self.assertEqual(ids(repo.candidates('direct'))[0], 'direct')
         self.assertEqual(repo.candidates('custom', 'https://m.example/gh'), [('custom', 'https://m.example/gh/'), ('direct', '')])
         self.assertEqual(repo.candidates('custom', 'ftp://x'), [('direct', '')])
+
+    def test_speed_test_returns_with_the_fastest_source(self):
+        import threading
+        release = threading.Event()
+        self.addCleanup(release.set)
+        times = {m['prefix']: None for m in repo.MIRRORS}
+        times['https://tvv.tw/'] = 0.2
+
+        def fake_probe(prefix):
+            if prefix == '':
+                release.wait(10)
+                return 5.0
+            return times[prefix]
+        with patch.object(repo, 'probe', side_effect=fake_probe) as probe:
+            test = repo.SpeedTest()
+            first = test.results()                      # does not wait for the slow one
+            self.assertEqual(first['tvv'], 0.2)
+            self.assertNotIn('direct', first)
+            release.set()
+            self.assertEqual(test.results(everything=True)['direct'], 5.0)
+            self.assertEqual(probe.call_count, len(repo.MIRRORS))       # recent: not tested again
+        with patch.object(repo, 'probe', return_value=None) as probe:
+            test = repo.SpeedTest()
+            self.assertEqual(set(test.results().values()), {None})
+            test.results()
+            self.assertEqual(probe.call_count, 2 * len(repo.MIRRORS))   # nothing worked: tested again
+
+    def test_probe_wants_an_archive(self):
+        big = b'PK' + bytes(repo.PROBE_BYTES)
+        for body, good in ((big, True), (b'PK\x03\x04', True), (b'<html>', False), (b'', False)):
+            with patch.object(repo, '_open', return_value=FakeResp(body)):
+                self.assertEqual(repo.probe('https://m/') is not None, good, body[:8])
+        with patch.object(repo, '_open', side_effect=OSError('down')):
+            self.assertIsNone(repo.probe('https://m/'))
 
     def test_fetch_falls_through_mirrors(self):
         calls = []
@@ -182,6 +220,7 @@ class ApiRuleTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         for target in (patch.object(repo, 'user_data_dir', return_value=Path(self.tmp.name)),
+                       patch.object(repo, 'probe', return_value=None),      # no network
                        patch.object(app, 'app_folder', return_value=Path(self.tmp.name))):
             target.start()
             self.addCleanup(target.stop)

@@ -104,7 +104,7 @@ If access is denied, check the builder's Removable Volumes permission in **Syste
 The program is only a builder: the code that builds the firmware is downloaded per version from the GitHub repository (about 13 MB; downloaded versions are kept), so **a new release does not need a new program**: it is used automatically the next time you start.
 
 - **Normally only the newest release** (a commit with a `v` tag) can be built. Click the version at the top right to see all releases; older ones are locked.
-- **Download source**: ⚙ Settings → Download source. "Automatic" tries the ghfast.top, gh-proxy.com and ghproxy.net mirrors and then GitHub directly (GitHub first on non-Chinese systems), and remembers the last one that worked. You can also fix one mirror or enter your own prefix (such as `https://example.com/`, put in front of the GitHub address).
+- **Download source**: ⚙ Settings → Download source. "Automatic" tests every mirror and GitHub itself at the same time on each start (256 KB each) and uses the fastest, moving to the next one if it fails; the settings show each result. You can also fix one mirror or enter your own prefix (such as `https://example.com/`, put in front of the GitHub address).
 - **Offline**: without a connection the newest release downloaded before is used, or the version built into the program.
 - **Advanced mode**: ⚙ Settings → Advanced mode. Unlocks any tag, branch, recent commit (or a 40-character commit SHA), the built-in version and a local source folder, for testing.
 - **Updating the builder itself**: ⚙ Settings → Check for updates. A new program is needed only when a version needs a newer builder (step 1 says so).
