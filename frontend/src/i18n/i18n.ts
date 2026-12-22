@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Wonder Lantern zh/en key sets, types and spot-checked literal
 // values are pinned by i18n.test.ts. The lookup chain and placeholder semantics
 // replicate the old page's t()/tl() (page.html:586–588).
+import { useStoreValue } from '../state/store';
 import { createStore, type Store } from '../state/store';
 import zhJson from './zh.json';
 import enJson from './en.json';
@@ -23,6 +24,12 @@ export function getLang(): Lang {
 
 export function setLang(l: Lang): void {
   langStore.setState(() => l);
+}
+
+/** Subscribe components to the language so a switch re-renders them; t()
+ *  itself reads the store live. */
+export function useLang(): Lang {
+  return useStoreValue(langStore, s => s);
 }
 
 export type TextKey = keyof typeof zhJson;

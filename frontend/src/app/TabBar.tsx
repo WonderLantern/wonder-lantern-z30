@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+import { t, useLang, type TextKey } from '../i18n/i18n';
+import type { Page } from '../state/targetStore';
+
+const TABS: { id: Page; key: TextKey }[] = [
+  { id: 'build', key: 'tab_build' },
+  { id: 'lut', key: 'tab_lut' },
+  { id: 'np3', key: 'tab_np3' },
+  { id: 'sound', key: 'tab_sound' },
+];
+
+interface TabBarProps {
+  tab: Page;
+  onSelect(page: Page): void;
+}
+
+/** The four page tabs (old .tab buttons), with tablist/tab semantics.
+ *  Re-renders on language change via useLang. */
+export function TabBar(props: TabBarProps): JSX.Element {
+  useLang();
+  return (
+    <nav className="tabs" role="tablist">
+      {TABS.map(x => (
+        <button
+          key={x.id}
+          type="button"
+          role="tab"
+          aria-selected={props.tab === x.id}
+          className={props.tab === x.id ? 'tab on' : 'tab'}
+          onClick={() => props.onSelect(x.id)}
+        >
+          {t(x.key)}
+        </button>
+      ))}
+    </nav>
+  );
+}
