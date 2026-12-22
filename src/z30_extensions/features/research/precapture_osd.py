@@ -5,7 +5,7 @@
 from functools import lru_cache
 
 from ...assembly import assemble, constant as c, invoke as call
-from ..card import ready_banner as osd, ready_banner_image as art
+from ..card import icon_clip, ready_banner as osd, ready_banner_image as art
 
 X, Y, W, H = 48, 232, 48, 32     # same row as photo/color_badge.py, right of it
 WHITE, AMBER, DARK = (255, 255, 255, 255), (255, 199, 38, 255), (12, 14, 15, 255)
@@ -48,13 +48,9 @@ def add(plan, state, icon, previous, *, images=None, name='precapture_osd'):
     """Register before ready_banner.add. The renderer alone owns previous[2].
     icon(state) returns 0 for nothing, else the number of the image (one or two W x H RGBA images,
     by default pre-capture's ready and working icons)."""
-    templates = []
-    for rgba in images or (pixels(False), pixels(True)):
-        plan.alloc(bytes((-plan.address) % osd.PIXEL_ALIGN))
-        image = plan.alloc(rgba)
-        if image % osd.PIXEL_ALIGN:
-            raise ValueError('Unaligned live-view icon')
-        templates.append(plan.alloc(osd.descriptor(image, W, H, X, Y)))
+    templates = [icon_clip.template(plan, rgba, W, H, X, Y)
+                 for rgba in images or (pixels(False), pixels(True))]
+    clip_draw = icon_clip.function(plan)
 
     # Never call OpenVG from capture or file tasks. Erase only a previously
     # painted box, and only on the next eligible photo draw. Unchanged icons
@@ -89,8 +85,8 @@ def add(plan, state, icon, previous, *, images=None, name='precapture_osd'):
       working:
         {c('r1', templates[-1])}
       issue:
-        mov r0,sp;movs r2,#0x5c;{call(0x10199BDC, thumb=False)}
-        mov r0,sp;{call(osd.IMAGE)}
+        mov r8,r1;mov r0,sp;movs r2,#0x5c;{call(0x10199BDC, thumb=False)}
+        mov r0,sp;add r1,r8,#{icon_clip.TABLE};{call(clip_draw)}
       remember:
         str r5,[r4];str r7,[r4,#4];b out;
       away:

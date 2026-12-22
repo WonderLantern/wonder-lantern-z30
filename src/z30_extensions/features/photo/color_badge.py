@@ -12,7 +12,7 @@ on the next eligible photo draw, as research/precapture_osd.py does.
 from functools import lru_cache
 
 from ...assembly import assemble, constant as c, invoke as call
-from ..card import ready_banner as osd, ready_banner_image as art
+from ..card import icon_clip, ready_banner as osd, ready_banner_image as art
 
 X, Y, W, H = 0, 232, 48, 32
 NONE, LUT, CLOUD, STALE = 0, 1, 2, 3     # STALE: painted, then another page was shown
@@ -52,8 +52,8 @@ def pixels(cloud):
     return bytes(out)
 
 
-def draw_asm(state, templates, plut_get, np3_get):
-    """state: the painted icon (u32). templates: descriptors of the LUT and the Cloud icon."""
+def draw_asm(state, templates, plut_get, np3_get, clip_draw):
+    """state: the painted icon (u32). templates: icon_clip templates of the LUT and the Cloud icon."""
     cloud = (f'{call(np3_get)}cmp r0,#0;beq known;ldr r0,[r0];cmp r0,#0;it ne;movne r5,#{CLOUD};'
              if np3_get else '')
     return f'''
@@ -78,8 +78,8 @@ def draw_asm(state, templates, plut_get, np3_get):
         same:cmp r5,#{NONE};beq remember;
         paint:cmp r5,#{CLOUD};beq is_cloud;{c('r1', templates[0])}b issue;
         is_cloud:{c('r1', templates[1])}
-        issue:mov r0,sp;movs r2,#0x5c;{call(0x10199BDC, thumb=False)}
-        mov r0,sp;{call(osd.IMAGE)}
+        issue:mov r6,r1;mov r0,sp;movs r2,#0x5c;{call(0x10199BDC, thumb=False)}
+        mov r0,sp;add r1,r6,#{icon_clip.TABLE};{call(clip_draw)}
         remember:str r5,[r4];b out;
         away:ldr r0,[r4];cmp r0,#{NONE};beq out;movs r0,#{STALE};str r0,[r4];
         out:add sp,#0x60;pop {{r4-r6,pc}};
@@ -92,15 +92,13 @@ def add(plan):
         return
     lut = plan.features['photo_lut_control']['functions']
     np3 = plan.features.get('cloud_np3_control')
-    templates = []
-    for cloud in (False, True):
-        plan.alloc(bytes(-plan.address % osd.PIXEL_ALIGN))
-        templates.append(plan.alloc(osd.descriptor(plan.alloc(pixels(cloud)), W, H, X, Y)))
+    templates = [icon_clip.template(plan, pixels(cloud), W, H, X, Y) for cloud in (False, True)]
+    clip_draw = icon_clip.function(plan)
     state = plan.alloc(bytes(4))
     draw = plan.alloc(bytes(DRAW_BYTES))
     plan.put(draw, assemble(draw_asm(
         state, templates, int(lut['plut_get'], 16) & ~1,
-        int(np3['functions']['np3_get'], 16) & ~1 if np3 else 0), draw, DRAW_BYTES))
+        int(np3['functions']['np3_get'], 16) & ~1 if np3 else 0, clip_draw), draw, DRAW_BYTES))
     plan.overlay_draw_extras = [*getattr(plan, 'overlay_draw_extras', ()), draw]
     plan.features['color_badge'] = dict(draw=hex(draw | 1), state=hex(state), box=[X, Y, W, H],
                                         icons=['Photo LUT', 'Cloud Color'], camera_verified=True)

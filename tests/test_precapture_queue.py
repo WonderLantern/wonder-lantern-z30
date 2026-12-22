@@ -18,7 +18,7 @@ except ImportError:
     Uc = None
 
 from z30_extensions.platform.z30_120 import BASE
-from z30_extensions.features.card import ready_banner as osd
+from z30_extensions.features.card import icon_clip, ready_banner as osd
 from z30_extensions.features.research import precapture_osd as badge
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,7 +91,7 @@ class QueueTests(unittest.TestCase):
         self.sink = bytearray()
         self.active = 0
         self.put(OBJ+8, 99)
-        for addr in (osd.IMAGE, osd.RECT, osd.VG_GETI, osd.VG_SETI,
+        for addr in (osd.IMAGE, osd.RECT, osd.VG_GETI, osd.VG_SETI, icon_clip.VG_SETIV, icon_clip.VG_VECTOR_SIZE,
                      CALLBACK, 0x10199e0a, 0x10199cdc, 0x10199e4e, 0x103388ba,
                      0x10461ec2, 0x10146de6, 0x10211ef0, 0x10211ee0, 0x10199e04,
                      0x10461e40, 0x10462776, 0x10204b0c, 0x102a2992, 0x102a2998,
@@ -161,11 +161,11 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(self.blend,osd.VG_BLEND_SRC)
             self.clears.append(struct.unpack('<7I',u.mem_read(a,28)))
         elif pc == osd.VG_GETI:
-            self.assertEqual(a,osd.VG_BLEND)
-            result = self.blend
+            result = {osd.VG_BLEND: self.blend, icon_clip.VG_MAX_SCISSOR_RECTS: 32, icon_clip.VG_SCISSORING: 0}[a]
         elif pc == osd.VG_SETI:
-            self.assertEqual(a,osd.VG_BLEND)
-            self.blend = b
+            self.assertIn(a,(osd.VG_BLEND, icon_clip.VG_SCISSORING))
+            if a == osd.VG_BLEND:
+                self.blend = b
         elif pc == CALLBACK:
             self.events.append(a)
             if a == 0x041a0031:
