@@ -136,11 +136,11 @@ macOS 上读写卡要走授权流程。`Api.call` 按 `macos.FOLDERS` 找到方�
 |---|---|---|
 | Windows | WebView2 常青版 | 始终是较新的 Chromium |
 | macOS | 系统 WebKit | 教程写的是“11 及以上”；内核版本取决于系统更新 |
-| Linux | Qt WebEngine | Qt 6.5.0–6.5.4 是 Chromium 108；6.5.5 起是 112；6.6 是 112（Qt Wiki） |
+| Linux | Qt WebEngine | Qt 6.5.0–6.5.4 是 Chromium 108；Qt 6.6 起是 112（Qt Wiki）。注意 PySide6 从未打包 Qt 6.5.5（PyPI 的 6.5 线止于 PySide6 6.5.3），第一个带 Chromium 112 的是 PySide6 6.6.0 |
 
 - 现有页面已经在用 `color-mix()`，它从 Chrome 111 / Safari 16.2 起支持。
 - Tailwind v4 要求 Chrome 111 / Safari 16.4 / Firefox 128（官方兼容性页）。所以新界面和现有页面是同一代要求，只是需要写明白并做检测。
-- `pyproject.toml` 现在是 `PySide6>=6.5`，下限落在 Chromium 108 上，需要抬高。
+- `pyproject.toml` 原为 `PySide6>=6.5`，下限落在 Chromium 108 上；阶段 0 已抬到 `PySide6>=6.6`（见 §15(b)）。
 
 ---
 
@@ -322,6 +322,8 @@ src/wl_builder/page.html        构建产物，提交进仓库
 | prettier | 3.10.3 | |
 
 还需要几个没有列版本的配套包（Vitest 的 DOM 环境 `jsdom` 或 `happy-dom`、`@testing-library/user-event`、类型包），实现时按兼容范围选定并锁定。`package-lock.json` 提交进仓库，CI 用 `npm ci`。
+
+**2026-12-23 实装核验**：前端依赖按上表版本安装并锁定（`package-lock.json` 已提交），npm 侧无版本出入；Python 侧 `PySide6` 下限由 6.5 抬到 6.6，见 §3.9 与 §15(b)。
 
 ---
 
@@ -576,7 +578,7 @@ src/wl_builder/page.html        构建产物，提交进仓库
 | `Issue81LutMultiSlotTests.test_lut_multi_slot_starts_from_selected_or_next_free` | 多个 LUT 从起始槽位或第一个空槽依次写入；超出 16 号报错；按钮禁用的条件；写完后起始槽位更新 | 阶段 1：状态单元测试，保持“起始槽位加依次写入”的语义。阶段 3：改为槽位规划的不变量（默认填第一个空槽、保持顺序、不越界） |
 | `PageNp3Test.test_page_has_np3_tab_and_valid_script`（`tests/test_cloud_np3_builder.py`） | 云创色彩页存在并接上了全部 NP3 接口（令牌清单已随引擎替换更新）；有中英文标签名；中文不被转义成 `\uXXXX`；脚本语法正确 | 云创色彩页的组件测试（假接口记录到对应的调用）；产物测试检查含“云创色彩”字面量、不含转义的中文；语法检查由前端构建和类型检查取代 |
 | 上游新增的 `EffectPreviewTests`（2 个）与 `test_sample_photos_are_bundled` | 预览网格的正确性、样图随包分发 | **不耦合页面源码，原样保留**，不迁移 |
-| 新增一个 Python 测试 | 产物存在、带生成标记、不含外部脚本和样式的地址、中文保持原样 | `tests/test_wl_builder.py`，不依赖 Node |
+| 新增一个 Python 测试 | 产物存在、带生成标记、不含外部脚本和样式的地址、中文保持原样 | `tests/test_frontend_artifact.py`，不依赖 Node |
 
 原先的 `test_page_shows_the_fallback`（NX 渲染失败的回退提示）已随白盒引擎替换被上游删除，无需迁移。
 
@@ -604,7 +606,7 @@ src/wl_builder/page.html        构建产物，提交进仓库
 
 | 阶段 | 内容 | 退出条件 | 估计 |
 |---|---|---|---|
-| **0 准备与验证** | 前端工程骨架；构建到 `page.html` 的管线；CI 和发布接线；产物提交与一致性的校验。开始前先确认上游 1.0.0 是否已发（重构 PR 排在其后）。验证四件事：(a) 单文件产物在三个平台的内核上能启动，体积和冷启动时间达标；(b) macOS 最低可用的系统 WebKit 版本，以及 `PySide6` 下限（建议抬到 6.5.5）；(c) 上游 JS 预览管线对照 `apply_yf4` 的保真度，以及普通制表成片和预览的色差是否看得出来；(d) JS 三线性的性能（大图、34 个预设缩略图批量）。给旧页面写行为测试 | 工具链在 CI 上跑通；四项验证有结论并写回本文档 | 3–5 天 |
+| **0 准备与验证** | 前端工程骨架；构建到 `page.html` 的管线；CI 和发布接线；产物提交与一致性的校验。开始前先确认上游 1.0.0 是否已发（重构 PR 排在其后）。验证四件事：(a) 单文件产物在三个平台的内核上能启动，体积和冷启动时间达标；(b) macOS 最低可用的系统 WebKit 版本，以及 `PySide6` 下限（实测抬到 6.6，见 §15(b)）；(c) 上游 JS 预览管线对照 `apply_yf4` 的保真度，以及普通制表成片和预览的色差是否看得出来；(d) JS 三线性的性能（大图、34 个预设缩略图批量）。给旧页面写行为测试 | 工具链在 CI 上跑通；四项验证有结论并写回本文档 | 3–5 天 |
 | **1 等价迁移** | 全部现有功能、流程、文案不变（信息架构和现在一致，只换成新的视觉和组件）——**基线是合并后的页面，含预览面板和两栏布局**；共享组件落地；存储卡选择改成共用的状态（存储卡共用、本地文件夹各页保留默认，行为和现在一致）；测试迁移 | 旧页面的行为测试在新页面通过；9.3 的 5 个页面耦合测试全部有了替代；向上游提第一个 PR，说明“没有行为变化” | 约 2 周 |
 | **2 流程优化** | 安装页的布局和三个时刻（含按 `WL.LOG` 判定相机已更新）；标签页改名；固件链接；功能说明面板；设置窗口、帮助入口；语言和主题的保存 | 文档和截图更新 | 约 1 周 |
 | **3 槽位规划** | 槽位区的拖拽和点选；四条规则；窗口层的移动、删除；按 7.7 实现应用流程 | 规则有单元测试；应用中途失败的恢复有测试；键盘可以完成排序 | 约 1.5 周 |
@@ -659,3 +661,43 @@ src/wl_builder/page.html        构建产物，提交进仓库
 4. **macOS 最低要求**：按“装齐系统更新的 macOS 11+”表述，动手前与上游成员确认（教程现在写“11 及以上”）。
 5. **先和上游沟通**：已直接与上游成员沟通达成一致，重构由我们做，不经 issue。重构 PR 排在 builder-1.0.0 发版之后。
 6. **分阶段顺序**：按 §11 执行——第 1 阶段等价迁移不加任何新功能，预览增强在第 4 阶段。
+
+---
+
+## 15. 阶段 0 实测结论
+
+2026-12-23 实测，对应 §11 的四项验证 (a)–(d)。工具已随仓库提交：启动探针 `frontend/tools/launch_probe.py`、保真度对照 `tools/frontend_preview_check.py` + `frontend/tools/preview-fidelity.mjs`、性能实测 `frontend/tools/bench.mjs`；数字与裁定过程见各提交。
+
+### (a) 启动
+
+- 单文件产物 `frontend/dist/page.html` 220.6 kB（gzip 69.6 kB）。
+- Windows WebView2（本机，pywebview 6.2.1）：冷启动到 `window.__APP_READY__` 约 1.0 s（首跑 1032 ms，复跑 1000 ms），退出码 0；负对照（无就绪标志的页面）正确 TIMEOUT 且退出码 1。
+- Linux qt 后端（PySide6 6.6.0 + QtPy，QT_QPA_PLATFORM=offscreen，在 Windows 上验证）：READY 1202 ms，qt 后端真加载（无回退警告）——`--gui` 传参可用，CI 无需为 qt 后端加额外尝试。
+- macOS WKWebView 与 Linux WebKitGTK 的 CI 探针已接线（`release.yml` 的 probe job，消费 frontend job 校验过的同一份产物）；实跑并入首次 PR 验证。
+
+### (b) 兼容
+
+- vite/esbuild 的 `target: 'safari15'` 实测会降级 ES2022（私有字段→WeakMap 模式、静态块→普通赋值；顶层 await Safari 15 原生支持，保留）；构建产物只含 ES2020/21 语法（`?.` `??` `||=` `&&=` `??=`），无静态块与私有字段名——safari15 目标成立。
+- `backdrop-filter`：Safari 9 起支持 `-webkit-` 前缀、16 起支持无前缀——**玻璃样式两种前缀都要写**（阶段 1 实现纪律）。
+- PySide6 下限：**6.5.5 不存在**（PyPI 的 6.5 线止于 6.5.3；Qt 6.5.5 是框架补丁，PySide6 从未打包）。本节的技术依据（QtWebEngine 需 Chromium ≥112）由 PySide6 6.6.0（Qt 6.6.0 = Chromium 112）首个满足——`pyproject.toml` 已抬到 `PySide6>=6.6`（Linux marker），并以 6.6.0 + pywebview 6.2.1 + QtPy 实测启动通过。
+- macOS 最低 WebKit：教程口径“11 及以上”维持；真机矩阵并入 CI 探针。
+
+### (c) 保真度
+
+旧页 JS 预览（`pvApply`，33³ 网格 RGB 三线性）对照按普通制表管线生成的 DLTP 表逐像素 ΔE00（film-look 预设；flower / temple 各 273,280 px）：
+
+| 样图 | mean | median | p90 | max |
+|---|---|---|---|---|
+| flower | 0.54 | 0.43 | 1.16 | 3.12 |
+| temple | 0.55 | 0.48 | 0.98 | 3.57 |
+
+- 判读：mean ≤ 1.0 的判读线成立——预览与成片的差整体不可辨，界面上“近似效果不等于相机成片”的说明无需改。
+- 需注意：p90 已贴可辨边缘（约 1.0），量级高于上游研究 photo-lut-82 约 0.2 的口径——我们的差异含 33³ 8-bit 网格量化与“RGB 三线性 vs YCbCr 稠密表”的差异，不止制表重采样。阶段 1 迁移预览时沿用同一管线，不引入新的差异源。
+
+### (d) 性能
+
+`window.__wl.applyTrilinear`（17³ 参考网格，Playwright/Chromium 在构建产物里实测，多遍取稳）：
+
+- 单帧 640×427：中位约 8 ms（判读线 150 ms）。
+- 34 张 192×128 缩略图批量：约 26–29 ms（判读线 400 ms）。
+- 判读：远低于门槛，无需降档方案（缩略图降 96px、网格预采样都不需要）。
