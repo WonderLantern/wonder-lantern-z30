@@ -476,7 +476,7 @@ __attribute__((used)) const char *fl_text(uint32_t row)
  * the same box, with a 12 x 12 centre dot image at (354, 234) (QEMU, docs/level-type-a-research.md).
  * With "Type A" chosen the stub calls fl_level before every image; both stock images are skipped
  * and, on the circle, Type A is drawn instead (v99, after the user's photos of a Z6III):
- *   - the horizon: a long line through the screen with a gap in the middle (60..420 px either
+ *   - the horizon: a long line through the screen with a gap in the middle (60..436 px either
  *     side), rotated with the roll, green within 0.5 deg of level (any multiple of 90 deg);
  *   - the pitch indicator: two short dashes (17..46 px either side) on the horizon's direction,
  *     moved across it by the pitch (2 px / deg, up to 30 deg; above the centre when the lens
@@ -529,7 +529,7 @@ __attribute__((used)) const char *fl_text(uint32_t row)
 #define LV_BY 126
 #define LV_BW 228
 #define LV_GAP 60
-#define LV_HALF 420
+#define LV_HALF 436                         /* past the corners: hypot(360, 240) = 432.7 */
 #define LV_IN 17
 #define LV_OUT 46
 #define LV_PLUS 9
@@ -538,7 +538,7 @@ __attribute__((used)) const char *fl_text(uint32_t row)
 #define LV_GREEN 5                          /* 0.5 deg */
 #define LV_STILL 64                         /* |dc| + |ds| (Q14) under ~0.22 deg (~1 px at tip): outer horizon stays */
 #define LV_CHECK_MS 500u                    /* re-verify outer horizon pixels via vgReadPixels at most every 500 ms */
-#define LV_OUTER_MS 100u                    /* throttle multi-box outer-horizon GPU readbacks on tiny hand tremor */
+#define LV_OUTER_MS 45u                     /* throttle multi-box outer-horizon GPU readbacks on tiny hand tremor */
 #define LV_AREA 6000                        /* pixels in one box at most */
 #define LV_PIX 40000                        /* pixels in all boxes at most */
 #define LV_BUF ((2u * LV_PIX + LV_AREA) * 4u)
@@ -736,39 +736,6 @@ static int level_clip(struct clip *clip)
     return 0;
 }
 
-/* Subtract disjoint x bands for the battery and graph from the LCD.
- * Portrait coordinates follow portrait/layout.py panel_box, y up.
- * Round x outward to keep chroma pairs together. */
-static int level_regions(uint32_t layout, int32_t *out)
-{
-    /* Left, bottom, right, top. Sorted by x, with the graph optional. */
-    static const int16_t regions[3][8] = {
-        {0,48,64,90, 474,273,676,370},
-        {98,0,170,192, 170,416,208,480},
-        {512,0,550,64, 550,288,622,480}
-    };
-    unsigned grip = layout >> 3;
-    if (grip > 2) grip = 0;
-    int x = 0, n = 0;
-    for (unsigned i = 0; i < 2; ++i) {
-        unsigned graph_index = grip == 1 ? 0 : 1;
-        if (!(layout & 4u) && i == graph_index) continue;
-        const int16_t *r = regions[grip] + i * 4;
-        if (x < r[0]) {
-            out[n++] = x; out[n++] = 0; out[n++] = r[0] - x; out[n++] = 480;
-        }
-        if (r[1]) {
-            out[n++] = r[0]; out[n++] = 0; out[n++] = r[2] - r[0]; out[n++] = r[1];
-        }
-        if (r[3] < 480) {
-            out[n++] = r[0]; out[n++] = r[3]; out[n++] = r[2] - r[0]; out[n++] = 480 - r[3];
-        }
-        x = r[2];
-    }
-    out[n++] = x; out[n++] = 0; out[n++] = 720 - x; out[n++] = 480;
-    return n;
-}
-
 static int centre_regions(const struct clip *clip, int32_t *out)
 {
     if (!clip->enabled) {
@@ -791,7 +758,11 @@ static int centre_regions(const struct clip *clip, int32_t *out)
 static void level_draw(const struct state *s, int boxed, const struct clip *clip)
 {
     int32_t regions[32];
-    int n = boxed ? centre_regions(clip, regions) : level_regions(s->lv.layout, regions);
+    int n = 4;
+    /* The whole LCD: DST_OVER already keeps the graph, battery and icons on top
+     * (camera, 2026-12-22), so nothing is cut out of the line. */
+    if (boxed) n = centre_regions(clip, regions);
+    else { regions[0] = regions[1] = 0; regions[2] = 720; regions[3] = 480; }
     if (!n) return;
     int32_t blend = VG_GETI(VG_BLEND), image = VG_GETI(VG_IMAGE_MODE), vendor = VG_GETI(VG_VENDOR_MODE);
     uint32_t paint = VG_GET_PAINT(VG_FILL_PATH);

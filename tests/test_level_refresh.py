@@ -43,6 +43,7 @@ class LevelRefreshTests(unittest.TestCase):
         u.mem_write(BASE, self.stock)
         u.mem_map(0x30000000, 0x10000)
         u.mem_map(level.MS_CLOCK & ~0xFFF, 0x1000)
+        u.mem_map(level.ANGLES & ~0xFFF, 0x1000)
         link = self.patch.link_base
         u.mem_map(link, (len(self.patch.tail) + 0xFFFF) & ~0xFFFF)
         u.mem_write(link, self.patch.tail)
@@ -93,6 +94,11 @@ class LevelRefreshTests(unittest.TestCase):
         self.assertEqual(self.arrived[-1], args + [0x30000E01, STACK])
         return len(self.posts)
 
+    def test_custom_disp_state_holds_the_refresh_words(self):
+        """level_get returns the Custom DISP state + 16; the detail page object follows the state."""
+        from z30_extensions.features.liveview import custom_disp_ui
+        self.assertGreaterEqual(custom_disp_ui.STATE_BYTES, 16 + max(level.LAST_DRAW, level.LAST_POST) + 4)
+
     def test_slots_point_at_the_stub(self):
         stub = self.stub | 1
         for slot in level.WORKER_SLOTS:
@@ -111,6 +117,47 @@ class LevelRefreshTests(unittest.TestCase):
         self.assertEqual(self.frame(10_600, drawn=10_590), 4)        # drawn again
         self.block = False
         self.assertEqual(self.frame(10_700, drawn=10_690), 4)        # no menu block yet
+
+    def test_each_post_makes_the_stock_repaint_the_level(self):
+        """The stock repaints it only when a whole-degree angle differs from its last copy."""
+        angles = struct.pack('<3H', 12, 5, 300)
+        self.u.mem_write(level.ANGLES, angles)
+        self.u.mem_write(level.ANGLES_BEFORE, angles)
+        self.frame(10_000, drawn=0)                                  # off screen: untouched
+        self.assertEqual(self.u.mem_read(level.ANGLES_BEFORE, 6), angles)
+        self.frame(10_100, drawn=10_050)
+        self.assertEqual(self.u.mem_read(level.ANGLES, 6), angles)
+        self.assertEqual(self.u.mem_read(level.ANGLES_BEFORE, 6), struct.pack('<3H', 12 ^ 0xFFFF, 5, 300))
+
+    def test_the_composition_wait_polls_every_10_ms_for_the_same_10_s(self):
+        edit, = [e for e in self.patch.edits if e.address <= level.DRAW_POLL_SITE < e.address + len(e.replacement)]
+        u, sleeps = self.u, []
+        u.mem_write(edit.address, bytes(edit.replacement))
+        u.mem_map(0xC1820000, 0x1000)
+        u.mem_write(0xC18200B8 + 0x30, struct.pack('<I', 1))
+
+        def back(value):
+            uc_lr = u.reg_read(a.UC_ARM_REG_LR)
+            u.reg_write(a.UC_ARM_REG_R0, value)
+            u.reg_write(a.UC_ARM_REG_PC, uc_lr)
+
+        def composing(uc, pc, size, _):
+            back(int(len(sleeps) < self.composed_after))
+
+        def sleep(uc, pc, size, _):
+            sleeps.append(uc.reg_read(a.UC_ARM_REG_R0))
+            back(0)
+
+        u.hook_add(UC_HOOK_CODE, composing, begin=0x104512A8, end=0x104512A8)
+        u.hook_add(UC_HOOK_CODE, sleep, begin=0x1021994A, end=0x1021994A)
+        for self.composed_after, result, count in ((2, 1, 2), (9999, 0, 1000)):
+            sleeps.clear()
+            u.mem_write(0xC18200B8 + 0x34, bytes(4))
+            u.reg_write(a.UC_ARM_REG_R0, 10_000)
+            u.reg_write(a.UC_ARM_REG_SP, STACK)
+            u.reg_write(a.UC_ARM_REG_LR, STOP | 1)
+            u.emu_start(0x10453CCE | 1, STOP, count=100_000)
+            self.assertEqual((u.reg_read(a.UC_ARM_REG_R0), sleeps), (result, [10] * count))
 
     def test_rate_at_59_94_hz(self):
         frames = [int(20_000 + i * 1000 / 59.94) for i in range(600)]   # 10 s
