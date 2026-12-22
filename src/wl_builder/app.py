@@ -425,15 +425,20 @@ class Api:
         mirror = s.get('mirror') if s.get('mirror') in repo.MIRROR_IDS else 'auto'
         return dict(mirror=mirror, custom_prefix=s.get('custom_prefix', ''), advanced=bool(s.get('advanced')))
 
-    def _mirrors(self):
-        """The sources to try, best first; 'auto' waits until the speed test has its fastest one."""
+    def _mirrors(self, large=False):
+        """The sources to try, best first. 'auto' waits for the speed test: for LARGE downloads until
+        it is done, for small requests only until a source answered."""
         s = self._settings()
-        speeds = self._speed.results() if s['mirror'] == 'auto' else None
+        speeds = self._speed.costs(measured=large) if s['mirror'] == 'auto' else None
         return repo.candidates(s['mirror'], s['custom_prefix'], self._lang == 'zh', speeds)
 
-    def mirror_speeds(self):
-        """{mirror id: milliseconds, or None when it failed} of every source, for the settings."""
-        return {mid: None if s is None else round(s * 1000) for mid, s in self._speed.results(everything=True).items()}
+    def speed_state(self):
+        return self._speed.state()
+
+    def speed_test(self):
+        """Measure every source now (the button in the settings); poll speed_state()."""
+        self._speed.start(everything=True)
+        return self._speed.state()
 
     def boot(self):
         s = self._settings()
@@ -456,6 +461,8 @@ class Api:
         if 'language' in updates and updates['language'] in ('zh', 'en'):
             self._lang = updates['language']
         write_settings(**clean)
+        if clean.get('mirror') == 'auto':
+            self._speed.start()
         return self._settings()
 
     # -- versions
@@ -567,7 +574,7 @@ class Api:
 
                     def progress(done, total, mid):
                         self._set_status(job, state='downloading', sel=sel, done=done, total=total, mirror=mid)
-                    src, _ = repo.download(sha, label, self._mirrors(), progress=progress,
+                    src, _ = repo.download(sha, label, self._mirrors(large=True), progress=progress,
                                               cancelled=lambda: self._cancel or job != self._job)
             self._set_status(job, state='starting', sel=sel)
             worker = Worker(src, label, self._base)

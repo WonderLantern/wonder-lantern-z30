@@ -82,8 +82,8 @@ def normalize_prefix(prefix):
 def candidates(mirror='auto', custom='', chinese=True, speeds=None):
     """[(mirror id, prefix)] to try, best first.
 
-    SPEEDS ({mirror id: seconds, or None when it failed}, SpeedTest.results()) orders 'auto':
-    fastest first, then the ones without a result yet, then the ones that failed."""
+    SPEEDS ({mirror id: seconds, or None when it is down}, SpeedTest.costs()) orders 'auto':
+    fastest first, then the ones without a result yet, then the ones that are down."""
     by_id = {m['id']: m['prefix'] for m in MIRRORS}
     if mirror == 'custom':
         prefix = normalize_prefix(custom)
@@ -131,74 +131,151 @@ def fetch(url, mirrors, timeout=8, validate=None):
 # ---------------------------------------------------------------- speed test
 
 PROBE_URL = f'{GITHUB}/archive/refs/heads/main.zip'    # the same kind of file download() fetches
-PROBE_BYTES = 256 * 1024
-PROBE_TIMEOUT = 8                       # seconds; a slower source counts as failed
+PROBE_TIMEOUT = 8                       # seconds; a source slower than this to answer counts as down
+CHECK_BYTES = 64 * 1024                 # step 1: does it answer with a real archive?
+SPEED_BYTES, SPEED_SECONDS = 2 << 20, 1.5       # step 2: at most this much, this long after the first byte
+TYPICAL_BYTES = 17_000_000              # one version's archive, to weigh response time against speed
+QUICK_SOURCES = 3                       # sources the test at start measures; the button measures all
 SPEED_TTL = 600                         # seconds a finished test is used before testing again
 
 
-def probe(prefix):
-    """Seconds to get the first PROBE_BYTES of a code archive through PREFIX, None if it fails."""
+def sample(prefix, max_bytes, max_seconds=PROBE_TIMEOUT):
+    """(seconds to the first byte, bytes per second after it) of a code archive through PREFIX,
+    None when it fails or does not send a zip."""
     start = time.monotonic()
-    got = b''
+    first, got, head = None, 0, b''
     try:
         with _open(prefix + PROBE_URL, PROBE_TIMEOUT) as resp:
-            while len(got) < PROBE_BYTES:
-                chunk = resp.read(1 << 14)
+            while got < max_bytes:
+                chunk = resp.read1(1 << 16)
+                now = time.monotonic()
                 if not chunk:
                     break
-                got += chunk
-                if not got.startswith(b'PK'[:len(got)]) or time.monotonic() - start > PROBE_TIMEOUT:
+                if first is None:
+                    first, skipped = now, len(chunk)
+                got += len(chunk)
+                head = (head + chunk[:2])[:2]
+                if not b'PK'.startswith(head):
                     return None
+                if now - first > max_seconds:
+                    break
     except (OSError, ValueError, http.client.HTTPException):
         return None
-    return time.monotonic() - start if got.startswith(b'PK') else None
+    if head != b'PK':
+        return None
+    return first - start, (got - skipped) / max(now - first, 1e-3)
 
 
 class SpeedTest:
-    """Probes every source at the same time.
+    """Finds the fastest source in two steps.
 
-    The first one to finish is the fastest, so results() returns then; the others keep
-    filling in the order of the fallbacks."""
+    Every source is first asked for a little at the same time, which drops the dead ones.
+    The ones that answered are then measured one after another: together they would share
+    the line, and the first kilobytes say little about a whole download."""
 
     def __init__(self):
         self._cond = threading.Condition()
-        self._results = {}
-        self._started = None
+        self._rows = {}                 # mirror id -> dict(state, first, rate)
+        self._running = False
+        self._finished = None
         self._run = 0
 
-    def _done(self):
-        return len(self._results) == len(MIRRORS)
-
-    def start(self):
-        """Begin a test unless one is running or its result is recent (and found a source)."""
+    def start(self, everything=False):
+        """Begin a test. EVERYTHING (the button) always starts over and measures every source;
+        otherwise a running test or a recent result that found a source is kept."""
         with self._cond:
-            if self._started is not None:
-                if not self._done():
+            if not everything:
+                if self._running:
                     return
-                if any(s is not None for s in self._results.values()) and time.monotonic() - self._started < SPEED_TTL:
+                if (self._finished is not None and time.monotonic() - self._finished < SPEED_TTL
+                        and any(r['state'] == 'ok' for r in self._rows.values())):
                     return
-            self._results, self._started = {}, time.monotonic()
             self._run += 1
-            for m in MIRRORS:
-                threading.Thread(target=self._probe, args=(self._run, m['id'], m['prefix']), daemon=True).start()
+            self._running = True
+            self._rows = {m['id']: dict(state='check', first=None, rate=None) for m in MIRRORS}
+            run = self._run
+            self._cond.notify_all()
+        for m in MIRRORS:
+            threading.Thread(target=self._check, args=(run, m['id'], m['prefix']), daemon=True).start()
+        threading.Thread(target=self._measure, args=(run, len(MIRRORS) if everything else QUICK_SOURCES),
+                         daemon=True).start()
 
-    def _probe(self, run, mid, prefix):
-        seconds = None
+    def _set(self, run, mid, **values):
+        with self._cond:
+            if run == self._run:
+                self._rows[mid].update(values)
+                self._cond.notify_all()
+
+    def _check(self, run, mid, prefix):
+        found = None
         try:
-            seconds = probe(prefix)
+            found = sample(prefix, CHECK_BYTES)
         finally:
-            with self._cond:
-                if run == self._run:
-                    self._results[mid] = seconds
-                    self._cond.notify_all()
+            self._set(run, mid, **(dict(state='wait', first=found[0]) if found else dict(state='down')))
 
-    def results(self, everything=False):
-        """{mirror id: seconds or None}, once the fastest source (or EVERYTHING) is in."""
+    def _measure(self, run, limit):
+        prefixes = {m['id']: m['prefix'] for m in MIRRORS}
+
+        def waiting():
+            return [m for m, r in self._rows.items() if r['state'] == 'wait']
+
+        def checking():
+            return any(r['state'] == 'check' for r in self._rows.values())
+        with self._cond:
+            # Let the quick ones finish step 1, so that it does not disturb the first measurement.
+            self._cond.wait_for(lambda: run != self._run or waiting() or not checking())
+            self._cond.wait_for(lambda: run != self._run or not checking(), 1)
+        while limit:
+            with self._cond:
+                self._cond.wait_for(lambda: run != self._run or waiting() or not checking())
+                if run != self._run:
+                    return
+                if not waiting():
+                    break
+                mid = min(waiting(), key=lambda m: self._rows[m]['first'])
+                self._rows[mid]['state'] = 'speed'
+                self._cond.notify_all()
+            found = None
+            try:
+                found = sample(prefixes[mid], SPEED_BYTES, SPEED_SECONDS)
+            finally:
+                self._set(run, mid, **(dict(state='ok', first=found[0], rate=found[1]) if found
+                                       else dict(state='down')))
+            limit -= bool(found)
+        with self._cond:
+            if run == self._run:
+                self._running, self._finished = False, time.monotonic()
+                self._cond.notify_all()
+
+    def _costs(self):
+        """{mirror id: seconds a download would take, None when down}. Sources that answered but
+        are not measured come after the measured ones; ones still being checked are left out."""
+        costs = {}
+        for mid, r in self._rows.items():
+            if r['state'] == 'down':
+                costs[mid] = None
+            elif r['state'] == 'ok':
+                costs[mid] = r['first'] + TYPICAL_BYTES / max(r['rate'], 1)
+            elif r['first'] is not None:
+                costs[mid] = 1e9 + r['first']
+        return costs
+
+    def costs(self, measured=True):
+        """_costs() once the test is done, or (MEASURED False, for small requests) once any source answered."""
         self.start()
         with self._cond:
-            self._cond.wait_for(lambda: self._done() or (
-                not everything and any(s is not None for s in self._results.values())), PROBE_TIMEOUT * 2)
-            return dict(self._results)
+            self._cond.wait_for(lambda: not self._running or (
+                not measured and any(c is not None for c in self._costs().values())), PROBE_TIMEOUT * 3)
+            return self._costs()
+
+    def state(self):
+        """{running, best, rows: {mirror id: {state, first, rate}}} for the settings; never waits.
+
+        state: check (step 1), wait (answered, not measured), speed (being measured), ok, down."""
+        with self._cond:
+            costs = {m: c for m, c in self._costs().items() if c is not None and c < 1e9}
+            return dict(running=self._running, best=min(costs, key=costs.get) if costs else '',
+                        rows={m: dict(r) for m, r in self._rows.items()})
 
 
 # ---------------------------------------------------------------- refs

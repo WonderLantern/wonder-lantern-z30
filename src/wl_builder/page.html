@@ -149,6 +149,13 @@ header { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .np3-file input { flex: 1; min-width: 140px; }
 .np3-file .n { font-weight: 600; font-size: 13px; }
 .np3-file .m { font-size: 12px; color: var(--muted); }
+.mirrors { display: grid; gap: 4px; margin-top: 6px; }
+.mr { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--panel2); border-radius: 8px; padding: 5px 10px; font-size: 13px; }
+.mr.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); }
+.mr .mn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mr .bar { width: 70px; height: 5px; border-radius: 9px; background: var(--line); overflow: hidden; flex: none; }
+.mr .bar i { display: block; height: 100%; background: var(--ok); }
+.mr .mv { width: 78px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
 .pv-stage { text-align: center; }
 .pv-stage canvas { max-width: 100%; max-height: 420px; border-radius: 8px; cursor: ew-resize; touch-action: none; vertical-align: top; }
 .pv-thumbs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
@@ -362,8 +369,8 @@ input[type=range] { accent-color: var(--accent); padding: 0; border: 0; backgrou
 <div class="modal hidden" id="setModal"><div class="sheet">
   <div class="sheet-h"><span data-t="settings"></span><span class="sp"></span><button class="icon-btn" data-close>✕</button></div>
   <div class="sheet-b">
-    <div class="field"><label data-t="mirror"></label>
-      <select id="mirrorSel" style="width:100%"></select>
+    <div class="field"><div class="row"><label data-t="mirror" style="flex:1;font-weight:600"></label><button class="btn sm" id="speedBtn"></button></div>
+      <div class="mirrors" id="mirrorList" role="radiogroup"></div>
       <input id="customPrefix" class="mt hidden" style="width:100%" placeholder="https://example.com/" spellcheck="false">
     </div>
     <div class="field"><label class="toggle" style="color:var(--text)"><input type="checkbox" id="advToggle"><b data-t="advanced"></b></label>
@@ -445,7 +452,7 @@ const TEXT = {
     sound_exists: '文件已存在：{d}', sound_failed: '导出失败：{d}',
     next_sound: ['相机：扩展菜单 › 快门声音，选择该文件并开启静音拍摄。'], next_sound_local: ['把文件复制到存储卡根目录（SHUTTER 文件夹一起）。', '相机：扩展菜单 › 快门声音，选择该文件并开启静音拍摄。'],
     drive_custom: '本地文件夹', not_supported: '此版本不支持该功能',
-    settings: '设置', mirror: '下载源', m_auto: '自动：测速后用最快的', m_testing: '测速中…', m_down: '不可用', m_custom: '自定义前缀…', advanced: '高级模式',
+    settings: '设置', mirror: '下载源', m_auto: '自动选最快的', m_test: '测速', m_retest: '重新测速', m_best: '最快', m_testing: '测速中', m_check: '连接中', m_wait: '等待测速', m_up: '可用', m_down: '不可用', m_custom: '自定义前缀…', advanced: '高级模式',
     advanced_hint: '可构建任意标签、分支或提交', builder: '构建器', check_update: '检查更新', checking: '检查中…',
     up_to_date: '已是最新', update_found: '构建器有新版本 {v}',
     bundled_code: '程序内置的固件代码：{v}。构建器版本与 WL.PATCH 版本无关，构建时可在「代码版本」中选择任一固件版本。', dl_mirror: '镜像下载', dl_github: 'GitHub',
@@ -519,7 +526,7 @@ const TEXT = {
     sound_exists: 'File exists: {d}', sound_failed: 'Export failed: {d}',
     next_sound: ['Camera: Extensions › Shutter sound, pick the file and turn on silent photography.'], next_sound_local: ['Copy the file (with its SHUTTER folder) to the card root.', 'Camera: Extensions › Shutter sound, pick the file and turn on silent photography.'],
     drive_custom: 'Local folder', not_supported: 'This version does not support this',
-    settings: 'Settings', mirror: 'Download source', m_auto: 'Automatic: fastest by speed test', m_testing: 'testing…', m_down: 'unavailable', m_custom: 'Custom prefix…', advanced: 'Advanced mode',
+    settings: 'Settings', mirror: 'Download source', m_auto: 'Automatic: fastest', m_test: 'Test speed', m_retest: 'Test again', m_best: 'Fastest', m_testing: 'testing', m_check: 'connecting', m_wait: 'waiting', m_up: 'available', m_down: 'unavailable', m_custom: 'Custom prefix…', advanced: 'Advanced mode',
     advanced_hint: 'Build any tag, branch or commit', builder: 'Builder', check_update: 'Check for updates', checking: 'Checking…',
     up_to_date: 'Up to date', update_found: 'Builder {v} is available',
     bundled_code: 'Firmware code built in: {v}. The builder version is unrelated to the WL.PATCH version; pick any firmware version under Code version.', dl_mirror: 'Mirror download', dl_github: 'GitHub',
@@ -806,27 +813,40 @@ function renderVersionModal() {
 // ------------------------------------------------------------------ settings
 function openSettings() {
   $('setModal').classList.remove('hidden');
-  const sel = $('mirrorSel');
-  const opts = [['auto', t('m_auto')], ...S.boot.mirrors.map(m => [m.id, m.name]), ['custom', t('m_custom')]];
-  sel.innerHTML = opts.map(([id, n]) => `<option value="${id}">${esc(n)}</option>`).join('');
-  sel.value = S.settings.mirror;
-  showMirrorSpeeds();
+  pollSpeed();
   $('customPrefix').value = S.settings.custom_prefix || '';
   $('customPrefix').classList.toggle('hidden', S.settings.mirror !== 'custom');
   $('advToggle').checked = !!S.settings.advanced;
   $('builderVer').textContent = S.boot.builder;
   renderSettingsText();
 }
-async function showMirrorSpeeds() {
+let speedState = {running: false, best: '', rows: {}}, speedTimer = 0;
+function renderMirrors() {
+  if (!S.boot) return;
+  const st = speedState, rows = st.rows, top = Math.max(0, ...Object.values(rows).map(r => r.rate || 0));
   const names = Object.fromEntries(S.boot.mirrors.map(m => [m.id, m.name]));
-  const opt = id => $('mirrorSel').querySelector(`option[value="${id}"]`);
-  opt('auto').textContent = `${t('m_auto')} · ${t('m_testing')}`;
-  const ms = await api.mirror_speeds().catch(() => ({}));
-  const ok = Object.keys(ms).filter(id => ms[id] !== null).sort((a, b) => ms[a] - ms[b]);
-  for (const id of Object.keys(ms)) if (opt(id)) opt(id).textContent = `${names[id]} · ${ms[id] === null ? t('m_down') : (ms[id] / 1000).toFixed(1) + ' s'}`;
-  opt('auto').textContent = t('m_auto') + (ok.length ? ` · ${names[ok[0]]}` : '');
+  const total = S.boot.mirrors.length, done = Object.values(rows).filter(r => r.state === 'ok' || r.state === 'down').length;
+  const row = (id, name, extra) => `<button class="mr ${S.settings.mirror === id ? 'on' : ''}" role="radio" aria-checked="${S.settings.mirror === id}" data-mirror="${id}"><span class="mn">${esc(name)}</span>${extra}</button>`;
+  const result = id => {
+    const r = rows[id];
+    if (!r) return '';
+    if (r.state === 'ok') return `${id === st.best ? `<span class="tag ok">${esc(t('m_best'))}</span>` : ''}<span class="bar"><i style="width:${Math.max(3, Math.round(r.rate * 100 / top))}%"></i></span><span class="mv">${(r.rate / 1e6).toFixed(1)} MB/s</span>`;
+    if (r.state === 'speed') return `<span class="spin"></span><span class="mv">${esc(t('m_testing'))}</span>`;
+    return `<span class="mv ${r.state === 'down' ? 'badc' : ''}">${esc(t(r.state === 'down' ? 'm_down' : r.state === 'check' ? 'm_check' : st.running ? 'm_wait' : 'm_up'))}</span>`;
+  };
+  $('mirrorList').innerHTML = row('auto', t('m_auto'), st.best ? `<span class="muted">${esc(names[st.best])}</span>` : '')
+    + S.boot.mirrors.map(m => row(m.id, m.name, result(m.id))).join('') + row('custom', t('m_custom'), '');
+  $('speedBtn').disabled = st.running;
+  $('speedBtn').innerHTML = st.running ? `<span class="spin"></span> ${done}/${total}` : esc(t(done ? 'm_retest' : 'm_test'));
+}
+async function pollSpeed() {
+  clearTimeout(speedTimer);
+  speedState = await api.speed_state().catch(() => speedState);
+  renderMirrors();
+  if (speedState.running && !$('setModal').classList.contains('hidden')) speedTimer = setTimeout(pollSpeed, 300);
 }
 function renderSettingsText() {
+  renderMirrors();
   $('langBtn').textContent = t('lang');
   $('themeBtn').textContent = t('theme_' + theme);
   $('codeVer').textContent = S.boot && S.boot.code ? t('bundled_code', {v: S.boot.code}) : '';
@@ -1986,11 +2006,13 @@ function wire() {
   $('np3Stop').onclick = () => { np3Cancel = true; };
 
   // settings
-  $('mirrorSel').onchange = async () => {
-    const m = $('mirrorSel').value;
-    $('customPrefix').classList.toggle('hidden', m !== 'custom');
-    await saveSettings({mirror: m});
+  $('mirrorList').onclick = async e => {
+    const b = e.target.closest('[data-mirror]'); if (!b) return;
+    $('customPrefix').classList.toggle('hidden', b.dataset.mirror !== 'custom');
+    await saveSettings({mirror: b.dataset.mirror});
+    pollSpeed();
   };
+  $('speedBtn').onclick = async () => { speedState = await api.speed_test(); renderMirrors(); pollSpeed(); };
   $('customPrefix').onchange = async () => { await saveSettings({custom_prefix: $('customPrefix').value}); $('customPrefix').value = S.settings.custom_prefix; };
   $('advToggle').onchange = async () => {
     await saveSettings({advanced: $('advToggle').checked});
@@ -2099,7 +2121,8 @@ function mockApi() {
     select_version: async sel => { status = {state: 'downloading', sel, done: 0, total: 12900000, mirror: 'ghfast'};
       const tick = () => { status.done += 2500000; if (status.done >= status.total) status = {state: 'ready', sel, methods: Object.keys(backend).concat(['convert_lut', 'inspect_cube'])}; else setTimeout(tick, 200); };
       setTimeout(tick, 200); return {ok: true}; },
-    mirror_speeds: async () => ({ghfast: 640, ghproxy: 420, direct: null}),
+    speed_state: async () => ({running: false, best: 'ghproxy', rows: {ghfast: {state: 'ok', rate: 2.1e6}, ghproxy: {state: 'ok', rate: 5.2e6}, direct: {state: 'down'}}}),
+    speed_test: async () => ({running: false, best: '', rows: {}}),
     version_status: async () => status, cancel_download: async () => true,
     commits: async () => ({ok: true, commits: [{sha: '833b10f0000000000000000000000000000000ab', title: 'Core API v8', date: '2026-12-08'}]}),
     call: async (m, args) => backend[m] ? backend[m](...args) : {ok: false, key: 'failed', detail: 'preview'},
