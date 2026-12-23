@@ -27,7 +27,7 @@ function pixelAt(page: Page, loc: Locator, fx: number, fy: number): Promise<[num
 
 test('四个标签页可切换', async ({ page }) => {
   await openApp(page, '#mock')
-  await expect(page.getByRole('tab', { name: '构建' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: '安装' })).toBeVisible()
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   await expect(page.getByRole('button', { name: '内置' })).toBeVisible()
   await expect(page.getByText('点选预设（可多选）')).toBeVisible()
@@ -153,7 +153,7 @@ test('主题与语言切换', async ({ page }) => {
   await page.getByRole('button', { name: 'English' }).click()
   // 模态框开着时 radix Dialog 会把背景从无障碍树里藏起来，先关再断言页签
   await page.getByRole('button', { name: '✕' }).click()
-  await expect(page.getByRole('tab', { name: 'Build' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: 'Install' })).toBeVisible()
   await expect(page.getByRole('tab', { name: 'Shutter sound' })).toBeVisible()
 })
 

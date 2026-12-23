@@ -405,7 +405,7 @@ test('设置：检查更新显示已是最新、新版本横幅与失败文案',
   // ok+newer → 横幅副作用 + 去前缀的更新文案
   fireEvent.click(btn);
   await waitFor(() => expect(appStore.getState().updateBanner?.latest).toBe('3.0.0'));
-  expect(await screen.findByText('构建器有新版本 3.0.0')).toBeTruthy();
+  expect(await screen.findByText('程序有新版本 3.0.0')).toBeTruthy();
   // ok:false → 显示后端错误文案
   fireEvent.click(btn);
   expect(await screen.findByText('boom')).toBeTruthy();
@@ -662,7 +662,7 @@ test('版本步骤：错误行的三种原因文案与三个出口按钮', () =>
   act(() => {
     appStore.setState(s => ({ ...s, vstat: { state: 'error', sel: null, key: 'need_new_builder' } }));
   });
-  expect(screen.getByText('✗ 此版本需要新版构建器，请先更新构建器')).toBeTruthy();
+  expect(screen.getByText('✗ 此版本需要新版程序，请先更新程序')).toBeTruthy();
   act(() => {
     appStore.setState(s => ({ ...s, vstat: { state: 'error', sel: null, key: 'only_latest' } }));
   });

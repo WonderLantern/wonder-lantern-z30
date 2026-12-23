@@ -108,8 +108,8 @@ test('主题选 深色：保存 theme dark，主题立即生效且不写 localSt
   const saveSettings = vi.fn(async (upd: Partial<Settings>): Promise<Settings> => baseSettings(upd));
   const bridge = appBridge({ save_settings: saveSettings });
   render(<App bridge={bridge} />);
-  await screen.findByRole('tab', { name: '构建' });
-  fireEvent.click(screen.getByRole('button', { name: '⚙' }));
+  await screen.findByRole('tab', { name: '安装' });
+  fireEvent.click(screen.getByRole('button', { name: '设置' }));
   fireEvent.change(screen.getByRole('combobox', { name: '主题' }), { target: { value: 'dark' } });
   await waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark' })));
   expect(appStore.getState().theme).toBe('dark');

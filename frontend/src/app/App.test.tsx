@@ -64,7 +64,7 @@ test('boot 成功后语言与设置进入状态，标签为四个', async () => 
     version_status: async (): Promise<VersionStatus> => ({ state: 'idle' }),
   } as unknown as BuilderBridge;
   render(<App bridge={b} />);
-  await screen.findByRole('tab', { name: 'Build' });
+  await screen.findByRole('tab', { name: 'Install' });
   expect(getLang()).toBe('en');
   const s = appStore.getState();
   expect(s.booted).toBe(true);
@@ -98,7 +98,7 @@ test('version_status ready 时方法表注入（has 生效）', async () => {
         : { ok: false },
   } as unknown as BuilderBridge;
   render(<App bridge={b} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   expect(has('inspect_card')).toBe(true);
   expect(has('convert_lut')).toBe(false);
   expect(appStore.getState().builtinLuts).toHaveLength(1);
@@ -248,7 +248,7 @@ test('版本 chip 全态：idle/下载(MB 与 %)/加载/就绪(最新·旧版·�
     builtin: { label: '1.2.0', is_latest: false },
   };
   render(<App bridge={idleBridge()} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   const chip = (): HTMLButtonElement => document.querySelector('button.chip') as HTMLButtonElement;
   const dot = (): string | undefined => chip().querySelector('.dot')?.className;
   // idle：— + busy 点
@@ -304,21 +304,21 @@ test('版本 chip 全态：idle/下载(MB 与 %)/加载/就绪(最新·旧版·�
 test('更新横幅：镜像与 GitHub 下载按钮、无镜像时隐藏镜像按钮、✕ 关闭', async () => {
   const openUrl = vi.fn(async () => null);
   render(<App bridge={idleBridge({ open_url: openUrl })} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   act(() => {
     appStore.setState(s => ({
       ...s,
       updateBanner: { latest: '2.1.0', url: 'https://github/x', mirrorUrl: 'https://mirror/x' },
     }));
   });
-  expect(screen.getByText('⬆ 构建器有新版本 2.1.0')).toBeTruthy();
+  expect(screen.getByText('⬆ 程序有新版本 2.1.0')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '镜像下载' }));
   fireEvent.click(screen.getByRole('button', { name: 'GitHub' }));
   expect(openUrl).toHaveBeenNthCalledWith(1, 'https://mirror/x');
   expect(openUrl).toHaveBeenNthCalledWith(2, 'https://github/x');
   fireEvent.click(screen.getByRole('button', { name: '✕' }));
   expect(appStore.getState().updateBanner).toBeNull();
-  expect(screen.queryByText('⬆ 构建器有新版本 2.1.0')).toBeNull();
+  expect(screen.queryByText('⬆ 程序有新版本 2.1.0')).toBeNull();
   // 无镜像地址：仅 GitHub 按钮
   act(() => {
     appStore.setState(s => ({
@@ -326,7 +326,7 @@ test('更新横幅：镜像与 GitHub 下载按钮、无镜像时隐藏镜像按
       updateBanner: { latest: '2.2.0', url: 'https://github/y', mirrorUrl: '' },
     }));
   });
-  expect(screen.getByText('⬆ 构建器有新版本 2.2.0')).toBeTruthy();
+  expect(screen.getByText('⬆ 程序有新版本 2.2.0')).toBeTruthy();
   expect(screen.queryByRole('button', { name: '镜像下载' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'GitHub' }));
   expect(openUrl).toHaveBeenLastCalledWith('https://github/y');
@@ -334,20 +334,20 @@ test('更新横幅：镜像与 GitHub 下载按钮、无镜像时隐藏镜像按
 
 test('TabBar 切换标签更新 appStore 与 targetStore 页面', async () => {
   render(<App bridge={idleBridge()} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   expect(screen.getByRole('tab', { name: '照片 LUT' }).getAttribute('aria-selected')).toBe('false');
   fireEvent.click(screen.getByRole('tab', { name: '照片 LUT' }));
   expect(screen.getByRole('tab', { name: '照片 LUT' }).getAttribute('aria-selected')).toBe('true');
   expect(appStore.getState().tab).toBe('lut');
   expect(targetStore.getState().page).toBe('lut');
-  fireEvent.click(screen.getByRole('tab', { name: '构建' }));
+  fireEvent.click(screen.getByRole('tab', { name: '安装' }));
   expect(targetStore.getState().page).toBe('build');
-  expect(screen.getByRole('tab', { name: '构建' }).getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByRole('tab', { name: '安装' }).getAttribute('aria-selected')).toBe('true');
 });
 
 test('主题 effect：jsdom 无 matchMedia 时 auto→dark，light→light', async () => {
   render(<App bridge={idleBridge()} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   expect(document.documentElement.dataset.theme).toBe('dark');
   act(() => {
     appStore.setState(s => ({ ...s, theme: 'light' }));
@@ -383,7 +383,7 @@ test('boot settings 主题生效：light 直接应用，auto 由系统决定', a
     }),
   });
   render(<App bridge={light} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   expect(document.documentElement.dataset.theme).toBe('light');
   cleanup();
   // auto：跟随系统（有 matchMedia 且系统浅色）
@@ -391,7 +391,7 @@ test('boot settings 主题生效：light 直接应用，auto 由系统决定', a
   (window as unknown as { matchMedia?: unknown }).matchMedia = vi.fn(() => mq);
   try {
     render(<App bridge={idleBridge()} />);
-    await screen.findByRole('tab', { name: '构建' });
+    await screen.findByRole('tab', { name: '安装' });
     expect(document.documentElement.dataset.theme).toBe('light');
   } finally {
     delete (window as unknown as { matchMedia?: unknown }).matchMedia;
@@ -485,13 +485,13 @@ test('启动即 ready：方法表注入、initial 落地，驱动器变化后自
 
 test('顶栏：版本徽章打开版本模态框，齿轮打开设置模态框', async () => {
   render(<App bridge={idleBridge()} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   expect(screen.queryByText('选择版本')).toBeNull();
   fireEvent.click(document.querySelector('button.chip') as HTMLButtonElement);
   expect(screen.getByText('选择版本')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '✕' }));
   expect(screen.queryByText('选择版本')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '⚙' }));
+  fireEvent.click(screen.getByRole('button', { name: '设置' }));
   expect(screen.getByText('设置')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '✕' }));
   expect(screen.queryByText('设置')).toBeNull();
@@ -516,7 +516,7 @@ test('方法集缺失且版本就绪时隐藏对应页签；未就绪时四签�
       : [],
   } as unknown as BuilderBridge;
   render(<App bridge={b} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   expect(screen.getByRole('tab', { name: '照片 LUT' })).toBeTruthy();
   expect(screen.queryByRole('tab', { name: '云创色彩' })).toBeNull();
   expect(screen.queryByRole('tab', { name: '快门声音' })).toBeNull();
@@ -524,7 +524,7 @@ test('方法集缺失且版本就绪时隐藏对应页签；未就绪时四签�
   // 版本未就绪：四签全显（旧页 !supported && ready 才隐藏）
   const b2 = { boot, version_status: async () => ({ state: 'idle' }) } as unknown as BuilderBridge;
   render(<App bridge={b2} />);
-  await screen.findByRole('tab', { name: '构建' });
+  await screen.findByRole('tab', { name: '安装' });
   expect(screen.getAllByRole('tab')).toHaveLength(4);
 });
 

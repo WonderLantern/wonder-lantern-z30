@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { useEffect, useRef } from 'react';
+import { Settings } from 'lucide-react';
 import { has, setBridgeForTesting, setMethods, type BuilderBridge } from '../bridge/api';
 import type { VersionStatus, VersionsInfo } from '../bridge/types';
 import { setLang, t, useLang, type TextKey } from '../i18n/i18n';
@@ -132,7 +133,9 @@ export function App(props: AppProps): JSX.Element {
           <span className={`dot ${verDotCls(vstat)}`} /> {verChipText(vstat, vers)}
         </button>
         <span className="sp" />
-        <button type="button" className="btn sm" title={t('settings')} onClick={() => appStore.setState(s => ({ ...s, setModalOpen: true }))}>⚙</button>
+        <button type="button" className="btn sm" title={t('settings')} aria-label={t('settings')} onClick={() => appStore.setState(s => ({ ...s, setModalOpen: true }))}>
+          <Settings size={16} />
+        </button>
       </header>
       <TabBar tab={tab} onSelect={selectTab} hidden={hiddenTabs} />
       {banner ? <UpdateBanner bridge={props.bridge} banner={banner} /> : null}
