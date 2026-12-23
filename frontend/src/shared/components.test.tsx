@@ -7,7 +7,6 @@ import type { DriveInfo } from '../bridge/types';
 import { AccessCallout } from './AccessCallout';
 import { CompareSlider } from './CompareSlider';
 import { Modal } from './Modal';
-import { SlotsGrid } from './SlotsGrid';
 import { TargetCard } from './TargetCard';
 
 const drives: DriveInfo[] = [
@@ -91,30 +90,6 @@ test('TargetCard 有驱动器时选择卡隐藏自定义输入', () => {
   expect(screen.queryByRole('combobox')).toBeNull();
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('C:/o/lut');
   expect(screen.getByRole('button', { name: '浏览…' })).toBeTruthy();
-});
-
-test('SlotsGrid 渲染槽位与标题', () => {
-  const onPick = vi.fn();
-  const items = [
-    { slot: 1, exists: true, title: 'Film' },
-    { slot: 2, exists: false, title: '' },
-  ];
-  render(<SlotsGrid items={items} labelOf={it => it.title || String(it.slot)} onPick={onPick} />);
-  const filled = screen.getByRole('listitem', { name: 'Film' });
-  expect(filled.className).toContain('filled');
-  expect(screen.getByRole('listitem', { name: '2' })).toBeTruthy();
-  fireEvent.click(filled);
-  expect(onPick).toHaveBeenCalledWith(1);
-});
-
-test('SlotsGrid 用新瓷片类，云创旧类不再出现', () => {
-  const items = [{ slot: 1, exists: true, title: 'Film' }, { slot: 2, exists: false }];
-  const { container } = render(<SlotsGrid items={items} labelOf={it => it.title || String(it.slot)} />);
-  expect(container.querySelector('.slotgrid')).toBeTruthy();
-  expect(container.querySelectorAll('.stile')).toHaveLength(2);
-  expect(container.querySelector('.stile.filled .slot-title')?.textContent).toBe('Film');
-  expect(container.querySelector('.slots-grid')).toBeNull();
-  expect(container.querySelector('.slot-cell')).toBeNull();
 });
 
 test('Modal open 时显示标题，onClose 回调生效', () => {

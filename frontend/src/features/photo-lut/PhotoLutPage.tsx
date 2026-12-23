@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* 照片 LUT 页（旧 page.html 1190–1337 + 事件 2015–2042）：内置预设与 .cube
-   两种模式的多槽位写入。页面由 App 常驻隐藏挂载（hidden 切换可见），
-   状态在切页后保留 —— 与旧页全局变量跨页存活一致。预览面板属 Task 12。 */
-import { useCallback, useEffect, useRef, useState } from 'react';
+/* 照片 LUT 页（按最初原型 lut-layout-v2 重构）：左卡 = 选 LUT（缩略图网格 +
+   搜索 + 内置/.cube 两 tab）+ 进度与结果；右卡 = 效果预览（LutPreviewCard）；
+   下方独立写入卡 = 写入到 + 目标行 + 槽位条（点格子改起始槽位）。页面由 App
+   常驻隐藏挂载（hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页
+   存活一致。缩略图与预览数据来自 useLutPreview（preview_lut 批量取网格）。 */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi, has, msgOf, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, BuiltinLut, LutSlot } from '../../bridge/types';
 import { joinPath, outputPath } from '../../state/target';
@@ -20,10 +22,14 @@ import { useStoreValue } from '../../state/store';
 import { useAppValue } from '../../state/appStore';
 import { t, tl, useLang } from '../../i18n/i18n';
 import { AccessCallout } from '../../shared/AccessCallout';
-import { SlotsGrid } from '../../shared/SlotsGrid';
 import { TargetCard } from '../../shared/TargetCard';
-import { PreviewPanel } from '../preview/PreviewPanel';
-import { firstFreeLutSlot, foldRange, LUT_SLOTS, lutOverflow, pad2 } from './lutState';
+import { LutPreviewCard } from './LutPreviewCard';
+import { LutSlotStrip } from './LutSlotStrip';
+import { LutThumbGrid } from './LutThumbGrid';
+import { LutZoomModal } from './LutZoomModal';
+import { firstFreeLutSlot, foldRange, LUT_SLOTS, lutName, lutOverflow, pad2 } from './lutState';
+import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
+import type { PixSrc } from '../preview/pv';
 
 /** .cube 检查回复里用到的字段（inspect_cube）。 */
 interface CubeInfo {
@@ -47,10 +53,6 @@ type LutItem = { cube: false; id: string; title: string; zh: string; en: string 
 function currentTargetPath(): string {
   const st = targetStore.getState();
   return st.mode === 'drive' ? st.path : st.mode === 'local' ? outputPath(st.path) : '';
-}
-
-function lutName(p: BuiltinLut, lang: 'zh' | 'en'): string {
-  return lang === 'zh' ? p.zh : p.en;
 }
 
 function asRecord(r: ApiReply): Record<string, unknown> | null {
@@ -80,6 +82,9 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const [busy, setBusy] = useState(false);
   const [prog, setProg] = useState<{ cur: number; total: number; name: string } | null>(null);
   const [result, setResult] = useState<LutResult | null>(null);
+  const [focusKey, setFocusKey] = useState('');
+  const [zoomOpen, setZoomOpen] = useState(false);
+  const [advOpen, setAdvOpen] = useState(false);
   const checkTicket = useRef(0);
   const cancelRef = useRef(false);
   /** 手动选卡刚发起的检查（folder@drivesEpoch）：随后一次同签名 effect 不重复触发。 */
@@ -147,6 +152,8 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
       });
       setCubeError(null);
       setTitle(typeof rec.stem === 'string' ? rec.stem : '');
+      // 选入文件即切预览焦点：预览卡直接显示该文件的成片效果
+      setFocusKey(`f:${p}`);
     } else {
       setCubeInfo(null);
       setCubeError(rec ?? {});
@@ -231,6 +238,35 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     }
   };
 
+  // 预览：全部可预览项（内置预设 + 已选中的 cube 文件）；网格批量取回在 hook 内
+  const focusList = useMemo<LutPreviewFocus[]>(() => {
+    const list = builtinLuts.map(p => ({ kind: 'builtin' as const, ref: p.id, name: lutName(p, lang) }));
+    if (mode === 'cube' && cubeInfo) list.push({ kind: 'file', ref: cubePath, name: cubeInfo.name });
+    return list;
+  }, [builtinLuts, lang, mode, cubeInfo, cubePath]);
+  const focus = focusList.find(f => gridKey(f) === focusKey) ?? null;
+  const canThumb = vstat.state === 'ready' && has('preview_lut');
+  const preview = useLutPreview(focusList, canThumb);
+  /** tile 缩略图像素：底图小裁切套各预设网格（无网格/取回失败不给）。 */
+  const thumbsMap = useMemo(() => {
+    const m = new Map<string, PixSrc>();
+    if (!preview.small) return m;
+    for (const f of focusList) {
+      if (f.kind !== 'builtin') continue;
+      const e = preview.grids.get(gridKey(f));
+      if (e && e !== 'error') m.set(gridKey(f), thumbPixels(preview.small, e));
+    }
+    return m;
+  }, [preview.small, preview.grids, focusList]);
+  const thumbOf = useCallback((id: string): PixSrc | null => thumbsMap.get(`b:${id}`) ?? null, [thumbsMap]);
+
+  /** 放大弹窗的上一个/下一个：在全部可预览项中循环。 */
+  const zoomMove = (delta: number): void => {
+    const idx = focusList.findIndex(f => gridKey(f) === focusKey);
+    if (idx < 0) return;
+    setFocusKey(gridKey(focusList[(idx + delta + focusList.length) % focusList.length]));
+  };
+
   const items = lutItems();
   const count = items.length;
   const overflow = count > 0 && lutOverflow(slot, count);
@@ -254,72 +290,50 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     <div className="lut-page">
     <div className="lut-cols">
     <div className="panel">
-      <div className="field">
-        <div className="blk-head">
-          <span className="t">{t('lut_slots_head')}</span>
-          <span className="stat">{t('lut_slots_used', { n: usedSlots, total: LUT_SLOTS })}</span>
+      <div className="lut-ch">
+        <b>{t('lut_pick_head')}</b>
+        <div className="seg-row" role="tablist" aria-label={t('tab_lut')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'builtin'}
+            className={mode === 'builtin' ? 'seg on' : 'seg'}
+            onClick={() => { setMode('builtin'); setResult(null); }}
+          >
+            {t('lut_builtin', { n: builtinLuts.length })}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'cube'}
+            className={mode === 'cube' ? 'seg on' : 'seg'}
+            onClick={() => { setMode('cube'); setResult(null); }}
+          >
+            {t('lut_cube')}
+          </button>
         </div>
-        <SlotsGrid
-          items={slotItems}
-          labelOf={s => (s.exists ? s.title || 'YF4' : `LUT${pad2(s.slot)}`)}
-          pickedSlot={slot}
-          onPick={pickSlot}
-        />
-      </div>
-
-      <div className="field">
-        <div className="blk-head">
-          <span className="t">{t('lut_presets_head')}</span>
-          {mode === 'builtin' ? <span className="stat">{t('lut_presets_stat', { n: builtinLuts.length })}</span> : null}
-        </div>
-      <div className="seg-row" role="tablist" aria-label={t('tab_lut')}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'builtin'}
-          className={mode === 'builtin' ? 'seg on' : 'seg'}
-          onClick={() => { setMode('builtin'); setResult(null); }}
-        >
-          {t('lut_builtin')}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'cube'}
-          className={mode === 'cube' ? 'seg on' : 'seg'}
-          onClick={() => { setMode('cube'); setResult(null); }}
-        >
-          {t('lut_cube')}
-        </button>
       </div>
 
       {mode === 'builtin' ? (
         <div>
-          <div className="lut-head">
-            <span className="muted">
-              {picked.length ? t('lut_sel', { n: picked.length, slot: `LUT${pad2(slot)}` }) : t('lut_none')}
+          <LutThumbGrid
+            luts={builtinLuts}
+            picked={picked}
+            focusId={focus?.kind === 'builtin' ? focus.ref : ''}
+            canThumb={canThumb}
+            thumbOf={thumbOf}
+            busy={busy}
+            onToggle={togglePick}
+            onFocus={id => setFocusKey(`b:${id}`)}
+          />
+          <div className="lut-foot">
+            <span>
+              {picked.length ? t('lut_foot', { n: picked.length, d: pad2(slot) }) : t('lut_foot_empty')}
             </span>
-            <button type="button" className="btn sm" disabled={busy} onClick={() => {
-              setPicked(builtinLuts.slice(0, LUT_SLOTS).map(p => p.id));
-              setResult(null);
-            }}>
-              {t('lut_first16')}
-            </button>
+            <span className="sp" />
             <button type="button" className="btn sm" disabled={busy} onClick={() => { setPicked([]); setResult(null); }}>
               {t('clear')}
             </button>
-          </div>
-          <div className="lut-grid">
-            {builtinLuts.map(p => {
-              const i = picked.indexOf(p.id);
-              return (
-                <button key={p.id} type="button" className={i >= 0 ? 'lp on' : 'lp'} disabled={busy} onClick={() => togglePick(p.id)}>
-                  <div className="n">{lutName(p, lang)}</div>
-                  {lang === 'zh' ? <div className="s">{p.title}</div> : null}
-                  {i >= 0 ? <span className="badge">{pad2(i + 1)}</span> : null}
-                </button>
-              );
-            })}
           </div>
         </div>
       ) : (
@@ -346,46 +360,6 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
           </div>
         </div>
       )}
-      </div>
-
-      {info?.lut_precise ? (
-        <div className="row">
-          <label>
-            <input type="checkbox" checked={preciseOn} disabled={busy} onChange={e => setPreciseOn(e.target.checked)} />{' '}
-            {t('lut_precise')}
-          </label>
-        </div>
-      ) : null}
-
-      <div className="field">
-        <div className="lbl">{t('lut_where')}</div>
-        <TargetCard
-          page="lut"
-          drives={tgt.drives}
-          out={page.out}
-          onSelectDrive={v => {
-            if (v !== '') {
-              setCustomFolder('lut', v);
-              checkLut(true);
-              return;
-            }
-            setCustomFolder('lut', tgt.outputs ? tgt.outputs.lut || '' : '');
-            checkLut(false);
-          }}
-          onBrowse={() => {
-            void (async () => {
-              const p = await bridge.choose_folder(page.out);
-              if (!p) return;
-              setCustomFolder('lut', p);
-              checkLut(false);
-            })();
-          }}
-          onCustomChange={v => { setCustomFolder('lut', v); checkLut(false); }}
-          busy={page.busy}
-        />
-        {tgt.drives.length === 0 ? <div className="faint mt">{t('no_card_tab')}</div> : null}
-        {access ? <AccessCallout result={access} onRetry={() => checkLut(true)} /> : null}
-      </div>
 
       {prog ? (
         <div className="mt">
@@ -415,32 +389,89 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         )
       ) : null}
     </div>
-    <PreviewPanel bridge={bridge} variant="pv" />
+    <LutPreviewCard focus={focus} preview={preview} busy={busy} onZoom={() => setZoomOpen(true)} />
     </div>
 
-    <div className="build-bar">
-      {count > 0 ? (
-        <span className="bar-stat">
-          {t('lut_bar_stat', { n: count, b: mode === 'builtin' ? count : 0, c: mode === 'cube' ? count : 0 })}
+    <div className="lut-target">
+      <div className="lut-target-row">
+        <span className="lbl">{t('lut_write_to')}</span>
+        <TargetCard
+          page="lut"
+          drives={tgt.drives}
+          out={page.out}
+          onSelectDrive={v => {
+            if (v !== '') {
+              setCustomFolder('lut', v);
+              checkLut(true);
+              return;
+            }
+            setCustomFolder('lut', tgt.outputs ? tgt.outputs.lut || '' : '');
+            checkLut(false);
+          }}
+          onBrowse={() => {
+            void (async () => {
+              const p = await bridge.choose_folder(page.out);
+              if (!p) return;
+              setCustomFolder('lut', p);
+              checkLut(false);
+            })();
+          }}
+          onCustomChange={v => { setCustomFolder('lut', v); checkLut(false); }}
+          busy={page.busy}
+        />
+        {page.out ? <code className="lut-path">{joinPath(page.out, 'Z30/LUT')}</code> : null}
+        <span className={overflow ? 'badc' : 'faint'}>
+          {overflow
+            ? t('lut_slot_range')
+            : `${t('lut_will_write', { d: foldRange(slot, count) })}${
+                willOverwrite.length ? ` · ${t('lut_will_overwrite', { d: willOverwrite.join(', ') })}` : ''
+              }`}
         </span>
+        <span className="sp" />
+        {info?.lut_precise ? (
+          <button type="button" className="btn" onClick={() => setAdvOpen(o => !o)}>{t('adv_title')}</button>
+        ) : null}
+        <button type="button" className="go" disabled={goDisabled} onClick={() => void runLut()}>
+          {busy ? <><span className="spin" />{t('converting')}</> : count > 1 ? t('go_lut_n', { n: count }) : t('go_lut')}
+        </button>
+        <button type="button" className="btn" hidden={!(busy && count > 1)} onClick={() => { cancelRef.current = true; }}>
+          {t('stop')}
+        </button>
+      </div>
+
+      {advOpen && info?.lut_precise ? (
+        <div className="row">
+          <label>
+            <input type="checkbox" checked={preciseOn} disabled={busy} onChange={e => setPreciseOn(e.target.checked)} />{' '}
+            {t('lut_precise')}
+          </label>
+        </div>
       ) : null}
-      {overflow ? (
-        <span className="target-line badc">{t('lut_slot_range')}</span>
-      ) : page.out ? (
-        <span className={'target-line' + (willOverwrite.length ? ' warnc' : '')}>
-          {t('to', { p: joinPath(page.out, `Z30/LUT/${foldRange(slot, count)}.YF4`) })}
-          {willOverwrite.length ? ` · ${t('lut_will_overwrite', { d: willOverwrite.join(', ') })}` : ''}
-        </span>
-      ) : (
-        <span className="target-line" />
-      )}
-      <button type="button" className="btn" hidden={!(busy && count > 1)} onClick={() => { cancelRef.current = true; }}>
-        {t('stop')}
-      </button>
-      <button type="button" className="go" disabled={goDisabled} onClick={() => void runLut()}>
-        {busy ? <><span className="spin" />{t('converting')}</> : count > 1 ? t('go_lut_n', { n: count }) : t('go_lut')}
-      </button>
+
+      <LutSlotStrip
+        slotsInfo={slotItems}
+        startSlot={slot}
+        count={count}
+        pickedIds={picked}
+        canThumb={canThumb}
+        thumbOf={thumbOf}
+        usedCount={usedSlots}
+        onPick={pickSlot}
+      />
+
+      {tgt.drives.length === 0 ? <div className="faint mt">{t('no_card_tab')}</div> : null}
+      {access ? <AccessCallout result={access} onRetry={() => checkLut(true)} /> : null}
     </div>
+
+    {zoomOpen ? (
+      <LutZoomModal
+        items={focusList}
+        focus={focus}
+        preview={preview}
+        onMove={zoomMove}
+        onClose={() => setZoomOpen(false)}
+      />
+    ) : null}
     </div>
   );
 }

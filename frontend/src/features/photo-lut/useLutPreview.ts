@@ -34,7 +34,7 @@ export interface LutPreviewData {
   gridKey(f: LutPreviewFocus): string;
 }
 
-/** 网格缓存键：内置 b:<id>、文件 f:<path>（沿用旧 PreviewPanel 惯例）。 */
+/** 网格缓存键：内置 b:<id>、文件 f:<path>。 */
 export function gridKey(f: LutPreviewFocus): string {
   return (f.kind === 'builtin' ? 'b:' : 'f:') + f.ref;
 }

@@ -50,20 +50,21 @@ test('Modal 玻璃：radius 18 + glass-modal + 双前缀 + @supports 实底退�
   expect(css).toMatch(/\.modal-overlay\s*\{[^}]*rgba\(10, 10, 12, 0\.45\)/s);
 });
 
-test('LUT 布局 CSS：899px 断点 + sticky 玻璃写入条', () => {
+test('LUT 布局 CSS：右栏 366px 两栏 + 899px 断点 + 槽位条 8 列', () => {
   const css = sharedCss();
-  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*5fr\s+6fr/s);
+  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*1fr\s+366px/s);
   expect(css).toMatch(/@media \(max-width:\s*899px\)[\s\S]*\.lut-cols\s*\{[^}]*grid-template-columns:\s*1fr/);
-  expect(css).toMatch(/\.build-bar\s*\{[^}]*position:\s*sticky/s);
-  // 写入条退化底与玻璃底分层（与头部同一 @supports 块结构）
-  expect(css).toMatch(/\.lut-page \.build-bar\s*\{[^}]*background:\s*var\(--panel\)/s);
+  // 断点内槽位条从 16 列降为 8 列（原型窄屏规则）
+  expect(css).toMatch(/@media \(max-width:\s*899px\)[\s\S]*\.slotstrip\s*\{[^}]*repeat\(8, 1fr\)/);
 });
 
-test('LUT 左栏皮肤：面板/预设行/主按钮/工具类', () => {
+test('LUT 左栏皮肤：面板/缩略图瓦片选中态/主按钮/工具类', () => {
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.panel\s*\{[^}]*border-radius:\s*11px/s);
-  expect(css).toMatch(/\.lut-page \.lp\.on\s*\{[^}]*border-color:\s*var\(--accent\)/s);
-  expect(css).toMatch(/\.lut-page \.lp\.on\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  // 缩略图瓦片选中态：3:2 底板 + 2px 边框（原型 .wl-tile/.wl-th 值）
+  expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*aspect-ratio:\s*3\/2/s);
+  expect(css).toMatch(/\.lut-page \.lut-tile\.on \.lut-th\s*\{[^}]*border-color:\s*var\(--accent\)/s);
+  expect(css).toMatch(/\.lut-page \.lut-tile\.lut-focus:not\(\.on\) \.lut-th\s*\{[^}]*border-color:\s*var\(--ink-3\)/s);
   expect(css).toMatch(/\.lut-page \.go\s*\{[^}]*background:\s*var\(--accent\)/s);
   expect(css).toMatch(/\.lut-page \.go:hover\s*\{[^}]*background:\s*var\(--amber-press\)/s);
   // 冻结类原文仍在：云创页复用的 .slot-cell 与全局 .btn 不被误改
@@ -71,11 +72,12 @@ test('LUT 左栏皮肤：面板/预设行/主按钮/工具类', () => {
   expect(css).toContain('.slot-cell.filled');
 });
 
-test('槽位瓷片 CSS：radius 8 + 填充琥珀 + 旧类原文保留', () => {
+test('槽位条 CSS：16 列网格 + 新槽位琥珀描边 + 云创旧类原文保留', () => {
   const css = sharedCss();
-  expect(css).toMatch(/\.stile\s*\{[^}]*border-radius:\s*8px/s);
-  expect(css).toMatch(/\.stile\.filled\s*\{[^}]*border-color:\s*var\(--accent\)/s);
-  expect(css).toMatch(/\.stile\.filled\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  expect(css).toMatch(/\.lut-page \.slotstrip\s*\{[^}]*repeat\(16, 1fr\)/s);
+  expect(css).toMatch(/\.lut-page \.ss-th\s*\{[^}]*aspect-ratio:\s*3\/2/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\.new \.ss-th\s*\{[^}]*inset 0 0 0 2px var\(--accent\)/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\.new em\s*\{[^}]*background:\s*var\(--accent\)/s);
   // 云创页独占的旧规则逐字还在
   expect(css).toMatch(/\.slots-grid\s*\{[^}]*minmax\(88px/s);
   expect(css).toContain('.slot-cell.filled');
@@ -85,16 +87,22 @@ test('pv 皮肤作用域与固定色', () => {
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*background:\s*var\(--pv-bg\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*border-color:\s*var\(--pv-line\)/s);
-  expect(css).toMatch(/\.lut-page \.panel\.pv \.th\.on\s*\{[^}]*outline[^}]*var\(--accent\)/s);
+  // 预览卡照片名行走 pv 深色皮肤，弹窗（body 层）走全局规则
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-pmeta\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-pmeta b\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
+  expect(css).toMatch(/\.pv-pmeta\s*\{[^}]*display:\s*flex/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.cmp-handle\s*\{/s);
 });
 
-test('LUT 布局对齐：blk-head 统计头、写入条统计、pv 名签化 select', () => {
+test('LUT 布局对齐：blk-head 统计头、写入卡、弹窗主按钮', () => {
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.blk-head\s*\{[^}]*justify-content:\s*space-between/s);
   expect(css).toMatch(/\.lut-page \.blk-head \.t\s*\{/s);
   expect(css).toMatch(/\.lut-page \.blk-head \.stat\s*\{/s);
-  expect(css).toMatch(/\.lut-page \.build-bar \.bar-stat\s*\{/s);
-  // pv 头部下拉名签化：透明底（样张右侧名签观感，功能保留）
-  expect(css).toMatch(/\.lut-page \.panel\.pv \.sel\s*\{[^}]*background:\s*transparent/s);
+  // 写入卡：sticky 底栏退役，改为槽位条上方独立卡片
+  expect(css).toMatch(/\.lut-page \.lut-target\s*\{[^}]*flex-direction:\s*column/s);
+  expect(css).toMatch(/\.lut-page \.lut-target-row\s*\{/s);
+  expect(css).toMatch(/\.lut-page \.lut-path\s*\{[^}]*ui-monospace/s);
+  // 弹窗主按钮：强调底色（.btn.pri，LutZoomModal 用）
+  expect(css).toMatch(/\.btn\.pri\s*\{[^}]*background:\s*var\(--accent\)/s);
 });

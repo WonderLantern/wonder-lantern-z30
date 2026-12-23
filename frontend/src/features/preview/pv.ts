@@ -9,7 +9,7 @@ import { applyTrilinear } from '../photo-lut/trilinear';
 import { b64ToArrayBuffer } from '../shutter-sound/pcm';
 
 /** 用户照片预览的最长边（旧 PV_MAX）。 */
-export const PV_MAX = 960;
+const PV_MAX = 960;
 
 /** 预览像素源：RGBA，每像素 4 字节。 */
 export interface PixSrc {

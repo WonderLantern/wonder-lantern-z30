@@ -4,7 +4,7 @@
 /* 云创色彩页（旧 page.html NP3 段 1494–1693 + 标记 333–368 + 事件 2056–2076）：
    内置配方与自己的 .NP3 文件两类来源，写入 Z30\NP3 的 B01–B16 槽位。
    页面由 App 常驻隐藏挂载（hidden 切换可见），状态在切页后保留 —— 与旧页
-   全局变量跨页存活一致。槽位网格自绘而非复用 SlotsGrid：占用槽位需要内嵌
+   全局变量跨页存活一致。槽位网格自绘（不复用共享槽位组件）：占用槽位需要内嵌
    删除按钮，按钮不可嵌套在按钮单元格里。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { callApi, has, msgOf, type BuilderBridge } from '../../bridge/api';
