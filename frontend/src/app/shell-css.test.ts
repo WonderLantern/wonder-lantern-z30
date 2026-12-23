@@ -70,3 +70,13 @@ test('LUT 左栏皮肤：面板/预设行/主按钮/工具类', () => {
   expect(css).toMatch(/\.btn\s*\{[^}]*height:\s*34px/s);
   expect(css).toContain('.slot-cell.filled');
 });
+
+test('槽位瓷片 CSS：radius 8 + 填充琥珀 + 旧类原文保留', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.stile\s*\{[^}]*border-radius:\s*8px/s);
+  expect(css).toMatch(/\.stile\.filled\s*\{[^}]*border-color:\s*var\(--accent\)/s);
+  expect(css).toMatch(/\.stile\.filled\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  // 云创页独占的旧规则逐字还在
+  expect(css).toMatch(/\.slots-grid\s*\{[^}]*minmax\(88px/s);
+  expect(css).toContain('.slot-cell.filled');
+});

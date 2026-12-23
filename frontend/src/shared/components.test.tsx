@@ -107,6 +107,16 @@ test('SlotsGrid 渲染槽位与标题', () => {
   expect(onPick).toHaveBeenCalledWith(1);
 });
 
+test('SlotsGrid 用新瓷片类，云创旧类不再出现', () => {
+  const items = [{ slot: 1, exists: true, title: 'Film' }, { slot: 2, exists: false }];
+  const { container } = render(<SlotsGrid items={items} labelOf={it => it.title || String(it.slot)} />);
+  expect(container.querySelector('.slotgrid')).toBeTruthy();
+  expect(container.querySelectorAll('.stile')).toHaveLength(2);
+  expect(container.querySelector('.stile.filled .slot-title')?.textContent).toBe('Film');
+  expect(container.querySelector('.slots-grid')).toBeNull();
+  expect(container.querySelector('.slot-cell')).toBeNull();
+});
+
 test('Modal open 时显示标题，onClose 回调生效', () => {
   const onClose = vi.fn();
   render(<Modal open title="设置" onClose={onClose}><p>内容</p></Modal>);

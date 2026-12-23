@@ -78,3 +78,12 @@ test('预设行与主按钮皮肤', async ({ page }) => {
   const go = await vis(page, page.getByRole('button', { name: '写入 LUT' })).evaluate(el => getComputedStyle(el).backgroundColor)
   expect(go).toBe('rgb(245, 184, 61)')
 })
+
+test('槽位瓷片上样', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 })
+  await openApp(page, '#mock+ran')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  await expect(page.locator('.stile')).toHaveCount(16)
+  const filled = await page.locator('.stile.filled').first().evaluate(el => getComputedStyle(el).borderColor)
+  expect(filled).toBe('rgb(245, 184, 61)')
+})

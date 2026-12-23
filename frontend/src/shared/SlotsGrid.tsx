@@ -14,13 +14,13 @@ interface SlotsGridProps<T extends { slot: number; exists: boolean; title?: stri
  *  their title, optionally clickable to pick a write target. */
 export function SlotsGrid<T extends { slot: number; exists: boolean; title?: string }>(props: SlotsGridProps<T>): JSX.Element {
   return (
-    <div className="slots-grid" role="list">
+    <div className="slotgrid" role="list">
       {props.items.map(it => (
         <button
           key={it.slot}
           type="button"
           role="listitem"
-          className={`slot-cell${it.exists ? ' filled' : ''}${props.pickedSlot === it.slot ? ' picked' : ''}`}
+          className={`stile${it.exists ? ' filled' : ''}${props.pickedSlot === it.slot ? ' picked' : ''}`}
           aria-label={props.labelOf(it)}
           onClick={() => props.onPick?.(it.slot)}
         >
