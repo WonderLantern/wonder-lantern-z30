@@ -15,10 +15,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test('默认场景：inspect_card E:\\ 返回 match 且 16 个空 NP3 槽', async () => {
+test('默认场景：inspect_card E:\\ 返回时刻①未安装且 16 个空 NP3 槽', async () => {
   const api = createMockApi();
   const card = asRec(await api.call('inspect_card', ['E:\\']));
-  expect(card).toMatchObject({ ok: true, status: 'match', card_version: '2.2', has_patch: true });
+  expect(card).toMatchObject({
+    ok: true, status: 'missing', has_patch: false,
+    source: 'none', last_load_status: null, last_load_status_text: null,
+  });
   const slots = asRec(await api.call('inspect_np3_slots', ['E:\\']));
   const np3 = slots.np3_slots as { exists: boolean }[];
   expect(np3).toHaveLength(16);
@@ -26,11 +29,49 @@ test('默认场景：inspect_card E:\\ 返回 match 且 16 个空 NP3 槽', asyn
   await expect(api.call('example_sound', [0])).resolves.toMatchObject({ ok: false });
 });
 
-test('parseScenarios 从 hash 与 search 识别四个旗标', () => {
-  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false });
-  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true });
-  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false });
-  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false });
+test('parseScenarios 从 hash 与 search 识别旗标', () => {
+  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, ran: false });
+  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, ran: false });
+  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, ran: false });
+  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: true });
+  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, ran: false });
+});
+
+test('+ran 场景：卡上返回 WL.LOG 相机运行记录', async () => {
+  window.location.hash = '#mock+ran';
+  const api = createMockApi();
+  const card = asRec(await api.call('inspect_card', ['E:\\']));
+  expect(card).toMatchObject({
+    ok: true, status: 'match', source: 'WL.LOG',
+    last_load_status: 1, last_load_status_text: 'loaded', has_patch: false,
+  });
+});
+
+test('boot settings 含 language/theme 且默认 auto', async () => {
+  const api = createMockApi();
+  const boot = await api.boot();
+  expect(boot.settings).toMatchObject({ language: 'auto', theme: 'auto' });
+  expect(boot.language).toBe('zh');
+});
+
+test('save_settings 持久化 language/theme 且 boot 可见', async () => {
+  const api = createMockApi();
+  await expect(api.save_settings({ language: 'en', theme: 'dark' }))
+    .resolves.toMatchObject({ language: 'en', theme: 'dark' });
+  const boot = await api.boot();
+  expect(boot.settings).toMatchObject({ language: 'en', theme: 'dark' });
+  expect(boot.language).toBe('en');
+});
+
+test('loader 构建成功后卡状态推进为时刻②', async () => {
+  const api = createMockApi();
+  await expect(api.call('build', ['loader'])).resolves.toMatchObject({ ok: true });
+  const card = asRec(await api.call('inspect_card', ['E:\\']));
+  expect(card).toMatchObject({
+    ok: true, status: 'match', source: 'WL-LOADER.JSON',
+    card_version: '2.2', expected_version: '2.2', has_patch: true,
+    last_load_status: null,
+  });
 });
 
 test('access 场景：inspect 回复携带 status access 与 card_access key', async () => {

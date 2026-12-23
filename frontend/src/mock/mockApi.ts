@@ -5,15 +5,17 @@
    BuilderBridge shape, plus scenario flags for tests: #mock+overflow widens
    builtin_luts past the visible grid, #mock+access answers the access-pending
    reply macOS sends before storage-card confirmation, #mock+sound makes the
-   shutter-sound example/save succeed. */
+   shutter-sound example/save succeed, #mock+ran puts a camera WL.LOG record
+   on the card (install moment ③). */
 import type { BuilderBridge } from '../bridge/api';
-import type { ApiReply, Settings, VersionSel, VersionStatus } from '../bridge/types';
+import type { ApiReply, CardInfo, Settings, VersionSel, VersionStatus } from '../bridge/types';
 
 export interface Scenarios {
   mock: boolean;
   overflow: boolean;
   access: boolean;
   sound: boolean;
+  ran: boolean;
 }
 
 /** Flags live as plain words in the hash or the query string. */
@@ -24,6 +26,7 @@ export function parseScenarios(hash: string, search: string): Scenarios {
     overflow: /overflow/.test(all),
     access: /access/.test(all),
     sound: /sound/.test(all),
+    ran: /ran/.test(all),
   };
 }
 
@@ -69,8 +72,21 @@ export function createMockApi(): BuilderBridge {
   const sc = parseScenarios(window.location.hash, window.location.search);
   const presets = ['full', 'liveview-dual', 'shutter-sound', 'm900', 'video-rot', 'aspect-profiles', 'photo-zebra', 'date-stamp', 'film-grain', 'photo-lut', 'gyro-evr'];
   const titles = { zh: { full: '全部功能', 'liveview-dual': '直方图＋水平仪', 'shutter-sound': '自定义快门声', m900: 'M 档 900 秒', 'video-rot': '视频自动方向', 'aspect-profiles': '多画幅', 'photo-zebra': '照片斑马纹', 'date-stamp': '日期水印', 'film-grain': '胶片颗粒', 'photo-lut': '照片 LUT', 'gyro-evr': '陀螺仪防抖' }, en: { full: 'Everything' } };
-  const drives = [{ path: 'E:\\', name: 'E: (NIKON Z 30)', has_dcim: true, has_z30: true, has_loader_info: true, has_patch: true }];
-  let settings: Settings = { mirror: 'auto', custom_prefix: '', advanced: false };
+  const drives = [{ path: 'E:\\', name: 'E: (NIKON Z 30)', has_dcim: true, has_z30: true, has_loader_info: false, has_patch: false }];
+  let settings: Settings = { mirror: 'auto', custom_prefix: '', advanced: false, language: 'auto', theme: 'auto' };
+  // Card state machine for the three install moments: fresh (moment ①) by
+  // default, WL-LOADER.JSON after a successful loader build (moment ②), and a
+  // camera WL.LOG record with the +ran flag (moment ③).
+  let loaderWritten = false;
+  const cardInfo = (): CardInfo => {
+    if (sc.ran) {
+      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL.LOG', last_load_status: 1, last_load_status_text: 'loaded', has_patch: false, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] };
+    }
+    if (loaderWritten) {
+      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL-LOADER.JSON', last_load_status: null, last_load_status_text: null, has_patch: true, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] };
+    }
+    return { ok: true, status: 'missing', source: 'none', last_load_status: null, last_load_status_text: null, has_patch: false, lut_slots: [] };
+  };
   const builtinLuts = sc.overflow
     ? Array.from({ length: 20 }, (_, i) => ({ id: `ov${i + 1}`, zh: `溢出预设 ${i + 1}`, en: `Overflow LUT ${i + 1}`, title: `Overflow LUT ${i + 1}`, size: 33 }))
     : [{ id: 'a', zh: '电影质感', en: 'Film Look', title: 'Film Look', size: 33 }, { id: 'b', zh: '夜景', en: 'Night', title: 'Night', size: 33 }];
@@ -87,10 +103,11 @@ export function createMockApi(): BuilderBridge {
     initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, mods: [] }),
     check_source: () => 'ok',
     list_drives: () => drives,
-    inspect_card: f => (sc.access ? accessReply(String(f)) : f === 'E:\\'
-      ? { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', has_patch: true, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] }
-      : { ok: false, status: 'missing', lut_slots: [] }),
-    build: m => ({ ok: true, folder: 'E:\\', files: [m === 'loader' ? 'E:\\EG209020.BIN' : 'E:\\Z30\\WL.PATCH'], resident_id: '0xf9eb127c', patch_bytes: 409864 }),
+    inspect_card: f => (sc.access ? accessReply(String(f)) : f === 'E:\\' ? cardInfo() : { ok: false, status: 'missing', source: 'none', lut_slots: [] }),
+    build: m => {
+      if (m === 'loader') loaderWritten = true;
+      return { ok: true, folder: 'E:\\', files: [m === 'loader' ? 'E:\\EG209020.BIN' : 'E:\\Z30\\WL.PATCH'], resident_id: '0xf9eb127c', patch_bytes: 409864 };
+    },
     example_sound: () => (sc.sound ? { ok: true, name: '示例 1.wav', data_b64: exampleWavB64() } : { ok: false }),
     save_sound: (...args) => (sc.sound
       ? { ok: true, folder: String(args[0] ?? ''), file: 'SND00001.WAV', rel: 'SND00001.WAV', bytes: 8044, samples: 4000, duration_ms: 500 }
@@ -111,7 +128,12 @@ export function createMockApi(): BuilderBridge {
     delete_cloud_np3_slot: () => ({ ok: true, np3_slots: [] }),
   };
   return {
-    boot: async () => ({ language: 'zh', builder: 'preview', code: 'preview', settings, frozen: false, mirrors: [{ id: 'ghfast', name: 'ghfast.top' }, { id: 'ghproxy', name: 'gh-proxy.com' }, { id: 'direct', name: 'GitHub' }], selection: null }),
+    boot: async () => ({
+      language: settings.language === 'zh' || settings.language === 'en' ? settings.language : 'zh',
+      builder: 'preview', code: 'preview', settings, frozen: false,
+      mirrors: [{ id: 'ghfast', name: 'ghfast.top' }, { id: 'ghproxy', name: 'gh-proxy.com' }, { id: 'direct', name: 'GitHub' }],
+      selection: null,
+    }),
     versions: async () => vers,
     select_version: (sel: VersionSel) => {
       status = { state: 'downloading', sel, done: 0, total: 12900000, mirror: 'ghfast' };

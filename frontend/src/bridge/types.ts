@@ -37,6 +37,10 @@ export interface Settings {
   mirror: string;
   custom_prefix: string;
   advanced: boolean;
+  /** Persisted UI language choice; 'auto' follows the system language. */
+  language: 'auto' | 'zh' | 'en';
+  /** Persisted theme choice; 'auto' follows the system preference. */
+  theme: 'auto' | 'light' | 'dark';
 }
 
 export interface BuildOk {
@@ -209,6 +213,12 @@ export interface CardInfo {
   /** Resident ids when the card predates versioned loaders. */
   card_resident_id?: string;
   expected_resident_id?: string;
+  /** Where the loader record came from: 'none', 'WL-LOADER.JSON' (written by the
+   * program), 'WL.LOG' (written by the camera when it ran) or a legacy variant. */
+  source?: string;
+  /** Last WL.LOG status code and its text; null when the camera never ran. */
+  last_load_status?: number | null;
+  last_load_status_text?: string | null;
   has_patch?: boolean;
   lut_slots?: LutSlot[];
   np3_slots?: Np3SlotInfo[];
