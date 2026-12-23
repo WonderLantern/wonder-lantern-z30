@@ -364,6 +364,28 @@ class ApiRuleTests(unittest.TestCase):
         self.assertFalse(self.api.open_url('javascript:alert(1)'))
         self.assertEqual(self.api.call('build', [])['key'], 'no_version')
 
+    def test_settings_language_theme_roundtrip(self):
+        s = self.api.save_settings(dict(language='en', theme='dark'))
+        self.assertEqual((s['language'], s['theme']), ('en', 'dark'))
+        self.assertEqual(self.api._lang, 'en')
+
+    def test_settings_missing_language_theme_default_auto(self):
+        s = self.api._settings()
+        self.assertEqual((s['language'], s['theme']), ('auto', 'auto'))
+        self.assertEqual(self.api._lang, app.ui_language())
+
+    def test_settings_invalid_language_theme_are_dropped(self):
+        self.api.save_settings(dict(language='fr', theme='blue'))
+        s = self.api._settings()
+        self.assertEqual((s['language'], s['theme']), ('auto', 'auto'))
+        self.assertEqual(self.api._lang, app.ui_language())
+
+    def test_settings_language_auto_follows_system(self):
+        self.api.save_settings(dict(language='zh'))
+        self.assertEqual(self.api._lang, 'zh')
+        self.api.save_settings(dict(language='auto'))
+        self.assertEqual(self.api._lang, app.ui_language())
+
     def test_file_dialog_filters_are_valid_for_pywebview(self):
         try:
             from webview.util import parse_file_type
