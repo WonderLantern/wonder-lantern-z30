@@ -82,9 +82,13 @@
 
 另：`src/z30_extensions/host/np3.py` 在解析 0300/0310 `.NP3` 容器 TLV 标签与核对显影管线阶段顺序时，参考了开源社区文档 [ssssota/np3](https://github.com/ssssota/np3) 与 [YCX81/lut-to-np3](https://github.com/YCX81/lut-to-np3)（代码为本项目独立实现）。
 
+## Z7 II Extensions（主体防遮挡）
+
+主体防遮挡（`subject-shield`，`modules/subject_shield/subject_shield.c`）的做法和相位格筛选规则改写自 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `extensions/sdk/core/subject_af_meter.h`，原项目按 [MIT License](licenses/Z7II-Extensions-MIT.txt) 授权（Copyright (c) 2026 JKWTCN）。
+
 ## Z7 II Extensions（跟踪找回）
 
-跟踪找回（3D 跟踪的一部分，`modules/track_recover/track_recover.c`）“记住最后可靠位置”的思路来自 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `extensions/plugins/tracking_reacquire`，原项目按 [MIT License](licenses/Z7II-Extensions-MIT.txt) 授权（Copyright (c) 2026 JKWTCN）；实现方法不同，见 docs/track-recover.md。
+跟踪找回（`track-recover`，`modules/track_recover/track_recover.c`）“记住最后可靠位置”的思路来自 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `extensions/plugins/tracking_reacquire`，原项目按 [MIT License](licenses/Z7II-Extensions-MIT.txt) 授权（Copyright (c) 2026 JKWTCN）；实现方法不同，见 docs/track-recover.md。
 
 ## z30-direct-isp-tool（云创色彩）
 

@@ -74,6 +74,8 @@ TRANSLATIONS = {
     'Gyroflow data': ('Gyroflow 数据', 'Gyroflow 數據'),
     '3D tracking': ('3D 跟踪', '3D 追蹤'),
     'AF frame colour': ('对焦框颜色', '對焦框顏色'),
+    'Subject shield': ('主体防遮挡', '主體防遮擋'),
+    'Track recovery': ('跟踪找回', '追蹤找回'),
     'AF jump confirm': ('对焦跳动确认', '對焦跳動確認'),
     'Compare': ('对比', '對比'),
     'Enhanced AF-C': ('AF-C 增强', 'AF-C 增強'),

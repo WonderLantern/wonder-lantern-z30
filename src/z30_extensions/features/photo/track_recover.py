@@ -5,7 +5,7 @@
 
 The tracker's step 0x100AC7E8 calls the matcher 0x1019A3E2 once a frame, from 0x100AC82A. The 12
 bytes before that call only set its arguments. They move into a stub that calls the matcher itself,
-then the payload when 3D tracking is ON, and goes on behind the stock call. The step ignores what
+then the payload when the menu row or 3D tracking is ON, and goes on behind the stock call. The step ignores what
 the matcher returns and reads the position from its work area, so the payload changes it there.
 A worker that is inside the matcher while the patch goes in returns behind the window.
 """
@@ -26,8 +26,17 @@ def add(plan):
     code = bytes(CODE)
     if len(code) != SIZE or len(code) % 4:
         raise ValueError('Track recovery payload is truncated')
-    from ..tracking3d.tracking import RECOVER_OFFSET
-    get = int(plan.features['tracking3d_control']['functions']['trk3d_get'], 16)
+    # Whose state is used: the row's own, else 3D tracking's (its choice is the first word of its state).
+    # Only reads: the tracker's worker must not wait for the card.
+    own, trk3d = getattr(plan, 'trkrec_get', None), None
+    if 'tracking3d_control' in plan.features:
+        from ..tracking3d.tracking import RECOVER_OFFSET
+        trk3d = int(plan.features['tracking3d_control']['functions']['trk3d_get'], 16)
+    find = ''
+    if own:
+        find += f"{n(own)} cmp r0, #0; beq no_row; ldr r1, [r0]; cmp r1, #1; beq found; no_row: "
+    if trk3d:
+        find += f"{n(trk3d)} cmp r0, #0; beq absent; ldr r1, [r0]; cmp r1, #1; bne absent; add.w r0, r0, #{RECOVER_OFFSET}; b found; "
     plan.alloc(bytes(-plan.address % 8))
     payload = plan.alloc(code)
     stub = plan.alloc(bytes(STUB_BYTES))
@@ -38,10 +47,8 @@ def add(plan):
         {c('r6', INIT)} ldrb r6, [r6];
         {n(MATCHER)}
         push {{r0, r1}};
-        {n(get)} pop {{r2, r3}};
-        cmp r0, #0; beq done;
-        @ 3D tracking's choice; only read here: the tracker's worker must not wait for the card
-        ldr r1, [r0]; cmp r1, #1; bne done; add.w r0, r0, #{RECOVER_OFFSET};
+        {find} absent: pop {{r2, r3}}; b done;
+        found: pop {{r2, r3}};
         cmp r6, #1; ite eq; moveq r1, #1; movne r1, #0;
         {n(payload)}
         done: {c('r12', RESUME | 1)} bx r12;
@@ -49,5 +56,5 @@ def add(plan):
     plan.edit(SITE, jump(SITE, stub, 12), 'Track recovery: tracker step', STOCK)
     plan.features['track_recover'] = dict(
         payload_sha256=SHA256, payload_bytes=SIZE, source='modules/track_recover/track_recover.c',
-        site=hex(SITE), stub=hex(stub), payload=hex(payload),
-        camera_verified=True)
+        site=hex(SITE), row=bool(own), with_3d_tracking=bool(trk3d), stub=hex(stub), payload=hex(payload),
+        camera_verified=bool(trk3d))

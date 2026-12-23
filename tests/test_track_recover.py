@@ -24,15 +24,15 @@ try:
 except ImportError:                                   # pragma: no cover
     Uc = None
 
-from z30_extensions.features.photo import track_recover as hook
-from z30_extensions.features.tracking3d.tracking import RECOVER_OFFSET
+from z30_extensions.build import FULL_FEATURES, PRESETS, resolve_presets
+from z30_extensions.features.photo import track_recover as hook, track_recover_ui as ui
 
 EG, TAIL, RET, STACK = 0x10020000, 0x20000000, 0x2800F000, 0x2800C000
 STATE, CONFIG, CALLBACK = 0x28003000, 0x28001000, 0x28002000
 WORK, STATUS, INIT, WEAK, JOB = 0xC23A9FE8, 0xC18DCC88, 0xC18DCCD8, 0xC18DCD78, 0xC18DCC98
 CENTRE, OUTPUT, VIEW, CLOCK = 0xC18DCCC8, 0xC18DCCF8, 0xC18292AC, 0xC18EB098
 W, H, PLANES = 170, 110, (0x30800000, 0x30900000, 0x30A00000)
-HOLDS = STATE + RECOVER_OFFSET + 60
+HOLDS = STATE + 60
 
 
 class Tracker:
@@ -140,13 +140,14 @@ class TrackerTests(unittest.TestCase):
         from z30_extensions.build import build
         from z30_extensions.container import extract_eg
         cls.stock = extract_eg(SOURCE.read_bytes())
-        cls.plan, cls.report = build(cls.stock, 'full', card=True, menu_tab=True, tail_base=TAIL,
-                                     resident=dict(cjk_font_table=0x10001000))
+        cls.plan, cls.report = build(cls.stock, ['shutter-sound', 'track-recover'], card=True, menu_tab=True,
+                                     tail_base=TAIL, resident=dict(cjk_font_table=0x10001000))
         image = bytearray(cls.plan.image.data)
         for e in cls.plan.edits:
             image[e.offset:e.offset + len(e.replacement)] = e.replacement
         cls.image = bytes(image)
-        cls.get = int(cls.report['features']['tracking3d_control']['functions']['trk3d_get'], 16) & ~1
+        control = cls.report['features']['track_recover_control']
+        cls.get = int(control['functions']['trkrec_get'], 16) & ~1
 
     def tracker(self, on, **kw):
         """on: 'stock' firmware, None = no menu state, 0 = OFF, 1 = ON."""
@@ -159,7 +160,13 @@ class TrackerTests(unittest.TestCase):
         return t, [t.frame(path(i), cover if first <= i < last else None) for i in range(count)]
 
     def test_registration(self):
-        self.assertIn('track_recover', self.report['features'])
+        self.assertIn('track-recover', PRESETS)
+        self.assertNotIn('track-recover', FULL_FEATURES)
+        self.assertIn('track-recover', resolve_presets(['full', 'subject-shield', 'track-recover'])[1])
+        self.assertIn('net-priority', resolve_presets(['track-recover', 'net-priority'])[1])
+        f = self.report['features']
+        self.assertEqual(f['track_recover_control']['default'], 'OFF')
+        self.assertEqual(f['menu_framework']['menu_paths']['trkrec'][-1]['opens'], ui.PAGE_INDEX)
         self.assertEqual([len(e.replacement) for e in self.plan.edits if 'Track recovery' in e.name], [12])
 
     def test_no_branch_into_the_window(self):
@@ -238,6 +245,88 @@ class TrackerTests(unittest.TestCase):
                 place = t.frame((85, 55), cover, ms=33 if change else 400)
                 self.assertNotEqual(place, (85, 55))
                 self.assertEqual(t.r(HOLDS), 0)
+
+
+class With3dTrackingTests(TrackerTests):
+    """The same without the row of its own: 3D tracking's switch turns it on, with its state."""
+    @classmethod
+    def setUpClass(cls):
+        from z30_extensions.build import build
+        from z30_extensions.container import extract_eg
+        from z30_extensions.features.tracking3d.tracking import RECOVER_OFFSET
+        global HOLDS
+        cls.stock = extract_eg(SOURCE.read_bytes())
+        cls.plan, cls.report = build(cls.stock, 'full', card=True, menu_tab=True, tail_base=TAIL,
+                                     resident=dict(cjk_font_table=0x10001000))
+        image = bytearray(cls.plan.image.data)
+        for e in cls.plan.edits:
+            image[e.offset:e.offset + len(e.replacement)] = e.replacement
+        cls.image = bytes(image)
+        cls.get = int(cls.report['features']['tracking3d_control']['functions']['trk3d_get'], 16) & ~1
+        cls.addClassCleanup(globals().__setitem__, 'HOLDS', HOLDS)
+        HOLDS += RECOVER_OFFSET
+
+    def test_registration(self):
+        f = self.report['features']
+        self.assertNotIn('track_recover_control', f)
+        self.assertEqual((f['track_recover']['row'], f['track_recover']['with_3d_tracking']), (False, True))
+
+
+@unittest.skipUnless(Uc and SOURCE.exists(), 'needs unicorn and Z_30_0120.bin')
+class MenuTests(unittest.TestCase):
+    """The row, the picker and WL.CFG next to the subject shield's."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        cls.addClassCleanup(sys.path.pop, 0)
+        sys.path.insert(0, str(ROOT / 'tests'))
+        cls.addClassCleanup(sys.path.remove, str(ROOT / 'tests'))
+        import test_subject_shield as other
+        from z30_extensions.build import build
+        from z30_extensions.container import extract_eg
+        cls.helper = other.MenuTests
+        cls.stock = extract_eg(SOURCE.read_bytes())
+        cls.plan, cls.report = build(cls.stock, ['shutter-sound', 'photo-zebra', 'af-frame-colour', 'subject-shield', 'track-recover'],
+                                     card=True, menu_tab=True, tail_base=TAIL, resident=dict(cjk_font_table=0x10001000))
+        f = cls.report['features']
+        cls.menu, cls.control, cls.picker = (f[k] for k in ('menu_framework', 'track_recover_control', 'choice_picker'))
+        cls.fn = {k: int(v, 16) & ~1 for k, v in cls.menu['functions'].items()}
+        image = bytearray(cls.plan.image.data)
+        for e in cls.plan.edits:
+            image[e.offset:e.offset + len(e.replacement)] = e.replacement
+        cls.image = bytes(image)
+
+    def boot(self, files):
+        return self.helper.boot(self, files)
+
+    def choose(self, fx, row):
+        path = self.menu['menu_paths']['trkrec'][-1]
+        page = fx.state + self.menu['page_offsets'][str(path['page'])]
+        fx.u.mem_write(page + 22, struct.pack('<2H', path['row'], 0))
+        fx.call(self.fn['action'], (page,))
+        picker = fx.state + self.picker['page_offset']
+        fx.u.mem_write(picker + 22, struct.pack('<H', row))
+        fx.call(int(self.picker['functions']['picker_action'], 16) & ~1, (picker,))
+
+    def row(self, fx):
+        shield = self.report['features']['subject_shield_control']
+        fx.call(self.fn['shield_labels'])
+        fx.call(self.fn['trkrec_labels'])
+        slots = self.control['text_slots']
+        self.assertEqual([fx.slots[shield['text_slots'][k]] for k in ('root', 'current')], ['Subject shield', 'OFF'])
+        return fx.slots[slots['root']], fx.slots[slots['current']], fx.word(self.control['state_offset'])
+
+    def test_off_by_default_and_remembered(self):
+        files = {}
+        fx = self.boot(files)
+        self.assertEqual(self.row(fx), ('Track recovery', 'OFF', 0))
+        self.choose(fx, 1)
+        self.assertEqual((self.row(fx), fx.errors), (('Track recovery', 'ON', 1), 0))
+        fx = self.boot(files)
+        self.assertEqual(self.row(fx), ('Track recovery', 'ON', 1))
+        self.choose(fx, 0)
+        self.assertEqual(self.row(self.boot(files)), ('Track recovery', 'OFF', 0))
 
 
 if __name__ == '__main__':

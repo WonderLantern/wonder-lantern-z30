@@ -28,7 +28,8 @@ CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 
               ('video', 'Video', ('bitrate', 'gyro')),
               ('sound', None, ('sound',)),
               ('net', None, ('netpr',)),     # v96: network priority, always a root row
-              ('lab', 'Experimental', ('modules', 'mods')))
+              # The subject shield and track recovery are not tested on a camera yet, and full's focus page has no row left.
+              ('lab', 'Experimental', ('modules', 'mods', 'shield', 'trkrec')))
 # Each category page keeps one page number and one title slot whatever the build holds.
 CATEGORY_PAGES = dict(photo=970, focus=971, video=972, lab=973, effects=985)
 CATEGORY_TITLE_SLOTS = dict(
@@ -146,7 +147,7 @@ def seed_record(plan, menu_object, callback, name):
         plan.edit(record, struct.pack('<I', callback | 1), name)
 
 
-def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, jumpcf=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
+def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, shield=False, trkrec=False, jumpcf=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
         build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False):
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
@@ -169,7 +170,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         raise ValueError('The card Mods page and the research SD module host share one text slot block')
     bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(sound or menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or precapture or live_photo or open_gate)
+    grouped = bool(sound or menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or shield or trkrec or precapture or live_photo or open_gate)
     if not grouped:
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -227,7 +228,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if fnkey:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
-    for _ in filter(None, (precapture, live_photo, open_gate, jumpcf)):
+    for _ in filter(None, (precapture, live_photo, open_gate, shield, trkrec, jumpcf)):
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if imenu:
@@ -243,14 +244,14 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      render=sizes['render'] + 64)
     # The draw dispatch of the pages (menu/ui.py page_draw).
     sizes.update(render=sizes['render'] + 640)
-    has_picker = bool(sound or zebra or soft or grain or stamp or gyro or cdisp or cmos_window or precapture or live_photo or jumpcf)
+    has_picker = bool(sound or zebra or soft or grain or stamp or gyro or cdisp or cmos_window or precapture or live_photo or shield or trkrec or jumpcf)
     if has_picker:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
     present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, np3=plut, soft=soft, skin=skin,
-               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, jumpcf=jumpcf, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
+               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
     status = None
@@ -462,6 +463,14 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # AF-C tracking: a direct photo-menu row and a row of the focus category.
         from ..photo import af_tracker_ui as at
         register('aftrk', at, restore=('aftrk_restore',))
+    if shield:
+        # Subject shield (docs/subject-shield.md): OFF / ON, with the experimental rows (alone: a root row).
+        from ..photo import subject_shield_ui as ssu
+        register('shield', ssu, restore=('shield_restore',))
+    if trkrec:
+        # Track recovery (docs/track-recover.md): OFF / ON, next to the subject shield.
+        from ..photo import track_recover_ui as tru
+        register('trkrec', tru, restore=('trkrec_restore',))
     if jumpcf:
         # AF jump confirm (docs/af-jump-confirm.md): OFF / ON / Compare, in Photo (the focus page is full).
         from ..photo import af_jump_confirm_ui as ajc

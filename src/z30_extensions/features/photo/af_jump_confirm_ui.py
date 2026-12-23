@@ -12,7 +12,7 @@ modules/af_jump_confirm/af_jump_confirm.c, written by the AF task only.
 """
 from ..menu.page import ListPage, Pick, Save, own_slots
 
-PAGE_INDEX = 999
+PAGE_INDEX = 999   # 998 track recovery
 LABELS = ('OFF', 'ON', 'Compare')
 MAGIC = 0x314A4C57  # WLJ1
 STATE_BYTES = 76   # struct state

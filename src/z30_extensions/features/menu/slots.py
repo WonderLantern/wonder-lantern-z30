@@ -24,8 +24,8 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 
               plut_st=(14, 2),
               # Starlight: row label, value, and the name on its Fn key.
               star=(16, 3),
-              # Pre-capture, Live Photo, AF jump confirm: row label and value.
-              precap=(27, 2), live=(75, 2), jumpcf=(184, 2),
+              # Pre-capture, Live Photo, subject shield, track recovery, AF jump confirm: row label and value.
+              precap=(27, 2), live=(75, 2), shield=(180, 2), trkrec=(182, 2), jumpcf=(184, 2),
               # i-menu page 2 extension items (photo/imenu_page2.py): one label each.
               imenu=(19, 1), imenu2=(25, 1), imenu3=(39, 1), imenu4=(69, 1),
               category=(173, 4),  # one title per category page (menu_framework.CATEGORIES)
@@ -61,7 +61,8 @@ HIGH_BLOCKS = dict(
     # Focus limit (6 rows, photo/focus_lock_ui.py): title, root, current, 6 labels, 6 marks
     flock=(263, 15),
     # Network priority (3 rows, experimental, connect/net_priority_ui.py): root + value,
-    # borrows choice6 on open.
+    # borrows choice6 on open. Track recovery (photo/track_recover_ui.py) uses these two when that
+    # feature is not in the build.
     netpr_root=(278, 1), netpr_value=(279, 1),
     # Red night mode (4 rows, liveview/red_night_ui.py): root + value, borrows choice6 on open.
     rednight_root=(280, 1), rednight_value=(281, 1),
