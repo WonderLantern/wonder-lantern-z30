@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+"""int8 engine (research/detect/modules/qnn): the SMLAD code in Unicorn must match the integer
+reference in research/detect/qnn.py byte for byte, tensor by tensor."""
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'research' / 'detect'))
+try:
+    import numpy as np
+    import qnn
+    from unicorn import Uc  # noqa: F401
+    HAVE = shutil.which('arm-none-eabi-gcc') is not None
+except ImportError:                                   # pragma: no cover
+    HAVE = False
+
+
+@unittest.skipUnless(HAVE, 'needs arm-none-eabi-gcc, numpy and Unicorn')
+class QnnTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as tmp:
+            cls.code, cls.syms = qnn.build(tmp)
+
+    def check(self, net, blob, info, tensors):
+        """Every op on its own, compared before a later op can reuse the memory."""
+        emu = qnn.Emu(self.code, self.syms)
+        arena, = struct.unpack_from('<I', blob, 12)
+        emu.u.mem_write(emu.MODEL, blob)
+        emu.u.mem_write(emu.ARENA, b'\xA5' * (arena + 64))
+        emu.u.mem_write(emu.ARENA + info['at']['input'], tensors['input'].astype(np.uint8).tobytes())
+        for i, o in enumerate(net['ops']):
+            emu.call('qnn_run', emu.MODEL, emu.ARENA, i, i + 1)
+            want = tensors[o['name']].astype(np.uint8).tobytes()
+            self.assertEqual(bytes(emu.u.mem_read(emu.ARENA + info['at'][o['name']], len(want))), want, o['name'])
+        self.assertEqual(emu.call('qnn_hash', emu.MODEL, emu.ARENA)[0], qnn.output_hash(tensors, net))
+        self.assertEqual(bytes(emu.u.mem_read(emu.ARENA + arena, 64)), b'\xA5' * 64)
+        self.assertEqual(bytes(emu.u.mem_read(emu.MODEL, len(blob))), blob)
+
+    def test_networks_match_reference(self):
+        for net, tensors, blob, info in qnn.bench_models():
+            with self.subTest(net=net['name']):
+                self.check(net, blob, info, tensors)
+                for name in net['outputs']:
+                    self.assertGreater(len(np.unique(tensors[name])), 50, name)
+
+    def test_extreme_weights_and_inputs(self):
+        for seed, make in ((11, qnn.det_net), (12, qnn.roi_net)):
+            net = make()
+            rng = np.random.default_rng(seed)
+            qnn.fill(net, rng.integers(0, 256, net['shape']), seed)
+            for o in net['ops']:
+                if 'w' in o:
+                    o['w'] = np.where(o['w'] < 0, -127, 127)
+            for x in (np.zeros(net['shape'], np.int64), np.full(net['shape'], 255), rng.integers(0, 2, net['shape']) * 255):
+                tensors = qnn.run(net, x)
+                blob, info = qnn.pack(net, tensors)
+                self.check(net, blob, info, tensors)
+
+    def test_odd_and_even_channel_groups(self):
+        for ic, oc in ((4, 4), (8, 12), (12, 4), (20, 8)):
+            net = dict(name='pw', shape=(2, 3, ic), outputs=['s'],
+                       ops=[qnn.op(qnn.PW, 'p', ['input'], oc), qnn.op(qnn.DW3, 'd', ['p'], None),
+                            qnn.op(qnn.ADD, 's', ['p', 'd'], oc)])
+            tensors = qnn.fill(net, np.random.default_rng(ic).integers(0, 256, net['shape']), oc)
+            blob, info = qnn.pack(net, tensors)
+            self.check(net, blob, info, tensors)
+
+    def test_input_scaling(self):
+        frame = qnn.test_frame()
+        raw = np.full((256, 400), 0xA5, np.uint8)
+        raw[:, :384] = frame
+        emu = qnn.Emu(self.code, self.syms)
+        emu.u.mem_write(emu.FRAME, raw.tobytes())
+        emu.call('qnn_prep_frame', emu.FRAME, 400, emu.ARENA)
+        self.assertEqual(bytes(emu.u.mem_read(emu.ARENA, 144 * 96)), qnn.prep_frame(frame).astype(np.uint8).tobytes())
+        for x, y, size in (qnn.ROI, (-20, -30, 100), (300, 200, 160), (10, 10, 20), (64, 0, 256)):
+            emu.call('qnn_prep_roi', emu.FRAME, 400, x, y, size, emu.ARENA)
+            self.assertEqual(bytes(emu.u.mem_read(emu.ARENA, 48 * 48)),
+                             qnn.prep_roi(frame, x, y, size).astype(np.uint8).tobytes(), (x, y, size))
+
+
+if __name__ == '__main__':
+    unittest.main()
