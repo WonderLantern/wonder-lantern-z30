@@ -212,6 +212,19 @@
 .lut-page .result h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 13px; }
 .lut-page .result details { margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
 
+/* preview panel dark skin — fixed charcoal card, pv variant on the LUT page only */
+.lut-page .panel.pv { background: var(--pv-bg); border-color: var(--pv-line); }
+.lut-page .panel.pv h2 { color: var(--pv-ink); }
+.lut-page .panel.pv h2 .muted, .lut-page .panel.pv h2 .badc { font-size: 11.5px; font-weight: 400; }
+.lut-page .panel.pv .faint { color: var(--pv-sub); }
+.lut-page .panel.pv .sel { background: rgba(255, 255, 255, 0.06); border-color: var(--pv-line); color: var(--pv-ink); }
+.lut-page .panel.pv .btn.sm { background: rgba(255, 255, 255, 0.06); border-color: var(--pv-line); color: var(--pv-ink); }
+.lut-page .panel.pv .pv-thumbs { display: flex; align-items: center; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+.lut-page .panel.pv .th { padding: 0; border: 1px solid var(--pv-line); border-radius: 6px; overflow: hidden; background: none; cursor: pointer; line-height: 0; }
+.lut-page .panel.pv .th.on { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lut-page .panel.pv .th canvas { display: block; }
+.lut-page .panel.pv .cmp-handle { background: #fff; }
+
 /* install page shell — three steps on the left, summary panel on the right */
 .install { display: flex; gap: 16px; align-items: flex-start; }
 .install-main { flex: 1 1 auto; min-width: 0; }

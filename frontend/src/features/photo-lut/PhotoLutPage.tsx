@@ -405,7 +405,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         )
       ) : null}
     </div>
-    <PreviewPanel bridge={bridge} />
+    <PreviewPanel bridge={bridge} variant="pv" />
     </div>
 
     <div className="build-bar">

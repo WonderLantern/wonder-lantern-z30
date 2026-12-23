@@ -17,6 +17,8 @@ import { applyLutToPixels, chartPixels, cropSmall, decodeGrid, loadPhotoPixels, 
 
 interface PreviewPanelProps {
   bridge: BuilderBridge;
+  /** 皮肤变体：pv = 照片 LUT 页的固定深灰底（样式作用域 .lut-page .panel.pv）。 */
+  variant?: 'pv';
 }
 
 interface PvImage {
@@ -223,7 +225,7 @@ export function PreviewPanel(props: PreviewPanelProps): JSX.Element | null {
           : t('pv_loading');
 
   return (
-    <div className="panel">
+    <div className={props.variant ? `panel ${props.variant}` : 'panel'}>
       <h2>
         {t('pv_title')}
         <span className={entry?.error || ownBad ? 'badc' : 'muted'}>{stateText}</span>

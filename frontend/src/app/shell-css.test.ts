@@ -80,3 +80,11 @@ test('槽位瓷片 CSS：radius 8 + 填充琥珀 + 旧类原文保留', () => {
   expect(css).toMatch(/\.slots-grid\s*\{[^}]*minmax\(88px/s);
   expect(css).toContain('.slot-cell.filled');
 });
+
+test('pv 皮肤作用域与固定色', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*background:\s*var\(--pv-bg\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*border-color:\s*var\(--pv-line\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.th\.on\s*\{[^}]*outline[^}]*var\(--accent\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.cmp-handle\s*\{/s);
+});

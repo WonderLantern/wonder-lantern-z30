@@ -87,3 +87,13 @@ test('槽位瓷片上样', async ({ page }) => {
   const filled = await page.locator('.stile.filled').first().evaluate(el => getComputedStyle(el).borderColor)
   expect(filled).toBe('rgb(245, 184, 61)')
 })
+
+test('预览面板深色固定底', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 })
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const pv = page.locator('.panel.pv')
+  await expect(pv).toBeVisible()
+  const s = await pv.evaluate(el => getComputedStyle(el).backgroundColor)
+  expect(s).toBe('rgb(32, 32, 34)')
+})

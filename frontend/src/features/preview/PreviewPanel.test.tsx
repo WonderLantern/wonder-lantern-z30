@@ -355,3 +355,14 @@ test('点选缩略图与自己的照片载入失败提示', async () => {
     delete (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL;
   }
 });
+
+test('默认实例无 pv 类；variant="pv" 时根元素带 pv', async () => {
+  const bridge = seedPreview();
+  bridge.call = async (method: string) => (method === 'sample_images' ? [] : null);
+  const { container } = render(<PreviewPanel bridge={bridge} />);
+  await waitFor(() => expect(container.querySelector('.panel')).toBeTruthy());
+  expect(container.querySelector('.panel')?.className).not.toContain('pv');
+  const { container: c2 } = render(<PreviewPanel bridge={bridge} variant="pv" />);
+  await waitFor(() => expect(c2.querySelector('.panel')).toBeTruthy());
+  expect(c2.querySelector('.panel')?.className).toContain('pv');
+});
