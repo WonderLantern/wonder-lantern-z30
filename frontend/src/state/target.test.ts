@@ -71,8 +71,12 @@ test("installPhaseOf：source 'WL.LOG' + match + 有 WL.PATCH → patch-update",
   expect(installPhaseOf(card({ status: 'match', source: 'WL.LOG', has_patch: true }))).toBe('patch-update');
 });
 
-test("installPhaseOf：source 'WL.LOG (legacy)' + legacy + 无 WL.PATCH → patch-first", () => {
-  expect(installPhaseOf(card({ status: 'legacy', source: 'WL.LOG (legacy)', has_patch: false }))).toBe('patch-first');
+test("installPhaseOf：source 'WL.LOG (legacy)' + mismatch → loader-refresh（旧格式日志身份不可证，后端总是配 mismatch）", () => {
+  expect(installPhaseOf(card({ status: 'mismatch', source: 'WL.LOG (legacy)', has_patch: false }))).toBe('loader-refresh');
+});
+
+test("installPhaseOf：source 'EG209020.json'（手工拷贝的套件报告）+ match + 无 WL.PATCH → awaiting-camera", () => {
+  expect(installPhaseOf(card({ status: 'match', source: 'EG209020.json', has_patch: false }))).toBe('awaiting-camera');
 });
 
 test("installPhaseOf：source 'WL-LOADER.JSON' + mismatch + 有 WL.PATCH → loader-refresh（mismatch 优先）", () => {

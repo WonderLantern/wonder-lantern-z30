@@ -48,17 +48,19 @@ export function nextActionOf(card: CardInfo | null, override: OverrideChoice, su
 
 /** The install flow reduced to three moments plus the loader-refresh
  *  exception, judged from the card's loader record: nothing yet (fresh),
- *  written but the camera has not run it (awaiting-camera), the camera ran
- *  it without a patch on the card (patch-first) or with one (patch-update);
- *  a version mismatch always demands a loader refresh first. A pathologic
- *  reply (WL.PATCH present but no run record) does not count as ran. */
+ *  written but the camera has not run it (awaiting-camera — also the kit's
+ *  own EG209020.json report copied by hand, which proves nothing ran), the
+ *  camera ran it without a patch on the card (patch-first) or with one
+ *  (patch-update); a version mismatch always demands a loader refresh first.
+ *  Only a WL.LOG run record counts as ran — a pathologic reply (WL.PATCH
+ *  present but no run record) does not, and a legacy-format log never
+ *  reaches this branch (the backend always pairs it with mismatch). */
 export type InstallPhase = 'fresh' | 'awaiting-camera' | 'patch-first' | 'patch-update' | 'loader-refresh';
 
 export function installPhaseOf(card: CardInfo): InstallPhase {
   if (card.status === 'mismatch') return 'loader-refresh';
   const source = card.source ?? 'none';
-  const ran = source !== 'none' && source !== 'WL-LOADER.JSON';
+  const ran = source === 'WL.LOG';
   if (ran) return card.has_patch === true ? 'patch-update' : 'patch-first';
-  if (source === 'WL-LOADER.JSON') return 'awaiting-camera';
-  return 'fresh';
+  return source === 'none' ? 'fresh' : 'awaiting-camera';
 }

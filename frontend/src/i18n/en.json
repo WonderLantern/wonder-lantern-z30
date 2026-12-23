@@ -100,7 +100,7 @@
     "Then reinsert the card here and press \"Re-check\"."
   ],
   "after_flash": "Flashed — re-check",
-  "need_source": "Finish step 2 first",
+  "need_source": "Finish step 1 first",
   "need_preset": "Select at least one feature",
   "need_folder": "Choose a card or folder first",
   "kit_exists": "Already exists: {d}",

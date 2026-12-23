@@ -100,7 +100,7 @@
     "更新完插回电脑，点「重新检测」。"
   ],
   "after_flash": "已刷好，重新检测",
-  "need_source": "请先完成第 2 步",
+  "need_source": "请先完成第 1 步",
   "need_preset": "至少选择一项功能",
   "need_folder": "请先选择存储卡或文件夹",
   "kit_exists": "文件已存在：{d}",

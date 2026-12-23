@@ -35,6 +35,7 @@ function seed(card: CardInfo, opts: { ready?: boolean; selected?: boolean } = {}
   targetStore.setState(() => ({
     ...initialTargetState(),
     versionReady: ready,
+    srcState: 'ok',
     mode: selected ? 'drive' : null,
     path: selected ? 'E:\\' : '',
     card: selected ? card : null,
@@ -131,6 +132,17 @@ test('前置未就绪：代码版本未就绪时按钮禁用并显示原因', ()
   const btn = screen.getByRole('button', { name: '开始：生成加载器' }) as HTMLButtonElement;
   expect(btn.disabled).toBe(true);
   expect(screen.getByText('代码版本尚未就绪')).toBeTruthy();
+});
+
+test('前置未就绪：固件来源未通过校验时按钮禁用并显示原因', () => {
+  seed(FRESH);
+  act(() => {
+    targetStore.setState(s => ({ ...s, srcState: 'bad' }));
+  });
+  render(<ActionPanel onBuild={vi.fn()} onContinue={vi.fn()} />);
+  const btn = screen.getByRole('button', { name: '开始：生成加载器' }) as HTMLButtonElement;
+  expect(btn.disabled).toBe(true);
+  expect(screen.getByText('请先完成第 1 步')).toBeTruthy();
 });
 
 test('前置未就绪：未选卡时按钮禁用并显示原因', () => {

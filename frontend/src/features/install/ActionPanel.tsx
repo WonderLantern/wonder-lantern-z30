@@ -64,8 +64,9 @@ export function ActionPanel(props: ActionPanelProps): JSX.Element {
   const v = verLabel(app.vstat.sel);
   const phase = installPhaseOf(tgt.card ?? { ok: false });
   const ready = tgt.versionReady && app.vstat.state === 'ready';
+  const srcGate = tgt.srcState === 'ok';
   const cardGate = !!page.out && !!tgt.card && !tgt.cardBusy && cardStatusOf(tgt.card) !== 'access';
-  const reason = !ready ? t('no_version') : !cardGate ? t('need_folder') : '';
+  const reason = !ready ? t('no_version') : !srcGate ? t('need_source') : !cardGate ? t('need_folder') : '';
   const installed = tgt.card?.has_patch === true;
   const click = (): void => {
     if (phase === 'awaiting-camera') setConfirming(true);
