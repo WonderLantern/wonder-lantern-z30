@@ -48,7 +48,8 @@ test('不带 mock 时不落假数据', async ({ page }) => {
 })
 
 test('照片 LUT 页的多槽位写入', async ({ page }) => {
-  await openApp(page, '#mock')
+  // +ran：卡上带相机 WL.LOG 记录（槽 1 已占用）→ 自动从 LUT02 起（旧测试同款前置）
+  await openApp(page, '#mock+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   // 显式切到卡驱动器：卷名落卡后槽位检查看到槽 1 已占用 → 自动从 LUT02 起
   const drive = page.getByTestId('lut-drive-select')
@@ -99,8 +100,8 @@ test('快门声音页冒烟', async ({ page }) => {
 
 test('构建页冒烟：下载源与构建完成', async ({ page }) => {
   await openApp(page, '#mock')
-  // 顶栏齿轮在无障碍树里的名字是「设置」（App.test.tsx 钉住）
-  await page.getByRole('button', { name: '设置' }).click()
+  // 顶栏齿轮在无障碍树里的名字是「设置」（App.test.tsx 钉住）；exact 避免误中「高级设置」
+  await page.getByRole('button', { name: '设置', exact: true }).click()
   await expect(page.getByText('下载源')).toBeVisible()
   await expect(page.getByRole('radio', { name: 'ghfast.top' })).toBeVisible()
   // “自动选最快的”行会显示当前最快镜像的名字，故用“镜像名+最快”收窄到镜像行
@@ -146,13 +147,11 @@ test('预览面板的基础行为', async ({ page }) => {
 
 test('主题与语言切换', async ({ page }) => {
   await openApp(page, '#mock')
-  await page.getByRole('button', { name: '⚙' }).click()
-  await page.getByRole('button', { name: '主题：自动' }).click()
-  await page.getByRole('button', { name: '主题：浅色' }).click()
-  await expect(page.getByRole('button', { name: '主题：深色' })).toBeVisible()
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  // 设置弹窗的主题/语言是下拉（Task 3 重构后的形态）
+  await page.getByRole('combobox', { name: '主题' }).selectOption('dark')
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(28, 28, 30)')
-  await page.getByRole('button', { name: '主题：深色' }).click()
-  await page.getByRole('button', { name: 'English' }).click()
+  await page.getByRole('combobox', { name: '语言' }).selectOption('en')
   // 模态框开着时 radix Dialog 会把背景从无障碍树里藏起来，先关再断言页签
   await page.getByRole('button', { name: '✕' }).click()
   await expect(page.getByRole('tab', { name: 'Install' })).toBeVisible()
@@ -160,7 +159,8 @@ test('主题与语言切换', async ({ page }) => {
 })
 
 test('照片 LUT 越界：17 个预设禁用写入并显示范围提示', async ({ page }) => {
-  await openApp(page, '#mock+overflow')
+  // +ran：槽 1 已占用 → 起始槽位 LUT02，17 个预设才会越界
+  await openApp(page, '#mock+overflow+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   const drive = page.getByTestId('lut-drive-select')
   await drive.selectOption('')

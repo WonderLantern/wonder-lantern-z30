@@ -30,11 +30,12 @@ test('默认场景：inspect_card E:\\ 返回时刻①未安装且 16 个空 NP3
 });
 
 test('parseScenarios 从 hash 与 search 识别旗标', () => {
-  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, ran: false });
-  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, ran: false });
-  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, ran: false });
-  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: true });
-  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, ran: false });
+  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, ran: false, done: false, badsrc: false });
+  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, ran: false, done: false, badsrc: false });
+  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, ran: false, done: false, badsrc: false });
+  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: true, done: false, badsrc: false });
+  expect(parseScenarios('#mock+done+badsrc', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: false, done: true, badsrc: true });
+  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, ran: false, done: false, badsrc: false });
 });
 
 test('+ran 场景：卡上返回 WL.LOG 相机运行记录', async () => {
@@ -45,6 +46,22 @@ test('+ran 场景：卡上返回 WL.LOG 相机运行记录', async () => {
     ok: true, status: 'match', source: 'WL.LOG',
     last_load_status: 1, last_load_status_text: 'loaded', has_patch: false,
   });
+});
+
+test('+done 场景：WL.LOG 且卡上已带补丁（patch-update 态）', async () => {
+  window.location.hash = '#mock+done';
+  const api = createMockApi();
+  const card = asRec(await api.call('inspect_card', ['E:\\']));
+  expect(card).toMatchObject({
+    ok: true, status: 'match', source: 'WL.LOG',
+    last_load_status: 1, last_load_status_text: 'loaded', has_patch: true,
+  });
+});
+
+test('+badsrc 场景：check_source 返回校验失败', async () => {
+  window.location.hash = '#mock+badsrc';
+  const api = createMockApi();
+  await expect(api.call('check_source', ['C:/WL/Z_30_0120.bin'])).resolves.toBe('bad');
 });
 
 test('boot settings 含 language/theme 且默认 auto', async () => {

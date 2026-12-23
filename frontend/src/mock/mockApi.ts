@@ -6,7 +6,9 @@
    builtin_luts past the visible grid, #mock+access answers the access-pending
    reply macOS sends before storage-card confirmation, #mock+sound makes the
    shutter-sound example/save succeed, #mock+ran puts a camera WL.LOG record
-   on the card (install moment ③). */
+   on the card (install moment ③), #mock+done adds the patch on top (one-step
+   patch-update state), #mock+badsrc fails the firmware check (download-entry
+   screenshots). */
 import type { BuilderBridge } from '../bridge/api';
 import type { ApiReply, CardInfo, Settings, VersionSel, VersionStatus } from '../bridge/types';
 
@@ -16,6 +18,8 @@ export interface Scenarios {
   access: boolean;
   sound: boolean;
   ran: boolean;
+  done: boolean;
+  badsrc: boolean;
 }
 
 /** Flags live as plain words in the hash or the query string. */
@@ -27,6 +31,8 @@ export function parseScenarios(hash: string, search: string): Scenarios {
     access: /access/.test(all),
     sound: /sound/.test(all),
     ran: /ran/.test(all),
+    done: /done/.test(all),
+    badsrc: /badsrc/.test(all),
   };
 }
 
@@ -79,6 +85,10 @@ export function createMockApi(): BuilderBridge {
   // camera WL.LOG record with the +ran flag (moment ③).
   let loaderWritten = false;
   const cardInfo = (): CardInfo => {
+    // +done：相机已更新（WL.LOG）且卡上已有补丁 —— patch-update 一步直达态。
+    if (sc.done) {
+      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL.LOG', last_load_status: 1, last_load_status_text: 'loaded', has_patch: true, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] };
+    }
     if (sc.ran) {
       return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL.LOG', last_load_status: 1, last_load_status_text: 'loaded', has_patch: false, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] };
     }
@@ -101,7 +111,7 @@ export function createMockApi(): BuilderBridge {
   const accessReply = (detail: string): ApiReply => ({ ok: false, status: 'access', key: 'card_access', detail, lut_slots: [], np3_slots: [] });
   const backend: Record<string, (...args: unknown[]) => ApiReply> = {
     initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, mods: [] }),
-    check_source: () => 'ok',
+    check_source: () => (sc.badsrc ? 'bad' : 'ok'),
     list_drives: () => drives,
     inspect_card: f => (sc.access ? accessReply(String(f)) : f === 'E:\\' ? cardInfo() : { ok: false, status: 'missing', source: 'none', lut_slots: [] }),
     build: m => {
