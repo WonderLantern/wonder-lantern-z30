@@ -5,7 +5,7 @@
 A step-by-step walk through the packaging program `WonderLanternZ30`: building the **loader firmware** and the **feature card file**, and installing them on a Nikon Z30. The program comes for Windows, Linux and macOS with the same window on all three; no Python and no command line are needed.
 
 > [!NOTE]
-> Paths such as `D:\WonderLanternZ30\…` in the screenshots are examples; the program shows the folder it actually runs from. The interface follows the system language (Chinese or English).
+> Paths such as `D:\WonderLanternZ30\…` in the screenshots are examples; the program shows the folder it actually runs from. The interface follows the system language (Chinese or English) and picks a light or dark theme with the system; both can be changed in ⚙ Settings.
 
 > [!WARNING]
 > Modifying firmware carries risk. Keep an unmodified `Z_30_0120.bin`, and make sure you know how to update through **Setup menu → Firmware version**: as long as that page opens, you can flash the stock firmware back.
@@ -26,7 +26,7 @@ The program can write directly to the selected SD card, or to a local folder tha
 
 ### 1.1 Download for your system
 
-Download one archive from the [Releases page](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) (`builder-vX.Y.Z` is the builder's own version). Both systems build byte-identical loaders and card files, and the release build checks that:
+Download one archive from the [Releases page](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) (`builder-vX.Y.Z` is the app's own version). Both systems build byte-identical loaders and card files, and the release build checks that:
 
 | System | Download | Start after extracting |
 | --- | --- | --- |
@@ -45,6 +45,14 @@ Put Nikon's Z30 C 1.20 firmware `Z_30_0120.bin` into the extracted `WonderLanter
 | --- | --- |
 | File | `Z_30_0120.bin`, 34,496,798 bytes |
 | SHA-256 | `1a5449ef505f1f347ed4e066a6a3f588ea542240680e83f4ebcae3b16da3434a` |
+
+The program verifies the file on start; when the check passes, step 1 folds up:
+
+![Firmware verified, step 1 done](images/gui-tutorial/02-source-ok.en.png)
+
+When the check fails (for example a firmware for another camera), step 1 says why and links to Nikon's download site:
+
+![Firmware check failed, with a download entry](images/gui-tutorial/03-source-bad.en.png)
 
 **Windows / Linux:**
 
@@ -78,53 +86,79 @@ The program is not code-signed, so each system asks once:
 
 ## 2. The window
 
-Four tabs at the top: **Build**, **Photo LUT** (built-in looks or `.cube`), **Cloud Color** (built-in recipes or `.NP3`) and **Shutter sound**; at the top right, the code version in use (green dot: ready) and ⚙ Settings.
+Four tabs at the top: **Install**, **Photo LUT** (built-in looks or `.cube`), **Cloud Color** (built-in recipes or `.NP3`) and **Shutter sound**; at the top right, the firmware version chip (click it to choose a version) and ⚙ Settings (language, theme, download source, advanced mode, checking for updates, and help links).
 
-**Build** is four guided steps. Each finished step folds up and the next one opens; click a finished step to change it:
+![The Install page: three guided steps on the left, the "What this will do" summary on the right](images/gui-tutorial/01-overview.en.png)
+
+**Install** is three guided steps. Each finished step folds up and the next one opens; click a finished step to change it. On the right, "What this will do" always shows what is on the card and what this run will do, with the main button at the bottom:
 
 | Step | What |
 | --- | --- |
-| 1 Code version | The program fetches the newest firmware version (e.g. `v0.9.0`) from the repository and downloads it; normally nothing to do |
-| 2 Stock firmware | Choose `Z_30_0120.bin` once; it is remembered after the check |
-| 3 Memory card | Lists inserted removable disks only, never an empty card reader; without one it asks you to insert a card and selects it once inserted. Its loader is checked once access is granted. You can also choose "Local folder" |
-| 4 Write features / Flash the loader | What this step does follows from the check; press the button |
+| 1 Stock firmware | Choose `Z_30_0120.bin` once; it is remembered after the check (a failed check comes with a link to Nikon's download site) |
+| 2 Memory card | Lists inserted removable disks only, never an empty card reader; without one it asks you to insert a card and selects it once inserted. Its loader is checked once access is granted. You can also choose "Local folder" |
+| 3 Choose features | Everything is on by default; press Customize to pick. What the main button does follows from the card check, see sections 4 and 5 |
 
-Hover a feature name for its description.
+The firmware code is downloaded in the background (section 3); to pick another version, turn on **Advanced mode** in ⚙ Settings and an "Advanced" section appears at the bottom of the Install page with the code version, a forced loader re-flash and extra modules.
+
+Feature descriptions show under the list: all features by default, and the description of whichever feature you point at or select. The interface follows the system language and theme by default; both can be changed in ⚙ Settings. The screenshot shows English with the light theme:
+
+![The English interface with the light theme](images/gui-tutorial/10-light-en.png)
 
 **Writing directly to a card on macOS**
 
 Click the card name, or **Allow access…** if the card was selected automatically. Confirm the card root in the macOS dialog and click **Allow Access**. Keep any trailing spaces in the volume name and avoid selecting the `Z30` subfolder. The window reuses this selection for the loader, feature patch, photo LUTs and shutter sounds. If you cancel, select the card again to retry.
 
-If access is denied, check the builder's Removable Volumes permission in **System Settings → Privacy & Security → Files & Folders**. For a read-only card, check its write-protect switch. Update the `.app` to get the access dialog. Changing the code version in step 1 alone does not update the window.
+If access is denied, check the app's Removable Volumes permission in **System Settings → Privacy & Security → Files & Folders**. For a read-only card, check its write-protect switch. An older app needs an `.app` update to get the access dialog.
 
 ## 3. Code version and download source
 
 The program is only a builder: the code that builds the firmware is downloaded per version from the GitHub repository (about 13 MB; downloaded versions are kept), so **a new release does not need a new program**: it is used automatically the next time you start.
 
-- **Normally only the newest firmware version** (a commit with a `vX.Y.Z` tag) can be built. Click the version at the top right to see all of them; older ones are locked. Firmware versions are tags only, not entries on the Releases page.
+- **Normally only the newest firmware version** (a commit with a `vX.Y.Z` tag) can be built. Click the version chip at the top right to see all of them; older ones are locked. Firmware versions are tags only, not entries on the Releases page.
 - **Download source**: ⚙ Settings → Download source. "Automatic" checks on each start which sources answer, measures the download speed of up to three of them one by one and uses the fastest, moving to the next one if it fails. **Test speed** in the settings measures every source within about 20 seconds and shows the results ("too slow" did not respond in time and stays a fallback); click a row to always use that source. You can also fix one mirror or enter your own prefix (such as `https://example.com/`, put in front of the GitHub address).
 - **Offline**: without a connection the newest release downloaded before is used, or the version built into the program.
-- **Advanced mode**: ⚙ Settings → Advanced mode. Unlocks any tag, branch, recent commit (or a 40-character commit SHA), the built-in version and a local source folder, for testing.
-- **Updating the builder itself**: the builder has its own version (`builder-vX.Y.Z`), see ⚙ Settings → Check for updates. The update link of builders up to v0.8.x may not open; download the new builder once from the [Releases page](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest). A new program is needed only when a version needs a newer builder (step 1 says so).
+- **Advanced mode**: ⚙ Settings → Advanced mode. With it on, an "Advanced" section appears at the bottom of the Install page: any tag, branch, recent commit (or a 40-character commit SHA), the built-in version and a local source folder, plus a forced loader re-flash and extra modules, for testing.
+- **Updating the app itself**: the app has its own version (`builder-vX.Y.Z`), see ⚙ Settings → Check for updates. The update link of apps up to v0.8.x may not open; download the new app once from the [Releases page](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest). A new app is needed only when a version needs a newer one (choosing a version says "This version needs a newer app").
 
 ## 4. Flash the loader (first time, or when the loader is outdated)
 
 The loader firmware is the stock firmware plus a CJK font with the common characters and a loader that reads the card file. Without a card file the camera behaves as stock.
 
-When step 3 finds **no loader record** or an **outdated loader** on the card, step 4 becomes "Flash the loader", in three steps:
+When step 2 finds **no load record** on the card, the summary shows "Not installed" and the main button is **Start: build loader**:
 
-1. Press **Build loader firmware**: `EG209020.BIN` goes to the card root (with `EG209020.json` and `Z30\WL-LOADER.JSON`).
+1. Press **Start: build loader**: `EG209020.BIN` goes to the card root (with `EG209020.json` and `Z30\WL-LOADER.JSON`) and the result panel says Done. The summary now reads "Generated, camera not updated yet":
+
+![Loader firmware built](images/gui-tutorial/04-loader.en.png)
+
 2. With a charged battery, insert the card, open **Setup menu → Firmware version** and follow the prompts. Do not switch off or remove the card while updating. After the restart, check that menus, photo and video behave as stock and that **Firmware version** opens.
-3. Put the card back into the computer and press **Flashed — re-check**; step 4 becomes "Write features".
+3. Put the card back into the computer. Once the program reads the camera's load record (`WL.LOG`) from the card, the summary shows "Running on the camera" and you continue with "Write features" from section 5:
 
-This is done once. If the camera already has this loader (for example the card was just formatted), press **Already flashed — write features** in step 3. You can delete `EG209020.BIN` from the card root afterwards.
+![After the camera update, the summary says "Running on the camera"](images/gui-tutorial/05-loader-done.en.png)
+
+Two exceptions:
+
+- The camera update is done but the card came back without a load record (for example it was just formatted): the main button is **I've updated on the camera, continue**; press it and then **Continue anyway** in the "No camera load record" dialog to go straight to "Write features".
+- The card's loader doesn't match this build (it is outdated): the main button is **Build loader firmware**; flash again as in steps 1 and 2 above.
+
+This is done once. You can delete `EG209020.BIN` from the card root afterwards.
 
 ## 5. Write features (all you do later)
 
-When the card's loader is up to date, step 3 shows a green ✓ and step 4 is "Write features":
+When the card's loader is up to date, step 2 shows ✓ and the main button is **Write features** (or **Update features to vX.Y.Z** when features are already installed):
 
-1. **Everything** is on by default (recommended). To pick features, press **Customize** and click feature names to switch them. The features are described in the [README feature list](../README.en.md).
-2. Press **Write features**: a few seconds later `E:\Z30\WL.PATCH` is written. With a local folder, press **Open folder** and copy the whole `Z30` folder to the card root:
+![Everything is on by default](images/gui-tutorial/06-patch-full.en.png)
+
+1. **Everything** is on by default (recommended). To pick features, press **Customize**, click feature names to switch them and press **Done**. The features are described in the [README feature list](../README.en.md):
+
+![Customize: pick features one by one](images/gui-tutorial/07-patch-custom.en.png)
+
+2. Press **Write features**: a few seconds later `E:\Z30\WL.PATCH` is written:
+
+![Written](images/gui-tutorial/08-patch-done.en.png)
+
+   With a local folder, press **Open folder** and copy the whole `Z30` folder to the card root:
+
+![Local folder: build to the computer first, then copy yourself](images/gui-tutorial/09-patch-for-folder.en.png)
 
 ```text
 card root\
@@ -138,7 +172,7 @@ The loader writes `Z30\WL.LOG`; a line starting with `WL.PATCH S=01` means succe
 
 ## 6. Changing features or updating later
 
-Start the program → insert the card → press **Write features**. The newest release is used automatically; when it needs a new loader, step 3 says so and you repeat section 4.
+Start the program → insert the card → press **Write features**. The newest release is used automatically; when it needs a new loader, the summary says "Doesn't match this build" and you repeat section 4.
 
 ## Back to stock
 
@@ -150,12 +184,12 @@ Start the program → insert the card → press **Write features**. The newest r
 | Message or symptom | Cause and fix |
 | --- | --- |
 | "Not the original Z30 C 1.20" | Not an unmodified Z30 C 1.20 firmware; download it again and compare size and SHA-256 |
-| "File not found" | Wrong path; choose the file with **Choose file…** |
-| "only one of EG209020.BIN and EG209020.json" | The loader in the output folder is incomplete; keep both files together or choose another folder |
+| "File not found" | Wrong path; choose the file with **Choose file…** or **Type a path** |
+| "Incomplete loader files in this folder" | The loader in the output folder is incomplete; keep both files together or choose another folder |
 | "Already exists" | The local folder already has that output: press **Overwrite** in the result, or choose another folder. Writing to a card overwrites |
-| Step 1 "Unavailable" | Network or mirror unreachable: press **Change source** for another mirror, or **Retry** later; offline, a version downloaded before is used |
-| "This version needs a newer builder" | Check for updates in ⚙ Settings and download the new program |
-| The loader is outdated | New card files need the new loader; repeat section 4 |
+| The version chip says "Unavailable" | Network or mirror unreachable: click the version chip at the top right, press **Change source** for another mirror, or **Retry** later; offline, a version downloaded before is used |
+| "This version needs a newer app" | Check for updates in ⚙ Settings and download the new app |
+| The summary says "Doesn't match this build" | New card files need the new loader; repeat section 4 |
 | Features do not appear | No `Z30\WL.LOG` on the card means `Z30\WL.PATCH` was not found (check folder name and place); otherwise look up its code in the [SD card loader notes](card-loader.md). For a loader id mismatch, flash the loader again (section 4) |
 | Windows: nothing happens or it closes at once | Extract the whole archive; make sure the WebView2 runtime is installed |
 | macOS: "cannot be opened" or "is damaged" | The program is not signed; right-click → Open as in section 1.3, or remove the quarantine attribute |

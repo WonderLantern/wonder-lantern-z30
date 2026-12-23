@@ -138,14 +138,14 @@ The program is not code-signed; check the SHA-256 listed on the Release page fir
 
 ### Version numbers
 
-The builder and the firmware have separate versions:
+The app and the firmware have separate versions:
 
 | | Version | Where | When to update |
 | --- | --- | --- | --- |
-| Builder (packaging program) | `builder-vX.Y.Z` | download from [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases) | only when the builder itself changes |
-| Firmware features (`WL.PATCH`) | `vX.Y.Z` | [tags](https://github.com/WonderLantern/wonder-lantern-z30/tags), no separate download | the builder fetches the newest one on start; just write the features again |
+| App | `builder-vX.Y.Z` | download from [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases) | only when the app itself changes |
+| Firmware features (`WL.PATCH`) | `vX.Y.Z` | [tags](https://github.com/WonderLantern/wonder-lantern-z30/tags), no separate download | the app fetches the newest one on start; just write the features again |
 
-Builders up to v0.8.x have no version of their own and their update link may not open: download the new builder once from [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest).
+Apps up to v0.8.x have no version of their own and the update link may not open: download the new app once from [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest).
 
 ### Command line
 
@@ -164,7 +164,7 @@ python patch.py liveview-dual m900 mtp-fast --card --patch-only --source "Z_30_0
 ```
 
 - `.[sound]` installs the Keystone assembler.
-- Without presets the builder shows an interactive multi-select menu covering `full`, the features above and optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
+- Without presets, `patch.py` shows an interactive multi-select menu covering `full`, the features above and optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
 - Card files from the GUI packaging program always have the eighth tab. Even when no selected feature has a menu page, the tab holds the Status page.
 - `tools/build_card.py` does the same with a few extra options, such as `--menu-tab` (the extension menu as an eighth tab on the left of the menu; the GUI always turns it on) and `--no-banner` (no live-view ready banner).
 - **macOS:** if you see `fail to load the dynamic library` after installation, run this in the Python environment used for building:

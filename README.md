@@ -138,14 +138,14 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 
 ### 版本号
 
-构建器和固件各有自己的版本号：
+程序和固件各有自己的版本号：
 
 | | 版本号 | 在哪里 | 什么时候更新 |
 | --- | --- | --- | --- |
-| 构建器（打包程序） | `builder-vX.Y.Z` | [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases) 下载 | 构建器本身有更新时，才需要重新下载 |
-| 固件功能（`WL.PATCH`） | `vX.Y.Z` | [标签](https://github.com/WonderLantern/wonder-lantern-z30/tags)，没有单独的下载 | 构建器启动时自动取最新版本，重新写入功能即可 |
+| 程序 | `builder-vX.Y.Z` | [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases) 下载 | 程序本身有更新时，才需要重新下载 |
+| 固件功能（`WL.PATCH`） | `vX.Y.Z` | [标签](https://github.com/WonderLantern/wonder-lantern-z30/tags)，没有单独的下载 | 程序启动时自动取最新版本，重新写入功能即可 |
 
-v0.8.x 及更早的构建器没有独立版本号，它的“检查更新”链接可能打不开，请直接从 [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) 下载一次新的构建器。
+v0.8.x 及更早的程序没有独立版本号，它的“检查更新”链接可能打不开，请直接从 [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest) 下载一次新的程序。
 
 ### 命令行
 

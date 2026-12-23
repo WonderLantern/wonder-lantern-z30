@@ -41,6 +41,7 @@ python -m pip install -e '.[sound,verify]'
 | `src/z30_extensions/features/` | Feature implementations, one subpackage per subsystem: `menu/` (the extension menu framework `framework.py`/`ui.py`, labels `text.py`, extra glyphs `cjk_fonts.py`, page and state layout `layout.py`, text slots `slots.py`; `tab.py` is the optional eighth tab of the stock menu, whose icons start at image ID `0x15E6`, so add further images after them), `card/` (resident loader `loader.py`, project name on the firmware version page `firmware_banner.py`, the card build's live-view ready banner `ready_banner*.py`), `sound/` (the optional shutter sound), `photo/`, `video/`, `liveview/`, `connect/`, `aspect/`, `portrait/`, `nef/`, `gyro/`, `tracking3d/` (features and their menu pages), `modules/` (research SD module host and hooks), `lut/` and `research/` (research pages and probes) |
 | `src/z30_extensions/host/` | Host-side reference models of camera code (date-stamp pixels, 3D LUT) |
 | `tests/` | Unit tests (`unittest`) |
+| `frontend/` | Frontend sources of the builder window's page (React + TypeScript); `npm run build` produces a single-file `page.html`, copied into `src/wl_builder/` for packaging |
 | `tools/` | Research and verification tools (see [tools/README.md](tools/README.md) for the prefix conventions): `inspect_*` and `probe_*` analyze, `verify_*` check, `build_*` generate data and releases |
 | `docs/` | Design, evidence and verification records per feature (mostly Chinese); versioned research notes are archived in `docs/research/` |
 | `examples/modules/` | SD module interface header (research) |
@@ -145,6 +146,22 @@ python -m coverage report
 - black is configured (120 columns, quotes kept as written) but a whole-tree format does not suit this repo (it would reflow ~600 files and split the tools' semicolon style); use it selectively on new pure-Python modules.
 - CI lives in `.github/workflows/release.yml` (it runs when a release is published or by hand from Actions): the unit tests run on Windows in 3 parallel parts and are skipped when a run of the same commit already passed; there is no per-push CI. CI has no stock firmware, GCC or capstone, so the tests that need them skip.
 
+### Frontend interface
+
+The window page's sources are in `frontend/` (React + TypeScript, Node 22+):
+
+```powershell
+cd frontend
+npm ci
+npx vitest run --coverage      # unit tests, line/branch coverage at 80% or better
+npx eslint . --max-warnings 0  # static checks
+npm run build                  # produces frontend/dist/page.html
+npx playwright test            # e2e opens the built artifact directly, so build after source changes
+```
+
+- `tests/test_frontend_artifact.py` runs static checks on the built artifact (generator marker, no external addresses, size budget) and skips when it is missing.
+- Before committing a change, copy the new `frontend/dist/page.html` to `src/wl_builder/page.html` and commit both — packaging (PyInstaller and the wheel) reads the latter.
+
 ### QEMU checks
 
 Run them in WSL with `--image`/`--report` pointing at a build. The common ones:
@@ -167,7 +184,7 @@ QEMU limits to keep in mind:
 Before handing an EG that gets flashed (a full build or the resident EG) to someone for camera tests:
 
 1. All unit tests pass.
-2. Build into a new `output/<name>/` directory (the builder neither creates directories nor overwrites files) and record its SHA-256 so the tester can check it.
+2. Build into a new `output/<name>/` directory (the app neither creates directories nor overwrites files) and record its SHA-256 so the tester can check it.
 3. `verify_firmware_update_qemu.py` opens the stock Firmware version page in Simplified Chinese, Traditional Chinese and English.
 4. If the change touches shared stock data (fonts, styles, menus), check the Language page under several region codes and run the affected menu verifications.
 5. The first item of the camera checklist is always: the Firmware version page opens and a normal update works.
@@ -192,7 +209,7 @@ When only a new `WL.PATCH` is handed out (resident EG unchanged):
 
 ## Releases
 
-The Windows release bundles Keystone; the interface is `src/wl_builder/page.html` (pywebview):
+The Windows release bundles Keystone; the interface is `src/wl_builder/page.html` (pywebview), whose sources live in `frontend/` (see "Frontend interface" under Testing):
 
 ```powershell
 python -m pip install '.[gui-exe]'
@@ -207,5 +224,5 @@ python tools/build_gui_exe.py
   2. When it passes, push the firmware tag `vX.Y.Z` (with its notes) on that commit, then `builder-vX.Y.Z`. Users' builders offer the new version as soon as the firmware tag is pushed. A firmware-only update ends here, without a release.
   3. If the builder changed, publish a release for `builder-vX.Y.Z`.
 - **Automatic build:** once a release is published, `.github/workflows/release.yml` packages Windows and macOS (Linux is paused: its packaged self-test fails on CI only, with `KsError(512)`), runs the self-test, checks that the loader EG equals the source build, uploads the programs and appends the download table to the notes (replaced on a re-run). The unit tests run on Windows in 3 parallel parts and are skipped when a run of the same commit already passed. A manual run uploads when given a `builder-v` tag (creating a draft when there is no release) and only leaves Actions artifacts without one.
-- **Types:** the method names and return shapes of both API layers (builder window and per-version backend) are declared in `src/wl_builder/api.d.ts`; page.html's inline script is not type-checked against it by default, so treat it as the contract reference (separate .js/.ts files can consume its types) and keep it in sync by hand.
-- **Preview:** open `src/wl_builder/page.html#mock` in a browser to see the layout with canned data.
+- **Types:** the method names and return shapes of both API layers (builder window and per-version backend) are transcribed as TypeScript types in `frontend/src/bridge/types.ts`; keep it in sync by hand when an interface changes.
+- **Preview:** after `npm run build` in `frontend/`, open `frontend/dist/page.html#mock` in a browser to see the layout with canned data.
