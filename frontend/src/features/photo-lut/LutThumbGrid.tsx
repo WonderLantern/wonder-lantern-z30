@@ -11,6 +11,7 @@ import { useEffect, useRef } from 'react';
 import type { BuiltinLut } from '../../bridge/types';
 import { t, useLang, type Lang } from '../../i18n/i18n';
 import { paintPix, type PixSrc } from '../preview/pv';
+import { useMarkMore } from './pageSkin';
 import { lutName, pad2 } from './lutState';
 
 export interface LutThumbGridProps {
@@ -72,14 +73,6 @@ function LutTile(props: LutTileProps): JSX.Element {
   );
 }
 
-/** 滚动区渐隐标记：对应方向还有未显示的内容时置 1（CSS 据此显隐渐隐层）。 */
-function markMore(wrap: HTMLElement, scroller: HTMLElement): void {
-  const below = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 1;
-  const above = scroller.scrollTop > 1;
-  wrap.dataset.moreBottom = below ? '1' : '0';
-  wrap.dataset.moreTop = above ? '1' : '0';
-}
-
 export function LutThumbGrid(props: LutThumbGridProps): JSX.Element {
   const lang = useLang();
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -90,23 +83,7 @@ export function LutThumbGrid(props: LutThumbGridProps): JSX.Element {
   );
 
   // 渐隐标记：滚动时更新；内容增减（过滤词变化）与尺寸变化不触发 scroll，补 ResizeObserver
-  useEffect(() => {
-    const wrap = wrapRef.current;
-    const scroller = scrollRef.current;
-    if (!wrap || !scroller) return;
-    const update = (): void => markMore(wrap, scroller);
-    update();
-    scroller.addEventListener('scroll', update);
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-    if (observer) {
-      observer.observe(scroller);
-      if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
-    }
-    return () => {
-      scroller.removeEventListener('scroll', update);
-      observer?.disconnect();
-    };
-  }, [list.length]);
+  useMarkMore(wrapRef, scrollRef, list.length);
 
   return (
     <div className="lut-scrollwrap" ref={wrapRef}>

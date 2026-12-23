@@ -5,7 +5,6 @@
    队列分配/压实/拖拽的纯函数在 slotAssign.ts（目检五轮起槽位由队列成员
    绑定，起始槽位机制移除）。 */
 import type { Lang } from '../../i18n/i18n';
-import type { BuiltinLut } from '../../bridge/types';
 
 export const LUT_SLOTS = 16;
 
@@ -19,8 +18,9 @@ export function pad2(n: number): string {
 }
 
 /** 槽位串折叠文案（脚注的写入目标）：排序去重，连续段折叠为 LUT02–03（en-dash），
-    离散段按语言用顿号/逗号连接，如 LUT01、LUT03–04。 */
-export function foldSlots(slots: readonly number[], lang: Lang): string {
+    离散段按语言用顿号/逗号连接，如 LUT01、LUT03–04。第三参为槽位前缀
+    （照片 LUT 页缺省 LUT，云创色彩页传 B）。 */
+export function foldSlots(slots: readonly number[], lang: Lang, prefix = 'LUT'): string {
   const sorted = [...new Set(slots)].sort((a, b) => a - b);
   const sep = lang === 'zh' ? '、' : ', ';
   const parts: string[] = [];
@@ -30,13 +30,14 @@ export function foldSlots(slots: readonly number[], lang: Lang): string {
     while (end + 1 < sorted.length && sorted[end + 1] === sorted[end]! + 1) end++;
     const lo = sorted[start]!;
     const hi = sorted[end]!;
-    parts.push(start === end ? `LUT${pad2(lo)}` : `LUT${pad2(lo)}–${pad2(hi)}`);
+    parts.push(start === end ? `${prefix}${pad2(lo)}` : `${prefix}${pad2(lo)}–${pad2(hi)}`);
     start = end + 1;
   }
   return parts.join(sep);
 }
 
-/** 预设显示名：中文语言取 zh 名，其余取 en 名（tile 名称行与预览标题共用）。 */
-export function lutName(p: BuiltinLut, lang: Lang): string {
+/** 预设显示名：中文语言取 zh 名，其余取 en 名（tile 名称行与预览标题共用）。
+    参数放宽为最小形状 {zh, en}——两页的预设类型（内置配方等）都能传。 */
+export function lutName(p: { zh: string; en: string }, lang: Lang): string {
   return lang === 'zh' ? p.zh : p.en;
 }

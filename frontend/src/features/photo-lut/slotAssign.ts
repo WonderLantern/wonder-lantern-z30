@@ -7,16 +7,20 @@
    全部输入不可变，返回新数组。 */
 import { LUT_SLOTS } from './lutState';
 
-/** 待写入队列成员：滤镜标识 + 绑定的写入槽位（1 起）。 */
-export interface QueuedLut {
+/** 待写入队列成员：内容标识 + 绑定的写入槽位（1 起）。两页共用——
+    照片 LUT 页沿用历史名 QueuedLut。 */
+export interface QueuedSlot {
   readonly id: string;
   readonly slot: number;
 }
 
+/** 历史名：照片 LUT 页既有调用点与测试继续用（与 QueuedSlot 同形）。 */
+export type QueuedLut = QueuedSlot;
+
 /** 全局第一个空闲槽（不在卡上、不被队列占用），无空闲返回 -1。 */
 export function nextFreeSlot(
   cardSlots: ReadonlySet<number>,
-  queue: readonly QueuedLut[],
+  queue: readonly QueuedSlot[],
 ): number {
   const taken = new Set(queue.map((m) => m.slot));
   for (let n = 1; n <= LUT_SLOTS; n++) {
@@ -28,11 +32,11 @@ export function nextFreeSlot(
 /** 压实：按原槽位顺序重分到最前的连续空闲槽（整理按钮 / 自动补位共用）。
     空闲槽不足时丢弃放不下的成员——绝不发出越界槽位（旧实现会落到 LUT17）。 */
 export function compactQueue(
-  queue: readonly QueuedLut[],
+  queue: readonly QueuedSlot[],
   cardSlots: ReadonlySet<number>,
-): QueuedLut[] {
+): QueuedSlot[] {
   const used = new Set<number>();
-  const out: QueuedLut[] = [];
+  const out: QueuedSlot[] = [];
   for (const m of [...queue].sort((a, b) => a.slot - b.slot)) {
     let s = 1;
     while (s <= LUT_SLOTS && (cardSlots.has(s) || used.has(s))) s++;
@@ -52,11 +56,11 @@ export function compactQueue(
  *   自动补位勾选）、或越界：无效，返回 null（UI 无反应）。
  */
 export function moveSlot(
-  queue: readonly QueuedLut[],
+  queue: readonly QueuedSlot[],
   from: number,
   to: number,
   cardSlots: ReadonlySet<number>,
-): QueuedLut[] | null {
+): QueuedSlot[] | null {
   if (to < 1 || to > LUT_SLOTS) return null;
   const dragged = queue.find((m) => m.slot === from);
   if (!dragged) return null;
@@ -69,7 +73,7 @@ export function moveSlot(
   }
 
   // 从 to 起收集被挤链：占用槽入链，卡上槽位跳过，直到第一个空闲槽为止
-  const chain: QueuedLut[] = [];
+  const chain: QueuedSlot[] = [];
   let cur = to;
   let tail: number | null = null;
   while (cur <= LUT_SLOTS) {
