@@ -5,7 +5,8 @@
    范围折叠文案。旧页 firstFreeLutSlot 在全满时返回 1；本页按计划改为
    返回 -1，由页面用 lutOverflow 判定并禁用写入。 */
 import { joinPath } from '../../state/target';
-import type { LutSlot } from '../../bridge/types';
+import type { Lang } from '../../i18n/i18n';
+import type { BuiltinLut, LutSlot } from '../../bridge/types';
 
 export const LUT_SLOTS = 16;
 
@@ -38,4 +39,9 @@ export function lutOverflow(slot: number, count: number): boolean {
 export function foldRange(from: number, count: number): string {
   if (Math.max(1, count) <= 1) return `LUT${pad2(from)}`;
   return `LUT${pad2(from)}–${pad2(from + count - 1)}`;
+}
+
+/** 预设显示名：中文语言取 zh 名，其余取 en 名（tile 名称行与预览标题共用）。 */
+export function lutName(p: BuiltinLut, lang: Lang): string {
+  return lang === 'zh' ? p.zh : p.en;
 }

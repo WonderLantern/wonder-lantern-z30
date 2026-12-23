@@ -113,6 +113,8 @@
   "lut_src": "选择 LUT",
   "lut_builtin": "内置",
   "lut_cube": ".cube 文件",
+  "lut_search_ph": "搜索预设",
+  "lut_search_none": "没有匹配的预设",
   "lut_first16": "全选前 16 个",
   "clear": "清空",
   "lut_precise": "高精度制表（实验性，仅影响成片，取景预览不变）",

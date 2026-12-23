@@ -113,6 +113,8 @@
   "lut_src": "Choose LUTs",
   "lut_builtin": "Built in",
   "lut_cube": ".cube file",
+  "lut_search_ph": "Search presets",
+  "lut_search_none": "No matching presets",
   "lut_first16": "First 16",
   "clear": "Clear",
   "lut_precise": "High-precision table (experimental, capture only, preview unchanged)",
