@@ -108,6 +108,7 @@
   "lut_search_ph": "搜索预设",
   "lut_search_none": "没有匹配的预设",
   "lut_slots_cap": "写入后卡上的 16 个槽位 · 黄色 = 本次写入",
+  "lut_mutual": "照片 LUT 和云创色彩在相机里只能开一个。",
   "lut_autofill": "自动补位",
   "lut_compact": "整理",
   "lut_slot_hint_new": "点击取消 · 拖拽可移动",

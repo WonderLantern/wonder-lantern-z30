@@ -861,3 +861,11 @@ test('右键 tile = 仅预览：切焦点不动队列；悬浮不再切焦点', 
   expect(b?.textContent).toBe('预设1');
   expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
 });
+
+test('互斥说明：槽位架 cap 行显示「照片 LUT 和云创色彩在相机里只能开一个。」', async () => {
+  const bridge = seedLut();
+  const { container } = render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  const note = container.querySelector('.ss-cap > .ss-note');
+  expect(note?.textContent).toBe('照片 LUT 和云创色彩在相机里只能开一个。');
+});

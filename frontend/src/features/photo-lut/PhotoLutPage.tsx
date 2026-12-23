@@ -496,6 +496,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         nameOf={nameOf}
         thumbOf={thumbOf}
         cardThumbOf={cardThumbOf}
+        capNote={t('lut_mutual')}
         canThumb={canThumb}
         usedCount={usedSlots}
         autoFill={autoFill}

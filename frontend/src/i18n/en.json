@@ -108,6 +108,7 @@
   "lut_search_ph": "Search presets",
   "lut_search_none": "No matching presets",
   "lut_slots_cap": "The card's 16 slots after writing · yellow = this write",
+  "lut_mutual": "Only one of Photo LUT and Cloud Color can be turned on in the camera.",
   "lut_autofill": "Auto fill",
   "lut_compact": "Tidy up",
   "lut_slot_hint_new": "Click to cancel · drag to move",
