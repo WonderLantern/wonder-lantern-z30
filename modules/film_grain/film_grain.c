@@ -143,7 +143,7 @@ static __attribute__((naked, noinline)) void grain_groups(
         "mov r5, #0x00880088\n\t"
         "mov r6, #0\n"
         "1: pld [r0, #160]\n\t"
-        "pld [r1, #96]\n\t"
+        "pld [r1, #256]\n\t"           /* the next image row reads the next field row */
         ".rept 4\n\t"
         "ldrd r8, r9, [r0]\n\t"
         "ldrd r10, r11, [r1], #8\n\t"
