@@ -17,7 +17,7 @@ import { paintPix, type PixSrc } from '../preview/pv';
 import { LUT_SLOTS, pad2 } from './lutState';
 import { skinCls } from './pageSkin';
 
-export interface QueuedCell {
+interface QueuedCell {
   /** 队列成员标识：内置预设 id；cube 文件为 'cube'。 */
   id: string;
   /** 绑定的写入槽位（1 起）。 */

@@ -8,8 +8,8 @@
 
 /** 快门声音最长时长（秒）与目标采样参数 —— 旧 MAX_SND_DUR/SND_RATE/MAX_SND_SAMPLES。 */
 export const MAX_SND_DUR = 1.08;
-export const SND_RATE = 8000;
-export const MAX_SND_SAMPLES = 8640;
+const SND_RATE = 8000;
+const MAX_SND_SAMPLES = 8640;
 
 export type SoundSlotId = 'root' | '1' | '2' | '3' | '4';
 
@@ -101,7 +101,7 @@ export function resampleFallback(
   return out;
 }
 
-export interface RenderPcmOpts {
+interface RenderPcmOpts {
   normalize: boolean;
   fade: boolean;
   gainDb: number;
@@ -109,7 +109,7 @@ export interface RenderPcmOpts {
   selEnd: number;
 }
 
-export interface PcmResult {
+interface PcmResult {
   int16: Int16Array;
   clipped: number;
 }

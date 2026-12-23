@@ -16,7 +16,7 @@ import { lutName, pad2 } from './lutState';
 
 /** 缩略图瓦片的来源条目：照片 LUT 页 = 内置预设（BuiltinLut 数组可直接传），
     云创页 = 内置配方（创作者入 sub，标签入 keywords）。 */
-export interface LutThumbItem {
+interface LutThumbItem {
   id: string;
   zh: string;
   en: string;

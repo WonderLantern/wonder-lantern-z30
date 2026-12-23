@@ -9,7 +9,7 @@ import { LUT_SLOTS } from './lutState';
 
 /** 待写入队列成员：内容标识 + 绑定的写入槽位（1 起）。两页共用——
     照片 LUT 页沿用历史名 QueuedLut。 */
-export interface QueuedSlot {
+interface QueuedSlot {
   readonly id: string;
   readonly slot: number;
 }
