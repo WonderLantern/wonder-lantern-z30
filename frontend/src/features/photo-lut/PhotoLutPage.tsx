@@ -140,6 +140,21 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     setPageBusy('lut', busy);
   }, [busy]);
 
+  // 目标位置或卡上内容变化 → 队列整体作废：写入对象换了（换卡、手动改目录）
+  // 或卡上占用分布变了（拔插卡先 bump drivesEpoch 触发上方 effect 重查，重查
+  // 结果不同才到这），旧队列绑定的槽位不再可信——runLut 恒覆盖目标槽位，续用
+  // 会静默覆盖卡上内容（终审 Important 1，裁定 = 清空）。清空信号用「位置 +
+  // 卡内容签名」而不用 drivesEpoch 本身：启动期首次 poll 的 epoch 收敛（0→1）
+  // 不动队列，刚勾选不会被误清；切页补查返回相同内容也不清。渲染期间调整
+  // 模式（官方对「prop/state 变化时重置 state」的推荐写法，避免 effect 内
+  // 同步 setState）。
+  const cardSig = slotsInfo.map(s => `${s.slot}:${s.exists ? s.title ?? '' : ''}`).join('|');
+  const [seenEnv, setSeenEnv] = useState({ out: page.out, sig: cardSig });
+  if (seenEnv.out !== page.out || seenEnv.sig !== cardSig) {
+    setSeenEnv({ out: page.out, sig: cardSig });
+    setQueue([]);
+  }
+
   const pickCube = async (): Promise<void> => {
     const p = await bridge.choose_cube();
     if (!p) return;
@@ -187,14 +202,15 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     });
   };
 
-  /** 拖拽落位：插入挤占顺延（无效移动不生效）；拖拽产生空位 → 自动取消补位勾选。 */
+  /** 拖拽落位：插入挤占顺延（无效移动不生效）；拖拽产生空位 → 自动取消补位勾选。
+      moveSlot 只算一次（旧写法吃 prev / 过期 queue 各算一遍）；自拖自放返回 null，
+      不动队列也不误关勾选（终审 Minor 1）。 */
   const moveQueued = (from: number, to: number): void => {
     if (busy) return;
-    setQueue(prev => {
-      const next = moveSlot(prev, from, to, cardSlots);
-      return next ?? prev;
-    });
-    if (moveSlot(queue, from, to, cardSlots)) setAutoFill(false);
+    const next = moveSlot(queue, from, to, cardSlots);
+    if (!next) return;
+    setQueue(next);
+    if (autoFill) setAutoFill(false);
     setResult(null);
   };
 
@@ -233,17 +249,22 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     [queue],
   );
 
-  /** 放大弹窗的上一个/下一个：在全部可预览项中循环。 */
-  const zoomMove = (delta: number): void => {
-    const idx = focusList.findIndex(f => gridKey(f) === focusKey);
-    if (idx < 0) return;
-    setFocusKey(gridKey(focusList[(idx + delta + focusList.length) % focusList.length]));
-  };
+  /** 放大弹窗的上一个/下一个：在全部可预览项中循环。useCallback 让弹窗的
+      document 监听依赖 onMove 引用变化而不是每次渲染重挂。 */
+  const zoomMove = useCallback(
+    (delta: number): void => {
+      const idx = focusList.findIndex(f => gridKey(f) === focusKey);
+      if (idx < 0) return;
+      setFocusKey(gridKey(focusList[(idx + delta + focusList.length) % focusList.length]));
+    },
+    [focusList, focusKey],
+  );
 
-  /** 实际待写入队列：内置 = 选择队列；cube = 单个文件项（占用第一个空闲槽）。 */
+  /** 实际待写入队列：内置 = 选择队列；cube = 单个文件项（占用第一个空闲槽，
+      inert = 槽位架上的静态黄格：点击/拖拽无意义，title 换写入说明）。 */
   const cubeSlot = useMemo(() => nextFreeSlot(cardSlots, queue), [cardSlots, queue]);
-  const writeQueue: QueuedLut[] = mode === 'cube'
-    ? (cubeInfo && cubeSlot !== -1 ? [{ id: 'cube', slot: cubeSlot }] : [])
+  const writeQueue: (QueuedLut & { readonly inert?: boolean })[] = mode === 'cube'
+    ? (cubeInfo && cubeSlot !== -1 ? [{ id: 'cube', slot: cubeSlot, inert: true }] : [])
     : queue;
   const count = writeQueue.length;
   const goDisabled = busy || !!access || !count || !page.out;
@@ -357,18 +378,16 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
             query={query}
             canThumb={canThumb}
             thumbOf={thumbOf}
-            busy={busy}
             onToggle={togglePick}
             onFocus={id => setFocusKey(`b:${id}`)}
             onPreview={id => setFocusKey(`b:${id}`)}
           />
           <div className="lut-foot">
             <span>
-              {count
-                ? t('lut_foot', { n: count, d: foldSlots(queue.map(m => m.slot), lang) })
-                : t('lut_foot_empty')}
+              {count ? t('lut_foot', { n: count, d: foldSlots(queue.map(m => m.slot), lang) }) : ''}
             </span>
             <span className="sp" />
+            <span className="faint">{t('lut_foot_hint')}</span>
             <button type="button" className="btn sm" disabled={busy} onClick={() => { setQueue([]); setResult(null); }}>
               {t('clear')}
             </button>

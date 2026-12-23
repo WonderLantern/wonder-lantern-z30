@@ -20,6 +20,8 @@ export interface QueuedCell {
   id: string;
   /** 绑定的写入槽位（1 起）。 */
   slot: number;
+  /** 静态黄格（cube 单文件项）：点击/拖拽无意义，title/aria 换写入说明。 */
+  readonly inert?: boolean;
 }
 
 export interface LutSlotRackProps {
@@ -45,7 +47,7 @@ export interface LutSlotRackProps {
 
 /** 一个格子的展示状态。 */
 type RackCellView =
-  | { kind: 'new'; slot: number; id: string; name: string; thumb: PixSrc | null }
+  | { kind: 'new'; slot: number; id: string; name: string; thumb: PixSrc | null; inert: boolean }
   | { kind: 'card'; slot: number; title: string; thumb: PixSrc | null }
   | { kind: 'empty'; slot: number };
 
@@ -60,6 +62,7 @@ function cellView(n: number, props: LutSlotRackProps): RackCellView {
       id: member.id,
       name: props.nameOf(member.id),
       thumb: props.canThumb ? (props.thumbOf(member.id) ?? null) : null,
+      inert: !!member.inert,
     };
   }
   const onCard = props.slotsInfo.find(s => s.slot === n);
@@ -72,7 +75,11 @@ function cellView(n: number, props: LutSlotRackProps): RackCellView {
 
 function cellLabel(cell: RackCellView): string {
   const n = pad2(cell.slot);
-  if (cell.kind === 'new') return t('lut_slot_aria_new', { n, name: cell.name });
+  if (cell.kind === 'new') {
+    return cell.inert
+      ? t('lut_slot_aria_cube', { n, name: cell.name })
+      : t('lut_slot_aria_new', { n, name: cell.name });
+  }
   if (cell.kind === 'card') {
     return cell.title ? t('lut_slot_aria_card', { n, name: cell.title }) : `LUT${n} · ${t('lut_slot_card')}`;
   }
@@ -85,8 +92,9 @@ interface RackCellProps {
   onMove: (from: number, to: number) => void;
 }
 
-/** 黄格（本次写入）可点击取消、可拖拽；其余格子无反应（aria-disabled，
-    不接拖拽落点——浏览器默认策略下未 preventDefault 的 drop 不会触发）。 */
+/** 黄格（本次写入）可点击取消、可拖拽；inert 黄格（cube 单文件）只展示不交互；
+    其余格子无反应（aria-disabled，不接拖拽落点——浏览器默认策略下未
+    preventDefault 的 drop 不会触发）。 */
 function RackCell(props: RackCellProps): JSX.Element {
   const cvRef = useRef<HTMLCanvasElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -97,30 +105,33 @@ function RackCell(props: RackCellProps): JSX.Element {
   useEffect(() => {
     paintPix(cvRef.current, thumb);
   }, [thumb]);
+  const interactive = cell.kind === 'new' && !cell.inert;
   const cls = `ss-cell ${cell.kind === 'new' ? 'new' : cell.kind === 'card' ? 'has' : 'empty'}${
     dragging ? ' dragging' : ''
-  }${dropOk ? ' drop-ok' : ''}`;
+  }${dropOk ? ' drop-ok' : ''}${cell.kind === 'new' && cell.inert ? ' inert' : ''}`;
   const label = cellLabel(cell);
   const name = cell.kind === 'new' ? cell.name : cell.kind === 'card' ? cell.title : t('lut_slot_empty');
   const isNew = cell.kind === 'new';
-  const acceptsDrop = isNew || cell.kind === 'empty';
+  const acceptsDrop = interactive || cell.kind === 'empty';
   return (
     <button
       type="button"
       className={cls}
       aria-label={label}
-      title={isNew ? t('lut_slot_hint_new', { name: cell.name }) : label}
+      title={isNew
+        ? (cell.inert ? t('lut_slot_hint_cube') : t('lut_slot_hint_new', { name: cell.name }))
+        : label}
       aria-disabled={isNew ? undefined : 'true'}
-      draggable={isNew}
-      onClick={isNew ? () => props.onCancel(cell.slot) : undefined}
-      onDragStart={isNew
+      draggable={interactive}
+      onClick={interactive ? () => props.onCancel(cell.slot) : undefined}
+      onDragStart={interactive
         ? e => {
             e.dataTransfer.setData('text/plain', String(cell.slot));
             e.dataTransfer.effectAllowed = 'move';
             setDragging(true);
           }
         : undefined}
-      onDragEnd={isNew ? () => setDragging(false) : undefined}
+      onDragEnd={interactive ? () => setDragging(false) : undefined}
       onDragOver={acceptsDrop
         ? e => {
             e.preventDefault();

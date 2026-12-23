@@ -110,6 +110,21 @@ test('方向键左右触发 onMove，Esc 交给 Modal 自带行为', () => {
   expect(() => fireEvent.keyDown(document, { key: 'Escape' })).not.toThrow();
 });
 
+test('方向键落在对比滑条手柄上只动滑条，不再叠加触发翻看（一次按键恰一个动作）', () => {
+  const props = baseProps();
+  props.preview = basePreview(new Map([[gridKey(ITEMS[0]), GRID]]));
+  render(<LutZoomModal {...props} />);
+  const handle = document.querySelector('.cmp-handle') as HTMLElement;
+  handle.focus();
+  // 手柄上的方向键：滑条移动 2%，不再冒泡到 document 的翻看监听
+  fireEvent.keyDown(handle, { key: 'ArrowRight' });
+  expect(handle.getAttribute('aria-valuenow')).toBe('52');
+  expect(props.onMove).not.toHaveBeenCalled();
+  // 手柄之外的方向键仍翻看（弹窗级监听保留）
+  fireEvent.keyDown(document, { key: 'ArrowRight' });
+  expect(props.onMove).toHaveBeenCalledTimes(1);
+});
+
 test('完成按钮触发 onClose', () => {
   const props = baseProps();
   render(<LutZoomModal {...props} />);

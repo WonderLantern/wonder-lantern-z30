@@ -65,7 +65,7 @@ test('照片 LUT 页的多槽位写入', async ({ page }) => {
   await expect(vis(page.getByRole('button', { name: '写入 2 个 LUT' }))).toBeEnabled()
   await vis(page.getByRole('button', { name: '清空' })).click()
   // 队列空后脚注回教学文案（目检五轮：左右键入口提示）
-  await expect(page.getByText('点击滤镜选入槽位 · 右键仅预览', { exact: true })).toBeVisible()
+  await expect(page.getByText('点击滤镜选入槽位 · 右键点击预览', { exact: true })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '写入 LUT' }))).toBeDisabled()
 })
 

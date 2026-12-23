@@ -311,6 +311,7 @@
 /* 目检五轮：只有黄格（本次写入）可点击取消、可拖拽移动；空格与卡上格 inert。
    拖拽中本体半透明；落点格子琥珀内描边 + accent-soft 底高亮可放。 */
 .lut-page .ss-cell.new { cursor: grab; }
+.lut-page .ss-cell.new.inert { cursor: default; }
 .lut-page .ss-cell.dragging { opacity: 0.55; cursor: grabbing; }
 .lut-page .ss-th { position: relative; display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; background: var(--elev); box-shadow: inset 0 0 0 1px var(--hairline); overflow: hidden; }
 .lut-page .ss-th > canvas { display: block; width: 100%; height: 100%; }

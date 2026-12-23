@@ -22,7 +22,6 @@ export interface LutThumbGridProps {
   query: string;
   canThumb: boolean;
   thumbOf: (id: string) => PixSrc | null;
-  busy: boolean;
   /** 左键：选入/移出队列。 */
   onToggle: (id: string) => void;
   /** 左键/右键：切预览焦点。 */

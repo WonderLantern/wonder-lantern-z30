@@ -386,8 +386,8 @@ test('预览面板深色固定底', async ({ page }) => {
 test('LUT 提示分布：脚注教学文案、槽位说明与 cap 控件、预览说明各在其位', async ({ page }) => {
   await openLut(page, '#mock')
   await expect(page.getByText('选 LUT', { exact: true })).toBeVisible()
-  // 脚注空态 = 教学文案（队列空时；目检五轮起左右键入口在此提示）
-  await expect(page.locator('.lut-foot span').first()).toHaveText('点击滤镜选入槽位 · 右键仅预览')
+  // 教学文案常驻脚注右侧、紧挨清空按钮（终审后用户裁定），队列信息在左
+  await expect(page.locator('.lut-foot span.faint')).toHaveText('点击滤镜选入槽位 · 右键点击预览')
   // cap 行：说明 + 自动补位勾选（默认开）+ 整理 + 已有计数；「点击槽位可改起始位置」
   // 已随起始槽位机制整体移除
   const cap = page.locator('.ss-cap')
@@ -465,7 +465,7 @@ test('点击黄格 = 取消滤镜，空格与卡上格点击无反应，脚注�
   await page.getByRole('button', { name: '夜景' }).click()
   await expect(page.locator('.ss-cell.new')).toHaveCount(2)
   await expect(page.locator('.ss-cell.new .ss-num')).toHaveText(['02', '03'])
-  // 脚注槽位串折叠为连续段
+  // 脚注槽位串折叠为连续段（队列信息在左侧第一个 span，教学文案常驻右侧）
   await expect(page.locator('.lut-foot span').first()).toHaveText('已选 2 / 16 → 写入 LUT02–03')
   // 点击 LUT03 黄格 = 取消该滤镜（不再有起始槽位机制）；自动补位开着 → 无洞
   await page.locator('.ss-cell.new').nth(1).click()
@@ -481,7 +481,7 @@ test('点击黄格 = 取消滤镜，空格与卡上格点击无反应，脚注�
   // 取消最后一个 → 队列空，脚注回教学文案
   await page.locator('.ss-cell.new').click()
   await expect(page.locator('.ss-cell.new')).toHaveCount(0)
-  await expect(page.locator('.lut-foot span').first()).toHaveText('点击滤镜选入槽位 · 右键仅预览')
+  await expect(page.locator('.lut-foot span.faint')).toHaveText('点击滤镜选入槽位 · 右键点击预览')
 })
 
 test('右键 = 仅预览：焦点蓝描边、队列不动、悬浮不切焦点', async ({ page }) => {

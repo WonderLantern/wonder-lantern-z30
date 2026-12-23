@@ -89,9 +89,9 @@ test('队列成员格标 new：槽位号 + 新写入标签 + 名称 + 真缩略�
   expect(container.querySelectorAll('.ss-cell.new')).toHaveLength(2);
 });
 
-test('cube 文件成员：显示卷名，不画缩略图', () => {
+test('cube 文件成员（inert）：显示卷名，不画缩略图；不可点不可拖，提示为写入说明', () => {
   const props = baseProps();
-  props.queue = [{ id: 'cube', slot: 5 }];
+  props.queue = [{ id: 'cube', slot: 5, inert: true }];
   props.nameOf = () => 'MyCube';
   props.canThumb = true;
   const { container } = render(<LutSlotRack {...props} />);
@@ -99,6 +99,15 @@ test('cube 文件成员：显示卷名，不画缩略图', () => {
   expect(cell.classList.contains('new')).toBe(true);
   expect(cell.querySelector('.ss-name')?.textContent).toBe('MyCube');
   expect(cell.querySelector('canvas')).toBeNull();
+  // 惰性：不可拖拽，点击/拖放都不触发回调
+  expect(cell.draggable).toBe(false);
+  fireEvent.click(cell);
+  expect(props.onCancel).not.toHaveBeenCalled();
+  fireEvent.drop(cell, { dataTransfer: { getData: () => '5' } });
+  expect(props.onMove).not.toHaveBeenCalled();
+  // 提示与可访问名说明这是将要写入的 cube 文件，而非「点击取消 · 拖拽可移动」教学
+  expect(cell.title).toBe('将写入 cube 文件');
+  expect(cell.getAttribute('aria-label')).toBe('LUT05 · 将写入 cube 文件：MyCube');
 });
 
 test('卡上已有的格子标 has：卡上已有标签 + 卡上标题，缩略图按标题向父层要', () => {

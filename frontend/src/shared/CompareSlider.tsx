@@ -49,8 +49,10 @@ export function CompareSlider(props: CompareSliderProps): JSX.Element {
         aria-valuemax={100}
         aria-valuenow={Math.round(pct)}
         onKeyDown={e => {
-          if (e.key === 'ArrowLeft') setPct(p => Math.max(0, p - 2));
-          if (e.key === 'ArrowRight') setPct(p => Math.min(100, p + 2));
+          // 方向键移动分割线后截断传播：放大弹窗在 document 上监听方向键翻看，
+          // 不截断会一次按键既动滑条又切预设（终审 Important 3）。
+          if (e.key === 'ArrowLeft') { e.stopPropagation(); setPct(p => Math.max(0, p - 2)); }
+          if (e.key === 'ArrowRight') { e.stopPropagation(); setPct(p => Math.min(100, p + 2)); }
         }}
         onPointerDown={e => {
           box.current?.setPointerCapture(e.pointerId);

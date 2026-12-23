@@ -9,7 +9,7 @@ import { setBridgeForTesting, setMethods, type BuilderBridge } from '../../bridg
 import type { ApiReply, BuiltinLut, BootInfo, CardInfo, FeatureInfo, VersionsInfo } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
 import { appStore, initialAppState, type AppState } from '../../state/appStore';
-import { applyInitial, initialTargetState, targetStore } from '../../state/targetStore';
+import { applyInitial, initialTargetState, setActivePage, targetStore } from '../../state/targetStore';
 import { PhotoLutPage } from './PhotoLutPage';
 
 const DRIVE = {
@@ -148,7 +148,7 @@ test('卡上 16 槽全占时点击预设不再加入（没有空闲槽位）', a
   await renderLut(bridge, m => (m === 'inspect_card' ? okCard(full) : null));
   await waitFor(() => expect(screen.getByText('已有 16 个')).toBeTruthy());
   fireEvent.click(tileName('预设1'));
-  expect(screen.getByText('点击滤镜选入槽位 · 右键仅预览')).toBeTruthy();
+  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
   expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
@@ -223,6 +223,11 @@ test('cube 模式：选文件校验回填标题，写入走 convert_lut 并可�
   await waitFor(() => expect(screen.getByText('MyCube.cube · 33³')).toBeTruthy());
   const title = screen.getByPlaceholderText('名称（可选，英文）') as HTMLInputElement;
   expect(title.value).toBe('MyCube');
+  // 槽位架上的 cube 格惰性：标题/可访问名是写入说明，不是取消·拖拽教学；点击无操作
+  expect(slotBtn(1).title).toBe('将写入 cube 文件');
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 将写入 cube 文件：MyCube');
+  fireEvent.click(slotBtn(1));
+  expect(screen.getByText('MyCube.cube · 33³')).toBeTruthy();
   // 改卷名后写入：4 参之外的 precise 取勾选态（默认关）
   fireEvent.change(title, { target: { value: 'Renamed' } });
   fireEvent.click(screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement);
@@ -297,7 +302,7 @@ test('多选写入：成功与失败累积，完成后队列清空回教学空�
   expect(screen.getByText('已选 16 / 16 → 写入 LUT01–16')).toBeTruthy();
   expect((screen.getByRole('button', { name: '写入 16 个 LUT' }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(screen.getByText('清空'));
-  expect(screen.getByText('点击滤镜选入槽位 · 右键仅预览')).toBeTruthy();
+  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
   expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
@@ -313,7 +318,7 @@ test('多选写入：成功与失败累积，完成后队列清空回教学空�
   expect(screen.getByText('LUT02: boom')).toBeTruthy();
   expect(screen.getByText('LUT01 · P1 改名')).toBeTruthy();
   // 写入完成 = 队列使命结束：清空回教学空态，写入按钮禁用
-  expect(screen.getByText('点击滤镜选入槽位 · 右键仅预览')).toBeTruthy();
+  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
   expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByText('打开文件夹'));
   expect(bridge.open_folder).toHaveBeenCalledWith('E:\\');
@@ -457,6 +462,76 @@ test('无存储卡时显示提示并回落默认本地目录；无 lut_precise �
   expect(screen.queryByText('高级设置')).toBeNull();
 });
 
+test('换目标清空队列：手动改目录后队列回空、脚注回教学文案', async () => {
+  const bridge = seedLut();
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
+  // 切到自定义目录并输入本地路径：目标身份变化 → 队列清空（写入对象换了，
+  // 旧队列绑定的槽位不再可信，runLut 恒覆盖目标槽位）
+  fireEvent.change(screen.getByTestId('lut-drive-select'), { target: { value: '' } });
+  fireEvent.change(screen.getByTestId('lut-folder-input'), { target: { value: 'C:/LocalOut' } });
+  await waitFor(() => expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy());
+  expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('拔插卡：epoch bump 触发重查，卡上占用变化 → 队列作废清空', async () => {
+  const bridge = seedLut();
+  let cardState: unknown[] = [];
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard(cardState) : null));
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
+  // 同路径拔插卡：目录与盘符都没变，但卡已换 → epoch bump 走重查，新卡占用
+  // 不同 → 旧队列绑定的槽位不再可信，作废清空（epoch 本身不清，避免启动期
+  // 首次 poll 的收敛 bump 误伤刚勾选的队列）
+  cardState = [{ slot: 1, exists: true, title: 'other' }];
+  await act(async () => {
+    targetStore.setState(s => ({ ...s, drivesEpoch: s.drivesEpoch + 1 }));
+  });
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：other'));
+  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
+  expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('拔插卡重查后卡上内容相同 → 队列保留（只有真正的内容变化才清）', async () => {
+  const bridge = seedLut();
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
+  // epoch bump 重查但内容没变（同一张卡的自然重查）→ 不清
+  await act(async () => {
+    targetStore.setState(s => ({ ...s, drivesEpoch: s.drivesEpoch + 1 }));
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
+});
+
+test('切页回来补查不清空队列（目标身份 out@epoch 未变）', async () => {
+  const bridge = seedLut();
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  // 切到构建页再回来：lut 文件夹与 drivesEpoch 都没变，补查不清队列
+  await act(async () => { setActivePage('build'); });
+  await act(async () => { setActivePage('lut'); });
+  expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
+});
+
+test('拖回自己的槽位：队列不变、自动补位勾选保持', async () => {
+  const bridge = seedLut();
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  fireEvent.click(tileName('预设3'));
+  // 自拖自放：视觉无变化，也不该误关自动补位
+  fireEvent.drop(slotBtn(2), { dataTransfer: { getData: () => '2' } });
+  expect(screen.getByText('已选 3 / 16 → 写入 LUT01–03')).toBeTruthy();
+  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+});
+
 test('换卡补跑 LUT 槽位检查：文件夹或驱动器集变化都会重查（旧 pollDrives 982-994）', async () => {
   const bridge = seedLut();
   const folders: string[] = [];
@@ -528,7 +603,7 @@ test('写入卡置顶行含路径与槽位统计，2×8 槽位架在卡内', asy
 test('脚注：空态显示左右键教学，选中后显示已选与写入槽位串', async () => {
   const bridge = seedLut();
   await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
-  expect(screen.getByText('点击滤镜选入槽位 · 右键仅预览')).toBeTruthy();
+  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
   fireEvent.click(tileName('预设1'));
   expect(screen.getByText('已选 1 / 16 → 写入 LUT01')).toBeTruthy();
   fireEvent.click(tileName('预设2'));
@@ -701,5 +776,5 @@ test('右键 tile = 仅预览：切焦点不动队列；悬浮不再切焦点', 
   // 右键仅预览：焦点切到预设1，队列不变
   fireEvent.contextMenu(tileName('预设1').closest('button') as Element);
   expect(b?.textContent).toBe('预设1');
-  expect(screen.getByText('点击滤镜选入槽位 · 右键仅预览')).toBeTruthy();
+  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
 });

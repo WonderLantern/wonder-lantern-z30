@@ -177,6 +177,8 @@ test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态
   // 拖拽中半透明、落点高亮（琥珀内描边 + accent-soft 底）
   expect(css).toMatch(/\.lut-page \.ss-cell\s*\{[^}]*cursor:\s*default/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\.new\s*\{[^}]*cursor:\s*grab/s);
+  // 终审 Minor 2：cube 静态黄格不显示抓取光标
+  expect(css).toMatch(/\.lut-page \.ss-cell\.new\.inert\s*\{[^}]*cursor:\s*default/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\.dragging\s*\{[^}]*opacity:\s*0\.55/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\.drop-ok \.ss-th\s*\{[^}]*var\(--accent-soft\)/s);
   // cap 行新增控件：自动补位勾选标签（inline-flex 对齐 + 琥珀 accent 勾选框）

@@ -27,7 +27,6 @@ function baseProps(): LutThumbGridProps {
     query: '',
     canThumb: false,
     thumbOf: (): PixSrc | null => null,
-    busy: false,
     onToggle: vi.fn(),
     onFocus: vi.fn(),
     onPreview: vi.fn(),
@@ -141,13 +140,4 @@ test('滚动区有未显示内容时标记底部渐隐；滚到底后改标顶�
   fireEvent.scroll(sc);
   expect(wrap.dataset.moreBottom).toBe('0');
   expect(wrap.dataset.moreTop).toBe('1');
-});
-
-test('busy 时点击仍触发两回调（写入拦截是父层职责）', () => {
-  const props = baseProps();
-  props.busy = true;
-  render(<LutThumbGrid {...props} />);
-  fireEvent.click(screen.getByText('夜景'));
-  expect(props.onToggle).toHaveBeenCalledWith('p2');
-  expect(props.onFocus).toHaveBeenCalledWith('p2');
 });

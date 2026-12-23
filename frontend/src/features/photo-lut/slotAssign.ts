@@ -25,20 +25,22 @@ export function nextFreeSlot(
   return -1;
 }
 
-/** 压实：按原槽位顺序重分到最前的连续空闲槽（整理按钮 / 自动补位共用）。 */
+/** 压实：按原槽位顺序重分到最前的连续空闲槽（整理按钮 / 自动补位共用）。
+    空闲槽不足时丢弃放不下的成员——绝不发出越界槽位（旧实现会落到 LUT17）。 */
 export function compactQueue(
   queue: readonly QueuedLut[],
   cardSlots: ReadonlySet<number>,
 ): QueuedLut[] {
   const used = new Set<number>();
-  return [...queue]
-    .sort((a, b) => a.slot - b.slot)
-    .map((m) => {
-      let s = 1;
-      while (s <= LUT_SLOTS && (cardSlots.has(s) || used.has(s))) s++;
-      used.add(s);
-      return { id: m.id, slot: s };
-    });
+  const out: QueuedLut[] = [];
+  for (const m of [...queue].sort((a, b) => a.slot - b.slot)) {
+    let s = 1;
+    while (s <= LUT_SLOTS && (cardSlots.has(s) || used.has(s))) s++;
+    if (s > LUT_SLOTS) continue;
+    used.add(s);
+    out.push({ id: m.id, slot: s });
+  }
+  return out;
 }
 
 /**
@@ -46,7 +48,8 @@ export function compactQueue(
  * - to 空闲：直接移动，原槽留空（不自动补位）。
  * - to 被另一成员占：插入挤占——从 to 起被挤的成员依次后延（保持相对顺序，
  *   跳过卡上已有槽位），链尾落到第一个空闲槽；推不出空闲槽则整体无效。
- * - to 是卡上已有槽位、来源槽没有成员、或越界：无效，返回 null（UI 无反应）。
+ * - to 是卡上已有槽位、来源槽没有成员、拖回原槽（from === to，UI 无反应也不改
+ *   自动补位勾选）、或越界：无效，返回 null（UI 无反应）。
  */
 export function moveSlot(
   queue: readonly QueuedLut[],
@@ -57,7 +60,7 @@ export function moveSlot(
   if (to < 1 || to > LUT_SLOTS) return null;
   const dragged = queue.find((m) => m.slot === from);
   if (!dragged) return null;
-  if (to === from) return [...queue];
+  if (to === from) return null;
   if (cardSlots.has(to)) return null;
 
   const rest = queue.filter((m) => m !== dragged);

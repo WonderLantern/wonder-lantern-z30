@@ -133,9 +133,13 @@ export function useLutPreview(
         const rest = new Set(inFlight.current);
         rest.delete(key);
         inFlight.current = rest;
-        if (!alive) return;
+        // 缓存写入在 alive 检查之前：失活循环在途回复也要落缓存，否则该键既不
+        // 在缓存也不在 in-flight，新循环被去重跳过 → 整个会话永久缺图（终审
+        // Important 2）。setGrids 无条件调用：页面常驻挂载（React 18 卸载后
+        // setState 是安全的 no-op），失活循环带回的缓存同样值得快照进 UI。
         cacheRef.current = new Map(cacheRef.current).set(key, entry);
         setGrids(cacheRef.current);
+        if (!alive) return;
       }
     })();
     return () => {

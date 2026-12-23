@@ -123,6 +123,49 @@ test('focusList 变化只补取新增项，已有缓存不重复调用', async (
   expect(bridge.call).toHaveBeenCalledTimes(4); // sample_images + 3×preview_lut（各恰一次）
 });
 
+test('换列表重跑时在途请求的回复仍落缓存并被后续快照带上（in-flight 竞态不缺图）', async () => {
+  const calls: Call[] = [];
+  const pending = new Map<string, (r: unknown) => void>();
+  const bridge = baseBridge((method, args) => {
+    calls.push({ method, args });
+    if (method === 'sample_images') return [];
+    if (method === 'preview_lut') {
+      return new Promise(res => { pending.set(String(args?.[1]), res); });
+    }
+    return null;
+  });
+  setBridgeForTesting(bridge);
+  const { result, rerender } = renderHook(
+    ({ list }: { list: readonly LutPreviewFocus[] }) => useLutPreview(list, true),
+    { initialProps: { list: FOCUS } },
+  );
+  // 第一轮循环发出 p1 并挂起
+  await waitFor(() => expect(pending.has('p1')).toBe(true));
+  // 列表身份变化（内容相同）：旧循环失活，新循环因 in-flight 去重跳过 p1，取 p2/p3
+  rerender({ list: [...FOCUS] });
+  await waitFor(() => expect(pending.has('p2')).toBe(true));
+  // 旧循环的回复先到：必须先落缓存（否则 p1 既不在缓存也不在 in-flight，永远缺图）
+  await act(async () => {
+    pending.get('p1')!({ ok: true, size: 2, grid_b64: GRID_B64 });
+    await Promise.resolve();
+  });
+  // 新循环顺序取回：p2 完成（此刻的 setGrids 快照应把缓存里的 p1 一起带上）后才轮到 p3
+  await act(async () => {
+    pending.get('p2')!({ ok: true, size: 2, grid_b64: GRID_B64 });
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(pending.has('p3')).toBe(true));
+  await act(async () => {
+    pending.get('p3')!({ ok: true, size: 2, grid_b64: GRID_B64 });
+    await Promise.resolve();
+  });
+  // 新循环的快照把缓存里的 p1 一起带上
+  await waitFor(() => expect(result.current.grids.get('b:p1')).toBeDefined());
+  expect(result.current.grids.get('b:p2')).toBeDefined();
+  // p1 只发过一次请求，不因竞态重发
+  expect(previewCalls(calls).filter(c => c.args?.[1] === 'p1')).toHaveLength(1);
+});
+
 test('loadOwn 成功替换底图，own 照片像素成为 photo', async () => {
   const bridge = baseBridge(method => (method === 'sample_images' ? [] : null));
   setBridgeForTesting(bridge);

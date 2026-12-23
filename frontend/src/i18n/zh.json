@@ -120,7 +120,6 @@
   "lut_slot_aria_empty": "LUT{n} · 空槽位",
   "clear": "清空",
   "lut_foot": "已选 {n} / 16 → 写入 {d}",
-  "lut_foot_empty": "点击滤镜选入槽位 · 右键仅预览",
   "lut_precise": "高精度制表（实验性，仅影响成片，取景预览不变）",
   "lut_title_ph": "名称（可选，英文）",
   "lut_write_to": "写入到",
@@ -274,5 +273,8 @@
   "btn_update_features": "更新功能到 {v}",
   "confirm_no_log_title": "卡上还没有相机的加载记录",
   "confirm_no_log_body": "卡上还没有相机的加载记录。如果相机已经更新完成，可以继续。",
-  "confirm_still_continue": "仍然继续"
+  "confirm_still_continue": "仍然继续",
+  "lut_foot_hint": "点击滤镜选入槽位 · 右键点击预览",
+  "lut_slot_hint_cube": "将写入 cube 文件",
+  "lut_slot_aria_cube": "LUT{n} · 将写入 cube 文件：{name}"
 }

@@ -35,6 +35,14 @@ test('compactQueue：按原槽位顺序压实到最前的连续空闲槽', () =>
   expect(compactQueue([], card(1))).toEqual([]);
 });
 
+test('compactQueue：空闲槽不足时丢弃溢出成员，绝不发出越界槽位', () => {
+  // 卡上占 2..16，只有 LUT01 空闲：第二个成员放不下 → 丢弃（旧实现会发出槽位 17）
+  const full = card(...Array.from({ length: 15 }, (_, i) => i + 2));
+  expect(compactQueue(q(['a', 3], ['b', 5]), full)).toEqual([{ id: 'a', slot: 1 }]);
+  // 全满（卡占 1..16）：一个都不留，且返回值仍是升序数组
+  expect(compactQueue(q(['b', 2], ['a', 1]), card(...Array.from({ length: 16 }, (_, i) => i + 1)))).toEqual([]);
+});
+
 test('compactQueue：不改动输入数组', () => {
   const input = q(['a', 3], ['b', 2]);
   compactQueue(input, card());
@@ -82,9 +90,9 @@ test('moveSlot：顺延链推不出空闲槽（越过 LUT16）= 无效', () => {
   expect(moveSlot(q(['a', 15], ['b', 16]), 15, 16, card())).toBeNull();
 });
 
-test('moveSlot：拖到自己 = 原样；来源槽没有成员 = 无效', () => {
+test('moveSlot：拖到自己 = 无效（返回 null，UI 无反应也不关补位）；来源槽没有成员 = 无效', () => {
   const queue = q(['a', 1]);
-  expect(moveSlot(queue, 1, 1, card())).toEqual([{ id: 'a', slot: 1 }]);
+  expect(moveSlot(queue, 1, 1, card())).toBeNull();
   expect(moveSlot(queue, 5, 2, card())).toBeNull();
 });
 

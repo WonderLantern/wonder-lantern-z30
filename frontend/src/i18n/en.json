@@ -120,7 +120,6 @@
   "lut_slot_aria_empty": "LUT{n} · empty",
   "clear": "Clear",
   "lut_foot": "Selected {n} / 16 → writing to {d}",
-  "lut_foot_empty": "Click a filter to fill a slot · right-click to preview",
   "lut_precise": "High-precision table (experimental, capture only, preview unchanged)",
   "lut_title_ph": "Name (optional, ASCII)",
   "lut_write_to": "Write to",
@@ -274,5 +273,8 @@
   "btn_update_features": "Update features to {v}",
   "confirm_no_log_title": "No camera load record",
   "confirm_no_log_body": "There's no camera load record on this card yet. If the camera update is already done, you can continue.",
-  "confirm_still_continue": "Continue anyway"
+  "confirm_still_continue": "Continue anyway",
+  "lut_foot_hint": "Click a filter to add it to a slot · Right-click to preview",
+  "lut_slot_hint_cube": "Will write the cube file",
+  "lut_slot_aria_cube": "LUT{n} · Will write cube file: {name}"
 }

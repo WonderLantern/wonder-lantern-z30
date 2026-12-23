@@ -28,7 +28,7 @@ export interface LutZoomModalProps {
 }
 
 export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
-  const { focus, preview, strength } = props;
+  const { focus, preview, strength, onMove } = props;
   const leftRef = useRef<HTMLCanvasElement>(null);
   const rightRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -40,15 +40,16 @@ export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
     [preview.photo, grid, strength],
   );
 
-  // 方向键翻看（仅在弹窗打开期间监听 document；Esc 归 Modal）
+  // 方向键翻看（仅在弹窗打开期间监听 document；Esc 归 Modal）。依赖 onMove
+  // 引用（父层 useCallback 化）：闭包新鲜且不必每次渲染重挂（终审 Minor 5）。
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'ArrowLeft') props.onMove(-1);
-      if (e.key === 'ArrowRight') props.onMove(1);
+      if (e.key === 'ArrowLeft') onMove(-1);
+      if (e.key === 'ArrowRight') onMove(1);
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  });
+  }, [onMove]);
 
   // 绘制（每次渲染后重画；jsdom 无 2d 上下文时静默跳过。角标是 DOM 胶囊，不画进位图）
   useEffect(() => {
@@ -74,8 +75,8 @@ export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
       onClose={props.onClose}
       actions={(
         <>
-          <button type="button" className="btn sm" onClick={() => props.onMove(-1)}>{t('pv_prev')}</button>
-          <button type="button" className="btn sm" onClick={() => props.onMove(1)}>{t('pv_next')}</button>
+          <button type="button" className="btn sm" onClick={() => onMove(-1)}>{t('pv_prev')}</button>
+          <button type="button" className="btn sm" onClick={() => onMove(1)}>{t('pv_next')}</button>
         </>
       )}
     >
