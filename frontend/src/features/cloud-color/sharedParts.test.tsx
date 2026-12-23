@@ -7,6 +7,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { PixSrc } from '../preview/pv';
 import { LutSlotRack, type LutSlotRackProps } from '../photo-lut/LutSlotRack';
+import { LutThumbGrid, type LutThumbGridProps } from '../photo-lut/LutThumbGrid';
 import { skinCls } from '../photo-lut/pageSkin';
 import { foldSlots } from '../photo-lut/lutState';
 
@@ -130,4 +131,58 @@ test('capNote：cap 行在说明与控件之间多一行居中提示；不传时
   const { container: c2 } = render(<LutSlotRack {...rackProps()} />);
   expect(c2.querySelector('.ss-note')).toBeNull();
   expect(c2.querySelectorAll('.ss-cap > .sp')).toHaveLength(1);
+});
+
+// ---- LutThumbGrid 泛化（Task 3）----
+
+const ITEMS = [
+  { id: 'builtin:filmic', zh: '经典胶片', en: 'Filmic', title: 'Filmic', sub: '创作者：Fabio', keywords: 'Fabio 均衡 日常 balanced' },
+  { id: 'builtin:vitality', zh: '活力胶片', en: 'Vitality Film', title: 'Vitality Film' },
+];
+
+/** 与 LutThumbGrid.test.tsx 的 baseProps 同款，luts = 云创内置配方条目。 */
+function gridProps(): LutThumbGridProps {
+  return {
+    luts: ITEMS,
+    slotOf: (): number => -1,
+    focusId: '',
+    query: '',
+    canThumb: false,
+    thumbOf: (): PixSrc | null => null,
+    onToggle: vi.fn(),
+    onFocus: vi.fn(),
+    onPreview: vi.fn(),
+  };
+}
+
+test('条目带 sub 时瓦片名称下多一行；没有 sub 不渲染第二行', () => {
+  const { container } = render(<LutThumbGrid {...gridProps()} />);
+  const tiles = container.querySelectorAll('.lut-tile');
+  expect(tiles[0]?.querySelector('.lut-tn')?.textContent).toBe('经典胶片');
+  expect(tiles[0]?.querySelector('.lut-ts')?.textContent).toBe('创作者：Fabio');
+  expect(tiles[1]?.querySelector('.lut-ts')).toBeNull();
+});
+
+test('搜索除名称外还匹配 keywords（标签）与 sub（创作者）', () => {
+  const count = (query: string): number => {
+    const view = render(<LutThumbGrid {...gridProps()} query={query} />);
+    const n = view.container.querySelectorAll('.lut-tile').length;
+    view.unmount();
+    return n;
+  };
+  expect(count('Fabio')).toBe(1);
+  expect(count('日常')).toBe(1);
+  expect(count('filmic')).toBe(1);
+  expect(count('zzz')).toBe(0);
+});
+
+test("ns='np3' 与 emptyText：类名换 np3 命名空间，空态文案可替换", () => {
+  const props = gridProps();
+  props.ns = 'np3';
+  props.emptyText = '没有匹配的配方';
+  const { container } = render(<LutThumbGrid {...props} query="zzz" />);
+  expect(container.querySelector('.np3-scrollwrap > .np3-scroll')).toBeTruthy();
+  expect(container.querySelectorAll('.np3-fade')).toHaveLength(2);
+  expect(container.querySelector('.lut-scrollwrap, .lut-tile, .lut-fade')).toBeNull();
+  expect(screen.getByText('没有匹配的配方')).toBeTruthy();
 });
