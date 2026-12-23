@@ -103,8 +103,13 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     const st = targetStore.getState();
     if (ticket !== checkTicket.current || outputPath(st.folders.lut) !== folder) return;
     const rec = asRecord(r);
-    if (rec && rec.status === 'access') setAccess(r);
-    else if (requestAccess && folder === currentTargetPath()) void inspectTarget();
+    if (rec && rec.status === 'access') {
+      // access 回复不带卡上内容（macOS 授权重试链路）：保留上次已知的槽位占用，
+      // 不当「空卡」读——否则重查期间签名塌缩为空会误清队列（re-review Minor 2）。
+      setAccess(r);
+      return;
+    }
+    if (requestAccess && folder === currentTargetPath()) void inspectTarget();
     setSlotsInfo(rec && Array.isArray(rec.lut_slots) ? (rec.lut_slots as LutSlot[]) : []);
   }, []);
 
@@ -150,7 +155,11 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   // 同步 setState）。
   const cardSig = slotsInfo.map(s => `${s.slot}:${s.exists ? s.title ?? '' : ''}`).join('|');
   const [seenEnv, setSeenEnv] = useState({ out: page.out, sig: cardSig });
-  if (seenEnv.out !== page.out || seenEnv.sig !== cardSig) {
+  // busy 门：写入循环自身对成功回复 setSlotsInfo(rec.lut_slots)（后端 convert
+  // 两处都带），busy 期间签名必然变化——不清，否则多选批量第一项一成功就把
+  // 队列、已选计数与停止按钮抹掉，2..N 无法取消；收尾 setQueue([]) 已按
+  // 「写入完成 = 使命结束」清空，busy 期间的目标变化推迟到写入结束的渲染再算。
+  if (!busy && (seenEnv.out !== page.out || seenEnv.sig !== cardSig)) {
     setSeenEnv({ out: page.out, sig: cardSig });
     setQueue([]);
   }

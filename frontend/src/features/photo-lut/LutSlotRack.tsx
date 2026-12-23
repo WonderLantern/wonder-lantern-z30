@@ -121,7 +121,7 @@ function RackCell(props: RackCellProps): JSX.Element {
       title={isNew
         ? (cell.inert ? t('lut_slot_hint_cube') : t('lut_slot_hint_new', { name: cell.name }))
         : label}
-      aria-disabled={isNew ? undefined : 'true'}
+      aria-disabled={isNew && !cell.inert ? undefined : 'true'}
       draggable={interactive}
       onClick={interactive ? () => props.onCancel(cell.slot) : undefined}
       onDragStart={interactive

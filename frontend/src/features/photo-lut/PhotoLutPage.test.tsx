@@ -137,6 +137,7 @@ test('选中预设显示已选计数与写入槽位，写入按钮可用', async
   const bridge = seedLut();
   await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
   fireEvent.click(tileName('预设1'));
+  expect(slotBtn(1).getAttribute('aria-disabled')).toBeNull();
   expect(screen.getByText('已选 1 / 16 → 写入 LUT01')).toBeTruthy();
   expect(screen.getByText('E:\\Z30\\LUT')).toBeTruthy();
   expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(false);
@@ -223,8 +224,10 @@ test('cube 模式：选文件校验回填标题，写入走 convert_lut 并可�
   await waitFor(() => expect(screen.getByText('MyCube.cube · 33³')).toBeTruthy());
   const title = screen.getByPlaceholderText('名称（可选，英文）') as HTMLInputElement;
   expect(title.value).toBe('MyCube');
-  // 槽位架上的 cube 格惰性：标题/可访问名是写入说明，不是取消·拖拽教学；点击无操作
+  // 槽位架上的 cube 格惰性：标题/可访问名是写入说明，不是取消·拖拽教学；点击无操作，
+  // 对辅助技术宣布为禁用（普通新写入格不宣布）
   expect(slotBtn(1).title).toBe('将写入 cube 文件');
+  expect(slotBtn(1).getAttribute('aria-disabled')).toBe('true');
   expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 将写入 cube 文件：MyCube');
   fireEvent.click(slotBtn(1));
   expect(screen.getByText('MyCube.cube · 33³')).toBeTruthy();
@@ -383,6 +386,39 @@ test('批量写入中显示进度与停止，停止后不续写；busy 时点选
   expect(screen.queryByText('1/2 预设1')).toBeNull();
 });
 
+test('写入中收到带 lut_slots 的成功回复不误清队列：停止按钮与已选计数保持到写入结束', async () => {
+  const bridge = seedLut();
+  let release!: (r: ApiReply) => void;
+  const second = new Promise<ApiReply>(res => { release = res; });
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
+    if (method === 'inspect_card') return okCard();
+    if (method === 'convert_builtin_lut' && Number(callArgs?.[2]) === 1) {
+      // 生产形状：convert 成功回复带最新卡上占用（后端两处 convert 都回 lut_slots）
+      return { ok: true, title: 'preset1', lut_slots: [{ slot: 1, exists: true, title: 'preset1' }] };
+    }
+    if (method === 'convert_builtin_lut') return second;
+    return null;
+  });
+  await renderLut(bridge);
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
+  // 第一项成功（回复带 lut_slots）→ 第二项转换中：渲染期清空被 busy 门挡住，
+  // 队列、已选计数与停止按钮保持；否则第一项一成功就把停止按钮抹掉，
+  // 用户无法再取消 2..N（终审 fix 波 re-review Important）
+  await waitFor(() => expect(screen.getByText('2/2 预设2')).toBeTruthy());
+  expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
+  expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(false);
+  await act(async () => {
+    release({ ok: true, title: '' });
+    await second;
+    await Promise.resolve();
+  });
+  // 写入完成照常收尾：结果面板 + 队列清空回教学空态
+  await waitFor(() => expect(screen.getByText('已写入 2 个 LUT')).toBeTruthy());
+  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
+});
+
 test('高精度勾选进入写入参数，本地文件夹目标走本地 next steps', async () => {
   const bridge = seedLut();
   const calls: unknown[][] = [];
@@ -493,6 +529,29 @@ test('拔插卡：epoch bump 触发重查，卡上占用变化 → 队列作废�
   await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：other'));
   expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
   expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('access 重查保留已知槽位占用与队列：授权重试不把卡读成空卡', async () => {
+  const bridge = seedLut();
+  let n = 0;
+  await renderLut(bridge, m => {
+    if (m !== 'inspect_card') return null;
+    n++;
+    return n === 1 ? okCard([{ slot: 1, exists: true, title: 'other' }]) : replyWith({ ok: false, status: 'access' });
+  });
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：other'));
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  // 卡上槽 1 已占 → 队列绑定到 LUT02–03
+  expect(screen.getByText('已选 2 / 16 → 写入 LUT02–03')).toBeTruthy();
+  // epoch bump 重查返回 access（macOS 授权重试链路）：access 回复不带卡上内容，
+  // 保留上次已知占用——不当「空卡」读，否则签名塌缩误清队列（re-review Minor 2）
+  await act(async () => {
+    targetStore.setState(s => ({ ...s, drivesEpoch: s.drivesEpoch + 1 }));
+  });
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.getByText('已选 2 / 16 → 写入 LUT02–03')).toBeTruthy();
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：other');
 });
 
 test('拔插卡重查后卡上内容相同 → 队列保留（只有真正的内容变化才清）', async () => {
