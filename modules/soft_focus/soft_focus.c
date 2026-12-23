@@ -10,6 +10,8 @@
  * Built position-independent with no relocations or GOT/PLT.
  */
 
+#include <arm_acle.h>
+
 typedef unsigned int u32;
 typedef int s32;
 typedef unsigned short u16;
@@ -91,6 +93,7 @@ enum { R_OK = 1, R_POOL = 2, R_DESCRIPTOR = 3, R_MODE = 4, R_TRANSLATION = 5, R_
 #define SOFT_W_MAX    6144u
 #define SOFT_MEM      0x31000u  /* 196 KiB: one row buffer, rv and accumulator per core */
 #define SOFT_GRID_STEP 2u       /* grid rows per par_for chunk of the first pass */
+#define SOFT_YIELD     127u     /* the caller sleeps 1 ms every 128 rows (it idles the core meanwhile) */
 #define SOFT_ROW_STEP  16u      /* image rows per par_for chunk of the second pass */
 
 typedef struct {
@@ -215,6 +218,11 @@ static void soft_acc(u32 *acc, const u8 *row, u32 W, u32 lb, u32 s, u32 n, u32 b
     u32 gw = (W + (1u << lb) - 1u) >> lb;
     for (u32 g = 0u; g < gw; ++g) {
         u32 x = (g << lb) + (s >> 1), sum = 0u;
+        if (!black && x + (n - 1u) * s < W) {
+            for (u32 j = 0u; j < n; ++j, x += s) sum += row[x];
+            acc[g] += sum;
+            continue;
+        }
         for (u32 j = 0u; j < n; ++j, x += s) {
             s32 v = row[x < W ? x : W - 1u];
             if (black) {
@@ -289,25 +297,79 @@ static inline __attribute__((always_inline)) u32 soft_px(u32 y, s32 G, u32 mode,
     return soft_usat8((s32)y + ((k * G * (255 - (s32)y)) >> 20));
 }
 
-/* The run's pixels, four per word load / store once the pointer is aligned. */
-static inline __attribute__((always_inline)) void soft_run_mode(u8 *p, u32 cnt, s32 acc, s32 dacc, u32 mode, s32 k)
+/* Bytes 1 and 3 as halfwords (gcc does not fold the rotation into UXTB16). */
+static inline __attribute__((always_inline)) u32 uxtb16_ror8(u32 v)
 {
-    while (cnt && ((u32)p & 3u)) { *p = (u8)soft_px(*p, acc >> 8, mode, k); ++p; --cnt; acc += dacc; }
-    for (; cnt >= 4u; cnt -= 4u, p += 4) {
-        u32 w = *(u32 *)p, o;
-        o = soft_px(w & 255u, acc >> 8, mode, k); acc += dacc;
-        o |= soft_px((w >> 8) & 255u, acc >> 8, mode, k) << 8; acc += dacc;
-        o |= soft_px((w >> 16) & 255u, acc >> 8, mode, k) << 16; acc += dacc;
-        o |= soft_px(w >> 24, acc >> 8, mode, k) << 24; acc += dacc;
-        *(u32 *)p = o;
-    }
-    for (; cnt; --cnt, ++p, acc += dacc) *p = (u8)soft_px(*p, acc >> 8, mode, k);
+    u32 r;
+    __asm__("uxtb16 %0, %1, ror #8" : "=r"(r) : "r"(v));
+    return r;
 }
 
-static inline __attribute__((always_inline)) void soft_run(u8 *p, u32 cnt, s32 acc, s32 dacc, u32 mode, s32 k)
+/* r2 << 12 in the top half, r0 >> 4 in the bottom half. */
+static inline __attribute__((always_inline)) u32 soft_pair(u32 r0, u32 r2)
 {
-    if (mode == 1u) soft_run_mode(p, cnt, acc, dacc, 1u, k);
-    else soft_run_mode(p, cnt, acc, dacc, 2u, k);
+    u32 q;
+    __asm__("pkhtb %0, %1, %2, asr #4" : "=r"(q) : "r"(r2 << 12), "r"(r0));
+    return q;
+}
+
+/* k * (A >> 16) + c: the glow G sits in the top half of A = acc << 8. */
+static inline __attribute__((always_inline)) u32 soft_glow(u32 A, u32 k, u32 c)
+{
+    u32 r;
+    __asm__("smlatb %0, %1, %2, %3" : "=r"(r) : "r"(A), "r"(k), "r"(c));
+    return r;
+}
+
+/* n words of White Mist, the same bytes as soft_px. With k * G + 2048 = 16 q + r (r < 16):
+ * y + ((k (G - 16 y) + 2048) >> 12) = (q + (256 - k) y) >> 8, and q + (256 - k) y is at most
+ * 32768 + 128 * 255 (k <= 128, G <= 4080) and 255 * 256 + 128 for any k, so two pixels share a
+ * word without a carry and nothing saturates. */
+static void soft_white4(u32 *p, u32 n, u32 A, u32 dA, u32 k)
+{
+    u32 m = 256u - k;
+    do {
+        u32 r0 = soft_glow(A, k, 2048u); A += dA;
+        u32 r1 = soft_glow(A, k, 2048u); A += dA;
+        u32 r2 = soft_glow(A, k, 2048u); A += dA;
+        u32 r3 = soft_glow(A, k, 2048u); A += dA;
+        u32 w = *p;
+        u32 even = __uxtb16(w) * m + soft_pair(r0, r2);
+        u32 odd = uxtb16_ror8(w) * m + soft_pair(r1, r3);
+        *p++ = uxtb16_ror8(even) | (odd & 0xFF00FF00u);
+    } while (--n);
+}
+
+/* n words of Black Mist: y + ((k G (255 - y)) >> 20) never passes 255 (k G < 2^20), so the four
+ * terms add into the word without a carry. */
+static void soft_black4(u32 *p, u32 n, u32 A, u32 dA, u32 k)
+{
+    do {
+        u32 w = *p, z = ~w;
+        u32 g0 = soft_glow(A, k, 0u); A += dA;
+        u32 g1 = soft_glow(A, k, 0u); A += dA;
+        u32 g2 = soft_glow(A, k, 0u); A += dA;
+        u32 g3 = soft_glow(A, k, 0u); A += dA;
+        w += (g0 * (z & 255u)) >> 20;
+        w += ((g1 * ((z >> 8) & 255u)) >> 20) << 8;
+        w += ((g2 * ((z >> 16) & 255u)) >> 20) << 16;
+        w += ((g3 * (z >> 24)) >> 20) << 24;
+        *p++ = w;
+    } while (--n);
+}
+
+/* The run's pixels, four per word load / store once the pointer is aligned. */
+static void soft_run(u8 *p, u32 cnt, s32 acc, s32 dacc, u32 mode, s32 k)
+{
+    while (cnt && ((u32)p & 3u)) { *p = (u8)soft_px(*p, acc >> 8, mode, k); ++p; --cnt; acc += dacc; }
+    u32 n = cnt >> 2;
+    if (n) {
+        __builtin_prefetch(p + 128);
+        if (mode == 1u) soft_white4((u32 *)p, n, (u32)acc << 8, (u32)dacc << 8, (u32)k);
+        else soft_black4((u32 *)p, n, (u32)acc << 8, (u32)dacc << 8, (u32)k);
+        p += n << 2; cnt &= 3u; acc += dacc * (s32)(n << 2);
+    }
+    for (; cnt; --cnt, ++p, acc += dacc) *p = (u8)soft_px(*p, acc >> 8, mode, k);
 }
 
 static void soft_row(u8 *row, u32 W, const u16 *rv, const u32 *xt, u32 gw, u32 mode, u32 k, u32 lb)
@@ -326,7 +388,11 @@ static void soft_row(u8 *row, u32 W, const u16 *rv, const u32 *xt, u32 gw, u32 m
             cnt = (256u - f + st - 1u) >> sh;
             if (cnt > W - x) cnt = W - x;
         }
-        soft_run(row + x, cnt, a * 256 + d * (s32)f + 128, d * (s32)st, mode, (s32)k);
+        /* Black Mist where the glow is too weak to change any pixel (most of a photo without
+         * highlights): G <= max(rv[i], rv[j]) and 255 k G < 2^20 give a zero term. */
+        u32 top = rv[i] > rv[j] ? rv[i] : rv[j];
+        if (mode != 2u || top * k * 255u >= 1u << 20)
+            soft_run(row + x, cnt, a * 256 + d * (s32)f + 128, d * (s32)st, mode, (s32)k);
         x += cnt;
     }
 }
@@ -357,7 +423,7 @@ static void soft_layout(u8 *m, soft_ctx *x)
 }
 
 /* First pass, grid rows [g0, g1): sample the rows of each cell into this core's accumulator.
- * The caller (who 0) yields every 32 sampled rows, counted over the whole image as before. */
+ * The caller (who 0) yields every SOFT_YIELD + 1 sampled rows, counted over the whole image as before. */
 static void soft_pass1(void *arg, u32 g0, u32 g1, u32 who)
 {
     soft_ctx *x = (soft_ctx *)arg;
@@ -372,7 +438,7 @@ static void soft_pass1(void *arg, u32 g0, u32 g1, u32 who)
             if (x->cached) CACHE_CLEAN_INVALIDATE(plane_row, row_bytes);
             copy_words_in((u32 *)row, (const volatile u32 *)plane_row, x->words);
             soft_acc(acc, row, x->W, x->lb, x->s, x->n, x->mode == 2u);
-            if (!who && x->yield_en && ((gy * x->n + j + 1u) & 31u) == 0u) RTOS_SLEEP(1u);
+            if (!who && x->yield_en && ((gy * x->n + j + 1u) & SOFT_YIELD) == 0u) RTOS_SLEEP(1u);
         }
         soft_cell(acc, x->grid + gy * x->gw, x->gw, x->n);
     }
@@ -393,7 +459,7 @@ static void soft_pass2(void *arg, u32 y0, u32 y1, u32 who)
         soft_row(row, x->W, rv, x->xt, x->gw, x->mode, x->k, x->lb);
         copy_words_out((volatile u32 *)plane_row, (const u32 *)row, x->words);
         if (x->cached) CACHE_CLEAN(plane_row, row_bytes);
-        if (!who && x->yield_en && (y & 31u) == 31u) RTOS_SLEEP(1u);
+        if (!who && x->yield_en && (y & SOFT_YIELD) == SOFT_YIELD) RTOS_SLEEP(1u);
     }
 }
 
@@ -406,7 +472,7 @@ static void soft_stage(void *arg, const struct strip *s, u32 who)
         u32 y = s->y0 + k;
         soft_rowv(x->grid, x->gw, x->gh, x->lb, y, rv);
         soft_row(s->y + k * s->ys, x->W, rv, x->xt, x->gw, x->mode, x->k, x->lb);
-        if (!who && x->yield_en && (y & 31u) == 31u) RTOS_SLEEP(1u);
+        if (!who && x->yield_en && (y & SOFT_YIELD) == SOFT_YIELD) RTOS_SLEEP(1u);
     }
 }
 

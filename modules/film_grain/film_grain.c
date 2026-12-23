@@ -24,6 +24,8 @@ typedef unsigned char u8;
 struct strip {
     u8 *y, *c;
     u32 ys, cs, y0, rows, width, fmt;
+    u32 private_[13];    /* pipeline.py's own frame words */
+    u32 cached;          /* S_CACHED: nonzero when the rows are in cacheable memory */
 };
 typedef u32 (*pipe_stage_fn)(void (*fn)(void *, const struct strip *, u32), void *arg,
                              const volatile u8 *desc, u32 flags);
@@ -90,19 +92,69 @@ static inline __attribute__((always_inline)) u32 hash32(u32 v)
     return v ^ (v >> 16);
 }
 
-/* Four luma bytes v, four field levels n (0..63, 32 = zero). */
+/* Bytes 1 and 3 as halfwords (gcc does not fold the rotation into UXTB16). */
+static inline __attribute__((always_inline)) u32 uxtb16_ror8(u32 v)
+{
+    u32 r;
+    __asm__("uxtb16 %0, %1, ror #8" : "=r"(r) : "r"(v));
+    return r;
+}
+
+/* Four luma bytes v, four field levels n (0..63, 32 = zero): each byte gets
+ * ((n * step + 8) >> 4) - 2 * step, saturated. The products are scaled by 16 more so that both
+ * lane pairs land on byte boundaries (63 * 20 * 16 + 128 stays below 65536). */
 static inline __attribute__((always_inline)) u32 grain_word(u32 v, u32 n, const u8 *lut)
 {
-    u32 step = lut[__usad8(v, 0u)];
-    u32 even = ((__uxtb16(n) * step + 0x00080008u) >> 4) & 0x00FF00FFu;
-    u32 odd = ((__uxtb16((n >> 8) | (n << 24)) * step + 0x00080008u) << 4) & 0xFF00FF00u;
-    u32 delta = __usub8(even | odd, step * 0x02020202u);
+    u32 step = lut[__usad8(v, 0u)], step16 = step << 4;
+    u32 even = __uxtb16(n) * step16 + 0x00800080u;
+    u32 odd = uxtb16_ror8(n) * step16 + 0x00800080u;
+    u32 delta = __usub8(uxtb16_ror8(even) | (odd & 0xFF00FF00u), step * 0x02020202u);
     return (u32)__qadd8((int)(v ^ 0x80808080u), (int)delta) ^ 0x80808080u;
 }
 
-/* Rows [y0, y1) of the plane: each row depends only on its index and the seed. */
-static void grain_rows(u8 *luma, u32 pitch, u32 words, u32 y0, u32 y1, u32 seed,
-                       const u8 *field, const u8 *lut, u32 maintain)
+/* groups x eight words in place, the bytes of grain_word. The offset is folded into the products: with
+ * c = 0x80808080 - 512 * step in each halfword, n * 16 * step + c stays within 0x5880..0xA740,
+ * and its high byte is the delta + 128 (128 more is the same bit flip as 128 less). */
+static __attribute__((noinline)) void grain_groups(u32 *p, const u32 *noise, const u8 *lut, u32 groups)
+{
+    u32 v, n, step, c, even, odd;
+    __asm__ volatile (
+        "1: pld [%[p], #160]\n\t"
+        "pld [%[noise], #96]\n\t"
+        ".rept 8\n\t"
+        "ldr %[v], [%[p]]\n\t"
+        "ldr %[n], [%[noise]], #4\n\t"
+        "usad8 %[step], %[v], %[zero]\n\t"
+        "eor %[v], %[v], #0x80808080\n\t"
+        "uxtb16 %[even], %[n]\n\t"
+        "ldrb %[step], [%[lut], %[step]]\n\t"
+        "uxtb16 %[odd], %[n], ror #8\n\t"
+        "mls %[c], %[step], %[k], %[bias]\n\t"
+        "lsl %[step], %[step], #4\n\t"
+        "mla %[even], %[even], %[step], %[c]\n\t"
+        "mla %[odd], %[odd], %[step], %[c]\n\t"
+        "uxtb16 %[even], %[even], ror #8\n\t"
+        "and %[odd], %[odd], #0xFF00FF00\n\t"
+        "orr %[even], %[even], %[odd]\n\t"
+        "eor %[even], %[even], #0x80808080\n\t"
+        "qadd8 %[v], %[v], %[even]\n\t"
+        "eor %[v], %[v], #0x80808080\n\t"
+        "str %[v], [%[p]], #4\n\t"
+        ".endr\n\t"
+        "subs %[groups], %[groups], #1\n\t"
+        "bne 1b"
+        : [p] "+r"(p), [noise] "+r"(noise), [groups] "+r"(groups), [v] "=&r"(v), [n] "=&r"(n), [step] "=&r"(step), [c] "=&r"(c),
+          [even] "=&r"(even), [odd] "=&r"(odd)
+        : [lut] "r"(lut), [k] "r"(0x02000200u), [bias] "r"(0x80808080u), [zero] "r"(0u)
+        : "memory", "cc");
+}
+
+/* Rows [y0, y1) of the plane: each row depends only on its index and the seed. in_place: the
+ * rows are in cacheable memory, so words are read and written directly, with preloads (the
+ * plane and the 64 KiB field both miss the 32 KiB L1 once a line, and there is no L2). */
+static inline __attribute__((always_inline)) void grain_rows(
+    u8 *luma, u32 pitch, u32 words, u32 y0, u32 y1, u32 seed,
+    const u8 *field, const u8 *lut, u32 maintain, u32 in_place)
 {
     u32 block[8];
     for (u32 y = y0; y < y1; ++y) {
@@ -122,12 +174,20 @@ static void grain_rows(u8 *luma, u32 pitch, u32 words, u32 y0, u32 y1, u32 seed,
             const u32 *noise = tile + ((x + offset) & 63u);
             u32 *p = row + x;
             if (x + 8u <= words) {
+                if (in_place) {
+                    /* Up to the end of this region, of the field row or of the image row. */
+                    u32 run = 64u - (x & 63u), wrap = 64u - ((x + offset) & 63u), left = (words - x) & ~7u;
+                    if (wrap < run) run = wrap;
+                    if (left < run) run = left;
+                    grain_groups(p, noise, lut, run >> 3);
+                    x += run - 8u;
+                    continue;
+                }
                 /* Eight words per bus transfer: the plane may be uncached (Z5 measured
                  * 309 ms word by word for 512 rows, 41 ms with LDM/STM). */
                 __asm__ volatile ("ldmia %0, {r2-r8, r12}\n\tstmia %1, {r2-r8, r12}"
                                   :: "r"(p), "r"(block) : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r12", "memory");
-                for (u32 i = 0; i < 8u; ++i)
-                    block[i] = grain_word(block[i], noise[i], lut);
+                grain_groups(block, noise, lut, 1u);
                 __asm__ volatile ("ldmia %1, {r2-r8, r12}\n\tstmia %0, {r2-r8, r12}"
                                   :: "r"(p), "r"(block) : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r12", "memory");
             } else {
@@ -150,7 +210,7 @@ static void grain_part(void *arg, u32 y0, u32 y1, u32 who)
 {
     const struct grain_job *j = (const struct grain_job *)arg;
     (void)who;
-    grain_rows(j->luma, j->pitch, j->words, y0, y1, j->seed, j->field, j->lut, j->maintain);
+    grain_rows(j->luma, j->pitch, j->words, y0, y1, j->seed, j->field, j->lut, j->maintain, 0u);
 }
 
 /* As a pipeline stage: the strip's rows in this core's buffer, with their image row numbers
@@ -159,7 +219,11 @@ static void grain_stage(void *arg, const struct strip *s, u32 who)
 {
     const struct grain_job *j = (const struct grain_job *)arg;
     (void)who;
-    grain_rows(s->y - s->y0 * s->ys, s->ys, j->words, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u);
+    u8 *luma = s->y - s->y0 * s->ys;
+    if (s->cached)
+        grain_rows(luma, s->ys, j->words, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u, 1u);
+    else
+        grain_rows(luma, s->ys, j->words, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u, 0u);
 }
 
 static u32 translate(u32 va)
