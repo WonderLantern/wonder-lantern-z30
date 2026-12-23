@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+/* 照片 LUT 页的预览数据钩子（按原型重构）：底图三选一（第一张样图 → 合成
+   色卡兜底 → 自己的照片），preview_lut 逐项顺序取回网格（Map 缓存 +
+   in-flight 去重，单项失败记 'error' 占位不阻塞其余项）。像素管线全部来自
+   pv.ts，本文件不做任何 canvas 依赖 —— 色卡兜底是纯像素函数，任何环境可用。 */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { callApi } from '../../bridge/api';
+import type { SampleImage } from '../../bridge/types';
+import {
+  applyLutToPixels,
+  chartPixels,
+  cropSmall,
+  decodeGrid,
+  loadPhotoPixels,
+  type PixSrc,
+  type PvGrid,
+} from '../preview/pv';
+
+/** 一个可预览项：内置预设或 .cube/.NP3 文件。 */
+export interface LutPreviewFocus {
+  kind: 'builtin' | 'file';
+  ref: string;
+  name: string;
+}
+
+/** 预览数据：底图（大图 + 缩略图小裁切）、网格缓存、换照片失败旗标。 */
+export interface LutPreviewData {
+  photo: PixSrc | null;
+  small: PixSrc | null;
+  ownBad: boolean;
+  grids: ReadonlyMap<string, PvGrid | 'error'>;
+  gridKey(f: LutPreviewFocus): string;
+}
+
+/** 网格缓存键：内置 b:<id>、文件 f:<path>（沿用旧 PreviewPanel 惯例）。 */
+export function gridKey(f: LutPreviewFocus): string {
+  return (f.kind === 'builtin' ? 'b:' : 'f:') + f.ref;
+}
+
+/** 底图小裁切套网格 → tile 缩略图像素；无网格返回原图副本。 */
+export function thumbPixels(small: PixSrc, grid: PvGrid | null): PixSrc {
+  return { w: small.w, h: small.h, data: applyLutToPixels(small, grid) };
+}
+
+function asImages(reply: unknown): SampleImage[] {
+  if (!Array.isArray(reply)) return [];
+  return reply.filter(
+    (s): s is SampleImage => !!s && typeof (s as SampleImage).id === 'string' && typeof (s as SampleImage).url === 'string',
+  );
+}
+
+/** preview_lut 回复窄化：ok + size + grid_b64 → 网格；否则 null（占位）。 */
+function asGrid(reply: unknown): PvGrid | null {
+  if (reply && typeof reply === 'object' && (reply as { ok?: unknown }).ok === true) {
+    const rec = reply as { size?: unknown; grid_b64?: unknown };
+    if (typeof rec.size === 'number' && typeof rec.grid_b64 === 'string') {
+      return decodeGrid(rec.grid_b64, rec.size);
+    }
+  }
+  return null;
+}
+
+/** 默认换照片实现：文件 → objectURL → pv 管线解码。 */
+async function defaultLoadOwn(file: File): Promise<PixSrc> {
+  const url = URL.createObjectURL(file);
+  try {
+    return (await loadPhotoPixels('own', url)).src;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * 底图 + 全量网格的取回与缓存。enabled=false 时不发任何调用（版本未就绪的
+ * 零调用契约）；网格逐项顺序取回，已有的不重复请求，单项失败记 'error'。
+ */
+export function useLutPreview(
+  focusList: readonly LutPreviewFocus[],
+  enabled: boolean,
+  loadOwnImpl?: (file: File) => Promise<PixSrc>,
+): LutPreviewData & { loadOwn: (file: File) => void } {
+  const [photo, setPhoto] = useState<PixSrc | null>(null);
+  const [ownBad, setOwnBad] = useState(false);
+  const [grids, setGrids] = useState<ReadonlyMap<string, PvGrid | 'error'>>(new Map());
+  const cacheRef = useRef<ReadonlyMap<string, PvGrid | 'error'>>(new Map());
+  const inFlight = useRef<ReadonlySet<string>>(new Set<string>());
+
+  // 底图链：第一张能解码的样图 → 合成色卡（chart 任何环境都可用）
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    void (async () => {
+      let samples: SampleImage[] = [];
+      try {
+        samples = asImages(await callApi('sample_images'));
+      } catch {
+        samples = [];
+      }
+      let picked: PixSrc | null = null;
+      for (const s of samples) {
+        try {
+          picked = (await loadPhotoPixels(s.id, s.url)).src;
+          break;
+        } catch {
+          // 跳过无法解码的样图
+        }
+      }
+      if (!alive) return;
+      setPhoto(picked ?? chartPixels());
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [enabled]);
+
+  // 网格：逐项顺序取回；写前重读 cacheRef，两个循环并发交错也不丢更新
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    void (async () => {
+      for (const f of focusList) {
+        const key = gridKey(f);
+        if (cacheRef.current.has(key) || inFlight.current.has(key)) continue;
+        inFlight.current = new Set(inFlight.current).add(key);
+        let entry: PvGrid | 'error';
+        try {
+          entry = asGrid(await callApi('preview_lut', [f.kind, f.ref])) ?? 'error';
+        } catch {
+          entry = 'error';
+        }
+        const rest = new Set(inFlight.current);
+        rest.delete(key);
+        inFlight.current = rest;
+        if (!alive) return;
+        cacheRef.current = new Map(cacheRef.current).set(key, entry);
+        setGrids(cacheRef.current);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [enabled, focusList]);
+
+  const loadOwn = useCallback(
+    (file: File): void => {
+      void (async () => {
+        try {
+          const pix = await (loadOwnImpl ?? defaultLoadOwn)(file);
+          setPhoto(pix);
+          setOwnBad(false);
+        } catch {
+          setOwnBad(true);
+        }
+      })();
+    },
+    [loadOwnImpl],
+  );
+
+  return { photo, small: photo ? cropSmall(photo) : null, ownBad, grids, gridKey, loadOwn };
+}

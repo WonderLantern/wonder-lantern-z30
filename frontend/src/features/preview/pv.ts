@@ -173,3 +173,31 @@ export async function loadPhotoPixels(id: string, url: string): Promise<{ id: st
   });
   return { id, src, small: cropSmall(src) };
 }
+
+/** 把像素画上 canvas（无 2d 上下文的环境如 jsdom 静默跳过）。 */
+export function paintPix(cv: HTMLCanvasElement | null, pix: PixSrc | null): void {
+  if (!cv || !pix) return;
+  if (cv.width !== pix.w) cv.width = pix.w;
+  if (cv.height !== pix.h) cv.height = pix.h;
+  const ctx = cv.getContext('2d');
+  if (!ctx || typeof ImageData === 'undefined') return;
+  ctx.putImageData(new ImageData(pix.data, pix.w, pix.h), 0, 0);
+}
+
+/** 同 paintPix，再在层上画标签（左/右下角半透明底白字，旧 drawPreview 标签画法）。 */
+export function paintLabeled(cv: HTMLCanvasElement | null, pix: PixSrc | null, label: string, side: 'l' | 'r'): void {
+  if (!cv || !pix) return;
+  paintPix(cv, pix);
+  const ctx = cv.getContext('2d');
+  if (!ctx || !label) return;
+  const fs = Math.max(12, Math.round(pix.w / 45));
+  ctx.font = `600 ${fs}px sans-serif`;
+  ctx.textBaseline = 'middle';
+  const tw = ctx.measureText(label).width + fs;
+  const y = pix.h - fs * 2.4;
+  const at = side === 'r' ? pix.w - tw - fs * 0.6 : fs * 0.6;
+  ctx.fillStyle = 'rgba(0,0,0,.55)';
+  ctx.fillRect(at, y, tw, fs * 1.8);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(label, at + fs / 2, y + fs * 0.95);
+}
