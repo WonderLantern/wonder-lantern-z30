@@ -341,7 +341,7 @@ test('点选缩略图与自己的照片载入失败提示', async () => {
   Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true });
   Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true });
   try {
-    fireEvent.click(screen.getByRole('button', { name: '用自己的照片…' }));
+    fireEvent.click(screen.getByRole('button', { name: '换一张自己的照片' }));
     const input = document.querySelector('input[type="file"]') as HTMLInputElement;
     Object.defineProperty(input, 'files', {
       value: [new File(['x'], 'a.jpg', { type: 'image/jpeg' })],
