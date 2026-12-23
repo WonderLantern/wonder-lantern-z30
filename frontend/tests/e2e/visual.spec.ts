@@ -61,11 +61,14 @@ test('设置弹窗玻璃化', async ({ page }) => {
   expect(s.bg).toBe('rgba(250, 250, 252, 0.78)')
 })
 
-test('两栏：左宽右 366px，选 LUT 卡与预览卡等高，缩略图区吃满预览卡的高度', async ({ page }) => {
+test('两栏：左宽右自适应轨（384–520），选 LUT 卡与预览卡等高，缩略图区吃满预览卡的高度', async ({ page }) => {
   await openLut(page, '#mock')
   const cols = await page.locator('.lut-cols').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' '))
   expect(cols).toHaveLength(2)
-  expect(Math.round(parseFloat(cols[1]))).toBe(366)
+  const rail = Math.round(parseFloat(cols[1]))
+  // 默认窗（1084 视口）：40% ≈ 421px，比原型定值 366px 宽（目检反馈：预览偏窄）
+  expect(rail).toBeGreaterThanOrEqual(384)
+  expect(rail).toBeLessThanOrEqual(520)
   const g = await page.evaluate(() => {
     const box = (sel: string) => {
       const b = (document.querySelector(sel) as HTMLElement).getBoundingClientRect()
@@ -82,8 +85,11 @@ test('两栏：左宽右 366px，选 LUT 卡与预览卡等高，缩略图区吃
   // 等高：同一行顶、同一行底（原型 .wl-split 网格默认 stretch）
   expect(Math.abs(g.pick.y - g.pv.y)).toBeLessThanOrEqual(1)
   expect(Math.abs(g.pick.h - g.pv.h)).toBeLessThanOrEqual(1)
-  // 左卡比右卡宽（原型 542 : 366 的比例方向），不是被挤窄的一条
+  // 左卡比右卡宽（原型 542 : 366 的比例方向；新轨下 ≈619:421 ≈ 1.47），不是被挤窄的一条
   expect(g.pick.w / g.pv.w).toBeGreaterThan(1.4)
+  expect(g.pick.w / g.pv.w).toBeLessThan(1.75)
+  // 高度跟随窗口：两卡吃掉页面剩余高度（flex:1 0 auto），不是只包住自身内容
+  expect(g.pick.h).toBeGreaterThanOrEqual(360)
   // 缩略图区填满头行与脚注之间的全部高度，不是只包住一两行内容
   expect(g.wrap.h).toBeGreaterThanOrEqual(250)
   expect(g.wrap.bottom).toBeLessThanOrEqual(g.foot.y + 0.5)
@@ -115,7 +121,7 @@ test('整页无横向溢出：预览画布收在卡片内，缩略图区不出�
   for (const [name, value] of Object.entries(m)) expect(value, name).toBeLessThanOrEqual(0)
 })
 
-test('预览帧 3:2，画布填满帧且不出帧', async ({ page }) => {
+test('预览帧：3:2 位图等比收纳在帧内，帧收在卡片的居中区里', async ({ page }) => {
   await openLut(page, '#mock')
   await page.getByRole('button', { name: '电影质感' }).click()
   await expect(page.locator('.panel.pv .cmp')).toBeVisible()
@@ -123,17 +129,25 @@ test('预览帧 3:2，画布填满帧且不出帧', async ({ page }) => {
     const frame = document.querySelector('.panel.pv .cmp, .panel.pv .pv-frame') as HTMLElement
     const f = frame.getBoundingClientRect()
     const card = (document.querySelector('.panel.pv') as HTMLElement).getBoundingClientRect()
+    const cwrap = (document.querySelector('.panel.pv .pv-cwrap') as HTMLElement).getBoundingClientRect()
     const inside = (b: DOMRect): boolean =>
       b.left >= f.left - 0.5 && b.right <= f.right + 0.5 && b.top >= f.top - 0.5 && b.bottom <= f.bottom + 0.5
     return {
       ratio: f.width / f.height,
       canvases: [...frame.querySelectorAll('canvas')].map(c => ({ inside: inside(c.getBoundingClientRect()), w: c.getBoundingClientRect().width })),
       frameInsideCard: f.left >= card.left && f.right <= card.right,
+      // 帧在居中区里：上下（或左右）留白均匀，位图不变形
+      frameInCwrap: f.top >= cwrap.top - 0.5 && f.bottom <= cwrap.bottom + 0.5,
+      cwrapH: cwrap.height,
       tags: [...frame.querySelectorAll('.cmp-tag')].map(el => ({ text: el.textContent, inside: inside(el.getBoundingClientRect()) })),
     }
   })
-  expect(Math.abs(g.ratio - 1.5)).toBeLessThan(0.01)
+  // 帧不再是定值 3:2——高度跟随窗口后帧高由剩余空间决定：只能被高度封顶变宽
+  //（默认窗 ~1.63），永远不会窄于 3:2；位图始终由 object-fit 等比收纳
+  expect(g.ratio).toBeGreaterThanOrEqual(1.49)
   expect(g.frameInsideCard).toBe(true)
+  expect(g.frameInCwrap).toBe(true)
+  expect(g.cwrapH).toBeGreaterThanOrEqual(200)
   // 左右两层画布都铺满整个帧（不是位图固有尺寸）
   expect(g.canvases).toHaveLength(2)
   for (const c of g.canvases) {
@@ -143,6 +157,23 @@ test('预览帧 3:2，画布填满帧且不出帧', async ({ page }) => {
   // 原片 / 效果名角标在帧内
   expect(g.tags.map(t => t.text)).toEqual(['原图', '电影质感'])
   for (const tg of g.tags) expect(tg.inside).toBe(true)
+})
+
+test('窗口拉高后两卡跟着扩高，写入卡贴住窗口底部', async ({ page }) => {
+  await openLut(page, '#mock')
+  const h761 = await page.locator('.lut-cols').evaluate(el => el.getBoundingClientRect().height)
+  await page.setViewportSize({ width: 1084, height: 900 })
+  const g = await page.evaluate(() => {
+    const h = (sel: string) => (document.querySelector(sel) as HTMLElement).getBoundingClientRect().height
+    const b = (sel: string) => (document.querySelector(sel) as HTMLElement).getBoundingClientRect().bottom
+    return { cols: h('.lut-cols'), pick: h('.panel.lut-pick'), pv: h('.panel.pv'), targetBottom: b('.lut-target') }
+  })
+  // 高度跟随窗口：从 761 拉到 900，两卡显著扩高（不是只包住自身内容）
+  expect(g.cols).toBeGreaterThan(h761 + 100)
+  expect(g.pick).toBeGreaterThanOrEqual(450)
+  expect(g.pv).toBeGreaterThanOrEqual(450)
+  // 死空间收口：写入卡底距窗口底 ≤ 20px
+  expect(900 - g.targetBottom).toBeLessThanOrEqual(20)
 })
 
 test('卡片头行：切换按钮带轨道底，搜索框在头行右端而不在缩略图网格里', async ({ page }) => {

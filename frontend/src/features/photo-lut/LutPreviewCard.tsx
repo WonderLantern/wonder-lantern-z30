@@ -58,16 +58,20 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
         <span className="sp" />
         <button type="button" className="btn sm" onClick={props.onZoom}>{t('pv_zoom')}</button>
       </div>
-      {afterData ? (
-        <CompareSlider
-          left={<canvas ref={leftRef} width={photoW} height={photoH} />}
-          right={<canvas ref={rightRef} width={photoW} height={photoH} />}
-          labelLeft={t('pv_before')}
-          labelRight={focus?.name ?? ''}
-        />
-      ) : (
-        <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
-      )}
+      {/* 帧居中区（.pv-cwrap）：吃掉卡内剩余高度并让 3:2 帧在其中居中——
+          窗口拉高时卡变高，帧上下留白均匀，位图始终等比收纳不变形 */}
+      <div className="pv-cwrap">
+        {afterData ? (
+          <CompareSlider
+            left={<canvas ref={leftRef} width={photoW} height={photoH} />}
+            right={<canvas ref={rightRef} width={photoW} height={photoH} />}
+            labelLeft={t('pv_before')}
+            labelRight={focus?.name ?? ''}
+          />
+        ) : (
+          <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
+        )}
+      </div>
       {/* 照片名行：名称在左、换照片链接靠右（原型 .wl-pmeta）。换照片不单占一行按钮——
           预览卡要和选 LUT 卡等高，真机视口只有 761px 高，多一行整页就放不下 */}
       <div className="pv-pmeta">

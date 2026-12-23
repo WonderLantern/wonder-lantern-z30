@@ -175,12 +175,19 @@
 .modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* photo LUT page — two equal-height cards over a full-width write card
-   (prototype .wl-split + the target card). The whole page has to fit the real
-   viewport (1084×761 in the default window): every extra row here pushes the
-   slot rack below the fold. */
+   (prototype .wl-split + the target card). The page fills the real viewport
+   (1084×761 in the default window) and stretches with it: .lut-cols grows to
+   take every leftover pixel, so enlarging the window makes the cards taller
+   instead of leaving dead space under the write card. */
 .lut-page { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 8px 16px 12px; }
-/* minmax(0, 1fr): the pick card's track may shrink below its content's min width */
-.lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) 366px; gap: 12px; }
+/* minmax(0, 1fr): the pick card's track may shrink below its content's min width.
+   The preview rail is adaptive (目检: the fixed 366px rail read too narrow):
+   40% of the page ≈ 421px in the default window (ratio ≈1.47:1), never under
+   384px in narrow windows, capped at 520px so the pick card stays dominant on
+   very wide windows. flex 1 1 auto: grow into leftover height when the window
+   is tall, yield a little when it is short (each card keeps its own min-content
+   via the flex minimum, so nothing gets crushed). */
+.lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(384px, 40%, 520px); gap: 12px; flex: 1 1 auto; }
 @media (max-width: 899px) {
   .lut-cols { grid-template-columns: minmax(0, 1fr); }
 }
@@ -224,7 +231,11 @@
 .lut-page .lut-scrollwrap[data-more-bottom='1'] > .lut-fade.b { opacity: 1; }
 .lut-page .lut-scrollwrap[data-more-top='1'] > .lut-fade.t { opacity: 1; }
 @media (max-width: 899px) {
+  .lut-cols { grid-template-columns: minmax(0, 1fr); }
   .lut-page .lut-scrollwrap { flex: none; height: 300px; }
+  /* single column: no fixed card height to grow into — the frame area sizes to
+     its content again (the frame keeps its full 3:2 height) */
+  .lut-page .pv-cwrap { flex: none; }
 }
 
 /* preset tiles (prototype .wl-tile / .wl-th): the frame's 2px border counts toward
@@ -275,8 +286,21 @@
 .lut-page .ss-name { display: block; font-size: 10.5px; line-height: 1.35; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
 .lut-page .ss-cell.empty .ss-name { color: var(--ink-3); }
 
-/* preview panel dark skin — fixed charcoal card (the approved theme's one dark surface) */
-.lut-page .panel.pv { background: var(--pv-bg); border-color: var(--pv-line); }
+/* preview panel dark skin — fixed charcoal card (the approved theme's one dark surface).
+   The card is a column flex too: header / centered frame area / photo meta / note.
+   .pv-cwrap takes the card's leftover height and centers the 3:2 frame in it, so a
+   taller window gives the frame even margins instead of dead space under the note. */
+.lut-page .panel.pv { background: var(--pv-bg); border-color: var(--pv-line); display: flex; flex-direction: column; }
+/* flex-basis 200px (not auto): the card's min-content height must NOT inherit the
+   frame's width-derived 3:2 height (~260px) — with a definite basis the card can
+   shrink into the default window; squeezed harder, the page grows a scrollbar. */
+.lut-page .pv-cwrap { flex: 1 1 200px; min-height: 0; display: flex; align-items: center; justify-content: center; }
+/* as flex items the frame's auto width would cycle on the 100% canvases and
+   collapse to zero — pin the width to the wrapper; max-height caps it when the
+   card is short (the ratio then drifts a few percent, object-fit keeps the
+   bitmap undistorted) */
+.lut-page .pv-cwrap .cmp,
+.lut-page .pv-cwrap .pv-frame { width: 100%; max-height: 100%; }
 .lut-page .panel.pv .lut-ch { margin-bottom: 8px; }
 .lut-page .panel.pv .lut-ch b { color: var(--pv-ink); }
 .lut-page .panel.pv .lut-ch .note { color: var(--pv-sub); }

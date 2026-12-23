@@ -50,6 +50,9 @@ test('有网格时：对比滑条 + 原片/名称角标；照片名行 = 名称 
   // 对比滑条在 3:2 帧里：左右两层画布；角标是滑条的直接子元素（不被右层裁切）
   expect(container.querySelectorAll('.cmp')).toHaveLength(1);
   expect(container.querySelectorAll('.cmp-left canvas, .cmp-right canvas')).toHaveLength(2);
+  // 滑条包在居中区里（.pv-cwrap 吃掉卡内剩余高度，帧在其中保持 3:2 居中）
+  expect(container.querySelectorAll('.panel.pv > .pv-cwrap')).toHaveLength(1);
+  expect(container.querySelector('.pv-cwrap > .cmp')).not.toBeNull();
   expect(container.querySelector('.cmp > .cmp-tag.l')?.textContent).toBe('原图');
   expect(container.querySelector('.cmp > .cmp-tag.r')?.textContent).toBe('预设1');
   // 有对比滑条时不再出现单图帧，「选择后显示效果」空态文案不显示

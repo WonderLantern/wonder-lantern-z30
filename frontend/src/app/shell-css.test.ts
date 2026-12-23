@@ -64,14 +64,27 @@ test('排版基线（主题样张 body/.app）：body 无外边距 + 系统字�
   expect(css).toMatch(/\n\.app\s*\{[^}]*line-height:\s*1\.5/s);
 });
 
-test('LUT 布局 CSS：右栏 366px + 两卡等高 + 899px 断点', () => {
+test('LUT 布局 CSS：右栏自适应轨（384–520）+ 两卡随窗口扩高 + 899px 断点', () => {
   const css = sharedCss();
-  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) 366px/s);
+  // 预览轨不再是定值 366px（目检反馈：预览偏窄）——默认窗取 40%（≈421px，比例 ≈1.47:1），
+  // 窄窗不小于 384px，宽窗封顶 520px
+  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) clamp\(384px, 40%, 520px\)/s);
+  // 高度跟随窗口：.lut-page 是纵向弹性容器，.lut-cols 必须吃掉剩余高度（够则扩、紧则缩）
+  expect(css).toMatch(/\.lut-cols\s*\{[^}]*flex:\s*1 1 auto/s);
   // 两卡等高：网格取默认 stretch，.lut-cols 不许再写 align-items: start
   //（那会让选 LUT 卡只包住自身内容，比预览卡矮一大截）
   expect(css).not.toMatch(/\.lut-cols\s*\{[^}]*align-items:\s*start/s);
   // 选 LUT 卡是纵向弹性容器：头行 / 缩略图区（吃掉剩余高度）/ 脚注
   expect(css).toMatch(/\.lut-page \.panel\.lut-pick\s*\{[^}]*flex-direction:\s*column/s);
+  // 预览卡同样是纵向弹性容器：头行 / 帧居中区 / 照片名行 / 说明
+  expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*flex-direction:\s*column/s);
+  // 帧居中区吃掉卡内剩余高度：窗口拉高时帧上下的空当均匀分布（3:2 位图不变形体）。
+  // flex-basis 必须是定值 200px 而非 auto——auto 的 min-content 会继承帧按宽度推出的
+  // 3:2 高度（~260px），.lut-cols 就永远缩不进默认窗口（目检修复轮实测）
+  expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*flex:\s*1 1 200px/s);
+  expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*min-height:\s*0/s);
+  expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*align-items:\s*center/s);
+  expect(css).toMatch(/\.lut-page \.pv-cwrap \.cmp,\s*\n\.lut-page \.pv-cwrap \.pv-frame\s*\{[^}]*max-height:\s*100%/s);
   expect(css).toMatch(/\.lut-page \.lut-scrollwrap\s*\{[^}]*position:\s*relative/s);
   // 滚动容器绝对定位撑满外层：不参与卡片自身的高度计算，卡片高度由预览卡决定
   expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*position:\s*absolute/s);
@@ -79,6 +92,8 @@ test('LUT 布局 CSS：右栏 366px + 两卡等高 + 899px 断点', () => {
   expect(css).toMatch(/@media \(max-width:\s*899px\)\s*\{\s*\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);?\s*\}/s);
   // 单栏时没有预览卡定高，缩略图区给定高度（原型 .wl-grid 的 max-height 300px）
   expect(css).toMatch(/@media \(max-width:\s*899px\)[\s\S]*?\.lut-page \.lut-scrollwrap\s*\{[^}]*height:\s*300px/s);
+  // 单栏也没有「随窗口扩高」的容器——帧居中区回到内容高（帧保持完整 3:2 高度）
+  expect(css).toMatch(/@media \(max-width:\s*899px\)[\s\S]*?\.lut-page \.pv-cwrap\s*\{[^}]*flex:\s*none/s);
 });
 
 test('缩略图区 CSS：无滚动条 + 渐隐提示 + 瓦片不横向溢出', () => {
