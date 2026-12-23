@@ -36,6 +36,8 @@ last pass.
 Tall strips (#82): a pass of one stage that sets FLAG_TALL (the photo LUT) over an image of
 MAIN_ROWS rows or more, not through the per-core buffers (they hold PIPE_ROWS rows), goes in
 PIPE_ROWS_TALL-row strips: fewer, larger tasks, and the LUT's 2D tiles reuse more table lines.
+Several luma-only stages (soft focus and grain without the LUT) go in PIPE_ROWS_LUMA-row strips:
+8 rows of a main image are 44 KiB, so each stage would miss every line again.
 For eligible full-size NV16 LUT passes, rect1 instead divides each 64 rows into three
 rectangles. In that case A_STRIP is a step of one task, not a height in rows.
 """
@@ -75,6 +77,7 @@ MAX_STAGES = 4
 MAX_HOOKS = 8
 PIPE_ROWS = 8
 PIPE_ROWS_TALL = 32
+PIPE_ROWS_LUMA = 2      # several luma-only stages: 11 KiB a strip stays in the 32 KiB L1 between them
 # #82: 1 = rect1, 0 = strips only, 2 = experimental two-row loop.
 LUT_RECT_ROWS_PER_LOOP = 1
 FLAG_RECT = 8
@@ -338,8 +341,10 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r7,#{A_MS0}];'
         f'ldr r0,[r7,#36];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#124];mov r0,sp;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#128];ldr r0,[r8,#20];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#132];ldr r0,[r7,#72];mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#136];adr.w r0,pipe_strip;mcr p15,#0,r0,c7,c8,#0;isb sy;mrc p15,#0,r0,c7,c4,#0;str r0,[r7,#140];'
         # Strip height: PIPE_ROWS_TALL for one FLAG_TALL stage over a main image, not buffered.
-        f'ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};ldr r0,[r7,#{A_BUFFERED}];cmp r0,#1;beq pr_rows;'
-        f'ldr r0,[r7,#{A_NST}];cmp r0,#1;bne pr_rows;ldr r0,[r7,#{A_FLAGS}];tst r0,#{FLAG_TALL};beq pr_rows;'
+        # PIPE_ROWS_LUMA for several luma-only stages over a main image, buffered or not.
+        f'ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};ldr r0,[r7,#{A_NST}];cmp r0,#1;beq pr_single;'
+        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;bne pr_rows;{c("r0", MAIN_ROWS)}cmp r2,r0;it hs;movhs r3,#{PIPE_ROWS_LUMA};b pr_rows;'
+        f'pr_single:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#1;beq pr_rows;ldr r0,[r7,#{A_FLAGS}];tst r0,#{FLAG_TALL};beq pr_rows;'
         f'cmp r2,#{MAIN_ROWS};it hs;movhs r3,#{PIPE_ROWS_TALL};'
         + (_rect_dispatch() if LUT_RECT_ROWS_PER_LOOP else '') +
         f'pr_rows:str r3,[r7,#{A_STRIP}];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;'

@@ -112,41 +112,47 @@ static inline __attribute__((always_inline)) u32 grain_word(u32 v, u32 n, const 
     return (u32)__qadd8((int)(v ^ 0x80808080u), (int)delta) ^ 0x80808080u;
 }
 
-/* groups x eight words in place, the bytes of grain_word. The offset is folded into the products: with
- * c = 0x80808080 - 512 * step in each halfword, n * 16 * step + c stays within 0x5880..0xA740,
- * and its high byte is the delta + 128 (128 more is the same bit flip as 128 less). */
-static __attribute__((noinline)) void grain_groups(u32 *p, const u32 *noise, const u8 *lut, u32 groups)
+/* groups x eight words in place, the bytes of grain_word. The offset is folded into the products:
+ * each halfword is 16 * step * (n - 32) + 0x88, whose high byte is the delta. The products are
+ * multiples of 16, so the low byte is 8 mod 16 and the +-1 a neighbouring lane's borrow or carry
+ * leaks in never reaches the high byte. */
+static __attribute__((naked, noinline)) void grain_groups(
+    u32 *p __attribute__((unused)), const u32 *noise __attribute__((unused)),
+    const u8 *lut __attribute__((unused)), u32 groups __attribute__((unused)))
 {
-    u32 v, n, step, c, even, odd;
+#define GRAIN_WORD(v, n) \
+        "usad8 r7, " v ", r6\n\t" \
+        "eor " v ", " v ", #0x80808080\n\t" \
+        "uxtb16 r12, " n ", ror #8\n\t" \
+        "ldrb r7, [r2, r7]\n\t" \
+        "uxtb16 " n ", " n "\n\t" \
+        "mls lr, r7, r4, r5\n\t" \
+        "lsl r7, r7, #4\n\t" \
+        "mla " n ", " n ", r7, lr\n\t" \
+        "mla r12, r12, r7, lr\n\t" \
+        "uxtb16 " n ", " n ", ror #8\n\t" \
+        "and r12, r12, #0xFF00FF00\n\t" \
+        "orr " n ", " n ", r12\n\t" \
+        "qadd8 " v ", " v ", " n "\n\t" \
+        "eor " v ", " v ", #0x80808080\n\t"
     __asm__ volatile (
-        "1: pld [%[p], #160]\n\t"
-        "pld [%[noise], #96]\n\t"
-        ".rept 8\n\t"
-        "ldr %[v], [%[p]]\n\t"
-        "ldr %[n], [%[noise]], #4\n\t"
-        "usad8 %[step], %[v], %[zero]\n\t"
-        "eor %[v], %[v], #0x80808080\n\t"
-        "uxtb16 %[even], %[n]\n\t"
-        "ldrb %[step], [%[lut], %[step]]\n\t"
-        "uxtb16 %[odd], %[n], ror #8\n\t"
-        "mls %[c], %[step], %[k], %[bias]\n\t"
-        "lsl %[step], %[step], #4\n\t"
-        "mla %[even], %[even], %[step], %[c]\n\t"
-        "mla %[odd], %[odd], %[step], %[c]\n\t"
-        "uxtb16 %[even], %[even], ror #8\n\t"
-        "and %[odd], %[odd], #0xFF00FF00\n\t"
-        "orr %[even], %[even], %[odd]\n\t"
-        "eor %[even], %[even], #0x80808080\n\t"
-        "qadd8 %[v], %[v], %[even]\n\t"
-        "eor %[v], %[v], #0x80808080\n\t"
-        "str %[v], [%[p]], #4\n\t"
+        "push {r4-r11, lr}\n\t"
+        "mov r4, #0x02000200\n\t"
+        "mov r5, #0x00880088\n\t"
+        "mov r6, #0\n"
+        "1: pld [r0, #160]\n\t"
+        "pld [r1, #96]\n\t"
+        ".rept 4\n\t"
+        "ldrd r8, r9, [r0]\n\t"
+        "ldrd r10, r11, [r1], #8\n\t"
+        GRAIN_WORD("r8", "r10")
+        GRAIN_WORD("r9", "r11")
+        "strd r8, r9, [r0], #8\n\t"
         ".endr\n\t"
-        "subs %[groups], %[groups], #1\n\t"
-        "bne 1b"
-        : [p] "+r"(p), [noise] "+r"(noise), [groups] "+r"(groups), [v] "=&r"(v), [n] "=&r"(n), [step] "=&r"(step), [c] "=&r"(c),
-          [even] "=&r"(even), [odd] "=&r"(odd)
-        : [lut] "r"(lut), [k] "r"(0x02000200u), [bias] "r"(0x80808080u), [zero] "r"(0u)
-        : "memory", "cc");
+        "subs r3, r3, #1\n\t"
+        "bne 1b\n\t"
+        "pop {r4-r11, pc}");
+#undef GRAIN_WORD
 }
 
 /* Rows [y0, y1) of the plane: each row depends only on its index and the seed. in_place: the

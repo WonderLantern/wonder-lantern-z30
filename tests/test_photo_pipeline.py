@@ -192,6 +192,23 @@ class PipelineTest(unittest.TestCase):
                 self.assertEqual(out['word'](pipe.A_ACTIVE), 0)
                 self.assertEqual(out['word'](pipe.A_SP_ENTRY), STACK - 32)
 
+    def test_luma_only_stages_take_low_strips(self):
+        """Several stages without chroma over a main image: PIPE_ROWS_LUMA rows a strip, same bytes."""
+        from unittest import mock
+        code = _test_code
+        with mock.patch.object(pipe, 'MAIN_ROWS', 16), \
+                mock.patch.dict(globals(), _test_code=lambda wake: code(wake).replace('movs r3,#1;', 'movs r3,#0;', 1)):
+            for rows, step in ((21, pipe.PIPE_ROWS_LUMA), (15, pipe.PIPE_ROWS)):
+                with self.subTest(rows=rows):
+                    out = self.run_chain(1, rows)
+                    (y0, y1), (c0, c1) = out['y'], out['c']
+                    self.assertEqual(y1, _reference(y0, c0, rows, 1)[0])
+                    self.assertEqual(c1, c0)
+                    self.assertEqual(out['word'](pipe.A_STRIP), step)
+        # A stage that needs the chroma keeps the usual strips.
+        with mock.patch.object(pipe, 'MAIN_ROWS', 16):
+            self.assertEqual(self.run_chain(1, 21)['word'](pipe.A_STRIP), pipe.PIPE_ROWS)
+
     def test_worker_takes_strips(self):
         out = self.run_chain(2, 46, wake_at=2)
         self.check(out, 46, 2)

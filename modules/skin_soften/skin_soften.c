@@ -105,6 +105,8 @@ enum {
 #define F5_BLOCK      4
 #define F5_MAX_W      1024u
 #define F5_SCRATCH    0x5000u   /* one core's f5_ctx and row buffers */
+#define F5_OUTSIDE    4096      /* r2 from here on: alpha 0 */
+#define F5_FULL       2007      /* r2 up to here: alpha 255 */
 #define F5_ROW_STEP   32u       /* rows per par_for chunk */
 #define F5_HALO       16
 #define F5_MS_PER_MPX 474u
@@ -125,6 +127,8 @@ typedef struct {
     u8 *orig, *stage[3], *raw, *edge, *out;
     s16 *delta;
     s32 *uu, *mix;
+    s32 mid;             /* uu falls up to mid - 1 and rises from mid on */
+    u32 weight[25];      /* op * k by gate where alpha is 255 */
     s32 otag[9], stag[3][3], dtag[2], rtag[4], etag[3];
 } f5_ctx;
 
@@ -250,6 +254,28 @@ static inline __attribute__((always_inline)) u32 f5_diff4(u32 a, u32 b)
     return __uqsub8(a, b) | __uqsub8(b, a);
 }
 
+/* Repeat the last cell of a block row up to its word boundary. */
+static void f5_pad(const f5_ctx *c, u8 *row)
+{
+    for (u32 x = c->sw; x < c->cw; ++x) row[x] = row[c->sw - 1u];
+}
+
+/* b where |b - m| <= thr, else m, per byte. */
+static inline __attribute__((always_inline)) u32 f5_near4(u32 b, u32 m, u32 thr)
+{
+    u32 r, d = f5_diff4(b, m);
+    __asm__("usub8 %0, %1, %2\n\tsel %0, %3, %4" : "=&r"(r) : "r"(thr), "r"(d), "r"(b), "r"(m) : "cc");
+    return r;
+}
+
+/* Two halfwords: (s + 2 - (s < 4 m)) >> 2, the mean of four neighbours rounded half away from m. */
+static inline __attribute__((always_inline)) u32 f5_mean2(u32 s, u32 m)
+{
+    u32 t;
+    __asm__("usub16 %0, %1, %2\n\tsel %0, %3, %4" : "=&r"(t) : "r"(s), "r"(m << 2), "r"(0x00020002u), "r"(0x00010001u) : "cc");
+    return ((s + t) >> 2) & 0x00FF00FFu;
+}
+
 static u8 *f5_orig(f5_ctx *c, s32 j)
 {
     u32 slot = (u32)j;
@@ -269,6 +295,7 @@ static u8 *f5_orig(f5_ctx *c, s32 j)
             sum = __usada8(p3[bx], 0u, sum);
             row[bx] = (u8)((sum + 8u) >> 4);
         }
+        f5_pad(c, row);
         c->otag[slot] = j;
     }
     return row;
@@ -289,16 +316,23 @@ static u8 *f5_stage(f5_ctx *c, u32 s, s32 j)
         const u8 *top = f5_prev(c, s - 1u, j > 0 ? j - 1 : 0);
         const u8 *mid = f5_prev(c, s - 1u, j);
         const u8 *bot = f5_prev(c, s - 1u, j + 1 < (s32)c->sh ? j + 1 : (s32)c->sh - 1);
-        s32 thr = (s32)c->thr;
-        for (u32 x = 0u; x < c->sw; ++x) {
-            s32 m = mid[x], acc = 0, d;
-            s32 l = x ? mid[x - 1u] : mid[0], r = x + 1u < c->sw ? mid[x + 1u] : mid[c->sw - 1u];
-            d = top[x] - m; if (d <= thr && d >= -thr) acc += d;
-            d = bot[x] - m; if (d <= thr && d >= -thr) acc += d;
-            d = l - m;      if (d <= thr && d >= -thr) acc += d;
-            d = r - m;      if (d <= thr && d >= -thr) acc += d;
-            row[x] = (u8)(acc >= 0 ? m + ((acc + 2) >> 2) : m - ((2 - acc) >> 2));
+        /* Four cells at a time. With t = each neighbour within thr of m, else m, and s their sum:
+         * m + round((s - 4 m) / 4), halves away from zero, is (s + 2) >> 2 for s >= 4 m and
+         * (s + 1) >> 2 below. */
+        const u32 *tw = (const u32 *)top, *mw = (const u32 *)mid, *bw = (const u32 *)bot;
+        u32 *o = (u32 *)row, n = c->cw >> 2, thr = c->thr * 0x01010101u;
+        u32 m = mw[0], left = m & 255u;
+        for (u32 i = 0u; i < n; ++i) {
+            u32 next = i + 1u < n ? mw[i + 1u] : m >> 24;
+            u32 a = f5_near4(tw[i], m, thr), b = f5_near4(bw[i], m, thr);
+            u32 l = f5_near4((m << 8) | left, m, thr), r = f5_near4((m >> 8) | (next << 24), m, thr);
+            u32 even = __uxtb16(a) + __uxtb16(b) + __uxtb16(l) + __uxtb16(r);
+            u32 odd = __uxtb16(a >> 8) + __uxtb16(b >> 8) + __uxtb16(l >> 8) + __uxtb16(r >> 8);
+            o[i] = f5_mean2(even, __uxtb16(m)) | (f5_mean2(odd, __uxtb16(m >> 8)) << 8);
+            left = m >> 24;
+            m = next;
         }
+        f5_pad(c, row);
         c->stag[s - 1u][slot] = j;
     }
     return row;
@@ -381,11 +415,34 @@ static f5_ctx *f5_setup(u8 *scr, const u8 *img, u32 ipitch, u32 copied, u8 *dst,
     c->dtag[0] = c->dtag[1] = -1;
     for (u32 i = 0u; i < 4u; ++i) c->rtag[i] = -1;
     for (u32 i = 0u; i < 3u; ++i) c->etag[i] = -1;
-    for (s32 x = c->e.x0; x < c->e.x1; ++x) {
+    c->mid = (s32)w;
+    for (s32 x = (s32)w - 1; x >= 0; --x) {
         s32 u = (c->e.u0 + (x - c->e.x0) * c->e.s) >> 12;
-        c->uu[x] = u * u;
+        if (x >= c->e.x0 && u >= 0) c->mid = x;
+        /* Outside the ellipse's box and on the region's border columns: never softened. */
+        c->uu[x] = x < 1 || x + 1 >= (s32)w || x < c->e.x0 || x >= c->e.x1 ? F5_OUTSIDE << 12 : u * u;
     }
+    for (u32 g = 0u; g < 25u; ++g) c->weight[g] = F5_DIV24(255u * g + 12u) * k;
     return c;
+}
+
+/* op * k of one pixel from its u * u + v * v and gate (0..24). */
+static inline __attribute__((always_inline)) u32 f5_weight(s32 sum, u32 gate, u32 k)
+{
+    s32 a = ((F5_OUTSIDE - (sum >> 12)) * 8000) >> 16;
+    if (a <= 0) return 0u;
+    if (a > 255) a = 255;
+    return F5_DIV24((u32)a * gate + 12u) * k;
+}
+
+/* Add the smoothing delta lin / 64 (rounded away from zero at the half) times weight / 65536. */
+static inline __attribute__((always_inline)) u32 f5_pixel(u8 *out, u32 px, s32 lin, u32 weight)
+{
+    s32 sign = lin >> 31, mag = ((lin ^ sign) - sign + 32) >> 6;
+    s32 adj = (s32)((u32)mag * weight + 32768u) >> 16;
+    s32 v = __usat((s32)px + ((adj ^ sign) - sign), 8);
+    *out = (u8)v;
+    return (u32)v != px;
 }
 
 static void f5_row(f5_ctx *c, s32 r)
@@ -406,37 +463,43 @@ static void f5_row(f5_ctx *c, s32 r)
     const u8 *cur = f5_raw(c, r);
     const s32 *uu = c->uu;
     u8 *out = c->out;
-    s32 k = (s32)c->k;
-    u32 changed = 0u, lo = (u32)x0 & ~3u, hi = ((u32)x1 + 3u) & ~3u;
-    for (u32 x = lo; x < hi; x += 4u) *(u32 *)(out + x) = *(const u32 *)(cur + x);
-    for (s32 x = x0; x < x1; ++x) {
-        s32 r2 = (uu[x] + vv) >> 12;
-        if (r2 >= 4096) continue;
-        s32 edge = g0[x];
-        if (g1[x] > edge) edge = g1[x];
-        if (g2[x] > edge) edge = g2[x];
-        s32 gate = 44 - edge;
-        if (gate <= 0) continue;
-        if (gate > 24) gate = 24;
-        s32 al = ((4096 - r2) * 8000) >> 16;
-        if (al > 255) al = 255;
-        s32 op = (s32)F5_DIV24((u32)(al * gate + 12));
-        s32 q = 2 * x + 1 - F5_BLOCK + 8, fx = q & 7;
-        const s32 *m = mix + (q >> 3);
-        s32 lin = m[0] * (8 - fx) + m[1] * fx;
-        s32 res = lin >= 0 ? (lin + 32) >> 6 : -((32 - lin) >> 6);
-        s32 mag = res >= 0 ? res : -res;
-        s32 adj = (mag * op * k + 32768) >> 16;
-        if (!adj) continue;
-        s32 px = cur[x] + (res < 0 ? -adj : adj);
-        if (px < 0) px = 0;
-        if (px > 255) px = 255;
-        if (px != cur[x]) { out[x] = (u8)px; ++changed; }
+    u32 changed = 0u, k = c->k;
+    s32 lo = x0 & ~3, hi = (x1 + 3) & ~3;
+    /* uu is a valley, so whole words left and right of the ellipse's chord drop out by one test. */
+    while (lo + 4 <= c->mid && lo < hi && (uu[lo + 3] + vv) >> 12 >= F5_OUTSIDE) lo += 4;
+    while (hi - 4 >= c->mid && lo < hi && (uu[hi - 4] + vv) >> 12 >= F5_OUTSIDE) hi -= 4;
+    for (s32 x = lo; x < hi; x += 4) {
+        u32 px = *(const u32 *)(cur + x);
+        *(u32 *)(out + x) = px;
+        u32 edge = f5_max4(f5_max4(*(const u32 *)(g0 + x), *(const u32 *)(g1 + x)), *(const u32 *)(g2 + x));
+        u32 gate = __uqsub8(0x2C2C2C2Cu, edge);         /* 44 - edge, at least 0 */
+        if (!gate) continue;
+        gate -= __uqsub8(gate, 0x18181818u);            /* at most 24 */
+        u32 w0, w1, w2, w3;
+        if ((uu[x] + vv) >> 12 <= F5_FULL && (uu[x + 3] + vv) >> 12 <= F5_FULL) {
+            const u32 *weight = c->weight;
+            w0 = weight[gate & 255u];
+            w1 = weight[(gate >> 8) & 255u];
+            w2 = weight[(gate >> 16) & 255u];
+            w3 = weight[gate >> 24];
+        } else {
+            w0 = f5_weight(uu[x] + vv, gate & 255u, k);
+            w1 = f5_weight(uu[x + 1] + vv, (gate >> 8) & 255u, k);
+            w2 = f5_weight(uu[x + 2] + vv, (gate >> 16) & 255u, k);
+            w3 = f5_weight(uu[x + 3] + vv, gate >> 24, k);
+        }
+        /* Eighths between block centres: 5, 7 of this block pair, then 1, 3 of the next. */
+        const s32 *m = mix + (x >> 2);
+        s32 d0 = m[1] - m[0], d1 = m[2] - m[1], l0 = 8 * m[0] + 5 * d0, l2 = 8 * m[1] + d1;
+        changed += f5_pixel(out + x, px & 255u, l0, w0);
+        changed += f5_pixel(out + x + 1, (px >> 8) & 255u, l0 + 2 * d0, w1);
+        changed += f5_pixel(out + x + 2, (px >> 16) & 255u, l2, w2);
+        changed += f5_pixel(out + x + 3, px >> 24, l2 + 2 * d1, w3);
     }
     if (changed) {
         u8 *dst = c->dst + (u32)r * c->dpitch + lo;
-        f5_copy(dst, out + lo, (hi - lo) >> 2);
-        if (c->cached) CACHE_CLEAN(dst, hi - lo);
+        f5_copy(dst, out + lo, (u32)(hi - lo) >> 2);
+        if (c->cached) CACHE_CLEAN(dst, (u32)(hi - lo));
         c->changed += changed;
     }
 }

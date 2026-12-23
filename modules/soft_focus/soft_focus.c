@@ -218,8 +218,10 @@ static void soft_acc(u32 *acc, const u8 *row, u32 W, u32 lb, u32 s, u32 n, u32 b
     u32 gw = (W + (1u << lb) - 1u) >> lb;
     for (u32 g = 0u; g < gw; ++g) {
         u32 x = (g << lb) + (s >> 1), sum = 0u;
-        if (!black && x + (n - 1u) * s < W) {
-            for (u32 j = 0u; j < n; ++j, x += s) sum += row[x];
+        if (x + (n - 1u) * s < W) {
+            const u8 *px = row + x;
+            if (black) for (u32 j = 0u; j < n; ++j, px += s) sum += (u32)__usat((((s32)*px - SOFT_T_HI) * 826) >> 8, 8);
+            else for (u32 j = 0u; j < n; ++j, px += s) sum += *px;
             acc[g] += sum;
             continue;
         }
@@ -325,7 +327,7 @@ static inline __attribute__((always_inline)) u32 soft_glow(u32 A, u32 k, u32 c)
  * y + ((k (G - 16 y) + 2048) >> 12) = (q + (256 - k) y) >> 8, and q + (256 - k) y is at most
  * 32768 + 128 * 255 (k <= 128, G <= 4080) and 255 * 256 + 128 for any k, so two pixels share a
  * word without a carry and nothing saturates. */
-static void soft_white4(u32 *p, u32 n, u32 A, u32 dA, u32 k)
+static inline __attribute__((always_inline)) void soft_white4(u32 *p, u32 n, u32 A, u32 dA, u32 k)
 {
     u32 m = 256u - k;
     do {
@@ -342,7 +344,7 @@ static void soft_white4(u32 *p, u32 n, u32 A, u32 dA, u32 k)
 
 /* n words of Black Mist: y + ((k G (255 - y)) >> 20) never passes 255 (k G < 2^20), so the four
  * terms add into the word without a carry. */
-static void soft_black4(u32 *p, u32 n, u32 A, u32 dA, u32 k)
+static inline __attribute__((always_inline)) void soft_black4(u32 *p, u32 n, u32 A, u32 dA, u32 k)
 {
     do {
         u32 w = *p, z = ~w;
@@ -372,10 +374,90 @@ static void soft_run(u8 *p, u32 cnt, s32 acc, s32 dacc, u32 mode, s32 k)
     for (; cnt; --cnt, ++p, acc += dacc) *p = (u8)soft_px(*p, acc >> 8, mode, k);
 }
 
+/* White Mist over whole cells of pairs x 8 pixels, the bytes of soft_white4 (gcc spills this loop).
+ * Cell i runs from rv[i] to rv[i + 1] and its first pixel sits half a step in (soft_coord gives
+ * the fraction st / 2 there): half = st / 2 << 8, A = (256 a + d st / 2 + 128) << 8. */
+static __attribute__((naked, noinline)) void soft_white_cells(
+    u32 *p __attribute__((unused)), const u16 *rv __attribute__((unused)), u32 cells __attribute__((unused)),
+    u32 pairs __attribute__((unused)), u32 half __attribute__((unused)), u32 k __attribute__((unused)))
+{
+#define SOFT_WORD(w) \
+        "smlatb r9, r2, r4, r6\n\t" \
+        "add r2, r2, r3\n\t" \
+        "smlatb r10, r2, r4, r6\n\t" \
+        "add r2, r2, r3\n\t" \
+        "smlatb r11, r2, r4, r6\n\t" \
+        "add r2, r2, r3\n\t" \
+        "smlatb r12, r2, r4, r6\n\t" \
+        "add r2, r2, r3\n\t" \
+        "lsl r11, r11, #12\n\t" \
+        "lsl r12, r12, #12\n\t" \
+        "pkhtb r9, r11, r9, asr #4\n\t" \
+        "pkhtb r10, r12, r10, asr #4\n\t" \
+        "uxtb16 r11, " w "\n\t" \
+        "uxtb16 r12, " w ", ror #8\n\t" \
+        "mla r9, r11, r5, r9\n\t" \
+        "mla r10, r12, r5, r10\n\t" \
+        "uxtb16 r9, r9, ror #8\n\t" \
+        "and r10, r10, #0xFF00FF00\n\t" \
+        "orr " w ", r9, r10\n\t"
+    __asm__ volatile (
+        "push {r2-r11, lr}\n\t"          /* [sp] cells, [sp, #4] pairs; arguments 5 and 6 at +44, +48 */
+        "ldr r4, [sp, #48]\n\t"
+        "rsb r5, r4, #256\n\t"
+        "mov r6, #2048\n"
+        "1: ldrh r9, [r1], #2\n\t"
+        "ldrh r10, [r1]\n\t"
+        "ldr r3, [sp, #44]\n\t"
+        "ldr lr, [sp, #4]\n\t"
+        "sub r10, r10, r9\n\t"
+        "pld [r0, #128]\n\t"
+        "mul r3, r10, r3\n\t"
+        "add r2, r3, r9, lsl #16\n\t"
+        "add r2, r2, #0x8000\n\t"
+        "lsl r3, r3, #1\n"
+        "2: ldrd r7, r8, [r0]\n\t"
+        SOFT_WORD("r7")
+        SOFT_WORD("r8")
+        "strd r7, r8, [r0], #8\n\t"
+        "subs lr, lr, #1\n\t"
+        "bne 2b\n\t"
+        "ldr r9, [sp]\n\t"
+        "subs r9, r9, #1\n\t"
+        "str r9, [sp]\n\t"
+        "bne 1b\n\t"
+        "pop {r2-r11, pc}");
+#undef SOFT_WORD
+}
+
+/* Black Mist over whole cells, skipping those too weak to change a pixel (see soft_row). */
+static __attribute__((noinline)) void soft_black_cells(u32 *p, const u16 *rv, u32 cells, u32 pairs, u32 half, u32 k)
+{
+    u32 limit = ((1u << 20) + 255u * k - 1u) / (255u * k);
+    s32 a = *rv++;
+    do {
+        s32 b = *rv++, step = (b - a) * (s32)half;
+        if ((u32)a >= limit || (u32)b >= limit) {
+            __builtin_prefetch(p + 32);
+            soft_black4(p, pairs << 1, ((u32)a << 16) + (u32)step + 0x8000u, (u32)step << 1, k);
+        }
+        p += pairs << 1;
+        a = b;
+    } while (--cells);
+}
+
 static void soft_row(u8 *row, u32 W, const u16 *rv, const u32 *xt, u32 gw, u32 mode, u32 k, u32 lb)
 {
-    u32 st = 256u >> lb, sh = 8u - lb, x = 0u;
+    u32 st = 256u >> lb, sh = 8u - lb, x = 0u, half = (1u << lb) >> 1;
+    u32 cells = lb >= 3u && !((u32)row & 3u) && W > half ? (W - half) >> lb : 0u;
+    if (cells > gw - 1u) cells = gw - 1u;
     while (x < W) {
+        if (cells && x == half) {
+            if (mode == 1u) soft_white_cells((u32 *)(row + x), rv, cells, 1u << (lb - 3u), st << 7, k);
+            else soft_black_cells((u32 *)(row + x), rv, cells, 1u << (lb - 3u), st << 7, k);
+            x += cells << lb;
+            continue;
+        }
         u32 c = xt[x], i = c & 0xFFFFu, f = c >> 16, j = i + 1u < gw ? i + 1u : gw - 1u;
         s32 a = rv[i], d = (s32)rv[j] - a;
         u32 cnt;
