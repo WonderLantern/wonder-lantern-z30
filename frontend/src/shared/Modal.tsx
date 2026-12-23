@@ -10,6 +10,8 @@ interface ModalProps {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** 头行内容（标题与关闭钮之间），例如放大弹窗的「上一个 / 下一个」。 */
+  actions?: ReactNode;
 }
 
 export function Modal(props: ModalProps): JSX.Element {
@@ -20,6 +22,7 @@ export function Modal(props: ModalProps): JSX.Element {
         <Dialog.Content className="modal-content" aria-label={props.title}>
           <div className="modal-head">
             <Dialog.Title className="modal-title">{props.title}</Dialog.Title>
+            {props.actions}
             <Dialog.Close className="modal-close" aria-label="✕">✕</Dialog.Close>
           </div>
           {props.children}

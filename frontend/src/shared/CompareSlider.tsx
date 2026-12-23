@@ -8,11 +8,17 @@ import './shared.css';
 interface CompareSliderProps {
   left: ReactNode;
   right: ReactNode;
+  /** 左上「原片」/ 右上效果名角标。DOM 胶囊——画布内绘制的标签会随位图缩放，
+   *  在卡片尺寸下只剩 ~7.5px；不传则不渲染。 */
+  labelLeft?: string;
+  labelRight?: string;
   initial?: number;
 }
 
 /** Before/after compare (old pvSplit canvas divider): a draggable, keyboard
- *  operable slider — arrows move 2%. */
+ *  operable slider — arrows move 2%. The root is the 3:2 frame (prototype
+ *  .wl-cmp); the two layers fill it and are clipped, never sized by the
+ *  canvases' intrinsic bitmap size. */
 export function CompareSlider(props: CompareSliderProps): JSX.Element {
   const [pct, setPct] = useState(props.initial ?? 50);
   const box = useRef<HTMLDivElement>(null);
@@ -51,6 +57,8 @@ export function CompareSlider(props: CompareSliderProps): JSX.Element {
           move(e.clientX);
         }}
       />
+      {props.labelLeft ? <span className="cmp-tag l" aria-hidden="true">{props.labelLeft}</span> : null}
+      {props.labelRight ? <span className="cmp-tag r" aria-hidden="true">{props.labelRight}</span> : null}
     </div>
   );
 }

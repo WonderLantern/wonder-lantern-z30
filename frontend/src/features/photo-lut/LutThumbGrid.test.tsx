@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* LutThumbGrid 行为测试：tile 渲染与点选/hover 回调、选中序号徽章、缩略图
-   canvas 降级、搜索过滤（中英文名与 title）。 */
+/* LutThumbGrid 行为测试：tile 渲染与点选/hover 回调、角标 = 将写入的槽位号、
+   缩略图 canvas 降级、query 过滤（中英文名与 title）、滚动区渐隐标记、
+   搜索框不在网格内（搜索框在卡片头行，由页面渲染）。 */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { BuiltinLut } from '../../bridge/types';
@@ -23,6 +24,8 @@ function baseProps() {
     luts: LUTS,
     picked: [] as readonly string[],
     focusId: '',
+    startSlot: 1,
+    query: '',
     canThumb: false,
     thumbOf: (): PixSrc | null => null,
     busy: false,
@@ -45,13 +48,22 @@ test('渲染每个预设为 tile，点击触发 onToggle 与 onFocus', () => {
   expect(props.onFocus).toHaveBeenCalledWith('p1');
 });
 
-test('选中 tile 加 on 类且徽章显示选中序号，焦点 tile 加 lut-focus 类', () => {
+test('选中 tile 加 on 类，焦点 tile 加 lut-focus 类', () => {
   render(<LutThumbGrid {...baseProps()} picked={['p2']} focusId="p2" />);
   const tile = screen.getByText('夜景').closest('button');
   expect(tile?.className).toContain('on');
   expect(tile?.className).toContain('lut-focus');
-  expect(tile?.querySelector('.lut-badge')?.textContent).toBe('1');
   expect(screen.getByText('电影质感').closest('button')?.className).not.toContain('on');
+});
+
+test('角标显示该预设将写入的槽位号（起始槽位 + 选中顺序）', () => {
+  render(<LutThumbGrid {...baseProps()} picked={['p2', 'p1']} startSlot={3} />);
+  const badge = (name: string): string | null | undefined =>
+    screen.getByText(name).closest('button')?.querySelector('.lut-badge')?.textContent;
+  expect(badge('夜景')).toBe('03');
+  expect(badge('电影质感')).toBe('04');
+  // 未选中的 tile 没有角标
+  expect(badge('人像')).toBeUndefined();
 });
 
 test('hover tile 触发 onFocus 且不影响选中', () => {
@@ -72,16 +84,53 @@ test('canThumb 且 thumbOf 有值时 tile 内有 canvas，否则无 canvas', () 
   expect(c2.querySelectorAll('.lut-tile .lut-th')).toHaveLength(3);
 });
 
-test('搜索过滤中英文名与 title，无结果显示空态文案', () => {
+test('网格在滚动容器内，滚动容器外面包一层渐隐层容器', () => {
   const { container } = render(<LutThumbGrid {...baseProps()} />);
-  expect(screen.getByPlaceholderText('搜索预设')).toBeTruthy();
-  fireEvent.change(screen.getByTestId('lut-search'), { target: { value: 'night' } });
-  expect(container.querySelectorAll('.lut-tile')).toHaveLength(1);
-  fireEvent.change(screen.getByTestId('lut-search'), { target: { value: 'film' } });
-  expect(container.querySelectorAll('.lut-tile')).toHaveLength(1);
-  fireEvent.change(screen.getByTestId('lut-search'), { target: { value: '不存在' } });
+  const wrap = container.querySelector('.lut-scrollwrap');
+  expect(wrap).toBeTruthy();
+  // 滚动容器（撑满外层）→ 5 列网格 → tile；渐隐层是滚动容器的兄弟
+  expect(wrap?.querySelector(':scope > .lut-scroll > .lut-grid5 > .lut-tile')).toBeTruthy();
+  expect(wrap?.querySelectorAll(':scope > .lut-fade')).toHaveLength(2);
+});
+
+test('网格内不含搜索框（搜索框在卡片头行，由页面渲染）', () => {
+  const { container } = render(<LutThumbGrid {...baseProps()} />);
+  expect(container.querySelector('input')).toBeNull();
+});
+
+test('query 过滤中英文名与 title（首尾空白忽略），无结果显示空态文案', () => {
+  const one = (query: string): number => {
+    const { container } = render(<LutThumbGrid {...baseProps()} query={query} />);
+    const n = container.querySelectorAll('.lut-tile').length;
+    cleanup();
+    return n;
+  };
+  expect(one(' night ')).toBe(1);
+  expect(one('film')).toBe(1);
+  expect(one('PORTRAIT')).toBe(1);
+  expect(one('人像')).toBe(1);
+  const { container } = render(<LutThumbGrid {...baseProps()} query="zzz" />);
   expect(container.querySelectorAll('.lut-tile')).toHaveLength(0);
   expect(screen.getByText('没有匹配的预设')).toBeTruthy();
+});
+
+test('滚动区有未显示内容时标记底部渐隐；滚到底后改标顶部渐隐', () => {
+  const { container } = render(<LutThumbGrid {...baseProps()} />);
+  const wrap = container.querySelector('.lut-scrollwrap') as HTMLElement;
+  const sc = container.querySelector('.lut-scroll') as HTMLElement;
+  // 内容放得下：两侧都不渐隐
+  expect(wrap.dataset.moreBottom).toBe('0');
+  expect(wrap.dataset.moreTop).toBe('0');
+  Object.defineProperty(sc, 'scrollHeight', { value: 500, configurable: true });
+  Object.defineProperty(sc, 'clientHeight', { value: 200, configurable: true });
+  Object.defineProperty(sc, 'scrollTop', { value: 0, configurable: true });
+  fireEvent.scroll(sc);
+  expect(wrap.dataset.moreBottom).toBe('1');
+  expect(wrap.dataset.moreTop).toBe('0');
+  Object.defineProperty(sc, 'scrollTop', { value: 300, configurable: true });
+  fireEvent.scroll(sc);
+  expect(wrap.dataset.moreBottom).toBe('0');
+  expect(wrap.dataset.moreTop).toBe('1');
 });
 
 test('busy 时点击仍触发两回调（写入拦截是父层职责）', () => {

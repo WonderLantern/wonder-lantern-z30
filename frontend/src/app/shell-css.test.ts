@@ -50,19 +50,75 @@ test('Modal 玻璃：radius 18 + glass-modal + 双前缀 + @supports 实底退�
   expect(css).toMatch(/\.modal-overlay\s*\{[^}]*rgba\(10, 10, 12, 0\.45\)/s);
 });
 
-test('LUT 布局 CSS：右栏 366px 两栏 + 899px 断点 + 槽位条 8 列', () => {
+test('排版基线（主题样张 body/.app）：body 无外边距 + 系统字体栈，应用 13.5px/1.5', () => {
+  // 样张：body margin 0、系统字体栈；.app font-size 13.5px。缺了它们，窗口四周会露出
+  // 浏览器默认的 8px 白边，按钮与输入框落到浏览器默认的 16px 字。
+  const tokens = tokensCss();
+  expect(tokens).toMatch(/\bbody\s*\{[^}]*margin:\s*0/s);
+  expect(tokens).toMatch(/\bbody\s*\{[^}]*font:\s*14px\/1\.5 -apple-system/s);
+  expect(tokens).toContain('"Segoe UI"');
+  expect(tokens).toContain('"PingFang SC"');
+  expect(tokens).toContain('"Microsoft YaHei UI"');
   const css = sharedCss();
-  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*1fr\s+366px/s);
-  expect(css).toMatch(/@media \(max-width:\s*899px\)[\s\S]*\.lut-cols\s*\{[^}]*grid-template-columns:\s*1fr/);
-  // 断点内槽位条从 16 列降为 8 列（原型窄屏规则）
-  expect(css).toMatch(/@media \(max-width:\s*899px\)[\s\S]*\.slotstrip\s*\{[^}]*repeat\(8, 1fr\)/);
+  expect(css).toMatch(/\n\.app\s*\{[^}]*font-size:\s*13\.5px/s);
+  expect(css).toMatch(/\n\.app\s*\{[^}]*line-height:\s*1\.5/s);
+});
+
+test('LUT 布局 CSS：右栏 366px + 两卡等高 + 899px 断点', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) 366px/s);
+  // 两卡等高：网格取默认 stretch，.lut-cols 不许再写 align-items: start
+  //（那会让选 LUT 卡只包住自身内容，比预览卡矮一大截）
+  expect(css).not.toMatch(/\.lut-cols\s*\{[^}]*align-items:\s*start/s);
+  // 选 LUT 卡是纵向弹性容器：头行 / 缩略图区（吃掉剩余高度）/ 脚注
+  expect(css).toMatch(/\.lut-page \.panel\.lut-pick\s*\{[^}]*flex-direction:\s*column/s);
+  expect(css).toMatch(/\.lut-page \.lut-scrollwrap\s*\{[^}]*position:\s*relative/s);
+  // 滚动容器绝对定位撑满外层：不参与卡片自身的高度计算，卡片高度由预览卡决定
+  expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*position:\s*absolute/s);
+  expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*inset:\s*-2px/s);
+  expect(css).toMatch(/@media \(max-width:\s*899px\)\s*\{\s*\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);?\s*\}/s);
+  // 单栏时没有预览卡定高，缩略图区给定高度（原型 .wl-grid 的 max-height 300px）
+  expect(css).toMatch(/@media \(max-width:\s*899px\)[\s\S]*?\.lut-page \.lut-scrollwrap\s*\{[^}]*height:\s*300px/s);
+});
+
+test('缩略图区 CSS：无滚动条 + 渐隐提示 + 瓦片不横向溢出', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*overflow-y:\s*auto/s);
+  expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*overflow-x:\s*hidden/s);
+  // 滚动条隐藏（Chromium 121+ 的标准属性 + 旧 WebKit 伪元素），滚轮与键盘仍可滚
+  expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*scrollbar-width:\s*none/s);
+  expect(css).toMatch(/\.lut-page \.lut-scroll::-webkit-scrollbar\s*\{[^}]*display:\s*none/s);
+  // 渐隐层：不拦截指针；只在对应方向还有未显示内容时出现；颜色收到卡片底
+  expect(css).toMatch(/\.lut-page \.lut-fade\s*\{[^}]*pointer-events:\s*none/s);
+  expect(css).toMatch(/\.lut-page \.lut-scrollwrap\[data-more-bottom='1'\]\s*>\s*\.lut-fade\.b\s*\{[^}]*opacity:\s*1/s);
+  expect(css).toMatch(/\.lut-page \.lut-scrollwrap\[data-more-top='1'\]\s*>\s*\.lut-fade\.t\s*\{[^}]*opacity:\s*1/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\.b\s*\{[^}]*linear-gradient\(transparent,\s*var\(--panel\)\)/s);
+  // 5 列轨道最小宽 0；缩略图边框算进宽度——前端没有全局 box-sizing reset，
+  // content-box 下 width:100% + 2px 边框会让每格向右溢出 4px（横向滚动条的来源）
+  expect(css).toMatch(/\.lut-page \.lut-grid5\s*\{[^}]*repeat\(5,\s*minmax\(0, 1fr\)\)/s);
+  expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*box-sizing:\s*border-box/s);
+  expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*border:\s*2px solid transparent/s);
+});
+
+test('卡片头行 CSS：标题 14px、切换按钮带轨道底、搜索框靠右', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.lut-page \.lut-ch\s*\{[^}]*display:\s*flex/s);
+  expect(css).toMatch(/\.lut-page \.lut-ch b\s*\{[^}]*font-size:\s*14px/s);
+  // 原型 .wl-seg：轨道底 + 发丝线；选中段用卡片底色浮起
+  expect(css).toMatch(/\.lut-page \.seg-row\s*\{[^}]*background:\s*var\(--elev\)/s);
+  expect(css).toMatch(/\.lut-page \.seg-row\s*\{[^}]*border:\s*1px solid var\(--hairline\)/s);
+  expect(css).toMatch(/\.lut-page \.seg\.on\s*\{[^}]*background:\s*var\(--panel\)/s);
+  expect(css).toMatch(/\.lut-page \.seg\.on\s*\{[^}]*box-shadow:/s);
+  // 搜索框靠头行右端，宽度算进边框
+  expect(css).toMatch(/\.lut-page \.lut-search\s*\{[^}]*margin-left:\s*auto/s);
+  expect(css).toMatch(/\.lut-page \.lut-search\s*\{[^}]*box-sizing:\s*border-box/s);
 });
 
 test('LUT 左栏皮肤：面板/缩略图瓦片选中态/主按钮/工具类', () => {
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.panel\s*\{[^}]*border-radius:\s*11px/s);
   // 缩略图瓦片选中态：3:2 底板 + 2px 边框（原型 .wl-tile/.wl-th 值）
-  expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*aspect-ratio:\s*3\/2/s);
+  expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*aspect-ratio:\s*3\s*\/\s*2/s);
   expect(css).toMatch(/\.lut-page \.lut-tile\.on \.lut-th\s*\{[^}]*border-color:\s*var\(--accent\)/s);
   expect(css).toMatch(/\.lut-page \.lut-tile\.lut-focus:not\(\.on\) \.lut-th\s*\{[^}]*border-color:\s*var\(--ink-3\)/s);
   expect(css).toMatch(/\.lut-page \.go\s*\{[^}]*background:\s*var\(--accent\)/s);
@@ -72,34 +128,60 @@ test('LUT 左栏皮肤：面板/缩略图瓦片选中态/主按钮/工具类', (
   expect(css).toContain('.slot-cell.filled');
 });
 
-test('槽位条 CSS：16 列网格 + 新槽位琥珀描边 + 云创旧类原文保留', () => {
+test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态标签', () => {
   const css = sharedCss();
-  expect(css).toMatch(/\.lut-page \.slotstrip\s*\{[^}]*repeat\(16, 1fr\)/s);
-  expect(css).toMatch(/\.lut-page \.ss-th\s*\{[^}]*aspect-ratio:\s*3\/2/s);
+  expect(css).toMatch(/\.lut-page \.ss-rack\s*\{[^}]*grid-template-columns:\s*repeat\(8,\s*minmax\(0, 1fr\)\)/s);
+  expect(css).toMatch(/\.lut-page \.ss-th\s*\{[^}]*aspect-ratio:\s*3\s*\/\s*2/s);
+  expect(css).toMatch(/\.lut-page \.ss-th\s*\{[^}]*box-sizing:\s*border-box/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\.new \.ss-th\s*\{[^}]*inset 0 0 0 2px var\(--accent\)/s);
-  expect(css).toMatch(/\.lut-page \.ss-cell\.new em\s*\{[^}]*background:\s*var\(--accent\)/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\.empty \.ss-th\s*\{[^}]*dashed/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\.new \.ss-stt\s*\{[^}]*background:\s*var\(--accent\)/s);
+  // 名称行截断；旧的单行 16 列槽位条退役
+  expect(css).toMatch(/\.lut-page \.ss-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
+  expect(css).not.toContain('.slotstrip');
   // 云创页独占的旧规则逐字还在
   expect(css).toMatch(/\.slots-grid\s*\{[^}]*minmax\(88px/s);
   expect(css).toContain('.slot-cell.filled');
+});
+
+test('预览帧 CSS：3:2 定帧 + 画布填满并等比收纳（不按位图固有尺寸撑破卡片）', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.cmp,\s*\n\.pv-frame\s*\{[^}]*aspect-ratio:\s*3 \/ 2/s);
+  expect(css).toMatch(/\.cmp,\s*\n\.pv-frame\s*\{[^}]*overflow:\s*hidden/s);
+  expect(css).toMatch(/\.cmp-left,\s*\n\.cmp-right\s*\{[^}]*position:\s*absolute/s);
+  expect(css).toMatch(/\.cmp-left canvas,\s*\n\.cmp-right canvas,\s*\n\.pv-frame > canvas\s*\{[^}]*object-fit:\s*contain/s);
+  // 对比角标是 DOM 胶囊（画布内绘制的标签在卡片尺寸下只有 ~7.5px），不拦截指针
+  expect(css).toMatch(/\.cmp-tag\s*\{[^}]*pointer-events:\s*none/s);
+  expect(css).toMatch(/\.cmp-tag\.l\s*\{[^}]*left:\s*8px/s);
+  expect(css).toMatch(/\.cmp-tag\.r\s*\{[^}]*right:\s*8px/s);
 });
 
 test('pv 皮肤作用域与固定色', () => {
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*background:\s*var\(--pv-bg\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*border-color:\s*var\(--pv-line\)/s);
-  // 预览卡照片名行走 pv 深色皮肤，弹窗（body 层）走全局规则
+  // 预览卡头行与照片名行走 pv 深色皮肤，弹窗（body 层）走全局规则
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.lut-ch b\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.lut-ch \.note\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-pmeta\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-pmeta b\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.faint\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
+  // 「换一张自己的照片」是照片名行里的文字链接（原型 .wl-pmeta span），不是一整行按钮
+  expect(css).toMatch(/\n\.pv-own\s*\{[^}]*background:\s*none/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-own\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
+  // 照片名过长时截断，不把链接挤出卡片
+  expect(css).toMatch(/\.pv-pmeta b\s*\{[^}]*text-overflow:\s*ellipsis/s);
+  // 预览卡头行是卡片头（.lut-ch），不再是没有任何布局规则的裸 <h2>
+  expect(css).not.toMatch(/\.panel\.pv h2/);
+  // 照片名行：原型 .wl-pmeta（基线对齐，名称 14px，说明 11px）
   expect(css).toMatch(/\.pv-pmeta\s*\{[^}]*display:\s*flex/s);
+  expect(css).toMatch(/\.pv-pmeta b\s*\{[^}]*font-size:\s*14px/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.cmp-handle\s*\{/s);
 });
 
-test('LUT 布局对齐：blk-head 统计头、写入卡、弹窗主按钮', () => {
+test('LUT 布局对齐：写入卡、弹窗主按钮；旧版页面的作用域死规则已清', () => {
   const css = sharedCss();
-  expect(css).toMatch(/\.lut-page \.blk-head\s*\{[^}]*justify-content:\s*space-between/s);
-  expect(css).toMatch(/\.lut-page \.blk-head \.t\s*\{/s);
-  expect(css).toMatch(/\.lut-page \.blk-head \.stat\s*\{/s);
-  // 写入卡：sticky 底栏退役，改为槽位条上方独立卡片
+  // 写入卡：sticky 底栏退役，改为槽位架所在的独立卡片（纵向弹性容器）
   expect(css).toMatch(/\.lut-page \.lut-target\s*\{[^}]*flex-direction:\s*column/s);
   expect(css).toMatch(/\.lut-page \.lut-target-row\s*\{/s);
   expect(css).toMatch(/\.lut-page \.lut-path\s*\{[^}]*ui-monospace/s);

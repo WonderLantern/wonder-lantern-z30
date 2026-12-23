@@ -4,7 +4,7 @@
 /* Shared component styles — colors come from app/tokens.css variables only. */
 
 /* app frame — sticky glass header + page slots */
-.app { min-height: 100vh; display: flex; flex-direction: column; }
+.app { min-height: 100vh; display: flex; flex-direction: column; font-size: 13.5px; line-height: 1.5; color: var(--ink); -webkit-font-smoothing: antialiased; }
 .page-slot { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .page-slot[hidden] { display: none; }
 
@@ -93,10 +93,49 @@
 .slot-cell.picked { outline: 2px solid var(--accent); outline-offset: -1px; }
 .slot-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* compare slider */
-.cmp { position: relative; overflow: hidden; border-radius: 10px; background: var(--pv-bg); touch-action: none; }
-.cmp-left, .cmp-right { position: absolute; inset: 0; }
-.cmp-left { position: relative; }
+/* compare slider — the root is the 3:2 frame (prototype .wl-cmp). Both layers fill
+   the frame and get clipped: canvases never size the frame by their intrinsic
+   bitmap, and object-fit keeps non-3:2 photos undistorted. .pv-frame is the same
+   frame for the single-image (no grid yet) state. */
+.cmp,
+.pv-frame {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--pv-bg);
+  user-select: none;
+}
+.cmp { touch-action: none; cursor: ew-resize; }
+.cmp-left,
+.cmp-right { position: absolute; inset: 0; }
+.cmp-left canvas,
+.cmp-right canvas,
+.pv-frame > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+/* before/after corner pills — DOM nodes, so they stay 11px however the bitmap scales
+   (a label painted into a 960px bitmap shows at ~7.5px in the card) */
+.cmp-tag {
+  position: absolute;
+  top: 8px;
+  max-width: 60%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(23, 23, 23, 0.62);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.cmp-tag.l { left: 8px; }
+.cmp-tag.r { right: 8px; }
 .cmp-handle {
   position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px;
   background: var(--accent); cursor: ew-resize;
@@ -135,51 +174,77 @@
 .modal-close:hover { background: var(--elev); color: var(--ink); }
 .modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* photo LUT page — two-column grid + write card */
-.lut-page { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 14px 16px 0; }
-.lut-cols { display: grid; grid-template-columns: 1fr 366px; gap: 14px; align-items: start; }
+/* photo LUT page — two equal-height cards over a full-width write card
+   (prototype .wl-split + the target card). The whole page has to fit the real
+   viewport (1084×761 in the default window): every extra row here pushes the
+   slot rack below the fold. */
+.lut-page { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 8px 16px 12px; }
+/* minmax(0, 1fr): the pick card's track may shrink below its content's min width */
+.lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) 366px; gap: 12px; }
 @media (max-width: 899px) {
-  .lut-cols { grid-template-columns: 1fr; }
+  .lut-cols { grid-template-columns: minmax(0, 1fr); }
 }
 .lut-page .spin { width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
 @keyframes lut-spin { to { transform: rotate(360deg); } }
 .lut-page .progress { height: 5px; border-radius: 999px; background: var(--elev); overflow: hidden; }
 .lut-page .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 
-/* left column skin — panel, mode switch, preset rows, primary button */
-.lut-page .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px; padding: 12px 12px 13px; min-width: 0; }
-.lut-page .field { margin-top: 10px; min-width: 0; }
-.lut-page .lbl { font-size: 12px; font-weight: 600; margin: 2px 2px 6px; }
-.lut-page .blk-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 2px 2px 6px; }
-.lut-page .blk-head .t { font-size: 12px; font-weight: 600; }
-.lut-page .blk-head .stat { font-size: 11px; color: var(--ink-3); }
+/* pick card (prototype .wl-card 选 LUT): header row / thumb scroller / foot. Its
+   height comes from the preview card in the same grid row (grid default stretch):
+   the scroller is absolutely positioned, so it never adds to the card's own
+   height — in the single-column layout the scroller gets a fixed height instead. */
+.lut-page .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px; padding: 12px 14px; min-width: 0; }
+.lut-page .panel.lut-pick { display: flex; flex-direction: column; min-height: 0; }
 .lut-page .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .lut-page .in { height: 34px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink); padding: 0 10px; font: inherit; font-size: 13px; flex: 1; min-width: 0; }
 .lut-page .sel { height: 30px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink); padding: 0 8px; font-size: 12.5px; max-width: 200px; }
 
-.lut-page .seg-row { display: flex; gap: 6px; margin-bottom: 10px; }
-.lut-page .seg { font-size: 13px; padding: 6px 13px; border-radius: 8px; border: none; background: none; color: var(--ink-2); cursor: pointer; }
-.lut-page .seg.on { background: var(--elev); color: var(--ink); font-weight: 600; }
+/* card header row (prototype .wl-ch): title + mode switch + search pinned right */
+.lut-page .lut-ch { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; min-width: 0; }
+.lut-page .lut-ch b { font-size: 14px; font-weight: 600; white-space: nowrap; }
+.lut-page .lut-ch .note { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+/* mode switch (prototype .wl-seg): a recessed track; the chosen segment lifts to the
+   card colour (inset ring keeps it visible on the dark theme's low-contrast track) */
+.lut-page .seg-row { display: inline-flex; flex: none; gap: 2px; padding: 2px; background: var(--elev); border: 1px solid var(--hairline); border-radius: 8px; }
+.lut-page .seg { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 0; background: none; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.lut-page .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
+.lut-page .lut-search { margin-left: auto; flex: 0 1 200px; width: 200px; min-width: 120px; height: 28px; box-sizing: border-box; border: 1px solid var(--hairline); border-radius: 8px; padding: 0 10px; font: inherit; font-size: 12px; color: var(--ink); background: var(--panel); }
+.lut-page .lut-search::placeholder { color: var(--ink-3); }
+.lut-page .lut-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
-.lut-page .lut-ch { display: flex; align-items: center; gap: 10px; margin: 2px 2px 8px; }
-.lut-page .lut-ch b { font-size: 12.5px; font-weight: 600; }
-.lut-page .lut-ch .seg-row { margin-bottom: 0; }
+/* thumb scroller: no visible scrollbar (wheel and keyboard still scroll); a fade at
+   the bottom (or top) hints at more content only while some is still out of view.
+   The scroller sits 2px outside the wrapper so focus rings are not clipped. */
+.lut-page .lut-scrollwrap { position: relative; flex: 1 1 auto; min-height: 120px; }
+.lut-page .lut-scroll { position: absolute; inset: -2px; padding: 2px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.lut-page .lut-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.lut-page .lut-fade { position: absolute; left: 0; right: 0; height: 40px; opacity: 0; pointer-events: none; }
+.lut-page .lut-fade.t { top: 0; background: linear-gradient(var(--panel), transparent); }
+.lut-page .lut-fade.b { bottom: 0; background: linear-gradient(transparent, var(--panel)); }
+.lut-page .lut-scrollwrap[data-more-bottom='1'] > .lut-fade.b { opacity: 1; }
+.lut-page .lut-scrollwrap[data-more-top='1'] > .lut-fade.t { opacity: 1; }
+@media (max-width: 899px) {
+  .lut-page .lut-scrollwrap { flex: none; height: 300px; }
+}
 
-.lut-page .lut-grid5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; max-height: 300px; overflow-y: auto; min-width: 0; }
+/* preset tiles (prototype .wl-tile / .wl-th): the frame's 2px border counts toward
+   its width — there is no global box-sizing reset, and content-box made every tile
+   overflow 4px to the right (the horizontal scrollbar) */
+.lut-page .lut-grid5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
 .lut-page .lut-tile { position: relative; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; color: inherit; min-width: 0; }
-.lut-page .lut-th { display: block; width: 100%; aspect-ratio: 3/2; border-radius: 8px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); background: var(--elev); }
+.lut-page .lut-th { display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px var(--glass-hairline); background: var(--elev); overflow: hidden; }
+.lut-page .lut-th > canvas { display: block; width: 100%; height: 100%; border-radius: 5px; }
 .lut-page .lut-tile.on .lut-th { border-color: var(--accent); }
 .lut-page .lut-tile.lut-focus:not(.on) .lut-th { border-color: var(--ink-3); }
 .lut-page .lut-tn { display: block; font-size: 11px; line-height: 1.3; margin-top: 4px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lut-page .lut-badge { position: absolute; top: 4px; left: 4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; line-height: 18px; font-style: normal; text-align: center; }
 .lut-page .lut-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-2); }
 
-.lut-page .go { font-size: 13px; font-weight: 650; padding: 9px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; }
+.lut-page .go { font-size: 13px; font-weight: 650; padding: 7px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; }
 .lut-page .go:hover { background: var(--amber-press); }
 .lut-page .go:active { transform: translateY(0.5px); }
 .lut-page .go:disabled { opacity: 0.45; cursor: not-allowed; }
 
-.lut-page .muted { color: var(--ink-2); }
 .lut-page .faint { color: var(--ink-3); font-size: 11.5px; }
 .lut-page .mt { margin-top: 10px; }
 .lut-page .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--ink-2); }
@@ -191,36 +256,51 @@
 .lut-page .result h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 13px; }
 .lut-page .result details { margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
 
-/* write card + slot strip */
+/* write card (prototype target card) + the 2×8 slot rack (prototype .wl-rack) */
 .lut-page .lut-target { margin-top: 12px; background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .lut-page .lut-target-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.lut-page .lut-target .lbl { margin: 0 2px; font-size: 14px; font-weight: 600; }
 .lut-page .lut-path { font: 12px ui-monospace, Consolas, monospace; color: var(--ink-3); white-space: nowrap; }
-.lut-page .ss-cap { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink-3); }
-.lut-page .slotstrip { display: grid; grid-template-columns: repeat(16, 1fr); gap: 6px; }
-.lut-page .ss-cell { position: relative; border: 0; background: none; padding: 0; cursor: pointer; font: inherit; min-width: 0; }
-.lut-page .ss-th { display: block; width: 100%; aspect-ratio: 3/2; border-radius: 6px; background: var(--elev); box-shadow: inset 0 0 0 1px var(--hairline); }
+.lut-page .ss-cap { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ink-3); }
+.lut-page .ss-rack { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
+.lut-page .ss-cell { position: relative; display: block; padding: 2px; border: 0; border-radius: 10px; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; min-width: 0; }
+.lut-page .ss-th { position: relative; display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; background: var(--elev); box-shadow: inset 0 0 0 1px var(--hairline); overflow: hidden; }
+.lut-page .ss-th > canvas { display: block; width: 100%; height: 100%; }
 .lut-page .ss-cell.new .ss-th { box-shadow: inset 0 0 0 2px var(--accent); }
-.lut-page .ss-cell em { position: absolute; left: 3px; top: 3px; font-size: 9px; font-weight: 700; line-height: 1; font-style: normal; color: #fff; background: rgba(23, 23, 23, 0.6); padding: 2px 4px; border-radius: 4px; }
-.lut-page .ss-cell.new em { background: var(--accent); color: var(--accent-ink); }
-.lut-page .ss-cell code { display: block; text-align: center; font: 10px/1.5 ui-monospace, Consolas, monospace; color: var(--ink-3); }
-@media (max-width: 899px) {
-  .lut-page .slotstrip { grid-template-columns: repeat(8, 1fr); }
-}
+.lut-page .ss-cell.empty .ss-th { border: 1.5px dashed var(--hairline); box-shadow: none; background: transparent; }
+.lut-page .ss-num { position: absolute; left: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: rgba(23, 23, 23, 0.62); color: #fff; font: 700 10px/1.5 ui-monospace, Consolas, monospace; font-style: normal; }
+.lut-page .ss-cell.empty .ss-num { background: var(--hairline); color: var(--ink-2); }
+.lut-page .ss-stt { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: var(--panel); color: var(--ink-2); font-size: 9.5px; line-height: 1.5; font-style: normal; white-space: nowrap; box-shadow: 0 0 0 1px var(--hairline); }
+.lut-page .ss-cell.new .ss-stt { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+.lut-page .ss-name { display: block; font-size: 10.5px; line-height: 1.35; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
+.lut-page .ss-cell.empty .ss-name { color: var(--ink-3); }
 
-/* preview panel dark skin — fixed charcoal card, pv variant on the LUT page only */
+/* preview panel dark skin — fixed charcoal card (the approved theme's one dark surface) */
 .lut-page .panel.pv { background: var(--pv-bg); border-color: var(--pv-line); }
-.lut-page .panel.pv h2 { color: var(--pv-ink); }
-.lut-page .panel.pv h2 .muted, .lut-page .panel.pv h2 .badc { font-size: 11.5px; font-weight: 400; }
-.lut-page .panel.pv .faint { color: var(--pv-sub); }
+.lut-page .panel.pv .lut-ch { margin-bottom: 8px; }
+.lut-page .panel.pv .lut-ch b { color: var(--pv-ink); }
+.lut-page .panel.pv .lut-ch .note { color: var(--pv-sub); }
 .lut-page .panel.pv .btn.sm { background: rgba(255, 255, 255, 0.06); border-color: var(--pv-line); color: var(--pv-ink); }
 .lut-page .panel.pv .cmp-handle { background: #fff; }
+.lut-page .panel.pv .faint { color: var(--pv-sub); }
 .lut-page .panel.pv .pv-pmeta { color: var(--pv-sub); }
 .lut-page .panel.pv .pv-pmeta b { color: var(--pv-ink); }
+.lut-page .panel.pv .pv-own { color: var(--pv-sub); }
+.lut-page .panel.pv .pv-own:hover { color: var(--pv-ink); }
 
-/* preview meta row + zoom modal actions — global scope, the modal renders at body level */
-.pv-pmeta { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--ink-2); min-width: 0; }
-.pv-pmeta b { color: var(--ink); }
+/* preview meta row (prototype .wl-pmeta): the photo name on the left, the
+   "use my own photo" link pinned right. Global scope — the zoom modal renders
+   at body level. The name truncates instead of pushing the link out. */
+.pv-pmeta { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 0; font-size: 12px; color: var(--ink-2); min-width: 0; }
+.pv-pmeta b { color: var(--ink); font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-own {
+  padding: 0; border: 0; background: none;
+  font: inherit; font-size: 11px; color: var(--ink-3);
+  white-space: nowrap; cursor: pointer;
+}
+.pv-own:hover { color: var(--ink-2); text-decoration: underline; }
 .pv-prow { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.pv-prow .muted { font-size: 12px; color: var(--ink-2); }
 .btn.pri { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 
 /* install page shell — three steps on the left, summary panel on the right */

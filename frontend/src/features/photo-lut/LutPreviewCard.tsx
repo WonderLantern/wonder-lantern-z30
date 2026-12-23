@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* 照片 LUT 页的预览卡（按原型重构）：受控焦点消费 useLutPreview 数据，
-   大图 CompareSlider 左原图右 LUT 层；放大回调交父层开弹窗；换照片走
-   hook 的 loadOwn。busy 由父层决定用途（焦点切换不拦），本组件不禁用。 */
+/* 照片 LUT 页的预览卡（原型 lut-layout-v2 的右卡，照片名行取 slot-assignment 的紧凑形）：
+   卡片头行（标题 + 说明 + 放大）、3:2 预览帧（有网格 = 左原图右 LUT 的对比滑条，
+   否则单图原片）、照片名行（名称 + 「换一张自己的照片 ›」链接）、底部说明。受控焦点
+   消费 useLutPreview 数据；放大回调交父层开弹窗；换照片走 hook 的 loadOwn。帧是定
+   尺寸的，画布永远填满帧——不按位图固有尺寸撑开卡片。 */
 import { useEffect, useMemo, useRef } from 'react';
 import type { ChangeEvent } from 'react';
 import { CompareSlider } from '../../shared/CompareSlider';
 import { t } from '../../i18n/i18n';
-import { applyLutToPixels, paintLabeled, type PixSrc, type PvGrid } from '../preview/pv';
+import { applyLutToPixels, paintPix, type PixSrc, type PvGrid } from '../preview/pv';
 import { gridKey, type LutPreviewData, type LutPreviewFocus } from './useLutPreview';
 
 export interface LutPreviewCardProps {
@@ -31,12 +33,12 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
     [preview.photo, grid],
   );
 
-  // 绘制（每次渲染后重画；jsdom 无 2d 上下文时静默跳过，标签画在各自层上）
+  // 绘制（每次渲染后重画；jsdom 无 2d 上下文时静默跳过。角标是 DOM 胶囊，不画进位图）
   useEffect(() => {
     const pix = preview.photo;
     const right: PixSrc | null = pix && afterData ? { w: pix.w, h: pix.h, data: afterData } : null;
-    paintLabeled(leftRef.current, pix, afterData ? t('pv_before') : '', 'l');
-    paintLabeled(rightRef.current, right, right ? (focus?.name ?? '') : '', 'r');
+    paintPix(leftRef.current, pix);
+    paintPix(rightRef.current, right);
   });
 
   const onOwnFile = (e: ChangeEvent<HTMLInputElement>): void => {
@@ -45,30 +47,34 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
     if (f) preview.loadOwn(f);
   };
 
+  const photoW = preview.photo?.w;
+  const photoH = preview.photo?.h;
   return (
     <div className="panel pv">
-      <h2>
-        {t('pv_title')}
-        <span className="muted">{t('pv_subtitle')}</span>
-        {!afterData && <span className="muted">{t('pv_none')}</span>}
+      <div className="lut-ch">
+        <b>{t('pv_title')}</b>
+        <span className="note">{t('pv_subtitle')}</span>
+        {!afterData ? <span className="note">{t('pv_none')}</span> : null}
         <span className="sp" />
         <button type="button" className="btn sm" onClick={props.onZoom}>{t('pv_zoom')}</button>
-      </h2>
+      </div>
       {afterData ? (
         <CompareSlider
-          left={<canvas ref={leftRef} width={preview.photo?.w} height={preview.photo?.h} />}
-          right={<canvas ref={rightRef} width={preview.photo?.w} height={preview.photo?.h} />}
+          left={<canvas ref={leftRef} width={photoW} height={photoH} />}
+          right={<canvas ref={rightRef} width={photoW} height={photoH} />}
+          labelLeft={t('pv_before')}
+          labelRight={focus?.name ?? ''}
         />
       ) : (
-        <canvas ref={leftRef} width={preview.photo?.w} height={preview.photo?.h} />
+        <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
       )}
+      {/* 照片名行：名称在左、换照片链接靠右（原型 .wl-pmeta）。换照片不单占一行按钮——
+          预览卡要和选 LUT 卡等高，真机视口只有 761px 高，多一行整页就放不下 */}
       <div className="pv-pmeta">
         <b>{focus?.name ?? ''}</b>
-        <span>{t('pv_render_note')}</span>
         {preview.ownBad && <span className="badc">{t('pv_own_bad')}</span>}
-      </div>
-      <div className="pv-prow">
-        <button type="button" className="btn" onClick={() => fileRef.current?.click()}>{t('pv_own')}</button>
+        <span className="sp" />
+        <button type="button" className="pv-own" onClick={() => fileRef.current?.click()}>{t('pv_own_link')}</button>
         <input ref={fileRef} type="file" accept="image/*" hidden onChange={onOwnFile} />
       </div>
       <div className="faint mt">{t('pv_note')}</div>

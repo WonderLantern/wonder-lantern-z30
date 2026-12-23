@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* 照片 LUT 页（按最初原型 lut-layout-v2 重构）：左卡 = 选 LUT（缩略图网格 +
-   搜索 + 内置/.cube 两 tab）+ 进度与结果；右卡 = 效果预览（LutPreviewCard）；
-   下方独立写入卡 = 写入到 + 目标行 + 槽位条（点格子改起始槽位）。页面由 App
-   常驻隐藏挂载（hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页
-   存活一致。缩略图与预览数据来自 useLutPreview（preview_lut 批量取网格）。 */
+/* 照片 LUT 页（按最初原型重构：布局 = lut-layout-v2，槽位区 = slot-assignment 的
+   2×8 槽位架）：上排两卡等高——左卡 = 选 LUT（头行：标题 + 内置/.cube 切换 +
+   搜索；缩略图滚动区；脚注），右卡 = 效果预览（LutPreviewCard）；下方独立写入卡 =
+   写入到 + 目标行 + 槽位架（点格子改起始槽位）+ 写入进度与结果。页面由 App 常驻
+   隐藏挂载（hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页存活一致。
+   缩略图与预览数据来自 useLutPreview（preview_lut 批量取网格）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi, has, msgOf, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, BuiltinLut, LutSlot } from '../../bridge/types';
@@ -24,7 +25,7 @@ import { t, tl, useLang } from '../../i18n/i18n';
 import { AccessCallout } from '../../shared/AccessCallout';
 import { TargetCard } from '../../shared/TargetCard';
 import { LutPreviewCard } from './LutPreviewCard';
-import { LutSlotStrip } from './LutSlotStrip';
+import { LutSlotRack, type LutWrite } from './LutSlotRack';
 import { LutThumbGrid } from './LutThumbGrid';
 import { LutZoomModal } from './LutZoomModal';
 import { firstFreeLutSlot, foldRange, LUT_SLOTS, lutName, lutOverflow, pad2 } from './lutState';
@@ -49,6 +50,13 @@ interface LutResult {
 type LutItem = { cube: false; id: string; title: string; zh: string; en: string }
   | { cube: true; id: undefined; title: string; name: string };
 
+/** 选 LUT 脚注的写入目标（原型 wl-foot「写入 槽位 03、槽位 04」的折叠形）：
+    一个 = 槽位 03，多个 = 槽位 03–04（en-dash，与「将写入 LUT02–03」同款）。 */
+function slotRangeLabel(slot: number, count: number): string {
+  const from = t('lut_slot_of', { n: pad2(slot) });
+  return count <= 1 ? from : `${from}–${pad2(slot + count - 1)}`;
+}
+
 /** 旧 targetPath()：构建页当前目标，access 授权后需要联动重查。 */
 function currentTargetPath(): string {
   const st = targetStore.getState();
@@ -71,6 +79,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
 
   const [mode, setMode] = useState<'builtin' | 'cube'>('builtin');
   const [picked, setPicked] = useState<string[]>([]);
+  const [query, setQuery] = useState('');
   const [cubePath, setCubePath] = useState('');
   const [cubeInfo, setCubeInfo] = useState<CubeInfo | null>(null);
   const [cubeError, setCubeError] = useState<Record<string, unknown> | null>(null);
@@ -285,11 +294,21 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     return { slot: k + 1, exists: !!s?.exists, title: s?.title };
   });
   const usedSlots = slotItems.filter(s => s.exists).length;
+  /** 槽位架的待写入项：从起始槽位起按顺序落槽，显示名给格子、内置 id 取缩略图。 */
+  const writes: LutWrite[] = items.map(it => (it.cube
+    ? { name: it.title || it.name, builtinId: '' }
+    : { name: lutName(it, lang), builtinId: it.id }));
+  /** 卡上已有槽位的缩略图：卡上 LUT 标题与某个内置预设的标题一致时取该预设的图；
+      其余（cube 写入的、别的版本写的）效果未知，不画。 */
+  const cardThumbOf = (title: string): PixSrc | null => {
+    const p = builtinLuts.find(x => x.title === title);
+    return p ? thumbOf(p.id) : null;
+  };
 
   return (
     <div className="lut-page">
     <div className="lut-cols">
-    <div className="panel">
+    <div className="panel lut-pick">
       <div className="lut-ch">
         <b>{t('lut_pick_head')}</b>
         <div className="seg-row" role="tablist" aria-label={t('tab_lut')}>
@@ -312,14 +331,27 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
             {t('lut_cube')}
           </button>
         </div>
+        {mode === 'builtin' ? (
+          // 搜索框在头行右端（原型 .wl-search margin-left:auto），不占缩略图网格的格子
+          <input
+            className="lut-search"
+            type="text"
+            data-testid="lut-search"
+            placeholder={t('lut_search_ph')}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+          />
+        ) : null}
       </div>
 
       {mode === 'builtin' ? (
-        <div>
+        <>
           <LutThumbGrid
             luts={builtinLuts}
             picked={picked}
             focusId={focus?.kind === 'builtin' ? focus.ref : ''}
+            startSlot={slot}
+            query={query}
             canThumb={canThumb}
             thumbOf={thumbOf}
             busy={busy}
@@ -328,14 +360,16 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
           />
           <div className="lut-foot">
             <span>
-              {picked.length ? t('lut_foot', { n: picked.length, d: pad2(slot) }) : t('lut_foot_empty')}
+              {picked.length
+                ? t('lut_foot', { n: picked.length, d: slotRangeLabel(slot, picked.length) })
+                : t('lut_foot_empty')}
             </span>
             <span className="sp" />
             <button type="button" className="btn sm" disabled={busy} onClick={() => { setPicked([]); setResult(null); }}>
               {t('clear')}
             </button>
           </div>
-        </div>
+        </>
       ) : (
         <div>
           <div className="row">
@@ -360,34 +394,6 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
           </div>
         </div>
       )}
-
-      {prog ? (
-        <div className="mt">
-          <div className="mono">{t('lut_batch', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</div>
-          <div className="progress"><i style={{ width: `${Math.round((prog.cur * 100) / prog.total)}%` }} /></div>
-        </div>
-      ) : null}
-
-      {result ? (
-        !result.written.length && result.errors.length ? (
-          <div className="result bad">
-            <h3>✗ {t('failed_t')}</h3>
-            {result.errors.map((e, i) => <div key={i}>{e}</div>)}
-          </div>
-        ) : (
-          <div className="result ok">
-            <h3>
-              <span className="okc">✓</span>
-              {t('lut_done', { n: result.written.length })}
-              <span className="sp" />
-              <button type="button" className="btn sm" onClick={() => void bridge.open_folder(result.folder)}>{t('open')}</button>
-            </h3>
-            <ol>{tl(local ? 'next_lut_local' : 'next_lut').map((s, i) => <li key={i}>{s}</li>)}</ol>
-            {result.errors.length ? <div className="badc">{result.errors.map((e, i) => <div key={i}>{e}</div>)}</div> : null}
-            <details><summary>{t('details')}</summary>{result.written.join('\n')}</details>
-          </div>
-        )
-      ) : null}
     </div>
     <LutPreviewCard focus={focus} preview={preview} busy={busy} onZoom={() => setZoomOpen(true)} />
     </div>
@@ -448,16 +454,45 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         </div>
       ) : null}
 
-      <LutSlotStrip
+      <LutSlotRack
         slotsInfo={slotItems}
         startSlot={slot}
-        count={count}
-        pickedIds={picked}
+        writes={writes}
         canThumb={canThumb}
         thumbOf={thumbOf}
+        cardThumbOf={cardThumbOf}
         usedCount={usedSlots}
         onPick={pickSlot}
       />
+
+      {/* 写入的进度与结果跟着写入按钮，落在写入卡里（不挤占与预览卡等高的选 LUT 卡） */}
+      {prog ? (
+        <div className="mt">
+          <div className="mono">{t('lut_batch', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</div>
+          <div className="progress"><i style={{ width: `${Math.round((prog.cur * 100) / prog.total)}%` }} /></div>
+        </div>
+      ) : null}
+
+      {result ? (
+        !result.written.length && result.errors.length ? (
+          <div className="result bad">
+            <h3>✗ {t('failed_t')}</h3>
+            {result.errors.map((e, i) => <div key={i}>{e}</div>)}
+          </div>
+        ) : (
+          <div className="result ok">
+            <h3>
+              <span className="okc">✓</span>
+              {t('lut_done', { n: result.written.length })}
+              <span className="sp" />
+              <button type="button" className="btn sm" onClick={() => void bridge.open_folder(result.folder)}>{t('open')}</button>
+            </h3>
+            <ol>{tl(local ? 'next_lut_local' : 'next_lut').map((s, i) => <li key={i}>{s}</li>)}</ol>
+            {result.errors.length ? <div className="badc">{result.errors.map((e, i) => <div key={i}>{e}</div>)}</div> : null}
+            <details><summary>{t('details')}</summary>{result.written.join('\n')}</details>
+          </div>
+        )
+      ) : null}
 
       {tgt.drives.length === 0 ? <div className="faint mt">{t('no_card_tab')}</div> : null}
       {access ? <AccessCallout result={access} onRetry={() => checkLut(true)} /> : null}

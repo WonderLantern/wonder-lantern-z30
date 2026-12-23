@@ -71,8 +71,14 @@
   --ok: #3ccf7a;
 }
 
-/* 页面底色与前景走 token（旧页 body 底色的等价物；深色 #1c1c1e）。 */
+/* 页面底色与前景走 token（旧页 body 底色的等价物；深色 #1c1c1e）。排版基线取主题
+   样张：body 无外边距（否则窗口四周露出浏览器默认的 8px 白边）+ 系统字体栈。 */
 body {
+  margin: 0;
   background: var(--canvas);
   color: var(--ink);
+  font: 14px/1.5 -apple-system, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
 }
+
+/* 应用内滚动条一律细条（主题样张 .appscroll）；需要完全隐藏的在组件里另写 none。 */
+:root { scrollbar-width: thin; }
