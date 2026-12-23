@@ -4,6 +4,7 @@
 /* The feature picker (old featBox + renderFeatures 1149–1165 + handlers
    1998–2012): everything toggle and preset chips. The experimental mods
    moved to the page's advanced section (AdvancedSection). */
+import { useState } from 'react';
 import { t, useLang } from '../../i18n/i18n';
 import { appStore, useAppValue } from '../../state/appStore';
 
@@ -20,6 +21,8 @@ export function FeaturePicker(): JSX.Element | null {
   const states = useAppValue(s => s.states);
   const customOpen = useAppValue(s => s.customOpen);
   const lang = useLang();
+  // 列表下方固定说明区：默认全部功能总说明，悬停/点击预设后跟随该功能。
+  const [descId, setDescId] = useState('full');
   if (!info) return null;
   const full = !!states.full;
   const toggleEverything = (): void => {
@@ -42,6 +45,7 @@ export function FeaturePicker(): JSX.Element | null {
         className={`everything${full ? ' on' : ''}`}
         role="button"
         tabIndex={0}
+        onMouseEnter={() => setDescId('full')}
         onClick={e => { if (!(e.target as HTMLElement).closest('[data-custom]')) toggleEverything(); }}
       >
         <div className="sw" />
@@ -63,12 +67,15 @@ export function FeaturePicker(): JSX.Element | null {
             key={n}
             className={`feat${(full ? (info.full ?? []).includes(n) : !!states[n]) ? ' on' : ''}`}
             title={info.labels?.[lang]?.[n] ?? ''}
-            onClick={() => pickPreset(n)}
+            onMouseEnter={() => setDescId(n)}
+            onFocus={() => setDescId(n)}
+            onClick={() => { setDescId(n); pickPreset(n); }}
           >
             {info.titles[lang]?.[n] ?? n}
           </button>
         ))}
       </div>
+      <div className="feat-desc">{info.labels?.[lang]?.[descId] ?? ''}</div>
     </div>
   );
 }

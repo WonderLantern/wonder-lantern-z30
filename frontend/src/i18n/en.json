@@ -43,6 +43,8 @@
   "src_wait": "Checking…",
   "src_missing": "✗ File not found",
   "src_bad": "✗ Not the original Z30 C 1.20",
+  "fw_download_link": "Download firmware from Nikon's website",
+  "fw_download_hint": "Put the downloaded file next to the app (same folder) and it will be picked up automatically",
   "src_empty": "",
   "no_card": "Insert a memory card",
   "no_card_sub": "No card found; it is selected once inserted",
