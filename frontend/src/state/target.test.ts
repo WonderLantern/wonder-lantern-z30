@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
+/* target 纯函数：路径/卡状态判定（既有）+ installPhaseOf 真值表（每行一条测试）。 */
 import { expect, test } from 'vitest';
 import type { CardInfo } from '../bridge/types';
-import { cardStatusOf, joinPath, nextActionOf, outputPath } from './target';
+import { cardStatusOf, installPhaseOf, joinPath, nextActionOf, outputPath } from './target';
 
 test('outputPath 保留 /Volumes/ 卷名尾空格，其余 trim', () => {
   expect(outputPath('/Volumes/NIKON Z 30 ')).toBe('/Volumes/NIKON Z 30 ');
@@ -47,4 +48,37 @@ test('nextActionOf：匹配→patch，不匹配默认 loader、override 时 patc
   expect(nextActionOf({ ok: false, status: 'access' }, null, true)).toBeNull();
   expect(nextActionOf(null, null, true)).toBeNull();
   expect(nextActionOf(match, null, false)).toBeNull();
+});
+
+/** 最小卡对象字面量：只含 installPhaseOf 读取的字段。 */
+function card(over: Partial<CardInfo>): CardInfo {
+  return { ok: true, ...over };
+}
+
+test("installPhaseOf：source 'none' + missing + 无 WL.PATCH → fresh", () => {
+  expect(installPhaseOf(card({ status: 'missing', source: 'none', has_patch: false }))).toBe('fresh');
+});
+
+test("installPhaseOf：source 'WL-LOADER.JSON' + present + 无 WL.PATCH → awaiting-camera", () => {
+  expect(installPhaseOf(card({ status: 'present', source: 'WL-LOADER.JSON', has_patch: false }))).toBe('awaiting-camera');
+});
+
+test("installPhaseOf：source 'WL.LOG' + match + 无 WL.PATCH → patch-first", () => {
+  expect(installPhaseOf(card({ status: 'match', source: 'WL.LOG', has_patch: false }))).toBe('patch-first');
+});
+
+test("installPhaseOf：source 'WL.LOG' + match + 有 WL.PATCH → patch-update", () => {
+  expect(installPhaseOf(card({ status: 'match', source: 'WL.LOG', has_patch: true }))).toBe('patch-update');
+});
+
+test("installPhaseOf：source 'WL.LOG (legacy)' + legacy + 无 WL.PATCH → patch-first", () => {
+  expect(installPhaseOf(card({ status: 'legacy', source: 'WL.LOG (legacy)', has_patch: false }))).toBe('patch-first');
+});
+
+test("installPhaseOf：source 'WL-LOADER.JSON' + mismatch + 有 WL.PATCH → loader-refresh（mismatch 优先）", () => {
+  expect(installPhaseOf(card({ status: 'mismatch', source: 'WL-LOADER.JSON', has_patch: true }))).toBe('loader-refresh');
+});
+
+test("installPhaseOf：病理组合 source 'none' + unknown + 有 WL.PATCH → fresh（无运行记录不据 WL.PATCH 判定）", () => {
+  expect(installPhaseOf(card({ status: 'unknown', source: 'none', has_patch: true }))).toBe('fresh');
 });

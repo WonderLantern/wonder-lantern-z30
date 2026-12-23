@@ -45,3 +45,20 @@ export function nextActionOf(card: CardInfo | null, override: OverrideChoice, su
   if (st === 'mismatch') return override === 'patch' ? 'patch' : 'loader';
   return override === 'patch' ? 'patch' : 'loader';
 }
+
+/** The install flow reduced to three moments plus the loader-refresh
+ *  exception, judged from the card's loader record: nothing yet (fresh),
+ *  written but the camera has not run it (awaiting-camera), the camera ran
+ *  it without a patch on the card (patch-first) or with one (patch-update);
+ *  a version mismatch always demands a loader refresh first. A pathologic
+ *  reply (WL.PATCH present but no run record) does not count as ran. */
+export type InstallPhase = 'fresh' | 'awaiting-camera' | 'patch-first' | 'patch-update' | 'loader-refresh';
+
+export function installPhaseOf(card: CardInfo): InstallPhase {
+  if (card.status === 'mismatch') return 'loader-refresh';
+  const source = card.source ?? 'none';
+  const ran = source !== 'none' && source !== 'WL-LOADER.JSON';
+  if (ran) return card.has_patch === true ? 'patch-update' : 'patch-first';
+  if (source === 'WL-LOADER.JSON') return 'awaiting-camera';
+  return 'fresh';
+}
