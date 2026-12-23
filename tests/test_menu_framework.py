@@ -91,7 +91,7 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 985, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
         self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'plutst', 'np3', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
-                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'star', 'status']))
+                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'star', 'status', 'jumpcf']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):
@@ -103,7 +103,7 @@ class MenuFrameworkTests(unittest.TestCase):
         # Category rows run the label to the right edge; the status and sound rows keep a value column.
         self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, True, False])
         photo = menu['pages']['970']
-        self.assertEqual(photo['count'], 4)   # aspect, zebra, NEF, ISO double press
+        self.assertEqual(photo['count'], 5)   # aspect, zebra, NEF, ISO double press, AF jump confirm
         self.assertTrue(photo['back_icon'])
         self.assertEqual(photo['title_index'], menu['category_pages']['photo']['title_slot'])
         self.assertTrue(all(r[0] < r[2] for r in photo['value_rectangles']))
@@ -112,7 +112,7 @@ class MenuFrameworkTests(unittest.TestCase):
     def test_sound_alone_and_with_pages(self):
         alone = self.build('shutter-sound')['features']
         self.assertIs(alone['shutter_sound'], alone['menu_framework'])
-        self.assertEqual(alone['menu_framework']['menu_categories'], [])
+        self.assertEqual([c['key'] for c in alone['menu_framework']['menu_categories']], ['status', 'sound'])
         grouped = self.build(['shutter-sound', 'photo-zebra'])['features']['menu_framework']
         self.assertEqual([c['key'] for c in grouped['menu_categories']], ['status', 'zebra', 'sound'])
 
@@ -136,7 +136,16 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertEqual(menu['menu_paths']['status'][0]['opens'], STATUS_INDEX)
         zebra = self.build('photo-zebra')['features']['menu_framework']['status_page']
         self.assertEqual((zebra['rows'], zebra['features']), (list(STATUS_ROWS), 1))
-        self.assertIsNone(self.build('shutter-sound')['features']['menu_framework']['status_page'])
+        self.assertEqual(self.build('shutter-sound')['features']['menu_framework']['status_page']['rows'], list(STATUS_ROWS))
+
+    def test_status_texts_fit_their_columns(self):
+        from z30_extensions.features.menu.framework import STATUS_INDEX, STATUS_ROWS, STATUS_TEXTS
+        page = self.build('full')['features']['menu_framework']['pages'][str(STATUS_INDEX)]
+        width = lambda box: box[2] - box[0]
+        for row, text in ((0, 'Wonder Lantern Z30'), (1, 'CaCl2 & contributors'), (2, 'WonderLantern')):
+            self.assertGreaterEqual(width(page['value_rectangles'][row]), 20 * len(text), text)
+        for i, key in enumerate(STATUS_ROWS):       # both screens share the boxes
+            self.assertGreaterEqual(width(page['label_rectangles'][i % 8]), 20 * len(STATUS_TEXTS[key]), key)
 
     def test_labels_use_unified_noto_cjk_font(self):
         fonts = self.build('full')['features']['cjk_fonts']

@@ -8,14 +8,42 @@
 | --- | --- |
 | `features/menu/framework.py` | 设定菜单入口行、根页、错误弹窗、照片和视频菜单的直达行、状态块、各页注册与路由钩子（row / getter / route） |
 | `features/menu/ui.py` | 框架函数的代码：`get`、`cas`、`open`、`ensure`、`labels`、`render`、`action`、`getter`、`route`、`show_error`、`page_return`、`dismiss_error` |
+| `features/menu/page.py` | 设置页的公共实现：功能只声明有哪些行（见“声明式设置页”） |
+| `features/menu/scroll.py` | 列表滚动：每屏 8 行，移动窗口和滚动条由原厂列表处理 |
+| `features/menu/picker.py` | 公共选项列表（页 990） |
 | `features/menu/tab.py` | 可选：扩展菜单作为菜单左侧第 8 个标签（见下文） |
-| `features/sound/shutter_sound.py` | 可选的声音部分：函数槽、文字、文件页和开关页、`WL-SOUND.CFG`、声音钩子（shot / config / data） |
-| `features/sound/ui.py` | 声音页的代码片段，由框架在 `sound=True` 时拼入 |
+| `features/sound/shutter_sound.py` | 可选的声音部分：函数槽、报错文字、`WL-SOUND.CFG`、声音钩子（shot / config / data） |
+| `features/sound/ui.py` | 声音设置页的声明 |
 | `features/sound/audio.py` | WAV 读取与校验、播放钩子 |
 
 - `build.py` 的 `MENU_FEATURES` 列出有菜单页的功能。选了其中任何一个，或选了 `shutter-sound`，就会带上框架；声音只在选了 `shutter-sound` 时才有。
 - `shutter_sound.add(plan, ...)` 保留为旧入口，等于 `menu_framework.add(plan, sound=True, ...)`，研究工具仍可直接调用。
 - 构建报告：框架信息在 `features.menu_framework`；带声音时 `features.shutter_sound` 指向同一份报告，并额外带上声音的字段。验证工具都改为读 `menu_framework`，声音自己的工具除外。
+
+## 声明式设置页（2026-12-23）
+
+所有设置页都用 `menu/page.py` 的 `ListPage`，不再各自写打开、文字、滚动、按确定和报错的代码。一个页面这样声明：
+
+```python
+PAGE = ListPage('soft', 983, 'Soft focus',
+                [Pick('Style', STYLES), Pick('Strength', LEVELS, field=8)],
+                slots=(ROOT, VALUE), save=Save(MAGIC, 'WL-SOFT.CFG', ...), wide=True)
+```
+
+| 行 | 用途 |
+| --- | --- |
+| `Option` | 页面自己的一个选项。按确定就保存并返回，当前项标 `*` |
+| `Pick` | 一个单独的设置项。右侧显示当前值，按确定打开公共选项列表 |
+| `Row` | 其他行：右侧文字和按确定的动作由功能提供 |
+
+- 行数不限，超过 8 行自动滚动。只有构建时才知道的地址或额外动作，通过 `prepare(...)` 的参数传入（如 `store`、`saved`、`guard`）。
+- 每页只占两个自己的文字槽：它在上一级页面里的名称和当前值。标题和屏幕上的 8 行共用一组槽 `page_rows`（128–144），只在打开、绘制和滚动时写。从设置页再打开的下一级页面用 `page_rows2`（237–251）。
+- 只有一个 `Pick` 的页面可以用 `direct=True`，在上一级按确定直接打开选项列表（预拍、实况照片、对焦跳动确认）。
+- 声音页也改成了这种页面，原来的开关页（957）和文件页（956）取消，页号保留。音量改为从列表选择，从 25% 到 200% 排列；存储的数值不变。只带声音的构建现在也有根页和状态页。
+
+仍有自己行内容代码的页面：状态页、照片 LUT、云端配色、Mods 两页和选项列表本身，因为它们的行在运行时才知道；滚动部分相同（`menu/scroll.py`）。没有改的：研究用的单页（CMOS 读取、预拍探针、无线、SD LUT、SD 模块宿主等），它们不在 `full` 里。
+
+验证：在模拟器里用相同的操作比较新旧两版的 22 个设置页，844 种情形中有 9 种不同，都是配置值超出范围时：现在显示默认值。`tools/verify_menu_categories.py` 从根页走到每一个页面，并操作声音页的每一行。QEMU（简体，声音 + 高光显示 + 日期水印 + NEF + 陀螺仪的构建）：各页标题、行、数值、`*`、音量和颜色列表、状态页滚动到第 2 屏都正确。`full` 没有在 QEMU 里跑。尚未实机测试。
 
 ## 不带声音时
 

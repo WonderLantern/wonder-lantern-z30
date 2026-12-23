@@ -11,12 +11,12 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate')
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'af-jump-confirm')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate')
+                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'af-jump-confirm')
 # Opt-in builds, not part of full.
 EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority')
 # Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
@@ -31,7 +31,7 @@ MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
 MENU_FEATURES = ('starlight', 'pre-capture', 'live-photo', 'open-gate', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority')
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'af-jump-confirm')
 
 
 def resolve_presets(preset='full'):
@@ -231,7 +231,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
             aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
-            level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features,
+            level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features, jumpcf='af-jump-confirm' in features,
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
@@ -341,6 +341,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'af-tracker' in features:
         from .features.photo.af_tracker import add
         add(plan, plan.aftrk_choice, gyro_autostart=getattr(plan, 'gyro_autostart', None))
+    if 'af-jump-confirm' in features:
+        # After the framework: the stub asks the menu page for its choice.
+        from .features.photo.af_jump_confirm import add
+        add(plan)
     if 'focus-lock' in features:
         from .features.photo.focus_lock import add
         # Card builds with the ready banner share 0x103BC4D0 via overlay_pre_image + overlay_draw_extras.

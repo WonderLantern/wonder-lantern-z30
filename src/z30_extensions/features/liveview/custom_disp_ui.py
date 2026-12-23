@@ -41,31 +41,13 @@ Persisted in Z30/WL.CFG under tag CDS1 (0x31534443).
 import struct
 from types import SimpleNamespace
 
-from ...assembly import assemble, constant as c, invoke as n
+from ...assembly import constant as c, invoke as n
 from ..menu.layout import EMPTY_SLOT, RESULT
+from ..menu.page import ListPage, Pick, Row
 from ..menu.slots import BLOCKS, shared
-from ..menu.ui import list_top
 
 PAGE_INDEX = 981          # takes over Focus & display's Level type page index
 DETAIL_INDEX = 989        # shared DISP 0..3 options subpage (988 = photo_lut_strength_ui)
-ROOT_ROWS = 5
-DETAIL_ROWS = 3
-
-ROOT_SLOT, CURRENT_SLOT = BLOCKS['level_root'][0], BLOCKS['level_value'][0]
-_SHARED_PLUT = shared('plut_rows', 'cdisp')
-_SHARED2 = shared('choice2', 'cdisp')
-# Root (981), detail subpage (989), and the shared choice picker (990, on choice6 263, 266..277)
-# can all be stacked in the widget tree at once, so their text slots must be pairwise disjoint:
-#   - Root (981): title & row 0 label reuse dedicated ROOT_SLOT (71), row 0 value reuses
-#     dedicated CURRENT_SLOT (78), and DISP 0..3 rows take plut_rows[0..7] (289..296).
-#   - Detail (989): takes all 5 slots of choice2 (256, 258..261) + plut_rows[8..9] (297, 298).
-#   - Picker (990): owns choice6 (263, 266..277) exclusively while open from either page.
-TITLE_SLOT = ROOT_SLOT
-LABEL_SLOTS = (ROOT_SLOT, *_SHARED_PLUT[0:4])    # 71, 289..292
-MARK_SLOTS = (CURRENT_SLOT, *_SHARED_PLUT[4:8])  # 78, 293..296
-DETAIL_TITLE_SLOT = _SHARED2[0]                  # 256
-DETAIL_LABEL_SLOTS = _SHARED2[1:1 + DETAIL_ROWS] # 258, 259, 260
-DETAIL_MARK_SLOTS = (_SHARED2[4], _SHARED_PLUT[8], _SHARED_PLUT[9])  # 261, 297, 298
 
 MAGIC = 0x31534443        # CDS1
 STATE_BYTES = 40           # to the end of photo/level.py LAST_POST (+16 + 20 + 4)
@@ -102,79 +84,58 @@ SUMMARY_LABELS = (
     'All (Type A)',    # 11: detail=1, hist=1, level=2
 )
 
-SIZES = dict(
-    cdisp_get=64,
-    cdisp_choice=64,
-    cdisp_level_get=112,
-    cdisp_hist_for_disp=96,
-    cdisp_hist_on=48,
-    cdisp_graph_mode=96,
-    cdisp_apply=144,
-    cdisp_save=144,
-    cdisp_restore=224,
-    cdisp_labels=144,
-    cdisp_page_labels=352,
-    cdisp_open=160,
-    cdisp_action=224,
-    cdispd_labels=16,
-    cdispd_page_labels=384,
-    cdispd_open=160,
-    cdispd_action=288,
-    cdisp_commit=112,
-    cdisp_pick_enable=96,
-    cdisp_pick_level=112,
-    cdisp_pick_hist=128,
-    cdisp_pick_detail=112,
-)
+EXTRA = dict(cdisp_choice=64, cdisp_level_get=112, cdisp_hist_for_disp=96, cdisp_hist_on=48, cdisp_graph_mode=96,
+             cdisp_apply=144, cdisp_save=144, cdisp_restore=224, cdisp_commit=112)
 
-# Page descriptors for menu/framework.py register().
-ROOT = SimpleNamespace(
-    PAGE_INDEX=PAGE_INDEX, ROWS=ROOT_ROWS,
-    ROOT_SLOT=ROOT_SLOT, CURRENT_SLOT=CURRENT_SLOT,
-    TITLE_SLOT=TITLE_SLOT, LABEL_SLOTS=LABEL_SLOTS, MARK_SLOTS=MARK_SLOTS,
-    LABEL_SLOT=LABEL_SLOTS[0], MARK_SLOT=MARK_SLOTS[0],
-    WIDE_VALUES=True,
-)
-DETAIL = SimpleNamespace(
-    PAGE_INDEX=DETAIL_INDEX, ROWS=DETAIL_ROWS,
-    ROOT_SLOT=EMPTY_SLOT, CURRENT_SLOT=EMPTY_SLOT,
-    TITLE_SLOT=DETAIL_TITLE_SLOT, LABEL_SLOTS=DETAIL_LABEL_SLOTS, MARK_SLOTS=DETAIL_MARK_SLOTS,
-    LABEL_SLOT=DETAIL_LABEL_SLOTS[0], MARK_SLOT=DETAIL_MARK_SLOTS[0],
-    WIDE_VALUES=True,
-)
+# r1 = byte of the DISP being edited (r0 state; kept in store fragments as r2 = its address).
+_EDITED = lambda state: f'ldr r3,[{state},#12];cmp r3,#3;it hi;movhi r3,#0;add r2,{state},#4;add r2,r2,r3;ldrb r1,[r2];'
+ROOT_PAGE = ListPage(
+    'cdisp', PAGE_INDEX, TITLE, [Pick(TITLE, TOGGLE_LABELS, default=DEFAULT_ENABLED, name='enable'), *map(Row, DISP_TITLES)],
+    slots=(BLOCKS['level_root'][0], BLOCKS['level_value'][0]), wide=True, state_bytes=STATE_BYTES)
+# Opened from ROOT_PAGE, so the rows of both are in the widget tree: it has a slot ring of its own.
+DETAIL_PAGE = ListPage(
+    'cdispd', DETAIL_INDEX, DISP_TITLES[0], [
+        Pick(DETAIL_LABELS[0], LEVEL_LABELS, name='level',
+             load=_EDITED('r0') + 'and r1,r1,#3;cmp r1,#2;it hi;movhi r1,#0;',
+             store=_EDITED('r6') + 'bic r1,r1,#3;orr r1,r1,r4;strb r1,[r2];'),
+        Pick(DETAIL_LABELS[1], HIST_LABELS, name='hist',
+             load=_EDITED('r0') + 'mov r3,r1;movs r1,#0;tst r3,#4;beq hist_off;ubfx r1,r3,#4,#3;cmp r1,#4;it hi;movhi r1,#0;'
+                  'adds r1,#1;hist_off:',
+             store=_EDITED('r6') + 'bic r1,r1,#0x74;cmp r4,#0;beq hist_off;subs r3,r4,#1;orr r1,r1,#4;'
+                   'orr r1,r1,r3,lsl #4;hist_off:strb r1,[r2];'),
+        Pick(DETAIL_LABELS[2], TOGGLE_LABELS, name='detail',
+             load=_EDITED('r0') + 'ubfx r1,r1,#3,#1;',
+             store=_EDITED('r6') + 'bic r1,r1,#8;orr r1,r1,r4,lsl #3;strb r1,[r2];'),
+    ], slots=(EMPTY_SLOT, EMPTY_SLOT), state='cdisp_get', wide=True, ring_slots=shared('page_rows2', 'cdispd'))
+# What menu/framework.py register() takes.
+ROOT = SimpleNamespace(PAGE_INDEX=PAGE_INDEX, PAGE=ROOT_PAGE)
+DETAIL = SimpleNamespace(PAGE_INDEX=DETAIL_INDEX, PAGE=DETAIL_PAGE)
 
 
 def prepare(plan, f, resources, allocation_size):
-    for name, size in SIZES.items():
-        f[name] = plan.alloc(bytes(size))
-    root_offset = allocation_size
-    state_offset = root_offset + 44
-    detail_offset = state_offset + STATE_BYTES
-
-    s_title = resources.alloc(TITLE)
-    disp_tbl = plan.alloc(struct.pack('<4I', *(resources.alloc(s) for s in DISP_TITLES)))
-    toggle_tbl = plan.alloc(struct.pack('<2I', *(resources.alloc(s) for s in TOGGLE_LABELS)))
-    hist_tbl = plan.alloc(struct.pack('<6I', *(resources.alloc(s) for s in HIST_LABELS)))
-    type_a = bool(getattr(plan, 'focus_lock_entries', None))
-    levels = LEVEL_LABELS if type_a else ('OFF', 'Stock', 'Stock')
-    summaries = SUMMARY_LABELS if type_a else tuple(x.replace('Type A', 'Stock') for x in SUMMARY_LABELS)
-    level_tbl = plan.alloc(struct.pack('<3I', *(resources.alloc(s) for s in levels)))
-    detail_ptrs = [resources.alloc(s) for s in DETAIL_LABELS]
-    detail_tbl = plan.alloc(struct.pack('<3I', *detail_ptrs))
-    summary_tbl = plan.alloc(struct.pack('<12I', *(resources.alloc(s) for s in summaries)))
-    enable_desc = plan.alloc(struct.pack('<4I', 2, s_title, toggle_tbl, f['cdisp_pick_enable'] | 1))
-    level_desc = plan.alloc(struct.pack('<4I', 3 if type_a else 2, detail_ptrs[0], level_tbl, f['cdisp_pick_level'] | 1))
-    hist_desc = plan.alloc(struct.pack('<4I', len(HIST_LABELS), detail_ptrs[1], hist_tbl, f['cdisp_pick_hist'] | 1))
-    detail_desc = plan.alloc(struct.pack('<4I', 2, detail_ptrs[2], toggle_tbl, f['cdisp_pick_detail'] | 1))
-
+    sizes, detail_sizes = ROOT_PAGE.reserve(plan, f, EXTRA), DETAIL_PAGE.reserve(plan, f)
     call = lambda name: n(f[name])
-    redraw = f"{c('r0', 0x10453ac3)}movs r1,#3;movs r2,#7;{n(0x10453fac)}"
+    # Without focus-lock's payload nothing draws Type A: the choice and its names fall back to Stock.
+    type_a = bool(getattr(plan, 'focus_lock_entries', None))
+    summaries = SUMMARY_LABELS if type_a else tuple(x.replace('Type A', 'Stock') for x in SUMMARY_LABELS)
+    table = lambda texts: plan.alloc(struct.pack(f'<{len(texts)}I', *(resources.alloc(s) for s in texts)))
+    summary_tbl, disp_tbl = table(summaries), table(DISP_TITLES)
 
-    codes = {}
-
-    # cdisp_get() -> pointer to state block (+0 enabled, +4 pages, +12 editing, +16 type_a_flag), or 0.
-    codes['cdisp_get'] = f'''push {{r4,lr}};{call('get')}cmp r0,#0;beq done;
-        {c('r1', state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'''
+    # Rows 1..4: the DISP's settings in a word or two; OK opens them.
+    summary = f'''{call('cdisp_get')}{c('r1', DEFAULT_PAGES)}cmp r0,#0;beq have_pages;ldr r1,[r0,#4];
+        have_pages:subs r2,r5,#1;lsls r2,r2,#3;lsrs r1,r2;and r3,r1,#3;cmp r3,#2;it hi;movhi r3,#0;
+        tst r1,#4;it ne;addne r3,r3,#3;tst r1,#8;it ne;addne r3,r3,#6;
+        {c('r0', summary_tbl)}ldr r0,[r0,r3,lsl #2];'''
+    disp = lambda row: dict(value=summary.replace('have_pages', f'have_pages_{row}'),
+                            action=f"subs r5,r5,#1;str r5,[r6,#12];{call('cdispd_open')}")
+    root_page = ROOT_PAGE.prepare(plan, f, resources, allocation_size, sizes, write=call('cdisp_commit'),
+                                  rows={row: disp(row) for row in range(1, ROOT_PAGE.ROWS)})
+    state_offset, codes = root_page['state_offset'], root_page['codes']
+    detail_page = DETAIL_PAGE.prepare(
+        plan, f, resources, root_page['allocation_size'], detail_sizes, write=call('cdisp_commit'),
+        state_offset=state_offset, rows={} if type_a else {0: dict(options=LEVEL_LABELS[:2])},
+        title=f"""{call('cdisp_get')}movs r1,#0;cmp r0,#0;beq titled;ldr r1,[r0,#12];cmp r1,#3;it hi;movhi r1,#0;
+            titled:{c('r0', disp_tbl)}ldr r0,[r0,r1,lsl #2];""")
 
     # cdisp_choice() -> ensures menu state block exists (restoring CDS1 & applying masks) and returns enabled.
     codes['cdisp_choice'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;
@@ -256,131 +217,10 @@ def prepare(plan, f, resources, allocation_size):
         apply:dmb ish;{call('cdisp_apply')}
         done:movs r0,#1;add sp,#16;pop {{r4-r6,pc}};'''
 
-    # cdisp_labels() -> global refresh: writes ONLY dedicated ROOT_SLOT and CURRENT_SLOT.
-    codes['cdisp_labels'] = f'''push {{r4,lr}};
-        {c('r0', s_title)}{c('r1', ROOT_SLOT)}movs r2,#0;{call('text')}
-        {call('cdisp_get')}movs r4,#{DEFAULT_ENABLED};cbz r0,put_val;
-        ldr r4,[r0];cmp r4,#1;it hi;movhi r4,#1;
-        put_val:{c('r0', toggle_tbl)}ldr r0,[r0,r4,lsl #2];{c('r1', CURRENT_SLOT)}movs r2,#0;{call('text')}
-        movs r0,#0;pop {{r4,pc}};'''
-
-    # cdisp_page_labels() -> writes dedicated + shared plut_rows slots for the 5-row Custom DISP root page.
-    codes['cdisp_page_labels'] = f'''push {{r4-r7,lr}};
-        {c('r0', s_title)}{c('r1', TITLE_SLOT)}movs r2,#0;{call('text')}
-        {call('cdisp_get')}mov r4,r0;
-        movs r5,#{DEFAULT_ENABLED};{c('r6', DEFAULT_PAGES)}
-        cbz r4,have_state;ldr r5,[r4];cmp r5,#1;it hi;movhi r5,#1;ldr r6,[r4,#4];
-        have_state:{c('r0', toggle_tbl)}ldr r0,[r0,r5,lsl #2];{c('r1', MARK_SLOTS[0])}movs r2,#0;{call('text')}
-        movs r5,#0;
-        row_loop:{c('r0', disp_tbl)}ldr r0,[r0,r5,lsl #2];{c('r1', LABEL_SLOTS[1])}add r1,r1,r5;movs r2,#0;{call('text')}
-        lsl r2,r5,#3;lsr r7,r6,r2;and r7,r7,#0x0F;
-        and r0,r7,#3;cmp r0,#2;it hi;movhi r0,#0;
-        tst r7,#4;it ne;addne r0,r0,#3;
-        tst r7,#8;it ne;addne r0,r0,#6;
-        {c('r2', summary_tbl)}ldr r0,[r2,r0,lsl #2];{c('r1', MARK_SLOTS[1])}add r1,r1,r5;movs r2,#0;{call('text')}
-        adds r5,#1;cmp r5,#4;blo row_loop;
-        movs r0,#0;pop {{r4-r7,pc}};'''
-
-    codes['cdisp_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(root_offset)}
-        {call('cdisp_page_labels')}movs r0,#2;{c('r1', PAGE_INDEX)}{n(0x1045f732)}
-        {call('get')}{c('r1', root_offset)}add r0,r0,r1;
-        CDISP_IDS;ldr r1,[r1];{n(0x1045d54c)}
-        done:movs r0,#0;pop {{r4,pc}};'''
-
-    # cdisp_action(r0 = page object):
-    #   row 0 -> open OFF/ON choice picker
-    #   row 1..4 -> set editing = row - 1, open cdispd
-    codes['cdisp_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
-        ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{ROOT_ROWS - 1};bhi done;
-        {call('cdisp_get')}cmp r0,#0;beq done;mov r6,r0;
-        cmp r5,#0;bne open_sub;
-        ldr r1,[r6];cmp r1,#1;it hi;movhi r1,#1;
-        {c('r0', enable_desc)}mov r2,r4;{call('picker_show')}b done;
-        open_sub:subs r5,r5,#1;str r5,[r6,#12];
-        {call('cdispd_open')}
-        done:movs r0,#0;pop {{r4-r6,pc}};'''
-
-    # Detail subpage (cdispd): no global refresh slots; page_labels runs on open & render.
-    codes['cdispd_labels'] = 'movs r0,#0;bx lr;'
-
-    codes['cdispd_page_labels'] = f'''push {{r4-r6,lr}};
-        {call('cdisp_get')}movs r5,#0;movs r6,#0;cbz r0,have;
-        ldr r5,[r0,#12];cmp r5,#3;it hi;movhi r5,#0;
-        add r1,r0,#4;ldrb r6,[r1,r5];
-        have:{c('r0', disp_tbl)}ldr r0,[r0,r5,lsl #2];{c('r1', DETAIL_TITLE_SLOT)}movs r2,#0;{call('text')}
-        movs r4,#0;
-        lbl_loop:{c('r0', detail_tbl)}ldr r0,[r0,r4,lsl #2];{c('r1', DETAIL_LABEL_SLOTS[0])}add r1,r1,r4;movs r2,#0;{call('text')}
-        adds r4,#1;cmp r4,#{DETAIL_ROWS};blo lbl_loop;
-        and r0,r6,#3;cmp r0,#2;it hi;movhi r0,#0;
-        {c('r2', level_tbl)}ldr r0,[r2,r0,lsl #2];{c('r1', DETAIL_MARK_SLOTS[0])}movs r2,#0;{call('text')}
-        movs r0,#0;tst r6,#4;beq put_hist;
-        ubfx r0,r6,#4,#3;cmp r0,#4;it hi;movhi r0,#0;adds r0,r0,#1;
-        put_hist:{c('r2', hist_tbl)}ldr r0,[r2,r0,lsl #2];{c('r1', DETAIL_MARK_SLOTS[1])}movs r2,#0;{call('text')}
-        ubfx r0,r6,#3,#1;{c('r2', toggle_tbl)}ldr r0,[r2,r0,lsl #2];{c('r1', DETAIL_MARK_SLOTS[2])}movs r2,#0;{call('text')}
-        movs r0,#0;pop {{r4-r6,pc}};'''
-
-    codes['cdispd_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(detail_offset)}
-        {call('cdispd_page_labels')}movs r0,#2;{c('r1', DETAIL_INDEX)}{n(0x1045f732)}
-        {call('get')}{c('r1', detail_offset)}add r0,r0,r1;
-        CDISPD_IDS;ldr r1,[r1];{n(0x1045d54c)}
-        done:movs r0,#0;pop {{r4,pc}};'''
-
-    # cdispd_action(r0 = detail page object):
-    #   row 0 -> open Level choice picker (OFF / Stock / Type A)
-    #   row 1 -> open Histogram choice picker (OFF / Stock / Luma Wave / RGB Parade / RGB Wave / RGB Hist)
-    #   row 2 -> open Detailed info choice picker (OFF / ON)
-    codes['cdispd_action'] = f'''push {{r4-r7,lr}};mov r4,r0;
-        ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{DETAIL_ROWS - 1};bhi done;
-        {call('cdisp_get')}cmp r0,#0;beq done;mov r6,r0;
-        ldr r7,[r6,#12];cmp r7,#3;it hi;movhi r7,#0;
-        add r0,r6,#4;ldrb r6,[r0,r7];
-        cmp r5,#0;bne not_lvl;
-        and r1,r6,#3;cmp r1,#2;it hi;movhi r1,#0;
-        {c('r0', level_desc)}mov r2,r4;{call('picker_show')}b done;
-        not_lvl:cmp r5,#1;bne not_hist;
-        movs r1,#0;tst r6,#4;beq show_hist;
-        ubfx r1,r6,#4,#3;cmp r1,#4;it hi;movhi r1,#0;adds r1,r1,#1;
-        show_hist:{c('r0', hist_desc)}mov r2,r4;{call('picker_show')}b done;
-        not_hist:ubfx r1,r6,#3,#1;
-        {c('r0', detail_desc)}mov r2,r4;{call('picker_show')}
-        done:movs r0,#0;pop {{r4-r7,pc}};'''
-
-    # cdisp_commit(r0 = picker_page) -> apply, save, show error if failed; returns 1 on ok, 0 on error.
-    codes['cdisp_commit'] = f'''push {{r4,lr}};mov r4,r0;
-        dmb ish;{call('cdisp_apply')}{call('cdisp_save')}cmp r0,#1;beq ok;
+    # cdisp_commit() -> apply and save; 1, or 0 with the popup's message set.
+    codes['cdisp_commit'] = f'''push {{r4,lr}};{call('cdisp_apply')}{call('cdisp_save')}cmp r0,#1;beq ok;
         {call('get')}cmp r0,#0;beq fail;movs r1,#8;str r1,[r0,#{RESULT}];
-        mov r0,r4;{call('show_error')}
-        fail:movs r0,#0;pop {{r4,pc}};
-        ok:movs r0,#1;pop {{r4,pc}};'''
-
-    codes['cdisp_pick_enable'] = f'''push {{r4-r5,lr}};mov r4,r0;mov r5,r1;
-        {call('cdisp_get')}cmp r0,#0;beq fail;
-        str r4,[r0];mov r0,r5;{call('cdisp_commit')}pop {{r4-r5,pc}};
-        fail:movs r0,#0;pop {{r4-r5,pc}};'''
-
-    codes['cdisp_pick_level'] = f'''push {{r4-r6,lr}};mov r4,r0;mov r5,r1;
-        {call('cdisp_get')}cmp r0,#0;beq fail;mov r6,r0;
-        ldr r2,[r6,#12];cmp r2,#3;it hi;movhi r2,#0;
-        add r0,r6,#4;ldrb r1,[r0,r2];bic r1,r1,#3;orr r1,r1,r4;strb r1,[r0,r2];
-        mov r0,r5;{call('cdisp_commit')}pop {{r4-r6,pc}};
-        fail:movs r0,#0;pop {{r4-r6,pc}};'''
-
-    codes['cdisp_pick_hist'] = f'''push {{r4-r6,lr}};mov r4,r0;mov r5,r1;
-        {call('cdisp_get')}cmp r0,#0;beq fail;mov r6,r0;
-        ldr r2,[r6,#12];cmp r2,#3;it hi;movhi r2,#0;
-        add r0,r6,#4;ldrb r1,[r0,r2];bic r1,r1,#0x74;
-        cmp r4,#0;beq put_h;subs r3,r4,#1;lsl r3,r3,#4;orr r1,r1,#4;orr r1,r1,r3;
-        put_h:strb r1,[r0,r2];
-        mov r0,r5;{call('cdisp_commit')}pop {{r4-r6,pc}};
-        fail:movs r0,#0;pop {{r4-r6,pc}};'''
-
-    codes['cdisp_pick_detail'] = f'''push {{r4-r6,lr}};mov r4,r0;mov r5,r1;
-        {call('cdisp_get')}cmp r0,#0;beq fail;mov r6,r0;
-        ldr r2,[r6,#12];cmp r2,#3;it hi;movhi r2,#0;
-        add r0,r6,#4;ldrb r1,[r0,r2];bic r1,r1,#8;
-        cmp r4,#0;it ne;orrne r1,r1,#8;strb r1,[r0,r2];
-        mov r0,r5;{call('cdisp_commit')}pop {{r4-r6,pc}};
-        fail:movs r0,#0;pop {{r4-r6,pc}};'''
+        fail:movs r0,#0;ok:pop {{r4,pc}};'''
 
     # Export level_get / level_choice / level_restore so photo/level.py and photo/focus_lock.py
     # seamlessly draw Type A level per DISP page, and cdisp_hist_on for portrait/layout.py.
@@ -392,23 +232,14 @@ def prepare(plan, f, resources, allocation_size):
     plan.cdisp_hist_on = f['cdisp_hist_on']
     plan.cdisp_graph_mode = f['cdisp_graph_mode']
 
-    root_page = dict(page_offset=root_offset, state_offset=state_offset, fd_offset=8,
-                     allocation_size=detail_offset, codes=codes)
-    detail_page = dict(page_offset=detail_offset, state_offset=state_offset, fd_offset=8,
-                       allocation_size=detail_offset + 44, codes={})
+    root_page['fd_offset'] = detail_page['fd_offset'] = 8
+    detail_page['allocation_size'] = detail_page['page_offset'] + 44
     return root_page, detail_page
 
 
 def finish(plan, f, root_page, detail_page, root_ids, detail_ids):
-    codes = root_page['codes']
-    tables = {'CDISP_IDS;': root_ids, 'CDISPD_IDS;': detail_ids}
-    tables = {tok: c('r1', plan.alloc(struct.pack(f'<{len(ids)}I', *ids)))
-              for tok, ids in tables.items()}
-    for key in codes:
-        for tok, load in tables.items():
-            codes[key] = codes[key].replace(tok, load)
-    for name, source in codes.items():
-        plan.put(f[name], assemble(source, f[name], SIZES[name]))
+    root = ROOT_PAGE.finish(plan, f, root_page, root_ids)
+    detail = DETAIL_PAGE.finish(plan, f, detail_page, detail_ids)
     plan.features['custom_disp_control'] = dict(
         root_index=PAGE_INDEX, detail_index=DETAIL_INDEX,
         root_offset=root_page['page_offset'], detail_offset=detail_page['page_offset'],
@@ -417,10 +248,11 @@ def finish(plan, f, root_page, detail_page, root_ids, detail_ids):
         default_enabled=DEFAULT_ENABLED, default_pages=hex(DEFAULT_PAGES),
         settings_file='Z30/WL.CFG (tag CDS1)',
         text_slots=dict(
-            root=ROOT_SLOT, current=CURRENT_SLOT, title=TITLE_SLOT,
-            root_labels=list(LABEL_SLOTS), root_values=list(MARK_SLOTS),
-            detail_labels=list(DETAIL_LABEL_SLOTS), detail_values=list(DETAIL_MARK_SLOTS),
+            root=ROOT_PAGE.ROOT_SLOT, current=ROOT_PAGE.CURRENT_SLOT, title=ROOT_PAGE.TITLE_SLOT,
+            root_labels=list(ROOT_PAGE.LABEL_SLOTS), root_values=list(ROOT_PAGE.MARK_SLOTS),
+            detail_title=DETAIL_PAGE.TITLE_SLOT,
+            detail_labels=list(DETAIL_PAGE.LABEL_SLOTS), detail_values=list(DETAIL_PAGE.MARK_SLOTS),
         ),
-        functions={k: hex(f[k] | 1) for k in SIZES},
+        functions={**root['functions'], **detail['functions']},
         physical_verified=False,
     )

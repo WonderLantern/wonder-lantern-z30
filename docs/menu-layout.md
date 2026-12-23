@@ -170,7 +170,9 @@
 1. **一槽一页**：`BLOCKS` 与 `HIGH_BLOCKS` 中的每个槽归预约它的页面所有；根行标签和当前值等在父页/分类页长期显示的文字必须使用页面自有槽。
 2. **全局刷新只写自有槽**：框架的全局刷新函数 `labels` 在每个扩展页绘制时都会执行，因此只能写各页自己的槽，绝不能写任何共享池槽，也不能由两个页面重复写入同一个槽。构建期由 `check_refresh(writers)` 校验所有刷新写入：框架自己的槽、分类与状态页的行，以及每个功能页声明的槽（O6 起）。功能页在 `framework.py` 的 `register(...)` 里声明自己的 `<prefix>_labels` 在刷新中写什么：默认是根行标签和当前值；若还会重写本页标题、行标签与标记，用 `refresh_blocks=('grain',)` 等列出 `BLOCKS` 中的块名。声明的槽落在共享池或被别的页声明时构建失败。Unicorn 测试 `tests/test_menu_slot_pages.py` 逐页运行每个 `_labels`，检查它只写声明过的槽，并验证整个 `labels` 不触碰任何共享池槽。
 3. **共享池槽只在打开或本页绘制时写**：共享池中的槽只归当前显示在屏幕上的页面使用，必须在对应页面打开（`*_open`）或当前页绘制（如 Status 页在 `render` 判断页号为 974 时调用 `status_info`）时重新写入。
-4. **先声明再共享**：现有共享池定义在 `SHARED_POOLS` 中：
-   - `choice2`（槽 `256`、`258..261`）：成员 `aftrk`、`level`、`isodbl`、`soft`；
-   - `choice6`（槽 `263`、`266..277`）：成员 `flock`、`skin`、`status`。
-   新加页面若要复用共享槽，必须先在 `SHARED_POOLS` 中声明自己的页面名，再通过 `shared(pool, page)`、`shared_choice(page)` 或 `shared_choice_multi(page)` 取得槽号。
+4. **先声明再共享**：共享池定义在 `SHARED_POOLS` 中（2026-12-23 起）：
+   - `page_rows`（`128..144`）：所有设置页的标题、8 个行标签、8 个右侧值；`page_rows2`（`237..251`）：从设置页再打开的下一级（自定义 DISP 的各档）；
+   - `choice2`（`256`、`258..261`）：单 Mod 页；
+   - `choice6`（`263`、`266..277`）：状态页、照片 LUT、云端配色、选项列表、Mods 两页；
+   - `plut_rows`（`289..299`）：照片 LUT、云端配色、选项列表、Mods 列表。
+   新的设置页不需要自己申请这些槽：用 `menu/page.py` 的 `ListPage`，只在 `BLOCKS` 里留两个槽（上一级页面里的名称和当前值）。上文关于 `shared_choice()` 的说明是旧做法，该函数已删除。

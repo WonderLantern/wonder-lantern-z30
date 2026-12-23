@@ -28,6 +28,11 @@ class ShutterSoundLoadTests(unittest.TestCase):
         cls.stock = extract_eg(SOURCE.read_bytes())
         cls.image, cls.report = build(cls.stock, 'full', menu_tab=True)
 
+    def test_the_menu_opens_every_page_and_the_sound_page_works(self):
+        from verify_menu_categories import verify
+        cases = verify(self.stock, self.image, self.report)
+        self.assertIn(dict(save_error_is_reported=True), cases)
+
     def _fixture(self, files, **kwargs):
         from verify_sound_settings import Fixture
         return Fixture(self.stock, self.image, self.report, files, properties={}, **kwargs)

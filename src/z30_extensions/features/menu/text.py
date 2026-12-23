@@ -74,6 +74,8 @@ TRANSLATIONS = {
     'Gyroflow data': ('Gyroflow 数据', 'Gyroflow 數據'),
     '3D tracking': ('3D 跟踪', '3D 追蹤'),
     'AF frame colour': ('对焦框颜色', '對焦框顏色'),
+    'AF jump confirm': ('对焦跳动确认', '對焦跳動確認'),
+    'Compare': ('对比', '對比'),
     'Enhanced AF-C': ('AF-C 增强', 'AF-C 增強'),
     'Focus limit': ('对焦范围锁', '對焦範圍鎖'),
     'Near = now': ('近限 = 当前距离', '近限 = 目前距離'),

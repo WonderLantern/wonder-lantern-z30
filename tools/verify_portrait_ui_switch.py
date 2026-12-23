@@ -8,7 +8,7 @@ import struct
 from pathlib import Path
 from verify_sound_settings import Fixture
 from z30_extensions.container import extract_eg
-from z30_extensions.features.portrait.menu import LABEL_SLOT, MAGIC, SETTINGS_FILE, TEXT_A, TEXT_B
+from z30_extensions.features.portrait.menu import PAGE, MAGIC, SETTINGS_FILE, TEXT_A, TEXT_B
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1
 
@@ -66,7 +66,7 @@ def verify(stock, image, report):
         a.set(off + offset, words[key])
     a.call(functions['portrait_labels'])
     diagnostics = control.get('diagnostics', True)
-    want = {LABEL_SLOT + 2: 'K00000409 T00000604', LABEL_SLOT + 3: 'P06B5C00000200R1234F03'} if diagnostics else {}
+    want = {PAGE.LABEL_SLOTS[0] + 2: 'K00000409 T00000604', PAGE.LABEL_SLOTS[0] + 3: 'P06B5C00000200R1234F03'} if diagnostics else {}
     assert texts == want, texts  # a release build shows only OFF/ON
     cases.append(dict(readout_lines=list(want.values())))
     if not diagnostics:

@@ -14,16 +14,18 @@ them with 8-bit immediates.
 SLOT_COUNT = 256
 STOCK_SLOTS = frozenset((*range(14), *range(20, 25), 26, 30, 31, 40, 59, 70, *range(72, 75), 77,
                          *range(79, 83), *range(84, 90), *range(100, 115), 177, *range(190, 200), 215))
-BLOCKS = dict(sound_group=(117, 1), zebra=(118, 7), stamp=(126, 19), sound=(145, 28),
-              nef=(178, 9), modules=(216, 8), video=(224, 11), aspect=(235, 17), portrait=(200, 11), gyro=(41, 13), trk3d=(60, 7), afcol=(32, 7),
-              grain=(90, 9), plut=(54, 5),
+BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 28),
+              nef=(178, 2), modules=(216, 8), video=(224, 11), aspect=(235, 2), portrait=(200, 2), gyro=(41, 2), trk3d=(60, 2), afcol=(32, 2),
+              grain=(90, 2), plut=(54, 5),
+              # Title, 8 labels and 8 values of the settings page on the screen (menu/page.py): one
+              # ring for all of them. The second, of 7 rows, is for a page opened from such a page.
+              page_rows=(128, 17), page_rows2=(237, 15),
               # LUT strength page (photo/photo_lut_strength_ui.py): its root label and current value.
               plut_st=(14, 2),
-              # Experimental Fn zebra key page (fn_zebra): no free run of 9 is left, so its
-              # labels, marks, title/root and current value take four small free runs. The page is
-              # never shown. In builds with starlight, pre-capture or Live Photo it writes nothing
-              # and lends fnkey (starlight), fnkey2 and fnkey3's first slot (pre-capture, Live Photo).
-              fnkey=(16, 3), fnkey2=(27, 3), fnkey3=(75, 2), fnkey4=(115, 1),
+              # Starlight: row label, value, and the name on its Fn key.
+              star=(16, 3),
+              # Pre-capture, Live Photo, AF jump confirm: row label and value.
+              precap=(27, 2), live=(75, 2), jumpcf=(184, 2),
               # i-menu page 2 extension items (photo/imenu_page2.py): one label each.
               imenu=(19, 1), imenu2=(25, 1), imenu3=(39, 1), imenu4=(69, 1),
               category=(173, 4),  # one title per category page (menu_framework.CATEGORIES)
@@ -96,23 +98,19 @@ def page_slots(name, rows):
 # or draws, so the page on screen owns it. A pool slot must never be written by the global
 # refresh (that is how the Status info rows overwrote Focus limit / skin softening).
 SHARED_POOLS = dict(
-    # Two-row choice pages: Enhanced AF-C's title, two labels and two marks (aftrk page_slots;
-    # its root label 257 and value 262 stay its own).
-    choice2=dict(slots=(256, 258, 259, 260, 261), pages=('aftrk', 'level', 'isodbl', 'soft', 'cdisp')),
-    # Three- to six-row pages: Focus limit's title, six labels and six marks (its root label
-    # 264 and current value 265 stay its own); the Status page's three info rows take labels.
-    # The Photo LUT list takes two marks (276, 277) and the LUT strength page the skin shape.
-    choice6=dict(slots=(263, *range(266, 278)), pages=('flock', 'skin', 'status', 'plut', 'plutst', 'picker', 'netpr', 'rednight', 'star', 'np3')),
-    # Photo LUT scrolling list rows (289..299): written only on open / draw / scroll, never in
-    # global refresh. Shared with Custom DISP root + detail subpage so Custom DISP (981), its
-    # detail subpage (989), and the shared choice picker (990, on choice6) are all mutually
-    # disjoint while stacked in the widget tree. The picker takes the last four for its 7th and
-    # 8th choice, which it writes only for a list that long (photo zebra threshold); Custom DISP
-    # opens it with at most six.
-    plut_rows=dict(slots=tuple(range(289, 300)), pages=('plut', 'cdisp', 'np3', 'picker')),
+    # Every settings page (menu/page.py) and, one level deeper, the page opened from one.
+    page_rows=dict(slots=tuple(range(128, 145)), pages=('pages',)),
+    page_rows2=dict(slots=tuple(range(237, 252)), pages=('cdispd',)),
+    # Mods detail (the block of Enhanced AF-C, whose own two are 257 and 262).
+    choice2=dict(slots=(256, 258, 259, 260, 261), pages=('modsd',)),
+    # The choice picker, the Status page's rows and the long lists (the block of Focus limit,
+    # whose own two are 264 and 265). Never a settings page: the picker opens on top of one.
+    choice6=dict(slots=(263, *range(266, 278)), pages=('status', 'plut', 'picker', 'np3', 'mods', 'modsd')),
+    # Photo LUT list rows; the picker takes the last four for the 7th and 8th row of a screen.
+    plut_rows=dict(slots=tuple(range(289, 300)), pages=('plut', 'np3', 'picker', 'mods')),
 )
 _pooled = [slot for pool in SHARED_POOLS.values() for slot in pool['slots']]
-if len(set(_pooled)) != len(_pooled) or not set(_pooled) <= set(_high):
+if len(set(_pooled)) != len(_pooled) or not set(_pooled) <= {*_owned, *_high}:
     raise ValueError('Shared text slot pools overlap or leave the reserved blocks')
 
 
@@ -136,19 +134,3 @@ def check_refresh(writers):
             if seen.setdefault(slot, owner) != owner:
                 raise ValueError(f'Text slot {slot} is written in the global menu refresh by both '
                                  f'{seen[slot]} and {owner}')
-
-
-# Two-row choice pages without a block of their own (level type, ISO double press, soft focus)
-# borrow the title, two labels and two marks of the Enhanced AF-C page (pool choice2): every
-# page writes them again when it opens, so only the page on screen owns them. Root label and
-# value stay their own.
-def shared_choice(page):
-    title, label, _, mark, _ = shared('choice2', page)
-    return title, label, mark
-
-
-# Choice pages with 3..6 rows without a block of their own (skin softening) borrow the title,
-# labels and marks of the Focus limit page (pool choice6): both pages rewrite them on open.
-def shared_choice_multi(page):
-    slots = shared('choice6', page)
-    return slots[0], slots[1], slots[7]

@@ -5,19 +5,18 @@
 """Experimental native photo-aspect selector and grid reference-frame hook."""
 import struct
 from ...assembly import constant as c, invoke as n, assemble, jump
-from ..menu.ui import list_top
+from ..menu.page import ListPage, Option, Save, own_slots
 from .geometry import PROFILES, build_trial, preview_dimensions
-from ..menu.slots import page_slots
 
 PAGE_INDEX = 961
-TITLE_SLOT, ROOT_SLOT, LABEL_SLOT, MARK_SLOT, CURRENT_SLOT = page_slots('aspect', 7)
 MAGIC = 0x32414C57  # WLA2: previous-area field now refers to the user setting.
 AREA_KEY = 0x501
 CAPTURE_AREA_KEY = 0x189E  # Derived state; never substitute for the user setting.
 NAMES = ('OFF (stock)', '4:3', '5:4', '2:1', '2.35:1', '2.39:1', '65:24 XPAN')
 SPANS = ((0x11571DDC, 120), (0x115A4D4C, 0x1E0))
-SIZES = dict(aspect_get=96, aspect_labels=384, aspect_open=160, aspect_action=512, aspect_select=448,
-             aspect_save=640, aspect_restore=640, aspect_close=128,
+PAGE = ListPage('aspect', PAGE_INDEX, 'Photo aspect', map(Option, NAMES), slots=own_slots('aspect'),
+                save=Save(MAGIC, 'WL-ASPECT.CFG', enabled_max=4, options=dict(restore_enabled=True)))
+EXTRA = dict(aspect_apply=448, aspect_select=32,
              aspect_translate=256, aspect_file_guard=128, aspect_index=160, aspect_trim=160, aspect_trim_alternate=192,
              aspect_grid=384, aspect_grid_original=64, aspect_sync=256, aspect_output_data=160,
              aspect_frame_axis=384, aspect_frame_prepare=1024)
@@ -76,13 +75,12 @@ PREVIEW_DIRECT_HOOKS = (
 
 def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, border_diagnostic=False,
             border_lease=False, mask=False, mask_trial=False, native_lv=False):
-    sizes = dict(SIZES)
-    for key, size in SIZES.items():
-        f[key] = plan.alloc(bytes(size))
-    page_offset, state_offset = allocation_size, allocation_size + 44
-    strings = {k: resources.alloc(v) for k, v in
-               dict(title='Photo aspect', root='Photo aspect', empty='', mark='*').items()}
-    labels = plan.alloc(struct.pack('<7I', *(resources.alloc(v) for v in NAMES)))
+    sizes = PAGE.reserve(plan, f, EXTRA)
+    call = lambda key: n(f[key])
+    # OK on the current profile, in movie mode or when the area setter fails changes nothing.
+    page = PAGE.prepare(plan, f, resources, allocation_size, sizes, after_open=call('aspect_sync'),
+                        commit=f"mov r0,r5;{call('aspect_apply')}cmp r0,#0;beq done;")
+    page_offset, state_offset, codes = page['page_offset'], page['state_offset'], page['codes']
     copies = []
     geometries = [(0, 0, 5568, 3712)]
     profiles = []
@@ -98,33 +96,6 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
                                          for box in ((640,360),(1920,1080))]))
     pointer_table = plan.alloc(struct.pack('<12I', *(v for row in copies for v in row)))
     geometry_table = plan.alloc(b''.join(struct.pack('<4I', *v) for v in geometries))
-    path = plan.alloc(b'A:\\WL-ASPECT.CFG\0')
-    call = lambda key: n(f[key])
-    from ..sound.settings import settings_code
-    settings = settings_code(f, path, state_get='aspect_get', close='aspect_close',
-        magic=MAGIC, enabled_offset=8, selected_offset=0, fd_offset=4,
-        enabled_max=4, selected_max=6, load_sound=False, restore_enabled=True)
-    codes = {new: settings[old] for old, new in
-             (('save_settings', 'aspect_save'), ('restore_settings', 'aspect_restore'),
-              ('settings_close', 'aspect_close'))}
-    codes['aspect_get'] = f'''push {{r4,lr}};{call('get')}cmp r0,#0;beq done;
-        {c('r1',state_offset)}add r0,r1;done:pop {{r4,pc}};'''
-    codes['aspect_labels'] = f'''push {{r4-r6,lr}};
-        {c('r0',strings['title'])}movs r1,#{TITLE_SLOT};movs r2,#0;{call('text')}
-        {c('r0',strings['root'])}movs r1,#{ROOT_SLOT};movs r2,#0;{call('text')}
-        {call('aspect_get')}movs r4,#0;cmp r0,#0;beq ready;ldr r4,[r0];cmp r4,#6;it hi;movhi r4,#0;
-        ready:movs r5,#0;
-        loop:{c('r0',labels)}ldr r0,[r0,r5,lsl #2];add r1,r5,#{LABEL_SLOT};movs r2,#0;{call('text')}
-        {c('r0',strings['empty'])}cmp r4,r5;bne put;{c('r0',strings['mark'])}
-        put:add r1,r5,#{MARK_SLOT};movs r2,#0;{call('text')}
-        adds r5,#1;cmp r5,#7;bne loop;
-        {c('r0',labels)}ldr r0,[r0,r4,lsl #2];movs r1,#{CURRENT_SLOT};movs r2,#0;{call('text')}
-        movs r0,#0;pop {{r4-r6,pc}};'''
-    codes['aspect_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}{call('aspect_sync')}
-        movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
-        {call('get')}{c('r1',page_offset)}add r0,r1;
-        ASPECT_IDS;ldr r1,[r1];{n(0x1045d54c)}
-        done:movs r0,#0;pop {{r4,pc}};'''
     # Restore the native backend together with the profile. A persisted choice
     # alone must never apply custom area-2 geometry while the camera stays DX.
     lv_inj = 'movs r1,#1;str r1,[r6,#12];dmb ish;' if native_lv else ''
@@ -144,29 +115,9 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
     # guard still rejects custom tables until area 2 is visible. Restore both
     # selection fields if the setter or immediate readback fails; save only
     # after success. This also matches restore -> sync initialization ordering.
-    codes['aspect_action'] = f'''push {{r4-r9,lr}};sub sp,#4;mov r4,r0;
-        ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r0;cmp r5,#6;bhi done;
-        {c('r0',0x188c)}{n(0x101993de)}cmp r0,#0;bne done;
-        {call('aspect_get')}cmp r0,#0;beq done;mov r6,r0;ldr r7,[r6];ldr r9,[r6,#8];
-        cmp r5,#0;beq disable;cmp r7,#0;bne area;
-        {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,#4;bhi zero;cmp r0,#1;beq zero;cmp r0,#3;bne prior;
-        zero:movs r0,#0;prior:str r0,[r6,#8];
-        area:movs r8,#2;b set_area;
-        disable:cmp r7,#0;beq root;ldr r8,[r6,#8];cmp r8,#4;bhi fallback;cmp r8,#1;beq fallback;cmp r8,#3;bne set_area;
-        fallback:movs r8,#0;
-        set_area:str r5,[r6];{lv_inj}dmb ish;
-        {lv_bounce}{c('r0',AREA_KEY)}mov r1,r8;{n(0x10465990)}cmp r0,#1;bne rollback;
-        {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,r8;bne rollback;
-        {call('aspect_save')}cmp r0,#1;beq root;
-        mov r0,r4;{call('show_error')}b done;
-        rollback:str r7,[r6];str r9,[r6,#8];dmb ish;b done;
-        root:mov r0,r4;{call('page_return')}
-        done:movs r0,#0;add sp,#4;pop {{r4-r9,pc}};'''
-    # aspect_select(profile 0-6) -> 1 when the profile is in effect, 0 when refused (movie
-    # mode, no state, the area setter failed). The selection core of aspect_action without
-    # the page: for callers outside the menu (the i-menu item of imenu-page2). A failed
-    # save keeps the selection, as the page does (it only shows the error).
-    codes['aspect_select'] = f'''push {{r4-r9,lr}};sub sp,#4;mov r5,r0;movs r4,#0;cmp r5,#6;bhi done;
+    # aspect_apply(profile 0-6) -> 1 in effect and saved, 2 in effect but not saved, 0 refused
+    # (movie mode, no state, the area setter failed).
+    codes['aspect_apply'] = f'''push {{r4-r9,lr}};sub sp,#4;mov r5,r0;movs r4,#0;cmp r5,#6;bhi done;
         {c('r0',0x188c)}{n(0x101993de)}cmp r0,#0;bne done;
         {call('aspect_get')}cmp r0,#0;beq done;mov r6,r0;ldr r7,[r6];ldr r9,[r6,#8];
         cmp r5,#0;beq disable;cmp r7,#0;bne area;
@@ -178,10 +129,13 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
         set_area:str r5,[r6];{lv_inj}dmb ish;
         {lv_bounce}{c('r0',AREA_KEY)}mov r1,r8;{n(0x10465990)}cmp r0,#1;bne rollback;
         {c('r0',AREA_KEY)}{n(0x10465984)}cmp r0,r8;bne rollback;
-        {call('aspect_save')}
+        {call('aspect_save')}movs r4,#1;cmp r0,#1;beq done;movs r4,#2;b done;
         ok:movs r4,#1;b done;
         rollback:str r7,[r6];str r9,[r6,#8];dmb ish;
         done:mov r0,r4;add sp,#4;pop {{r4-r9,pc}};'''
+    # aspect_select(profile): for callers outside the menu (the i-menu item of imenu-page2). A
+    # failed save keeps the selection, as the page does (it also shows the error).
+    codes['aspect_select'] = f"push {{r4,lr}};{call('aspect_apply')}cmp r0,#0;it ne;movne r0,#1;pop {{r4,pc}};"
     # Pure address translation to immutable per-profile tables. No ROM/RAM
     # geometry table is edited when the user changes the selected profile.
     codes['aspect_translate'] = f'''push {{r4-r6,lr}};mov r4,r0;{call('aspect_get')}
@@ -453,17 +407,12 @@ def prepare(plan, f, resources, allocation_size, *, trace=False, border=False, b
                 native_lv=native_lv_info,
                 raw_playback=raw_playback, xmp_crop=xmp_crop,
                 codes=codes,geometry_table=geometry_table,selectors=selectors,
-                function_names=list(codes),shadows=copies,sizes=sizes,profiles=profiles)
+                shadows=copies,sizes=sizes,profiles=profiles)
 
 
 def finish(plan, f, extension, identifiers):
-    ids=plan.alloc(struct.pack('<7I',*identifiers))
-    extension['codes']['aspect_open']=extension['codes']['aspect_open'].replace('ASPECT_IDS;',c('r1',ids))
-    for name,source in extension['codes'].items():
-        plan.put(f[name],assemble(source,f[name],extension['sizes'][name]))
     plan.features['aspect_profiles']=dict(
-        names=list(NAMES),default=0,functions={k:hex(f[k]|1) for k in extension['function_names']},
-        page_index=PAGE_INDEX,page_offset=extension['page_offset'],state_offset=extension['state_offset'],
+        PAGE.finish(plan, f, extension, identifiers),names=list(NAMES),default=0,
         geometry_table=hex(extension['geometry_table']),settings_file='WL-ASPECT.CFG',
         area_key=hex(AREA_KEY),capture_area_key=hex(CAPTURE_AREA_KEY),profile_area=2,shadows=extension['shadows'],
         config_magic=hex(MAGIC),config_version=2,

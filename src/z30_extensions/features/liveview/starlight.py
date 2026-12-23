@@ -9,71 +9,38 @@ saved exposure settings, image edits or frame skipping. See docs/starlight.md.
 import struct
 
 from ...assembly import assemble, constant as c, invoke as n, jump
-from ..menu.slots import BLOCKS, shared_choice_multi
-from ..menu.ui import list_top
+from ..menu.page import ListPage, Option
+from ..menu.slots import BLOCKS
 from ..portrait.layout import PHOTO_BACKEND, UI_SERVICE_PHASE, VIEW_KIND
 from .dual import SNAPSHOT
 
 PAGE_INDEX = 993
-# The invisible Fn state page lends its unused three row labels in these builds.
-ROOT_SLOT = BLOCKS['fnkey'][0]
-CURRENT_SLOT, FN_SLOT = ROOT_SLOT + 1, ROOT_SLOT + 2
-TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice_multi('star')
+ROOT_SLOT, CURRENT_SLOT, FN_SLOT = range(BLOCKS['star'][0], sum(BLOCKS['star']))
 LABELS = ('OFF', 'Low  1/15 s', 'Normal  1/8 s', 'High  1/4 s')
 TV = (0, 750, 576, 384)
-ROWS = len(TV)
+# Volatile page state (not saved): selected, reserved fd, previous nonzero selection.
+PAGE = ListPage('star', PAGE_INDEX, ('Starlight view', ('星光视图', '星光視圖')),
+                [Option('OFF'), Option((LABELS[1], ('弱  1/15 s', '弱  1/15 s'))),
+                 Option((LABELS[2], ('标准  1/8 s', '標準  1/8 s'))), Option((LABELS[3], ('强  1/4 s', '強  1/4 s')))],
+                slots=(ROOT_SLOT, CURRENT_SLOT), state_bytes=12)
 # Intercept a call-free prologue, never the pair of BLs in the sensor dispatcher.
 SITE, CALLER = 0x10117C30, 0x100F001F
 STOCK = bytes.fromhex('7cb5 0546 a949 a94c')
 RESUME = SITE + len(STOCK)
 REQUEST, MESSAGE = 0xC18E4EBC, 0xC239BBC0
 REC, SW0 = 0xC18C9D71, 0xC1F87A74
-# Volatile page state: selected, reserved fd, previous nonzero selection.
-SIZES = dict(star_get=64, star_labels=160, star_page_labels=256, star_action=112,
-             star_open=144, star_toggle=96, star_active=256, star_timing=288)
+EXTRA = dict(star_toggle=96, star_active=256, star_timing=288)
 
 
 def prepare(plan, f, resources, allocation_size):
-    for name, size in SIZES.items():
-        f[name] = plan.alloc(bytes(size))
-    state = allocation_size + 44
-    title = resources.alloc('Starlight view', ('星光视图', '星光視圖'))
-    labels = plan.alloc(struct.pack('<4I', resources.alloc('OFF'),
-        resources.alloc(LABELS[1], ('弱  1/15 s', '弱  1/15 s')),
-        resources.alloc(LABELS[2], ('标准  1/8 s', '標準  1/8 s')),
-        resources.alloc(LABELS[3], ('强  1/4 s', '強  1/4 s'))))
-    empty, mark = resources.alloc(''), resources.alloc('*')
     tv = plan.alloc(struct.pack('<4H', *TV))
 
     def call(name):
         return n(f[name])
 
-    codes = {}
-    codes['star_get'] = f'''push {{r4,lr}};{call('get')}cbz r0,done;
-        {c('r1',state)}add r0,r1;done:pop {{r4,pc}};'''
-    codes['star_labels'] = f'''push {{r4,lr}};
-        {c('r0',title)}movs r1,#{ROOT_SLOT};movs r2,#0;{call('text')}
-        {call('star_get')}cbz r0,ready;ldr r0,[r0];cmp r0,#3;it hi;movhi r0,#0;
-        ready:{c('r1',labels)}ldr r0,[r1,r0,lsl #2];movs r1,#{CURRENT_SLOT};
-        movs r2,#0;{call('text')}movs r0,#0;pop {{r4,pc}};'''
-    codes['star_page_labels'] = f'''push {{r4-r6,lr}};
-        {c('r0',title)}{c('r1',TITLE_SLOT)}movs r2,#0;{call('text')}
-        {call('star_get')}mov r4,r0;cbz r0,ready;ldr r4,[r0];
-        ready:movs r5,#0;{c('r6',labels)}
-        loop:ldr r0,[r6,r5,lsl #2];movw r1,#{LABEL_SLOT};add r1,r5;movs r2,#0;{call('text')}
-        {c('r0',empty)}cmp r4,r5;bne put;{c('r0',mark)}
-        put:movw r1,#{MARK_SLOT};add r1,r5;movs r2,#0;{call('text')}
-        adds r5,#1;cmp r5,#{ROWS};blo loop;movs r0,#0;pop {{r4-r6,pc}};'''
-    codes['star_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;
-        {list_top(allocation_size)}{call('star_page_labels')}
-        movs r0,#2;movw r1,#{PAGE_INDEX};{n(0x1045f732)}
-        {call('get')}{c('r1',allocation_size)}add r0,r1;STAR_IDS;ldr r1,[r1];{n(0x1045d54c)}
-        done:movs r0,#0;pop {{r4,pc}};'''
-    codes['star_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
-        ldrh r5,[r4,#22];ldrh r1,[r4,#24];add r5,r1;cmp r5,#3;bhi done;
-        {call('star_get')}cbz r0,done;cbz r5,apply;str r5,[r0,#8];
-        apply:str r5,[r0];dmb ish;mov r0,r4;{call('page_return')}
-        done:movs r0,#0;pop {{r4-r6,pc}};'''
+    page = PAGE.prepare(plan, f, resources, allocation_size, PAGE.reserve(plan, f, EXTRA),
+                        store='cmp r5,#0;beq keep_last;str r5,[r6,#8];keep_last:')
+    codes = page['codes']
     codes['star_toggle'] = f'''push {{r4,lr}};{call('star_get')}cbz r0,done;
         ldr r1,[r0];cbnz r1,off;ldr r1,[r0,#8];subs r1,#1;cmp r1,#2;
         it hi;movhi r1,#1;adds r1,#1;b put;
@@ -123,20 +90,15 @@ def prepare(plan, f, resources, allocation_size):
         replay:push {{r2-r6,lr}};mov r5,r0;{c('r1',REQUEST)}mov r4,r1;
         ldr.w pc,={RESUME | 1};'''
     plan.star_active = f['star_active']
-    return dict(page_offset=allocation_size, state_offset=state, allocation_size=state + 12,
-                codes=codes, default=0)
+    return dict(page, default=0)
 
 
 def finish(plan, f, page, identifiers):
-    ids = plan.alloc(struct.pack('<4I', *identifiers))
-    for name, source in page['codes'].items():
-        plan.put(f[name], assemble(source.replace('STAR_IDS;', c('r1', ids)), f[name], SIZES[name]))
     if plan.image.words(0x10117EDC, 1) != (REQUEST,) or plan.image.words(0x101E3914, 1) != (SW0 - 0x38,):
         raise ValueError('Unexpected timing or SW0 literal')
     plan.edit(SITE, jump(SITE, f['star_timing'], len(STOCK)), 'Starlight: photo LV timing only', STOCK)
-    plan.features['starlight'] = dict(page_index=PAGE_INDEX, state_offset=page['state_offset'],
-        default=0, modes=list(LABELS), tv192=list(TV), site=hex(SITE), camera_verified=False,
-        functions={k: hex(f[k] | 1) for k in SIZES})
+    plan.features['starlight'] = dict(PAGE.finish(plan, f, page, identifiers),
+        default=0, modes=list(LABELS), tv192=list(TV), site=hex(SITE), camera_verified=False)
 
 
 def suppress_graph(active):

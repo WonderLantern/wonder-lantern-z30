@@ -54,6 +54,7 @@ KNOWN_TAGS = {
     0x31574C57: 'wireless-research',
     0x31435057: 'pre-capture',
     0x31504C57: 'live-photo',
+    0x314A4C57: 'af-jump-confirm',
 }
 
 

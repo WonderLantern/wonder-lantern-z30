@@ -11,6 +11,7 @@ import sys
 import unittest
 from pathlib import Path
 
+from z30_extensions.features.menu.scroll import ROWS_BUILD
 from z30_extensions.build import build
 from z30_extensions.features.photo import photo_lut_ui as pl
 
@@ -85,7 +86,7 @@ class LutMenuTest(unittest.TestCase):
                 u.reg_write(reg, value)
             u.reg_write(UC_ARM_REG_SP, sp + 44)
             u.reg_write(UC_ARM_REG_PC, struct.unpack('<I', u.mem_read(sp + 40, 4))[0])
-        hook(pl.ROWS_BUILD + 10, rows_built)
+        hook(ROWS_BUILD + 10, rows_built)
         hook(0x1045D54C, lambda: (fx.log.append(('focus', u.reg_read(UC_ARM_REG_R1))), fx.ret(0)))
         hook(0x10453FAC, lambda: (fx.log.append('redraw'), fx.ret(0)))
         hook(self.framework['page_return'], lambda: (fx.log.append('return'), fx.ret(0)))
@@ -130,20 +131,20 @@ class LutMenuTest(unittest.TestCase):
         # The stock list paged down (first visible row 8): its row rebuild writes the rows.
         fx.u.mem_write(page + 22, struct.pack('<2H', 0, 8))
         fx.log = []
-        fx.call(pl.ROWS_BUILD, (page, 0))
+        fx.call(ROWS_BUILD, (page, 0))
         self.assertEqual(fx.log, [('build', page, 0)])
         self.assertEqual(self.rows(fx)[:3], [('12 FILM 12', ''), ('14 FILM 14', ''), ('16 FILM 16', '')])
         self.assertEqual(self.rows(fx)[3:], [('', '')] * 5)
         # Hiding rows, or another page, leaves the slots alone.
         fx.u.mem_write(page + 22, struct.pack('<2H', 0, 0))
-        fx.call(pl.ROWS_BUILD, (page, 1))
+        fx.call(ROWS_BUILD, (page, 1))
         self.assertEqual(self.rows(fx)[0], ('12 FILM 12', ''))
         other = PAGE_OBJECT
         fx.u.mem_write(other, bytes(0x30))
-        fx.call(pl.ROWS_BUILD, (other, 0))
+        fx.call(ROWS_BUILD, (other, 0))
         self.assertEqual(self.rows(fx)[0], ('12 FILM 12', ''))
         # Back up to the first screen.
-        fx.call(pl.ROWS_BUILD, (page, 0))
+        fx.call(ROWS_BUILD, (page, 0))
         self.assertEqual(self.rows(fx)[0], ('OFF', '*'))
 
     def test_color_record_roundtrip_and_legacy_conflict(self):
@@ -218,7 +219,7 @@ class LutMenuTest(unittest.TestCase):
         page, header, row = PAGE_OBJECT, PAGE_OBJECT + 64, PAGE_OBJECT + 96
         u.mem_write(page + 36, struct.pack('<II', 1, header))
         u.mem_write(header + 12, struct.pack('<3I', row, 0, 1))
-        u.mem_write(row, struct.pack('<6I', strength.ROOT_SLOT, 0, 0, 0, 0, strength.CURRENT_SLOT))
+        u.mem_write(row, struct.pack('<6I', strength.PAGE.ROOT_SLOT, 0, 0, 0, 0, strength.PAGE.CURRENT_SLOT))
         enabled = []
         for addr, value in ((self.framework['labels'], 0), (self.framework['text_bind'], 0),
                             (0x1045745E, 11), (0x104574A8, 12), (0x10454210, 0)):
