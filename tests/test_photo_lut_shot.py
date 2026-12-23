@@ -4,7 +4,8 @@
 """One LUT a photo, which load failures mark a LUT as bad, and the "LUT not applied" dialog.
 
 The real hook on Unicorn; the card load, the page checks and the pixel pass are stubs that log
-the slot asked for and can change the selected slot during the load, as the Fn dial does."""
+the slot asked for and can change the selected slot during the load, as the Fn dial does, and
+let time pass. The pool release is the real one."""
 import struct
 import unittest
 from pathlib import Path
@@ -13,7 +14,8 @@ from z30_extensions.assembly import assemble, constant as c
 from z30_extensions.features.photo import photo_lut as pl, photo_lut_popup as art, photo_lut_ui as ui
 
 try:
-    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
+    from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
+    from unicorn import arm_const
     from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP
 except ImportError:  # pragma: no cover
     Uc = None
@@ -23,28 +25,36 @@ GET_MENU = 0x10501C00
 CODE, GET, DONE = 0x12000000, 0x12008000, 0x12009000
 STATE, LOADS, PASSES, RESULT, DIAL, MIPU = (0x20000000, 0x20003000, 0x20003100, 0x20003200, 0x20003204, 0x20003300)
 ARGS, DESC, CTX, OTHER_CTX, INFO = 0x20004000, 0x20004100, 0x20005000, 0x20006000, 0x20007000
-NOTICE = 0x20008000
+NOTICE, TAKES, FREED = 0x20008000, 0x20003208, 0x20003400
 STACK = 0x21000000
 KEEP = 0xFF                 # DIAL: leave the selected slot alone during the load
 PREVIEWS = (pl.SITE_PREV_C, pl.SITE_PREV_B, pl.SITE_PREV_A)
 
 STUBS = (
-    'plut_release_pool:bx lr;plut_check_pages:movs r0,#1;bx lr;plut_cache_range:bx lr;'
+    pl._pool_and_load_asm(0).split('plut_ensure_loaded:')[0] +
+    'plut_check_pages:movs r0,#1;bx lr;plut_cache_range:bx lr;'
     # loads: [count, slots...]; passes: the count of pixel passes
     f'plut_ensure_loaded:{c("r2", LOADS)}ldr r3,[r2];adds r3,#1;str r3,[r2];str r1,[r2,r3,lsl #2];'
     f'{c("r2", DIAL)}ldr r3,[r2];cmp r3,#{KEEP};it ne;strne r3,[r0];movs r3,#{KEEP};str r3,[r2];'
-    f'{c("r2", RESULT)}ldr r0,[r2];bx lr;'
+    f'{c("r2", RESULT)}ldr r0,[r2];'
+    f'{c("r2", TAKES)}ldr r2,[r2];{c("r3", pl.MS_CLOCK)}ldr r1,[r3];add r1,r1,r2;str r1,[r3];bx lr;'
     f'plut_split:{c("r2", PASSES)}ldr r3,[r2];adds r3,#1;str r3,[r2];movs r0,#0;bx lr;')
 
 
 @unittest.skipUnless(Uc, 'needs unicorn')
 class ShotLutTest(unittest.TestCase):
+    busy = 0                 # what ST_BUSY holds after a call
+
     def setUp(self):
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for base in (CODE, STATE, STACK - 0x10000):
             u.mem_map(base, 0x10000)
         u.mem_map(pl.MS_CLOCK & ~0xFFF, 0x1000)
-        u.mem_write(CODE, assemble(pl._hook_asm(GET, 0, MIPU, track_failure=True, notice=NOTICE) + STUBS, CODE, 0x2000))
+        u.mem_map(pl.POOL_FREE & ~0xFFF, 0x1000)
+        u.mem_write(pl.POOL_FREE & ~1, assemble(f'{c("r2", FREED)}str r0,[r2];bx lr;', pl.POOL_FREE & ~1, 32))
+        source = pl._hook_asm(GET, 0, MIPU, track_failure=True, notice=NOTICE) + STUBS
+        u.mem_write(CODE, assemble(source, CODE, 0x2000))
+        self.split_at = CODE + len(assemble(source.split('plut_split:')[0] + 'plut_split:nop;', CODE, 0x2000)) - 2
         u.mem_write(GET, assemble(f'{c("r0", STATE)}bx lr;', GET, 64))
         self.put(ARGS, DESC)
         u.mem_write(DESC, struct.pack('<BxHH4xHH6xII', 1, 640, 640, 640, 424, 0x30000000, 0x32000000))
@@ -80,7 +90,7 @@ class ShotLutTest(unittest.TestCase):
                 self.u.reg_write(reg, value)
             self.u.emu_start(CODE | 1, DONE, count=20000)
             self.assertEqual(self.u.reg_read(UC_ARM_REG_SP), STACK)
-            self.assertEqual(self.word(STATE + pl.ST_BUSY), 0)
+            self.assertEqual(self.word(STATE + pl.ST_BUSY), self.busy)
             loads, done = self.word(LOADS), self.word(PASSES) - passes
             self.assertLessEqual(done, loads)
             got.append(self.word(LOADS + 4) if done else None)
@@ -119,14 +129,134 @@ class ShotLutTest(unittest.TestCase):
         self.assertEqual(self.encode(pl.SITE_PREV_A, ctx=OTHER_CTX), [4])          # another photo
         self.assertEqual(self.encode(pl.SITE_PREV_A), [1])
         self.clock(0xFFFFFF00 + pl.SHOT_WINDOW_MS)
+        self.assertEqual(self.encode(pl.SITE_PREV_A), [1])                         # and counts from here
+        self.clock(0xFFFFFF00 + 2 * pl.SHOT_WINDOW_MS)
         self.assertEqual(self.encode(pl.SITE_PREV_A), [1])
-        self.clock(0xFFFFFF00 + pl.SHOT_WINDOW_MS + 1)                             # an old record
+        self.clock(0xFFFFFF00 + 3 * pl.SHOT_WINDOW_MS + 1)                         # an old record
         self.assertEqual(self.encode(pl.SITE_PREV_A), [4])
 
-    def test_raw_photo_without_a_main_image(self):
+    def test_a_slow_first_image_does_not_use_up_the_window(self):
+        self.put(TAKES, pl.SHOT_WINDOW_MS + 10)
+        self.put(DIAL, 2)
+        self.assertEqual(self.encode(pl.SITE_MAIN), [1])
+        self.put(TAKES, 0)
+        self.assertEqual(self.encode(*PREVIEWS), [1] * 3)
+
+    def test_photos_encoded_in_turns(self):
+        """The main image of B between the main image and the previews of A."""
+        self.assertEqual(self.encode(pl.SITE_MAIN), [1])
+        self.put(STATE + pl.ST_SLOT, 3)
+        self.assertEqual(self.encode(pl.SITE_MAIN, ctx=OTHER_CTX), [3])
+        self.assertEqual(self.encode(*PREVIEWS), [1] * 3)
+        self.assertEqual(self.encode(*PREVIEWS, ctx=OTHER_CTX), [3] * 3)
+        contexts = [0x20009000 + 0x400 * k for k in range(ui.SHOT_RECORDS + 1)]
+        for k, ctx in enumerate(contexts):           # one more than there are records
+            self.put(ctx + pl.INFO_FIELD, INFO)
+            self.clock(self.word(pl.MS_CLOCK) + 100)
+            self.put(STATE + pl.ST_SLOT, 5 + k)
+            self.assertEqual(self.encode(pl.SITE_MAIN, ctx=ctx), [5 + k])
+        self.put(STATE + pl.ST_SLOT, 1)
+        self.assertEqual([self.encode(pl.SITE_PREV_A, ctx=ctx) for ctx in contexts],
+                         [[1]] + [[6 + k] for k in range(ui.SHOT_RECORDS)])
+
+    RAW_SITES = (pl.SITE_SECOND, pl.SITE_PREV_C, pl.SITE_PREV_B)
+
+    def test_raw_only_photo_has_a_record_of_its_own(self):
+        """It has no main image: its full-size preview comes first."""
         self.kind(pl.KIND_RAW)
-        self.put(STATE + pl.ST_SLOT, 6)
-        self.assertEqual(self.encode(pl.SITE_SECOND, pl.SITE_PREV_C, pl.SITE_PREV_B), [6] * 3)
+        self.assertEqual(self.encode(*self.RAW_SITES), [1] * 3)
+        self.put(DIAL, 3)
+        self.assertEqual(self.encode(*self.RAW_SITES), [1] * 3)
+        self.assertEqual(self.encode(*self.RAW_SITES), [3] * 3)
+        self.put(RESULT, pl.R_POOL_NO_AVAIL)
+        self.assertEqual(self.encode(pl.SITE_SECOND), [None])
+        self.put(RESULT, pl.R_OK)
+        self.assertEqual(self.encode(pl.SITE_PREV_C, pl.SITE_PREV_B), [None] * 2)
+        # Right after a JPEG with a LUT, in the same capture context, with the LUT now off.
+        self.kind(pl.KIND_JPEG)
+        self.assertEqual(self.encode(pl.SITE_MAIN, *PREVIEWS), [3] * 4)
+        self.kind(pl.KIND_RAW)
+        self.put(STATE + pl.ST_SLOT, 0)
+        self.assertEqual(self.encode(*self.RAW_SITES), [None] * 3)
+
+    def test_raw_and_jpeg(self):
+        """The full-size NEF preview follows the main image (a plane of its own, or none to do)."""
+        self.kind(pl.KIND_RAW_JPEG)
+        self.put(CTX + pl.MAIN_PLANE_FIELD, 0x1000)
+        self.put(CTX + pl.SECOND_PLANE_FIELD, 0x2000)
+        self.put(DIAL, 2)
+        self.assertEqual(self.encode(pl.SITE_MAIN, pl.SITE_SECOND, *PREVIEWS), [1] * 5)
+        self.put(CTX + pl.SECOND_PLANE_FIELD, 0x1000)
+        self.assertEqual(self.encode(pl.SITE_MAIN, pl.SITE_SECOND, *PREVIEWS), [2, None, 2, 2, 2])
+
+    def test_unknown_kind_forgets_the_old_record(self):
+        self.encode(pl.SITE_MAIN)
+        self.kind(2)
+        self.put(STATE + pl.ST_SLOT, 4)
+        self.assertEqual(self.encode(pl.SITE_SECOND), [None])
+        self.kind(pl.KIND_JPEG)
+        self.assertEqual(self.encode(pl.SITE_PREV_A), [4])
+
+    def test_table_taken_at_the_first_image(self):
+        """A pool release holds it: no LUT on any image of the photo, a notice, the lock left alone."""
+        self.put(STATE + pl.ST_BUSY, 1)
+        self.busy = 1
+        self.assertEqual(self.encode(pl.SITE_MAIN), [None])
+        self.assertEqual(self.word(NOTICE + pl.P_NOTICE), 1)
+        self.put(STATE + pl.ST_BUSY, 0)
+        self.busy = 0
+        self.assertEqual(self.encode(*PREVIEWS), [None] * 3)
+        self.assertEqual(self.encode(pl.SITE_MAIN), [1])
+
+    def test_oldest_record_makes_room(self):
+        """Not the next in line: that may be one just taken again by its own context."""
+        contexts = [0x20009000 + 0x400 * k for k in range(ui.SHOT_RECORDS + 1)]
+        for ctx in contexts:
+            self.put(ctx + pl.INFO_FIELD, INFO)
+        for ctx in contexts[:-1]:
+            self.encode(pl.SITE_MAIN, ctx=ctx)
+        for again in contexts[:-1]:
+            self.clock(self.word(pl.MS_CLOCK) + 6000)
+            self.put(STATE + pl.ST_SLOT, 1)
+            self.assertEqual(self.encode(pl.SITE_MAIN, ctx=again), [1])
+            self.clock(self.word(pl.MS_CLOCK) + 10)
+            self.put(STATE + pl.ST_SLOT, 3)
+            self.assertEqual(self.encode(pl.SITE_MAIN, ctx=contexts[-1]), [3])
+            self.assertEqual(self.encode(*PREVIEWS, ctx=again), [1] * 3)
+
+    def test_record_taken_over_during_the_load_is_left_alone(self):
+        records = STATE + ui.SHOT_LIST
+        taken = struct.pack('<3I', OTHER_CTX, 0, 77)
+
+        def take_over(uc, *_):                      # another photo's first image, during the pixel pass
+            for k in range(ui.SHOT_RECORDS):
+                if self.word(records + 12 * k) == CTX:
+                    uc.mem_write(records + 12 * k, taken)
+                    seen.append(records + 12 * k)
+        seen = []
+        self.u.hook_add(UC_HOOK_CODE, take_over, begin=self.split_at, end=self.split_at)
+        self.assertEqual(self.encode(pl.SITE_MAIN), [1])
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(bytes(self.u.mem_read(seen[0], 12)), taken)
+
+    def test_table_stays_until_the_next_photo_when_switched_off(self):
+        """Another photo in flight may still need it; the next main image gives it back."""
+        self.put(STATE + pl.ST_WRAPPER, 0x1234)
+        self.put(DIAL, 0)
+        self.assertEqual(self.encode(pl.SITE_MAIN, *PREVIEWS), [1] * 4)
+        self.assertEqual(self.word(STATE + pl.ST_WRAPPER), 0x1234)
+        self.assertEqual(self.encode(pl.SITE_MAIN), [None])
+        self.assertEqual((self.word(STATE + pl.ST_WRAPPER), self.word(FREED)), (0, 0x1234))
+
+    def test_notice_that_waits_to_be_erased_does_not_swallow_the_next(self):
+        self.put(RESULT, pl.R_POOL_NO_AVAIL)
+        for age, want in ((pl.NOTICE_MS - 1, (1, 2)), (pl.NOTICE_MS, (2, 1))):
+            now = self.word(pl.MS_CLOCK)
+            self.put(NOTICE, 1)
+            self.put(NOTICE + pl.P_NOTICE, 2)
+            self.put(NOTICE + pl.P_NOTICE_MS, now - age & 0xFFFFFFFF)
+            self.encode(pl.SITE_MAIN)
+            self.assertEqual((self.word(NOTICE), self.word(NOTICE + pl.P_NOTICE)), want)
 
     def direct_isp(self, on):
         self.put(MIPU, pl.MIPU_MAGIC)
@@ -173,6 +303,7 @@ class ShotLutTest(unittest.TestCase):
                 self.assertEqual(self.word(LOADS), 0)
                 self.assertEqual(self.encode(pl.SITE_MAIN, *PREVIEWS), [1] * 4)   # the next one does
         self.put(NOTICE + pl.P_NOTICE, 2)                   # one is on screen: left to run out
+        self.put(NOTICE + pl.P_NOTICE_MS, self.word(pl.MS_CLOCK))
         self.put(RESULT, pl.R_POOL_NO_AVAIL)
         self.encode(pl.SITE_MAIN)
         self.assertEqual(self.word(NOTICE + pl.P_NOTICE), 2)
@@ -211,6 +342,7 @@ class NoticeDialogTest(unittest.TestCase):
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for base, size in ((self.CODE, 0x2000), (self.DATA, 0x10000), (self.VRAM, 0x200000), (0x20146000, 0x1000),
                            (pl.MS_CLOCK & ~0xFFF, 0x1000), (pl.VG_UI_PHASE & ~0xFFF, 0x1000),
+                           (pl.VG_VIEW_KIND & ~0xFFF, 0x1000), (pl.VG_BUSY0 & ~0xFFF, 0x1000),
                            (0x10204000, 0x1000), (turn & ~0xFFF, 0x1000), (0x80000000, 0x4000)):
             u.mem_map(base, size)
         u.mem_write(self.CODE, assemble(source, self.CODE, 0x1800))
@@ -281,14 +413,165 @@ class NoticeDialogTest(unittest.TestCase):
         self.tick(9000)
         self.assertEqual(self.screen(), '')
 
-    def test_new_work_takes_the_box(self):
+    def test_work_takes_the_box_and_the_notice_comes_back(self):
+        """Soft focus or grain on the previews of the same photo, right after the notice came up."""
         self.ask(1000)
         self.tick(1000)
         self.assertEqual(self.screen(), 'notice')
-        self.draw(pl.POP_PAINT, 1500)
+        self.draw(pl.POP_PAINT, 1049)
+        self.assertEqual((self.screen(), self.notice()), ('work', 1))
+        self.draw(pl.POP_DONE, 4000)
+        self.tick(4000 + pl.POPUP_HOLD_MS)
+        self.tick(4600)
+        self.assertEqual((self.screen(), self.notice()), ('notice', 2))
+        self.draw(pl.POP_PAINT, 4600 + pl.NOTICE_SEEN_MS)     # seen by now: gone for good
         self.assertEqual((self.screen(), self.notice()), ('work', 0))
-        self.tick(1000 + pl.NOTICE_MS)                # not cut short by the notice's time
-        self.assertEqual(self.screen(), 'work')
+        self.draw(pl.POP_DONE, 5700)
+        for ms in range(6200, 9000, 100):
+            self.tick(ms)
+            self.assertEqual(self.screen(), '')
+
+    def test_long_work_does_not_use_up_the_wait(self):
+        self.ask(1000)
+        self.draw(pl.POP_PAINT, 1000)
+        for ms in range(2000, 1000 + 2 * pl.NOTICE_WAIT_MS, 1000):    # a long burst
+            self.draw(pl.POP_KEEP, ms)
+            self.tick(ms)
+        self.draw(pl.POP_DONE, ms)
+        self.tick(ms + pl.POPUP_HOLD_MS)
+        self.tick(ms + pl.POPUP_HOLD_MS + 20)
+        self.assertEqual(self.screen(), 'notice')
+
+    def test_only_on_the_photo_live_view(self):
+        for address in (pl.VG_VIEW_KIND, pl.VG_BUSY0, pl.VG_BUSY1):
+            with self.subTest(address=hex(address)):
+                self.orientation(0)
+                self.u.mem_write(address, bytes([3]))         # e.g. the i menu
+                self.ask(1000)
+                self.tick(1100)
+                self.assertEqual((self.screen(), self.notice()), ('', 1))
+                self.u.mem_write(address, bytes([0]))
+                self.tick(1200)
+                self.assertEqual(self.screen(), 'notice')
+                # A page over it: neither repainted nor erased there; erased once the view is back.
+                self.u.mem_write(address, bytes([3]))
+                self.u.mem_write(self.ALPHA, bytes(b'\x55' * (720 * 480)))
+                self.tick(1500)
+                self.tick(1200 + pl.NOTICE_MS + 500)
+                self.assertEqual(set(self.u.mem_read(self.ALPHA, 720 * 480)), {0x55})
+                self.u.mem_write(address, bytes([0]))
+                self.u.mem_write(self.ALPHA, bytes(720 * 480))
+                self.tick(4000)
+                self.assertEqual((self.screen(), self.notice()), ('', 0))
+
+    def test_refused_erase_is_tried_again(self):
+        for paint, name in ((lambda: (self.ask(1000), self.tick(1000)), 'notice'),
+                            (lambda: (self.draw(pl.POP_PAINT, 1000), self.draw(pl.POP_DONE, 1000)), 'work')):
+            with self.subTest(name=name):
+                self.orientation(0)
+                paint()
+                self.assertEqual(self.screen(), name)
+                self.u.mem_write(pl.LCD_OVERLAY_EN, bytes(4))
+                self.tick(4000)
+                self.tick(4100)
+                self.assertEqual(self.screen(), name)         # the overlay is off: nothing can be written
+                self.u.mem_write(pl.LCD_OVERLAY_EN, bytes([1]))
+                self.u.mem_write(pl.VG_VIEW_KIND, bytes([3]))  # back in a menu: not over that page
+                self.tick(4200)
+                self.assertEqual(self.screen(), name)
+                self.u.mem_write(pl.VG_VIEW_KIND, bytes([0]))
+                self.tick(4300)
+                self.assertEqual((self.screen(), self.notice()), ('', 0))
+
+    def test_rows_of_an_image_do_not_repaint_a_notice(self):
+        self.ask(1000)
+        self.tick(1000)
+        self.u.mem_write(self.ALPHA, bytes(720 * 480))        # a menu's page, say
+        self.draw(pl.POP_KEEP, 1200)
+        self.assertEqual(self.screen(), '')
+
+    def test_overdue_notice_then_a_new_one(self):
+        self.ask(1000)
+        self.tick(1000)
+        self.u.mem_write(pl.VG_VIEW_KIND, bytes([3]))
+        self.tick(9000)
+        self.u.mem_write(self.popup, struct.pack('<I', 2))    # what the hook does for a new failure
+        self.ask(16000)
+        self.tick(16100)
+        self.assertEqual(self.screen(), 'notice')             # hands off the menu
+        self.u.mem_write(pl.VG_VIEW_KIND, bytes([0]))
+        self.tick(17000)
+        self.assertEqual((self.screen(), self.notice()), ('', 1))
+        self.tick(17020)
+        self.assertEqual((self.screen(), self.notice()), ('notice', 2))
+        self.tick(17020 + pl.NOTICE_MS)
+        self.assertEqual((self.screen(), self.notice()), ('', 0))
+
+    def test_work_starting_at_any_point_of_a_paint_or_erase(self):
+        """The capture task paints without the tick's lock. Whatever is left on screen for a moment,
+        the work dialog is right at its next check, and in the end nothing stays."""
+        regs = [getattr(arm_const, f'UC_ARM_REG_{name}') for name in
+                (*(f'R{k}' for k in range(13)), 'SP', 'LR', 'CPSR')]
+        for at in (1000, 1000 + pl.NOTICE_MS):
+            for step in (*range(1, 200, 7), *range(5000, 400000, 60011)):
+                self.orientation(0)
+                self.ask(1000)
+                if at != 1000:
+                    self.tick(1000)
+                self.u.mem_write(pl.MS_CLOCK, struct.pack('<I', at))
+                self.u.reg_write(UC_ARM_REG_SP, 0x80003F00)
+                self.u.reg_write(UC_ARM_REG_LR, self.RET | 1)
+                self.u.emu_start(self.tick_at | 1, self.RET, count=step)
+                pc = self.u.reg_read(arm_const.UC_ARM_REG_PC)
+                if pc == self.RET:
+                    break
+                saved = [self.u.reg_read(reg) for reg in regs]
+                self.u.reg_write(UC_ARM_REG_SP, 0x80001F00)
+                self.u.reg_write(UC_ARM_REG_LR, self.RET | 1)
+                self.u.reg_write(UC_ARM_REG_R0, pl.POP_PAINT)
+                self.u.emu_start(self.CODE | 1, self.RET)
+                for reg, value in zip(regs, saved):
+                    self.u.reg_write(reg, value)
+                self.u.emu_start(pc | 1, self.RET)
+                now = at + 100
+                self.draw(pl.POP_PAINT, now)                  # the next image of the photo, or its rows
+                self.draw(pl.POP_KEEP, now + 50)
+                self.assertEqual(self.screen(), 'work', (at, step))
+                self.draw(pl.POP_DONE, now + 60)
+                for ms in range(now + 100, now + 6000, 100):
+                    self.tick(ms)
+                self.assertEqual((self.screen(), self.notice()), ('', 0), (at, step))
+                self.assertEqual(self.u.mem_read(self.popup + pl.P_TICK, 4), bytes(4))
+
+    def test_two_ticks_at_once(self):
+        """The other caller's tick at every point of the first paint and of the erase."""
+        regs = [getattr(arm_const, f'UC_ARM_REG_{name}') for name in
+                (*(f'R{k}' for k in range(13)), 'SP', 'LR', 'CPSR')]
+        for at, before, after in ((1000, '', ('notice', 2)), (1000 + pl.NOTICE_MS, 'notice', ('', 0))):
+            step = 1                                          # (a count of 0 would run to the end)
+            while True:
+                self.orientation(0)
+                self.ask(1000)
+                if before:
+                    self.tick(1000)
+                self.u.mem_write(pl.MS_CLOCK, struct.pack('<I', at))
+                self.u.reg_write(UC_ARM_REG_SP, 0x80003F00)
+                self.u.reg_write(UC_ARM_REG_LR, self.RET | 1)
+                self.u.emu_start(self.tick_at | 1, self.RET, count=step)
+                pc = self.u.reg_read(arm_const.UC_ARM_REG_PC)
+                if pc == self.RET:
+                    self.assertGreater(step, 260)
+                    break
+                saved = [self.u.reg_read(reg) for reg in regs]
+                self.u.reg_write(UC_ARM_REG_SP, 0x80001F00)
+                self.u.reg_write(UC_ARM_REG_LR, self.RET | 1)
+                self.u.emu_start(self.tick_at | 1, self.RET)
+                for reg, value in zip(regs, saved):
+                    self.u.reg_write(reg, value)
+                self.u.emu_start(pc | 1, self.RET)
+                self.assertEqual((self.screen(), self.notice()), after, (at, step))
+                self.assertEqual(self.u.mem_read(self.popup + pl.P_TICK, 4), bytes(4))
+                step += 1 if step < 260 else 40000           # every instruction up to the pixel loops
 
     def test_waits_for_the_live_view_but_not_for_long(self):
         self.ask(1000)

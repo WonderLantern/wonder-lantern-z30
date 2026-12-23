@@ -206,7 +206,8 @@ R_POOL_ALLOC_NULL = 10
 R_POOL_RANGE = 11
 R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
-# A photo's previews follow its main image at once; an older record of the same context is not theirs.
+# A photo's images are encoded one after another; a record of the same context idle for longer than
+# this belongs to an earlier photo.
 SHOT_WINDOW_MS = 5000
 
 CORE_BYTES = 24576
@@ -389,14 +390,17 @@ POPUP_WORK_TIMEOUT_MS = 5000
 # The kernels keep it every POPUP_REPAINT_ROWS rows and the table load after every chunk: the
 # stock UI flips between two overlay banks and redraws them, which wiped a dialog painted once.
 POPUP_REPAINT_ROWS = 128
-# The notice after a photo whose main image got no LUT (no 64 MiB free, a bad file): the hook only
-# asks for it; the tick paints it once the shot's "Processing..." is gone, for NOTICE_MS, and drops
-# it when the live view has not come back within NOTICE_WAIT_MS. New effect work takes the box over.
-NOTICE_MS, NOTICE_WAIT_MS = 2000, 10000
-# +0 shown, +4 ms of last paint/work, +8 shape (1=land, 2=port), +12 working, +16 ms of last keep check,
-# +20 notice (0 none, 1 asked for, 2 on screen), +24 ms it was asked for / painted
-P_NOTICE, P_NOTICE_MS = 20, 24
-POPUP_STATE_BYTES = 28
+# The notice after a photo whose first image got no LUT (no 64 MiB free, a bad file): the hook only
+# asks for it; the tick paints it on the photo live view once the "Processing..." is gone, for
+# NOTICE_MS, and drops it when that view is not back within NOTICE_WAIT_MS. Effect work takes the
+# box over; a notice that was up for less than NOTICE_SEEN_MS then comes back after the work.
+NOTICE_MS, NOTICE_SEEN_MS, NOTICE_WAIT_MS = 2000, 1000, 10000
+# +0 shown (2: its erase was refused, or is overdue: only on the photo live view from now on),
+# +4 ms of last paint/work, +8 shape (1=land, 2=port, 0 = erased), +12 working, +16 ms of
+# last keep check, +20 notice (0 none, 1 asked for, 2 on screen), +24 ms it was asked for / painted,
+# +28 a tick is running (it is called from two contexts: the other one leaves at once)
+P_NOTICE, P_NOTICE_MS, P_TICK = 20, 24, 28
+POPUP_STATE_BYTES = 32
 
 # Flash builds (v105): the buffers the code writes live in RAM, in the extension menu block
 # (photo_lut_ui reserves RAM_BYTES at ram_offset). The EG range, the tail included, is
@@ -490,6 +494,10 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
     """
     lf, ls, ln = popup_art.CHECK_LAND
     pf, ps, pn = popup_art.CHECK_PORT
+    # The photo live view with no page over it (the HUD's conditions); else leave the tick. r1 only.
+    on_view = (
+        f'{c("r1", VG_VIEW_KIND)}ldrb r1,[r1];cmp r1,#0;bne pt_unlock;'
+        f'{c("r1", VG_BUSY0)}ldr r1,[r1];cmp r1,#0;bne pt_unlock;{c("r1", VG_BUSY1)}ldr r1,[r1];cmp r1,#0;bne pt_unlock;')
     pick_sprite = lambda reg, tmp: f'ldr {tmp},[sp,#24];add {reg},{reg},{tmp};' if notice else ''
     pick = '' if not notice else (
         f'movs r1,#0;movs r2,#0;{c("r0", popup_state)}ldr r0,[r0,#{P_NOTICE}];cmp r0,#2;bne pop_pick;'
@@ -528,11 +536,15 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         'mov r4,r0;'
         f'cmp r4,#{POP_DONE};bne pop_keep;'
         f'{c("r0", popup_state)}{c("r1", MS_CLOCK)}ldr r1,[r1];str r1,[r0,#4];movs r1,#0;str r1,[r0,#12];b pop_out;'
-        # Effect work of a new photo takes the box over from a notice.
+        # Effect work takes the box over from a notice.
         f'pop_keep:cmp r4,#{POP_KEEP};beq pop_kept;' +
         (f'cmp r4,#{POP_NOTICE};bne pop_new;movs r4,#0;b pop_go;pop_new:cmp r4,#0;bne pop_go;'
-         f'{c("r0", popup_state)}ldr r1,[r0,#{P_NOTICE}];cmp r1,#2;bne pop_go;str r4,[r0,#{P_NOTICE}];' if notice else '') +
+         f'{c("r0", popup_state)}ldr r1,[r0,#{P_NOTICE}];cmp r1,#2;bne pop_go;'
+         f'{c("r1", MS_CLOCK)}ldr r1,[r1];ldr r2,[r0,#{P_NOTICE_MS}];str r1,[r0,#{P_NOTICE_MS}];subs r1,r1,r2;'
+         f'movw r2,#{NOTICE_SEEN_MS};cmp r1,r2;ite lo;movlo r1,#1;movhs r1,#0;str r1,[r0,#{P_NOTICE}];' if notice else '') +
         'b pop_go;pop_kept:'
+        # A notice is kept up by the tick alone (it knows the page), not by some image's rows.
+        + (f'{c("r0", popup_state)}ldr r1,[r0,#{P_NOTICE}];cmp r1,#2;beq pop_out;' if notice else '') +
         f'{c("r0", popup_state)}ldr r1,[r0,#0];cmp r1,#0;beq pop_out;'
         f'{c("r2", MS_CLOCK)}ldr r2,[r2];ldr r1,[r0,#16];subs r1,r2,r1;cmp r1,#{POPUP_CHECK_MS};blo pop_out;'
         'str r2,[r0,#16];movs r4,#0;'
@@ -649,32 +661,36 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         # POPUP_HOLD_MS. Called from the live-view MIPU gate and the overlay draw callback.
         # Guard DISP1 MMIO (0x20146110) with VG_UI_PHASE in {1, 2} so standby/early wake
         # cannot bus-hang when display clocks are gated.
-        'plut_popup_tick:push {r4,lr};'
-        f'{c("r4", popup_state)}'
-        + ('' if not notice else
-           f'ldr r0,[r4,#{P_NOTICE}];cmp r0,#0;beq pt_plain;'
-           f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq pt_nt_ph;cmp r0,#2;bne pt_out;'
-           f'pt_nt_ph:{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r4,#{P_NOTICE_MS}];subs r0,r0,r1;'
-           f'ldr r1,[r4,#{P_NOTICE}];cmp r1,#2;beq pt_nt_on;'
-           # Asked for: once the shot's own dialog is gone. A paint the overlay refused is tried again.
-           f'movw r1,#{NOTICE_WAIT_MS};cmp r0,r1;bhi pt_nt_drop;ldr r1,[r4,#0];cmp r1,#0;bne pt_plain;'
-           f'movs r1,#2;str r1,[r4,#{P_NOTICE}];movs r0,#{POP_NOTICE};bl plut_draw_popup;'
-           f'ldr r0,[r4,#0];cmp r0,#0;bne pt_nt_up;movs r0,#1;str r0,[r4,#{P_NOTICE}];b pt_out;'
-           f'pt_nt_up:ldr r0,[r4,#4];str r0,[r4,#{P_NOTICE_MS}];b pt_out;'
-           f'pt_nt_on:ldr r1,[r4,#0];cmp r1,#0;beq pt_nt_drop;movw r1,#{NOTICE_MS};cmp r0,r1;bhs pt_nt_end;'
-           f'movs r0,#{POP_KEEP};bl plut_draw_popup;b pt_out;'
-           f'pt_nt_drop:movs r0,#0;str r0,[r4,#{P_NOTICE}];b pt_plain;'
-           f'pt_nt_end:movs r0,#0;str r0,[r4,#{P_NOTICE}];b pt_erase;pt_plain:') +
-        'ldr r0,[r4,#0];cmp r0,#0;beq pt_out;'
+        # P_TICK lets one caller at a time through. An erase the overlay refused is tried again, but
+        # not over another page that may hold the box's pixels by then.
+        'plut_popup_tick:push {r4-r6,lr};'
+        f'{c("r4", popup_state)}ldr r0,[r4,#0];ldr r1,[r4,#{P_NOTICE}];orrs r0,r0,r1;beq pt_out;'
         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq pt_ph_ok;cmp r0,#2;bne pt_out;'
-        'pt_ph_ok:'
+        f'pt_ph_ok:add r1,r4,#{P_TICK};ldrex r0,[r1];cmp r0,#0;bne pt_clrex;'
+        'movs r0,#1;strex r2,r0,[r1];cmp r2,#0;bne pt_out;dmb sy;'
+        + ('' if not notice else
+           f'ldr r1,[r4,#{P_NOTICE}];cmp r1,#0;beq pt_plain;'
+           f'{c("r6", MS_CLOCK)}ldr r6,[r6];ldr r5,[r4,#{P_NOTICE_MS}];subs r0,r6,r5;cmp r1,#2;beq pt_nt_on;'
+           # Asked for: the wait starts when the shot's own dialog is gone.
+           f'ldr r1,[r4,#0];cmp r1,#0;beq pt_nt_wait;str r6,[r4,#{P_NOTICE_MS}];b pt_plain;'
+           f'pt_nt_wait:movw r1,#{NOTICE_WAIT_MS};cmp r0,r1;bhi pt_nt_drop;{on_view}'
+           f'str r6,[r4,#{P_NOTICE_MS}];movs r1,#2;str r1,[r4,#{P_NOTICE}];movs r0,#{POP_NOTICE};bl plut_draw_popup;'
+           # A paint the overlay refused: still asked for, since the same time.
+           f'ldr r0,[r4,#0];cmp r0,#0;bne pt_unlock;str r5,[r4,#{P_NOTICE_MS}];movs r0,#1;str r0,[r4,#{P_NOTICE}];b pt_unlock;'
+           # On screen. Another page over the live view: hands off until the view is back.
+           f'pt_nt_on:ldr r1,[r4,#0];cmp r1,#0;beq pt_nt_drop;{on_view}movw r1,#{NOTICE_MS};cmp r0,r1;bhs pt_erase;'
+           f'movs r0,#{POP_NOTICE};bl plut_draw_popup;b pt_unlock;'
+           f'pt_nt_drop:movs r0,#0;str r0,[r4,#{P_NOTICE}];b pt_unlock;pt_plain:') +
+        f'ldr r0,[r4,#0];cmp r0,#0;beq pt_unlock;cmp r0,#2;bne pt_first;{on_view}pt_first:'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r4,#4];subs r0,r0,r1;'
         f'movw r1,#{POPUP_HOLD_MS};ldr r2,[r4,#12];cbz r2,pt_cmp;movw r1,#{POPUP_WORK_TIMEOUT_MS};'
-        'pt_cmp:cmp r0,r1;blo pt_out;'
-        'pt_erase:ldrex r0,[r4];cmp r0,#0;beq pt_clrex;movs r1,#0;strex r2,r1,[r4];cmp r2,#0;bne pt_out;dmb sy;'
-        f'movs r0,#{POP_CLEAR};bl plut_draw_popup;b pt_out;'
+        'pt_cmp:cmp r0,r1;blo pt_unlock;'
+        f'pt_erase:movs r0,#0;str r0,[r4,#0];dmb sy;movs r0,#{POP_CLEAR};bl plut_draw_popup;'
+        'ldr r0,[r4,#8];cmp r0,#0;beq pt_erased;movs r0,#2;str r0,[r4,#0];b pt_unlock;'
+        f'pt_erased:ldr r0,[r4,#{P_NOTICE}];cmp r0,#2;bne pt_unlock;movs r0,#0;str r0,[r4,#{P_NOTICE}];'
+        f'pt_unlock:dmb sy;movs r0,#0;str r0,[r4,#{P_TICK}];b pt_out;'
         'pt_clrex:clrex;'
-        'pt_out:pop {r4,pc};'
+        'pt_out:pop {r4-r6,pc};'
     )
 
 
@@ -1994,7 +2010,7 @@ def _boot_nudge_tick_asm(mipu_buf, stock_snap, done_addr, np3_mipu_buf=0):
 def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False, notice=0):
     """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate. notice = the dialog's
     state block when it can show "LUT not applied" (0 without)."""
-    from .photo_lut_ui import FAILED_SLOT, SHOT_CTX, SHOT_MS, SHOT_SLOT
+    from .photo_lut_ui import FAILED_SLOT, SHOT_LIST, SHOT_RECORD_BYTES, SHOT_RECORDS
     # mipu_buf holds the selected slot's parameters: they say nothing about another slot's file.
     direct_isp_skip = '' if not mipu_buf else (
         f'ldr r0,[r7,#{ST_SLOT}];cmp r0,r8;bne slot_cpu;'
@@ -2002,17 +2018,34 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False, notice=0):
         f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};bne slot_off_rel;'
         'slot_cpu:'
     )
+    # One still on screen is left to run out; one whose time is up but that could not be erased yet
+    # (a menu over the live view) is shown again after that (+0 = 2, see plut_popup_tick).
+    ask_notice = '' if not notice else (
+        f'{c("r0", notice)}{c("r1", MS_CLOCK)}ldr r1,[r1];ldr r2,[r0,#{P_NOTICE}];cmp r2,#2;bne ASK;'
+        f'ldr r2,[r0,#{P_NOTICE_MS}];subs r2,r1,r2;movw r3,#{NOTICE_MS};cmp r2,r3;blo ASKED;movs r2,#2;str r2,[r0,#0];'
+        f'ASK:str r1,[r0,#{P_NOTICE_MS}];dmb sy;movs r1,#1;str r1,[r0,#{P_NOTICE}];ASKED:')
     return (
-        'photo_lut_hook:push {r4-r11,lr};sub sp,#64;'
+        # Frame: [0..47] the kernel's descriptor, [48..60] times and result, [64] this photo's record.
+        'photo_lut_hook:push {r4-r11,lr};sub sp,#72;'
         'mov r4,r0;mov r5,r1;mov r6,r2;'
         f'{n(get)}cmp r0,#0;beq hook_out;'
         f'{c("r1", state_offset)}add r7,r0,r1;'
-        # One LUT a photo: the main image comes first and records the slot it takes; the other
-        # encodes of the same capture context use that one, whatever was selected meanwhile.
-        f'ldr r8,[r7,#{ST_SLOT}];{c("r0", MS_CLOCK)}ldr r1,[r0];{c("r0", SITE_MAIN)}cmp r6,r0;bne shot_other;'
-        f'str r5,[r7,#{SHOT_CTX}];str r1,[r7,#{SHOT_MS}];movs r0,#0;str r0,[r7,#{SHOT_SLOT}];b shot_ok;'
-        f'shot_other:ldr r0,[r7,#{SHOT_CTX}];cmp r0,r5;bne shot_ok;ldr r0,[r7,#{SHOT_MS}];subs r1,r1,r0;'
-        f'movw r0,#{SHOT_WINDOW_MS};cmp r1,r0;bhi shot_ok;ldr r8,[r7,#{SHOT_SLOT}];'
+        # One LUT a photo. Its first image (the main one; the full-size preview of a RAW-only photo)
+        # opens a record that says "none" until the LUT is on it; the later images of the same
+        # capture context follow the record, whatever was selected meanwhile.
+        f'ldr r8,[r7,#{ST_SLOT}];movs r0,#0;str r0,[sp,#64];bl shot_find;{c("r0", SITE_MAIN)}cmp r6,r0;beq shot_new;'
+        f'{c("r0", SITE_SECOND)}cmp r6,r0;bne shot_known;ldr.w r0,[r5,#{INFO_FIELD}];cmp r0,#0;beq shot_known;'
+        f'ldrb.w r0,[r0,#{KIND_OFFSET}];cmp r0,#{KIND_RAW};beq shot_new;cmp r0,#{KIND_RAW_JPEG};beq shot_known;'
+        # A new photo of a kind that gets no LUT here: the context's record is an old one.
+        'cmp r3,#0;beq shot_ok;movs r0,#0;str r0,[r3,#0];b shot_ok;'
+        # Its own record, else the one idle for longest (r2 = its age, r3).
+        f'shot_new:cmp r3,#0;bne shot_open;{c("r0", MS_CLOCK)}ldr r0,[r0];addw r1,r7,#{SHOT_LIST};mov r3,r1;'
+        f'movs r2,#0;movs r12,#{SHOT_RECORDS};'
+        'sn_next:ldr lr,[r1,#8];sub lr,r0,lr;cmp lr,r2;itt hi;movhi r2,lr;movhi r3,r1;'
+        f'adds r1,#{SHOT_RECORD_BYTES};subs r12,r12,#1;bne sn_next;'
+        f'shot_open:str r5,[r3,#0];movs r0,#0;str r0,[r3,#4];{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r3,#8];str r3,[sp,#64];b shot_ok;'
+        f'shot_known:cmp r3,#0;beq shot_ok;{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r3,#8];subs r1,r0,r1;'
+        f'movw r2,#{SHOT_WINDOW_MS};cmp r1,r2;bhi shot_ok;str r0,[r3,#8];str r3,[sp,#64];ldr r8,[r3,#4];'
         # Nothing for this photo, but a LUT is selected: leave its table alone.
         f'cmp r8,#0;bne shot_ok;ldr r0,[r7,#{ST_SLOT}];cmp r0,#0;bne hook_out;'
         'shot_ok:cmp r8,#0;bne slot_active;'
@@ -2023,10 +2056,14 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False, notice=0):
         'mov r0,r7;bl plut_release_pool;'
         f'dmb sy;movs r0,#0;str r0,[r7,#{ST_BUSY}];b hook_out;'
         'hook_clrex:clrex;b hook_out;'
+        # r3 = the record of context r5, or 0 (r0-r2 used).
+        f'shot_find:addw r3,r7,#{SHOT_LIST};movs r1,#{SHOT_RECORDS};'
+        f'sf_next:ldr r0,[r3,#0];cmp r0,r5;beq sf_ret;adds r3,#{SHOT_RECORD_BYTES};subs r1,#1;bne sf_next;movs r3,#0;sf_ret:bx lr;'
+        # The table is taken for a moment (a pool release): this image goes without its LUT.
+        'busy_held:clrex;cmp r9,#0;bne hook_out;' + ask_notice.replace('ASK', 'busy_ask') + 'b hook_out;'
 
         f'slot_active:cmp r8,#{LUT_SLOTS};bhi hook_out;'
         + direct_isp_skip +
-        f'{c("r0", SITE_MAIN)}cmp r6,r0;bne slot_kept;str r8,[r7,#{SHOT_SLOT}];slot_kept:'
         f'ldr.w r0,[r5,#{INFO_FIELD}];cmp r0,#0;beq hook_out;'
         f'ldrb.w r1,[r0,#{KIND_OFFSET}];movs r9,#0;'
         f'{c("r0", SITE_MAIN)}cmp r6,r0;bne chk_second;'
@@ -2054,8 +2091,8 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False, notice=0):
         'prev_ok:movs r9,#1;'
 
         # Acquire busy guard so pool teardown cannot free our table mid-frame.
-        f'site_ok:add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;bne hook_clrex;'
-        'movs r2,#1;strex r3,r2,[r0];cmp r3,#0;bne hook_out;dmb sy;'
+        f'site_ok:add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;bne busy_held;'
+        'movs r2,#1;strex r3,r2,[r0];cmp r3,#0;bne site_ok;dmb sy;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#32];'
         f'ldr r0,[r7,#{ST_CALLS}];adds r0,#1;str r0,[r7,#{ST_CALLS}];'
 
@@ -2136,31 +2173,31 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False, notice=0):
         'err_code:'
         'record_done:cmp r9,#0;bne release_busy;'
         f'str r0,[r7,#{ST_CODE}];cmp r0,#{R_OK};beq shot_good;'
-        # The main image got no LUT: neither do its previews (they show in playback), and say so.
-        f'movs r0,#0;str r0,[r7,#{SHOT_SLOT}];'
-        + ('' if not notice else
-           f'{c("r0", notice)}ldr r1,[r0,#{P_NOTICE}];cmp r1,#2;beq release_busy;'
-           f'{c("r1", MS_CLOCK)}ldr r1,[r1];str r1,[r0,#{P_NOTICE_MS}];dmb sy;movs r1,#1;str r1,[r0,#{P_NOTICE}];') +
-        'b release_busy;shot_good:'
-        # Only r7 is needed past this point: r4-r6, r8, r10, r11 are free. r0 = mode word.
+        # The first image got no LUT: neither do the others (they show in playback), and say so.
+        + ask_notice.replace('ASK', 'fail_ask') +
+        'b release_busy;shot_good:ldr r3,[sp,#64];ldr r0,[r3,#0];cmp r0,r5;it eq;streq r8,[r3,#4];'
+        # r4, r8, r10, r11 are free past this point. r0 = mode word.
         f'ldr r0,[sp,#44];ldr r2,[r7,#{ST_SHIFT}];orr r0,r0,r2,lsl #8;orr r0,r0,r8,lsl #16;'
         # Bits 24..31: strips the worker did (saturated; ST_PEER keeps the flags).
         f'ldr r2,[sp,#60];str r2,[r7,#{ST_PEER}];ubfx r2,r2,#0,#16;usat r2,#8,r2;orr r0,r0,r2,lsl #24;'
         f'{c("r1", MS_CLOCK)}ldr r1,[r1];'
         # Segments from the four timestamps [sp,#32] start, #48 loaded, #52 pre, #56 kernel; r1 = now.
         'ldr r3,[sp,#32];ldr r2,[sp,#48];subs r4,r2,r3;'     # r4 load
-        'ldr r5,[sp,#52];subs r6,r5,r2;'                     # r6 pre-cache
-        'ldr r2,[sp,#56];subs r8,r2,r5;'                     # r8 kernel
+        'ldr r9,[sp,#52];subs r12,r9,r2;'                    # r12 pre-cache (r5, r6: context, site)
+        'ldr r2,[sp,#56];subs r8,r2,r9;'                     # r8 kernel
         'subs r10,r1,r2;subs r11,r1,r3;'                     # r10 post-cache, r11 total
-        f'str r4,[r7,#{ST_T_LOAD}];str r6,[r7,#{ST_T_PRE}];str r8,[r7,#{ST_T_KERNEL}];'
+        f'str r4,[r7,#{ST_T_LOAD}];str r12,[r7,#{ST_T_PRE}];str r8,[r7,#{ST_T_KERNEL}];'
         f'str r10,[r7,#{ST_T_POST}];str r11,[r7,#{ST_MS}];'
         f'ldr r1,[r7,#{ST_COUNT}];adds r1,#1;str r1,[r7,#{ST_COUNT}];'
         f'ldr r2,[r7,#{ST_HIST_POS}];and r2,r2,#{HIST_ENTRIES - 1};add r3,r7,r2,lsl #5;'
         f'adds r2,#1;and r2,r2,#{HIST_ENTRIES - 1};str r2,[r7,#{ST_HIST_POS}];add r3,r3,#{ST_HIST};'
         f'ldr r2,[r7,#{ST_SIZE}];str r1,[r3,#0];str r2,[r3,#4];str r0,[r3,#8];str r11,[r3,#12];'
-        'str r4,[r3,#16];str r6,[r3,#20];str r8,[r3,#24];str r10,[r3,#28];'
-        f'release_busy:dmb sy;movs r0,#0;str r0,[r7,#{ST_BUSY}];'
-        'hook_out:add sp,#64;pop {r4-r11,pc};'
+        'str r4,[r3,#16];str r12,[r3,#20];str r8,[r3,#24];str r10,[r3,#28];'
+        # (The record is another photo's by now when that one took it over.)
+        f'release_busy:ldr r3,[sp,#64];cmp r3,#0;beq rb_unlock;ldr r0,[r3,#0];cmp r0,r5;bne rb_unlock;'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r3,#8];'
+        f'rb_unlock:dmb sy;movs r0,#0;str r0,[r7,#{ST_BUSY}];'
+        'hook_out:add sp,#72;pop {r4-r11,pc};'
     )
 
 
