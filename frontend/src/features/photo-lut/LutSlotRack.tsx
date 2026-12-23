@@ -10,10 +10,12 @@
    （onMove，由页面按挤占顺延语义裁决），卡上已有格不接拖拽。cap 行右侧 =
    自动补位勾选 + 整理按钮。 */
 import { useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import type { LutSlot } from '../../bridge/types';
 import { t } from '../../i18n/i18n';
 import { paintPix, type PixSrc } from '../preview/pv';
 import { LUT_SLOTS, pad2 } from './lutState';
+import { skinCls } from './pageSkin';
 
 export interface QueuedCell {
   /** 队列成员标识：内置预设 id；cube 文件为 'cube'。 */
@@ -43,6 +45,14 @@ export interface LutSlotRackProps {
   onMove: (from: number, to: number) => void;
   onAutoFillChange: (next: boolean) => void;
   onCompact: () => void;
+  /** 皮肤命名空间（云创页传 'np3'）；缺省 = 照片 LUT 页类名。 */
+  ns?: string;
+  /** 可访问名里的槽位前缀（云创页传 'B'）；缺省 'LUT'。 */
+  slotPrefix?: string;
+  /** 提供时：卡上已有格渲染删除按钮，点击回调槽位号。 */
+  onDeleteSlot?: (slot: number) => void;
+  /** 提供时：cap 行在说明与控件之间居中显示一行提示（两页的互斥说明）；缺省 DOM 不变。 */
+  capNote?: string;
 }
 
 /** 一个格子的展示状态。 */
@@ -73,28 +83,36 @@ function cellView(n: number, props: LutSlotRackProps): RackCellView {
   return { kind: 'empty', slot: n };
 }
 
-function cellLabel(cell: RackCellView): string {
+function cellLabel(cell: RackCellView, prefix: string): string {
   const n = pad2(cell.slot);
   if (cell.kind === 'new') {
     return cell.inert
       ? t('lut_slot_aria_cube', { n, name: cell.name })
-      : t('lut_slot_aria_new', { n, name: cell.name });
+      : t('lut_slot_aria_new', { p: prefix, n, name: cell.name });
   }
   if (cell.kind === 'card') {
-    return cell.title ? t('lut_slot_aria_card', { n, name: cell.title }) : `LUT${n} · ${t('lut_slot_card')}`;
+    return cell.title
+      ? t('lut_slot_aria_card', { p: prefix, n, name: cell.title })
+      : `${prefix}${n} · ${t('lut_slot_card')}`;
   }
-  return t('lut_slot_aria_empty', { n });
+  return t('lut_slot_aria_empty', { p: prefix, n });
 }
 
 interface RackCellProps {
   cell: RackCellView;
   onCancel: (slot: number) => void;
   onMove: (from: number, to: number) => void;
+  /** 皮肤命名空间（skinCls 缺省原样返回，照片 LUT 页 DOM 不变）。 */
+  ns?: string;
+  onDeleteSlot?: (slot: number) => void;
+  slotPrefix: string;
 }
 
-/** 黄格（本次写入）可点击取消、可拖拽；inert 黄格（cube 单文件）只展示不交互；
-    其余格子无反应（aria-disabled，不接拖拽落点——浏览器默认策略下未
-    preventDefault 的 drop 不会触发）。 */
+/** 黄格（本次写入）可点击取消（含键盘 Enter/Space）、可拖拽；inert 黄格（cube 单文件）
+    只展示不交互；其余格子无反应（aria-disabled，不接拖拽落点——浏览器默认策略下未
+    preventDefault 的 drop 不会触发）。格子根节点是 div[role=button]（云创页卡上已有格
+    内嵌删除按钮，× 不能嵌套在 button 里）；黄格键盘 Space 触发取消并 preventDefault
+    （防页面滚动），非交互格不拦截。 */
 function RackCell(props: RackCellProps): JSX.Element {
   const cvRef = useRef<HTMLCanvasElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -109,14 +127,17 @@ function RackCell(props: RackCellProps): JSX.Element {
   const cls = `ss-cell ${cell.kind === 'new' ? 'new' : cell.kind === 'card' ? 'has' : 'empty'}${
     dragging ? ' dragging' : ''
   }${dropOk ? ' drop-ok' : ''}${cell.kind === 'new' && cell.inert ? ' inert' : ''}`;
-  const label = cellLabel(cell);
+  const label = cellLabel(cell, props.slotPrefix);
   const name = cell.kind === 'new' ? cell.name : cell.kind === 'card' ? cell.title : t('lut_slot_empty');
   const isNew = cell.kind === 'new';
   const acceptsDrop = interactive || cell.kind === 'empty';
+  // 局部常量收窄：闭包里直接访问可选属性 props.onDeleteSlot 无法被条件收窄
+  const onDeleteSlot = props.onDeleteSlot;
   return (
-    <button
-      type="button"
-      className={cls}
+    <div
+      role="button"
+      tabIndex={0}
+      className={skinCls(props.ns, cls)}
       aria-label={label}
       title={isNew
         ? (cell.inert ? t('lut_slot_hint_cube') : t('lut_slot_hint_new', { name: cell.name }))
@@ -124,6 +145,14 @@ function RackCell(props: RackCellProps): JSX.Element {
       aria-disabled={isNew && !cell.inert ? undefined : 'true'}
       draggable={interactive}
       onClick={interactive ? () => props.onCancel(cell.slot) : undefined}
+      onKeyDown={interactive
+        ? e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              props.onCancel(cell.slot);
+            }
+          }
+        : undefined}
       onDragStart={interactive
         ? e => {
             e.dataTransfer.setData('text/plain', String(cell.slot));
@@ -149,14 +178,28 @@ function RackCell(props: RackCellProps): JSX.Element {
           }
         : undefined}
     >
-      <span className="ss-th">
+      <span className={skinCls(props.ns, 'ss-th')}>
         {thumb ? <canvas ref={cvRef} width={thumb.w} height={thumb.h} /> : null}
-        <em className="ss-num">{pad2(cell.slot)}</em>
-        {cell.kind === 'new' ? <i className="ss-stt">{t('lut_slot_new')}</i> : null}
-        {cell.kind === 'card' ? <i className="ss-stt">{t('lut_slot_card')}</i> : null}
+        <em className={skinCls(props.ns, 'ss-num')}>{pad2(cell.slot)}</em>
+        {cell.kind === 'new' ? <i className={skinCls(props.ns, 'ss-stt')}>{t('lut_slot_new')}</i> : null}
+        {cell.kind === 'card' ? <i className={skinCls(props.ns, 'ss-stt')}>{t('lut_slot_card')}</i> : null}
+        {cell.kind === 'card' && onDeleteSlot ? (
+          <button
+            type="button"
+            className={skinCls(props.ns, 'ss-del')}
+            aria-label={t('np3_delete_title')}
+            title={t('np3_delete_title')}
+            onClick={e => {
+              e.stopPropagation();
+              onDeleteSlot(cell.slot);
+            }}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        ) : null}
       </span>
-      <span className="ss-name">{name}</span>
-    </button>
+      <span className={skinCls(props.ns, 'ss-name')}>{name}</span>
+    </div>
   );
 }
 
@@ -171,15 +214,29 @@ export function LutSlotRack(props: LutSlotRackProps): JSX.Element {
     // dragstart，此泄漏对旧测试不可见）。
     const key = cell.kind === 'new' ? `${n}:${cell.id}` : String(n);
     cells.push(
-      <RackCell key={key} cell={cell} onCancel={props.onCancel} onMove={props.onMove} />,
+      <RackCell
+        key={key}
+        cell={cell}
+        onCancel={props.onCancel}
+        onMove={props.onMove}
+        ns={props.ns}
+        onDeleteSlot={props.onDeleteSlot}
+        slotPrefix={props.slotPrefix ?? 'LUT'}
+      />,
     );
   }
   return (
     <div>
-      <div className="ss-cap">
+      <div className={skinCls(props.ns, 'ss-cap')}>
         <span>{t('lut_slots_cap')}</span>
         <span className="sp" />
-        <label className="ss-auto">
+        {props.capNote != null ? (
+          <>
+            <span className={skinCls(props.ns, 'ss-note')}>{props.capNote}</span>
+            <span className="sp" />
+          </>
+        ) : null}
+        <label className={skinCls(props.ns, 'ss-auto')}>
           <input
             type="checkbox"
             checked={props.autoFill}
@@ -192,7 +249,7 @@ export function LutSlotRack(props: LutSlotRackProps): JSX.Element {
         </button>
         <span>{t('lut_slots_have', { n: props.usedCount })}</span>
       </div>
-      <div className="ss-rack">{cells}</div>
+      <div className={skinCls(props.ns, 'ss-rack')}>{cells}</div>
     </div>
   );
 }
