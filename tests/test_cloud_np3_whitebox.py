@@ -111,6 +111,34 @@ class ConvertTest(unittest.TestCase):
         raw = make_np3(extra=[(0x1E00, struct.pack('<H', 0x0180 - 100))])
         self.assertTrue(self._convert(raw) & compiler.MIPU_FLAG_BW)
 
+    def test_rg01_black_point_stays_anchored_and_neutral(self):
+        from z30_extensions.host.cloud_np3 import whitebox_compiler as wc
+        import numpy as np
+
+        recipes_dir = ROOT / 'src' / 'z30_extensions' / 'host' / 'cloud_np3' / 'recipes'
+        if not recipes_dir.is_dir():
+            candidates = list((ROOT / 'src').rglob('hidamari.np3'))
+            if not candidates:
+                self.skipTest('bundled recipes not found')
+            recipes_dir = candidates[0].parent
+        assets = wc.wfc.load_assets()
+        pre_blk = wc.invert_stock_to_pre_lin(np.zeros((1, 3), dtype=np.float64))
+        for fname in ('hidamari.np3', 'japanesque-film.np3'):
+            src = recipes_dir / fname
+            if not src.is_file():
+                continue
+            ev = wc.WhiteboxDirectEvaluator(src, assets=assets)
+            tgt0 = ev(np.zeros((1, 3), dtype=np.float64))[0] * 255.0
+            mp, hs, rg, _fit = wc.compile_eval_fn_to_rgb65_isp(ev, joint=True)
+            r0, g0, b0 = rg['rgb_r'][0], rg['rgb_g'][0], rg['rgb_b'][0]
+            self.assertLessEqual(max(r0, g0, b0) - min(r0, g0, b0), 40, fname)
+            c65 = np.array([rg['rgb_r'], rg['rgb_g'], rg['rgb_b']], dtype=np.float64) / 4095.0
+            cm = mp['cmat']
+            cm6 = [cm[1] / 1024, cm[2] / 1024, cm[3] / 1024, cm[5] / 1024, cm[6] / 1024, cm[7] / 1024]
+            y2c5 = [v / 1024 for v in mp['y2c']]
+            sim0 = wc.b16_forward_rgb65_hsl(pre_blk, c65, cm6, y2c5, np.array(hs['sectors'], dtype=np.float64))[0] * 255.0
+            self.assertLessEqual(float(np.max(np.abs(sim0 - tgt0))), 3.0, f'{fname}: tgt0={tgt0} sim0={sim0}')
+
 
 if __name__ == '__main__':
     unittest.main()
