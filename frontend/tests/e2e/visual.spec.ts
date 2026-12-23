@@ -4,9 +4,11 @@
 // 视觉对齐第一步的 computed style 门禁：在真实浏览器里断言样张关键值
 // （吸顶玻璃、两栏栅格、写入条、深色预览底），行为测试无法覆盖的视觉层。
 // 与 page.spec.ts 同款约定：断言落在样式计算值上，页面数据走 #mock 假接口。
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { openApp } from './helpers'
+
+const vis = (page: Page, loc: Locator): Locator => loc.filter({ visible: true })
 
 test('吸顶玻璃头部（浅色）', async ({ page }) => {
   await openApp(page, '#mock')
@@ -62,4 +64,17 @@ test('LUT 最小窗宽 820px 单列', async ({ page }) => {
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   const tracks = await page.locator('.lut-cols').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
   expect(tracks).toBe(1)
+})
+
+test('预设行与主按钮皮肤', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 })
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const panel = await page.locator('.lut-cols > .panel').first().evaluate(el => getComputedStyle(el).borderRadius)
+  expect(panel).toBe('11px')
+  await page.getByRole('button', { name: '电影质感' }).click()
+  const sel = await page.locator('.lp.on').evaluate(el => getComputedStyle(el).borderColor)
+  expect(sel).toBe('rgb(245, 184, 61)')
+  const go = await vis(page, page.getByRole('button', { name: '写入 LUT' })).evaluate(el => getComputedStyle(el).backgroundColor)
+  expect(go).toBe('rgb(245, 184, 61)')
 })

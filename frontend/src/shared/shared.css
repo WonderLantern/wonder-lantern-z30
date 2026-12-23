@@ -162,6 +162,45 @@
 .lut-page .progress { height: 5px; border-radius: 999px; background: var(--elev); overflow: hidden; }
 .lut-page .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 
+/* left column skin — panel, mode switch, preset rows, primary button */
+.lut-page .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px; padding: 12px 12px 13px; min-width: 0; }
+.lut-page .field { margin-top: 10px; min-width: 0; }
+.lut-page .lbl { font-size: 12px; font-weight: 600; margin: 2px 2px 6px; }
+.lut-page .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.lut-page .in { height: 34px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink); padding: 0 10px; font: inherit; font-size: 13px; flex: 1; min-width: 0; }
+.lut-page .sel { height: 30px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink); padding: 0 8px; font-size: 12.5px; max-width: 200px; }
+
+.lut-page .seg-row { display: flex; gap: 6px; margin-bottom: 10px; }
+.lut-page .seg { font-size: 13px; padding: 6px 13px; border-radius: 8px; border: none; background: none; color: var(--ink-2); cursor: pointer; }
+.lut-page .seg.on { background: var(--elev); color: var(--ink); font-weight: 600; }
+
+.lut-page .lut-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12.5px; }
+.lut-page .lut-grid { display: flex; flex-direction: column; gap: 2px; }
+.lut-page .lp { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; text-align: left; padding: 7px 8px; border-radius: 8px; border: 1px solid transparent; background: none; cursor: pointer; font: inherit; }
+.lut-page .lp:hover { background: var(--elev); }
+.lut-page .lp .n { font-size: 13px; font-weight: 500; color: var(--ink); }
+.lut-page .lp .s { font-size: 11px; color: var(--ink-3); }
+.lut-page .lp .badge { position: absolute; top: 6px; right: 6px; font-size: 10px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.lut-page .lp.on { border-color: var(--accent); background: var(--accent-soft); }
+.lut-page .lp.on::after { content: ''; position: absolute; top: 11px; right: 56px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+
+.lut-page .go { font-size: 13px; font-weight: 650; padding: 9px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; }
+.lut-page .go:hover { background: var(--amber-press); }
+.lut-page .go:active { transform: translateY(0.5px); }
+.lut-page .go:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.lut-page .muted { color: var(--ink-2); }
+.lut-page .faint { color: var(--ink-3); font-size: 11.5px; }
+.lut-page .mt { margin-top: 10px; }
+.lut-page .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--ink-2); }
+.lut-page .badc { color: #e05252; }
+
+.lut-page .result { margin-top: 12px; border-radius: 11px; border: 1px solid var(--hairline); padding: 10px 12px; font-size: 12.5px; }
+.lut-page .result.ok { background: var(--accent-soft); border-color: var(--accent); }
+.lut-page .result.bad { background: rgba(224, 82, 82, 0.08); border-color: #e05252; }
+.lut-page .result h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 13px; }
+.lut-page .result details { margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
+
 /* install page shell — three steps on the left, summary panel on the right */
 .install { display: flex; gap: 16px; align-items: flex-start; }
 .install-main { flex: 1 1 auto; min-width: 0; }

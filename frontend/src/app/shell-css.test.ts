@@ -58,3 +58,15 @@ test('LUT 布局 CSS：899px 断点 + sticky 玻璃写入条', () => {
   // 写入条退化底与玻璃底分层（与头部同一 @supports 块结构）
   expect(css).toMatch(/\.lut-page \.build-bar\s*\{[^}]*background:\s*var\(--panel\)/s);
 });
+
+test('LUT 左栏皮肤：面板/预设行/主按钮/工具类', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.lut-page \.panel\s*\{[^}]*border-radius:\s*11px/s);
+  expect(css).toMatch(/\.lut-page \.lp\.on\s*\{[^}]*border-color:\s*var\(--accent\)/s);
+  expect(css).toMatch(/\.lut-page \.lp\.on\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  expect(css).toMatch(/\.lut-page \.go\s*\{[^}]*background:\s*var\(--accent\)/s);
+  expect(css).toMatch(/\.lut-page \.go:hover\s*\{[^}]*background:\s*var\(--amber-press\)/s);
+  // 冻结类原文仍在：云创页复用的 .slot-cell 与全局 .btn 不被误改
+  expect(css).toMatch(/\.btn\s*\{[^}]*height:\s*34px/s);
+  expect(css).toContain('.slot-cell.filled');
+});
