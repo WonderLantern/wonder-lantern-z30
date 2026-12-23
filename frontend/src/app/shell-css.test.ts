@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+// 视觉对齐第一步的 CSS 原文门禁：直接断言 tokens.css / shared.css 源文件里的
+// 样张值与退化写法，防视觉回归漏过行为型测试（设计文档 §验收）。
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { expect, test } from 'vitest';
+
+// vitest 的 jsdom 环境下 import.meta.url 非 file://，用 cwd（恒为 frontend/）拼路径。
+const tokensCss = (): string => readFileSync(resolve(process.cwd(), 'src/app/tokens.css'), 'utf8');
+const sharedCss = (): string => readFileSync(resolve(process.cwd(), 'src/shared/shared.css'), 'utf8');
+
+test('tokens.css 三态齐全的玻璃/琥珀/ok token', () => {
+  const css = tokensCss();
+  for (const v of [
+    '--glass: rgba(255, 255, 255, 0.72)',
+    '--glass-modal: rgba(250, 250, 252, 0.78)',
+    '--glass-hairline: rgba(0, 0, 0, 0.08)',
+    '--amber-press: #e2a21f',
+    '--ok: #2aa25f',
+    '--pv-ink: #ececee',
+    '--pv-sub: #9c9ca2',
+  ]) expect(css).toContain(v);
+  // 深色值在两个深色块都出现：整个文件至少出现两次
+  for (const v of [
+    '--glass: rgba(28, 28, 30, 0.72)',
+    '--glass-modal: rgba(36, 36, 39, 0.72)',
+    '--glass-hairline: rgba(255, 255, 255, 0.10)',
+    '--amber-press: #f5b83d',
+    '--ok: #3ccf7a',
+  ]) expect(css.split(v).length - 1).toBeGreaterThanOrEqual(2);
+});
+
+test('玻璃只在 @supports 内启用，默认实底退化', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/@supports \(\(backdrop-filter:\s*blur\(1px\)\) or \(-webkit-backdrop-filter/);
+  // 退化底：玻璃栏默认背景是 var(--panel)，玻璃底在 @supports 块内
+  expect(css).toMatch(/\.tabs\s*\{[^}]*background:\s*var\(--panel\)/s);
+});

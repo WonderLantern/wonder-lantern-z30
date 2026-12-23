@@ -76,6 +76,13 @@ class ArtifactTests(unittest.TestCase):
     def test_artifact_size_within_budget(self):
         self.assertLessEqual(ARTIFACT.stat().st_size, SIZE_BUDGET)
 
+    def test_artifact_carries_glass_and_supports_fallback(self):
+        # 玻璃 token 与 @supports 实底退化进产物（视觉对齐第一步，Task 1）。
+        self.assertIn('--glass:', self.text)
+        self.assertIn('@supports', self.text)
+        self.assertIn('-webkit-backdrop-filter', self.text)
+        self.assertIn('backdrop-filter', self.text)
+
 
 if __name__ == '__main__':
     unittest.main()

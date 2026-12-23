@@ -128,22 +128,29 @@ export function App(props: AppProps): JSX.Element {
 
   return (
     <div className="app">
-      <header className="hdr">
+      <header className="tabs">
+        <div className="brand">
+          <span className="lamp" aria-hidden />
+          <div className="brand-text">
+            <div className="brand-name">Wonder Lantern Z30</div>
+            <div className="brand-sub">{t('brand_sub')}</div>
+          </div>
+        </div>
+        <TabBar tab={tab} onSelect={selectTab} hidden={hiddenTabs} />
+        <span className="sp" />
         <button type="button" className="chip" onClick={() => appStore.setState(s => ({ ...s, verModalOpen: true }))}>
           <span className={`dot ${verDotCls(vstat)}`} /> {verChipText(vstat, vers)}
         </button>
-        <span className="sp" />
-        <button type="button" className="btn sm" title={t('settings')} aria-label={t('settings')} onClick={() => appStore.setState(s => ({ ...s, setModalOpen: true }))}>
+        <button type="button" className="iconbtn" title={t('settings')} aria-label={t('settings')} onClick={() => appStore.setState(s => ({ ...s, setModalOpen: true }))}>
           <Settings size={16} />
         </button>
       </header>
-      <TabBar tab={tab} onSelect={selectTab} hidden={hiddenTabs} />
       {banner ? <UpdateBanner bridge={props.bridge} banner={banner} /> : null}
       {/* 构建页/照片 LUT 页/云创色彩页/快门声音页常驻隐藏挂载：切页保留各自状态（旧页全局变量同款）。 */}
-      <div hidden={tab !== 'build'}><InstallPage bridge={props.bridge} /></div>
-      <div hidden={tab !== 'lut'}><PhotoLutPage bridge={props.bridge} /></div>
-      <div hidden={tab !== 'np3'}><CloudColorPage bridge={props.bridge} /></div>
-      <div hidden={tab !== 'sound'}><ShutterSoundPage bridge={props.bridge} /></div>
+      <div className="page-slot" hidden={tab !== 'build'}><InstallPage bridge={props.bridge} /></div>
+      <div className="page-slot" hidden={tab !== 'lut'}><PhotoLutPage bridge={props.bridge} /></div>
+      <div className="page-slot" hidden={tab !== 'np3'}><CloudColorPage bridge={props.bridge} /></div>
+      <div className="page-slot" hidden={tab !== 'sound'}><ShutterSoundPage bridge={props.bridge} /></div>
       <main hidden={tab === 'build' || tab === 'lut' || tab === 'np3' || tab === 'sound'}><h2>{t(TAB_KEY[tab])}</h2></main>
       <SettingsModal bridge={props.bridge} open={settingsOpen} onClose={() => appStore.setState(s => ({ ...s, setModalOpen: false }))} />
       <VersionModal bridge={props.bridge} open={verModalOpen} onClose={() => appStore.setState(s => ({ ...s, verModalOpen: false }))} />

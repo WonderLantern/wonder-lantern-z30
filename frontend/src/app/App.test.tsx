@@ -128,6 +128,30 @@ test('缺少 #app 挂载点时入口抛错', async () => {
 // ---------------------------------------------------------------------------
 // 新增覆盖：boot 分支（boot 抛错 / idle→boot2 下载流）、版本 chip 全态、
 // 更新横幅、TabBar 切页与主题 effect。
+
+test('吸顶玻璃头部：品牌区 + 页签 + 版本 chip + 设置齿轮同栏', async () => {
+  const b = {
+    boot: async (): Promise<BootInfo> => ({
+      language: 'zh',
+      builder: '1',
+      code: 'preview',
+      frozen: false,
+      settings: { mirror: '', custom_prefix: '', advanced: false },
+      mirrors: [],
+      selection: null,
+    }),
+    version_status: async (): Promise<VersionStatus> => ({ state: 'idle' }),
+  } as unknown as BuilderBridge;
+  render(<App bridge={b} />);
+  await screen.findByRole('tab', { name: '安装' });
+  const header = document.querySelector('header.tabs');
+  expect(header).toBeTruthy();
+  expect(header?.querySelector('.brand-name')?.textContent).toBe('Wonder Lantern Z30');
+  expect(header?.querySelector('.brand-sub')?.textContent).toBe('Z30 构建工具');
+  expect(header?.querySelector('button.chip .dot')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '设置' }).className).toContain('iconbtn');
+  expect(screen.getAllByRole('tab')).toHaveLength(4);
+});
 // ---------------------------------------------------------------------------
 
 /** 空闲桥：boot 成功、版本链路停在 idle，外壳完整渲染且零下载动作。 */

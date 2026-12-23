@@ -23,7 +23,7 @@ interface TabBarProps {
 export function TabBar(props: TabBarProps): JSX.Element {
   useLang();
   return (
-    <nav className="tabs" role="tablist">
+    <nav className="tabstrip" role="tablist">
       {TABS.filter(x => !props.hidden?.[x.id]).map(x => (
         <button
           key={x.id}
