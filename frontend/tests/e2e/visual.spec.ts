@@ -40,3 +40,26 @@ test('设置弹窗玻璃化', async ({ page }) => {
   expect(s.bf).toContain('blur(24px)')
   expect(s.bg).toBe('rgba(250, 250, 252, 0.78)')
 })
+
+test('LUT 两栏与玻璃写入条（1100px）', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 })
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const tracks = await page.locator('.lut-cols').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+  expect(tracks).toBe(2)
+  const bar = await page.locator('.lut-page > .build-bar').evaluate(el => {
+    const c = getComputedStyle(el)
+    return { pos: c.position, bottom: c.bottom, bf: c.backdropFilter }
+  })
+  expect(bar.pos).toBe('sticky')
+  expect(parseFloat(bar.bottom)).toBe(0)
+  expect(bar.bf).toContain('blur(14px)')
+})
+
+test('LUT 最小窗宽 820px 单列', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 600 })
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const tracks = await page.locator('.lut-cols').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+  expect(tracks).toBe(1)
+})

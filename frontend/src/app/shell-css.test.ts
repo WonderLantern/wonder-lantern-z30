@@ -49,3 +49,12 @@ test('Modal 玻璃：radius 18 + glass-modal + 双前缀 + @supports 实底退�
   expect(css).toMatch(/-webkit-backdrop-filter:\s*blur\(24px\)\s*saturate\(1\.4\)/);
   expect(css).toMatch(/\.modal-overlay\s*\{[^}]*rgba\(10, 10, 12, 0\.45\)/s);
 });
+
+test('LUT 布局 CSS：899px 断点 + sticky 玻璃写入条', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*5fr\s+6fr/s);
+  expect(css).toMatch(/@media \(max-width:\s*899px\)[\s\S]*\.lut-cols\s*\{[^}]*grid-template-columns:\s*1fr/);
+  expect(css).toMatch(/\.build-bar\s*\{[^}]*position:\s*sticky/s);
+  // 写入条退化底与玻璃底分层（与头部同一 @supports 块结构）
+  expect(css).toMatch(/\.lut-page \.build-bar\s*\{[^}]*background:\s*var\(--panel\)/s);
+});

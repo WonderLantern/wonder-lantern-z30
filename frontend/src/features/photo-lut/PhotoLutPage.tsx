@@ -250,7 +250,8 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   });
 
   return (
-    <>
+    <div className="lut-page">
+    <div className="lut-cols">
     <div className="panel">
       <div className="seg-row" role="tablist" aria-label={t('tab_lut')}>
         <button
@@ -376,25 +377,6 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         />
       </div>
 
-      <div className="build-bar">
-        {overflow ? (
-          <span className="target-line badc">{t('lut_slot_range')}</span>
-        ) : page.out ? (
-          <span className={'target-line' + (willOverwrite.length ? ' warnc' : '')}>
-            {t('to', { p: joinPath(page.out, `Z30/LUT/${foldRange(slot, count)}.YF4`) })}
-            {willOverwrite.length ? ` · ${t('lut_will_overwrite', { d: willOverwrite.join(', ') })}` : ''}
-          </span>
-        ) : (
-          <span className="target-line" />
-        )}
-        <button type="button" className="btn" hidden={!(busy && count > 1)} onClick={() => { cancelRef.current = true; }}>
-          {t('stop')}
-        </button>
-        <button type="button" className="go" disabled={goDisabled} onClick={() => void runLut()}>
-          {busy ? <><span className="spin" />{t('converting')}</> : count > 1 ? t('go_lut_n', { n: count }) : t('go_lut')}
-        </button>
-      </div>
-
       {prog ? (
         <div className="mt">
           <div className="mono">{t('lut_batch', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</div>
@@ -424,6 +406,26 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
       ) : null}
     </div>
     <PreviewPanel bridge={bridge} />
-    </>
+    </div>
+
+    <div className="build-bar">
+      {overflow ? (
+        <span className="target-line badc">{t('lut_slot_range')}</span>
+      ) : page.out ? (
+        <span className={'target-line' + (willOverwrite.length ? ' warnc' : '')}>
+          {t('to', { p: joinPath(page.out, `Z30/LUT/${foldRange(slot, count)}.YF4`) })}
+          {willOverwrite.length ? ` · ${t('lut_will_overwrite', { d: willOverwrite.join(', ') })}` : ''}
+        </span>
+      ) : (
+        <span className="target-line" />
+      )}
+      <button type="button" className="btn" hidden={!(busy && count > 1)} onClick={() => { cancelRef.current = true; }}>
+        {t('stop')}
+      </button>
+      <button type="button" className="go" disabled={goDisabled} onClick={() => void runLut()}>
+        {busy ? <><span className="spin" />{t('converting')}</> : count > 1 ? t('go_lut_n', { n: count }) : t('go_lut')}
+      </button>
+    </div>
+    </div>
   );
 }

@@ -501,3 +501,18 @@ test('写入忙旗标同步进共享 store（轮询 untouched 门控数据源）
   await act(async () => { release({ ok: true, title: 'A1' }); });
   await waitFor(() => expect(targetStore.getState().lutBusy).toBe(false));
 });
+
+test('LUT 页容器：两栏 lut-cols + 写入条独立于左栏', async () => {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string) =>
+    method === 'inspect_card' ? replyWith({ ok: true, lut_slots: [] }) : null);
+  const { container } = render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  const pageEl = container.querySelector('.lut-page');
+  expect(pageEl).toBeTruthy();
+  const cols = pageEl?.querySelector(':scope > .lut-cols');
+  expect(cols?.querySelector(':scope > .panel')).toBeTruthy();
+  expect(pageEl?.querySelector(':scope > .build-bar')).toBeTruthy();
+  // 写入条不再嵌在左栏 panel 里
+  expect(cols?.querySelector('.panel .build-bar')).toBeNull();
+});
