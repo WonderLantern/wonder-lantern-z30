@@ -3,7 +3,7 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 安装页右侧摘要面板（Task 6）：五相位的主按钮与卡上现状/本次操作行、
    时刻②的确认模态、版本占位替换、前置未就绪时的禁用与原因。 */
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { CardInfo } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
@@ -139,4 +139,14 @@ test('前置未就绪：未选卡时按钮禁用并显示原因', () => {
   const btn = screen.getByRole('button', { name: '开始：生成加载器' }) as HTMLButtonElement;
   expect(btn.disabled).toBe(true);
   expect(screen.getByText('请先选择存储卡或文件夹')).toBeTruthy();
+});
+
+test('构建进行中：主按钮禁用并显示构建中文案', () => {
+  seed(FRESH);
+  act(() => {
+    appStore.setState(s => ({ ...s, running: true }));
+  });
+  render(<ActionPanel onBuild={vi.fn()} onContinue={vi.fn()} />);
+  const btn = screen.getByRole('button', { name: '正在构建…' }) as HTMLButtonElement;
+  expect(btn.disabled).toBe(true);
 });

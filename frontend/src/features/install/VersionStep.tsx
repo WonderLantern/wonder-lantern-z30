@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* The version step body (old renderVersionStep 747–777): error / downloading
-   / ready / starting rows with their buttons. */
+/* The version status bar (old renderVersionStep 747–777), demoted from a step
+   (Task 7): rendered above the steps only while the code version is not ready
+   — error / downloading / starting rows. The ready state lives in the header
+   version chip (App.tsx) and the version modal. */
 import { t } from '../../i18n/i18n';
 import { appStore, useAppValue } from '../../state/appStore';
 import type { BuilderBridge } from '../../bridge/api';
-import { availableUpdate, chooseVersion, refreshVersionsBg, runBoot2, verLabel, isLatest } from './versionFlow';
+import { runBoot2, verLabel } from './versionFlow';
 
-/** The version step body of the build page. */
+/** The version status bar of the install page. */
 export function VersionStep(props: { bridge: BuilderBridge }): JSX.Element {
   const bridge = props.bridge;
   const vstat = useAppValue(s => s.vstat);
-  const checkingVers = useAppValue(s => s.checkingVers);
   const openVersions = (): void => appStore.setState(s => ({ ...s, verModalOpen: true }));
   const openSettings = (): void => appStore.setState(s => ({ ...s, setModalOpen: true }));
   if (vstat.state === 'error') {
@@ -44,26 +45,6 @@ export function VersionStep(props: { bridge: BuilderBridge }): JSX.Element {
         </div>
         <div className="progress"><i style={{ width: `${vstat.total ? pct : 15}%` }} /></div>
       </>
-    );
-  }
-  if (vstat.state === 'ready') {
-    const upd = availableUpdate();
-    return (
-      <div className="row">
-        <span className="okc">✓</span>
-        <b>{verLabel(vstat.sel)}</b>
-        {isLatest(vstat.sel) ? <span className="tag ok">{t('latest')}</span> : null}
-        <button type="button" className="btn sm" onClick={openVersions}>{t('change')}</button>
-        {upd ? (
-          <button type="button" className="btn sm" onClick={() => void chooseVersion(bridge, { kind: 'release', name: upd.name, sha: upd.sha })}>
-            ⬆ {t('update_to', { v: upd.name })}
-          </button>
-        ) : null}
-        <span className="sp" />
-        <button type="button" className="btn sm" disabled={checkingVers} onClick={() => void refreshVersionsBg(bridge)}>
-          {checkingVers ? t('refreshing') : t('refresh')}
-        </button>
-      </div>
     );
   }
   return (

@@ -9,7 +9,8 @@
 import { useState } from 'react';
 import { t, useLang, type TextKey } from '../../i18n/i18n';
 import { Modal } from '../../shared/Modal';
-import { useAppValue } from '../../state/appStore';import { useStoreValue } from '../../state/store';
+import { useAppValue } from '../../state/appStore';
+import { useStoreValue } from '../../state/store';
 import { cardStatusOf, installPhaseOf, type InstallPhase } from '../../state/target';
 import { targetStore, useTargetPage } from '../../state/targetStore';
 import { verLabel } from './versionFlow';
@@ -86,10 +87,10 @@ export function ActionPanel(props: ActionPanelProps): JSX.Element {
         <div className="ap-h">{t('ap_action')}</div>
         <div className="ap-action">{actionText(phase, v)}</div>
       </div>
-      <button type="button" className="btn" disabled={!!reason} onClick={click}>
-        {buttonLabel(phase, v)}
+      <button type="button" className="btn" disabled={!!reason || app.running} onClick={click}>
+        {app.running ? t('building') : buttonLabel(phase, v)}
       </button>
-      {reason ? <div className="ap-reason">{reason}</div> : null}
+      {reason && !app.running ? <div className="ap-reason">{reason}</div> : null}
       <Modal open={confirming} title={t('confirm_no_log_title')} onClose={() => setConfirming(false)}>
         <p>{t('confirm_no_log_body')}</p>
         <button

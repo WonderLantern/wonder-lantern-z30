@@ -2,10 +2,13 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* The card step body (old st3 markup + renderDrives 1098–1143): the shared
-   target card, the verdict rows and their override/recheck buttons. */
-import { t, type TextKey } from '../../i18n/i18n';
+   target card and the verdict rows. The old override buttons are gone — the
+   phase decides the next action (spec 7.1); recheck clears an override and
+   does NOT request access (old vRecheck 1142), while the access callout's
+   retry still does. */
+import { t } from '../../i18n/i18n';
 import { appStore } from '../../state/appStore';
-import { cardStatusOf, nextActionOf, type CardStatus } from '../../state/target';
+import { cardStatusOf, type CardStatus } from '../../state/target';
 import {
   inspectTarget,
   selectDrive,
@@ -20,38 +23,22 @@ import { TargetCard } from '../../shared/TargetCard';
 import type { BuilderBridge } from '../../bridge/api';
 import type { CardInfo } from '../../bridge/types';
 
-/** An override button (old vToPatch/vToLoader): pin the choice, drop the
- *  finished result, open step 4. */
-function OverrideBtn(props: { choice: 'patch' | 'loader'; label: TextKey }): JSX.Element {
-  return (
-    <button
-      type="button"
-      className="btn sm"
-      onClick={() => {
-        setOverride(props.choice);
-        appStore.setState(s => ({ ...s, result: null, opened: 'st4' }));
-      }}
-    >
-      {t(props.label)}
-    </button>
-  );
-}
-
-/** The verdict rows (old renderDrives 1114–1143). */
+/** The verdict rows (old renderDrives 1114–1143). onRetry serves the access
+ *  callout (requests access); onRecheck is the plain recheck button. */
 function Verdict(props: {
   card: CardInfo | null;
   status: CardStatus | null;
   out: string;
-  act: 'loader' | 'patch' | null;
   onRetry: () => void;
+  onRecheck: () => void;
 }): JSX.Element | null {
-  const { card, status, out, act, onRetry } = props;
+  const { card, status, out, onRetry, onRecheck } = props;
   if (!out) return null;
   if (status === null) {
     return <div className="verdict"><span className="spin" /><span className="vt">{t('v_checking')}</span></div>;
   }
   if (status === 'access') return <AccessCallout result={card} onRetry={onRetry} />;
-  const recheck = <button type="button" className="btn sm" onClick={onRetry}>{t('recheck')}</button>;
+  const recheck = <button type="button" className="btn sm" onClick={onRecheck}>{t('recheck')}</button>;
   const resident = (id: string | undefined, fallback: string | undefined): string =>
     id ? `v${id}` : fallback ?? '?';
   let row: JSX.Element;
@@ -60,7 +47,6 @@ function Verdict(props: {
       <div className="verdict ok">
         <span className="vi okc">✓</span>
         <span className="vt">{t('v_match')}</span>
-        {act === 'loader' ? <OverrideBtn choice="patch" label="write_now" /> : <OverrideBtn choice="loader" label="reflash" />}
       </div>
     );
   } else if (status === 'mismatch') {
@@ -82,7 +68,6 @@ function Verdict(props: {
       <div className="verdict">
         <span className="vi">?</span>
         <span className="vt">{t(status === 'missing' ? 'v_missing' : 'v_unknown')}</span>
-        {act === 'loader' ? <OverrideBtn choice="patch" label="flashed" /> : <OverrideBtn choice="loader" label="reflash" />}
         {recheck}
       </div>
     );
@@ -100,13 +85,18 @@ function Verdict(props: {
   );
 }
 
-/** The card step body of the build page. */
+/** The card step body of the install page. */
 export function TargetStep(props: { bridge: BuilderBridge }): JSX.Element {
   const tgt = useStoreValue(targetStore, s => s);
   const page = useTargetPage('build');
   const status = cardStatusOf(tgt.card);
-  const act = nextActionOf(tgt.card, tgt.override, !!page.out && !!tgt.card && !tgt.cardBusy && status !== 'access');
-  const retry = (): void => void inspectTarget(true);
+  // The access callout's retry still asks the OS for card access; a plain
+  // recheck does not (old vRecheck) and drops any pinned override.
+  const retryAccess = (): void => void inspectTarget(true);
+  const recheck = (): void => {
+    setOverride(null);
+    void inspectTarget(false);
+  };
   const dropPin = (): void => {
     setOverride(null);
     targetStore.setState(p => ({ ...p, card: null, cardBusy: false }));
@@ -144,7 +134,7 @@ export function TargetStep(props: { bridge: BuilderBridge }): JSX.Element {
         busy={tgt.cardBusy}
         onCustomChange={v => { setCustomFolder('build', v); void inspectTarget(); }}
       />
-      <Verdict card={tgt.card} status={status} out={page.out} act={act} onRetry={retry} />
+      <Verdict card={tgt.card} status={status} out={page.out} onRetry={retryAccess} onRecheck={recheck} />
     </>
   );
 }

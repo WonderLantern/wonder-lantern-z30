@@ -22,7 +22,8 @@ import type {
 } from '../bridge/types';
 import type { Page } from './targetStore';
 
-export type StepId = 'st1' | 'st2' | 'st3' | 'st4';
+/** The install page's three steps: firmware source, storage card, features. */
+export type StepId = 'src' | 'card' | 'feat';
 
 /** Builder-update banner (showBuilderUpdate): latest label and download URLs. */
 export interface BuilderUpdateBanner {

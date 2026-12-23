@@ -99,7 +99,8 @@ test('快门声音页冒烟', async ({ page }) => {
 
 test('构建页冒烟：下载源与构建完成', async ({ page }) => {
   await openApp(page, '#mock')
-  await page.getByRole('button', { name: '⚙' }).click()
+  // 顶栏齿轮在无障碍树里的名字是「设置」（App.test.tsx 钉住）
+  await page.getByRole('button', { name: '设置' }).click()
   await expect(page.getByText('下载源')).toBeVisible()
   await expect(page.getByRole('radio', { name: 'ghfast.top' })).toBeVisible()
   // “自动选最快的”行会显示当前最快镜像的名字，故用“镜像名+最快”收窄到镜像行
@@ -107,7 +108,8 @@ test('构建页冒烟：下载源与构建完成', async ({ page }) => {
   await expect(page.getByRole('radio', { name: 'GitHub' })).toBeVisible()
   await expect(page.getByText('不可用')).toBeVisible()
   await page.getByRole('button', { name: '✕' }).click()
-  await page.getByRole('button', { name: '写入功能', exact: true }).click()
+  // 默认 mock 即安装时刻①（卡上无加载记录）：主按钮发起加载器构建
+  await page.getByRole('button', { name: '开始：生成加载器' }).click()
   await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '打开文件夹' }))).toBeEnabled()
 })

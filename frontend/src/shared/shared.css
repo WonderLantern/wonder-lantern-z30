@@ -79,3 +79,55 @@
 }
 .modal-close:hover { background: var(--elev); color: var(--ink); }
 .modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* install page shell — three steps on the left, summary panel on the right */
+.install { display: flex; gap: 16px; align-items: flex-start; }
+.install-main { flex: 1 1 auto; min-width: 0; }
+.install .ap { flex: 0 0 300px; position: sticky; top: 16px; }
+@media (max-width: 899px) {
+  .install { flex-direction: column; }
+  .install .ap { flex: 1 1 auto; position: static; }
+}
+
+/* install page steps */
+.step {
+  border: 1px solid var(--hairline); border-radius: 10px;
+  background: var(--panel); color: var(--ink); margin-bottom: 12px;
+}
+.step-h {
+  display: flex; gap: 10px; align-items: baseline;
+  padding: 12px 14px; user-select: none;
+}
+.step .num {
+  width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--elev); color: var(--ink-2); font-size: 12px;
+}
+.step.active .num { background: var(--accent); color: var(--accent-ink); }
+.step.done .num { background: var(--accent-soft); color: var(--accent-text); }
+.step-t { font-weight: 600; }
+.step.locked .step-t { color: var(--ink-3); font-weight: 400; }
+.step-s { margin-left: auto; color: var(--ink-2); font-size: 13px; text-align: right; }
+.step-s b { color: var(--ink); font-weight: 500; }
+.okc { color: var(--accent-text); }
+.warnc { color: #c66a2e; }
+.step-b { padding: 0 14px 14px; }
+.step:not(.open) .step-b { display: none; }
+.step.warn { border-color: #c66a2e; }
+
+/* version status bar above the steps */
+.ver-status { margin-bottom: 12px; }
+
+/* summary panel */
+.ap { display: flex; flex-direction: column; gap: 12px; }
+.ap-title { font-size: 16px; font-weight: 600; }
+.ap-sec {
+  border: 1px solid var(--hairline); border-radius: 10px;
+  background: var(--panel); padding: 10px 12px;
+}
+.ap-h { color: var(--ink-3); font-size: 12px; margin-bottom: 8px; }
+.ap-row { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 2px 0; }
+.ap-row span:last-child { color: var(--ink-2); text-align: right; }
+.ap-action { font-size: 13px; color: var(--ink-2); }
+.ap-reason { color: var(--ink-2); font-size: 12px; }
+

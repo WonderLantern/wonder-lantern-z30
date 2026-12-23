@@ -25,6 +25,9 @@ const DRIVE = {
 };
 const MATCH: CardInfo = { ok: true, status: 'match', card_version: '1.2.0', expected_version: '1.2.0' };
 const MISMATCH: CardInfo = { ok: true, status: 'mismatch', card_version: '1.0.0', expected_version: '1.2.0' };
+/** 相位卡：加载器已生成待相机更新（时刻②）；相机已更新过、卡上无新功能（时刻③）。 */
+const AWAIT: CardInfo = { ok: true, status: 'match', source: 'WL-LOADER.JSON' };
+const PATCH_UPDATE: CardInfo = { ok: true, status: 'match', source: 'WL.LOG', last_load_status: 0, has_patch: true, card_version: '1.2.0', expected_version: '1.2.0' };
 
 const INFO: FeatureInfo = {
   presets: ['full', 'liveview-dual', 'shutter-sound', 'm900'],
@@ -115,15 +118,52 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-test('源含固件且卡匹配：显示写入功能按钮且可用', () => {
-  const bridge = seedReady(MATCH);
+test('patch-update 相位：更新按钮可用且摘要面板就位', () => {
+  const bridge = seedReady(PATCH_UPDATE);
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vstat: { ...s.vstat, sel: { kind: 'release', name: 'v1.2.0', sha: SHA }, methods: ['inspect_card', 'build'] },
+    }));
+  });
   render(<InstallPage bridge={bridge} />);
-  const go = screen.getByRole('button', { name: '写入功能' }) as HTMLButtonElement;
+  expect(screen.getByText('本次会做什么')).toBeTruthy();
+  const go = screen.getByRole('button', { name: '更新功能到 v1.2.0' }) as HTMLButtonElement;
   expect(go.disabled).toBe(false);
-  expect(screen.getByText('→ E:\\Z30\\WL.PATCH')).toBeTruthy();
+  expect(screen.getByText('将把功能更新到 v1.2.0')).toBeTruthy();
 });
 
-test('版本不匹配且未覆盖：显示 loader 提示而非写入', () => {
+test('相位决定 active 步骤：三步固定名称', () => {
+  const cases: Array<[CardInfo, number]> = [
+    [MATCH, 1], // fresh + 源就绪 → card
+    [AWAIT, 1], // awaiting-camera → card
+    [PATCH_UPDATE, 2], // patch-update → feat
+    [MISMATCH, 1], // loader-refresh → card
+  ];
+  for (const [card, want] of cases) {
+    const bridge = seedReady(card);
+    const { container, unmount } = render(<InstallPage bridge={bridge} />);
+    const steps = container.querySelectorAll('section.step');
+    expect(steps.length).toBe(3);
+    const idx = Array.from(steps).findIndex(s => s.className.includes('active'));
+    expect(idx).toBe(want);
+    expect(steps[0].textContent).toContain('原厂固件');
+    expect(steps[1].textContent).toContain('存储卡');
+    expect(steps[2].textContent).toContain('选择功能');
+    expect(screen.getByText('本次会做什么')).toBeTruthy();
+    unmount();
+  }
+  // 源未校验 → src 步骤激活
+  const bridge = baseBridge();
+  seedApp({ info: INFO, vstat: { state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['inspect_card', 'build'] } });
+  setBridgeForTesting(bridge);
+  const { container, unmount } = render(<InstallPage bridge={bridge} />);
+  const idx = Array.from(container.querySelectorAll('section.step')).findIndex(s => s.className.includes('active'));
+  expect(idx).toBe(0);
+  unmount();
+});
+
+test('版本不匹配：显示 loader 提示而非写入', () => {
   const bridge = seedReady(MISMATCH);
   render(<InstallPage bridge={bridge} />);
   const go = screen.getByRole('button', { name: '生成加载器固件' }) as HTMLButtonElement;
@@ -132,30 +172,25 @@ test('版本不匹配且未覆盖：显示 loader 提示而非写入', () => {
   const verdict = screen.getByRole('button', { name: '重新检测' }).closest('.verdict');
   expect(verdict?.textContent).toContain('卡上加载器版本旧了，需要重新刷入');
   expect(verdict?.textContent).toContain('v1.0.0 → v1.2.0');
-  expect(screen.getByText('生成固件到卡上')).toBeTruthy();
-  expect(screen.queryByText('全部功能')).toBeNull();
+  // 三步固定；feat 步骤此时锁定
+  const steps = document.querySelectorAll('section.step');
+  expect(steps.length).toBe(3);
+  expect(steps[2].className).toContain('locked');
 });
 
-test('写入成功显示完成态与打开文件夹按钮', async () => {
+test('fresh 相位：主按钮发起 loader 构建并显示完成态', async () => {
   const bridge = seedReady(MATCH);
   bridge.call = vi.fn(async (method: string) =>
     method === 'build'
-      ? {
-          ok: true,
-          job: 'patch',
-          files: ['Z30/EG209020.BIN'],
-          sha256: SHA,
-          patch_bytes: 4096,
-          mods: [],
-          folder: 'E:\\',
-          fat32_compat: false,
-        }
+      ? { ok: true, job: 'loader', files: ['Z30/EG209020.BIN'], folder: 'E:\\', sha256: SHA, patch_bytes: 0, mods: [], fat32_compat: false }
       : null,
   );
   render(<InstallPage bridge={bridge} />);
-  fireEvent.click(screen.getByRole('button', { name: '写入功能' }));
+  fireEvent.click(screen.getByRole('button', { name: '开始：生成加载器' }));
   expect(screen.getByText('正在构建…')).toBeTruthy();
   await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
+  const first = (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.find(c => c[0] === 'build');
+  expect((first![1] as unknown[])[0]).toBe('loader');
   fireEvent.click(screen.getByRole('button', { name: '打开文件夹' }));
   expect(bridge.open_folder).toHaveBeenCalledWith('E:\\');
   expect(document.querySelector('details')?.textContent).toContain('SHA-256');
@@ -497,23 +532,20 @@ test('版本模态框：高级模式分组齐全并走通提交/SHA/本地源码
 test('功能选择器：全选行两个方向、自定义开合与单选取消', () => {
   const bridge = seedReady(MATCH);
   render(<InstallPage bridge={bridge} />);
-  expect(screen.getByText('全部功能 · 3 项')).toBeTruthy();
+  expect(screen.getByText('全部功能')).toBeTruthy();
   // 满选状态点全选行 → 退到逐项全开的自定义（旧页 1998–2003 语义）：
-  // 面板展开、满选旗标清除、摘要变为已选计数
+  // 面板展开、满选旗标清除、三个功能钮全亮
   fireEvent.click(screen.getByText('全部功能'));
   expect(appStore.getState().states.full).toBeUndefined();
   expect(appStore.getState().customOpen).toBe(true);
-  expect(screen.getByText('已选 3 项')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
   // 再点 → 恢复满选（自定义开合保留）
   fireEvent.click(screen.getByText('全部功能'));
   expect(appStore.getState().states.full).toBe(true);
-  expect(screen.getByText('全部功能 · 3 项')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
-  // 取消一项进入自定义摘要，再点全选行 → 再次恢复满选并全亮
+  // 取消一项进入自定义，再点全选行 → 再次恢复满选并全亮
   fireEvent.click(screen.getByRole('button', { name: 'M 档 900 秒' }));
-  expect(screen.getByText('已选 2 项')).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).not.toContain('on');
+  expect(appStore.getState().states.m900).toBe(false);
   fireEvent.click(screen.getByText('全部功能'));
   expect(appStore.getState().states.full).toBe(true);
   expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
@@ -543,7 +575,7 @@ test('构建：文件已存在时提供覆盖按钮并携带 overwrite 重发', 
     return { ok: true, status: 'match', card_version: '1.2.0', expected_version: '1.2.0' };
   });
   render(<InstallPage bridge={bridge} />);
-  fireEvent.click(screen.getByRole('button', { name: '写入功能' }));
+  fireEvent.click(screen.getByRole('button', { name: '开始：生成加载器' }));
   await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
   expect(screen.getByText('文件已存在：E:/WL.PATCH')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '覆盖已有文件' }));
@@ -552,7 +584,7 @@ test('构建：文件已存在时提供覆盖按钮并携带 overwrite 重发', 
   expect((second[1] as unknown[])[4]).toBe(true);
 });
 
-test('构建：access 回复改为打开第 3 步并写入卡片状态', async () => {
+test('构建：access 回复改为打开卡步骤并写入卡片状态', async () => {
   const bridge = seedReady(MATCH);
   bridge.call = vi.fn(async (method: string) =>
     method === 'build'
@@ -560,37 +592,43 @@ test('构建：access 回复改为打开第 3 步并写入卡片状态', async (
       : null,
   );
   render(<InstallPage bridge={bridge} />);
-  fireEvent.click(screen.getByRole('button', { name: '写入功能' }));
-  await waitFor(() => expect(appStore.getState().opened).toBe('st3'));
+  fireEvent.click(screen.getByRole('button', { name: '开始：生成加载器' }));
+  await waitFor(() => expect(appStore.getState().opened).toBe('card'));
   expect(appStore.getState().result).toBeNull();
   expect(targetStore.getState().card?.status).toBe('access');
   expect(screen.getByText('请在 macOS 窗口中确认存储卡，才能检查并写入文件。')).toBeTruthy();
 });
 
-test('构建：loader 完成后已刷好重检与直接写入两条路', async () => {
+test('构建：loader 完成后已刷好重检与继续写入两条路', async () => {
   const bridge = seedReady(MISMATCH);
   bridge.call = vi.fn(async (method: string) =>
     method === 'build'
       ? { ok: true, job: 'loader', files: ['Z30/EG209020.BIN'], folder: 'E:\\', resident_id: 'R9', sha256: SHA, patch_bytes: 0, mods: [] }
-      : { ok: true, status: 'mismatch', card_version: '1.0.0', expected_version: '1.2.0' },
+      : method === 'inspect_card'
+        ? AWAIT
+        : null,
   );
-  const inspects = (): number =>
-    (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'inspect_card').length;
+  const calls = (): unknown[][] => (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+  const inspects = (): number => calls().filter(c => c[0] === 'inspect_card').length;
   render(<InstallPage bridge={bridge} />);
   fireEvent.click(screen.getByRole('button', { name: '生成加载器固件' }));
   await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
   expect(document.querySelector('details')?.textContent).toContain('loader R9');
+  // 结果钉在选择功能步骤，相位推进到卡步骤也不被吞掉
+  expect(appStore.getState().opened).toBe('feat');
   // 已刷好，重新检测 → 清结果并重新检测卡片
   const before = inspects();
   fireEvent.click(screen.getByRole('button', { name: '已刷好，重新检测' }));
   await waitFor(() => expect(inspects()).toBeGreaterThan(before));
   expect(screen.queryByText('完成')).toBeNull();
-  // 重新构建后走「直接写入功能」：override patch，按钮回到写入功能
-  fireEvent.click(screen.getByRole('button', { name: '生成加载器固件' }));
-  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: '直接写入功能' }));
-  expect(targetStore.getState().override).toBe('patch');
-  expect(screen.getByRole('button', { name: '写入功能' })).toBeTruthy();
+  // 相位 awaiting-camera：继续按钮先弹确认，「仍然继续」发起 patch 构建
+  fireEvent.click(screen.getByRole('button', { name: '我已在相机里更新，继续' }));
+  expect(screen.getByText('卡上还没有相机的加载记录')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '仍然继续' }));
+  await waitFor(() => {
+    const builds = calls().filter(c => c[0] === 'build');
+    expect((builds[1][1] as unknown[])[0]).toBe('patch');
+  });
 });
 
 test('版本步骤：下载中显示进度与取消', () => {
@@ -609,7 +647,7 @@ test('版本步骤：下载中显示进度与取消', () => {
   expect(bridge.cancel_download).toHaveBeenCalled();
 });
 
-test('版本步骤：就绪旧版本行提供更新、更换与后台刷新', async () => {
+test('版本就绪：页面不再渲染版本状态行，改由头部徽章负责', () => {
   const bridge = seedReady(MATCH);
   act(() => {
     appStore.setState(s => ({
@@ -619,37 +657,11 @@ test('版本步骤：就绪旧版本行提供更新、更换与后台刷新', as
     }));
   });
   render(<InstallPage bridge={bridge} />);
-  // 步骤摘要与版本行各出现一次
-  expect(screen.getAllByText('v1.1.0').length).toBe(2);
-  expect(screen.getByRole('button', { name: '⬆ 更新到 v1.2.0' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '更换' }));
-  expect(appStore.getState().verModalOpen).toBe(true);
-  act(() => {
-    appStore.setState(s => ({ ...s, verModalOpen: false }));
-  });
-  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
-  expect(screen.getByText('刷新中…')).toBeTruthy();
-  await waitFor(() => expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy());
-  expect(bridge.versions).toHaveBeenCalledWith(true);
-  // 更新按钮点击 → 选择最新发布版
-  bridge.select_version = vi.fn(async () => ({ ok: false, key: 'failed' }));
-  fireEvent.click(screen.getByRole('button', { name: '⬆ 更新到 v1.2.0' }));
-  await waitFor(() => expect(bridge.select_version).toHaveBeenCalledWith({ kind: 'release', name: 'v1.2.0', sha: LATEST_SHA }));
-});
-
-test('版本步骤：就绪最新版本显示徽标且无更新按钮', () => {
-  const bridge = seedReady(MATCH);
-  act(() => {
-    appStore.setState(s => ({
-      ...s,
-      vers: { ...s.vers!, latest: { name: 'v1.2.0', sha: LATEST_SHA }, releases: [{ name: 'v1.2.0', sha: LATEST_SHA }] },
-      vstat: { state: 'ready', sel: { kind: 'release', name: 'v1.2.0', sha: LATEST_SHA }, methods: ['inspect_card'] },
-    }));
-  });
-  render(<InstallPage bridge={bridge} />);
-  expect(screen.getAllByText('v1.2.0').length).toBeGreaterThan(0);
-  expect(screen.getByText('最新')).toBeTruthy();
+  // 旧版本行（更新/更换/后台刷新）与最新徽标都不再出现在页面里
   expect(screen.queryByRole('button', { name: '⬆ 更新到 v1.2.0' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '刷新' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '更换' })).toBeNull();
+  expect(screen.queryByText('最新')).toBeNull();
 });
 
 test('版本步骤：错误行的三种原因文案与三个出口按钮', () => {
@@ -684,42 +696,37 @@ test('版本步骤：错误行的三种原因文案与三个出口按钮', () =>
   expect(bridge.versions).toHaveBeenCalledWith(false);
 });
 
-test('目标步骤：missing 判定的新文件夹行、覆盖写入与重新检测请求访问', async () => {
+test('目标步骤：missing 判定的新文件夹行与重新检测不请求访问', async () => {
   const bridge = seedReady(MISSING);
   const inspectCalls = (): unknown[][] =>
     (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'inspect_card').map(c => c.slice(1) as unknown[]);
   render(<InstallPage bridge={bridge} />);
   expect(screen.getByText('新文件夹')).toBeTruthy();
-  expect(screen.getByRole('button', { name: '相机已刷过，直接写入功能' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '相机已刷过，直接写入功能' }));
-  expect(targetStore.getState().override).toBe('patch');
-  expect(screen.getByRole('button', { name: '写入功能' })).toBeTruthy();
-  // 重新检测：以 requestAccess=true 调 inspect_card
+  // 手动覆盖按钮随 go-bar 一并移除
+  expect(screen.queryByRole('button', { name: '相机已刷过，直接写入功能' })).toBeNull();
+  // 重新检测：清空 override，且不再请求系统授权（对齐旧页 vRecheck）
+  targetStore.setState(s => ({ ...s, override: 'patch' }));
   const before = inspectCalls().length;
   fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
   await waitFor(() => expect(inspectCalls().length).toBeGreaterThan(before));
   const last = inspectCalls()[inspectCalls().length - 1];
   expect(last[0]).toEqual(['E:\\', 'C:/WL/Z_30_0120.bin', false]);
-  expect(last[1]).toBe(true);
+  expect(last[1]).toBe(false);
+  expect(targetStore.getState().override).toBeNull();
 });
 
-test('目标步骤：未知记录、match 重刷与 FAT32 兼容提示', () => {
+test('目标步骤：未知记录判定与 FAT32 兼容提示，无覆盖按钮', () => {
   const bridge = seedReady({ ok: false, status: 'whatever' } as unknown as CardInfo);
-  render(<InstallPage bridge={bridge} />);
+  const { container } = render(<InstallPage bridge={bridge} />);
   expect(screen.getByText('卡上没有加载器记录')).toBeTruthy();
-  // 未知记录默认 loader 动作 → 「相机已刷过，直接写入功能」
-  fireEvent.click(screen.getByRole('button', { name: '相机已刷过，直接写入功能' }));
-  expect(targetStore.getState().override).toBe('patch');
-  expect(screen.getByRole('button', { name: '写入功能' })).toBeTruthy();
-  // override patch 后判定行出现重刷按钮 → 回到 loader
-  fireEvent.click(screen.getByRole('button', { name: '重新刷加载器' }));
-  expect(targetStore.getState().override).toBe('loader');
-  expect(screen.getByRole('button', { name: '生成加载器固件' })).toBeTruthy();
-  // match + override loader → 「直接写入功能」
+  expect(screen.queryByRole('button', { name: '相机已刷过，直接写入功能' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '重新刷加载器' })).toBeNull();
+  // match 判定行（✓）+ FAT32 缺失提示
   act(() => {
-    targetStore.setState(s => ({ ...s, card: { ok: true, status: 'match' } }));
+    targetStore.setState(s => ({ ...s, card: { ok: true, status: 'match', fat32_pat_sync: 'missing' } }));
   });
-  expect(screen.getByRole('button', { name: '直接写入功能' })).toBeTruthy();
+  expect(container.querySelector('.verdict.ok')).toBeTruthy();
+  expect(screen.getByText(/FAT32 卡缺少兼容文件/)).toBeTruthy();
   // mismatch + FAT32 不一致提示
   act(() => {
     targetStore.setState(s => ({
@@ -728,13 +735,6 @@ test('目标步骤：未知记录、match 重刷与 FAT32 兼容提示', () => {
     }));
   });
   expect(screen.getByText(/WL\.PAT 与 WL\.PATCH 内容不一致/)).toBeTruthy();
-  // match + FAT32 缺失提示 + override 清空 → 重刷按钮回到判定行
-  act(() => {
-    targetStore.setState(s => ({ ...s, override: null, card: { ok: true, status: 'match', fat32_pat_sync: 'missing' } }));
-  });
-  expect(screen.getByText(/FAT32 卡缺少兼容文件/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '重新刷加载器' }));
-  expect(targetStore.getState().override).toBe('loader');
 });
 
 test('目标步骤：present 判定提示先完成第 2 步', () => {

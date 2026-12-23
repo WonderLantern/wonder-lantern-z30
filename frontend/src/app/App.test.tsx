@@ -41,7 +41,7 @@ test('不带 mock 且桥缺席：推进计时器后仍渲染零假数据', async
     expect(screen.queryByText('E: (NIKON Z 30)')).toBeNull();
     expect(screen.queryByText('全部功能')).toBeNull();
     // 步骤壳是静态件（旧页面同款）：未启动也照常显示
-    expect(screen.getByText('代码版本')).toBeTruthy();
+    expect(screen.getByText('原厂固件')).toBeTruthy();
     expect(appStore.getState().booted).toBe(false);
     // 外壳本身照常渲染：四个标签
     expect(screen.getAllByRole('tab')).toHaveLength(4);
