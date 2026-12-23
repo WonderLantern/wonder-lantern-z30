@@ -510,11 +510,28 @@ def _project_mp_params(p) -> np.ndarray:
     return q
 
 
-def _project_c65(c, blk_pre: float | None = None) -> np.ndarray:
+def _project_c65(c, blk_pre=None) -> np.ndarray:
     arr = np.clip(np.asarray(c, dtype=np.float64), 0.0, 1.0)
     if blk_pre is not None:
-        arr[:, 0] = np.minimum(arr[:, 0], float(blk_pre) + 0.015)
+        arr[:, 0] = np.minimum(arr[:, 0], np.asarray(blk_pre, dtype=np.float64) + 0.015)
     return np.maximum.accumulate(arr, axis=1)
+
+
+def _target_blk_pre_rgb(eval_fn, y_scale: float) -> np.ndarray:
+    """Invert eval_fn([0, 0, 0]) to per-channel RG01 pre-curve black-point targets."""
+    blk_rgb = np.clip(np.asarray(eval_fn(np.zeros((1, 3), dtype=np.float64))[0], dtype=np.float64), 0.0, 1.0)
+    blk_y = float(0.299 * blk_rgb[0] + 0.587 * blk_rgb[1] + 0.114 * blk_rgb[2])
+    blk_cb = float(-0.168736 * blk_rgb[0] - 0.331264 * blk_rgb[1] + 0.5 * blk_rgb[2])
+    blk_cr = float(0.5 * blk_rgb[0] - 0.418688 * blk_rgb[1] - 0.081312 * blk_rgb[2])
+    idx_max = int(np.argmax(_B16_Y >= 1.0)) + 1
+    blk_yr = float(np.interp(blk_y, _B16_Y[:idx_max], _B16_X[:idx_max]) * y_scale)
+    blk_gp = float(max(0.2, np.interp(np.clip(blk_yr, 0.0, 1.0), _B16_X, _A6_G)))
+    blk_cbr, blk_crr = blk_cb / blk_gp, blk_cr / blk_gp
+    return np.clip(np.array([
+        blk_yr + 1.402 * blk_crr,
+        blk_yr - 0.344136 * blk_cbr - 0.714136 * blk_crr,
+        blk_yr + 1.772 * blk_cbr,
+    ], dtype=np.float64), 0.0, 1.0)
 
 
 class _JointYF4Optimizer:
@@ -523,8 +540,8 @@ class _JointYF4Optimizer:
     gray_sw = 2.5        # extra residual weight on the 256 neutral-axis probes (keeps gray dE tight)
     rg_w_bend = 48.0     # RG01 second-difference curvature regularisation weight
     rg_w_anchor = 2.0    # RG01 pull toward the block-start quantised curve
-    rg_w_toe = 50.0      # RG01 cross-channel neutrality weight on deep-shadow toe nodes (j=0..2)
-    rg_w_blk = 100.0     # RG01 black-point anchor weight on node j=0 toward target blk_pre
+    rg_w_toe = 50.0      # RG01 cross-channel toe-split weight on deep-shadow nodes (j=0..2)
+    rg_w_blk = 100.0     # RG01 per-channel black-point anchor weight on node j=0 toward blk_pre_rgb
     focus_n = 0          # optional extra dark + highlight probes in TRAIN only (A/B tested: 0 wins on w_mean/P95)
     focus_sw = 1.5       # residual weight of the dark/highlight focus probes (used when focus_n > 0)
 
@@ -532,10 +549,7 @@ class _JointYF4Optimizer:
         self.eval_fn = eval_fn
         self.y_scale = y_scale
         self.y_scale_in = y_scale_in
-        blk_rgb = eval_fn(np.zeros((1, 3), dtype=np.float64))[0]
-        blk_y = float(0.299 * blk_rgb[0] + 0.587 * blk_rgb[1] + 0.114 * blk_rgb[2])
-        idx_max = int(np.argmax(_B16_Y >= 1.0)) + 1
-        self.blk_pre = float(np.interp(blk_y, _B16_Y[:idx_max], _B16_X[:idx_max]) * y_scale)
+        self.blk_pre_rgb = _target_blk_pre_rgb(eval_fn, y_scale)
         self.mp = dict(mp_out)
         self.rg_q = _rg_q_from_dict(rg_out)
         self.hs_q = _theta_to_hw(_hw_to_theta(hs_q8_init))
@@ -853,15 +867,18 @@ class _JointYF4Optimizer:
         toe_w = (1.0, 0.5, 0.25)
         n_toe = len(toe_w)
         T = np.zeros((3 * n_toe, npar), dtype=np.float64)
+        blk_split = self.blk_pre_rgb - float(np.mean(self.blk_pre_rgb))
+        toe_tgt = np.zeros(3 * n_toe, dtype=np.float64)
         for ch in range(3):
             for j, tw in enumerate(toe_w):
                 row = ch * n_toe + j
+                toe_tgt[row] = tw * blk_split[ch]
                 for ch2 in range(3):
                     T[row, ch2 * RGB65_POINTS + j] = tw * (2.0 / 3.0 if ch2 == ch else -1.0 / 3.0)
         K_blk = np.zeros((3, npar), dtype=np.float64)
         for ch in range(3):
             K_blk[ch, ch * RGB65_POINTS] = 1.0
-        blk_vec = np.full(3, self.blk_pre, dtype=np.float64)
+        blk_vec = self.blk_pre_rgb
         H_reg = (
             (w_bend ** 2) * (B.T @ B)
             + (w_anchor ** 2) * np.eye(npar)
@@ -898,7 +915,7 @@ class _JointYF4Optimizer:
             g_reg = (
                 (w_bend ** 2) * (B.T @ (B @ cf))
                 + (w_anchor ** 2) * (cf - c_init.ravel())
-                + (self.rg_w_toe ** 2) * (T.T @ (T @ cf))
+                + (self.rg_w_toe ** 2) * (T.T @ (T @ cf - toe_tgt))
                 + (self.rg_w_blk ** 2) * (K_blk.T @ (K_blk @ cf - blk_vec))
             )
             H_tot = JtJ + H_reg
@@ -910,7 +927,7 @@ class _JointYF4Optimizer:
                 step = np.linalg.solve(
                     H_tot + lam * np.diag(np.diag(H_tot) + 1e-9), -g_tot
                 ).reshape(3, RGB65_POINTS)
-                cand = _project_c65(c + step, blk_pre=self.blk_pre)
+                cand = _project_c65(c + step, blk_pre=self.blk_pre_rgb)
                 rg_cand = _quantize_rg(cand)
                 if np.array_equal(rg_cand, best_rg):
                     noop = True
