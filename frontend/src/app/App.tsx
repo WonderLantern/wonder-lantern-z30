@@ -158,22 +158,29 @@ function verDotCls(vstat: VersionStatus): string {
   return 'busy';
 }
 
-/** Old renderVersionChip 728–745: state text with the offline suffix. */
+/** Old renderVersionChip 728–748: state text with the offline suffix.
+    Download progress keeps one decimal; ready shows — without a selection,
+    the update blurb only when an update object exists. */
 function verChipText(vstat: VersionStatus, vers: VersionsInfo | null): string {
   const pct = vstat.total ? Math.round(((vstat.done ?? 0) / vstat.total) * 100) : 0;
-  const prog = vstat.total ? `${pct}%` : `${Math.round((vstat.done ?? 0) / 1048576)} MB`;
+  const prog = vstat.total ? `${pct}%` : `${((vstat.done ?? 0) / 1048576).toFixed(1)} MB`;
   switch (vstat.state) {
     case 'idle':
       return '—';
     case 'downloading':
       return t('ver_dl', { v: verLabel(vstat.sel), p: prog });
     case 'starting':
-      return t('ver_starting');
+      return t('ver_starting', { v: verLabel(vstat.sel) });
     case 'ready': {
       const sel = vstat.sel;
-      const suffix = sel && !isLatest(sel) ? t('new_ver', { v: availableUpdate()?.name ?? '' }) : t('latest');
+      if (!sel) return '—';
+      const upd = availableUpdate();
+      const base = verLabel(sel);
+      const suffix = isLatest(sel)
+        ? ` · ${t('latest')}`
+        : upd ? ` · ${t('new_ver', { v: upd.name ?? '' })}` : '';
       const offline = vers && !vers.online && vers.error ? ` · ${t('offline')}` : '';
-      return `${verLabel(sel)} · ${suffix}${offline}`;
+      return `${base}${suffix}${offline}`;
     }
     case 'error':
       return t('ver_err');

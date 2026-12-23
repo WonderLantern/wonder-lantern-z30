@@ -261,7 +261,7 @@ test('版本 chip 全态：idle/下载(MB 与 %)/加载/就绪(最新·旧版·�
       vstat: { state: 'downloading', sel: { kind: 'release', name: 'v1.1.0', sha: SHA3 }, done: 2097152 },
     }));
   });
-  expect(chip().textContent).toContain('下载 v1.1.0 2 MB');
+  expect(chip().textContent).toContain('下载 v1.1.0 2.0 MB');
   act(() => {
     appStore.setState(s => ({ ...s, vstat: { ...s.vstat, done: 786432, total: 1048576 } }));
   });
@@ -273,7 +273,7 @@ test('版本 chip 全态：idle/下载(MB 与 %)/加载/就绪(最新·旧版·�
       vstat: { state: 'starting', sel: { kind: 'release', name: 'v1.1.0', sha: SHA3 } },
     }));
   });
-  expect(chip().textContent).toContain('加载 …');
+  expect(chip().textContent).toContain('加载 v1.1.0');
   // ready：sha 命中 latest → 最新 + ok 点
   act(() => {
     appStore.setState(s => ({
@@ -293,6 +293,19 @@ test('版本 chip 全态：idle/下载(MB 与 %)/加载/就绪(最新·旧版·�
     }));
   });
   expect(chip().textContent).toContain('v1.1.0 · 有新版本 v1.2.0 · 离线');
+  // ready：无 sel → —；旧 commit 无更新对象 → 不出现空 ` · ` 后缀
+  act(() => {
+    appStore.setState(s => ({ ...s, vers, vstat: { state: 'ready', sel: null } }));
+  });
+  expect(chip().textContent?.trim()).toBe('—');
+  act(() => {
+    appStore.setState(s => ({
+      ...s,
+      vers,
+      vstat: { state: 'ready', sel: { kind: 'commit', sha: SHA3 } },
+    }));
+  });
+  expect(chip().textContent?.trim()).toBe('ccccccc');
   // error → 无法获取 + bad 点
   act(() => {
     appStore.setState(s => ({ ...s, vstat: { state: 'error', sel: null, key: 'failed' } }));
