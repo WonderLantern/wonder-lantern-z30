@@ -82,20 +82,6 @@
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* slot grid */
-.slots-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 6px; }
-.slot-cell {
-  display: flex; gap: 6px; align-items: center; padding: 6px 8px;
-  border: 1px solid var(--hairline); border-radius: 8px;
-  background: var(--panel); color: var(--ink-2); font: inherit; cursor: pointer; min-width: 0;
-}
-.slot-cell .slot-num { color: var(--ink-3); font-size: 12px; }
-.slot-cell .slot-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-.slot-cell.filled { color: var(--ink); border-color: var(--accent); background: var(--accent-soft); }
-.slot-cell.filled .slot-num { color: var(--accent-text); }
-.slot-cell.picked { outline: 2px solid var(--accent); outline-offset: -1px; }
-.slot-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-
 /* compare slider — the root is the 3:2 frame (prototype .wl-cmp). Both layers fill
    the frame and get clipped: canvases never size the frame by their intrinsic
    bitmap, and object-fit keeps non-3:2 photos undistorted. .pv-frame is the same

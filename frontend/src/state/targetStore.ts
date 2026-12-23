@@ -24,7 +24,6 @@ export interface TargetState {
   card: CardInfo | null;
   cardBusy: boolean;
   override: OverrideChoice;
-  np3SlotAuto: boolean;
   drives: DriveInfo[];
   outputs: Outputs | null;
   source: string;
@@ -46,7 +45,6 @@ export function initialTargetState(): TargetState {
     card: null,
     cardBusy: false,
     override: null,
-    np3SlotAuto: true,
     drives: [],
     outputs: null,
     source: '',
@@ -89,7 +87,6 @@ export function applyInitial(info: { drives?: DriveInfo[]; outputs?: Outputs; so
     update({
       drives, outputs, source: st.source || info.source || '',
       mode: 'drive', path: card.path, folders: { lut: card.path, sound: card.path, np3: card.path },
-      np3SlotAuto: true,
     });
     return;
   }
@@ -137,7 +134,7 @@ export function setOverride(choice: OverrideChoice): void {
 export function selectDrive(path: string, requestAccess = false): void {
   update({
     mode: 'drive', path, folders: { lut: path, sound: path, np3: path },
-    np3SlotAuto: true, card: null, override: null,
+    card: null, override: null,
   });
   // The old selectTarget also dropped the finished result and the pinned step.
   appStore.setState(s => ({ ...s, result: null, opened: null }));
@@ -148,13 +145,8 @@ export function setCustomFolder(page: Page, value: string): void {
   const st = targetStore.getState();
   if (page === 'build') update({ mode: 'local', path: value });
   else if (page === 'lut') update({ folders: { ...st.folders, lut: value } });
-  else if (page === 'np3') update({ folders: { ...st.folders, np3: value }, np3SlotAuto: true });
+  else if (page === 'np3') update({ folders: { ...st.folders, np3: value } });
   else update({ folders: { ...st.folders, sound: value } });
-}
-
-/** 云创色彩页手动点选起始槽位后关闭自动跟随；写完后恢复自动。 */
-export function setNp3SlotAuto(on: boolean): void {
-  update({ np3SlotAuto: on });
 }
 
 /** LUT/NP3 写入忙旗标同步进共享 store（旧页全局 lutBusy/np3Busy）：App 的
@@ -253,7 +245,6 @@ function applyDriveChanges(d: DriveInfo[], opts: PollOptions): void {
     }
   }
   next = { ...next, folders };
-  if (gone.length) next = { ...next, np3SlotAuto: true };
   targetStore.setState(() => next);
   if (fresh && !next.mode && (next.page === 'build' || (opts.isUntouched?.() ?? true))) {
     selectDrive(fresh.path);

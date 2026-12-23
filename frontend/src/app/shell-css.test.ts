@@ -154,9 +154,9 @@ test('LUT 左栏皮肤：面板/缩略图瓦片选中态/主按钮/工具类', (
   expect(css).toMatch(/\.lut-page \.lut-tile\.lut-focus:not\(\.on\) \.lut-th\s*\{[^}]*border-color:\s*var\(--focus\)/s);
   expect(css).toMatch(/\.lut-page \.go\s*\{[^}]*background:\s*var\(--accent\)/s);
   expect(css).toMatch(/\.lut-page \.go:hover\s*\{[^}]*background:\s*var\(--amber-press\)/s);
-  // 冻结类原文仍在：云创页复用的 .slot-cell 与全局 .btn 不被误改
+  // 云创页的旧槽位网格规则已随其重构退役（全局 .btn 不被误改）
   expect(css).toMatch(/\.btn\s*\{[^}]*height:\s*34px/s);
-  expect(css).toContain('.slot-cell.filled');
+  expect(css).not.toContain('.slot-cell');
 });
 
 test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态标签', () => {
@@ -185,9 +185,9 @@ test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态
   expect(css).toMatch(/\.lut-page \.ss-auto\s*\{[^}]*align-items:\s*center/s);
   expect(css).toMatch(/\.lut-page \.ss-auto input\s*\{[^}]*accent-color:\s*var\(--accent\)/s);
   expect(css).not.toContain('.slotstrip');
-  // 云创页独占的旧规则逐字还在
-  expect(css).toMatch(/\.slots-grid\s*\{[^}]*minmax\(88px/s);
-  expect(css).toContain('.slot-cell.filled');
+  // 云创页独占的旧规则也已退役
+  expect(css).not.toContain('.slots-grid');
+  expect(css).not.toContain('.slot-cell');
 });
 
 test('预览帧 CSS：3:2 定帧 + 画布填满并等比收纳（不按位图固有尺寸撑破卡片）', () => {
