@@ -30,12 +30,12 @@ test('默认场景：inspect_card E:\\ 返回时刻①未安装且 16 个空 NP3
 });
 
 test('parseScenarios 从 hash 与 search 识别旗标', () => {
-  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, ran: false, done: false, badsrc: false });
-  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, ran: false, done: false, badsrc: false });
-  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, ran: false, done: false, badsrc: false });
-  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: true, done: false, badsrc: false });
-  expect(parseScenarios('#mock+done+badsrc', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: false, done: true, badsrc: true });
-  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, ran: false, done: false, badsrc: false });
+  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false });
+  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, ran: false, done: false, badsrc: false, np3fill: false, np3files: false });
+  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false });
+  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: true, done: false, badsrc: false, np3fill: false, np3files: false });
+  expect(parseScenarios('#mock+done+badsrc', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: false, done: true, badsrc: true, np3fill: false, np3files: false });
+  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false });
 });
 
 test('+ran 场景：卡上返回 WL.LOG 相机运行记录', async () => {
@@ -135,8 +135,8 @@ test('模拟后端的其余方法：构建、预览、np3、设置合并与 choo
   await expect(api.call('build', ['patch'])).resolves.toMatchObject({ ok: true, files: ['E:\\Z30\\WL.PATCH'] });
   await expect(api.call('preview_lut')).resolves.toMatchObject({ ok: true, size: 2 });
   await expect(api.call('convert_builtin_lut')).resolves.toMatchObject({ ok: false, key: 'lut_failed', detail: 'preview' });
-  await expect(api.call('inspect_np3_file', ['C:/x/Flex.np3'])).resolves.toMatchObject({ ok: true, stem: 'MockNP3', name: 'Flex.np3', version: '0310' });
-  await expect(api.call('convert_cloud_np3')).resolves.toMatchObject({ ok: false, key: 'np3_failed' });
+  await expect(api.call('inspect_np3_file', ['C:/x/Flex.np3'])).resolves.toMatchObject({ ok: true, stem: 'Flex', name: 'Flex.np3', version: '0310' });
+  await expect(api.call('convert_cloud_np3')).resolves.toMatchObject({ ok: true });
   await expect(api.call('delete_cloud_np3_slot', ['E:\\', 3])).resolves.toMatchObject({ ok: true });
   await expect(api.call('no_such_method')).resolves.toMatchObject({ ok: false, key: 'failed', detail: 'preview' });
   const boot = await api.boot();
@@ -161,6 +161,34 @@ test('模拟后端的其余方法：构建、预览、np3、设置合并与 choo
   await expect(api.cancel_download()).resolves.toBe(true);
   await expect(api.shutdown()).resolves.toBeUndefined();
   await expect(api.version_status()).resolves.toMatchObject({ state: 'idle' });
+});
+
+test('parseScenarios 识别 np3fill / np3files', () => {
+  expect(parseScenarios('#mock+np3fill', '')).toMatchObject({ np3fill: true, np3files: false });
+  expect(parseScenarios('', '?wl=mock+np3files')).toMatchObject({ np3fill: false, np3files: true });
+});
+
+test('np3fill 场景：B01、B02 卡上已有', async () => {
+  window.location.hash = '#mock+np3fill';
+  const slots = asRec(await createMockApi().call('inspect_np3_slots')).np3_slots as { slot: number; exists: boolean; title?: string }[];
+  expect(slots.filter(s => s.exists).map(s => [s.slot, s.title])).toEqual([[1, 'Warm Amber'], [2, 'Cine Teal']]);
+});
+
+test('云创色彩写入与删除维护卡上槽位表，回复带最新 np3_slots', async () => {
+  const api = createMockApi();
+  const w = asRec(await api.call('convert_cloud_np3', ['builtin:cine-teal', 'C:/n', 2, 'Cine Teal']));
+  expect(w).toMatchObject({ ok: true, title: 'Cine Teal' });
+  expect((w.np3_slots as { slot: number; exists: boolean }[]).filter(s => s.exists).map(s => s.slot)).toEqual([2]);
+  const d = asRec(await api.call('delete_cloud_np3_slot', ['C:/n', 2]));
+  expect((d.np3_slots as { exists: boolean }[]).filter(s => s.exists)).toHaveLength(0);
+});
+
+test('np3files 场景：选文件入口返回三个文件；initial 带 3 个内置配方；相机名取自文件名', async () => {
+  window.location.hash = '#mock+np3files';
+  const api = createMockApi();
+  await expect(api.choose_np3()).resolves.toEqual(['C:/n/Warm_Amber.NP3', 'C:/n/Cinematic_Teal.NP3', 'C:/n/Clean_Skin.NP3']);
+  expect(asRec(await api.call('initial')).builtin_np3).toHaveLength(3);
+  await expect(api.call('inspect_np3_file', ['C:/n/Cinematic_Teal.NP3'])).resolves.toMatchObject({ ok: true, stem: 'Cinematic_Teal', name: 'Cinematic_Teal.NP3' });
 });
 
 test('select_version 模拟下载：200ms 增量直至就绪并携带方法表', async () => {

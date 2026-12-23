@@ -8,7 +8,8 @@
    shutter-sound example/save succeed, #mock+ran puts a camera WL.LOG record
    on the card (install moment ③), #mock+done adds the patch on top (one-step
    patch-update state), #mock+badsrc fails the firmware check (download-entry
-   screenshots). */
+   screenshots), #mock+np3fill pre-fills cloud slots B01/B02, #mock+np3files
+   makes the file picker offer three canned .NP3 files. */
 import type { BuilderBridge } from '../bridge/api';
 import type { ApiReply, CardInfo, Settings, VersionSel, VersionStatus } from '../bridge/types';
 
@@ -20,6 +21,8 @@ export interface Scenarios {
   ran: boolean;
   done: boolean;
   badsrc: boolean;
+  np3fill: boolean;
+  np3files: boolean;
 }
 
 /** Flags live as plain words in the hash or the query string. */
@@ -33,6 +36,8 @@ export function parseScenarios(hash: string, search: string): Scenarios {
     ran: /ran/.test(all),
     done: /done/.test(all),
     badsrc: /badsrc/.test(all),
+    np3fill: /np3fill/.test(all),
+    np3files: /np3files/.test(all),
   };
 }
 
@@ -84,6 +89,21 @@ export function createMockApi(): BuilderBridge {
   // default, WL-LOADER.JSON after a successful loader build (moment ②), and a
   // camera WL.LOG record with the +ran flag (moment ③).
   let loaderWritten = false;
+  // Cloud-color card state: the 16-slot NP3 table the page reads through
+  // inspect_np3_slots and mutates through convert/delete (+np3fill pre-fills
+  // B01/B02 so the "on card" state is visible without a write).
+  const emptyNp3Slots = (): { slot: number; rel: string; exists: boolean; bytes: number; title: string; valid: boolean; isp_only: boolean }[] =>
+    Array.from({ length: 16 }, (_, i) => ({ slot: i + 1, rel: `Z30/NP3/B${pad2(i + 1)}.YF4`, exists: false, bytes: 0, title: '', valid: false, isp_only: false }));
+  let np3Slots = emptyNp3Slots();
+  if (sc.np3fill) {
+    np3Slots = np3Slots.map(s => {
+      if (s.slot === 1) return { ...s, exists: true, bytes: 33, title: 'Warm Amber', valid: true };
+      if (s.slot === 2) return { ...s, exists: true, bytes: 33, title: 'Cine Teal', valid: true };
+      return s;
+    });
+  }
+  const np3SlotsReply = (): { slot: number; rel: string; exists: boolean; bytes: number; title: string; valid: boolean; isp_only: boolean }[] =>
+    np3Slots.map(s => ({ ...s }));
   const cardInfo = (): CardInfo => {
     // +done：相机已更新（WL.LOG）且卡上已有补丁 —— patch-update 一步直达态。
     if (sc.done) {
@@ -100,6 +120,12 @@ export function createMockApi(): BuilderBridge {
   const builtinLuts = sc.overflow
     ? Array.from({ length: 20 }, (_, i) => ({ id: `ov${i + 1}`, zh: `溢出预设 ${i + 1}`, en: `Overflow LUT ${i + 1}`, title: `Overflow LUT ${i + 1}`, size: 33 }))
     : [{ id: 'a', zh: '电影质感', en: 'Film Look', title: 'Film Look', size: 33 }, { id: 'b', zh: '夜景', en: 'Night', title: 'Night', size: 33 }];
+  // Cloud-color page creators' recipes (e2e: three stems → three camera names).
+  const builtinNp3 = [
+    { ref: 'builtin:warm-amber', zh: '暖琥珀', en: 'Warm Amber', title: 'Warm Amber', author: 'Creator A', tags_zh: '暖调 · 人像', tags_en: 'warm, portrait' },
+    { ref: 'builtin:cine-teal', zh: '电影青橙', en: 'Cine Teal', title: 'Cine Teal', author: 'Creator B', tags_zh: '电影感 · 风景', tags_en: 'cinematic, landscape' },
+    { ref: 'builtin:clean-skin', zh: '清透肤色', en: 'Clean Skin', title: 'Clean Skin', author: 'Creator C', tags_zh: '日常 · 人像', tags_en: 'everyday, portrait' },
+  ];
   const vers = {
     online: true, error: '', mirror: '', checked_at: 0, stale: false,
     latest: { name: 'v0.7.0', sha: 'ffa4cc473d17553020dd17930937a44005e6b15a' },
@@ -110,7 +136,7 @@ export function createMockApi(): BuilderBridge {
   let status: VersionStatus = { state: 'idle' };
   const accessReply = (detail: string): ApiReply => ({ ok: false, status: 'access', key: 'card_access', detail, lut_slots: [], np3_slots: [] });
   const backend: Record<string, (...args: unknown[]) => ApiReply> = {
-    initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, mods: [] }),
+    initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, builtin_np3: builtinNp3, mods: [] }),
     check_source: () => (sc.badsrc ? 'bad' : 'ok'),
     list_drives: () => drives,
     inspect_card: f => (sc.access ? accessReply(String(f)) : f === 'E:\\' ? cardInfo() : { ok: false, status: 'missing', source: 'none', lut_slots: [] }),
@@ -130,12 +156,28 @@ export function createMockApi(): BuilderBridge {
       return { ok: true, size: 2, grid_b64: bytesToB64(grid) };
     },
     convert_builtin_lut: () => ({ ok: false, key: 'lut_failed', detail: 'preview' }),
-    inspect_np3_file: p => ({ ok: true, path: p, name: String(p).split(/[\\/]/).pop(), stem: 'MockNP3', version: '0310', base_name: 'Flexible (Standard)', monochrome: false, has_curve: true }),
+    inspect_np3_file: p => {
+      const name = String(p).split(/[\\/]/).pop() ?? '';
+      return { ok: true, path: p, name, stem: name.replace(/\.[^.]*$/, ''), version: '0310', base_name: 'Flexible (Standard)', monochrome: false, has_curve: true };
+    },
     inspect_np3_slots: f => (sc.access
       ? accessReply(String(f))
-      : { ok: true, folder: String(f ?? 'E:\\'), np3_slots: Array.from({ length: 16 }, (_, i) => ({ slot: i + 1, rel: `Z30/NP3/B${pad2(i + 1)}.YF4`, exists: false, bytes: 0, title: '', valid: false, isp_only: false })) }),
-    convert_cloud_np3: () => ({ ok: false, key: 'np3_failed', detail: 'preview' }),
-    delete_cloud_np3_slot: () => ({ ok: true, np3_slots: [] }),
+      : { ok: true, folder: String(f ?? 'E:\\'), np3_slots: np3SlotsReply() }),
+    convert_cloud_np3: (...args) => {
+      const slot = Number(args[2]);
+      const title = String(args[3] ?? '');
+      if (slot >= 1 && slot <= 16) {
+        np3Slots = np3Slots.map(s => (s.slot === slot ? { ...s, exists: true, bytes: 33, title, valid: true } : s));
+      }
+      return { ok: true, title, np3_slots: np3SlotsReply() };
+    },
+    delete_cloud_np3_slot: (...args) => {
+      const slot = Number(args[1]);
+      if (slot >= 1 && slot <= 16) {
+        np3Slots = np3Slots.map(s => (s.slot === slot ? { ...s, exists: false, bytes: 0, title: '', valid: false } : s));
+      }
+      return { ok: true, np3_slots: np3SlotsReply() };
+    },
   };
   return {
     boot: async () => ({
@@ -171,7 +213,7 @@ export function createMockApi(): BuilderBridge {
     choose_source: async () => null,
     choose_folder: async () => null,
     choose_cube: async () => null,
-    choose_np3: async () => [],
+    choose_np3: async () => (sc.np3files ? ['C:/n/Warm_Amber.NP3', 'C:/n/Cinematic_Teal.NP3', 'C:/n/Clean_Skin.NP3'] : []),
     sample_images: async () => [],
     open_folder: async () => true,
     open_url: async () => true,
