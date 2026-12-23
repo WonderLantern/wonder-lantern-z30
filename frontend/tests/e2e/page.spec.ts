@@ -32,7 +32,7 @@ test('四个标签页可切换', async ({ page }) => {
   await expect(page.getByText('选 LUT', { exact: true })).toBeVisible()
   await expect(page.getByRole('tab', { name: '内置 2' })).toBeVisible()
   await page.getByRole('tab', { name: '云创色彩' }).click()
-  await expect(page.getByRole('button', { name: '选择 .NP3 文件…' })).toBeVisible()
+  await expect(page.getByText('选择配方', { exact: true })).toBeVisible()
   await page.getByRole('tab', { name: '快门声音' }).click()
   await expect(vis(page.getByRole('button', { name: '导出快门声音' }))).toBeVisible()
 })
@@ -82,7 +82,7 @@ test('云创色彩页的卷名与授权', async ({ page }) => {
   await folder.fill('  E:\\  ')
   await expect(drive).toHaveValue('E:\\')
   await expect(folder).toBeHidden()
-  await expect(page.getByText('尚未选择配方')).toBeVisible()
+  await expect(page.getByText('点击配方选入槽位 · 右键点击预览', { exact: true })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '写入云创色彩' }))).toBeDisabled()
 })
 

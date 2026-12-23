@@ -112,7 +112,8 @@ interface RackCellProps {
     只展示不交互；其余格子无反应（aria-disabled，不接拖拽落点——浏览器默认策略下未
     preventDefault 的 drop 不会触发）。格子根节点是 div[role=button]（云创页卡上已有格
     内嵌删除按钮，× 不能嵌套在 button 里）；黄格键盘 Space 触发取消并 preventDefault
-    （防页面滚动），非交互格不拦截。 */
+    （防页面滚动），非交互格不拦截。带删除按钮的卡上格不置 aria-disabled：AXTree 会把
+    它传播给后代，内嵌的删除按钮会被标成 disabled（读屏不可用、Playwright 拒点）。 */
 function RackCell(props: RackCellProps): JSX.Element {
   const cvRef = useRef<HTMLCanvasElement | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -142,7 +143,8 @@ function RackCell(props: RackCellProps): JSX.Element {
       title={isNew
         ? (cell.inert ? t('lut_slot_hint_cube') : t('lut_slot_hint_new', { name: cell.name }))
         : label}
-      aria-disabled={isNew && !cell.inert ? undefined : 'true'}
+      aria-disabled={isNew && !cell.inert ? undefined
+        : cell.kind === 'card' && onDeleteSlot ? undefined : 'true'}
       draggable={interactive}
       onClick={interactive ? () => props.onCancel(cell.slot) : undefined}
       onKeyDown={interactive
