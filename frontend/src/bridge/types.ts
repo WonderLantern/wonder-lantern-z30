@@ -242,14 +242,6 @@ export interface InitialInfo {
   builtin_np3?: BuiltinNp3[];
 }
 
-export interface PreviewResult {
-  ok: boolean;
-  size?: number;
-  grid_b64?: string;
-  key?: string;
-  detail?: string;
-}
-
 export interface SampleImage {
   id: string;
   url: string;
