@@ -591,6 +591,25 @@ test('拖回自己的槽位：队列不变、自动补位勾选保持', async ()
   expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
 });
 
+test('拖拽后源槽位不残留 dragging（dragend 可能丢失）：腾出的槽位再进新滤镜不泛白', async () => {
+  const bridge = seedLut();
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  fireEvent.click(tileName('预设3'));
+  // 真实浏览器：drop 触发重渲染后源格 draggable 翻转，dragend 不再派发——
+  // 模拟 dragStart + drop 且不派发 dragEnd（目检复现：新滤镜进腾出的槽位整格
+  // 0.55 透明泛白，像被禁用；mock 复现 cls = 'ss-cell new dragging'）
+  fireEvent.dragStart(slotBtn(3), { dataTransfer: { setData: () => undefined, effectAllowed: 'move' } });
+  expect(slotBtn(3).className).toContain('dragging');
+  fireEvent.drop(slotBtn(5), { dataTransfer: { getData: () => '3' } });
+  expect(slotBtn(5).getAttribute('aria-label')).toBe('LUT05 · 新写入：预设3');
+  // 新滤镜落进腾出的 3 号槽：不得继承源格残留的 dragging
+  fireEvent.click(tileName('预设4'));
+  expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · 新写入：预设4');
+  expect(slotBtn(3).className).not.toContain('dragging');
+});
+
 test('换卡补跑 LUT 槽位检查：文件夹或驱动器集变化都会重查（旧 pollDrives 982-994）', async () => {
   const bridge = seedLut();
   const folders: string[] = [];
@@ -659,14 +678,19 @@ test('写入卡置顶行含路径与槽位统计，2×8 槽位架在卡内', asy
   expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · 空槽位');
 });
 
-test('脚注：空态显示左右键教学，选中后显示已选与写入槽位串', async () => {
+test('脚注：教学文案空态在左，选中后移到清空按钮旁的右侧', async () => {
   const bridge = seedLut();
   await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
-  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
+  // 空态：教学文案占左侧第一个 span（无类名），右侧没有 .faint（用户裁定：文案随队列换边）
+  expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览').className).toBe('');
+  expect(document.querySelector('.lut-foot .faint')).toBeNull();
   fireEvent.click(tileName('预设1'));
+  // 选中后：左 span 已选计数，教学文案移到右侧 .faint（紧挨清空按钮）
   expect(screen.getByText('已选 1 / 16 → 写入 LUT01')).toBeTruthy();
+  expect(document.querySelector('.lut-foot .faint')?.textContent).toBe('点击滤镜选入槽位 · 右键点击预览');
   fireEvent.click(tileName('预设2'));
   expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
+  expect(screen.getAllByText('点击滤镜选入槽位 · 右键点击预览').length).toBe(1);
 });
 
 test('取消勾选自动补位后，点击黄格取消滤镜留空位；整理按钮压实', async () => {

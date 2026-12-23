@@ -163,8 +163,15 @@ function RackCell(props: RackCellProps): JSX.Element {
 export function LutSlotRack(props: LutSlotRackProps): JSX.Element {
   const cells: JSX.Element[] = [];
   for (let n = 1; n <= LUT_SLOTS; n++) {
+    const cell = cellView(n, props);
+    // 成员变化即换 key 重挂（React 官方「用 key 重置 state」）：dragging/dropOk
+    // 等瞬时本地态随旧实例一起丢弃。真实浏览器 drop 触发重渲染后源格 draggable
+    // 翻转，dragend 不再派发，靠实例自身复位不可靠——残留 .dragging 会让之后
+    // 落进本槽的新滤镜整格 0.55 透明泛白（目检复现；e2e 只派发 drop 不派发
+    // dragstart，此泄漏对旧测试不可见）。
+    const key = cell.kind === 'new' ? `${n}:${cell.id}` : String(n);
     cells.push(
-      <RackCell key={n} cell={cellView(n, props)} onCancel={props.onCancel} onMove={props.onMove} />,
+      <RackCell key={key} cell={cell} onCancel={props.onCancel} onMove={props.onMove} />,
     );
   }
   return (

@@ -392,11 +392,15 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
             onPreview={id => setFocusKey(`b:${id}`)}
           />
           <div className="lut-foot">
+            {/* 教学文案随队列换边（用户裁定）：空态占左侧；选中后左 span 让给
+                「已选…」，文案移到右侧紧挨清空按钮 */}
             <span>
-              {count ? t('lut_foot', { n: count, d: foldSlots(queue.map(m => m.slot), lang) }) : ''}
+              {count
+                ? t('lut_foot', { n: count, d: foldSlots(queue.map(m => m.slot), lang) })
+                : t('lut_foot_hint')}
             </span>
             <span className="sp" />
-            <span className="faint">{t('lut_foot_hint')}</span>
+            {count ? <span className="faint">{t('lut_foot_hint')}</span> : null}
             <button type="button" className="btn sm" disabled={busy} onClick={() => { setQueue([]); setResult(null); }}>
               {t('clear')}
             </button>
