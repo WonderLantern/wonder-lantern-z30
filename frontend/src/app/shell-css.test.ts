@@ -19,6 +19,7 @@ test('tokens.css 三态齐全的玻璃/琥珀/ok token', () => {
     '--glass-hairline: rgba(0, 0, 0, 0.08)',
     '--amber-press: #e2a21f',
     '--ok: #2aa25f',
+    '--focus: #3d7dc8',
     '--pv-ink: #ececee',
     '--pv-sub: #9c9ca2',
   ]) expect(css).toContain(v);
@@ -29,6 +30,7 @@ test('tokens.css 三态齐全的玻璃/琥珀/ok token', () => {
     '--glass-hairline: rgba(255, 255, 255, 0.10)',
     '--amber-press: #f5b83d',
     '--ok: #3ccf7a',
+    '--focus: #6aa9e9',
   ]) expect(css.split(v).length - 1).toBeGreaterThanOrEqual(2);
 });
 
@@ -103,11 +105,21 @@ test('缩略图区 CSS：无滚动条 + 渐隐提示 + 瓦片不横向溢出', (
   // 滚动条隐藏（Chromium 121+ 的标准属性 + 旧 WebKit 伪元素），滚轮与键盘仍可滚
   expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*scrollbar-width:\s*none/s);
   expect(css).toMatch(/\.lut-page \.lut-scroll::-webkit-scrollbar\s*\{[^}]*display:\s*none/s);
-  // 渐隐层：不拦截指针；只在对应方向还有未显示内容时出现；颜色收到卡片底
+  // 渐隐层：不拦截指针；只在对应方向还有未显示内容时出现；颜色收到卡片底。
+  // 目检五轮：层外扩 -2px 对齐 .lut-scroll 的 inset（否则衔接处露 1–2px 缝），
+  // 高度收到 28px，出现/消失带 .18s 透明度过渡；渐变两端留全透明/全实底
+  // 持平段，斜坡不顶到层边缘（视觉更柔和）
   expect(css).toMatch(/\.lut-page \.lut-fade\s*\{[^}]*pointer-events:\s*none/s);
   expect(css).toMatch(/\.lut-page \.lut-scrollwrap\[data-more-bottom='1'\]\s*>\s*\.lut-fade\.b\s*\{[^}]*opacity:\s*1/s);
   expect(css).toMatch(/\.lut-page \.lut-scrollwrap\[data-more-top='1'\]\s*>\s*\.lut-fade\.t\s*\{[^}]*opacity:\s*1/s);
-  expect(css).toMatch(/\.lut-page \.lut-fade\.b\s*\{[^}]*linear-gradient\(transparent,\s*var\(--panel\)\)/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\s*\{[^}]*height:\s*28px/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\s*\{[^}]*left:\s*-2px/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\s*\{[^}]*right:\s*-2px/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\s*\{[^}]*transition:\s*opacity\s*\.18s/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\.t\s*\{[^}]*top:\s*-2px/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\.t\s*\{[^}]*linear-gradient\(var\(--panel\) 25%,\s*transparent 90%\)/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\.b\s*\{[^}]*bottom:\s*-2px/s);
+  expect(css).toMatch(/\.lut-page \.lut-fade\.b\s*\{[^}]*linear-gradient\(transparent 10%,\s*var\(--panel\) 75%\)/s);
   // 5 列轨道最小宽 0；缩略图边框算进宽度——前端没有全局 box-sizing reset，
   // content-box 下 width:100% + 2px 边框会让每格向右溢出 4px（横向滚动条的来源）
   expect(css).toMatch(/\.lut-page \.lut-grid5\s*\{[^}]*repeat\(5,\s*minmax\(0, 1fr\)\)/s);
@@ -137,7 +149,9 @@ test('LUT 左栏皮肤：面板/缩略图瓦片选中态/主按钮/工具类', (
   // 缩略图瓦片选中态：3:2 底板 + 2px 边框（原型 .wl-tile/.wl-th 值）
   expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*aspect-ratio:\s*3\s*\/\s*2/s);
   expect(css).toMatch(/\.lut-page \.lut-tile\.on \.lut-th\s*\{[^}]*border-color:\s*var\(--accent\)/s);
-  expect(css).toMatch(/\.lut-page \.lut-tile\.lut-focus:not\(\.on\) \.lut-th\s*\{[^}]*border-color:\s*var\(--ink-3\)/s);
+  // 目检五轮：右键预览焦点 = 蓝色描边（--focus），与左键选中的琥珀色区分；
+  // 同时选中的瓦片仍以琥珀优先（:not(.on) 排除）
+  expect(css).toMatch(/\.lut-page \.lut-tile\.lut-focus:not\(\.on\) \.lut-th\s*\{[^}]*border-color:\s*var\(--focus\)/s);
   expect(css).toMatch(/\.lut-page \.go\s*\{[^}]*background:\s*var\(--accent\)/s);
   expect(css).toMatch(/\.lut-page \.go:hover\s*\{[^}]*background:\s*var\(--amber-press\)/s);
   // 冻结类原文仍在：云创页复用的 .slot-cell 与全局 .btn 不被误改
@@ -159,6 +173,15 @@ test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态
   expect(css).toMatch(/\.lut-page \.ss-rack\s*\{[^}]*justify-items:\s*center/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\s*\{[^}]*width:\s*100%/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\s*\{[^}]*max-width:\s*150px/s);
+  // 目检五轮：空格/卡上格不可点（cursor 回 default），只有黄格可抓取（grab）；
+  // 拖拽中半透明、落点高亮（琥珀内描边 + accent-soft 底）
+  expect(css).toMatch(/\.lut-page \.ss-cell\s*\{[^}]*cursor:\s*default/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\.new\s*\{[^}]*cursor:\s*grab/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\.dragging\s*\{[^}]*opacity:\s*0\.55/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\.drop-ok \.ss-th\s*\{[^}]*var\(--accent-soft\)/s);
+  // cap 行新增控件：自动补位勾选标签（inline-flex 对齐 + 琥珀 accent 勾选框）
+  expect(css).toMatch(/\.lut-page \.ss-auto\s*\{[^}]*align-items:\s*center/s);
+  expect(css).toMatch(/\.lut-page \.ss-auto input\s*\{[^}]*accent-color:\s*var\(--accent\)/s);
   expect(css).not.toContain('.slotstrip');
   // 云创页独占的旧规则逐字还在
   expect(css).toMatch(/\.slots-grid\s*\{[^}]*minmax\(88px/s);

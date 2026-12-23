@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* LutThumbGrid 行为测试：tile 渲染与点选/hover 回调、角标 = 将写入的槽位号、
-   缩略图 canvas 降级、query 过滤（中英文名与 title）、滚动区渐隐标记、
-   搜索框不在网格内（搜索框在卡片头行，由页面渲染）。 */
+/* LutThumbGrid 行为测试：tile 渲染与左键选入/右键预览回调、角标 = 队列绑定的
+   槽位号、无悬浮跟随（预览焦点只由点击/右键设置）、缩略图 canvas 降级、
+   query 过滤（中英文名与 title）、滚动区渐隐标记、搜索框不在网格内。 */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { BuiltinLut } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
 import type { PixSrc } from '../preview/pv';
-import { LutThumbGrid } from './LutThumbGrid';
+import { LutThumbGrid, type LutThumbGridProps } from './LutThumbGrid';
 
 const LUTS: BuiltinLut[] = [
   { id: 'p1', zh: '电影质感', en: 'Film Look', title: 'film', size: 33 },
@@ -19,18 +19,18 @@ const LUTS: BuiltinLut[] = [
 
 const thumb: PixSrc = { w: 4, h: 3, data: new Uint8ClampedArray(4 * 3 * 4) };
 
-function baseProps() {
+function baseProps(): LutThumbGridProps {
   return {
     luts: LUTS,
-    picked: [] as readonly string[],
+    slotOf: (): number => -1,
     focusId: '',
-    startSlot: 1,
     query: '',
     canThumb: false,
     thumbOf: (): PixSrc | null => null,
     busy: false,
     onToggle: vi.fn(),
     onFocus: vi.fn(),
+    onPreview: vi.fn(),
   };
 }
 
@@ -39,7 +39,7 @@ afterEach(() => {
   setLang('zh');
 });
 
-test('渲染每个预设为 tile，点击触发 onToggle 与 onFocus', () => {
+test('渲染每个预设为 tile，左键触发 onToggle 与 onFocus', () => {
   const props = baseProps();
   render(<LutThumbGrid {...props} />);
   expect(screen.getAllByRole('button')).toHaveLength(3);
@@ -48,29 +48,39 @@ test('渲染每个预设为 tile，点击触发 onToggle 与 onFocus', () => {
   expect(props.onFocus).toHaveBeenCalledWith('p1');
 });
 
-test('选中 tile 加 on 类，焦点 tile 加 lut-focus 类', () => {
-  render(<LutThumbGrid {...baseProps()} picked={['p2']} focusId="p2" />);
-  const tile = screen.getByText('夜景').closest('button');
-  expect(tile?.className).toContain('on');
-  expect(tile?.className).toContain('lut-focus');
-  expect(screen.getByText('电影质感').closest('button')?.className).not.toContain('on');
-});
-
-test('角标显示该预设将写入的槽位号（起始槽位 + 选中顺序）', () => {
-  render(<LutThumbGrid {...baseProps()} picked={['p2', 'p1']} startSlot={3} />);
-  const badge = (name: string): string | null | undefined =>
-    screen.getByText(name).closest('button')?.querySelector('.lut-badge')?.textContent;
-  expect(badge('夜景')).toBe('03');
-  expect(badge('电影质感')).toBe('04');
-  // 未选中的 tile 没有角标
-  expect(badge('人像')).toBeUndefined();
-});
-
-test('hover tile 触发 onFocus 且不影响选中', () => {
+test('队列绑定的 tile 加 on 类与角标，未绑定的没有', () => {
   const props = baseProps();
-  props.picked = ['p1'];
+  const slots = new Map([['p2', 3], ['p1', 4]]);
+  props.slotOf = (id: string) => slots.get(id) ?? -1;
+  render(<LutThumbGrid {...props} />);
+  const tile = (name: string): HTMLElement => screen.getByText(name).closest('button') as HTMLElement;
+  expect(tile('夜景').className).toContain('on');
+  expect(tile('夜景').querySelector('.lut-badge')?.textContent).toBe('03');
+  expect(tile('电影质感').className).toContain('on');
+  expect(tile('电影质感').querySelector('.lut-badge')?.textContent).toBe('04');
+  // 未选中的 tile 没有 on 类与角标
+  expect(tile('人像').className).not.toContain('on');
+  expect(tile('人像').querySelector('.lut-badge')).toBeNull();
+});
+
+test('焦点 tile 加 lut-focus 类', () => {
+  render(<LutThumbGrid {...baseProps()} focusId="p2" />);
+  expect(screen.getByText('夜景').closest('button')?.className).toContain('lut-focus');
+});
+
+test('悬停不切预览焦点（误触根源已移除）', () => {
+  const props = baseProps();
   render(<LutThumbGrid {...props} />);
   fireEvent.mouseEnter(screen.getByText('夜景'));
+  expect(props.onFocus).not.toHaveBeenCalled();
+  expect(props.onToggle).not.toHaveBeenCalled();
+});
+
+test('右键 = 仅预览：触发 onPreview 与 onFocus，不改选中', () => {
+  const props = baseProps();
+  render(<LutThumbGrid {...props} />);
+  fireEvent.contextMenu(screen.getByText('夜景'));
+  expect(props.onPreview).toHaveBeenCalledWith('p2');
   expect(props.onFocus).toHaveBeenCalledWith('p2');
   expect(props.onToggle).not.toHaveBeenCalled();
 });

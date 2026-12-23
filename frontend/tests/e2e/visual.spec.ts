@@ -249,9 +249,30 @@ test('缩略图区：无滚动条；内容放不下时底部渐隐提示，滚�
   expect(g.xOver).toBeLessThanOrEqual(0)
   expect(g.tilesInside).toBe(true)
   expect(g.fadePE).toBe('none')
-  // 内容确实放不下 → 底部渐隐出现、顶部不渐隐
+  // 目检五轮：渐隐层随滚动容器一起外扩 -2px（无衔接缝）、28px 高、透明度过渡柔和
+  const fg = await page.evaluate(() => {
+    const f = document.querySelector('.lut-fade.b') as HTMLElement
+    const r = f.getBoundingClientRect()
+    const w = (document.querySelector('.lut-scrollwrap') as HTMLElement).getBoundingClientRect()
+    const c = getComputedStyle(f)
+    return {
+      h: r.height,
+      leftOutside: r.left <= w.left - 1.5,
+      rightOutside: r.right >= w.right + 1.5,
+      bottomBeyond: r.bottom >= w.bottom + 1.5,
+      trProp: c.transitionProperty,
+      trDur: c.transitionDuration,
+    }
+  })
+  expect(Math.abs(fg.h - 28)).toBeLessThanOrEqual(1)
+  expect(fg.leftOutside).toBe(true)
+  expect(fg.rightOutside).toBe(true)
+  expect(fg.bottomBeyond).toBe(true)
+  expect(fg.trProp).toBe('opacity')
+  expect(fg.trDur).toBe('0.18s')
+  // 内容确实放不下 → 底部渐隐出现（.18s 过渡，轮询等稳态）、顶部不渐隐
   expect(g.yOver).toBeGreaterThan(0)
-  expect(g.fadeB).toBe('1')
+  await expect.poll(() => page.locator('.lut-fade.b').evaluate(el => getComputedStyle(el).opacity)).toBe('1')
   expect(g.fadeT).toBe('0')
   // 滚到底：底部渐隐消失，顶部渐隐出现
   await page.locator('.lut-scroll').evaluate(el => {
@@ -362,12 +383,20 @@ test('预览面板深色固定底', async ({ page }) => {
   expect(s).toBe('rgb(32, 32, 34)')
 })
 
-test('LUT 提示分布：选 LUT 脚注、槽位说明、预览说明各在其位', async ({ page }) => {
+test('LUT 提示分布：脚注教学文案、槽位说明与 cap 控件、预览说明各在其位', async ({ page }) => {
   await openLut(page, '#mock')
   await expect(page.getByText('选 LUT', { exact: true })).toBeVisible()
-  await expect(page.locator('.lut-foot').getByText('已选 0 / 16', { exact: true })).toBeVisible()
-  await expect(page.locator('.ss-cap').getByText('写入后卡上的 16 个槽位 · 黄色 = 本次写入 · 点击槽位可改起始位置')).toBeVisible()
-  await expect(page.locator('.ss-cap').getByText('已有 0 个')).toBeVisible()
+  // 脚注空态 = 教学文案（队列空时；目检五轮起左右键入口在此提示）
+  await expect(page.locator('.lut-foot span').first()).toHaveText('点击滤镜选入槽位 · 右键仅预览')
+  // cap 行：说明 + 自动补位勾选（默认开）+ 整理 + 已有计数；「点击槽位可改起始位置」
+  // 已随起始槽位机制整体移除
+  const cap = page.locator('.ss-cap')
+  await expect(cap).toContainText('写入后卡上的 16 个槽位 · 黄色 = 本次写入')
+  await expect(cap).toContainText('自动补位')
+  await expect(cap).toContainText('整理')
+  await expect(cap).toContainText('已有 0 个')
+  await expect(cap).not.toContainText('起始')
+  await expect(cap.locator('input[type="checkbox"]')).toBeChecked()
   await expect(page.locator('.panel.pv .lut-ch').getByText('成片效果')).toBeVisible()
   // 照片名行：名称 + 换照片链接（不单占一行按钮）；渲染说明并入卡片底部说明行
   await expect(page.locator('.panel.pv .pv-prow')).toHaveCount(0)
@@ -429,14 +458,95 @@ test('放大弹窗：对比帧收在弹窗内，翻看按钮在头行', async ({
   await expect(page.locator('.modal-title')).toContainText('夜景')
 })
 
-test('槽位架点击改起始', async ({ page }) => {
-  await openLut(page, '#mock')
+test('点击黄格 = 取消滤镜，空格与卡上格点击无反应，脚注随队列切换', async ({ page }) => {
+  await openLut(page, '#mock+ran')
+  // 卡上槽 1 已有 Film；点击两个滤镜 → 全局第一个空闲槽 LUT02、LUT03（补洞语义）
   await page.getByRole('button', { name: '电影质感' }).click()
-  await expect(page.getByText('将写入 LUT01', { exact: true })).toBeVisible()
-  await expect(page.locator('.ss-cell.new .ss-name')).toHaveText('电影质感')
-  await page.getByRole('button', { name: 'LUT05 · 空槽位' }).click()
-  await expect(page.getByText('将写入 LUT05', { exact: true })).toBeVisible()
-  await expect(page.locator('.ss-cell.new .ss-num')).toHaveText('05')
+  await page.getByRole('button', { name: '夜景' }).click()
+  await expect(page.locator('.ss-cell.new')).toHaveCount(2)
+  await expect(page.locator('.ss-cell.new .ss-num')).toHaveText(['02', '03'])
+  // 脚注槽位串折叠为连续段
+  await expect(page.locator('.lut-foot span').first()).toHaveText('已选 2 / 16 → 写入 LUT02–03')
+  // 点击 LUT03 黄格 = 取消该滤镜（不再有起始槽位机制）；自动补位开着 → 无洞
+  await page.locator('.ss-cell.new').nth(1).click()
+  await expect(page.locator('.ss-cell.new')).toHaveCount(1)
+  await expect(page.locator('.ss-cell.new .ss-num')).toHaveText('02')
+  // 点击空格无反应（aria-disabled 的格子真实用户可点但无 handler，force 绕过
+  // Playwright 对 aria-disabled 元素的 actionability 拒点）
+  await page.locator('.ss-cell.empty').first().click({ force: true })
+  await expect(page.locator('.ss-cell.new')).toHaveCount(1)
+  // 点击卡上已有格无反应
+  await page.locator('.ss-cell.has').first().click({ force: true })
+  await expect(page.locator('.ss-cell.new')).toHaveCount(1)
+  // 取消最后一个 → 队列空，脚注回教学文案
+  await page.locator('.ss-cell.new').click()
+  await expect(page.locator('.ss-cell.new')).toHaveCount(0)
+  await expect(page.locator('.lut-foot span').first()).toHaveText('点击滤镜选入槽位 · 右键仅预览')
+})
+
+test('右键 = 仅预览：焦点蓝描边、队列不动、悬浮不切焦点', async ({ page }) => {
+  await openLut(page, '#mock')
+  // 瓦片 locator 一律收窄到 .lut-tile：选中后槽位架格子的可访问名也含滤镜名，
+  // getByRole('button', { name }) 会歧义
+  const tileOf = (name: string): Locator => page.locator('.lut-tile', { hasText: name })
+  await tileOf('夜景').click({ button: 'right' })
+  // 预览切到夜景（对比帧出现、角标在位），队列不动、无弹窗
+  await expect(page.locator('.panel.pv .cmp')).toBeVisible()
+  await expect(page.locator('.modal-content')).toHaveCount(0)
+  await expect(page.locator('.ss-cell.new')).toHaveCount(0)
+  await expect(page.locator('.panel.pv .cmp-tag.l')).toHaveText('夜景')
+  // 焦点瓦片蓝描边（--focus #3d7dc8，与琥珀选中区分）
+  const tile = tileOf('夜景')
+  await expect(tile).toHaveClass(/lut-focus/)
+  expect(await tile.locator('.lut-th').evaluate(el => getComputedStyle(el).borderColor)).toBe('rgb(61, 125, 200)')
+  // 悬浮经过另一块瓦片不切焦点（目检五轮：去悬浮跟随，防误触）
+  await tileOf('电影质感').hover()
+  await expect(page.locator('.panel.pv .cmp-tag.l')).toHaveText('夜景')
+  // 左键才进队列：点电影质感 → 空卡落 LUT01，瓦片琥珀描边 + 角标
+  await tileOf('电影质感').click()
+  await expect(page.locator('.ss-cell.new .ss-num')).toHaveText('01')
+  await expect(page.locator('.lut-tile.on .lut-badge')).toHaveText('01')
+  expect(await page.locator('.lut-tile.on .lut-th').evaluate(el => getComputedStyle(el).borderColor)).toBe('rgb(245, 184, 61)')
+  // 选中的瓦片上右键 = 仍只预览，队列保持 1 个
+  await tileOf('电影质感').click({ button: 'right' })
+  await expect(page.locator('.ss-cell.new')).toHaveCount(1)
+})
+
+test('取消勾选自动补位后取消滤镜留洞，整理按钮压实', async ({ page }) => {
+  await openLut(page, '#mock+ran')
+  await page.getByRole('button', { name: '电影质感' }).click()
+  await page.getByRole('button', { name: '夜景' }).click()
+  await expect(page.locator('.ss-cell.new')).toHaveCount(2)
+  // 取消勾选自动补位 → 取消 LUT02 时 LUT03 留在原位（洞在 LUT02）
+  await page.locator('.ss-cap input[type="checkbox"]').uncheck()
+  await page.locator('.ss-cell.new').nth(0).click()
+  await expect(page.locator('.ss-cell.new')).toHaveCount(1)
+  await expect(page.locator('.ss-cell.new .ss-num')).toHaveText('03')
+  // 整理 → 按原槽位序压实到最前连续空闲槽（卡上 LUT01 不动）
+  await page.getByRole('button', { name: '整理' }).click()
+  await expect(page.locator('.ss-cell.new .ss-num')).toHaveText('02')
+})
+
+test('拖拽 = 插入挤占顺延，成功后自动补位勾选被取消，拖到空槽留洞可整理', async ({ page }) => {
+  await openLut(page, '#mock+ran')
+  await page.getByRole('button', { name: '电影质感' }).click()
+  await page.getByRole('button', { name: '夜景' }).click()
+  await expect(page.locator('.ss-cell.new')).toHaveCount(2)
+  // 拖 LUT02 → LUT03：不是交换，而是插入挤占——电影质感落 03，夜景顺延到 04
+  await page.locator('.ss-cell.new').nth(0).dragTo(page.locator('.ss-cell.new').nth(1))
+  await expect(page.locator('.ss-cell.new').nth(0).locator('.ss-num')).toHaveText('03')
+  await expect(page.locator('.ss-cell.new').nth(0).locator('.ss-name')).toHaveText('电影质感')
+  await expect(page.locator('.ss-cell.new').nth(1).locator('.ss-num')).toHaveText('04')
+  await expect(page.locator('.ss-cell.new').nth(1).locator('.ss-name')).toHaveText('夜景')
+  // 裁定：拖拽产生的空位用户自己管 → 自动补位勾选自动取消
+  await expect(page.locator('.ss-cap input[type="checkbox"]')).not.toBeChecked()
+  // 拖到后面的空槽（LUT05）= 原槽留洞（02、04 空）
+  await page.locator('.ss-cell.new').nth(1).dragTo(page.locator('.ss-cell.empty').nth(1))
+  await expect(page.locator('.ss-cell.new').nth(0).locator('.ss-num')).toHaveText('03')
+  await expect(page.locator('.ss-cell.new').nth(1).locator('.ss-num')).toHaveText('05')
+  // 整理压实回最前连续空闲槽
+  await page.getByRole('button', { name: '整理' }).click()
+  await expect(page.locator('.ss-cell.new .ss-num')).toHaveText(['02', '03'])
 })
 
 test('最小窗口（视口 804×561）：单栏、缩略图区定高 300、槽位架仍 2×8、整页无横向溢出', async ({ page }) => {

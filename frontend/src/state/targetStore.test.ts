@@ -14,7 +14,6 @@ import {
   setActivePage,
   setCustomFolder,
   setFirmwareSource,
-  setLutSlotAuto,
   setNp3SlotAuto,
   setOverride,
   setPageBusy,
@@ -45,7 +44,6 @@ test('selectDrive 同步三个页面 folder 并复位自动槽位', async () => 
   expect(st.mode).toBe('drive');
   expect(st.path).toBe('E:\\');
   expect(st.folders).toEqual({ lut: 'E:\\', sound: 'E:\\', np3: 'E:\\' });
-  expect(st.lutSlotAuto).toBe(true);
   expect(st.np3SlotAuto).toBe(true);
   await vi.waitFor(() => expect(targetStore.getState().card).not.toBeNull());
   expect(targetStore.getState().cardBusy).toBe(false);
@@ -192,7 +190,7 @@ test('setActivePage：同页不重检；翻页按页语义重检', async () => {
 });
 
 test('setCustomFolder：build 走 local，其余页各改各的 folder 并恢复自动槽位', () => {
-  targetStore.setState(prev => ({ ...prev, mode: 'drive', path: 'E:\\', lutSlotAuto: false, np3SlotAuto: false }));
+  targetStore.setState(prev => ({ ...prev, mode: 'drive', path: 'E:\\', np3SlotAuto: false }));
   setCustomFolder('build', 'C:/local');
   expect(targetStore.getState().mode).toBe('local');
   expect(targetStore.getState().path).toBe('C:/local');
@@ -201,11 +199,8 @@ test('setCustomFolder：build 走 local，其余页各改各的 folder 并恢复
   setCustomFolder('sound', 'D:/s');
   const st = targetStore.getState();
   expect(st.folders).toEqual({ lut: 'D:/l', sound: 'D:/s', np3: 'D:/n' });
-  expect(st.lutSlotAuto).toBe(true);
   expect(st.np3SlotAuto).toBe(true);
-  setLutSlotAuto(false);
   setNp3SlotAuto(false);
-  expect(targetStore.getState().lutSlotAuto).toBe(false);
   expect(targetStore.getState().np3SlotAuto).toBe(false);
 });
 

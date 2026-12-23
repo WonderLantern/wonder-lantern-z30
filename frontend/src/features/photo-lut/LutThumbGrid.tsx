@@ -3,9 +3,10 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 预设缩略图网格（原型 lut-layout-v2 的选 LUT 区）：滚动区（不出滚动条；内容放不下
    时底部/顶部渐隐提示还有内容）内的 5 列网格；tile = 缩略图（preview_lut 不可用或
-   网格未到时降级为占位底）+ 槽位号角标 + 名称行。点击 = 选入/移出 + 切预览焦点，
-   悬停 = 仅切焦点。搜索框不在本组件里——它在卡片头行（PhotoLutPage 渲染），
-   这里只按 query 过滤。写入队列的 busy 拦截在父层，本组件只透传回调。 */
+   网格未到时降级为占位底）+ 槽位号角标 + 名称行。左键 = 选入/移出 + 切预览焦点，
+   右键 = 仅预览（切焦点不动队列），无悬浮跟随（目检五轮：悬浮切焦点会误触）。
+   搜索框不在本组件里——它在卡片头行（PhotoLutPage 渲染），这里只按 query 过滤。
+   写入队列的 busy 拦截在父层，本组件只透传回调。 */
 import { useEffect, useRef } from 'react';
 import type { BuiltinLut } from '../../bridge/types';
 import { t, useLang, type Lang } from '../../i18n/i18n';
@@ -14,30 +15,32 @@ import { lutName, pad2 } from './lutState';
 
 export interface LutThumbGridProps {
   luts: readonly BuiltinLut[];
-  picked: readonly string[];
+  /** 滤镜 → 队列绑定的槽位号（-1 = 未选入）。选中态与角标都由它派生。 */
+  slotOf: (id: string) => number;
   focusId: string;
-  /** 写入起始槽位：选中角标显示该预设将落入的槽位号（起始槽位 + 选中顺序）。 */
-  startSlot: number;
   /** 搜索词（首尾空白忽略；匹配中英文名与 title）。 */
   query: string;
   canThumb: boolean;
   thumbOf: (id: string) => PixSrc | null;
   busy: boolean;
+  /** 左键：选入/移出队列。 */
   onToggle: (id: string) => void;
+  /** 左键/右键：切预览焦点。 */
   onFocus: (id: string) => void;
+  /** 右键：仅预览（不动队列）。 */
+  onPreview: (id: string) => void;
 }
 
 interface LutTileProps {
   p: BuiltinLut;
   lang: Lang;
-  /** 选中序号（-1 = 未选中）。 */
-  pickedIndex: number;
-  /** 将写入的槽位号（仅选中时有意义）。 */
+  /** 队列绑定的槽位号（-1 = 未选入）。 */
   slot: number;
   focused: boolean;
   thumb: PixSrc | null;
   onToggle: (id: string) => void;
   onFocus: (id: string) => void;
+  onPreview: (id: string) => void;
 }
 
 function LutTile(props: LutTileProps): JSX.Element {
@@ -46,15 +49,19 @@ function LutTile(props: LutTileProps): JSX.Element {
   useEffect(() => {
     paintPix(cvRef.current, props.thumb);
   }, [props.thumb]);
-  const picked = props.pickedIndex >= 0;
+  const picked = props.slot >= 0;
   return (
     <button
       type="button"
       className={`lut-tile${picked ? ' on' : ''}${props.focused ? ' lut-focus' : ''}`}
-      onMouseEnter={() => props.onFocus(props.p.id)}
       onClick={() => {
         props.onFocus(props.p.id);
         props.onToggle(props.p.id);
+      }}
+      onContextMenu={e => {
+        e.preventDefault();
+        props.onFocus(props.p.id);
+        props.onPreview(props.p.id);
       }}
     >
       <span className="lut-th">
@@ -109,22 +116,19 @@ export function LutThumbGrid(props: LutThumbGridProps): JSX.Element {
           <div className="faint">{t('lut_search_none')}</div>
         ) : (
           <div className="lut-grid5">
-            {list.map(p => {
-              const pickedIndex = props.picked.indexOf(p.id);
-              return (
-                <LutTile
-                  key={p.id}
-                  p={p}
-                  lang={lang}
-                  pickedIndex={pickedIndex}
-                  slot={props.startSlot + Math.max(0, pickedIndex)}
-                  focused={props.focusId === p.id}
-                  thumb={props.canThumb ? props.thumbOf(p.id) : null}
-                  onToggle={props.onToggle}
-                  onFocus={props.onFocus}
-                />
-              );
-            })}
+            {list.map(p => (
+              <LutTile
+                key={p.id}
+                p={p}
+                lang={lang}
+                slot={props.slotOf(p.id)}
+                focused={props.focusId === p.id}
+                thumb={props.canThumb ? props.thumbOf(p.id) : null}
+                onToggle={props.onToggle}
+                onFocus={props.onFocus}
+                onPreview={props.onPreview}
+              />
+            ))}
           </div>
         )}
       </div>

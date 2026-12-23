@@ -2,19 +2,21 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 照片 LUT 页（按最初原型重构：布局 = lut-layout-v2，槽位区 = slot-assignment 的
-   2×8 槽位架）：上排两卡等高——左卡 = 选 LUT（头行：标题 + 内置/.cube 切换 +
-   搜索；缩略图滚动区；脚注），右卡 = 效果预览（LutPreviewCard）；下方独立写入卡 =
-   写入到 + 目标行 + 槽位架（点格子改起始槽位）+ 写入进度与结果。页面由 App 常驻
-   隐藏挂载（hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页存活一致。
-   缩略图与预览数据来自 useLutPreview（preview_lut 批量取网格）。 */
+   2×8 槽位架；目检五轮起改队列绑定模型）：上排两卡等高——左卡 = 选 LUT（头行：
+   标题 + 内置/.cube 切换 + 搜索；缩略图滚动区；脚注），右卡 = 效果预览
+   （LutPreviewCard）；下方独立写入卡 = 写入到 + 目标行 + 槽位架（黄格点击取消、
+   拖拽移动、自动补位勾选 + 整理按钮）+ 写入进度与结果。页面由 App 常驻隐藏挂载
+   （hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页存活一致。
+   缩略图与预览数据来自 useLutPreview（preview_lut 批量取网格）。
+   队列模型：待写入滤镜各自绑定槽位（全局第一个空闲槽分配，涵盖补洞与尾部追加）；
+   取消后按「自动补位」勾选决定是否压实；拖拽 = 插入挤占顺延（slotAssign.ts）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi, has, msgOf, type BuilderBridge } from '../../bridge/api';
-import type { ApiReply, BuiltinLut, LutSlot } from '../../bridge/types';
+import type { ApiReply, LutSlot } from '../../bridge/types';
 import { joinPath, outputPath } from '../../state/target';
 import {
   inspectTarget,
   setCustomFolder,
-  setLutSlotAuto,
   setPageBusy,
   targetStore,
   useTargetPage,
@@ -25,10 +27,11 @@ import { t, tl, useLang } from '../../i18n/i18n';
 import { AccessCallout } from '../../shared/AccessCallout';
 import { TargetCard } from '../../shared/TargetCard';
 import { LutPreviewCard } from './LutPreviewCard';
-import { LutSlotRack, type LutWrite } from './LutSlotRack';
+import { LutSlotRack } from './LutSlotRack';
 import { LutThumbGrid } from './LutThumbGrid';
 import { LutZoomModal } from './LutZoomModal';
-import { firstFreeLutSlot, foldRange, LUT_SLOTS, lutName, lutOverflow, pad2 } from './lutState';
+import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from './slotAssign';
+import { foldSlots, lutName, pad2 } from './lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
 import type { PixSrc } from '../preview/pv';
 
@@ -44,17 +47,6 @@ interface LutResult {
   folder: string;
   written: string[];
   errors: string[];
-}
-
-/** 写入队列项：内置预设带 id，cube 项带展示名（旧 lutItems）。 */
-type LutItem = { cube: false; id: string; title: string; zh: string; en: string }
-  | { cube: true; id: undefined; title: string; name: string };
-
-/** 选 LUT 脚注的写入目标（原型 wl-foot「写入 槽位 03、槽位 04」的折叠形）：
-    一个 = 槽位 03，多个 = 槽位 03–04（en-dash，与「将写入 LUT02–03」同款）。 */
-function slotRangeLabel(slot: number, count: number): string {
-  const from = t('lut_slot_of', { n: pad2(slot) });
-  return count <= 1 ? from : `${from}–${pad2(slot + count - 1)}`;
 }
 
 /** 旧 targetPath()：构建页当前目标，access 授权后需要联动重查。 */
@@ -78,14 +70,14 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const page = useTargetPage('lut');
 
   const [mode, setMode] = useState<'builtin' | 'cube'>('builtin');
-  const [picked, setPicked] = useState<string[]>([]);
+  const [queue, setQueue] = useState<QueuedLut[]>([]);
+  const [autoFill, setAutoFill] = useState(true);
   const [query, setQuery] = useState('');
   const [cubePath, setCubePath] = useState('');
   const [cubeInfo, setCubeInfo] = useState<CubeInfo | null>(null);
   const [cubeError, setCubeError] = useState<Record<string, unknown> | null>(null);
   const [title, setTitle] = useState('');
   const [preciseOn, setPreciseOn] = useState(false);
-  const [slot, setSlot] = useState(1);
   const [slotsInfo, setSlotsInfo] = useState<LutSlot[]>([]);
   const [access, setAccess] = useState<ApiReply | null>(null);
   const [busy, setBusy] = useState(false);
@@ -101,6 +93,9 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   /** 手动选卡刚发起的检查（folder@drivesEpoch）：随后一次同签名 effect 不重复触发。 */
   const manualCheckRef = useRef('');
 
+  /** 卡上已占用槽位集合：分配/压实/拖拽的公共输入。 */
+  const cardSlots = useMemo(() => new Set(slotsInfo.filter(s => s.exists).map(s => s.slot)), [slotsInfo]);
+
   /** 槽位检查的异步核心（旧 checkLutFolder 1287–1293）：所有 setState 都在
       await 之后，effect 挂载时可直接复用而不触发 set-state-in-effect。 */
   const runLutCheck = useCallback(async (folder: string, requestAccess: boolean, ticket: number): Promise<void> => {
@@ -110,9 +105,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     const rec = asRecord(r);
     if (rec && rec.status === 'access') setAccess(r);
     else if (requestAccess && folder === currentTargetPath()) void inspectTarget();
-    const slots = rec && Array.isArray(rec.lut_slots) ? (rec.lut_slots as LutSlot[]) : [];
-    setSlotsInfo(slots);
-    if (st.lutSlotAuto) setSlot(firstFreeLutSlot(slots));
+    setSlotsInfo(rec && Array.isArray(rec.lut_slots) ? (rec.lut_slots as LutSlot[]) : []);
   }, []);
 
   /** 旧 checkLutFolder 1283–1294：检查目标卡的 LUT 槽位占用。 */
@@ -122,7 +115,6 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     setAccess(null);
     if (!folder || !has('inspect_card')) {
       setSlotsInfo([]);
-      if (targetStore.getState().lutSlotAuto) setSlot(firstFreeLutSlot([]));
       return;
     }
     // 手动发起的检查先记账：随后一次同签名（folder@drivesEpoch）effect 不重复触发。
@@ -171,82 +163,46 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     }
   };
 
+  /** 左键 tile：选入（落到全局第一个空闲槽）或移出（自动补位开时压实）。 */
   const togglePick = (id: string): void => {
     if (busy) return;
-    // 不在点选时设上限：超过 16 个由 goDisabled + 越界提示接管（旧页同款）。
-    setPicked(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
     setResult(null);
-  };
-
-  const pickSlot = (n: number): void => {
-    if (busy) return;
-    setSlot(n);
-    setLutSlotAuto(false);
-    setResult(null);
-  };
-
-  /** 旧 lutItems 1203–1206。 */
-  const lutItems = (): LutItem[] => {
-    if (mode === 'cube') {
-      return cubeInfo
-        ? [{ cube: true, id: undefined, title: title.trim() || cubeInfo.stem || '', name: cubeInfo.name }]
-        : [];
-    }
-    return picked
-      .map(id => builtinLuts.find(p => p.id === id))
-      .filter((p): p is BuiltinLut => !!p)
-      .map(p => ({ cube: false, id: p.id, title: p.title, zh: p.zh, en: p.en }));
-  };
-
-  /** 旧 runLut 1295–1326。 */
-  const runLut = async (): Promise<void> => {
-    const items = lutItems();
-    const folder = outputPath(targetStore.getState().folders.lut);
-    if (busy || access || !items.length || !folder) return;
-    if (lutOverflow(slot, items.length)) {
-      setResult({ folder, written: [], errors: [t('lut_slot_range')] });
-      return;
-    }
-    setBusy(true);
-    cancelRef.current = false;
-    setResult(null);
-    const precise = !!info?.lut_precise && preciseOn;
-    const multi = items.length > 1;
-    const written: string[] = [];
-    const errors: string[] = [];
-    let slots = slotsInfo;
-    for (let i = 0; i < items.length && !cancelRef.current; i++) {
-      const it = items[i];
-      const cur = slot + i;
-      if (multi) setProg({ cur: i, total: items.length, name: it.cube ? it.name : lutName(it, lang) });
-      const r = await callApi(
-        it.cube ? 'convert_lut' : 'convert_builtin_lut',
-        it.cube
-          ? [cubePath, folder, cur, it.title, true, precise]
-          : [it.id, folder, cur, it.title, true, precise],
-      );
-      const rec = asRecord(r);
-      if (rec && rec.ok) {
-        written.push(`LUT${pad2(cur)} · ${(typeof rec.title === 'string' && rec.title) || it.title}`);
-        if (Array.isArray(rec.lut_slots)) {
-          slots = rec.lut_slots as LutSlot[];
-          setSlotsInfo(slots);
-        }
-      } else {
-        errors.push(`LUT${pad2(cur)}: ${msgOf(r)}`);
-        if (rec && rec.status === 'access') {
-          if (folder === outputPath(targetStore.getState().folders.lut)) setAccess(r);
-          break;
-        }
+    setQueue(prev => {
+      if (prev.some(m => m.id === id)) {
+        const rest = prev.filter(m => m.id !== id);
+        return autoFill ? compactQueue(rest, cardSlots) : rest;
       }
-    }
-    setBusy(false);
-    setProg(null);
-    setResult({ folder, written, errors });
-    if (written.length > 0) {
-      setSlot(firstFreeLutSlot(slots));
-      setLutSlotAuto(true);
-    }
+      const s = nextFreeSlot(cardSlots, prev);
+      return s === -1 ? prev : [...prev, { id, slot: s }];
+    });
+  };
+
+  /** 点击槽位架黄格：取消该槽位上的滤镜（自动补位开时压实）。 */
+  const cancelSlot = (slot: number): void => {
+    if (busy) return;
+    setResult(null);
+    setQueue(prev => {
+      const rest = prev.filter(m => m.slot !== slot);
+      return rest.length === prev.length ? prev : autoFill ? compactQueue(rest, cardSlots) : rest;
+    });
+  };
+
+  /** 拖拽落位：插入挤占顺延（无效移动不生效）；拖拽产生空位 → 自动取消补位勾选。 */
+  const moveQueued = (from: number, to: number): void => {
+    if (busy) return;
+    setQueue(prev => {
+      const next = moveSlot(prev, from, to, cardSlots);
+      return next ?? prev;
+    });
+    if (moveSlot(queue, from, to, cardSlots)) setAutoFill(false);
+    setResult(null);
+  };
+
+  /** 整理按钮：手动压实一次。 */
+  const compactNow = (): void => {
+    if (busy) return;
+    setResult(null);
+    setQueue(prev => compactQueue(prev, cardSlots));
   };
 
   // 预览：全部可预览项（内置预设 + 已选中的 cube 文件）；网格批量取回在 hook 内
@@ -271,6 +227,12 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   }, [preview.small, preview.grids, focusList]);
   const thumbOf = useCallback((id: string): PixSrc | null => thumbsMap.get(`b:${id}`) ?? null, [thumbsMap]);
 
+  /** 滤镜 → 队列绑定槽位（tile 选中态与角标）。 */
+  const slotOf = useCallback(
+    (id: string) => queue.find(m => m.id === id)?.slot ?? -1,
+    [queue],
+  );
+
   /** 放大弹窗的上一个/下一个：在全部可预览项中循环。 */
   const zoomMove = (delta: number): void => {
     const idx = focusList.findIndex(f => gridKey(f) === focusKey);
@@ -278,33 +240,73 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     setFocusKey(gridKey(focusList[(idx + delta + focusList.length) % focusList.length]));
   };
 
-  const items = lutItems();
-  const count = items.length;
-  const overflow = count > 0 && lutOverflow(slot, count);
-  const willOverwrite: string[] = [];
-  if (count > 0 && !busy) {
-    const end = Math.min(LUT_SLOTS, slot + Math.max(1, count) - 1);
-    for (let i = slot; i <= end; i++) {
-      const s = slotsInfo.find(x => x.slot === i);
-      if (s && s.exists) willOverwrite.push(`LUT${pad2(i)}`);
-    }
-  }
-  const goDisabled = busy || !!access || !count || !page.out || overflow;
+  /** 实际待写入队列：内置 = 选择队列；cube = 单个文件项（占用第一个空闲槽）。 */
+  const cubeSlot = useMemo(() => nextFreeSlot(cardSlots, queue), [cardSlots, queue]);
+  const writeQueue: QueuedLut[] = mode === 'cube'
+    ? (cubeInfo && cubeSlot !== -1 ? [{ id: 'cube', slot: cubeSlot }] : [])
+    : queue;
+  const count = writeQueue.length;
+  const goDisabled = busy || !!access || !count || !page.out;
   const local = !tgt.drives.some(d => d.path === page.out);
-  const slotItems: LutSlot[] = Array.from({ length: LUT_SLOTS }, (_v, k) => {
+  const slotItems: LutSlot[] = Array.from({ length: 16 }, (_v, k) => {
     const s = slotsInfo.find(x => x.slot === k + 1);
     return { slot: k + 1, exists: !!s?.exists, title: s?.title };
   });
   const usedSlots = slotItems.filter(s => s.exists).length;
-  /** 槽位架的待写入项：从起始槽位起按顺序落槽，显示名给格子、内置 id 取缩略图。 */
-  const writes: LutWrite[] = items.map(it => (it.cube
-    ? { name: it.title || it.name, builtinId: '' }
-    : { name: lutName(it, lang), builtinId: it.id }));
+  /** 队列成员显示名（槽位架）：内置预设名或 cube 卷名。 */
+  const nameOf = useCallback((id: string): string => {
+    if (id === 'cube') return title.trim() || cubeInfo?.stem || cubeInfo?.name || 'cube';
+    const p = builtinLuts.find(x => x.id === id);
+    return p ? lutName(p, lang) : id;
+  }, [builtinLuts, lang, title, cubeInfo]);
   /** 卡上已有槽位的缩略图：卡上 LUT 标题与某个内置预设的标题一致时取该预设的图；
       其余（cube 写入的、别的版本写的）效果未知，不画。 */
-  const cardThumbOf = (title: string): PixSrc | null => {
-    const p = builtinLuts.find(x => x.title === title);
+  const cardThumbOf = useCallback((cardTitle: string): PixSrc | null => {
+    const p = builtinLuts.find(x => x.title === cardTitle);
     return p ? thumbOf(p.id) : null;
+  }, [builtinLuts, thumbOf]);
+
+  /** 旧 runLut 1295–1326：按队列绑定的槽位逐项写入。 */
+  const runLut = async (): Promise<void> => {
+    const items = [...writeQueue].sort((a, b) => a.slot - b.slot);
+    const folder = outputPath(targetStore.getState().folders.lut);
+    if (busy || access || !items.length || !folder) return;
+    setBusy(true);
+    cancelRef.current = false;
+    setResult(null);
+    const precise = !!info?.lut_precise && preciseOn;
+    const multi = items.length > 1;
+    const written: string[] = [];
+    const errors: string[] = [];
+    for (let i = 0; i < items.length && !cancelRef.current; i++) {
+      const m = items[i];
+      const cur = m.slot;
+      const isCube = m.id === 'cube';
+      const itemName = isCube ? nameOf('cube') : nameOf(m.id);
+      if (multi) setProg({ cur: i, total: items.length, name: itemName });
+      const r = await callApi(
+        isCube ? 'convert_lut' : 'convert_builtin_lut',
+        isCube
+          ? [cubePath, folder, cur, title.trim() || cubeInfo?.stem || '', true, precise]
+          : [m.id, folder, cur, builtinLuts.find(x => x.id === m.id)?.title ?? '', true, precise],
+      );
+      const rec = asRecord(r);
+      if (rec && rec.ok) {
+        written.push(`LUT${pad2(cur)} · ${(typeof rec.title === 'string' && rec.title) || itemName}`);
+        if (Array.isArray(rec.lut_slots)) setSlotsInfo(rec.lut_slots as LutSlot[]);
+      } else {
+        errors.push(`LUT${pad2(cur)}: ${msgOf(r)}`);
+        if (rec && rec.status === 'access') {
+          if (folder === outputPath(targetStore.getState().folders.lut)) setAccess(r);
+          break;
+        }
+      }
+    }
+    setBusy(false);
+    setProg(null);
+    setResult({ folder, written, errors });
+    // 写入完成 = 队列使命结束：清空待写队列（再写重新选）
+    if (written.length > 0) setQueue([]);
   };
 
   return (
@@ -350,24 +352,24 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         <>
           <LutThumbGrid
             luts={builtinLuts}
-            picked={picked}
+            slotOf={slotOf}
             focusId={focus?.kind === 'builtin' ? focus.ref : ''}
-            startSlot={slot}
             query={query}
             canThumb={canThumb}
             thumbOf={thumbOf}
             busy={busy}
             onToggle={togglePick}
             onFocus={id => setFocusKey(`b:${id}`)}
+            onPreview={id => setFocusKey(`b:${id}`)}
           />
           <div className="lut-foot">
             <span>
-              {picked.length
-                ? t('lut_foot', { n: picked.length, d: slotRangeLabel(slot, picked.length) })
+              {count
+                ? t('lut_foot', { n: count, d: foldSlots(queue.map(m => m.slot), lang) })
                 : t('lut_foot_empty')}
             </span>
             <span className="sp" />
-            <button type="button" className="btn sm" disabled={busy} onClick={() => { setPicked([]); setResult(null); }}>
+            <button type="button" className="btn sm" disabled={busy} onClick={() => { setQueue([]); setResult(null); }}>
               {t('clear')}
             </button>
           </div>
@@ -435,13 +437,6 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
           busy={page.busy}
         />
         {page.out ? <code className="lut-path">{joinPath(page.out, 'Z30/LUT')}</code> : null}
-        <span className={overflow ? 'badc' : 'faint'}>
-          {overflow
-            ? t('lut_slot_range')
-            : `${t('lut_will_write', { d: foldRange(slot, count) })}${
-                willOverwrite.length ? ` · ${t('lut_will_overwrite', { d: willOverwrite.join(', ') })}` : ''
-              }`}
-        </span>
         <span className="sp" />
         {info?.lut_precise ? (
           <button type="button" className="btn" onClick={() => setAdvOpen(o => !o)}>{t('adv_title')}</button>
@@ -465,13 +460,18 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
 
       <LutSlotRack
         slotsInfo={slotItems}
-        startSlot={slot}
-        writes={writes}
-        canThumb={canThumb}
+        queue={writeQueue}
+        nameOf={nameOf}
         thumbOf={thumbOf}
         cardThumbOf={cardThumbOf}
+        canThumb={canThumb}
         usedCount={usedSlots}
-        onPick={pickSlot}
+        autoFill={autoFill}
+        canCompact={count > 0}
+        onCancel={cancelSlot}
+        onMove={moveQueued}
+        onAutoFillChange={setAutoFill}
+        onCompact={compactNow}
       />
 
       {/* 写入的进度与结果跟着写入按钮，落在写入卡里（不挤占与预览卡等高的选 LUT 卡） */}

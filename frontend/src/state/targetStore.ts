@@ -24,7 +24,6 @@ export interface TargetState {
   card: CardInfo | null;
   cardBusy: boolean;
   override: OverrideChoice;
-  lutSlotAuto: boolean;
   np3SlotAuto: boolean;
   drives: DriveInfo[];
   outputs: Outputs | null;
@@ -47,7 +46,6 @@ export function initialTargetState(): TargetState {
     card: null,
     cardBusy: false,
     override: null,
-    lutSlotAuto: true,
     np3SlotAuto: true,
     drives: [],
     outputs: null,
@@ -91,7 +89,7 @@ export function applyInitial(info: { drives?: DriveInfo[]; outputs?: Outputs; so
     update({
       drives, outputs, source: st.source || info.source || '',
       mode: 'drive', path: card.path, folders: { lut: card.path, sound: card.path, np3: card.path },
-      lutSlotAuto: true, np3SlotAuto: true,
+      np3SlotAuto: true,
     });
     return;
   }
@@ -139,7 +137,7 @@ export function setOverride(choice: OverrideChoice): void {
 export function selectDrive(path: string, requestAccess = false): void {
   update({
     mode: 'drive', path, folders: { lut: path, sound: path, np3: path },
-    lutSlotAuto: true, np3SlotAuto: true, card: null, override: null,
+    np3SlotAuto: true, card: null, override: null,
   });
   // The old selectTarget also dropped the finished result and the pinned step.
   appStore.setState(s => ({ ...s, result: null, opened: null }));
@@ -149,14 +147,9 @@ export function selectDrive(path: string, requestAccess = false): void {
 export function setCustomFolder(page: Page, value: string): void {
   const st = targetStore.getState();
   if (page === 'build') update({ mode: 'local', path: value });
-  else if (page === 'lut') update({ folders: { ...st.folders, lut: value }, lutSlotAuto: true });
+  else if (page === 'lut') update({ folders: { ...st.folders, lut: value } });
   else if (page === 'np3') update({ folders: { ...st.folders, np3: value }, np3SlotAuto: true });
   else update({ folders: { ...st.folders, sound: value } });
-}
-
-/** LUT 页手动点选起始槽位后关闭自动跟随；写完后恢复自动。 */
-export function setLutSlotAuto(on: boolean): void {
-  update({ lutSlotAuto: on });
 }
 
 /** 云创色彩页手动点选起始槽位后关闭自动跟随；写完后恢复自动。 */
@@ -260,7 +253,7 @@ function applyDriveChanges(d: DriveInfo[], opts: PollOptions): void {
     }
   }
   next = { ...next, folders };
-  if (gone.length) next = { ...next, lutSlotAuto: true, np3SlotAuto: true };
+  if (gone.length) next = { ...next, np3SlotAuto: true };
   targetStore.setState(() => next);
   if (fresh && !next.mode && (next.page === 'build' || (opts.isUntouched?.() ?? true))) {
     selectDrive(fresh.path);

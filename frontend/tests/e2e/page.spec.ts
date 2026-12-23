@@ -48,25 +48,24 @@ test('不带 mock 时不落假数据', async ({ page }) => {
 })
 
 test('照片 LUT 页的多槽位写入', async ({ page }) => {
-  // +ran：卡上带相机 WL.LOG 记录（槽 1 已占用）→ 自动从 LUT02 起（旧测试同款前置）
+  // +ran：卡上带相机 WL.LOG 记录（槽 1 已占用）→ 全局第一个空闲槽 = LUT02（旧测试同款前置）
   await openApp(page, '#mock+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
-  // 显式切到卡驱动器：卷名落卡后槽位检查看到槽 1 已占用 → 自动从 LUT02 起
+  // 显式切到卡驱动器：卷名落卡后槽位检查看到槽 1 已占用 → 新滤镜从 LUT02 起
   const drive = page.getByTestId('lut-drive-select')
   await drive.selectOption('')
   await drive.selectOption('E:\\')
   // 等槽位检查落地（已有 1 个）再点预设，避免与异步 inspect 竞速
   await expect(page.getByText('已有 1 个')).toBeVisible()
   await page.getByRole('button', { name: '电影质感' }).click()
-  await expect(page.getByText('已选 1 / 16 → 写入 槽位 02')).toBeVisible()
-  await expect(page.getByText('将写入 LUT02', { exact: true })).toBeVisible()
+  await expect(page.getByText('已选 1 / 16 → 写入 LUT02', { exact: true })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '写入 LUT' }))).toBeEnabled()
   await page.getByRole('button', { name: '夜景' }).click()
-  await expect(page.getByText('已选 2 / 16 → 写入 槽位 02–03')).toBeVisible()
-  await expect(page.getByText('将写入 LUT02–03', { exact: true })).toBeVisible()
+  await expect(page.getByText('已选 2 / 16 → 写入 LUT02–03', { exact: true })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '写入 2 个 LUT' }))).toBeEnabled()
   await vis(page.getByRole('button', { name: '清空' })).click()
-  await expect(page.getByText('已选 0 / 16', { exact: true })).toBeVisible()
+  // 队列空后脚注回教学文案（目检五轮：左右键入口提示）
+  await expect(page.getByText('点击滤镜选入槽位 · 右键仅预览', { exact: true })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '写入 LUT' }))).toBeDisabled()
 })
 
@@ -159,8 +158,9 @@ test('主题与语言切换', async ({ page }) => {
   await expect(page.getByRole('tab', { name: 'Shutter sound' })).toBeVisible()
 })
 
-test('照片 LUT 越界：17 个预设禁用写入并显示范围提示', async ({ page }) => {
-  // +ran：槽 1 已占用 → 起始槽位 LUT02，17 个预设才会越界
+test('照片 LUT 满载：16 槽占满后点击不再入列（旧「越界」态结构性移除）', async ({ page }) => {
+  // +ran+overflow：槽 1 已占用 + 20 个预设 → 可入列的只有 LUT02–16 共 15 个；
+  // 队列绑定模型下分配永不越过 LUT16，满载后继续点击是 no-op，不再有溢出提示
   await openApp(page, '#mock+overflow+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   const drive = page.getByTestId('lut-drive-select')
@@ -168,10 +168,10 @@ test('照片 LUT 越界：17 个预设禁用写入并显示范围提示', async 
   await drive.selectOption('E:\\')
   await expect(page.getByText('已有 1 个')).toBeVisible()
   const tiles = page.locator('.lut-tile')
-  for (let i = 0; i < 17; i++) await tiles.nth(i).click()
-  await expect(page.getByText('已选 17 / 16 → 写入 槽位 02–18')).toBeVisible()
-  await expect(page.getByRole('button', { name: '写入 17 个 LUT' })).toBeDisabled()
-  await expect(page.getByText('超出 LUT16，请减少预设或选择更早的起始槽位').first()).toBeVisible()
+  for (let i = 0; i < 20; i++) await tiles.nth(i).click()
+  await expect(page.getByText('已选 15 / 16 → 写入 LUT02–16', { exact: true })).toBeVisible()
+  await expect(page.locator('.ss-cell.new')).toHaveCount(15)
+  await expect(vis(page.getByRole('button', { name: '写入 15 个 LUT' }))).toBeEnabled()
 })
 
 test('云创色彩授权待决：显示允许访问且写入禁用', async ({ page }) => {

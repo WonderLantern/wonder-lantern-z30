@@ -1,55 +1,65 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* 写入卡的槽位架（原型 slot-assignment 的 wl-rack）：2 行 × 8 大格子，表示「写入后
-   卡上的样子」。三种状态——本次写入（写入范围内：琥珀内描边 +「新写入」标签 +
-   名称 + 真缩略图）、卡上已有（范围外已占用：「卡上已有」标签 + 卡上标题，标题
-   匹配到内置预设时画其缩略图）、空槽位（虚线框）。点格子改起始位置（「起始槽位 +
-   依次写入」的语义不变；拖拽互换、逐槽位独立映射、弹选择器、清空撤销 = 主设计
-   阶段 3，不在本轮）。 */
-import { useEffect, useRef } from 'react';
+/* 写入卡的槽位架（原型 slot-assignment 的 wl-rack，目检五轮改队列绑定模型）：
+   2 行 × 8 大格子，表示「写入后卡上的样子」。三种状态——本次写入（队列绑定的
+   槽位：琥珀内描边 +「新写入」标签 + 名称 + 真缩略图）、卡上已有（「卡上已有」
+   标签 + 卡上标题，标题匹配到内置预设时画其缩略图）、空槽位（虚线框）。
+   黄格点击 = 取消该滤镜（自动补位开时由页面压实）；卡上已有格与空格点击无反应
+   （后端无移动卡上 LUT 的接口）。黄格可拖拽：落到空格/黄格 = 移动/插入挤占
+   （onMove，由页面按挤占顺延语义裁决），卡上已有格不接拖拽。cap 行右侧 =
+   自动补位勾选 + 整理按钮。 */
+import { useEffect, useRef, useState } from 'react';
 import type { LutSlot } from '../../bridge/types';
 import { t } from '../../i18n/i18n';
 import { paintPix, type PixSrc } from '../preview/pv';
 import { LUT_SLOTS, pad2 } from './lutState';
 
-/** 一项待写入内容（从起始槽位起按顺序落槽）。 */
-export interface LutWrite {
-  /** 显示名：内置预设名或 cube 卷名。 */
-  name: string;
-  /** 内置预设 id（有则可取真缩略图）；cube 文件为空串。 */
-  builtinId: string;
+export interface QueuedCell {
+  /** 队列成员标识：内置预设 id；cube 文件为 'cube'。 */
+  id: string;
+  /** 绑定的写入槽位（1 起）。 */
+  slot: number;
 }
 
 export interface LutSlotRackProps {
   slotsInfo: readonly LutSlot[];
-  startSlot: number;
-  writes: readonly LutWrite[];
-  canThumb: boolean;
+  /** 待写入队列成员（含绑定槽位），显示名与缩略图向父层要。 */
+  queue: readonly QueuedCell[];
+  nameOf: (id: string) => string;
+  /** 队列成员的缩略图：按成员 id 向父层要（cube 成员父层返回 null）。 */
   thumbOf: (id: string) => PixSrc | null;
   /** 卡上已有槽位的缩略图：按卡上 LUT 标题向父层要（匹配到内置预设才有图）。 */
   cardThumbOf: (title: string) => PixSrc | null;
+  canThumb: boolean;
   usedCount: number;
-  onPick: (slot: number) => void;
+  autoFill: boolean;
+  canCompact: boolean;
+  /** 点击黄格：取消该槽位上的滤镜。 */
+  onCancel: (slot: number) => void;
+  /** 拖拽落位：来源槽位 → 目标槽位（无效移动由页面返回不生效）。 */
+  onMove: (from: number, to: number) => void;
+  onAutoFillChange: (next: boolean) => void;
+  onCompact: () => void;
 }
 
 /** 一个格子的展示状态。 */
 type RackCellView =
-  | { kind: 'new'; slot: number; name: string; thumb: PixSrc | null }
+  | { kind: 'new'; slot: number; id: string; name: string; thumb: PixSrc | null }
   | { kind: 'card'; slot: number; title: string; thumb: PixSrc | null }
   | { kind: 'empty'; slot: number };
 
-/** 第 n 格的状态：写入范围内 = 本次写入；否则卡上已占用 = 卡上已有；否则空槽位。
-    写入范围越过 LUT16 的部分不算新（越界由页面提示并禁用写入）。 */
+/** 第 n 格的状态：队列绑定的槽位 = 本次写入（即使卡上已有——写入覆盖旧内容）；
+    否则卡上已占用 = 卡上已有；否则空槽位。 */
 function cellView(n: number, props: LutSlotRackProps): RackCellView {
-  const index = n - props.startSlot;
-  const write = index >= 0 && index < props.writes.length ? props.writes[index] : undefined;
-  if (write) {
+  const member = props.queue.find(m => m.slot === n);
+  if (member) {
     return {
       kind: 'new',
       slot: n,
-      name: write.name,
-      thumb: props.canThumb && write.builtinId ? (props.thumbOf(write.builtinId) ?? null) : null,
+      id: member.id,
+      name: props.nameOf(member.id),
+      thumb: props.canThumb ? (props.thumbOf(member.id) ?? null) : null,
     };
   }
   const onCard = props.slotsInfo.find(s => s.slot === n);
@@ -71,23 +81,65 @@ function cellLabel(cell: RackCellView): string {
 
 interface RackCellProps {
   cell: RackCellView;
-  onPick: (slot: number) => void;
+  onCancel: (slot: number) => void;
+  onMove: (from: number, to: number) => void;
 }
 
+/** 黄格（本次写入）可点击取消、可拖拽；其余格子无反应（aria-disabled，
+    不接拖拽落点——浏览器默认策略下未 preventDefault 的 drop 不会触发）。 */
 function RackCell(props: RackCellProps): JSX.Element {
   const cvRef = useRef<HTMLCanvasElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [dropOk, setDropOk] = useState(false);
   const { cell } = props;
+  const thumb = cell.kind === 'empty' ? null : cell.thumb;
   // 缩略图像素到位/更换后重画（jsdom 无 2d 上下文静默跳过）
   useEffect(() => {
-    paintPix(cvRef.current, cell.thumb);
-  }, [cell.thumb]);
-  const cls = `ss-cell ${cell.kind === 'new' ? 'new' : cell.kind === 'card' ? 'has' : 'empty'}`;
+    paintPix(cvRef.current, thumb);
+  }, [thumb]);
+  const cls = `ss-cell ${cell.kind === 'new' ? 'new' : cell.kind === 'card' ? 'has' : 'empty'}${
+    dragging ? ' dragging' : ''
+  }${dropOk ? ' drop-ok' : ''}`;
   const label = cellLabel(cell);
   const name = cell.kind === 'new' ? cell.name : cell.kind === 'card' ? cell.title : t('lut_slot_empty');
+  const isNew = cell.kind === 'new';
+  const acceptsDrop = isNew || cell.kind === 'empty';
   return (
-    <button type="button" className={cls} aria-label={label} title={label} onClick={() => props.onPick(cell.slot)}>
+    <button
+      type="button"
+      className={cls}
+      aria-label={label}
+      title={isNew ? t('lut_slot_hint_new', { name: cell.name }) : label}
+      aria-disabled={isNew ? undefined : 'true'}
+      draggable={isNew}
+      onClick={isNew ? () => props.onCancel(cell.slot) : undefined}
+      onDragStart={isNew
+        ? e => {
+            e.dataTransfer.setData('text/plain', String(cell.slot));
+            e.dataTransfer.effectAllowed = 'move';
+            setDragging(true);
+          }
+        : undefined}
+      onDragEnd={isNew ? () => setDragging(false) : undefined}
+      onDragOver={acceptsDrop
+        ? e => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            setDropOk(true);
+          }
+        : undefined}
+      onDragLeave={acceptsDrop ? () => setDropOk(false) : undefined}
+      onDrop={acceptsDrop
+        ? e => {
+            e.preventDefault();
+            setDropOk(false);
+            const from = Number(e.dataTransfer.getData('text/plain'));
+            if (Number.isInteger(from) && from >= 1) props.onMove(from, cell.slot);
+          }
+        : undefined}
+    >
       <span className="ss-th">
-        {cell.thumb ? <canvas ref={cvRef} width={cell.thumb.w} height={cell.thumb.h} /> : null}
+        {thumb ? <canvas ref={cvRef} width={thumb.w} height={thumb.h} /> : null}
         <em className="ss-num">{pad2(cell.slot)}</em>
         {cell.kind === 'new' ? <i className="ss-stt">{t('lut_slot_new')}</i> : null}
         {cell.kind === 'card' ? <i className="ss-stt">{t('lut_slot_card')}</i> : null}
@@ -100,12 +152,26 @@ function RackCell(props: RackCellProps): JSX.Element {
 export function LutSlotRack(props: LutSlotRackProps): JSX.Element {
   const cells: JSX.Element[] = [];
   for (let n = 1; n <= LUT_SLOTS; n++) {
-    cells.push(<RackCell key={n} cell={cellView(n, props)} onPick={props.onPick} />);
+    cells.push(
+      <RackCell key={n} cell={cellView(n, props)} onCancel={props.onCancel} onMove={props.onMove} />,
+    );
   }
   return (
     <div>
       <div className="ss-cap">
         <span>{t('lut_slots_cap')}</span>
+        <span className="sp" />
+        <label className="ss-auto">
+          <input
+            type="checkbox"
+            checked={props.autoFill}
+            onChange={e => props.onAutoFillChange(e.target.checked)}
+          />{' '}
+          {t('lut_autofill')}
+        </label>
+        <button type="button" className="btn sm" disabled={!props.canCompact} onClick={props.onCompact}>
+          {t('lut_compact')}
+        </button>
         <span>{t('lut_slots_have', { n: props.usedCount })}</span>
       </div>
       <div className="ss-rack">{cells}</div>
