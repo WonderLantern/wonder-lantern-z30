@@ -98,7 +98,7 @@ CACHE_ALL_ADDRESS, CACHE_ALL_BYTES = MS_CLOCK, 0x50000
 POOL_INACTIVE, POOL_ALLOC, POOL_FREE, POOL_AVAIL = 0x100CC4F2, 0x100CC512, 0x100CC588, 0x100CC63C
 POOL_CANDIDATES = (0x10, 0x00, 0x11, 0x2C)
 POOL_DRAM_LO, POOL_DRAM_HI = 0x8A600000, 0xBF300000
-CODE_BYTES = 4096  # rect1 with the optional chain stack needs 3988 bytes
+CODE_BYTES = 4096  # rect1 with the optional chain stack needs 4086 bytes
 TABLE_BYTES = 4 * (2 + MAX_HOOKS)
 # Strip fields
 S_Y, S_C, S_YS, S_CS, S_Y0, S_ROWS, S_W, S_FMT = range(0, 32, 4)
@@ -136,6 +136,29 @@ def _xfer(dst, dpitch, src, spitch, nbytes, rows, pre, post):
         else:
             out += f'ldr r0,{v};str r0,[sp,#{32 + 4 * k}];'
     return out + 'add r0,sp,#32;bl pipe_rows;'
+
+
+def section_asm(name):
+    """name(r0 = va, r1 = its PAR, translated without a fault) -> r0 = 1 when va's first-level
+    descriptor is a 1 MiB section, else 0 (r1 kept; r2, r3, r12 used).
+
+    All pages of a section share one descriptor: contiguous addresses, one set of attributes and
+    permissions, so the PAR of one page stands for the rest. The PAR alone cannot tell a section
+    from a 4 KiB page, so the descriptor is read, and whatever is not surely a section gives 0 (the
+    caller then goes on page by page): TTBCR other than 0 (long descriptors, or a table split with
+    TTBR1), a table the core cannot read at VA = PA (translated first, so the read never faults),
+    a fault or second-level entry (bit 1 clear), a supersection (bit 18), another base than the PAR's.
+    Bit 0 of a section is PXN.
+    """
+    return (
+        f'{name}:mrc p15,#0,r2,c2,c0,#2;cbnz r2,{name}_no;'
+        f'mrc p15,#0,r2,c2,c0,#0;lsrs r0,r0,#20;lsls r0,r0,#2;bfi r2,r0,#0,#14;'
+        'mrs r12,cpsr;cpsid i;mcr p15,#0,r2,c7,c8,#0;isb sy;mrc p15,#0,r3,c7,c4,#0;'
+        f'tst r12,#0x80;bne {name}_pi;cpsie i;{name}_pi:'
+        f'lsls r0,r3,#31;bmi {name}_no;eors r3,r2;lsrs r3,r3,#12;bne {name}_no;'
+        f'ldr r2,[r2];lsls r0,r2,#30;bpl {name}_no;lsls r0,r2,#13;bmi {name}_no;'
+        f'eors r2,r1;lsrs r2,r2,#20;bne {name}_no;movs r0,#1;bx lr;{name}_no:movs r0,#0;bx lr;'
+    )
 
 
 def _rect_dispatch():
@@ -400,6 +423,7 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'sub r0,r1,r3;add r0,r6,r0,lsl #2;sub r1,r2,r1;adds r1,#1;lsls r1,r1,#2;{n(CACHE_CLEAN)}'
         'dsb sy;movs r0,#0;mcr p15,#0,r0,c8,c3,#0;dsb sy;isb sy;pop {r0,r4,r5};'
         # Verify every 4 KiB page via ATS1CPW: writable, identical PA, and Inner WBWA (PAR[6:4] == 5).
+        # One page stands for the rest of its MiB when both sides are sections (section_asm).
         'pal_chk:sub r6,r0,r5;lsrs r7,r0,#12;lsls r7,r7,#12;sub r4,r4,#1;lsrs r4,r4,#12;lsls r4,r4,#12;'
         'pal_plp:sub r0,r7,r5;mrs r3,cpsr;cpsid i;'
         'mcr p15,#0,r7,c7,c8,#1;isb sy;mrc p15,#0,r1,c7,c4,#0;'
@@ -407,10 +431,12 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         'tst r3,#0x80;bne pal_pi;cpsie i;pal_pi:'
         'tst r1,#1;bne pal_no;tst r2,#1;bne pal_no;'
         'ubfx r3,r2,#4,#3;cmp r3,#5;bne pal_no;'
-        'lsrs r1,r1,#12;lsrs r2,r2,#12;cmp r1,r2;bne pal_no;'
-        'cmp r7,r4;beq pal_ok;add r7,r7,#0x1000;b pal_plp;'
+        'eors r2,r1;lsrs r2,r2,#12;bne pal_no;'
+        # The same PA on both sides: r1 serves both calls. r7 = the last page checked.
+        'mov r0,r7;bl pal_sec;cbz r0,pal_nxt;sub r0,r7,r5;bl pal_sec;cbz r0,pal_nxt;orr r7,r7,#0xff000;'
+        'pal_nxt:cmp r7,r4;bhs pal_ok;add r7,r7,#0x1000;b pal_plp;'
         'pal_ok:mov r0,r6;pop {r4-r7,pc};pal_mfail:pop {r0,r1,r2,r3};pal_no:movs r0,#0;pop {r4-r7,pc};'
-        + _pool_alloc() +
+        + section_asm('pal_sec') + _pool_alloc() +
 
         # pipe_rows(r0=args {+0 dst, +4 dst pitch, +8 src, +12 src pitch, +16 bytes, +20 rows,
         # +24 maintenance before (on src), +28 maintenance after (on dst); 0 = none}): copy rows,

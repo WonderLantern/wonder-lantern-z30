@@ -77,6 +77,25 @@ python tools/read_lut_times.py --summary scene-a1.json scene-a2.json
 
 汇总按尺寸、槽位、强度和 PLD 分组，重叠窗口按拍摄序号去重。默认把加载达到 50 ms 的记录归为冷加载，可用 `--cold-ms` 调整，须对照切槽记录。total 是主图钩子计时，kernel 是其中的处理阶段，均不含完整 JPEG 编码和写卡。
 
+## 套 LUT 前的页检查
+
+处理前用 CP15 地址翻译确认两个平面可写、物理地址和内存类型正确。原来每 4 KiB 翻译一次，现在每个 1 MiB section 翻译一次。实机页表全是 section（[z30-hardware-map.md](z30-hardware-map.md) 第 2 节），但代码不以此为前提：每次都读当前地址的一级描述符，确认是 section 且基址与刚得到的 PAR 一致才跳到下一个 MiB。二级页表、TTBCR 不为 0、页表不能按 VA=PA 读取等其他情况仍逐页检查。`pipe_alias` 要求原地址和别名两侧都是 section，supersection 也逐页。各项检查和返回码不变，唯一的差别是终点落在地址空间最后 4 KiB 的平面：旧代码会回绕到地址 0 而拒绝，现在正常结束。
+
+全尺寸 5568×3712 NV16 两个平面的翻译次数如下，由 `tests/test_photo_lut_pages.py` 在 Unicorn 中打开 MMU、按实机映射数出。改后的次数含读描述符前对页表地址的翻译。
+
+| 位置 | 改前 | 改后 |
+| --- | ---: | ---: |
+| `plut_check_pages` | 10,094 | 82 |
+| `pipe_alias` | 20,188 | 164 |
+| 合计 | 30,282 | 246 |
+
+这项改动未上机，省下的毫秒数还不知道。上机时用 `tools/read_lut_times.py` 比较改动前后的热表照片：
+
+- `plut_check_pages` 算在 load 段。起点在检查之前，终点在确认表已驻留之后，所以热表的 load 几乎就是这项检查。
+- `pipe_alias` 算在 kernel 段，但在 `last main pass` 开始计时之前。kernel 减去 `last main pass` 的毫秒数包含它，还包含处理前后的两次整缓存维护和提示框绘制，要看改动前后的差值。pre-cache 和 post-cache 两段不受影响。
+
+毫秒时钟分辨率有限，两边各取多张再比平均值。预览图也走这两处检查，但面积小，收益有限。
+
 ## 主图内核选择
 
 `pipeline.LUT_RECT` 默认开启矩形，设为 `False` 时只用条带。仅在队列里每个阶段都声明支持矩形（FLAG_RECT：任意强度的 LUT，以及柔焦、颗粒）、NV16 或 NV12、PLD 开启、5568×3712、两平面行距均为 5568 且通过按需映射和对齐检查时启用。每块按 64 列上下折返，最后一行改为预取下一列。

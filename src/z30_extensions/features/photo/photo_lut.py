@@ -699,7 +699,10 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
 
 
 def _check_pages_asm():
-    """plut_check_pages(r0=begin, r1=end, r2=first_par_ptr) -> 0/1/2/0x100/0x200."""
+    """plut_check_pages(r0=begin, r1=end, r2=first_par_ptr) -> 0/1/2/0x100/0x200.
+
+    Translates one address per 4 KiB page, per 1 MiB section (pipeline.section_asm confirms it) or
+    per 16 MiB supersection."""
     return (
         'plut_check_pages:push {r4-r9,lr};'
         'mov r4,r0;mov r5,r1;mov r6,r2;'
@@ -720,13 +723,16 @@ def _check_pages_asm():
         'ubfx r1,r0,#4,#3;cmp r1,#1;beq cp_bad_mem;cmp r1,#3;beq cp_bad_mem;'
         'ubfx r2,r0,#2,#2;orr r1,r1,r2;cmp r1,#0;it ne;movne r8,#2;'
         # Supersection (PAR bit 1): all 16 MiB share the same PA and attributes; skip to next 16 MiB boundary.
-        'tst r0,#2;beq cp_step_4k;'
-        'and r7,r7,#0xff000000;add r7,r7,#0x01000000;b cp_loop;'
-        'cp_step_4k:add r7,r7,#0x1000;b cp_loop;'
+        'tst r0,#2;beq cp_no_super;'
+        'orr r7,r7,#0xff0000;orr r7,r7,#0xf000;b cp_step_4k;'
+        'cp_no_super:mov r1,r0;mov r0,r7;bl cp_sec;cbz r0,cp_step_4k;orr r7,r7,#0xff000;'
+        # r7 = the last page checked; past the top of the address space there is none left.
+        'cp_step_4k:adds r7,r7,#0x1000;bcc cp_loop;'
         'cp_done:mov r0,r8;pop {r4-r9,pc};'
         'cp_bad_mode:movs r0,#0;pop {r4-r9,pc};'
         'cp_bad_trans:movw r0,#0x100;pop {r4-r9,pc};'
         'cp_bad_mem:movw r0,#0x200;pop {r4-r9,pc};'
+        + pipeline.section_asm('cp_sec') +
 
         # plut_cache_range(r0=addr, r1=bytes, r2=cache_fn_thumb): maintain cache in 256 KiB chunks (< 0x45000).
         'plut_cache_range:push {r4-r6,lr};'
