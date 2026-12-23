@@ -99,7 +99,7 @@ DLTC_RGB65_FILE_BYTES = RGB65_FILE_BYTES + DLTC_PAYLOAD_BYTES
 # DLTP (version 5, #82): the only table the camera loads. The DLTC stream of a PC-permuted table,
 # every entry [Y, 0, 255 - Cb, 255 - Cr] (byte 0 first): the kernel averages two pixels' chroma
 # with one UHADD8 of the inverted bytes and one MVN, exactly (a + b + 1) >> 1.
-# The camera expands it straight into the Q16 layout its kernel addresses with SMULWB / SMULWT
+# The camera expands it straight into the Q16 layout its kernel addresses with SMLAWB / SMLAWT
 # (Q16_K * signed(Cb | Cr << 8) >> 16, + Y): word 256 * Cb + Cb // 8 + 65568 * (Cr ^ 128) from
 # the pool, so the Cr halves swap and every 8 Cb rows leave one word free (the D2 pad spread over
 # the plane, same 64 MiB + 32 KiB pool). Op 2 (offset copies) is not allowed. The payload is the
