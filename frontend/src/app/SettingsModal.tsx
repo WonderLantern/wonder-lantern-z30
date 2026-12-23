@@ -6,7 +6,7 @@
    advanced mode, language/theme, builder version and update check. A failed
    save shows the backend key message — plan-mandated new behavior. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { getLang, setLang, t, type TextKey } from '../i18n/i18n';
+import { getLang, setLang, t, useLang, type TextKey } from '../i18n/i18n';
 import { msgOf, type BuilderBridge } from '../bridge/api';
 import type { ApiReply, Lang, MirrorSpeedRow, Settings, SpeedState } from '../bridge/types';
 import { appStore, useAppValue } from '../state/appStore';
@@ -16,11 +16,13 @@ import { Modal } from '../shared/Modal';
 /** Poll cadence while a speed test runs (old pollSpeed 886). */
 const SPEED_POLL_MS = 300;
 
-const THEME_KEYS: Record<'auto' | 'light' | 'dark', TextKey> = {
-  auto: 'theme_auto',
-  light: 'theme_light',
-  dark: 'theme_dark',
-};
+const TUTORIAL_URL = 'https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/';
+const FEEDBACK_URL = 'https://github.com/WonderLantern/wonder-lantern-z30/issues';
+
+/** The tutorial document follows the UI language. */
+function tutorialUrl(): string {
+  return `${TUTORIAL_URL}${getLang() === 'en' ? 'gui-tutorial.en.md' : 'gui-tutorial.md'}`;
+}
 
 function isSpeedState(r: unknown): r is SpeedState {
   if (r === null || typeof r !== 'object' || Array.isArray(r)) return false;
@@ -71,6 +73,7 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
   const builder = useAppValue(s => s.builder);
   const code = useAppValue(s => s.code);
   const theme = useAppValue(s => s.theme);
+  useLang();
   const [speed, setSpeed] = useState<SpeedState | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [updState, setUpdState] = useState('');
@@ -97,7 +100,7 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
     return () => { stopped = true; };
   }, [props.open, bridge]);
 
-  const save = async (upd: Partial<Settings> & { language?: Lang }): Promise<void> => {
+  const save = async (upd: Partial<Settings>): Promise<void> => {
     try {
       const r = await bridge.save_settings(upd);
       if (r !== null && typeof r === 'object' && !Array.isArray(r) && (r as { ok?: unknown }).ok === false) {
@@ -141,6 +144,19 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
     if (!st.settings.advanced && sel && !(sel.kind === 'release' && isLatest(sel)) && st.vers?.latest) {
       await chooseVersion(bridge, { kind: 'release', name: st.vers.latest.name, sha: st.vers.latest.sha });
     }
+  };
+
+  /** Language: persist the raw choice; resolve 'auto' on the spot so the UI
+   *  switches immediately (the backend resolves it again at boot). */
+  const pickLang = (v: 'auto' | Lang): void => {
+    const resolved: Lang = v === 'zh' || v === 'en' ? v : navigator.language.startsWith('zh') ? 'zh' : 'en';
+    setLang(resolved);
+    void save({ language: v });
+  };
+
+  const pickTheme = (v: 'auto' | 'light' | 'dark'): void => {
+    appStore.setState(s => ({ ...s, theme: v }));
+    void save({ theme: v });
   };
 
   const rows = speed?.rows ?? {};
@@ -190,28 +206,32 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
         </label>
       </div>
       <div className="field row">
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            const next: Lang = getLang() === 'zh' ? 'en' : 'zh';
-            setLang(next);
-            void save({ language: next });
-          }}
-        >
-          {t('lang')}
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            const next = theme === 'auto' ? 'light' : theme === 'light' ? 'dark' : 'auto';
-            try { localStorage.setItem('theme', next); } catch { /* storage may be unavailable */ }
-            appStore.setState(s => ({ ...s, theme: next }));
-          }}
-        >
-          {t(THEME_KEYS[theme])}
-        </button>
+        <label className="row" style={{ gap: 8 }}>
+          <span>{t('set_language')}</span>
+          <select
+            className="in"
+            aria-label={t('set_language')}
+            value={settings.language}
+            onChange={e => pickLang(e.target.value as 'auto' | Lang)}
+          >
+            <option value="auto">{t('lang_auto')}</option>
+            <option value="zh">{t('lang_zh')}</option>
+            <option value="en">{t('lang_en')}</option>
+          </select>
+        </label>
+        <label className="row" style={{ gap: 8 }}>
+          <span>{t('set_theme')}</span>
+          <select
+            className="in"
+            aria-label={t('set_theme')}
+            value={theme}
+            onChange={e => pickTheme(e.target.value as 'auto' | 'light' | 'dark')}
+          >
+            <option value="auto">{t('theme_auto')}</option>
+            <option value="light">{t('theme_light')}</option>
+            <option value="dark">{t('theme_dark')}</option>
+          </select>
+        </label>
       </div>
       <div className="field">
         <div className="row">
@@ -220,6 +240,10 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
           <span className="muted">{updState}</span>
         </div>
         <div className="faint">{code ? t('bundled_code', { v: code }) : ''}</div>
+      </div>
+      <div className="field row">
+        <button type="button" className="btn" onClick={() => void bridge.open_url(tutorialUrl())}>{t('help_tutorial')}</button>
+        <button type="button" className="btn" onClick={() => void bridge.open_url(FEEDBACK_URL)}>{t('help_feedback')}</button>
       </div>
     </Modal>
   );
@@ -236,6 +260,8 @@ function mergeSettings(r: unknown): void {
       mirror: typeof rec.mirror === 'string' ? rec.mirror : s.settings.mirror,
       custom_prefix: typeof rec.custom_prefix === 'string' ? rec.custom_prefix : s.settings.custom_prefix,
       advanced: typeof rec.advanced === 'boolean' ? rec.advanced : s.settings.advanced,
+      language: rec.language === 'zh' || rec.language === 'en' || rec.language === 'auto' ? rec.language : s.settings.language,
+      theme: rec.theme === 'auto' || rec.theme === 'light' || rec.theme === 'dark' ? rec.theme : s.settings.theme,
     },
   }));
 }

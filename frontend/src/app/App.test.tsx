@@ -370,6 +370,34 @@ test('主题 effect：jsdom 无 matchMedia 时 auto→dark，light→light', asy
   }
 });
 
+test('boot settings 主题生效：light 直接应用，auto 由系统决定', async () => {
+  const light = idleBridge({
+    boot: async (): Promise<BootInfo> => ({
+      language: 'zh',
+      builder: '1',
+      code: 'preview',
+      frozen: false,
+      settings: { mirror: 'auto', custom_prefix: '', advanced: false, language: 'auto', theme: 'light' },
+      mirrors: [],
+      selection: null,
+    }),
+  });
+  render(<App bridge={light} />);
+  await screen.findByRole('tab', { name: '构建' });
+  expect(document.documentElement.dataset.theme).toBe('light');
+  cleanup();
+  // auto：跟随系统（有 matchMedia 且系统浅色）
+  const mq = { matches: true, addEventListener: (): void => undefined, removeEventListener: (): void => undefined };
+  (window as unknown as { matchMedia?: unknown }).matchMedia = vi.fn(() => mq);
+  try {
+    render(<App bridge={idleBridge()} />);
+    await screen.findByRole('tab', { name: '构建' });
+    expect(document.documentElement.dataset.theme).toBe('light');
+  } finally {
+    delete (window as unknown as { matchMedia?: unknown }).matchMedia;
+  }
+});
+
 test('启动即 ready：方法表注入、initial 落地，驱动器变化后自动选卡', async () => {
   vi.useFakeTimers();
   try {

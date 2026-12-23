@@ -61,6 +61,8 @@ export function App(props: AppProps): JSX.Element {
           code: boot.code,
           frozen: boot.frozen,
           settings: boot.settings,
+          // 主题以 settings 为准；旧后端缺键时回落 auto（不报错）。
+          theme: boot.settings.theme ?? 'auto',
           mirrors: boot.mirrors,
           selection: boot.selection,
         }));

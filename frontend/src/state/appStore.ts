@@ -70,16 +70,6 @@ export interface AppState {
   updateBanner: BuilderUpdateBanner | null;
 }
 
-/** The stored theme preference; anything unreadable falls back to auto. */
-export function readStoredTheme(): 'auto' | 'light' | 'dark' {
-  try {
-    const v = localStorage.getItem('theme');
-    return v === 'light' || v === 'dark' ? v : 'auto';
-  } catch {
-    return 'auto';
-  }
-}
-
 export function initialAppState(): AppState {
   return {
     booted: false,
@@ -88,7 +78,7 @@ export function initialAppState(): AppState {
     builder: '',
     code: '',
     frozen: false,
-    settings: { mirror: '', custom_prefix: '', advanced: false },
+    settings: { mirror: '', custom_prefix: '', advanced: false, language: 'auto', theme: 'auto' },
     mirrors: [],
     selection: null,
     vstat: { state: 'idle' },
@@ -98,7 +88,7 @@ export function initialAppState(): AppState {
     builtinNp3: [],
     outputs: null,
     lang: 'zh',
-    theme: readStoredTheme(),
+    theme: 'auto',
     vers: null,
     checkingVers: false,
     info: null,

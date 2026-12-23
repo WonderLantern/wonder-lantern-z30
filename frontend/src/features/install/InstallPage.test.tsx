@@ -417,34 +417,6 @@ test('设置：检查更新显示已是最新、新版本横幅与失败文案',
   expect(await screen.findByText('Error: offline')).toBeTruthy();
 });
 
-test('设置：主题三态循环写入 localStorage，语言按钮中英互换', () => {
-  seedApp();
-  const bridge = baseBridge();
-  bridge.save_settings = vi.fn(async (s: unknown) => s);
-  setBridgeForTesting(bridge);
-  const view = render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  expect(screen.getByRole('button', { name: '主题：自动' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '主题：自动' }));
-  expect(appStore.getState().theme).toBe('light');
-  expect(window.localStorage.getItem('theme')).toBe('light');
-  expect(screen.getByRole('button', { name: '主题：浅色' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '主题：浅色' }));
-  expect(appStore.getState().theme).toBe('dark');
-  expect(window.localStorage.getItem('theme')).toBe('dark');
-  fireEvent.click(screen.getByRole('button', { name: '主题：深色' }));
-  expect(appStore.getState().theme).toBe('auto');
-  expect(window.localStorage.getItem('theme')).toBe('auto');
-  // 模态框自身不订阅语言；rerender 后按钮文案翻转
-  fireEvent.click(screen.getByRole('button', { name: 'English' }));
-  expect(bridge.save_settings).toHaveBeenCalledWith({ language: 'en' });
-  view.rerender(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  expect(screen.getByRole('button', { name: '中文' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: '中文' }));
-  expect(bridge.save_settings).toHaveBeenLastCalledWith({ language: 'zh' });
-  view.rerender(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  expect(screen.getByRole('button', { name: 'English' })).toBeTruthy();
-});
-
 test('版本模态框：vers 为空时显示占位并触发一次加载', async () => {
   seedApp();
   const bridge = baseBridge();
