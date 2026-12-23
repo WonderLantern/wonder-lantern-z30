@@ -103,14 +103,14 @@ enum {
 #define POOL_DRAM_HI  0xBF300000u
 
 #define F5_BLOCK      4
-#define F5_MAX_W      1024u
-#define F5_SCRATCH    0x5000u   /* one core's f5_ctx and row buffers */
+/* A face box the height of the image (3712), at the smallest scale (75 %) and with its halo, still
+ * fits: no face is too large. The camera ran at about 0.1 to 0.14 ms per 1000 pixels (Strong). */
+#define F5_MAX_W      2848u
+#define F5_MAX_PIXELS 8000000u  /* of all the faces of an image */
 #define F5_OUTSIDE    4096      /* r2 from here on: alpha 0 */
 #define F5_FULL       2007      /* r2 up to here: alpha 255 */
 #define F5_ROW_STEP   32u       /* rows per par_for chunk */
 #define F5_HALO       16
-#define F5_MS_PER_MPX 474u
-#define F5_BUDGET     255000000u
 #define F5_MAX_FACES  4u
 #define F5_MOD3(j)    ((j) - 3u * (((j) * 43691u) >> 17))
 #define F5_DIV24(n)   (((u32)(n) * 43691u) >> 20)
@@ -222,11 +222,12 @@ static u32 f5_same_ratio(u32 w, u32 h, u32 other_w, u32 other_h)
     return 50u * (a > b ? a - b : b - a) < b;
 }
 
+/* One core's f5_ctx and row buffers, in whole cache lines. */
 static u32 f5_scratch_bytes(u32 w, u32 passes)
 {
     u32 cw = (((w + 3u) >> 2) + 3u) & ~3u, fw = (w + 3u) & ~3u;
-    return ((sizeof(f5_ctx) + 3u) & ~3u) + (2u * passes + 3u) * cw + passes * 3u * cw + 2u * 2u * cw +
-           4u * fw + 3u * fw + fw + 4u * fw + 4u * (cw + 2u);
+    return (((sizeof(f5_ctx) + 3u) & ~3u) + (2u * passes + 3u) * cw + passes * 3u * cw + 2u * 2u * cw +
+           4u * fw + 3u * fw + fw + 4u * fw + 4u * (cw + 2u) + 63u) & ~63u;
 }
 
 /* Whole words, eight per bus transfer (the plane is usually uncached). */
@@ -511,27 +512,27 @@ static void f5_part(void *arg, u32 r0, u32 r1, u32 who)
     for (u32 r = r0; r < r1; ++r) f5_row(c, (s32)r);
 }
 
-/* One face. scr: with copy_bytes, two core scratches and then room for a cached copy of the
+/* One face. scr: with copy_bytes, two core scratches (core_bytes each) and then room for a cached copy of the
  * region; else one scratch, and the rows are read from the plane as they are replaced: in order
  * on this core, each source row being buffered before its own result is written. */
 static u32 f5_region(u8 *plane, u32 pitch, const f5_pick_t *pk, u32 passes, u32 thr, u32 k, u8 *scr,
-                     u32 copy_bytes, u32 cached,
+                     u32 core_bytes, u32 copy_bytes, u32 cached,
                      u32 (*par)(void (*)(void *, u32, u32, u32), void *, u32, u32))
 {
     f5_job job;
     u32 w = pk->w, h = pk->h;
     if (w < 4u || h < 4u || w > F5_MAX_W || ((w | pitch | (u32)plane | (u32)scr) & 3u) ||
-        passes < 1u || passes > 3u || f5_scratch_bytes(w, passes) > F5_SCRATCH)
+        passes < 1u || passes > 3u || f5_scratch_bytes(w, passes) > core_bytes)
         return 0u;
     if (w * h > copy_bytes) {
         job.core[0] = f5_setup(scr, plane, pitch, 0u, plane, pitch, cached, pk, passes, thr, k);
         f5_part(&job, 0u, h, 0u);
         return job.core[0]->changed;
     }
-    u8 *copy = scr + 2u * F5_SCRATCH;
+    u8 *copy = scr + 2u * core_bytes;
     for (u32 y = 0u; y < h; ++y) f5_copy(copy + y * w, plane + y * pitch, w >> 2);
     for (u32 i = 0u; i < 2u; ++i)
-        job.core[i] = f5_setup(scr + i * F5_SCRATCH, copy, w, 1u, plane, pitch, cached, pk, passes, thr, k);
+        job.core[i] = f5_setup(scr + i * core_bytes, copy, w, 1u, plane, pitch, cached, pk, passes, thr, k);
     if (par) par(f5_part, &job, h, F5_ROW_STEP);
     else f5_part(&job, 0u, h, 0u);
     return job.core[0]->changed + job.core[1]->changed;
@@ -552,7 +553,7 @@ static u32 f5_pick(u32 W, u32 H, s32 x0, s32 x1, s32 y0, s32 y1, u32 budget, f5_
         if (bottom > (s32)H) bottom = (s32)H;
         u32 w = (u32)(right - left), h = (u32)(bottom - top);
         if (w > F5_MAX_W || w < 4u || h < 4u || bw < 4 || bh < 4) continue;
-        u32 cost = w * h * F5_MS_PER_MPX;
+        u32 cost = w * h;
         if (cost > budget) continue;
         u32 s = f5_div(1u << 25, (u32)bw), t = f5_div(1u << 25, (u32)bh);
         o->left = (u32)left; o->top = (u32)top; o->w = w; o->h = h; o->scale = scale; o->cost = cost;
@@ -718,7 +719,7 @@ __attribute__((section(".text.entry"))) u32 skin_soften(const struct call *c)
                         u32 passes = level == 3u ? 3u : 2u;
                         u32 thr = level == 1u ? 18u : level == 2u ? 23u : 27u;
                         u32 k = level == 1u ? 160u : level == 2u ? 216u : 256u;
-                        u32 cached = pages == 2u, budget = F5_BUDGET, n_picks = 0u, area = 0u;
+                        u32 cached = pages == 2u, budget = F5_MAX_PIXELS, n_picks = 0u, area = 0u, core = 0u;
                         f5_pick_t pk[F5_MAX_FACES];
                         for (u32 i = 0u; i < n_boxes; ++i) {
                             f5_pick_t *o = &pk[n_picks];
@@ -727,24 +728,28 @@ __attribute__((section(".text.entry"))) u32 skin_soften(const struct call *c)
                                 continue;
                             budget -= o->cost;
                             if (o->w * o->h > area) area = o->w * o->h;
+                            u32 need = f5_scratch_bytes(o->w, passes);
+                            if (need > core) core = need;
                             ++n_picks;
                         }
                         u32 *wrap = (u32 *)0;
                         u32 pool_idx = 0u;
-                        u8 *scr = pool_acquire(2u * F5_SCRATCH + area, &wrap, &pool_idx);
-                        if (!scr) {
+                        u8 *scr = n_picks ? pool_acquire(2u * core + area, &wrap, &pool_idx) : (u8 *)0;
+                        if (n_picks && !scr) {
                             area = 0u;      /* no room for the copy: one core, from the plane */
-                            scr = pool_acquire(F5_SCRATCH, &wrap, &pool_idx);
+                            scr = pool_acquire(core, &wrap, &pool_idx);
                         }
-                        if (!scr) {
+                        if (!n_picks) {
+                            result = R_NO_FACE;
+                        } else if (!scr) {
                             result = R_POOL;
                         } else {
-                            result = n_picks ? R_OK : R_NO_FACE;
+                            result = R_OK;
                             for (u32 i = 0u; i < n_picks; ++i) {
                                 u32 base = yb + pk[i].top * pitch + pk[i].left;
                                 if (cached) cache_region(base, pitch, pk[i].w, pk[i].h, CACHE_CLEAN_INVALIDATE);
                                 changed += f5_region((u8 *)base, pitch, &pk[i], passes, thr, k, scr,
-                                                     area, cached, c->par_for);
+                                                     core, area, cached, c->par_for);
                                 ++done;
                             }
                             __asm__ volatile ("dsb sy" ::: "memory");

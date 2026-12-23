@@ -19,22 +19,14 @@ LEVEL_PARAMS = {
 }
 
 F5_BLOCK = 4
-F5_MAX_W = 1024
-F5_SCRATCH = 0x4000
+F5_MAX_W = 2848
+F5_MAX_PIXELS = 8_000_000   # of all the faces of an image
 F5_HALO = 16
-F5_MS_PER_MPX = 474
-F5_BUDGET = 255_000_000
 F5_MAX_FACES = 4
 
 
 def _div24(n):
     return (n * 43691) >> 20
-
-
-def f5_scratch_bytes(w, passes):
-    cw = (((w + 3) >> 2) + 3) & ~3
-    fw = (w + 3) & ~3
-    return (2 * passes + 3) * cw + passes * 3 * cw + 4 * cw + 4 * fw + fw + 3 * fw
 
 
 def f5_same_ratio(w, h, other_w, other_h):
@@ -65,7 +57,7 @@ def f5_pick(width, height, x0, x1, y0, y1, budget):
         h = bottom - top
         if w > F5_MAX_W or w < 4 or h < 4 or bw < 4 or bh < 4:
             continue
-        cost = w * h * F5_MS_PER_MPX
+        cost = w * h
         if cost > budget:
             continue
         s = (1 << 25) // bw
@@ -84,7 +76,7 @@ def f5_region(luma, base, pitch, w, h, ell, passes, thr, k):
     """Apply F5 skin softening in place to one face region of luma. Returns changed pixel count."""
     if w < 4 or h < 4 or w > F5_MAX_W or (w & 3) or (pitch & 3) or (base & 3):
         return 0
-    if passes < 1 or passes > 3 or f5_scratch_bytes(w, passes) > F5_SCRATCH:
+    if passes < 1 or passes > 3:
         return 0
 
     sw = (w + 3) >> 2
@@ -240,7 +232,7 @@ def skin_soften_plane(luma, width, height, pitch, level, gw, gh, faces):
         return 0, 0
     passes, thr, k = LEVEL_PARAMS[level]
     boxes = map_face_boxes(gw, gh, faces, width, height)
-    budget = F5_BUDGET
+    budget = F5_MAX_PIXELS
     changed = 0
     done = 0
     for x0, x1, y0, y1 in boxes:
