@@ -38,3 +38,14 @@ test('玻璃只在 @supports 内启用，默认实底退化', () => {
   // 退化底：玻璃栏默认背景是 var(--panel)，玻璃底在 @supports 块内
   expect(css).toMatch(/\.tabs\s*\{[^}]*background:\s*var\(--panel\)/s);
 });
+
+test('Modal 玻璃：radius 18 + glass-modal + 双前缀 + @supports 实底退化', () => {
+  const css = sharedCss();
+  expect(css).toContain('.modal-content');
+  expect(css).toMatch(/\.modal-content\s*\{[^}]*border-radius:\s*18px/s);
+  // 默认实底（panel），玻璃底只在 @supports 内
+  expect(css).toMatch(/\.modal-content\s*\{[^}]*background:\s*var\(--panel\)/s);
+  expect(css).toMatch(/\.modal-content\s*\{[^}]*background:\s*var\(--glass-modal\)/s);
+  expect(css).toMatch(/-webkit-backdrop-filter:\s*blur\(24px\)\s*saturate\(1\.4\)/);
+  expect(css).toMatch(/\.modal-overlay\s*\{[^}]*rgba\(10, 10, 12, 0\.45\)/s);
+});

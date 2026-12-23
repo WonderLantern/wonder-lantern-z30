@@ -28,3 +28,15 @@ test('吸顶玻璃头部（深色）', async ({ page }) => {
   const s = await page.locator('header.tabs').evaluate(el => getComputedStyle(el).backgroundColor)
   expect(s).toBe('rgba(28, 28, 30, 0.72)')
 })
+
+test('设置弹窗玻璃化', async ({ page }) => {
+  await openApp(page, '#mock')
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const s = await page.locator('.modal-content').evaluate(el => {
+    const c = getComputedStyle(el)
+    return { radius: c.borderRadius, bf: c.backdropFilter, bg: c.backgroundColor }
+  })
+  expect(s.radius).toBe('18px')
+  expect(s.bf).toContain('blur(24px)')
+  expect(s.bg).toBe('rgba(250, 250, 252, 0.78)')
+})

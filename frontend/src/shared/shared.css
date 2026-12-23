@@ -110,19 +110,24 @@
 
 /* modal */
 .modal-overlay {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45);
-  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  position: fixed; inset: 0; background: rgba(10, 10, 12, 0.45);
 }
 .modal-content {
   position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
-  width: min(92vw, 560px); max-height: 82vh; overflow: auto;
+  width: min(720px, 100%); max-height: 82vh; overflow: auto;
   background: var(--panel); color: var(--ink);
-  border: 1px solid var(--hairline); border-radius: 14px; padding: 16px;
-  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+  border: 1px solid var(--hairline); border-radius: 18px; padding: 16px;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .modal-content {
+    background: var(--glass-modal);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    backdrop-filter: blur(24px) saturate(1.4);
+  }
 }
 .modal-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .modal-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-.modal-title { flex: 1; min-width: 0; font-size: 16px; font-weight: 600; margin: 0; }
+.modal-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; margin: 0; }
 .modal-close {
   width: 30px; height: 30px; border: none; border-radius: 8px;
   background: transparent; color: var(--ink-2); font: inherit; cursor: pointer;
