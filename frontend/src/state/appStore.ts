@@ -62,6 +62,8 @@ export interface AppState {
   mods: Record<string, boolean>;
   /** The custom preset list is expanded (old S.customOpen). */
   customOpen: boolean;
+  /** 高级区的强制重刷勾选：下次构建改发 loader 任务并带 overwrite。 */
+  forceLoader: boolean;
   /** Finished build outcome + job, null otherwise (old S.result). */
   result: BuildResult | null;
   /** The step the user pinned open (old S.opened). */
@@ -96,6 +98,7 @@ export function initialAppState(): AppState {
     states: { full: true },
     mods: {},
     customOpen: false,
+    forceLoader: false,
     result: null,
     opened: null,
     setModalOpen: false,

@@ -554,7 +554,8 @@ test('功能选择器：全选行两个方向、自定义开合与单选取消',
 test('功能选择器：实验模块开关落库', () => {
   const bridge = seedReady(MATCH, MODS_INFO);
   render(<InstallPage bridge={bridge} />);
-  fireEvent.click(screen.getByRole('button', { name: '自定义' }));
+  // 实验模块开关在高级设置折叠区（Task 8 移入）：展开后点选。
+  fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
   const mod = screen.getByRole('button', { name: /实验模块/ });
   expect(mod.className).not.toContain('on');
   fireEvent.click(mod);

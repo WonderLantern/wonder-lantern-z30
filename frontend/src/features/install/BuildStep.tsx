@@ -10,7 +10,7 @@ import type { ApiReply } from '../../bridge/types';
 import { t, tl } from '../../i18n/i18n';
 import { appStore, useAppValue } from '../../state/appStore';
 import { inspectTarget, setOverride, targetStore } from '../../state/targetStore';
-import { runBuild } from './buildFlow';
+import { runBuild, resultDetailOf } from './buildFlow';
 import { useStoreValue } from '../../state/store';
 import { FeaturePicker } from './FeaturePicker';
 
@@ -36,13 +36,6 @@ function ResultPanel(props: { bridge: BuilderBridge; isCard: boolean }): JSX.Ele
   const steps = r.job === 'loader'
     ? tl('next_loader')
     : tl(props.isCard ? (r.fat32_compat ? 'next_patch_card_fat32' : 'next_patch_card') : 'next_patch_local');
-  const detail = [
-    ...(r.files ?? []),
-    r.resident_id ? `loader ${r.resident_id}` : '',
-    r.sha256 ? `SHA-256 ${r.sha256}` : '',
-    r.patch_bytes ? `WL.PATCH ${r.patch_bytes.toLocaleString()} B` : '',
-    (r.mods ?? []).length ? `mods ${(r.mods ?? []).join(', ')}` : '',
-  ].filter(Boolean).join('\n');
   return (
     <div className="result ok">
       <h3>
@@ -64,7 +57,7 @@ function ResultPanel(props: { bridge: BuilderBridge; isCard: boolean }): JSX.Ele
           </button>
         </div>
       ) : null}
-      <details><summary>{t('details')}</summary>{detail}</details>
+      <details style={{ whiteSpace: 'pre-wrap' }}><summary>{t('details')}</summary>{resultDetailOf(r)}</details>
     </div>
   );
 }

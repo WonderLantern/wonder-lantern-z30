@@ -14,6 +14,7 @@ import { useStoreValue } from '../../state/store';
 import { t, useLang } from '../../i18n/i18n';
 import { appStore, useAppValue, type StepId } from '../../state/appStore';
 import { runBuild } from './buildFlow';
+import { AdvancedSection } from './AdvancedSection';
 import { VersionStep } from './VersionStep';
 import { SourceStep } from './SourceStep';
 import { TargetStep } from './TargetStep';
@@ -51,6 +52,8 @@ export function InstallPage(props: InstallPageProps): JSX.Element {
   const tgtName = tgt.mode === 'drive' ? (tgt.drives.find(d => d.path === tgt.path)?.name ?? tgt.path) : page.out;
   const build = (job: 'loader' | 'patch'): void => {
     if (appStore.getState().running) return;
+    // 强制重刷勾选：无论相位，改发 loader 任务并带 overwrite（旧的重刷按钮语义）。
+    if (appStore.getState().forceLoader) { void runBuild(bridge, 'loader', true); return; }
     void runBuild(bridge, job, targetStore.getState().mode === 'drive');
   };
   const continueAfterCamera = (): void => {
@@ -94,6 +97,7 @@ export function InstallPage(props: InstallPageProps): JSX.Element {
           </div>
           <div className="step-b"><BuildStep bridge={bridge} /></div>
         </section>
+        <AdvancedSection />
       </main>
       <ActionPanel onBuild={build} onContinue={continueAfterCamera} />
     </div>

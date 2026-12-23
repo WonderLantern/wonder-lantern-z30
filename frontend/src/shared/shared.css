@@ -131,3 +131,12 @@
 .ap-action { font-size: 13px; color: var(--ink-2); }
 .ap-reason { color: var(--ink-2); font-size: 12px; }
 
+/* install page advanced fold */
+.adv { border: 1px solid var(--hairline); border-radius: 10px; background: var(--panel); color: var(--ink); margin-bottom: 12px; }
+.adv-t { display: block; width: 100%; text-align: left; padding: 12px 14px; background: none; border: none; color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; }
+.adv-b { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+.adv-row { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--ink); }
+.adv-col { display: flex; flex-direction: column; gap: 6px; }
+.adv-h { color: var(--ink-3); font-size: 12px; }
+.adv pre { margin: 0; white-space: pre-wrap; font: inherit; font-size: 12px; color: var(--ink-2); }
+

@@ -5,7 +5,7 @@
    (ActionPanel wiring) and the result panel's overwrite retry can trigger it.
    Same shape as versionFlow.ts: store-driven flow helpers beside the pages. */
 import { callApi, msgOf, type BuilderBridge } from '../../bridge/api';
-import type { BuildResult, CardInfo } from '../../bridge/types';
+import type { BuildOk, BuildResult, CardInfo } from '../../bridge/types';
 import { appStore } from '../../state/appStore';
 import { outputPath } from '../../state/target';
 import { inspectTarget, setOverride, targetStore } from '../../state/targetStore';
@@ -14,6 +14,18 @@ import { inspectTarget, setOverride, targetStore } from '../../state/targetStore
 export function currentTargetPath(): string {
   const st = targetStore.getState();
   return st.mode === 'drive' ? st.path : st.mode === 'local' ? outputPath(st.path) : '';
+}
+
+/** The successful build's detail text — files, ids, sizes, one per line.
+    Shared by the result panel's fold and the advanced section. */
+export function resultDetailOf(r: BuildOk): string {
+  return [
+    ...(r.files ?? []),
+    r.resident_id ? `loader ${r.resident_id}` : '',
+    r.sha256 ? `SHA-256 ${r.sha256}` : '',
+    r.patch_bytes ? `WL.PATCH ${r.patch_bytes.toLocaleString()} B` : '',
+    (r.mods ?? []).length ? `mods ${(r.mods ?? []).join(', ')}` : '',
+  ].filter(Boolean).join('\n');
 }
 
 /** The build call (old runBuild 1003–1019): an access reply re-pins the card

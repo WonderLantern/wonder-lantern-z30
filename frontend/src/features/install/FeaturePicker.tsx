@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* The feature picker (old featBox + renderFeatures 1149–1165 + handlers
-   1998–2012): everything toggle, preset chips and experimental mods. */
+   1998–2012): everything toggle and preset chips. The experimental mods
+   moved to the page's advanced section (AdvancedSection). */
 import { t, useLang } from '../../i18n/i18n';
 import { appStore, useAppValue } from '../../state/appStore';
 
@@ -17,7 +18,6 @@ function seedFull(full: string[]): Record<string, boolean> {
 export function FeaturePicker(): JSX.Element | null {
   const info = useAppValue(s => s.info);
   const states = useAppValue(s => s.states);
-  const mods = useAppValue(s => s.mods);
   const customOpen = useAppValue(s => s.customOpen);
   const lang = useLang();
   if (!info) return null;
@@ -66,18 +66,6 @@ export function FeaturePicker(): JSX.Element | null {
             onClick={() => pickPreset(n)}
           >
             {info.titles[lang]?.[n] ?? n}
-          </button>
-        ))}
-      </div>
-      <div className="feats" hidden={!info.mods.length || !customOpen}>
-        {info.mods.map(m => (
-          <button
-            type="button"
-            key={m.id}
-            className={`feat${mods[m.id] ? ' on' : ''}`}
-            onClick={() => appStore.setState(s => ({ ...s, mods: { ...s.mods, [m.id]: !s.mods[m.id] } }))}
-          >
-            {m.title} <span className="faint">{m.file}</span>
           </button>
         ))}
       </div>
