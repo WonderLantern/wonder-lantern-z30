@@ -179,6 +179,8 @@
   "np3_exists": "槽位已有文件：{d}",
   "np3_need_file": "请先选择内置配方或 .NP3 文件",
   "np3_bad": "无法读取：{d}",
+  "cc_name_aria": "相机里显示的名字：{name}",
+  "cc_no_files": "还没有 .NP3 文件",
   "np3_slot_range": "槽位超出 B16，请减少文件或选择更早的起始槽位",
   "np3_will_overwrite": "将覆盖已有：{d}",
   "next_np3": [

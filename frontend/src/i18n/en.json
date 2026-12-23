@@ -179,6 +179,8 @@
   "np3_exists": "Slot already used: {d}",
   "np3_need_file": "Choose a built-in recipe or an .NP3 file first",
   "np3_bad": "Cannot read: {d}",
+  "cc_name_aria": "Name shown in the camera: {name}",
+  "cc_no_files": "No .NP3 files yet",
   "np3_slot_range": "Runs past B16 — pick fewer files or an earlier start slot",
   "np3_will_overwrite": "Will overwrite: {d}",
   "next_np3": [
