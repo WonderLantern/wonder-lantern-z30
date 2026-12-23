@@ -97,3 +97,16 @@ test('预览面板深色固定底', async ({ page }) => {
   const s = await pv.evaluate(el => getComputedStyle(el).backgroundColor)
   expect(s).toBe('rgb(32, 32, 34)')
 })
+
+test('LUT 布局对齐：槽位统计头、写入条统计与 pv 名签化', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 })
+  await openApp(page, '#mock')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  await expect(page.getByText('槽位', { exact: true })).toBeVisible()
+  await expect(page.getByText('0 / 16 已用')).toBeVisible()
+  await expect(page.getByText('2 个 · 点击选入槽位')).toBeVisible()
+  await page.getByRole('button', { name: '电影质感' }).click()
+  await expect(page.getByText('1 个槽位待写入 · 1 内置 + 0 .cube')).toBeVisible()
+  const selBg = await page.locator('.panel.pv .sel').evaluate(el => getComputedStyle(el).backgroundColor)
+  expect(selBg).toBe('rgba(0, 0, 0, 0)')
+})

@@ -248,11 +248,30 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     const s = slotsInfo.find(x => x.slot === k + 1);
     return { slot: k + 1, exists: !!s?.exists, title: s?.title };
   });
+  const usedSlots = slotItems.filter(s => s.exists).length;
 
   return (
     <div className="lut-page">
     <div className="lut-cols">
     <div className="panel">
+      <div className="field">
+        <div className="blk-head">
+          <span className="t">{t('lut_slots_head')}</span>
+          <span className="stat">{t('lut_slots_used', { n: usedSlots, total: LUT_SLOTS })}</span>
+        </div>
+        <SlotsGrid
+          items={slotItems}
+          labelOf={s => (s.exists ? s.title || 'YF4' : `LUT${pad2(s.slot)}`)}
+          pickedSlot={slot}
+          onPick={pickSlot}
+        />
+      </div>
+
+      <div className="field">
+        <div className="blk-head">
+          <span className="t">{t('lut_presets_head')}</span>
+          {mode === 'builtin' ? <span className="stat">{t('lut_presets_stat', { n: builtinLuts.length })}</span> : null}
+        </div>
       <div className="seg-row" role="tablist" aria-label={t('tab_lut')}>
         <button
           type="button"
@@ -327,6 +346,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
           </div>
         </div>
       )}
+      </div>
 
       {info?.lut_precise ? (
         <div className="row">
@@ -367,16 +387,6 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         {access ? <AccessCallout result={access} onRetry={() => checkLut(true)} /> : null}
       </div>
 
-      <div className="field">
-        <div className="lbl">{t('lut_slot_hint')}</div>
-        <SlotsGrid
-          items={slotItems}
-          labelOf={s => (s.exists ? s.title || 'YF4' : `LUT${pad2(s.slot)}`)}
-          pickedSlot={slot}
-          onPick={pickSlot}
-        />
-      </div>
-
       {prog ? (
         <div className="mt">
           <div className="mono">{t('lut_batch', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</div>
@@ -409,6 +419,11 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     </div>
 
     <div className="build-bar">
+      {count > 0 ? (
+        <span className="bar-stat">
+          {t('lut_bar_stat', { n: count, b: mode === 'builtin' ? count : 0, c: mode === 'cube' ? count : 0 })}
+        </span>
+      ) : null}
       {overflow ? (
         <span className="target-line badc">{t('lut_slot_range')}</span>
       ) : page.out ? (

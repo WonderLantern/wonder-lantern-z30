@@ -502,6 +502,33 @@ test('写入忙旗标同步进共享 store（轮询 untouched 门控数据源）
   await waitFor(() => expect(targetStore.getState().lutBusy).toBe(false));
 });
 
+test('槽位区块置顶带已用统计，预设区块带计数头', async () => {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string) =>
+    method === 'inspect_card' ? replyWith({ ok: true, lut_slots: [{ slot: 1, exists: true }, { slot: 2, exists: true }] }) : null);
+  const { container } = render(<PhotoLutPage bridge={bridge} />);
+  await waitFor(() => expect(screen.getAllByRole('listitem', { name: 'YF4' }).length).toBe(2));
+  expect(screen.getByText('槽位')).toBeTruthy();
+  expect(screen.getByText('2 / 16 已用')).toBeTruthy();
+  expect(screen.getByText('17 个 · 点击选入槽位')).toBeTruthy();
+  // 样张骨架：槽位块排在预设块之前
+  const text = container.textContent ?? '';
+  expect(text.indexOf('槽位')).toBeGreaterThanOrEqual(0);
+  expect(text.indexOf('槽位')).toBeLessThan(text.indexOf('预设'));
+});
+
+test('写入条统计：选中后显示待写入数与来源拆分，未选时隐藏', async () => {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string) =>
+    method === 'inspect_card' ? replyWith({ ok: true, lut_slots: [] }) : null);
+  render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByText(/个槽位待写入/)).toBeNull();
+  fireEvent.click(screen.getByText('预设1'));
+  fireEvent.click(screen.getByText('预设2'));
+  expect(screen.getByText('2 个槽位待写入 · 2 内置 + 0 .cube')).toBeTruthy();
+});
+
 test('LUT 页容器：两栏 lut-cols + 写入条独立于左栏', async () => {
   const bridge = seedLut();
   bridge.call = vi.fn(async (method: string) =>

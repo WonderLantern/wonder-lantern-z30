@@ -88,3 +88,13 @@ test('pv 皮肤作用域与固定色', () => {
   expect(css).toMatch(/\.lut-page \.panel\.pv \.th\.on\s*\{[^}]*outline[^}]*var\(--accent\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.cmp-handle\s*\{/s);
 });
+
+test('LUT 布局对齐：blk-head 统计头、写入条统计、pv 名签化 select', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.lut-page \.blk-head\s*\{[^}]*justify-content:\s*space-between/s);
+  expect(css).toMatch(/\.lut-page \.blk-head \.t\s*\{/s);
+  expect(css).toMatch(/\.lut-page \.blk-head \.stat\s*\{/s);
+  expect(css).toMatch(/\.lut-page \.build-bar \.bar-stat\s*\{/s);
+  // pv 头部下拉名签化：透明底（样张右侧名签观感，功能保留）
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.sel\s*\{[^}]*background:\s*transparent/s);
+});
