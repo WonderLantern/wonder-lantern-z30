@@ -341,6 +341,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'af-tracker' in features:
         from .features.photo.af_tracker import add
         add(plan, plan.aftrk_choice, gyro_autostart=getattr(plan, 'gyro_autostart', None))
+    if '3d-tracking' in features:
+        # After the framework: keeps the tracker's box in place while something covers the subject.
+        from .features.photo.track_recover import add
+        add(plan)
     if 'af-jump-confirm' in features:
         # After the framework: the stub asks the menu page for its choice.
         from .features.photo.af_jump_confirm import add

@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Wonder Lantern Z30 contributors
+ * https://github.com/WonderLantern/wonder-lantern-z30 */
+/* Track recovery payload: run in place from the EG, entry at offset 0, no writable data. */
+ENTRY(track_recover)
+SECTIONS
+{
+  . = 0;
+  .text : {
+    KEEP(*(.text.entry))
+    *(.text .text.*)
+    *(.rodata .rodata.*)
+    . = ALIGN(4);
+  }
+  .data : { *(.data .data.*) *(.bss .bss.* COMMON) }
+  /DISCARD/ : { *(.ARM.exidx*) *(.ARM.attributes) *(.comment) *(.note*) }
+}

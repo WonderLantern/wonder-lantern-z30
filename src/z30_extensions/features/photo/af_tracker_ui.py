@@ -12,6 +12,7 @@ reads as its size 1 (3 x 3). A v58 file (values 2, 3) reads as ON.
 A direct row in the stock photo shooting menu and a row of the focus category
 (menu/framework.py).
 """
+from ...assembly import invoke as n
 from ..menu.page import ListPage, Option, Save
 
 PAGE_INDEX = 978   # 976 photo LUT / Free Wi-Fi, 977 Fn zebra (upstream), 979 focus limit, 980 network priority
@@ -26,7 +27,9 @@ PAGE = ListPage('aftrk', PAGE_INDEX, 'Enhanced AF-C',   # v95: was 'AF-C trackin
 
 def prepare(plan, f, resources, allocation_size):
     # The tracker asks for the row from the IMU task.
-    page = PAGE.prepare(plan, f, resources, allocation_size)
+    # OFF while 3D tracking is on: that mode starts the stock tracker itself (tracking3d/tracking.py).
+    trk3d = f"{n(f['trk3d_choice'])}movs r4,#{OFF};cmp r0,#1;beq done;" if 'trk3d_choice' in f else ''
+    page = PAGE.prepare(plan, f, resources, allocation_size, choice_first=trk3d)
     plan.aftrk_choice = f['aftrk_choice']
     return page
 

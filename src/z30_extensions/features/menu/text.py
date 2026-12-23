@@ -118,7 +118,7 @@ TRANSLATIONS = {
     'Default': ('默认', '預設'), 'High': ('较高', '較高'), 'Aggressive': ('更高', '更高'),
     'Reset all lenses': ('重置所有镜头', '重置所有鏡頭'),
     'Disable': ('关闭', '關閉'), 'Enable': ('开启', '開啟'),
-    'Enable (people/animals)': ('开启（人物/动物）', '開啟（人物/動物）'),
+    'Enable (AF-C, auto-area)': ('开启（AF-C 自动区域）', '開啟（AF-C 自動區域）'),
     'Standard': ('标准', '標準'),
     'Enhanced': ('增强', '增強'),
     'Native crop': ('原厂裁切', '原廠裁切'),
