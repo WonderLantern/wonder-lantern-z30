@@ -89,6 +89,11 @@ CHAIN_STACK_ENABLED = False   # True = the chain runs on CHAIN_STACK bytes of im
 
 CACHE_CLEAN_INVALIDATE = 0x10204B7C
 CACHE_CLEAN = 0x10204B0C
+# The stock function first looks the address up in its region table (0x102185C2) and returns without
+# doing anything for one it does not list as cached RAM: that is so for the on-demand aliases at
+# 0x40000000..0x6D6FFFFF. Over 0x45000 bytes it then cleans + invalidates both cores' whole caches and
+# never uses the address, so the alias passes hand it a word of stock cached RAM (the ms clock).
+CACHE_ALL_ADDRESS, CACHE_ALL_BYTES = MS_CLOCK, 0x50000
 POOL_INACTIVE, POOL_ALLOC, POOL_FREE, POOL_AVAIL = 0x100CC4F2, 0x100CC512, 0x100CC588, 0x100CC63C
 POOL_CANDIDATES = (0x10, 0x00, 0x11, 0x2C)
 POOL_DRAM_LO, POOL_DRAM_HI = 0x8A600000, 0xBF300000
@@ -323,7 +328,7 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         'ldrh r2,[r8,#12];ldrb r0,[r8];cmp r0,#2;it eq;lsreq r2,r2,#1;'
         'mul r1,r1,r2;ldr r0,[r8,#24];bl pipe_alias;cmp r0,#0;beq pr_try_buf;mov r5,r0;'
         f'pr_alias_ok:str r4,[r7,#{A_BUF0}];str r5,[r7,#{A_BUF1}];movs r0,#2;str r0,[r7,#{A_BUFFERED}];'
-        f'mov r0,r4;{c("r1", 0x50000)}{n(CACHE_CLEAN_INVALIDATE)}b pr_go;'
+        f'{c("r0", CACHE_ALL_ADDRESS)}{c("r1", CACHE_ALL_BYTES)}{n(CACHE_CLEAN_INVALIDATE)}b pr_go;'
         'pr_try_buf:'
         + (
             # Buffer per core: PIPE_ROWS luma rows, then (when needed) PIPE_ROWS chroma rows, 32-aligned.
@@ -364,7 +369,7 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'add r1,r7,#{A_TIMES};add r2,r7,#{A_TIMES_MAIN};movs r3,#16;'
         'pr_cp:ldr r0,[r1],#4;str r0,[r2],#4;subs r3,#1;bne pr_cp;'
         f'pr_keep:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#2;bne pr_free_chk;'
-        f'ldr r0,[r7,#{A_BUF0}];{c("r1", 0x50000)}{n(CACHE_CLEAN_INVALIDATE)}b pr_out;'
+        f'{c("r0", CACHE_ALL_ADDRESS)}{c("r1", CACHE_ALL_BYTES)}{n(CACHE_CLEAN_INVALIDATE)}b pr_out;'
         f'pr_free_chk:cmp r0,#1;bne pr_out;'
         f'ldr r0,[r7,#{A_WRAP}];ldr r1,[r7,#{A_IDX}];{n(POOL_FREE)}'
         'pr_out:pop {r4-r8,pc};'
