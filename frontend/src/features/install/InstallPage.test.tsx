@@ -377,10 +377,13 @@ test('设置：自定义前缀输入触发保存，保存异常时显示原始�
   setBridgeForTesting(bridge);
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
   const prefix = screen.getByPlaceholderText('https://example.com/');
+  // 键入只进草稿，失焦才保存（Task 11 草稿语义）。
   fireEvent.change(prefix, { target: { value: 'https://mirror.example/' } });
+  fireEvent.blur(prefix);
   await waitFor(() => expect(bridge.save_settings).toHaveBeenCalledWith({ custom_prefix: 'https://mirror.example/' }));
   fail = true;
   fireEvent.change(prefix, { target: { value: 'https://mirror2.example/' } });
+  fireEvent.blur(prefix);
   await waitFor(() => expect(screen.getByText('Error: disk full')).toBeTruthy());
 });
 

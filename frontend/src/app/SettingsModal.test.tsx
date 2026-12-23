@@ -129,3 +129,51 @@ test('帮助入口：教程链接按界面语言选文档，反馈链接固定',
   fireEvent.click(screen.getByRole('button', { name: 'User guide' }));
   expect(openUrl).toHaveBeenNthCalledWith(3, 'https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/gui-tutorial.en.md');
 });
+
+const FULL_PREFIX = 'https://mirror.example/';
+
+test('自定义镜像输入：连续键入不丢字符，失焦才保存，回复不回写', async () => {
+  // 自定义前缀的保存走慢回复：模拟真实后端延迟，键入中途受控回写会丢字符。
+  const saveSettings = vi.fn(async (upd: Partial<Settings>): Promise<Settings> => {
+    if ('custom_prefix' in upd) await new Promise(r => setTimeout(r, 150));
+    return baseSettings(upd);
+  });
+  const bridge = {
+    save_settings: saveSettings,
+    open_url: vi.fn(async (): Promise<null> => null),
+    speed_state: async (): Promise<{ running: boolean; rows: Record<string, never> }> => ({ running: false, rows: {} }),
+  } as unknown as BuilderBridge;
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  fireEvent.click(screen.getByRole('radio', { name: '自定义前缀…' }));
+  const input = await screen.findByPlaceholderText('https://example.com/');
+  // 逐键输入，每键间隔一个宏任务（键入期间慢回复陆续落地）。
+  for (const ch of FULL_PREFIX) {
+    fireEvent.change(input, { target: { value: input.value + ch } });
+    await new Promise(r => setTimeout(r, 10));
+  }
+  // 键入完成后输入框保留全部字符
+  expect(input.value).toBe(FULL_PREFIX);
+  fireEvent.blur(input);
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ custom_prefix: FULL_PREFIX }));
+  // 保存回复合并进 store
+  await waitFor(() => expect(appStore.getState().settings.custom_prefix).toBe(FULL_PREFIX));
+  // 回复不回写输入框：内容仍是完整串
+  expect(input.value).toBe(FULL_PREFIX);
+});
+
+test('自定义镜像输入：回车等价于失焦保存', async () => {
+  const saveSettings = vi.fn(async (upd: Partial<Settings>): Promise<Settings> => baseSettings(upd));
+  const bridge = {
+    save_settings: saveSettings,
+    open_url: vi.fn(async (): Promise<null> => null),
+    speed_state: async (): Promise<{ running: boolean; rows: Record<string, never> }> => ({ running: false, rows: {} }),
+  } as unknown as BuilderBridge;
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  fireEvent.click(screen.getByRole('radio', { name: '自定义前缀…' }));
+  const input = await screen.findByPlaceholderText('https://example.com/');
+  fireEvent.change(input, { target: { value: FULL_PREFIX } });
+  // 键入期间不保存
+  expect(saveSettings).not.toHaveBeenCalledWith(expect.objectContaining({ custom_prefix: FULL_PREFIX }));
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ custom_prefix: FULL_PREFIX }));
+});

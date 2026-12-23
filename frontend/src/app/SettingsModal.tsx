@@ -77,6 +77,8 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
   const [speed, setSpeed] = useState<SpeedState | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [updState, setUpdState] = useState('');
+  // 自定义镜像输入草稿（旧页 2086 非受控语义）：键入只进草稿，慢回复不回写。
+  const [prefixDraft, setPrefixDraft] = useState<string | null>(null);
   const pollRef = useRef<() => void>(() => undefined);
 
   useEffect(() => {
@@ -159,6 +161,12 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
     void save({ theme: v });
   };
 
+  /** 失焦/回车才保存自定义前缀；草稿与已存值相同则不重复提交。 */
+  const commitPrefix = (): void => {
+    const v = prefixDraft ?? settings.custom_prefix;
+    if (v !== settings.custom_prefix) void save({ custom_prefix: v });
+  };
+
   const rows = speed?.rows ?? {};
   const running = speed?.running ?? false;
   const best = speed?.best ?? '';
@@ -194,8 +202,10 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
             style={{ width: '100%' }}
             placeholder="https://example.com/"
             spellCheck={false}
-            value={settings.custom_prefix}
-            onChange={e => void save({ custom_prefix: e.target.value })}
+            value={prefixDraft ?? settings.custom_prefix}
+            onChange={e => setPrefixDraft(e.target.value)}
+            onBlur={() => commitPrefix()}
+            onKeyDown={e => { if (e.key === 'Enter') commitPrefix(); }}
           />
         ) : null}
       </div>
