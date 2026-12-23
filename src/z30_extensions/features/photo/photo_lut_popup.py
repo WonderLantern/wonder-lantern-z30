@@ -46,6 +46,7 @@ _DATA_B64 = (
 
 
 TEXT = 'Processing...'
+NOTICE_TEXT = 'LUT not applied'   # after a photo whose main image got no LUT
 TEXT_PX = 30                 # em height in pixels (stock dialog body text size)
 BOX_ALPHA = 0xE0
 FRAME_Y = 0xA0               # light grey frame, like the stock back button outline
@@ -84,7 +85,18 @@ def _hourglass(x0, y0):
     return [outer, inner] + caps + [sand, trickle]
 
 
-def render(image):
+def _warning(x0, y0):
+    """Outline triangle with an exclamation mark, as polygons in pixels."""
+    w, h, t = 36, 32, 3
+    cx = x0 + w / 2
+    outer = [(cx, y0), (x0 + w, y0 + h), (x0, y0 + h)]
+    inner = [(cx, y0 + 2.4 * t), (x0 + 1.7 * t, y0 + h - t), (x0 + w - 1.7 * t, y0 + h - t)]
+    bar = [(cx - 1.8, y0 + 12), (cx + 1.8, y0 + 12), (cx + 1.3, y0 + 21), (cx - 1.3, y0 + 21)]
+    dot = [(cx - 1.7, y0 + 23), (cx + 1.7, y0 + 23), (cx + 1.7, y0 + 26.4), (cx - 1.7, y0 + 26.4)]
+    return [outer, inner, bar, dot]
+
+
+def render(image, text=TEXT, icon=_hourglass, icon_w=22):
     """(sprite bytes, palette tuple) for the dialog drawn with the camera's font from IMAGE."""
     from ...platform.fonts import HANS_FONT
     from . import font_raster as art
@@ -94,7 +106,7 @@ def render(image):
     # like the stock English UI): ink width + SIDE on both sides, a space is SPACE em.
     side, space = 0.06 * art.EM_SIZE, 0.28 * art.EM_SIZE
     glyphs, pen = [], 0.0
-    for ch in TEXT:
+    for ch in text:
         glyph, advance = art._glyph(image, HANS_FONT, ch)
         xs = [x for contour in glyph.contours for x, _y, _on in contour]
         if not xs:
@@ -104,7 +116,7 @@ def render(image):
         glyphs.append((pen + (side - lo) * scale, glyph))
         pen += (hi - lo + 2 * side) * scale
     text_w = pen
-    icon_w, gap = 22, 14
+    gap = 14
     left = (WIDTH - (icon_w + gap + text_w)) / 2
     text_x = left + icon_w + gap
     # Centre the cap height (~0.72 em) vertically in the box.
@@ -115,7 +127,7 @@ def render(image):
             pts = art._flatten(contour)
             if pts:
                 polys.append([((text_x + gx + x * scale) * S, (baseline - y * scale) * S) for x, y in pts])
-    for poly in _hourglass(round(left), round(HEIGHT / 2 - 16)):
+    for poly in icon(round(left), round(HEIGHT / 2 - 16)):
         polys.append([(x * S, y * S) for x, y in poly])
     cover = art._fill(art._edges(polys), WIDTH, HEIGHT)
     full = S * S
@@ -187,6 +199,14 @@ def check_table(sprite, palette):
         _alpha_rows(sprite, palette, HEIGHT, rows(*CHECK_PORT), lambda x, y: (y, HEIGHT - 1 - x)),
     )
     return None if None in parts else b''.join(parts)
+
+
+def notice_sprite(image):
+    """The "LUT not applied" dialog in the palette of render(), or None without the camera's font."""
+    try:
+        return render(image, NOTICE_TEXT, _warning, 36)[0]
+    except (ValueError, KeyError, AttributeError):
+        return None
 
 
 def sprite_and_palette(image=None):

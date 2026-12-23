@@ -267,6 +267,7 @@ class DirectIspFirmwareUnicornTest(unittest.TestCase):
     def test_jpeg_cpu_hook_skips_and_releases_pool_when_direct_flag_set(self):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x10000000, 0x01000000)
+        uc.mem_map(pl.MS_CLOCK & ~0xFFF, 0x1000)
         uc.mem_map(0x20000000, 0x40000)
         CORE = 0x20000000
         MIPU = 0x20006000

@@ -206,6 +206,8 @@ R_POOL_ALLOC_NULL = 10
 R_POOL_RANGE = 11
 R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
+# A photo's previews follow its main image at once; an older record of the same context is not theirs.
+SHOT_WINDOW_MS = 5000
 
 CORE_BYTES = 24576
 # NV16 100 % fast tiles prefetch each next row (PLD): 'on', 'off', or 'ab' = on for every other
@@ -377,7 +379,8 @@ PORTRAIT_ORIENTATION = 0x1021B5F6
 #   POP_DONE   work over: stamp the time (the tick erases POPUP_HOLD_MS later)
 #   POP_KEEP   if it is shown and POPUP_CHECK_MS passed since the last check: repaint it, but
 #              only when the overlay lost it (sampled alpha rows differ): cheap from hot loops
-POP_PAINT, POP_CLEAR, POP_DONE, POP_KEEP = 0, 1, 2, 3
+#   POP_NOTICE show the "LUT not applied" sprite (plut_popup_tick only, with P_NOTICE = 2)
+POP_PAINT, POP_CLEAR, POP_DONE, POP_KEEP, POP_NOTICE = 0, 1, 2, 3, 4
 POPUP_HOLD_MS = 500
 POPUP_CHECK_MS = 20
 # While effect work is under way (+12 working) the tick never erases the dialog, unless nothing
@@ -386,8 +389,14 @@ POPUP_WORK_TIMEOUT_MS = 5000
 # The kernels keep it every POPUP_REPAINT_ROWS rows and the table load after every chunk: the
 # stock UI flips between two overlay banks and redraws them, which wiped a dialog painted once.
 POPUP_REPAINT_ROWS = 128
-# +0 shown, +4 ms of last paint/work, +8 shape (1=land, 2=port), +12 working, +16 ms of last keep check
-POPUP_STATE_BYTES = 20
+# The notice after a photo whose main image got no LUT (no 64 MiB free, a bad file): the hook only
+# asks for it; the tick paints it once the shot's "Processing..." is gone, for NOTICE_MS, and drops
+# it when the live view has not come back within NOTICE_WAIT_MS. New effect work takes the box over.
+NOTICE_MS, NOTICE_WAIT_MS = 2000, 10000
+# +0 shown, +4 ms of last paint/work, +8 shape (1=land, 2=port), +12 working, +16 ms of last keep check,
+# +20 notice (0 none, 1 asked for, 2 on screen), +24 ms it was asked for / painted
+P_NOTICE, P_NOTICE_MS = 20, 24
+POPUP_STATE_BYTES = 28
 
 # Flash builds (v105): the buffers the code writes live in RAM, in the extension menu block
 # (photo_lut_ui reserves RAM_BYTES at ram_offset). The EG range, the tail included, is
@@ -455,7 +464,8 @@ def ramify(src, ram_offset):
     return out
 
 
-def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portrait_offset=None, check=0):
+def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portrait_offset=None, check=0,
+               notice=False):
     """plut_draw_popup(r0=mode): centered 384x88 stock-style Nikon modal dialog.
 
     Modes: POP_PAINT draws it (and marks it shown), POP_CLEAR erases it now, POP_DONE only
@@ -474,7 +484,16 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
     width): when all match, the overlay lost none of it and the 33 K-pixel blit is skipped; any
     difference (the overlay redrew all or part of the box) repaints. Without check every paint
     blits.
+
+    notice: a second sprite ("LUT not applied") follows the first at bitmap_addr, and its check
+    table the first one's; P_NOTICE = 2 selects them ([sp,#24], [sp,#28] = their offsets).
     """
+    lf, ls, ln = popup_art.CHECK_LAND
+    pf, ps, pn = popup_art.CHECK_PORT
+    pick_sprite = lambda reg, tmp: f'ldr {tmp},[sp,#24];add {reg},{reg},{tmp};' if notice else ''
+    pick = '' if not notice else (
+        f'movs r1,#0;movs r2,#0;{c("r0", popup_state)}ldr r0,[r0,#{P_NOTICE}];cmp r0,#2;bne pop_pick;'
+        f'movw r1,#{POP_W * POP_H // 2};movw r2,#{ln * POP_W + 2 * pn * POP_P_W};pop_pick:strd r1,r2,[sp,#24];')
     if portrait_offset is not None and get:
         ori_check = (
             f'{n(get)}cmp r0,#0;beq pop_ori_land;'
@@ -486,8 +505,6 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         ori_check = 'movs r5,#0;'
     sentinel_check = ''
     if check:
-        lf, ls, ln = popup_art.CHECK_LAND
-        pf, ps, pn = popup_art.CHECK_PORT
         land_bytes, port_bytes = ln * POP_W, pn * POP_P_W
         # r8 = first sampled alpha row, r9 = expected bytes, r10 = rows left, r11 = words per
         # row, r1 / [sp,#20] = alpha bytes between sampled rows. Each row is cleaned +
@@ -499,7 +516,7 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
             f'pop_sn_port:{c("r8", (POP_P_Y + pf) * 0x2d0 + POP_P_X)}{c("r9", check + land_bytes)}'
             f'cmp r5,#2;beq pop_sn_p90;{c("r9", check + land_bytes + port_bytes)}'
             f'pop_sn_p90:movs r10,#{pn};movs r11,#{POP_P_W // 4};{c("r0", ps * 0x2d0)}'
-            'pop_sn_go:str r0,[sp,#20];add r8,r8,r7;'
+            'pop_sn_go:str r0,[sp,#20];add r8,r8,r7;' + ('ldr r1,[sp,#28];add r9,r9,r1;' if notice else '') +
             f'pop_sn_row:mov r0,r8;lsls r1,r11,#2;{n(CACHE_CLEAN_INVALIDATE)}'
             'mov r0,r8;mov r1,r11;'
             'pop_sn_w:ldr r2,[r0],#4;ldr r3,[r9],#4;cmp r2,r3;bne pop_blit;subs r1,#1;bne pop_sn_w;'
@@ -507,11 +524,15 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
             'b pop_out;'
             'pop_blit:')
     return (
-        'plut_draw_popup:push {r4-r11,lr};sub sp,#24;'
+        'plut_draw_popup:push {r4-r11,lr};sub sp,#32;'
         'mov r4,r0;'
         f'cmp r4,#{POP_DONE};bne pop_keep;'
         f'{c("r0", popup_state)}{c("r1", MS_CLOCK)}ldr r1,[r1];str r1,[r0,#4];movs r1,#0;str r1,[r0,#12];b pop_out;'
-        f'pop_keep:cmp r4,#{POP_KEEP};bne pop_go;'
+        # Effect work of a new photo takes the box over from a notice.
+        f'pop_keep:cmp r4,#{POP_KEEP};beq pop_kept;' +
+        (f'cmp r4,#{POP_NOTICE};bne pop_new;movs r4,#0;b pop_go;pop_new:cmp r4,#0;bne pop_go;'
+         f'{c("r0", popup_state)}ldr r1,[r0,#{P_NOTICE}];cmp r1,#2;bne pop_go;str r4,[r0,#{P_NOTICE}];' if notice else '') +
+        'b pop_go;pop_kept:'
         f'{c("r0", popup_state)}ldr r1,[r0,#0];cmp r1,#0;beq pop_out;'
         f'{c("r2", MS_CLOCK)}ldr r2,[r2];ldr r1,[r0,#16];subs r1,r2,r1;cmp r1,#{POPUP_CHECK_MS};blo pop_out;'
         'str r2,[r0,#16];movs r4,#0;'
@@ -553,7 +574,7 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         'pop {r4-r7,pc};'
 
         # Paint mode: check orientation, clear old box if shape changed, then record alpha_base.
-        f'pop_paint:{ori_check}'
+        f'pop_paint:{ori_check}{pick}'
         'movs r4,#1;cmp r5,#0;it ne;movne r4,#2;'
         # r9 = 1: already shown in this shape, so the sentinels may say the blit can be skipped.
         f'{c("r0", popup_state)}movs r9,#0;ldr r1,[r0,#0];cmp r1,#1;bne pop_fresh;'
@@ -573,7 +594,7 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         # Landscape blit: 384x88 4-bit indexed sprite 1:1 (192 pixel pairs per row) + CACHE_CLEAN each row.
         f'{c("r0", POP_Y * 0x5a0 + POP_X * 2)}add r6,r6,r0;'
         f'{c("r0", POP_Y * 0x2d0 + POP_X)}add r7,r7,r0;'
-        f'{c("r5", bitmap_addr)}movs r8,#{POP_H};'
+        f'{c("r5", bitmap_addr)}{pick_sprite("r5", "r0")}movs r8,#{POP_H};'
         f'pop_row:mov r9,r6;mov r10,r7;movs r11,#{POP_W // 2};{c("r12", palette_addr)}'
         'pop_pair:ldrb r0,[r5],#1;cmp r0,#0;beq pop_skip;'
         'and r1,r0,#15;ldr r2,[r12,r1,lsl #2];'
@@ -596,9 +617,9 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         f'pop_paint_port:{c("r0", POP_P_Y * 0x5a0 + POP_P_X * 2)}add r6,r6,r0;'
         f'{c("r0", POP_P_Y * 0x2d0 + POP_P_X)}add r7,r7,r0;'
         'cmp r5,#2;bne pop_p_270;'
-        f'{c("r0", bitmap_addr)}str r0,[sp,#0];movs r0,#{POP_W // 2};str r0,[sp,#4];'
+        f'{c("r0", bitmap_addr)}{pick_sprite("r0", "r1")}str r0,[sp,#0];movs r0,#{POP_W // 2};str r0,[sp,#4];'
         f'movw r0,#{POP_W - 1};str r0,[sp,#8];mvn r0,#0;str r0,[sp,#12];b pop_p_go;'
-        f'pop_p_270:{c("r0", bitmap_addr + (POP_H - 1) * (POP_W // 2))}str r0,[sp,#0];'
+        f'pop_p_270:{c("r0", bitmap_addr + (POP_H - 1) * (POP_W // 2))}{pick_sprite("r0", "r1")}str r0,[sp,#0];'
         f'mvn r0,#{POP_W // 2 - 1};str r0,[sp,#4];'
         'movs r0,#0;str r0,[sp,#8];movs r0,#1;str r0,[sp,#12];'
         f'pop_p_go:movw r8,#{POP_P_H};'
@@ -622,20 +643,35 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         'add r6,r6,#0x5a0;add r7,r7,#0x2d0;'
         'subs r8,#1;bne pop_p_row;'
         'dsb sy;'
-        'pop_out:add sp,#24;pop {r4-r11,pc};'
+        'pop_out:add sp,#32;pop {r4-r11,pc};'
 
         # plut_popup_tick(): erase the dialog once it is shown and nothing stamped for
         # POPUP_HOLD_MS. Called from the live-view MIPU gate and the overlay draw callback.
         # Guard DISP1 MMIO (0x20146110) with VG_UI_PHASE in {1, 2} so standby/early wake
         # cannot bus-hang when display clocks are gated.
         'plut_popup_tick:push {r4,lr};'
-        f'{c("r4", popup_state)}ldr r0,[r4,#0];cmp r0,#0;beq pt_out;'
+        f'{c("r4", popup_state)}'
+        + ('' if not notice else
+           f'ldr r0,[r4,#{P_NOTICE}];cmp r0,#0;beq pt_plain;'
+           f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq pt_nt_ph;cmp r0,#2;bne pt_out;'
+           f'pt_nt_ph:{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r4,#{P_NOTICE_MS}];subs r0,r0,r1;'
+           f'ldr r1,[r4,#{P_NOTICE}];cmp r1,#2;beq pt_nt_on;'
+           # Asked for: once the shot's own dialog is gone. A paint the overlay refused is tried again.
+           f'movw r1,#{NOTICE_WAIT_MS};cmp r0,r1;bhi pt_nt_drop;ldr r1,[r4,#0];cmp r1,#0;bne pt_plain;'
+           f'movs r1,#2;str r1,[r4,#{P_NOTICE}];movs r0,#{POP_NOTICE};bl plut_draw_popup;'
+           f'ldr r0,[r4,#0];cmp r0,#0;bne pt_nt_up;movs r0,#1;str r0,[r4,#{P_NOTICE}];b pt_out;'
+           f'pt_nt_up:ldr r0,[r4,#4];str r0,[r4,#{P_NOTICE_MS}];b pt_out;'
+           f'pt_nt_on:ldr r1,[r4,#0];cmp r1,#0;beq pt_nt_drop;movw r1,#{NOTICE_MS};cmp r0,r1;bhs pt_nt_end;'
+           f'movs r0,#{POP_KEEP};bl plut_draw_popup;b pt_out;'
+           f'pt_nt_drop:movs r0,#0;str r0,[r4,#{P_NOTICE}];b pt_plain;'
+           f'pt_nt_end:movs r0,#0;str r0,[r4,#{P_NOTICE}];b pt_erase;pt_plain:') +
+        'ldr r0,[r4,#0];cmp r0,#0;beq pt_out;'
         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq pt_ph_ok;cmp r0,#2;bne pt_out;'
         'pt_ph_ok:'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r4,#4];subs r0,r0,r1;'
         f'movw r1,#{POPUP_HOLD_MS};ldr r2,[r4,#12];cbz r2,pt_cmp;movw r1,#{POPUP_WORK_TIMEOUT_MS};'
         'pt_cmp:cmp r0,r1;blo pt_out;'
-        'ldrex r0,[r4];cmp r0,#0;beq pt_clrex;movs r1,#0;strex r2,r1,[r4];cmp r2,#0;bne pt_out;dmb sy;'
+        'pt_erase:ldrex r0,[r4];cmp r0,#0;beq pt_clrex;movs r1,#0;strex r2,r1,[r4];cmp r2,#0;bne pt_out;dmb sy;'
         f'movs r0,#{POP_CLEAR};bl plut_draw_popup;b pt_out;'
         'pt_clrex:clrex;'
         'pt_out:pop {r4,pc};'
@@ -1955,10 +1991,13 @@ def _boot_nudge_tick_asm(mipu_buf, stock_snap, done_addr, np3_mipu_buf=0):
     )
 
 
-def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
-    """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate."""
-    from .photo_lut_ui import FAILED_SLOT
+def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False, notice=0):
+    """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate. notice = the dialog's
+    state block when it can show "LUT not applied" (0 without)."""
+    from .photo_lut_ui import FAILED_SLOT, SHOT_CTX, SHOT_MS, SHOT_SLOT
+    # mipu_buf holds the selected slot's parameters: they say nothing about another slot's file.
     direct_isp_skip = '' if not mipu_buf else (
+        f'ldr r0,[r7,#{ST_SLOT}];cmp r0,r8;bne slot_cpu;'
         f'{c("r0", mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne slot_cpu;'
         f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};bne slot_off_rel;'
         'slot_cpu:'
@@ -1968,7 +2007,15 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
         'mov r4,r0;mov r5,r1;mov r6,r2;'
         f'{n(get)}cmp r0,#0;beq hook_out;'
         f'{c("r1", state_offset)}add r7,r0,r1;'
-        f'ldr r8,[r7,#{ST_SLOT}];cmp r8,#0;bne slot_active;'
+        # One LUT a photo: the main image comes first and records the slot it takes; the other
+        # encodes of the same capture context use that one, whatever was selected meanwhile.
+        f'ldr r8,[r7,#{ST_SLOT}];{c("r0", MS_CLOCK)}ldr r1,[r0];{c("r0", SITE_MAIN)}cmp r6,r0;bne shot_other;'
+        f'str r5,[r7,#{SHOT_CTX}];str r1,[r7,#{SHOT_MS}];movs r0,#0;str r0,[r7,#{SHOT_SLOT}];b shot_ok;'
+        f'shot_other:ldr r0,[r7,#{SHOT_CTX}];cmp r0,r5;bne shot_ok;ldr r0,[r7,#{SHOT_MS}];subs r1,r1,r0;'
+        f'movw r0,#{SHOT_WINDOW_MS};cmp r1,r0;bhi shot_ok;ldr r8,[r7,#{SHOT_SLOT}];'
+        # Nothing for this photo, but a LUT is selected: leave its table alone.
+        f'cmp r8,#0;bne shot_ok;ldr r0,[r7,#{ST_SLOT}];cmp r0,#0;bne hook_out;'
+        'shot_ok:cmp r8,#0;bne slot_active;'
         # Slot is OFF (or Direct-ISP): if we still hold a 64 MiB lease and are not busy, release it.
         f'slot_off_rel:ldr r0,[r7,#{ST_WRAPPER}];cmp r0,#0;beq hook_out;'
         f'add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;bne hook_clrex;'
@@ -1979,6 +2026,7 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
 
         f'slot_active:cmp r8,#{LUT_SLOTS};bhi hook_out;'
         + direct_isp_skip +
+        f'{c("r0", SITE_MAIN)}cmp r6,r0;bne slot_kept;str r8,[r7,#{SHOT_SLOT}];slot_kept:'
         f'ldr.w r0,[r5,#{INFO_FIELD}];cmp r0,#0;beq hook_out;'
         f'ldrb.w r1,[r0,#{KIND_OFFSET}];movs r9,#0;'
         f'{c("r0", SITE_MAIN)}cmp r6,r0;bne chk_second;'
@@ -2051,8 +2099,12 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
 
         # Ensure the 64 MiB .YF4 table for slot r8 is resident in image pool.
         'uv_cache_done:mov r0,r7;mov r1,r8;bl plut_ensure_loaded;'
-        + (f'ldr r1,[r7];cmp r1,r8;bne err_code;movs r1,#0;cmp r0,#1;it ne;movne r1,r8;'
-           f'str r1,[r7,#{FAILED_SLOT}];' if track_failure else '') +
+        # A slot chosen during the load is for the next photo: this one keeps r8, and the later
+        # choice is not blamed for it. Only a bad or missing file marks the slot as failed (the idle
+        # task then goes back to the previous choice); without 64 MiB free just this photo goes without.
+        + (f'ldr r1,[r7,#{ST_SLOT}];cmp r1,r8;bne fail_kept;movs r1,#0;cmp r0,#{R_OK};beq fail_set;'
+           f'cmp r0,#{R_FS_OPEN};blo fail_kept;cmp r0,#{R_FS_READ};bhi fail_kept;mov r1,r8;'
+           f'fail_set:str r1,[r7,#{FAILED_SLOT}];fail_kept:' if track_failure else '') +
         'cmp r0,#1;bne err_code;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#48];'
         f'ldr r0,[r7,#{ST_TABLE}];str r0,[sp,#24];'
@@ -2083,7 +2135,13 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
         f'err_mem:movs r0,#{R_MEMORY};b record_done;'
         'err_code:'
         'record_done:cmp r9,#0;bne release_busy;'
-        f'str r0,[r7,#{ST_CODE}];cmp r0,#{R_OK};bne release_busy;'
+        f'str r0,[r7,#{ST_CODE}];cmp r0,#{R_OK};beq shot_good;'
+        # The main image got no LUT: neither do its previews (they show in playback), and say so.
+        f'movs r0,#0;str r0,[r7,#{SHOT_SLOT}];'
+        + ('' if not notice else
+           f'{c("r0", notice)}ldr r1,[r0,#{P_NOTICE}];cmp r1,#2;beq release_busy;'
+           f'{c("r1", MS_CLOCK)}ldr r1,[r1];str r1,[r0,#{P_NOTICE_MS}];dmb sy;movs r1,#1;str r1,[r0,#{P_NOTICE}];') +
+        'b release_busy;shot_good:'
         # Only r7 is needed past this point: r4-r6, r8, r10, r11 are free. r0 = mode word.
         f'ldr r0,[sp,#44];ldr r2,[r7,#{ST_SHIFT}];orr r0,r0,r2,lsl #8;orr r0,r0,r8,lsl #16;'
         # Bits 24..31: strips the worker did (saturated; ST_PEER keeps the flags).
@@ -2673,7 +2731,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
-               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0, np3_get=0, np3_mipu_buf=0):
+               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0, np3_get=0, np3_mipu_buf=0, popup_notice=False):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -2716,7 +2774,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
                        f'g_{e}_go:pop {{r0-r5,r12,lr}};b.w {e};')
     src = (
         table + guards
-        + _hook_asm(get, state_offset, mipu_buf, track_failure=bool(np3_get))
+        + _hook_asm(get, state_offset, mipu_buf, track_failure=bool(np3_get), notice=popup_state if popup_notice else 0)
         + _pool_and_load_asm(mipu_buf, par_for, dlt8_fn)
         + _slot_cache_and_hud_asm(
             mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
@@ -2728,7 +2786,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
         + _blend_asm()
         + kernels_asm()
         + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=get, portrait_offset=portrait_offset,
-                     check=popup_check)
+                     check=popup_check, notice=popup_notice)
         + _check_pages_asm()
     )
     if ram_offset is not None:
@@ -2765,9 +2823,15 @@ def add(plan, downstream=False):
     is_card = bool(getattr(plan, 'card', False))
 
     sprite, palette = popup_art.sprite_and_palette(plan.image)
+    notice = popup_art.notice_sprite(plan.image)
+    check = popup_art.check_table(sprite, palette)
+    notice_check = popup_art.check_table(notice, palette) if notice else None
+    if notice and bool(check) == bool(notice_check):      # the pair of tables, or none
+        sprite, check = sprite + notice, check + notice_check if check else None
+    else:
+        notice = None
     bitmap_addr = plan.alloc(sprite)
     palette_addr = plan.alloc(palette)
-    check = popup_art.check_table(sprite, palette)
     popup_check = plan.alloc(check) if check else 0
     ram_offset = control.get('ram_offset')
     if ram_offset is not None:
@@ -2820,7 +2884,7 @@ def add(plan, downstream=False):
         hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc, popup_state=popup_state,
         ram_offset=ram_offset, portrait_offset=portrait_offset,
         par_for=par_for, pipe_stage=pipe_stage,
-        popup_check=popup_check, dlt8_fn=dlt8_fn,
+        popup_check=popup_check, dlt8_fn=dlt8_fn, popup_notice=bool(notice),
         np3_get=np3_get, np3_mipu_buf=np3_mipu_buf if np3_ctrl else 0,
     )
     plan.alloc(core_code)

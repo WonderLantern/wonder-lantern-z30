@@ -53,7 +53,10 @@ STATE_BYTES = HEADER + 28 + 8 * 32 + TL_BYTES + PAR_BYTES + PIPE_BYTES   # histo
 LAST_LUT = STATE_BYTES
 FAILED_SLOT = LAST_LUT + 4
 PENDING = LAST_LUT + 8
-STATE_BYTES += 12
+# The photo being encoded: its capture context, the LUT its main image took (0 = none) and the ms
+# clock then. photo_lut's hook gives the previews of that photo the same LUT.
+SHOT_CTX, SHOT_SLOT, SHOT_MS = LAST_LUT + 12, LAST_LUT + 16, LAST_LUT + 20
+STATE_BYTES += 24
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
              plut_open=352, plut_action=352, plut_rows_hook=96, plut_select=224,
              plut_set_strength=192,
