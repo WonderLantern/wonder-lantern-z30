@@ -3,7 +3,7 @@
 AF-C in photo live view: one measurement that suddenly jumps far away does not move the lens until the next
 one agrees. Preset `af-jump-confirm`, part of `full`, default OFF. Runs on the camera (2026-12-23).
 
-- **Why**: in the first camera recording (41 s indoors, the camera moved by hand) 42 of 1299
+- **Why**: in the first camera recording (`docs/af-shadow-log.md`, 41 s indoors, the camera moved by hand) 42 of 1299
   measurements were more than 60 lens steps off for one frame. Stock sends the lens there; its lock-on then refuses
   the way back and the lens stood wrong for up to 462 ms.
 - **Rule** (`modules/af_jump_confirm`): a measurement farther than 130 defocus units (76 steps on the lens of the
@@ -39,5 +39,6 @@ one agrees. Preset `af-jump-confirm`, part of `full`, default OFF. Runs on the c
   Waits ended early: 4, all to the right place. Waits left to stock: 3, stock then waited 17, 99 and 379 ms more though the new
   place was right. Not covered: a wait whose measurements scatter by more than 5/8 of the band (330 ms of a 428 ms stall).
   All recordings: indoors, moving the camera, auto area, no subject detected.
-- **Judging it**: the recordings come from a research build that logs every AF cycle; it is not part of this feature.
+- **Judging it**: `tools/af_shadow_log.py report` prints how long the lens stood wrong after jumps confirmed first and after
+  jumps left to stock. Build: `python tools/build_af_shadow_log.py ...`.
 - **Tests**: `tests/test_af_jump_confirm.py`.
