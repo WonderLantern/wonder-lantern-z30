@@ -190,6 +190,7 @@
    (1084×761 in the default window) and stretches with it: .lut-cols grows to
    take every leftover pixel, so enlarging the window makes the cards taller
    instead of leaving dead space under the write card. */
+.np3-page,
 .lut-page { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 8px 16px 12px; }
 /* minmax(0, 1fr): the pick card's track may shrink below its content's min width.
    The preview rail is adaptive (目检: the fixed 366px rail read too narrow):
@@ -198,45 +199,64 @@
    very wide windows. flex 1 1 auto: grow into leftover height when the window
    is tall, yield a little when it is short (each card keeps its own min-content
    via the flex minimum, so nothing gets crushed). */
+.np3-cols,
 .lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(384px, 40%, 520px); gap: 12px; flex: 1 1 auto; }
 @media (max-width: 899px) {
   .lut-cols { grid-template-columns: minmax(0, 1fr); }
+  .np3-cols { grid-template-columns: minmax(0, 1fr); }
 }
+.np3-page .spin,
 .lut-page .spin { width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
 @keyframes lut-spin { to { transform: rotate(360deg); } }
+.np3-page .progress,
 .lut-page .progress { height: 5px; border-radius: 999px; background: var(--elev); overflow: hidden; }
+.np3-page .progress i,
 .lut-page .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 
 /* pick card (prototype .wl-card 选 LUT): header row / thumb scroller / foot. Its
    height comes from the preview card in the same grid row (grid default stretch):
    the scroller is absolutely positioned, so it never adds to the card's own
    height — in the single-column layout the scroller gets a fixed height instead. */
+.np3-page .panel,
 .lut-page .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px; padding: 12px 14px; min-width: 0; }
+.np3-page .panel.np3-pick,
 .lut-page .panel.lut-pick { display: flex; flex-direction: column; min-height: 0; }
+.np3-page .row,
 .lut-page .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.np3-page .in,
 .lut-page .in { height: 34px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink); padding: 0 10px; font: inherit; font-size: 13px; flex: 1; min-width: 0; }
+.np3-page .sel,
 .lut-page .sel { height: 30px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink); padding: 0 8px; font-size: 12.5px; max-width: 200px; }
 
 /* card header row (prototype .wl-ch): title + mode switch + search pinned right */
+.np3-page .np3-ch,
 .lut-page .lut-ch { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; min-width: 0; }
+.np3-page .np3-ch b,
 .lut-page .lut-ch b { font-size: 14px; font-weight: 600; white-space: nowrap; }
+.np3-page .np3-ch .note,
 .lut-page .lut-ch .note { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
 /* mode switch (prototype .wl-seg): a recessed track; the chosen segment lifts to the
    card colour (inset ring keeps it visible on the dark theme's low-contrast track).
    Same classes style the strength row in the zoom modal — that one portals to body,
    so the selectors pair the .lut-page scope with the global .pv-srow scope. */
+.np3-page .seg-row,
 .lut-page .seg-row,
 .pv-srow .seg-row { display: inline-flex; flex: none; gap: 2px; padding: 2px; background: var(--elev); border: 1px solid var(--hairline); border-radius: 8px; }
+.np3-page .seg,
 .lut-page .seg,
 .pv-srow .seg { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 0; background: none; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.np3-page .seg.on,
 .lut-page .seg.on,
 .pv-srow .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
 /* strength row (目检三轮): label + 25/50/75/100 segments under the preview
    frame; global scope — the zoom modal renders at body level. */
 .pv-srow { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--ink-2); }
 .pv-srow .lbl { font-weight: 600; color: var(--ink); }
+.np3-page .np3-search,
 .lut-page .lut-search { margin-left: auto; flex: 0 1 200px; width: 200px; min-width: 120px; height: 28px; box-sizing: border-box; border: 1px solid var(--hairline); border-radius: 8px; padding: 0 10px; font: inherit; font-size: 12px; color: var(--ink); background: var(--panel); }
+.np3-page .np3-search::placeholder,
 .lut-page .lut-search::placeholder { color: var(--ink-3); }
+.np3-page .np3-search:focus-visible,
 .lut-page .lut-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 /* thumb scroller: no visible scrollbar (wheel and keyboard still scroll); a fade at
@@ -245,106 +265,170 @@
    fade extends the same 2px (目检五轮: 否则衔接处露 1–2px 缝). 28px tall, eased in
    and out with an opacity transition; each gradient holds fully transparent / fully
    solid for a stretch so the ramp never reaches the layer edge (视觉更柔和). */
+.np3-page .np3-scrollwrap,
 .lut-page .lut-scrollwrap { position: relative; flex: 1 1 auto; min-height: 120px; }
+.np3-page .np3-scroll,
 .lut-page .lut-scroll { position: absolute; inset: -2px; padding: 2px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.np3-page .np3-scroll::-webkit-scrollbar,
 .lut-page .lut-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.np3-page .np3-fade,
 .lut-page .lut-fade { position: absolute; left: -2px; right: -2px; height: 28px; opacity: 0; transition: opacity .18s ease; pointer-events: none; }
+.np3-page .np3-fade.t,
 .lut-page .lut-fade.t { top: -2px; background: linear-gradient(var(--panel) 25%, transparent 90%); }
+.np3-page .np3-fade.b,
 .lut-page .lut-fade.b { bottom: -2px; background: linear-gradient(transparent 10%, var(--panel) 75%); }
+.np3-page .np3-scrollwrap[data-more-bottom='1'] > .np3-fade.b,
 .lut-page .lut-scrollwrap[data-more-bottom='1'] > .lut-fade.b { opacity: 1; }
+.np3-page .np3-scrollwrap[data-more-top='1'] > .np3-fade.t,
 .lut-page .lut-scrollwrap[data-more-top='1'] > .lut-fade.t { opacity: 1; }
 @media (max-width: 899px) {
   .lut-cols { grid-template-columns: minmax(0, 1fr); }
+  .np3-cols { grid-template-columns: minmax(0, 1fr); }
+  .np3-page .np3-scrollwrap,
   .lut-page .lut-scrollwrap { flex: none; height: 300px; }
   /* single column: no fixed card height to grow into — the frame area sizes to
      its content again (the frame keeps its full 3:2 height) */
+  .np3-page .pv-cwrap,
   .lut-page .pv-cwrap { flex: none; }
 }
 
 /* preset tiles (prototype .wl-tile / .wl-th): the frame's 2px border counts toward
    its width — there is no global box-sizing reset, and content-box made every tile
    overflow 4px to the right (the horizontal scrollbar) */
+.np3-page .np3-grid5,
 .lut-page .lut-grid5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.np3-page .np3-tile,
 .lut-page .lut-tile { position: relative; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; color: inherit; min-width: 0; }
+.np3-page .np3-th,
 .lut-page .lut-th { display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px var(--glass-hairline); background: var(--elev); overflow: hidden; }
+.np3-page .np3-th > canvas,
 .lut-page .lut-th > canvas { display: block; width: 100%; height: 100%; border-radius: 5px; }
+.np3-page .np3-tile.on .np3-th,
 .lut-page .lut-tile.on .lut-th { border-color: var(--accent); }
 /* 目检五轮：右键预览焦点 = 蓝色描边（--focus token），与左键选中的琥珀描边区分；
    两态并存（选中的瓦片上右键预览）时 :not(.on) 让琥珀优先 */
+.np3-page .np3-tile.np3-focus:not(.on) .np3-th,
 .lut-page .lut-tile.lut-focus:not(.on) .lut-th { border-color: var(--focus); }
+.np3-page .np3-tn,
 .lut-page .lut-tn { display: block; font-size: 11px; line-height: 1.3; margin-top: 4px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np3-page .np3-badge,
 .lut-page .lut-badge { position: absolute; top: 4px; left: 4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; line-height: 18px; font-style: normal; text-align: center; }
+.np3-page .np3-foot,
 .lut-page .lut-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-2); }
 
+.np3-page .go,
 .lut-page .go { font-size: 13px; font-weight: 650; padding: 7px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; }
+.np3-page .go:hover,
 .lut-page .go:hover { background: var(--amber-press); }
+.np3-page .go:active,
 .lut-page .go:active { transform: translateY(0.5px); }
+.np3-page .go:disabled,
 .lut-page .go:disabled { opacity: 0.45; cursor: not-allowed; }
 
+.np3-page .faint,
 .lut-page .faint { color: var(--ink-3); font-size: 11.5px; }
+.np3-page .mt,
 .lut-page .mt { margin-top: 10px; }
+.np3-page .mono,
 .lut-page .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--ink-2); }
+.np3-page .badc,
 .lut-page .badc { color: #e05252; }
 
+.np3-page .result,
 .lut-page .result { margin-top: 12px; border-radius: 11px; border: 1px solid var(--hairline); padding: 10px 12px; font-size: 12.5px; }
+.np3-page .result.ok,
 .lut-page .result.ok { background: var(--accent-soft); border-color: var(--accent); }
+.np3-page .result.bad,
 .lut-page .result.bad { background: rgba(224, 82, 82, 0.08); border-color: #e05252; }
+.np3-page .result h3,
 .lut-page .result h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 13px; }
+.np3-page .result details,
 .lut-page .result details { margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
 
 /* write card (prototype target card) + the 2×8 slot rack (prototype .wl-rack) */
+.np3-page .np3-target,
 .lut-page .lut-target { margin-top: 12px; background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.np3-page .np3-target-row,
 .lut-page .lut-target-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.np3-page .np3-target .lbl,
 .lut-page .lut-target .lbl { margin: 0 2px; font-size: 14px; font-weight: 600; }
+.np3-page .np3-path,
 .lut-page .lut-path { font: 12px ui-monospace, Consolas, monospace; color: var(--ink-3); white-space: nowrap; }
 /* 目检五轮 cap 行：说明文案 | 弹性空当 | 自动补位勾选 + 整理按钮 + 已有计数。
    勾选框走琥珀 accent，标签与文案基线对齐。 */
+.np3-page .np3-ss-cap,
 .lut-page .ss-cap { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ink-3); }
+.np3-page .np3-ss-auto,
 .lut-page .ss-auto { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); cursor: pointer; user-select: none; }
+.np3-page .np3-ss-auto input,
 .lut-page .ss-auto input { accent-color: var(--accent); margin: 0; }
 /* 2×8 rack: cells cap at 150px wide and centre in their track (目检三轮:
    on a fullscreen window the 1fr tracks made each 3:2 cell ~225px wide →
    ~170px tall, and the rack ate the whole page height). The default window's
    ~121px cells are untouched. */
+.np3-page .np3-ss-rack,
 .lut-page .ss-rack { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; margin-top: 6px; justify-items: center; }
+.np3-page .np3-ss-cell,
 .lut-page .ss-cell { position: relative; display: block; width: 100%; max-width: 150px; padding: 2px; border: 0; border-radius: 10px; background: none; font: inherit; color: inherit; text-align: left; cursor: default; min-width: 0; }
 /* 目检五轮：只有黄格（本次写入）可点击取消、可拖拽移动；空格与卡上格 inert。
    拖拽中本体半透明；落点格子琥珀内描边 + accent-soft 底高亮可放。 */
+.np3-page .np3-ss-cell.new,
 .lut-page .ss-cell.new { cursor: grab; }
+.np3-page .np3-ss-cell.new.inert,
 .lut-page .ss-cell.new.inert { cursor: default; }
+.np3-page .np3-ss-cell.dragging,
 .lut-page .ss-cell.dragging { opacity: 0.55; cursor: grabbing; }
+.np3-page .np3-ss-th,
 .lut-page .ss-th { position: relative; display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; background: var(--elev); box-shadow: inset 0 0 0 1px var(--hairline); overflow: hidden; }
+.np3-page .np3-ss-th > canvas,
 .lut-page .ss-th > canvas { display: block; width: 100%; height: 100%; }
+.np3-page .np3-ss-cell.new .np3-ss-th,
 .lut-page .ss-cell.new .ss-th { box-shadow: inset 0 0 0 2px var(--accent); }
+.np3-page .np3-ss-cell.empty .np3-ss-th,
 .lut-page .ss-cell.empty .ss-th { border: 1.5px dashed var(--hairline); box-shadow: none; background: transparent; }
+.np3-page .np3-ss-num,
 .lut-page .ss-num { position: absolute; left: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: rgba(23, 23, 23, 0.62); color: #fff; font: 700 10px/1.5 ui-monospace, Consolas, monospace; font-style: normal; }
+.np3-page .np3-ss-cell.empty .np3-ss-num,
 .lut-page .ss-cell.empty .ss-num { background: var(--hairline); color: var(--ink-2); }
+.np3-page .np3-ss-stt,
 .lut-page .ss-stt { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: var(--panel); color: var(--ink-2); font-size: 9.5px; line-height: 1.5; font-style: normal; white-space: nowrap; box-shadow: 0 0 0 1px var(--hairline); }
+.np3-page .np3-ss-cell.new .np3-ss-stt,
 .lut-page .ss-cell.new .ss-stt { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+.np3-page .np3-ss-name,
 .lut-page .ss-name { display: block; font-size: 10.5px; line-height: 1.35; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
+.np3-page .np3-ss-cell.empty .np3-ss-name,
 .lut-page .ss-cell.empty .ss-name { color: var(--ink-3); }
 /* 落点高亮放在 empty 规则之后（同权重按序覆盖：空格拖过时虚线框变琥珀实线框 +
    accent-soft 底）；黄格被拖过时覆盖 new 的 2px 内描边为双线提示 */
+.np3-page .np3-ss-cell.drop-ok .np3-ss-th,
 .lut-page .ss-cell.drop-ok .ss-th { border: 1.5px solid var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
 
 /* preview panel dark skin — fixed charcoal card (the approved theme's one dark surface).
    The card is a column flex too: header / centered frame area / photo meta / note.
    .pv-cwrap takes the card's leftover height and centers the 3:2 frame in it, so a
    taller window gives the frame even margins instead of dead space under the note. */
+.np3-page .panel.np3-pv,
 .lut-page .panel.pv { background: var(--pv-bg); border-color: var(--pv-line); display: flex; flex-direction: column; }
 /* flex-basis 200px (not auto): the card's min-content height must NOT inherit the
    frame's width-derived 3:2 height (~260px) — with a definite basis the card can
    shrink into the default window; squeezed harder, the page grows a scrollbar. */
+.np3-page .pv-cwrap,
 .lut-page .pv-cwrap { flex: 1 1 200px; min-height: 0; display: flex; align-items: center; justify-content: center; }
 /* as flex items the frame's auto width would cycle on the 100% canvases and
    collapse to zero — pin the width to the wrapper; max-height caps it when the
    card is short (the ratio then drifts a few percent, object-fit keeps the
    bitmap undistorted) */
+.np3-page .pv-cwrap .cmp,
+.np3-page .pv-cwrap .pv-frame,
 .lut-page .pv-cwrap .cmp,
 .lut-page .pv-cwrap .pv-frame { width: 100%; max-height: 100%; }
+.np3-page .panel.np3-pv .np3-ch,
 .lut-page .panel.pv .lut-ch { margin-bottom: 8px; }
+.np3-page .panel.np3-pv .np3-ch b,
 .lut-page .panel.pv .lut-ch b { color: var(--pv-ink); }
+.np3-page .panel.np3-pv .np3-ch .note,
 .lut-page .panel.pv .lut-ch .note { color: var(--pv-sub); }
+.np3-page .panel.np3-pv .btn.sm,
 .lut-page .panel.pv .btn.sm { background: rgba(255, 255, 255, 0.06); border-color: var(--pv-line); color: var(--pv-ink); }
 /* strength row on the dark preview card: translucent track, lifted segment */
 .lut-page .panel.pv .pv-srow { color: var(--pv-sub); }
@@ -352,11 +436,17 @@
 .lut-page .panel.pv .seg-row { background: rgba(255, 255, 255, 0.08); border-color: var(--pv-line); }
 .lut-page .panel.pv .seg { color: var(--pv-sub); }
 .lut-page .panel.pv .seg.on { background: rgba(255, 255, 255, 0.14); color: var(--pv-ink); box-shadow: inset 0 0 0 1px var(--pv-line); }
+.np3-page .panel.np3-pv .cmp-handle,
 .lut-page .panel.pv .cmp-handle { background: #fff; }
+.np3-page .panel.np3-pv .faint,
 .lut-page .panel.pv .faint { color: var(--pv-sub); }
+.np3-page .panel.np3-pv .pv-pmeta,
 .lut-page .panel.pv .pv-pmeta { color: var(--pv-sub); }
+.np3-page .panel.np3-pv .pv-pmeta b,
 .lut-page .panel.pv .pv-pmeta b { color: var(--pv-ink); }
+.np3-page .panel.np3-pv .pv-own,
 .lut-page .panel.pv .pv-own { color: var(--pv-sub); }
+.np3-page .panel.np3-pv .pv-own:hover,
 .lut-page .panel.pv .pv-own:hover { color: var(--pv-ink); }
 
 /* preview meta row (prototype .wl-pmeta): the photo name on the left, the
@@ -373,6 +463,25 @@
 .pv-prow { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .pv-prow .muted { font-size: 12px; color: var(--ink-2); }
 .btn.pri { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+
+/* cap 行提示（两页的互斥说明）：.lut-page .ss-note 是 LUT 皮肤唯一的新增规则，孪生守卫自动覆盖它 */
+.np3-page .np3-ss-note,
+.lut-page .ss-note { color: var(--ink-2); }
+
+/* cloud-color page only (prototype content-pages.html: wl-ch / wl-fcard / 删除按钮) */
+.np3-page .np3-ts { display: block; font-size: 10px; line-height: 1.3; margin-top: 2px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np3-page .np3-addrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; }
+.np3-page .np3-fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.np3-page .np3-fcard { min-width: 0; }
+.np3-page .np3-fmeta { display: block; font-size: 10.5px; line-height: 1.35; margin-top: 2px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np3-page .np3-frow { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+.np3-page .np3-frow .in { height: 28px; font-size: 12px; padding: 0 8px; }
+.np3-page .np3-frm { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; }
+.np3-page .np3-frm:hover { color: var(--ink); background: var(--elev); }
+.np3-page .np3-fcard.bad { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border: 1px dashed var(--hairline); border-radius: 10px; font-size: 12px; color: #e05252; word-break: break-all; }
+.np3-page .np3-fcard.bad .btn { align-self: flex-start; }
+.np3-page .np3-ss-del { position: absolute; right: 4px; bottom: 4px; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 5px; background: rgba(23, 23, 23, 0.62); color: #fff; cursor: pointer; }
+.np3-page .np3-ss-del:hover { background: #e05252; }
 
 /* install page shell — three steps on the left, summary panel on the right */
 .install { display: flex; gap: 16px; align-items: flex-start; }
