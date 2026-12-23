@@ -209,6 +209,66 @@ class PipelineTest(unittest.TestCase):
         with mock.patch.object(pipe, 'MAIN_ROWS', 16):
             self.assertEqual(self.run_chain(1, 21)['word'](pipe.A_STRIP), pipe.PIPE_ROWS)
 
+    def test_shapes_every_stage_takes(self):
+        """Two stages over a main image on its cached alias: the LUT's 174 rectangles or tall strips
+        only when both stages take them, S_X0 set for rectangles only, every pixel covered once."""
+        y, uv, log = 0x41000000, 0x43000000, 0x20020000
+        src = pipe.pipe_asm(GET, STATE_OFFSET, TABLE, PAR, chain_stack=False)
+        # The planes are their own alias here (the page-table walk needs an MMU).
+        src = src.replace('bl pipe_alias;', 'nop;')
+        both = pipe.FLAG_TALL | pipe.FLAG_RECT
+        for first, second, step in ((both, both | 1, 1), (both | 1, both, 1), (both, pipe.FLAG_TALL | 1, 32),
+                                    (0, both | 1, 8), (both, both, pipe.PIPE_ROWS_LUMA)):
+            with self.subTest(first=first, second=second):
+                u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                for base in (CODE, 0x10200000, STATE, 0x20010000, STACK - 0x10000, DONE, par.MS_CLOCK & ~0xFFF):
+                    u.mem_map(base, 0x10000)
+                u.mem_map(log, 0x100000)
+                u.mem_write(CODE, assemble(src, CODE, pipe.CODE_BYTES))
+                u.mem_write(GET, assemble(f'{c("r0", STATE)}bx lr;', GET, 64))
+                u.mem_write(pipe.CACHE_CLEAN_INVALIDATE, assemble('bx lr;', pipe.CACHE_CLEAN_INVALIDATE, 16))
+                # par_for on one core; the stage logs {y, c, y0, rows, width, x0}.
+                u.mem_write(PAR, assemble(
+                    'push {r4-r8,lr};mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;movs r8,#0;'
+                    'lp:cmp r8,r6;bhs out;mov r0,r5;mov r1,r8;add r2,r8,r7;cmp r2,r6;it hi;movhi r2,r6;movs r3,#0;'
+                    'blx r4;add r8,r8,r7;b lp;out:movs r0,#0;pop {r4-r8,pc};', PAR, 256))
+                stage = PAR + 0x400
+                u.mem_write(stage, assemble(
+                    f'push {{r4-r7,lr}};{c("r12", log)}ldr r2,[r12];add r3,r12,r2;adds r2,#24;str r2,[r12];'
+                    f'ldrd r4,r5,[r1];strd r4,r5,[r3,#4];ldrd r4,r5,[r1,#{pipe.S_Y0}];strd r4,r5,[r3,#12];'
+                    f'ldr r4,[r1,#{pipe.S_W}];ldr r5,[r1,#{pipe.S_X0}];strd r4,r5,[r3,#20];pop {{r4-r7,pc}};', stage, 256))
+                u.mem_write(DESC, struct.pack('<BxHH4xHH6xII', 1, 5568, 5568, 5568, 3712, y, uv))
+                state = STATE + STATE_OFFSET + pipe.PIPE_OFFSET
+                word = lambda off: struct.unpack('<I', u.mem_read(state + off, 4))[0]
+
+                def call(entry, *regs):
+                    for reg, val in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), regs):
+                        u.reg_write(reg, val)
+                    u.reg_write(UC_ARM_REG_SP, STACK)
+                    u.reg_write(UC_ARM_REG_LR, DONE | 1)
+                    u.emu_start((CODE + entry) | 1, DONE)
+                # Inside a chain whose pass has run: pipe_stage only queues.
+                for off in (pipe.A_ACTIVE, pipe.A_RAN):
+                    u.mem_write(state + off, struct.pack('<I', 1))
+                call(pipe.ENTRY_STAGE, stage | 1, 0, DESC, first)
+                call(pipe.ENTRY_STAGE, stage | 1, 0, DESC, second)
+                self.assertEqual(word(pipe.A_NST), 2)
+                self.assertEqual(word(pipe.A_FLAGS), (first | second) & 3 | first & second & both)
+                call(pipe.ENTRY_RUNNER)
+                self.assertEqual((word(pipe.A_STRIP), word(pipe.A_BUFFERED)), (step, 2))
+                size = struct.unpack('<I', u.mem_read(log, 4))[0]
+                calls = list(struct.iter_unpack('<6I', u.mem_read(log + 4, size)))
+                self.assertEqual(calls[::2], calls[1::2])          # both stages, the same strips
+                strips = calls[::2]
+                self.assertEqual(len(strips), 174 if step == 1 else 3712 // step)
+                for yp, cp, y0, rows, width, x0 in strips:
+                    self.assertEqual(yp - y, y0 * 5568 + x0)
+                    if (first | second) & 1:
+                        self.assertEqual(cp - uv, y0 * 5568 + x0)
+                want = [(r, 64, 1856, x) for r in range(0, 3712, 64) for x in (0, 1856, 3712)] if step == 1 else \
+                    [(r, step, 5568, 0) for r in range(0, 3712, step)]
+                self.assertEqual([s[2:] for s in strips], want)
+
     def test_worker_takes_strips(self):
         out = self.run_chain(2, 46, wake_at=2)
         self.check(out, 46, 2)

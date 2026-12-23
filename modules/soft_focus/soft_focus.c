@@ -22,6 +22,9 @@ typedef unsigned char u8;
 struct strip {
     u8 *y, *c;
     u32 ys, cs, y0, rows, width, fmt;
+    u32 private_[13];    /* pipeline.py's own frame words */
+    u32 cached;          /* S_CACHED: nonzero when the rows are in cacheable memory */
+    u32 x0;              /* S_X0: image column of y and c; a strip may be a rectangle */
 };
 typedef u32 (*pipe_stage_fn)(void (*fn)(void *, const struct strip *, u32), void *arg,
                              const volatile u8 *desc, u32 flags);
@@ -94,6 +97,7 @@ enum { R_OK = 1, R_POOL = 2, R_DESCRIPTOR = 3, R_MODE = 4, R_TRANSLATION = 5, R_
 #define SOFT_MEM      0x31000u  /* 196 KiB: one row buffer, rv and accumulator per core */
 #define SOFT_GRID_STEP 2u       /* grid rows per par_for chunk of the first pass */
 #define SOFT_YIELD     127u     /* the caller sleeps 1 ms every 128 rows (it idles the core meanwhile) */
+#define PIPE_ANY_SHAPE 12u      /* pipeline.py FLAG_TALL | FLAG_RECT: strips of any height, and rectangles */
 #define SOFT_ROW_STEP  16u      /* image rows per par_for chunk of the second pass */
 
 typedef struct {
@@ -278,11 +282,12 @@ static u32 soft_coord(u32 v, u32 lb, u32 gn)
     return i | (f << 16);
 }
 
-static void soft_rowv(const u16 *g, u32 gw, u32 gh, u32 lb, u32 y, u16 *rv)
+/* Grid columns [g0, g1) interpolated down to image row y. */
+static void soft_rowv(const u16 *g, u32 gw, u32 gh, u32 lb, u32 y, u16 *rv, u32 g0, u32 g1)
 {
     u32 c = soft_coord(y, lb, gh), i = c & 0xFFFFu, f = c >> 16, j = i + 1u < gh ? i + 1u : gh - 1u;
     const u16 *a = g + i * gw, *b = g + j * gw;
-    for (u32 x = 0u; x < gw; ++x) rv[x] = (u16)((a[x] * (256u - f) + b[x] * f) >> 8);
+    for (u32 x = g0; x < g1; ++x) rv[x] = (u16)((a[x] * (256u - f) + b[x] * f) >> 8);
 }
 
 static inline __attribute__((always_inline)) u32 soft_usat8(s32 v)
@@ -446,15 +451,19 @@ static __attribute__((noinline)) void soft_black_cells(u32 *p, const u16 *rv, u3
     } while (--cells);
 }
 
-static void soft_row(u8 *row, u32 W, const u16 *rv, const u32 *xt, u32 gw, u32 mode, u32 k, u32 lb)
+/* Columns [x0, W) of an image row; row is the pixel at x0. */
+static void soft_row(u8 *row, u32 x0, u32 W, const u16 *rv, const u32 *xt, u32 gw, u32 mode, u32 k, u32 lb)
 {
-    u32 st = 256u >> lb, sh = 8u - lb, x = 0u, half = (1u << lb) >> 1;
-    u32 cells = lb >= 3u && !((u32)row & 3u) && W > half ? (W - half) >> lb : 0u;
-    if (cells > gw - 1u) cells = gw - 1u;
+    u32 st = 256u >> lb, sh = 8u - lb, x = x0, half = (1u << lb) >> 1;
+    u32 whole = lb >= 3u && !(((u32)row | x0) & 3u);
+    row -= x0;
     while (x < W) {
-        if (cells && x == half) {
-            if (mode == 1u) soft_white_cells((u32 *)(row + x), rv, cells, 1u << (lb - 3u), st << 7, k);
-            else soft_black_cells((u32 *)(row + x), rv, cells, 1u << (lb - 3u), st << 7, k);
+        /* At a cell's first pixel: the cells that fit go in one loop. */
+        u32 g = x >> lb, cells = whole && (x & (2u * half - 1u)) == half ? (W - x) >> lb : 0u;
+        if (cells > gw - 1u - g) cells = gw - 1u - g;
+        if (cells) {
+            if (mode == 1u) soft_white_cells((u32 *)(row + x), rv + g, cells, 1u << (lb - 3u), st << 7, k);
+            else soft_black_cells((u32 *)(row + x), rv + g, cells, 1u << (lb - 3u), st << 7, k);
             x += cells << lb;
             continue;
         }
@@ -537,8 +546,8 @@ static void soft_pass2(void *arg, u32 y0, u32 y1, u32 who)
         u8 *plane_row = (u8 *)(x->yb + y * x->pitch);
         if (x->cached) CACHE_CLEAN_INVALIDATE(plane_row, row_bytes);
         copy_words_in((u32 *)row, (const volatile u32 *)plane_row, x->words);
-        soft_rowv(x->grid, x->gw, x->gh, x->lb, y, rv);
-        soft_row(row, x->W, rv, x->xt, x->gw, x->mode, x->k, x->lb);
+        soft_rowv(x->grid, x->gw, x->gh, x->lb, y, rv, 0u, x->gw);
+        soft_row(row, 0u, x->W, rv, x->xt, x->gw, x->mode, x->k, x->lb);
         copy_words_out((volatile u32 *)plane_row, (const u32 *)row, x->words);
         if (x->cached) CACHE_CLEAN(plane_row, row_bytes);
         if (!who && x->yield_en && (y & SOFT_YIELD) == SOFT_YIELD) RTOS_SLEEP(1u);
@@ -550,11 +559,16 @@ static void soft_stage(void *arg, const struct strip *s, u32 who)
 {
     soft_ctx *x = (soft_ctx *)arg;
     u16 *rv = x->rv[who];
+    u32 end = s->x0 + s->width < x->W ? s->x0 + s->width : x->W;
+    /* The grid columns that the pixels [x0, end) lie between. */
+    u32 g0 = s->x0 >> x->lb, g1 = ((end - 1u) >> x->lb) + 2u;
+    if (g0) --g0;
+    if (g1 > x->gw) g1 = x->gw;
     for (u32 k = 0u; k < s->rows; ++k) {
         u32 y = s->y0 + k;
-        soft_rowv(x->grid, x->gw, x->gh, x->lb, y, rv);
-        soft_row(s->y + k * s->ys, x->W, rv, x->xt, x->gw, x->mode, x->k, x->lb);
-        if (!who && x->yield_en && (y & SOFT_YIELD) == SOFT_YIELD) RTOS_SLEEP(1u);
+        soft_rowv(x->grid, x->gw, x->gh, x->lb, y, rv, g0, g1);
+        soft_row(s->y + k * s->ys, s->x0, end, rv, x->xt, x->gw, x->mode, x->k, x->lb);
+        if (!who && !s->x0 && x->yield_en && (y & SOFT_YIELD) == SOFT_YIELD) RTOS_SLEEP(1u);
     }
 }
 
@@ -594,7 +608,7 @@ static u32 apply_soft(u8 *mem, u32 yb, u32 pitch, u32 W, u32 H, u32 style, u32 l
     for (u32 col = 0u; col < W; ++col) x.xt[col] = soft_coord(col, x.lb, x.gw);
 
     if (pipe)
-        pipe(soft_stage, &x, desc, cached ? 2u : 0u);
+        pipe(soft_stage, &x, desc, PIPE_ANY_SHAPE | (cached ? 2u : 0u));
     else
         soft_run_rows(par, soft_pass2, &x, H, SOFT_ROW_STEP);
     __asm__ volatile ("dsb sy" ::: "memory");

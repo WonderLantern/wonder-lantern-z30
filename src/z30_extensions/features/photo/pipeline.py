@@ -15,7 +15,7 @@ strips through par_for (both cores): it copies a strip of the luma plane (and of
 plane when a stage needs it) into a cached buffer of its core, runs every queued stage on it
 in queue order, and writes it back once. Stages get fn(arg, strip, who) with
 strip = {+0 y, +4 c, +8 y pitch, +12 c pitch, +16 first row y0, +20 rows, +24 width, +28 fmt}
-(fmt 1 = 4:2:2 chroma rows = luma rows, 2 = 4:2:0 chroma rows = half, from c row y0 / 2).
+and S_CACHED, S_X0 (fmt 1 = 4:2:2 chroma rows = luma rows, 2 = 4:2:0 chroma rows = half, from c row y0 / 2).
 Without the buffers (the pool refused) the strip points at the plane itself: same bytes,
 just no saving. On a cacheable plane each row is cleaned + invalidated before it is read and
 cleaned after it is written, so stages do no cache maintenance of their own.
@@ -33,12 +33,13 @@ wrapper, +48 pool index, +52 buffered, +56 par_for result, +60 luma bytes per ro
 stack's pool wrapper and index, +120 bytes of it the last chain used, +392 rows a strip of the
 last pass.
 
-Tall strips (#82): a pass of one stage that sets FLAG_TALL (the photo LUT) over an image of
+Tall strips (#82): a pass whose stages all set FLAG_TALL (the photo LUT, alone or with soft focus
+and grain) over an image of
 MAIN_ROWS rows or more, not through the per-core buffers (they hold PIPE_ROWS rows), goes in
 PIPE_ROWS_TALL-row strips: fewer, larger tasks, and the LUT's 2D tiles reuse more table lines.
 Several luma-only stages (soft focus and grain without the LUT) go in PIPE_ROWS_LUMA-row strips:
 8 rows of a main image are 44 KiB, so each stage would miss every line again.
-For eligible full-size NV16 LUT passes, rect1 instead divides each 64 rows into three
+For eligible full-size NV16 LUT passes (every stage also sets FLAG_RECT), rect1 instead divides each 64 rows into three
 rectangles. In that case A_STRIP is a step of one task, not a height in rows.
 """
 
@@ -80,7 +81,7 @@ PIPE_ROWS_TALL = 32
 PIPE_ROWS_LUMA = 2      # several luma-only stages: 11 KiB a strip stays in the 32 KiB L1 between them
 # #82: 1 = rect1, 0 = strips only, 2 = experimental two-row loop.
 LUT_RECT_ROWS_PER_LOOP = 1
-FLAG_RECT = 8
+FLAG_RECT = 8           # stage flag: the stage also takes rectangles (S_X0, S_W, any S_ROWS)
 FLAG_TALL = 4           # stage flag: the stage takes strips of any height (see the module doc)
 BUFFERED = True
 CHAIN_ENABLED = True    # False = the gate calls the hooks itself (each stage alone, no nesting)
@@ -97,6 +98,7 @@ TABLE_BYTES = 4 * (2 + MAX_HOOKS)
 S_Y, S_C, S_YS, S_CS, S_Y0, S_ROWS, S_W, S_FMT = range(0, 32, 4)
 S_CACHED = 84   # strip word: nonzero when its rows are in cacheable memory (this core's buffer,
                 # or a cacheable plane): a stage may then work on them in place
+S_X0 = 88       # strip word: image column of the strip's first pixel (nonzero only for rectangles)
 
 
 def _pool_alloc():
@@ -154,7 +156,7 @@ def _rect_strip():
         f'ldr r0,[r7,#{A_STRIP}];cmp r0,#1;bne st_regular;'
         f'ldr r1,[sp,#{S_Y0}];movs r0,#3;udiv r2,r1,r0;mls r1,r2,r0,r1;'
         f'lsls r2,#6;str r2,[sp,#{S_Y0}];movs r9,#64;str r9,[sp,#{S_ROWS}];'
-        f'movw r0,#1856;str r0,[sp,#{S_W}];mul r1,r0,r1;movw r0,#5568;mla r1,r0,r2,r1;'
+        f'movw r0,#1856;str r0,[sp,#{S_W}];mul r1,r0,r1;str r1,[sp,#{S_X0}];movw r0,#5568;mla r1,r0,r2,r1;'
         f'str r0,[sp,#{S_YS}];str r0,[sp,#{S_CS}];'
         f'ldr r2,[r7,#{A_BUF0}];add r2,r1;str r2,[sp,#{S_Y}];'
         f'ldr r2,[r7,#{A_BUF1}];add r2,r1;str r2,[sp,#{S_C}];b st_run;st_regular:'
@@ -178,6 +180,7 @@ def _strip_asm():
         f'ldr r0,[r4,#{A_STRIP}];adds r5,r5,r0;b ps_sub;ps_sub_done:pop {{r4-r7,pc}};'
 
         'pipe_strip_one:push {r4-r11,lr};sub sp,#92;mov r7,r0;mov r10,r3;sub r9,r2,r1;'
+        f'movs r0,#0;str r0,[sp,#{S_X0}];'
         f'ldr r8,[r7,#{A_DESC}];str r1,[sp,#{S_Y0}];str r9,[sp,#{S_ROWS}];ldrh r0,[r8,#10];str r0,[sp,#{S_W}];'
         f'ldrb r11,[r8];str r11,[sp,#{S_FMT}];'
         'ldrh r2,[r8,#2];ldr r0,[r8,#20];mla r0,r1,r2,r0;str r0,[sp,#64];'
@@ -286,7 +289,9 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         'pipe_stage:push {r4-r8,lr};mov r4,r0;mov r5,r1;mov r6,r2;mov r8,r3;bl pipe_state;movs r7,r0;beq ps_bare;mov r0,sp;ldr r1,[r7,#108];cmp r0,r1;it lo;strlo r0,[r7,#108];'
         f'ldr r0,[r7,#{A_NST}];cmp r0,#{MAX_STAGES};bhs ps_bare;cmp r0,#0;bne ps_more;'
         f'str r6,[r7,#{A_DESC}];str r8,[r7,#{A_FLAGS}];b ps_add;'
-        f'ps_more:ldr r1,[r7,#{A_FLAGS}];orr r1,r1,r8;str r1,[r7,#{A_FLAGS}];'
+        f'ps_more:ldr r1,[r7,#{A_FLAGS}];and r2,r1,r8;orr r1,r1,r8;bic r1,r1,#{FLAG_TALL | FLAG_RECT};'
+        # Needs add up; the strip shapes are those every stage takes.
+        f'and r2,r2,#{FLAG_TALL | FLAG_RECT};orr r1,r1,r2;str r1,[r7,#{A_FLAGS}];'
         f'ps_add:add r1,r7,#{A_STAGES};add r1,r1,r0,lsl #3;str r4,[r1];str r5,[r1,#4];adds r0,#1;str r0,[r7,#{A_NST}];'
         f'ldr r0,[r7,#{A_ACTIVE}];cmp r0,#0;beq ps_alone;bl pipe_next;ldr r0,[r7,#{A_RESULT}];pop {{r4-r8,pc}};'
         # Outside a chain: this stage alone, now.
@@ -343,7 +348,7 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         # Strip height: PIPE_ROWS_TALL for one FLAG_TALL stage over a main image, not buffered.
         # PIPE_ROWS_LUMA for several luma-only stages over a main image, buffered or not.
         f'ldrh r2,[r8,#12];movs r3,#{PIPE_ROWS};ldr r0,[r7,#{A_NST}];cmp r0,#1;beq pr_single;'
-        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;bne pr_rows;{c("r0", MAIN_ROWS)}cmp r2,r0;it hs;movhs r3,#{PIPE_ROWS_LUMA};b pr_rows;'
+        f'ldr r0,[r7,#{A_FLAGS}];tst r0,#1;bne pr_single;{c("r0", MAIN_ROWS)}cmp r2,r0;it hs;movhs r3,#{PIPE_ROWS_LUMA};b pr_rows;'
         f'pr_single:ldr r0,[r7,#{A_BUFFERED}];cmp r0,#1;beq pr_rows;ldr r0,[r7,#{A_FLAGS}];tst r0,#{FLAG_TALL};beq pr_rows;'
         f'cmp r2,#{MAIN_ROWS};it hs;movhs r3,#{PIPE_ROWS_TALL};'
         + (_rect_dispatch() if LUT_RECT_ROWS_PER_LOOP else '') +

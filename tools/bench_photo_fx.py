@@ -26,10 +26,18 @@ STATE, INFO, ARGS, DESC, CALL = CTX + 0x800, CTX + 0x2000, CTX + 0x3000, CTX + 0
 PAR = ('push {r4-r9,lr};mov r4,r0;mov r5,r1;mov r6,r2;mov r7,r3;add r8,r6,r7;subs r8,#1;udiv r8,r8,r7;movs r9,#0;'
        'lp:cmp r9,r8;bhs out;mul r1,r9,r7;add r2,r1,r7;cmp r2,r6;it hi;movhi r2,r6;and r3,r9,#1;mov r0,r5;blx r4;'
        'adds r9,#1;b lp;out:movs r0,#0;pop {r4-r9,pc};')
-PIPE = ('push {r4-r9,lr};sub sp,#92;mov r4,r0;mov r5,r1;mov r6,r2;ldrh r7,[r6,#12];movs r8,#0;'
+PIPE = ('push {r4-r9,lr};sub sp,#92;mov r4,r0;mov r5,r1;mov r6,r2;ldrh r7,[r6,#12];movs r8,#0;str r8,[sp,#88];'
         'lp:cmp r8,r7;bhs out;ldrh r0,[r6,#2];str r0,[sp,#8];ldr r1,[r6,#20];mla r1,r8,r0,r1;str r1,[sp];'
         f'str r8,[sp,#16];movs r0,#{STRIP_ROWS};str r0,[sp,#20];ldrh r0,[r6,#10];str r0,[sp,#24];movs r0,#2;'
         'str r0,[sp,#84];mov r0,r5;mov r1,sp;ubfx r2,r8,#3,#1;blx r4;adds r8,#8;b lp;'
+        'out:movs r0,#0;add sp,#92;pop {r4-r9,pc};')
+
+# The LUT's shape: 64-row, 1856-column rectangles of a 5568-pixel-wide image, last to first.
+RECT = ('push {r4-r9,lr};sub sp,#92;mov r4,r0;mov r5,r1;mov r6,r2;ldrh r7,[r6,#12];lsrs r7,r7,#6;'
+        'add r7,r7,r7,lsl #1;lp:subs r7,#1;blt out;movs r0,#3;udiv r1,r7,r0;mls r2,r1,r0,r7;lsls r1,r1,#6;'
+        'str r1,[sp,#16];movw r0,#1856;str r0,[sp,#24];mul r2,r2,r0;str r2,[sp,#88];movw r0,#5568;str r0,[sp,#8];'
+        'mla r2,r1,r0,r2;ldr r0,[r6,#20];add r2,r2,r0;str r2,[sp];movs r0,#64;str r0,[sp,#20];movs r0,#2;'
+        'str r0,[sp,#84];mov r0,r5;mov r1,sp;and r2,r7,#1;blx r4;b lp;'
         'out:movs r0,#0;add sp,#92;pop {r4-r9,pc};')
 
 
@@ -46,7 +54,7 @@ def photo(rows):
     return bytes(out)
 
 
-def run(code, state, plane, rows, layout, data=b'', pool_limit=1 << 30, faces=(), count=True):
+def run(code, state, plane, rows, layout, data=b'', pool_limit=1 << 30, faces=(), count=True, rect=False):
     u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     for base, size in ((CODE, 0x20000), (DATA, 0x100000), (CTX, 0x10000), (STACK - 0x10000, 0x10000),
                        (PLANE, 0x1000000), (POOL, 0x400000), (0x100C0000, 0x10000), (0x10200000, 0x20000),
@@ -54,7 +62,7 @@ def run(code, state, plane, rows, layout, data=b'', pool_limit=1 << 30, faces=()
         u.mem_map(base, size)
     u.mem_write(CODE, code)
     u.mem_write(HELP, assemble(PAR, HELP, 0x200))
-    u.mem_write(HELP + 0x200, assemble(PIPE, HELP + 0x200, 0x200))
+    u.mem_write(HELP + 0x200, assemble(RECT if rect else PIPE, HELP + 0x200, 0x200))
     u.mem_write(DATA, data)
     u.mem_write(PLANE, plane)
     u.mem_write(0xC18EB098, struct.pack('<I', 1000))
@@ -137,9 +145,11 @@ def main():
               for s, lv in ((1, 0), (2, 3))]
     cases += [(f'skin level {lv}{t}', 'skin_soften', (lv, 0, 0, 0), ('par',), dict(faces=boxes, pool_limit=lim))
               for lv, t, lim in ((1, '', 1 << 30), (2, '', 1 << 30), (3, '', 1 << 30), (3, ' (small pool)', 0x5000))]
+    cases += [(f'{label} rectangles', name, state, layout, dict(extra, rect=True))
+              for label, name, state, layout, extra in cases if name != 'skin_soften' and state[2] in (1, 3)]
     failed = False
     for label, name, state, layout, extra in cases:
-        old, n0, c0 = run(payload(name, args.ref), state, plane, rows, layout, **extra)
+        old, n0, c0 = run(payload(name, args.ref), state, plane, rows, layout, **dict(extra, rect=False))
         new, n1, c1 = run(payload(name), state, plane, rows, layout, **extra)
         same = old == new and c0 == c1 == 1 and new != plane
         failed |= not same

@@ -35,7 +35,7 @@ FAKE_PAR = Y_BASE + 0x1F00000     # inside the mapped luma area, past any test f
 FAKE_PIPE = FAKE_PAR + 0x100
 # pipe_stage stand-in: the whole plane in PIPE_ROWS-row strips on the plane itself, last to
 # first, alternately as caller (who 0) and worker (who 1).
-FAKE_PIPE_SRC = ('push {r4-r11,lr};sub sp,#36;mov r4,r0;mov r5,r1;mov r6,r2;'
+FAKE_PIPE_SRC = ('push {r4-r11,lr};sub sp,#92;mov r4,r0;mov r5,r1;mov r6,r2;movs r0,#0;str r0,[sp,#84];str r0,[sp,#88];'
                  'ldrh r7,[r6,#12];add r8,r7,#7;lsrs r8,r8,#3;'
                  'fs_lp:subs r8,#1;blt fs_out;lsls r9,r8,#3;add r10,r9,#8;cmp r10,r7;it hi;movhi r10,r7;'
                  'sub r10,r10,r9;ldrh r0,[r6,#2];str r0,[sp,#8];ldr r1,[r6,#20];mla r1,r9,r0,r1;str r1,[sp,#0];'
@@ -43,7 +43,7 @@ FAKE_PIPE_SRC = ('push {r4-r11,lr};sub sp,#36;mov r4,r0;mov r5,r1;mov r6,r2;'
                  'ldrh r0,[r6,#4];str r0,[sp,#12];ldr r1,[r6,#24];mla r1,r2,r0,r1;str r1,[sp,#4];'
                  'str r9,[sp,#16];str r10,[sp,#20];ldrh r0,[r6,#10];str r0,[sp,#24];'
                  'mov r0,r5;mov r1,sp;and r2,r8,#1;blx r4;b fs_lp;'
-                 'fs_out:movs r0,#0;add sp,#36;pop {r4-r11,pc};')
+                 'fs_out:movs r0,#0;add sp,#92;pop {r4-r11,pc};')
 DESCRIPTOR, ARGS, CTX, INFO, FAKE_STATE = 0x50000000, 0x50000100, 0x50000200, 0x50010000, 0x50020000
 MS_CLOCK = 0xC18EB098
 CLOCK = 0x0012D687

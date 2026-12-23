@@ -26,6 +26,7 @@ struct strip {
     u32 ys, cs, y0, rows, width, fmt;
     u32 private_[13];    /* pipeline.py's own frame words */
     u32 cached;          /* S_CACHED: nonzero when the rows are in cacheable memory */
+    u32 x0;              /* S_X0: image column of y and c; a strip may be a rectangle */
 };
 typedef u32 (*pipe_stage_fn)(void (*fn)(void *, const struct strip *, u32), void *arg,
                              const volatile u8 *desc, u32 flags);
@@ -46,6 +47,7 @@ struct call {
                       const volatile u8 *desc, u32 flags);
 };
 
+#define PIPE_ANY_SHAPE  12u  /* pipeline.py FLAG_TALL | FLAG_RECT: strips of any height, and rectangles */
 #define GRAIN_ROW_STEP 32u   /* rows per par_for chunk */
 
 /* State words (features/photo/film_grain_ui.py lays them out). */
@@ -155,11 +157,12 @@ static __attribute__((naked, noinline)) void grain_groups(
 #undef GRAIN_WORD
 }
 
-/* Rows [y0, y1) of the plane: each row depends only on its index and the seed. in_place: the
+/* Words [first, words) of rows [y0, y1) of the plane at luma (first is a multiple of 8): each
+ * word depends only on its position and the seed. in_place: the
  * rows are in cacheable memory, so words are read and written directly, with preloads (the
  * plane and the 64 KiB field both miss the 32 KiB L1 once a line, and there is no L2). */
 static inline __attribute__((always_inline)) void grain_rows(
-    u8 *luma, u32 pitch, u32 words, u32 y0, u32 y1, u32 seed,
+    u8 *luma, u32 pitch, u32 first, u32 words, u32 y0, u32 y1, u32 seed,
     const u8 *field, const u8 *lut, u32 maintain, u32 in_place)
 {
     u32 block[8];
@@ -169,10 +172,10 @@ static inline __attribute__((always_inline)) void grain_rows(
         u32 offset = 0u;
         if (maintain)
             CACHE_CLEAN_INVALIDATE(row, 4u * words);
-        for (u32 x = 0; x < words; x += 8u) {
-            if (!(x & 63u)) {
+        for (u32 x = first; x < words; x += 8u) {
+            if (!(x & 63u) || x == first) {
                 /* One phase per 256x256 region; neighbours differ, which hides the tile. */
-                u32 phase = hash32(seed ^ ((y >> 8) * SEED_ROW) ^ (x * SEED_COLUMN));
+                u32 phase = hash32(seed ^ ((y >> 8) * SEED_ROW) ^ ((x & ~63u) * SEED_COLUMN));
                 tile = (const u32 *)(field + (((y + (phase >> 8)) & 255u) << 8));
                 offset = phase & 56u;
             }
@@ -216,7 +219,7 @@ static void grain_part(void *arg, u32 y0, u32 y1, u32 who)
 {
     const struct grain_job *j = (const struct grain_job *)arg;
     (void)who;
-    grain_rows(j->luma, j->pitch, j->words, y0, y1, j->seed, j->field, j->lut, j->maintain, 0u);
+    grain_rows(j->luma, j->pitch, 0u, j->words, y0, y1, j->seed, j->field, j->lut, j->maintain, 0u);
 }
 
 /* As a pipeline stage: the strip's rows in this core's buffer, with their image row numbers
@@ -225,11 +228,13 @@ static void grain_stage(void *arg, const struct strip *s, u32 who)
 {
     const struct grain_job *j = (const struct grain_job *)arg;
     (void)who;
-    u8 *luma = s->y - s->y0 * s->ys;
+    u8 *luma = s->y - s->y0 * s->ys - s->x0;
+    u32 first = s->x0 >> 2, end = (s->x0 + s->width) >> 2;
+    if (end > j->words) end = j->words;
     if (s->cached)
-        grain_rows(luma, s->ys, j->words, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u, 1u);
+        grain_rows(luma, s->ys, first, end, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u, 1u);
     else
-        grain_rows(luma, s->ys, j->words, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u, 0u);
+        grain_rows(luma, s->ys, first, end, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u, 0u);
 }
 
 static u32 translate(u32 va)
@@ -384,7 +389,7 @@ __attribute__((section(".text.entry"))) u32 film_grain(const struct call *c)
                 struct grain_job job = { (u8 *)yb, pitch, width / 4u, seed, cached,
                                          c->data + (style - 1u) * FIELD_BYTES, c->data + lut };
                 if (c->pipe_stage)
-                    c->pipe_stage(grain_stage, &job, d, cached ? 2u : 0u);
+                    c->pipe_stage(grain_stage, &job, d, PIPE_ANY_SHAPE | (cached ? 2u : 0u));
                 else if (c->par_for)
                     c->par_for(grain_part, &job, rows, GRAIN_ROW_STEP);
                 else
