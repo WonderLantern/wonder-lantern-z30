@@ -13,15 +13,23 @@ import { t } from '../../i18n/i18n';
 import { applyLutToPixels, paintPix, type PixSrc, type PvGrid } from '../preview/pv';
 import { gridKey, type LutPreviewData, type LutPreviewFocus } from './useLutPreview';
 import { PvStrengthRow } from './PvStrengthRow';
+import { skinCls } from './pageSkin';
 
 export interface LutPreviewCardProps {
   focus: LutPreviewFocus | null;
   preview: LutPreviewData & { loadOwn: (file: File) => void };
   busy: boolean;
-  /** 滤镜强度 0..1（页面层状态，与放大弹窗共享）。 */
-  strength: number;
-  onStrengthChange: (v: number) => void;
+  /** 滤镜强度 0..1（页面层状态，与放大弹窗共享）；缺省 1。 */
+  strength?: number;
+  /** 强度变化回调；不传 = 不渲染强度行（云创页无强度概念）。 */
+  onStrengthChange?: (v: number) => void;
   onZoom: () => void;
+  /** 皮肤命名空间（云创页传 'np3'）；缺省 = 照片 LUT 页类名。 */
+  ns?: string;
+  /** 头行说明，缺省 t('pv_subtitle')。 */
+  subtitle?: string;
+  /** 卡片底部说明，缺省 t('pv_note')。 */
+  note?: string;
 }
 
 /** 放大按钮的放大镜图标（目检三轮：文本前加图标）。currentColor 随按钮色。 */
@@ -35,7 +43,8 @@ function ZoomIcon(): JSX.Element {
 }
 
 export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
-  const { focus, preview, strength } = props;
+  const { focus, preview } = props;
+  const strength = props.strength ?? 1;
   const leftRef = useRef<HTMLCanvasElement>(null);
   const rightRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -64,10 +73,10 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
   const photoW = preview.photo?.w;
   const photoH = preview.photo?.h;
   return (
-    <div className="panel pv">
-      <div className="lut-ch">
+    <div className={skinCls(props.ns, 'panel pv')}>
+      <div className={skinCls(props.ns, 'lut-ch')}>
         <b>{t('pv_title')}</b>
-        <span className="note">{t('pv_subtitle')}</span>
+        <span className="note">{props.subtitle ?? t('pv_subtitle')}</span>
         {!afterData ? <span className="note">{t('pv_none')}</span> : null}
         <span className="sp" />
         <button type="button" className="btn sm" onClick={props.onZoom}><ZoomIcon />{t('pv_zoom')}</button>
@@ -87,8 +96,10 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
           <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
         )}
       </div>
-      {/* 强度行（有滤镜效果才显示）：25/50/75/100 四档，与放大弹窗共享状态 */}
-      {afterData ? <PvStrengthRow value={strength} onChange={props.onStrengthChange} /> : null}
+      {/* 强度行（有滤镜效果且页面给了强度回调才显示）：25/50/75/100 四档，与放大弹窗共享状态 */}
+      {afterData && props.onStrengthChange ? (
+        <PvStrengthRow value={strength} onChange={props.onStrengthChange} />
+      ) : null}
       {/* 照片名行：名称在左、换照片链接靠右（原型 .wl-pmeta）。换照片不单占一行按钮——
           预览卡要和选 LUT 卡等高，真机视口只有 761px 高，多一行整页就放不下 */}
       <div className="pv-pmeta">
@@ -98,7 +109,7 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
         <button type="button" className="pv-own" onClick={() => fileRef.current?.click()}>{t('pv_own_link')}</button>
         <input ref={fileRef} type="file" accept="image/*" hidden onChange={onOwnFile} />
       </div>
-      <div className="faint mt">{t('pv_note')}</div>
+      <div className="faint mt">{props.note ?? t('pv_note')}</div>
     </div>
   );
 }

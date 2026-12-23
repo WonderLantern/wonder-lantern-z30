@@ -5,9 +5,12 @@
    类名映射、槽位折叠前缀；后续任务在此追加共享组件的云创形态用例。
    照片 LUT 页自身的回归由 photo-lut 目录既有测试保证（本文件不改其断言）。 */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { PixSrc } from '../preview/pv';
+import type { PixSrc, PvGrid } from '../preview/pv';
 import { LutSlotRack, type LutSlotRackProps } from '../photo-lut/LutSlotRack';
 import { LutThumbGrid, type LutThumbGridProps } from '../photo-lut/LutThumbGrid';
+import { gridKey, type LutPreviewData, type LutPreviewFocus } from '../photo-lut/useLutPreview';
+import { LutPreviewCard } from '../photo-lut/LutPreviewCard';
+import { LutZoomModal } from '../photo-lut/LutZoomModal';
 import { skinCls } from '../photo-lut/pageSkin';
 import { foldSlots } from '../photo-lut/lutState';
 
@@ -135,7 +138,7 @@ test('capNote：cap 行在说明与控件之间多一行居中提示；不传时
 
 // ---- LutThumbGrid 泛化（Task 3）----
 
-const ITEMS = [
+const GRID_ITEMS = [
   { id: 'builtin:filmic', zh: '经典胶片', en: 'Filmic', title: 'Filmic', sub: '创作者：Fabio', keywords: 'Fabio 均衡 日常 balanced' },
   { id: 'builtin:vitality', zh: '活力胶片', en: 'Vitality Film', title: 'Vitality Film' },
 ];
@@ -143,7 +146,7 @@ const ITEMS = [
 /** 与 LutThumbGrid.test.tsx 的 baseProps 同款，luts = 云创内置配方条目。 */
 function gridProps(): LutThumbGridProps {
   return {
-    luts: ITEMS,
+    luts: GRID_ITEMS,
     slotOf: (): number => -1,
     focusId: '',
     query: '',
@@ -185,4 +188,59 @@ test("ns='np3' 与 emptyText：类名换 np3 命名空间，空态文案可替�
   expect(container.querySelectorAll('.np3-fade')).toHaveLength(2);
   expect(container.querySelector('.lut-scrollwrap, .lut-tile, .lut-fade')).toBeNull();
   expect(screen.getByText('没有匹配的配方')).toBeTruthy();
+});
+
+// ---- LutPreviewCard / LutZoomModal 泛化（Task 4）----
+
+const FOCUS: LutPreviewFocus = { kind: 'file', ref: 'builtin:filmic', name: '经典胶片' };
+const ITEMS: LutPreviewFocus[] = [
+  FOCUS,
+  { kind: 'file', ref: 'builtin:vitality', name: '活力胶片' },
+];
+const photo: PixSrc = { w: 8, h: 6, data: new Uint8ClampedArray(8 * 6 * 4) };
+const GRID: PvGrid = { grid: new Float32Array(2 * 2 * 2 * 3).fill(1), n: 2 };
+
+/** 与 LutPreviewCard.test.tsx 的 basePreview 同款。 */
+function basePreview(
+  overrides?: Partial<LutPreviewData>,
+): LutPreviewData & { loadOwn: (file: File) => void } {
+  return {
+    photo,
+    small: { w: 4, h: 3, data: new Uint8ClampedArray(4 * 3 * 4) },
+    ownBad: false,
+    grids: new Map(),
+    gridKey,
+    loadOwn: vi.fn(),
+    ...overrides,
+  };
+}
+
+test('预览卡：不传 onStrengthChange 时有网格也不渲染强度行；subtitle / note / ns 生效', () => {
+  const preview = basePreview({ grids: new Map([[gridKey(FOCUS), GRID]]) });
+  const { container } = render(
+    <LutPreviewCard
+      focus={FOCUS}
+      preview={preview}
+      busy={false}
+      ns="np3"
+      subtitle="设计效果参考"
+      note="相机内为硬件近似"
+      onZoom={vi.fn()}
+    />,
+  );
+  expect(container.querySelector('.panel.np3-pv > .pv-cwrap .cmp')).toBeTruthy();
+  expect(container.querySelector('.pv-srow')).toBeNull();
+  expect(container.querySelector('.panel.np3-pv .np3-ch .note')?.textContent).toBe('设计效果参考');
+  expect(container.querySelector('.panel.np3-pv .faint')?.textContent).toContain('相机内为硬件近似');
+  expect(container.querySelector('.panel.pv, .lut-ch')).toBeNull();
+});
+
+test('放大弹窗：不传 onStrengthChange 时有网格也无强度行，翻对照常', () => {
+  const onMove = vi.fn();
+  const preview = basePreview({ grids: new Map([[gridKey(FOCUS), GRID]]) });
+  render(<LutZoomModal items={ITEMS} focus={FOCUS} preview={preview} onMove={onMove} onClose={vi.fn()} />);
+  expect(document.querySelector('.modal-content .cmp')).toBeTruthy();
+  expect(document.querySelector('.modal-content .pv-srow')).toBeNull();
+  fireEvent.keyDown(document, { key: 'ArrowRight' });
+  expect(onMove).toHaveBeenCalledWith(1);
 });

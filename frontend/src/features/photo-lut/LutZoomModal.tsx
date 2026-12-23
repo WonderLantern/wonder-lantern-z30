@@ -20,15 +20,17 @@ export interface LutZoomModalProps {
   items: readonly LutPreviewFocus[];
   focus: LutPreviewFocus | null;
   preview: LutPreviewData & { loadOwn: (file: File) => void };
-  /** 滤镜强度 0..1（页面层状态，与预览卡共享）。 */
-  strength: number;
-  onStrengthChange: (v: number) => void;
+  /** 滤镜强度 0..1（页面层状态，与预览卡共享）；缺省 1。 */
+  strength?: number;
+  /** 强度变化回调；不传 = 不渲染强度行（云创页无强度概念）。 */
+  onStrengthChange?: (v: number) => void;
   onMove: (delta: number) => void;
   onClose: () => void;
 }
 
 export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
-  const { focus, preview, strength, onMove } = props;
+  const { focus, preview, onMove } = props;
+  const strength = props.strength ?? 1;
   const leftRef = useRef<HTMLCanvasElement>(null);
   const rightRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -91,7 +93,9 @@ export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
       ) : (
         <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
       )}
-      {afterData ? <PvStrengthRow value={strength} onChange={props.onStrengthChange} /> : null}
+      {afterData && props.onStrengthChange ? (
+        <PvStrengthRow value={strength} onChange={props.onStrengthChange} />
+      ) : null}
       <div className="pv-prow">
         <span className="muted">{t('pv_dlg_hint')}</span>
         <span className="sp" />
