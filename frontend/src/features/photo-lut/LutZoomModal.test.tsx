@@ -2,14 +2,15 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* LutZoomModal 行为测试（原型 lut-layout-v2 的放大弹窗）：标题含焦点名、
-   上一个/下一个在弹窗头行、方向键切换、对比视图角标、完成关闭。 */
+   上一个/下一个在弹窗头行、方向键切换、对比视图左滤镜右原片、强度行与卡片
+   共享同一状态、弹窗随视口加宽（wide）、完成关闭。 */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { setLang } from '../../i18n/i18n';
 import type { PixSrc, PvGrid } from '../preview/pv';
 import { gridKey } from './useLutPreview';
 import type { LutPreviewData, LutPreviewFocus } from './useLutPreview';
-import { LutZoomModal } from './LutZoomModal';
+import { LutZoomModal, type LutZoomModalProps } from './LutZoomModal';
 
 const ITEMS: LutPreviewFocus[] = [
   { kind: 'builtin', ref: 'p1', name: '预设1' },
@@ -29,11 +30,13 @@ function basePreview(grids: LutPreviewData['grids'] = new Map()): LutPreviewData
   };
 }
 
-function baseProps() {
+function baseProps(): LutZoomModalProps {
   return {
     items: ITEMS,
     focus: ITEMS[0],
     preview: basePreview(),
+    strength: 1,
+    onStrengthChange: vi.fn(),
     onMove: vi.fn(),
     onClose: vi.fn(),
   };
@@ -62,22 +65,38 @@ test('弹窗标题含焦点名，上一个/下一个在头行并触发 onMove(-1
   expect(props.onClose).not.toHaveBeenCalled();
 });
 
-test('有网格时对比视图带原片/名称角标；底部行保留提示、换照片与完成', () => {
+test('有网格时对比视图左滤镜右原片（左角标名称、右角标原图）；底部行保留提示、换照片与完成', () => {
   const props = baseProps();
   props.preview = basePreview(new Map([[gridKey(ITEMS[0]), GRID]]));
   render(<LutZoomModal {...props} />);
   expect(document.querySelectorAll('.modal-content .cmp')).toHaveLength(1);
-  expect(document.querySelector('.cmp > .cmp-tag.l')?.textContent).toBe('原图');
-  expect(document.querySelector('.cmp > .cmp-tag.r')?.textContent).toBe('预设1');
+  expect(document.querySelector('.cmp > .cmp-tag.l')?.textContent).toBe('预设1');
+  expect(document.querySelector('.cmp > .cmp-tag.r')?.textContent).toBe('原图');
   expect(screen.getByText('← 原片 · 拖动分割线对比 · 方向键左右切换')).toBeTruthy();
   expect(screen.getByText('换一张自己的照片')).toBeTruthy();
   expect(screen.getByText('完成')).toBeTruthy();
 });
 
-test('无网格时是单图帧，没有对比滑条', () => {
+test('弹窗内强度行与卡片共享状态：点击 50% 回传小数', () => {
+  const props = baseProps();
+  props.preview = basePreview(new Map([[gridKey(ITEMS[0]), GRID]]));
+  render(<LutZoomModal {...props} />);
+  // radix portal 到 body：弹窗内容不在 container 里，从 document 查
+  const row = document.querySelector('.modal-content .pv-srow') as HTMLElement;
+  expect(row).toBeTruthy();
+  const segs = [...row.querySelectorAll('button.seg')];
+  expect(segs.map(s => s.textContent)).toEqual(['25%', '50%', '75%', '100%']);
+  expect(segs[3]?.classList.contains('on')).toBe(true);
+  fireEvent.click(segs[1] as HTMLElement);
+  expect(props.onStrengthChange).toHaveBeenCalledWith(0.5);
+  expect(document.querySelector('.modal-content')?.classList.contains('wide')).toBe(true);
+});
+
+test('无网格时是单图帧，没有对比滑条与强度行', () => {
   render(<LutZoomModal {...baseProps()} />);
   expect(document.querySelector('.modal-content .pv-frame > canvas')).toBeTruthy();
   expect(document.querySelectorAll('.modal-content .cmp')).toHaveLength(0);
+  expect(document.querySelectorAll('.modal-content .pv-srow')).toHaveLength(0);
 });
 
 test('方向键左右触发 onMove，Esc 交给 Modal 自带行为', () => {

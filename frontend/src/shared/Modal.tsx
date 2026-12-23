@@ -12,6 +12,9 @@ interface ModalProps {
   children: ReactNode;
   /** 头行内容（标题与关闭钮之间），例如放大弹窗的「上一个 / 下一个」。 */
   actions?: ReactNode;
+  /** 随视口加宽（.modal-content.wide）：内容驱动的弹窗（如放大预览）用，
+      通用提示弹窗保持 720px 不变。 */
+  wide?: boolean;
 }
 
 export function Modal(props: ModalProps): JSX.Element {
@@ -19,7 +22,10 @@ export function Modal(props: ModalProps): JSX.Element {
     <Dialog.Root open={props.open} onOpenChange={o => { if (!o) props.onClose(); }}>
       <Dialog.Portal>
         <Dialog.Overlay className="modal-overlay" />
-        <Dialog.Content className="modal-content" aria-label={props.title}>
+        <Dialog.Content
+          className={props.wide ? 'modal-content wide' : 'modal-content'}
+          aria-label={props.title}
+        >
           <div className="modal-head">
             <Dialog.Title className="modal-title">{props.title}</Dialog.Title>
             {props.actions}

@@ -119,11 +119,13 @@ test('卡片头行 CSS：标题 14px、切换按钮带轨道底、搜索框靠�
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.lut-ch\s*\{[^}]*display:\s*flex/s);
   expect(css).toMatch(/\.lut-page \.lut-ch b\s*\{[^}]*font-size:\s*14px/s);
-  // 原型 .wl-seg：轨道底 + 发丝线；选中段用卡片底色浮起
-  expect(css).toMatch(/\.lut-page \.seg-row\s*\{[^}]*background:\s*var\(--elev\)/s);
-  expect(css).toMatch(/\.lut-page \.seg-row\s*\{[^}]*border:\s*1px solid var\(--hairline\)/s);
-  expect(css).toMatch(/\.lut-page \.seg\.on\s*\{[^}]*background:\s*var\(--panel\)/s);
-  expect(css).toMatch(/\.lut-page \.seg\.on\s*\{[^}]*box-shadow:/s);
+  // 原型 .wl-seg：轨道底 + 发丝线；选中段用卡片底色浮起。seg 同时给
+  // 弹窗里的强度行用（portal 到 body，不在 .lut-page 作用域内）
+  expect(css).toMatch(/\.lut-page \.seg-row,\s*\n\.pv-srow \.seg-row\s*\{[^}]*background:\s*var\(--elev\)/s);
+  expect(css).toMatch(/\.lut-page \.seg-row,\s*\n\.pv-srow \.seg-row\s*\{[^}]*border:\s*1px solid var\(--hairline\)/s);
+  expect(css).toMatch(/\.lut-page \.seg,\s*\n\.pv-srow \.seg\s*\{/s);
+  expect(css).toMatch(/\.lut-page \.seg\.on,\s*\n\.pv-srow \.seg\.on\s*\{[^}]*background:\s*var\(--panel\)/s);
+  expect(css).toMatch(/\.lut-page \.seg\.on,\s*\n\.pv-srow \.seg\.on\s*\{[^}]*box-shadow:/s);
   // 搜索框靠头行右端，宽度算进边框
   expect(css).toMatch(/\.lut-page \.lut-search\s*\{[^}]*margin-left:\s*auto/s);
   expect(css).toMatch(/\.lut-page \.lut-search\s*\{[^}]*box-sizing:\s*border-box/s);
@@ -153,6 +155,10 @@ test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态
   expect(css).toMatch(/\.lut-page \.ss-cell\.new \.ss-stt\s*\{[^}]*background:\s*var\(--accent\)/s);
   // 名称行截断；旧的单行 16 列槽位条退役
   expect(css).toMatch(/\.lut-page \.ss-name\s*\{[^}]*text-overflow:\s*ellipsis/s);
+  // 目检三轮：全屏时格子封顶 150px 宽（3:2 高 ~100px），架子不再随窗口变高
+  expect(css).toMatch(/\.lut-page \.ss-rack\s*\{[^}]*justify-items:\s*center/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\s*\{[^}]*width:\s*100%/s);
+  expect(css).toMatch(/\.lut-page \.ss-cell\s*\{[^}]*max-width:\s*150px/s);
   expect(css).not.toContain('.slotstrip');
   // 云创页独占的旧规则逐字还在
   expect(css).toMatch(/\.slots-grid\s*\{[^}]*minmax\(88px/s);
@@ -202,4 +208,22 @@ test('LUT 布局对齐：写入卡、弹窗主按钮；旧版页面的作用域�
   expect(css).toMatch(/\.lut-page \.lut-path\s*\{[^}]*ui-monospace/s);
   // 弹窗主按钮：强调底色（.btn.pri，LutZoomModal 用）
   expect(css).toMatch(/\.btn\.pri\s*\{[^}]*background:\s*var\(--accent\)/s);
+});
+
+test('目检三轮 CSS：弹窗随视口加宽、强度行、按钮内联布局（图标与文本同行）', () => {
+  const css = sharedCss();
+  // 弹窗随视口加宽（.modal-content.wide，LutZoomModal 用）：上限 920px，
+  // 小窗时受高度约束 —— 宽 ≤ (86vh − 140px) × 1.5，保证 3:2 帧加头尾行不超高
+  expect(css).toMatch(/\.modal-content\.wide\s*\{[^}]*width:\s*min\(920px,\s*92vw,\s*calc\(\(86vh\s*-\s*140px\)\s*\*\s*1\.5\)\)/s);
+  expect(css).toMatch(/\.modal-content\.wide\s*\{[^}]*max-height:\s*86vh/s);
+  // 强度行：全局作用域（弹窗 portal 到 body），标签 600 字重
+  expect(css).toMatch(/\.pv-srow\s*\{[^}]*display:\s*flex/s);
+  expect(css).toMatch(/\.pv-srow \.lbl\s*\{[^}]*font-weight:\s*600/s);
+  // 按钮改内联弹性布局：放大镜图标与文本同行居中，不再依赖基线对齐
+  expect(css).toMatch(/\.btn\s*\{[^}]*display:\s*inline-flex/s);
+  expect(css).toMatch(/\.btn\s*\{[^}]*align-items:\s*center/s);
+  expect(css).toMatch(/\.btn\s*\{[^}]*gap:\s*6px/s);
+  // pv 深色皮肤下的强度行：轨道与选中段用半透明白，不刺眼
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.seg-row\s*\{[^}]*background:\s*rgba\(255, 255, 255, 0\.08\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.seg\.on\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
 });

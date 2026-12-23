@@ -154,8 +154,8 @@ test('预览帧：3:2 位图等比收纳在帧内，帧收在卡片的居中区�
     expect(c.inside).toBe(true)
     expect(c.w).toBeGreaterThan(300)
   }
-  // 原片 / 效果名角标在帧内
-  expect(g.tags.map(t => t.text)).toEqual(['原图', '电影质感'])
+  // 原片 / 效果名角标在帧内（目检三轮：左 = 效果名、右 = 原图）
+  expect(g.tags.map(t => t.text)).toEqual(['电影质感', '原图'])
   for (const tg of g.tags) expect(tg.inside).toBe(true)
 })
 
@@ -396,9 +396,16 @@ test('放大弹窗：对比帧收在弹窗内，翻看按钮在头行', async ({
   const head = page.locator('.modal-head')
   await expect(head.getByRole('button', { name: '‹ 上一个' })).toBeVisible()
   await expect(head.getByRole('button', { name: '下一个 ›' })).toBeVisible()
-  // 弹窗打开后预览卡与弹窗各有一组角标，断言必须收进弹窗
-  await expect(modal.locator('.cmp-tag.l')).toHaveText('原图')
-  await expect(modal.locator('.cmp-tag.r')).toHaveText('电影质感')
+  // 弹窗打开后预览卡与弹窗各有一组角标，断言必须收进弹窗；目检三轮：滤镜在左、原图在右
+  await expect(modal.locator('.cmp-tag.l')).toHaveText('电影质感')
+  await expect(modal.locator('.cmp-tag.r')).toHaveText('原图')
+  // 目检三轮：弹窗随视口加宽（.modal-content.wide），不再固定 720
+  const w761 = await modal.evaluate(el => el.getBoundingClientRect().width)
+  // 实测默认窗 ~806px（86vh 高度约束收出 739px 的 3:2 帧）；720px 固定宽已退役
+  expect(w761).toBeGreaterThanOrEqual(700)
+  // 强度行在弹窗内，与预览卡共享状态：弹窗里切 50%，关闭后卡片上 50% 亮起
+  await vis(page, modal.locator('.pv-srow button.seg', { hasText: '50%' })).click()
+  await expect(modal.locator('.pv-srow button.seg.on')).toHaveText('50%')
   const g = await page.evaluate(() => {
     const m = (document.querySelector('.modal-content') as HTMLElement).getBoundingClientRect()
     const f = (document.querySelector('.modal-content .cmp, .modal-content .pv-frame') as HTMLElement).getBoundingClientRect()
@@ -413,6 +420,8 @@ test('放大弹窗：对比帧收在弹窗内，翻看按钮在头行', async ({
   expect(Math.abs(g.ratio - 1.5)).toBeLessThan(0.01)
   await vis(page, page.getByRole('button', { name: '完成' })).click()
   await expect(modal).toBeHidden()
+  // 弹窗里切的 50% 在预览卡上保持（同一状态）
+  await expect(page.locator('.panel.pv .pv-srow button.seg.on')).toHaveText('50%')
   // 重开弹窗，方向键在预设间循环翻看
   await vis(page, page.getByRole('button', { name: '放大' })).click()
   await expect(modal).toBeVisible()
@@ -454,4 +463,30 @@ test('最小窗口（视口 804×561）：单栏、缩略图区定高 300、槽�
   expect(g.pvOver).toBeLessThanOrEqual(0)
   expect(g.rackTracks).toBe(8)
   expect(g.rows).toBe(2)
+})
+
+test('全屏（视口 1520×900）：槽位架封顶不再变高、弹窗加宽、强度行与放大图标在位', async ({ page }) => {
+  await openLut(page, '#mock', { width: 1520, height: 900 })
+  // 槽位架：格子封顶 150px 宽（3:2 高 ~100px），全屏时不再随窗口变宽变高
+  const cellW = await page.evaluate(() =>
+    Math.max(...[...document.querySelectorAll('.ss-cell')].map(c => c.getBoundingClientRect().width)))
+  expect(cellW).toBeLessThanOrEqual(151)
+  // 放大按钮带图标（svg 在文本前）
+  await expect(page.locator('.panel.pv .lut-ch button.btn.sm svg')).toBeVisible()
+  // 强度行四档在预览卡内（有焦点网格后才渲染，先点预设）
+  await page.getByRole('button', { name: '电影质感' }).click()
+  await expect(page.locator('.panel.pv .pv-srow')).toBeVisible()
+  await expect(page.locator('.panel.pv .pv-srow button.seg')).toHaveCount(4)
+  // 弹窗加宽：全屏下至少 880px（wide 的 min(920px, 92vw, …) 封顶 920），且完整落在视口内
+  await vis(page, page.getByRole('button', { name: '放大' })).click()
+  const modal = page.locator('.modal-content')
+  await expect(modal).toBeVisible()
+  const g = await modal.evaluate(el => {
+    const r = el.getBoundingClientRect()
+    return { w: r.width, fits: r.top >= 0 && r.bottom <= window.innerHeight && r.left >= 0 && r.right <= window.innerWidth,
+      noScroll: el.scrollHeight - el.clientHeight }
+  })
+  expect(g.w).toBeGreaterThanOrEqual(880)
+  expect(g.fits).toBe(true)
+  expect(g.noScroll).toBeLessThanOrEqual(0)
 })

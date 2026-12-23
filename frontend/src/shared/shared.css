@@ -72,6 +72,9 @@
 
 /* buttons */
 .btn {
+  /* inline-flex: the zoom button's magnifier icon sits in one centred row with
+     its label instead of relying on inline baseline alignment */
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 34px; padding: 0 14px; border: 1px solid var(--hairline); border-radius: 8px;
   background: var(--elev); color: var(--ink); font: inherit; cursor: pointer;
 }
@@ -157,6 +160,14 @@
   background: var(--panel); color: var(--ink);
   border: 1px solid var(--hairline); border-radius: 18px; padding: 16px;
 }
+/* wide (LutZoomModal): grows with the viewport — capped at 920px, and in short
+   windows also by height: width ≤ (86vh − 140px) × 1.5 keeps the 3:2 compare
+   frame plus the head/strength/footer rows inside the modal without scrolling
+   (140px ≈ head + strength row + footer + padding). */
+.modal-content.wide {
+  width: min(920px, 92vw, calc((86vh - 140px) * 1.5));
+  max-height: 86vh;
+}
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .modal-content {
     background: var(--glass-modal);
@@ -211,10 +222,19 @@
 .lut-page .lut-ch b { font-size: 14px; font-weight: 600; white-space: nowrap; }
 .lut-page .lut-ch .note { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
 /* mode switch (prototype .wl-seg): a recessed track; the chosen segment lifts to the
-   card colour (inset ring keeps it visible on the dark theme's low-contrast track) */
-.lut-page .seg-row { display: inline-flex; flex: none; gap: 2px; padding: 2px; background: var(--elev); border: 1px solid var(--hairline); border-radius: 8px; }
-.lut-page .seg { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 0; background: none; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
-.lut-page .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
+   card colour (inset ring keeps it visible on the dark theme's low-contrast track).
+   Same classes style the strength row in the zoom modal — that one portals to body,
+   so the selectors pair the .lut-page scope with the global .pv-srow scope. */
+.lut-page .seg-row,
+.pv-srow .seg-row { display: inline-flex; flex: none; gap: 2px; padding: 2px; background: var(--elev); border: 1px solid var(--hairline); border-radius: 8px; }
+.lut-page .seg,
+.pv-srow .seg { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 0; background: none; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.lut-page .seg.on,
+.pv-srow .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
+/* strength row (目检三轮): label + 25/50/75/100 segments under the preview
+   frame; global scope — the zoom modal renders at body level. */
+.pv-srow { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--ink-2); }
+.pv-srow .lbl { font-weight: 600; color: var(--ink); }
 .lut-page .lut-search { margin-left: auto; flex: 0 1 200px; width: 200px; min-width: 120px; height: 28px; box-sizing: border-box; border: 1px solid var(--hairline); border-radius: 8px; padding: 0 10px; font: inherit; font-size: 12px; color: var(--ink); background: var(--panel); }
 .lut-page .lut-search::placeholder { color: var(--ink-3); }
 .lut-page .lut-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -273,8 +293,12 @@
 .lut-page .lut-target .lbl { margin: 0 2px; font-size: 14px; font-weight: 600; }
 .lut-page .lut-path { font: 12px ui-monospace, Consolas, monospace; color: var(--ink-3); white-space: nowrap; }
 .lut-page .ss-cap { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ink-3); }
-.lut-page .ss-rack { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; margin-top: 6px; }
-.lut-page .ss-cell { position: relative; display: block; padding: 2px; border: 0; border-radius: 10px; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; min-width: 0; }
+/* 2×8 rack: cells cap at 150px wide and centre in their track (目检三轮:
+   on a fullscreen window the 1fr tracks made each 3:2 cell ~225px wide →
+   ~170px tall, and the rack ate the whole page height). The default window's
+   ~121px cells are untouched. */
+.lut-page .ss-rack { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; margin-top: 6px; justify-items: center; }
+.lut-page .ss-cell { position: relative; display: block; width: 100%; max-width: 150px; padding: 2px; border: 0; border-radius: 10px; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; min-width: 0; }
 .lut-page .ss-th { position: relative; display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; background: var(--elev); box-shadow: inset 0 0 0 1px var(--hairline); overflow: hidden; }
 .lut-page .ss-th > canvas { display: block; width: 100%; height: 100%; }
 .lut-page .ss-cell.new .ss-th { box-shadow: inset 0 0 0 2px var(--accent); }
@@ -305,6 +329,12 @@
 .lut-page .panel.pv .lut-ch b { color: var(--pv-ink); }
 .lut-page .panel.pv .lut-ch .note { color: var(--pv-sub); }
 .lut-page .panel.pv .btn.sm { background: rgba(255, 255, 255, 0.06); border-color: var(--pv-line); color: var(--pv-ink); }
+/* strength row on the dark preview card: translucent track, lifted segment */
+.lut-page .panel.pv .pv-srow { color: var(--pv-sub); }
+.lut-page .panel.pv .pv-srow .lbl { color: var(--pv-ink); }
+.lut-page .panel.pv .seg-row { background: rgba(255, 255, 255, 0.08); border-color: var(--pv-line); }
+.lut-page .panel.pv .seg { color: var(--pv-sub); }
+.lut-page .panel.pv .seg.on { background: rgba(255, 255, 255, 0.14); color: var(--pv-ink); box-shadow: inset 0 0 0 1px var(--pv-line); }
 .lut-page .panel.pv .cmp-handle { background: #fff; }
 .lut-page .panel.pv .faint { color: var(--pv-sub); }
 .lut-page .panel.pv .pv-pmeta { color: var(--pv-sub); }

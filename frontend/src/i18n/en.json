@@ -152,6 +152,7 @@
   "pv_own_link": "Use my own photo ›",
   "pv_own_bad": "Cannot open this photo",
   "pv_note": "Rendered with the camera's film algorithm. Approximate; assumes the Standard Picture Control. Photos stay on this computer.",
+  "pv_strength": "Strength",
   "pv_zoom": "Zoom",
   "pv_dlg_title": "Preview: {n}",
   "pv_prev": "‹ Prev",

@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 照片 LUT 页的放大弹窗（原型 lut-layout-v2 的 wl-dlg）：头行 = 标题 + 上一个 /
-   下一个 + 关闭；下方是 3:2 的对比滑条（或单图帧）；底行 = 操作提示 + 换一张自己的
-   照片 + 完成。按钮与方向键都在全部可预览项中循环，循环由父层 onMove(delta)
-   负责；Esc 关闭交给 Modal 自带行为，本组件不重复监听。 */
+   下一个 + 关闭；下方是 3:2 的对比滑条（左滤镜右原图 + 强度行，与预览卡共享状态，
+   状态切换重渲染预览位图）或单图帧；底行 = 操作提示 + 换一张自己的照片 + 完成。
+   按钮与方向键都在全部可预览项中循环，循环由父层 onMove(delta) 负责；Esc 关闭交给
+   Modal 自带行为，本组件不重复监听。弹窗用 wide 主题随视口加宽（目检三轮：固定
+   720px 在全屏下显得小）。 */
 import { useEffect, useMemo, useRef } from 'react';
 import type { ChangeEvent } from 'react';
 import { CompareSlider } from '../../shared/CompareSlider';
@@ -12,17 +14,21 @@ import { Modal } from '../../shared/Modal';
 import { t } from '../../i18n/i18n';
 import { applyLutToPixels, paintPix, type PixSrc, type PvGrid } from '../preview/pv';
 import { gridKey, type LutPreviewData, type LutPreviewFocus } from './useLutPreview';
+import { PvStrengthRow } from './PvStrengthRow';
 
 export interface LutZoomModalProps {
   items: readonly LutPreviewFocus[];
   focus: LutPreviewFocus | null;
   preview: LutPreviewData & { loadOwn: (file: File) => void };
+  /** 滤镜强度 0..1（页面层状态，与预览卡共享）。 */
+  strength: number;
+  onStrengthChange: (v: number) => void;
   onMove: (delta: number) => void;
   onClose: () => void;
 }
 
 export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
-  const { focus, preview } = props;
+  const { focus, preview, strength } = props;
   const leftRef = useRef<HTMLCanvasElement>(null);
   const rightRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -30,8 +36,8 @@ export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
   const entry = focus ? preview.grids.get(gridKey(focus)) : undefined;
   const grid: PvGrid | null = entry && entry !== 'error' ? entry : null;
   const afterData = useMemo(
-    () => (preview.photo && grid ? applyLutToPixels(preview.photo, grid) : null),
-    [preview.photo, grid],
+    () => (preview.photo && grid ? applyLutToPixels(preview.photo, grid, strength) : null),
+    [preview.photo, grid, strength],
   );
 
   // 方向键翻看（仅在弹窗打开期间监听 document；Esc 归 Modal）
@@ -63,6 +69,7 @@ export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
   return (
     <Modal
       open
+      wide
       title={t('pv_dlg_title', { n: focus?.name ?? '' })}
       onClose={props.onClose}
       actions={(
@@ -73,15 +80,17 @@ export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
       )}
     >
       {afterData ? (
+        // 目检三轮：滤镜在左、原图在右（与预览卡一致）
         <CompareSlider
-          left={<canvas ref={leftRef} width={photoW} height={photoH} />}
-          right={<canvas ref={rightRef} width={photoW} height={photoH} />}
-          labelLeft={t('pv_before')}
-          labelRight={focus?.name ?? ''}
+          left={<canvas ref={rightRef} width={photoW} height={photoH} />}
+          right={<canvas ref={leftRef} width={photoW} height={photoH} />}
+          labelLeft={focus?.name ?? ''}
+          labelRight={t('pv_before')}
         />
       ) : (
         <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
       )}
+      {afterData ? <PvStrengthRow value={strength} onChange={props.onStrengthChange} /> : null}
       <div className="pv-prow">
         <span className="muted">{t('pv_dlg_hint')}</span>
         <span className="sp" />

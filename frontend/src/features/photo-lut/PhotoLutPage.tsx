@@ -93,6 +93,8 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const [result, setResult] = useState<LutResult | null>(null);
   const [focusKey, setFocusKey] = useState('');
   const [zoomOpen, setZoomOpen] = useState(false);
+  /** 预览滤镜强度（0..1）：预览卡与放大弹窗共享同一份（目检三轮）。 */
+  const [strength, setStrength] = useState(1);
   const [advOpen, setAdvOpen] = useState(false);
   const checkTicket = useRef(0);
   const cancelRef = useRef(false);
@@ -395,7 +397,14 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         </div>
       )}
     </div>
-    <LutPreviewCard focus={focus} preview={preview} busy={busy} onZoom={() => setZoomOpen(true)} />
+    <LutPreviewCard
+      focus={focus}
+      preview={preview}
+      busy={busy}
+      strength={strength}
+      onStrengthChange={setStrength}
+      onZoom={() => setZoomOpen(true)}
+    />
     </div>
 
     <div className="lut-target">
@@ -503,6 +512,8 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         items={focusList}
         focus={focus}
         preview={preview}
+        strength={strength}
+        onStrengthChange={setStrength}
         onMove={zoomMove}
         onClose={() => setZoomOpen(false)}
       />

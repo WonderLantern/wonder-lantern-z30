@@ -31,10 +31,19 @@ export function decodeGrid(gridB64: string, size: number): PvGrid {
   return { grid: Float32Array.from(bytes), n: size };
 }
 
-/** 原图层 / LUT 层像素：无网格时返回原图副本（旧 pvAfter=null 画原图）。 */
-export function applyLutToPixels(src: PixSrc, grid: PvGrid | null): Uint8ClampedArray {
+/** 原图层 / LUT 层像素：无网格时返回原图副本（旧 pvAfter=null 画原图）。
+    strength ∈ [0,1]（默认 1）：输出 = 原图 + (全强度结果 − 原图) × strength，
+    让预览能看同一滤镜的不同强度（缩略图恒用默认全强度）。 */
+export function applyLutToPixels(src: PixSrc, grid: PvGrid | null, strength = 1): Uint8ClampedArray {
   if (!grid) return new Uint8ClampedArray(src.data);
-  return applyTrilinear(src.data, grid.grid, grid.n);
+  const out = applyTrilinear(src.data, grid.grid, grid.n);
+  const k = Math.max(0, Math.min(1, strength));
+  if (k >= 1) return out;
+  const mixed = new Uint8ClampedArray(out.length);
+  for (let i = 0; i < out.length; i++) {
+    mixed[i] = src.data[i] + (out[i] - src.data[i]) * k;
+  }
+  return mixed;
 }
 
 /** 缩略图：照片中心 cover 裁切缩到 192×128（旧 pvAdd 的 canvas cover-crop）。

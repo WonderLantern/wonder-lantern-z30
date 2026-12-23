@@ -10,6 +10,10 @@ import type { BuiltinLut, LutSlot } from '../../bridge/types';
 
 export const LUT_SLOTS = 16;
 
+/** 预览滤镜强度档位（0..1，UI 显示百分比；目检三轮新增）：
+    缩略图恒用全强度，只有预览卡与放大弹窗按此档混合。 */
+export const LUT_STRENGTHS: readonly number[] = [0.25, 0.5, 0.75, 1];
+
 /** 两位零填充（LUT02、徽标序号）。 */
 export function pad2(n: number): string {
   return String(n).padStart(2, '0');
