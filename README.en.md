@@ -292,6 +292,10 @@ Topic documents are mostly in Chinese; this English README covers the same conte
 
 Thanks to everyone who has [contributed code](https://github.com/WonderLantern/wonder-lantern-z30/graphs/contributors), [reported issues and shared ideas](https://github.com/WonderLantern/wonder-lantern-z30/issues?q=is%3Aissue) or tested on a camera.
 
+<a href="https://github.com/WonderLantern/wonder-lantern-z30/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=WonderLantern/wonder-lantern-z30&max=100" alt="Code contributors">
+</a>
+
 ## License
 
 - **Project identity:** this project belongs to the **WonderLantern** organization and is an independent project, not supported or endorsed by Nikon.
@@ -299,3 +303,12 @@ Thanks to everyone who has [contributed code](https://github.com/WonderLantern/w
 - **Added glyphs:** the glyphs converted from Noto fonts are under the [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt).
 - **Per-file terms:** each file's SPDX tag and the list above decide.
 - **Nikon:** nothing here grants rights to Nikon firmware, Nikon resources or trademarks.
+
+## Star history
+
+<a href="https://star-history.com/#WonderLantern/wonder-lantern-z30&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WonderLantern/wonder-lantern-z30&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=WonderLantern/wonder-lantern-z30&type=Date" alt="Star history chart" width="600">
+  </picture>
+</a>

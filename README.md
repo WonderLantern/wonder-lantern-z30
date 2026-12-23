@@ -293,6 +293,10 @@ SD 卡根目录/
 
 感谢所有[贡献代码](https://github.com/WonderLantern/wonder-lantern-z30/graphs/contributors)、[提交问题与建议](https://github.com/WonderLantern/wonder-lantern-z30/issues?q=is%3Aissue)以及参与实机测试的朋友。
 
+<a href="https://github.com/WonderLantern/wonder-lantern-z30/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=WonderLantern/wonder-lantern-z30&max=100" alt="代码贡献者头像">
+</a>
+
 ## 许可
 
 - **项目身份：** 本项目属于 **WonderLantern** 组织，是独立项目，不代表 Nikon 支持或认可。
@@ -300,3 +304,12 @@ SD 卡根目录/
 - **补字字形：** 由 Noto 字体转换的补字字形按 [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt) 授权。
 - **以文件为准：** 各文件以 SPDX 标记和上述清单为准。
 - **不涉及的权利：** 本项目许可证不授予 Nikon 固件、原厂资源或商标的任何权利。
+
+## Star 走势
+
+<a href="https://star-history.com/#WonderLantern/wonder-lantern-z30&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WonderLantern/wonder-lantern-z30&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=WonderLantern/wonder-lantern-z30&type=Date" alt="Star 走势图" width="600">
+  </picture>
+</a>
