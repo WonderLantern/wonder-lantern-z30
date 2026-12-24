@@ -193,7 +193,7 @@ test('点选配方落到全局第一个空闲槽：脚注、槽位架、路径�
   await renderNp3(bridge, (m) => (m === 'inspect_np3_slots' ? okSlots() : null));
   fireEvent.click(tile('经典胶片'));
   expect(screen.getByText(foot(1, 'B01'))).toBeTruthy();
-  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 新写入：经典胶片');
+  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 新写入：Filmic');
   expect(screen.getByText('E:\\Z30\\NP3')).toBeTruthy();
   expect(go().disabled).toBe(false);
 });
@@ -203,7 +203,7 @@ test('卡上已有槽位自动跳过：B01 已有 → 新选落 B02', async () =
   await renderNp3(bridge, (m) => (m === 'inspect_np3_slots' ? okSlots([{ slot: 1, exists: true, title: 'old' }]) : null));
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
   fireEvent.click(tile('经典胶片'));
-  expect(cell(2).getAttribute('aria-label')).toBe('B02 · 新写入：经典胶片');
+  expect(cell(2).getAttribute('aria-label')).toBe('B02 · 新写入：Filmic');
   expect(screen.getByText(foot(1, 'B02'))).toBeTruthy();
 });
 
@@ -275,7 +275,7 @@ test('拖拽 = 插入挤占顺延并取消自动补位；拖回自己无效；�
   fireEvent.drop(cell(5), { dataTransfer: { getData: () => '1' } });
   expect(tile('活力胶片').closest('button')?.querySelector('.np3-badge')?.textContent).toBe('05');
   fireEvent.click(tile('经典胶片'));
-  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 新写入：经典胶片');
+  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 新写入：Filmic');
   expect(cell(1).className).not.toContain('dragging');
 });
 /* ---------- 检查时机与目标 ---------- */
@@ -496,7 +496,7 @@ test('无存储卡时显示提示并回落默认本地目录', async () => {
 });
 /* ---------- 写入 ---------- */
 
-test('单选写入：内置配方按 builtin: 引用与配方原标题写入，回复 np3_slots 刷新为卡上已有，队列清空', async () => {
+test('单选写入：内置配方按 builtin: 引用与配方原标题写入，回复 np3_slots 刷新为卡上已有，队列清空；黄格名字写入前后不变', async () => {
   const bridge = seedNp3();
   const calls: unknown[][] = [];
   bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
@@ -508,12 +508,15 @@ test('单选写入：内置配方按 builtin: 引用与配方原标题写入，�
   render(<CloudColorPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
   fireEvent.click(tile('经典胶片'));
+  // 黄格显示的是写进相机的配方名，不是界面语言的名称
+  expect(cell(1).querySelector('.np3-ss-name')?.textContent).toBe('Filmic');
   fireEvent.click(go());
   await waitFor(() => expect(screen.getByText('已写入 1 个云创色彩预设')).toBeTruthy());
   expect(calls.filter((c) => c[0] === 'convert_cloud_np3')).toEqual([
     ['convert_cloud_np3', 'builtin:filmic', 'E:\\', 1, 'Filmic'],
   ]);
   expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Filmic');
+  expect(cell(1).querySelector('.np3-ss-name')?.textContent).toBe('Filmic');
   expect(screen.getByText(HINT)).toBeTruthy();
   expect(go().disabled).toBe(true);
 });
@@ -866,7 +869,7 @@ test('混合队列：内置与文件可混选；切换页签是纯展示，队�
   fireEvent.click(screen.getByText('我的 .NP3'));
   fireEvent.click(screen.getByText('选择 .NP3 文件…'));
   await waitFor(() => expect(tile('Alpha.np3')).toBeTruthy());
-  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 新写入：经典胶片');
+  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 新写入：Filmic');
   expect(cell(2).getAttribute('aria-label')).toBe('B02 · 新写入：Alpha');
   expect(screen.getByText(foot(2, 'B01–02'))).toBeTruthy();
   // 切回内置页签：队列、槽位架与写入按钮不变

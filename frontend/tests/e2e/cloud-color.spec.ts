@@ -26,11 +26,13 @@ test('① 选内置配方 → B01 新写入 → 写入成功 → 卡上已有', 
   await tileOf(page, '暖琥珀').click()
   await expect(page.locator('.np3-ss-cell.new')).toHaveCount(1)
   await expect(cell(page, 1).locator('.np3-ss-stt')).toHaveText('新写入')
-  await expect(cell(page, 1).locator('.np3-ss-name')).toHaveText('暖琥珀')
+  // 黄格显示写进相机的配方名：写入前后格子的名字不变
+  await expect(cell(page, 1).locator('.np3-ss-name')).toHaveText('Warm Amber')
   await expect(foot(page)).toHaveText('已选 1 / 16 → 写入 B01')
   await writeBtn(page).click()
   await expect(page.getByText('已写入 1 个云创色彩预设')).toBeVisible()
   await expect(cell(page, 1)).toHaveClass(/has/)
+  await expect(cell(page, 1).locator('.np3-ss-stt')).toHaveText('卡上已有')
   await expect(cell(page, 1).locator('.np3-ss-name')).toHaveText('Warm Amber')
   await expect(page.locator('.np3-ss-cell.new')).toHaveCount(0)
 })
@@ -43,7 +45,7 @@ test('② 拖拽 = 插入挤占顺延，成功后自动补位取消，整理压�
   await page.locator('.np3-ss-cell.new').nth(0).dragTo(page.locator('.np3-ss-cell.new').nth(1))
   await expect(page.locator('.np3-ss-cell.new .np3-ss-num')).toHaveText(['02', '03'])
   // 拖拽项落到目标格、原占者顺延（Task 8 单测钉住的语义：B01 拖到 B03 → 黑白顺延 B04）
-  await expect(page.locator('.np3-ss-cell.new .np3-ss-name')).toHaveText(['暖琥珀', '电影青橙'])
+  await expect(page.locator('.np3-ss-cell.new .np3-ss-name')).toHaveText(['Warm Amber', 'Cine Teal'])
   await expect(page.locator('.np3-ss-cap input[type=checkbox]')).not.toBeChecked()
   await page.getByRole('button', { name: '整理' }).click()
   await expect(page.locator('.np3-ss-cell.new .np3-ss-num')).toHaveText(['01', '02'])

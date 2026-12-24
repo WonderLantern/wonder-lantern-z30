@@ -3,7 +3,8 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 预设缩略图网格（原型 lut-layout-v2 的选 LUT 区）：滚动区（不出滚动条；内容放不下
    时底部/顶部渐隐提示还有内容）内的 5 列网格；tile = 缩略图（preview_lut 不可用或
-   网格未到时降级为占位底）+ 槽位号角标 + 名称行（可选第二行 sub，云创页 = 创作者）。
+   网格未到时降级为占位底）+ 槽位号角标 + 名称行（可选第二行 sub：云创页 = 创作者，
+   照片 LUT 页 = 写进相机的名字）。
    左键 = 选入/移出 + 切预览焦点，右键 = 仅预览（切焦点不动队列），无悬浮跟随
    （目检五轮：悬浮切焦点会误触）。搜索框不在本组件里——它在卡片头行（页面渲染），
    这里只按 query 过滤（名称 + title + 可选 sub/keywords）。写入队列的 busy 拦截在
@@ -14,14 +15,15 @@ import { paintPix, type PixSrc } from '../preview/pv';
 import { useMarkMore, skinCls } from './pageSkin';
 import { lutName, pad2 } from './lutState';
 
-/** 缩略图瓦片的来源条目：照片 LUT 页 = 内置预设（BuiltinLut 数组可直接传），
-    云创页 = 内置配方（创作者入 sub，标签入 keywords）。 */
+/** 缩略图瓦片的来源条目：照片 LUT 页 = 内置预设（相机名入 sub），云创页 = 内置配方
+    （创作者入 sub，标签入 keywords）。 */
 interface LutThumbItem {
   id: string;
   zh: string;
   en: string;
   title: string;
-  /** 名称行下方的第二行（云创页 = 创作者）；缺省不渲染，类名 lut-ts。 */
+  /** 名称行下方的第二行（云创页 = 创作者；照片 LUT 页 = 写进相机的名字）；缺省不渲染，
+      空串渲染成不占高度的空元素（云创页没有创作者的配方），类名 lut-ts。 */
   readonly sub?: string;
   /** 搜索的补充匹配文本（云创页 = 创作者 + 标签）；缺省只匹配 zh / en / title。 */
   readonly keywords?: string;

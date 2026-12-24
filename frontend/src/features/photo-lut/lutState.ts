@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* LUT 槽位基础纯函数：两位编号、预设显示名、强度档位与槽位串折叠文案。
+/* LUT 槽位基础纯函数：两位编号、预设显示名与相机名、强度档位与槽位串折叠文案。
    队列分配/压实/拖拽的纯函数在 slotAssign.ts（目检五轮起槽位由队列成员
    绑定，起始槽位机制移除）。 */
 import type { Lang } from '../../i18n/i18n';
@@ -36,8 +36,15 @@ export function foldSlots(slots: readonly number[], lang: Lang, prefix = 'LUT'):
   return parts.join(sep);
 }
 
-/** 预设显示名：中文语言取 zh 名，其余取 en 名（tile 名称行与预览标题共用）。
+/** 预设显示名：中文语言取 zh 名，其余取 en 名（tile 名称行、预览标题与进度行共用）。
     参数放宽为最小形状 {zh, en}——两页的预设类型（内置配方等）都能传。 */
 export function lutName(p: { zh: string; en: string }, lang: Lang): string {
   return lang === 'zh' ? p.zh : p.en;
+}
+
+/** 预设写进相机后显示的名字 = 预设自带的相机名（照片 LUT 页是写进文件头的英文名，
+    云创页是配方原标题），与界面语言无关。相机名缺失（旧版本代码不回 title）时
+    退回界面语言的名字。只用于显示——写入参数仍原样传相机名，缺了由后端回落。 */
+export function lutCameraName(p: { zh: string; en: string; title?: string }, lang: Lang): string {
+  return p.title || lutName(p, lang);
 }

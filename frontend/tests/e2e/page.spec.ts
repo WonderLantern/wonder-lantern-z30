@@ -69,6 +69,39 @@ test('照片 LUT 页的多槽位写入', async ({ page }) => {
   await expect(vis(page.getByRole('button', { name: '写入 LUT' }))).toBeDisabled()
 })
 
+test('照片 LUT：预设下方显示写进相机的名字，槽位架黄格同名', async ({ page }) => {
+  await openApp(page, '#mock+ran')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const drive = page.getByTestId('lut-drive-select')
+  await drive.selectOption('')
+  await drive.selectOption('E:\\')
+  await expect(page.getByText('已有 1 个')).toBeVisible()
+  // 名称行仍是界面语言的名字；第二行是相机里显示的名字
+  // 瓦片锚在相机名上：中文界面它在第二行，英文界面它在名称行——切语言后定位不失效
+  const tile = page.locator('.lut-tile', { hasText: 'Film Look' })
+  await expect(tile.locator('.lut-tn')).toHaveText('电影质感')
+  await expect(tile.locator('.lut-ts')).toHaveText('Film Look')
+  // 第二行不撑破瓦片：文字完整显示，不出省略号
+  const clipped = await tile.locator('.lut-ts').evaluate(el => el.scrollWidth > el.clientWidth)
+  expect(clipped).toBe(false)
+  await tile.click()
+  // 黄格显示相机名——与写入后「卡上已有」格（槽 1 的 Film）读到的是同一个来源
+  const fresh = page.locator('.ss-cell.new')
+  await expect(fresh.locator('.ss-num')).toHaveText('02')
+  await expect(fresh.locator('.ss-name')).toHaveText('Film Look')
+  const cellClipped = await fresh.locator('.ss-name').evaluate(el => el.scrollWidth > el.clientWidth)
+  expect(cellClipped).toBe(false)
+  // 预览卡标题跟随界面语言，不换成相机名
+  await expect(page.locator('.panel.pv .pv-pmeta b')).toHaveText('电影质感')
+  // 切英文：名字与相机名相同的预设不出第二行，黄格仍是相机名
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  await page.getByRole('combobox', { name: '语言' }).selectOption('en')
+  await page.getByRole('button', { name: '✕' }).click()
+  await expect(tile.locator('.lut-tn')).toHaveText('Film Look')
+  await expect(tile.locator('.lut-ts')).toHaveCount(0)
+  await expect(fresh.locator('.ss-name')).toHaveText('Film Look')
+})
+
 test('云创色彩页的卷名与授权', async ({ page }) => {
   await openApp(page, '#mock')
   await page.getByRole('tab', { name: '云创色彩' }).click()

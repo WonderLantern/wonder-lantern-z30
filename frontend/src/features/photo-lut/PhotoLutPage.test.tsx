@@ -120,7 +120,8 @@ function tileName(s: string): HTMLElement {
   return screen.getByText(s, { selector: '.lut-tn' });
 }
 
-/** 槽位架格子：可访问名 = 「LUT 编号 · 状态」（如 LUT02 · 新写入：预设1），按编号取。 */
+/** 槽位架格子：可访问名 = 「LUT 编号 · 状态」（如 LUT02 · 新写入：preset1——带的是
+    写进相机的名字），按编号取。 */
 function slotBtn(n: number): HTMLElement {
   return screen.getByRole('button', { name: new RegExp(`^LUT${String(n).padStart(2, '0')}\\b`) });
 }
@@ -158,7 +159,7 @@ test('卡上槽位已占用时，新选预设自动落到下一空闲槽', async
   await renderLut(bridge, m => (m === 'inspect_card' ? okCard([{ slot: 1, exists: true, title: 'old' }]) : null));
   await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
   fireEvent.click(tileName('预设1'));
-  expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · 新写入：预设1');
+  expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · 新写入：preset1');
   expect(screen.getByText('已选 1 / 16 → 写入 LUT02')).toBeTruthy();
 });
 
@@ -608,10 +609,10 @@ test('拖拽后源槽位不残留 dragging（dragend 可能丢失）：腾出的
   fireEvent.dragStart(slotBtn(3), { dataTransfer: { setData: () => undefined, effectAllowed: 'move' } });
   expect(slotBtn(3).className).toContain('dragging');
   fireEvent.drop(slotBtn(5), { dataTransfer: { getData: () => '3' } });
-  expect(slotBtn(5).getAttribute('aria-label')).toBe('LUT05 · 新写入：预设3');
+  expect(slotBtn(5).getAttribute('aria-label')).toBe('LUT05 · 新写入：preset3');
   // 新滤镜落进腾出的 3 号槽：不得继承源格残留的 dragging
   fireEvent.click(tileName('预设4'));
-  expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · 新写入：预设4');
+  expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · 新写入：preset4');
   expect(slotBtn(3).className).not.toContain('dragging');
 });
 
@@ -753,12 +754,12 @@ test('选中后：缩略图角标与槽位架都显示绑定的槽位号与名�
   expect(tileName('预设1').closest('button')?.querySelector('.lut-badge')?.textContent).toBe('02');
   expect(tileName('预设2').closest('button')?.querySelector('.lut-badge')?.textContent).toBe('03');
   // 槽位架上对应格子标本次写入并带名称
-  expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · 新写入：预设1');
-  expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · 新写入：预设2');
+  expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · 新写入：preset1');
+  expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · 新写入：preset2');
   // 再点已选中的 tile = 取消 + 自动补位压实：预设2 顶到 LUT02
   fireEvent.click(tileName('预设1'));
   expect(tileName('预设2').closest('button')?.querySelector('.lut-badge')?.textContent).toBe('02');
-  expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · 新写入：预设2');
+  expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · 新写入：preset2');
 });
 
 test('搜索框在选 LUT 卡的头行（不在缩略图滚动区内），切到 cube 模式消失', async () => {
@@ -873,4 +874,81 @@ test('互斥说明：槽位架 cap 行显示「照片 LUT 和云创色彩在相�
   await act(async () => { await Promise.resolve(); });
   const note = container.querySelector('.ss-cap > .ss-note');
   expect(note?.textContent).toBe('照片 LUT 和云创色彩在相机里只能开一个。');
+});
+
+/* ---------- 相机名（预设第二行 + 槽位架） ---------- */
+
+test('预设名称行下显示写进相机的名字；预览卡标题仍是界面语言的名字', async () => {
+  const bridge = seedLut();
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
+  // 名称行 = 界面语言的名字，第二行 = 相机里显示的名字
+  expect(tileName('预设1').closest('button')?.querySelector('.lut-tn')?.textContent).toBe('预设1');
+  expect(tileName('预设1').closest('button')?.querySelector('.lut-ts')?.textContent).toBe('preset1');
+  expect(tileName('预设17').closest('button')?.querySelector('.lut-ts')?.textContent).toBe('preset17');
+  fireEvent.click(tileName('预设1'));
+  // 预览卡标题跟随界面语言，不换成相机名
+  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('预设1');
+  // 槽位架黄格显示相机名：与写入后「卡上已有」格读到的是同一个名字
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 新写入：preset1');
+  expect(slotBtn(1).querySelector('.ss-name')?.textContent).toBe('preset1');
+});
+
+test('英文界面：名字与相机名相同的预设不出第二行，不同的照给；相机名缺失也不出', async () => {
+  seedLut();
+  appStore.setState(s => ({
+    ...s,
+    builtinLuts: [
+      { id: 'same', zh: '电影质感', en: 'Film Look', title: 'Film Look', size: 33 },
+      { id: 'diff', zh: '夜景', en: 'Night Cinema', title: 'Night', size: 33 },
+      { id: 'bare', zh: '人像', en: 'Portrait', title: '', size: 33 },
+    ],
+  }));
+  setLang('en');
+  const bridge = baseBridge();
+  bridge.call = vi.fn(async (method: string) => (method === 'inspect_card' ? okCard() : null));
+  setBridgeForTesting(bridge);
+  const { container } = render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  const tiles = Array.from(container.querySelectorAll('.lut-tile'));
+  const subOf = (i: number): string | null => tiles[i]?.querySelector('.lut-ts')?.textContent ?? null;
+  expect(tiles.map(el => el.querySelector('.lut-tn')?.textContent)).toEqual(['Film Look', 'Night Cinema', 'Portrait']);
+  // 与名称行相同的预设不出第二行（没有 .lut-ts 元素）：那一行只放新信息
+  expect(subOf(0)).toBeNull();
+  expect(subOf(1)).toBe('Night');
+  // 相机名缺失时退回界面语言的名字——与名称行相同，同样不出第二行
+  expect(subOf(2)).toBeNull();
+  fireEvent.click(tiles[1] as HTMLElement);
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · new: Night');
+  fireEvent.click(tiles[0] as HTMLElement);
+  expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · new: Film Look');
+  fireEvent.click(tiles[2] as HTMLElement);
+  expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · new: Portrait');
+});
+
+test('写入完成后格子从「新写入」变「卡上已有」，名字不变；写进卡的仍是预设自带的相机名', async () => {
+  const bridge = seedLut();
+  const calls: unknown[][] = [];
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
+    calls.push([method, ...(callArgs ?? [])]);
+    if (method === 'inspect_card') return okCard();
+    if (method === 'convert_builtin_lut') {
+      // 回复标题与卡上槽位标题 = 写入参数里的相机名（实参第 4 项）
+      const slot = Number(callArgs?.[2]);
+      const title = String(callArgs?.[3]);
+      return { ok: true, title, lut_slots: [{ slot, exists: true, title }] };
+    }
+    return null;
+  });
+  render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(tileName('预设1'));
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 新写入：preset1');
+  expect(slotBtn(1).querySelector('.ss-name')?.textContent).toBe('preset1');
+  fireEvent.click(screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement);
+  await waitFor(() => expect(screen.getByText('已写入 1 个 LUT')).toBeTruthy());
+  expect(calls.filter(c => c[0] === 'convert_builtin_lut')).toEqual([
+    ['convert_builtin_lut', 'p1', 'E:\\', 1, 'preset1', true, false],
+  ]);
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：preset1');
+  expect(slotBtn(1).querySelector('.ss-name')?.textContent).toBe('preset1');
 });

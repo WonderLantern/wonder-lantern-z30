@@ -347,7 +347,8 @@ test('槽位架三种状态：空槽位虚线、卡上已有灰标、本次写�
   await expect(fresh).toHaveCount(1)
   await expect(cell(2)).toHaveClass(/new/)
   await expect(cell(2).locator('.ss-stt')).toHaveText('新写入')
-  await expect(cell(2).locator('.ss-name')).toHaveText('电影质感')
+  // 黄格显示写进相机的名字（卡上已有格读到的也是它）
+  await expect(cell(2).locator('.ss-name')).toHaveText('Film Look')
   await expect(cell(2).locator('.ss-num')).toHaveText('02')
   // 琥珀内描边 + 新写入标签琥珀底
   const th = await cell(2).locator('.ss-th').evaluate(el => getComputedStyle(el).boxShadow)
@@ -488,8 +489,8 @@ test('点击黄格 = 取消滤镜，空格与卡上格点击无反应，脚注�
 
 test('右键 = 仅预览：焦点蓝描边、队列不动、悬浮不切焦点', async ({ page }) => {
   await openLut(page, '#mock')
-  // 瓦片 locator 一律收窄到 .lut-tile：选中后槽位架格子的可访问名也含滤镜名，
-  // getByRole('button', { name }) 会歧义
+  // 瓦片 locator 一律收窄到 .lut-tile：选中后槽位架格子的可访问名也含相机名
+  // （瓦片第二行也是它），getByRole('button', { name }) 会歧义
   const tileOf = (name: string): Locator => page.locator('.lut-tile', { hasText: name })
   await tileOf('夜景').click({ button: 'right' })
   // 预览切到夜景（对比帧出现、角标在位），队列不动、无弹窗
@@ -537,9 +538,9 @@ test('拖拽 = 插入挤占顺延，成功后自动补位勾选被取消，拖�
   // 拖 LUT02 → LUT03：不是交换，而是插入挤占——电影质感落 03，夜景顺延到 04
   await page.locator('.ss-cell.new').nth(0).dragTo(page.locator('.ss-cell.new').nth(1))
   await expect(page.locator('.ss-cell.new').nth(0).locator('.ss-num')).toHaveText('03')
-  await expect(page.locator('.ss-cell.new').nth(0).locator('.ss-name')).toHaveText('电影质感')
+  await expect(page.locator('.ss-cell.new').nth(0).locator('.ss-name')).toHaveText('Film Look')
   await expect(page.locator('.ss-cell.new').nth(1).locator('.ss-num')).toHaveText('04')
-  await expect(page.locator('.ss-cell.new').nth(1).locator('.ss-name')).toHaveText('夜景')
+  await expect(page.locator('.ss-cell.new').nth(1).locator('.ss-name')).toHaveText('Night')
   // 裁定：拖拽产生的空位用户自己管 → 自动补位勾选自动取消
   await expect(page.locator('.ss-cap input[type="checkbox"]')).not.toBeChecked()
   // 拖到后面的空槽（LUT05）= 原槽留洞（02、04 空）

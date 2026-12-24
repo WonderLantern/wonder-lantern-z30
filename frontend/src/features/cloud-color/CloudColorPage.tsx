@@ -9,8 +9,9 @@
    挂载（hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页存活一致。
    队列模型：待写入项（内置配方引用或 .NP3 文件路径）各自绑定槽位（全局第一个
    空闲槽分配，涵盖补洞与尾部追加）；取消后按「自动补位」勾选决定是否压实；
-   拖拽 = 插入挤占顺延（slotAssign.ts）。缩略图与预览数据来自 useLutPreview
-   （preview_lut 逐项取回，全部项按 file 引用取网格）。 */
+   拖拽 = 插入挤占顺延（slotAssign.ts）。槽位架黄格显示写进相机的名字（配方原标题，
+   lutCameraName）——与「卡上已有」格读到的是同一个；瓦片名称行与预览标题仍是配方名。
+   缩略图与预览数据来自 useLutPreview（preview_lut 逐项取回，全部项按 file 引用取网格）。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi, has, msgOf, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, Np3SlotInfo } from '../../bridge/types';
@@ -32,7 +33,7 @@ import { LutSlotRack } from '../photo-lut/LutSlotRack';
 import { LutThumbGrid } from '../photo-lut/LutThumbGrid';
 import { LutZoomModal } from '../photo-lut/LutZoomModal';
 import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from '../photo-lut/slotAssign';
-import { foldSlots, lutName, pad2 } from '../photo-lut/lutState';
+import { foldSlots, lutCameraName, lutName, pad2 } from '../photo-lut/lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from '../photo-lut/useLutPreview';
 import type { PixSrc } from '../preview/pv';
 import { Np3FileList } from './Np3FileList';
@@ -337,13 +338,20 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
     return { slot: k + 1, exists: !!s?.exists, title: s?.title };
   });
   const usedSlots = slotItems.filter(s => s.exists).length;
-  /** 队列成员显示名（槽位架与进度）：内置配方名或文件相机名。 */
+  /** 队列成员显示名（进度行、结果回落）：内置配方名或文件相机名。 */
   const nameOf = useCallback((id: string): string => {
     const p = builtinNp3.find(x => x.ref === id);
     if (p) return lutName(p, lang);
     const f = files.find(g => g.path === id);
     return f ? fileDisplayName(f) : id;
   }, [builtinNp3, files, lang]);
+  /** 队列成员写进卡后的名字（槽位架黄格）：内置配方 = 配方原标题，文件 = 文件相机名。
+      与「卡上已有」格读到的是同一个名字——配方带了原标题时，写入前后格子文字不变
+      （原标题缺失的旧版本后端退回界面语言名，写入后以卡上标题为准）。 */
+  const cameraNameOf = useCallback((id: string): string => {
+    const p = builtinNp3.find(x => x.ref === id);
+    return p ? lutCameraName(p, lang) : nameOf(id);
+  }, [builtinNp3, lang, nameOf]);
   /** 写入参数里的相机名：内置 = 配方原标题；文件 = 输入框当前值（不 trim）。 */
   const writeTitleOf = useCallback((id: string): string => {
     const p = builtinNp3.find(x => x.ref === id);
@@ -538,7 +546,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
         ns="np3"
         slotsInfo={slotItems}
         queue={queue}
-        nameOf={nameOf}
+        nameOf={cameraNameOf}
         thumbOf={thumbOf}
         cardThumbOf={cardThumbOf}
         canThumb={canThumb}

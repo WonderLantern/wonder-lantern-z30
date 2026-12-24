@@ -9,7 +9,9 @@
    （hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页存活一致。
    缩略图与预览数据来自 useLutPreview（preview_lut 批量取网格）。
    队列模型：待写入滤镜各自绑定槽位（全局第一个空闲槽分配，涵盖补洞与尾部追加）；
-   取消后按「自动补位」勾选决定是否压实；拖拽 = 插入挤占顺延（slotAssign.ts）。 */
+   取消后按「自动补位」勾选决定是否压实；拖拽 = 插入挤占顺延（slotAssign.ts）。
+   名字分两处：瓦片名称行、预览标题、进度行用界面语言的名字；瓦片名称行下的第二行
+   与槽位架黄格用写进相机的名字（lutCameraName）——与「卡上已有」格读到的是同一个。 */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { callApi, has, msgOf, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, LutSlot } from '../../bridge/types';
@@ -31,7 +33,7 @@ import { LutSlotRack } from './LutSlotRack';
 import { LutThumbGrid } from './LutThumbGrid';
 import { LutZoomModal } from './LutZoomModal';
 import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from './slotAssign';
-import { foldSlots, lutName, pad2 } from './lutState';
+import { foldSlots, lutCameraName, lutName, pad2 } from './lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
 import type { PixSrc } from '../preview/pv';
 
@@ -283,12 +285,28 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     return { slot: k + 1, exists: !!s?.exists, title: s?.title };
   });
   const usedSlots = slotItems.filter(s => s.exists).length;
-  /** 队列成员显示名（槽位架）：内置预设名或 cube 卷名。 */
+  /** 队列成员显示名（进度行、结果回落）：界面语言的预设名或 cube 卷名。 */
   const nameOf = useCallback((id: string): string => {
     if (id === 'cube') return title.trim() || cubeInfo?.stem || cubeInfo?.name || 'cube';
     const p = builtinLuts.find(x => x.id === id);
     return p ? lutName(p, lang) : id;
   }, [builtinLuts, lang, title, cubeInfo]);
+  /** 队列成员写进卡后的名字（槽位架黄格）：内置预设 = 相机里显示的名字，cube = 卷名。
+      与「卡上已有」格读到的是同一个名字——预设带了相机名时，写入前后格子文字不变
+      （相机名缺失的旧版本后端退回界面语言名，写入后以卡上标题为准）。 */
+  const cameraNameOf = useCallback((id: string): string => {
+    const p = builtinLuts.find(x => x.id === id);
+    return p ? lutCameraName(p, lang) : nameOf(id);
+  }, [builtinLuts, lang, nameOf]);
+  /** 缩略图条目：名称行下多一行写进相机的名字。与名称行相同（英文界面下多数预设
+      如此）或相机名缺失时不给第二行——那一行只放新信息。 */
+  const thumbItems = useMemo(
+    () => builtinLuts.map(p => {
+      const camera = lutCameraName(p, lang);
+      return { ...p, sub: camera !== lutName(p, lang) ? camera : undefined };
+    }),
+    [builtinLuts, lang],
+  );
   /** 卡上已有槽位的缩略图：卡上 LUT 标题与某个内置预设的标题一致时取该预设的图；
       其余（cube 写入的、别的版本写的）效果未知，不画。 */
   const cardThumbOf = useCallback((cardTitle: string): PixSrc | null => {
@@ -312,6 +330,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
       const m = items[i];
       const cur = m.slot;
       const isCube = m.id === 'cube';
+      // 进度行用界面语言的显示名（与瓦片名称行一致）；下面传的相机名才是写进卡的那个
       const itemName = isCube ? nameOf('cube') : nameOf(m.id);
       if (multi) setProg({ cur: i, total: items.length, name: itemName });
       const r = await callApi(
@@ -381,7 +400,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
       {mode === 'builtin' ? (
         <>
           <LutThumbGrid
-            luts={builtinLuts}
+            luts={thumbItems}
             slotOf={slotOf}
             focusId={focus?.kind === 'builtin' ? focus.ref : ''}
             query={query}
@@ -491,7 +510,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
       <LutSlotRack
         slotsInfo={slotItems}
         queue={writeQueue}
-        nameOf={nameOf}
+        nameOf={cameraNameOf}
         thumbOf={thumbOf}
         cardThumbOf={cardThumbOf}
         capNote={t('lut_mutual')}
