@@ -9,7 +9,6 @@
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/platform-Nikon%20Z30%20C%201.20-black?style=flat-square" alt="Platform: Nikon Z30 C 1.20">
-  <img src="https://img.shields.io/badge/QQ%E7%BE%A4-1134317265-12b7f5?style=flat-square" alt="QQ群 1134317265">
 </p>
 
 # Wonder Lantern Z30
@@ -23,10 +22,6 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 > [!TIP]
 > ### 📖 [GUI packaging tutorial →](docs/gui-tutorial.en.md) · 🎨 [Photo LUT tutorial (ZH) →](docs/lut-tutorial.md) · 🌈 [Cloud Color (.NP3) guide (ZH) →](docs/cloud-color.md) · 🔊 [Custom shutter sound tutorial (ZH) →](docs/shutter-sound-tutorial.md)
 > New here? Follow it step by step: download the packaging program → select your SD card to auto-check the loader → build and flash the loader / write the feature card file. The program also has **Photo LUT** (34 curated 3D LUTs, or your own `.cube`), **Cloud Color** (16 Nikon Imaging Cloud recipes, or your own `.NP3`), both with a preview on photos, and **Shutter sound**.
-
-> [!NOTE]
-> ### 💬 Community & Support QQ Group: `1134317265`
-> Join QQ group **1134317265** to discuss usage, share LUTs/shutter sounds, report bugs, or get recovery help if something goes wrong during flashing.
 
 > [!IMPORTANT]
 > ### 💾 SD card filesystem (exFAT / FAT32)

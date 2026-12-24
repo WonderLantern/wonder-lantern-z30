@@ -9,7 +9,6 @@
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/platform-Nikon%20Z30%20C%201.20-black?style=flat-square" alt="Platform: Nikon Z30 C 1.20">
-  <img src="https://img.shields.io/badge/QQ%E7%BE%A4-1134317265-12b7f5?style=flat-square" alt="QQ群 1134317265">
 </p>
 
 # Wonder Lantern Z30
@@ -23,10 +22,6 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 > [!TIP]
 > ### 📖 [图形界面打包教程 →](docs/gui-tutorial.md) · 🛠️ [从源码构建卡文件教程 →](docs/source-build-tutorial.md) · 🎨 [照片 LUT 教程 →](docs/lut-tutorial.md) · 🌈 [云创色彩（.NP3）教程 →](docs/cloud-color.md) · 🔊 [自定义快门声音教程 →](docs/shutter-sound-tutorial.md)
 > 第一次使用？跟着教程一步步完成：下载打包程序 → 选择 SD 卡盘符自动校验加载器 → 打包并刷入加载器 / 写入功能卡文件。打包程序同时内置 **「照片 LUT」**（34 款精选 3D LUT 预设，也可导入 `.cube`）、**「云创色彩」**（16 个尼康云创配方，也可导入 `.NP3`）与 **「快门声音」**（支持 MP3/WAV/M4A 拖拽裁剪、8 kHz 试听与一键写卡），前两项都能先在照片上预览效果。
-
-> [!NOTE]
-> ### 💬 QQ 交流与反馈群：`1134317265`
-> 欢迎加入 Wonder Lantern Z30 交流群（**1134317265**）：讨论玩法、分享 LUT 与快门声、反馈 Bug——**刷机遇到问题或不小心“成砖”了也可以进群求助**。
 
 > [!IMPORTANT]
 > ### 💾 SD 卡文件系统说明（exFAT / FAT32）

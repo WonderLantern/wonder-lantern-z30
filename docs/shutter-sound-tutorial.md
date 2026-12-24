@@ -141,4 +141,4 @@ SD 卡根目录/
 python tools/prepare_wav.py input.wav output/SHUTTER.WAV
 ```
 
-关于固件端 WAV 校验规范、配置文件与技术细节，见 [自定义电子快门声音技术说明](shutter-sound.md)。制作或使用中遇到问题，也欢迎加入 QQ 群 **`1134317265`** 交流反馈。
+关于固件端 WAV 校验规范、配置文件与技术细节，见 [自定义电子快门声音技术说明](shutter-sound.md)。制作或使用中遇到问题，也欢迎到 [GitHub Issues](https://github.com/WonderLantern/wonder-lantern-z30/issues) 交流反馈。

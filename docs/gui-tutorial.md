@@ -15,7 +15,7 @@
 > - 🎨 照片 3D LUT（内置 34 款精选胶片/机身模拟预设，支持批量写入 16 个槽位）：见 **[照片 LUT 制作与使用教程](lut-tutorial.md)**
 > - 🌈 云创色彩（内置 16 个尼康云创配方，也可导入自己的 `.NP3`）：见 **[云创色彩教程](cloud-color.md)**
 > - 🔊 自定义电子快门声音（MP3/WAV/M4A 拖拽裁剪、8 kHz 试听、一键写卡）：见 **[自定义快门声音制作与使用教程](shutter-sound-tutorial.md)**
-> - 💬 使用交流、反馈 Bug 或刷机“成砖”求助：欢迎加入 QQ 群 **`1134317265`**
+> - 💬 使用交流、反馈 Bug 或刷机“成砖”求助：欢迎到 [GitHub Issues](https://github.com/WonderLantern/wonder-lantern-z30/issues) 提出
 
 ## 整体流程
 
@@ -167,6 +167,6 @@ WonderLanternZ30/
 | Windows：双击没反应或闪退 | 确认已完整解压，系统装有 Microsoft Edge WebView2 运行时 |
 | macOS：提示“无法打开”或“已损坏” | 程序没有签名，按第 1.3 节右键 → 打开，或去掉隔离属性 |
 | Linux：启动报 `libnss3.so` 等找不到 | 用包管理器装上 NSS（`libnss3`）。在终端运行程序可以看到缺少哪个库 |
-| 刷机遇到异常 / 需要排查或“救砖” | 先确认能否进入 **设定菜单 → 固件版本** 刷回原版 `Z_30_0120.bin`；同时欢迎加入 QQ 群 **`1134317265`** 反馈与求助 |
+| 刷机遇到异常 / 需要排查或“救砖” | 先确认能否进入 **设定菜单 → 固件版本** 刷回原版 `Z_30_0120.bin`；同时欢迎到 [GitHub Issues](https://github.com/WonderLantern/wonder-lantern-z30/issues) 反馈与求助 |
 
 更多细节（命令行打包、从源码运行）见 [离线构建指引](../PATCH_GUIDE.md)。
