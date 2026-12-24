@@ -30,37 +30,46 @@ from . import ptp_xfer as px
 ROOT = Path(__file__).resolve().parents[4]
 MODULE = ROOT / 'research' / 'detect' / 'modules' / 'dsp_log'
 LOAD_SIZE = 32
+RING = ('-DRING', '-DFRAME_EVERY=15')     # the newest frames, about two a second
 
 
-def logger_blob():
-    """card_start at offset 0; needs arm-none-eabi-gcc."""
+def logger_blob(*flags):
+    """card_start at offset 0; needs arm-none-eabi-gcc. FLAGS: RING keeps the newest frames."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'dsp_card.bin'
-        subprocess.run(['sh', str(MODULE / 'build.sh'), str(out), '-DCARD', '-Wl,-e,card_start'], check=True,
+        subprocess.run(['sh', str(MODULE / 'build.sh'), str(out), '-DCARD', '-Wl,-e,card_start', *flags], check=True,
                        stdout=subprocess.DEVNULL)
         return out.read_bytes()
 
 
-def add(plan, blob):
+def add(plan, blob, name='dsp_log', store=False, data=()):
+    """data: up to two more pieces that card_start gets the addresses of, after the window."""
     if not plan.card:
-        raise ValueError('The DSP log patch exists only as an SD card build')
-    dsp_hook.add(plan)
+        raise ValueError(f'The {name} patch exists only as an SD card build')
+    dsp_hook.add(plan, eyes=bool(data))
     plan.alloc(bytes((-plan.address) % 8))           # the blob's bss is 8-byte aligned relative to its start
     logger = plan.alloc(blob)
+    at = []
+    for piece in data:
+        plan.alloc(bytes(-plan.address % 32))
+        at.append(plan.alloc(piece))
+    plan.alloc(bytes(-plan.address % 8))
     window = plan.alloc(bytes(8))
-    start = plan.alloc(bytes(LOAD_SIZE))
+    size = LOAD_SIZE + 12 * len(at)
+    start = plan.alloc(bytes(size))
     plan.put(start, assemble(f'''
         push {{r4, lr}};
         {c('r0', window)}
+        {' '.join(c(f'r{i}', a) for i, a in enumerate(at, 1))}
         {c('r12', logger | 1)}
         blx r12;
         pop {{r4, pc}};
-    ''', start, LOAD_SIZE))
+    ''', start, size))
     plan.on_load(start)
-    info = px.add(plan, trace_window=window)
-    plan.features['dsp_log'] = dict(logger=hex(logger), logger_bytes=len(blob), window=hex(window),
+    info = px.add(plan, trace_window=window, store=store)
+    plan.features[name] = dict(logger=hex(logger), logger_bytes=len(blob), window=hex(window),
                                     on_load=hex(start), hooks=plan.features['dsp_hook'], ptp_xfer=info)
-    return plan.features['dsp_log']
+    return plan.features[name]
 
 
 def build_patch(source, resident, blob=None):

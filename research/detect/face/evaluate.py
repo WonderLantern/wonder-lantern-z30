@@ -35,7 +35,7 @@ def kernel_check(model, blob, dataset, count):
     wrong = largest = total = 0
     for i in range(count):
         frame = torch.from_numpy(dataset[i * 97][0])[None].float()
-        x = torch.round(fn.to_input(frame, model.size).double() / fn.STEP) * fn.STEP    # float32 misrounds exact halves
+        x = torch.round(fn.to_input(frame, model).double() / fn.STEP) * fn.STEP    # float32 misrounds exact halves
         with torch.no_grad():
             want = [np.round((o[0].permute(1, 2, 0).double().numpy() - lo) / (hi - lo) * 255).astype(int) for o in model.cpu().double()(x)]
         emu = qnn.Emu(code, syms)
@@ -54,7 +54,7 @@ def sheet(model, dataset, threshold, path, device):
     for n in range(16):
         frame, truth = dataset[n * 199 + 7]
         with torch.no_grad():
-            found = fn.detect(model(fn.to_input(torch.from_numpy(frame)[None].to(device).float(), model.size)), model.size)[0]
+            found = fn.detect(model(fn.to_input(torch.from_numpy(frame)[None].to(device).float(), model)), model.size)[0]
         im = Image.fromarray(frame).convert('RGB')
         draw = ImageDraw.Draw(im)
         for b in truth[truth[:, 4] == 0]:

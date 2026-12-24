@@ -33,6 +33,9 @@ CONFIGS = {
     's192w': ((192, 128), (12, 40, 72), (1, 2)),
     's192d': ((192, 128), (12, 32, 64), (2, 4)),
     's192x': ((192, 128), (24, 48, 96), (2, 3)),     # about twice the time: what a larger budget would buy
+    # the whole 384 x 256 frame, 4 x 4 pixels as 16 channels, and a separable first layer: no more work than s192
+    's384': ((192, 128), (16, 32, 72), (2, 2)),
+    's384w': ((192, 128), (24, 32, 72), (2, 2)),
     # teachers, never on the camera
     't144': ((144, 96), (64, 160, 320), (4, 4)),
     't192': ((192, 128), (64, 160, 320), (4, 4)),
@@ -120,10 +123,14 @@ class FaceNet(nn.Module):
         super().__init__()
         self.config = config
         self.size, (c1, c2, c3), blocks = CONFIGS[config]
+        self.inputs = 16 if config.startswith('s384') else 4
         self.steps = []                         # (name, kind, inputs), in the order they run
         self.layers = nn.ModuleDict()
-        self._add('stem', Conv(4, c1, 3, 2), 'input')
-        last = 'stem'
+        if self.inputs == 16:
+            last = self._dwsep('stem', 'input', 16, c1, 2)
+        else:
+            self._add('stem', Conv(4, c1, 3, 2), 'input')
+            last = 'stem'
         for stage, (ic, oc, n) in enumerate(((c1, c2, blocks[0]), (c2, c3, blocks[1])), 1):
             last = self._dwsep(f's{stage}_0', last, ic, oc, 2)
             for i in range(1, n + 1):
@@ -194,12 +201,12 @@ class FaceNet(nn.Module):
                 layer = self.layers[name]
                 o.update(oc=layer.conv.out_channels, stride=layer.conv.stride[0], dil=layer.conv.dilation[0], **layer.integers())
             ops.append(o)
-        return dict(name=self.config, shape=(h // 2, w // 2, 4), ops=ops, outputs=['head3', 'head4'])
+        return dict(name=self.config, shape=(h // 2, w // 2, self.inputs), ops=ops, outputs=['head3', 'head4'])
 
     def cost(self):
         """(million multiply-accumulates, estimated ms of pure CPU at 400 MHz), with the cycles per
         multiply-accumulate measured on the camera (docs/subject-detect-research.md)."""
-        shape = {'input': (4, self.size[1] // 2, self.size[0] // 2)}
+        shape = {'input': (self.inputs, self.size[1] // 2, self.size[0] // 2)}
         macs = cycles = 0
         for name, kind, ins in self.steps:
             c, h, w = shape[ins[0]]
@@ -215,8 +222,11 @@ class FaceNet(nn.Module):
         return macs / 1e6, cycles * 1.06 / 400e3
 
 
-def to_input(frames, size):
-    """uint8-valued 384 x 256 frames (n, 256, 384), float -> network input, as qnn_prep_frame does."""
+def to_input(frames, model):
+    """uint8-valued 384 x 256 frames (n, 256, 384), float -> the network's input, as qnn_prep_frame does."""
+    size = model.size
+    if model.inputs == 16:
+        return F.pixel_unshuffle(frames[:, None], 4) * STEP
     if size == (192, 128):
         s = frames[:, 0::2, 0::2] + frames[:, 0::2, 1::2] + frames[:, 1::2, 0::2] + frames[:, 1::2, 1::2]
     else:

@@ -37,14 +37,14 @@ class FaceNetTest(unittest.TestCase):
                 model.layers[h].conv.weight.mul_(20)
         for _ in range(12):
             w, h = model.size
-            model(torch.randint(0, 256, (4, 4, h // 2, w // 2)) * self.net.STEP)
+            model(torch.randint(0, 256, (4, model.inputs, h // 2, w // 2)) * self.net.STEP)
         return model.eval().fuse()
 
     def test_quantized_network_is_the_integer_one(self):
         for config in (k for k in self.net.CONFIGS if k[0] == 's'):
             model = self.fused(config).double()
             w, h = model.size
-            x = torch.randint(0, 256, (2, 4, h // 2, w // 2)).double() * self.net.STEP
+            x = torch.randint(0, 256, (2, model.inputs, h // 2, w // 2)).double() * self.net.STEP
             with torch.no_grad():
                 ours = model(x)
             reference = self.train.quantized_run(model, x)
@@ -85,7 +85,7 @@ class FaceNetTest(unittest.TestCase):
                 path = Path(tmp) / 'face.qnn'
                 self.train.export(model, path)
                 blob, (w, h) = path.read_bytes(), model.size
-                x = np.random.default_rng(0).integers(0, 256, (h // 2, w // 2, 4)).astype(np.uint8)
+                x = np.random.default_rng(0).integers(0, 256, (h // 2, w // 2, model.inputs)).astype(np.uint8)
                 emu = qnn.Emu(code, syms)
                 head = np.frombuffer(blob[:64], '<u4')
                 self.assertLess(int(head[3]), 0x40000)
@@ -96,7 +96,7 @@ class FaceNetTest(unittest.TestCase):
 
     def test_input_is_the_cameras(self):
         frame = self.qnn.test_frame()
-        x = self.net.to_input(torch.tensor(frame.astype(np.float32))[None], (144, 96))[0]
+        x = self.net.to_input(torch.tensor(frame.astype(np.float32))[None], self.net.FaceNet('s144'))[0]
         want = self.qnn.prep_frame(frame)
         np.testing.assert_array_equal(torch.round(x / self.net.STEP).permute(1, 2, 0).long().numpy(), want)
 

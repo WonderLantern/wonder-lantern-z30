@@ -37,6 +37,10 @@ REPLY_STOCK = bytes.fromhex('1149 e060 091f 0420')
 PUBLISH = 0x100AD3F0
 PUBLISH_RETURN = 0x100AD3F8
 PUBLISH_STOCK = bytes.fromhex('10b5 4168 8eb0 0446')
+EYES = 0x100ACD86
+EYES_RETURN = 0x100ACD92
+EYES_STOCK = bytes.fromhex('2de9ff4f c14c 0746 d0f88c01')
+EYES_LITERAL = 0xC18A89A8
 ACK = 0x24020008
 
 
@@ -96,6 +100,24 @@ def publish_source():
     '''
 
 
+def eyes_source():
+    return f'''
+        push {{r0, r1, r2, r3, r4, r5, r12, lr}};
+        {_load_cell()}
+        cmp.w r12, #0; beq skip;
+        movs r1, #0;
+        movs r2, #0;
+        movs r3, #3;
+        blx r12;
+        skip: pop {{r0, r1, r2, r3, r4, r5, r12, lr}};
+        push.w {{r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, lr}};
+        movw r4, #{EYES_LITERAL & 0xFFFF}; movt r4, #{EYES_LITERAL >> 16};
+        mov r7, r0;
+        ldr.w r0, [r0, #0x18C];
+        ldr.w pc, ={EYES_RETURN | 1};
+    '''
+
+
 def _stub(plan, site, stock, ret, source, name):
     if plan.image.read(site, len(stock)) != stock:
         raise ValueError(f'Unexpected stock bytes at the {name} site')
@@ -108,7 +130,10 @@ def _stub(plan, site, stock, ret, source, name):
     return code
 
 
-def add(plan):
+def add(plan, eyes=False):
+    """eyes: also the entry of 0x100ACD86(ctx, ..), which picks a face of the finished list and has the coprocessor
+    look for its eyes (push.w {r0-r11,lr}; ldr r4,[pc,..]; mov r7,r0;
+    ldr.w r0,[r0,#0x18C]); it calls cb(ctx, 0, 0, 3)."""
     if plan.image.words(DSP_CELL, 1) != (0,):
         raise ValueError('Mailbox hook cell is not zero in stock data')
     send = _stub(plan, SEND, SEND_STOCK, SEND_RETURN, send_source(), 'dsp-mailbox-send-hook')
@@ -121,4 +146,9 @@ def add(plan):
                  'in the caller task; kind 1 = reply words after they are read; '
                  'kind 2 = publish entry 0x100AD3F0(ctx, 0, 0, 2)',
         dormant='All stock paths run unchanged while the cell is zero')
+    if eyes:
+        if plan.image.words(((EYES + 4 + 4) & ~3) + 0x304, 1) != (EYES_LITERAL,):
+            raise ValueError('Unexpected literal at the eye check')
+        code = _stub(plan, EYES, EYES_STOCK, EYES_RETURN, eyes_source(), 'dsp-eyes-hook')
+        plan.features['dsp_hook'].update(eyes_site=hex(EYES), eyes_code=hex(code))
     return send, reply, publish

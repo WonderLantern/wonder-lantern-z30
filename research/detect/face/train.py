@@ -90,14 +90,19 @@ def loss_of(outs, gts, box_weight=1.5, background=0.75):
     return (score_loss * 2 + box_loss * box_weight) / max(positives, 1)
 
 
-def distill_loss(outs, teacher):
-    """Follow the teacher's scores everywhere and its boxes where it sees a face."""
+def distill_loss(outs, teacher, gts=None):
+    """Follow the teacher's scores everywhere and its boxes where it sees a face. With GTS, not where it
+    sees one on plain background: those are its own mistakes."""
     total = weight = 0.0
     for o, t, stride in zip(outs, teacher, fn.STRIDES):
         logit, want = o[:, 0].float(), t[:, 0].float().sigmoid()
-        total = total + 2 * (F.binary_cross_entropy_with_logits(logit, want, reduction='none') * (want - logit.sigmoid().detach()).abs()).sum()
+        trust = torch.ones_like(want)
+        if gts is not None:
+            index, ignored = assign(gts, o.shape[2:], stride)
+            trust = ((index >= 0) | ignored | (want < 0.2)).float()
+        total = total + 2 * (F.binary_cross_entropy_with_logits(logit, want, reduction='none') * (want - logit.sigmoid().detach()).abs() * trust).sum()
         _, g = fn.iou(fn.boxes_of(o, stride), fn.boxes_of(t, stride))
-        sure = want * (want > 0.2)
+        sure = want * (want > 0.2) * trust
         total = total + 1.5 * ((1 - g) * sure).sum()
         weight = weight + sure.sum()
     return total / weight.clamp(min=1.0)
@@ -151,12 +156,19 @@ def score_detections(dets, truths, smallest=20):
     false = np.sort(scores[kinds == 0])[::-1]
     k = len(dets) // 10
     level = float(false[k]) if len(false) > k else 0.0
+    strict = float(false[len(dets) // 50]) if len(false) > len(dets) // 50 else 0.0
     out = dict(ap50=average_precision(kinds[keep] == 1, scores[keep], len(found)), recall=float((found > level).mean()),
-               threshold=level, faces=len(found))
+               strict=float((found > strict).mean()), threshold=level, faces=len(found))     # strict: one in fifty
     for lo, hi in BUCKETS:
         m = (sizes >= lo) & (sizes < hi)
         out[f'recall_{lo}'] = float((found[m] > level).mean()) if m.any() else 0.0
     return out
+
+
+def overall(row, least=None, slack=0.01):
+    """AP50 and both recalls together; losing medium or large faces against LEAST costs far more than it can win."""
+    value = (row['ap50'] + row['recall'] + row['strict']) / 3
+    return value - (10 * sum(max(0.0, least[k] - slack - row[k]) for k in ('recall_40', 'recall_80')) if least else 0.0)
 
 
 @torch.no_grad()
@@ -164,8 +176,8 @@ def evaluate(model, dataset, device):
     model.eval()
     dets, truths = [], []
     for frames, gts in batches(dataset, 128):
-        with torch.autocast(device.type, torch.bfloat16, enabled=device.type == 'cuda' and not model.layers['stem'].quant):
-            outs = model(fn.to_input(torch.from_numpy(frames).to(device).float(), model.size))
+        with torch.autocast(device.type, torch.bfloat16, enabled=device.type == 'cuda' and not next(iter(model.layers.values())).quant):
+            outs = model(fn.to_input(torch.from_numpy(frames).to(device).float(), model))
         dets += fn.detect(outs, model.size)
         truths += list(gts)
     return score_detections(dets, truths)
@@ -186,7 +198,7 @@ def quantized_run(model, x):
 def export(model, path):
     description = model.qnn_net()
     w, h = model.size
-    x = np.random.default_rng(0).integers(0, 256, (h // 2, w // 2, 4))
+    x = np.random.default_rng(0).integers(0, 256, (h // 2, w // 2, model.inputs))
     blob, info = qnn.pack(description, qnn.run(description, x))        # the hash is of this input
     path.write_bytes(blob)
     return len(blob)
@@ -206,7 +218,12 @@ def main():
     p.add_argument('--background', type=float, default=0.75)
     p.add_argument('--teacher', type=Path)
     p.add_argument('--distill', type=float, default=1.0)
+    p.add_argument('--distrust', action='store_true', help="do not copy the teacher's false alarms")
     p.add_argument('--start', type=Path, help='a best.pt: skip the float training and only quantize it')
+    p.add_argument('--tune', action='store_true', help='train --start further before quantizing it')
+    p.add_argument('--hard', type=Path, help='a file of mine.py: half as many frames again around these places')
+    p.add_argument('--pick', choices=('ap50', 'recall', 'overall'), default='ap50', help='which best goes on to be quantized and exported')
+    p.add_argument('--least', type=Path, help='a model whose recall of medium and large faces must be kept (for overall)')
     p.add_argument('--threads', type=int, default=8)
     p.add_argument('--limit', type=int, help='only this many images of each split')
     a = p.parse_args()
@@ -214,11 +231,12 @@ def main():
     torch.manual_seed(1)
     torch.backends.cudnn.benchmark = True
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    train, val = Wider('train', True, a.limit, a.turn), Wider('dev', False, a.limit)
+    train, val = Wider('train', True, a.limit, a.turn, a.hard), Wider('dev', False, a.limit)
     rounds = len(train) // a.batch
     model = fn.FaceNet(a.config).to(device)
     teacher = load(a.teacher, device) if a.teacher else None
     print(a.config, '%.2f M multiply-accumulates, about %.1f ms' % model.cost(), flush=True)
+    least = evaluate(load(a.least, device), val, device) if a.least else None
     log = (a.out / 'log.jsonl').open('a', encoding='utf-8')
 
     def run(model, epochs, lr, name, decay, warm):
@@ -229,23 +247,24 @@ def main():
         plan = torch.optim.lr_scheduler.LambdaLR(
             opt, lambda s: min((s + 1) / max(warm, 1), 0.02 + 0.98 * (1 + math.cos(math.pi * s / steps)) / 2))
         mean = copy.deepcopy(model).eval()
-        best, kept, step = -1.0, None, 0
+        best, kept, step = dict(ap50=-9.0, recall=-9.0, overall=-9.0), {}, 0
         for epoch in range(1, epochs + 1):
             model.train()
             began, total = time.time(), 0.0
             for frames, gts in batches(train, a.batch, True, a.threads):
                 frames, gts = torch.from_numpy(frames).to(device), torch.from_numpy(gts).to(device)
-                x = fn.to_input(camera_look(frames.float(), a.look), model.size)
+                seen = camera_look(frames.float(), a.look)
+                x = fn.to_input(seen, model)
                 gts[..., :4] *= model.size[0] / 384
-                with torch.autocast(device.type, torch.bfloat16, enabled=device.type == 'cuda' and not model.layers['stem'].quant):
+                with torch.autocast(device.type, torch.bfloat16, enabled=device.type == 'cuda' and not next(iter(model.layers.values())).quant):
                     outs = model(x)
                     guide = None
                     if teacher:
                         with torch.no_grad():
-                            guide = teacher(x)
+                            guide = teacher(fn.to_input(seen, teacher))
                 loss = loss_of(outs, gts, a.box, a.background)
                 if teacher:
-                    loss = loss + a.distill * distill_loss(outs, guide)
+                    loss = loss + a.distill * distill_loss(outs, guide, gts if a.distrust else None)
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
@@ -264,17 +283,27 @@ def main():
             row = dict(phase=name, epoch=epoch, loss=float(total) / rounds, seconds=round(time.time() - began, 1))
             if epoch % 5 == 0 or epoch in (1, epochs) or name == 'quantized':
                 row.update(evaluate(mean, val, device))
-                if row['ap50'] > best:
-                    best, kept = row['ap50'], copy.deepcopy(mean)
-                    torch.save(dict(config=a.config, state=kept.state_dict(), result=row), a.out / ('best.pt' if name == 'float' else 'qat.pt'))
+                values = dict(ap50=row['ap50'], recall=row['recall'], overall=overall(row, least))
+                row['overall'] = values['overall']
+                for by, value in values.items():
+                    if value > best[by]:
+                        best[by], kept[by] = value, copy.deepcopy(mean)
+                        saved = dict(config=a.config, state=mean.state_dict(), result=row)
+                        torch.save(saved, a.out / f"{'best' if name == 'float' else 'qat'}-{by}.pt")
+                        if by == a.pick:
+                            torch.save(saved, a.out / ('best.pt' if name == 'float' else 'qat.pt'))
             print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in row.items()}), flush=True)
             log.write(json.dumps(row) + '\n')
             log.flush()
-        return kept, best
+        return kept[a.pick], best[a.pick]
 
-    if a.start:
+    if a.tune:
+        model.load_state_dict(torch.load(a.start, map_location=device, weights_only=True)['state'])
+        kept, best = run(model, a.epochs, a.lr, 'float', 0.9995, 500)
+    elif a.start:
         kept = load(a.start, device)
-        best = evaluate(kept, val, device)['ap50']
+        row = evaluate(kept, val, device)
+        best = dict(row, overall=overall(row, least))[a.pick]
     else:
         kept, best = run(model, a.epochs, a.lr, 'float', 0.9995, 500)
     final, quantized = kept, best
@@ -283,9 +312,9 @@ def main():
         kept.requires_grad_(True)
         final, quantized = run(kept, a.qat_epochs, a.lr * 0.05, 'quantized', 0.998, 100)
     size = export(final, a.out / 'face.qnn') if a.qat_epochs else 0
-    result = dict(config=a.config, ap50=best, quantized=quantized, bytes=size, args={k: str(v) for k, v in vars(a).items()})
+    result = dict(config=a.config, pick=a.pick, best=best, quantized=quantized, bytes=size, args={k: str(v) for k, v in vars(a).items()})
     (a.out / 'result.json').write_text(json.dumps(result, indent=1) + '\n')
-    print(f'AP50 on dev: float {best:.4f}, quantized {quantized:.4f}; face.qnn {size} bytes', flush=True)
+    print(f'{a.pick} on dev: float {best:.4f}, quantized {quantized:.4f}; face.qnn {size} bytes', flush=True)
 
 
 if __name__ == '__main__':

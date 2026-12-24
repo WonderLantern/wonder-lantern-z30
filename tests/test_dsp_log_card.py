@@ -51,7 +51,7 @@ class DspLogCardTests(unittest.TestCase):
         from tests.test_card_loader import Camera, POOL
         files = {'A:\\Z30\\WL.PATCH': self.blob}
         cam = Camera(self.resident.image, self.functions, files)
-        cam.uc.mem_map(POOL + 0x400000, 0xC00000)        # room for the logger's 8 MiB
+        cam.uc.mem_map(POOL + 0x400000, 0x1000000)       # room for the logger's 16 MiB
         cam.uc.mem_map(IMAGE, 0x200000)
         self.sent, self.responses, self.now = [], [], [5_000_000]
 
@@ -152,7 +152,7 @@ class DspLogCardTests(unittest.TestCase):
         cam.uc.mem_write(pub_ctx, struct.pack('<4I', 99, 0, 0, mode_rec))
         cam.uc.mem_write(pub_ctx + 0x1C, struct.pack('<I', 0x39))
         cam.uc.mem_write(pub_ctx + 0x1C4, struct.pack('<I', 1))
-        cam.uc.mem_write(pub_ctx + 0x1C8, struct.pack('<I9h', 1, 192, 120, 64, 0, 0, 0, 850, 2, -1))
+        cam.uc.mem_write(pub_ctx + 0x1C8, struct.pack('<9h', 192, 120, 64, 0, 0, 0, 850, 2, -1))
         self.now[0] += 4_000
         self.publish(cam, pub_ctx)
         self.send(cam, 0x9100, DETECT, 0)
@@ -184,6 +184,55 @@ class DspLogCardTests(unittest.TestCase):
         self.assertEqual(cmd['full']['ptrs'][1]['data'], bytes(range(64, 128)))
         self.assertEqual((evs[1]['kind'], evs[1]['w']), (1, (0x80009012, 0x77, 0)))
         self.assertEqual(evs[-5]['subjects'], 2)
+
+    def test_ring_goes_on_past_its_end(self):
+        from z30_extensions import card
+        from z30_extensions.features.research import dsp_log
+        stock, type(self).blob = self.blob, card.pack(dsp_log.build_patch(
+            self.eg, self.resident, dsp_log.logger_blob('-DRING', '-DFRAME_EVERY=1'))[0])
+        try:
+            cam = self.boot()
+        finally:
+            type(self).blob = stock
+        det = [0] * 32
+        det[1], det[4], det[6], det[7] = IMAGE + 0x20, 384, 8, 32
+        cam.uc.mem_write(DETECT, struct.pack('<32I', *det))
+        ctx = PARAM + 0x4000
+        cam.uc.mem_write(ctx, struct.pack('<4I', 1, 0, 0, PARAM + 0x3000))
+        reader = runpy.run_path(str(ROOT / 'tools' / 'read_dsp_log.py'), run_name='reader')
+        parse = runpy.run_path(str(ROOT / 'research' / 'detect' / 'parse_dsplog.py'), run_name='parse')
+
+        def read(off, n):
+            return self.trace(cam, off, n)
+
+        def take(count, first):
+            for k in range(first, first + count):
+                cam.uc.mem_write(IMAGE, bytes([k & 0xFF]) * (384 * 8))
+                cam.uc.mem_write(ctx + 0x1C4, struct.pack('<I', 1))
+                cam.uc.mem_write(ctx + 0x1C8, struct.pack('<9h', k, 120, 64, 0, 0, 0, 850, 2, -1))
+                self.now[0] += 33_000
+                self.send(cam, 0x9100, DETECT, 0)
+                self.publish(cam, ctx)
+
+        def content(slots):
+            out = []
+            for number, data in slots:
+                fr = parse['frame_of'](data, 0, w[21], w[22])
+                self.assertEqual(set(fr['pixels']), {number & 0xFF})
+                self.assertEqual(fr['publish']['items'][0]['cx'], number)
+                out.append(number)
+            return out
+        w = struct.unpack('<24I', read(0, 96))
+        cap = w[17]
+        self.assertGreater(cap, 90)
+        take(5, 0)
+        slots, newest = reader['new_frames'](read, -1)
+        self.assertEqual((content(slots), newest), ([0, 1, 2, 3], 3))
+        take(cap + 5, 5)                              # past the end: only the newest are still there
+        slots, newest = reader['new_frames'](read, cap)
+        self.assertEqual((content(slots), newest), (list(range(cap + 1, cap + 9)), cap + 8))
+        cam.uc.mem_write(IMAGE, bytes(4))
+        self.assertEqual(struct.unpack('<I', read(92, 4))[0], cap + 10)
 
     def test_patch_shape(self):
         from z30_extensions.features.modules import dsp_hook

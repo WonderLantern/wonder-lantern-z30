@@ -32,6 +32,11 @@
  *    at once and runs until the tables are full. window[0..1] = {pool, size} is
  *    the PTP 0x9FF7 read window; tools/read_dsp_log.py reads it over USB.
  *
+ *    With -DRING as well the frames wrap around (header word 23 = frames taken so
+ *    far, frame n in slot n % frame_cap; a slot being written has event 0xFFFFFFFF)
+ *    and go on after the event tables are full, so tools/read_dsp_log.py --follow
+ *    can read them for as long as the camera is on.
+ *
  * Layout (pool and file; little endian), header HDR_WORDS words:
  *   "DSPLOG3\0", rec_bytes, nfull, nev, events, last_t_us, prog_region, data_region
  *   (*0xC18087CC / *0xC18087D0), nkeys, ev_off, full_off, ev_cap, full_cap, ev_bytes,
@@ -72,7 +77,14 @@ typedef void *(*pool_alloc_fn)(uint32_t size, uint32_t flags);
 #define HDR_WORDS 24u
 #define HDR (HDR_WORDS * 4u + NKEYS * 8u)
 /* frames: the detector's whole-frame window (0x9100 person / 0x92C0 animal) */
+#ifndef FRAME_EVERY
 #define FRAME_EVERY 30u              /* one in 30 detections: about one frame a second */
+#endif
+#ifdef RING
+#define TABLE_SHARE 64u              /* each table's part of the pool; the rest holds frames */
+#else
+#define TABLE_SHARE 8u
+#endif
 #define FRAME_HDR 0x60u
 #define FRAME_PIX (320u * 256u)
 #define PUB_HDR 0x20u                /* ctx, t_pub, frame_id, skip1, skip2, flags_word, mode, extra_1284 */
@@ -132,6 +144,9 @@ static void live(void)
     h[4] = G.nev < G.ev_cap ? G.nev : G.ev_cap;
     h[5] = G.events; h[6] = G.last_t; h[9] = G.nkeys;
     h[15] = G.nframe < G.frame_cap ? G.nframe : G.frame_cap;
+#ifdef RING
+    h[23] = G.nframe;
+#endif
 }
 
 static uint32_t rd(uint32_t a) { return *(const volatile uint32_t *)a; }
@@ -147,8 +162,12 @@ static void capture(uint32_t ev, uint32_t t, uint32_t w0, uint32_t blk)
         !dram(addr, stride * (h - 1u) + w))
         return;
     uint32_t n = __atomic_fetch_add(&G.nframe, 1u, __ATOMIC_ACQ_REL);
+#ifdef RING
+    n %= G.frame_cap;
+#endif
     if (n >= G.frame_cap) return;
     uint8_t *f = G.frame + n * FRAME_SLOT;
+    *(volatile uint32_t *)f = 0xFFFFFFFFu; barrier();
     uint32_t hd[FRAME_HDR / 4] = { ev, t, w0, addr, w, h, stride, (*SUBJECTS & 0xFFFFu) | *FACE_STATE << 16,
                                    (uint32_t)AF_FACE_BOX[0], (uint32_t)AF_FACE_BOX[1],
                                    (uint32_t)AF_FACE_BOX[2], (uint32_t)AF_FACE_BOX[3] };
@@ -156,7 +175,9 @@ static void capture(uint32_t ev, uint32_t t, uint32_t w0, uint32_t blk)
     for (uint32_t y = 0; y < h; y++)
         copy_words(f + FRAME_HDR + y * w, addr + y * stride, w);
     memset(f + PUB_OFF, 0, PUB_HDR);    /* pub ctx == 0 until the matching 0x100AD3F0 publish fills it */
-    memcpy(f, hd, FRAME_HDR);           /* header last: a reader skips slots with event 0xFFFFFFFF */
+    memcpy(f + 4, hd + 1, FRAME_HDR - 4u);
+    barrier();
+    *(volatile uint32_t *)f = ev;       /* last: a reader skips slots with event 0xFFFFFFFF */
     barrier();
     __atomic_store_n(&G.pending_frame, n, __ATOMIC_RELEASE);
 }
@@ -238,16 +259,20 @@ static void mailbox(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t kind)
     uint32_t key = (kind & 1u) << 31 | (w0 & 0x7FFFFFFFu);
     uint32_t seen = count_key(key ? key : 0x7FFFFFFFu);      /* 0 marks a free slot */
     uint32_t ev = __atomic_fetch_add(&G.nev, 1u, __ATOMIC_ACQ_REL);
+#ifndef RING
     if (ev >= G.ev_cap) goto out;
-    uint32_t fi = 0xFFFFFFFFu;
-    if (seen < FULL_FIRST || seen % FULL_EVERY == 0) {
-        uint32_t f = __atomic_fetch_add(&G.nfull, 1u, __ATOMIC_ACQ_REL);
-        if (f < G.full_cap) { fi = f; full_record(G.full + f * REC_BYTES, ev, w1); }
+#endif
+    if (ev < G.ev_cap) {
+        uint32_t fi = 0xFFFFFFFFu;
+        if (seen < FULL_FIRST || seen % FULL_EVERY == 0) {
+            uint32_t f = __atomic_fetch_add(&G.nfull, 1u, __ATOMIC_ACQ_REL);
+            if (f < G.full_cap) { fi = f; full_record(G.full + f * REC_BYTES, ev, w1); }
+        }
+        uint8_t *e = G.ev + ev * EV_BYTES;
+        put32(e, t); put32(e + 4, kind | (fi != 0xFFFFFFFFu) << 8);
+        put32(e + 8, w0); put32(e + 12, w1); put32(e + 16, w2); put32(e + 20, fi);
+        put32(e + 24, (*SUBJECTS & 0xFFFFu) | *FACE_STATE << 16);
     }
-    uint8_t *e = G.ev + ev * EV_BYTES;
-    put32(e, t); put32(e + 4, kind | (fi != 0xFFFFFFFFu) << 8);
-    put32(e + 8, w0); put32(e + 12, w1); put32(e + 16, w2); put32(e + 20, fi);
-    put32(e + 24, (*SUBJECTS & 0xFFFFu) | *FACE_STATE << 16);
     if (kind == 0) {
         uint32_t blk;
         if (is_refine(w0) && to_arm(w1, BLK, &blk) != 3) {
@@ -290,15 +315,15 @@ static void start(void)
     barrier();
 }
 
-/* An eighth each for events and full records, the rest for frames. */
+/* 1 / TABLE_SHARE each for events and full records, the rest for frames. */
 static int setup(uint32_t bytes)
 {
     G.bytes = bytes;
     G.keys = (volatile uint32_t (*)[2])(G.pool + HDR_WORDS * 4u);
     G.ev = G.pool + HDR;
-    G.ev_cap = (bytes / 8u) / EV_BYTES;
+    G.ev_cap = (bytes / TABLE_SHARE) / EV_BYTES;
     G.full = G.ev + ((G.ev_cap * EV_BYTES + 63u) & ~63u);
-    G.full_cap = (bytes / 8u) / REC_BYTES;
+    G.full_cap = (bytes / TABLE_SHARE) / REC_BYTES;
     G.frame = G.full + ((G.full_cap * REC_BYTES + 63u) & ~63u);
     G.frame_cap = (uint32_t)(G.pool + bytes - G.frame) / FRAME_SLOT;
     return G.full_cap > 0 && G.frame_cap > 0;

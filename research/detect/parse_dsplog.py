@@ -31,6 +31,37 @@ PUB_ITEM = 0x38
 REFINE_NAMES = {0x9140: 'person refine', 0x9340: 'animal refine', 0x9180: 'refine 0x9180'}
 
 
+def frame_of(data, e, pub_off, pub_bytes):
+    """One frame slot at offset E of DATA, or None while the camera was writing it."""
+    h = struct.unpack_from('<24I', data, e)
+    w, hgt = h[4], h[5]
+    pix = data[e + FRAME_HDR:e + FRAME_HDR + w * hgt]
+    if h[0] == 0xFFFFFFFF or len(pix) < w * hgt:
+        return None
+    box = [v - (1 << 32) if v >> 31 else v for v in h[8:12]]
+    pub = None
+    if pub_off and pub_bytes >= PUB_HDR + PUB_LIST and e + pub_off + pub_bytes <= len(data):
+        ph = struct.unpack_from('<8I', data, e + pub_off)
+        if ph[0]:
+            raw_list = data[e + pub_off + PUB_HDR:e + pub_off + PUB_HDR + PUB_LIST]
+            cnt, = struct.unpack_from('<I', raw_list, 0)
+            items = []
+            for j in range(min(cnt, 24)):
+                it = raw_list[4 + j * PUB_ITEM:4 + (j + 1) * PUB_ITEM]
+                h9 = struct.unpack_from('<9h', it, 0)
+                u9 = struct.unpack_from('<9H', it, 0)
+                items.append(dict(cx=h9[0], cy=h9[1], size=h9[2], score=u9[6],
+                                  idx1=h9[7], idx2=h9[8], h9=h9, raw=it))
+            pub = dict(ctx=ph[0], t_us=ph[1], frame_id=ph[2], skip1=ph[3], skip2=ph[4],
+                       flags=ph[5] & 0xFF, flags_word=ph[5], mode=ph[6], extra=ph[7],
+                       count=cnt, items=items, raw=raw_list)
+    return dict(event=h[0], t_us=h[1], cmd=h[2], addr=h[3], w=w, h=hgt, stride=h[6],
+                       subjects=h[7] & 0xFFFF, face=h[7] >> 16, af_face_box=box,
+                       refine=dict(cmd=h[12], t_us=h[13], base=h[14], size=h[15],
+                                   x=h[16] & 0xFFFF, y=h[16] >> 16, extra=h[17]),
+                       publish=pub, pixels=pix)
+
+
 def load(path):
     with open(path, 'rb') as f:
         data = f.read()
@@ -71,34 +102,10 @@ def load(path):
             e = frame_off + i * slot
             if e + FRAME_HDR > len(data):
                 break
-            h = struct.unpack_from('<24I', data, e)
-            w, hgt = h[4], h[5]
-            pix = data[e + FRAME_HDR:e + FRAME_HDR + w * hgt]
-            if h[0] == 0xFFFFFFFF or len(pix) < w * hgt:
-                continue
-            box = [v - (1 << 32) if v >> 31 else v for v in h[8:12]]
-            pub = None
-            if pub_off and pub_bytes >= PUB_HDR + PUB_LIST and e + pub_off + pub_bytes <= len(data):
-                ph = struct.unpack_from('<8I', data, e + pub_off)
-                if ph[0]:
-                    raw_list = data[e + pub_off + PUB_HDR:e + pub_off + PUB_HDR + PUB_LIST]
-                    cnt, = struct.unpack_from('<I', raw_list, 0)
-                    items = []
-                    for j in range(min(cnt, 24)):
-                        it = raw_list[4 + j * PUB_ITEM:4 + (j + 1) * PUB_ITEM]
-                        w0, = struct.unpack_from('<I', it, 0)
-                        h9 = struct.unpack_from('<9h', it, 4)
-                        u9 = struct.unpack_from('<9H', it, 4)
-                        items.append(dict(w0=w0, cx=h9[0], cy=h9[1], size=h9[2], score=u9[6],
-                                          idx1=h9[7], idx2=h9[8], h9=h9, raw=it))
-                    pub = dict(ctx=ph[0], t_us=ph[1], frame_id=ph[2], skip1=ph[3], skip2=ph[4],
-                               flags=ph[5] & 0xFF, flags_word=ph[5], mode=ph[6], extra=ph[7],
-                               count=cnt, items=items, raw=raw_list)
-            frames.append(dict(event=h[0], t_us=h[1], cmd=h[2], addr=h[3], w=w, h=hgt, stride=h[6],
-                               subjects=h[7] & 0xFFFF, face=h[7] >> 16, af_face_box=box,
-                               refine=dict(cmd=h[12], t_us=h[13], base=h[14], size=h[15],
-                                           x=h[16] & 0xFFFF, y=h[16] >> 16, extra=h[17]),
-                               publish=pub, pixels=pix))
+            fr = frame_of(data, e, pub_off, pub_bytes)
+            if fr:
+                frames.append(fr)
+        frames.sort(key=lambda fr: fr['t_us'])        # a ring log starts anywhere
     head = dict(rec_bytes=rec_bytes, nfull=nfull, nev=nev, events=events, last_t=last_t, prog_region=prog,
                 data_region=dram, keys=keys, ev_cap=ev_cap, full_cap=full_cap, frames=len(frames))
     return head, evs, frames
@@ -189,7 +196,7 @@ def show_publish(frames):
         for j, it in enumerate(pub['items']):
             tail = struct.unpack_from('<8I', it['raw'], 0x18)
             nz = ' '.join(f'+{0x18 + k * 4:02x}={v:#x}' for k, v in enumerate(tail) if v)
-            print(f"    [{j}] w0={it['w0']:#x} cx={it['cx']} cy={it['cy']} size={it['size']} "
+            print(f"    [{j}] cx={it['cx']} cy={it['cy']} size={it['size']} "
                   f"score={it['score']} idx=({it['idx1']},{it['idx2']}) h9={it['h9']}"
                   + (f"  tail: {nz}" if nz else ''))
 

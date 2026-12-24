@@ -91,7 +91,7 @@ def batches(dataset, size, shuffle=False, threads=8):
 
 
 class Wider:
-    def __init__(self, split, train, limit=None, turn=0.25):
+    def __init__(self, split, train, limit=None, turn=0.25, hard=None, share=0.5):
         name = 'val' if split == 'val' else 'train'
         z = np.load(CACHE / f'{name}.npz')
         self.index, self.train, self.turn = z['index'], train, turn
@@ -102,15 +102,29 @@ class Wider:
             order = np.random.default_rng(2026).permutation(len(self.index))
             self.pick = np.sort(order[:DEV] if split == 'dev' else order[DEV:])
         self.pick = self.pick[:limit]
+        self.spots = None
+        if hard is not None:                          # mine.py: places the detector took for a face, seen again
+            z = np.load(hard)
+            m = np.isin(z['image'], self.pick)
+            self.where, self.spots = z['image'][m], z['spot'][m]
+            # faces the marking missed: ignored, not background
+            for i, (x, y, s) in zip(z['missed_image'], z['missed'][:, :3]):
+                self.boxes[i] = np.concatenate([self.boxes[i], [[x - s / 2, y - s / 2, s, s, 1]]]).astype(np.float32)
+            self.plain, self.extra = len(self.pick), int(len(self.pick) * share)
 
     def __len__(self):
-        return len(self.pick)
+        return len(self.pick) if self.spots is None else self.plain + self.extra
 
     def __getitem__(self, i):
-        i = self.pick[i]
+        spot = None
+        if self.spots is not None and i >= self.plain:
+            k = np.random.default_rng().integers(len(self.spots))
+            i, spot = self.where[k], self.spots[k]
+        else:
+            i = self.pick[i]
         at, h, w, _ = self.index[i]
         img, boxes = self.pixels[at:at + h * w].reshape(h, w), self.boxes[i]
-        frame, boxes = self.crop(img, boxes) if self.train else self.fit(img, boxes)
+        frame, boxes = self.crop(img, boxes, spot) if self.train else self.fit(img, boxes)
         size = np.sqrt(np.maximum(boxes[:, 2] - boxes[:, 0], 0) * np.maximum(boxes[:, 3] - boxes[:, 1], 0))
         boxes[size < MIN_FACE, 4] = 1
         boxes = boxes[np.lexsort((-size, boxes[:, 4]))][:MAX_BOXES]      # real ones first, big ones first
@@ -146,14 +160,18 @@ class Wider:
         scale = min(W / w, H / h)
         return self.view(img, boxes, (w - W / scale) / 2, (h - H / scale) / 2, scale, W, H, 110)
 
-    def crop(self, img, boxes):
+    def crop(self, img, boxes, spot=None):
         rng = np.random.default_rng()
         h, w = img.shape
         turn = rng.random() < self.turn               # the camera held upright: the picture lies on its side
         fw, fh = (H, W) if turn else (W, H)
         good = boxes[(boxes[:, 4] == 0) & (np.minimum(boxes[:, 2], boxes[:, 3]) >= 8)]
         whole = min(fw / w, fh / h)
-        if len(good) and rng.random() < 0.8:
+        if spot is not None:                          # x, y, size in the image, size in the frame it was found in
+            scale = spot[3] / spot[2] * np.exp(rng.uniform(-0.35, 0.35))
+            x = spot[0] - rng.uniform(0.1, 0.9) * fw / scale
+            y = spot[1] - rng.uniform(0.1, 0.9) * fh / scale
+        elif len(good) and rng.random() < 0.8:
             f = good[rng.integers(len(good))]
             size = np.sqrt(f[2] * f[3])
             scale = np.clip(np.exp(rng.uniform(np.log(16), np.log(220))) / size, whole * 0.7, max(2.0, whole))

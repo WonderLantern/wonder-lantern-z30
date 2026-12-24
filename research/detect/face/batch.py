@@ -30,7 +30,7 @@ def one(line):
     r = json.loads(result.read_text())
     last = [json.loads(row) for row in (out / 'log.jsonl').read_text().splitlines()]
     top = max((row for row in last if 'ap50' in row), key=lambda row: row['ap50'])
-    print(f"{name:14} dev AP50 {r['ap50']:.4f} quantized {r['quantized']:.4f}  recall {top['recall']:.3f} "
+    print(f"{name:14} dev AP50 {r.get('best', r.get('ap50')):.4f} quantized {r['quantized']:.4f}  recall {top['recall']:.3f} "
           f"(20-40: {top['recall_20']:.3f}, 40-80: {top['recall_40']:.3f}, 80+: {top['recall_80']:.3f})  {' '.join(args)}", flush=True)
 
 
