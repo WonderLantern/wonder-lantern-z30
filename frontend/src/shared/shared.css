@@ -580,6 +580,11 @@
   .step-b { padding-left: 14px; }
 }
 
-/* feature picker fixed description panel */
-.feat-desc { margin-top: 8px; font-size: 12px; color: var(--ink-2); line-height: 1.5; }
+/* 选择功能（原型 .wl-seg / .wl-chips / .wl-desc）：分段开关 + 胶囊 + 固定说明面板 */
+.wl-seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); }
+.wl-seg .seg { padding: 3px 10px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.wl-seg .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
+.wl-desc { margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--elev); min-height: 46px; line-height: 1.55; }
+.wl-desc b { display: block; margin-bottom: 1px; font-size: 12.5px; }
+.wl-desc span { font-size: 12px; color: var(--ink-2); }
 

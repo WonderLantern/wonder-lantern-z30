@@ -64,7 +64,7 @@ test('#mock+done：日常更新一步直达，主按钮是更新功能', async (
   await openApp(page, '#mock+done')
   await expect(vis(page.getByRole('button', { name: /更新功能到/ }))).toBeVisible()
   await expect(page.locator('.step.active .step-t')).toHaveText('选择功能')
-  await expect(vis(page.getByText('全部功能'))).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '全部功能（推荐）' }))).toBeVisible()
 })
 
 test('窄视口 700×900：摘要面板在步骤之后且无横向溢出', async ({ page }) => {

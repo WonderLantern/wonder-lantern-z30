@@ -530,24 +530,20 @@ test('版本模态框：高级模式分组齐全并走通提交/SHA/本地源码
   expect(bridge.choose_folder).toHaveBeenCalledWith('');
 });
 
-test('功能选择器：全选行两个方向、自定义开合与单选取消', () => {
+test('功能选择器：分段开关两个方向与胶囊单选取消', () => {
   const bridge = seedReady(MATCH);
   render(<InstallPage bridge={bridge} />);
-  expect(screen.getByText('全部功能')).toBeTruthy();
-  // 满选状态点全选行 → 退到逐项全开的自定义（旧页 1998–2003 语义）：
-  // 面板展开、满选旗标清除、三个功能钮全亮
-  fireEvent.click(screen.getByText('全部功能'));
+  // 满选 → 点「自定义」：逐项全开，三个胶囊全亮
+  fireEvent.click(screen.getByRole('button', { name: '自定义' }));
   expect(appStore.getState().states.full).toBeUndefined();
-  expect(appStore.getState().customOpen).toBe(true);
   expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
-  // 再点 → 恢复满选（自定义开合保留）
-  fireEvent.click(screen.getByText('全部功能'));
+  // 再点「全部功能（推荐）」→ 恢复满选
+  fireEvent.click(screen.getByRole('button', { name: '全部功能（推荐）' }));
   expect(appStore.getState().states.full).toBe(true);
-  expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
-  // 取消一项进入自定义，再点全选行 → 再次恢复满选并全亮
+  // 取消一项进入自定义，再点「全部功能（推荐）」→ 再次满选
   fireEvent.click(screen.getByRole('button', { name: 'M 档 900 秒' }));
   expect(appStore.getState().states.m900).toBe(false);
-  fireEvent.click(screen.getByText('全部功能'));
+  fireEvent.click(screen.getByRole('button', { name: '全部功能（推荐）' }));
   expect(appStore.getState().states.full).toBe(true);
   expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('on');
 });

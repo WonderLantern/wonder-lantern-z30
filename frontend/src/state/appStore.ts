@@ -60,8 +60,6 @@ export interface AppState {
   states: Record<string, boolean>;
   /** Picked experimental mods (old S.mods). */
   mods: Record<string, boolean>;
-  /** The custom preset list is expanded (old S.customOpen). */
-  customOpen: boolean;
   /** 高级区的强制重刷勾选：下次构建改发 loader 任务并带 overwrite。 */
   forceLoader: boolean;
   /** Finished build outcome + job, null otherwise (old S.result). */
@@ -97,7 +95,6 @@ export function initialAppState(): AppState {
     info: null,
     states: { full: true },
     mods: {},
-    customOpen: false,
     forceLoader: false,
     result: null,
     opened: null,

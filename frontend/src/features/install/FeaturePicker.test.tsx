@@ -24,7 +24,6 @@ function seedPicker(): void {
     ...initialAppState(),
     info: DESCS,
     states: { full: true },
-    customOpen: false,
   }));
 }
 
@@ -47,4 +46,53 @@ test('功能说明：悬停预设后说明面板切换为该功能描述', () =>
   fireEvent.mouseEnter(screen.getByRole('button', { name: 'M 档 900 秒' }));
   expect(screen.getByText('M 档曝光说明')).toBeTruthy();
   expect(screen.queryByText('总说明文字')).toBeNull();
+});
+
+test('分段开关：满选时「全部功能（推荐）」亮，胶囊全部点亮并常显', () => {
+  seedPicker();
+  render(<FeaturePicker />);
+  expect(screen.getByRole('button', { name: '全部功能（推荐）' }).className).toContain('on');
+  expect(screen.getByRole('button', { name: '自定义' }).className).not.toContain('on');
+  for (const n of ['直方图＋水平仪', 'M 档 900 秒']) {
+    const chip = screen.getByRole('button', { name: n }).className;
+    expect(chip).toContain('on');
+    expect(chip).not.toContain('off');
+  }
+});
+
+test('点「自定义」：满选展开成逐项全开；点回「全部功能（推荐）」恢复满选', () => {
+  seedPicker();
+  render(<FeaturePicker />);
+  fireEvent.click(screen.getByRole('button', { name: '自定义' }));
+  expect(appStore.getState().states).toEqual({ 'liveview-dual': true, m900: true });
+  expect(screen.getByRole('button', { name: '自定义' }).className).toContain('on');
+  fireEvent.click(screen.getByRole('button', { name: '全部功能（推荐）' }));
+  expect(appStore.getState().states).toEqual({ full: true });
+});
+
+test('满选时点一个胶囊：进入自定义并关掉这一项；自定义下未选的胶囊是 off', () => {
+  seedPicker();
+  render(<FeaturePicker />);
+  fireEvent.click(screen.getByRole('button', { name: 'M 档 900 秒' }));
+  expect(appStore.getState().states).toEqual({ 'liveview-dual': true, m900: false });
+  expect(screen.getByRole('button', { name: 'M 档 900 秒' }).className).toContain('off');
+  fireEvent.click(screen.getByRole('button', { name: 'M 档 900 秒' }));
+  expect(appStore.getState().states.m900).toBe(true);
+});
+
+test('改动功能选择会收起右栏的完成卡', () => {
+  seedPicker();
+  appStore.setState(s => ({ ...s, result: { ok: true, job: 'patch' } }));
+  render(<FeaturePicker />);
+  fireEvent.click(screen.getByRole('button', { name: 'M 档 900 秒' }));
+  expect(appStore.getState().result).toBeNull();
+});
+
+test('说明面板：标题跟随所指功能，键盘聚焦同样切换', () => {
+  seedPicker();
+  render(<FeaturePicker />);
+  expect(document.querySelector('.wl-desc b')?.textContent).toBe('全部功能');
+  fireEvent.focus(screen.getByRole('button', { name: 'M 档 900 秒' }));
+  expect(document.querySelector('.wl-desc b')?.textContent).toBe('M 档 900 秒');
+  expect(screen.getByText('M 档曝光说明')).toBeTruthy();
 });
