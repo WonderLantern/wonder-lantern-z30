@@ -33,7 +33,7 @@ export function StepCard(props: StepCardProps): JSX.Element {
   return (
     <section className={`step ${props.state}${props.open ? ' open' : ''}${props.warn ? ' warn' : ''}`}>
       <button type="button" className="step-h" aria-expanded={props.open} onClick={props.onToggle}>
-        <span className={`num${props.state === 'done' ? ' ok' : ''}`} aria-hidden>
+        <span className="num" aria-hidden>
           {props.state === 'done' ? <Check size={13} strokeWidth={3} /> : props.n}
         </span>
         <b className="step-t">{props.title}</b>

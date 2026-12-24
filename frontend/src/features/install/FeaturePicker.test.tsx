@@ -88,6 +88,15 @@ test('改动功能选择会收起右栏的完成卡', () => {
   expect(appStore.getState().result).toBeNull();
 });
 
+test('点已亮的「全部功能（推荐）」：状态不动，完成卡保留', () => {
+  seedPicker();
+  appStore.setState(s => ({ ...s, result: { ok: true, job: 'patch' } }));
+  render(<FeaturePicker />);
+  fireEvent.click(screen.getByRole('button', { name: '全部功能（推荐）' }));
+  expect(appStore.getState().result).not.toBeNull();
+  expect(appStore.getState().states).toEqual({ full: true });
+});
+
 test('说明面板：标题跟随所指功能，键盘聚焦同样切换', () => {
   seedPicker();
   render(<FeaturePicker />);

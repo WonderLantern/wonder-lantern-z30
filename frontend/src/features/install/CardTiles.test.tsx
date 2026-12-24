@@ -50,3 +50,22 @@ test('磁贴：busy 时全部禁用；没有插入任何卡时不渲染', () => 
   rerender(<CardTiles drives={[]} selected={null} local mark={null} busy {...noop} />);
   expect(container.firstChild).toBeNull();
 });
+
+test('方向键在磁贴间移动焦点与选中（roving tabindex）', () => {
+  setLang('zh');
+  const onSelectDrive = vi.fn();
+  const onPickLocal = vi.fn();
+  render(<CardTiles drives={drives} selected={'E:\\'} local={false} mark={null} busy={false} onSelectDrive={onSelectDrive} onPickLocal={onPickLocal} />);
+  const radios = screen.getAllByRole('radio') as HTMLButtonElement[];
+  const tile = (i: number): HTMLButtonElement => radios[i]!;
+  expect(radios.map(r => r.tabIndex)).toEqual([0, -1, -1]);
+  fireEvent.keyDown(tile(0), { key: 'ArrowDown' });
+  expect(onSelectDrive).toHaveBeenCalledWith('D:\\');
+  expect(document.activeElement).toBe(tile(1));
+  fireEvent.keyDown(tile(1), { key: 'ArrowDown' });
+  expect(onPickLocal).toHaveBeenCalledTimes(1);
+  expect(document.activeElement).toBe(tile(2));
+  fireEvent.keyDown(tile(2), { key: 'ArrowUp' });
+  expect(onSelectDrive).toHaveBeenLastCalledWith('D:\\');
+  expect(document.activeElement).toBe(tile(1));
+});

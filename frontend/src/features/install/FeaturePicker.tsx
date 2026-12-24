@@ -33,8 +33,8 @@ export function FeaturePicker(): JSX.Element | null {
     appStore.setState(s => ({ ...s, states: next, result: null }));
   };
   const pickSegment = (wantFull: boolean): void => {
-    if (wantFull) setStates({ full: true });
-    else if (full) setStates(seedFull(info.full ?? []));   // 满选 → 逐项全开；已是自定义则不动
+    if (wantFull && !full) setStates({ full: true });      // 已是满选则不动，完成卡保留
+    else if (!wantFull && full) setStates(seedFull(info.full ?? []));   // 满选 → 逐项全开；已是自定义则不动
   };
   const pickPreset = (n: string): void => {
     const base = full ? seedFull(info.full ?? []) : states;
@@ -72,7 +72,6 @@ export function FeaturePicker(): JSX.Element | null {
             type="button"
             key={n}
             className={`wl-fchip${(full ? (info.full ?? []).includes(n) : !!states[n]) ? ' on' : ' off'}${descId === n ? ' cur' : ''}`}
-            title={info.titles[lang]?.[n] ?? ''}
             onMouseEnter={() => setDescId(n)}
             onFocus={() => setDescId(n)}
             onClick={() => { setDescId(n); pickPreset(n); }}

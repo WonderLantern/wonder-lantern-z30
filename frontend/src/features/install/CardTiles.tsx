@@ -5,7 +5,8 @@
    per inserted card plus the trailing local-folder entry. The selected card's
    mark (✓ verified / ! version mismatch) is part of the tile's accessible
    name — the flow's e2e anchors click tiles by that name. */
-import type { JSX } from 'react';
+import { useRef } from 'react';
+import type { JSX, KeyboardEvent } from 'react';
 import { t } from '../../i18n/i18n';
 import type { DriveInfo } from '../../bridge/types';
 
@@ -23,12 +24,31 @@ interface CardTilesProps {
 }
 
 /** The card tiles of the install page's storage-card step; null when no card
- *  is inserted (the caller renders the path input + browse instead). */
+ *  is inserted (the caller renders the browse button instead). Arrow keys
+ *  move both focus and selection (WAI-ARIA radio roving tabindex). */
 export function CardTiles(props: CardTilesProps): JSX.Element | null {
+  const groupRef = useRef<HTMLDivElement | null>(null);
   if (props.drives.length === 0) return null;
+  const onKey = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (props.busy) return;
+    const forward = e.key === 'ArrowDown' || e.key === 'ArrowRight';
+    const back = e.key === 'ArrowUp' || e.key === 'ArrowLeft';
+    if (!forward && !back) return;
+    e.preventDefault();
+    const buttons = Array.from(groupRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? []);
+    const i = buttons.indexOf(e.target as HTMLButtonElement);
+    const next = back ? i - 1 : i + 1;
+    const target = buttons[next];
+    if (i < 0 || !target) return;
+    target.focus();
+    const nextDrive = props.drives[next];
+    if (nextDrive) props.onSelectDrive(nextDrive.path);
+    else props.onPickLocal();
+  };
+  const anyCard = props.selected !== null;
   return (
-    <div className="wl-tiles" role="radiogroup" aria-label={t('s3')}>
-      {props.drives.map(d => {
+    <div className="wl-tiles" role="radiogroup" aria-label={t('s3')} ref={groupRef} onKeyDown={onKey}>
+      {props.drives.map((d, i) => {
         const on = props.selected === d.path;
         return (
           <button
@@ -36,6 +56,7 @@ export function CardTiles(props: CardTilesProps): JSX.Element | null {
             key={d.path}
             role="radio"
             aria-checked={on}
+            tabIndex={on || (!anyCard && !props.local && i === 0) ? 0 : -1}
             data-testid="build-drive-tile"
             className={`wl-dtile${on ? ' on' : ''}`}
             disabled={props.busy}
@@ -52,6 +73,7 @@ export function CardTiles(props: CardTilesProps): JSX.Element | null {
         type="button"
         role="radio"
         aria-checked={props.local}
+        tabIndex={props.local ? 0 : -1}
         data-testid="build-folder-tile"
         className={`wl-dtile${props.local ? ' on' : ''}`}
         disabled={props.busy}
