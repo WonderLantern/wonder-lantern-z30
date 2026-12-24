@@ -778,9 +778,12 @@ test('换目标后迟到的检查回复丢弃：只显示当前目标的位置�
   await waitFor(() => expect(pending.length).toBe(2));
   await act(async () => { pending[1]?.({ ok: true, sound_slots: EMPTY }); });
   expect(tile('root').textContent).toContain('本次写入');
+  act(() => { setCustomFolder('sound', 'E:\\'); });            // 回到旧目标：目录守卫放行旧回复
+  await waitFor(() => expect(pending.length).toBe(3));
   await act(async () => { pending[0]?.({ ok: true, sound_slots: FILL }); });
-  expect(tile('root').textContent).not.toContain('已有');
-  expect(tile('root').textContent).toContain('本次写入');
+  expect(tile('1').textContent).not.toContain('已有');          // 只有 ticket 守卫能拦住这条旧回复
+  await act(async () => { pending[2]?.({ ok: true, sound_slots: FILL }); });
+  expect(tile('1').textContent).toContain('已有');
 });
 
 test('access 回复：显示授权提示且写入禁用；点「允许访问…」带授权重查，通过后恢复', async () => {

@@ -226,6 +226,16 @@ class GuiHelperTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sound_wav.read_slot(folder, 'root', max_bytes=10)
 
+    def test_read_slot_rejects_oversized_files_before_reading(self):
+        # 默认上限下超限的卡上文件（可能是别人拷进来的任意大文件）：先看大小再读，
+        # 不把整个文件读进内存——read_bytes 一旦在大小检查前被调用即失败
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'SHUTTER.WAV').write_bytes(b'\x00' * (sound_wav.MAX_READ_BYTES + 1))
+            with patch.object(Path, 'read_bytes',
+                              side_effect=AssertionError('read_bytes called before the size check')):
+                with self.assertRaises(ValueError):
+                    sound_wav.read_slot(folder, 'root')
+
     def test_api_sound_slot_inspect_and_read(self):
         with tempfile.TemporaryDirectory() as folder:
             api = gui.Api()
@@ -254,6 +264,12 @@ class GuiHelperTests(unittest.TestCase):
             self.assertEqual(api.read_sound(str(out), '3')['key'], 'sound_missing')
             self.assertEqual(api.read_sound('', 'root')['key'], 'need_folder')
             self.assertEqual(api.read_sound(str(out), '9')['key'], 'sound_failed')
+
+            # 超过默认读取上限的文件：inspect 记「已有」不给时长，read_sound 报 sound_failed
+            (out / 'SHUTTER' / '4.WAV').write_bytes(b'\x00' * (sound_wav.MAX_READ_BYTES + 1))
+            slots = {e['slot']: e for e in api.inspect_sound_slots(str(out))['sound_slots']}
+            self.assertEqual(slots['4'], dict(slot='4', exists=True))
+            self.assertEqual(api.read_sound(str(out), '4')['key'], 'sound_failed')
 
     def test_saved_source_persists_in_user_config(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -125,9 +125,12 @@ def read_slot(output_folder, slot, max_bytes=MAX_READ_BYTES):
     Raises FileNotFoundError when the slot is empty and ValueError when SLOT is
     outside the whitelist or the file exceeds MAX_BYTES."""
     path = slot_path(output_folder, slot)
+    limit = f'Sound file exceeds the {max_bytes} byte read limit'
+    if path.stat().st_size > max_bytes:            # check the size first: never slurp an
+        raise ValueError(limit)                    # untrusted multi-GB card file into memory
     data = path.read_bytes()
-    if len(data) > max_bytes:
-        raise ValueError(f'Sound file exceeds the {max_bytes} byte read limit')
+    if len(data) > max_bytes:                      # the file may have grown between stat and read
+        raise ValueError(limit)
     return data, wav_duration_ms(data)
 
 
