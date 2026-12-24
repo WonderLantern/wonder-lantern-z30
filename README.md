@@ -3,13 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&label=release" alt="Latest builder release"></a>
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&filter=v*&label=firmware" alt="Latest firmware version"></a>
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=flat-square&color=yellow" alt="Stars"></a>
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Nikon%20Z30%20C%201.20-black?style=flat-square" alt="Platform: Nikon Z30 C 1.20">
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=d9822b&filter=builder-v*&label=release" alt="Latest builder release"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=d9822b&filter=v*&sort=semver&label=firmware" alt="Latest firmware version"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WonderLantern/wonder-lantern-z30/ci.yml?style=for-the-badge&labelColor=0b3f46&branch=main&label=CI" alt="CI"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=177a7c" alt="Stars"></a>
+  <a href="NOTICE"><img src="https://img.shields.io/badge/license-MIT%20and%20others-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: MIT and others, see NOTICE"></a>
 </p>
 
 # Wonder Lantern Z30
@@ -272,7 +270,7 @@ SD 卡根目录/
 | [图形界面打包教程](docs/gui-tutorial.md) | 图文演示：校验固件、打包并刷入加载器、打包卡文件、常见问题 |
 | [从源码构建卡文件教程](docs/source-build-tutorial.md) | 从源码用 CLI / GUI 构建底包与 `Z30/WL.PATCH`、`--patch-only` 与 `resident_id` 匹配、`.YF4` LUT 兼容性 |
 | [离线构建指引](PATCH_GUIDE.md) | 图形界面与命令行步骤、常见错误 |
-| [贡献者开发文档](CONTRIBUTING.md) | 代码结构、补丁写法、测试与 QEMU 检查、提交与发布流程 |
+| [贡献者开发文档](CONTRIBUTING.md) | 提 PR 的流程、代码结构、补丁写法、测试与 QEMU 检查、提交与发布流程 |
 | [构建说明](docs/build.md) | 输入校验、解码、预设组合与补丁流程 |
 | [验证说明](docs/verification.md) | 单元测试、原厂指令执行与机身证据 |
 | [UI 验证记录](docs/ui-qemu.md) | 菜单、中文显示、字库与补字、语言页与固件升级页检查 |
@@ -283,6 +281,9 @@ SD 卡根目录/
 | [NOR 引导区读取](docs/nor-dump.md) | 在 `ptp_xfer` 上加只读窗口读 `0x10000000..0x1001FFFF`，为找 `SAPP` 式恢复通道准备 |
 | [引导区与 SAPP 恢复通道](https://github.com/WonderLantern/z30-sapp)（独立仓库 `z30-sapp`） | 实机逆出：触发位 `0x0428201C` bit 9、`A:\SAPP*.BIN`、16 字节尾部（Device 3 / Model 10）、加载与跳转 |
 | 各功能专题 | 见“功能一览”中的链接 |
+| [获取支持](SUPPORT.md) | 提问前先看什么、去哪里提问 |
+| [更新日志](CHANGELOG.md) | 各版本的变更 |
+| [安全政策](SECURITY.md)、[行为准则](CODE_OF_CONDUCT.md) | 安全问题怎么私下报告、参与社区的约定 |
 | [许可与第三方说明](THIRD_PARTY_NOTICES.md) | 按文件划分的许可证与资源来源 |
 
 专题文档以中文为主；英文 README 与本文内容一致。
@@ -298,9 +299,9 @@ SD 卡根目录/
 ## 许可
 
 - **项目身份：** 本项目属于 **WonderLantern** 组织，是独立项目，不代表 Nikon 支持或认可。
-- **代码许可：** 原创代码和文档采用 [MIT License](LICENSE)，范围说明见 [NOTICE](NOTICE)。[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出的文件（声音、菜单框架、画幅等实现）采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)：允许使用、修改和免费分发，禁止收费分发。
+- **代码许可：** 原创代码和文档采用 [MIT License](LICENSE)，范围说明见 [NOTICE](NOTICE)。[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出的文件（菜单框架、照片 LUT 与效果、画幅、对焦、声音等实现）采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)：允许使用、修改和免费分发，禁止收费分发。云创色彩的白盒引擎仅限非商业用途。
 - **补字字形：** 由 Noto 字体转换的补字字形按 [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt) 授权。
-- **以文件为准：** 各文件以 SPDX 标记和上述清单为准。
+- **以文件为准：** 各文件以开头的 SPDX 标记为准。
 - **不涉及的权利：** 本项目许可证不授予 Nikon 固件、原厂资源或商标的任何权利。
 
 ## Star 走势

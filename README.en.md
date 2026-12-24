@@ -1,15 +1,13 @@
 <p align="center">
-  <img src="docs/assets/header.svg" alt="Wonder Lantern Z30" width="100%">
+  <img src="docs/assets/header.en.svg" alt="Wonder Lantern Z30" width="100%">
 </p>
 
 <p align="center">
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&label=release" alt="Latest builder release"></a>
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&filter=v*&label=firmware" alt="Latest firmware version"></a>
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=flat-square&color=yellow" alt="Stars"></a>
-  <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Nikon%20Z30%20C%201.20-black?style=flat-square" alt="Platform: Nikon Z30 C 1.20">
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=d9822b&filter=builder-v*&label=release" alt="Latest builder release"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=d9822b&filter=v*&sort=semver&label=firmware" alt="Latest firmware version"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WonderLantern/wonder-lantern-z30/ci.yml?style=for-the-badge&labelColor=0b3f46&branch=main&label=CI" alt="CI"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=177a7c" alt="Stars"></a>
+  <a href="NOTICE"><img src="https://img.shields.io/badge/license-MIT%20and%20others-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: MIT and others, see NOTICE"></a>
 </p>
 
 # Wonder Lantern Z30
@@ -271,7 +269,7 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | --- | --- |
 | [GUI packaging tutorial](docs/gui-tutorial.en.md) | Illustrated walk-through: check the firmware, build and flash the loader, build the card file, troubleshooting |
 | [Offline build guide](PATCH_GUIDE.md) | GUI and command-line steps, common errors (Chinese) |
-| [Contributor guide](CONTRIBUTING.en.md) | Code layout, writing patches, tests and QEMU checks, commits and releases |
+| [Contributor guide](CONTRIBUTING.en.md) | How to submit a PR, code layout, writing patches, tests and QEMU checks, commits and releases |
 | [Build notes](docs/build.md) | Input checks, decoding, preset composition, patch flow |
 | [Verification](docs/verification.md) | Unit tests, stock instruction execution, camera evidence |
 | [UI verification log](docs/ui-qemu.md) | Menus, Chinese text, fonts and added glyphs, Language and firmware update pages |
@@ -282,6 +280,9 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | [NOR boot region read-out](docs/nor-dump.md) | A read-only window on `0x10000000..0x1001FFFF` inside `ptp_xfer`, the groundwork for a `SAPP`-style recovery path |
 | [Boot region and the SAPP recovery path](https://github.com/WonderLantern/z30-sapp) (separate `z30-sapp` repo) | Recovered from hardware: strap `0x0428201C` bit 9, `A:\SAPP*.BIN`, the 16-byte trailer (Device 3 / Model 10), load and jump |
 | Feature documents | Linked from the feature table |
+| [Support](SUPPORT.md) | What to read first and where to ask |
+| [Changelog](CHANGELOG.md) | Changes in each version (mostly Chinese) |
+| [Security policy](SECURITY.md), [Code of Conduct](CODE_OF_CONDUCT.md) | Reporting security problems privately, and how we treat each other |
 | [Licenses and third-party notices](THIRD_PARTY_NOTICES.md) | Per-file licenses and asset sources |
 
 Topic documents are mostly in Chinese; this English README covers the same content as the Chinese one.
@@ -297,9 +298,9 @@ Thanks to everyone who has [contributed code](https://github.com/WonderLantern/w
 ## License
 
 - **Project identity:** this project belongs to the **WonderLantern** organization and is an independent project, not supported or endorsed by Nikon.
-- **Code:** original code and documents are under the [MIT License](LICENSE); see [NOTICE](NOTICE) for the scope. The files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) are under the [Wonder Lantern Community License](licenses/Wonder-Lantern.txt), which allows use, modification and free redistribution but forbids paid distribution.
+- **Code:** original code and documents are under the [MIT License](LICENSE); see [NOTICE](NOTICE) for the scope. The files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (menu framework, photo LUT and effects, aspect ratios, focus, sound and others) are under the [Wonder Lantern Community License](licenses/Wonder-Lantern.txt), which allows use, modification and free redistribution but forbids paid distribution. The white-box engine of Cloud Color is for non-commercial use only.
 - **Added glyphs:** the glyphs converted from Noto fonts are under the [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt).
-- **Per-file terms:** each file's SPDX tag and the list above decide.
+- **Per-file terms:** the SPDX tag at the top of each file decides.
 - **Nikon:** nothing here grants rights to Nikon firmware, Nikon resources or trademarks.
 
 ## Star history

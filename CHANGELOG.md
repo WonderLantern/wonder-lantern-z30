@@ -2,14 +2,42 @@
 
 本项目的重要变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 固件版本为 `vX.Y.Z`，构建器自 1.0.0 起有独立版本号（`builder-vX.Y.Z`）。
-每版的完整说明、下载与校验和见对应的 GitHub Release 页面。
+完整说明见对应的 GitHub Release 页面；v0.9.0 起固件只打标签，说明写在标签信息里，
+下载与校验和在构建器的 Release 页面。
 
 All notable changes are recorded here, following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Firmware versions
 are `vX.Y.Z`; the builder has its own version line (`builder-vX.Y.Z`) since
-1.0.0. Full notes, downloads and checksums are on each GitHub Release page.
+1.0.0. Full notes are on each GitHub Release page. Since v0.9.0 the firmware is
+only tagged, with its notes in the tag message; downloads and checksums are on
+the builder releases.
 
 ## [未发布 / Unreleased]
+
+以下为 v0.9.0 之后 main 分支上的固件变更。
+
+### 新增 / Added
+
+- 1080p 超采样（`oversampled-1080p`）：“画面尺寸/帧频”列表末尾增加 1080p HQ
+  24p / 25p / 30p，由 4K 读出平均得到，摩尔纹更少；仅卡加载版提供。30p 已实机
+  确认，24p / 25p 与关机后保持所选项未验证。
+- 对焦跳变确认（`af-jump-confirm`，默认关闭）：AF-C 下测距突然跳远时，下一次
+  结果一致才移动镜头。
+- “导出日志”同时导出原厂固件保存的异常记录 `Z30/WL-EXC.LOG`；`WL-DIAG.LOG`
+  增加构建版本和最近一次错误。
+- 主体防遮挡（`subject-shield`）和跟踪找回（`track-recover`）：实验功能，默认
+  关闭，不在 `full` 中，未实机验证。
+
+### 变更 / Changed
+
+- 3D 跟踪：自动区域 AF-C 下起始框自动出现；眼睛或人脸识别丢失后改用物体跟踪；
+  跟丢的物体在原位置重新开始；主体被挡住时框不跳走。
+- 设置页改用同一套页面框架，较长的页面可以滚动；设置文件格式不变。
+- 柔焦、胶片颗粒和皮肤柔化运算更快，成片不变；皮肤柔化支持更大的人脸。
+
+### 修复 / Fixed
+
+- 云创色彩：修正 `.NP3` 转换的黑位与暗部中性（#107）。
 
 ## [builder-v1.0.0] - 2026-12-22
 

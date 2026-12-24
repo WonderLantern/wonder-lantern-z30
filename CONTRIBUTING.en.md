@@ -4,6 +4,16 @@
 
 This guide is for developers who want to change or add features. For usage, see the [README](README.en.md).
 
+## How to submit a change
+
+1. **Talk first.** Bug fixes and documentation can go straight to a PR. For a new feature, a menu layout change or a larger refactoring, open an issue first and say what problem it solves, so that nobody finishes work that does not fit or is already under way.
+2. **Branch.** Fork the repository and branch from the latest `main`. One PR does one thing.
+3. **Check.** Run `python tools/lint.py` and the related [unit tests](#unit-tests). Changes that get flashed into the camera also need the [pre-delivery checks](#pre-delivery-checks).
+4. **Open the PR** against `main` and fill in the template: what changed, how you tested it and what is not verified. You do not need a camera; just say "not tested on a camera". Use a draft PR for unfinished work.
+5. **CI and review.** CI runs lint and all unit tests; for a first contribution it may wait for a maintainer's approval to start. A maintainer reviews and merges once CI passes. This is a spare-time project with no promised response time; if a PR stays quiet, leave a comment as a reminder.
+
+Do not open a public PR or issue for a security problem; see [SECURITY.md](SECURITY.md). By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
 ## Ground rules
 
 1. **The update path must keep working.** Every EG that gets flashed (a full build, or the resident EG for SD card loading) must still open **Setup menu → Firmware version** and update normally; that is the only way to replace it. Any feature that touches shared stock data (fonts, styles, menu tables) needs the [pre-delivery checks](#pre-delivery-checks) first. Tests that only replace the SD card file (`Z30/WL.PATCH`) skip this check: removing the card or replacing the file restores the camera.
@@ -125,19 +135,19 @@ python tools/lint.py --fix    # apply the safe fixes and format the new files
 ### Unit tests
 
 ```powershell
-$env:PYTHONPATH = (Join-Path (Get-Location) 'src')
-python -m unittest discover -s tests
+python tools/run_tests.py test_presets test_ui_text   # only the related modules, for everyday changes
+python tools/run_tests.py                             # everything, as in CI
 ```
 
 - Firmware-dependent tests are skipped without the stock firmware in the root.
 - Instruction-executing tests are skipped without Unicorn.
-- All tests must pass before you commit.
+- Before a PR, the modules related to your change are enough. CI runs all tests, and they must pass before merging.
 
-One-command regression (modules in parallel, compared with the baseline `tests/regress_baseline.json`; exit status 1 on a new failure):
+To pick the fast set, see the time of each module or compare with the baseline (`tests/regress_baseline.json`; exit status 1 on a new failure), use the regression tool:
 
 ```powershell
-python tools/regress.py --fast    # the fast set, under about a minute, after everyday changes
-python tools/regress.py           # everything, including the whole-firmware Unicorn modules, before committing
+python tools/regress.py --fast    # the fast set, under about a minute
+python tools/regress.py           # everything, including the whole-firmware Unicorn modules
 python tools/regress.py -k imenu --times -v   # modules named *imenu*, with times and tracebacks
 ```
 
