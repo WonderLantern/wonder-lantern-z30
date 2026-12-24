@@ -140,7 +140,9 @@ def describe(sessions, exception, loader):
     pages = page_names()
     for session in sessions or ():
         if session['build'] is None:
-            lines.append('Start with an unknown build (its first lines are no longer in the file)')
+            lines.append(
+                'Start with an unknown build (an older card file wrote these lines, or the first ones were dropped)'
+            )
         else:
             ident = f', resident {session["resident_id"]}' if session['resident_id'] else ''
             lines.append(f'Start with build {session["build"]}, {session["features"]} features{ident}')
