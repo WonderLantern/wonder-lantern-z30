@@ -12,15 +12,15 @@ interface TargetCardProps {
   out: string;
   onSelectDrive: (path: string) => void;
   onBrowse: () => void;
-  onCustomChange?: (value: string) => void;
   busy?: boolean;
 }
 
 /** The shared storage-card row (old renderDriveSelects): a drive select with
- *  a custom-folder option that reveals the path input, or input + browse when
- *  no drive is mounted. The value stays verbatim in the store, but the view
- *  absorbs it: a typed path that trims to a drive path snaps the select back
- *  to that drive and hides the input (old-page behavior). */
+ *  a custom-folder option, or a browse button when no drive is mounted. The
+ *  value stays verbatim in the store, but the view absorbs it: a path that
+ *  trims to a drive path snaps the select back to that drive and hides the
+ *  browse button (old-page behavior). The folder is chosen via the OS folder
+ *  dialog, never typed (user ruling 2026-12-24). */
 export function TargetCard(props: TargetCardProps): JSX.Element {
   const selected = props.drives.find(d => d.path === outputPath(props.out))?.path ?? '';
   const hasDrives = props.drives.length > 0;
@@ -41,20 +41,15 @@ export function TargetCard(props: TargetCardProps): JSX.Element {
         </select>
       ) : null}
       {!hasDrives || !selected ? (
-        <>
-          <input
-            className="in"
-            type="text"
-            spellCheck={false}
-            data-testid={`${props.page}-folder-input`}
-            value={props.out}
-            disabled={props.busy}
-            onChange={e => props.onCustomChange?.(e.target.value)}
-          />
-          <button type="button" className="btn sm" disabled={props.busy} onClick={props.onBrowse}>
-            {t('browse')}
-          </button>
-        </>
+        <button
+          type="button"
+          className="btn sm"
+          data-testid={`${props.page}-folder-browse`}
+          disabled={props.busy}
+          onClick={props.onBrowse}
+        >
+          {t('browse')}
+        </button>
       ) : null}
     </div>
   );

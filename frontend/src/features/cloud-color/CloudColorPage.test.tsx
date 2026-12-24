@@ -347,14 +347,15 @@ test('切页期间换卡：回来补查后卡上内容变化 → 队列作废', 
   expect(go().disabled).toBe(true);
 });
 
-test('换目标清空队列：手动改目录后队列回空、脚注回教学文案', async () => {
+test('换目标目录后队列回空、脚注回教学文案', async () => {
   const bridge = seedNp3();
   await renderNp3(bridge, (m) => (m === 'inspect_np3_slots' ? okSlots() : null));
   fireEvent.click(tile('经典胶片'));
   fireEvent.click(tile('活力胶片'));
   expect(screen.getByText(foot(2, 'B01–02'))).toBeTruthy();
   fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
-  fireEvent.change(screen.getByTestId('np3-folder-input'), { target: { value: 'C:/LocalOut' } });
+  bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText(HINT)).toBeTruthy());
   expect(go().disabled).toBe(true);
 });
@@ -429,7 +430,7 @@ test('换卡补跑：目录随卡切换后补查新目录', async () => {
   expect(inspected.length).toBeGreaterThanOrEqual(2);
 });
 
-test('目标切换：自定义文件夹输入与浏览触发检查，下拉选卡走 requestAccess；卷名逐字保留', async () => {
+test('目标切换：浏览对话框选择目录触发检查，下拉选卡走 requestAccess；卷名逐字保留', async () => {
   const bridge = seedNp3();
   const calls: unknown[][] = [];
   let accessChecks = 0;
@@ -443,22 +444,24 @@ test('目标切换：自定义文件夹输入与浏览触发检查，下拉选�
   await act(async () => { await Promise.resolve(); });
   const inspected = (): number => calls.filter((c) => c[0] === 'inspect_np3_slots').length;
   expect(inspected()).toBe(1);
-  // 下拉切到自定义：目录清空后不检查，输入框出现
+  // 下拉切到自定义：目录清空后不检查，浏览按钮出现
   fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
-  const input = screen.getByTestId('np3-folder-input') as HTMLInputElement;
-  expect(input.value).toBe('');
+  expect(screen.queryByTestId('np3-folder-input')).toBeNull();
+  expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
   expect(inspected()).toBe(1);
-  // 输入本地目录 → 检查该目录
-  fireEvent.change(input, { target: { value: 'C:/NP3Out' } });
+  // 选择本地目录 → 检查该目录
+  bridge.choose_folder = vi.fn(async () => 'C:/NP3Out');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(inspected()).toBe(2));
   expect(screen.getByText('C:/NP3Out/Z30/NP3')).toBeTruthy();
-  // 浏览…取消：choose_folder 返回 null 不改动目录
-  fireEvent.click(screen.getByText('浏览…'));
+  // 浏览对话框取消：choose_folder 返回 null 不改动目录
+  bridge.choose_folder = vi.fn(async () => null);
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await act(async () => { await Promise.resolve(); });
-  expect(input.value).toBe('C:/NP3Out');
-  // 浏览…重新选择卡目录并复查
+  expect(screen.getByText('C:/NP3Out/Z30/NP3')).toBeTruthy();
+  // 浏览对话框重新选择卡目录并复查
   bridge.choose_folder = vi.fn(async () => 'E:\\');
-  fireEvent.click(screen.getByText('浏览…'));
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(calls.some((c) => c[0] === 'inspect_np3_slots' && c[1] === 'E:\\')).toBe(true));
   // 下拉直接选卡：走 requestAccess 重查
   fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: 'E:\\' } });
@@ -487,7 +490,9 @@ test('无存储卡时显示提示并回落默认本地目录', async () => {
   render(<CloudColorPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
   expect(screen.getByText('未检测到存储卡。请插入存储卡，或先生成到本地文件夹。')).toBeTruthy();
-  expect((screen.getByTestId('np3-folder-input') as HTMLInputElement).value).toBe('C:/DefOut');
+  expect(screen.queryByTestId('np3-folder-input')).toBeNull();
+  expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
+  expect(screen.getByText('C:/DefOut/Z30/NP3')).toBeTruthy();
 });
 /* ---------- 写入 ---------- */
 
@@ -673,7 +678,8 @@ test('本地文件夹目标走本地 next steps；进度与结果显示在写入
   const { container } = render(<CloudColorPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
   fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
-  fireEvent.change(screen.getByTestId('np3-folder-input'), { target: { value: 'C:/LocalOut' } });
+  bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText('C:/LocalOut/Z30/NP3')).toBeTruthy());
   fireEvent.click(tile('经典胶片'));
   fireEvent.click(go());
@@ -947,7 +953,8 @@ test('删除未返回期间换了目标或开始了写入：迟到回复丢弃',
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
   fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
   fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
-  fireEvent.change(screen.getByTestId('np3-folder-input'), { target: { value: 'C:/Other' } });
+  bridge.choose_folder = vi.fn(async () => 'C:/Other');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText('C:/Other/Z30/NP3')).toBeTruthy());
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 空槽位'));
   await act(async () => {

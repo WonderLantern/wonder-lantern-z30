@@ -465,7 +465,6 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
               checkLut(false);
             })();
           }}
-          onCustomChange={v => { setCustomFolder('lut', v); checkLut(false); }}
           busy={page.busy}
         />
         {page.out ? <code className="lut-path">{joinPath(page.out, 'Z30/LUT')}</code> : null}

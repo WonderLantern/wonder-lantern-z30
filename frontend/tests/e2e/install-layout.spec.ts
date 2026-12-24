@@ -53,11 +53,12 @@ test('最小窗口（视口 804×561）：单栏，面板排在步骤之后，�
   expect(m.overflow).toBeLessThanOrEqual(0)
 })
 
-test('存储卡磁贴：点「本地文件夹…」后出现路径输入框并填入默认输出目录', async ({ page }) => {
+test('存储卡磁贴：点「本地文件夹…」后出现选择文件夹按钮，不再有路径输入框', async ({ page }) => {
   await page.setViewportSize(GUI_VIEWPORT)
   await openApp(page, '#mock')
   await page.getByTestId('build-folder-tile').click()
-  await expect(page.getByTestId('build-folder-input')).toHaveValue('C:/WL/output/card')
+  await expect(page.getByTestId('build-folder-browse')).toBeVisible()
+  await expect(page.getByTestId('build-folder-input')).toHaveCount(0)
   await expect(page.getByTestId('build-drive-tile')).toHaveAttribute('aria-checked', 'false')
 })
 

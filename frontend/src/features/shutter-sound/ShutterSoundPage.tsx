@@ -491,7 +491,6 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
               setCustomFolder('sound', p);
             })();
           }}
-          onCustomChange={v => setCustomFolder('sound', v)}
         />
         {tgt.drives.length === 0 ? <div className="faint mt">{t('no_card_tab')}</div> : null}
         <div className="slots mt" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>

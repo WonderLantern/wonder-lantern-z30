@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* The firmware-source step body (old st2 markup + pickSource 1988–1990 +
-   renderBuild 1073–1076): pick a folder, type a path, and the check state. */
-import { useState } from 'react';
+   renderBuild 1073–1076): pick a firmware file via the OS dialog and the
+   check state — the path is never typed (user ruling 2026-12-24). */
 import { t, useLang, type Lang, type TextKey } from '../../i18n/i18n';
 import { appStore } from '../../state/appStore';
 import { checkSource, targetStore, type SrcState } from '../../state/targetStore';
@@ -41,7 +41,6 @@ export function SourceStep(props: { bridge: BuilderBridge }): JSX.Element {
   const source = tgt.source;
   const srcState = tgt.srcState;
   const lang = useLang();
-  const [manual, setManual] = useState(false);
   const pickFile = async (): Promise<void> => {
     const p = await bridge.choose_source();
     if (p) {
@@ -60,19 +59,8 @@ export function SourceStep(props: { bridge: BuilderBridge }): JSX.Element {
           </span>
         ) : null}
       </div>
-      <div className="row mt" hidden={!manual}>
-        <input
-          className="in"
-          type="text"
-          spellCheck={false}
-          placeholder="Z_30_0120.bin"
-          value={source}
-          onChange={e => void checkSource(e.target.value)}
-        />
-      </div>
       <div className="row mt">
         <span className="faint">{t('src_hint')}</span>
-        <button type="button" className="btn link" onClick={() => setManual(!manual)}>{t('type_path')}</button>
       </div>
       {srcState === 'bad' || srcState === 'missing' ? (
         <div className="row mt">

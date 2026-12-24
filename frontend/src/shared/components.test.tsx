@@ -62,34 +62,30 @@ test('CompareSlider 指针拖动：按下捕获后跟随 clientX，未捕获的�
   expect(slider.getAttribute('aria-valuenow')).toBe('100');
 });
 
-test('TargetCard 有驱动器时选择卡隐藏自定义输入', () => {
+test('TargetCard 选中卡隐藏浏览按钮，本地目录只显示按钮不显示输入框', () => {
   const onSelectDrive = vi.fn();
-  const onCustomChange = vi.fn();
-  const base = { page: 'build' as const, drives, onSelectDrive, onBrowse: () => undefined, onCustomChange };
+  const onBrowse = vi.fn();
+  const base = { page: 'build' as const, drives, onSelectDrive, onBrowse };
   const { rerender } = render(<TargetCard {...base} out={'E:\\'} />);
   const select = screen.getByRole('combobox') as HTMLSelectElement;
   expect(select.value).toBe('E:\\');
-  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.queryByRole('button', { name: '选择文件夹…' })).toBeNull();
   fireEvent.change(select, { target: { value: '' } });
   expect(onSelectDrive).toHaveBeenCalledWith('');
-  // 真实页面对 '' 的处理是把 out 换成本地默认输出 —— 输入框随之出现
+  // 真实页面对 '' 的处理是把 out 换成本地默认输出 —— 浏览按钮随之出现
   rerender(<TargetCard {...base} out={'C:/WL/output/patch'} />);
-  const input = screen.getByRole('textbox') as HTMLInputElement;
-  expect(input.value).toBe('C:/WL/output/patch');
-  expect(select.value).toBe('');
-  fireEvent.change(input, { target: { value: '  E:\\  ' } });
-  expect(onCustomChange).toHaveBeenCalledWith('  E:\\  ');
-  // 输入的路径修剪后等于驱动器路径 → 下拉吸收该卷名并隐藏输入框（旧页行为）
+  expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
+  expect(onBrowse).toHaveBeenCalledOnce();
+  // 卷名逐字：路径修剪后等于驱动器路径 → 下拉吸收该卷名并隐藏按钮（旧页行为）
   rerender(<TargetCard {...base} out={'  E:\\  '} />);
   expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('E:\\');
-  expect(screen.queryByRole('textbox')).toBeNull();
-  fireEvent.change(select, { target: { value: 'E:\\' } });
-  expect(onSelectDrive).toHaveBeenCalledWith('E:\\');
-  // 无驱动器：只有输入框和浏览按钮
-  rerender(<TargetCard page="lut" drives={[]} out="C:/o/lut" onSelectDrive={onSelectDrive} onBrowse={() => undefined} onCustomChange={onCustomChange} />);
+  expect(screen.queryByRole('button', { name: '选择文件夹…' })).toBeNull();
+  // 无驱动器：只有浏览按钮，没有输入框
+  rerender(<TargetCard page="lut" drives={[]} out="C:/o/lut" onSelectDrive={onSelectDrive} onBrowse={onBrowse} />);
   expect(screen.queryByRole('combobox')).toBeNull();
-  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('C:/o/lut');
-  expect(screen.getByRole('button', { name: '浏览…' })).toBeTruthy();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
 });
 
 test('Modal open 时显示标题，onClose 回调生效', () => {

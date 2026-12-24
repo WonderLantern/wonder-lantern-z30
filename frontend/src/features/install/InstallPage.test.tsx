@@ -779,7 +779,7 @@ test('目标步骤：present 判定提示先完成第 2 步', () => {
   expect(screen.getByText('先完成第 2 步，才能比对加载器')).toBeTruthy();
 });
 
-test('源步骤：手动输入校验 bad 与选择文件缺失', async () => {
+test('源步骤：选择文件校验 bad 与缺失', async () => {
   const bridge = baseBridge();
   bridge.call = vi.fn(async (method: string, args?: unknown[]) =>
     method === 'check_source'
@@ -794,19 +794,19 @@ test('源步骤：手动输入校验 bad 与选择文件缺失', async () => {
   render(<InstallPage bridge={bridge} />);
   // 空源：不显示校验徽标
   expect(screen.queryByText('✓ 已校验')).toBeNull();
-  // 手动输入路径 → check_source('bad')
-  fireEvent.click(screen.getByRole('button', { name: '手动输入路径' }));
-  fireEvent.change(screen.getByPlaceholderText('Z_30_0120.bin'), { target: { value: 'C:/WL/bad.bin' } });
+  // 选择文件 → check_source('bad')
+  bridge.choose_source = vi.fn(async () => 'C:/WL/bad.bin');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件…' }));
   const calls = (): unknown[][] => (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls;
   await waitFor(() => expect(calls().some(c => c[0] === 'check_source')).toBe(true));
   expect(calls().find(c => c[0] === 'check_source')?.[1]).toEqual(['C:/WL/bad.bin']);
   expect(screen.getByText('✗ 不是原版 Z30 C 1.20')).toBeTruthy();
   expect(screen.getByText('C:/WL/bad.bin')).toBeTruthy();
-  // 选择文件 → 校验缺失
+  // 再次选择 → 校验缺失
   bridge.choose_source = vi.fn(async () => 'C:/WL/none.bin');
   fireEvent.click(screen.getByRole('button', { name: '选择文件…' }));
   await waitFor(() => expect(screen.getByText('✗ 找不到文件')).toBeTruthy());
-  expect(bridge.choose_source).toHaveBeenCalled();
+  expect(bridge.choose_source).toHaveBeenCalledOnce();
 });
 
 test('目标步骤：legacy 判定不渲染判定行，mismatch 缺记录显示问号', () => {
@@ -821,7 +821,7 @@ test('目标步骤：legacy 判定不渲染判定行，mismatch 缺记录显示�
   expect(screen.getByText('? → ?')).toBeTruthy();
 });
 
-test('目标步骤：点磁贴选卡请求访问、点本地文件夹转本地、浏览选择与手输路径', async () => {
+test('目标步骤：点磁贴选卡请求访问、点本地文件夹转本地、浏览对话框选择目录', async () => {
   const bridge = seedReady(MISSING);
   const inspectCalls = (): unknown[][] =>
     (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'inspect_card').map(c => c.slice(1) as unknown[]);
@@ -841,21 +841,22 @@ test('目标步骤：点磁贴选卡请求访问、点本地文件夹转本地�
   expect(targetStore.getState().mode).toBe('local');
   expect(targetStore.getState().path).toBe('');
   expect(container.querySelector('.verdict')).toBeNull();
-  // 浏览…取消：choose_folder 返回空 → 状态不动
+  // 浏览对话框取消：choose_folder 返回空 → 状态不动
   bridge.choose_folder = vi.fn(async () => '');
-  fireEvent.click(screen.getByRole('button', { name: '浏览…' }));
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   expect(targetStore.getState().path).toBe('');
-  // 浏览…选中 → 本地目标 + 重新检查
+  // 浏览对话框选中 → 本地目标 + 重新检查
   bridge.choose_folder = vi.fn(async () => 'D:/Out');
-  fireEvent.click(screen.getByRole('button', { name: '浏览…' }));
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(targetStore.getState().path).toBe('D:/Out'));
   await waitFor(() => {
     const last = inspectCalls()[inspectCalls().length - 1];
     expect(last[0]).toEqual(['D:/Out', 'C:/WL/Z_30_0120.bin', false]);
   });
-  // 手输路径 → 同样触发检查
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'D:/Out2' } });
-  expect(targetStore.getState().path).toBe('D:/Out2');
+  // 再次浏览换目录 → 同样触发检查
+  bridge.choose_folder = vi.fn(async () => 'D:/Out2');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
+  await waitFor(() => expect(targetStore.getState().path).toBe('D:/Out2'));
   await waitFor(() => {
     const last = inspectCalls()[inspectCalls().length - 1];
     expect(last[0]).toEqual(['D:/Out2', 'C:/WL/Z_30_0120.bin', false]);

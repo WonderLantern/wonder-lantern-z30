@@ -2,9 +2,10 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* The card step body (prototype: card tiles + the state note): one tile per
-   inserted card plus the local-folder entry (CardTiles); the path input and
-   browse appear only when no card is inserted or the target is local. The
-   verdict rows became state notes — the phase decides the wording for a
+   inserted card plus the local-folder entry (CardTiles); the browse button
+   appears only when no card is inserted or the target is local — the folder
+   is chosen via the OS folder dialog, never typed (user ruling 2026-12-24).
+   The verdict rows became state notes — the phase decides the wording for a
    matched card (prototype .wl-callout), amber marks "an action is needed".
    Recheck clears an override and does NOT request access (old vRecheck 1142),
    while the access callout's retry still does. */
@@ -172,16 +173,13 @@ export function TargetStep(props: { bridge: BuilderBridge }): JSX.Element {
       ) : null}
       {!hasDrives || tgt.mode === 'local' ? (
         <div className="row">
-          <input
-            className="in"
-            type="text"
-            spellCheck={false}
-            data-testid="build-folder-input"
-            value={page.out}
+          <button
+            type="button"
+            className="btn sm"
+            data-testid="build-folder-browse"
             disabled={tgt.cardBusy}
-            onChange={e => { setCustomFolder('build', e.target.value); void inspectTarget(); }}
-          />
-          <button type="button" className="btn sm" disabled={tgt.cardBusy} onClick={() => void browse()}>
+            onClick={() => void browse()}
+          >
             {t('browse')}
           </button>
         </div>

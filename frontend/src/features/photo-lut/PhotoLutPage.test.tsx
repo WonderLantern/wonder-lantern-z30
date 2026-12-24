@@ -444,11 +444,12 @@ test('高精度勾选进入写入参数，本地文件夹目标走本地 next st
   expect(precise.checked).toBe(false);
   fireEvent.click(precise);
   expect(precise.checked).toBe(true);
-  // 下拉切到自定义：目录清空后输入框出现
+  // 下拉切到自定义：目录清空后浏览按钮出现
   fireEvent.change(screen.getByTestId('lut-drive-select'), { target: { value: '' } });
-  const input = screen.getByTestId('lut-folder-input') as HTMLInputElement;
-  expect(input.value).toBe('');
-  fireEvent.change(input, { target: { value: 'C:/LocalOut' } });
+  expect(screen.queryByTestId('lut-folder-input')).toBeNull();
+  expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
+  bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(calls.some(c => c[0] === 'inspect_card' && c[1] === 'C:/LocalOut')).toBe(true));
   expect(screen.getByText('C:/LocalOut/Z30/LUT')).toBeTruthy();
   fireEvent.click(tileName('预设1'));
@@ -460,13 +461,14 @@ test('高精度勾选进入写入参数，本地文件夹目标走本地 next st
   ]);
   // 本地目标 next steps 与卡片目标不同
   expect(screen.getByText('把 Z30/LUT 文件夹复制到存储卡根目录。')).toBeTruthy();
-  // 浏览…取消：choose_folder 返回 null 不改动目录
-  fireEvent.click(screen.getByText('浏览…'));
+  // 浏览对话框取消：choose_folder 返回 null 不改动目录
+  bridge.choose_folder = vi.fn(async () => null);
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await act(async () => { await Promise.resolve(); });
-  expect((screen.getByTestId('lut-folder-input') as HTMLInputElement).value).toBe('C:/LocalOut');
-  // 浏览…重新选择卡目录并复查槽位：占用槽位重新出现
+  expect(screen.getByText('C:/LocalOut/Z30/LUT')).toBeTruthy();
+  // 浏览对话框重新选择卡目录并复查槽位：占用槽位重新出现
   bridge.choose_folder = vi.fn(async () => 'E:\\');
-  fireEvent.click(screen.getByText('浏览…'));
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(calls.some(c => c[0] === 'inspect_card' && c[1] === 'E:\\')).toBe(true));
   // 下拉直接选卡：走 requestAccess 重查
   fireEvent.change(screen.getByTestId('lut-drive-select'), { target: { value: 'E:\\' } });
@@ -492,22 +494,25 @@ test('无存储卡时显示提示并回落默认本地目录；无 lut_precise �
   render(<PhotoLutPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
   expect(screen.getByText('未检测到存储卡。请插入存储卡，或先生成到本地文件夹。')).toBeTruthy();
-  expect((screen.getByTestId('lut-folder-input') as HTMLInputElement).value).toBe('C:/DefOut');
+  expect(screen.queryByTestId('lut-folder-input')).toBeNull();
+  expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
+  expect(screen.getByText('C:/DefOut/Z30/LUT')).toBeTruthy();
   // 唯一的勾选项 = 槽位架的自动补位（precise 无时不渲染高级设置）
   expect(screen.getByRole('checkbox')).toBeTruthy();
   expect(screen.queryByText('高级设置')).toBeNull();
 });
 
-test('换目标清空队列：手动改目录后队列回空、脚注回教学文案', async () => {
+test('换目标目录后队列回空、脚注回教学文案', async () => {
   const bridge = seedLut();
   await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
-  // 切到自定义目录并输入本地路径：目标身份变化 → 队列清空（写入对象换了，
+  // 切到自定义目录并用浏览对话框选本地路径：目标身份变化 → 队列清空（写入对象换了，
   // 旧队列绑定的槽位不再可信，runLut 恒覆盖目标槽位）
   fireEvent.change(screen.getByTestId('lut-drive-select'), { target: { value: '' } });
-  fireEvent.change(screen.getByTestId('lut-folder-input'), { target: { value: 'C:/LocalOut' } });
+  bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy());
   expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
 });

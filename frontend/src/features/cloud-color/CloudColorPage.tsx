@@ -521,7 +521,6 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
               checkNp3(false);
             })();
           }}
-          onCustomChange={v => { setCustomFolder('np3', v); checkNp3(false); }}
           busy={page.busy}
         />
         {page.out ? <code className="np3-path">{joinPath(page.out, 'Z30/NP3')}</code> : null}

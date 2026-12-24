@@ -185,7 +185,7 @@ Start the program → insert the card → press **Write features**. The newest r
 | Message or symptom | Cause and fix |
 | --- | --- |
 | "Not the original Z30 C 1.20" | Not an unmodified Z30 C 1.20 firmware; download it again and compare size and SHA-256 |
-| "File not found" | Wrong path; choose the file with **Choose file…** or **Type a path** |
+| "File not found" | Wrong path; choose the file again with **Choose file…** |
 | "Incomplete loader files in this folder" | The loader in the output folder is incomplete; keep both files together or choose another folder |
 | "Already exists" | The local folder already has that output: press **Overwrite** in the result, or choose another folder. Writing to a card overwrites |
 | The version chip says "Unavailable" | Network or mirror unreachable: click the version chip at the top right, press **Change source** for another mirror, or **Retry** later; offline, a version downloaded before is used |

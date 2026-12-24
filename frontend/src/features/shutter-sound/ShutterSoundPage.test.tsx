@@ -571,23 +571,22 @@ test('本地文件夹导出用 overwrite=false 并显示本地下一步与无卡
   expect(save?.[4]).toBe(false);
 });
 
-test('浏览对话框与手输路径改写目标文件夹', async () => {
+test('浏览对话框改写目标文件夹：取消不变、卷名逐字保留', async () => {
   const bridge = seedLocal();
   bridge.call = vi.fn(async () => null);
   render(<ShutterSoundPage bridge={bridge} />);
-  const input = screen.getByTestId('sound-folder-input') as HTMLInputElement;
-  expect(input.value).toBe('C:\\snd');
+  expect(screen.getByText('→ C:\\snd\\SHUTTER.WAV')).toBeTruthy();
   // choose_folder 返回 null → 保持不变
-  fireEvent.click(screen.getByRole('button', { name: '浏览…' }));
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(bridge.choose_folder).toHaveBeenCalled());
-  expect(input.value).toBe('C:\\snd');
+  expect(screen.getByText('→ C:\\snd\\SHUTTER.WAV')).toBeTruthy();
   bridge.choose_folder = vi.fn(async () => '/Volumes/CARD ');
-  fireEvent.click(screen.getByRole('button', { name: '浏览…' }));
-  await waitFor(() => expect(input.value).toBe('/Volumes/CARD '));
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
+  await waitFor(() => expect(screen.getByText('→ /Volumes/CARD /SHUTTER.WAV')).toBeTruthy());
   // /Volumes/ 路径不修剪尾随空格（尼康卷名语义）
-  expect(screen.getByText('→ /Volumes/CARD /SHUTTER.WAV')).toBeTruthy();
-  fireEvent.change(input, { target: { value: 'sounds' } });
-  expect(screen.getByText('→ sounds/SHUTTER.WAV')).toBeTruthy();
+  bridge.choose_folder = vi.fn(async () => 'sounds');
+  fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
+  await waitFor(() => expect(screen.getByText('→ sounds/SHUTTER.WAV')).toBeTruthy());
 });
 
 test('驱动器下拉切换回落本地输出与恢复', async () => {
@@ -597,14 +596,15 @@ test('驱动器下拉切换回落本地输出与恢复', async () => {
   await loadExample1();
   const select = screen.getByTestId('sound-drive-select') as HTMLSelectElement;
   expect(select.value).toBe('E:\\');
-  // 选「本地文件夹」→ 回落到 outputs.sound（为空）→ 目标行清空且导出禁用
+  // 选「本地文件夹」→ 回落到 outputs.sound（为空）→ 浏览按钮出现且导出禁用
   fireEvent.change(select, { target: { value: '' } });
-  expect((screen.getByTestId('sound-folder-input') as HTMLInputElement).value).toBe('');
+  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
   expect(screen.queryByText('→', { exact: false })).toBeNull();
   expect((screen.getByRole('button', { name: '导出快门声音' }) as HTMLButtonElement).disabled).toBe(true);
-  // 选回驱动器 → 输入框隐藏、导出恢复
+  // 选回驱动器 → 浏览按钮隐藏、导出恢复
   fireEvent.change(select, { target: { value: 'E:\\' } });
-  expect(screen.queryByTestId('sound-folder-input')).toBeNull();
+  expect(screen.queryByRole('button', { name: '选择文件夹…' })).toBeNull();
   expect((screen.getByRole('button', { name: '导出快门声音' }) as HTMLButtonElement).disabled).toBe(false);
   expect(screen.getByText('→ E:\\SHUTTER.WAV')).toBeTruthy();
 });
