@@ -65,7 +65,7 @@ jobs:
     outputs:
       skip: ${{ steps.look.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
       - name: Look for a passed run of this commit
@@ -93,11 +93,11 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
           cache: pip
@@ -107,7 +107,7 @@ jobs:
 
       - name: Restore stock firmware cache
         id: firmware-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: Z_30_0120.bin
           key: z30-firmware-${{ env.FIRMWARE_SHA256 }}
@@ -160,13 +160,13 @@ jobs:
         shell: pwsh
     steps:
       # The release's own code: the tag, also on manual runs that name one.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
           # A builder release names the firmware tag its bundled code is at, if any (git describe).
           fetch-tags: true
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
           cache: pip
@@ -186,7 +186,7 @@ jobs:
       - name: Restore Keystone arm64 wheel cache
         if: runner.os == 'macOS'
         id: keystone-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/keystone-wheel
           key: keystone-0.9.2-macos-arm64-arm-only-v1
@@ -268,7 +268,7 @@ jobs:
 
       - name: Restore stock firmware cache
         id: firmware-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: Z_30_0120.bin
           key: z30-firmware-${{ env.FIRMWARE_SHA256 }}
@@ -374,7 +374,7 @@ jobs:
           "@ >> $env:GITHUB_STEP_SUMMARY
 
       - name: Upload Actions artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.sums.outputs.archive }}-${{ steps.version.outputs.value }}
           path: |
@@ -394,7 +394,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true

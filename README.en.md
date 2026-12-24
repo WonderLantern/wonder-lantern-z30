@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&label=release" alt="Latest builder release"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&filter=v*&label=firmware" alt="Latest firmware version"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=flat-square&color=yellow" alt="Stars"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
@@ -295,7 +296,7 @@ Thanks to everyone who has [contributed code](https://github.com/WonderLantern/w
 ## License
 
 - **Project identity:** this project belongs to the **WonderLantern** organization and is an independent project, not supported or endorsed by Nikon.
-- **Code:** original code and documents are under the [MIT License](LICENSE). The files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) are under the [Wonder Lantern Community License](licenses/Wonder-Lantern.txt), which allows use, modification and free redistribution but forbids paid distribution.
+- **Code:** original code and documents are under the [MIT License](LICENSE); see [NOTICE](NOTICE) for the scope. The files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) are under the [Wonder Lantern Community License](licenses/Wonder-Lantern.txt), which allows use, modification and free redistribution but forbids paid distribution.
 - **Added glyphs:** the glyphs converted from Noto fonts are under the [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt).
 - **Per-file terms:** each file's SPDX tag and the list above decide.
 - **Nikon:** nothing here grants rights to Nikon firmware, Nikon resources or trademarks.

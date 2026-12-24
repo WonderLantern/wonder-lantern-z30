@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&label=release" alt="Latest builder release"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&filter=v*&label=firmware" alt="Latest firmware version"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=flat-square&color=yellow" alt="Stars"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
@@ -296,7 +297,7 @@ SD 卡根目录/
 ## 许可
 
 - **项目身份：** 本项目属于 **WonderLantern** 组织，是独立项目，不代表 Nikon 支持或认可。
-- **代码许可：** 原创代码和文档采用 [MIT License](LICENSE)。[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出的文件（声音、菜单框架、画幅等实现）采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)：允许使用、修改和免费分发，禁止收费分发。
+- **代码许可：** 原创代码和文档采用 [MIT License](LICENSE)，范围说明见 [NOTICE](NOTICE)。[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出的文件（声音、菜单框架、画幅等实现）采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)：允许使用、修改和免费分发，禁止收费分发。
 - **补字字形：** 由 Noto 字体转换的补字字形按 [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt) 授权。
 - **以文件为准：** 各文件以 SPDX 标记和上述清单为准。
 - **不涉及的权利：** 本项目许可证不授予 Nikon 固件、原厂资源或商标的任何权利。

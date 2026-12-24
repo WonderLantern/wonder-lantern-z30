@@ -1,0 +1,42 @@
+name: 功能请求 / Feature request
+description: 建议一个新功能或改进 / Suggest a new feature or improvement
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先搜索已有 issue，避免重复。说明使用场景比说明实现方式更重要。
+        Please search existing issues first. The use case matters more than the implementation.
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决的问题 / Problem
+      description: 现在拍什么、遇到什么不便 / What you shoot and what gets in the way
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望的功能 / Proposed feature
+      description: 希望相机多出什么行为或菜单项 / What behavior or menu item you want
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 现在的替代办法 / Current workaround
+      description: 没有可留空 / Leave empty if none
+  - type: dropdown
+    id: area
+    attributes:
+      label: 相关领域 / Area
+      options:
+        - Photo LUT
+        - 实时取景 / Live view
+        - 视频 / Video
+        - 照片 / Photo
+        - 菜单与界面 / Menu & UI
+        - 快门声 / Shutter sound
+        - 追焦 / Tracking
+        - 构建器 / Builder
+        - 其他 / Other
