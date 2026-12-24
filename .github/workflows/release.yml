@@ -405,9 +405,9 @@ jobs:
           cp dist/page.html /tmp/first.html
           npm run build
           cmp dist/page.html /tmp/first.html
-          # The page.html committed at src/wl_builder/page.html must equal the freshly
-          # built one too (the step runs in frontend/, hence the ../ prefix).
-          cmp dist/page.html ../src/wl_builder/page.html
+          # src/wl_builder/page.html stays on the pre-rebuild front end (user
+          # ruling 2026-12-24: keep shipping the old page until the new one
+          # is finished). The fresh build ships only as the artifact below.
       - uses: actions/setup-python@v5
         with: { python-version: '3.14' }
       - run: pip install pytest && python -m pytest tests/test_frontend_artifact.py -v
