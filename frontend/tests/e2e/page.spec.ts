@@ -234,3 +234,33 @@ test('快门声音页最小窗口（视口 804×561）：单栏、无横向溢�
   expect(await tracks(page, '.snd-tiles')).toBe(5)
   await expect(page.getByRole('button', { name: '写入「主快门声」' })).toBeVisible()
 })
+
+test('快门声音页默认窗口（视口 1084×761）：三张卡不贴窗口边，留白与照片 LUT 页一致', async ({ page }) => {
+  const edge = (sel: string): Promise<{ left: number; top: number; right: number }> =>
+    page.locator(sel).first().evaluate(el => {
+      const b = el.getBoundingClientRect()
+      return { left: b.left, top: b.top, right: b.right }
+    })
+  await page.setViewportSize({ width: 1084, height: 761 })
+  await openApp(page, '#mock+sound+sndfill')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await expect(page.getByTestId('snd-tile-1')).toContainText('已有 · 1.0 s')
+  const head = await page.locator('.tabs').evaluate(el => el.getBoundingClientRect().bottom)
+  const view = await page.evaluate(() => document.documentElement.clientWidth)
+  const cards = {
+    make: await edge('.panel.snd-make'),
+    listen: await edge('.panel.snd-listen'),
+    target: await edge('.panel.snd-target'),
+  }
+  // 左 16px / 右 16px / 页签栏下 8px：页面外壳漏掉内边距时这三项全是 0
+  expect(Math.round(cards.make.left)).toBe(16)
+  expect(Math.round(cards.target.left)).toBe(16)
+  expect(Math.round(cards.listen.right)).toBe(view - 16)
+  expect(Math.round(cards.target.right)).toBe(view - 16)
+  expect(Math.round(cards.make.top - head)).toBe(8)
+  expect(Math.round(cards.listen.top - head)).toBe(8)
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const lut = await edge('.panel.lut-pick')
+  expect(Math.round(lut.left)).toBe(16)
+  expect(Math.round(lut.top - head)).toBe(8)
+})

@@ -36,6 +36,9 @@ test('专属件：两栏 / 头行 / 拖入区 / 波形 / 试听卡 / 写入卡�
   }
   expect(block('.snd-cols')).toContain('366px');
   expect(block('.snd-cols')).not.toContain('align-items: start');
+  // 页面外壳的内边距（原型 .wl-body 的 padding），与照片 LUT / 云创页同一圈留白：
+  // 漏掉它整页卡片会贴着窗口左右边缘和页签栏
+  expect(block('.snd-page')).toContain('padding: 8px 16px 12px');
   expect(block('.snd-page .snd-wave')).toContain('height: 92px');
   expect(block('.snd-page .snd-tiles')).toContain('repeat(5, minmax(0, 1fr))');
   expect(block('.snd-page .snd-tile')).toContain('cursor: pointer');

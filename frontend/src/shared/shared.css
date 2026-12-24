@@ -641,7 +641,9 @@
 
 /* 快门声音页专属段（原型 content-pages.html 快门声音 mockup：wl-split / wl-ch /
    wl-drop / wl-wave / wl-trow / wl-sslots）。颜色一律取 token。 */
-.snd-page { display: flex; flex-direction: column; gap: 12px; }
+/* 页面外壳 = 原型 .wl-body：内边距与照片 LUT / 云创页、安装页同值（上 8 / 左右 16 / 下 12），
+   漏掉它整页卡片会贴着窗口左右边缘和页签栏。 */
+.snd-page { display: flex; flex-direction: column; gap: 12px; padding: 8px 16px 12px; }
 .snd-cols { display: grid; grid-template-columns: minmax(0, 1fr) 366px; gap: 12px; }
 .snd-page .panel.snd-make,
 .snd-page .panel.snd-listen,
