@@ -397,17 +397,18 @@ jobs:
         working-directory: frontend
       - run: npm test
         working-directory: frontend
-      - run: npm run build
-        working-directory: frontend
-      - name: Rebuild is byte-identical
+      - name: Build is deterministic and matches the committed page
         working-directory: frontend
         run: |
+          # 切换日（2026-12-24）后 src/wl_builder/page.html 就是构建产物；
+          # 先留档签出版本再构建：exe 打包与 probe 用的签出内容必须等于新鲜
+          # 构建，否则 probe 验证的页面和随包发布的不是同一份。
+          cp ../src/wl_builder/page.html /tmp/committed.html
+          npm run build
+          cmp dist/page.html /tmp/committed.html
           cp dist/page.html /tmp/first.html
           npm run build
           cmp dist/page.html /tmp/first.html
-          # src/wl_builder/page.html stays on the pre-rebuild front end (user
-          # ruling 2026-12-24: keep shipping the old page until the new one
-          # is finished). The fresh build ships only as the artifact below.
       - uses: actions/setup-python@v5
         with: { python-version: '3.14' }
       - run: pip install pytest && python -m pytest tests/test_frontend_artifact.py -v

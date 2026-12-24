@@ -5,8 +5,8 @@ import type { Page } from '@playwright/test'
 
 // 被测对象：npm run build 产出的单文件新前端。file:// 直开即可运行；
 // #mock 时使用假接口（mockApi.ts 的注释约定——不带 mock 的真实窗口永不落假数据）。
-// 新前端产物只发布在 dist（src/wl_builder/page.html 保持旧版，切换日才替换——
-// 2026-12-24 用户裁定），e2e 与 CI probe 都打 dist 这份。
+// 切换日（2026-12-24）后 src/wl_builder/page.html 就是同一份构建产物；
+// e2e 与 CI probe 打 dist 这份，release job 的 cmp 保证两处逐字节一致。
 export const PAGE_URL = new URL('../../dist/page.html', import.meta.url).href
 
 let openSeq = 0
