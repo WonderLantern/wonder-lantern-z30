@@ -201,6 +201,60 @@ class GuiHelperTests(unittest.TestCase):
             self.assertEqual(api.save_sound(str(out_dir), '9', pcm_b64)['key'], 'sound_failed')
             self.assertEqual(api.save_sound(str(out_dir), '1', '!!!not-b64!!!')['key'], 'sound_failed')
 
+    def test_sound_wav_reads_a_slot_and_measures_any_wav(self):
+        import struct
+        wav = sound_wav.example_wav(1)                       # 0.12 s, canonical
+        self.assertEqual(sound_wav.wav_duration_ms(wav), 120)
+        # 16 kHz、data 前多一个 LIST 块：块是遍历出来的，不假定 44 字节头
+        tone = bytes(1600)
+        head = (b'RIFF' + struct.pack('<I', 4) + b'WAVE'
+                + b'LIST' + struct.pack('<I', 5) + b'INFO\x00'
+                + b'fmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 16000, 32000, 2, 16))
+        self.assertEqual(sound_wav.wav_duration_ms(head + b'data' + struct.pack('<I', len(tone)) + tone), 50)
+        # data 块声称的长度超过文件实际长度：按实际字节算
+        short = head + b'data' + struct.pack('<I', 0x100000) + tone[:100]
+        self.assertEqual(sound_wav.wav_duration_ms(short), 3)
+        for broken in (b'', b'not a wav', b'RIFF\x00\x00\x00\x00WAVE', head):
+            self.assertIsNone(sound_wav.wav_duration_ms(broken))
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(FileNotFoundError):
+                sound_wav.read_slot(folder, 'root')
+            with self.assertRaises(ValueError):
+                sound_wav.read_slot(folder, '9')
+            (Path(folder) / 'SHUTTER.WAV').write_bytes(wav)
+            self.assertEqual(sound_wav.read_slot(folder, 'root'), (wav, 120))
+            with self.assertRaises(ValueError):
+                sound_wav.read_slot(folder, 'root', max_bytes=10)
+
+    def test_api_sound_slot_inspect_and_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            api = gui.Api()
+            api._base = Path(folder)
+            out = Path(folder) / 'sound_out'
+            out.mkdir()
+            empty = [dict(slot=s, exists=False) for s in ('root', '1', '2', '3', '4')]
+            self.assertEqual(api.inspect_sound_slots(str(out)), dict(ok=True, folder=str(out), sound_slots=empty))
+            self.assertEqual(api.inspect_sound_slots(''), dict(ok=False, sound_slots=[]))
+            self.assertEqual(api.read_sound(str(out), 'root')['key'], 'sound_missing')
+
+            wav = sound_wav.example_wav(2)                   # 0.19 s
+            saved = api.save_sound(str(out), 'root', base64.b64encode(wav[44:]).decode('ascii'))
+            (out / 'SHUTTER').mkdir()
+            (out / 'SHUTTER' / '2.WAV').write_bytes(b'not a wav')   # 有文件但读不出时长
+            self.assertEqual(api.inspect_sound_slots(str(out))['sound_slots'], [
+                dict(slot='root', exists=True, duration_ms=saved['duration_ms']),
+                dict(slot='1', exists=False), dict(slot='2', exists=True),
+                dict(slot='3', exists=False), dict(slot='4', exists=False)])
+
+            r = api.read_sound(str(out), 'root')
+            self.assertEqual((r['ok'], r['rel'], r['duration_ms']), (True, 'SHUTTER.WAV', saved['duration_ms']))
+            self.assertEqual(base64.b64decode(r['data_b64']), wav)
+            self.assertTrue(api.read_sound(str(out), '2')['ok'])             # 原样返回，时长 None
+            self.assertIsNone(api.read_sound(str(out), '2')['duration_ms'])
+            self.assertEqual(api.read_sound(str(out), '3')['key'], 'sound_missing')
+            self.assertEqual(api.read_sound('', 'root')['key'], 'need_folder')
+            self.assertEqual(api.read_sound(str(out), '9')['key'], 'sound_failed')
+
     def test_saved_source_persists_in_user_config(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

@@ -5,7 +5,6 @@ import errno
 import io
 import json
 import os
-import re
 import ssl
 import sys
 import tempfile
@@ -574,7 +573,9 @@ class MacCardTests(unittest.TestCase):
                 ('build', ['patch', 'src', {}, self.path, True, True], 3),
                 ('convert_lut', ['a.cube', self.path, 1], 1),
                 ('convert_builtin_lut', ['id', self.path, 2], 1),
-                ('save_sound', [self.path, 'root', 'AAA='], 0)):
+                ('save_sound', [self.path, 'root', 'AAA='], 0),
+                ('read_sound', [self.path, 'root'], 0),
+                ('inspect_sound_slots', [self.path], 0)):
             self.assertTrue(self.api.call(method, args)['ok'])
             forwarded = self.worker.call.call_args.args[1]
             self.assertEqual(Path(forwarded[index].strip()), self.card)
@@ -600,6 +601,22 @@ class MacCardTests(unittest.TestCase):
             self.assertEqual(Path(forwarded[index].strip()), self.card)
             self.assertEqual(forwarded[:index] + forwarded[index + 1:], args[:index] + args[index + 1:])
         self.assertEqual(self.panel.call_count, 2)
+
+    def test_sound_slots_use_the_same_card_access(self):
+        r = self.api.call('inspect_sound_slots', [self.path])
+        self.assertEqual((r['status'], r['key']), ('access', 'card_access'))
+        self.panel.assert_not_called()
+        self.worker.call.assert_not_called()
+        self.panel.return_value = None
+        r = self.api.call('read_sound', [self.path, 'root'], True)
+        self.assertEqual((r['status'], r['key']), ('access', 'card_cancelled'))
+        self.worker.call.assert_not_called()
+        self.panel.return_value = self.card
+        for method, args in (('inspect_sound_slots', [self.path]),
+                             ('read_sound', [self.path, 'root'])):
+            self.assertTrue(self.api.call(method, args, True)['ok'])
+            forwarded = self.worker.call.call_args.args[1]
+            self.assertEqual(Path(forwarded[0].strip()), self.card)
 
     def test_cancel_wrong_card_and_disconnection_never_write(self):
         for picked, key in ((None, 'card_cancelled'), (self.card.parent, 'card_wrong')):

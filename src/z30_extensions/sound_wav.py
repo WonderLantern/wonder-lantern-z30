@@ -84,6 +84,53 @@ def slot_path(output_folder, slot):
     return Path(output_folder) / SOUND_SLOTS[slot]
 
 
+MAX_READ_BYTES = 1 << 20        # on-page preview read limit; canonical files max 17,324 bytes
+
+
+def _plausible_chunk_id(raw):
+    """Chunk ids are always 4 printable ASCII bytes; guards the pad-byte probe below."""
+    return len(raw) == 4 and all(0x20 <= c <= 0x7E for c in raw)
+
+
+def wav_duration_ms(wav_bytes):
+    """Whole-millisecond duration of a RIFF/WAVE file, or None when the chunks
+    cannot be read. Walks the chunk list instead of assuming the canonical
+    44-byte header, so WAVs written by other tools still get a duration."""
+    data = bytes(wav_bytes or b'')
+    if len(data) < 12 or data[0:4] != b'RIFF' or data[8:12] != b'WAVE':
+        return None
+    byte_rate = None
+    data_size = None
+    pos = 12
+    while pos + 8 <= len(data):
+        chunk_id = data[pos:pos + 4]
+        size = struct.unpack_from('<I', data, pos + 4)[0]
+        body = pos + 8
+        if chunk_id == b'fmt ' and size >= 16 and body + 12 <= len(data):
+            byte_rate = struct.unpack_from('<I', data, body + 8)[0]
+        elif chunk_id == b'data' and data_size is None:
+            data_size = min(size, len(data) - body)
+        nxt = body + size + (size & 1)                 # odd chunks carry a pad byte
+        if (size & 1 and not _plausible_chunk_id(data[nxt:nxt + 4])
+                and _plausible_chunk_id(data[nxt - 1:nxt + 3])):
+            nxt -= 1                                   # ...unless the writer skipped it
+        pos = nxt
+    if not byte_rate or data_size is None:
+        return None
+    return round(data_size * 1000 / byte_rate)
+
+
+def read_slot(output_folder, slot, max_bytes=MAX_READ_BYTES):
+    """(wav bytes, duration in ms or None) for SLOT inside OUTPUT_FOLDER.
+    Raises FileNotFoundError when the slot is empty and ValueError when SLOT is
+    outside the whitelist or the file exceeds MAX_BYTES."""
+    path = slot_path(output_folder, slot)
+    data = path.read_bytes()
+    if len(data) > max_bytes:
+        raise ValueError(f'Sound file exceeds the {max_bytes} byte read limit')
+    return data, wav_duration_ms(data)
+
+
 def save_canonical_wav(output_folder, slot, wav_bytes, overwrite=False):
     """Validate and write a canonical WAV to the chosen slot inside OUTPUT_FOLDER."""
     validate_canonical_wav(wav_bytes)
