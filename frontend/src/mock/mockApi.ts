@@ -218,7 +218,9 @@ export function createMockApi(): BuilderBridge {
       return settings;
     },
     choose_source: async () => null,
-    choose_folder: async () => null,
+    // 预览模式的「系统文件夹对话框」：固定返回带尾空格的尼康卷名，让
+    // 「选择文件夹…」在浏览器里也真实改目标，并验证卷名逐字保留语义。
+    choose_folder: async () => '/Volumes/NIKON Z 30 ',
     choose_cube: async () => null,
     choose_np3: async () => (sc.np3files ? ['C:/n/Warm_Amber.NP3', 'C:/n/Cinematic_Teal.NP3', 'C:/n/Clean_Skin.NP3'] : []),
     sample_images: async () => [],

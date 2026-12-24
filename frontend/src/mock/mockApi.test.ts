@@ -152,7 +152,8 @@ test('模拟后端的其余方法：构建、预览、np3、设置合并与 choo
   await expect(api.save_settings({})).resolves.toMatchObject({ mirror: 'ghfast', advanced: true });
   await expect(api.versions()).resolves.toMatchObject({ online: true, stale: false });
   await expect(api.choose_source()).resolves.toBeNull();
-  await expect(api.choose_folder('E:\\')).resolves.toBeNull();
+  // 预览对话框固定返回尼康卷名（尾空格保留），点「选择文件夹…」真实改目标
+  await expect(api.choose_folder('E:\\')).resolves.toBe('/Volumes/NIKON Z 30 ');
   await expect(api.choose_cube()).resolves.toBeNull();
   await expect(api.choose_np3()).resolves.toEqual([]);
   await expect(api.sample_images()).resolves.toEqual([]);

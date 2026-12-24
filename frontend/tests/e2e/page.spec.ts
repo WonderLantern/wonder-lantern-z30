@@ -73,15 +73,14 @@ test('云创色彩页的卷名与授权', async ({ page }) => {
   await openApp(page, '#mock')
   await page.getByRole('tab', { name: '云创色彩' }).click()
   const drive = page.getByTestId('np3-drive-select')
-  const folder = page.getByTestId('np3-folder-input')
-  // 旧测试同款：先切本地文件夹拿到默认输出，再验卷名逐字与 E:\ 吸收
+  // 旧测试同款：切本地文件夹拿默认输出；对话框 mock 固定返回带尾空格的
+  // 尼康卷名 → 目标行逐字保留不裁剪
   await drive.selectOption('')
-  await expect(folder).toHaveValue('C:/WL/output/np3')
-  await folder.fill('/Volumes/NIKON Z 30 ')
-  await expect(folder).toHaveValue('/Volumes/NIKON Z 30 ')
-  await folder.fill('  E:\\  ')
-  await expect(drive).toHaveValue('E:\\')
-  await expect(folder).toBeHidden()
+  const browse = page.getByTestId('np3-folder-browse')
+  await expect(browse).toBeVisible()
+  await expect(page.getByText('C:/WL/output/np3/Z30/NP3', { exact: true })).toBeVisible()
+  await browse.click()
+  await expect(page.getByText('/Volumes/NIKON Z 30 /Z30/NP3', { exact: true })).toBeVisible()
   await expect(page.getByText('点击配方选入槽位 · 右键点击预览', { exact: true })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '写入云创色彩' }))).toBeDisabled()
 })
