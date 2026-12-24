@@ -221,7 +221,6 @@ test('预览卡：不传 onStrengthChange 时有网格也不渲染强度行；su
     <LutPreviewCard
       focus={FOCUS}
       preview={preview}
-      busy={false}
       ns="np3"
       subtitle="设计效果参考"
       note="相机内为硬件近似"

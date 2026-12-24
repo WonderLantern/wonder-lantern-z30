@@ -71,7 +71,8 @@ export async function mergeChosenFiles(prev: readonly Np3File[], chosen: readonl
   return next;
 }
 
-/** 卡上内容签名（双信号清空用）：每个槽 `槽位号:卡上标题或空串`，以 | 连接。 */
+/** 卡上内容签名（双信号清空用）：每个槽 `槽位号:标题或空串`（exists=false 的槽只留
+    槽位号，过期标题不进签名——与照片 LUT 页的签名契约一致），以 | 连接。 */
 export function cardSigOf(slots: readonly Np3SlotInfo[]): string {
-  return slots.map(s => `${s.slot}:${s.title ?? ''}`).join('|');
+  return slots.map(s => `${s.slot}:${s.exists ? s.title ?? '' : ''}`).join('|');
 }

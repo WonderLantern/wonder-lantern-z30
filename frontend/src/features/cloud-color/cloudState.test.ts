@@ -51,3 +51,8 @@ test('fileDisplayName / baseName：相机名优先（去首尾空格），为空
 test('cardSigOf：槽位号与卡上标题组成签名，空槽只留槽位号', () => {
   expect(cardSigOf([{ slot: 1, exists: true, title: 'A' }, { slot: 2, exists: false }, { slot: 3, exists: true }])).toBe('1:A|2:|3:');
 });
+
+test('cardSigOf：exists=false 的槽只留槽位号（与照片 LUT 页签名契约一致）', () => {
+  expect(cardSigOf([{ slot: 1, exists: false, title: 'X' }])).toBe('1:');
+  expect(cardSigOf([{ slot: 1, exists: true, title: 'X' }])).toBe('1:X');
+});

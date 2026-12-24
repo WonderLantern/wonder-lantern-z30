@@ -993,6 +993,63 @@ test('删除未返回期间换了目标或开始了写入：迟到回复丢弃',
   expect(cell(2).getAttribute('aria-label')).toBe('B02 · 卡上已有：Filmic');
 });
 
+test('删除未返回期间同盘符换卡：重查结果不被删除的过期快照覆盖', async () => {
+  // 同目录同盘符换卡（drivesEpoch bump 走重查）后，删除的迟到回复不得把
+  // 另一张卡的占用表盖回旧卡快照（会顺带污染 seenEnv 触发误清队列）
+  const bridge = seedNp3();
+  let release1!: (r: ApiReply) => void;
+  const del1 = new Promise<ApiReply>((res) => { release1 = res; });
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'inspect_np3_slots') return okSlots([{ slot: 1, exists: true, title: 'old' }]);
+    if (method === 'delete_cloud_np3_slot') return del1;
+    return null;
+  });
+  render(<CloudColorPage bridge={bridge} />);
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
+  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
+  bridge.call = vi.fn(async (method: string) => (method === 'inspect_np3_slots' ? okSlots([{ slot: 1, exists: true, title: 'fresh-card' }]) : null));
+  act(() => { targetStore.setState((s) => ({ ...s, drivesEpoch: s.drivesEpoch + 1 })); });
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：fresh-card'));
+  await act(async () => {
+    release1({ ok: true, np3_slots: [{ slot: 1, exists: true, title: 'late' }] });
+    await Promise.resolve();
+  });
+  await act(async () => { await Promise.resolve(); });
+  // 删除回复已被重查顶掉（票号过期）：新卡占用不被旧快照覆盖
+  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：fresh-card');
+});
+
+test('连续两次删除的回复乱序：较新删除的快照胜出', async () => {
+  const bridge = seedNp3();
+  let release1!: (r: ApiReply) => void;
+  let release2!: (r: ApiReply) => void;
+  const del1 = new Promise<ApiReply>((res) => { release1 = res; });
+  const del2 = new Promise<ApiReply>((res) => { release2 = res; });
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
+    if (method === 'inspect_np3_slots') return okSlots([{ slot: 1, exists: true, title: 'A' }, { slot: 2, exists: true, title: 'B' }]);
+    if (method === 'delete_cloud_np3_slot') return Number(callArgs?.[1]) === 1 ? del1 : del2;
+    return null;
+  });
+  render(<CloudColorPage bridge={bridge} />);
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：A'));
+  await waitFor(() => expect(cell(2).getAttribute('aria-label')).toBe('B02 · 卡上已有：B'));
+  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
+  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[1] as HTMLButtonElement);
+  // 先回较新的删除（槽位 2 已删），再回较旧的（槽位 2 还在的过期快照）
+  await act(async () => {
+    release2({ ok: true, np3_slots: [{ slot: 1, exists: true, title: 'A' }] });
+    await Promise.resolve();
+  });
+  await act(async () => { await Promise.resolve(); });
+  await act(async () => {
+    release1({ ok: true, np3_slots: [{ slot: 1, exists: true, title: 'A' }, { slot: 2, exists: true, title: 'B' }] });
+    await Promise.resolve();
+  });
+  await act(async () => { await Promise.resolve(); });
+  // 过期的第一笔回复不得把已删的槽位 2 变回来
+  expect(cell(2).getAttribute('aria-label')).toBe('B02 · 空槽位');
+});
+
 /* ---------- 预览 ---------- */
 
 test('缩略图懒取：进页才逐项取回，切走即停，切回续取且不重复', async () => {

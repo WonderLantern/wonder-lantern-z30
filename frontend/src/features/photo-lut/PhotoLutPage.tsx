@@ -434,7 +434,6 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     <LutPreviewCard
       focus={focus}
       preview={preview}
-      busy={busy}
       strength={strength}
       onStrengthChange={setStrength}
       onZoom={() => setZoomOpen(true)}

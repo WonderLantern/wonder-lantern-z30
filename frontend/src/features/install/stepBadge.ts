@@ -38,6 +38,8 @@ export interface CardBadgeInput {
   phase: InstallPhase;
   hasTarget: boolean;
   busy: boolean;
+  /** 目标是本地文件夹：没有「卡」的语义，fresh 相位显示「未安装」而非「新卡」。 */
+  folder?: boolean;
 }
 
 /** 存储卡步骤的胶囊：目标与检测先行，相位定调。 */
@@ -46,7 +48,7 @@ export function cardBadgeOf(input: CardBadgeInput): Badge {
   if (input.busy) return { text: t('v_checking'), tone: 'busy' };
   if (input.status === 'access') return { text: t('card_access_pending'), tone: 'warn' };
   if (input.phase === 'loader-refresh') return { text: t('card_refresh'), tone: 'warn' };
-  if (input.phase === 'fresh') return { text: t('card_new_badge'), tone: 'warn' };
+  if (input.phase === 'fresh') return { text: input.folder ? t('card_folder_new_badge') : t('card_new_badge'), tone: 'warn' };
   if (input.phase === 'awaiting-camera') return { text: t('card_await_badge'), tone: 'warn' };
   return { text: t('card_installed_badge'), tone: 'ok' };
 }

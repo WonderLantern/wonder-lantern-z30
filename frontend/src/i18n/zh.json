@@ -53,6 +53,7 @@
   "card_access_pending": "待授权",
   "card_refresh": "需重刷",
   "card_new_badge": "新卡",
+  "card_folder_new_badge": "未安装",
   "card_await_badge": "待相机更新",
   "card_installed_badge": "已安装",
   "card_new": "这张卡还没有安装过 Wonder Lantern。第一次需要先刷入加载器（在相机里做一次固件更新），之后就能直接写入功能。",

@@ -53,6 +53,7 @@
   "card_access_pending": "Access needed",
   "card_refresh": "Re-flash",
   "card_new_badge": "New card",
+  "card_folder_new_badge": "Not installed",
   "card_await_badge": "Camera update due",
   "card_installed_badge": "Installed",
   "card_new": "Wonder Lantern isn't installed on this card yet. The first time, flash the loader (one firmware update in the camera); after that, features can be written directly.",

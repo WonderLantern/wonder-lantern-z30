@@ -68,6 +68,7 @@ export function InstallPage(props: InstallPageProps): JSX.Element {
     phase,
     hasTarget: tgt.mode !== null,
     busy: tgt.cardBusy,
+    folder: tgt.mode === 'local',
   });
   const feat = featBadgeOf(app.info, app.states);
   const build = (job: 'loader' | 'patch'): void => {

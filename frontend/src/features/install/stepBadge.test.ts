@@ -38,6 +38,8 @@ test('存储卡的胶囊：未选择 / 检测中 / 待授权 / 需重刷 / 新�
   expect(at({ card: { ok: true, status: 'mismatch' }, status: 'mismatch', phase: 'loader-refresh' })).toEqual({ text: '需重刷', tone: 'warn' });
   const fresh = { ok: true, status: 'missing' } as CardInfo;
   expect(at({ card: fresh, status: 'missing' })).toEqual({ text: '新卡', tone: 'warn' });
+  // 本地文件夹目标没有「卡」的概念：fresh 显示「未安装」而不是「新卡」
+  expect(at({ card: fresh, status: 'missing', folder: true })).toEqual({ text: '未安装', tone: 'warn' });
   expect(at({ card: fresh, status: 'missing', phase: 'awaiting-camera' })).toEqual({ text: '待相机更新', tone: 'warn' });
   expect(at({ card: fresh, status: 'missing', phase: 'patch-update' })).toEqual({ text: '已安装', tone: 'ok' });
 });

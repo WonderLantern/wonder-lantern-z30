@@ -18,7 +18,6 @@ import { skinCls } from './pageSkin';
 export interface LutPreviewCardProps {
   focus: LutPreviewFocus | null;
   preview: LutPreviewData & { loadOwn: (file: File) => void };
-  busy: boolean;
   /** 滤镜强度 0..1（页面层状态，与放大弹窗共享）；缺省 1。 */
   strength?: number;
   /** 强度变化回调；不传 = 不渲染强度行（云创页无强度概念）。 */

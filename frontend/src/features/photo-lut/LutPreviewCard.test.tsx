@@ -34,7 +34,6 @@ function renderCard(overrides: Partial<LutPreviewCardProps> = {}): ReturnType<ty
     <LutPreviewCard
       focus={FOCUS}
       preview={basePreview()}
-      busy={false}
       onZoom={vi.fn()}
       strength={1}
       onStrengthChange={vi.fn()}

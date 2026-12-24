@@ -54,6 +54,9 @@ test('Modal 玻璃：radius 18 + glass-modal + 双前缀 + @supports 实底退�
   expect(css).toMatch(/\.modal-content\s*\{[^}]*background:\s*var\(--glass-modal\)/s);
   expect(css).toMatch(/-webkit-backdrop-filter:\s*blur\(24px\)\s*saturate\(1\.4\)/);
   expect(css).toMatch(/\.modal-overlay\s*\{[^}]*rgba\(10, 10, 12, 0\.45\)/s);
+  // 弹窗要盖住 sticky 头部：.tabs 是 z-index:5，遮罩与内容都要在其上
+  expect(css).toMatch(/\.modal-overlay\s*\{[^}]*z-index:\s*20/s);
+  expect(css).toMatch(/\.modal-content\s*\{[^}]*z-index:\s*20/s);
 });
 
 test('排版基线（主题样张 body/.app）：body 无外边距 + 系统字体栈，应用 13.5px/1.5', () => {

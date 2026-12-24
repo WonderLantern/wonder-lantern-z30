@@ -250,16 +250,18 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
   };
 
   /** 旧 deleteNp3Slot 1694–1706：删除指定槽位的 NP3 文件并刷新槽位表。
-      目录取 targetStore 快照；回复按发起时的 writeSeq 守卫——换目标或写入
-      开始后到达的回复一律丢弃（过期快照不覆盖现状）。不弹确认。 */
+      目录取 targetStore 快照；回复按发起时的检查票号守卫——删除与检查共用
+      checkTicket 家族：同盘符换卡触发的重查、再次发起的删除都会顶掉在途删除
+      的票号，迟到的过期快照不覆盖现状（writeSeq 另守写入开始）。不弹确认。 */
   const deleteSlot = async (slot: number): Promise<void> => {
     if (busy || !has('delete_cloud_np3_slot')) return;
     const folder = outputPath(targetStore.getState().folders.np3);
     if (!folder) return;
-    const seq = writeSeq.current;
+    const ticket = ++checkTicket.current;
+    const wseq = writeSeq.current;
     const r = await callApi('delete_cloud_np3_slot', [folder, slot]);
     const st = targetStore.getState();
-    if (outputPath(st.folders.np3) !== folder || writeSeq.current !== seq) return;
+    if (ticket !== checkTicket.current || outputPath(st.folders.np3) !== folder || writeSeq.current !== wseq) return;
     const rec = asRecord(r);
     if (rec && rec.ok) {
       const slots = Array.isArray(rec.np3_slots) ? (rec.np3_slots as Np3SlotInfo[]) : [];
@@ -490,7 +492,6 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
       ns="np3"
       focus={focus}
       preview={preview}
-      busy={busy}
       subtitle={t('cc_pv_subtitle')}
       note={t('cc_pv_note')}
       onZoom={() => setZoomOpen(true)}
