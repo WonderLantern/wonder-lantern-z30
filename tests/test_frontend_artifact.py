@@ -32,13 +32,39 @@ _UNICODE_ESCAPE = re.compile(r'\\u[0-9a-fA-F]{4}')
 # 字符）。这些是 JavaScript 源码里的正则字面量，与中文转义无关，按计划的
 # 白名单机制放行。若构建新增其他转义（例如 esbuild charset 改成 ascii 会把
 # 中文转成 \u4E2D 一类，不在名单内），断言会列出新增序列，强制人工复核。
-_RUNTIME_REGEX_ESCAPES = frozenset({
-    r'\u0000', r'\u001F', r'\u00B7', r'\u00C0', r'\u00D6', r'\u00D8', r'\u00F6',
-    r'\u00F8', r'\u02FF', r'\u0300', r'\u036F', r'\u0370', r'\u037D', r'\u037F',
-    r'\u1FFF', r'\u200C', r'\u200D', r'\u203F', r'\u2040', r'\u2070', r'\u218F',
-    r'\u2C00', r'\u2FEF', r'\u3001', r'\uD7FF', r'\uF900', r'\uFDCF', r'\uFDF0',
-    r'\uFFFD',
-})
+_RUNTIME_REGEX_ESCAPES = frozenset(
+    {
+        r'\u0000',
+        r'\u001F',
+        r'\u00B7',
+        r'\u00C0',
+        r'\u00D6',
+        r'\u00D8',
+        r'\u00F6',
+        r'\u00F8',
+        r'\u02FF',
+        r'\u0300',
+        r'\u036F',
+        r'\u0370',
+        r'\u037D',
+        r'\u037F',
+        r'\u1FFF',
+        r'\u200C',
+        r'\u200D',
+        r'\u203F',
+        r'\u2040',
+        r'\u2070',
+        r'\u218F',
+        r'\u2C00',
+        r'\u2FEF',
+        r'\u3001',
+        r'\uD7FF',
+        r'\uF900',
+        r'\uFDCF',
+        r'\uFDF0',
+        r'\uFFFD',
+    }
+)
 
 
 def _collect_external_addresses(text: str) -> list[str]:

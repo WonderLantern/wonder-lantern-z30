@@ -16,6 +16,7 @@ from — the editable install already has wl_builder and pywebview):
   python scripts/dev_gui.py --vite   # vite dev server with hot reload — run `npm run dev` in frontend/ first
 
 On Windows, `pythonw scripts/dev_gui.py` runs without a console window."""
+
 from __future__ import annotations
 
 import sys

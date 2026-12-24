@@ -4,10 +4,11 @@
 """The dev launcher (scripts/dev_gui.py) opens the NEW front end for development:
 frontend/dist/page.html by default, or the vite dev server with --vite. Production
 keeps loading src/wl_builder/page.html and is never touched by the script."""
-import importlib.util
-from pathlib import Path
 
-import pytest
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,28 +21,35 @@ def load_dev_gui():
     return mod
 
 
-def test_default_loads_built_dist_page(tmp_path):
-    mod = load_dev_gui()
-    dist = tmp_path / 'frontend' / 'dist'
-    dist.mkdir(parents=True)
-    (dist / 'page.html').write_text('<!doctype html>new front end', encoding='utf-8')
-    assert mod.page_source([], root=tmp_path) == ('html', '<!doctype html>new front end')
+class DevGuiTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_default_loads_built_dist_page(self):
+        mod = load_dev_gui()
+        dist = self.root / 'frontend' / 'dist'
+        dist.mkdir(parents=True)
+        (dist / 'page.html').write_text('<!doctype html>new front end', encoding='utf-8')
+        self.assertEqual(mod.page_source([], root=self.root), ('html', '<!doctype html>new front end'))
+
+    def test_vite_flag_loads_dev_server_url(self):
+        mod = load_dev_gui()
+        self.assertEqual(mod.page_source(['--vite'], root=self.root), ('url', 'http://localhost:5173/'))
+
+    def test_missing_dist_tells_how_to_build(self):
+        mod = load_dev_gui()
+        with self.assertRaises(SystemExit) as ctx:
+            mod.page_source([], root=self.root)
+        self.assertIn('npm run build', str(ctx.exception))
+
+    def test_unknown_argument_shows_usage(self):
+        mod = load_dev_gui()
+        with self.assertRaises(SystemExit) as ctx:
+            mod.page_source(['--old'], root=self.root)
+        self.assertIn('usage', str(ctx.exception))
 
 
-def test_vite_flag_loads_dev_server_url(tmp_path):
-    mod = load_dev_gui()
-    assert mod.page_source(['--vite'], root=tmp_path) == ('url', 'http://localhost:5173/')
-
-
-def test_missing_dist_tells_how_to_build(tmp_path):
-    mod = load_dev_gui()
-    with pytest.raises(SystemExit) as exc:
-        mod.page_source([], root=tmp_path)
-    assert 'npm run build' in str(exc.value)
-
-
-def test_unknown_argument_shows_usage(tmp_path):
-    mod = load_dev_gui()
-    with pytest.raises(SystemExit) as exc:
-        mod.page_source(['--old'], root=tmp_path)
-    assert 'usage' in str(exc.value)
+if __name__ == '__main__':
+    unittest.main()

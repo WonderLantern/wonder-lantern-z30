@@ -20,6 +20,7 @@ Modes:
 The generated .YF4 table is cached in %TEMP%/wlz-fidelity/ — intermediate products stay
 out of the repository.
 """
+
 import argparse
 import base64
 import json
@@ -40,8 +41,7 @@ import lv_preview_check as lv  # noqa: E402
 def emit_grid(preset):
     """The host preview grid for PRESET, as the page's preview_lut serves it."""
     size, grid = lut_preview.cube_grid(builtin_luts.read_preset_cube_text(preset))
-    print(json.dumps(dict(ok=True, preset=preset, size=size,
-                          grid_b64=base64.b64encode(grid).decode('ascii'))))
+    print(json.dumps(dict(ok=True, preset=preset, size=size, grid_b64=base64.b64encode(grid).decode('ascii'))))
 
 
 def ensure_table(preset):
@@ -69,8 +69,9 @@ def check(sample_json, preset):
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split('\n')[0],
-                                formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    p = argparse.ArgumentParser(
+        description=__doc__.split('\n')[0], formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__
+    )
     p.add_argument('--sample-json', type=Path, help='the JSON written by frontend/tools/preview-fidelity.mjs')
     p.add_argument('--emit-grid', action='store_true', help='print the host preview grid and exit')
     p.add_argument('--preset', required=True, help='built-in LUT preset id (e.g. film-look)')

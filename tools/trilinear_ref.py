@@ -16,6 +16,7 @@ Writes frontend/tests/fixtures/trilinear-ref.json: {n, grid, inputs, outputs} â€
 rounded to 4 decimals first, so the stored outputs are computed from exactly the values
 the JS side reads; the test compares with a Â±1 tolerance for summation-order noise.
 """
+
 import json
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def interpolate(lut, n, rgb):
     """(m, 3) trilinear lookups of RGB (0..255 ints) in the red-fastest flat LUT."""
     k = (n - 1) / 255.0
     c = np.asarray(rgb, np.float64) * k
-    r0 = np.minimum(c[:, 0].astype(np.int64), n - 2)   # astype truncates like JS `| 0` on non-negatives
+    r0 = np.minimum(c[:, 0].astype(np.int64), n - 2)  # astype truncates like JS `| 0` on non-negatives
     g0 = np.minimum(c[:, 1].astype(np.int64), n - 2)
     b0 = np.minimum(c[:, 2].astype(np.int64), n - 2)
     fr = c[:, 0] - r0
@@ -42,14 +43,14 @@ def interpolate(lut, n, rgb):
     for dr in (0, 1):
         for dg in (0, 1):
             for db in (0, 1):
-                w = ((fr if dr else 1 - fr) * (fg if dg else 1 - fg) * (fb if db else 1 - fb))
+                w = (fr if dr else 1 - fr) * (fg if dg else 1 - fg) * (fb if db else 1 - fb)
                 out += w[:, None] * lut[row + dr + dg * n + db * n * n]
-    return np.rint(np.clip(out, 0.0, 255.0)).astype(np.int64)   # ties-to-even, as Uint8ClampedArray
+    return np.rint(np.clip(out, 0.0, 255.0)).astype(np.int64)  # ties-to-even, as Uint8ClampedArray
 
 
 def main():
     rng = np.random.default_rng(20261222)
-    lut = rng.uniform(0.0, 255.0, (N * N * N, 3)).round(4)       # row = r + g*n + b*n*n (red fastest)
+    lut = rng.uniform(0.0, 255.0, (N * N * N, 3)).round(4)  # row = r + g*n + b*n*n (red fastest)
     corners = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0), (0, 0, 255), (128, 128, 128)]
     inputs = np.vstack((np.array(corners), rng.integers(0, 256, (COUNT - len(corners), 3))))
     outputs = interpolate(lut, N, inputs)

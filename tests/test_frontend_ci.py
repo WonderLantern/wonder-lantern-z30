@@ -8,6 +8,7 @@ release.yml 是配置，运行时行为只有 CI 实跑才能证明；这里钉�
 Linux 探针腿必须跑在带 gi 的系统解释器下、lock 文件的 resolved 不得
 指向第三方 registry（本机镜像偏好放用户级 npm 配置，仓库不表达它）。
 """
+
 import json
 import unittest
 from pathlib import Path
@@ -39,15 +40,12 @@ class ReleaseGateTests(unittest.TestCase):
         setups = [s for s in probe['steps'] if 'setup-python' in str(s.get('uses', ''))]
         self.assertTrue(setups, 'probe job must declare its Python deliberately')
         for step in setups:
-            self.assertIn('macOS', str(step.get('if', '')),
-                          'setup-python on the probe job must be macOS-only')
-        runs = [str(s.get('run', '')) for s in probe['steps']
-                if 'launch_probe' in str(s.get('run', ''))]
+            self.assertIn('macOS', str(step.get('if', '')), 'setup-python on the probe job must be macOS-only')
+        runs = [str(s.get('run', '')) for s in probe['steps'] if 'launch_probe' in str(s.get('run', ''))]
         linux = [r for r in runs if '--gui gtk' in r or 'xvfb-run' in r]
         self.assertTrue(linux, 'Linux probe step missing')
         for run in linux:
-            self.assertIn('python3 tools/launch_probe.py', run,
-                          'Linux probe must run under the system python3')
+            self.assertIn('python3 tools/launch_probe.py', run, 'Linux probe must run under the system python3')
 
 
 class LockRegistryTests(unittest.TestCase):
@@ -59,8 +57,7 @@ class LockRegistryTests(unittest.TestCase):
             resolved = info.get('resolved')
             if resolved and not resolved.startswith('https://registry.npmjs.org/'):
                 bad.append(f'{name}: {resolved}')
-        self.assertEqual(bad, [],
-                         'lock 的 resolved 只许官方 registry；镜像偏好留在用户级 npm 配置')
+        self.assertEqual(bad, [], 'lock 的 resolved 只许官方 registry；镜像偏好留在用户级 npm 配置')
 
 
 if __name__ == '__main__':
