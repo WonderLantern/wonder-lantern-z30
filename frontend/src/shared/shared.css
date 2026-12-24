@@ -355,7 +355,9 @@
 .np3-page .np3-ss-rack,
 .lut-page .ss-rack { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; margin-top: 6px; justify-items: center; }
 .np3-page .np3-ss-cell,
-.lut-page .ss-cell { position: relative; display: block; width: 100%; max-width: 150px; padding: 2px; border: 0; border-radius: 10px; background: none; font: inherit; color: inherit; text-align: left; cursor: default; min-width: 0; }
+.lut-page .ss-cell { position: relative; display: block; width: 100%; max-width: 150px; box-sizing: border-box; padding: 2px; border: 0; border-radius: 10px; background: none; font: inherit; color: inherit; text-align: left; cursor: default; min-width: 0; }
+/*   cell 本体是 div role=button（槽位架组件泛化后），显式 border-box 守住 150px 外宽上限——
+   button 时代由 UA 默认免费提供，本文件无全局 box-sizing reset。 */
 /* 目检五轮：只有黄格（本次写入）可点击取消、可拖拽移动；空格与卡上格 inert。
    拖拽中本体半透明；落点格子琥珀内描边 + accent-soft 底高亮可放。 */
 .np3-page .np3-ss-cell.new,
