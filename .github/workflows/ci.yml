@@ -1,0 +1,90 @@
+# Runs the unit test suite on every push to main and every pull request, so
+# contributors get a check before review instead of only at release time.
+#
+# The tests job is the same one release.yml runs next to packaging (three
+# parallel shards on Windows, Python 3.14, '.[gui,verify]' dependencies):
+# keep the two in step when the test setup changes. release.yml still runs
+# its own copy for the release commit and skips it when an earlier release
+# run already passed on that commit.
+#
+# The stock firmware is never stored in the repository. It is fetched from
+# Nikon's official download server; the repository secret Z30_FIRMWARE_URL,
+# when set, overrides that URL (fork pull requests cannot read the secret
+# and fall back to Nikon's server). The SHA-256 is checked before testing.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FIRMWARE_SHA256: 1a5449ef505f1f347ed4e066a6a3f588ea542240680e83f4ebcae3b16da3434a
+  FIRMWARE_SIZE: 34496798
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install '.[gui,verify]'
+
+      - name: Restore stock firmware cache
+        id: firmware-cache
+        uses: actions/cache@v4
+        with:
+          path: Z_30_0120.bin
+          key: z30-firmware-${{ env.FIRMWARE_SHA256 }}
+          enableCrossOsArchive: true
+
+      - name: Download stock firmware
+        if: steps.firmware-cache.outputs.cache-hit != 'true'
+        env:
+          FIRMWARE_URL: ${{ secrets.Z30_FIRMWARE_URL || 'https://download.nikonimglib.com/archive7/0tErF003na2o07Cel9919YVUzB70/Z_30_0120.bin' }}
+        run: |
+          $download = Join-Path $env:RUNNER_TEMP 'firmware-download'
+          Invoke-WebRequest -Uri $env:FIRMWARE_URL -OutFile $download
+          $bytes = [IO.File]::ReadAllBytes($download)
+          if ($bytes.Length -ge 2 -and $bytes[0] -eq 0x50 -and $bytes[1] -eq 0x4B) {
+            $unpacked = Join-Path $env:RUNNER_TEMP 'firmware-unpacked'
+            Expand-Archive -Path $download -DestinationPath $unpacked -Force
+            $found = Get-ChildItem $unpacked -Recurse -Filter 'Z_30_0120.bin' | Select-Object -First 1
+            if (-not $found) { throw 'Z_30_0120.bin not found in the downloaded archive' }
+            Copy-Item $found.FullName Z_30_0120.bin
+          } else {
+            Copy-Item $download Z_30_0120.bin
+          }
+
+      - name: Verify stock firmware
+        run: |
+          $file = Get-Item Z_30_0120.bin
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+          if ($file.Length -ne [int64]$env:FIRMWARE_SIZE -or $hash -ne $env:FIRMWARE_SHA256) {
+            throw "Unexpected firmware: $($file.Length) bytes, SHA-256 $hash"
+          }
+          "Firmware OK: $hash"
+
+      - name: Run tests
+        run: python tools/run_tests.py --shard ${{ matrix.part }}/3
