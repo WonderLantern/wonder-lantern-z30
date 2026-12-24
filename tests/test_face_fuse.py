@@ -21,6 +21,7 @@ except ImportError:                                   # pragma: no cover
 ROOT, FACE, DETECT = base.ROOT, inject.FACE, base.DETECT
 SLEEP, TASK_BUILD, TASK_START = 0x1021994A, 0x10219876, 0x10199CD6
 DATA = FACE / 'data' / 'inject1', FACE / 'data' / 'results' / 'raw1.npz', FACE / 'runs' / 's384w_long'
+SECOND = FACE / 'runs' / 'chooser2' / 'r16f_1.8_2.qat.pt'
 
 
 @unittest.skipUnless(torch and base.Uc and base.SOURCE.exists() and base.shutil.which('arm-none-eabi-gcc') and
@@ -45,10 +46,10 @@ class FaceFuseTest(unittest.TestCase):
         cls.fu, cls.it = fusion, inject_test
         cls.tables = fusion.cd.Tables()
 
-    def install(self, qnn, fused, add=False):
+    def install(self, qnn, fused, add=False, chooser=None):
         from z30_extensions import card
         from z30_extensions.features.research import dsp_inject
-        patch, self.features = dsp_inject.build_patch(self.eg, self.resident, (qnn, fused), add)
+        patch, self.features = dsp_inject.build_patch(self.eg, self.resident, (qnn, fused) + (chooser,) * (chooser is not None), add)
         self.blob = card.pack(patch)
 
     def run_at(self, cam, start, until, regs):
@@ -131,7 +132,7 @@ class FaceFuseTest(unittest.TestCase):
         return early, self.listed(cam)
 
     def words(self):
-        return self.host.words(self.fu.WORDS + 20)
+        return self.host.words(self.fu.WORDS + 24)
 
     def listed(self, cam):
         n, = struct.unpack('<I', cam.uc.mem_read(inject.CTX + 0x1C4, 4))
@@ -154,7 +155,27 @@ class FaceFuseTest(unittest.TestCase):
         blob = fn.qnn.pack(net, tensors)[0]
         return model, blob, self.fu.pack([2500, -600, 9000, 2100, 900, 6000, -5000], [3744, 4116], 300)
 
-    def compare(self, cam, model, fused, pictures, lists, raws):
+    def random_chooser(self, below=500):
+        """A second network of the real shape whose answers vary, and a rule that uses every weight."""
+        import net as fn
+        import refine
+        torch.manual_seed(6)
+        model = refine.Refine('r16f')
+        for layer in model.layers.values():
+            if layer.bn is not None:
+                layer.bn.momentum = 1.0                                                   # no layer is flat for pictures like the test's
+        with torch.no_grad():
+            model.train()(torch.rand(64, 4, 6, 6).repeat_interleave(4, 2).repeat_interleave(4, 3) * fn.TOP)
+            model.eval()
+            model.layers['head'].conv.weight.mul_(3)
+            model.layers['head'].conv.bias.zero_()
+            model.limit()
+            model.fuse()
+        net = model.qnn_net()
+        tensors = fn.qnn.run(net, torch.randint(0, 256, (24 * 24, 4)).numpy().reshape(24, 24, 4))
+        return model, self.fu.pack_chooser(5, below, 200, 7373, (3000, 5000, -900, 700), fn.qnn.pack(net, tensors)[0])
+
+    def compare(self, cam, model, fused, pictures, lists, raws, second=None, chooser=None):
         """Every picture once through the camera's code and through fusion.py."""
         self.host.put(self.fu.MODE, 1)
         seen = []
@@ -166,7 +187,8 @@ class FaceFuseTest(unittest.TestCase):
             self.work(cam)
         first = self.host.words()[self.it.DONE]
         raw, words = self.it.run(self.host, pictures, 1, sleep=camera_works)
-        self.assertEqual((len(raw), len(seen)), (len(pictures), 2 * len(pictures)))     # once more until our boxes are there
+        self.assertEqual(len(raw), len(pictures))
+        shown = 0
         fused, results = self.fu.unpack(fused), []
         images = np.full_like(pictures, self.fu.st.GREY)
         images[:, 14:242, 32:352] = pictures[:, 14:242, 32:352]
@@ -178,8 +200,17 @@ class FaceFuseTest(unittest.TestCase):
             rows = self.fu.places(lists[n], self.fu.hardware(raw[n, 0].tobytes(), self.tables), ours, (32, 14, 352, 242), fused['ratios'])
             self.assertEqual(r['places'], len(rows))
             self.assertEqual([p[:7] for p in r['place']], rows[:self.fu.RECORDED])
-            self.assertEqual([p[7] for p in r['place']], [self.fu.score(p, fused['weights']) for p in rows][:self.fu.RECORDED])
+            scores, answers = [self.fu.score(p, fused['weights']) for p in rows], {}
+            if chooser:
+                rule = self.fu.unpack_chooser(chooser)
+                asked = self.fu.due(rows, scores, rule)
+                answers = dict(zip(asked, self.fu.look([self.fu.cut(images[n], *rows[i][:3], rule['context']) for i in asked], second)))
+                scores = self.fu.second(rows, scores, answers, rule)
+            self.assertEqual(r['looks'], answers)
+            self.assertEqual([p[7] for p in r['place']], scores[:self.fu.RECORDED])
+            shown += 3 if answers else 2                                                 # again until our boxes are there, and the looks
             results.append(r)
+        self.assertEqual(len(seen), shown)
         return results
 
     def candidates(self, rng, n):
@@ -197,7 +228,7 @@ class FaceFuseTest(unittest.TestCase):
         model, qnn, fused = self.random_model()
         self.install(qnn, fused)
         cam, rng = self.ready(), np.random.default_rng(3)
-        self.assertEqual((self.words()[self.fu.STATE], self.made['started'], self.made['config'][:3]), (1, True, (2, 31, 8192)))
+        self.assertEqual((self.words()[self.fu.STATE], self.made['started'], self.made['config'][:3]), (1, True, (0, 33, 8192)))
         pictures = rng.integers(0, 256, (4, 256, 384), np.uint8)
         pictures[1:] = np.repeat(np.repeat(pictures[1:, ::16, ::16], 16, 1), 16, 2)
         lists = [[], [(100, 60, 40, 800), (103, 62, 44, 1000), (300, 200, 90, 0)], [(200, 128, 60, 900)] * 8, [(50, 50, 20, 1000)]]
@@ -207,10 +238,76 @@ class FaceFuseTest(unittest.TestCase):
         self.assertGreater(got[2]['hardware'], 40)
         self.assertEqual([got[1]['hardware'], got[3]['hardware']], [0, 0])       # none; an unsound list
 
+    def test_second_looks_are_the_same_as_on_the_computer(self):
+        model, qnn, fused = self.random_model()
+        second, chooser = self.random_chooser()
+        self.install(qnn, fused, chooser=chooser)
+        cam, rng = self.ready(), np.random.default_rng(3)
+        self.assertEqual([self.words()[i] for i in (self.fu.STATE, self.fu.THRESHOLD)], [1, 200])
+        pictures = rng.integers(0, 256, (4, 256, 384), np.uint8)
+        pictures[1:] = np.repeat(np.repeat(pictures[1:, ::8, ::8], 8, 1), 8, 2)
+        corners = [i | 8 << 24 for i in range(4)]
+        lists = [[], [(100, 60, 20, 800)], [], [(50, 50, 20, 1000)]]
+        raws = [self.candidates(rng, 60), [], [(c, x << 12 | y << 22) for c, x, y in zip(corners, (0, 300, 0, 300), (0, 0, 208, 208))], self.candidates(rng, 9)]
+        got = self.compare(cam, model, fused, pictures, lists, raws, second, chooser)
+        looks = [v for r in got for v in r['looks'].values()]
+        self.assertGreater(len(looks), 10)
+        self.assertGreater(len(set(looks)), 5)
+        self.assertEqual(self.words()[self.fu.LOOKED], len(looks))
+
+    def test_a_small_face_is_added_only_after_a_second_look(self):
+        model, qnn, fused = self.random_model()
+        second, chooser = self.random_chooser()
+        self.install(qnn, fused, add=True, chooser=chooser)
+        cam, rng = self.ready(), np.random.default_rng(4)
+        self.host.put(self.fu.SURE, 1)
+        live = np.repeat(np.repeat(rng.integers(0, 256, (32, 48), np.uint8), 8, 0), 8, 1).tobytes()
+        ratio = self.fu.unpack(fused)['ratios'][0]
+
+        def small():
+            return [e for e in self.listed(cam) if (e[2] + 1) * 16 * ratio >> 12 < 500]
+        self.host.put(self.fu.THRESHOLD, -20000 & 0xFFFFFFFF)                              # whatever has been looked at
+        self.host.put(self.fu.EVERY, 1000)
+        for _ in range(2):
+            self.look(cam, [], live=live)
+        self.assertEqual(self.words()[self.fu.RAN], 0)
+        self.host.put(self.fu.EVERY, 3)
+        self.look(cam, [], live=live)
+        self.assertEqual((self.words()[self.fu.RAN], self.words()[self.fu.LOOKED]), (1, 0))
+        self.look(cam, [], live=live)                                                     # our boxes are there: looks are asked for
+        self.assertEqual(small(), [])
+        looked = self.words()[self.fu.LOOKED]
+        self.assertTrue(0 < looked <= 5)
+        self.look(cam, [], live=live)
+        self.assertTrue(0 < len(small()) <= looked)
+        self.assertEqual(self.words()[self.fu.LOOKED], looked)                            # once for each run of our network
+        self.host.put(self.fu.EVERY, 1000)
+        for _ in range(25):
+            self.look(cam, [], live=live)
+        self.assertEqual(self.listed(cam), [])                                            # too old
+
+    def test_a_broken_chooser_leaves_the_camera_alone(self):
+        _, qnn, fused = self.random_model()
+        _, chooser = self.random_chooser()
+        self.install(qnn, fused, add=True, chooser=chooser[:64] + bytes(4) + chooser[68:])
+        cam = self.ready()
+        self.assertEqual((self.words()[self.fu.STATE], self.made), (0xE4, {}))
+        self.frame(cam, [(100, 60, 40, 800)])
+        self.assertEqual(len(self.listed(cam)), 1)
+
     @unittest.skipUnless(DATA[1].exists() and (DATA[2] / 'fusion.bin').exists(), 'needs the test pictures and the trained model')
     def test_real_pictures(self):
+        self.real_pictures()
+
+    @unittest.skipUnless(DATA[1].exists() and (DATA[2] / 'chooser.bin').exists() and SECOND.exists(), 'needs the test pictures and the trained models')
+    def test_real_pictures_with_second_looks(self):
+        import refine
+        got = self.real_pictures(refine.load_refine(SECOND)[0], (DATA[2] / 'chooser.bin').read_bytes())
+        self.assertGreater(sum(len(r['looks']) for r in got), 5)
+
+    def real_pictures(self, second=None, chooser=None):
         qnn, fused = ((DATA[2] / name).read_bytes() for name in ('face.qnn', 'fusion.bin'))
-        self.install(qnn, fused)
+        self.install(qnn, fused, chooser=chooser)
         cam, raw = self.ready(), np.load(DATA[1])['raw'][:, -1]
         pictures = np.load(DATA[0] / 'pictures.npy', mmap_mode='r')
         shape = [self.it.parse(raw[n].tobytes()) for n in range(60)]
@@ -220,12 +317,14 @@ class FaceFuseTest(unittest.TestCase):
         for n in pick:
             count, = struct.unpack_from('<I', raw[n].tobytes(), 196)
             raws.append(list(struct.iter_unpack('<2I', raw[n].tobytes()[224:224 + 8 * count])))
-        self.compare(cam, DATA[2].name, fused, np.stack([pictures[n] for n in pick]), [[tuple(map(int, v)) for v in shape[n]['items']] for n in pick], raws)
+        return self.compare(cam, DATA[2].name, fused, np.stack([pictures[n] for n in pick]),
+                            [[tuple(map(int, v)) for v in shape[n]['items']] for n in pick], raws, second, chooser)
 
     def test_faces_are_added_only_when_asked(self):
         model, qnn, fused = self.random_model()
         self.install(qnn, fused)
         cam, rng, stock = self.ready(), np.random.default_rng(4), [(100, 60, 40, 800)]
+        self.host.put(self.fu.SURE, 1)
         live = np.repeat(np.repeat(rng.integers(0, 256, (16, 24), np.uint8), 16, 0), 16, 1).tobytes()
         self.frame(cam, stock, live=live)
         self.work(cam)
@@ -257,7 +356,7 @@ class FaceFuseTest(unittest.TestCase):
         self.assertGreater(self.words()[self.fu.AGE_MAX], 0)
         self.assertEqual(len(self.listed(cam)), 24)                                       # no room
         self.host.put(self.fu.EVERY, 1000)
-        for _ in range(13):                                                               # our boxes are too old now
+        for _ in range(25):                                                               # our boxes are too old now
             self.frame(cam, stock, live=live)
         self.assertEqual(len(self.listed(cam)), 1)
 
@@ -265,6 +364,7 @@ class FaceFuseTest(unittest.TestCase):
         model, qnn, fused = self.random_model()
         self.install(qnn, fused)
         cam, rng, stock = self.ready(), np.random.default_rng(4), [(100, 60, 40, 800)]
+        self.host.put(self.fu.SURE, 1)
         live = np.repeat(np.repeat(rng.integers(0, 256, (16, 24), np.uint8), 16, 0), 16, 1).tobytes()
         self.assertEqual([len(v) for v in self.look(cam, stock, live=live)], [1, 1])      # switched off
         self.host.put(self.fu.MODE, 2)
@@ -286,6 +386,7 @@ class FaceFuseTest(unittest.TestCase):
         model, qnn, fused = self.random_model()
         self.install(qnn, fused, add=True)
         cam, rng, stock = self.ready(), np.random.default_rng(4), [(100, 60, 40, 800)]
+        self.host.put(self.fu.SURE, 1)
         live = np.repeat(np.repeat(rng.integers(0, 256, (16, 24), np.uint8), 16, 0), 16, 1).tobytes()
         self.assertEqual(self.words()[self.fu.MODE], 2)
         for _ in range(4):
@@ -296,6 +397,7 @@ class FaceFuseTest(unittest.TestCase):
         model, qnn, fused = self.random_model()
         self.install(qnn, fused)
         cam, rng = self.ready(), np.random.default_rng(4)
+        self.host.put(self.fu.SURE, 1)
         live = np.repeat(np.repeat(rng.integers(0, 256, (16, 24), np.uint8), 16, 0), 16, 1).tobytes()
         self.host.put(self.fu.MODE, 2)
         for _ in range(4):
@@ -315,6 +417,116 @@ class FaceFuseTest(unittest.TestCase):
             self.look(cam, [], live=live)
         self.host.put(self.fu.HELD, 1 << 21)
         self.assertEqual(len(self.look(cam, [], live=live)[0]), 0)                        # forgotten
+
+    def test_a_new_face_needs_two_runs_in_a_row(self):
+        model, qnn, fused = self.random_model()
+        self.install(qnn, fused, add=True)
+        cam, rng, there = self.ready(), np.random.default_rng(4), []
+        live = np.repeat(np.repeat(rng.integers(0, 256, (16, 24), np.uint8), 16, 0), 16, 1)
+        for _ in range(9):
+            there.append((self.words()[self.fu.RAN], len(self.look(cam, [], live=live.tobytes())[0]), self.words()[self.fu.UNSURE]))
+        self.assertEqual([n > 0 for _, n, _ in there], [runs >= 2 for runs, _, _ in there])
+        self.assertTrue(all(wait for runs, _, wait in there if runs == 1))
+        got = self.fu.shots(self.host)                                                    # one picture of each, not one for each detection
+        self.assertEqual((len(got), {r['who'] for r, _ in got}), (self.words()[self.fu.SHOT_COUNT], {2}))
+        self.assertTrue(0 < len(got) <= 8)
+        for r, p in got:
+            side = r['size'] * 5 // 2
+            row, column = ([min(max(r[c] - side // 2 + side * i // 64 >> 4, 0), most) for i in range(64)] for c, most in (('cy', 255), ('cx', 383)))
+            np.testing.assert_array_equal(p, live[np.ix_(row, column)])
+        self.look(cam, [(100, 60, 200, 800)], live=live.tobytes())
+        self.assertEqual([r['who'] for r, _ in self.fu.shots(self.host)[len(got):]].count(1), 1)      # stock's too
+
+    def moving(self, cam, sure=1, every=6):
+        self.host.put(self.fu.SURE, sure)
+        self.host.put(self.fu.EVERY, every)
+        rng = np.random.default_rng(4)
+        world = np.repeat(np.repeat(rng.integers(20, 236, (48, 64), np.uint8), 12, 0), 12, 1)
+        return lambda x, y: np.clip(world[150 + y:406 + y, 150 + x:534 + x] + rng.integers(-3, 4, (256, 384)), 0, 255).astype(np.uint8).tobytes()
+
+    def test_our_boxes_move_with_the_picture(self):
+        model, qnn, fused = self.random_model()
+        self.install(qnn, fused, add=True)
+        cam = self.ready()
+        view, way, lists, work = self.moving(cam, every=1), [(0, 0)], [], self.work
+        for n in range(26):
+            self.work = work if n % 5 == 4 else lambda _: None                           # the network needs five detections
+            x, y = way[-1]
+            way.append((x + 5, y - 3) if n < 17 else (x - 4, y + 2))
+            lists.append(self.look(cam, [], live=view(*way[-1]))[0])
+        got = [r for r, _ in self.fu.shots(self.host) if r['dx'] or r['dy']]
+        self.assertGreater(len(got), 5)
+        self.assertGreater(max(r['age'] for r in got), 3)
+        offs = []
+        for r in got:                                                                     # the camera goes right: the picture goes left
+            now, then = way[r['detection']], way[r['detection'] - r['age']]
+            off = max(abs(r['dx'] - then[0] + now[0]), abs(r['dy'] - then[1] + now[1]))
+            self.assertLessEqual(off, r['size'] / 16 / 4, r)                              # large blocks: little to go by in a small face
+            offs.append(off)
+        self.assertLessEqual(sorted(offs)[len(offs) * 3 // 4], 1)
+        steady = 0
+        for n in range(8, 17):                                                            # the same faces, a step further
+            before, after = {e[:3] for e in lists[n - 1]}, {e[:3] for e in lists[n]}
+            steady += any((x - 5, y + 3, s) in after for x, y, s in before)
+        self.assertGreater(steady, 6)
+
+    def test_settings_stay_when_time_goes_by(self):
+        """A clock that goes on with every look at it: the times the camera notes must not end up in the host's words."""
+        model, qnn, fused = self.random_model()
+        second, chooser = self.random_chooser()
+        self.install(qnn, fused, add=True, chooser=chooser)
+
+        class Clock(list):
+            def __getitem__(clock, i):
+                clock[0] = list.__getitem__(clock, 0) + 700
+                return list.__getitem__(clock, i)
+        cam, there = self.ready(), []
+        self.now[:] = [self.now[0]]
+        clock = Clock(self.now)
+        base_now, self.now = self.now, clock
+        self.addCleanup(setattr, self, 'now', base_now)
+        view = self.moving(cam, every=3)
+        settings = [self.fu.MODE, self.fu.EVERY, self.fu.THRESHOLD, self.fu.STATE, self.fu.HELD, self.fu.SURE, self.fu.SHOTS_AT]
+        was = [self.words()[i] for i in settings]
+        for n in range(12):
+            there += self.look(cam, [], live=view(4 * n, 0))[0]
+        w = self.words()
+        self.assertEqual([w[i] for i in settings], was)
+        self.assertGreater(min(w[i] for i in (self.fu.FOLLOW_MAX, self.fu.TOOK_MAX, self.fu.HOOK_MAX, self.fu.LOOK_MAX, self.fu.CUT_MAX, self.fu.PREP_MAX)), 0)
+        self.assertGreater(len(there), 0)
+
+    def test_a_box_whose_picture_is_gone_is_not_added(self):
+        model, qnn, fused = self.random_model()
+        self.install(qnn, fused, add=True)
+        cam = self.ready()
+        view = self.moving(cam, every=1000)
+        self.host.put(self.fu.EVERY, 1)
+        for _ in range(3):
+            there, _ = self.look(cam, [], live=view(0, 0))
+        self.host.put(self.fu.EVERY, 1000)
+        self.assertGreater(len(there), 0)
+        self.look(cam, [], live=view(0, 0))
+        self.assertGreater(len(self.look(cam, [], live=view(0, 0))[0]), 0)
+        self.assertEqual(self.look(cam, [], live=view(-140, 120))[0], [])
+        self.assertEqual(self.look(cam, [(100, 60, 40, 800)], live=bytes(384 * 256))[0][1:], [])        # nothing to go by
+
+    def test_a_box_goes_with_the_face_and_not_with_what_is_behind(self):
+        model, qnn, fused = self.random_model()
+        self.install(qnn, fused, add=True)
+        cam = self.ready()
+        view, there = self.moving(cam, every=1), []
+        for _ in range(3):
+            there, _ = self.look(cam, [], live=view(0, 0))
+        self.host.put(self.fu.EVERY, 1000)
+        there, _ = self.look(cam, [], live=view(0, 0))
+        x, y, size = next(e for e in there if 60 < e[0] < 324 and 50 < e[1] < 206 and e[2] < 60)[:3]
+        now = np.frombuffer(view(0, 0), np.uint8).reshape(256, 384).copy()
+        other = np.frombuffer(view(-90, 70), np.uint8).reshape(256, 384)
+        r = int(size * .7)
+        now[y - r:y + r, x - r:x + r] = other[y - r:y + r, x - r:x + r]                  # another thing in front of the same wall
+        left, _ = self.look(cam, [], live=now.tobytes())
+        self.assertNotIn((x, y), [e[:2] for e in left])
+        self.assertLess(len(left), len(there))
 
     def test_a_broken_model_leaves_the_camera_alone(self):
         _, qnn, fused = self.random_model()

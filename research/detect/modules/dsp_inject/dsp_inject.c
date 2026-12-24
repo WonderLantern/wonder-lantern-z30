@@ -377,7 +377,7 @@ static void mailbox(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t kind)
 /* Called once by the WL.PATCH load-time function. window: {pool, size} for PTP 0x9FF7 / 0x9FFA. */
 __attribute__((section(".text.entry"), used))
 #ifdef FUSE
-uint32_t card_start(volatile uint32_t *window, const void *model, const void *fusion)
+uint32_t card_start(volatile uint32_t *window, const void *model, const void *fusion, const void *chooser)
 #else
 uint32_t card_start(volatile uint32_t *window)
 #endif
@@ -389,13 +389,22 @@ uint32_t card_start(volatile uint32_t *window)
     if (!pool) return 0;
     memset(pool, 0, LIST);
     volatile uint32_t *h = pool;
+#ifdef FUSE
+    uint32_t shots = bytes - SHOTS * SHOT_BYTES;
+    G.slots = (shots - HDR) / SLOT;
+#else
     G.slots = (bytes - HDR) / SLOT;
+#endif
     h[0] = 0x49505344u; h[1] = 0x00344A4Eu;          /* "DSPINJ4\0" */
     h[2] = G.slots; h[3] = SLOT; h[4] = HDR; h[5] = PICTURE; h[6] = RESULT; h[7] = FRAMES; h[HOLD] = 1; h[13] = LIST; h[14] = BLOCK;
     G.h = h;
     barrier();
 #ifdef FUSE
-    fuse_start(h + FUSE_WORDS, model, fusion);
+#ifndef CHOOSE
+    chooser = 0;                         /* the patch passes nothing here */
+#endif
+    h[FUSE_WORDS + F_SHOTS_AT] = shots;
+    fuse_start(h + FUSE_WORDS, model, fusion, chooser, (uint8_t *)pool + shots);
     barrier();
 #endif
     window[1] = bytes; barrier();

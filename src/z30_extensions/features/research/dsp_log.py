@@ -43,7 +43,7 @@ def logger_blob(*flags):
 
 
 def add(plan, blob, name='dsp_log', store=False, data=()):
-    """data: up to two more pieces that card_start gets the addresses of, after the window."""
+    """data: up to three more pieces that card_start gets the addresses of, after the window."""
     if not plan.card:
         raise ValueError(f'The {name} patch exists only as an SD card build')
     dsp_hook.add(plan, eyes=bool(data))
