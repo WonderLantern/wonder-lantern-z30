@@ -1,0 +1,74 @@
+name: Bug 报告 / Bug report
+description: 报告一个可复现的问题 / Report a reproducible problem
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问前请先看 README 与 docs/ 教程，并搜索已有 issue。安全问题不要发在这里，见 SECURITY.md。
+        Please check the README, docs/, and existing issues first. For security issues, see SECURITY.md.
+  - type: input
+    id: camera
+    attributes:
+      label: 相机型号与原厂固件版本 / Camera model & stock firmware
+      placeholder: "Nikon Z30, C 1.20"
+    validations:
+      required: true
+  - type: input
+    id: extension-version
+    attributes:
+      label: 固件扩展版本 / Extension version
+      description: 设置菜单或发布包标注的版本 / Version shown in the menu or release package
+      placeholder: "v0.8.2"
+    validations:
+      required: true
+  - type: input
+    id: loader-version
+    attributes:
+      label: 加载器版本 / Loader version
+      placeholder: "v2.5"
+    validations:
+      required: true
+  - type: input
+    id: card-file
+    attributes:
+      label: 卡文件版本 / Card file (WL.PATCH) version
+      description: 与扩展版本一致可写「同上」 / Write "same" if identical
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 从开机开始，一步一步写清操作 / Step by step from power-on
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为 / Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为 / Actual behavior
+      description: 附照片/视频/日志更好 / Photos, video, or logs help
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 发生频率 / Frequency
+      options:
+        - 每次必现 / Always
+        - 经常 / Often
+        - 偶尔 / Sometimes
+        - 只出现过一次 / Once
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他信息 / Additional context
+      description: 镜头、存储卡、设置等 / Lens, card, settings, etc.
