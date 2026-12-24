@@ -52,11 +52,11 @@ export function SourceStep(props: { bridge: BuilderBridge }): JSX.Element {
   return (
     <>
       <div className="row">
-        <button type="button" className="btn" onClick={() => void pickFile()}>{t('pick_file')}</button>
+        <button type="button" className="btn sm" onClick={() => void pickFile()}>{t('pick_file')}</button>
         {source ? (
           <span>
             <span className={SRC_CLS[srcState]}>{t(SRC_KEYS[srcState])}</span>{' '}
-            <span className="mono">{source}</span>
+            <code className="mono">{source}</code>
           </span>
         ) : null}
       </div>

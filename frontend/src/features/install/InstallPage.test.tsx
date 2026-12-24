@@ -957,3 +957,35 @@ test('版本模态框：切换提交分支并处理提交接口异常', async ()
   fireEvent.click(screen.getByRole('button', { name: '加载 dev 的提交' }));
   await waitFor(() => expect(screen.getByText('Error: git off')).toBeTruthy());
 });
+
+test('步骤卡：默认展开当前步与选择功能步；点标题行折叠后显示摘要与状态胶囊', () => {
+  const bridge = seedReady(MATCH);   // 相位 fresh + 源已校验 → 当前步是存储卡
+  render(<InstallPage bridge={bridge} />);
+  const head = (i: number): HTMLButtonElement =>
+    document.querySelectorAll('section.step')[i]?.querySelector('button.step-h') as HTMLButtonElement;
+  expect(head(0).getAttribute('aria-expanded')).toBe('false');   // 已完成的原厂固件默认收起
+  expect(head(0).textContent).toContain('Z_30_0120.bin · 已校验');
+  expect(head(0).textContent).toContain('已就绪');
+  expect(head(1).getAttribute('aria-expanded')).toBe('true');
+  expect(head(1).textContent).toContain('新卡');
+  expect(head(2).getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(head(1));
+  expect(head(1).getAttribute('aria-expanded')).toBe('false');
+  expect(head(1).textContent).toContain('E: (NIKON Z 30) · 新卡');
+  expect(screen.queryByRole('combobox')).toBeNull();             // 收起后步骤体不渲染
+  fireEvent.click(head(1));
+  expect(screen.getByRole('combobox')).toBeTruthy();
+  fireEvent.click(head(0));
+  expect(head(0).getAttribute('aria-expanded')).toBe('true');
+});
+
+test('步骤卡：流程钉住的步骤保持展开，点它的标题即解除钉住', () => {
+  const bridge = seedReady(PATCH_UPDATE);   // 当前步是选择功能，存储卡步默认收起
+  act(() => { appStore.setState(s => ({ ...s, opened: 'card' })); });
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getByRole('combobox')).toBeTruthy();
+  const head = document.querySelectorAll('section.step')[1]?.querySelector('button.step-h') as HTMLButtonElement;
+  fireEvent.click(head);
+  expect(appStore.getState().opened).toBeNull();
+  expect(screen.queryByRole('combobox')).toBeNull();
+});

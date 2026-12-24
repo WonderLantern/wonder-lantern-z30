@@ -5,6 +5,7 @@
    entry, the force-loader reflash switch, the extra mods toggles (moved out
    of the feature picker) and the result detail — collapsed by default. */
 import { useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { t, useLang } from '../../i18n/i18n';
 import { appStore, useAppValue } from '../../state/appStore';
 import { resultDetailOf } from './buildFlow';
@@ -21,8 +22,10 @@ export function AdvancedSection(): JSX.Element {
   return (
     <section className="adv">
       <button type="button" className="adv-t" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+        <ChevronRight size={12} style={{ transform: open ? 'rotate(90deg)' : undefined }} aria-hidden />
         {t('adv_title')}
       </button>
+      {open ? null : <span className="wl-note">{t('adv_summary')}</span>}
       {open ? (
         <div className="adv-b">
           <div className="adv-row">
@@ -45,12 +48,12 @@ export function AdvancedSection(): JSX.Element {
           {info && info.mods.length ? (
             <div className="adv-col">
               <div className="adv-h">{t('adv_modules')}</div>
-              <div className="feats">
+              <div className="wl-chips">
                 {info.mods.map(m => (
                   <button
                     type="button"
                     key={m.id}
-                    className={`feat${mods[m.id] ? ' on' : ''}`}
+                    className={`wl-fchip ${mods[m.id] ? 'on' : 'off'}`}
                     onClick={() => appStore.setState(s => ({ ...s, mods: { ...s.mods, [m.id]: !s.mods[m.id] } }))}
                   >
                     {m.title} <span className="faint">{m.file}</span>

@@ -510,48 +510,62 @@
 .wl-note { font-size: 11px; color: var(--ink-3); }
 .wl-center { text-align: center; overflow-wrap: anywhere; }
 .install .ap .wl-center { font-family: ui-monospace, Consolas, monospace; }
-@media (max-width: 899px) {
-  .install { grid-template-columns: minmax(0, 1fr); }
-  .install .ap { position: static; }
-}
 
-/* install page steps */
-.step {
-  border: 1px solid var(--hairline); border-radius: 10px;
-  background: var(--panel); color: var(--ink); margin-bottom: 12px;
-}
-.step-h {
-  display: flex; gap: 10px; align-items: baseline;
-  padding: 12px 14px; user-select: none;
-}
-.step .num {
-  width: 22px; height: 22px; flex: 0 0 22px; border-radius: 50%;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: var(--elev); color: var(--ink-2); font-size: 12px;
-}
-.step.active .num { background: var(--accent); color: var(--accent-ink); }
-.step.done .num { background: var(--accent-soft); color: var(--accent-text); }
-.step-t { font-weight: 600; }
-.step.locked .step-t { color: var(--ink-3); font-weight: 400; }
-.step-s { margin-left: auto; color: var(--ink-2); font-size: 13px; text-align: right; }
-.step-s b { color: var(--ink); font-weight: 500; }
-.okc { color: var(--accent-text); }
-.warnc { color: var(--accent-text); }
-.step-b { padding: 0 14px 14px; }
-.step:not(.open) .step-b { display: none; }
+/* 步骤卡（原型 .wl-step / .wl-sh / .wl-sn / .wl-ssum / .wl-sright / .wl-sb）：标题行是折叠按钮 */
+.step { border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); color: var(--ink); min-width: 0; }
 .step.warn { border-color: var(--accent); }
-
-/* version status bar above the steps */
-.ver-status { margin-bottom: 12px; }
-
-/* install page advanced fold */
-.adv { border: 1px solid var(--hairline); border-radius: 10px; background: var(--panel); color: var(--ink); margin-bottom: 12px; }
-.adv-t { display: block; width: 100%; text-align: left; padding: 12px 14px; background: none; border: none; color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; }
-.adv-b { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+.step-h { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; user-select: none; }
+.step .num { width: 24px; height: 24px; flex: 0 0 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700; }
+.step.locked .num { background: var(--elev); color: var(--ink-2); }
+.step.done .num { background: var(--ok-soft); color: var(--ok); }
+.step-t { font-size: 14px; white-space: nowrap; }
+.step.locked .step-t { color: var(--ink-2); font-weight: 400; }
+.step-s { flex: 1; min-width: 0; color: var(--ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wl-badge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; line-height: 1.5; white-space: nowrap; background: var(--ok-soft); color: var(--ok); }
+.wl-badge.warn { background: var(--accent-soft); color: var(--accent-text); }
+.wl-badge.busy { background: var(--elev); color: var(--ink-2); }
+.wl-chev { flex: none; color: var(--ink-3); }
+.wl-chev.up { transform: rotate(180deg); }
+.step-b { padding: 0 14px 12px 48px; font-size: 12px; line-height: 1.55; }
+/* 胶囊（原型 .wl-chips / .wl-fchip）：功能选择与附加模块共用 */
+.wl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.wl-fchip { padding: 3px 10px; border: 1px solid var(--hairline); border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.wl-fchip:hover { border-color: var(--ink-3); }
+.wl-fchip.on { border-color: var(--accent); background: var(--accent-soft); }
+.wl-fchip.off { color: var(--ink-3); }
+.wl-fchip.cur { outline: 2px solid var(--ink); outline-offset: 1px; }
+.wl-fchip.cur:focus-visible { outline-color: var(--accent); }
+/* 版本未就绪时的状态条（出错 / 下载中 / 启动中）：与步骤卡同一形态 */
+.ver-status { padding: 10px 14px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); font-size: 13px; }
+/* 高级设置（原型 .wl-adv）：步骤下方一行文字，展开后内容收进卡片 */
+.adv { padding: 2px 4px; color: var(--ink-2); font-size: 12px; }
+.adv-t { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.adv-t:hover { color: var(--ink); }
+.adv-b { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); color: var(--ink); display: flex; flex-direction: column; gap: 10px; }
 .adv-row { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--ink); }
 .adv-col { display: flex; flex-direction: column; gap: 6px; }
 .adv-h { color: var(--ink-3); font-size: 12px; }
 .adv pre { margin: 0; white-space: pre-wrap; font: inherit; font-size: 12px; color: var(--ink-2); }
+.okc { color: var(--accent-text); }
+.warnc { color: var(--accent-text); }
+/* 安装页与两个弹窗共用的小工具类（照片 LUT / 云创页的同名类各有自己的作用域规则） */
+.install .row, .wl-dlg .row, .wl-vers .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.install .in, .wl-dlg .in, .wl-vers .in { height: 34px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 13px; }
+.install .row > input.in { flex: 1; min-width: 0; }
+.install .faint, .wl-dlg .faint, .wl-vers .faint { color: var(--ink-3); font-size: 11.5px; }
+.install .muted, .wl-dlg .muted, .wl-vers .muted { color: var(--ink-2); }
+.install .mono, .wl-dlg .mono, .wl-vers .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--ink-2); }
+.install .badc, .wl-dlg .badc, .wl-vers .badc { color: var(--bad); }
+.install .mt, .wl-dlg .mt, .wl-vers .mt { margin-top: 10px; }
+.install .btn.link, .wl-dlg .btn.link, .wl-vers .btn.link { border-color: transparent; background: none; color: var(--accent-text); padding: 0 6px; }
+.install .spin { width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
+.install .progress { height: 5px; margin-top: 6px; border-radius: 999px; background: var(--elev); overflow: hidden; }
+.install .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+@media (max-width: 899px) {
+  .install { grid-template-columns: minmax(0, 1fr); }
+  .install .ap { position: static; }
+  .step-b { padding-left: 14px; }
+}
 
 /* feature picker fixed description panel */
 .feat-desc { margin-top: 8px; font-size: 12px; color: var(--ink-2); line-height: 1.5; }

@@ -60,3 +60,17 @@ test('右栏面板：卡片底、带圆点的进度列表、琥珀提示、完�
   expect(s).toMatch(/\.wl-kv em\s*\{[^}]*color:\s*var\(--ok\)/s);
   expect(s).toMatch(/\.wl-kv em\.warn\s*\{[^}]*color:\s*var\(--accent-text\)/s);
 });
+
+test('步骤卡：标题行是折叠按钮、序号圆点三态、收起才显示摘要、状态胶囊三种色调、步骤体缩进到标题下', () => {
+  const s = skin();
+  expect(s).toMatch(/\.step-h\s*\{[^}]*cursor:\s*pointer/s);
+  expect(s).toMatch(/\.step \.num\s*\{[^}]*background:\s*var\(--accent\)/s);
+  expect(s).toMatch(/\.step\.locked \.num\s*\{[^}]*background:\s*var\(--elev\)/s);
+  expect(s).toMatch(/\.step\.done \.num\s*\{[^}]*background:\s*var\(--ok-soft\)/s);
+  expect(s).toMatch(/\.step-s\s*\{[^}]*text-overflow:\s*ellipsis/s);
+  expect(s).toMatch(/\.wl-badge\s*\{[^}]*color:\s*var\(--ok\)/s);
+  expect(s).toMatch(/\.wl-badge\.warn\s*\{[^}]*color:\s*var\(--accent-text\)/s);
+  expect(s).toMatch(/\.wl-badge\.busy\s*\{[^}]*color:\s*var\(--ink-2\)/s);
+  expect(s).toMatch(/\.step-b\s*\{[^}]*padding:\s*0 14px 12px 48px/s);
+  expect(s).toMatch(/@media \(max-width:\s*899px\)[\s\S]*?\.step-b\s*\{[^}]*padding-left:\s*14px/s);
+});
