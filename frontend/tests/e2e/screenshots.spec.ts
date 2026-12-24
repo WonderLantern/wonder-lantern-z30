@@ -107,7 +107,7 @@ test('08-patch-done：写入完成', async ({ page }) => {
 test('09-patch-for-folder：本地文件夹', async ({ page }) => {
   await openApp(page, '#mock')
   await waitReady(page)
-  await page.getByTestId('build-drive-select').selectOption('')
+  await page.getByTestId('build-folder-tile').click()
   await expect(page.getByTestId('build-folder-input')).toBeVisible()
   await shot(page, '09-patch-for-folder')
 })
@@ -197,7 +197,7 @@ test('09-patch-for-folder.en：本地文件夹', async ({ page }) => {
   await openApp(page, '#mock')
   await switchToEnglish(page)
   await waitReady(page)
-  await page.getByTestId('build-drive-select').selectOption('')
+  await page.getByTestId('build-folder-tile').click()
   await expect(page.getByTestId('build-folder-input')).toBeVisible()
   await shot(page, '09-patch-for-folder.en')
 })

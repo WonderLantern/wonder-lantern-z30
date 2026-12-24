@@ -16,7 +16,7 @@ interface AccessCalloutProps {
 export function AccessCallout(props: AccessCalloutProps): JSX.Element | null {
   if (!props.result) return null;
   return (
-    <div className="verdict">
+    <div className="verdict amber">
       <span className="vt">{msgOf(props.result)}</span>
       <button type="button" className="btn sm" onClick={props.onRetry}>{t('grant')}</button>
     </div>

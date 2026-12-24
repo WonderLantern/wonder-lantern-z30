@@ -561,6 +561,19 @@
 .install .spin { width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
 .install .progress { height: 5px; margin-top: 6px; border-radius: 999px; background: var(--elev); overflow: hidden; }
 .install .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+/* 存储卡磁贴与状态说明（原型 .wl-tiles / .wl-dtile / .wl-callout） */
+.wl-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.wl-dtile { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.wl-dtile:hover:not(:disabled) { border-color: var(--ink-3); }
+.wl-dtile.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.wl-dtile:disabled { opacity: 0.5; cursor: default; }
+.wl-dtile i { font-style: normal; font-weight: 700; color: var(--ok); }
+.wl-dtile i.warn { color: var(--accent-text); }
+/* 步骤体内的状态说明：中性底；琥珀底表示需要你去做一件事（新卡、待相机更新、版本不符） */
+.step-b .verdict { margin-top: 8px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); padding: 8px 10px; font-size: 12px; line-height: 1.55; }
+.step-b .verdict.amber,
+.step-b .verdict.warn { border-color: var(--accent); background: var(--accent-soft); }
+.step-b .verdict + .verdict { margin-top: 6px; }
 @media (max-width: 899px) {
   .install { grid-template-columns: minmax(0, 1fr); }
   .install .ap { position: static; }

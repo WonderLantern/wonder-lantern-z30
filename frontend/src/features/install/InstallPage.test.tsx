@@ -735,12 +735,12 @@ test('版本步骤：错误行的三种原因文案与三个出口按钮', () =>
   expect(bridge.versions).toHaveBeenCalledWith(false);
 });
 
-test('目标步骤：missing 判定的新文件夹行与重新检测不请求访问', async () => {
-  const bridge = seedReady(MISSING);
+test('目标步骤：未知记录判定显示卡上没有加载器记录，重新检测不请求访问', async () => {
+  const bridge = seedReady({ ok: false, status: 'whatever' } as unknown as CardInfo);
   const inspectCalls = (): unknown[][] =>
     (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'inspect_card').map(c => c.slice(1) as unknown[]);
   render(<InstallPage bridge={bridge} />);
-  expect(screen.getByText('新文件夹')).toBeTruthy();
+  expect(screen.getByText('卡上没有加载器记录')).toBeTruthy();
   // 手动覆盖按钮随 go-bar 一并移除
   expect(screen.queryByRole('button', { name: '相机已刷过，直接写入功能' })).toBeNull();
   // 重新检测：清空 override，且不再请求系统授权（对齐旧页 vRecheck）
@@ -824,13 +824,13 @@ test('目标步骤：legacy 判定不渲染判定行，mismatch 缺记录显示�
   expect(screen.getByText('? → ?')).toBeTruthy();
 });
 
-test('目标步骤：下拉换卡请求访问、清空转本地、浏览选择与手输路径', async () => {
+test('目标步骤：点磁贴选卡请求访问、点本地文件夹转本地、浏览选择与手输路径', async () => {
   const bridge = seedReady(MISSING);
   const inspectCalls = (): unknown[][] =>
     (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'inspect_card').map(c => c.slice(1) as unknown[]);
   const { container } = render(<InstallPage bridge={bridge} />);
-  // 下拉选卡 → selectDrive：三个页签目录同步、覆盖与结果清空、请求访问重检
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'E:\\' } });
+  // 点卡磁贴 → selectDrive：三个页签目录同步、覆盖与结果清空、请求访问重检
+  fireEvent.click(screen.getByRole('radio', { name: 'E: (NIKON Z 30)' }));
   expect(targetStore.getState().mode).toBe('drive');
   expect(targetStore.getState().path).toBe('E:\\');
   expect(targetStore.getState().override).toBeNull();
@@ -839,8 +839,8 @@ test('目标步骤：下拉换卡请求访问、清空转本地、浏览选择�
     expect(last[0]).toEqual(['E:\\', 'C:/WL/Z_30_0120.bin', false]);
     expect(last[1]).toBe(true);
   });
-  // 清空选择 → 本地文件夹模式；输出默认为空 → 判定行消失
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } });
+  // 点「本地文件夹…」 → 本地文件夹模式；输出默认为空 → 判定行消失
+  fireEvent.click(screen.getByRole('radio', { name: '本地文件夹…' }));
   expect(targetStore.getState().mode).toBe('local');
   expect(targetStore.getState().path).toBe('');
   expect(container.querySelector('.verdict')).toBeNull();
@@ -972,9 +972,9 @@ test('步骤卡：默认展开当前步与选择功能步；点标题行折叠�
   fireEvent.click(head(1));
   expect(head(1).getAttribute('aria-expanded')).toBe('false');
   expect(head(1).textContent).toContain('E: (NIKON Z 30) · 新卡');
-  expect(screen.queryByRole('combobox')).toBeNull();             // 收起后步骤体不渲染
+  expect(screen.queryByRole('radio', { name: /E: \(NIKON Z 30\)/ })).toBeNull();   // 收起后步骤体不渲染
   fireEvent.click(head(1));
-  expect(screen.getByRole('combobox')).toBeTruthy();
+  expect(screen.getByRole('radio', { name: /E: \(NIKON Z 30\)/ })).toBeTruthy();
   fireEvent.click(head(0));
   expect(head(0).getAttribute('aria-expanded')).toBe('true');
 });
@@ -983,9 +983,28 @@ test('步骤卡：流程钉住的步骤保持展开，点它的标题即解除�
   const bridge = seedReady(PATCH_UPDATE);   // 当前步是选择功能，存储卡步默认收起
   act(() => { appStore.setState(s => ({ ...s, opened: 'card' })); });
   render(<InstallPage bridge={bridge} />);
-  expect(screen.getByRole('combobox')).toBeTruthy();
+  expect(screen.getByRole('radio', { name: /E: \(NIKON Z 30\)/ })).toBeTruthy();
   const head = document.querySelectorAll('section.step')[1]?.querySelector('button.step-h') as HTMLButtonElement;
   fireEvent.click(head);
   expect(appStore.getState().opened).toBeNull();
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.queryByRole('radio', { name: /E: \(NIKON Z 30\)/ })).toBeNull();
+});
+
+test('存储卡状态说明：按卡上状态给出新卡 / 已安装 / 待相机更新 / 已运行四种说法', () => {
+  const cases: Array<[CardInfo, string]> = [
+    [{ ok: true, status: 'missing', source: 'none' }, '这张卡还没有安装过 Wonder Lantern。第一次需要先刷入加载器（在相机里做一次固件更新），之后就能直接写入功能。'],
+    [{ ok: true, status: 'match', source: 'WL.LOG', last_load_status: 0, has_patch: true }, '卡上已安装功能，加载器已是最新。这次只更新功能，不需要再刷加载器。'],
+    [{ ok: true, status: 'match', source: 'WL-LOADER.JSON' }, '加载器已写入这张卡，但相机还没有运行过。请先在相机里完成固件更新。'],
+    [{ ok: true, status: 'match', source: 'WL.LOG', last_load_status: 0, has_patch: false }, '加载器已在相机里运行过，卡上还没有功能。现在可以写入功能。'],
+  ];
+  for (const [card, text] of cases) {
+    const bridge = seedReady(card);
+    // patch-first / patch-update 时当前步是选择功能，存储卡步默认收起（步骤卡
+    // 用例已自证）；钉住展开才能断言步骤体里的状态说明。
+    act(() => { appStore.setState(s => ({ ...s, opened: 'card' })); });
+    const { unmount } = render(<InstallPage bridge={bridge} />);
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重新检测' })).toBeNull();   // 正常状态不放「重新检测」
+    unmount();
+  }
 });

@@ -74,3 +74,11 @@ test('步骤卡：标题行是折叠按钮、序号圆点三态、收起才显�
   expect(s).toMatch(/\.step-b\s*\{[^}]*padding:\s*0 14px 12px 48px/s);
   expect(s).toMatch(/@media \(max-width:\s*899px\)[\s\S]*?\.step-b\s*\{[^}]*padding-left:\s*14px/s);
 });
+
+test('存储卡磁贴与状态说明：选中琥珀描边，说明块中性 / 琥珀两种底', () => {
+  const s = skin();
+  expect(s).toMatch(/\.wl-dtile\.on\s*\{[^}]*border-color:\s*var\(--accent\)/s);
+  expect(s).toMatch(/\.wl-dtile\.on\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  expect(s).toMatch(/\.step-b \.verdict\s*\{[^}]*background:\s*var\(--elev\)/s);
+  expect(s).toMatch(/\.step-b \.verdict\.amber,\s*\n\.step-b \.verdict\.warn\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+});
