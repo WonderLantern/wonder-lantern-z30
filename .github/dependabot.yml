@@ -1,0 +1,14 @@
+# Weekly dependency update PRs: GitHub Actions used by ci.yml/release.yml,
+# and the Python packages declared in pyproject.toml.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
