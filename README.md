@@ -296,7 +296,7 @@ SD 卡根目录/
 ## 许可
 
 - **项目身份：** 本项目属于 **WonderLantern** 组织，是独立项目，不代表 Nikon 支持或认可。
-- **代码许可：** 原创代码和文档采用 [MIT License](LICENSE)。[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出的文件（声音、菜单框架、画幅等实现）采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)：允许使用、修改和免费分发，禁止收费分发。
+- **代码许可：** 原创代码和文档采用 [MIT License](LICENSE)，范围说明见 [NOTICE](NOTICE)。[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出的文件（声音、菜单框架、画幅等实现）采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)：允许使用、修改和免费分发，禁止收费分发。
 - **补字字形：** 由 Noto 字体转换的补字字形按 [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt) 授权。
 - **以文件为准：** 各文件以 SPDX 标记和上述清单为准。
 - **不涉及的权利：** 本项目许可证不授予 Nikon 固件、原厂资源或商标的任何权利。
