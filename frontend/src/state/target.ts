@@ -33,19 +33,6 @@ export function cardStatusOf(card: CardInfo | null): CardStatus | null {
   return card.status === 'missing' ? 'missing' : 'unknown';
 }
 
-/** What the build page should offer next. `supported` is the caller's gate
- *  (a target is chosen and no job is busy). The branch table is the old
- *  action() verbatim: match/legacy/present default to patch, mismatch and
- *  unknown/missing default to loader; access or no card gives null. */
-export function nextActionOf(card: CardInfo | null, override: OverrideChoice, supported: boolean): 'loader' | 'patch' | null {
-  if (!supported) return null;
-  const st = cardStatusOf(card);
-  if (!st || st === 'access') return null;
-  if (st === 'legacy' || st === 'match' || st === 'present') return override === 'loader' ? 'loader' : 'patch';
-  if (st === 'mismatch') return override === 'patch' ? 'patch' : 'loader';
-  return override === 'patch' ? 'patch' : 'loader';
-}
-
 /** The install flow reduced to three moments plus the loader-refresh
  *  exception, judged from the card's loader record: nothing yet (fresh),
  *  written but the camera has not run it (awaiting-camera — also the kit's

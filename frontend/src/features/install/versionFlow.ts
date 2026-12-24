@@ -27,7 +27,7 @@ function isRecord(r: unknown): r is Record<string, unknown> {
 
 // ---------------------------------------------------------------- helpers
 
-export function cmpVer(a: string, b: string): number {
+function cmpVer(a: string, b: string): number {
   const pa = a.slice(1).split('.').map(Number);
   const pb = b.slice(1).split('.').map(Number);
   for (let i = 0; i < 3; i++) {
@@ -79,7 +79,7 @@ export function availableUpdate(): RefItem | null {
 /** The version to start with: the saved advanced pick when still cached, the
  *  newest downloaded release for frozen builds, else builtin (old
  *  pickInstantSelection). */
-export function pickInstantSelection(): VersionSel {
+function pickInstantSelection(): VersionSel {
   const { vers, selection, settings, frozen } = appStore.getState();
   const v = vers ?? { downloaded: [], builtin: { label: '' } } as VersionsInfo;
   const cachedShas = new Set((v.downloaded ?? []).map(d => d.sha));

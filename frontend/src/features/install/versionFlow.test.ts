@@ -11,11 +11,9 @@ import {
   applyBuilderUpdate,
   availableUpdate,
   chooseVersion,
-  cmpVer,
   isLatest,
   landInitial,
   loadVersions,
-  pickInstantSelection,
   refreshVersionsBg,
   runBoot2,
   stopVersionPoll,
@@ -80,12 +78,6 @@ afterEach(() => {
 });
 
 describe('cmpVer / verLabel / isLatest', () => {
-  test('cmpVer 按段比较，缺段按 0', () => {
-    expect(cmpVer('v0.10.0', 'v0.9.0')).toBeGreaterThan(0);
-    expect(cmpVer('v0.6.8', 'v0.6.9')).toBeLessThan(0);
-    expect(cmpVer('v1.0', 'v1.0.0')).toBe(0);
-  });
-
   test('verLabel：builtin 带版本、local/branch/commit 各自形态', () => {
     appStore.setState(s => ({ ...s, vers: versInfo() }));
     expect(verLabel(null)).toBe('');
@@ -138,46 +130,6 @@ describe('availableUpdate', () => {
     expect(availableUpdate()).toBeNull();
     appStore.setState(s => ({ ...s, vstat: { state: 'ready', sel: { kind: 'branch', name: 'main' } } }));
     expect(availableUpdate()).toBeNull();
-  });
-});
-
-describe('pickInstantSelection', () => {
-  test('默认与冻结/高级各分支', () => {
-    // 无任何信息 → builtin
-    expect(pickInstantSelection()).toEqual({ kind: 'builtin', name: '' });
-    // 冻结且已下载新 release（builtin 无版本号）→ 选该 release
-    appStore.setState(s => ({
-      ...s,
-      frozen: true,
-      vers: versInfo({ downloaded: [{ sha: 'rel068', label: 'v0.6.8' }], builtin: { label: 'local', is_latest: false } }),
-    }));
-    expect(pickInstantSelection()).toEqual({ kind: 'release', name: 'v0.6.8', sha: 'rel068' });
-    // 非冻结即便有下载也回 builtin
-    appStore.setState(s => ({ ...s, frozen: false }));
-    expect(pickInstantSelection()).toEqual({ kind: 'builtin', name: '' });
-    // 冻结但 builtin 更新 → builtin
-    appStore.setState(s => ({
-      ...s,
-      frozen: true,
-      vers: versInfo({ downloaded: [{ sha: 'rel068', label: 'v0.6.8' }], builtin: { label: 'v0.7.0', is_latest: false } }),
-    }));
-    expect(pickInstantSelection()).toEqual({ kind: 'builtin', name: '' });
-    // 高级模式且上次选择仍缓存 → 沿用
-    const cached: VersionSel = { kind: 'commit', sha: 'cached1' };
-    appStore.setState(s => ({
-      ...s,
-      frozen: false,
-      settings: { mirror: '', custom_prefix: '', advanced: true },
-      selection: cached,
-      vers: versInfo({ downloaded: [{ sha: 'cached1', label: 'abc' }] }),
-    }));
-    expect(pickInstantSelection()).toEqual(cached);
-    // 高级模式但缓存已清 → builtin
-    appStore.setState(s => ({ ...s, vers: versInfo() }));
-    expect(pickInstantSelection()).toEqual({ kind: 'builtin', name: '' });
-    // builtin/local 选择总是可沿用
-    appStore.setState(s => ({ ...s, selection: { kind: 'local' } }));
-    expect(pickInstantSelection()).toEqual({ kind: 'local' });
   });
 });
 

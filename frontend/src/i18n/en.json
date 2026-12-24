@@ -247,7 +247,6 @@
   "adv_on": "On",
   "adv_off": "Off",
   "adv_note": "Install any tag, branch or commit",
-  "builder": "the app",
   "check_update": "Check for updates",
   "checking": "Checking…",
   "up_to_date": "Up to date",
