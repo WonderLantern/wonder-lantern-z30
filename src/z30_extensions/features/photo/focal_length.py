@@ -20,7 +20,7 @@ The patch writes that byte (entry 0) just before the gate runs, so the stock
 updater goes on to draw the text. Nothing else is changed. Always on in this
 first build; the menu switch comes later.
 """
-from ...assembly import assemble, constant as c, invoke as n, jump
+from ...assembly import assemble, constant as c, jump
 
 SITE = 0x1032AC50
 EXPECTED = bytes.fromhex('0020' '0190' '0290' '0390')  # movs r0,#0; str r0,[sp,#4/#8/#0xc] (call-free)

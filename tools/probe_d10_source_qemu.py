@@ -33,7 +33,6 @@ KNOWN = {
     0xED127000: 'bank2',
     0xED733000: 'video-y',
     0xED787600: 'video-uv',
-    0xED733000: 'video-y',
 }
 
 

@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from z30_extensions.host import lut
 from z30_extensions.container import extract_eg
-from native_runtime import Context, RAM, STOP
+from native_runtime import Context
 from trace_lut_retouch import put, returning
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_SP

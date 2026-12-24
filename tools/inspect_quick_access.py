@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from z30_extensions.container import extract_eg
-from z30_extensions.platform.z30_120 import BASE, StockImage, sha256
+from z30_extensions.platform.z30_120 import StockImage, sha256
 
 GET, SET = 0x10465984, 0x10465990
 PAGE_OBJECTS = 0xC1832D24          # 44-byte page objects; +40 -> page description

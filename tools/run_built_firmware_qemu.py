@@ -27,7 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / 'z30-qemu' / 'tools'))
 sys.path.insert(0, str(ROOT / 'src'))
 
-import run  # noqa: E402
 from display_session import Session  # noqa: E402
 from liveview_session import DEVICE_ENV, refresh, start  # noqa: E402
 

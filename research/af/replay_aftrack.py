@@ -14,7 +14,7 @@ coasting on the velocity meanwhile.
 Prints events and, with OUTDIR, writes each frame with the camera's zones (grey)
 and the track (white), and a contact sheet.
 """
-import struct, sys
+import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))

@@ -6,17 +6,14 @@
 Execute native code with synthetic pools and a private downstream settings copy.
 The front and back pieces are explicitly joined here, not by an emulated RTOS.
 """
-import argparse
-import json
-from pathlib import Path
 import struct
 
-from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn import UC_HOOK_CODE
 from unicorn import arm_const as arm
 
-from verify_oversampled_1080p import (ROOT, RET_SENTINEL, STACK_TOP, TAIL_RUN,
+from verify_oversampled_1080p import (ROOT, RET_SENTINEL, STACK_TOP, TAIL_RUN,  # noqa: F401  (for verify_native_og.py)
                                       extract_eg, make_uc)
-from z30_extensions.platform.z30_120 import SCATTER, StockImage
+from z30_extensions.platform.z30_120 import SCATTER
 
 SRC, DST, CTX, AUX, FRONT, BACK, PLAN, STAGE, TASK, JOB, POOL, GRID, NODES = (
     0xc3000000 + i*0x10000 for i in range(13))

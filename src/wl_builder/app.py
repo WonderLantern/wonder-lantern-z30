@@ -12,7 +12,6 @@ import json
 import locale
 import os
 import platform
-import shutil
 import ssl
 import subprocess
 import sys

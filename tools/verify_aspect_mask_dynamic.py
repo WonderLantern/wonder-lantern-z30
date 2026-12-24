@@ -26,7 +26,7 @@ def main():
     from z30_extensions.features.aspect.mask import SNAPSHOT, SOURCE_WINDOW, IMAGE_SLOT, SUBMIT_SITE, SUBMIT_CONTINUE, VIEW_KIND, OVERLAY_BUSY, PHOTO_BACKEND, HISTORY_OFFSET, STATE_LOCK, UI_SERVICE_PHASE, display_regions
     from verify_sound_settings import Fixture
     from unicorn import UC_HOOK_CODE
-    from unicorn.arm_const import UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R4,UC_ARM_REG_R5,UC_ARM_REG_R6,UC_ARM_REG_SP,UC_ARM_REG_PC
+    from unicorn.arm_const import UC_ARM_REG_R0,UC_ARM_REG_R4,UC_ARM_REG_R5,UC_ARM_REG_R6,UC_ARM_REG_SP,UC_ARM_REG_PC
     stock=extract_eg(a.source.read_bytes());image=a.image.read_bytes()
     report=json.loads(a.report.read_text());aspect=report['features']['aspect_profiles']
     alpha=aspect['soft_mask']['alpha'];assert 0<alpha<255

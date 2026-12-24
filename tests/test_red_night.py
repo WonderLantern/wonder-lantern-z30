@@ -17,7 +17,7 @@ from z30_extensions.features.liveview import red_night
 from z30_extensions.container import extract_eg
 from z30_extensions.features.liveview.red_night_ui import (
     DISP_SET_RGB_GAMMA, GR_Y2R_DIM, GR_Y2R_RED, GR_Y2R_STOCK, LCD_GR_RPGEN,
-    LCD_GR_TRG, LCD_GR_Y2R0, LCD_GR_Y2R1, LCD_GR_Y2R2, LCD_MGR, LCD_OUT_TRG,
+    LCD_GR_TRG, LCD_GR_Y2R0, LCD_MGR, LCD_OUT_TRG,
     LCD_TBLCTL, R_SCALES, STATE_APPLIED_LVL, STATE_APPLIES, STATE_HOOKS,
     STATE_LAST_BANK, STATE_LAST_RET,
 )

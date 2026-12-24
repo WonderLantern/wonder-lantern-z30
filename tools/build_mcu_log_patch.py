@@ -213,7 +213,7 @@ def source():
     state_block:
         .word 0, 0, 0, 0;
     dump_path:
-        .byte {','.join(str(b) for b in (DUMP_PATH.encode('ascii') + b'\x00'))};
+        .byte {','.join(str(b) for b in (DUMP_PATH.encode('ascii') + bytes(1)))};
         .balign 4;
     """
 

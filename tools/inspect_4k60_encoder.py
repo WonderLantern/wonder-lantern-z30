@@ -33,7 +33,7 @@ PROFILE_HIGH = 100
 
 class Session:
     def __init__(self, data):
-        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
         from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_LR
         self._regs = (UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_LR)
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)

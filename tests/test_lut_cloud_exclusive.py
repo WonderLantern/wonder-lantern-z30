@@ -9,8 +9,8 @@ from z30_extensions.assembly import assemble
 from z30_extensions.features.photo import cloud_np3, photo_lut as pl
 
 from tests.test_cloud_np3_runtime import (
-    EMPTY_STR, NP3_CACHE, NP3_CORE, NP3_HDR_BUF, NP3_MIPU_BUF, MIPU_BUF, OFF_STR, STACK, STATE, STOCK_SNAP,
-    STOP, Uc, _make_payload, _make_yf4_bytes,
+    EMPTY_STR, NP3_CACHE, NP3_CORE, NP3_HDR_BUF, NP3_MIPU_BUF, MIPU_BUF, OFF_STR, STACK, STOCK_SNAP,
+    STOP, Uc, _make_payload,
 )
 
 try:

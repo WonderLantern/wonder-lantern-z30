@@ -11,7 +11,7 @@ from z30_extensions.build import build
 from z30_extensions.card import build_resident
 from z30_extensions.container import extract_eg
 from z30_extensions.features.menu import languages
-from z30_extensions.platform.fonts import FONT_COUNT, FONT_SIZES, FONT_TABLE, FONT_TABLE_LITERAL
+from z30_extensions.platform.fonts import FONT_COUNT, FONT_TABLE, FONT_TABLE_LITERAL
 from z30_extensions.platform.z30_120 import BASE, STOCK_SIZE, StockImage
 
 SOURCE = Path(__file__).resolve().parents[1] / 'Z_30_0120.bin'

@@ -205,8 +205,8 @@ def main():
     def dump_canvas(name):
         rgba = bytearray()
         for row in range(CANVAS_HEIGHT):
-            for start in range(0, CANVAS_WIDTH, 90):
-                rgba += s.remote.memory(CANVAS + (row * 720 + start) * 4,
+            for column in range(0, CANVAS_WIDTH, 90):
+                rgba += s.remote.memory(CANVAS + (row * 720 + column) * 4,
                                         90 * 4)
         png_rgba(out / name, CANVAS_WIDTH, CANVAS_HEIGHT, bytes(rgba))
 

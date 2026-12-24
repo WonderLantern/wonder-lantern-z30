@@ -23,7 +23,6 @@ def main():
     sys.path.insert(0,str(a.qemu_root.resolve()/'tools'))
     sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
     from display_session import Session,png_from_ppm
-    from z30_extensions.features.video.bitrate_ui import MAGIC
     from verify_bitrate_profiles import config,INPUTS
     from z30_extensions.features.video.bitrate import MODE_TABLE, RECORD, RATES, RECORDS, BITRATES_MBPS, rates
     from z30_extensions.features.video.bitrate_ui import BALANCED_MBPS

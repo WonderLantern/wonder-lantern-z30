@@ -6,7 +6,6 @@
 Reads A:\\Z30\\LINUX\\WIFI.CONF and drives the stock RTOS CAM_WIFI* IPC stack
 directly without requiring Nikon Wireless Transmitter Utility or SD Modules.
 """
-import struct
 from ...assembly import constant as c, invoke as n, assemble
 from ..menu.slots import BLOCKS
 from . import free_wifi_payload as payload

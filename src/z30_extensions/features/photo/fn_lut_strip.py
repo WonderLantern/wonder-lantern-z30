@@ -220,7 +220,7 @@ def add(plan, control, plut_ctrl, plut_feat, menu, plut_ascii_label, plut_title_
         ldr r1,[r0,#{ST_COUNT}];cmp r4,r1;bhs nc_slot;
         add r0,r0,#{ST_SLOTS};ldrb r5,[r0,r4];
         nc_slot:cmp r5,#0;bne nc_lut;
-        {c('r0', int.from_bytes(b'OFF\0', 'little'))}str r0,[sp,#0];b nc_show;
+        {c('r0', int.from_bytes(b'OFF', 'little'))}str r0,[sp,#0];b nc_show;
         nc_lut:mov r0,r5;{n(slot_name_fn)}mov r6,r0;
         ldrb r0,[r6];cmp r0,#0;beq nc_bare;
         ldr r0,[r6];{c('r1', int.from_bytes(b'LUT ', 'little'))}cmp r0,r1;bne nc_pref;

@@ -13,7 +13,7 @@ from pathlib import Path
 from capstone import CS_ARCH_ARM, CS_MODE_THUMB, Cs
 from unicorn import UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_MODE_THUMB, Uc
 from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0,
-                               UC_ARM_REG_R2, UC_ARM_REG_SP)
+                               UC_ARM_REG_SP)
 from z30_extensions.assembly import assemble
 from z30_extensions.host import film_grain as grain_host
 

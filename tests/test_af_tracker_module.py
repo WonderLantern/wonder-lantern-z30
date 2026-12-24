@@ -422,7 +422,6 @@ class TrackerModuleTest(unittest.TestCase):
 
     def test_a_subject_coming_closer_is_held(self):
         # the subject grows 3 % a tick (a person walking towards the camera)
-        import itertools
         x, y, scale = 300, 180, 1.0
         held = 0
         for i in range(14):

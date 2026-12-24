@@ -289,7 +289,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_fn_hold_dial_cycles_lut_and_refreshes_preview(self):
         from z30_extensions.features.photo import photo_lut as pl
-        from z30_extensions.host.photo_lut import MIPU_BLOCK_BYTES, MIPU_BLOCK_OFFSET, MIPU_MAGIC, YF4_HEADER_BYTES, YF4_MAGIC
+        from z30_extensions.host.photo_lut import MIPU_BLOCK_OFFSET, MIPU_MAGIC, YF4_HEADER_BYTES, YF4_MAGIC
         hdr = bytearray(YF4_HEADER_BYTES)
         struct.pack_into('<4I', hdr, 0, YF4_MAGIC, pl.DLTP_VERSION, YF4_HEADER_BYTES, pl.DLTP_PAYLOAD_BYTES)
         hdr[48:48 + 12] = b'Fuji Velvia\0'
@@ -418,7 +418,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_stock_dial_strip_pipeline_and_state9(self):
         from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
-                                       UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R8)
+                                       UC_ARM_REG_R4, UC_ARM_REG_R8)
         from z30_extensions.features.photo import fn_lut_strip as fls, photo_lut as pl
         from z30_extensions.host.photo_lut import MIPU_BLOCK_OFFSET, MIPU_MAGIC, YF4_HEADER_BYTES, YF4_MAGIC
 

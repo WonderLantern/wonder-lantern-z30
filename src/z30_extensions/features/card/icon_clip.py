@@ -13,7 +13,7 @@ but not the scissor, so a template has the outline three times: landscape, then 
 """
 import struct
 
-from ...assembly import assemble, constant as c, invoke as call
+from ...assembly import assemble, invoke as call
 from . import ready_banner as osd
 
 VG_SCISSOR_RECTS, VG_SCISSORING, VG_MAX_SCISSOR_RECTS = 0x1106, 0x1131, 0x1160

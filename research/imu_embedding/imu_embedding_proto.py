@@ -34,7 +34,6 @@ GyroflowProtobuf is tried first and the copy needs no NCTG renamed.
 Research aid only; the firmware is not changed by it.
 """
 import argparse
-import math
 import shutil
 import struct
 import subprocess

@@ -19,7 +19,7 @@ import torch
 from PIL import Image, ImageDraw
 
 import net as fn
-from data import Wider, batches
+from data import Wider
 from net import qnn
 from train import evaluate, load
 

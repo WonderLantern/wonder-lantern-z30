@@ -8,7 +8,6 @@ from pathlib import Path
 
 from z30_extensions.build import build
 from z30_extensions.container import extract_eg
-from z30_extensions.features.menu import config_store as cs
 from z30_extensions.features.photo import imenu_page2 as ip, photo_lut as pl
 from z30_extensions.platform.z30_120 import BASE
 

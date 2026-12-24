@@ -25,7 +25,6 @@ cell 0xC1832D3C, zero at boot; until v82 it was 0xC1832D34, the menu framework's
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ..research.lensdrv_hook import SITES, stock as drive_stock, BUFFER
 from .focus_lock_payload import CODE, SHA256, SIZE
-from ...platform.z30_120 import BASE
 from ..card import ready_banner
 
 STATE_CELL = 0xC1832D3C   # v83: +0x18 of the page-0 record; D34 / D38 (+0x10 / +0x14) are the menu framework's block and lock

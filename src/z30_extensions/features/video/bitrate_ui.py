@@ -3,7 +3,6 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Owned bitrate selector and versioned SD preferences for native movie records."""
-import struct
 from ...assembly import constant as c, invoke as n, jump
 from ..menu.page import ListPage, Option, Save, own_slots
 

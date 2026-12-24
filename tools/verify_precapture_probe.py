@@ -18,7 +18,7 @@ from z30_extensions.container import extract_eg
 from z30_extensions.plan import Plan
 from z30_extensions.platform.z30_120 import sha256
 from z30_extensions.features.sound.shutter_sound import add
-from z30_extensions.features.research.precapture_probe import MAGIC, MAX_FRAME, STATE_BYTES, FILLER, MAX_PADDING
+from z30_extensions.features.research.precapture_probe import MAGIC, MAX_FRAME, FILLER, MAX_PADDING
 from z30_extensions.features.research import precapture_capture as capture
 from z30_extensions.assembly import assemble, constant, invoke
 from z30_extensions.features.menu.layout import STATE_ANCHOR, MAGIC as SOUND_MAGIC, SUCCESS
@@ -31,8 +31,7 @@ from read_precapture_probe import decode
 from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
                               UC_ARM_REG_R3, UC_ARM_REG_PC, UC_ARM_REG_LR,
-                              UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R12,
-                              UC_ARM_REG_SP, UC_ARM_REG_CPSR)
+                              UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_SP, UC_ARM_REG_CPSR)
 
 ARENA, SOUND_STATE = 0x53000000, 0x54000000
 

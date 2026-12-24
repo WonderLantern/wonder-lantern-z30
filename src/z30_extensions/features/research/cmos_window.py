@@ -1335,7 +1335,6 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
 def prepare(plan, f, resources, allocation_size, *, native_og=False, observe=True, hq=False):
     """observe=False (features/research/open_gate.py): the rewrites only. No research page, packet or
     drive-mode log, register snapshots or their buffer."""
-    from . import native_og as no
     table = plan.alloc(b''.join(struct.pack('<2H', *value[:2]) for _, value in PRESETS[1:]))
     # Same layout; the high halfword is the downstream line count.
     down_table = plan.alloc(b''.join(struct.pack('<2H', value[0], down_lines(value)) for _, value in PRESETS[1:]))

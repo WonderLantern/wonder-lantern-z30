@@ -156,7 +156,7 @@ class OversampledCopy(unittest.TestCase):
         self.assertEqual(trace['source']['size'], [1920, 1080])
 
     def test_copy_makes_a_stock_1080p_frame(self):
-        from replay_video_handoff import DST, POOL
+        from replay_video_handoff import DST
         h = self.machine(True)
         # What the stock firmware would have put there for a 1080p clip in the same buffer.
         self.frame(h, 1)

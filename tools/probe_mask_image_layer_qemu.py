@@ -85,7 +85,6 @@ def main():
     sys.path.insert(0, str(a.qemu_root.resolve() / 'tools'))
     from display_session import Session
     from liveview_session import start, refresh, DEVICE_ENV
-    from guest_call import call
 
     records = []
     phase = {'name': 'observe'}

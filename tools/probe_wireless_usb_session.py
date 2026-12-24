@@ -20,7 +20,7 @@ from z30_extensions.platform.z30_120 import StockImage, sha256
 
 def backend_route(data):
     """Execute stock event dispatch through the registered transport builder."""
-    from native_runtime import Context, RAM
+    from native_runtime import Context
     from unicorn import UC_HOOK_CODE
     from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_PC, UC_ARM_REG_LR)
     cases = []

@@ -19,7 +19,7 @@ Stock fonts 0..3 (0x107646D1..0x108275B2) are reclaimed into Plan.pools.
 import struct
 
 from ...platform.fonts import (
-    FONT_COUNT, FONT_SIZES, FONT_SIZES_LITERAL, FONT_TABLE, FONT_TABLE_LITERAL,
+    FONT_COUNT, FONT_SIZES, FONT_TABLE, FONT_TABLE_LITERAL,
     HANS_FONT, HANT_FONT, UNIFIED_CJK_FONTS, build_font, coverage, extra_glyphs, font_blob,
 )
 

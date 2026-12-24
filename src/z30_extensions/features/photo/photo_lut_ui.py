@@ -25,7 +25,7 @@ paging bypassed them and showed the previous screen's text).
 """
 import struct
 from . import color_mode
-from ...assembly import assemble, constant as c, invoke as n, jump
+from ...assembly import assemble, constant as c, invoke as n
 from ...host.photo_lut import SLOTS
 from .encode_timing import TL_BYTES
 from .parallel import PAR_BYTES

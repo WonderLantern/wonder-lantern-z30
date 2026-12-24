@@ -31,7 +31,7 @@ def main() -> int:
     args = parser.parse_args()
     sys.path.insert(0, str(args.qemu_root.resolve() / 'tools'))
     from display_session import Session, png_from_ppm
-    from liveview_session import refresh, start
+    from liveview_session import start
 
     report = json.loads(args.report.read_text())
     image = args.image.read_bytes()

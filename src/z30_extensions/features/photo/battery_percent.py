@@ -35,7 +35,7 @@ Always on in this first build. In portrait the stock rectangle entry is the one
 portrait-ui hooks; combining the two is not yet verified.
 """
 import struct
-from ...assembly import assemble, constant as c, invoke as n, jump
+from ...assembly import assemble, constant as c, invoke as n
 from ..card import ready_banner
 
 SITE = 0x103BC4D0

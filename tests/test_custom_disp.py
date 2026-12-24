@@ -9,7 +9,7 @@ from pathlib import Path
 from unicorn import UC_ARCH_ARM, UC_MODE_THUMB, Uc
 from unicorn.arm_const import (
     UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1,
-    UC_ARM_REG_R2, UC_ARM_REG_R4, UC_ARM_REG_SP,
+    UC_ARM_REG_R2, UC_ARM_REG_SP,
 )
 
 from z30_extensions.build import build

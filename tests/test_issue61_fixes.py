@@ -8,7 +8,7 @@ from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
 from unicorn.arm_const import (
-    UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
+    UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1,
     UC_ARM_REG_R2, UC_ARM_REG_SP,
 )
 
@@ -16,7 +16,7 @@ from z30_extensions.build import CARD_FEATURES, FULL_FEATURES, build
 from z30_extensions.container import extract_eg
 from z30_extensions.features.photo import photo_lut as pl
 from z30_extensions.features.portrait import layout as pu
-from z30_extensions.platform.z30_120 import BASE, StockImage
+from z30_extensions.platform.z30_120 import BASE
 
 STOCK_PATH = Path(__file__).resolve().parents[1] / 'Z_30_0120.bin'
 

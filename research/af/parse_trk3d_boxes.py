@@ -9,7 +9,7 @@ and AF list), the 3D tracking switch, the drawer's call count, the stages it eve
 (bits 1 state, 2 UI phase, 3 live view descriptor, 4 switch on, 5 screen 1, 6 surface,
 7 subjects, 8 drawn), its last stage this call, boxes drawn, and the surface address.
 """
-import struct, sys, runpy
+import sys, runpy
 from pathlib import Path
 
 DIAG = 12 + 8 * 8

@@ -19,10 +19,9 @@ from z30_extensions.host import lut
 from z30_extensions.container import extract_eg
 from z30_extensions.features.lut import core as lut_core
 from z30_extensions.platform.z30_120 import StockImage, sha256
-from native_runtime import Context, RAM, STACK, STOP
+from native_runtime import Context, RAM
 from trace_lut_retouch import put, returning
 from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_PC
 
 CODE = RAM + 0x20000
 PARAMS = RAM + 0x19000

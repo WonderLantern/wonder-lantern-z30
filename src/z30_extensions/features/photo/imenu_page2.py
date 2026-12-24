@@ -218,7 +218,7 @@ STAMP_FORMATS = 6                             # date_stamp_ui FORMAT_LABELS: 0 O
 from ...host.date_stamp import STYLE_MAX as STAMP_STYLE_MAX     # noqa: E402  style = color | GLOW_FLAG
 from .date_stamp import COLOR_FIELD as STAMP_STYLE_FIELD         # noqa: E402  style word in the stamp state
 STAMP_STYLES = STAMP_STYLE_MAX + 1            # 4 colors, then the same 4 with glow
-from ...host.photo_lut import SLOTS as _PLUT_SLOTS
+from ...host.photo_lut import SLOTS as _PLUT_SLOTS           # noqa: E402
 LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LUT 01..16
 # The live view re-derives its pipeline tables when the picture settings change: the frame
 # loop calls LV_REFRESH(0, LV_SETTINGS) (0x1009DF38), which pushes them through the MIPU
@@ -226,7 +226,7 @@ LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LU
 # live view is not running. A LUT changed from the i menu asks for the same refresh and then
 # the commit the loop does after it (0x1009DFBA).
 from .photo_lut import (ENTRY_NAME, ENTRY_NEXT, ENTRY_PICKER, ENTRY_PICKER_ON,   # noqa: E402  (latch: MIPU 0x1011C15A)
-                         ENTRY_PREVIEW, LV_REFRESH, LV_SETTINGS, LV_COMMIT)
+                         ENTRY_PREVIEW, LV_SETTINGS)
 # The LUT picker (photo_lut core, drawn by the overlay hook of card builds): OK on the LUT cell
 # opens it, left / right and the dials choose the previous / next LUT on the card (live preview),
 # OK, up or down close it. Without the overlay hook OK steps the LUT as before.

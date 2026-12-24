@@ -37,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'tools'))
 from z30_extensions import card
-from z30_extensions.assembly import assemble, constant as c, invoke, jump
+from z30_extensions.assembly import assemble, constant as c, jump
 
 RID = 0x6926A9DF
 OUT = ROOT / 'output' / 'type-a-compose'

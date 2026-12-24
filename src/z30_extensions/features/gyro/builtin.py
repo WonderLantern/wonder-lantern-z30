@@ -31,14 +31,13 @@ The SD host's Run row drives the built-in handler while no SD module is
 loaded (module_host builtin=True), and refuses to load CORE.ZMOD while the
 built-in copy is active.
 """
-import struct
 from ...assembly import assemble, constant, invoke
 from ..modules.files import ABI, API_BYTES, CONTEXT_BYTES
 # The built-in copy is copied out of the EG image, not loaded by the SD module host,
 # so the 16 KB CORE.ZMOD limit does not apply; 48 KB holds the unified gyro e-VR +
 # Gyroflow metadata module (~36 KB).
 BUILTIN_MAX = 49152
-from ..modules.cache import sync_shared_code
+from ..modules.cache import sync_shared_code  # noqa: E402
 
 AUTO_CELL = 0xC1832D4C
 REQUESTED = 1

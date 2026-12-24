@@ -21,7 +21,6 @@ try:
         UC_ARM_REG_R0,
         UC_ARM_REG_R1,
         UC_ARM_REG_R2,
-        UC_ARM_REG_R3,
         UC_ARM_REG_SP,
     )
 except ImportError:  # pragma: no cover

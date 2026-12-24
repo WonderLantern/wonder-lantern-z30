@@ -17,9 +17,8 @@ sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'tests')]
 SOURCE = ROOT / 'Z_30_0120.bin'
 try:
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
-    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4,
-                                   UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9,
-                                   UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC)
+    from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+                                   UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC)
 except ImportError:                                   # pragma: no cover
     Uc = None
 
@@ -141,7 +140,7 @@ class LogTests(unittest.TestCase):
         for i in range(8):
             w(0xC216A000 + 16 * i, 5000, 0, 5000, 0)
         w(HALF, half); u.mem_write(VIEW, bytes([view])); u.mem_write(MODE, bytes([mode]))
-        seen, other = [], CTX + 0x129C
+        seen, other, lens = [], CTX + 0x129C, None
         for i, (ms, x) in enumerate(path):
             w(CLOCK, ms)
             w(CTX + 4, ms * 1000, 1, 1 if i else 0, 0)
