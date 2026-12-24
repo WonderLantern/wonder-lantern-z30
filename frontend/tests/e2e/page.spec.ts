@@ -264,3 +264,173 @@ test('快门声音页默认窗口（视口 1084×761）：三张卡不贴窗口�
   expect(Math.round(lut.left)).toBe(16)
   expect(Math.round(lut.top - head)).toBe(8)
 })
+
+/** 打开快门声音页并载入示例 1：波形与试听卡都有内容的状态。 */
+async function openSound(page: Page, viewport: { width: number; height: number } = { width: 1084, height: 761 }): Promise<void> {
+  await page.setViewportSize(viewport)
+  await openApp(page, '#mock+sound+sndfill')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await page.getByRole('button', { name: '1', exact: true }).click()
+  await expect(page.getByText(/示例 1\.wav/)).toBeVisible()
+}
+
+test('增益滑杆：关掉浏览器原生画法，产物带着细轨道规则（4px 轨道 + 琥珀圆钮）', async ({ page }) => {
+  await openSound(page)
+  const skin = await page.evaluate(() => {
+    const el = document.querySelector('.snd-gain input[type="range"]') as HTMLInputElement
+    // 轨道 / 滑钮是旧式伪元素，getComputedStyle 取回来的是宿主元素自己的样式：
+    // 这里查页面实际加载的样式表规则，验证的是构建产物而不是源码
+    const rules = Array.from(document.styleSheets)
+      .flatMap(sheet => Array.from(sheet.cssRules))
+      .filter((rule): rule is CSSStyleRule => rule instanceof CSSStyleRule && rule.selectorText.includes('.snd-gain input[type="range"]'))
+    const decl = (suffix: string): CSSStyleDeclaration | undefined =>
+      rules.find(rule => rule.selectorText.endsWith(suffix))?.style
+    return {
+      appearance: getComputedStyle(el).appearance,
+      track: decl('::-webkit-slider-runnable-track')?.height,
+      thumb: decl('::-webkit-slider-thumb')?.background,
+    }
+  })
+  expect(skin.appearance).toBe('none')
+  expect(skin.track).toBe('4px')
+  expect(skin.thumb).toBe('var(--accent)')
+})
+
+/** 快门声音页的整页几何：两张上卡与波形区的高度、写入卡底边，以及文档的纵向溢出。 */
+function soundLayout(page: Page): Promise<{ make: number; listen: number; wave: number; targetBottom: number; viewH: number; scroll: number }> {
+  return page.evaluate(() => {
+    const box = (sel: string) => (document.querySelector(sel) as HTMLElement).getBoundingClientRect()
+    const doc = document.documentElement
+    return {
+      make: box('.panel.snd-make').height,
+      listen: box('.panel.snd-listen').height,
+      wave: box('.snd-wave').height,
+      targetBottom: box('.panel.snd-target').bottom,
+      viewH: doc.clientHeight,
+      scroll: doc.scrollHeight - doc.clientHeight,
+    }
+  })
+}
+
+test('快门声音页默认窗口（视口 1084×761）：内容撑到底——写入卡贴着页面底部留白，两栏等高变高，波形吃掉制作卡余下高度', async ({ page }) => {
+  await page.setViewportSize({ width: 1084, height: 761 })
+  await openApp(page, '#mock+sound+sndfill')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await expect(page.getByTestId('snd-tile-1')).toContainText('已有 · 1.0 s')
+  const g = await soundLayout(page)
+  // 撑满后仍一屏放下
+  expect(g.scroll).toBeLessThanOrEqual(0)
+  // 死空间收口：写入卡底距窗口底 = 页面外壳的下内边距 12px（撑满前是 250px）
+  expect(Math.round(g.viewH - g.targetBottom)).toBe(12)
+  // 两栏吃掉写入卡上方的余下高度（默认窗口下 ≈ 480px），不是只包住自身内容的 256px
+  expect(g.make).toBeGreaterThan(400)
+  expect(Math.abs(g.make - g.listen)).toBeLessThanOrEqual(1)
+  // 制作卡里变高的是波形区（92px 是下限）
+  expect(g.wave).toBeGreaterThan(250)
+})
+
+test('快门声音页窗口拉高到 1084×900：两栏与波形跟着变高，写入卡仍贴底', async ({ page }) => {
+  await openSound(page)
+  const at761 = await soundLayout(page)
+  await page.setViewportSize({ width: 1084, height: 900 })
+  const g = await soundLayout(page)
+  expect(g.make).toBeGreaterThan(at761.make + 100)
+  expect(g.wave).toBeGreaterThan(at761.wave + 100)
+  expect(Math.round(g.viewH - g.targetBottom)).toBe(12)
+})
+
+/** 波形画布的两个高度：页面上的盒子高与位图高（换算回 CSS 像素）。位图没跟上盒子时两者不等。 */
+function waveSize(canvas: Locator): Promise<{ box: number; bmp: number }> {
+  return canvas.evaluate(el => ({ box: el.getBoundingClientRect().height, bmp: (el as HTMLCanvasElement).height / (window.devicePixelRatio || 1) }))
+}
+
+/** 写入「主快门声」并等结果面板弹出。 */
+async function writeSound(page: Page): Promise<void> {
+  await vis(page.getByRole('button', { name: '写入「主快门声」' })).click()
+  await expect(page.locator('.snd-target .result h3', { hasText: '完成' })).toBeVisible()
+}
+
+test('写入完成弹出结果面板：写入卡长高，两栏让出高度，波形跟着变矮', async ({ page }) => {
+  await openSound(page)
+  const canvas = page.getByTestId('wave-canvas')
+  const waveBox = async (): Promise<number> => (await waveSize(canvas)).box
+  const before = await waveBox()
+  await writeSound(page)
+  // 写入卡长出结果面板 → 两栏让出高度 → 波形变矮（默认窗口下 326 → 207）
+  await expect.poll(waveBox).toBeLessThan(before - 20)
+})
+
+test('点开写入结果的「详情」：只变布局、界面不刷新，波形位图仍与新盒子同高', async ({ page }) => {
+  await openSound(page)
+  const canvas = page.getByTestId('wave-canvas')
+  const waveBox = async (): Promise<number> => (await waveSize(canvas)).box
+  const waveGap = async (): Promise<number> => {
+    const s = await waveSize(canvas)
+    return Math.abs(s.bmp - s.box)
+  }
+  await writeSound(page)
+  const folded = await waveBox()
+  await expect.poll(waveGap).toBeLessThanOrEqual(1)
+  const details = page.locator('.snd-target .result summary')
+  // 详情是原生开合：页面不刷新，不会顺带重画波形——位图能跟上，靠的是盯住波形盒子的尺寸。
+  // 不盯的话位图停在旧高度，被压进变矮的盒子（实测 207 的位图压进 189.5 的盒子）
+  await details.click()
+  await expect.poll(waveBox).toBeLessThan(folded - 10)
+  await expect.poll(waveGap).toBeLessThanOrEqual(1)
+  await details.click()
+  await expect.poll(waveBox).toBeGreaterThan(folded - 1)
+  await expect.poll(waveGap).toBeLessThanOrEqual(1)
+})
+
+test('试听卡铺满整张卡：播放 / 已选长度 / 示例三段被分隔线隔开，各段内容上下留白相等，示例按钮落到卡片下部', async ({ page }) => {
+  await openSound(page)
+  const g = await page.locator('.panel.snd-listen').evaluate(card => {
+    const r = (el: Element) => el.getBoundingClientRect()
+    const zoneEls = [...card.querySelectorAll(':scope > .snd-zone')]
+    const hrEls = [...card.querySelectorAll(':scope > .snd-hr')]
+    const head = r(card.querySelector('.snd-ch') as Element)
+    return {
+      zones: zoneEls.map(z => ({
+        top: r(z).top,
+        bottom: r(z).bottom,
+        // 段内第一行的上留白 / 末行的下留白：内容在段内垂直居中时两者相等
+        above: r(z.firstElementChild as Element).top - r(z).top,
+        below: r(z).bottom - r(z.lastElementChild as Element).bottom,
+      })),
+      hrTops: hrEls.map(h => r(h).top),
+      hrBottoms: hrEls.map(h => r(h).bottom),
+      plays: [...card.querySelectorAll('.snd-plays > .btn')].map(b => r(b).width),
+      ex: [...card.querySelectorAll('.snd-ex > .btn')].map(b => r(b).width),
+      innerW: head.width,
+      // 卡片内容区：头行下沿 → 卡片内底（外壳内边距 12px）；lastBottom = 末段内容的底边
+      bodyTop: head.bottom,
+      bodyBottom: r(card).bottom - 12,
+      lastBottom: r(zoneEls[zoneEls.length - 1]?.lastElementChild ?? card).bottom,
+    }
+  })
+  const [play, len, ex] = g.zones
+  expect(g.zones).toHaveLength(3)
+  expect(g.hrTops).toHaveLength(2)
+  // 段与段之间只有一条分隔线（上下各留一点空），顺序：播放 / 已选长度 / 示例
+  const gaps = [g.hrTops[0] ?? NaN, g.hrTops[1] ?? NaN].map((hrTop, i) => {
+    const above = i === 0 ? play : len
+    const below = i === 0 ? len : ex
+    return [hrTop - (above?.bottom ?? NaN), (below?.top ?? NaN) - (g.hrBottoms[i] ?? NaN)]
+  }).flat()
+  for (const gap of gaps) {
+    expect(gap).toBeGreaterThanOrEqual(0)
+    expect(gap).toBeLessThanOrEqual(16)
+  }
+  // 每一段都有可观的高度，且内容在段内上下居中（不是贴着上沿挤成一堆）
+  g.zones.forEach((z, i) => {
+    expect(z.bottom - z.top, `第 ${i + 1} 段高度`).toBeGreaterThan(80)
+    expect(Math.abs(z.above - z.below), `第 ${i + 1} 段上下留白`).toBeLessThanOrEqual(1)
+  })
+  // 下半部分不再空置：示例按钮的底边越过卡片内容区的 85% 线
+  expect((g.lastBottom - g.bodyTop) / (g.bodyBottom - g.bodyTop)).toBeGreaterThan(0.85)
+  // 两个试听按钮各占一半宽；示例四格等宽、铺满卡片内容宽度
+  expect(g.plays).toHaveLength(2)
+  expect(Math.abs((g.plays[0] ?? 0) - (g.plays[1] ?? 0))).toBeLessThanOrEqual(1)
+  expect(g.ex).toHaveLength(4)
+  expect(Math.abs(g.ex.reduce((a, b) => a + b, 0) + 24 - g.innerW)).toBeLessThanOrEqual(1)
+})

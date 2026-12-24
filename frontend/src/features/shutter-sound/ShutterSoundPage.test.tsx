@@ -686,17 +686,23 @@ test('制作卡：头行右侧显示已载入文件与时长；下方依次是�
   expect(make().querySelector('.snd-ch .note')?.textContent).toBe('Click.wav · 1.00 s');
 });
 
-test('试听卡：试听主按钮与原声、8 kHz 说明、已选长度与上限、示例 1–4', async () => {
+test('试听卡：头行下三段（播放 / 已选长度 / 示例）用分隔线隔开铺满整张卡——试听主按钮与原声、8 kHz 说明、已选长度与上限、示例 1–4', async () => {
   const bridge = seedSound();
   bridge.call = vi.fn(async () => exampleReply());
   const { container } = render(<ShutterSoundPage bridge={bridge} />);
   const listen = () => container.querySelector('.panel.snd-listen') as HTMLElement;
   expect(listen().querySelector('.snd-ch b')?.textContent).toBe('试听');
+  expect(Array.from(listen().children, el => el.className)).toEqual(['snd-ch', 'snd-zone', 'snd-hr', 'snd-zone', 'snd-hr', 'snd-zone']);
+  const zones = listen().querySelectorAll('.snd-zone');
   expect(screen.getByRole('button', { name: '▶ 试听' }).className).toBe('btn pri snd-play');
   expect(screen.getByRole('button', { name: '▶ 原声' }).className).toBe('btn snd-play');
-  expect(listen().querySelector('.row + .note')?.textContent).toBe('「试听」就是相机里播放的效果：8 kHz · 单声道');
+  expect(zones[0]?.querySelector('.snd-plays > .btn.pri')?.textContent).toBe('▶ 试听');
+  expect(zones[0]?.querySelector('.snd-plays > .btn:not(.pri)')?.textContent).toBe('▶ 原声');
+  expect(zones[0]?.querySelector('.snd-plays + .note')?.textContent).toBe('「试听」就是相机里播放的效果：8 kHz · 单声道');
+  expect(zones[1]?.querySelector('.note')?.textContent).toBe('已选长度');
   expect(selLen()).toBe('— / 上限 1.08 s');
-  expect(Array.from(listen().querySelectorAll('.snd-ex button')).map(b => b.textContent)).toEqual(['1', '2', '3', '4']);
+  expect(zones[2]?.querySelector('.note')?.textContent).toBe('示例：');
+  expect(Array.from(zones[2]?.querySelectorAll('.snd-ex button') ?? [], b => b.textContent)).toEqual(['1', '2', '3', '4']);
   await loadExample1();
   expect(selLen()).toBe('0.15 s / 上限 1.08 s');
 });
@@ -977,20 +983,24 @@ test('写入进行中：试听按钮禁用、位置不可切换', async () => {
   expect(callLog(bridge).some(c => c[0] === 'read_sound')).toBe(false);
 });
 
+/** 波形绘制测试共用的 2d 上下文替身：只记录调用，由断言读参数。 */
+interface Fake2d {
+  setTransform: Mock<(a: number, b: number, c: number, d: number, e: number, f: number) => void>;
+  fillRect: Mock<(x: number, y: number, w: number, h: number) => void>;
+  beginPath: Mock<() => void>;
+  moveTo: Mock<(x: number, y: number) => void>;
+  lineTo: Mock<(x: number, y: number) => void>;
+  stroke: Mock<() => void>;
+}
+const fake2d = (): Fake2d => ({ setTransform: vi.fn(), fillRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn() });
+
 test('波形绘制按选区压暗、画边界与播放头', async () => {
   const bridge = seedSound();
   bridge.call = vi.fn(async () => exampleReply());
   render(<ShutterSoundPage bridge={bridge} />);
   await loadExample1();
   const canvas = stubCanvasRect(300, 60);
-  const ctx = {
-    setTransform: vi.fn<(a: number, b: number, c: number, d: number, e: number, f: number) => void>(),
-    fillRect: vi.fn<(x: number, y: number, w: number, h: number) => void>(),
-    beginPath: vi.fn<() => void>(),
-    moveTo: vi.fn<(x: number, y: number) => void>(),
-    lineTo: vi.fn<(x: number, y: number) => void>(),
-    stroke: vi.fn<() => void>(),
-  };
+  const ctx = fake2d();
   vi.spyOn(canvas, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
   document.documentElement.dataset.theme = 'light';
   fireEvent(window, new Event('resize'));
@@ -1016,4 +1026,33 @@ test('波形绘制按选区压暗、画边界与播放头', async () => {
   fireEvent(window, new Event('resize'));
   // 播放头 = 0.245 + 0.1 → x ≈ 102.5（选区边界在 72.5 / 118.9，不重合）
   expect(rects.some(r => r[2] === 2 && r[3] === 60 && r[0] > 100 && r[0] < 105)).toBe(true);
+});
+
+test('波形区跟着卡片伸缩后按新尺寸重设位图：只变布局、界面不刷新的情境（点开写入结果的详情）', async () => {
+  const bridge = seedSound();
+  bridge.call = vi.fn(async () => exampleReply());
+  // jsdom 没有 ResizeObserver：装一个假的，记下页面登记的回调、观察对象与断开调用
+  const ro = { cb: null as (() => void) | null, targets: [] as Element[], disconnect: vi.fn() };
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(cb: () => void) { ro.cb = cb; }
+    observe(el: Element) { ro.targets.push(el); }
+    disconnect() { ro.disconnect(); }
+  });
+  try {
+    const { unmount } = render(<ShutterSoundPage bridge={bridge} />);
+    await loadExample1();
+    const canvas = stubCanvasRect(300, 92);
+    const ctx = fake2d();
+    vi.spyOn(canvas, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+    expect(ro.targets).toEqual([canvas]);
+    // 卡片变高：只有布局尺寸变了，窗口没动、界面也没刷新
+    Object.defineProperty(canvas, 'offsetHeight', { value: 220, configurable: true });
+    ro.cb?.();
+    expect(canvas.height).toBe(220);
+    expect(canvas.width).toBe(300);
+    unmount();
+    expect(ro.disconnect).toHaveBeenCalledOnce();
+  } finally {
+    vi.stubGlobal('ResizeObserver', undefined);
+  }
 });

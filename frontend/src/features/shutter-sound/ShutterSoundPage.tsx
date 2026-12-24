@@ -209,7 +209,16 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
   useEffect(() => {
     const onResize = (): void => drawWaveRef.current();
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    // 波形区的高度有三条路会变，各有一条重画路径：窗口尺寸变 → 上面的 resize 监听；
+    // 组件重渲染（写入完成弹出结果面板等）→ 每次渲染后的重画；只变布局、不重渲染的
+    // 原生开合（点开结果面板的「详情」）→ 盯住盒子尺寸补画。页面撑满后写入卡变高会
+    // 反向挤压两栏，漏了最后这条，旧位图会被压进变矮的盒子。jsdom 无此全局，缺席时跳过
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize);
+    if (canvasRef.current) observer?.observe(canvasRef.current);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      observer?.disconnect();
+    };
   }, []);
 
   const stopPlayback = (): void => {
@@ -568,21 +577,26 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
         </section>
         <section className="panel snd-listen">
           <div className="snd-ch"><b>{t('snd_listen_head')}</b></div>
-          <div className="row">
-            <button type="button" className="btn pri snd-play" disabled={!sndBuf} onClick={() => void preview('8k')}>{t('snd_play')}</button>
-            <button type="button" className="btn snd-play" disabled={!sndBuf} onClick={() => void preview('orig')}>{t('snd_orig')}</button>
+          <div className="snd-zone">
+            <div className="snd-plays">
+              <button type="button" className="btn pri snd-play" disabled={!sndBuf} onClick={() => void preview('8k')}>{t('snd_play')}</button>
+              <button type="button" className="btn snd-play" disabled={!sndBuf} onClick={() => void preview('orig')}>{t('snd_orig')}</button>
+            </div>
+            <div className="note">{t('snd_listen_note')}</div>
           </div>
-          <div className="note">{t('snd_listen_note')}</div>
           <hr className="snd-hr" />
-          <div className="snd-kv">
-            <span className="note">{t('snd_len')}</span>
-            <b className="snd-len" data-testid="snd-len">
-              {sndBuf ? `${len} s` : '—'}
-              <span className="note"> {t('snd_len_cap')}</span>
-            </b>
-            {clipped ? <span className="warnc">{t('snd_clip')}</span> : null}
+          <div className="snd-zone">
+            <div className="snd-kv">
+              <span className="note">{t('snd_len')}</span>
+              <b className="snd-len" data-testid="snd-len">
+                {sndBuf ? `${len} s` : '—'}
+                <span className="note"> {t('snd_len_cap')}</span>
+              </b>
+              {clipped ? <span className="warnc">{t('snd_clip')}</span> : null}
+            </div>
           </div>
-          <div className="snd-kv">
+          <hr className="snd-hr" />
+          <div className="snd-zone">
             <span className="note">{t('snd_examples')}</span>
             <span className="snd-ex">
               {[1, 2, 3, 4].map(n => (

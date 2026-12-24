@@ -642,9 +642,12 @@
 /* 快门声音页专属段（原型 content-pages.html 快门声音 mockup：wl-split / wl-ch /
    wl-drop / wl-wave / wl-trow / wl-sslots）。颜色一律取 token。 */
 /* 页面外壳 = 原型 .wl-body：内边距与照片 LUT / 云创页、安装页同值（上 8 / 左右 16 / 下 12），
-   漏掉它整页卡片会贴着窗口左右边缘和页签栏。 */
-.snd-page { display: flex; flex-direction: column; gap: 12px; padding: 8px 16px 12px; }
-.snd-cols { display: grid; grid-template-columns: minmax(0, 1fr) 366px; gap: 12px; }
+   漏掉它整页卡片会贴着窗口左右边缘和页签栏。
+   页面撑到底（与照片 LUT 页同一条链路，原型是定高稿没有这一层）：外壳吃掉视口
+   余下高度，两栏吃掉写入卡上方的余下高度——写入卡保持内容高、贴在页面底部，
+   制作卡里由波形区变高（flex 1 1 auto，92px 是下限），试听卡由三段均分。 */
+.snd-page { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 8px 16px 12px; }
+.snd-cols { display: grid; grid-template-columns: minmax(0, 1fr) 366px; gap: 12px; flex: 1 1 auto; }
 .snd-page .panel.snd-make,
 .snd-page .panel.snd-listen,
 .snd-page .panel.snd-target { display: flex; flex-direction: column; min-width: 0; }
@@ -654,16 +657,27 @@
 .snd-page .note { font-size: 11.5px; color: var(--ink-3); }
 .snd-page .snd-drop { display: flex; align-items: center; justify-content: center; text-align: center; gap: 8px; border: 1.5px dashed var(--hairline); border-radius: 10px; padding: 9px 12px; background: var(--elev); font-size: 12px; color: var(--ink-2); cursor: pointer; }
 .snd-page .snd-drop.drag { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
-.snd-page .snd-wave { position: relative; height: 92px; margin-top: 8px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.snd-page .snd-wave { position: relative; flex: 1 1 auto; min-height: 92px; margin-top: 8px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--panel); overflow: hidden; }
 .snd-page .snd-wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .snd-page .snd-wave .we { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--ink-3); pointer-events: none; }
 .snd-page .snd-gain { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
-.snd-page .snd-gain input[type="range"] { accent-color: var(--accent); }
+/* 增益滑杆自己画：浏览器原生 range 是左浅右深的粗条，accent-color 只管得到滑钮。
+   4px 中性轨道 + 16px 琥珀圆钮，与 .wl-tgl 开关同一个套路（appearance: none）。 */
+.snd-page .snd-gain input[type="range"] { appearance: none; -webkit-appearance: none; flex: none; width: 128px; height: 16px; margin: 0; background: none; cursor: pointer; }
+.snd-page .snd-gain input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: var(--hairline); }
+.snd-page .snd-gain input[type="range"]::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border: 0; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
 .snd-page .snd-hint { margin-top: 6px; }
-.snd-page .btn.snd-play { padding: 8px 14px; border-radius: 10px; font-size: 13px; }
+/* 试听卡三段（播放 / 已选长度 / 示例）：均分卡片余下高度、内容各自在段内居中，
+   分隔线落在段与段之间。卡随窗口变高时内容跟着铺开，不再全挤在上半部、
+   下半部空着。两个试听按钮各占一半宽；示例四格等宽。 */
+.snd-page .snd-zone { display: flex; flex: 1 1 auto; flex-direction: column; justify-content: center; gap: 8px; }
+.snd-page .snd-plays { display: flex; gap: 8px; }
+.snd-page .btn.snd-play { flex: 1 1 0; height: 40px; border-radius: 10px; font-size: 13px; }
 .snd-page .snd-hr { border: none; border-top: 1px solid var(--hairline); margin: 10px 0; }
-.snd-page .snd-kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.snd-page .snd-kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .snd-page .snd-len { font-size: 13px; }
+.snd-page .snd-ex { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.snd-page .snd-ex .btn { height: 36px; }
 .snd-page .snd-trow { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
 .snd-page .snd-trow .lab { font-size: 14px; font-weight: 700; }
 .snd-page .snd-path { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--ink-2); }
