@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 ARTIFACT = Path(__file__).resolve().parents[1] / 'frontend' / 'dist' / 'page.html'
+PACKAGE_PAGE = Path(__file__).resolve().parents[1] / 'src' / 'wl_builder' / 'page.html'
 # 与 frontend/index.html 的 meta 自闭合风格一致（计划里的常量漏了 " /"）。
 GENERATOR = '<meta name="generator" content="wl-builder-frontend" />'
 SIZE_BUDGET = 1024 * 1024
@@ -82,6 +83,12 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn('@supports', self.text)
         self.assertIn('-webkit-backdrop-filter', self.text)
         self.assertIn('backdrop-filter', self.text)
+
+    def test_package_page_is_the_built_artifact(self):
+        # 切换日（2026-12-24）起 src/wl_builder/page.html 就是构建产物：
+        # npm run build 把 dist/page.html 同步进包，两处逐字节一致。
+        self.assertTrue(PACKAGE_PAGE.exists(), '包内 page.html 不存在')
+        self.assertEqual(PACKAGE_PAGE.read_bytes(), ARTIFACT.read_bytes())
 
 
 if __name__ == '__main__':
