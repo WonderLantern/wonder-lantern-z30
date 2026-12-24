@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
     stock = extract_eg(args.source.read_bytes())
     resident = card.build_resident(stock)
-    patch, report = card.build_card(stock, 'full', resident, build_tag='82-p0', shot_timing=True)
+    patch, report = card.build_card(stock, 'full', resident, build_tag='82-rect', shot_timing=True)
     blob = card.pack(patch)
     card._restore_check(stock, resident, card.parse(blob), [], True)
     dest = args.output / 'Z30' / 'WL.PATCH'

@@ -9,14 +9,22 @@ import struct
 import unittest
 from unittest.mock import patch
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None
+
 from z30_extensions.assembly import assemble, constant as c
 from z30_extensions.features.photo import parallel as par, photo_lut as pl
 from z30_extensions.features.photo import pipeline as pipe
 
 try:
-    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
+    from unicorn import (Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE,
+                         UC_MEM_WRITE, UC_MODE_THUMB)
+    from unicorn import arm_const
     from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
                                    UC_ARM_REG_R3, UC_ARM_REG_SP)
+    REGS = [getattr(arm_const, f'UC_ARM_REG_R{i}') for i in range(13)]
 except ImportError:  # pragma: no cover
     Uc = None
 
@@ -52,6 +60,9 @@ PIPE = CODE + 0x9000
 STOCK_DESC = DESC + 0x100
 POOL_WRAP = 0x22018000
 POOL_BUF = 0x8A600000
+# test_main_image: format, strength, worker task ready, paint that wakes the worker.
+MAIN_CASES = ((16, 0, True, 2), (16, 0, False, 2), (16, 2, True, 30),
+              (16, 1, True, 3), (12, 0, True, 60), (12, 3, False, 2))
 
 
 
@@ -120,6 +131,17 @@ def _fill(u, fmt, rows, width, pitch, y, uv):
 
 @unittest.skipUnless(Uc, 'needs unicorn')
 class LutKernelTest(unittest.TestCase):
+    @staticmethod
+    def split_source(split_enabled, pipe_on, wake_at):
+        return ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled,
+                                                  pipe_stage=PIPE + pipe.ENTRY_STAGE if pipe_on else 0)
+                + pl._blend_asm() + pl.kernels_asm()
+                # Counts the paints and keeps (the strips keep the dialog up) to wake the worker.
+                + f'plut_draw_popup:push {{r4,lr}};cmp r0,#{pl.POP_CLEAR};beq pp_out;cmp r0,#{pl.POP_DONE};'
+                f'beq pp_out;movw r1,#{COUNTER & 0xFFFF};'
+                f'movt r1,#{COUNTER >> 16};ldr r2,[r1];adds r2,#1;str r2,[r1];cmp r2,#{wake_at};bne pp_out;'
+                f'{c("r12", CODE + 0x6FF1)}blx r12;pp_out:pop {{r4,pc}};')
+
     def run_kernel(self, fmt, strength, rows, y, uv, split=None, split_enabled=True, wake_at=WAKE_AT,
                    pipe_on=False, pool_ok=True):
         """Run one kernel, or plut_split over both kernels (split: True = worker task ready,
@@ -127,14 +149,7 @@ class LutKernelTest(unittest.TestCase):
         if split is None:
             src = f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm() + 'plut_draw_popup:bx lr;'
         else:
-            src = ('b.w plut_split;' + pl._split_asm(CODE + 0x7000, enabled=split_enabled,
-                                                     pipe_stage=PIPE + pipe.ENTRY_STAGE if pipe_on else 0)
-                   + pl._blend_asm() + pl.kernels_asm()
-                   # Counts the paints and keeps (the strips keep the dialog up) to wake the worker.
-                   + f'plut_draw_popup:push {{r4,lr}};cmp r0,#{pl.POP_CLEAR};beq pp_out;cmp r0,#{pl.POP_DONE};'
-                   f'beq pp_out;movw r1,#{COUNTER & 0xFFFF};'
-                   f'movt r1,#{COUNTER >> 16};ldr r2,[r1];adds r2,#1;str r2,[r1];cmp r2,#{wake_at};bne pp_out;'
-                   f'{c("r12", CODE + 0x6FF1)}blx r12;pp_out:pop {{r4,pc}};')
+            src = self.split_source(split_enabled, pipe_on, wake_at)
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for base, size in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x10000), (CB, 0x10000),
                            (STACK - 0x20000, 0x20000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES),
@@ -284,36 +299,43 @@ class LutKernelTest(unittest.TestCase):
         finally:
             pipe.MAIN_ROWS = main_rows
 
-    def run_alone(self, fmt, word, rows, width, pitch, y, uv, code, strength=None):
-        """Run one kernel on its own; word is the descriptor's strength word (strength: its
-        strength, when word carries more bits)."""
-        strength = word if strength is None else strength
+    @staticmethod
+    def kernel_code(fmt):
+        return assemble(f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm()
+                        + 'plut_draw_popup:bx lr;', CODE, 0x8000)
+
+    def run_alone(self, fmt, word, rows, width, pitch, y, uv, code, at=(0, 0), check=True):
+        """Run one kernel on its own over width x rows at the plane offsets at (Y, UV); word is the
+        descriptor's strength word (bit 8 = PLD). Every other byte of the planes must stay."""
+        strength = word & 0xFF
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-        plane = (rows * pitch + 4095) & ~4095
+        plane = (max(len(y), len(uv)) + 4095) & ~4095
         for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, plane), (CB, plane),
                          (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES)):
             u.mem_map(base, sz)
         u.mem_write(CODE, code)
         u.mem_write(YB, y)
         u.mem_write(CB, uv)
-        entries = _fill(u, fmt, rows, width, pitch, y, uv)
-        desc = struct.pack('<7I', YB, CB, width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', word)
+        y_in, uv_in = y[at[0]:], uv[at[1]:]
+        entries = _fill(u, fmt, rows, width, pitch, y_in, uv_in)
+        desc = struct.pack('<7I', YB + at[0], CB + at[1], width, rows, pitch, pitch, TABLE) + bytes(16) + struct.pack('<I', word)
         u.mem_write(DESC, desc)
         u.reg_write(UC_ARM_REG_R0, DESC)
         u.reg_write(UC_ARM_REG_SP, STACK)
         u.reg_write(UC_ARM_REG_LR, DONE | 1)
         u.emu_start(CODE | 1, DONE)
         self.assertEqual(u.reg_read(UC_ARM_REG_SP), STACK)
-        oy, ouv = _model(fmt, strength, rows, width, pitch, y, uv, entries)
-        self.assertEqual(bytearray(u.mem_read(YB, len(y))), oy)
-        self.assertEqual(bytearray(u.mem_read(CB, len(uv))), ouv)
+        if not check:
+            return u.mem_read(YB, len(y)), u.mem_read(CB, len(uv)), entries
+        oy, ouv = _model(fmt, strength, rows, width, pitch, y_in, uv_in, entries)
+        self.assertEqual(u.mem_read(YB, len(y)), y[:at[0]] + oy)
+        self.assertEqual(u.mem_read(CB, len(uv)), uv[:at[1]] + ouv)
 
     def test_edge_widths(self):
         """Narrow, unaligned and exact-multiple widths (2 .. 38) for all 4 strengths."""
         rng = random.Random(34)
         for fmt, rows in ((16, 3), (12, 4)):
-            code = assemble(f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm()
-                            + 'plut_draw_popup:bx lr;', CODE, 0x4000)
+            code = self.kernel_code(fmt)
             for width in (2, 4, 6, 8, 10, 12, 14, 16, 20, 38):
                 pitch = (width + 3) & ~3
                 for strength in range(4):
@@ -326,10 +348,9 @@ class LutKernelTest(unittest.TestCase):
         {0, 1, 7, 8, 127, 128, 255} with entries at both ends of each byte."""
         rng = random.Random(35)
         width, rows = 300, 8
-        # Pitch 304: NV16 100 % takes the LDRD fast path; 302 (rows not word-aligned) cannot.
-        for fmt, pitch in ((16, 304), (16, 302), (12, 304)):
-            code = assemble(f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm()
-                            + 'plut_draw_popup:bx lr;', CODE, 0x4000)
+        # Pitch 304 goes by groups of 8 pixels; 302 (rows not word-aligned) cannot.
+        for fmt, pitch in ((16, 304), (16, 302), (12, 304), (12, 302)):
+            code = self.kernel_code(fmt)
             for strength in range(4):
                 with self.subTest(fmt=fmt, pitch=pitch, strength=strength):
                     y = rng.randbytes(rows * pitch)
@@ -340,33 +361,148 @@ class LutKernelTest(unittest.TestCase):
                             uv[i], uv[i + 1] = rng.choice(corners), rng.choice(corners)
                     self.run_alone(fmt, strength, rows, width, pitch, y, bytes(uv), code)
 
-    def test_fast_tile_loop_and_pld(self):
-        """NV16 100 %: tiles whose width is a multiple of 64 run the whole-tile loop, with PLD
-        (strength word bit 8) or without, and give the same bytes; bit 8 is ignored elsewhere."""
+    def test_walk_tiles_and_pld(self):
+        """Tiles of 64 columns or more run the whole-tile loop, at every strength, with PLD (strength
+        word bit 8) or without; the rest of the width goes by groups and pairs. Tall images go
+        through it 128 rows at a time. Padding right of the width stays."""
         rng = random.Random(37)
-        code = {fmt: assemble(f'b.w plut_apply_nv{fmt};' + pl._blend_asm() + pl.kernels_asm()
-                              + 'plut_draw_popup:bx lr;', CODE, 0x8000) for fmt in (16, 12)}
-        for fmt, width, rows, pitch, word in ((16, 320, 9, 320, 0), (16, 320, 9, 320, 0x100),
-                                              (16, 192, 5, 200, 0x100), (16, 136, 4, 136, 0x100),
-                                              (16, 64, 3, 64, 0x100), (16, 128, 6, 132, 0x102),
-                                              (12, 128, 6, 128, 0x100)):
-            with self.subTest(fmt=fmt, width=width, pitch=pitch, word=hex(word)):
-                y, uv = rng.randbytes(rows * pitch), rng.randbytes(rows * pitch)
-                self.run_alone(fmt, word, rows, width, pitch, y, uv, code[fmt], strength=word & 0xFF)
+        for fmt in (16, 12):
+            code = self.kernel_code(fmt)
+            for k in range(4):
+                for width, rows, pitch, word in ((320, 10, 320, 0x100), (320, 10, 320, 0), (192, 6, 200, 0x100),
+                                                 (136, 4, 136, 0x100), (212, 6, 216, 0x100), (64, 2, 64, 0x100),
+                                                 (128, 2, 132, 0), (64, 66, 68, 0x100), (72, 130, 76, 0x100),
+                                                 (64, 256, 64, 0), (576, 66, 580, 0x100)):
+                    with self.subTest(fmt=fmt, strength=k, width=width, rows=rows, pitch=pitch, word=hex(word)):
+                        y, uv = rng.randbytes(rows * pitch), rng.randbytes(rows * pitch)
+                        self.run_alone(fmt, word | k, rows, width, pitch, y, uv, code)
+
+    def test_unaligned(self):
+        """Planes or pitches that are not word-aligned go pair by pair, and give the same bytes."""
+        rng = random.Random(38)
+        for fmt in (16, 12):
+            code = self.kernel_code(fmt)
+            for k in range(4):
+                for pitch, at in ((134, (0, 0)), (136, (2, 0)), (136, (0, 2))):
+                    with self.subTest(fmt=fmt, strength=k, pitch=pitch, at=at):
+                        y, uv = rng.randbytes(6 * pitch + 8), rng.randbytes(6 * pitch + 8)
+                        self.run_alone(fmt, 0x100 | k, 6, 130, pitch, y, uv, code, at)
+
+    def test_odd_sizes(self):
+        """The hook refuses odd widths (and NV12 heights); the kernels end all the same, and leave the
+        last column (row) as it is."""
+        rng = random.Random(39)
+        for fmt, (width, rows) in itertools.product((16, 12), ((1, 2), (5, 2), (71, 4), (133, 4))):
+            code, pitch = self.kernel_code(fmt), (width + 3) & ~3
+            y, uv = rng.randbytes((rows + 1) * pitch), rng.randbytes((rows + 1) * pitch)
+            with self.subTest(fmt=fmt, width=width):
+                y1, uv1, entries = self.run_alone(fmt, 0x100, rows + (fmt == 12), width, pitch, y, uv, code,
+                                                  check=False)
+                self.assertEqual((y1, uv1), _model(fmt, 0, rows, width - 1, pitch, y, uv, entries))
 
     def test_rect_kernel(self):
+        """A 1856x64 rectangle in the middle of the image, both formats, every strength: the model's
+        bytes, and the columns left and right and the rows above and below stay."""
         rng = random.Random(82)
-        # Include the two adjacent rectangles as untouched padding.
-        y, uv = rng.randbytes(5568 * 64), rng.randbytes(5568 * 64)
-        for unroll in (1, 2):
-            with self.subTest(unroll=unroll), patch.object(pipe, 'LUT_RECT_ROWS_PER_LOOP', unroll):
-                code = assemble('b.w plut_apply_nv16;' + pl._blend_asm() + pl.kernels_asm()
-                                + 'plut_draw_popup:bx lr;', CODE, 0x8000)
-                self.run_alone(16, 256, 64, 1856, 5568, y, uv, code, strength=0)
-                self.run_alone(16, 256, 32, 128, 128, y[:4096], uv[:4096], code, strength=0)
+        pitch, x, top = 5568, 1856, 2
+        for fmt in (16, 12):
+            y, uv = rng.randbytes(pitch * 68), rng.randbytes(pitch * 68)
+            at = (top * pitch + x, (top if fmt == 16 else top // 2) * pitch + x)
+            for rects in (True, False):
+                with patch.object(pipe, 'LUT_RECT', rects):
+                    code = self.kernel_code(fmt)
+                for k in range(4) if rects else (2,):
+                    with self.subTest(fmt=fmt, strength=k, rects=rects):
+                        self.run_alone(fmt, 0x100 | k, 64, 1856, pitch, y, uv, code, at)
+
+    def test_kernel_reach(self):
+        """What the kernels read and write in a rectangle: only its own pixels (PLD is not a read
+        here), so two cores never touch each other's rectangles."""
+        pitch = 5568
+        for fmt in (16, 12):
+            with self.subTest(fmt=fmt):
+                u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x80000), (CB, 0x80000),
+                                 (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES)):
+                    u.mem_map(base, sz)
+                u.mem_write(CODE, self.kernel_code(fmt))
+                u.mem_write(DESC, struct.pack('<7I', YB + 1856, CB + 1856, 1856, 64, pitch, pitch, TABLE)
+                            + bytes(16) + struct.pack('<I', 0x102))
+                seen = {(b, w): bytearray(0x80000) for b in (YB, CB) for w in (False, True)}
+
+                def access(_uc, kind, addr, size, _value, _data):
+                    base = YB if YB <= addr < YB + 0x80000 else CB if CB <= addr < CB + 0x80000 else None
+                    if base is not None:
+                        done = seen[base, kind == UC_MEM_WRITE]
+                        for i in range(addr - base, addr - base + size):
+                            done[i] += 1
+                u.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, access)
+                u.reg_write(UC_ARM_REG_R0, DESC)
+                u.reg_write(UC_ARM_REG_SP, STACK)
+                u.reg_write(UC_ARM_REG_LR, DONE | 1)
+                u.emu_start(CODE | 1, DONE)
+                for base, rows in ((YB, 64), (CB, 64 if fmt == 16 else 32)):
+                    for write, times in ((True, 1), (False, 2)):   # 50 %: the originals are read again
+                        want = (bytes(1856) + bytes([times]) * 1856 + bytes(1856)) * rows
+                        self.assertEqual(bytes(seen[base, write]), want.ljust(0x80000, b'\0'))
+
+    def test_prefetch(self):
+        """The PLDs of a rectangle (the emulator ignores them, so read their addresses): every line
+        is prefetched before it is read, but for the first step's of the first column, and none is
+        outside the task's own pixels. Without the PLD bit they stay on lines already read."""
+        pitch, left = 5568, 1856
+        for fmt, width, word in itertools.product((16, 12), (1856, 128), (0x100, 0x102, 0)):
+            with self.subTest(fmt=fmt, width=width, word=hex(word)):
+                code = self.kernel_code(fmt)
+                u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                for base, sz in ((CODE, 0x10000), (DESC, 0x1000), (YB, 0x80000), (CB, 0x80000),
+                                 (STACK - 0x10000, 0x10000), (DONE, 0x1000), (TABLE, pl.D2_PAYLOAD_BYTES)):
+                    u.mem_map(base, sz)
+                u.mem_write(CODE, code)
+                rows = 64 if width != 128 else 32       # 128x32: a tile of a strip, not a rectangle
+                u.mem_write(DESC, struct.pack('<7I', YB + left, CB + left, width, rows, pitch, pitch, TABLE)
+                            + bytes(16) + struct.pack('<I', word))
+                own = {(YB + left + r * pitch + x) >> 6 for r in range(rows) for x in range(0, width, 64)}
+                own |= {(CB + left + r * pitch + x) >> 6 for r in range(rows if fmt == 16 else rows // 2)
+                        for x in range(0, width, 64)}
+                fetched, missed, outside, read = set(), set(), set(), set()
+
+                def pld(_uc, addr, _size, _data):
+                    hw1, hw2 = struct.unpack_from('<HH', code, addr - CODE)
+                    line = u.reg_read(REGS[hw1 & 15]) + u.reg_read(REGS[hw2 & 15]) & 0xFFFFFFFF
+                    fetched.add(line >> 6)
+                    if line >> 6 not in own:
+                        outside.add(line >> 6)
+
+                def load(_uc, _kind, addr, _size, _value, _data):
+                    if YB <= addr < CB + 0x80000:
+                        read.add(addr >> 6)
+                        if addr >> 6 not in fetched:
+                            missed.add(addr >> 6)
+                u.hook_add(UC_HOOK_MEM_READ, load)
+                for at in range(0, len(code) - 2, 2):
+                    hw1, hw2 = struct.unpack_from('<HH', code, at)
+                    if hw1 & 0xFFF0 == 0xF810 and hw2 & 0xFFF0 == 0xF000:
+                        u.hook_add(UC_HOOK_CODE, pld, begin=CODE + at, end=CODE + at)
+                u.reg_write(UC_ARM_REG_R0, DESC)
+                u.reg_write(UC_ARM_REG_SP, STACK)
+                u.reg_write(UC_ARM_REG_LR, DONE | 1)
+                u.emu_start(CODE | 1, DONE)
+                self.assertEqual(read, own)
+                if not word:
+                    self.assertEqual(fetched, own)              # each pass its own lines
+                elif width == 128:
+                    self.assertFalse(missed - {(b + left + x) >> 6 for b in (YB, CB) for x in (0, 64)}
+                                     - {(YB + left + pitch + x) >> 6 for x in (0, 64)})
+                else:
+                    self.assertEqual(missed, {(YB + left + r * pitch) >> 6 for r in range(1 if fmt == 16 else 2)}
+                                     | {(CB + left) >> 6})
+                    self.assertFalse(outside)
 
     def test_rect_dispatch_and_offsets(self):
-        # Exercise the generated Thumb guards and every task in a full main image.
+        """Exercise the generated Thumb guards and every task in a full main image: the
+        rectangles cover every 64x64 cell once."""
+        dispatch, strip, tasks = pipe._rect_dispatch(), pipe._rect_strip(), 174
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(CODE, 0x1000)
         u.mem_map(DESC, 0x1000)
@@ -374,18 +510,16 @@ class LutKernelTest(unittest.TestCase):
         state, sp = DESC + 512, DESC + 1024
         y, uv = 0x41000000, 0x43000000
         src = ('mov r7,r0;mov r8,r1;ldrh r2,[r8,#12];movs r3,#32;'
-               f'ldr r0,[r7,#{pipe.A_FLAGS}];' + pipe._rect_dispatch() +
-               'pr_rows:bx lr;')
+               f'ldr r0,[r7,#{pipe.A_FLAGS}];' + dispatch + 'pr_rows:bx lr;')
         u.mem_write(CODE, assemble(src, CODE, 512))
-        u.mem_write(CODE + 512, assemble('mov r7,r0;' + pipe._rect_strip() +
-                                         'bkpt #0;st_run:bx lr;', CODE + 512, 512))
+        u.mem_write(CODE + 512, assemble('mov r7,r0;mov r11,r1;' + strip + 'bkpt #0;st_run:bx lr;', CODE + 512, 512))
         u.reg_write(UC_ARM_REG_SP, sp)
         u.reg_write(UC_ARM_REG_LR, DONE | 1)
         for fmt, stride, buf, alias, flags, step in (
-                (2, 5568, 2, uv, 13, 32), (1, 5632, 2, uv, 13, 32),
+                (3, 5568, 2, uv, 13, 32), (0, 5568, 2, uv, 13, 32), (1, 5632, 2, uv, 13, 32),
                 (1, 5568, 0, uv, 13, 32), (1, 5568, 2, 0x31000000, 13, 32),
                 (1, 5568, 2, uv+4, 13, 32), (1, 5568, 2, uv, 5, 32),
-                (1, 5568, 2, uv, 13, 1)):
+                (1, 5568, 2, uv, 13, 1), (2, 5568, 2, uv, 13, 1)):
             u.mem_write(DESC, struct.pack('<BxHH4xHH', fmt, stride, stride, 5568, 3712))
             u.mem_write(state + pipe.A_FLAGS, struct.pack('<3I', flags, y, alias))
             u.mem_write(state + pipe.A_BUFFERED, struct.pack('<I', buf))
@@ -393,24 +527,91 @@ class LutKernelTest(unittest.TestCase):
             u.reg_write(UC_ARM_REG_R1, DESC)
             u.emu_start(CODE | 1, DONE)
             self.assertEqual(u.reg_read(UC_ARM_REG_R3), step)
-            self.assertEqual(u.reg_read(UC_ARM_REG_R2), 174 if step == 1 else 3712)
+            self.assertEqual(u.reg_read(UC_ARM_REG_R2), tasks if step == 1 else 3712)
         u.mem_write(state + pipe.A_STRIP, struct.pack('<I', 1))
-        for task in range(174):
-            u.mem_write(sp + pipe.S_Y0, struct.pack('<I', task))
-            u.reg_write(UC_ARM_REG_R0, state)
-            u.emu_start((CODE + 512) | 1, DONE)
-            top = (task // 3) * 64
-            off = top * 5568 + (task % 3) * 1856
-            self.assertEqual(struct.unpack('<7I', u.mem_read(sp, 28)),
-                             (y+off, uv+off, 5568, 5568, top, 64, 1856))
+        for fmt in (1, 2):
+            cells = []
+            for task in range(tasks):
+                u.mem_write(sp + pipe.S_Y0, struct.pack('<I', task))
+                u.reg_write(UC_ARM_REG_R0, state)
+                u.reg_write(UC_ARM_REG_R1, fmt)
+                u.emu_start((CODE + 512) | 1, DONE)
+                top, x, width = (task // 3) * 64, (task % 3) * 1856, 1856
+                self.assertEqual(struct.unpack('<7I', u.mem_read(sp, 28)),
+                                 (y + top * 5568 + x, uv + top // fmt * 5568 + x, 5568, 5568, top, 64, width))
+                self.assertEqual(struct.unpack('<I', u.mem_read(sp + pipe.S_X0, 4))[0], x)
+                cells += [(top, c) for c in range(x, x + width, 64)]
+            self.assertEqual(sorted(cells), [(r, c) for r in range(0, 3712, 64) for c in range(0, 5568, 64)])
+
+    @unittest.skipUnless(np, 'needs numpy')
+    def test_main_image(self):
+        """A whole 5568x3712 image through plut_split, the pipeline and par_for, on its cached alias:
+        the model's bytes in both formats, when the worker takes over early or
+        late and when there is no worker (one call for all the tasks); the state words count them."""
+        for case in MAIN_CASES:
+            with self.subTest(case=case):
+                self.run_main(*case)
+
+    def run_main(self, fmt, k, ready, wake_at):
+        w, h, y, uv, table = 5568, 3712, 0x41000000, 0x43000000, 0x80000000
+        rng = np.random.default_rng(fmt * 10 + k)
+        planes = [rng.integers(0, 256, w * h // d, np.uint8) for d in (1, 1 if fmt == 16 else 2)]
+        words = rng.integers(0, 1 << 32, pl.D2_PAYLOAD_BYTES // 4, np.uint32)
+        pipe_src = pipe.pipe_asm(GET, 0, STATE + 0x8000, CODE + 0x7000).replace('bl pipe_alias;', 'nop;')
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        for base, size in ((CODE, 0x10000), (DESC, 0x1000), (y, 0x1400000), (uv, 0x1400000),
+                           (STACK - 0x20000, 0x20000), (DONE, 0x1000), (table, len(words) * 4 + 4095 & ~4095),
+                           (SVC, 0x10000), (0x10210000, 0x10000), (0x10200000, 0x10000), (0x22000000, 0x20000),
+                           (pl.MS_CLOCK & ~0xFFF, 0x1000), (0x100C0000, 0x10000)):
+            u.mem_map(base, size)
+        u.mem_write(CODE, assemble(self.split_source(True, True, wake_at), CODE, 0x7000))
+        par_code = assemble('b.w par_for;.word par_worker_cb;' + par.par_asm(GET, 0), CODE + 0x7000, 0x1000)
+        u.mem_write(CODE + 0x7000, par_code)
+        u.mem_write(CODE + 0x6FF0, assemble(f'{c("r12", struct.unpack_from("<I", par_code, 4)[0] | 1)}bx r12;', 0, 16))
+        u.mem_write(PIPE, assemble(pipe_src, PIPE, pipe.CODE_BYTES))
+        for addr, stub in {**STUBS, GET: f'{c("r0", STATE)}bx lr;', pipe.CACHE_CLEAN_INVALIDATE: 'bx lr;'}.items():
+            stub = FAILING_BUILD if addr == par.TASK_BUILD and not ready else stub
+            u.mem_write(addr & ~1, assemble(stub, addr & ~1, 64))
+        for base, plane in zip((y, uv), planes):
+            u.mem_write(base, plane.tobytes())
+        u.mem_write(table, words.tobytes())
+        u.mem_write(STOCK_DESC, struct.pack('<BxHH4xHH6xII', 1 if fmt == 16 else 2, w, w, w, h, y, uv))
+        u.mem_write(DESC, struct.pack('<7I', y, uv, w, h, w, w, table) + bytes(16) + struct.pack('<I', 0x100 | k))
+        for reg, val in ((UC_ARM_REG_R0, DESC), (UC_ARM_REG_R1, int(fmt == 12)), (UC_ARM_REG_R2, 1 if fmt == 16 else 2),
+                         (UC_ARM_REG_R3, STOCK_DESC), (UC_ARM_REG_SP, STACK), (UC_ARM_REG_LR, DONE | 1)):
+            u.reg_write(reg, val)
+        u.emu_start(CODE | 1, DONE)
+        self.assertEqual(u.reg_read(UC_ARM_REG_SP), STACK)
+        # The model on whole arrays: rows x pairs of columns.
+        half = lambda a, b: (a + b + 1) >> 1
+        blend = {0: lambda o, v: v, 1: lambda o, v: half(v, half(o, v)), 2: half, 3: lambda o, v: half(o, half(o, v))}[k]
+        d = 1 if fmt == 16 else 2
+        yy = planes[0].reshape(h // d, d, w // 2, 2).astype(np.int32)      # row, sub-row, pair, pixel
+        cc = planes[1].reshape(h // d, w // 2, 2).astype(np.int32)
+        e = words[_index(yy, cc[:, None, :, None, 0], cc[:, None, :, None, 1])]
+        self.assertTrue(np.array_equal(np.frombuffer(u.mem_read(y, w * h), np.uint8).reshape(yy.shape),
+                                       blend(yy, (e & 0xFF).astype(np.int32))))
+        for i, shift in ((0, 16), (1, 24)):
+            s = (255 - (e >> shift & 0xFF).astype(np.int32)).sum(axis=(1, 3))
+            mean = (s + 1) >> 1 if fmt == 16 else (s + 2) >> 2
+            got = np.frombuffer(u.mem_read(uv, w * h // d), np.uint8).reshape(cc.shape)[..., i]
+            self.assertTrue(np.array_equal(got, blend(cc[..., i], mean)))
+        word = lambda off: struct.unpack('<I', u.mem_read(STATE + pipe.PIPE_OFFSET + off, 4))[0]
+        done = [word(pipe.A_TIMES + 32 * who + 24) for who in (0, 1)]
+        self.assertEqual((word(pipe.A_STRIP), word(pipe.A_BUFFERED), sum(done)), (1, 2, 174))
+        self.assertEqual(u.reg_read(UC_ARM_REG_R0), done[1])               # the worker's rectangles
+        (self.assertGreater if ready else self.assertEqual)(done[1], 0)
 
     def test_q16_index_every_chroma(self):
-        """SMULWB / SMULWT by Q16_K over every Cb | Cr << 8 halfword, both halves, in Unicorn, is
-        the Q16 row from the table's signed-Cr base, and stays inside the pool."""
+        """The kernels' SMLAWB / SMLAWT by Q16_K4 onto the table base and BIC #3, over every
+        Cb | Cr << 8 halfword, both halves, in Unicorn, is the byte address of the chroma's row, and
+        stays inside the pool (whose addresses are negative as signed words)."""
         from z30_extensions.host import photo_lut as host
-        src = ('push {r4-r6,lr};movw r4,#0x2000;movt r4,#0x0100;movw r5,#32768;'
-               'lp:ldr r6,[r0],#4;' + pl._smulw('r3', 'r4', 'r6') + 'str r3,[r1],#4;'
-               + pl._smulw('r3', 'r4', 'r6', True) + 'str r3,[r2],#4;subs r5,#1;bne lp;pop {r4-r6,pc};')
+        pool = POOL_BUF
+        src = ('push {r4-r8,lr};' + c('r4', pl.Q16_K4) + c('r8', pool) + pl._q16_base('r8') + 'movw r5,#32768;'
+               + pl._dsp('lp:ldr r6,[r0],#4;smlawb r3,r4,r6,r8;bic r3,r3,#3;str r3,[r1],#4;'
+                         'smlawt r3,r4,r6,r8;bic r3,r3,#3;str r3,[r2],#4;')
+               + 'subs r5,#1;bne lp;pop {r4-r8,pc};')
         u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         data = 0x20000000
         u.mem_map(CODE, 0x1000)
@@ -425,14 +626,13 @@ class LutKernelTest(unittest.TestCase):
         u.reg_write(UC_ARM_REG_SP, data + 0xF0000)
         u.reg_write(UC_ARM_REG_LR, DONE | 1)
         u.emu_start(CODE | 1, DONE)
-        lo = struct.unpack('<32768i', u.mem_read(data + 0x20000, 0x20000))
-        hi = struct.unpack('<32768i', u.mem_read(data + 0x40000, 0x20000))
+        lo = struct.unpack('<32768I', u.mem_read(data + 0x20000, 0x20000))
+        hi = struct.unpack('<32768I', u.mem_read(data + 0x40000, 0x20000))
         got = [v for pair in zip(lo, hi) for v in pair]
-        base = host.Q16_BASE_OFFSET // 4
-        self.assertEqual(host.Q16_K, 0x01002000)
+        self.assertEqual(pl.Q16_K4, 4 * host.Q16_K)
         for h, v in zip(halves, got):
             cb, cr = h & 0xFF, h >> 8
-            self.assertEqual(base + v, _index(0, cb, cr), hex(h))
+            self.assertEqual(v, pool + 4 * _index(0, cb, cr), hex(h))
         top = max(_index(255, cb, 255) for cb in range(256))
         self.assertLess(4 * top + 4, pl.D2_PAYLOAD_BYTES)
         self.assertEqual(min(_index(0, 0, cr) for cr in range(256)), 0)

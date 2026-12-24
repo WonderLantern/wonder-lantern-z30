@@ -9,18 +9,20 @@ plane, for 4:2:2 and 4:2:0, with and without the per-core buffers, with a cachea
 with the worker core taking strips part way through."""
 import struct
 import unittest
+from pathlib import Path
 
 from z30_extensions.assembly import assemble, constant as c
 from z30_extensions.features.photo import parallel as par
 from z30_extensions.features.photo import pipeline as pipe
 
 try:
-    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
-    from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, \
+    from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB
+    from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, \
         UC_ARM_REG_SP
 except ImportError:  # pragma: no cover
     Uc = None
 
+SOURCE = Path(__file__).resolve().parents[1] / 'Z_30_0120.bin'
 CODE = 0x10000000             # pipeline
 PAR = 0x10004000              # par_for + the test code
 GET = 0x10008000
@@ -268,6 +270,52 @@ class PipelineTest(unittest.TestCase):
                 want = [(r, 64, 1856, x) for r in range(0, 3712, 64) for x in (0, 1856, 3712)] if step == 1 else \
                     [(r, step, 5568, 0) for r in range(0, 3712, step)]
                 self.assertEqual([s[2:] for s in strips], want)
+
+    @unittest.skipUnless(SOURCE.exists(), 'needs Z_30_0120.bin')
+    def test_alias_pass_cleans_the_whole_caches(self):
+        """The pass on a cached alias runs the camera's own cache function: whole caches cleaned and
+        invalidated once before the first strip and once after the last. (For an address in the
+        on-demand aliases that function returns at once: both calls did nothing.)"""
+        from z30_extensions.container import extract_eg
+        stock = extract_eg(SOURCE.read_bytes())
+        src = pipe.pipe_asm(GET, STATE_OFFSET, TABLE, PAR, chain_stack=False).replace('bl pipe_alias;', 'nop;')
+        for y in (0x41000000, 0x34000000):          # an on-demand alias, a stock one
+            with self.subTest(plane=hex(y)):
+                u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+                u.mem_map(0x10000000, 0x2400000)
+                u.mem_write(0x10020000, stock[:0x2300000])
+                for base in (STATE, 0x20010000, STACK - 0x10000, DONE, par.MS_CLOCK & ~0xFFF, 0xC2A10000):
+                    u.mem_map(base, 0x20000 if base == 0xC2A10000 else 0x10000)
+                u.mem_write(CODE, assemble(src, CODE, pipe.CODE_BYTES))
+                u.mem_write(GET, assemble(f'{c("r0", STATE)}bx lr;', GET, 64))
+                u.mem_write(PAR, assemble('push {r4,lr};mov r12,r0;mov r0,r1;movs r1,#0;movs r3,#0;blx r12;'
+                                          'movs r0,#0;pop {r4,pc};', PAR, 64))
+                stage = PAR + 0x400
+                u.mem_write(stage, assemble('bx lr;', stage, 4))
+                u.mem_write(DESC, struct.pack('<BxHH4xHH6xII', 1, 5568, 5568, 5568, 3712, y, y + 0x1400000))
+                log = []
+
+                def event(uc, address, size, name):
+                    log.append(name)
+                    if name == 'whole':             # 0x10204B40 is a supervisor call into the kernel
+                        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+                for address, name in ((0x10204B40, 'whole'), (0x10204B9E, 'line'), (stage, 'strip')):
+                    u.hook_add(UC_HOOK_CODE, event, name, begin=address, end=address)
+
+                def call(entry, *regs):
+                    for reg, val in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), regs):
+                        u.reg_write(reg, val)
+                    u.reg_write(UC_ARM_REG_SP, STACK)
+                    u.reg_write(UC_ARM_REG_LR, DONE | 1)
+                    u.emu_start(entry | 1, DONE)
+                call(0x10218350)                    # the stock start-up fills the region table
+                state = STATE + STATE_OFFSET + pipe.PIPE_OFFSET
+                for off in (pipe.A_ACTIVE, pipe.A_RAN):
+                    u.mem_write(state + off, struct.pack('<I', 1))
+                call(CODE + pipe.ENTRY_STAGE, stage | 1, 0, DESC, pipe.FLAG_TALL | pipe.FLAG_RECT | 1)
+                call(CODE + pipe.ENTRY_RUNNER)
+                strips = 174 if y == 0x41000000 else 3712 // pipe.PIPE_ROWS_TALL
+                self.assertEqual(log, ['whole'] + ['strip'] * strips + ['whole'])
 
     def test_worker_takes_strips(self):
         out = self.run_chain(2, 46, wake_at=2)

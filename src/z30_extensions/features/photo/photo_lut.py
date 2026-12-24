@@ -14,6 +14,8 @@ WonderLantern Z6-Testflight onto Z30's verified pre-JPEG encode gateway:
   - Supports both NV16 (fmt=1, 4:2:2) and NV12 (fmt=2, 4:2:0) planes with
     ATS1CPW page validation and cacheable/non-cacheable row maintenance.
 """
+import re
+
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host.photo_lut import (
     DLT8_BLOCK_BYTES,
@@ -206,12 +208,18 @@ R_POOL_ALLOC_NULL = 10
 R_POOL_RANGE = 11
 R_POOL_PAGE = 12
 R_POOL_ALLOC = R_POOL_NO_AVAIL
+# A photo's images are encoded one after another; a record of the same context idle for longer than
+# this belongs to an earlier photo.
+SHOT_WINDOW_MS = 5000
 
 CORE_BYTES = 24576
-# NV16 100 % fast tiles prefetch each next row (PLD): 'on', 'off', or 'ab' = on for every other
+# The kernels prefetch each next row of a tile (PLD): 'on', 'off', or 'ab' = on for every other
 # photo (ST_COUNT odd before the photo), for an on-camera comparison in one sitting. The history
 # entry's bits 8..15 (mode >> 8) record it: 1 = PLD.
 KERNEL_PLD = 'on'
+# Columns a loop pass of each kernel at 100 / 75 / 50 / 25 %: a multiple of its group, 64 at most.
+# Each is its own code in the core (CORE_BYTES), so NV12 gets the shorter ones.
+KERNEL_UNROLL = {16: (64, 64, 64, 64), 12: (32, 16, 16, 16)}
 
 # Dual-core images (docs/lut-dual-core-research.md): images of SPLIT_MIN_ROWS rows or more
 # (the main image and the largest preview) are processed in SPLIT_ROWS-row strips through
@@ -377,7 +385,8 @@ PORTRAIT_ORIENTATION = 0x1021B5F6
 #   POP_DONE   work over: stamp the time (the tick erases POPUP_HOLD_MS later)
 #   POP_KEEP   if it is shown and POPUP_CHECK_MS passed since the last check: repaint it, but
 #              only when the overlay lost it (sampled alpha rows differ): cheap from hot loops
-POP_PAINT, POP_CLEAR, POP_DONE, POP_KEEP = 0, 1, 2, 3
+#   POP_NOTICE show the "LUT not applied" sprite (plut_popup_tick only, with P_NOTICE = 2)
+POP_PAINT, POP_CLEAR, POP_DONE, POP_KEEP, POP_NOTICE = 0, 1, 2, 3, 4
 POPUP_HOLD_MS = 500
 POPUP_CHECK_MS = 20
 # While effect work is under way (+12 working) the tick never erases the dialog, unless nothing
@@ -386,8 +395,17 @@ POPUP_WORK_TIMEOUT_MS = 5000
 # The kernels keep it every POPUP_REPAINT_ROWS rows and the table load after every chunk: the
 # stock UI flips between two overlay banks and redraws them, which wiped a dialog painted once.
 POPUP_REPAINT_ROWS = 128
-# +0 shown, +4 ms of last paint/work, +8 shape (1=land, 2=port), +12 working, +16 ms of last keep check
-POPUP_STATE_BYTES = 20
+# The notice after a photo whose first image got no LUT (no 64 MiB free, a bad file): the hook only
+# asks for it; the tick paints it on the photo live view once the "Processing..." is gone, for
+# NOTICE_MS, and drops it when that view is not back within NOTICE_WAIT_MS. Effect work takes the
+# box over; a notice that was up for less than NOTICE_SEEN_MS then comes back after the work.
+NOTICE_MS, NOTICE_SEEN_MS, NOTICE_WAIT_MS = 2000, 1000, 10000
+# +0 shown (2: its erase was refused, or is overdue: only on the photo live view from now on),
+# +4 ms of last paint/work, +8 shape (1=land, 2=port, 0 = erased), +12 working, +16 ms of
+# last keep check, +20 notice (0 none, 1 asked for, 2 on screen), +24 ms it was asked for / painted,
+# +28 a tick is running (it is called from two contexts: the other one leaves at once)
+P_NOTICE, P_NOTICE_MS, P_TICK = 20, 24, 28
+POPUP_STATE_BYTES = 32
 
 # Flash builds (v105): the buffers the code writes live in RAM, in the extension menu block
 # (photo_lut_ui reserves RAM_BYTES at ram_offset). The EG range, the tail included, is
@@ -433,7 +451,6 @@ def _add_chunks(reg, value):
 
 def ramify(src, ram_offset):
     """Replace marker constants with the run-time address in the menu block (one register)."""
-    import re
     layout, size = ram_layout()
     pixels = layout['hud_pixels']
 
@@ -455,7 +472,8 @@ def ramify(src, ram_offset):
     return out
 
 
-def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portrait_offset=None, check=0):
+def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portrait_offset=None, check=0,
+               notice=False):
     """plut_draw_popup(r0=mode): centered 384x88 stock-style Nikon modal dialog.
 
     Modes: POP_PAINT draws it (and marks it shown), POP_CLEAR erases it now, POP_DONE only
@@ -474,7 +492,20 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
     width): when all match, the overlay lost none of it and the 33 K-pixel blit is skipped; any
     difference (the overlay redrew all or part of the box) repaints. Without check every paint
     blits.
+
+    notice: a second sprite ("LUT not applied") follows the first at bitmap_addr, and its check
+    table the first one's; P_NOTICE = 2 selects them ([sp,#24], [sp,#28] = their offsets).
     """
+    lf, ls, ln = popup_art.CHECK_LAND
+    pf, ps, pn = popup_art.CHECK_PORT
+    # The photo live view with no page over it (the HUD's conditions); else leave the tick. r1 only.
+    on_view = (
+        f'{c("r1", VG_VIEW_KIND)}ldrb r1,[r1];cmp r1,#0;bne pt_unlock;'
+        f'{c("r1", VG_BUSY0)}ldr r1,[r1];cmp r1,#0;bne pt_unlock;{c("r1", VG_BUSY1)}ldr r1,[r1];cmp r1,#0;bne pt_unlock;')
+    pick_sprite = lambda reg, tmp: f'ldr {tmp},[sp,#24];add {reg},{reg},{tmp};' if notice else ''
+    pick = '' if not notice else (
+        f'movs r1,#0;movs r2,#0;{c("r0", popup_state)}ldr r0,[r0,#{P_NOTICE}];cmp r0,#2;bne pop_pick;'
+        f'movw r1,#{POP_W * POP_H // 2};movw r2,#{ln * POP_W + 2 * pn * POP_P_W};pop_pick:strd r1,r2,[sp,#24];')
     if portrait_offset is not None and get:
         ori_check = (
             f'{n(get)}cmp r0,#0;beq pop_ori_land;'
@@ -486,8 +517,6 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         ori_check = 'movs r5,#0;'
     sentinel_check = ''
     if check:
-        lf, ls, ln = popup_art.CHECK_LAND
-        pf, ps, pn = popup_art.CHECK_PORT
         land_bytes, port_bytes = ln * POP_W, pn * POP_P_W
         # r8 = first sampled alpha row, r9 = expected bytes, r10 = rows left, r11 = words per
         # row, r1 / [sp,#20] = alpha bytes between sampled rows. Each row is cleaned +
@@ -499,7 +528,7 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
             f'pop_sn_port:{c("r8", (POP_P_Y + pf) * 0x2d0 + POP_P_X)}{c("r9", check + land_bytes)}'
             f'cmp r5,#2;beq pop_sn_p90;{c("r9", check + land_bytes + port_bytes)}'
             f'pop_sn_p90:movs r10,#{pn};movs r11,#{POP_P_W // 4};{c("r0", ps * 0x2d0)}'
-            'pop_sn_go:str r0,[sp,#20];add r8,r8,r7;'
+            'pop_sn_go:str r0,[sp,#20];add r8,r8,r7;' + ('ldr r1,[sp,#28];add r9,r9,r1;' if notice else '') +
             f'pop_sn_row:mov r0,r8;lsls r1,r11,#2;{n(CACHE_CLEAN_INVALIDATE)}'
             'mov r0,r8;mov r1,r11;'
             'pop_sn_w:ldr r2,[r0],#4;ldr r3,[r9],#4;cmp r2,r3;bne pop_blit;subs r1,#1;bne pop_sn_w;'
@@ -507,11 +536,19 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
             'b pop_out;'
             'pop_blit:')
     return (
-        'plut_draw_popup:push {r4-r11,lr};sub sp,#24;'
+        'plut_draw_popup:push {r4-r11,lr};sub sp,#32;'
         'mov r4,r0;'
         f'cmp r4,#{POP_DONE};bne pop_keep;'
         f'{c("r0", popup_state)}{c("r1", MS_CLOCK)}ldr r1,[r1];str r1,[r0,#4];movs r1,#0;str r1,[r0,#12];b pop_out;'
-        f'pop_keep:cmp r4,#{POP_KEEP};bne pop_go;'
+        # Effect work takes the box over from a notice.
+        f'pop_keep:cmp r4,#{POP_KEEP};beq pop_kept;' +
+        (f'cmp r4,#{POP_NOTICE};bne pop_new;movs r4,#0;b pop_go;pop_new:cmp r4,#0;bne pop_go;'
+         f'{c("r0", popup_state)}ldr r1,[r0,#{P_NOTICE}];cmp r1,#2;bne pop_go;'
+         f'{c("r1", MS_CLOCK)}ldr r1,[r1];ldr r2,[r0,#{P_NOTICE_MS}];str r1,[r0,#{P_NOTICE_MS}];subs r1,r1,r2;'
+         f'movw r2,#{NOTICE_SEEN_MS};cmp r1,r2;ite lo;movlo r1,#1;movhs r1,#0;str r1,[r0,#{P_NOTICE}];' if notice else '') +
+        'b pop_go;pop_kept:'
+        # A notice is kept up by the tick alone (it knows the page), not by some image's rows.
+        + (f'{c("r0", popup_state)}ldr r1,[r0,#{P_NOTICE}];cmp r1,#2;beq pop_out;' if notice else '') +
         f'{c("r0", popup_state)}ldr r1,[r0,#0];cmp r1,#0;beq pop_out;'
         f'{c("r2", MS_CLOCK)}ldr r2,[r2];ldr r1,[r0,#16];subs r1,r2,r1;cmp r1,#{POPUP_CHECK_MS};blo pop_out;'
         'str r2,[r0,#16];movs r4,#0;'
@@ -553,7 +590,7 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         'pop {r4-r7,pc};'
 
         # Paint mode: check orientation, clear old box if shape changed, then record alpha_base.
-        f'pop_paint:{ori_check}'
+        f'pop_paint:{ori_check}{pick}'
         'movs r4,#1;cmp r5,#0;it ne;movne r4,#2;'
         # r9 = 1: already shown in this shape, so the sentinels may say the blit can be skipped.
         f'{c("r0", popup_state)}movs r9,#0;ldr r1,[r0,#0];cmp r1,#1;bne pop_fresh;'
@@ -573,7 +610,7 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         # Landscape blit: 384x88 4-bit indexed sprite 1:1 (192 pixel pairs per row) + CACHE_CLEAN each row.
         f'{c("r0", POP_Y * 0x5a0 + POP_X * 2)}add r6,r6,r0;'
         f'{c("r0", POP_Y * 0x2d0 + POP_X)}add r7,r7,r0;'
-        f'{c("r5", bitmap_addr)}movs r8,#{POP_H};'
+        f'{c("r5", bitmap_addr)}{pick_sprite("r5", "r0")}movs r8,#{POP_H};'
         f'pop_row:mov r9,r6;mov r10,r7;movs r11,#{POP_W // 2};{c("r12", palette_addr)}'
         'pop_pair:ldrb r0,[r5],#1;cmp r0,#0;beq pop_skip;'
         'and r1,r0,#15;ldr r2,[r12,r1,lsl #2];'
@@ -596,9 +633,9 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         f'pop_paint_port:{c("r0", POP_P_Y * 0x5a0 + POP_P_X * 2)}add r6,r6,r0;'
         f'{c("r0", POP_P_Y * 0x2d0 + POP_P_X)}add r7,r7,r0;'
         'cmp r5,#2;bne pop_p_270;'
-        f'{c("r0", bitmap_addr)}str r0,[sp,#0];movs r0,#{POP_W // 2};str r0,[sp,#4];'
+        f'{c("r0", bitmap_addr)}{pick_sprite("r0", "r1")}str r0,[sp,#0];movs r0,#{POP_W // 2};str r0,[sp,#4];'
         f'movw r0,#{POP_W - 1};str r0,[sp,#8];mvn r0,#0;str r0,[sp,#12];b pop_p_go;'
-        f'pop_p_270:{c("r0", bitmap_addr + (POP_H - 1) * (POP_W // 2))}str r0,[sp,#0];'
+        f'pop_p_270:{c("r0", bitmap_addr + (POP_H - 1) * (POP_W // 2))}{pick_sprite("r0", "r1")}str r0,[sp,#0];'
         f'mvn r0,#{POP_W // 2 - 1};str r0,[sp,#4];'
         'movs r0,#0;str r0,[sp,#8];movs r0,#1;str r0,[sp,#12];'
         f'pop_p_go:movw r8,#{POP_P_H};'
@@ -622,28 +659,50 @@ def _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=0, portra
         'add r6,r6,#0x5a0;add r7,r7,#0x2d0;'
         'subs r8,#1;bne pop_p_row;'
         'dsb sy;'
-        'pop_out:add sp,#24;pop {r4-r11,pc};'
+        'pop_out:add sp,#32;pop {r4-r11,pc};'
 
         # plut_popup_tick(): erase the dialog once it is shown and nothing stamped for
         # POPUP_HOLD_MS. Called from the live-view MIPU gate and the overlay draw callback.
         # Guard DISP1 MMIO (0x20146110) with VG_UI_PHASE in {1, 2} so standby/early wake
         # cannot bus-hang when display clocks are gated.
-        'plut_popup_tick:push {r4,lr};'
-        f'{c("r4", popup_state)}ldr r0,[r4,#0];cmp r0,#0;beq pt_out;'
+        # P_TICK lets one caller at a time through. An erase the overlay refused is tried again, but
+        # not over another page that may hold the box's pixels by then.
+        'plut_popup_tick:push {r4-r6,lr};'
+        f'{c("r4", popup_state)}ldr r0,[r4,#0];ldr r1,[r4,#{P_NOTICE}];orrs r0,r0,r1;beq pt_out;'
         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq pt_ph_ok;cmp r0,#2;bne pt_out;'
-        'pt_ph_ok:'
+        f'pt_ph_ok:add r1,r4,#{P_TICK};ldrex r0,[r1];cmp r0,#0;bne pt_clrex;'
+        'movs r0,#1;strex r2,r0,[r1];cmp r2,#0;bne pt_out;dmb sy;'
+        + ('' if not notice else
+           f'ldr r1,[r4,#{P_NOTICE}];cmp r1,#0;beq pt_plain;'
+           f'{c("r6", MS_CLOCK)}ldr r6,[r6];ldr r5,[r4,#{P_NOTICE_MS}];subs r0,r6,r5;cmp r1,#2;beq pt_nt_on;'
+           # Asked for: the wait starts when the shot's own dialog is gone.
+           f'ldr r1,[r4,#0];cmp r1,#0;beq pt_nt_wait;str r6,[r4,#{P_NOTICE_MS}];b pt_plain;'
+           f'pt_nt_wait:movw r1,#{NOTICE_WAIT_MS};cmp r0,r1;bhi pt_nt_drop;{on_view}'
+           f'str r6,[r4,#{P_NOTICE_MS}];movs r1,#2;str r1,[r4,#{P_NOTICE}];movs r0,#{POP_NOTICE};bl plut_draw_popup;'
+           # A paint the overlay refused: still asked for, since the same time.
+           f'ldr r0,[r4,#0];cmp r0,#0;bne pt_unlock;str r5,[r4,#{P_NOTICE_MS}];movs r0,#1;str r0,[r4,#{P_NOTICE}];b pt_unlock;'
+           # On screen. Another page over the live view: hands off until the view is back.
+           f'pt_nt_on:ldr r1,[r4,#0];cmp r1,#0;beq pt_nt_drop;{on_view}movw r1,#{NOTICE_MS};cmp r0,r1;bhs pt_erase;'
+           f'movs r0,#{POP_NOTICE};bl plut_draw_popup;b pt_unlock;'
+           f'pt_nt_drop:movs r0,#0;str r0,[r4,#{P_NOTICE}];b pt_unlock;pt_plain:') +
+        f'ldr r0,[r4,#0];cmp r0,#0;beq pt_unlock;cmp r0,#2;bne pt_first;{on_view}pt_first:'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r4,#4];subs r0,r0,r1;'
         f'movw r1,#{POPUP_HOLD_MS};ldr r2,[r4,#12];cbz r2,pt_cmp;movw r1,#{POPUP_WORK_TIMEOUT_MS};'
-        'pt_cmp:cmp r0,r1;blo pt_out;'
-        'ldrex r0,[r4];cmp r0,#0;beq pt_clrex;movs r1,#0;strex r2,r1,[r4];cmp r2,#0;bne pt_out;dmb sy;'
-        f'movs r0,#{POP_CLEAR};bl plut_draw_popup;b pt_out;'
+        'pt_cmp:cmp r0,r1;blo pt_unlock;'
+        f'pt_erase:movs r0,#0;str r0,[r4,#0];dmb sy;movs r0,#{POP_CLEAR};bl plut_draw_popup;'
+        'ldr r0,[r4,#8];cmp r0,#0;beq pt_erased;movs r0,#2;str r0,[r4,#0];b pt_unlock;'
+        f'pt_erased:ldr r0,[r4,#{P_NOTICE}];cmp r0,#2;bne pt_unlock;movs r0,#0;str r0,[r4,#{P_NOTICE}];'
+        f'pt_unlock:dmb sy;movs r0,#0;str r0,[r4,#{P_TICK}];b pt_out;'
         'pt_clrex:clrex;'
-        'pt_out:pop {r4,pc};'
+        'pt_out:pop {r4-r6,pc};'
     )
 
 
 def _check_pages_asm():
-    """plut_check_pages(r0=begin, r1=end, r2=first_par_ptr) -> 0/1/2/0x100/0x200."""
+    """plut_check_pages(r0=begin, r1=end, r2=first_par_ptr) -> 0/1/2/0x100/0x200.
+
+    Translates one address per 4 KiB page, per 1 MiB section (pipeline.section_asm confirms it) or
+    per 16 MiB supersection."""
     return (
         'plut_check_pages:push {r4-r9,lr};'
         'mov r4,r0;mov r5,r1;mov r6,r2;'
@@ -664,13 +723,16 @@ def _check_pages_asm():
         'ubfx r1,r0,#4,#3;cmp r1,#1;beq cp_bad_mem;cmp r1,#3;beq cp_bad_mem;'
         'ubfx r2,r0,#2,#2;orr r1,r1,r2;cmp r1,#0;it ne;movne r8,#2;'
         # Supersection (PAR bit 1): all 16 MiB share the same PA and attributes; skip to next 16 MiB boundary.
-        'tst r0,#2;beq cp_step_4k;'
-        'and r7,r7,#0xff000000;add r7,r7,#0x01000000;b cp_loop;'
-        'cp_step_4k:add r7,r7,#0x1000;b cp_loop;'
+        'tst r0,#2;beq cp_no_super;'
+        'orr r7,r7,#0xff0000;orr r7,r7,#0xf000;b cp_step_4k;'
+        'cp_no_super:mov r1,r0;mov r0,r7;bl cp_sec;cbz r0,cp_step_4k;orr r7,r7,#0xff000;'
+        # r7 = the last page checked; past the top of the address space there is none left.
+        'cp_step_4k:adds r7,r7,#0x1000;bcc cp_loop;'
         'cp_done:mov r0,r8;pop {r4-r9,pc};'
         'cp_bad_mode:movs r0,#0;pop {r4-r9,pc};'
         'cp_bad_trans:movw r0,#0x100;pop {r4-r9,pc};'
         'cp_bad_mem:movw r0,#0x200;pop {r4-r9,pc};'
+        + pipeline.section_asm('cp_sec') +
 
         # plut_cache_range(r0=addr, r1=bytes, r2=cache_fn_thumb): maintain cache in 256 KiB chunks (< 0x45000).
         'plut_cache_range:push {r4-r6,lr};'
@@ -684,18 +746,11 @@ def _check_pages_asm():
 
 def kernels_asm():
     """The DLTP kernels: plut_apply_nv16 (plut_kcall index 0) and plut_apply_nv12 (1), in place."""
-    return _apply_nv16_asm() + _apply_nv12_asm()
+    return _kernel_asm(16) + _kernel_asm(12)
 
 
 def _reg(r):
     return {'r12': 12, 'lr': 14}.get(r) if r in ('r12', 'lr') else int(r[1:])
-
-
-def _uxtab(rd, rn, rm, ror=0):
-    """UXTAB rd, rn, rm[, ROR #n] (n in 0, 8, 16, 24) as raw Thumb-2."""
-    hw1 = 0xFA50 | _reg(rn)
-    hw2 = 0xF080 | _reg(rd) << 8 | ((ror // 8) << 4) | _reg(rm)
-    return f'.hword {hw1:#06x};.hword {hw2:#06x};'
 
 
 def _uxtab16(rd, rn, rm, ror=0):
@@ -726,20 +781,15 @@ def _shadd8(rd, rn, rm):
     return f'.hword {0xFA80 | _reg(rn):#06x};.hword {0xF020 | _reg(rd) << 8 | _reg(rm):#06x};'
 
 
+def _shsub8(rd, rn, rm):
+    """SHSUB8 rd, rn, rm (signed halving subtract per byte: floor((rn - rm) / 2)) as raw Thumb-2."""
+    return f'.hword {0xFAC0 | _reg(rn):#06x};.hword {0xF020 | _reg(rd) << 8 | _reg(rm):#06x};'
+
+
 def _pkh(rd, rn, rm, top=False):
     """PKHBT rd, rn, rm, LSL #16 (rn[15:0] | rm[15:0] << 16) or, top, PKHTB rd, rn, rm, ASR #16
     (rn[31:16] << 16 | rm[31:16]) as raw Thumb-2."""
     return f'.hword {0xEAC0 | _reg(rn):#06x};.hword {0x4000 | _reg(rd) << 8 | (0x20 if top else 0) | _reg(rm):#06x};'
-
-
-def _smulw(rd, rn, rm, top=False):
-    """SMULWB (top: SMULWT) rd, rn, rm: (rn * signed rm[15:0] (top: rm[31:16])) >> 16, raw Thumb-2."""
-    return f'.hword {0xFB30 | _reg(rn):#06x};.hword {0xF000 | _reg(rd) << 8 | (0x10 if top else 0) | _reg(rm):#06x};'
-
-
-def _half(dst, a, b):
-    """dst = (a + b + 1) >> 1 per byte (exact via a - floor((a - b) / 2)); clobbers r12."""
-    return _uhsub8('r12', a, b) + _usub8(dst, a, 'r12')
 
 
 def _q16_base(reg):
@@ -747,221 +797,186 @@ def _q16_base(reg):
     return f'add.w {reg},{reg},#{Q16_BASE_OFFSET & 0xFF000000};add.w {reg},{reg},#{Q16_BASE_OFFSET & 0xFFFFFF};'
 
 
-def _blend_out(val, ptr, strength, orig, tmp, zero):
-    """str val (LUT result) to [ptr], post-incremented, blended at strength 1..3 (75 / 50 / 25 %)
-    with the original word there, bit-exact; orig / tmp scratch, zero holds 0 (strength 1, 3)."""
-    if strength == 0:
-        return f'str {val},[{ptr}],#4;'
-    if strength == 2:
-        mix = _uhsub8(tmp, orig, val) + _usub8(orig, orig, tmp)
-    elif strength == 1:
-        mix = _uhsub8(tmp, val, orig) + _shadd8(tmp, tmp, zero) + _usub8(orig, val, tmp)
+def _smlaw(rd, rn, rm, ra, top=False):
+    """SMLAWB (top: SMLAWT) rd, rn, rm, ra: ra + ((rn * signed rm[15:0] (top: rm[31:16])) >> 16), raw Thumb-2."""
+    return (f'.hword {0xFB30 | _reg(rn):#06x};'
+            f'.hword {_reg(ra) << 12 | _reg(rd) << 8 | (0x10 if top else 0) | _reg(rm):#06x};')
+
+
+def _dsp(src):
+    """src with the DSP instructions written as plain assembler replaced by their raw encodings
+    (keystone's Thumb mode has none); the rest of the text goes through unchanged."""
+    ops = {
+        'smlawb': _smlaw, 'smlawt': lambda *r: _smlaw(*r, top=True), 'uhadd8': _uhadd8, 'uhsub8': _uhsub8,
+        'usub8': _usub8, 'shadd8': _shadd8, 'shsub8': _shsub8, 'uxtab16': _uxtab16,
+        'uxtb16': lambda rd, *r: _uxtab16(rd, None, *r), 'pkhbt': _pkh, 'pkhtb': lambda *r: _pkh(*r, top=True),
+    }
+
+    def raw(m):
+        args = [a.strip() for a in m.group(2).split(',')]
+        if args[-1].startswith('ror'):
+            args[-1] = int(args[-1].split('#')[1])
+        return ops[m.group(1)](*args)
+    return re.sub(rf'\b({"|".join(ops)}) ([^;]+);', raw, src)
+
+
+# The pixel groups are written in issue order for the Cortex-A7 (rules as in GCC's cortex-a7.md): two
+# instructions issue together only when the younger one is an ALU operation with an immediate or a
+# UXTB (plain or rotated); multiplies, LDRD and STRD issue alone; a load, a multiply, and an ALU
+# result used as an address or as a shifted operand take one cycle more. Hence the index is not
+# SMULW + UXTAB (which never pair) but SMLAWB of Q16_K4 onto the table base (the byte address of the
+# chroma's row, its two low bits junk), BIC #3 and one UXTB a pixel for LDR [row, Y, LSL #2]: more
+# instructions, but the BICs and UXTBs go along with loads and packing. r11 = Q16_K4, r8 = table base.
+Q16_K4 = 4 * Q16_K
+
+# 8 NV16 pixels, Y at [r4,#@] and UV at [r5,#@], up to the packed words: r0, r1 = Y, r3, r2 = UV
+# still inverted (~Cb, ~Cr). Per pair: BFI the odd Y into byte 1 (the entries' pad), UHADD8 of the
+# two entries for the chroma (the BFI leaves bytes 2 and 3 alone): ~((~a + ~b) >> 1) == (a + b + 1) >> 1.
+_NV16_GROUP = (
+    'ldrd r0,r1,[r5,#@];ldrd r2,r3,[r4,#@];smlawt r6,r11,r1,r8;smlawb r1,r11,r1,r8;'
+    'smlawb r7,r11,r0,r8;smlawt r0,r11,r0,r8;bic r1,r1,#3;uxtb r9,r3,ror #8;uxtb r10,r2;uxtb r12,r3;'
+    'ldr r9,[r1,r9,lsl #2];bic r7,r7,#3;ldr r1,[r1,r12,lsl #2];uxtb r12,r2,ror #8;'
+    'ldr r10,[r7,r10,lsl #2];uxtb lr,r3,ror #16;ldr r7,[r7,r12,lsl #2];bic r6,r6,#3;'
+    'bfi r1,r9,#8,#8;uxtb r12,r2,ror #24;ldr lr,[r6,lr,lsl #2];bic r0,r0,#3;bfi r10,r7,#8,#8;'
+    'uxtb r2,r2,ror #16;ldr r12,[r0,r12,lsl #2];ldr r0,[r0,r2,lsl #2];uxtb r2,r3,ror #24;'
+    'uhadd8 r3,r10,r7;ldr r2,[r6,r2,lsl #2];bfi r0,r12,#8,#8;uhadd8 r6,r0,r12;bfi lr,r2,#8,#8;'
+    'uhadd8 r7,r1,r9;uhadd8 r2,lr,r2;pkhtb r2,r2,r7;pkhtb r3,r6,r3;'
+)
+
+# 4x2 NV12 pixels (two 2x2 blocks A, B), Y at [r4,#@] and [r10,#@], UV at [r5,#@], up to the last
+# packing. The chroma of a block is (sum + 2) >> 2 of its four entries, == ~((s' + 1) >> 2) with s'
+# the sum of the inverted bytes: PKHTB pairs entry i of A and B, UXTB16 / UXTAB16 sum the four pairs
+# in halfwords (A low, B high; Cb plain, Cr rotated by 8), + 1 and BIC leave each mean in bits 9:2.
+# r3, r2 = row 1 to pack, r6, lr = row 0, r9 = the Cr sums, r0 = the Cb sums.
+_NV12_GROUP = (
+    'ldr r0,[r5,#@];ldr r1,[r4,#@];ldr r2,[r10,#@];smlawb r3,r11,r0,r8;smlawt r0,r11,r0,r8;'
+    'uxtb r6,r1;uxtb r7,r1,ror #8;bic r3,r3,#3;uxtb r9,r2;uxtb r12,r2,ror #8;uxtb lr,r1,ror #16;'
+    'ldr r6,[r3,r6,lsl #2];uxtb r1,r1,ror #24;ldr r12,[r3,r12,lsl #2];bic r0,r0,#3;'
+    'ldr r7,[r3,r7,lsl #2];ldr r3,[r3,r9,lsl #2];uxtb r9,r2,ror #24;ldr lr,[r0,lr,lsl #2];'
+    'uxtb r2,r2,ror #16;ldr r1,[r0,r1,lsl #2];ldr r2,[r0,r2,lsl #2];bfi r6,r7,#8,#8;bfi lr,r1,#8,#8;'
+    'pkhtb r1,r1,r7;pkhtb r7,lr,r6;ldr r0,[r0,r9,lsl #2];uxtb16 r9,r7,ror #8;bfi r3,r12,#8,#8;'
+    'bfi r2,r0,#8,#8;uxtab16 r9,r9,r1,ror #8;pkhtb r0,r0,r12;pkhtb r12,r2,r3;uxtb16 r7,r7;'
+    'uxtab16 r9,r9,r12,ror #8;uxtab16 r9,r9,r0,ror #8;uxtab16 r1,r7,r1;add r7,r9,#0x10001;'
+    'uxtab16 r1,r1,r12;bic r7,r7,#0x30003;uxtab16 r0,r1,r0;'
+)
+
+
+def _blend_words(k, luma, chroma, zero):
+    """Blend at strength k = 1..3 (75 / 50 / 25 %), bit-exact, in the issue order above. luma: (LUT
+    word, original) registers, chroma: (LUT word still inverted, original); each result replaces the
+    LUT word, the originals and zero are scratch.
+
+    half(a, b) = (a + b + 1) >> 1 is a - UHSUB8(a, b), and 128 + UHSUB8(a, ~b): the inverted chroma
+    needs no MVN, and its EORs with an immediate pair with the other operations.
+      50 %: half(o, y); 75 %: half(y, half(o, y)); 25 %: half(o, half(o, y))
+    With t = UHSUB8(o, ~y), the last one is 128 + SHSUB8(t, o ^ 0x7F)."""
+    y_ops = {1: ('uhsub8 {o},{y},{o};', 'shadd8 {o},{o},{z};', 'usub8 {y},{y},{o};'),
+             2: ('uhsub8 {y},{o},{y};', 'usub8 {y},{o},{y};'),
+             3: ('uhsub8 {y},{o},{y};', 'shadd8 {y},{y},{z};', 'usub8 {y},{o},{y};')}[k]
+    c_ops = {1: (('uhsub8 {o},{o},{y};', 'eor {o},{o},#0x80808080;'), ('uhsub8 {y},{o},{y};', 'eor {y},{y},#0x80808080;')),
+             2: (('uhsub8 {y},{o},{y};', 'eor {y},{y},#0x80808080;'),),
+             3: (('uhsub8 {y},{o},{y};', 'eor {o},{o},#0x7f7f7f7f;'), ('shsub8 {y},{y},{o};', 'eor {y},{y},#0x80808080;'))}[k]
+    rest = [op.format(y=y, o=o, z=zero) for op in y_ops for y, o in luma]
+    first, second = [], ['' if k == 2 else f'mov {zero},#0;']   # second[i] pairs with first[i]
+    for op, imm in c_ops:
+        for i in range(2):
+            if i < len(chroma):
+                y, o = chroma[i]
+                first.append(op.format(y=y, o=o))
+                second.append(imm.format(y=y, o=o))
+            else:
+                first.append(rest.pop(0))
+                second.append('')
+    first += rest
+    second += [''] * (len(first) - len(second))
+    return ''.join(a + b for a, b in zip(first, second))
+
+
+def _nv16_group(k, off, post=0):
+    """8 NV16 pixels at strength k: Y bytes [r4 + off, +8), UV [r5 + off, +8), in place (post: off is
+    0 and the stores advance r4 and r5 by it). Scratch: all but r4, r5, r8, r11, sp."""
+    if k == 0:
+        end = 'eor r2,r2,#0xffffffff;pkhbt r0,r10,r0;eor r3,r3,#0xffffffff;pkhbt r1,r1,lr;'
     else:
-        mix = _uhsub8(tmp, orig, val) + _shadd8(tmp, tmp, zero) + _usub8(orig, orig, tmp)
-    return f'ldr {orig},[{ptr}];' + mix + f'str {orig},[{ptr}],#4;'
+        end = ('pkhbt r0,r10,r0;ldrd r6,r7,[r5,#@];pkhbt r1,r1,lr;ldrd r9,r10,[r4,#@];'
+               + _blend_words(k, (('r0', 'r9'), ('r1', 'r10')), (('r3', 'r6'), ('r2', 'r7')), 'r12'))
+    at = f'],#{post};' if post else f',#{off}];'
+    return _dsp((_NV16_GROUP + end).replace('@', str(off))) + f'strd r3,r2,[r5{at}strd r0,r1,[r4{at}'
 
 
-def _apply_nv16_asm():
-    """plut_apply_nv16(r0 = desc {yb, cb, w, h, ys, cs, pool, cached, ..., strength @44}): the
-    DLTP NV16 kernel, in place on the planes, every strength bit-exact.
+def _nv12_group(k, off, post=0):
+    """4x2 NV12 pixels at strength k: Y [r4 + off, +4) and [r10 + off, +4), UV [r5 + off, +4), in
+    place (post: as in _nv16_group, r10 too). Scratch: all but r4, r5, r8, r10, r11, sp."""
+    at = f'],#{post};' if post else f',#{off}];'
+    y0, y1, uv = f'str r6,[r4{at}', f'str r1,[r10{at}', f'str r0,[r5{at}'
+    if k == 0:
+        end = ('pkhbt r1,r3,r2;add r0,r0,#0x10001;' + y1 + 'bic r0,r0,#0x30003;pkhbt r6,r6,lr;'
+               'orr r0,r7,r0,ror #8;' + y0 + 'mvn r0,r0,ror #26;' + uv)
+    else:
+        end = ('pkhbt r1,r3,r2;add r0,r0,#0x10001;ldr r2,[r5,#@];bic r0,r0,#0x30003;pkhbt r6,r6,lr;'
+               'orr r0,r7,r0,ror #8;ldr r3,[r4,#@];ror r0,r0,#26;ldr r9,[r10,#@];'
+               + _blend_words(k, (('r6', 'r3'), ('r1', 'r9')), (('r0', 'r2'),), 'r12') + y0 + y1 + uv)
+    return _dsp((_NV12_GROUP + end).replace('@', str(off)))
 
-    Per 4 pixels (Y word, UV word): SMULWB / SMULWT of Q16_K by the two UV halfwords give the two
-    pairs' rows (256 Cb + Cb / 8 + 65568 signed Cr, the Q16 layout), UXTAB adds each Y; the four
-    entries [Y, x, ~Cb, ~Cr] become one Y word (BFI + PKHBT) and, through UHADD8 of each pair and
-    one PKHTB + MVN, the UV word: ~((~a + ~b) >> 1) == (a + b + 1) >> 1 per byte. Two groups of
-    4 pixels alternate (ga, gb) so a group's table loads issue before the other's arithmetic.
-    r11 = Q16_K, lr = groups left, r8 = pool + Q16_BASE_OFFSET.
 
-    At 100 % with word-aligned planes and pitches (the camera's main image) rows take the fast
-    path instead (_nv16_fast_asm): 8 pixels a group from one LDRD of Y and one of UV, written
-    back with STRD, 8 groups a loop pass.
+# Stack frame of the kernels (the pairs are Y, UV and loaded with one LDRD).
+(K_YS, K_CS, K_W, K_LEFT, K_Y, K_UV, K_YB, K_CB, K_H, K_STRENGTH, K_WIDTH, K_COL, K_FAST, K_ROWS, K_END) = range(0, 60, 4)
+K_STEP, K_PLD, K_LAST = 60, 68, 76
+K_COLS, K_PHASE, K_MAIN = 84, 88, 92
+KERNEL_FRAME = 96
 
-    Stack (64 B): [0]=ys, [4]=cs, [8]=tile width, [12]=rows left, [16]=y_row, [20]=uv_row,
-    [24]=total rows, [28]=strength, [32]=Y base, [36]=UV base, [40]=width, [44]=tile column,
-    [48]=fast path (1, 2 with PLD), [52]=fast path passes left / row end, [56] / [60]=Y / UV step
-    from a tile row's end to the next row's start (fast tile loop)
-    """
-    pfx = 'nv16'
 
-    def prep(regs, off):
-        b0, b1, b2, b3 = regs
-        return (f'ldr r12,[r4,#{off}];ldr {b0},[r5,#{off}];'
-                + _smulw(b2, 'r11', b0, True) + _smulw(b0, 'r11', b0)
-                + _uxtab(b1, b0, 'r12', 8) + _uxtab(b0, b0, 'r12', 0)
-                + _uxtab(b3, b2, 'r12', 24) + _uxtab(b2, b2, 'r12', 16))
+def _walk_asm(fmt, pfx, group, columns, third):
+    """The rows of a word-aligned tile, 64 columns or a multiple: one loop a strength ({pfx}_w0..3),
+    KERNEL_UNROLL columns a pass, in groups of columns; third: NV12, a step is two rows of Y (r4, r10).
 
-    def step(cur, nxt, strength, prep_next=True):
-        a0, a1, a2, a3 = cur
+    A pass first prefetches the lines its columns take in the next step (PLD, strides K_PLD; 0 = the
+    lines it is in, for no PLD): rows go down a tile, so they are in L1 by the time the next step
+    reaches them. The steps run in two phases: K_MAIN of them with the strides to the next step, the
+    last one with K_LAST, to where the tile goes on (the next column or tile). {pfx}_turn ends a
+    phase: it starts the last step, or ends the tile ({pfx}_row). In a rectangle (K_COLS > 1) it goes
+    on 64 columns to the right on the same row and up again, or down: only the pitch's sign changes."""
+    r10 = (lambda op: f'{op} r10,r10,r0;') if third else (lambda op: '')
+
+    def loop(k, unroll):
         return (
-            f'ldr {a0},[r8,{a0},lsl #2];ldr {a1},[r8,{a1},lsl #2];'
-            f'ldr {a2},[r8,{a2},lsl #2];ldr {a3},[r8,{a3},lsl #2];'
-            + (prep(nxt, 4) if prep_next else '')
-            # Byte 1 is the pad: the BFIs leave bytes 2, 3 (the inverted chroma) to the UHADD8s.
-            + f'bfi {a0},{a1},#8,#8;bfi {a2},{a3},#8,#8;'
-            + _uhadd8('r12', a0, a1) + _uhadd8(a1, a2, a3)
-            + _pkh(a0, a0, a2) + _pkh(a3, a1, 'r12', top=True) + f'mvn {a3},{a3};'
-            + ('' if strength in (0, 2) else f'movs {a2},#0;')
-            + _blend_out(a0, 'r4', strength, a1, 'r12', a2)
-            + _blend_out(a3, 'r5', strength, a1, 'r12', a2)
-        )
-
-    ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
-    loops = ''.join(
-        f'{pfx}_s{k}:'
-        + step(ga, gb, k) + step(gb, ga, k)
-        + f'subs lr,lr,#1;bne {pfx}_s{k};'
-        + step(ga, gb, k, False)
-        + f'b {pfx}_tail_chk;'
-        for k in (0, 2, 1, 3)
-    )
+            f'{pfx}_w{k}:ldrd r0,r1,[sp,#{K_PLD}];pld [r4,r0];' + ('pld [r10,r0];' if third else '') + 'pld [r5,r1];'
+            + group(k, 0, unroll) + ''.join(group(k, off - unroll) for off in range(columns, unroll, columns))
+            + f'ldr r0,[sp,#{K_END}];cmp r4,r0;bne.w {pfx}_w{k};'
+            f'ldrd r0,r1,[sp,#{K_STEP}];add r4,r4,r0;' + r10('add') +
+            f'add r5,r5,r1;ldr r2,[sp,#{K_ROWS}];ldr r3,[sp,#{K_W}];'
+            f'subs r2,#1;add.w r3,r3,r4;strd r2,r3,[sp,#{K_ROWS}];bne.w {pfx}_w{k};bl {pfx}_turn;b.w {pfx}_w{k};')
     return (
-        f'plut_apply_nv16:push {{r4-r11,lr}};sub sp,#64;'
-        'ldr r4,[r0,#0];ldr r5,[r0,#4];str r4,[sp,#32];str r5,[sp,#36];'
-        'ldr r1,[r0,#8];str r1,[sp,#40];'
-        'ldr r1,[r0,#12];str r1,[sp,#24];'
-        'ldr r1,[r0,#16];str r1,[sp,#0];'
-        'ldr r1,[r0,#20];str r1,[sp,#4];'
-        'ldr r1,[r0,#44];uxtb r2,r1;str r2,[sp,#28];'
-        # Fast path: 100 % and every row start word-aligned (LDRD / STRD need it); 2 = with PLD
-        # (bit 8 of the strength word, KERNEL_PLD).
-        f'movs r2,#0;tst r1,#0xFF;bne {pfx}_nf;ubfx r12,r1,#8,#1;ldr r1,[r0,#0];ldr r3,[r0,#4];orrs r1,r1,r3;'
-        f'ldr r3,[r0,#16];orrs r1,r1,r3;ldr r3,[r0,#20];orrs r1,r1,r3;tst r1,#3;bne {pfx}_nf;adds r2,r12,#1;'
-        f'{pfx}_nf:str r2,[sp,#48];'
-        f'ldr r8,[r0,#24];{_q16_base("r8")}movs r1,#0;str r1,[sp,#44];'
-        f'movw r11,#{Q16_K & 0xFFFF};movt r11,#{Q16_K >> 16};'
-        + (_rect_kernel(pipeline.LUT_RECT_ROWS_PER_LOOP) if pipeline.LUT_RECT_ROWS_PER_LOOP else '') +
-        f'ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_tile;'
-        'movs r0,#0;bl plut_draw_popup;'
-        # 2D tiles: 128 columns while a strip is at most 64 rows, else 516.
-        f'{pfx}_tile:ldr r0,[sp,#44];ldr r1,[sp,#40];cmp r0,r1;bhs {pfx}_done;'
-        f'sub r1,r1,r0;ldr r2,[sp,#24];cmp r2,#64;bhi {pfx}_tw_big;'
-        f'cmp r1,#128;it hi;movhi r1,#128;b {pfx}_tw_ok;'
-        f'{pfx}_tw_big:movw r3,#516;cmp r1,r3;it hi;movhi r1,r3;'
-        f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#32];add r4,r4,r0;ldr r5,[sp,#36];add r5,r5,r0;'
-        'str r2,[sp,#12];'
-        f'{pfx}_row:ldr r7,[sp,#12];cmp r7,#0;beq {pfx}_tile_next;'
-        f'tst r7,#{POPUP_REPAINT_ROWS - 1};bne {pfx}_np;ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_np;'
-        f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
-        f'{pfx}_np:'
-        # Groups of 4 pixels: (w - 4) / 8 loop passes of two, one more group, then pairs.
-        f'str r4,[sp,#16];str r5,[sp,#20];ldr r0,[sp,#48];cmp r0,#0;bne.w {pfx}_fr;'
-        f'ldr lr,[sp,#8];cmp lr,#12;blo {pfx}_tail;'
-        'sub lr,lr,#4;lsr lr,lr,#3;' + prep(ga, 0) +
-        f'ldr r12,[sp,#28];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
-        + loops + _nv16_fast_asm(pfx) +
-        f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;subs r9,r9,r0;beq {pfx}_row_end;b {pfx}_col;'
-        f'{pfx}_tail:ldr r9,[sp,#8];'
-        # A pixel pair: r1 = Y0 | Y1 << 8 | Cb << 16 | Cr << 24.
-        f'{pfx}_col:cmp r9,#0;beq {pfx}_row_end;'
-        'ldrb r0,[r4,#0];ldrb r1,[r4,#1];ldrh r2,[r5,#0];' + _smulw('r2', 'r11', 'r2') +
-        'add r0,r0,r2;ldr r0,[r8,r0,lsl #2];add r1,r1,r2;ldr r3,[r8,r1,lsl #2];'
-        + _uhadd8('r1', 'r0', 'r3') + 'mvn r1,r1;bfi r1,r0,#0,#8;bfi r1,r3,#8,#8;'
-        f'ldr r2,[sp,#28];cbz r2,{pfx}_twb;'
-        'ldrh r0,[r4];ldrh r3,[r5];orr r0,r0,r3,lsl #16;'
-        'bl plut_blend_word;mov r1,r0;'
-        f'{pfx}_twb:strh r1,[r4],#2;lsrs r1,r1,#16;strh r1,[r5],#2;'
-        f'subs r9,#2;b {pfx}_col;'
-        f'{pfx}_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
-        'ldr r0,[sp,#0];add r4,r4,r0;ldr r0,[sp,#4];add r5,r5,r0;'
-        f'ldr r7,[sp,#12];subs r7,#1;str r7,[sp,#12];b {pfx}_row;'
-        f'{pfx}_tile_next:ldr r0,[sp,#44];ldr r1,[sp,#8];add r0,r0,r1;str r0,[sp,#44];b {pfx}_tile;'
-        f'{pfx}_done:ldr r1,[sp,#24];cmp r1,#512;blo {pfx}_exit;'
-        f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        f'{pfx}_exit:add sp,#64;pop {{r4-r11,pc}};'
+        f'{pfx}_go:ldr r12,[sp,#{K_STRENGTH}];cmp r12,#0;beq.w {pfx}_w0;cmp r12,#2;beq.w {pfx}_w2;'
+        f'cmp r12,#1;beq.w {pfx}_w1;b.w {pfx}_w3;'
+        # r0, r1 = K_STEP, already added to the pointers.
+        f'{pfx}_turn:ldr r2,[sp,#{K_PHASE}];subs r2,#1;str r2,[sp,#{K_PHASE}];beq {pfx}_col_end;'
+        f'movs r2,#1;str r2,[sp,#{K_ROWS}];ldrd r2,r3,[sp,#{K_LAST}];strd r2,r3,[sp,#{K_PLD}];bx lr;'
+        f'{pfx}_col_end:ldr r2,[sp,#{K_COLS}];subs r2,#1;str r2,[sp,#{K_COLS}];beq.w {pfx}_row;'
+        # The last column prefetches nothing past itself: another task's pixels.
+        f'cmp r2,#1;bne {pfx}_more;movs r2,#0;movs r3,#0;strd r2,r3,[sp,#{K_LAST}];'
+        f'{pfx}_more:sub r4,r4,r0;' + r10('sub') + 'sub r5,r5,r1;'
+        f'rsb r0,r0,#0;rsb r1,r1,#0;sub r0,r0,#64;sub r1,r1,#64;strd r0,r1,[sp,#{K_PLD}];'
+        f'sub r0,r0,#64;sub r1,r1,#64;strd r0,r1,[sp,#{K_STEP}];'
+        f'ldr r2,[sp,#{K_MAIN}];add r3,r4,#64;strd r2,r3,[sp,#{K_ROWS}];movs r2,#2;str r2,[sp,#{K_PHASE}];bx lr;'
+        + ''.join(loop(k, KERNEL_UNROLL[fmt][k]) for k in range(4))
     )
 
 
-def _nv16_group(off, post=False):
-    """8 NV16 pixels at 100 %: Y bytes [r4 + off, +8), UV [r5 + off, +8), in place (post: off is
-    0 and the stores advance r4 and r5 by 64, a pass's first group).
-
-    One LDRD each brings 8 Y and 4 UV pairs; SMULWB / SMULWT give the 4 pairs' Q16 rows and 8
-    UXTABs the 8 entry indices, whose 8 table loads all issue before the first use. Each half
-    (4 pixels) then packs like the 4-pixel loop: BFI the odd Y into byte 1 (the entries' pad),
-    UHADD8 the pair (the BFI leaves the inverted chroma bytes 2 and 3 alone), PKHBT the Y word,
-    PKHTB + MVN the UV word. r11 = Q16_K, r8 = table base; r0-r3, r6, r7, r9, r10, r12, lr scratch.
-    """
-    store = ('strd r0,r1,[r4],#64;strd r2,r3,[r5],#64;' if post
-             else f'strd r0,r1,[r4,#{off}];strd r2,r3,[r5,#{off}];')
+def _rect_asm(pfx, rows):
+    """A rectangle of the main image (pipeline._rect_strip: 1856 x 64) with PLD: columns
+    of 64, down and up in turn, rows luma rows a step. r1..r6 = the descriptor's {yb, cb, w, h, ys,
+    cs}; anything else goes on at {pfx}_nrect."""
     return (
-        f'ldrd r0,r1,[r4,#{off}];ldrd r2,r3,[r5,#{off}];'
-        + _smulw('r6', 'r11', 'r2', True) + _smulw('r2', 'r11', 'r2')
-        + _smulw('r7', 'r11', 'r3', True) + _smulw('r3', 'r11', 'r3')
-        + _uxtab('r9', 'r2', 'r0', 8) + _uxtab('r2', 'r2', 'r0', 0)
-        + _uxtab('r10', 'r6', 'r0', 24) + _uxtab('r6', 'r6', 'r0', 16)
-        + _uxtab('r12', 'r3', 'r1', 8) + _uxtab('r3', 'r3', 'r1', 0)
-        + _uxtab('lr', 'r7', 'r1', 24) + _uxtab('r7', 'r7', 'r1', 16)
-        + ''.join(f'ldr {r},[r8,{r},lsl #2];' for r in ('r2', 'r9', 'r6', 'r10', 'r3', 'r12', 'r7', 'lr'))
-        + 'bfi r2,r9,#8,#8;' + _uhadd8('r9', 'r2', 'r9') + 'bfi r6,r10,#8,#8;' + _uhadd8('r10', 'r6', 'r10')
-        + 'bfi r3,r12,#8,#8;' + _uhadd8('r12', 'r3', 'r12') + 'bfi r7,lr,#8,#8;' + _uhadd8('lr', 'r7', 'lr')
-        + _pkh('r0', 'r2', 'r6') + _pkh('r1', 'r3', 'r7')
-        + _pkh('r2', 'r10', 'r9', top=True) + _pkh('r3', 'lr', 'r12', top=True)
-        + 'mvn r2,r2;mvn r3,r3;' + store
-    )
-
-
-def _nv16_pass(pld):
-    """64 pixels at r4 / r5, which end 64 bytes further on. pld: first prefetch the same 64 bytes
-    of the next row of both planes ([sp,#0] / [sp,#4] are the pitches): rows go down a tile, so
-    the line is in L1 by the time the next row reaches it."""
-    return (('ldr r0,[sp,#0];pld [r4,r0];ldr r0,[sp,#4];pld [r5,r0];' if pld else '')
-            + _nv16_group(0, post=True) + ''.join(_nv16_group(8 * k - 64) for k in range(1, 8)))
-
-
-def _rect_kernel(unroll):
-    """Experimental 29 columns of 64x64, alternating down/up. r4/r5 finish
-    each pass at x+64, so at a turn only the pitch changes sign. PLD stays
-    inside this task, including the final row. Reuse the existing pixel math.
-    """
-    if unroll not in (1, 2):
-        raise ValueError('Expected 1 or 2 rows per rectangle loop')
-    row = _nv16_pass(False)
-    return (
-        'ldr r0,[sp,#48];cmp r0,#2;bne.w rect_skip;ldr r0,[sp,#40];cmp r0,#1856;bne.w rect_skip;'
-        'ldr r0,[sp,#24];cmp r0,#64;bne.w rect_skip;ldr r0,[sp,#0];cmp r0,#5568;bne.w rect_skip;'
-        'ldr r1,[sp,#4];cmp r1,r0;bne.w rect_skip;movs r1,#29;str r1,[sp,#8];'
-        f'rect_col:str r0,[sp,#56];subs r0,#64;str r0,[sp,#60];movs r0,#{64 // unroll};str r0,[sp,#12];'
-        'rect_rows:'
-        + ''.join(
-            ('ldr r0,[sp,#12];cmp r0,#1;beq rect_last;' if i == unroll-1 else '') +
-            'ldr r0,[sp,#56];pld [r4,r0];pld [r5,r0];'
-            + ('rect_last:' if i == unroll-1 else '') + row +
-            ('ldr r0,[sp,#60];add r4,r0;add r5,r0;' if i != unroll-1 else '')
-            for i in range(unroll)) +
-        'ldr r0,[sp,#12];subs r0,#1;str r0,[sp,#12];beq rect_turn;'
-        'ldr r0,[sp,#60];add r4,r0;add r5,r0;b.w rect_rows;'
-        'rect_turn:ldr r1,[sp,#8];subs r1,#1;str r1,[sp,#8];beq.w nv16_exit;'
-        'ldr r0,[sp,#56];rsbs r0,r0,#0;b.w rect_col;rect_skip:'
-    )
-
-
-def _nv16_fast_asm(pfx):
-    """NV16 at 100 %, word-aligned rows ([sp,#48] = 1, or 2 with PLD), entered per row of a tile.
-
-    A tile of a strip (< 512 rows: no popup repaint) whose width is a multiple of 64 runs all its
-    remaining rows here ({pfx}_ft0 / _ft1, with PLD): per row only the passes and the step to the
-    next row ([sp,#56] / [sp,#60] = pitch - tile width). Otherwise one row: passes of 64 pixels,
-    single groups, then the last (< 8) pixels by pairs ({pfx}_col)."""
-    def tile(k, pld):
-        return (
-            f'{pfx}_ft{k}:ldr r0,[sp,#0];ldr r1,[sp,#8];sub r0,r0,r1;str r0,[sp,#56];'
-            'ldr r0,[sp,#4];sub r0,r0,r1;str r0,[sp,#60];'
-            f'{pfx}_ft{k}_row:ldr r0,[sp,#8];add r0,r0,r4;str r0,[sp,#52];'
-            f'{pfx}_ft{k}_pass:' + _nv16_pass(pld) + f'ldr r0,[sp,#52];cmp r4,r0;bne.w {pfx}_ft{k}_pass;'
-            'ldr r0,[sp,#56];add r4,r4,r0;ldr r0,[sp,#60];add r5,r5,r0;'
-            f'ldr r0,[sp,#12];subs r0,#1;str r0,[sp,#12];bne.w {pfx}_ft{k}_row;b.w {pfx}_tile_next;'
-        )
-    return (
-        f'{pfx}_fr:ldr r1,[sp,#24];cmp r1,#512;bhs {pfx}_frow;ldr r1,[sp,#8];tst r1,#63;bne {pfx}_frow;'
-        f'cmp r0,#2;beq.w {pfx}_ft1;b.w {pfx}_ft0;'
-        f'{pfx}_frow:ldr r0,[sp,#8];lsrs r0,r0,#6;beq {pfx}_f8;str r0,[sp,#52];'
-        f'{pfx}_f64:' + _nv16_pass(False)
-        + f'ldr r0,[sp,#52];subs r0,#1;str r0,[sp,#52];bne.w {pfx}_f64;'
-        f'{pfx}_f8:ldr r0,[sp,#8];ubfx r0,r0,#3,#3;cmp r0,#0;beq {pfx}_fpx;str r0,[sp,#52];'
-        f'{pfx}_f8l:' + _nv16_group(0)
-        + f'adds r4,#8;adds r5,#8;ldr r0,[sp,#52];subs r0,#1;str r0,[sp,#52];bne {pfx}_f8l;'
-        f'{pfx}_fpx:ldr r9,[sp,#8];and r9,r9,#7;b.w {pfx}_col;'
-        + tile(0, False) + tile(1, True)
+        f'ldr r0,[sp,#{K_FAST}];cmp r0,#2;bne {pfx}_nrect;cmp r3,#1856;bne {pfx}_nrect;cmp r4,#64;bne {pfx}_nrect;'
+        f'movw r0,#5568;cmp r5,r0;bne {pfx}_nrect;cmp r6,r0;bne {pfx}_nrect;'
+        'mov r4,r1;mov r5,r2;' + ('add.w r10,r4,r0;' if rows == 2 else '') +
+        f'movw r1,#{5568 * rows};strd r1,r0,[sp,#{K_PLD}];sub r1,r1,#64;sub r0,r0,#64;strd r1,r0,[sp,#{K_STEP}];'
+        f'movs r0,#64;str r0,[sp,#{K_W}];strd r0,r0,[sp,#{K_LAST}];lsrs r1,r3,#6;str r1,[sp,#{K_COLS}];'
+        # One tile of 64 columns with nothing after it, for {pfx}_row at the end.
+        f'subs r3,#64;str r3,[sp,#{K_COL}];movs r1,#0;str r1,[sp,#{K_LEFT}];movs r1,#2;str r1,[sp,#{K_PHASE}];'
+        f'movs r1,#{64 // rows - 1};str r1,[sp,#{K_MAIN}];add r2,r4,r0;strd r1,r2,[sp,#{K_ROWS}];b.w {pfx}_go;'
+        f'{pfx}_nrect:'
     )
 
 
@@ -978,109 +993,80 @@ def _nv12_chroma(a0, a1, a2, a3, out):
             f'orr {out},{out},{a1},lsl #8;mvn {out},{out};')
 
 
-def _nv12_store(val, tmp, ptr, strength):
-    """strh val to [ptr], post-incremented, blended at strength 1..3 with one scratch register:
-    half(a, b) as a - floor((a - b) / 2) per byte, == (a + b + 1) >> 1."""
-    st = f'strh {val},[{ptr}],#2;'
-    if strength == 0:
-        return st
-    if strength == 2:
-        return f'ldrh {tmp},[{ptr}];' + _uhsub8(tmp, val, tmp) + _usub8(val, val, tmp) + st
-    if strength == 1:
-        return (f'ldrh {tmp},[{ptr}];' + _uhsub8(tmp, val, tmp) + _usub8(tmp, val, tmp)
-                + _uhsub8(tmp, val, tmp) + _usub8(val, val, tmp) + st)
-    return (f'ldrh {tmp},[{ptr}];' + _uhsub8(val, tmp, val) + _usub8(val, tmp, val)
-            + _uhsub8(val, tmp, val) + _usub8(val, tmp, val) + st)
+def _kernel_asm(fmt):
+    """plut_apply_nv16 / plut_apply_nv12(r0 = desc {yb, cb, w, h, ys, cs, pool, cached, ..., strength
+    word @44}): the DLTP kernels, in place on the planes, every strength bit-exact.
 
-
-def _apply_nv12_asm():
-    """plut_apply_nv12(r0 = desc {yb, cb, w, h, ys, cs, pool, ..., strength @44}): the DLTP NV12
-    kernel, in place, every strength bit-exact. A group is one 2x2 block (an UV halfword; Y
-    halfwords of row 0 at r4, row 1 at lr), two groups alternating as in plut_apply_nv16.
-    r11 = Q16_K, r8 = pool + Q16_BASE_OFFSET, the paired groups end when r5 reaches [sp,#24].
-
-    Stack (60 B): [0]=ys, [4]=cs, [8]=tile width, [12]=rows left, [16]=y0_row, [20]=uv_row,
-    [24]=UV end of the paired groups, [32]=strength, [36]=total rows, [40]=Y base, [44]=UV base,
-    [48]=width, [52]=tile column
-    """
-    pfx = 'nv12'
-
-    def prep(regs, off):
-        b0, b1, b2, b3 = regs
-        return (f'ldrh {b2},[r5,#{off}];' + _smulw(b2, 'r11', b2)
-                + f'ldrh r12,[r4,#{off}];' + _uxtab(b1, b2, 'r12', 8) + _uxtab(b0, b2, 'r12', 0)
-                + f'ldrh r12,[lr,#{off}];' + _uxtab(b3, b2, 'r12', 8) + _uxtab(b2, b2, 'r12', 0))
-
-    def step(cur, nxt, strength, prep_next=True):
-        a0, a1, a2, a3 = cur
-        return (
-            f'ldr {a0},[r8,{a0},lsl #2];ldr {a1},[r8,{a1},lsl #2];'
-            f'ldr {a2},[r8,{a2},lsl #2];ldr {a3},[r8,{a3},lsl #2];'
-            + (prep(nxt, 2) if prep_next else '')
-            + _nv12_chroma(a0, a1, a2, a3, 'r12')
-            + _nv12_store(a0, a1, 'r4', strength) + _nv12_store(a2, a1, 'lr', strength)
-            + _nv12_store('r12', a1, 'r5', strength)
-        )
-
-    ga, gb = ('r0', 'r1', 'r2', 'r3'), ('r6', 'r7', 'r9', 'r10')
-    loops = ''.join(
-        f'{pfx}_s{k}:'
-        + step(ga, gb, k) + step(gb, ga, k)
-        + f'ldr r12,[sp,#24];cmp r5,r12;bne {pfx}_s{k};'
-        + step(ga, gb, k, False)
-        + f'b {pfx}_tail_chk;'
-        for k in (0, 2, 1, 3)
-    )
+    Word-aligned planes and pitches (every image of the camera) go by groups of 8 pixels
+    (_nv16_group, _nv12_group): tiles of 64 columns or more by _walk_asm, what is left of the width
+    row by row. The last 1..3 pairs of a row, and all of an image that is not word-aligned, go pair
+    by pair ({pfx}_col). r11 = Q16_K4, r8 = pool + Q16_BASE_OFFSET, r10 = the second row (NV12)."""
+    pfx, rows = f'nv{fmt}', 1 if fmt == 16 else 2
+    group, columns = (_nv16_group, 8) if fmt == 16 else (_nv12_group, 4)
+    two = ',lsl #1' if rows == 2 else ''
+    popup = lambda mode, skip: (
+        f'ldr r1,[sp,#{K_H}];cmp r1,#512;blo {skip};movs r0,#{mode};bl plut_draw_popup;')
+    if fmt == 16:
+        # A pixel pair: r1 = Y0 | Y1 << 8 | Cb << 16 | Cr << 24.
+        pair = (
+            _dsp('ldrh r2,[r5];smlawb r2,r11,r2,r8;bic r2,r2,#3;ldrb r0,[r4];ldrb r1,[r4,#1];'
+                 'ldr r0,[r2,r0,lsl #2];ldr r3,[r2,r1,lsl #2];uhadd8 r1,r0,r3;')
+            + 'mvn r1,r1;bfi r1,r0,#0,#8;bfi r1,r3,#8,#8;'
+            f'ldr r2,[sp,#{K_STRENGTH}];cbz r2,{pfx}_twb;'
+            'ldrh r0,[r4];ldrh r3,[r5];orr r0,r0,r3,lsl #16;bl plut_blend_word;mov r1,r0;'
+            f'{pfx}_twb:strh r1,[r4],#2;lsrs r1,r1,#16;strh r1,[r5],#2;')
+    else:
+        # A 2x2 block: r6 = Y of row 0 | row 1 << 16, r7 = Cb | Cr << 8.
+        pair = (
+            _dsp('ldrh r2,[r5];smlawb r2,r11,r2,r8;bic r2,r2,#3;ldrb r6,[r4];ldrb r1,[r4,#1];ldrb r7,[r10];'
+                 'ldrb r3,[r10,#1];ldr r6,[r2,r6,lsl #2];ldr r1,[r2,r1,lsl #2];ldr r7,[r2,r7,lsl #2];'
+                 'ldr r3,[r2,r3,lsl #2];')
+            + _nv12_chroma('r6', 'r1', 'r7', 'r3', 'r2') + _pkh('r6', 'r6', 'r7') + 'mov r7,r2;'
+            f'ldr r2,[sp,#{K_STRENGTH}];cbz r2,{pfx}_twb;'
+            'ldrh r0,[r4];ldrh r1,[r10];orr r0,r0,r1,lsl #16;mov r1,r6;bl plut_blend_word;mov r6,r0;'
+            'ldrh r0,[r5];mov r1,r7;bl plut_blend_word;mov r7,r0;'
+            f'{pfx}_twb:strh r6,[r4],#2;lsrs r6,r6,#16;strh r6,[r10],#2;strh r7,[r5],#2;')
     return (
-        'plut_apply_nv12:push {r4-r11,lr};sub sp,#60;'
-        'ldr r4,[r0,#0];ldr r5,[r0,#4];str r4,[sp,#40];str r5,[sp,#44];'
-        'ldr r1,[r0,#8];str r1,[sp,#48];'
-        'ldr r1,[r0,#12];str r1,[sp,#36];'
-        'ldr r1,[r0,#16];str r1,[sp,#0];'
-        'ldr r1,[r0,#20];str r1,[sp,#4];'
-        'ldr r1,[r0,#44];uxtb r1,r1;str r1,[sp,#32];'
-        f'ldr r8,[r0,#24];{_q16_base("r8")}movs r1,#0;str r1,[sp,#52];'
-        f'movw r11,#{Q16_K & 0xFFFF};movt r11,#{Q16_K >> 16};'
-        f'{pfx}_tile:ldr r0,[sp,#52];ldr r1,[sp,#48];cmp r0,r1;bhs {pfx}_done;'
-        f'sub r1,r1,r0;ldr r2,[sp,#36];cmp r2,#16;bhi {pfx}_tw_big;'
-        f'cmp r1,#130;it hi;movhi r1,#130;b {pfx}_tw_ok;'
-        f'{pfx}_tw_big:movw r3,#510;cmp r1,r3;it hi;movhi r1,r3;'
-        f'{pfx}_tw_ok:str r1,[sp,#8];ldr r4,[sp,#40];add r4,r4,r0;ldr r5,[sp,#44];add r5,r5,r0;'
-        'str r2,[sp,#12];'
-        f'{pfx}_row:ldr r7,[sp,#12];cmp r7,#2;blo {pfx}_tile_next;'
-        f'tst r7,#{POPUP_REPAINT_ROWS - 2};bne {pfx}_np;ldr r1,[sp,#36];cmp r1,#512;blo {pfx}_np;'
-        f'movs r0,#{POP_KEEP};bl plut_draw_popup;'
-        f'{pfx}_np:'
-        'ldr r1,[sp,#0];add lr,r4,r1;str r4,[sp,#16];str r5,[sp,#20];'
-        # Blocks of 2 columns: (w - 2) / 4 loop passes of two, one more block, then the rest.
-        f'ldr r9,[sp,#8];cmp r9,#6;blo {pfx}_tail;'
-        'subs r9,#2;lsrs r9,r9,#2;add r9,r5,r9,lsl #2;str r9,[sp,#24];' + prep(ga, 0) +
-        f'ldr r12,[sp,#32];cmp r12,#0;beq {pfx}_s0;cmp r12,#2;beq {pfx}_s2;cmp r12,#1;beq {pfx}_s1;b {pfx}_s3;'
-        + loops +
-        f'{pfx}_tail_chk:ldr r9,[sp,#8];ldr r0,[sp,#16];sub r0,r4,r0;subs r9,r9,r0;beq {pfx}_row_end;mov r12,lr;b {pfx}_col;'
-        f'{pfx}_tail:ldr r9,[sp,#8];mov r12,lr;'
-        f'{pfx}_col:cmp r9,#0;beq {pfx}_row_end;'
-        'ldrh r2,[r5,#0];' + _smulw('r2', 'r11', 'r2') +
-        'ldrb r0,[r4,#0];add r0,r2,r0;ldr r10,[r8,r0,lsl #2];'
-        'ldrb r0,[r4,#1];add r0,r2,r0;ldr r1,[r8,r0,lsl #2];'
-        'ldrb r0,[r12,#0];add r0,r2,r0;ldr r6,[r8,r0,lsl #2];'
-        'ldrb r0,[r12,#1];add r0,r2,r0;ldr r7,[r8,r0,lsl #2];'
-        + _nv12_chroma('r10', 'r1', 'r6', 'r7', 'r3') + _pkh('r6', 'r10', 'r6') + 'mov r7,r3;'
-        f'ldr r2,[sp,#32];cbz r2,{pfx}_twb;'
-        'push {r12};'
-        'ldrh r0,[r4];ldrh r1,[r12];orr r0,r0,r1,lsl #16;mov r1,r6;bl plut_blend_word;mov r6,r0;'
-        'ldrh r0,[r5];mov r1,r7;bl plut_blend_word;mov r7,r0;'
-        'pop {r12};'
-        f'{pfx}_twb:strh r6,[r4],#2;lsrs r6,r6,#16;strh r6,[r12],#2;'
-        'strh r7,[r5],#2;'
-        f'subs r9,#2;b {pfx}_col;'
-        f'{pfx}_row_end:ldr r4,[sp,#16];ldr r5,[sp,#20];'
-        'ldr r0,[sp,#0];add r4,r4,r0,lsl #1;ldr r0,[sp,#4];add r5,r5,r0;'
-        f'ldr r7,[sp,#12];subs r7,#2;str r7,[sp,#12];b {pfx}_row;'
-        f'{pfx}_tile_next:ldr r0,[sp,#52];ldr r1,[sp,#8];add r0,r0,r1;str r0,[sp,#52];b {pfx}_tile;'
-        f'{pfx}_done:ldr r1,[sp,#36];cmp r1,#512;blo {pfx}_exit;'
-        f'movs r0,#{POP_DONE};bl plut_draw_popup;'
-        f'{pfx}_exit:add sp,#60;pop {{r4-r11,pc}};'
+        f'plut_apply_{pfx}:push {{r4-r11,lr}};sub sp,#{KERNEL_FRAME};ldm r0,{{r1-r7}};'
+        f'strd r1,r2,[sp,#{K_YB}];str r3,[sp,#{K_WIDTH}];str r4,[sp,#{K_H}];strd r5,r6,[sp,#{K_YS}];'
+        f'ldr r0,[r0,#44];uxtb r9,r0;str r9,[sp,#{K_STRENGTH}];mov r8,r7;{_q16_base("r8")}'
+        # K_FAST: 0 = not word-aligned, 1 = by groups, 2 = with PLD (bit 8 of the strength word, KERNEL_PLD).
+        'ubfx r0,r0,#8,#1;adds r0,#1;orr r9,r1,r2;orr r9,r9,r5;orr r9,r9,r6;tst r9,#3;it ne;movne r0,#0;'
+        f'str r0,[sp,#{K_FAST}];movs r0,#0;str r0,[sp,#{K_COL}];movw r11,#{Q16_K4 & 0xFFFF};movt r11,#{Q16_K4 >> 16};'
+        + (_rect_asm(pfx, rows) if pipeline.LUT_RECT else '')
+        + (popup(POP_PAINT, f'{pfx}_tile') if fmt == 16 else '') +
+        # 2D tiles: 128 columns while a strip is at most 64 rows, else 512; whole 64s first.
+        f'{pfx}_tile:ldr r0,[sp,#{K_COL}];ldr r1,[sp,#{K_WIDTH}];cmp r0,r1;bhs.w {pfx}_done;subs r1,r1,r0;'
+        f'ldr r2,[sp,#{K_H}];str r2,[sp,#{K_LEFT}];movs r3,#128;cmp r2,#64;it hi;movhi.w r3,#512;'
+        f'cmp r1,r3;it hi;movhi r1,r3;ldr r3,[sp,#{K_FAST}];cbz r3,{pfx}_tw;cmp r1,#64;it hs;bichs r1,r1,#63;'
+        f'{pfx}_tw:str r1,[sp,#{K_W}];ldrd r4,r5,[sp,#{K_YB}];add r4,r4,r0;add r5,r5,r0;'
+        f'{pfx}_row:ldr r7,[sp,#{K_LEFT}];cmp r7,#{rows};blo.w {pfx}_tile_next;'
+        f'tst r7,#{POPUP_REPAINT_ROWS - rows};bne {pfx}_np;' + popup(POP_KEEP, f'{pfx}_np') +
+        f'{pfx}_np:strd r4,r5,[sp,#{K_Y}];' + (f'ldr r1,[sp,#{K_YS}];add r10,r4,r1;' if rows == 2 else '') +
+        f'ldr r0,[sp,#{K_FAST}];ldr r9,[sp,#{K_W}];cmp r0,#0;beq.w {pfx}_col;cmp r9,#64;blo.w {pfx}_narrow;'
+        # Rows up to the next popup repaint: r1 = steps but one, r2 / r3 the strides to the next
+        # step, r6 / r7 from the last one to the top of the next tile.
+        f'subs r1,r7,#1;and r1,r1,#{POPUP_REPAINT_ROWS - 1};adds r1,#1;subs r7,r7,r1;str r7,[sp,#{K_LEFT}];'
+        + ('lsrs r1,r1,#1;' if rows == 2 else '') +
+        f'subs r1,#1;ldrd r2,r3,[sp,#{K_YS}];' + ('lsls r2,r2,#1;' if rows == 2 else '') +
+        f'sub.w r6,r2,r9;sub.w r7,r3,r9;strd r6,r7,[sp,#{K_STEP}];mls r6,r1,r2,r9;mls r7,r1,r3,r9;'
+        f'cmp r0,#2;beq {pfx}_pf;movs r2,#0;movs r3,#0;movs r6,#0;movs r7,#0;'
+        f'{pfx}_pf:strd r2,r3,[sp,#{K_PLD}];strd r6,r7,[sp,#{K_LAST}];movs r2,#1;str r2,[sp,#{K_COLS}];movs r3,#2;'
+        f'cbnz r1,{pfx}_ph;movs r1,#1;movs r3,#1;strd r6,r7,[sp,#{K_PLD}];'
+        f'{pfx}_ph:str r3,[sp,#{K_PHASE}];add r9,r9,r4;strd r1,r9,[sp,#{K_ROWS}];'
+        + _walk_asm(fmt, pfx, group, columns, rows == 2) +
+        # One row (r9 = less than 64 columns) by groups, then its last pairs.
+        f'{pfx}_narrow:lsrs r0,r9,#{columns.bit_length() - 1};beq {pfx}_rem;str r0,[sp,#{K_ROWS}];'
+        f'ldr r12,[sp,#{K_STRENGTH}];cmp r12,#0;beq.w {pfx}_n0;cmp r12,#2;beq.w {pfx}_n2;cmp r12,#1;beq.w {pfx}_n1;b.w {pfx}_n3;'
+        + ''.join(f'{pfx}_n{k}:' + group(k, 0, columns) +
+                  f'ldr r0,[sp,#{K_ROWS}];subs r0,#1;str r0,[sp,#{K_ROWS}];bne.w {pfx}_n{k};b.w {pfx}_rem;' for k in range(4)) +
+        f'{pfx}_rem:ldr r9,[sp,#{K_W}];and r9,r9,#{columns - 1};'
+        f'{pfx}_col:cmp r9,#2;blt {pfx}_row_end;' + pair + f'subs r9,#2;b {pfx}_col;'
+        f'{pfx}_row_end:ldrd r4,r5,[sp,#{K_Y}];ldrd r0,r1,[sp,#{K_YS}];add r4,r4,r0{two};add r5,r5,r1;'
+        f'ldr r7,[sp,#{K_LEFT}];subs r7,#{rows};str r7,[sp,#{K_LEFT}];b.w {pfx}_row;'
+        f'{pfx}_tile_next:ldr r0,[sp,#{K_COL}];ldr r1,[sp,#{K_W}];add r0,r0,r1;str r0,[sp,#{K_COL}];b.w {pfx}_tile;'
+        f'{pfx}_done:' + popup(POP_DONE, f'{pfx}_exit') +
+        f'{pfx}_exit:add sp,#{KERNEL_FRAME};pop {{r4-r11,pc}};'
     )
 
 
@@ -1136,7 +1122,7 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
         'plut_stage_fn:push {r4-r8,lr};sub sp,#48;mov r4,r0;mov r5,r1;mov r8,r2;'
         'movs r0,#0;sg_cp:ldr r1,[r4,r0];str r1,[sp,r0];adds r0,#4;cmp r0,#48;blo sg_cp;'
         'ldr r0,[r5,#0];str r0,[sp,#0];ldr r0,[r5,#4];str r0,[sp,#4];ldr r6,[r5,#20];str r6,[sp,#12];'
-        + (f'ldr r0,[r5,#{pipeline.S_W}];str r0,[sp,#8];' if pipeline.LUT_RECT_ROWS_PER_LOOP else '') +
+        + (f'ldr r0,[r5,#{pipeline.S_W}];str r0,[sp,#8];' if pipeline.LUT_RECT else '') +
         'ldr r0,[r5,#8];str r0,[sp,#16];ldr r0,[r5,#12];str r0,[sp,#20];'
         f'mov r0,sp;ldr r1,[r4,#{S_KERNEL}];bl plut_kcall;'
         f'cmp r8,#0;bne sg_out;ldr r1,[r4,#{S_ROWS}];add r1,r1,r6;cmp r1,#128;blo sg_keep;'
@@ -1150,8 +1136,8 @@ def _split_asm(par_for, enabled=SPLIT_ENABLED, pipe_stage=0):
          f'str r5,[sp,#{S_KERNEL}];str r6,[sp,#{S_FMT}];movs r0,#0;str r0,[sp,#{S_ROWS}];bl plut_draw_popup;'
          'adr.w r0,plut_stage_fn;adds r0,#1;mov r1,sp;mov r2,r7;'
          f'movs r3,#{1 | pipeline.FLAG_TALL};ldr r12,[r4,#28];cmp r12,#0;it ne;movne r3,#{3 | pipeline.FLAG_TALL};'
-         + (f'ldr r12,[r4,#44];cmp r12,#256;it eq;orreq r3,r3,#{pipeline.FLAG_RECT};'
-            if pipeline.LUT_RECT_ROWS_PER_LOOP else '') +
+         + (f'ldr r12,[r4,#44];tst r12,#256;it ne;orrne r3,r3,#{pipeline.FLAG_RECT};'
+            if pipeline.LUT_RECT else '') +
          n(pipe_stage) +
          f'mov r4,r0;movs r0,#{POP_DONE};bl plut_draw_popup;mov r0,r4;b sp_out;') +
         f'ldr r0,[r4,#12];cmp r0,#{SPLIT_MIN_ROWS};blo sp_one;'
@@ -1955,20 +1941,48 @@ def _boot_nudge_tick_asm(mipu_buf, stock_snap, done_addr, np3_mipu_buf=0):
     )
 
 
-def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
-    """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate."""
-    from .photo_lut_ui import FAILED_SLOT
+def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False, notice=0):
+    """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate. notice = the dialog's
+    state block when it can show "LUT not applied" (0 without)."""
+    from .photo_lut_ui import FAILED_SLOT, SHOT_LIST, SHOT_RECORD_BYTES, SHOT_RECORDS
+    # mipu_buf holds the selected slot's parameters: they say nothing about another slot's file.
     direct_isp_skip = '' if not mipu_buf else (
+        f'ldr r0,[r7,#{ST_SLOT}];cmp r0,r8;bne slot_cpu;'
         f'{c("r0", mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne slot_cpu;'
         f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};bne slot_off_rel;'
         'slot_cpu:'
     )
+    # One still on screen is left to run out; one whose time is up but that could not be erased yet
+    # (a menu over the live view) is shown again after that (+0 = 2, see plut_popup_tick).
+    ask_notice = '' if not notice else (
+        f'{c("r0", notice)}{c("r1", MS_CLOCK)}ldr r1,[r1];ldr r2,[r0,#{P_NOTICE}];cmp r2,#2;bne ASK;'
+        f'ldr r2,[r0,#{P_NOTICE_MS}];subs r2,r1,r2;movw r3,#{NOTICE_MS};cmp r2,r3;blo ASKED;movs r2,#2;str r2,[r0,#0];'
+        f'ASK:str r1,[r0,#{P_NOTICE_MS}];dmb sy;movs r1,#1;str r1,[r0,#{P_NOTICE}];ASKED:')
     return (
-        'photo_lut_hook:push {r4-r11,lr};sub sp,#64;'
+        # Frame: [0..47] the kernel's descriptor, [48..60] times and result, [64] this photo's record.
+        'photo_lut_hook:push {r4-r11,lr};sub sp,#72;'
         'mov r4,r0;mov r5,r1;mov r6,r2;'
         f'{n(get)}cmp r0,#0;beq hook_out;'
         f'{c("r1", state_offset)}add r7,r0,r1;'
-        f'ldr r8,[r7,#{ST_SLOT}];cmp r8,#0;bne slot_active;'
+        # One LUT a photo. Its first image (the main one; the full-size preview of a RAW-only photo)
+        # opens a record that says "none" until the LUT is on it; the later images of the same
+        # capture context follow the record, whatever was selected meanwhile.
+        f'ldr r8,[r7,#{ST_SLOT}];movs r0,#0;str r0,[sp,#64];bl shot_find;{c("r0", SITE_MAIN)}cmp r6,r0;beq shot_new;'
+        f'{c("r0", SITE_SECOND)}cmp r6,r0;bne shot_known;ldr.w r0,[r5,#{INFO_FIELD}];cmp r0,#0;beq shot_known;'
+        f'ldrb.w r0,[r0,#{KIND_OFFSET}];cmp r0,#{KIND_RAW};beq shot_new;cmp r0,#{KIND_RAW_JPEG};beq shot_known;'
+        # A new photo of a kind that gets no LUT here: the context's record is an old one.
+        'cmp r3,#0;beq shot_ok;movs r0,#0;str r0,[r3,#0];b shot_ok;'
+        # Its own record, else the one idle for longest (r2 = its age, r3).
+        f'shot_new:cmp r3,#0;bne shot_open;{c("r0", MS_CLOCK)}ldr r0,[r0];addw r1,r7,#{SHOT_LIST};mov r3,r1;'
+        f'movs r2,#0;movs r12,#{SHOT_RECORDS};'
+        'sn_next:ldr lr,[r1,#8];sub lr,r0,lr;cmp lr,r2;itt hi;movhi r2,lr;movhi r3,r1;'
+        f'adds r1,#{SHOT_RECORD_BYTES};subs r12,r12,#1;bne sn_next;'
+        f'shot_open:str r5,[r3,#0];movs r0,#0;str r0,[r3,#4];{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r3,#8];str r3,[sp,#64];b shot_ok;'
+        f'shot_known:cmp r3,#0;beq shot_ok;{c("r0", MS_CLOCK)}ldr r0,[r0];ldr r1,[r3,#8];subs r1,r0,r1;'
+        f'movw r2,#{SHOT_WINDOW_MS};cmp r1,r2;bhi shot_ok;str r0,[r3,#8];str r3,[sp,#64];ldr r8,[r3,#4];'
+        # Nothing for this photo, but a LUT is selected: leave its table alone.
+        f'cmp r8,#0;bne shot_ok;ldr r0,[r7,#{ST_SLOT}];cmp r0,#0;bne hook_out;'
+        'shot_ok:cmp r8,#0;bne slot_active;'
         # Slot is OFF (or Direct-ISP): if we still hold a 64 MiB lease and are not busy, release it.
         f'slot_off_rel:ldr r0,[r7,#{ST_WRAPPER}];cmp r0,#0;beq hook_out;'
         f'add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;bne hook_clrex;'
@@ -1976,6 +1990,11 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
         'mov r0,r7;bl plut_release_pool;'
         f'dmb sy;movs r0,#0;str r0,[r7,#{ST_BUSY}];b hook_out;'
         'hook_clrex:clrex;b hook_out;'
+        # r3 = the record of context r5, or 0 (r0-r2 used).
+        f'shot_find:addw r3,r7,#{SHOT_LIST};movs r1,#{SHOT_RECORDS};'
+        f'sf_next:ldr r0,[r3,#0];cmp r0,r5;beq sf_ret;adds r3,#{SHOT_RECORD_BYTES};subs r1,#1;bne sf_next;movs r3,#0;sf_ret:bx lr;'
+        # The table is taken for a moment (a pool release): this image goes without its LUT.
+        'busy_held:clrex;cmp r9,#0;bne hook_out;' + ask_notice.replace('ASK', 'busy_ask') + 'b hook_out;'
 
         f'slot_active:cmp r8,#{LUT_SLOTS};bhi hook_out;'
         + direct_isp_skip +
@@ -2006,8 +2025,8 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
         'prev_ok:movs r9,#1;'
 
         # Acquire busy guard so pool teardown cannot free our table mid-frame.
-        f'site_ok:add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;bne hook_clrex;'
-        'movs r2,#1;strex r3,r2,[r0];cmp r3,#0;bne hook_out;dmb sy;'
+        f'site_ok:add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;bne busy_held;'
+        'movs r2,#1;strex r3,r2,[r0];cmp r3,#0;bne site_ok;dmb sy;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#32];'
         f'ldr r0,[r7,#{ST_CALLS}];adds r0,#1;str r0,[r7,#{ST_CALLS}];'
 
@@ -2051,8 +2070,12 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
 
         # Ensure the 64 MiB .YF4 table for slot r8 is resident in image pool.
         'uv_cache_done:mov r0,r7;mov r1,r8;bl plut_ensure_loaded;'
-        + (f'ldr r1,[r7];cmp r1,r8;bne err_code;movs r1,#0;cmp r0,#1;it ne;movne r1,r8;'
-           f'str r1,[r7,#{FAILED_SLOT}];' if track_failure else '') +
+        # A slot chosen during the load is for the next photo: this one keeps r8, and the later
+        # choice is not blamed for it. Only a bad or missing file marks the slot as failed (the idle
+        # task then goes back to the previous choice); without 64 MiB free just this photo goes without.
+        + (f'ldr r1,[r7,#{ST_SLOT}];cmp r1,r8;bne fail_kept;movs r1,#0;cmp r0,#{R_OK};beq fail_set;'
+           f'cmp r0,#{R_FS_OPEN};blo fail_kept;cmp r0,#{R_FS_READ};bhi fail_kept;mov r1,r8;'
+           f'fail_set:str r1,[r7,#{FAILED_SLOT}];fail_kept:' if track_failure else '') +
         'cmp r0,#1;bne err_code;'
         f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[sp,#48];'
         f'ldr r0,[r7,#{ST_TABLE}];str r0,[sp,#24];'
@@ -2083,26 +2106,32 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
         f'err_mem:movs r0,#{R_MEMORY};b record_done;'
         'err_code:'
         'record_done:cmp r9,#0;bne release_busy;'
-        f'str r0,[r7,#{ST_CODE}];cmp r0,#{R_OK};bne release_busy;'
-        # Only r7 is needed past this point: r4-r6, r8, r10, r11 are free. r0 = mode word.
+        f'str r0,[r7,#{ST_CODE}];cmp r0,#{R_OK};beq shot_good;'
+        # The first image got no LUT: neither do the others (they show in playback), and say so.
+        + ask_notice.replace('ASK', 'fail_ask') +
+        'b release_busy;shot_good:ldr r3,[sp,#64];ldr r0,[r3,#0];cmp r0,r5;it eq;streq r8,[r3,#4];'
+        # r4, r8, r10, r11 are free past this point. r0 = mode word.
         f'ldr r0,[sp,#44];ldr r2,[r7,#{ST_SHIFT}];orr r0,r0,r2,lsl #8;orr r0,r0,r8,lsl #16;'
         # Bits 24..31: strips the worker did (saturated; ST_PEER keeps the flags).
         f'ldr r2,[sp,#60];str r2,[r7,#{ST_PEER}];ubfx r2,r2,#0,#16;usat r2,#8,r2;orr r0,r0,r2,lsl #24;'
         f'{c("r1", MS_CLOCK)}ldr r1,[r1];'
         # Segments from the four timestamps [sp,#32] start, #48 loaded, #52 pre, #56 kernel; r1 = now.
         'ldr r3,[sp,#32];ldr r2,[sp,#48];subs r4,r2,r3;'     # r4 load
-        'ldr r5,[sp,#52];subs r6,r5,r2;'                     # r6 pre-cache
-        'ldr r2,[sp,#56];subs r8,r2,r5;'                     # r8 kernel
+        'ldr r9,[sp,#52];subs r12,r9,r2;'                    # r12 pre-cache (r5, r6: context, site)
+        'ldr r2,[sp,#56];subs r8,r2,r9;'                     # r8 kernel
         'subs r10,r1,r2;subs r11,r1,r3;'                     # r10 post-cache, r11 total
-        f'str r4,[r7,#{ST_T_LOAD}];str r6,[r7,#{ST_T_PRE}];str r8,[r7,#{ST_T_KERNEL}];'
+        f'str r4,[r7,#{ST_T_LOAD}];str r12,[r7,#{ST_T_PRE}];str r8,[r7,#{ST_T_KERNEL}];'
         f'str r10,[r7,#{ST_T_POST}];str r11,[r7,#{ST_MS}];'
         f'ldr r1,[r7,#{ST_COUNT}];adds r1,#1;str r1,[r7,#{ST_COUNT}];'
         f'ldr r2,[r7,#{ST_HIST_POS}];and r2,r2,#{HIST_ENTRIES - 1};add r3,r7,r2,lsl #5;'
         f'adds r2,#1;and r2,r2,#{HIST_ENTRIES - 1};str r2,[r7,#{ST_HIST_POS}];add r3,r3,#{ST_HIST};'
         f'ldr r2,[r7,#{ST_SIZE}];str r1,[r3,#0];str r2,[r3,#4];str r0,[r3,#8];str r11,[r3,#12];'
-        'str r4,[r3,#16];str r6,[r3,#20];str r8,[r3,#24];str r10,[r3,#28];'
-        f'release_busy:dmb sy;movs r0,#0;str r0,[r7,#{ST_BUSY}];'
-        'hook_out:add sp,#64;pop {r4-r11,pc};'
+        'str r4,[r3,#16];str r12,[r3,#20];str r8,[r3,#24];str r10,[r3,#28];'
+        # (The record is another photo's by now when that one took it over.)
+        f'release_busy:ldr r3,[sp,#64];cmp r3,#0;beq rb_unlock;ldr r0,[r3,#0];cmp r0,r5;bne rb_unlock;'
+        f'{c("r0", MS_CLOCK)}ldr r0,[r0];str r0,[r3,#8];'
+        f'rb_unlock:dmb sy;movs r0,#0;str r0,[r7,#{ST_BUSY}];'
+        'hook_out:add sp,#72;pop {r4-r11,pc};'
     )
 
 
@@ -2673,7 +2702,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
-               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0, np3_get=0, np3_mipu_buf=0):
+               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0, np3_get=0, np3_mipu_buf=0, popup_notice=False):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -2716,7 +2745,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
                        f'g_{e}_go:pop {{r0-r5,r12,lr}};b.w {e};')
     src = (
         table + guards
-        + _hook_asm(get, state_offset, mipu_buf, track_failure=bool(np3_get))
+        + _hook_asm(get, state_offset, mipu_buf, track_failure=bool(np3_get), notice=popup_state if popup_notice else 0)
         + _pool_and_load_asm(mipu_buf, par_for, dlt8_fn)
         + _slot_cache_and_hud_asm(
             mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
@@ -2728,7 +2757,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
         + _blend_asm()
         + kernels_asm()
         + _popup_asm(bitmap_addr, palette_addr, banks_addr, popup_state, get=get, portrait_offset=portrait_offset,
-                     check=popup_check)
+                     check=popup_check, notice=popup_notice)
         + _check_pages_asm()
     )
     if ram_offset is not None:
@@ -2765,9 +2794,15 @@ def add(plan, downstream=False):
     is_card = bool(getattr(plan, 'card', False))
 
     sprite, palette = popup_art.sprite_and_palette(plan.image)
+    notice = popup_art.notice_sprite(plan.image)
+    check = popup_art.check_table(sprite, palette)
+    notice_check = popup_art.check_table(notice, palette) if notice else None
+    if notice and bool(check) == bool(notice_check):      # the pair of tables, or none
+        sprite, check = sprite + notice, check + notice_check if check else None
+    else:
+        notice = None
     bitmap_addr = plan.alloc(sprite)
     palette_addr = plan.alloc(palette)
-    check = popup_art.check_table(sprite, palette)
     popup_check = plan.alloc(check) if check else 0
     ram_offset = control.get('ram_offset')
     if ram_offset is not None:
@@ -2820,7 +2855,7 @@ def add(plan, downstream=False):
         hud_pixels=hud_pixels, hud_desc=hud_desc, picker_desc=picker_desc, popup_state=popup_state,
         ram_offset=ram_offset, portrait_offset=portrait_offset,
         par_for=par_for, pipe_stage=pipe_stage,
-        popup_check=popup_check, dlt8_fn=dlt8_fn,
+        popup_check=popup_check, dlt8_fn=dlt8_fn, popup_notice=bool(notice),
         np3_get=np3_get, np3_mipu_buf=np3_mipu_buf if np3_ctrl else 0,
     )
     plan.alloc(core_code)

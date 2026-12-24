@@ -118,12 +118,13 @@ def dlt8_stats(raw):
 
 def line(entry):
     n, size, mode, total, load, pre, kernel, post = entry
+    # Bits 24..31 stop at 255 (photo_lut._hook_asm); ST_PEER has the last photo's full count.
     strength, bits, slot, peer = mode & 0xFF, (mode >> 8) & 0xFF, (mode >> 16) & 0xFF, mode >> 24
     # Bits 8..15: the reduced-table shift of older builds; since DLTP bit 0 = PLD (photo_lut.KERNEL_PLD).
     tbl = 'PLD on ' if bits & 1 else 'PLD off'
     return (f"#{n:<3} LUT {slot:<2} {size & 0xFFFF}x{size >> 16} {(4 - strength) * 25:>3}% "
             f"{tbl}: total {total:>5} ms = load {load} + pre-cache {pre} "
-            f"+ kernel {kernel} + post-cache {post}; worker {peer} strips")
+            f"+ kernel {kernel} + post-cache {post}; worker {peer}{'+' if peer == 255 else ''} strips")
 
 
 def timeline(dev, offset):

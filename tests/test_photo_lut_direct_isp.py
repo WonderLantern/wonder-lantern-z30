@@ -218,6 +218,7 @@ class DirectIspMipuTest(unittest.TestCase):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x10000000, 0x01000000)
         uc.mem_map(0x20000000, 0x00080000)
+        uc.mem_map(pl.MS_CLOCK & ~0xFFF, 0x1000)
         core = pl.build_core(
             CORE, GET_FN, 0, BITMAP, PALETTE, BANKS, MIPU_BUF,
             CACHE, HDR_BUF, OFF_STR, EMPTY_STR, FONT, HUD_STATE,
