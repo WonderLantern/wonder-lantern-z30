@@ -22,6 +22,7 @@ gui-exe = ["keystone-engine==0.9.2", "numpy", "pywebview>=6", "PySide6>=6.5; sys
 sound = ["keystone-engine==0.9.2"]
 video = ["keystone-engine==0.9.2"]
 verify = ["unicorn==2.1.4", "capstone>=5", "pillow"]
+dev = ["ruff==0.17.8"]  # Pinned: another version can report or format differently.
 timing = ["comtypes>=1.4; sys_platform == 'win32'"]
 
 [tool.setuptools.packages.find]
@@ -32,3 +33,26 @@ where = ["src"]
 "wl_builder" = ["page.html", "samples/*.jpg"]
 "z30_extensions.host.cloud_np3" = ["assets/*.nksc", "assets/*.npz", "presets/*.np3"]
 "z30_extensions.platform" = ["z30_120_zero_samples.json", "z30_120_fonts.json", "z30_120_extra_glyphs.json", "menu_tab_icon_*.png", "menu_tab_strip.png", "imenu_icon_*.png", "dial_icon_*.png"]
+
+# Run both checks with `python tools/lint.py`. The target version comes from requires-python, so
+# syntax that Python 3.10 cannot read is an error.
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W"]
+ignore = [
+    "E401", "E701", "E702", "E731", "E741",  # Compact style used throughout: `a; b`, `if x: y`, short names.
+    "F403", "F405",  # Star imports of the menu layout, unicorn and capstone constants.
+    "F541",  # f-strings without placeholders: the assembly templates are all f-strings.
+    "F841",  # Unused locals; about 40 old ones, mostly in QEMU scripts.
+]
+
+[tool.ruff.lint.per-file-ignores]
+# These set sys.path before they import.
+"{research,tests,tools}/**" = ["E402"]
+# Ported from Z30-Direct-ISP-Tool: kept close to the original.
+"src/z30_extensions/host/cloud_np3/{nonfc_ops,whitebox_fc}.py" = ["F401"]
+
+[tool.ruff.format]
+quote-style = "single"

@@ -4,6 +4,7 @@
 
 ## 测试 / Testing
 
+- [ ] Lint 与格式检查通过（`python tools/lint.py`）
 - [ ] 单元测试通过（`python tools/run_tests.py` 或相关子集）
 - [ ] 离线/QEMU 检查（适用时）
 - [ ] 实机验证（适用时，注明机型与固件版本）

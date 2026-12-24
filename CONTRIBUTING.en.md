@@ -109,6 +109,19 @@ def add(plan):
 
 ## Testing
 
+### Lint and format checks
+
+```powershell
+python -m pip install -e '.[dev]'
+python tools/lint.py          # the same checks as CI
+python tools/lint.py --fix    # apply the safe fixes and format the new files
+```
+
+- **Lint** (`ruff check`) covers every Python file: syntax (as Python 3.10 reads it), undefined names, unused imports and so on. The rules are under `[tool.ruff]` in `pyproject.toml`.
+- **Format** (`ruff format`) covers only the `.py` files added after the check was introduced (the base commit is `FORMAT_BASE` in `tools/lint.py`). Older files keep their layout; please do not reformat them in passing.
+- For something intentional, such as a name imported for another file, end the line with `# noqa: <rule>`.
+- C code is not checked: the built-in payloads must be reproducible byte for byte.
+
 ### Unit tests
 
 ```powershell

@@ -109,6 +109,19 @@ def add(plan):
 
 ## 测试
 
+### Lint 与格式检查
+
+```powershell
+python -m pip install -e '.[dev]'
+python tools/lint.py          # 与 CI 相同的检查
+python tools/lint.py --fix    # 自动修复，并格式化新文件
+```
+
+- **Lint**（`ruff check`）检查全部 Python 文件：语法（按 Python 3.10）、未定义的名字、未使用的导入等。规则在 `pyproject.toml` 的 `[tool.ruff]`。
+- **格式**（`ruff format`）只检查引入该检查之后新增的 `.py` 文件（基准提交是 `tools/lint.py` 的 `FORMAT_BASE`）。旧文件保持原排版，请不要顺手整篇重排。
+- 有意保留的写法（例如供其他文件导入的名字）在行尾加 `# noqa: <规则>`。
+- C 代码不检查：内置载荷要能逐字节复现。
+
 ### 单元测试
 
 ```powershell
