@@ -49,13 +49,16 @@ WL_MOD_META(
 
 /* ---- the three payloads (fx_*.c) ---------------------------------------------- */
 
-/* Their call block: {args, ctx, site, state[, data]} (modules/<name>/<name>.c). */
+/* Their call block: {args, ctx, site, state...} (modules/<name>/<name>.c). The words after
+ * state differ: skin softening and soft focus take par_for[, pipe_stage] there, film grain
+ * data, par_for, pipe_stage; 0 = not available. */
 typedef struct {
     const void *args;       /* stock encode argument block */
     const void *ctx;        /* capture context */
     uint32_t site;          /* return address of the stock encode call (call site + 5) */
     uint32_t *state;        /* settings in, status out (the built-in's menu state words) */
-    const uint8_t *data;    /* film grain only: grain_data() */
+    const uint8_t *data;    /* film grain only: grain_data(); 0 for the others (their par_for) */
+    uint32_t none[2];       /* par_for and pipe_stage: the mod runs on one core */
 } fx_call_t;
 
 uint32_t skin_soften(const fx_call_t *c);
@@ -233,7 +236,8 @@ static int make_call(fx_call_t *c, const wl_jpeg_frame_t *f, uint32_t *state) {
     c->ctx = f->raw_capture;
     c->site = g_sites[f->site];
     c->state = state;
-    c->data = g_grain_data;
+    c->data = state == g_grain ? g_grain_data : 0;
+    c->none[0] = c->none[1] = 0u;
     return 1;
 }
 

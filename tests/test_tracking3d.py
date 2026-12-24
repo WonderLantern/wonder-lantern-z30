@@ -60,7 +60,7 @@ class Tracking3dCaveTest(unittest.TestCase):
         u.mem_write(BASE, image)
         # 0xC1832000: the menu framework's state anchor, read by the skin-softening latch the cave
         # calls first in a full build (79bec10); zero = no state, the latch does nothing.
-        for a in (0xC1832000, 0xC18C7000, 0xC237C000, 0xC237D000, 0xC237E000, 0xC237F000, 0xC23AA000):
+        for a in (0xC1832000, 0xC18C7000, 0xC18EB000, 0xC237C000, 0xC237D000, 0xC237E000, 0xC237F000, 0xC23AA000):
             u.mem_map(a, 0x1000)
         u.mem_map(0x20000000, 0x80000)
         W = lambda a, v: u.mem_write(a, struct.pack('<I', v))
@@ -198,3 +198,244 @@ class Tracking3dCaveTest(unittest.TestCase):
         r = {}
         self.run_site(0, tracking=0, live=0, armed=1, result=r)     # switch OFF: nothing at all
         self.assertEqual((r['enters'], r['armed']), ([], 1))
+
+
+@unittest.skipUnless(FIRMWARE.exists() and Uc, 'needs Z_30_0120.bin and Unicorn')
+class Tracking3dModeTest(unittest.TestCase):
+    """Revision 8: the start box, the half-press and the way back from a lost subject,
+    one detection update after another on the built image."""
+    STATE = 0x20040000
+
+    @classmethod
+    def setUpClass(cls):
+        from z30_extensions.container import extract_eg
+        from z30_extensions.build import build
+        cls.stock = extract_eg(FIRMWARE.read_bytes())
+        cls.image, cls.report = build(cls.stock, 'full')
+
+    def setUp(self):
+        from z30_extensions.features.tracking3d import tracking as t
+        from z30_extensions.platform.z30_120 import BASE
+        self.t = t
+        u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        u.mem_map(BASE, (len(self.image) + 0xFFFF) & ~0xFFFF); u.mem_write(BASE, self.image)
+        for a in (0xC1832000, 0xC181F000, 0xC18C7000, 0xC18DC000, 0xC18EB000, 0xC237C000, 0xC237D000, 0xC237E000, 0xC237F000, 0xC23AA000):
+            u.mem_map(a, 0x1000)
+        u.mem_map(0x20000000, 0x80000)
+        functions = self.report['features']['tracking3d_control']['functions']
+        self.calls, self.choice, self.done = [], 1, 0
+
+        def leave(value):
+            for r in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3):
+                u.reg_write(r, 0xDEAD)
+            u.reg_write(UC_ARM_REG_R0, value); u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        def stub(address, handler):
+            def hook(uc, addr, size, _):
+                self.assertEqual(uc.reg_read(UC_ARM_REG_SP) % 8, 0, hex(addr))
+                leave(handler(uc.reg_read(UC_ARM_REG_R0)))
+            u.hook_add(UC_HOOK_CODE, hook, begin=address, end=address + 1)
+
+        def record(name, size):
+            def handler(r0):
+                self.calls.append((name,) + (struct.unpack(f'<{size}h', u.mem_read(r0, 2 * size)) if size else ()))
+                return 1
+            return handler
+        stub(int(functions['trk3d_choice'], 16) & ~1, lambda _: self.choice)
+        stub(int(functions['trk3d_get'], 16) & ~1, lambda _: self.STATE)
+        stub(t.GET_SETTING, lambda _: self.detect)
+        stub(t.ENTER_TRACKING_MODE, lambda r0: self.calls.append(('enter', u.mem_read(r0, 1)[0])) or 1)
+        stub(t.LEAVE_TRACKING, record('leave', 0))
+        stub(t.TOUCH_TRACK, record('touch', 4))
+
+        def back(uc, *_):
+            self.done += 1; uc.emu_stop()
+        u.hook_add(UC_HOOK_CODE, back, begin=t.RETURN, end=t.RETURN + 1)
+        self.now = 50000
+        self.m = dict(half=0, tracking=0, shown=0, subjects=0, live=0, flag=0, area=6, mode=2, photo=1, phase=2, frame=(0, 0, 0, 0),
+                      status=0, weak=0, new=0, centre=(0, 0))
+        self.detect = 1
+
+    def step(self, ms=100, **changes):
+        """One detection update MS later; returns the stock calls it made."""
+        t, u, m = self.t, self.u, self.m
+        self.now = (self.now + ms) & 0xFFFFFFFF; m.update(changes)
+        for a, v in ((t.MS_CLOCK, self.now), (t.AF_WORKING, m['half']), (t.TRACKING, m['tracking']), (t.BOX_SHOWN, m['shown']),
+                     (t.SUBJECTS, m['subjects']), (t.TRACKER_LIVE, m['live']), (t.TOUCH_FLAG, m['flag']), (t.FRAME_COUNT, 1)):
+            u.mem_write(a, struct.pack('<I', v))
+        u.mem_write(t.AREA_MODE, bytes((m['area'], m['mode']))); u.mem_write(t.DETECT_SELECT, bytes([m['photo']]))
+        u.mem_write(t.UI_SERVICE_PHASE, bytes([m['phase']])); u.mem_write(t.FRAMES, struct.pack('<4h', *m['frame']))
+        u.mem_write(t.MATCH_STATUS, bytes([m['status']])); u.mem_write(t.WEAK_MATCHES, struct.pack('<H', m['weak']))
+        u.mem_write(t.NEW_TEMPLATE, bytes([m['new']])); u.mem_write(t.CENTRE, struct.pack('<2i', *m['centre']))
+        self.calls.clear(); done = self.done
+        u.reg_write(UC_ARM_REG_SP, 0x20008000); u.reg_write(UC_ARM_REG_LR, 0x10000001)
+        u.emu_start(t.SITE | 1, 0, count=5000)
+        self.assertEqual(self.done, done + 1)
+        self.assertEqual(u.reg_read(UC_ARM_REG_SP), 0x20008000 - 16)
+        m['flag'] = struct.unpack('<I', u.mem_read(t.TOUCH_FLAG, 4))[0]
+        return list(self.calls)
+
+    def show_box(self):
+        calls = [c for _ in range(15) for c in self.step()]
+        self.assertEqual(calls[0], ('enter', 0))
+        self.assertEqual(self.step(shown=1), [])
+
+    def hand_over(self, frame=(2000, 1000, 2110, 1110)):
+        self.assertEqual(self.step(half=1, shown=0, tracking=1, live=1), [])
+        self.assertEqual(self.step(subjects=1), []); self.assertEqual(self.m['flag'], 1)
+        self.assertEqual(self.step(tracking=0, live=0, flag=0, frame=frame), [])
+
+    def test_the_start_box_comes_up_by_itself_and_is_not_requested_again(self):
+        self.show_box()
+        self.assertEqual([c for _ in range(30) for c in self.step()], [])
+
+    def test_a_refused_box_is_retried_once_a_second(self):
+        calls = [c for _ in range(41) for c in self.step()]         # 4.1 s, the first second waits
+        self.assertEqual(calls, [('enter', 0)] * 4)
+
+    def test_no_box_outside_photo_af_c_auto_area_or_the_shooting_screen(self):
+        for case in (dict(mode=1), dict(area=1), dict(area=4), dict(photo=0), dict(phase=0), dict(phase=3)):
+            self.setUp(); self.m.update(case)
+            self.assertEqual([c for _ in range(30) for c in self.step()], [], case)
+        self.setUp(); self.choice = 0
+        self.assertEqual([c for _ in range(30) for c in self.step()], [])
+
+    def test_plain_auto_area_tracks_without_a_hand_over(self):
+        self.detect = 0; self.show_box()
+        self.step(half=1, shown=0, tracking=1, live=1)
+        self.assertEqual([c for _ in range(10) for c in self.step(subjects=1)], [])
+        self.assertEqual(self.m['flag'], 0)
+
+    def test_a_lost_subject_is_tracked_on_from_its_last_place_and_can_come_back(self):
+        self.show_box(); self.hand_over()
+        self.step(frame=(2900, 1800, 3010, 1910))                     # it moved: centre (2955, 1855)
+        self.assertEqual(self.step(subjects=0), []); self.assertEqual(self.step(), [])
+        self.assertEqual(self.step(), [('touch', 720, 480, 2955 * 720 // 5568, 1855 * 480 // 3712)])
+        self.assertEqual([c for _ in range(5) for c in self.step()], [])          # one request a loss
+        self.assertEqual(self.step(tracking=1, live=1, flag=1), [])
+        self.step(subjects=1, tracking=0, live=0, flag=0, frame=(1000, 700, 1100, 800))     # the eye is back
+        calls = [c for _ in range(5) for c in self.step(subjects=0)]
+        self.assertEqual(calls, [('touch', 720, 480, 1050 * 720 // 5568, 750 * 480 // 3712)])
+
+    def track(self, seconds=2, **changes):
+        """The half-press tracks an object for a while."""
+        self.assertEqual(self.step(half=1, shown=0, tracking=1, live=1, subjects=0, status=0, weak=0, **changes), [])
+        self.assertEqual([c for _ in range(int(seconds * 10)) for c in self.step()], [])
+
+    def lose(self, updates=10):
+        """Weak matches somewhere else, then stock leaves tracking."""
+        self.assertEqual(self.step(weak=3, centre=(20, 20)) + self.step(weak=9) + self.step(weak=10, status=1), [])
+        return [c for _ in range(updates) for c in self.step(tracking=0, live=0)]
+
+    PLACE = ('touch', 720, 480, 100 * (720 * 256 // 170) >> 8, 60 * (480 * 256 // 110) >> 8)
+
+    def test_a_lost_object_is_tracked_again_where_it_last_matched_well(self):
+        for detect in (0, 1):
+            self.setUp(); self.detect = detect; self.show_box(); self.track(centre=(100, 60))
+            self.assertEqual(self.PLACE, ('touch', 720, 480, 423, 261))
+            self.assertEqual(self.lose(), [self.PLACE])                # one request
+            self.track(centre=(100, 60))                               # it held: the next loss counts again
+            self.assertEqual(self.lose(), [self.PLACE])
+            calls = [c for _ in range(4) for c in self.step(half=0)]   # it was tracking again when released
+            self.assertEqual(calls, [('enter', 0)])
+
+    def test_a_restarted_object_is_left_with_the_release(self):
+        self.show_box(); self.track(centre=(100, 60)); self.lose(); self.track(centre=(100, 60))
+        self.assertEqual([c for _ in range(4) for c in self.step(half=0)], [('leave',)])
+        self.assertEqual([c for _ in range(5) for c in self.step(tracking=0, live=0)], [('enter', 0)])
+
+    def test_a_restart_lost_at_once_is_not_repeated(self):
+        self.show_box(); self.track(seconds=.5, centre=(100, 60))
+        self.assertEqual(self.lose(), [self.PLACE])                    # a first quick loss is retried once
+        self.track(seconds=.5, centre=(100, 60))
+        self.assertEqual(self.lose(updates=30), [])
+        self.step(half=0); self.m.update(centre=(100, 60))             # the next half-press starts afresh
+        self.track(centre=(100, 60)); self.assertEqual(self.lose(), [self.PLACE])
+
+    def test_a_tracking_that_ends_with_good_matches_is_not_restarted(self):
+        self.show_box(); self.track(centre=(100, 60))
+        self.assertEqual([c for _ in range(20) for c in self.step(tracking=0, live=0)], [])
+
+    def test_the_place_of_an_old_or_unmatched_tracking_is_not_used(self):
+        self.show_box(); self.track(centre=(100, 60)); self.step(half=0)
+        # pressed again at once: stock has not started yet and the tracker still shows the last session
+        self.assertEqual([c for _ in range(4) for c in self.step(half=1, tracking=0, live=0, status=1, weak=10)], [])
+        self.setUp(); self.show_box(); self.track(new=1, centre=(100, 60))
+        self.assertEqual(self.lose(), [])
+        for centre in ((170, 60), (100, 110), (-1, 60)):
+            self.setUp(); self.show_box(); self.track(centre=centre)
+            self.assertEqual(self.lose(), [], centre)
+
+    def test_the_subject_af_goes_on_from_an_object(self):
+        """Tracked, handed over, then the subject is lost: the subject's place counts, not the object's."""
+        self.show_box(); self.track(centre=(100, 60)); self.hand_over()
+        calls = [c for _ in range(8) for c in self.step(subjects=0)]
+        self.assertEqual(calls, [('touch', 720, 480, 2055 * 720 // 5568, 1055 * 480 // 3712)])
+
+    def test_a_short_blink_does_not_restart_the_tracker(self):
+        self.show_box(); self.hand_over()
+        self.assertEqual(self.step(subjects=0) + self.step() + self.step(subjects=1) + self.step(subjects=0) + self.step(), [])
+
+    def test_a_press_never_handed_over_requests_nothing(self):
+        self.show_box()
+        self.step(half=1, shown=0, tracking=1, live=1)
+        self.assertEqual([c for _ in range(20) for c in self.step(tracking=0, live=0)], [])
+
+    def test_release_brings_the_box_back(self):
+        self.show_box(); self.hand_over()
+        self.assertEqual(self.step(half=0) + self.step(), [])
+        self.assertEqual(self.step(), [('enter', 0)])
+        # after a restarted tracking: leave it first (enter is refused while the AF state is 4)
+        self.setUp(); self.show_box(); self.hand_over()
+        for _ in range(4):
+            self.step(subjects=0)
+        self.step(tracking=1, live=1, flag=1)
+        calls = [c for _ in range(4) for c in self.step(half=0)]
+        self.assertEqual(calls, [('leave',)])
+        calls = [c for _ in range(5) for c in self.step(tracking=0, live=0, flag=0)]
+        self.assertEqual(calls, [('enter', 0)])
+
+    def test_a_tracking_started_with_ok_is_left_alone(self):
+        self.show_box()
+        self.assertEqual([c for _ in range(30) for c in self.step(shown=0, tracking=1, live=1)], [])
+
+    def test_leaving_the_mode_takes_the_box_away_once(self):
+        for change in ('af-s', 'off'):
+            self.setUp(); self.show_box()
+            if change == 'off':
+                self.choice = 0
+            else:
+                self.m['mode'] = 1
+            self.assertEqual(self.step(), [('leave',)])
+            self.assertEqual([c for _ in range(10) for c in self.step()], [])      # a box the user opens stays
+
+    def test_the_clock_may_wrap(self):
+        self.now = 0xFFFFFE00; self.show_box(); self.hand_over()
+        self.assertEqual(len([c for _ in range(5) for c in self.step(subjects=0)]), 1)
+
+    def test_extra_state_stays_clear_of_the_boxes_record(self):
+        from z30_extensions.features.tracking3d import boxes as tb
+        self.assertEqual(self.t.EXTRA_OFFSET, tb.HIST + 8 + 8 * tb.MAX_BOXES)
+        control = self.report['features']['tracking3d_control']
+        self.assertEqual(self.t.EXTRA_BYTES, self.t.RECOVER + 68)      # struct state of track_recover.c
+        self.assertEqual(self.t.RECOVER_OFFSET + 68, 16 + tb.STATE_BYTES + self.t.EXTRA_BYTES)
+        self.assertTrue(control['state_offset'])
+
+    def test_enhanced_af_c_reads_off_while_3d_tracking_is_on(self):
+        features = self.report['features']
+        at = lambda c, name: int(features[c]['functions'][name], 16) & ~1
+        for choice, stored, expected in ((0, 0, 1), (0, 1, 0), (1, 0, 0), (1, 1, 0)):
+            u = self.u; self.choice = choice; out = []
+            u.mem_write(0x20050000, struct.pack('<I', stored))
+            hooks = []
+            def ret(value):
+                u.reg_write(UC_ARM_REG_R0, value); u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+            hooks.append(u.hook_add(UC_HOOK_CODE, lambda *_: ret(0x20050000), begin=at('af_tracker_control', 'aftrk_get'), end=at('af_tracker_control', 'aftrk_get') + 1))
+            ensure = int(features['menu_framework']['functions']['ensure'], 16) & ~1
+            hooks.append(u.hook_add(UC_HOOK_CODE, lambda *_: ret(1), begin=ensure, end=ensure + 1))
+            u.reg_write(UC_ARM_REG_SP, 0x20008000); u.reg_write(UC_ARM_REG_LR, 0x20060001)
+            u.emu_start(at('af_tracker_control', 'aftrk_choice') | 1, 0x20060000, count=500)
+            out = u.reg_read(UC_ARM_REG_R0)
+            for h in hooks:
+                u.hook_del(h)
+            self.assertEqual(out, expected, (choice, stored))

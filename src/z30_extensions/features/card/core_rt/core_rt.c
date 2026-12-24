@@ -1057,11 +1057,11 @@ u32 core_mod_check(const char *path, u32 crc) {
 #if RT_HAS_MENU
 /*
  * The menu pages (features/card/mods_ui.py) only show text this part prepares:
- *   list page    six rows "[state] name" of MODS.LST entries
+ *   list page    rows "[state] name" of MODS.LST entries
  *   detail page  "name version" with its MODS.LST state (OK toggles it), then the
  *                mod's registered items (or "No settings")
- * Both are scrolling lists: when they do not fit, up on the first row / down on the
- * last one shows the previous / next page (core_mods_scroll, as the Photo LUT page).
+ * Both scroll as every extension list does (menu/scroll.py): the stock list moves the
+ * window, the menu code asks for the rows on the screen, so rows here are absolute.
  * Their titles are fixed (mods_ui.py): nothing is written to a title bar, which would
  * break the stock back-button drawing.
  * States: On (loaded), Off, On* (enabled, loads at the next boot), Off* (disabled,
@@ -1076,12 +1076,10 @@ u32 core_mod_check(const char *path, u32 crc) {
 #define API_STATUS  11u
 #define API_VERSION 1u
 #define META_MAGIC  0x444D4C57u             /* "WLMD" */
-#define LIST_ROWS   6u                    /* list rows on the screen */
 #define TEXT_MAX    48u                   /* UTF-8; a menu slot shows up to 24 characters */
 #define MARK_MAX    32u
 #define ITEMS       WL_MENU_MAX_ITEMS     /* items a page may register (v4: 16) */
-#define DROWS       5u                    /* detail rows on the screen */
-#define NO_SCROLL   0xFFFFFFFFu           /* core_mods_scroll: leave the key to the stock menu */
+#define NO_STEP     0xFFFFFFFFu           /* core_mods_step: leave the key to the stock menu */
 #define NO_EDIT     0xFFFFFFFFu           /* g_mods.edit: no CHOICE is being adjusted */
 #define TR_SEP      0x1Fu                 /* WL_TEXT("English", "简体", "繁體") separator */
 
@@ -1093,15 +1091,12 @@ typedef struct entry {
 } entry_t;
 
 static struct {
-    u32 len, count, top, detail, dtop;    /* top / dtop: first entry on the screen */
+    u32 len, count, detail;               /* detail: entry of the open mod page */
     u32 edit;                             /* item whose value up/down/the dial step (v6), or NO_EDIT */
     u32 lang;                             /* 0 other, 1 Simplified, 2 Traditional: read on open */
     entry_t e[RT_MAX_MODS];
     char buf[RT_MOD_LIST_BUF + 1];
-    char list[LIST_ROWS][TEXT_MAX];
-    char summary[MARK_MAX];
-    char label[DROWS][TEXT_MAX];
-    char mark[DROWS][MARK_MAX];
+    char text[TEXT_MAX];                  /* the row core_mods_text built last */
 } g_mods;
 
 static const wl_menu_page_t *g_menu[RT_MAX_MODS];     /* by registry slot - 1 */
@@ -1327,23 +1322,18 @@ static void parse(void) {
 #define T_OFF         "Off\x1f\xe5\x85\xb3\xe9\x97\xad\x1f\xe9\x97\x9c\xe9\x96\x89"
 #define T_NO_SETTINGS "No settings\x1f\xe6\x97\xa0\xe8\xae\xbe\xe7\xbd\xae\x1f\xe7\x84\xa1\xe8\xa8\xad\xe5\xae\x9a"
 
-static void build_list(void) {
+static void list_text(u32 idx, char *t) {
     char tmp[MARK_MAX];
-    if (g_mods.top >= g_mods.count) g_mods.top = 0;
-    for (u32 row = 0; row < LIST_ROWS; ++row) {
-        u32 idx = g_mods.top + row, at = 0;
-        char *t = g_mods.list[row];
-        t[0] = 0;
-        if (idx >= g_mods.count) {
-            if (!g_mods.count && !row) set_tr(t, TEXT_MAX, "No mods in MODS.LST\x1f" "MODS.LST \xe4\xb8\xad\xe6\xb2\xa1\xe6\x9c\x89\xe6\x8f\x92\xe4\xbb\xb6\x1f" "MODS.LST \xe4\xb8\xad\xe6\xb2\x92\xe6\x9c\x89\xe5\xa4\x96\xe6\x8e\x9b");
-            continue;
-        }
-        const entry_t *e = &g_mods.e[idx];
-        put(t, TEXT_MAX, &at, "[", 1u);
-        put(t, TEXT_MAX, &at, entry_state(e, tmp), MARK_MAX);
-        put(t, TEXT_MAX, &at, "] ", 2u);
-        entry_name(e, t, TEXT_MAX, &at, 0);
+    u32 at = 0;
+    if (idx >= g_mods.count) {
+        if (!g_mods.count && !idx) set_tr(t, TEXT_MAX, "No mods in MODS.LST\x1f" "MODS.LST \xe4\xb8\xad\xe6\xb2\xa1\xe6\x9c\x89\xe6\x8f\x92\xe4\xbb\xb6\x1f" "MODS.LST \xe4\xb8\xad\xe6\xb2\x92\xe6\x9c\x89\xe5\xa4\x96\xe6\x8e\x9b");
+        return;
     }
+    const entry_t *e = &g_mods.e[idx];
+    put(t, TEXT_MAX, &at, "[", 1u);
+    put(t, TEXT_MAX, &at, entry_state(e, tmp), MARK_MAX);
+    put(t, TEXT_MAX, &at, "] ", 2u);
+    entry_name(e, t, TEXT_MAX, &at, 0);
 }
 
 static const wl_menu_page_t *detail_page(const entry_t *e) {
@@ -1355,7 +1345,6 @@ static const wl_menu_page_t *detail_page(const entry_t *e) {
 /*
  * The detail page is one list: entry 0 is the mod itself ("name version", value its
  * MODS.LST state, OK toggles it), then the items the mod registered (or "No settings").
- * DROWS of them are on the screen from dtop; up/down at the ends scroll by a page.
  */
 static u32 detail_count(void) {
     if (g_mods.detail >= g_mods.count) return 0;
@@ -1363,45 +1352,43 @@ static u32 detail_count(void) {
     return 1u + (p ? p->item_count : 1u);
 }
 
-/* Item on a detail row, or -1 for the mod's own row, "No settings" and empty rows. */
+/* Item on a detail row, or -1 for the mod's own row, "No settings" and rows past the end. */
 static int row_item(const wl_menu_page_t *p, u32 row) {
-    u32 idx = g_mods.dtop + row;
-    if (!p || row >= DROWS || idx < 1u || idx > p->item_count) return -1;
-    return (int)(idx - 1u);
+    if (!p || row < 1u || row > p->item_count) return -1;
+    return (int)(row - 1u);
 }
 
-static void build_detail(void) {
+/* Label (mark 0) or value (mark 1) of a detail row. */
+static void detail_text(u32 row, u32 mark, char *t) {
     char tmp[MARK_MAX];
-    for (u32 i = 0; i < DROWS; ++i) g_mods.label[i][0] = g_mods.mark[i][0] = 0;
+    u32 at = 0;
     if (g_mods.detail >= g_mods.count) return;
     const entry_t *e = &g_mods.e[g_mods.detail];
     const wl_menu_page_t *p = detail_page(e);
-    if (g_mods.dtop >= detail_count()) g_mods.dtop = 0;
-    for (u32 row = 0; row < DROWS; ++row) {
-        u32 idx = g_mods.dtop + row, at = 0;
-        if (idx == 0u) {
-            entry_name(e, g_mods.label[row], TEXT_MAX, &at, 1);
-            set_text(g_mods.mark[row], MARK_MAX, entry_state(e, tmp));
-            continue;
-        }
-        if (!p) {
-            if (idx == 1u) set_tr(g_mods.label[row], TEXT_MAX, T_NO_SETTINGS);
-            continue;
-        }
-        int item = row_item(p, row);
-        if (item < 0) continue;
-        const wl_menu_item_t *it = &p->items[item];
-        put_tr(g_mods.label[row], TEXT_MAX, &at, it->label);
-        if (it->kind == WL_MENU_ACTION) continue;
-        u32 v = p->get(it->id, p->ctx);
-        const char *s = it->kind == WL_MENU_SWITCH ? (v ? T_ON : T_OFF)
-                        : it->options[v < it->option_count ? v : 0u];
-        int editing = g_mods.edit == (u32)item;
-        at = 0;
-        if (editing) put(g_mods.mark[row], MARK_MAX, &at, "< ", 2u);
-        put_tr(g_mods.mark[row], MARK_MAX - (editing ? 2u : 0u), &at, s);
-        if (editing) put(g_mods.mark[row], MARK_MAX, &at, " >", 2u);
+    if (row == 0u) {
+        if (mark) set_text(t, MARK_MAX, entry_state(e, tmp));
+        else entry_name(e, t, TEXT_MAX, &at, 1);
+        return;
     }
+    if (!p) {
+        if (row == 1u && !mark) set_tr(t, TEXT_MAX, T_NO_SETTINGS);
+        return;
+    }
+    int item = row_item(p, row);
+    if (item < 0) return;
+    const wl_menu_item_t *it = &p->items[item];
+    if (!mark) {
+        put_tr(t, TEXT_MAX, &at, it->label);
+        return;
+    }
+    if (it->kind == WL_MENU_ACTION) return;
+    u32 v = p->get(it->id, p->ctx);
+    const char *s = it->kind == WL_MENU_SWITCH ? (v ? T_ON : T_OFF)
+                    : it->options[v < it->option_count ? v : 0u];
+    int editing = g_mods.edit == (u32)item;
+    if (editing) put(t, MARK_MAX, &at, "< ", 2u);
+    put_tr(t, MARK_MAX - (editing ? 2u : 0u), &at, s);
+    if (editing) put(t, MARK_MAX, &at, " >", 2u);
 }
 
 static int write_list(void) {
@@ -1452,77 +1439,47 @@ u32 core_mods_open(void) {
     g_mods.edit = NO_EDIT;
     g_mods.lang = menu_language();
     reload();
-    build_list();
     return g_mods.count;
 }
 
-/* OK on a list row: 2 = open the entry's page (detail prepared), 0 = nothing. */
+/* Rows of the list (page 0; one row says so when MODS.LST is empty) or the detail page (1). */
+u32 core_mods_count(u32 page) {
+    u32 n = page ? detail_count() : g_mods.count;
+    return n ? n : 1u;
+}
+
+/* OK on a list row: 2 = open the entry's page, 0 = nothing. */
 u32 core_mods_list_action(u32 row) {
-    u32 idx = g_mods.top + row;
-    if (row >= LIST_ROWS || idx >= g_mods.count) return 0;
-    g_mods.detail = idx;
-    g_mods.dtop = 0;
+    if (row >= g_mods.count) return 0;
+    g_mods.detail = row;
     g_mods.edit = NO_EDIT;
     g_mods.lang = menu_language();
-    build_detail();
     return 2;
 }
 
-/*
- * Up on the first row / down on the last filled row when the list does not fit:
- * move the window by a page (wrapping, as the Photo LUT page) and return the row to
- * focus; NO_SCROLL leaves the key to the stock menu navigation.
- */
-static u32 scroll(u32 *top, u32 count, u32 rows, u32 row, u32 down) {
-    if (count <= rows) return NO_SCROLL;
-    if (*top >= count) *top = 0;
-    if (!down) {
-        if (row != 0u) return NO_SCROLL;
-        *top = *top >= rows ? *top - rows : (count - 1u) / rows * rows;
-        u32 left = count - *top;
-        return (left < rows ? left : rows) - 1u;
+/* Up (down 0) or down (1) on `row` of the detail page; the dial sends the same keys.
+ * While a CHOICE is being adjusted (v6) they step its value (up / the dial back =
+ * previous option) and the focus stays on `row`; otherwise NO_STEP leaves the key to
+ * the stock list, which scrolls. */
+u32 core_mods_step(u32 row, u32 down) {
+    if (g_mods.edit == NO_EDIT || g_mods.detail >= g_mods.count) return NO_STEP;
+    const wl_menu_page_t *p = detail_page(&g_mods.e[g_mods.detail]);
+    if (!p || g_mods.edit >= p->item_count || p->items[g_mods.edit].kind != WL_MENU_CHOICE) {
+        g_mods.edit = NO_EDIT;
+        return row;
     }
-    u32 left = count - *top;
-    if (row + 1u < (left < rows ? left : rows)) return NO_SCROLL;
-    *top += rows;
-    if (*top >= count) *top = 0;
-    return 0;
+    const wl_menu_item_t *it = &p->items[g_mods.edit];
+    u32 v = p->get(it->id, p->ctx), n = it->option_count;
+    v = v >= n ? 0u : down ? (v + 1u) % n : (v + n - 1u) % n;
+    p->set(it->id, v, p->ctx);
+    return row;
 }
 
-/* Up (down 0) or down (1) on `row` of the list (page 0) or the detail page (1); the dial
- * sends the same keys. While a CHOICE is being adjusted they step its value and the
- * focus stays on `row`. */
-u32 core_mods_scroll(u32 page, u32 row, u32 down) {
-    u32 r;
-    if (page == 0u) {
-        r = scroll(&g_mods.top, g_mods.count, LIST_ROWS, row, down);
-        if (r != NO_SCROLL) build_list();
-    } else if (g_mods.edit != NO_EDIT && g_mods.detail < g_mods.count) {
-        /* Adjusting a CHOICE (v6): up / the dial back = previous option, down = next. */
-        const wl_menu_page_t *p = detail_page(&g_mods.e[g_mods.detail]);
-        if (!p || g_mods.edit >= p->item_count || p->items[g_mods.edit].kind != WL_MENU_CHOICE) {
-            g_mods.edit = NO_EDIT;
-            build_detail();
-            return row;
-        }
-        const wl_menu_item_t *it = &p->items[g_mods.edit];
-        u32 v = p->get(it->id, p->ctx), n = it->option_count;
-        v = v >= n ? 0u : down ? (v + 1u) % n : (v + n - 1u) % n;
-        p->set(it->id, v, p->ctx);
-        build_detail();
-        r = row;
-    } else {
-        r = scroll(&g_mods.dtop, detail_count(), DROWS, row, down);
-        if (r != NO_SCROLL) build_detail();
-    }
-    return r;
-}
-
-/* OK on a detail row: 1 = done (texts rebuilt), 3 = MODS.LST could not be written, 0 = nothing. */
+/* OK on a detail row: 1 = done (the page draws its rows again), 3 = MODS.LST could not be written, 0 = nothing. */
 u32 core_mods_detail_action(u32 row) {
     if (g_mods.detail >= g_mods.count) return 0;
     u32 result = 0;
-    if (g_mods.dtop + row == 0u) {
+    if (row == 0u) {
         g_mods.edit = NO_EDIT;
         result = toggle(g_mods.detail) ? 1u : 3u;
         if (result == 3u) reload();     /* show what the card really holds */
@@ -1536,7 +1493,6 @@ u32 core_mods_detail_action(u32 row) {
         if (it->kind == WL_MENU_CHOICE) {
             /* v6: OK starts adjusting (up / down / the dial step it), OK again ends. */
             g_mods.edit = g_mods.edit == (u32)idx ? NO_EDIT : (u32)idx;
-            build_detail();
             return 1u;
         }
         g_mods.edit = NO_EDIT;
@@ -1544,27 +1500,30 @@ u32 core_mods_detail_action(u32 row) {
         p->set(it->id, v, p->ctx);
         result = 1u;
     }
-    build_list();
-    build_detail();
     return result;
 }
 
-/* Text for a slot: 0..5 list rows, 8 root summary, 17..21 detail labels, 24..28 detail
- * values. Never NULL. (The pages' titles are fixed: nothing is written to a title bar.) */
+/* Text for a slot: 8 root summary, 0x100 + row a list row, 0x200 + row a detail label,
+ * 0x300 + row a detail value. Never NULL, valid until the next call. (The pages' titles
+ * are fixed: nothing is written to a title bar.) */
 const char *core_mods_text(u32 which) {
-    if (which < LIST_ROWS) return g_mods.list[which];
-    if (which == 8u) {
-        u32 at = 0;
+    char *t = g_mods.text;
+    u32 row = which & 0xFFu, at = 0;
+    t[0] = 0;
+    switch (which >> 8) {
+    case 0:
+        if (row != 8u) break;
         if (core_api_table[API_STATUS] & WL_CORE_STATUS_CRASH_SKIP) {
-            set_text(g_mods.summary, MARK_MAX, "Safe mode");
+            set_text(t, MARK_MAX, "Safe mode");
         } else {
-            put_u(g_mods.summary, MARK_MAX, &at, core_api_table[9]);
-            put(g_mods.summary, MARK_MAX, &at, " on", 3u);
+            put_u(t, MARK_MAX, &at, core_api_table[9]);
+            put(t, MARK_MAX, &at, " on", 3u);
         }
-        return g_mods.summary;
+        break;
+    case 1: list_text(row, t); break;
+    case 2: detail_text(row, 0, t); break;
+    case 3: detail_text(row, 1, t); break;
     }
-    if (which >= 17u && which < 17u + DROWS) return g_mods.label[which - 17u];
-    if (which >= 24u && which < 24u + DROWS) return g_mods.mark[which - 24u];
-    return "";
+    return t;
 }
 #endif

@@ -44,6 +44,7 @@ OP_ABORT = 0x9FF5
 OP_READ = 0x9FF6
 OP_TRACE = 0x9FF7
 OP_REMOTE = 0x9FF8
+OP_STORE = 0x9FFA
 
 REMOTE_SET = 0x10306A60     # (value): [0xC18CA824+0x14] = value
 REMOTE_ENTER = 0x103924F6   # stock connection-kind-3 handler: set-up calls, then REMOTE_SET(1)
@@ -126,7 +127,7 @@ def _alloc_cstr(plan, text):
     return plan.alloc(text.encode('ascii') + b'\x00')
 
 
-def add(plan, trace=None, trace_window=None, remote_lv=False):
+def add(plan, trace=None, trace_window=None, remote_lv=False, store=False):
     """Install PTP file push/pull operations into a card-build Plan.
 
     Optional `trace=(buf_addr, buf_size)` also exposes 0x9FF7 ReadTrace(offset, max_len)
@@ -134,7 +135,11 @@ def add(plan, trace=None, trace_window=None, remote_lv=False):
     `remote_lv=True` also exposes 0x9FF8 SetRemoteMode(mode) (see the module docstring).
     `trace_window=addr` instead names two words {base, size} that the feature fills
     at run time (a buffer from the memory pool); size 0 serves no data.
+    `store=True` (needs trace_window) also exposes 0x9FFA WriteWindow(offset) with a data phase from the
+    host: it writes into that same buffer, never outside it.
     """
+    if store and trace_window is None:
+        raise ValueError('store needs trace_window')
     if trace is not None and trace_window is not None:
         raise ValueError('Pass either trace or trace_window')
     state = plan.alloc(bytes(STATE_BYTES))
@@ -145,7 +150,8 @@ def add(plan, trace=None, trace_window=None, remote_lv=False):
     w_tmp_tbl = plan.alloc(struct.pack(f'<{len(w_tmp_ptrs)}I', *w_tmp_ptrs))
     r_tbl = plan.alloc(struct.pack(f'<{len(r_ptrs)}I', *r_ptrs))
 
-    f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items() if name != 'remote' or remote_lv}
+    sizes = dict(SIZES, **(dict(wrapper=SIZES['wrapper'] + 24, store_pre=96, store_data=160) if store else {}))
+    f = {name: plan.alloc(bytes(size)) for name, size in sizes.items() if name != 'remote' or remote_lv}
 
     # 7-word stock PTP operation records:
     #   (opcode, kind [1=no-data/data-in, 0=data-out], 0, data_out_getter, pre_cb, data_cb, post_cb)
@@ -159,6 +165,9 @@ def add(plan, trace=None, trace_window=None, remote_lv=False):
     rec_remote = (plan.alloc(struct.pack('<7I', OP_REMOTE, 1, 0, 0, f['remote'] | 1, f['idle'] | 1, f['idle'] | 1))
                   if remote_lv else None)
 
+    rec_store = (plan.alloc(struct.pack('<7I', OP_STORE, 0, 0, DATA_OUT_GETTER,
+                                        f['store_pre'] | 1, f['store_data'] | 1, f['idle'] | 1)) if store else None)
+
     call = lambda name: n(f[name])
     codes = {}
 
@@ -170,7 +179,9 @@ def add(plan, trace=None, trace_window=None, remote_lv=False):
                      if remote_lv else '')
     if trace_branch:
         trace_branch = trace_branch.replace('bne stock', 'bne c6')
+    store_branch = f'movw r1,#{OP_STORE}; cmp r0,r1; bne c0; {c("r0", rec_store)} bx lr; c0:' if store else ''
     codes['wrapper'] = f'''
+        {store_branch}
         movw r1,#{OP_BEGIN};  cmp r0,r1; bne c1; {c('r0', rec_begin)}  bx lr;
     c1: movw r1,#{OP_CHUNK};  cmp r0,r1; bne c2; {c('r0', rec_chunk)}  bx lr;
     c2: movw r1,#{OP_COMMIT}; cmp r0,r1; bne c3; {c('r0', rec_commit)} bx lr;
@@ -448,6 +459,40 @@ def add(plan, trace=None, trace_window=None, remote_lv=False):
     else:
         codes['read_trace'] = 'movs r0,#0; bx lr;'
 
+    # 0x9FFA WriteWindow(offset): copy the data phase into the window, whole or not at all
+    if store:
+        codes['store_pre'] = f'''
+        push {{r4,lr}}; sub sp,#8; mov r4,r1;
+        ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#1; blo sp_bad;
+        ldr r0,[r4,#12]; {c('r1', trace_window)} ldr r1,[r1,#4]; cmp r0,r1; bhs sp_bad;
+        movs r0,#1; add sp,#8; pop {{r4,pc}};
+    sp_bad:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; movw r1,#{INVALID_PARAMETER};
+        mov r0,r4; {n(RESPOND)}
+        movs r0,#0; add sp,#8; pop {{r4,pc}};
+        '''
+        codes['store_data'] = f'''
+        push {{r4-r8,lr}}; sub sp,#8; mov r4,r1;
+        {n(DATA_BUFFER)} mov r6,r0;
+        {n(DATA_HEADER)} ldr r7,[r0];
+        movw r1,#{INCOMPLETE};
+        cmp r7,#12; bls sd_resp;
+        subs r7,#12;
+        ldr r5,[r4,#12]; {c('r8', trace_window)} ldr r0,[r8,#4];
+        cmp r5,r0; bhs sd_bad;
+        sub r0,r0,r5; cmp r7,r0; bhi sd_bad;
+        ldr r0,[r8]; add r0,r0,r5;
+    sd_cp:
+        ldrb r3,[r6],#1; strb r3,[r0],#1; subs r7,#1; bne sd_cp;
+        dmb;
+        movw r1,#{OK}; b sd_resp;
+    sd_bad:
+        movw r1,#{INVALID_PARAMETER};
+    sd_resp:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(RESPOND)}
+        movs r0,#0; add sp,#8; pop {{r4-r8,pc}};
+        '''
+
     # 0x9FF8 SetRemoteMode(mode): 0 clear, 1 flag only, 2 stock enter handler
     if remote_lv:
         codes['remote'] = f'''
@@ -468,7 +513,7 @@ def add(plan, trace=None, trace_window=None, remote_lv=False):
 
     for name, src in codes.items():
         clean = '\n'.join(line.split('//', 1)[0].strip() for line in src.splitlines() if line.split('//', 1)[0].strip())
-        plan.put(f[name], assemble(clean, f[name], SIZES[name]))
+        plan.put(f[name], assemble(clean, f[name], sizes[name]))
 
     actual = plan.image.read(LOOKUP, len(LOOKUP_PROLOGUE))
     if actual != LOOKUP_PROLOGUE:
@@ -479,7 +524,8 @@ def add(plan, trace=None, trace_window=None, remote_lv=False):
     plan.features['ptp_xfer'] = dict(
         opcodes=dict(begin=hex(OP_BEGIN), chunk=hex(OP_CHUNK), commit=hex(OP_COMMIT),
                      abort=hex(OP_ABORT), read=hex(OP_READ),
-                     **(dict(remote=hex(OP_REMOTE)) if remote_lv else {}),),
+                     **(dict(remote=hex(OP_REMOTE)) if remote_lv else {}),
+                     **(dict(store=hex(OP_STORE)) if store else {})),
         state=hex(state),
         write_targets={i: dict(name=name, dst=dst, tmp=tmp) for i, (name, dst, tmp) in enumerate(WRITE_TARGETS)},
         read_targets={i: dict(name=name, path=path) for i, (name, path) in enumerate(READ_TARGETS)},

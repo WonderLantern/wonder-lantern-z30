@@ -24,80 +24,28 @@ up/down rows) are copied with one more entry, and the searches over them count 4
 """
 import struct
 from ...assembly import assemble, constant as c, invoke as n, jump
-from ..menu.ui import list_top
+from ..menu.layout import EMPTY_SLOT
+from ..menu.page import ListPage, Option, Save
 from ..menu.slots import BLOCKS
 
 PAGE_INDEX = 977   # 970-973 categories, 974 status, 975 film grain, 976 photo LUT / Free Wi-Fi
 ROWS = 3           # OFF, Fn1, Fn2: the row number is the button number
-LABEL_SLOT, MARK_SLOT = BLOCKS['fnkey'][0], BLOCKS['fnkey2'][0]
-TITLE_SLOT, ROOT_SLOT = BLOCKS['fnkey3'][0], BLOCKS['fnkey3'][0] + 1
-CURRENT_SLOT = BLOCKS['fnkey4'][0]
 MAGIC = 0x4B464C57  # WLFK
 TITLE = ('Fn zebra key', ('Fn键切换高光', 'Fn鍵切換高光'))
-SIZES = dict(fnkey_get=96, fnkey_labels=384, fnkey_open=160, fnkey_action=384,
-             fnkey_save=640, fnkey_restore=640, fnkey_close=128)
+# Never shown: no menu row opens it. It holds the state and its record.
+PAGE = ListPage('fnkey', PAGE_INDEX, TITLE, map(Option, ('OFF', 'Fn1', 'Fn2')), slots=(EMPTY_SLOT, EMPTY_SLOT),
+                state_bytes=448, save=Save(MAGIC, 'WL-FNKEY.CFG', enabled_max=2, options=dict(restore_enabled=True)))
 
 
-
-def prepare(plan, f, resources, allocation_size, star=False, hidden=False):
-    for name, size in SIZES.items():
-        f[name] = plan.alloc(bytes(size))
-    page_offset, state_offset = allocation_size, allocation_size + 44
-    strings = {k: resources.alloc(v) for k, v in dict(off='OFF', fn1='Fn1', fn2='Fn2', empty='', mark='*').items()}
-    strings['title'] = resources.alloc(TITLE[0], TITLE[1])
-    labels = plan.alloc(struct.pack('<3I', strings['off'], strings['fn1'], strings['fn2']))
-    path = plan.alloc(b'A:\\WL-FNKEY.CFG\0')
-    call = lambda name: n(f[name])
-    from ..sound.settings import settings_code
-    persistence = settings_code(f, path, state_get='fnkey_get', close='fnkey_close',
-        magic=MAGIC, enabled_offset=8, selected_offset=0, fd_offset=4,
-        enabled_max=ROWS - 1, selected_max=ROWS - 1, load_sound=False, restore_enabled=True,
-        extra_offset=12 if star else None, extra_max=2)
-    codes = {new: persistence[old] for old, new in (
-        ('save_settings', 'fnkey_save'), ('restore_settings', 'fnkey_restore'),
-        ('settings_close', 'fnkey_close'))}
-    codes['fnkey_get'] = f'''push {{r4,lr}};{call('get')}cmp r0,#0;beq done;
-        {c('r1',state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'''
-    codes['fnkey_labels'] = f'''push {{r4-r6,lr}};
-        {c('r0',strings['title'])}movs r1,#{TITLE_SLOT};movs r2,#0;{call('text')}
-        {c('r0',strings['title'])}movs r1,#{ROOT_SLOT};movs r2,#0;{call('text')}
-        {call('fnkey_get')}movs r4,#0;cmp r0,#0;beq ready;ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;
-        ready:movs r5,#0;
-        loop:{c('r0',labels)}ldr r0,[r0,r5,lsl #2];add r1,r5,#{LABEL_SLOT};movs r2,#0;{call('text')}
-        {c('r0',strings['empty'])}cmp r5,r4;bne put;{c('r0',strings['mark'])}
-        put:add r1,r5,#{MARK_SLOT};movs r2,#0;{call('text')}
-        adds r5,#1;cmp r5,#{ROWS};bne loop;
-        {c('r0',labels)}ldr r0,[r0,r4,lsl #2];movs r1,#{CURRENT_SLOT};movs r2,#0;{call('text')}
-        movs r0,#0;pop {{r4-r6,pc}};'''
-    codes['fnkey_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}
-        movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
-        {call('get')}{c('r1',page_offset)}add r0,r0,r1;
-        FNKEY_IDS;ldr r1,[r1];{n(0x1045d54c)}
-        done:movs r0,#0;pop {{r4,pc}};'''
-    codes['fnkey_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
-        ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{ROWS - 1};bhi done;
-        {call('fnkey_get')}cmp r0,#0;beq done;str r5,[r0];dmb ish;
-        {call('fnkey_save')}cmp r0,#1;beq root;
-        mov r0,r4;{call('show_error')}b done;
-        root:mov r0,r4;{call('page_return')}
-        done:movs r0,#0;pop {{r4-r6,pc}};'''
-    if star or hidden:
-        # Hidden page. Its label, mark and title slots belong to the visible starlight,
-        # pre-capture and Live Photo pages.
-        codes['fnkey_labels'] = 'movs r0,#0;bx lr;'
-    return dict(page_offset=page_offset, state_offset=state_offset,
-                allocation_size=state_offset + 448, codes=codes)
+def prepare(plan, f, resources, allocation_size, star=False):
+    return PAGE.prepare(plan, f, resources, allocation_size,
+                        save_options=dict(extra_offset=12, extra_max=2) if star else None)
 
 
 def finish(plan, f, extension, identifiers):
-    ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
-    extension['codes']['fnkey_open'] = extension['codes']['fnkey_open'].replace('FNKEY_IDS;', c('r1', ids))
-    for name, source in extension['codes'].items():
-        plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['fn_zebra_control'] = dict(
-        default=0, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
-        state_offset=extension['state_offset'], settings_file='WL-FNKEY.CFG',
-        functions={k: hex(f[k] | 1) for k in SIZES}, physical_verified=False)
+        PAGE.finish(plan, f, extension, identifiers), default=0, settings_file='WL-FNKEY.CFG',
+        physical_verified=False)
 
 
 # --- stock Fn lists, overview and press ------------------------------------------

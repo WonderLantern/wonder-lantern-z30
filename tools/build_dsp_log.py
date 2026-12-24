@@ -18,6 +18,9 @@ See docs/subject-detect-research.md.
 
 Usage:
   build_dsp_log.py --card --source Z_30_0120.bin --output OUTDIR [--expect-id 0xF9EB127C]
+  build_dsp_log.py --card --ring --source Z_30_0120.bin --resident-dir KIT --output OUTDIR   (screen_test.py)
+  build_dsp_log.py --card --inject --source Z_30_0120.bin --resident-dir KIT --output OUTDIR   (inject_test.py)
+    ... --inject --model research/detect/face/runs/RUN ...   (fusion.py)
   build_dsp_log.py --source Z_30_0120.bin --output OUTDIR
 """
 import argparse, json, subprocess, sys, tempfile
@@ -36,7 +39,7 @@ def research_features():
 def build_card(a):
     from z30_extensions import card
     from z30_extensions.container import extract_eg
-    from z30_extensions.features.research import dsp_log
+    from z30_extensions.features.research import dsp_inject, dsp_log
     eg = extract_eg(a.source.read_bytes())
     if a.resident_dir:
         resident = card.load_resident(a.resident_dir / 'EG209020.BIN', a.resident_dir / 'EG209020.json')
@@ -47,7 +50,8 @@ def build_card(a):
     patch_path = a.output / 'Z30' / 'WL.PATCH'
     if patch_path.exists() and not a.force:
         sys.exit(f'Refusing to overwrite {patch_path} (pass --force)')
-    patch, features = dsp_log.build_patch(eg, resident)
+    model = [(a.model / name).read_bytes() for name in ('face.qnn', 'fusion.bin')] if a.model else ()
+    patch, features = dsp_inject.build_patch(eg, resident, model, a.add) if a.inject else dsp_log.build_patch(eg, resident, dsp_log.logger_blob(*(dsp_log.RING if a.ring else ())))
     blob = card.pack(patch)
     patch_path.parent.mkdir(parents=True, exist_ok=True)
     patch_path.write_bytes(blob)
@@ -93,8 +97,16 @@ def main():
     p.add_argument('--resident-dir', type=Path, help='build output of the resident EG on the camera')
     p.add_argument('--expect-id', type=lambda s: int(s, 0), help='fail unless the resident id is this')
     p.add_argument('--no-zmod', action='store_true', help='flash build: EG only')
+    p.add_argument('--ring', action='store_true', help='card patch: keep the newest frames (read_dsp_log.py --follow)')
+    p.add_argument('--inject', action='store_true', help='card patch: test pictures instead of the log (inject_test.py)')
+    p.add_argument('--add', action='store_true', help='with --model: our detector adds its faces from power-on, not only once fusion.py says so')
+    p.add_argument('--model', type=Path, help='with --inject: a folder under research/detect/face/runs whose detector is to work beside the stock one (fusion.py)')
     p.add_argument('--force', action='store_true')
     a = p.parse_args()
+    if a.model and not a.inject:
+        p.error('--model goes with --inject')
+    if a.add and not a.model:
+        p.error('--add goes with --model')
     (build_card if a.card else build_flash)(a)
 
 

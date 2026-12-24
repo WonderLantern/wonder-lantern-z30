@@ -34,34 +34,17 @@ class PresetTest(unittest.TestCase):
         self.assertIn('iso-double-click', resolve_presets('full')[1])
 
     def test_slots_are_owned_and_free(self):
-        from z30_extensions.features.menu.slots import BLOCKS, STOCK_SLOTS, shared_choice
+        from z30_extensions.features.menu.slots import BLOCKS, SHARED_POOLS, STOCK_SLOTS
         from z30_extensions.features.photo import af_tracker_ui as aft, level_ui as lvl
-        # own: root label and current value; shared with Enhanced AF-C: title, labels, marks
+        # own: root label and current value; title, labels and marks are the ring of every page
         own = {BLOCKS['isodbl_root'][0], BLOCKS['isodbl_value'][0]}
-        self.assertEqual({idu.ROOT_SLOT, idu.CURRENT_SLOT}, own)
-        self.assertEqual((idu.TITLE_SLOT, idu.LABEL_SLOT, idu.MARK_SLOT), shared_choice('isodbl'))
-        self.assertEqual((aft.TITLE_SLOT, aft.LABEL_SLOT, aft.MARK_SLOT), shared_choice('aftrk'))
-        self.assertEqual((lvl.TITLE_SLOT, lvl.LABEL_SLOT, lvl.MARK_SLOT), shared_choice('level'))
-        roots = {aft.ROOT_SLOT, aft.CURRENT_SLOT, lvl.ROOT_SLOT, lvl.CURRENT_SLOT}
+        self.assertEqual({idu.PAGE.ROOT_SLOT, idu.PAGE.CURRENT_SLOT}, own)
+        roots = {slot for ui in (aft, lvl) for slot in (ui.PAGE.ROOT_SLOT, ui.PAGE.CURRENT_SLOT)}
+        shared = {idu.PAGE.TITLE_SLOT, *idu.PAGE.LABEL_SLOTS, *idu.PAGE.MARK_SLOTS}
         self.assertFalse(own & roots)
-        shared = {idu.TITLE_SLOT, *range(idu.LABEL_SLOT, idu.LABEL_SLOT + 2), *range(idu.MARK_SLOT, idu.MARK_SLOT + 2)}
         self.assertFalse(shared & (own | roots))
+        self.assertLessEqual(shared, set(SHARED_POOLS['page_rows']['slots']))
         self.assertFalse(STOCK_SLOTS & own)
-
-    def test_shared_pages_write_their_labels_when_opened(self):
-        import inspect
-        from z30_extensions.features.photo import af_tracker_ui as aft, level_ui as lvl
-        for mod, key in ((idu, 'isodbl'), (aft, 'aftrk'), (lvl, 'level')):
-            src = inspect.getsource(mod.prepare)
-            # Opening the page ensures the state block exists, then writes the shared title / labels / marks ...
-            open_src = re.search(rf"codes\['{key}_open'\] = f'''(.*?)'''", src, re.S).group(1)
-            self.assertLess(open_src.index("{call('ensure')}"), open_src.index(f"{{call('{key}_page_labels')}}"), key)
-            self.assertLess(open_src.index(f"{{call('{key}_page_labels')}}"), open_src.index('0x1045f732'), key)
-            # ... and the framework refresh (every page's {key}_labels) leaves them alone (v106: the
-            # level page showed ISO x2's choices because the refresh ended with isodbl_labels).
-            refresh = re.search(rf"codes\['{key}_labels'\] = f'''(.*?)'''", src, re.S).group(1)
-            for slot in ('TITLE_SLOT', 'LABEL_SLOT', 'MARK_SLOT'):
-                self.assertNotIn(slot, refresh, (key, slot))
 
     def test_photo_category_row(self):
         from z30_extensions.features.menu.framework import CATEGORIES

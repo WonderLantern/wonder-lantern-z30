@@ -116,7 +116,7 @@ def main():
         assert word(state + gyro['state_offset']) == gyro_ui.STANDARD, 'a fresh state must read Standard'
         activate(root, control, row); assert current() == page
         assert shown(slots['title']) == local('Gyro e-VR'), shown(slots['title'])
-        assert [shown(slots['label'] + i) for i in range(gyro_ui.ROWS)] == [local(t) for t in gyro_ui.LABELS]
+        assert [shown(slots['label'] + i) for i in range(gyro_ui.PAGE.ROWS)] == [local(t) for t in gyro_ui.LABELS]
         frame('02-page')
         for attempt in range(3):
             touch(675, 28)
@@ -131,8 +131,8 @@ def main():
             assert (magic, reserved, selected, check) == (gyro_ui.MAGIC, 0, value, ~(gyro_ui.MAGIC ^ value) & 0xffffffff)
             frame(f'03-selected-{value}')
             activate(root, control, row); assert current() == page
-            marks = [shown(slots['value'] + i) for i in range(gyro_ui.ROWS)]
-            assert marks == ['*' if i == value else '' for i in range(gyro_ui.ROWS)], marks
+            marks = [shown(slots['value'] + i) for i in range(gyro_ui.PAGE.ROWS)]
+            assert marks == ['*' if i == value else '' for i in range(gyro_ui.PAGE.ROWS)], marks
             frame(f'04-marker-{value}')
             for attempt in range(3):
                 touch(675, 28)

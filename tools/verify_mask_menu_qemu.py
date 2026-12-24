@@ -216,16 +216,13 @@ def main():
                 frame('category-'+key)
                 if key=='sound':
                     sound_ids=sound['control_identifiers'][str(item['page_index'])]
-                    activate(target,sound_ids[1],1)
-                    files=state+sound['page_offsets']['956'];assert current()==files
-                    assert word(files+4)==target
+                    picker=report['features']['choice_picker'];choices=state+picker['page_offset']
+                    activate(target,sound_ids[1],1);assert current()==choices
+                    assert word(choices+4)==target
                     frame('sound-files')
                     back();assert current()==target
-                    activate(target,sound_ids[0],0)
-                    switches=state+sound['page_offsets']['957'];assert current()==switches
-                    assert word(switches+4)==target
-                    switch_ids=sound['control_identifiers']['957']
-                    activate(switches,switch_ids[0],0);assert current()==target
+                    activate(target,sound_ids[0],0);assert current()==choices
+                    activate(choices,picker['controls'][0],0);assert current()==target
                     assert word(state+36)==0
                     frame('sound-off-returned')
                 back();assert current()==root

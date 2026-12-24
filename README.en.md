@@ -9,7 +9,6 @@
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/platform-Nikon%20Z30%20C%201.20-black?style=flat-square" alt="Platform: Nikon Z30 C 1.20">
-  <img src="https://img.shields.io/badge/QQ%E7%BE%A4-1134317265-12b7f5?style=flat-square" alt="QQ群 1134317265">
 </p>
 
 # Wonder Lantern Z30
@@ -23,10 +22,6 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 > [!TIP]
 > ### 📖 [GUI packaging tutorial →](docs/gui-tutorial.en.md) · 🎨 [Photo LUT tutorial (ZH) →](docs/lut-tutorial.md) · 🌈 [Cloud Color (.NP3) guide (ZH) →](docs/cloud-color.md) · 🔊 [Custom shutter sound tutorial (ZH) →](docs/shutter-sound-tutorial.md)
 > New here? Follow it step by step: download the packaging program → select your SD card to auto-check the loader → build and flash the loader / write the feature card file. The program also has **Photo LUT** (34 curated 3D LUTs, or your own `.cube`), **Cloud Color** (16 Nikon Imaging Cloud recipes, or your own `.NP3`), both with a preview on photos, and **Shutter sound**.
-
-> [!NOTE]
-> ### 💬 Community & Support QQ Group: `1134317265`
-> Join QQ group **1134317265** to discuss usage, share LUTs/shutter sounds, report bugs, or get recovery help if something goes wrong during flashing.
 
 > [!IMPORTANT]
 > ### 💾 SD card filesystem (exFAT / FAT32)
@@ -78,10 +73,10 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 | `portrait-ui` | Photo live-view info and the i menu turn to a portrait layout when the camera is held upright and fill in on their own after a turn; off by default; touch follows the portrait layout and i-menu setting pages show upright at 2/3; the shutter, aperture and ISO slider pages turn upright too; the histogram pages show an upright histogram | [Doc](docs/portrait-ui.md) |
 | `nef-menu` | Choose the NEF compression type (lossless / compressed / uncompressed) in the extension menu, saved to `Z30/WL.CFG` | [Doc](docs/nef-compression.md), all three choices confirmed on a camera in 12-bit and 14-bit |
 | `gyro-evr` | Gyro e-VR & Gyroflow metadata: in-body gyro stabilization while recording with electronic VR on (yaw, pitch, roll, cooperates with lens VR, AF/subject boxes follow crop); Extensions menu: Standard / Enhanced / Native crop / OFF, plus an independent toggle to embed 200 Hz gyro, accelerometer and per-frame focal length / exposure metadata for Gyroflow | [Gyro e-VR](docs/gyro-evr.md) · [Gyroflow metadata](docs/imu-embedding.md) |
-| `3d-tracking` | 3D tracking: tracking started with OK or a half-press hands over to a detected person or animal (the fine subject box) as touch tracking does, also during a half-press; photo shooting menu Disable / Enable, OFF by default; **needs the AF-area mode Auto-area AF (people) or (animals)** | [Doc](docs/3d-tracking.md); research module confirmed on a camera, firmware build to be confirmed |
-| `af-frame-colour` | AF frame colours in the style of Nikon EXPEED 7 cameras (Z9, Z8, Z6III and others): the tracking and person / animal boxes are white, green when a half-press focuses and red when it does not, in AF-S and AF-C alike; the movie-mode person / animal box is white; plain auto-area AF-C frames turn green in focus; other frames unchanged; photo shooting menu Enable / Disable (Enable by default) | [Doc](docs/af-frame-colour.md); to be confirmed on a camera |
-| `af-tracker` | AF-C tracking: subject-free tracking AF after the EXPEED 7 bodies. In photo auto-area AF-C a half-press locks an image tracker on the region the camera first focused on and steers the focus point, the search window and the green zones with it, so nearer objects elsewhere do not take the focus; scenes it cannot track (flat, defocused, too dark) are left to stock AF; photo shooting menu / Focus & display: OFF / ON (zone group always 3x3) | [Doc](docs/af-tracker.md); to be confirmed on a camera |
-| `focus-lock` | Focus limit and distance scale: turning the focus ring shows an EXPEED 7-style distance scale on the photo live view (flower ... infinity, x.x m above the marker); Focus & display -> Focus limit sets the current distance as this lens's near / far limit and AF stays inside; kept per lens (serial number) in `WL-FOCUS.CFG`; lenses that report no distance (third-party) are not supported | [Doc](docs/lens-focus-lock.md); to be confirmed on a camera |
+| `3d-tracking` | 3D tracking: with photo AF-C and auto-area AF the start box comes up by itself, a half-press tracks what is in it and the box returns on release; with Auto-area AF (people) or (animals) it hands over to the eye / face and goes on tracking the object when detection loses it; a lost object is tracked again from its last place, and the box stays put while something covers it; photo shooting menu Disable / Enable, OFF by default; Enhanced AF-C is off while it is on | [Doc](docs/3d-tracking.md), confirmed on a camera |
+| `af-frame-colour` | AF frame colours in the style of Nikon EXPEED 7 cameras (Z9, Z8, Z6III and others): the tracking and person / animal boxes are white, green when a half-press focuses and red when it does not, in AF-S and AF-C alike; the movie-mode person / animal box is white; plain auto-area AF-C frames turn green in focus; other frames unchanged; photo shooting menu Enable / Disable (Enable by default) | [Doc](docs/af-frame-colour.md); in use on a camera, the AF-A frame colours are to be confirmed |
+| `af-tracker` | Enhanced AF-C: subject-free tracking AF after the EXPEED 7 bodies. In photo auto-area AF-C a half-press locks an image tracker on the region the camera first focused on and steers the focus point, the search window and the green zones with it, so nearer objects elsewhere do not take the focus; scenes it cannot track (flat, defocused, too dark) are left to stock AF; photo shooting menu / Focus & display: OFF / ON (zone group always 3x3) | [Doc](docs/af-tracker.md), confirmed on a camera |
+| `focus-lock` | Focus limit and distance scale: turning the focus ring shows an EXPEED 7-style distance scale on the photo live view (flower ... infinity, x.x m above the marker); Focus & display -> Focus limit sets the current distance as this lens's near / far limit and AF stays inside; kept per lens (serial number) in `WL-FOCUS.CFG`; lenses that report no distance (third-party) are not supported | [Doc](docs/lens-focus-lock.md), confirmed on a camera |
 | `iso-double-click` | Double press of the body ISO button on the shooting screen toggles Auto ISO: ISO sensitivity auto control in photo mode, auto ISO in M in movie mode; holding ISO and turning a dial works as before; Photo -> ISO x2: Auto can turn it off (Enable by default) | [Doc](docs/iso-double-click.md); to be confirmed on a camera |
 | `focal-length` | Shows the focal length for every CPU lens in photo live view (stock: power-zoom lenses only); always on | [Doc](docs/focal-length.md), confirmed on a camera |
 | `photo-lut` | Direct-capture 3D LUTs: supports DLTP v5 `.YF4` files expanded to 64 MiB in camera (dual-core accelerated JPEG capture + EXPEED 6 MIPU 60fps live-view preview) and 1 KiB Direct-ISP hardware mode; 16 card slots (`Z30/LUT/LUT01..16.YF4`), custom labels, LUT strength (100/75/50/25%) and native 2-row Fn+dial strip. Includes **Cloud Color**: 16 `.NP3` preset slots; only one of the two can be on | [LUT tutorial (ZH)](docs/lut-tutorial.md) · [Cloud Color (ZH)](docs/cloud-color.md) |
@@ -93,7 +88,7 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 
 ¹ `wifi-5ghz` only changes the wireless country request; it does not write the camera's sales region or NVRAM. Cameras that could use 2.4 GHz channels 12 and 13 may no longer connect on them (inferred, not tested). It does not promise a 5 GHz access point from the camera itself or faster transfers, and the channels and power in use must suit local rules.
 
-² Only in card files with the eighth menu tab and the ready banner (what the GUI and `--card` build); `full` as a flashed image leaves these three out. Pre-capture and Live Photo both start on a half press and need the same photo memory, so only one can be on: turning one on turns the other off.
+² Only in card files with the eighth menu tab and the ready banner: use the GUI, or `tools/build_card.py --menu-tab` on the command line. `full` from `patch.py --card` or as a flashed image leaves these three out. Pre-capture and Live Photo both start on a half press and need the same photo memory, so only one can be on: turning one on turns the other off.
 
 ### Optional presets (not in `full`)
 
@@ -166,7 +161,7 @@ python patch.py liveview-dual m900 mtp-fast --card --patch-only --source "Z_30_0
 - `.[sound]` installs the Keystone assembler.
 - Without presets, `patch.py` shows an interactive multi-select menu covering `full`, the features above and optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
 - Card files from the GUI packaging program always have the eighth tab. Even when no selected feature has a menu page, the tab holds the Status page.
-- `tools/build_card.py` does the same with a few extra options, such as `--menu-tab` (the extension menu as an eighth tab on the left of the menu; the GUI always turns it on) and `--no-banner` (no live-view ready banner).
+- For the complete `full` the GUI builds (extension menu in the eighth tab, with Pre-capture, Live Photo and Open Gate), use `python tools/build_card.py --preset full --menu-tab --source "Z_30_0120.bin" --output "output/card"` instead. `--no-banner` drops the live-view ready banner, and these three features with it.
 - **macOS:** if you see `fail to load the dynamic library` after installation, run this in the Python environment used for building:
 
 ```bash
@@ -200,7 +195,7 @@ Without `--card` the command line writes the features straight into one complete
 
 - **Menu entry:** new features live in **Setup menu → Extensions** (Simplified Chinese 自定义菜单, Traditional 自訂選單). A sound-only build names the entry `Shutter sound`. Built with the GUI, or with `--menu-tab` on the command line, the menu is an eighth tab (lantern icon) on the left of the menu instead.
 - **Root page:** the first row is Status (whether the card file loaded, version, feature count, whether settings were saved); below it the features are grouped by purpose, each feature page inside its category page ([notes](docs/menu-framework.md#根页分类2026-11-25), Chinese).
-- **Direct rows:** Photo aspect, Photo zebra and Date stamp are also listed at the end of the photo shooting menu, and Video bitrate at the end of the video shooting menu; press up once from the first row to reach them. Direct rows show `--` on the right. These direct rows are verified in QEMU only.
+- **Direct rows:** Photo aspect, Photo zebra, Portrait UI, Date stamp, 3D tracking, AF frame colour and Enhanced AF-C are also listed at the end of the photo shooting menu, and Video bitrate at the end of the video shooting menu; press up once from the first row to reach them. Direct rows show `--` on the right.
 - **Language:** menus follow the stock **Language** setting and show Simplified Chinese, Traditional Chinese or English; other languages show English.
 - **Added glyphs:** the stock Chinese fonts only carry menu characters. The loader firmware adds every printable ASCII character, the characters the Chinese labels need, GB2312 level 1 and Big5 level 1 to the stock Chinese fonts. The glyphs are converted from Noto Sans CJK (SIL OFL 1.1). This does not provide arbitrary Chinese text input.
 - **Firmware version page:** the loader firmware adds `+WL` and the loader version after the version number on Setup → Firmware version, with or without a card. The project name, copyright and GitHub organization are the first three rows of the extension menu's Status page.
@@ -218,13 +213,13 @@ SD card root/
 
 - **Format:** 8000 Hz, mono, 16-bit signed PCM, non-empty and at most 1.08 s, with a standard 44-byte WAV header. Convert with `python tools/prepare_wav.py input.wav SHUTTER.WAV`.
 - **Trigger:** it plays for silent photos only, so the stock **Silent photography** must be on; videos and non-silent photos don't trigger it.
-- **Memory:** the selection and switch are saved to `WL-SOUND.CFG` at the card root and restored after a restart.
+- **Memory:** the selection, switch and volume are saved to `Z30/WL.CFG` on the card and restored after a restart.
 
 See the [sound notes](docs/shutter-sound.md).
 
 ### Video bitrate and slow motion
 
-Pick a profile in **Extensions → Video bitrate**. The default is High quality, saved in `WL-VIDEO.CFG`. Values in Mbps, maximum / average:
+Pick a profile in **Extensions → Video → Video bitrate**. The default is High quality, saved in `Z30/WL.CFG`. Values in Mbps, maximum / average:
 
 | High-quality mode | Stock | Balanced | High quality (default) |
 | --- | --- | --- | --- |
@@ -248,10 +243,13 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 
 | Area | Evidence |
 | --- | --- |
-| Build and unit tests | 295 unit tests pass (19 more need optional tools such as arm-none-eabi-gcc and are skipped without them); builds are byte-for-byte reproducible with zero CRC residue |
+| Build and unit tests | CI runs the unit tests before a release; builds are byte-for-byte reproducible with zero CRC residue |
 | Loader installation | Maintainer confirmed installation on Z30 C 1.20; the firmware update page still works afterwards |
 | Menus, language and added glyphs | QEMU native pages and Unicorn instruction checks; the added Chinese glyphs, the Language page (every region's list) and the firmware update page have QEMU checks and user camera confirmation |
-| Dual live view, shutter sound, M900, aspect profiles | Confirmed by users on camera |
+| Shutter sound, M900, aspect profiles | Confirmed by users on camera |
+| Custom DISP | The scopes show correctly in movie standby and while recording, confirmed by a user on camera |
+| 3D tracking, Enhanced AF-C, focus limit | Confirmed by users on camera |
+| Pre-capture, Live Photo, Open Gate, Starlight view | Each tested on camera, and so was `full` with all four; Starlight frame rates and star visibility were not recorded per level |
 | Date stamp | Five formats, four colors, glow and both portrait orientations confirmed on camera |
 | Video orientation | Camera feedback for landscape, both portrait sides and in-recording lock; no separate record for upside-down landscape |
 | Portrait UI | Layout, automatic fill-in after a turn (about 0.3–0.5 s by USB timing) and switching back and forth confirmed on camera; the release build without the diagnostic readout is confirmed separately |
@@ -259,8 +257,8 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | Photo zebra | Live view, the separate switch, pattern and threshold, and file integrity verified on camera |
 | MTP acceleration | Matches stock on 590 property-list replies, with faster queries |
 | Wi-Fi 5 GHz | A user confirmed 5 GHz connections; throughput and long-term stability untested |
-| SD card loading | The loader matches the reference implementation byte for byte in Unicorn; the resident EG's Language and firmware version pages are checked in QEMU; loading the `full` card file, recovery by removing the card, rejection of a damaged file and firmware updates are confirmed on camera; the second loader version, the category root page, the eighth tab and the ready banner are confirmed on camera, the Status page is checked in QEMU only |
-| IMU metadata | First release (v1, not released yet): 24-120p, slow motion and 4K all embed, the camera plays the clips, gyro-to-image alignment is within +4 to +7 ms; per-frame focal length, back-to-back recording and power-off while recording are verified on a camera; the embed yielding to a new recording, FAT32 splitting and others are not; every frame's exposure time: on the camera the alignment holds from 1/30 to 1/512 s without syncing, and an exposure change lands on the same frame as in the picture (measured at 60p and 120p), see the [doc](docs/imu-embedding.md#验证) |
+| SD card loading | The loader matches the reference implementation byte for byte in Unicorn; the resident EG's Language and firmware version pages are checked in QEMU; loading the `full` card file, recovery by removing the card, rejection of a damaged file and firmware updates are confirmed on camera; the category root page, the eighth tab and the ready banner are confirmed on camera |
+| Gyroflow metadata | 24-120p, slow motion and 4K all embed, the camera plays the clips, gyro-to-image alignment is within +4 to +7 ms; per-frame focal length, back-to-back recording and power-off while recording are verified on a camera; the embed yielding to a new recording, FAT32 splitting and others are not; every frame's exposure time: on the camera the alignment holds from 1/30 to 1/512 s without syncing, and an exposure change lands on the same frame as in the picture (measured at 60p and 120p), see the [doc](docs/imu-embedding.md#验证) |
 
 `camera_verified: false` in a build report means **the build script itself ran no camera test**; camera results are recorded in the feature documents.
 
@@ -279,11 +277,19 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | [Extension menu framework](docs/menu-framework.md) | Framework split from the shutter sound, category root page, Status page, eighth tab; layout plan in [menu-layout](docs/menu-layout.md) |
 | [Ready banner](docs/ready-banner.md) | Live-view banner after the card file loads, image alignment rule |
 | [NOR boot region read-out](docs/nor-dump.md) | A read-only window on `0x10000000..0x1001FFFF` inside `ptp_xfer`, the groundwork for a `SAPP`-style recovery path |
-| Boot region and the SAPP recovery path (moved to the separate `z30-sapp` repo, `docs/BOOTLOADER.md`) | Recovered from hardware: strap `0x0428201C` bit 9, `A:\SAPP*.BIN`, the 16-byte trailer (Device 3 / Model 10), load and jump |
+| [Boot region and the SAPP recovery path](https://github.com/WonderLantern/z30-sapp) (separate `z30-sapp` repo) | Recovered from hardware: strap `0x0428201C` bit 9, `A:\SAPP*.BIN`, the 16-byte trailer (Device 3 / Model 10), load and jump |
 | Feature documents | Linked from the feature table |
 | [Licenses and third-party notices](THIRD_PARTY_NOTICES.md) | Per-file licenses and asset sources |
 
 Topic documents are mostly in Chinese; this English README covers the same content as the Chinese one.
+
+## Acknowledgements
+
+Thanks to everyone who has [contributed code](https://github.com/WonderLantern/wonder-lantern-z30/graphs/contributors), [reported issues and shared ideas](https://github.com/WonderLantern/wonder-lantern-z30/issues?q=is%3Aissue) or tested on a camera.
+
+<a href="https://github.com/WonderLantern/wonder-lantern-z30/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=WonderLantern/wonder-lantern-z30&max=100" alt="Code contributors">
+</a>
 
 ## License
 
@@ -292,3 +298,12 @@ Topic documents are mostly in Chinese; this English README covers the same conte
 - **Added glyphs:** the glyphs converted from Noto fonts are under the [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt).
 - **Per-file terms:** each file's SPDX tag and the list above decide.
 - **Nikon:** nothing here grants rights to Nikon firmware, Nikon resources or trademarks.
+
+## Star history
+
+<a href="https://star-history.com/#WonderLantern/wonder-lantern-z30&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=WonderLantern/wonder-lantern-z30&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=WonderLantern/wonder-lantern-z30&type=Date" alt="Star history chart" width="600">
+  </picture>
+</a>

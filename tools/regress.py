@@ -38,7 +38,7 @@ BASELINE = TESTS / 'regress_baseline.json'
 SLOW = frozenset({
     'test_card_loader', 'test_af_log', 'test_imenu_page2', 'test_card', 'test_imu_embedding', 'test_fonts',
     'test_af_tracker_module', 'test_af_tracker_zmod', 'test_menu_framework', 'test_mod_set', 'test_mod_sdk',
-    'test_imenu_lut_name_and_freezes', 'test_level_log', 'test_cardet', 'test_ready_banner',
+    'test_imenu_lut_name_and_freezes', 'test_level_log', 'test_cardet', 'test_qnn_bench', 'test_ready_banner',
     # The card mod framework is frozen (2026-12-08, docs/card-mod-sdk-plan.md): its modules
     # stay out of --fast whatever they take.
     'test_mod_tools',

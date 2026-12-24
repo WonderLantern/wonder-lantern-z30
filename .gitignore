@@ -129,3 +129,5 @@ id_ed25519*
 # Subject-detection research dumps (tens of GB).
 /research/detect/car/data/
 /research/detect/car/runs/
+/research/detect/face/data/
+/research/detect/face/runs/

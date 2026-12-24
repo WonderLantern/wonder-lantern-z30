@@ -165,8 +165,8 @@ class LivePhotoMenuTests(unittest.TestCase):
                 fx.status = status
                 fx.call(self.fn['live_labels'])
                 problem = ui.STATUS[status] if status < len(ui.STATUS) and (row or status == ui.FAULT) else None
-                self.assertEqual(fx.slots[ui.CURRENT_SLOT], problem or ui.LABELS[row], (row, status))
-        self.assertEqual(fx.slots[ui.ROOT_SLOT], 'Live Photo')
+                self.assertEqual(fx.slots[ui.PAGE.CURRENT_SLOT], problem or ui.LABELS[row], (row, status))
+        self.assertEqual(fx.slots[ui.PAGE.ROOT_SLOT], 'Live Photo')
 
     def test_picker_highlight_is_the_row_ok_takes(self):
         fx = self.boot({})

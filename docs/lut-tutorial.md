@@ -110,4 +110,4 @@ SD 卡根目录/
 - **菜单里的名称显示乱码或被截断？**  
   相机端 LUT 名称使用 ASCII 字符显示（最多 32 字节），请使用英文字母、数字和常见符号命名。
 - **遇到其他问题或想分享好看的 LUT？**  
-  欢迎加入 QQ 交流群 **`1134317265`** 交流反馈与分享！
+  欢迎到 [GitHub Issues](https://github.com/WonderLantern/wonder-lantern-z30/issues) 交流反馈与分享！

@@ -189,11 +189,10 @@ def main():
         for fn in sorted(menu_fn):
             if fn.endswith('_labels') and fn not in ('plut_labels', 'level_labels', 'isodbl_labels'):
                 call(fn, menu_fn[fn])
-        # 6. Pages sharing Enhanced AF-C's title / label / mark slots (menu/slots.py shared_choice):
+        # 6. Settings pages share one ring of title / label / mark slots (menu/page.py's ring):
         #    the page's own writer, then the framework refresh: the shared title stays the page's.
-        from z30_extensions.features.menu.slots import shared_choice
         from z30_extensions.features.photo import af_tracker_ui, level_ui, iso_double_click_ui
-        title_slot = shared_choice()[0]
+        title_slot = af_tracker_ui.PAGE.TITLE_SLOT
         def shown(slot):
             length, ptr, _ = struct.unpack('<3I', s.remote.memory(0xc2013368 + slot * 12, 12))
             data = s.remote.memory(ptr, length * (2 if lang in (26, 27) else 1)) if length else b''
@@ -205,7 +204,7 @@ def main():
                 continue
             call(writer, menu_fn[writer])
             call(f'menu labels after {key}', menu_fn['labels'])
-            got, want = shown(title_slot), local(module.TITLE)
+            got, want = shown(title_slot), local(module.PAGE.title if isinstance(module.PAGE.title, str) else module.PAGE.title[0])
             results.append(dict(step=f'{key} shared title after refresh', got=got, want=want, completed=got == want))
             print(('PASS ' if got == want else 'FAIL ') + f'{key} title after refresh: {got!r} (want {want!r})', flush=True)
             if got != want:

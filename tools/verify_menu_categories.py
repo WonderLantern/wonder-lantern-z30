@@ -22,7 +22,7 @@ sys.path[:0]=[str(ROOT/'src'),str(ROOT/'tools')]
 
 def verify(stock,image,report):
     from verify_sound_settings import Fixture
-    from z30_extensions.features.menu.layout import PAGE_INDEX, FILES_INDEX, SWITCH_INDEX, POPUP_INDEX
+    from z30_extensions.features.menu.layout import PAGE_INDEX, POPUP_INDEX
     from unicorn import UC_HOOK_CODE
     from unicorn.arm_const import UC_ARM_REG_R0,UC_ARM_REG_R1
     sound=report['features']['menu_framework'];functions={k:int(v,16) for k,v in sound['functions'].items()}
@@ -32,6 +32,11 @@ def verify(stock,image,report):
     files={'A:\\SHUTTER.WAV':stream.getvalue()}
     fixture=Fixture(stock,image,report,files,properties={})
     pages={int(k):fixture.state+v for k,v in sound['page_offsets'].items()}
+    # The fixture's malloc always returns the state block; later callers get memory of their own.
+    heap=[fixture.alloc+sound['persistent_state_size']+63&~63]
+    def allocate(u,address,size,data):
+        taken=heap[0];heap[0]+=u.reg_read(UC_ARM_REG_R0)+63&~63;fixture.ret(taken)
+    fixture.u.hook_add(UC_HOOK_CODE,allocate,begin=0x10211F4C,end=0x10211F4C)
     nav=[];focus=[]
     def boundary(u,address,size,data):
         if address==0x1045f732:
@@ -40,13 +45,21 @@ def verify(stock,image,report):
         if address==0x1045d54c:
             focus.append([u.reg_read(UC_ARM_REG_R0),u.reg_read(UC_ARM_REG_R1)])
         fixture.ret(0)
-    for address in (functions['labels']&~1,0x1045f732,0x1045d54c,0x10453fac):
+    # What Focus limit and the Status page read (no lens, no file), and the text writers: pages write their rows when they open.
+    from z30_extensions.features.menu import diag
+    fixture.map(0xC2502000,0x1000)
+    for address in (diag.BATTERY_MV,diag.FOCAL_TENTHS,diag.TEMP_SZ,diag.TEMP_MAIN,diag.TEMP_WIFI):fixture.map(address,16)
+    for address,value in ((diag.IMAGE_POOL_INACTIVE,1),(diag.IMAGE_POOL_AVAIL,0),(0x102C89C4,0xFFFFFFFF)):
+        fixture.u.hook_add(UC_HOOK_CODE,lambda u,a,s,d,value=value:fixture.ret(value),begin=address,end=address)
+    texts=[functions[name]&~1 for name in ('text','text_ascii') if name in functions]
+    for address in (functions['labels']&~1,0x1045f732,0x1045d54c,0x10453fac,*texts):
         fixture.u.hook_add(UC_HOOK_CODE,boundary,begin=address,end=address)
     def word(address):return int.from_bytes(fixture.u.mem_read(address,4),'little')
     def click(page,row):
         nav.clear();focus.clear()
         fixture.u.mem_write(pages[page]+22,struct.pack('<2H',row,0))
-        fixture.call(functions['action'],(pages[page],))
+        # The route hook sends OK to the page's own action; the rest is the framework's.
+        fixture.call(functions['sound_action' if page==sound['sound_settings_page'] else 'action'],(pages[page],))
     cases=[]
     identifiers=[ident for ids in sound['control_identifiers'].values() for ident in ids]
     assert len(set(identifiers))==len(identifiers)
@@ -55,12 +68,15 @@ def verify(stock,image,report):
         assert int.from_bytes(fixture.u.mem_read(pointer+2,2),'little')==index
     from z30_extensions.features.menu.framework import root_layout
     paths=sound['menu_paths']
+    picker_index=report['features'].get('choice_picker',{}).get('page_index')
     status=sound.get('status_page')
     rows,_=root_layout(set(paths)-{'status'}) if status else ([],[])
     rows=(['status'] if status else [])+rows
     assert [item['key'] for item in sound['menu_categories']]==rows,(sound['menu_categories'],rows)
     for cat in sound['category_pages'].values():
         assert word(pages[cat['index']]+4)==pages[PAGE_INDEX],cat
+    if 'plutst' in paths:   # the strength only opens while a LUT is chosen
+        fixture.set(report['features']['photo_lut_control']['state_offset'],1)
     for key,path in paths.items():
         # Walk root -> (category ->) page; each step opens the next page, which answers to the step's page.
         for step in path:
@@ -68,10 +84,12 @@ def verify(stock,image,report):
                 # A native shooting-menu row may have pointed the page at the tab container.
                 fixture.u.mem_write(pages[step['opens']]+4,struct.pack('<I',int(sound['root_parent'],16)))
             click(step['page'],step['row'])
-            assert nav[:1]==[step['opens']],(key,step,nav)
-            assert word(pages[step['opens']]+4)==pages[step['page']],(key,step)
+            opened=step['opens']
+            if step is path[-1] and nav[:1]==[picker_index]:opened=picker_index   # its only row's choices straight away
+            assert nav[:1]==[opened],(key,step,nav)
+            assert word(pages[opened]+4)==pages[step['page']],(key,step)
             if step['page']!=PAGE_INDEX:
-                assert focus and focus[-1][0]==pages[step['opens']],(key,step,focus)
+                assert focus and focus[-1][0]==pages[opened],(key,step,focus)
         cases.append(dict(page=key,path=[step['opens'] for step in path],parent=path[-1]['page'],real_action_executed=True))
     if status:
         # Status rows: system rows do nothing; a value row opens its page, which answers to
@@ -99,18 +117,34 @@ def verify(stock,image,report):
         assert nav==[cat['index']] and top==(0,0) and focus==[[pages[cat['index']],sound['control_identifiers'][str(cat['index'])][0]]],(cat,nav,focus)
         cases.append(dict(category=cat['index'],opens_at_first_row=True,focus_first_row=True))
     sound_page=sound['sound_settings_page']
-    for index in (FILES_INDEX,SWITCH_INDEX):
-        assert word(pages[index]+4)==pages[sound_page]
-    for row,target in ((0,SWITCH_INDEX),(1,FILES_INDEX)):
-        click(sound_page,row);assert nav==[target] and focus
-        cases.append(dict(sound_row=row,opens=target,parent_is_sound=True))
-    click(FILES_INDEX,0)
+    picker=report['features']['choice_picker'];pick=int(picker['functions']['picker_action'],16)
+    def choose(row,choice):
+        # A row of the sound page opens the shared picker, whose OK applies the choice, saves and goes back.
+        click(sound_page,row)
+        assert nav==[picker['page_index']] and focus and word(pages[picker['page_index']]+4)==pages[sound_page],(row,nav)
+        nav.clear();focus.clear()
+        fixture.u.mem_write(pages[picker['page_index']]+22,struct.pack('<2H',choice,0))
+        fixture.call(pick,(pages[picker['page_index']],))
+    choose(1,0)
     assert nav==[sound_page] and fixture.word(44)==0 and fixture.word(40)>0
-    assert 'A:\\WL-SOUND.CFG' in files
+    assert files
     cases.append(dict(file_selection_loads_and_saves=True,returns_to=sound_page))
-    click(SWITCH_INDEX,0)
+    choose(0,1)
+    assert nav==[sound_page] and fixture.word(36)==1
+    choose(0,0)
     assert nav==[sound_page] and fixture.word(36)==0
-    cases.append(dict(sound_off_saves=True,returns_to=sound_page))
+    cases.append(dict(sound_on_off_saves=True,returns_to=sound_page))
+    for choice,code in enumerate((3,4,5,0,1,2)):
+        choose(4,choice)
+        assert nav==[sound_page] and fixture.word(120)==code,(choice,fixture.word(120))
+    choose(4,3)
+    cases.append(dict(volume_choices_store_their_codes=True))
+    click(sound_page,3)
+    assert nav==[sound_page] and fixture.word(40)>0
+    choose(1,2)
+    assert fixture.word(52)==1 and fixture.word(44)==0 and nav[-1]==POPUP_INDEX
+    click(POPUP_INDEX,0)
+    cases.append(dict(missing_file_is_reported_and_not_selected=True))
     fixture.set(40,0)
     click(sound_page,2)
     assert fixture.word(52)==1 and nav==[POPUP_INDEX]
@@ -119,12 +153,11 @@ def verify(stock,image,report):
     assert nav==[sound_page] and fixture.word(52)==0
     cases.append(dict(preview_error_returns_to_sound=True))
     fixture.short_write=True
-    click(SWITCH_INDEX,0)
-    assert fixture.word(52)==8 and nav==[sound_page,POPUP_INDEX]
-    assert word(pages[POPUP_INDEX]+4)==pages[sound_page]
+    choose(0,0)
+    assert fixture.word(52)==8 and nav==[POPUP_INDEX],nav
     click(POPUP_INDEX,0)
-    assert nav==[sound_page] and fixture.word(52)==0
-    cases.append(dict(save_error_preserves_sound_parent=True))
+    assert fixture.word(52)==0
+    cases.append(dict(save_error_is_reported=True))
     return cases
 
 

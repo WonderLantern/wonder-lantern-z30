@@ -28,9 +28,9 @@ State block after the 44-byte page object (36 bytes):
 Persisted in Z30/WL.CFG under tag RNM1 (0x314D4E52).
 """
 import struct
-from ...assembly import assemble, constant as c, invoke as n
-from ..menu.slots import BLOCKS, shared_choice_multi
-from ..menu.ui import list_top
+from ...assembly import constant as c, invoke as n
+from ..menu.page import ListPage, Option, Save
+from ..menu.slots import BLOCKS
 
 PAGE_INDEX = 991   # 990 = shared choice picker
 LABELS = (
@@ -41,13 +41,12 @@ LABELS = (
     'Mode 2: Menu/UI red',
     'Mode 2: Menu/UI dim',
 )
-ROWS = len(LABELS)
 DEFAULT = 0
-TITLE_SLOT, LABEL_SLOT, MARK_SLOT = shared_choice_multi('rednight')
-ROOT_SLOT, CURRENT_SLOT = BLOCKS['rednight_root'][0], BLOCKS['rednight_value'][0]
 MAGIC = 0x314D4E52  # RNM1
 STATE_BYTES = 36
-TITLE = 'Red night mode'
+PAGE = ListPage('rednight', PAGE_INDEX, 'Red night mode', map(Option, LABELS),
+                slots=(BLOCKS['rednight_root'][0], BLOCKS['rednight_value'][0]),
+                save=Save(MAGIC, 'WL-RED.CFG'), state_bytes=STATE_BYTES)
 
 LCD_MGR = 0xC1808170            # [LCD_MGR + 0x1C] = LCD DISP ctx
 LCD_OUT_TRG = 0x20145200        # bit 0 = LCD Output Data Block active
@@ -74,42 +73,15 @@ STATE_LAST_BANK = 20
 STATE_LAST_RET = 24
 STATE_APPLIED_LVL = 28
 
-SIZES = dict(
-    rednight_get=96,
-    rednight_stock_gamma=32,
-    rednight_effective=48,
-    rednight_apply_osd=144,
-    rednight_apply=480,
-    rednight_labels=384,
-    rednight_page_labels=448,
-    rednight_open=160,
-    rednight_action=320,
-    rednight_save=640,
-    rednight_restore=640,
-    rednight_close=128,
-)
+EXTRA = dict(rednight_stock_gamma=32, rednight_effective=48, rednight_apply_osd=144, rednight_apply=480)
 
 
 def prepare(plan, f, resources, allocation_size):
-    for name, size in SIZES.items():
-        f[name] = plan.alloc(bytes(size))
-    page_offset, state_offset = allocation_size, allocation_size + 44
-    strings = {k: resources.alloc(v) for k, v in dict(title=TITLE, empty='', mark='*').items()}
-    labels = plan.alloc(struct.pack(f'<{ROWS}I', *(resources.alloc(s) for s in LABELS)))
+    sizes = PAGE.reserve(plan, f, EXTRA)
     scales = plan.alloc(struct.pack('<4I', *R_SCALES))
-    path = plan.alloc(b'A:\\WL-RED.CFG\0')
     call = lambda name: n(f[name])
-    from ..sound.settings import settings_code
-    persistence = settings_code(
-        f, path, state_get='rednight_get', close='rednight_close',
-        magic=MAGIC, enabled_offset=8, selected_offset=0, fd_offset=4,
-        enabled_max=0, selected_max=ROWS - 1, load_sound=False,
-    )
-    codes = {new: persistence[old] for old, new in (
-        ('save_settings', 'rednight_save'), ('restore_settings', 'rednight_restore'),
-        ('settings_close', 'rednight_close'))}
-    codes['rednight_get'] = f'''push {{r4,lr}};{call('get')}cmp r0,#0;beq done;
-        {c('r1',state_offset)}add r0,r0,r1;done:pop {{r4,pc}};'''
+    page = PAGE.prepare(plan, f, resources, allocation_size, sizes, store=f"dmb ish;mov r0,r5;{call('rednight_apply')}")
+    codes = page['codes']
     codes['rednight_stock_gamma'] = f'''
         push.w {{r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, lr}};
         {c('r2', DISP_OUT_BASE)}
@@ -169,37 +141,6 @@ def prepare(plan, f, resources, allocation_size):
         ldr r1,[r0,#{STATE_APPLIES}];adds r1,#1;str r1,[r0,#{STATE_APPLIES}];
         ok:movs r0,#1;add sp,#216;pop {{r4-r8,pc}};
         fail:movs r0,#0;add sp,#216;pop {{r4-r8,pc}};'''
-    codes['rednight_labels'] = f'''push {{r4-r5,lr}};
-        {c('r0',strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
-        {call('rednight_get')}movs r4,#0;cmp r0,#0;beq ready;
-        ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;
-        ready:{c('r0',labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
-        movs r0,#0;pop {{r4-r5,pc}};'''
-    codes['rednight_page_labels'] = f'''push {{r4-r6,lr}};
-        {c('r0',strings['title'])}{c('r1',TITLE_SLOT)};movs r2,#0;{call('text')}
-        {c('r0',strings['title'])}{c('r1',ROOT_SLOT)};movs r2,#0;{call('text')}
-        {call('rednight_get')}movs r4,#0;cmp r0,#0;beq ready;
-        ldr r4,[r0];cmp r4,#{ROWS - 1};it hi;movhi r4,#0;
-        ready:movs r5,#0;
-        loop:{c('r0',labels)}ldr r0,[r0,r5,lsl #2];{c('r1',LABEL_SLOT)}add r1,r1,r5;movs r2,#0;{call('text')}
-        {c('r0',strings['empty'])}cmp r5,r4;bne put;{c('r0',strings['mark'])}
-        put:{c('r1',MARK_SLOT)}add r1,r1,r5;movs r2,#0;{call('text')}
-        adds r5,#1;cmp r5,#{ROWS};bne loop;
-        {c('r0',labels)}ldr r0,[r0,r4,lsl #2];{c('r1',CURRENT_SLOT)};movs r2,#0;{call('text')}
-        movs r0,#0;pop {{r4-r6,pc}};'''
-    codes['rednight_open'] = f'''push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;{list_top(page_offset)}
-        {call('rednight_page_labels')}movs r0,#2;{c('r1',PAGE_INDEX)}{n(0x1045f732)}
-        {call('get')}{c('r1',page_offset)}add r0,r0,r1;
-        REDNIGHT_IDS;ldr r1,[r1];{n(0x1045d54c)}
-        done:movs r0,#0;pop {{r4,pc}};'''
-    codes['rednight_action'] = f'''push {{r4-r6,lr}};mov r4,r0;
-        ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r5,r0;cmp r5,#{ROWS - 1};bhi done;
-        {call('rednight_get')}cmp r0,#0;beq done;str r5,[r0];dmb ish;
-        mov r0,r5;{call('rednight_apply')}
-        {call('rednight_save')}cmp r0,#1;beq root;
-        mov r0,r4;{call('show_error')}b done;
-        root:mov r0,r4;{call('page_return')}
-        done:movs r0,#0;pop {{r4-r6,pc}};'''
     plan.rednight_get = f['rednight_get']
     plan.rednight_apply = f['rednight_apply']
     plan.rednight_apply_osd = f['rednight_apply_osd']
@@ -207,18 +148,10 @@ def prepare(plan, f, resources, allocation_size):
     plan.rednight_stock_gamma = f['rednight_stock_gamma']
     plan.rednight_ensure = f['ensure']
     plan.rednight_scales = scales
-    return dict(page_offset=page_offset, state_offset=state_offset,
-                allocation_size=state_offset + STATE_BYTES, codes=codes)
+    return page
 
 
 def finish(plan, f, extension, identifiers):
-    ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
-    extension['codes']['rednight_open'] = extension['codes']['rednight_open'].replace('REDNIGHT_IDS;', c('r1', ids))
-    for name, source in extension['codes'].items():
-        plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['red_night_control'] = dict(
-        default=DEFAULT, page_index=PAGE_INDEX, page_offset=extension['page_offset'],
-        state_offset=extension['state_offset'], settings_file='Z30/WL.CFG (tag RNM1)',
-        modes=list(LABELS),
-        text_slots=dict(title=TITLE_SLOT, root=ROOT_SLOT, labels=LABEL_SLOT, marks=MARK_SLOT, current=CURRENT_SLOT),
-        functions={k: hex(f[k] | 1) for k in SIZES}, camera_verified=True)
+        PAGE.finish(plan, f, extension, identifiers), default=DEFAULT,
+        settings_file='Z30/WL.CFG (tag RNM1)', modes=list(LABELS), camera_verified=True)

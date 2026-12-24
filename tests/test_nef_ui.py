@@ -112,26 +112,27 @@ class NefPageTests(unittest.TestCase):
         uc = self.machine(state_present=False)
         self.assertEqual(self.call(uc, 'nef_get'), 0)
 
-    def test_labels_fill_every_slot_for_each_selection(self):
+    def texts(self, uc, name):
+        self.calls.clear()
+        self.call(uc, name)
+        self.assertTrue(all(r2 == 0 for kind, r0, r1, r2 in self.calls if kind == 'text'))
+        return [(self.resources.names[r0], r1) for kind, r0, r1, r2 in self.calls if kind == 'text']
+
+    def test_labels_write_the_row_of_the_parent_page(self):
+        labels = ('Lossless', 'Compressed', 'Uncompressed')
         for selection in (0, 1, 2):
             uc = self.machine(selection)
-            self.call(uc, 'nef_labels')
-            names = self.resources.names
-            labels = ('Lossless', 'Compressed', 'Uncompressed')
-            expected = [('NEF compression', nu.TITLE_SLOT), ('NEF compression', nu.ROOT_SLOT)]
+            self.assertEqual(self.texts(uc, 'nef_labels'), [('NEF compression', nu.PAGE.ROOT_SLOT),
+                                                            (labels[selection], nu.PAGE.CURRENT_SLOT)])
+            rows = [('NEF compression', nu.PAGE.TITLE_SLOT)]
             for i, label in enumerate(labels):
-                expected += [(label, nu.LABEL_SLOT + i), ('*' if i == selection else '', nu.MARK_SLOT + i)]
-            expected.append((labels[selection], nu.CURRENT_SLOT))
-            actual = [(names[r0], r1) for kind, r0, r1, r2 in self.calls if kind == 'text']
-            self.assertEqual(actual, expected)
-            self.assertTrue(all(r2 == 0 for kind, r0, r1, r2 in self.calls))
+                rows += [(label, nu.PAGE.LABEL_SLOTS[i]), ('*' if i == selection else '', nu.PAGE.MARK_SLOTS[i])]
+            self.assertEqual(self.texts(uc, 'nef_page_labels'), rows)
 
     def test_labels_default_to_lossless_without_state_or_with_bad_value(self):
         for kwargs in (dict(selection=0, state_present=False), dict(selection=9)):
             uc = self.machine(**kwargs)
-            self.call(uc, 'nef_labels')
-            last = [(self.resources.names[r0], r1) for kind, r0, r1, r2 in self.calls if kind == 'text'][-1]
-            self.assertEqual(last, ('Lossless', nu.CURRENT_SLOT))
+            self.assertEqual(self.texts(uc, 'nef_labels')[-1], ('Lossless', nu.PAGE.CURRENT_SLOT))
 
     def test_open_starts_at_the_first_row(self):
         # Whatever is selected, the page opens with its list cursor and scroll
@@ -141,9 +142,10 @@ class NefPageTests(unittest.TestCase):
             page = self.STATE_BASE + self.extension['page_offset']
             uc.mem_write(page + 22, struct.pack('<2H', 2, 1))
             self.call(uc, 'nef_open')
-            self.assertEqual([c[0] for c in self.calls], ['open', 'focus'])
-            self.assertEqual(self.calls[0][1:3], (2, nu.PAGE_INDEX))
-            self.assertEqual(self.calls[1][1:3], (page, self.IDS[0]))
+            opened = [c for c in self.calls if c[0] != 'text']
+            self.assertEqual([c[0] for c in opened], ['open', 'focus'])
+            self.assertEqual(opened[0][1:3], (2, nu.PAGE_INDEX))
+            self.assertEqual(opened[1][1:3], (page, self.IDS[0]))
             self.assertEqual(struct.unpack('<2H', uc.mem_read(page + 22, 4)), (0, 0))
 
     def test_action_stores_each_row_and_returns_to_the_root(self):

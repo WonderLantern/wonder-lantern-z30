@@ -19,8 +19,8 @@ plut_rows) or moves.
 
 Moving is the stock list's own (keys, dial and touch alike): every stock path that changes
 the first visible row stores it and then rebuilds the row widgets with 0x1045C99C(page, 0).
-plut_rows_hook runs at that entry, so the slots hold the new screen's rows before the
-widgets read them (2026-12-10: the old own up / down handlers repainted too late, and touch
+The framework's rows_build_hook (menu/scroll.py) runs at that entry and calls plut_rows, so
+the slots hold the new screen's rows before the widgets read them (2026-12-10: the old own up / down handlers repainted too late, and touch
 paging bypassed them and showed the previous screen's text).
 """
 import struct
@@ -55,14 +55,10 @@ FAILED_SLOT = LAST_LUT + 4
 PENDING = LAST_LUT + 8
 STATE_BYTES += 12
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
-             plut_open=352, plut_action=352, plut_rows_hook=96, plut_select=224,
+             plut_open=352, plut_action=352, plut_select=224,
              plut_set_strength=192,
              plut_save=64, plut_restore=640, plut_close=128)
 TITLE = ('照片 LUT', '照片 LUT')
-# Stock list row-widget rebuild (page, hide): hooked at its entry; the first ten bytes
-# (push.w {r0,r1,r4-r11,lr}; movs r5,r0; mov.w r6,#0) are replayed by plut_rows_hook.
-ROWS_BUILD = 0x1045C99C
-ROWS_BUILD_ENTRY = bytes.fromhex('2de9f34f 0500 4ff00006')
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -190,17 +186,6 @@ def prepare(plan, f, resources, allocation_size):
         f'back:mov r0,r4;{call("page_return")}b done;'
         f'redraw:mov r0,r4;{call("plut_rows")}'
         'done:movs r0,#0;add sp,#28;pop {r4-r7,pc};'
-    )
-    # plut_rows_hook: at 0x1045C99C(page r0, hide r1). Showing (hide 0) the Photo LUT page's
-    # rows: write them for the page's current first row first. Then the displaced entry
-    # (movs r5,r0 sets the flags the next beq reads; movw / movt and bx keep them).
-    codes['plut_rows_hook'] = (
-        'cmp r1,#0;bne original;cmp r0,#0;beq original;push {r0-r4,lr};mov r4,r0;'
-        f'ldrh r2,[r4,#2];{c("r3", PAGE_INDEX)}cmp r2,r3;bne skip;'
-        f'{call("plut_get")}cmp r0,#0;beq skip;subs r0,#{state_offset - page_offset};cmp r0,r4;bne skip;'
-        f'mov r0,r4;{call("plut_rows")}'
-        'skip:pop {r0-r4,lr};'
-        f'original:push.w {{r0,r1,r4-r11,lr}};movs r5,r0;mov.w r6,#0;{c("r12", ROWS_BUILD + 10 + 1)}bx r12;'
     )
     # plut_set_strength(strength 0..3) -> 1: used by imenu-page2 double-row strip.
     # Also refreshes live-view MIPU preview immediately so strength changes show in real time.

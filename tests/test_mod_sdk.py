@@ -1032,18 +1032,21 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self._stub(cam, 0x10465984, lambda: language[0] if cam.r(UC_ARM_REG_R0) == 0x1400 else 0)
 
         self.assertEqual(self._call(cam, at(fns['core_mods_open'])), 5)
-        self.assertEqual([text(i) for i in range(6)],
+        self.assertEqual([text(0x100 + i) for i in range(6)],
                          ['[On] Menu example', '[Off] FOCAL.PAT', '[Missing] MISSING.PAT',
                           '[Old Core] Old API', '[On] Bad menu', ''])
         self.assertEqual(text(8), '2 on')
-        detail = lambda: [(text(17 + i), text(24 + i)) for i in range(5)]
-        scroll = lambda page, row, down: self._call(cam, at(fns['core_mods_scroll']), page, row, down)
+        detail = lambda first=0, rows=5: [(text(0x200 + i), text(0x300 + i)) for i in range(first, first + rows)]
+        step = lambda row, down: self._call(cam, at(fns['core_mods_step']), row, down)
+        count = lambda page: self._call(cam, at(fns['core_mods_count']), page)
+        self.assertEqual(count(0), 5)
         self.assertEqual(text(16), '')                  # no title text: the page titles are fixed
 
         # The example's page: Core's own row for the mod, then its SWITCH / CHOICE / ACTION.
         list_action, detail_action = at(fns['core_mods_list_action']), at(fns['core_mods_detail_action'])
         self.assertEqual(self._call(cam, list_action, 0), 2)
-        # v4 Core: the mod's row and five items scroll through five rows.
+        # The mod's row and its five items.
+        self.assertEqual(count(1), 6)
         self.assertEqual(detail(), [('Menu example 1.2', 'On'), ('Highlight', 'Off'), ('Style', 'Normal'),
                                     ('Size', 'Small'), ('Blink', 'Off')])
         self.assertEqual(self._call(cam, detail_action, 1), 1)
@@ -1052,18 +1055,18 @@ class ModSdkEndToEndTests(unittest.TestCase):
         # value with the focus kept on the row; OK again ends.
         self.assertEqual(self._call(cam, detail_action, 2), 1)
         self.assertEqual(detail()[2], ('Style', '< Normal >'))
-        self.assertEqual(scroll(1, 2, 1), 2)
+        self.assertEqual(step(2, 1), 2)
         self.assertEqual(detail()[2], ('Style', '< Hard >'))
-        self.assertEqual(scroll(1, 2, 1), 2)
+        self.assertEqual(step(2, 1), 2)
         self.assertEqual(detail()[2], ('Style', '< Soft >'))                 # wraps
-        self.assertEqual(scroll(1, 2, 0), 2)
-        self.assertEqual(scroll(1, 2, 0), 2)
+        self.assertEqual(step(2, 0), 2)
+        self.assertEqual(step(2, 0), 2)
         self.assertEqual(detail()[2], ('Style', '< Normal >'))
-        self.assertEqual(scroll(1, 2, 1), 2)
+        self.assertEqual(step(2, 1), 2)
         self.assertEqual(self._call(cam, detail_action, 2), 1)
         self.assertEqual(detail()[2], ('Style', 'Hard'))
         self.assertEqual(self._call(cam, detail_action, 3), 1)
-        self.assertEqual(scroll(1, 3, 1), 3)
+        self.assertEqual(step(3, 1), 3)
         self.assertEqual(self._call(cam, detail_action, 3), 1)
         self.assertEqual(detail()[3], ('Size', 'Medium'))
         self.assertEqual(self._call(cam, detail_action, 4), 1)
@@ -1083,16 +1086,10 @@ class ModSdkEndToEndTests(unittest.TestCase):
         language[0] = 0
         self.assertEqual(self._call(cam, list_action, 0), 2)
         no = 0xFFFFFFFF
-        self.assertEqual(scroll(1, 3, 1), no)                   # not the last row: stock navigation
-        self.assertEqual(scroll(1, 2, 0), no)                   # not the first row
-        self.assertEqual(scroll(1, 4, 1), 0)                    # down on the last row: next screen
-        self.assertEqual(detail(), [('Reset', ''), ('', ''), ('', ''), ('', ''), ('', '')])
-        self.assertEqual(scroll(1, 0, 1), 0)                    # last filled row: wraps to the first screen
-        self.assertEqual(detail()[0], ('Menu example 1.2', 'On'))
-        self.assertEqual(scroll(1, 0, 0), 0)                    # up on row 0: the last screen, its last row
-        self.assertEqual(self._call(cam, detail_action, 1), 0)  # empty row
-        self.assertEqual(self._call(cam, detail_action, 0), 1)  # Reset
-        self.assertEqual(scroll(1, 0, 0), 4)
+        self.assertEqual((step(1, 1), step(0, 0), step(5, 1)), (no,) * 3)   # not adjusting: stock navigation, which scrolls
+        self.assertEqual(detail(5, 3), [('Reset', ''), ('', ''), ('', '')])
+        self.assertEqual(self._call(cam, detail_action, 6), 0)  # past the end
+        self.assertEqual(self._call(cam, detail_action, 5), 1)  # Reset
         self.assertEqual(detail()[1:5], [('Highlight', 'Off'), ('Style', 'Normal'), ('Size', 'Small'),
                                          ('Blink', 'Off')])
 
@@ -1100,18 +1097,18 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(self._call(cam, detail_action, 0), 1)
         self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'], mods_lst.replace(b'\nMENU.PAT', b'\n#MENU.PAT'))
         self.assertEqual(detail()[0], ('Menu example 1.2', 'Off*'))
-        self.assertEqual(text(0), '[Off*] Menu example')
+        self.assertEqual(text(0x100), '[Off*] Menu example')
         self.assertEqual(self._call(cam, detail_action, 0), 1)
         self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'], mods_lst)
 
         # A parked entry comes back without its comment prefix; it loads at the next boot.
         self.assertEqual(self._call(cam, list_action, 1), 2)
         self.assertEqual(detail(), [('FOCAL.PAT', 'Off'), ('No settings', ''), ('', ''), ('', ''), ('', '')])
-        self.assertEqual(scroll(1, 1, 1), no)                   # fits: never scrolls
+        self.assertEqual(count(1), 2)
         self.assertEqual(self._call(cam, detail_action, 0), 1)
         self.assertEqual(cam.files['A:\\Z30\\MODS\\MODS.LST'],
                          mods_lst.replace(b'  #  FOCAL.PAT', b'FOCAL.PAT'))
-        self.assertEqual(text(1), '[On*] FOCAL.PAT')
+        self.assertEqual(text(0x101), '[On*] FOCAL.PAT')
         language[0] = 26
         self.assertEqual(self._call(cam, list_action, 1), 2)
         self.assertEqual(detail()[1], ('无设置', ''))
@@ -1121,19 +1118,18 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(self._call(cam, list_action, 4), 2)
         self.assertEqual(detail()[1], ('Go', ''))
         self.assertEqual(self._call(cam, list_action, 5), 0)
-        self.assertEqual(scroll(0, 4, 1), no)                   # five entries fit the six list rows
 
         # A failed write: popup code 3, and the page shows what the card holds.
         cam.services[cl.FD_WRITE] = lambda: 0x0437FFFF
         self.assertEqual(self._call(cam, list_action, 2), 2)
         self.assertEqual(self._call(cam, detail_action, 0), 3)
-        self.assertEqual(text(0), 'No mods in MODS.LST')
+        self.assertEqual((text(0x100), count(0)), ('No mods in MODS.LST', 1))
 
         # Registration is closed after boot.
         self.assertEqual(self._call(cam, at(fns['core_menu_register']), api_ptr), 0)
 
-    def test_v3_mods_page_menu_glue_and_paging(self):
-        names = [f'M{i}.PAT'.encode() for i in range(7)]
+    def test_v3_mods_page_menu_glue_and_scrolling(self):
+        names = [f'M{i}.PAT'.encode() for i in range(11)]
         cam, rep, at, _ = self._boot_v2('m900', {'A:\\Z30\\MODS\\MODS.LST': b'\n'.join(names) + b'\n'})
         page = self.boot_report['features']['mods_page']
         menu = self.boot_report['features']['menu_framework']
@@ -1143,41 +1139,48 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self._stub(cam, 0x10465984, lambda: 0)          # language: English
         self._stub(cam, 0x10454EFE, lambda: texts.append((
             bytes(cam.read_mem(cam.r(UC_ARM_REG_R0), 40)).split(b'\0')[0].decode(), cam.r(UC_ARM_REG_R1))) or 0)
-        self.assertEqual(self._call(cam, at(fns['core_mods_open'])), 7)
+        self.assertEqual(self._call(cam, at(fns['core_mods_open'])), 11)
         self._call(cam, at(page['functions']['mods_labels']))
         slots = page['text_slots']
-        self.assertEqual(texts, [('Mods', slots['root']), ('0 on', slots['current'])] +
-                         [(f'[Missing] M{i}.PAT', slots['list_rows'][i]) for i in range(6)])
-        # Down on the last row (menu glue): Core scrolls, the page is refreshed, row 0 focused.
+        self.assertEqual(texts, [('Mods', slots['root']), ('0 on', slots['current'])])   # the refresh: its row in the parent
         ctx = 0xC5300000
+        window = lambda cursor, first: cam.uc.mem_write(ctx + 22, struct.pack('<HH', cursor, first))
+        window(0, 0)
+        texts.clear()
+        self._call(cam, at(page['functions']['mods_rows']), ctx)
+        self.assertEqual(texts, [('Mods', slots['list_title'])] +
+                         [(f'[Missing] M{i}.PAT', slots['list_rows'][i]) for i in range(8)])
+        # The stock list moved to the second screen: rows 8.. on the same slots.
+        window(0, 8)
+        texts.clear()
+        self._call(cam, at(page['functions']['mods_rows']), ctx)
+        self.assertEqual(texts[1:], [(f'[Missing] M{i}.PAT', slots['list_rows'][i - 8]) for i in range(8, 11)] +
+                         [('', slot) for slot in slots['list_rows'][3:]])
+        # The header: the list's own length, eight rows a screen.
+        metas = 0xC5300100
+        cam.uc.mem_write(metas, struct.pack('<7I', 1, 2, 3, 4, 5, 0, 7))
+        cam.uc.mem_write(ctx + 40, struct.pack('<I', metas))
+        self._call(cam, at(page['functions']['mods_header']), ctx, 11)
+        header = struct.unpack('<I', cam.read_mem(ctx + 40, 4))[0]
+        self.assertNotEqual(header, metas)
+        self.assertEqual(struct.unpack('<7I', cam.read_mem(header, 28)), (1, 2, 3, 4, 5, 8 << 16 | 11, 7))
+        # Up / down on a mod's page go to the stock list while no value is being adjusted.
         calls = []
-        self._stub(cam, 0x1045F732, lambda: calls.append(('refresh', cam.r(UC_ARM_REG_R1))) or 0)
-        self._stub(cam, 0x1045D54C, lambda: calls.append(('focus', cam.r(UC_ARM_REG_R1))) or 0)
-        self._stub(cam, 0x1045FA70, lambda: calls.append(('stock down', 0)) or 0)   # Thumb 0x1045FA71
-        self._stub(cam, 0x1045FA64, lambda: calls.append(('stock up', 0)) or 0)
-        row = lambda r: cam.uc.mem_write(ctx + 22, struct.pack('<HH', r, 0))
-        row(4)
+        self._stub(cam, 0x1045FA70, lambda: calls.append('stock down') or 0)   # Thumb 0x1045FA71
+        self._stub(cam, 0x1045FA64, lambda: calls.append('stock up') or 0)
+        self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 10), 2)
+        window(0, 0)
+        self._call(cam, at(page['functions']['modsd_down']), ctx)
+        self._call(cam, at(page['functions']['modsd_up']), ctx)
+        self.assertEqual(calls, ['stock down', 'stock up'])
         texts.clear()
-        self._call(cam, at(page['functions']['mods_down']), ctx)
-        self.assertEqual(calls, [('stock down', 0)])            # not the last row
-        calls.clear()
-        row(5)
-        self._call(cam, at(page['functions']['mods_down']), ctx)
-        self.assertEqual(calls, [('refresh', page['list_index']), ('focus', page['list_controls'][0])])
-        self.assertEqual([t for t, _ in texts[3:6]], ['[Missing] M6.PAT', '', ''])
-        calls.clear()
-        row(0)
-        self._call(cam, at(page['functions']['mods_up']), ctx)  # back to the first screen, last row
-        self.assertEqual(calls, [('refresh', page['list_index']), ('focus', page['list_controls'][5])])
-        self.assertEqual(self._call(cam, at(fns['core_mods_scroll']), 0, 5, 1), 0)
-        self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 0), 2)
-        texts.clear()
-        self._call(cam, at(page['functions']['modsd_page_labels']))
+        self._call(cam, at(page['functions']['modsd_rows']), ctx)
         self.assertEqual(texts[0], ('Mods', slots['detail_title']))     # fixed title
-        self.assertEqual(texts[1:3], [('M6.PAT', slots['detail_labels'][0]), ('Missing', slots['detail_values'][0])])
-        self.assertEqual(len(texts), 11)
+        self.assertEqual(texts[1:4], [('M10.PAT', slots['detail_labels'][0]), ('Missing', slots['detail_values'][0]),
+                                      ('No settings', slots['detail_labels'][1])])
+        self.assertEqual(len(texts), 1 + 2 * 8)
 
-    def test_v4_mod_page_with_more_than_four_items_scrolls(self):
+    def test_v4_mod_page_with_more_than_four_items(self):
         _, long_blob, _ = self._compile_src(r"""
         #include "wl_sdk.h"
         WL_MOD_META(.mod_id = "wl.t.long", .min_core_api = 4, .required_caps = WL_CORE_FLAG_MENU, .name = "Long");
@@ -1209,33 +1212,23 @@ class ModSdkEndToEndTests(unittest.TestCase):
         fns = rep['runtime']['functions']
         cstr = lambda a: bytes(cam.read_mem(a, 40)).split(b'\0')[0].decode()
         text = lambda which: cstr(self._call(cam, at(fns['core_mods_text']), which))
-        rows = lambda: [(text(17 + i), text(24 + i)) for i in range(5)]
+        rows = lambda first=0, count=5: [(text(0x200 + i), text(0x300 + i)) for i in range(first, first + count)]
         action = lambda row: self._call(cam, at(fns['core_mods_detail_action']), row)
+        step = lambda row, down: self._call(cam, at(fns['core_mods_step']), row, down)
         self.assertEqual(self._call(cam, at(fns['core_mods_open'])), 1)
         self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 0), 2)
-        scroll = lambda row, down: self._call(cam, at(fns['core_mods_scroll']), 1, row, down)
+        self.assertEqual(self._call(cam, at(fns['core_mods_count']), 1), 8)
         self.assertEqual(rows(), [('Long 1.0', 'On'), ('S1', 'Off'), ('S2', 'Off'), ('C3', 'A'), ('S4', 'Off')])
         self.assertEqual(action(3), 1)                       # adjust C3 (v6): A -> B, then done
         self.assertEqual(rows()[3], ('C3', '< A >'))
-        self.assertEqual(scroll(3, 1), 3)
+        self.assertEqual(step(3, 1), 3)
         self.assertEqual(action(3), 1)
         self.assertEqual(rows()[3], ('C3', 'B'))
-        self.assertEqual(scroll(4, 1), 0)                    # down on the last row: the next five
-        self.assertEqual(rows(), [('A5', ''), ('S6', 'Off'), ('S7', 'Off'), ('', ''), ('', '')])
-        self.assertEqual(action(1), 1)
-        self.assertEqual(rows()[1], ('S6', 'On'))
-        self.assertEqual(scroll(1, 1), 0xFFFFFFFF)           # S6 is not the last filled row
-        self.assertEqual(action(3), 0)                       # empty row
-        self.assertEqual(scroll(2, 1), 0)                    # S7 is: wraps to the first screen
-        self.assertEqual(rows()[1:4], [('S1', 'Off'), ('S2', 'Off'), ('C3', 'B')])
-        self.assertEqual(scroll(0, 0), 2)                    # up on row 0: last screen, on S7
-        self.assertEqual(rows()[2], ('S7', 'Off'))
-        # The mod's own row keeps the screen; opening the entry again starts at the first.
-        self.assertEqual(scroll(0, 0), 4)
+        self.assertEqual(rows(5, 4), [('A5', ''), ('S6', 'Off'), ('S7', 'Off'), ('', '')])
+        self.assertEqual(action(6), 1)
+        self.assertEqual(rows(6, 1), [('S6', 'On')])
+        self.assertEqual(action(8), 0)                       # past the end
         self.assertEqual(action(0), 1)
-        self.assertEqual(rows()[0], ('Long 1.0', 'Off*'))
-        self.assertEqual(scroll(4, 1), 0)
-        self.assertEqual(self._call(cam, at(fns['core_mods_list_action']), 0), 2)
         self.assertEqual(rows()[0], ('Long 1.0', 'Off*'))
 
     # ---- Phase 5: USB sync CHECK op and the reverse-restore check ------------------

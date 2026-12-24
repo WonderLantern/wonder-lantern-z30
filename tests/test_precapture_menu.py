@@ -193,8 +193,8 @@ class PrecaptureMenuTests(unittest.TestCase):
         for status in range(12):
             fx.status = status
             fx.call(self.fn['precap_labels'])
-            self.assertEqual(fx.slots[ui.CURRENT_SLOT], ui.PROBLEMS.get(status, '5 frames'), status)
-        self.assertEqual(fx.slots[ui.ROOT_SLOT], 'Pre-capture')
+            self.assertEqual(fx.slots[ui.PAGE.CURRENT_SLOT], ui.PROBLEMS.get(status, '5 frames'), status)
+        self.assertEqual(fx.slots[ui.PAGE.ROOT_SLOT], 'Pre-capture')
 
     def test_picker_highlight_is_the_row_ok_takes(self):
         fx = self.boot({})

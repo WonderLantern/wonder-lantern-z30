@@ -10,6 +10,10 @@ packed file the SD module would (research/detect/parse_dsplog.py reads it; its
 --png DIR writes the captured frames with the detection boxes). Reading does not
 stop the log; read again later for more.
 
+--follow DIR (a patch built with --ring): saves every new frame, with its header and
+the stock detections, as DIR/NNNNNN.slot until Ctrl+C. Start it again and it goes on;
+frames older than the camera's ring (about 190) are lost, and it says so.
+
 Examples:
   python tools/read_dsp_log.py --out DS-card.BIN                  (USB)
   python tools/read_dsp_log.py --ip 192.168.1.136 --out DS-card.BIN
@@ -51,20 +55,78 @@ def pack(read):
     return struct.pack(f'<{words}I', *w) + head[words * 4:] + events + fulls + frames, (nev, nfull, w[5], nframe)
 
 
+def new_frames(read, last):
+    """Frames numbered above LAST that the camera still holds: ([(number, slot bytes)], newest number
+    or None without a ring log). Frame n is in slot n % cap; a slot rewritten while it was read is dropped."""
+    w = struct.unpack('<24I', read(0, 96))
+    if struct.pack('<2I', *w[:2]) not in MAGICS:
+        raise SystemExit('No DSP log in the window; is the dsp-log WL.PATCH loaded? Check Z30/WL.LOG for S=01')
+    total, frame_off, cap, slot = w[23], w[16], w[17], w[18]
+    if w[15] and not total:
+        raise SystemExit('This patch was not built with --ring')
+    out = []
+    for n in range(max(last + 1, total - cap + 1), total - 1):      # the newest one may still wait for its detections
+        at = frame_off + n % cap * slot
+        data = read(at, slot)
+        again = read(at, 8)
+        if data[:8] == again and data[:4] != b'\xff\xff\xff\xff':
+            out.append((n, data))
+    return out, total - 2
+
+
+def follow(read, folder, pause=0.5):
+    import time
+    folder.mkdir(parents=True, exist_ok=True)
+    state = folder / 'last.txt'                       # camera time restarts with the camera: so does the count
+    last, saved = -1, len(list(folder.glob('*.slot')))
+    if state.exists():
+        last = int(state.read_text())
+    print('Following, Ctrl+C stops', flush=True)
+    try:
+        while True:
+            total = struct.unpack('<I', read(92, 4))[0]
+            if total - 2 < last:
+                print('\nThe camera was restarted')
+                last = -1
+            frames, newest = new_frames(read, last)
+            for n, data in frames:
+                (folder / f'{saved:06d}.slot').write_bytes(data)
+                saved += 1
+            if frames and last >= 0 and frames[0][0] > last + 1:
+                print(f'\n{frames[0][0] - last - 1} frames were lost')
+            last = max(last, newest)
+            state.write_text(str(last))
+            print(f'\r{saved} frames saved', end='', flush=True)
+            time.sleep(pause)
+    except KeyboardInterrupt:
+        print()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--ip', help='Use Wi-Fi PTP/IP at this IP instead of USB WPD')
     p.add_argument('--port', type=int, default=15740)
     p.add_argument('--match', default='Z 30', help='USB WPD device name substring')
     p.add_argument('--chunk', type=lambda s: int(s, 0), default=0x10000)
-    p.add_argument('--out', type=Path, required=True)
+    p.add_argument('--out', type=Path)
+    p.add_argument('--follow', type=Path, metavar='DIR')
     a = p.parse_args()
+    if (a.out is None) == (a.follow is None):
+        p.error('Give --out FILE or --follow DIR')
     from read_trace import read_window
     from z30_extensions.features.research import nor_dump
     from z30_ptp_xfer import PtpIpClient, WpdClient
     client = PtpIpClient(a.ip, a.port) if a.ip else WpdClient(a.match)
     chunk = min(a.chunk, nor_dump.TRACE_MAX)
     print(f'Reading the DSP log via {client.name}')
+    if a.follow:
+        import contextlib
+        import io
+
+        def read(off, n):
+            with contextlib.redirect_stdout(io.StringIO()):          # no progress line per frame
+                return read_window(client, off, n, chunk)
+        return follow(read, a.follow)
     data, (nev, nfull, seen, nframe) = pack(lambda off, n: read_window(client, off, n, chunk) if n else b'')
     a.out.write_bytes(data)
     print(f'Saved {a.out}: {nev} events stored of {seen} seen, {nfull} full records, {nframe} frames '

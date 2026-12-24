@@ -9,6 +9,8 @@ STATE_ANCHOR = 0xC1832D24  # Unused page-0 RAM pointer anchors sound state.
 SETUP_OBJECT = 0xC1837160
 SETUP_META_SOURCE = 0x11FF71AC
 PAGE_INDEX = 955
+# The sound's file and switch pages of earlier builds; their numbers and state stay reserved
+# (the SD module host's layout, modules/files.py, counts on them).
 FILES_INDEX = PAGE_INDEX + 1
 SWITCH_INDEX = PAGE_INDEX + 2
 PAGE_OFFSET = 64
@@ -30,12 +32,8 @@ SETTINGS_FD = 116
 # Volume code (index into VOLUME_LEVELS; 0 = 100%, so zeroed state and old records keep
 # full volume) and whether the WAV buffer holds the file the PCM was converted from.
 VOLUME, WAV_READY = 120, 124
-VOLUME_LEVELS = (100, 150, 200, 25, 50, 75)   # percent; OK on the row steps code + 1
-VOLUME_ID = 0x21C9                             # fifth sound row (stock-unused control ID)
+VOLUME_LEVELS = (100, 150, 200, 25, 50, 75)   # percent, by stored code
 SUCCESS = 0x04370080
-ROOT_IDS = (0x2222, 0x2224, 0x2226, 0x224E)
-FILE_IDS = (0x2250, 0x2265, 0x22B1, 0x1810, 0x1844)
-SWITCH_IDS = (0x1846, 0x23F6)
 ENTRY_ID = 0x2333
 SOUND_GROUP_INDEX = 962
 SOUND_GROUP_TITLE_SLOT = BLOCKS['sound_group'][0]
@@ -43,19 +41,10 @@ SOUND_GROUP_TITLE_SLOT = BLOCKS['sound_group'][0]
 ENTRY_SLOT = BLOCKS['sound'][0]
 TITLE_SLOT = ENTRY_SLOT + 1
 ROOT_LABEL_SLOT = ENTRY_SLOT + 2
-SWITCH_LABEL_SLOT = ENTRY_SLOT + 6
-FILE_LABEL_SLOT = ENTRY_SLOT + 8
-# The switch and file pages take their row label as title (ROOT_LABEL_SLOT, +1), which
-# left these two slots for the volume row.
-VOLUME_LABEL_SLOT = ENTRY_SLOT + 13
-VOLUME_VALUE_SLOT = ENTRY_SLOT + 14
 ENABLED_VALUE_SLOT = ENTRY_SLOT + 15
-FILE_VALUE_SLOT = ENTRY_SLOT + 16
 EMPTY_SLOT = ENTRY_SLOT + 17
 ROOT_BLANK_OBJECT = 0xA1A        # menu tab root: empty text widget over the back button area
 CURRENT_SLOT = ENTRY_SLOT + 18
-SWITCH_MARK_SLOT = ENTRY_SLOT + 19
-FILE_MARK_SLOT = ENTRY_SLOT + 21
 POPUP_BODY_SLOT = ENTRY_SLOT + 26
 POPUP_OK_SLOT = ENTRY_SLOT + 27
 # Native list geometry: rows start below the title and an eighth row is the last that fits.

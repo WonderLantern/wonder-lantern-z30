@@ -499,9 +499,8 @@ button to get()/set().
 ```
 
 Item count: a v3 Core takes 1..4 items (WL_MENU_V3_MAX_ITEMS) and rejects more;
-v4 takes up to WL_MENU_MAX_ITEMS. The page shows five rows; when the mod's row and
-its items do not fit, it scrolls by a page like the Photo LUT page (up on the first
-row / down on the last one, wrapping). A page with more than four items needs
+v4 takes up to WL_MENU_MAX_ITEMS. The page shows eight rows; when the mod's row
+and its items do not fit, it scrolls like every menu list, with the stock scrollbar. A page with more than four items needs
 .min_core_api = 4 (or a fallback page with four items registered when
 wl_register_menu() of the long one returns 0).
 

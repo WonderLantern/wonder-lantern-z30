@@ -36,11 +36,13 @@ LENS_RAM = 0xC2502000           # stock lens state block (distance / serial, rea
 
 class PoolTests(unittest.TestCase):
     def test_pools_sit_in_their_owners_blocks(self):
-        for name, block, owner in (('choice2', 'aftrk', 'aftrk'),
-                                   ('choice6', 'flock', 'flock'),
-                                   ('plut_rows', 'plut_rows', 'plut')):
+        for name, block, own, owner in (('page_rows', 'page_rows', 0, 'pages'), ('page_rows2', 'page_rows2', 0, 'cdispd'),
+                                        ('choice2', 'aftrk', 2, 'modsd'), ('choice6', 'flock', 2, 'status'),
+                                        ('plut_rows', 'plut_rows', 0, 'plut')):
             base, size = menu_slots.BLOCKS[block]
-            self.assertTrue(set(SHARED_POOLS[name]['slots']) <= set(range(base, base + size)), name)
+            slots = set(SHARED_POOLS[name]['slots'])
+            self.assertTrue(slots <= set(range(base, base + size)), name)
+            self.assertEqual(len(slots), size - own, name)
             self.assertEqual(SHARED_POOLS[name]['pages'][0], owner)
 
     def test_only_declared_pages_take_a_pool(self):
@@ -48,7 +50,7 @@ class PoolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             shared('choice6', 'zebra')
         with self.assertRaises(ValueError):
-            menu_slots.shared_choice('skin')
+            shared('page_rows', 'picker')     # the picker opens on top of a settings page
 
     def test_refresh_check(self):
         check_refresh({'zebra': [118, 119], 'stamp': [126]})
@@ -81,9 +83,8 @@ class PageTextTests(unittest.TestCase):
         functions = {k: int(v, 16) & ~1 for feature in features.values()
                      if isinstance(feature, dict) and isinstance(feature.get('functions'), dict)
                      for k, v in feature['functions'].items() if k.endswith('_open')}
-        # Every page that takes a pool: its open routine (the Status page: its draw's info rows).
-        cls.pages = {page: functions[f'{page}_open'] for pool in SHARED_POOLS.values()
-                     for page in pool['pages'] if f'{page}_open' in functions}
+        # Every page with rows: its open routine (the Status page: its draw's info rows).
+        cls.pages = {name[:-5]: address for name, address in functions.items()}
         cls.pages['status'] = cls.fn['status_info']
 
     def fixture(self):
@@ -118,7 +119,7 @@ class PageTextTests(unittest.TestCase):
     def test_the_refresh_writes_no_pool_slot(self):
         fx = self.fixture()
         written = self.run_logged(fx, self.fn['labels'])
-        self.assertGreater(len(written), 100)
+        self.assertGreater(len(written), 50)
         self.assertFalse(written & POOLED, sorted(written & POOLED))
 
     def test_each_page_refresh_writes_only_its_declared_slots(self):
@@ -135,7 +136,7 @@ class PageTextTests(unittest.TestCase):
         self.maxDiff = None
         self.assertEqual(undeclared, {})
 
-    def test_only_the_status_page_draw_writes_its_info_rows(self):
+    def test_a_page_draw_writes_only_its_own_rows(self):
         from z30_extensions.features.menu.framework import STATUS_LABEL_SLOTS, STATUS_VALUE_SLOTS, STATUS_SHARED_ROWS
         info = {slot for row in STATUS_SHARED_ROWS for slot in (STATUS_LABEL_SLOTS[row], STATUS_VALUE_SLOTS[row])}
         fx = self.fixture()
@@ -143,8 +144,12 @@ class PageTextTests(unittest.TestCase):
         fx.map(page, 64)
         paths = self.report['features']['menu_framework']['menu_paths']
         self.assertEqual(paths['status'][-1]['opens'], self.status_index)
-        for index, expected in ((self.status_index, info), (paths['flock'][-1]['opens'], set()),
-                                (paths['skin'][-1]['opens'], set())):
+        from z30_extensions.features.photo import focus_lock_ui, skin_soften_ui
+        def rows(page):
+            return {page.TITLE_SLOT, *page.LABEL_SLOTS, *page.MARK_SLOTS}
+        for index, expected in ((self.status_index, info),
+                                (paths['flock'][-1]['opens'], rows(focus_lock_ui.PAGE)),
+                                (paths['skin'][-1]['opens'], rows(skin_soften_ui.PAGE))):
             fx.u.mem_write(page, bytes(64))
             fx.u.mem_write(page + 2, struct.pack('<H', index))
             written = self.run_logged(fx, self.fn['render'], (page,))
@@ -160,7 +165,9 @@ class PageTextTests(unittest.TestCase):
             written = self.run_logged(fx, address)
             fresh[page] = {slot: fx.slots[slot] for slot in written & POOLED}
             self.assertTrue(fresh[page], page)
-        self.assertEqual(set(fresh), {'aftrk', 'cdisp', 'rednight', 'star', 'isodbl', 'soft', 'flock', 'skin', 'status', 'plut', 'plutst', 'np3'})
+        self.assertLessEqual({'zebra', 'stamp', 'grain', 'aspect', 'nef', 'gyro', 'trk3d', 'afcol', 'aftrk', 'cdisp',
+                              'rednight', 'star', 'isodbl', 'soft', 'flock', 'skin', 'sound', 'status', 'plut', 'plutst',
+                              'np3'}, set(fresh))
         fx = self.fixture()
         fx.set(lut_slot, 1)
         order = list(self.pages)

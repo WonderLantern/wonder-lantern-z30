@@ -196,15 +196,15 @@ class CombinedTests(unittest.TestCase):
         self.assertEqual(self.rows(fx), (2, 0))
 
     def test_pages_have_their_own_text_slots(self):
-        used = [precapture_ui.ROOT_SLOT, precapture_ui.CURRENT_SLOT, live_photo_ui.ROOT_SLOT, live_photo_ui.CURRENT_SLOT,
-                starlight.ROOT_SLOT, starlight.CURRENT_SLOT, starlight.FN_SLOT,
+        used = [precapture_ui.PAGE.ROOT_SLOT, precapture_ui.PAGE.CURRENT_SLOT, live_photo_ui.PAGE.ROOT_SLOT, live_photo_ui.PAGE.CURRENT_SLOT,
+                starlight.PAGE.ROOT_SLOT, starlight.PAGE.CURRENT_SLOT, starlight.FN_SLOT,
                 *range(cw.OG_SLOT, cw.OG_SLOT + 3)]
         self.assertEqual(len(set(used)), len(used))
         fx = self.boot({})
         fx.call(self.fn['labels'])
         self.assertLessEqual(set(used) - {starlight.FN_SLOT}, set(fx.slots))
-        self.assertEqual((fx.slots[precapture_ui.ROOT_SLOT], fx.slots[live_photo_ui.ROOT_SLOT],
-                          fx.slots[starlight.ROOT_SLOT]), ('Pre-capture', 'Live Photo', 'Starlight view'))
+        self.assertEqual((fx.slots[precapture_ui.PAGE.ROOT_SLOT], fx.slots[live_photo_ui.PAGE.ROOT_SLOT],
+                          fx.slots[starlight.PAGE.ROOT_SLOT]), ('Pre-capture', 'Live Photo', 'Starlight view'))
         self.assertFalse(set(fx.slots) & {s for pool in SHARED_POOLS.values() for s in pool['slots']})
 
     def test_one_callback_hook_calls_both(self):

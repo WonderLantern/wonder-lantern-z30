@@ -44,14 +44,9 @@ class PresetTest(unittest.TestCase):
         from z30_extensions.features.menu.framework import CATEGORIES
         self.assertFalse(any('fnkey' in members for _, _, members in CATEGORIES))
 
-    def test_slots_are_owned_and_rows_fit(self):
-        from z30_extensions.features.menu.slots import BLOCKS, STOCK_SLOTS
-        slots = ([fz.TITLE_SLOT, fz.ROOT_SLOT, fz.CURRENT_SLOT] + list(range(fz.LABEL_SLOT, fz.LABEL_SLOT + fz.ROWS))
-                 + list(range(fz.MARK_SLOT, fz.MARK_SLOT + fz.ROWS)))
-        owned = {s for name in ('fnkey', 'fnkey2', 'fnkey3', 'fnkey4')
-                 for base, size in [BLOCKS[name]] for s in range(base, base + size)}
-        self.assertEqual(sorted(slots), sorted(owned))
-        self.assertFalse(STOCK_SLOTS & owned)
+    def test_the_page_writes_no_slot_of_its_own(self):
+        from z30_extensions.features.menu.layout import EMPTY_SLOT
+        self.assertEqual((fz.PAGE.ROOT_SLOT, fz.PAGE.CURRENT_SLOT), (EMPTY_SLOT, EMPTY_SLOT))
 
 
 class Image:

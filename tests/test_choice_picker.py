@@ -202,8 +202,8 @@ class ChoicePickerTests(unittest.TestCase):
 
         # Rendering soft page after returning refreshes its shared choice2 slots cleanly.
         fx.call(self.fn['render'], (page,))
-        self.assertEqual(fx.slots[soft['text_slots']['marks']], 'Black Mist')
-        self.assertEqual(fx.slots[soft['text_slots']['marks'] + 1], 'Strong')
+        self.assertEqual(fx.slots[soft['text_slots']['marks'][0]], 'Black Mist')
+        self.assertEqual(fx.slots[soft['text_slots']['marks'][1]], 'Strong')
 
     def test_film_grain_picker(self):
         fx = self._fixture()

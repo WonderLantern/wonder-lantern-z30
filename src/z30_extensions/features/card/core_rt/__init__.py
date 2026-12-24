@@ -39,7 +39,7 @@ EXPORTS = (
 )
 # Present when the build has the Mods page (RT_HAS_MENU).
 MENU_EXPORTS = ('core_menu_register', 'core_mods_open', 'core_mods_list_action',
-                'core_mods_detail_action', 'core_mods_text', 'core_mods_scroll')
+                'core_mods_detail_action', 'core_mods_text', 'core_mods_step', 'core_mods_count')
 ALIGN = 8
 
 _objects = {}
