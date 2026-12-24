@@ -3,7 +3,7 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 高级设置折叠区（Task 8）：默认收起与四项可见、勾选强制重刷后构建改为
    加载器并带 overwrite、附加模块开关移入高级区、结果详情按原始换行。 */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { setBridgeForTesting, setMethods, type BuilderBridge } from '../../bridge/api';
 import type { BootInfo, CardInfo, FeatureInfo } from '../../bridge/types';
@@ -185,6 +185,8 @@ test('强制重刷：勾选后主按钮的构建改为加载器并带 overwrite'
   await waitFor(() => expect(appStore.getState().result?.ok).toBe(true));
   expect((builds()[0][1] as unknown[])[0]).toBe('patch');
   expect((builds()[0][1] as unknown[])[4]).toBe(false);
+  // 完成卡取代结果面板后没有清除入口：白盒重置结果，面板按相位重绘。
+  act(() => { appStore.setState(s => ({ ...s, result: null })); });
   fireEvent.click(screen.getByLabelText('强制重刷加载器'));
   expect(appStore.getState().forceLoader).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '更新功能到 程序内置' }));
@@ -205,7 +207,7 @@ test('附加模块：开关移入高级区，选择器不再渲染', () => {
   expect(screen.getByRole('button', { name: /实验模块/ }).className).toContain('on');
 });
 
-test('结果详情：按原始换行显示，高级区展示 SHA 与文件列表', async () => {
+test('结果详情：高级区按原始换行展示 SHA 与文件列表', async () => {
   const bridge = seedReady(MATCH);
   bridge.call = vi.fn(async (method: string) =>
     method === 'build'
@@ -215,9 +217,6 @@ test('结果详情：按原始换行显示，高级区展示 SHA 与文件列表
   render(<InstallPage bridge={bridge} />);
   fireEvent.click(screen.getByRole('button', { name: '开始：生成加载器' }));
   await waitFor(() => expect(appStore.getState().result?.ok).toBe(true));
-  const details = document.querySelector('.result details');
-  expect(details?.textContent).toContain('\n');
-  expect(getComputedStyle(details as Element).whiteSpace).toBe('pre-wrap');
   fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
   const pre = document.querySelector('.adv pre');
   expect(pre?.textContent).toContain(SHA);

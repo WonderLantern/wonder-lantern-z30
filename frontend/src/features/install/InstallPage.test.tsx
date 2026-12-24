@@ -24,9 +24,9 @@ const DRIVE = {
   has_patch: false,
 };
 const MATCH: CardInfo = { ok: true, status: 'match', card_version: '1.2.0', expected_version: '1.2.0' };
-const MISMATCH: CardInfo = { ok: true, status: 'mismatch', card_version: '1.0.0', expected_version: '1.2.0' };
+const MISMATCH: CardInfo & Record<string, unknown> = { ok: true, status: 'mismatch', card_version: '1.0.0', expected_version: '1.2.0' };
 /** 相位卡：加载器已生成待相机更新（时刻②）；相机已更新过、卡上无新功能（时刻③）。 */
-const AWAIT: CardInfo = { ok: true, status: 'match', source: 'WL-LOADER.JSON' };
+const AWAIT: CardInfo & Record<string, unknown> = { ok: true, status: 'match', source: 'WL-LOADER.JSON' };
 const PATCH_UPDATE: CardInfo = { ok: true, status: 'match', source: 'WL.LOG', last_load_status: 0, has_patch: true, card_version: '1.2.0', expected_version: '1.2.0' };
 
 const INFO: FeatureInfo = {
@@ -130,7 +130,7 @@ test('patch-update 相位：更新按钮可用且摘要面板就位', () => {
   expect(screen.getByText('这次会做什么')).toBeTruthy();
   const go = screen.getByRole('button', { name: '更新功能到 v1.2.0' }) as HTMLButtonElement;
   expect(go.disabled).toBe(false);
-  expect(screen.getByText('将把功能更新到 v1.2.0')).toBeTruthy();
+  expect(document.querySelector('.ap .wl-vs')?.textContent).toBe('更新功能到 v1.2.0');
 });
 
 test('相位决定 active 步骤：三步固定名称', () => {
@@ -150,7 +150,7 @@ test('相位决定 active 步骤：三步固定名称', () => {
     expect(steps[0].textContent).toContain('原厂固件');
     expect(steps[1].textContent).toContain('存储卡');
     expect(steps[2].textContent).toContain('选择功能');
-    expect(screen.getByText('这次会做什么')).toBeTruthy();
+    expect(screen.getByText(card === AWAIT ? '安装进度' : '这次会做什么')).toBeTruthy();
     unmount();
   }
   // 源未校验 → src 步骤激活
@@ -178,7 +178,7 @@ test('版本不匹配：显示 loader 提示而非写入', () => {
   expect(steps[2].className).toContain('locked');
 });
 
-test('fresh 相位：主按钮发起 loader 构建并显示完成态', async () => {
+test('fresh 相位：主按钮发起 loader 构建，面板进入时刻②', async () => {
   const bridge = seedReady(MATCH);
   bridge.call = vi.fn(async (method: string) =>
     method === 'build'
@@ -188,12 +188,10 @@ test('fresh 相位：主按钮发起 loader 构建并显示完成态', async () 
   render(<InstallPage bridge={bridge} />);
   fireEvent.click(screen.getByRole('button', { name: '开始：生成加载器' }));
   expect(screen.getByText('正在构建…')).toBeTruthy();
-  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
   const first = (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.find(c => c[0] === 'build');
   expect((first![1] as unknown[])[0]).toBe('loader');
-  fireEvent.click(screen.getByRole('button', { name: '打开文件夹' }));
-  expect(bridge.open_folder).toHaveBeenCalledWith('E:\\');
-  expect(document.querySelector('details')?.textContent).toContain('SHA-256');
+  await waitFor(() => expect(screen.getByText('安装进度')).toBeTruthy());
+  expect(screen.getByRole('button', { name: '我已在相机里更新，继续' })).toBeTruthy();
   await act(async () => {
     await Promise.resolve();
   });
@@ -583,7 +581,7 @@ test('构建：文件已存在时提供覆盖按钮并携带 overwrite 重发', 
   await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
   expect(screen.getByText('文件已存在：E:/WL.PATCH')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '覆盖已有文件' }));
-  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('安装完成')).toBeTruthy());
   const second = (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'build')[1];
   expect((second[1] as unknown[])[4]).toBe(true);
 });
@@ -603,36 +601,73 @@ test('构建：access 回复改为打开卡步骤并写入卡片状态', async (
   expect(screen.getByText('请在 macOS 窗口中确认存储卡，才能检查并写入文件。')).toBeTruthy();
 });
 
-test('构建：loader 完成后已刷好重检与继续写入两条路', async () => {
+test('时刻②：继续时重新检测，卡上仍无相机记录 → 面板内提示，仍然继续后发起写入', async () => {
   const bridge = seedReady(MISMATCH);
   bridge.call = vi.fn(async (method: string) =>
-    method === 'build'
-      ? { ok: true, job: 'loader', files: ['Z30/EG209020.BIN'], folder: 'E:\\', resident_id: 'R9', sha256: SHA, patch_bytes: 0, mods: [] }
-      : method === 'inspect_card'
-        ? AWAIT
-        : null,
+    method === 'build' ? { ok: true, folder: 'E:\\' } : method === 'inspect_card' ? AWAIT : null,
   );
   const calls = (): unknown[][] => (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls;
-  const inspects = (): number => calls().filter(c => c[0] === 'inspect_card').length;
+  const count = (m: string): number => calls().filter(c => c[0] === m).length;
   render(<InstallPage bridge={bridge} />);
   fireEvent.click(screen.getByRole('button', { name: '生成加载器固件' }));
-  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
-  expect(document.querySelector('details')?.textContent).toContain('loader R9');
-  // 结果钉在选择功能步骤，相位推进到卡步骤也不被吞掉
-  expect(appStore.getState().opened).toBe('feat');
-  // 已刷好，重新检测 → 清结果并重新检测卡片
-  const before = inspects();
-  fireEvent.click(screen.getByRole('button', { name: '已刷好，重新检测' }));
-  await waitFor(() => expect(inspects()).toBeGreaterThan(before));
-  expect(screen.queryByText('完成')).toBeNull();
-  // 相位 awaiting-camera：继续按钮先弹确认，「仍然继续」发起 patch 构建
+  await waitFor(() => expect(screen.getByText('安装进度')).toBeTruthy());
+  // 旧结果面板的「已刷好，重新检测」与「详情」折叠都不在了
+  expect(screen.queryByRole('button', { name: '已刷好，重新检测' })).toBeNull();
+  expect(document.querySelector('details')).toBeNull();
+  const before = count('inspect_card');
   fireEvent.click(screen.getByRole('button', { name: '我已在相机里更新，继续' }));
-  expect(screen.getByText('卡上还没有相机的加载记录')).toBeTruthy();
+  await waitFor(() => expect(count('inspect_card')).toBeGreaterThan(before));
+  await waitFor(() => expect(screen.getByText('卡上还没有相机的加载记录。如果相机已经更新完成，可以继续。')).toBeTruthy());
+  expect(screen.queryByRole('dialog')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '仍然继续' }));
-  await waitFor(() => {
-    const builds = calls().filter(c => c[0] === 'build');
-    expect((builds[1][1] as unknown[])[0]).toBe('patch');
+  await waitFor(() => expect(calls().filter(c => c[0] === 'build')[1]).toBeDefined());
+  expect((calls().filter(c => c[0] === 'build')[1]?.[1] as unknown[])[0]).toBe('patch');
+  // 构建成功不再钉住「选择功能」步
+  expect(appStore.getState().opened).toBeNull();
+});
+
+test('本地文件夹：生成加载器后可以继续写入，不被「还没检测到加载器」卡住', async () => {
+  const bridge = seedReady(MISSING);
+  targetStore.setState(s => ({ ...s, mode: 'local', path: 'C:/out', card: { ok: false, status: 'missing' } }));
+  bridge.call = vi.fn(async (method: string) =>
+    method === 'build' ? { ok: true, folder: 'C:/out' } : method === 'inspect_card' ? { ok: false, status: 'missing' } : null,
+  );
+  render(<InstallPage bridge={bridge} />);
+  expect(screen.getByText('生成加载器到这个文件夹')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '开始：生成加载器' }));
+  await waitFor(() => expect(screen.getByText('安装进度')).toBeTruthy());
+  expect(screen.getByText('把生成的 EG209020.BIN 复制到存储卡根目录。')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '我已在相机里更新，继续' }));
+  await waitFor(() => expect(screen.getByText('安装完成')).toBeTruthy());
+  expect(screen.queryByText('还没检测到加载器，请先在相机里完成固件更新')).toBeNull();
+  const builds = (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'build');
+  expect((builds[1]?.[1] as unknown[])[0]).toBe('patch');
+  expect((builds[1]?.[1] as unknown[])[3]).toBe('C:/out');
+});
+
+test('继续：重新检测期间卡被移除 → 不写入、不提示，面板按「没有目标」重绘', async () => {
+  const bridge = seedReady(AWAIT);
+  bridge.call = vi.fn(async (method: string) => {
+    // 模拟驱动器轮询发现卡被拔走：目标清空、检测旗标复位（inspectTarget 发现目标已换会提前返回）
+    if (method === 'inspect_card') targetStore.setState(s => ({ ...s, mode: null, path: '', card: null, cardBusy: false }));
+    return method === 'build' ? { ok: true, folder: 'E:\\' } : AWAIT;
   });
+  render(<InstallPage bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: '我已在相机里更新，继续' }));
+  await waitFor(() => expect(screen.getByText('请先选择存储卡或文件夹')).toBeTruthy());
+  expect((bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.some(c => c[0] === 'build')).toBe(false);
+  expect(screen.queryByText('卡上还没有相机的加载记录。如果相机已经更新完成，可以继续。')).toBeNull();
+});
+
+test('继续：重新检测发现加载器需重刷 → 不写入，面板切到重刷计划且不残留提示', async () => {
+  const bridge = seedReady(AWAIT);
+  bridge.call = vi.fn(async (method: string) => (method === 'inspect_card' ? MISMATCH : null));
+  render(<InstallPage bridge={bridge} />);
+  fireEvent.click(screen.getByRole('button', { name: '我已在相机里更新，继续' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: '生成加载器固件' })).toBeTruthy());
+  expect((bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.some(c => c[0] === 'build')).toBe(false);
+  expect(screen.queryByText('卡上还没有相机的加载记录。如果相机已经更新完成，可以继续。')).toBeNull();
+  expect(screen.queryByText('还没检测到加载器，请先在相机里完成固件更新')).toBeNull();
 });
 
 test('版本步骤：下载中显示进度与取消', () => {

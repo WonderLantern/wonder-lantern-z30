@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* The install page shell (spec 7.1): three steps — firmware source, storage
-   card, features — plus the right-hand "what this will do" panel. The phase
+   card, features — plus the right-hand moment panel (ActionPanel). The phase
    from installPhaseOf decides the active step (source first while it is not
    verified); the user can still open any step freely (openId). The version
    flow runs as a status bar above the steps only while it is not ready — the
@@ -13,7 +13,7 @@ import { targetStore, useTargetPage } from '../../state/targetStore';
 import { useStoreValue } from '../../state/store';
 import { t, useLang } from '../../i18n/i18n';
 import { appStore, useAppValue, type StepId } from '../../state/appStore';
-import { runBuild } from './buildFlow';
+import { runBuild, continueAfterCamera } from './buildFlow';
 import { AdvancedSection } from './AdvancedSection';
 import { VersionStep } from './VersionStep';
 import { SourceStep } from './SourceStep';
@@ -56,10 +56,6 @@ export function InstallPage(props: InstallPageProps): JSX.Element {
     if (appStore.getState().forceLoader) { void runBuild(bridge, 'loader', true); return; }
     void runBuild(bridge, job, targetStore.getState().mode === 'drive');
   };
-  const continueAfterCamera = (): void => {
-    if (appStore.getState().running) return;
-    void runBuild(bridge, 'patch', targetStore.getState().mode === 'drive');
-  };
   return (
     <div className="install">
       <main className="install-main">
@@ -99,7 +95,7 @@ export function InstallPage(props: InstallPageProps): JSX.Element {
         </section>
         <AdvancedSection />
       </main>
-      <ActionPanel onBuild={build} onContinue={continueAfterCamera} />
+      <ActionPanel onBuild={build} onContinue={continueAfterCamera} onOpenFolder={folder => void bridge.open_folder(folder)} />
     </div>
   );
 }

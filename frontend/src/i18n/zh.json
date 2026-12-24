@@ -88,11 +88,6 @@
   "next_patch_local": [
     "把生成的 Z30 文件夹复制到存储卡根目录，重启相机。"
   ],
-  "next_loader": [
-    "弹出存储卡插入相机：设定菜单 › 固件版本 › 更新。",
-    "更新完插回电脑，点「重新检测」。"
-  ],
-  "after_flash": "已刷好，重新检测",
   "need_source": "请先完成第 1 步",
   "need_preset": "至少选择一项功能",
   "need_folder": "请先选择存储卡或文件夹",
@@ -253,18 +248,10 @@
   "ap_title": "这次会做什么",
   "ap_card_status": "卡上现状",
   "ap_loader_none": "未安装",
-  "ap_loader_generated": "固件已生成，相机还没更新",
-  "ap_loader_running": "已在相机里运行",
   "ap_loader_mismatch": "与本次构建的版本不符",
   "ap_features_label": "功能",
   "ap_features_installed": "已安装",
-  "ap_features_missing": "未安装",
   "ap_action": "本次操作",
-  "ap_action_fresh": "将下载并生成加载器固件，写入存储卡",
-  "ap_action_continue": "将存储卡插回相机完成更新",
-  "ap_action_write": "将把所选功能写入存储卡",
-  "ap_action_update": "将把功能更新到 {v}",
-  "ap_action_refresh": "将重新生成加载器固件以匹配当前版本",
   "ap_title_progress": "安装进度",
   "ap_loader_latest": "最新",
   "ap_features_none": "无",
@@ -299,7 +286,6 @@
   "btn_camera_continue": "我已在相机里更新，继续",
   "btn_write_features": "写入功能",
   "btn_update_features": "更新功能到 {v}",
-  "confirm_no_log_title": "卡上还没有相机的加载记录",
   "confirm_no_log_body": "卡上还没有相机的加载记录。如果相机已经更新完成，可以继续。",
   "confirm_still_continue": "仍然继续",
   "lut_foot_hint": "点击滤镜选入槽位 · 右键点击预览",

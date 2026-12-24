@@ -88,11 +88,6 @@
   "next_patch_local": [
     "Copy the Z30 folder to the card root and restart the camera."
   ],
-  "next_loader": [
-    "Eject, insert into the camera: Setup menu › Firmware version › Update.",
-    "Then reinsert the card here and press \"Re-check\"."
-  ],
-  "after_flash": "Flashed — re-check",
   "need_source": "Finish step 1 first",
   "need_preset": "Select at least one feature",
   "need_folder": "Choose a card or folder first",
@@ -253,18 +248,10 @@
   "ap_title": "What this will do",
   "ap_card_status": "On the card",
   "ap_loader_none": "Not installed",
-  "ap_loader_generated": "Generated, camera not updated yet",
-  "ap_loader_running": "Running on the camera",
   "ap_loader_mismatch": "Doesn't match this build",
   "ap_features_label": "Features",
   "ap_features_installed": "Installed",
-  "ap_features_missing": "Not installed",
   "ap_action": "This run will",
-  "ap_action_fresh": "download and build the loader firmware, then write it to the card",
-  "ap_action_continue": "put the card back in the camera to finish the update",
-  "ap_action_write": "write the selected features to the card",
-  "ap_action_update": "update the features to {v}",
-  "ap_action_refresh": "rebuild the loader firmware to match this version",
   "ap_title_progress": "Install progress",
   "ap_loader_latest": "Up to date",
   "ap_features_none": "None",
@@ -299,7 +286,6 @@
   "btn_camera_continue": "I've updated on the camera, continue",
   "btn_write_features": "Write features",
   "btn_update_features": "Update features to {v}",
-  "confirm_no_log_title": "No camera load record",
   "confirm_no_log_body": "There's no camera load record on this card yet. If the camera update is already done, you can continue.",
   "confirm_still_continue": "Continue anyway",
   "lut_foot_hint": "Click a filter to add it to a slot · Right-click to preview",

@@ -7,7 +7,7 @@
 import { callApi, msgOf, type BuilderBridge } from '../../bridge/api';
 import type { BuildOk, BuildResult, CardInfo } from '../../bridge/types';
 import { appStore } from '../../state/appStore';
-import { outputPath } from '../../state/target';
+import { installPhaseOf, outputPath } from '../../state/target';
 import { inspectTarget, setOverride, targetStore } from '../../state/targetStore';
 
 /** The card/folder path the build targets on the build page. */
@@ -29,9 +29,9 @@ export function resultDetailOf(r: BuildOk): string {
 }
 
 /** The build call (old runBuild 1003–1019): an access reply re-pins the card
- *  step instead of finishing; a real reply lands as the result — pinned open
- *  on the features step, since the phase may have moved the active step —
- *  and re-inspects. A loader success clears a manual override. */
+ *  step instead of finishing; a real reply lands as the result — the panel
+ *  shows the moment by itself, no step pinning — and re-inspects. A loader
+ *  success clears a manual override. */
 export async function runBuild(bridge: BuilderBridge, job: 'patch' | 'loader', overwrite: boolean): Promise<void> {
   appStore.setState(s => ({ ...s, running: true, result: null }));
   const st = targetStore.getState();
@@ -52,7 +52,27 @@ export async function runBuild(bridge: BuilderBridge, job: 'patch' | 'loader', o
   const result: BuildResult = rec
     ? ({ job, ...rec } as unknown as BuildResult)
     : { ok: false, job, key: 'failed', detail: msgOf(r) };
-  appStore.setState(s => ({ ...s, result, opened: 'feat' }));
+  appStore.setState(s => ({ ...s, result }));
   await inspectTarget();
   if (job === 'loader' && rec && rec.ok === true) setOverride(null);
+}
+
+/** Moment-② 「继续」的结论：write = 发起写入；no-log = 卡上有加载记录但没有
+ *  相机记录，面板内提示、按钮变「仍然继续」；no-loader = 还没检测到加载器，
+ *  提示并停留；blocked = 检测期间目标已变或加载器需重刷，不写入也不提示。 */
+export type ContinueOutcome = 'write' | 'no-log' | 'no-loader' | 'blocked';
+
+/** 时刻②的「继续」：真卡先重新检测，再按检测到的相位给结论。本地文件夹目标
+ *  没有可检测的加载记录，直接放行。 */
+export async function continueAfterCamera(): Promise<ContinueOutcome> {
+  const before = targetStore.getState();
+  if (before.mode === 'local') return 'write';
+  if (before.mode !== 'drive') return 'blocked';
+  await inspectTarget();
+  const after = targetStore.getState();
+  if (after.mode !== 'drive' || after.path !== before.path) return 'blocked';
+  const phase = installPhaseOf(after.card ?? { ok: false });
+  if (phase === 'patch-first' || phase === 'patch-update') return 'write';
+  if (phase === 'awaiting-camera') return 'no-log';
+  return phase === 'loader-refresh' ? 'blocked' : 'no-loader';
 }

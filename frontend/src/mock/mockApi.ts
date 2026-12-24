@@ -8,8 +8,9 @@
    shutter-sound example/save succeed, #mock+ran puts a camera WL.LOG record
    on the card (install moment ③), #mock+done adds the patch on top (one-step
    patch-update state), #mock+badsrc fails the firmware check (download-entry
-   screenshots), #mock+np3fill pre-fills cloud slots B01/B02, #mock+np3files
-   makes the file picker offer three canned .NP3 files. */
+   screenshots), #mock+noloader keeps the card always reading as loader-less
+   (moment-② continue is refused), #mock+np3fill pre-fills cloud slots B01/B02,
+   #mock+np3files makes the file picker offer three canned .NP3 files. */
 import type { BuilderBridge } from '../bridge/api';
 import type { ApiReply, CardInfo, Settings, VersionSel, VersionStatus } from '../bridge/types';
 
@@ -21,6 +22,7 @@ export interface Scenarios {
   ran: boolean;
   done: boolean;
   badsrc: boolean;
+  noloader: boolean;
   np3fill: boolean;
   np3files: boolean;
 }
@@ -36,6 +38,7 @@ export function parseScenarios(hash: string, search: string): Scenarios {
     ran: /ran/.test(all),
     done: /done/.test(all),
     badsrc: /badsrc/.test(all),
+    noloader: /noloader/.test(all),
     np3fill: /np3fill/.test(all),
     np3files: /np3files/.test(all),
   };
@@ -105,6 +108,10 @@ export function createMockApi(): BuilderBridge {
   const np3SlotsReply = (): { slot: number; rel: string; exists: boolean; bytes: number; title: string; valid: boolean; isp_only: boolean }[] =>
     np3Slots.map(s => ({ ...s }));
   const cardInfo = (): CardInfo => {
+    // +noloader：无论加载器是否已生成，卡上始终读不到加载记录（时刻②点「继续」被拦下）。
+    if (sc.noloader) {
+      return { ok: true, status: 'missing', source: 'none', last_load_status: null, last_load_status_text: null, has_patch: false, lut_slots: [] };
+    }
     // +done：相机已更新（WL.LOG）且卡上已有补丁 —— patch-update 一步直达态。
     if (sc.done) {
       return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL.LOG', last_load_status: 1, last_load_status_text: 'loaded', has_patch: true, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] };

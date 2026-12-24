@@ -98,7 +98,7 @@ test('快门声音页冒烟', async ({ page }) => {
   await expect(page.getByTestId('gain-value')).toHaveText('+6 dB')
 })
 
-test('构建页冒烟：下载源与构建完成', async ({ page }) => {
+test('构建页冒烟：下载源与时刻②', async ({ page }) => {
   await openApp(page, '#mock')
   // 顶栏齿轮在无障碍树里的名字是「设置」（App.test.tsx 钉住）；exact 避免误中「高级设置」
   await page.getByRole('button', { name: '设置', exact: true }).click()
@@ -111,8 +111,8 @@ test('构建页冒烟：下载源与构建完成', async ({ page }) => {
   await page.getByRole('button', { name: '✕' }).click()
   // 默认 mock 即安装时刻①（卡上无加载记录）：主按钮发起加载器构建
   await page.getByRole('button', { name: '开始：生成加载器' }).click()
-  await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
-  await expect(vis(page.getByRole('button', { name: '打开文件夹' }))).toBeEnabled()
+  await expect(page.locator('.install .ap .wl-ptitle')).toHaveText('安装进度')
+  await expect(vis(page.getByRole('button', { name: '我已在相机里更新，继续' }))).toBeEnabled()
 })
 
 test('预览卡的基础行为', async ({ page }) => {

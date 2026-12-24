@@ -476,7 +476,40 @@
 .install { display: grid; grid-template-columns: minmax(0, 1fr) 282px; gap: 12px; align-items: start; padding: 8px 16px 12px; }
 .install-main { display: grid; gap: 10px; min-width: 0; }
 /* 面板吸顶：停在吸顶头部（约 58px）下方——左列比视口高时主按钮仍可见 */
-.install .ap { position: sticky; top: 66px; min-width: 0; }
+.install .ap {
+  position: sticky; top: 66px; min-width: 0;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline); border-radius: 11px;
+  background: var(--panel); color: var(--ink);
+}
+.wl-ptitle { font-size: 14px; font-weight: 600; }
+.wl-kv { display: grid; grid-template-columns: minmax(56px, max-content) minmax(0, 1fr); gap: 4px 8px; margin: 0; font-size: 12px; line-height: 1.55; }
+.wl-kv > span:first-child { color: var(--ink-3); }
+.wl-kvv { display: grid; gap: 2px; }
+.wl-kv em { font-style: normal; font-weight: 600; color: var(--ok); }
+.wl-kv em.warn { color: var(--accent-text); }
+.wl-hr { border: 0; border-top: 1px solid var(--hairline); margin: 2px 0; width: 100%; }
+.wl-vsteps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 12px; line-height: 1.4; counter-reset: wl-vs; }
+.wl-vs { display: flex; gap: 8px; align-items: flex-start; color: var(--ink-2); counter-increment: wl-vs; }
+.wl-vs > span { min-width: 0; overflow-wrap: anywhere; }
+.wl-vs i { width: 18px; height: 18px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--elev); color: var(--ink-2); font-style: normal; font-weight: 700; font-size: 11px; }
+/* 序号走 CSS 计数器：行文本保持纯净（e2e 锚定断言），done 行显示对勾图标本身 */
+.wl-vs i::before { content: counter(wl-vs); }
+.wl-vs.done i::before { content: none; }
+.wl-vs.cur { color: var(--ink); font-weight: 600; }
+.wl-vs.cur i { background: var(--accent); color: var(--accent-ink); }
+.wl-vs.done i { background: var(--ok-soft); color: var(--ok); }
+.wl-vs small { font-weight: 400; color: var(--ink-3); margin-left: 4px; }
+.wl-callout { border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); padding: 8px 10px; font-size: 12px; line-height: 1.6; }
+.wl-callout.amber { border-color: var(--accent); background: var(--accent-soft); }
+.wl-ok { display: flex; align-items: center; gap: 6px; border: 1px solid var(--ok); border-radius: 8px; background: var(--ok-soft); color: var(--ok); padding: 8px 10px; font-size: 13px; font-weight: 600; }
+.wl-full { width: 100%; }
+.install .ap .btn.pri, .wl-dlg .btn.pri { font-weight: 600; }
+.install .ap .btn.pri:hover:not(:disabled), .wl-dlg .btn.pri:hover:not(:disabled) { background: var(--amber-press); border-color: var(--amber-press); }
+.wl-note { font-size: 11px; color: var(--ink-3); }
+.wl-center { text-align: center; overflow-wrap: anywhere; }
+.install .ap .wl-center { font-family: ui-monospace, Consolas, monospace; }
 @media (max-width: 899px) {
   .install { grid-template-columns: minmax(0, 1fr); }
   .install .ap { position: static; }
@@ -510,19 +543,6 @@
 
 /* version status bar above the steps */
 .ver-status { margin-bottom: 12px; }
-
-/* summary panel */
-.ap { display: flex; flex-direction: column; gap: 12px; }
-.ap-title { font-size: 16px; font-weight: 600; }
-.ap-sec {
-  border: 1px solid var(--hairline); border-radius: 10px;
-  background: var(--panel); padding: 10px 12px;
-}
-.ap-h { color: var(--ink-3); font-size: 12px; margin-bottom: 8px; }
-.ap-row { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; padding: 2px 0; }
-.ap-row span:last-child { color: var(--ink-2); text-align: right; }
-.ap-action { font-size: 13px; color: var(--ink-2); }
-.ap-reason { color: var(--ink-2); font-size: 12px; }
 
 /* install page advanced fold */
 .adv { border: 1px solid var(--hairline); border-radius: 10px; background: var(--panel); color: var(--ink); margin-bottom: 12px; }

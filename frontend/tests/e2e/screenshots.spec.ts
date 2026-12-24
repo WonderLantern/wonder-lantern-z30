@@ -43,10 +43,10 @@ async function switchToEnglish(page: Page): Promise<void> {
   await page.getByRole('button', { name: '✕' }).click()
 }
 
-/** 时刻①：点主按钮构建加载器，等结果面板出现「完成」。 */
+/** 时刻①：点主按钮构建加载器，等面板进入「安装进度」。 */
 async function buildLoader(page: Page): Promise<void> {
   await mainButton(page).click()
-  await expect(page.locator('.result h3')).toContainText(/完成|Done/)
+  await expect(page.locator('.install .ap .wl-ptitle')).toContainText(/安装进度|Install progress/)
 }
 
 test('01-overview：默认安装页', async ({ page }) => {
@@ -79,7 +79,7 @@ test('05-loader-done：时刻②整页', async ({ page }) => {
   await openApp(page, '#mock')
   await waitReady(page)
   await buildLoader(page)
-  await expect(page.getByText('固件已生成，相机还没更新')).toBeVisible()
+  await expect(page.locator('.install .ap .wl-vs.cur')).toContainText(/在相机里更新固件|Update the firmware in the camera/)
   await shot(page, '05-loader-done', true)
 })
 
@@ -100,7 +100,7 @@ test('08-patch-done：写入完成', async ({ page }) => {
   await openApp(page, '#mock+ran')
   await waitReady(page)
   await mainButton(page).click()
-  await expect(page.locator('.result h3')).toContainText(/完成|Done/)
+  await expect(page.locator('.install .ap .wl-ok')).toContainText(/安装完成|Install complete/)
   await shot(page, '08-patch-done')
 })
 
@@ -165,7 +165,7 @@ test('05-loader-done.en：时刻②整页', async ({ page }) => {
   await switchToEnglish(page)
   await waitReady(page)
   await buildLoader(page)
-  await expect(page.getByText('Generated, camera not updated yet')).toBeVisible()
+  await expect(page.locator('.install .ap .wl-vs.cur')).toContainText('Update the firmware in the camera')
   await shot(page, '05-loader-done.en', true)
 })
 
@@ -189,7 +189,7 @@ test('08-patch-done.en：写入完成', async ({ page }) => {
   await switchToEnglish(page)
   await waitReady(page)
   await mainButton(page).click()
-  await expect(page.locator('.result h3')).toContainText('Done')
+  await expect(page.locator('.install .ap .wl-ok')).toContainText('Install complete')
   await shot(page, '08-patch-done.en')
 })
 

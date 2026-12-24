@@ -1,50 +1,66 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* 安装页三个时刻的端到端验证（spec §11 任务 12）：默认 #mock 是时刻①
-   （卡上无加载记录）；构建加载器后进入时刻②；#mock+ran 直接落在时刻③；
-   #mock+done 是相机已更新且卡上带补丁的一步直达态。断言只落在用户可见
-   行为上：状态行文案、主按钮名字、确认模态框、功能列表与窄视口布局。 */
-import { expect, test } from '@playwright/test'
+/* 安装页三个时刻的端到端验证（设计文档 §4.3–4.5）：默认 #mock 是时刻①（卡上无加载记录）；
+   构建加载器后进入时刻②；#mock+ran 卡上已有相机运行记录（可直接写入功能）；
+   #mock+done 是日常更新的一步直达态；#mock+noloader 让卡上始终读不到加载记录
+   （时刻②点「继续」被拦下）。断言只落在用户可见行为上。 */
+import { expect, test, type Locator, type Page } from '@playwright/test'
 
 import { openApp } from './helpers'
 
-const vis = (loc: import('@playwright/test').Locator) => loc.filter({ visible: true })
+const vis = (loc: Locator): Locator => loc.filter({ visible: true })
+/** 右栏面板里的元素（四个页面常驻挂载，一律收窄到安装页面板内）。 */
+const panel = (page: Page, selector: string): Locator => page.locator(`.install .ap ${selector}`)
+/** 面板里的主按钮：开始 / 继续 / 仍然继续 / 写入 / 更新 / 生成加载器固件。 */
+const mainButton = (page: Page): Locator =>
+  vis(page.getByRole('button', { name: /^开始：生成加载器$|^我已在相机里更新，继续$|^仍然继续$|^写入功能$|^更新功能到/ }))
 
-test('时刻①→②：构建加载器后状态行与主按钮进入等待相机', async ({ page }) => {
+test('时刻①→②：构建加载器后面板进入「安装进度」，列出相机上的三步', async ({ page }) => {
   await openApp(page, '#mock')
-  const start = vis(page.getByRole('button', { name: '开始：生成加载器' }))
-  await expect(start).toBeEnabled()
-  await start.click()
-  await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
-  await expect(page.getByText('固件已生成，相机还没更新')).toBeVisible()
-  await expect(vis(page.getByRole('button', { name: '我已在相机里更新，继续' }))).toBeVisible()
+  await expect(panel(page, '.wl-ptitle')).toHaveText(/这次会做什么/)
+  await mainButton(page).click()
+  await expect(panel(page, '.wl-ptitle')).toHaveText(/安装进度/)
+  await expect(panel(page, '.wl-vs')).toHaveText([/^加载器已生成$/, /在相机里更新固件/, /^写入功能$/])
+  await expect(panel(page, '.wl-callout.amber')).toContainText('相机：设定菜单 › 固件版本 › 更新')
+  await expect(mainButton(page)).toHaveText(/我已在相机里更新，继续/)
 })
 
-test('时刻②确认：无加载记录时弹确认，仍然继续后功能列表可见', async ({ page }) => {
+test('时刻②继续：卡上有加载记录但没有相机记录 → 面板内提示，仍然继续后写入并显示安装完成', async ({ page }) => {
   await openApp(page, '#mock')
-  const start = vis(page.getByRole('button', { name: '开始：生成加载器' }))
-  await expect(start).toBeEnabled()
-  await start.click()
-  await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
-  await vis(page.getByRole('button', { name: '我已在相机里更新，继续' })).click()
-  await expect(page.getByText('卡上还没有相机的加载记录。如果相机已经更新完成，可以继续。')).toBeVisible()
-  await vis(page.getByRole('button', { name: '仍然继续' })).click()
-  await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
-  await expect(vis(page.getByText('全部功能'))).toBeVisible()
+  await mainButton(page).click()
+  await mainButton(page).click()
+  await expect(panel(page, '[role="status"]')).toHaveText(/卡上还没有相机的加载记录。如果相机已经更新完成，可以继续。/)
+  await expect(mainButton(page)).toHaveText(/仍然继续/)
+  await mainButton(page).click()
+  await expect(panel(page, '.wl-ok')).toHaveText(/安装完成/)
+  await expect(vis(page.getByRole('button', { name: '打开文件夹' }))).toBeEnabled()
 })
 
-test('时刻③ #mock+ran：已在相机里运行，写入功能不弹确认', async ({ page }) => {
+test('时刻②继续：卡上没有加载记录 → 提示并停留，不发起写入', async ({ page }) => {
+  await openApp(page, '#mock+noloader')
+  await mainButton(page).click()
+  await mainButton(page).click()
+  await expect(panel(page, '[role="status"]')).toHaveText(/还没检测到加载器，请先在相机里完成固件更新/)
+  await expect(mainButton(page)).toHaveText(/我已在相机里更新，继续/)
+  await expect(page.getByRole('button', { name: '仍然继续' })).toHaveCount(0)
+  await expect(panel(page, '.wl-ok')).toHaveCount(0)
+})
+
+test('#mock+ran：卡上已有相机运行记录，写入功能不弹提示，完成后三步全对勾', async ({ page }) => {
   await openApp(page, '#mock+ran')
-  await expect(page.getByText('已在相机里运行')).toBeVisible()
-  const go = vis(page.getByRole('button', { name: '写入功能' }))
-  await expect(go).toBeEnabled()
-  await go.click()
-  await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
-  await expect(page.getByText('卡上还没有相机的加载记录。如果相机已经更新完成，可以继续。')).toHaveCount(0)
+  // 先等主按钮就位（boot：版本下载 + 卡检测完成后相位才落 patch-first），
+  // 否则面板还是时刻①的三行，单值断言会撞 strict mode violation。
+  await expect(vis(page.getByRole('button', { name: '写入功能' }))).toBeEnabled()
+  await expect(panel(page, '.wl-vs')).toHaveText(/写入所选功能/)
+  await mainButton(page).click()
+  await expect(panel(page, '.wl-ok')).toHaveText(/安装完成/)
+  await expect(panel(page, '.wl-vs')).toHaveText([/^加载器已生成$/, /^相机固件已更新$/, /已写入 10 项功能/])
+  // 面板里只有「安装完成」这一处状态提示，没有任何「没有记录」之类的提醒
+  await expect(panel(page, '[role="status"]')).toHaveCount(1)
 })
 
-test('#mock+done：一步直达功能步骤，主按钮是更新功能', async ({ page }) => {
+test('#mock+done：日常更新一步直达，主按钮是更新功能', async ({ page }) => {
   await openApp(page, '#mock+done')
   await expect(vis(page.getByRole('button', { name: /更新功能到/ }))).toBeVisible()
   await expect(page.locator('.step.active .step-t')).toHaveText('选择功能')

@@ -45,3 +45,18 @@ test('安装页与弹窗皮肤只用 token：没有十六进制与 rgb 字面量
   expect(s).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   expect(s).not.toMatch(/\brgba?\(/);
 });
+
+test('右栏面板：卡片底、带圆点的进度列表、琥珀提示、完成横幅、通栏主按钮', () => {
+  const s = skin();
+  expect(s).toMatch(/\.install \.ap\s*\{[^}]*border:\s*1px solid var\(--hairline\)/s);
+  expect(s).toMatch(/\.install \.ap\s*\{[^}]*border-radius:\s*11px/s);
+  expect(s).toMatch(/\.install \.ap\s*\{[^}]*padding:\s*12px 14px/s);
+  expect(s).toMatch(/\.wl-vs\.cur i\s*\{[^}]*background:\s*var\(--accent\)/s);
+  expect(s).toMatch(/\.wl-vs\.done i\s*\{[^}]*background:\s*var\(--ok-soft\)/s);
+  expect(s).toMatch(/\.wl-callout\.amber\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  expect(s).toMatch(/\.wl-ok\s*\{[^}]*background:\s*var\(--ok-soft\)/s);
+  expect(s).toMatch(/\.wl-ok\s*\{[^}]*color:\s*var\(--ok\)/s);
+  expect(s).toMatch(/\.wl-full\s*\{[^}]*width:\s*100%/s);
+  expect(s).toMatch(/\.wl-kv em\s*\{[^}]*color:\s*var\(--ok\)/s);
+  expect(s).toMatch(/\.wl-kv em\.warn\s*\{[^}]*color:\s*var\(--accent-text\)/s);
+});
