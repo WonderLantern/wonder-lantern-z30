@@ -127,7 +127,7 @@ test('patch-update 相位：更新按钮可用且摘要面板就位', () => {
     }));
   });
   render(<InstallPage bridge={bridge} />);
-  expect(screen.getByText('本次会做什么')).toBeTruthy();
+  expect(screen.getByText('这次会做什么')).toBeTruthy();
   const go = screen.getByRole('button', { name: '更新功能到 v1.2.0' }) as HTMLButtonElement;
   expect(go.disabled).toBe(false);
   expect(screen.getByText('将把功能更新到 v1.2.0')).toBeTruthy();
@@ -150,7 +150,7 @@ test('相位决定 active 步骤：三步固定名称', () => {
     expect(steps[0].textContent).toContain('原厂固件');
     expect(steps[1].textContent).toContain('存储卡');
     expect(steps[2].textContent).toContain('选择功能');
-    expect(screen.getByText('本次会做什么')).toBeTruthy();
+    expect(screen.getByText('这次会做什么')).toBeTruthy();
     unmount();
   }
   // 源未校验 → src 步骤激活

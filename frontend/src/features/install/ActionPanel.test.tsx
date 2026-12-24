@@ -67,7 +67,7 @@ test('标题与两个小节存在，五相位给出对应的卡上现状与本�
   for (const c of cases) {
     seed(c.card);
     render(<ActionPanel onBuild={vi.fn()} onContinue={vi.fn()} />);
-    expect(screen.getByText('本次会做什么')).toBeTruthy();
+    expect(screen.getByText('这次会做什么')).toBeTruthy();
     expect(screen.getByText('卡上现状')).toBeTruthy();
     expect(screen.getByText('本次操作')).toBeTruthy();
     expect(within(rowOf('加载器')).getByText(c.loader)).toBeTruthy();
