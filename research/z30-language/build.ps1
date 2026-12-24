@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 #Requires -Version 5.1
 # Build x86 tools and run only the offline tests. Never open a camera here.
 [CmdletBinding()]
