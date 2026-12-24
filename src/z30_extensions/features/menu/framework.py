@@ -148,7 +148,7 @@ def seed_record(plan, menu_object, callback, name):
 
 
 def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, shield=False, trkrec=False, jumpcf=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
-        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False):
+        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False):
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
     if lut_sd and (wireless or bitrate or precapture_probe):
@@ -511,8 +511,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if open_gate:
         # Open gate (docs/open-gate-32-readout.md): state only, its rows are in the stock frame size list.
         from ..research import open_gate as og
-        register('og', og, og.ROWS, refresh_blocks=('open_gate',),
-                 prepare=lambda: og.prepare(plan, f, text_resources, allocation_size))
+        register('og', og, og.ROWS, refresh_blocks=('open_gate',) + ('hq1080',) * hq1080,
+                 restore=('hq_restore',) * hq1080,
+                 prepare=lambda: og.prepare(plan, f, text_resources, allocation_size, hq=hq1080))
     if netpr:
         # Network priority (v96): always a root row; the IMU tick applies it.
         from ..connect import net_priority_ui as npu
@@ -549,7 +550,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         from ..research import cmos_window as cw
         native.append(dict(name='framesize', object=cw.FRAME_PAGE, first_row=cw.FRAME_ROWS, keys=(),
                            select='select_framesize', custom=True,
-                           ids=tuple(itertools.islice(native_ids, len(cw.OG_LABELS)))))
+                           ids=tuple(itertools.islice(native_ids, len(cw.OG_LABELS) * (1 + bool(hq1080))))))
     group = None
     if grouped:
         order = list(root_keys)
