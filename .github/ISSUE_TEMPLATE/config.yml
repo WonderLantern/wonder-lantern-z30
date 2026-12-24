@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用问题先看支持页 / Support first
+    url: https://github.com/WonderLantern/wonder-lantern-z30/blob/main/SUPPORT.md
+    about: 日常使用问题请先看 README、教程或加 QQ 群 1134317265 / Check the README and guides, or join QQ group 1134317265
+  - name: 安全问题私下报告 / Report security issues privately
+    url: https://github.com/WonderLantern/wonder-lantern-z30/blob/main/SECURITY.md
+    about: 不要在公开 issue 披露漏洞细节 / Do not disclose vulnerability details in public issues
