@@ -2,7 +2,7 @@
 
 [简体中文](CONTRIBUTING.md) · **English**
 
-This guide is for developers who want to change or add features. For usage, see the [README](README.en.md).
+This guide is for developers who want to change or add features. For usage, see [Features and usage](docs/features.en.md).
 
 ## How to submit a change
 
@@ -99,7 +99,7 @@ def add(plan):
 2. Public preset: add it to both `PRESETS` and `FEATURE_ORDER`. `FULL_FEATURES` currently equals `FEATURE_ORDER`, so a new feature joins `full` automatically. To make an opt-in preset outside `full`, turn `FULL_FEATURES` into an explicit list; the GUI shows only `full` and what it contains, so presets outside `full` are command-line only. A feature with a menu page also goes into `MENU_FEATURES` in `build.py`, which brings the menu framework (`features/menu/framework.py`).
 3. The command-line menu and GUI read `PRESETS` directly, but update the numbering and combination expectations in `tests/test_presets.py`.
 4. Write unit tests for new code. Where patch code can run under Unicorn, execute it (see `tests/test_ui_text.py`).
-5. Write a topic document in `docs/` covering hooks, evidence and what is unverified, and update the feature tables in both READMEs.
+5. Write a topic document in `docs/` covering hooks, evidence and what is unverified, and update the feature tables in `docs/features.md` and `docs/features.en.md` and the feature lists in both READMEs.
 6. If a new file uses the Wonder Lantern Community License, list it in `THIRD_PARTY_NOTICES.md`; other new files default to MIT. Every source file starts with the SPDX, copyright and repository lines (`tests/test_license_headers.py` checks the first two); ported code keeps its original author's copyright line.
 
 ## Menu text and Chinese fonts

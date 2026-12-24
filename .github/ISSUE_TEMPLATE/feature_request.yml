@@ -5,8 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        先搜索已有 issue 和 README 的[功能一览](https://github.com/WonderLantern/wonder-lantern-z30#功能一览)，可能已经有了。**一个 issue 只提一个功能**。
-        Please search existing issues and the README feature list first. **One feature per issue.**
+        先搜索已有 issue 和 [功能一览](https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/features.md#功能一览)，可能已经有了。**一个 issue 只提一个功能**。
+        Please search existing issues and the [feature list](https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/features.en.md#features) first. **One feature per issue.**
   - type: textarea
     id: problem
     attributes:

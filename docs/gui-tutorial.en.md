@@ -123,7 +123,7 @@ This is done once. If the camera already has this loader (for example the card w
 
 When the card's loader is up to date, step 3 shows a green ✓ and step 4 is "Write features":
 
-1. **Everything** is on by default (recommended). To pick features, press **Customize** and click feature names to switch them. The features are described in the [README feature list](../README.en.md).
+1. **Everything** is on by default (recommended). To pick features, press **Customize** and click feature names to switch them. The features are described in the [feature list](features.en.md#features).
 2. Press **Write features**: a few seconds later `E:\Z30\WL.PATCH` is written. With a local folder, press **Open folder** and copy the whole `Z30` folder to the card root:
 
 ```text
@@ -162,4 +162,4 @@ Start the program → insert the card → press **Write features**. The newest r
 | macOS: "cannot be opened" or "is damaged" | The program is not signed; right-click → Open as in section 1.3, or remove the quarantine attribute |
 | Linux: `libnss3.so` or another library not found | Install NSS (`libnss3`) with your package manager; starting the program from a terminal shows what is missing |
 
-For the command line and running from source, see the [README](../README.en.md#quick-start) and the [offline build guide](../PATCH_GUIDE.md) (Chinese).
+For the command line and running from source, see [Building on the command line](command-line.en.md) and the [offline build guide](../PATCH_GUIDE.md) (Chinese).

@@ -2,7 +2,7 @@
 
 **简体中文** · [English](CONTRIBUTING.en.md)
 
-本文面向想修改或新增功能的开发者。使用说明见 [README](README.md)。
+本文面向想修改或新增功能的开发者。使用说明见[功能与使用说明](docs/features.md)。
 
 ## 提交改动的流程
 
@@ -99,7 +99,7 @@ def add(plan):
 2. 公开预设：同时加入 `PRESETS` 和 `FEATURE_ORDER`。`FULL_FEATURES` 目前就等于 `FEATURE_ORDER`，所以新功能会自动进入 `full`。如果要做成不在 `full` 里的可选预设，就把 `FULL_FEATURES` 改成显式列表；图形界面只显示 `full` 及其包含的功能，不在 `full` 里的预设只能用命令行。有菜单页的功能，要加入 `build.py` 的 `MENU_FEATURES`，构建时会自动带上菜单框架（`features/menu/framework.py`）。
 3. 命令行菜单和图形界面直接读取 `PRESETS`，但 `tests/test_presets.py` 里的编号与组合预期要更新。
 4. 为新代码写单元测试。能用 Unicorn 执行的补丁代码，尽量执行一遍（参考 `tests/test_ui_text.py`）。
-5. 在 `docs/` 写专题文档，写明挂点、证据和未验证范围，并更新两份 README 的功能表。
+5. 在 `docs/` 写专题文档，写明挂点、证据和未验证范围，并更新 `docs/features.md`、`docs/features.en.md` 的功能表和两份 README 的功能列表。
 6. 如果新文件采用 Wonder Lantern Community License，并列入 `THIRD_PARTY_NOTICES.md`；其他新文件默认 MIT。每个源文件开头都要有 SPDX、版权和仓库地址三行（`tests/test_license_headers.py` 会检查前两项）；移植的代码保留原作者的版权行。
 
 ## 菜单文字与中文字库
