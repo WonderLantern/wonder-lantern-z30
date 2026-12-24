@@ -8,7 +8,7 @@ body:
         请先搜索已有 issue。**一个 issue 只写一个问题**，多个问题请分开提交，建议请用「功能请求」。
         Please search existing issues first. **One problem per issue**; use "Feature request" for suggestions.
 
-        相机进不了菜单时，版本写「看不到」即可，刷机求助也可以加 QQ 群 1134317265。
+        相机进不了菜单时，版本写「看不到」即可。
         If the camera cannot reach its menus, write "cannot see" for the versions.
   - type: input
     id: firmware
