@@ -85,6 +85,7 @@ def slot_path(output_folder, slot):
 
 
 MAX_READ_BYTES = 1 << 20        # on-page preview read limit; canonical files max 17,324 bytes
+MAX_SANE_DURATION_MS = 60_000   # camera sounds max ~1.1 s; anything longer means a corrupt header
 
 
 def _plausible_chunk_id(raw):
@@ -117,7 +118,8 @@ def wav_duration_ms(wav_bytes):
         pos = nxt
     if not byte_rate or data_size is None:
         return None
-    return round(data_size * 1000 / byte_rate)
+    ms = round(data_size * 1000 / byte_rate)
+    return ms if ms <= MAX_SANE_DURATION_MS else None  # absurd values mean a corrupt header
 
 
 def read_slot(output_folder, slot, max_bytes=MAX_READ_BYTES):

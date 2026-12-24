@@ -223,6 +223,7 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
     }
     readTicket.current += 1;          // 作废进行中的卡上声音读取
     setCardPlaying(null);
+    setReadError('');                 // 错误行是卡上试听的伴随状态：停止就连它一起清
     if (playSrcRef.current) {
       try {
         playSrcRef.current.stop();
@@ -242,6 +243,12 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
     stopLatestRef.current = stopPlayback;
   });
   useEffect(() => () => stopLatestRef.current(), []);
+
+  // 换目标或换页（页面常驻隐藏挂载，切页不会卸载）→ 停掉卡上试听并清掉过期错误；
+  // 经 stopLatestRef 取最新闭包，effect 本身只在目标或页签变化时跑。
+  useEffect(() => {
+    stopLatestRef.current();
+  }, [tgt.page, folder]);
 
   /** 卡上位置检查的异步核心：回复落地时 ticket 过期或目标已换 → 丢弃；
    *  access 回复只记授权、位置表置空（未知，不冒充「空卡」）。 */
@@ -299,7 +306,8 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
       src.start(0);
       setCardPlaying(id);
     } catch (e) {
-      setReadError(t('snd_err', { d: String(e instanceof Error && e.message ? e.message : e) }));
+      // 解码失败落地时读取意图可能已被顶掉（新试听 / 换目标）：过期错误不显示
+      if (seq === readTicket.current) setReadError(t('snd_err', { d: String(e instanceof Error && e.message ? e.message : e) }));
     }
   };
 
@@ -405,8 +413,9 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
     setSaving(false);
     setResult(reply);
     const res = asSoundResult(reply);
-    // 写入的目标就是当前目标 → 重查位置状态（格子从「本次写入」刷新为「已有」）
-    if (res.ok && res.folder === folder) void runCheck(folder, false, ++checkTicket.current);
+    // 写入的目标就是当前目标 → 重查位置状态（格子从「本次写入」刷新为「已有」）；
+    // 旧版后端没有检查方法，跳过这次注定失败的调用
+    if (res.ok && res.folder === folder && canInspect) void runCheck(folder, false, ++checkTicket.current);
   };
 
   const secAt = (e: React.PointerEvent<HTMLCanvasElement>): number => {

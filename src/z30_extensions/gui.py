@@ -868,6 +868,9 @@ class Api:
                 slots.append(dict(slot=slot, exists=False))
                 continue
             except (OSError, ValueError):
+                # Deliberate guess, not a fact: an unreadable file is most likely still
+                # there (permissions, odd directory, over-limit...), so report it as
+                # present without a duration rather than pretend the slot is empty.
                 slots.append(dict(slot=slot, exists=True))
                 continue
             entry = dict(slot=slot, exists=True)

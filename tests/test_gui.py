@@ -236,6 +236,15 @@ class GuiHelperTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     sound_wav.read_slot(folder, 'root')
 
+    def test_wav_duration_ms_caps_absurd_durations(self):
+        # 损坏头的 byte_rate 极小时按公式会算出荒诞时长（小时级）：超过合理上界
+        # 按解析失败处理，格子回落「已有」不给时长，与宽容降级语义一致
+        import struct
+        head = (b'RIFF' + struct.pack('<I', 148) + b'WAVE'
+                + b'fmt ' + struct.pack('<IHHIIHH', 16, 1, 1, 8000, 1, 1, 16))
+        absurd = head + b'data' + struct.pack('<I', 131072) + bytes(131072)
+        self.assertIsNone(sound_wav.wav_duration_ms(absurd))
+
     def test_api_sound_slot_inspect_and_read(self):
         with tempfile.TemporaryDirectory() as folder:
             api = gui.Api()

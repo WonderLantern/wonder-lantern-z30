@@ -53,6 +53,9 @@ const FAKE_BUF = {
 let nextDecode: AudioBuffer | null = null;
 /** decodeAudioData 下一回合拒绝的错误（卡上声音解码失败用）。 */
 let nextDecodeReject: Error | null = null;
+/** 置 true 时 decodeAudioData 下一回合挂起，用 heldDecode 放行（过期错误行用例）。 */
+let nextDecodeHold = false;
+let heldDecode: { resolve: (b: AudioBuffer) => void; reject: (e: Error) => void } | null = null;
 
 interface FakeSrc {
   buffer: AudioBuffer | null;
@@ -69,6 +72,10 @@ class FakeAudioContext {
   static time = 0;
   decodeAudioData(): Promise<AudioBuffer> {
     if (nextDecodeReject) return Promise.reject(nextDecodeReject);
+    if (nextDecodeHold) {
+      nextDecodeHold = false;
+      return new Promise<AudioBuffer>((resolve, reject) => { heldDecode = { resolve, reject }; });
+    }
     return Promise.resolve(nextDecode ?? FAKE_BUF);
   }
   resume(): Promise<void> { return Promise.resolve(); }
@@ -194,6 +201,8 @@ afterEach(() => {
   targetStore.setState(() => initialTargetState());
   nextDecode = null;
   nextDecodeReject = null;
+  nextDecodeHold = false;
+  heldDecode = null;
   createdSources.length = 0;
   FakeAudioContext.time = 0;
   delete document.documentElement.dataset.theme;
@@ -734,7 +743,10 @@ test('进入页面检查卡上位置：格子显示已有时长，默认选中�
 
 test('旧版后端没有检查方法：格子只有标题与路径，不发起检查，其余功能照常', async () => {
   const bridge = seedSound();                                  // SND_METHODS，没有两个新方法
-  bridge.call = vi.fn(async () => exampleReply());
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'save_sound') return { ok: true, folder: 'E:\\', file: 'SHUTTER.WAV', duration_ms: 900, bytes: 16000 };
+    return exampleReply();
+  });
   const { container } = render(<ShutterSoundPage bridge={bridge} />);
   await loadExample1();
   expect(callLog(bridge).some(c => c[0] === 'inspect_sound_slots')).toBe(false);
@@ -742,6 +754,9 @@ test('旧版后端没有检查方法：格子只有标题与路径，不发起�
   expect(tile('root').querySelector('.note')?.textContent).toBe('');
   expect(container.querySelectorAll('.snd-try')).toHaveLength(0);
   expect(write().disabled).toBe(false);
+  fireEvent.click(write());
+  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
+  expect(callLog(bridge).some(c => c[0] === 'inspect_sound_slots')).toBe(false);  // 写后也不检查
 });
 
 test('版本未就绪时不检查，就绪后补跑', async () => {
@@ -868,6 +883,60 @@ test('试听读取期间换了目标：迟到的声音不播放', async () => {
   act(() => { setCustomFolder('sound', ''); });
   await act(async () => { resolveRead?.({ ok: true, data_b64: window.btoa('RIFFfake') }); });
   expect(createdSources.length).toBe(0);
+});
+
+test('卡上试听播放中换了目标：声音停止', async () => {
+  const bridge = seedSound(SND_NEW);
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'inspect_sound_slots') return { ok: true, sound_slots: FILL };
+    if (method === 'read_sound') return { ok: true, rel: 'SHUTTER/1.WAV', duration_ms: 1000, data_b64: window.btoa('RIFFfake') };
+    return null;
+  });
+  render(<ShutterSoundPage bridge={bridge} />);
+  await waitFor(() => expect(cardListen('1')).toBeTruthy());
+  fireEvent.click(cardListen('1'));
+  await waitFor(() => expect(createdSources.length).toBe(1));
+  act(() => { setCustomFolder('sound', 'C:\\other'); });
+  expect(createdSources[0]!.stop).toHaveBeenCalledTimes(1);
+});
+
+test('卡上试听播放中切到其他页：声音停止', async () => {
+  const bridge = seedSound(SND_NEW);
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'inspect_sound_slots') return { ok: true, sound_slots: FILL };
+    if (method === 'read_sound') return { ok: true, rel: 'SHUTTER/1.WAV', duration_ms: 1000, data_b64: window.btoa('RIFFfake') };
+    return null;
+  });
+  render(<ShutterSoundPage bridge={bridge} />);
+  await waitFor(() => expect(cardListen('1')).toBeTruthy());
+  fireEvent.click(cardListen('1'));
+  await waitFor(() => expect(createdSources.length).toBe(1));
+  act(() => { setActivePage('build'); });
+  expect(createdSources[0]!.stop).toHaveBeenCalledTimes(1);
+});
+
+test('挂起的解码被顶掉后失败落地：不留过期错误行，新试听照常', async () => {
+  const bridge = seedSound(SND_NEW);
+  const pendingReads: ((r: ApiReply) => void)[] = [];
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'inspect_sound_slots') return { ok: true, sound_slots: FILL };
+    if (method === 'read_sound') return new Promise<ApiReply>(resolve => { pendingReads.push(resolve); });
+    return null;
+  });
+  render(<ShutterSoundPage bridge={bridge} />);
+  await waitFor(() => expect(cardListen('1')).toBeTruthy());
+  nextDecodeHold = true;
+  fireEvent.click(cardListen('1'));
+  await waitFor(() => expect(pendingReads.length).toBe(1));
+  await act(async () => { pendingReads[0]?.({ ok: true, rel: 'SHUTTER/1.WAV', duration_ms: 1000, data_b64: window.btoa('RIFFfake') }); });
+  await waitFor(() => expect(heldDecode).toBeTruthy());        // 1 号读取成功，解码挂起中
+  fireEvent.click(cardListen('4'));                            // 顶掉 1 号：序号递增，4 号读取挂起
+  await waitFor(() => expect(pendingReads.length).toBe(2));
+  heldDecode!.reject(new Error('stale decode'));               // 过期的解码失败落地
+  await act(async () => {});                                   // 让 reject 的 catch 跑完再断言
+  expect(screen.queryByText(/无法解码/)).toBeNull();
+  await act(async () => { pendingReads[1]?.({ ok: true, rel: 'SHUTTER/4.WAV', duration_ms: 600, data_b64: window.btoa('RIFFfake') }); });
+  await waitFor(() => expect(within(tile('4')).getByRole('button', { name: '停止' })).toBeTruthy());
 });
 
 test('写入成功后重查位置状态：格子刷新为已有', async () => {
