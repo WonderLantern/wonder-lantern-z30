@@ -60,3 +60,19 @@ test('存储卡磁贴：点「本地文件夹…」后出现路径输入框并�
   await expect(page.getByTestId('build-folder-input')).toHaveValue('C:/WL/output/card')
   await expect(page.getByTestId('build-drive-tile')).toHaveAttribute('aria-checked', 'false')
 })
+
+test('设置窗口：570px 居中弹窗，标签在左控件在右，完成按钮关闭', async ({ page }) => {
+  await page.setViewportSize(GUI_VIEWPORT)
+  await openApp(page, '#mock')
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const dlg = page.locator('.modal-content.wl-dlg')
+  await expect(dlg).toBeVisible()
+  expect(Math.round((await dlg.boundingBox())?.width ?? 0)).toBe(570)
+  const g = await page.evaluate(() => {
+    const r = (el: Element): DOMRect => el.getBoundingClientRect()
+    return { labelRight: r(document.querySelector('.wl-dlg label[for="set-lang"]') as Element).right, selectLeft: r(document.querySelector('.wl-dlg #set-lang') as Element).left }
+  })
+  expect(g.labelRight).toBeLessThanOrEqual(g.selectLeft)
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  await expect(dlg).toHaveCount(0)
+})

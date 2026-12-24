@@ -588,3 +588,37 @@
 .wl-desc b { display: block; margin-bottom: 1px; font-size: 12.5px; }
 .wl-desc span { font-size: 12px; color: var(--ink-2); }
 
+/* 设置窗口（原型 .wl-dlg / .wl-form / .wl-tgl）：570px 窄版弹窗，标签在左、控件在右 */
+.modal-content.wl-dlg { box-sizing: border-box; width: min(570px, 100%); }
+.wl-form { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 12px 10px; align-items: start; margin: 0; font-size: 13px; }
+.wl-form > label, .wl-form > dt { padding-top: 8px; color: var(--ink-2); }
+.wl-form > dd { margin: 0; min-width: 0; }
+.wl-form select.in { width: 100%; max-width: 260px; }
+.wl-dlg .wl-note { margin-top: 4px; }
+/* 开关：复选框本身画成 30×18 的胶囊（开 = 琥珀，关 = 中性底 + 发丝线） */
+.wl-tgl { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.wl-tgl input { appearance: none; -webkit-appearance: none; width: 30px; height: 18px; margin: 0; border: 0; border-radius: 999px; background: var(--elev); box-shadow: inset 0 0 0 1px var(--hairline); position: relative; cursor: pointer; flex: none; }
+.wl-tgl input::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
+.wl-tgl input:checked { background: var(--accent); box-shadow: none; }
+.wl-tgl input:checked::after { left: auto; right: 2px; }
+/* 测速：最快源摘要行 + 「各源速度」折叠里的每源一行 */
+.wl-speed { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--ink-2); }
+.wl-detail { margin-top: 4px; font-size: 12px; }
+.wl-detail summary { cursor: pointer; color: var(--ink-2); }
+.wl-mirrors { display: grid; gap: 4px; margin-top: 6px; }
+.wl-mrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wl-mrow .mn { min-width: 96px; }
+.wl-mrow .bar { flex: 1; min-width: 40px; height: 4px; border-radius: 999px; background: var(--elev); overflow: hidden; }
+.wl-mrow .bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.wl-mrow .mv { font-size: 12px; color: var(--ink-2); }
+.wl-foot { display: flex; justify-content: flex-end; margin-top: 14px; }
+/* 版本选择弹窗：只换皮（原型没画）——分组标题、版本行、徽标 */
+.wl-vers .vgroup { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.wl-vers .vlist { display: grid; gap: 4px; }
+.wl-vers .vitem { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.wl-vers .vitem.on { border-color: var(--accent); background: var(--accent-soft); }
+.wl-vers .vitem:disabled { opacity: 0.5; cursor: default; }
+.wl-vers .vitem .faint { margin-left: auto; }
+.wl-vers .tag { padding: 1px 7px; border-radius: 999px; font-size: 11px; background: var(--elev); color: var(--ink-2); }
+.wl-vers .tag.ok { background: var(--ok-soft); color: var(--ok); }
+

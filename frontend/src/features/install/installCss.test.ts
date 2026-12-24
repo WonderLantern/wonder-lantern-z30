@@ -91,3 +91,19 @@ test('选择功能：分段开关轨道底、说明面板琥珀左边线；旧�
   expect(s).toMatch(/\.wl-fchip\.on\s*\{[^}]*border-color:\s*var\(--accent\)/s);
   expect(s).not.toContain('.feat-desc');
 });
+
+test('设置窗口：570px 窄版弹窗（边框算进宽度）、70px 标签列的表单网格、30×18 开关', () => {
+  const s = skin();
+  expect(s).toMatch(/\.modal-content\.wl-dlg\s*\{[^}]*box-sizing:\s*border-box/s);
+  expect(s).toMatch(/\.modal-content\.wl-dlg\s*\{[^}]*width:\s*min\(570px,\s*100%\)/s);
+  expect(s).toMatch(/\.wl-form\s*\{[^}]*grid-template-columns:\s*70px minmax\(0, 1fr\)/s);
+  expect(s).toMatch(/\.wl-form\s*\{[^}]*gap:\s*12px 10px/s);
+  expect(s).toMatch(/\.wl-tgl input\s*\{[^}]*width:\s*30px;[^}]*height:\s*18px/s);
+});
+
+test('版本选择弹窗：分组标题与版本行有皮（只换皮，结构不动）', () => {
+  const s = skin();
+  expect(s).toMatch(/\.wl-vers \.vitem\s*\{[^}]*border:\s*1px solid var\(--hairline\)/s);
+  expect(s).toMatch(/\.wl-vers \.vitem\.on\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  expect(s).toMatch(/\.wl-vers \.vgroup\s*\{[^}]*font-weight:\s*600/s);
+});

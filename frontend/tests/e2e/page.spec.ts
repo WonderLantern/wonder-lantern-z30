@@ -102,13 +102,11 @@ test('构建页冒烟：下载源与时刻②', async ({ page }) => {
   await openApp(page, '#mock')
   // 顶栏齿轮在无障碍树里的名字是「设置」（App.test.tsx 钉住）；exact 避免误中「高级设置」
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await expect(page.getByText('下载源')).toBeVisible()
-  await expect(page.getByRole('radio', { name: 'ghfast.top' })).toBeVisible()
-  // “自动选最快的”行会显示当前最快镜像的名字，故用“镜像名+最快”收窄到镜像行
-  await expect(page.getByRole('radio', { name: /gh-proxy\.com最快/ })).toBeVisible()
-  await expect(page.getByRole('radio', { name: 'GitHub' })).toBeVisible()
-  await expect(page.getByText('不可用')).toBeVisible()
-  await page.getByRole('button', { name: '✕' }).click()
+  await expect(page.getByRole('combobox', { name: '下载源' })).toBeVisible()
+  await page.getByText('各源速度', { exact: true }).click()
+  await expect(vis(page.getByText('gh-proxy.com', { exact: true })).first()).toBeVisible()
+  await expect(vis(page.getByText('不可用'))).toBeVisible()
+  await page.getByRole('button', { name: '完成', exact: true }).click()
   // 默认 mock 即安装时刻①（卡上无加载记录）：主按钮发起加载器构建
   await page.getByRole('button', { name: '开始：生成加载器' }).click()
   await expect(page.locator('.install .ap .wl-ptitle')).toHaveText('安装进度')

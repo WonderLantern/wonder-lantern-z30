@@ -144,7 +144,7 @@ test('自定义镜像输入：连续键入不丢字符，失焦才保存，回�
     speed_state: async (): Promise<{ running: boolean; rows: Record<string, never> }> => ({ running: false, rows: {} }),
   } as unknown as BuilderBridge;
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  fireEvent.click(screen.getByRole('radio', { name: '自定义前缀…' }));
+  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'custom' } });
   const input = await screen.findByPlaceholderText('https://example.com/');
   // 逐键输入，每键间隔一个宏任务（键入期间慢回复陆续落地）。
   for (const ch of FULL_PREFIX) {
@@ -169,11 +169,73 @@ test('自定义镜像输入：回车等价于失焦保存', async () => {
     speed_state: async (): Promise<{ running: boolean; rows: Record<string, never> }> => ({ running: false, rows: {} }),
   } as unknown as BuilderBridge;
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  fireEvent.click(screen.getByRole('radio', { name: '自定义前缀…' }));
+  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'custom' } });
   const input = await screen.findByPlaceholderText('https://example.com/');
   fireEvent.change(input, { target: { value: FULL_PREFIX } });
   // 键入期间不保存
   expect(saveSettings).not.toHaveBeenCalledWith(expect.objectContaining({ custom_prefix: FULL_PREFIX }));
   fireEvent.keyDown(input, { key: 'Enter' });
   await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ custom_prefix: FULL_PREFIX }));
+});
+
+test('设置窗口：语言/主题/下载源三个下拉、高级模式开关、程序版本与帮助两组、完成按钮；没有不回滚的取消', () => {
+  const { bridge } = modalBridge();
+  appStore.setState(s => ({ ...s, builder: '1.2.0', code: 'Z30C120' }));
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  for (const name of ['语言', '主题', '下载源']) expect(screen.getByRole('combobox', { name })).toBeTruthy();
+  expect(screen.getByRole('switch', { name: '高级模式' })).toBeTruthy();
+  expect(screen.getByText('可以安装任意标签、分支或提交')).toBeTruthy();
+  expect(screen.getByText('程序版本')).toBeTruthy();
+  expect(screen.getByText('1.2.0')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeTruthy();
+  expect(screen.getByText('内置固件代码：Z30C120')).toBeTruthy();
+  expect(screen.getByText('帮助')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '完成' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '取消' })).toBeNull();
+});
+
+test('下载源下拉：自动（推荐）+ 各镜像 + 自定义地址…；选镜像即保存', async () => {
+  const { bridge, saveSettings } = modalBridge();
+  appStore.setState(s => ({ ...s, mirrors: [{ id: 'ghfast', name: 'ghfast.top' }, { id: 'direct', name: 'GitHub' }] }));
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  const sel = screen.getByRole('combobox', { name: '下载源' }) as HTMLSelectElement;
+  expect([...sel.options].map(o => [o.value, o.text])).toEqual([['auto', '自动（推荐）'], ['ghfast', 'ghfast.top'], ['direct', 'GitHub'], ['custom', '自定义地址…']]);
+  fireEvent.change(sel, { target: { value: 'direct' } });
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ mirror: 'direct' }));
+});
+
+test('下载源下拉：设置文件里是已下线的镜像时回落到自动，不触发保存', () => {
+  const { bridge, saveSettings } = modalBridge();
+  appStore.setState(s => ({ ...s, mirrors: [{ id: 'ghfast', name: 'ghfast.top' }], settings: baseSettings({ mirror: 'gone' }) }));
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  expect((screen.getByRole('combobox', { name: '下载源' }) as HTMLSelectElement).value).toBe('auto');
+  expect(saveSettings).not.toHaveBeenCalled();
+});
+
+test('测速：摘要行显示最快源；展开「各源速度」看到每个源的速度与状态', async () => {
+  const bridge = {
+    save_settings: vi.fn(async (upd: Partial<Settings>): Promise<Settings> => baseSettings(upd)),
+    open_url: vi.fn(async (): Promise<null> => null),
+    speed_state: async () => ({ running: false, best: 'ghproxy', rows: { ghfast: { state: 'ok', rate: 2.1e6 }, ghproxy: { state: 'ok', rate: 5.2e6 }, direct: { state: 'down' } } }),
+  } as unknown as BuilderBridge;
+  appStore.setState(s => ({ ...s, mirrors: [{ id: 'ghfast', name: 'ghfast.top' }, { id: 'ghproxy', name: 'gh-proxy.com' }, { id: 'direct', name: 'GitHub' }] }));
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  await screen.findByText('gh-proxy.com', { selector: '.wl-speed b' });
+  // 最快源的速率与「最快」标记同时出现在摘要行和明细行
+  expect(screen.getAllByText('5.2 MB/s').length).toBeGreaterThanOrEqual(1);
+  expect(screen.getAllByText('最快').length).toBeGreaterThanOrEqual(1);
+  const details = (): HTMLDetailsElement => screen.getByText('各源速度').closest('details') as HTMLDetailsElement;
+  expect(details().open).toBe(false);
+  fireEvent.click(screen.getByText('各源速度'));
+  expect(details().open).toBe(true);
+  expect(screen.getByText('2.1 MB/s')).toBeTruthy();
+  expect(screen.getByText('不可用')).toBeTruthy();
+});
+
+test('完成按钮关闭窗口（改动早已即时保存）', () => {
+  const { bridge } = modalBridge();
+  const onClose = vi.fn();
+  render(<SettingsModal bridge={bridge} open onClose={onClose} />);
+  fireEvent.click(screen.getByRole('button', { name: '完成' }));
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

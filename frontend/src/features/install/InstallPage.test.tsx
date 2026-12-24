@@ -213,11 +213,11 @@ test('设置模态框保存调用 save_settings 且失败时显示错误文案',
   });
   setBridgeForTesting(bridge);
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  fireEvent.click(screen.getByRole('radio', { name: /jsDelivr/ }));
+  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'jsd' } });
   await waitFor(() => expect(screen.getByText('失败：boom')).toBeTruthy());
-  fireEvent.click(screen.getByRole('radio', { name: /GitHub/ }));
+  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'gh' } });
   await waitFor(() => expect(bridge.save_settings).toHaveBeenLastCalledWith({ mirror: 'gh' }));
-  expect(screen.getByRole('radio', { name: /GitHub/ }).getAttribute('aria-checked')).toBe('true');
+  expect((screen.getByRole('combobox', { name: '下载源' }) as HTMLSelectElement).value).toBe('gh');
 });
 
 test('版本模态框：选择后轮询进度，ready 后方法表更新', async () => {
@@ -343,6 +343,7 @@ test('设置：测速按钮轮询 speed_state 并展示各行结果与最快标�
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
+    fireEvent.click(screen.getByText('各源速度'));   // 明细行收在折叠里，先展开
     fireEvent.click(screen.getByRole('button', { name: '测速' }));
     expect(bridge.speed_test).toHaveBeenCalled();
     await act(async () => {
@@ -355,8 +356,8 @@ test('设置：测速按钮轮询 speed_state 并展示各行结果与最快标�
     await act(async () => {
       await vi.advanceTimersByTimeAsync(300);
     });
-    expect(screen.getByText('3.0 MB/s')).toBeTruthy();
-    expect(screen.getByText('最快')).toBeTruthy();
+    expect(screen.getAllByText('3.0 MB/s').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('最快').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('不可用')).toBeTruthy();
     expect(screen.getByRole('button', { name: '重新测速' })).toBeTruthy();
   } finally {
@@ -411,7 +412,7 @@ test('设置：关闭高级模式且当前为旧版本时自动改选最新发�
     bridge.version_status = vi.fn(async () => ({ state: 'ready', sel: { kind: 'release', name: 'v1.2.0', sha: LATEST_SHA }, methods: ['inspect_card'] }));
     setBridgeForTesting(bridge);
     render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-    const adv = screen.getByRole('checkbox') as HTMLInputElement;
+    const adv = screen.getByRole('switch') as HTMLInputElement;
     expect(adv.checked).toBe(true);
     fireEvent.click(adv);
     await act(async () => {
@@ -861,7 +862,7 @@ test('目标步骤：点磁贴选卡请求访问、点本地文件夹转本地�
   });
 });
 
-test('设置：非最快行、测速中/太慢/连接中文案与自定义镜像单选', async () => {
+test('设置：非最快行、测速中/太慢/连接中文案与自定义地址选项', async () => {
   vi.useFakeTimers();
   try {
     await runSpeedVariants();
@@ -899,15 +900,16 @@ async function runSpeedVariants(): Promise<void> {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
+  fireEvent.click(screen.getByText('各源速度'));   // 明细行收在折叠里，首帧先展开
   // 非最快的 ok 行只有速度条与数值；最快行有标记；自动行尾随最快源名
   expect(screen.getByText('2.0 MB/s')).toBeTruthy();
-  expect(screen.getByText('最快')).toBeTruthy();
+  expect(screen.getAllByText('最快').length).toBeGreaterThanOrEqual(1);
   expect(screen.getAllByText('jsDelivr').length).toBeGreaterThanOrEqual(2);
   expect(screen.getByText('太慢')).toBeTruthy();
   expect(screen.getByText('连接中')).toBeTruthy();
   expect(screen.getByText('测速中')).toBeTruthy();
-  // 点自定义单选 → 保存镜像并显示前缀输入
-  fireEvent.click(screen.getByRole('radio', { name: '自定义前缀…' }));
+  // 下载源下拉选自定义 → 保存镜像并显示前缀输入
+  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'custom' } });
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });

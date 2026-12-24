@@ -114,7 +114,7 @@ export function VersionModal(props: { bridge: BuilderBridge; open: boolean; onCl
 
   if (vers === null) {
     return (
-      <Modal open title={t('ver_title')} onClose={props.onClose}>
+      <Modal open title={t('ver_title')} className="wl-vers" onClose={props.onClose}>
         <div className="faint">—</div>
       </Modal>
     );
@@ -126,7 +126,7 @@ export function VersionModal(props: { bridge: BuilderBridge; open: boolean; onCl
   const branchSel = commitBranch || vers.branches[0]?.name || '';
 
   return (
-    <Modal open title={t('ver_title')} onClose={props.onClose}>
+    <Modal open title={t('ver_title')} className="wl-vers" onClose={props.onClose}>
       <div className="row">
         {advanced ? null : <span className="faint">🔒 {t('only_latest')}</span>}
         <span className="sp" />
