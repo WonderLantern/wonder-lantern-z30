@@ -107,7 +107,7 @@ jobs:
 
       - name: Restore stock firmware cache
         id: firmware-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: Z_30_0120.bin
           key: z30-firmware-${{ env.FIRMWARE_SHA256 }}
@@ -186,7 +186,7 @@ jobs:
       - name: Restore Keystone arm64 wheel cache
         if: runner.os == 'macOS'
         id: keystone-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/keystone-wheel
           key: keystone-0.9.2-macos-arm64-arm-only-v1
@@ -268,7 +268,7 @@ jobs:
 
       - name: Restore stock firmware cache
         id: firmware-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: Z_30_0120.bin
           key: z30-firmware-${{ env.FIRMWARE_SHA256 }}
