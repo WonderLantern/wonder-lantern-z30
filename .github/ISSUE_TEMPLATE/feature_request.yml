@@ -5,38 +5,42 @@ body:
   - type: markdown
     attributes:
       value: |
-        先搜索已有 issue，避免重复。说明使用场景比说明实现方式更重要。
-        Please search existing issues first. The use case matters more than the implementation.
+        先搜索已有 issue 和 README 的[功能一览](https://github.com/WonderLantern/wonder-lantern-z30#功能一览)，可能已经有了。**一个 issue 只提一个功能**。
+        Please search existing issues and the README feature list first. **One feature per issue.**
   - type: textarea
     id: problem
     attributes:
-      label: 想解决的问题 / Problem
-      description: 现在拍什么、遇到什么不便 / What you shoot and what gets in the way
+      label: 使用场景 / Use case
+      description: 拍什么的时候、遇到什么不便。这比怎么实现更重要 / What you shoot and what gets in the way. This matters more than how to build it
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
       label: 希望的功能 / Proposed feature
-      description: 希望相机多出什么行为或菜单项 / What behavior or menu item you want
+      description: 希望相机多出什么行为或菜单项。其他相机上有类似功能的话，写上型号或附图 / The behavior or menu item you want. If another camera has it, name the model or add a picture
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 哪一类功能 / Area
+      options:
+        - 照片 LUT、云创色彩 / Photo LUT, cloud recipes
+        - 照片与照片效果 / Photo and photo effects
+        - 实时取景与 DISP / Live view and DISP
+        - 视频 / Video
+        - 菜单、i 菜单与按键 / Menus, i menu and buttons
+        - 对焦与追踪 / Focus and tracking
+        - 快门声音 / Shutter sound
+        - USB、Wi-Fi 连接 / USB, Wi-Fi
+        - 构建器 / Builder
+        - 文档 / Documentation
+        - 其他 / Other
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
       label: 现在的替代办法 / Current workaround
-      description: 没有可留空 / Leave empty if none
-  - type: dropdown
-    id: area
-    attributes:
-      label: 相关领域 / Area
-      options:
-        - Photo LUT
-        - 实时取景 / Live view
-        - 视频 / Video
-        - 照片 / Photo
-        - 菜单与界面 / Menu & UI
-        - 快门声 / Shutter sound
-        - 追焦 / Tracking
-        - 构建器 / Builder
-        - 其他 / Other
+      description: 没有可留空 / Leave empty if there is none

@@ -1,59 +1,75 @@
-name: Bug 报告 / Bug report
-description: 报告一个可复现的问题 / Report a reproducible problem
+name: 相机功能 Bug / Camera bug
+description: 相机上的问题：功能异常、卡死、不加载、刷加载器 / Something goes wrong on the camera
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        提问前请先看 README 与 docs/ 教程，并搜索已有 issue。安全问题不要发在这里，见 SECURITY.md。
-        Please check the README, docs/, and existing issues first. For security issues, see SECURITY.md.
+        请先搜索已有 issue。**一个 issue 只写一个问题**，多个问题请分开提交，建议请用「功能请求」。
+        Please search existing issues first. **One problem per issue**; use "Feature request" for suggestions.
+
+        相机进不了菜单时，版本写「看不到」即可，刷机求助也可以加 QQ 群 1134317265。
+        If the camera cannot reach its menus, write "cannot see" for the versions.
   - type: input
-    id: camera
+    id: firmware
     attributes:
-      label: 相机型号与原厂固件版本 / Camera model & stock firmware
-      placeholder: "Nikon Z30, C 1.20"
+      label: 固件版本页的 C 版本 / C version on the Firmware version page
+      description: "**设定菜单 → 固件版本**，把 C 那一行照抄，`+WL` 后面就是加载器版本 / Setup menu → Firmware version: copy the C line; the part after `+WL` is the loader version"
+      placeholder: "1.20+WL2.5"
     validations:
       required: true
   - type: input
     id: extension-version
     attributes:
-      label: 固件扩展版本 / Extension version
-      description: 设置菜单或发布包标注的版本 / Version shown in the menu or release package
-      placeholder: "v0.8.2"
+      label: 扩展版本 / Extension version
+      description: "菜单第 8 个标签（灯笼）→ **状态** → 版本，照抄。没有这个标签就写「没有」 / 8th menu tab (lantern) → Status → Version. No such tab: write \"none\""
+      placeholder: "12-22 v0.9.0"
     validations:
       required: true
-  - type: input
-    id: loader-version
+  - type: dropdown
+    id: features
     attributes:
-      label: 加载器版本 / Loader version
-      placeholder: "v2.5"
+      label: 卡文件里的功能 / Features in the card file
+      options:
+        - 全部功能（默认） / All features (default)
+        - 自定义勾选（请在「其他信息」写明） / Custom selection (list it under Additional context)
+        - 自己从源码构建或改过 / Built or modified from source
+        - 不清楚 / Not sure
     validations:
       required: true
-  - type: input
-    id: card-file
+  - type: dropdown
+    id: area
     attributes:
-      label: 卡文件版本 / Card file (WL.PATCH) version
-      description: 与扩展版本一致可写「同上」 / Write "same" if identical
+      label: 哪一类功能 / Area
+      options:
+        - 加载、开机或刷机 / Loading, start-up or flashing
+        - 照片 LUT、云创色彩 / Photo LUT, cloud recipes
+        - 照片与照片效果 / Photo and photo effects
+        - 实时取景与 DISP / Live view and DISP
+        - 视频 / Video
+        - 菜单、i 菜单与按键 / Menus, i menu and buttons
+        - 对焦与追踪 / Focus and tracking
+        - 快门声音 / Shutter sound
+        - USB、Wi-Fi 连接 / USB, Wi-Fi
+        - 其他 / Other
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: 复现步骤 / Steps to reproduce
-      description: 从开机开始，一步一步写清操作 / Step by step from power-on
-    validations:
-      required: true
-  - type: textarea
-    id: expected
-    attributes:
-      label: 预期行为 / Expected behavior
+      description: 从开机开始写，带上拍摄模式和相关设置 / Start from power-on; include the shooting mode and related settings
+      placeholder: |
+        1. 开机，照片 A 档 / Power on, photo mode A
+        2.
+        3.
     validations:
       required: true
   - type: textarea
     id: actual
     attributes:
-      label: 实际行为 / Actual behavior
-      description: 附照片/视频/日志更好 / Photos, video, or logs help
+      label: 发生了什么，本来应该怎样 / What happened, and what you expected
+      description: 照片或视频可以直接拖进来，视频请注明第几秒 / Drag photos or videos in; for a video, say at which second
     validations:
       required: true
   - type: dropdown
@@ -67,8 +83,41 @@ body:
         - 只出现过一次 / Once
     validations:
       required: true
+  - type: dropdown
+    id: stock
+    attributes:
+      label: 不加载卡文件时还会出现吗 / Does it happen without the card file?
+      description: 换一张没有 `Z30/WL.PATCH` 的卡再开机，相机就是原厂行为 / Start with a card that has no `Z30/WL.PATCH`; the camera then behaves like stock
+      options:
+        - 不会，只有加载后才有 / No, only with the card file
+        - 会，原厂状态也有 / Yes, stock does it too
+        - 没试过 / Not tried
+    validations:
+      required: true
+  - type: dropdown
+    id: filesystem
+    attributes:
+      label: 存储卡格式 / Card file system
+      description: 电脑上看卡的「属性」 / See the card's properties on a computer
+      options:
+        - exFAT
+        - FAT32
+        - 不清楚 / Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / Logs
+      description: |
+        功能没出现、卡死时请尽量提供。把卡上的文件拖进来，或粘贴内容：
+        - `Z30/WL.LOG`：加载结果，`S=01` 是成功，其他代码见[代码表](https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/card-loader.md)。没有这个文件也请说明。
+        - `Z30/WL-DIAG.LOG`：在「状态」页点「导出日志」后生成。
+
+        Most useful when features are missing or the camera freezes: attach or paste `Z30/WL.LOG` (say so if there is none) and `Z30/WL-DIAG.LOG` (Status → Export log).
+      placeholder: "WL.PATCH S=01 B=D0010000 T=0001CDE0 E=00000078 K=000A V=0205"
   - type: textarea
     id: extra
     attributes:
       label: 其他信息 / Additional context
-      description: 镜头、存储卡、设置等 / Lens, card, settings, etc.
+      description: 镜头、存储卡型号、从哪个版本开始出现；LUT 问题请写文件名和大小 / Lens, card model, the first version with the problem; for LUTs, the file name and size
