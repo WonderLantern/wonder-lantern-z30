@@ -471,13 +471,15 @@
 .np3-page .np3-ss-del { position: absolute; right: 4px; bottom: 4px; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 5px; background: rgba(23, 23, 23, 0.62); color: #fff; cursor: pointer; }
 .np3-page .np3-ss-del:hover { background: #e05252; }
 
-/* install page shell — three steps on the left, summary panel on the right */
-.install { display: flex; gap: 16px; align-items: flex-start; }
-.install-main { flex: 1 1 auto; min-width: 0; }
-.install .ap { flex: 0 0 300px; position: sticky; top: 16px; }
+/* ===== 安装页与弹窗皮肤（原型 original-2026-12-22 的 build-page / flow-settings；颜色一律取 token）===== */
+/* 安装页外壳：左列步骤 + 右栏 282px 面板（原型 .wl-cols / .wl-main） */
+.install { display: grid; grid-template-columns: minmax(0, 1fr) 282px; gap: 12px; align-items: start; padding: 8px 16px 12px; }
+.install-main { display: grid; gap: 10px; min-width: 0; }
+/* 面板吸顶：停在吸顶头部（约 58px）下方——左列比视口高时主按钮仍可见 */
+.install .ap { position: sticky; top: 66px; min-width: 0; }
 @media (max-width: 899px) {
-  .install { flex-direction: column; }
-  .install .ap { flex: 1 1 auto; position: static; }
+  .install { grid-template-columns: minmax(0, 1fr); }
+  .install .ap { position: static; }
 }
 
 /* install page steps */
@@ -501,10 +503,10 @@
 .step-s { margin-left: auto; color: var(--ink-2); font-size: 13px; text-align: right; }
 .step-s b { color: var(--ink); font-weight: 500; }
 .okc { color: var(--accent-text); }
-.warnc { color: #c66a2e; }
+.warnc { color: var(--accent-text); }
 .step-b { padding: 0 14px 14px; }
 .step:not(.open) .step-b { display: none; }
-.step.warn { border-color: #c66a2e; }
+.step.warn { border-color: var(--accent); }
 
 /* version status bar above the steps */
 .ver-status { margin-bottom: 12px; }

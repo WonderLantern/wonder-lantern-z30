@@ -99,3 +99,8 @@ test('Modal open 时显示标题，onClose 回调生效', () => {
   fireEvent.click(screen.getByRole('button', { name: '✕' }));
   expect(onClose).toHaveBeenCalledOnce();
 });
+
+test('Modal 的 className 追加到内容根节点', () => {
+  render(<Modal open title="设置" className="wl-dlg" onClose={() => undefined}><p>内容</p></Modal>);
+  expect(document.querySelector('.modal-content.wl-dlg')).toBeTruthy();
+});

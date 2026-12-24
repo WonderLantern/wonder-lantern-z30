@@ -19,6 +19,8 @@ test('tokens.css 三态齐全的玻璃/琥珀/ok token', () => {
     '--glass-hairline: rgba(0, 0, 0, 0.08)',
     '--amber-press: #e2a21f',
     '--ok: #2aa25f',
+    '--ok-soft: rgba(42, 162, 95, 0.12)',
+    '--bad: #e05252',
     '--focus: #3d7dc8',
     '--pv-ink: #ececee',
     '--pv-sub: #9c9ca2',
@@ -30,6 +32,8 @@ test('tokens.css 三态齐全的玻璃/琥珀/ok token', () => {
     '--glass-hairline: rgba(255, 255, 255, 0.10)',
     '--amber-press: #f5b83d',
     '--ok: #3ccf7a',
+    '--ok-soft: rgba(60, 207, 122, 0.16)',
+    '--bad: #ff7b7b',
     '--focus: #6aa9e9',
   ]) expect(css.split(v).length - 1).toBeGreaterThanOrEqual(2);
 });

@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+/* 安装页与弹窗皮肤的 CSS 源码门禁（设计文档 §9）：几何值和「颜色只取 token」
+   是行为型测试量不出来的，直接断言 shared.css 源文件。 */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { expect, test } from 'vitest';
+
+const css = (): string => readFileSync(resolve(process.cwd(), 'src/shared/shared.css'), 'utf8');
+
+/** 「安装页与弹窗皮肤」段：从标记注释到文件末尾。 */
+const skin = (): string => {
+  const text = css();
+  const at = text.indexOf('安装页与弹窗皮肤');
+  return at < 0 ? '' : text.slice(at);
+};
+
+test('安装页外壳：左步骤、右 282px 面板的两栏网格，内边距同照片 LUT 页', () => {
+  const s = skin();
+  expect(s).toMatch(/\.install\s*\{[^}]*display:\s*grid/s);
+  expect(s).toMatch(/\.install\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) 282px/s);
+  expect(s).toMatch(/\.install\s*\{[^}]*gap:\s*12px/s);
+  expect(s).toMatch(/\.install\s*\{[^}]*padding:\s*8px 16px 12px/s);
+  // 左列是纵向栅格，步骤卡与高级设置间距 10px（原型 .wl-main）
+  expect(s).toMatch(/\.install-main\s*\{[^}]*display:\s*grid/s);
+  expect(s).toMatch(/\.install-main\s*\{[^}]*gap:\s*10px/s);
+});
+
+test('窄于 900px 变单栏：面板回到文档流，排在步骤之后', () => {
+  const s = skin();
+  expect(s).toMatch(/@media \(max-width:\s*899px\)\s*\{\s*\.install\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\);?\s*\}/s);
+  expect(s).toMatch(/@media \(max-width:\s*899px\)[\s\S]*?\.install \.ap\s*\{[^}]*position:\s*static/s);
+});
+
+test('面板吸顶：停在吸顶头部下方，左列比视口高时主按钮仍可见', () => {
+  const s = skin();
+  expect(s).toMatch(/\.install \.ap\s*\{[^}]*position:\s*sticky/s);
+  expect(s).toMatch(/\.install \.ap\s*\{[^}]*top:\s*66px/s);
+});
+
+test('安装页与弹窗皮肤只用 token：没有十六进制与 rgb 字面量颜色（阴影除外）', () => {
+  const s = skin().replace(/box-shadow:[^;]*;/g, '');
+  expect(s.length).toBeGreaterThan(200);
+  expect(s).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+  expect(s).not.toMatch(/\brgba?\(/);
+});

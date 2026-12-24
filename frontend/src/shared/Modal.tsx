@@ -15,6 +15,8 @@ interface ModalProps {
   /** 随视口加宽（.modal-content.wide）：内容驱动的弹窗（如放大预览）用，
       通用提示弹窗保持 720px 不变。 */
   wide?: boolean;
+  /** 追加到内容根节点的类名：设置窗口的窄版宽度与皮肤作用域靠它。 */
+  className?: string;
 }
 
 export function Modal(props: ModalProps): JSX.Element {
@@ -23,7 +25,7 @@ export function Modal(props: ModalProps): JSX.Element {
       <Dialog.Portal>
         <Dialog.Overlay className="modal-overlay" />
         <Dialog.Content
-          className={props.wide ? 'modal-content wide' : 'modal-content'}
+          className={['modal-content', props.wide ? 'wide' : '', props.className ?? ''].filter(Boolean).join(' ')}
           aria-label={props.title}
         >
           <div className="modal-head">

@@ -19,6 +19,8 @@
   --glass-modal: rgba(250, 250, 252, 0.78);
   --amber-press: #e2a21f;
   --ok: #2aa25f;
+  --ok-soft: rgba(42, 162, 95, 0.12);
+  --bad: #e05252;
   --focus: #3d7dc8;
 
   /* 预览区固定色，不随主题切换 */
@@ -48,6 +50,8 @@
     --glass-modal: rgba(36, 36, 39, 0.72);
     --amber-press: #f5b83d;
     --ok: #3ccf7a;
+    --ok-soft: rgba(60, 207, 122, 0.16);
+    --bad: #ff7b7b;
     --focus: #6aa9e9;
   }
 }
@@ -71,6 +75,8 @@
   --glass-modal: rgba(36, 36, 39, 0.72);
   --amber-press: #f5b83d;
   --ok: #3ccf7a;
+  --ok-soft: rgba(60, 207, 122, 0.16);
+  --bad: #ff7b7b;
   --focus: #6aa9e9;
 }
 
