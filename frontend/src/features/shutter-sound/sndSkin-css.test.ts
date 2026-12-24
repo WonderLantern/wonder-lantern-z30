@@ -35,11 +35,13 @@ test('专属件：两栏 / 头行 / 拖入区 / 波形 / 试听卡 / 写入卡�
     expect(block(sel), sel).not.toBe('');
   }
   expect(block('.snd-cols')).toContain('366px');
+  expect(block('.snd-cols')).not.toContain('align-items: start');
   expect(block('.snd-page .snd-wave')).toContain('height: 92px');
   expect(block('.snd-page .snd-tiles')).toContain('repeat(5, minmax(0, 1fr))');
   expect(block('.snd-page .snd-tile')).toContain('cursor: pointer');
   expect(block('.snd-page .snd-tile.on')).toContain('var(--accent)');
   expect(block('.snd-page .snd-drop')).toContain('dashed');
+  expect(block('.snd-page .snd-gain input[type="range"]')).toContain('accent-color: var(--accent)');
 });
 
 test('窄窗口两栏收成单栏；声音页规则不落在照片 LUT / 云创页的命名空间', () => {

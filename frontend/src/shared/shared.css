@@ -642,7 +642,7 @@
 /* 快门声音页专属段（原型 content-pages.html 快门声音 mockup：wl-split / wl-ch /
    wl-drop / wl-wave / wl-trow / wl-sslots）。颜色一律取 token。 */
 .snd-page { display: flex; flex-direction: column; gap: 12px; }
-.snd-cols { display: grid; grid-template-columns: minmax(0, 1fr) 366px; gap: 12px; align-items: start; }
+.snd-cols { display: grid; grid-template-columns: minmax(0, 1fr) 366px; gap: 12px; }
 .snd-page .panel.snd-make,
 .snd-page .panel.snd-listen,
 .snd-page .panel.snd-target { display: flex; flex-direction: column; min-width: 0; }
@@ -656,6 +656,7 @@
 .snd-page .snd-wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 .snd-page .snd-wave .we { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--ink-3); pointer-events: none; }
 .snd-page .snd-gain { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.snd-page .snd-gain input[type="range"] { accent-color: var(--accent); }
 .snd-page .snd-hint { margin-top: 6px; }
 .snd-page .btn.snd-play { padding: 8px 14px; border-radius: 10px; font-size: 13px; }
 .snd-page .snd-hr { border: none; border-top: 1px solid var(--hairline); margin: 10px 0; }
