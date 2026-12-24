@@ -298,6 +298,15 @@ REFRESH_BLOCKS = ('open_gate',)
 OK_EVENTS = (0x256, 0x25B, 0x27E)
 SIZES.update({f'og_row{i}': 64 for i in range(len(OG_LABELS))})
 SIZES.update({f'fs_wrap{i}': 64 for i in range(FRAME_ROWS)})
+# 1080p HQ rows after them (hq=True, docs/oversampled-1080p.md): the camera records the stock 4K mode of the same
+# rate, and oversampled_copy.py makes 1080p of it while the word at page['hq']['flag'] is set. The choice is saved
+# (WL.CFG): the camera itself only remembers 4K, and would go back to it after every power-off.
+HQ_LABELS = ('1080p HQ; 30p', '1080p HQ; 25p', '1080p HQ; 24p')
+HQ_SLOT = BLOCKS['hq1080'][0]
+HQ_MAGIC = 0x31514857   # WHQ1
+HQ_SIZES = {**{f'hq_row{i}': 64 for i in range(len(HQ_LABELS))}, 'hq_set': 256, 'hq_on': 128, 'hq_restore': 128,
+            # These also end an HQ choice.
+            **{name: 96 for name in SIZES if name.startswith(('og_row', 'fs_wrap'))}}
 SIZES.update(og_focus=128, init_framesize=96, select_framesize=128, image_remap=224)
 # Stock 0x10132128(request, size_out, offset_out) returns the sensor raw size per capture
 # code (5600x3174 for the 4K codes 4 and 8). With a preset active the wrapper reports
@@ -599,15 +608,47 @@ def _movie_aspect(plan, f, page, native):
               'Match movie LCD rectangle to the scaled Y/UV frame', MOVIE_SUBMIT_BYTES)
 
 
-def _frame_rows(f, codes):
+def _hq_codes(plan, f, page):
+    """The 1080p HQ choice. hq_set(on) stores and saves it; hq_on() for the i menu: is an HQ row the current size?"""
+    hq, codes = page['hq'], page['codes']
+    call = lambda name: n(f[name])
+    cells = f'''{c('r1',hq['ids'])}{c('r3',CELL_IMAGES + 8)}ldrh r2,[r1];cbz r2,drawn;str r2,[r3];
+        ldrh r2,[r1,#2];str r2,[r3,#20];ldrh r2,[r1,#4];str r2,[r3,#40];drawn:'''
+    # Menu task. window_set puts the readout and the i-menu images back to stock 4K first.
+    codes['hq_set'] = f'''push {{r4-r6,lr}};sub sp,#16;mov r4,r0;{call('bitrate_get')}cmp r0,#0;beq done;
+        movs r1,#0;{call('window_set')}{c('r5',hq['flag'])}ldr r6,[r5];str r4,[r5];dmb ish;
+        cbz r4,drawn;{cells}
+        cmp r4,r6;beq done;movs r1,#0;strd r4,r1,[sp];strd r1,r1,[sp,#8];
+        {c('r0',HQ_MAGIC)}mov r1,sp;{call('cfg_write')}
+    done:add sp,#16;pop {{r4-r6,pc}};'''
+    codes['hq_restore'] = f'''push {{r4,lr}};sub sp,#16;{c('r0',HQ_MAGIC)}mov r1,sp;{call('cfg_read')}cmp r0,#1;bne done;
+        ldr r0,[sp];cmp r0,#1;bne done;{c('r4',hq['flag'])}str r0,[r4];
+        {cells}
+    done:movs r0,#0;add sp,#16;pop {{r4,pc}};'''
+    # The size may have changed outside this list (a menu reset, or without the card): then the choice is over.
+    get = n(0x10465984)
+    codes['hq_on'] = f'''push {{r4,r5,lr}};sub sp,#12;{c('r4',hq['flag'])}ldr r0,[r4];cmp r0,#0;beq done;
+        movw r0,#0xc02;{get}mov r5,r0;movw r0,#0xc03;{get}mov r4,r0;movw r0,#0xc04;{get}mov r2,r0;
+        movs r3,#0xff;str r3,[sp,#4];mov r0,r5;mov r1,r4;add r3,sp,#4;{n(0x1042DFE0)}
+        ldr r1,[sp,#4];cbz r0,over;movs r0,#1;cmp r1,#{len(HQ_LABELS)};blo done;
+    over:movs r0,#0;{call('hq_set')}movs r0,#0;
+    done:add sp,#12;pop {{r4,r5,pc}};'''
+
+
+def _frame_rows(f, codes, hq=None):
     """OK handlers of the Open gate rows and the wrapped stock rows (r0-r3 kept for the stock tail)."""
     call = lambda name: n(f[name])
+    # Every other row ends an HQ choice.
+    leave = f"{c('r0',hq['flag'])}ldr r0,[r0];cbz r0,plain;movs r0,#0;{call('hq_set')}plain:" if hq else ''
     for i, row in enumerate(OG_SOURCE_ROWS):
-        codes[f'og_row{i}'] = f"""push {{r0-r4,lr}};{call('bitrate_get')}cbz r0,skip;
+        if hq:
+            codes[f'hq_row{i}'] = f"""push {{r0-r4,lr}};movs r0,#1;{call('hq_set')}
+                pop {{r0-r4,lr}};{c('r12',FRAME_HANDLERS[row])}bx r12;"""
+        codes[f'og_row{i}'] = f"""push {{r0-r4,lr}};{leave}{call('bitrate_get')}cbz r0,skip;
             movs r1,#{FULL_PRESET};{call('window_set')}
         skip:pop {{r0-r4,lr}};{c('r12',FRAME_HANDLERS[row])}bx r12;"""
     for row, handler in enumerate(FRAME_HANDLERS):
-        codes[f'fs_wrap{row}'] = f"""push {{r0-r4,lr}};{call('bitrate_get')}cbz r0,skip;
+        codes[f'fs_wrap{row}'] = f"""push {{r0-r4,lr}};{leave}{call('bitrate_get')}cbz r0,skip;
             {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cbz r1,skip;movs r1,#0;{call('window_set')}
         skip:pop {{r0-r4,lr}};{c('r12',handler)}bx r12;"""
 
@@ -668,7 +709,7 @@ def og_compact(first):
     return [first + MOVIE_ICONS.index(i) for i in CELL_4K]
 
 
-def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False):
+def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False, hq=False):
     """Keep the stock 13 choices and lock the size cell while Open Gate is active.
 
     The experimental 16-item strip is retained for offline investigation.
@@ -696,12 +737,17 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False):
         address = plan.alloc(bytes(size))
         plan.put(address, assemble(source, address, size))
         return address
+    if hq and experimental_switch:
+        raise ValueError('The experimental i-menu strip has no 1080p HQ items')
+    # Also locked while a 1080p HQ row is the size: go to NO unless one of the two is.
+    size = 128 if hq else 96
+    locked = lambda no: f"beq locked;{n(f['hq_on'])}cmp r0,#0;beq {no};locked:" if hq else f'bne {no};'
     if not experimental_switch:
         # The live strip can hang the camera when crossing the OG boundary.
         # Keep both native lists and their exit handlers intact. While Full
         # is active, block item 0x40 before OK or a dial can open a list.
-        route = put(96, f'''cmp r0,#1;bne photo;cmp r4,#0x40;bne movie;
-            {state}cbz r0,movie;{full}bne movie;
+        route = put(size, f'''cmp r0,#1;bne photo;cmp r4,#0x40;bne movie;
+            {state}cbz r0,movie;{full}{locked('movie')}
             movs r0,#0;pop.w {{r1-r9,pc}};
         movie:movs r0,#1;mov r3,sp;mov r2,r9;{c('r12',0x103DF7B3)}bx r12;
         photo:mov r3,sp;mov r2,r9;{c('r0',0x112FE094)}{c('r12',0x103DF731)}bx r12;''')
@@ -710,8 +756,8 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False):
                   bytes.fromhex('01286b464a4641d0ed48'))
         # Dispatch after the native item lookup. r4 is still the default
         # deny result. Keep the original availability checks for other items.
-        dial = put(96, f'''mov r5,r0;cmp r5,#0x40;bne stock;
-            {state}cbz r0,stock;{full}beq done;
+        dial = put(size, f'''mov r5,r0;cmp r5,#0x40;bne stock;
+            {state}cbz r0,stock;{full}{locked('stock') + 'b done;' if hq else 'beq done;'}
         stock:mov r0,r5;cmp r0,#0x3e;beq done;bgt upper;
             {c('r12',0x1042E0A1)}bx r12;
         upper:{c('r12',0x1042E0C3)}bx r12;
@@ -720,7 +766,7 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False):
                   'Open gate: block dial entry to the movie size strip in Full',
                   bytes.fromhex('3e28054676d010dc'))
         # A directly dispatched step must not change an active OG rate.
-        step = put(96, f'''push {{r0-r4,lr}};{state}cbz r0,stock;{full}bne stock;
+        step = put(size, f'''push {{r0-r4,lr}};{state}cbz r0,stock;{full}{locked('stock')}
             pop {{r0-r4,lr}};movs r0,#0;bx lr;
         stock:pop {{r0-r4,lr}};push.w {{r4-r11,lr}};movw r8,#0xc02;mov r4,r1;
             {c('r12',IMENU_STEP+11)}bx r12;''')
@@ -909,31 +955,34 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False):
                 ids_offset=IMENU_IDS, stats_offset=IMENU_STATS, items=STRIP_ITEMS)
 
 
-def _install_movie_menu_icon(plan, get_state, first):
+def _install_movie_menu_icon(plan, get_state, first, hq=None):
     """Select the summary icon before the shooting menu updates its widget."""
     from ...assembly import jump
     for table in MOVIE_MENU_TABLES:
         if any(tuple(plan.image.words(table + 8 * i, 2)) != (i, icon)
                for i, icon in enumerate(FRAME_ICONS)):
             raise ValueError('Unexpected movie shooting menu icon table')
-    hook = plan.alloc(bytes(96))
+    size = 160 if hq else 96
+    hook = plan.alloc(bytes(size))
+    choice = f'''beq og;{c('r1',hq['flag'])}ldr r1,[r1];cmp r1,#0;beq finish;movw r6,#{hq['first']};add r6,r4;b finish;
+        og:''' if hq else 'bne finish;'
     # Both menu branches supply a row in r0 and a table in r1. Keep the
     # stock icon for all other rows, independent of the playback tag.
     plan.put(hook, assemble(f'''
         push {{r4,lr}};mov r4,r0;add.w r0,r1,r0,lsl #3;ldrh r6,[r0,#4];
         cmp r4,#3;bhs finish;{n(get_state)}cbz r0,finish;
-        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne finish;
+        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};{choice}
         movw r6,#{first};add r6,r4;
     finish:
         pop {{r4,lr}};mov r0,r6;uxth r1,r5;movs r2,#0;
         {c('r12',MOVIE_MENU_SITE + len(MOVIE_MENU_BYTES) + 1)}bx r12;
-    ''', hook, 96))
+    ''', hook, size))
     plan.edit(MOVIE_MENU_SITE, jump(MOVIE_MENU_SITE, hook, len(MOVIE_MENU_BYTES)),
               'Open gate: select movie shooting menu summary icon', MOVIE_MENU_BYTES)
     return dict(site=hex(MOVIE_MENU_SITE), first=hex(first))
 
 
-def _install_hud_icons(plan, get_state, first):
+def _install_hud_icons(plan, get_state, first, hq=None):
     """Bind distinct IDs before the widget compares its old and new image."""
     from ...assembly import jump
     im = plan.image
@@ -942,7 +991,12 @@ def _install_hud_icons(plan, get_state, first):
         raise ValueError('Unexpected Z30 live-view movie icon pairs')
     ids = [first + MOVIE_ICONS.index(i) for i in HUD_4K_IDS]
     pairs = plan.alloc(struct.pack('<6H', *ids))
-    hook = plan.alloc(bytes(144))
+    size, choice = 144, 'bne select_pair;'
+    if hq:
+        hq_pairs = plan.alloc(struct.pack('<6H', *(hq['first'] + MOVIE_ICONS.index(i) for i in HUD_4K_IDS)))
+        size, choice = 192, f'''beq og;{c('r1',hq['flag'])}ldr r1,[r1];cmp r1,#0;beq select_pair;
+            {c('r6',hq_pairs)}b select_pair;og:'''
+    hook = plan.alloc(bytes(size))
     # r0 is the stock row. Resume before ldrh r0,[r2,#2] so both layers
     # come from the same row, including on the stock single-layer path.
     plan.put(hook, assemble(f'''
@@ -951,14 +1005,14 @@ def _install_hud_icons(plan, get_state, first):
         {c('r1',HUD_ICON_STATS)}add r5,r1;
         ldr r2,[r5];adds r2,#1;str r2,[r5];
         cmp r4,#3;bhs select_pair;
-        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne select_pair;
+        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};{choice}
         {c('r6',pairs)}ldr r2,[r5,#4];adds r2,#1;str r2,[r5,#4];
     select_pair:
         mov r0,r4;mov r1,r6;add.w r2,r1,r0,lsl #2;ldrh r3,[r2];
         cbz r5,finish;ldrh r6,[r2,#2];strh r3,[r5,#8];strh r6,[r5,#10];
     finish:
         pop {{r4-r6,lr}};{c('r12',HUD_PAIR_SITE + len(HUD_PAIR_BYTES) + 1)}bx r12;
-    ''', hook, 144))
+    ''', hook, size))
     plan.edit(HUD_PAIR_SITE, jump(HUD_PAIR_SITE, hook, len(HUD_PAIR_BYTES)),
               'Open gate: select live-view movie fill and outline IDs', HUD_PAIR_BYTES)
     return dict(site=hex(HUD_PAIR_SITE), ids=list(map(hex, ids)), stats_offset=HUD_ICON_STATS)
@@ -1077,16 +1131,66 @@ def movie_icons(im):
             for y in range(32):
                 for x in range(28):
                     glyph[y + pad][5 + x + pad] = mark[(y * 36 + 18) // 32][6 + (x * 32 + 16) // 28]
-            for y, line in enumerate(glyph):
-                if pad:
-                    for x, value in enumerate(line):
-                        edge = max(max(r[max(0, x - 2):x + 3]) for r in glyph[max(0, y - 2):y + 3])
-                        pixels[y][x] = edge - value
-                else:
-                    pixels[y][:38] = line
+            _put_glyph(pixels, glyph, pad)
         else:
             raise ValueError('Unexpected 4K icon dimensions')
         yield _png(w, h, pixels, data if indexed else None), kind
+
+
+def _put_glyph(pixels, glyph, outline):
+    """The left part of a compact icon: plain, or as the edge around it."""
+    for y, line in enumerate(glyph):
+        if outline:
+            for x, value in enumerate(line):
+                edge = max(max(r[max(0, x - 2):x + 3]) for r in glyph[max(0, y - 2):y + 3])
+                pixels[y][x] = edge - value
+        else:
+            pixels[y][:len(line)] = line
+
+
+# The stock 1080 30/25/24p icons, in the order of MOVIE_ICONS.
+HQ_STOCK_ICONS = (0x277, 0x275, 0x273, 0x278, 0x276, 0x274, *range(0xCC7, 0xCD3))
+HQ_LETTERS = {7: ('##..##..####.', '##..##.##..##', '##..##.##..##', '######.##..##', '##..##.##..##', '##..##.##.##.',
+                  '##..##..###.#'),
+              6: ('##..##..####.', '##..##.##..##', '######.##..##', '##..##.##..##', '##..##.##.##.', '##..##..###.#')}
+
+
+def hq_glyph(rows, width, letters):
+    """The left WIDTH columns of a stock 1080 icon, with a small HQ in the upper left of its film frame."""
+    glyph = [bytearray(line[:width]) for line in rows]
+    band = max(y for y in range(8) if any(glyph[y]))        # the frame's last line above the number
+    for y in range(max(band + 1, len(letters))):
+        glyph[y][:len(letters[0]) + 2] = bytes(len(letters[0]) + 2)
+    for y, line in enumerate(letters):
+        glyph[y][:len(line)] = bytes(255 * (pixel == '#') for pixel in line)
+    return glyph
+
+
+def hq_icons(im):
+    """The icons of the 1080p HQ rows, in the order of MOVIE_ICONS: the stock 1080 ones, marked HQ."""
+    from ..menu.images import IMAGE_TABLE, MASK, PALETTE
+    def stock(ident):
+        entry = im.read(IMAGE_TABLE + ident * 20, 20)
+        kind = entry[:4]
+        if kind not in (MASK, PALETTE):
+            raise ValueError('Unknown video icon type')
+        data = im.read(struct.unpack_from('<I', entry, 16)[0], struct.unpack_from('<I', entry, 4)[0])
+        return data, kind, _icon_pixels(data, kind == PALETTE)
+    small = hq_glyph(stock(0xCCF)[2][2], 38, HQ_LETTERS[6])
+    for ident in HQ_STOCK_ICONS:
+        data, kind, (w, h, pixels) = stock(ident)
+        if (w, h) == (72, 36):
+            _put_glyph(pixels, hq_glyph(pixels, 44, HQ_LETTERS[7]), 0)
+        elif (w, h) == (64, 32):
+            _put_glyph(pixels, hq_glyph(pixels, 38, HQ_LETTERS[6]), 0)
+        elif (w, h) == (68, 36):        # outlined: the edge around the plain one
+            glyph = [bytearray(42) for _ in range(h)]
+            for y, line in enumerate(small, 2):
+                glyph[y][2:40] = line
+            _put_glyph(pixels, glyph, 2)
+        else:
+            raise ValueError('Unexpected 1080 icon dimensions')
+        yield _png(w, h, pixels, data if kind == PALETTE else None), kind
 
 
 def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_entry_flags=0x3001):
@@ -1115,14 +1219,20 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
         return plan.alloc(struct.pack(f'<{len(words)}I', *words))
     tables = im.words(header[4], FRAME_ROWS)
     dispatch = [events(tables[row], FRAME_HANDLERS[row], f[f'fs_wrap{row}']) for row in range(FRAME_ROWS)]
-    dispatch += [events(tables[row], FRAME_HANDLERS[row], f[f'og_row{i}']) for i, row in enumerate(OG_SOURCE_ROWS)]
+    hq = page.get('hq')
+    # The rows of ours: name, label slot, its stock 4K row.
+    ours = [(f'og_row{i}', OG_SLOT + i, row) for i, row in enumerate(OG_SOURCE_ROWS)]
+    ours += [(f'hq_row{i}', HQ_SLOT + i, row) for i, row in enumerate(OG_SOURCE_ROWS)] if hq else []
+    if len(menu['ids']) != len(ours):
+        raise ValueError('The frame size rows need one ID each')
+    dispatch += [events(tables[row], FRAME_HANDLERS[row], f[name]) for name, _, row in ours]
     from ..menu.images import defer
-    report = dict(icons=[], imenu=_install_imenu(plan, f, page['og_ids'], page['og_strings']))
+    report = dict(icons=[], imenu=_install_imenu(plan, f, page['og_ids'], page['og_strings'], hq=bool(hq)))
     def added(flags):
         out = bytearray()
-        for i, (row, ident) in enumerate(zip(OG_SOURCE_ROWS, menu['ids'])):
+        for (_, slot, row), ident in zip(ours, menu['ids']):
             entry = bytearray(stock[row * 28:(row + 1) * 28])
-            struct.pack_into('<I', entry, 0, OG_SLOT + i)
+            struct.pack_into('<I', entry, 0, slot)
             struct.pack_into('<I', entry, 16, flags)
             struct.pack_into('<I', entry, 24, ident)
             out += entry
@@ -1131,8 +1241,15 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
     ascii_table = plan.alloc(stock + added(ascii_entry_flags))
     def icons(first):
         # The image IDs are known only once the menu tab icon has registered.
-        report['live_view'] = _install_hud_icons(plan, f['bitrate_get'], first)
-        report['shooting_menu'] = _install_movie_menu_icon(plan, f['bitrate_get'], first)
+        chosen = dict(flag=hq['flag'], first=first + len(MOVIE_ICONS) + len(FRAME_ICONS)) if hq else None
+        report['live_view'] = _install_hud_icons(plan, f['bitrate_get'], first, chosen)
+        report['shooting_menu'] = _install_movie_menu_icon(plan, f['bitrate_get'], first, chosen)
+        if hq:
+            plan.put(hq['ids'], struct.pack('<4H', *og_compact(chosen['first']), 0))
+            report['hq_first'] = hex(chosen['first'])
+            for i in range(len(HQ_LABELS)):
+                for table in (unicode_table, ascii_table):
+                    plan.put(table + (FRAME_ROWS + len(OG_LABELS) + i) * 28 + 20, struct.pack('<I', chosen['first'] + i))
         # Cell images while Full is set, also used by the experimental strip.
         plan.put(page['og_ids'], struct.pack('<4H', *og_compact(first), 0))
         report['imenu']['og_ids'] = [hex(i) for i in og_compact(first)]
@@ -1175,11 +1292,13 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
         entry = im.read(IMAGE_TABLE + ident * 20, 20)
         size, ptr = struct.unpack_from('<I8xI', entry, 4)
         resources.append((im.read(ptr, size), entry[:4]))
+    if hq:
+        resources += hq_icons(im)
     defer(plan, resources, icons)
     ui_text.configure_entry(plan, f, ascii_table, unicode_table, 'select_framesize')
     dispatch_table = plan.alloc(struct.pack(f'<{len(dispatch)}I', *dispatch))
     plan.edit(source + 12, struct.pack('<2I', ascii_table, dispatch_table), 'Frame size list: Open gate rows')
-    plan.edit(source + 20, struct.pack('<I', (header[5] & 0xFFFF0000) | (FRAME_ROWS + len(OG_LABELS))),
+    plan.edit(source + 20, struct.pack('<I', (header[5] & 0xFFFF0000) | (FRAME_ROWS + len(ours))),
               'Frame size list: row count with Open gate')
     original = im.words(im.words(FRAME_PAGE + 16, 1)[0], 1)[0]
     if original != 0x104860A9:
@@ -1190,11 +1309,14 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
     # Select the label kind and write the labels before the stock init builds the rows.
     codes['init_framesize'] = f"""push {{r4,r5,r6,lr}};mov r4,r0;{call('select_framesize')}{call('labels')}
         mov r0,r4;{n(original)}mov r5,r0;mov r0,r4;{call('og_focus')}mov r0,r5;pop {{r4,r5,r6,pc}};"""
+    # The row of ours for the current rate: Open gate's, or HQ's three further on.
+    chosen = f'''beq og;{c('r1',hq['flag'])}ldr r1,[r1];cmp r1,#0;beq done;movs r6,#{len(OG_LABELS)};b row;
+        og:movs r6,#0;row:''' if hq else 'bne done;'
     # og_focus(page): with Full set and a stock 4K row chosen, focus its Open gate row the
     # way the stock init does (0x1045D54C scroll unless 0x10460B34 says touch, 0x1045F7C8).
     codes['og_focus'] = f"""push {{r4,r5,r6,lr}};mov r4,r0;{call('bitrate_get')}cbz r0,done;
-        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};bne done;
-        ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r0;cmp r5,#{len(OG_SOURCE_ROWS) - 1};bhi done;
+        {c('r1',WINDOW_PRESET)}ldr r1,[r0,r1];cmp r1,#{FULL_PRESET};{chosen}
+        ldrh r5,[r4,#22];ldrh r0,[r4,#24];add r5,r0;cmp r5,#{len(OG_SOURCE_ROWS) - 1};bhi done;{'add r5,r6;' if hq else ''}
         {c('r0',ids)}ldrh r5,[r0,r5,lsl #1];
         {n(0x10460B34)}cmp r0,#1;beq focus;mov r0,r4;mov r1,r5;{n(0x1045D54C)}
     focus:mov r0,r4;mov r1,r5;movs r2,#1;{n(0x1045F7C8)}
@@ -1205,10 +1327,12 @@ def install_frame_rows(plan, f, page, menu, ascii_entry_flags=0x1201, unicode_en
                 handlers=[hex(h) for h in FRAME_HANDLERS], source=hex(source),
                 og_rows=[hex(f[f'og_row{i}'] | 1) for i in range(len(OG_LABELS))],
                 wraps=[hex(f[f'fs_wrap{i}'] | 1) for i in range(FRAME_ROWS)],
-                og_focus=hex(f['og_focus'] | 1), init=hex(f['init_framesize'] | 1), imenu=report['imenu'])
+                og_focus=hex(f['og_focus'] | 1), init=hex(f['init_framesize'] | 1), imenu=report['imenu'],
+                **(dict(hq=dict(labels=list(HQ_LABELS), label_slot=HQ_SLOT,
+                                rows=[hex(f[f'hq_row{i}'] | 1) for i in range(len(HQ_LABELS))])) if hq else {}))
 
 
-def prepare(plan, f, resources, allocation_size, *, native_og=False, observe=True):
+def prepare(plan, f, resources, allocation_size, *, native_og=False, observe=True, hq=False):
     """observe=False (features/research/open_gate.py): the rewrites only. No research page, packet or
     drive-mode log, register snapshots or their buffer."""
     table = plan.alloc(b''.join(struct.pack('<2H', *value[:2]) for _, value in PRESETS[1:]))
@@ -1238,8 +1362,15 @@ def prepare(plan, f, resources, allocation_size, *, native_og=False, observe=Tru
     cell_stock = plan.alloc(struct.pack('<4H', *CELL_4K, 0))
     for name in ('og_focus', 'init_framesize', 'select_framesize', 'image_remap',
                  *(f'og_row{i}' for i in range(len(OG_LABELS))), *(f'fs_wrap{i}' for i in range(FRAME_ROWS))):
-        f[name] = plan.alloc(bytes(SIZES[name]))
-    _frame_rows(f, codes)
+        f[name] = plan.alloc(bytes({**SIZES, **(HQ_SIZES if hq else {})}[name]))
+    if hq:
+        page['hq'] = dict(flag=plan.alloc(bytes(4)), ids=plan.alloc(bytes(8)),
+                          strings=[resources.alloc(label) for label in HQ_LABELS])
+        for name, size in HQ_SIZES.items():
+            if name not in f:
+                f[name] = plan.alloc(bytes(size))
+        _hq_codes(plan, f, page)
+    _frame_rows(f, codes, page.get('hq'))
     rows = plan.alloc(struct.pack('<3I', strings['action'], resources.alloc('Arm SPI log'),
                                   resources.alloc('Window test')))
     call = lambda name: n(f[name])

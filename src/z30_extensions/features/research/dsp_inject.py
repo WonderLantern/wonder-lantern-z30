@@ -33,8 +33,8 @@ def blob(*flags):
 
 
 def build_patch(source, resident, model=(), add=False):
-    """model: (face.qnn, fusion.bin) as bytes. add: our detector adds faces from power-on."""
+    """model: (face.qnn, fusion.bin), and chooser.bin for a second look at small faces, as bytes. add: our detector adds faces from power-on."""
     if add and not model:
         raise ValueError('add needs a model')
-    code = blob(*['-DFUSE'] * bool(model), *['-DFUSE_ADD'] * add)
+    code = blob(*['-DFUSE'] * bool(model), *['-DFUSE_ADD'] * add, *['-DCHOOSE'] * (len(model) > 2))
     return dsp_log.link_patch(source, resident, lambda p: dsp_log.add(p, code, 'dsp_inject', store=True, data=model), 'dsp-inject')

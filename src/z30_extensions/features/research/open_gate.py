@@ -3,7 +3,8 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Open gate as a feature: 3:2 4K at 24 / 25 / 30p, three rows at the end of the stock
-Frame size/frame rate list (docs/open-gate-32-readout.md).
+Frame size/frame rate list (docs/open-gate-32-readout.md). hq=True adds the three 1080p HQ rows after them
+(docs/oversampled-1080p.md); they work through the same list, icons and i-menu lock.
 
 The code is research/cmos_window.py without what only observes: the serial packet log, the
 drive-mode log, the register snapshots and the page that starts them. That page takes the bitrate
@@ -42,18 +43,19 @@ class Names:
         return self.own(name) in self.functions
 
 
-def prepare(plan, f, resources, allocation_size):
+def prepare(plan, f, resources, allocation_size, hq=False):
     if any(name in f for name in ('og_get', 'cmos_export')):
         raise ValueError('Open gate is already in this build')
     names = Names(f)
-    page = cw.prepare(plan, names, resources, allocation_size, native_og=True, observe=False)
+    page = cw.prepare(plan, names, resources, allocation_size, native_og=True, observe=False, hq=hq)
     codes = page['codes']
     for name in UNUSED:
         del codes[name]
     codes['bitrate_open'] = codes['bitrate_action'] = 'movs r0,#0;bx lr;'
     codes['bitrate_labels'] = 'push {r4,lr};' + ''.join(
-        f"{c('r0', text)}movw r1,#{cw.OG_SLOT + i};movs r2,#0;{n(f['text'])}"
-        for i, text in enumerate(page['og_strings'])) + 'movs r0,#0;pop {r4,pc};'
+        f"{c('r0', text)}movw r1,#{slot};movs r2,#0;{n(f['text'])}"
+        for slot, text in [*enumerate(page['og_strings'], cw.OG_SLOT),
+                           *enumerate(page['hq']['strings'] if hq else (), cw.HQ_SLOT)]) + 'movs r0,#0;pop {r4,pc};'
     return page
 
 
@@ -63,10 +65,13 @@ def install_frame_rows(plan, f, page, menu):
 
 def finish(plan, f, page, identifiers):
     from ...assembly import assemble
+    sizes = {**cw.SIZES, **(cw.HQ_SIZES if 'hq' in page else {})}
     for name, source in page['codes'].items():
-        plan.put(Names(f)[name], assemble(source, Names(f)[name], cw.SIZES[name]))
+        plan.put(Names(f)[name], assemble(source, Names(f)[name], sizes[name]))
     rows = page['frame_rows']
+    hq = page.get('hq')
     plan.features['open_gate'] = dict(
+        **(dict(hq_flag=hq['flag'], hq_ids=hq['ids']) if hq else {}),
         page_index=PAGE_INDEX, page_offset=page['page_offset'], state_offset=page['state_offset'],
         preset_offset=cw.WINDOW_PRESET, frame_size_rows=rows,
         **page['native_og'],

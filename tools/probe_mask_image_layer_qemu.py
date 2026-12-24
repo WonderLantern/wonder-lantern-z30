@@ -85,9 +85,6 @@ def main():
     sys.path.insert(0, str(a.qemu_root.resolve() / 'tools'))
     from display_session import Session
     from liveview_session import start, refresh, DEVICE_ENV
-    # From the sibling z30-qemu checkout; what its import triggers is not visible from
-    # this repository, so the import is kept rather than risk dropping a side effect.
-    from guest_call import call  # noqa: F401
 
     records = []
     phase = {'name': 'observe'}

@@ -90,6 +90,10 @@
 
 跟踪找回（`track-recover`，`modules/track_recover/track_recover.c`）“记住最后可靠位置”的思路来自 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `extensions/plugins/tracking_reacquire`，原项目按 [MIT License](licenses/Z7II-Extensions-MIT.txt) 授权（Copyright (c) 2026 JKWTCN）；实现方法不同，见 docs/track-recover.md。
 
+## Z7 II Extensions（导出异常记录）
+
+“导出日志”时一并导出原厂固件保存的异常记录（`src/z30_extensions/features/menu/diag.py`），做法来自 [JKWTCN/z7ii-extensions](https://github.com/JKWTCN/z7ii-extensions) 的 `extensions/plugins/diagnostics`，原项目按 [MIT License](licenses/Z7II-Extensions-MIT.txt) 授权（Copyright (c) 2026 JKWTCN）；Z30 上的地址和读取方式另行分析得到，见 docs/diagnostic-log.md。
+
 ## z30-direct-isp-tool（云创色彩）
 
 云创色彩（`.NP3` → 1 KiB Direct-ISP `.YF4`）的转换引擎（`src/z30_extensions/host/cloud_np3/`）及其校准资料来自 [Miku-Z/z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)。原项目按 [MIT License](licenses/Z30-Direct-ISP-Tool-MIT.txt) 授权（Copyright (c) 2026 Mikuder），许可文本随附。

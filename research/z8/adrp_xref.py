@@ -2,7 +2,6 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 import numpy as np, sys
-import sys
 BASE=int(sys.argv[1],16) if len(sys.argv)>1 else 0x40160000
 d=open(sys.argv[2] if len(sys.argv)>2 else 'eg2070_031200.bi','rb').read()
 w=np.frombuffer(d[:len(d)//4*4],dtype='<u4')

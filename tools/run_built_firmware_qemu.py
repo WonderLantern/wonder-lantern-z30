@@ -27,9 +27,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / 'z30-qemu' / 'tools'))
 sys.path.insert(0, str(ROOT / 'src'))
 
-# Not used by name here, but it comes from the sibling z30-qemu checkout, so what its import
-# triggers cannot be checked from this repository: keep it rather than risk dropping a side effect.
-import run  # noqa: E402,F401
 from display_session import Session  # noqa: E402
 from liveview_session import DEVICE_ENV, refresh, start  # noqa: E402
 

@@ -38,9 +38,6 @@ STRIP_TYPE = 0x19
 LUT_COUNT = 17  # OFF (slot 0) + LUT01..LUT16
 STR_COUNT = 4   # 100%, 75%, 50%, 25%
 PLUT_STRENGTH_OFF = 64  # photo_lut_ui.STRENGTH offset inside plut_get()
-# 'OFF\0' as a little-endian word. Hoisted out of the asm template: a backslash
-# escape inside an f-string expression only parses on Python 3.12+, not on 3.10/3.11.
-OFF_KEY = int.from_bytes(b'OFF\0', 'little')
 
 # Writable RAM layout relative to fnkey_get() (432 bytes total: +16..+431, reserved +448).
 ST_COUNT = 16     # u32: number of items currently on Row 0 (1..17)
@@ -223,7 +220,7 @@ def add(plan, control, plut_ctrl, plut_feat, menu, plut_ascii_label, plut_title_
         ldr r1,[r0,#{ST_COUNT}];cmp r4,r1;bhs nc_slot;
         add r0,r0,#{ST_SLOTS};ldrb r5,[r0,r4];
         nc_slot:cmp r5,#0;bne nc_lut;
-        {c('r0', OFF_KEY)}str r0,[sp,#0];b nc_show;
+        {c('r0', int.from_bytes(b'OFF', 'little'))}str r0,[sp,#0];b nc_show;
         nc_lut:mov r0,r5;{n(slot_name_fn)}mov r6,r0;
         ldrb r0,[r6];cmp r0,#0;beq nc_bare;
         ldr r0,[r6];{c('r1', int.from_bytes(b'LUT ', 'little'))}cmp r0,r1;bne nc_pref;

@@ -11,8 +11,8 @@ import struct
 from unicorn import UC_HOOK_CODE
 from unicorn import arm_const as arm
 
-from verify_oversampled_1080p import (RET_SENTINEL, STACK_TOP, TAIL_RUN,
-                                      make_uc)
+from verify_oversampled_1080p import (ROOT, RET_SENTINEL, STACK_TOP, TAIL_RUN,  # noqa: F401  (for verify_native_og.py)
+                                      extract_eg, make_uc)
 from z30_extensions.platform.z30_120 import SCATTER
 
 SRC, DST, CTX, AUX, FRONT, BACK, PLAN, STAGE, TASK, JOB, POOL, GRID, NODES = (

@@ -7,7 +7,8 @@ Builds on the stock UI with the research image's edits applied (as verify_native
 the movie tab -> Frame size/frame rate shows 13 stock rows plus three Open gate rows with
 their labels; an Open gate row sets the Full preset and the stock 4K triple of its rate and
 returns to the movie menu; reopening focuses that Open gate row; a stock row clears the
-preset. SD services are the fixture's diagnostic models.
+preset. An image built with --release --hq has three 1080p HQ rows after them, which set
+their own switch in place of the preset. SD services are the fixture's diagnostic models.
 
   python tools/build_cmos_dump.py --source Z_30_0120.bin --window --output build/ui-qemu/og/EG.BIN
   python tools/verify_open_gate_menu_qemu.py --qemu-root ../z30-qemu --image build/ui-qemu/og/EG.BIN \
@@ -46,6 +47,9 @@ def main():
     window = report['features'].get('open_gate') or report['features']['cmos_window']   # --release or --window image
     rows = window.get('frame_size_rows', dict(ids=['0x0']*3))
     ids = [int(i, 16) for i in rows['ids']]
+    hq = rows.get('hq')
+    ours = [(cw.OG_SLOT + i, label) for i, label in enumerate(cw.OG_LABELS)]
+    ours += [(cw.HQ_SLOT + i, label) for i, label in enumerate(cw.HQ_LABELS)] if hq else []
     s = Session(str(a.output_dir.resolve()))
     s.audit.append({'candidate_sha256': hashlib.sha256(image).hexdigest()})
 
@@ -166,6 +170,8 @@ def main():
             write(item['address'], bytes.fromhex(item['code']))
             write(item['site'], bytes.fromhex(item['jump']))
         write(fixture['config'], bytes(16))
+        if hq:
+            write(window['hq_flag'], bytes(4))
         lang, font = {'en': (3, 1), 'zh-Hans': (26, 8), 'zh-Hant': (27, 9)}[a.language]
         chinese = a.language != 'en'
         s.input(0x10465990, [0x1400, lang])
@@ -180,27 +186,33 @@ def main():
         open_frame_size()
         page = cw.FRAME_PAGE
         meta = word(page+40)
-        total = cw.FRAME_ROWS + len(cw.OG_LABELS)
+        total = cw.FRAME_ROWS + len(ours)
         assert half(meta+20) == total, half(meta+20)
         controls = word(meta+12)
-        for i in range(len(cw.OG_LABELS)):
+        for i, (slot, label) in enumerate(ours):
             row = cw.FRAME_ROWS + i
             assert word(controls+row*28+16) == (0x3001 if chinese else 0x1201)
-            assert word(controls+row*28) == cw.OG_SLOT + i and half(controls+row*28+24) == ids[i]
-            assert slot_text(cw.OG_SLOT + i, chinese) == cw.OG_LABELS[i], slot_text(cw.OG_SLOT + i, chinese)
+            assert word(controls+row*28) == slot and half(controls+row*28+24) == ids[i]
+            assert slot_text(slot, chinese) == label, slot_text(slot, chinese)
         frame('01-frame-size-open')
         state = word(int(framework['state_anchor'], 16))
         assert state
         preset = state + window['state_offset'] + cw.WINDOW_PRESET
         observations = []
         # Open gate 24p, then reopen: focus on it; then Open gate 30p; then stock 4K 30p.
+        first_hq = cw.FRAME_ROWS + len(cw.OG_LABELS)
+        hq_steps = ((first_hq + 2, '08-hq24', 0, (2, 6, 0)), (None, '09-reopen', None, None),
+                    (first_hq, '10-hq30', 0, (2, 4, 0)), (None, '11-reopen', None, None),
+                    (cw.FRAME_ROWS + 1, '12-og25', cw.FULL_PRESET, (2, 5, 0)), (None, '13-reopen', None, None),
+                    (first_hq + 1, '14-hq25', 0, (2, 5, 0)), (None, '15-reopen', None, None),
+                    (0, '16-stock30', 0, (2, 4, 0)), (None, '17-reopen', None, None)) if hq else ()
         for row, name, want_preset, want_triple in (
                 (cw.FRAME_ROWS + 2, '02-og24', cw.FULL_PRESET, (2, 6, 0)),
                 (None, '03-reopen', None, None),
                 (cw.FRAME_ROWS + 0, '04-og30', cw.FULL_PRESET, (2, 4, 0)),
                 (None, '05-reopen', None, None),
                 (0, '06-stock30', 0, (2, 4, 0)),
-                (None, '07-reopen', None, None)):
+                (None, '07-reopen', None, None), *hq_steps):
             if row is None:
                 open_frame_size()
                 focus = half(page+22) + half(page+24)
@@ -211,11 +223,17 @@ def main():
             got = dict(step=name, preset=word(preset), triple=triple())
             observations.append(got)
             assert got['preset'] == want_preset, got
+            if hq:
+                got['hq'] = word(window['hq_flag'])
+                assert got['hq'] == (row >= first_hq), got
+                assert got['triple'][:2] == want_triple[:2] or row < first_hq, got
         chosen = {o['step']: o['triple'] for o in observations if 'triple' in o}
         # Open gate 30p stores the stock 4K 30p setting; 24p a different one.
         assert chosen['04-og30'] == chosen['06-stock30'] != chosen['02-og24'], chosen
         reopen = [o for o in observations if 'focus' in o]
-        assert [o['focus'] for o in reopen] == [cw.FRAME_ROWS + 2, cw.FRAME_ROWS + 0, 0], reopen
+        assert [o['focus'] for o in reopen] == [
+            cw.FRAME_ROWS + 2, cw.FRAME_ROWS + 0, 0,
+            *([first_hq + 2, first_hq, cw.FRAME_ROWS + 1, first_hq + 1, 0] if hq else [])], reopen
         s.audit.append(dict(open_gate_menu=observations, language=a.language, passed=True))
         s.write_audit()
         print(json.dumps(observations))

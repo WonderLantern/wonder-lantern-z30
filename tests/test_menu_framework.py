@@ -56,6 +56,7 @@ class MenuFrameworkTests(unittest.TestCase):
         return build(self.stock, preset)[1]
 
     def test_menu_feature_alone_has_no_sound(self):
+        from z30_extensions.features.menu.diag import DIAG_LOG_BUF_BYTES
         from z30_extensions.features.menu.layout import NEW_SIZE, POPUP_INDEX, FILES_INDEX
         report = self.build('photo-zebra')
         features = report['features']
@@ -67,7 +68,7 @@ class MenuFrameworkTests(unittest.TestCase):
             self.assertNotIn(name, menu['functions'])
         self.assertNotIn(str(FILES_INDEX), menu['pages'])
         self.assertIn(str(POPUP_INDEX), menu['pages'])
-        self.assertLess(menu['persistent_state_size'], 4096)
+        self.assertLess(menu['persistent_state_size'] - DIAG_LOG_BUF_BYTES, 4096)
         self.assertLess(menu['persistent_state_size'], NEW_SIZE)
         self.assertEqual([c['key'] for c in menu['menu_categories']], ['status', 'zebra'])
         names = [e['name'] for e in report['edits']]

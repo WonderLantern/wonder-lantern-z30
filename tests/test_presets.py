@@ -18,7 +18,7 @@ FULL = ['custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-
         'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut',
         'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker',
         'focus-lock', 'iso-double-click', 'focal-length', 'nef-menu', 'starlight', 'pre-capture',
-        'live-photo', 'open-gate', 'af-jump-confirm']
+        'live-photo', 'open-gate', 'oversampled-1080p', 'af-jump-confirm']
 
 
 class PresetTests(unittest.TestCase):

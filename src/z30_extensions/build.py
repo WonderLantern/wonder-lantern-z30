@@ -11,16 +11,16 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'subject-shield', 'track-recover', 'af-jump-confirm')
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'subject-shield', 'track-recover', 'af-jump-confirm')
+                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm')
 # Opt-in builds, not part of full.
 EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover')
 # Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
-CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate')
+CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p')
 # Replaced in full by custom-disp (still available as standalone opt-in presets).
 SUPERSEDED_FEATURES = ('liveview-dual', 'level-type-a')
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
@@ -30,7 +30,7 @@ FULL_FEATURES = tuple(name for name in FEATURE_ORDER
 MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
-MENU_FEATURES = ('starlight', 'pre-capture', 'live-photo', 'open-gate', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
+MENU_FEATURES = ('starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm')
 
 
@@ -85,6 +85,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         if not research and (named := [f for f in CARD_FEATURES if f in selected]):
             raise ValueError(f'{", ".join(named)}: only in card files with the menu tab and the ready banner')
         features = [f for f in features if f not in CARD_FEATURES]
+    if 'oversampled-1080p' in features and 'open-gate' not in features:
+        raise ValueError('oversampled-1080p adds its rows to the frame size list after the Open gate ones: add open-gate')
     if slow_preview and 'starlight' not in selected:
         features = [f for f in features if f != 'starlight']
     if slow_preview and 'starlight' in features:
@@ -237,8 +239,12 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
             cmos_window=bool(cmos_window), native_og=bool(cmos_window and cmos_window.get('native_og')),
             precapture=bool(precapture_jpeg) or 'pre-capture' in features,
-            live_photo=bool(live_photo) or 'live-photo' in features, open_gate='open-gate' in features,
+            live_photo=bool(live_photo) or 'live-photo' in features, open_gate='open-gate' in features, hq1080='oversampled-1080p' in features,
             build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
+    if 'oversampled-1080p' in features:
+        # After Live Photo and Open Gate, whose hooks it shares, and after the frame size rows with its switch.
+        from .features.research.oversampled_copy import add
+        add(plan, copy=True, switch=plan.features['open_gate']['hq_flag'])
     if cmos_window:
         # research (card builds): CMOS readout-window page + read-only PTP 0x9FF1,
         # docs/open-gate-32-readout.md. cmos_window = dict(ptp_fallback=resident PTP hook).

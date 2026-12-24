@@ -1,0 +1,58 @@
+name: 构建器问题 / Builder problem
+description: 电脑上的打包程序：打不开、下载失败、写卡出错、预览不对 / The computer program that builds and writes the card file
+labels: ["bug", "area: builder"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先看[图文教程的常见问题](https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/gui-tutorial.md#常见问题)并搜索已有 issue。一个 issue 只写一个问题。
+        Please check the [guide](https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/gui-tutorial.en.md) and existing issues first. One problem per issue.
+  - type: input
+    id: builder-version
+    attributes:
+      label: 构建器版本 / Builder version
+      description: 程序里 ⚙ 设置最下方；打不开就写下载的文件名 / At the bottom of ⚙ Settings; if it does not start, the name of the file you downloaded
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统 / Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS（Apple 芯片） / macOS (Apple silicon)
+        - macOS（Intel）
+        - Linux
+        - 其他 / Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 操作步骤 / Steps
+      description: 点了什么、选了哪个代码版本、写到存储卡还是本地文件夹 / What you clicked, which code version, and whether you wrote to a card or a folder
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 发生了什么，本来应该怎样 / What happened, and what you expected
+      description: 有报错请附截图或原文 / Include the error text or a screenshot
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 worker.log / Log
+      description: |
+        构建或写卡出错时请附上。日志里可能有你的用户名和文件路径，发之前可以先删掉。
+        Attach it when building or writing fails. It may hold your user name and file paths; remove them first if you like.
+        - Windows: `%LOCALAPPDATA%\WonderLanternZ30\worker.log`
+        - macOS: `~/Library/Application Support/WonderLanternZ30/worker.log`
+  - type: textarea
+    id: extra
+    attributes:
+      label: 其他信息 / Additional context
+      description: LUT、NP3、声音或照片文件引起的问题，请附上那个文件 / If a LUT, NP3, sound or photo triggers it, attach the file

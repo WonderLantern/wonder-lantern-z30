@@ -37,7 +37,7 @@ from ..modules.files import ABI, API_BYTES, CONTEXT_BYTES
 # so the 16 KB CORE.ZMOD limit does not apply; 48 KB holds the unified gyro e-VR +
 # Gyroflow metadata module (~36 KB).
 BUILTIN_MAX = 49152
-from ..modules.cache import sync_shared_code
+from ..modules.cache import sync_shared_code  # noqa: E402
 
 AUTO_CELL = 0xC1832D4C
 REQUESTED = 1

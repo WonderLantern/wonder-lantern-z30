@@ -45,6 +45,9 @@ NETS = {
     'r24': (24, 2, ((24, 1), (48, 2), (64, 1))),
     'r16f': (16, 1, ((24, 1), (48, 2), (64, 1))),
     'r24f': (24, 1, ((40, 2), (80, 3), (96, 2))),
+    # cut-outs of 32 x 32, for small faces
+    'r24s': (24, 1, ((40, 2), (80, 3), (96, 2)), 32),
+    'r36s': (36, 1, ((56, 2), (112, 3), (128, 2)), 32),
     # never on the camera: shows what a second look could give at most
     'r80': (80, 2, ((80, 2), (240, 3), (256, 3))),
 }
@@ -53,9 +56,9 @@ NETS = {
 class Refine(fn.FaceNet):
     def __init__(self, config):
         nn.Module.__init__(self)
-        self.config, self.size, self.inputs = config, (SIDE, SIDE), 4
+        c, stride, stages, *side = NETS[config]
+        self.config, self.size, self.inputs = config, (side or [SIDE]) * 2, 4
         self.steps, self.layers = [], nn.ModuleDict()
-        c, stride, stages = NETS[config]
         self._add('stem', Conv(4, c, 3, stride), 'input')
         last = 'stem'
         for s, (oc, blocks) in enumerate(stages, 1):
@@ -71,7 +74,7 @@ class Refine(fn.FaceNet):
         for name, kind, ins in self.steps:
             a = t[ins[0]]
             t[name] = (a + t[ins[1]]).clamp(max=fn.TOP) if kind == qnn.ADD else self.layers[name](a)
-        o = t['head'][:, :, 3, 3]
+        o = t['head'][:, :, self.size[0] // 16, self.size[0] // 16]
         lo, hi = o.new_tensor(fn.LO), o.new_tensor(fn.HI)
         if self.layers['head'].quant:
             o = fn.ste_round(((o - lo) / (hi - lo) * 255).clamp(0, 255)) / 255 * (hi - lo) + lo
@@ -90,14 +93,14 @@ def load_refine(path, device='cpu'):
     return model.to(device).eval(), saved['context'], saved.get('shares')
 
 
-def cutouts(frames, which, boxes, context):
-    """SIDE x SIDE squares around BOXES of FRAMES (n, 256, 384), as network input, and (x, y, side).
+def cutouts(frames, which, boxes, context, size=SIDE):
+    """SIZE x SIZE squares around BOXES of FRAMES (n, 256, 384), as network input, and (x, y, side).
     Large ones come from the frame halved once or twice, as the camera can do it cheaply."""
     centre = (boxes[:, :2] + boxes[:, 2:]) / 2
     side = (boxes[:, 2:] - boxes[:, :2]).clamp(min=1).prod(1).sqrt() * context
     corner = centre - side[:, None] / 2
-    level = (side > SIDE * 1.5).long() + (side > SIDE * 3).long()
-    out, at = frames.new_empty(len(boxes), SIDE, SIDE), (torch.arange(SIDE, device=frames.device) + 0.5) / SIDE
+    level = (side > size * 1.5).long() + (side > size * 3).long()
+    out, at = frames.new_empty(len(boxes), size, size), (torch.arange(size, device=frames.device) + 0.5) / size
     pic = frames[:, None]
     for k in range(3):
         m = level == k
@@ -114,11 +117,11 @@ def cutouts(frames, which, boxes, context):
     return F.pixel_unshuffle(torch.floor(out + 0.5).clamp(0, 255)[:, None], 2) * fn.STEP, torch.cat([corner, side[:, None]], 1)
 
 
-def box_in(out):
-    """The answered box inside the cut-out, 0..SIDE."""
+def box_in(out, size=SIDE):
+    """The answered box inside the cut-out, 0..SIZE."""
     lo, hi = out.new_tensor(fn.LO), out.new_tensor(fn.HI)
     o = torch.minimum(torch.maximum(out, lo), hi)
-    mid, half = SIDE / 2 + o[:, 1:3] * 8, torch.exp(o[:, 3:5]) * 4
+    mid, half = size / 2 + o[:, 1:3] * 8, torch.exp(o[:, 3:5]) * 4
     return torch.cat([mid - half, mid + half], 1)
 
 
@@ -141,21 +144,26 @@ def label(which, boxes, gts):
     return torch.where(best >= 0.5, 1, torch.where(skip, -1, 0)), g[torch.arange(len(g)), index, :4]
 
 
-def loss_of(out, kind, target, focus):
+def loss_of(out, kind, target, focus, size=SIDE, taught=None):
+    """TAUGHT: a larger net's logits, which then count as much as the marking, and alone where that is unsure."""
     logit, pos = out[:, 0], kind == 1
     t = pos.float()
     weight = (kind >= 0).float() * (t - logit.sigmoid().detach()).abs() ** focus
     score = (F.binary_cross_entropy_with_logits(logit, t, reduction='none') * weight).sum()
-    box = (1 - fn.iou(box_in(out)[pos], target[pos])[1]).sum()
+    if taught is not None:
+        t = taught.sigmoid()
+        score = score + (F.binary_cross_entropy_with_logits(logit, t, reduction='none') * (t - logit.sigmoid().detach()).abs() ** focus).sum()
+    box = (1 - fn.iou(box_in(out, size)[pos], target[pos])[1]).sum()
     return (2 * score + box) / pos.sum().clamp(min=1)
 
 
 @torch.no_grad()
 def second_look(model, context, frames, which, boxes):
     """Logits of the check and its boxes in frame pixels."""
-    x, where = cutouts(frames, which, boxes[:, :4], context)
+    size = model.size[0]
+    x, where = cutouts(frames, which, boxes[:, :4], context, size)
     out = torch.cat([model(p) for p in x.split(1024)]) if len(x) else x.new_zeros(0, 8)
-    return out[:, 0], box_in(out) * (where[:, 2:] / SIDE) + where[:, [0, 1, 0, 1]]
+    return out[:, 0], box_in(out, size) * (where[:, 2:] / size) + where[:, [0, 1, 0, 1]]
 
 
 def combine(which, first, logit, boxes, shares, count, checked=CHECKED):
@@ -235,6 +243,8 @@ def main():
     p.add_argument('--limit', type=int)
     p.add_argument('--floor', type=float, default=FLOOR, help='lowest detector score of a proposal')
     p.add_argument('--most', type=int, default=MOST, help='most proposals per frame')
+    p.add_argument('--below', type=float, default=1e9, help='learn from boxes smaller than this many frame pixels only')
+    p.add_argument('--teacher', type=Path, help='a trained net of this file (.best.pt) that the others also learn from')
     p.add_argument('--hard', type=Path, help='mine.py output: also crops around places a detector took for faces; missed faces are ignored')
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -246,7 +256,7 @@ def main():
     per = len(dev.which) / len(dev.truths)
     print(f'{len(dev.truths)} dev pictures, {per:.1f} proposals each; recall in % (all, 20-40, 40-80, 80+) at false alarms per picture')
     print(show('detector alone', dev.base), flush=True)
-    jobs = []
+    jobs, teacher = [], load_refine(a.teacher, device)[:2] if a.teacher else None
     for spec in a.nets:
         name, context, focus = (spec.split(':') + ['1.5', '1.0'])[:3] if spec.count(':') < 2 else spec.split(':')
         model = Refine(name).to(device)
@@ -277,13 +287,17 @@ def main():
                 mid = (g[:, :2] + g[:, 2:]) / 2 + wh * (torch.rand_like(wh) - 0.5) * 0.3
                 half = wh * torch.exp((torch.rand_like(wh) - 0.5) * 0.5) / 2
                 which, boxes = torch.cat([which, n]), torch.cat([boxes[:, :4], torch.cat([mid - half, mid + half], 1)])
+                small = (boxes[:, 2:] - boxes[:, :2]).clamp(min=0).prod(1).sqrt() < a.below
+                which, boxes = which[small], boxes[small]
                 kind, face = label(which, boxes, gts)
+                taught = second_look(*teacher, frames, which, boxes)[0] if teacher else None
                 step += 1
                 d = min(decay, (step + 1) / (step + 10))
                 for j in jobs:
-                    x, where = cutouts(frames, which, boxes, j['context'])
-                    target = (face - where[:, [0, 1, 0, 1]]) / where[:, 2:] * SIDE
-                    loss = loss_of(j['model'].train()(x), kind, target, j['focus'])
+                    size = j['model'].size[0]
+                    x, where = cutouts(frames, which, boxes, j['context'], size)
+                    target = (face - where[:, [0, 1, 0, 1]]) / where[:, 2:] * size
+                    loss = loss_of(j['model'].train()(x), kind, target, j['focus'], size, taught)
                     j['opt'].zero_grad(set_to_none=True)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(j['model'].parameters(), 10.0)

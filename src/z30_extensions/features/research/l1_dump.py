@@ -277,7 +277,7 @@ def source():
 
         .balign 4;
     dump_path:
-        .byte {','.join(str(b) for b in (*DUMP_PATH.encode('ascii'), 0))};
+        .byte {','.join(str(b) for b in (DUMP_PATH.encode('ascii') + bytes(1)))};
         .balign 4;
     '''
 

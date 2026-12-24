@@ -11,7 +11,7 @@ over 300 ms between frames is a new half-press. Prints, per frame, the state and
 the track position; with OUT.png, a contact sheet with the track box (white) and
 the camera's zones (grey). Needs arm-none-eabi-gcc and unicorn (as the tests).
 """
-import struct, sys, unittest, zlib
+import struct, sys, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]

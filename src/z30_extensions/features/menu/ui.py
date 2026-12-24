@@ -297,7 +297,7 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
     # any error popup also notifies the diagnostic logger (immediate flush when Auto log is ON).
     save_flag = (f"""ldr r1,[r0,#{RESULT}];cmp r1,#8;bne no_save_flag;
         {c('r1',status['flag_offset'])}movs r2,#1;str r2,[r0,r1];no_save_flag:
-        push {{r0,r1}};{call('diag_on_error')}pop {{r0,r1}};""" if status else '')
+        push {{r0,r1}};mov r0,r4;{call('diag_on_error')}pop {{r0,r1}};""" if status else '')
     code['show_error']=f"""
         push {{r4,lr}};mov r4,r0;{call('get')}cmp r0,#0;beq done;{save_flag}
         {c('r1',popup_offset)}add r1,r0,r1;str r4,[r1,#4];

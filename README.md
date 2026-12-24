@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&label=release" alt="Latest builder release"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&filter=v*&label=firmware" alt="Latest firmware version"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=flat-square&color=yellow" alt="Stars"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
@@ -42,6 +43,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | 加载器固件 `EG209020.BIN` | 刷进相机，**只需一次** | 原厂固件、带常用字的中文字体（GB2312 一级字、Big5 常用字）和一个加载器。不插卡时与原厂一致 |
 | 功能卡文件 `Z30/WL.PATCH` | 存储卡 | 所选功能的代码和补丁。开机约 0.5 秒后由加载器读入内存，功能随即出现 |
 | 加载日志 `Z30/WL.LOG` | 存储卡（加载器写入） | 一行结果，`S=01` 表示加载成功 |
+| 诊断日志 `Z30/WL-DIAG.LOG`、`Z30/WL-EXC.LOG` | 存储卡（“状态”页的“导出日志”写入） | 相机状态、错误，以及原厂固件保存的上一次异常记录，见 [诊断日志](docs/diagnostic-log.md) |
 
 - **换功能只换卡文件：** 在打包工具里重新勾选功能，生成新的 `WL.PATCH` 复制到卡上，重启即可。
 - **什么时候要重刷加载器：** 卡文件按相机上那份加载器构建。只有新的卡文件用到这份加载器不具备的能力（例如新的卡文件格式），或用到它的字体里没有的字时，打包工具才会拒绝生成并提示更新加载器。平常添加功能或更新版本都不需要。
@@ -84,6 +86,7 @@ Wonder Lantern Z30 是 WonderLantern 组织面向 **Nikon Z30 C 1.20** 的固件
 | `pre-capture` | 预拍摄：半按并合焦后持续缓存，全按时保存之前的 3 或 5 张电子快门照片，再拍一张机械快门照片。拍照 → 预拍摄，默认关闭；快门不能慢于 1/60 秒 | [文档](docs/jpeg-precapture-queue.md)，仅卡加载版² |
 | `live-photo` | 实况照片：半按 0.3 秒后开始缓存，另存一张内嵌按快门前约 3 秒视频的 JPEG。拍照 → 实况照片，默认关闭 | [文档](docs/live-photo.md)，仅卡加载版² |
 | `open-gate` | Open Gate：原厂“画面尺寸/帧频”列表末尾增加 3:2 全画幅录像，实际编码 3072×2048（24p / 25p / 30p） | [文档](docs/open-gate-32-readout.md)，仅卡加载版² |
+| `oversampled-1080p` | 1080p 超采样：原厂“画面尺寸/帧频”列表末尾增加 1080p HQ（24p / 25p / 30p），由 4K 读出 2×2 平均得到，摩尔纹比原厂 1080p 少，读出时间与 4K 相同。需要 `open-gate` | [文档](docs/oversampled-1080p.md)，仅卡加载版² |
 | `starlight` | 星光视图：照片取景曝光延长到 1/15、1/8 或 1/4 秒，半按、拍摄和录像时恢复原厂；支持 Fn 切换，每次开机默认关闭 | [文档](docs/starlight.md) |
 
 ¹ `wifi-5ghz` 只改无线国家请求，不写整机销售地区或 NVRAM。原本可用 2.4 GHz 第 12、13 信道的机身可能无法再连接这些信道（推断，未实测）。它不保证相机自身的 5 GHz 热点，也不保证提速；有效信道与功率需符合使用地点的规定。
@@ -295,7 +298,7 @@ SD 卡根目录/
 ## 许可
 
 - **项目身份：** 本项目属于 **WonderLantern** 组织，是独立项目，不代表 Nikon 支持或认可。
-- **代码许可：** 原创代码和文档采用 [MIT License](LICENSE)。[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出的文件（声音、菜单框架、画幅等实现）采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)：允许使用、修改和免费分发，禁止收费分发。
+- **代码许可：** 原创代码和文档采用 [MIT License](LICENSE)，范围说明见 [NOTICE](NOTICE)。[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 列出的文件（声音、菜单框架、画幅等实现）采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)：允许使用、修改和免费分发，禁止收费分发。
 - **补字字形：** 由 Noto 字体转换的补字字形按 [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt) 授权。
 - **以文件为准：** 各文件以 SPDX 标记和上述清单为准。
 - **不涉及的权利：** 本项目许可证不授予 Nikon 固件、原厂资源或商标的任何权利。

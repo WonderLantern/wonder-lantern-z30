@@ -4,12 +4,20 @@
 /* Puts our face detector, the stock one and all candidates of the detection hardware together on the camera.
  *
  * Before the stock whole-frame detection starts, its grey frame is also laid out as our network's input, if the last
- * run is over and F_EVERY detections have gone by. A task of its own on the second core, below every stock task,
+ * run is over and F_EVERY detections have gone by. A task of its own on whichever core is idle, below the stock ones,
  * runs the network and turns its output into boxes. When the stock list is complete, the newest boxes, the list and
  * the hardware's candidates of this frame are merged into places, each with one score. In mode F_ADD the places above
  * the threshold that stock does not have are appended to its list; what stock found always stays as it is. This comes
  * before stock picks a face for the coprocessor's eye network, so ours get eyes too; without an eye check, when the
- * list is published. A face that was reported a moment ago needs less of a score, so that it does not flicker.
+ * list is published. A new face has to be found by F_SURE runs of our network in a row; one that was reported a moment
+ * ago needs less of a score, so that it does not flicker. Our boxes are of a frame some detections ago: the best are looked
+ * for in the present one by their picture, and one that is not found again is not added. A small picture of every new face, stock's too, is kept for the
+ * host (fusion.py shots).
+ *
+ * With a chooser, small faces that stock does not have need a second look: each time our network has new boxes, the best
+ * of those places are copied out of the frame, no more, since stock waits for that; the task scales each and runs a
+ * second, smaller network on it, and from the next detection on that answer goes into the place's score. A small place
+ * nobody looked at is not added.
  *
  * Whole numbers only, the same as research/detect/face/fusion.py, which makes the weights and is what the camera's
  * results are compared with. The limits of the hardware's levels are read from the firmware's copy of the
@@ -23,8 +31,8 @@
 #define SLEEP_MS ((uint32_t (*)(uint32_t ms))0x1021994Bu)
 #define TASK_BUILD ((uint32_t (*)(uint32_t *task, uint32_t entry, uint32_t *config))0x10219877u)
 #define TASK_START ((uint32_t (*)(uint32_t *task))0x10199CD7u)
-#define CORE 2u                          /* core mask, priority: as qnn_bench.c, below every live-view task */
-#define PRIORITY 31u
+#define CORE 0u                          /* any, like stock's GRAPHIC: on the second one SCN_DTCT and SCN_ANLZ (30) are in the way */
+#define PRIORITY 33u                     /* below live view, detection, USB and storage */
 #define STACK 8192u
 
 #define STRIDE 384u
@@ -42,12 +50,31 @@
 #define NONE (-1536)
 #define NO_LEVEL (-256)
 #define WEIGHTS 6u
-#define OLD 12u                          /* detections after which our boxes no longer count */
+#define OLD 24u                          /* detections after which our boxes no longer count */
 #define LISTED_MOST 24u
 #define ADD_MOST 8u
 #define ENTRY 0x38u
 #define KNOWN 16u
+#define UNSEEN (-25600)                  /* the score of a small place nobody looked at */
+#define SIDE 48u
+#define CELL ((3u * 6u + 3u) * 8u)       /* the answer in the second network's output of 6 x 6 cells */
+#define PIECE 64u                        /* no cut-out is larger in the frame, neighbours included */
+#define PIECE_STRIDE 96u                 /* whole groups of 16 bytes around it */
+#define ASKED_MOST 5u
+#define ANSWERS 16u
 #define KNOWN_FOR 6u                     /* detections */
+#define NEW_LARGE 480                    /* a new face this large, which gets no second look, needs this much from our network */
+#define NEW_OURS (-307)
+#define NEW_AFTER 30u                    /* detections after which a face counts as a new one for the pictures */
+#define MAYBE_FOR 24u
+#define PATH 32u                         /* so many detections of the picture's way are kept, more than NEW_AFTER */
+#define FOLLOW 6u                        /* our best boxes that are looked for in each frame, with scores above this */
+#define FOLLOW_ABOVE (-512)
+#define GRID 16u
+#define FACE_EDGE 4                      /* the inner 8 x 8 are the face */
+#define REACH 8                          /* steps of 1/8 face */
+#define AROUND 36u                       /* GRID + 2 * REACH and a word to shift from */
+enum { NOT_TRIED, FOUND_IT, LOST };
 
 /* The coprocessor's program in the firmware, and its tables. */
 #define PROGRAM 0x105B4C4Cu
@@ -67,12 +94,25 @@ struct fusion {
     struct { int16_t offset, half; } byte[256];
 };
 #define FUSION_MAGIC 0x31554646u         /* "FFU1" */
+struct chooser {
+    uint32_t magic, bytes, looks, below;
+    int32_t threshold;
+    uint32_t context;                    /* the cut-out's side to the face's, x 4096 */
+    int32_t weight[4];                   /* x 4096: first score, the look's, log2 of the size, 1 */
+    uint32_t rsv[6];
+    uint8_t network[];
+};
+#define CHOOSER_MAGIC 0x31534843u        /* "CHS1" */
+_Static_assert(sizeof(struct chooser) == 64, "fusion.py pack_chooser");
 _Static_assert(sizeof(struct fusion) == 48 + 1024, "fusion.py pack");
 
 struct box { int32_t cx, cy, hw, hh, score; };
 struct place { int32_t cx, cy, size, stock, points, ours, level, score; };
+struct way { int32_t x, y; };             /* pixels */
 struct spot { int32_t cx, cy, size, level; };
-_Static_assert(64u + KEEP * sizeof(struct box) + RECORDED * sizeof(struct place) <= FUSED, "record");
+struct answer { int32_t cx, cy, size, score; uint32_t id; volatile uint32_t seen; };   /* seen: 0 while it is written */
+#define LOOKS_AT (64u + KEEP * sizeof(struct box) + RECORDED * sizeof(struct place))
+_Static_assert(LOOKS_AT + 8u + ASKED_MOST * 8u <= FUSED, "record");
 
 struct ours { uint32_t id, seen, hash, prep, run, decode, n; struct box box[KEEP]; };
 
@@ -97,7 +137,29 @@ struct fuse {
     struct place place[ROWS];
     uint32_t counted;                    /* the last detection fuse_published looked at */
     uint32_t fresh;                      /* a whole-frame detection whose list we have not seen yet */
-    struct { int32_t cx, cy, size; uint32_t seen; } known[KNOWN];      /* reported lately */
+    struct { int32_t cx, cy, size; uint32_t seen, mine; } known[KNOWN];      /* reported lately */
+    struct { int32_t cx, cy, size; uint32_t seen, run, runs; } maybe[KNOWN];   /* above the threshold lately */
+    uint32_t run;                        /* the detection whose boxes of ours count now, 0 without any */
+    uint8_t sure[ROWS], mine[ROWS];      /* places: may be added; were */
+    uint8_t loose[ROWS], from[ROWS];     /* places: only a box of ours that was not looked for; the box found there, + 1 */
+    uint8_t *shots, *then[2];            /* the frames of ours[], as the network's input */
+    struct way path[PATH], move[KEEP];   /* the picture's, detection by detection; of the newest boxes since their frame */
+    uint32_t whole;                      /* the whole picture was found again in the last frame */
+    uint32_t followed;                   /* the boxes (their detection) move and found are for */
+    uint8_t found[KEEP];
+    uint32_t copied, copied_w, copied_h; /* the detection rows of copy[] are of */
+    uint32_t copied_row[ROWS_IN];        /* this row was copied in that detection */
+    uint8_t *copy;                       /* this frame as our network would see it, row by row when they are needed */
+    uint32_t pattern[GRID * GRID / 4u], around[AROUND * AROUND / 4u];
+    const struct chooser *chooser;
+    const struct qnn_model *second;
+    uint8_t *second_arena, *pieces;      /* ASKED_MOST squares of the frame, as copy_piece leaves them */
+    volatile uint32_t asked;             /* so many of ask[] and pieces wait for the task */
+    uint32_t asked_w, asked_h;           /* the detector's window then */
+    struct answer ask[ASKED_MOST], answer[ANSWERS];
+    uint32_t asked_for, complete;        /* the boxes (their detection) whose places were asked for; nothing more to come */
+    uint32_t looks, cut_us, look_place[ASKED_MOST];
+    int32_t look_score[ASKED_MOST];
     uint16_t kept[MERGED];               /* into spot[] */
     uint16_t start[257], order[CELLS];   /* the task's */
     uint32_t task[32], config[8];
@@ -180,6 +242,9 @@ static void one_run(void)
     o->id = F->input.id;
     o->seen = F->input_seen;
     o->prep = F->prep;
+    const uint32_t *from = (const uint32_t *)(F->arena + F->model->input);
+    uint32_t *to = (uint32_t *)F->then[!F->newest];
+    for (uint32_t i = 0; !o->id && i < STRIDE * ROWS_IN / 4u; i++) to[i] = from[i];
     qnn_run(F->model, F->arena, 0, F->model->nops);
     uint32_t t2 = (uint32_t)time_us();
     o->run = t2 - t;
@@ -195,10 +260,123 @@ static void one_run(void)
     F->busy = 0;
 }
 
+static int alike(int32_t dx, int32_t dy, int32_t a, int32_t b)
+{
+    int32_t big = larger(a, b);
+    return 4 * (dx * dx + dy * dy) < big * big && a < 2 * b && b < 2 * a;
+}
+
+/* The square of the frame around a place that becomes SIDE x SIDE pixels, in 1/65536 pixel. */
+struct square { int32_t x, y, step, left, top, columns, rows; };
+
+static struct square square_of(const struct answer *q)
+{
+    int32_t side = (int32_t)((uint32_t)q->size * F->chooser->context >> 12), step = (side << 12) / (int32_t)SIDE;
+    int32_t x = (2 * q->cx - side) * 2048 + step / 2 - 32768, y = (2 * q->cy - side) * 2048 + step / 2 - 32768;
+    int32_t left = x >> 16, top = y >> 16, last = (int32_t)(SIDE - 1u) * step;
+    return (struct square){ x, y, step, left, top, ((x + last) >> 16) - left + 2, ((y + last) >> 16) - top + 2 };
+}
+
+static int32_t inside(int32_t v, uint32_t size) { return smaller(larger(v, 0), (int32_t)size - 1); }
+
+/* Stock waits for this one: only the pixels as they are, the part of the square that is in the frame. */
+static void copy_piece(const struct answer *q, uint32_t base, uint8_t *to)
+{
+    const struct square c = square_of(q);
+    uint32_t from = (uint32_t)inside(c.left, STRIDE) & ~15u, groups = (((uint32_t)inside(c.left + c.columns - 1, STRIDE) - from) >> 4) + 1u;
+    uint32_t last = (uint32_t)inside(c.top + c.rows - 1, ROWS_IN);
+    for (uint32_t row = (uint32_t)inside(c.top, ROWS_IN); row <= last; row++, to += PIECE_STRIDE) {
+        const volatile uint32_t *s = (const volatile uint32_t *)(base + row * STRIDE + from);
+        uint32_t *d = (uint32_t *)to;
+        for (uint32_t i = 0; i < groups; i++)
+            __asm__ volatile("ldmia %0!, {r3, r4, r5, r6}\n stmia %1!, {r3, r4, r5, r6}" : "+l"(s), "+l"(d) :: "r3", "r4", "r5", "r6", "memory");
+    }
+}
+
+/* One row of the frame at SIDE places, x 256; grey outside the detector's window, as our network sees it. */
+static void across(const struct square *c, const uint8_t *piece, int32_t row, uint16_t *out)
+{
+    int32_t y1 = (int32_t)(ROWS_IN - F->asked_h) / 2, x2 = 32 + (int32_t)F->asked_w, from = inside(c->left, STRIDE) & ~15;
+    uint8_t line[PIECE];
+    row = inside(row, ROWS_IN);
+    const uint8_t *s = piece + (uint32_t)(row - inside(c->top, ROWS_IN)) * PIECE_STRIDE;
+    int seen = row >= y1 && row < y1 + (int32_t)F->asked_h;
+    for (int32_t i = 0; i < c->columns; i++) {
+        int32_t column = inside(c->left + i, STRIDE);
+        line[i] = seen && column >= 32 && column < x2 ? s[column - from] : (uint8_t)GREY;
+    }
+    int32_t at = c->x - c->left * 65536;
+    for (uint32_t i = 0; i < SIDE; i++, at += c->step) {
+        const uint8_t *q = line + (at >> 16);
+        uint32_t f = (uint32_t)(at >> 8) & 255u;
+        out[i] = (uint16_t)(q[0] * (256u - f) + q[1] * f);
+    }
+}
+
+/* SIDE x SIDE pixels with straight lines between those of the frame in 1/256; 2 x 2 pixels become 4 channels. */
+static void scale(const struct answer *q, const uint8_t *piece, uint8_t *out)
+{
+    const struct square c = square_of(q);
+    uint16_t rows[2][SIDE], *above = rows[0], *below = rows[1];
+    int32_t y = c.y, have = c.top;
+    across(&c, piece, have, above);
+    across(&c, piece, have + 1, below);
+    for (uint32_t j = 0; j < SIDE; j++, y += c.step) {
+        for (; have < y >> 16; have++) {
+            uint16_t *next = above;
+            above = below;
+            below = next;
+            across(&c, piece, have + 2, below);
+        }
+        uint32_t f = (uint32_t)(y >> 8) & 255u;
+        uint8_t *to = out + (j >> 1) * SIDE * 2u + (j & 1u) * 2u;
+        for (uint32_t i = 0; i < SIDE; i += 2u, to += 4) {
+            to[0] = (uint8_t)((above[i] * (256u - f) + below[i] * f + 32768u) >> 16);
+            to[1] = (uint8_t)((above[i + 1u] * (256u - f) + below[i + 1u] * f + 32768u) >> 16);
+        }
+    }
+}
+
+static void look_all(void)
+{
+    for (uint32_t k = 0; k < F->asked; k++) {
+        const struct answer *q = &F->ask[k];
+        uint32_t t = (uint32_t)time_us(), at = 0;
+        scale(q, F->pieces + k * PIECE * PIECE_STRIDE, F->second_arena + F->second->input);
+        qnn_run(F->second, F->second_arena, 0, F->second->nops);
+        for (uint32_t i = 0; i < ANSWERS; i++) {
+            const struct answer *a = &F->answer[i];
+            if (a->seen && a->id == q->id && alike(a->cx - q->cx, a->cy - q->cy, a->size, q->size)) {
+                at = i;
+                break;
+            }
+            if (a->seen < F->answer[at].seen) at = i;
+        }
+        struct answer *a = &F->answer[at];
+        a->seen = 0;
+        barrier();
+        a->cx = q->cx;
+        a->cy = q->cy;
+        a->size = q->size;
+        a->score = (int32_t)((F->second_arena[F->second->out[0] + CELL] * 4096u + 127u) / 255u) - 2048;
+        a->id = q->id;
+        barrier();
+        a->seen = q->seen;
+        most(F_LOOK, (uint32_t)time_us() - t);
+        F->w[F_LOOKS]++;
+    }
+    barrier();
+    F->asked = 0;
+}
+
 __attribute__((noinline, used)) static void fuse_task(uint32_t *task)
 {
     (void)task;
     for (;;) {
+        if (F->asked) {
+            barrier();
+            look_all();
+        }
         if (F->busy) {
             barrier();
             one_run();
@@ -207,7 +385,7 @@ __attribute__((noinline, used)) static void fuse_task(uint32_t *task)
     }
 }
 
-uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fusion)
+uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fusion, const void *chooser, void *shots)
 {
     const struct qnn_model *m = model;
     const struct fusion *f = fusion;
@@ -215,8 +393,16 @@ uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fus
         words[F_STATE] = 0xE0;
         return 0;
     }
+    const struct chooser *c = chooser;
+    const struct qnn_model *second = c ? (const struct qnn_model *)c->network : 0;
+    if (c && (c->magic != CHOOSER_MAGIC || c->looks > ASKED_MOST || second->magic != QNN_MAGIC || second->out_len[0] != 6u * 6u * 8u ||
+              (c->below * c->context >> 16) + 3u > PIECE)) {
+        words[F_STATE] = 0xE4;
+        return 0;
+    }
     uint32_t head = (sizeof(struct fuse) + 63u) & ~63u;
-    uint8_t *p = POOL_ALLOC(head + m->arena + 64u, 0);
+    uint32_t arena = (m->arena + 63u) & ~63u, pieces = c ? ASKED_MOST * PIECE * PIECE_STRIDE : 0u;
+    uint8_t *p = POOL_ALLOC(head + arena + pieces + (c ? second->arena + 63u : 0u) + 3u * STRIDE * ROWS_IN + 64u, 0);
     if (!p) {
         words[F_STATE] = 0xE1;
         return 0;
@@ -228,9 +414,18 @@ uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fus
     F->model = m;
     F->fusion = f;
     F->arena = p + head;
+    F->chooser = c;
+    F->shots = shots;
+    F->then[0] = F->arena + arena + pieces + (c ? (second->arena + 63u) & ~63u : 0u);
+    F->then[1] = F->then[0] + STRIDE * ROWS_IN;
+    F->copy = F->then[1] + STRIDE * ROWS_IN;
+    F->second = second;
+    F->pieces = F->arena + arena;
+    F->second_arena = F->pieces + pieces;        /* pieces is a multiple of 64 */
     words[F_EVERY] = 3;
-    words[F_THRESHOLD] = (uint32_t)f->threshold;
-    words[F_HOLD] = 128;
+    words[F_THRESHOLD] = (uint32_t)(c ? c->threshold : f->threshold);
+    words[F_HOLD] = 51;
+    words[F_SURE] = 2;
 #ifdef FUSE_ADD
     words[F_MODE] = F_ADD;               /* on from power-on */
 #endif
@@ -255,6 +450,7 @@ void fuse_frame(const struct seen *f, uint32_t space)
 {
     if (!on()) return;
     F->seen++;
+    F->path[F->seen % PATH] = F->path[(F->seen - 1u) % PATH];
     F->now = *f;
     F->fresh = 1;
     F->space = space;
@@ -334,12 +530,6 @@ static void hardware(void)
     }
 }
 
-static int alike(int32_t dx, int32_t dy, int32_t a, int32_t b)
-{
-    int32_t big = larger(a, b);
-    return 4 * (dx * dx + dy * dy) < big * big && a < 2 * b && b < 2 * a;
-}
-
 static struct place *put(int32_t cx, int32_t cy, int32_t size)
 {
     struct place *p = F->place, *end = p + F->places;
@@ -382,6 +572,230 @@ static const struct ours *boxes(void)
     return o;
 }
 
+/* A place of the detection `seen` in this frame, if the whole picture moved since. */
+static void since(uint32_t seen, int32_t *x, int32_t *y)
+{
+    if (F->seen - seen >= PATH) return;
+    *x += (F->path[F->seen % PATH].x - F->path[seen % PATH].x) * 16;
+    *y += (F->path[F->seen % PATH].y - F->path[seen % PATH].y) * 16;
+}
+
+/* Row y of this frame as our network would see it. The frame is not cached: each row is read once, in large pieces. */
+static const uint8_t *row_of(int32_t y)
+{
+    uint32_t row = (uint32_t)inside(y, ROWS_IN), y1 = (ROWS_IN - F->now.h) / 2u;
+    uint8_t *to = F->copy + row * STRIDE;
+    if (F->copied != F->seen) {
+        F->copied = F->seen;
+        if (F->copied_w != F->now.w || F->copied_h != F->now.h) {
+            for (uint32_t i = 0; i < STRIDE * ROWS_IN / 4u; i++) ((uint32_t *)F->copy)[i] = GREY;
+            F->copied_w = F->now.w;
+            F->copied_h = F->now.h;
+        }
+    }
+    if (F->copied_row[row] == F->seen || row < y1 || row >= y1 + F->now.h) return to;
+    F->copied_row[row] = F->seen;
+    uint32_t s = F->now.base + row * STRIDE + 32u, n = F->now.w / 32u;
+    uint8_t *d = to + 32;
+    for (; n; n--)
+        __asm__ volatile("ldmia %0!, {r3, r4, r5, r6, r8, r9, r10, r12}\n stmia %1!, {r3, r4, r5, r6, r8, r9, r10, r12}"
+                         : "+r"(s), "+r"(d) :: "r3", "r4", "r5", "r6", "r8", "r9", "r10", "r12", "memory");
+    for (n = (F->now.w & 31u) / 4u; n; n--, s += 4u, d += 4) *(uint32_t *)d = word(s);
+    return to;
+}
+
+static uint32_t differ(uint32_t a, uint32_t b, uint32_t sum)
+{
+    __asm__("usada8 %0, %1, %2, %0" : "+r"(sum) : "r"(a), "r"(b));
+    return sum;
+}
+
+/* Finds the box in this frame by its picture, GRID x GRID pixels of the frame our network saw. *at: the way it moved, in
+ * pixels, where the search starts. 0 when nothing there is alike. Only pixels of the detector's window count: the grey
+ * around it stays where it is. `edge` of them on each side do not either: for a face only the face itself, since what is
+ * behind it stays when it goes away. */
+static int find(const struct box *b, const uint8_t *then, struct way *at, int32_t reach, int32_t edge)
+{
+    int32_t s = larger(larger(b->hw, b->hh) >> 6, 1), n = (int32_t)GRID;
+    int32_t x = (b->cx >> 4) - n / 2 * s + s / 2, y = (b->cy >> 4) - n / 2 * s + s / 2;
+    uint8_t *t = (uint8_t *)F->pattern, *r = (uint8_t *)F->around;
+    int32_t y1 = (int32_t)(ROWS_IN - F->now.h) / 2, y2 = y1 + (int32_t)F->now.h, x2 = 32 + (int32_t)F->now.w;
+    uint32_t sum = 0, contrast = 0, mask[GRID / 4u] = { 0 }, across = 0, down = 0, first = (uint32_t)edge;
+    for (int32_t i = edge; i < n - edge; i++) {
+        if (x + i * s >= 32 && x + i * s < x2) {
+            mask[i >> 2] |= 255u << ((uint32_t)i & 3u) * 8u;
+            across++;
+        }
+        if (y + i * s < y1) first++;
+        else if (y + i * s < y2) down++;
+    }
+    if (across * down * 2u < (uint32_t)((n - 2 * edge) * (n - 2 * edge))) return 0;
+    for (int32_t j = 0; j < n; j++)
+        for (int32_t i = 0; i < n; i++) {
+            uint32_t u = (uint32_t)inside(x + i * s, STRIDE), v = (uint32_t)inside(y + j * s, ROWS_IN);
+            int in = (mask[i >> 2] >> ((uint32_t)i & 3u) * 8u & 1u) && (uint32_t)j - first < down;
+            sum += *t++ = in ? then[((v >> 2) * (STRIDE / 4u) + (u >> 2)) * 16u + (v & 3u) * 4u + (u & 3u)] : 0;
+        }
+    uint32_t mean = (sum + across * down / 2u) / (across * down);
+    for (uint32_t i = first * (GRID / 4u); i < (first + down) * (GRID / 4u); i++)
+        contrast = differ(F->pattern[i], mean * 0x01010101u & mask[i % (GRID / 4u)], contrast);
+    if (contrast < 3u * across * down) return 0;
+    int32_t column[GRID + 2 * REACH];
+    for (int32_t i = 0; i < n + 2 * reach; i++) column[i] = inside(x + at->x + (i - reach) * s, STRIDE);
+    for (int32_t j = 0; j < n + 2 * reach; j++, r += AROUND) {
+        const uint8_t *q = row_of(y + at->y + (j - reach) * s);
+        for (int32_t i = 0; i < n + 2 * reach; i++) r[i] = q[column[i]];
+    }
+    uint32_t best = ~0u;
+    int32_t bx = reach, by = reach;
+    for (int32_t k = -1; k < (2 * reach + 1) * (2 * reach + 1); k++) {           /* first where we expect it */
+        int32_t i = k < 0 ? reach : k % (2 * reach + 1), j = k < 0 ? reach : k / (2 * reach + 1);
+        const uint32_t *w = F->pattern + first * (GRID / 4u), *a = F->around + ((uint32_t)j + first) * (AROUND / 4u) + ((uint32_t)i >> 2);
+        uint32_t shift = ((uint32_t)i & 3u) * 8u, v = 0;
+        for (uint32_t row = 0; row < down && v < best; row++, a += AROUND / 4u, w += GRID / 4u)
+            for (uint32_t c = 0; c < GRID / 4u; c++) v = differ(w[c], (a[c] >> shift | a[c + 1u] << 1 << (31u - shift)) & mask[c], v);
+        if (v < best) {
+            best = v;
+            bx = i;
+            by = j;
+        }
+    }
+    at->x += (bx - reach) * s;
+    at->y += (by - reach) * s;
+    for (int32_t d = s / 2; d; d /= 2) {
+        const struct way from = *at;
+        for (uint32_t side = 0; side < 4u; side++) {
+            int32_t ax = from.x + (side == 0 ? -d : side == 1u ? d : 0), ay = from.y + (side == 2u ? -d : side == 3u ? d : 0);
+            uint32_t v = 0;
+            t = (uint8_t *)F->pattern + first * GRID;
+            for (int32_t i = 0; i < n; i++) column[i] = inside(x + ax + i * s, STRIDE);
+            for (int32_t j = (int32_t)first; j < (int32_t)(first + down) && v < best; j++, t += GRID) {
+                const uint8_t *q = row_of(y + ay + j * s);
+                uint32_t line[GRID / 4u];
+                for (int32_t i = 0; i < n; i++) ((uint8_t *)line)[i] = q[column[i]];
+                for (uint32_t c = 0; c < GRID / 4u; c++) v = differ(((uint32_t *)t)[c], line[c] & mask[c], v);
+            }
+            if (v < best) {
+                best = v;
+                *at = (struct way){ ax, ay };
+            }
+        }
+    }
+    return 2u * best <= contrast;
+}
+
+static int32_t middle(int32_t *v, uint32_t n)
+{
+    for (uint32_t i = 1; i < n; i++)
+        for (uint32_t k = i; k && v[k] < v[k - 1u]; k--) {
+            int32_t t = v[k];
+            v[k] = v[k - 1u];
+            v[k - 1u] = t;
+        }
+    return v[(n - 1u) / 2u];
+}
+
+/* Our boxes are some detections old: where are they in this frame? First the way of the whole picture, from the middle
+ * third of it; then the surest boxes are looked for near there, and the others go with the picture. */
+static void follow(const struct ours *o)
+{
+    if (!o || F->now.id || !F->now.base) return;
+    uint32_t t = (uint32_t)time_us(), n = 0, again = F->followed == o->seen;
+    struct way *here = &F->path[F->seen % PATH], then = F->path[o->seen % PATH];
+    struct way last = { here->x - then.x, here->y - then.y }, guess = last;      /* as far as the last detection */
+    static const struct box middle_part = { 192 * 16, 128 * 16, 512, 512, 0 };
+    uint32_t whole = (uint32_t)find(&middle_part, F->then[F->newest], &guess, again && F->whole ? REACH / 2 : REACH, 0);
+    if (!whole) guess = last;
+    F->whole = whole;
+    int32_t xs[FOLLOW], ys[FOLLOW];
+    for (uint32_t i = 0; i < o->n; i++) {
+        int known = again && F->found[i] == FOUND_IT;
+        F->move[i] = known ? (struct way){ F->move[i].x + guess.x - last.x, F->move[i].y + guess.y - last.y } : guess;
+        F->found[i] = NOT_TRIED;
+        if (i >= FOLLOW || o->box[i].score <= FOLLOW_ABOVE) continue;
+        F->found[i] = find(&o->box[i], F->then[F->newest], &F->move[i], known ? REACH / 2 : REACH, FACE_EDGE) ? FOUND_IT : LOST;
+        if (F->found[i] == LOST) continue;
+        xs[n] = F->move[i].x;
+        ys[n++] = F->move[i].y;
+    }
+    F->followed = o->seen;
+    if (n && !whole) guess = (struct way){ middle(xs, n), middle(ys, n) };
+    *here = (struct way){ then.x + guess.x, then.y + guess.y };
+    for (uint32_t i = 0; i < o->n; i++)
+        if (F->found[i] != FOUND_IT) F->move[i] = guess;
+    t = (uint32_t)time_us() - t;
+    if (t > F->w[F_FOLLOW_MAX]) F->w[F_FOLLOW_MAX] = t;          /* not most(): that takes two words, and F_MODE is next */
+}
+
+/* The newest second look at this place, for this test picture or a moment ago. */
+static const struct answer *answer_for(const struct place *p)
+{
+    const struct answer *best = 0;
+    for (const struct answer *a = F->answer; a < F->answer + ANSWERS; a++) {
+        uint32_t seen = a->seen;
+        barrier();
+        int32_t x = a->cx, y = a->cy;
+        if (!seen || a->id != F->now.id || (!a->id && F->seen - seen > OLD)) continue;
+        since(seen, &x, &y);
+        if (!alike(p->cx - x, p->cy - y, p->size, a->size)) continue;
+        if (!best || seen > best->seen) best = a;
+    }
+    return best;
+}
+
+static int doubtful(const struct place *p) { return !p->stock && p->size < (int32_t)F->chooser->below; }
+
+/* Asks for looks once for every run of our network, and puts what is known of small places into their scores. */
+static void choose(const struct ours *o)
+{
+    const struct chooser *c = F->chooser;
+    int ready = !F->asked && F->now.base;
+    F->looks = 0;
+    F->complete = o != 0;
+    if (!c) return;
+    if (o && F->asked_for != o->seen) {
+        uint32_t t = (uint32_t)time_us(), n = 0, taken[ASKED_MOST];
+        while (ready && n < c->looks) {
+            uint32_t best = ROWS;
+            for (uint32_t i = 0; i < F->places; i++) {
+                uint32_t k = 0;
+                while (k < n && taken[k] != i) k++;
+                if (k == n && doubtful(&F->place[i]) && (best == ROWS || F->place[i].score > F->place[best].score)) best = i;
+            }
+            if (best == ROWS) break;
+            const struct place *p = &F->place[best];
+            F->ask[n] = (struct answer){ p->cx, p->cy, p->size, 0, F->now.id, F->seen };
+            copy_piece(&F->ask[n], F->now.base, F->pieces + n * PIECE * PIECE_STRIDE);
+            taken[n++] = best;
+        }
+        if (ready) {
+            F->asked_for = o->seen;
+            F->asked_w = F->now.w;
+            F->asked_h = F->now.h;
+            F->cut_us = (uint32_t)time_us() - t;
+            if (F->cut_us > F->w[F_CUT_MAX]) F->w[F_CUT_MAX] = F->cut_us;
+            barrier();
+            F->asked = n;
+        }
+        F->complete = ready && !n;
+    } else if (o && !ready) F->complete = 0;
+    for (uint32_t i = 0; i < F->places; i++) {
+        struct place *p = &F->place[i];
+        if (!doubtful(p)) continue;
+        const struct answer *a = answer_for(p);
+        if (!a) {
+            p->score = UNSEEN;
+            continue;
+        }
+        if (F->looks < ASKED_MOST) {
+            F->look_place[F->looks] = i;
+            F->look_score[F->looks++] = a->score;
+        }
+        p->score = (int32_t)(((int64_t)c->weight[0] * p->score + (int64_t)c->weight[1] * a->score + (int64_t)c->weight[2] * log2_of(p->size) +
+                              (int64_t)c->weight[3] * 256) >> 12);
+    }
+}
+
 static void places(uint32_t ctx)
 {
     uint32_t t = (uint32_t)time_us(), n = word(ctx + 0x1C4u);
@@ -389,6 +803,8 @@ static void places(uint32_t ctx)
     int32_t rs = (int32_t)F->fusion->ratio[0], ro = (int32_t)F->fusion->ratio[1];
     F->places = F->added = 0;
     F->had = n;
+    for (uint32_t i = 0; i < ROWS; i++) F->loose[i] = F->from[i] = 0;
+    follow(o);
     fuse_collect();
     if (n > LISTED_MOST) n = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -411,11 +827,26 @@ static void places(uint32_t ctx)
     int32_t x1 = 32 * 16, x2 = x1 + (int32_t)F->now.w * 16, y1 = (256 - (int32_t)F->now.h) / 2 * 16, y2 = y1 + (int32_t)F->now.h * 16;
     for (uint32_t i = 0; o && i < o->n; i++) {
         const struct box *b = &o->box[i];
-        if (b->cx < x1 || b->cx > x2 || b->cy < y1 || b->cy > y2) continue;
-        struct place *p = put(b->cx, b->cy, (int32_t)root((uint32_t)(4 * b->hw * b->hh)) * ro >> 12);
-        if (p) p->ours = larger(p->ours, b->score);
+        int32_t cx = b->cx, cy = b->cy;
+        uint32_t before_it = F->places;
+        if (!F->now.id) {
+            if (F->found[i] == LOST) continue;
+            cx += F->move[i].x * 16;
+            cy += F->move[i].y * 16;
+        }
+        if (cx < x1 || cx > x2 || cy < y1 || cy > y2) continue;
+        struct place *p = put(cx, cy, (int32_t)root((uint32_t)(4 * b->hw * b->hh)) * ro >> 12);
+        if (!p) continue;
+        uint32_t k = (uint32_t)(p - F->place);
+        if (F->now.id || F->found[i] == FOUND_IT) {
+            F->loose[k] = 0;
+            if (!F->from[k]) F->from[k] = (uint8_t)(i + 1u);
+        } else if (F->places > before_it) F->loose[k] = 1;
+        p->ours = larger(p->ours, b->score);
     }
     for (uint32_t i = 0; i < F->places; i++) F->place[i].score = score_of(&F->place[i]);
+    choose(o);
+    F->run = o ? o->seen : 0;
     if (o && F->seen - o->seen > F->w[F_AGE_MAX]) F->w[F_AGE_MAX] = F->seen - o->seen;
     F->hook = (uint32_t)time_us() - t;
     most(F_HOOK, F->hook);
@@ -429,12 +860,13 @@ static int eyes(uint32_t ctx, uint32_t i)
     return half(entry + 0x2Cu) || half(entry + 0x36u);
 }
 
-int fuse_waits(void) { return on() && F->now.id && F->now.base && F->ours[F->newest].id != F->now.id; }
+int fuse_waits(void) { return on() && F->now.id && F->now.base && !F->complete; }
 
 /* 0 state (1 with our boxes, 2 without)  1 id  2 hash of the network's output  3 boxes  4 places  5 hardware places
  * 6 stock faces  7 us in the hook  8 us laying out the frame  9 us running  10 us decoding  11 age in detections
  * 12 faces added  13 the first list entry with eyes, from 1  14, 15 its eyes' centres x | y << 16
- * then the boxes from word 16 on and the places after KEEP of them. */
+ * then the boxes from word 16 on, the places after KEEP of them, and after RECORDED of those the looks that counted: how
+ * many, us to cut the last ones out, then place and score of each. */
 void fuse_record(volatile uint32_t *to, uint32_t ctx)
 {
     if (!on()) return;
@@ -456,16 +888,104 @@ void fuse_record(volatile uint32_t *to, uint32_t ctx)
     for (uint32_t i = 0; o && i < o->n * 5u; i++) to[16u + i] = from[i];
     from = (const uint32_t *)F->place;
     for (uint32_t i = 0; i < 8u * F->places && i < 8u * RECORDED; i++) to[16u + 5u * KEEP + i] = from[i];
+    to += LOOKS_AT / 4u;
+    to[0] = F->looks;
+    to[1] = F->cut_us;
+    for (uint32_t i = 0; i < F->looks; i++) {
+        to[2u + 2u * i] = F->look_place[i];
+        to[3u + 2u * i] = (uint32_t)F->look_score[i];
+    }
+}
+
+/* The face on the list at most `ago` detections ago that p continues, or -1. */
+static int32_t before(const struct place *p, uint32_t ago)
+{
+    for (uint32_t i = 0; i < KNOWN; i++) {
+        int32_t x = F->known[i].cx, y = F->known[i].cy;
+        if (!F->known[i].seen || F->seen - F->known[i].seen > ago) continue;
+        since(F->known[i].seen, &x, &y);
+        if (alike(p->cx - x, p->cy - y, p->size, F->known[i].size)) return (int32_t)i;
+    }
+    return -1;
 }
 
 /* The score a place needs: less when a face was reported there a moment ago. Test pictures stand for themselves. */
 static int32_t needed(const struct place *p)
 {
     int32_t t = (int32_t)F->w[F_THRESHOLD];
-    for (uint32_t i = 0; !F->now.id && i < KNOWN; i++)
-        if (F->known[i].seen && F->seen - F->known[i].seen <= KNOWN_FOR &&
-            alike(p->cx - F->known[i].cx, p->cy - F->known[i].cy, p->size, F->known[i].size)) return t - (int32_t)F->w[F_HOLD];
-    return t;
+    return !F->now.id && before(p, KNOWN_FOR) >= 0 ? t - (int32_t)F->w[F_HOLD] : t;
+}
+
+/* Which places may be added: test pictures as they are, a face reported a moment ago, one that F_SURE runs agree on.
+ * Never one that only a box of ours stands for that was not found again in this frame. */
+static void confirm(void)
+{
+    F->w[F_UNSURE] = 0;
+    for (uint32_t k = 0; k < F->places; k++) {
+        const struct place *p = &F->place[k];
+        F->mine[k] = 0;
+        F->sure[k] = !F->loose[k] && (F->now.id || F->w[F_SURE] < 2u || before(p, KNOWN_FOR) >= 0);
+        if (F->sure[k] || F->loose[k] || p->stock || p->score <= (int32_t)F->w[F_THRESHOLD]) continue;
+        if (p->size >= NEW_LARGE && p->ours <= NEW_OURS) continue;
+        uint32_t at = 0, found = 0;
+        for (uint32_t i = 0; i < KNOWN && !found; i++) {
+            int32_t x = F->maybe[i].cx, y = F->maybe[i].cy;
+            if (F->maybe[i].seen) since(F->maybe[i].seen, &x, &y);
+            if (F->maybe[i].seen && F->seen - F->maybe[i].seen <= MAYBE_FOR && alike(p->cx - x, p->cy - y, p->size, F->maybe[i].size)) {
+                at = i;
+                found = 1;
+            } else if (F->maybe[i].seen < F->maybe[at].seen) at = i;
+        }
+        F->maybe[at].runs = found ? F->maybe[at].runs + (F->maybe[at].run != F->run) : 1u;
+        F->maybe[at].run = F->run;
+        F->maybe[at].seen = F->seen;
+        F->maybe[at].cx = p->cx;
+        F->maybe[at].cy = p->cy;
+        F->maybe[at].size = p->size;
+        F->sure[k] = F->maybe[at].runs >= F->w[F_SURE];
+        F->w[F_UNSURE] += !F->sure[k];
+    }
+}
+
+/* Pictures of the faces that are new on the list, and of ours where stock's face went away, 2.5 times their size around
+ * them. Two for a detection at most. */
+static void shoot(void)
+{
+    uint32_t taken = 0;
+    for (uint32_t k = 0; !F->now.id && F->now.base && k < F->places && taken < 2u; k++) {
+        const struct place *p = &F->place[k];
+        int32_t was = p->stock ? before(p, NEW_AFTER) : 0;
+        if (!p->stock || (was >= 0 && (!F->mine[k] || F->known[was].mine))) continue;
+        uint32_t n = F->w[F_SHOTS], b = F->from[k];
+        uint8_t *to = F->shots + n % SHOTS * SHOT_BYTES;
+        const struct answer *a = F->chooser ? answer_for(p) : 0;
+        int32_t *head = (int32_t *)to, side = p->size * 5 / 2;
+        head[0] = 0;
+        head[1] = (int32_t)F->seen;
+        head[2] = !F->mine[k] ? 1 : was < 0 ? 2 : 3;
+        head[3] = p->cx;
+        head[4] = p->cy;
+        head[5] = p->size;
+        head[6] = p->points;
+        head[7] = p->ours;
+        head[8] = p->level;
+        head[9] = p->score;
+        head[10] = a ? a->score : UNSEEN;
+        head[11] = F->run ? (int32_t)(F->seen - F->run) : -1;
+        head[12] = (int32_t)F->had;
+        head[13] = (int32_t)F->w[F_THRESHOLD];
+        head[14] = b ? F->move[b - 1u].x : 0;
+        head[15] = b ? F->move[b - 1u].y : 0;
+        to += 64;
+        for (int32_t y = 0; y < (int32_t)SHOT; y++) {
+            const volatile uint8_t *s = (const volatile uint8_t *)(F->now.base + (uint32_t)inside((p->cy - side / 2 + side * y / (int32_t)SHOT) >> 4, ROWS_IN) * STRIDE);
+            for (int32_t x = 0; x < (int32_t)SHOT; x++) *to++ = s[inside((p->cx - side / 2 + side * x / (int32_t)SHOT) >> 4, STRIDE)];
+        }
+        barrier();
+        head[0] = (int32_t)n + 1;
+        F->w[F_SHOTS] = n + 1u;
+        taken++;
+    }
 }
 
 /* Every place that is on the list now, in the slot of the face it continues or in the oldest one. */
@@ -473,19 +993,16 @@ static void remember(void)
 {
     for (uint32_t k = 0; !F->now.id && k < F->places; k++) {
         const struct place *p = &F->place[k];
-        uint32_t at = 0;
         if (!p->stock) continue;
-        for (uint32_t i = 0; i < KNOWN; i++) {
-            if (F->known[i].seen && alike(p->cx - F->known[i].cx, p->cy - F->known[i].cy, p->size, F->known[i].size)) {
-                at = i;
-                break;
-            }
+        int32_t was = before(p, NEW_AFTER);
+        uint32_t at = was < 0 ? 0u : (uint32_t)was;
+        for (uint32_t i = 0; was < 0 && i < KNOWN; i++)
             if (F->known[i].seen < F->known[at].seen) at = i;
-        }
         F->known[at].cx = p->cx;
         F->known[at].cy = p->cy;
         F->known[at].size = p->size;
         F->known[at].seen = F->seen;
+        F->known[at].mine = F->mine[k];
     }
 }
 
@@ -498,7 +1015,7 @@ static void add(uint32_t ctx)
     while (F->added < ADD_MOST && n < LISTED_MOST) {
         struct place *best = 0;
         for (struct place *p = F->place; p < F->place + F->places; p++)
-            if (!p->stock && p->score > needed(p) && (!best || p->score > best->score)) best = p;
+            if (!p->stock && F->sure[p - F->place] && p->score > needed(p) && (!best || p->score > best->score)) best = p;
         if (!best) break;
         uint32_t entry = ctx + 0x1C8u + n * ENTRY;
         volatile int16_t *e = (volatile int16_t *)entry;
@@ -510,6 +1027,7 @@ static void add(uint32_t ctx)
         e[7] = e[8] = 1;
         F->w[F_STEADY] += best->score <= (int32_t)F->w[F_THRESHOLD];
         best->stock = 1;                 /* done */
+        F->mine[best - F->place] = 1;
         n++;
         F->added++;
     }
@@ -524,7 +1042,9 @@ void fuse_list(uint32_t ctx)
     if (!on() || !F->fresh) return;      /* animals, or this list is done already */
     F->fresh = 0;
     places(ctx);
+    confirm();
     add(ctx);
+    shoot();
     remember();
 }
 

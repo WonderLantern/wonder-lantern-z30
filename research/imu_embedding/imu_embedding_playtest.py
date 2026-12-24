@@ -52,7 +52,6 @@ The samples are the firmware's layout (protobuf, one per video frame) without IM
 data: playback does not depend on their content. Nothing else is changed.
 """
 import argparse
-import shutil
 import struct
 import sys
 from pathlib import Path

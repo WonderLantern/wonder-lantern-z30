@@ -1,0 +1,13 @@
+Wonder Lantern Z30
+Copyright (c) 2026 Wonder Lantern Z30 contributors
+
+This project is licensed under the MIT License (see LICENSE), except for
+the files noted below.
+
+Scope: the MIT License covers the original project code and documentation except
+for the four sound implementation files listed in THIRD_PARTY_NOTICES.md.
+Those files use the Wonder Lantern Community License in
+licenses/Wonder-Lantern.txt. The white-box colour engine files listed there
+(whitebox_fc.py, nonfc_ops.py, whitebox_compiler.py) are MIT Non-Commercial,
+licenses/Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt. Third-party software and Nikon firmware/resources
+are not relicensed by this file.

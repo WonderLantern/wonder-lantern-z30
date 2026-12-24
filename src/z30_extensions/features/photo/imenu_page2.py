@@ -218,7 +218,7 @@ STAMP_FORMATS = 6                             # date_stamp_ui FORMAT_LABELS: 0 O
 from ...host.date_stamp import STYLE_MAX as STAMP_STYLE_MAX     # noqa: E402  style = color | GLOW_FLAG
 from .date_stamp import COLOR_FIELD as STAMP_STYLE_FIELD         # noqa: E402  style word in the stamp state
 STAMP_STYLES = STAMP_STYLE_MAX + 1            # 4 colors, then the same 4 with glow
-from ...host.photo_lut import SLOTS as _PLUT_SLOTS
+from ...host.photo_lut import SLOTS as _PLUT_SLOTS           # noqa: E402
 LUT_SLOTS = len(_PLUT_SLOTS)                  # host/photo_lut.py SLOTS: OFF, LUT 01..16
 # The live view re-derives its pipeline tables when the picture settings change: the frame
 # loop calls LV_REFRESH(0, LV_SETTINGS) (0x1009DF38), which pushes them through the MIPU

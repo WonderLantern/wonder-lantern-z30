@@ -23,12 +23,27 @@ from z30_extensions.plan import Plan
 from z30_extensions.features.sound.shutter_sound import add
 
 
-def build(stock, trace=False, spi=False, ptp=False, window=False, release=False):
-    plan = Plan(stock)
+HQ_FLAG = 0xC6000800         # free RAM of the QEMU fixture
+
+
+class HqPlan(Plan):
+    """The 1080p HQ switch is patch memory, writable on a card and read-only in an image: here it is RAM."""
+    moved = 0
+
+    def alloc(self, data, *args, **kwargs):
+        if bytes(data) != bytes(4) or not sys._getframe(1).f_globals['__name__'].endswith('.cmos_window'):
+            return super().alloc(data, *args, **kwargs)
+        self.moved += 1
+        return HQ_FLAG
+
+
+def build(stock, trace=False, spi=False, ptp=False, window=False, release=False, hq=False):
+    plan = (HqPlan if hq else Plan)(stock)
     if release:                 # only for the offline checks of what the open-gate preset installs
-        add(plan, open_gate=True)
+        add(plan, open_gate=True, hq1080=hq)
         from z30_extensions.features.menu.images import install as install_images
         install_images(plan)
+        assert not hq or plan.moved == 1        # only the switch
         image, report = plan.finish()
         report.update(preset='open-gate-offline', research=True, includes_full_features=False)
         return image, report
@@ -66,12 +81,15 @@ def main():
     parser.add_argument('--window', action='store_true', help='ptp plus the 4K readout-window experiment page')
     parser.add_argument('--release', action='store_true',
                         help='the open-gate preset\'s code in an image for the offline checks, not for a camera')
+    parser.add_argument('--hq', action='store_true', help='with --release: also the 1080p HQ rows (only the menu side)')
     args = parser.parse_args()
+    if args.hq and not args.release:
+        parser.error('--hq needs --release')
     metadata = args.output.with_suffix('.json')
     if args.output.exists() or metadata.exists():
         parser.error('Choose new output paths')
     image, report = build(extract_eg(args.source.read_bytes()), trace=args.trace, spi=args.spi, ptp=args.ptp, window=args.window,
-                          release=args.release)
+                          release=args.release, hq=args.hq)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open('xb') as handle:
         handle.write(image)

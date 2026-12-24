@@ -5,6 +5,7 @@
 <p align="center">
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/releases"><img src="https://img.shields.io/github/v/release/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&label=release" alt="Latest builder release"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=flat-square&color=orange&filter=v*&label=firmware" alt="Latest firmware version"></a>
+  <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=flat-square&color=yellow" alt="Stars"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/network/members"><img src="https://img.shields.io/github/forks/WonderLantern/wonder-lantern-z30?style=flat-square&color=blue" alt="Forks"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT"></a>
@@ -42,6 +43,7 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 | Loader firmware `EG209020.BIN` | Flashed into the camera, **once** | Stock firmware, Chinese fonts with the common character sets (GB2312 level 1, Big5 level 1) and a loader. Without a card it behaves as stock |
 | Feature card file `Z30/WL.PATCH` | Memory card | Code and patches of the chosen features. The loader reads it into memory about 3 s after power-on and the features appear |
 | Load log `Z30/WL.LOG` | Memory card (written by the loader) | One line of result; `S=01` means loaded |
+| Diagnostic logs `Z30/WL-DIAG.LOG`, `Z30/WL-EXC.LOG` | Memory card (written by Status → Export log) | Camera state, errors, and the stock firmware's record of its last exception; see [diagnostic log](docs/diagnostic-log.md) (Chinese) |
 
 - **Changing features only changes the card file:** pick the features again in the packaging tool, copy the new `WL.PATCH` to the card and restart.
 - **When the loader needs reflashing:** card files are built for the loader on the camera. Only when a new card file needs something that loader lacks (such as a new card file format), or characters its fonts do not have, does the packaging tool refuse and ask for a loader update. Adding features or updating versions normally does not.
@@ -84,6 +86,7 @@ Design, log codes and camera records: [SD card loading](docs/card-loader.md) (Ch
 | `pre-capture` | Pre-capture: a half press in focus keeps buffering; the full press saves the 3 or 5 electronic-shutter photos before it and takes one mechanical shot. Photo → Pre-capture, off by default; 1/60 s or faster | [Doc](docs/jpeg-precapture-queue.md), card files only² |
 | `live-photo` | Live Photo: buffers from 0.3 s into a half press and saves an extra JPEG with about 3 s of video from before the shot. Photo → Live Photo, off by default | [Doc](docs/live-photo.md), card files only² |
 | `open-gate` | Open gate: 3:2 full-sensor video, encoded as 3072×2048 (24p / 25p / 30p), at the end of the stock Frame size/frame rate list | [Doc](docs/open-gate-32-readout.md), card files only² |
+| `oversampled-1080p` | Oversampled 1080p: 1080p HQ (24p / 25p / 30p) at the end of the stock Frame size/frame rate list, averaged 2×2 from the 4K readout. Less moiré than stock 1080p, same readout time as 4K. Needs `open-gate` | [Doc](docs/oversampled-1080p.md), card files only² |
 | `starlight` | Starlight view: photo live view exposed for 1/15, 1/8 or 1/4 s, stock again on a half press, while shooting and while recording; Fn toggle, off at every power-on | [Doc](docs/starlight.md) |
 
 ¹ `wifi-5ghz` only changes the wireless country request; it does not write the camera's sales region or NVRAM. Cameras that could use 2.4 GHz channels 12 and 13 may no longer connect on them (inferred, not tested). It does not promise a 5 GHz access point from the camera itself or faster transfers, and the channels and power in use must suit local rules.
@@ -294,7 +297,7 @@ Thanks to everyone who has [contributed code](https://github.com/WonderLantern/w
 ## License
 
 - **Project identity:** this project belongs to the **WonderLantern** organization and is an independent project, not supported or endorsed by Nikon.
-- **Code:** original code and documents are under the [MIT License](LICENSE). The files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) are under the [Wonder Lantern Community License](licenses/Wonder-Lantern.txt), which allows use, modification and free redistribution but forbids paid distribution.
+- **Code:** original code and documents are under the [MIT License](LICENSE); see [NOTICE](NOTICE) for the scope. The files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) are under the [Wonder Lantern Community License](licenses/Wonder-Lantern.txt), which allows use, modification and free redistribution but forbids paid distribution.
 - **Added glyphs:** the glyphs converted from Noto fonts are under the [SIL OFL 1.1](licenses/OFL-Noto-CJK.txt).
 - **Per-file terms:** each file's SPDX tag and the list above decide.
 - **Nikon:** nothing here grants rights to Nikon firmware, Nikon resources or trademarks.

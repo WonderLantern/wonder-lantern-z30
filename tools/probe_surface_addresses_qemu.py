@@ -73,18 +73,18 @@ def main():
                     assert remote.command(f'z1,{SUBMIT:x},2') == 'OK'
                     if pc == SUBMIT and not records:
                         record = dict(thread=thread, lr=regs['r14'], desc=regs['r0'], hits=[], chunks=0)
-                        for base, length in REGIONS:
+                        for region, length in REGIONS:
                             offset = 0
                             while offset < length:
                                 size = min(CHUNK, length - offset)
-                                data = read_bytes(remote, base + offset, size)
+                                data = read_bytes(remote, region + offset, size)
                                 record['chunks'] += 1
                                 if data:
                                     for index in range(0, len(data) - 3, 4):
                                         word = int.from_bytes(data[index:index + 4], 'little')
                                         if word in TARGETS:
                                             record['hits'].append(dict(
-                                                address=hex(base + offset + index),
+                                                address=hex(region + offset + index),
                                                 value=hex(word), name=hex(word)))
                                 offset += size
                         records.append(record)

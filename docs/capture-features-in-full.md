@@ -14,6 +14,7 @@
 | 三个页面共用文字槽 284 / 285 | Open Gate 保留 284–286；预拍摄用 27 / 28，实况照片用 29 / 75，都是从不显示的 Fn 页借出的 |
 | 两个取景图标在同一位置 | 只有一个绘制函数、三张图，按正在使用的功能选图 |
 | 星光视图的长曝光帧 | 预拍摄的连拍和文件、实况照片的会话没结束时，星光视图不启用。开着星光视图半按时，预拍摄等最后一个长帧过去 600 ms 再开始（估计值，未实测） |
+| 1080p HQ 与实况照片、Open Gate 共用 7 个挂点（2026-12-24） | 1080p HQ 的挂钩先看自己的开关，关着就转到对方的挂钩（[说明](oversampled-1080p.md)）。选 HQ 行会退出 Open Gate，反过来也一样。HQ 30p 单独录像已上机，混用未上机 |
 | Open Gate 研究页占用码率页 | 正式版只留一个不显示的状态页（996），码率页和原厂菜单直达行都保留 |
 
 Open Gate 正式版（[open_gate.py](../src/z30_extensions/features/research/open_gate.py)）直接编码 3072×2048 方形像素（[说明](open-gate-32-readout.md)），去掉了串行包日志、驱动模式日志、录像时的寄存器快照和约 350 KB 的快照缓冲。
@@ -34,7 +35,7 @@ Open Gate 正式版（[open_gate.py](../src/z30_extensions/features/research/ope
 
 - `tests/test_capture_features.py`：四项同时构建后的互斥、等待、存卡、文字槽、挂点顺序和返回地址检查。
 - `tools/verify_cmos_window.py --release`：Open Gate 正式版代码的 72 项离线回放。
-- QEMU：`verify_open_gate_menu_qemu.py` 用 `build_cmos_dump.py --release` 的镜像，三行选择、返回、再次打开都正确。
+- QEMU：`verify_open_gate_menu_qemu.py` 用 `build_cmos_dump.py --release` 的镜像，三行选择、返回、再次打开都正确。加 `--hq` 时同时检查 1080p HQ 三行。
 
 ## 上机检查
 

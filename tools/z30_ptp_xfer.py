@@ -343,7 +343,7 @@ class OldCore(Exception):
 
 
 def mod_matches(client, mod_name: str, data: bytes):
-    r"""True when A:\Z30\MODS\<mod_name> on the card has DATA's CRC-32 (ModFileOp CHECK)."""
+    """True when A:\\Z30\\MODS\\<mod_name> on the card has DATA's CRC-32 (ModFileOp CHECK)."""
     w0, w1, w2 = _pack_mod_name(mod_name)
     crc = binascii.crc32(data) & 0xFFFFFFFF
     code = client.no_data(capi.OP_MOD_FILE, (capi.MOD_OP_CHECK, w0, w1, w2, crc))
@@ -414,7 +414,7 @@ def main():
     sp_dmod = sub.add_parser('delete-mod', help='Delete a file inside A:\\Z30\\MODS\\ (e.g. M900.PAT or .BOOTING)')
     sp_dmod.add_argument('name', help='8.3 filename inside Z30/MODS/')
 
-    sp_cmod = sub.add_parser('check-mod', help=r'Compare a local file with A:\Z30\MODS\<name> by CRC-32')
+    sp_cmod = sub.add_parser('check-mod', help='Compare a local file with A:\\Z30\\MODS\\<name> by CRC-32')
     sp_cmod.add_argument('file', type=Path)
     sp_cmod.add_argument('--name', help='8.3 filename in Z30/MODS/ (default: source filename)')
 

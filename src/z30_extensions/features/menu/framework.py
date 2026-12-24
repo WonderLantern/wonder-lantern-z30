@@ -148,7 +148,7 @@ def seed_record(plan, menu_object, callback, name):
 
 
 def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, shield=False, trkrec=False, jumpcf=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
-        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False):
+        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False):
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
     if lut_sd and (wireless or bitrate or precapture_probe):
@@ -305,6 +305,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         status['strings'] = {key: text_resources.alloc(text) for key, text in STATUS_TEXTS.items()}
         status['strings']['host_value'] = text_resources.alloc(f'C 1.20 / v{card_loader.VERSION}')
         status['strings']['version_value'] = text_resources.alloc(build_tag)
+        status['build_tag'] = build_tag
         status['features'] = total = feature_count if feature_count is not None else len(present)
         status['strings']['features_value'] = text_resources.alloc(f'{total} features', (f'{total} 项', f'{total} 項'))
         status['strings']['copyright_value'] = text_resources.alloc('CaCl2 & contributors')
@@ -511,8 +512,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if open_gate:
         # Open gate (docs/open-gate-32-readout.md): state only, its rows are in the stock frame size list.
         from ..research import open_gate as og
-        register('og', og, og.ROWS, refresh_blocks=('open_gate',),
-                 prepare=lambda: og.prepare(plan, f, text_resources, allocation_size))
+        register('og', og, og.ROWS, refresh_blocks=('open_gate',) + ('hq1080',) * hq1080,
+                 restore=('hq_restore',) * hq1080,
+                 prepare=lambda: og.prepare(plan, f, text_resources, allocation_size, hq=hq1080))
     if netpr:
         # Network priority (v96): always a root row; the IMU tick applies it.
         from ..connect import net_priority_ui as npu
@@ -549,7 +551,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         from ..research import cmos_window as cw
         native.append(dict(name='framesize', object=cw.FRAME_PAGE, first_row=cw.FRAME_ROWS, keys=(),
                            select='select_framesize', custom=True,
-                           ids=tuple(itertools.islice(native_ids, len(cw.OG_LABELS)))))
+                           ids=tuple(itertools.islice(native_ids, len(cw.OG_LABELS) * (1 + bool(hq1080))))))
     group = None
     if grouped:
         order = list(root_keys)
@@ -602,7 +604,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     codes = shutter_sound.code(plan, f, sound_paths, anchor_table) if sound else {}
     codes.update(config_store.code(f, cfg_paths, cfg_buf_offset, cfg_lock_offset))
     if status:
-        diag_data = diag.prepare_data(plan)
+        diag_data = diag.prepare_data(plan, diag.session_line(status, resident_id))
         status_label_table = plan.alloc(struct.pack(
             f'<{len(STATUS_ROWS)}I', *(status['strings'][k] for k in STATUS_ROWS)))
         status_screen_slots = plan.alloc(struct.pack(

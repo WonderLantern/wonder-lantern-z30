@@ -18,7 +18,6 @@ import tarfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from PIL import Image
 
 DATA_DIR = Path(__file__).resolve().parent / 'data'
 IMG_EXTS = {'.jpg', '.jpeg', '.png'}
