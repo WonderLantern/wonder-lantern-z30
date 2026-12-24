@@ -43,6 +43,7 @@ Wonder Lantern Z30 is the WonderLantern organization's firmware extension projec
 | Loader firmware `EG209020.BIN` | Flashed into the camera, **once** | Stock firmware, Chinese fonts with the common character sets (GB2312 level 1, Big5 level 1) and a loader. Without a card it behaves as stock |
 | Feature card file `Z30/WL.PATCH` | Memory card | Code and patches of the chosen features. The loader reads it into memory about 3 s after power-on and the features appear |
 | Load log `Z30/WL.LOG` | Memory card (written by the loader) | One line of result; `S=01` means loaded |
+| Diagnostic logs `Z30/WL-DIAG.LOG`, `Z30/WL-EXC.LOG` | Memory card (written by Status → Export log) | Camera state, errors, and the stock firmware's record of its last exception; see [diagnostic log](docs/diagnostic-log.md) (Chinese) |
 
 - **Changing features only changes the card file:** pick the features again in the packaging tool, copy the new `WL.PATCH` to the card and restart.
 - **When the loader needs reflashing:** card files are built for the loader on the camera. Only when a new card file needs something that loader lacks (such as a new card file format), or characters its fonts do not have, does the packaging tool refuse and ask for a loader update. Adding features or updating versions normally does not.

@@ -113,8 +113,9 @@ body:
         功能没出现、卡死时请尽量提供。把卡上的文件拖进来，或粘贴内容：
         - `Z30/WL.LOG`：加载结果，`S=01` 是成功，其他代码见[代码表](https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/card-loader.md)。没有这个文件也请说明。
         - `Z30/WL-DIAG.LOG`：在「状态」页点「导出日志」后生成。
+        - `Z30/WL-EXC.LOG`：同样由「导出日志」生成，只在相机里存有异常记录时才有。死机后请重新开机并尽快导出。
 
-        Most useful when features are missing or the camera freezes: attach or paste `Z30/WL.LOG` (say so if there is none) and `Z30/WL-DIAG.LOG` (Status → Export log).
+        Most useful when features are missing or the camera freezes: attach or paste `Z30/WL.LOG` (say so if there is none) and `Z30/WL-DIAG.LOG` (Status → Export log). After a freeze, restart, export soon, and also attach `Z30/WL-EXC.LOG` if the export wrote one.
       placeholder: "WL.PATCH S=01 B=D0010000 T=0001CDE0 E=00000078 K=000A V=0205"
   - type: textarea
     id: extra

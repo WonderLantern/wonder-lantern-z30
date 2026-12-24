@@ -157,6 +157,7 @@ Start the program → insert the card → press **Write features**. The newest r
 | "This version needs a newer builder" | Check for updates in ⚙ Settings and download the new program |
 | The loader is outdated | New card files need the new loader; repeat section 4 |
 | Features do not appear | No `Z30\WL.LOG` on the card means `Z30\WL.PATCH` was not found (check folder name and place); otherwise look up its code in the [SD card loader notes](card-loader.md). For a loader id mismatch, flash the loader again (section 4) |
+| The camera freezes or restarts by itself | Soon after switching it on again, open the extension menu → Status → Export log and attach `Z30\WL-DIAG.LOG` and, if present, `Z30\WL-EXC.LOG` to your report; see [diagnostic log](diagnostic-log.md) (Chinese) |
 | Windows: nothing happens or it closes at once | Extract the whole archive; make sure the WebView2 runtime is installed |
 | macOS: "cannot be opened" or "is damaged" | The program is not signed; right-click → Open as in section 1.3, or remove the quarantine attribute |
 | Linux: `libnss3.so` or another library not found | Install NSS (`libnss3`) with your package manager; starting the program from a terminal shows what is missing |

@@ -305,6 +305,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         status['strings'] = {key: text_resources.alloc(text) for key, text in STATUS_TEXTS.items()}
         status['strings']['host_value'] = text_resources.alloc(f'C 1.20 / v{card_loader.VERSION}')
         status['strings']['version_value'] = text_resources.alloc(build_tag)
+        status['build_tag'] = build_tag
         status['features'] = total = feature_count if feature_count is not None else len(present)
         status['strings']['features_value'] = text_resources.alloc(f'{total} features', (f'{total} 项', f'{total} 項'))
         status['strings']['copyright_value'] = text_resources.alloc('CaCl2 & contributors')
@@ -603,7 +604,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     codes = shutter_sound.code(plan, f, sound_paths, anchor_table) if sound else {}
     codes.update(config_store.code(f, cfg_paths, cfg_buf_offset, cfg_lock_offset))
     if status:
-        diag_data = diag.prepare_data(plan)
+        diag_data = diag.prepare_data(plan, diag.session_line(status, resident_id))
         status_label_table = plan.alloc(struct.pack(
             f'<{len(STATUS_ROWS)}I', *(status['strings'][k] for k in STATUS_ROWS)))
         status_screen_slots = plan.alloc(struct.pack(

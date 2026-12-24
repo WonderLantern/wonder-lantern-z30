@@ -16,10 +16,22 @@ Verified Nikon Z30 C 1.20 runtime telemetry addresses:
                                 image_pool_avail(0,0)=0x100CC63C
 
 Write-Ahead SD logging:
-  Every log event (SNAP, START, STOP, BOOT, TICK, ERR) is formatted as a compact
-  ASCII line, appended to a bounded 1536-byte rolling RAM buffer (oldest complete
+  Every log event (SNAP, START, STOP, TICK, ERR) is formatted as a compact
+  ASCII line, appended to a bounded 4096-byte rolling RAM buffer (oldest complete
   lines dropped on overflow), and immediately flushed + closed to A:\\Z30\\WL-DIAG.LOG
   (fallback A:\\WL-DIAG.LOG) using the camera-verified FS API.
+  The first event after a start is preceded by a "===" line with the build, so that
+  each session in the file tells which card file wrote it. Nothing is written at
+  start-up itself, and TICK only runs while an extension page is drawn.
+  Format and reader: docs/diagnostic-log.md, tools/read_diag_log.py.
+
+Stock exception record:
+  When a CPU exception or the watchdog stops the camera, the stock handlers (0x10054680,
+  0x10054870) print registers, task and stack, and 0xC2B10052 programs that text into the
+  NOR bank at 0x12960000 (at most 0x60000 bytes, first byte ESC). It survives the restart
+  until the next one. Export log reads it with the stock reader 0xC2B10038, the one the
+  stock A:\\CPUEXCEP.LOG export (0x101F137C) uses, and saves it as A:\\Z30\\WL-EXC.LOG.
+  Exporting it after a freeze follows the z7ii-extensions log export (MIT).
 """
 import struct
 from ...assembly import constant as c, invoke as n
@@ -58,6 +70,12 @@ DIAG_LOG_PRIMARY = 'A:\\Z30\\WL-DIAG.LOG'
 DIAG_LOG_FALLBACK = 'A:\\WL-DIAG.LOG'
 DIAG_TICK_INTERVAL_MS = 30000
 
+# Stock exception record (NOR -> stock RAM print buffer, always NUL-terminated by the reader).
+EXC_READ = 0xC2B10038           # () -> r0 = 0x60000-byte buffer; scatter-loaded RAM code
+EXC_FIRST_BYTE = 0x1B
+EXC_LOG_PRIMARY = 'A:\\Z30\\WL-EXC.LOG'
+EXC_LOG_FALLBACK = 'A:\\WL-EXC.LOG'
+
 # Diagnostic state block layout (64-byte aligned inside menu persistent state).
 DIAG_LOCK = 0           # u32: CAS lock for SD log I/O
 DIAG_AUTO = 4           # u32: 0=OFF, 1=ON (persisted in WL.CFG)
@@ -67,17 +85,20 @@ DIAG_LAST_MS = 16       # u32: MS_CLOCK of last auto-log tick
 DIAG_BUF_LEN = 20       # u32: current valid bytes in DIAG_BUF
 DIAG_LOADED = 24        # u32: 1 once existing log tail was read from SD
 DIAG_ERR_COUNT = 28     # u32: show_error calls seen this boot
+DIAG_ERR_CODE = 32      # u32: RESULT of the last show_error (framework.ERROR_KEYS)
+DIAG_ERR_PAGE = 36      # u32: menu page index the last show_error came from
+DIAG_EXC_LEN = 40       # u32: bytes of the stock exception record found by the last export
 DIAG_HEADER_BYTES = 64
-DIAG_LOG_BUF_BYTES = 1536
+DIAG_LOG_BUF_BYTES = 4096
+SESSION_LINE_MAX = 96
 DIAG_STATE_BYTES = DIAG_HEADER_BYTES + DIAG_LOG_BUF_BYTES
 
 # Log event tag codes passed to diag_log_write(r0=tag_code).
 TAG_SNAP = 0
 TAG_START = 1
 TAG_STOP = 2
-TAG_BOOT = 3
-TAG_TICK = 4
-TAG_ERR = 5
+TAG_TICK = 3
+TAG_ERR = 4
 
 # Row indices in STATUS_ROWS (kept in sync with framework.STATUS_ROWS).
 ROW_PROJECT = 0
@@ -104,27 +125,39 @@ SIZES = dict(
     diag_bat_pct=160,
     diag_pool_mb=128,
     diag_fmt_val=896,
-    diag_log_write=1408,
+    diag_put=320,
+    diag_exc_export=128,
+    diag_log_write=1536,
     diag_restore=128,
     diag_tick=128,
-    diag_on_error=96,
+    diag_on_error=128,
     status_rows=640,
     status_action=320,
 )
 
 
-def prepare_data(plan):
+def session_line(status, resident_id=None):
+    """The line in front of a session's first event: feature count, resident ID and build."""
+    tag = ''.join(ch if 32 <= ord(ch) < 127 else '?' for ch in status['build_tag'])
+    ident = f' I={resident_id:08X}' if status['card'] and resident_id is not None else ''
+    head = f"=== N={status['features']}{ident} W="
+    return (head + tag[:SESSION_LINE_MAX - len(head) - 2] + '\r\n').encode('ascii')
+
+
+def prepare_data(plan, session):
     """Allocate read-only tables and strings used by diagnostics & logging."""
     curve = plan.alloc(b''.join(struct.pack('<2H', mv, pct) for mv, pct in BAT_CURVE))
     tags = [plan.alloc(name.encode('ascii') + b'\0')
-            for name in ('SNAP', 'START', 'STOP', 'BOOT', 'TICK', 'ERR')]
-    tag_table = plan.alloc(struct.pack('<6I', *tags))
+            for name in ('SNAP', 'START', 'STOP', 'TICK', 'ERR')]
+    tag_table = plan.alloc(struct.pack('<5I', *tags))
     return dict(
         curve=curve,
         curve_len=len(BAT_CURVE),
         tag_table=tag_table,
         log_primary=plan.alloc(DIAG_LOG_PRIMARY.encode('ascii') + b'\0'),
         log_fallback=plan.alloc(DIAG_LOG_FALLBACK.encode('ascii') + b'\0'),
+        exc_primary=plan.alloc(EXC_LOG_PRIMARY.encode('ascii') + b'\0'),
+        exc_fallback=plan.alloc(EXC_LOG_FALLBACK.encode('ascii') + b'\0'),
         dash=plan.alloc(b'--\0'),
         mv_unit=plan.alloc(b'mV \0'),
         mv_only=plan.alloc(b'mV\0'),
@@ -145,7 +178,12 @@ def prepare_data(plan):
         log_p=plan.alloc(b' P=\0'),
         log_u=plan.alloc(b' U=\0'),
         log_e=plan.alloc(b' E=\0'),
+        log_r=plan.alloc(b' R=\0'),
+        log_g=plan.alloc(b' G=\0'),
+        log_x=plan.alloc(b' X=\0'),
         crlf=plan.alloc(b'\r\n\0'),
+        session=plan.alloc(session),
+        session_len=len(session),
     )
 
 
@@ -301,14 +339,57 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         out: pop {{r4-r8,pc}};
     '''
 
-    # diag_log_write(r0=tag_code 0..5) -> r0 = 1 on full write & close, else 0.
+    # diag_put(r0=buf, r1=len, r2=path, r3=fallback path) -> r0 = 1 once the whole file is
+    # written and closed, else 0. sp+0..47 is the FS object, sp+48 the written count.
+    code['diag_put'] = f'''
+        push {{r4-r8,lr}}; sub sp,#56; mov r6,r0; mov r7,r1; mov r4,r2; mov r5,r3;
+        bl open_new; beq opened; mov r4,r5; bl open_new; bne failed;
+        opened:
+        mov r0,r6; mov r1,r7; {n(CACHE_CLEAN)}
+        movs r0,#0; str r0,[sp,#48];
+        ldr r0,[sp,#8]; mov r1,r6; mov r2,r7; add r3,sp,#48; {n(FD_WRITE)}
+        mov r4,r0; ldr r5,[sp,#48];
+        mov r0,sp; {n(CLOSE)}
+        {c('r1', SUCCESS)} cmp r0,r1; bne failed;
+        cmp r4,#0; bne failed; cmp r5,r7; bne failed;
+        movs r0,#1; b out;
+        failed: movs r0,#0;
+        out: add sp,#56; pop {{r4-r8,pc}};
+
+        open_new:
+        mov r8,lr; mov r0,sp; movs r1,#48; {n(MEMSET)}
+        mvn r0,#0; str r0,[sp,#8]; mov r0,sp; mov r1,r4; {n(SET_PATH)}
+        mov r0,sp; {c('r1', CREATE)} movs r2,#0; {n(OPEN)}
+        {c('r1', SUCCESS)} cmp r0,r1; beq on_ret;
+        ldr r0,[sp,#8]; cmp r0,#0; blt on_fail; {n(FD_CLOSE)}
+        on_fail: movs r0,#1; cmp r0,#0;
+        on_ret: bx r8;
+    '''
+
+    # diag_exc_export() -> r0 = 0 only if a stock exception record exists and could not be saved.
+    code['diag_exc_export'] = f'''
+        push {{r4-r6,lr}}; {call('get')} cmp r0,#0; beq done;
+        {c('r1', diag_offset)} add r4,r0,r1;
+        movs r1,#0; str r1,[r4,#{DIAG_EXC_LEN}];
+        {n(EXC_READ)} mov r5,r0; ldrb r1,[r5]; cmp r1,#{EXC_FIRST_BYTE}; bne done;
+        mov r6,r5;
+        scan: ldrb r1,[r6,#1]!; cmp r1,#0; beq end; cmp r1,#255; bne scan;
+        end: subs r1,r6,r5; str r1,[r4,#{DIAG_EXC_LEN}];
+        mov r0,r5; {c('r2', data['exc_primary'])} {c('r3', data['exc_fallback'])}
+        {call('diag_put')} b ret;
+        done: movs r0,#1;
+        ret: pop {{r4-r6,pc}};
+    '''
+
+    # diag_log_write(r0=tag_code 0..4) -> r0 = 1 on full write & close, else 0.
     # Stack frame (208 bytes):
     #   sp+0..47:   FS object (48 bytes)
     #   sp+48..51:  bytes read / written out word
     #   sp+56..199: formatted ASCII log line (up to 144 bytes)
+    # append (local): r8 = line, r9 = length; leaves the bytes now in the buffer in r7.
     code['diag_log_write'] = f'''
         push {{r4-r11,lr}}; sub sp,#208; mov r4,r0;
-        cmp r4,#5; it hi; movhi r4,#0;
+        cmp r4,#4; it hi; movhi r4,#0;
         {call('get')} cmp r0,#0; beq fail_unlocked;
         {c('r1', diag_offset)} add r5,r0,r1;
         mov r0,r5; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne fail_unlocked;
@@ -318,8 +399,9 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         movs r0,#1; str r0,[r5,#{DIAG_LOADED}];
         movs r0,#0; str r0,[r5,#{DIAG_BUF_LEN}];
         {c('r7', data['log_primary'])} bl load_existing;
-        cmp r0,#1; beq fmt_line;
+        cmp r0,#1; beq new_session;
         {c('r7', data['log_fallback'])} bl load_existing;
+        new_session: {c('r8', data['session'])} mov r9,#{data['session_len']}; bl append;
         b fmt_line;
 
         load_existing:
@@ -392,9 +474,18 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
 
         {c('r1', data['log_e'])} {call('diag_str')}
         ldr r1,[r5,#{DIAG_ERR_COUNT}]; {call('diag_u32')}
-        {c('r1', data['crlf'])} {call('diag_str')}
-        sub r9,r0,r8;
+        ldr r1,[r5,#{DIAG_ERR_COUNT}]; cmp r1,#0; beq no_error;
+        {c('r1', data['log_r'])} {call('diag_str')}
+        ldr r1,[r5,#{DIAG_ERR_CODE}]; {call('diag_u32')}
+        {c('r1', data['log_g'])} {call('diag_str')}
+        ldr r1,[r5,#{DIAG_ERR_PAGE}]; {call('diag_u32')}
+        no_error: ldr r7,[r5,#{DIAG_EXC_LEN}]; cmp r7,#0; beq no_record;
+        {c('r1', data['log_x'])} {call('diag_str')}
+        mov r1,r7; {call('diag_u32')}
+        no_record: {c('r1', data['crlf'])} {call('diag_str')}
+        sub r9,r0,r8; bl append; b flush;
 
+        append:
         ldr r7,[r5,#{DIAG_BUF_LEN}];
         {c('r2', DIAG_LOG_BUF_BYTES)}
         add r3,r7,r9; cmp r3,r2; bls do_append;
@@ -412,32 +503,16 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         app_cp: cmp r0,r9; bhs app_done;
         ldrb r2,[r8,r0]; strb r2,[r1,r0]; adds r0,#1; b app_cp;
         app_done:
-        add r7,r7,r9; str r7,[r5,#{DIAG_BUF_LEN}];
+        add r7,r7,r9; str r7,[r5,#{DIAG_BUF_LEN}]; bx lr;
 
-        mov r0,sp; movs r1,#48; {n(MEMSET)}
-        mvn r0,#0; str r0,[sp,#8]; mov r0,sp; {c('r1', data['log_primary'])} {n(SET_PATH)}
-        mov r0,sp; {c('r1', CREATE)} movs r2,#0; {n(OPEN)}
-        {c('r1', SUCCESS)} cmp r0,r1; beq w_opened;
-        ldr r0,[sp,#8]; cmp r0,#0; blt w_try_fb; {n(FD_CLOSE)}
-        w_try_fb: mov r0,sp; movs r1,#48; {n(MEMSET)}
-        mvn r0,#0; str r0,[sp,#8]; mov r0,sp; {c('r1', data['log_fallback'])} {n(SET_PATH)}
-        mov r0,sp; {c('r1', CREATE)} movs r2,#0; {n(OPEN)}
-        {c('r1', SUCCESS)} cmp r0,r1; bne w_open_fail;
-
-        w_opened:
-        mov r0,r6; mov r1,r7; {n(CACHE_CLEAN)}
-        movs r0,#0; str r0,[sp,#48];
-        ldr r0,[sp,#8]; mov r1,r6; mov r2,r7; add r3,sp,#48; {n(FD_WRITE)}
-        mov r10,r0; ldr r11,[sp,#48];
-        mov r0,sp; {n(CLOSE)}
-        {c('r1', SUCCESS)} cmp r0,r1; bne w_fail;
-        cmp r10,#0; bne w_fail; cmp r11,r7; bne w_fail;
+        flush:
+        mov r0,r6; mov r1,r7; {c('r2', data['log_primary'])} {c('r3', data['log_fallback'])}
+        {call('diag_put')} cmp r0,#1; bne w_fail;
         ldr r0,[r5,#{DIAG_COUNT}]; adds r0,#1; str r0,[r5,#{DIAG_COUNT}];
         movs r0,#1; str r0,[r5,#{DIAG_LAST_STATUS}];
         {c('r1', MS_CLOCK)} ldr r1,[r1]; str r1,[r5,#{DIAG_LAST_MS}];
         movs r0,#1; b unlock;
 
-        w_open_fail: ldr r0,[sp,#8]; cmp r0,#0; blt w_fail; {n(FD_CLOSE)}
         w_fail: movs r0,#2; str r0,[r5,#{DIAG_LAST_STATUS}]; movs r0,#0;
         unlock: movs r1,#0; dmb ish; str r1,[r5,#{DIAG_LOCK}];
         b out;
@@ -484,15 +559,17 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         done: pop {{r4,pc}};
     '''
 
-    # diag_on_error(): count error and immediately flush an ERR log line if DIAG_AUTO == 1.
+    # diag_on_error(r0=page): count the error, keep its code and page for every later line, and
+    # immediately flush an ERR log line if DIAG_AUTO == 1.
     code['diag_on_error'] = f'''
-        push {{r4,lr}};
+        push {{r4,r5,r6,lr}}; ldrh r5,[r0,#2];
         {call('get')} cmp r0,#0; beq done;
         {c('r1', diag_offset)} add r4,r0,r1;
+        ldr r1,[r0,#{RESULT}]; str r1,[r4,#{DIAG_ERR_CODE}]; str r5,[r4,#{DIAG_ERR_PAGE}];
         ldr r0,[r4,#{DIAG_ERR_COUNT}]; adds r0,#1; str r0,[r4,#{DIAG_ERR_COUNT}];
         ldr r0,[r4,#{DIAG_AUTO}]; cmp r0,#1; bne done;
         movs r0,#{TAG_ERR}; {call('diag_log_write')}
-        done: pop {{r4,pc}};
+        done: pop {{r4,r5,r6,pc}};
     '''
 
     # status_rows(r0=page_or_0): write the 8 visible rows starting at first_visible_row (page+24)
@@ -577,7 +654,10 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         b sa_done;
 
         sa_export:
+        {call('diag_exc_export')} mov r7,r0;
         movs r0,#{TAG_SNAP}; {call('diag_log_write')}
+        cmp r7,#0; bne sa_redraw;
+        {c('r1', diag_offset)} add r1,r5,r1; movs r0,#2; str r0,[r1,#{DIAG_LAST_STATUS}];
         b sa_redraw;
 
         sa_auto:
