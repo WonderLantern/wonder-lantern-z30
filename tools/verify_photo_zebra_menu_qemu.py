@@ -75,7 +75,7 @@ def main():
         s.input(int(sound['functions']['open'],16)&~1,[]);s.run_for(1)
         state=word(int(sound['state_anchor'],16));assert state
         root=state+sound['page_offsets']['955'];page=state+zebra['page_offset']
-        root_ids=sound['control_identifiers']['955'];ids=sound['control_identifiers']['963']
+        ids=sound['control_identifiers']['963']
         picker=report['features']['choice_picker'];chooser=state+picker['page_offset']
         assert current()==root
         frame('01-root')

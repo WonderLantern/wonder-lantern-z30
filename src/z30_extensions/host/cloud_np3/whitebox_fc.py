@@ -57,7 +57,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import struct
 import sys
@@ -878,7 +877,6 @@ def eval_clut65_tetra(clut65, coords: np.ndarray) -> np.ndarray:
     order = np.argsort(-f, axis=1)
     f_sorted = np.take_along_axis(f, order, axis=1)
     off = np.zeros((n, 4, 3), dtype=np.int64)
-    rows = np.arange(n)
     off[:, 1, order[:, 0]] = 1
     off[:, 2, order[:, 0]] = 1
     off[:, 2, order[:, 1]] = 1
@@ -1879,7 +1877,7 @@ def blender_tables(fc, coef, idx=14, order=(0, 1, 2), trace=None):
     M = tb.M
     T = tb.T
     X = tb.A
-    stale_sign1 = 8  # [rsp+0x68] holds the colour counter (8) on entry; branch 4 never writes it
+    # [rsp+0x68] holds the colour counter (8) on entry; branch 4 never writes it
     out = [[0] * 32 for _ in range(6)]
     for i in range(32):
         a = A2[i]

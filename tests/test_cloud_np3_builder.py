@@ -3,14 +3,10 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Tests for the standalone Cloud Color (.NP3 -> 1 KiB Direct-ISP .YF4) builder module."""
 import math
-import re
-import shutil
 import struct
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import numpy as np
 

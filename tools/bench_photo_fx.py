@@ -13,7 +13,7 @@ from pathlib import Path
 from capstone import CS_ARCH_ARM, CS_MODE_THUMB, Cs
 from unicorn import UC_ARCH_ARM, UC_HOOK_BLOCK, UC_HOOK_CODE, UC_MODE_THUMB, Uc
 from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0,
-                               UC_ARM_REG_R2, UC_ARM_REG_SP)
+                               UC_ARM_REG_SP)
 from z30_extensions.assembly import assemble
 from z30_extensions.host import film_grain as grain_host
 
@@ -97,7 +97,7 @@ def run(code, state, plane, rows, layout, data=b'', pool_limit=1 << 30, faces=()
     def cp15(uc, addr, size, ops):
         w1, w2 = ops
         reg = UC_ARM_REG_R0 + (w2 >> 12)
-        crn, crm, op2 = w1 & 15, w2 & 15, (w2 >> 5) & 7
+        crn, crm = w1 & 15, w2 & 15
         if w1 & 0x10:
             uc.reg_write(reg, 1 if crn == 1 else 0 if crn == 2 else par[0])
         elif crn == 7 and crm == 8:

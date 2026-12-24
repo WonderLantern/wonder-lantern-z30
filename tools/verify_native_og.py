@@ -330,6 +330,7 @@ def verify(resident, patch, report):
     aspect = report.get('movie_aspect', report)
     assert aspect['coded'] == [W, H] and W * 2 == H * 3
     assert cw.TKHD_SITE not in {e.address for e in patch.edits}
+    flags = None                                        # stock tile list from the previous non-og pass
     for base in (0x8A000000, 0xC3430000):
         for preset, mode in ((0, 0), (3, 0), (1, 0), (2, 0), (None, 0), (3, 1)):
             h = machine(resident, patch, base)

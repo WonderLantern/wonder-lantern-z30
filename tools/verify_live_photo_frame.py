@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tools')]
 
-from replay_video_handoff import AUX, CTX, DST, FRONT, JOB, REQUEST, SRC, SUBMIT, Handoff
+from replay_video_handoff import AUX, CTX, DST, FRONT, REQUEST, SRC, SUBMIT, Handoff
 from z30_extensions.container import extract_eg
 from z30_extensions.features.research import live_photo as lp
 from z30_extensions.plan import Plan

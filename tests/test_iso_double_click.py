@@ -6,7 +6,6 @@ movie 0xC08). Presets, slots, and the shooting task's switch dequeue run in Unic
 patched image: the wrapped 0x102F1412 must hand back the same entry as stock, and the
 gesture must toggle only for two short presses on the shooting screen.
 """
-import re
 import struct
 import unittest
 from pathlib import Path

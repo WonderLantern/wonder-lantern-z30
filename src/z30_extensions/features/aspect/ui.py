@@ -4,7 +4,7 @@
 # See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Experimental native photo-aspect selector and grid reference-frame hook."""
 import struct
-from ...assembly import constant as c, invoke as n, assemble, jump
+from ...assembly import constant as c, invoke as n, jump
 from ..menu.page import ListPage, Option, Save, own_slots
 from .geometry import PROFILES, build_trial, preview_dimensions
 
