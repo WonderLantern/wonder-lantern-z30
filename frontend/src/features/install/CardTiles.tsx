@@ -9,7 +9,7 @@ import type { JSX } from 'react';
 import { t } from '../../i18n/i18n';
 import type { DriveInfo } from '../../bridge/types';
 
-export interface CardTilesProps {
+interface CardTilesProps {
   drives: DriveInfo[];
   /** 选中的卡（驱动器路径）；目标是本地文件夹或还没选时为 null */
   selected: string | null;

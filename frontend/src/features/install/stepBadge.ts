@@ -9,7 +9,7 @@ import { t } from '../../i18n/i18n';
 import type { CardStatus, InstallPhase } from '../../state/target';
 import type { SrcState } from '../../state/targetStore';
 
-export type BadgeTone = 'ok' | 'warn' | 'busy';
+type BadgeTone = 'ok' | 'warn' | 'busy';
 
 export interface Badge {
   text: string;

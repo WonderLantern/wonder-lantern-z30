@@ -9,12 +9,12 @@ import type { BuildOk, BuildResult, CardInfo, FeatureInfo } from '../../bridge/t
 import { t, tl } from '../../i18n/i18n';
 import { joinPath, type InstallPhase } from '../../state/target';
 
-export type PanelMoment = 'plan' | 'progress' | 'done';
-export type PanelButtonKind = 'loader' | 'continue' | 'patch' | 'open-folder';
+type PanelMoment = 'plan' | 'progress' | 'done';
+type PanelButtonKind = 'loader' | 'continue' | 'patch' | 'open-folder';
 export interface PanelStep { state: 'done' | 'cur' | 'todo'; label: string }
-export interface PanelButton { kind: PanelButtonKind; label: string; folder?: string }
+interface PanelButton { kind: PanelButtonKind; label: string; folder?: string }
 /** 卡上现状两行的值；进度时刻与完成时刻没有这一块（null）。 */
-export interface PanelCard { loader: string; loaderWarn: boolean; features: string }
+interface PanelCard { loader: string; loaderWarn: boolean; features: string }
 export interface PanelView {
   moment: PanelMoment;
   /** 面板标题：这次会做什么 / 安装进度 */

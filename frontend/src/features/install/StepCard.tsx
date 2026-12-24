@@ -10,9 +10,9 @@ import type { JSX, ReactNode } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import type { Badge } from './stepBadge';
 
-export type StepState = 'done' | 'active' | 'locked';
+type StepState = 'done' | 'active' | 'locked';
 
-export interface StepCardProps {
+interface StepCardProps {
   /** 序号 1–3 */
   n: number;
   state: StepState;
