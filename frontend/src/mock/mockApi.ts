@@ -10,7 +10,8 @@
    patch-update state), #mock+badsrc fails the firmware check (download-entry
    screenshots), #mock+noloader keeps the card always reading as loader-less
    (moment-② continue is refused), #mock+np3fill pre-fills cloud slots B01/B02,
-   #mock+np3files makes the file picker offer three canned .NP3 files. */
+   #mock+np3files makes the file picker offer three canned .NP3 files,
+   #mock+sndfill pre-fills three shutter-sound slots. */
 import type { BuilderBridge } from '../bridge/api';
 import type { ApiReply, CardInfo, Settings, VersionSel, VersionStatus } from '../bridge/types';
 
@@ -19,6 +20,7 @@ export interface Scenarios {
   overflow: boolean;
   access: boolean;
   sound: boolean;
+  sndfill: boolean;
   ran: boolean;
   done: boolean;
   badsrc: boolean;
@@ -35,6 +37,7 @@ export function parseScenarios(hash: string, search: string): Scenarios {
     overflow: /overflow/.test(all),
     access: /access/.test(all),
     sound: /sound/.test(all),
+    sndfill: /sndfill/.test(all),
     ran: /ran/.test(all),
     done: /done/.test(all),
     badsrc: /badsrc/.test(all),
@@ -107,6 +110,24 @@ export function createMockApi(): BuilderBridge {
   }
   const np3SlotsReply = (): { slot: number; rel: string; exists: boolean; bytes: number; title: string; valid: boolean; isp_only: boolean }[] =>
     np3Slots.map(s => ({ ...s }));
+  // Shutter-sound card state: the five slots the page reads through
+  // inspect_sound_slots and mutates through save_sound (+sndfill pre-fills
+  // the root shutter sound and slots 1/4 so the "on card" state is visible
+  // without a write).
+  const emptySoundSlots = (): { slot: string; exists: boolean; duration_ms?: number }[] =>
+    ['root', '1', '2', '3', '4'].map(slot => ({ slot, exists: false }));
+  let soundSlots = emptySoundSlots();
+  if (sc.sndfill) {
+    soundSlots = soundSlots.map(s => {
+      if (s.slot === 'root') return { slot: s.slot, exists: true, duration_ms: 900 };
+      if (s.slot === '1') return { slot: s.slot, exists: true, duration_ms: 1000 };
+      if (s.slot === '4') return { slot: s.slot, exists: true, duration_ms: 600 };
+      return s;
+    });
+  }
+  const soundSlotsReply = (): { slot: string; exists: boolean; duration_ms?: number }[] =>
+    soundSlots.map(s => ({ ...s }));
+  const soundRel = (slot: string): string => (slot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${slot}.WAV`);
   const cardInfo = (): CardInfo => {
     // +noloader：无论加载器是否已生成，卡上始终读不到加载记录（时刻②点「继续」被拦下）。
     if (sc.noloader) {
@@ -152,9 +173,22 @@ export function createMockApi(): BuilderBridge {
       return { ok: true, folder: 'E:\\', files: [m === 'loader' ? 'E:\\EG209020.BIN' : 'E:\\Z30\\WL.PATCH'], resident_id: '0xf9eb127c', patch_bytes: 409864 };
     },
     example_sound: () => (sc.sound ? { ok: true, name: '示例 1.wav', data_b64: exampleWavB64() } : { ok: false }),
-    save_sound: (...args) => (sc.sound
-      ? { ok: true, folder: String(args[0] ?? ''), file: 'SND00001.WAV', rel: 'SND00001.WAV', bytes: 8044, samples: 4000, duration_ms: 500 }
-      : { ok: false, key: 'sound_failed', detail: 'preview' }),
+    save_sound: (...args) => {
+      if (!sc.sound) return { ok: false, key: 'sound_failed', detail: 'preview' };
+      const slot = String(args[1] ?? '');
+      const rel = soundRel(slot);
+      soundSlots = soundSlots.map(s => (s.slot === slot ? { slot: s.slot, exists: true, duration_ms: 500 } : s));
+      return { ok: true, folder: String(args[0] ?? ''), file: rel, rel, bytes: 8044, samples: 4000, duration_ms: 500 };
+    },
+    inspect_sound_slots: f => (f
+      ? { ok: true, folder: String(f), sound_slots: soundSlotsReply() }
+      : { ok: false, sound_slots: [] }),
+    read_sound: (...args) => {
+      const slot = String(args[1] ?? '');
+      const info = soundSlots.find(s => s.slot === slot);
+      if (!info?.exists) return { ok: false, key: 'sound_missing' };
+      return { ok: true, folder: String(args[0] ?? ''), rel: soundRel(slot), duration_ms: info.duration_ms, data_b64: exampleWavB64() };
+    },
     // A 2^3 grid: warm, slightly faded.
     preview_lut: () => {
       const warm = [255, 240, 205];

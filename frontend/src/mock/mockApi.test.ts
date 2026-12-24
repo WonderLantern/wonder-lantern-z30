@@ -30,13 +30,13 @@ test('默认场景：inspect_card E:\\ 返回时刻①未安装且 16 个空 NP3
 });
 
 test('parseScenarios 从 hash 与 search 识别旗标', () => {
-  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: true, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('#mock+done+badsrc', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: false, done: true, badsrc: true, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('#mock+noloader', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: true });
-  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
+  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
+  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
+  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
+  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: true, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
+  expect(parseScenarios('#mock+done+badsrc', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: true, badsrc: true, np3fill: false, np3files: false, noloader: false });
+  expect(parseScenarios('#mock+noloader', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: true });
+  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
 });
 
 test('+ran 场景：卡上返回 WL.LOG 相机运行记录', async () => {
@@ -214,4 +214,29 @@ test('noloader 场景：生成加载器后卡上仍读不到加载记录（时�
   const api = createMockApi();
   await expect(api.call('build', ['loader'])).resolves.toMatchObject({ ok: true });
   expect(asRec(await api.call('inspect_card', ['E:\\']))).toMatchObject({ source: 'none' });
+});
+
+test('parseScenarios 识别 sndfill（不含 sound）', () => {
+  expect(parseScenarios('#mock+sndfill', '')).toMatchObject({ sndfill: true, sound: false });
+  expect(parseScenarios('', '?wl=mock+sound')).toMatchObject({ sndfill: false });
+});
+
+test('sndfill 场景：主快门声、位置 1、4 已有；read_sound 回 WAV，空位置回 sound_missing', async () => {
+  window.location.hash = '#mock+sndfill';
+  const api = createMockApi();
+  const slots = asRec(await api.call('inspect_sound_slots', ['E:\\'])).sound_slots as { slot: string; exists: boolean; duration_ms?: number }[];
+  expect(slots.filter(s => s.exists).map(s => [s.slot, s.duration_ms])).toEqual([['root', 900], ['1', 1000], ['4', 600]]);
+  await expect(api.call('read_sound', ['E:\\', 1])).resolves.toMatchObject({ ok: true, rel: 'SHUTTER/1.WAV', duration_ms: 1000 });
+  await expect(api.call('read_sound', ['E:\\', '3'])).resolves.toEqual({ ok: false, key: 'sound_missing' });
+  await expect(api.call('inspect_sound_slots', [''])).resolves.toEqual({ ok: false, sound_slots: [] });
+});
+
+test('写入后位置表更新：save_sound 成功的位置变为已有，回复带卡上相对路径', async () => {
+  window.location.hash = '#mock+sound';
+  const api = createMockApi();
+  const wav = asRec(await api.call('example_sound', [0])).data_b64 as string;
+  const sv = asRec(await api.call('save_sound', ['E:\\', 1, wav, false]));
+  expect(sv).toMatchObject({ ok: true, folder: 'E:\\', rel: 'SHUTTER/1.WAV', duration_ms: 500, bytes: 8044 });
+  const slots = asRec(await api.call('inspect_sound_slots', ['E:\\'])).sound_slots as { slot: string; exists: boolean }[];
+  expect(slots.filter(s => s.exists).map(s => s.slot)).toEqual(['1']);
 });
