@@ -34,7 +34,7 @@ test('四个标签页可切换', async ({ page }) => {
   await page.getByRole('tab', { name: '云创色彩' }).click()
   await expect(page.getByText('选择配方', { exact: true })).toBeVisible()
   await page.getByRole('tab', { name: '快门声音' }).click()
-  await expect(vis(page.getByRole('button', { name: '导出快门声音' }))).toBeVisible()
+  await expect(vis(page.getByRole('button', { name: '写入「主快门声」' }))).toBeVisible()
 })
 
 test('不带 mock 时不落假数据', async ({ page }) => {
@@ -89,7 +89,8 @@ test('快门声音页冒烟', async ({ page }) => {
   await openApp(page, '#mock')
   await page.getByRole('tab', { name: '快门声音' }).click()
   await expect(page.getByText('示例：')).toBeVisible()
-  await expect(vis(page.getByRole('button', { name: '导出快门声音' }))).toBeDisabled()
+  await expect(vis(page.getByRole('button', { name: '写入「主快门声」' }))).toBeDisabled()
+  await expect(page.locator('.snd-tiles > .snd-tile')).toHaveCount(5)
   for (const n of ['1', '2', '3', '4']) {
     await expect(page.getByRole('button', { name: n, exact: true })).toBeVisible()
   }
@@ -188,7 +189,7 @@ test('快门声音示例与导出成功反馈', async ({ page }) => {
   await page.getByRole('tab', { name: '快门声音' }).click()
   await page.getByRole('button', { name: '1', exact: true }).click()
   await expect(page.getByText(/示例 1\.wav/)).toBeVisible()
-  await vis(page.getByRole('button', { name: '导出快门声音' })).click()
+  await vis(page.getByRole('button', { name: '写入「主快门声」' })).click()
   await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '打开文件夹' }))).toBeEnabled()
 })

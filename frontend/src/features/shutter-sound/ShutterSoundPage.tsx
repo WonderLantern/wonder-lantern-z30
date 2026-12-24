@@ -2,9 +2,12 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 快门声音页（Task 11，旧 page.html 标记 369–396 + wireSound/renderSound/
-   exportSound 语义替代）：示例或拖入音频 → 波形选区（1.08 s 上限）→ 渲染
-   8 kHz PCM 写入 SHUTTER 槽位。页面常驻隐藏挂载；进入页面不做卡片检查
-   （旧 setActivePage 的 sound 分支无检查），全部交互由用户事件驱动。 */
+   exportSound 语义替代）：音频管线语义不变（示例或拖入音频 → 波形选区
+   1.08 s 上限 → 渲染 8 kHz PCM 写入卡上快门声音槽位），版式按定稿原型
+   重排为三段：上方两栏（制作卡：拖入区 / 波形 / 控制行；试听卡：试听 /
+   已选长度 / 示例），下方写入卡（位置行 + 五个位置格子 + 结果面板）。
+   页面常驻隐藏挂载；进入页面不做卡片检查（旧 setActivePage 的 sound 分支
+   无检查），全部交互由用户事件驱动。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { callApi, msgOf, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply } from '../../bridge/types';
@@ -20,10 +23,11 @@ import {
   MAX_SND_DUR,
   renderPcm,
   autoTrimSelection,
-  SOUND_SLOTS,
   sndRel,
   type SoundSlotId,
 } from './pcm';
+import { SndSlotTiles } from './SndSlotTiles';
+import { slotTitle } from './soundState';
 
 interface SoundReply {
   ok: boolean;
@@ -382,129 +386,138 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
   const res = asSoundResult(result);
   const local = !tgt.drives.some(d => d.path === page.out);
   const steps = tl(local ? 'next_sound_local' : 'next_sound');
+  const len = Math.min(MAX_SND_DUR, Math.max(0, sel.end - sel.start)).toFixed(2);
 
   return (
-    <>
-      <div className="panel">
-        <input
-          ref={fileRef}
-          type="file"
-          accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.opus,.webm"
-          hidden
-          onChange={e => {
-            void pickFile(e.target.files?.[0]);
-            e.target.value = '';
-          }}
-        />
-        <div
-          className={drag ? 'dropzone drag' : 'dropzone'}
-          onClick={() => fileRef.current?.click()}
-          onDragOver={e => {
-            e.preventDefault();
-            setDrag(true);
-          }}
-          onDragLeave={() => setDrag(false)}
-          onDrop={e => {
-            e.preventDefault();
-            setDrag(false);
-            void pickFile(e.dataTransfer?.files?.[0]);
-          }}
-        >
-          <b>{t('snd_drop')}</b>
-          <div className="faint">
-            {error ? (
-              <span className="badc">{t('snd_err', { d: error })}</span>
-            ) : sndBuf ? (
-              t('snd_loaded', { name, dur: sndBuf.duration.toFixed(2) })
-            ) : null}
+    <div className="snd-page">
+      <div className="snd-cols">
+        <section className="panel snd-make">
+          <div className="snd-ch">
+            <b>{t('snd_make_head')}</b>
+            <span className={error ? 'note badc' : 'note'}>
+              {error ? t('snd_err', { d: error }) : sndBuf ? t('snd_loaded', { name, dur: sndBuf.duration.toFixed(2) }) : ''}
+            </span>
           </div>
-        </div>
-        <div className="row mt">
-          <span className="muted">{t('snd_examples')}</span>
-          {[1, 2, 3, 4].map(n => (
-            <button key={n} type="button" className="btn sm" onClick={() => void loadExample(n)}>
-              {n}
-            </button>
-          ))}
-        </div>
-        <div className="wave">
-          <canvas
-            ref={canvasRef}
-            data-testid="wave-canvas"
-            onPointerDown={onCanvasPointerDown}
-            onPointerMove={onCanvasPointerMove}
-            onPointerUp={onCanvasPointerEnd}
-            onPointerCancel={onCanvasPointerEnd}
+          <input
+            ref={fileRef}
+            type="file"
+            accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.opus,.webm"
+            hidden
+            onChange={e => {
+              void pickFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
           />
-          <div className="we" style={{ display: sndBuf ? 'none' : 'flex' }}>—</div>
-        </div>
-        <div className="row mt">
-          <button type="button" className="btn sm" disabled={!sndBuf} onClick={() => void preview('8k')}>{t('snd_play')}</button>
-          <button type="button" className="btn sm" disabled={!sndBuf} onClick={() => void preview('orig')}>{t('snd_orig')}</button>
-          <button type="button" className="btn sm" disabled={!sndBuf} onClick={autoTrim}>{t('snd_trim')}</button>
-          <span className="sp" />
-          <span className="mono">
-            {sndBuf ? t('snd_stats', { dur: Math.min(MAX_SND_DUR, Math.max(0, sel.end - sel.start)).toFixed(2) }) : ''}
-            {clipped ? <span className="warnc">{t('snd_clip')}</span> : null}
-          </span>
-        </div>
-        <div className="row mt">
-          <label className="toggle">
-            <input type="checkbox" checked={norm} onChange={e => { setNorm(e.target.checked); setClipped(false); }} />
-            <span>{t('snd_norm')}</span>
-          </label>
-          <label className="toggle">
-            <input type="checkbox" checked={fade} onChange={e => { setFade(e.target.checked); setClipped(false); }} />
-            <span>{t('snd_fade')}</span>
-          </label>
-          <label className="toggle">
-            <span>{t('snd_gain')}</span>
-            <input
-              type="range"
-              min={-12}
-              max={12}
-              step={0.5}
-              value={gainDb}
-              onChange={e => { setGainDb(parseFloat(e.target.value) || 0); setClipped(false); }}
+          <div
+            className={drag ? 'snd-drop drag' : 'snd-drop'}
+            onClick={() => fileRef.current?.click()}
+            onDragOver={e => {
+              e.preventDefault();
+              setDrag(true);
+            }}
+            onDragLeave={() => setDrag(false)}
+            onDrop={e => {
+              e.preventDefault();
+              setDrag(false);
+              void pickFile(e.dataTransfer?.files?.[0]);
+            }}
+          >
+            {t('snd_drop')}
+          </div>
+          <div className="snd-wave">
+            <canvas
+              ref={canvasRef}
+              data-testid="wave-canvas"
+              onPointerDown={onCanvasPointerDown}
+              onPointerMove={onCanvasPointerMove}
+              onPointerUp={onCanvasPointerEnd}
+              onPointerCancel={onCanvasPointerEnd}
             />
-            <span className="mono" data-testid="gain-value">{`${gainDb > 0 ? '+' : ''}${gainDb} dB`}</span>
-          </label>
-        </div>
+            {sndBuf ? null : <div className="we">—</div>}
+          </div>
+          <div className="row snd-ctl">
+            <button type="button" className="btn sm" disabled={!sndBuf} onClick={autoTrim}>{t('snd_trim')}</button>
+            <label className="wl-tgl">
+              <input type="checkbox" checked={norm} onChange={e => { setNorm(e.target.checked); setClipped(false); }} />
+              <span>{t('snd_norm')}</span>
+            </label>
+            <label className="wl-tgl">
+              <input type="checkbox" checked={fade} onChange={e => { setFade(e.target.checked); setClipped(false); }} />
+              <span>{t('snd_fade')}</span>
+            </label>
+            <label className="snd-gain">
+              <span>{t('snd_gain')}</span>
+              <input
+                type="range"
+                min={-12}
+                max={12}
+                step={0.5}
+                value={gainDb}
+                onChange={e => { setGainDb(parseFloat(e.target.value) || 0); setClipped(false); }}
+              />
+              <span className="mono" data-testid="gain-value">{`${gainDb > 0 ? '+' : ''}${gainDb} dB`}</span>
+            </label>
+          </div>
+          <div className="note snd-hint">{t('snd_drag_hint')}</div>
+        </section>
+        <section className="panel snd-listen">
+          <div className="snd-ch"><b>{t('snd_listen_head')}</b></div>
+          <div className="row">
+            <button type="button" className="btn pri snd-play" disabled={!sndBuf} onClick={() => void preview('8k')}>{t('snd_play')}</button>
+            <button type="button" className="btn snd-play" disabled={!sndBuf} onClick={() => void preview('orig')}>{t('snd_orig')}</button>
+          </div>
+          <div className="note">{t('snd_listen_note')}</div>
+          <hr className="snd-hr" />
+          <div className="snd-kv">
+            <span className="note">{t('snd_len')}</span>
+            <b className="snd-len" data-testid="snd-len">
+              {sndBuf ? `${len} s` : '—'}
+              <span className="note"> {t('snd_len_cap')}</span>
+            </b>
+            {clipped ? <span className="warnc">{t('snd_clip')}</span> : null}
+          </div>
+          <div className="snd-kv">
+            <span className="note">{t('snd_examples')}</span>
+            <span className="snd-ex">
+              {[1, 2, 3, 4].map(n => (
+                <button key={n} type="button" className="btn sm" onClick={() => void loadExample(n)}>
+                  {n}
+                </button>
+              ))}
+            </span>
+          </div>
+        </section>
       </div>
-      <div className="panel">
-        <h2>{t('snd_where')}</h2>
-        <TargetCard
-          page="sound"
-          drives={tgt.drives}
-          out={page.out}
-          onSelectDrive={v => {
-            if (v !== '') {
-              setCustomFolder('sound', v);
-              return;
-            }
-            setCustomFolder('sound', tgt.outputs ? tgt.outputs.sound || '' : '');
-          }}
-          onBrowse={() => {
-            void (async () => {
-              const p = await bridge.choose_folder(page.out);
-              if (!p) return;
-              setCustomFolder('sound', p);
-            })();
-          }}
-        />
-        {tgt.drives.length === 0 ? <div className="faint mt">{t('no_card_tab')}</div> : null}
-        <div className="slots mt" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
-          {SOUND_SLOTS.map(([id, fn]) => (
-            <button key={id} type="button" className={slot === id ? 'slot on' : 'slot'} onClick={() => setSlot(id)}>
-              {fn}
-            </button>
-          ))}
-        </div>
-        <div className="build-bar">
-          <span className="target-line">{page.out ? t('to', { p: joinPath(page.out, sndRel(slot)) }) : ''}</span>
+      <section className="panel snd-target">
+        <div className="snd-trow">
+          <span className="lab">{t('snd_where')}</span>
+          <TargetCard
+            page="sound"
+            drives={tgt.drives}
+            out={page.out}
+            busy={saving}
+            onSelectDrive={v => {
+              if (v !== '') {
+                setCustomFolder('sound', v);
+                return;
+              }
+              setCustomFolder('sound', tgt.outputs ? tgt.outputs.sound || '' : '');
+            }}
+            onBrowse={() => {
+              void (async () => {
+                const p = await bridge.choose_folder(page.out);
+                if (!p) return;
+                setCustomFolder('sound', p);
+              })();
+            }}
+          />
+          {page.out ? <code className="snd-path" data-testid="sound-target-path">{joinPath(page.out, sndRel(slot))}</code> : null}
+          <span className="note">{t('snd_slot_hint')}</span>
+          <span className="sp" />
           <button
             type="button"
             className="go"
+            data-testid="sound-write"
             disabled={!sndBuf || saving || !page.out}
             onClick={() => void exportSound(false)}
           >
@@ -514,10 +527,12 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
                 {t('saving')}
               </>
             ) : (
-              t('go_sound')
+              t('snd_write_slot', { t: slotTitle(slot) })
             )}
           </button>
         </div>
+        {tgt.drives.length === 0 ? <div className="faint">{t('no_card_tab')}</div> : null}
+        <SndSlotTiles selected={slot} busy={saving} onSelect={setSlot} />
         {result ? (
           res.ok ? (
             <div className="result ok">
@@ -554,7 +569,7 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
             </div>
           )
         ) : null}
-      </div>
-    </>
+      </section>
+    </div>
   );
 }

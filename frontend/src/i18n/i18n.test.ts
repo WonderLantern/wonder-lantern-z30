@@ -20,7 +20,7 @@ test('zh/en 键集合与类型完全对等', () => {
 test('抽查逐字文案', () => {
   setLang('zh');
   expect(t('tab_np3')).toBe('云创色彩');
-  expect(t('go_sound')).toBe('导出快门声音');
+  expect(t('snd_write_slot', { t: '主快门声' })).toBe('写入「主快门声」');
   expect(tl('next_sound')).toHaveLength(1);
   expect(tl('next_sound')[0].startsWith('相机：扩展菜单')).toBe(true);
   setLang('en');
