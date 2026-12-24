@@ -3,7 +3,7 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-import { openApp } from './helpers'
+import { openApp, tracks, xOver } from './helpers'
 
 const GUI_VIEWPORT = { width: 1084, height: 761 } as const
 const GUI_MIN_VIEWPORT = { width: 804, height: 561 } as const
@@ -20,8 +20,6 @@ const cell = (page: Page, n: number): Locator => page.locator('.np3-ss-cell').nt
 const tileOf = (page: Page, name: string): Locator => page.locator('.np3-tile', { hasText: name })
 const writeBtn = (page: Page): Locator => page.getByRole('button', { name: /^写入/ })
 const foot = (page: Page): Locator => page.locator('.np3-foot span').first()
-const xOver = (page: Page, sel: string): Promise<number> => page.locator(sel).evaluate(el => el.scrollWidth - el.clientWidth)
-const tracks = (page: Page, sel: string): Promise<number> => page.locator(sel).evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
 
 test('① 选内置配方 → B01 新写入 → 写入成功 → 卡上已有', async ({ page }) => {
   await openNp3(page, '#mock')

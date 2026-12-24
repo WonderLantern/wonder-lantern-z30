@@ -3,7 +3,7 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-import { PAGE_URL, openApp } from './helpers'
+import { openApp, PAGE_URL, tracks, xOver } from './helpers'
 
 // 断言一律落在用户可见行为上（可见文案、可点按钮、画布像素），选择器优先
 // accessible name / role；画布类控件用 data-testid。四个页面常驻挂载
@@ -205,4 +205,32 @@ test('预览分隔条支持键盘左右微调', async ({ page }) => {
   await handle.focus()
   await page.keyboard.press('ArrowLeft')
   await expect(handle).toHaveAttribute('aria-valuenow', '48')
+})
+
+test('快门声音页显示卡上已有的位置，写入后状态刷新', async ({ page }) => {
+  await openApp(page, '#mock+sound+sndfill')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await expect(page.getByTestId('snd-tile-root')).toContainText('本次写入（替换原有的 0.9 s）')
+  await expect(page.getByTestId('snd-tile-1')).toContainText('已有 · 1.0 s')
+  await expect(page.getByTestId('snd-tile-3')).toContainText('空')
+  await expect(page.getByTestId('snd-tile-1').getByRole('button', { name: '试听卡上的「快门声 1」' })).toBeVisible()
+  await expect(page.getByTestId('snd-tile-3').getByRole('button')).toHaveCount(0)
+  await page.getByRole('button', { name: '1', exact: true }).click()
+  await expect(page.getByText(/示例 1\.wav/)).toBeVisible()
+  await vis(page.getByRole('button', { name: '写入「主快门声」' })).click()
+  await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
+  await expect(page.getByTestId('snd-tile-root')).toContainText('本次写入（替换原有的 0.5 s）')
+})
+
+test('快门声音页最小窗口（视口 804×561）：单栏、无横向溢出、五个位置仍一行', async ({ page }) => {
+  await page.setViewportSize({ width: 804, height: 561 })
+  await openApp(page, '#mock+sound+sndfill')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await expect(page.getByTestId('snd-tile-1')).toContainText('已有 · 1.0 s')
+  expect(await tracks(page, '.snd-cols')).toBe(1)
+  for (const sel of ['html', '.snd-page', '.panel.snd-make', '.panel.snd-listen', '.panel.snd-target', '.snd-tiles']) {
+    expect(await xOver(page, sel), sel).toBeLessThanOrEqual(0)
+  }
+  expect(await tracks(page, '.snd-tiles')).toBe(5)
+  await expect(page.getByRole('button', { name: '写入「主快门声」' })).toBeVisible()
 })

@@ -20,3 +20,8 @@ export async function openApp(page: Page, hash?: string): Promise<Page> {
   await page.goto(url.href)
   return page
 }
+
+// 窄窗口断言的两个公共量：横向溢出像素（≤0 = 不溢出）与网格列数。
+// 原在 cloud-color.spec.ts 内联，快门声音页窄窗口用例也用到后上提至此。
+export const xOver = (page: Page, sel: string): Promise<number> => page.locator(sel).evaluate(el => el.scrollWidth - el.clientWidth)
+export const tracks = (page: Page, sel: string): Promise<number> => page.locator(sel).evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)

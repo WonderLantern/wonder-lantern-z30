@@ -6,7 +6,7 @@
    在格子内（button 不可嵌套）；Enter / Space 选中（Space 阻止页面滚动），
    aria-pressed 标单选；写入进行中格子不可切换。canRead 且卡上已有的格子
    底部有试听按钮（裁定 1：含当前选中的格子——替换前试听最合理），点击
-   stopPropagation 不触发选中。 */
+   stopPropagation 不触发选中；播放中的按钮文字与无障碍名同为「停止」。 */
 
 import type { JSX, KeyboardEvent } from 'react';
 import { t } from '../../i18n/i18n';
@@ -65,7 +65,7 @@ export function SndSlotTiles(props: SndSlotTilesProps): JSX.Element {
             <span className='note'>{noteText(tileState(props.slots ?? [], id, on))}</span>
             {readable && (
               <button type='button' className={props.playing === id ? 'btn sm snd-try on' : 'btn sm snd-try'}
-                aria-label={t('snd_try_aria', { t: slotTitle(id) })} disabled={props.busy}
+                aria-label={props.playing === id ? t('stop') : t('snd_try_aria', { t: slotTitle(id) })} disabled={props.busy}
                 onClick={e => { e.stopPropagation(); props.onPlay?.(id); }}>
                 {props.playing === id ? t('stop') : t('snd_try')}
               </button>
