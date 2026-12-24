@@ -65,7 +65,7 @@ jobs:
     outputs:
       skip: ${{ steps.look.outputs.skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
       - name: Look for a passed run of this commit
@@ -93,7 +93,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
 
@@ -160,7 +160,7 @@ jobs:
         shell: pwsh
     steps:
       # The release's own code: the tag, also on manual runs that name one.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
           # A builder release names the firmware tag its bundled code is at, if any (git describe).
