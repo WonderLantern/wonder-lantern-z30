@@ -24,7 +24,7 @@ from pathlib import Path
 from . import PROTOCOL, macos, repo
 
 PAGE = 'page.html'
-SAMPLES = ('temple', 'flower')            # samples/NAME.jpg, credits in THIRD_PARTY_NOTICES.md
+SAMPLES_FILE = 'manifest.json'    # samples/manifest.json lists samples/NAME.jpg in display order (first = the default preview photo); credits in THIRD_PARTY_NOTICES.md
 SOURCE_NAME = 'Z_30_0120.bin'
 BUILDER_VERSION_FILE = 'builder_version.txt'    # the builder's own version (wl_builder.VERSION, builder-vX.Y.Z)
 CODE_VERSION_FILE = 'code_version.txt'          # the firmware code bundled with it (vX.Y.Z or a commit)
@@ -32,6 +32,15 @@ WORKER_FLAG = '--wl-worker'
 WORKER_START_TIMEOUT = 120
 FAT_FILESYSTEMS = frozenset({'FAT', 'FAT12', 'FAT16', 'FAT32', 'VFAT', 'MSDOS'})
 SYSTEM_CA_BUNDLE = '/etc/ssl/cert.pem'   # the system trust store on macOS
+
+
+def sample_ids():
+    """The ids of the bundled preview photos in display order (samples/manifest.json; the first one is the default)."""
+    try:
+        entries = json.loads(files('wl_builder').joinpath('samples', SAMPLES_FILE).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    return [e['id'] for e in entries if isinstance(e, dict) and isinstance(e.get('id'), str)]
 
 
 # ---------------------------------------------------------------- settings
@@ -681,7 +690,7 @@ class Api:
     def sample_images(self):
         """The bundled photos of the effect preview, as data URLs (the page has no base URL to load from)."""
         found = []
-        for name in SAMPLES:
+        for name in sample_ids():
             try:
                 data = files('wl_builder').joinpath('samples', f'{name}.jpg').read_bytes()
             except OSError:

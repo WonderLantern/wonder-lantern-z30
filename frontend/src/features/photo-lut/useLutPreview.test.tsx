@@ -11,6 +11,20 @@ import type { BuiltinLut } from '../../bridge/types';
 import type { PixSrc, PvGrid } from '../preview/pv';
 import { thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
 
+// jsdom 解码不了真实图片：仅替换 loadPhotoPixels（url 以 "ok:" 开头则成功，
+// 否则按解码失败抛出），chartPixels / cropSmall / applyLutToPixels 仍用真实现。
+vi.mock('../preview/pv', async importOriginal => {
+  const actual = await importOriginal<typeof import('../preview/pv')>();
+  return {
+    ...actual,
+    loadPhotoPixels: vi.fn(async (id: string, url: string) => {
+      if (!url.startsWith('ok:')) throw new Error('decode failed');
+      const src: PixSrc = { w: 300, h: 200, data: new Uint8ClampedArray(300 * 200 * 4).fill(9) };
+      return { id, src, small: { w: 192, h: 128, data: new Uint8ClampedArray(192 * 128 * 4) } };
+    }),
+  };
+});
+
 const LUTS: BuiltinLut[] = [
   { id: 'p1', zh: '预设1', en: 'Preset 1', title: 'preset1', size: 33 },
   { id: 'p2', zh: '预设2', en: 'Preset 2', title: 'preset2', size: 33 },
@@ -71,7 +85,6 @@ test('无样图时回落合成色卡底图并顺序取回每个预设的网格',
   const calls: Call[] = [];
   const bridge = baseBridge((method, args) => {
     calls.push({ method, args });
-    if (method === 'sample_images') return [];
     if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64 };
     return null;
   });
@@ -94,7 +107,6 @@ test('无样图时回落合成色卡底图并顺序取回每个预设的网格',
 
 test('preview_lut 失败的项记 error 占位且不阻塞其余项', async () => {
   const bridge = baseBridge((method, args) => {
-    if (method === 'sample_images') return [];
     if (method === 'preview_lut' && args?.[1] === 'p2') return { ok: false };
     if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64 };
     return null;
@@ -109,7 +121,6 @@ test('preview_lut 失败的项记 error 占位且不阻塞其余项', async () =
 
 test('focusList 变化只补取新增项，已有缓存不重复调用', async () => {
   const bridge = baseBridge(method => {
-    if (method === 'sample_images') return [];
     if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64 };
     return null;
   });
@@ -120,7 +131,7 @@ test('focusList 变化只补取新增项，已有缓存不重复调用', async (
   await waitFor(() => expect(result.current.grids.get('b:p2')).toBeDefined());
   rerender({ list: FOCUS });
   await waitFor(() => expect(result.current.grids.get('b:p3')).toBeDefined());
-  expect(bridge.call).toHaveBeenCalledTimes(4); // sample_images + 3×preview_lut（各恰一次）
+  expect(bridge.call).toHaveBeenCalledTimes(3); // 3×preview_lut（各恰一次）；样图走 bridge.sample_images 不经 call
 });
 
 test('换列表重跑时在途请求的回复仍落缓存并被后续快照带上（in-flight 竞态不缺图）', async () => {
@@ -128,7 +139,6 @@ test('换列表重跑时在途请求的回复仍落缓存并被后续快照带�
   const pending = new Map<string, (r: unknown) => void>();
   const bridge = baseBridge((method, args) => {
     calls.push({ method, args });
-    if (method === 'sample_images') return [];
     if (method === 'preview_lut') {
       return new Promise(res => { pending.set(String(args?.[1]), res); });
     }
@@ -167,7 +177,7 @@ test('换列表重跑时在途请求的回复仍落缓存并被后续快照带�
 });
 
 test('loadOwn 成功替换底图，own 照片像素成为 photo', async () => {
-  const bridge = baseBridge(method => (method === 'sample_images' ? [] : null));
+  const bridge = baseBridge();
   setBridgeForTesting(bridge);
   const own: PixSrc = { w: 80, h: 60, data: new Uint8ClampedArray(80 * 60 * 4).fill(200) };
   const { result } = renderHook(() => useLutPreview(FOCUS, true, async () => own));
@@ -180,7 +190,7 @@ test('loadOwn 成功替换底图，own 照片像素成为 photo', async () => {
 });
 
 test('loadOwn 失败置 ownBad 且保留原底图', async () => {
-  const bridge = baseBridge(method => (method === 'sample_images' ? [] : null));
+  const bridge = baseBridge();
   setBridgeForTesting(bridge);
   const { result } = renderHook(() => useLutPreview(FOCUS, true, async () => { throw new Error('bad file'); }));
   await waitFor(() => expect(result.current.photo?.w).toBe(640));
@@ -190,6 +200,22 @@ test('loadOwn 失败置 ownBad 且保留原底图', async () => {
   await waitFor(() => expect(result.current.ownBad).toBe(true));
   expect(result.current.photo?.w).toBe(640);
   expect(result.current.photo?.h).toBe(427);
+});
+
+test('底图取自 bridge.sample_images（窗口层方法），坏样图跳过、第一张可解码的成为默认照片', async () => {
+  const bridge = baseBridge(method => {
+    if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64 };
+    return { ok: false, key: 'no_version', _error: true };   // call 通道拿不到样图（真机语义）
+  });
+  bridge.sample_images = vi.fn(async () => [
+    { id: 'bad', url: 'bad:x' },
+    { id: 's1', url: 'ok:s1' },
+  ]);
+  setBridgeForTesting(bridge);
+  const { result } = renderHook(() => useLutPreview(FOCUS, true));
+  await waitFor(() => expect(result.current.photo).not.toBeNull());
+  expect(result.current.photo?.w).toBe(300);   // s1 的像素成为底图，而非色卡 640×427
+  expect(bridge.sample_images).toHaveBeenCalledTimes(1);
 });
 
 test('thumbPixels：无网格返回原图副本，有网格按 2³ 网格变色', () => {

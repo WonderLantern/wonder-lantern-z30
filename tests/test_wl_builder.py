@@ -810,8 +810,16 @@ class EffectPreviewTests(unittest.TestCase):
 
     def test_sample_photos_are_bundled(self):
         found = app.Api.sample_images(None)
-        self.assertEqual([s['id'] for s in found], list(app.SAMPLES))
+        self.assertEqual([s['id'] for s in found], ['1', '2', '3', '4'])   # manifest order; 1.jpg is the default photo
         self.assertTrue(all(s['url'].startswith('data:image/jpeg;base64,/9j/') for s in found))
+        self.assertTrue(all(len(s['url']) < 400_000 for s in found))                  # data URLs stay small for the page
+
+    def test_sample_manifest_lists_every_bundled_photo(self):
+        folder = Path(app.__file__).parent / 'samples'
+        listed = app.sample_ids()
+        bundled = {p.stem for p in folder.glob('*.jpg')}
+        self.assertEqual(bundled, set(listed))          # every photo is listed; every listing has a file
+        self.assertTrue(listed and listed[0] == '1')   # the first entry is the default preview photo
 
 
 
