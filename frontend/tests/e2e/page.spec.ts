@@ -195,7 +195,8 @@ test('有样图时预览底图是样图，不是合成色卡', async ({ page }) 
   }
 })
 
-test('带 hidden 的元素都不显示，空提示框不占画面', async ({ page }) => {
+test('带 hidden 的元素都不显示', async ({ page }) => {
+  // 旧页的全局提示框（#tip）在前端重构时随 tooltip 一并移除，此守卫只保留 hidden 行为。
   await openApp(page, '#mock')
   for (const tab of ['安装', '照片 LUT', '云创色彩', '快门声音']) {
     await page.getByRole('tab', { name: tab }).click()
@@ -203,13 +204,9 @@ test('带 hidden 的元素都不显示，空提示框不占画面', async ({ pag
     const shown = await page.locator('[hidden]').evaluateAll(els =>
       els.filter(el => getComputedStyle(el).display !== 'none').map(el => el.outerHTML.slice(0, 120)))
     expect(shown, tab).toEqual([])
-    await expect(page.locator('#tip')).toBeHidden()
   }
   // 停止按钮仍在页面里，只是没有写入时不显示
   await expect(page.locator('.lut-page button[hidden]', { hasText: '停止' })).toHaveCount(1)
-  // 提示框有内容时照常显示
-  await page.locator('#tip').evaluate(el => { el.textContent = 'x' })
-  await expect(page.locator('#tip')).toBeVisible()
 })
 
 test('主题与语言切换', async ({ page }) => {
