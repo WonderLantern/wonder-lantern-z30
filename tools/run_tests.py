@@ -85,6 +85,12 @@ def run_module(module: str, verbose: bool, asm_cache: str = ''):
     env['PYTHONPATH'] = os.pathsep.join(p for p in (str(ROOT / 'src'), env.get('PYTHONPATH', '')) if p)
     if asm_cache and module != 'test_assembly_cache':
         env['WL_ASM_CACHE'] = asm_cache
+    # One BLAS thread per worker: numpy defaults to spawning one thread per core, so N
+    # parallel workers multiply into N*cores threads that spend most of their time
+    # contending (a ~12s numerical fit measured ~3.5 minutes under 6-way parallelism).
+    # Pinning each worker to a single thread keeps the jobs CPUs actually busy.
+    for var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+        env.setdefault(var, '1')
     proc = subprocess.run(
         cmd,
         cwd=ROOT,
