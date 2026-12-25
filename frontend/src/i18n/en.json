@@ -118,7 +118,7 @@
   "no_version": "Code version not ready",
   "lut_pick_head": "Choose LUT",
   "lut_builtin": "Built-in {n}",
-  "lut_cube": ".cube / .NP3 file",
+  "lut_cube": ".cube file",
   "lut_search_ph": "Search presets",
   "lut_search_none": "No matching presets",
   "lut_slots_cap": "The card's 16 slots after writing · yellow = this write",
@@ -151,11 +151,11 @@
   "lut_need_cube": "Choose a LUT first",
   "stop": "Stop",
   "next_lut": [
-    "Camera: Extensions › Photo › Photo LUT, pick the slot."
+    "Camera: Extensions › Image effects › Photo LUT, pick the slot."
   ],
   "next_lut_local": [
     "Copy the Z30/LUT folder to the card root.",
-    "Camera: Extensions › Photo › Photo LUT, pick the slot."
+    "Camera: Extensions › Image effects › Photo LUT, pick the slot."
   ],
   "pv_title": "Preview",
   "pv_subtitle": "Film output",

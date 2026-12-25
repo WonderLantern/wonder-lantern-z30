@@ -212,7 +212,7 @@ test('cube 模式：选文件校验回填标题，写入走 convert_lut 并可�
   });
   render(<PhotoLutPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
-  fireEvent.click(screen.getByText('.cube / .NP3 文件'));
+  fireEvent.click(screen.getByText('.cube 文件'));
   // 未选文件时无可写条目，写入禁用
   expect((screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement).disabled).toBe(true);
   // 取消选择：目录不变、无信息行
@@ -242,7 +242,7 @@ test('cube 模式：选文件校验回填标题，写入走 convert_lut 并可�
   ]);
   // 回复 title 优先于条目名；卡片目标 next steps；详情行与打开文件夹
   expect(screen.getByText('LUT01 · My Title')).toBeTruthy();
-  expect(screen.getByText('相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。')).toBeTruthy();
+  expect(screen.getByText('相机：扩展菜单 › 图像效果 › 照片 LUT，选择槽位。')).toBeTruthy();
   fireEvent.click(screen.getByText('打开文件夹'));
   expect(bridge.open_folder).toHaveBeenCalledWith('E:\\');
   // 切回内置：cube 分支卸载、结果面板清空、缩略图网格回来
@@ -255,7 +255,7 @@ test('cube 模式：选文件校验回填标题，写入走 convert_lut 并可�
 test('cube 模式：.NP3 按方法集给两种文案，损坏文件显示 lut_bad，字段缺失回退', async () => {
   const bridge = seedLut();
   await renderLut(bridge);
-  fireEvent.click(screen.getByText('.cube / .NP3 文件'));
+  fireEvent.click(screen.getByText('.cube 文件'));
   // 未安装云创色彩方法集时的旧文案（旧代码会误收 .NP3 的回归点）
   bridge.choose_cube = vi.fn(async () => 'C:/x/A.NP3');
   fireEvent.click(screen.getByText('选择文件…'));
@@ -776,7 +776,7 @@ test('搜索框在选 LUT 卡的头行（不在缩略图滚动区内），切到
   const head = pickCard.querySelector(':scope > .lut-ch') as HTMLElement;
   expect(head.querySelector('b')?.textContent).toBe('选 LUT');
   expect(head.querySelector('[role="tablist"]')).toBeTruthy();
-  fireEvent.click(screen.getByText('.cube / .NP3 文件'));
+  fireEvent.click(screen.getByText('.cube 文件'));
   expect(screen.queryByTestId('lut-search')).toBeNull();
 });
 

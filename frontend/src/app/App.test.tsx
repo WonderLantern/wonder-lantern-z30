@@ -382,7 +382,9 @@ test('TabBar 切换标签更新 appStore 与 targetStore 页面', async () => {
   expect(screen.getByRole('tab', { name: '安装' }).getAttribute('aria-selected')).toBe('true');
 });
 
-test('主题 effect：jsdom 无 matchMedia 时 auto→dark，light→light', async () => {
+test('主题 effect：无 matchMedia 时 auto→dark，light→light', async () => {
+  // jsdom 31 起自带 matchMedia（默认浅色），显式置空以覆盖无 matchMedia 的回退
+  (window as unknown as { matchMedia?: unknown }).matchMedia = undefined;
   render(<App bridge={idleBridge()} />);
   await screen.findByRole('tab', { name: '安装' });
   expect(document.documentElement.dataset.theme).toBe('dark');

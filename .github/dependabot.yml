@@ -1,5 +1,5 @@
 # Weekly dependency update PRs: GitHub Actions used by ci.yml/release.yml,
-# and the Python packages declared in pyproject.toml.
+# the Python packages declared in pyproject.toml, and the npm packages of frontend/.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -12,3 +12,18 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+  # An update can change the built page: rebuild and commit src/wl_builder/page.html
+  # on its branch when CI says it differs. Minor and patch updates share one PR.
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      frontend-minor:
+        update-types: [minor, patch]
+    ignore:
+      # typescript-eslint caps its peer range below the next TS major;
+      # a major bump cannot install until it catches up (see PR #127).
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]

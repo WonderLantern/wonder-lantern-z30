@@ -3,6 +3,9 @@
 *.md text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
+# The built page must not depend on the platform it was built on.
+frontend/** text=auto eol=lf
+src/wl_builder/page.html text eol=lf
 *.np3 binary
 .gitignore text eol=lf
 .gitattributes text eol=lf
