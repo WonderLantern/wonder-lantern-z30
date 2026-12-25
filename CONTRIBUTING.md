@@ -156,19 +156,6 @@ python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块�
 
 慢模块列表在 `tools/regress.py` 的 `SLOW` 中（并行时单模块 > 约 25 秒），大改后用 `--times` 重新测量。
 
-### 静态检查与覆盖率
-
-```powershell
-python -m pip install -e '.[dev]'
-python -m ruff check .
-python -m coverage run -m unittest discover -s tests   # 串行全量，含固件相关测试
-python -m coverage report
-```
-
-- ruff 只保留正确性规则（pyflakes、裸 except 等）；分号连写、lambda 赋值等仓库既有写法在 `pyproject.toml` 中显式豁免，根目录 `research/` 整体排除（不影响 `src/` 下的 `features/research` 产品包）。
-- black 已配置（120 列、保留单引号），但全量格式化不适合本仓库（会重排约 600 个文件、拆掉工具脚本的分号风格），只建议对个别新写的纯 Python 模块单独使用。
-- CI 并在 `.github/workflows/release.yml` 里（发布 Release 或在 Actions 手动触发时运行）：单元测试在 Windows 上分 3 片并行，同一提交已通过则跳过；没有按 push 触发的日常 CI。CI 没有原厂固件、GCC 和 capstone，相关测试自动跳过。
-
 ### 前端界面
 
 窗口页面的源码在 `frontend/`（React + TypeScript，需要 Node 22+）：

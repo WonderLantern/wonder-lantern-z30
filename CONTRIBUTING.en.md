@@ -156,19 +156,6 @@ python tools/regress.py -k imenu --times -v   # modules named *imenu*, with time
 
 The slow modules are listed in `SLOW` in `tools/regress.py` (more than about 25 s each when run in parallel); re-measure with `--times` after big changes.
 
-### Static checks and coverage
-
-```powershell
-python -m pip install -e '.[dev]'
-python -m ruff check .
-python -m coverage run -m unittest discover -s tests   # serial full run, including firmware tests
-python -m coverage report
-```
-
-- ruff keeps correctness rules only (pyflakes, bare except, …); the repo's existing style — chained semicolon statements, lambda assignments, … — is explicitly exempt in `pyproject.toml`, and the top-level `research/` is excluded (the `features/research` product package under `src/` is not).
-- black is configured (120 columns, quotes kept as written) but a whole-tree format does not suit this repo (it would reflow ~600 files and split the tools' semicolon style); use it selectively on new pure-Python modules.
-- CI lives in `.github/workflows/release.yml` (it runs when a release is published or by hand from Actions): the unit tests run on Windows in 3 parallel parts and are skipped when a run of the same commit already passed; there is no per-push CI. CI has no stock firmware, GCC or capstone, so the tests that need them skip.
-
 ### Frontend interface
 
 The window page's sources are in `frontend/` (React + TypeScript, Node 22+):

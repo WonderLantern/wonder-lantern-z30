@@ -14,14 +14,10 @@
     "lint": "eslint . --max-warnings 0"
   },
   "dependencies": {
-    "@dnd-kit/core": "6.3.1",
-    "@dnd-kit/sortable": "10.0.0",
-    "@dnd-kit/utilities": "3.2.2",
     "lucide-react": "1.95.0",
     "radix-ui": "1.9.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "zod": "4.6.7"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
