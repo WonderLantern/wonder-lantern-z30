@@ -171,6 +171,7 @@
   "pv_dlg_title": "预览：{n}",
   "pv_prev": "‹ 上一个",
   "pv_next": "下一个 ›",
+  "pv_page_aria": "第 {i} 个，共 {total} 个",
   "pv_dlg_hint": "← 原片 · 拖动分割线对比 · 方向键左右切换",
   "np3_support": "支持 Flexible Color（0310）配方，不需要 NX Studio。每个约 6 秒。",
   "np3_unsupported": "只能转换 Flexible Color（0310）配方，且旧版「色相」滑块要保持默认",
