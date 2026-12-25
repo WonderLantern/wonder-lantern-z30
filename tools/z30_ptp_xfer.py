@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
 from z30_extensions.features.card import core_api as capi, debug_ptp as px
+from z30_extensions.features.research import ptp_read_name as prn
 
 WRITE_MAP = {name: i for i, (name, _, _) in enumerate(px.WRITE_TARGETS)}
 READ_MAP = {name: i for i, (name, _) in enumerate(px.READ_TARGETS)}
@@ -296,14 +297,23 @@ def do_push(client, target_name, local_path: Path, chunk_size: int):
 
 def do_pull(client, file_name, out_path: Path, chunk_size: int, max_bytes=None):
     file_id = READ_MAP[file_name]
-    print(f'Pulling {px.READ_TARGETS[file_id][1]} -> {out_path} via {client.name}')
+    _pull(client, px.READ_TARGETS[file_id][1], px.OP_READ, (file_id,), out_path, chunk_size, max_bytes)
+
+
+def do_pull_name(client, name, out_path: Path, chunk_size: int):
+    _pull(client, 'A:\\Z30\\' + name, prn.OP_READ_NAMED, _pack_mod_name(name), out_path, chunk_size)
+
+
+def _pull(client, camera_path, opcode, which, out_path: Path, chunk_size: int, max_bytes=None):
+    print(f'Pulling {camera_path} -> {out_path} via {client.name}')
     buf = bytearray()
     offset = 0
     while max_bytes is None or offset < max_bytes:
         want = chunk_size if max_bytes is None else min(chunk_size, max_bytes - offset)
-        code, part = client.read_data(px.OP_READ, (file_id, offset, want))
+        code, part = client.read_data(opcode, (*which, offset, want))
         if code != px.OK:
-            sys.exit(f'ReadFile at offset {offset} failed: {code:#06x}')
+            why = {0x2002: ' (no such file?)', 0x2005: ' (the running patch has no pull-name)', 0x201D: ' (the camera does not know this file)'}
+            sys.exit(f'ReadFile at offset {offset} failed: {code:#06x}{why.get(code, "")}')
         if not part:
             break
         buf.extend(part)
@@ -405,6 +415,10 @@ def main():
                          help='stop after this many bytes (e.g. 512 for a .YF4 header; the camera reaches '
                               'an offset by reading up to it, so whole 64 MiB files are slow)')
 
+    sp_name = sub.add_parser('pull-name', help='Download any file directly in A:\\Z30\\ (needs a patch with ptp_read_name, kit-tcp-test9 or later)')
+    sp_name.add_argument('name', help='8.3 filename, no folders')
+    sp_name.add_argument('--out', type=Path, required=True)
+
     sub.add_parser('abort', help='Abort any in-progress upload and delete temp file')
 
     sp_pmod = sub.add_parser('push-mod', help='Upload a .PAT or MODS.LST directly into A:\\Z30\\MODS\\ (requires Core API)')
@@ -430,6 +444,8 @@ def main():
         do_push(client, a.target, a.file, a.chunk)
     elif a.cmd == 'pull':
         do_pull(client, a.file, a.out, a.chunk, a.max_bytes)
+    elif a.cmd == 'pull-name':
+        do_pull_name(client, a.name, a.out, a.chunk)
     elif a.cmd == 'abort':
         code = client.no_data(px.OP_ABORT)
         print(f'AbortWrite response: {code:#06x}')
