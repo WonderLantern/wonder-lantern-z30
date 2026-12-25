@@ -584,6 +584,20 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 /* preview meta row (prototype .wl-pmeta): strength segments on the left, the
    "change photo" link pinned right. Global scope — the zoom modal renders
    at body level. The filter name lives on the frame's corner tag only. */
+/* 样图缩略图条（预览帧下、强度行上）：统一小框居中裁切，当前底图来源描边
+   高亮；上传自己的照片后来源置空全部熄灭。cwrap 吃掉剩余高度，本行贴底部
+   功能区不随帧留空漂移（2026-12-25 用户裁定）。 */
+.pv-thumbs { display: flex; gap: 8px; margin: 10px 0 0; }
+.pv-thumb {
+  width: 44px; height: 30px; padding: 0;
+  border: 1px solid var(--hairline); border-radius: 6px; overflow: hidden;
+  background: var(--pv-bg); cursor: pointer; opacity: .75;
+  transition: opacity var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.pv-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.pv-thumb:hover { opacity: 1; }
+.pv-thumb.on { opacity: 1; border-color: var(--accent); }
+.pv-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pv-pmeta { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 0; font-size: 12px; color: var(--ink-2); min-width: 0; }
 .pv-own {
   padding: 0; border: 0; background: none;

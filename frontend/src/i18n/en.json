@@ -164,6 +164,8 @@
   "pv_own": "Use my own photo",
   "pv_own_link": "Change photo ›",
   "pv_own_bad": "Cannot open this photo",
+  "pv_samples_aria": "Switch between the built-in photos",
+  "pv_sample_aria": "Sample {i}",
   "pv_note": "Near in-camera look · Standard Picture Control · photos stay local.",
   "pv_strength": "Strength",
   "split_cols": "Adjust the column split",
