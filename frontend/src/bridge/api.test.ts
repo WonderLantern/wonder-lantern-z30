@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, test } from 'vitest';
 import type { BuilderBridge } from './api';
 import { callApi, getBridge, has, msgOf, resolveBridge, setBridgeForTesting, setMethods } from './api';
@@ -44,6 +46,24 @@ test('callApi 把桥异常包成失败回复而不 reject', async () => {
 test('callApi 透传正常回复', async () => {
   setBridgeForTesting(fakeBridge(async () => ({ ok: true, folder: 'E:\\x' })));
   await expect(callApi('inspect_card', ['E:\\'], true)).resolves.toEqual({ ok: true, folder: 'E:\\x' });
+});
+
+test('callApi 只转发构建后端 gui.Api 真有的方法（窗口层方法走 bridge 自己的函数）', () => {
+  const gui = readFileSync(resolve(process.cwd(), '../src/z30_extensions/gui.py'), 'utf8');
+  const backend = new Set([...gui.matchAll(/^ {4}def ([a-z]\w*)\(self/gm)].map(m => m[1]));
+  const src = resolve(process.cwd(), 'src');
+  const used = new Set<string>();
+  for (const name of readdirSync(src, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.tsx?$/.test(name) || /\.test\.tsx?$/.test(name)) continue;
+    const text = readFileSync(join(src, name), 'utf8');
+    // 第一个参数里的全部字符串字面量（含「条件 ? 'a' : 'b'」）
+    for (const m of text.matchAll(/\bcallApi\(([^,)]*)/g)) {
+      for (const lit of (m[1] ?? '').matchAll(/'(\w+)'/g)) if (lit[1]) used.add(lit[1]);
+    }
+  }
+  expect(used).toContain('preview_lut');
+  expect(used).toContain('convert_builtin_lut');
+  expect([...used].filter(m => !backend.has(m))).toEqual([]);
 });
 
 test('msgOf 优先 key 文案，缺失时回落 detail/error', () => {

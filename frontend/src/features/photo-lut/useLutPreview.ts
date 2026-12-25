@@ -6,7 +6,7 @@
    in-flight 去重，单项失败记 'error' 占位不阻塞其余项）。像素管线全部来自
    pv.ts，本文件不做任何 canvas 依赖 —— 色卡兜底是纯像素函数，任何环境可用。 */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { callApi } from '../../bridge/api';
+import { callApi, getBridge } from '../../bridge/api';
 import type { SampleImage } from '../../bridge/types';
 import {
   applyLutToPixels,
@@ -94,7 +94,8 @@ export function useLutPreview(
     void (async () => {
       let samples: SampleImage[] = [];
       try {
-        samples = asImages(await callApi('sample_images'));
+        // 样图随窗口程序打包：走窗口层 sample_images()，构建后端（call 转发）没有这个方法
+        samples = asImages(await getBridge()?.sample_images());
       } catch {
         samples = [];
       }
