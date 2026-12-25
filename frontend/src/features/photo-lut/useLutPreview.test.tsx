@@ -7,9 +7,15 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { setBridgeForTesting, type BuilderBridge } from '../../bridge/api';
-import type { BuiltinLut } from '../../bridge/types';
-import type { PixSrc, PvGrid } from '../preview/pv';
+import type { BuiltinLut, SampleImage } from '../../bridge/types';
+import { loadPhotoPixels, type PixSrc, type PvGrid } from '../preview/pv';
 import { thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
+
+// jsdom 解不了图片：只换掉照片解码，其余像素管线用真实现
+vi.mock('../preview/pv', async importOriginal => ({
+  ...(await importOriginal<typeof import('../preview/pv')>()),
+  loadPhotoPixels: vi.fn(),
+}));
 
 const LUTS: BuiltinLut[] = [
   { id: 'p1', zh: '预设1', en: 'Preset 1', title: 'preset1', size: 33 },
@@ -65,13 +71,40 @@ test('enabled=false 时不发任何调用且 photo 为 null', () => {
   setBridgeForTesting(bridge);
   renderHook(() => useLutPreview(FOCUS, false));
   expect(bridge.call).not.toHaveBeenCalled();
+  expect(bridge.sample_images).not.toHaveBeenCalled();
+});
+
+test('底图取自窗口层 sample_images 的第一张能解码的样图，不经构建后端转发', async () => {
+  const samples: SampleImage[] = [
+    { id: 'broken', url: 'data:image/jpeg;base64,AA' },
+    { id: 'beach', url: 'data:image/jpeg;base64,BB' },
+  ];
+  const beach: PixSrc = { w: 300, h: 200, data: new Uint8ClampedArray(300 * 200 * 4).fill(90) };
+  vi.mocked(loadPhotoPixels).mockImplementation(async (id: string) => {
+    if (id === 'broken') throw new Error('cannot decode');
+    return { id, src: beach, small: beach };
+  });
+  const bridge = baseBridge();
+  bridge.sample_images = vi.fn(async () => samples);
+  setBridgeForTesting(bridge);
+  const { result } = renderHook(() => useLutPreview(FOCUS, true));
+  await waitFor(() => expect(result.current.photo === beach).toBe(true)); // 比引用：失败时不逐字节对比像素
+  expect(vi.mocked(loadPhotoPixels).mock.calls).toEqual(samples.map(s => [s.id, s.url]));
+  expect(vi.mocked(bridge.call).mock.calls.map(c => c[0])).not.toContain('sample_images');
+});
+
+test('sample_images 抛错时回落合成色卡', async () => {
+  const bridge = baseBridge();
+  bridge.sample_images = vi.fn(async () => { throw new Error('pywebview api has no method sample_images'); });
+  setBridgeForTesting(bridge);
+  const { result } = renderHook(() => useLutPreview(FOCUS, true));
+  await waitFor(() => expect(result.current.photo?.w).toBe(640));
 });
 
 test('无样图时回落合成色卡底图并顺序取回每个预设的网格', async () => {
   const calls: Call[] = [];
   const bridge = baseBridge((method, args) => {
     calls.push({ method, args });
-    if (method === 'sample_images') return [];
     if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64 };
     return null;
   });
@@ -94,7 +127,6 @@ test('无样图时回落合成色卡底图并顺序取回每个预设的网格',
 
 test('preview_lut 失败的项记 error 占位且不阻塞其余项', async () => {
   const bridge = baseBridge((method, args) => {
-    if (method === 'sample_images') return [];
     if (method === 'preview_lut' && args?.[1] === 'p2') return { ok: false };
     if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64 };
     return null;
@@ -109,7 +141,6 @@ test('preview_lut 失败的项记 error 占位且不阻塞其余项', async () =
 
 test('focusList 变化只补取新增项，已有缓存不重复调用', async () => {
   const bridge = baseBridge(method => {
-    if (method === 'sample_images') return [];
     if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64 };
     return null;
   });
@@ -120,7 +151,7 @@ test('focusList 变化只补取新增项，已有缓存不重复调用', async (
   await waitFor(() => expect(result.current.grids.get('b:p2')).toBeDefined());
   rerender({ list: FOCUS });
   await waitFor(() => expect(result.current.grids.get('b:p3')).toBeDefined());
-  expect(bridge.call).toHaveBeenCalledTimes(4); // sample_images + 3×preview_lut（各恰一次）
+  expect(bridge.call).toHaveBeenCalledTimes(3); // 3×preview_lut（各恰一次）
 });
 
 test('换列表重跑时在途请求的回复仍落缓存并被后续快照带上（in-flight 竞态不缺图）', async () => {
@@ -128,7 +159,6 @@ test('换列表重跑时在途请求的回复仍落缓存并被后续快照带�
   const pending = new Map<string, (r: unknown) => void>();
   const bridge = baseBridge((method, args) => {
     calls.push({ method, args });
-    if (method === 'sample_images') return [];
     if (method === 'preview_lut') {
       return new Promise(res => { pending.set(String(args?.[1]), res); });
     }
@@ -167,7 +197,7 @@ test('换列表重跑时在途请求的回复仍落缓存并被后续快照带�
 });
 
 test('loadOwn 成功替换底图，own 照片像素成为 photo', async () => {
-  const bridge = baseBridge(method => (method === 'sample_images' ? [] : null));
+  const bridge = baseBridge();
   setBridgeForTesting(bridge);
   const own: PixSrc = { w: 80, h: 60, data: new Uint8ClampedArray(80 * 60 * 4).fill(200) };
   const { result } = renderHook(() => useLutPreview(FOCUS, true, async () => own));
@@ -180,7 +210,7 @@ test('loadOwn 成功替换底图，own 照片像素成为 photo', async () => {
 });
 
 test('loadOwn 失败置 ownBad 且保留原底图', async () => {
-  const bridge = baseBridge(method => (method === 'sample_images' ? [] : null));
+  const bridge = baseBridge();
   setBridgeForTesting(bridge);
   const { result } = renderHook(() => useLutPreview(FOCUS, true, async () => { throw new Error('bad file'); }));
   await waitFor(() => expect(result.current.photo?.w).toBe(640));
