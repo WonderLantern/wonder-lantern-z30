@@ -25,12 +25,17 @@ export interface LutPreviewFocus {
   name: string;
 }
 
-/** 预览数据：底图（大图 + 缩略图小裁切）、网格缓存、换照片失败旗标。 */
+/** 预览数据：底图（大图 + 缩略图小裁切）、网格缓存、换照片失败旗标、
+    随包样图清单（缩略图条数据源）与当前底图来源。 */
 export interface LutPreviewData {
   photo: PixSrc | null;
   small: PixSrc | null;
   ownBad: boolean;
   grids: ReadonlyMap<string, PvGrid | 'error'>;
+  /** 随包样图清单（展示顺序 = 后端清单顺序）；未启用/失败时为空。 */
+  samples: readonly SampleImage[];
+  /** 当前底图来源：样图 id；null = 自己的照片（缩略图条全部熄灭）。 */
+  photoSource: string | null;
   gridKey(f: LutPreviewFocus): string;
 }
 
@@ -80,12 +85,18 @@ export function useLutPreview(
   focusList: readonly LutPreviewFocus[],
   enabled: boolean,
   loadOwnImpl?: (file: File) => Promise<PixSrc>,
-): LutPreviewData & { loadOwn: (file: File) => void } {
+): LutPreviewData & { loadOwn: (file: File) => void; pickSample: (id: string, url: string) => void } {
   const [photo, setPhoto] = useState<PixSrc | null>(null);
+  const [source, setSource] = useState<string | null>(null);
   const [ownBad, setOwnBad] = useState(false);
+  const [samples, setSamples] = useState<readonly SampleImage[]>([]);
   const [grids, setGrids] = useState<ReadonlyMap<string, PvGrid | 'error'>>(new Map());
   const cacheRef = useRef<ReadonlyMap<string, PvGrid | 'error'>>(new Map());
   const inFlight = useRef<ReadonlySet<string>>(new Set<string>());
+  // 样图像素按 url 缓存（缩略图条点击切换时复用，避免重复解码）；
+  // pickingPix 去重同一 url 的并发点击。
+  const samplePix = useRef<ReadonlyMap<string, PixSrc>>(new Map());
+  const pickingPix = useRef<ReadonlySet<string>>(new Set<string>());
 
   // 底图链：第一张能解码的样图 → 合成色卡（chart 任何环境都可用）
   useEffect(() => {
@@ -103,16 +114,23 @@ export function useLutPreview(
         samples = [];
       }
       let picked: PixSrc | null = null;
+      let pickedId: string | null = null;
       for (const s of samples) {
         try {
-          picked = (await loadPhotoPixels(s.id, s.url)).src;
+          const { src } = await loadPhotoPixels(s.id, s.url);
+          // 首张直接进缓存：缩略图条点回这张时不再解码
+          samplePix.current = new Map(samplePix.current).set(s.url, src);
+          picked = src;
+          pickedId = s.id;
           break;
         } catch {
           // 跳过无法解码的样图
         }
       }
       if (!alive) return;
+      setSamples(samples);
       setPhoto(picked ?? chartPixels());
+      setSource(pickedId);
     })();
     return () => {
       alive = false;
@@ -157,6 +175,7 @@ export function useLutPreview(
         try {
           const pix = await (loadOwnImpl ?? defaultLoadOwn)(file);
           setPhoto(pix);
+          setSource(null);   // 上传后样图缩略图全部熄灭
           setOwnBad(false);
         } catch {
           setOwnBad(true);
@@ -166,5 +185,42 @@ export function useLutPreview(
     [loadOwnImpl],
   );
 
-  return { photo, small: photo ? cropSmall(photo) : null, ownBad, grids, gridKey, loadOwn };
+  // 缩略图条点选：切到指定样图。解码按 url 缓存（首个样图已在底图链里缓存），
+  // 失败保持当前底图与来源不变。
+  const pickSample = useCallback((id: string, url: string): void => {
+    void (async () => {
+      const hit = samplePix.current.get(url);
+      if (hit) {
+        setPhoto(hit);
+        setSource(id);
+        return;
+      }
+      if (pickingPix.current.has(url)) return;
+      pickingPix.current = new Set(pickingPix.current).add(url);
+      try {
+        const { src } = await loadPhotoPixels(id, url);
+        samplePix.current = new Map(samplePix.current).set(url, src);
+        setPhoto(src);
+        setSource(id);
+      } catch {
+        // 某张样图解不了：底图与来源保持不变
+      } finally {
+        const rest = new Set(pickingPix.current);
+        rest.delete(url);
+        pickingPix.current = rest;
+      }
+    })();
+  }, []);
+
+  return {
+    photo,
+    small: photo ? cropSmall(photo) : null,
+    ownBad,
+    grids,
+    gridKey,
+    loadOwn,
+    samples,
+    photoSource: source,
+    pickSample,
+  };
 }

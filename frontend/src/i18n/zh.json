@@ -164,6 +164,8 @@
   "pv_own": "换一张自己的照片",
   "pv_own_link": "换照片 ›",
   "pv_own_bad": "无法打开这张照片",
+  "pv_samples_aria": "切换内置样图",
+  "pv_sample_aria": "样图 {i}",
   "pv_note": "近似相机成片，按「标准」优化校准照片计算，照片仅本机处理。",
   "pv_strength": "滤镜强度",
   "split_cols": "调整左右两栏宽度",

@@ -20,7 +20,11 @@ import { skinCls } from './pageSkin';
 
 export interface LutPreviewCardProps {
   focus: LutPreviewFocus | null;
-  preview: LutPreviewData & { loadOwn: (file: File) => void };
+  preview: LutPreviewData & {
+    loadOwn: (file: File) => void;
+    /** 样图缩略图点选：切到指定随包样图（hook 内按 url 缓存解码结果）。 */
+    pickSample: (id: string, url: string) => void;
+  };
   /** 滤镜强度 0..1（页面层状态，与放大弹窗共享）；缺省 1。 */
   strength?: number;
   /** 强度变化回调；不传 = 不渲染强度行（云创页无强度概念）。 */
@@ -108,6 +112,27 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
           </div>
         )}
       </div>
+      {/* 样图缩略图条（2026-12-25 用户需求）：正图下方、强度行上方。帧居中区
+          吃掉卡内剩余高度，本行固定在其下，帧上下留空时不漂移、始终贴着底部
+          功能区。缩略图是 <img> 直接显示 data URL（浏览器解码，零位图开销），
+          统一小框居中裁切；点击经 hook 的 pickSample 换底图。上传自己的照片后
+          来源置空 → 全部熄灭，点任意一枚即切回内置样图。无样图（mock/失败）
+          时整条不渲染，云创页共用本卡不受影响。 */}
+      {preview.samples.length > 0 ? (
+        <div className="pv-thumbs" role="group" aria-label={t('pv_samples_aria')}>
+          {preview.samples.map((s, i) => (
+            <button
+              key={s.id}
+              type="button"
+              className={'pv-thumb' + (preview.photoSource === s.id ? ' on' : '')}
+              aria-label={t('pv_sample_aria', { i: i + 1 })}
+              onClick={() => preview.pickSample(s.id, s.url)}
+            >
+              <img src={s.url} alt="" />
+            </button>
+          ))}
+        </div>
+      ) : null}
       {/* 元信息行：强度档位靠左、换照片链接靠右（原型 .wl-pmeta）。换照片不单占
           一行按钮——预览卡要和选 LUT 卡等高，真机视口只有 761px 高，多一行整页就放不下；
           强度档位同样并入这一行（原独立行会把预览卡最小高度顶破上排配额）。滤镜名只

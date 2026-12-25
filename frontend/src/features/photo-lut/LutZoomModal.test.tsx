@@ -24,6 +24,8 @@ function basePreview(grids: LutPreviewData['grids'] = new Map()): LutPreviewData
     photo,
     small: { w: 4, h: 3, data: new Uint8ClampedArray(4 * 3 * 4) },
     ownBad: false,
+    samples: [],
+    photoSource: null,
     grids,
     gridKey,
     loadOwn: vi.fn(),

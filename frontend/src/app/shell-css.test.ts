@@ -278,6 +278,21 @@ test('预览帧 CSS：帧随照片比例（--photo-r，缺省 3:2）+ 画布填�
   expect(css).toMatch(/\.cmp-tag\.r\s*\{[^}]*right:\s*8px/s);
 });
 
+test('样图缩略图条 CSS：统一小框居中裁切，当前来源 accent 描边高亮（2026-12-25 用户裁定贴底部功能区）', () => {
+  const css = sharedCss();
+  // 条本身：横向排列、与帧区留出间距
+  expect(css).toMatch(/\.pv-thumbs\s*\{[^}]*display:\s*flex/s);
+  expect(css).toMatch(/\.pv-thumbs\s*\{[^}]*margin:\s*10px 0 0/s);
+  // 枚：统一小框 + 圆角裁切 + <img> cover（四张比例不同也整齐）
+  expect(css).toMatch(/\.pv-thumb\s*\{[^}]*width:\s*44px[^}]*height:\s*30px/s);
+  expect(css).toMatch(/\.pv-thumb\s*\{[^}]*overflow:\s*hidden/s);
+  expect(css).toMatch(/\.pv-thumb img\s*\{[^}]*object-fit:\s*cover/s);
+  // 选中态：accent 描边、不透明度回升；未选中弱化
+  expect(css).toMatch(/\.pv-thumb\.on\s*\{[^}]*opacity:\s*1/s);
+  expect(css).toMatch(/\.pv-thumb\.on\s*\{[^}]*border-color:\s*var\(--accent\)/s);
+  expect(css).toMatch(/\.pv-thumb\s*\{[^}]*opacity:\s*\.75/s);
+});
+
 test('pv 皮肤作用域与固定色', () => {
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*background:\s*var\(--pv-bg\)/s);

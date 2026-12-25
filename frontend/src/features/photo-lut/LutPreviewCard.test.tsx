@@ -17,14 +17,19 @@ const FOCUS: LutPreviewFocus = { kind: 'builtin', ref: 'p1', name: '预设1' };
 const photo: PixSrc = { w: 8, h: 6, data: new Uint8ClampedArray(8 * 6 * 4) };
 const GRID: PvGrid = { grid: new Float32Array(2 * 2 * 2 * 3).fill(1), n: 2 };
 
-function basePreview(overrides?: Partial<LutPreviewData>): LutPreviewData & { loadOwn: (file: File) => void } {
+function basePreview(
+  overrides?: Partial<LutPreviewData & { loadOwn: (file: File) => void; pickSample: (id: string, url: string) => void }>,
+): LutPreviewData & { loadOwn: (file: File) => void; pickSample: (id: string, url: string) => void } {
   return {
     photo,
     small: { w: 4, h: 3, data: new Uint8ClampedArray(4 * 3 * 4) },
     ownBad: false,
     grids: new Map(),
+    samples: [],
+    photoSource: null,
     gridKey,
     loadOwn: vi.fn(),
+    pickSample: vi.fn(),
     ...overrides,
   };
 }
@@ -166,6 +171,48 @@ test('ownBad 时显示无法打开这张照片且预览保留', () => {
   const { container } = renderCard({ preview });
   expect(screen.getByText('无法打开这张照片')).toBeTruthy();
   expect(container.querySelector('canvas')).toBeTruthy();
+});
+
+const IMG_1 = 'data:image/jpeg;base64,AAAA1';
+const IMG_2 = 'data:image/jpeg;base64,AAAA2';
+const SAMPLES = [
+  { id: '1', url: IMG_1 },
+  { id: '2', url: IMG_2 },
+  { id: '3', url: 'data:image/jpeg;base64,AAAA3' },
+  { id: '4', url: 'data:image/jpeg;base64,AAAA4' },
+];
+
+test('样图缩略图条：帧下、强度行上一行四枚小图，点击切换、当前来源高亮', () => {
+  const pickSample = vi.fn();
+  const preview = basePreview({ samples: SAMPLES, photoSource: '1', pickSample });
+  const { container } = renderCard({ preview });
+  const strip = container.querySelector('.pv-thumbs') as HTMLElement;
+  expect(strip).toBeTruthy();
+  expect(strip.getAttribute('aria-label')).toBe('切换内置样图');
+  // 位置契约：紧跟帧居中区之后、元信息行（强度/换照片）之前——贴底部功能区，
+  // 帧区上下留空时不漂移
+  const kids = [...(container.querySelector('.panel.pv') as HTMLElement).children].map(c => c.className);
+  expect(kids.indexOf('pv-thumbs')).toBe(kids.indexOf('pv-cwrap') + 1);
+  expect(kids[kids.indexOf('pv-thumbs') + 1]).toContain('pv-pmeta');
+  const thumbs = [...strip.querySelectorAll('button.pv-thumb')];
+  expect(thumbs).toHaveLength(4);
+  expect(thumbs.map(b => b.querySelector('img')?.getAttribute('src'))).toEqual(SAMPLES.map(s => s.url));
+  expect(thumbs[0]?.getAttribute('aria-label')).toBe('样图 1');
+  // 当前底图来源高亮，其余熄灭
+  expect(thumbs[0]?.classList.contains('on')).toBe(true);
+  expect(thumbs[1]?.classList.contains('on')).toBe(false);
+  // 点击交给 hook 的 pickSample（id + url）
+  fireEvent.click(thumbs[1] as HTMLElement);
+  expect(pickSample).toHaveBeenCalledTimes(1);
+  expect(pickSample).toHaveBeenCalledWith('2', IMG_2);
+});
+
+test('上传自己照片后四枚缩略图全熄灭；无样图（mock/失败）时整条不渲染', () => {
+  const dim = renderCard({ preview: basePreview({ samples: SAMPLES, photoSource: null }) });
+  expect(dim.container.querySelectorAll('.pv-thumb.on')).toHaveLength(0);
+  expect(dim.container.querySelectorAll('.pv-thumb')).toHaveLength(4);
+  const none = renderCard({ preview: basePreview({ samples: [], photoSource: null }) });
+  expect(none.container.querySelector('.pv-thumbs')).toBeNull();
 });
 
 test('帧比例跟随照片位图：竖屏照片传 --photo-r（单图帧与对比滑条同款），无照片回落 CSS 默认', () => {
