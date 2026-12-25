@@ -4,7 +4,7 @@
 
 - [当前功能与限制](aspect-profiles.md)
 - [预设集成](aspect-preset-integration.md)
-- [v42 回放生命周期修复与验证范围](aspect-lifecycle-v42.md)
+- [v42 回放生命周期修复与验证范围](research/aspect-lifecycle-v42.md)
 - [历史几何研究](aspect-profiles-research.md)
 - [验证记录](verification.md)
 
