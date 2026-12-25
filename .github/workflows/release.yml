@@ -46,7 +46,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read     # only the release job writes
   actions: read      # look up earlier runs of the same commit
 
 concurrency:
@@ -463,6 +463,8 @@ jobs:
       && (needs.tests.result == 'success' || needs.tests.result == 'skipped')
       && needs.frontend.result == 'success' && needs.probe.result == 'success'
       && (github.event_name == 'release' || inputs.tag != '')
+    permissions:
+      contents: write  # release notes and uploads
     runs-on: ubuntu-latest
     defaults:
       run:

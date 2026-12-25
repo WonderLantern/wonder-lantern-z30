@@ -6,6 +6,7 @@
 
 - [ ] Lint 与格式检查通过（`python tools/lint.py`）
 - [ ] 相关单元测试通过（`python tools/run_tests.py test_模块名`；全部测试由 CI 运行）
+- [ ] 改了 `frontend/`：前端检查通过，并已提交重新构建的 `src/wl_builder/page.html`（适用时）
 - [ ] 离线/QEMU 检查（适用时）
 - [ ] 实机验证（适用时，注明机型与固件版本）
 - [ ] 未验证的部分已在下方说明
