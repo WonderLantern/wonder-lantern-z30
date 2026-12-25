@@ -22,3 +22,8 @@ updates:
     groups:
       frontend-minor:
         update-types: [minor, patch]
+    ignore:
+      # typescript-eslint caps its peer range below the next TS major;
+      # a major bump cannot install until it catches up (see PR #127).
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
