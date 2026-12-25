@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 快门声音页行为测试（Task 11，旧 wireSound/renderSound/exportSound 语义
@@ -20,6 +20,7 @@ import { afterEach, expect, test, vi, type Mock } from 'vitest';
 import { setBridgeForTesting, setMethods, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, BootInfo, DriveInfo, VersionsInfo } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
+import { pickSelectOption } from '../../test-select';
 import { appStore, initialAppState, type AppState } from '../../state/appStore';
 import { applyInitial, initialTargetState, setActivePage, setCustomFolder, targetStore } from '../../state/targetStore';
 import { ShutterSoundPage } from './ShutterSoundPage';
@@ -647,14 +648,14 @@ test('驱动器下拉切换回落本地输出与恢复', async () => {
   bridge.call = vi.fn(async () => exampleReply());
   render(<ShutterSoundPage bridge={bridge} />);
   await loadExample1();
-  const select = screen.getByTestId('sound-drive-select') as HTMLSelectElement;
-  expect(select.value).toBe('E:\\');
-  fireEvent.change(select, { target: { value: '' } });
+  const trigger = screen.getByTestId('sound-drive-select');
+  expect(trigger.textContent).toBe('E: (NIKON Z 30)');
+  pickSelectOption(trigger, 'sound-drive-opt-custom');
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
   expect(screen.queryByTestId('sound-target-path')).toBeNull();
   expect(write().disabled).toBe(true);
-  fireEvent.change(select, { target: { value: 'E:\\' } });
+  pickSelectOption(screen.getByTestId('sound-drive-select'), 'sound-drive-opt-E:\\');
   expect(screen.queryByRole('button', { name: '选择文件夹…' })).toBeNull();
   expect(write().disabled).toBe(false);
   expect(targetPath()).toBe('E:\\SHUTTER.WAV');

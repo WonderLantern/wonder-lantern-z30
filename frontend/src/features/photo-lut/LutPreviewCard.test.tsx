@@ -91,11 +91,13 @@ test('强度档位：25/50/75/100 四档靠左，默认 100% 选中，点击回�
   const onStrengthChange = vi.fn();
   const preview = basePreview({ grids: new Map([[gridKey(FOCUS), GRID]]) });
   const { container } = renderCard({ preview, onStrengthChange });
-  // 档位组在元信息行内（不占独立行高）：无可见文字标签，语义在 aria-label
+  // 档位组在元信息行内（不占独立行高），前置可见标签与放大弹窗同款
   const group = container.querySelector('.pv-pmeta .seg-row') as HTMLElement;
   expect(group).toBeTruthy();
   expect(group.getAttribute('role')).toBe('group');
   expect(group.getAttribute('aria-label')).toBe('滤镜强度');
+  const lbl = container.querySelector('.pv-pmeta .lbl') as HTMLElement;
+  expect(lbl.textContent).toBe('滤镜强度');
   expect(container.querySelector('.panel.pv > .pv-srow')).toBeNull();
   const segs = [...group.querySelectorAll('button.seg')];
   expect(segs.map(s => s.textContent)).toEqual(['25%', '50%', '75%', '100%']);

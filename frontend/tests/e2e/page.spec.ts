@@ -53,8 +53,10 @@ test('照片 LUT 页的多槽位写入', async ({ page }) => {
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   // 显式切到卡驱动器：卷名落卡后槽位检查看到槽 1 已占用 → 新滤镜从 LUT02 起
   const drive = page.getByTestId('lut-drive-select')
-  await drive.selectOption('')
-  await drive.selectOption('E:\\')
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
   // 等槽位检查落地（已有 1 个）再点预设，避免与异步 inspect 竞速
   await expect(page.getByText('已有 1 个')).toBeVisible()
   await page.getByRole('button', { name: '电影质感' }).click()
@@ -73,8 +75,10 @@ test('照片 LUT：预设下方显示写进相机的名字，槽位架黄格同�
   await openApp(page, '#mock+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   const drive = page.getByTestId('lut-drive-select')
-  await drive.selectOption('')
-  await drive.selectOption('E:\\')
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
   await expect(page.getByText('已有 1 个')).toBeVisible()
   // 名称行仍是界面语言的名字；第二行是相机里显示的名字
   // 瓦片锚在相机名上：中文界面它在第二行，英文界面它在名称行——切语言后定位不失效
@@ -95,7 +99,8 @@ test('照片 LUT：预设下方显示写进相机的名字，槽位架黄格同�
   await expect(page.locator('.panel.pv .cmp-tag.l')).toHaveText('电影质感')
   // 切英文：名字与相机名相同的预设不出第二行，黄格仍是相机名
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('combobox', { name: '语言' }).selectOption('en')
+  await page.getByRole('combobox', { name: '语言' }).click()
+  await page.getByTestId('set-lang-opt-en').click()
   await page.getByRole('button', { name: '✕' }).click()
   await expect(tile.locator('.lut-tn')).toHaveText('Film Look')
   await expect(tile.locator('.lut-ts')).toHaveCount(0)
@@ -108,7 +113,8 @@ test('云创色彩页的卷名与授权', async ({ page }) => {
   const drive = page.getByTestId('np3-drive-select')
   // 旧测试同款：切本地文件夹拿默认输出；对话框 mock 固定返回带尾空格的
   // 尼康卷名 → 目标行逐字保留不裁剪
-  await drive.selectOption('')
+  await drive.click()
+  await page.getByTestId('np3-drive-opt-custom').click()
   const browse = page.getByTestId('np3-folder-browse')
   await expect(browse).toBeVisible()
   await expect(page.getByText('C:/WL/output/np3/Z30/NP3', { exact: true })).toBeVisible()
@@ -180,9 +186,11 @@ test('主题与语言切换', async ({ page }) => {
   await openApp(page, '#mock')
   await page.getByRole('button', { name: '设置', exact: true }).click()
   // 设置弹窗的主题/语言是下拉（Task 3 重构后的形态）
-  await page.getByRole('combobox', { name: '主题' }).selectOption('dark')
+  await page.getByRole('combobox', { name: '主题' }).click()
+  await page.getByTestId('set-theme-opt-dark').click()
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(28, 28, 30)')
-  await page.getByRole('combobox', { name: '语言' }).selectOption('en')
+  await page.getByRole('combobox', { name: '语言' }).click()
+  await page.getByTestId('set-lang-opt-en').click()
   // 模态框开着时 radix Dialog 会把背景从无障碍树里藏起来，先关再断言页签
   await page.getByRole('button', { name: '✕' }).click()
   await expect(page.getByRole('tab', { name: 'Install' })).toBeVisible()
@@ -195,8 +203,10 @@ test('照片 LUT 满载：16 槽占满后点击不再入列（旧「越界」态
   await openApp(page, '#mock+overflow+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   const drive = page.getByTestId('lut-drive-select')
-  await drive.selectOption('')
-  await drive.selectOption('E:\\')
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
   await expect(page.getByText('已有 1 个')).toBeVisible()
   const tiles = page.locator('.lut-tile')
   for (let i = 0; i < 20; i++) await tiles.nth(i).click()
@@ -210,8 +220,10 @@ test('云创色彩授权待决：显示允许访问且写入禁用', async ({ pa
   await page.getByRole('tab', { name: '云创色彩' }).click()
   const drive = page.getByTestId('np3-drive-select')
   // 选中卡驱动器触发带 requestAccess 的槽位检查 → 授权待决
-  await drive.selectOption('')
-  await drive.selectOption('E:\\')
+  await drive.click()
+  await page.getByTestId('np3-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('np3-drive-opt-E:\\').click()
   await expect(vis(page.getByText('请在 macOS 窗口中确认存储卡'))).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '允许访问…' }))).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '写入云创色彩' }))).toBeDisabled()

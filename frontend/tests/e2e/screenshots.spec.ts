@@ -39,7 +39,8 @@ async function waitReady(page: Page): Promise<void> {
  *  切语言后弹窗里的 aria-label 会变成英文）。 */
 async function switchToEnglish(page: Page): Promise<void> {
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('combobox', { name: '语言' }).selectOption('en')
+  await page.getByRole('combobox', { name: '语言' }).click()
+  await page.getByTestId('set-lang-opt-en').click()
   await page.getByRole('button', { name: '✕' }).click()
 }
 
@@ -115,8 +116,10 @@ test('09-patch-for-folder：本地文件夹', async ({ page }) => {
 test('10-light-en：英文浅色主题', async ({ page }) => {
   await openApp(page, '#mock')
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('combobox', { name: '主题' }).selectOption('light')
-  await page.getByRole('combobox', { name: '语言' }).selectOption('en')
+  await page.getByRole('combobox', { name: '主题' }).click()
+  await page.getByTestId('set-theme-opt-light').click()
+  await page.getByRole('combobox', { name: '语言' }).click()
+  await page.getByTestId('set-lang-opt-en').click()
   await page.getByRole('button', { name: '✕' }).click()
   await waitReady(page)
   await shot(page, '10-light-en')

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 云创色彩页行为测试（按原型重构，队列绑定模型）：选择配方 / 我的 .NP3 两页签、
@@ -10,6 +10,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { setBridgeForTesting, setMethods, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, BuiltinNp3, BootInfo, FeatureInfo, Np3SlotInfo, VersionStatus, VersionsInfo } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
+import { pickSelectOption } from '../../test-select';
 import { appStore, initialAppState } from '../../state/appStore';
 import { applyInitial, initialTargetState, setActivePage, setCustomFolder, targetStore } from '../../state/targetStore';
 import { CloudColorPage } from './CloudColorPage';
@@ -353,7 +354,7 @@ test('换目标目录后队列回空、脚注回教学文案', async () => {
   fireEvent.click(tile('经典胶片'));
   fireEvent.click(tile('活力胶片'));
   expect(screen.getByText(foot(2, 'B01–02'))).toBeTruthy();
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText(HINT)).toBeTruthy());
@@ -445,7 +446,7 @@ test('目标切换：浏览对话框选择目录触发检查，下拉选卡走 r
   const inspected = (): number => calls.filter((c) => c[0] === 'inspect_np3_slots').length;
   expect(inspected()).toBe(1);
   // 下拉切到自定义：目录清空后不检查，浏览按钮出现
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   expect(screen.queryByTestId('np3-folder-input')).toBeNull();
   expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
   expect(inspected()).toBe(1);
@@ -463,8 +464,9 @@ test('目标切换：浏览对话框选择目录触发检查，下拉选卡走 r
   bridge.choose_folder = vi.fn(async () => 'E:\\');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(calls.some((c) => c[0] === 'inspect_np3_slots' && c[1] === 'E:\\')).toBe(true));
-  // 下拉直接选卡：走 requestAccess 重查
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: 'E:\\' } });
+  // 下拉直接选卡：走 requestAccess 重查（前面浏览已把目标同步成 E:\，同值重选不触发 onChange，先切自定义再选卡）
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-E:\\');
   await waitFor(() => expect(accessChecks).toBeGreaterThan(0));
   // 卷名逐字：/Volumes/ 卷名尾空格不裁剪
   act(() => { setCustomFolder('np3', '/Volumes/NIKON Z 30 '); });
@@ -680,7 +682,7 @@ test('本地文件夹目标走本地 next steps；进度与结果显示在写入
   });
   const { container } = render(<CloudColorPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText('C:/LocalOut/Z30/NP3')).toBeTruthy());
@@ -957,7 +959,7 @@ test('删除未返回期间换了目标或开始了写入：迟到回复丢弃',
   const view = render(<CloudColorPage bridge={bridge} />);
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
   fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   bridge.choose_folder = vi.fn(async () => 'C:/Other');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText('C:/Other/Z30/NP3')).toBeTruthy());

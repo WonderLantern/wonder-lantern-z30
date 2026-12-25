@@ -24,6 +24,10 @@ test('tokens.css 三态齐全的玻璃/琥珀/ok token', () => {
     '--focus: #3d7dc8',
     '--pv-ink: #ececee',
     '--pv-sub: #9c9ca2',
+    // 动效 token（2026-12-25 动效轮）：只放浅色 :root，深色块继承
+    '--dur-fast: 120ms',
+    '--dur-med: 180ms',
+    '--ease-out: cubic-bezier(0.2, 0.7, 0.3, 1)',
   ]) expect(css).toContain(v);
   // 深色值在两个深色块都出现：整个文件至少出现两次
   for (const v of [
@@ -57,6 +61,42 @@ test('Modal 玻璃：radius 18 + glass-modal + 双前缀 + @supports 实底退�
   // 弹窗要盖住 sticky 头部：.tabs 是 z-index:5，遮罩与内容都要在其上
   expect(css).toMatch(/\.modal-overlay\s*\{[^}]*z-index:\s*20/s);
   expect(css).toMatch(/\.modal-content\s*\{[^}]*z-index:\s*20/s);
+  // 入场动画（2026-12-25 动效轮）：Radix data-state 钩子；content 的居中定位靠
+  // transform，keyframes 必须把 translate(-50%,-50%) 带上，否则动画期间跑位
+  expect(css).toMatch(/\.modal-overlay\[data-state='open'\]\s*\{[^}]*animation:\s*modal-overlay-in/s);
+  expect(css).toMatch(/\.modal-content\[data-state='open'\]\s*\{[^}]*animation:\s*modal-content-in/s);
+  expect(css).toMatch(/@keyframes modal-content-in\s*\{[^}]*translate\(-50%,\s*-50%\)/s);
+});
+
+test('交互反馈层（2026-12-25 动效轮）：按钮 hover/按压、瓦片悬浮描边、页面入场、checkbox 自绘', () => {
+  const css = sharedCss();
+  // .btn：悬浮沿 hairline 灰阶（浅色变深/深色变亮）+ 按压轻缩；过渡时长走动效 token
+  expect(css).toMatch(/\.btn\s*\{[^}]*transition:[^}]*var\(--dur-fast\)/s);
+  expect(css).toMatch(/\.btn:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--hairline\)/s);
+  expect(css).toMatch(/\.btn:active:not\(:disabled\)\s*\{[^}]*transform:\s*scale\(0\.98\)/s);
+  // 主按钮/链接按钮的 hover 全局化（原安装页限定版已删）
+  expect(css).toMatch(/\.btn\.pri:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--amber-press\)/s);
+  expect(css).toMatch(/\.btn\.link:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  expect(css).not.toContain('.install .ap .btn.pri:hover');
+  // 档位悬浮字色加深；pv 深色卡内走 pv 皮肤（白系）
+  expect(css).toMatch(/\.seg:hover\s*\{[^}]*color:\s*var\(--ink\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.seg:hover\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
+  // 瓦片悬浮描边：未选中未聚焦才生效（:not 顺序无关，不覆盖琥珀/蓝描边）
+  expect(css).toMatch(/\.lut-page \.lut-tile:not\(\.on\):not\(\.lut-focus\):hover \.lut-th\s*\{[^}]*border-color:\s*var\(--ink-3\)/s);
+  // 页面切换入场：display 切换重启动画
+  expect(css).toMatch(/\.page-slot:not\(\[hidden\]\)\s*\{[^}]*animation:\s*page-in/s);
+  // 滑动选中层（2026-12-25）：页签胶囊与档位底色都在滑块层上滑动；按钮自身透明
+  expect(css).toMatch(/\.tab-thumb\s*\{[^}]*background:\s*var\(--elev\)/s);
+  expect(css).toMatch(/\.tab-thumb\s*\{[^}]*transition:\s*transform/s);
+  expect(css).toMatch(/\.tab\.on\s*\{[^}]*background:\s*none/s);
+  expect(css).toMatch(/\.wl-seg \.seg\.on\s*\{[^}]*background:\s*none/s);
+  expect(css).toMatch(/\.wl-seg\s*\{[^}]*position:\s*relative/s);
+  // checkbox 自绘：全局皮肤 + 琥珀勾号（背景 SVG，不占伪元素避开 .wl-tgl 开关）
+  expect(css).toMatch(/input\[type='checkbox'\]\s*\{[^}]*appearance:\s*none/s);
+  expect(css).toMatch(/input\[type='checkbox'\]:checked\s*\{[^}]*background:\s*var\(--accent\)/s);
+  expect(css).toMatch(/input\[type='checkbox'\]:checked\s*\{[^}]*data:image\/svg\+xml/s);
+  // 主题切换短过渡铺在最外层（tokens.css 的 body），不全局铺
+  expect(tokensCss()).toMatch(/body\s*\{[^}]*transition:\s*background-color\s*var\(--dur-med\)/s);
 });
 
 test('排版基线（主题样张 body/.app）：body 无外边距 + 系统字体栈，应用 13.5px/1.5', () => {
@@ -73,11 +113,11 @@ test('排版基线（主题样张 body/.app）：body 无外边距 + 系统字�
   expect(css).toMatch(/\n\.app\s*\{[^}]*line-height:\s*1\.5/s);
 });
 
-test('LUT 布局 CSS：右栏自适应轨（384–520）+ 两卡随窗口扩高 + 899px 断点', () => {
+test('LUT 布局 CSS：右栏自适应轨（384–552）+ 两卡随窗口扩高 + 899px 断点', () => {
   const css = sharedCss();
   // 预览轨不再是定值 366px（目检反馈：预览偏窄）——默认窗取 40%（≈421px，比例 ≈1.47:1），
-  // 窄窗不小于 384px，宽窗封顶 520px
-  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) clamp\(384px, 40%, 520px\)/s);
+  // 窄窗不小于 384px，宽窗封顶 552px（全屏下高度配额允许的 3:2 极限宽 + 卡内边距）
+  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) clamp\(384px, 40%, 552px\)/s);
   // 高度跟随窗口：.lut-page 是纵向弹性容器，.lut-cols 必须吃掉剩余高度（够则扩、紧则缩）
   expect(css).toMatch(/\.lut-cols\s*\{[^}]*flex:\s*1 1 auto/s);
   // 两卡等高：网格取默认 stretch，.lut-cols 不许再写 align-items: start
@@ -140,13 +180,16 @@ test('卡片头行 CSS：标题 14px、切换按钮带轨道底、搜索框靠�
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.lut-ch\s*\{[^}]*display:\s*flex/s);
   expect(css).toMatch(/\.lut-page \.lut-ch b\s*\{[^}]*font-size:\s*14px/s);
-  // 原型 .wl-seg：轨道底 + 发丝线；选中段用卡片底色浮起。seg 同时给
-  // 弹窗里的强度行用（portal 到 body，不在 .lut-page 作用域内）
+  // 原型 .wl-seg：轨道底 + 发丝线。seg 同时给弹窗里的强度行用（portal 到 body，
+  // 不在 .lut-page 作用域内）。2026-12-25 滑动选中：底色/阴影挪到 .seg-thumb 滑块层，
+  // .seg.on 只留字重——切档时滑块 180ms 滑到新选中项
   expect(css).toMatch(/\.lut-page \.seg-row,\s*\n\.pv-srow \.seg-row\s*\{[^}]*background:\s*var\(--elev\)/s);
   expect(css).toMatch(/\.lut-page \.seg-row,\s*\n\.pv-srow \.seg-row\s*\{[^}]*border:\s*1px solid var\(--hairline\)/s);
   expect(css).toMatch(/\.lut-page \.seg,\s*\n\.pv-srow \.seg\s*\{/s);
-  expect(css).toMatch(/\.lut-page \.seg\.on,\s*\n\.pv-srow \.seg\.on\s*\{[^}]*background:\s*var\(--panel\)/s);
-  expect(css).toMatch(/\.lut-page \.seg\.on,\s*\n\.pv-srow \.seg\.on\s*\{[^}]*box-shadow:/s);
+  expect(css).toMatch(/\.seg-thumb\s*\{[^}]*background:\s*var\(--panel\)/s);
+  expect(css).toMatch(/\.seg-thumb\s*\{[^}]*box-shadow:/s);
+  expect(css).toMatch(/\.seg-thumb\s*\{[^}]*transition:\s*transform/s);
+  expect(css).toMatch(/\.lut-page \.seg\.on,\s*\n\.pv-srow \.seg\.on\s*\{[^}]*background:\s*none/s);
   // 搜索框靠头行右端，宽度算进边框
   expect(css).toMatch(/\.lut-page \.lut-search\s*\{[^}]*margin-left:\s*auto/s);
   expect(css).toMatch(/\.lut-page \.lut-search\s*\{[^}]*box-sizing:\s*border-box/s);
@@ -190,9 +233,9 @@ test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态
   expect(css).toMatch(/\.lut-page \.ss-cell\.new\.inert\s*\{[^}]*cursor:\s*default/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\.dragging\s*\{[^}]*opacity:\s*0\.55/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\.drop-ok \.ss-th\s*\{[^}]*var\(--accent-soft\)/s);
-  // cap 行新增控件：自动补位勾选标签（inline-flex 对齐 + 琥珀 accent 勾选框）
+  // cap 行新增控件：自动补位勾选标签（inline-flex 对齐）；勾选框皮肤全局自绘
   expect(css).toMatch(/\.lut-page \.ss-auto\s*\{[^}]*align-items:\s*center/s);
-  expect(css).toMatch(/\.lut-page \.ss-auto input\s*\{[^}]*accent-color:\s*var\(--accent\)/s);
+  expect(css).not.toMatch(/accent-color:/);
   expect(css).not.toContain('.slotstrip');
   // 云创页独占的旧规则也已退役
   expect(css).not.toContain('.slots-grid');
