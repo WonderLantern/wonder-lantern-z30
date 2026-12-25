@@ -774,7 +774,7 @@ test('无空闲槽时新选文件：分不到槽的文件卡进列表但无角�
 });
 
 test('文件卡：左键入队 / 移出（移出按自动补位压实），右键仅预览', async () => {
-  const bridge = seedNp3();
+  const bridge = seedNp3([...NP3_METHODS, 'preview_lut']);
   bridge.choose_np3 = vi.fn(async () => ['C:/a/Alpha.np3', 'C:/b/Beta.np3']);
   bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
     if (method === 'inspect_np3_slots') return okSlots();
@@ -782,6 +782,7 @@ test('文件卡：左键入队 / 移出（移出按自动补位压实），右�
       const p = String(callArgs?.[0] ?? '');
       return { ok: true, name: p.includes('Beta') ? 'Beta.np3' : 'Alpha.np3' };
     }
+    if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64() };
     return null;
   });
   render(<CloudColorPage bridge={bridge} />);
@@ -794,9 +795,9 @@ test('文件卡：左键入队 / 移出（移出按自动补位压实），右�
   fireEvent.click(tile('Alpha.np3').closest('button') as Element);
   expect(screen.getByText(foot(1, 'B01'))).toBeTruthy();
   expect(tile('Beta.np3').closest('button')?.querySelector('.np3-badge')?.textContent).toBe('01');
-  // 右键 Beta 卡片主体：仅切预览，队列不变
+  // 右键 Beta 卡片主体：仅切预览（聚焦名在图上角标），队列不变
   fireEvent.contextMenu(tile('Beta.np3').closest('button') as Element);
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('Beta');
+  await waitFor(() => expect(document.querySelector('.panel.np3-pv .cmp-tag.l')?.textContent).toBe('Beta'));
   expect(screen.getByText(foot(1, 'B01'))).toBeTruthy();
 });
 
@@ -827,7 +828,7 @@ test('相机名实时：改输入框后槽位架格名与写入参数随之变�
 });
 
 test('移除文件：卡片与其队列成员一起消失；焦点被移除时预览清空', async () => {
-  const bridge = seedNp3();
+  const bridge = seedNp3([...NP3_METHODS, 'preview_lut']);
   bridge.choose_np3 = vi.fn(async () => ['C:/a/Alpha.np3', 'C:/b/Beta.np3']);
   bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
     if (method === 'inspect_np3_slots') return okSlots();
@@ -835,6 +836,7 @@ test('移除文件：卡片与其队列成员一起消失；焦点被移除时�
       const p = String(callArgs?.[0] ?? '');
       return { ok: true, name: p.includes('Beta') ? 'Beta.np3' : 'Alpha.np3' };
     }
+    if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64() };
     return null;
   });
   render(<CloudColorPage bridge={bridge} />);
@@ -844,12 +846,12 @@ test('移除文件：卡片与其队列成员一起消失；焦点被移除时�
   await waitFor(() => expect(tile('Beta.np3')).toBeTruthy());
   // 右键 Beta 聚焦 → 移除 Beta
   fireEvent.contextMenu(tile('Beta.np3').closest('button') as Element);
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('Beta');
+  await waitFor(() => expect(document.querySelector('.panel.np3-pv .cmp-tag.l')?.textContent).toBe('Beta'));
   const betaCard = tile('Beta.np3').closest('.np3-fcard') as HTMLElement;
   fireEvent.click(betaCard.querySelector('.np3-frm') as HTMLButtonElement);
   await waitFor(() => expect(screen.queryByText('Beta.np3', { selector: '.np3-tn' })).toBeNull());
   expect(screen.getByText(foot(1, 'B01'))).toBeTruthy();
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('');
+  expect(document.querySelector('.panel.np3-pv .cmp-tag.l')).toBeNull();
 });
 
 test('混合队列：内置与文件可混选；切换页签是纯展示，队列、槽位架、写入按钮不变', async () => {
@@ -1103,8 +1105,11 @@ test('无 preview_lut 方法：tile 无 canvas 且零预览调用', async () => 
 });
 
 test('预览：右键聚焦显示设计参考与硬件近似说明，无强度行；放大弹窗翻看后关闭', async () => {
-  const bridge = seedNp3();
-  bridge.call = vi.fn(async () => okSlots());
+  const bridge = seedNp3([...NP3_METHODS, 'preview_lut']);
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64() };
+    return okSlots();
+  });
   const { container } = render(<CloudColorPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
   const pvCard = container.querySelector('.panel.np3-pv') as HTMLElement;
@@ -1112,7 +1117,7 @@ test('预览：右键聚焦显示设计参考与硬件近似说明，无强度�
   expect(pvCard.querySelector(':scope > .np3-ch .note')?.textContent).toBe('设计效果参考');
   expect(pvCard.querySelector('.faint.mt')?.textContent).toContain('相机内为硬件近似');
   expect(container.querySelector('.pv-srow')).toBeNull();
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('经典胶片');
+  await waitFor(() => expect(document.querySelector('.panel.np3-pv .cmp-tag.l')?.textContent).toBe('经典胶片'));
   expect(screen.getByText(HINT)).toBeTruthy();
   // 放大弹窗：无强度行，方向键在全部配方间循环，完成后关闭
   fireEvent.click(screen.getByText('放大'));

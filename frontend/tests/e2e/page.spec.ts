@@ -91,8 +91,8 @@ test('照片 LUT：预设下方显示写进相机的名字，槽位架黄格同�
   await expect(fresh.locator('.ss-name')).toHaveText('Film Look')
   const cellClipped = await fresh.locator('.ss-name').evaluate(el => el.scrollWidth > el.clientWidth)
   expect(cellClipped).toBe(false)
-  // 预览卡标题跟随界面语言，不换成相机名
-  await expect(page.locator('.panel.pv .pv-pmeta b')).toHaveText('电影质感')
+  // 预览卡图上角标跟随界面语言，不换成相机名
+  await expect(page.locator('.panel.pv .cmp-tag.l')).toHaveText('电影质感')
   // 切英文：名字与相机名相同的预设不出第二行，黄格仍是相机名
   await page.getByRole('button', { name: '设置', exact: true }).click()
   await page.getByRole('combobox', { name: '语言' }).selectOption('en')

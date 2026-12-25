@@ -3,8 +3,8 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* LutPreviewCard 行为测试（原型 lut-layout-v2 的预览卡）：卡片头行（标题 +
    说明 + 带图标的放大按钮）、对比视图（3:2 帧，左 = 滤镜效果、右 = 原图 +
-   角标互换）、强度行（25/50/75/100，回调传小数）、无网格时的单图帧、空态、
-   换照片 file input、ownBad 提示。 */
+   角标互换；滤镜名只在图上角标）、强度档位并入元信息行（25/50/75/100，回调
+   传小数）、无网格时的单图帧、空态、换照片 file input、ownBad 提示。 */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { setLang } from '../../i18n/i18n';
@@ -60,7 +60,7 @@ test('头行是卡片头（标题 + 说明 + 带图标的放大按钮），不�
   expect(container.querySelector('h2')).toBeNull();
 });
 
-test('有网格时：对比滑条左滤镜右原片（角标左名称右原图）；照片名行 = 名称 + 换照片链接', () => {
+test('有网格时：对比滑条左滤镜右原片（角标左名称右原图）；元信息行 = 档位 + 换照片链接', () => {
   const preview = basePreview({ grids: new Map([[gridKey(FOCUS), GRID]]) });
   const { container } = renderCard({ preview });
   expect(screen.getByText('放大')).toBeTruthy();
@@ -76,41 +76,48 @@ test('有网格时：对比滑条左滤镜右原片（角标左名称右原图�
   // 有对比滑条时不再出现单图帧，「选择后显示效果」空态文案不显示
   expect(container.querySelector('.pv-frame')).toBeNull();
   expect(screen.queryByText('选择后显示效果')).toBeNull();
-  // 照片名行（原型 .wl-pmeta）：名称在左、「换一张自己的照片 ›」链接靠右，不单占一行按钮
+  // 元信息行（原型 .wl-pmeta）：档位靠左、「换照片 ›」链接靠右，不单占一行按钮
   //（预览卡要和选 LUT 卡等高，真机视口只有 761px 高，多一行按钮整页就放不下）
   const meta = container.querySelector('.pv-pmeta') as HTMLElement;
-  expect(meta.querySelector('b')?.textContent).toBe('预设1');
-  expect(meta.querySelector('button.pv-own')?.textContent).toBe('换一张自己的照片 ›');
+  expect(meta.querySelector('b')).toBeNull(); // 滤镜名只在图上角标，底行不重复
+  expect(meta.querySelector('button.pv-own')?.textContent).toBe('换照片 ›');
   expect(container.querySelector('.panel.pv .pv-prow')).toBeNull();
-  // 渲染说明不与名称挤同一行，并入卡片底部的说明行
-  expect(meta.textContent).not.toContain('按相机成片算法渲染');
-  expect(container.querySelector('.panel.pv .faint')?.textContent).toContain('按相机成片算法渲染');
+  // 渲染说明不挤进元信息行，并入卡片底部的说明行
+  expect(meta.textContent).not.toContain('近似相机成片');
+  expect(container.querySelector('.panel.pv .faint')?.textContent).toContain('近似相机成片');
 });
 
-test('强度行：25/50/75/100 四档，默认 100% 选中，点击回传小数', () => {
+test('强度档位：25/50/75/100 四档靠左，默认 100% 选中，点击回传小数', () => {
   const onStrengthChange = vi.fn();
   const preview = basePreview({ grids: new Map([[gridKey(FOCUS), GRID]]) });
   const { container } = renderCard({ preview, onStrengthChange });
-  const row = container.querySelector('.panel.pv > .pv-srow') as HTMLElement;
-  expect(row).toBeTruthy();
-  expect(row.textContent).toContain('强度');
-  const segs = [...row.querySelectorAll('button.seg')];
+  // 档位组在元信息行内（不占独立行高）：无可见文字标签，语义在 aria-label
+  const group = container.querySelector('.pv-pmeta .seg-row') as HTMLElement;
+  expect(group).toBeTruthy();
+  expect(group.getAttribute('role')).toBe('group');
+  expect(group.getAttribute('aria-label')).toBe('滤镜强度');
+  expect(container.querySelector('.panel.pv > .pv-srow')).toBeNull();
+  const segs = [...group.querySelectorAll('button.seg')];
   expect(segs.map(s => s.textContent)).toEqual(['25%', '50%', '75%', '100%']);
   expect(segs[3]?.classList.contains('on')).toBe(true);
   fireEvent.click(segs[1] as HTMLElement);
   expect(onStrengthChange).toHaveBeenCalledTimes(1);
   expect(onStrengthChange).toHaveBeenCalledWith(0.5);
+  // 换照片链接与档位同一行（靠右），底行不再有滤镜名
+  const meta = container.querySelector('.pv-pmeta') as HTMLElement;
+  expect(meta.querySelector('b')).toBeNull();
+  expect(meta.querySelector('button.pv-own')?.textContent).toBe('换照片 ›');
 });
 
 test('strength=0.5 时 50% 档选中（放大弹窗与卡片共享同一状态）', () => {
   const preview = basePreview({ grids: new Map([[gridKey(FOCUS), GRID]]) });
   const { container } = renderCard({ preview, strength: 0.5 });
-  const segs = [...container.querySelectorAll('.pv-srow button.seg')];
+  const segs = [...container.querySelectorAll('.pv-pmeta button.seg')];
   expect(segs[1]?.classList.contains('on')).toBe(true);
   expect(segs[3]?.classList.contains('on')).toBe(false);
 });
 
-test('点「换一张自己的照片」打开文件选择；选中图片后交给 loadOwn', () => {
+test('点「换照片」打开文件选择；选中图片后交给 loadOwn', () => {
   const preview = basePreview();
   const { container } = renderCard({ preview });
   const input = document.querySelector('.panel.pv input[type="file"]') as HTMLInputElement;
@@ -123,12 +130,12 @@ test('点「换一张自己的照片」打开文件选择；选中图片后交�
   expect(preview.loadOwn).toHaveBeenCalledTimes(1);
 });
 
-test('无网格时：单图帧显示原片，没有对比滑条、角标与强度行', () => {
+test('无网格时：单图帧显示原片，没有对比滑条、角标与强度档位', () => {
   const { container } = renderCard();
   expect(container.querySelector('.pv-frame > canvas')).toBeTruthy();
   expect(container.querySelectorAll('.cmp')).toHaveLength(0);
   expect(container.querySelectorAll('.cmp-tag')).toHaveLength(0);
-  expect(container.querySelector('.pv-srow')).toBeNull();
+  expect(container.querySelector('.pv-pmeta .seg-row')).toBeNull();
   expect(screen.getByText('选择后显示效果')).toBeTruthy();
 });
 
@@ -136,7 +143,7 @@ test('无焦点时显示空态文案且不显示名称', () => {
   const preview = basePreview();
   const { container } = renderCard({ focus: null, preview });
   expect(screen.getByText('选择后显示效果')).toBeTruthy();
-  expect(container.querySelector('.pv-pmeta b')?.textContent).toBe('');
+  expect(container.querySelector('.pv-pmeta b')).toBeNull();
   expect(container.querySelectorAll('.cmp')).toHaveLength(0);
   expect(container.querySelector('.pv-frame canvas')).toBeTruthy();
 });

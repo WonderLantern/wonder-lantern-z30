@@ -115,7 +115,7 @@ function replyWith(r: CardInfo | { ok: boolean; lut_slots?: unknown[]; status?: 
   return r;
 }
 
-/** tile 名称 span（.lut-tn）：预览卡焦点名 b 会复制同一文案，必须收窄选择器。 */
+/** tile 名称 span（.lut-tn）：预览卡图上角标（cmp-tag.l）会复制同一文案，必须收窄选择器。 */
 function tileName(s: string): HTMLElement {
   return screen.getByText(s, { selector: '.lut-tn' });
 }
@@ -856,15 +856,15 @@ test('放大弹窗打开与关闭', async () => {
 
 test('右键 tile = 仅预览：切焦点不动队列；悬浮不再切焦点', async () => {
   const bridge = seedLut();
-  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
-  const b = document.querySelector('.pv-pmeta b');
-  expect(b?.textContent).toBe('');
-  // 悬浮不切（误触根源移除）
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : m === 'preview_lut' ? { ok: true, size: 2, grid_b64: GRID_B64() } : null));
+  act(() => { setMethods(['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut', 'preview_lut']); });
+  // 悬浮不切（误触根源移除）：无焦点，空态与图上角标都不在
   fireEvent.mouseEnter(tileName('预设1').closest('button') as Element);
-  expect(b?.textContent).toBe('');
-  // 右键仅预览：焦点切到预设1，队列不变
+  expect(document.querySelector('.panel.pv .cmp-tag.l')).toBeNull();
+  expect(screen.getByText('选择后显示效果')).toBeTruthy();
+  // 右键仅预览：焦点切到预设1（图上角标），队列不变
   fireEvent.contextMenu(tileName('预设1').closest('button') as Element);
-  expect(b?.textContent).toBe('预设1');
+  await waitFor(() => expect(document.querySelector('.panel.pv .cmp-tag.l')?.textContent).toBe('预设1'));
   expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy();
 });
 
@@ -878,16 +878,17 @@ test('互斥说明：槽位架 cap 行显示「照片 LUT 和云创色彩在相�
 
 /* ---------- 相机名（预设第二行 + 槽位架） ---------- */
 
-test('预设名称行下显示写进相机的名字；预览卡标题仍是界面语言的名字', async () => {
+test('预设名称行下显示写进相机的名字；预览卡角标仍是界面语言的名字', async () => {
   const bridge = seedLut();
-  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : m === 'preview_lut' ? { ok: true, size: 2, grid_b64: GRID_B64() } : null));
+  act(() => { setMethods(['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut', 'preview_lut']); });
   // 名称行 = 界面语言的名字，第二行 = 相机里显示的名字
   expect(tileName('预设1').closest('button')?.querySelector('.lut-tn')?.textContent).toBe('预设1');
   expect(tileName('预设1').closest('button')?.querySelector('.lut-ts')?.textContent).toBe('preset1');
   expect(tileName('预设17').closest('button')?.querySelector('.lut-ts')?.textContent).toBe('preset17');
   fireEvent.click(tileName('预设1'));
-  // 预览卡标题跟随界面语言，不换成相机名
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('预设1');
+  // 图上角标跟随界面语言，不换成相机名
+  await waitFor(() => expect(document.querySelector('.panel.pv .cmp-tag.l')?.textContent).toBe('预设1'));
   // 槽位架黄格显示相机名：与写入后「卡上已有」格读到的是同一个名字
   expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 新写入：preset1');
   expect(slotBtn(1).querySelector('.ss-name')?.textContent).toBe('preset1');
