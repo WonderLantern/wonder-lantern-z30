@@ -2,7 +2,7 @@
 
 提问前请先看：
 
-- [README](README.md) 的快速开始与常见问题；
+- [图形界面打包教程](docs/gui-tutorial.md)的常见问题，和[功能与使用说明](docs/features.md)；
 - 仓库 `docs/` 下对应功能的教程与验证记录；
 - 已有的 [issues](https://github.com/WonderLantern/wonder-lantern-z30/issues)（用关键词搜索，避免重复提问）。
 
@@ -15,6 +15,6 @@
 
 ---
 
-Before asking, please check the [README](README.en.md), the guides under `docs/`, and existing [issues](https://github.com/WonderLantern/wonder-lantern-z30/issues).
+Before asking, please check the [GUI packaging tutorial](docs/gui-tutorial.en.md), [Features and usage](docs/features.en.md), the guides under `docs/`, and existing [issues](https://github.com/WonderLantern/wonder-lantern-z30/issues).
 
 Still stuck? Open a GitHub issue: a blank one for usage or flashing help, or the matching template for a camera bug, builder problem or feature request, one problem per issue. For camera bugs, include the C version from the Firmware version page (such as `1.20+WL2.5`) and the extension version from the Status page. For security issues, see [SECURITY.md](SECURITY.md) instead of posting publicly.

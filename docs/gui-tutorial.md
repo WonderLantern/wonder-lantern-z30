@@ -156,7 +156,7 @@ WonderLanternZ30/
 
 ![全部功能默认打开](images/gui-tutorial/06-patch-full.png)
 
-1. **全部功能** 默认打开（推荐）。想精简时切到 **自定义**，点功能名切换开关。各功能说明见 [README 的功能一览](../README.md#功能一览)：
+1. **全部功能** 默认打开（推荐）。想精简时切到 **自定义**，点功能名切换开关。各功能说明见 [功能一览](features.md#功能一览)：
 
 ![自定义：逐个挑选功能](images/gui-tutorial/07-patch-custom.png)
 

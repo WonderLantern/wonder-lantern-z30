@@ -34,19 +34,19 @@ python -m pip install '.[sound]'
 python patch.py --card --source "Z_30_0120.bin" --output "output/card"
 ```
 
-第一条命令安装依赖，只需首次执行。第二条会显示交互式预设菜单，选好后在 `output/card` 生成加载器固件 `EG209020.BIN`（和它的报告 `EG209020.json`）以及卡文件 `Z30/WL.PATCH`。预设可自由组合（完整功能列表见 [README](README.md#功能一览)）：
+第一条命令安装依赖，只需首次执行。第二条会显示交互式预设菜单，选好后在 `output/card` 生成加载器固件 `EG209020.BIN`（和它的报告 `EG209020.json`）以及卡文件 `Z30/WL.PATCH`。预设可自由组合（完整功能列表见 [功能一览](docs/features.md#功能一览)）：
 
-- **`full`**（默认，直接回车即可）：启用全部二十九项主力功能，包括：
+- **`full`**（默认，直接回车即可）：启用全部 31 项主力功能，包括：
   - `custom-disp`：自定义 DISP（每页独立设置水平仪含 Type A、曝光图表含原厂直方图 / 亮度波形图 / RGB 分量图 / RGB 叠加波形 / RGB 叠加直方图、详细/简洁信息；见[自定义 DISP 文档](docs/custom-disp.md)）
   - `shutter-sound`（自定义快门声音与 25%–200% 音量）、`m900`（M 档 900 秒）、`mtp-fast`（MTP 加速）、`video-rot`（视频自动方向）、`bitrate-slowmo-uncap`（高码率与 25 分钟慢动作）
   - `aspect-profiles`（自定义画幅与原生黑边取景）、`photo-zebra`（照片斑马纹与 Fn 一键开关）、`imenu-page2`（拍照 i 菜单两页 24 格）、`wifi-5ghz`（Wi-Fi 5 GHz 地区解锁）
   - `photo-lut`（DLTP v5 `.YF4` 完整表与 1 KiB Direct-ISP / 尼康 `.NP3` 导入、强度、Fn+拨盘切换）、`soft-focus`（柔焦）、`skin-soften`（美颜磨皮）、`film-grain`（胶片颗粒）、`date-stamp`（胶片风格日期水印）、`portrait-ui`（竖拍显示）
-  - `gyro-evr`（陀螺仪电子防抖与可选 Gyroflow 元数据）、`3d-tracking`（3D 跟踪）、`af-frame-colour`（对焦框颜色）、`af-tracker`（AF-C 跟踪）、`focus-lock`（对焦范围锁与距离标尺）、`iso-double-click`（双击 ISO 切换自动 ISO）、`focal-length`（CPU 镜头焦距显示）、`nef-menu`（NEF 压缩菜单）
-  - `pre-capture`（预拍摄）、`live-photo`（实况照片）、`open-gate`（3:2 全画幅 3072×2048 录像），这三项只在卡加载版中；`starlight`（星光视图）
+  - `gyro-evr`（陀螺仪电子防抖与可选 Gyroflow 元数据）、`3d-tracking`（3D 跟踪）、`af-frame-colour`（对焦框颜色）、`af-jump-confirm`（对焦跳变确认）、`af-tracker`（AF-C 跟踪）、`focus-lock`（对焦范围锁与距离标尺）、`iso-double-click`（双击 ISO 切换自动 ISO）、`focal-length`（CPU 镜头焦距显示）、`nef-menu`（NEF 压缩菜单）
+  - `pre-capture`（预拍摄）、`live-photo`（实况照片）、`open-gate`（3:2 全画幅 3072×2048 录像）、`oversampled-1080p`（1080p 超采样），这四项只在卡加载版中；`starlight`（星光视图）
 - **可选预设（不在 `full` 中）**：
   - `liveview-dual`、`level-type-a`：旧版独立预设，已在 `full` 中被 `custom-disp` 取代，不能与 `custom-disp` 同选。
   - `nef-uncompressed`、`nef-compressed`：构建时固定 NEF 压缩类型，无菜单；与 `full` 同选时替换其中的 `nef-menu`。
-  - `battery-percent`、`net-priority`、`af-priority`：实验性可选预设。
+  - `battery-percent`、`net-priority`、`af-priority`、`subject-shield`、`track-recover`：实验性可选预设。
   - 旧别名 `modular`（同屏＋M900＋快门声音）、`imu-embedding`（现映射为 `gyro-evr`）仍可手动输入。
 
 多个预设可用空格或逗号分隔（例如 `custom-disp m900 mtp-fast`），重复功能自动去重。

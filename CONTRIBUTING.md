@@ -2,7 +2,17 @@
 
 **简体中文** · [English](CONTRIBUTING.en.md)
 
-本文面向想修改或新增功能的开发者。使用说明见 [README](README.md)。
+本文面向想修改或新增功能的开发者。使用说明见[功能与使用说明](docs/features.md)。
+
+## 提交改动的流程
+
+1. **先沟通。** 修 bug、改文档可以直接提 PR。新功能、改菜单布局或较大的重构，请先开 issue 说明要解决什么问题，避免做完才发现方向不合适或有人在做。
+2. **建分支。** Fork 仓库，从最新的 `main` 建分支，一个 PR 只做一件事。
+3. **自查。** 运行 `python tools/lint.py` 和相关的[单元测试](#单元测试)；要刷进相机的改动还要做[交付前检查](#交付前检查)。
+4. **提 PR。** 目标分支是 `main`，按模板写明改了什么、怎么测的、哪些没验证。没有相机也可以提，注明“未实机验证”即可。没做完的先开草稿 PR。
+5. **CI 与审查。** CI 会运行 lint 和全部单元测试；第一次贡献时，可能要等维护者批准才会开始。CI 通过、维护者审查后合并。这是业余维护的项目，不承诺回复时间；久未回复可以在 PR 里留言提醒。
+
+安全问题不要提公开 PR 或 issue，见 [SECURITY.md](SECURITY.md)。参与即表示遵守[行为准则](CODE_OF_CONDUCT.md)。
 
 ## 基本原则
 
@@ -92,7 +102,7 @@ def add(plan):
 2. 公开预设：同时加入 `PRESETS` 和 `FEATURE_ORDER`。`FULL_FEATURES` 目前就等于 `FEATURE_ORDER`，所以新功能会自动进入 `full`。如果要做成不在 `full` 里的可选预设，就把 `FULL_FEATURES` 改成显式列表；图形界面只显示 `full` 及其包含的功能，不在 `full` 里的预设只能用命令行。有菜单页的功能，要加入 `build.py` 的 `MENU_FEATURES`，构建时会自动带上菜单框架（`features/menu/framework.py`）。
 3. 命令行菜单和图形界面直接读取 `PRESETS`，但 `tests/test_presets.py` 里的编号与组合预期要更新。
 4. 为新代码写单元测试。能用 Unicorn 执行的补丁代码，尽量执行一遍（参考 `tests/test_ui_text.py`）。
-5. 在 `docs/` 写专题文档，写明挂点、证据和未验证范围，并更新两份 README 的功能表。
+5. 在 `docs/` 写专题文档，写明挂点、证据和未验证范围，并更新 `docs/features.md`、`docs/features.en.md` 的功能表和两份 README 的功能列表。
 6. 如果新文件采用 Wonder Lantern Community License，并列入 `THIRD_PARTY_NOTICES.md`；其他新文件默认 MIT。每个源文件开头都要有 SPDX、版权和仓库地址三行（`tests/test_license_headers.py` 会检查前两项）；移植的代码保留原作者的版权行。
 
 ## 菜单文字与中文字库
@@ -128,19 +138,19 @@ python tools/lint.py --fix    # 自动修复，并格式化新文件
 ### 单元测试
 
 ```powershell
-$env:PYTHONPATH = (Join-Path (Get-Location) 'src')
-python -m unittest discover -s tests
+python tools/run_tests.py test_presets test_ui_text   # 只跑相关模块，日常改动用这个
+python tools/run_tests.py                             # 全部，与 CI 相同
 ```
 
 - 根目录没有原厂固件时，依赖固件的测试会跳过。
 - 没装 Unicorn 时，执行指令的测试会跳过。
-- 提交前全部测试必须通过。
+- 提 PR 前跑与改动相关的模块即可，全部测试由 CI 运行，通过后才能合并。
 
-一键回归（按模块并行，对比基线 `tests/regress_baseline.json`，有新失败时退出码为 1）：
+需要挑快速集、看各模块耗时或对比基线（`tests/regress_baseline.json`，有新失败时退出码为 1）时，用回归工具：
 
 ```powershell
-python tools/regress.py --fast    # 快速集，约 1 分钟内，日常改动后跑
-python tools/regress.py           # 全量（含整机 Unicorn 慢模块），提交前跑
+python tools/regress.py --fast    # 快速集，约 1 分钟内
+python tools/regress.py           # 全量（含整机 Unicorn 慢模块）
 python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块，打印耗时与失败堆栈
 ```
 
