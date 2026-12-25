@@ -118,7 +118,7 @@
   "no_version": "代码版本尚未就绪",
   "lut_pick_head": "选 LUT",
   "lut_builtin": "内置 {n}",
-  "lut_cube": ".cube / .NP3 文件",
+  "lut_cube": ".cube 文件",
   "lut_search_ph": "搜索预设",
   "lut_search_none": "没有匹配的预设",
   "lut_slots_cap": "写入后卡上的 16 个槽位 · 黄色 = 本次写入",
@@ -151,11 +151,11 @@
   "lut_need_cube": "请先选择 LUT",
   "stop": "停止",
   "next_lut": [
-    "相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。"
+    "相机：扩展菜单 › 图像效果 › 照片 LUT，选择槽位。"
   ],
   "next_lut_local": [
     "把 Z30/LUT 文件夹复制到存储卡根目录。",
-    "相机：扩展菜单 › 照片 › 照片 LUT，选择槽位。"
+    "相机：扩展菜单 › 图像效果 › 照片 LUT，选择槽位。"
   ],
   "pv_title": "效果预览",
   "pv_subtitle": "成片效果",

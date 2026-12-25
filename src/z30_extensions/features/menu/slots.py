@@ -103,7 +103,7 @@ def page_slots(name, rows):
 SHARED_POOLS = dict(
     # Every settings page (menu/page.py) and, one level deeper, the page opened from one.
     page_rows=dict(slots=tuple(range(128, 145)), pages=('pages',)),
-    page_rows2=dict(slots=tuple(range(237, 252)), pages=('cdispd',)),
+    page_rows2=dict(slots=tuple(range(237, 252)), pages=('cdispd', 'tcpph')),
     # Mods detail (the block of Enhanced AF-C, whose own two are 257 and 262).
     choice2=dict(slots=(256, 258, 259, 260, 261), pages=('modsd',)),
     # The choice picker, the Status page's rows and the long lists (the block of Focus limit,

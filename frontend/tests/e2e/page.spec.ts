@@ -182,6 +182,36 @@ test('预览卡的基础行为', async ({ page }) => {
   await expect(page.locator('.panel.pv .cmp-handle')).toHaveAttribute('aria-valuenow', '25')
 })
 
+test('有样图时预览底图是样图，不是合成色卡', async ({ page }) => {
+  await openApp(page, '#mock+samples')
+  for (const [tab, ns] of [['照片 LUT', 'lut'], ['云创色彩', 'np3']] as const) {
+    await page.getByRole('tab', { name: tab }).click()
+    await vis(page.locator(`.${ns}-tile`)).first().click()
+    // 原图在右层（左层是套了效果的结果）
+    const before = page.locator(`.${ns}-page .panel .cmp-right canvas`)
+    await expect(before).toBeVisible()
+    await expect.poll(() => pixelAt(page, before, 0.3, 0.3), { message: tab }).toEqual([0, 0, 255])
+    await expect.poll(() => pixelAt(page, before, 0.7, 0.8), { message: tab }).toEqual([0, 0, 255])
+  }
+})
+
+test('带 hidden 的元素都不显示，空提示框不占画面', async ({ page }) => {
+  await openApp(page, '#mock')
+  for (const tab of ['安装', '照片 LUT', '云创色彩', '快门声音']) {
+    await page.getByRole('tab', { name: tab }).click()
+    await expect(vis(page.getByRole('button', { name: '停止' }))).toHaveCount(0)
+    const shown = await page.locator('[hidden]').evaluateAll(els =>
+      els.filter(el => getComputedStyle(el).display !== 'none').map(el => el.outerHTML.slice(0, 120)))
+    expect(shown, tab).toEqual([])
+    await expect(page.locator('#tip')).toBeHidden()
+  }
+  // 停止按钮仍在页面里，只是没有写入时不显示
+  await expect(page.locator('.lut-page button[hidden]', { hasText: '停止' })).toHaveCount(1)
+  // 提示框有内容时照常显示
+  await page.locator('#tip').evaluate(el => { el.textContent = 'x' })
+  await expect(page.locator('#tip')).toBeVisible()
+})
+
 test('主题与语言切换', async ({ page }) => {
   await openApp(page, '#mock')
   await page.getByRole('button', { name: '设置', exact: true }).click()

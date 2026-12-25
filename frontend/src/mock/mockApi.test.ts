@@ -30,13 +30,20 @@ test('默认场景：inspect_card E:\\ 返回时刻①未安装且 16 个空 NP3
 });
 
 test('parseScenarios 从 hash 与 search 识别旗标', () => {
-  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: true, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('#mock+done+badsrc', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: true, badsrc: true, np3fill: false, np3files: false, noloader: false });
-  expect(parseScenarios('#mock+noloader', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: true });
-  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, noloader: false });
+  expect(parseScenarios('#mock+access', '')).toEqual({ mock: true, overflow: false, access: true, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, samples: false, noloader: false });
+  expect(parseScenarios('', '?wl=mock+sound')).toEqual({ mock: true, overflow: false, access: false, sound: true, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, samples: false, noloader: false });
+  expect(parseScenarios('#overflow', '')).toEqual({ mock: false, overflow: true, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, samples: false, noloader: false });
+  expect(parseScenarios('#mock+ran', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: true, done: false, badsrc: false, np3fill: false, np3files: false, samples: false, noloader: false });
+  expect(parseScenarios('#mock+done+badsrc', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: true, badsrc: true, np3fill: false, np3files: false, samples: false, noloader: false });
+  expect(parseScenarios('#mock+noloader', '')).toEqual({ mock: true, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, samples: false, noloader: true });
+  expect(parseScenarios('', '')).toEqual({ mock: false, overflow: false, access: false, sound: false, sndfill: false, ran: false, done: false, badsrc: false, np3fill: false, np3files: false, samples: false, noloader: false });
+});
+
+test('+samples 场景：窗口层给出一张样图，构建后端的 call 不认识 sample_images', async () => {
+  window.location.hash = '#mock+samples';
+  const api = createMockApi();
+  await expect(api.sample_images()).resolves.toMatchObject([{ id: 'blue' }]);
+  expect(Array.isArray(await api.call('sample_images'))).toBe(false);
 });
 
 test('+ran 场景：卡上返回 WL.LOG 相机运行记录', async () => {

@@ -73,7 +73,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False, fn_dial_log=False,
           oversampled_1080p=False, shot_timing=False, nlog_trial=None, cmos_window=None,
-          precapture_jpeg=None, live_photo=None):
+          precapture_jpeg=None, live_photo=None, tcp_test=None):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -216,6 +216,12 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         if not card or not menu_tab or not ready_banner or cmos_window or precapture_jpeg:
             raise ValueError('Live Photo needs a card build with the menu tab and the ready banner, without pre-capture and the CMOS window page')
         live_photo(plan)
+    if tcp_test:
+        # research (card builds): TCP connection trial, modules/tcp_test. tcp_test(plan) installs its
+        # code before the menu page that starts it is built.
+        if not card or not menu_tab or core_api or 'subject-shield' in features:
+            raise ValueError('The TCP trial needs a card build with the menu tab, without the Core (its page number) and subject-shield (its text slots)')
+        tcp_test(plan)
     if 'pre-capture' in features or 'live-photo' in features:
         # Before the framework, whose pages call the two controllers.
         from .features.research.capture import add
@@ -233,7 +239,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
             aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
-            level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features, shield='subject-shield' in features, trkrec='track-recover' in features, jumpcf='af-jump-confirm' in features,
+            level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features, shield='subject-shield' in features, trkrec='track-recover' in features, jumpcf='af-jump-confirm' in features, tcptst=bool(tcp_test),
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,

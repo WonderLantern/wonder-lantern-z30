@@ -11,7 +11,8 @@
    screenshots), #mock+noloader keeps the card always reading as loader-less
    (moment-② continue is refused), #mock+np3fill pre-fills cloud slots B01/B02,
    #mock+np3files makes the file picker offer three canned .NP3 files,
-   #mock+sndfill pre-fills three shutter-sound slots. */
+   #mock+sndfill pre-fills three shutter-sound slots, #mock+samples bundles
+   one sample photo (a flat blue picture) for the colour preview. */
 import type { BuilderBridge } from '../bridge/api';
 import type { ApiReply, CardInfo, Settings, VersionSel, VersionStatus } from '../bridge/types';
 
@@ -27,6 +28,7 @@ export interface Scenarios {
   noloader: boolean;
   np3fill: boolean;
   np3files: boolean;
+  samples: boolean;
 }
 
 /** Flags live as plain words in the hash or the query string. */
@@ -44,8 +46,14 @@ export function parseScenarios(hash: string, search: string): Scenarios {
     noloader: /noloader/.test(all),
     np3fill: /np3fill/.test(all),
     np3files: /np3files/.test(all),
+    samples: /samples/.test(all),
   };
 }
+
+/** A flat blue 60x40 picture: nothing in the synthetic colour chart looks like it. */
+const SAMPLE_URL = 'data:image/svg+xml,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="60" height="40" fill="#0000ff"/></svg>',
+);
 
 function bytesToB64(bytes: Uint8Array): string {
   let s = '';
@@ -257,7 +265,7 @@ export function createMockApi(): BuilderBridge {
     choose_folder: async () => '/Volumes/NIKON Z 30 ',
     choose_cube: async () => null,
     choose_np3: async () => (sc.np3files ? ['C:/n/Warm_Amber.NP3', 'C:/n/Cinematic_Teal.NP3', 'C:/n/Clean_Skin.NP3'] : []),
-    sample_images: async () => [],
+    sample_images: async () => (sc.samples ? [{ id: 'blue', url: SAMPLE_URL }] : []),
     open_folder: async () => true,
     open_url: async () => true,
     builder_update: async () => ({ ok: true, newer: false }),

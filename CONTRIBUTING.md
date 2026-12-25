@@ -8,9 +8,9 @@
 
 1. **先沟通。** 修 bug、改文档可以直接提 PR。新功能、改菜单布局或较大的重构，请先开 issue 说明要解决什么问题，避免做完才发现方向不合适或有人在做。
 2. **建分支。** Fork 仓库，从最新的 `main` 建分支，一个 PR 只做一件事。
-3. **自查。** 运行 `python tools/lint.py` 和相关的[单元测试](#单元测试)；要刷进相机的改动还要做[交付前检查](#交付前检查)。
+3. **自查。** 运行 `python tools/lint.py` 和相关的[单元测试](#单元测试)；改了 `frontend/` 还要做[前端检查](#前端界面)，并提交重新构建的页面；要刷进相机的改动还要做[交付前检查](#交付前检查)。
 4. **提 PR。** 目标分支是 `main`，按模板写明改了什么、怎么测的、哪些没验证。没有相机也可以提，注明“未实机验证”即可。没做完的先开草稿 PR。
-5. **CI 与审查。** CI 会运行 lint 和全部单元测试；第一次贡献时，可能要等维护者批准才会开始。CI 通过、维护者审查后合并。这是业余维护的项目，不承诺回复时间；久未回复可以在 PR 里留言提醒。
+5. **CI 与审查。** CI 会运行 lint、前端检查和全部单元测试；第一次贡献时，可能要等维护者批准才会开始。CI 通过、维护者审查后合并。这是业余维护的项目，不承诺回复时间；久未回复可以在 PR 里留言提醒。
 
 安全问题不要提公开 PR 或 issue，见 [SECURITY.md](SECURITY.md)。参与即表示遵守[行为准则](CODE_OF_CONDUCT.md)。
 
@@ -51,7 +51,7 @@ python -m pip install -e '.[sound,verify]'
 | `src/z30_extensions/features/` | 各功能实现，按子系统分包：`menu/`（扩展菜单框架 `framework.py`/`ui.py`、文字 `text.py`、补字 `cjk_fonts.py`、页面与状态布局 `layout.py`、文字槽 `slots.py`；`tab.py` 是可选的菜单左侧第 8 个标签，它从图像 ID `0x15E6` 起加了自己的图标，再加图像请接在后面）、`card/`（常驻加载器 `loader.py`、固件版本页项目名 `firmware_banner.py`、卡文件的取景就绪提示 `ready_banner*.py`）、`sound/`（可选的快门声音）、`photo/`、`video/`、`liveview/`、`connect/`、`aspect/`、`portrait/`、`nef/`、`gyro/`、`tracking3d/`（各项功能及其菜单页）、`modules/`（研究用 SD 模块宿主与钩子）、`lut/` 和 `research/`（研究页面与探针） |
 | `src/z30_extensions/host/` | 相机代码的主机参考实现（日期水印像素、3D LUT） |
 | `tests/` | 单元测试（`unittest`） |
-| `frontend/` | 图形界面窗口页面的前端源码（React + TypeScript）；`npm run build` 产出单文件 `page.html`，复制到 `src/wl_builder/` 打包 |
+| `frontend/` | 图形界面窗口页面的前端源码（React + TypeScript）；`npm run build` 产出单文件 `page.html`，并自动复制到 `src/wl_builder/` |
 | `tools/` | 研究与验证工具（前缀约定见 [tools/README.md](tools/README.md)）：`inspect_*`、`probe_*` 用于分析，`verify_*` 用于检查，`build_*` 用于生成数据和发布 |
 | `docs/` | 各功能的设计、证据与验证记录（以中文为主）；版本化研究稿归档在 `docs/research/` |
 | `examples/modules/` | SD 模块接口头文件（研究用） |
@@ -144,7 +144,7 @@ python tools/run_tests.py                             # 全部，与 CI 相同
 
 - 根目录没有原厂固件时，依赖固件的测试会跳过。
 - 没装 Unicorn 时，执行指令的测试会跳过。
-- 提 PR 前跑与改动相关的模块即可，全部测试由 CI 运行，通过后才能合并。
+- 提 PR 前跑与改动相关的模块即可，全部测试由 CI（`.github/workflows/ci.yml`）运行，通过后才能合并。CI 会下载并校验原厂固件，在 Windows 上分 3 份并行，所以依赖固件的测试也会执行。
 
 需要挑快速集、看各模块耗时或对比基线（`tests/regress_baseline.json`，有新失败时退出码为 1）时，用回归工具：
 
@@ -158,19 +158,20 @@ python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块�
 
 ### 前端界面
 
-窗口页面的源码在 `frontend/`（React + TypeScript，需要 Node 22+）：
+窗口页面的源码在 `frontend/`（React + TypeScript，需要 Node 22+）。改了这里，提交前在该目录运行：
 
 ```powershell
 cd frontend
 npm ci
-npx vitest run --coverage      # 单元测试，行/分支覆盖率不低于 80%
-npx eslint . --max-warnings 0  # 静态检查
-npm run build                  # 产出 frontend/dist/page.html
-npx playwright test            # e2e 直接打开构建产物，改过源码要先 build
+npm run lint                     # 静态检查，不允许有警告
+npm test                         # 单元测试，覆盖率不低于 80%
+npx playwright install chromium  # 只需首次运行
+npm run e2e                      # 先构建页面，再在浏览器里跑端到端测试
 ```
 
-- `tests/test_frontend_artifact.py` 对构建产物做静态检查（生成器标记、无外部地址、大小上限），产物缺失时跳过。
-- 改动提交前，把新的 `frontend/dist/page.html` 复制为 `src/wl_builder/page.html` 一起提交——打包（PyInstaller 与 wheel）读取的是后者。
+- **提交构建结果：** `npm run build`（`npm run e2e` 会先运行它）生成 `frontend/dist/page.html`，并自动复制到 `src/wl_builder/page.html`。打包读取的是后者，请把它和源码改动一起提交，不要手动修改。
+- **CI：** 每个 PR 和 main 的每次推送都会运行以上检查，并重新构建页面。提交的 `page.html` 与构建结果不一致时，CI 不通过。
+- `tests/test_frontend_artifact.py` 检查构建出的页面：生成器标记、无外部地址、大小上限。本地没有 `frontend/dist/page.html` 时跳过。
 
 ### QEMU 检查
 

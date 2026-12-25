@@ -3,10 +3,12 @@
 /* https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Shared component styles — colors come from app/tokens.css variables only. */
 
+/* The hidden attribute must win over any class that sets display (.btn, .page-slot, …). */
+[hidden] { display: none !important; }
+
 /* app frame — sticky glass header + page slots */
 .app { min-height: 100vh; display: flex; flex-direction: column; font-size: 13.5px; line-height: 1.5; color: var(--ink); -webkit-font-smoothing: antialiased; }
 .page-slot { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-.page-slot[hidden] { display: none; }
 /* 页面切换入场：display none↔flex 的切换天然重启动画，四页常驻挂载下
    切页即播一次轻淡入；纯透明度无位移——上浮观感像界面抖动（2026-12-25 用户裁定）。
    旧页即时消失，不做先淡出后入场。首次加载的默认页同样播一次。 */

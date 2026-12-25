@@ -29,6 +29,25 @@ test('抽查逐字文案', () => {
   expect(getLang()).toBe('zh');
 });
 
+test('照片 LUT 与云创色彩的相机路径都在「图像效果」分类下', () => {
+  for (const [lang, category] of [['zh', '图像效果'], ['en', 'Image effects']] as const) {
+    setLang(lang);
+    for (const key of ['next_lut', 'next_lut_local', 'next_np3', 'next_np3_local'] as const) {
+      expect(tl(key).at(-1), `${lang} ${key}`).toContain(` › ${category} › `);
+    }
+  }
+  setLang('zh');
+});
+
+test('照片 LUT 页的文件入口只提 .cube', () => {
+  for (const lang of ['zh', 'en'] as const) {
+    setLang(lang);
+    expect(t('lut_cube')).toContain('.cube');
+    expect(t('lut_cube')).not.toMatch(/np3/i);
+  }
+  setLang('zh');
+});
+
 test('t 占位符替换：缺失变量为空串，缺键回落键名', () => {
   setLang('zh');
   expect(t('ver_dl', { v: 'v9.9', p: 'x' })).toBe('下载 v9.9 x');
