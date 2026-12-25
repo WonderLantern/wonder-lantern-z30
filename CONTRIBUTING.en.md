@@ -8,9 +8,9 @@ This guide is for developers who want to change or add features. For usage, see 
 
 1. **Talk first.** Bug fixes and documentation can go straight to a PR. For a new feature, a menu layout change or a larger refactoring, open an issue first and say what problem it solves, so that nobody finishes work that does not fit or is already under way.
 2. **Branch.** Fork the repository and branch from the latest `main`. One PR does one thing.
-3. **Check.** Run `python tools/lint.py` and the related [unit tests](#unit-tests). Changes that get flashed into the camera also need the [pre-delivery checks](#pre-delivery-checks).
+3. **Check.** Run `python tools/lint.py` and the related [unit tests](#unit-tests). After changing `frontend/`, also run the [frontend checks](#frontend-interface) and commit the rebuilt page. Changes that get flashed into the camera also need the [pre-delivery checks](#pre-delivery-checks).
 4. **Open the PR** against `main` and fill in the template: what changed, how you tested it and what is not verified. You do not need a camera; just say "not tested on a camera". Use a draft PR for unfinished work.
-5. **CI and review.** CI runs lint and all unit tests; for a first contribution it may wait for a maintainer's approval to start. A maintainer reviews and merges once CI passes. This is a spare-time project with no promised response time; if a PR stays quiet, leave a comment as a reminder.
+5. **CI and review.** CI runs lint, the frontend checks and all unit tests; for a first contribution it may wait for a maintainer's approval to start. A maintainer reviews and merges once CI passes. This is a spare-time project with no promised response time; if a PR stays quiet, leave a comment as a reminder.
 
 Do not open a public PR or issue for a security problem; see [SECURITY.md](SECURITY.md). By taking part you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -51,7 +51,7 @@ python -m pip install -e '.[sound,verify]'
 | `src/z30_extensions/features/` | Feature implementations, one subpackage per subsystem: `menu/` (the extension menu framework `framework.py`/`ui.py`, labels `text.py`, extra glyphs `cjk_fonts.py`, page and state layout `layout.py`, text slots `slots.py`; `tab.py` is the optional eighth tab of the stock menu, whose icons start at image ID `0x15E6`, so add further images after them), `card/` (resident loader `loader.py`, project name on the firmware version page `firmware_banner.py`, the card build's live-view ready banner `ready_banner*.py`), `sound/` (the optional shutter sound), `photo/`, `video/`, `liveview/`, `connect/`, `aspect/`, `portrait/`, `nef/`, `gyro/`, `tracking3d/` (features and their menu pages), `modules/` (research SD module host and hooks), `lut/` and `research/` (research pages and probes) |
 | `src/z30_extensions/host/` | Host-side reference models of camera code (date-stamp pixels, 3D LUT) |
 | `tests/` | Unit tests (`unittest`) |
-| `frontend/` | Frontend sources of the builder window's page (React + TypeScript); `npm run build` produces a single-file `page.html`, copied into `src/wl_builder/` for packaging |
+| `frontend/` | Frontend sources of the builder window's page (React + TypeScript); `npm run build` produces a single-file `page.html` and copies it into `src/wl_builder/` |
 | `tools/` | Research and verification tools (see [tools/README.md](tools/README.md) for the prefix conventions): `inspect_*` and `probe_*` analyze, `verify_*` check, `build_*` generate data and releases |
 | `docs/` | Design, evidence and verification records per feature (mostly Chinese); versioned research notes are archived in `docs/research/` |
 | `examples/modules/` | SD module interface header (research) |
@@ -144,7 +144,7 @@ python tools/run_tests.py                             # everything, as in CI
 
 - Firmware-dependent tests are skipped without the stock firmware in the root.
 - Instruction-executing tests are skipped without Unicorn.
-- Before a PR, the modules related to your change are enough. CI runs all tests, and they must pass before merging.
+- Before a PR, the modules related to your change are enough. CI (`.github/workflows/ci.yml`) runs all tests, and they must pass before merging. It downloads and verifies the stock firmware and runs on Windows in 3 parallel parts, so the tests that need the firmware run too.
 
 To pick the fast set, see the time of each module or compare with the baseline (`tests/regress_baseline.json`; exit status 1 on a new failure), use the regression tool:
 
@@ -156,34 +156,22 @@ python tools/regress.py -k imenu --times -v   # modules named *imenu*, with time
 
 The slow modules are listed in `SLOW` in `tools/regress.py` (more than about 25 s each when run in parallel); re-measure with `--times` after big changes.
 
-### Static checks and coverage
-
-```powershell
-python -m pip install -e '.[dev]'
-python -m ruff check .
-python -m coverage run -m unittest discover -s tests   # serial full run, including firmware tests
-python -m coverage report
-```
-
-- ruff keeps correctness rules only (pyflakes, bare except, …); the repo's existing style — chained semicolon statements, lambda assignments, … — is explicitly exempt in `pyproject.toml`, and the top-level `research/` is excluded (the `features/research` product package under `src/` is not).
-- black is configured (120 columns, quotes kept as written) but a whole-tree format does not suit this repo (it would reflow ~600 files and split the tools' semicolon style); use it selectively on new pure-Python modules.
-- CI lives in `.github/workflows/release.yml` (it runs when a release is published or by hand from Actions): the unit tests run on Windows in 3 parallel parts and are skipped when a run of the same commit already passed; there is no per-push CI. CI has no stock firmware, GCC or capstone, so the tests that need them skip.
-
 ### Frontend interface
 
-The window page's sources are in `frontend/` (React + TypeScript, Node 22+):
+The window page's sources are in `frontend/` (React + TypeScript, Node 22+). After changing them, run these there before you commit:
 
 ```powershell
 cd frontend
 npm ci
-npx vitest run --coverage      # unit tests, line/branch coverage at 80% or better
-npx eslint . --max-warnings 0  # static checks
-npm run build                  # produces frontend/dist/page.html
-npx playwright test            # e2e opens the built artifact directly, so build after source changes
+npm run lint                     # static checks, no warnings allowed
+npm test                         # unit tests, coverage at 80% or better
+npx playwright install chromium  # first time only
+npm run e2e                      # builds the page, then runs the end-to-end tests in a browser
 ```
 
-- `tests/test_frontend_artifact.py` runs static checks on the built artifact (generator marker, no external addresses, size budget) and skips when it is missing.
-- Before committing a change, copy the new `frontend/dist/page.html` to `src/wl_builder/page.html` and commit both — packaging (PyInstaller and the wheel) reads the latter.
+- **Commit the build:** `npm run build` (which `npm run e2e` runs first) writes `frontend/dist/page.html` and copies it to `src/wl_builder/page.html`. Packaging reads the latter, so commit it together with the source change, and do not edit it by hand.
+- **CI:** every PR and every push to main runs the checks above and rebuilds the page. CI fails when the committed `page.html` differs from the build.
+- `tests/test_frontend_artifact.py` checks the built page: generator marker, no external addresses, size budget. It skips when there is no local `frontend/dist/page.html`.
 
 ### QEMU checks
 
