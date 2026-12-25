@@ -26,12 +26,12 @@ const SRC_CLS: Record<SrcState, string> = {
   missing: 'badc',
 };
 
-/** Nikon download center per-language entry. The brief's product URL
-    (/products/Z30/) returns 404; the language home is the reachable
-    search entry the user picks Z30 from (Task 9 ruling, noted in commit). */
+/** Nikon download center, straight to the Z30 C 1.20 firmware page
+    (Z_30_0120.bin — the exact file src_hint asks for; both language
+    variants verified reachable 2026-12-25). */
 const FW_URL: Record<Lang, string> = {
-  zh: 'https://downloadcenter.nikonimglib.com/zh-cn/',
-  en: 'https://downloadcenter.nikonimglib.com/en/',
+  zh: 'https://downloadcenter.nikonimglib.com/zh-cn/download/fw/556.html',
+  en: 'https://downloadcenter.nikonimglib.com/en/download/fw/556.html',
 };
 
 /** The firmware source step body of the build page. */
@@ -62,14 +62,13 @@ export function SourceStep(props: { bridge: BuilderBridge }): JSX.Element {
       <div className="row mt">
         <span className="faint">{t('src_hint')}</span>
       </div>
-      {srcState === 'bad' || srcState === 'missing' ? (
-        <div className="row mt">
-          <button type="button" className="btn link" onClick={() => void bridge.open_url(FW_URL[lang])}>
-            {t('fw_download_link')}
-          </button>
-          <span className="faint">{t('fw_download_hint')}</span>
-        </div>
-      ) : null}
+      {/* 下载入口常驻：没选文件时就能直达官方 1.20 固件页（bad/missing 只是顺带可见）。 */}
+      <div className="row mt">
+        <button type="button" className="btn link" onClick={() => void bridge.open_url(FW_URL[lang])}>
+          {t('fw_download_link')}
+        </button>
+        <span className="faint">{t('fw_download_hint')}</span>
+      </div>
     </>
   );
 }
