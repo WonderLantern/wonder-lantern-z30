@@ -10,7 +10,7 @@
    上排高度本就吃紧：多一行让预览卡最小高度顶破剩余空间，整排比云创页高出一截（预览帧
    反被压矮 40px）——并入这一行后两页一致。 */
 import { useEffect, useMemo, useRef } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, CSSProperties } from 'react';
 import { CompareSlider } from '../../shared/CompareSlider';
 import { t } from '../../i18n/i18n';
 import { applyLutToPixels, paintPix, type PixSrc, type PvGrid } from '../preview/pv';
@@ -74,6 +74,10 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
 
   const photoW = preview.photo?.w;
   const photoH = preview.photo?.h;
+  // 帧随照片比例（2026-12-25 用户反馈竖屏照被锁死在 3:2 横框）：--photo-r 交给
+  // CSS，帧宽 = min(可用宽, 可用高×比例)——竖屏照高度吃满、宽度收窄居中；无照片
+  // 回落 CSS 默认 3:2（模拟图即 3:2，行为不变）
+  const photoRatio = photoW && photoH ? photoW / photoH : undefined;
   return (
     <div className={skinCls(props.ns, 'panel pv')}>
       <div className={skinCls(props.ns, 'lut-ch')}>
@@ -93,9 +97,15 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
             right={<canvas ref={leftRef} width={photoW} height={photoH} />}
             labelLeft={focus?.name ?? ''}
             labelRight={t('pv_before')}
+            ratio={photoRatio}
           />
         ) : (
-          <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
+          <div
+            className="pv-frame"
+            style={photoRatio ? ({ ['--photo-r']: String(photoRatio) } as CSSProperties) : undefined}
+          >
+            <canvas ref={leftRef} width={photoW} height={photoH} />
+          </div>
         )}
       </div>
       {/* 元信息行：强度档位靠左、换照片链接靠右（原型 .wl-pmeta）。换照片不单占

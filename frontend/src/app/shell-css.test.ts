@@ -113,11 +113,21 @@ test('排版基线（主题样张 body/.app）：body 无外边距 + 系统字�
   expect(css).toMatch(/\n\.app\s*\{[^}]*line-height:\s*1\.5/s);
 });
 
-test('LUT 布局 CSS：右栏自适应轨（384–552）+ 两卡随窗口扩高 + 899px 断点', () => {
+test('LUT 布局 CSS：右栏自适应轨（下限 384、上限 50% 窗宽保底 552）+ 中间分隔拖把轨 + 两卡随窗口扩高 + 899px 断点', () => {
   const css = sharedCss();
   // 预览轨不再是定值 366px（目检反馈：预览偏窄）——默认窗取 40%（≈421px，比例 ≈1.47:1），
-  // 窄窗不小于 384px，宽窗封顶 552px（全屏下高度配额允许的 3:2 极限宽 + 卡内边距）
-  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) clamp\(384px, 40%, 552px\)/s);
+  // 窄窗不小于 384px，宽窗封顶 552px（全屏下高度配额允许的 3:2 极限宽 + 卡内边距）；
+  // 2026-12-25 起可拖：--pv-w 由 useSplitDrag 钉住像素值，未拖时走 min(40%, 552px) 默认；
+  // 2026-12-25 用户裁定上限随窗口走：max(552px, 50%)，至少能拖到程序窗口一半宽
+  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) 12px clamp\(384px, var\(--pv-w, min\(40%, 552px\)\), max\(552px, 50%\)\)/s);
+  // 分隔拖把：悬停显淡色、窄窗单栏隐藏
+  expect(css).toMatch(/\.lut-cols \.col-drag\s*\{[^}]*cursor:\s*col-resize/s);
+  expect(css).toMatch(/\.lut-cols \.col-drag:hover\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  // 把手短竖线（2026-12-25 用户裁定）：中央 2×32 圆角常驻（边框色，安静可见），
+  // 悬停/键盘聚焦变 accent——平时就能看出「这是个可拖的控件」，不加 title
+  expect(css).toMatch(/\.lut-cols \.col-drag::before \{ content: ''; width: 2px; height: 32px; border-radius: 1px; background: var\(--hairline\);/);
+  expect(css).toMatch(/\.lut-cols \.col-drag:focus-visible::before \{ background: var\(--accent\); \}/);
+  expect(css).toMatch(/\.np3-cols \.col-drag,\s*\n\s*\.lut-cols \.col-drag \{ display: none; \}/);
   // 高度跟随窗口：.lut-page 是纵向弹性容器，.lut-cols 必须吃掉剩余高度（够则扩、紧则缩）
   expect(css).toMatch(/\.lut-cols\s*\{[^}]*flex:\s*1 1 auto/s);
   // 两卡等高：网格取默认 stretch，.lut-cols 不许再写 align-items: start
@@ -133,7 +143,7 @@ test('LUT 布局 CSS：右栏自适应轨（384–552）+ 两卡随窗口扩高 
   expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*flex:\s*1 1 200px/s);
   expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*min-height:\s*0/s);
   expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*align-items:\s*center/s);
-  expect(css).toMatch(/\.lut-page \.pv-cwrap \.cmp,\s*\n\.lut-page \.pv-cwrap \.pv-frame\s*\{[^}]*max-height:\s*100%/s);
+  expect(css).toMatch(/\.lut-page \.pv-cwrap \.cmp,\s*\n\.lut-page \.pv-cwrap \.pv-frame\s*\{[^}]*max-height:\s*100cqh/s);
   expect(css).toMatch(/\.lut-page \.lut-scrollwrap\s*\{[^}]*position:\s*relative/s);
   // 滚动容器绝对定位撑满外层：不参与卡片自身的高度计算，卡片高度由预览卡决定
   expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*position:\s*absolute/s);
@@ -242,12 +252,24 @@ test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态
   expect(css).not.toContain('.slot-cell');
 });
 
-test('预览帧 CSS：3:2 定帧 + 画布填满并等比收纳（不按位图固有尺寸撑破卡片）', () => {
+test('预览帧 CSS：帧随照片比例（--photo-r，缺省 3:2）+ 画布填满并等比收纳（不按位图固有尺寸撑破卡片）', () => {
   const css = sharedCss();
-  expect(css).toMatch(/\.cmp,\s*\n\.pv-frame\s*\{[^}]*aspect-ratio:\s*3 \/ 2/s);
+  // 2026-12-25 用户反馈竖屏照片被锁死在横屏 3:2 框：比例改为变量跟随照片位图，
+  // 无照片时回落 3/2（默认模拟图即 3:2，行为不变）
+  expect(css).toMatch(/\.cmp,\s*\n\.pv-frame\s*\{[^}]*aspect-ratio:\s*var\(--photo-r, 3 \/ 2\)/s);
   expect(css).toMatch(/\.cmp,\s*\n\.pv-frame\s*\{[^}]*overflow:\s*hidden/s);
   expect(css).toMatch(/\.cmp-left,\s*\n\.cmp-right\s*\{[^}]*position:\s*absolute/s);
   expect(css).toMatch(/\.cmp-left canvas,\s*\n\.cmp-right canvas,\s*\n\.pv-frame > canvas\s*\{[^}]*object-fit:\s*contain/s);
+  // 帧尺寸 = 可用宽与「可用高 × 照片比例」取小（cqw/cqh 相对 .pv-cwrap size 容器）：
+  // 竖屏照高度吃满、宽度按比例收窄居中；横屏照与 3:2 模拟图行为不变（且矮窗口下
+  // 原来的 max-height 比例漂移消失）
+  expect(css).toMatch(/\.np3-page \.pv-cwrap,\s*\n\.lut-page \.pv-cwrap\s*\{[^}]*container-type:\s*size/s);
+  expect(css).toMatch(/\.np3-page \.pv-cwrap \.cmp,\s*\n\.np3-page \.pv-cwrap \.pv-frame,\s*\n\.lut-page \.pv-cwrap \.cmp,\s*\n\.lut-page \.pv-cwrap \.pv-frame\s*\{\s*width:\s*min\(100cqw, calc\(100cqh \* var\(--photo-r, 1\.5\)\)\);\s*max-height:\s*100cqh;\s*margin-inline:\s*auto;\s*\}/);
+  // 放大弹窗（block 流，无 size 容器）：同一公式用 86vh-140px（与 wide 宽度公式同源）
+  expect(css).toMatch(/\.modal-content \.cmp,\s*\n\.modal-content \.pv-frame\s*\{\s*width:\s*min\(100%, calc\(\(86vh - 140px\) \* var\(--photo-r, 1\.5\)\)\);\s*margin-inline:\s*auto;\s*\}/);
+  // 窄窗单栏：cwrap 退回普通容器（size containment 会把 auto 高塌 0），帧宽用视口高换算
+  expect(css).toMatch(/\.np3-page \.pv-cwrap,\s*\n\s*\.lut-page \.pv-cwrap\s*\{\s*container-type:\s*normal;\s*flex:\s*none;\s*\}/);
+  expect(css).toMatch(/\.np3-page \.pv-cwrap \.cmp,\s*\n\s*\.np3-page \.pv-cwrap \.pv-frame,\s*\n\s*\.lut-page \.pv-cwrap \.cmp,\s*\n\s*\.lut-page \.pv-cwrap \.pv-frame\s*\{\s*width:\s*min\(100%, calc\(72vh \* var\(--photo-r, 1\.5\)\)\);\s*max-height:\s*none;\s*\}/);
   // 对比角标是 DOM 胶囊（画布内绘制的标签在卡片尺寸下只有 ~7.5px），不拦截指针
   expect(css).toMatch(/\.cmp-tag\s*\{[^}]*pointer-events:\s*none/s);
   expect(css).toMatch(/\.cmp-tag\.l\s*\{[^}]*left:\s*8px/s);

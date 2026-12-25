@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import './shared.css';
 
 interface CompareSliderProps {
@@ -13,12 +13,15 @@ interface CompareSliderProps {
   labelLeft?: string;
   labelRight?: string;
   initial?: number;
+  /** 照片宽高比（w/h）：经 --photo-r 交给 CSS，帧随照片比例收放（竖屏照
+   *  高度吃满预览区、宽度按比例居中）；缺省回落 CSS 默认 3:2（模拟图即 3:2）。 */
+  ratio?: number;
 }
 
 /** Before/after compare (old pvSplit canvas divider): a draggable, keyboard
- *  operable slider — arrows move 2%. The root is the 3:2 frame (prototype
- *  .wl-cmp); the two layers fill it and are clipped, never sized by the
- *  canvases' intrinsic bitmap size. */
+ *  operable slider — arrows move 2%. The root is the photo-ratio frame
+ *  (prototype .wl-cmp); the two layers fill it and are clipped, never sized by
+ *  the canvases' intrinsic bitmap size. */
 export function CompareSlider(props: CompareSliderProps): JSX.Element {
   const [pct, setPct] = useState(props.initial ?? 50);
   const box = useRef<HTMLDivElement>(null);
@@ -28,9 +31,11 @@ export function CompareSlider(props: CompareSliderProps): JSX.Element {
     const p = ((clientX - r.left) / r.width) * 100;
     setPct(Math.max(0, Math.min(100, p)));
   };
+  const frameStyle = props.ratio ? ({ ['--photo-r']: String(props.ratio) } as CSSProperties) : undefined;
   return (
     <div
       className="cmp"
+      style={frameStyle}
       ref={box}
       onPointerDown={e => {
         // 点击图片任意位置：分割线跳到该处并开始拖动（2026-12-25 用户裁定）。

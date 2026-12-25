@@ -61,14 +61,16 @@ test('设置弹窗玻璃化', async ({ page }) => {
   expect(s.bg).toBe('rgba(250, 250, 252, 0.78)')
 })
 
-test('两栏：左宽右自适应轨（384–520），选 LUT 卡与预览卡等高，缩略图区吃满预览卡的高度', async ({ page }) => {
+test('两栏三轨（中缝 12px 拖把轨）：左宽右自适应轨（384–552），选 LUT 卡与预览卡等高，缩略图区吃满预览卡的高度', async ({ page }) => {
   await openLut(page, '#mock')
   const cols = await page.locator('.lut-cols').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' '))
-  expect(cols).toHaveLength(2)
-  const rail = Math.round(parseFloat(cols[1]))
+  expect(cols).toHaveLength(3)
+  const dragRail = Math.round(parseFloat(cols[1] ?? ''))
+  expect(dragRail).toBe(12)
+  const rail = Math.round(parseFloat(cols[2] ?? ''))
   // 默认窗（1084 视口）：40% ≈ 421px，比原型定值 366px 宽（目检反馈：预览偏窄）
   expect(rail).toBeGreaterThanOrEqual(384)
-  expect(rail).toBeLessThanOrEqual(520)
+  expect(rail).toBeLessThanOrEqual(552)
   const g = await page.evaluate(() => {
     const box = (sel: string) => {
       const b = (document.querySelector(sel) as HTMLElement).getBoundingClientRect()
