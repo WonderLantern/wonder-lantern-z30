@@ -451,9 +451,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: python3 -m pip install --break-system-packages pywebview
       - if: runner.os == 'Linux'
-        run: xvfb-run -a python3 tools/launch_probe.py --artifact frontend/dist/page.html --gui gtk
+        run: xvfb-run -a python3 frontend/tools/launch_probe.py --artifact frontend/dist/page.html --gui gtk
       - if: runner.os == 'macOS'
-        run: python tools/launch_probe.py --artifact frontend/dist/page.html
+        run: python frontend/tools/launch_probe.py --artifact frontend/dist/page.html
 
   release:
     needs: [tested, tests, build, frontend, probe]

@@ -246,4 +246,15 @@ Keystone 和 Unicorn 通过 Python 依赖安装，各自保留其许可证。本
 - **macOS：** 内置 PyObjC（[MIT](licenses/PyObjC-MIT.txt)）；界面由系统的 WebKit 显示。
 - **Linux：** 内置 PySide6、Shiboken6 和 Qt 6（含 Qt WebEngine），按 [LGPL-3.0](licenses/LGPL-3.0.txt)（以及它引用的 [GPL-3.0](licenses/GPL-3.0.txt)）使用，未经修改，以独立的共享库形式随程序分发，可以替换。源码见 <https://code.qt.io/> 和 <https://download.qt.io/official_releases/QtForPython/>；QtPy（MIT）。
 
+窗口页面 `src/wl_builder/page.html` 由 `frontend/` 构建，内置以下 npm 包（版本以 `frontend/package-lock.json` 为准），许可证全文见 [Frontend-Third-Party.txt](licenses/Frontend-Third-Party.txt)：
+
+| 包 | 许可证 | 版权 |
+| --- | --- | --- |
+| [react、react-dom、scheduler](https://github.com/react/react) | MIT | Meta Platforms, Inc. and affiliates |
+| [radix-ui](https://github.com/radix-ui/primitives)（Dialog 及其依赖的 `@radix-ui/*`） | MIT | WorkOS |
+| [lucide-react](https://github.com/lucide-icons/lucide) | ISC；部分图标来自 Feather，MIT | Lucide Icons and Contributors；Cole Bemis |
+| react-remove-scroll、react-remove-scroll-bar、react-style-singleton、use-callback-ref、use-sidecar、get-nonce | MIT | Anton Korzunov |
+| detect-node-es | MIT | Ilya Kantor |
+| tslib | 0BSD | Microsoft Corporation |
+
 发布包的 `licenses` 文件夹附有这些许可证文本。

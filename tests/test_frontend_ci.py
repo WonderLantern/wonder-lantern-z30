@@ -45,7 +45,12 @@ class ReleaseGateTests(unittest.TestCase):
         linux = [r for r in runs if '--gui gtk' in r or 'xvfb-run' in r]
         self.assertTrue(linux, 'Linux probe step missing')
         for run in linux:
-            self.assertIn('python3 tools/launch_probe.py', run, 'Linux probe must run under the system python3')
+            self.assertIn(
+                'python3 frontend/tools/launch_probe.py', run, 'Linux probe must run under the system python3'
+            )
+        for run in runs:  # The probe job has no working-directory: paths start at the repository root.
+            script = next(word for word in run.split() if word.endswith('launch_probe.py'))
+            self.assertTrue((ROOT / script).is_file(), f'{script} does not exist')
 
 
 class LockRegistryTests(unittest.TestCase):
