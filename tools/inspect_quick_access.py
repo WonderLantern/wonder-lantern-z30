@@ -88,7 +88,7 @@ def choice_rows(md, stock, index):
 
 def button_map(md, stock):
     """Read the compare/branch chain of the mapper: button code -> setting key."""
-    pairs, pending = [], None
+    pairs = []
     for ins in md.disasm(stock.read(BUTTON_MAPPER, 0x9E), BUTTON_MAPPER):
         if ins.mnemonic == 'movw' and ins.op_str.startswith('r0, #'):
             pairs.append((ins.address, int(ins.op_str.split('#')[1], 0)))

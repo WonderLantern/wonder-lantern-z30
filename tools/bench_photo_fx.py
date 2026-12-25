@@ -97,7 +97,7 @@ def run(code, state, plane, rows, layout, data=b'', pool_limit=1 << 30, faces=()
     def cp15(uc, addr, size, ops):
         w1, w2 = ops
         reg = UC_ARM_REG_R0 + (w2 >> 12)
-        crn, crm, op2 = w1 & 15, w2 & 15, (w2 >> 5) & 7
+        crn, crm = w1 & 15, w2 & 15
         if w1 & 0x10:
             uc.reg_write(reg, 1 if crn == 1 else 0 if crn == 2 else par[0])
         elif crn == 7 and crm == 8:

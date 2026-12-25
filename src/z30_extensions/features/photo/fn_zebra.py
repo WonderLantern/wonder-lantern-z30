@@ -242,7 +242,6 @@ def add(plan):
     all_ids = free_ids(plan, len(BUTTONS) * n_extra)
     # Per button: list of control IDs corresponding to extra_defs.
     ids_by_btn = [[all_ids[bi + ei * len(BUTTONS)] for ei in range(n_extra)] for bi in range(len(BUTTONS))]
-    ids = [ids_by_btn[bi][0] for bi in range(len(BUTTONS))]
 
     f = {name: plan.alloc(bytes(size)) for name, size in sizes.items()}
     plut_ascii_label = plan.alloc(b'Photo LUT\0') if has_plut else 0

@@ -181,6 +181,7 @@ def test_custom_disp_runtime_mapping_and_level_get():
         assert struct.unpack('<I', uc.mem_read(ptr, 4))[0] == 0
 
 
+@unittest.skipUnless(STOCK_BIN.exists(), 'needs Z_30_0120.bin')
 class CustomDispTests(unittest.TestCase):
     def test_custom_disp_runtime_mapping_and_level_get(self):
         test_custom_disp_runtime_mapping_and_level_get()

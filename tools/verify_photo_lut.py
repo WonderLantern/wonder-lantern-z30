@@ -60,7 +60,6 @@ def _scalar_independent_point(grid65, key):
     r = host._clamp8(yy + host._nearest16(91881 * v))
     g = host._clamp8(yy + host._nearest16(-22554 * u - 46802 * v))
     b = host._clamp8(yy + host._nearest16(116130 * u))
-    rgb = (r, g, b)
     ix, iy, iz = r // 4, g // 4, b // 4
     fx, fy, fz = ix + 64 * (r % 4), iy + 64 * (g % 4), iz + 64 * (b % 4)
     out = []
@@ -179,7 +178,6 @@ class Harness:
 
         def on_pool_alloc(uc, addr, size, data):
             owner = u.reg_read(UC_ARM_REG_R0)
-            pidx = u.reg_read(UC_ARM_REG_R1)
             nbytes = u.reg_read(UC_ARM_REG_R2)
             assert owner == photo_lut.POOL_OWNER_TAG and nbytes <= self.pool_limit
             self.pool_allocs += 1
@@ -251,7 +249,6 @@ class Harness:
 
         # CP15 emulation for plut_check_pages
         core_lo = int(self.plut['hook'], 16) & ~1
-        core_hi = core_lo + self.plut['core_bytes']
         code = bytes(u.mem_read(core_lo, self.plut['core_bytes']))
         cp15 = {}
         for off in range(0, len(code) - 3, 2):

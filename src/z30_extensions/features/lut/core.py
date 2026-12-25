@@ -258,11 +258,11 @@ def _pixel_simd(tag):
             f'ldr r12, [sp, #{F_S1}];'
             # Red axis: d0 = {wlo, frac, wlo, frac}.
             + _simd_axis('r0', F_MINR, F_MAXR, F_SPANR, F_BXR, tag + 'r')
-            + f'vdup.16 d0, r1; vmov.16 d0[1], r0; vmov.16 d0[3], r0;'
+            + 'vdup.16 d0, r1; vmov.16 d0[1], r0; vmov.16 d0[3], r0;'
             # Green axis: d1 = {wlo, wlo, frac, frac}.
             + f'ldr r1, [sp, #{F_RGBG}];'
             + _simd_axis('r1', F_MING, F_MAXG, F_SPANG, F_BYG, tag + 'g')
-            + f'vdup.16 d1, r1; vmov.16 d1[2], r0; vmov.16 d1[3], r0;'
+            + 'vdup.16 d1, r1; vmov.16 d1[2], r0; vmov.16 d1[3], r0;'
             # Blue axis keeps frac in r0 and 65536-frac in r1 for the weights.
             + f'ldr r2, [sp, #{F_RGBB}];'
             + _simd_axis('r2', F_MINB, F_MAXB, F_SPANB, F_BZB, tag + 'b')
@@ -290,7 +290,7 @@ def _pixel_simd(tag):
             + channel('d4', 'd7', 'r0', 'r')
             + channel('d5', 'd8', 'r1', 'g')
             + channel('d6', 'd9', 'r2', 'b')
-            + f'bx lr;')
+            + 'bx lr;')
 
 
 def _forward(tag):
@@ -313,7 +313,7 @@ def _forward(tag):
 
 def _pixel_pass(p, tag, simd=False):
     """Forward -> LUT -> reverse for pixel x+p; stores Y and accumulates chroma."""
-    head = f'mov r12, r8;' if p == 0 else f'movs r12, #{p}; adds r12, r8, r12;'
+    head = 'mov r12, r8;' if p == 0 else f'movs r12, #{p}; adds r12, r8, r12;'
     if simd:
         lut_call = 'bl lut_pix;'
         revs = (_rev_frame(F_YCR, 16, 16, 235, S_RY, tag + 'yy')
@@ -325,7 +325,7 @@ def _pixel_pass(p, tag, simd=False):
                 + _reverse_channel(REV['cb'], 128, 16, 240, S_RCB, tag + 'cb')
                 + _reverse_channel(REV['cr'], 128, 16, 240, S_RCR, tag + 'cr'))
     return (head
-            + f'ldrb r0, [r5, r12];'
+            + 'ldrb r0, [r5, r12];'
             + _forward(tag)
             + lut_call
             # r12 is clobbered by the reverse channels (coefficients); the
@@ -379,7 +379,7 @@ def _gate_source(block_address, processing, displaced_call, session_lock=False):
             f'movw r1, #{block_address & 0xFFFF}; movt r1, #{block_address >> 16};'
             f'ldr r1, [r1]; cmp r1, #0; beq gate_stock;'
             + acquire +
-            f'mov r0, r4; bl lut_core; str r0, [r4, #0x14];'
+            'mov r0, r4; bl lut_core; str r0, [r4, #0x14];'
             + release + 'pop {r4, pc};'
             f'gate_stock: cmp r0, #0; beq gate_pass; mov r0, r4;'
             f'movw r12, #{displaced_call & 0xFFFF}; movt r12, #{displaced_call >> 16};'
@@ -494,7 +494,7 @@ def build_lut_core(block_address, gate_address, processing=STOCK_PROCESSING,
             + ''.join(f'movw r1, #{c & 0xFFFF}; movt r1, #{(c & 0xFFFFFFFF) >> 16};'
                       f'str r1, [sp, #{F_YCR + i * 4}];'
                       for i, c in enumerate(packed))
-            + f'mov r4, #257;')
+            + 'mov r4, #257;')
     source = (gate
               + 'lut_core: '
               + f'push {{r4-r11, lr}}; sub sp, #{frame};'

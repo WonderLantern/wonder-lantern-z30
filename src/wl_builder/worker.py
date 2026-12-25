@@ -27,7 +27,7 @@ METHODS = ('initial', 'check_source', 'resolve', 'patch_folder', 'next_kit', 'fo
            'inspect_card', 'build', 'inspect_cube', 'preview_lut', 'convert_lut', 'convert_builtin_lut',
            'inspect_np3_file', 'inspect_np3_slots',
            'convert_cloud_np3', 'delete_cloud_np3_slot',
-           'example_sound', 'save_sound')
+           'example_sound', 'save_sound', 'inspect_sound_slots', 'read_sound')
 
 
 def _log_streams():

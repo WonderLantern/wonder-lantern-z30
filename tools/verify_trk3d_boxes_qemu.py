@@ -144,7 +144,7 @@ def main():
         moved = []
         for k in range(1, 6):
             move['dx'] = 40 * (k % 2)
-            sample = passes(1, 1)
+            passes(1, 1)
             fx, fy, fh = geometry(face[0] + 40 * ((k + 1) % 2), face[1], face[2], False)
             nx, ny, nh = geometry(face[0] + move['dx'], face[1], face[2], False)
             moved.append(dict(old_top=hex(canvas(fx, fy - fh)), new_top=hex(canvas(nx, ny - nh))))

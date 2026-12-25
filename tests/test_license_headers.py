@@ -7,11 +7,14 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SUFFIXES = {'.py', '.c', '.h', '.ld', '.sh', '.html'}
+SUFFIXES = {'.py', '.c', '.h', '.ld', '.sh', '.html', '.ts', '.tsx', '.mjs'}
 HEAD_LINES = 8
 
 
 class LicenseHeaderTests(unittest.TestCase):
+    def test_ts_suffixes_are_scanned(self):
+        self.assertTrue({'.ts', '.tsx', '.mjs'}.issubset(SUFFIXES))
+
     def test_every_source_file_has_a_header(self):
         try:
             listed = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True, check=True).stdout

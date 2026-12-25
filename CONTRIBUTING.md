@@ -51,9 +51,12 @@ python -m pip install -e '.[sound,verify]'
 | `src/z30_extensions/features/` | 各功能实现，按子系统分包：`menu/`（扩展菜单框架 `framework.py`/`ui.py`、文字 `text.py`、补字 `cjk_fonts.py`、页面与状态布局 `layout.py`、文字槽 `slots.py`；`tab.py` 是可选的菜单左侧第 8 个标签，它从图像 ID `0x15E6` 起加了自己的图标，再加图像请接在后面）、`card/`（常驻加载器 `loader.py`、固件版本页项目名 `firmware_banner.py`、卡文件的取景就绪提示 `ready_banner*.py`）、`sound/`（可选的快门声音）、`photo/`、`video/`、`liveview/`、`connect/`、`aspect/`、`portrait/`、`nef/`、`gyro/`、`tracking3d/`（各项功能及其菜单页）、`modules/`（研究用 SD 模块宿主与钩子）、`lut/` 和 `research/`（研究页面与探针） |
 | `src/z30_extensions/host/` | 相机代码的主机参考实现（日期水印像素、3D LUT） |
 | `tests/` | 单元测试（`unittest`） |
-| `tools/` | 研究与验证工具：`inspect_*`、`probe_*` 用于分析，`verify_*` 用于检查，`build_*` 用于生成数据和发布 |
-| `docs/` | 各功能的设计、证据与验证记录（以中文为主） |
+| `frontend/` | 图形界面窗口页面的前端源码（React + TypeScript）；`npm run build` 产出单文件 `page.html`，复制到 `src/wl_builder/` 打包 |
+| `tools/` | 研究与验证工具（前缀约定见 [tools/README.md](tools/README.md)）：`inspect_*`、`probe_*` 用于分析，`verify_*` 用于检查，`build_*` 用于生成数据和发布 |
+| `docs/` | 各功能的设计、证据与验证记录（以中文为主）；版本化研究稿归档在 `docs/research/` |
 | `examples/modules/` | SD 模块接口头文件（研究用） |
+| `modules/` | 需要交叉编译的功能 C 载荷：各子目录含位置无关 Thumb 源码、`build.sh`（个别为 `build.py`）与 `module.ld`，需 arm-none-eabi-gcc |
+| `mods/` | 跨机型 Mod 的 C 源码（实验性，暂停开发）：每个 Mod 一个目录，由 `tools/build_mod.py` 编成卡上的 `Z30/MODS/*.PAT`，SDK 在 `sdk/` |
 
 `build/`、`output/`、`analysis/`、`dist/` 用于存放本地产物，都已被 Git 忽略。
 
@@ -153,6 +156,35 @@ python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块�
 
 慢模块列表在 `tools/regress.py` 的 `SLOW` 中（并行时单模块 > 约 25 秒），大改后用 `--times` 重新测量。
 
+### 静态检查与覆盖率
+
+```powershell
+python -m pip install -e '.[dev]'
+python -m ruff check .
+python -m coverage run -m unittest discover -s tests   # 串行全量，含固件相关测试
+python -m coverage report
+```
+
+- ruff 只保留正确性规则（pyflakes、裸 except 等）；分号连写、lambda 赋值等仓库既有写法在 `pyproject.toml` 中显式豁免，根目录 `research/` 整体排除（不影响 `src/` 下的 `features/research` 产品包）。
+- black 已配置（120 列、保留单引号），但全量格式化不适合本仓库（会重排约 600 个文件、拆掉工具脚本的分号风格），只建议对个别新写的纯 Python 模块单独使用。
+- CI 并在 `.github/workflows/release.yml` 里（发布 Release 或在 Actions 手动触发时运行）：单元测试在 Windows 上分 3 片并行，同一提交已通过则跳过；没有按 push 触发的日常 CI。CI 没有原厂固件、GCC 和 capstone，相关测试自动跳过。
+
+### 前端界面
+
+窗口页面的源码在 `frontend/`（React + TypeScript，需要 Node 22+）：
+
+```powershell
+cd frontend
+npm ci
+npx vitest run --coverage      # 单元测试，行/分支覆盖率不低于 80%
+npx eslint . --max-warnings 0  # 静态检查
+npm run build                  # 产出 frontend/dist/page.html
+npx playwright test            # e2e 直接打开构建产物，改过源码要先 build
+```
+
+- `tests/test_frontend_artifact.py` 对构建产物做静态检查（生成器标记、无外部地址、大小上限），产物缺失时跳过。
+- 改动提交前，把新的 `frontend/dist/page.html` 复制为 `src/wl_builder/page.html` 一起提交——打包（PyInstaller 与 wheel）读取的是后者。
+
 ### QEMU 检查
 
 在 WSL 中运行，`--image`/`--report` 指向构建产物。常用的几个：
@@ -175,7 +207,7 @@ python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块�
 把要刷进相机的 EG（整包构建或常驻 EG）交给他人上机之前：
 
 1. 全部单元测试通过。
-2. 构建输出到新的 `output/<名称>/` 目录（构建器不会自己建目录，也不覆盖已有文件），并记下 SHA-256，供对方核对。
+2. 构建输出到新的 `output/<名称>/` 目录（程序不会自己建目录，也不覆盖已有文件），并记下 SHA-256，供对方核对。
 3. `verify_firmware_update_qemu.py` 在简体、繁体、英文三种语言下都打开原厂固件版本页。
 4. 改动涉及原厂共享数据（字体、样式、菜单）时，用多个地区码检查语言页，并跑受影响的菜单验证。
 5. 实机清单的第一项永远是：能进入固件版本页并正常升级。
@@ -202,8 +234,8 @@ python tools/regress.py -k imenu --times -v   # 只跑名字含 imenu 的模块�
 
 Windows 发布包内置 Keystone。图形界面分两层：
 
-- **构建器窗口** `src/wl_builder/`（`app.py` + `page.html`，pywebview）：不导入 `z30_extensions`，负责选择代码版本、从 GitHub 或大陆镜像（`repo.py`，经 `info/refs` 列标签、下载提交的 zip）拉取代码，并在工作进程（`worker.py`，打包程序用 `--wl-worker` 启动自身）里运行所选版本的代码。默认只允许最新的 `vX.Y.Z` 标签，高级模式可选任意标签/分支/提交/本地源码。
-- **每个版本自己的构建后端** `src/z30_extensions/gui.py` 的 `Api`：窗口按方法名调用它，所以要保持方法名与参数兼容（多余的尾部参数会被自动裁掉）；需要新窗口才能用的改动，提高 `gui.MIN_BUILDER` 和 `wl_builder.PROTOCOL`。
+- **构建器窗口** `src/wl_builder/`（`app.py` + `page.html`，pywebview）：不导入 `z30_extensions`，负责选择代码版本、从 GitHub 或大陆镜像（`repo.py`，经 `info/refs` 列标签、下载提交的 zip）拉取代码，并在工作进程（`worker.py`，打包程序用 `--wl-worker` 启动自身）里运行所选版本的代码。默认只允许最新的 `vX.Y.Z` 标签，高级模式可选任意标签/分支/提交/本地源码。窗口页面的源码在 `frontend/`，`npm run build` 产出单文件页面，提交前复制为 `src/wl_builder/page.html`（见[前端界面](#前端界面)）。
+- **每个版本自己的构建后端** `src/z30_extensions/gui.py` 的 `Api`：窗口按方法名调用它，所以要保持方法名与参数兼容（多余的尾部参数会被自动裁掉）；需要新窗口才能用的改动，提高 `gui.MIN_BUILDER` 和 `wl_builder.PROTOCOL`。两侧的方法名与返回结构以前端 `frontend/src/bridge/types.ts` 为准（从 `app.py` 手工转写的 TypeScript 类型，改接口时同步）。
 
 ```powershell
 python -m pip install '.[gui-exe]'
@@ -218,5 +250,5 @@ python tools/build_gui_exe.py
   2. 通过后在同一提交上推送固件标签 `vX.Y.Z`（带更新说明），再推送 `builder-vX.Y.Z`。固件标签一推送，用户的构建器就会提示新版本。只更新固件时到此为止，不用发 Release。
   3. 构建器有更新时，用 `builder-vX.Y.Z` 发布 Release。
 - **自动构建：** `.github/workflows/release.yml` 在发布 Release 后为 Windows 和 macOS 打包（Linux 暂停：打包程序的自检只在 CI 上报 `KsError(512)`，别处无法复现），运行自检并核对加载器 EG 与源码构建的相同，再上传程序并在发布说明末尾追加（重跑时替换）下载表。单元测试在 Windows 上分 3 份并行；同一提交已有通过的运行时跳过。手动运行时填 `builder-v` 标签即上传（Release 不存在时新建草稿），留空只生成 Actions 构件。
-- **界面预览：** 用浏览器打开 `src/wl_builder/page.html#mock`，会用假数据显示布局（不带 `#mock` 时页面只等待真正的 pywebview 接口，避免窗口启动慢时误用假数据）。
+- **界面预览：** 在 `frontend/` 里 `npm run build` 后，用浏览器打开 `frontend/dist/page.html#mock`，会用假数据显示布局（不带 `#mock` 时页面只等待真正的 pywebview 接口，避免窗口启动慢时误用假数据）。
 - **缓存：** 下载的代码在 `%LOCALAPPDATA%\WonderLanternZ30\sources\<提交>`（保留最近 4 个），工作进程日志在同目录 `worker.log`。

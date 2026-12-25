@@ -8,6 +8,10 @@
 # its own copy for the release commit and skips it when an earlier release
 # run already passed on that commit.
 #
+# The frontend job checks frontend/ and that src/wl_builder/page.html, which is
+# what gets packaged, is exactly what frontend/ builds. release.yml has the same
+# steps and also hands the page to its probe job: keep the two in step.
+#
 # The stock firmware is never stored in the repository. It is fetched from
 # Nikon's official download server; the repository secret Z30_FIRMWARE_URL,
 # when set, overrides that URL (fork pull requests cannot read the secret
@@ -48,6 +52,57 @@ jobs:
 
       - name: Lint and format
         run: python tools/lint.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Unit tests and coverage
+        working-directory: frontend
+        run: npm test
+
+      # npm run build also copies the page to src/wl_builder/page.html, so git
+      # shows any difference from the committed one. Twice: it must be repeatable.
+      - name: Committed page matches the build
+        run: |
+          for pass in 1 2; do
+            npm --prefix frontend run build
+            git diff --exit-code --stat -- src/wl_builder/page.html || {
+              echo "::error::src/wl_builder/page.html is not what frontend/ builds: run 'npm run build' in frontend/ and commit the result."
+              exit 1
+            }
+          done
+
+      - name: Built page checks
+        run: python tools/run_tests.py test_frontend_artifact
+
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: End-to-end tests
+        working-directory: frontend
+        run: npm run e2e
 
   tests:
     strategy:

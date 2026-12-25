@@ -42,8 +42,8 @@ The repository does not contain stock firmware; bring your own. The packaging to
 
 ### Graphical app (Windows / macOS, recommended)
 
-1. Download the builder from [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest), **extract the whole archive**, put `Z_30_0120.bin` into the extracted folder and open the program.
-2. **Flash the loader (once).** Select the memory card, click "Build loader firmware", then flash it in the camera from **Setup menu → Firmware version**. Before adding a feature file, check that the camera behaves as stock and the Firmware version page still opens.
+1. Download the app from [Releases](https://github.com/WonderLantern/wonder-lantern-z30/releases/latest), **extract the whole archive**, put `Z_30_0120.bin` into the extracted folder and open it.
+2. **Flash the loader (once).** Select the memory card, click "Start: build loader", then flash it in the camera from **Setup menu → Firmware version**. Before adding a feature file, check that the camera behaves as stock and the Firmware version page still opens.
 3. **Write the features.** Put the card back in the computer, choose features, click "Write features", then put the card in the camera and turn it on.
 
 To change features or update later, repeat step 3 only; the program tells you if the loader needs an update.
@@ -52,7 +52,7 @@ Screenshots, system security prompts and common problems are in the **[GUI packa
 
 > [!NOTE]
 > - The card can be exFAT or FAT32; loaders up to v2.2 read exFAT only.
-> - The builder (`builder-vX.Y.Z`) and the firmware features (`vX.Y.Z`) have separate versions. The builder fetches the newest features by itself, so download it again only when the builder changes. Builders up to v0.8.x need one fresh download.
+> - The app (`builder-vX.Y.Z`) and the firmware features (`vX.Y.Z`) have separate versions. The app fetches the newest features by itself, so download it again only when the app changes. Apps up to v0.8.x need one fresh download.
 
 ## Documentation
 

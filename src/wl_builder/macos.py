@@ -10,7 +10,8 @@ from pathlib import Path
 VOLUMES = Path('/Volumes')
 OUTPUTS = {'build': 3, 'convert_lut': 1, 'convert_builtin_lut': 1, 'save_sound': 0,
            'convert_cloud_np3': 1, 'delete_cloud_np3_slot': 0}
-FOLDERS = {**OUTPUTS, 'inspect_card': 0, 'folder_state': 0, 'inspect_np3_slots': 0}
+FOLDERS = {**OUTPUTS, 'inspect_card': 0, 'folder_state': 0, 'inspect_np3_slots': 0,
+           'inspect_sound_slots': 0, 'read_sound': 0}
 
 
 def choose_directory(folder, lang):

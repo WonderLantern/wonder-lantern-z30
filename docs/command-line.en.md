@@ -21,7 +21,7 @@ python patch.py liveview-dual m900 mtp-fast --card --patch-only --source "Z_30_0
 ```
 
 - `.[sound]` installs the Keystone assembler.
-- Without presets the builder shows an interactive multi-select menu covering `full`, the [features](features.en.md#features) and optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
+- Without presets, `patch.py` shows an interactive multi-select menu covering `full`, the [features](features.en.md#features) and optional presets; press Enter for `full`. Separate several presets with spaces; repeated features are applied once.
 - Card files from the GUI packaging program always have the eighth tab. Even when no selected feature has a menu page, the tab holds the Status page.
 - For the complete `full` the GUI builds (extension menu in the eighth tab, with Pre-capture, Live Photo, Open Gate and oversampled 1080p), use `python tools/build_card.py --preset full --menu-tab --source "Z_30_0120.bin" --output "output/card"` instead. `--no-banner` drops the live-view ready banner, and these four features with it.
 - **macOS:** if you see `fail to load the dynamic library` after installation, run this in the Python environment used for building:

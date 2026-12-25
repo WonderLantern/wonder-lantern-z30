@@ -124,6 +124,7 @@ def package(folder, licences):
                          (ROOT / 'licenses' / 'Z30-Direct-ISP-Tool-MIT.txt', 'Z30-Direct-ISP-Tool-MIT.txt'),
                          (ROOT / 'licenses' / 'Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt',
                           'Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt'),
+                         (ROOT / 'licenses' / 'Frontend-Third-Party.txt', 'Frontend-Third-Party.txt'),
                          (ROOT / 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md'),
                          (python_licence(), 'Python-LICENSE.txt'),
                          (dist_info_file(PyInstaller, 'pyinstaller-*.dist-info', 'COPYING.txt'),

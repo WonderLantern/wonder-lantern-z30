@@ -7,7 +7,10 @@ chains every other key to m900's hook."""
 import struct, unittest
 from pathlib import Path
 
-import capstone
+try:
+    import capstone
+except ImportError:  # optional disassembler, used to sanity-check emitted bytes
+    capstone = None
 
 from z30_extensions.features.research import nlog_trial as nt
 
@@ -20,6 +23,7 @@ def disasm(code, address):
     return [(i.mnemonic, i.op_str) for i in md.disasm(code, address)]
 
 
+@unittest.skipUnless(capstone, 'needs capstone')
 class BranchTest(unittest.TestCase):
     def test_record_check_skip(self):
         self.assertEqual(nt.branch_w(nt.CHECK, nt.CHECK_CONTINUE), bytes.fromhex('00f016b8'))
@@ -31,7 +35,7 @@ class BranchTest(unittest.TestCase):
             self.assertEqual(disasm(nt.branch_w(site, target), site), [('b.w', f'#{target:#x}')])
 
 
-@unittest.skipUnless(SOURCE.exists(), 'needs Z_30_0120.bin')
+@unittest.skipUnless(SOURCE.exists() and capstone, 'needs Z_30_0120.bin and capstone')
 class PlanTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

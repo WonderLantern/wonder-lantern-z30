@@ -291,6 +291,7 @@ class EndToEndTest(unittest.TestCase):
         from z30_extensions.features.photo import photo_lut as pl
         from z30_extensions.host.photo_lut import MIPU_BLOCK_OFFSET, MIPU_MAGIC, YF4_HEADER_BYTES, YF4_MAGIC
         hdr = bytearray(YF4_HEADER_BYTES)
+        # DLTP version 5 tables are the only full-payload form slot headers accept since 4988d3c.
         struct.pack_into('<4I', hdr, 0, YF4_MAGIC, pl.DLTP_VERSION, YF4_HEADER_BYTES, pl.DLTP_PAYLOAD_BYTES)
         hdr[48:48 + 12] = b'Fuji Velvia\0'
         struct.pack_into('<I', hdr, MIPU_BLOCK_OFFSET, MIPU_MAGIC)
@@ -347,7 +348,6 @@ class EndToEndTest(unittest.TestCase):
         fixture.u.hook_add(UC_HOOK_CODE, lambda u, a, s, d: fixture.ret(u.reg_read(UC_ARM_REG_R0)),
                            begin=fz.KEY_MAP_FN, end=fz.KEY_MAP_FN)
         properties[pl.PICTURE_CONTROL_KEY] = 1
-        orig_set_hook = None
 
         feature = self.report['features']['fn_zebra']
         plut_row_fn2 = next(r for r in feature['rows'] if r['key'] == 'plut' and r['button'] == 'Fn2')
@@ -424,6 +424,7 @@ class EndToEndTest(unittest.TestCase):
 
         def make_yf4(title):
             hdr = bytearray(YF4_HEADER_BYTES)
+            # DLTP version 5 tables are the only full-payload form slot headers accept since 4988d3c.
             struct.pack_into('<4I', hdr, 0, YF4_MAGIC, pl.DLTP_VERSION, YF4_HEADER_BYTES, pl.DLTP_PAYLOAD_BYTES)
             if title:
                 raw = title.encode('ascii') + b'\0'

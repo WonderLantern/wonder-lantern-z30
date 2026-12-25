@@ -382,12 +382,86 @@ jobs:
             sums/
           if-no-files-found: error
 
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run lint
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+      - name: Build is deterministic and matches the committed page
+        working-directory: frontend
+        run: |
+          # 切换日（2026-12-24）后 src/wl_builder/page.html 就是构建产物；
+          # 先留档签出版本再构建：exe 打包与 probe 用的签出内容必须等于新鲜
+          # 构建，否则 probe 验证的页面和随包发布的不是同一份。
+          cp ../src/wl_builder/page.html /tmp/committed.html
+          npm run build
+          cmp dist/page.html /tmp/committed.html
+          cp dist/page.html /tmp/first.html
+          npm run build
+          cmp dist/page.html /tmp/first.html
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.14' }
+      - run: pip install pytest && python -m pytest tests/test_frontend_artifact.py -v
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run e2e
+        working-directory: frontend
+      # The probe jobs launch this exact verified file, so they need no Node at all.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-page-html
+          path: frontend/dist/page.html
+          if-no-files-found: error
+
+  probe:
+    needs: [tested, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, backend: '' }            # WKWebView
+          - { os: ubuntu-24.04, backend: 'gtk' }     # WebKitGTK
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: frontend-page-html, path: frontend/dist }
+      # gi comes from apt's python3-gi, which is only importable by the system
+      # interpreter; setup-python builds have their own sys.path, so the Linux
+      # leg must run under python3. setup-python stays for the macOS leg.
+      - uses: actions/setup-python@v5
+        if: runner.os == 'macOS'
+        with: { python-version: '3.14' }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q python3-gi gir1.2-webkit2-4.1 libwebkit2gtk-4.1-0 xvfb
+      - if: runner.os == 'macOS'
+        run: pip install pywebview
+      - if: runner.os == 'Linux'
+        run: python3 -m pip install --break-system-packages pywebview
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python3 frontend/tools/launch_probe.py --artifact frontend/dist/page.html --gui gtk
+      - if: runner.os == 'macOS'
+        run: python frontend/tools/launch_probe.py --artifact frontend/dist/page.html
+
   release:
-    needs: [tested, tests, build]
+    needs: [tested, tests, build, frontend, probe]
     # Skipped tests passed earlier on the same commit; failed ones stop the release.
     if: >-
       !cancelled() && needs.tested.result == 'success' && needs.build.result == 'success'
       && (needs.tests.result == 'success' || needs.tests.result == 'skipped')
+      && needs.frontend.result == 'success' && needs.probe.result == 'success'
       && (github.event_name == 'release' || inputs.tag != '')
     runs-on: ubuntu-latest
     defaults:

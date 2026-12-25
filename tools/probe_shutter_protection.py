@@ -20,7 +20,7 @@ def probe(data, trace):
     from native_runtime import Context, RAM
     from unicorn import UC_HOOK_CODE
     from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_PC, UC_ARM_REG_LR
-    stock = StockImage(data)
+    StockImage(data)  # rejects anything but the unmodified stock module
     assert trace['stock_eg_sha256'] == sha256(data)
     regs = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
     def ret(u, value=0):

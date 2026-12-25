@@ -1,0 +1,697 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Wonder Lantern Z30 contributors */
+/* https://github.com/WonderLantern/wonder-lantern-z30 */
+/* Shared component styles — colors come from app/tokens.css variables only. */
+
+/* app frame — sticky glass header + page slots */
+.app { min-height: 100vh; display: flex; flex-direction: column; font-size: 13.5px; line-height: 1.5; color: var(--ink); -webkit-font-smoothing: antialiased; }
+.page-slot { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.page-slot[hidden] { display: none; }
+
+.tabs {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 16px 10px 18px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--glass-hairline);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .tabs {
+    background: var(--glass);
+    -webkit-backdrop-filter: blur(14px) saturate(1.5);
+    backdrop-filter: blur(14px) saturate(1.5);
+  }
+}
+
+.brand { display: flex; align-items: center; gap: 8px; margin-right: 6px; }
+.lamp { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+.brand-name { font-size: 14px; font-weight: 650; letter-spacing: -0.2px; }
+.brand-sub { font-size: 11px; color: var(--ink-3); }
+
+.tabstrip { display: flex; align-items: center; gap: 4px; }
+.tab { font-size: 13px; padding: 6px 13px; border-radius: 8px; border: none; background: none; color: var(--ink-2); cursor: pointer; }
+.tab:hover { background: var(--elev); color: var(--ink); }
+.tab.on { background: var(--elev); color: var(--ink); font-weight: 600; }
+
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink-2); cursor: pointer; }
+.chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
+.chip .dot.ok { background: var(--ok); }
+.chip .dot.bad { background: #e05252; }
+.chip .dot.busy { background: var(--ink-3); }
+
+.iconbtn { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink-2); cursor: pointer; }
+.iconbtn:hover { color: var(--ink); }
+
+.sp { flex: 1; }
+
+.ubanner { display: flex; align-items: center; gap: 10px; padding: 9px 16px; background: var(--accent-soft); border-bottom: 1px solid var(--hairline); font-size: 13px; }
+.tip { position: fixed; z-index: 30; pointer-events: none; font-size: 12px; background: var(--panel); border: 1px solid var(--hairline); border-radius: 8px; padding: 4px 8px; }
+
+/* focus ring & reduced motion */
+:where(button, [tabindex], input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+/* target card row */
+.target-card { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.target-card .sel, .target-card .in {
+  flex: 1; min-width: 0; height: 34px; padding: 0 10px;
+  border: 1px solid var(--hairline); border-radius: 8px;
+  background: var(--panel); color: var(--ink); font: inherit;
+}
+.target-card .in:focus-visible, .target-card .sel:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* verdict / access callout */
+.verdict {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  padding: 8px 12px; border: 1px solid var(--accent); border-radius: 10px;
+  background: var(--accent-soft); color: var(--ink);
+}
+.verdict .vt { flex: 1; min-width: 0; }
+
+/* buttons */
+.btn {
+  /* inline-flex: the zoom button's magnifier icon sits in one centred row with
+     its label instead of relying on inline baseline alignment */
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 14px; border: 1px solid var(--hairline); border-radius: 8px;
+  background: var(--elev); color: var(--ink); font: inherit; cursor: pointer;
+}
+.btn.sm { height: 28px; padding: 0 10px; font-size: 13px; }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* compare slider — the root is the 3:2 frame (prototype .wl-cmp). Both layers fill
+   the frame and get clipped: canvases never size the frame by their intrinsic
+   bitmap, and object-fit keeps non-3:2 photos undistorted. .pv-frame is the same
+   frame for the single-image (no grid yet) state. */
+.cmp,
+.pv-frame {
+  position: relative;
+  aspect-ratio: 3 / 2;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--pv-bg);
+  user-select: none;
+}
+.cmp { touch-action: none; cursor: ew-resize; }
+.cmp-left,
+.cmp-right { position: absolute; inset: 0; }
+.cmp-left canvas,
+.cmp-right canvas,
+.pv-frame > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+/* before/after corner pills — DOM nodes, so they stay 11px however the bitmap scales
+   (a label painted into a 960px bitmap shows at ~7.5px in the card) */
+.cmp-tag {
+  position: absolute;
+  top: 8px;
+  max-width: 60%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(23, 23, 23, 0.62);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.cmp-tag.l { left: 8px; }
+.cmp-tag.r { right: 8px; }
+.cmp-handle {
+  position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px;
+  background: var(--accent); cursor: ew-resize;
+}
+.cmp-handle::after {
+  content: ''; position: absolute; top: 50%; left: 50%; width: 18px; height: 18px;
+  transform: translate(-50%, -50%); border-radius: 50%;
+  background: var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+.cmp-handle:focus-visible { outline: 2px solid var(--accent-text); }
+
+/* modal */
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 20; background: rgba(10, 10, 12, 0.45);
+}
+.modal-content {
+  position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  z-index: 20;
+  width: min(720px, 100%); max-height: 82vh; overflow: auto;
+  background: var(--panel); color: var(--ink);
+  border: 1px solid var(--hairline); border-radius: 18px; padding: 16px;
+}
+/* wide (LutZoomModal): grows with the viewport — capped at 920px, and in short
+   windows also by height: width ≤ (86vh − 140px) × 1.5 keeps the 3:2 compare
+   frame plus the head/strength/footer rows inside the modal without scrolling
+   (140px ≈ head + strength row + footer + padding). */
+.modal-content.wide {
+  width: min(920px, 92vw, calc((86vh - 140px) * 1.5));
+  max-height: 86vh;
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .modal-content {
+    background: var(--glass-modal);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    backdrop-filter: blur(24px) saturate(1.4);
+  }
+}
+.modal-content:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.modal-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.modal-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; margin: 0; }
+.modal-close {
+  width: 30px; height: 30px; border: none; border-radius: 8px;
+  background: transparent; color: var(--ink-2); font: inherit; cursor: pointer;
+}
+.modal-close:hover { background: var(--elev); color: var(--ink); }
+.modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* photo LUT page — two equal-height cards over a full-width write card
+   (prototype .wl-split + the target card). The page fills the real viewport
+   (1084×761 in the default window) and stretches with it: .lut-cols grows to
+   take every leftover pixel, so enlarging the window makes the cards taller
+   instead of leaving dead space under the write card. */
+.np3-page,
+.lut-page { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 8px 16px 12px; }
+/* minmax(0, 1fr): the pick card's track may shrink below its content's min width.
+   The preview rail is adaptive (目检: the fixed 366px rail read too narrow):
+   40% of the page ≈ 421px in the default window (ratio ≈1.47:1), never under
+   384px in narrow windows, capped at 520px so the pick card stays dominant on
+   very wide windows. flex 1 1 auto: grow into leftover height when the window
+   is tall, yield a little when it is short (each card keeps its own min-content
+   via the flex minimum, so nothing gets crushed). */
+.np3-cols,
+.lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(384px, 40%, 520px); gap: 12px; flex: 1 1 auto; }
+@media (max-width: 899px) {
+  .lut-cols { grid-template-columns: minmax(0, 1fr); }
+  .np3-cols { grid-template-columns: minmax(0, 1fr); }
+}
+.snd-page .spin,
+.np3-page .spin,
+.lut-page .spin { width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
+@keyframes lut-spin { to { transform: rotate(360deg); } }
+.np3-page .progress,
+.lut-page .progress { height: 5px; border-radius: 999px; background: var(--elev); overflow: hidden; }
+.np3-page .progress i,
+.lut-page .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+
+/* pick card (prototype .wl-card 选 LUT): header row / thumb scroller / foot. Its
+   height comes from the preview card in the same grid row (grid default stretch):
+   the scroller is absolutely positioned, so it never adds to the card's own
+   height — in the single-column layout the scroller gets a fixed height instead. */
+.snd-page .panel,
+.np3-page .panel,
+.lut-page .panel { background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px; padding: 12px 14px; min-width: 0; }
+.np3-page .panel.np3-pick,
+.lut-page .panel.lut-pick { display: flex; flex-direction: column; min-height: 0; }
+.snd-page .row,
+.np3-page .row,
+.lut-page .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.np3-page .in,
+.lut-page .in { height: 34px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink); padding: 0 10px; font: inherit; font-size: 13px; flex: 1; min-width: 0; }
+.np3-page .sel,
+.lut-page .sel { height: 30px; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink); padding: 0 8px; font-size: 12.5px; max-width: 200px; }
+
+/* card header row (prototype .wl-ch): title + mode switch + search pinned right */
+.np3-page .np3-ch,
+.lut-page .lut-ch { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; min-width: 0; }
+.np3-page .np3-ch b,
+.lut-page .lut-ch b { font-size: 14px; font-weight: 600; white-space: nowrap; }
+.np3-page .np3-ch .note,
+.lut-page .lut-ch .note { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+/* mode switch (prototype .wl-seg): a recessed track; the chosen segment lifts to the
+   card colour (inset ring keeps it visible on the dark theme's low-contrast track).
+   Same classes style the strength row in the zoom modal — that one portals to body,
+   so the selectors pair the .lut-page scope with the global .pv-srow scope. */
+.np3-page .seg-row,
+.lut-page .seg-row,
+.pv-srow .seg-row { display: inline-flex; flex: none; gap: 2px; padding: 2px; background: var(--elev); border: 1px solid var(--hairline); border-radius: 8px; }
+.np3-page .seg,
+.lut-page .seg,
+.pv-srow .seg { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 0; background: none; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.np3-page .seg.on,
+.lut-page .seg.on,
+.pv-srow .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
+/* strength row (目检三轮): label + 25/50/75/100 segments under the preview
+   frame; global scope — the zoom modal renders at body level. */
+.pv-srow { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; color: var(--ink-2); }
+.pv-srow .lbl { font-weight: 600; color: var(--ink); }
+.np3-page .np3-search,
+.lut-page .lut-search { margin-left: auto; flex: 0 1 200px; width: 200px; min-width: 120px; height: 28px; box-sizing: border-box; border: 1px solid var(--hairline); border-radius: 8px; padding: 0 10px; font: inherit; font-size: 12px; color: var(--ink); background: var(--panel); }
+.np3-page .np3-search::placeholder,
+.lut-page .lut-search::placeholder { color: var(--ink-3); }
+.np3-page .np3-search:focus-visible,
+.lut-page .lut-search:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+/* thumb scroller: no visible scrollbar (wheel and keyboard still scroll); a fade at
+   the bottom (or top) hints at more content only while some is still out of view.
+   The scroller sits 2px outside the wrapper so focus rings are not clipped, and the
+   fade extends the same 2px (目检五轮: 否则衔接处露 1–2px 缝). 28px tall, eased in
+   and out with an opacity transition; each gradient holds fully transparent / fully
+   solid for a stretch so the ramp never reaches the layer edge (视觉更柔和). */
+.np3-page .np3-scrollwrap,
+.lut-page .lut-scrollwrap { position: relative; flex: 1 1 auto; min-height: 120px; }
+.np3-page .np3-scroll,
+.lut-page .lut-scroll { position: absolute; inset: -2px; padding: 2px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.np3-page .np3-scroll::-webkit-scrollbar,
+.lut-page .lut-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.np3-page .np3-fade,
+.lut-page .lut-fade { position: absolute; left: -2px; right: -2px; height: 28px; opacity: 0; transition: opacity .18s ease; pointer-events: none; }
+.np3-page .np3-fade.t,
+.lut-page .lut-fade.t { top: -2px; background: linear-gradient(var(--panel) 25%, transparent 90%); }
+.np3-page .np3-fade.b,
+.lut-page .lut-fade.b { bottom: -2px; background: linear-gradient(transparent 10%, var(--panel) 75%); }
+.np3-page .np3-scrollwrap[data-more-bottom='1'] > .np3-fade.b,
+.lut-page .lut-scrollwrap[data-more-bottom='1'] > .lut-fade.b { opacity: 1; }
+.np3-page .np3-scrollwrap[data-more-top='1'] > .np3-fade.t,
+.lut-page .lut-scrollwrap[data-more-top='1'] > .lut-fade.t { opacity: 1; }
+@media (max-width: 899px) {
+  .lut-cols { grid-template-columns: minmax(0, 1fr); }
+  .np3-cols { grid-template-columns: minmax(0, 1fr); }
+  .np3-page .np3-scrollwrap,
+  .lut-page .lut-scrollwrap { flex: none; height: 300px; }
+  /* single column: no fixed card height to grow into — the frame area sizes to
+     its content again (the frame keeps its full 3:2 height) */
+  .np3-page .pv-cwrap,
+  .lut-page .pv-cwrap { flex: none; }
+}
+
+/* preset tiles (prototype .wl-tile / .wl-th): the frame's 2px border counts toward
+   its width — there is no global box-sizing reset, and content-box made every tile
+   overflow 4px to the right (the horizontal scrollbar) */
+.np3-page .np3-grid5,
+.lut-page .lut-grid5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.np3-page .np3-tile,
+.lut-page .lut-tile { position: relative; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; color: inherit; min-width: 0; }
+.np3-page .np3-th,
+.lut-page .lut-th { display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px var(--glass-hairline); background: var(--elev); overflow: hidden; }
+.np3-page .np3-th > canvas,
+.lut-page .lut-th > canvas { display: block; width: 100%; height: 100%; border-radius: 5px; }
+.np3-page .np3-tile.on .np3-th,
+.lut-page .lut-tile.on .lut-th { border-color: var(--accent); }
+/* 目检五轮：右键预览焦点 = 蓝色描边（--focus token），与左键选中的琥珀描边区分；
+   两态并存（选中的瓦片上右键预览）时 :not(.on) 让琥珀优先 */
+.np3-page .np3-tile.np3-focus:not(.on) .np3-th,
+.lut-page .lut-tile.lut-focus:not(.on) .lut-th { border-color: var(--focus); }
+.np3-page .np3-tn,
+.lut-page .lut-tn { display: block; font-size: 11px; line-height: 1.3; margin-top: 4px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 名称行下的第二行（云创页 = 创作者；照片 LUT 页 = 写进相机的名字）：小一号、更淡；
+   放不下时省略号，不撑破瓦片 */
+.np3-page .np3-ts,
+.lut-page .lut-ts { display: block; font-size: 10px; line-height: 1.3; margin-top: 2px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np3-page .np3-badge,
+.lut-page .lut-badge { position: absolute; top: 4px; left: 4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; line-height: 18px; font-style: normal; text-align: center; }
+.np3-page .np3-foot,
+.lut-page .lut-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-2); }
+
+.snd-page .go,
+.np3-page .go,
+.lut-page .go { font-size: 13px; font-weight: 650; padding: 7px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; }
+.snd-page .go:hover,
+.np3-page .go:hover,
+.lut-page .go:hover { background: var(--amber-press); }
+.snd-page .go:active,
+.np3-page .go:active,
+.lut-page .go:active { transform: translateY(0.5px); }
+.snd-page .go:disabled,
+.np3-page .go:disabled,
+.lut-page .go:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.snd-page .faint,
+.np3-page .faint,
+.lut-page .faint { color: var(--ink-3); font-size: 11.5px; }
+.snd-page .mt,
+.np3-page .mt,
+.lut-page .mt { margin-top: 10px; }
+.snd-page .mono,
+.np3-page .mono,
+.lut-page .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--ink-2); }
+.snd-page .badc,
+.np3-page .badc,
+.lut-page .badc { color: #e05252; }
+
+.snd-page .result,
+.np3-page .result,
+.lut-page .result { margin-top: 12px; border-radius: 11px; border: 1px solid var(--hairline); padding: 10px 12px; font-size: 12.5px; }
+.snd-page .result.ok,
+.np3-page .result.ok,
+.lut-page .result.ok { background: var(--accent-soft); border-color: var(--accent); }
+.snd-page .result.bad,
+.np3-page .result.bad,
+.lut-page .result.bad { background: rgba(224, 82, 82, 0.08); border-color: #e05252; }
+.snd-page .result h3,
+.np3-page .result h3,
+.lut-page .result h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 13px; }
+.snd-page .result details,
+.np3-page .result details,
+.lut-page .result details { margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
+
+/* write card (prototype target card) + the 2×8 slot rack (prototype .wl-rack) */
+.np3-page .np3-target,
+.lut-page .lut-target { margin-top: 12px; background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.np3-page .np3-target-row,
+.lut-page .lut-target-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.np3-page .np3-target .lbl,
+.lut-page .lut-target .lbl { margin: 0 2px; font-size: 14px; font-weight: 600; }
+.np3-page .np3-path,
+.lut-page .lut-path { font: 12px ui-monospace, Consolas, monospace; color: var(--ink-3); white-space: nowrap; }
+/* 目检五轮 cap 行：说明文案 | 弹性空当 | 自动补位勾选 + 整理按钮 + 已有计数。
+   勾选框走琥珀 accent，标签与文案基线对齐。 */
+.np3-page .np3-ss-cap,
+.lut-page .ss-cap { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ink-3); }
+.np3-page .np3-ss-auto,
+.lut-page .ss-auto { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); cursor: pointer; user-select: none; }
+.np3-page .np3-ss-auto input,
+.lut-page .ss-auto input { accent-color: var(--accent); margin: 0; }
+/* 2×8 rack: cells cap at 150px wide and centre in their track (目检三轮:
+   on a fullscreen window the 1fr tracks made each 3:2 cell ~225px wide →
+   ~170px tall, and the rack ate the whole page height). The default window's
+   ~121px cells are untouched. */
+.np3-page .np3-ss-rack,
+.lut-page .ss-rack { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; margin-top: 6px; justify-items: center; }
+.np3-page .np3-ss-cell,
+.lut-page .ss-cell { position: relative; display: block; width: 100%; max-width: 150px; box-sizing: border-box; padding: 2px; border: 0; border-radius: 10px; background: none; font: inherit; color: inherit; text-align: left; cursor: default; min-width: 0; }
+/*   cell 本体是 div role=button（槽位架组件泛化后），显式 border-box 守住 150px 外宽上限——
+   button 时代由 UA 默认免费提供，本文件无全局 box-sizing reset。 */
+/* 目检五轮：只有黄格（本次写入）可点击取消、可拖拽移动；空格与卡上格 inert。
+   拖拽中本体半透明；落点格子琥珀内描边 + accent-soft 底高亮可放。 */
+.np3-page .np3-ss-cell.new,
+.lut-page .ss-cell.new { cursor: grab; }
+.np3-page .np3-ss-cell.new.inert,
+.lut-page .ss-cell.new.inert { cursor: default; }
+.np3-page .np3-ss-cell.dragging,
+.lut-page .ss-cell.dragging { opacity: 0.55; cursor: grabbing; }
+.np3-page .np3-ss-th,
+.lut-page .ss-th { position: relative; display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; background: var(--elev); box-shadow: inset 0 0 0 1px var(--hairline); overflow: hidden; }
+.np3-page .np3-ss-th > canvas,
+.lut-page .ss-th > canvas { display: block; width: 100%; height: 100%; }
+.np3-page .np3-ss-cell.new .np3-ss-th,
+.lut-page .ss-cell.new .ss-th { box-shadow: inset 0 0 0 2px var(--accent); }
+.np3-page .np3-ss-cell.empty .np3-ss-th,
+.lut-page .ss-cell.empty .ss-th { border: 1.5px dashed var(--hairline); box-shadow: none; background: transparent; }
+.np3-page .np3-ss-num,
+.lut-page .ss-num { position: absolute; left: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: rgba(23, 23, 23, 0.62); color: #fff; font: 700 10px/1.5 ui-monospace, Consolas, monospace; font-style: normal; }
+.np3-page .np3-ss-cell.empty .np3-ss-num,
+.lut-page .ss-cell.empty .ss-num { background: var(--hairline); color: var(--ink-2); }
+.np3-page .np3-ss-stt,
+.lut-page .ss-stt { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: var(--panel); color: var(--ink-2); font-size: 9.5px; line-height: 1.5; font-style: normal; white-space: nowrap; box-shadow: 0 0 0 1px var(--hairline); }
+.np3-page .np3-ss-cell.new .np3-ss-stt,
+.lut-page .ss-cell.new .ss-stt { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
+.np3-page .np3-ss-name,
+.lut-page .ss-name { display: block; font-size: 10.5px; line-height: 1.35; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
+.np3-page .np3-ss-cell.empty .np3-ss-name,
+.lut-page .ss-cell.empty .ss-name { color: var(--ink-3); }
+/* 落点高亮放在 empty 规则之后（同权重按序覆盖：空格拖过时虚线框变琥珀实线框 +
+   accent-soft 底）；黄格被拖过时覆盖 new 的 2px 内描边为双线提示 */
+.np3-page .np3-ss-cell.drop-ok .np3-ss-th,
+.lut-page .ss-cell.drop-ok .ss-th { border: 1.5px solid var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+
+/* preview panel dark skin — fixed charcoal card (the approved theme's one dark surface).
+   The card is a column flex too: header / centered frame area / photo meta / note.
+   .pv-cwrap takes the card's leftover height and centers the 3:2 frame in it, so a
+   taller window gives the frame even margins instead of dead space under the note. */
+.np3-page .panel.np3-pv,
+.lut-page .panel.pv { background: var(--pv-bg); border-color: var(--pv-line); display: flex; flex-direction: column; }
+/* flex-basis 200px (not auto): the card's min-content height must NOT inherit the
+   frame's width-derived 3:2 height (~260px) — with a definite basis the card can
+   shrink into the default window; squeezed harder, the page grows a scrollbar. */
+.np3-page .pv-cwrap,
+.lut-page .pv-cwrap { flex: 1 1 200px; min-height: 0; display: flex; align-items: center; justify-content: center; }
+/* as flex items the frame's auto width would cycle on the 100% canvases and
+   collapse to zero — pin the width to the wrapper; max-height caps it when the
+   card is short (the ratio then drifts a few percent, object-fit keeps the
+   bitmap undistorted) */
+.np3-page .pv-cwrap .cmp,
+.np3-page .pv-cwrap .pv-frame,
+.lut-page .pv-cwrap .cmp,
+.lut-page .pv-cwrap .pv-frame { width: 100%; max-height: 100%; }
+.np3-page .panel.np3-pv .np3-ch,
+.lut-page .panel.pv .lut-ch { margin-bottom: 8px; }
+.np3-page .panel.np3-pv .np3-ch b,
+.lut-page .panel.pv .lut-ch b { color: var(--pv-ink); }
+.np3-page .panel.np3-pv .np3-ch .note,
+.lut-page .panel.pv .lut-ch .note { color: var(--pv-sub); }
+.np3-page .panel.np3-pv .btn.sm,
+.lut-page .panel.pv .btn.sm { background: rgba(255, 255, 255, 0.06); border-color: var(--pv-line); color: var(--pv-ink); }
+/* strength row on the dark preview card: translucent track, lifted segment */
+.lut-page .panel.pv .pv-srow { color: var(--pv-sub); }
+.lut-page .panel.pv .pv-srow .lbl { color: var(--pv-ink); }
+.lut-page .panel.pv .seg-row { background: rgba(255, 255, 255, 0.08); border-color: var(--pv-line); }
+.lut-page .panel.pv .seg { color: var(--pv-sub); }
+.lut-page .panel.pv .seg.on { background: rgba(255, 255, 255, 0.14); color: var(--pv-ink); box-shadow: inset 0 0 0 1px var(--pv-line); }
+.np3-page .panel.np3-pv .cmp-handle,
+.lut-page .panel.pv .cmp-handle { background: #fff; }
+.np3-page .panel.np3-pv .faint,
+.lut-page .panel.pv .faint { color: var(--pv-sub); }
+.np3-page .panel.np3-pv .pv-pmeta,
+.lut-page .panel.pv .pv-pmeta { color: var(--pv-sub); }
+.np3-page .panel.np3-pv .pv-pmeta b,
+.lut-page .panel.pv .pv-pmeta b { color: var(--pv-ink); }
+.np3-page .panel.np3-pv .pv-own,
+.lut-page .panel.pv .pv-own { color: var(--pv-sub); }
+.np3-page .panel.np3-pv .pv-own:hover,
+.lut-page .panel.pv .pv-own:hover { color: var(--pv-ink); }
+
+/* preview meta row (prototype .wl-pmeta): the photo name on the left, the
+   "use my own photo" link pinned right. Global scope — the zoom modal renders
+   at body level. The name truncates instead of pushing the link out. */
+.pv-pmeta { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 0; font-size: 12px; color: var(--ink-2); min-width: 0; }
+.pv-pmeta b { color: var(--ink); font-size: 14px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pv-own {
+  padding: 0; border: 0; background: none;
+  font: inherit; font-size: 11px; color: var(--ink-3);
+  white-space: nowrap; cursor: pointer;
+}
+.pv-own:hover { color: var(--ink-2); text-decoration: underline; }
+.pv-prow { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.pv-prow .muted { font-size: 12px; color: var(--ink-2); }
+.btn.pri { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+
+/* cap 行提示（两页的互斥说明）：.lut-page .ss-note 是 LUT 皮肤唯一的新增规则，孪生守卫自动覆盖它 */
+.np3-page .np3-ss-note,
+.lut-page .ss-note { color: var(--ink-2); }
+
+/* cloud-color page only (prototype content-pages.html: wl-ch / wl-fcard / 删除按钮) */
+.np3-page .np3-addrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; }
+.np3-page .np3-fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.np3-page .np3-fcard { min-width: 0; }
+.np3-page .np3-fmeta { display: block; font-size: 10.5px; line-height: 1.35; margin-top: 2px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.np3-page .np3-frow { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
+.np3-page .np3-frow .in { height: 28px; font-size: 12px; padding: 0 8px; }
+.np3-page .np3-frm { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; }
+.np3-page .np3-frm:hover { color: var(--ink); background: var(--elev); }
+.np3-page .np3-fcard.bad { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border: 1px dashed var(--hairline); border-radius: 10px; font-size: 12px; color: #e05252; word-break: break-all; }
+.np3-page .np3-fcard.bad .btn { align-self: flex-start; }
+.np3-page .np3-ss-del { position: absolute; right: 4px; bottom: 4px; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 5px; background: rgba(23, 23, 23, 0.62); color: #fff; cursor: pointer; }
+.np3-page .np3-ss-del:hover { background: #e05252; }
+
+/* ===== 安装页与弹窗皮肤（原型 original-2026-12-22 的 build-page / flow-settings；颜色一律取 token）===== */
+/* 安装页外壳：左列步骤 + 右栏 282px 面板（原型 .wl-cols / .wl-main） */
+.install { display: grid; grid-template-columns: minmax(0, 1fr) 282px; gap: 12px; align-items: start; padding: 8px 16px 12px; }
+.install-main { display: grid; gap: 10px; min-width: 0; }
+/* 面板吸顶：停在吸顶头部（约 58px）下方——左列比视口高时主按钮仍可见 */
+.install .ap {
+  position: sticky; top: 66px; min-width: 0;
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--hairline); border-radius: 11px;
+  background: var(--panel); color: var(--ink);
+}
+.wl-ptitle { font-size: 14px; font-weight: 600; }
+.wl-kv { display: grid; grid-template-columns: minmax(56px, max-content) minmax(0, 1fr); gap: 4px 8px; margin: 0; font-size: 12px; line-height: 1.55; }
+.wl-kv > span:first-child { color: var(--ink-3); }
+.wl-kvv { display: grid; gap: 2px; }
+.wl-kv em { font-style: normal; font-weight: 600; color: var(--ok); }
+.wl-kv em.warn { color: var(--accent-text); }
+.wl-hr { border: 0; border-top: 1px solid var(--hairline); margin: 2px 0; width: 100%; }
+.wl-vsteps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 12px; line-height: 1.4; counter-reset: wl-vs; }
+.wl-vs { display: flex; gap: 8px; align-items: flex-start; color: var(--ink-2); counter-increment: wl-vs; }
+.wl-vs > span { min-width: 0; overflow-wrap: anywhere; }
+.wl-vs i { width: 18px; height: 18px; flex: none; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--elev); color: var(--ink-2); font-style: normal; font-weight: 700; font-size: 11px; }
+/* 序号走 CSS 计数器：行文本保持纯净（e2e 锚定断言），done 行显示对勾图标本身 */
+.wl-vs i::before { content: counter(wl-vs); }
+.wl-vs.done i::before { content: none; }
+.wl-vs.cur { color: var(--ink); font-weight: 600; }
+.wl-vs.cur i { background: var(--accent); color: var(--accent-ink); }
+.wl-vs.done i { background: var(--ok-soft); color: var(--ok); }
+.wl-vs small { font-weight: 400; color: var(--ink-3); margin-left: 4px; }
+.wl-callout { border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); padding: 8px 10px; font-size: 12px; line-height: 1.6; }
+.wl-callout.amber { border-color: var(--accent); background: var(--accent-soft); }
+.wl-ok { display: flex; align-items: center; gap: 6px; border: 1px solid var(--ok); border-radius: 8px; background: var(--ok-soft); color: var(--ok); padding: 8px 10px; font-size: 13px; font-weight: 600; }
+.wl-full { width: 100%; }
+.install .ap .btn.pri, .wl-dlg .btn.pri { font-weight: 600; }
+.install .ap .btn.pri:hover:not(:disabled), .wl-dlg .btn.pri:hover:not(:disabled) { background: var(--amber-press); border-color: var(--amber-press); }
+.wl-note { font-size: 11px; color: var(--ink-3); }
+.wl-center { text-align: center; overflow-wrap: anywhere; }
+.install .ap .wl-center { font-family: ui-monospace, Consolas, monospace; }
+
+/* 步骤卡（原型 .wl-step / .wl-sh / .wl-sn / .wl-ssum / .wl-sright / .wl-sb）：标题行是折叠按钮 */
+.step { border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); color: var(--ink); min-width: 0; }
+.step.warn { border-color: var(--accent); }
+.step-h { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; user-select: none; }
+.step .num { width: 24px; height: 24px; flex: 0 0 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700; }
+.step.locked .num { background: var(--elev); color: var(--ink-2); }
+.step.done .num { background: var(--ok-soft); color: var(--ok); }
+.step-t { font-size: 14px; white-space: nowrap; }
+.step.locked .step-t { color: var(--ink-2); font-weight: 400; }
+.step-s { flex: 1; min-width: 0; color: var(--ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wl-badge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; line-height: 1.5; white-space: nowrap; background: var(--ok-soft); color: var(--ok); }
+.wl-badge.warn { background: var(--accent-soft); color: var(--accent-text); }
+.wl-badge.busy { background: var(--elev); color: var(--ink-2); }
+.wl-chev { flex: none; color: var(--ink-3); }
+.wl-chev.up { transform: rotate(180deg); }
+.step-b { padding: 0 14px 12px 48px; font-size: 12px; line-height: 1.55; }
+/* 胶囊（原型 .wl-chips / .wl-fchip）：功能选择与附加模块共用 */
+.wl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.wl-fchip { padding: 3px 10px; border: 1px solid var(--hairline); border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.wl-fchip:hover { border-color: var(--ink-3); }
+.wl-fchip.on { border-color: var(--accent); background: var(--accent-soft); }
+.wl-fchip.off { color: var(--ink-3); }
+.wl-fchip.cur { outline: 2px solid var(--ink); outline-offset: 1px; }
+.wl-fchip.cur:focus-visible { outline-color: var(--accent); }
+/* 版本未就绪时的状态条（出错 / 下载中 / 启动中）：与步骤卡同一形态 */
+.ver-status { padding: 10px 14px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); font-size: 13px; }
+/* 高级设置（原型 .wl-adv）：步骤下方一行文字，展开后内容收进卡片 */
+.adv { padding: 2px 4px; color: var(--ink-2); font-size: 12px; }
+.adv-t { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.adv-t:hover { color: var(--ink); }
+.adv-b { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); color: var(--ink); display: flex; flex-direction: column; gap: 10px; }
+.adv-row { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--ink); }
+.adv-col { display: flex; flex-direction: column; gap: 6px; }
+.adv-h { color: var(--ink-3); font-size: 12px; }
+.adv pre { margin: 0; white-space: pre-wrap; font: inherit; font-size: 12px; color: var(--ink-2); }
+.okc { color: var(--accent-text); }
+.warnc { color: var(--accent-text); }
+/* 安装页与两个弹窗共用的小工具类（照片 LUT / 云创页的同名类各有自己的作用域规则） */
+.install .row, .wl-dlg .row, .wl-vers .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.install .in, .wl-dlg .in, .wl-vers .in { height: 34px; padding: 0 10px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 13px; }
+.install .row > input.in { flex: 1; min-width: 0; }
+.install .faint, .wl-dlg .faint, .wl-vers .faint { color: var(--ink-3); font-size: 11.5px; }
+.install .muted, .wl-dlg .muted, .wl-vers .muted { color: var(--ink-2); }
+.install .mono, .wl-dlg .mono, .wl-vers .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--ink-2); }
+.install .badc, .wl-dlg .badc, .wl-vers .badc { color: var(--bad); }
+.install .mt, .wl-dlg .mt, .wl-vers .mt { margin-top: 10px; }
+.install .btn.link, .wl-dlg .btn.link, .wl-vers .btn.link { border-color: transparent; background: none; color: var(--accent-text); padding: 0 6px; }
+.install .spin { width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
+.install .progress { height: 5px; margin-top: 6px; border-radius: 999px; background: var(--elev); overflow: hidden; }
+.install .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+/* 存储卡磁贴与状态说明（原型 .wl-tiles / .wl-dtile / .wl-callout） */
+.wl-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.wl-dtile { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.wl-dtile:hover:not(:disabled) { border-color: var(--ink-3); }
+.wl-dtile.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.wl-dtile:disabled { opacity: 0.5; cursor: default; }
+.wl-dtile i { font-style: normal; font-weight: 700; color: var(--ok); }
+.wl-dtile i.warn { color: var(--accent-text); }
+/* 步骤体内的状态说明：中性底；琥珀底表示需要你去做一件事（新卡、待相机更新、版本不符） */
+.step-b .verdict { margin-top: 8px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); padding: 8px 10px; font-size: 12px; line-height: 1.55; }
+.step-b .verdict.amber,
+.step-b .verdict.warn { border-color: var(--accent); background: var(--accent-soft); }
+.step-b .verdict + .verdict { margin-top: 6px; }
+@media (max-width: 899px) {
+  .install { grid-template-columns: minmax(0, 1fr); }
+  .install .ap { position: static; }
+  .step-b { padding-left: 14px; }
+}
+
+/* 选择功能（原型 .wl-seg / .wl-chips / .wl-desc）：分段开关 + 胶囊 + 固定说明面板 */
+.wl-seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); }
+.wl-seg .seg { padding: 3px 10px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.wl-seg .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
+.wl-desc { margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--elev); min-height: 46px; line-height: 1.55; }
+.wl-desc b { display: block; margin-bottom: 1px; font-size: 12.5px; }
+.wl-desc span { font-size: 12px; color: var(--ink-2); }
+
+/* 设置窗口（原型 .wl-dlg / .wl-form / .wl-tgl）：570px 窄版弹窗，标签在左、控件在右 */
+.modal-content.wl-dlg { box-sizing: border-box; width: min(570px, 100%); }
+.wl-form { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 12px 10px; align-items: start; margin: 0; font-size: 13px; }
+.wl-form > label, .wl-form > dt { padding-top: 8px; color: var(--ink-2); }
+.wl-form > dd { margin: 0; min-width: 0; }
+.wl-form select.in { width: 100%; max-width: 260px; }
+.wl-dlg .wl-note { margin-top: 4px; }
+/* 开关：复选框本身画成 30×18 的胶囊（开 = 琥珀，关 = 中性底 + 发丝线） */
+.wl-tgl { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+.wl-tgl input { appearance: none; -webkit-appearance: none; width: 30px; height: 18px; margin: 0; border: 0; border-radius: 999px; background: var(--elev); box-shadow: inset 0 0 0 1px var(--hairline); position: relative; cursor: pointer; flex: none; }
+.wl-tgl input::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
+.wl-tgl input:checked { background: var(--accent); box-shadow: none; }
+.wl-tgl input:checked::after { left: auto; right: 2px; }
+/* 测速：最快源摘要行 + 「各源速度」折叠里的每源一行 */
+.wl-speed { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--ink-2); }
+.wl-detail { margin-top: 4px; font-size: 12px; }
+.wl-detail summary { cursor: pointer; color: var(--ink-2); }
+.wl-mirrors { display: grid; gap: 4px; margin-top: 6px; }
+.wl-mrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wl-mrow .mn { min-width: 96px; }
+.wl-mrow .bar { flex: 1; min-width: 40px; height: 4px; border-radius: 999px; background: var(--elev); overflow: hidden; }
+.wl-mrow .bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.wl-mrow .mv { font-size: 12px; color: var(--ink-2); }
+.wl-foot { display: flex; justify-content: flex-end; margin-top: 14px; }
+/* 版本选择弹窗：只换皮（原型没画）——分组标题、版本行、徽标 */
+.wl-vers .vgroup { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.wl-vers .vlist { display: grid; gap: 4px; }
+.wl-vers .vitem { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.wl-vers .vitem.on { border-color: var(--accent); background: var(--accent-soft); }
+.wl-vers .vitem:disabled { opacity: 0.5; cursor: default; }
+.wl-vers .vitem .faint { margin-left: auto; }
+.wl-vers .tag { padding: 1px 7px; border-radius: 999px; font-size: 11px; background: var(--elev); color: var(--ink-2); }
+.wl-vers .tag.ok { background: var(--ok-soft); color: var(--ok); }
+
+/* 快门声音页专属段（原型 content-pages.html 快门声音 mockup：wl-split / wl-ch /
+   wl-drop / wl-wave / wl-trow / wl-sslots）。颜色一律取 token。 */
+/* 页面外壳 = 原型 .wl-body：内边距与照片 LUT / 云创页、安装页同值（上 8 / 左右 16 / 下 12），
+   漏掉它整页卡片会贴着窗口左右边缘和页签栏。
+   页面撑到底（与照片 LUT 页同一条链路，原型是定高稿没有这一层）：外壳吃掉视口
+   余下高度，两栏吃掉写入卡上方的余下高度——写入卡保持内容高、贴在页面底部，
+   制作卡里由波形区变高（flex 1 1 auto，92px 是下限），试听卡由三段均分。 */
+.snd-page { flex: 1; display: flex; flex-direction: column; gap: 12px; padding: 8px 16px 12px; }
+.snd-cols { display: grid; grid-template-columns: minmax(0, 1fr) 366px; gap: 12px; flex: 1 1 auto; }
+.snd-page .panel.snd-make,
+.snd-page .panel.snd-listen,
+.snd-page .panel.snd-target { display: flex; flex-direction: column; min-width: 0; }
+.snd-page .snd-ch { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.snd-page .snd-ch b { font-size: 14px; }
+.snd-page .snd-ch .note { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.snd-page .note { font-size: 11.5px; color: var(--ink-3); }
+.snd-page .snd-drop { display: flex; align-items: center; justify-content: center; text-align: center; gap: 8px; border: 1.5px dashed var(--hairline); border-radius: 10px; padding: 9px 12px; background: var(--elev); font-size: 12px; color: var(--ink-2); cursor: pointer; }
+.snd-page .snd-drop.drag { border-color: var(--accent); background: var(--accent-soft); color: var(--ink); }
+.snd-page .snd-wave { position: relative; flex: 1 1 auto; min-height: 92px; margin-top: 8px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.snd-page .snd-wave canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.snd-page .snd-wave .we { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--ink-3); pointer-events: none; }
+.snd-page .snd-gain { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+/* 增益滑杆自己画：浏览器原生 range 是左浅右深的粗条，accent-color 只管得到滑钮。
+   4px 中性轨道 + 16px 琥珀圆钮，与 .wl-tgl 开关同一个套路（appearance: none）。 */
+.snd-page .snd-gain input[type="range"] { appearance: none; -webkit-appearance: none; flex: none; width: 128px; height: 16px; margin: 0; background: none; cursor: pointer; }
+.snd-page .snd-gain input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: var(--hairline); }
+.snd-page .snd-gain input[type="range"]::-webkit-slider-thumb { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border: 0; border-radius: 50%; background: var(--accent); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
+.snd-page .snd-hint { margin-top: 6px; }
+/* 试听卡三段（播放 / 已选长度 / 示例）：均分卡片余下高度、内容各自在段内居中，
+   分隔线落在段与段之间。卡随窗口变高时内容跟着铺开，不再全挤在上半部、
+   下半部空着。两个试听按钮各占一半宽；示例四格等宽。 */
+.snd-page .snd-zone { display: flex; flex: 1 1 auto; flex-direction: column; justify-content: center; gap: 8px; }
+.snd-page .snd-plays { display: flex; gap: 8px; }
+.snd-page .btn.snd-play { flex: 1 1 0; height: 40px; border-radius: 10px; font-size: 13px; }
+.snd-page .snd-hr { border: none; border-top: 1px solid var(--hairline); margin: 10px 0; }
+.snd-page .snd-kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.snd-page .snd-len { font-size: 13px; }
+.snd-page .snd-ex { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.snd-page .snd-ex .btn { height: 36px; }
+.snd-page .snd-trow { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.snd-page .snd-trow .lab { font-size: 14px; font-weight: 700; }
+.snd-page .snd-path { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--ink-2); }
+.snd-page .snd-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.snd-page .snd-tile { display: flex; flex-direction: column; align-items: flex-start; min-height: 78px; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--elev); cursor: pointer; font: inherit; text-align: left; overflow-wrap: anywhere; }
+.snd-page .snd-tile.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.snd-page .snd-tile[aria-disabled='true'] { cursor: default; }
+.snd-page .snd-tile b { font-size: 12.5px; }
+.snd-page .snd-tile code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--ink-3); }
+.snd-page .snd-tile .note { display: block; margin-top: 4px; }
+.snd-page .snd-try { margin-top: 4px; align-self: flex-end; }
+@media (max-width: 899px) {
+  .snd-cols { grid-template-columns: minmax(0, 1fr); }
+}

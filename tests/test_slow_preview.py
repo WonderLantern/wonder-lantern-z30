@@ -336,6 +336,7 @@ if __name__ == '__main__':
     unittest.main()
 
 
+@unittest.skipUnless(SOURCE.exists() and Uc, 'needs Z_30_0120.bin and unicorn')
 class AppTraceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

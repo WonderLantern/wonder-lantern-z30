@@ -78,7 +78,6 @@ def read_canvas(remote):
 
 def canvas_report(raw, tag):
     alpha = raw[3::4]
-    rgb = b''.join(bytes((a, a, a)) for a in alpha)
     points = {}
     for name, (x, y) in SAMPLE_POINTS.items():
         i = canvas_point_offset(x, y)

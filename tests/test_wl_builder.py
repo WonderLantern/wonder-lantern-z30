@@ -5,7 +5,6 @@ import errno
 import io
 import json
 import os
-import re
 import ssl
 import sys
 import tempfile
@@ -364,6 +363,28 @@ class ApiRuleTests(unittest.TestCase):
         self.assertFalse(self.api.open_url('javascript:alert(1)'))
         self.assertEqual(self.api.call('build', [])['key'], 'no_version')
 
+    def test_settings_language_theme_roundtrip(self):
+        s = self.api.save_settings(dict(language='en', theme='dark'))
+        self.assertEqual((s['language'], s['theme']), ('en', 'dark'))
+        self.assertEqual(self.api._lang, 'en')
+
+    def test_settings_missing_language_theme_default_auto(self):
+        s = self.api._settings()
+        self.assertEqual((s['language'], s['theme']), ('auto', 'auto'))
+        self.assertEqual(self.api._lang, app.ui_language())
+
+    def test_settings_invalid_language_theme_are_dropped(self):
+        self.api.save_settings(dict(language='fr', theme='blue'))
+        s = self.api._settings()
+        self.assertEqual((s['language'], s['theme']), ('auto', 'auto'))
+        self.assertEqual(self.api._lang, app.ui_language())
+
+    def test_settings_language_auto_follows_system(self):
+        self.api.save_settings(dict(language='zh'))
+        self.assertEqual(self.api._lang, 'zh')
+        self.api.save_settings(dict(language='auto'))
+        self.assertEqual(self.api._lang, app.ui_language())
+
     def test_file_dialog_filters_are_valid_for_pywebview(self):
         try:
             from webview.util import parse_file_type
@@ -552,7 +573,9 @@ class MacCardTests(unittest.TestCase):
                 ('build', ['patch', 'src', {}, self.path, True, True], 3),
                 ('convert_lut', ['a.cube', self.path, 1], 1),
                 ('convert_builtin_lut', ['id', self.path, 2], 1),
-                ('save_sound', [self.path, 'root', 'AAA='], 0)):
+                ('save_sound', [self.path, 'root', 'AAA='], 0),
+                ('read_sound', [self.path, 'root'], 0),
+                ('inspect_sound_slots', [self.path], 0)):
             self.assertTrue(self.api.call(method, args)['ok'])
             forwarded = self.worker.call.call_args.args[1]
             self.assertEqual(Path(forwarded[index].strip()), self.card)
@@ -578,6 +601,22 @@ class MacCardTests(unittest.TestCase):
             self.assertEqual(Path(forwarded[index].strip()), self.card)
             self.assertEqual(forwarded[:index] + forwarded[index + 1:], args[:index] + args[index + 1:])
         self.assertEqual(self.panel.call_count, 2)
+
+    def test_sound_slots_use_the_same_card_access(self):
+        r = self.api.call('inspect_sound_slots', [self.path])
+        self.assertEqual((r['status'], r['key']), ('access', 'card_access'))
+        self.panel.assert_not_called()
+        self.worker.call.assert_not_called()
+        self.panel.return_value = None
+        r = self.api.call('read_sound', [self.path, 'root'], True)
+        self.assertEqual((r['status'], r['key']), ('access', 'card_cancelled'))
+        self.worker.call.assert_not_called()
+        self.panel.return_value = self.card
+        for method, args in (('inspect_sound_slots', [self.path]),
+                             ('read_sound', [self.path, 'root'])):
+            self.assertTrue(self.api.call(method, args, True)['ok'])
+            forwarded = self.worker.call.call_args.args[1]
+            self.assertEqual(Path(forwarded[0].strip()), self.card)
 
     def test_cancel_wrong_card_and_disconnection_never_write(self):
         for picked, key in ((None, 'card_cancelled'), (self.card.parent, 'card_wrong')):
@@ -738,38 +777,6 @@ class WorkerTests(unittest.TestCase):
             self.assertFalse(w.alive())
 
 
-class PageTests(unittest.TestCase):
-    def test_every_text_key_exists_in_both_languages(self):
-        page = (Path(app.__file__).with_name('page.html')).read_text(encoding='utf-8')
-        def keys(block):
-            return set(re.findall(r"(\w+): ['\[]", block))
-        zh = keys(page.split('  zh: {')[1].split('\n  en: {')[0])
-        en = keys(page.split('\n  en: {')[1].split('\n};')[0])
-        self.assertGreater(len(zh), 100)
-        self.assertEqual(zh, en)
-        used = {k for k in re.findall(r"""\btl?\('(\w+)'""", page) if not k.endswith('_')}
-        used |= set(re.findall(r'data-t="(\w+)"', page))
-        self.assertEqual(sorted(used - zh), [])
-        for key in set(re.findall(r"key: '(\w+)'", page)) | {'need_source', 'kit_exists', 'loader_mismatch', 'lut_failed',
-                                                              'sound_exists', 'busy', 'half_resident', 'need_preset'}:
-            self.assertIn(key, zh)
-
-    def test_cloud_color_tab_keeps_volume_names_and_asks_for_access(self):
-        page = (Path(app.__file__).with_name('page.html')).read_text(encoding='utf-8')
-        self.assertNotIn("$('np3Out').value.trim()", page)
-        self.assertIn('<div id="np3Access"></div>', page)
-        self.assertIn("callApi('inspect_np3_slots', [folder], requestAccess)", page)
-        self.assertIn('go.disabled = np3Busy || !!np3Access', page)
-
-    def test_fake_data_only_on_request(self):
-        """A slow WebView2 start must not drop the real window onto the canned preview data."""
-        page = (Path(app.__file__).with_name('page.html')).read_text(encoding='utf-8')
-        boot = page.split("window.addEventListener('pywebviewready'")[1].split('function mockApi')[0]
-        self.assertIn('start(mockApi())', boot)
-        self.assertNotIn('setTimeout', boot)
-        self.assertIn('/mock/.test(location.hash', boot)
-
-
 class EffectPreviewTests(unittest.TestCase):
     def test_builtin_cube_and_np3_grids(self):
         import base64
@@ -806,173 +813,6 @@ class EffectPreviewTests(unittest.TestCase):
         self.assertEqual([s['id'] for s in found], list(app.SAMPLES))
         self.assertTrue(all(s['url'].startswith('data:image/jpeg;base64,/9j/') for s in found))
 
-
-class Issue81LutMultiSlotTests(unittest.TestCase):
-    """Regression tests for Issue #81: multi-LUT writes start at the first free slot."""
-
-    def _extract_js_function(self, page, name):
-        start = page.index('function ' + name + '(')
-        brace = page.index('{', start)
-        depth = 0
-        for i in range(brace, len(page)):
-            if page[i] == '{':
-                depth += 1
-            elif page[i] == '}':
-                depth -= 1
-                if depth == 0:
-                    return page[start:i + 1]
-        self.fail('unbalanced braces in function ' + name)
-
-    def test_lut_multi_slot_starts_from_selected_or_next_free(self):
-        import shutil
-        import subprocess
-
-        page = (Path(app.__file__).with_name('page.html')).read_text(encoding='utf-8')
-        for needed in ('firstFreeLutSlot', 'lutSlotAuto', 'lut_slot_range', 'lut_will_overwrite'):
-            self.assertIn(needed, page)
-        for buggy in ('multi ? i + 1 : lutSlot', 'multi ? 1 : lutSlot', 'lutItems().length <= 1'):
-            self.assertNotIn(buggy, page)
-        self.assertIn('const it = items[i], slot = lutSlot + i;', page)
-        self.assertIn('lutSlot + items.length - 1 > LUT_SLOTS', page)
-        self.assertIn('go.disabled = lutBusy || !!lutAccess || !items.length || !out || overflow;', page)
-
-        zh = page.split('  zh: {')[1].split('\n  en: {')[0]
-        en = page.split('\n  en: {')[1].split('\n};')[0]
-        for block in (zh, en):
-            self.assertIn("lut_slot_range:", block)
-            self.assertIn("lut_will_overwrite:", block)
-        self.assertIn('从 {slot} 起依次写入', zh)
-        self.assertIn('writing from {slot}', en)
-
-        script_match = re.search(r'<script>(.*)</script>', page, re.S)
-        self.assertIsNotNone(script_match)
-        script = script_match.group(1)
-        self.assertEqual(script.count('{'), script.count('}'))
-        for name in ('firstFreeLutSlot', 'renderLut', 'runLut'):
-            fn = self._extract_js_function(page, name)
-            self.assertEqual(fn.count('{'), fn.count('}'))
-
-        node = shutil.which('node')
-        if not node:
-            return
-
-        with tempfile.TemporaryDirectory() as tmp:
-            js_path = Path(tmp) / 'page_script.js'
-            js_path.write_text(script, encoding='utf-8')
-            chk = subprocess.run([node, '--check', str(js_path)], capture_output=True, text=True, timeout=30)
-            self.assertEqual(chk.returncode, 0, chk.stderr)
-
-            harness_path = Path(tmp) / 'lut_harness.js'
-            harness_path.write_text(r'''
-const fs = require('fs');
-const vm = require('vm');
-const assert = require('assert');
-
-const page = fs.readFileSync(process.argv[2], 'utf8');
-function extractFunction(name) {
-  let start = page.indexOf('function ' + name + '(');
-  if (start < 0) throw new Error('missing function ' + name);
-  if (page.slice(start - 6, start) === 'async ') start -= 6;
-  const brace = page.indexOf('{', start);
-  let depth = 0;
-  for (let i = brace; i < page.length; i++) {
-    if (page[i] === '{') depth++;
-    else if (page[i] === '}') { depth--; if (depth === 0) return page.slice(start, i + 1); }
-  }
-  throw new Error('unbalanced function ' + name);
-}
-
-const ctx = {
-  LUT_SLOTS: 16,
-  lutSlot: 1,
-  lutSlotAuto: true,
-  lutSlotsInfo: [],
-  lutBusy: false,
-  lutCancel: false,
-  lutProg: null,
-  lutResult: null,
-  lutPicked: [],
-  builtinLuts: [],
-  lutMode: 'builtin',
-  cubeInfo: null,
-  $: () => ({ value: 'E:\\WL' }),
-  pad2: n => String(n).padStart(2, '0'),
-  t: (k, v) => k === 'lut_slot_range' ? 'lut_slot_range' : k,
-  msg: r => (r && r.error) || 'error',
-  lutName: p => p.name || p.id || 'lut',
-  renderLut: () => {},
-  lutItems: () => [],
-  call: async () => ({ ok: false }),
-  console,
-  S: { info: {} },
-  lutAccess: null,
-  outputPath: v => v.trim(),
-};
-vm.createContext(ctx);
-vm.runInContext(
-  extractFunction('firstFreeLutSlot') + '\n' + extractFunction('runLut') +
-  '\nthis.firstFreeLutSlot = firstFreeLutSlot; this.runLut = runLut;',
-  ctx
-);
-
-(async () => {
-  const occupied = [1, 2, 3, 4].map(slot => ({ slot, exists: true }));
-  assert.strictEqual(ctx.firstFreeLutSlot(occupied), 5);
-  assert.strictEqual(ctx.firstFreeLutSlot(null), 1);
-
-  let converted = [];
-  ctx.$ = id => id === 'lutOut' ? { value: 'E:\\WL' } : { value: '' };
-  ctx.lutItems = () => [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'c', title: 'C' }];
-  ctx.call = async (method, id, folder, slot, title) => {
-    converted.push(slot);
-    const next = ctx.lutSlotsInfo.filter(x => x.slot !== slot)
-      .concat([{ slot, exists: true, title: title || 'YF4' }])
-      .sort((a, b) => a.slot - b.slot);
-    return { ok: true, title: title || 'YF4', lut_slots: next };
-  };
-
-  ctx.lutSlotsInfo = occupied.map(x => ({ ...x }));
-  ctx.lutSlot = ctx.firstFreeLutSlot(ctx.lutSlotsInfo);
-  ctx.lutSlotAuto = true;
-  ctx.lutBusy = false;
-  ctx.lutResult = null;
-  converted = [];
-  await ctx.runLut();
-  assert.deepStrictEqual(converted, [5, 6, 7]);
-  assert.strictEqual(ctx.lutSlot, 8);
-  assert.strictEqual(ctx.lutSlotAuto, true);
-
-  ctx.lutSlotsInfo = occupied.map(x => ({ ...x }));
-  ctx.lutSlot = 3;
-  ctx.lutSlotAuto = false;
-  ctx.lutBusy = false;
-  ctx.lutResult = null;
-  converted = [];
-  await ctx.runLut();
-  assert.deepStrictEqual(converted, [3, 4, 5]);
-
-  ctx.lutSlotsInfo = occupied.map(x => ({ ...x }));
-  ctx.lutSlot = 15;
-  ctx.lutSlotAuto = false;
-  ctx.lutBusy = false;
-  ctx.lutResult = null;
-  converted = [];
-  await ctx.runLut();
-  assert.deepStrictEqual(converted, []);
-  assert.ok(ctx.lutResult && ctx.lutResult.errors.includes('lut_slot_range'));
-
-  ctx.lutSlotsInfo = occupied.map(x => ({ ...x }));
-  ctx.lutSlot = 14;
-  ctx.lutBusy = false;
-  ctx.lutResult = null;
-  converted = [];
-  await ctx.runLut();
-  assert.deepStrictEqual(converted, [14, 15, 16]);
-})().catch(e => { console.error(e); process.exit(1); });
-''', encoding='utf-8')
-            run = subprocess.run([node, str(harness_path), str(Path(app.__file__).with_name('page.html'))],
-                                 capture_output=True, text=True, timeout=30)
-            self.assertEqual(run.returncode, 0, run.stderr)
 
 
 if __name__ == '__main__':

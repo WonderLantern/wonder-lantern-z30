@@ -859,6 +859,49 @@ class Api:
             duration_ms=round(samples * 1000 / sound_wav.SAMPLE_RATE),
         )
 
+    def inspect_sound_slots(self, folder):
+        """Return existence and duration of the five shutter-sound slots inside FOLDER."""
+        folder = _output_folder(folder)
+        if not folder or not Path(folder).is_dir():
+            return dict(ok=False, sound_slots=[])
+        slots = []
+        for slot in sound_wav.SOUND_SLOTS:
+            try:
+                _, duration_ms = sound_wav.read_slot(folder, slot)
+            except FileNotFoundError:
+                slots.append(dict(slot=slot, exists=False))
+                continue
+            except (OSError, ValueError):
+                # Deliberate guess, not a fact: an unreadable file is most likely still
+                # there (permissions, odd directory, over-limit...), so report it as
+                # present without a duration rather than pretend the slot is empty.
+                slots.append(dict(slot=slot, exists=True))
+                continue
+            entry = dict(slot=slot, exists=True)
+            if duration_ms is not None:
+                entry['duration_ms'] = duration_ms
+            slots.append(entry)
+        return dict(ok=True, folder=str(Path(folder)), sound_slots=slots)
+
+    def read_sound(self, folder, slot):
+        """Return a stored shutter sound as base64 for previewing it as it is on the card."""
+        folder = _output_folder(folder)
+        if not folder:
+            return dict(ok=False, key='need_folder')
+        try:
+            wav, duration_ms = sound_wav.read_slot(Path(folder), str(slot))
+        except FileNotFoundError:
+            return dict(ok=False, key='sound_missing')
+        except (OSError, ValueError) as error:
+            return dict(ok=False, key='sound_failed', detail=str(error))
+        return dict(
+            ok=True,
+            folder=str(Path(folder)),
+            rel=sound_wav.SOUND_SLOTS[str(slot)].as_posix(),
+            duration_ms=duration_ms,
+            data_b64=base64.b64encode(wav).decode('ascii'),
+        )
+
 def selftest(source, folder):
     """Maintainer check of a packaged program, no window: loader EG then a full card
     file for it, then a full card file in a folder without a loader EG, which must
