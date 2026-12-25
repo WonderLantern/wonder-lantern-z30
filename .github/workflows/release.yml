@@ -386,10 +386,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
       - run: npm ci
         working-directory: frontend
@@ -409,7 +409,7 @@ jobs:
           cp dist/page.html /tmp/first.html
           npm run build
           cmp dist/page.html /tmp/first.html
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: { python-version: '3.14' }
       - run: pip install pytest && python -m pytest tests/test_frontend_artifact.py -v
       - run: npx playwright install --with-deps chromium
@@ -417,7 +417,7 @@ jobs:
       - run: npm run e2e
         working-directory: frontend
       # The probe jobs launch this exact verified file, so they need no Node at all.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: frontend-page-html
           path: frontend/dist/page.html
@@ -434,14 +434,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { ref: "${{ env.RELEASE_TAG && format('refs/tags/{0}', env.RELEASE_TAG) || github.ref }}" }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { name: frontend-page-html, path: frontend/dist }
       # gi comes from apt's python3-gi, which is only importable by the system
       # interpreter; setup-python builds have their own sys.path, so the Linux
       # leg must run under python3. setup-python stays for the macOS leg.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: runner.os == 'macOS'
         with: { python-version: '3.14' }
       - if: runner.os == 'Linux'
