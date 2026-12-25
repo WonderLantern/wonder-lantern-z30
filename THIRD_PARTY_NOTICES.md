@@ -223,7 +223,7 @@
 
 构建器的效果预览附带四张照片（清单见 `src/wl_builder/samples/manifest.json`，数字命名即展示顺序，第一张为默认照片）。程序运行时会套用所选 LUT 显示：
 
-- `src/wl_builder/samples/1.jpg`、`2.jpg`：本项目贡献者拍摄（已压缩缩放，非第三方素材）
+- `src/wl_builder/samples/1.jpg`、`2.jpg`：本项目贡献者 LuMingYou 拍摄（已压缩缩放，非第三方素材）
 - `src/wl_builder/samples/3.jpg`：© [danielbuechele](https://www.flickr.com/photos/danielbuechele/6061409035/)，按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 授权，未作修改
 - `src/wl_builder/samples/4.jpg`：© [vultilion](https://www.flickr.com/photos/vultilion/6056698931/)，按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 授权，未作修改
 
