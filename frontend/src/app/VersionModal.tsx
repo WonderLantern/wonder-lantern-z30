@@ -10,7 +10,7 @@ import { t } from '../i18n/i18n';
 import { msgOf, type BuilderBridge } from '../bridge/api';
 import type { CommitItem, CommitsResult, RefItem, VersionSel } from '../bridge/types';
 import { appStore, useAppValue } from '../state/appStore';
-import { chooseVersion, loadVersions, refreshVersionsBg } from '../features/install/versionFlow';
+import { chooseVersion, loadVersions, refreshVersionsBg, verLabel } from '../features/install/versionFlow';
 import { Modal } from '../shared/Modal';
 
 /** Old vItem on-check: same kind, and same sha (or same local path). */
@@ -190,7 +190,7 @@ export function VersionModal(props: { bridge: BuilderBridge; open: boolean; onCl
         <>
           <div className="vgroup">{t('builtin')}</div>
           <div className="vlist">
-            {item({ kind: 'builtin' }, vers.builtin.label && vers.builtin.label !== 'local' ? `${t('builtin')} ${vers.builtin.label}` : t('builtin'))}
+            {item({ kind: 'builtin' }, verLabel({ kind: 'builtin' }))}
           </div>
           <div className="row mt">
             <button type="button" className="btn" onClick={() => void pickLocal()}>{t('local_pick')}</button>

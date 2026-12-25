@@ -41,7 +41,10 @@ export function verLabel(sel: VersionSel | null | undefined): string {
   if (!sel) return '';
   if (sel.kind === 'builtin') {
     const vers = appStore.getState().vers;
-    return t('builtin') + (vers && vers.builtin && vers.builtin.label !== 'local' ? ' ' + vers.builtin.label : '');
+    const label = vers && vers.builtin ? vers.builtin.label : '';
+    // 开发态后端报 'local'（无版本戳）：标注「程序内置（开发版）」；打包版带真实版本号。
+    if (label === 'local') return t('builtin_dev');
+    return t('builtin') + (label ? ' ' + label : '');
   }
   if (sel.kind === 'local') return t('local_src');
   if (sel.kind === 'branch') return `${sel.name ?? ''} @ ${(sel.sha ?? '').slice(0, 7)}`;
