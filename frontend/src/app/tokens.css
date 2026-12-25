@@ -23,6 +23,14 @@
   --bad: #e05252;
   --focus: #3d7dc8;
 
+  /* 动效 token：fast=按钮微反馈，med=弹窗/主题过渡，slow=整页入场（180ms 淡入
+     在整页瞬变下感知为闪烁，页面级单独放慢一档）。
+     prefers-reduced-motion 下全局禁用（shared.css），无需逐处兜底。 */
+  --dur-fast: 120ms;
+  --dur-med: 180ms;
+  --dur-slow: 280ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
+
   /* 预览区固定色，不随主题切换 */
   --pv-bg: #202022;
   --pv-line: #3a3a3e;
@@ -87,6 +95,9 @@ body {
   background: var(--canvas);
   color: var(--ink);
   font: 14px/1.5 -apple-system, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  /* 主题深浅切换时背景与文字短过渡（面板色随变量瞬时切换，只铺最外层，
+     全局铺大量 transition 会在切主题时造成大面积重绘）。 */
+  transition: background-color var(--dur-med) var(--ease-out), color var(--dur-med) var(--ease-out);
 }
 
 /* 应用内滚动条一律细条（主题样张 .appscroll）；需要完全隐藏的在组件里另写 none。 */

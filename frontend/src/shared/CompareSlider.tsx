@@ -32,6 +32,13 @@ export function CompareSlider(props: CompareSliderProps): JSX.Element {
     <div
       className="cmp"
       ref={box}
+      onPointerDown={e => {
+        // 点击图片任意位置：分割线跳到该处并开始拖动（2026-12-25 用户裁定）。
+        // 滑条自身的 pointerdown 冒泡到根统一处理，无需重复挂。捕获在指针已
+        // 释放的极端竞态下会抛 NotFoundError——吞掉它，跳档不受影响。
+        try { box.current?.setPointerCapture(e.pointerId); } catch { /* 无活动指针 */ }
+        move(e.clientX);
+      }}
       onPointerMove={e => {
         // 按下后 setPointerCapture 把后续 pointermove 重定向到容器本身，
         // 移动处理必须挂在容器上才会触发；未拖动时 hasPointerCapture 为假。
@@ -53,10 +60,6 @@ export function CompareSlider(props: CompareSliderProps): JSX.Element {
           // 不截断会一次按键既动滑条又切预设（终审 Important 3）。
           if (e.key === 'ArrowLeft') { e.stopPropagation(); setPct(p => Math.max(0, p - 2)); }
           if (e.key === 'ArrowRight') { e.stopPropagation(); setPct(p => Math.min(100, p + 2)); }
-        }}
-        onPointerDown={e => {
-          box.current?.setPointerCapture(e.pointerId);
-          move(e.clientX);
         }}
       />
       {props.labelLeft ? <span className="cmp-tag l" aria-hidden="true">{props.labelLeft}</span> : null}

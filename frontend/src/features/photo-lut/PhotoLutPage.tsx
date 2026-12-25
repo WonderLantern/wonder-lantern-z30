@@ -27,6 +27,7 @@ import { useStoreValue } from '../../state/store';
 import { useAppValue } from '../../state/appStore';
 import { t, tl, useLang } from '../../i18n/i18n';
 import { AccessCallout } from '../../shared/AccessCallout';
+import { SegRow } from '../../shared/SegRow';
 import { TargetCard } from '../../shared/TargetCard';
 import { LutPreviewCard } from './LutPreviewCard';
 import { LutSlotRack } from './LutSlotRack';
@@ -364,26 +365,16 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     <div className="panel lut-pick">
       <div className="lut-ch">
         <b>{t('lut_pick_head')}</b>
-        <div className="seg-row" role="tablist" aria-label={t('tab_lut')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'builtin'}
-            className={mode === 'builtin' ? 'seg on' : 'seg'}
-            onClick={() => { setMode('builtin'); setResult(null); }}
-          >
-            {t('lut_builtin', { n: builtinLuts.length })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'cube'}
-            className={mode === 'cube' ? 'seg on' : 'seg'}
-            onClick={() => { setMode('cube'); setResult(null); }}
-          >
-            {t('lut_cube')}
-          </button>
-        </div>
+        <SegRow
+          mode="tabs"
+          label={t('tab_lut')}
+          value={mode}
+          options={[
+            { key: 'builtin', label: t('lut_builtin', { n: builtinLuts.length }) },
+            { key: 'cube', label: t('lut_cube') },
+          ]}
+          onChange={key => { setMode(key as 'builtin' | 'cube'); setResult(null); }}
+        />
         {mode === 'builtin' ? (
           // 搜索框在头行右端（原型 .wl-search margin-left:auto），不占缩略图网格的格子
           <input

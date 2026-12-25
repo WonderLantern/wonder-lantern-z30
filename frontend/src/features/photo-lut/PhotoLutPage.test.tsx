@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 照片 LUT 页行为测试（按原型重构，目检五轮改队列绑定模型）：缩略图网格与搜索、
@@ -8,6 +8,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { setBridgeForTesting, setMethods, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, BuiltinLut, BootInfo, CardInfo, FeatureInfo, VersionsInfo } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
+import { pickSelectOption } from '../../test-select';
 import { appStore, initialAppState, type AppState } from '../../state/appStore';
 import { applyInitial, initialTargetState, setActivePage, targetStore } from '../../state/targetStore';
 import { PhotoLutPage } from './PhotoLutPage';
@@ -446,7 +447,7 @@ test('高精度勾选进入写入参数，本地文件夹目标走本地 next st
   fireEvent.click(precise);
   expect(precise.checked).toBe(true);
   // 下拉切到自定义：目录清空后浏览按钮出现
-  fireEvent.change(screen.getByTestId('lut-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('lut-drive-select'), 'lut-drive-opt-custom');
   expect(screen.queryByTestId('lut-folder-input')).toBeNull();
   expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
   bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
@@ -471,8 +472,9 @@ test('高精度勾选进入写入参数，本地文件夹目标走本地 next st
   bridge.choose_folder = vi.fn(async () => 'E:\\');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(calls.some(c => c[0] === 'inspect_card' && c[1] === 'E:\\')).toBe(true));
-  // 下拉直接选卡：走 requestAccess 重查
-  fireEvent.change(screen.getByTestId('lut-drive-select'), { target: { value: 'E:\\' } });
+  // 下拉直接选卡：走 requestAccess 重查（前面浏览已把目标同步成 E:\，同值重选不触发 onChange，先切自定义再选卡）
+  pickSelectOption(screen.getByTestId('lut-drive-select'), 'lut-drive-opt-custom');
+  pickSelectOption(screen.getByTestId('lut-drive-select'), 'lut-drive-opt-E:\\');
   await waitFor(() => expect(accessChecks).toBeGreaterThan(0));
 });
 
@@ -511,7 +513,7 @@ test('换目标目录后队列回空、脚注回教学文案', async () => {
   expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
   // 切到自定义目录并用浏览对话框选本地路径：目标身份变化 → 队列清空（写入对象换了，
   // 旧队列绑定的槽位不再可信，runLut 恒覆盖目标槽位）
-  fireEvent.change(screen.getByTestId('lut-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('lut-drive-select'), 'lut-drive-opt-custom');
   bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText('点击滤镜选入槽位 · 右键点击预览')).toBeTruthy());

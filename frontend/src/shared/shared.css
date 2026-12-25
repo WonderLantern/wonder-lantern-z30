@@ -7,6 +7,11 @@
 .app { min-height: 100vh; display: flex; flex-direction: column; font-size: 13.5px; line-height: 1.5; color: var(--ink); -webkit-font-smoothing: antialiased; }
 .page-slot { flex: 1; display: flex; flex-direction: column; min-width: 0; }
 .page-slot[hidden] { display: none; }
+/* 页面切换入场：display none↔flex 的切换天然重启动画，四页常驻挂载下
+   切页即播一次轻淡入；纯透明度无位移——上浮观感像界面抖动（2026-12-25 用户裁定）。
+   旧页即时消失，不做先淡出后入场。首次加载的默认页同样播一次。 */
+.page-slot:not([hidden]) { animation: page-in var(--dur-slow) var(--ease-out); }
+@keyframes page-in { from { opacity: 0; } }
 
 .tabs {
   position: sticky; top: 0; z-index: 5;
@@ -28,19 +33,23 @@
 .brand-name { font-size: 14px; font-weight: 650; letter-spacing: -0.2px; }
 .brand-sub { font-size: 11px; color: var(--ink-3); }
 
-.tabstrip { display: flex; align-items: center; gap: 4px; }
-.tab { font-size: 13px; padding: 6px 13px; border-radius: 8px; border: none; background: none; color: var(--ink-2); cursor: pointer; }
+.tabstrip { position: relative; display: flex; align-items: center; gap: 4px; }
+.tab { position: relative; z-index: 1; font-size: 13px; padding: 6px 13px; border-radius: 8px; border: none; background: none; color: var(--ink-2); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 .tab:hover { background: var(--elev); color: var(--ink); }
-.tab.on { background: var(--elev); color: var(--ink); font-weight: 600; }
+.tab.on { background: none; color: var(--ink); font-weight: 600; }
+/* 页签滑块（2026-12-25）：选中胶囊底色从 .tab.on 挪到这层，切页时 180ms 滑到
+   新页签。悬浮底色仍留在按钮上（即时反馈），选中态走滑块（跟随反馈）。 */
+.tab-thumb { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 8px; background: var(--elev); transition: transform var(--dur-med) var(--ease-out), width var(--dur-med) var(--ease-out); pointer-events: none; }
 
-.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink-2); cursor: pointer; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink-2); cursor: pointer; transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.chip:hover:not(:disabled) { color: var(--ink); border-color: var(--ink-3); }
 .chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ink-3); }
 .chip .dot.ok { background: var(--ok); }
 .chip .dot.bad { background: #e05252; }
 .chip .dot.busy { background: var(--ink-3); }
 
-.iconbtn { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink-2); cursor: pointer; }
-.iconbtn:hover { color: var(--ink); }
+.iconbtn { width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid var(--hairline); background: var(--panel); color: var(--ink-2); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.iconbtn:hover { background: var(--elev); color: var(--ink); }
 
 .sp { flex: 1; }
 
@@ -52,6 +61,25 @@
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 
+/* checkbox 自绘（2026-12-25 动效轮）：裸原生勾选框（槽位架自动补位、LUT 精确模式、
+   安装页高级区）换成主题色皮肤，深浅色自动跟随。勾号用背景 SVG 而不是伪元素——
+   .wl-tgl 的开关皮肤占用伪元素，全局规则不能和它冲突（.wl-tgl input 特异性更高，
+   自己的宽高/圆角/拇指全部照常生效）。 */
+input[type='checkbox'] {
+  appearance: none; -webkit-appearance: none;
+  width: 15px; height: 15px; margin: 0; flex: none;
+  border: 1px solid var(--ink-3); border-radius: 4px;
+  background: var(--panel); cursor: pointer; vertical-align: -2px;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+input[type='checkbox']:hover:not(:disabled) { border-color: var(--ink); }
+input[type='checkbox']:checked {
+  background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.5l2.5 2.5 4.5-5' fill='none' stroke='%231a1405' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px no-repeat;
+  border-color: var(--accent);
+}
+input[type='checkbox']:disabled { opacity: 0.5; cursor: default; }
+input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 /* target card row */
 .target-card { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .target-card .sel, .target-card .in {
@@ -59,6 +87,20 @@
   border: 1px solid var(--hairline); border-radius: 8px;
   background: var(--panel); color: var(--ink); font: inherit;
 }
+/* Radix Select trigger（2026-12-25 原生 select 退役）：按钮版复用 .sel 外观，
+   文本左、自绘箭头右；弹出列表 .sel-pop 进 DOM，主题/深浅色跟随 */
+.target-card .sel { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; cursor: pointer; }
+.target-card .sel:disabled { opacity: 0.5; cursor: default; }
+.target-card .sel .sel-arr { display: inline-flex; flex: none; color: var(--ink-3); }
+.sel-pop {
+  z-index: 30; min-width: var(--radix-select-trigger-width); max-height: var(--radix-select-content-available-height);
+  box-sizing: border-box; padding: 4px; overflow: auto;
+  background: var(--panel); border: 1px solid var(--hairline); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+}
+.sel-it { display: flex; align-items: center; font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 7px; color: var(--ink-2); outline: none; cursor: pointer; user-select: none; }
+.sel-it[data-highlighted] { background: var(--elev); color: var(--ink); }
+.sel-it[data-state='checked'] { background: var(--accent-soft); color: var(--ink); font-weight: 600; }
 .target-card .in:focus-visible, .target-card .sel:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 /* verdict / access callout */
@@ -76,7 +118,12 @@
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 34px; padding: 0 14px; border: 1px solid var(--hairline); border-radius: 8px;
   background: var(--elev); color: var(--ink); font: inherit; cursor: pointer;
+  /* 交互反馈层（2026-12-25 动效轮）：悬浮底色沿 hairline 灰阶走——浅色主题下变深、
+     深色主题下变亮，两个主题都朝对比方向；按压整体轻缩。 */
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
+.btn:hover:not(:disabled) { background: var(--hairline); border-color: var(--ink-3); }
+.btn:active:not(:disabled) { transform: scale(0.98); }
 .btn.sm { height: 28px; padding: 0 10px; font-size: 13px; }
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -94,7 +141,10 @@
   background: var(--pv-bg);
   user-select: none;
 }
-.cmp { touch-action: none; cursor: ew-resize; }
+/* 分割线交互（2026-12-25 用户裁定两轮合成）：点击图片任意位置跳档并可持续
+   拖动，但拖动光标只在分割线上显（整图不显拖动光标）；按住后 pointer capture
+   让指针移出条外仍跟随。 */
+.cmp { touch-action: none; }
 .cmp-left,
 .cmp-right { position: absolute; inset: 0; }
 .cmp-left canvas,
@@ -139,6 +189,16 @@
 .modal-overlay {
   position: fixed; inset: 0; z-index: 20; background: rgba(10, 10, 12, 0.45);
 }
+/* 入场动画：Radix 在 overlay/content 上挂 data-state='open'，纯 CSS 弹出；
+   关闭侧 Radix 默认立即卸载，只做入场。content 的居中定位靠 transform，
+   keyframes 必须把 translate(-50%,-50%) 一起带上，否则动画期间弹窗跑位。 */
+.modal-overlay[data-state='open'] { animation: modal-overlay-in var(--dur-med) var(--ease-out); }
+.modal-content[data-state='open'] { animation: modal-content-in var(--dur-med) var(--ease-out); }
+@keyframes modal-overlay-in { from { opacity: 0; } }
+@keyframes modal-content-in {
+  from { opacity: 0; transform: translate(-50%, -50%) translateY(8px) scale(0.97); }
+  to { opacity: 1; transform: translate(-50%, -50%); }
+}
 .modal-content {
   position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
   z-index: 20;
@@ -167,6 +227,7 @@
 .modal-close {
   width: 30px; height: 30px; border: none; border-radius: 8px;
   background: transparent; color: var(--ink-2); font: inherit; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 .modal-close:hover { background: var(--elev); color: var(--ink); }
 .modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -181,12 +242,14 @@
 /* minmax(0, 1fr): the pick card's track may shrink below its content's min width.
    The preview rail is adaptive (目检: the fixed 366px rail read too narrow):
    40% of the page ≈ 421px in the default window (ratio ≈1.47:1), never under
-   384px in narrow windows, capped at 520px so the pick card stays dominant on
-   very wide windows. flex 1 1 auto: grow into leftover height when the window
+   384px in narrow windows, capped at 552px so the pick card stays dominant on
+   very wide windows (552 = fullscreen wrap height 347 × 3:2 + card padding —
+   past it the bitmap is height-capped and extra width only letterboxes).
+   flex 1 1 auto: grow into leftover height when the window
    is tall, yield a little when it is short (each card keeps its own min-content
    via the flex minimum, so nothing gets crushed). */
 .np3-cols,
-.lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(384px, 40%, 520px); gap: 12px; flex: 1 1 auto; }
+.lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(384px, 40%, 552px); gap: 12px; flex: 1 1 auto; }
 @media (max-width: 899px) {
   .lut-cols { grid-template-columns: minmax(0, 1fr); }
   .np3-cols { grid-template-columns: minmax(0, 1fr); }
@@ -230,13 +293,18 @@
    so the selectors pair the .lut-page scope with the global .pv-srow scope. */
 .np3-page .seg-row,
 .lut-page .seg-row,
-.pv-srow .seg-row { display: inline-flex; flex: none; gap: 2px; padding: 2px; background: var(--elev); border: 1px solid var(--hairline); border-radius: 8px; }
+.pv-srow .seg-row { position: relative; display: inline-flex; flex: none; gap: 2px; padding: 2px; background: var(--elev); border: 1px solid var(--hairline); border-radius: 8px; }
 .np3-page .seg,
 .lut-page .seg,
-.pv-srow .seg { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 0; background: none; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.pv-srow .seg { position: relative; z-index: 1; font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 6px; border: 0; background: none; color: var(--ink-2); cursor: pointer; white-space: nowrap; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+/* 档位悬浮：未选中项字色加深（选中项已是 ink 不受影响） */
+.seg:hover { color: var(--ink); }
+/* 选中滑块（2026-12-25）：底色从 .seg.on 挪到这层，切档时 180ms 滑到新选中项。
+   absolute 不占布局流；首帧由组件 paint 前量好即位，之后的位移才走过渡。 */
+.seg-thumb { position: absolute; top: 2px; bottom: 2px; left: 0; border-radius: 6px; background: var(--panel); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); transition: transform var(--dur-med) var(--ease-out), width var(--dur-med) var(--ease-out); pointer-events: none; }
 .np3-page .seg.on,
 .lut-page .seg.on,
-.pv-srow .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
+.pv-srow .seg.on { background: none; color: var(--ink); font-weight: 600; }
 /* strength row (目检三轮): label + 25/50/75/100 segments. Zoom-modal only now —
    the preview card hosts the bare segment group inside .pv-pmeta instead (an
    extra row lifted the card's min height past the top row's allowance and made
@@ -295,7 +363,10 @@
 .np3-page .np3-tile,
 .lut-page .lut-tile { position: relative; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; color: inherit; min-width: 0; }
 .np3-page .np3-th,
-.lut-page .lut-th { display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px var(--glass-hairline); background: var(--elev); overflow: hidden; }
+.lut-page .lut-th { display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px var(--glass-hairline); background: var(--elev); overflow: hidden; transition: border-color var(--dur-fast) var(--ease-out); }
+/* 瓦片悬浮描边：未选中未聚焦时边框加深（选中琥珀/预览焦点蓝的描边优先，顺序无关用 :not） */
+.np3-page .np3-tile:not(.on):not(.np3-focus):hover .np3-th,
+.lut-page .lut-tile:not(.on):not(.lut-focus):hover .lut-th { border-color: var(--ink-3); }
 .np3-page .np3-th > canvas,
 .lut-page .lut-th > canvas { display: block; width: 100%; height: 100%; border-radius: 5px; }
 .np3-page .np3-tile.on .np3-th,
@@ -317,7 +388,7 @@
 
 .snd-page .go,
 .np3-page .go,
-.lut-page .go { font-size: 13px; font-weight: 650; padding: 7px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; }
+.lut-page .go { font-size: 13px; font-weight: 650; padding: 7px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
 .snd-page .go:hover,
 .np3-page .go:hover,
 .lut-page .go:hover { background: var(--amber-press); }
@@ -372,8 +443,7 @@
 .lut-page .ss-cap { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--ink-3); }
 .np3-page .np3-ss-auto,
 .lut-page .ss-auto { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); cursor: pointer; user-select: none; }
-.np3-page .np3-ss-auto input,
-.lut-page .ss-auto input { accent-color: var(--accent); margin: 0; }
+/* 勾选框皮肤已全局自绘（input[type='checkbox']），这里不再重复——accent-color 方案退役 */
 /* 2×8 rack: cells cap at 150px wide and centre in their track (目检三轮:
    on a fullscreen window the 1fr tracks made each 3:2 cell ~225px wide →
    ~170px tall, and the rack ate the whole page height). The default window's
@@ -436,8 +506,10 @@
 .np3-page .pv-cwrap .pv-frame,
 .lut-page .pv-cwrap .cmp,
 .lut-page .pv-cwrap .pv-frame { width: 100%; max-height: 100%; }
+/* 预览卡三处软边距统一收紧（12px 让给 .pv-cwrap）：默认窗下照片高度配额 +12px，
+   3:2 位图恰好填满帧宽（389×259 vs 原 370×247），左右底色边消失 */
 .np3-page .panel.np3-pv .np3-ch,
-.lut-page .panel.pv .lut-ch { margin-bottom: 8px; }
+.lut-page .panel.pv .lut-ch { margin-bottom: 4px; }
 .np3-page .panel.np3-pv .np3-ch b,
 .lut-page .panel.pv .lut-ch b { color: var(--pv-ink); }
 .np3-page .panel.np3-pv .np3-ch .note,
@@ -448,13 +520,22 @@
    track, lifted segment */
 .lut-page .panel.pv .seg-row { background: rgba(255, 255, 255, 0.08); border-color: var(--pv-line); }
 .lut-page .panel.pv .seg { color: var(--pv-sub); }
-.lut-page .panel.pv .seg.on { background: rgba(255, 255, 255, 0.14); color: var(--pv-ink); box-shadow: inset 0 0 0 1px var(--pv-line); }
+.lut-page .panel.pv .seg:hover { color: var(--pv-ink); }
+.lut-page .panel.pv .seg.on { background: none; color: var(--pv-ink); }
+.lut-page .panel.pv .seg-thumb { background: rgba(255, 255, 255, 0.14); box-shadow: inset 0 0 0 1px var(--pv-line); }
 .np3-page .panel.np3-pv .cmp-handle,
 .lut-page .panel.pv .cmp-handle { background: #fff; }
 .np3-page .panel.np3-pv .faint,
 .lut-page .panel.pv .faint { color: var(--pv-sub); }
+/* 说明行跟着收紧（见上方 12px 让渡注释）；作用域只圈预览卡，.lut-page .mt 仍是 10px */
+.np3-page .panel.np3-pv .faint.mt,
+.lut-page .panel.pv .faint.mt { margin-top: 6px; }
 .np3-page .panel.np3-pv .pv-pmeta,
 .lut-page .panel.pv .pv-pmeta { color: var(--pv-sub); }
+/* 强度标签（与弹窗 .pv-srow .lbl 同款加重）：深色皮肤下用 pv-ink。云创页不传
+   强度回调、标签不渲染，np3 孪生只为守卫测试保留 */
+.np3-page .panel.np3-pv .lbl,
+.lut-page .panel.pv .lbl { font-weight: 600; color: var(--pv-ink); }
 .np3-page .panel.np3-pv .pv-own,
 .lut-page .panel.pv .pv-own { color: var(--pv-sub); }
 .np3-page .panel.np3-pv .pv-own:hover,
@@ -463,16 +544,21 @@
 /* preview meta row (prototype .wl-pmeta): strength segments on the left, the
    "change photo" link pinned right. Global scope — the zoom modal renders
    at body level. The filter name lives on the frame's corner tag only. */
-.pv-pmeta { display: flex; align-items: baseline; gap: 8px; margin: 10px 0 0; font-size: 12px; color: var(--ink-2); min-width: 0; }
+.pv-pmeta { display: flex; align-items: baseline; gap: 8px; margin: 6px 0 0; font-size: 12px; color: var(--ink-2); min-width: 0; }
 .pv-own {
   padding: 0; border: 0; background: none;
   font: inherit; font-size: 11px; color: var(--ink-3);
   white-space: nowrap; cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
 }
 .pv-own:hover { color: var(--ink-2); text-decoration: underline; }
 .pv-prow { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .pv-prow .muted { font-size: 12px; color: var(--ink-2); }
 .btn.pri { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+/* 主按钮悬浮加深（原安装页专属，动效轮全局化：弹窗「完成」等主按钮同享） */
+.btn.pri:hover:not(:disabled) { background: var(--amber-press); border-color: var(--amber-press); }
+/* 链接按钮（安装页固件下载等）：悬浮一层琥珀淡底，提示可点 */
+.btn.link:hover:not(:disabled) { background: var(--accent-soft); }
 
 /* cap 行提示（两页的互斥说明）：.lut-page .ss-note 是 LUT 皮肤唯一的新增规则，孪生守卫自动覆盖它 */
 .np3-page .np3-ss-note,
@@ -485,7 +571,7 @@
 .np3-page .np3-fmeta { display: block; font-size: 10.5px; line-height: 1.35; margin-top: 2px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np3-page .np3-frow { display: flex; align-items: center; gap: 4px; margin-top: 4px; }
 .np3-page .np3-frow .in { height: 28px; font-size: 12px; padding: 0 8px; }
-.np3-page .np3-frm { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; }
+.np3-page .np3-frm { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
 .np3-page .np3-frm:hover { color: var(--ink); background: var(--elev); }
 .np3-page .np3-fcard.bad { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border: 1px dashed var(--hairline); border-radius: 10px; font-size: 12px; color: #e05252; word-break: break-all; }
 .np3-page .np3-fcard.bad .btn { align-self: flex-start; }
@@ -527,7 +613,6 @@
 .wl-ok { display: flex; align-items: center; gap: 6px; border: 1px solid var(--ok); border-radius: 8px; background: var(--ok-soft); color: var(--ok); padding: 8px 10px; font-size: 13px; font-weight: 600; }
 .wl-full { width: 100%; }
 .install .ap .btn.pri, .wl-dlg .btn.pri { font-weight: 600; }
-.install .ap .btn.pri:hover:not(:disabled), .wl-dlg .btn.pri:hover:not(:disabled) { background: var(--amber-press); border-color: var(--amber-press); }
 .wl-note { font-size: 11px; color: var(--ink-3); }
 .wl-center { text-align: center; overflow-wrap: anywhere; }
 .install .ap .wl-center { font-family: ui-monospace, Consolas, monospace; }
@@ -535,7 +620,8 @@
 /* 步骤卡（原型 .wl-step / .wl-sh / .wl-sn / .wl-ssum / .wl-sright / .wl-sb）：标题行是折叠按钮 */
 .step { border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); color: var(--ink); min-width: 0; }
 .step.warn { border-color: var(--accent); }
-.step-h { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; user-select: none; }
+.step-h { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; user-select: none; border-radius: 8px; transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
+.step-h:hover { color: var(--ink); background: var(--elev); }
 .step .num { width: 24px; height: 24px; flex: 0 0 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 700; }
 .step.locked .num { background: var(--elev); color: var(--ink-2); }
 .step.done .num { background: var(--ok-soft); color: var(--ok); }
@@ -550,7 +636,7 @@
 .step-b { padding: 0 14px 12px 48px; font-size: 12px; line-height: 1.55; }
 /* 胶囊（原型 .wl-chips / .wl-fchip）：功能选择与附加模块共用 */
 .wl-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-.wl-fchip { padding: 3px 10px; border: 1px solid var(--hairline); border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.wl-fchip { padding: 3px 10px; border: 1px solid var(--hairline); border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; transition: border-color var(--dur-fast) var(--ease-out); }
 .wl-fchip:hover { border-color: var(--ink-3); }
 .wl-fchip.on { border-color: var(--accent); background: var(--accent-soft); }
 .wl-fchip.off { color: var(--ink-3); }
@@ -560,7 +646,7 @@
 .ver-status { padding: 10px 14px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); font-size: 13px; }
 /* 高级设置（原型 .wl-adv）：步骤下方一行文字，展开后内容收进卡片 */
 .adv { padding: 2px 4px; color: var(--ink-2); font-size: 12px; }
-.adv-t { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.adv-t { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; transition: color var(--dur-fast) var(--ease-out); }
 .adv-t:hover { color: var(--ink); }
 .adv-b { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 11px; background: var(--panel); color: var(--ink); display: flex; flex-direction: column; gap: 10px; }
 .adv-row { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--ink); }
@@ -584,7 +670,7 @@
 .install .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 /* 存储卡磁贴与状态说明（原型 .wl-tiles / .wl-dtile / .wl-callout） */
 .wl-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
-.wl-dtile { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; }
+.wl-dtile { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); color: var(--ink); font: inherit; font-size: 12px; cursor: pointer; transition: border-color var(--dur-fast) var(--ease-out); }
 .wl-dtile:hover:not(:disabled) { border-color: var(--ink-3); }
 .wl-dtile.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .wl-dtile:disabled { opacity: 0.5; cursor: default; }
@@ -602,9 +688,9 @@
 }
 
 /* 选择功能（原型 .wl-seg / .wl-chips / .wl-desc）：分段开关 + 胶囊 + 固定说明面板 */
-.wl-seg { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); }
-.wl-seg .seg { padding: 3px 10px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
-.wl-seg .seg.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 1px var(--glass-hairline); }
+.wl-seg { position: relative; display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--elev); }
+.wl-seg .seg { position: relative; z-index: 1; padding: 3px 10px; border: 0; border-radius: 6px; background: none; color: var(--ink-2); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.wl-seg .seg.on { background: none; color: var(--ink); font-weight: 600; }
 .wl-desc { margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--elev); min-height: 46px; line-height: 1.55; }
 .wl-desc b { display: block; margin-bottom: 1px; font-size: 12.5px; }
 .wl-desc span { font-size: 12px; color: var(--ink-2); }
@@ -614,7 +700,11 @@
 .wl-form { display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 12px 10px; align-items: start; margin: 0; font-size: 13px; }
 .wl-form > label, .wl-form > dt { padding-top: 8px; color: var(--ink-2); }
 .wl-form > dd { margin: 0; min-width: 0; }
+/* 设置弹窗的下拉/输入：trigger 是 button 版 .in（Radix Select），文本左、箭头右 */
+button.in { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; cursor: pointer; }
+button.in .sel-arr { display: inline-flex; flex: none; color: var(--ink-3); }
 .wl-form select.in { width: 100%; max-width: 260px; }
+.wl-form button.in { width: 100%; max-width: 260px; }
 .wl-dlg .wl-note { margin-top: 4px; }
 /* 开关：复选框本身画成 30×18 的胶囊（开 = 琥珀，关 = 中性底 + 发丝线） */
 .wl-tgl { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
@@ -686,7 +776,8 @@
 .snd-page .snd-trow .lab { font-size: 14px; font-weight: 700; }
 .snd-page .snd-path { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--ink-2); }
 .snd-page .snd-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
-.snd-page .snd-tile { display: flex; flex-direction: column; align-items: flex-start; min-height: 78px; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--elev); cursor: pointer; font: inherit; text-align: left; overflow-wrap: anywhere; }
+.snd-page .snd-tile { display: flex; flex-direction: column; align-items: flex-start; min-height: 78px; padding: 8px 10px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--elev); cursor: pointer; font: inherit; text-align: left; overflow-wrap: anywhere; transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
+.snd-page .snd-tile:not(.on):not([aria-disabled='true']):hover { border-color: var(--ink-3); }
 .snd-page .snd-tile.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-soft); }
 .snd-page .snd-tile[aria-disabled='true'] { cursor: default; }
 .snd-page .snd-tile b { font-size: 12.5px; }

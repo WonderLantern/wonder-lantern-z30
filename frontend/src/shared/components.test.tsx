@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, test, vi } from 'vitest';
 import type { DriveInfo } from '../bridge/types';
+import { pickSelectOption } from '../test-select';
 import { AccessCallout } from './AccessCallout';
 import { CompareSlider } from './CompareSlider';
 import { Modal } from './Modal';
@@ -62,16 +63,18 @@ test('CompareSlider 指针拖动：按下捕获后跟随 clientX，未捕获的�
   expect(slider.getAttribute('aria-valuenow')).toBe('100');
 });
 
-test('TargetCard 选中卡隐藏浏览按钮，本地目录只显示按钮不显示输入框', () => {
+test('TargetCard 选中卡隐藏浏览按钮，本地目录只显示按钮不显示输入框', async () => {
   const onSelectDrive = vi.fn();
   const onBrowse = vi.fn();
   const base = { page: 'build' as const, drives, onSelectDrive, onBrowse };
   const { rerender } = render(<TargetCard {...base} out={'E:\\'} />);
-  const select = screen.getByRole('combobox') as HTMLSelectElement;
-  expect(select.value).toBe('E:\\');
+  const trigger = screen.getByTestId('build-drive-select');
+  // Radix Select：触发器文本 = 选中驱动名；浏览按钮隐藏
+  expect(trigger.textContent).toBe('E: (NIKON Z 30)');
   expect(screen.queryByRole('button', { name: '选择文件夹…' })).toBeNull();
-  fireEvent.change(select, { target: { value: '' } });
-  expect(onSelectDrive).toHaveBeenCalledWith('');
+  // 点开下拉选中「自定义文件夹」→ 空路径回传（fireEvent.change 对非原生控件无效）
+  pickSelectOption(trigger, 'build-drive-opt-custom');
+  await waitFor(() => expect(onSelectDrive).toHaveBeenCalledWith(''));
   // 真实页面对 '' 的处理是把 out 换成本地默认输出 —— 浏览按钮随之出现
   rerender(<TargetCard {...base} out={'C:/WL/output/patch'} />);
   expect(screen.queryByRole('textbox')).toBeNull();
@@ -79,11 +82,11 @@ test('TargetCard 选中卡隐藏浏览按钮，本地目录只显示按钮不显
   expect(onBrowse).toHaveBeenCalledOnce();
   // 卷名逐字：路径修剪后等于驱动器路径 → 下拉吸收该卷名并隐藏按钮（旧页行为）
   rerender(<TargetCard {...base} out={'  E:\\  '} />);
-  expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('E:\\');
+  expect(screen.getByTestId('build-drive-select').textContent).toBe('E: (NIKON Z 30)');
   expect(screen.queryByRole('button', { name: '选择文件夹…' })).toBeNull();
   // 无驱动器：只有浏览按钮，没有输入框
   rerender(<TargetCard page="lut" drives={[]} out="C:/o/lut" onSelectDrive={onSelectDrive} onBrowse={onBrowse} />);
-  expect(screen.queryByRole('combobox')).toBeNull();
+  expect(screen.queryByTestId('lut-drive-select')).toBeNull();
   expect(screen.queryByRole('textbox')).toBeNull();
   expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
 });

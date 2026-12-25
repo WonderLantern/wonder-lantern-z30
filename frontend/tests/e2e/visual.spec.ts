@@ -182,7 +182,6 @@ test('卡片头行：切换按钮带轨道底，搜索框在头行右端而不�
     const head = document.querySelector('.panel.lut-pick > .lut-ch') as HTMLElement
     const h = head.getBoundingClientRect()
     const seg = document.querySelector('.panel.lut-pick .seg-row') as HTMLElement
-    const on = document.querySelector('.panel.lut-pick .seg.on') as HTMLElement
     const search = document.querySelector('[data-testid="lut-search"]') as HTMLElement
     const b = search.getBoundingClientRect()
     const card = (document.querySelector('.panel.lut-pick') as HTMLElement).getBoundingClientRect()
@@ -191,7 +190,7 @@ test('卡片头行：切换按钮带轨道底，搜索框在头行右端而不�
       title: head.querySelector('b')?.textContent,
       titleSize: cs(head.querySelector('b') as Element).fontSize,
       segBg: cs(seg).backgroundColor,
-      onBg: cs(on).backgroundColor,
+      thumbBg: cs(document.querySelector('.panel.lut-pick .seg-thumb') as Element).backgroundColor,
       offBg: cs(document.querySelector('.panel.lut-pick .seg:not(.on)') as Element).backgroundColor,
       inHead: head.contains(search),
       inScroll: !!document.querySelector('.lut-scroll input'),
@@ -204,9 +203,10 @@ test('卡片头行：切换按钮带轨道底，搜索框在头行右端而不�
   })
   expect(g.title).toBe('选 LUT')
   expect(g.titleSize).toBe('14px')
-  // 原型 .wl-seg：轨道底 + 选中段浮起为卡片底色；未选中段透明
+  // 原型 .wl-seg：轨道底；选中段浮起为卡片底色——底色画在滑块层（.seg-thumb），
+  // 切档时滑动，按钮自身透明
   expect(g.segBg).toBe('rgb(245, 245, 247)')
-  expect(g.onBg).toBe('rgb(250, 250, 250)')
+  expect(g.thumbBg).toBe('rgb(250, 250, 250)')
   expect(g.offBg).toBe('rgba(0, 0, 0, 0)')
   expect(g.inHead).toBe(true)
   expect(g.inScroll).toBe(false)
@@ -268,8 +268,12 @@ test('缩略图区：无滚动条；内容放不下时底部渐隐提示，滚�
   expect(fg.leftOutside).toBe(true)
   expect(fg.rightOutside).toBe(true)
   expect(fg.bottomBeyond).toBe(true)
-  expect(fg.trProp).toBe('opacity')
-  expect(fg.trDur).toBe('0.18s')
+  // 过渡契约（0.18s 柔和渐隐）只在正常模式下成立；e2e 默认 reduced-motion，
+  // 全局兜底把 transition 关掉，computed 合法地变成 none
+  if (!(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches))) {
+    expect(fg.trProp).toBe('opacity')
+    expect(fg.trDur).toBe('0.18s')
+  }
   // 内容确实放不下 → 底部渐隐出现（.18s 过渡，轮询等稳态）、顶部不渐隐
   expect(g.yOver).toBeGreaterThan(0)
   await expect.poll(() => page.locator('.lut-fade.b').evaluate(el => getComputedStyle(el).opacity)).toBe('1')
@@ -590,10 +594,11 @@ test('全屏（视口 1520×900）：槽位架封顶不再变高、弹窗加宽�
   await page.getByRole('button', { name: '电影质感' }).click()
   await expect(page.locator('.panel.pv .pv-pmeta .seg-row')).toBeVisible()
   await expect(page.locator('.panel.pv .pv-pmeta button.seg')).toHaveCount(4)
-  // 滤镜瓦片封顶：全屏加列不加宽（单格 ≤118px，默认窗口 5 列 ~112px，旧全屏会放大到 ~260px）
+  // 滤镜瓦片封顶：全屏加列不加宽（单格 ≤121px，默认窗口 5 列 ~112px，旧全屏会放大到 ~260px；
+  // 预览列上限提到 552px 后左卡收窄 32px，瓦片分列数变化，上限相应放宽）
   const tileW = await page.evaluate(() =>
     Math.max(...[...document.querySelectorAll('.lut-tile')].map(c => c.getBoundingClientRect().width)))
-  expect(tileW).toBeLessThanOrEqual(118)
+  expect(tileW).toBeLessThanOrEqual(121)
   expect(tileW).toBeGreaterThanOrEqual(104)
   // 弹窗加宽：全屏下至少 880px（wide 的 min(920px, 92vw, …) 封顶 920），且完整落在视口内
   await vis(page, page.getByRole('button', { name: '放大' })).click()
