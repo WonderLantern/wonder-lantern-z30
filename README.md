@@ -26,7 +26,7 @@
 | 类别 | 功能 |
 | --- | --- |
 | 色彩与效果 | [照片 LUT](docs/lut-tutorial.md)（16 个槽位，取景实时预览）、[云创色彩](docs/cloud-color.md)（`.NP3` 配方）、[胶片颗粒](docs/film-grain.md)、柔焦、磨皮、[日期水印](docs/date-stamp.md) |
-| 照片 | [预拍摄](docs/jpeg-precapture-queue.md)、[实况照片](docs/live-photo.md)、[六种画幅](docs/aspect-profiles.md)、M 档最长 900 秒曝光、[NEF 压缩选择](docs/nef-compression.md) |
+| 照片 | [预拍摄](docs/jpeg-precapture-queue.md)、[实况照片](docs/live-photo.md)、[六种画幅](docs/aspect-profiles.md)、M 档最长 900 秒曝光、[NEF 压缩选择](docs/nef-compression.md)、[手动镜头陷阱对焦（仅研究版）](docs/mf-trap.md) |
 | 视频 | [Open Gate 3:2](docs/open-gate-32-readout.md)、[1080p 超采样](docs/oversampled-1080p.md)、[更高码率与更长慢动作](docs/bitrate-slowmo-uncap.md)、[陀螺仪防抖](docs/gyro-evr.md)、[Gyroflow 元数据](docs/imu-embedding.md)、[方向元数据](docs/video-rotation.md) |
 | 对焦 | [3D 跟踪](docs/3d-tracking.md)、[AF-C 增强](docs/af-tracker.md)、[对焦范围锁与距离标尺](docs/lens-focus-lock.md)、[对焦框颜色](docs/af-frame-colour.md)、[对焦跳变确认](docs/af-jump-confirm.md) |
 | 取景与操作 | [自定义 DISP 与示波器](docs/custom-disp.md)、[照片斑马纹](docs/photo-zebra.md)、[竖拍界面](docs/portrait-ui.md)、[星光视图](docs/starlight.md)、星空红光模式、[焦距显示](docs/focal-length.md)、[双击 ISO](docs/iso-double-click.md)、两页 `i` 菜单 |

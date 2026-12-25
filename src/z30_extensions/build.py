@@ -73,7 +73,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False, fn_dial_log=False,
           oversampled_1080p=False, shot_timing=False, nlog_trial=None, cmos_window=None,
-          precapture_jpeg=None, live_photo=None, tcp_test=None):
+          precapture_jpeg=None, live_photo=None, tcp_test=None, mf_assist=False):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -169,6 +169,12 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         prune_langs.add(plan)
     # The overlay draw hook (ready_banner, 0x103BC4D0) calls plan.overlay_draw_extras.
     plan.overlay_available = bool((card and ready_banner) or ready_banner == 'qemu-test')
+    if mf_assist:
+        required = {'custom-disp', 'focus-lock', 'pre-capture', 'live-photo'}
+        if not (card and menu_tab and ready_banner and required <= set(features)):
+            raise ValueError('MF assist requires a full card with menu tab and ready banner')
+        from .features.photo import mf_assist as mf
+        mf.prepare(plan)
     if card and core_api:
         from .features.card import core_api as core_api_mod
         core_api_mod.prepare(plan)
@@ -197,7 +203,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.card.ready_banner import prepare_debug
         plan.banner_debug = prepare_debug(plan)
     if 'focus-lock' in features:
-        if 'battery-percent' in features:
+        if 'battery-percent' in features and not (card and ready_banner):
             raise ValueError('focus-lock and battery-percent draw from the same stock call: choose one')
         # The payload first: the menu page calls it.
         from .features.photo.focus_lock import prepare
@@ -367,7 +373,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add(plan)
     if 'focus-lock' in features:
         from .features.photo.focus_lock import add
-        # Card builds with the ready banner share 0x103BC4D0 via overlay_pre_image + overlay_draw_extras.
+        # Card builds with the ready banner share 0x103BC4D0 via overlay_pre_images + overlay_draw_extras.
         add(plan, readout=True)
     if 'focal-length' in features:
         from .features.photo.focal_length import add
@@ -377,6 +383,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add(plan)
     if (card and ready_banner) or ready_banner == 'qemu-test':
         # Card builds: a check badge on the live view after loading.
+        if mf_assist:
+            mf.add_overlay(plan)
         from .features.card.ready_banner import add
         add(plan, len(features), qemu_test=not card, debug=getattr(plan, 'banner_debug', None))
     if card and core_api:

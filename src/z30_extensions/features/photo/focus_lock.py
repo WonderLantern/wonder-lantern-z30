@@ -154,7 +154,7 @@ def add_readout(plan, entries):
             {bypass_off}
             pop {{r4, pc}};
         ''', level_hook, 128))
-        plan.overlay_pre_image = level_hook
+        plan.overlay_pre_images.append(level_hook)
         draw_hook = plan.alloc(bytes(48))
         plan.put(draw_hook, assemble(f'''
             push {{r4, lr}};

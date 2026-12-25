@@ -40,7 +40,9 @@ def prepare(plan, f, resources, allocation_size):
     controller = plan.features['live_photo']
     peer = plan.features.get('jpeg_controller')
     live, api = controller['state'], controller['functions']
-    sizes = PAGE.reserve(plan, f, EXTRA)
+    from ..photo.mf_trap import peer_handoff
+    cancel, handoff, extra = peer_handoff(plan, EXTRA, 'live_apply')
+    sizes = PAGE.reserve(plan, f, extra)
     call = lambda name: n(f[name])
     labels = plan.alloc(struct.pack(f'<{len(LABELS)}I', *(resources.alloc(s) for s in LABELS)))
     statuses = plan.alloc(struct.pack(f'<{len(STATUS)}I', *(resources.alloc(s) if s else 0 for s in STATUS)))
@@ -51,13 +53,13 @@ def prepare(plan, f, resources, allocation_size):
         problem:{c('r1',statuses)}ldr r0,[r1,r0,lsl #2];cmp r0,#0;bne value;
         chosen:{c('r0',labels)}ldr r0,[r0,r4,lsl #2];value:'''
     # Turning this on turns the other one off first; r7 keeps whether that was saved.
-    store = f'''movs r7,#1;cmp r4,#0;beq own;{call('precap_off') if peer else 'movs r0,#1;'}mov r7,r0;
+    store = f'''movs r7,#1;cmp r4,#0;beq own;{cancel}{call('precap_off') if peer else 'movs r0,#1;'}mov r7,r0;
         own:str r4,[r6];movs r1,#0;str r1,[r6,#{APPLIED}];'''
     page = PAGE.prepare(plan, f, resources, allocation_size, sizes, summary=summary, rows={0: dict(store=store)},
                         write=f"{call('live_apply')}{call('live_save')}ands r0,r7;")
     codes = page['codes']
     # Applied 1: the controller has taken pre-capture's row 0.
-    wait = f'''cbz r4,go;{call('precap_get')}cbz r0,go;ldr r1,[r0];cbz r1,off;
+    wait = f'''cbz r4,go;{handoff}{call('precap_get')}cbz r0,go;ldr r1,[r0];cbz r1,off;
         movs r4,#0;movs r5,#0;str r5,[r6];b go;
         off:ldr r1,[r0,#{APPLIED}];cmp r1,#1;bne done;
         {c('r0',peer['state'])}{n(peer['functions']['pc_busy'])}cmp r0,#0;bne done;go:''' if peer else ''

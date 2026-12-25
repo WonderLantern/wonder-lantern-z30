@@ -31,8 +31,8 @@ approximate. Drawing is idempotent
 (clear first), so the second stock call just repeats it. The charge is read at
 each draw; the stock redraws the icon whenever the shooting page repaints.
 
-Always on in this first build. In portrait the stock rectangle entry is the one
-portrait-ui hooks; combining the two is not yet verified.
+With a card banner, use its pre-image dispatch. In stable portrait live view
+the portrait hooks rotate the clear, frame and glyphs together.
 """
 import struct
 from ...assembly import assemble, constant as c, invoke as n
@@ -76,7 +76,27 @@ def runs():
     return b''.join(table)
 
 
-def code(entry, glyphs, run_table, curve, size=900):
+def code(entry, glyphs, run_table, curve, size=900, *, shared=False, portrait=None):
+    # Only the standalone hook owns the wrapper's descriptor and saved PC.
+    # A shared callback returns a boolean to the banner dispatcher instead.
+    guard = ''
+    if shared:
+        leave = 'movs r0,#1;add sp,#12;pop {r4-r11,pc};'
+        stock = 'movs r0,#0;add sp,#12;pop {r4-r11,pc};'
+        guard = f'''
+            {c('r0', ready_banner.TARGET)}ldrb r0,[r0];cmp r0,#{ready_banner.OSD_TARGET};bne stock;
+            {c('r0', ready_banner.VIEW_KIND)}ldrb r0,[r0];cmp r0,#0;bne stock;'''
+        if portrait:
+            from ..portrait.layout import live_overlay_guard
+
+            guard += f'''
+                {c('r0', ready_banner.UI_SERVICE_PHASE)}ldrb r0,[r0];subs r0,#1;cmp r0,#1;bhi stock;
+                {c('r0', ready_banner.OVERLAY_BUSY[0])}ldr r0,[r0];cmp r0,#0;bne stock;
+                {c('r0', ready_banner.OVERLAY_BUSY[1])}ldr r0,[r0];cmp r0,#0;bne stock;'''
+            guard += live_overlay_guard(portrait, 'stock')
+    else:
+        leave = 'add sp,#12;pop {r4-r11,lr};add sp,#0x5c;pop {pc};'
+        stock = 'mov r0,r4;add sp,#12;pop {r4-r11,lr};' + n(IMAGE) + 'add sp,#0x5c;pop {pc};'
     return assemble(f'''
         push {{r4-r11,lr}};
         sub sp,#12;
@@ -86,6 +106,7 @@ def code(entry, glyphs, run_table, curve, size=900):
         ldrsh r6,[r4,#0x18];ldrsh r7,[r4,#0x1a];
         cmp r6,#{X_LIMIT};bhs stock;
         sub r1,r7,#{Y_FIRST};cmp r1,#{Y_SPAN};bhs stock;
+        {guard}
         bl estimate;cmp r5,#100;bhi stock;
         {c('r8', CLEAR | 1)}mov.w r10,#0;
         mov r0,r6;mov r1,r7;movs r2,#{WIDTH};movs r3,#{HEIGHT};bl rect;
@@ -119,11 +140,9 @@ def code(entry, glyphs, run_table, curve, size=900):
         mov r1,r11;bl glyph;
         add.w r11,r11,#12;adds r4,#1;b next_glyph;
         leave:
-        add sp,#12;pop {{r4-r11,lr}};add sp,#0x5c;pop {{pc}};
+        {leave}
         stock:
-        mov r0,r4;add sp,#12;pop {{r4-r11,lr}};
-        {n(IMAGE)}
-        add sp,#0x5c;pop {{pc}};
+        {stock}
 
         estimate:
         {c('r0', VOLTAGE)}ldr r0,[r0];
@@ -177,12 +196,16 @@ def add(plan):
     run_table = plan.alloc(runs())
     curve = plan.alloc(b''.join(struct.pack('<2H', mv, pct) for mv, pct in CURVE))
     entry = plan.address
-    body = code(entry, glyphs, run_table, curve)
+    shared = plan.card and getattr(plan, 'overlay_available', False)
+    body = code(entry, glyphs, run_table, curve, shared=shared, portrait=plan.features.get('portrait_ui_control'))
     plan.alloc(body)
-    ready_banner.hook_draw_call(plan, entry, 'Battery icon with percent')
+    if shared:
+        plan.overlay_pre_images.append(entry)
+    else:
+        ready_banner.hook_draw_call(plan, entry, 'Battery icon with percent')
     plan.features['battery_percent'] = dict(
         site=hex(SITE), entry=hex(entry | 1), size=len(body), voltage_address=hex(VOLTAGE), voltage_range_mv=[VOLT_MIN, VOLT_MAX], curve=[list(p) for p in CURVE],
-        percent_is_estimate=True,
+        percent_is_estimate=True, shared_overlay=shared,
         icon=dict(width=WIDTH, height=HEIGHT, x_limit=X_LIMIT, y_first=Y_FIRST, y_span=Y_SPAN),
         entries=dict(image=hex(IMAGE), rect=hex(RECT), clear=hex(CLEAR)),
         low_percent=LOW_PERCENT, behaviour='replaces the stock battery image draw with a voltage-based percent estimate; always on',

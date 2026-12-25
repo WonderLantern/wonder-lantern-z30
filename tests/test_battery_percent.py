@@ -104,6 +104,63 @@ class BatteryPercentTests(unittest.TestCase):
             rows.append(row)
         return tuple(rows)
 
+    def test_shared_callback_only_paints_in_stable_live_view(self):
+        from z30_extensions.features.portrait import layout
+        from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_SP
+        from z30_extensions.features.card import ready_banner as rb
+        from z30_extensions.features.photo import battery_percent as bp
+
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        u.mem_map(0x10000, 0x10000)
+        for page in {a & ~4095 for a in (rb.TARGET, rb.VIEW_KIND, bp.VOLTAGE, bp.CLEAR, bp.RECT,
+                                         rb.UI_SERVICE_PHASE, *rb.OVERLAY_BUSY, layout.ORIENTATION, layout.PHOTO_BACKEND)}:
+            u.mem_map(page, 4096)
+        u.mem_write(0x11000, struct.pack('<11H', *bp.GLYPHS))
+        u.mem_write(0x12000, bp.runs())
+        u.mem_write(0x13000, b''.join(struct.pack('<HH', *pair) for pair in bp.CURVE))
+        portrait = dict(functions=dict(portrait_get='0x14000'), runtime_offset=layout.R_MODE)
+        u.mem_write(0x10000, bp.code(0x10000, 0x11000, 0x12000, 0x13000, shared=True, portrait=portrait))
+        calls = []
+        def intercept(cpu, pc, size, data):
+            if pc == 0x14000:
+                cpu.reg_write(UC_ARM_REG_R0, 0x15000)
+            elif pc == layout.ORIENTATION:
+                cpu.reg_write(UC_ARM_REG_R0, pose)
+            elif pc in (bp.CLEAR, bp.RECT):
+                calls.append(pc)
+                if pose:
+                    x, y, w, h = struct.unpack('<4i', cpu.mem_read(cpu.reg_read(UC_ARM_REG_R0), 16))
+                    top = 480 - y - h
+                    self.assertEqual(layout.locate(x, top, w, h), (1, x, top + 120, w, h))
+                    self.assertTrue(2 <= x < x + w <= 62 and 396 <= top < top + h <= 428)
+            else:
+                return
+            cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+        u.hook_add(UC_HOOK_CODE, intercept)
+        u.mem_write(rb.UI_SERVICE_PHASE, bytes([1]))
+        u.mem_write(layout.PHOTO_BACKEND, struct.pack('<I', 1))
+        for width, mode, pose, pending, view, volts, handled in (
+                (60, 0, 0, 0, 0, 8120, 1), (46, 0, 0, 0, 0, 8120, 0),
+                (60, 1, 1, 0, 0, 8484, 1), (60, 2, 2, 0, 0, 7500, 1),
+                (60, 1, 1, 1, 0, 8120, 0), (60, 0, 2, 0, 0, 8120, 0),
+                (60, 1, 0, 0, 0, 8120, 0), (60, 1, 2, 0, 0, 8120, 0),
+                (60, 0, 0, 0, 1, 8120, 0), (60, 0, 0, 0, 0, 0, 0)):
+            calls.clear()
+            u.mem_write(rb.TARGET, bytes([rb.OSD_TARGET]))
+            u.mem_write(rb.VIEW_KIND, bytes([view]))
+            u.mem_write(bp.VOLTAGE, struct.pack('<I', volts))
+            u.mem_write(0x15000, struct.pack('<6I', 1, 0, 1, 0, mode, pending))
+            u.mem_write(0x16014, struct.pack('<HHhh', width, 32, 2, 396))
+            u.reg_write(UC_ARM_REG_R0, 0x16000)
+            u.reg_write(UC_ARM_REG_SP, 0x20000)
+            u.reg_write(UC_ARM_REG_LR, 0x17001)
+            u.emu_start(0x10001, 0x17000, count=20000)
+            self.assertEqual(u.reg_read(UC_ARM_REG_R0), handled)
+            self.assertEqual(u.reg_read(UC_ARM_REG_SP), 0x20000)
+            self.assertEqual(calls.count(bp.CLEAR), handled)
+            self.assertEqual(bp.RECT in calls, bool(handled))
+
     def test_three_digits_are_drawn_without_the_stock_image(self):
         calls, _, sp = self.run_hook(100)
         self.assertNotIn('image', [c[0] for c in calls])
