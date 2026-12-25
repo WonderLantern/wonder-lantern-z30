@@ -267,6 +267,8 @@ test('预览帧 CSS：帧随照片比例（--photo-r，缺省 3:2）+ 画布填�
   expect(css).toMatch(/\.np3-page \.pv-cwrap \.cmp,\s*\n\.np3-page \.pv-cwrap \.pv-frame,\s*\n\.lut-page \.pv-cwrap \.cmp,\s*\n\.lut-page \.pv-cwrap \.pv-frame\s*\{\s*width:\s*min\(100cqw, calc\(100cqh \* var\(--photo-r, 1\.5\)\)\);\s*max-height:\s*100cqh;\s*margin-inline:\s*auto;\s*\}/);
   // 放大弹窗（block 流，无 size 容器）：同一公式用 86vh-140px（与 wide 宽度公式同源）
   expect(css).toMatch(/\.modal-content \.cmp,\s*\n\.modal-content \.pv-frame\s*\{\s*width:\s*min\(100%, calc\(\(86vh - 140px\) \* var\(--photo-r, 1\.5\)\)\);\s*margin-inline:\s*auto;\s*\}/);
+  // 翻页统计：等宽数字（当前序号 / 总数随翻看跳宽不抖动）
+  expect(css).toMatch(/\.modal-head \.pv-page\s*\{[^}]*font-variant-numeric:\s*tabular-nums/s);
   // 窄窗单栏：cwrap 退回普通容器（size containment 会把 auto 高塌 0），帧宽用视口高换算
   expect(css).toMatch(/\.np3-page \.pv-cwrap,\s*\n\s*\.lut-page \.pv-cwrap\s*\{\s*container-type:\s*normal;\s*flex:\s*none;\s*\}/);
   expect(css).toMatch(/\.np3-page \.pv-cwrap \.cmp,\s*\n\s*\.np3-page \.pv-cwrap \.pv-frame,\s*\n\s*\.lut-page \.pv-cwrap \.cmp,\s*\n\s*\.lut-page \.pv-cwrap \.pv-frame\s*\{\s*width:\s*min\(100%, calc\(72vh \* var\(--photo-r, 1\.5\)\)\);\s*max-height:\s*none;\s*\}/);

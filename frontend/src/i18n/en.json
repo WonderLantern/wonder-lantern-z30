@@ -171,6 +171,7 @@
   "pv_dlg_title": "Preview: {n}",
   "pv_prev": "‹ Prev",
   "pv_next": "Next ›",
+  "pv_page_aria": "Item {i} of {total}",
   "pv_dlg_hint": "← original · drag the divider · arrow keys to switch",
   "np3_support": "Flexible Color (0310) recipes. No NX Studio needed; about 6 s each.",
   "np3_unsupported": "only Flexible Color (0310) recipes convert, with the legacy Hue slider at its default",
