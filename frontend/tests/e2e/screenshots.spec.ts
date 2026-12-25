@@ -21,7 +21,7 @@ function mainButton(page: Page): ReturnType<Page['getByRole']> {
   return page.getByRole('button', { name: MAIN_BTN })
 }
 
-function shot(page: Page, name: string, fullPage = false): Promise<void> {
+function shot(page: Page, name: string, fullPage = false): Promise<Buffer> {
   return page.screenshot({ path: path.join(OUT, `${name}.png`), fullPage })
 }
 

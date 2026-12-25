@@ -104,8 +104,8 @@ export function useLutPreview(
     let alive = true;
     void (async () => {
       // 样图是窗口层（Api 自身）的方法：必须直调 bridge.sample_images；
-      // callApi('sample_images') 走 call 通用转发（只覆盖固件 worker 的
-      // METHODS），在真机上永远失败，样图就会全部落空只余色卡。
+      // 经 callApi 走 call 通用转发只覆盖固件 worker 的 METHODS，窗口层
+      // 方法不在名单里，真机上永远失败，样图就会全部落空只余色卡。
       let samples: SampleImage[] = [];
       try {
         const b = getBridge();
