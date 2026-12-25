@@ -167,3 +167,19 @@ test('ownBad 时显示无法打开这张照片且预览保留', () => {
   expect(screen.getByText('无法打开这张照片')).toBeTruthy();
   expect(container.querySelector('canvas')).toBeTruthy();
 });
+
+test('帧比例跟随照片位图：竖屏照片传 --photo-r（单图帧与对比滑条同款），无照片回落 CSS 默认', () => {
+  const tall: PixSrc = { w: 8, h: 12, data: new Uint8ClampedArray(8 * 12 * 4) };
+  // 单图帧（无网格）
+  const single = renderCard({ preview: basePreview({ photo: tall }) });
+  const frame = single.container.querySelector('.pv-frame') as HTMLElement;
+  expect(frame.style.getPropertyValue('--photo-r')).toBe(String(8 / 12));
+  // 对比滑条（有网格）
+  const cmpd = renderCard({ preview: basePreview({ photo: tall, grids: new Map([[gridKey(FOCUS), GRID]]) }) });
+  const cmp = cmpd.container.querySelector('.cmp') as HTMLElement;
+  expect(cmp.style.getPropertyValue('--photo-r')).toBe(String(8 / 12));
+  // 无照片：不设变量，帧走 CSS 默认 3:2
+  const empty = renderCard({ preview: basePreview({ photo: null }) });
+  const bare = empty.container.querySelector('.pv-frame') as HTMLElement;
+  expect(bare.style.getPropertyValue('--photo-r')).toBe('');
+});

@@ -28,6 +28,7 @@ import { useAppValue } from '../../state/appStore';
 import { t, tl, useLang } from '../../i18n/i18n';
 import { AccessCallout } from '../../shared/AccessCallout';
 import { SegRow } from '../../shared/SegRow';
+import { SPLIT_MIN, splitMaxNow, useSplitDrag } from '../../shared/useSplitDrag';
 import { TargetCard } from '../../shared/TargetCard';
 import { LutPreviewCard } from '../photo-lut/LutPreviewCard';
 import { LutSlotRack } from '../photo-lut/LutSlotRack';
@@ -65,6 +66,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
   const vstat = useAppValue(s => s.vstat);
   const tgt = useStoreValue(targetStore, s => s);
   const page = useTargetPage('np3');
+  const split = useSplitDrag();
 
   const [mode, setMode] = useState<'builtin' | 'file'>('builtin');
   const [files, setFiles] = useState<Np3File[]>([]);
@@ -413,7 +415,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
 
   return (
     <div className="np3-page">
-    <div className="np3-cols">
+    <div className="np3-cols" style={split.style}>
     <div className="panel np3-pick">
       <div className="np3-ch">
         <b>{t('cc_pick_head')}</b>
@@ -487,6 +489,19 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
         </button>
       </div>
     </div>
+    <div
+      className="col-drag"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t('split_cols')}
+      aria-valuemin={SPLIT_MIN}
+      aria-valuemax={splitMaxNow()}
+      aria-valuenow={split.width ?? undefined}
+      tabIndex={0}
+      onPointerDown={split.onDown}
+      onPointerMove={split.onMove}
+      onKeyDown={split.onKey}
+    />
     <LutPreviewCard
       ns="np3"
       focus={focus}

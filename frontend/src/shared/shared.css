@@ -128,14 +128,16 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .btn:disabled { opacity: 0.5; cursor: default; }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* compare slider — the root is the 3:2 frame (prototype .wl-cmp). Both layers fill
+/* compare slider — the root is the photo-ratio frame (prototype .wl-cmp). Both layers fill
    the frame and get clipped: canvases never size the frame by their intrinsic
-   bitmap, and object-fit keeps non-3:2 photos undistorted. .pv-frame is the same
+   bitmap, and object-fit keeps odd photos undistorted. --photo-r comes inline
+   from the components (photo w/h); without it the frame falls back to 3:2 (the
+   built-in mock photo is 3:2). .pv-frame is the same
    frame for the single-image (no grid yet) state. */
 .cmp,
 .pv-frame {
   position: relative;
-  aspect-ratio: 3 / 2;
+  aspect-ratio: var(--photo-r, 3 / 2);
   border-radius: 10px;
   overflow: hidden;
   background: var(--pv-bg);
@@ -214,6 +216,15 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
   width: min(920px, 92vw, calc((86vh - 140px) * 1.5));
   max-height: 86vh;
 }
+/* 弹窗内的照片帧随照片比例（2026-12-25，与预览卡同款）：块流无 size 容器，
+   可用高按 (86vh − 140px) 换算——与 wide 宽度公式同源（140px ≈ 头行 + 强度行 +
+   底行 + 内边距）。横屏照/3:2 模拟图：min() 取满宽，行为不变；竖屏照：宽度按
+   比例收窄、高度顶满可用区，margin-inline 居中，不出滚动条。 */
+.modal-content .cmp,
+.modal-content .pv-frame {
+  width: min(100%, calc((86vh - 140px) * var(--photo-r, 1.5)));
+  margin-inline: auto;
+}
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .modal-content {
     background: var(--glass-modal);
@@ -245,14 +256,32 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
    384px in narrow windows, capped at 552px so the pick card stays dominant on
    very wide windows (552 = fullscreen wrap height 347 × 3:2 + card padding —
    past it the bitmap is height-capped and extra width only letterboxes).
+   中间 12px 轨是两栏分隔拖把（useSplitDrag，2026-12-25 用户新增）：gap 归零、
+   由拖把轨顶上，两卡间距仍是 12px；--pv-w 在用户拖过后钉住像素值，未拖时走
+   min(40%, 552px) 默认自适应（与原 clamp(384px, 40%, 552px) 一致）。上限
+   max(552px, 50%)：窗口宽一半与保底 552 取大（2026-12-25 用户裁定：至少能拖到
+   程序窗口 50% 宽），窗口缩小时钉值也被同一条 clamp 自动收缩回上限内。
    flex 1 1 auto: grow into leftover height when the window
    is tall, yield a little when it is short (each card keeps its own min-content
    via the flex minimum, so nothing gets crushed). */
 .np3-cols,
-.lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) clamp(384px, 40%, 552px); gap: 12px; flex: 1 1 auto; }
+.lut-cols { display: grid; grid-template-columns: minmax(0, 1fr) 12px clamp(384px, var(--pv-w, min(40%, 552px)), max(552px, 50%)); gap: 0; flex: 1 1 auto; }
+/* 分隔拖把：占满中间轨、平时只显中央一条 2×32 短竖线把手（边框色，安静可见
+   ——「画出来的分隔控件」），悬停显淡底色、把手与键盘聚焦时变 accent；
+   窄窗单栏布局隐藏（下断点），键盘方向键可调（useSplitDrag onKey） */
+.np3-cols .col-drag,
+.lut-cols .col-drag { cursor: col-resize; touch-action: none; border-radius: 6px; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.np3-cols .col-drag::before,
+.lut-cols .col-drag::before { content: ''; width: 2px; height: 32px; border-radius: 1px; background: var(--hairline); transition: background-color var(--dur-fast) var(--ease-out); }
+.np3-cols .col-drag:hover,
+.lut-cols .col-drag:hover { background: var(--accent-soft); }
+.np3-cols .col-drag:hover::before, .np3-cols .col-drag:focus-visible::before,
+.lut-cols .col-drag:hover::before, .lut-cols .col-drag:focus-visible::before { background: var(--accent); }
 @media (max-width: 899px) {
-  .lut-cols { grid-template-columns: minmax(0, 1fr); }
-  .np3-cols { grid-template-columns: minmax(0, 1fr); }
+  .lut-cols { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .np3-cols { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .np3-cols .col-drag,
+  .lut-cols .col-drag { display: none; }
 }
 .snd-page .spin,
 .np3-page .spin,
@@ -346,10 +375,16 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
   .np3-cols { grid-template-columns: minmax(0, 1fr); }
   .np3-page .np3-scrollwrap,
   .lut-page .lut-scrollwrap { flex: none; height: 300px; }
-  /* single column: no fixed card height to grow into — the frame area sizes to
-     its content again (the frame keeps its full 3:2 height) */
+  /* single column: no fixed card height to grow into — size containment would
+     collapse the wrapper's auto height to 0, so the wrapper returns to a normal
+     container and the frame width derives from the viewport height instead
+     (portrait photos cap at 72vh instead of blowing the column up) */
   .np3-page .pv-cwrap,
-  .lut-page .pv-cwrap { flex: none; }
+  .lut-page .pv-cwrap { container-type: normal; flex: none; }
+  .np3-page .pv-cwrap .cmp,
+  .np3-page .pv-cwrap .pv-frame,
+  .lut-page .pv-cwrap .cmp,
+  .lut-page .pv-cwrap .pv-frame { width: min(100%, calc(72vh * var(--photo-r, 1.5))); max-height: none; }
 }
 
 /* preset tiles (prototype .wl-tile / .wl-th): auto-fill tracks (min 105px) keep
@@ -489,23 +524,26 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 
 /* preview panel dark skin — fixed charcoal card (the approved theme's one dark surface).
    The card is a column flex too: header / centered frame area / photo meta / note.
-   .pv-cwrap takes the card's leftover height and centers the 3:2 frame in it, so a
-   taller window gives the frame even margins instead of dead space under the note. */
+   .pv-cwrap takes the card's leftover height and centers the photo-ratio frame in
+   it, so a taller window gives the frame even margins instead of dead space. */
 .np3-page .panel.np3-pv,
 .lut-page .panel.pv { background: var(--pv-bg); border-color: var(--pv-line); display: flex; flex-direction: column; }
 /* flex-basis 200px (not auto): the card's min-content height must NOT inherit the
-   frame's width-derived 3:2 height (~260px) — with a definite basis the card can
-   shrink into the default window; squeezed harder, the page grows a scrollbar. */
+   frame's width-derived height (~260px) — with a definite basis the card can
+   shrink into the default window; squeezed harder, the page grows a scrollbar.
+   container-type: size turns the wrapper into the cqh/cqw reference box for the
+   frame formula below (its own height stays flex-definite, containment is safe). */
 .np3-page .pv-cwrap,
-.lut-page .pv-cwrap { flex: 1 1 200px; min-height: 0; display: flex; align-items: center; justify-content: center; }
-/* as flex items the frame's auto width would cycle on the 100% canvases and
-   collapse to zero — pin the width to the wrapper; max-height caps it when the
-   card is short (the ratio then drifts a few percent, object-fit keeps the
-   bitmap undistorted) */
+.lut-page .pv-cwrap { flex: 1 1 200px; min-height: 0; display: flex; align-items: center; justify-content: center; container-type: size; }
+/* 2026-12-25 用户反馈竖屏照片被锁死在 3:2 横框：帧宽 = min(可用宽, 可用高×照片比例)。
+   --photo-r 由组件内联（照片位图 w/h），缺省 1.5（= 3:2 模拟图，行为不变）。
+   竖屏照：高度吃满预览区、宽度按比例收窄居中；横屏照：宽度吃满、高度按比例。
+   矮窗口下宽度让先于高度——顺带修掉了旧 width:100%+max-height 的比例漂移，
+   位图与帧同比例，object-fit 不再有底色边。 */
 .np3-page .pv-cwrap .cmp,
 .np3-page .pv-cwrap .pv-frame,
 .lut-page .pv-cwrap .cmp,
-.lut-page .pv-cwrap .pv-frame { width: 100%; max-height: 100%; }
+.lut-page .pv-cwrap .pv-frame { width: min(100cqw, calc(100cqh * var(--photo-r, 1.5))); max-height: 100cqh; margin-inline: auto; }
 /* 预览卡三处软边距统一收紧（12px 让给 .pv-cwrap）：默认窗下照片高度配额 +12px，
    3:2 位图恰好填满帧宽（389×259 vs 原 370×247），左右底色边消失 */
 .np3-page .panel.np3-pv .np3-ch,

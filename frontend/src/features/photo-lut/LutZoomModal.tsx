@@ -8,7 +8,7 @@
    Modal 自带行为，本组件不重复监听。弹窗用 wide 主题随视口加宽（目检三轮：固定
    720px 在全屏下显得小）。 */
 import { useEffect, useMemo, useRef } from 'react';
-import type { ChangeEvent } from 'react';
+import type { ChangeEvent, CSSProperties } from 'react';
 import { CompareSlider } from '../../shared/CompareSlider';
 import { Modal } from '../../shared/Modal';
 import { t } from '../../i18n/i18n';
@@ -69,6 +69,8 @@ export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
 
   const photoW = preview.photo?.w;
   const photoH = preview.photo?.h;
+  // 帧随照片比例（与预览卡同款，2026-12-25）：弹窗帧宽按可用高换算，竖屏照不吃成滚动条
+  const photoRatio = photoW && photoH ? photoW / photoH : undefined;
   return (
     <Modal
       open
@@ -89,9 +91,15 @@ export function LutZoomModal(props: LutZoomModalProps): JSX.Element {
           right={<canvas ref={leftRef} width={photoW} height={photoH} />}
           labelLeft={focus?.name ?? ''}
           labelRight={t('pv_before')}
+          ratio={photoRatio}
         />
       ) : (
-        <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
+        <div
+          className="pv-frame"
+          style={photoRatio ? ({ ['--photo-r']: String(photoRatio) } as CSSProperties) : undefined}
+        >
+          <canvas ref={leftRef} width={photoW} height={photoH} />
+        </div>
       )}
       {afterData && props.onStrengthChange ? (
         <PvStrengthRow value={strength} onChange={props.onStrengthChange} />
