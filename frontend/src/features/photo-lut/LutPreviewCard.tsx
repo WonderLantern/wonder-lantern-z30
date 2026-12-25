@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* 照片 LUT 页的预览卡（原型 lut-layout-v2 的右卡，照片名行取 slot-assignment 的紧凑形）：
+/* 照片 LUT 页的预览卡（原型 lut-layout-v2 的右卡，元信息行取 slot-assignment 的紧凑形）：
    卡片头行（标题 + 说明 + 带图标的放大）、3:2 预览帧（有网格 = 左滤镜右原图的对比
-   滑条 + 强度行）、照片名行（名称 + 「换一张自己的照片 ›」链接）、底部说明。受控焦点
-   消费 useLutPreview 数据；放大回调交父层开弹窗；换照片走 hook 的 loadOwn。强度是
-   页面层状态（弹窗与卡片共享）。帧是定尺寸的，画布永远填满帧——不按位图固有尺寸撑开卡片。 */
+   滑条，滤镜名由图上左上角标承担，底行不重复）、元信息行（强度档位靠左 +
+   「换照片 ›」链接靠右）、底部说明。受控焦点消费 useLutPreview 数据；放大回调交父层
+   开弹窗；换照片走 hook 的 loadOwn。强度是页面层状态（弹窗与卡片共享）。帧是定尺寸的，
+   画布永远填满帧——不按位图固有尺寸撑开卡片。强度档位原是帧下的独立一行，但默认窗口里
+   上排高度本就吃紧：多一行让预览卡最小高度顶破剩余空间，整排比云创页高出一截（预览帧
+   反被压矮 40px）——并入这一行后两页一致。 */
 import { useEffect, useMemo, useRef } from 'react';
 import type { ChangeEvent } from 'react';
 import { CompareSlider } from '../../shared/CompareSlider';
 import { t } from '../../i18n/i18n';
 import { applyLutToPixels, paintPix, type PixSrc, type PvGrid } from '../preview/pv';
 import { gridKey, type LutPreviewData, type LutPreviewFocus } from './useLutPreview';
-import { PvStrengthRow } from './PvStrengthRow';
+import { PvStrengthSegs } from './PvStrengthRow';
 import { skinCls } from './pageSkin';
 
 export interface LutPreviewCardProps {
@@ -95,15 +98,16 @@ export function LutPreviewCard(props: LutPreviewCardProps): JSX.Element {
           <div className="pv-frame"><canvas ref={leftRef} width={photoW} height={photoH} /></div>
         )}
       </div>
-      {/* 强度行（有滤镜效果且页面给了强度回调才显示）：25/50/75/100 四档，与放大弹窗共享状态 */}
-      {afterData && props.onStrengthChange ? (
-        <PvStrengthRow value={strength} onChange={props.onStrengthChange} />
-      ) : null}
-      {/* 照片名行：名称在左、换照片链接靠右（原型 .wl-pmeta）。换照片不单占一行按钮——
-          预览卡要和选 LUT 卡等高，真机视口只有 761px 高，多一行整页就放不下 */}
+      {/* 元信息行：强度档位靠左、换照片链接靠右（原型 .wl-pmeta）。换照片不单占
+          一行按钮——预览卡要和选 LUT 卡等高，真机视口只有 761px 高，多一行整页就放不下；
+          强度档位同样并入这一行（原独立行会把预览卡最小高度顶破上排配额）。滤镜名只
+          留在图上角标，不在底行重复（云创页同理）。有滤镜效果且页面给了强度回调才显示
+          档位，与放大弹窗共享状态 */}
       <div className="pv-pmeta">
-        <b>{focus?.name ?? ''}</b>
         {preview.ownBad && <span className="badc">{t('pv_own_bad')}</span>}
+        {afterData && props.onStrengthChange ? (
+          <PvStrengthSegs value={strength} onChange={props.onStrengthChange} />
+        ) : null}
         <span className="sp" />
         <button type="button" className="pv-own" onClick={() => fileRef.current?.click()}>{t('pv_own_link')}</button>
         <input ref={fileRef} type="file" accept="image/*" hidden onChange={onOwnFile} />

@@ -399,10 +399,10 @@ test('LUT 提示分布：脚注教学文案、槽位说明与 cap 控件、预�
   await expect(cap).not.toContainText('起始')
   await expect(cap.locator('input[type="checkbox"]')).toBeChecked()
   await expect(page.locator('.panel.pv .lut-ch').getByText('成片效果')).toBeVisible()
-  // 照片名行：名称 + 换照片链接（不单占一行按钮）；渲染说明并入卡片底部说明行
+  // 元信息行：强度档位靠左 + 换照片链接靠右（不单占一行按钮）；渲染说明并入卡片底部说明行
   await expect(page.locator('.panel.pv .pv-prow')).toHaveCount(0)
-  await expect(page.locator('.panel.pv .pv-pmeta .pv-own')).toHaveText('换一张自己的照片 ›')
-  await expect(page.locator('.panel.pv .faint')).toContainText('按相机成片算法渲染')
+  await expect(page.locator('.panel.pv .pv-pmeta .pv-own')).toHaveText('换照片 ›')
+  await expect(page.locator('.panel.pv .faint')).toContainText('近似相机成片')
   // mock 两个内置预设，真缩略图（preview_lut）到位后每格一块画布
   await expect(page.locator('.lut-tile canvas')).toHaveCount(2)
 })
@@ -450,8 +450,8 @@ test('放大弹窗：对比帧收在弹窗内，翻看按钮在头行', async ({
   expect(Math.abs(g.ratio - 1.5)).toBeLessThan(0.01)
   await vis(page, page.getByRole('button', { name: '完成' })).click()
   await expect(modal).toBeHidden()
-  // 弹窗里切的 50% 在预览卡上保持（同一状态）
-  await expect(page.locator('.panel.pv .pv-srow button.seg.on')).toHaveText('50%')
+  // 弹窗里切的 50% 在预览卡上保持（同一状态；卡片上的档位在元信息行内）
+  await expect(page.locator('.panel.pv .pv-pmeta button.seg.on')).toHaveText('50%')
   // 重开弹窗，方向键在预设间循环翻看
   await vis(page, page.getByRole('button', { name: '放大' })).click()
   await expect(modal).toBeVisible()
@@ -578,7 +578,7 @@ test('最小窗口（视口 804×561）：单栏、缩略图区定高 300、槽�
   expect(g.rows).toBe(2)
 })
 
-test('全屏（视口 1520×900）：槽位架封顶不再变高、弹窗加宽、强度行与放大图标在位', async ({ page }) => {
+test('全屏（视口 1520×900）：槽位架封顶不再变高、弹窗加宽、强度档位与放大图标在位', async ({ page }) => {
   await openLut(page, '#mock', { width: 1520, height: 900 })
   // 槽位架：格子封顶 150px 宽（3:2 高 ~100px），全屏时不再随窗口变宽变高
   const cellW = await page.evaluate(() =>
@@ -586,10 +586,15 @@ test('全屏（视口 1520×900）：槽位架封顶不再变高、弹窗加宽�
   expect(cellW).toBeLessThanOrEqual(151)
   // 放大按钮带图标（svg 在文本前）
   await expect(page.locator('.panel.pv .lut-ch button.btn.sm svg')).toBeVisible()
-  // 强度行四档在预览卡内（有焦点网格后才渲染，先点预设）
+  // 强度档位在元信息行内（有焦点网格后才渲染，先点预设）
   await page.getByRole('button', { name: '电影质感' }).click()
-  await expect(page.locator('.panel.pv .pv-srow')).toBeVisible()
-  await expect(page.locator('.panel.pv .pv-srow button.seg')).toHaveCount(4)
+  await expect(page.locator('.panel.pv .pv-pmeta .seg-row')).toBeVisible()
+  await expect(page.locator('.panel.pv .pv-pmeta button.seg')).toHaveCount(4)
+  // 滤镜瓦片封顶：全屏加列不加宽（单格 ≤118px，默认窗口 5 列 ~112px，旧全屏会放大到 ~260px）
+  const tileW = await page.evaluate(() =>
+    Math.max(...[...document.querySelectorAll('.lut-tile')].map(c => c.getBoundingClientRect().width)))
+  expect(tileW).toBeLessThanOrEqual(118)
+  expect(tileW).toBeGreaterThanOrEqual(104)
   // 弹窗加宽：全屏下至少 880px（wide 的 min(920px, 92vw, …) 封顶 920），且完整落在视口内
   await vis(page, page.getByRole('button', { name: '放大' })).click()
   const modal = page.locator('.modal-content')

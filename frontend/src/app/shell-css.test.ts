@@ -85,7 +85,7 @@ test('LUT 布局 CSS：右栏自适应轨（384–520）+ 两卡随窗口扩高 
   expect(css).not.toMatch(/\.lut-cols\s*\{[^}]*align-items:\s*start/s);
   // 选 LUT 卡是纵向弹性容器：头行 / 缩略图区（吃掉剩余高度）/ 脚注
   expect(css).toMatch(/\.lut-page \.panel\.lut-pick\s*\{[^}]*flex-direction:\s*column/s);
-  // 预览卡同样是纵向弹性容器：头行 / 帧居中区 / 照片名行 / 说明
+  // 预览卡同样是纵向弹性容器：头行 / 帧居中区 / 元信息行 / 说明
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*flex-direction:\s*column/s);
   // 帧居中区吃掉卡内剩余高度：窗口拉高时帧上下的空当均匀分布（3:2 位图不变形体）。
   // flex-basis 必须是定值 200px 而非 auto——auto 的 min-content 会继承帧按宽度推出的
@@ -127,9 +127,11 @@ test('缩略图区 CSS：无滚动条 + 渐隐提示 + 瓦片不横向溢出', (
   expect(css).toMatch(/\.lut-page \.lut-fade\.t\s*\{[^}]*linear-gradient\(var\(--panel\) 25%,\s*transparent 90%\)/s);
   expect(css).toMatch(/\.lut-page \.lut-fade\.b\s*\{[^}]*bottom:\s*-2px/s);
   expect(css).toMatch(/\.lut-page \.lut-fade\.b\s*\{[^}]*linear-gradient\(transparent 10%,\s*var\(--panel\) 75%\)/s);
-  // 5 列轨道最小宽 0；缩略图边框算进宽度——前端没有全局 box-sizing reset，
-  // content-box 下 width:100% + 2px 边框会让每格向右溢出 4px（横向滚动条的来源）
-  expect(css).toMatch(/\.lut-page \.lut-grid5\s*\{[^}]*repeat\(5,\s*minmax\(0, 1fr\)\)/s);
+  // 轨道 auto-fill（最小 105px）：瓦片宽度封顶在默认窗口 5 列的 ~112px，窗口再宽
+  // 只加列数不再放大单格（全屏 ~260px 的大瓦片用不上）；缩略图边框算进宽度——
+  // 前端没有全局 box-sizing reset，content-box 下 width:100% + 2px 边框会让每格
+  // 向右溢出 4px（横向滚动条的来源）
+  expect(css).toMatch(/\.lut-page \.lut-grid\s*\{[^}]*repeat\(auto-fill,\s*minmax\(105px,\s*1fr\)\)/s);
   expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*box-sizing:\s*border-box/s);
   expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*border:\s*2px solid transparent/s);
 });
@@ -213,22 +215,18 @@ test('pv 皮肤作用域与固定色', () => {
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*background:\s*var\(--pv-bg\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*border-color:\s*var\(--pv-line\)/s);
-  // 预览卡头行与照片名行走 pv 深色皮肤，弹窗（body 层）走全局规则
+  // 预览卡头行与元信息行走 pv 深色皮肤，弹窗（body 层）走全局规则
   expect(css).toMatch(/\.lut-page \.panel\.pv \.lut-ch b\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.lut-ch \.note\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-pmeta\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
-  expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-pmeta b\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.faint\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
-  // 「换一张自己的照片」是照片名行里的文字链接（原型 .wl-pmeta span），不是一整行按钮
+  // 「换照片」是元信息行里的文字链接（原型 .wl-pmeta span），不是一整行按钮
   expect(css).toMatch(/\n\.pv-own\s*\{[^}]*background:\s*none/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-own\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
-  // 照片名过长时截断，不把链接挤出卡片
-  expect(css).toMatch(/\.pv-pmeta b\s*\{[^}]*text-overflow:\s*ellipsis/s);
   // 预览卡头行是卡片头（.lut-ch），不再是没有任何布局规则的裸 <h2>
   expect(css).not.toMatch(/\.panel\.pv h2/);
-  // 照片名行：原型 .wl-pmeta（基线对齐，名称 14px，说明 11px）
+  // 元信息行：原型 .wl-pmeta（基线对齐）；滤镜名只在图上角标，底行不重复
   expect(css).toMatch(/\.pv-pmeta\s*\{[^}]*display:\s*flex/s);
-  expect(css).toMatch(/\.pv-pmeta b\s*\{[^}]*font-size:\s*14px/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.cmp-handle\s*\{/s);
 });
 

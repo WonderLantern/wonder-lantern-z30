@@ -117,7 +117,7 @@ export function LutThumbGrid(props: LutThumbGridProps): JSX.Element {
         {list.length === 0 ? (
           <div className="faint">{props.emptyText ?? t('lut_search_none')}</div>
         ) : (
-          <div className={skinCls(props.ns, 'lut-grid5')}>
+          <div className={skinCls(props.ns, 'lut-grid')}>
             {list.map(p => (
               <LutTile
                 key={p.id}
