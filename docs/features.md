@@ -53,6 +53,7 @@
 | `photo-lut` | 拍摄直出 3D LUT：支持 DLTP v5 `.YF4`，在机内展开为 64 MiB 完整表（双核加速直出＋EXPEED 6 MIPU 60fps 实时取景预览）与 1 KiB Direct-ISP 硬件模式；支持 16 个卡槽（`Z30/LUT/LUT01..16.YF4`）、自定义名称、LUT 强度（100/75/50/25%）及 Fn＋拨盘双行快捷条；同时包含**云创色彩**：16 个 `.NP3` 预设槽位，与照片 LUT 同时只能开一个 | [LUT 使用教程](lut-tutorial.md) · [云创色彩教程](cloud-color.md) |
 | `imenu-page2` | 拍照 i 菜单扩展至两页 24 格（支持自定义设定 f1 自定义第 2 页） | — |
 | `pre-capture` | 预拍摄：半按并合焦后持续缓存，全按时保存之前的 3 或 5 张电子快门照片，再拍一张机械快门照片。拍照 → 预拍摄，默认关闭；快门不能慢于 1/60 秒 | [文档](jpeg-precapture-queue.md)，仅卡加载版² |
+| 仅研究版 | 手动镜头合焦指示与一次性陷阱对焦，可选单张或预拍三张，自动释放默认关闭。 | [构建与限制](mf-trap.md) |
 | `live-photo` | 实况照片：半按 0.3 秒后开始缓存，另存一张内嵌按快门前约 3 秒视频的 JPEG。拍照 → 实况照片，默认关闭 | [文档](live-photo.md)，仅卡加载版² |
 | `open-gate` | Open Gate：原厂“画面尺寸/帧频”列表末尾增加 3:2 全画幅录像，实际编码 3072×2048（24p / 25p / 30p） | [文档](open-gate-32-readout.md)，仅卡加载版² |
 | `oversampled-1080p` | 1080p 超采样：原厂“画面尺寸/帧频”列表末尾增加 1080p HQ（24p / 25p / 30p），由 4K 读出 2×2 平均得到，摩尔纹比原厂 1080p 少，读出时间与 4K 相同。需要 `open-gate` | [文档](oversampled-1080p.md)，仅卡加载版² |
@@ -72,7 +73,7 @@
 | `level-type-a` | 旧版全局 Type A 水平仪（EXPEED 7 / Z8 风格，需要 `focus-lock`）；已在 `full` 中被 `custom-disp` 的逐页 Type A 取代，不能与 `custom-disp` 同选 | [文档](level-type-a-research.md) |
 | `nef-uncompressed` | 构建时把 NEF 固定为未压缩（无菜单）；与 `full` 同选时替换其中的 `nef-menu` | [文档](nef-compression.md)，已有实机确认 |
 | `nef-compressed` | 构建时把 NEF 固定为压缩（有损，无菜单）；与 `full` 同选时替换其中的 `nef-menu` | [文档](nef-compression.md)，已有实机确认 |
-| `battery-percent` | 实验性：照片取景电池图标显示精确电量百分比（≤20% 变红），常开 | — |
+| `battery-percent` | 实验性：照片取景按电压估算电量百分比（≤20% 变红），常开。带启动提示的卡加载版可与 `full` 同用，[陷阱对焦研究版](mf-trap.md)已包含 | — |
 | `net-priority` | 实验性：网络优先级菜单（默认 / 较高 / 激进），调节 Wi-Fi / PTP-IP 任务优先级 | — |
 | `af-priority` | 实验性：提升连续对焦任务 CONTAF / AF_AREA 优先级（仅整机刷写） | — |
 | `subject-shield` | 实验性：主体防遮挡，自动区域 AF 识别到人物或动物时，遮挡物盖住一部分也不跳过去；默认关闭 | [文档](subject-shield.md)，未上机 |

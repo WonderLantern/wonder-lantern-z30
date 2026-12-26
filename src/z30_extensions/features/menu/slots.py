@@ -44,7 +44,7 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 
               # Portrait skin softening (photo/skin_soften_ui.py): root + current value, shares flock choice slots.
               skin_root=(125, 1), skin_value=(67, 1),
               # Image effects category title (menu/framework.py).
-              category_effects=(68, 1))
+              category_effects=(68, 1), mftrap=(202, 2))
 _owned = [slot for base, size in BLOCKS.values() for slot in range(base, base + size)]
 if len(set(_owned)) != len(_owned) or max(_owned) >= SLOT_COUNT or STOCK_SLOTS.intersection(_owned):
     raise ValueError('Text slot blocks overlap each other or stock text')

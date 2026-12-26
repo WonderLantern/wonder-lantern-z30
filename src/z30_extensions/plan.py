@@ -35,6 +35,7 @@ class Plan:
         self.edits = []
         self.ram_edits = []      # card builds: (address, expected, replacement, name) in main RAM
         self.init_functions = []  # card builds: tail functions the loader calls once after loading
+        self.overlay_pre_images = []  # callbacks: descriptor -> nonzero if already drawn
         self.features = {}
 
     def reclaim(self, start, end, name):

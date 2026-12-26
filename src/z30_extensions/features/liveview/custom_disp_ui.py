@@ -112,8 +112,31 @@ ROOT = SimpleNamespace(PAGE_INDEX=PAGE_INDEX, PAGE=ROOT_PAGE)
 DETAIL = SimpleNamespace(PAGE_INDEX=DETAIL_INDEX, PAGE=DETAIL_PAGE)
 
 
+def pages(plan):
+    if not hasattr(plan, 'trap_state'):
+        return ROOT_PAGE, DETAIL_PAGE
+    t = plan.trap_state
+    detail = ListPage('cdispd', DETAIL_INDEX, DISP_TITLES[0], [*DETAIL_PAGE.rows,
+        Pick(('Manual lens focus aid', ('手动头合焦指示','手動頭合焦指示')), TOGGLE_LABELS, name='readout',
+             load=_EDITED('r0')+c('r0',t)+'ldr r1,[r0,#20];lsrs r1,r3;and r1,r1,#1;',
+             store=_EDITED('r6')+c('r0',t)+'ldr r1,[r0,#20];movs r2,#1;lsls r2,r3;bics r1,r2;'
+                   'lsl r2,r4,r3;orrs r1,r2;str r1,[r0,#20];')],
+        slots=(EMPTY_SLOT,EMPTY_SLOT),state='cdisp_get',wide=True,ring_slots=shared('page_rows2','cdispd'))
+    return ROOT_PAGE, detail
+
+
 def prepare(plan, f, resources, allocation_size):
-    sizes, detail_sizes = ROOT_PAGE.reserve(plan, f, EXTRA), DETAIL_PAGE.reserve(plan, f)
+    root_spec, detail_spec = pages(plan)
+    save_mf = restore_mf = ''
+    extra = EXTRA
+    if hasattr(plan, 'trap_state'):
+        # A tagged third CDS1 word holds only the readout mask. Ignore legacy burst choices.
+        extra = dict(EXTRA, cdisp_save=208, cdisp_restore=320)
+        loc = c('r0', plan.trap_state)
+        save_mf = f'{loc}ldr r1,[r0,#20];orr r1,r1,#0x100;str r1,[sp,#8];'
+        restore_mf = f'''ldr r1,[sp,#8];lsr r2,r1,#4;subs r2,#16;cmp r2,#2;bhi apply;
+            {loc}and r1,r1,#15;str r1,[r0,#20];'''
+    sizes, detail_sizes = root_spec.reserve(plan, f, extra), detail_spec.reserve(plan, f)
     call = lambda name: n(f[name])
     # Without focus-lock's payload nothing draws Type A: the choice and its names fall back to Stock.
     type_a = bool(getattr(plan, 'focus_lock_entries', None))
@@ -128,10 +151,10 @@ def prepare(plan, f, resources, allocation_size):
         {c('r0', summary_tbl)}ldr r0,[r0,r3,lsl #2];'''
     disp = lambda row: dict(value=summary.replace('have_pages', f'have_pages_{row}'),
                             action=f"subs r5,r5,#1;str r5,[r6,#12];{call('cdispd_open')}")
-    root_page = ROOT_PAGE.prepare(plan, f, resources, allocation_size, sizes, write=call('cdisp_commit'),
-                                  rows={row: disp(row) for row in range(1, ROOT_PAGE.ROWS)})
+    rows = {row: disp(row) for row in range(1, root_spec.ROWS)}
+    root_page = root_spec.prepare(plan, f, resources, allocation_size, sizes, write=call('cdisp_commit'), rows=rows)
     state_offset, codes = root_page['state_offset'], root_page['codes']
-    detail_page = DETAIL_PAGE.prepare(
+    detail_page = detail_spec.prepare(
         plan, f, resources, root_page['allocation_size'], detail_sizes, write=call('cdisp_commit'),
         state_offset=state_offset, rows={} if type_a else {0: dict(options=LEVEL_LABELS[:2])},
         title=f"""{call('cdisp_get')}movs r1,#0;cmp r0,#0;beq titled;ldr r1,[r0,#12];cmp r1,#3;it hi;movhi r1,#0;
@@ -194,7 +217,7 @@ def prepare(plan, f, resources, allocation_size):
     codes['cdisp_save'] = f'''push {{r4,lr}};sub sp,#16;
         {call('cdisp_get')}cbz r0,fail;
         ldr r1,[r0];ldr r2,[r0,#4];movs r3,#0;
-        str r1,[sp];str r2,[sp,#4];str r3,[sp,#8];str r3,[sp,#12];
+        str r1,[sp];str r2,[sp,#4];str r3,[sp,#8];str r3,[sp,#12];{save_mf}
         {c('r0', MAGIC)}mov r1,sp;{call('cfg_write')}
         add sp,#16;pop {{r4,pc}};
         fail:movs r0,#0;add sp,#16;pop {{r4,pc}};'''
@@ -213,7 +236,7 @@ def prepare(plan, f, resources, allocation_size):
         ubfx r3,r1,#4,#3;cmp r3,#4;bhi apply;
         and r1,r1,#3;cmp r1,#2;bhi apply;
         adds r2,#1;cmp r2,#4;blo check;
-        str r5,[r4];str r6,[r4,#4];
+        str r5,[r4];str r6,[r4,#4];{restore_mf}
         apply:dmb ish;{call('cdisp_apply')}
         done:movs r0,#1;add sp,#16;pop {{r4-r6,pc}};'''
 
@@ -238,8 +261,9 @@ def prepare(plan, f, resources, allocation_size):
 
 
 def finish(plan, f, root_page, detail_page, root_ids, detail_ids):
-    root = ROOT_PAGE.finish(plan, f, root_page, root_ids)
-    detail = DETAIL_PAGE.finish(plan, f, detail_page, detail_ids)
+    root_spec, detail_spec = pages(plan)
+    root = root_spec.finish(plan, f, root_page, root_ids)
+    detail = detail_spec.finish(plan, f, detail_page, detail_ids)
     plan.features['custom_disp_control'] = dict(
         root_index=PAGE_INDEX, detail_index=DETAIL_INDEX,
         root_offset=root_page['page_offset'], detail_offset=detail_page['page_offset'],
@@ -248,10 +272,10 @@ def finish(plan, f, root_page, detail_page, root_ids, detail_ids):
         default_enabled=DEFAULT_ENABLED, default_pages=hex(DEFAULT_PAGES),
         settings_file='Z30/WL.CFG (tag CDS1)',
         text_slots=dict(
-            root=ROOT_PAGE.ROOT_SLOT, current=ROOT_PAGE.CURRENT_SLOT, title=ROOT_PAGE.TITLE_SLOT,
-            root_labels=list(ROOT_PAGE.LABEL_SLOTS), root_values=list(ROOT_PAGE.MARK_SLOTS),
-            detail_title=DETAIL_PAGE.TITLE_SLOT,
-            detail_labels=list(DETAIL_PAGE.LABEL_SLOTS), detail_values=list(DETAIL_PAGE.MARK_SLOTS),
+            root=root_spec.ROOT_SLOT, current=root_spec.CURRENT_SLOT, title=root_spec.TITLE_SLOT,
+            root_labels=list(root_spec.LABEL_SLOTS), root_values=list(root_spec.MARK_SLOTS),
+            detail_title=detail_spec.TITLE_SLOT,
+            detail_labels=list(detail_spec.LABEL_SLOTS), detail_values=list(detail_spec.MARK_SLOTS),
         ),
         functions={**root['functions'], **detail['functions']},
         physical_verified=False,

@@ -559,6 +559,27 @@ def nav_target(ori, direction, slot):
     return row * 4 + col
 
 
+def live_overlay_guard(control, skip):
+    """Emit a guard for logical live-view draws. Clobbers r0-r3, r5 and LR.
+
+    Only send a group of drawing commands through the portrait hooks once
+    their layout agrees with the sensor and the transition clear has run.
+    A clear while pending could otherwise consume the entire screen.
+    """
+    get = int(control['functions']['portrait_get'], 16)
+    return f"""
+        {n(get)}cmp r0,#0;beq layout_ready;ldr r1,[r0];cmp r1,#1;bne layout_ready;
+        ldr r1,[r0,#{R_BYPASS}];cmp r1,#0;bne {skip};
+        ldr r1,[r0,#{R_PENDING}];cmp r1,#0;bne {skip};
+        ldr r5,[r0,#{control['runtime_offset']}];cmp r5,#2;bhi {skip};
+        {n(ORIENTATION)}cmp r0,#1;beq upright_pose;cmp r0,#2;beq upright_pose;
+        movs r0,#0;b check_pose;
+        upright_pose:{c('r1', PHOTO_BACKEND)}ldr r1,[r1];cmp r1,#1;bne {skip};
+        check_pose:cmp r0,r5;bne {skip};
+        layout_ready:
+    """
+
+
 def panel_box(ori, px, py, pw, ph):
     """Portrait box to the physical landscape rectangle (x, y-up, w, h)."""
     if ori == 2:

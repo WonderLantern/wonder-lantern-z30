@@ -61,6 +61,13 @@ DRAW_POLL_MS = 10
 LAST_DRAW, LAST_POST = 16, 20                # state words (menu block RAM): ms of the last Type A draw / post
 
 
+def request_refresh():
+    return f"""
+        {c('r0', ANGLES)} ldrh r1, [r0]; mvns r1, r1; strh r1, [r0, #{ANGLES_BEFORE - ANGLES}];
+        {n(GUI_FLAG)} movs r1, #{PROPERTY_EVENT}; {n(SET_FLAG)}
+    """
+
+
 def add(plan):
     get, choice = getattr(plan, 'level_get', None), getattr(plan, 'level_choice', None)
     if not get or not choice:
@@ -113,19 +120,24 @@ def add(plan):
     ''', lines, 112))
     plan.edit(LINES_SITE, jump(LINES_SITE, lines, LINES_WINDOW), 'Type A level: no stock level lines',
               LINES_EXPECTED[:LINES_WINDOW])
-    worker = plan.alloc(bytes(96))
+    sample = ''
+    if hasattr(plan, 'mf_tick'):
+        # MF only requests an icon change. Keep the independent Type A refresh.
+        sample = f"{n(plan.mf_tick)} {n(plan.mf_refresh)}"
+    worker_size = 144 if sample else 96
+    worker = plan.alloc(bytes(worker_size))
     plan.put(worker, assemble(f'''
         push {{r0, r1, r2, r3, r4, r5, r6, lr}};
+        {sample}
         {n(get)} cbz r0, out; mov r4, r0;
         {c('r0', MS_CLOCK)} ldr r5, [r0];
         ldr r0, [r4, #{LAST_DRAW}]; subs r0, r5, r0; cmp r0, #{REFRESH_HOLD_MS}; bhs out;
         ldr r0, [r4, #{LAST_POST}]; subs r0, r5, r0; cmp r0, #{REFRESH_MS}; blo out;
         str r5, [r4, #{LAST_POST}];
-        {c('r0', ANGLES)} ldrh r1, [r0]; mvns r1, r1; strh r1, [r0, #{ANGLES_BEFORE - ANGLES}];
-        {n(GUI_FLAG)} movs r1, #{PROPERTY_EVENT}; {n(SET_FLAG)}
+        {request_refresh()}
         out: pop {{r0, r1, r2, r3, r4, r5, r6, lr}};
         ldr.w pc, ={WORKER};
-    ''', worker, 96))
+    ''', worker, worker_size))
     plan.edit(DRAW_POLL_SITE, bytes((DRAW_POLL_MS, DRAW_POLL_EXPECTED[1])),
               'Type A level: poll the last composition every 10 ms', DRAW_POLL_EXPECTED)
     for slot in WORKER_SLOTS:

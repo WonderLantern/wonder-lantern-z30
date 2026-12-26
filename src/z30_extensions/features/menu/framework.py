@@ -22,7 +22,7 @@ from .page import ListPage
 # whose build has one member puts that member straight on the root; an empty one
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
-CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 'precap', 'live')),
+CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 'precap', 'live', 'mftrap')),
               ('effects', 'Image effects', ('plut', 'plutst', 'np3', 'soft', 'skin', 'grain', 'stamp')),
               ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'flock', 'level', 'cdisp', 'rednight', 'star', 'portrait')),
               ('video', 'Video', ('bitrate', 'gyro')),
@@ -228,7 +228,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if fnkey:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
-    for _ in filter(None, (precapture, live_photo, open_gate, shield, trkrec, jumpcf, tcptst)):
+    mftrap = hasattr(plan, 'trap_state')
+    for _ in filter(None, (precapture, live_photo, open_gate, shield, trkrec, jumpcf, tcptst, mftrap)):
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if imenu:
@@ -251,7 +252,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
     present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, np3=plut, soft=soft, skin=skin,
-               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, tcptst=tcptst, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
+               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, tcptst=tcptst, mftrap=mftrap, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
     status = None
@@ -495,9 +496,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Custom DISP (Z5-style per-DISP customization): root page + shared DISP 0..3 subpage.
         from ..liveview import custom_disp_ui as cdu
         cdisp_root, cdisp_detail = cdu.prepare(plan, f, text_resources, allocation_size)
-        register('cdisp', cdu.ROOT, restore=('cdisp_restore',),
+        disp_root_spec, disp_detail_spec = cdu.pages(plan)
+        register('cdisp', disp_root_spec, restore=('cdisp_restore',),
                  prepare=lambda: cdisp_root)
-        register('cdispd', cdu.DETAIL,
+        register('cdispd', disp_detail_spec,
                  prepare=lambda: cdisp_detail)
         cdisp_detail['parent_offset'] = cdisp_root['page_offset']
     if rednight:
@@ -516,6 +518,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Live Photo (docs/live-photo.md): OFF / ON, a row of the photo category.
         from ..research import live_photo_ui as lpu
         register('live', lpu, restore=('live_restore',))
+    if mftrap:
+        from ..photo import mf_trap_ui
+        register('mftrap', mf_trap_ui)
     if open_gate:
         # Open gate (docs/open-gate-32-readout.md): state only, its rows are in the stock frame size list.
         from ..research import open_gate as og

@@ -53,6 +53,7 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 | `photo-lut` | Direct-capture 3D LUTs: supports DLTP v5 `.YF4` files expanded to 64 MiB in camera (dual-core accelerated JPEG capture + EXPEED 6 MIPU 60fps live-view preview) and 1 KiB Direct-ISP hardware mode; 16 card slots (`Z30/LUT/LUT01..16.YF4`), custom labels, LUT strength (100/75/50/25%) and native 2-row Fn+dial strip. Includes **Cloud Color**: 16 `.NP3` preset slots; only one of the two can be on | [LUT tutorial (ZH)](lut-tutorial.md) · [Cloud Color (ZH)](cloud-color.md) |
 | `imenu-page2` | Extends the photo i-menu to 2 pages (24 cells, customizable via Custom Setting f1) | — |
 | `pre-capture` | Pre-capture: a half press in focus keeps buffering; the full press saves the 3 or 5 electronic-shutter photos before it and takes one mechanical shot. Photo → Pre-capture, off by default; 1/60 s or faster | [Doc](jpeg-precapture-queue.md), card files only² |
+| Research build only | Manual lens focus indicator and one-shot focus trap (single frame or three buffered frames). Automatic release is off by default. | [Build and limitations](mf-trap.md) |
 | `live-photo` | Live Photo: buffers from 0.3 s into a half press and saves an extra JPEG with about 3 s of video from before the shot. Photo → Live Photo, off by default | [Doc](live-photo.md), card files only² |
 | `open-gate` | Open gate: 3:2 full-sensor video, encoded as 3072×2048 (24p / 25p / 30p), at the end of the stock Frame size/frame rate list | [Doc](open-gate-32-readout.md), card files only² |
 | `oversampled-1080p` | Oversampled 1080p: 1080p HQ (24p / 25p / 30p) at the end of the stock Frame size/frame rate list, averaged 2×2 from the 4K readout. Less moiré than stock 1080p, same readout time as 4K. Needs `open-gate` | [Doc](oversampled-1080p.md), card files only² |
@@ -72,7 +73,7 @@ The presets below are not included in `full` and can be selected individually or
 | `level-type-a` | Legacy global Type A virtual horizon (EXPEED 7 / Z8 style, needs `focus-lock`); replaced by per-page Type A in `custom-disp`, cannot be combined with `custom-disp` | [Doc](level-type-a-research.md) |
 | `nef-uncompressed` | Fixes NEF to uncompressed at build time (no menu); replaces `nef-menu` when combined with `full` | [Doc](nef-compression.md), confirmed on a camera |
 | `nef-compressed` | Fixes NEF to compressed (lossy) at build time (no menu); replaces `nef-menu` when combined with `full` | [Doc](nef-compression.md), confirmed on a camera |
-| `battery-percent` | Experimental: displays exact battery percentage on the photo live-view battery icon (red at ≤20%); always on | — |
+| `battery-percent` | Experimental: estimates remaining charge from voltage in photo live view (red at ≤20%). Compatible with `full` on cards with the ready banner. Included in the [focus trap research build](mf-trap.md) | — |
 | `net-priority` | Experimental: network priority menu (Stock / Higher / Aggressive) for Wi-Fi / PTP-IP tasks | — |
 | `af-priority` | Experimental: raises CONTAF / AF_AREA task priorities for AF-C (full-flash builds only) | — |
 | `subject-shield` | Experimental: with a person or animal detected in auto-area AF, focus stays on the subject when something covers part of it; OFF by default | [Doc (Chinese)](subject-shield.md), not tested on a camera |

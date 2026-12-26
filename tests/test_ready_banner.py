@@ -75,10 +75,34 @@ class ReadyBannerTests(unittest.TestCase):
             pixels = report['features']['ready_banner']['pixels']
             self.assertEqual(int(pixels, 16) % rb.PIXEL_ALIGN, 0)
 
-    def test_battery_percent_shares_the_draw_call(self):
+    def test_battery_percent_keeps_single_owner_without_card_dispatch(self):
         from z30_extensions.build import build
         with self.assertRaises(ValueError):
             build(self.stock, ['battery-percent'], ready_banner='qemu-test')
+        with self.assertRaisesRegex(ValueError, 'focus-lock and battery-percent'):
+            build(self.stock, ['focus-lock', 'battery-percent'], card=True,
+                  tail_base=0x20000000, ready_banner=False)
+
+    def test_full_card_with_battery_uses_one_dispatcher(self):
+        from z30_extensions import card
+        from z30_extensions.build import build, FULL_FEATURES
+        from z30_extensions.features.card import ready_banner as rb
+        from z30_extensions.platform.z30_120 import BASE
+        resident = card.build_resident(self.stock)
+        plan, report = build(self.stock, ['full', 'battery-percent'], card=True,
+                             tail_base=card.LINK_BASE, resident=resident.symbols, menu_tab=True)
+        self.assertEqual(set(report['enabled_features']), set(FULL_FEATURES) | {'battery-percent'})
+        f = report['features']
+        for key in ('jpeg_controller', 'live_photo', 'open_gate', 'level_type_a', 'ready_banner'):
+            self.assertIn(key, f)
+        self.assertTrue(f['focus_lock']['level_type'])
+        self.assertTrue(f['battery_percent']['shared_overlay'])
+        self.assertEqual(len(plan.overlay_pre_images), 2)
+        self.assertEqual(plan.overlay_pre_images[1] | 1, int(f['battery_percent']['entry'], 16))
+        sites = [BASE + edit.offset for edit in plan.edits]
+        self.assertEqual(sites.count(rb.ENTRY), 1)
+        self.assertNotIn(rb.SITE, sites)
+        self.assertEqual(int(f['ready_banner']['pixels'], 16) % rb.PIXEL_ALIGN, 0)
 
 
 if __name__ == '__main__':

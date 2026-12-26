@@ -288,12 +288,13 @@ def add(plan, count, qemu_test=False, debug=None):
     if not qemu_test:
         plan.on_load(start)
     draw = plan.alloc(bytes(768))
-    pre_image = getattr(plan, 'overlay_pre_image', None)
-    pre_image_code = (f'''push {{r0, r1, r2, r3}};
+    # Each callback sees the original arguments. First replacement wins, but
+    # the banner and all post-image overlays still run exactly once.
+    pre_image_code = ''.join(f'''push {{r0, r1, r2, r3}};
         {n(pre_image)}
         cmp r0, #0;
         pop {{r0, r1, r2, r3}};
-        bne after_image;''' if pre_image else '')
+        bne after_image;''' for pre_image in plan.overlay_pre_images)
     overlay_extras = ''.join(n(cb) for cb in getattr(plan, 'overlay_draw_extras', ()))
     plan.put(draw, assemble(f'''
         {pre_image_code}
