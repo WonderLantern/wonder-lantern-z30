@@ -177,7 +177,11 @@ def make_handler(session: rc.RemoteSession, token: str):
                 try:
                     info = session.enable_remote(include_frame=True)
                 except (RuntimeError, ValueError, OSError) as exc:
-                    self._send_json(200, {'transport': name, 'ready': False, 'warning': str(exc)})
+                    msg = str(exc)
+                    needs_trust = '无法核对 TEST.PAT' in msg
+                    self._send_json(
+                        200, {'transport': name, 'ready': False, 'needs_trust': needs_trust, 'warning': msg}
+                    )
                     return
                 # Display the probe itself instead of a second 1.38 MB USB transfer.
                 png = rc.encode_rgba_png(info.pop('frame'))

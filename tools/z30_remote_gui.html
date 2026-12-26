@@ -250,7 +250,6 @@
           <h2 class="card-title">遥控器</h2>
           <span class="meta" id="remote-state">未连接</span>
         </div>
-        <label class="switch"><input type="checkbox" id="auto-load" disabled> 自动热加载</label>
         <div class="dpad-wrap">
           <div class="dpad">
             <span></span><button data-key="up">↑</button><span></span>
@@ -578,32 +577,10 @@ document.addEventListener('keydown', e => {
   }
 });
 
-const autoLoad = $('auto-load');
-refreshStatus().then(s => {
-  if (!s) return;
-  autoLoad.checked = s.auto_load;
-  autoLoad.disabled = false;
-});
+refreshStatus();
 setInterval(() => {
   if (!busy && !reading && !ready) refreshStatus();
 }, 1500);
-autoLoad.onchange = async () => {
-  const enabled = autoLoad.checked;
-  if (enabled && !confirm('确认卡上是本工具的 TEST.PAT？本次服务期间，连接时可直接执行隐藏的卡上补丁。换卡或更换实验前请关闭自动热加载。')) {
-    autoLoad.checked = false;
-    return;
-  }
-  autoLoad.disabled = true;
-  try {
-    await apiJson('/api/auto-load', {method: 'POST', headers: {'X-Z30-Auto-Load': enabled ? 'on' : 'off'}});
-    setStatus(enabled ? '自动热加载已开启，点击连接相机即可使用' : '已取消自动热加载', 'ok');
-  } catch (e) {
-    autoLoad.checked = !enabled;
-    setStatus(friendlyError(e.message), 'err');
-  } finally {
-    autoLoad.disabled = false;
-  }
-};
 
 const dz = $('dropzone');
 $('patch-file').onchange = e => selectPatchFile(e.target.files[0]);
@@ -636,7 +613,11 @@ $('btn-reconnect').onclick = async () => {
   $('remote-state').textContent = '正在检测';
   setStatus('');
   try {
-    const data = await apiJson('/api/reconnect', {method: 'POST'});
+    let data = await apiJson('/api/reconnect', {method: 'POST'});
+    if (!data.ready && data.needs_trust && confirm('确认卡上是本工具调试包并热加载以启用高速画面与遥控？')) {
+      await apiJson('/api/auto-load', {method: 'POST', headers: {'X-Z30-Auto-Load': 'on'}});
+      data = await apiJson('/api/reconnect', {method: 'POST'});
+    }
     connected = true;
     pollStopped = false;
     ready = data.ready;
