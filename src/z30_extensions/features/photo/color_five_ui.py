@@ -32,7 +32,8 @@ MS_CLOCK, BADGE_REDRAW_MS = 0xC18EB098, 150
 
 # OEM 5-tile page hook sites (Z30 C 1.20)
 SITE_DESC = (0x103CBB4C, 8)
-SITE_LABEL = (0x103CBBDC, 10)
+SITE_LABEL_A = (0x103CBBC0, 8)           # call-free: ldr.w r0,[fp,r4,lsl #3]; uxth r1,r5; b 0x103cbbe0
+SITE_LABEL_B = (0x103CBBD8, 8)           # call-free: add.w r0,fp,r4,lsl #3; uxth r1,r5; ldr r0,[r0,#4]
 SITE_TITLE = (0x103CB2C4, 8)
 SITE_PAGES = (0x103CB8CE, 10)
 SITE_FOCUS = (0x103CBEAC, 10)
@@ -284,11 +285,15 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         is_cloud: {c("r1", cloud_images)}
         calc: rsb r12,r3,r3,lsl #3; add.w r1,r1,r12,lsl #2; stock: nop;''')
 
-    hook(SITE_LABEL, 112, 'Color five-tile: tile labels', f'''uxth r1,r5; ldr r0,[r0,#4]; {active} cmp r4,#17; bhs stock;
+    label_override = emit(f'''{active} cmp r4,#17; bhs stock;
         cmp.w r12,#1; beq is_cloud;
         {c("r0", lut_labels)}b calc;
         is_cloud: {c("r0", cloud_labels)}
-        calc: add.w r0,r0,r4,lsl #2; stock: movs r2,#4; {n(0x10454EFE)}''')
+        calc: add.w r0,r0,r4,lsl #2; stock: ldr.w pc,=0x103cbbe1;''', 96)
+    hook(SITE_LABEL_A, 64, 'Color five-tile: tile labels (A)',
+         f'ldr.w r0,[fp,r4,lsl #3]; uxth r1,r5; {c("r12", label_override | 1)}bx r12;')
+    hook(SITE_LABEL_B, 64, 'Color five-tile: tile labels (B)',
+         f'add.w r0,fp,r4,lsl #3; uxth r1,r5; ldr r0,[r0,#4]; {c("r12", label_override | 1)}bx r12;')
 
     if overlay:
         title_lut_code = f'{c("r6", lut_titles)}add.w r6,r6,r1,lsl #5; b show;'
