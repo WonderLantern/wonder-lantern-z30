@@ -1089,6 +1089,53 @@ def make_handler(session: RemoteSession, token: str):
     return Handler
 
 
+def run_script(session: RemoteSession, spec: str) -> list[dict]:
+    """Run comma-separated steps in one PTP session for fast AI/scripted verification.
+
+    Supported steps:
+      enable             Build (cached), push, and hot-load remote TEST.PAT (0x9FFC)
+      <action>           Send a whitelisted remote action (up/down/left/right/ok/back/menu/...)
+      key:<action>       Same as <action>
+      wait:<ms>          Sleep for <ms> milliseconds (0..30000)
+      shot:<path>        Save 720x480 UI PNG screenshot to <path>
+      log                Read A:\\Z30\\WL.LOG
+    """
+    steps = [s.strip() for s in spec.split(',') if s.strip()]
+    if not steps:
+        raise ValueError('Empty --script specification')
+    results = []
+    for raw in steps:
+        if raw == 'enable':
+            results.append({'step': raw, 'result': session.enable_remote()})
+        elif raw == 'log':
+            results.append({'step': raw, 'text': session.read_wl_log()})
+        elif raw.startswith('wait:'):
+            ms = int(raw.split(':', 1)[1])
+            if ms < 0 or ms > 30000:
+                raise ValueError(f'wait ms out of range (0..30000): {ms}')
+            time.sleep(ms / 1000.0)
+            results.append({'step': raw, 'waited_ms': ms})
+        elif raw.startswith('shot:'):
+            out_path = Path(raw.split(':', 1)[1]).expanduser()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            t0 = time.monotonic()
+            png, ptr = session.capture_screen_png()
+            out_path.write_bytes(png)
+            results.append({
+                'step': raw,
+                'path': str(out_path),
+                'bytes': len(png),
+                'canvas_ptr': f'{ptr:#010x}',
+                'elapsed_ms': int((time.monotonic() - t0) * 1000),
+            })
+        else:
+            action = raw.split(':', 1)[1] if raw.startswith('key:') else raw
+            if action not in pr.ACTION_IDS:
+                raise ValueError(f'Unknown script step or action: {raw!r}')
+            results.append({'step': raw, 'result': session.send_remote_action(action)})
+    return results
+
+
 def run_probe_input(session: RemoteSession, interval: float = 0.15):
     """Read-only watch of the stock input ring at 0xC2008EA0."""
     print(f'Watching input ring {INPUT_RING_ADDR:#010x} (Ctrl+C to stop)...')
@@ -1120,6 +1167,7 @@ def main(argv=None):
     p.add_argument('--log', action='store_true', help='Print A:\\Z30\\WL.LOG and exit')
     p.add_argument('--enable-remote', action='store_true', help='Build, push, and hot-load remote TEST.PAT and exit')
     p.add_argument('--key', choices=sorted(pr.ACTION_IDS), help='Send one remote action (0x9FFC) and exit')
+    p.add_argument('--script', help='Run comma-separated steps in one session (e.g. "enable,back,wait:300,shot:01.png,right,wait:250,shot:02.png,back")')
     p.add_argument('--probe-input', action='store_true', help='Watch 0xC2008EA0 input ring (read-only) and exit')
     a = p.parse_args(argv)
 
@@ -1142,6 +1190,10 @@ def main(argv=None):
         if a.key:
             info = session.send_remote_action(a.key)
             print(json.dumps(info, ensure_ascii=False))
+            return
+        if a.script:
+            results = run_script(session, a.script)
+            print(json.dumps(results, ensure_ascii=False, indent=2))
             return
         if a.probe_input:
             run_probe_input(session)

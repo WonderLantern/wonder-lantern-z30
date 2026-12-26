@@ -8,6 +8,7 @@ import io
 import json
 import struct
 import sys
+import tempfile
 import unittest
 import zlib
 from pathlib import Path
@@ -194,6 +195,23 @@ class TestRemoteSession(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             sess.push_bytes('wl-patch', b'A' * 2048)
         self.assertEqual(fake.aborted, 1)
+
+    def test_run_script_batch(self):
+        fake = FakePtpClient()
+        sess = rg.RemoteSession(client=fake, chunk_size=1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            shot_path = Path(tmp) / 'step1.png'
+            res = rg.run_script(sess, f'back,wait:0,shot:{shot_path},key:right,log')
+            self.assertEqual(len(res), 5)
+            self.assertEqual(res[0]['result']['action'], 'back')
+            self.assertEqual(res[1]['waited_ms'], 0)
+            self.assertTrue(shot_path.is_file())
+            self.assertTrue(shot_path.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
+            self.assertEqual(res[3]['result']['action'], 'right')
+            self.assertIn('WL.PATCH S=01', res[4]['text'])
+
+        with self.assertRaises(ValueError):
+            rg.run_script(sess, 'shutter')
 
 
 class _FakeSocket:
