@@ -105,15 +105,19 @@ class TestWebGui(unittest.TestCase):
     def test_connect_reuses_bundle_without_writes_or_keys(self):
         self.session.reconnect = lambda: self.fake.name
         headers = {'X-Z30-Token': self.token}
+
         def connect():
             status, _, body = self._req('POST', '/api/reconnect', headers=headers)
             self.assertEqual(status, 200)
             return json.loads(body)
+
         self.assertFalse(connect()['ready'])
         self.assertEqual(self.fake.load_patch_calls, 0)
         self.assertEqual(self._req('POST', '/api/auto-load')[0], 403)
+
         def trust(value):
             return self._req('POST', '/api/auto-load', headers={**headers, 'X-Z30-Auto-Load': value})[0]
+
         self.assertEqual(trust('bad'), 400)
         self.assertEqual(trust('on'), 200)
         result = connect()
@@ -217,6 +221,15 @@ class TestWebGui(unittest.TestCase):
         status, _, body = self._req('POST', '/api/enable-remote', headers={'X-Z30-Token': self.token})
         self.assertEqual(status, 500)
         self.assertIn('0x0d', json.loads(body)['error'])
+
+        # Explicit disconnect closes active client and reports idle state
+        status, _, body = self._req('POST', '/api/disconnect', headers={'X-Z30-Token': self.token})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['state'], 'idle')
+        self.assertEqual(self.fake.closed, 1)
+        status, _, body = self._req('GET', '/api/status', headers={'X-Z30-Token': self.token})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['state'], 'idle')
 
 
 if __name__ == '__main__':

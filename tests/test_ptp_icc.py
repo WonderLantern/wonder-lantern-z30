@@ -166,5 +166,65 @@ class PtpIccCacheAndDispatchTests(unittest.TestCase):
                 z30_ptp_xfer.open_usb_client('Z 30')
 
 
+class _FakeWarmClient:
+    def __init__(self):
+        self.name = 'macOS USB (Z 30)'
+        self.alive = True
+        self.closed = 0
+        self.opcodes = []
+
+    def is_alive(self):
+        return self.alive
+
+    def read_data(self, opcode, params=()):
+        self.opcodes.append(opcode)
+        return ptp_icc.PTP_OK, b'device-info'
+
+    def close(self):
+        self.alive = False
+        self.closed += 1
+
+
+class PtpIccPrewarmerTests(unittest.TestCase):
+    def test_prewarmer_runs_readonly_probe_hands_off_and_pauses(self):
+        created = []
+
+        def factory(_match):
+            c = _FakeWarmClient()
+            created.append(c)
+            return c
+
+        pw = ptp_icc.IccPrewarmer('Z 30', client_factory=factory, retry_delay=0.02)
+        pw.start()
+        try:
+            deadline = ptp_icc.time.monotonic() + 2.0
+            while pw.state() != 'ready' and ptp_icc.time.monotonic() < deadline:
+                ptp_icc.time.sleep(0.01)
+            self.assertEqual(pw.state(), 'ready')
+            self.assertEqual(len(created), 1)
+            # Only read-only GetDeviceInfo (0x1001) is sent during prewarm
+            self.assertEqual(created[0].opcodes, [ptp_icc.OP_GET_DEVICE_INFO])
+
+            taken = pw.take_client()
+            self.assertIs(taken, created[0])
+
+            # Pause releases and keeps prewarmer idle
+            pw.pause()
+            self.assertEqual(pw.state(), 'idle')
+            ptp_icc.time.sleep(0.06)
+            self.assertEqual(len(created), 1)
+
+            # Resume allows warming a fresh session again
+            pw.resume()
+            deadline = ptp_icc.time.monotonic() + 2.0
+            while pw.state() != 'ready' and ptp_icc.time.monotonic() < deadline:
+                ptp_icc.time.sleep(0.01)
+            self.assertEqual(pw.state(), 'ready')
+            self.assertEqual(len(created), 2)
+        finally:
+            pw.stop()
+        self.assertEqual(created[-1].closed, 1)
+
+
 if __name__ == '__main__':
     unittest.main()

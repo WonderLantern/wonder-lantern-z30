@@ -101,8 +101,14 @@ def make_handler(session: rc.RemoteSession, token: str):
             if parsed.path == '/api/status':
                 if not self._require_token():
                     return
-                self._send_json(200, {'transport': session.transport_name(),
-                                      'auto_load': session.prepared_test_pat or session.trusted_resident is not None})
+                self._send_json(
+                    200,
+                    {
+                        'state': session.connection_state(),
+                        'transport': session.transport_name(),
+                        'auto_load': session.prepared_test_pat or session.trusted_resident is not None,
+                    },
+                )
                 return
 
             if parsed.path == '/api/frame.png':
@@ -157,6 +163,11 @@ def make_handler(session: rc.RemoteSession, token: str):
                 self._send_json(200, {'auto_load': value == 'on'})
                 return
 
+            if parsed.path == '/api/disconnect':
+                session.disconnect()
+                self._send_json(200, {'state': 'idle', 'transport': '未连接'})
+                return
+
             if parsed.path == '/api/reconnect':
                 try:
                     name = session.reconnect()
@@ -170,8 +181,9 @@ def make_handler(session: rc.RemoteSession, token: str):
                     return
                 # Display the probe itself instead of a second 1.38 MB USB transfer.
                 png = rc.encode_rgba_png(info.pop('frame'))
-                self._send_json(200, {'transport': name, 'ready': True,
-                                      'preview': base64.b64encode(png).decode('ascii'), **info})
+                self._send_json(
+                    200, {'transport': name, 'ready': True, 'preview': base64.b64encode(png).decode('ascii'), **info}
+                )
                 return
 
             if parsed.path == '/api/push':
@@ -264,8 +276,11 @@ def main(argv=None):
     p.add_argument('--port', type=int, default=15740, help='PTP/IP TCP port (default 15740)')
     p.add_argument('--match', default='Z 30', help='USB device name substring')
     p.add_argument('--chunk', type=int, default=256 * 1024, help='Upload chunk size in bytes (must be > 0)')
-    p.add_argument('--prepared-test-pat', action='store_true',
-                   help='Trust a manually verified Z30/TEST.PAT when hidden by the camera (loads code on connect)')
+    p.add_argument(
+        '--prepared-test-pat',
+        action='store_true',
+        help='Trust a manually verified Z30/TEST.PAT when hidden by the camera (loads code on connect)',
+    )
     p.add_argument('--source', type=Path, help='Stock Z_30_0120.bin path for one-click remote build')
     p.add_argument(
         '--resident-id',
@@ -287,6 +302,14 @@ def main(argv=None):
     if a.chunk <= 0:
         p.error('--chunk must be a positive integer')
 
+    prewarmer = None
+    is_web_gui = not any((a.screenshot, a.log, a.enable_remote, a.key, a.script, a.probe_input))
+    if is_web_gui and sys.platform == 'darwin' and not a.ip:
+        import ptp_icc
+
+        prewarmer = ptp_icc.IccPrewarmer(match=a.match)
+        prewarmer.start()
+
     session = rc.RemoteSession(
         ip=a.ip,
         port=a.port,
@@ -295,6 +318,7 @@ def main(argv=None):
         source=a.source,
         prepared_test_pat=a.prepared_test_pat,
         resident_id=a.resident_id,
+        prewarmer=prewarmer,
     )
     try:
         if a.screenshot:

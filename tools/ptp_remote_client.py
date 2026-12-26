@@ -203,6 +203,7 @@ class RemoteSession:
         source: Path | None = None,
         resident_id: int | None = None,
         prepared_test_pat: bool = False,
+        prewarmer=None,
         client=None,
     ):
         if chunk_size <= 0:
@@ -215,6 +216,7 @@ class RemoteSession:
         self.resident_id = resident_id
         self._lock = threading.Lock()
         self._client = client
+        self._prewarmer = prewarmer
         self._seq = (int(time.time()) & 0xFFFF) or 1
         self.prepared_test_pat = prepared_test_pat
         self.trusted_resident = None
@@ -222,20 +224,36 @@ class RemoteSession:
 
     def _ensure_client_unlocked(self):
         if self._client is None:
+            if self._prewarmer is not None:
+                warm = self._prewarmer.take_client()
+                if warm is not None:
+                    self._client = warm
+                    return self._client
             try:
                 if self.ip:
                     self._client = xfer.PtpIpClient(self.ip, self.port)
                 else:
                     self._client = xfer.open_usb_client(self.match)
             except SystemExit as exc:
+                if self._prewarmer is not None:
+                    self._prewarmer.notify_disconnected()
                 raise RuntimeError(str(exc) or 'Unable to connect to Nikon Z30') from None
         return self._client
 
     def close(self):
         with self._lock:
             self._close_unlocked()
+        if self._prewarmer is not None:
+            self._prewarmer.stop()
 
-    def _close_unlocked(self):
+    def disconnect(self):
+        """Close the active session and pause background prewarm to release the camera."""
+        with self._lock:
+            self._close_unlocked(notify_prewarmer=False)
+        if self._prewarmer is not None:
+            self._prewarmer.pause()
+
+    def _close_unlocked(self, *, notify_prewarmer: bool = True):
         self._remote_loaded = None
         if self._client is not None:
             try:
@@ -243,14 +261,18 @@ class RemoteSession:
                     self._client.close()
             finally:
                 self._client = None
+        if notify_prewarmer and self._prewarmer is not None:
+            self._prewarmer.notify_disconnected()
 
     def reconnect(self) -> str:
+        if self._prewarmer is not None:
+            self._prewarmer.resume()
         with self._lock:
             # A disconnected ICC bridge exits on device removal. Keep a live
             # USB session and let the preview probe verify it before reuse.
             proc = getattr(self._client, 'proc', None)
             if proc is None or proc.poll() is not None:
-                self._close_unlocked()
+                self._close_unlocked(notify_prewarmer=False)
             client = self._ensure_client_unlocked()
             return getattr(client, 'name', 'Z30')
 
@@ -258,7 +280,23 @@ class RemoteSession:
         with self._lock:
             if self._client is None:
                 return '未连接'
+            proc = getattr(self._client, 'proc', None)
+            if proc is not None and proc.poll() is not None:
+                self._close_unlocked()
+                return '未连接'
             return getattr(self._client, 'name', 'Z30')
+
+    def connection_state(self) -> str:
+        """Return UI connection state: 'connected' | 'ready' | 'warming' | 'idle'."""
+        with self._lock:
+            if self._client is not None:
+                proc = getattr(self._client, 'proc', None)
+                if proc is None or proc.poll() is None:
+                    return 'connected'
+                self._close_unlocked()
+        if self._prewarmer is not None:
+            return self._prewarmer.state()
+        return 'idle'
 
     def _run_io(self, fn):
         """Execute a camera I/O callable under lock, dropping the client on transport errors."""
@@ -487,11 +525,11 @@ class RemoteSession:
             if count > 128 or len(data) != 4 + 4 * count:
                 raise RuntimeError('无法完整核对 PTP 目录')
             matches = []
-            for handle, in struct.iter_unpack('<I', data[4:]):
+            for (handle,) in struct.iter_unpack('<I', data[4:]):
                 code, info = client.read_data(0x1008, (handle,))
                 if code != px.OK or len(info) < 53 or len(info) < 53 + 2 * info[52]:
                     raise RuntimeError('无法核对 PTP 文件名')
-                filename = info[53:53 + 2 * info[52]]
+                filename = info[53 : 53 + 2 * info[52]]
                 if filename.upper() == (name + '\0').encode('utf-16le'):
                     matches.append((handle, struct.unpack_from('<I', info, 8)[0]))
             if len(matches) > 1:
@@ -515,6 +553,7 @@ class RemoteSession:
     def enable_remote(self, *, include_frame=False) -> dict:
         """Reuse the live bundle or load a verified/prepared card. Never upload."""
         with self._lock:
+
             def _do():
                 if self._remote_loaded and not include_frame:
                     return {**self._remote_loaded, 'already_enabled': True}
@@ -541,7 +580,7 @@ class RemoteSession:
                     result['already_enabled'] = False
                 self._remote_loaded = result
                 if include_frame:
-                    return {**result, "frame": frame}
+                    return {**result, 'frame': frame}
                 return result
 
             return self._run_io(_do)

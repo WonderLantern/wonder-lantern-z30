@@ -53,6 +53,7 @@
   }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #5a6375; }
   .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(62,207,142,.6); }
+  .dot.warm { background: var(--accent); box-shadow: 0 0 8px rgba(245,197,24,.6); }
   .dot.err { background: var(--err); }
 
   .toast {
@@ -216,6 +217,7 @@
     <div class="header-right">
       <span class="pill"><span class="dot" id="conn-dot"></span><span id="transport">未连接</span></span>
       <button class="ghost" id="btn-reconnect">连接相机</button>
+      <button class="ghost" id="btn-disconnect" style="display:none">断开连接</button>
     </div>
   </header>
 
@@ -322,9 +324,54 @@ function setStatus(msg, cls = '') {
   el.className = 'toast' + (cls ? ' ' + cls : '');
 }
 
-function setConn(text, ok) {
-  $('transport').textContent = text;
-  $('conn-dot').className = 'dot' + (ok === true ? ' on' : ok === false ? ' err' : '');
+function friendlyError(msg) {
+  const s = String(msg || '');
+  if (!s) return '相机连接异常，请重新连接';
+  if (/0x9ffd|UI frame failed/i.test(s)) return '高速画面通道已中断，请重新连接相机';
+  if (/0x9ffc|Remote module not loaded/i.test(s)) return '遥控模块未就绪，请重新连接相机';
+  if (/macOS USB PTP command|bridge closed|bridge write failed|timed out|Unable to connect/i.test(s)) {
+    return '相机 USB 连接已断开或响应超时，请重新连接';
+  }
+  if (/No macOS USB camera|No WPD device|No Nikon USB camera/i.test(s)) {
+    return '未检测到尼康 Z30，请确认相机已开机并连接 USB';
+  }
+  if (/ReadMem.*failed|ReadFile.*failed/i.test(s)) {
+    return '读取相机数据失败，请确认已连接且卡上有 Z30/WL.DEV';
+  }
+  return s;
+}
+
+function setConnState(state, transport) {
+  const dot = $('conn-dot');
+  const label = $('transport');
+  const discBtn = $('btn-disconnect');
+  const connBtn = $('btn-reconnect');
+  if (state === 'connected') {
+    label.textContent = transport || '已连接';
+    dot.className = 'dot on';
+    discBtn.style.display = '';
+    if (!connBtn.disabled) connBtn.textContent = '重新连接';
+  } else if (state === 'ready') {
+    label.textContent = '相机就绪';
+    dot.className = 'dot on';
+    discBtn.style.display = 'none';
+    if (!connBtn.disabled) connBtn.textContent = '连接相机';
+  } else if (state === 'warming') {
+    label.textContent = '正在准备';
+    dot.className = 'dot warm';
+    discBtn.style.display = 'none';
+    if (!connBtn.disabled) connBtn.textContent = '连接相机';
+  } else if (state === 'err') {
+    label.textContent = transport || '未连接';
+    dot.className = 'dot err';
+    discBtn.style.display = 'none';
+    if (!connBtn.disabled) connBtn.textContent = '连接相机';
+  } else {
+    label.textContent = '未连接';
+    dot.className = 'dot';
+    discBtn.style.display = 'none';
+    if (!connBtn.disabled) connBtn.textContent = '连接相机';
+  }
 }
 
 async function apiJson(path, opts = {}) {
@@ -338,9 +385,11 @@ async function apiJson(path, opts = {}) {
 async function refreshStatus() {
   try {
     const s = await apiJson('/api/status');
-    setConn(s.transport, s.transport !== '未连接');
+    setConnState(s.state || (s.transport !== '未连接' ? 'connected' : 'idle'), s.transport);
+    return s;
   } catch (e) {
-    setConn('服务异常', false);
+    setConnState('err', '服务异常');
+    return null;
   }
 }
 
@@ -399,14 +448,13 @@ async function refreshFrame(quiet = false) {
     if (!quiet) setStatus('画面已更新', 'ok');
   } catch (e) {
     if (epoch !== connectionEpoch) return;
-    setStatus('读取失败：' + e.message, 'err');
+    setStatus(friendlyError(e.message), 'err');
     pendingKey = null;
     ready = false;
     setKeyButtonsDisabled(true);
     pollStopped = true;
-    $('remote-state').textContent = '请重新连接';
-    setConn('未连接', false);
-    $('btn-reconnect').textContent = '连接相机';
+    $('remote-state').textContent = '连接已断开';
+    setConnState('err', '未连接');
     frameTimes = [];
     $('canvas-meta').textContent = '';
     stopPoll();
@@ -516,7 +564,7 @@ async function sendKey(action) {
       await refreshFrame(true);
     }
   } catch (e) {
-    setStatus(e.message, 'err');
+    setStatus(friendlyError(e.message), 'err');
   } finally {
     busy = false;
     setKeyButtonsDisabled(!ready);
@@ -544,10 +592,14 @@ document.addEventListener('keydown', e => {
 });
 
 const autoLoad = $('auto-load');
-apiJson('/api/status').then(s => {
+refreshStatus().then(s => {
+  if (!s) return;
   autoLoad.checked = s.auto_load;
   autoLoad.disabled = false;
-}).catch(e => setStatus(e.message, 'err'));
+});
+setInterval(() => {
+  if (!busy && !reading && !ready) refreshStatus();
+}, 1500);
 autoLoad.onchange = async () => {
   const enabled = autoLoad.checked;
   if (enabled && !confirm('确认卡上是本工具的 TEST.PAT？本次服务期间，连接时可直接执行隐藏的卡上补丁。换卡或更换实验前请关闭自动热加载。')) {
@@ -601,24 +653,41 @@ $('btn-reconnect').onclick = async () => {
     const data = await apiJson('/api/reconnect', {method: 'POST'});
     connected = true;
     pollStopped = false;
-    setConn(data.transport, true);
     ready = data.ready;
+    setConnState('connected', data.transport);
     $('remote-state').textContent = ready ? '高速预览 · 遥控就绪' : '基础模式';
-    $('btn-reconnect').textContent = '重新连接';
-    if (!ready) setStatus(data.warning, 'err');
+    if (!ready) setStatus(friendlyError(data.warning), 'err');
     setKeyButtonsDisabled(!ready);
     if (data.preview) showFrame('data:image/png;base64,' + data.preview, '');
     else await refreshFrame(true);
   } catch (e) {
-    btn.textContent = '连接相机';
-    setConn('未连接', false);
+    setConnState('err', '未连接');
     $('remote-state').textContent = '未连接';
-    setStatus('连接失败：' + e.message, 'err');
+    setStatus(friendlyError(e.message), 'err');
   } finally {
     btn.disabled = false;
+    btn.textContent = connected ? '重新连接' : '连接相机';
     $('btn-frame-empty').disabled = false;
     $('btn-frame-empty').textContent = '连接相机';
     if (connected) schedulePoll();
+  }
+};
+$('btn-disconnect').onclick = async () => {
+  stopPoll();
+  pendingKey = null;
+  ready = false;
+  pollStopped = true;
+  connectionEpoch++;
+  setKeyButtonsDisabled(true);
+  frameTimes = [];
+  $('canvas-meta').textContent = '';
+  try {
+    await apiJson('/api/disconnect', {method: 'POST'});
+    setConnState('idle', '未连接');
+    $('remote-state').textContent = '已断开';
+    setStatus('已断开相机连接', 'ok');
+  } catch (e) {
+    setStatus(friendlyError(e.message), 'err');
   }
 };
 $('chk-poll').onchange = e => {
