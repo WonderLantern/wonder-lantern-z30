@@ -5,7 +5,8 @@
    2×8 槽位架；目检五轮起改队列绑定模型）：上排两卡等高——左卡 = 选 LUT（头行：
    标题 + 内置/.cube 切换 + 搜索；缩略图滚动区；脚注），右卡 = 效果预览
    （LutPreviewCard）；下方独立写入卡 = 写入到 + 目标行 + 槽位架（黄格点击取消、
-   拖拽移动、自动补位勾选 + 整理按钮）+ 写入进度与结果。页面由 App 常驻隐藏挂载
+   拖拽移动、自动补位勾选 + 整理按钮）+ 写入进度与结果；卡上已有格右下角 × = 删除
+   （先弹确认）。页面由 App 常驻隐藏挂载
    （hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页存活一致。
    缩略图与预览数据来自 useLutPreview（preview_lut 批量取网格）。
    队列模型：待写入滤镜各自绑定槽位（全局第一个空闲槽分配，涵盖补洞与尾部追加）；
@@ -30,13 +31,15 @@ import { AccessCallout } from '../../shared/AccessCallout';
 import { SegRow } from '../../shared/SegRow';
 import { SPLIT_MIN, splitMaxNow, useSplitDrag } from '../../shared/useSplitDrag';
 import { TargetCard } from '../../shared/TargetCard';
+import { DeleteSlotConfirm } from './DeleteSlotConfirm';
 import { LutPreviewCard } from './LutPreviewCard';
 import { LutSlotRack } from './LutSlotRack';
 import { LutThumbGrid } from './LutThumbGrid';
 import { LutZoomModal } from './LutZoomModal';
 import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from './slotAssign';
-import { foldSlots, lutCameraName, lutName, pad2 } from './lutState';
+import { cardSigOf, foldSlots, lutCameraName, lutName, pad2 } from './lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
+import { useSlotDelete } from './useSlotDelete';
 import type { PixSrc } from '../preview/pv';
 
 /** .cube 检查回复里用到的字段（inspect_cube）。 */
@@ -97,6 +100,9 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const cancelRef = useRef(false);
   /** 手动选卡刚发起的检查（folder@drivesEpoch）：随后一次同签名 effect 不重复触发。 */
   const manualCheckRef = useRef('');
+  /** 写入代次：写入开始 +1，删除回复按发起时的代次守卫——写入期间到达的删除
+      回复（旧快照）不得覆盖写入刚刷新的槽位表。 */
+  const writeSeq = useRef(0);
 
   /** 卡上已占用槽位集合：分配/压实/拖拽的公共输入。 */
   const cardSlots = useMemo(() => new Set(slotsInfo.filter(s => s.exists).map(s => s.slot)), [slotsInfo]);
@@ -158,7 +164,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   // 不动队列，刚勾选不会被误清；切页补查返回相同内容也不清。渲染期间调整
   // 模式（官方对「prop/state 变化时重置 state」的推荐写法，避免 effect 内
   // 同步 setState）。
-  const cardSig = slotsInfo.map(s => `${s.slot}:${s.exists ? s.title ?? '' : ''}`).join('|');
+  const cardSig = cardSigOf(slotsInfo);
   const [seenEnv, setSeenEnv] = useState({ out: page.out, sig: cardSig });
   // busy 门：写入循环自身对成功回复 setSlotsInfo(rec.lut_slots)（后端 convert
   // 两处都带），busy 期间签名必然变化——不清，否则多选批量第一项一成功就把
@@ -168,6 +174,23 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     setSeenEnv({ out: page.out, sig: cardSig });
     setQueue([]);
   }
+
+  /** 卡上槽位删除（两页共用 hook）：× 点击先弹确认（确认开关 = 设置里的
+      confirm_delete），回复守卫（票号 / 写入代次 / 目录）与页面的槽位检查同款，
+      说明见 useSlotDelete.ts 文件头。成功刷新槽位表后页面自己补 seenEnv——这次
+      占用变化来自删除本身，不是环境变化，不能触发队列清空。 */
+  const del = useSlotDelete({
+    method: 'delete_lut_slot', slotsKey: 'lut_slots',
+    folder: outputPath(tgt.folders.lut), sig: cardSig, busy, canDelete: has('delete_lut_slot'),
+    checkTicket, writeSeq,
+    onSlots: slots => {
+      setSlotsInfo(slots);
+      // 刷新签名：这次占用变化来自删除本身，不是环境变化——不触发队列清空。
+      setSeenEnv({ out: page.out, sig: cardSigOf(slots) });
+      setResult(null);
+    },
+    onAccess: setAccess,
+  });
 
   const pickCube = async (): Promise<void> => {
     const p = await bridge.choose_cube();
@@ -324,6 +347,8 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     if (busy || access || !items.length || !folder) return;
     setBusy(true);
     cancelRef.current = false;
+    writeSeq.current += 1;
+    del.clearNote();
     setResult(null);
     const precise = !!info?.lut_precise && preciseOn;
     const multi = items.length > 1;
@@ -528,7 +553,16 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         onMove={moveQueued}
         onAutoFillChange={setAutoFill}
         onCompact={compactNow}
+        onDeleteSlot={
+          has('delete_lut_slot')
+            ? slot => del.requestDelete(slot, slotItems.find(s => s.slot === slot)?.title ?? '')
+            : undefined
+        }
       />
+
+      {/* 删除状态行与确认弹窗（两页共用 hook / 组件）：状态行默认灰、失败红（.bad） */}
+      {del.note ? <div className={del.note.bad ? 'ss-delnote bad' : 'ss-delnote'}>{del.note.text}</div> : null}
+      <DeleteSlotConfirm pending={del.pending} kind="lut" local={local} onCancel={del.cancelDelete} onConfirm={del.confirmDelete} />
 
       {/* 写入的进度与结果跟着写入按钮，落在写入卡里（不挤占与预览卡等高的选 LUT 卡） */}
       {prog ? (

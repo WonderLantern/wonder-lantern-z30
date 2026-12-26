@@ -457,7 +457,7 @@ class Api:
         language = s.get('language') if s.get('language') in self.LANGUAGE_IDS else 'auto'
         theme = s.get('theme') if s.get('theme') in self.THEME_IDS else 'auto'
         return dict(mirror=mirror, custom_prefix=s.get('custom_prefix', ''), advanced=bool(s.get('advanced')),
-                    language=language, theme=theme)
+                    language=language, theme=theme, confirm_delete=s.get('confirm_delete') is not False)
 
     def _mirrors(self, large=False):
         """The sources to try, best first. 'auto' waits for the speed test: for LARGE downloads until
@@ -492,6 +492,8 @@ class Api:
             clean['custom_prefix'] = repo.normalize_prefix(updates['custom_prefix'])
         if 'advanced' in updates:
             clean['advanced'] = bool(updates['advanced'])
+        if isinstance(updates.get('confirm_delete'), bool):
+            clean['confirm_delete'] = updates['confirm_delete']
         if updates.get('language') in self.LANGUAGE_IDS:
             clean['language'] = updates['language']
         if updates.get('theme') in self.THEME_IDS:

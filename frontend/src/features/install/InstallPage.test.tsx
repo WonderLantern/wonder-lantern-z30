@@ -413,7 +413,7 @@ test('设置：关闭高级模式且当前为旧版本时自动改选最新发�
     bridge.version_status = vi.fn(async () => ({ state: 'ready', sel: { kind: 'release', name: 'v1.2.0', sha: LATEST_SHA }, methods: ['inspect_card'] }));
     setBridgeForTesting(bridge);
     render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-    const adv = screen.getByRole('switch') as HTMLInputElement;
+    const adv = screen.getByRole('switch', { name: '高级模式' }) as HTMLInputElement;
     expect(adv.checked).toBe(true);
     fireEvent.click(adv);
     await act(async () => {

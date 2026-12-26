@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 import base64
+import errno
 import hashlib
 import os
 import sys
@@ -472,6 +473,52 @@ class GuiHelperTests(unittest.TestCase):
                 # Invalid preset / slot
                 self.assertEqual(api.convert_builtin_lut('no-such-lut', str(root), 1)['key'], 'lut_failed')
                 self.assertEqual(api.convert_builtin_lut('fuji-nc', str(root), 17)['key'], 'lut_failed')
+
+    def test_delete_lut_slot_removes_the_displayed_file_then_legacy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lut_dir = root / 'Z30' / 'LUT'
+            lut_dir.mkdir(parents=True)
+            (lut_dir / 'LUT01.YF4').write_bytes(b'canon1')
+            (lut_dir / 'LUT1.YF4').write_bytes(b'legacy1')
+            (lut_dir / 'LUT2.YF4').write_bytes(b'legacy2')
+            (lut_dir / 'LUT16.YF4').write_bytes(b'canon16')
+            (lut_dir / 'LUT03.YF4').write_bytes(b'keep3')
+            api = gui.Api()
+            r = api.delete_lut_slot(str(root), 1)  # New name is deleted first; the legacy name surfaces afterwards
+            self.assertTrue(r['ok'], r)
+            self.assertFalse((lut_dir / 'LUT01.YF4').exists())
+            self.assertEqual((r['lut_slots'][0]['exists'], r['lut_slots'][0]['rel']), (True, 'Z30/LUT/LUT1.YF4'))
+            r2 = api.delete_lut_slot(str(root), 1)  # Only the legacy name remains: delete it
+            self.assertTrue(r2['ok'], r2)
+            self.assertFalse((lut_dir / 'LUT1.YF4').exists())
+            self.assertFalse(r2['lut_slots'][0]['exists'])
+            for slot, name in ((2, 'LUT2.YF4'), (16, 'LUT16.YF4')):
+                self.assertTrue(api.delete_lut_slot(str(root), slot)['ok'])
+                self.assertFalse((lut_dir / name).exists())
+            self.assertTrue(api.delete_lut_slot(str(root), 5)['ok'])  # Empty slot: no error
+            self.assertTrue((lut_dir / 'LUT03.YF4').exists())  # Other slots are untouched
+            for bad in (0, 17, 'x'):
+                self.assertEqual(api.delete_lut_slot(str(root), bad)['key'], 'delete_failed')
+            self.assertEqual(api.delete_lut_slot('', 1)['key'], 'need_folder')
+            self.assertEqual(api.delete_lut_slot(str(root / 'missing'), 1)['key'], 'need_folder')
+
+    def test_delete_slot_errors_are_named(self):
+        for method, keep in (('delete_lut_slot', 'LUT/LUT01.YF4'), ('delete_cloud_np3_slot', 'NP3/B01.YF4')):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for rel in ('LUT/LUT01.YF4', 'NP3/B01.YF4'):
+                    (root / 'Z30' / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (root / 'Z30' / rel).write_bytes(b'x')
+                api = gui.Api()
+                args = (str(root), 1)
+                with patch.object(Path, 'unlink', side_effect=PermissionError(13, 'denied')):
+                    self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='delete_denied', detail=''))
+                with patch.object(Path, 'unlink', side_effect=OSError(errno.EROFS, 'read-only')):
+                    self.assertEqual(getattr(api, method)(*args)['key'], 'delete_denied')
+                with patch.object(Path, 'unlink', side_effect=OSError('disk')):
+                    self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='delete_failed', detail='disk'))
+                self.assertTrue((root / 'Z30' / keep).exists())  # Failures leave the card untouched
 
     def test_fat32_pat_detection_and_inspection(self):
         from z30_extensions import card

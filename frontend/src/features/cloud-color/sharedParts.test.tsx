@@ -102,21 +102,32 @@ test("slotPrefix='B'：可访问名用 B 加两位号，卡上无标题的回退
   expect(aria(4)).toBe('B04 · 空槽位');
 });
 
-test('onDeleteSlot：卡上已有格渲染删除按钮，点击回调槽位号且不触发格子回调；本次写入格与空格没有', () => {
+test('onDeleteSlot：卡上已有格渲染删除按钮，可访问名 = 删除 + 槽位指称；点击回调槽位号且不触发格子回调；本次写入格与空格没有', () => {
   const props = rackProps();
   props.onDeleteSlot = vi.fn();
   props.slotsInfo = [{ slot: 1, exists: true, title: 'old' }, { slot: 3, exists: true }];
   props.queue = [{ id: 'p1', slot: 3 }]; // 3 号槽按本次写入显示 → 不给删除
   render(<LutSlotRack {...props} />);
-  const dels = screen.getAllByRole('button', { name: '删除槽位' });
-  expect(dels).toHaveLength(1);
-  expect(dels[0]?.className).toBe('ss-del');
-  fireEvent.click(dels[0] as HTMLElement);
+  const del = screen.getByRole('button', { name: '删除 LUT01「old」' });
+  expect(screen.getAllByRole('button', { name: /^删除 LUT/ })).toHaveLength(1);   // 3 号槽是本次写入 → 没有删除按钮
+  expect(del.className).toBe('ss-del');
+  expect(del.title).toBe('删除 LUT01「old」');
+  fireEvent.click(del);
   expect(props.onDeleteSlot).toHaveBeenCalledWith(1);
   expect(props.onCancel).not.toHaveBeenCalled();
 });
 
-test('不传 onDeleteSlot：没有删除按钮（照片 LUT 页现状）', () => {
+test('删除按钮名称：云创前缀 B，无标题的槽位只有编号', () => {
+  const props = rackProps();
+  props.onDeleteSlot = vi.fn();
+  props.slotPrefix = 'B';
+  props.slotsInfo = [{ slot: 1, exists: true }, { slot: 7, exists: true, title: 'Cine Teal' }];
+  render(<LutSlotRack {...props} />);
+  expect(screen.getByRole('button', { name: '删除 B01' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '删除 B07「Cine Teal」' })).toBeTruthy();
+});
+
+test('不传 onDeleteSlot：没有删除按钮', () => {
   const props = rackProps();
   props.slotsInfo = [{ slot: 1, exists: true }];
   const { container } = render(<LutSlotRack {...props} />);

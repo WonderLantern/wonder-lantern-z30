@@ -385,6 +385,13 @@ class ApiRuleTests(unittest.TestCase):
         self.api.save_settings(dict(language='auto'))
         self.assertEqual(self.api._lang, app.ui_language())
 
+    def test_settings_confirm_delete_roundtrip(self):
+        self.assertIs(self.api._settings()['confirm_delete'], True)  # old settings file without the key = on
+        self.assertIs(self.api.save_settings(dict(confirm_delete=False))['confirm_delete'], False)
+        self.assertIs(self.api._settings()['confirm_delete'], False)
+        self.assertIs(self.api.save_settings(dict(confirm_delete='nope'))['confirm_delete'], False)  # not a bool
+        self.assertIs(self.api.save_settings(dict(confirm_delete=True))['confirm_delete'], True)
+
     def test_file_dialog_filters_are_valid_for_pywebview(self):
         try:
             from webview.util import parse_file_type
@@ -601,6 +608,17 @@ class MacCardTests(unittest.TestCase):
             self.assertEqual(Path(forwarded[index].strip()), self.card)
             self.assertEqual(forwarded[:index] + forwarded[index + 1:], args[:index] + args[index + 1:])
         self.assertEqual(self.panel.call_count, 2)
+
+    def test_delete_lut_slot_asks_for_the_card_like_a_write(self):
+        self.assertIn('delete_lut_slot', worker.METHODS)
+        self.panel.return_value = None
+        r = self.api.call('delete_lut_slot', [self.path, 1])
+        self.assertEqual((r['status'], r['key']), ('access', 'card_cancelled'))
+        self.worker.call.assert_not_called()
+        self.panel.return_value = self.card
+        self.assertTrue(self.api.call('delete_lut_slot', [self.path, 1])['ok'])
+        forwarded = self.worker.call.call_args.args[1]
+        self.assertEqual(Path(forwarded[0].strip()), self.card)
 
     def test_sound_slots_use_the_same_card_access(self):
         r = self.api.call('inspect_sound_slots', [self.path])

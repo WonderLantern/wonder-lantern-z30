@@ -322,6 +322,14 @@ test('LUT 布局对齐：写入卡、弹窗主按钮；旧版页面的作用域�
   expect(css).toMatch(/\.btn\.pri\s*\{[^}]*background:\s*var\(--accent\)/s);
 });
 
+test('危险按钮与删除确认弹窗：颜色取 token', () => {
+  const css = sharedCss();
+  expect(css).toMatch(/\.btn\.danger\s*\{[^}]*background:\s*var\(--bad\)[^}]*color:\s*var\(--accent-ink\)/s);
+  expect(css).toMatch(/\.btn\.danger:hover:not\(:disabled\)\s*\{/);
+  expect(css).toMatch(/\.del-body\s*\{[^}]*font-size:\s*13px/s);
+  expect(css).toMatch(/\.wl-foot\s*\{[^}]*gap:\s*8px/s);
+});
+
 test('目检三轮 CSS：弹窗随视口加宽、强度行、按钮内联布局（图标与文本同行）', () => {
   const css = sharedCss();
   // 弹窗随视口加宽（.modal-content.wide，LutZoomModal 用）：上限 920px，

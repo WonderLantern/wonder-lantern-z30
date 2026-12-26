@@ -13,7 +13,7 @@ import { Select } from 'radix-ui';
 import { getLang, setLang, t, useLang, type TextKey } from '../i18n/i18n';
 import { msgOf, type BuilderBridge } from '../bridge/api';
 import type { ApiReply, Lang, MirrorSpeedRow, Settings, SpeedState } from '../bridge/types';
-import { appStore, useAppValue } from '../state/appStore';
+import { appStore, confirmDeleteOn, useAppValue } from '../state/appStore';
 import { applyBuilderUpdate, chooseVersion, isLatest } from '../features/install/versionFlow';
 import { Modal } from '../shared/Modal';
 
@@ -306,6 +306,21 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
           </label>
           <div className="wl-note">{t('adv_note')}</div>
         </div>
+        <label htmlFor="set-confirm-delete">{t('set_confirm_delete')}</label>
+        <div>
+          <label className="wl-tgl">
+            <input
+              id="set-confirm-delete"
+              type="checkbox"
+              role="switch"
+              aria-label={t('set_confirm_delete')}
+              checked={confirmDeleteOn()}
+              onChange={e => void save({ confirm_delete: e.target.checked })}
+            />
+            <span>{confirmDeleteOn() ? t('adv_on') : t('adv_off')}</span>
+          </label>
+          <div className="wl-note">{t('set_confirm_note')}</div>
+        </div>
       </form>
       <hr className="wl-hr" />
       <dl className="wl-form">
@@ -345,6 +360,7 @@ function mergeSettings(r: unknown): void {
       mirror: typeof rec.mirror === 'string' ? rec.mirror : s.settings.mirror,
       custom_prefix: typeof rec.custom_prefix === 'string' ? rec.custom_prefix : s.settings.custom_prefix,
       advanced: typeof rec.advanced === 'boolean' ? rec.advanced : s.settings.advanced,
+      confirm_delete: typeof rec.confirm_delete === 'boolean' ? rec.confirm_delete : s.settings.confirm_delete,
       language: rec.language === 'zh' || rec.language === 'en' || rec.language === 'auto' ? rec.language : s.settings.language,
       theme: rec.theme === 'auto' || rec.theme === 'light' || rec.theme === 'dark' ? rec.theme : s.settings.theme,
     },

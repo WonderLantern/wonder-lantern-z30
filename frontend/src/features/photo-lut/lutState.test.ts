@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* LUT 槽位纯函数：槽位串折叠文案（队列绑定模型下的脚注写入目标）、预设的相机名。 */
+/* LUT 槽位纯函数：槽位串折叠文案（队列绑定模型下的脚注写入目标）、预设的相机名、卡上内容签名。 */
 import { expect, test } from 'vitest';
 import { setLang } from '../../i18n/i18n';
-import { foldSlots, lutCameraName } from './lutState';
+import { cardSigOf, foldSlots, lutCameraName } from './lutState';
 
 test('单个槽位 = LUT 两位编号', () => {
   expect(foldSlots([3], 'zh')).toBe('LUT03');
@@ -35,4 +35,15 @@ test('相机名缺失（旧版本不回相机名）时退回界面语言的名�
   expect(lutCameraName({ zh: '夜景', en: 'Night' }, 'zh')).toBe('夜景');
   expect(lutCameraName({ zh: '夜景', en: 'Night' }, 'en')).toBe('Night');
   expect(lutCameraName({ zh: '夜景', en: 'Night', title: '' }, 'zh')).toBe('夜景');
+});
+
+/* ---------- 卡上内容签名（自 cloudState 搬来：两页共用后落在本模块） ---------- */
+
+test('cardSigOf：槽位号与卡上标题组成签名，空槽只留槽位号', () => {
+  expect(cardSigOf([{ slot: 1, exists: true, title: 'A' }, { slot: 2, exists: false }, { slot: 3, exists: true }])).toBe('1:A|2:|3:');
+});
+
+test('cardSigOf：exists=false 的槽只留槽位号（过期标题不进签名）', () => {
+  expect(cardSigOf([{ slot: 1, exists: false, title: 'X' }])).toBe('1:');
+  expect(cardSigOf([{ slot: 1, exists: true, title: 'X' }])).toBe('1:X');
 });

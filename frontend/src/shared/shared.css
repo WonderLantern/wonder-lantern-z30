@@ -613,14 +613,29 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .btn.pri { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 /* 主按钮悬浮加深（原安装页专属，动效轮全局化：弹窗「完成」等主按钮同享） */
 .btn.pri:hover:not(:disabled) { background: var(--amber-press); border-color: var(--amber-press); }
+/* 危险按钮（删除确认弹窗的「删除」）：红底白字，悬浮轻微压暗 */
+.btn.danger { background: var(--bad); color: var(--accent-ink); border-color: var(--bad); }
+.btn.danger:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); filter: brightness(0.93); }
 /* 链接按钮（安装页固件下载等）：悬浮一层琥珀淡底，提示可点 */
 .btn.link:hover:not(:disabled) { background: var(--accent-soft); }
 
-/* cap 行提示（两页的互斥说明）：.lut-page .ss-note 是 LUT 皮肤唯一的新增规则，孪生守卫自动覆盖它 */
+/* cap 行提示（两页的互斥说明）：与下方槽位删除按钮同为 LUT 皮肤的新增规则，孪生守卫自动覆盖 */
 .np3-page .np3-ss-note,
 .lut-page .ss-note { color: var(--ink-2); }
 
-/* cloud-color page only (prototype content-pages.html: wl-ch / wl-fcard / 删除按钮) */
+/* 槽位删除按钮（两页共用）：缩略图右下角，点击区 22px；悬浮红取 token，深色主题跟着变亮 */
+.np3-page .np3-ss-del,
+.lut-page .ss-del { position: absolute; right: 4px; bottom: 4px; width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: rgba(23, 23, 23, 0.62); color: #fff; cursor: pointer; }
+.np3-page .np3-ss-del:hover,
+.lut-page .ss-del:hover { background: var(--bad); }
+
+/* 删除状态行（两页共用）：槽位架下方一行；.bad = 删除失败 */
+.lut-page .ss-delnote,
+.np3-page .np3-ss-delnote { margin-top: 6px; font-size: 12px; color: var(--ink-2); }
+.lut-page .ss-delnote.bad,
+.np3-page .np3-ss-delnote.bad { color: var(--bad); }
+
+/* cloud-color page only (prototype content-pages.html: wl-ch / wl-fcard) */
 .np3-page .np3-addrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 8px; }
 .np3-page .np3-fgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .np3-page .np3-fcard { min-width: 0; }
@@ -631,8 +646,6 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .np3-page .np3-frm:hover { color: var(--ink); background: var(--elev); }
 .np3-page .np3-fcard.bad { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px; border: 1px dashed var(--hairline); border-radius: 10px; font-size: 12px; color: #e05252; word-break: break-all; }
 .np3-page .np3-fcard.bad .btn { align-self: flex-start; }
-.np3-page .np3-ss-del { position: absolute; right: 4px; bottom: 4px; width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 5px; background: rgba(23, 23, 23, 0.62); color: #fff; cursor: pointer; }
-.np3-page .np3-ss-del:hover { background: #e05252; }
 
 /* ===== 安装页与弹窗皮肤（原型 original-2026-12-22 的 build-page / flow-settings；颜色一律取 token）===== */
 /* 安装页外壳：左列步骤 + 右栏 282px 面板（原型 .wl-cols / .wl-main） */
@@ -768,6 +781,10 @@ button.in .sel-arr { display: inline-flex; flex: none; color: var(--ink-3); }
 .wl-tgl input::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
 .wl-tgl input:checked { background: var(--accent); box-shadow: none; }
 .wl-tgl input:checked::after { left: auto; right: 2px; }
+/* 删除确认弹窗（原型没画，与设置弹窗同款 wl-dlg）：正文、警示行、「不再确认」勾选 */
+.del-body { margin: 0; font-size: 13px; line-height: 1.6; }
+.del-warn { margin: 4px 0 0; font-size: 12px; color: var(--ink-2); }
+.del-ask { display: inline-flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; }
 /* 测速：最快源摘要行 + 「各源速度」折叠里的每源一行 */
 .wl-speed { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; color: var(--ink-2); }
 .wl-detail { margin-top: 4px; font-size: 12px; }
@@ -778,7 +795,7 @@ button.in .sel-arr { display: inline-flex; flex: none; color: var(--ink-3); }
 .wl-mrow .bar { flex: 1; min-width: 40px; height: 4px; border-radius: 999px; background: var(--elev); overflow: hidden; }
 .wl-mrow .bar i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .wl-mrow .mv { font-size: 12px; color: var(--ink-2); }
-.wl-foot { display: flex; justify-content: flex-end; margin-top: 14px; }
+.wl-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 /* 版本选择弹窗：只换皮（原型没画）——分组标题、版本行、徽标 */
 .wl-vers .vgroup { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
 .wl-vers .vlist { display: grid; gap: 4px; }

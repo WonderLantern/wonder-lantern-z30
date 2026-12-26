@@ -2,10 +2,9 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 云创色彩页的本地文件状态（纯函数）：.NP3 文件条目从 inspect_np3_file 回复规整
-   （失败回复生成 error 卡，不入队）、选择文件按序合并（跳过已选路径）、槽位卡上
-   内容签名（双信号清空用）。组件侧见 Np3FileList。 */
+   （失败回复生成 error 卡，不入队）、选择文件按序合并（跳过已选路径）。卡上内容
+   签名在 photo-lut/lutState（两页共用）。组件侧见 Np3FileList。 */
 import { callApi, msgOf, type ApiReply } from '../../bridge/api';
-import type { Np3SlotInfo } from '../../bridge/types';
 
 /** 一个已选 .NP3 文件；带 error 的是读取失败的卡片（不入队）。 */
 export interface Np3File {
@@ -69,10 +68,4 @@ export async function mergeChosenFiles(prev: readonly Np3File[], chosen: readonl
     next.push(np3FileFromReply(p, await callApi('inspect_np3_file', [p])));
   }
   return next;
-}
-
-/** 卡上内容签名（双信号清空用）：每个槽 `槽位号:标题或空串`（exists=false 的槽只留
-    槽位号，过期标题不进签名——与照片 LUT 页的签名契约一致），以 | 连接。 */
-export function cardSigOf(slots: readonly Np3SlotInfo[]): string {
-  return slots.map(s => `${s.slot}:${s.exists ? s.title ?? '' : ''}`).join('|');
 }

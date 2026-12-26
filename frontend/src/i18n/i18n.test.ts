@@ -56,6 +56,20 @@ test('t 占位符替换：缺失变量为空串，缺键回落键名', () => {
 });
 
 test('后端错误码全部有文案', () => {
-  const codes = ['need_source', 'kit_exists', 'loader_mismatch', 'lut_failed', 'sound_exists', 'busy', 'half_resident', 'need_preset'];
+  const codes = ['need_source', 'kit_exists', 'loader_mismatch', 'lut_failed', 'sound_exists', 'busy', 'half_resident', 'need_preset', 'delete_failed', 'delete_denied'];
   for (const c of codes) expect(c in zh, c).toBe(true);
+});
+
+test('槽位删除结果文案：逐字取 spec §5.7（zh 与 en）', () => {
+  setLang('zh');
+  expect(t('del_done', { target: 'LUT03「Velvia 50」' })).toBe('已删除 LUT03「Velvia 50」');
+  expect(t('del_failed', { d: 'locked' })).toBe('删除失败：locked');
+  expect(t('delete_denied')).toBe('没有删除权限：存储卡可能开了写保护，或文件正被其他程序占用。');
+  expect(t('del_pref_savefail', { d: '失败：x' })).toBe('「不再确认」没有保存：失败：x');
+  setLang('en');
+  expect(t('del_done', { target: 'LUT03 “Velvia 50”' })).toBe('Deleted LUT03 “Velvia 50”');
+  expect(t('del_failed', { d: 'locked' })).toBe('Delete failed: locked');
+  expect(t('delete_denied')).toBe("Couldn't delete: the card may be write-protected, or the file is in use by another program.");
+  expect(t('del_pref_savefail', { d: 'failed: x' })).toBe("“Don't ask again” wasn't saved: failed: x");
+  setLang('zh');
 });

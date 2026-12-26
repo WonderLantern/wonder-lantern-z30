@@ -10,7 +10,9 @@
    黄格点击 = 取消该滤镜（自动补位开时由页面压实）；卡上已有格与空格点击无反应
    （后端无移动卡上 LUT 的接口）。黄格可拖拽：落到空格/黄格 = 移动/插入挤占
    （onMove，由页面按挤占顺延语义裁决），卡上已有格不接拖拽。cap 行右侧 =
-   自动补位勾选 + 整理按钮。 */
+   自动补位勾选 + 整理按钮。提供 onDeleteSlot 时卡上已有格的缩略图右下角多一个
+   × 删除按钮（可访问名 =「删除」+ 槽位指称，见 slotDelete.ts），点击只回调槽位号，
+   删不删、先不先确认由页面裁决。 */
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { LutSlot } from '../../bridge/types';
@@ -18,6 +20,7 @@ import { t } from '../../i18n/i18n';
 import { paintPix, type PixSrc } from '../preview/pv';
 import { LUT_SLOTS, pad2 } from './lutState';
 import { skinCls } from './pageSkin';
+import { slotTarget } from './slotDelete';
 
 interface QueuedCell {
   /** 队列成员标识：内置预设 id；cube 文件为 'cube'。 */
@@ -192,14 +195,14 @@ function RackCell(props: RackCellProps): JSX.Element {
           <button
             type="button"
             className={skinCls(props.ns, 'ss-del')}
-            aria-label={t('np3_delete_title')}
-            title={t('np3_delete_title')}
+            aria-label={`${t('del_btn')} ${slotTarget(props.slotPrefix, cell.slot, cell.title)}`}
+            title={`${t('del_btn')} ${slotTarget(props.slotPrefix, cell.slot, cell.title)}`}
             onClick={e => {
               e.stopPropagation();
               onDeleteSlot(cell.slot);
             }}
           >
-            <X size={12} aria-hidden="true" />
+            <X size={14} aria-hidden="true" />
           </button>
         ) : null}
       </span>

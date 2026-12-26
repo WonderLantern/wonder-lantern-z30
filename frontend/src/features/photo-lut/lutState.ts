@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* LUT 槽位基础纯函数：两位编号、预设显示名与相机名、强度档位与槽位串折叠文案。
-   队列分配/压实/拖拽的纯函数在 slotAssign.ts（目检五轮起槽位由队列成员
-   绑定，起始槽位机制移除）。 */
+/* LUT 槽位基础纯函数：两位编号、预设显示名与相机名、强度档位与槽位串折叠文案、
+   卡上内容签名（照片 LUT / 云创色彩两页共用）。队列分配/压实/拖拽的纯函数在
+   slotAssign.ts（目检五轮起槽位由队列成员绑定，起始槽位机制移除）。 */
 import type { Lang } from '../../i18n/i18n';
 
 export const LUT_SLOTS = 16;
@@ -47,4 +47,10 @@ export function lutName(p: { zh: string; en: string }, lang: Lang): string {
     退回界面语言的名字。只用于显示——写入参数仍原样传相机名，缺了由后端回落。 */
 export function lutCameraName(p: { zh: string; en: string; title?: string }, lang: Lang): string {
   return p.title || lutName(p, lang);
+}
+
+/** 卡上内容签名（双信号清空用）：每个槽 `槽位号:标题或空串`（exists=false 的槽只留
+    槽位号），以 | 连接。 */
+export function cardSigOf(slots: readonly { slot: number; exists: boolean; title?: string }[]): string {
+  return slots.map(s => `${s.slot}:${s.exists ? s.title ?? '' : ''}`).join('|');
 }

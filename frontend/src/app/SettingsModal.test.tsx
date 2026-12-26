@@ -14,7 +14,7 @@ import { App } from './App';
 import { SettingsModal } from './SettingsModal';
 
 function baseSettings(over: Partial<Settings> = {}): Settings {
-  return { mirror: 'auto', custom_prefix: '', advanced: false, language: 'auto', theme: 'auto', ...over };
+  return { mirror: 'auto', custom_prefix: '', advanced: false, language: 'auto', theme: 'auto', confirm_delete: true, ...over };
 }
 
 /** 弹窗单测桥：只含弹窗自身会调用的方法。 */
@@ -240,4 +240,16 @@ test('完成按钮关闭窗口（改动早已即时保存）', () => {
   render(<SettingsModal bridge={bridge} open onClose={onClose} />);
   fireEvent.click(screen.getByRole('button', { name: '完成' }));
   expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test('删除前先确认：默认开启；关掉即保存 confirm_delete false，回复的 confirm_delete 回写开关', async () => {
+  const { bridge, saveSettings } = modalBridge();
+  render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
+  const sw = screen.getByRole('switch', { name: '删除前先确认' }) as HTMLInputElement;
+  expect(sw.checked).toBe(true);
+  fireEvent.click(sw);
+  await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ confirm_delete: false }));
+  expect(appStore.getState().settings.confirm_delete).toBe(false);
+  // 回复的 confirm_delete 回写开关：保存后开关反映 false
+  expect(sw.checked).toBe(false);
 });
