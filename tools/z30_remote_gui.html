@@ -246,7 +246,7 @@
           <h2 class="card-title">相机画面</h2>
           <div class="header-right">
             <span class="meta" id="canvas-meta"></span>
-            <a class="btn ghost" id="btn-save" href="/api/frame.png?token=__TOKEN__" download="z30-ui.png" style="display:none">保存 PNG</a>
+            <button class="btn ghost" id="btn-save" type="button" disabled>保存 PNG</button>
           </div>
         </div>
         <div class="screen-box" id="screen-box">
@@ -426,6 +426,41 @@ function formatFps(ms) {
   return fps > 0 ? fps.toFixed(1) + ' FPS' : '';
 }
 
+const screenLayers = [$('lv'), $('lcd')];
+
+function updateSaveButton() {
+  $('btn-save').disabled = !screenLayers.some(img => img.classList.contains('loaded') && img.naturalWidth);
+}
+
+for (const img of screenLayers) {
+  img.onload = updateSaveButton;
+  img.onerror = updateSaveButton;
+}
+
+$('btn-save').onclick = () => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 720;
+  canvas.height = 480;
+  const ctx = canvas.getContext('2d');
+  // Match the screen's stacking order and object-fit: contain.
+  for (const img of screenLayers) {
+    if (!img.classList.contains('loaded')) continue;
+    if (!img.naturalWidth) return setStatus('画面加载中，请稍后再试', 'busy');
+    const scale = Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+    const w = img.naturalWidth * scale;
+    const h = img.naturalHeight * scale;
+    ctx.drawImage(img, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+  }
+  canvas.toBlob(blob => {
+    if (!blob) return setStatus('PNG 保存失败', 'err');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'z30-screen.png';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }, 'image/png');
+};
+
 function showLiveView(url, ms) {
   const img = $('lv');
   if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
@@ -436,14 +471,15 @@ function showLiveView(url, ms) {
   if (!uiAvailable) $('canvas-meta').textContent = formatFps(ms);
 }
 
-function hideLiveView() {
-  const img = $('lv');
+function hideLayer(img) {
   if (img.dataset.url) {
     URL.revokeObjectURL(img.dataset.url);
     img.dataset.url = '';
   }
   img.removeAttribute('src');
   img.classList.remove('loaded');
+  updateSaveButton();
+  if ($('btn-save').disabled) $('screen-empty').classList.remove('hidden');
 }
 
 function showFrame(url, ms) {
@@ -453,7 +489,6 @@ function showFrame(url, ms) {
   img.dataset.url = url;
   img.classList.add('loaded');
   $('screen-empty').classList.add('hidden');
-  $('btn-save').style.display = '';
   $('canvas-meta').textContent = formatFps(ms);
 }
 
@@ -469,7 +504,7 @@ async function refreshFrame(quiet = false) {
       const lvResp = await fetch('/api/liveview.jpg?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
       if (epoch !== connectionEpoch) return;
       if (lvResp.status === 204) {
-        hideLiveView();
+        hideLayer($('lv'));
       } else if (lvResp.ok) {
         const lvMs = lvResp.headers.get('X-Elapsed-Ms') || '';
         const lvBlob = await lvResp.blob();
@@ -484,6 +519,8 @@ async function refreshFrame(quiet = false) {
       const resp = await fetch('/api/frame.png?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({error: resp.statusText}));
+        if (epoch !== connectionEpoch) return;
+        hideLayer($('lcd'));
         const msg = err.error || ('HTTP ' + resp.status);
         if (/ReadMem.*0x2005|0x9ffd/i.test(msg)) {
           uiAvailable = false;
@@ -517,7 +554,7 @@ async function refreshFrame(quiet = false) {
     ready = false;
     uiAvailable = false;
     liveviewOn = false;
-    hideLiveView();
+    screenLayers.forEach(hideLayer);
     setKeyButtonsDisabled(true);
     pollStopped = true;
     $('remote-state').textContent = '连接已断开';
@@ -738,7 +775,7 @@ $('btn-reconnect').onclick = async () => {
   ready = false;
   uiAvailable = false;
   liveviewOn = false;
-  hideLiveView();
+  screenLayers.forEach(hideLayer);
   setKeyButtonsDisabled(true);
   let connected = false;
   connectionEpoch++;
@@ -793,7 +830,7 @@ $('btn-disconnect').onclick = async () => {
   ready = false;
   uiAvailable = false;
   liveviewOn = false;
-  hideLiveView();
+  screenLayers.forEach(hideLayer);
   pollStopped = true;
   connectionEpoch++;
   setKeyButtonsDisabled(true);
