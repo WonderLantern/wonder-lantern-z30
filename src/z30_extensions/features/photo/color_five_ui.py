@@ -23,7 +23,7 @@ from ..menu import images
 THUMB_SIZE = (102, 76)
 STOCK_FRONT_DIAL_ID = 0x09BA             # authentic Nikon Z30 front-dial 40x36 mask PNG in stock ROM table
 BADGE_W, BADGE_H = 48, 40                # width multiple of 16, height multiple of 8 (VG_IMAGE)
-BADGE_X, BADGE_Y = 656, 212              # far right of title bar (y=202..262), completely clear of title text
+BADGE_X, BADGE_Y = 632, 212              # right beside fixed native '%' (x=621), icon pixels x=638..673
 STOCK_DESC_ADDR = 0x11F81C94 + 0x7E3E4   # 37 x 28-byte Picture Control image descriptors in ROM
 STOCK_OK_EVENT = 0x103DF769              # stock Picture Control OK -> event (4, 0x100002)
 STOCK_TITLE_REFRESH = 0x103CB296         # zero-arg title widget refresh on active display
@@ -49,7 +49,7 @@ LUT_CODE = 0x52
 
 
 def _default_sample_path() -> Path:
-    return Path(__file__).resolve().parents[3] / 'wl_builder' / 'samples' / 'temple.jpg'
+    return Path(__file__).resolve().parents[3] / 'wl_builder' / 'samples' / 'flower.jpg'
 
 
 def _render_yf4_rows(prefix: str, yf4_dir: Path | None, sample_path: Path | None = None):
@@ -105,10 +105,8 @@ def render_front_dial_icon(rom_image) -> bytes:
     from PIL import Image
     entry = rom_image.read(images.IMAGE_TABLE + STOCK_FRONT_DIAL_ID * 20, 20)
     _, length, ptr = struct.unpack_from('<II8xI', entry, 0)
-    raw = rom_image.read(ptr, length)
-    mask = Image.open(io.BytesIO(raw)).convert('L')
+    mask = Image.open(io.BytesIO(rom_image.read(ptr, length))).convert('L')
     canvas = Image.new('RGBA', (BADGE_W, BADGE_H), (0, 0, 0, 0))
-    # Center the 40x36 stock icon inside 48x40 in pure Nikon white using its stock alpha mask
     ox = (BADGE_W - mask.width) // 2
     oy = (BADGE_H - mask.height) // 2
     white = Image.new('RGBA', mask.size, (255, 255, 255, 255))
@@ -161,12 +159,20 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         (f'{code}  {name}' if i else 'OFF').encode('ascii').ljust(32, b'\0')
         for i, (code, name, _) in enumerate(cloud_rows)
     ))
-    # Native title text always renders strength in authentic stock font ("L01 Fuji Classic Neg  75%")
+    # Plan A in one native monospace font 0x13 (style 0x2a, 18px/char) string (29 chars = 522px, x=99..621):
+    # fits 100% inside stock 0x8001's dirty-clear rect (x=93..627) so every LUT switch & OFF clears cleanly.
+    # Left LUT name pinned at x=99, right strength ('100%'/' 75%'/' 50%'/' 25%') pinned at x=549..621,
+    # directly left of the transparent stock 0x09BA front-dial icon at x=632..680 (pixels 638..673).
     lut_title_blobs = []
     for i, (code, name, _) in enumerate(lut_rows):
         for pct in STRENGTH_PCTS:
-            text = f'{code} {name[:20]}  {pct}%' if i else 'OFF'
-            lut_title_blobs.append(text.encode('ascii').ljust(32, b'\0'))
+            if i:
+                left = f'{code} {name[:20]}'
+                right = f'{pct:>3d}%'
+                text = f'{left:<25}{right}'
+            else:
+                text = 'OFF'
+            lut_title_blobs.append(text.encode('ascii')[:63].ljust(64, b'\0'))
     lut_titles = plan.alloc(b''.join(lut_title_blobs))
 
     panels = plan.alloc(bytes(48))
@@ -261,7 +267,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
 
     title_lut_code = (
         f'{c("r2", flag)}ldr r2,[r2,#24]; ldr r2,[r2,#64]; cmp r2,#3; it hi; movhi r2,#0;'
-        f'orr r1,r2,r1,lsl #2; {c("r6", lut_titles)}add.w r6,r6,r1,lsl #5; b show;'
+        f'orr r1,r2,r1,lsl #2; {c("r6", lut_titles)}add.w r6,r6,r1,lsl #6; b show;'
     )
     hook(SITE_TITLE, 160, 'Color five-tile: title text', f'''mov r5,r0; {active} sub.w r1,r4,#0x8000; cmp r1,#17; bhs stock;
         cmp.w r12,#1; beq is_cloud;
@@ -346,7 +352,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
     badge_draw = None
     if overlay:
         # Authentic Nikon front-dial icon (0x09BA from stock ROM) at far right of title bar (x=656, y=212).
-        # Zero widget-tree mutation; percentage is rendered by the stock title widget in native font.
+        # Transparent background + default VG_BLEND_SRC_OVER; left name & right '%' are both native font 0x13.
         from ..card.ready_banner import descriptor as vg_descriptor, PIXEL_ALIGN
         from .photo_lut import VG_IMAGE, VG_RECT, VG_GETI, VG_SETI, VG_BLEND, VG_BLEND_SRC
         plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
@@ -401,7 +407,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         entry=hex(entry | 1),
         cloud_ids=[hex(i) for i in cloud_ids],
         lut_ids=[hex(i) for i in lut_ids],
-        layout='native-title-plus-stock-dial-icon' if overlay else 'title-strength-v1',
+        layout='plan-a-native-fixed-width-plus-09ba' if overlay else 'title-strength-v1',
         badge_draw=hex(badge_draw | 1) if badge_draw else None,
         badge_box=[BADGE_X, BADGE_Y, BADGE_W, BADGE_H] if overlay else None,
     )
