@@ -138,7 +138,7 @@ def add(plan):
         plan.put(address, assemble(code, address, size))
         return address
 
-    read = function(f"mov r1,r0;{c('r0', state)}{c('r12', (payload + READ) | 1)}bx r12;", 24)
+    read = function(f'mov r1,r0;{c("r0", state)}{c("r12", (payload + READ) | 1)}bx r12;', 24)
     for site, stock, code, size, name in (
         (FINISH, FINISH_STOCK, finish_code(state), 144, 'measurement'),
         (STAGE, STAGE_STOCK, stage_code(state, payload), 192, 'stage 12'),
