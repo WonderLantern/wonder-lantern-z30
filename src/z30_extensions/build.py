@@ -410,9 +410,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if imu_hook:
         from .features.modules.imu_hook import add
         add(plan)
-    if not card and getattr(plan, 'imu_extras', None) and 'imu_hook' not in plan.features:
-        # every-tick calls (net-priority, focus-lock's settings load) without gyro-evr,
-        # af-tracker or imu-embedding: the plain IMU stub with only them
+    if (getattr(plan, 'imu_extras', None) and 'imu_hook' not in plan.features
+            and (not card or 'shutter-sound' in features)):
+        # A sound-only card needs the same polling tick as full, where the
+        # tracker / gyro hook already runs the registered callbacks.
         from .features.modules.imu_hook import add
         add(plan)
     if face_hook:

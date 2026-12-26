@@ -35,7 +35,7 @@ PRESET_LABELS_EN = {
     'full': 'All thirty features, including pre-capture, Live Photo, Open gate, video Tone mode (SDR / HLG / N-Log), starlight view, Custom DISP (per-page histogram, level with Type A, detailed / simple info), aspect profiles with native black bars, photo zebra (+ Fn key toggle), i-menu page 2, photo LUT, the film-style date stamp, film grain, the portrait layout, the NEF compression menu, gyro e-VR, 3D tracking, the AF frame colours, Enhanced AF-C, the focus limit, the ISO double press for Auto ISO and the focal length',
     'liveview-dual': 'Histogram and level together on a new full-info DISP page; replaced by custom-disp, not in full, cannot be combined with custom-disp',
     'custom-disp': 'Custom DISP: Focus & display -> Custom DISP sets the level (OFF / Stock / Type A), the histogram and detailed / simple info for each of DISP 0-3; DISP 4 stays Monitor off; OFF is exactly stock; saved in Z30/WL.CFG; included in full, replaces liveview-dual and level-type-a',
-    'shutter-sound': 'Custom electronic shutter sound',
+    'shutter-sound': 'Custom electronic shutter sound and an experimental half-press focus cue (off by default)',
     'starlight': 'Starlight view: photo live view exposed for 1/15, 1/8 or 1/4 s so dark scenes are easier to see; stock again on a half press, while shooting and while recording, photos unchanged; Fn toggle; off at every power-on; included in full',
     'pre-capture': 'Pre-capture: a half press in focus keeps buffering, and the full press saves the 3 or 5 electronic-shutter photos before it plus one mechanical shot; Photo -> Pre-capture, off by default; not together with Live Photo; 1/60 s or faster; card files only, included in full',
     'live-photo': 'Live Photo: buffers from about 0.3 s into a half press and saves an extra JPEG with about 3 s of video from before the shot; Photo -> Live Photo, off by default; not together with pre-capture; card files only, included in full',
@@ -513,6 +513,7 @@ class Api:
             builtin_luts=builtin_luts.list_presets(),
             builtin_np3=builtin_np3.list_presets(),
             lut_precise=True,
+            half_sound_path=sound_wav.SOUND_SLOTS['half'].as_posix(),
             version=current_app_version(),
             mods=available_mods(self._base))
 
@@ -865,7 +866,7 @@ class Api:
         )
 
     def inspect_sound_slots(self, folder):
-        """Return existence and duration of the five shutter-sound slots inside FOLDER."""
+        """Return existence and duration of the supported shutter-sound slots inside FOLDER."""
         folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, sound_slots=[])

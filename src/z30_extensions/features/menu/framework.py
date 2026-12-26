@@ -104,7 +104,9 @@ def root_layout(present):
 SLOT_ORDER = ('get', 'cas', 'validate', 'convert', 'load', 'start', 'stop', 'trigger', 'complete', 'open',
               'config', 'data', 'shot', 'ensure', 'labels', 'render', 'action', 'row', 'getter', 'route',
               'setup_init', 'show_error', 'save_settings', 'restore_settings', 'settings_close',
-              'dismiss_error', 'page_return', 'touch_page', 'rescale')
+              'dismiss_error', 'page_return', 'touch_page', 'rescale', 'load_buffer', 'rescale_buffer', 'queue',
+              'half_keys', 'half_request', 'half_af', 'half_tick', 'half_play', 'half_alloc', 'half_select',
+              'half_restore', 'half_preview')
 TEXT_ORDER = ('entry', 'title', 'empty', 'current', 'missing', 'read', 'invalid', 'close',
               'busy', 'queue', 'audio', 'ok', 'save')
 FRAMEWORK_TEXTS = dict(entry='Extensions', title='Extensions', empty='', current='*', ok='OK',

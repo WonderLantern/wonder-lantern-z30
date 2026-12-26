@@ -48,7 +48,7 @@ from .config_store import (
     READ,
     SET_PATH,
 )
-from .layout import MAX_ROWS, RESULT, SUCCESS
+from .layout import HALF_BUFFER, MAX_ROWS, RESULT, SUCCESS
 
 # Verified Z30 C 1.20 telemetry addresses.
 BATTERY_MV = 0xC236CE60
@@ -381,14 +381,40 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         ret: pop {{r4-r6,pc}};
     '''
 
+    # Snapshot the two contiguous groups of u16 counters on manual export.
+    # The key, AF and audio tasks never perform log I/O. G= already names
+    # the page of the last error, so the second group has its own HG= key.
+    half_stats = ''
+    if 'half_af' in f:
+        from ..sound.half_press import COUNTERS, GATES, PRESSES, REQUESTS
+        half_stats = f'''
+            cmp r4,#{TAG_SNAP}; bne stats_done;
+            mov r9,r0; {call('get')} mov r1,r0; mov r0,r9;
+            cmp r1,#0; beq stats_done;
+            ldr r1,[r1,#{HALF_BUFFER}]; cmp r1,#0; beq stats_done;
+            ldrh r2,[r1,#{PRESSES}]; ldrh r3,[r1,#{REQUESTS}]; orrs r2,r3; beq stats_done;
+            add r10,r1,#{COUNTERS.start}; add r11,r1,#{COUNTERS.stop};
+            movs r1,#0; bl group;
+            add r11,r10,#{GATES.stop - GATES.start};
+            movs r1,#{ord('G')}; bl group; b stats_done;
+            group: push {{r4,lr}};
+            movs r2,#32; strb r2,[r0],#1;
+            movs r2,#{ord('H')}; strb r2,[r0],#1;
+            cmp r1,#0; it ne; strbne r1,[r0],#1;
+            movs r1,#61;
+            stat: strb r1,[r0],#1; ldrh r1,[r10],#2; {call('diag_u32')}
+            movs r1,#47; cmp r10,r11; blo stat;
+            pop {{r4,pc}};
+            stats_done:'''
+
     # diag_log_write(r0=tag_code 0..4) -> r0 = 1 on full write & close, else 0.
-    # Stack frame (208 bytes):
     #   sp+0..47:   FS object (48 bytes)
     #   sp+48..51:  bytes read / written out word
-    #   sp+56..199: formatted ASCII log line (up to 144 bytes)
+    #   sp+56..end: formatted ASCII line (H= and HG= add up to 95 bytes)
     # append (local): r8 = line, r9 = length; leaves the bytes now in the buffer in r7.
+    frame = 316 if half_stats else 208
     code['diag_log_write'] = f'''
-        push {{r4-r11,lr}}; sub sp,#208; mov r4,r0;
+        push {{r4-r11,lr}}; sub sp,#{frame}; mov r4,r0;
         cmp r4,#4; it hi; movhi r4,#0;
         {call('get')} cmp r0,#0; beq fail_unlocked;
         {c('r1', diag_offset)} add r5,r0,r1;
@@ -482,7 +508,8 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         no_error: ldr r7,[r5,#{DIAG_EXC_LEN}]; cmp r7,#0; beq no_record;
         {c('r1', data['log_x'])} {call('diag_str')}
         mov r1,r7; {call('diag_u32')}
-        no_record: {c('r1', data['crlf'])} {call('diag_str')}
+        no_record: {half_stats}
+        {c('r1', data['crlf'])} {call('diag_str')}
         sub r9,r0,r8; bl append; b flush;
 
         append:
@@ -531,7 +558,7 @@ def build_code(f, status, diag_offset, data, label_table, screen_slots_addr):
         movs r3,#0; strb r3,[r0]; pop {{r2-r4,pc}};
 
         fail_unlocked: movs r0,#0;
-        out: add sp,#208; pop {{r4-r11,pc}};
+        out: add sp,#{frame}; pop {{r4-r11,pc}};
     '''
 
     # diag_restore(): read DIAG_AUTO from WL.CFG; never perform SD write / pool scan during boot ensure().

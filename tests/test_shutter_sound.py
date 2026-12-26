@@ -177,7 +177,7 @@ class ShutterSoundVolumeTests(unittest.TestCase):
         self.assertEqual(sound['volume_levels'], [f'{v}%' for v in VOLUME_LEVELS])
         self.assertIn('rescale', sound['functions'])
         page = sound['pages'][str(sound['sound_settings_page'])]
-        self.assertEqual(page['count'], 5)
+        self.assertEqual(page['count'], 8)
         self.assertEqual(page['value_rectangles'][4][0], 366)   # the volume row shows its value
 
     def test_load_scales_pcm_for_every_level(self):
