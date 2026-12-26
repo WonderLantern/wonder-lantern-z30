@@ -384,121 +384,288 @@ PAGE_HTML = r'''<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nikon Z30 · 直连调试台</title>
+<title>Nikon Z30</title>
 <style>
   :root {
-    --bg: #14171c; --panel: #1d2129; --border: #2e3440;
-    --text: #e6ebf2; --muted: #9aa5b5; --accent: #ffd629;
-    --btn: #2b313d; --btn-hover: #384050; --ok: #4cc38a; --err: #f26d6d;
+    --bg: #0e1014;
+    --surface: #161920;
+    --surface-2: #1e222c;
+    --border: rgba(255,255,255,.08);
+    --border-strong: rgba(255,255,255,.15);
+    --text: #eef1f6;
+    --muted: #8b95a7;
+    --accent: #f5c518;
+    --accent-ink: #14120a;
+    --ok: #3ecf8e;
+    --err: #f26d6d;
+    --radius: 14px;
   }
   * { box-sizing: border-box; }
-  body { background: var(--bg); color: var(--text); font: 14px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; margin: 0; padding: 20px; }
-  .wrap { max-width: 1180px; margin: 0 auto; }
-  header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
-  h1 { font-size: 20px; margin: 0; }
-  .badge { padding: 4px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); font-size: 12px; }
-  .status { min-height: 22px; margin-bottom: 14px; color: var(--accent); font-size: 13px; }
-  .status.err { color: var(--err); }
-  .status.ok { color: var(--ok); }
-  .grid { display: grid; grid-template-columns: minmax(420px, 720px) 1fr; gap: 20px; align-items: start; }
-  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
-  .card h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted); font-weight: 600; }
-  .screen-box { background: #000; border-radius: 6px; overflow: hidden; border: 1px solid #000; aspect-ratio: 3 / 2; display: flex; align-items: center; justify-content: center; }
-  #lcd { width: 100%; height: 100%; object-fit: contain; display: block; }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
-  button, a.btn {
-    padding: 8px 12px; background: var(--btn); color: var(--text);
-    border: 1px solid #485264; border-radius: 7px; cursor: pointer;
-    font: inherit; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+  body {
+    background: radial-gradient(1200px 600px at 20% -10%, rgba(245,197,24,.06), transparent 60%), var(--bg);
+    color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    margin: 0;
+    padding: 22px 24px 32px;
+    -webkit-font-smoothing: antialiased;
   }
-  button:hover:not(:disabled), a.btn:hover { background: var(--btn-hover); }
-  button:disabled { opacity: .4; cursor: not-allowed; }
-  button.primary { background: #2d4c7c; border-color: #4a76b8; }
-  button.primary:hover:not(:disabled) { background: #385d96; }
-  .pad { display: grid; grid-template-columns: repeat(3, 58px); gap: 6px; margin-bottom: 10px; }
-  .pad button { justify-content: center; padding: 10px 6px; }
-  .dials { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  input[type="file"] { width: 100%; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 12px; margin-bottom: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-tag {
+    background: var(--accent); color: var(--accent-ink);
+    font-weight: 800; font-size: 12px; letter-spacing: .04em;
+    padding: 3px 8px; border-radius: 6px;
+  }
+  .brand h1 { font-size: 17px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+  .header-right { display: flex; align-items: center; gap: 8px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 5px 11px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    color: var(--muted); font-size: 12px;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #5a6375; }
+  .dot.on { background: var(--ok); box-shadow: 0 0 8px rgba(62,207,142,.6); }
+  .dot.err { background: var(--err); }
+
+  .toast {
+    min-height: 20px; margin-bottom: 12px; font-size: 12.5px; color: var(--muted);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .toast.ok { color: var(--ok); }
+  .toast.err { color: var(--err); }
+  .toast.busy { color: var(--accent); }
+
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(440px, 1.55fr) minmax(300px, 1fr);
+    gap: 18px; align-items: start;
+  }
+  @media (max-width: 920px) { .grid { grid-template-columns: 1fr; } }
+  .stack { display: flex; flex-direction: column; gap: 16px; }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 16px;
+  }
+  .card-head {
+    display: flex; justify-content: space-between; align-items: center;
+    gap: 10px; margin-bottom: 12px;
+  }
+  .card-title { font-size: 13px; font-weight: 600; color: #c7cfdd; margin: 0; letter-spacing: .01em; }
+  .meta { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .screen-box {
+    position: relative;
+    background: #07080a;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    aspect-ratio: 3 / 2;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #lcd { width: 100%; height: 100%; object-fit: contain; display: none; }
+  #lcd.loaded { display: block; }
+  .screen-empty {
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    color: var(--muted);
+  }
+  .screen-empty.hidden { display: none; }
+
+  .toolbar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-top: 12px;
+  }
+  .spacer { flex: 1; }
+
+  button, a.btn {
+    padding: 7px 13px;
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 9px;
+    cursor: pointer;
+    font: 500 13px/1.2 inherit;
+    text-decoration: none;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: background .12s, border-color .12s, transform .06s, opacity .12s;
+  }
+  button:hover:not(:disabled), a.btn:hover { background: #282d3a; border-color: rgba(255,255,255,.24); }
+  button:active:not(:disabled) { transform: scale(.97); }
+  button:disabled { opacity: .38; cursor: not-allowed; }
+  button.primary {
+    background: var(--accent); color: var(--accent-ink);
+    border-color: var(--accent); font-weight: 600;
+  }
+  button.primary:hover:not(:disabled) { background: #ffd230; border-color: #ffd230; }
+  button.ghost { background: transparent; border-color: var(--border); color: var(--muted); }
+  button.ghost:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+  button.ready {
+    background: rgba(62,207,142,.14); color: var(--ok);
+    border-color: rgba(62,207,142,.38);
+  }
+
+  .switch {
+    display: inline-flex; align-items: center; gap: 7px;
+    font-size: 12.5px; color: var(--muted); cursor: pointer; user-select: none;
+  }
+  .switch input { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; }
+
+  /* Tactile camera remote layout */
+  .dpad-wrap {
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    padding: 8px 0 4px;
+  }
+  .dpad {
+    display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 52px);
+    gap: 7px; padding: 10px;
+    background: #101319; border: 1px solid var(--border); border-radius: 22px;
+  }
+  .dpad button { border-radius: 12px; font-size: 16px; padding: 0; }
+  .dpad button.ok-btn {
+    border-radius: 50%; font-size: 13px; font-weight: 700;
+    background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
+  }
+  .dpad button.ok-btn:hover:not(:disabled) { background: #ffd230; }
+
+  .fn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+  .dial-group { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
+  .dial-pair {
+    display: grid; grid-template-columns: 1fr 1fr;
+    background: #101319; border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden;
+  }
+  .dial-pair button {
+    border: none; border-radius: 0; background: transparent;
+    padding: 9px 6px; font-size: 12.5px;
+  }
+  .dial-pair button:first-child { border-right: 1px solid var(--border); }
+  .dial-pair button:hover:not(:disabled) { background: var(--surface-2); }
+  kbd {
+    font: 500 10.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--muted); background: rgba(255,255,255,.06);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 2px 4px;
+  }
+
+  /* Dropzone for WL.PATCH */
+  .dropzone {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 4px; min-height: 74px; padding: 12px;
+    border: 1.5px dashed var(--border-strong); border-radius: 10px;
+    background: #101319; color: var(--muted); cursor: pointer;
+    transition: border-color .15s, background .15s;
+    text-align: center;
+  }
+  .dropzone:hover, .dropzone.drag { border-color: var(--accent); background: rgba(245,197,24,.04); color: var(--text); }
+  .dropzone .fname { color: var(--text); font-weight: 500; font-size: 13px; }
+  .dropzone .fsize { color: var(--muted); font-size: 11.5px; }
+  #patch-file { display: none; }
+
   pre {
-    background: #0d1014; border: 1px solid var(--border); border-radius: 6px;
-    padding: 10px; margin: 0; max-height: 220px; overflow: auto;
-    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: #c9d4e3;
+    background: #0b0d11; border: 1px solid var(--border); border-radius: 9px;
+    padding: 10px 12px; margin: 0; max-height: 150px; overflow: auto;
+    font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #b9c4d6;
     white-space: pre-wrap; word-break: break-all;
   }
-  .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
-  .stack { display: flex; flex-direction: column; gap: 14px; }
-  label.toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
+  #deploy-box:empty { display: none; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>Nikon Z30 · 直连调试台</h1>
-    <div style="display:flex;gap:8px;align-items:center">
-      <span class="badge" id="transport">连接中…</span>
-      <button id="btn-reconnect">重新连接</button>
+    <div class="brand">
+      <span class="brand-tag">Z30</span>
+      <h1>Nikon Z30</h1>
+    </div>
+    <div class="header-right">
+      <span class="pill"><span class="dot" id="conn-dot"></span><span id="transport">未连接</span></span>
+      <button class="ghost" id="btn-reconnect">重连</button>
     </div>
   </header>
-  <div class="status" id="status">就绪：点击“刷新画面”读取相机当前 UI 图层。</div>
+
+  <div class="toast" id="status"></div>
 
   <div class="grid">
     <div class="stack">
       <div class="card">
-        <h2>UI 菜单图层（720×480 RGBA · 0x9FF1）</h2>
-        <div class="screen-box">
-          <img id="lcd" alt="尚未抓取画面">
+        <div class="card-head">
+          <h2 class="card-title">相机画面</h2>
+          <span class="meta" id="canvas-meta"></span>
         </div>
-        <div class="row">
-          <button class="primary" id="btn-frame">刷新画面</button>
-          <label class="toggle"><input type="checkbox" id="chk-poll"> 自动刷新 (1s)</label>
-          <a class="btn" id="btn-save" href="/api/frame.png" download="z30-ui.png">保存 PNG</a>
-          <span class="hint" id="canvas-meta" style="margin:0 0 0 auto"></span>
+        <div class="screen-box">
+          <img id="lcd" alt="Nikon Z30">
+          <div class="screen-empty" id="screen-empty">
+            <button class="primary" id="btn-frame-empty">读取画面</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <button class="primary" id="btn-frame">刷新</button>
+          <label class="switch"><input type="checkbox" id="chk-poll"> 自动刷新</label>
+          <div class="spacer"></div>
+          <a class="btn ghost" id="btn-save" href="/api/frame.png" download="z30-ui.png">保存 PNG</a>
         </div>
       </div>
 
       <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <h2 style="margin:0">卡上日志（A:\Z30\WL.LOG · 0x9FF6）</h2>
-          <button id="btn-log">刷新日志</button>
+        <div class="card-head">
+          <h2 class="card-title">运行日志</h2>
+          <button class="ghost" id="btn-log">刷新</button>
         </div>
-        <pre id="log-box">(点击“刷新日志”读取)</pre>
+        <pre id="log-box">—</pre>
       </div>
     </div>
 
     <div class="stack">
       <div class="card">
-        <h2>免拔卡推送正式补丁（WL.PATCH）</h2>
-        <input type="file" id="patch-file" accept=".patch,.PATCH,.bin">
-        <div class="row" style="margin-top:4px">
-          <button class="primary" id="btn-push-wl">推送到 WL.PATCH</button>
+        <div class="card-head">
+          <h2 class="card-title">遥控器</h2>
+          <button class="primary" id="btn-enable-remote">⚡ 启用遥控</button>
         </div>
-        <p class="hint">经 USB 原子写入 A:\Z30\WL.PATCH（带 CRC32 校验），推送完成后重启相机生效。</p>
-        <pre id="deploy-box" style="margin-top:10px;max-height:110px">(尚无操作记录)</pre>
+        <div class="dpad-wrap">
+          <div class="dpad">
+            <span></span><button data-key="up">↑</button><span></span>
+            <button data-key="left">←</button><button class="ok-btn" data-key="ok">OK</button><button data-key="right">→</button>
+            <span></span><button data-key="down">↓</button><span></span>
+          </div>
+          <div class="fn-row">
+            <button data-key="menu">MENU <kbd>M</kbd></button>
+            <button data-key="back">i / 返回 <kbd>Esc</kbd></button>
+          </div>
+          <div class="dial-group">
+            <div class="dial-pair">
+              <button data-key="main_left">主 ⟲ <kbd>[</kbd></button>
+              <button data-key="main_right">主 ⟳ <kbd>]</kbd></button>
+            </div>
+            <div class="dial-pair">
+              <button data-key="sub_left">副 ⟲ <kbd>,</kbd></button>
+              <button data-key="sub_right">副 ⟳ <kbd>.</kbd></button>
+            </div>
+          </div>
+        </div>
+        <div class="toolbar">
+          <label class="switch"><input type="checkbox" id="chk-auto-after" checked> 按键后自动刷屏</label>
+        </div>
       </div>
 
       <div class="card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
-          <h2 style="margin:0">菜单遥控（0x9FFC）</h2>
-          <button class="primary" id="btn-enable-remote" title="自动读取加载器 ID、内存构建 TEST.PAT 并推送热加载">⚡ 一键启用遥控</button>
+        <div class="card-head">
+          <h2 class="card-title">更新补丁</h2>
+          <button class="primary" id="btn-push-wl" disabled>推送到 WL.PATCH</button>
         </div>
-        <div class="pad">
-          <span></span><button data-key="up" title="↑ (ArrowUp)">↑</button><span></span>
-          <button data-key="left" title="← (ArrowLeft)">←</button><button class="primary" data-key="ok" title="OK (Enter)">OK</button><button data-key="right" title="→ (ArrowRight)">→</button>
-          <span></span><button data-key="down" title="↓ (ArrowDown)">↓</button><span></span>
-          <button data-key="back" style="grid-column:span 2" title="返回 / i 键 (Esc / Backspace)">返回 / i</button>
-          <button data-key="menu" title="MENU (M)">MENU</button>
-        </div>
-        <div class="dials">
-          <button data-key="main_left" title="主拨轮左 ([)">主拨轮 ⟲</button>
-          <button data-key="main_right" title="主拨轮右 (])">主拨轮 ⟳</button>
-          <button data-key="sub_left" title="副拨轮左 (,)">副拨轮 ⟲</button>
-          <button data-key="sub_right" title="副拨轮右 (.)">副拨轮 ⟳</button>
-        </div>
-        <div class="row" style="margin-top:8px">
-          <label class="toggle"><input type="checkbox" id="chk-auto-after" checked> 按键后自动刷新画面</label>
-        </div>
-        <p class="hint">快捷键：方向键、Enter=OK、Esc/Backspace=返回/i、M=MENU、[ / ]=主拨轮、, / .=副拨轮。</p>
+        <label class="dropzone" id="dropzone" for="patch-file">
+          <span class="fname" id="drop-name">拖入或选择 WL.PATCH</span>
+          <span class="fsize" id="drop-size"></span>
+        </label>
+        <input type="file" id="patch-file" accept=".patch,.PATCH,.bin">
+        <pre id="deploy-box" style="margin-top:10px"></pre>
       </div>
     </div>
   </div>
@@ -509,11 +676,17 @@ const TOKEN = '__TOKEN__';
 const $ = id => document.getElementById(id);
 let busy = false;
 let pollTimer = null;
+let selectedFile = null;
 
 function setStatus(msg, cls = '') {
   const el = $('status');
   el.textContent = msg;
-  el.className = 'status' + (cls ? ' ' + cls : '');
+  el.className = 'toast' + (cls ? ' ' + cls : '');
+}
+
+function setConn(text, ok) {
+  $('transport').textContent = text;
+  $('conn-dot').className = 'dot' + (ok === true ? ' on' : ok === false ? ' err' : '');
 }
 
 async function apiJson(path, opts = {}) {
@@ -527,23 +700,22 @@ async function apiJson(path, opts = {}) {
 async function refreshStatus() {
   try {
     const s = await apiJson('/api/status');
-    $('transport').textContent = s.transport;
+    setConn(s.transport, s.transport !== '未连接');
   } catch (e) {
-    $('transport').textContent = '服务异常';
+    setConn('服务异常', false);
   }
 }
 
 async function refreshFrame(quiet = false) {
   if (busy) return;
   busy = true;
-  if (!quiet) setStatus('正在读取 720×480 UI 图层…');
+  if (!quiet) setStatus('正在读取画面…', 'busy');
   try {
     const resp = await fetch('/api/frame.png?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({error: resp.statusText}));
       throw new Error(err.error || ('HTTP ' + resp.status));
     }
-    const ptr = resp.headers.get('X-Canvas-Ptr') || '';
     const ms = resp.headers.get('X-Elapsed-Ms') || '';
     const blob = await resp.blob();
     const url = URL.createObjectURL(blob);
@@ -551,11 +723,13 @@ async function refreshFrame(quiet = false) {
     if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
     img.src = url;
     img.dataset.url = url;
-    $('canvas-meta').textContent = [ptr, ms ? ms + ' ms' : ''].filter(Boolean).join(' · ');
+    img.classList.add('loaded');
+    $('screen-empty').classList.add('hidden');
+    $('canvas-meta').textContent = ms ? ms + ' ms' : '';
     if (!quiet) setStatus('画面已更新', 'ok');
     await refreshStatus();
   } catch (e) {
-    setStatus('读取画面失败：' + e.message, 'err');
+    setStatus('读取失败：' + e.message, 'err');
     $('chk-poll').checked = false;
     stopPoll();
   } finally {
@@ -564,37 +738,49 @@ async function refreshFrame(quiet = false) {
 }
 
 async function refreshLog() {
-  setStatus('正在读取 WL.LOG…');
+  setStatus('正在读取日志…', 'busy');
   try {
     const data = await apiJson('/api/log');
-    $('log-box').textContent = data.text || '(WL.LOG 为空)';
-    setStatus('WL.LOG 已更新', 'ok');
+    $('log-box').textContent = (data.text || '').trim() || '—';
+    setStatus('日志已更新', 'ok');
     await refreshStatus();
   } catch (e) {
-    setStatus('读取 WL.LOG 失败：' + e.message, 'err');
+    setStatus('读取失败：' + e.message, 'err');
+  }
+}
+
+function selectPatchFile(file) {
+  selectedFile = file || null;
+  if (selectedFile) {
+    $('drop-name').textContent = selectedFile.name;
+    $('drop-size').textContent = (selectedFile.size / 1024).toFixed(1) + ' KB';
+    $('btn-push-wl').disabled = false;
+  } else {
+    $('drop-name').textContent = '拖入或选择 WL.PATCH';
+    $('drop-size').textContent = '';
+    $('btn-push-wl').disabled = true;
   }
 }
 
 async function pushWlPatch() {
-  const input = $('patch-file');
-  if (!input.files || !input.files.length) {
-    setStatus('请先选择一个本地 WL.PATCH 文件', 'err');
-    return;
-  }
-  const file = input.files[0];
-  setStatus(`正在上传 ${file.name} (${file.size} B) → WL.PATCH…`);
+  if (!selectedFile) return;
+  const btn = $('btn-push-wl');
+  btn.disabled = true;
+  setStatus(`正在推送 ${selectedFile.name}…`, 'busy');
   try {
-    const buf = await file.arrayBuffer();
+    const buf = await selectedFile.arrayBuffer();
     const data = await apiJson('/api/push?target=wl-patch&hotload=0', {
       method: 'POST',
       headers: {'Content-Type': 'application/octet-stream'},
       body: buf,
     });
-    $('deploy-box').textContent = JSON.stringify(data, null, 2);
-    setStatus(`已写入 ${data.push.camera_path}，重启相机生效`, 'ok');
+    $('deploy-box').textContent = `已写入 ${data.push.camera_path} (${data.push.size} B, CRC ${data.push.crc32})`;
+    setStatus('推送完成，重启相机生效', 'ok');
     await refreshStatus();
   } catch (e) {
     setStatus('推送失败：' + e.message, 'err');
+  } finally {
+    btn.disabled = !selectedFile;
   }
 }
 
@@ -610,21 +796,20 @@ async function sendKey(action) {
   if (busy) return;
   busy = true;
   setKeyButtonsDisabled(true);
-  setStatus(`正在发送遥控指令：${action}…`);
   try {
     const data = await apiJson('/api/input', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({action}),
     });
-    setStatus(`已执行 ${data.action} (seq=${data.seq}, synth=${data.synth_bits})`, 'ok');
+    setStatus(`已执行 ${data.action}`, 'ok');
     busy = false;
     if ($('chk-auto-after').checked) {
       await new Promise(r => setTimeout(r, 180));
       await refreshFrame(true);
     }
   } catch (e) {
-    setStatus('遥控失败：' + e.message, 'err');
+    setStatus(e.message, 'err');
   } finally {
     busy = false;
     setKeyButtonsDisabled(false);
@@ -655,16 +840,15 @@ async function enableRemote() {
   const btn = $('btn-enable-remote');
   btn.disabled = true;
   setKeyButtonsDisabled(true);
-  setStatus('正在自动构建并热加载遥控模块 (TEST.PAT)…');
+  setStatus('正在启用遥控…', 'busy');
   try {
     const data = await apiJson('/api/enable-remote', {method: 'POST'});
-    $('deploy-box').textContent = JSON.stringify(data, null, 2);
-    const st = data.load_patch ? data.load_patch.status_hex : '?';
-    const base = data.load_patch ? data.load_patch.tail_base : '';
-    setStatus(`遥控模块已就绪 (${data.resident_id}, status=${st}, tail=${base})`, 'ok');
+    btn.className = 'ready';
+    btn.textContent = '✓ 遥控已就绪';
+    setStatus(`遥控已就绪 (${data.resident_id})`, 'ok');
     await refreshStatus();
   } catch (e) {
-    setStatus('一键启用遥控失败：' + e.message, 'err');
+    setStatus('启用失败：' + e.message, 'err');
   } finally {
     busy = false;
     btn.disabled = false;
@@ -672,17 +856,29 @@ async function enableRemote() {
   }
 }
 
+const dz = $('dropzone');
+$('patch-file').onchange = e => selectPatchFile(e.target.files[0]);
+dz.ondragover = e => { e.preventDefault(); dz.classList.add('drag'); };
+dz.ondragleave = () => dz.classList.remove('drag');
+dz.ondrop = e => {
+  e.preventDefault();
+  dz.classList.remove('drag');
+  if (e.dataTransfer.files.length) selectPatchFile(e.dataTransfer.files[0]);
+};
+
 $('btn-enable-remote').onclick = () => enableRemote();
 $('btn-frame').onclick = () => refreshFrame(false);
+$('btn-frame-empty').onclick = () => refreshFrame(false);
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
 $('btn-reconnect').onclick = async () => {
-  setStatus('正在重新连接相机…');
+  setStatus('正在连接…', 'busy');
   try {
     const data = await apiJson('/api/reconnect', {method: 'POST'});
-    $('transport').textContent = data.transport;
-    setStatus('已连接：' + data.transport, 'ok');
+    setConn(data.transport, true);
+    setStatus('已连接', 'ok');
   } catch (e) {
+    setConn('未连接', false);
     setStatus('连接失败：' + e.message, 'err');
   }
 };
