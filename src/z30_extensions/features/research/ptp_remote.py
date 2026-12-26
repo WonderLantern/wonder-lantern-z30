@@ -93,7 +93,7 @@ SIZES = dict(
     handler=128,
     install=96,
     check_dev=128,
-    remote_input=640,
+    remote_input=704,
     set_remote_mode=112,
     remote_touch=320,
 )
@@ -215,19 +215,29 @@ def add(plan):
         movs r8,#{RESULT_DUPLICATE}; movs r10,#0; b ri_send;
 
     ri_do:
-        // Copy 0x18C bytes from the latest slot in the stock input ring 0xC2008EA0
+        // Scan up to 16 slots backward in 0xC2008EA0 for the most recent button/dial packet,
+        // skipping empty slots ([0]==0) and TOUCH_PUSH packets ([0]==1, which zero +0x04..+0x18C).
         {c('r0', INPUT_RING_IDX_ADDR)} ldrb r0,[r0];
+        movs r3,#16;
+        {c('r7', msg_buf)}
+        {c('r8', INPUT_RING_ADDR)}
+        movw r9,#{INPUT_RING_STRIDE};
+    ri_scan:
         subs r0,r0,#1; and r0,r0,#15;
-        movw r1,#{INPUT_RING_STRIDE}; mul r0,r0,r1;
-        {c('r1', INPUT_RING_ADDR)} add r1,r1,r0;
-        {c('r7', msg_buf)} mov r2,r7; movw r3,#{INPUT_COPY_BYTES};
-    ri_copy:
-        ldr r0,[r1],#4; str r0,[r2],#4; subs r3,r3,#4; bne ri_copy;
+        mul r1,r0,r9; add r1,r8,r1;
+        ldr r2,[r1,#0]; cmp r2,#1; bhi ri_found;
+        subs r3,r3,#1; bne ri_scan;
 
-        // Fallback source/hold if the ring was empty
-        ldr r0,[r7,#0]; cmp r0,#0; bne ri_norm;
+        // Ring has only empty or touch slots: zero msg_buf and seed default source/hold.
+        mov r0,r7; movw r1,#{INPUT_COPY_BYTES}; {n(cl.MEMSET)}
         {c('r0', DEFAULT_SOURCE)} str r0,[r7,#0];
         movw r0,#{DEFAULT_HOLD_G0}; str r0,[r7,#4];
+        b ri_norm;
+
+    ri_found:
+        mov r2,r7; movw r3,#{INPUT_COPY_BYTES};
+    ri_copy:
+        ldr r0,[r1],#4; str r0,[r2],#4; subs r3,r3,#4; bne ri_copy;
 
     ri_norm:
         // Neutralize all 4 switch groups: prev=down, changed=pressed=released=0

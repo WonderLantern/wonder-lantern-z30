@@ -402,6 +402,49 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         self.assertEqual(len(env['touch_pushed']), 2)
         self.assertEqual(env['misaligned_calls'], [])
 
+    def test_remote_input_skips_touch_packets_in_shared_ring(self):
+        mu, env, base = self._make_emu(dev_present=True)
+        self._call(mu, base + self.patch.init[0])
+        (state_ptr,) = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        (handler_fn,) = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+
+        # Case 1: slot 0 has a real button packet with a custom hold bit (0x240),
+        # while slots 1..2 are TOUCH_PUSH packets ([0] == 1, zeroed body), idx = 3.
+        btn_slot = bytearray(pr.INPUT_RING_STRIDE)
+        struct.pack_into('<II', btn_slot, 0, pr.DEFAULT_SOURCE, pr.DEFAULT_HOLD_G0 | 0x40)
+        touch_slot = bytearray(pr.INPUT_RING_STRIDE)
+        struct.pack_into('<I', touch_slot, 0, 1)
+        touch_slot[8] = 0
+        touch_slot[9] = 1
+        mu.mem_write(pr.INPUT_RING_ADDR + 0 * pr.INPUT_RING_STRIDE, bytes(btn_slot))
+        mu.mem_write(pr.INPUT_RING_ADDR + 1 * pr.INPUT_RING_STRIDE, bytes(touch_slot))
+        mu.mem_write(pr.INPUT_RING_ADDR + 2 * pr.INPUT_RING_STRIDE, bytes(touch_slot))
+        mu.mem_write(pr.INPUT_RING_IDX_ADDR, bytes([3]))
+
+        code, data = self._run_ptp(mu, env, handler_fn, (100, pr.ACTION_IDS['right']))
+        self.assertEqual(code, px.OK)
+        self.assertEqual(struct.unpack('<2I', data), (pr.RESULT_APPLIED, 3))
+        self.assertEqual(len(env['pushed']), 2)
+        src, g0_down = struct.unpack_from('<II', env['pushed'][0], 0)
+        self.assertEqual(src, pr.DEFAULT_SOURCE)
+        self.assertEqual(g0_down & 0x240, 0x240)
+        self.assertEqual(self._decode_stock(mu, env['pushed'][0]), 0x02)
+
+        # Case 2: all 16 ring slots are TOUCH_PUSH packets ([0] == 1) -> must fall back to DEFAULT_SOURCE.
+        for idx in range(16):
+            mu.mem_write(pr.INPUT_RING_ADDR + idx * pr.INPUT_RING_STRIDE, bytes(touch_slot))
+        mu.mem_write(pr.INPUT_RING_IDX_ADDR, bytes([5]))
+
+        code, data = self._run_ptp(mu, env, handler_fn, (101, pr.ACTION_IDS['ok']))
+        self.assertEqual(code, px.OK)
+        self.assertEqual(struct.unpack('<2I', data), (pr.RESULT_APPLIED, 3))
+        self.assertEqual(len(env['pushed']), 2)
+        src, g0_down = struct.unpack_from('<II', env['pushed'][0], 0)
+        self.assertEqual(src, pr.DEFAULT_SOURCE)
+        self.assertEqual(g0_down & pr.DEFAULT_HOLD_G0, pr.DEFAULT_HOLD_G0)
+        self.assertEqual(self._decode_stock(mu, env['pushed'][0]), 0x1B)
+        self.assertEqual(env['misaligned_calls'], [])
+
 
 if __name__ == '__main__':
     unittest.main()
