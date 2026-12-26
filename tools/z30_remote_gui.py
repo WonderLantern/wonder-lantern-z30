@@ -178,7 +178,7 @@ def make_handler(session: rc.RemoteSession, token: str):
                     info = session.enable_remote(include_frame=True)
                 except (RuntimeError, ValueError, OSError) as exc:
                     msg = str(exc)
-                    needs_trust = '无法核对 TEST.PAT' in msg
+                    needs_trust = isinstance(exc, rc.PreparedCardRequired)
                     self._send_json(
                         200, {'transport': name, 'ready': False, 'needs_trust': needs_trust, 'warning': msg}
                     )
@@ -326,9 +326,10 @@ def main(argv=None):
     )
     try:
         if a.screenshot:
-            png, ptr = session.capture_screen_png()
+            png, ptr = session.capture_screen_png(probe_fast=True)
             a.screenshot.write_bytes(png)
-            print(f'Saved {a.screenshot} ({len(png)} bytes, canvas {ptr:#010x})')
+            source = 'UIFrame' if ptr is None else f'canvas {ptr:#010x}'
+            print(f'Saved {a.screenshot} ({len(png)} bytes, {source})')
             return
         if a.log:
             print(session.read_wl_log(), end='')

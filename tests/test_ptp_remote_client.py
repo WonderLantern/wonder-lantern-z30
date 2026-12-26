@@ -11,6 +11,7 @@ import threading
 import unittest
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
@@ -145,6 +146,33 @@ class TestPngEncoder(unittest.TestCase):
 
 
 class TestRemoteSession(unittest.TestCase):
+    def test_independent_sequences_and_nonzero_wrap(self):
+        fake = FakePtpClient()
+        with (
+            patch.object(rc.time, 'time', return_value=12345),
+            patch.object(rc.secrets, 'randbelow', side_effect=[0xFFFFFFFE, 99]),
+        ):
+            a = rc.RemoteSession(client=fake)
+            b = rc.RemoteSession(client=fake)
+        self.assertEqual(a.send_remote_action('up')['seq'], 0xFFFFFFFF)
+        self.assertEqual(b.send_remote_action('down')['seq'], 100)
+        self.assertEqual(a.send_remote_action('up')['seq'], 1)
+
+    def test_standalone_shots_are_read_only_and_reject_short_frames(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+        self.assertEqual(sess.capture_screen_png(probe_fast=True)[1], fake.canvas_ptr)
+        fake.loaded = True
+        with tempfile.TemporaryDirectory() as tmp:
+            result = rc.run_script(sess, f'shot:{tmp}/probe.png')
+            self.assertIsNone(result[0]['canvas_ptr'])
+        fake.canvas = b'bad'
+        with self.assertRaisesRegex(RuntimeError, 'UI frame'):
+            sess.capture_screen_png(probe_fast=True)
+        self.assertEqual(fake.load_patch_calls, 0)
+        self.assertFalse(fake.uploads)
+        self.assertFalse(fake.remote_calls)
+
     def test_capture_screen_and_reject_bad_ptr(self):
         fake = FakePtpClient()
         sess = rc.RemoteSession(client=fake)
@@ -268,6 +296,16 @@ class TestRemoteSession(unittest.TestCase):
             self.assertEqual(res[3]['result']['action'], 'right')
             self.assertIn('WL.PATCH S=01', res[4]['text'])
 
+    def test_visible_folder_missing_patch_cannot_be_trusted(self):
+        fake = FakePtpClient()
+        session = rc.RemoteSession(client=fake, prepared_test_pat=True)
+        root = struct.pack('<II', 1, 42)
+        folder = bytes(52) + bytes([4]) + 'Z30\0'.encode('utf-16le')
+        with patch.object(fake, 'read_data', side_effect=[(px.OK, item) for item in (root, folder, bytes(4))]):
+            with self.assertRaisesRegex(RuntimeError, '未找到') as caught:
+                session._verify_card_patch_unlocked(0x6926A9DF)
+        self.assertNotIsInstance(caught.exception, rc.PreparedCardRequired)
+
     def test_hidden_card_and_short_frame_do_not_trigger_load(self):
         fake = FakePtpClient()
         sess = rc.RemoteSession(client=fake)
@@ -334,15 +372,19 @@ class TestRemoteSession(unittest.TestCase):
         sess = rc.RemoteSession(client=fake, chunk_size=1024)
         blob = pr.build_patch_bytes(rc.extract_eg(rc.find_stock_source().read_bytes()), 0x6926A9DF)
         read = fake.read_data
+
         def objects(op, params=()):
             if op == 0x1007:
-                return px.OK, struct.pack('<II', 1, 1 if params[-1] == 0xffffffff else 2)
+                return px.OK, struct.pack('<II', 1, 1 if params[-1] == 0xFFFFFFFF else 2)
             if op == 0x1008:
                 name = 'Z30' if params[0] == 1 else 'TEST.PAT'
-                return px.OK, bytes(8) + struct.pack('<I', len(blob)) + bytes(40) + bytes([len(name)+1]) + (name+'\0').encode('utf-16le')
+                return px.OK, bytes(8) + struct.pack('<I', len(blob)) + bytes(40) + bytes([len(name) + 1]) + (
+                    name + '\0'
+                ).encode('utf-16le')
             if op == 0x1009:
                 return px.OK, content
             return read(op, params)
+
         fake.read_data = objects
         content = bytes(len(blob))
         with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):

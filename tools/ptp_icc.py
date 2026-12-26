@@ -341,21 +341,23 @@ class IccPrewarmer:
         """Hand off the prewarmed IccClient to RemoteSession (sharing one bridge)."""
         deadline = time.monotonic() + wait_timeout
         with self._cond:
-            if self._state == 'paused':
-                self._state = 'idle'
-            while self._state == 'warming':
+            # Only the worker opens a bridge, including after a timeout.
+            while True:
+                if self._stop_event.is_set() or self._state == 'paused':
+                    raise RuntimeError('USB prewarm is stopped or paused')
+                if self._in_use:
+                    raise RuntimeError('USB session already in use')
+                if self._client is not None:
+                    client, self._client = self._client, None
+                    self._state = 'idle'
+                    if client.is_alive():
+                        self._in_use = True
+                        return client
+                    self._cond.notify_all()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    break
+                    raise TimeoutError('USB prewarm timed out. Wait for the camera and reconnect.')
                 self._cond.wait(timeout=remaining)
-            client = self._client
-            self._client = None
-            if client is not None and client.is_alive():
-                self._in_use = True
-                self._state = 'idle'
-                return client
-            self._in_use = True
-            return None
 
     def _run(self):
         while not self._stop_event.is_set():

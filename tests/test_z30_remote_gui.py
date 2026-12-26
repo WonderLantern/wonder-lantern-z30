@@ -8,8 +8,10 @@ import io
 import base64
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -101,6 +103,25 @@ class TestWebGui(unittest.TestCase):
         # Wrong query token rejected
         status, _, _ = self._req('GET', '/api/frame.png?token=wrong')
         self.assertEqual(status, 403)
+
+    def test_cli_screenshot_reuses_live_module_without_loading(self):
+        self.fake.loaded = True
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rc, 'RemoteSession', return_value=self.session):
+            path = Path(tmp) / 'frame.png'
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                rg.main(['--screenshot', str(path)])
+            self.assertIn('UIFrame', out.getvalue())
+            self.assertEqual(path.read_bytes(), rc.encode_rgba_png(self.fake.canvas))
+        self.assertFalse(self.fake.uploads)
+        self.assertEqual(self.fake.load_patch_calls, 0)
+
+    def test_trust_prompt_uses_exception_type(self):
+        headers = {'X-Z30-Token': self.token}
+        self.session.reconnect = lambda: self.fake.name
+        for exc, expected in [(rc.PreparedCardRequired('hidden'), True), (RuntimeError('无法核对 TEST.PAT'), False)]:
+            with patch.object(self.session, 'enable_remote', side_effect=exc):
+                _, _, body = self._req('POST', '/api/reconnect', headers=headers)
+                self.assertEqual(json.loads(body)['needs_trust'], expected)
 
     def test_connect_reuses_bundle_without_writes_or_keys(self):
         self.session.reconnect = lambda: self.fake.name

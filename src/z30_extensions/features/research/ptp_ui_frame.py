@@ -24,21 +24,38 @@ def add(plan, remote):
     frame = plan.alloc(bytes(384))
     record = plan.alloc(struct.pack('<7I', OP, 1, 0, 0, frame | 1, idle, idle))
     previous = int(remote['handler'], 16)
-    plan.put(handler, assemble(f"""
+    plan.put(
+        handler,
+        assemble(
+            f"""
         movw r1,#{OP}; cmp r0,r1; bne chain;
         {c('r0', record)} bx lr;
     chain:
         {c('r1', previous)} bx r1;
-    """, handler, 48))
-    plan.put(install, assemble(f"""
+    """,
+            handler,
+            48,
+        ),
+    )
+    plan.put(
+        install,
+        assemble(
+            f"""
         {c('r0', px.DEBUG_STATE_CELL)} ldr r1,[r0]; cbz r1,fail;
         ldr r2,[r1,#{px.S_EXT_HANDLER}]; {c('r3', previous)} cmp r2,r3; bne fail;
         {c('r3', handler | 1)} str r3,[r1,#{px.S_EXT_HANDLER}];
         movs r0,#1; bx lr;
     fail:
         movs r0,#0; bx lr;
-    """, install, 64))
-    plan.put(frame, assemble(f"""
+    """,
+            install,
+            64,
+        ),
+    )
+    plan.put(
+        frame,
+        assemble(
+            f"""
         push {{r4-r8,lr}}; sub sp,#8; mov r4,r1;
         {n(guard)} cmp r0,#1; bne fail;
         {c('r6', SIZE)} {n(px.DATA_CAPACITY)} cmp r0,r6; blo fail;
@@ -58,5 +75,9 @@ def add(plan, remote):
     respond:
         movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(px.RESPOND)}
         movs r0,#0; add sp,#8; pop {{r4-r8,pc}};
-    """, frame, 384))
+    """,
+            frame,
+            384,
+        ),
+    )
     plan.on_load(install)

@@ -61,6 +61,7 @@
 | 安装和换功能 | [图形界面打包教程](docs/gui-tutorial.md) · [命令行打包](docs/command-line.md) · [从源码构建](docs/source-build-tutorial.md) · [离线构建指引](PATCH_GUIDE.md) |
 | 使用功能 | [功能与使用说明](docs/features.md) · [照片 LUT](docs/lut-tutorial.md) · [云创色彩](docs/cloud-color.md) · [快门声音](docs/shutter-sound-tutorial.md) |
 | 解决问题 | [获取支持](SUPPORT.md) · [诊断日志](docs/diagnostic-log.md) · [加载日志代码](docs/card-loader.md) |
+| 开发调试 | [Z30 USB 直连调试、菜单遥控与自动化截图](docs/usb-remote-debug.md) |
 | 参与开发 | [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全政策](SECURITY.md) · [更新日志](CHANGELOG.md) |
 | 了解原理 | [SD 卡加载](docs/card-loader.md) · [构建流程](docs/build.md) · [验证说明](docs/verification.md) · [菜单框架](docs/menu-framework.md) · [z30-sapp](https://github.com/WonderLantern/z30-sapp)（引导区与恢复通道） |
 

@@ -614,7 +614,7 @@ $('btn-reconnect').onclick = async () => {
   setStatus('');
   try {
     let data = await apiJson('/api/reconnect', {method: 'POST'});
-    if (!data.ready && data.needs_trust && confirm('确认卡上是本工具调试包并热加载以启用高速画面与遥控？')) {
+    if (!data.ready && data.needs_trust && confirm('确认卡上是本工具的 TEST.PAT 并热加载？本次服务会记住加载器 ID，无法识别换卡。换卡或更换补丁前请重启服务。')) {
       await apiJson('/api/auto-load', {method: 'POST', headers: {'X-Z30-Auto-Load': 'on'}});
       data = await apiJson('/api/reconnect', {method: 'POST'});
     }

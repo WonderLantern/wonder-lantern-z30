@@ -61,6 +61,7 @@ Screenshots, system security prompts and common problems are in the **[GUI packa
 | Install and change features | [GUI packaging tutorial](docs/gui-tutorial.en.md) · [Command line](docs/command-line.en.md) · [Offline build guide](PATCH_GUIDE.md) (Chinese) |
 | Use the features | [Features and usage](docs/features.en.md) · [Photo LUT](docs/lut-tutorial.md), [Cloud Color](docs/cloud-color.md), [Shutter sound](docs/shutter-sound-tutorial.md) (Chinese) |
 | Solve a problem | [Support](SUPPORT.md) · [Diagnostic log](docs/diagnostic-log.md), [Load log codes](docs/card-loader.md) (Chinese) |
+| Developer tools | [Z30 USB debugging, menu control and scripted screenshots (Chinese)](docs/usb-remote-debug.md) |
 | Contribute | [Contributor guide](CONTRIBUTING.en.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) |
 | See how it works | [SD card loading](docs/card-loader.md) · [Build process](docs/build.md) · [Verification](docs/verification.md) · [Menu framework](docs/menu-framework.md) (Chinese) · [z30-sapp](https://github.com/WonderLantern/z30-sapp) (boot region and recovery path) |
 

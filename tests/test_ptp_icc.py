@@ -8,6 +8,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -186,6 +187,40 @@ class _FakeWarmClient:
 
 
 class PtpIccPrewarmerTests(unittest.TestCase):
+    def test_timeout_does_not_start_a_second_bridge(self):
+        import ptp_remote_client as rc
+
+        entered, release = threading.Event(), threading.Event()
+        created = []
+
+        def factory(match):
+            client = _FakeWarmClient()
+            created.append(client)
+            entered.set()
+            release.wait(2)
+            return client
+
+        pw = ptp_icc.IccPrewarmer(client_factory=factory, retry_delay=0.01)
+        session = rc.RemoteSession(prewarmer=pw)
+        pw.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            take = pw.take_client
+            with (
+                patch.object(pw, 'take_client', side_effect=lambda: take(0.02)),
+                patch.object(z30_ptp_xfer, 'open_usb_client') as direct,
+            ):
+                with self.assertRaises(TimeoutError):
+                    session.reconnect()
+                direct.assert_not_called()
+            release.set()
+            session.reconnect()
+            self.assertIs(session._client, created[0])
+            self.assertEqual(len(created), 1)
+        finally:
+            release.set()
+            session.close()
+
     def test_prewarmer_runs_readonly_probe_hands_off_and_pauses(self):
         created = []
 

@@ -10,6 +10,7 @@ Wi-Fi PTP/IP) and `src/z30_extensions/features/research/ptp_remote.py` (0x9FFC).
 import binascii
 import os
 import re
+import secrets
 import struct
 import sys
 import threading
@@ -50,6 +51,10 @@ LOADER_OK = 1
 ACTION_META = {name: (idx + 1, kind) for idx, (name, kind, _off, _val, _act) in enumerate(pr.ACTIONS)}
 _RESIDENT_ID_RE = re.compile(r'\bR=([0-9A-Fa-f]{8})\b')
 _TRANSPORT_ERRORS = (OSError, EOFError, TimeoutError)
+
+
+class PreparedCardRequired(RuntimeError):
+    """The camera hides the Z30 directory, so the operator must confirm the card."""
 
 
 def encode_rgba_png(rgba: bytes, width: int = UI_WIDTH, height: int = UI_HEIGHT) -> bytes:
@@ -217,7 +222,7 @@ class RemoteSession:
         self._lock = threading.Lock()
         self._client = client
         self._prewarmer = prewarmer
-        self._seq = (int(time.time()) & 0xFFFF) or 1
+        self._seq = secrets.randbelow(0xFFFFFFFF) + 1
         self.prepared_test_pat = prepared_test_pat
         self.trusted_resident = None
         self._remote_loaded: dict | None = None
@@ -225,18 +230,14 @@ class RemoteSession:
     def _ensure_client_unlocked(self):
         if self._client is None:
             if self._prewarmer is not None:
-                warm = self._prewarmer.take_client()
-                if warm is not None:
-                    self._client = warm
-                    return self._client
+                self._client = self._prewarmer.take_client()
+                return self._client
             try:
                 if self.ip:
                     self._client = xfer.PtpIpClient(self.ip, self.port)
                 else:
                     self._client = xfer.open_usb_client(self.match)
             except SystemExit as exc:
-                if self._prewarmer is not None:
-                    self._prewarmer.notify_disconnected()
                 raise RuntimeError(str(exc) or 'Unable to connect to Nikon Z30') from None
         return self._client
 
@@ -250,8 +251,8 @@ class RemoteSession:
         """Close the active session and pause background prewarm to release the camera."""
         with self._lock:
             self._close_unlocked(notify_prewarmer=False)
-        if self._prewarmer is not None:
-            self._prewarmer.pause()
+            if self._prewarmer is not None:
+                self._prewarmer.pause()
 
     def _close_unlocked(self, *, notify_prewarmer: bool = True):
         self._remote_loaded = None
@@ -265,14 +266,13 @@ class RemoteSession:
             self._prewarmer.notify_disconnected()
 
     def reconnect(self) -> str:
-        if self._prewarmer is not None:
-            self._prewarmer.resume()
         with self._lock:
-            # A disconnected ICC bridge exits on device removal. Keep a live
-            # USB session and let the preview probe verify it before reuse.
-            proc = getattr(self._client, 'proc', None)
-            if proc is None or proc.poll() is not None:
-                self._close_unlocked(notify_prewarmer=False)
+            if self._prewarmer is not None:
+                self._prewarmer.resume()
+            if self._client is not None:
+                alive = getattr(self._client, 'is_alive', None)
+                if alive is None or not alive():
+                    self._close_unlocked()
             client = self._ensure_client_unlocked()
             return getattr(client, 'name', 'Z30')
 
@@ -324,11 +324,11 @@ class RemoteSession:
             out.extend(part)
         return bytes(out)
 
-    def capture_screen_png(self) -> tuple[bytes, int | None]:
+    def capture_screen_png(self, *, probe_fast=False) -> tuple[bytes, int | None]:
         with self._lock:
 
             def _do():
-                if self._remote_loaded:
+                if probe_fast or self._remote_loaded:
                     frame = self._probe_frame_unlocked()
                     if frame is not None:
                         return frame, None
@@ -453,8 +453,8 @@ class RemoteSession:
         with self._lock:
 
             def _do():
-                self._seq = ((self._seq + 1) & 0xFFFFFFFF) or 1
                 seq = self._seq
+                self._seq = (seq + 1) & 0xFFFFFFFF or 1
                 client = self._ensure_client_unlocked()
                 code, payload = client.read_data(pr.OP_REMOTE_INPUT, (seq, action_id))
                 if code == 0x2005:
@@ -537,11 +537,13 @@ class RemoteSession:
             return matches[0] if matches else None
 
         folder = child(0xFFFFFFFF, 'Z30')
-        target = folder and child(folder[0], 'TEST.PAT')
-        if not target:
-            if not folder and (self.prepared_test_pat or self.trusted_resident == resident_id):
+        if not folder:
+            if self.prepared_test_pat or self.trusted_resident == resident_id:
                 return
-            raise RuntimeError('无法核对 TEST.PAT。请确认卡上是本工具调试包，勾选自动热加载后重新连接')
+            raise PreparedCardRequired('相机隐藏了 Z30 目录，无法核对 TEST.PAT')
+        target = child(folder[0], 'TEST.PAT')
+        if target is None:
+            raise RuntimeError('Z30 目录中未找到 TEST.PAT')
         eg = extract_eg(find_stock_source(self.source).read_bytes())
         expected = pr.build_patch_bytes(eg, resident_id)
         if target[1] == len(expected):
@@ -601,7 +603,7 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
         elif kind == 'shot':
             arg.parent.mkdir(parents=True, exist_ok=True)
             t0 = time.monotonic()
-            png, ptr = session.capture_screen_png()
+            png, ptr = session.capture_screen_png(probe_fast=True)
             arg.write_bytes(png)
             results.append(
                 {
