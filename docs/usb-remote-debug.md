@@ -4,6 +4,8 @@
 
 本工具用于在**不反复拔插 SD 卡、不依赖手机录屏**的前提下，通过 USB（macOS ImageCaptureCore / Windows WPD）或 Wi-Fi PTP/IP 直接查看尼康 Z30 的菜单画面（720×480 RGBA UI 图层）、读取 `A:\Z30\WL.LOG`、遥控机身导航按键与拨轮，并在人工确认后经 USB 推送新的 `WL.PATCH` 卡补丁。
 
+除人工交互调试外，本工具也适合用于 **AI 辅助自动开发与实机验证**：相机经 USB 接入电脑后，自动化脚本或 AI 开发助手可直接通过命令行（`--script` / `--screenshot` / `--key` / `--log`）操作相机菜单、抓取实时 UI 截图并核对运行日志，补齐从“改代码 → 离线测试”到“直连真机自动验证新功能”的闭环。
+
 主要组成：
 - `src/z30_extensions/features/research/ptp_remote.py`：相机端独立热加载模块（`0x9FFC RemoteInput`，0 条 ROM 改动）。
 - `tools/ptp_remote_client.py`：线程安全的 PTP 会话客户端、PNG 编码器与两阶段预校验批处理执行器。
