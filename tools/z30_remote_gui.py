@@ -107,8 +107,33 @@ def make_handler(session: rc.RemoteSession, token: str):
                         'state': session.connection_state(),
                         'transport': session.transport_name(),
                         'auto_load': session.prepared_test_pat or session.trusted_resident is not None,
+                        'liveview': session.liveview_active(),
                     },
                 )
+                return
+
+            if parsed.path == '/api/liveview.jpg':
+                if not self._require_token(allow_query=True, query=parsed.query):
+                    return
+                t0 = time.monotonic()
+                try:
+                    jpg = session.capture_liveview_jpeg()
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                if jpg is None:
+                    self.send_response(204)
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    return
+                ms = int((time.monotonic() - t0) * 1000)
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Content-Length', str(len(jpg)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Elapsed-Ms', str(ms))
+                self.end_headers()
+                self.wfile.write(jpg)
                 return
 
             if parsed.path == '/api/frame.png':
@@ -161,6 +186,19 @@ def make_handler(session: rc.RemoteSession, token: str):
                     self._send_json(500, {'error': str(exc)})
                     return
                 self._send_json(200, {'auto_load': value == 'on'})
+                return
+
+            if parsed.path == '/api/liveview':
+                value = self.headers.get('X-Z30-LiveView')
+                if value not in ('on', 'off'):
+                    self._send_json(400, {'error': 'Expected on or off'})
+                    return
+                try:
+                    info = session.start_liveview() if value == 'on' else session.stop_liveview()
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
                 return
 
             if parsed.path == '/api/disconnect':

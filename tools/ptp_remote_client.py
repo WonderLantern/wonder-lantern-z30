@@ -47,9 +47,31 @@ READ_MEM_CHUNK = 0x40000
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 LOADER_OK = 1
 
+# Stock Nikon PTP LiveView operations (work natively over macOS ICC USB)
+OP_START_LIVEVIEW = 0x9201
+OP_END_LIVEVIEW = 0x9202
+OP_GET_LIVEVIEW_IMAGE = 0x9203
+PTP_ACCESS_DENIED = 0x200F
+PTP_DEVICE_BUSY = 0x2019
+PTP_INVALID_STATUS = 0xA004
+PTP_NOT_IN_LIVEVIEW = 0xA00B
+
 ACTION_META = {name: (idx + 1, kind) for idx, (name, kind, _off, _val, _act) in enumerate(pr.ACTIONS)}
 _RESIDENT_ID_RE = re.compile(r'\bR=([0-9A-Fa-f]{8})\b')
 _TRANSPORT_ERRORS = (OSError, EOFError, TimeoutError)
+
+
+def extract_liveview_jpeg(data: bytes) -> bytes | None:
+    """Extract the embedded JPEG frame from a stock 0x9203 GetLiveViewImage payload."""
+    if not data:
+        return None
+    start = data.find(b'\xff\xd8\xff')
+    if start < 0:
+        return None
+    end = data.rfind(b'\xff\xd9')
+    if end <= start:
+        return None
+    return data[start : end + 2]
 
 
 def encode_rgba_png(rgba: bytes, width: int = UI_WIDTH, height: int = UI_HEIGHT) -> bytes:
@@ -221,6 +243,7 @@ class RemoteSession:
         self.prepared_test_pat = prepared_test_pat
         self.trusted_resident = None
         self._remote_loaded: dict | None = None
+        self._liveview_active = False
 
     def _ensure_client_unlocked(self):
         if self._client is None:
@@ -255,6 +278,12 @@ class RemoteSession:
 
     def _close_unlocked(self, *, notify_prewarmer: bool = True):
         self._remote_loaded = None
+        if self._liveview_active and self._client is not None:
+            try:
+                self._client.no_data(OP_END_LIVEVIEW, ())
+            except Exception:
+                pass
+        self._liveview_active = False
         if self._client is not None:
             try:
                 if hasattr(self._client, 'close'):
@@ -549,6 +578,58 @@ class RemoteSession:
             if code == px.OK and data == expected:
                 return
         raise RuntimeError('TEST.PAT 与本工具不匹配，已保留原文件')
+
+    def liveview_active(self) -> bool:
+        with self._lock:
+            return self._liveview_active
+
+    def start_liveview(self) -> dict:
+        with self._lock:
+
+            def _do():
+                client = self._ensure_client_unlocked()
+                code = client.no_data(OP_START_LIVEVIEW, ())
+                if code == PTP_ACCESS_DENIED:
+                    self._liveview_active = False
+                    raise RuntimeError('当前驱动未开启远程取景权限 (0x200F)；macOS USB 可原生使用')
+                if code not in (px.OK, PTP_INVALID_STATUS):
+                    self._liveview_active = False
+                    raise RuntimeError(f'StartLiveView failed: {code:#06x}')
+                self._liveview_active = True
+                return {'liveview': True}
+
+            return self._run_io(_do)
+
+    def stop_liveview(self) -> dict:
+        with self._lock:
+
+            def _do():
+                if self._client is not None:
+                    code = self._client.no_data(OP_END_LIVEVIEW, ())
+                    if code not in (px.OK, PTP_NOT_IN_LIVEVIEW, PTP_INVALID_STATUS):
+                        self._liveview_active = False
+                        raise RuntimeError(f'EndLiveView failed: {code:#06x}')
+                self._liveview_active = False
+                return {'liveview': False}
+
+            return self._run_io(_do)
+
+    def capture_liveview_jpeg(self) -> bytes | None:
+        with self._lock:
+
+            def _do():
+                client = self._ensure_client_unlocked()
+                code, data = client.read_data(OP_GET_LIVEVIEW_IMAGE, ())
+                if code == PTP_ACCESS_DENIED:
+                    self._liveview_active = False
+                    raise RuntimeError('当前驱动未开启远程取景权限 (0x200F)')
+                if code in (PTP_NOT_IN_LIVEVIEW, PTP_DEVICE_BUSY, PTP_INVALID_STATUS):
+                    return None
+                if code != px.OK:
+                    raise RuntimeError(f'GetLiveViewImage failed: {code:#06x}')
+                return extract_liveview_jpeg(data)
+
+            return self._run_io(_do)
 
     def enable_remote(self, *, include_frame=False) -> dict:
         """Reuse the live bundle or load a verified/prepared card. Never upload."""

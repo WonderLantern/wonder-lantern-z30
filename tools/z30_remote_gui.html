@@ -96,7 +96,15 @@
     aspect-ratio: 3 / 2;
     display: flex; align-items: center; justify-content: center;
   }
-  #lcd { width: 100%; height: 100%; object-fit: contain; display: none; }
+  #lv {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: contain; display: none; z-index: 1;
+  }
+  #lv.loaded { display: block; }
+  #lcd {
+    position: relative; z-index: 2;
+    width: 100%; height: 100%; object-fit: contain; display: none;
+  }
   #lcd.loaded { display: block; }
   .screen-empty {
     display: flex; flex-direction: column; align-items: center; gap: 10px;
@@ -224,10 +232,12 @@
           <h2 class="card-title">相机画面</h2>
           <div class="header-right">
             <span class="meta" id="canvas-meta"></span>
+            <button class="ghost" id="btn-liveview" style="display:none">实时取景</button>
             <a class="btn ghost" id="btn-save" href="/api/frame.png?token=__TOKEN__" download="z30-ui.png" style="display:none">保存 PNG</a>
           </div>
         </div>
         <div class="screen-box">
+          <img id="lv" alt="">
           <img id="lcd" alt="Nikon Z30">
           <div class="screen-empty" id="screen-empty">
             <button class="primary" id="btn-frame-empty">连接相机</button>
@@ -294,6 +304,8 @@ const TOKEN = '__TOKEN__';
 const $ = id => document.getElementById(id);
 let busy = false;
 let ready = false;
+let uiAvailable = false;
+let liveviewOn = false;
 let pendingKey = null;
 let reading = false;
 let pollTimer = null;
@@ -400,6 +412,33 @@ function formatFps(ms) {
   return fps > 0 ? fps.toFixed(1) + ' FPS' : '';
 }
 
+function showLiveView(url, ms) {
+  const img = $('lv');
+  if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+  img.src = url;
+  img.dataset.url = url;
+  img.classList.add('loaded');
+  $('screen-empty').classList.add('hidden');
+  if (!uiAvailable) $('canvas-meta').textContent = formatFps(ms);
+}
+
+function hideLiveView() {
+  const img = $('lv');
+  if (img.dataset.url) {
+    URL.revokeObjectURL(img.dataset.url);
+    img.dataset.url = '';
+  }
+  img.removeAttribute('src');
+  img.classList.remove('loaded');
+}
+
+function setLiveViewBtn(on) {
+  liveviewOn = on;
+  const btn = $('btn-liveview');
+  btn.className = on ? 'ready' : 'ghost';
+  btn.textContent = on ? '关闭取景' : '实时取景';
+}
+
 function showFrame(url, ms) {
   const img = $('lcd');
   if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
@@ -413,25 +452,54 @@ function showFrame(url, ms) {
 
 async function refreshFrame(quiet = false) {
   if (busy) return;
+  if (!uiAvailable && !liveviewOn) return;
   busy = true;
   reading = true;
   const epoch = connectionEpoch;
   if (!quiet) setStatus('正在读取画面…', 'busy');
   try {
-    const resp = await fetch('/api/frame.png?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
-    if (!resp.ok) {
-      const err = await resp.json().catch(() => ({error: resp.statusText}));
-      throw new Error(err.error || ('HTTP ' + resp.status));
+    if (liveviewOn) {
+      const lvResp = await fetch('/api/liveview.jpg?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
+      if (epoch !== connectionEpoch) return;
+      if (lvResp.status === 204) {
+        hideLiveView();
+      } else if (lvResp.ok) {
+        const lvMs = lvResp.headers.get('X-Elapsed-Ms') || '';
+        const lvBlob = await lvResp.blob();
+        if (epoch !== connectionEpoch) return;
+        showLiveView(URL.createObjectURL(lvBlob), lvMs);
+      } else {
+        const err = await lvResp.json().catch(() => ({error: lvResp.statusText}));
+        throw new Error(err.error || ('HTTP ' + lvResp.status));
+      }
     }
-    const ms = resp.headers.get('X-Elapsed-Ms') || '';
-    const blob = await resp.blob();
-    if (epoch !== connectionEpoch) return;
-    const url = URL.createObjectURL(blob);
-    showFrame(url, ms);
-    if (ready && resp.headers.has('X-Canvas-Ptr')) {
-      ready = false;
-      setKeyButtonsDisabled(true);
-      $('remote-state').textContent = '基础模式，请重新连接';
+    if (uiAvailable) {
+      const resp = await fetch('/api/frame.png?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({error: resp.statusText}));
+        const msg = err.error || ('HTTP ' + resp.status);
+        if (/ReadMem.*0x2005|0x9ffd/i.test(msg)) {
+          uiAvailable = false;
+          if (!liveviewOn) setStatus('当前卡未开启菜单读取，可点击「实时取景」查看取景画面', 'busy');
+          return;
+        }
+        if (liveviewOn) {
+          uiAvailable = false;
+        } else {
+          throw new Error(msg);
+        }
+      } else {
+        const ms = resp.headers.get('X-Elapsed-Ms') || '';
+        const blob = await resp.blob();
+        if (epoch !== connectionEpoch) return;
+        const url = URL.createObjectURL(blob);
+        showFrame(url, ms);
+        if (ready && resp.headers.has('X-Canvas-Ptr')) {
+          ready = false;
+          setKeyButtonsDisabled(true);
+          $('remote-state').textContent = '基础模式，请重新连接';
+        }
+      }
     }
     if (!quiet) setStatus('画面已更新', 'ok');
   } catch (e) {
@@ -439,6 +507,10 @@ async function refreshFrame(quiet = false) {
     setStatus(friendlyError(e.message), 'err');
     pendingKey = null;
     ready = false;
+    uiAvailable = false;
+    setLiveViewBtn(false);
+    hideLiveView();
+    $('btn-liveview').style.display = 'none';
     setKeyButtonsDisabled(true);
     pollStopped = true;
     $('remote-state').textContent = '连接已断开';
@@ -514,11 +586,13 @@ function stopPoll() {
 function schedulePoll() {
   stopPoll();
   if (pollStopped || $('btn-reconnect').disabled) return;
+  if (!uiAvailable && !liveviewOn) return;
+  const interval = liveviewOn ? (uiAvailable ? 20 : 16) : (ready ? 20 : 2500);
   pollTimer = setTimeout(async () => {
     if (pollStopped) return;
     if (!busy) await refreshFrame(true);
     schedulePoll();
-  }, ready ? 20 : 2500);
+  }, interval);
 }
 
 function setKeyButtonsDisabled(flag) {
@@ -595,11 +669,45 @@ dz.ondrop = e => {
 $('btn-frame-empty').onclick = () => $('btn-reconnect').click();
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
+$('btn-liveview').onclick = async () => {
+  if (busy && !reading) return;
+  const next = !liveviewOn;
+  stopPoll();
+  const btn = $('btn-liveview');
+  btn.disabled = true;
+  setStatus(next ? '正在开启实时取景…' : '正在关闭实时取景…', 'busy');
+  try {
+    await apiJson('/api/liveview', {
+      method: 'POST',
+      headers: {'X-Z30-LiveView': next ? 'on' : 'off'},
+    });
+    setLiveViewBtn(next);
+    frameTimes = [];
+    if (!next) {
+      hideLiveView();
+      setStatus('实时取景已关闭', 'ok');
+    } else {
+      pollStopped = false;
+      setStatus('实时取景已开启', 'ok');
+      await refreshFrame(true);
+    }
+  } catch (e) {
+    setLiveViewBtn(false);
+    hideLiveView();
+    setStatus(friendlyError(e.message), 'err');
+  } finally {
+    btn.disabled = false;
+    schedulePoll();
+  }
+};
 $('btn-reconnect').onclick = async () => {
   if (busy && !reading) return;
   stopPoll();
   pendingKey = null;
   ready = false;
+  uiAvailable = false;
+  setLiveViewBtn(false);
+  hideLiveView();
   setKeyButtonsDisabled(true);
   let connected = false;
   connectionEpoch++;
@@ -621,7 +729,9 @@ $('btn-reconnect').onclick = async () => {
     connected = true;
     pollStopped = false;
     ready = data.ready;
+    uiAvailable = true;
     setConnState('connected', data.transport);
+    $('btn-liveview').style.display = '';
     $('remote-state').textContent = ready ? '高速预览 · 遥控就绪' : '基础模式';
     if (!ready) setStatus(friendlyError(data.warning), 'err');
     setKeyButtonsDisabled(!ready);
@@ -629,6 +739,7 @@ $('btn-reconnect').onclick = async () => {
     else await refreshFrame(true);
   } catch (e) {
     setConnState('err', '未连接');
+    $('btn-liveview').style.display = 'none';
     $('remote-state').textContent = '未连接';
     setStatus(friendlyError(e.message), 'err');
   } finally {
@@ -643,6 +754,10 @@ $('btn-disconnect').onclick = async () => {
   stopPoll();
   pendingKey = null;
   ready = false;
+  uiAvailable = false;
+  setLiveViewBtn(false);
+  hideLiveView();
+  $('btn-liveview').style.display = 'none';
   pollStopped = true;
   connectionEpoch++;
   setKeyButtonsDisabled(true);
