@@ -59,7 +59,7 @@ PRESET_LABELS_EN = {
     'net-priority': 'Network priority menu: Default (stock) / High (26-30) / Aggressive (25-29) for the Wi-Fi / remote (PTP-IP) tasks, set at run time, still below live view, AF, detection, recording; flashed EG only',
     'battery-percent': 'Experimental: battery icon with the charge in percent in photo live view (red at 20% and below); always on; not in full',
     'photo-lut': 'Direct-capture 3D LUT (DLTP v5 .YF4, 64 MiB in memory) applied before JPEG encoding with MIPU live-view preview, 16 card slots (Z30/LUT/LUT01..16.YF4, custom names, Fn+dial switch); included in full',
-    'color-five-ui': 'Experimental five-tile Cloud Color and Photo LUT picker (CLI only)',
+    'color-five-ui': 'Five-tile Cloud Color and Photo LUT picker with flower previews on the SD card (auto-included in GUI patch builds with photo-lut; opt-in on CLI)',
     'imenu-page2': 'A second page of 12 cells for the photo i menu (24 in all); up on the top row or down on the bottom row flips the page, in the i menu and in custom setting f1, saved in Z30/WL.CFG; without the card the i menu is stock; included in full',
     'nef-menu': 'Experimental: choose NEF compression (lossless/compressed/uncompressed) in the extension menu, saved to WL-NEF.CFG; included in full, all three choices confirmed on the camera',
     'date-stamp': 'Film-style date stamp on JPEGs, five formats, four colors and an optional glow, turned for portrait, off by default; included in full',
@@ -463,17 +463,90 @@ def available_mods(base):
     return found
 
 
+def _gui_patch_presets(presets):
+    """GUI card patches with photo-lut (including full) automatically include color-five-ui."""
+    chosen = [presets] if isinstance(presets, str) else list(presets)
+    if not chosen:
+        return chosen
+    _, features = resolve_presets(chosen)
+    if 'photo-lut' in features and 'color-five-ui' not in chosen:
+        chosen.append('color-five-ui')
+    return chosen
+
+
+def _write_slot_with_preview(target_yf4: Path, target_png: Path, write_temp_yf4):
+    """Write a recipe YF4 and its flower preview PNG via sibling temp files, rolling back if step 2 fails."""
+    from tempfile import NamedTemporaryFile
+    from .host import color_previews
+
+    target_yf4.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=target_yf4.parent, prefix='.tmp_', suffix='.YF4', delete=False) as tf:
+        tmp_yf4 = Path(tf.name)
+    tmp_png = None
+    backup_yf4 = None
+    yf4_replaced = False
+    try:
+        res = write_temp_yf4(tmp_yf4)
+        png_data = color_previews.render(tmp_yf4)
+        with NamedTemporaryFile(dir=target_png.parent, prefix='.tmp_', suffix='.PNG', delete=False) as pf:
+            tmp_png = Path(pf.name)
+        tmp_png.write_bytes(png_data)
+        if tmp_png.read_bytes() != png_data:
+            raise OSError(f'Failed to verify {target_png.name}')
+        if target_yf4.is_file():
+            with NamedTemporaryFile(dir=target_yf4.parent, prefix='.bak_', suffix='.YF4', delete=False) as bf:
+                backup_yf4 = Path(bf.name)
+            backup_yf4.unlink()
+            target_yf4.replace(backup_yf4)
+        tmp_yf4.replace(target_yf4)
+        yf4_replaced = True
+        tmp_png.replace(target_png)
+        if backup_yf4 is not None:
+            backup_yf4.unlink(missing_ok=True)
+            backup_yf4 = None
+        return res
+    except Exception:
+        if yf4_replaced:
+            if backup_yf4 is not None and backup_yf4.is_file():
+                try:
+                    backup_yf4.replace(target_yf4)
+                except OSError:
+                    pass
+            else:
+                target_yf4.unlink(missing_ok=True)
+        elif backup_yf4 is not None and backup_yf4.is_file() and not target_yf4.exists():
+            try:
+                backup_yf4.replace(target_yf4)
+            except OSError:
+                pass
+        raise
+    finally:
+        tmp_yf4.unlink(missing_ok=True)
+        if tmp_png is not None:
+            tmp_png.unlink(missing_ok=True)
+        if backup_yf4 is not None and target_yf4.exists():
+            backup_yf4.unlink(missing_ok=True)
+
+
 def run_build(mode, source, presets, output, overwrite=False, mods=()):
     """Build and describe the result for the page; raises ValueError/OSError on failure."""
+    from .host import color_previews
+
     # GUI kits always put the extension menu in the eighth menu tab (with its status page).
+    build_presets = _gui_patch_presets(presets) if mode == 'patch' else presets
     kwargs = dict(patch_only=mode == 'patch', loader_only=mode == 'loader',
                   menu_tab=True, rebuild_resident=mode == 'patch')
     if overwrite:
         kwargs['overwrite'] = True
     if mods and mode != 'loader':
         kwargs['mods'] = list(mods)
-    kit = card.write_kit(source, presets, output, **kwargs)
-    return dict(kind=mode, folder=str(output), files=[str(p) for p in kit['written']],
+    kit = card.write_kit(source, build_presets, output, **kwargs)
+    written = list(kit['written'])
+    if mode == 'patch' and 'color-five-ui' in resolve_presets(build_presets)[1]:
+        z30_dir = Path(output) / 'Z30'
+        for rel in color_previews.backfill_missing(z30_dir):
+            written.append(z30_dir / rel)
+    return dict(kind=mode, folder=str(output), files=[str(p) for p in written],
                 resident_from=kit['resident_from'],
                 sha256=kit['resident_sha256'], resident_id=f'{kit["resident"].identity:#010x}',
                 patch=str(output / card.PATCH_PATH), patch_bytes=kit['patch_bytes'],
@@ -540,7 +613,8 @@ class Api:
         if not chosen:
             return dict(ok=True, presets=[], features=[])
         try:
-            return dict(ok=True, presets=chosen, features=resolve_presets(chosen)[1])
+            effective = _gui_patch_presets(chosen)
+            return dict(ok=True, presets=effective, features=resolve_presets(effective)[1])
         except ValueError as error:
             return dict(ok=False, error=str(error))
 
@@ -683,7 +757,12 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            res = service.convert_np3_to_yf4(builtin_np3.resolve(np3_path), target, title=(title or '').strip())
+            resolved_np3 = builtin_np3.resolve(np3_path)
+            res = _write_slot_with_preview(
+                target,
+                target.with_suffix('.PNG'),
+                lambda tmp: service.convert_np3_to_yf4(resolved_np3, tmp, title=(title or '').strip()),
+            )
         except Exception as error:
             return dict(ok=False, key='np3_failed', detail=str(error))
         finally:
@@ -715,14 +794,20 @@ class Api:
         names = [card.np3_slot_filename(idx)]
         if idx <= 9:
             names += [f'B{idx}.YF4', f'C{idx}.YF4']
+        png_path = root / f'B{idx:02}.PNG'
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='busy', np3_slots=[])
         try:
             for name in names:
                 p = root / name
                 if p.is_file():
                     p.unlink()
                     break
+            png_path.unlink(missing_ok=True)
         except OSError as error:
             return dict(ok=False, key='np3_failed', detail=str(error))
+        finally:
+            self._busy.release()
         return dict(ok=True, np3_slots=card.inspect_np3_slots(Path(folder)))
 
     def preview_lut(self, kind, ref):
@@ -764,8 +849,12 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            res = photo_lut.build_yf4_file(
-                cube_path, target, title=(title or '').strip() or None, precise=precise,
+            res = _write_slot_with_preview(
+                target,
+                target.with_suffix('.PNG'),
+                lambda tmp: photo_lut.build_yf4_file(
+                    cube_path, tmp, title=(title or '').strip() or None, precise=precise,
+                ),
             )
         except (ImportError, ValueError, OSError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))
@@ -806,8 +895,12 @@ class Api:
         try:
             cube_text = builtin_luts.read_preset_cube_text(preset['id'])
             final_title = (title or '').strip() or preset['title']
-            res = photo_lut.build_dltp_from_cube_text(
-                cube_text, target, title=final_title, source=f'builtin:{preset["id"]}', precise=precise,
+            res = _write_slot_with_preview(
+                target,
+                target.with_suffix('.PNG'),
+                lambda tmp: photo_lut.build_dltp_from_cube_text(
+                    cube_text, tmp, title=final_title, source=f'builtin:{preset["id"]}', precise=precise,
+                ),
             )
         except (ImportError, ValueError, OSError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))

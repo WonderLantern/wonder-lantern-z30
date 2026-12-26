@@ -34,7 +34,7 @@ You flash the loader firmware **once**. After that, every feature lives in `Z30/
 
 What each feature does, its limits, where it is in the menus and how far it is verified: **[Features and usage](docs/features.en.md)**.
 
-The [five-tile Cloud Color and Photo LUT picker](docs/color-five-ui.md) is an experimental card option. At startup it reads flower PNGs alongside the recipes. You can update previews independently of the patch. It is excluded from `full` by default.
+The [five-tile Cloud Color and Photo LUT picker](docs/color-five-ui.md) is automatically included in GUI card patch builds whenever Photo LUT (including `full`) is selected, backfilling missing flower preview PNGs on existing cards and keeping per-slot PNGs in sync on import/delete without rebuilding `WL.PATCH`. On the CLI it remains opt-in (`--preset color-five-ui`, excluded from standalone CLI `full`).
 
 ## Quick start
 

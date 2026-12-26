@@ -78,6 +78,59 @@ class ColorFiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unsupported'):
                 list(previews.sidecars(root))
 
+    def test_monochrome_zero_hs01_and_corrupt_hs01(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bw = bytearray(1024)
+            bw[0:4] = b'ZYF4'
+            bw[96:100] = b'MP01'
+            # Monochrome LUTs write an all-zero HS01 block (no HSL adjustment).
+            bw[512:516] = b'RG01'
+            p_bw = root / 'LUT01.YF4'
+            p_bw.write_bytes(bw)
+            png = previews.render(p_bw)
+            self.assertLess(len(png), previews.PNG_CAPACITY)
+            self.assertEqual(png[37:41], b'IDAT')
+
+            # Corrupted non-zero HS01 without magic must still be rejected.
+            bad = bytearray(bw)
+            bad[240:244] = b'XXXX'
+            p_bad = root / 'LUT02.YF4'
+            p_bad.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, 'Unsupported'):
+                previews.render(p_bad)
+
+    def test_backfill_missing_legacy_sparse_and_existing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Empty card returns [] without error.
+            self.assertEqual(previews.backfill_missing(root), [])
+
+            np3 = root / 'NP3'
+            lut = root / 'LUT'
+            np3.mkdir()
+            lut.mkdir()
+            # Legacy B1.YF4, C2.YF4 (512B old format -> skipped), canonical B03.YF4 with pre-existing PNG,
+            # and legacy LUT1.YF4.
+            valid = bytearray(1024)
+            for off, tag in ((0, b'ZYF4'), (96, b'MP01'), (240, b'HS01'), (512, b'RG01')):
+                valid[off : off + len(tag)] = tag
+            (np3 / 'B1.YF4').write_bytes(valid)
+            (np3 / 'C2.YF4').write_bytes(b'ZYF4' + bytes(508))  # unsupported 512B legacy -> skip cleanly
+            (np3 / 'B03.YF4').write_bytes(valid)
+            existing_png = previews.render()
+            (np3 / 'B03.PNG').write_bytes(existing_png)
+            (lut / 'LUT1.YF4').write_bytes(valid)
+
+            created = previews.backfill_missing(root)
+            self.assertEqual(created, [Path('NP3/B01.PNG'), Path('LUT/LUT01.PNG')])
+            self.assertTrue((np3 / 'B01.PNG').is_file())
+            self.assertFalse((np3 / 'B02.PNG').exists())
+            self.assertEqual((np3 / 'B03.PNG').read_bytes(), existing_png)  # existing PNG preserved
+            self.assertTrue((lut / 'LUT01.PNG').is_file())
+            # Second run is a no-op.
+            self.assertEqual(previews.backfill_missing(root), [])
+
 
 try:
     from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE

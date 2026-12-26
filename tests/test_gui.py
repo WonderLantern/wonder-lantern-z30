@@ -354,7 +354,12 @@ class GuiHelperTests(unittest.TestCase):
             def fake_build_yf4(cube_path, out_path, title=None, *, precise):
                 out_path = Path(out_path)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
-                out_path.write_bytes(b'ZYF4' + bytes(76))
+                hdr = bytearray(1024)
+                hdr[0:4] = b'ZYF4'
+                hdr[96:100] = b'MP01'
+                hdr[240:244] = b'HS01'
+                hdr[512:516] = b'RG01'
+                out_path.write_bytes(bytes(hdr))
                 return dict(source=str(cube_path), output=str(out_path), source_size=17,
                             bytes=67109376, payload_sha256='a' * 64, mipu=dict(flags=1))
 
@@ -364,6 +369,7 @@ class GuiHelperTests(unittest.TestCase):
                 self.assertTrue(r_lut['ok'])
                 self.assertEqual(r_lut['rel'], 'Z30/LUT/LUT02.YF4')
                 self.assertTrue((card_dir / 'Z30' / 'LUT' / 'LUT02.YF4').is_file())
+                self.assertTrue((card_dir / 'Z30' / 'LUT' / 'LUT02.PNG').is_file())
                 # Refuse overwrite when overwrite=False
                 r_dup = api.convert_lut(str(cube), str(card_dir), 2, title='Warm', overwrite=False)
                 self.assertFalse(r_dup['ok'])
@@ -442,9 +448,12 @@ class GuiHelperTests(unittest.TestCase):
                 size, _ = photo_lut.parse_cube_text(cube_text)
                 out_path = Path(out_path)
                 out_path.parent.mkdir(parents=True, exist_ok=True)
-                hdr = bytearray(80)
+                hdr = bytearray(1024)
                 hdr[0:4] = b'ZYF4'
                 hdr[48:80] = (title or '').encode('ascii', 'replace')[:32].ljust(32, b'\0')
+                hdr[96:100] = b'MP01'
+                hdr[240:244] = b'HS01'
+                hdr[512:516] = b'RG01'
                 out_path.write_bytes(bytes(hdr))
                 return dict(source=source, output=str(out_path), source_size=size,
                             bytes=photo_lut.YF4_FILE_BYTES, payload_sha256='b' * 64, mipu=dict(flags=1))
@@ -454,6 +463,7 @@ class GuiHelperTests(unittest.TestCase):
                 self.assertFalse(convert.call_args.kwargs['precise'])
                 self.assertTrue(r1['ok'])
                 self.assertEqual(r1['rel'], 'Z30/LUT/LUT01.YF4')
+                self.assertTrue((root / 'Z30' / 'LUT' / 'LUT01.PNG').is_file())
                 self.assertEqual(r1['source_size'], 33)
                 self.assertEqual(r1['title'], 'Fuji Classic Neg')
 
@@ -507,6 +517,83 @@ class GuiHelperTests(unittest.TestCase):
                 self.assertTrue(card.needs_fat32_pat(root))
                 (root / card.PAT_PATH).unlink()
                 self.assertFalse(card.needs_fat32_pat(root))
+
+    def test_gui_color_five_ui_auto_include_backfill_and_rollback(self):
+        from z30_extensions.host import color_previews
+
+        api = gui.Api()
+        # Resolve auto-includes color-five-ui (and imenu-page2) whenever photo-lut is active.
+        r_full = api.resolve({'full': True})
+        self.assertTrue(r_full['ok'])
+        self.assertIn('color-five-ui', r_full['features'])
+        r_lut = api.resolve({'photo-lut': True})
+        self.assertTrue(r_lut['ok'])
+        self.assertIn('color-five-ui', r_lut['features'])
+        self.assertIn('imenu-page2', r_lut['features'])
+        r_other = api.resolve({'focal-length': True})
+        self.assertTrue(r_other['ok'])
+        self.assertNotIn('color-five-ui', r_other['features'])
+
+        # run_build('patch', ...) auto-includes color-five-ui and backfills missing PNGs; loader does not.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            z30 = root / 'Z30'
+            np3 = z30 / 'NP3'
+            np3.mkdir(parents=True)
+            (z30 / 'WL.PATCH').write_bytes(b'PATCH_BYTES_FIXED')
+            valid = bytearray(1024)
+            for off, tag in ((0, b'ZYF4'), (96, b'MP01'), (240, b'HS01'), (512, b'RG01')):
+                valid[off : off + len(tag)] = tag
+            (np3 / 'B01.YF4').write_bytes(valid)
+
+            fake_kit = dict(written=[z30 / 'WL.PATCH'], resident_from='folder',
+                            resident_sha256='0' * 64, resident=SimpleNamespace(identity=1), patch_bytes=16)
+            with patch.object(gui.card, 'write_kit', return_value=fake_kit) as wk:
+                res = gui.run_build('patch', Path('eg.bin'), ['full'], root)
+                self.assertEqual(wk.call_args.args[1], ['full', 'color-five-ui'])
+                self.assertTrue((np3 / 'B01.PNG').is_file())
+                self.assertIn(str(np3 / 'B01.PNG'), res['files'])
+
+            with patch.object(gui.card, 'write_kit', return_value=fake_kit) as wk:
+                gui.run_build('loader', Path('eg.bin'), ['full'], root)
+                self.assertEqual(wk.call_args.args[1], ['full'])
+
+            # Real Cloud Color import writes paired YF4 + PNG without touching WL.PATCH or slot 1.
+            patch_before = (z30 / 'WL.PATCH').read_bytes()
+            b01_before = (np3 / 'B01.PNG').read_bytes()
+            r_imp = api.convert_cloud_np3('builtin:filmic', str(root), 2, title='Filmic2', overwrite=True)
+            self.assertTrue(r_imp['ok'])
+            self.assertTrue((np3 / 'B02.YF4').is_file())
+            self.assertTrue((np3 / 'B02.PNG').is_file())
+            self.assertLess((np3 / 'B02.PNG').stat().st_size, color_previews.PNG_CAPACITY)
+            self.assertEqual((z30 / 'WL.PATCH').read_bytes(), patch_before)
+            self.assertEqual((np3 / 'B01.PNG').read_bytes(), b01_before)
+
+            # Rollback test: if PNG replace fails after YF4 was replaced, old YF4 + PNG are preserved.
+            old_yf4 = (np3 / 'B02.YF4').read_bytes()
+            old_png = (np3 / 'B02.PNG').read_bytes()
+            orig_replace = Path.replace
+
+            def fail_png_replace(self_p, target_p):
+                if Path(target_p).suffix.upper() == '.PNG':
+                    raise OSError('simulated disk full on PNG replace')
+                return orig_replace(self_p, target_p)
+
+            with patch.object(Path, 'replace', autospec=True, side_effect=fail_png_replace):
+                r_fail = api.convert_cloud_np3('builtin:filmic', str(root), 2, title='Broken', overwrite=True)
+            self.assertFalse(r_fail['ok'])
+            self.assertEqual(r_fail['key'], 'np3_failed')
+            self.assertEqual((np3 / 'B02.YF4').read_bytes(), old_yf4)
+            self.assertEqual((np3 / 'B02.PNG').read_bytes(), old_png)
+
+            # Delete cleans up both B02.YF4 and B02.PNG without touching B01 or WL.PATCH.
+            r_del = api.delete_cloud_np3_slot(str(root), 2)
+            self.assertTrue(r_del['ok'])
+            self.assertFalse((np3 / 'B02.YF4').exists())
+            self.assertFalse((np3 / 'B02.PNG').exists())
+            self.assertTrue((np3 / 'B01.YF4').is_file())
+            self.assertTrue((np3 / 'B01.PNG').is_file())
+            self.assertEqual((z30 / 'WL.PATCH').read_bytes(), patch_before)
 
 
 if __name__ == '__main__':

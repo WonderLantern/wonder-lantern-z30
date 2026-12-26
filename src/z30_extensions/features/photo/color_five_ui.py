@@ -14,8 +14,8 @@ on Cloud Color or Photo LUT in the photo i-menu, while keeping:
     together with the selected LUT on OK (restored on cancel/half-press).
 """
 
-import io
 import struct
+import zlib
 
 from ...assembly import assemble, constant as c, invoke as n, jump
 from ...host.color_previews import PNG_CAPACITY, render
@@ -136,20 +136,68 @@ def _install_scan(plan, cell, flag, fallback, cloud_titles, lut_titles):
     )
 
 
+def _decode_gray_png(raw: bytes) -> tuple[int, int, bytes]:
+    """Decode an 8-bit grayscale PNG from stock ROM using stdlib zlib (no Pillow dependency)."""
+    if raw[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError('Stock icon is not a PNG')
+    pos, idat = 8, bytearray()
+    w = h = 0
+    while pos < len(raw):
+        clen = struct.unpack_from('>I', raw, pos)[0]
+        ctype = raw[pos + 4 : pos + 8]
+        cdata = raw[pos + 8 : pos + 8 + clen]
+        pos += 12 + clen
+        if ctype == b'IHDR':
+            w, h, bd, ct, comp, flt, inter = struct.unpack('>IIBBBBB', cdata)
+            if (bd, ct, comp, flt, inter) != (8, 0, 0, 0, 0):
+                raise ValueError(f'Unexpected stock icon PNG format: {(bd, ct, comp, flt, inter)}')
+        elif ctype == b'IDAT':
+            idat.extend(cdata)
+    rows = zlib.decompress(bytes(idat))
+    out = bytearray(w * h)
+    stride = w + 1
+    for y in range(h):
+        flt = rows[y * stride]
+        row = rows[y * stride + 1 : (y + 1) * stride]
+        base, prev = y * w, (y - 1) * w
+        for x in range(w):
+            v = row[x]
+            a = out[base + x - 1] if x else 0
+            b = out[prev + x] if y else 0
+            c_val = out[prev + x - 1] if (x and y) else 0
+            if flt == 1:
+                v = (v + a) & 0xFF
+            elif flt == 2:
+                v = (v + b) & 0xFF
+            elif flt == 3:
+                v = (v + ((a + b) >> 1)) & 0xFF
+            elif flt == 4:
+                p = a + b - c_val
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c_val)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c_val)
+                v = (v + pr) & 0xFF
+            out[base + x] = v
+    return w, h, bytes(out)
+
+
 def render_front_dial_icon(rom_image) -> bytes:
     """Extract the authentic Nikon front-dial icon (0x09BA) from the stock ROM image table
     and render it as a 48x40 RGBA8888 (VG_sABGR_8888) white icon buffer with transparent edges."""
-    from PIL import Image
-
     entry = rom_image.read(images.IMAGE_TABLE + STOCK_FRONT_DIAL_ID * 20, 20)
     _, length, ptr = struct.unpack_from('<II8xI', entry, 0)
-    mask = Image.open(io.BytesIO(rom_image.read(ptr, length))).convert('L')
-    canvas = Image.new('RGBA', (BADGE_W, BADGE_H), (0, 0, 0, 0))
-    ox = (BADGE_W - mask.width) // 2
-    oy = (BADGE_H - mask.height) // 2
-    white = Image.new('RGBA', mask.size, (255, 255, 255, 255))
-    canvas.paste(white, (ox, oy), mask)
-    return canvas.tobytes('raw', 'RGBA')
+    mw, mh, mask = _decode_gray_png(rom_image.read(ptr, length))
+    buf = bytearray(BADGE_W * BADGE_H * 4)
+    ox = (BADGE_W - mw) // 2
+    oy = (BADGE_H - mh) // 2
+    for y in range(mh):
+        row_off = y * mw
+        dst_row = (oy + y) * BADGE_W + ox
+        for x in range(mw):
+            a = mask[row_off + x]
+            if a:
+                off = (dst_row + x) * 4
+                buf[off : off + 4] = bytes((a, a, a, a))
+    return bytes(buf)
 
 
 def add(plan):

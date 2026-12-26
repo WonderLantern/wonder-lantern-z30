@@ -226,7 +226,7 @@
 构建器的效果预览附带两张照片，均按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 授权，未作修改（程序运行时会套用所选 LUT 显示）：
 
 - `src/wl_builder/samples/temple.jpg`：© [danielbuechele](https://www.flickr.com/photos/danielbuechele/6061409035/)
-- `src/wl_builder/samples/flower.jpg`：© [vultilion](https://www.flickr.com/photos/vultilion/6056698931/)
+- `src/wl_builder/samples/flower.jpg`：© [vultilion](https://www.flickr.com/photos/vultilion/6056698931/)（`src/z30_extensions/host/color_preview_flower.rgb` 由其裁切并缩放为 102×76 RGB，同样按 CC BY 2.0 使用）
 
 ## Nikon 固件
 
