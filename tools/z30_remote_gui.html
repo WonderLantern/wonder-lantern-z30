@@ -246,7 +246,6 @@
           <h2 class="card-title">相机画面</h2>
           <div class="header-right">
             <span class="meta" id="canvas-meta"></span>
-            <button class="ghost" id="btn-liveview" style="display:none">实时取景</button>
             <a class="btn ghost" id="btn-save" href="/api/frame.png?token=__TOKEN__" download="z30-ui.png" style="display:none">保存 PNG</a>
           </div>
         </div>
@@ -447,13 +446,6 @@ function hideLiveView() {
   img.classList.remove('loaded');
 }
 
-function setLiveViewBtn(on) {
-  liveviewOn = on;
-  const btn = $('btn-liveview');
-  btn.className = on ? 'ready' : 'ghost';
-  btn.textContent = on ? '关闭取景' : '实时取景';
-}
-
 function showFrame(url, ms) {
   const img = $('lcd');
   if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
@@ -495,7 +487,7 @@ async function refreshFrame(quiet = false) {
         const msg = err.error || ('HTTP ' + resp.status);
         if (/ReadMem.*0x2005|0x9ffd/i.test(msg)) {
           uiAvailable = false;
-          if (!liveviewOn) setStatus('当前卡未开启菜单读取，可点击「实时取景」查看取景画面', 'busy');
+          if (!liveviewOn) setStatus('当前卡未开启菜单读取', 'busy');
           return;
         }
         if (liveviewOn) {
@@ -521,11 +513,11 @@ async function refreshFrame(quiet = false) {
     if (epoch !== connectionEpoch) return;
     setStatus(friendlyError(e.message), 'err');
     pendingKey = null;
+    pendingTouch = null;
     ready = false;
     uiAvailable = false;
-    setLiveViewBtn(false);
+    liveviewOn = false;
     hideLiveView();
-    $('btn-liveview').style.display = 'none';
     setKeyButtonsDisabled(true);
     pollStopped = true;
     $('remote-state').textContent = '连接已断开';
@@ -738,44 +730,14 @@ $('screen-box').addEventListener('click', e => {
 });
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
-$('btn-liveview').onclick = async () => {
-  if (busy && !reading) return;
-  const next = !liveviewOn;
-  stopPoll();
-  const btn = $('btn-liveview');
-  btn.disabled = true;
-  setStatus(next ? '正在开启实时取景…' : '正在关闭实时取景…', 'busy');
-  try {
-    await apiJson('/api/liveview', {
-      method: 'POST',
-      headers: {'X-Z30-LiveView': next ? 'on' : 'off'},
-    });
-    setLiveViewBtn(next);
-    frameTimes = [];
-    if (!next) {
-      hideLiveView();
-      setStatus('实时取景已关闭', 'ok');
-    } else {
-      pollStopped = false;
-      setStatus('实时取景已开启', 'ok');
-      await refreshFrame(true);
-    }
-  } catch (e) {
-    setLiveViewBtn(false);
-    hideLiveView();
-    setStatus(friendlyError(e.message), 'err');
-  } finally {
-    btn.disabled = false;
-    schedulePoll();
-  }
-};
 $('btn-reconnect').onclick = async () => {
   if (busy && !reading) return;
   stopPoll();
   pendingKey = null;
+  pendingTouch = null;
   ready = false;
   uiAvailable = false;
-  setLiveViewBtn(false);
+  liveviewOn = false;
   hideLiveView();
   setKeyButtonsDisabled(true);
   let connected = false;
@@ -800,15 +762,20 @@ $('btn-reconnect').onclick = async () => {
     ready = data.ready;
     uiAvailable = true;
     setConnState('connected', data.transport);
-    $('btn-liveview').style.display = '';
     $('remote-state').textContent = ready ? '高速预览 · 遥控就绪' : '基础模式';
     if (!ready) setStatus(friendlyError(data.warning), 'err');
     setKeyButtonsDisabled(!ready);
     if (data.preview) showFrame('data:image/png;base64,' + data.preview, '');
-    else await refreshFrame(true);
+    // Best-effort auto-enable stock LiveView so viewfinder + UI overlay appear together
+    try {
+      await apiJson('/api/liveview', {method: 'POST', headers: {'X-Z30-LiveView': 'on'}});
+      liveviewOn = true;
+    } catch (_lvErr) {
+      liveviewOn = false;
+    }
+    await refreshFrame(true);
   } catch (e) {
     setConnState('err', '未连接');
-    $('btn-liveview').style.display = 'none';
     $('remote-state').textContent = '未连接';
     setStatus(friendlyError(e.message), 'err');
   } finally {
@@ -822,11 +789,11 @@ $('btn-reconnect').onclick = async () => {
 $('btn-disconnect').onclick = async () => {
   stopPoll();
   pendingKey = null;
+  pendingTouch = null;
   ready = false;
   uiAvailable = false;
-  setLiveViewBtn(false);
+  liveviewOn = false;
   hideLiveView();
-  $('btn-liveview').style.display = 'none';
   pollStopped = true;
   connectionEpoch++;
   setKeyButtonsDisabled(true);
