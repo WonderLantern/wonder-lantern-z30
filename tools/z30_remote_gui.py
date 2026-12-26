@@ -468,15 +468,13 @@ PAGE_HTML = r'''<!doctype html>
 
     <div class="stack">
       <div class="card">
-        <h2>免拔卡部署外置补丁（0x9FF2..0x9FF5 / 0x9FF9）</h2>
-        <input type="file" id="patch-file" accept=".patch,.pat,.bin,.zmod">
+        <h2>免拔卡推送正式补丁（WL.PATCH）</h2>
+        <input type="file" id="patch-file" accept=".patch,.PATCH,.bin">
         <div class="row" style="margin-top:4px">
           <button class="primary" id="btn-push-wl">推送到 WL.PATCH</button>
-          <button id="btn-push-hotload">推送并热加载 TEST.PAT</button>
-          <button id="btn-hotload-only">仅热加载 TEST.PAT</button>
         </div>
-        <p class="hint">推送 WL.PATCH 后重启相机生效；热加载 TEST.PAT 无需重启（需卡上有 Z30/WL.DEV）。</p>
-        <pre id="deploy-box" style="margin-top:10px;max-height:110px">(尚无部署记录)</pre>
+        <p class="hint">经 USB 原子写入 A:\Z30\WL.PATCH（带 CRC32 校验），推送完成后重启相机生效。</p>
+        <pre id="deploy-box" style="margin-top:10px;max-height:110px">(尚无操作记录)</pre>
       </div>
 
       <div class="card">
@@ -577,38 +575,26 @@ async function refreshLog() {
   }
 }
 
-async function pushSelected(target, hotload) {
+async function pushWlPatch() {
   const input = $('patch-file');
   if (!input.files || !input.files.length) {
-    setStatus('请先选择一个本地补丁文件（WL.PATCH / TEST.PAT）', 'err');
+    setStatus('请先选择一个本地 WL.PATCH 文件', 'err');
     return;
   }
   const file = input.files[0];
-  setStatus(`正在上传 ${file.name} (${file.size} B) → ${target}…`);
+  setStatus(`正在上传 ${file.name} (${file.size} B) → WL.PATCH…`);
   try {
     const buf = await file.arrayBuffer();
-    const qs = new URLSearchParams({target, hotload: hotload ? '1' : '0'});
-    const data = await apiJson('/api/push?' + qs.toString(), {
+    const data = await apiJson('/api/push?target=wl-patch&hotload=0', {
       method: 'POST',
       headers: {'Content-Type': 'application/octet-stream'},
       body: buf,
     });
     $('deploy-box').textContent = JSON.stringify(data, null, 2);
-    setStatus(hotload ? '上传并热加载完成' : `已写入 ${data.push.camera_path}，重启相机生效`, 'ok');
+    setStatus(`已写入 ${data.push.camera_path}，重启相机生效`, 'ok');
     await refreshStatus();
   } catch (e) {
-    setStatus('部署失败：' + e.message, 'err');
-  }
-}
-
-async function hotloadOnly() {
-  setStatus('正在调用 0x9FF9 热加载 TEST.PAT…');
-  try {
-    const data = await apiJson('/api/load-patch', {method: 'POST'});
-    $('deploy-box').textContent = JSON.stringify(data, null, 2);
-    setStatus(`LoadPatch 返回 status=${data.status_hex}, edits=${data.edits}`, 'ok');
-  } catch (e) {
-    setStatus('热加载失败：' + e.message, 'err');
+    setStatus('推送失败：' + e.message, 'err');
   }
 }
 
@@ -689,9 +675,7 @@ async function enableRemote() {
 $('btn-enable-remote').onclick = () => enableRemote();
 $('btn-frame').onclick = () => refreshFrame(false);
 $('btn-log').onclick = () => refreshLog();
-$('btn-push-wl').onclick = () => pushSelected('wl-patch', false);
-$('btn-push-hotload').onclick = () => pushSelected('test-pat', true);
-$('btn-hotload-only').onclick = () => hotloadOnly();
+$('btn-push-wl').onclick = () => pushWlPatch();
 $('btn-reconnect').onclick = async () => {
   setStatus('正在重新连接相机…');
   try {
