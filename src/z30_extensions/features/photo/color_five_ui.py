@@ -471,8 +471,8 @@ def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
             {c('r0', TARGET)}ldrb r0,[r0]; cmp r0,#{OSD_TARGET}; bne out;
             {c('r0', UI_SERVICE_PHASE)}ldrb r0,[r0]; cmp r0,#1; beq ph_ok; cmp r0,#2; bne out;
             ph_ok: {c('r4', flag)}ldr r0,[r4]; cmp r0,#2; bne hide_exit;
-            ldr r1,[r4,#24]; cmp r1,#0; beq hide_exit;
-            ldr r0,[r1]; cmp r0,#0; beq hide_exit;
+            ldr r1,[r4,#24]; cmp r1,#0; beq hide_off;
+            ldr r0,[r1]; cmp r0,#0; beq hide_off;
             {c('r0', MS_CLOCK)}ldr r6,[r0];
             ldr r0,[r4,#44]; cmp r0,#0; beq do_draw;
             ldr r0,[r4,#52]; subs r0,r6,r0; cmp r0,#{BADGE_REDRAW_MS}; blo out;
@@ -481,6 +481,7 @@ def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
             mov r0,sp; {n(VG_IMAGE)}
             ldrd r0,r1,[sp,#0x18]; strd r0,r1,[r4,#56];
             movs r0,#1; str r0,[r4,#44]; str r6,[r4,#52]; b out;
+            hide_off: movs r0,#0; str r0,[r4,#44]; b out;
             hide_exit: ldr r0,[r4,#44]; cmp r0,#0; beq out;
             mov r0,r4; {n(badge_erase)}
             out: add sp,#0x60; pop {{r4-r6,pc}};""",
