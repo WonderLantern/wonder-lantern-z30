@@ -29,7 +29,7 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 | --- | --- | --- |
 | `custom-disp` | Custom DISP & live exposure scopes: in Focus & display → Custom DISP, configure per-page level (OFF / Stock / Type A), exposure graph (OFF / Stock histogram / Luma Wave / RGB Parade / RGB Wave / RGB Hist) and Detailed / Simple info for `DISP 0–3`; `DISP 4` stays Monitor off; turning Custom DISP OFF restores 100% stock behavior; replaces `liveview-dual` and `level-type-a` in `full` | [Doc (Chinese)](custom-disp.md) |
 | `red-night` | Red night mode: turns the whole screen red, or only the menus and live-view info, to keep your night vision. Display only: photos, video and HDMI are unaffected. Focus & display → Red night mode | — |
-| `shutter-sound` | Custom electronic-shutter sound from the SD card, with on/off, file choice, volume (25%–200%), preview and reload | [Audio tutorial (ZH)](shutter-sound-tutorial.md) · [Doc](shutter-sound.md) |
+| `shutter-sound` | Custom electronic shutter sound and a half-press focus cue (experimental, off by default), with separate files, previews and volume levels (25%–200%) | [Audio tutorial (ZH)](shutter-sound-tutorial.md) · [Doc](shutter-sound.md) |
 | `m900` | Enables the stock M-mode long-exposure path, up to 900 s | — |
 | `mtp-fast` | Faster MTP property-list queries with identical replies | [Verification](verification.md) |
 | `video-rot` | Writes orientation metadata for new videos, locked when recording starts | [Doc](video-rotation.md) |
@@ -101,10 +101,12 @@ SD card root/
 ├─ SHUTTER.WAV
 └─ SHUTTER/
    ├─ 1.WAV  …  4.WAV
+   └─ HALF.WAV
 ```
 
 - **Format:** 8000 Hz, mono, 16-bit signed PCM, non-empty and at most 1.08 s, with a standard 44-byte WAV header. Convert with `python tools/prepare_wav.py input.wav SHUTTER.WAV`.
-- **Trigger:** it plays for silent photos only, so the stock **Silent photography** must be on; videos and non-silent photos don't trigger it.
+- Turn on **Full press** and the stock **Silent photography** setting to play the shutter sound when taking silent photos.
+- The **half-press focus cue** is experimental and off by default. Choose `HALF.WAV` or an existing shutter sound under **Half press (Exp.)**. Silent photography can stay off. In photo mode, half-press the shutter to hear the cue the first time focus is achieved. Failed focus, face detection, 3D tracking and AF-ON alone do not trigger it. Holding the button in AF-C does not repeat the cue. Release fully to rearm.
 - **Memory:** the selection, switch and volume are saved to `Z30/WL.CFG` on the card and restored after a restart.
 
 See the [sound notes](shutter-sound.md).
@@ -138,7 +140,8 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | Build and unit tests | CI runs the unit tests before a release; builds are byte-for-byte reproducible with zero CRC residue |
 | Loader installation | Maintainer confirmed installation on Z30 C 1.20; the firmware update page still works afterwards |
 | Menus, language and added glyphs | QEMU native pages and Unicorn instruction checks; the added Chinese glyphs, the Language page (every region's list) and the firmware update page have QEMU checks and user camera confirmation |
-| Shutter sound, M900, aspect profiles | Confirmed by users on camera |
+| Full-press shutter sound, M900, aspect profiles | Confirmed by users on camera |
+| Half-press focus cue | [Tested on an experimental build](shutter-sound.md#验证范围). The integrated build awaits a camera test. |
 | Custom DISP | The scopes show correctly in movie standby and while recording, confirmed by a user on camera |
 | 3D tracking, Enhanced AF-C, focus limit | Confirmed by users on camera |
 | Pre-capture, Live Photo, Open Gate, Starlight view | Each tested on camera, and so was `full` with all four; Starlight frame rates and star visibility were not recorded per level |
