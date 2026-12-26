@@ -290,6 +290,40 @@ def make_handler(session: rc.RemoteSession, token: str):
                 self._send_json(200, info)
                 return
 
+            if parsed.path == '/api/touch':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                except ValueError:
+                    self._send_json(400, {'error': 'Invalid Content-Length'})
+                    return
+                if length <= 0 or length > 4096:
+                    self._send_json(400, {'error': 'Invalid JSON body size'})
+                    return
+                try:
+                    raw = _read_exact_body(self.rfile, length)
+                    body = json.loads(raw.decode('utf-8'))
+                    x = body.get('x')
+                    y = body.get('y')
+                except Exception as exc:
+                    self._send_json(400, {'error': f'Invalid JSON payload: {exc}'})
+                    return
+                if (
+                    not isinstance(x, int)
+                    or not isinstance(y, int)
+                    or isinstance(x, bool)
+                    or isinstance(y, bool)
+                    or not (0 <= x < rc.UI_WIDTH and 0 <= y < rc.UI_HEIGHT)
+                ):
+                    self._send_json(400, {'error': f'Invalid touch coordinates: ({x!r}, {y!r})'})
+                    return
+                try:
+                    info = session.send_touch_tap(x, y)
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
+                return
+
             self._send_json(404, {'error': 'Not found'})
 
     return Handler

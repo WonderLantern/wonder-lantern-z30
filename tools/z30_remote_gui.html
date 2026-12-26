@@ -95,6 +95,20 @@
     border: 1px solid var(--border);
     aspect-ratio: 3 / 2;
     display: flex; align-items: center; justify-content: center;
+    user-select: none;
+  }
+  .screen-box.touchable { cursor: pointer; }
+  .touch-ripple {
+    position: absolute; z-index: 5; pointer-events: none;
+    width: 28px; height: 28px; margin: -14px 0 0 -14px;
+    border-radius: 50%;
+    border: 2px solid var(--accent);
+    background: rgba(245,197,24,.22);
+    animation: touch-pop .38s ease-out forwards;
+  }
+  @keyframes touch-pop {
+    from { transform: scale(.45); opacity: 1; }
+    to { transform: scale(1.65); opacity: 0; }
   }
   #lv {
     position: absolute; inset: 0; width: 100%; height: 100%;
@@ -236,7 +250,7 @@
             <a class="btn ghost" id="btn-save" href="/api/frame.png?token=__TOKEN__" download="z30-ui.png" style="display:none">保存 PNG</a>
           </div>
         </div>
-        <div class="screen-box">
+        <div class="screen-box" id="screen-box">
           <img id="lv" alt="">
           <img id="lcd" alt="Nikon Z30">
           <div class="screen-empty" id="screen-empty">
@@ -307,6 +321,7 @@ let ready = false;
 let uiAvailable = false;
 let liveviewOn = false;
 let pendingKey = null;
+let pendingTouch = null;
 let reading = false;
 let pollTimer = null;
 let selectedFile = null;
@@ -522,8 +537,11 @@ async function refreshFrame(quiet = false) {
     reading = false;
     busy = false;
     const key = pendingKey;
+    const touch = pendingTouch;
     pendingKey = null;
+    pendingTouch = null;
     if (key && ready && !pollStopped) await sendKey(key);
+    else if (touch && ready && !pollStopped) await sendTouch(touch.x, touch.y);
   }
 }
 
@@ -597,6 +615,47 @@ function schedulePoll() {
 
 function setKeyButtonsDisabled(flag) {
   document.querySelectorAll('[data-key]').forEach(b => { b.disabled = flag; });
+  $('screen-box').classList.toggle('touchable', !flag);
+}
+
+function showTouchRipple(clientX, clientY) {
+  const box = $('screen-box');
+  const rect = box.getBoundingClientRect();
+  const dot = document.createElement('span');
+  dot.className = 'touch-ripple';
+  dot.style.left = (clientX - rect.left) + 'px';
+  dot.style.top = (clientY - rect.top) + 'px';
+  box.appendChild(dot);
+  setTimeout(() => dot.remove(), 420);
+}
+
+async function sendTouch(x, y) {
+  if (!ready) return;
+  if (reading) {
+    pendingTouch = {x, y};
+    return;
+  }
+  if (busy) return;
+  stopPoll();
+  busy = true;
+  setKeyButtonsDisabled(true);
+  try {
+    await apiJson('/api/touch', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({x, y}),
+    });
+    setStatus(`触屏 (${x}, ${y})`, 'ok');
+    await new Promise(r => setTimeout(r, 60));
+    busy = false;
+    await refreshFrame(true);
+  } catch (e) {
+    setStatus(friendlyError(e.message), 'err');
+  } finally {
+    busy = false;
+    setKeyButtonsDisabled(!ready);
+    schedulePoll();
+  }
 }
 
 async function sendKey(action) {
@@ -667,6 +726,16 @@ dz.ondrop = e => {
 };
 
 $('btn-frame-empty').onclick = () => $('btn-reconnect').click();
+$('screen-box').addEventListener('click', e => {
+  if (!ready || e.target.closest('button')) return;
+  const box = $('screen-box');
+  const rect = box.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const x = Math.max(0, Math.min(719, Math.round(((e.clientX - rect.left) / rect.width) * 720)));
+  const y = Math.max(0, Math.min(479, Math.round(((e.clientY - rect.top) / rect.height) * 480)));
+  showTouchRipple(e.clientX, e.clientY);
+  sendTouch(x, y);
+});
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
 $('btn-liveview').onclick = async () => {

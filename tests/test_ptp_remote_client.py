@@ -62,6 +62,8 @@ class FakePtpClient:
         self.lv_end_calls = 0
         self.lv_in_menu = False
         self.lv_jpeg = b'\xff\xd8\xff\xe0FAKEJPEG\xff\xd9'
+        self.touch_calls = []
+        self.touch_supported = True
 
     def close(self):
         self.closed += 1
@@ -152,6 +154,13 @@ class FakePtpClient:
                 kind = pr.ACTIONS[action_id - 1][1]
                 synth = 3 if kind == pr.KIND_BUTTON else 1
             return px.OK, struct.pack('<2I', self.remote_result, synth)
+        if opcode == pr.OP_REMOTE_TOUCH:
+            if not self.touch_supported:
+                return 0x2005, b''
+            seq, packed_xy, contact = params
+            x, y = packed_xy & 0xFFFF, (packed_xy >> 16) & 0xFFFF
+            self.touch_calls.append((seq, x, y, contact))
+            return px.OK, struct.pack('<2I', pr.RESULT_APPLIED, 1)
         return px.INVALID_PARAMETER, b''
 
 
@@ -434,6 +443,29 @@ class TestRemoteSession(unittest.TestCase):
         sess_old = rc.RemoteSession(client=fake_old)
         with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):
             sess_old.start_liveview()
+
+    def test_remote_touch_tap_and_script_tap(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+
+        # Out-of-bounds rejected before touching camera
+        with self.assertRaises(ValueError):
+            sess.send_touch_tap(720, 100)
+        with self.assertRaises(ValueError):
+            sess.send_touch_tap(100, -1)
+        self.assertEqual(fake.touch_calls, [])
+
+        res = sess.send_touch_tap(680, 155, hold_ms=0)
+        self.assertEqual((res['x'], res['y']), (680, 155))
+        self.assertEqual([(x, y, c) for _s, x, y, c in fake.touch_calls], [(680, 155, 1), (680, 155, 0)])
+
+        # Script tap:x:y works and invalid tap rejects before execution
+        with self.assertRaises(ValueError):
+            rc.run_script(sess, 'back,tap:999:10')
+        self.assertEqual(fake.remote_calls, [])
+        out = rc.run_script(sess, 'tap:360:240')
+        self.assertEqual(out[0]['result']['x'], 360)
+        self.assertEqual(out[0]['result']['y'], 240)
 
 
 if __name__ == '__main__':
