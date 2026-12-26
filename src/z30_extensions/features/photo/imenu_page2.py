@@ -318,7 +318,7 @@ BADGE_TIME = BADGE_PAGE + 4                   # 424: MS_CLOCK of last badge draw
 STATE_BYTES = BADGE_TIME + 4                  # 428 bytes
 SUCCESS = 0x04370080
 STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
-SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
+SIZES = dict(imenu_get=224, imenu_build=160, imenu_lookup=64, imenu_labels=512,
              imenu_choose_ext=128, imenu_ok=512, imenu_ok_stock=32, imenu_setting_get=768, imenu_setting_set=1152,
              imenu_lend=1024, imenu_draw=256, imenu_repoint=64, imenu_cell_step=64,
              imenu_f1_icons=64, imenu_f1_title=256, imenu_f1_mark=64,
@@ -429,8 +429,10 @@ def prepare_state(plan, f, offset, items=()):
     s = {name: plan.alloc(bytes(size)) for name, size in STATE_SIZES.items()}
     path = plan.alloc(b'A:\\WL-IMENU.CFG\0')
     defaults = plan.alloc(bytes(page2_defaults(im)))
-    allowed = plan.alloc(bitmap(allowed_codes() + [item['code'] for item in items]))
-    allowed1 = plan.alloc(bitmap([item['code'] for item in items]))
+    # Accept all known extension codes in WIM2/WIM1 so switching between full and partial builds
+    # preserves hidden slots; imenu_get falls back per slot for codes not enabled in this build.
+    allowed = plan.alloc(bitmap(allowed_codes() + [item['code'] for item in EXTENSIONS]))
+    allowed1 = plan.alloc(bitmap([item['code'] for item in EXTENSIONS]))
     init_file = f'''mov r0,sp;movs r1,#48;{n(0x10199c40)}
         mvn r0,#0;str r0,[sp,#8];mov r0,sp;{c('r1',path)}{n(0x1033829e)}'''
     codes = {}
@@ -444,7 +446,7 @@ def prepare_state(plan, f, offset, items=()):
             {c('r0',magic)}mov r1,sp;{n(f['cfg_write'])}b done;
             fail:movs r0,#0;done:add sp,#24;pop {{r4,pc}};'''
     # Page 2 (WIM2, or the legacy WL-IMENU.CFG), then page 1's extension items (WIM1): each byte 0
-    # or an extension item of this build, else page 1 has none.
+    # or a known extension code, else page 1 has none.
     codes['imenu_restore'] = f'''push {{r4-r6,lr}};sub sp,#80;{n(s['imenu_state'])}mov r4,r0;cmp r4,#0;beq out;
         movs r0,#0;str r0,[r4,#{OVERRIDES}];str r0,[r4,#{OVERRIDES + 4}];str r0,[r4,#{OVERRIDES + 8}];
         movs r0,#0;str r0,[r4,#{PAGE}];{c('r1',defaults)}ldm r1,{{r0,r2,r3}};
@@ -630,11 +632,18 @@ def add(plan, *, color_five_ui=False, page2=True):
                           if borrows else '')
     codes = {}
     # imenu_get(key): GET, except a slot key: page 2's item while page 2 is shown, on page 1 the
-    # cell's extension item when it has one.
+    # cell's extension item when it is enabled in this build (disabled known codes fall back per slot).
+    enabled = plan.alloc(bitmap([item['code'] for item in items]))
+    p2_defaults = plan.alloc(bytes(page2_defaults(im)))
     codes['imenu_get'] = f'''push {{r4-r6,lr}};mov r4,r0;movw r1,#{FIRST_KEY};subs r5,r4,r1;cmp r5,#{SLOTS - 1};bhi stock;
         {fn('imenu_state')}cmp r0,#0;beq stock;ldr r1,[r0,#{PAGE}];cmp r1,#1;bne page1;
-        adds r0,#{CODES};ldrb r0,[r0,r5];pop {{r4-r6,pc}};
-        page1:adds r0,#{OVERRIDES};ldrb r0,[r0,r5];cmp r0,#0;beq stock;pop {{r4-r6,pc}};
+        adds r0,#{CODES};ldrb r0,[r0,r5];cmp r0,#{FIRST_EXTENSION};blo ret_p2;
+        lsrs r1,r0,#5;{c('r2',enabled)}ldr r1,[r2,r1,lsl #2];and r2,r0,#31;lsrs r1,r1,r2;lsls r1,r1,#31;bne ret_p2;
+        {c('r1',p2_defaults)}ldrb r0,[r1,r5];
+        ret_p2:pop {{r4-r6,pc}};
+        page1:adds r0,#{OVERRIDES};ldrb r0,[r0,r5];cmp r0,#0;beq stock;
+        lsrs r1,r0,#5;{c('r2',enabled)}ldr r1,[r2,r1,lsl #2];and r2,r0,#31;lsrs r1,r1,r2;lsls r1,r1,#31;beq stock;
+        pop {{r4-r6,pc}};
         stock:mov r0,r4;{n(GET)}pop {{r4-r6,pc}};'''
     # The live i-menu builder: our items resolve to their dynamically assigned free carrier code.
     codes['imenu_build'] = f'''{restore_descriptor}ldr r0,[r4,#8];ldr.w r0,[r0,r5,lsl #2];{fn('imenu_get')}
