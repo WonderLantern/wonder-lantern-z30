@@ -289,7 +289,7 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 }
 .snd-page .spin,
 .np3-page .spin,
-.lut-page .spin { width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
+.lut-page .spin { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
 @keyframes lut-spin { to { transform: rotate(360deg); } }
 .np3-page .progress,
 .lut-page .progress { height: 5px; border-radius: 999px; background: var(--elev); overflow: hidden; }
@@ -427,7 +427,7 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 
 .snd-page .go,
 .np3-page .go,
-.lut-page .go { font-size: 13px; font-weight: 650; padding: 7px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.lut-page .go { display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 13px; font-weight: 650; padding: 7px 20px; border-radius: 8px; border: none; background: var(--accent); color: var(--accent-ink); cursor: pointer; white-space: nowrap; transition: background-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
 .snd-page .go:hover,
 .np3-page .go:hover,
 .lut-page .go:hover { background: var(--amber-press); }
@@ -451,21 +451,42 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .np3-page .badc,
 .lut-page .badc { color: #e05252; }
 
-.snd-page .result,
-.np3-page .result,
-.lut-page .result { margin-top: 12px; border-radius: 11px; border: 1px solid var(--hairline); padding: 10px 12px; font-size: 12.5px; }
-.snd-page .result.ok,
-.np3-page .result.ok,
-.lut-page .result.ok { background: var(--accent-soft); border-color: var(--accent); }
-.snd-page .result.bad,
-.np3-page .result.bad,
-.lut-page .result.bad { background: rgba(224, 82, 82, 0.08); border-color: #e05252; }
-.snd-page .result h3,
-.np3-page .result h3,
-.lut-page .result h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 13px; }
-.snd-page .result details,
-.np3-page .result details,
-.lut-page .result details { margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
+/* 写入状态行（三态同构：写入中/停止/完成；lut 与 np3 两页）
+   颜色语义：金=进行中/可交互，绿=成功（--ok 局部覆盖 .okc），红=停止/失败 */
+.np3-page .wl-status, .lut-page .wl-status { margin-top: 10px; font-size: 12.5px; }
+.np3-page .wl-status-line, .lut-page .wl-status-line { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.np3-page .wl-status .spin, .lut-page .wl-status .spin { flex: none; }
+.np3-page .wl-status .okc, .lut-page .wl-status .okc { color: var(--ok); }
+.np3-page .wl-status-tail, .lut-page .wl-status-tail { margin-left: auto; font-size: 11.5px; }
+.np3-page .wl-status .progress, .lut-page .wl-status .progress { margin-top: 6px; }
+.np3-page .wl-status.stopping, .lut-page .wl-status.stopping { color: var(--bad); font-weight: 600; }
+.np3-page .wl-status.stopping .spin, .lut-page .wl-status.stopping .spin { border-color: var(--bad); border-top-color: transparent; }
+.np3-page .wl-status.stopping .progress i, .lut-page .wl-status.stopping .progress i { background: var(--bad); }
+.np3-page .wl-status.bad, .lut-page .wl-status.bad { color: var(--bad); }
+/* 「怎么用 ›」触发文本：金色 + 常显点状下划线，悬停变实线；悬浮卡为其子元素（hover 链不断） */
+.np3-page .wl-hint, .lut-page .wl-hint { position: relative; color: var(--accent-text); cursor: default; text-decoration: underline dotted; text-underline-offset: 3px; white-space: nowrap; }
+.np3-page .wl-hint:hover, .lut-page .wl-hint:hover { text-decoration-style: solid; }
+.np3-page .wl-hint .wl-detail, .lut-page .wl-hint .wl-detail {
+  display: none; position: absolute; bottom: calc(100% + 7px); left: -8px; width: 340px; z-index: 30;
+  background: var(--panel); border: 1px solid var(--hairline); border-radius: 11px;
+  padding: 10px 12px; margin: 0; font-size: 12px; font-weight: 400; color: var(--ink);
+  text-decoration: none; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+.np3-page .wl-hint:hover .wl-detail, .lut-page .wl-hint:hover .wl-detail { display: block; }
+/* ::before 透明桥：跨过行顶与卡片底的 7px 间隙，鼠标滑入卡片不断链 */
+.np3-page .wl-hint .wl-detail::before, .lut-page .wl-hint .wl-detail::before { content: ''; position: absolute; bottom: -8px; left: 0; right: 0; height: 8px; }
+.np3-page .wl-detail ol, .lut-page .wl-detail ol { margin: 4px 0; padding-left: 18px; }
+.np3-page .wl-writtens, .lut-page .wl-writtens { margin-top: 8px; color: var(--ink-2); }
+/* 浅红章（停止/失败计数合一）：rgba 红淡底与 .result.bad 同源 */
+.np3-page .wl-chip, .lut-page .wl-chip { flex: none; padding: 1px 8px; border-radius: 999px; background: rgba(224, 82, 82, 0.1); color: var(--bad); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+/* 错误行常驻在状态行正下（红色由 .badc 提供） */
+.np3-page .wl-errors, .lut-page .wl-errors { margin-top: 6px; font-size: 12px; }
+
+.snd-page .result { margin-top: 12px; border-radius: 11px; border: 1px solid var(--hairline); padding: 10px 12px; font-size: 12.5px; }
+.snd-page .result.ok { background: var(--accent-soft); border-color: var(--accent); }
+.snd-page .result.bad { background: rgba(224, 82, 82, 0.08); border-color: #e05252; }
+.snd-page .result h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 13px; }
+.snd-page .result details { margin-top: 6px; font-size: 11.5px; color: var(--ink-3); }
 
 /* write card (prototype target card) + the 2×8 slot rack (prototype .wl-rack) */
 .np3-page .np3-target,
@@ -734,7 +755,7 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .install .badc, .wl-dlg .badc, .wl-vers .badc { color: var(--bad); }
 .install .mt, .wl-dlg .mt, .wl-vers .mt { margin-top: 10px; }
 .install .btn.link, .wl-dlg .btn.link, .wl-vers .btn.link { border-color: transparent; background: none; color: var(--accent-text); padding: 0 6px; }
-.install .spin { width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
+.install .spin { display: inline-block; vertical-align: middle; width: 13px; height: 13px; border: 2px solid var(--accent-ink); border-top-color: transparent; border-radius: 50%; animation: lut-spin 0.8s linear infinite; }
 .install .progress { height: 5px; margin-top: 6px; border-radius: 999px; background: var(--elev); overflow: hidden; }
 .install .progress i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 /* 存储卡磁贴与状态说明（原型 .wl-tiles / .wl-dtile / .wl-callout） */

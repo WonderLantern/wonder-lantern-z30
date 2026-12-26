@@ -240,7 +240,7 @@ test('cube 模式：选文件校验回填标题，写入走 convert_lut 并可�
   expect(calls.filter(c => c[0] === 'convert_lut')).toEqual([
     ['convert_lut', 'C:/luts/MyCube.cube', 'E:\\', 1, 'Renamed', true, false],
   ]);
-  // 回复 title 优先于条目名；卡片目标 next steps；详情行与打开文件夹
+  // 回复 title 优先于条目名；next steps 与明细收进悬浮卡（悬停「怎么用 ›」触发），DOM 常驻；行内有打开文件夹
   expect(screen.getByText('LUT01 · My Title')).toBeTruthy();
   expect(screen.getByText('相机：扩展菜单 › 图像效果 › 照片 LUT，选择槽位。')).toBeTruthy();
   fireEvent.click(screen.getByText('打开文件夹'));
@@ -343,7 +343,9 @@ test('写入中途 access：中断循环并显示授权提示，重试带 reques
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
-  await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('未写入')).toBeTruthy());
+  expect(screen.getByText('未写入').closest('.wl-status')?.className).toContain('bad');
+  expect(screen.queryByText('怎么用 ›')).toBeNull();
   // access 后提前中断：第二项不再转换
   expect(calls.filter(c => c[0] === 'convert_builtin_lut').length).toBe(1);
   expect(screen.getByText('LUT01: 请在 macOS 窗口中确认存储卡，才能检查并写入文件。')).toBeTruthy();
@@ -352,6 +354,57 @@ test('写入中途 access：中断循环并显示授权提示，重试带 reques
   // 重查成功后授权提示消失，且不续写
   await waitFor(() => expect(screen.queryByText('允许访问…')).toBeNull());
   expect(calls.filter(c => c[0] === 'convert_builtin_lut').length).toBe(1);
+});
+
+test('部分失败：写入行带「n 个失败」章，错误行常驻，怎么用悬浮在位', async () => {
+  const bridge = seedLut();
+  let n = 0;
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> => {
+    if (method === 'inspect_card') return { ok: true, status: 'present', lut_slots: [] };
+    if (method === 'convert_builtin_lut') { n += 1; return n === 1 ? { ok: true, title: '' } : { ok: false, error: 'boom' }; }
+    return null;
+  });
+  render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
+  await waitFor(() => expect(screen.getByText('已写入 1 个 LUT')).toBeTruthy());
+  // 一枚章：n 个失败（非停止态无「已停止」章）
+  expect(screen.getByText('1 个失败').closest('.wl-status')?.className).toContain('ok');
+  expect(screen.queryByText(/已停止/)).toBeNull();
+  // 错误行常驻在状态行外（不藏悬浮卡）；怎么用触发文本与打开按钮在位
+  expect(screen.getByText('LUT02: boom')).toBeTruthy();
+  expect(screen.getByText('怎么用 ›')).toBeTruthy();
+  expect(screen.getByText('打开文件夹')).toBeTruthy();
+});
+
+test('停止 + 当前项失败（written=0）：仍渲染「已停止」章（Spec 已知取舍），无怎么用无按钮', async () => {
+  const bridge = seedLut();
+  let release!: (r: ApiReply) => void;
+  const first = new Promise<ApiReply>(res => { release = res; });
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> => {
+    if (method === 'inspect_card') return { ok: true, status: 'present', lut_slots: [] };
+    if (method === 'convert_builtin_lut') return first;
+    return null;
+  });
+  render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
+  await waitFor(() => expect(screen.getByText('写入中 1/2 · 预设1')).toBeTruthy());
+  fireEvent.click(screen.getByText('停止'));
+  await act(async () => {
+    release({ ok: false, error: 'boom' });
+    await first;
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(screen.getByText('已停止 · 2 个未写入')).toBeTruthy());
+  expect(screen.getByText('已停止 · 2 个未写入').closest('.wl-status')?.className).toContain('bad');
+  expect(screen.queryByText('怎么用 ›')).toBeNull();
+  expect(screen.queryByText('打开文件夹')).toBeNull();
+  expect(screen.getByText('LUT01: boom')).toBeTruthy();
 });
 
 test('批量写入中显示进度与停止，停止后不续写；busy 时点选被拦', async () => {
@@ -369,23 +422,29 @@ test('批量写入中显示进度与停止，停止后不续写；busy 时点选
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
-  // 第一项转换中：进度行与停止按钮可见，写入按钮进入转换态并禁用
-  expect(screen.getByText('1/2 预设1')).toBeTruthy();
+  // 第一项写入中：进度行与停止按钮可见，写入按钮进入写入态并禁用
+  expect(screen.getByText('写入中 1/2 · 预设1')).toBeTruthy();
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(false);
-  expect((screen.getByRole('button', { name: '转换中…' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: '写入中…' }) as HTMLButtonElement).disabled).toBe(true);
   // busy 时点选预设被拦下
   fireEvent.click(tileName('预设3'));
   expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
   // 停止：第一项完成即中断，进度行消失，停止按钮回到隐藏
   fireEvent.click(screen.getByText('停止'));
+  // 停止受理即时反馈：按钮立即变「停止中…」并禁用，状态行整行变红（stopping）
+  expect((screen.getByRole('button', { name: '停止中…' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/正在停止，等待当前写入完成/).closest('.wl-status')?.className).toContain('stopping');
   await act(async () => {
     release({ ok: true, title: '' });
     await first;
     await Promise.resolve();
   });
+  // 停止专属结果：行文案 + 浅红章「已停止 · 1 个未写入」+ 怎么用悬浮在位
   await waitFor(() => expect(screen.getByText('已写入 1 个 LUT')).toBeTruthy());
+  expect(screen.getByText('已停止 · 1 个未写入').closest('.wl-status')?.className).toContain('stopped');
+  expect(screen.getByText('怎么用 ›')).toBeTruthy();
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(true);
-  expect(screen.queryByText('1/2 预设1')).toBeNull();
+  expect(screen.queryByText(/写入中 1\/2/)).toBeNull();
 });
 
 test('写入中收到带 lut_slots 的成功回复不误清队列：停止按钮与已选计数保持到写入结束', async () => {
@@ -405,10 +464,10 @@ test('写入中收到带 lut_slots 的成功回复不误清队列：停止按钮
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
-  // 第一项成功（回复带 lut_slots）→ 第二项转换中：渲染期清空被 busy 门挡住，
+  // 第一项成功（回复带 lut_slots）→ 第二项写入中：渲染期清空被 busy 门挡住，
   // 队列、已选计数与停止按钮保持；否则第一项一成功就把停止按钮抹掉，
   // 用户无法再取消 2..N（终审 fix 波 re-review Important）
-  await waitFor(() => expect(screen.getByText('2/2 预设2')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('写入中 2/2 · 预设2')).toBeTruthy());
   expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(false);
   await act(async () => {
@@ -461,7 +520,7 @@ test('高精度勾选进入写入参数，本地文件夹目标走本地 next st
   expect(calls.filter(c => c[0] === 'convert_builtin_lut')).toEqual([
     ['convert_builtin_lut', 'p1', 'C:/LocalOut', 1, 'preset1', true, true],
   ]);
-  // 本地目标 next steps 与卡片目标不同
+  // 本地目标 next steps 与卡片目标不同（悬浮卡 DOM 常驻，直接断言）
   expect(screen.getByText('把 Z30/LUT 文件夹复制到存储卡根目录。')).toBeTruthy();
   // 浏览对话框取消：choose_folder 返回 null 不改动目录
   bridge.choose_folder = vi.fn(async () => null);
@@ -788,8 +847,8 @@ test('进度与写入结果显示在写入卡内（两栏之外）', async () =>
   await act(async () => { await Promise.resolve(); });
   fireEvent.click(tileName('预设1'));
   fireEvent.click(screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement);
-  await waitFor(() => expect(container.querySelector('.lut-target .result.ok')).toBeTruthy());
-  expect(container.querySelector('.lut-cols .result')).toBeNull();
+  await waitFor(() => expect(container.querySelector('.lut-target .wl-status.ok')).toBeTruthy());
+  expect(container.querySelector('.lut-cols .wl-status')).toBeNull();
 });
 
 test('LUT 页容器：两栏 lut-cols（选卡 + 预览卡）+ 写入卡独立于两栏', async () => {

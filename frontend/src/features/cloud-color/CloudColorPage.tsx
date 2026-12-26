@@ -49,6 +49,10 @@ interface Np3Result {
   folder: string;
   written: string[];
   errors: string[];
+  /** 用户点了停止：本次收尾是「已停止」而非自然完成。 */
+  stopped: boolean;
+  /** 本轮队列总数（含未写入的），停止文案的「剩余 {m} 个」用。 */
+  total: number;
 }
 
 /** 旧 targetPath()：构建页当前目标，access 授权后需要联动重查。 */
@@ -85,6 +89,8 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
   const [zoomOpen, setZoomOpen] = useState(false);
   const checkTicket = useRef(0);
   const cancelRef = useRef(false);
+  /** 停止已受理：按钮立即变「停止中…」并禁用（点停 → 当前写完 → 收尾复位）。 */
+  const [stopReq, setStopReq] = useState(false);
   /** 手动选卡刚发起的检查（folder@drivesEpoch）：随后一次同签名 effect 不重复触发。 */
   const manualCheckRef = useRef('');
   /** 写入代次：写入开始 +1，删除回复按发起时的代次守卫——写入期间到达的删除
@@ -374,6 +380,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
     if (busy || access || !items.length || !folder) return;
     setBusy(true);
     cancelRef.current = false;
+    setStopReq(false);
     writeSeq.current += 1;
     del.clearNote();
     setResult(null);
@@ -402,7 +409,8 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
     }
     setBusy(false);
     setProg(null);
-    setResult({ folder, written, errors });
+    setStopReq(false);
+    setResult({ folder, written, errors, stopped: cancelRef.current, total: items.length });
     // 写入完成 = 队列使命结束：清空待写队列（再写重新选）
     if (written.length > 0) setQueue([]);
   };
@@ -537,8 +545,8 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
         <button type="button" className="go" disabled={goDisabled} onClick={() => void runNp3Write()}>
           {busy ? <><span className="spin" />{t('np3_converting')}</> : count > 1 ? t('np3_go_n', { n: count }) : t('np3_go')}
         </button>
-        <button type="button" className="btn" hidden={!(busy && count > 1)} onClick={() => { cancelRef.current = true; }}>
-          {t('stop')}
+        <button type="button" className="btn danger" hidden={!(busy && count > 1)} disabled={stopReq} onClick={() => { cancelRef.current = true; setStopReq(true); }}>
+          {t(stopReq ? 'stopping' : 'stop')}
         </button>
       </div>
 
@@ -572,31 +580,39 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
 
       {/* 写入的进度与结果跟着写入按钮，落在写入卡里（照片 LUT 页同款） */}
       {prog ? (
-        <div className="mt">
-          <div className="mono">{t('np3_batch', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</div>
+        <div className={`wl-status${stopReq ? ' stopping' : ''}`}>
+          <div className="wl-status-line">
+            <span className="spin" />
+            <span>{stopReq ? t('stopping_wait') : t('np3_running', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</span>
+            {stopReq ? <span className="mono wl-status-tail">{t('np3_batch', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</span> : null}
+          </div>
           <div className="progress"><i style={{ width: `${Math.round((prog.cur * 100) / prog.total)}%` }} /></div>
         </div>
       ) : null}
 
       {result ? (
-        !result.written.length && result.errors.length ? (
-          <div className="result bad">
-            <h3>✗ {t('failed_t')}</h3>
-            {result.errors.map((e, i) => <div key={i}>{e}</div>)}
-          </div>
-        ) : (
-          <div className="result ok">
-            <h3>
-              <span className="okc">✓</span>
-              {t('np3_done', { n: result.written.length })}
+        <>
+          <div className={`wl-status ${!result.written.length && result.errors.length ? 'bad' : 'ok'}${result.stopped ? ' stopped' : ''}`}>
+            <div className="wl-status-line">
+              {!result.written.length && result.errors.length ? <span className="bad-mark">✗</span> : <span className="okc">✓</span>}
+              <span>{!result.written.length && result.errors.length ? t('failed_t') : t('np3_done', { n: result.written.length })}</span>
+              {result.written.length ? (
+                <span className="wl-hint">{t('howto')}
+                  <div className="wl-detail">
+                    <ol>{tl(local ? 'next_np3_local' : 'next_np3').map((s, i) => <li key={i}>{s}</li>)}</ol>
+                    <ol className="wl-writtens">{result.written.map((w, i) => <li key={i}>{w}</li>)}</ol>
+                  </div>
+                </span>
+              ) : null}
+              {result.stopped
+                ? <span className="wl-chip">{t('stopped_badge')} · {t('n_skipped', { m: result.total - result.written.length })}</span>
+                : (result.written.length && result.errors.length ? <span className="wl-chip">{t('n_failed', { m: result.errors.length })}</span> : null)}
               <span className="sp" />
-              <button type="button" className="btn sm" onClick={() => void bridge.open_folder(result.folder)}>{t('open')}</button>
-            </h3>
-            <ol>{tl(local ? 'next_np3_local' : 'next_np3').map((s, i) => <li key={i}>{s}</li>)}</ol>
-            {result.errors.length ? <div className="badc">{result.errors.map((e, i) => <div key={i}>{e}</div>)}</div> : null}
-            <details><summary>{t('details')}</summary>{result.written.join('\n')}</details>
+              {result.written.length ? <button type="button" className="btn sm" onClick={() => void bridge.open_folder(result.folder)}>{t('open')}</button> : null}
+            </div>
           </div>
-        )
+          {result.errors.length ? <div className="badc wl-errors">{result.errors.map((e, i) => <div key={i}>{e}</div>)}</div> : null}
+        </>
       ) : null}
 
       {tgt.drives.length === 0 ? <div className="faint mt">{t('no_card_tab')}</div> : null}
