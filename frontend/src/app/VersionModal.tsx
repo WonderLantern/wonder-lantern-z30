@@ -6,11 +6,12 @@
    commits and local source. Picking a version closes the sheet and starts
    the choose/poll flow from versionFlow. */
 import { useEffect, useState, type ReactNode } from 'react';
+import { Select } from 'radix-ui';
 import { t } from '../i18n/i18n';
 import { msgOf, type BuilderBridge } from '../bridge/api';
 import type { CommitItem, CommitsResult, RefItem, VersionSel } from '../bridge/types';
 import { appStore, useAppValue } from '../state/appStore';
-import { chooseVersion, loadVersions, refreshVersionsBg } from '../features/install/versionFlow';
+import { chooseVersion, loadVersions, refreshVersionsBg, verLabel } from '../features/install/versionFlow';
 import { Modal } from '../shared/Modal';
 
 /** Old vItem on-check: same kind, and same sha (or same local path). */
@@ -158,9 +159,27 @@ export function VersionModal(props: { bridge: BuilderBridge; open: boolean; onCl
           <div className="vlist">{vers.branches.map(b => item(refSel('branch', b), b.name))}</div>
           <div className="vgroup">{t('commits')}</div>
           <div className="row">
-            <select className="in" style={{ flex: 1 }} value={branchSel} onChange={e => setCommitBranch(e.target.value)}>
-              {vers.branches.map(b => <option key={b.name} value={b.name}>{b.name}</option>)}
-            </select>
+            <Select.Root value={branchSel} onValueChange={v => setCommitBranch(v)}>
+              <Select.Trigger className="in" style={{ flex: 1 }} data-testid="vers-branch-select">
+                <Select.Value>{branchSel}</Select.Value>
+                <Select.Icon className="sel-arr">
+                  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                    <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </Select.Icon>
+              </Select.Trigger>
+              <Select.Portal>
+                <Select.Content position="popper" sideOffset={5} className="sel-pop">
+                  <Select.Viewport>
+                    {vers.branches.map(b => (
+                      <Select.Item key={b.name} value={b.name} className="sel-it" data-testid={`vers-branch-opt-${b.name}`}>
+                        <Select.ItemText>{b.name}</Select.ItemText>
+                      </Select.Item>
+                    ))}
+                  </Select.Viewport>
+                </Select.Content>
+              </Select.Portal>
+            </Select.Root>
             <button type="button" className="btn sm" onClick={() => void loadCommits(branchSel)}>
               {t('load_commits', { b: branchSel })}
             </button>
@@ -190,7 +209,7 @@ export function VersionModal(props: { bridge: BuilderBridge; open: boolean; onCl
         <>
           <div className="vgroup">{t('builtin')}</div>
           <div className="vlist">
-            {item({ kind: 'builtin' }, vers.builtin.label && vers.builtin.label !== 'local' ? `${t('builtin')} ${vers.builtin.label}` : t('builtin'))}
+            {item({ kind: 'builtin' }, verLabel({ kind: 'builtin' }))}
           </div>
           <div className="row mt">
             <button type="button" className="btn" onClick={() => void pickLocal()}>{t('local_pick')}</button>

@@ -59,3 +59,20 @@ test('指针按下并拖动：分割线跟随指针在滑条内的横向位置',
   fireEvent.pointerMove(cmp, { pointerId: 1, clientX: 500 });
   expect(handle.getAttribute('aria-valuenow')).toBe('0');
 });
+
+test('点击图片任意位置：分割线跳到点击处，按住可直接继续拖动', () => {
+  const { container } = render(<CompareSlider left={<canvas />} right={<canvas />} />);
+  const cmp = container.querySelector('.cmp') as HTMLElement;
+  const handle = container.querySelector('.cmp-handle') as HTMLElement;
+  let captured = false;
+  cmp.setPointerCapture = vi.fn(() => { captured = true; });
+  cmp.hasPointerCapture = vi.fn(() => captured);
+  cmp.getBoundingClientRect = () => ({ left: 100, width: 400, right: 500, top: 0, height: 300, bottom: 300, x: 100, y: 0, toJSON: () => ({}) });
+  // 点击右半区 75% 处（不经滑条）
+  fireEvent.pointerDown(cmp, { pointerId: 1, clientX: 400 });
+  expect(handle.getAttribute('aria-valuenow')).toBe('75');
+  expect(captured).toBe(true);
+  // 按住不放，接着拖
+  fireEvent.pointerMove(cmp, { pointerId: 1, clientX: 300 });
+  expect(handle.getAttribute('aria-valuenow')).toBe('50');
+});

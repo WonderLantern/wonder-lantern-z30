@@ -16,6 +16,8 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
+    // jsdom 缺 PointerEvent/ResizeObserver，Radix Select 的单测需要（src/test-setup.ts）
+    setupFiles: ['src/test-setup.ts'],
     // 单测都在 src 下；tests/e2e 是 Playwright 用例（npm run e2e），vitest 默认 glob 会误抓 .spec.ts
     include: ['src/**/*.test.{ts,tsx}'],
     coverage: {

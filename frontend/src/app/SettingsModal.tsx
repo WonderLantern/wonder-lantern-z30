@@ -9,6 +9,7 @@
    A failed save shows the backend key message — plan-mandated behavior. */
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { Select } from 'radix-ui';
 import { getLang, setLang, t, useLang, type TextKey } from '../i18n/i18n';
 import { msgOf, type BuilderBridge } from '../bridge/api';
 import type { ApiReply, Lang, MirrorSpeedRow, Settings, SpeedState } from '../bridge/types';
@@ -21,6 +22,18 @@ const SPEED_POLL_MS = 300;
 
 const TUTORIAL_URL = 'https://github.com/WonderLantern/wonder-lantern-z30/blob/main/docs/';
 const FEEDBACK_URL = 'https://github.com/WonderLantern/wonder-lantern-z30/issues';
+
+/** Radix Select trigger 右端的自绘箭头（2026-12-25 原生 select 退役；
+ *  设置弹窗三处下拉共用）。 */
+function SelArrow(): JSX.Element {
+  return (
+    <Select.Icon className="sel-arr">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+        <path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </Select.Icon>
+  );
+}
 
 /** The tutorial document follows the UI language. */
 function tutorialUrl(): string {
@@ -171,42 +184,75 @@ export function SettingsModal(props: { bridge: BuilderBridge; open: boolean; onC
       <form className="wl-form" onSubmit={e => e.preventDefault()}>
         <label htmlFor="set-lang">{t('set_language')}</label>
         <div>
-          <select
-            id="set-lang"
-            className="in"
-            value={settings.language}
-            onChange={e => pickLang(e.target.value as 'auto' | Lang)}
-          >
-            <option value="auto">{t('lang_auto')}</option>
-            <option value="zh">{t('lang_zh')}</option>
-            <option value="en">{t('lang_en')}</option>
-          </select>
+          <Select.Root value={settings.language} onValueChange={v => pickLang(v as 'auto' | Lang)}>
+            <Select.Trigger className="in" id="set-lang" data-testid="set-lang-select">
+              <Select.Value>
+                {{ auto: t('lang_auto'), zh: t('lang_zh'), en: t('lang_en') }[settings.language]}
+              </Select.Value>
+              <SelArrow />
+            </Select.Trigger>
+            <Select.Portal>
+              <Select.Content position="popper" sideOffset={5} className="sel-pop">
+                <Select.Viewport>
+                  {(['auto', 'zh', 'en'] as const).map(v => (
+                    <Select.Item key={v} value={v} className="sel-it" data-testid={`set-lang-opt-${v}`}>
+                      <Select.ItemText>
+                        {v === 'auto' ? t('lang_auto') : v === 'zh' ? t('lang_zh') : t('lang_en')}
+                      </Select.ItemText>
+                    </Select.Item>
+                  ))}
+                </Select.Viewport>
+              </Select.Content>
+            </Select.Portal>
+          </Select.Root>
         </div>
         <label htmlFor="set-theme">{t('set_theme')}</label>
         <div>
-          <select
-            id="set-theme"
-            className="in"
-            value={theme}
-            onChange={e => pickTheme(e.target.value as 'auto' | 'light' | 'dark')}
-          >
-            <option value="auto">{t('theme_auto')}</option>
-            <option value="light">{t('theme_light')}</option>
-            <option value="dark">{t('theme_dark')}</option>
-          </select>
+          <Select.Root value={theme} onValueChange={v => pickTheme(v as 'auto' | 'light' | 'dark')}>
+            <Select.Trigger className="in" id="set-theme" data-testid="set-theme-select">
+              <Select.Value>
+                {{ auto: t('theme_auto'), light: t('theme_light'), dark: t('theme_dark') }[theme]}
+              </Select.Value>
+              <SelArrow />
+            </Select.Trigger>
+            <Select.Portal>
+              <Select.Content position="popper" sideOffset={5} className="sel-pop">
+                <Select.Viewport>
+                  {(['auto', 'light', 'dark'] as const).map(v => (
+                    <Select.Item key={v} value={v} className="sel-it" data-testid={`set-theme-opt-${v}`}>
+                      <Select.ItemText>
+                        {v === 'auto' ? t('theme_auto') : v === 'light' ? t('theme_light') : t('theme_dark')}
+                      </Select.ItemText>
+                    </Select.Item>
+                  ))}
+                </Select.Viewport>
+              </Select.Content>
+            </Select.Portal>
+          </Select.Root>
         </div>
         <label htmlFor="set-mirror">{t('mirror')}</label>
         <div>
-          <select
-            id="set-mirror"
-            className="in"
-            value={mirrorValue}
-            onChange={e => pickMirror(e.target.value)}
-          >
-            <option value="auto">{t('m_auto')}</option>
-            {mirrors.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
-            <option value="custom">{t('m_custom')}</option>
-          </select>
+          <Select.Root value={mirrorValue} onValueChange={v => pickMirror(v)}>
+            <Select.Trigger className="in" id="set-mirror" data-testid="set-mirror-select">
+              <Select.Value>
+                {mirrorValue === 'auto' ? t('m_auto') : mirrorValue === 'custom' ? t('m_custom') : names[mirrorValue] ?? mirrorValue}
+              </Select.Value>
+              <SelArrow />
+            </Select.Trigger>
+            <Select.Portal>
+              <Select.Content position="popper" sideOffset={5} className="sel-pop">
+                <Select.Viewport>
+                  {mirrorIds.map(id => (
+                    <Select.Item key={id} value={id} className="sel-it" data-testid={`set-mirror-opt-${id}`}>
+                      <Select.ItemText>
+                        {id === 'auto' ? t('m_auto') : id === 'custom' ? t('m_custom') : names[id] ?? id}
+                      </Select.ItemText>
+                    </Select.Item>
+                  ))}
+                </Select.Viewport>
+              </Select.Content>
+            </Select.Portal>
+          </Select.Root>
           <div className="wl-note">{t('m_auto_note')}</div>
           {bestRow ? (
             <div className="wl-speed">

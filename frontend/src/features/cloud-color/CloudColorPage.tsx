@@ -27,6 +27,8 @@ import { useStoreValue } from '../../state/store';
 import { useAppValue } from '../../state/appStore';
 import { t, tl, useLang } from '../../i18n/i18n';
 import { AccessCallout } from '../../shared/AccessCallout';
+import { SegRow } from '../../shared/SegRow';
+import { SPLIT_MIN, splitMaxNow, useSplitDrag } from '../../shared/useSplitDrag';
 import { TargetCard } from '../../shared/TargetCard';
 import { LutPreviewCard } from '../photo-lut/LutPreviewCard';
 import { LutSlotRack } from '../photo-lut/LutSlotRack';
@@ -64,6 +66,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
   const vstat = useAppValue(s => s.vstat);
   const tgt = useStoreValue(targetStore, s => s);
   const page = useTargetPage('np3');
+  const split = useSplitDrag();
 
   const [mode, setMode] = useState<'builtin' | 'file'>('builtin');
   const [files, setFiles] = useState<Np3File[]>([]);
@@ -412,30 +415,20 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
 
   return (
     <div className="np3-page">
-    <div className="np3-cols">
+    <div className="np3-cols" style={split.style}>
     <div className="panel np3-pick">
       <div className="np3-ch">
         <b>{t('cc_pick_head')}</b>
-        <div className="seg-row" role="tablist" aria-label={t('tab_np3')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'builtin'}
-            className={mode === 'builtin' ? 'seg on' : 'seg'}
-            onClick={() => { setMode('builtin'); setResult(null); }}
-          >
-            {t('lut_builtin', { n: builtinNp3.length })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'file'}
-            className={mode === 'file' ? 'seg on' : 'seg'}
-            onClick={() => { setMode('file'); setResult(null); }}
-          >
-            {t('cc_mine')}
-          </button>
-        </div>
+        <SegRow
+          mode="tabs"
+          label={t('tab_np3')}
+          value={mode}
+          options={[
+            { key: 'builtin', label: t('lut_builtin', { n: builtinNp3.length }) },
+            { key: 'file', label: t('cc_mine') },
+          ]}
+          onChange={key => { setMode(key as 'builtin' | 'file'); setResult(null); }}
+        />
         {mode === 'builtin' ? (
           // 搜索框在头行右端（原型 .wl-search margin-left:auto），不占缩略图网格的格子
           <input
@@ -496,6 +489,19 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
         </button>
       </div>
     </div>
+    <div
+      className="col-drag"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t('split_cols')}
+      aria-valuemin={SPLIT_MIN}
+      aria-valuemax={splitMaxNow()}
+      aria-valuenow={split.width ?? undefined}
+      tabIndex={0}
+      onPointerDown={split.onDown}
+      onPointerMove={split.onMove}
+      onKeyDown={split.onKey}
+    />
     <LutPreviewCard
       ns="np3"
       focus={focus}

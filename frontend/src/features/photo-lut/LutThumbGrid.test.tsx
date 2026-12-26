@@ -97,8 +97,8 @@ test('网格在滚动容器内，滚动容器外面包一层渐隐层容器', ()
   const { container } = render(<LutThumbGrid {...baseProps()} />);
   const wrap = container.querySelector('.lut-scrollwrap');
   expect(wrap).toBeTruthy();
-  // 滚动容器（撑满外层）→ 5 列网格 → tile；渐隐层是滚动容器的兄弟
-  expect(wrap?.querySelector(':scope > .lut-scroll > .lut-grid5 > .lut-tile')).toBeTruthy();
+  // 滚动容器（撑满外层）→ 自适应网格（auto-fill，格宽 ~112px 封顶）→ tile；渐隐层是滚动容器的兄弟
+  expect(wrap?.querySelector(':scope > .lut-scroll > .lut-grid > .lut-tile')).toBeTruthy();
   expect(wrap?.querySelectorAll(':scope > .lut-fade')).toHaveLength(2);
 });
 

@@ -61,14 +61,16 @@ test('设置弹窗玻璃化', async ({ page }) => {
   expect(s.bg).toBe('rgba(250, 250, 252, 0.78)')
 })
 
-test('两栏：左宽右自适应轨（384–520），选 LUT 卡与预览卡等高，缩略图区吃满预览卡的高度', async ({ page }) => {
+test('两栏三轨（中缝 12px 拖把轨）：左宽右自适应轨（384–552），选 LUT 卡与预览卡等高，缩略图区吃满预览卡的高度', async ({ page }) => {
   await openLut(page, '#mock')
   const cols = await page.locator('.lut-cols').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' '))
-  expect(cols).toHaveLength(2)
-  const rail = Math.round(parseFloat(cols[1]))
+  expect(cols).toHaveLength(3)
+  const dragRail = Math.round(parseFloat(cols[1] ?? ''))
+  expect(dragRail).toBe(12)
+  const rail = Math.round(parseFloat(cols[2] ?? ''))
   // 默认窗（1084 视口）：40% ≈ 421px，比原型定值 366px 宽（目检反馈：预览偏窄）
   expect(rail).toBeGreaterThanOrEqual(384)
-  expect(rail).toBeLessThanOrEqual(520)
+  expect(rail).toBeLessThanOrEqual(552)
   const g = await page.evaluate(() => {
     const box = (sel: string) => {
       const b = (document.querySelector(sel) as HTMLElement).getBoundingClientRect()
@@ -182,7 +184,6 @@ test('卡片头行：切换按钮带轨道底，搜索框在头行右端而不�
     const head = document.querySelector('.panel.lut-pick > .lut-ch') as HTMLElement
     const h = head.getBoundingClientRect()
     const seg = document.querySelector('.panel.lut-pick .seg-row') as HTMLElement
-    const on = document.querySelector('.panel.lut-pick .seg.on') as HTMLElement
     const search = document.querySelector('[data-testid="lut-search"]') as HTMLElement
     const b = search.getBoundingClientRect()
     const card = (document.querySelector('.panel.lut-pick') as HTMLElement).getBoundingClientRect()
@@ -191,7 +192,7 @@ test('卡片头行：切换按钮带轨道底，搜索框在头行右端而不�
       title: head.querySelector('b')?.textContent,
       titleSize: cs(head.querySelector('b') as Element).fontSize,
       segBg: cs(seg).backgroundColor,
-      onBg: cs(on).backgroundColor,
+      thumbBg: cs(document.querySelector('.panel.lut-pick .seg-thumb') as Element).backgroundColor,
       offBg: cs(document.querySelector('.panel.lut-pick .seg:not(.on)') as Element).backgroundColor,
       inHead: head.contains(search),
       inScroll: !!document.querySelector('.lut-scroll input'),
@@ -204,9 +205,10 @@ test('卡片头行：切换按钮带轨道底，搜索框在头行右端而不�
   })
   expect(g.title).toBe('选 LUT')
   expect(g.titleSize).toBe('14px')
-  // 原型 .wl-seg：轨道底 + 选中段浮起为卡片底色；未选中段透明
+  // 原型 .wl-seg：轨道底；选中段浮起为卡片底色——底色画在滑块层（.seg-thumb），
+  // 切档时滑动，按钮自身透明
   expect(g.segBg).toBe('rgb(245, 245, 247)')
-  expect(g.onBg).toBe('rgb(250, 250, 250)')
+  expect(g.thumbBg).toBe('rgb(250, 250, 250)')
   expect(g.offBg).toBe('rgba(0, 0, 0, 0)')
   expect(g.inHead).toBe(true)
   expect(g.inScroll).toBe(false)
@@ -268,8 +270,12 @@ test('缩略图区：无滚动条；内容放不下时底部渐隐提示，滚�
   expect(fg.leftOutside).toBe(true)
   expect(fg.rightOutside).toBe(true)
   expect(fg.bottomBeyond).toBe(true)
-  expect(fg.trProp).toBe('opacity')
-  expect(fg.trDur).toBe('0.18s')
+  // 过渡契约（0.18s 柔和渐隐）只在正常模式下成立；e2e 默认 reduced-motion，
+  // 全局兜底把 transition 关掉，computed 合法地变成 none
+  if (!(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches))) {
+    expect(fg.trProp).toBe('opacity')
+    expect(fg.trDur).toBe('0.18s')
+  }
   // 内容确实放不下 → 底部渐隐出现（.18s 过渡，轮询等稳态）、顶部不渐隐
   expect(g.yOver).toBeGreaterThan(0)
   await expect.poll(() => page.locator('.lut-fade.b').evaluate(el => getComputedStyle(el).opacity)).toBe('1')
@@ -399,10 +405,10 @@ test('LUT 提示分布：脚注教学文案、槽位说明与 cap 控件、预�
   await expect(cap).not.toContainText('起始')
   await expect(cap.locator('input[type="checkbox"]')).toBeChecked()
   await expect(page.locator('.panel.pv .lut-ch').getByText('成片效果')).toBeVisible()
-  // 照片名行：名称 + 换照片链接（不单占一行按钮）；渲染说明并入卡片底部说明行
+  // 元信息行：强度档位靠左 + 换照片链接靠右（不单占一行按钮）；渲染说明并入卡片底部说明行
   await expect(page.locator('.panel.pv .pv-prow')).toHaveCount(0)
-  await expect(page.locator('.panel.pv .pv-pmeta .pv-own')).toHaveText('换一张自己的照片 ›')
-  await expect(page.locator('.panel.pv .faint')).toContainText('按相机成片算法渲染')
+  await expect(page.locator('.panel.pv .pv-pmeta .pv-own')).toHaveText('换照片 ›')
+  await expect(page.locator('.panel.pv .faint')).toContainText('近似相机成片')
   // mock 两个内置预设，真缩略图（preview_lut）到位后每格一块画布
   await expect(page.locator('.lut-tile canvas')).toHaveCount(2)
 })
@@ -450,8 +456,8 @@ test('放大弹窗：对比帧收在弹窗内，翻看按钮在头行', async ({
   expect(Math.abs(g.ratio - 1.5)).toBeLessThan(0.01)
   await vis(page, page.getByRole('button', { name: '完成' })).click()
   await expect(modal).toBeHidden()
-  // 弹窗里切的 50% 在预览卡上保持（同一状态）
-  await expect(page.locator('.panel.pv .pv-srow button.seg.on')).toHaveText('50%')
+  // 弹窗里切的 50% 在预览卡上保持（同一状态；卡片上的档位在元信息行内）
+  await expect(page.locator('.panel.pv .pv-pmeta button.seg.on')).toHaveText('50%')
   // 重开弹窗，方向键在预设间循环翻看
   await vis(page, page.getByRole('button', { name: '放大' })).click()
   await expect(modal).toBeVisible()
@@ -578,7 +584,7 @@ test('最小窗口（视口 804×561）：单栏、缩略图区定高 300、槽�
   expect(g.rows).toBe(2)
 })
 
-test('全屏（视口 1520×900）：槽位架封顶不再变高、弹窗加宽、强度行与放大图标在位', async ({ page }) => {
+test('全屏（视口 1520×900）：槽位架封顶不再变高、弹窗加宽、强度档位与放大图标在位', async ({ page }) => {
   await openLut(page, '#mock', { width: 1520, height: 900 })
   // 槽位架：格子封顶 150px 宽（3:2 高 ~100px），全屏时不再随窗口变宽变高
   const cellW = await page.evaluate(() =>
@@ -586,10 +592,16 @@ test('全屏（视口 1520×900）：槽位架封顶不再变高、弹窗加宽�
   expect(cellW).toBeLessThanOrEqual(151)
   // 放大按钮带图标（svg 在文本前）
   await expect(page.locator('.panel.pv .lut-ch button.btn.sm svg')).toBeVisible()
-  // 强度行四档在预览卡内（有焦点网格后才渲染，先点预设）
+  // 强度档位在元信息行内（有焦点网格后才渲染，先点预设）
   await page.getByRole('button', { name: '电影质感' }).click()
-  await expect(page.locator('.panel.pv .pv-srow')).toBeVisible()
-  await expect(page.locator('.panel.pv .pv-srow button.seg')).toHaveCount(4)
+  await expect(page.locator('.panel.pv .pv-pmeta .seg-row')).toBeVisible()
+  await expect(page.locator('.panel.pv .pv-pmeta button.seg')).toHaveCount(4)
+  // 滤镜瓦片封顶：全屏加列不加宽（单格 ≤121px，默认窗口 5 列 ~112px，旧全屏会放大到 ~260px；
+  // 预览列上限提到 552px 后左卡收窄 32px，瓦片分列数变化，上限相应放宽）
+  const tileW = await page.evaluate(() =>
+    Math.max(...[...document.querySelectorAll('.lut-tile')].map(c => c.getBoundingClientRect().width)))
+  expect(tileW).toBeLessThanOrEqual(121)
+  expect(tileW).toBeGreaterThanOrEqual(104)
   // 弹窗加宽：全屏下至少 880px（wide 的 min(920px, 92vw, …) 封顶 920），且完整落在视口内
   await vis(page, page.getByRole('button', { name: '放大' })).click()
   const modal = page.locator('.modal-content')

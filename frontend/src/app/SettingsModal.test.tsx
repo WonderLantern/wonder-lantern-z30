@@ -8,6 +8,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { BuilderBridge } from '../bridge/api';
 import type { BootInfo, Settings } from '../bridge/types';
 import { getLang, setLang } from '../i18n/i18n';
+import { pickSelectOption } from '../test-select';
 import { appStore, initialAppState } from '../state/appStore';
 import { App } from './App';
 import { SettingsModal } from './SettingsModal';
@@ -72,33 +73,33 @@ afterEach(() => {
 test('设置弹窗渲染语言与主题两个下拉，默认均为跟随系统', () => {
   const { bridge } = modalBridge();
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  const lang = screen.getByRole('combobox', { name: '语言' }) as HTMLSelectElement;
-  const theme = screen.getByRole('combobox', { name: '主题' }) as HTMLSelectElement;
-  expect(lang.value).toBe('auto');
-  expect(theme.value).toBe('auto');
-  expect([...lang.options].map(o => o.value)).toEqual(['auto', 'zh', 'en']);
-  expect([...theme.options].map(o => o.value)).toEqual(['auto', 'light', 'dark']);
+  // Radix Select（2026-12-25 原生 select 退役）：触发器文本 = 选中项
+  expect(screen.getByTestId('set-lang-select').textContent).toBe('跟随系统');
+  expect(screen.getByTestId('set-theme-select').textContent).toBe('跟随系统');
 });
 
 test('语言选 English：保存 language en 且界面切英文', async () => {
   const { bridge, saveSettings } = modalBridge();
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  fireEvent.change(screen.getByRole('combobox', { name: '语言' }), { target: { value: 'en' } });
+  pickSelectOption(screen.getByTestId('set-lang-select'), 'set-lang-opt-en');
   await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ language: 'en' }));
-  await waitFor(() => expect(screen.getByRole('combobox', { name: 'Theme' })).toBeTruthy());
+  await waitFor(() => expect(screen.getByTestId('set-theme-select').textContent).toBe('System'));
   expect(getLang()).toBe('en');
-  expect((screen.getByRole('combobox', { name: 'Language' }) as HTMLSelectElement).value).toBe('en');
+  expect(screen.getByTestId('set-lang-select').textContent).toBe('English');
 });
 
 test('语言选 跟随系统：按 navigator.language 兜底解析界面语言', async () => {
   const restore = stubNavigatorLanguage('en-US');
   try {
     const { bridge, saveSettings } = modalBridge();
+    // Radix 与浏览器同语义：选中项等于当前值不触发 onValueChange（原生 select
+    // 的 change 也如此），所以先把当前语言置为 en，再选回「跟随系统」
+    appStore.setState(s => ({ ...s, settings: baseSettings({ language: 'en' }) }));
     render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-    fireEvent.change(screen.getByRole('combobox', { name: '语言' }), { target: { value: 'auto' } });
+    pickSelectOption(screen.getByTestId('set-lang-select'), 'set-lang-opt-auto');
     await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ language: 'auto' }));
     expect(getLang()).toBe('en');
-    expect(screen.getByRole('combobox', { name: 'Theme' })).toBeTruthy();
+    expect(screen.getByTestId('set-theme-select').textContent).toBe('System');
   } finally {
     restore();
   }
@@ -110,7 +111,7 @@ test('主题选 深色：保存 theme dark，主题立即生效且不写 localSt
   render(<App bridge={bridge} />);
   await screen.findByRole('tab', { name: '安装' });
   fireEvent.click(screen.getByRole('button', { name: '设置' }));
-  fireEvent.change(screen.getByRole('combobox', { name: '主题' }), { target: { value: 'dark' } });
+  pickSelectOption(screen.getByTestId('set-theme-select'), 'set-theme-opt-dark');
   await waitFor(() => expect(saveSettings).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark' })));
   expect(appStore.getState().theme).toBe('dark');
   expect(document.documentElement.dataset.theme).toBe('dark');
@@ -144,7 +145,7 @@ test('自定义镜像输入：连续键入不丢字符，失焦才保存，回�
     speed_state: async (): Promise<{ running: boolean; rows: Record<string, never> }> => ({ running: false, rows: {} }),
   } as unknown as BuilderBridge;
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'custom' } });
+  pickSelectOption(screen.getByTestId('set-mirror-select'), 'set-mirror-opt-custom');
   const input = await screen.findByPlaceholderText('https://example.com/');
   // 逐键输入，每键间隔一个宏任务（键入期间慢回复陆续落地）。
   for (const ch of FULL_PREFIX) {
@@ -169,7 +170,7 @@ test('自定义镜像输入：回车等价于失焦保存', async () => {
     speed_state: async (): Promise<{ running: boolean; rows: Record<string, never> }> => ({ running: false, rows: {} }),
   } as unknown as BuilderBridge;
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'custom' } });
+  pickSelectOption(screen.getByTestId('set-mirror-select'), 'set-mirror-opt-custom');
   const input = await screen.findByPlaceholderText('https://example.com/');
   fireEvent.change(input, { target: { value: FULL_PREFIX } });
   // 键入期间不保存
@@ -182,7 +183,7 @@ test('设置窗口：语言/主题/下载源三个下拉、高级模式开关、
   const { bridge } = modalBridge();
   appStore.setState(s => ({ ...s, builder: '1.2.0', code: 'Z30C120' }));
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  for (const name of ['语言', '主题', '下载源']) expect(screen.getByRole('combobox', { name })).toBeTruthy();
+  for (const id of ['set-lang-select', 'set-theme-select', 'set-mirror-select']) expect(screen.getByTestId(id)).toBeTruthy();
   expect(screen.getByRole('switch', { name: '高级模式' })).toBeTruthy();
   expect(screen.getByText('可以安装任意标签、分支或提交')).toBeTruthy();
   expect(screen.getByText('程序版本')).toBeTruthy();
@@ -198,17 +199,18 @@ test('下载源下拉：自动（推荐）+ 各镜像 + 自定义地址…；选
   const { bridge, saveSettings } = modalBridge();
   appStore.setState(s => ({ ...s, mirrors: [{ id: 'ghfast', name: 'ghfast.top' }, { id: 'direct', name: 'GitHub' }] }));
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  const sel = screen.getByRole('combobox', { name: '下载源' }) as HTMLSelectElement;
-  expect([...sel.options].map(o => [o.value, o.text])).toEqual([['auto', '自动（推荐）'], ['ghfast', 'ghfast.top'], ['direct', 'GitHub'], ['custom', '自定义地址…']]);
-  fireEvent.change(sel, { target: { value: 'direct' } });
+  expect(screen.getByTestId('set-mirror-select').textContent).toBe('自动（推荐）');
+  pickSelectOption(screen.getByTestId('set-mirror-select'), 'set-mirror-opt-direct');
   await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ mirror: 'direct' }));
+  // 选中的镜像名回到触发器文本
+  await waitFor(() => expect(screen.getByTestId('set-mirror-select').textContent).toBe('GitHub'));
 });
 
 test('下载源下拉：设置文件里是已下线的镜像时回落到自动，不触发保存', () => {
   const { bridge, saveSettings } = modalBridge();
   appStore.setState(s => ({ ...s, mirrors: [{ id: 'ghfast', name: 'ghfast.top' }], settings: baseSettings({ mirror: 'gone' }) }));
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  expect((screen.getByRole('combobox', { name: '下载源' }) as HTMLSelectElement).value).toBe('auto');
+  expect(screen.getByTestId('set-mirror-select').textContent).toBe('自动（推荐）');
   expect(saveSettings).not.toHaveBeenCalled();
 });
 

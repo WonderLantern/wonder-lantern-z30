@@ -7,9 +7,10 @@
    in both modes, and the description panel under them follows hover, focus
    and click. Changing the selection clears the right-hand done card. The
    experimental mods moved to the page's advanced section (AdvancedSection). */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { t, useLang } from '../../i18n/i18n';
+import { useSlideThumb } from '../../shared/useSlideThumb';
 import { appStore, useAppValue } from '../../state/appStore';
 
 /** Seed a non-full states map from the version's full set (old handlers). */
@@ -26,6 +27,8 @@ export function FeaturePicker(): JSX.Element | null {
   const lang = useLang();
   // 列表下方固定说明区：默认全部功能总说明，悬停/聚焦/点击胶囊后跟随该功能。
   const [descId, setDescId] = useState('full');
+  const segRef = useRef<HTMLDivElement>(null);
+  const thumb = useSlideThumb(segRef);
   if (!info) return null;
   const full = !!states.full;
   // 三处写 store 的地方统一走这里：改动选择即收起右栏完成卡。
@@ -46,7 +49,14 @@ export function FeaturePicker(): JSX.Element | null {
     : (info.titles[lang]?.[descId] ?? descId);
   return (
     <div>
-      <div className="wl-seg" role="group" aria-label={t('s_feat')}>
+      <div ref={segRef} className="wl-seg" role="group" aria-label={t('s_feat')}>
+        {thumb && (
+          <span
+            aria-hidden
+            className="seg-thumb"
+            style={{ transform: `translateX(${thumb.x}px)`, width: `${thumb.w}px` }}
+          />
+        )}
         <button
           type="button"
           className={`seg${full ? ' on' : ''}`}

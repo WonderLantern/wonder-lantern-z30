@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
+import { useRef } from 'react';
 import { t, useLang, type TextKey } from '../i18n/i18n';
+import { useSlideThumb } from '../shared/useSlideThumb';
 import type { Page } from '../state/targetStore';
 
 const TABS: { id: Page; key: TextKey }[] = [
@@ -19,11 +21,21 @@ interface TabBarProps {
 }
 
 /** The four page tabs (old .tab buttons), with tablist/tab semantics.
+ *  选中胶囊画在 .tab-thumb 滑块层上，切页时滑到新页签（useSlideThumb）。
  *  Re-renders on language change via useLang. */
 export function TabBar(props: TabBarProps): JSX.Element {
   useLang();
+  const stripRef = useRef<HTMLElement>(null);
+  const thumb = useSlideThumb(stripRef);
   return (
-    <nav className="tabstrip" role="tablist">
+    <nav ref={stripRef} className="tabstrip" role="tablist">
+      {thumb && (
+        <span
+          aria-hidden
+          className="tab-thumb"
+          style={{ transform: `translateX(${thumb.x}px)`, width: `${thumb.w}px` }}
+        />
+      )}
       {TABS.filter(x => !props.hidden?.[x.id]).map(x => (
         <button
           key={x.id}

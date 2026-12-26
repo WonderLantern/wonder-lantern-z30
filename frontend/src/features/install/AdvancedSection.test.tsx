@@ -181,7 +181,7 @@ test('强制重刷：勾选后主按钮的构建改为加载器并带 overwrite'
   fireEvent.click(screen.getByRole('button', { name: '高级设置' }));
   const builds = (): unknown[][] => (bridge.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(c => c[0] === 'build');
   // 未勾选：相位③主按钮按相位发 patch 任务，本地文件夹不带 overwrite。
-  fireEvent.click(screen.getByRole('button', { name: '更新功能到 程序内置' }));
+  fireEvent.click(screen.getByRole('button', { name: '更新功能到 程序内置（开发版）' }));
   await waitFor(() => expect(appStore.getState().result?.ok).toBe(true));
   expect((builds()[0][1] as unknown[])[0]).toBe('patch');
   expect((builds()[0][1] as unknown[])[4]).toBe(false);
@@ -189,7 +189,7 @@ test('强制重刷：勾选后主按钮的构建改为加载器并带 overwrite'
   act(() => { appStore.setState(s => ({ ...s, result: null })); });
   fireEvent.click(screen.getByLabelText('强制重刷加载器'));
   expect(appStore.getState().forceLoader).toBe(true);
-  fireEvent.click(screen.getByRole('button', { name: '更新功能到 程序内置' }));
+  fireEvent.click(screen.getByRole('button', { name: '更新功能到 程序内置（开发版）' }));
   await waitFor(() => expect((builds()[1]?.[1] as unknown[] | undefined)?.[0]).toBe('loader'));
   expect((builds()[1][1] as unknown[])[4]).toBe(true);
 });
