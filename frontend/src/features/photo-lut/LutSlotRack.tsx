@@ -12,8 +12,24 @@
    （onMove，由页面按挤占顺延语义裁决），卡上已有格不接拖拽。cap 行右侧 =
    自动补位勾选 + 整理按钮。提供 onDeleteSlot 时卡上已有格的缩略图右下角多一个
    × 删除按钮（可访问名 =「删除」+ 槽位指称，见 slotDelete.ts），点击只回调槽位号，
-   删不删、先不先确认由页面裁决。 */
-import { useEffect, useRef, useState } from 'react';
+   删不删、先不先确认由页面裁决。每格两层（transform 类拖拽预览的标准架构）：壳 =
+   无类名普通 div，data-slot 锚点 + draggable + 全部拖拽事件（dragstart 以壳为原生
+   拖拽源），永不 transform、父层 key=String(n) 永不重挂——CSS transform 参与命中
+   测试，命中层钉死格位 drop 才必达；内层视觉格（.ss-cell）= role/tabIndex/aria/
+   点击键盘 + data-mid 成员锚点 + 全部视觉类，drag 事件自它冒泡到壳处理器，预览/
+   FLIP 的 transform 也落在它身上。壳里另垫空槽内衬（拖拽腾空位的空槽虚线框，与
+   真实空格视觉格同构同款，aria-hidden；壳是单格 grid，内衬与视觉格同格叠放——
+   内衬垫底不占布局流，视觉格滑走或透明时露出，壳与行高不变）。样式两条通道互不
+   越界（设计 §3 React 协作纪律）：transform/transition 只由预览层命令式写入视觉格
+   （视觉格只声明 opacity 与叠放位——React 不碰它没声明的样式，命令式写入跨重渲染
+   存活）；源格隐藏（preview.hiddenSource → opacity 0）与内衬显隐（preview.vacated）
+   走 React 渲染，单一事实来源。动画两层均已接线：落位 FLIP 过渡层（useSlotFlip
+   ——换槽成员从旧位滑到新位，拖动者例外：drop 把松手点视口坐标经 dropRef 交接，
+   FLIP 让该成员从松手点居中起飞——P4 松手点吸附；消费即清；无效落位残留一次提交
+   自愈）与拖拽实时让位预览层（useSlotPreview——拖拽悬停有效落点时被挤视觉格实时
+   平移让路，dragend/drop 复位并经 skipRef 交接落位直落），两层只写内联
+   transform/transition；壳 data-slot、成员视觉格 data-mid 是布局测量锚点。 */
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { LutSlot } from '../../bridge/types';
 import { t } from '../../i18n/i18n';
@@ -21,6 +37,7 @@ import { paintPix, type PixSrc } from '../preview/pv';
 import { LUT_SLOTS, pad2 } from './lutState';
 import { skinCls } from './pageSkin';
 import { slotTarget } from './slotDelete';
+import { useSlotFlip, useSlotPreview, type SlotPreview } from './useSlotShift';
 
 interface QueuedCell {
   /** 队列成员标识：内置预设 id；cube 文件为 'cube'。 */
@@ -104,26 +121,156 @@ function cellLabel(cell: RackCellView, prefix: string): string {
   return t('lut_slot_aria_empty', { p: prefix, n });
 }
 
-interface RackCellProps {
+interface RackSlotProps {
   cell: RackCellView;
   onCancel: (slot: number) => void;
   onMove: (from: number, to: number) => void;
+  /** 拖拽实时让位预览层（useSlotPreview 实例）：dragStart/悬停/收尾三个入口。 */
+  preview: SlotPreview;
   /** 皮肤命名空间（skinCls 缺省原样返回，照片 LUT 页 DOM 不变）。 */
   ns?: string;
   onDeleteSlot?: (slot: number) => void;
   slotPrefix: string;
 }
 
-/** 黄格（本次写入）可点击取消（含键盘 Enter/Space）、可拖拽；inert 黄格（cube 单文件）
-    只展示不交互；其余格子无反应（aria-disabled，不接拖拽落点——浏览器默认策略下未
-    preventDefault 的 drop 不会触发）。格子根节点是 div[role=button]（云创页卡上已有格
-    内嵌删除按钮，× 不能嵌套在 button 里）；黄格键盘 Space 触发取消并 preventDefault
-    （防页面滚动），非交互格不拦截。带删除按钮的卡上格不置 aria-disabled：AXTree 会把
-    它传播给后代，内嵌的删除按钮会被标成 disabled（读屏不可用、Playwright 拒点）。 */
-function RackCell(props: RackCellProps): JSX.Element {
-  const cvRef = useRef<HTMLCanvasElement | null>(null);
+interface RackCellFaceProps {
+  cell: RackCellView;
+  onCancel: (slot: number) => void;
+  /** 壳的拖拽瞬时态：壳持有并随 dragend/drop 自然复位，视觉格只收 props 拼 className。 */
+  dragging: boolean;
+  dropOk: boolean;
+  /** 源格隐藏（P2 渲染式通道）：拖拽悬停期间源格视觉格整格 opacity 0——与命令式
+      transform 互不越界，face 声明的唯一动态样式属性。 */
+  hidden?: boolean;
+  ns?: string;
+  onDeleteSlot?: (slot: number) => void;
+  slotPrefix: string;
+}
+
+/** 壳：命中与拖拽层（无类名普通 div）。data-slot 锚点 + draggable + 全部拖拽事件
+    都在壳上——CSS transform 参与命中测试，预览平移只落在内层视觉格上，壳钉死格位
+    （父层 key=String(n) 永不重挂）drop 才必达（被挤视觉格挪走后光标下仍有壳）。
+    盒尺寸三声明内联镜像 shared.css:493 .ss-cell（width:100%/max-width:150px/
+    border-box）：.ss-rack 是 justify-items:center 的 grid，壳接管 grid 项地位后
+    内层 width:100% 才有确定的包含块。黄格（本次写入）可拖拽；卡上已有格与空格不接
+    拖拽落点（浏览器默认策略下未 preventDefault 的 drop 不会触发）。视觉格 key 含
+    成员 id：成员变化重挂视觉格，canvas 等展示态随旧实例丢弃（设计不动）；壳不随其
+    重挂，dragging/dropOk 由壳上的 dragend/drop 自然复位，不依赖重挂（dragend 处理器
+    恒挂不按 interactive 收窄：drop 腾空源格后源壳已非交互，dragend 仍须送达复位）。
+    壳里按 preview.vacated 条件渲染空槽内衬（视觉格之前的兄弟节点，同格叠放垫底，
+    见壳 style 注释）。 */
+function RackSlot(props: RackSlotProps): JSX.Element {
   const [dragging, setDragging] = useState(false);
   const [dropOk, setDropOk] = useState(false);
+  const { cell } = props;
+  const interactive = cell.kind === 'new' && !cell.inert;
+  const acceptsDrop = interactive || cell.kind === 'empty';
+  return (
+    <div
+      data-slot={cell.slot}
+      draggable={interactive}
+      // 盒尺寸镜像 shared.css:493 .ss-cell 的三声明（width:100%/max-width:150px/border-box）——
+      // .ss-rack 是 justify-items:center 的 grid，壳接管后内层 width:100% 才有确定的包含块。
+      // display:grid 单列满宽 = 内衬叠加轨（零新增 CSS 约束下的叠加机制）：内衬与视觉格
+      // 同格叠放（各占 row1/col1——两个子节点都得显式定位，否则 auto 放置光标会把
+      // 后者挤进隐式第二列），内衬垫底不占布局流：壳盒尺寸与 .ss-rack 行高不变（两
+      // 节点等高），视觉格 offset 与壳一致（readSlotLayout 测量不变式）。壳不得加
+      // position:relative——视觉格 offsetParent 会变成壳，成员测量塌缩为 0。
+      style={{
+        width: '100%',
+        maxWidth: '150px',
+        boxSizing: 'border-box',
+        display: 'grid',
+        gridTemplateColumns: 'minmax(0, 1fr)',
+      }}
+      onDragStart={interactive
+        ? e => {
+            e.dataTransfer.setData('text/plain', String(cell.slot));
+            e.dataTransfer.effectAllowed = 'move';
+            props.preview.onDragStartFrom(cell.slot);
+            setDragging(true);
+          }
+        : undefined}
+      // dragend 不按 interactive 收窄（其余四个事件照旧）：能发起拖拽的只有 interactive
+      // 壳，而 drop 腾空源格的重渲染恰会让源壳变非交互——dragend 在 drop 之后必达
+      // （壳永不重挂），此刻处理器必须仍在，否则 dragging 残留（旧单层靠 key 重挂丢
+      // 状态兜底）。未发起拖拽的壳收不到 dragend，恒挂无副作用；onDragDone 幂等
+      // （useSlotShift 的空表守卫），drop 已调用过时重复调用为 no-op。
+      onDragEnd={() => {
+        setDragging(false);
+        props.preview.onDragDone();
+      }}
+      onDragOver={acceptsDrop
+        ? e => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            setDropOk(true);
+            props.preview.onHover(cell.slot);
+          }
+        : () => {
+            // 非 acceptsDrop 格（卡上已有 / inert cube）：只向预览层报告悬停，
+            // 不 preventDefault——不可落语义与光标行为不变（上方注释的浏览器默认
+            // 策略仍成立），悬停无效目标经 previewTargets 返回空表而复位。
+            props.preview.onHover(cell.slot);
+          }}
+      onDragLeave={acceptsDrop ? () => setDropOk(false) : undefined}
+      onDrop={acceptsDrop
+        ? e => {
+            e.preventDefault();
+            setDropOk(false);
+            const from = Number(e.dataTransfer.getData('text/plain'));
+            if (Number.isInteger(from) && from >= 1) props.onMove(from, cell.slot);
+            // P4 松手点吸附：视口坐标原值直传（转换在 FLIP 用 getBoundingClientRect
+            // 做，不在此处碰 offsetParent）；dragend（取消路径）仍传无参——无坐标
+            // 不写 dropRef。
+            props.preview.onDragDone({ x: e.clientX, y: e.clientY });
+          }
+        : undefined}
+    >
+      {/* 空槽内衬（P3）：vacated 含本槽位时渲染，置于视觉格之前（后者画在其上层）。
+          与真实空格视觉格同构同款（同类名同内容，逐像素一致；无 canvas）；aria-hidden
+          且无 role/tabIndex——纯视觉，不进 a11y 树。视觉格滑走（预览 transform）或
+          整格透明（源格 hidden）时露出虚线框；dragDone 清 vacated 即消失。 */}
+      {props.preview.vacated.has(cell.slot) ? (
+        <div
+          className={skinCls(props.ns, 'ss-cell empty')}
+          aria-hidden="true"
+          style={{ gridArea: '1 / 1' }}
+        >
+          <span className={skinCls(props.ns, 'ss-th')}>
+            <em className={skinCls(props.ns, 'ss-num')}>{pad2(cell.slot)}</em>
+          </span>
+          <span className={skinCls(props.ns, 'ss-name')}>{t('lut_slot_empty')}</span>
+        </div>
+      ) : null}
+      <RackCellFace
+        key={cell.kind === 'new' ? `${cell.slot}:${cell.id}` : String(cell.slot)}
+        cell={cell}
+        dragging={dragging}
+        dropOk={dropOk}
+        hidden={props.preview.hiddenSource === cell.slot}
+        onCancel={props.onCancel}
+        ns={props.ns}
+        onDeleteSlot={props.onDeleteSlot}
+        slotPrefix={props.slotPrefix}
+      />
+    </div>
+  );
+}
+
+/** 视觉格：现 .ss-cell 降为壳的内层——role/tabIndex/aria/title/onClick/onKeyDown、
+    data-mid 成员锚点、全部视觉类与内容都在这层，drag 事件自它冒泡到壳处理器；
+    预览/FLIP 的内联 transform 也落在它身上（两条通道互不越界：本组件声明的样式属性
+    只有叠放位与 opacity——React 只 diff 自己声明的属性，命令式 transform 跨重渲染
+    存活；源格隐藏 hidden→opacity 0 走渲染，单一事实来源）。黄格（本次写入）可
+    点击取消（含键盘 Enter/Space）；inert 黄格
+    （cube 单文件）只展示不交互；其余格子无反应（aria-disabled）。根节点是
+    div[role=button]（云创页卡上已有格内嵌删除按钮，× 不能嵌套在 button 里）；黄格
+    键盘 Space 触发取消并 preventDefault（防页面滚动），非交互格不拦截。带删除按钮
+    的卡上格不置 aria-disabled：AXTree 会把它传播给后代，内嵌的删除按钮会被标成
+    disabled（读屏不可用、Playwright 拒点）。dragging/dropOk 由壳传入拼 className。 */
+function RackCellFace(props: RackCellFaceProps) {
+  const cvRef = useRef<HTMLCanvasElement | null>(null);
   const { cell } = props;
   const thumb = cell.kind === 'empty' ? null : cell.thumb;
   // 缩略图像素到位/更换后重画（jsdom 无 2d 上下文静默跳过）
@@ -132,12 +279,11 @@ function RackCell(props: RackCellProps): JSX.Element {
   }, [thumb]);
   const interactive = cell.kind === 'new' && !cell.inert;
   const cls = `ss-cell ${cell.kind === 'new' ? 'new' : cell.kind === 'card' ? 'has' : 'empty'}${
-    dragging ? ' dragging' : ''
-  }${dropOk ? ' drop-ok' : ''}${cell.kind === 'new' && cell.inert ? ' inert' : ''}`;
+    props.dragging ? ' dragging' : ''
+  }${props.dropOk ? ' drop-ok' : ''}${cell.kind === 'new' && cell.inert ? ' inert' : ''}`;
   const label = cellLabel(cell, props.slotPrefix);
   const name = cell.kind === 'new' ? cell.name : cell.kind === 'card' ? cell.title : t('lut_slot_empty');
   const isNew = cell.kind === 'new';
-  const acceptsDrop = interactive || cell.kind === 'empty';
   // 局部常量收窄：闭包里直接访问可选属性 props.onDeleteSlot 无法被条件收窄
   const onDeleteSlot = props.onDeleteSlot;
   return (
@@ -145,13 +291,17 @@ function RackCell(props: RackCellProps): JSX.Element {
       role="button"
       tabIndex={0}
       className={skinCls(props.ns, cls)}
+      // 叠放位（壳 grid row1/col1，见壳 style 注释）+ 源格隐藏（P2 渲染式通道）——
+      // face 声明的样式属性仅此两项，transform/transition 不在其中（命令式写入跨
+      // 重渲染存活，React 只 diff 自己声明的属性）
+      style={{ gridArea: '1 / 1', opacity: props.hidden ? 0 : undefined }}
+      data-mid={isNew ? cell.id : undefined}
       aria-label={label}
       title={isNew
         ? (cell.inert ? t('lut_slot_hint_cube') : t('lut_slot_hint_new', { name: cell.name }))
         : label}
       aria-disabled={isNew && !cell.inert ? undefined
         : cell.kind === 'card' && onDeleteSlot ? undefined : 'true'}
-      draggable={interactive}
       onClick={interactive ? () => props.onCancel(cell.slot) : undefined}
       onKeyDown={interactive
         ? e => {
@@ -159,30 +309,6 @@ function RackCell(props: RackCellProps): JSX.Element {
               e.preventDefault();
               props.onCancel(cell.slot);
             }
-          }
-        : undefined}
-      onDragStart={interactive
-        ? e => {
-            e.dataTransfer.setData('text/plain', String(cell.slot));
-            e.dataTransfer.effectAllowed = 'move';
-            setDragging(true);
-          }
-        : undefined}
-      onDragEnd={interactive ? () => setDragging(false) : undefined}
-      onDragOver={acceptsDrop
-        ? e => {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'move';
-            setDropOk(true);
-          }
-        : undefined}
-      onDragLeave={acceptsDrop ? () => setDropOk(false) : undefined}
-      onDrop={acceptsDrop
-        ? e => {
-            e.preventDefault();
-            setDropOk(false);
-            const from = Number(e.dataTransfer.getData('text/plain'));
-            if (Number.isInteger(from) && from >= 1) props.onMove(from, cell.slot);
           }
         : undefined}
     >
@@ -212,21 +338,36 @@ function RackCell(props: RackCellProps): JSX.Element {
 }
 
 export function LutSlotRack(props: LutSlotRackProps): JSX.Element {
+  // 动画两层（均已接线）：预览层 useSlotPreview 在拖拽悬停有效落点时实时平移被挤
+  // 成员的视觉格（纯视觉不改状态），dragend/drop 复位并把被预览成员 id 交给 skipRef、
+  // drop 的松手点坐标交给 dropRef（P4 松手点吸附）；FLIP 过渡层 useSlotFlip 在每次
+  // 提交后让换槽成员从旧位滑到新位——被预览过的成员已与最终位重合，直落免动画，
+  // 拖动者例外：起始向量被 dropRef 覆盖为从松手点居中起飞。rackRef 挂 .ss-rack
+  // （16 个壳 = 直接子元素带 data-slot、成员视觉格带 data-mid 作测量锚点）。样式
+  // 两条通道互不越界（设计 §3 协作纪律）：transform/transition 命令式（只写视觉格
+  // 内联，face 声明的样式属性不含它们——重渲染不清）；源格隐藏与空槽内衬渲染式
+  // （preview.hiddenSource / preview.vacated 随状态重渲染）。
+  const rackRef = useRef<HTMLDivElement | null>(null);
+  /** 卡上已占用槽位集合：预览层判无效落点的公共输入（与两页 cardSlots 同式）。 */
+  const cardSlots = useMemo(() => new Set(props.slotsInfo.filter(s => s.exists).map(s => s.slot)), [props.slotsInfo]);
+  const preview = useSlotPreview(rackRef, props.queue, cardSlots);
+  useSlotFlip(rackRef, preview.skipRef, preview.dropRef);
   const cells: JSX.Element[] = [];
   for (let n = 1; n <= LUT_SLOTS; n++) {
     const cell = cellView(n, props);
-    // 成员变化即换 key 重挂（React 官方「用 key 重置 state」）：dragging/dropOk
-    // 等瞬时本地态随旧实例一起丢弃。真实浏览器 drop 触发重渲染后源格 draggable
-    // 翻转，dragend 不再派发，靠实例自身复位不可靠——残留 .dragging 会让之后
-    // 落进本槽的新滤镜整格 0.55 透明泛白（目检复现；e2e 只派发 drop 不派发
-    // dragstart，此泄漏对旧测试不可见）。
-    const key = cell.kind === 'new' ? `${n}:${cell.id}` : String(n);
+    // 壳 key=String(n) 钉死格位：源节点永不重挂 → dragend 必达 → dragging/dropOk
+    // 随壳状态自然复位（旧行为把复位押在「成员变化换 key 重挂丢弃旧实例」上，是
+    // 对 dragend 不可达的妥协——真实浏览器 drop 触发重渲染后源格重挂，dragend
+    // 无处可投，残留 .dragging 让之后落进本槽的新滤镜整格 0.55 透明泛白；两层化
+    // 后根因反转，复位由事件本身保证）。视觉格 key 仍含成员 id（成员变化重挂，
+    // 保证 canvas 等展示态干净——设计不动）；视觉格重挂不影响壳状态。
     cells.push(
-      <RackCell
-        key={key}
+      <RackSlot
+        key={String(n)}
         cell={cell}
         onCancel={props.onCancel}
         onMove={props.onMove}
+        preview={preview}
         ns={props.ns}
         onDeleteSlot={props.onDeleteSlot}
         slotPrefix={props.slotPrefix ?? 'LUT'}
@@ -257,7 +398,7 @@ export function LutSlotRack(props: LutSlotRackProps): JSX.Element {
         </button>
         <span>{t('lut_slots_have', { n: props.usedCount })}</span>
       </div>
-      <div className={skinCls(props.ns, 'ss-rack')}>{cells}</div>
+      <div ref={rackRef} className={skinCls(props.ns, 'ss-rack')}>{cells}</div>
     </div>
   );
 }

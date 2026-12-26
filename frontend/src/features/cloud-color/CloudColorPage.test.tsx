@@ -136,7 +136,7 @@ test('页面结构：两栏（选择配方卡 + 预览卡）+ 写入卡内 2×8 
   expect(cols?.querySelector(':scope > .panel.np3-pick')).toBeTruthy();
   expect(cols?.querySelector(':scope > .panel.np3-pv')).toBeTruthy();
   expect(pageEl?.querySelector(':scope > .np3-target')).toBeTruthy();
-  expect(container.querySelectorAll('.np3-ss-rack > .np3-ss-cell')).toHaveLength(16);
+  expect(container.querySelectorAll('.np3-ss-rack > [data-slot] > .np3-ss-cell')).toHaveLength(16);
   expect(container.querySelector('.build-bar')).toBeNull();
   expect(container.querySelector('.slots-grid')).toBeNull();
   expect(screen.queryByText('高级设置')).toBeNull();
@@ -275,13 +275,16 @@ test('拖拽 = 插入挤占顺延并取消自动补位；拖回自己无效；�
   fireEvent.drop(cell(2), { dataTransfer: { getData: () => '2' } });
   expect(screen.getByText(foot(3, 'B02–04'))).toBeTruthy();
   expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
-  // 拖拽残留不泄漏：清空重选，dragStart 不派发 dragEnd，腾出的第一空闲槽进新成员不泛白
+  // 拖拽残留不泄漏：清空重选，dragStart + drop + dragEnd（真实序列——两层化后源格
+  // 壳永不重挂，dragend 必达壳复位 dragging，旧「不派发 dragEnd」模拟随之失效），
+  // 腾出的第一空闲槽进新成员不泛白
   fireEvent.click(screen.getByText('清空'));
   fireEvent.click(tile('活力胶片'));
   fireEvent.dragStart(cell(1), { dataTransfer: { setData: () => undefined, effectAllowed: 'move' } });
   expect(cell(1).className).toContain('dragging');
   fireEvent.drop(cell(5), { dataTransfer: { getData: () => '1' } });
   expect(tile('活力胶片').closest('button')?.querySelector('.np3-badge')?.textContent).toBe('05');
+  fireEvent.dragEnd(cell(1).closest('[data-slot]') as HTMLElement);
   fireEvent.click(tile('经典胶片'));
   expect(cell(1).getAttribute('aria-label')).toBe('B01 · 新写入：Filmic');
   expect(cell(1).className).not.toContain('dragging');

@@ -84,7 +84,7 @@ test("ns='np3'：皮肤类全部换成 np3 命名空间", () => {
   props.ns = 'np3';
   props.queue = [{ id: 'p1', slot: 2 }];
   const { container } = render(<LutSlotRack {...props} />);
-  expect(container.querySelectorAll('.np3-ss-rack > .np3-ss-cell')).toHaveLength(16);
+  expect(container.querySelectorAll('.np3-ss-rack > [data-slot] > .np3-ss-cell')).toHaveLength(16);
   expect(container.querySelectorAll('.np3-ss-cell.new .np3-ss-th, .np3-ss-cell.new .np3-ss-stt')).toHaveLength(2);
   expect(container.querySelector('.ss-cell, .ss-rack, .ss-th')).toBeNull();
 });

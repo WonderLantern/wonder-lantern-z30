@@ -1,0 +1,470 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Wonder Lantern Z30 contributors
+// https://github.com/WonderLantern/wonder-lantern-z30
+/* useSlotFlip（FLIP 落位过渡层）hook 级测试：jsdom 无布局，容器与格子节点自建，
+   offset 用 Object.defineProperty 注入（configurable，可改值模拟换槽）；renderHook
+   驱动重渲染，无依赖数组的 layout effect 每次提交都重读布局。matchMedia 桩照
+   App.test.tsx 的模式（用后恢复）；本仓未装 jest-dom，断言全部用原生比较。
+   观测手段：FLIP 的 apply 以 transform='' 收尾（反演向量只存在于写入瞬间，内联
+   style 事后读回是终态；jsdom cssstyle 还会把 translate(x, 0px) 折叠成 translate(x)），
+   故 recordStyleWrites 用记录代理包住 el.style——写入照常落到真实声明，另存流水
+   逐条断言写入值与顺序。另有一组 useSlotPreview（拖拽实时让位预览层）契约用例：
+   复用同一套容器/offset 注入/写入流水工具，preview 回调经 act 驱动；渲染状态机
+   用例（hiddenSource/vacated）另用空容器台架（effect 早退，纯状态断言）。 */
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, expect, test, vi } from 'vitest';
+import type { RefObject } from 'react';
+import type { QueuedLut } from './slotAssign';
+import { useSlotFlip, useSlotPreview, type SlotPreview } from './useSlotShift';
+
+/** el.style 的内联写入流水条目（apply/清理各步写入的属性与值，顺序保留）。 */
+interface StyleWrite {
+  prop: 'transition' | 'transform';
+  value: string;
+}
+
+/** 本次测试建过的容器（挂进 body，用后统一摘除）。 */
+const containers: HTMLElement[] = [];
+
+function makeContainer(): HTMLElement {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  containers.push(container);
+  return container;
+}
+
+/** 注入/改写布局位置（jsdom 无布局；configurable 才能二次改值模拟换槽）。 */
+function setOffset(el: HTMLElement, x: number, y: number): void {
+  Object.defineProperty(el, 'offsetLeft', { value: x, configurable: true });
+  Object.defineProperty(el, 'offsetTop', { value: y, configurable: true });
+}
+
+/** 建一个格子（壳 div[data-slot] > 视觉格 div[data-mid]，嵌套两层，与组件 DOM 同构；
+    jsdom 无布局，offset 注入壳与视觉格两层——真实 DOM 里视觉格填满壳、offset 一致）：
+    有 mid 返回视觉格（FLIP/预览的写入落在它身上），无 mid 返回壳。 */
+function addCell(
+  container: HTMLElement,
+  mid: string | null,
+  slot: number | null,
+  x: number,
+  y: number,
+): HTMLElement {
+  const shell = document.createElement('div');
+  if (slot !== null) shell.setAttribute('data-slot', String(slot));
+  const face = document.createElement('div');
+  if (mid !== null) face.setAttribute('data-mid', mid);
+  shell.appendChild(face);
+  setOffset(shell, x, y);
+  setOffset(face, x, y);
+  container.appendChild(shell);
+  return mid !== null ? face : shell;
+}
+
+/** 用记录代理包住 el 的 style：真实写入照常落到 cssstyle，另存一份写入流水。
+    （实例上重定义 style 存取器遮蔽原型同名 getter，仅本测试实例生效。） */
+function recordStyleWrites(el: HTMLElement): StyleWrite[] {
+  const log: StyleWrite[] = [];
+  const proxied = new Proxy(el.style, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+    set(target, prop, value) {
+      if (prop === 'transition' || prop === 'transform') {
+        log.push({ prop, value: String(value) });
+      }
+      return Reflect.set(target, prop, value);
+    },
+  });
+  Object.defineProperty(el, 'style', { get: (): CSSStyleDeclaration => proxied, configurable: true });
+  return log;
+}
+
+/** 一套 hook 台架：容器 + 外部可控的 skipRef + 挂载（挂载即首次提交，只记基线）。 */
+function makeRig(): {
+  container: HTMLElement;
+  skipRef: RefObject<ReadonlySet<string>>;
+  mount: () => { rerender: () => void; unmount: () => void };
+} {
+  const container = makeContainer();
+  const skipRef: RefObject<ReadonlySet<string>> = { current: new Set() };
+  const containerRef: RefObject<HTMLElement | null> = { current: container };
+  return {
+    container,
+    skipRef,
+    mount: () => {
+      const view = renderHook(() => useSlotFlip(containerRef, skipRef));
+      return { rerender: view.rerender, unmount: view.unmount };
+    },
+  };
+}
+
+/** 一轮反演应用的完整写入序列（行为逐条钉死的四步）。 */
+function flipWrites(vector: string): StyleWrite[] {
+  return [
+    { prop: 'transition', value: 'none' },
+    { prop: 'transform', value: vector },
+    { prop: 'transition', value: 'transform 200ms ease-out' },
+    { prop: 'transform', value: '' },
+  ];
+}
+
+afterEach(() => {
+  cleanup();
+  for (const c of containers.splice(0)) c.remove();
+});
+
+test('初次提交只记基线：renderHook 后零写入，无 transition/transform 残留', () => {
+  const rig = makeRig();
+  const a = addCell(rig.container, 'a', 2, 200, 0);
+  const slotBox = addCell(rig.container, null, 3, 312, 0);
+  const logA = recordStyleWrites(a);
+  const logBox = recordStyleWrites(slotBox);
+  rig.mount();
+  expect(logA).toEqual([]);
+  expect(logBox).toEqual([]);
+  expect(a.style.transition).toBe('');
+  expect(a.style.transform).toBe('');
+  expect(slotBox.style.transition).toBe('');
+  expect(slotBox.style.transform).toBe('');
+});
+
+test('成员换槽：反演向量 = 旧 − 新，四步写入序列与终态过渡声明落上', () => {
+  const rig = makeRig();
+  const a = addCell(rig.container, 'a', 2, 200, 0);
+  const log = recordStyleWrites(a);
+  const { rerender } = rig.mount();
+  setOffset(a, 100, 0); // 换槽：布局位置 200 → 100
+  rerender();
+  // 旧(200,0) − 新(100,0) = (100,0)：写入串即 brief 钉的 'translate(100px, 0px)'
+  expect(log).toEqual(flipWrites('translate(100px, 0px)'));
+  // 终态：过渡声明保留（transition 驱动归零动画），transform 已清空
+  expect(a.style.transition).toBe('transform 200ms ease-out');
+  expect(a.style.transform).toBe('');
+});
+
+test('过渡结束清理：MOTION_MS(200) 到点 transition 清空（transform 已是空串）', () => {
+  const rig = makeRig();
+  const a = addCell(rig.container, 'a', 2, 200, 0);
+  const log = recordStyleWrites(a);
+  const { rerender } = rig.mount();
+  vi.useFakeTimers();
+  try {
+    setOffset(a, 100, 0);
+    rerender();
+    expect(a.style.transition).toBe('transform 200ms ease-out');
+    vi.advanceTimersByTime(200);
+    // 清理只有一条写入（transition ''），到点前无任何多余写入
+    expect(log).toEqual([...flipWrites('translate(100px, 0px)'), { prop: 'transition', value: '' }]);
+    expect(a.style.transition).toBe('');
+    expect(a.style.transform).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('动画中再触发：旧清理定时器被替换，新 transform 基于新布局位置（Review Focus 1）', () => {
+  const rig = makeRig();
+  const a = addCell(rig.container, 'a', 2, 200, 0);
+  const log = recordStyleWrites(a);
+  const { rerender } = rig.mount();
+  vi.useFakeTimers();
+  try {
+    setOffset(a, 100, 0);
+    rerender();
+    expect(log).toEqual(flipWrites('translate(100px, 0px)'));
+    // 不 advance 定时器——动画进行中布局再次变化（快速连续操作）
+    setOffset(a, 300, 40);
+    rerender();
+    // 旧(100,0) − 新(300,40) = (-200,-40)：基于新注入的布局位置，不受在飞 transform 污染
+    expect(log).toEqual([
+      ...flipWrites('translate(100px, 0px)'),
+      ...flipWrites('translate(-200px, -40px)'),
+    ]);
+    expect(a.style.transition).toBe('transform 200ms ease-out');
+    vi.advanceTimersByTime(200);
+    // 只剩新一轮清理生效：全程恰一条清理写入（旧定时器若未替换会出现第二条）
+    expect(log).toEqual([
+      ...flipWrites('translate(100px, 0px)'),
+      ...flipWrites('translate(-200px, -40px)'),
+      { prop: 'transition', value: '' },
+    ]);
+    expect(a.style.transition).toBe('');
+    expect(a.style.transform).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('reduced motion：零视觉写入、基线照常更新，恢复后动画照常（Review Focus 2）', () => {
+  const rig = makeRig();
+  const a = addCell(rig.container, 'a', 2, 200, 0);
+  const log = recordStyleWrites(a);
+  const { rerender } = rig.mount();
+  const w = window as unknown as { matchMedia?: unknown };
+  w.matchMedia = vi.fn(() => ({
+    matches: true,
+    addEventListener: (): void => undefined,
+    removeEventListener: (): void => undefined,
+  }));
+  try {
+    setOffset(a, 100, 0);
+    rerender();
+    expect(log).toEqual([]); // reduce 提交零写入（transition/transform 都不碰）
+  } finally {
+    delete w.matchMedia; // 恢复 jsdom 自带（App.test.tsx:408 同款）
+  }
+  // 基线在 reduce 提交里照常更新成 (100,0)：恢复后 100→300 的反演是 −200 而非 −100
+  setOffset(a, 300, 0);
+  rerender();
+  expect(log).toEqual(flipWrites('translate(-200px, 0px)'));
+  expect(a.style.transition).toBe('transform 200ms ease-out');
+});
+
+test('skipRef 消费即清：跳过的成员无动画，集合读后即空（Review Focus 4 后半）', () => {
+  const rig = makeRig();
+  const a = addCell(rig.container, 'a', 2, 200, 0);
+  const log = recordStyleWrites(a);
+  const { rerender } = rig.mount();
+  rig.skipRef.current = new Set(['a']);
+  setOffset(a, 100, 0);
+  rerender();
+  expect(rig.skipRef.current.size).toBe(0);
+  expect(log).toEqual([]); // 被 skip 的成员零写入
+  expect(a.style.transition).toBe('');
+  expect(a.style.transform).toBe('');
+});
+
+test('卸载：unmount 后定时器不再触发，advance 不抛错且无写入', () => {
+  const rig = makeRig();
+  const a = addCell(rig.container, 'a', 2, 200, 0);
+  const log = recordStyleWrites(a);
+  const { rerender, unmount } = rig.mount();
+  vi.useFakeTimers();
+  try {
+    setOffset(a, 100, 0);
+    rerender();
+    expect(log).toEqual(flipWrites('translate(100px, 0px)'));
+    unmount();
+    expect(() => vi.advanceTimersByTime(200)).not.toThrow();
+    // 清理定时器已随卸载取消：到点不再碰（已脱离的）节点，流水不新增
+    expect(log).toEqual(flipWrites('translate(100px, 0px)'));
+    expect(a.style.transition).toBe('transform 200ms ease-out');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/* ── useSlotPreview（拖拽实时让位预览层）契约用例 ─────────────────────────── */
+
+/** useSlotPreview 台架：挂到给定容器（displayed/cardSlots 由调用方给），
+    返回预览 API。挂载提交 targets 为空的基线 tick，无任何写入。 */
+function mountPreview(
+  containerRef: RefObject<HTMLElement | null>,
+  displayed: readonly QueuedLut[],
+  cardSlots: ReadonlySet<number> = new Set<number>(),
+): SlotPreview {
+  return renderHook(() => useSlotPreview(containerRef, displayed, cardSlots)).result.current;
+}
+
+/** 预览契约公共 displayed：a@2,b@3,c@4（与组件级用例同队形）。 */
+const PREVIEW_QUEUE: readonly QueuedLut[] = [
+  { id: 'a', slot: 2 },
+  { id: 'b', slot: 3 },
+  { id: 'c', slot: 4 },
+];
+
+test('预览 I：dragFrom 未设时 onHover 全程 no-op——零 style 写入、不抛错（外来拖拽）', () => {
+  const container = makeContainer();
+  const containerRef: RefObject<HTMLElement | null> = { current: container };
+  const a = addCell(container, 'a', 2, 100, 0);
+  const b = addCell(container, 'b', 3, 212, 0);
+  const c = addCell(container, 'c', 4, 324, 0);
+  const slot5 = addCell(container, null, 5, 436, 0);
+  const preview = mountPreview(containerRef, PREVIEW_QUEUE);
+  const logs = [a, b, c, slot5].map(recordStyleWrites);
+  expect(() => act(() => preview.onHover(4))).not.toThrow();
+  for (const log of logs) expect(log).toEqual([]);
+});
+
+test('预览 J：onDragDone 把被预览成员交接 skipRef，FLIP 提交消费即清且跳过动画', () => {
+  const container = makeContainer();
+  const containerRef: RefObject<HTMLElement | null> = { current: container };
+  addCell(container, 'a', 2, 100, 0);
+  addCell(container, 'b', 3, 212, 0);
+  const c = addCell(container, 'c', 4, 324, 0);
+  addCell(container, null, 5, 436, 0);
+  // 两 hook 接力：同一 skipRef 实例（preview 产出 → FLIP 消费）、containerRef 同指一容器
+  const preview = mountPreview(containerRef, PREVIEW_QUEUE);
+  const logC = recordStyleWrites(c);
+  const flip = renderHook(() => useSlotFlip(containerRef, preview.skipRef));
+  act(() => preview.onDragStartFrom(2));
+  act(() => preview.onHover(4));
+  // 预览写入：c 被挤到槽5（436 − 324 = 112）
+  expect(logC).toEqual([
+    { prop: 'transition', value: 'transform 200ms ease-out' },
+    { prop: 'transform', value: 'translate(112px, 0px)' },
+  ]);
+  act(() => preview.onDragDone());
+  // 复位 + 交接：被预览成员 id 集合进 skipRef
+  expect(logC).toEqual([
+    { prop: 'transition', value: 'transform 200ms ease-out' },
+    { prop: 'transform', value: 'translate(112px, 0px)' },
+    { prop: 'transform', value: '' },
+  ]);
+  expect(preview.skipRef.current.has('c')).toBe(true);
+  expect(preview.skipRef.current.size).toBe(1);
+  // 换槽落位（c 324 → 436）后 FLIP 提交：skipRef 消费即清，c 被跳过零写入
+  setOffset(c, 436, 0);
+  flip.rerender();
+  expect(preview.skipRef.current.size).toBe(0);
+  expect(logC).toEqual([
+    { prop: 'transition', value: 'transform 200ms ease-out' },
+    { prop: 'transform', value: 'translate(112px, 0px)' },
+    { prop: 'transform', value: '' },
+  ]);
+  expect(c.style.transform).toBe('');
+});
+
+/* ── SlotPreview 渲染状态机（hiddenSource / vacated，渲染式通道）——状态契约：
+   dragStart 不置位（浏览器在 dragstart 处理器返回后才截取原生拖拽幽灵快照，先
+   隐藏 = 隐形幽灵）；首次 onHover 置位——targets 非空（占位目标）→ vacated =
+   {来源,目标}，否则 {来源}，hiddenSource 恒 = 来源；onDragDone 双双清空；去重
+   早退不置位（引用不变 → React bail out → effect 不空跑）。状态机不关心
+   transform 应用，容器为空引用（effect 早退零写入）即可。 ── */
+
+/** 状态机用例公共队列：a@1,b@2（槽2 = 占位目标，槽3 = 空槽）。 */
+const STATE_QUEUE: readonly QueuedLut[] = [
+  { id: 'a', slot: 1 },
+  { id: 'b', slot: 2 },
+];
+
+/** 带渲染状态观测的预览台架：返回 renderHook 的 result——current 恒为最新值。
+    回调闭包读 ref 恒可用；hiddenSource/vacated 渲染状态须每次取 result.current。 */
+function mountPreviewState(
+  displayed: readonly QueuedLut[],
+  cardSlots: ReadonlySet<number> = new Set<number>(),
+): { current: SlotPreview } {
+  const containerRef: RefObject<HTMLElement | null> = { current: null };
+  return renderHook(() => useSlotPreview(containerRef, displayed, cardSlots)).result;
+}
+
+test('dragStart 只记来源不置位状态（幽灵快照在其后截取）', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragStartFrom(1));
+  expect(state.current.hiddenSource).toBeNull();
+  expect(state.current.vacated.size).toBe(0);
+});
+
+test('首次悬停占位目标：hiddenSource=来源，vacated={来源,目标}', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragStartFrom(1));
+  act(() => state.current.onHover(2)); // a@1 插入占位槽2：b 被挤到槽3，targets 非空
+  expect(state.current.hiddenSource).toBe(1);
+  expect([...state.current.vacated].sort()).toEqual([1, 2]);
+});
+
+test('悬停空槽目标：vacated 仅 {来源}（空格自身已有虚线视觉）', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragStartFrom(1));
+  act(() => state.current.onHover(3)); // 槽3 空闲：直接移动，targets 空
+  expect(state.current.hiddenSource).toBe(1);
+  expect([...state.current.vacated].sort()).toEqual([1]);
+});
+
+test('悬停来源槽自身：targets 为空，vacated 仅 {来源}', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragStartFrom(1));
+  act(() => state.current.onHover(1));
+  expect(state.current.hiddenSource).toBe(1);
+  expect([...state.current.vacated].sort()).toEqual([1]);
+});
+
+test('onDragDone 清空两个状态', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragStartFrom(1));
+  act(() => state.current.onHover(2));
+  expect(state.current.hiddenSource).toBe(1);
+  expect(state.current.vacated.size).toBe(2);
+  act(() => state.current.onDragDone());
+  expect(state.current.hiddenSource).toBeNull();
+  expect(state.current.vacated.size).toBe(0);
+});
+
+test('外来拖拽悬停不置位状态', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onHover(2)); // 未 dragStart：no-op
+  expect(state.current.hiddenSource).toBeNull();
+  expect(state.current.vacated.size).toBe(0);
+});
+
+test('去重早退不置位：同目标重复悬停 vacated 引用不变（effect 不空跑）', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragStartFrom(1));
+  act(() => state.current.onHover(2));
+  const first = state.current.vacated;
+  act(() => state.current.onHover(2)); // 去重：no-op，渲染状态引用不变
+  expect(state.current.vacated).toBe(first);
+  expect(state.current.hiddenSource).toBe(1);
+});
+
+/* ── P4 松手点吸附（dropRef 交接）：drop 带视口坐标且本轮确有本组件发起的拖拽时，
+   onDragDone 把拖动者 id + 坐标原值写入 dropRef（坐标原值直存，转换在 FLIP 用
+   getBoundingClientRect 做）；FLIP 下一提交消费即清（读到即置 null，无论是否用上），
+   对该成员用 dropStartDelta 从松手点起飞的起始向量覆盖基线反演。无效落位（dragend
+   取消 / 外来拖拽 / 找不到拖动者）不写；残留的旧向量一次提交自愈（拖动者下一提交
+   未换槽则向量作废，由 FLIP 消费掉，hook 不动它）。 ── */
+
+test('onDragDone 带坐标：dropRef 写入拖动者 id 与原始视口坐标', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragStartFrom(1));
+  act(() => state.current.onDragDone({ x: 500, y: 300 }));
+  expect(state.current.dropRef.current).toEqual({ id: 'a', x: 500, y: 300 });
+});
+
+test('dragend 路径（无坐标）不写也不清 dropRef', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragStartFrom(1));
+  act(() => state.current.onDragDone({ x: 500, y: 300 })); // 先带坐标 done（写入）
+  const held = state.current.dropRef.current;
+  act(() => state.current.onDragStartFrom(1)); // 新一轮拖拽
+  act(() => state.current.onDragDone()); // dragend 取消路径：无坐标
+  // dropRef 保持上一份（由 FLIP 消费，hook 不动它）
+  expect(state.current.dropRef.current).toBe(held);
+  expect(state.current.dropRef.current).toEqual({ id: 'a', x: 500, y: 300 });
+});
+
+test('外来拖拽（未 dragStart）带坐标 done 不写 dropRef', () => {
+  const state = mountPreviewState(STATE_QUEUE);
+  act(() => state.current.onDragDone({ x: 123, y: 456 })); // 未 dragStart：不写
+  expect(state.current.dropRef.current).toBeNull();
+});
+
+test('useSlotFlip 消费 dropRef：提交后置 null；成员未换槽也照样消费', () => {
+  const container = makeContainer();
+  const containerRef: RefObject<HTMLElement | null> = { current: container };
+  const a = addCell(container, 'a', 1, 100, 0);
+  const logA = recordStyleWrites(a);
+  // 两 hook 接力：同一 skipRef/dropRef 实例（preview 产出 → FLIP 消费）、containerRef 同指一容器
+  const preview = mountPreview(containerRef, STATE_QUEUE);
+  const flip = renderHook(() => useSlotFlip(containerRef, preview.skipRef, preview.dropRef));
+  // dropRef 写入走真实交接 API：dragStart + 带坐标 done
+  act(() => preview.onDragStartFrom(1));
+  act(() => preview.onDragDone({ x: 500, y: 400 }));
+  expect(preview.dropRef.current).toEqual({ id: 'a', x: 500, y: 400 });
+  // A 换槽（100 → 212）提交：FLIP 消费 dropRef，起始向量改由松手点算——rect 桩
+  // {left:100, top:260, width:120, height:80} → (500−60−100, 400−40−260) = (340, 100)
+  vi.spyOn(a, 'getBoundingClientRect').mockReturnValue(
+    { left: 100, top: 260, width: 120, height: 80 } as DOMRect,
+  );
+  setOffset(a, 212, 0);
+  flip.rerender();
+  expect(preview.dropRef.current).toBeNull(); // 消费即清
+  expect(logA).toEqual(flipWrites('translate(340px, 100px)'));
+  // 无动画路径（成员未换槽，deltas 为空）：dropRef 照样消费置 null，零写入
+  act(() => preview.onDragStartFrom(1));
+  act(() => preview.onDragDone({ x: 500, y: 400 }));
+  flip.rerender();
+  expect(preview.dropRef.current).toBeNull();
+  expect(logA).toEqual(flipWrites('translate(340px, 100px)')); // 无新增写入
+});

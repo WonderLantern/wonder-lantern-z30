@@ -599,19 +599,20 @@ test('拖回自己的槽位：队列不变、自动补位勾选保持', async ()
   expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
 });
 
-test('拖拽后源槽位不残留 dragging（dragend 可能丢失）：腾出的槽位再进新滤镜不泛白', async () => {
+test('拖拽后源槽位不残留 dragging（dragend 必达壳复位）：腾出的槽位再进新滤镜不泛白', async () => {
   const bridge = seedLut();
   await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   fireEvent.click(tileName('预设3'));
-  // 真实浏览器：drop 触发重渲染后源格 draggable 翻转，dragend 不再派发——
-  // 模拟 dragStart + drop 且不派发 dragEnd（目检复现：新滤镜进腾出的槽位整格
-  // 0.55 透明泛白，像被禁用；mock 复现 cls = 'ss-cell new dragging'）
+  // 真实浏览器序列 drop → dragend（两层化后源格壳永不重挂，dragend 必达壳复位
+  // dragging——旧单层世界「dragend 可能丢失」是源格重挂的伪命题，已随两层化反转；
+  // 旧漏检复现：新滤镜进腾出的槽位整格 0.55 透明泛白，像被禁用）
   fireEvent.dragStart(slotBtn(3), { dataTransfer: { setData: () => undefined, effectAllowed: 'move' } });
   expect(slotBtn(3).className).toContain('dragging');
   fireEvent.drop(slotBtn(5), { dataTransfer: { getData: () => '3' } });
   expect(slotBtn(5).getAttribute('aria-label')).toBe('LUT05 · 新写入：preset3');
+  fireEvent.dragEnd(slotBtn(3).closest('[data-slot]') as HTMLElement);
   // 新滤镜落进腾出的 3 号槽：不得继承源格残留的 dragging
   fireEvent.click(tileName('预设4'));
   expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · 新写入：preset4');
@@ -678,7 +679,7 @@ test('写入卡置顶行含路径与槽位统计，2×8 槽位架在卡内', asy
   const target = pageEl?.querySelector(':scope > .lut-target');
   // 槽位架在写入卡内、写入卡在两栏之后
   expect(target?.querySelector('.ss-cap')).toBeTruthy();
-  expect(target?.querySelector('.ss-rack > .ss-cell')).toBeTruthy();
+  expect(target?.querySelector('.ss-rack > [data-slot] > .ss-cell')).toBeTruthy();
   expect(target?.querySelectorAll('.ss-cell')).toHaveLength(16);
   // 卡上已有：标题有值带在可访问名里，无标题只有状态
   expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：Old01');
