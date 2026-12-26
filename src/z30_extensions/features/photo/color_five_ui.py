@@ -150,7 +150,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
     # +4  orig_cloud, +8 orig_lut, +12 orig_lut_status, +16 confirmed
     # +20 np_ptr, +24 lut_ptr, +28 changed, +32 preview_cb
     # +36 orig_strength, +40 orig_cloud_pc
-    # +44 badge_drawn (0/1), +48 badge_last_str, +52 badge_time, +56..63 badge_box (4 x s16)
+    # +44 badge_drawn (0/1), +48 reserved, +52 badge_time, +56..63 badge_box (4 x s16)
     flag = plan.alloc(bytes(64))
 
     cloud_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code, _, _ in cloud_rows))
@@ -245,7 +245,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         mov r0,r5; mov r1,r2; movs r2,#1; ldr r3,[r4,#32]; blx r3;
         cmp r0,#1; beq applied;
         str r6,[r5,#64]; dmb ish; b done;
-        applied: str r0,[r4,#28]; mvn r0,#0; str r0,[r4,#48]; {n(STOCK_TITLE_REFRESH)}
+        applied: str r0,[r4,#28]; {n(STOCK_TITLE_REFRESH)}
         done: pop {{r4-r6,pc}};''', 128)
 
     hook(SITE_DESC, 112, 'Color five-tile: thumbnail descriptors', f'''mov r3,r10; mov r2,r4; mov r1,r6; mov r0,r11;
@@ -351,7 +351,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
 
     badge_draw = None
     if overlay:
-        # Authentic Nikon front-dial icon (0x09BA from stock ROM) at far right of title bar (x=656, y=212).
+        # Authentic Nikon front-dial icon (0x09BA from stock ROM) right beside fixed '%' (x=632, y=212).
         # Transparent background + default VG_BLEND_SRC_OVER; left name & right '%' are both native font 0x13.
         from ..card.ready_banner import descriptor as vg_descriptor, PIXEL_ALIGN
         from .photo_lut import VG_IMAGE, VG_RECT, VG_GETI, VG_SETI, VG_BLEND, VG_BLEND_SRC
