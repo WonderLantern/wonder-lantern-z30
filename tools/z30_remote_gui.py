@@ -324,6 +324,42 @@ def make_handler(session: rc.RemoteSession, token: str):
                 self._send_json(200, info)
                 return
 
+            if parsed.path == '/api/reboot':
+                delay_sec = rc.pr.REBOOT_DEFAULT_SEC
+                length_hdr = self.headers.get('Content-Length')
+                if length_hdr:
+                    try:
+                        length = int(length_hdr)
+                    except ValueError:
+                        self._send_json(400, {'error': 'Invalid Content-Length'})
+                        return
+                    if length < 0 or length > 4096:
+                        self._send_json(400, {'error': 'Invalid JSON body size'})
+                        return
+                    if length > 0:
+                        try:
+                            raw = _read_exact_body(self.rfile, length)
+                            body = json.loads(raw.decode('utf-8'))
+                            if 'delay_sec' in body:
+                                delay_sec = body['delay_sec']
+                        except Exception as exc:
+                            self._send_json(400, {'error': f'Invalid JSON payload: {exc}'})
+                            return
+                if (
+                    not isinstance(delay_sec, int)
+                    or isinstance(delay_sec, bool)
+                    or not (rc.pr.REBOOT_MIN_SEC <= delay_sec <= rc.pr.REBOOT_MAX_SEC)
+                ):
+                    self._send_json(400, {'error': f'Invalid delay_sec: {delay_sec!r}'})
+                    return
+                try:
+                    info = session.soft_reboot(delay_sec)
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
+                return
+
             self._send_json(404, {'error': 'Not found'})
 
     return Handler
@@ -370,6 +406,17 @@ def main(argv=None):
     p.add_argument('--enable-remote', action='store_true', help='Reuse or hot-load the prepared TEST.PAT and exit')
     p.add_argument('--key', choices=sorted(rc.ACTION_META), help='Send one remote action (0x9FFC) and exit')
     p.add_argument(
+        '--reboot',
+        action='store_true',
+        help='Trigger a clean soft reboot (0x9FF0), wait for reconnect, and print new WL.LOG',
+    )
+    p.add_argument(
+        '--reboot-delay',
+        type=int,
+        default=rc.pr.REBOOT_DEFAULT_SEC,
+        help=f'Soft reboot wake delay in seconds ({rc.pr.REBOOT_MIN_SEC}..{rc.pr.REBOOT_MAX_SEC}, default {rc.pr.REBOOT_DEFAULT_SEC})',
+    )
+    p.add_argument(
         '--script',
         help='Run comma-separated steps in one session (e.g. "enable,back,wait:300,shot:01.png,right,wait:250,shot:02.png,back")',
     )
@@ -379,7 +426,7 @@ def main(argv=None):
         p.error('--chunk must be a positive integer')
 
     prewarmer = None
-    is_web_gui = not any((a.screenshot, a.log, a.enable_remote, a.key, a.script, a.probe_input))
+    is_web_gui = not any((a.screenshot, a.log, a.enable_remote, a.key, a.reboot, a.script, a.probe_input))
     if is_web_gui and sys.platform == 'darwin' and not a.ip:
         import ptp_icc
 
@@ -411,6 +458,10 @@ def main(argv=None):
             return
         if a.key:
             print(json.dumps(session.send_remote_action(a.key), ensure_ascii=False))
+            return
+        if a.reboot:
+            session.enable_remote()
+            print(json.dumps(session.soft_reboot(a.reboot_delay, wait_reconnect=True), ensure_ascii=False, indent=2))
             return
         if a.script:
             print(json.dumps(rc.run_script(session, a.script), ensure_ascii=False, indent=2))

@@ -284,6 +284,18 @@ class TestWebGui(unittest.TestCase):
             status, _, _ = self._req('POST', '/api/touch', body=json.dumps(bad).encode(), headers=hdrs)
             self.assertEqual(status, 400, bad)
 
+    def test_reboot_http_endpoint(self):
+        hdrs = {'X-Z30-Token': self.token, 'Content-Type': 'application/json'}
+        for bad in ({'delay_sec': 5}, {'delay_sec': 31}, {'delay_sec': True}, {'delay_sec': '8'}):
+            status, _, _ = self._req('POST', '/api/reboot', body=json.dumps(bad).encode(), headers=hdrs)
+            self.assertEqual(status, 400, bad)
+        self.assertEqual(self.fake.reboot_calls, [])
+
+        status, _, body = self._req('POST', '/api/reboot', body=json.dumps({'delay_sec': 8}).encode(), headers=hdrs)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'rebooting': True, 'delay_sec': 8})
+        self.assertEqual(self.fake.reboot_calls, [8])
+
 
 if __name__ == '__main__':
     unittest.main()

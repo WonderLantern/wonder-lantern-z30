@@ -209,6 +209,17 @@ def parse_script(spec: str) -> list[tuple]:
             if not path_str:
                 raise ValueError(f'Missing screenshot path in step: {raw!r}')
             parsed.append(('shot', Path(path_str).expanduser(), raw))
+        elif raw == 'reboot' or raw.startswith('reboot:'):
+            if raw == 'reboot':
+                sec = pr.REBOOT_DEFAULT_SEC
+            else:
+                try:
+                    sec = int(raw.split(':', 1)[1])
+                except ValueError:
+                    raise ValueError(f'Invalid reboot delay: {raw!r}') from None
+            if not (pr.REBOOT_MIN_SEC <= sec <= pr.REBOOT_MAX_SEC):
+                raise ValueError(f'reboot delay out of range ({pr.REBOOT_MIN_SEC}..{pr.REBOOT_MAX_SEC}): {sec}')
+            parsed.append(('reboot', sec, raw))
         elif raw.startswith('tap:'):
             parts = raw.split(':')[1:]
             if len(parts) != 2:
@@ -590,6 +601,59 @@ class RemoteSession:
 
             return self._run_io(_do)
 
+    def soft_reboot(
+        self,
+        delay_sec: int = pr.REBOOT_DEFAULT_SEC,
+        *,
+        wait_reconnect: bool = False,
+        reconnect_timeout: float = 40.0,
+    ) -> dict:
+        """Trigger a clean stock BSShutdown + volatile DDR RAM RTC wake-up (0x9FF0)."""
+        if not isinstance(delay_sec, int) or isinstance(delay_sec, bool):
+            raise ValueError(f'delay_sec must be an integer: {delay_sec!r}')
+        if not (pr.REBOOT_MIN_SEC <= delay_sec <= pr.REBOOT_MAX_SEC):
+            raise ValueError(f'delay_sec must be in {pr.REBOOT_MIN_SEC}..{pr.REBOOT_MAX_SEC}, got {delay_sec}')
+        t0 = time.monotonic()
+        with self._lock:
+
+            def _do():
+                client = self._ensure_client_unlocked()
+                code = client.no_data(pr.OP_SOFT_REBOOT, (delay_sec,))
+                if code == 0x2005:
+                    raise RuntimeError('软重启模块未加载 (0x9FF0 不支持)，请重新构建并部署新版 TEST.PAT')
+                if code != px.OK:
+                    hint = ' (verify A:\\Z30\\WL.DEV)' if code == px.GENERAL_ERROR else ''
+                    raise RuntimeError(f'SoftReboot({delay_sec}) failed: {code:#06x}{hint}')
+                # Clear liveview flag before closing so _close_unlocked does not send 0x9202 mid-shutdown
+                self._liveview_active = False
+                self._remote_mode_set = False
+                self._close_unlocked()
+                return {'rebooting': True, 'delay_sec': delay_sec}
+
+            result = self._run_io(_do)
+
+        if not wait_reconnect:
+            return result
+
+        time.sleep(max(1.0, delay_sec - 1.0))
+        deadline = t0 + max(reconnect_timeout, delay_sec + 15.0)
+        last_err = None
+        while time.monotonic() < deadline:
+            try:
+                transport = self.reconnect()
+                wl_log = self.read_wl_log()
+                return {
+                    **result,
+                    'reconnected': True,
+                    'transport': transport,
+                    'elapsed_s': round(time.monotonic() - t0, 1),
+                    'wl_log': wl_log.strip(),
+                }
+            except (RuntimeError, ValueError, OSError, EOFError, TimeoutError) as exc:
+                last_err = exc
+                time.sleep(1.0)
+        raise RuntimeError(f'SoftReboot({delay_sec}) timed out waiting for camera reconnect: {last_err}')
+
     def _probe_frame_unlocked(self):
         # A full frame is a side-effect-free probe of the combined TEST.PAT.
         code, data = self._ensure_client_unlocked().read_data(ui.OP, ())
@@ -789,5 +853,8 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
         elif kind == 'tap':
             tx, ty = arg
             res = session.send_touch_tap(tx, ty)
+            results.append({'step': raw, 'result': res})
+        elif kind == 'reboot':
+            res = session.soft_reboot(arg, wait_reconnect=True)
             results.append({'step': raw, 'result': res})
     return results

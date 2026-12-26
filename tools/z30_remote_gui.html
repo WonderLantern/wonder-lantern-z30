@@ -299,7 +299,10 @@
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">更新补丁</h2>
-          <button class="primary" id="btn-push-wl" disabled>推送到 WL.PATCH</button>
+          <div class="header-right">
+            <button class="ghost" id="btn-reboot" disabled>软重启相机</button>
+            <button class="primary" id="btn-push-wl" disabled>推送到 WL.PATCH</button>
+          </div>
         </div>
         <label class="dropzone" id="dropzone" for="patch-file">
           <span class="fname" id="drop-name">拖入或选择 WL.PATCH</span>
@@ -645,6 +648,7 @@ function schedulePoll() {
 function setKeyButtonsDisabled(flag) {
   document.querySelectorAll('[data-key]').forEach(b => { b.disabled = flag; });
   $('screen-box').classList.toggle('touchable', !flag);
+  $('btn-reboot').disabled = flag;
 }
 
 function showTouchRipple(clientX, clientY) {
@@ -767,6 +771,35 @@ $('screen-box').addEventListener('click', e => {
 });
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
+$('btn-reboot').onclick = async () => {
+  if (!ready || (busy && !reading)) return;
+  if (!confirm('确认软重启相机？（约 8 秒后自动开机并加载最新 WL.PATCH）')) return;
+  stopPoll();
+  pendingKey = null;
+  pendingTouch = null;
+  ready = false;
+  uiAvailable = false;
+  liveviewOn = false;
+  hideLiveView();
+  pollStopped = true;
+  connectionEpoch++;
+  setKeyButtonsDisabled(true);
+  frameTimes = [];
+  $('canvas-meta').textContent = '';
+  setStatus('正在软重启相机，约 8 秒后自动开机…', 'busy');
+  try {
+    await apiJson('/api/reboot', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({delay_sec: 8}),
+    });
+    setConnState('warming', '正在重启');
+    $('remote-state').textContent = '正在重启';
+    setStatus('软重启已触发，等待相机自动重新上线…', 'ok');
+  } catch (e) {
+    setStatus('软重启失败：' + friendlyError(e.message), 'err');
+  }
+};
 $('btn-reconnect').onclick = async () => {
   if (busy && !reading) return;
   stopPoll();

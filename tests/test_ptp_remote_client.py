@@ -65,6 +65,8 @@ class FakePtpClient:
         self.lv_jpeg = b'\xff\xd8\xff\xe0FAKEJPEG\xff\xd9'
         self.touch_calls = []
         self.touch_supported = True
+        self.reboot_calls = []
+        self.reboot_supported = True
 
     def close(self):
         self.closed += 1
@@ -104,6 +106,12 @@ class FakePtpClient:
         if opcode == rc.OP_END_LIVEVIEW:
             self.lv_end_calls += 1
             self.lv_started = False
+            return px.OK
+        if opcode == pr.OP_SOFT_REBOOT:
+            if not self.reboot_supported:
+                return 0x2005
+            (delay_sec,) = params
+            self.reboot_calls.append(delay_sec)
             return px.OK
         return px.INVALID_PARAMETER
 
@@ -512,6 +520,27 @@ class TestRemoteSession(unittest.TestCase):
         out = rc.run_script(sess, 'tap:360:240')
         self.assertEqual(out[0]['result']['x'], 360)
         self.assertEqual(out[0]['result']['y'], 240)
+
+    def test_soft_reboot_validation_and_session_close(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+
+        for bad in (0, 7, 31, True, '8'):
+            with self.assertRaises(ValueError):
+                sess.soft_reboot(bad)
+        self.assertEqual(fake.reboot_calls, [])
+
+        self.assertEqual(rc.parse_script('reboot,reboot:12'), [('reboot', 8, 'reboot'), ('reboot', 12, 'reboot:12')])
+        with self.assertRaises(ValueError):
+            rc.parse_script('reboot:5')
+
+        sess.start_liveview()
+        res = sess.soft_reboot(8)
+        self.assertEqual(res, {'rebooting': True, 'delay_sec': 8})
+        self.assertEqual(fake.reboot_calls, [8])
+        # Closes session without sending EndLiveView mid-shutdown
+        self.assertEqual(fake.lv_end_calls, 0)
+        self.assertEqual(fake.closed, 1)
 
 
 if __name__ == '__main__':

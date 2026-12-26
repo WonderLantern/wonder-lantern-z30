@@ -37,9 +37,18 @@ from ...assembly import assemble, constant as c, invoke as n
 from ... import card
 from ..card import debug_ptp as px, loader as cl
 
+OP_SOFT_REBOOT = 0x9FF0
 OP_REMOTE_INPUT = 0x9FFC
 OP_SET_REMOTE_MODE = 0x9FFE
 OP_REMOTE_TOUCH = 0x9FFF
+
+# Stock Z30 C1.20 clean soft-reboot (volatile DDR RAM wake-up + BSShutdown, 0 NVRAM writes)
+RTC_GET_MS = 0x10222042
+WAKE_RAM_STRUCT = 0xC23A51E8  # +0x04: u8 enable, +0x20: u64 wake_ms
+SHUTDOWN_DISPATCH = 0x1028EB6C  # dispatches event 0x05030002 to Sysc BootShutDown
+REBOOT_MIN_SEC = 8
+REBOOT_DEFAULT_SEC = 8
+REBOOT_MAX_SEC = 30
 
 # Stock Z30 C1.20 remote live-view mode flag & enter handler
 REMOTE_SET = 0x10306A60  # (value): [0xC18CA824+0x14] = value
@@ -90,12 +99,13 @@ RESULT_DUPLICATE = 2
 
 SIZES = dict(
     idle=8,
-    handler=128,
+    handler=160,
     install=96,
     check_dev=128,
     remote_input=704,
     set_remote_mode=112,
     remote_touch=320,
+    soft_reboot=192,
 )
 
 
@@ -147,6 +157,18 @@ def add(plan):
             f['idle'] | 1,
         )
     )
+    reboot_record = plan.alloc(
+        struct.pack(
+            '<7I',
+            OP_SOFT_REBOOT,
+            1,
+            0,
+            0,
+            f['soft_reboot'] | 1,
+            f['idle'] | 1,
+            f['idle'] | 1,
+        )
+    )
     fallback_state = plan.alloc(
         bytes(px.S_EXT_HANDLER) + struct.pack('<I', f['handler'] | 1) + bytes(px.STATE_BYTES - px.S_EXT_HANDLER - 4)
     )
@@ -162,8 +184,11 @@ def add(plan):
         movw r1,#{OP_SET_REMOTE_MODE}; cmp r0,r1; bne h_chk_rt;
         {c('r0', remote_mode_record)} bx lr;
     h_chk_rt:
-        movw r1,#{OP_REMOTE_TOUCH}; cmp r0,r1; bne h_chain;
+        movw r1,#{OP_REMOTE_TOUCH}; cmp r0,r1; bne h_chk_sr;
         {c('r0', touch_record)} bx lr;
+    h_chk_sr:
+        movw r1,#{OP_SOFT_REBOOT}; cmp r0,r1; bne h_chain;
+        {c('r0', reboot_record)} bx lr;
     h_chain:
         {c('r1', rt_cells)} ldr r2,[r1,#0]; cmp r2,#0; beq h_none;
         bx r2;
@@ -390,6 +415,37 @@ def add(plan):
         movs r0,#0; add sp,#12; pop {{r4-r9,pc}};
     """
 
+    # 0x9FF0 SoftReboot(delay_sec): volatile DDR RAM wake alarm + clean stock BSShutdown.
+    # Gated by A:\Z30\WL.DEV; delay_sec in [3, 30]; writes zero NVRAM/flash.
+    codes['soft_reboot'] = f"""
+        push {{r4-r7,lr}}; sub sp,#12; mov r4,r1;
+        {n(f['check_dev'])} cmp r0,#1; bne sr_denied;
+        ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#1; blo sr_bad;
+        ldr r5,[r4,#12];
+        cmp r5,#{REBOOT_MIN_SEC}; blo sr_bad;
+        cmp r5,#{REBOOT_MAX_SEC}; bhi sr_bad;
+
+        {n(RTC_GET_MS)}
+        movw r2,#1000; mul r2,r5,r2;
+        adds r0,r0,r2; adc r1,r1,#0;
+
+        {c('r6', WAKE_RAM_STRUCT)}
+        str r0,[r6,#0x20];
+        str r1,[r6,#0x24];
+        movs r2,#1; strb r2,[r6,#4];
+
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; movw r1,#{px.OK}; mov r0,r4; {n(px.RESPOND)}
+        {n(SHUTDOWN_DISPATCH)}
+        movs r0,#0; add sp,#12; pop {{r4-r7,pc}};
+    sr_denied:
+        movw r1,#{px.GENERAL_ERROR}; b sr_err;
+    sr_bad:
+        movw r1,#{px.INVALID_PARAMETER};
+    sr_err:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(px.RESPOND)}
+        movs r0,#0; add sp,#12; pop {{r4-r7,pc}};
+    """
+
     for name, src in codes.items():
         clean = '\n'.join(line.split('//', 1)[0].strip() for line in src.splitlines() if line.split('//', 1)[0].strip())
         plan.put(f[name], assemble(clean, f[name], SIZES[name]))
@@ -399,6 +455,7 @@ def add(plan):
         opcode=hex(OP_REMOTE_INPUT),
         remote_mode_opcode=hex(OP_SET_REMOTE_MODE),
         touch_opcode=hex(OP_REMOTE_TOUCH),
+        reboot_opcode=hex(OP_SOFT_REBOOT),
         dev_gate=px.DEV_PATH[:-1].decode(),
         actions={name: idx + 1 for idx, (name, *_r) in enumerate(ACTIONS)},
         rt_cells=hex(rt_cells),
@@ -407,6 +464,7 @@ def add(plan):
         record=hex(record),
         remote_mode_record=hex(remote_mode_record),
         touch_record=hex(touch_record),
+        reboot_record=hex(reboot_record),
         functions={k: hex(v | 1) for k, v in f.items()},
     )
     plan.features['ptp_remote'] = info

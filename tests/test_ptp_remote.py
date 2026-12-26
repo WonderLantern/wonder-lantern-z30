@@ -108,6 +108,9 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
             'remote_set_calls': [],
             'remote_enter_calls': 0,
             'touch_pushed': [],
+            'rtc_ms': 0x00000001_FFFFF000,
+            'shutdown_calls': 0,
+            'call_order': [],
         }
 
         DATA_BUF = 0xC8030000
@@ -134,6 +137,8 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
                 pr.REMOTE_SET,
                 pr.REMOTE_ENTER,
                 pr.TOUCH_PUSH,
+                pr.RTC_GET_MS,
+                pr.SHUTDOWN_DISPATCH,
             ):
                 if (sp & 7) != 0:
                     env['misaligned_calls'].append((hex(address), hex(sp)))
@@ -162,6 +167,7 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
                 uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
             elif address == px.RESPOND:
                 env['resp_code'] = uc.reg_read(UC_ARM_REG_R1)
+                env['call_order'].append(('respond', env['resp_code']))
                 uc.reg_write(UC_ARM_REG_R0, 0)
                 uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
             elif address == pr.INPUT_PUSH:
@@ -192,6 +198,16 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
                 pkt_ptr = uc.reg_read(UC_ARM_REG_R0)
                 env['touch_pushed'].append(bytes(uc.mem_read(pkt_ptr, pr.TOUCH_PACKET_BYTES)))
                 uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == pr.RTC_GET_MS:
+                now = env['rtc_ms']
+                uc.reg_write(UC_ARM_REG_R0, now & 0xFFFFFFFF)
+                uc.reg_write(UC_ARM_REG_R1, (now >> 32) & 0xFFFFFFFF)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == pr.SHUTDOWN_DISPATCH:
+                env['shutdown_calls'] += 1
+                env['call_order'].append(('shutdown',))
+                uc.reg_write(UC_ARM_REG_R0, 0)
                 uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
             elif prev_handler and address == (prev_handler & ~1):
                 env['prev_called'].append(uc.reg_read(UC_ARM_REG_R0))
@@ -443,6 +459,38 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         self.assertEqual(src, pr.DEFAULT_SOURCE)
         self.assertEqual(g0_down & pr.DEFAULT_HOLD_G0, pr.DEFAULT_HOLD_G0)
         self.assertEqual(self._decode_stock(mu, env['pushed'][0]), 0x1B)
+        self.assertEqual(env['misaligned_calls'], [])
+
+    def test_soft_reboot_0x9ff0_volatile_ram_wake_and_order(self):
+        mu, env, base = self._make_emu(dev_present=False)
+        self._call(mu, base + self.patch.init[0])
+        (state_ptr,) = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        (handler_fn,) = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+
+        # Gated by WL.DEV -> must not touch wake RAM or dispatch shutdown
+        code, _ = self._run_ptp(mu, env, handler_fn, (8,), opcode=pr.OP_SOFT_REBOOT)
+        self.assertEqual(code, px.GENERAL_ERROR)
+        self.assertEqual(env['shutdown_calls'], 0)
+        self.assertEqual(mu.mem_read(pr.WAKE_RAM_STRUCT + 4, 1)[0], 0)
+
+        env['dev_present'] = True
+        # Out-of-range delay_sec or missing param rejected cleanly
+        for bad in ((), (0,), (7,), (31,), (999,)):
+            code, _ = self._run_ptp(mu, env, handler_fn, bad, opcode=pr.OP_SOFT_REBOOT)
+            self.assertEqual(code, px.INVALID_PARAMETER, bad)
+            self.assertEqual(env['shutdown_calls'], 0)
+
+        # Valid 8-second soft reboot with 32-bit carry rollover in 64-bit ms timestamp
+        env['call_order'].clear()
+        code, _ = self._run_ptp(mu, env, handler_fn, (8,), opcode=pr.OP_SOFT_REBOOT)
+        self.assertEqual(code, px.OK)
+        self.assertEqual(env['shutdown_calls'], 1)
+        # Must respond OK to USB host BEFORE dispatching shutdown
+        self.assertEqual(env['call_order'], [('respond', px.OK), ('shutdown',)])
+        # Verify volatile DDR RAM wake struct written with 64-bit carry
+        self.assertEqual(mu.mem_read(pr.WAKE_RAM_STRUCT + 4, 1)[0], 1)
+        (wake_ms,) = struct.unpack('<Q', mu.mem_read(pr.WAKE_RAM_STRUCT + 0x20, 8))
+        self.assertEqual(wake_ms, env['rtc_ms'] + 8000)
         self.assertEqual(env['misaligned_calls'], [])
 
 
