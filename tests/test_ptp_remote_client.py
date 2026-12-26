@@ -542,6 +542,24 @@ class TestRemoteSession(unittest.TestCase):
         self.assertEqual(fake.lv_end_calls, 1)
         self.assertEqual(fake.closed, 1)
 
+        # --script "reboot,back" auto-enables before reboot and re-enables after reboot
+        fake2 = FakePtpClient()
+        sess2 = rc.RemoteSession(client=fake2, prepared_test_pat=True)
+        orig_reboot = sess2.soft_reboot
+
+        def fast_reboot(sec, *, wait_reconnect=False, reconnect_timeout=40.0):
+            r = orig_reboot(sec, wait_reconnect=False)
+            fake2.loaded = False
+            sess2._client = fake2
+            return {**r, 'reconnected': True}
+
+        sess2.soft_reboot = fast_reboot
+        out = rc.run_script(sess2, 'reboot,back')
+        self.assertEqual([step['step'] for step in out], ['reboot', 'back'])
+        self.assertEqual(fake2.load_patch_calls, 2)
+        self.assertEqual(fake2.reboot_calls, [8])
+        self.assertEqual(len(fake2.remote_calls), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

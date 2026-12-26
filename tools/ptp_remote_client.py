@@ -832,7 +832,7 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
     """Validate all steps first, then execute them sequentially in one PTP session."""
     plan = parse_script(spec)
     results = []
-    for kind, arg, raw in plan:
+    for idx, (kind, arg, raw) in enumerate(plan):
         if kind == 'enable':
             results.append({'step': raw, 'result': session.enable_remote()})
         elif kind == 'log':
@@ -866,5 +866,7 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
         elif kind == 'reboot':
             session.enable_remote()
             res = session.soft_reboot(arg, wait_reconnect=True)
+            if any(k in ('key', 'tap', 'shot') for k, _, _ in plan[idx + 1 :]) and plan[idx + 1][0] != 'enable':
+                session.enable_remote()
             results.append({'step': raw, 'result': res})
     return results
