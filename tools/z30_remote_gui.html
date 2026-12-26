@@ -780,7 +780,7 @@ $('btn-reboot').onclick = async () => {
   ready = false;
   uiAvailable = false;
   liveviewOn = false;
-  hideLiveView();
+  screenLayers.forEach(hideLayer);
   pollStopped = true;
   connectionEpoch++;
   setKeyButtonsDisabled(true);

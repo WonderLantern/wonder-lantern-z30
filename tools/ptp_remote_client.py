@@ -618,15 +618,24 @@ class RemoteSession:
 
             def _do():
                 client = self._ensure_client_unlocked()
+                if self._liveview_active:
+                    try:
+                        client.no_data(OP_END_LIVEVIEW, ())
+                    except Exception:
+                        pass
+                    self._liveview_active = False
+                if self._remote_mode_set:
+                    try:
+                        client.no_data(pr.OP_SET_REMOTE_MODE, (0,))
+                    except Exception:
+                        pass
+                    self._remote_mode_set = False
                 code = client.no_data(pr.OP_SOFT_REBOOT, (delay_sec,))
                 if code == 0x2005:
                     raise RuntimeError('软重启模块未加载 (0x9FF0 不支持)，请重新构建并部署新版 TEST.PAT')
                 if code != px.OK:
                     hint = ' (verify A:\\Z30\\WL.DEV)' if code == px.GENERAL_ERROR else ''
                     raise RuntimeError(f'SoftReboot({delay_sec}) failed: {code:#06x}{hint}')
-                # Clear liveview flag before closing so _close_unlocked does not send 0x9202 mid-shutdown
-                self._liveview_active = False
-                self._remote_mode_set = False
                 self._close_unlocked()
                 return {'rebooting': True, 'delay_sec': delay_sec}
 

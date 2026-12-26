@@ -538,8 +538,8 @@ class TestRemoteSession(unittest.TestCase):
         res = sess.soft_reboot(8)
         self.assertEqual(res, {'rebooting': True, 'delay_sec': 8})
         self.assertEqual(fake.reboot_calls, [8])
-        # Closes session without sending EndLiveView mid-shutdown
-        self.assertEqual(fake.lv_end_calls, 0)
+        # Ends active LiveView cleanly before dispatching 0x9FF0 SoftReboot
+        self.assertEqual(fake.lv_end_calls, 1)
         self.assertEqual(fake.closed, 1)
 
 
