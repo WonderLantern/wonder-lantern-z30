@@ -128,9 +128,11 @@ class TestWebGui(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(self.fake.uploads, {})
 
-        # Mismatched resident ID rejected with 400 before touching camera
+        # Mismatched resident ID rejected with 400 even when --resident-id override is set
         wrong_wlcp = _make_valid_wlcp(resident_id=0x11223344)
+        self.session.resident_id = 0x11223344
         status, _, body = self._req('POST', '/api/push?target=wl-patch', body=wrong_wlcp, headers=hdrs)
+        self.session.resident_id = None
         self.assertEqual(status, 400)
         self.assertIn('does not match', json.loads(body)['error'])
         self.assertEqual(self.fake.uploads, {})

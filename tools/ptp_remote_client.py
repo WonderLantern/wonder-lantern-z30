@@ -326,23 +326,28 @@ class RemoteSession:
         with self._lock:
             return self._run_io(lambda: self._push_bytes_unlocked(target_name, data))
 
-    def _detect_resident_id_unlocked(self) -> int:
-        if self.resident_id is not None:
-            return self.resident_id
+    def _detect_camera_resident_id_unlocked(self) -> int:
+        """Read the connected camera's actual resident ID from A:\\Z30\\WL.LOG."""
         log_text = self._read_wl_log_unlocked()
         res_id = parse_resident_id_from_log(log_text)
         if res_id is None:
-            raise RuntimeError('Could not parse resident ID (R=xxxxxxxx) from WL.LOG; pass --resident-id')
+            raise RuntimeError('Could not verify connected camera resident ID (R=xxxxxxxx missing from WL.LOG)')
         return res_id
 
+    def _resolve_build_resident_id_unlocked(self) -> int:
+        """Resolve resident ID for building TEST.PAT (allows --resident-id override)."""
+        if self.resident_id is not None:
+            return self.resident_id
+        return self._detect_camera_resident_id_unlocked()
+
     def push_wl_patch(self, data: bytes) -> dict:
-        """Validate WLCP format and resident loader compatibility before writing WL.PATCH."""
+        """Validate WLCP format and compatibility against the connected camera's WL.LOG."""
         patch_meta = validate_wlcp_payload(data)
         patch_res = patch_meta['resident_id_int']
         with self._lock:
 
             def _do():
-                cam_res = self._detect_resident_id_unlocked()
+                cam_res = self._detect_camera_resident_id_unlocked()
                 if patch_res not in (0, cam_res):
                     raise ValueError(
                         f'Patch resident ID {patch_res:#010x} does not match '
@@ -457,7 +462,7 @@ class RemoteSession:
                 return {**self._remote_loaded, 'already_enabled': True}
 
             def _do():
-                res_id = self._detect_resident_id_unlocked()
+                res_id = self._resolve_build_resident_id_unlocked()
                 cached = self._remote_pat_cache.get(res_id)
                 if cached is not None:
                     blob, src_label = cached

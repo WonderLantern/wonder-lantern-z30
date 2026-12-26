@@ -244,7 +244,7 @@ def main(argv=None):
     p.add_argument(
         '--resident-id',
         type=lambda s: int(s, 0),
-        help='Override resident loader ID (auto-detected from WL.LOG by default)',
+        help='Override resident loader ID for building TEST.PAT (does not bypass WL.PATCH device checks)',
     )
     p.add_argument('--http-port', type=int, default=8768, help='Local Web GUI port (default 8768)')
     p.add_argument('--no-browser', action='store_true', help='Do not open browser automatically')
