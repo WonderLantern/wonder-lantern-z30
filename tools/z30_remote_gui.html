@@ -330,6 +330,7 @@ let selectedFile = null;
 
 let toastTimer;
 let connectionEpoch = 0;
+let rebootAutoConnectAt = 0;
 let pollStopped = false;
 let frameTimes = [];
 function setStatus(msg, cls = '') {
@@ -402,6 +403,14 @@ async function refreshStatus() {
   try {
     const s = await apiJson('/api/status');
     setConnState(s.state || (s.transport !== '未连接' ? 'connected' : 'idle'), s.transport);
+    if (rebootAutoConnectAt > 0) {
+      if (Date.now() >= rebootAutoConnectAt && s.state === 'ready' && !$('btn-reconnect').disabled) {
+        rebootAutoConnectAt = 0;
+        $('btn-reconnect').click();
+      } else if (Date.now() > rebootAutoConnectAt + 45000) {
+        rebootAutoConnectAt = 0;
+      }
+    }
     return s;
   } catch (e) {
     setConnState('err', '服务异常');
@@ -793,15 +802,18 @@ $('btn-reboot').onclick = async () => {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({delay_sec: 8}),
     });
+    rebootAutoConnectAt = Date.now() + 7000;
     setConnState('warming', '正在重启');
     $('remote-state').textContent = '正在重启';
-    setStatus('软重启已触发，等待相机自动重新上线…', 'ok');
+    setStatus('软重启已触发，相机上线后将自动重连…', 'ok');
   } catch (e) {
+    rebootAutoConnectAt = 0;
     setStatus('软重启失败：' + friendlyError(e.message), 'err');
   }
 };
 $('btn-reconnect').onclick = async () => {
   if (busy && !reading) return;
+  rebootAutoConnectAt = 0;
   stopPoll();
   pendingKey = null;
   pendingTouch = null;
@@ -857,6 +869,7 @@ $('btn-reconnect').onclick = async () => {
   }
 };
 $('btn-disconnect').onclick = async () => {
+  rebootAutoConnectAt = 0;
   stopPoll();
   pendingKey = null;
   pendingTouch = null;
