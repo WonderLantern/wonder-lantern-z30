@@ -24,7 +24,7 @@ import z30_remote_gui as rg
 class FakePtpClient:
     """In-memory mock of the Z30 resident debug_ptp (0x9FF1..0x9FF9) protocol."""
 
-    def __init__(self, *, canvas_ptr=0xC4000000, wl_log=b'WL.PATCH S=01 B=D0010000\n'):
+    def __init__(self, *, canvas_ptr=0xC4000000, wl_log=b'WL.PATCH S=01 B=D0010000 V=0205 R=6926A9DF\n'):
         self.name = 'FakeZ30'
         self.canvas_ptr = canvas_ptr
         self.canvas = bytes([(i * 13) & 0xFF for i in range(rg.UI_CANVAS_BYTES)])
@@ -162,6 +162,30 @@ class TestRemoteSession(unittest.TestCase):
         self.assertEqual(lp['status'], 1)
         self.assertEqual(lp['edits'], 4)
         self.assertEqual(fake.load_patch_calls, 1)
+
+    def test_parse_resident_id_and_enable_remote(self):
+        self.assertEqual(
+            rg.parse_resident_id_from_log('WL.PATCH S=01 V=0205 R=6926A9DF F=00000000\n'),
+            0x6926A9DF,
+        )
+        self.assertIsNone(rg.parse_resident_id_from_log('WL.PATCH S=01\n'))
+
+        try:
+            rg.find_stock_source()
+        except FileNotFoundError:
+            self.skipTest('Z_30_0120.bin not found locally')
+
+        fake = FakePtpClient()
+        sess = rg.RemoteSession(client=fake, chunk_size=1024)
+        first = sess.enable_remote()
+        self.assertEqual(first['resident_id'], '0x6926a9df')
+        self.assertFalse(first['cached'])
+        self.assertEqual(first['load_patch']['status'], 1)
+        self.assertIn(7, fake.uploads)
+
+        second = sess.enable_remote()
+        self.assertTrue(second['cached'])
+        self.assertEqual(fake.load_patch_calls, 2)
 
     def test_push_abort_on_chunk_failure(self):
         fake = FakePtpClient()

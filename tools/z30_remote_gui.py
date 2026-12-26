@@ -26,6 +26,7 @@ import argparse
 import binascii
 import http.server
 import json
+import re
 import secrets
 import struct
 import sys
@@ -43,9 +44,19 @@ if str(ROOT / 'src') not in sys.path:
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+from z30_extensions import card
+from z30_extensions.container import extract_eg
 from z30_extensions.features.card import debug_ptp as px
 from z30_extensions.features.research import ptp_remote as pr
+import build_ptp_remote as remote_builder
 import z30_ptp_xfer as xfer
+
+DEFAULT_SOURCE_CANDIDATES = (
+    ROOT / 'Z_30_0120.bin',
+    ROOT.parent / 'WonderLanternZ30' / 'Z_30_0120.bin',
+    ROOT.parent / 'Z_30_0120.bin',
+)
+_RESIDENT_ID_RE = re.compile(r'\bR=([0-9A-Fa-f]{8})\b')
 
 # Stock C1.20 UI canvas & input ring addresses
 UI_CANVAS_PTR_ADDR = 0xC18200BC
@@ -126,18 +137,42 @@ def format_input_diff(prev: dict | None, curr: dict) -> str:
     return '  '.join(parts)
 
 
+def parse_resident_id_from_log(log_text: str) -> int | None:
+    """Extract resident loader ID (`R=6926A9DF`) from the latest line of WL.LOG."""
+    matches = _RESIDENT_ID_RE.findall(log_text or '')
+    if not matches:
+        return None
+    return int(matches[-1], 16)
+
+
+def find_stock_source(explicit: Path | None = None) -> Path:
+    if explicit is not None:
+        if not explicit.is_file():
+            raise FileNotFoundError(f'Stock firmware not found: {explicit}')
+        return explicit
+    for candidate in DEFAULT_SOURCE_CANDIDATES:
+        if candidate.is_file():
+            return candidate
+    searched = ', '.join(str(p) for p in DEFAULT_SOURCE_CANDIDATES)
+    raise FileNotFoundError(f'找不到原厂固件 Z_30_0120.bin（可传 --source 指定；已查找：{searched}）')
+
+
 class RemoteSession:
     """Thread-safe wrapper over a single Z30 PTP transport client."""
 
     def __init__(self, *, ip: str | None = None, port: int = 15740, match: str = 'Z 30',
-                 chunk_size: int = 256 * 1024, client=None):
+                 chunk_size: int = 256 * 1024, source: Path | None = None,
+                 resident_id: int | None = None, client=None):
         self.ip = ip
         self.port = port
         self.match = match
         self.chunk_size = chunk_size
+        self.source = source
+        self.resident_id = resident_id
         self._lock = threading.Lock()
         self._client = client
         self._seq = (int(time.time()) & 0xFFFF) or 1
+        self._remote_pat_cache: dict[int, tuple[bytes, str]] = {}
 
     def _ensure_client(self):
         if self._client is None:
@@ -310,6 +345,39 @@ class RemoteSession:
                 'synth_bits': synth_bits,
             }
 
+    def enable_remote(self) -> dict:
+        """Auto-detect resident ID from WL.LOG, build TEST.PAT in memory, push and hot-load."""
+        res_id = self.resident_id
+        if res_id is None:
+            log_text = self.read_wl_log()
+            res_id = parse_resident_id_from_log(log_text)
+            if res_id is None:
+                raise RuntimeError('无法从 WL.LOG 解析常驻加载器 ID (R=xxxxxxxx)，启动时请传 --resident-id')
+
+        cached = self._remote_pat_cache.get(res_id)
+        if cached is not None:
+            blob, src_label = cached
+            from_cache = True
+        else:
+            src_path = find_stock_source(self.source)
+            eg = extract_eg(src_path.read_bytes())
+            resident = remote_builder._minimal_resident(res_id, eg)
+            patch = pr.build_patch(eg, resident)
+            blob = card.pack(patch)
+            src_label = str(src_path)
+            self._remote_pat_cache[res_id] = (blob, src_label)
+            from_cache = False
+
+        push_info = self.push_bytes('test-pat', blob)
+        load_info = self.load_test_patch()
+        return {
+            'resident_id': f'{res_id:#010x}',
+            'source': src_label,
+            'cached': from_cache,
+            'push': push_info,
+            'load_patch': load_info,
+        }
+
 
 PAGE_HTML = r'''<!doctype html>
 <html lang="zh-CN">
@@ -412,7 +480,10 @@ PAGE_HTML = r'''<!doctype html>
       </div>
 
       <div class="card">
-        <h2>菜单遥控（0x9FFC · 需先热加载 TEST.PAT）</h2>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+          <h2 style="margin:0">菜单遥控（0x9FFC）</h2>
+          <button class="primary" id="btn-enable-remote" title="自动读取加载器 ID、内存构建 TEST.PAT 并推送热加载">⚡ 一键启用遥控</button>
+        </div>
         <div class="pad">
           <span></span><button data-key="up" title="↑ (ArrowUp)">↑</button><span></span>
           <button data-key="left" title="← (ArrowLeft)">←</button><button class="primary" data-key="ok" title="OK (Enter)">OK</button><button data-key="right" title="→ (ArrowRight)">→</button>
@@ -592,6 +663,30 @@ document.addEventListener('keydown', e => {
   }
 });
 
+async function enableRemote() {
+  if (busy) return;
+  busy = true;
+  const btn = $('btn-enable-remote');
+  btn.disabled = true;
+  setKeyButtonsDisabled(true);
+  setStatus('正在自动构建并热加载遥控模块 (TEST.PAT)…');
+  try {
+    const data = await apiJson('/api/enable-remote', {method: 'POST'});
+    $('deploy-box').textContent = JSON.stringify(data, null, 2);
+    const st = data.load_patch ? data.load_patch.status_hex : '?';
+    const base = data.load_patch ? data.load_patch.tail_base : '';
+    setStatus(`遥控模块已就绪 (${data.resident_id}, status=${st}, tail=${base})`, 'ok');
+    await refreshStatus();
+  } catch (e) {
+    setStatus('一键启用遥控失败：' + e.message, 'err');
+  } finally {
+    busy = false;
+    btn.disabled = false;
+    setKeyButtonsDisabled(false);
+  }
+}
+
+$('btn-enable-remote').onclick = () => enableRemote();
 $('btn-frame').onclick = () => refreshFrame(false);
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushSelected('wl-patch', false);
@@ -743,6 +838,15 @@ def make_handler(session: RemoteSession, token: str):
                 self._send_json(200, info)
                 return
 
+            if parsed.path == '/api/enable-remote':
+                try:
+                    info = session.enable_remote()
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
+                return
+
             if parsed.path == '/api/input':
                 try:
                     length = int(self.headers.get('Content-Length', '0'))
@@ -797,15 +901,21 @@ def main(argv=None):
     p.add_argument('--port', type=int, default=15740, help='PTP/IP TCP port (default 15740)')
     p.add_argument('--match', default='Z 30', help='USB device name substring')
     p.add_argument('--chunk', type=int, default=256 * 1024, help='Upload chunk size in bytes')
+    p.add_argument('--source', type=Path, help='Stock Z_30_0120.bin path for one-click remote build')
+    p.add_argument('--resident-id', type=lambda s: int(s, 0), help='Override resident loader ID (auto-detected from WL.LOG by default)')
     p.add_argument('--http-port', type=int, default=8768, help='Local Web GUI port (default 8768)')
     p.add_argument('--no-browser', action='store_true', help='Do not open browser automatically')
     p.add_argument('--screenshot', type=Path, help='One-shot UI screenshot to PNG file and exit')
     p.add_argument('--log', action='store_true', help='Print A:\\Z30\\WL.LOG and exit')
+    p.add_argument('--enable-remote', action='store_true', help='Build, push, and hot-load remote TEST.PAT and exit')
     p.add_argument('--key', choices=sorted(pr.ACTION_IDS), help='Send one remote action (0x9FFC) and exit')
     p.add_argument('--probe-input', action='store_true', help='Watch 0xC2008EA0 input ring (read-only) and exit')
     a = p.parse_args(argv)
 
-    session = RemoteSession(ip=a.ip, port=a.port, match=a.match, chunk_size=a.chunk)
+    session = RemoteSession(
+        ip=a.ip, port=a.port, match=a.match, chunk_size=a.chunk,
+        source=a.source, resident_id=a.resident_id,
+    )
     try:
         if a.screenshot:
             png, ptr = session.capture_screen_png()
@@ -814,6 +924,9 @@ def main(argv=None):
             return
         if a.log:
             print(session.read_wl_log(), end='')
+            return
+        if a.enable_remote:
+            print(json.dumps(session.enable_remote(), ensure_ascii=False, indent=2))
             return
         if a.key:
             info = session.send_remote_action(a.key)
