@@ -7,9 +7,11 @@ import io
 import struct
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 from z30_extensions.build import build, resolve_presets
+from z30_extensions.host import color_previews as previews
 from z30_extensions.features.photo import color_five_ui as ui
 
 
@@ -34,38 +36,47 @@ class ColorFiveTests(unittest.TestCase):
         for feature in ('imenu-page2', 'photo-lut', 'color-five-ui'):
             self.assertEqual(resolve_presets(['full', 'color-five-ui'])[1].count(feature), 1)
 
-    def test_reject_silent_fallback(self):
+    def test_require_card(self):
         with self.assertRaisesRegex(ValueError, 'requires --card'):
-            build(b'', 'color-five-ui', color_five_dir=Path('.'))
-        with self.assertRaisesRegex(ValueError, '--color-five-dir'):
-            build(b'', 'color-five-ui', card=True)
-        with self.assertRaisesRegex(ValueError, 'requires color-five-ui'):
-            build(b'', 'full', color_five_dir=Path('.'))
+            build(b'', 'color-five-ui')
 
-    def test_missing_and_invalid_slots(self):
+    def test_sync_only_changes_png(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for prefix, filename in [('B', 'B01.YF4'), ('L', 'LUT01.YF4')]:
-                with self.assertRaisesRegex(ValueError, 'Missing .*' + filename):
-                    ui._render_yf4_rows(prefix, Path(tmp))
-                (Path(tmp) / filename).write_bytes(b'ZYF4')
-                with self.assertRaisesRegex(ValueError, 'Unsupported .*' + filename):
-                    ui._render_yf4_rows(prefix, Path(tmp))
+            root = Path(tmp)
+            (root / 'NP3').mkdir()
+            write_recipes(root / 'NP3', 'B')
+            (root / 'NP3/B02.YF4').unlink()
+            (root / 'WL.PATCH').write_bytes(b'keep')
+            before = {p: p.read_bytes() for p in root.rglob('*') if p.is_file()}
+            self.assertEqual(len(previews.sync(root)), 15)
+            self.assertFalse((root / 'NP3/B02.PNG').exists())
+            self.assertEqual(previews.sync(root), [])
+            (root / 'NP3/B01.PNG').write_bytes(b'old')
+            self.assertEqual(previews.sync(root), [Path('NP3/B01.PNG')])
+            self.assertTrue(all(p.read_bytes() == data for p, data in before.items()))
 
-    def test_render_recipe_names_and_images(self):
+    def test_external_files(self):
         from PIL import Image
 
         with tempfile.TemporaryDirectory() as tmp:
-            for prefix, stem in [('B', 'B'), ('L', 'LUT')]:
-                write_recipes(Path(tmp), stem)
-                rows = ui._render_yf4_rows(prefix, Path(tmp))
-                self.assertEqual(len(rows), 17)
-                self.assertEqual(rows[0][:2], ('OFF', 'OFF'))
-                self.assertEqual(rows[16][:2], (prefix + '16', 'Recipe 16'))
-                self.assertNotEqual(rows[1][2], rows[0][2])
-                for _, _, png in rows:
-                    with Image.open(io.BytesIO(png)) as image:
-                        self.assertEqual(image.size, (102, 76))
-                        image.verify()
+            root = Path(tmp)
+            self.assertEqual(list(previews.sidecars(root)), [])
+            for folder, stem in [('NP3', 'B'), ('LUT', 'LUT')]:
+                (root / folder).mkdir()
+                write_recipes(root / folder, stem)
+            rows = dict(previews.sidecars(root))
+            self.assertEqual(len(rows), 32)
+            self.assertIn(Path('NP3/B16.PNG'), rows)
+            self.assertIn(Path('LUT/LUT01.PNG'), rows)
+            self.assertEqual(previews.SAMPLE.name, 'flower.jpg')
+            self.assertNotEqual(rows[Path('NP3/B01.PNG')], previews.render())
+            for png in rows.values():
+                with Image.open(io.BytesIO(png)) as image:
+                    self.assertEqual(image.size, (102, 76))
+                    image.verify()
+            (root / 'NP3/B01.YF4').write_bytes(b'ZYF4')
+            with self.assertRaisesRegex(ValueError, 'Unsupported'):
+                list(previews.sidecars(root))
 
 
 try:
@@ -86,20 +97,14 @@ class PickerTests(unittest.TestCase):
     def setUpClass(cls):
         from z30_extensions.container import extract_eg
 
-        with tempfile.TemporaryDirectory() as tmp:
-            for directory, stem in [('NP3', 'B'), ('LUT', 'LUT')]:
-                folder = Path(tmp) / directory
-                folder.mkdir()
-                write_recipes(folder, stem)
-            cls.plan, _ = build(
-                extract_eg(SOURCE.read_bytes()),
-                'color-five-ui',
-                card=True,
-                tail_base=TAIL,
-                resident=dict(cjk_font_table=0x10001000),
-                menu_tab=True,
-                color_five_dir=Path(tmp),
-            )
+        cls.plan, _ = build(
+            extract_eg(SOURCE.read_bytes()),
+            'color-five-ui',
+            card=True,
+            tail_base=TAIL,
+            resident=dict(cjk_font_table=0x10001000),
+            menu_tab=True,
+        )
 
     def setUp(self):
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
@@ -113,6 +118,7 @@ class PickerTests(unittest.TestCase):
         self.flag = int(features['color_five_ui']['flag'], 16)
         self.entry = self.word(int(features['imenu_page2']['ok_five_cell'], 16))
         self.calls = []
+        u.mem_write(self.flag + 48, struct.pack('<I', 1))
 
         def stub(address, result):
             def respond(cpu, pc, *_):
@@ -140,11 +146,11 @@ class PickerTests(unittest.TestCase):
     def word(self, address):
         return struct.unpack('<I', self.u.mem_read(address, 4))[0]
 
-    def run_hook(self, start, arg=0, stop=RET):
+    def run_hook(self, start, arg=0, stop=RET, count=500):
         self.u.reg_write(UC_ARM_REG_R0, arg)
         self.u.reg_write(UC_ARM_REG_SP, STACK)
         self.u.reg_write(UC_ARM_REG_LR, RET | 1)
-        self.u.emu_start(start | 1, stop, count=500)
+        self.u.emu_start(start | 1, stop, count=count)
         self.assertEqual(self.u.reg_read(UC_ARM_REG_PC), stop)
         return self.u.reg_read(UC_ARM_REG_R0)
 
@@ -214,3 +220,73 @@ class PickerTests(unittest.TestCase):
             if first <= ident < first + count:
                 self.assertEqual(self.u.mem_read(self.word(PANEL + 16), 8), images.PNG_SIGNATURE)
         self.assertEqual(seen, [1, first - 1, first + 33])
+
+    def test_boot_scan(self):
+        from z30_extensions.features.photo import photo_lut as fs
+        from z30_extensions.features.card.loader import INFO_FIELDS
+        from unicorn.arm_const import UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3
+
+        features = self.plan.features
+        scan = features['color_five_ui']['scan']
+        boot = int(scan['boot'], 16) & ~1
+        self.assertIn(boot, self.plan.init_functions)
+        table = self.word(self.plan.image_slot_cell)
+        fallback = self.word(table + 16)
+        self.u.mem_write(self.flag + 48, bytes(4))
+        self.assertEqual(self.run_hook(self.entry, ui.CLOUD_CODE), 0)
+        for key in ('cloud_np3', 'photo_lut'):
+            cache = int(features[key]['cache_addr'], 16)
+            for i in range(16):
+                self.u.mem_write(
+                    cache + 4 + i * fs.CACHE_ENTRY_BYTES, struct.pack('<I32s', 3, f'Version {i + 1}'.encode())
+                )
+        info, crc = STATE + 0x800, STATE + 0x900
+        self.u.mem_write(info + 4, struct.pack('<I', len(INFO_FIELDS) * 4))
+        self.u.mem_write(info + 4 * INFO_FIELDS.index('crc32'), struct.pack('<I', crc | 1))
+        png = previews.render()
+        broken = bytearray(png)
+        broken[55] ^= 1
+        requests = []
+        closed = []
+
+        def handle(cpu, pc, *_):
+            a, b, c, d = (cpu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+            rc = 0
+            if pc == fs.FS_OPEN:
+                requests.append(bytes(cpu.mem_read(a, 24)).split(b'\0')[0].decode())
+                rc = -1 if len(requests) == 2 else 7
+            elif pc == fs.FS_SEEK:
+                size = previews.PNG_CAPACITY if len(requests) == 3 else len(png)
+                cpu.mem_write(d, struct.pack('<I', size if c == 2 else 0))
+            elif pc == fs.FS_READ:
+                self.assertEqual(b % 64, 0)
+                self.assertEqual(c, len(png))
+                cpu.mem_write(b, bytes(broken) if len(requests) == 4 else png)
+                cpu.mem_write(d, struct.pack('<I', c - 1 if len(requests) == 5 else c))
+            elif pc == fs.FS_CLOSE:
+                closed.append(a)
+            elif pc == crc:
+                rc = zlib.crc32(cpu.mem_read(a, b))
+            cpu.reg_write(UC_ARM_REG_R0, rc)
+            cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+        for fn in [fs.FS_OPEN, fs.FS_SEEK, fs.FS_READ, fs.FS_CLOSE, fs.CACHE_CLEAN_INVALIDATE, crc]:
+            self.u.hook_add(UC_HOOK_CODE, handle, begin=fn, end=fn)
+        self.assertEqual(self.run_hook(boot, info, count=50000), 1)
+        self.assertEqual(self.word(self.flag + 48), 29)
+        self.assertEqual(len(requests), 32)
+        self.assertEqual(requests[0], r'A:\Z30\NP3\B01.PNG')
+        self.assertEqual(requests[-1], r'A:\Z30\LUT\LUT16.PNG')
+        self.assertEqual(closed, [7] * 31)
+        self.assertEqual(self.word(table + 16), fallback)
+        for i in range(1, 33):
+            ptr = self.word(table + 20 * i + 16)
+            if i in (2, 3, 4, 5):
+                self.assertEqual(ptr, fallback)
+            else:
+                self.assertEqual(ptr, int(scan['buffers'], 16) + (i - 1) * previews.PNG_CAPACITY)
+                self.assertEqual(self.u.mem_read(ptr, len(png)), png)
+        self.assertEqual(self.u.mem_read(int(scan['cloud_titles'], 16) + 32, 15), b'B01  Version 1\0')
+        for i, pct in enumerate(ui.STRENGTH_PCTS):
+            title = self.u.mem_read(int(scan['lut_titles'], 16) + 16 * 256 + i * 64, 29)
+            self.assertEqual(title, f'{"L16 Version 16":<25}{pct:>3d}%'.encode())

@@ -75,6 +75,7 @@
 - `src/z30_extensions/features/photo/font_raster.py`
 - `src/z30_extensions/features/photo/imenu_page2.py`
 - `src/z30_extensions/features/photo/color_five_ui.py`
+- `src/z30_extensions/host/color_previews.py`
 - `src/z30_extensions/features/photo/iso_double_click.py`
 - `src/z30_extensions/features/photo/iso_double_click_ui.py`
 - `src/z30_extensions/features/photo/level.py`

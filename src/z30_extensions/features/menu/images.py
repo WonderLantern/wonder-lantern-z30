@@ -34,6 +34,16 @@ def register(plan, images):
     return first
 
 
+def register_slots(plan, default, count):
+    """Allocate mutable image entries sharing a single fallback until the boot scan fills them."""
+    if hasattr(plan, 'image_slot_cell'):
+        raise ValueError('Only one contiguous image slot range is supported')
+    first = register(plan, [(default, PALETTE)] * count)
+    plan.unclamped_image_range = first, count
+    plan.image_slot_cell = plan.alloc(bytes(4))
+    return first, plan.image_slot_cell
+
+
 def defer(plan, images, done):
     """Register images after every register() call (the menu tab icon must stay first);
     done(first_id) runs in install(), before the table is written."""
@@ -50,8 +60,16 @@ def install(plan):
     last = im.read(IMAGE_TABLE + (FIRST_IMAGE - 1) * 20, 20)
     if im.read(struct.unpack_from('<I', last, 16)[0], 8) != PNG_SIGNATURE:
         raise ValueError('Unexpected stock image table')
-    entries = b''.join(kind + struct.pack('<I8xI', len(data), plan.alloc(data)) for data, kind in images)
-    table = plan.alloc(entries)
+    def entries(items):
+        return b''.join(kind + struct.pack('<I8xI', len(data), plan.alloc(data)) for data, kind in items)
+
+    if hasattr(plan, 'image_slot_cell'):
+        first, count = plan.unclamped_image_range
+        i = first - FIRST_IMAGE
+        table = plan.alloc(entries(images[:i]) + entries(images[i:i+1]) * count + entries(images[i+count:]))
+        plan.put(plan.image_slot_cell, struct.pack('<I', table + 20 * i))
+    else:
+        table = plan.alloc(entries(images))
     # A feature may remap IDs first (plan.image_remap: r0 = ID in, ID out; r1-r3 free).
     remap_fn = getattr(plan, 'image_remap', None)
     stub_size = 112 if remap_fn else 96   # builds without a remap keep their layout

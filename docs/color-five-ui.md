@@ -4,7 +4,7 @@
 
 ## 本地构建
 
-安装项目的 GUI 和验证依赖（包括 NumPy 和 Pillow）。准备与卡上内容一致的本地 Z30 目录，包含 `NP3/B01.YF4` 至 `B16.YF4` 和 `LUT/LUT01.YF4` 至 `LUT16.YF4`。当前页面按连续 16 槽导航，缺槽会使逐项预览中断，因此构建要求两组齐全。构建只检查每个文件前 1024 字节的 ZYF4、MP01、HS01、RG01 标记，不能代替配方完整性校验。
+安装项目的 GUI 和验证依赖（包括 NumPy 和 Pillow）。`--color-five-dir` 可选。指定它时，工具从该 Z30 目录内的 `NP3/B01.YF4` 至 `B16.YF4`、`LUT/LUT01.YF4` 至 `LUT16.YF4` 生成独立 PNG，跳过未安装的槽位。每个 YF4 只读取前 1024 字节的 RGB65 预览信息。只构建补丁时无需配方目录。
 
 按[卡加载器说明](card-loader.md)准备独立工作目录 `out`，放入与机身已刷版本对应的 EG209020.BIN 和 EG209020.json，保留原卡文件，不要将输出目录指向 SD 卡。
 
@@ -15,7 +15,17 @@ python tools/build_card.py --source Z_30_0120.bin --output out --patch-only --me
 
 输出为 `out/Z30/WL.PATCH`。仅用 `patch.py` 的 `--card --patch-only` 在空目录构建时，工具会按当前源码推算加载器，不能证明与已刷版本匹配。
 
-构建时用 `wl_builder/samples/flower.jpg` 与已有 RGB65 模型生成 102×76 静态图，两组共享 OFF，共 33 张。图片近似展示配方风格，不随强度变化。名称取自文件头中的 ASCII 字段。更换或重排卡上配方后需重新构建，否则图片与实际效果可能错位。补丁包含配方名称和缩略图，请勿随 PR 发布。
+## 以后只更新预览图
+
+图形构建器写好或替换滤镜后，当前还需单独同步 PNG。在安装了项目的 Python 环境中执行以下命令，将路径改为卡上的 Z30 目录。同步只更新有配方且图片内容变化的槽位，不写 `WL.PATCH`、加载器、配置或 YF4。
+
+```sh
+python -m z30_extensions.host.color_previews /Volumes/SD_Card/Z30
+```
+
+从源码目录直接运行时，macOS 和 Linux 可在命令前加 `PYTHONPATH=src`。如已在本地生成配对文件，直接将同名 YF4 和 PNG 一起放入卡内对应目录即可。例如 `Z30/NP3/B01.PNG` 和 `Z30/LUT/LUT01.PNG`。安全弹出后装回相机并开机。请避免新配方搭配过期 PNG，机内不会比较配方内容是否改变。
+
+预览使用 `wl_builder/samples/flower.jpg` 和 RGB65 模型生成，展示静态风格，不随强度变化。仅支持工具生成的 102×76、8 位 RGBA、单 IDAT 且小于 20 KiB 的 PNG。开机在两组 YF4 缓存扫描后逐槽读取，验证头部、长度、IDAT 校验值及结尾。32 个固定缓冲区共 640 KiB，菜单和拨轮操作不读卡。名称来自配方缓存。未安装的槽位不会读取残留 PNG，缺图或校验失败时显示内置原色花朵。
 
 ## 交互和实现
 
@@ -28,4 +38,10 @@ python tools/build_card.py --source Z_30_0120.bin --output out --patch-only --me
 
 运行 `python tools/lint.py` 和 `python tools/run_tests.py test_color_five_ui test_presets test_gui test_imenu_page2 test_photo_lut_menu test_card`。本地完整运行五图指令测试需要根目录下的 C 1.20 更新包和 Unicorn。测试使用真实链接的 Thumb 代码，模拟控件、预览和保存回调，无法验证显示效果、真实文件写入和取景器颜色。
 
-合并前建议真机记录补丁 SHA-256、日期及 WL.LOG 的 S=01。逐项核对两种入口、跨页与末页、触摸跳选后立即确认、四档强度及 OFF 图标清除、半按取消、两种引擎互换后的恢复、重启保存、原厂优化校准、网格拨轮和拔卡恢复。当前合并版尚无本分支的完整真机验证记录。
+### 真机记录
+
+2026-12-26，Nikon Z30 C 1.20，常驻加载器 2.5，`full color-five-ui`，构建标识 `SD-flower-1`。WL.PATCH SHA-256 为 `23584715617370ed16f06c3b946165cd7582f4879a459f0eb28195b56b59487f`。
+
+- 开机日志 `S=01`。通过 USB 读取两个目录共 32 个图片缓冲区，逐字节匹配各自的 PNG。画面中 B01–B09、L05–L14 的 19 张缩略图与文件解码后的 RGB 像素完全一致。
+- 从 i 菜单按 OK 进入两种五图页，云创从 OFF 浏览至 B05，取消回到 OFF。L09 切换至 L10 后取消回到 L09。副拨轮将 100% 调到 75%，取消后重新进入为 100%。原厂优化校准仍显示原厂素材和 NL 选中状态。
+- 本轮未实测触屏确认、半按退出、重启保存、全部强度档、网格直接转拨轮、拔卡恢复及取景器颜色准确性。未修改图形构建器，导入配方时自动同步 PNG 尚未接入。

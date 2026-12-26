@@ -16,12 +16,11 @@ on Cloud Color or Photo LUT in the photo i-menu, while keeping:
 
 import io
 import struct
-from pathlib import Path
 
 from ...assembly import assemble, constant as c, invoke as n, jump
+from ...host.color_previews import PNG_CAPACITY, render
 from ..menu import images
 
-THUMB_SIZE = (102, 76)
 STOCK_FRONT_DIAL_ID = 0x09BA  # authentic Nikon Z30 front-dial 40x36 mask PNG in stock ROM table
 BADGE_W, BADGE_H = 48, 40  # width multiple of 16, height multiple of 8 (VG_IMAGE)
 BADGE_X, BADGE_Y = 632, 212  # right beside fixed native '%' (x=621), icon pixels x=638..673
@@ -55,65 +54,86 @@ CLOUD_CODE = 0x56
 LUT_CODE = 0x52
 
 
-def _default_sample_path() -> Path:
-    return Path(__file__).resolve().parents[3] / 'wl_builder' / 'samples' / 'flower.jpg'
+def _install_scan(plan, cell, flag, fallback, cloud_titles, lut_titles):
+    """After the YF4 scans, publish names and validated PNGs once, before the first picker session."""
+    from ..card.loader import INFO_FIELDS
+    from .photo_lut import CACHE_ENTRY_BYTES, CACHE_CLEAN_INVALIDATE, FS_OPEN, FS_READ, FS_CLOSE, FS_SEEK
 
+    # Fixed DMA buffers in the card tail. The loader aligns its base to 64 KiB.
+    plan.alloc(bytes((-plan.address) % 64))
+    buffers = plan.alloc(bytes(32 * PNG_CAPACITY))
+    records = bytearray()
+    for key, folder, stem, titles, stride in (
+        ('cloud_np3', 'NP3', 'B', cloud_titles, 32),
+        ('photo_lut', 'LUT', 'LUT', lut_titles, 256),
+    ):
+        cache = int(plan.features[key]['cache_addr'], 16)
+        for i in range(16):
+            path = f'A:\\Z30\\{folder}\\{stem}{i + 1:02}.PNG'.encode('ascii')
+            records.extend(struct.pack('<II24s', cache + 4 + i * CACHE_ENTRY_BYTES, titles + (i + 1) * stride, path))
+    slots = plan.alloc(records)
+    header = plan.alloc(fallback[:33])
+    end = plan.alloc(fallback[-12:])
+    crc_offset = 4 * INFO_FIELDS.index('crc32')
+    boot = plan.alloc(bytes(768))
+    # r4 = mutable image entry, r5 = slot buffer, r6 = index, r7 = recipe, r8 = title,
+    # r9 = slot metadata, r10 = resident CRC service, r11 = successfully loaded images.
+    code = f"""
+        push {{r4-r11,lr}}; sub sp,#4; mov.w r11,#0; mov.w r10,#0;
+        cmp r0,#0; beq begin; ldr r1,[r0,#4]; cmp r1,#{crc_offset + 4}; blo begin;
+        ldr r10,[r0,#{crc_offset}];
+        begin: {c('r4', cell)}ldr r4,[r4]; adds r4,#20;
+        {c('r5', buffers)}{c('r9', slots)}movs r6,#0;
+        slot: ldr r7,[r9]; ldr r8,[r9,#4]; ldr r0,[r7]; tst r0,#1; beq next;
+        adds r7,#4; cmp r6,#16; bhs lut;
+        movs r1,#0;
+        cloud_name: ldrb r2,[r7,r1]; add r3,r8,r1; strb r2,[r3,#5]; cbz r2,png;
+        adds r1,#1; cmp r1,#22; blo cloud_name; b png;
+        lut: movs r1,#0;
+        lut_name: ldrb r2,[r7,r1]; cbz r2,png; add r3,r8,r1;
+        strb r2,[r3,#4]; strb r2,[r3,#68]; strb r2,[r3,#132]; strb r2,[r3,#196];
+        adds r1,#1; cmp r1,#20; blo lut_name;
+        png: cmp r10,#0; beq next; add r0,r9,#8; bl read_png; cbz r0,next;
+        str r0,[r4,#4]; str r5,[r4,#16]; add r11,r11,#1;
+        next: adds r6,#1; adds r4,#20; add r5,r5,#{PNG_CAPACITY}; add r9,r9,#32;
+        cmp r6,#32; blo slot;
+        {c('r0', flag)}add r11,r11,#1; dmb sy; str r11,[r0,#48]; dmb sy;
+        movs r0,#1; add sp,#4; pop {{r4-r11,pc}};
 
-def _render_yf4_rows(prefix: str, yf4_dir: Path, sample_path: Path | None = None):
-    """Render 17 (code, name, png_bytes) tuples for OFF + 01..16.
-
-    When `yf4_dir` contains valid ZYF4 files with MP01/HS01/RG01 blocks, renders
-    each recipe using the RGB65 forward model; all slots must be present.
+        read_png: push {{r4-r8,lr}}; sub sp,#8;
+        movs r1,#0; movs r2,#32; {n(FS_OPEN)} cmp r0,#0; blt bad; mov r4,r0;
+        movs r0,#0; str r0,[sp]; mov r0,r4; movs r1,#0; movs r2,#2; mov r3,sp; {n(FS_SEEK)}
+        ldr r6,[sp]; cmp r6,#57; bls close_bad; cmp r6,#{PNG_CAPACITY}; bhs close_bad;
+        mov r0,r4; movs r1,#0; movs r2,#0; mov r3,sp; {n(FS_SEEK)}
+        ldr r0,[sp]; cmp r0,#0; bne close_bad;
+        mov r0,r5; mov r1,#{PNG_CAPACITY}; {n(CACHE_CLEAN_INVALIDATE)}
+        mov r0,r4; mov r1,r5; mov r2,r6; mov r3,sp; {n(FS_READ)} mov r7,r0;
+        mov r0,r4; {n(FS_CLOSE)}
+        mov r0,r5; mov r1,#{PNG_CAPACITY}; {n(CACHE_CLEAN_INVALIDATE)}
+        cmp r7,#0; bne bad; ldr r0,[sp]; cmp r0,r6; bne bad;
+        mov r0,r5; {c('r1', header)}movs r2,#33; bl equal; cbz r0,bad;
+        add r7,r5,r6; sub r0,r7,#12; {c('r1', end)}movs r2,#12; bl equal; cbz r0,bad;
+        subs r0,r6,#57; rev r0,r0; str r0,[sp]; {c('r0', int.from_bytes(b'IDAT', 'little'))} str r0,[sp,#4];
+        add r0,r5,#33; mov r1,sp; movs r2,#8; bl equal; cbz r0,bad;
+        add r0,r5,#37; subs r1,r6,#53; blx r10; rev r0,r0; str r0,[sp];
+        sub r0,r7,#16; mov r1,sp; movs r2,#4; bl equal; cbz r0,bad;
+        mov r0,r6; b out;
+        close_bad: mov r0,r4; {n(FS_CLOSE)}
+        bad: movs r0,#0;
+        out: add sp,#8; pop {{r4-r8,pc}};
+        equal: ldrb r3,[r0],#1; ldrb r12,[r1],#1; cmp r3,r12; bne different;
+        subs r2,#1; bne equal; movs r0,#1; bx lr;
+        different: movs r0,#0; bx lr;
     """
-    try:
-        from PIL import Image, ImageOps
-        import numpy as np
-    except ImportError as error:
-        raise ValueError('color-five-ui needs Pillow and NumPy') from error
-    from ...host import photo_lut as yf4
-    from ...host.cloud_np3 import whitebox_compiler as model
-
-    sample = sample_path or _default_sample_path()
-    original = ImageOps.fit(Image.open(sample).convert('RGB'), THUMB_SIZE, method=Image.Resampling.LANCZOS)
-    pre = model.invert_stock_to_pre_lin(np.asarray(original) / 255.0)
-    rows = []
-    for i in range(17):
-        code = f'{prefix}{i:02d}' if i else 'OFF'
-        if i == 0:
-            name = 'OFF'
-            pic = original
-        else:
-            name = f'Slot {i:02d}'
-            fname = f'B{i:02d}.YF4' if prefix == 'B' else yf4.slot_filename(i)
-            fpath = Path(yf4_dir) / fname
-            if not fpath.is_file():
-                raise ValueError(f'Missing five-tile recipe: {fname}')
-            with fpath.open('rb') as fp:
-                buf = fp.read(yf4.RGB65_FILE_BYTES)
-            mp_offset, hs_offset, rg_offset = yf4.MIPU_BLOCK_OFFSET, yf4.HSL_BLOCK_OFFSET, yf4.YF4_HEADER_BYTES
-            if (
-                len(buf) != yf4.RGB65_FILE_BYTES
-                or buf[:4] != b'ZYF4'
-                or [buf[k : k + 4] for k in (mp_offset, hs_offset, rg_offset)] != [b'MP01', b'HS01', b'RG01']
-            ):
-                raise ValueError(f'Unsupported five-tile recipe: {fname}')
-            raw_name = buf[48:80].split(b'\0')[0].decode('ascii', 'ignore').strip()
-            if raw_name and raw_name.isprintable():
-                name = raw_name[:22]
-            mp = dict(
-                cmat=struct.unpack_from('<9h', buf, mp_offset + 8), y2c=struct.unpack_from('<5H', buf, mp_offset + 130)
-            )
-            mat, gain = model._mp_floats_from_dict(mp)
-            curves = model._rg_float_from_q(
-                np.frombuffer(buf, '<u2', 3 * yf4.RGB65_POINTS, rg_offset + 8).reshape(3, yf4.RGB65_POINTS)
-            )
-            sectors = np.frombuffer(buf, '<i2', 4 * yf4.HSL_SECTORS, hs_offset + 8).reshape(yf4.HSL_SECTORS, 4)
-            rgb = model.b16_forward_rgb65_hsl(pre, curves, mat, gain, sectors)
-            pic = Image.fromarray(np.rint(rgb * 255).astype('uint8'))
-        buf = io.BytesIO()
-        pic.convert('RGBA').save(buf, 'PNG', optimize=True)
-        rows.append((code, name, buf.getvalue()))
-    return rows
+    plan.put(boot, assemble(code, boot, 768))
+    plan.on_load(boot)
+    return dict(
+        boot=hex(boot | 1),
+        buffers=hex(buffers),
+        capacity=PNG_CAPACITY,
+        cloud_titles=hex(cloud_titles),
+        lut_titles=hex(lut_titles),
+    )
 
 
 def render_front_dial_icon(rom_image) -> bytes:
@@ -132,7 +152,7 @@ def render_front_dial_icon(rom_image) -> bytes:
     return canvas.tobytes('raw', 'RGBA')
 
 
-def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
+def add(plan):
     """Install the unified 5-tile preview UI for Cloud Color and Photo LUT."""
     imenu = plan.features.get('imenu_page2')
     np3_ctrl = plan.features.get('cloud_np3_control')
@@ -151,13 +171,9 @@ def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
     lut_save = int(lut_ctrl['functions']['plut_save'], 16) & ~1
     lut_core_cell = int(lut_ctrl['core_cell'], 16)
 
-    cloud_rows = _render_yf4_rows('B', cloud_dir, sample_path)
-    lut_rows = _render_yf4_rows('L', lut_dir, sample_path)
-
-    # Register 17 Cloud Color PNGs (OFF + B01..B16) + 16 Photo LUT PNGs (L01..L16, sharing OFF)
-    cloud_first = images.register(plan, [(png, images.PALETTE) for _, _, png in cloud_rows])
-    lut_first = images.register(plan, [(png, images.PALETTE) for _, _, png in lut_rows[1:]])
-    plan.unclamped_image_range = (cloud_first, 33)
+    fallback = render()
+    cloud_first, cell = images.register_slots(plan, fallback, 33)
+    lut_first = cloud_first + 17
     cloud_ids = tuple(range(cloud_first, cloud_first + 17))
     lut_ids = (cloud_first,) + tuple(range(lut_first, lut_first + 16))
 
@@ -168,32 +184,25 @@ def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
     # +4  orig_cloud, +8 orig_lut, +12 orig_lut_status, +16 confirmed
     # +20 np_ptr, +24 lut_ptr, +28 changed, +32 preview_cb
     # +36 orig_strength, +40 orig_cloud_pc
-    # +44 badge_drawn (0/1), +48 reserved, +52 badge_time, +56..63 badge_box (4 x s16)
+    # +44 badge_drawn (0/1), +48 ready (1 + loaded PNG count), +52 badge_time, +56..63 badge_box (4 x s16)
     flag = plan.alloc(bytes(64))
 
-    cloud_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code, _, _ in cloud_rows))
-    lut_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code, _, _ in lut_rows))
+    cloud = ['OFF'] + [f'B{i:02}' for i in range(1, 17)]
+    lut = ['OFF'] + [f'L{i:02}' for i in range(1, 17)]
+    cloud_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code in cloud))
+    lut_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code in lut))
     cloud_titles = plan.alloc(
+        b''.join((f'{code}  (Empty)' if i else 'OFF').encode().ljust(32, b'\0') for i, code in enumerate(cloud))
+    )
+    # The four preformatted percentages stay pinned to the same column on every strength change.
+    lut_titles = plan.alloc(
         b''.join(
-            (f'{code}  {name}' if i else 'OFF').encode('ascii').ljust(32, b'\0')
-            for i, (code, name, _) in enumerate(cloud_rows)
+            (f'{code:<25}{pct:>3d}%' if i else 'OFF').encode().ljust(64, b'\0')
+            for i, code in enumerate(lut)
+            for pct in STRENGTH_PCTS
         )
     )
-    # Plan A in one native monospace font 0x13 (style 0x2a, 18px/char) string (29 chars = 522px, x=99..621):
-    # fits 100% inside stock 0x8001's dirty-clear rect (x=93..627) so every LUT switch & OFF clears cleanly.
-    # Left LUT name pinned at x=99, right strength ('100%'/' 75%'/' 50%'/' 25%') pinned at x=549..621,
-    # directly left of the transparent stock 0x09BA front-dial icon at x=632..680 (pixels 638..673).
-    lut_title_blobs = []
-    for i, (code, name, _) in enumerate(lut_rows):
-        for pct in STRENGTH_PCTS:
-            if i:
-                left = f'{code} {name[:20]}'
-                right = f'{pct:>3d}%'
-                text = f'{left:<25}{right}'
-            else:
-                text = 'OFF'
-            lut_title_blobs.append(text.encode('ascii')[:63].ljust(64, b'\0'))
-    lut_titles = plan.alloc(b''.join(lut_title_blobs))
+    scan = _install_scan(plan, cell, flag, fallback, cloud_titles, lut_titles)
 
     panels = plan.alloc(bytes(48))
     base_desc = plan.image.read(STOCK_DESC_ADDR, 17 * 28)
@@ -224,6 +233,7 @@ def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
     # Entry callback invoked by imenu_ok when r4 == 0x56 or 0x52: returns 1 to open 5-tile page, 0 to fallback.
     entry = emit(
         f"""push {{r1-r5,lr}}; mov r4,r0; {c('r5', flag)}movs r2,#0; str r2,[r5];
+        ldr r2,[r5,#48]; cmp r2,#0; beq fail; dmb sy;
         cmp r4,#{CLOUD_CODE}; beq enter_cloud;
         cmp r4,#{LUT_CODE}; bne fail;
         {n(ensure)}
@@ -390,7 +400,7 @@ def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
         close: movs r5,#0x1f; b stock;
         left: cbz r1,stay; subs r1,#1; movs r5,#3; b move;
         right: cmp r1,#16; bhs stay; adds r1,#1; movs r5,#2;
-        move: {n(preview)}cmp r0,#1; beq stock; b stay;
+        move: {n(preview)}b stock;
         str_up: mov.w r1,#-1; {n(strength_step)}b stay;
         str_dn: movs r1,#1; {n(strength_step)}
         stay: movs r0,#0; pop {{r4-r6,pc}}; stock: nop;""",
@@ -491,6 +501,7 @@ def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
 
     plan.features['color_five_ui'] = dict(
         camera_verified=False,
+        scan=scan,
         flag=hex(flag),
         entry=hex(entry | 1),
         cloud_ids=[hex(i) for i in cloud_ids],

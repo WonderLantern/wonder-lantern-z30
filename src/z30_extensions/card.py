@@ -324,7 +324,7 @@ def _check_capabilities(plan, resident):
 
 def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_banner=True, banner_debug=False,
                ptp_xfer=False, universal=False, core_api=False, slow_preview=False, oversampled_1080p=False,
-               shot_timing=False, color_five_dir=None):
+               shot_timing=False):
     """Link the preset at LINK_BASE, derive relocations, check them at a third base."""
     links = {}
     for base in (LINK_BASE,) + CHECK_BASES:
@@ -332,7 +332,7 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
                              menu_tab=menu_tab, build_tag=build_tag, resident_id=resident.identity,
                              ready_banner=ready_banner, banner_debug=banner_debug, ptp_xfer=ptp_xfer,
                              core_api=core_api, slow_preview=slow_preview, oversampled_1080p=oversampled_1080p,
-                             shot_timing=shot_timing, color_five_dir=color_five_dir)
+                             shot_timing=shot_timing)
         links[base] = plan
     first, second, third = (links[b] for b in (LINK_BASE,) + CHECK_BASES)
     patch, summary = link_plans(first, second, third, resident, universal)
@@ -1221,10 +1221,20 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         patch, card_report = build_card(stock, preset, resident, menu_tab=menu_tab,
                                         build_tag=tag,
                                         ready_banner=ready_banner, banner_debug=banner_debug,
-                                        ptp_xfer=ptp_xfer, core_api=core_api, color_five_dir=color_five_dir)
+                                        ptp_xfer=ptp_xfer, core_api=core_api)
         blob = pack(patch)
         if mods:
             mod_set.check(mods, card_report['features'].get('core_api'), patch.edits)
+    previews = {}
+    if color_five_dir is not None:
+        if loader_only or 'color_five_ui' not in card_report['features']:
+            raise ValueError('--color-five-dir requires color-five-ui')
+        from .host.color_previews import sidecars
+        previews = {patch_path.parent / rel: data for rel, data in sidecars(Path(color_five_dir))}
+        if not previews:
+            raise ValueError('No five-tile recipes in --color-five-dir')
+        if not overwrite and any(path.exists() for path in previews):
+            raise ValueError('Refusing to overwrite existing preview images')
     restore = _restore_check(stock, resident, None if loader_only else patch, mods, resident_from == 'built')
     folder.mkdir(parents=True, exist_ok=True)
     written = []
@@ -1247,6 +1257,11 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         loader_info_path.write_text(json.dumps(loader_info_payload(resident, tag), indent=2, ensure_ascii=False) + '\n',
                                     encoding='utf-8', newline='\n')
         written += [eg, meta, loader_info_path]
+    for path, data in previews.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open(bin_mode) as f:
+            f.write(data)
+        written.append(path)
     if blob is not None:
         patch_path.parent.mkdir(parents=True, exist_ok=True)
         with patch_path.open(bin_mode) as f:
