@@ -40,7 +40,7 @@ python tools/z30_remote_gui.py
 - `--resident-id <十六进制>`：要求连接的加载器 ID 与指定值一致（默认自动从 `WL.LOG` 的 `R=xxxxxxxx` 读取；不影响正式补丁上传时的实机校验）。
 - `--http-port <端口>`：修改本地 Web 服务端口。
 - `--no-browser`：启动服务但不自动打开浏览器。
-- `--prepared-test-pat`：声明 SD 卡上已预装本工具构建的联合 `Z30/TEST.PAT`，点击「连接相机」时跳过弹窗确认直接热加载。
+- `--prepared-test-pat`：声明 SD 卡上已预装本工具构建的联合 `Z30/TEST.PAT`，网页端点击「连接相机」时跳过弹窗确认直接热加载（CLI 显式调用 `--enable-remote` / `--reboot` / `--script` 时默认自动允许加载被隐藏的 `Z30/TEST.PAT`）。
 - `--chunk <字节>`：上传分块大小（必须为正整数，默认 256 KiB）。
 
 ## 5. 网页操作

@@ -439,7 +439,7 @@ def main(argv=None):
         match=a.match,
         chunk_size=a.chunk,
         source=a.source,
-        prepared_test_pat=a.prepared_test_pat,
+        prepared_test_pat=a.prepared_test_pat or bool(a.enable_remote or a.reboot or a.script),
         resident_id=a.resident_id,
         prewarmer=prewarmer,
     )

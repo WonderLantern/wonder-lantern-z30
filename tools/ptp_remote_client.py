@@ -864,6 +864,7 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
             res = session.send_touch_tap(tx, ty)
             results.append({'step': raw, 'result': res})
         elif kind == 'reboot':
+            session.enable_remote()
             res = session.soft_reboot(arg, wait_reconnect=True)
             results.append({'step': raw, 'result': res})
     return results
