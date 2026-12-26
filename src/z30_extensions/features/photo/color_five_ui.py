@@ -21,8 +21,9 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ..menu import images
 
 THUMB_SIZE = (102, 76)
-BADGE_W, BADGE_H = 112, 32               # width multiple of 16, height multiple of 8 (VG_IMAGE)
-BADGE_X, BADGE_Y = 540, 232              # flush with tile #5 right edge (540+112=652), title row
+STOCK_FRONT_DIAL_ID = 0x09BA             # authentic Nikon Z30 front-dial 40x36 mask PNG in stock ROM table
+BADGE_W, BADGE_H = 48, 40                # width multiple of 16, height multiple of 8 (VG_IMAGE)
+BADGE_X, BADGE_Y = 656, 212              # far right of title bar (y=202..262), completely clear of title text
 STOCK_DESC_ADDR = 0x11F81C94 + 0x7E3E4   # 37 x 28-byte Picture Control image descriptors in ROM
 STOCK_OK_EVENT = 0x103DF769              # stock Picture Control OK -> event (4, 0x100002)
 STOCK_TITLE_REFRESH = 0x103CB296         # zero-arg title widget refresh on active display
@@ -98,89 +99,21 @@ def _render_yf4_rows(prefix: str, yf4_dir: Path | None, sample_path: Path | None
     return rows
 
 
-def _load_badge_font(size: int):
-    from PIL import ImageFont
-    for path in (
-        '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
-        '/System/Library/Fonts/Helvetica.ttc',
-        '/System/Library/Fonts/SFNS.ttf',
-        '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
-    ):
-        if Path(path).is_file():
-            try:
-                return ImageFont.truetype(path, size)
-            except OSError:
-                pass
-    return ImageFont.load_default()
-
-
-def _draw_nikon_front_dial(img, x0: int, y0: int, size: int = 28):
-    """Draw the authentic Nikon sub-command (front) dial icon: dome cap + flat base + top curved double-arrow.
-
-    Rendered at 4x supersampling and downsampled with LANCZOS for crisp anti-aliased outlines
-    matching the stock Nikon Z30 front-dial symbol shown on double-row i-menu strips.
-    """
-    from PIL import Image, ImageDraw
-    s = 4
-    w, h = size * s, size * s
-    hi = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-    d = ImageDraw.Draw(hi)
-    black = (0, 0, 0, 255)
-    fill = (210, 214, 220, 255)
-    white = (248, 250, 252, 255)
-
-    # 1. Top curved double-headed arrow (◄══►) matching Nikon's front-dial icon
-    # Outer black outline polygon + inner silver-white fill
-    arrow_outer = [
-        (4, 10), (14, 1), (18, 6), (26, 4), (36, 4), (44, 6), (48, 1), (58, 10),
-        (56, 17), (43, 17), (45, 13), (36, 11), (26, 11), (17, 13), (19, 17), (6, 17),
-    ]
-    # Scale from 62x62 reference grid to w x h
-    sc = lambda pts: [(p[0] * w / 62.0, p[1] * h / 62.0) for p in pts]
-    d.polygon(sc(arrow_outer), fill=black)
-    arrow_inner = [
-        (8, 10), (14, 5), (16, 9), (26, 7), (36, 7), (46, 9), (48, 5), (54, 10),
-        (52, 14), (47, 14), (48, 11), (36, 9), (26, 9), (14, 11), (15, 14), (10, 14),
-    ]
-    d.polygon(sc(arrow_inner), fill=white)
-
-    # 2. Semi-circular dome cap facing UP (y=20..49)
-    dome_box = (8 * w / 62.0, 20 * h / 62.0, 54 * w / 62.0, 74 * h / 62.0)
-    d.chord(dome_box, start=180, end=360, fill=fill, outline=black, width=int(3.2 * s / 2))
-
-    # 3. Flat rectangular base bar under dome (y=47..56)
-    base_box = (6 * w / 62.0, 47 * h / 62.0, 56 * w / 62.0, 57 * h / 62.0)
-    d.rectangle(base_box, fill=fill, outline=black, width=int(3.0 * s / 2))
-
-    icon = hi.resize((size, size), Image.Resampling.LANCZOS)
-    img.alpha_composite(icon, (x0, y0))
-
-
-def render_strength_badges():
-    """Render 4 raw RGBA8888 (VG_sABGR_8888) 112x32 buffers: 100%, 75%, 50%, 25% + Nikon front-dial icon."""
-    from PIL import Image, ImageDraw
-    font = _load_badge_font(22)
-    yellow = (245, 200, 25, 255)
-    black = (0, 0, 0, 255)
-    buffers = []
-    for pct in STRENGTH_PCTS:
-        label = f'{pct}%'
-        img = Image.new('RGBA', (BADGE_W, BADGE_H), (0, 0, 0, 0))
-        d = ImageDraw.Draw(img)
-        # Right-aligned bold yellow percentage with crisp 2px black outline (no heavy box, matches stock OSD)
-        bbox = d.textbbox((0, 0), label, font=font)
-        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        tx = 72 - tw - bbox[0]
-        ty = (BADGE_H - th) // 2 - bbox[1] - 1
-        for ox in (-2, -1, 0, 1, 2):
-            for oy in (-2, -1, 0, 1, 2):
-                if ox or oy:
-                    d.text((tx + ox, ty + oy), label, font=font, fill=black)
-        d.text((tx, ty), label, font=font, fill=yellow)
-        # Authentic Nikon front-dial icon (dome + top double-arrow) right of percentage
-        _draw_nikon_front_dial(img, x0=78, y0=2, size=28)
-        buffers.append(img.tobytes('raw', 'RGBA'))
-    return buffers
+def render_front_dial_icon(rom_image) -> bytes:
+    """Extract the authentic Nikon front-dial icon (0x09BA) from the stock ROM image table
+    and render it as a 48x40 RGBA8888 (VG_sABGR_8888) white icon buffer with transparent edges."""
+    from PIL import Image
+    entry = rom_image.read(images.IMAGE_TABLE + STOCK_FRONT_DIAL_ID * 20, 20)
+    _, length, ptr = struct.unpack_from('<II8xI', entry, 0)
+    raw = rom_image.read(ptr, length)
+    mask = Image.open(io.BytesIO(raw)).convert('L')
+    canvas = Image.new('RGBA', (BADGE_W, BADGE_H), (0, 0, 0, 0))
+    # Center the 40x36 stock icon inside 48x40 in pure Nikon white using its stock alpha mask
+    ox = (BADGE_W - mask.width) // 2
+    oy = (BADGE_H - mask.height) // 2
+    white = Image.new('RGBA', mask.size, (255, 255, 255, 255))
+    canvas.paste(white, (ox, oy), mask)
+    return canvas.tobytes('raw', 'RGBA')
 
 
 def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
@@ -228,20 +161,13 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         (f'{code}  {name}' if i else 'OFF').encode('ascii').ljust(32, b'\0')
         for i, (code, name, _) in enumerate(cloud_rows)
     ))
-    if overlay:
-        # Plan 2: clean title bar (strength + front-dial icon drawn safely via VG_IMAGE overlay)
-        lut_titles = plan.alloc(b''.join(
-            (f'{code}  {name}' if i else 'OFF').encode('ascii').ljust(32, b'\0')
-            for i, (code, name, _) in enumerate(lut_rows)
-        ))
-    else:
-        # Fallback (flash builds without overlay): inline percentage in title bar
-        lut_title_blobs = []
-        for i, (code, name, _) in enumerate(lut_rows):
-            for pct in STRENGTH_PCTS:
-                text = f'{code} {name[:20]}  {pct}%' if i else 'OFF'
-                lut_title_blobs.append(text.encode('ascii').ljust(32, b'\0'))
-        lut_titles = plan.alloc(b''.join(lut_title_blobs))
+    # Native title text always renders strength in authentic stock font ("L01 Fuji Classic Neg  75%")
+    lut_title_blobs = []
+    for i, (code, name, _) in enumerate(lut_rows):
+        for pct in STRENGTH_PCTS:
+            text = f'{code} {name[:20]}  {pct}%' if i else 'OFF'
+            lut_title_blobs.append(text.encode('ascii').ljust(32, b'\0'))
+    lut_titles = plan.alloc(b''.join(lut_title_blobs))
 
     panels = plan.alloc(bytes(48))
     base_desc = plan.image.read(STOCK_DESC_ADDR, 17 * 28)
@@ -333,13 +259,10 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
     hook(SITE_LABEL_B, 64, 'Color five-tile: tile labels (B)',
          f'add.w r0,fp,r4,lsl #3; uxth r1,r5; ldr r0,[r0,#4]; {c("r12", label_override | 1)}bx r12;')
 
-    if overlay:
-        title_lut_code = f'{c("r6", lut_titles)}add.w r6,r6,r1,lsl #5; b show;'
-    else:
-        title_lut_code = (
-            f'{c("r2", flag)}ldr r2,[r2,#24]; ldr r2,[r2,#64]; cmp r2,#3; it hi; movhi r2,#0;'
-            f'orr r1,r2,r1,lsl #2; {c("r6", lut_titles)}add.w r6,r6,r1,lsl #5; b show;'
-        )
+    title_lut_code = (
+        f'{c("r2", flag)}ldr r2,[r2,#24]; ldr r2,[r2,#64]; cmp r2,#3; it hi; movhi r2,#0;'
+        f'orr r1,r2,r1,lsl #2; {c("r6", lut_titles)}add.w r6,r6,r1,lsl #5; b show;'
+    )
     hook(SITE_TITLE, 160, 'Color five-tile: title text', f'''mov r5,r0; {active} sub.w r1,r4,#0x8000; cmp r1,#17; bhs stock;
         cmp.w r12,#1; beq is_cloud;
         {title_lut_code}
@@ -422,17 +345,13 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
 
     badge_draw = None
     if overlay:
-        # Safe OpenVG overlay badge (same proven mechanism as imenu_page2's 1/2 page badge):
-        # Zero widget-tree mutation. Drawn at (BADGE_X, BADGE_Y) only while mode==2 and LUT!=OFF;
-        # erased cleanly via VG_RECT (VG_BLEND_SRC) when switching to OFF or leaving the page.
+        # Authentic Nikon front-dial icon (0x09BA from stock ROM) at far right of title bar (x=656, y=212).
+        # Zero widget-tree mutation; percentage is rendered by the stock title widget in native font.
         from ..card.ready_banner import descriptor as vg_descriptor, PIXEL_ALIGN
         from .photo_lut import VG_IMAGE, VG_RECT, VG_GETI, VG_SETI, VG_BLEND, VG_BLEND_SRC
-        badge_descs = []
-        for pix in render_strength_badges():
-            plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
-            addr = plan.alloc(pix)
-            badge_descs.append(plan.alloc(vg_descriptor(addr, BADGE_W, BADGE_H, BADGE_X, BADGE_Y)))
-        desc_table = plan.alloc(struct.pack('<4I', *badge_descs))
+        plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
+        icon_pixels = plan.alloc(render_front_dial_icon(plan.image))
+        icon_desc = plan.alloc(vg_descriptor(icon_pixels, BADGE_W, BADGE_H, BADGE_X, BADGE_Y))
 
         portrait_ctrl = plan.features.get('portrait_ui_control')
         if portrait_ctrl:
@@ -460,26 +379,21 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         badge_draw = emit(f'''push {{r4-r6,lr}}; sub sp,#0x60;
             {c("r0", TARGET)}ldrb r0,[r0]; cmp r0,#{OSD_TARGET}; bne out;
             {c("r0", UI_SERVICE_PHASE)}ldrb r0,[r0]; cmp r0,#1; beq ph_ok; cmp r0,#2; bne out;
-            ph_ok: {c("r4", flag)}ldr r0,[r4]; cmp r0,#2; bne hide;
-            ldr r1,[r4,#24]; cmp r1,#0; beq hide;
-            ldr r0,[r1]; cmp r0,#0; beq hide;
-            ldr r5,[r1,#64]; cmp r5,#3; it hi; movhi r5,#0;
+            ph_ok: {c("r4", flag)}ldr r0,[r4]; cmp r0,#2; bne hide_exit;
+            ldr r1,[r4,#24]; cmp r1,#0; beq hide_off;
+            ldr r0,[r1]; cmp r0,#0; beq hide_off;
             {c("r0", MS_CLOCK)}ldr r6,[r0];
             ldr r0,[r4,#44]; cmp r0,#0; beq do_draw;
-            ldr r0,[r4,#48]; cmp r0,r5; bne do_draw;
             ldr r0,[r4,#52]; subs r0,r6,r0; cmp r0,#{BADGE_REDRAW_MS}; blo out;
-            do_draw: {c("r0", desc_table)}ldr r1,[r0,r5,lsl #2];
+            do_draw: {c("r1", icon_desc)}
             mov r0,sp; movs r2,#0x5c; {n(0x10199BDC, thumb=False)}
             mov r0,sp; {n(VG_IMAGE)}
-            ldr r0,[r4,#44]; cmp r0,#0; beq save_box;
-            ldrd r0,r1,[sp,#0x18]; ldrd r2,r3,[r4,#56];
-            cmp r0,r2; bne erase_old; cmp r1,r3; beq mark_on;
-            erase_old: mov r0,r4; {n(badge_erase)}
-            save_box: ldrd r0,r1,[sp,#0x18]; strd r0,r1,[r4,#56];
-            mark_on: movs r0,#1; str r0,[r4,#44]; str r5,[r4,#48]; str r6,[r4,#52]; b out;
-            hide: ldr r0,[r4,#44]; cmp r0,#0; beq out;
+            ldrd r0,r1,[sp,#0x18]; strd r0,r1,[r4,#56];
+            movs r0,#1; str r0,[r4,#44]; str r6,[r4,#52]; b out;
+            hide_off: movs r0,#0; str r0,[r4,#44]; b out;
+            hide_exit: ldr r0,[r4,#44]; cmp r0,#0; beq out;
             mov r0,r4; {n(badge_erase)}
-            out: add sp,#0x60; pop {{r4-r6,pc}};''', 384)
+            out: add sp,#0x60; pop {{r4-r6,pc}};''', 352)
         plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [badge_draw]
 
     plan.features['color_five_ui'] = dict(
@@ -487,7 +401,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         entry=hex(entry | 1),
         cloud_ids=[hex(i) for i in cloud_ids],
         lut_ids=[hex(i) for i in lut_ids],
-        layout='overlay-badge-v2' if overlay else 'title-strength-v1',
+        layout='native-title-plus-stock-dial-icon' if overlay else 'title-strength-v1',
         badge_draw=hex(badge_draw | 1) if badge_draw else None,
         badge_box=[BADGE_X, BADGE_Y, BADGE_W, BADGE_H] if overlay else None,
     )

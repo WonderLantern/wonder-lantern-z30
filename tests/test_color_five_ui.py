@@ -14,11 +14,9 @@ def test_render_default_rows():
         assert len(name) <= 22
 
 
-def test_render_strength_badges():
-    badges = color_five_ui.render_strength_badges()
-    assert len(badges) == 4
-    expected_len = color_five_ui.BADGE_W * color_five_ui.BADGE_H * 4
-    assert all(len(b) == expected_len for b in badges)
+def test_front_dial_icon_constants():
+    assert color_five_ui.STOCK_FRONT_DIAL_ID == 0x09BA
+    assert color_five_ui.BADGE_W % 16 == 0 and color_five_ui.BADGE_H % 8 == 0
 
 
 def test_color_five_ui_feature_registered():
