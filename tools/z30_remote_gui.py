@@ -548,6 +548,12 @@ PAGE_HTML = r'''<!doctype html>
   }
   .dial-pair button:first-child { border-right: 1px solid var(--border); }
   .dial-pair button:hover:not(:disabled) { background: var(--surface-2); }
+  .spin {
+    width: 12px; height: 12px; border-radius: 50%;
+    border: 2px solid currentColor; border-top-color: transparent;
+    display: inline-block; animation: spin .7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
   kbd {
     font: 500 10.5px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
     color: var(--muted); background: rgba(255,255,255,.06);
@@ -608,7 +614,7 @@ PAGE_HTML = r'''<!doctype html>
         </div>
         <div class="toolbar">
           <button class="primary" id="btn-frame">刷新</button>
-          <label class="switch"><input type="checkbox" id="chk-poll"> 自动刷新</label>
+          <label class="switch"><input type="checkbox" id="chk-poll" checked> 自动刷新 (2.5s)</label>
           <div class="spacer"></div>
           <a class="btn ghost" id="btn-save" href="/api/frame.png" download="z30-ui.png">保存 PNG</a>
         </div>
@@ -785,7 +791,17 @@ async function pushWlPatch() {
 }
 
 function stopPoll() {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+}
+
+function schedulePoll() {
+  stopPoll();
+  if (!$('chk-poll').checked) return;
+  pollTimer = setTimeout(async () => {
+    if (!$('chk-poll').checked) return;
+    if (!busy) await refreshFrame(true);
+    schedulePoll();
+  }, 2500);
 }
 
 function setKeyButtonsDisabled(flag) {
@@ -837,22 +853,38 @@ document.addEventListener('keydown', e => {
 async function enableRemote() {
   if (busy) return;
   busy = true;
+  stopPoll();
   const btn = $('btn-enable-remote');
+  const prevClass = btn.className;
+  const prevText = btn.textContent;
   btn.disabled = true;
   setKeyButtonsDisabled(true);
+  const t0 = performance.now();
+  const renderTick = () => {
+    const sec = ((performance.now() - t0) / 1000).toFixed(1);
+    btn.innerHTML = `<span class="spin"></span>启用中 ${sec}s`;
+  };
+  renderTick();
+  const tickTimer = setInterval(renderTick, 100);
   setStatus('正在启用遥控…', 'busy');
   try {
     const data = await apiJson('/api/enable-remote', {method: 'POST'});
+    clearInterval(tickTimer);
     btn.className = 'ready';
     btn.textContent = '✓ 遥控已就绪';
-    setStatus(`遥控已就绪 (${data.resident_id})`, 'ok');
+    const total = ((performance.now() - t0) / 1000).toFixed(1);
+    setStatus(`遥控已就绪 (${data.resident_id} · ${total}s)`, 'ok');
     await refreshStatus();
   } catch (e) {
+    clearInterval(tickTimer);
+    btn.className = prevClass;
+    btn.textContent = prevText;
     setStatus('启用失败：' + e.message, 'err');
   } finally {
     busy = false;
     btn.disabled = false;
     setKeyButtonsDisabled(false);
+    schedulePoll();
   }
 }
 
@@ -885,12 +917,11 @@ $('btn-reconnect').onclick = async () => {
 $('chk-poll').onchange = e => {
   stopPoll();
   if (e.target.checked) {
-    refreshFrame(true);
-    pollTimer = setInterval(() => refreshFrame(true), 1000);
+    refreshFrame(true).then(schedulePoll);
   }
 };
 
-refreshStatus();
+refreshStatus().then(() => refreshFrame(true)).then(schedulePoll);
 </script>
 </body>
 </html>
