@@ -38,6 +38,11 @@ from ... import card
 from ..card import debug_ptp as px, loader as cl
 
 OP_REMOTE_INPUT = 0x9FFC
+OP_SET_REMOTE_MODE = 0x9FFE
+
+# Stock Z30 C1.20 remote live-view mode flag & enter handler
+REMOTE_SET = 0x10306A60  # (value): [0xC18CA824+0x14] = value
+REMOTE_ENTER = 0x103924F6  # stock connection-kind-3 handler: set-up calls, then REMOTE_SET(1)
 
 # Stock Z30 C1.20 input ring & injection entry points
 INPUT_RING_ADDR = 0xC2008EA0
@@ -78,10 +83,11 @@ RESULT_DUPLICATE = 2
 
 SIZES = dict(
     idle=8,
-    handler=64,
+    handler=96,
     install=96,
     check_dev=128,
     remote_input=640,
+    set_remote_mode=112,
 )
 
 
@@ -108,6 +114,18 @@ def add(plan):
             f['idle'] | 1,
         )
     )
+    remote_mode_record = plan.alloc(
+        struct.pack(
+            '<7I',
+            OP_SET_REMOTE_MODE,
+            1,
+            0,
+            0,
+            f['set_remote_mode'] | 1,
+            f['idle'] | 1,
+            f['idle'] | 1,
+        )
+    )
     fallback_state = plan.alloc(
         bytes(px.S_EXT_HANDLER) + struct.pack('<I', f['handler'] | 1) + bytes(px.STATE_BYTES - px.S_EXT_HANDLER - 4)
     )
@@ -117,8 +135,11 @@ def add(plan):
 
     # ptp_ext_handler(r0 = opcode) -> record* or chains to previous handler
     codes['handler'] = f"""
-        movw r1,#{OP_REMOTE_INPUT}; cmp r0,r1; bne h_chain;
+        movw r1,#{OP_REMOTE_INPUT}; cmp r0,r1; bne h_chk_rm;
         {c('r0', record)} bx lr;
+    h_chk_rm:
+        movw r1,#{OP_SET_REMOTE_MODE}; cmp r0,r1; bne h_chain;
+        {c('r0', remote_mode_record)} bx lr;
     h_chain:
         {c('r1', rt_cells)} ldr r2,[r1,#0]; cmp r2,#0; beq h_none;
         bx r2;
@@ -261,6 +282,26 @@ def add(plan):
         movs r0,#0; add sp,#8; pop {{r4-r10,pc}};
     """
 
+    # 0x9FFE SetRemoteMode(mode): 0 clear, 1 flag only, 2 stock enter handler (gated by A:\Z30\WL.DEV)
+    codes['set_remote_mode'] = f"""
+        push {{r4,lr}}; sub sp,#8; mov r4,r1;
+        {n(f['check_dev'])} cmp r0,#1; bne rm_denied;
+        ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#1; blo rm_bad;
+        ldr r0,[r4,#12]; cmp r0,#2; bhi rm_bad; beq rm_enter;
+        {n(REMOTE_SET)} b rm_ok;
+    rm_enter:
+        {n(REMOTE_ENTER)}
+    rm_ok:
+        movw r1,#{px.OK}; b rm_resp;
+    rm_denied:
+        movw r1,#{px.GENERAL_ERROR}; b rm_resp;
+    rm_bad:
+        movw r1,#{px.INVALID_PARAMETER};
+    rm_resp:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(px.RESPOND)}
+        movs r0,#0; add sp,#8; pop {{r4,pc}};
+    """
+
     for name, src in codes.items():
         clean = '\n'.join(line.split('//', 1)[0].strip() for line in src.splitlines() if line.split('//', 1)[0].strip())
         plan.put(f[name], assemble(clean, f[name], SIZES[name]))
@@ -268,11 +309,13 @@ def add(plan):
     plan.on_load(f['install'])
     info = dict(
         opcode=hex(OP_REMOTE_INPUT),
+        remote_mode_opcode=hex(OP_SET_REMOTE_MODE),
         dev_gate=px.DEV_PATH[:-1].decode(),
         actions={name: idx + 1 for idx, (name, *_r) in enumerate(ACTIONS)},
         rt_cells=hex(rt_cells),
         msg_buf=hex(msg_buf),
         record=hex(record),
+        remote_mode_record=hex(remote_mode_record),
         functions={k: hex(v | 1) for k, v in f.items()},
     )
     plan.features['ptp_remote'] = info

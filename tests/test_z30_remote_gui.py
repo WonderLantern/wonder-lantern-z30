@@ -231,6 +231,26 @@ class TestWebGui(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['state'], 'idle')
 
+    def test_liveview_http_endpoints(self):
+        hdrs = {'X-Z30-Token': self.token}
+        status, _, body = self._req('POST', '/api/liveview', headers={**hdrs, 'X-Z30-LiveView': 'on'})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)['liveview'])
+
+        status, resp_hdrs, body = self._req('GET', '/api/liveview.jpg', headers=hdrs)
+        self.assertEqual(status, 200)
+        self.assertEqual(resp_hdrs.get('Content-Type'), 'image/jpeg')
+        self.assertEqual(body, self.fake.lv_jpeg)
+
+        self.fake.lv_in_menu = True
+        status, _, _ = self._req('GET', '/api/liveview.jpg', headers=hdrs)
+        self.assertEqual(status, 204)
+        self.fake.lv_in_menu = False
+
+        status, _, body = self._req('POST', '/api/liveview', headers={**hdrs, 'X-Z30-LiveView': 'off'})
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)['liveview'])
+
 
 if __name__ == '__main__':
     unittest.main()

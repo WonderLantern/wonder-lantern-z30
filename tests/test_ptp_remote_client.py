@@ -53,6 +53,15 @@ class FakePtpClient:
         self.remote_calls = []
         self.remote_result = pr.RESULT_APPLIED
         self.remote_synth_override = None
+        self.lv_require_remote_mode = False
+        self.lv_remote_mode_supported = True
+        self.lv_remote_mode_flag = 0
+        self.lv_remote_mode_calls = []
+        self.lv_started = False
+        self.lv_start_calls = 0
+        self.lv_end_calls = 0
+        self.lv_in_menu = False
+        self.lv_jpeg = b'\xff\xd8\xff\xe0FAKEJPEG\xff\xd9'
 
     def close(self):
         self.closed += 1
@@ -75,6 +84,23 @@ class FakePtpClient:
         if opcode == px.OP_ABORT:
             self.in_flight = None
             self.aborted += 1
+            return px.OK
+        if opcode == pr.OP_SET_REMOTE_MODE:
+            if not self.lv_remote_mode_supported:
+                return 0x2005
+            (mode,) = params
+            self.lv_remote_mode_calls.append(mode)
+            self.lv_remote_mode_flag = 1 if mode in (1, 2) else 0
+            return px.OK
+        if opcode == rc.OP_START_LIVEVIEW:
+            self.lv_start_calls += 1
+            if self.lv_require_remote_mode and not self.lv_remote_mode_flag:
+                return rc.PTP_ACCESS_DENIED
+            self.lv_started = True
+            return px.OK
+        if opcode == rc.OP_END_LIVEVIEW:
+            self.lv_end_calls += 1
+            self.lv_started = False
             return px.OK
         return px.INVALID_PARAMETER
 
@@ -107,6 +133,10 @@ class FakePtpClient:
             return px.OK, self.wl_log[offset : offset + max_len]
         if opcode == 0x1007:
             return px.OK, bytes(4)
+        if opcode == rc.OP_GET_LIVEVIEW_IMAGE:
+            if not self.lv_started or self.lv_in_menu:
+                return rc.PTP_NOT_IN_LIVEVIEW, b''
+            return px.OK, (b'\x00' * 0x180) + self.lv_jpeg
         if opcode == rc.ui.OP:
             return (px.OK, self.canvas) if self.loaded else (0x2005, b'')
         if opcode == px.OP_LOADPAT:
@@ -334,20 +364,25 @@ class TestRemoteSession(unittest.TestCase):
         sess = rc.RemoteSession(client=fake, chunk_size=1024)
         blob = pr.build_patch_bytes(rc.extract_eg(rc.find_stock_source().read_bytes()), 0x6926A9DF)
         read = fake.read_data
+
         def objects(op, params=()):
             if op == 0x1007:
-                return px.OK, struct.pack('<II', 1, 1 if params[-1] == 0xffffffff else 2)
+                return px.OK, struct.pack('<II', 1, 1 if params[-1] == 0xFFFFFFFF else 2)
             if op == 0x1008:
                 name = 'Z30' if params[0] == 1 else 'TEST.PAT'
-                return px.OK, bytes(8) + struct.pack('<I', len(blob)) + bytes(40) + bytes([len(name)+1]) + (name+'\0').encode('utf-16le')
+                return px.OK, bytes(8) + struct.pack('<I', len(blob)) + bytes(40) + bytes([len(name) + 1]) + (
+                    name + '\0'
+                ).encode('utf-16le')
             if op == 0x1009:
                 return px.OK, content
             return read(op, params)
+
         fake.read_data = objects
         content = bytes(len(blob))
         with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):
             sess.enable_remote()
         self.assertEqual(fake.load_patch_calls, 0)
+
         content = blob
         first = sess.enable_remote()
         self.assertEqual(first['resident_id'], '0x6926a9df')
@@ -357,6 +392,48 @@ class TestRemoteSession(unittest.TestCase):
         second = sess.enable_remote()
         self.assertTrue(second['already_enabled'])
         self.assertEqual(fake.load_patch_calls, 1)
+
+    def test_liveview_native_and_windows_remote_mode_fallback(self):
+        # 1. macOS-style native path: 0x9201 succeeds without calling 0x9FFE
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+        res = sess.start_liveview()
+        self.assertEqual(res, {'liveview': True, 'remote_mode': False})
+        self.assertEqual(fake.lv_remote_mode_calls, [])
+        self.assertEqual(sess.capture_liveview_jpeg(), fake.lv_jpeg)
+
+        # In-menu (0xA00B) returns None cleanly
+        fake.lv_in_menu = True
+        self.assertIsNone(sess.capture_liveview_jpeg())
+        fake.lv_in_menu = False
+
+        sess.stop_liveview()
+        self.assertEqual(fake.lv_end_calls, 1)
+        self.assertEqual(fake.lv_remote_mode_calls, [])
+
+        # 2. Windows WPD/MTP path: 0x9201 returns 0x200F -> falls back to 0x9FFE(1) -> retries 0x9201
+        fake_win = FakePtpClient()
+        fake_win.lv_require_remote_mode = True
+        sess_win = rc.RemoteSession(client=fake_win)
+        res = sess_win.start_liveview()
+        self.assertEqual(res, {'liveview': True, 'remote_mode': True})
+        self.assertEqual(fake_win.lv_remote_mode_calls, [1])
+        self.assertEqual(fake_win.lv_start_calls, 2)
+        self.assertEqual(sess_win.capture_liveview_jpeg(), fake_win.lv_jpeg)
+
+        # Disconnect cleanly sends EndLiveView + SetRemoteMode(0)
+        sess_win.disconnect()
+        self.assertEqual(fake_win.lv_end_calls, 1)
+        self.assertEqual(fake_win.lv_remote_mode_calls, [1, 0])
+        self.assertFalse(sess_win.liveview_active())
+
+        # 3. Windows with old TEST.PAT lacking 0x9FFE gives clear error
+        fake_old = FakePtpClient()
+        fake_old.lv_require_remote_mode = True
+        fake_old.lv_remote_mode_supported = False
+        sess_old = rc.RemoteSession(client=fake_old)
+        with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):
+            sess_old.start_liveview()
 
 
 if __name__ == '__main__':

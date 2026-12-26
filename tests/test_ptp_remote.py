@@ -105,6 +105,8 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
             'resp_code': None,
             'misaligned_calls': [],
             'prev_called': [],
+            'remote_set_calls': [],
+            'remote_enter_calls': 0,
         }
 
         DATA_BUF = 0xC8030000
@@ -128,6 +130,8 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
                 pr.INPUT_NOTIFY,
                 pr.UI_WAKE_HANDLE,
                 pr.UI_WAKE_SET,
+                pr.REMOTE_SET,
+                pr.REMOTE_ENTER,
             ):
                 if (sp & 7) != 0:
                     env['misaligned_calls'].append((hex(address), hex(sp)))
@@ -174,6 +178,14 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
                 env['wakes'].append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
                 uc.reg_write(UC_ARM_REG_R0, 0)
                 uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == pr.REMOTE_SET:
+                env['remote_set_calls'].append(uc.reg_read(UC_ARM_REG_R0))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == pr.REMOTE_ENTER:
+                env['remote_enter_calls'] += 1
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
             elif prev_handler and address == (prev_handler & ~1):
                 env['prev_called'].append(uc.reg_read(UC_ARM_REG_R0))
                 uc.reg_write(UC_ARM_REG_R0, 0xCAFE0000)
@@ -200,20 +212,20 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         mu.mem_write(out_addr, b'\x00' * 32)
         return self._call(mu, STOCK_DECODER, msg_addr, 0, 0, out_addr)
 
-    def _run_ptp(self, mu, env, handler_fn, params):
+    def _run_ptp(self, mu, env, handler_fn, params, opcode=pr.OP_REMOTE_INPUT):
         env['pushed'].clear()
         env['notified'] = 0
         env['wakes'].clear()
         env['sent_data'] = None
         env['resp_code'] = None
 
-        rec_ptr = self._call(mu, handler_fn, pr.OP_REMOTE_INPUT)
+        rec_ptr = self._call(mu, handler_fn, opcode)
         self.assertNotEqual(rec_ptr, 0)
         (cb_addr,) = struct.unpack('<I', mu.mem_read(rec_ptr + 16, 4))
 
         cmd_addr = 0xC8028000
         cmd_len = 12 + 4 * len(params)
-        cmd_bytes = struct.pack(f'<III{len(params)}I', cmd_len, 1, pr.OP_REMOTE_INPUT, *params)
+        cmd_bytes = struct.pack(f'<III{len(params)}I', cmd_len, 1, opcode, *params)
         mu.mem_write(cmd_addr, cmd_bytes)
         self._call(mu, cb_addr, 0, cmd_addr)
         return env['resp_code'], env['sent_data']
@@ -307,6 +319,37 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         self.assertEqual(code, px.OK)
         self.assertEqual(struct.unpack('<2I', data), (pr.RESULT_DUPLICATE, 0))
         self.assertEqual(len(env['pushed']), 0)
+        self.assertEqual(env['misaligned_calls'], [])
+
+    def test_set_remote_mode_0x9ffe_dev_gate_and_modes(self):
+        mu, env, base = self._make_emu(dev_present=False)
+        self._call(mu, base + self.patch.init[0])
+        (state_ptr,) = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        (handler_fn,) = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+
+        # Gated by WL.DEV
+        code, _ = self._run_ptp(mu, env, handler_fn, (1,), opcode=pr.OP_SET_REMOTE_MODE)
+        self.assertEqual(code, px.GENERAL_ERROR)
+        self.assertEqual(env['remote_set_calls'], [])
+        self.assertEqual(env['remote_enter_calls'], 0)
+
+        env['dev_present'] = True
+        # Missing param or mode > 2 rejected
+        code, _ = self._run_ptp(mu, env, handler_fn, (), opcode=pr.OP_SET_REMOTE_MODE)
+        self.assertEqual(code, px.INVALID_PARAMETER)
+        code, _ = self._run_ptp(mu, env, handler_fn, (3,), opcode=pr.OP_SET_REMOTE_MODE)
+        self.assertEqual(code, px.INVALID_PARAMETER)
+
+        # mode=1 sets flag, mode=0 clears flag, mode=2 invokes stock enter handler
+        code, _ = self._run_ptp(mu, env, handler_fn, (1,), opcode=pr.OP_SET_REMOTE_MODE)
+        self.assertEqual(code, px.OK)
+        code, _ = self._run_ptp(mu, env, handler_fn, (0,), opcode=pr.OP_SET_REMOTE_MODE)
+        self.assertEqual(code, px.OK)
+        code, _ = self._run_ptp(mu, env, handler_fn, (2,), opcode=pr.OP_SET_REMOTE_MODE)
+        self.assertEqual(code, px.OK)
+
+        self.assertEqual(env['remote_set_calls'], [1, 0])
+        self.assertEqual(env['remote_enter_calls'], 1)
         self.assertEqual(env['misaligned_calls'], [])
 
 

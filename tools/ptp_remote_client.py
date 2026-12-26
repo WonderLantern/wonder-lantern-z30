@@ -244,6 +244,7 @@ class RemoteSession:
         self.trusted_resident = None
         self._remote_loaded: dict | None = None
         self._liveview_active = False
+        self._remote_mode_set = False
 
     def _ensure_client_unlocked(self):
         if self._client is None:
@@ -283,7 +284,13 @@ class RemoteSession:
                 self._client.no_data(OP_END_LIVEVIEW, ())
             except Exception:
                 pass
+        if self._remote_mode_set and self._client is not None:
+            try:
+                self._client.no_data(pr.OP_SET_REMOTE_MODE, (0,))
+            except Exception:
+                pass
         self._liveview_active = False
+        self._remote_mode_set = False
         if self._client is not None:
             try:
                 if hasattr(self._client, 'close'):
@@ -590,13 +597,27 @@ class RemoteSession:
                 client = self._ensure_client_unlocked()
                 code = client.no_data(OP_START_LIVEVIEW, ())
                 if code == PTP_ACCESS_DENIED:
-                    self._liveview_active = False
-                    raise RuntimeError('当前驱动未开启远程取景权限 (0x200F)；macOS USB 可原生使用')
+                    # Windows WPD/MTP needs the remote flag set via TEST.PAT 0x9FFE first.
+                    rm_code = client.no_data(pr.OP_SET_REMOTE_MODE, (1,))
+                    if rm_code == 0x2005:
+                        self._liveview_active = False
+                        raise RuntimeError('当前驱动未开启远程取景权限 (0x200F)，请重新构建并部署新版 TEST.PAT')
+                    if rm_code != px.OK:
+                        self._liveview_active = False
+                        raise RuntimeError(f'SetRemoteMode(1) failed: {rm_code:#06x}')
+                    self._remote_mode_set = True
+                    code = client.no_data(OP_START_LIVEVIEW, ())
+                    if code not in (px.OK, PTP_INVALID_STATUS):
+                        try:
+                            client.no_data(pr.OP_SET_REMOTE_MODE, (0,))
+                        except Exception:
+                            pass
+                        self._remote_mode_set = False
                 if code not in (px.OK, PTP_INVALID_STATUS):
                     self._liveview_active = False
                     raise RuntimeError(f'StartLiveView failed: {code:#06x}')
                 self._liveview_active = True
-                return {'liveview': True}
+                return {'liveview': True, 'remote_mode': self._remote_mode_set}
 
             return self._run_io(_do)
 
@@ -609,6 +630,11 @@ class RemoteSession:
                     if code not in (px.OK, PTP_NOT_IN_LIVEVIEW, PTP_INVALID_STATUS):
                         self._liveview_active = False
                         raise RuntimeError(f'EndLiveView failed: {code:#06x}')
+                    if self._remote_mode_set:
+                        try:
+                            self._client.no_data(pr.OP_SET_REMOTE_MODE, (0,))
+                        finally:
+                            self._remote_mode_set = False
                 self._liveview_active = False
                 return {'liveview': False}
 
