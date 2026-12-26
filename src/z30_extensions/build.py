@@ -10,15 +10,15 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
-           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'color-five-ui', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
            'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
-                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
+                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'color-five-ui', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm')
 # Opt-in builds, not part of full.
-EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover')
+EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'color-five-ui')
 # Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
 CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p')
 # Replaced in full by custom-disp (still available as standalone opt-in presets).
@@ -317,6 +317,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # Cards: the live-view icon of the engine in use (Cloud Color / Photo LUT).
         from .features.photo.color_badge import add as add_color_badge
         add_color_badge(plan)
+        if 'color-five-ui' in features:
+            from .features.photo.color_five_ui import add as add_color_five_ui
+            add_color_five_ui(plan)
         if shot_timing:
             from .features.photo import shot_timing as timing
             timing.add(plan)
