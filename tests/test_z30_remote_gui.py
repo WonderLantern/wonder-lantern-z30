@@ -252,6 +252,38 @@ class TestWebGui(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)['state'], 'idle')
 
+    def test_liveview_http_endpoints(self):
+        hdrs = {'X-Z30-Token': self.token}
+        status, _, body = self._req('POST', '/api/liveview', headers={**hdrs, 'X-Z30-LiveView': 'on'})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)['liveview'])
+
+        status, resp_hdrs, body = self._req('GET', '/api/liveview.jpg', headers=hdrs)
+        self.assertEqual(status, 200)
+        self.assertEqual(resp_hdrs.get('Content-Type'), 'image/jpeg')
+        self.assertEqual(body, self.fake.lv_jpeg)
+
+        self.fake.lv_in_menu = True
+        status, _, _ = self._req('GET', '/api/liveview.jpg', headers=hdrs)
+        self.assertEqual(status, 204)
+        self.fake.lv_in_menu = False
+
+        status, _, body = self._req('POST', '/api/liveview', headers={**hdrs, 'X-Z30-LiveView': 'off'})
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)['liveview'])
+
+    def test_touch_http_endpoint(self):
+        hdrs = {'X-Z30-Token': self.token, 'Content-Type': 'application/json'}
+        status, _, body = self._req('POST', '/api/touch', body=json.dumps({'x': 680, 'y': 155}).encode(), headers=hdrs)
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual((data['x'], data['y']), (680, 155))
+        self.assertEqual([(x, y, c) for _s, x, y, c in self.fake.touch_calls], [(680, 155, 1), (680, 155, 0)])
+
+        for bad in ({'x': 720, 'y': 10}, {'x': -1, 'y': 10}, {'x': 'a', 'y': 10}, {'x': True, 'y': 10}):
+            status, _, _ = self._req('POST', '/api/touch', body=json.dumps(bad).encode(), headers=hdrs)
+            self.assertEqual(status, 400, bad)
+
 
 if __name__ == '__main__':
     unittest.main()

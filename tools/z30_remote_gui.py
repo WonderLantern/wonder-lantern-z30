@@ -107,8 +107,33 @@ def make_handler(session: rc.RemoteSession, token: str):
                         'state': session.connection_state(),
                         'transport': session.transport_name(),
                         'auto_load': session.prepared_test_pat or session.trusted_resident is not None,
+                        'liveview': session.liveview_active(),
                     },
                 )
+                return
+
+            if parsed.path == '/api/liveview.jpg':
+                if not self._require_token(allow_query=True, query=parsed.query):
+                    return
+                t0 = time.monotonic()
+                try:
+                    jpg = session.capture_liveview_jpeg()
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                if jpg is None:
+                    self.send_response(204)
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    return
+                ms = int((time.monotonic() - t0) * 1000)
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Content-Length', str(len(jpg)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Elapsed-Ms', str(ms))
+                self.end_headers()
+                self.wfile.write(jpg)
                 return
 
             if parsed.path == '/api/frame.png':
@@ -161,6 +186,19 @@ def make_handler(session: rc.RemoteSession, token: str):
                     self._send_json(500, {'error': str(exc)})
                     return
                 self._send_json(200, {'auto_load': value == 'on'})
+                return
+
+            if parsed.path == '/api/liveview':
+                value = self.headers.get('X-Z30-LiveView')
+                if value not in ('on', 'off'):
+                    self._send_json(400, {'error': 'Expected on or off'})
+                    return
+                try:
+                    info = session.start_liveview() if value == 'on' else session.stop_liveview()
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
                 return
 
             if parsed.path == '/api/disconnect':
@@ -246,6 +284,40 @@ def make_handler(session: rc.RemoteSession, token: str):
                     return
                 try:
                     info = session.send_remote_action(action)
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
+                return
+
+            if parsed.path == '/api/touch':
+                try:
+                    length = int(self.headers.get('Content-Length', '0'))
+                except ValueError:
+                    self._send_json(400, {'error': 'Invalid Content-Length'})
+                    return
+                if length <= 0 or length > 4096:
+                    self._send_json(400, {'error': 'Invalid JSON body size'})
+                    return
+                try:
+                    raw = _read_exact_body(self.rfile, length)
+                    body = json.loads(raw.decode('utf-8'))
+                    x = body.get('x')
+                    y = body.get('y')
+                except Exception as exc:
+                    self._send_json(400, {'error': f'Invalid JSON payload: {exc}'})
+                    return
+                if (
+                    not isinstance(x, int)
+                    or not isinstance(y, int)
+                    or isinstance(x, bool)
+                    or isinstance(y, bool)
+                    or not (0 <= x < rc.UI_WIDTH and 0 <= y < rc.UI_HEIGHT)
+                ):
+                    self._send_json(400, {'error': f'Invalid touch coordinates: ({x!r}, {y!r})'})
+                    return
+                try:
+                    info = session.send_touch_tap(x, y)
                 except Exception as exc:
                     self._send_json(500, {'error': str(exc)})
                     return

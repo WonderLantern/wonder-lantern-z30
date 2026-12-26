@@ -95,8 +95,30 @@
     border: 1px solid var(--border);
     aspect-ratio: 3 / 2;
     display: flex; align-items: center; justify-content: center;
+    user-select: none;
   }
-  #lcd { width: 100%; height: 100%; object-fit: contain; display: none; }
+  .screen-box.touchable { cursor: pointer; }
+  .touch-ripple {
+    position: absolute; z-index: 5; pointer-events: none;
+    width: 28px; height: 28px; margin: -14px 0 0 -14px;
+    border-radius: 50%;
+    border: 2px solid var(--accent);
+    background: rgba(245,197,24,.22);
+    animation: touch-pop .38s ease-out forwards;
+  }
+  @keyframes touch-pop {
+    from { transform: scale(.45); opacity: 1; }
+    to { transform: scale(1.65); opacity: 0; }
+  }
+  #lv {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: contain; display: none; z-index: 1;
+  }
+  #lv.loaded { display: block; }
+  #lcd {
+    position: relative; z-index: 2;
+    width: 100%; height: 100%; object-fit: contain; display: none;
+  }
   #lcd.loaded { display: block; }
   .screen-empty {
     display: flex; flex-direction: column; align-items: center; gap: 10px;
@@ -227,7 +249,8 @@
             <a class="btn ghost" id="btn-save" href="/api/frame.png?token=__TOKEN__" download="z30-ui.png" style="display:none">保存 PNG</a>
           </div>
         </div>
-        <div class="screen-box">
+        <div class="screen-box" id="screen-box">
+          <img id="lv" alt="">
           <img id="lcd" alt="Nikon Z30">
           <div class="screen-empty" id="screen-empty">
             <button class="primary" id="btn-frame-empty">连接相机</button>
@@ -294,7 +317,10 @@ const TOKEN = '__TOKEN__';
 const $ = id => document.getElementById(id);
 let busy = false;
 let ready = false;
+let uiAvailable = false;
+let liveviewOn = false;
 let pendingKey = null;
+let pendingTouch = null;
 let reading = false;
 let pollTimer = null;
 let selectedFile = null;
@@ -400,6 +426,26 @@ function formatFps(ms) {
   return fps > 0 ? fps.toFixed(1) + ' FPS' : '';
 }
 
+function showLiveView(url, ms) {
+  const img = $('lv');
+  if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+  img.src = url;
+  img.dataset.url = url;
+  img.classList.add('loaded');
+  $('screen-empty').classList.add('hidden');
+  if (!uiAvailable) $('canvas-meta').textContent = formatFps(ms);
+}
+
+function hideLiveView() {
+  const img = $('lv');
+  if (img.dataset.url) {
+    URL.revokeObjectURL(img.dataset.url);
+    img.dataset.url = '';
+  }
+  img.removeAttribute('src');
+  img.classList.remove('loaded');
+}
+
 function showFrame(url, ms) {
   const img = $('lcd');
   if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
@@ -413,32 +459,65 @@ function showFrame(url, ms) {
 
 async function refreshFrame(quiet = false) {
   if (busy) return;
+  if (!uiAvailable && !liveviewOn) return;
   busy = true;
   reading = true;
   const epoch = connectionEpoch;
   if (!quiet) setStatus('正在读取画面…', 'busy');
   try {
-    const resp = await fetch('/api/frame.png?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
-    if (!resp.ok) {
-      const err = await resp.json().catch(() => ({error: resp.statusText}));
-      throw new Error(err.error || ('HTTP ' + resp.status));
+    if (liveviewOn) {
+      const lvResp = await fetch('/api/liveview.jpg?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
+      if (epoch !== connectionEpoch) return;
+      if (lvResp.status === 204) {
+        hideLiveView();
+      } else if (lvResp.ok) {
+        const lvMs = lvResp.headers.get('X-Elapsed-Ms') || '';
+        const lvBlob = await lvResp.blob();
+        if (epoch !== connectionEpoch) return;
+        showLiveView(URL.createObjectURL(lvBlob), lvMs);
+      } else {
+        const err = await lvResp.json().catch(() => ({error: lvResp.statusText}));
+        throw new Error(err.error || ('HTTP ' + lvResp.status));
+      }
     }
-    const ms = resp.headers.get('X-Elapsed-Ms') || '';
-    const blob = await resp.blob();
-    if (epoch !== connectionEpoch) return;
-    const url = URL.createObjectURL(blob);
-    showFrame(url, ms);
-    if (ready && resp.headers.has('X-Canvas-Ptr')) {
-      ready = false;
-      setKeyButtonsDisabled(true);
-      $('remote-state').textContent = '基础模式，请重新连接';
+    if (uiAvailable) {
+      const resp = await fetch('/api/frame.png?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({error: resp.statusText}));
+        const msg = err.error || ('HTTP ' + resp.status);
+        if (/ReadMem.*0x2005|0x9ffd/i.test(msg)) {
+          uiAvailable = false;
+          if (!liveviewOn) setStatus('当前卡未开启菜单读取', 'busy');
+          return;
+        }
+        if (liveviewOn) {
+          uiAvailable = false;
+        } else {
+          throw new Error(msg);
+        }
+      } else {
+        const ms = resp.headers.get('X-Elapsed-Ms') || '';
+        const blob = await resp.blob();
+        if (epoch !== connectionEpoch) return;
+        const url = URL.createObjectURL(blob);
+        showFrame(url, ms);
+        if (ready && resp.headers.has('X-Canvas-Ptr')) {
+          ready = false;
+          setKeyButtonsDisabled(true);
+          $('remote-state').textContent = '基础模式，请重新连接';
+        }
+      }
     }
     if (!quiet) setStatus('画面已更新', 'ok');
   } catch (e) {
     if (epoch !== connectionEpoch) return;
     setStatus(friendlyError(e.message), 'err');
     pendingKey = null;
+    pendingTouch = null;
     ready = false;
+    uiAvailable = false;
+    liveviewOn = false;
+    hideLiveView();
     setKeyButtonsDisabled(true);
     pollStopped = true;
     $('remote-state').textContent = '连接已断开';
@@ -450,8 +529,11 @@ async function refreshFrame(quiet = false) {
     reading = false;
     busy = false;
     const key = pendingKey;
+    const touch = pendingTouch;
     pendingKey = null;
+    pendingTouch = null;
     if (key && ready && !pollStopped) await sendKey(key);
+    else if (touch && ready && !pollStopped) await sendTouch(touch.x, touch.y);
   }
 }
 
@@ -514,15 +596,58 @@ function stopPoll() {
 function schedulePoll() {
   stopPoll();
   if (pollStopped || $('btn-reconnect').disabled) return;
+  if (!uiAvailable && !liveviewOn) return;
+  const interval = liveviewOn ? (uiAvailable ? 20 : 16) : (ready ? 20 : 2500);
   pollTimer = setTimeout(async () => {
     if (pollStopped) return;
     if (!busy) await refreshFrame(true);
     schedulePoll();
-  }, ready ? 20 : 2500);
+  }, interval);
 }
 
 function setKeyButtonsDisabled(flag) {
   document.querySelectorAll('[data-key]').forEach(b => { b.disabled = flag; });
+  $('screen-box').classList.toggle('touchable', !flag);
+}
+
+function showTouchRipple(clientX, clientY) {
+  const box = $('screen-box');
+  const rect = box.getBoundingClientRect();
+  const dot = document.createElement('span');
+  dot.className = 'touch-ripple';
+  dot.style.left = (clientX - rect.left) + 'px';
+  dot.style.top = (clientY - rect.top) + 'px';
+  box.appendChild(dot);
+  setTimeout(() => dot.remove(), 420);
+}
+
+async function sendTouch(x, y) {
+  if (!ready) return;
+  if (reading) {
+    pendingTouch = {x, y};
+    return;
+  }
+  if (busy) return;
+  stopPoll();
+  busy = true;
+  setKeyButtonsDisabled(true);
+  try {
+    await apiJson('/api/touch', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({x, y}),
+    });
+    setStatus(`触屏 (${x}, ${y})`, 'ok');
+    await new Promise(r => setTimeout(r, 60));
+    busy = false;
+    await refreshFrame(true);
+  } catch (e) {
+    setStatus(friendlyError(e.message), 'err');
+  } finally {
+    busy = false;
+    setKeyButtonsDisabled(!ready);
+    schedulePoll();
+  }
 }
 
 async function sendKey(action) {
@@ -593,13 +718,27 @@ dz.ondrop = e => {
 };
 
 $('btn-frame-empty').onclick = () => $('btn-reconnect').click();
+$('screen-box').addEventListener('click', e => {
+  if (!ready || e.target.closest('button')) return;
+  const box = $('screen-box');
+  const rect = box.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  const x = Math.max(0, Math.min(719, Math.round(((e.clientX - rect.left) / rect.width) * 720)));
+  const y = Math.max(0, Math.min(479, Math.round(((e.clientY - rect.top) / rect.height) * 480)));
+  showTouchRipple(e.clientX, e.clientY);
+  sendTouch(x, y);
+});
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
 $('btn-reconnect').onclick = async () => {
   if (busy && !reading) return;
   stopPoll();
   pendingKey = null;
+  pendingTouch = null;
   ready = false;
+  uiAvailable = false;
+  liveviewOn = false;
+  hideLiveView();
   setKeyButtonsDisabled(true);
   let connected = false;
   connectionEpoch++;
@@ -621,12 +760,20 @@ $('btn-reconnect').onclick = async () => {
     connected = true;
     pollStopped = false;
     ready = data.ready;
+    uiAvailable = true;
     setConnState('connected', data.transport);
     $('remote-state').textContent = ready ? '高速预览 · 遥控就绪' : '基础模式';
     if (!ready) setStatus(friendlyError(data.warning), 'err');
     setKeyButtonsDisabled(!ready);
     if (data.preview) showFrame('data:image/png;base64,' + data.preview, '');
-    else await refreshFrame(true);
+    // Best-effort auto-enable stock LiveView so viewfinder + UI overlay appear together
+    try {
+      await apiJson('/api/liveview', {method: 'POST', headers: {'X-Z30-LiveView': 'on'}});
+      liveviewOn = true;
+    } catch (_lvErr) {
+      liveviewOn = false;
+    }
+    await refreshFrame(true);
   } catch (e) {
     setConnState('err', '未连接');
     $('remote-state').textContent = '未连接';
@@ -642,7 +789,11 @@ $('btn-reconnect').onclick = async () => {
 $('btn-disconnect').onclick = async () => {
   stopPoll();
   pendingKey = null;
+  pendingTouch = null;
   ready = false;
+  uiAvailable = false;
+  liveviewOn = false;
+  hideLiveView();
   pollStopped = true;
   connectionEpoch++;
   setKeyButtonsDisabled(true);

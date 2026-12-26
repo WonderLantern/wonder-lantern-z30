@@ -54,6 +54,17 @@ class FakePtpClient:
         self.remote_calls = []
         self.remote_result = pr.RESULT_APPLIED
         self.remote_synth_override = None
+        self.lv_require_remote_mode = False
+        self.lv_remote_mode_supported = True
+        self.lv_remote_mode_flag = 0
+        self.lv_remote_mode_calls = []
+        self.lv_started = False
+        self.lv_start_calls = 0
+        self.lv_end_calls = 0
+        self.lv_in_menu = False
+        self.lv_jpeg = b'\xff\xd8\xff\xe0FAKEJPEG\xff\xd9'
+        self.touch_calls = []
+        self.touch_supported = True
 
     def close(self):
         self.closed += 1
@@ -76,6 +87,23 @@ class FakePtpClient:
         if opcode == px.OP_ABORT:
             self.in_flight = None
             self.aborted += 1
+            return px.OK
+        if opcode == pr.OP_SET_REMOTE_MODE:
+            if not self.lv_remote_mode_supported:
+                return 0x2005
+            (mode,) = params
+            self.lv_remote_mode_calls.append(mode)
+            self.lv_remote_mode_flag = 1 if mode in (1, 2) else 0
+            return px.OK
+        if opcode == rc.OP_START_LIVEVIEW:
+            self.lv_start_calls += 1
+            if self.lv_require_remote_mode and not self.lv_remote_mode_flag:
+                return rc.PTP_ACCESS_DENIED
+            self.lv_started = True
+            return px.OK
+        if opcode == rc.OP_END_LIVEVIEW:
+            self.lv_end_calls += 1
+            self.lv_started = False
             return px.OK
         return px.INVALID_PARAMETER
 
@@ -108,6 +136,10 @@ class FakePtpClient:
             return px.OK, self.wl_log[offset : offset + max_len]
         if opcode == 0x1007:
             return px.OK, bytes(4)
+        if opcode == rc.OP_GET_LIVEVIEW_IMAGE:
+            if not self.lv_started or self.lv_in_menu:
+                return rc.PTP_NOT_IN_LIVEVIEW, b''
+            return px.OK, (b'\x00' * 0x180) + self.lv_jpeg
         if opcode == rc.ui.OP:
             return (px.OK, self.canvas) if self.loaded else (0x2005, b'')
         if opcode == px.OP_LOADPAT:
@@ -123,6 +155,13 @@ class FakePtpClient:
                 kind = pr.ACTIONS[action_id - 1][1]
                 synth = 3 if kind == pr.KIND_BUTTON else 1
             return px.OK, struct.pack('<2I', self.remote_result, synth)
+        if opcode == pr.OP_REMOTE_TOUCH:
+            if not self.touch_supported:
+                return 0x2005, b''
+            seq, packed_xy, contact = params
+            x, y = packed_xy & 0xFFFF, (packed_xy >> 16) & 0xFFFF
+            self.touch_calls.append((seq, x, y, contact))
+            return px.OK, struct.pack('<2I', pr.RESULT_APPLIED, 1)
         return px.INVALID_PARAMETER, b''
 
 
@@ -390,6 +429,7 @@ class TestRemoteSession(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):
             sess.enable_remote()
         self.assertEqual(fake.load_patch_calls, 0)
+
         content = blob
         first = sess.enable_remote()
         self.assertEqual(first['resident_id'], '0x6926a9df')
@@ -399,6 +439,79 @@ class TestRemoteSession(unittest.TestCase):
         second = sess.enable_remote()
         self.assertTrue(second['already_enabled'])
         self.assertEqual(fake.load_patch_calls, 1)
+
+    def test_liveview_native_and_windows_remote_mode_fallback(self):
+        # 1. macOS-style native path: 0x9201 succeeds without calling 0x9FFE
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+        res = sess.start_liveview()
+        self.assertEqual(res, {'liveview': True, 'remote_mode': False})
+        self.assertEqual(fake.lv_remote_mode_calls, [])
+        self.assertEqual(sess.capture_liveview_jpeg(), fake.lv_jpeg)
+
+        # In-menu (0xA00B) returns None cleanly
+        fake.lv_in_menu = True
+        self.assertIsNone(sess.capture_liveview_jpeg())
+        fake.lv_in_menu = False
+
+        sess.stop_liveview()
+        self.assertEqual(fake.lv_end_calls, 1)
+        self.assertEqual(fake.lv_remote_mode_calls, [])
+
+        # 2. Windows WPD/MTP path: 0x9201 returns 0x200F -> falls back to 0x9FFE(1) -> retries 0x9201
+        fake_win = FakePtpClient()
+        fake_win.lv_require_remote_mode = True
+        sess_win = rc.RemoteSession(client=fake_win)
+        res = sess_win.start_liveview()
+        self.assertEqual(res, {'liveview': True, 'remote_mode': True})
+        self.assertEqual(fake_win.lv_remote_mode_calls, [1])
+        self.assertEqual(fake_win.lv_start_calls, 2)
+        self.assertEqual(sess_win.capture_liveview_jpeg(), fake_win.lv_jpeg)
+
+        # Disconnect cleanly sends EndLiveView + SetRemoteMode(0)
+        sess_win.disconnect()
+        self.assertEqual(fake_win.lv_end_calls, 1)
+        self.assertEqual(fake_win.lv_remote_mode_calls, [1, 0])
+        self.assertFalse(sess_win.liveview_active())
+
+        # 3. Windows with old TEST.PAT lacking 0x9FFE gives clear error
+        fake_old = FakePtpClient()
+        fake_old.lv_require_remote_mode = True
+        fake_old.lv_remote_mode_supported = False
+        sess_old = rc.RemoteSession(client=fake_old)
+        with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):
+            sess_old.start_liveview()
+
+    def test_keys_and_taps_share_nonzero_sequence(self):
+        fake = FakePtpClient()
+        session = rc.RemoteSession(client=fake)
+        session._seq = 0xFFFFFFFF
+        session.send_touch_tap(360, 240, hold_ms=0)
+        self.assertEqual([event[0] for event in fake.touch_calls], [0xFFFFFFFF, 1])
+        self.assertEqual(session.send_remote_action('up')['seq'], 2)
+
+    def test_remote_touch_tap_and_script_tap(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+
+        # Out-of-bounds rejected before touching camera
+        with self.assertRaises(ValueError):
+            sess.send_touch_tap(720, 100)
+        with self.assertRaises(ValueError):
+            sess.send_touch_tap(100, -1)
+        self.assertEqual(fake.touch_calls, [])
+
+        res = sess.send_touch_tap(680, 155, hold_ms=0)
+        self.assertEqual((res['x'], res['y']), (680, 155))
+        self.assertEqual([(x, y, c) for _s, x, y, c in fake.touch_calls], [(680, 155, 1), (680, 155, 0)])
+
+        # Script tap:x:y works and invalid tap rejects before execution
+        with self.assertRaises(ValueError):
+            rc.run_script(sess, 'back,tap:999:10')
+        self.assertEqual(fake.remote_calls, [])
+        out = rc.run_script(sess, 'tap:360:240')
+        self.assertEqual(out[0]['result']['x'], 360)
+        self.assertEqual(out[0]['result']['y'], 240)
 
 
 if __name__ == '__main__':

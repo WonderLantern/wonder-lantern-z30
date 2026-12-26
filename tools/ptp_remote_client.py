@@ -48,6 +48,15 @@ READ_MEM_CHUNK = 0x40000
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 LOADER_OK = 1
 
+# Stock Nikon PTP LiveView operations (work natively over macOS ICC USB)
+OP_START_LIVEVIEW = 0x9201
+OP_END_LIVEVIEW = 0x9202
+OP_GET_LIVEVIEW_IMAGE = 0x9203
+PTP_ACCESS_DENIED = 0x200F
+PTP_DEVICE_BUSY = 0x2019
+PTP_INVALID_STATUS = 0xA004
+PTP_NOT_IN_LIVEVIEW = 0xA00B
+
 ACTION_META = {name: (idx + 1, kind) for idx, (name, kind, _off, _val, _act) in enumerate(pr.ACTIONS)}
 _RESIDENT_ID_RE = re.compile(r'\bR=([0-9A-Fa-f]{8})\b')
 _TRANSPORT_ERRORS = (OSError, EOFError, TimeoutError)
@@ -55,6 +64,19 @@ _TRANSPORT_ERRORS = (OSError, EOFError, TimeoutError)
 
 class PreparedCardRequired(RuntimeError):
     """The camera hides the Z30 directory, so the operator must confirm the card."""
+
+
+def extract_liveview_jpeg(data: bytes) -> bytes | None:
+    """Extract the embedded JPEG frame from a stock 0x9203 GetLiveViewImage payload."""
+    if not data:
+        return None
+    start = data.find(b'\xff\xd8\xff')
+    if start < 0:
+        return None
+    end = data.rfind(b'\xff\xd9')
+    if end <= start:
+        return None
+    return data[start : end + 2]
 
 
 def encode_rgba_png(rgba: bytes, width: int = UI_WIDTH, height: int = UI_HEIGHT) -> bytes:
@@ -187,6 +209,17 @@ def parse_script(spec: str) -> list[tuple]:
             if not path_str:
                 raise ValueError(f'Missing screenshot path in step: {raw!r}')
             parsed.append(('shot', Path(path_str).expanduser(), raw))
+        elif raw.startswith('tap:'):
+            parts = raw.split(':')[1:]
+            if len(parts) != 2:
+                raise ValueError(f'Invalid tap syntax (expected tap:x:y): {raw!r}')
+            try:
+                tx, ty = int(parts[0]), int(parts[1])
+            except ValueError:
+                raise ValueError(f'Invalid tap coordinates: {raw!r}') from None
+            if not (0 <= tx < UI_WIDTH and 0 <= ty < UI_HEIGHT):
+                raise ValueError(f'tap coordinates out of range (0..{UI_WIDTH - 1}, 0..{UI_HEIGHT - 1}): {raw!r}')
+            parsed.append(('tap', (tx, ty), raw))
         else:
             action = raw.split(':', 1)[1] if raw.startswith('key:') else raw
             if action not in ACTION_META:
@@ -226,6 +259,8 @@ class RemoteSession:
         self.prepared_test_pat = prepared_test_pat
         self.trusted_resident = None
         self._remote_loaded: dict | None = None
+        self._liveview_active = False
+        self._remote_mode_set = False
 
     def _ensure_client_unlocked(self):
         if self._client is None:
@@ -256,6 +291,18 @@ class RemoteSession:
 
     def _close_unlocked(self, *, notify_prewarmer: bool = True):
         self._remote_loaded = None
+        if self._liveview_active and self._client is not None:
+            try:
+                self._client.no_data(OP_END_LIVEVIEW, ())
+            except Exception:
+                pass
+        if self._remote_mode_set and self._client is not None:
+            try:
+                self._client.no_data(pr.OP_SET_REMOTE_MODE, (0,))
+            except Exception:
+                pass
+        self._liveview_active = False
+        self._remote_mode_set = False
         if self._client is not None:
             try:
                 if hasattr(self._client, 'close'):
@@ -445,6 +492,11 @@ class RemoteSession:
 
             return self._run_io(_do)
 
+    def _next_seq_unlocked(self):
+        seq = self._seq
+        self._seq = (seq + 1) & 0xFFFFFFFF or 1
+        return seq
+
     def send_remote_action(self, action_name: str) -> dict:
         if action_name not in ACTION_META:
             raise ValueError(f'Unknown remote action: {action_name!r}')
@@ -453,8 +505,7 @@ class RemoteSession:
         with self._lock:
 
             def _do():
-                seq = self._seq
-                self._seq = (seq + 1) & 0xFFFFFFFF or 1
+                seq = self._next_seq_unlocked()
                 client = self._ensure_client_unlocked()
                 code, payload = client.read_data(pr.OP_REMOTE_INPUT, (seq, action_id))
                 if code == 0x2005:
@@ -491,6 +542,51 @@ class RemoteSession:
                     'synth_bits': synth_bits,
                     'duplicate': False,
                 }
+
+            return self._run_io(_do)
+
+    def _send_touch_event_unlocked(self, x: int, y: int, contact: int) -> dict:
+        seq = self._next_seq_unlocked()
+        packed_xy = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+        client = self._ensure_client_unlocked()
+        code, payload = client.read_data(pr.OP_REMOTE_TOUCH, (seq, packed_xy, contact))
+        if code == 0x2005:
+            raise RuntimeError('触屏模块未加载 (0x9FFF 不支持)，请重新构建并部署新版 TEST.PAT')
+        if code != px.OK:
+            hint = ' (verify A:\\Z30\\WL.DEV)' if code == px.GENERAL_ERROR else ''
+            raise RuntimeError(f'RemoteTouch({x},{y},contact={contact}) failed: {code:#06x}{hint}')
+        if len(payload) < 8:
+            raise RuntimeError(f'RemoteTouch returned {len(payload)} bytes (expected 8)')
+        result, queued = struct.unpack_from('<2I', payload, 0)
+        if result == pr.RESULT_DUPLICATE:
+            return {
+                'x': x,
+                'y': y,
+                'contact': contact,
+                'seq': seq,
+                'result': result,
+                'queued': queued,
+                'duplicate': True,
+            }
+        if result != pr.RESULT_APPLIED:
+            raise RuntimeError(f'RemoteTouch({x},{y}) returned unexpected result={result}, queued={queued}')
+        if queued != 1:
+            raise RuntimeError(f'RemoteTouch({x},{y},contact={contact}) not queued (queued={queued})')
+        return {'x': x, 'y': y, 'contact': contact, 'seq': seq, 'result': result, 'queued': queued, 'duplicate': False}
+
+    def send_touch_tap(self, x: int, y: int, *, hold_ms: int = 40) -> dict:
+        if not isinstance(x, int) or not isinstance(y, int) or isinstance(x, bool) or isinstance(y, bool):
+            raise ValueError(f'Touch coordinates must be integers: ({x!r}, {y!r})')
+        if not (0 <= x < UI_WIDTH and 0 <= y < UI_HEIGHT):
+            raise ValueError(f'Touch coordinates out of range (0..{UI_WIDTH - 1}, 0..{UI_HEIGHT - 1}): ({x}, {y})')
+        with self._lock:
+
+            def _do():
+                down = self._send_touch_event_unlocked(x, y, 1)
+                if hold_ms > 0:
+                    time.sleep(hold_ms / 1000.0)
+                up = self._send_touch_event_unlocked(x, y, 0)
+                return {'x': x, 'y': y, 'down': down, 'up': up}
 
             return self._run_io(_do)
 
@@ -551,6 +647,77 @@ class RemoteSession:
             if code == px.OK and data == expected:
                 return
         raise RuntimeError('TEST.PAT 与本工具不匹配，已保留原文件')
+
+    def liveview_active(self) -> bool:
+        with self._lock:
+            return self._liveview_active
+
+    def start_liveview(self) -> dict:
+        with self._lock:
+
+            def _do():
+                client = self._ensure_client_unlocked()
+                code = client.no_data(OP_START_LIVEVIEW, ())
+                if code == PTP_ACCESS_DENIED:
+                    # Windows WPD/MTP needs the remote flag set via TEST.PAT 0x9FFE first.
+                    rm_code = client.no_data(pr.OP_SET_REMOTE_MODE, (1,))
+                    if rm_code == 0x2005:
+                        self._liveview_active = False
+                        raise RuntimeError('当前驱动未开启远程取景权限 (0x200F)，请重新构建并部署新版 TEST.PAT')
+                    if rm_code != px.OK:
+                        self._liveview_active = False
+                        raise RuntimeError(f'SetRemoteMode(1) failed: {rm_code:#06x}')
+                    self._remote_mode_set = True
+                    code = client.no_data(OP_START_LIVEVIEW, ())
+                    if code not in (px.OK, PTP_INVALID_STATUS):
+                        try:
+                            client.no_data(pr.OP_SET_REMOTE_MODE, (0,))
+                        except Exception:
+                            pass
+                        self._remote_mode_set = False
+                if code not in (px.OK, PTP_INVALID_STATUS):
+                    self._liveview_active = False
+                    raise RuntimeError(f'StartLiveView failed: {code:#06x}')
+                self._liveview_active = True
+                return {'liveview': True, 'remote_mode': self._remote_mode_set}
+
+            return self._run_io(_do)
+
+    def stop_liveview(self) -> dict:
+        with self._lock:
+
+            def _do():
+                if self._client is not None:
+                    code = self._client.no_data(OP_END_LIVEVIEW, ())
+                    if code not in (px.OK, PTP_NOT_IN_LIVEVIEW, PTP_INVALID_STATUS):
+                        self._liveview_active = False
+                        raise RuntimeError(f'EndLiveView failed: {code:#06x}')
+                    if self._remote_mode_set:
+                        try:
+                            self._client.no_data(pr.OP_SET_REMOTE_MODE, (0,))
+                        finally:
+                            self._remote_mode_set = False
+                self._liveview_active = False
+                return {'liveview': False}
+
+            return self._run_io(_do)
+
+    def capture_liveview_jpeg(self) -> bytes | None:
+        with self._lock:
+
+            def _do():
+                client = self._ensure_client_unlocked()
+                code, data = client.read_data(OP_GET_LIVEVIEW_IMAGE, ())
+                if code == PTP_ACCESS_DENIED:
+                    self._liveview_active = False
+                    raise RuntimeError('当前驱动未开启远程取景权限 (0x200F)')
+                if code in (PTP_NOT_IN_LIVEVIEW, PTP_DEVICE_BUSY, PTP_INVALID_STATUS):
+                    return None
+                if code != px.OK:
+                    raise RuntimeError(f'GetLiveViewImage failed: {code:#06x}')
+                return extract_liveview_jpeg(data)
+
+            return self._run_io(_do)
 
     def enable_remote(self, *, include_frame=False) -> dict:
         """Reuse the live bundle or load a verified/prepared card. Never upload."""
@@ -618,5 +785,9 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
             res = session.send_remote_action(arg)
             if res.get('duplicate'):
                 raise RuntimeError(f'RemoteInput({arg}) reported duplicate seq={res["seq"]}')
+            results.append({'step': raw, 'result': res})
+        elif kind == 'tap':
+            tx, ty = arg
+            res = session.send_touch_tap(tx, ty)
             results.append({'step': raw, 'result': res})
     return results

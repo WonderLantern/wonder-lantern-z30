@@ -38,6 +38,18 @@ from ... import card
 from ..card import debug_ptp as px, loader as cl
 
 OP_REMOTE_INPUT = 0x9FFC
+OP_SET_REMOTE_MODE = 0x9FFE
+OP_REMOTE_TOUCH = 0x9FFF
+
+# Stock Z30 C1.20 remote live-view mode flag & enter handler
+REMOTE_SET = 0x10306A60  # (value): [0xC18CA824+0x14] = value
+REMOTE_ENTER = 0x103924F6  # stock connection-kind-3 handler: set-up calls, then REMOTE_SET(1)
+
+# Stock Z30 C1.20 touch queue push (mutex-protected, paired with UI_WAKE_HANDLE/SET)
+TOUCH_PUSH = 0x102F0A36
+TOUCH_PACKET_BYTES = 60
+UI_WIDTH = 720
+UI_HEIGHT = 480
 
 # Stock Z30 C1.20 input ring & injection entry points
 INPUT_RING_ADDR = 0xC2008EA0
@@ -78,10 +90,12 @@ RESULT_DUPLICATE = 2
 
 SIZES = dict(
     idle=8,
-    handler=64,
+    handler=128,
     install=96,
     check_dev=128,
     remote_input=640,
+    set_remote_mode=112,
+    remote_touch=320,
 )
 
 
@@ -91,9 +105,10 @@ def add(plan):
     action_tbl = plan.alloc(
         b''.join(struct.pack('<3I', kind, offset, value) for _name, kind, offset, value, _act in ACTIONS)
     )
-    # Runtime cells in tail: [0]=prev_ext_handler, [4]=last_seq
-    rt_cells = plan.alloc(bytes(8))
+    # Runtime cells in tail: [0]=prev_ext_handler, [4]=last_seq, [8]=last_touch_seq
+    rt_cells = plan.alloc(bytes(12))
     msg_buf = plan.alloc(bytes(INPUT_RING_STRIDE))
+    touch_buf = plan.alloc(bytes(64))
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
 
     record = plan.alloc(
@@ -108,6 +123,30 @@ def add(plan):
             f['idle'] | 1,
         )
     )
+    remote_mode_record = plan.alloc(
+        struct.pack(
+            '<7I',
+            OP_SET_REMOTE_MODE,
+            1,
+            0,
+            0,
+            f['set_remote_mode'] | 1,
+            f['idle'] | 1,
+            f['idle'] | 1,
+        )
+    )
+    touch_record = plan.alloc(
+        struct.pack(
+            '<7I',
+            OP_REMOTE_TOUCH,
+            1,
+            0,
+            0,
+            f['remote_touch'] | 1,
+            f['idle'] | 1,
+            f['idle'] | 1,
+        )
+    )
     fallback_state = plan.alloc(
         bytes(px.S_EXT_HANDLER) + struct.pack('<I', f['handler'] | 1) + bytes(px.STATE_BYTES - px.S_EXT_HANDLER - 4)
     )
@@ -117,8 +156,14 @@ def add(plan):
 
     # ptp_ext_handler(r0 = opcode) -> record* or chains to previous handler
     codes['handler'] = f"""
-        movw r1,#{OP_REMOTE_INPUT}; cmp r0,r1; bne h_chain;
+        movw r1,#{OP_REMOTE_INPUT}; cmp r0,r1; bne h_chk_rm;
         {c('r0', record)} bx lr;
+    h_chk_rm:
+        movw r1,#{OP_SET_REMOTE_MODE}; cmp r0,r1; bne h_chk_rt;
+        {c('r0', remote_mode_record)} bx lr;
+    h_chk_rt:
+        movw r1,#{OP_REMOTE_TOUCH}; cmp r0,r1; bne h_chain;
+        {c('r0', touch_record)} bx lr;
     h_chain:
         {c('r1', rt_cells)} ldr r2,[r1,#0]; cmp r2,#0; beq h_none;
         bx r2;
@@ -261,6 +306,80 @@ def add(plan):
         movs r0,#0; add sp,#8; pop {{r4-r10,pc}};
     """
 
+    # 0x9FFE SetRemoteMode(mode): 0 clear, 1 flag only, 2 stock enter handler (gated by A:\Z30\WL.DEV)
+    codes['set_remote_mode'] = f"""
+        push {{r4,lr}}; sub sp,#8; mov r4,r1;
+        {n(f['check_dev'])} cmp r0,#1; bne rm_denied;
+        ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#1; blo rm_bad;
+        ldr r0,[r4,#12]; cmp r0,#2; bhi rm_bad; beq rm_enter;
+        {n(REMOTE_SET)} b rm_ok;
+    rm_enter:
+        {n(REMOTE_ENTER)}
+    rm_ok:
+        movw r1,#{px.OK}; b rm_resp;
+    rm_denied:
+        movw r1,#{px.GENERAL_ERROR}; b rm_resp;
+    rm_bad:
+        movw r1,#{px.INVALID_PARAMETER};
+    rm_resp:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(px.RESPOND)}
+        movs r0,#0; add sp,#8; pop {{r4,pc}};
+    """
+
+    # 0x9FFF RemoteTouch(seq, packed_xy, contact) -> sends 8 bytes {u32 result, u32 queued}
+    # packed_xy = (y << 16) | x, 0 <= x < 720, 0 <= y < 480, contact in {0, 1}.
+    codes['remote_touch'] = f"""
+        push {{r4-r9,lr}}; sub sp,#12; mov r4,r1;
+        {n(f['check_dev'])} cmp r0,#1; bne rt_denied;
+        ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#3; blo rt_bad;
+        ldr r5,[r4,#12];
+        ldr r6,[r4,#16];
+        ldr r7,[r4,#20];
+        uxth r8,r6;
+        lsrs r9,r6,#16;
+        movw r0,#{UI_WIDTH}; cmp r8,r0; bhs rt_bad;
+        movw r0,#{UI_HEIGHT}; cmp r9,r0; bhs rt_bad;
+        cmp r7,#1; bhi rt_bad;
+
+        // Deduplicate non-zero seq
+        cmp r5,#0; beq rt_do;
+        {c('r1', rt_cells)} ldr r2,[r1,#8]; cmp r2,r5; bne rt_do;
+        movs r8,#{RESULT_DUPLICATE}; movs r9,#0; b rt_send;
+
+    rt_do:
+        {c('r0', touch_buf)} movs r1,#{TOUCH_PACKET_BYTES}; {n(cl.MEMSET)}
+        {c('r6', touch_buf)}
+        movs r0,#1; str r0,[r6,#0];
+        strb r7,[r6,#8];
+        strb r0,[r6,#9];
+        strh r8,[r6,#0x12];
+        strh r9,[r6,#0x14];
+        mov r0,r6; {n(TOUCH_PUSH)} mov r9,r0;
+        cmp r0,#0; beq rt_done;
+        movs r9,#1;
+        {n(UI_WAKE_HANDLE)} movs r1,#{UI_WAKE_BIT}; {n(UI_WAKE_SET)}
+
+    rt_done:
+        {c('r1', rt_cells)} str r5,[r1,#8];
+        movs r8,#{RESULT_APPLIED};
+
+    rt_send:
+        {n(px.DATA_BUFFER)} mov r6,r0;
+        str r8,[r6,#0];
+        str r9,[r6,#4];
+        mov r0,r6; movs r1,#8; {n(px.CACHE_CLEAN)}
+        mov r0,r4; mov r1,r6; movs r2,#8; mvn r3,#0; {n(px.SEND_DATA)}
+        movw r1,#{px.OK}; cmp r0,#0; bne rt_resp;
+        movw r1,#{px.INCOMPLETE}; b rt_resp;
+    rt_denied:
+        movw r1,#{px.GENERAL_ERROR}; b rt_resp;
+    rt_bad:
+        movw r1,#{px.INVALID_PARAMETER};
+    rt_resp:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(px.RESPOND)}
+        movs r0,#0; add sp,#12; pop {{r4-r9,pc}};
+    """
+
     for name, src in codes.items():
         clean = '\n'.join(line.split('//', 1)[0].strip() for line in src.splitlines() if line.split('//', 1)[0].strip())
         plan.put(f[name], assemble(clean, f[name], SIZES[name]))
@@ -268,11 +387,16 @@ def add(plan):
     plan.on_load(f['install'])
     info = dict(
         opcode=hex(OP_REMOTE_INPUT),
+        remote_mode_opcode=hex(OP_SET_REMOTE_MODE),
+        touch_opcode=hex(OP_REMOTE_TOUCH),
         dev_gate=px.DEV_PATH[:-1].decode(),
         actions={name: idx + 1 for idx, (name, *_r) in enumerate(ACTIONS)},
         rt_cells=hex(rt_cells),
         msg_buf=hex(msg_buf),
+        touch_buf=hex(touch_buf),
         record=hex(record),
+        remote_mode_record=hex(remote_mode_record),
+        touch_record=hex(touch_record),
         functions={k: hex(v | 1) for k, v in f.items()},
     )
     plan.features['ptp_remote'] = info
