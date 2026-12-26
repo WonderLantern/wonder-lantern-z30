@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
-from z30_extensions.features.photo import mf_rangefinder as mf, mf_rangefinder_payload as payload
+from z30_extensions.features.photo import mf_rangefinder_payload as payload
 
 NAMES = ('invalid', 'weak', 'out', 'pending', 'confirmed', 'busy')
 CYCLE = struct.Struct('<25I')
