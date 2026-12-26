@@ -114,33 +114,71 @@ def _load_badge_font(size: int):
     return ImageFont.load_default()
 
 
-def render_strength_badges():
-    """Render 4 raw RGBA8888 (VG_sABGR_8888) 112x32 buffers: 100%, 75%, 50%, 25% + front-dial icon."""
+def _draw_nikon_front_dial(img, x0: int, y0: int, size: int = 28):
+    """Draw the authentic Nikon sub-command (front) dial icon: dome cap + flat base + top curved double-arrow.
+
+    Rendered at 4x supersampling and downsampled with LANCZOS for crisp anti-aliased outlines
+    matching the stock Nikon Z30 front-dial symbol shown on double-row i-menu strips.
+    """
     from PIL import Image, ImageDraw
-    font = _load_badge_font(20)
+    s = 4
+    w, h = size * s, size * s
+    hi = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(hi)
+    black = (0, 0, 0, 255)
+    fill = (210, 214, 220, 255)
+    white = (248, 250, 252, 255)
+
+    # 1. Top curved double-headed arrow (◄══►) matching Nikon's front-dial icon
+    # Outer black outline polygon + inner silver-white fill
+    arrow_outer = [
+        (4, 10), (14, 1), (18, 6), (26, 4), (36, 4), (44, 6), (48, 1), (58, 10),
+        (56, 17), (43, 17), (45, 13), (36, 11), (26, 11), (17, 13), (19, 17), (6, 17),
+    ]
+    # Scale from 62x62 reference grid to w x h
+    sc = lambda pts: [(p[0] * w / 62.0, p[1] * h / 62.0) for p in pts]
+    d.polygon(sc(arrow_outer), fill=black)
+    arrow_inner = [
+        (8, 10), (14, 5), (16, 9), (26, 7), (36, 7), (46, 9), (48, 5), (54, 10),
+        (52, 14), (47, 14), (48, 11), (36, 9), (26, 9), (14, 11), (15, 14), (10, 14),
+    ]
+    d.polygon(sc(arrow_inner), fill=white)
+
+    # 2. Semi-circular dome cap facing UP (y=20..49)
+    dome_box = (8 * w / 62.0, 20 * h / 62.0, 54 * w / 62.0, 74 * h / 62.0)
+    d.chord(dome_box, start=180, end=360, fill=fill, outline=black, width=int(3.2 * s / 2))
+
+    # 3. Flat rectangular base bar under dome (y=47..56)
+    base_box = (6 * w / 62.0, 47 * h / 62.0, 56 * w / 62.0, 57 * h / 62.0)
+    d.rectangle(base_box, fill=fill, outline=black, width=int(3.0 * s / 2))
+
+    icon = hi.resize((size, size), Image.Resampling.LANCZOS)
+    img.alpha_composite(icon, (x0, y0))
+
+
+def render_strength_badges():
+    """Render 4 raw RGBA8888 (VG_sABGR_8888) 112x32 buffers: 100%, 75%, 50%, 25% + Nikon front-dial icon."""
+    from PIL import Image, ImageDraw
+    font = _load_badge_font(22)
     yellow = (245, 200, 25, 255)
-    white = (255, 255, 255, 255)
-    dark = (10, 12, 16, 220)
-    pill = (12, 14, 18, 180)
+    black = (0, 0, 0, 255)
     buffers = []
     for pct in STRENGTH_PCTS:
         label = f'{pct}%'
         img = Image.new('RGBA', (BADGE_W, BADGE_H), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        d.rounded_rectangle((1, 2, BADGE_W - 2, BADGE_H - 3), radius=5, fill=pill, outline=(255, 255, 255, 50))
+        # Right-aligned bold yellow percentage with crisp 2px black outline (no heavy box, matches stock OSD)
         bbox = d.textbbox((0, 0), label, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        tx = 68 - tw - bbox[0]
+        tx = 72 - tw - bbox[0]
         ty = (BADGE_H - th) // 2 - bbox[1] - 1
-        for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            d.text((tx + ox, ty + oy), label, font=font, fill=dark)
+        for ox in (-2, -1, 0, 1, 2):
+            for oy in (-2, -1, 0, 1, 2):
+                if ox or oy:
+                    d.text((tx + ox, ty + oy), label, font=font, fill=black)
         d.text((tx, ty), label, font=font, fill=yellow)
-        # Authentic Nikon sub-command (front) dial icon on the right (x=76..104, y=10..23)
-        dx0, dy0, dx1, dy1 = 76, 10, 104, 23
-        d.arc((dx0 + 3, 4, dx1 - 3, 12), start=200, end=340, fill=yellow, width=2)
-        d.rounded_rectangle((dx0, dy0, dx1, dy1), radius=3, fill=(28, 32, 38, 240), outline=white, width=2)
-        for gx in (dx0 + 6, dx0 + 11, dx0 + 17, dx0 + 22):
-            d.line((gx, dy0 + 2, gx, dy1 - 2), fill=white, width=2)
+        # Authentic Nikon front-dial icon (dome + top double-arrow) right of percentage
+        _draw_nikon_front_dial(img, x0=78, y0=2, size=28)
         buffers.append(img.tobytes('raw', 'RGBA'))
     return buffers
 
