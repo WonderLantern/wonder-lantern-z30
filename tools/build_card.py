@@ -32,6 +32,7 @@ def main():
     p.add_argument('--source', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--preset', nargs='+', default=['full'])
+    p.add_argument('--color-five-dir', type=Path, help='Local Z30 folder with NP3 and LUT recipes for color-five-ui')
     p.add_argument('--patch-only', action='store_true', help='only Z30/WL.PATCH, for the resident EG in OUTDIR')
     p.add_argument('--menu-tab', action='store_true', help='extension menu as an eighth menu tab')
     p.add_argument('--no-banner', action='store_true', help='no ready banner on the live view after loading')
@@ -46,7 +47,7 @@ def main():
     try:
         kit = card.write_kit(a.source, a.preset, a.output, patch_only=a.patch_only, menu_tab=a.menu_tab,
                              build_tag=a.build_tag, ready_banner=not a.no_banner,
-                             banner_debug=a.banner_debug,
+                             banner_debug=a.banner_debug, color_five_dir=a.color_five_dir,
                              ptp_xfer='remote-lv' if a.ptp_remote_lv else a.ptp_xfer)
     except (ValueError, OSError) as error:
         sys.exit(f'{error}')

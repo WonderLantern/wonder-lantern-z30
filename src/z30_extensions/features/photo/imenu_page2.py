@@ -483,7 +483,7 @@ def prepare_state(plan, f, offset, items=()):
                 restore=(s['imenu_restore'],), functions=s)
 
 
-def add(plan):
+def add(plan, *, color_five_ui=False):
     """After the menu framework (state block, WL-IMENU.CFG)."""
     im = plan.image
     check_stock(im)
@@ -837,15 +837,17 @@ def add(plan):
         + (f"b no_strip;open_strip:{n(ensure)}{c('r1',IMENU)}movs r0,#0;str r0,[r1,#0x3c];"
            f"movs r0,#2;{n(STRIP_ENTER)}movs r0,#0;pop.w {{r1-r9,pc}};no_strip:" if stripped else '')
     )
-    ok_five_cell = plan.alloc(bytes(4))
+    five_case = ''
+    if color_five_ui:
+        from .color_five_ui import STOCK_OK_EVENT
+        ok_five_cell = plan.alloc(bytes(4))
+        five_case = (f"{c('r0', ok_five_cell)}ldr r1,[r0];cbz r1,chk_strip;"
+                     f"mov r0,r4;blx r1;cbz r0,chk_strip;ldr.w pc,={STOCK_OK_EVENT};chk_strip:")
     codes['imenu_cell_step'] = 'movs r0,#0;bx lr;'
     codes['imenu_ok'] = f'''movs r7,#0;mov sb,r0;str r7,[sp];
         {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne stock_ok;
         cmp r5,#{SLOTS - 1};bhi stock_ok;movw r0,#{FIRST_KEY};add r0,r5;{fn('imenu_get')}mov r4,r0;
-        {c('r0', ok_five_cell)}ldr r1,[r0];cbz r1,chk_strip;
-        mov r0,r4;blx r1;cbz r0,chk_strip;
-        ldr.w pc,=0x103df769;
-        chk_strip:{strip_ok_case}
+        {five_case}{strip_ok_case}
         stock_ok:{n(OK_NEXT_CALL)}{back(OK_HOOK[0] + len(OK_HOOK[1]))}'''
     # The stock setting read / write, with our virtual keys answered from the features' state.
     # imenu_setting_get enters at SETTING_GET_HOOK (0x10219F3A), where push {r4,lr} already ran.
@@ -1609,5 +1611,6 @@ def add(plan):
         always_available=hex(AVAIL[0]), lut_picker=False,
         double_row_strips=['grain', 'soft', 'plut', 'stamp'],
         badge=(dict(box=[BADGE_X, BADGE_Y, BADGE_W, BADGE_H], text=['1/2', '2/2']) if overlay else None),
-        ok_five_cell=hex(ok_five_cell),
         stock_setting_written=False, camera_verified=False)
+    if color_five_ui:
+        plan.features['imenu_page2']['ok_five_cell'] = hex(ok_five_cell)

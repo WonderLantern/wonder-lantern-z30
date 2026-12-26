@@ -59,6 +59,7 @@ PRESET_LABELS_EN = {
     'net-priority': 'Network priority menu: Default (stock) / High (26-30) / Aggressive (25-29) for the Wi-Fi / remote (PTP-IP) tasks, set at run time, still below live view, AF, detection, recording; flashed EG only',
     'battery-percent': 'Experimental: battery icon with the charge in percent in photo live view (red at 20% and below); always on; not in full',
     'photo-lut': 'Direct-capture 3D LUT (DLTP v5 .YF4, 64 MiB in memory) applied before JPEG encoding with MIPU live-view preview, 16 card slots (Z30/LUT/LUT01..16.YF4, custom names, Fn+dial switch); included in full',
+    'color-five-ui': 'Experimental five-tile Cloud Color and Photo LUT picker (CLI only)',
     'imenu-page2': 'A second page of 12 cells for the photo i menu (24 in all); up on the top row or down on the bottom row flips the page, in the i menu and in custom setting f1, saved in Z30/WL.CFG; without the card the i menu is stock; included in full',
     'nef-menu': 'Experimental: choose NEF compression (lossless/compressed/uncompressed) in the extension menu, saved to WL-NEF.CFG; included in full, all three choices confirmed on the camera',
     'date-stamp': 'Film-style date stamp on JPEGs, five formats, four colors and an optional glow, turned for portrait, off by default; included in full',
@@ -85,6 +86,7 @@ PRESET_TITLES = {
         'portrait-ui': '竖拍显示', 'gyro-evr': '陀螺仪电子防抖', '3d-tracking': '3D 跟踪',
         'af-frame-colour': '对焦框颜色', 'af-tracker': 'AF-C 跟踪', 'subject-shield': '主体防遮挡（实验）', 'track-recover': '跟踪找回（实验）', 'af-jump-confirm': '对焦跳动确认', 'focus-lock': '对焦范围锁', 'level-type-a': 'Type A 水平仪', 'iso-double-click': '双击 ISO 自动 ISO', 'af-priority': 'AF 优先级（实验）', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
         'nef-uncompressed': 'NEF 固定未压缩', 'nef-compressed': 'NEF 固定压缩',
+        'color-five-ui': '云创和 LUT 五图预览（实验）',
         'starlight': '星光视图', 'pre-capture': '预拍摄', 'live-photo': '实况照片', 'open-gate': 'Open Gate 3:2 录像', 'oversampled-1080p': '1080p 超采样', 'battery-percent': '电量百分比', 'net-priority': '网络优先级', 'film-grain': '胶片颗粒', 'soft-focus': '柔焦', 'skin-soften': '美颜磨皮', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
     },
     'en': {
@@ -95,6 +97,7 @@ PRESET_TITLES = {
         'portrait-ui': 'Portrait layout', 'gyro-evr': 'Gyro e-VR', '3d-tracking': '3D tracking',
         'af-frame-colour': 'AF frame colours', 'af-tracker': 'Enhanced AF-C', 'subject-shield': 'Subject shield (experimental)', 'track-recover': 'Track recovery (experimental)', 'af-jump-confirm': 'AF jump confirm', 'focus-lock': 'Focus limit', 'level-type-a': 'Type A level', 'iso-double-click': 'ISO double press', 'af-priority': 'AF priority (experimental)', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
         'nef-uncompressed': 'NEF fixed uncompressed', 'nef-compressed': 'NEF fixed compressed',
+        'color-five-ui': 'Five-tile color picker (experimental)',
         'starlight': 'Starlight view', 'pre-capture': 'Pre-capture', 'live-photo': 'Live Photo', 'open-gate': 'Open gate 3:2 video', 'oversampled-1080p': 'Oversampled 1080p', 'battery-percent': 'Battery percent', 'net-priority': 'Network priority', 'film-grain': 'Film grain', 'soft-focus': 'Soft focus', 'skin-soften': 'Skin softening', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
     },
 }

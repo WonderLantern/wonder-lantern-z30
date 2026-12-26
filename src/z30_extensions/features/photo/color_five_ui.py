@@ -13,6 +13,7 @@ on Cloud Color or Photo LUT in the photo i-menu, while keeping:
     (0x48/0x47) or Up/Down (4/5), displayed in the title bar and persisted
     together with the selected LUT on OK (restored on cancel/half-press).
 """
+
 import io
 import struct
 from pathlib import Path
@@ -21,27 +22,33 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ..menu import images
 
 THUMB_SIZE = (102, 76)
-STOCK_FRONT_DIAL_ID = 0x09BA             # authentic Nikon Z30 front-dial 40x36 mask PNG in stock ROM table
-BADGE_W, BADGE_H = 48, 40                # width multiple of 16, height multiple of 8 (VG_IMAGE)
-BADGE_X, BADGE_Y = 632, 212              # right beside fixed native '%' (x=621), icon pixels x=638..673
-STOCK_DESC_ADDR = 0x11F81C94 + 0x7E3E4   # 37 x 28-byte Picture Control image descriptors in ROM
-STOCK_OK_EVENT = 0x103DF769              # stock Picture Control OK -> event (4, 0x100002)
-STOCK_TITLE_REFRESH = 0x103CB296         # zero-arg title widget refresh on active display
+STOCK_FRONT_DIAL_ID = 0x09BA  # authentic Nikon Z30 front-dial 40x36 mask PNG in stock ROM table
+BADGE_W, BADGE_H = 48, 40  # width multiple of 16, height multiple of 8 (VG_IMAGE)
+BADGE_X, BADGE_Y = 632, 212  # right beside fixed native '%' (x=621), icon pixels x=638..673
+STOCK_DESC_ADDR = 0x11F81C94 + 0x7E3E4  # 37 x 28-byte Picture Control image descriptors in ROM
+STOCK_OK_EVENT = 0x103DF769  # stock Picture Control OK -> event (4, 0x100002)
+STOCK_TITLE_REFRESH = 0x103CB296  # zero-arg title widget refresh on active display
 TARGET, OSD_TARGET = 0xC1808758, 2
 UI_SERVICE_PHASE = 0xC181F6FC
 MS_CLOCK, BADGE_REDRAW_MS = 0xC18EB098, 150
 
 # OEM 5-tile page hook sites (Z30 C 1.20)
-SITE_DESC = (0x103CBB4C, 8)
-SITE_LABEL_A = (0x103CBBC0, 8)           # call-free: ldr.w r0,[fp,r4,lsl #3]; uxth r1,r5; b 0x103cbbe0
-SITE_LABEL_B = (0x103CBBD8, 8)           # call-free: add.w r0,fp,r4,lsl #3; uxth r1,r5; ldr r0,[r0,#4]
-SITE_TITLE = (0x103CB2C4, 8)
-SITE_PAGES = (0x103CB8CE, 10)
-SITE_FOCUS = (0x103CBEAC, 10)
-SITE_PC_PREVIEW = (0x103CB25C, 8)
-SITE_INPUT = (0x103CCE5C, 8)
-SITE_PC_CLEANUP = (0x103CC126, 10)
-SITE_EXIT = (0x103CC248, 10)
+SITE_DESC = (0x103CBB4C, bytes.fromhex('5346224631465846'))
+SITE_LABEL_A = (
+    0x103CBBC0,
+    bytes.fromhex('5bf83400a9b20be0'),
+)  # call-free: ldr.w r0,[fp,r4,lsl #3]; uxth r1,r5; b 0x103cbbe0
+SITE_LABEL_B = (
+    0x103CBBD8,
+    bytes.fromhex('0bebc400a9b24068'),
+)  # call-free: add.w r0,fp,r4,lsl #3; uxth r1,r5; ldr r0,[r0,#4]
+SITE_TITLE = (0x103CB2C4, bytes.fromhex('05466648c0790228'))
+SITE_PAGES = (0x103CB8CE, bytes.fromhex('0298052190fbf1f90025'))
+SITE_FOCUS = (0x103CBEAC, bytes.fromhex('84b22846214691f04bfb'))
+SITE_PC_PREVIEW = (0x103CB25C, bytes.fromhex('028b40f22654c38a'))
+SITE_INPUT = (0x103CCE5C, bytes.fromhex('70b5054600f0f8f9'))
+SITE_PC_CLEANUP = (0x103CC126, bytes.fromhex('2f4870b540f22654c079'))
+SITE_EXIT = (0x103CC248, bytes.fromhex('bde8704000208af0aabc'))
 
 STRENGTH_PCTS = (100, 75, 50, 25)
 CLOUD_CODE = 0x56
@@ -52,15 +59,18 @@ def _default_sample_path() -> Path:
     return Path(__file__).resolve().parents[3] / 'wl_builder' / 'samples' / 'flower.jpg'
 
 
-def _render_yf4_rows(prefix: str, yf4_dir: Path | None, sample_path: Path | None = None):
+def _render_yf4_rows(prefix: str, yf4_dir: Path, sample_path: Path | None = None):
     """Render 17 (code, name, png_bytes) tuples for OFF + 01..16.
 
     When `yf4_dir` contains valid ZYF4 files with MP01/HS01/RG01 blocks, renders
-    each recipe using the RGB65 forward model; missing slots fall back to the
-    base sample thumbnail and generic slot name so builds never fail offline.
+    each recipe using the RGB65 forward model; all slots must be present.
     """
-    from PIL import Image, ImageOps
-    import numpy as np
+    try:
+        from PIL import Image, ImageOps
+        import numpy as np
+    except ImportError as error:
+        raise ValueError('color-five-ui needs Pillow and NumPy') from error
+    from ...host import photo_lut as yf4
     from ...host.cloud_np3 import whitebox_compiler as model
 
     sample = sample_path or _default_sample_path()
@@ -74,25 +84,32 @@ def _render_yf4_rows(prefix: str, yf4_dir: Path | None, sample_path: Path | None
             pic = original
         else:
             name = f'Slot {i:02d}'
-            pic = original
-            if yf4_dir is not None:
-                fname = f'B{i:02d}.YF4' if prefix == 'B' else f'LUT{i:02d}.YF4'
-                fpath = Path(yf4_dir) / fname
-                if fpath.is_file():
-                    with fpath.open('rb') as fp:
-                        buf = fp.read(1024)
-                    if (len(buf) == 1024 and buf[:4] == b'ZYF4'
-                            and [buf[k:k + 4] for k in (96, 240, 512)] == [b'MP01', b'HS01', b'RG01']):
-                        raw_name = buf[48:96].split(b'\0')[0].decode('ascii', 'ignore').strip()
-                        if raw_name:
-                            name = raw_name[:22]
-                        mp = dict(cmat=struct.unpack_from('<9h', buf, 104),
-                                  y2c=struct.unpack_from('<5H', buf, 226))
-                        mat, gain = model._mp_floats_from_dict(mp)
-                        curves = model._rg_float_from_q(np.frombuffer(buf, '<u2', 195, 520).reshape(3, 65))
-                        sectors = np.frombuffer(buf, '<i2', 128, 248).reshape(32, 4)
-                        rgb = model.b16_forward_rgb65_hsl(pre, curves, mat, gain, sectors)
-                        pic = Image.fromarray(np.rint(rgb * 255).astype('uint8'))
+            fname = f'B{i:02d}.YF4' if prefix == 'B' else yf4.slot_filename(i)
+            fpath = Path(yf4_dir) / fname
+            if not fpath.is_file():
+                raise ValueError(f'Missing five-tile recipe: {fname}')
+            with fpath.open('rb') as fp:
+                buf = fp.read(yf4.RGB65_FILE_BYTES)
+            mp_offset, hs_offset, rg_offset = yf4.MIPU_BLOCK_OFFSET, yf4.HSL_BLOCK_OFFSET, yf4.YF4_HEADER_BYTES
+            if (
+                len(buf) != yf4.RGB65_FILE_BYTES
+                or buf[:4] != b'ZYF4'
+                or [buf[k : k + 4] for k in (mp_offset, hs_offset, rg_offset)] != [b'MP01', b'HS01', b'RG01']
+            ):
+                raise ValueError(f'Unsupported five-tile recipe: {fname}')
+            raw_name = buf[48:80].split(b'\0')[0].decode('ascii', 'ignore').strip()
+            if raw_name and raw_name.isprintable():
+                name = raw_name[:22]
+            mp = dict(
+                cmat=struct.unpack_from('<9h', buf, mp_offset + 8), y2c=struct.unpack_from('<5H', buf, mp_offset + 130)
+            )
+            mat, gain = model._mp_floats_from_dict(mp)
+            curves = model._rg_float_from_q(
+                np.frombuffer(buf, '<u2', 3 * yf4.RGB65_POINTS, rg_offset + 8).reshape(3, yf4.RGB65_POINTS)
+            )
+            sectors = np.frombuffer(buf, '<i2', 4 * yf4.HSL_SECTORS, hs_offset + 8).reshape(yf4.HSL_SECTORS, 4)
+            rgb = model.b16_forward_rgb65_hsl(pre, curves, mat, gain, sectors)
+            pic = Image.fromarray(np.rint(rgb * 255).astype('uint8'))
         buf = io.BytesIO()
         pic.convert('RGBA').save(buf, 'PNG', optimize=True)
         rows.append((code, name, buf.getvalue()))
@@ -103,6 +120,7 @@ def render_front_dial_icon(rom_image) -> bytes:
     """Extract the authentic Nikon front-dial icon (0x09BA) from the stock ROM image table
     and render it as a 48x40 RGBA8888 (VG_sABGR_8888) white icon buffer with transparent edges."""
     from PIL import Image
+
     entry = rom_image.read(images.IMAGE_TABLE + STOCK_FRONT_DIAL_ID * 20, 20)
     _, length, ptr = struct.unpack_from('<II8xI', entry, 0)
     mask = Image.open(io.BytesIO(rom_image.read(ptr, length))).convert('L')
@@ -114,17 +132,16 @@ def render_front_dial_icon(rom_image) -> bytes:
     return canvas.tobytes('raw', 'RGBA')
 
 
-def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
-        sample_path: Path | None = None):
+def add(plan, cloud_dir: Path, lut_dir: Path, sample_path: Path | None = None):
     """Install the unified 5-tile preview UI for Cloud Color and Photo LUT."""
     imenu = plan.features.get('imenu_page2')
     np3_ctrl = plan.features.get('cloud_np3_control')
     lut_ctrl = plan.features.get('photo_lut_control')
     if not (imenu and np3_ctrl and lut_ctrl):
-        return
+        raise ValueError('Missing color controls')
     ok_hook_cell = imenu.get('ok_five_cell')
     if not ok_hook_cell:
-        return
+        raise ValueError('Missing i-menu OK hook')
 
     ensure = int(plan.features['menu_framework']['functions']['ensure'], 16) & ~1
     np3_get = int(np3_ctrl['functions']['np3_get'], 16) & ~1
@@ -140,6 +157,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
     # Register 17 Cloud Color PNGs (OFF + B01..B16) + 16 Photo LUT PNGs (L01..L16, sharing OFF)
     cloud_first = images.register(plan, [(png, images.PALETTE) for _, _, png in cloud_rows])
     lut_first = images.register(plan, [(png, images.PALETTE) for _, _, png in lut_rows[1:]])
+    plan.unclamped_image_range = (cloud_first, 33)
     cloud_ids = tuple(range(cloud_first, cloud_first + 17))
     lut_ids = (cloud_first,) + tuple(range(lut_first, lut_first + 16))
 
@@ -155,10 +173,12 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
 
     cloud_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code, _, _ in cloud_rows))
     lut_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code, _, _ in lut_rows))
-    cloud_titles = plan.alloc(b''.join(
-        (f'{code}  {name}' if i else 'OFF').encode('ascii').ljust(32, b'\0')
-        for i, (code, name, _) in enumerate(cloud_rows)
-    ))
+    cloud_titles = plan.alloc(
+        b''.join(
+            (f'{code}  {name}' if i else 'OFF').encode('ascii').ljust(32, b'\0')
+            for i, (code, name, _) in enumerate(cloud_rows)
+        )
+    )
     # Plan A in one native monospace font 0x13 (style 0x2a, 18px/char) string (29 chars = 522px, x=99..621):
     # fits 100% inside stock 0x8001's dirty-clear rect (x=93..627) so every LUT switch & OFF clears cleanly.
     # Left LUT name pinned at x=99, right strength ('100%'/' 75%'/' 50%'/' 25%') pinned at x=549..621,
@@ -193,16 +213,17 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         return addr
 
     def hook(site_info, size: int, label: str, source: str) -> int:
-        site, win = site_info
+        site, expected = site_info
+        win = len(expected)
         start = emit(source + f' ldr.w pc,={site + win + 1};', size)
-        expected = plan.image.read(site, win)
         plan.edit(site, jump(site, start, win), label, expected=expected)
         return start
 
     active = f'{c("r12", flag)}ldr.w r12,[r12];cmp.w r12,#0;beq stock;'
 
     # Entry callback invoked by imenu_ok when r4 == 0x56 or 0x52: returns 1 to open 5-tile page, 0 to fallback.
-    entry = emit(f'''push {{r1-r5,lr}}; mov r4,r0; {c("r5", flag)}movs r2,#0; str r2,[r5];
+    entry = emit(
+        f"""push {{r1-r5,lr}}; mov r4,r0; {c('r5', flag)}movs r2,#0; str r2,[r5];
         cmp r4,#{CLOUD_CODE}; beq enter_cloud;
         cmp r4,#{LUT_CODE}; bne fail;
         {n(ensure)}
@@ -212,7 +233,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         ldr r1,[r0]; cmp r1,#16; bhi fail; str r1,[r5,#8];
         ldr r1,[r0,#24]; str r1,[r5,#12];
         ldr r1,[r0,#64]; cmp r1,#3; bhi fail; str r1,[r5,#36];
-        {c("r0", lut_core_cell)}ldr r0,[r0]; cmp r0,#0; beq fail;
+        {c('r0', lut_core_cell)}ldr r0,[r0]; cmp r0,#0; beq fail;
         adds r0,#17; str r0,[r5,#32];
         movs r2,#0; str r2,[r5,#16]; str r2,[r5,#28];
         movs r2,#2; str r2,[r5];
@@ -223,22 +244,28 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         ldr r1,[r0,#16]; str r1,[r5,#40];
         {n(lut_get)}cmp r0,#0; beq fail; str r0,[r5,#24];
         ldr r1,[r0]; str r1,[r5,#8]; ldr r1,[r0,#24]; str r1,[r5,#12];
-        {c("r0", np3_core_cell)}ldr r0,[r0]; cmp r0,#0; beq fail;
+        {c('r0', np3_core_cell)}ldr r0,[r0]; cmp r0,#0; beq fail;
         adds r0,#5; str r0,[r5,#32];
         movs r2,#0; str r2,[r5,#16]; str r2,[r5,#28];
         movs r2,#1; str r2,[r5];
         movs r0,#1; pop {{r1-r5,pc}};
-        fail: movs r0,#0; pop {{r1-r5,pc}};''', 384)
+        fail: movs r0,#0; pop {{r1-r5,pc}};""",
+        384,
+    )
     plan.put(int(ok_hook_cell, 16), struct.pack('<I', entry | 1))
 
-    preview = emit(f'''push {{r4-r6,lr}}; {c("r4", flag)}ldr r0,[r4];
+    preview = emit(
+        f"""push {{r4-r6,lr}}; {c('r4', flag)}ldr r0,[r4];
         cmp r0,#1; ite eq; ldreq r5,[r4,#20]; ldrne r5,[r4,#24];
         ldr r6,[r5]; str r1,[r5]; dmb ish;
         mov r0,r5; movs r2,#1; ldr r3,[r4,#32]; blx r3;
         cmp r0,#1; beq ok; str r6,[r5]; dmb ish; b done;
-        ok: str r0,[r4,#28]; done: pop {{r4-r6,pc}};''', 96)
+        ok: str r0,[r4,#28]; done: pop {{r4-r6,pc}};""",
+        96,
+    )
 
-    strength_step = emit(f'''push {{r4-r6,lr}}; {c("r4", flag)}ldr r5,[r4,#24];
+    strength_step = emit(
+        f"""push {{r4-r6,lr}}; {c('r4', flag)}ldr r5,[r4,#24];
         ldr r2,[r5]; cbz r2,done;
         ldr r6,[r5,#64]; adds r0,r6,r1; cmp r0,#3; bhi done;
         str r0,[r5,#64]; dmb ish;
@@ -246,55 +273,97 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         cmp r0,#1; beq applied;
         str r6,[r5,#64]; dmb ish; b done;
         applied: str r0,[r4,#28]; {n(STOCK_TITLE_REFRESH)}
-        done: pop {{r4-r6,pc}};''', 128)
+        done: pop {{r4-r6,pc}};""",
+        128,
+    )
 
-    hook(SITE_DESC, 112, 'Color five-tile: thumbnail descriptors', f'''mov r3,r10; mov r2,r4; mov r1,r6; mov r0,r11;
+    hook(
+        SITE_DESC,
+        112,
+        'Color five-tile: thumbnail descriptors',
+        f"""mov r3,r10; mov r2,r4; mov r1,r6; mov r0,r11;
         {active} cmp r3,#17; bhs stock;
         cmp.w r12,#1; beq is_cloud;
-        {c("r1", lut_images)}b calc;
-        is_cloud: {c("r1", cloud_images)}
-        calc: rsb r12,r3,r3,lsl #3; add.w r1,r1,r12,lsl #2; stock: nop;''')
+        {c('r1', lut_images)}b calc;
+        is_cloud: {c('r1', cloud_images)}
+        calc: rsb r12,r3,r3,lsl #3; add.w r1,r1,r12,lsl #2; stock: nop;""",
+    )
 
-    label_override = emit(f'''{active} cmp r4,#17; bhs stock;
+    label_override = emit(
+        f"""{active} cmp r4,#17; bhs stock;
         cmp.w r12,#1; beq is_cloud;
-        {c("r0", lut_labels)}b calc;
-        is_cloud: {c("r0", cloud_labels)}
-        calc: add.w r0,r0,r4,lsl #2; stock: ldr.w pc,=0x103cbbe1;''', 96)
-    hook(SITE_LABEL_A, 64, 'Color five-tile: tile labels (A)',
-         f'ldr.w r0,[fp,r4,lsl #3]; uxth r1,r5; {c("r12", label_override | 1)}bx r12;')
-    hook(SITE_LABEL_B, 64, 'Color five-tile: tile labels (B)',
-         f'add.w r0,fp,r4,lsl #3; uxth r1,r5; ldr r0,[r0,#4]; {c("r12", label_override | 1)}bx r12;')
+        {c('r0', lut_labels)}b calc;
+        is_cloud: {c('r0', cloud_labels)}
+        calc: add.w r0,r0,r4,lsl #2; stock: ldr.w pc,=0x103cbbe1;""",
+        96,
+    )
+    hook(
+        SITE_LABEL_A,
+        64,
+        'Color five-tile: tile labels (A)',
+        f'ldr.w r0,[fp,r4,lsl #3]; uxth r1,r5; {c("r12", label_override | 1)}bx r12;',
+    )
+    hook(
+        SITE_LABEL_B,
+        64,
+        'Color five-tile: tile labels (B)',
+        f'add.w r0,fp,r4,lsl #3; uxth r1,r5; ldr r0,[r0,#4]; {c("r12", label_override | 1)}bx r12;',
+    )
 
     title_lut_code = (
         f'{c("r2", flag)}ldr r2,[r2,#24]; ldr r2,[r2,#64]; cmp r2,#3; it hi; movhi r2,#0;'
         f'orr r1,r2,r1,lsl #2; {c("r6", lut_titles)}add.w r6,r6,r1,lsl #6; b show;'
     )
-    hook(SITE_TITLE, 160, 'Color five-tile: title text', f'''mov r5,r0; {active} sub.w r1,r4,#0x8000; cmp r1,#17; bhs stock;
+    hook(
+        SITE_TITLE,
+        160,
+        'Color five-tile: title text',
+        f"""mov r5,r0; {active} sub.w r1,r4,#0x8000; cmp r1,#17; bhs stock;
         cmp.w r12,#1; beq is_cloud;
         {title_lut_code}
-        is_cloud: {c("r6", cloud_titles)}add.w r6,r6,r1,lsl #5;
+        is_cloud: {c('r6', cloud_titles)}add.w r6,r6,r1,lsl #5;
         show: movs r4,#200; movs r7,#2; mov r0,r6; ldr.w pc,=0x103cb303;
-        stock: ldr r0,=0xc182d0ac; ldrb r0,[r0,#7]; cmp r0,#2;''')
+        stock: ldr r0,=0xc182d0ac; ldrb r0,[r0,#7]; cmp r0,#2;""",
+    )
 
-    hook(SITE_PAGES, 128, 'Color five-tile: 4 pages & initial slot', f'''ldr r0,[sp,#8]; {active} movs r0,#4; str r0,[r11,#48];
+    hook(
+        SITE_PAGES,
+        128,
+        'Color five-tile: 4 pages & initial slot',
+        f"""ldr r0,[sp,#8]; {active} movs r0,#4; str r0,[r11,#48];
         ldr r0,=0xc187f178; add.w r8,r0,r6,lsl #5; add.w r8,r8,r6,lsl #4;
-        {c("r0", flag)}cmp.w r12,#1; ite eq; ldreq r0,[r0,#4]; ldrne r0,[r0,#8];
-        stock: movs r1,#5; .byte 0x90,0xfb,0xf1,0xf9; movs r5,#0; ldr.w pc,=0x103cb927;''')
+        {c('r0', flag)}cmp.w r12,#1; ite eq; ldreq r0,[r0,#4]; ldrne r0,[r0,#8];
+        stock: movs r1,#5; .byte 0x90,0xfb,0xf1,0xf9; movs r5,#0; ldr.w pc,=0x103cb927;""",
+    )
 
-    hook(SITE_FOCUS, 160, 'Color five-tile: private panel descriptor', f'''{active} {c("r1", panels)}add.w r1,r1,r6,lsl #4;
+    hook(
+        SITE_FOCUS,
+        160,
+        'Color five-tile: private panel descriptor',
+        f"""{active} {c('r1', panels)}add.w r1,r1,r6,lsl #4;
         add.w r1,r1,r6,lsl #3; ldr r2,[r5,#40]; movs r3,#0;
         copy: ldr r0,[r2,r3]; str r0,[r1,r3]; adds r3,#4; cmp r3,#24; blo copy;
         movs r0,#17; strh r0,[r1,#20]; str r1,[r5,#40]; mov.w r8,#0;
-        {c("r0", flag)}cmp.w r12,#1; ite eq; ldreq r0,[r0,#4]; ldrne r0,[r0,#8];
+        {c('r0', flag)}cmp.w r12,#1; ite eq; ldreq r0,[r0,#4]; ldrne r0,[r0,#8];
         add.w r0,r0,#0x8000;
-        stock: uxth r4,r0; mov r0,r5; mov r1,r4; {n(0x1045D54C)}''')
+        stock: uxth r4,r0; mov r0,r5; mov r1,r4; {n(0x1045D54C)}""",
+    )
 
-    hook(SITE_PC_PREVIEW, 80, 'Color five-tile: suppress stock PC preview', f'''{active} movs r0,#0; pop {{r4-r6,pc}};
-        stock: ldrh r2,[r0,#24]; movw r4,#0x526; ldrh r3,[r0,#22];''')
+    hook(
+        SITE_PC_PREVIEW,
+        80,
+        'Color five-tile: suppress stock PC preview',
+        f"""{active} movs r0,#0; pop {{r4-r6,pc}};
+        stock: ldrh r2,[r0,#24]; movw r4,#0x526; ldrh r3,[r0,#22];""",
+    )
 
-    hook(SITE_INPUT, 384, 'Color five-tile: keys, dials, touch, strength, OK', f'''push {{r4-r6,lr}}; mov r5,r0; {n(0x103CD254)}
+    hook(
+        SITE_INPUT,
+        384,
+        'Color five-tile: keys, dials, touch, strength, OK',
+        f"""push {{r4-r6,lr}}; mov r5,r0; {n(0x103CD254)}
         {active} cmp r5,#0x13; beq stock; cmp r5,#0x14; beq stock; cmp r5,#0x1f; beq stock;
-        {c("r6", flag)}cmp r5,#0x58; beq touch; cmp r5,#0x1b; bne keys;
+        {c('r6', flag)}cmp r5,#0x58; beq touch; cmp r5,#0x1b; bne keys;
         touch: mov r4,r0; movs r0,#0; movs r1,#0; {n(0x103CD2D8)} mov r0,r4;
         keys: ldrh r1,[r0,#22]; ldrh r2,[r0,#24];
         cmp r1,#4; bhi stay; cmp r2,#15; bhi stay;
@@ -324,18 +393,28 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         move: {n(preview)}cmp r0,#1; beq stock; b stay;
         str_up: mov.w r1,#-1; {n(strength_step)}b stay;
         str_dn: movs r1,#1; {n(strength_step)}
-        stay: movs r0,#0; pop {{r4-r6,pc}}; stock: nop;''')
+        stay: movs r0,#0; pop {{r4-r6,pc}}; stock: nop;""",
+    )
 
-    hook(SITE_PC_CLEANUP, 80, 'Color five-tile: suppress stock PC cleanup', f'''{active} bx lr;
-        stock: ldr r0,=0xc182d0ac; push {{r4-r6,lr}}; movw r4,#0x526; ldrb r0,[r0,#7];''')
+    hook(
+        SITE_PC_CLEANUP,
+        80,
+        'Color five-tile: suppress stock PC cleanup',
+        f"""{active} bx lr;
+        stock: ldr r0,=0xc182d0ac; push {{r4-r6,lr}}; movw r4,#0x526; ldrb r0,[r0,#7];""",
+    )
 
-    hook(SITE_EXIT, 256, 'Color five-tile: unified cancel/exit restore', f'''{active} {c("r4", flag)}ldr r0,[r4,#16]; cmp r0,#0; bne clear;
+    hook(
+        SITE_EXIT,
+        256,
+        'Color five-tile: unified cancel/exit restore',
+        f"""{active} {c('r4', flag)}ldr r0,[r4,#16]; cmp r0,#0; bne clear;
         ldr r0,[r4,#28]; cmp r0,#0; beq clear;
         ldr r0,[r4]; cmp r0,#2; beq cancel_lut;
         ldr r1,[r4,#4]; {n(preview)}
         ldr r1,[r4,#8]; cmp r1,#0; beq clear;
         ldr r5,[r4,#24]; str r1,[r5]; dmb ish;
-        {c("r3", lut_core_cell)}ldr r3,[r3]; cmp r3,#0; beq lut_st; adds r3,#17;
+        {c('r3', lut_core_cell)}ldr r3,[r3]; cmp r3,#0; beq lut_st; adds r3,#17;
         mov r0,r5; movs r2,#1; blx r3;
         lut_st: ldr r0,[r4,#12]; str r0,[r5,#24]; b clear;
         cancel_lut: ldr r5,[r4,#24]; ldr r0,[r4,#36]; str r0,[r5,#64]; dmb ish;
@@ -345,9 +424,10 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         restore_cloud: ldr r1,[r4,#4]; cmp r1,#0; beq clear;
         ldr r5,[r4,#20]; ldr r0,[r4,#40]; str r0,[r5,#16];
         str r1,[r5]; dmb ish;
-        {c("r3", np3_core_cell)}ldr r3,[r3]; cmp r3,#0; beq clear; adds r3,#5;
+        {c('r3', np3_core_cell)}ldr r3,[r3]; cmp r3,#0; beq clear; adds r3,#5;
         mov r0,r5; movs r2,#1; blx r3;
-        clear: movs r0,#0; str r0,[r4]; stock: pop.w {{r4-r6,lr}}; movs r0,#0; ldr.w pc,=0x10456ba7;''')
+        clear: movs r0,#0; str r0,[r4]; stock: pop.w {{r4-r6,lr}}; movs r0,#0; ldr.w pc,=0x10456ba7;""",
+    )
 
     badge_draw = None
     if overlay:
@@ -355,6 +435,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         # Transparent background + default VG_BLEND_SRC_OVER; left name & right '%' are both native font 0x13.
         from ..card.ready_banner import descriptor as vg_descriptor, PIXEL_ALIGN
         from .photo_lut import VG_IMAGE, VG_RECT, VG_GETI, VG_SETI, VG_BLEND, VG_BLEND_SRC
+
         plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
         icon_pixels = plan.alloc(render_front_dial_icon(plan.image))
         icon_desc = plan.alloc(vg_descriptor(icon_pixels, BADGE_W, BADGE_H, BADGE_X, BADGE_Y))
@@ -367,7 +448,8 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         else:
             bypass_on = bypass_off = ''
 
-        badge_erase = emit(f'''push {{r4-r6,lr}}; sub sp,#0x28; mov r4,r0;
+        badge_erase = emit(
+            f"""push {{r4-r6,lr}}; sub sp,#0x28; mov r4,r0;
             ldrsh.w r0,[r4,#56]; ldrsh.w r1,[r4,#58];
             ldrsh.w r2,[r4,#60]; ldrsh.w r3,[r4,#62];
             subs r2,r2,r0; ble er_zero; subs r1,r3,r1; ble er_zero; rsb r3,r3,#480;
@@ -380,29 +462,34 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
             {bypass_off}
             movw r0,#{VG_BLEND}; mov r1,r6; {n(VG_SETI)}
             er_zero: movs r0,#0; str r0,[r4,#44];
-            add sp,#0x28; pop {{r4-r6,pc}};''', 256)
+            add sp,#0x28; pop {{r4-r6,pc}};""",
+            256,
+        )
 
-        badge_draw = emit(f'''push {{r4-r6,lr}}; sub sp,#0x60;
-            {c("r0", TARGET)}ldrb r0,[r0]; cmp r0,#{OSD_TARGET}; bne out;
-            {c("r0", UI_SERVICE_PHASE)}ldrb r0,[r0]; cmp r0,#1; beq ph_ok; cmp r0,#2; bne out;
-            ph_ok: {c("r4", flag)}ldr r0,[r4]; cmp r0,#2; bne hide_exit;
-            ldr r1,[r4,#24]; cmp r1,#0; beq hide_off;
-            ldr r0,[r1]; cmp r0,#0; beq hide_off;
-            {c("r0", MS_CLOCK)}ldr r6,[r0];
+        badge_draw = emit(
+            f"""push {{r4-r6,lr}}; sub sp,#0x60;
+            {c('r0', TARGET)}ldrb r0,[r0]; cmp r0,#{OSD_TARGET}; bne out;
+            {c('r0', UI_SERVICE_PHASE)}ldrb r0,[r0]; cmp r0,#1; beq ph_ok; cmp r0,#2; bne out;
+            ph_ok: {c('r4', flag)}ldr r0,[r4]; cmp r0,#2; bne hide_exit;
+            ldr r1,[r4,#24]; cmp r1,#0; beq hide_exit;
+            ldr r0,[r1]; cmp r0,#0; beq hide_exit;
+            {c('r0', MS_CLOCK)}ldr r6,[r0];
             ldr r0,[r4,#44]; cmp r0,#0; beq do_draw;
             ldr r0,[r4,#52]; subs r0,r6,r0; cmp r0,#{BADGE_REDRAW_MS}; blo out;
-            do_draw: {c("r1", icon_desc)}
+            do_draw: {c('r1', icon_desc)}
             mov r0,sp; movs r2,#0x5c; {n(0x10199BDC, thumb=False)}
             mov r0,sp; {n(VG_IMAGE)}
             ldrd r0,r1,[sp,#0x18]; strd r0,r1,[r4,#56];
             movs r0,#1; str r0,[r4,#44]; str r6,[r4,#52]; b out;
-            hide_off: movs r0,#0; str r0,[r4,#44]; b out;
             hide_exit: ldr r0,[r4,#44]; cmp r0,#0; beq out;
             mov r0,r4; {n(badge_erase)}
-            out: add sp,#0x60; pop {{r4-r6,pc}};''', 352)
+            out: add sp,#0x60; pop {{r4-r6,pc}};""",
+            352,
+        )
         plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [badge_draw]
 
     plan.features['color_five_ui'] = dict(
+        camera_verified=False,
         flag=hex(flag),
         entry=hex(entry | 1),
         cloud_ids=[hex(i) for i in cloud_ids],

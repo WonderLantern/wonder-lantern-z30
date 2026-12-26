@@ -39,6 +39,7 @@ PRESET_LABELS = {
     'net-priority': '网络优先级菜单：默认（原厂）/ 较高（26–30）/ 激进（25–29），运行中改 Wi-Fi / 远程（PTP-IP）任务优先级，仍低于取景、对焦、识别、录像；只能整机刷写',
     'battery-percent': '实验性：照片取景的电池图标显示精确电量百分比（20% 及以下变红）；常开，不含在 full 中',
     'photo-lut': '拍摄直出 3D LUT（DLTP v5 .YF4，机内展开为 64 MiB），在 JPEG 编码前套用并支持实时取景预览，支持 16 个卡槽（Z30/LUT/LUT01..16.YF4，自定义名称与 Fn+波轮切换）；包含在 full 中',
+    'color-five-ui': '云创和照片 LUT 五图预览（实验，仅限 --card，需 --color-five-dir）',
     'imenu-page2': '拍照 i 菜单多一页 12 格（共 24 格）；在 i 菜单或“自定义设定 f1”里第一行按上 / 第二行按下翻页，第 2 页在 f1 里照原厂方式自定义，存在 Z30/WL.CFG；原厂设置不写新值，拔卡后就是原厂的 12 格；包含在 full 中',
     'date-stamp': '在 JPEG 上打胶片风格日期水印，可选五种格式、四种颜色和柔光晕，竖拍自动转向，默认关闭；包含在 full 中',
     'gyro-evr': '陀螺仪电子防抖与 Gyroflow 元数据：录像模式下开启电子减震即生效，修正偏航、俯仰、滚转，与镜头 VR 协同；自定义菜单可选标准/增强/原厂裁切/关闭，并独立开关 Gyroflow 数据（录完后把 200 Hz 陀螺仪、加速度计与逐帧焦距/曝光写入视频轨道，默认关闭）；包含在 full 中',
@@ -119,6 +120,7 @@ def main(argv=None):
                         help='With --card: add a card mod (a name from mods/, a .c file or a .PAT file; '
                              'NAME=MOD sets its 8.3 file name) to OUTPUT/Z30/MODS with MODS.LST; repeatable')
     parser.add_argument('--list-mods', action='store_true', help='List the mods of mods/ and exit')
+    parser.add_argument('--color-five-dir', type=Path, help='Local Z30 folder with NP3 and LUT recipes for color-five-ui')
     parser.add_argument('--patch-only', action='store_true',
                         help='With --card: only OUTPUT/Z30/WL.PATCH, for the resident EG in OUTPUT; '
                              'without one there, for the resident EG this program builds (not written)')
@@ -166,9 +168,12 @@ def main(argv=None):
             selected = ['full']
         selected, features = resolve_presets(selected)
         print('Enabled features: ' + ', '.join(features))
+        if args.color_five_dir and 'color-five-ui' not in features:
+            parser.error('--color-five-dir requires color-five-ui')
         if args.card:
             kit = card.write_kit(args.source, selected, args.output, patch_only=args.patch_only,
-                                 rebuild_resident=args.patch_only, core_api=args.core_api, mods=mods)
+                                 rebuild_resident=args.patch_only, core_api=args.core_api, mods=mods,
+                                 color_five_dir=args.color_five_dir, menu_tab='color-five-ui' in features)
         else:
             report, metadata = build_to_files(args.source, selected, args.output, args.extracted_eg)
     except (ValueError, OSError) as error:

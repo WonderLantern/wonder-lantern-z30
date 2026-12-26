@@ -10,8 +10,8 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
-           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'color-five-ui', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm')
+           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'color-five-ui')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'color-five-ui', 'film-grain', 'date-stamp', 'portrait-ui',
@@ -53,6 +53,8 @@ def resolve_presets(preset='full'):
             features.add('gyro-evr')
         else:
             features.add(name)
+    if 'color-five-ui' in features:
+        features.update(('imenu-page2', 'photo-lut'))
     # A fixed NEF preset chosen with full replaces the menu that full brings.
     if 'nef-menu' not in selected and any(name in features for name in NEF_FIXED_FEATURES):
         features.discard('nef-menu')
@@ -73,12 +75,17 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False, fn_dial_log=False,
           oversampled_1080p=False, shot_timing=False, nlog_trial=None, cmos_window=None,
-          precapture_jpeg=None, live_photo=None, tcp_test=None):
+          precapture_jpeg=None, live_photo=None, tcp_test=None, color_five_dir=None):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
     # patcher preset; its tools still build it as a page of the menu framework.
     selected, features = resolve_presets(preset)
+    if 'color-five-ui' in features:
+        if not card or color_five_dir is None:
+            raise ValueError('color-five-ui requires --card and --color-five-dir pointing to a local Z30 folder')
+    elif color_five_dir is not None:
+        raise ValueError('--color-five-dir requires color-five-ui')
     research = precapture_jpeg or live_photo or cmos_window or oversampled_1080p
     if research or not (card and menu_tab and ready_banner):
         # The research builds bring one of these themselves, with its trace.
@@ -296,7 +303,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'imenu-page2' in features:
         # After the framework: its state block holds the page flag and the page-2 items.
         from .features.photo.imenu_page2 import add
-        add(plan)
+        add(plan, color_five_ui='color-five-ui' in features)
     if 'wifi-5ghz' in features:
         from .features.connect.wifi_5ghz import add
         add(plan)
@@ -319,7 +326,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add_color_badge(plan)
         if 'color-five-ui' in features:
             from .features.photo.color_five_ui import add as add_color_five_ui
-            add_color_five_ui(plan)
+            add_color_five_ui(plan, color_five_dir / 'NP3', color_five_dir / 'LUT')
         if shot_timing:
             from .features.photo import shot_timing as timing
             timing.add(plan)

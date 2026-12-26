@@ -324,7 +324,7 @@ def _check_capabilities(plan, resident):
 
 def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_banner=True, banner_debug=False,
                ptp_xfer=False, universal=False, core_api=False, slow_preview=False, oversampled_1080p=False,
-               shot_timing=False):
+               shot_timing=False, color_five_dir=None):
     """Link the preset at LINK_BASE, derive relocations, check them at a third base."""
     links = {}
     for base in (LINK_BASE,) + CHECK_BASES:
@@ -332,7 +332,7 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
                              menu_tab=menu_tab, build_tag=build_tag, resident_id=resident.identity,
                              ready_banner=ready_banner, banner_debug=banner_debug, ptp_xfer=ptp_xfer,
                              core_api=core_api, slow_preview=slow_preview, oversampled_1080p=oversampled_1080p,
-                             shot_timing=shot_timing)
+                             shot_timing=shot_timing, color_five_dir=color_five_dir)
         links[base] = plan
     first, second, third = (links[b] for b in (LINK_BASE,) + CHECK_BASES)
     patch, summary = link_plans(first, second, third, resident, universal)
@@ -1159,7 +1159,7 @@ def kit_outputs(folder, patch_only=False, loader_only=False, mods=(), fat32_comp
 
 def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, build_tag=None,
               ready_banner=True, banner_debug=False, loader_only=False, rebuild_resident=False,
-              ptp_xfer=False, overwrite=False, core_api=False, mods=(), fat32_compat=None):
+              ptp_xfer=False, overwrite=False, core_api=False, mods=(), fat32_compat=None, color_five_dir=None):
     """Write FOLDER/EG209020.BIN + .json + Z30/WL-LOADER.JSON (resident loader EG) and FOLDER/Z30/WL.PATCH.
 
     With patch_only only WL.PATCH is written, built for the resident EG already in
@@ -1221,7 +1221,7 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         patch, card_report = build_card(stock, preset, resident, menu_tab=menu_tab,
                                         build_tag=tag,
                                         ready_banner=ready_banner, banner_debug=banner_debug,
-                                        ptp_xfer=ptp_xfer, core_api=core_api)
+                                        ptp_xfer=ptp_xfer, core_api=core_api, color_five_dir=color_five_dir)
         blob = pack(patch)
         if mods:
             mod_set.check(mods, card_report['features'].get('core_api'), patch.edits)

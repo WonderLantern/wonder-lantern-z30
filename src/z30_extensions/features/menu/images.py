@@ -54,18 +54,25 @@ def install(plan):
     table = plan.alloc(entries)
     # A feature may remap IDs first (plan.image_remap: r0 = ID in, ID out; r1-r3 free).
     remap_fn = getattr(plan, 'image_remap', None)
-    stub_size = 144 if remap_fn else 128   # bypass stock IMAGE_CLAMP for registered extended IDs
+    stub_size = 112 if remap_fn else 96   # builds without a remap keep their layout
+    bypass = ''
+    bounds = getattr(plan, 'unclamped_image_range', None)
+    if bounds:
+        first, count = bounds
+        if first < FIRST_IMAGE or count <= 0 or first + count > FIRST_IMAGE + len(images):
+            raise ValueError('Invalid extended image range')
+        bypass = f'''ldr r1,[r5]; movw r3,#{first}; subs r0,r1,r3; cmp r0,#{count};
+                     blo clamped; mov r0,r5;'''
+        stub_size += 32
+    limit = f'cmp r0,#{len(images)}' if len(images) <= 255 else f'movw r3,#{len(images)}; cmp r0,r3'
     stub = plan.alloc(bytes(stub_size))
     remap = f'mov r0,r1; ldr.w r12,={remap_fn | 1}; blx r12; mov r1,r0;' if remap_fn else ''
     plan.put(stub, assemble(f'''
-        push {{r4,r5,r6,lr}}; mov r4,r1; mov r5,r0;
-        ldr r1,[r5]; movw r3,#{FIRST_IMAGE}; subs r0,r1,r3; blo clamp;
-        movw r3,#{len(images)}; cmp r0,r3; blo clamped;
-        clamp: mov r0,r5; movs r1,#0; ldr.w r12,={IMAGE_CLAMP | 1}; blx r12;
+        push {{r4,r5,r6,lr}}; mov r4,r1; mov r5,r0; {bypass} movs r1,#0;
+        ldr.w r12,={IMAGE_CLAMP | 1}; blx r12;
         clamped: ldr r1,[r5]; {remap}
         ldr r2,={RESOURCES}; ldr r2,[r2,#0x28];
-        movw r3,#{FIRST_IMAGE}; subs r0,r1,r3; blo lookup;
-        movw r3,#{len(images)}; cmp r0,r3; bhs lookup;
+        movw r3,#{FIRST_IMAGE}; subs r0,r1,r3; blo lookup; {limit}; bhs lookup;
         mov r1,r0; ldr r2,={table};
         lookup: add.w r1,r1,r1,lsl #2; add.w r2,r2,r1,lsl #2;
         ldrb r1,[r2]; strb r1,[r4]; ldrb r1,[r2,#1]; strb r1,[r4,#1];

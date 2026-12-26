@@ -34,6 +34,8 @@ You flash the loader firmware **once**. After that, every feature lives in `Z30/
 
 What each feature does, its limits, where it is in the menus and how far it is verified: **[Features and usage](docs/features.en.md)**.
 
+The [five-tile Cloud Color and Photo LUT picker](docs/color-five-ui.md) is an experimental card option. It requires a local recipe folder on the command line and is excluded from `full` by default.
+
 ## Quick start
 
 ### Stock firmware
