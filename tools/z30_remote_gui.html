@@ -104,12 +104,6 @@
   }
   .screen-empty.hidden { display: none; }
 
-  .toolbar {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-    margin-top: 12px;
-  }
-  .spacer { flex: 1; }
-
   button, a.btn {
     padding: 7px 13px;
     background: var(--surface-2);
@@ -228,19 +222,16 @@
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">相机画面</h2>
-          <span class="meta" id="canvas-meta"></span>
+          <div class="header-right">
+            <span class="meta" id="canvas-meta"></span>
+            <a class="btn ghost" id="btn-save" href="/api/frame.png?token=__TOKEN__" download="z30-ui.png" style="display:none">保存 PNG</a>
+          </div>
         </div>
         <div class="screen-box">
           <img id="lcd" alt="Nikon Z30">
           <div class="screen-empty" id="screen-empty">
             <button class="primary" id="btn-frame-empty">连接相机</button>
           </div>
-        </div>
-        <div class="toolbar">
-          <button class="primary" id="btn-frame">刷新</button>
-          <label class="switch"><input type="checkbox" id="chk-poll" checked> 自动刷新</label>
-          <div class="spacer"></div>
-          <a class="btn ghost" id="btn-save" href="/api/frame.png?token=__TOKEN__" download="z30-ui.png">保存 PNG</a>
         </div>
       </div>
 
@@ -280,9 +271,6 @@
               <button data-key="sub_right">副 ⟳ <kbd>.</kbd></button>
             </div>
           </div>
-        </div>
-        <div class="toolbar">
-          <label class="switch"><input type="checkbox" id="chk-auto-after" checked> 按键后自动刷屏</label>
         </div>
       </div>
 
@@ -420,6 +408,7 @@ function showFrame(url, ms) {
   img.dataset.url = url;
   img.classList.add('loaded');
   $('screen-empty').classList.add('hidden');
+  $('btn-save').style.display = '';
   $('canvas-meta').textContent = formatFps(ms);
 }
 
@@ -463,7 +452,7 @@ async function refreshFrame(quiet = false) {
     busy = false;
     const key = pendingKey;
     pendingKey = null;
-    if (key && ready && $('chk-poll').checked) await sendKey(key);
+    if (key && ready && !pollStopped) await sendKey(key);
   }
 }
 
@@ -475,7 +464,7 @@ async function refreshLog() {
     setStatus('日志已更新', 'ok');
     await refreshStatus();
   } catch (e) {
-    setStatus('读取失败：' + e.message, 'err');
+    setStatus(friendlyError(e.message), 'err');
   }
 }
 
@@ -512,7 +501,7 @@ async function pushWlPatch() {
     setStatus('推送完成，重启相机生效', 'ok');
     await refreshStatus();
   } catch (e) {
-    setStatus('推送失败：' + e.message, 'err');
+    setStatus('推送失败：' + friendlyError(e.message), 'err');
   } finally {
     btn.disabled = !selectedFile;
     schedulePoll();
@@ -525,9 +514,9 @@ function stopPoll() {
 
 function schedulePoll() {
   stopPoll();
-  if (pollStopped || !$('chk-poll').checked || $('btn-reconnect').disabled) return;
+  if (pollStopped || $('btn-reconnect').disabled) return;
   pollTimer = setTimeout(async () => {
-    if (!$('chk-poll').checked) return;
+    if (pollStopped) return;
     if (!busy) await refreshFrame(true);
     schedulePoll();
   }, ready ? 20 : 2500);
@@ -558,11 +547,9 @@ async function sendKey(action) {
     } else {
       setStatus(`已执行 ${data.action}`, 'ok');
     }
-    if ($('chk-auto-after').checked) {
-      await new Promise(r => setTimeout(r, 60));
-      busy = false;
-      await refreshFrame(true);
-    }
+    await new Promise(r => setTimeout(r, 60));
+    busy = false;
+    await refreshFrame(true);
   } catch (e) {
     setStatus(friendlyError(e.message), 'err');
   } finally {
@@ -612,7 +599,7 @@ autoLoad.onchange = async () => {
     setStatus(enabled ? '自动热加载已开启，点击连接相机即可使用' : '已取消自动热加载', 'ok');
   } catch (e) {
     autoLoad.checked = !enabled;
-    setStatus(e.message, 'err');
+    setStatus(friendlyError(e.message), 'err');
   } finally {
     autoLoad.disabled = false;
   }
@@ -628,7 +615,6 @@ dz.ondrop = e => {
   if (e.dataTransfer.files.length) selectPatchFile(e.dataTransfer.files[0]);
 };
 
-$('btn-frame').onclick = () => refreshFrame(false);
 $('btn-frame-empty').onclick = () => $('btn-reconnect').click();
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
@@ -688,12 +674,6 @@ $('btn-disconnect').onclick = async () => {
     setStatus('已断开相机连接', 'ok');
   } catch (e) {
     setStatus(friendlyError(e.message), 'err');
-  }
-};
-$('chk-poll').onchange = e => {
-  stopPoll();
-  if (e.target.checked) {
-    refreshFrame(true).then(schedulePoll);
   }
 };
 
