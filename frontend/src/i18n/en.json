@@ -231,6 +231,9 @@
   "snd_len_cap": "/ 1.08 s max",
   "snd_drag_hint": "Drag on the waveform to choose the part to keep",
   "snd_slot_hint": "The camera has 5 slots; after writing, pick one in Camera › Extensions › Shutter sound",
+  "snd_slots_hint": "Choose a shutter sound slot or the experimental half-press cue (off by default).",
+  "snd_half_hint": "Experimental, off by default. Plays once when the camera first focuses on a half press.",
+  "snd_slot_half": "Half press",
   "snd_slot_root": "Main shutter sound",
   "snd_slot_n": "Shutter sound {n}",
   "snd_slot_new": "To be written",
@@ -248,6 +251,15 @@
   "next_sound_local": [
     "Copy the file (with its SHUTTER folder) to the card root.",
     "Camera: Extensions › Shutter sound, pick the file and turn on silent photography."
+  ],
+  "next_sound_half": [
+    "On the camera, select HALF.WAV under Extensions › Shutter sound › Half press (Exp.).",
+    "In photo mode, half-press the shutter. The cue plays once when the camera first focuses. Release fully to rearm."
+  ],
+  "next_sound_half_local": [
+    "Copy SHUTTER/HALF.WAV to the card, keeping the SHUTTER folder.",
+    "On the camera, select HALF.WAV under Extensions › Shutter sound › Half press (Exp.).",
+    "In photo mode, half-press the shutter. The cue plays once when the camera first focuses. Release fully to rearm."
   ],
   "drive_custom": "Local folder",
   "settings": "Settings",

@@ -5,8 +5,8 @@
    exportSound 语义替代）：音频管线语义不变（示例或拖入音频 → 波形选区
    1.08 s 上限 → 渲染 8 kHz PCM 写入卡上快门声音槽位），版式按定稿原型
    重排为三段：上方两栏（制作卡：拖入区 / 波形 / 控制行；试听卡：试听 /
-   已选长度 / 示例），下方写入卡（位置行 + 五个位置格子 + 结果面板）。
-   页面常驻隐藏挂载；前台 + 版本就绪 + 有目标时自动检查五个位置的卡上
+   已选长度 / 示例），下方写入卡（位置行 + 位置格子 + 结果面板）。
+   页面常驻隐藏挂载；前台 + 版本就绪 + 有目标时自动检查各位置的卡上
    状态（inspect_sound_slots）并支持试听卡上已有声音（read_sound，与播放
    头音源分开），旧版后端没有这两个方法时自动降级，其余交互由用户事件
    驱动。 */
@@ -17,7 +17,7 @@ import { t, tl, useLang } from '../../i18n/i18n';
 import { joinPath, outputPath } from '../../state/target';
 import { setCustomFolder, targetStore, useTargetPage } from '../../state/targetStore';
 import { useStoreValue } from '../../state/store';
-import { useAppValue } from '../../state/appStore';
+import { appStore, useAppValue } from '../../state/appStore';
 import { AccessCallout } from '../../shared/AccessCallout';
 import { TargetCard } from '../../shared/TargetCard';
 import {
@@ -96,6 +96,10 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
   const bridge = props.bridge;
   const tgt = useStoreValue(targetStore, s => s);
   const vstat = useAppValue(s => s.vstat);
+  const info = useAppValue(s => s.info);
+  // 新版本先报告 ready，initial() 才会给出可用位置。等待期间不能把半按写到主快门声。
+  const ready = vstat.state === 'ready' && info !== null;
+  const supportsHalf = info?.half_sound_path === sndRel('half');
   const page = useTargetPage('sound');
   /** 当前目标目录：写入 / 检查 / 试读卡上声音都以它为准。 */
   const folder = outputPath(page.out);
@@ -105,9 +109,12 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [sel, setSel] = useState({ start: 0, end: 0 });
-  const [slot, setSlot] = useState<SoundSlotId>('root');
+  const [selected, setSlot] = useState<SoundSlotId>('root');
+  const slot = selected === 'half' && !supportsHalf ? 'root' : selected;
   const [saving, setSaving] = useState(false);
-  const [result, setResult] = useState<ApiReply | null>(null);
+  const [saved, setSaved] = useState<{
+    reply: ApiReply; slot: SoundSlotId; folder: string; version: typeof info; drivesEpoch: number;
+  } | null>(null);
   const [clipped, setClipped] = useState(false);
   const [gainDb, setGainDb] = useState(0);
   const [norm, setNorm] = useState(true);
@@ -254,27 +261,28 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
   useEffect(() => () => stopLatestRef.current(), []);
 
   // 换目标或换页（页面常驻隐藏挂载，切页不会卸载）→ 停掉卡上试听并清掉过期错误；
-  // 经 stopLatestRef 取最新闭包，effect 本身只在目标或页签变化时跑。
+  // 切换固件版本也会更换可用位置，不能继续播放旧版本的回复。
   useEffect(() => {
     stopLatestRef.current();
-  }, [tgt.page, folder]);
+  }, [tgt.page, folder, vstat]);
 
   /** 卡上位置检查的异步核心：回复落地时 ticket 过期或目标已换 → 丢弃；
    *  access 回复只记授权、位置表置空（未知，不冒充「空卡」）。 */
   const runCheck = useCallback(async (f: string, requestAccess: boolean, ticket: number): Promise<void> => {
     const r = await callApi('inspect_sound_slots', [f], requestAccess);
-    if (ticket !== checkTicket.current || outputPath(targetStore.getState().folders.sound) !== f) return;
+    if (ticket !== checkTicket.current || appStore.getState().info !== info
+      || outputPath(targetStore.getState().folders.sound) !== f) return;
     const denied = asRecord(r)?.status === 'access';
-    setCard({ folder: f, slots: denied ? [] : soundSlotsFromReply(r), access: denied ? r : null });
-  }, []);
+    setCard({ folder: f, slots: denied ? [] : soundSlotsFromReply(r, supportsHalf), access: denied ? r : null });
+  }, [info, supportsHalf]);
 
   useEffect(() => {
     // 进入页面（旧 switchTab）、版本就绪、换目标或换卡（drivesEpoch 变化）都
     // 补跑检查；页面常驻隐藏挂载，启动期方法集未就绪，首次进页才是首次检查。
-    if (tgt.page !== 'sound' || vstat.state !== 'ready') return;
+    if (tgt.page !== 'sound' || !ready) return;
     if (!folder || !canInspect) return;
     void runCheck(folder, false, ++checkTicket.current);
-  }, [tgt.page, vstat.state, folder, tgt.drivesEpoch, canInspect, runCheck]);
+  }, [tgt.page, ready, folder, tgt.drivesEpoch, canInspect, runCheck]);
 
   /** 试听卡上已有声音（格子内按钮）：读取 → 解码 → 播放；正在播放同一位置
    *  则停止。迟到回复（换目标 / 新试听开始）一律丢弃；读取失败给原因并重查
@@ -323,7 +331,7 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
   const loadAudio = async (arrayBuf: ArrayBuffer, audioName: string): Promise<void> => {
     stopPlayback();
     setError('');
-    setResult(null);
+    setSaved(null);
     try {
       const decoded = await getAudioCtx().decodeAudioData(arrayBuf.slice(0));
       if (!decoded || !decoded.length) throw new Error('Empty audio');
@@ -407,20 +415,30 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
   };
 
   const exportSound = async (overwrite: boolean): Promise<void> => {
-    if (!sndBuf || saving) return;
+    if (!sndBuf || saving || !folder || !ready) return;
+    // 渲染期间可能换卡或切换固件版本。覆盖确认和半按位置只对原目标有效。
+    const current = (): boolean => {
+      const st = targetStore.getState();
+      const app = appStore.getState();
+      return app.vstat === vstat && app.info === info && st.drivesEpoch === tgt.drivesEpoch
+        && outputPath(st.folders.sound) === folder;
+    };
     setSaving(true);
+    setSaved(null);
     let reply: ApiReply;
     try {
       const { int16, clipped: cl } = await renderPcm(sndBuf, { normalize: norm, fade, gainDb, selStart: sel.start, selEnd: sel.end });
+      if (!current()) return;
       setClipped(cl > 0);
-      const st = targetStore.getState();
-      const driveSelected = st.drives.some(d => d.path === st.folders.sound);
-      reply = await callApi('save_sound', [st.folders.sound, slot, bytesToB64(new Uint8Array(int16.buffer)), overwrite === true || driveSelected]);
+      const driveSelected = tgt.drives.some(d => d.path === page.out);
+      reply = await callApi('save_sound', [page.out, slot, bytesToB64(new Uint8Array(int16.buffer)), overwrite || driveSelected]);
     } catch (e) {
       reply = { ok: false, key: 'sound_failed', detail: String(e) };
+    } finally {
+      setSaving(false);
     }
-    setSaving(false);
-    setResult(reply);
+    if (!current()) return;
+    setSaved({ reply, slot, folder, version: info, drivesEpoch: tgt.drivesEpoch });
     const res = asSoundResult(reply);
     // 写入的目标就是当前目标 → 重查位置状态（格子从「本次写入」刷新为「已有」）；
     // 旧版后端没有检查方法，跳过这次注定失败的调用
@@ -497,10 +515,15 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
     dragRef.current.mode = null;
   };
 
+  const result = ready && saved?.slot === slot && saved.folder === folder && saved.version === info
+    && saved.drivesEpoch === tgt.drivesEpoch ? saved.reply : null;
   const res = asSoundResult(result);
-  const known = folder && card.folder === folder ? card : UNKNOWN_CARD;   // 换目标瞬间回到「未知」
+  const known = ready && folder && card.folder === folder ? card : UNKNOWN_CARD;   // 换目标瞬间回到「未知」
   const local = !tgt.drives.some(d => d.path === page.out);
-  const steps = tl(local ? 'next_sound_local' : 'next_sound');
+  const slotHint = supportsHalf ? 'snd_slots_hint' : 'snd_slot_hint';
+  const steps = slot === 'half'
+    ? tl(local ? 'next_sound_half_local' : 'next_sound_half')
+    : tl(local ? 'next_sound_local' : 'next_sound');
   const len = Math.min(MAX_SND_DUR, Math.max(0, sel.end - sel.start)).toFixed(2);
 
   return (
@@ -632,13 +655,13 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
             }}
           />
           {page.out ? <code className="snd-path" data-testid="sound-target-path">{joinPath(page.out, sndRel(slot))}</code> : null}
-          <span className="note">{t('snd_slot_hint')}</span>
+          <span className="note">{t(slot === 'half' ? 'snd_half_hint' : slotHint)}</span>
           <span className="sp" />
           <button
             type="button"
             className="go"
             data-testid="sound-write"
-            disabled={!sndBuf || saving || !page.out || !!known.access}
+            disabled={!sndBuf || saving || !folder || !!known.access || !ready}
             onClick={() => void exportSound(false)}
           >
             {saving ? (
@@ -657,8 +680,9 @@ export function ShutterSoundPage(props: ShutterSoundPageProps): JSX.Element {
         {tgt.drives.length === 0 ? <div className="faint">{t('no_card_tab')}</div> : null}
         <SndSlotTiles
           selected={slot}
+          supportsHalf={supportsHalf}
           busy={saving}
-          onSelect={setSlot}
+          onSelect={id => { setSlot(id); setSaved(null); }}
           slots={known.slots}
           canRead={has('read_sound')}
           playing={cardPlaying}

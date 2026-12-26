@@ -274,6 +274,44 @@ test('驱动轮询：gate 或方法表关闭时不查询；新盘出现时按页
   stopHeld();
 });
 
+test('首次轮询与 initial 的卡列表相同时保留写入目标和 drivesEpoch', async () => {
+  setMethods(['list_drives']);
+  applyInitial({ drives: [drive('S:\\')], outputs });
+  const list = vi.fn(async () => [drive('S:\\')]);
+  setBridgeForTesting(bridgeWith(list));
+  vi.useFakeTimers();
+  const stop = startPollDrives();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(targetStore.getState().folders.sound).toBe('S:\\');
+    expect(targetStore.getState().drivesEpoch).toBe(0);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+test('切换固件期间拔卡，initial 先于轮询清除已拔出的盘符，保留自选目录', async () => {
+  applyInitial({ drives: [drive('E:\\')], outputs });
+  setCustomFolder('lut', 'D:/mine');
+  applyInitial({ drives: [], outputs: { ...outputs, sound: 'D:/sound' } });
+  setMethods(['list_drives']);
+  setBridgeForTesting(bridgeWith(async () => []));
+  vi.useFakeTimers();
+  const stop = startPollDrives();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(targetStore.getState()).toMatchObject({
+      mode: null, path: '', card: null, cardBusy: false,
+      folders: { lut: 'D:/mine', sound: 'D:/sound', np3: outputs.np3 },
+    });
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
 test('驱动器集变化递增 drivesEpoch（页面据此补跑槽位检查）', async () => {
   setMethods(['list_drives']);
   let reply: unknown = [drive('E:\\')];

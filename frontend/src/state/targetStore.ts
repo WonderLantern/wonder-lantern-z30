@@ -75,11 +75,13 @@ function pageTarget(page: Page, st: TargetState): string {
  *  boot auto-select (a drive with loader info, else the only one) — the old
  *  boot2 target block. */
 export function applyInitial(info: { drives?: DriveInfo[]; outputs?: Outputs; source?: string }): void {
-  const st = targetStore.getState();
+  const previous = targetStore.getState();
   const drives = info.drives ?? [];
   const outputs: Outputs = { patch: '', loader: '', lut: '', sound: '', np3: '', ...(info.outputs ?? {}) };
-  if (st.mode) {
-    update({ drives, outputs, source: st.source || info.source || '' });
+  // A card can disappear while the selected version is loading.
+  const st = withDrives({ ...previous, outputs }, drives);
+  if (previous.mode) {
+    update({ ...st, source: st.source || info.source || '' });
     return;
   }
   const card = drives.find(d => d.has_loader_info) ?? (drives.length === 1 ? drives[0] : null);
@@ -203,8 +205,6 @@ export interface PollOptions {
   isUntouched?: () => boolean;
 }
 
-let lastDrivesKey = '';
-
 /** 2.5 s drive poll; returns a stop function for unmount (old pollDrives). */
 export function startPollDrives(opts: PollOptions = {}): () => void {
   let stopped = false;
@@ -213,9 +213,8 @@ export function startPollDrives(opts: PollOptions = {}): () => void {
     if ((!opts.gate || opts.gate()) && has('list_drives')) {
       const d = await callApi('list_drives');
       if (!stopped && Array.isArray(d)) {
-        const key = JSON.stringify(d);
-        if (key !== lastDrivesKey) {
-          lastDrivesKey = key;
+        // initial() 也会更新卡列表。首次轮询读到同一组卡时不能让正在写入的声音目标失效。
+        if (JSON.stringify(d) !== JSON.stringify(targetStore.getState().drives)) {
           applyDriveChanges(d as DriveInfo[], opts);
         }
       }
@@ -226,13 +225,11 @@ export function startPollDrives(opts: PollOptions = {}): () => void {
   return () => { stopped = true; };
 }
 
-function applyDriveChanges(d: DriveInfo[], opts: PollOptions): void {
-  const st = targetStore.getState();
+/** Drop removed targets before replacing the list, keeping custom folders. */
+function withDrives(st: TargetState, d: DriveInfo[]): TargetState {
   const before = st.drives.map(x => x.path);
   const gone = before.filter(p => !d.some(y => y.path === p));
-  const fresh = d.find(y => !before.includes(y.path));
-  // 仅在驱动器集实际变化时进入（lastDrivesKey 门控），此处计数即变化次数。
-  let next: TargetState = { ...st, drives: d, drivesEpoch: st.drivesEpoch + 1 };
+  let next = { ...st, drives: d };
   if (next.mode === 'drive' && !d.some(y => y.path === next.path)) {
     next = { ...next, mode: null, path: '', card: null, cardBusy: false };
     inspectTicket++;
@@ -244,7 +241,13 @@ function applyDriveChanges(d: DriveInfo[], opts: PollOptions): void {
       folders = { ...folders, [kind]: outputs[kind] };
     }
   }
-  next = { ...next, folders };
+  return { ...next, folders };
+}
+
+function applyDriveChanges(d: DriveInfo[], opts: PollOptions): void {
+  const st = targetStore.getState();
+  const fresh = d.find(y => !st.drives.some(x => x.path === y.path));
+  const next = withDrives({ ...st, drivesEpoch: st.drivesEpoch + 1 }, d);
   targetStore.setState(() => next);
   if (fresh && !next.mode && (next.page === 'build' || (opts.isUntouched?.() ?? true))) {
     selectDrive(fresh.path);

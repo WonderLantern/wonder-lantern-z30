@@ -140,6 +140,7 @@ function seedPage(drives: DriveInfo[], outputsSound: string, methods: string[] =
     ...initialAppState(),
     booted: true,
     vstat: { state: 'ready', sel: { kind: 'builtin', name: '' }, methods },
+    info: { presets: [], full: [], titles: {}, mods: [] },
     vers: VER,
   } as Partial<AppState>));
   targetStore.setState(() => ({ ...initialTargetState(), page: 'sound' }));
@@ -223,6 +224,7 @@ const FILL = [
 const EMPTY = ['root', '1', '2', '3', '4'].map(slot => ({ slot, exists: false }));
 /** 带卡上检查与试听两个新方法的方法表。 */
 const SND_NEW = [...SND_METHODS, 'inspect_sound_slots', 'read_sound'];
+const HALF_INFO = { presets: [], full: [], titles: {}, mods: [], half_sound_path: 'SHUTTER/HALF.WAV' };
 
 /** 位置格子 / 格内试听按钮 / inspect_sound_slots 调用计数的测试锚点。
  *  bridge.call 在 BuilderBridge 里是普通函数类型，取 mock 调用记录要断言一次。 */
@@ -260,6 +262,85 @@ test('导出成功显示 ✓ 完成与下一步骤列表（next_sound）', async
   expect(screen.queryByText('把文件复制到存储卡根目录（SHUTTER 文件夹一起）。')).toBeNull();
   expect(screen.getByText('SHUTTER.WAV · 1000 ms · 16000 B')).toBeTruthy();
   expect(calls.find(c => c[0] === 'save_sound')).toEqual(['save_sound', 'E:\\', 'root', expect.any(String), true]);
+});
+
+test('半按位置可独立试听和导出，本地步骤给出相机开关和复制路径', async () => {
+  const bridge = seedPage([], 'C:\\snd', SND_NEW);
+  appStore.setState(s => ({ ...s, info: HALF_INFO }));
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'inspect_sound_slots') return { sound_slots: [{ slot: 'half', exists: true, duration_ms: 420 }] };
+    if (method === 'read_sound' || method === 'example_sound') return exampleReply();
+    if (method === 'save_sound') return { ok: true, folder: 'C:\\snd', file: HALF_INFO.half_sound_path };
+    return null;
+  });
+  render(<ShutterSoundPage bridge={bridge} />);
+  expect(tile('root').getAttribute('aria-pressed')).toBe('true');
+  await waitFor(() => expect(tile('half').textContent).toContain('已有 · 0.4 s'));
+  fireEvent.click(cardListen('half'));
+  await waitFor(() => expect(within(tile('half')).getByText('停止')).toBeTruthy());
+  expect(tile('root').getAttribute('aria-pressed')).toBe('true');
+  expect(callLog(bridge).find(c => c[0] === 'read_sound')?.[1]).toEqual(['C:\\snd', 'half']);
+  await loadExample1();
+  fireEvent.keyDown(tile('half'), { key: 'Enter' });
+  expect(targetPath()).toBe('C:\\snd\\SHUTTER\\HALF.WAV');
+  fireEvent.click(write());
+  await waitFor(() => expect(screen.getByText('完成')).toBeTruthy());
+  expect(callLog(bridge).find(c => c[0] === 'save_sound')?.[1]).toEqual(['C:\\snd', 'half', expect.any(String), false]);
+  expect(screen.getByText(/SHUTTER\/HALF.WAV 按原路径/)).toBeTruthy();
+  expect(screen.getByText(/半按声音\(实验\)/)).toBeTruthy();
+  expect(screen.queryByText(/静音拍摄/)).toBeNull();
+});
+
+test('半按的覆盖确认不能用于全按位置，换回旧版本后不再提供半按位置', async () => {
+  const bridge = seedLocal();
+  appStore.setState(s => ({ ...s, info: HALF_INFO }));
+  bridge.call = vi.fn(async (method: string) => method === 'example_sound'
+    ? exampleReply() : { ok: false, key: 'sound_exists', detail: 'HALF.WAV' });
+  render(<ShutterSoundPage bridge={bridge} />);
+  await loadExample1();
+  fireEvent.click(tile('half'));
+  fireEvent.click(write());
+  await waitFor(() => expect(screen.getByText('覆盖已有文件')).toBeTruthy());
+  fireEvent.click(tile('2'));
+  expect(screen.queryByText('覆盖已有文件')).toBeNull();
+  fireEvent.click(tile('half'));
+  act(() => { appStore.setState(s => ({ ...s, info: { ...HALF_INFO, half_sound_path: 'SHUTTER/1.WAV' } })); });
+  expect(screen.queryByTestId('snd-tile-half')).toBeNull();
+  expect(tile('root').getAttribute('aria-pressed')).toBe('true');
+  expect(targetPath()).toBe('C:\\snd\\SHUTTER.WAV');
+});
+
+test('切换版本时 ready 早于 initial 回复，等待期间不能把半按音写入主快门声', async () => {
+  const bridge = seedSound();
+  appStore.setState(s => ({ ...s, info: HALF_INFO }));
+  bridge.call = vi.fn(async () => exampleReply());
+  render(<ShutterSoundPage bridge={bridge} />);
+  await loadExample1();
+  fireEvent.click(tile('half'));
+  act(() => { appStore.setState(s => ({ ...s, info: null, vstat: { ...s.vstat, state: 'ready' } })); });
+  expect(write().disabled).toBe(true);
+  fireEvent.click(write());
+  act(() => { appStore.setState(s => ({ ...s, info: { ...HALF_INFO } })); });
+  expect(tile('half').getAttribute('aria-pressed')).toBe('true');
+  expect(write().disabled).toBe(false);
+  expect(callLog(bridge).filter(c => c[0] === 'save_sound')).toHaveLength(0);
+});
+
+test('渲染半按音期间切换版本或目录不会把文件写入新目标', async () => {
+  const bridge = seedSound();
+  appStore.setState(s => ({ ...s, info: HALF_INFO }));
+  bridge.call = vi.fn(async () => exampleReply());
+  render(<ShutterSoundPage bridge={bridge} />);
+  await loadExample1();
+  fireEvent.click(tile('half'));
+  fireEvent.click(write());
+  act(() => { setCustomFolder('sound', 'C:\\snd'); });
+  await waitFor(() => expect(write().disabled).toBe(false));
+  fireEvent.click(write());
+  act(() => { appStore.setState(s => ({ ...s, info: null, vstat: { ...s.vstat, state: 'starting' } })); });
+  await waitFor(() => expect(screen.queryByText('导出中…')).toBeNull());
+  expect(write().disabled).toBe(true);
+  expect(callLog(bridge).filter(c => c[0] === 'save_sound')).toHaveLength(0);
 });
 
 test('save_sound 返回 sound_exists 时显示覆盖按钮', async () => {

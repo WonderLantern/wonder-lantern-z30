@@ -11,19 +11,18 @@ export const MAX_SND_DUR = 1.08;
 const SND_RATE = 8000;
 const MAX_SND_SAMPLES = 8640;
 
-export type SoundSlotId = 'root' | '1' | '2' | '3' | '4';
+const SHOT_SLOTS = ['root', '1', '2', '3', '4'] as const;
+const SOUND_SLOTS = [...SHOT_SLOTS, 'half'] as const;
+export type SoundSlotId = typeof SOUND_SLOTS[number];
 
-/** 五个声音槽位：id 与卡上文件名（旧 SOUND_SLOTS）。 */
-export const SOUND_SLOTS: readonly [SoundSlotId, string][] = [
-  ['root', 'SHUTTER.WAV'],
-  ['1', '1.WAV'],
-  ['2', '2.WAV'],
-  ['3', '3.WAV'],
-  ['4', '4.WAV'],
-];
+/** 老版本只认识五个全按位置。 */
+export function soundSlots(half = false): readonly SoundSlotId[] {
+  return half ? SOUND_SLOTS : SHOT_SLOTS;
+}
 
-/** 槽位在卡上的相对路径（旧 sndRel）：根目录 SHUTTER.WAV 或 SHUTTER/n.WAV。 */
+/** 相对路径由固定位置决定，不能用后端返回的任意路径。 */
 export function sndRel(slot: SoundSlotId): string {
+  if (slot === 'half') return 'SHUTTER/HALF.WAV';
   return slot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${slot}.WAV`;
 }
 
