@@ -285,27 +285,66 @@ class PtpIpClient:
 
 # --- High-level push / pull commands -----------------------------------------
 
+def push_bytes(client, target_name: str, data: bytes, chunk_size: int, *, progress=None) -> dict:
+    """Upload raw bytes to a whitelisted SD card target via 0x9FF2..0x9FF5."""
+    if target_name not in WRITE_MAP:
+        raise ValueError(f'Unsupported target: {target_name}')
+    if not data:
+        raise ValueError('Refusing to push empty payload')
+    target_id = WRITE_MAP[target_name]
+    crc = binascii.crc32(data) & 0xFFFFFFFF
+    code = client.no_data(px.OP_BEGIN, (target_id, len(data), crc))
+    if code != px.OK:
+        raise RuntimeError(f'BeginWrite failed: {code:#06x}')
+    offset = 0
+    try:
+        while offset < len(data):
+            part = data[offset:offset + chunk_size]
+            code = client.write_data(px.OP_CHUNK, (offset,), part)
+            if code != px.OK:
+                try:
+                    client.no_data(px.OP_ABORT)
+                except Exception:
+                    pass
+                raise RuntimeError(f'WriteChunk at offset {offset} failed: {code:#06x}')
+            offset += len(part)
+            if progress is not None:
+                progress(offset, len(data))
+    except RuntimeError:
+        raise
+    except Exception:
+        try:
+            client.no_data(px.OP_ABORT)
+        except Exception:
+            pass
+        raise
+    code = client.no_data(px.OP_COMMIT)
+    if code != px.OK:
+        raise RuntimeError(f'CommitWrite failed: {code:#06x}')
+    return {
+        'target': target_name,
+        'camera_path': px.WRITE_TARGETS[target_id][1],
+        'size': len(data),
+        'crc32': f'{crc:#010x}',
+    }
+
+
 def do_push(client, target_name, local_path: Path, chunk_size: int):
     target_id = WRITE_MAP[target_name]
     data = local_path.read_bytes()
     crc = binascii.crc32(data) & 0xFFFFFFFF
     print(f'Pushing {local_path} ({len(data)} bytes, CRC32 {crc:#010x}) -> {px.WRITE_TARGETS[target_id][1]} via {client.name}')
-    code = client.no_data(px.OP_BEGIN, (target_id, len(data), crc))
-    if code != px.OK:
-        sys.exit(f'BeginWrite failed: {code:#06x}')
-    offset = 0
-    while offset < len(data):
-        part = data[offset:offset + chunk_size]
-        code = client.write_data(px.OP_CHUNK, (offset,), part)
-        if code != px.OK:
-            client.no_data(px.OP_ABORT)
-            sys.exit(f'WriteChunk at offset {offset} failed: {code:#06x}')
-        offset += len(part)
-        print(f'  {offset}/{len(data)} bytes ({offset * 100 // len(data)}%)', end='\r', flush=True)
+    try:
+        push_bytes(
+            client,
+            target_name,
+            data,
+            chunk_size,
+            progress=lambda done, total: print(f'  {done}/{total} bytes ({done * 100 // total}%)', end='\r', flush=True),
+        )
+    except (RuntimeError, ValueError) as exc:
+        sys.exit(str(exc))
     print()
-    code = client.no_data(px.OP_COMMIT)
-    if code != px.OK:
-        sys.exit(f'CommitWrite failed: {code:#06x}')
     print('Commit OK! File atomically updated on SD card.')
 
 

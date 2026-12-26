@@ -1,0 +1,480 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+"""PTP session client, PNG encoder, and batch runner for Z30 remote debugging.
+
+Built on top of `tools/z30_ptp_xfer.py` (Windows WPD / macOS ImageCaptureCore /
+Wi-Fi PTP/IP) and `src/z30_extensions/features/research/ptp_remote.py` (0x9FFC).
+"""
+
+import binascii
+import os
+import re
+import struct
+import sys
+import threading
+import time
+import zlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(ROOT / 'src') not in sys.path:
+    sys.path.insert(0, str(ROOT / 'src'))
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from z30_extensions import card
+from z30_extensions.container import extract_eg
+from z30_extensions.features.card import debug_ptp as px
+from z30_extensions.features.research import ptp_remote as pr
+import z30_ptp_xfer as xfer
+
+# Stock Z30 C1.20 UI canvas & input ring addresses
+UI_CANVAS_PTR_ADDR = 0xC18200BC
+UI_WIDTH = 720
+UI_HEIGHT = 480
+UI_CANVAS_BYTES = UI_WIDTH * UI_HEIGHT * 4
+DDR_LO = 0xC0000000
+DDR_HI = 0xE0000000
+
+INPUT_RING_ADDR = 0xC2008EA0
+INPUT_RING_SLOTS = 16
+INPUT_RING_STRIDE = 0x190
+INPUT_RING_IDX_ADDR = 0xC182004C
+
+READ_MEM_CHUNK = 0x40000
+MAX_UPLOAD_BYTES = 16 * 1024 * 1024
+LOADER_OK = 1
+
+ACTION_META = {name: (idx + 1, kind) for idx, (name, kind, _off, _val, _act) in enumerate(pr.ACTIONS)}
+_RESIDENT_ID_RE = re.compile(r'\bR=([0-9A-Fa-f]{8})\b')
+_TRANSPORT_ERRORS = (OSError, EOFError, TimeoutError)
+
+
+def encode_rgba_png(rgba: bytes, width: int = UI_WIDTH, height: int = UI_HEIGHT) -> bytes:
+    """Encode packed RGBA8888 bytes into a valid PNG using Python stdlib only."""
+    expected = width * height * 4
+    if len(rgba) != expected:
+        raise ValueError(f'Expected {expected} RGBA bytes for {width}x{height}, got {len(rgba)}')
+
+    stride = width * 4
+    raw = bytearray((stride + 1) * height)
+    mv = memoryview(rgba)
+    dst = 0
+    for y in range(height):
+        raw[dst] = 0
+        raw[dst + 1 : dst + 1 + stride] = mv[y * stride : (y + 1) * stride]
+        dst += stride + 1
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = binascii.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack('>I', len(payload)) + tag + payload + struct.pack('>I', crc)
+
+    ihdr = struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(raw), level=1)
+    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', ihdr) + chunk(b'IDAT', idat) + chunk(b'IEND', b'')
+
+
+def parse_input_slot(raw: bytes) -> dict:
+    """Decode one 0x190-byte entry from the stock input ring at 0xC2008EA0."""
+    if len(raw) < 0x64:
+        raise ValueError(f'Input slot too short: {len(raw)} bytes')
+    (source,) = struct.unpack_from('<I', raw, 0x00)
+    groups = []
+    for g in range(4):
+        down, prev, changed, pressed, released = struct.unpack_from('<5I', raw, 0x04 + g * 0x14)
+        groups.append(
+            {
+                'group': g,
+                'down': down,
+                'prev': prev,
+                'changed': changed,
+                'pressed': pressed,
+                'released': released,
+            }
+        )
+    dials = list(struct.unpack_from('<4I', raw, 0x54))
+    return {'source': source, 'groups': groups, 'dials': dials}
+
+
+def format_input_diff(prev: dict | None, curr: dict) -> str:
+    """Format human-readable changes between two parsed input ring slots."""
+    parts = [f'src={curr["source"]:#010x}']
+    for g in range(4):
+        cg = curr['groups'][g]
+        pg = prev['groups'][g] if prev else None
+        if (pg is None and (cg['down'] or cg['changed'])) or (
+            pg is not None and (cg['down'] != pg['down'] or cg['changed'] != pg['changed'])
+        ):
+            parts.append(
+                f'g{g}(down={cg["down"]:#010x} chg={cg["changed"]:#010x} '
+                f'prs={cg["pressed"]:#010x} rel={cg["released"]:#010x})'
+            )
+    if prev is None or curr['dials'] != prev['dials'] or any(curr['dials']):
+        parts.append('dials=[' + ', '.join(f'{v:#010x}' for v in curr['dials']) + ']')
+    return '  '.join(parts)
+
+
+def parse_resident_id_from_log(log_text: str) -> int | None:
+    """Extract resident loader ID (`R=6926A9DF`) from the latest entry in WL.LOG."""
+    matches = _RESIDENT_ID_RE.findall(log_text or '')
+    if not matches:
+        return None
+    return int(matches[-1], 16)
+
+
+def find_stock_source(explicit: Path | None = None) -> Path:
+    """Locate stock Z_30_0120.bin via explicit path, Z30_FIRMWARE env, or repo root."""
+    if explicit is not None:
+        if not explicit.is_file():
+            raise FileNotFoundError(f'Stock firmware not found: {explicit}')
+        return explicit
+    env_path = os.environ.get('Z30_FIRMWARE')
+    if env_path:
+        candidate = Path(env_path)
+        if candidate.is_file():
+            return candidate
+        raise FileNotFoundError(f'Z30_FIRMWARE points to missing file: {candidate}')
+    default_path = ROOT / 'Z_30_0120.bin'
+    if default_path.is_file():
+        return default_path
+    raise FileNotFoundError(
+        f'Stock firmware Z_30_0120.bin not found at {default_path} (pass --source or set Z30_FIRMWARE)'
+    )
+
+
+def validate_wlcp_payload(data: bytes) -> dict:
+    """Verify a WLCP card patch container before writing it to the camera."""
+    try:
+        parsed = card.parse(data)
+    except Exception as exc:
+        raise ValueError(f'Invalid WL.PATCH container: {exc}') from None
+    return {
+        'resident_id': f'{parsed.resident_id:#010x}',
+        'tail_bytes': len(parsed.tail),
+        'edits': len(parsed.edits),
+    }
+
+
+def parse_script(spec: str) -> list[tuple]:
+    """Validate and parse a full `--script` specification before executing any step."""
+    raw_steps = [s.strip() for s in spec.split(',') if s.strip()]
+    if not raw_steps:
+        raise ValueError('Empty --script specification')
+    parsed = []
+    for raw in raw_steps:
+        if raw == 'enable':
+            parsed.append(('enable', None, raw))
+        elif raw == 'log':
+            parsed.append(('log', None, raw))
+        elif raw.startswith('wait:'):
+            try:
+                ms = int(raw.split(':', 1)[1])
+            except ValueError:
+                raise ValueError(f'Invalid wait duration: {raw!r}') from None
+            if ms < 0 or ms > 30000:
+                raise ValueError(f'wait ms out of range (0..30000): {ms}')
+            parsed.append(('wait', ms, raw))
+        elif raw.startswith('shot:'):
+            path_str = raw.split(':', 1)[1].strip()
+            if not path_str:
+                raise ValueError(f'Missing screenshot path in step: {raw!r}')
+            parsed.append(('shot', Path(path_str).expanduser(), raw))
+        else:
+            action = raw.split(':', 1)[1] if raw.startswith('key:') else raw
+            if action not in ACTION_META:
+                raise ValueError(f'Unknown script step or action: {raw!r}')
+            parsed.append(('key', action, raw))
+    return parsed
+
+
+class RemoteSession:
+    """Thread-safe wrapper over a single Z30 PTP transport client."""
+
+    def __init__(
+        self,
+        *,
+        ip: str | None = None,
+        port: int = 15740,
+        match: str = 'Z 30',
+        chunk_size: int = 256 * 1024,
+        source: Path | None = None,
+        resident_id: int | None = None,
+        client=None,
+    ):
+        self.ip = ip
+        self.port = port
+        self.match = match
+        self.chunk_size = chunk_size
+        self.source = source
+        self.resident_id = resident_id
+        self._lock = threading.Lock()
+        self._client = client
+        self._seq = (int(time.time()) & 0xFFFF) or 1
+        self._remote_pat_cache: dict[int, tuple[bytes, str]] = {}
+
+    def _ensure_client_unlocked(self):
+        if self._client is None:
+            try:
+                if self.ip:
+                    self._client = xfer.PtpIpClient(self.ip, self.port)
+                else:
+                    self._client = xfer.open_usb_client(self.match)
+            except SystemExit as exc:
+                raise RuntimeError(str(exc) or 'Unable to connect to Nikon Z30') from None
+        return self._client
+
+    def close(self):
+        with self._lock:
+            self._close_unlocked()
+
+    def _close_unlocked(self):
+        if self._client is not None:
+            try:
+                if hasattr(self._client, 'close'):
+                    self._client.close()
+            finally:
+                self._client = None
+
+    def reconnect(self) -> str:
+        with self._lock:
+            self._close_unlocked()
+            client = self._ensure_client_unlocked()
+            return getattr(client, 'name', 'Z30')
+
+    def transport_name(self) -> str:
+        with self._lock:
+            if self._client is None:
+                return '未连接'
+            return getattr(self._client, 'name', 'Z30')
+
+    def _run_io(self, fn):
+        """Execute a camera I/O callable under lock, dropping the client on transport errors."""
+        try:
+            return fn()
+        except _TRANSPORT_ERRORS:
+            self._close_unlocked()
+            raise
+
+    def read_mem(self, address: int, length: int) -> bytes:
+        with self._lock:
+            return self._run_io(lambda: self._read_mem_unlocked(address, length))
+
+    def _read_mem_unlocked(self, address: int, length: int) -> bytes:
+        client = self._ensure_client_unlocked()
+        out = bytearray()
+        while len(out) < length:
+            want = min(READ_MEM_CHUNK, length - len(out))
+            code, part = client.read_data(px.OP_READMEM, (address + len(out), want))
+            if code != px.OK:
+                hint = ' (verify A:\\Z30\\WL.DEV and Resident Loader 2.5+)' if code == px.GENERAL_ERROR else ''
+                raise RuntimeError(f'ReadMem {address + len(out):#010x} failed: {code:#06x}{hint}')
+            if not part:
+                raise RuntimeError(f'ReadMem returned 0 bytes at {address + len(out):#010x}')
+            out.extend(part)
+        return bytes(out)
+
+    def capture_screen_png(self) -> tuple[bytes, int]:
+        with self._lock:
+
+            def _do():
+                raw_ptr = self._read_mem_unlocked(UI_CANVAS_PTR_ADDR, 4)
+                (ptr,) = struct.unpack('<I', raw_ptr)
+                if ptr < DDR_LO or ptr > DDR_HI - UI_CANVAS_BYTES or (ptr % 4) != 0:
+                    raise RuntimeError(f'Invalid UI canvas pointer: {ptr:#010x}')
+                rgba = self._read_mem_unlocked(ptr, UI_CANVAS_BYTES)
+                return rgba, ptr
+
+            rgba, ptr = self._run_io(_do)
+        return encode_rgba_png(rgba), ptr
+
+    def _read_wl_log_unlocked(self, max_bytes: int = 16384) -> str:
+        client = self._ensure_client_unlocked()
+        file_id = xfer.READ_MAP['wl-log']
+        buf = bytearray()
+        offset = 0
+        while offset < max_bytes:
+            want = min(4096, max_bytes - offset)
+            code, part = client.read_data(px.OP_READ, (file_id, offset, want))
+            if code != px.OK:
+                raise RuntimeError(f'ReadFile(wl-log) failed: {code:#06x}')
+            if not part:
+                break
+            buf.extend(part)
+            offset += len(part)
+            if len(part) < want:
+                break
+        return bytes(buf).decode('utf-8', 'replace')
+
+    def read_wl_log(self, max_bytes: int = 16384) -> str:
+        with self._lock:
+            return self._run_io(lambda: self._read_wl_log_unlocked(max_bytes))
+
+    def _push_bytes_unlocked(self, target_name: str, data: bytes) -> dict:
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise ValueError(f'Payload exceeds {MAX_UPLOAD_BYTES} bytes')
+        client = self._ensure_client_unlocked()
+        return xfer.push_bytes(client, target_name, data, self.chunk_size)
+
+    def push_bytes(self, target_name: str, data: bytes) -> dict:
+        with self._lock:
+            return self._run_io(lambda: self._push_bytes_unlocked(target_name, data))
+
+    def _load_test_patch_unlocked(self) -> dict:
+        client = self._ensure_client_unlocked()
+        code, payload = client.read_data(px.OP_LOADPAT)
+        if code != px.OK:
+            hint = ' (verify A:\\Z30\\WL.DEV)' if code == px.GENERAL_ERROR else ''
+            raise RuntimeError(f'LoadPatch(0x9FF9) failed: {code:#06x}{hint}')
+        if len(payload) < 20:
+            raise RuntimeError(f'LoadPatch returned {len(payload)} bytes (expected 20)')
+        status, tail_base, tail_size, edits, detail = struct.unpack_from('<5I', payload, 0)
+        info = {
+            'status': status,
+            'status_hex': f'{status:#04x}',
+            'tail_base': f'{tail_base:#010x}',
+            'tail_size': tail_size,
+            'edits': edits,
+            'detail': f'{detail:#010x}',
+        }
+        if status != LOADER_OK:
+            raise RuntimeError(f'Loader rejected TEST.PAT: status={status:#04x}, detail={detail:#010x}')
+        return info
+
+    def load_test_patch(self) -> dict:
+        with self._lock:
+            return self._run_io(self._load_test_patch_unlocked)
+
+    def read_latest_input(self) -> tuple[int, dict]:
+        with self._lock:
+
+            def _do():
+                idx_bytes = self._read_mem_unlocked(INPUT_RING_IDX_ADDR, 4)
+                write_idx = idx_bytes[0] % INPUT_RING_SLOTS
+                latest_idx = (write_idx - 1) % INPUT_RING_SLOTS
+                slot_raw = self._read_mem_unlocked(
+                    INPUT_RING_ADDR + latest_idx * INPUT_RING_STRIDE,
+                    0x64,
+                )
+                return latest_idx, parse_input_slot(slot_raw)
+
+            return self._run_io(_do)
+
+    def send_remote_action(self, action_name: str) -> dict:
+        if action_name not in ACTION_META:
+            raise ValueError(f'Unknown remote action: {action_name!r}')
+        action_id, kind = ACTION_META[action_name]
+        expected_bits = 3 if kind == pr.KIND_BUTTON else 1
+        with self._lock:
+
+            def _do():
+                self._seq = ((self._seq + 1) & 0xFFFFFFFF) or 1
+                seq = self._seq
+                client = self._ensure_client_unlocked()
+                code, payload = client.read_data(pr.OP_REMOTE_INPUT, (seq, action_id))
+                if code == 0x2005:
+                    raise RuntimeError('Remote module not loaded (0x9FFC unsupported): enable remote first')
+                if code != px.OK:
+                    hint = ' (verify A:\\Z30\\WL.DEV)' if code == px.GENERAL_ERROR else ''
+                    raise RuntimeError(f'RemoteInput({action_name}) failed: {code:#06x}{hint}')
+                if len(payload) < 8:
+                    raise RuntimeError(f'RemoteInput returned {len(payload)} bytes (expected 8)')
+                result, synth_bits = struct.unpack_from('<2I', payload, 0)
+                if result == pr.RESULT_DUPLICATE:
+                    return {
+                        'action': action_name,
+                        'action_id': action_id,
+                        'seq': seq,
+                        'result': result,
+                        'synth_bits': synth_bits,
+                        'duplicate': True,
+                    }
+                if result != pr.RESULT_APPLIED:
+                    raise RuntimeError(
+                        f'RemoteInput({action_name}) returned unexpected result={result}, synth_bits={synth_bits}'
+                    )
+                if synth_bits != expected_bits:
+                    raise RuntimeError(
+                        f'RemoteInput({action_name}) incomplete: synth_bits={synth_bits} (expected {expected_bits})'
+                    )
+                return {
+                    'action': action_name,
+                    'action_id': action_id,
+                    'seq': seq,
+                    'result': result,
+                    'synth_bits': synth_bits,
+                    'duplicate': False,
+                }
+
+            return self._run_io(_do)
+
+    def enable_remote(self) -> dict:
+        """Atomically detect resident ID, build TEST.PAT in memory, push, and hot-load."""
+        with self._lock:
+
+            def _do():
+                res_id = self.resident_id
+                if res_id is None:
+                    log_text = self._read_wl_log_unlocked()
+                    res_id = parse_resident_id_from_log(log_text)
+                    if res_id is None:
+                        raise RuntimeError('Could not parse resident ID (R=xxxxxxxx) from WL.LOG; pass --resident-id')
+
+                cached = self._remote_pat_cache.get(res_id)
+                if cached is not None:
+                    blob, src_label = cached
+                    from_cache = True
+                else:
+                    src_path = find_stock_source(self.source)
+                    eg = extract_eg(src_path.read_bytes())
+                    blob = pr.build_patch_bytes(eg, res_id)
+                    src_label = str(src_path)
+                    self._remote_pat_cache[res_id] = (blob, src_label)
+                    from_cache = False
+
+                push_info = self._push_bytes_unlocked('test-pat', blob)
+                load_info = self._load_test_patch_unlocked()
+                return {
+                    'resident_id': f'{res_id:#010x}',
+                    'source': src_label,
+                    'cached': from_cache,
+                    'push': push_info,
+                    'load_patch': load_info,
+                }
+
+            return self._run_io(_do)
+
+
+def run_script(session: RemoteSession, spec: str) -> list[dict]:
+    """Validate all steps first, then execute them sequentially in one PTP session."""
+    plan = parse_script(spec)
+    results = []
+    for kind, arg, raw in plan:
+        if kind == 'enable':
+            results.append({'step': raw, 'result': session.enable_remote()})
+        elif kind == 'log':
+            results.append({'step': raw, 'text': session.read_wl_log()})
+        elif kind == 'wait':
+            time.sleep(arg / 1000.0)
+            results.append({'step': raw, 'waited_ms': arg})
+        elif kind == 'shot':
+            arg.parent.mkdir(parents=True, exist_ok=True)
+            t0 = time.monotonic()
+            png, ptr = session.capture_screen_png()
+            arg.write_bytes(png)
+            results.append(
+                {
+                    'step': raw,
+                    'path': str(arg),
+                    'bytes': len(png),
+                    'canvas_ptr': f'{ptr:#010x}',
+                    'elapsed_ms': int((time.monotonic() - t0) * 1000),
+                }
+            )
+        elif kind == 'key':
+            res = session.send_remote_action(arg)
+            if res.get('duplicate'):
+                raise RuntimeError(f'RemoteInput({arg}) reported duplicate seq={res["seq"]}')
+            results.append({'step': raw, 'result': res})
+    return results

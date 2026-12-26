@@ -1,25 +1,34 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-"""USB/Wi-Fi PTP command 0x9FFC RemoteInput(seq, action_id): safe menu remote control.
+"""USB/Wi-Fi PTP command 0x9FFC RemoteInput(seq, action_id): menu remote control.
 
-Designed primarily as a standalone hot-loadable TEST.PAT (loaded via resident
-0x9FF9 LoadPatch without touching WL.PATCH or the resident firmware; cleared
-automatically on camera reboot). Chains onto DEBUG_STATE_CELL + 0x60 so it
-coexists with Core API (0x9FFA) and ReadNamed (0x9FFB).
+Intended as a standalone hot-loadable TEST.PAT (loaded via resident 0x9FF9
+LoadPatch without modifying WL.PATCH or the resident firmware). Chains onto
+DEBUG_STATE_CELL + 0x60 so it can coexist with Core API (0x9FFA) and ReadNamed
+(0x9FFB).
 
-Safety guarantees:
-  - Gated by A:\\Z30\\WL.DEV on the SD card (returns 0x2002 without it).
-  - Hard-coded whitelist of 11 navigation actions (D-pad, OK, Back/i, Menu,
-    Main Dial, Sub Dial). Shutter, Record, Delete, Format are never permitted.
-  - Sequence deduplication: repeating the last non-zero `seq` is a no-op
-    (returns result=2) so USB retries cannot double-press OK.
-  - Button taps always emit a matched Press + Release pair through the stock
-    input ring writer 0x102F0D14 + notifier 0x102F1844, preserving the real
-    input source (0xC1818814) and currently held switches (e.g. 0x200).
+Implemented restrictions:
+  - Gated by A:\\Z30\\WL.DEV on the SD card (returns 0x2002 when absent).
+  - Restricts direct action IDs to 11 navigation inputs (D-pad, OK, Back/i,
+    Menu, Main Dial, Sub Dial); shutter, record, delete, and format switches
+    are not in the action table. (Note: sending OK in a destructive menu
+    context is still controlled by the caller.)
+  - Sequence deduplication: repeating the last non-zero `seq` skips injection
+    and returns result=2 so retries do not re-trigger the same step.
+  - Button actions attempt a Press + Release pair through stock 0x102F0D14,
+    0x102F1844, and UI wakeup 0x1046283C / 0x10462894(handle, 2), returning a
+    bitmask (`synth_bits`: bit 0 = press/dial, bit 1 = release) so callers can
+    detect incomplete delivery.
+  - On reboot, the in-RAM module is cleared automatically; A:\\Z30\\TEST.PAT
+    remains on the SD card until overwritten or deleted, and is not auto-loaded
+    at boot.
 
-All 11 action encodings were verified offline against the stock Z30 C1.20
-switch table (0x107267CC), decoder (0x102F0E38), and UI event table (0x1073B400).
+Verification status:
+  - Offline (Unicorn): all 11 actions verified against stock Z30 C1.20 switch
+    table (0x107267CC), decoder (0x102F0E38), and UI event table (0x1073B400).
+  - Hardware (Z30 C1.20, Resident Loader 2.5): hot-load, MENU toggle, D-pad
+    navigation, and i-menu open/navigate/close verified via macOS USB.
 """
 
 import struct
@@ -49,17 +58,17 @@ KIND_DIAL = 1
 # Whitelisted navigation actions:
 #   action_id (1-based) -> (name, kind, msg_offset, mask_or_delta, stock_action_code)
 ACTIONS = (
-    ('up',         KIND_BUTTON, 0x04, 0x00000020, 0x04),
-    ('down',       KIND_BUTTON, 0x04, 0x00000010, 0x05),
-    ('left',       KIND_BUTTON, 0x04, 0x00000040, 0x03),
-    ('right',      KIND_BUTTON, 0x04, 0x00000080, 0x02),
-    ('ok',         KIND_BUTTON, 0x18, 0x00000001, 0x1B),
-    ('back',       KIND_BUTTON, 0x18, 0x00000400, 0x1F),
-    ('menu',       KIND_BUTTON, 0x18, 0x00008000, 0x1C),
-    ('main_left',  KIND_DIAL,   0x54, 0xFFFFFFFF, 0x45),
-    ('main_right', KIND_DIAL,   0x54, 0x00000001, 0x46),
-    ('sub_left',   KIND_DIAL,   0x58, 0xFFFFFFFF, 0x47),
-    ('sub_right',  KIND_DIAL,   0x58, 0x00000001, 0x48),
+    ('up', KIND_BUTTON, 0x04, 0x00000020, 0x04),
+    ('down', KIND_BUTTON, 0x04, 0x00000010, 0x05),
+    ('left', KIND_BUTTON, 0x04, 0x00000040, 0x03),
+    ('right', KIND_BUTTON, 0x04, 0x00000080, 0x02),
+    ('ok', KIND_BUTTON, 0x18, 0x00000001, 0x1B),
+    ('back', KIND_BUTTON, 0x18, 0x00000400, 0x1F),
+    ('menu', KIND_BUTTON, 0x18, 0x00008000, 0x1C),
+    ('main_left', KIND_DIAL, 0x54, 0xFFFFFFFF, 0x45),
+    ('main_right', KIND_DIAL, 0x54, 0x00000001, 0x46),
+    ('sub_left', KIND_DIAL, 0x58, 0xFFFFFFFF, 0x47),
+    ('sub_right', KIND_DIAL, 0x58, 0x00000001, 0x48),
 )
 
 ACTION_IDS = {name: idx + 1 for idx, (name, *_rest) in enumerate(ACTIONS)}
@@ -79,30 +88,35 @@ SIZES = dict(
 def add(plan):
     """Install 0x9FFC RemoteInput into a card patch plan (0 ROM edits)."""
     dev_path_addr = plan.alloc(px.DEV_PATH)
-    action_tbl = plan.alloc(b''.join(
-        struct.pack('<3I', kind, offset, value)
-        for _name, kind, offset, value, _act in ACTIONS
-    ))
+    action_tbl = plan.alloc(
+        b''.join(struct.pack('<3I', kind, offset, value) for _name, kind, offset, value, _act in ACTIONS)
+    )
     # Runtime cells in tail: [0]=prev_ext_handler, [4]=last_seq
     rt_cells = plan.alloc(bytes(8))
     msg_buf = plan.alloc(bytes(INPUT_RING_STRIDE))
     f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
 
-    record = plan.alloc(struct.pack(
-        '<7I', OP_REMOTE_INPUT, 1, 0, 0,
-        f['remote_input'] | 1, f['idle'] | 1, f['idle'] | 1,
-    ))
+    record = plan.alloc(
+        struct.pack(
+            '<7I',
+            OP_REMOTE_INPUT,
+            1,
+            0,
+            0,
+            f['remote_input'] | 1,
+            f['idle'] | 1,
+            f['idle'] | 1,
+        )
+    )
     fallback_state = plan.alloc(
-        bytes(px.S_EXT_HANDLER)
-        + struct.pack('<I', f['handler'] | 1)
-        + bytes(px.STATE_BYTES - px.S_EXT_HANDLER - 4)
+        bytes(px.S_EXT_HANDLER) + struct.pack('<I', f['handler'] | 1) + bytes(px.STATE_BYTES - px.S_EXT_HANDLER - 4)
     )
 
     codes = {}
     codes['idle'] = 'movs r0,#0; bx lr;'
 
     # ptp_ext_handler(r0 = opcode) -> record* or chains to previous handler
-    codes['handler'] = f'''
+    codes['handler'] = f"""
         movw r1,#{OP_REMOTE_INPUT}; cmp r0,r1; bne h_chain;
         {c('r0', record)} bx lr;
     h_chain:
@@ -110,10 +124,10 @@ def add(plan):
         bx r2;
     h_none:
         movs r0,#0; bx lr;
-    '''
+    """
 
     # on_load() -> 1: chain onto DEBUG_STATE_CELL + 0x60 without clobbering existing handlers
-    codes['install'] = f'''
+    codes['install'] = f"""
         {c('r0', px.DEBUG_STATE_CELL)} ldr r1,[r0]; cmp r1,#0; bne ins_have;
         {c('r1', fallback_state)} str r1,[r0];
         movs r0,#1; bx lr;
@@ -124,10 +138,10 @@ def add(plan):
         str r3,[r1,#{px.S_EXT_HANDLER}];
     ins_done:
         movs r0,#1; bx lr;
-    '''
+    """
 
     # Return r0 = 1 if A:\Z30\WL.DEV exists on the SD card, else 0.
-    codes['check_dev'] = f'''
+    codes['check_dev'] = f"""
         push {{r4,lr}}; sub sp,#48;
         mov r0,sp; movs r1,#48; {n(cl.MEMSET)} mvn r0,#0; str r0,[sp,#8];
         mov r0,sp; {c('r1', dev_path_addr)} {n(cl.SET_PATH)}
@@ -139,10 +153,10 @@ def add(plan):
         mov r0,sp; {n(cl.CLOSE)} movs r0,#1;
     cd_done:
         add sp,#48; pop {{r4,pc}};
-    '''
+    """
 
     # 0x9FFC RemoteInput(seq, action_id) -> sends 8 bytes {u32 result, u32 synth_bits}
-    codes['remote_input'] = f'''
+    codes['remote_input'] = f"""
         push {{r4-r10,lr}}; sub sp,#8; mov r4,r1;
         {n(f['check_dev'])} cmp r0,#1; bne ri_denied;
         ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#2; blo ri_bad;
@@ -245,14 +259,10 @@ def add(plan):
     ri_resp:
         movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(px.RESPOND)}
         movs r0,#0; add sp,#8; pop {{r4-r10,pc}};
-    '''
+    """
 
     for name, src in codes.items():
-        clean = '\n'.join(
-            line.split('//', 1)[0].strip()
-            for line in src.splitlines()
-            if line.split('//', 1)[0].strip()
-        )
+        clean = '\n'.join(line.split('//', 1)[0].strip() for line in src.splitlines() if line.split('//', 1)[0].strip())
         plan.put(f[name], assemble(clean, f[name], SIZES[name]))
 
     plan.on_load(f['install'])
@@ -269,6 +279,37 @@ def add(plan):
     return info
 
 
+def minimal_resident(resident_id: int, eg_bytes: bytes):
+    """Construct a minimal Resident descriptor for building a 0-edit TEST.PAT.
+
+    Only intended for standalone TEST.PAT builds targeting Resident Loader 2.5+
+    when the original EG209020.json build report is unavailable.
+    """
+    from ..menu import cjk_fonts
+    from ...platform.fonts import CJK_FONTS
+
+    return card.Resident(
+        identity=resident_id & 0xFFFFFFFF,
+        image=eg_bytes,
+        symbols={},
+        capabilities={
+            'format': card.FORMAT,
+            'sections': list(card.card_loader.SECTIONS),
+            'code': [hex(card.BASE), hex(card.DRAM_END)],
+            'ram': [hex(card.RAM_LO), hex(card.RAM_HI)],
+            'init_abi': 1,
+            'glyphs': {str(f): ''.join(sorted(cjk_fonts.label_chars(f))) for f in CJK_FONTS},
+        },
+        report={},
+    )
+
+
 def build_patch(source, resident):
     """Build a standalone hot-loadable TEST.PAT (0 ROM edits) for `resident`."""
     return card.link_standalone(source, resident, add, 'ptp_remote')[0]
+
+
+def build_patch_bytes(eg_bytes: bytes, resident_id: int) -> bytes:
+    """Link and pack a standalone TEST.PAT for `resident_id` from decoded EG bytes."""
+    resident = minimal_resident(resident_id, eg_bytes)
+    return card.pack(build_patch(eg_bytes, resident))

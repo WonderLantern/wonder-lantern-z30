@@ -3,6 +3,7 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn offline tests for ptp_remote (0x9FFC) against stock Z30 C1.20 decoder."""
 
+import os
 import struct
 import sys
 import unittest
@@ -27,20 +28,13 @@ from z30_extensions import card
 from z30_extensions.container import extract_eg
 from z30_extensions.features.card import debug_ptp as px, loader as cl
 from z30_extensions.features.research import ptp_remote as pr
-from build_ptp_remote import _minimal_resident
 
-STOCK_BIN_CANDIDATES = (
-    ROOT.parent / 'WonderLanternZ30' / 'Z_30_0120.bin',
-    ROOT / 'Z_30_0120.bin',
-)
+SOURCE = Path(os.environ['Z30_FIRMWARE']) if os.environ.get('Z30_FIRMWARE') else ROOT / 'Z_30_0120.bin'
 STOCK_DECODER = 0x102F0E38
 
 
 def _find_stock_bin() -> Path | None:
-    for p in STOCK_BIN_CANDIDATES:
-        if p.is_file():
-            return p
-    return None
+    return SOURCE if SOURCE.is_file() else None
 
 
 def _relocate_tail(patch, base: int) -> bytes:
@@ -49,7 +43,7 @@ def _relocate_tail(patch, base: int) -> bytes:
     delta = (base - patch.link_base) & 0xFFFFFFFF
     for off, kind in patch.relocs:
         if kind == card.ABS32:
-            val, = struct.unpack_from('<I', buf, off)
+            (val,) = struct.unpack_from('<I', buf, off)
             struct.pack_into('<I', buf, off, (val + delta) & 0xFFFFFFFF)
         elif kind == card.MOVT:
             hw1, hw2 = struct.unpack_from('<HH', buf, off)
@@ -74,7 +68,7 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         if stock_path is None:
             raise unittest.SkipTest('Z_30_0120.bin not found locally')
         cls.eg_bytes = extract_eg(stock_path.read_bytes())
-        cls.resident = _minimal_resident(0x6926A9DF, cls.eg_bytes)
+        cls.resident = pr.minimal_resident(0x6926A9DF, cls.eg_bytes)
         cls.patch = pr.build_patch(cls.eg_bytes, cls.resident)
         cls.blob = card.pack(cls.patch)
 
@@ -85,7 +79,7 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         mu.mem_write(0x10020000, self.eg_bytes)
         mu.mem_map(0xC1800000, 0x00C00000)  # stock RAM + input ring
         mu.mem_map(0xC8000000, 0x00040000)  # stack + scratch + PTP buffers
-        mu.mem_map(tail_base, 0x00020000)   # relocated TEST.PAT tail
+        mu.mem_map(tail_base, 0x00020000)  # relocated TEST.PAT tail
 
         relocated = _relocate_tail(self.patch, tail_base)
         mu.mem_write(tail_base, relocated)
@@ -121,9 +115,19 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         def hook_code(uc, address, size, user_data):
             sp = uc.reg_read(UC_ARM_REG_SP)
             if address in (
-                cl.MEMSET, cl.SET_PATH, cl.OPEN, cl.CLOSE, cl.FD_CLOSE,
-                px.DATA_BUFFER, px.CACHE_CLEAN, px.SEND_DATA, px.RESPOND,
-                pr.INPUT_PUSH, pr.INPUT_NOTIFY, pr.UI_WAKE_HANDLE, pr.UI_WAKE_SET,
+                cl.MEMSET,
+                cl.SET_PATH,
+                cl.OPEN,
+                cl.CLOSE,
+                cl.FD_CLOSE,
+                px.DATA_BUFFER,
+                px.CACHE_CLEAN,
+                px.SEND_DATA,
+                px.RESPOND,
+                pr.INPUT_PUSH,
+                pr.INPUT_NOTIFY,
+                pr.UI_WAKE_HANDLE,
+                pr.UI_WAKE_SET,
             ):
                 if (sp & 7) != 0:
                     env['misaligned_calls'].append((hex(address), hex(sp)))
@@ -205,7 +209,7 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
 
         rec_ptr = self._call(mu, handler_fn, pr.OP_REMOTE_INPUT)
         self.assertNotEqual(rec_ptr, 0)
-        cb_addr, = struct.unpack('<I', mu.mem_read(rec_ptr + 16, 4))
+        (cb_addr,) = struct.unpack('<I', mu.mem_read(rec_ptr + 16, 4))
 
         cmd_addr = 0xC8028000
         cmd_len = 12 + 4 * len(params)
@@ -228,13 +232,13 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         ret = self._call(mu, install_fn)
         self.assertEqual(ret, 1)
 
-        state_ptr, = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
-        handler_fn, = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+        (state_ptr,) = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        (handler_fn,) = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
         self.assertNotEqual(handler_fn, prev_stub)
 
         # Our opcode resolves to our record
         rec = self._call(mu, handler_fn, pr.OP_REMOTE_INPUT)
-        op, = struct.unpack('<I', mu.mem_read(rec, 4))
+        (op,) = struct.unpack('<I', mu.mem_read(rec, 4))
         self.assertEqual(op, pr.OP_REMOTE_INPUT)
 
         # Unknown opcode chains to previous handler (e.g. 0x9FFA Core API)
@@ -245,8 +249,8 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
     def test_dev_gate_and_invalid_actions(self):
         mu, env, base = self._make_emu(dev_present=False)
         self._call(mu, base + self.patch.init[0])
-        state_ptr, = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
-        handler_fn, = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+        (state_ptr,) = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        (handler_fn,) = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
 
         code, data = self._run_ptp(mu, env, handler_fn, (1, pr.ACTION_IDS['ok']))
         self.assertEqual(code, px.GENERAL_ERROR)
@@ -263,8 +267,8 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
     def test_all_11_actions_decode_via_stock_decoder_and_dedup_seq(self):
         mu, env, base = self._make_emu(dev_present=True)
         self._call(mu, base + self.patch.init[0])
-        state_ptr, = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
-        handler_fn, = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+        (state_ptr,) = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        (handler_fn,) = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
 
         for seq, (name, kind, _off, _val, expected_action) in enumerate(pr.ACTIONS, start=1):
             action_id = pr.ACTION_IDS[name]

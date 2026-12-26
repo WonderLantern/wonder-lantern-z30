@@ -22,26 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
 
-def _minimal_resident(resident_id: int, eg_bytes: bytes):
-    from z30_extensions import card
-    from z30_extensions.features.menu import cjk_fonts
-    from z30_extensions.platform.fonts import CJK_FONTS
-    return card.Resident(
-        identity=resident_id & 0xFFFFFFFF,
-        image=eg_bytes,
-        symbols={},
-        capabilities={
-            'format': card.FORMAT,
-            'sections': list(card.card_loader.SECTIONS),
-            'code': [hex(card.BASE), hex(card.DRAM_END)],
-            'ram': [hex(card.RAM_LO), hex(card.RAM_HI)],
-            'init_abi': 1,
-            'glyphs': {str(f): ''.join(sorted(cjk_fonts.label_chars(f))) for f in CJK_FONTS},
-        },
-        report={},
-    )
-
-
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--source', type=Path, required=True, help='Stock Z_30_0120.bin update container')
@@ -60,7 +40,7 @@ def main(argv=None):
     if a.resident_dir is not None:
         resident = card.load_resident(a.resident_dir / 'EG209020.BIN', a.resident_dir / 'EG209020.json')
     else:
-        resident = _minimal_resident(a.resident_id, eg)
+        resident = ptp_remote.minimal_resident(a.resident_id, eg)
 
     out_path = a.output / 'TEST.PAT'
     if out_path.exists() and not a.force:
@@ -71,8 +51,10 @@ def main(argv=None):
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(blob)
 
-    print(f'Built {out_path}: {len(blob)} bytes, tail {len(patch.tail)}, '
-          f'{len(patch.relocs)} relocs, {len(patch.edits)} edits (resident id {resident.identity:#010x})')
+    print(
+        f'Built {out_path}: {len(blob)} bytes, tail {len(patch.tail)}, '
+        f'{len(patch.relocs)} relocs, {len(patch.edits)} edits (resident id {resident.identity:#010x})'
+    )
     print(f'  opcode: {ptp_remote.OP_REMOTE_INPUT:#06x} RemoteInput(seq, action_id)')
     print('  actions:', ', '.join(f'{i}={n}' for n, i in ptp_remote.ACTION_IDS.items()))
 
