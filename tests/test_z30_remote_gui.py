@@ -5,6 +5,7 @@
 
 import binascii
 import io
+import base64
 import json
 import sys
 import unittest
@@ -101,6 +102,47 @@ class TestWebGui(unittest.TestCase):
         status, _, _ = self._req('GET', '/api/frame.png?token=wrong')
         self.assertEqual(status, 403)
 
+    def test_connect_reuses_bundle_without_writes_or_keys(self):
+        self.session.reconnect = lambda: self.fake.name
+        headers = {'X-Z30-Token': self.token}
+        def connect():
+            status, _, body = self._req('POST', '/api/reconnect', headers=headers)
+            self.assertEqual(status, 200)
+            return json.loads(body)
+        self.assertFalse(connect()['ready'])
+        self.assertEqual(self.fake.load_patch_calls, 0)
+        self.assertEqual(self._req('POST', '/api/auto-load')[0], 403)
+        def trust(value):
+            return self._req('POST', '/api/auto-load', headers={**headers, 'X-Z30-Auto-Load': value})[0]
+        self.assertEqual(trust('bad'), 400)
+        self.assertEqual(trust('on'), 200)
+        result = connect()
+        self.assertTrue(result['ready'])
+        self.assertEqual(base64.b64decode(result['preview']), rc.encode_rgba_png(self.fake.canvas))
+        # Warm connections should only transfer one frame, even if WL.LOG is unavailable.
+        original_log = self.fake.wl_log
+        self.fake.wl_log = b''
+        reused = connect()
+        self.fake.wl_log = original_log
+        self.assertTrue(reused['already_enabled'])
+        self.assertEqual(result['preview'], reused['preview'])
+        self.assertEqual(self.fake.load_patch_calls, 1)
+        self.assertFalse(self.fake.uploads)
+        self.assertFalse(self.fake.remote_calls)
+        status, hdrs, data = self._req('GET', '/api/frame.png', headers=headers)
+        self.assertEqual(status, 200)
+        self.assertNotIn('X-Canvas-Ptr', hdrs)
+        self.assertEqual(data, rc.encode_rgba_png(self.fake.canvas))
+        self.fake.loaded = False
+        self.session._remote_loaded = None
+        self.assertFalse(connect()['already_enabled'])
+        self.assertEqual(self.fake.load_patch_calls, 2)
+        self.assertEqual(trust('off'), 200)
+        self.fake.loaded = False
+        self.session._remote_loaded = None
+        self.assertFalse(connect()['ready'])
+        self.assertEqual(self.fake.load_patch_calls, 2)
+
     def test_upload_target_scope_truncation_and_wlcp_validation(self):
         hdrs = {'X-Z30-Token': self.token, 'Content-Type': 'application/octet-stream'}
         valid_wlcp = _make_valid_wlcp()
@@ -170,7 +212,7 @@ class TestWebGui(unittest.TestCase):
         self.assertEqual(status, 400)
 
         # Hot-load loader rejection returns 500 (never falsely reports ready)
-        self.session._remote_pat_cache[0x6926A9DF] = (_make_valid_wlcp(), 'cached')
+        self.session.prepared_test_pat = True
         self.fake.load_patch_status = 0x0D
         status, _, body = self._req('POST', '/api/enable-remote', headers={'X-Z30-Token': self.token})
         self.assertEqual(status, 500)

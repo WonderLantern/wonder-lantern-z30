@@ -7,7 +7,8 @@
 除人工交互调试外，本工具也适合用于 **AI 辅助自动开发与实机验证**：相机经 USB 接入电脑后，自动化脚本或 AI 开发助手可直接通过命令行（`--script` / `--screenshot` / `--key` / `--log`）操作相机菜单、抓取实时 UI 截图并核对运行日志，补齐从“改代码 → 离线测试”到“直连真机自动验证新功能”的闭环。
 
 主要组成：
-- `src/z30_extensions/features/research/ptp_remote.py`：相机端独立热加载模块（`0x9FFC RemoteInput`，0 条 ROM 改动）。
+- `src/z30_extensions/features/research/ptp_remote.py`：相机端遥控模块（`0x9FFC RemoteInput`，0 条 ROM 改动）。
+- `src/z30_extensions/features/research/ptp_ui_frame.py`：通过原厂 memcpy 获取固定大小的 UI 画布（`0x9FFD`），与遥控共同构建。
 - `tools/ptp_remote_client.py`：线程安全的 PTP 会话客户端、PNG 编码器与两阶段预校验批处理执行器。
 - `tools/z30_remote_gui.py` + `tools/z30_remote_gui.html`：仅监听本机的 Web 调试台与命令行入口。
 - `tools/build_ptp_remote.py`：`TEST.PAT` 独立构建脚本。
@@ -36,15 +37,15 @@ python tools/z30_remote_gui.py
 常用启动参数：
 - `--ip <地址>`：改用 Wi-Fi PTP/IP 连接。
 - `--source <路径>`：指定原厂 `Z_30_0120.bin` 路径（默认查找 `<仓库根目录>/Z_30_0120.bin` 或 `Z30_FIRMWARE`）。
-- `--resident-id <十六进制>`：仅覆盖构建 `TEST.PAT` 时的目标加载器 ID（默认自动从 `WL.LOG` 的 `R=xxxxxxxx` 读取；不影响正式补丁上传时的实机校验）。
+- `--resident-id <十六进制>`：要求连接的加载器 ID 与指定值一致（默认自动从 `WL.LOG` 的 `R=xxxxxxxx` 读取；不影响正式补丁上传时的实机校验）。
 - `--http-port <端口>`：修改本地 Web 服务端口。
 - `--no-browser`：启动服务但不自动打开浏览器。
 - `--chunk <字节>`：上传分块大小（必须为正整数，默认 256 KiB）。
 
 ## 5. 网页操作
 
-- **相机画面**：打开页面后自动抓取首帧，并默认每 2.5 秒串行自动刷新（按键或上传期间自动避让）。
-- **遥控器**：点击 **「⚡ 启用遥控」** 自动从 `WL.LOG` 读取加载器 ID、在内存中构建 `TEST.PAT` 并推送热加载。支持网页点击与键盘快捷键：方向键、`Enter`（OK）、`Esc`/`Backspace`（i / 返回）、`M`（MENU）、`[`/`]`（主拨轮）、`,`/`.`（副拨轮）。
+- **相机画面**：点击「连接相机」后抓取首帧。高速模式每帧完成后等待 20 ms 再请求下一帧，按键后等待 60 ms 再抓图。基础模式使用原有读取方式，间隔 2.5 秒。
+- **遥控器**：连接时检测并复用运行中的联合模块，未加载时按第 7 节核验。连接不发送按键。支持网页点击与键盘快捷键：方向键、`Enter`（OK）、`Esc`/`Backspace`（i / 返回）、`M`（MENU）、`[`/`]`（主拨轮）、`,`/`.`（副拨轮）。
 - **更新补丁**：拖入或选择本地 `WL.PATCH` 文件，经容器完整性与当前连接相机加载器 ID 兼容性校验，并经弹窗二次确认后写入 `A:\Z30\WL.PATCH`。推送完成后需手动重启相机生效。
 - **运行日志**：通过 `0x9FF6` 读取并显示 `A:\Z30\WL.LOG`。
 
@@ -70,7 +71,17 @@ python tools/z30_remote_gui.py --script \
 
 ## 7. 临时模块生命周期（`TEST.PAT`）
 
-- `ptp_remote.py` 构建为独立的 `TEST.PAT`，包含 **0 条 ROM 改动**，加载时仅链式挂接到 `DEBUG_STATE_CELL (0xC1832D40) + 0x60`，与 Core API（`0x9FFA`）和 `ReadNamed`（`0x9FFB`）互不冲突。
+连接、重连及 CLI 的 `enable` 均不写卡。首先探测 `0x9FFD`，收到完整帧就复用。只有明确返回不支持才检查开发标记和卡上文件，加载之后再次探测。若相机通过标准 PTP 暴露 `Z30/TEST.PAT`，客户端会逐字节核对本地构建结果。文件不匹配时保留基础预览。
+
+加载器 2.5 的 ReadFile 不支持读取 TEST.PAT，实测 Z30 还可能隐藏整个 Z30 目录。首次部署时使用 `tools/build_ptp_remote.py` 将联合包构建到空目录，再放到开发卡的空闲 `Z30/TEST.PAT` 位置。请保留其他实验使用的文件。
+
+相机隐藏 Z30 目录时，确认开发卡上是本工具的联合包后，在网页勾选「连接时自动热加载预装的 TEST.PAT」。本次服务会记住加载器 ID，相机重启后点击连接即可。加载器 ID 无法识别换卡，换卡或换实验前务必取消。也可用以下命令启动。此选项信任卡上的代码，连接时可直接热加载。换卡或换实验前应停止该服务并去掉选项。
+
+```sh
+python tools/z30_remote_gui.py --prepared-test-pat
+```
+
+- `ptp_remote.py` 与 `ptp_ui_frame.py` 构建为独立的 `TEST.PAT`，包含 **0 条 ROM 改动**，加载时仅链式挂接到 `DEBUG_STATE_CELL (0xC1832D40) + 0x60`，与 Core API（`0x9FFA`）和 `ReadNamed`（`0x9FFB`）互不冲突。
 - **相机重启后**，内存中的临时遥控模块会自动清空；SD 卡上的 `A:\Z30\TEST.PAT` 文件会保留直至被覆盖或手动删除，但开机时不会被加载器自动加载。
 
 ## 8. 安全限制

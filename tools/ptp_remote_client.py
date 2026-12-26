@@ -27,11 +27,11 @@ if str(TOOLS_DIR) not in sys.path:
 from z30_extensions import card
 from z30_extensions.container import extract_eg
 from z30_extensions.features.card import debug_ptp as px
-from z30_extensions.features.research import ptp_remote as pr
+from z30_extensions.features.research import ptp_remote as pr, ptp_ui_frame as ui
 import z30_ptp_xfer as xfer
 
 # Stock Z30 C1.20 UI canvas & input ring addresses
-UI_CANVAS_PTR_ADDR = 0xC18200BC
+UI_CANVAS_PTR_ADDR = ui.UI_CANVAS_PTR_ADDR
 UI_WIDTH = 720
 UI_HEIGHT = 480
 UI_CANVAS_BYTES = UI_WIDTH * UI_HEIGHT * 4
@@ -202,6 +202,7 @@ class RemoteSession:
         chunk_size: int = 256 * 1024,
         source: Path | None = None,
         resident_id: int | None = None,
+        prepared_test_pat: bool = False,
         client=None,
     ):
         if chunk_size <= 0:
@@ -215,7 +216,8 @@ class RemoteSession:
         self._lock = threading.Lock()
         self._client = client
         self._seq = (int(time.time()) & 0xFFFF) or 1
-        self._remote_pat_cache: dict[int, tuple[bytes, str]] = {}
+        self.prepared_test_pat = prepared_test_pat
+        self.trusted_resident = None
         self._remote_loaded: dict | None = None
 
     def _ensure_client_unlocked(self):
@@ -244,7 +246,11 @@ class RemoteSession:
 
     def reconnect(self) -> str:
         with self._lock:
-            self._close_unlocked()
+            # A disconnected ICC bridge exits on device removal. Keep a live
+            # USB session and let the preview probe verify it before reuse.
+            proc = getattr(self._client, 'proc', None)
+            if proc is None or proc.poll() is not None:
+                self._close_unlocked()
             client = self._ensure_client_unlocked()
             return getattr(client, 'name', 'Z30')
 
@@ -280,10 +286,15 @@ class RemoteSession:
             out.extend(part)
         return bytes(out)
 
-    def capture_screen_png(self) -> tuple[bytes, int]:
+    def capture_screen_png(self) -> tuple[bytes, int | None]:
         with self._lock:
 
             def _do():
+                if self._remote_loaded:
+                    frame = self._probe_frame_unlocked()
+                    if frame is not None:
+                        return frame, None
+                    self._remote_loaded = None
                 raw_ptr = self._read_mem_unlocked(UI_CANVAS_PTR_ADDR, 4)
                 (ptr,) = struct.unpack('<I', raw_ptr)
                 if ptr < DDR_LO or ptr > DDR_HI - UI_CANVAS_BYTES or (ptr % 4) != 0:
@@ -333,12 +344,6 @@ class RemoteSession:
         if res_id is None:
             raise RuntimeError('Could not verify connected camera resident ID (R=xxxxxxxx missing from WL.LOG)')
         return res_id
-
-    def _resolve_build_resident_id_unlocked(self) -> int:
-        """Resolve resident ID for building TEST.PAT (allows --resident-id override)."""
-        if self.resident_id is not None:
-            return self.resident_id
-        return self._detect_camera_resident_id_unlocked()
 
     def push_wl_patch(self, data: bytes) -> dict:
         """Validate WLCP format and compatibility against the connected camera's WL.LOG."""
@@ -416,7 +421,7 @@ class RemoteSession:
                 code, payload = client.read_data(pr.OP_REMOTE_INPUT, (seq, action_id))
                 if code == 0x2005:
                     self._remote_loaded = None
-                    raise RuntimeError('Remote module not loaded (0x9FFC unsupported): enable remote first')
+                    raise RuntimeError('Remote module not loaded (0x9FFC unsupported): reconnect the camera')
                 if code != px.OK:
                     hint = ' (verify A:\\Z30\\WL.DEV)' if code == px.GENERAL_ERROR else ''
                     raise RuntimeError(f'RemoteInput({action_name}) failed: {code:#06x}{hint}')
@@ -451,41 +456,92 @@ class RemoteSession:
 
             return self._run_io(_do)
 
-    def enable_remote(self, *, force: bool = False) -> dict:
-        """Atomically detect resident ID, build TEST.PAT in memory, push, and hot-load.
+    def _probe_frame_unlocked(self):
+        # A full frame is a side-effect-free probe of the combined TEST.PAT.
+        code, data = self._ensure_client_unlocked().read_data(ui.OP, ())
+        if code == 0x2005:  # OperationNotSupported
+            return None
+        if code != px.OK or len(data) != UI_CANVAS_BYTES:
+            raise RuntimeError(f'UI frame failed ({code:#06x}, {len(data)} bytes), check WL.DEV')
+        return data
 
-        When already enabled in this session and `force` is False, returns the
-        cached load state without reloading TEST.PAT into camera RAM again.
-        """
+    def trust_prepared_card(self, enabled):
+        """Scope the operator's confirmation to this server and loader ID."""
         with self._lock:
-            if self._remote_loaded is not None and not force:
-                return {**self._remote_loaded, 'already_enabled': True}
+            if enabled:
+                self.trusted_resident = self._run_io(self._detect_camera_resident_id_unlocked)
+            else:
+                self.trusted_resident = None
+                self.prepared_test_pat = False
 
+    def _verify_card_patch_unlocked(self, resident_id):
+        # Resident 2.5 ReadFile omits TEST.PAT. Only positive PTP object
+        # matches are useful: an empty listing never proves the slot is free.
+        client = self._ensure_client_unlocked()
+
+        def child(parent, name):
+            code, data = client.read_data(0x1007, (0xFFFFFFFF, 0, parent))
+            if code != px.OK or len(data) < 4:
+                raise RuntimeError('无法读取 PTP 目录，未加载 TEST.PAT')
+            count = struct.unpack_from('<I', data)[0]
+            if count > 128 or len(data) != 4 + 4 * count:
+                raise RuntimeError('无法完整核对 PTP 目录')
+            matches = []
+            for handle, in struct.iter_unpack('<I', data[4:]):
+                code, info = client.read_data(0x1008, (handle,))
+                if code != px.OK or len(info) < 53 or len(info) < 53 + 2 * info[52]:
+                    raise RuntimeError('无法核对 PTP 文件名')
+                filename = info[53:53 + 2 * info[52]]
+                if filename.upper() == (name + '\0').encode('utf-16le'):
+                    matches.append((handle, struct.unpack_from('<I', info, 8)[0]))
+            if len(matches) > 1:
+                raise RuntimeError('PTP 目录中存在重名对象')
+            return matches[0] if matches else None
+
+        folder = child(0xFFFFFFFF, 'Z30')
+        target = folder and child(folder[0], 'TEST.PAT')
+        if not target:
+            if not folder and (self.prepared_test_pat or self.trusted_resident == resident_id):
+                return
+            raise RuntimeError('无法核对 TEST.PAT。请确认卡上是本工具调试包，勾选自动热加载后重新连接')
+        eg = extract_eg(find_stock_source(self.source).read_bytes())
+        expected = pr.build_patch_bytes(eg, resident_id)
+        if target[1] == len(expected):
+            code, data = client.read_data(0x1009, (target[0],))
+            if code == px.OK and data == expected:
+                return
+        raise RuntimeError('TEST.PAT 与本工具不匹配，已保留原文件')
+
+    def enable_remote(self, *, include_frame=False) -> dict:
+        """Reuse the live bundle or load a verified/prepared card. Never upload."""
+        with self._lock:
             def _do():
-                res_id = self._resolve_build_resident_id_unlocked()
-                cached = self._remote_pat_cache.get(res_id)
-                if cached is not None:
-                    blob, src_label = cached
-                    from_cache = True
-                else:
-                    src_path = find_stock_source(self.source)
-                    eg = extract_eg(src_path.read_bytes())
-                    blob = pr.build_patch_bytes(eg, res_id)
-                    src_label = str(src_path)
-                    self._remote_pat_cache[res_id] = (blob, src_label)
-                    from_cache = False
-
-                push_info = self._push_bytes_unlocked('test-pat', blob)
-                load_info = self._load_test_patch_unlocked()
-                result = {
-                    'resident_id': f'{res_id:#010x}',
-                    'source': src_label,
-                    'cached': from_cache,
-                    'already_enabled': False,
-                    'push': push_info,
-                    'load_patch': load_info,
-                }
+                if self._remote_loaded and not include_frame:
+                    return {**self._remote_loaded, 'already_enabled': True}
+                warm = bool(self._remote_loaded and include_frame and self.resident_id is None)
+                if warm:
+                    frame = self._probe_frame_unlocked()
+                    if frame is not None:
+                        return {**self._remote_loaded, 'already_enabled': True, 'frame': frame}
+                    self._remote_loaded = None
+                resident = self._detect_camera_resident_id_unlocked()
+                if self.resident_id is not None and self.resident_id != resident:
+                    raise RuntimeError('Resident ID mismatch')
+                result = {'resident_id': f'{resident:#010x}', 'already_enabled': True}
+                if not warm:
+                    frame = self._probe_frame_unlocked()
+                if frame is None:
+                    # Check the dev gate before attempting any load.
+                    self._read_mem_unlocked(UI_CANVAS_PTR_ADDR, 4)
+                    self._verify_card_patch_unlocked(resident)
+                    result['load_patch'] = self._load_test_patch_unlocked()
+                    frame = self._probe_frame_unlocked()
+                    if frame is None:
+                        raise RuntimeError('TEST.PAT did not provide UI capture')
+                    result['already_enabled'] = False
                 self._remote_loaded = result
+                if include_frame:
+                    return {**result, "frame": frame}
                 return result
 
             return self._run_io(_do)
@@ -513,7 +569,7 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
                     'step': raw,
                     'path': str(arg),
                     'bytes': len(png),
-                    'canvas_ptr': f'{ptr:#010x}',
+                    'canvas_ptr': f'{ptr:#010x}' if ptr is not None else None,
                     'elapsed_ms': int((time.monotonic() - t0) * 1000),
                 }
             )

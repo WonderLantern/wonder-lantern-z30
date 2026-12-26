@@ -56,9 +56,11 @@
   .dot.err { background: var(--err); }
 
   .toast {
-    min-height: 20px; margin-bottom: 12px; font-size: 12.5px; color: var(--muted);
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 10;
+    background: var(--surface); padding: 10px 16px; border-radius: 10px; pointer-events: none; font-size: 12.5px; color: var(--muted);
     display: flex; align-items: center; gap: 8px;
   }
+  .toast:empty { display: none; }
   .toast.ok { color: var(--ok); }
   .toast.err { color: var(--err); }
   .toast.busy { color: var(--accent); }
@@ -213,11 +215,11 @@
     </div>
     <div class="header-right">
       <span class="pill"><span class="dot" id="conn-dot"></span><span id="transport">未连接</span></span>
-      <button class="ghost" id="btn-reconnect">重连</button>
+      <button class="ghost" id="btn-reconnect">连接相机</button>
     </div>
   </header>
 
-  <div class="toast" id="status"></div>
+  <div class="toast" role="status" id="status"></div>
 
   <div class="grid">
     <div class="stack">
@@ -229,12 +231,12 @@
         <div class="screen-box">
           <img id="lcd" alt="Nikon Z30">
           <div class="screen-empty" id="screen-empty">
-            <button class="primary" id="btn-frame-empty">读取画面</button>
+            <button class="primary" id="btn-frame-empty">连接相机</button>
           </div>
         </div>
         <div class="toolbar">
           <button class="primary" id="btn-frame">刷新</button>
-          <label class="switch"><input type="checkbox" id="chk-poll" checked> 自动刷新 (2.5s)</label>
+          <label class="switch"><input type="checkbox" id="chk-poll" checked> 自动刷新</label>
           <div class="spacer"></div>
           <a class="btn ghost" id="btn-save" href="/api/frame.png?token=__TOKEN__" download="z30-ui.png">保存 PNG</a>
         </div>
@@ -253,8 +255,9 @@
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">遥控器</h2>
-          <button class="primary" id="btn-enable-remote">⚡ 启用遥控</button>
+          <span class="meta" id="remote-state">未连接</span>
         </div>
+        <label class="switch"><input type="checkbox" id="auto-load" disabled> 自动热加载</label>
         <div class="dpad-wrap">
           <div class="dpad">
             <span></span><button data-key="up">↑</button><span></span>
@@ -301,12 +304,21 @@
 const TOKEN = '__TOKEN__';
 const $ = id => document.getElementById(id);
 let busy = false;
+let ready = false;
+let pendingKey = null;
+let reading = false;
 let pollTimer = null;
 let selectedFile = null;
 
+let toastTimer;
+let connectionEpoch = 0;
+let pollStopped = false;
+let frameTimes = [];
 function setStatus(msg, cls = '') {
   const el = $('status');
+  clearTimeout(toastTimer);
   el.textContent = msg;
+  toastTimer = setTimeout(() => { el.textContent = ''; }, cls === 'err' ? 6500 : 2200);
   el.className = 'toast' + (cls ? ' ' + cls : '');
 }
 
@@ -332,9 +344,41 @@ async function refreshStatus() {
   }
 }
 
+function formatFps(ms) {
+  const now = performance.now();
+  if (frameTimes.length && now - frameTimes[frameTimes.length - 1] > 3500) {
+    frameTimes = [];
+  }
+  frameTimes.push(now);
+  while (frameTimes.length > 1 && now - frameTimes[0] > 2000) {
+    frameTimes.shift();
+  }
+  let fps = 0;
+  if (frameTimes.length >= 2) {
+    const span = frameTimes[frameTimes.length - 1] - frameTimes[0];
+    if (span > 0) fps = ((frameTimes.length - 1) * 1000) / span;
+  } else {
+    const elapsed = Number(ms);
+    if (elapsed > 0) fps = 1000 / elapsed;
+  }
+  return fps > 0 ? fps.toFixed(1) + ' FPS' : '';
+}
+
+function showFrame(url, ms) {
+  const img = $('lcd');
+  if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+  img.src = url;
+  img.dataset.url = url;
+  img.classList.add('loaded');
+  $('screen-empty').classList.add('hidden');
+  $('canvas-meta').textContent = formatFps(ms);
+}
+
 async function refreshFrame(quiet = false) {
   if (busy) return;
   busy = true;
+  reading = true;
+  const epoch = connectionEpoch;
   if (!quiet) setStatus('正在读取画面…', 'busy');
   try {
     const resp = await fetch('/api/frame.png?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
@@ -344,22 +388,34 @@ async function refreshFrame(quiet = false) {
     }
     const ms = resp.headers.get('X-Elapsed-Ms') || '';
     const blob = await resp.blob();
+    if (epoch !== connectionEpoch) return;
     const url = URL.createObjectURL(blob);
-    const img = $('lcd');
-    if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
-    img.src = url;
-    img.dataset.url = url;
-    img.classList.add('loaded');
-    $('screen-empty').classList.add('hidden');
-    $('canvas-meta').textContent = ms ? ms + ' ms' : '';
+    showFrame(url, ms);
+    if (ready && resp.headers.has('X-Canvas-Ptr')) {
+      ready = false;
+      setKeyButtonsDisabled(true);
+      $('remote-state').textContent = '基础模式，请重新连接';
+    }
     if (!quiet) setStatus('画面已更新', 'ok');
-    await refreshStatus();
   } catch (e) {
+    if (epoch !== connectionEpoch) return;
     setStatus('读取失败：' + e.message, 'err');
-    $('chk-poll').checked = false;
+    pendingKey = null;
+    ready = false;
+    setKeyButtonsDisabled(true);
+    pollStopped = true;
+    $('remote-state').textContent = '请重新连接';
+    setConn('未连接', false);
+    $('btn-reconnect').textContent = '连接相机';
+    frameTimes = [];
+    $('canvas-meta').textContent = '';
     stopPoll();
   } finally {
+    reading = false;
     busy = false;
+    const key = pendingKey;
+    pendingKey = null;
+    if (key && ready && $('chk-poll').checked) await sendKey(key);
   }
 }
 
@@ -421,12 +477,12 @@ function stopPoll() {
 
 function schedulePoll() {
   stopPoll();
-  if (!$('chk-poll').checked) return;
+  if (pollStopped || !$('chk-poll').checked || $('btn-reconnect').disabled) return;
   pollTimer = setTimeout(async () => {
     if (!$('chk-poll').checked) return;
     if (!busy) await refreshFrame(true);
     schedulePoll();
-  }, 2500);
+  }, ready ? 20 : 2500);
 }
 
 function setKeyButtonsDisabled(flag) {
@@ -434,7 +490,13 @@ function setKeyButtonsDisabled(flag) {
 }
 
 async function sendKey(action) {
+  if (!ready) return;
+  if (reading) {
+    pendingKey ??= action;
+    return;
+  }
   if (busy) return;
+  stopPoll();
   busy = true;
   setKeyButtonsDisabled(true);
   try {
@@ -448,16 +510,17 @@ async function sendKey(action) {
     } else {
       setStatus(`已执行 ${data.action}`, 'ok');
     }
-    busy = false;
     if ($('chk-auto-after').checked) {
-      await new Promise(r => setTimeout(r, 180));
+      await new Promise(r => setTimeout(r, 60));
+      busy = false;
       await refreshFrame(true);
     }
   } catch (e) {
     setStatus(e.message, 'err');
   } finally {
     busy = false;
-    setKeyButtonsDisabled(false);
+    setKeyButtonsDisabled(!ready);
+    schedulePoll();
   }
 }
 
@@ -471,6 +534,7 @@ const KEY_MAP = {
   m: 'menu', M: 'menu', '[': 'main_left', ']': 'main_right', ',': 'sub_left', '.': 'sub_right',
 };
 document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target?.tagName === 'BUTTON') return;
   if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
   const action = KEY_MAP[e.key];
   if (action) {
@@ -479,43 +543,28 @@ document.addEventListener('keydown', e => {
   }
 });
 
-async function enableRemote() {
-  if (busy) return;
-  busy = true;
-  stopPoll();
-  const btn = $('btn-enable-remote');
-  const prevClass = btn.className;
-  const prevText = btn.textContent;
-  btn.disabled = true;
-  setKeyButtonsDisabled(true);
-  const t0 = performance.now();
-  const renderTick = () => {
-    const sec = ((performance.now() - t0) / 1000).toFixed(1);
-    btn.innerHTML = `<span class="spin"></span>启用中 ${sec}s`;
-  };
-  renderTick();
-  const tickTimer = setInterval(renderTick, 100);
-  setStatus('正在启用遥控…', 'busy');
-  try {
-    const data = await apiJson('/api/enable-remote', {method: 'POST'});
-    clearInterval(tickTimer);
-    btn.className = 'ready';
-    btn.textContent = '✓ 遥控已就绪';
-    const total = ((performance.now() - t0) / 1000).toFixed(1);
-    setStatus(`遥控已就绪 (${data.resident_id} · ${total}s)`, 'ok');
-    await refreshStatus();
-  } catch (e) {
-    clearInterval(tickTimer);
-    btn.className = prevClass;
-    btn.textContent = prevText;
-    setStatus('启用失败：' + e.message, 'err');
-  } finally {
-    busy = false;
-    btn.disabled = false;
-    setKeyButtonsDisabled(false);
-    schedulePoll();
+const autoLoad = $('auto-load');
+apiJson('/api/status').then(s => {
+  autoLoad.checked = s.auto_load;
+  autoLoad.disabled = false;
+}).catch(e => setStatus(e.message, 'err'));
+autoLoad.onchange = async () => {
+  const enabled = autoLoad.checked;
+  if (enabled && !confirm('确认卡上是本工具的 TEST.PAT？本次服务期间，连接时可直接执行隐藏的卡上补丁。换卡或更换实验前请关闭自动热加载。')) {
+    autoLoad.checked = false;
+    return;
   }
-}
+  autoLoad.disabled = true;
+  try {
+    await apiJson('/api/auto-load', {method: 'POST', headers: {'X-Z30-Auto-Load': enabled ? 'on' : 'off'}});
+    setStatus(enabled ? '自动热加载已开启，点击连接相机即可使用' : '已取消自动热加载', 'ok');
+  } catch (e) {
+    autoLoad.checked = !enabled;
+    setStatus(e.message, 'err');
+  } finally {
+    autoLoad.disabled = false;
+  }
+};
 
 const dz = $('dropzone');
 $('patch-file').onchange = e => selectPatchFile(e.target.files[0]);
@@ -527,20 +576,49 @@ dz.ondrop = e => {
   if (e.dataTransfer.files.length) selectPatchFile(e.dataTransfer.files[0]);
 };
 
-$('btn-enable-remote').onclick = () => enableRemote();
 $('btn-frame').onclick = () => refreshFrame(false);
-$('btn-frame-empty').onclick = () => refreshFrame(false);
+$('btn-frame-empty').onclick = () => $('btn-reconnect').click();
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
 $('btn-reconnect').onclick = async () => {
-  setStatus('正在连接…', 'busy');
+  if (busy && !reading) return;
+  stopPoll();
+  pendingKey = null;
+  ready = false;
+  setKeyButtonsDisabled(true);
+  let connected = false;
+  connectionEpoch++;
+  frameTimes = [];
+  $('canvas-meta').textContent = '';
+  const btn = $('btn-reconnect');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span>连接中';
+  $('btn-frame-empty').disabled = true;
+  $('btn-frame-empty').textContent = '连接中…';
+  $('remote-state').textContent = '正在检测';
+  setStatus('');
   try {
     const data = await apiJson('/api/reconnect', {method: 'POST'});
+    connected = true;
+    pollStopped = false;
     setConn(data.transport, true);
-    setStatus('已连接', 'ok');
+    ready = data.ready;
+    $('remote-state').textContent = ready ? '高速预览 · 遥控就绪' : '基础模式';
+    $('btn-reconnect').textContent = '重新连接';
+    if (!ready) setStatus(data.warning, 'err');
+    setKeyButtonsDisabled(!ready);
+    if (data.preview) showFrame('data:image/png;base64,' + data.preview, '');
+    else await refreshFrame(true);
   } catch (e) {
+    btn.textContent = '连接相机';
     setConn('未连接', false);
+    $('remote-state').textContent = '未连接';
     setStatus('连接失败：' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+    $('btn-frame-empty').disabled = false;
+    $('btn-frame-empty').textContent = '连接相机';
+    if (connected) schedulePoll();
   }
 };
 $('chk-poll').onchange = e => {
@@ -550,7 +628,7 @@ $('chk-poll').onchange = e => {
   }
 };
 
-refreshStatus().then(() => refreshFrame(true)).then(schedulePoll);
+setKeyButtonsDisabled(true);
 </script>
 </body>
 </html>

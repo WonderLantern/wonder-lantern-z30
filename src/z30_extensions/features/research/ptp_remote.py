@@ -306,7 +306,13 @@ def minimal_resident(resident_id: int, eg_bytes: bytes):
 
 def build_patch(source, resident):
     """Build a standalone hot-loadable TEST.PAT (0 ROM edits) for `resident`."""
-    return card.link_standalone(source, resident, add, 'ptp_remote')[0]
+    from . import ptp_ui_frame
+
+    def combined(plan):
+        remote = add(plan)
+        ptp_ui_frame.add(plan, remote['functions'])
+
+    return card.link_standalone(source, resident, combined, 'ptp_remote', init_count=2)[0]
 
 
 def build_patch_bytes(eg_bytes: bytes, resident_id: int) -> bytes:

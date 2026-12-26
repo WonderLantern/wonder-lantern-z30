@@ -47,6 +47,7 @@ class FakePtpClient:
         self.fail_chunk_at = None
         self.raise_on_chunk_at = None
         self.raise_exc_cls = OSError
+        self.loaded = False
         self.load_patch_calls = 0
         self.load_patch_status = 1
         self.remote_calls = []
@@ -104,7 +105,12 @@ class FakePtpClient:
             if file_id != 0:
                 return px.INVALID_PARAMETER, b''
             return px.OK, self.wl_log[offset : offset + max_len]
+        if opcode == 0x1007:
+            return px.OK, bytes(4)
+        if opcode == rc.ui.OP:
+            return (px.OK, self.canvas) if self.loaded else (0x2005, b'')
         if opcode == px.OP_LOADPAT:
+            self.loaded = self.load_patch_status == 1
             self.load_patch_calls += 1
             return px.OK, struct.pack('<5I', self.load_patch_status, 0xD0020000, 0x1200, 0, 0)
         if opcode == pr.OP_REMOTE_INPUT:
@@ -171,8 +177,7 @@ class TestRemoteSession(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '0x0d'):
             sess.load_test_patch()
 
-        # Pre-populate cache so enable_remote does not need stock firmware on disk
-        sess._remote_pat_cache[0x6926A9DF] = (b'WLCP' + b'\x00' * 32, 'cached')
+        sess.prepared_test_pat = True
         with self.assertRaisesRegex(RuntimeError, '0x0d'):
             sess.enable_remote()
 
@@ -263,10 +268,23 @@ class TestRemoteSession(unittest.TestCase):
             self.assertEqual(res[3]['result']['action'], 'right')
             self.assertIn('WL.PATCH S=01', res[4]['text'])
 
+    def test_hidden_card_and_short_frame_do_not_trigger_load(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+        with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):
+            sess.enable_remote()
+        fake.loaded = True
+        fake.canvas = b'bad'
+        with self.assertRaisesRegex(RuntimeError, 'UI frame'):
+            sess.enable_remote()
+        self.assertFalse(fake.uploads)
+        self.assertEqual(fake.load_patch_calls, 0)
+        self.assertFalse(fake.remote_calls)
+
     def test_concurrent_enable_remote_serializes_cleanly(self):
         fake = FakePtpClient()
         sess = rc.RemoteSession(client=fake, chunk_size=1024)
-        sess._remote_pat_cache[0x6926A9DF] = (b'WLCP' + b'\x01' * 64, 'cached')
+        sess.prepared_test_pat = True
         results = []
         errors = []
 
@@ -288,11 +306,17 @@ class TestRemoteSession(unittest.TestCase):
         self.assertEqual(fake.load_patch_calls, 1)
         self.assertEqual(sorted(r['already_enabled'] for r in results), [False, True])
 
-        # Closing / disconnecting clears the loaded state so a subsequent enable reloads
+        # A new session must probe the camera before loading.
         sess.close()
         sess._client = fake
         reloaded = sess.enable_remote()
-        self.assertFalse(reloaded['already_enabled'])
+        self.assertTrue(reloaded['already_enabled'])
+        self.assertEqual(fake.load_patch_calls, 1)
+        self.assertFalse(fake.uploads)
+        self.assertEqual(sess.capture_screen_png(), (rc.encode_rgba_png(fake.canvas), None))
+        fake.loaded = False
+        self.assertEqual(sess.capture_screen_png()[1], fake.canvas_ptr)
+        sess.enable_remote()
         self.assertEqual(fake.load_patch_calls, 2)
 
     def test_enable_remote_with_local_firmware_when_available(self):
@@ -308,11 +332,27 @@ class TestRemoteSession(unittest.TestCase):
 
         fake = FakePtpClient()
         sess = rc.RemoteSession(client=fake, chunk_size=1024)
+        blob = pr.build_patch_bytes(rc.extract_eg(rc.find_stock_source().read_bytes()), 0x6926A9DF)
+        read = fake.read_data
+        def objects(op, params=()):
+            if op == 0x1007:
+                return px.OK, struct.pack('<II', 1, 1 if params[-1] == 0xffffffff else 2)
+            if op == 0x1008:
+                name = 'Z30' if params[0] == 1 else 'TEST.PAT'
+                return px.OK, bytes(8) + struct.pack('<I', len(blob)) + bytes(40) + bytes([len(name)+1]) + (name+'\0').encode('utf-16le')
+            if op == 0x1009:
+                return px.OK, content
+            return read(op, params)
+        fake.read_data = objects
+        content = bytes(len(blob))
+        with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):
+            sess.enable_remote()
+        self.assertEqual(fake.load_patch_calls, 0)
+        content = blob
         first = sess.enable_remote()
         self.assertEqual(first['resident_id'], '0x6926a9df')
-        self.assertFalse(first['cached'])
         self.assertEqual(first['load_patch']['status'], 1)
-        self.assertIn(7, fake.uploads)
+        self.assertFalse(fake.uploads)
 
         second = sess.enable_remote()
         self.assertTrue(second['already_enabled'])

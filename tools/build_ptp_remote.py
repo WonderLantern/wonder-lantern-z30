@@ -34,7 +34,7 @@ def main(argv=None):
 
     from z30_extensions import card
     from z30_extensions.container import extract_eg
-    from z30_extensions.features.research import ptp_remote
+    from z30_extensions.features.research import ptp_remote, ptp_ui_frame
 
     eg = extract_eg(a.source.read_bytes())
     if a.resident_dir is not None:
@@ -56,6 +56,7 @@ def main(argv=None):
         f'{len(patch.relocs)} relocs, {len(patch.edits)} edits (resident id {resident.identity:#010x})'
     )
     print(f'  opcode: {ptp_remote.OP_REMOTE_INPUT:#06x} RemoteInput(seq, action_id)')
+    print(f'  opcode: {ptp_ui_frame.OP:#06x} UIFrame()')
     print('  actions:', ', '.join(f'{i}={n}' for n, i in ptp_remote.ACTION_IDS.items()))
 
 

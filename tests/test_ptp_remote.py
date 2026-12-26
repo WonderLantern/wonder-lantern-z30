@@ -220,7 +220,7 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
 
     def test_patch_has_zero_rom_edits_and_valid_pack(self):
         self.assertEqual(len(self.patch.edits), 0)
-        self.assertEqual(len(self.patch.init), 1)
+        self.assertEqual(len(self.patch.init), 2)
         parsed = card.parse(self.blob)
         self.assertEqual(parsed.resident_id, 0x6926A9DF)
         self.assertEqual(len(parsed.edits), 0)
@@ -235,6 +235,11 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         (state_ptr,) = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
         (handler_fn,) = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
         self.assertNotEqual(handler_fn, prev_stub)
+
+        self.assertEqual(self._call(mu, base + self.patch.init[1]), 1)
+        (handler_fn,) = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+        frame = self._call(mu, handler_fn, 0x9FFD)
+        self.assertEqual(struct.unpack('<I', mu.mem_read(frame, 4))[0], 0x9FFD)
 
         # Our opcode resolves to our record
         rec = self._call(mu, handler_fn, pr.OP_REMOTE_INPUT)

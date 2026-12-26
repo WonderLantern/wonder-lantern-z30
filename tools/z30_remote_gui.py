@@ -8,12 +8,13 @@ Usage:
   python tools/z30_remote_gui.py --ip 192.168.1.136   # use Wi-Fi PTP/IP instead of USB
   python tools/z30_remote_gui.py --screenshot ui.png  # one-shot UI screenshot
   python tools/z30_remote_gui.py --log                # print A:\\Z30\\WL.LOG
-  python tools/z30_remote_gui.py --enable-remote      # build, push, and hot-load TEST.PAT
+  python tools/z30_remote_gui.py --enable-remote      # reuse or load a verified TEST.PAT
   python tools/z30_remote_gui.py --key menu           # send one whitelisted remote action
   python tools/z30_remote_gui.py --script "enable,menu,wait:300,shot:/tmp/m.png,menu"
 """
 
 import argparse
+import base64
 import http.server
 import json
 import secrets
@@ -100,7 +101,8 @@ def make_handler(session: rc.RemoteSession, token: str):
             if parsed.path == '/api/status':
                 if not self._require_token():
                     return
-                self._send_json(200, {'transport': session.transport_name()})
+                self._send_json(200, {'transport': session.transport_name(),
+                                      'auto_load': session.prepared_test_pat or session.trusted_resident is not None})
                 return
 
             if parsed.path == '/api/frame.png':
@@ -117,7 +119,8 @@ def make_handler(session: rc.RemoteSession, token: str):
                 self.send_header('Content-Type', 'image/png')
                 self.send_header('Content-Length', str(len(png)))
                 self.send_header('Cache-Control', 'no-store')
-                self.send_header('X-Canvas-Ptr', f'{ptr:#010x}')
+                if ptr is not None:
+                    self.send_header('X-Canvas-Ptr', f'{ptr:#010x}')
                 self.send_header('X-Elapsed-Ms', str(ms))
                 self.end_headers()
                 self.wfile.write(png)
@@ -141,13 +144,34 @@ def make_handler(session: rc.RemoteSession, token: str):
                 return
             parsed = urllib.parse.urlparse(self.path)
 
+            if parsed.path == '/api/auto-load':
+                value = self.headers.get('X-Z30-Auto-Load')
+                if value not in ('on', 'off'):
+                    self._send_json(400, {'error': 'Expected on or off'})
+                    return
+                try:
+                    session.trust_prepared_card(value == 'on')
+                except (RuntimeError, ValueError, OSError, EOFError) as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, {'auto_load': value == 'on'})
+                return
+
             if parsed.path == '/api/reconnect':
                 try:
                     name = session.reconnect()
                 except Exception as exc:
                     self._send_json(500, {'error': str(exc)})
                     return
-                self._send_json(200, {'transport': name})
+                try:
+                    info = session.enable_remote(include_frame=True)
+                except (RuntimeError, ValueError, OSError) as exc:
+                    self._send_json(200, {'transport': name, 'ready': False, 'warning': str(exc)})
+                    return
+                # Display the probe itself instead of a second 1.38 MB USB transfer.
+                png = rc.encode_rgba_png(info.pop('frame'))
+                self._send_json(200, {'transport': name, 'ready': True,
+                                      'preview': base64.b64encode(png).decode('ascii'), **info})
                 return
 
             if parsed.path == '/api/push':
@@ -240,17 +264,19 @@ def main(argv=None):
     p.add_argument('--port', type=int, default=15740, help='PTP/IP TCP port (default 15740)')
     p.add_argument('--match', default='Z 30', help='USB device name substring')
     p.add_argument('--chunk', type=int, default=256 * 1024, help='Upload chunk size in bytes (must be > 0)')
+    p.add_argument('--prepared-test-pat', action='store_true',
+                   help='Trust a manually verified Z30/TEST.PAT when hidden by the camera (loads code on connect)')
     p.add_argument('--source', type=Path, help='Stock Z_30_0120.bin path for one-click remote build')
     p.add_argument(
         '--resident-id',
         type=lambda s: int(s, 0),
-        help='Override resident loader ID for building TEST.PAT (does not bypass WL.PATCH device checks)',
+        help='Require this resident ID for TEST.PAT (does not bypass WL.PATCH device checks)',
     )
     p.add_argument('--http-port', type=int, default=8768, help='Local Web GUI port (default 8768)')
     p.add_argument('--no-browser', action='store_true', help='Do not open browser automatically')
     p.add_argument('--screenshot', type=Path, help='One-shot UI screenshot to PNG file and exit')
     p.add_argument('--log', action='store_true', help='Print A:\\Z30\\WL.LOG and exit')
-    p.add_argument('--enable-remote', action='store_true', help='Build, push, and hot-load remote TEST.PAT and exit')
+    p.add_argument('--enable-remote', action='store_true', help='Reuse or hot-load the prepared TEST.PAT and exit')
     p.add_argument('--key', choices=sorted(rc.ACTION_META), help='Send one remote action (0x9FFC) and exit')
     p.add_argument(
         '--script',
@@ -267,6 +293,7 @@ def main(argv=None):
         match=a.match,
         chunk_size=a.chunk,
         source=a.source,
+        prepared_test_pat=a.prepared_test_pat,
         resident_id=a.resident_id,
     )
     try:
