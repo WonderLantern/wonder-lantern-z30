@@ -1,0 +1,305 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+"""Unicorn offline tests for ptp_remote (0x9FFC) against stock Z30 C1.20 decoder."""
+
+import struct
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'tools'))
+
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_HOOK_CODE
+from unicorn.arm_const import (
+    UC_ARM_REG_LR,
+    UC_ARM_REG_PC,
+    UC_ARM_REG_R0,
+    UC_ARM_REG_R1,
+    UC_ARM_REG_R2,
+    UC_ARM_REG_R3,
+    UC_ARM_REG_SP,
+)
+
+from z30_extensions import card
+from z30_extensions.container import extract_eg
+from z30_extensions.features.card import debug_ptp as px, loader as cl
+from z30_extensions.features.research import ptp_remote as pr
+from build_ptp_remote import _minimal_resident
+
+STOCK_BIN_CANDIDATES = (
+    ROOT.parent / 'WonderLanternZ30' / 'Z_30_0120.bin',
+    ROOT / 'Z_30_0120.bin',
+)
+STOCK_DECODER = 0x102F0E38
+
+
+def _find_stock_bin() -> Path | None:
+    for p in STOCK_BIN_CANDIDATES:
+        if p.is_file():
+            return p
+    return None
+
+
+def _relocate_tail(patch, base: int) -> bytes:
+    """Apply ABS32 and MOVT relocations from patch.link_base -> base."""
+    buf = bytearray(patch.tail)
+    delta = (base - patch.link_base) & 0xFFFFFFFF
+    for off, kind in patch.relocs:
+        if kind == card.ABS32:
+            val, = struct.unpack_from('<I', buf, off)
+            struct.pack_into('<I', buf, off, (val + delta) & 0xFFFFFFFF)
+        elif kind == card.MOVT:
+            hw1, hw2 = struct.unpack_from('<HH', buf, off)
+            imm4 = hw1 & 0xF
+            i_bit = (hw1 >> 10) & 1
+            imm3 = (hw2 >> 12) & 0x7
+            imm8 = hw2 & 0xFF
+            imm16 = (imm4 << 12) | (i_bit << 11) | (imm3 << 8) | imm8
+            new_imm16 = (imm16 + (delta >> 16)) & 0xFFFF
+            hw1 = (hw1 & ~0x040F) | ((new_imm16 >> 12) & 0xF) | (((new_imm16 >> 11) & 1) << 10)
+            hw2 = (hw2 & ~0x70FF) | (((new_imm16 >> 8) & 0x7) << 12) | (new_imm16 & 0xFF)
+            struct.pack_into('<HH', buf, off, hw1, hw2)
+        else:
+            raise AssertionError(f'Unknown reloc kind {kind}')
+    return bytes(buf)
+
+
+class TestPtpRemoteUnicorn(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        stock_path = _find_stock_bin()
+        if stock_path is None:
+            raise unittest.SkipTest('Z_30_0120.bin not found locally')
+        cls.eg_bytes = extract_eg(stock_path.read_bytes())
+        cls.resident = _minimal_resident(0x6926A9DF, cls.eg_bytes)
+        cls.patch = pr.build_patch(cls.eg_bytes, cls.resident)
+        cls.blob = card.pack(cls.patch)
+
+    def _make_emu(self, tail_base=0xD0040000, *, dev_present=True, prev_handler=0):
+        mu = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        eg_size = ((len(self.eg_bytes) + 0xFFF) // 0x1000) * 0x1000
+        mu.mem_map(0x10020000, eg_size)
+        mu.mem_write(0x10020000, self.eg_bytes)
+        mu.mem_map(0xC1800000, 0x00C00000)  # stock RAM + input ring
+        mu.mem_map(0xC8000000, 0x00040000)  # stack + scratch + PTP buffers
+        mu.mem_map(tail_base, 0x00020000)   # relocated TEST.PAT tail
+
+        relocated = _relocate_tail(self.patch, tail_base)
+        mu.mem_write(tail_base, relocated)
+
+        # Populate input ring slot 4 (write_idx=5 -> latest=4) with realistic idle frame
+        mu.mem_write(pr.INPUT_RING_IDX_ADDR, bytes([5, 4, 0, 0]))
+        slot = bytearray(pr.INPUT_RING_STRIDE)
+        struct.pack_into('<I', slot, 0x00, pr.DEFAULT_SOURCE)
+        struct.pack_into('<5I', slot, 0x04, pr.DEFAULT_HOLD_G0, pr.DEFAULT_HOLD_G0, 0, 0, 0)
+        mu.mem_write(pr.INPUT_RING_ADDR + 4 * pr.INPUT_RING_STRIDE, bytes(slot))
+
+        if prev_handler:
+            state_addr = 0xC8020000
+            mu.mem_write(px.DEBUG_STATE_CELL, struct.pack('<I', state_addr))
+            mu.mem_write(state_addr + px.S_EXT_HANDLER, struct.pack('<I', prev_handler))
+
+        env = {
+            'dev_present': dev_present,
+            'pushed': [],
+            'notified': 0,
+            'wakes': [],
+            'sent_data': None,
+            'resp_code': None,
+            'misaligned_calls': [],
+            'prev_called': [],
+        }
+
+        DATA_BUF = 0xC8030000
+        STUB_PREV = 0xC8038000
+        if prev_handler == (STUB_PREV | 1):
+            pass
+
+        def hook_code(uc, address, size, user_data):
+            sp = uc.reg_read(UC_ARM_REG_SP)
+            if address in (
+                cl.MEMSET, cl.SET_PATH, cl.OPEN, cl.CLOSE, cl.FD_CLOSE,
+                px.DATA_BUFFER, px.CACHE_CLEAN, px.SEND_DATA, px.RESPOND,
+                pr.INPUT_PUSH, pr.INPUT_NOTIFY, pr.UI_WAKE_HANDLE, pr.UI_WAKE_SET,
+            ):
+                if (sp & 7) != 0:
+                    env['misaligned_calls'].append((hex(address), hex(sp)))
+
+            if address == cl.MEMSET:
+                dst = uc.reg_read(UC_ARM_REG_R0)
+                length = uc.reg_read(UC_ARM_REG_R1)
+                uc.mem_write(dst, b'\x00' * length)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == cl.SET_PATH:
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == cl.OPEN:
+                uc.reg_write(UC_ARM_REG_R0, cl.SUCCESS if env['dev_present'] else 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address in (cl.CLOSE, cl.FD_CLOSE, px.CACHE_CLEAN):
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == px.DATA_BUFFER:
+                uc.reg_write(UC_ARM_REG_R0, DATA_BUF)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == px.SEND_DATA:
+                buf_ptr = uc.reg_read(UC_ARM_REG_R1)
+                length = uc.reg_read(UC_ARM_REG_R2)
+                env['sent_data'] = bytes(uc.mem_read(buf_ptr, length))
+                uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == px.RESPOND:
+                env['resp_code'] = uc.reg_read(UC_ARM_REG_R1)
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == pr.INPUT_PUSH:
+                msg_ptr = uc.reg_read(UC_ARM_REG_R0)
+                env['pushed'].append(bytes(uc.mem_read(msg_ptr, pr.INPUT_RING_STRIDE)))
+                uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == pr.INPUT_NOTIFY:
+                env['notified'] += 1
+                uc.reg_write(UC_ARM_REG_R0, 1)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == pr.UI_WAKE_HANDLE:
+                uc.reg_write(UC_ARM_REG_R0, 0xAA550001)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == pr.UI_WAKE_SET:
+                env['wakes'].append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+                uc.reg_write(UC_ARM_REG_R0, 0)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif prev_handler and address == (prev_handler & ~1):
+                env['prev_called'].append(uc.reg_read(UC_ARM_REG_R0))
+                uc.reg_write(UC_ARM_REG_R0, 0xCAFE0000)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+        mu.hook_add(UC_HOOK_CODE, hook_code)
+        return mu, env, tail_base
+
+    def _call(self, mu, fn_addr, r0=0, r1=0, r2=0, r3=0):
+        sentinel = 0xC803F000
+        mu.reg_write(UC_ARM_REG_SP, 0xC8010000)
+        mu.reg_write(UC_ARM_REG_LR, sentinel | 1)
+        mu.reg_write(UC_ARM_REG_R0, r0)
+        mu.reg_write(UC_ARM_REG_R1, r1)
+        mu.reg_write(UC_ARM_REG_R2, r2)
+        mu.reg_write(UC_ARM_REG_R3, r3)
+        mu.emu_start(fn_addr | 1, sentinel, count=200000)
+        return mu.reg_read(UC_ARM_REG_R0)
+
+    def _decode_stock(self, mu, msg_bytes: bytes) -> int:
+        msg_addr = 0xC8024000
+        out_addr = 0xC8025000
+        mu.mem_write(msg_addr, msg_bytes)
+        mu.mem_write(out_addr, b'\x00' * 32)
+        return self._call(mu, STOCK_DECODER, msg_addr, 0, 0, out_addr)
+
+    def _run_ptp(self, mu, env, handler_fn, params):
+        env['pushed'].clear()
+        env['notified'] = 0
+        env['wakes'].clear()
+        env['sent_data'] = None
+        env['resp_code'] = None
+
+        rec_ptr = self._call(mu, handler_fn, pr.OP_REMOTE_INPUT)
+        self.assertNotEqual(rec_ptr, 0)
+        cb_addr, = struct.unpack('<I', mu.mem_read(rec_ptr + 16, 4))
+
+        cmd_addr = 0xC8028000
+        cmd_len = 12 + 4 * len(params)
+        cmd_bytes = struct.pack(f'<III{len(params)}I', cmd_len, 1, pr.OP_REMOTE_INPUT, *params)
+        mu.mem_write(cmd_addr, cmd_bytes)
+        self._call(mu, cb_addr, 0, cmd_addr)
+        return env['resp_code'], env['sent_data']
+
+    def test_patch_has_zero_rom_edits_and_valid_pack(self):
+        self.assertEqual(len(self.patch.edits), 0)
+        self.assertEqual(len(self.patch.init), 1)
+        parsed = card.parse(self.blob)
+        self.assertEqual(parsed.resident_id, 0x6926A9DF)
+        self.assertEqual(len(parsed.edits), 0)
+
+    def test_install_and_chaining(self):
+        prev_stub = 0xC8038000 | 1
+        mu, env, base = self._make_emu(prev_handler=prev_stub)
+        install_fn = base + self.patch.init[0]
+        ret = self._call(mu, install_fn)
+        self.assertEqual(ret, 1)
+
+        state_ptr, = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        handler_fn, = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+        self.assertNotEqual(handler_fn, prev_stub)
+
+        # Our opcode resolves to our record
+        rec = self._call(mu, handler_fn, pr.OP_REMOTE_INPUT)
+        op, = struct.unpack('<I', mu.mem_read(rec, 4))
+        self.assertEqual(op, pr.OP_REMOTE_INPUT)
+
+        # Unknown opcode chains to previous handler (e.g. 0x9FFA Core API)
+        chained = self._call(mu, handler_fn, 0x9FFA)
+        self.assertEqual(chained, 0xCAFE0000)
+        self.assertEqual(env['prev_called'], [0x9FFA])
+
+    def test_dev_gate_and_invalid_actions(self):
+        mu, env, base = self._make_emu(dev_present=False)
+        self._call(mu, base + self.patch.init[0])
+        state_ptr, = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        handler_fn, = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+
+        code, data = self._run_ptp(mu, env, handler_fn, (1, pr.ACTION_IDS['ok']))
+        self.assertEqual(code, px.GENERAL_ERROR)
+        self.assertIsNone(data)
+        self.assertEqual(len(env['pushed']), 0)
+
+        env['dev_present'] = True
+        for bad_id in (0, len(pr.ACTIONS) + 1, 99):
+            code, data = self._run_ptp(mu, env, handler_fn, (2, bad_id))
+            self.assertEqual(code, px.INVALID_PARAMETER)
+            self.assertEqual(len(env['pushed']), 0)
+        self.assertEqual(env['misaligned_calls'], [])
+
+    def test_all_11_actions_decode_via_stock_decoder_and_dedup_seq(self):
+        mu, env, base = self._make_emu(dev_present=True)
+        self._call(mu, base + self.patch.init[0])
+        state_ptr, = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))
+        handler_fn, = struct.unpack('<I', mu.mem_read(state_ptr + px.S_EXT_HANDLER, 4))
+
+        for seq, (name, kind, _off, _val, expected_action) in enumerate(pr.ACTIONS, start=1):
+            action_id = pr.ACTION_IDS[name]
+            code, data = self._run_ptp(mu, env, handler_fn, (seq, action_id))
+            self.assertEqual(code, px.OK, f'action {name} failed')
+            result, synth_bits = struct.unpack('<2I', data)
+            self.assertEqual(result, pr.RESULT_APPLIED, name)
+
+            if kind == pr.KIND_BUTTON:
+                self.assertEqual(synth_bits, 3, name)
+                self.assertEqual(len(env['pushed']), 2, name)
+                self.assertEqual(env['notified'], 2, name)
+                self.assertEqual(env['wakes'], [(0xAA550001, pr.UI_WAKE_BIT)] * 2, name)
+                # Verify source and 0x200 always-on bit preserved in both frames
+                for frame in env['pushed']:
+                    src, g0_down = struct.unpack_from('<II', frame, 0)
+                    self.assertEqual(src, pr.DEFAULT_SOURCE, name)
+                    self.assertTrue(g0_down & pr.DEFAULT_HOLD_G0, name)
+            else:
+                self.assertEqual(synth_bits, 1, name)
+                self.assertEqual(len(env['pushed']), 1, name)
+                self.assertEqual(env['notified'], 1, name)
+                self.assertEqual(env['wakes'], [(0xAA550001, pr.UI_WAKE_BIT)], name)
+
+            decoded = self._decode_stock(mu, env['pushed'][0])
+            self.assertEqual(decoded, expected_action, f'{name}: decoded {decoded:#x} != {expected_action:#x}')
+
+        # Repeat the last seq -> must be deduplicated without injecting
+        last_seq = len(pr.ACTIONS)
+        code, data = self._run_ptp(mu, env, handler_fn, (last_seq, pr.ACTION_IDS['ok']))
+        self.assertEqual(code, px.OK)
+        self.assertEqual(struct.unpack('<2I', data), (pr.RESULT_DUPLICATE, 0))
+        self.assertEqual(len(env['pushed']), 0)
+        self.assertEqual(env['misaligned_calls'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()

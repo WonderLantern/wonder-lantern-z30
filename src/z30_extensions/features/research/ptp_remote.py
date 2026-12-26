@@ -1,0 +1,274 @@
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
+"""USB/Wi-Fi PTP command 0x9FFC RemoteInput(seq, action_id): safe menu remote control.
+
+Designed primarily as a standalone hot-loadable TEST.PAT (loaded via resident
+0x9FF9 LoadPatch without touching WL.PATCH or the resident firmware; cleared
+automatically on camera reboot). Chains onto DEBUG_STATE_CELL + 0x60 so it
+coexists with Core API (0x9FFA) and ReadNamed (0x9FFB).
+
+Safety guarantees:
+  - Gated by A:\\Z30\\WL.DEV on the SD card (returns 0x2002 without it).
+  - Hard-coded whitelist of 11 navigation actions (D-pad, OK, Back/i, Menu,
+    Main Dial, Sub Dial). Shutter, Record, Delete, Format are never permitted.
+  - Sequence deduplication: repeating the last non-zero `seq` is a no-op
+    (returns result=2) so USB retries cannot double-press OK.
+  - Button taps always emit a matched Press + Release pair through the stock
+    input ring writer 0x102F0D14 + notifier 0x102F1844, preserving the real
+    input source (0xC1818814) and currently held switches (e.g. 0x200).
+
+All 11 action encodings were verified offline against the stock Z30 C1.20
+switch table (0x107267CC), decoder (0x102F0E38), and UI event table (0x1073B400).
+"""
+
+import struct
+
+from ...assembly import assemble, constant as c, invoke as n
+from ... import card
+from ..card import debug_ptp as px, loader as cl
+
+OP_REMOTE_INPUT = 0x9FFC
+
+# Stock Z30 C1.20 input ring & injection entry points
+INPUT_RING_ADDR = 0xC2008EA0
+INPUT_RING_IDX_ADDR = 0xC182004C
+INPUT_RING_STRIDE = 0x190
+INPUT_COPY_BYTES = 0x18C
+DEFAULT_SOURCE = 0xC1818814
+DEFAULT_HOLD_G0 = 0x00000200
+INPUT_PUSH = 0x102F0D14
+INPUT_NOTIFY = 0x102F1844
+UI_WAKE_HANDLE = 0x1046283C
+UI_WAKE_SET = 0x10462894
+UI_WAKE_BIT = 2
+
+KIND_BUTTON = 0
+KIND_DIAL = 1
+
+# Whitelisted navigation actions:
+#   action_id (1-based) -> (name, kind, msg_offset, mask_or_delta, stock_action_code)
+ACTIONS = (
+    ('up',         KIND_BUTTON, 0x04, 0x00000020, 0x04),
+    ('down',       KIND_BUTTON, 0x04, 0x00000010, 0x05),
+    ('left',       KIND_BUTTON, 0x04, 0x00000040, 0x03),
+    ('right',      KIND_BUTTON, 0x04, 0x00000080, 0x02),
+    ('ok',         KIND_BUTTON, 0x18, 0x00000001, 0x1B),
+    ('back',       KIND_BUTTON, 0x18, 0x00000400, 0x1F),
+    ('menu',       KIND_BUTTON, 0x18, 0x00008000, 0x1C),
+    ('main_left',  KIND_DIAL,   0x54, 0xFFFFFFFF, 0x45),
+    ('main_right', KIND_DIAL,   0x54, 0x00000001, 0x46),
+    ('sub_left',   KIND_DIAL,   0x58, 0xFFFFFFFF, 0x47),
+    ('sub_right',  KIND_DIAL,   0x58, 0x00000001, 0x48),
+)
+
+ACTION_IDS = {name: idx + 1 for idx, (name, *_rest) in enumerate(ACTIONS)}
+
+RESULT_APPLIED = 1
+RESULT_DUPLICATE = 2
+
+SIZES = dict(
+    idle=8,
+    handler=64,
+    install=96,
+    check_dev=128,
+    remote_input=640,
+)
+
+
+def add(plan):
+    """Install 0x9FFC RemoteInput into a card patch plan (0 ROM edits)."""
+    dev_path_addr = plan.alloc(px.DEV_PATH)
+    action_tbl = plan.alloc(b''.join(
+        struct.pack('<3I', kind, offset, value)
+        for _name, kind, offset, value, _act in ACTIONS
+    ))
+    # Runtime cells in tail: [0]=prev_ext_handler, [4]=last_seq
+    rt_cells = plan.alloc(bytes(8))
+    msg_buf = plan.alloc(bytes(INPUT_RING_STRIDE))
+    f = {name: plan.alloc(bytes(size)) for name, size in SIZES.items()}
+
+    record = plan.alloc(struct.pack(
+        '<7I', OP_REMOTE_INPUT, 1, 0, 0,
+        f['remote_input'] | 1, f['idle'] | 1, f['idle'] | 1,
+    ))
+    fallback_state = plan.alloc(
+        bytes(px.S_EXT_HANDLER)
+        + struct.pack('<I', f['handler'] | 1)
+        + bytes(px.STATE_BYTES - px.S_EXT_HANDLER - 4)
+    )
+
+    codes = {}
+    codes['idle'] = 'movs r0,#0; bx lr;'
+
+    # ptp_ext_handler(r0 = opcode) -> record* or chains to previous handler
+    codes['handler'] = f'''
+        movw r1,#{OP_REMOTE_INPUT}; cmp r0,r1; bne h_chain;
+        {c('r0', record)} bx lr;
+    h_chain:
+        {c('r1', rt_cells)} ldr r2,[r1,#0]; cmp r2,#0; beq h_none;
+        bx r2;
+    h_none:
+        movs r0,#0; bx lr;
+    '''
+
+    # on_load() -> 1: chain onto DEBUG_STATE_CELL + 0x60 without clobbering existing handlers
+    codes['install'] = f'''
+        {c('r0', px.DEBUG_STATE_CELL)} ldr r1,[r0]; cmp r1,#0; bne ins_have;
+        {c('r1', fallback_state)} str r1,[r0];
+        movs r0,#1; bx lr;
+    ins_have:
+        ldr r2,[r1,#{px.S_EXT_HANDLER}];
+        {c('r3', f['handler'] | 1)} cmp r2,r3; beq ins_done;
+        {c('r0', rt_cells)} str r2,[r0,#0];
+        str r3,[r1,#{px.S_EXT_HANDLER}];
+    ins_done:
+        movs r0,#1; bx lr;
+    '''
+
+    # Return r0 = 1 if A:\Z30\WL.DEV exists on the SD card, else 0.
+    codes['check_dev'] = f'''
+        push {{r4,lr}}; sub sp,#48;
+        mov r0,sp; movs r1,#48; {n(cl.MEMSET)} mvn r0,#0; str r0,[sp,#8];
+        mov r0,sp; {c('r1', dev_path_addr)} {n(cl.SET_PATH)}
+        mov r0,sp; movs r1,#0; movs r2,#0; {n(cl.OPEN)} {c('r1', cl.SUCCESS)} cmp r0,r1; beq cd_yes;
+        ldr r0,[sp,#8]; cmp r0,#0; blt cd_no; {n(cl.FD_CLOSE)}
+    cd_no:
+        movs r0,#0; b cd_done;
+    cd_yes:
+        mov r0,sp; {n(cl.CLOSE)} movs r0,#1;
+    cd_done:
+        add sp,#48; pop {{r4,pc}};
+    '''
+
+    # 0x9FFC RemoteInput(seq, action_id) -> sends 8 bytes {u32 result, u32 synth_bits}
+    codes['remote_input'] = f'''
+        push {{r4-r10,lr}}; sub sp,#8; mov r4,r1;
+        {n(f['check_dev'])} cmp r0,#1; bne ri_denied;
+        ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#2; blo ri_bad;
+        ldr r5,[r4,#12];
+        ldr r6,[r4,#16];
+        subs r0,r6,#1; cmp r0,#{len(ACTIONS)}; bhs ri_bad;
+
+        // Deduplicate non-zero seq so USB retries never double-press OK
+        cmp r5,#0; beq ri_do;
+        {c('r1', rt_cells)} ldr r2,[r1,#4]; cmp r2,r5; bne ri_do;
+        movs r8,#{RESULT_DUPLICATE}; movs r10,#0; b ri_send;
+
+    ri_do:
+        // Copy 0x18C bytes from the latest slot in the stock input ring 0xC2008EA0
+        {c('r0', INPUT_RING_IDX_ADDR)} ldrb r0,[r0];
+        subs r0,r0,#1; and r0,r0,#15;
+        movw r1,#{INPUT_RING_STRIDE}; mul r0,r0,r1;
+        {c('r1', INPUT_RING_ADDR)} add r1,r1,r0;
+        {c('r7', msg_buf)} mov r2,r7; movw r3,#{INPUT_COPY_BYTES};
+    ri_copy:
+        ldr r0,[r1],#4; str r0,[r2],#4; subs r3,r3,#4; bne ri_copy;
+
+        // Fallback source/hold if the ring was empty
+        ldr r0,[r7,#0]; cmp r0,#0; bne ri_norm;
+        {c('r0', DEFAULT_SOURCE)} str r0,[r7,#0];
+        movw r0,#{DEFAULT_HOLD_G0}; str r0,[r7,#4];
+
+    ri_norm:
+        // Neutralize all 4 switch groups: prev=down, changed=pressed=released=0
+        add r1,r7,#4; movs r2,#4; movs r3,#0;
+    ri_gloop:
+        ldr r0,[r1,#0]; str r0,[r1,#4];
+        str r3,[r1,#8]; str r3,[r1,#12]; str r3,[r1,#16];
+        adds r1,r1,#20; subs r2,r2,#1; bne ri_gloop;
+        // Clear dial delta words (+0x54..+0x60)
+        str r3,[r7,#0x54]; str r3,[r7,#0x58]; str r3,[r7,#0x5C]; str r3,[r7,#0x60];
+
+        // Look up action table entry (12 bytes each)
+        subs r0,r6,#1; movs r1,#12; mul r0,r0,r1;
+        {c('r1', action_tbl)} add r1,r1,r0;
+        ldr r2,[r1,#0];
+        ldr r8,[r1,#4];
+        ldr r9,[r1,#8];
+        movs r10,#0;
+        cmp r2,#{KIND_DIAL}; beq ri_dial;
+
+        // Button tap: Frame 1 = PRESS
+        add r3,r7,r8;
+        ldr r0,[r3,#0]; bic r0,r0,r9;
+        orr r1,r0,r9;
+        str r1,[r3,#0];
+        str r0,[r3,#4];
+        str r9,[r3,#8];
+        str r9,[r3,#12];
+        movs r2,#0; str r2,[r3,#16];
+        mov r0,r7; {n(INPUT_PUSH)} cmp r0,#0; beq ri_rel;
+        orr r10,r10,#1;
+        mov r0,r7; {n(INPUT_NOTIFY)} cmp r0,#0; beq ri_rel;
+        {n(UI_WAKE_HANDLE)} movs r1,#{UI_WAKE_BIT}; {n(UI_WAKE_SET)}
+
+    ri_rel:
+        // Button tap: Frame 2 = RELEASE
+        add r3,r7,r8;
+        ldr r1,[r3,#0]; bic r0,r1,r9;
+        str r0,[r3,#0];
+        str r1,[r3,#4];
+        str r9,[r3,#8];
+        movs r2,#0; str r2,[r3,#12];
+        str r9,[r3,#16];
+        mov r0,r7; {n(INPUT_PUSH)} cmp r0,#0; beq ri_done;
+        orr r10,r10,#2;
+        mov r0,r7; {n(INPUT_NOTIFY)} cmp r0,#0; beq ri_done;
+        {n(UI_WAKE_HANDLE)} movs r1,#{UI_WAKE_BIT}; {n(UI_WAKE_SET)}
+        b ri_done;
+
+    ri_dial:
+        // Dial step: write +1 or -1 to +0x54 (main) or +0x58 (sub)
+        str r9,[r7,r8];
+        mov r0,r7; {n(INPUT_PUSH)} cmp r0,#0; beq ri_done;
+        orr r10,r10,#1;
+        mov r0,r7; {n(INPUT_NOTIFY)} cmp r0,#0; beq ri_done;
+        {n(UI_WAKE_HANDLE)} movs r1,#{UI_WAKE_BIT}; {n(UI_WAKE_SET)}
+
+    ri_done:
+        {c('r1', rt_cells)} str r5,[r1,#4];
+        movs r8,#{RESULT_APPLIED};
+
+    ri_send:
+        {n(px.DATA_BUFFER)} mov r6,r0;
+        str r8,[r6,#0];
+        str r10,[r6,#4];
+        mov r0,r6; movs r1,#8; {n(px.CACHE_CLEAN)}
+        mov r0,r4; mov r1,r6; movs r2,#8; mvn r3,#0; {n(px.SEND_DATA)}
+        movw r1,#{px.OK}; cmp r0,#0; bne ri_resp;
+        movw r1,#{px.INCOMPLETE}; b ri_resp;
+    ri_denied:
+        movw r1,#{px.GENERAL_ERROR}; b ri_resp;
+    ri_bad:
+        movw r1,#{px.INVALID_PARAMETER};
+    ri_resp:
+        movs r0,#0; str r0,[sp]; mov r2,r0; mov r3,r0; mov r0,r4; {n(px.RESPOND)}
+        movs r0,#0; add sp,#8; pop {{r4-r10,pc}};
+    '''
+
+    for name, src in codes.items():
+        clean = '\n'.join(
+            line.split('//', 1)[0].strip()
+            for line in src.splitlines()
+            if line.split('//', 1)[0].strip()
+        )
+        plan.put(f[name], assemble(clean, f[name], SIZES[name]))
+
+    plan.on_load(f['install'])
+    info = dict(
+        opcode=hex(OP_REMOTE_INPUT),
+        dev_gate=px.DEV_PATH[:-1].decode(),
+        actions={name: idx + 1 for idx, (name, *_r) in enumerate(ACTIONS)},
+        rt_cells=hex(rt_cells),
+        msg_buf=hex(msg_buf),
+        record=hex(record),
+        functions={k: hex(v | 1) for k, v in f.items()},
+    )
+    plan.features['ptp_remote'] = info
+    return info
+
+
+def build_patch(source, resident):
+    """Build a standalone hot-loadable TEST.PAT (0 ROM edits) for `resident`."""
+    return card.link_standalone(source, resident, add, 'ptp_remote')[0]
