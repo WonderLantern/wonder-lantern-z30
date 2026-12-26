@@ -166,16 +166,14 @@ def make_handler(session: rc.RemoteSession, token: str):
                     return
                 try:
                     payload = _read_exact_body(self.rfile, length)
-                    patch_meta = rc.validate_wlcp_payload(payload)
+                    result = session.push_wl_patch(payload)
                 except ValueError as exc:
                     self._send_json(400, {'error': str(exc)})
                     return
-                try:
-                    push_info = session.push_bytes(target, payload)
                 except Exception as exc:
                     self._send_json(500, {'error': str(exc)})
                     return
-                self._send_json(200, {'push': push_info, 'patch': patch_meta})
+                self._send_json(200, result)
                 return
 
             if parsed.path == '/api/enable-remote':
@@ -241,7 +239,7 @@ def main(argv=None):
     p.add_argument('--ip', help='Use Wi-Fi PTP/IP at this IP instead of USB')
     p.add_argument('--port', type=int, default=15740, help='PTP/IP TCP port (default 15740)')
     p.add_argument('--match', default='Z 30', help='USB device name substring')
-    p.add_argument('--chunk', type=int, default=256 * 1024, help='Upload chunk size in bytes')
+    p.add_argument('--chunk', type=int, default=256 * 1024, help='Upload chunk size in bytes (must be > 0)')
     p.add_argument('--source', type=Path, help='Stock Z_30_0120.bin path for one-click remote build')
     p.add_argument(
         '--resident-id',
@@ -260,6 +258,8 @@ def main(argv=None):
     )
     p.add_argument('--probe-input', action='store_true', help='Watch 0xC2008EA0 input ring (read-only) and exit')
     a = p.parse_args(argv)
+    if a.chunk <= 0:
+        p.error('--chunk must be a positive integer')
 
     session = rc.RemoteSession(
         ip=a.ip,

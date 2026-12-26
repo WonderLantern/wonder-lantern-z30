@@ -46,6 +46,7 @@ class FakePtpClient:
         self.closed = 0
         self.fail_chunk_at = None
         self.raise_on_chunk_at = None
+        self.raise_exc_cls = OSError
         self.load_patch_calls = 0
         self.load_patch_status = 1
         self.remote_calls = []
@@ -83,7 +84,7 @@ class FakePtpClient:
         if offset != len(self.in_flight['buf']):
             return px.INVALID_PARAMETER
         if self.raise_on_chunk_at is not None and offset == self.raise_on_chunk_at:
-            raise OSError('USB pipe disconnected')
+            raise self.raise_exc_cls('USB pipe disconnected')
         if self.fail_chunk_at is not None and offset == self.fail_chunk_at:
             return px.GENERAL_ERROR
         self.in_flight['buf'].extend(payload)
@@ -227,6 +228,22 @@ class TestRemoteSession(unittest.TestCase):
         self.assertEqual(fake2.closed, 1)
         self.assertEqual(sess2.transport_name(), '未连接')
 
+        # RuntimeError from transport mid-upload must also abort cleanly
+        fake3 = FakePtpClient()
+        fake3.raise_on_chunk_at = 1024
+        fake3.raise_exc_cls = RuntimeError
+        sess3 = rc.RemoteSession(client=fake3, chunk_size=1024)
+        with self.assertRaises(RuntimeError):
+            sess3.push_bytes('wl-patch', b'C' * 2048)
+        self.assertEqual(fake3.aborted, 1)
+        self.assertIsNone(fake3.in_flight)
+
+        # Zero or negative chunk_size must be rejected before touching camera
+        with self.assertRaises(ValueError):
+            rc.RemoteSession(client=fake, chunk_size=0)
+        with self.assertRaises(ValueError):
+            rc.RemoteSession(client=fake, chunk_size=-512)
+
     def test_script_two_phase_validation_and_batch_execution(self):
         fake = FakePtpClient()
         sess = rc.RemoteSession(client=fake)
@@ -267,6 +284,15 @@ class TestRemoteSession(unittest.TestCase):
         t2.join(timeout=5)
         self.assertEqual(errors, [])
         self.assertEqual(len(results), 2)
+        # Second call returns cached ready state instead of reloading TEST.PAT twice
+        self.assertEqual(fake.load_patch_calls, 1)
+        self.assertEqual(sorted(r['already_enabled'] for r in results), [False, True])
+
+        # Closing / disconnecting clears the loaded state so a subsequent enable reloads
+        sess.close()
+        sess._client = fake
+        reloaded = sess.enable_remote()
+        self.assertFalse(reloaded['already_enabled'])
         self.assertEqual(fake.load_patch_calls, 2)
 
     def test_enable_remote_with_local_firmware_when_available(self):
@@ -289,7 +315,8 @@ class TestRemoteSession(unittest.TestCase):
         self.assertIn(7, fake.uploads)
 
         second = sess.enable_remote()
-        self.assertTrue(second['cached'])
+        self.assertTrue(second['already_enabled'])
+        self.assertEqual(fake.load_patch_calls, 1)
 
 
 if __name__ == '__main__':

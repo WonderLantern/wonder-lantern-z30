@@ -152,6 +152,7 @@ def validate_wlcp_payload(data: bytes) -> dict:
         raise ValueError(f'Invalid WL.PATCH container: {exc}') from None
     return {
         'resident_id': f'{parsed.resident_id:#010x}',
+        'resident_id_int': parsed.resident_id,
         'tail_bytes': len(parsed.tail),
         'edits': len(parsed.edits),
     }
@@ -203,6 +204,8 @@ class RemoteSession:
         resident_id: int | None = None,
         client=None,
     ):
+        if chunk_size <= 0:
+            raise ValueError(f'chunk_size must be positive, got {chunk_size}')
         self.ip = ip
         self.port = port
         self.match = match
@@ -213,6 +216,7 @@ class RemoteSession:
         self._client = client
         self._seq = (int(time.time()) & 0xFFFF) or 1
         self._remote_pat_cache: dict[int, tuple[bytes, str]] = {}
+        self._remote_loaded: dict | None = None
 
     def _ensure_client_unlocked(self):
         if self._client is None:
@@ -230,6 +234,7 @@ class RemoteSession:
             self._close_unlocked()
 
     def _close_unlocked(self):
+        self._remote_loaded = None
         if self._client is not None:
             try:
                 if hasattr(self._client, 'close'):
@@ -321,6 +326,37 @@ class RemoteSession:
         with self._lock:
             return self._run_io(lambda: self._push_bytes_unlocked(target_name, data))
 
+    def _detect_resident_id_unlocked(self) -> int:
+        if self.resident_id is not None:
+            return self.resident_id
+        log_text = self._read_wl_log_unlocked()
+        res_id = parse_resident_id_from_log(log_text)
+        if res_id is None:
+            raise RuntimeError('Could not parse resident ID (R=xxxxxxxx) from WL.LOG; pass --resident-id')
+        return res_id
+
+    def push_wl_patch(self, data: bytes) -> dict:
+        """Validate WLCP format and resident loader compatibility before writing WL.PATCH."""
+        patch_meta = validate_wlcp_payload(data)
+        patch_res = patch_meta['resident_id_int']
+        with self._lock:
+
+            def _do():
+                cam_res = self._detect_resident_id_unlocked()
+                if patch_res not in (0, cam_res):
+                    raise ValueError(
+                        f'Patch resident ID {patch_res:#010x} does not match '
+                        f'connected camera resident ID {cam_res:#010x}'
+                    )
+                push_info = self._push_bytes_unlocked('wl-patch', data)
+                return {
+                    'push': push_info,
+                    'patch': {k: v for k, v in patch_meta.items() if k != 'resident_id_int'},
+                    'camera_resident_id': f'{cam_res:#010x}',
+                }
+
+            return self._run_io(_do)
+
     def _load_test_patch_unlocked(self) -> dict:
         client = self._ensure_client_unlocked()
         code, payload = client.read_data(px.OP_LOADPAT)
@@ -374,6 +410,7 @@ class RemoteSession:
                 client = self._ensure_client_unlocked()
                 code, payload = client.read_data(pr.OP_REMOTE_INPUT, (seq, action_id))
                 if code == 0x2005:
+                    self._remote_loaded = None
                     raise RuntimeError('Remote module not loaded (0x9FFC unsupported): enable remote first')
                 if code != px.OK:
                     hint = ' (verify A:\\Z30\\WL.DEV)' if code == px.GENERAL_ERROR else ''
@@ -409,18 +446,18 @@ class RemoteSession:
 
             return self._run_io(_do)
 
-    def enable_remote(self) -> dict:
-        """Atomically detect resident ID, build TEST.PAT in memory, push, and hot-load."""
+    def enable_remote(self, *, force: bool = False) -> dict:
+        """Atomically detect resident ID, build TEST.PAT in memory, push, and hot-load.
+
+        When already enabled in this session and `force` is False, returns the
+        cached load state without reloading TEST.PAT into camera RAM again.
+        """
         with self._lock:
+            if self._remote_loaded is not None and not force:
+                return {**self._remote_loaded, 'already_enabled': True}
 
             def _do():
-                res_id = self.resident_id
-                if res_id is None:
-                    log_text = self._read_wl_log_unlocked()
-                    res_id = parse_resident_id_from_log(log_text)
-                    if res_id is None:
-                        raise RuntimeError('Could not parse resident ID (R=xxxxxxxx) from WL.LOG; pass --resident-id')
-
+                res_id = self._detect_resident_id_unlocked()
                 cached = self._remote_pat_cache.get(res_id)
                 if cached is not None:
                     blob, src_label = cached
@@ -435,13 +472,16 @@ class RemoteSession:
 
                 push_info = self._push_bytes_unlocked('test-pat', blob)
                 load_info = self._load_test_patch_unlocked()
-                return {
+                result = {
                     'resident_id': f'{res_id:#010x}',
                     'source': src_label,
                     'cached': from_cache,
+                    'already_enabled': False,
                     'push': push_info,
                     'load_patch': load_info,
                 }
+                self._remote_loaded = result
+                return result
 
             return self._run_io(_do)
 

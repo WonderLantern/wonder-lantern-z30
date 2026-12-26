@@ -74,8 +74,8 @@ Supported steps: `enable`, `up`, `down`, `left`, `right`, `ok`, `back`, `menu`, 
 
 - **Developer gate**: `0x9FFC` returns `0x2002` if `A:\Z30\WL.DEV` is absent.
 - **Navigation whitelist**: Only the 11 menu/dial actions above exist in the action table. Shutter, half-press, record, delete, and format switches are excluded. Note that sending `ok` while a destructive menu item is highlighted is still controlled by the caller.
-- **Sequence deduplication**: Non-zero `seq` values are deduplicated on-camera (`result=2`) so retries do not double-press `ok`.
-- **Web upload scope**: The Web GUI only allows validated `WLCP` uploads to `wl-patch`; other write targets (`eg-bin`, `zimage`, etc.) remain restricted to `tools/z30_ptp_xfer.py`.
+- **Sequence deduplication**: The camera remembers the last non-zero `seq` value and ignores consecutive duplicate requests (`result=2`) so transport retries do not double-press `ok`.
+- **Web upload scope**: The Web GUI only allows `WLCP` uploads to `wl-patch` whose `resident_id` matches the connected camera (or is universal `0`); other write targets (`eg-bin`, `zimage`, etc.) remain restricted to `tools/z30_ptp_xfer.py`.
 - **Human review before flashing**: Never push `WL.PATCH` or firmware images automatically without reviewing diffs and offline test results first.
 
 ## 9. Testing & Verification Status
@@ -87,7 +87,7 @@ python -m unittest tests/test_ptp_remote.py tests/test_ptp_remote_client.py test
 ```
 
 - **Verified offline**: All 11 actions decoded via stock Z30 C1.20 decoder `0x102F0E38` in Unicorn; UI wakeup (`0x1046283C` + `0x10462894`), `WL.DEV` gate, sequence deduplication, handler chaining, loader failure propagation, incomplete key rejection, truncated HTTP upload rejection, target scoping, token enforcement, and two-phase `--script` validation.
-- **Verified on hardware (Z30 C 1.20, Resident Loader 2.5, macOS USB)**: 720×480 UI canvas capture (`0x9FF1`), `WL.LOG` read (`0x9FF6`), `TEST.PAT` push + hot-load (`0x9FF9`), `MENU` toggle, D-pad navigation in Setup Menu and submenus, and i-Menu open/navigate/close (`back`, `right`, `left`).
+- **Verified on hardware (Z30 C 1.20, Resident Loader 2.5, macOS USB, prior to final refactor commit `766992f`)**: 720×480 UI canvas capture (`0x9FF1`), `WL.LOG` read (`0x9FF6`), `TEST.PAT` push + hot-load (`0x9FF9`), `MENU` toggle, D-pad navigation in Setup Menu and submenus, and i-Menu open/navigate/close (`back`, `right`, `left`).
 - **Not yet verified on hardware**: Windows WPD and Wi-Fi PTP/IP with `z30_remote_gui.py`, concurrent multi-tab browser stress, and touchscreen gesture synthesis (not implemented).
 
 ## 10. Known Limitations

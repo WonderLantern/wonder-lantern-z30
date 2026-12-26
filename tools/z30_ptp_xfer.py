@@ -20,6 +20,7 @@ Examples (Wi-Fi LAN via stock PTP/IP on TCP 15740):
   python tools/z30_ptp_xfer.py --ip 192.168.1.136 push --target wl-patch output/card/Z30/WL.PATCH
   python tools/z30_ptp_xfer.py --ip 192.168.1.136 pull --file wl-log --out WL.LOG
 """
+
 import argparse
 import binascii
 import ctypes
@@ -41,11 +42,13 @@ READ_MAP = {name: i for i, (name, _) in enumerate(px.READ_TARGETS)}
 
 # --- Windows WPD USB transport -----------------------------------------------
 
+
 class WpdClient:
     def __init__(self, match='Z 30'):
         import comtypes
         import comtypes.client
         from comtypes import GUID
+
         comtypes.client.GetModule('portabledeviceapi.dll')
         comtypes.client.GetModule('portabledevicetypes.dll')
         from comtypes.gen import PortableDeviceApiLib as api
@@ -97,18 +100,21 @@ class WpdClient:
 
     def _values(self):
         import comtypes.client
-        return comtypes.client.CreateObject(self.types.PortableDeviceValues,
-                                            interface=self.types.IPortableDeviceValues)
+
+        return comtypes.client.CreateObject(self.types.PortableDeviceValues, interface=self.types.IPortableDeviceValues)
 
     def _cmd(self, command_id, opcode=None, params=(), extra=None):
         import comtypes.client
+
         values = self._values()
         self._call(values, 'SetGuidValue', self.COMMON, self.P_CATEGORY, self.MTP_EXT)
         self._call(values, 'SetUnsignedIntegerValue', self.COMMON, self.P_COMMAND_ID, command_id)
         if opcode is not None:
             self._call(values, 'SetUnsignedIntegerValue', self.MTP_EXT, self.P_OPCODE, opcode)
-            col = comtypes.client.CreateObject(self.types.PortableDevicePropVariantCollection,
-                                               interface=self.types.IPortableDevicePropVariantCollection)
+            col = comtypes.client.CreateObject(
+                self.types.PortableDevicePropVariantCollection,
+                interface=self.types.IPortableDevicePropVariantCollection,
+            )
             for p in params:
                 v = self.types.tag_inner_PROPVARIANT()
                 v.vt = 19  # VT_UI4
@@ -136,10 +142,12 @@ class WpdClient:
         data = bytearray()
         while len(data) < total:
             want = min(total - len(data), 0x40000)
+
             def setup(v, want=want):
                 self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx)
                 self._call(v, 'SetUnsignedIntegerValue', self.MTP_EXT, self.P_TO_READ, want)
                 self._call(v, 'SetBufferValue', self.MTP_EXT, self.P_DATA, (c_ubyte * want)(), want)
+
             chunk = self._cmd(self.CMD_READ_DATA, extra=setup)
             got = self._call(chunk, 'GetUnsignedIntegerValue', self.MTP_EXT, self.P_READ)
             buf, _ = self._call(chunk, 'GetBufferValue', self.MTP_EXT, self.P_DATA)
@@ -147,28 +155,35 @@ class WpdClient:
             ctypes.windll.ole32.CoTaskMemFree(buf)
             if got == 0:
                 break
-        end = self._cmd(self.CMD_END_DATA, extra=lambda v: self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx))
+        end = self._cmd(
+            self.CMD_END_DATA, extra=lambda v: self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx)
+        )
         return self._resp(end), bytes(data)
 
     def write_data(self, opcode, params, payload: bytes):
         def start_extra(v):
             self._call(v, 'SetUnsignedLargeIntegerValue', self.MTP_EXT, self.P_TOTAL, len(payload))
+
         res = self._cmd(self.CMD_WITH_DATA_TO_WRITE, opcode, params, extra=start_extra)
         ctx = self._call(res, 'GetStringValue', self.MTP_EXT, self.P_CONTEXT)
         pos = 0
         while pos < len(payload):
-            part = payload[pos:pos + 0x40000]
+            part = payload[pos : pos + 0x40000]
             arr = (c_ubyte * len(part)).from_buffer_copy(part)
+
             def wr_extra(v, arr=arr, n=len(part)):
                 self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx)
                 self._call(v, 'SetUnsignedIntegerValue', self.MTP_EXT, self.P_TO_WRITE, n)
                 self._call(v, 'SetBufferValue', self.MTP_EXT, self.P_DATA, arr, n)
+
             wr = self._cmd(self.CMD_WRITE_DATA, extra=wr_extra)
             written = self._call(wr, 'GetUnsignedIntegerValue', self.MTP_EXT, self.P_WRITTEN)
             if written == 0:
                 break
             pos += written
-        end = self._cmd(self.CMD_END_DATA, extra=lambda v: self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx))
+        end = self._cmd(
+            self.CMD_END_DATA, extra=lambda v: self._call(v, 'SetStringValue', self.MTP_EXT, self.P_CONTEXT, ctx)
+        )
         return self._resp(end)
 
 
@@ -181,14 +196,17 @@ def open_usb_client(match='Z 30'):
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
         from ptp_icc import IccClient
+
         return IccClient(match)
     raise SystemExit(f'USB PTP is supported on Windows and macOS only (got {sys.platform}); use --ip for Wi-Fi')
 
 
 # --- Wi-Fi LAN PTP/IP (TCP 15740) transport ----------------------------------
 
+
 class PtpIpClient:
     """Minimal PTP/IP initiator for stock Nikon Wi-Fi (TCP 15740)."""
+
     INIT_CMD_REQ, INIT_CMD_ACK = 1, 2
     INIT_EVT_REQ, INIT_EVT_ACK = 3, 4
     CMD_REQ, CMD_RESP = 6, 7
@@ -211,7 +229,7 @@ class PtpIpClient:
         ptype, payload = self._recv_pkt(self.cmd_sock)
         if ptype != self.INIT_CMD_ACK:
             raise OSError(f'PTP/IP InitCmdAck failed (type={ptype})')
-        conn_num, = struct.unpack_from('<I', payload, 0)
+        (conn_num,) = struct.unpack_from('<I', payload, 0)
         self.evt_sock = socket.create_connection((host, port), timeout=timeout)
         self._send_pkt(self.evt_sock, self.INIT_EVT_REQ, struct.pack('<I', conn_num))
         ptype, _ = self._recv_pkt(self.evt_sock)
@@ -243,7 +261,9 @@ class PtpIpClient:
     def _send_cmd(self, opcode, params, data_phase):
         tid = self.txid
         self.txid += 1
-        body = struct.pack('<IHI', data_phase, opcode, tid) + b''.join(struct.pack('<I', p & 0xFFFFFFFF) for p in params)
+        body = struct.pack('<IHI', data_phase, opcode, tid) + b''.join(
+            struct.pack('<I', p & 0xFFFFFFFF) for p in params
+        )
         self._send_pkt(self.cmd_sock, self.CMD_REQ, body)
         return tid
 
@@ -285,12 +305,15 @@ class PtpIpClient:
 
 # --- High-level push / pull commands -----------------------------------------
 
+
 def push_bytes(client, target_name: str, data: bytes, chunk_size: int, *, progress=None) -> dict:
     """Upload raw bytes to a whitelisted SD card target via 0x9FF2..0x9FF5."""
     if target_name not in WRITE_MAP:
         raise ValueError(f'Unsupported target: {target_name}')
     if not data:
         raise ValueError('Refusing to push empty payload')
+    if chunk_size <= 0:
+        raise ValueError(f'chunk_size must be positive, got {chunk_size}')
     target_id = WRITE_MAP[target_name]
     crc = binascii.crc32(data) & 0xFFFFFFFF
     code = client.no_data(px.OP_BEGIN, (target_id, len(data), crc))
@@ -299,28 +322,22 @@ def push_bytes(client, target_name: str, data: bytes, chunk_size: int, *, progre
     offset = 0
     try:
         while offset < len(data):
-            part = data[offset:offset + chunk_size]
+            part = data[offset : offset + chunk_size]
             code = client.write_data(px.OP_CHUNK, (offset,), part)
             if code != px.OK:
-                try:
-                    client.no_data(px.OP_ABORT)
-                except Exception:
-                    pass
                 raise RuntimeError(f'WriteChunk at offset {offset} failed: {code:#06x}')
             offset += len(part)
             if progress is not None:
                 progress(offset, len(data))
-    except RuntimeError:
-        raise
+        code = client.no_data(px.OP_COMMIT)
+        if code != px.OK:
+            raise RuntimeError(f'CommitWrite failed: {code:#06x}')
     except Exception:
         try:
             client.no_data(px.OP_ABORT)
         except Exception:
             pass
         raise
-    code = client.no_data(px.OP_COMMIT)
-    if code != px.OK:
-        raise RuntimeError(f'CommitWrite failed: {code:#06x}')
     return {
         'target': target_name,
         'camera_path': px.WRITE_TARGETS[target_id][1],
@@ -333,14 +350,18 @@ def do_push(client, target_name, local_path: Path, chunk_size: int):
     target_id = WRITE_MAP[target_name]
     data = local_path.read_bytes()
     crc = binascii.crc32(data) & 0xFFFFFFFF
-    print(f'Pushing {local_path} ({len(data)} bytes, CRC32 {crc:#010x}) -> {px.WRITE_TARGETS[target_id][1]} via {client.name}')
+    print(
+        f'Pushing {local_path} ({len(data)} bytes, CRC32 {crc:#010x}) -> {px.WRITE_TARGETS[target_id][1]} via {client.name}'
+    )
     try:
         push_bytes(
             client,
             target_name,
             data,
             chunk_size,
-            progress=lambda done, total: print(f'  {done}/{total} bytes ({done * 100 // total}%)', end='\r', flush=True),
+            progress=lambda done, total: print(
+                f'  {done}/{total} bytes ({done * 100 // total}%)', end='\r', flush=True
+            ),
         )
     except (RuntimeError, ValueError) as exc:
         sys.exit(str(exc))
@@ -365,7 +386,11 @@ def _pull(client, camera_path, opcode, which, out_path: Path, chunk_size: int, m
         want = chunk_size if max_bytes is None else min(chunk_size, max_bytes - offset)
         code, part = client.read_data(opcode, (*which, offset, want))
         if code != px.OK:
-            why = {0x2002: ' (no such file?)', 0x2005: ' (the running patch has no pull-name)', 0x201D: ' (the camera does not know this file)'}
+            why = {
+                0x2002: ' (no such file?)',
+                0x2005: ' (the running patch has no pull-name)',
+                0x201D: ' (the camera does not know this file)',
+            }
             sys.exit(f'ReadFile at offset {offset} failed: {code:#06x}{why.get(code, "")}')
         if not part:
             break
@@ -464,17 +489,25 @@ def main():
     sp_pull = sub.add_parser('pull', help='Download a whitelisted SD card file')
     sp_pull.add_argument('--file', choices=sorted(READ_MAP), required=True)
     sp_pull.add_argument('--out', type=Path, required=True)
-    sp_pull.add_argument('--max-bytes', type=int,
-                         help='stop after this many bytes (e.g. 512 for a .YF4 header; the camera reaches '
-                              'an offset by reading up to it, so whole 64 MiB files are slow)')
+    sp_pull.add_argument(
+        '--max-bytes',
+        type=int,
+        help='stop after this many bytes (e.g. 512 for a .YF4 header; the camera reaches '
+        'an offset by reading up to it, so whole 64 MiB files are slow)',
+    )
 
-    sp_name = sub.add_parser('pull-name', help='Download any file directly in A:\\Z30\\ (needs a patch with ptp_read_name, kit-tcp-test9 or later)')
+    sp_name = sub.add_parser(
+        'pull-name',
+        help='Download any file directly in A:\\Z30\\ (needs a patch with ptp_read_name, kit-tcp-test9 or later)',
+    )
     sp_name.add_argument('name', help='8.3 filename, no folders')
     sp_name.add_argument('--out', type=Path, required=True)
 
     sub.add_parser('abort', help='Abort any in-progress upload and delete temp file')
 
-    sp_pmod = sub.add_parser('push-mod', help='Upload a .PAT or MODS.LST directly into A:\\Z30\\MODS\\ (requires Core API)')
+    sp_pmod = sub.add_parser(
+        'push-mod', help='Upload a .PAT or MODS.LST directly into A:\\Z30\\MODS\\ (requires Core API)'
+    )
     sp_pmod.add_argument('file', type=Path)
     sp_pmod.add_argument('--name', help='8.3 destination filename in Z30/MODS/ (default: source filename)')
 
@@ -518,8 +551,10 @@ def main():
             except (OldCore, FileNotFoundError) as error:
                 sys.exit(str(error))
             verb = 'Would push' if a.dry_run else 'Pushed'
-            print(f"{verb}: {', '.join(result['pushed']) or 'nothing'}; unchanged: {', '.join(result['same']) or 'none'}"
-                  + (f"; kept: {', '.join(result['skipped'])}" if result['skipped'] else ''))
+            print(
+                f'{verb}: {", ".join(result["pushed"]) or "nothing"}; unchanged: {", ".join(result["same"]) or "none"}'
+                + (f'; kept: {", ".join(result["skipped"])}' if result['skipped'] else '')
+            )
             if result['pushed'] and not a.dry_run:
                 print('Restart the camera to load the new mods.')
     finally:

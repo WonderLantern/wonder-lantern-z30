@@ -11,14 +11,16 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'tools'))
 
+from tests.test_ptp_remote_client import FakePtpClient
 from z30_extensions import card
 from z30_extensions.features.research import ptp_remote as pr
 import ptp_remote_client as rc
 import z30_remote_gui as rg
-from test_ptp_remote_client import FakePtpClient
 
 
 def _make_valid_wlcp(resident_id=0x6926A9DF) -> bytes:
@@ -126,7 +128,20 @@ class TestWebGui(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertEqual(self.fake.uploads, {})
 
-        # Valid WL.PATCH succeeds
+        # Mismatched resident ID rejected with 400 before touching camera
+        wrong_wlcp = _make_valid_wlcp(resident_id=0x11223344)
+        status, _, body = self._req('POST', '/api/push?target=wl-patch', body=wrong_wlcp, headers=hdrs)
+        self.assertEqual(status, 400)
+        self.assertIn('does not match', json.loads(body)['error'])
+        self.assertEqual(self.fake.uploads, {})
+
+        # Universal resident_id=0 patch accepted
+        univ_wlcp = _make_valid_wlcp(resident_id=0)
+        status, _, _ = self._req('POST', '/api/push?target=wl-patch', body=univ_wlcp, headers=hdrs)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.fake.uploads[0], univ_wlcp)
+
+        # Valid matching WL.PATCH succeeds
         status, _, body = self._req('POST', '/api/push?target=wl-patch', body=valid_wlcp, headers=hdrs)
         self.assertEqual(status, 200)
         data = json.loads(body)
