@@ -14,6 +14,13 @@ def test_render_default_rows():
         assert len(name) <= 22
 
 
+def test_render_strength_badges():
+    badges = color_five_ui.render_strength_badges()
+    assert len(badges) == 4
+    expected_len = color_five_ui.BADGE_W * color_five_ui.BADGE_H * 4
+    assert all(len(b) == expected_len for b in badges)
+
+
 def test_color_five_ui_feature_registered():
     from z30_extensions.build import PRESETS, FEATURE_ORDER
     assert 'color-five-ui' in PRESETS

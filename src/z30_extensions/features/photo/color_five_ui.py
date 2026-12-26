@@ -21,20 +21,25 @@ from ...assembly import assemble, constant as c, invoke as n, jump
 from ..menu import images
 
 THUMB_SIZE = (102, 76)
+BADGE_W, BADGE_H = 112, 32               # width multiple of 16, height multiple of 8 (VG_IMAGE)
+BADGE_X, BADGE_Y = 540, 232              # flush with tile #5 right edge (540+112=652), title row
 STOCK_DESC_ADDR = 0x11F81C94 + 0x7E3E4   # 37 x 28-byte Picture Control image descriptors in ROM
 STOCK_OK_EVENT = 0x103DF769              # stock Picture Control OK -> event (4, 0x100002)
 STOCK_TITLE_REFRESH = 0x103CB296         # zero-arg title widget refresh on active display
+TARGET, OSD_TARGET = 0xC1808758, 2
+UI_SERVICE_PHASE = 0xC181F6FC
+MS_CLOCK, BADGE_REDRAW_MS = 0xC18EB098, 150
 
 # OEM 5-tile page hook sites (Z30 C 1.20)
 SITE_DESC = (0x103CBB4C, 8)
-SITE_LABEL = (0x103CBBE0, 8)
+SITE_LABEL = (0x103CBBDC, 10)
 SITE_TITLE = (0x103CB2C4, 8)
 SITE_PAGES = (0x103CB8CE, 10)
 SITE_FOCUS = (0x103CBEAC, 10)
-SITE_PC_PREVIEW = (0x103CB256, 12)
+SITE_PC_PREVIEW = (0x103CB25C, 8)
 SITE_INPUT = (0x103CCE5C, 8)
 SITE_PC_CLEANUP = (0x103CC126, 10)
-SITE_EXIT = (0x103CC242, 10)
+SITE_EXIT = (0x103CC248, 10)
 
 STRENGTH_PCTS = (100, 75, 50, 25)
 CLOUD_CODE = 0x56
@@ -92,6 +97,53 @@ def _render_yf4_rows(prefix: str, yf4_dir: Path | None, sample_path: Path | None
     return rows
 
 
+def _load_badge_font(size: int):
+    from PIL import ImageFont
+    for path in (
+        '/System/Library/Fonts/Supplemental/Arial Bold.ttf',
+        '/System/Library/Fonts/Helvetica.ttc',
+        '/System/Library/Fonts/SFNS.ttf',
+        '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+    ):
+        if Path(path).is_file():
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                pass
+    return ImageFont.load_default()
+
+
+def render_strength_badges():
+    """Render 4 raw RGBA8888 (VG_sABGR_8888) 112x32 buffers: 100%, 75%, 50%, 25% + front-dial icon."""
+    from PIL import Image, ImageDraw
+    font = _load_badge_font(20)
+    yellow = (245, 200, 25, 255)
+    white = (255, 255, 255, 255)
+    dark = (10, 12, 16, 220)
+    pill = (12, 14, 18, 180)
+    buffers = []
+    for pct in STRENGTH_PCTS:
+        label = f'{pct}%'
+        img = Image.new('RGBA', (BADGE_W, BADGE_H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle((1, 2, BADGE_W - 2, BADGE_H - 3), radius=5, fill=pill, outline=(255, 255, 255, 50))
+        bbox = d.textbbox((0, 0), label, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        tx = 68 - tw - bbox[0]
+        ty = (BADGE_H - th) // 2 - bbox[1] - 1
+        for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            d.text((tx + ox, ty + oy), label, font=font, fill=dark)
+        d.text((tx, ty), label, font=font, fill=yellow)
+        # Authentic Nikon sub-command (front) dial icon on the right (x=76..104, y=10..23)
+        dx0, dy0, dx1, dy1 = 76, 10, 104, 23
+        d.arc((dx0 + 3, 4, dx1 - 3, 12), start=200, end=340, fill=yellow, width=2)
+        d.rounded_rectangle((dx0, dy0, dx1, dy1), radius=3, fill=(28, 32, 38, 240), outline=white, width=2)
+        for gx in (dx0 + 6, dx0 + 11, dx0 + 17, dx0 + 22):
+            d.line((gx, dy0 + 2, gx, dy1 - 2), fill=white, width=2)
+        buffers.append(img.tobytes('raw', 'RGBA'))
+    return buffers
+
+
 def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         sample_path: Path | None = None):
     """Install the unified 5-tile preview UI for Cloud Color and Photo LUT."""
@@ -121,12 +173,15 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
     cloud_ids = tuple(range(cloud_first, cloud_first + 17))
     lut_ids = (cloud_first,) + tuple(range(lut_first, lut_first + 16))
 
-    # Session state block (44 B):
+    overlay = getattr(plan, 'overlay_available', False)
+
+    # Session state block (64 B):
     # +0  mode (0=stock, 1=cloud, 2=photo_lut)
     # +4  orig_cloud, +8 orig_lut, +12 orig_lut_status, +16 confirmed
     # +20 np_ptr, +24 lut_ptr, +28 changed, +32 preview_cb
     # +36 orig_strength, +40 orig_cloud_pc
-    flag = plan.alloc(bytes(44))
+    # +44 badge_drawn (0/1), +48 badge_last_str, +52 badge_time, +56..63 badge_box (4 x s16)
+    flag = plan.alloc(bytes(64))
 
     cloud_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code, _, _ in cloud_rows))
     lut_labels = plan.alloc(b''.join(code.encode().ljust(4, b'\0') for code, _, _ in lut_rows))
@@ -134,12 +189,20 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         (f'{code}  {name}' if i else 'OFF').encode('ascii').ljust(32, b'\0')
         for i, (code, name, _) in enumerate(cloud_rows)
     ))
-    lut_title_blobs = []
-    for i, (code, name, _) in enumerate(lut_rows):
-        for pct in STRENGTH_PCTS:
-            text = f'{code} {name[:20]}  {pct}%' if i else 'OFF'
-            lut_title_blobs.append(text.encode('ascii').ljust(32, b'\0'))
-    lut_titles = plan.alloc(b''.join(lut_title_blobs))
+    if overlay:
+        # Plan 2: clean title bar (strength + front-dial icon drawn safely via VG_IMAGE overlay)
+        lut_titles = plan.alloc(b''.join(
+            (f'{code}  {name}' if i else 'OFF').encode('ascii').ljust(32, b'\0')
+            for i, (code, name, _) in enumerate(lut_rows)
+        ))
+    else:
+        # Fallback (flash builds without overlay): inline percentage in title bar
+        lut_title_blobs = []
+        for i, (code, name, _) in enumerate(lut_rows):
+            for pct in STRENGTH_PCTS:
+                text = f'{code} {name[:20]}  {pct}%' if i else 'OFF'
+                lut_title_blobs.append(text.encode('ascii').ljust(32, b'\0'))
+        lut_titles = plan.alloc(b''.join(lut_title_blobs))
 
     panels = plan.alloc(bytes(48))
     base_desc = plan.image.read(STOCK_DESC_ADDR, 17 * 28)
@@ -211,7 +274,7 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         mov r0,r5; mov r1,r2; movs r2,#1; ldr r3,[r4,#32]; blx r3;
         cmp r0,#1; beq applied;
         str r6,[r5,#64]; dmb ish; b done;
-        applied: str r0,[r4,#28]; {n(STOCK_TITLE_REFRESH)}
+        applied: str r0,[r4,#28]; mvn r0,#0; str r0,[r4,#48]; {n(STOCK_TITLE_REFRESH)}
         done: pop {{r4-r6,pc}};''', 128)
 
     hook(SITE_DESC, 112, 'Color five-tile: thumbnail descriptors', f'''mov r3,r10; mov r2,r4; mov r1,r6; mov r0,r11;
@@ -221,16 +284,22 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         is_cloud: {c("r1", cloud_images)}
         calc: rsb r12,r3,r3,lsl #3; add.w r1,r1,r12,lsl #2; stock: nop;''')
 
-    hook(SITE_LABEL, 112, 'Color five-tile: tile labels', f'''{active} cmp r4,#17; bhs stock;
+    hook(SITE_LABEL, 112, 'Color five-tile: tile labels', f'''uxth r1,r5; ldr r0,[r0,#4]; {active} cmp r4,#17; bhs stock;
         cmp.w r12,#1; beq is_cloud;
         {c("r0", lut_labels)}b calc;
         is_cloud: {c("r0", cloud_labels)}
-        calc: add.w r0,r0,r4,lsl #2; stock: movs r2,#4; {n(0x10454EFE)} mov r0,r10;''')
+        calc: add.w r0,r0,r4,lsl #2; stock: movs r2,#4; {n(0x10454EFE)}''')
 
+    if overlay:
+        title_lut_code = f'{c("r6", lut_titles)}add.w r6,r6,r1,lsl #5; b show;'
+    else:
+        title_lut_code = (
+            f'{c("r2", flag)}ldr r2,[r2,#24]; ldr r2,[r2,#64]; cmp r2,#3; it hi; movhi r2,#0;'
+            f'orr r1,r2,r1,lsl #2; {c("r6", lut_titles)}add.w r6,r6,r1,lsl #5; b show;'
+        )
     hook(SITE_TITLE, 160, 'Color five-tile: title text', f'''mov r5,r0; {active} sub.w r1,r4,#0x8000; cmp r1,#17; bhs stock;
         cmp.w r12,#1; beq is_cloud;
-        {c("r2", flag)}ldr r2,[r2,#24]; ldr r2,[r2,#64]; cmp r2,#3; it hi; movhi r2,#0;
-        orr r1,r2,r1,lsl #2; {c("r6", lut_titles)}add.w r6,r6,r1,lsl #5; b show;
+        {title_lut_code}
         is_cloud: {c("r6", cloud_titles)}add.w r6,r6,r1,lsl #5;
         show: movs r4,#200; movs r7,#2; mov r0,r6; ldr.w pc,=0x103cb303;
         stock: ldr r0,=0xc182d0ac; ldrb r0,[r0,#7]; cmp r0,#2;''')
@@ -248,8 +317,8 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         add.w r0,r0,#0x8000;
         stock: uxth r4,r0; mov r0,r5; mov r1,r4; {n(0x1045D54C)}''')
 
-    hook(SITE_PC_PREVIEW, 80, 'Color five-tile: suppress stock PC preview', f'''{active} movs r0,#0; bx lr;
-        stock: push {{r4-r6,lr}}; {n(0x103CD254)} ldrh r2,[r0,#24]; movw r4,#0x526;''')
+    hook(SITE_PC_PREVIEW, 80, 'Color five-tile: suppress stock PC preview', f'''{active} movs r0,#0; pop {{r4-r6,pc}};
+        stock: ldrh r2,[r0,#24]; movw r4,#0x526; ldrh r3,[r0,#22];''')
 
     hook(SITE_INPUT, 384, 'Color five-tile: keys, dials, touch, strength, OK', f'''push {{r4-r6,lr}}; mov r5,r0; {n(0x103CD254)}
         {active} cmp r5,#0x13; beq stock; cmp r5,#0x14; beq stock; cmp r5,#0x1f; beq stock;
@@ -306,13 +375,76 @@ def add(plan, cloud_dir: Path | None = None, lut_dir: Path | None = None,
         str r1,[r5]; dmb ish;
         {c("r3", np3_core_cell)}ldr r3,[r3]; cmp r3,#0; beq clear; adds r3,#5;
         mov r0,r5; movs r2,#1; blx r3;
-        clear: movs r0,#0; str r0,[r4]; stock: movs r0,#0;
-        {n(0x10456BA0)} pop.w {{r4-r6,lr}};''')
+        clear: movs r0,#0; str r0,[r4]; stock: pop.w {{r4-r6,lr}}; movs r0,#0; ldr.w pc,=0x10456ba7;''')
+
+    badge_draw = None
+    if overlay:
+        # Safe OpenVG overlay badge (same proven mechanism as imenu_page2's 1/2 page badge):
+        # Zero widget-tree mutation. Drawn at (BADGE_X, BADGE_Y) only while mode==2 and LUT!=OFF;
+        # erased cleanly via VG_RECT (VG_BLEND_SRC) when switching to OFF or leaving the page.
+        from ..card.ready_banner import descriptor as vg_descriptor, PIXEL_ALIGN
+        from .photo_lut import VG_IMAGE, VG_RECT, VG_GETI, VG_SETI, VG_BLEND, VG_BLEND_SRC
+        badge_descs = []
+        for pix in render_strength_badges():
+            plan.alloc(bytes((-plan.address) % PIXEL_ALIGN))
+            addr = plan.alloc(pix)
+            badge_descs.append(plan.alloc(vg_descriptor(addr, BADGE_W, BADGE_H, BADGE_X, BADGE_Y)))
+        desc_table = plan.alloc(struct.pack('<4I', *badge_descs))
+
+        portrait_ctrl = plan.features.get('portrait_ui_control')
+        if portrait_ctrl:
+            p_get = int(portrait_ctrl['functions']['portrait_get'], 16) & ~1
+            bypass_on = f'{n(p_get)}mov r5,r0;cbz r0,byp_on;ldr r1,[r5,#12];str r1,[sp,#0x20];movs r1,#1;str r1,[r5,#12];byp_on:'
+            bypass_off = 'cbz r5,byp_off;ldr r1,[sp,#0x20];str r1,[r5,#12];byp_off:'
+        else:
+            bypass_on = bypass_off = ''
+
+        badge_erase = emit(f'''push {{r4-r6,lr}}; sub sp,#0x28; mov r4,r0;
+            ldrsh.w r0,[r4,#56]; ldrsh.w r1,[r4,#58];
+            ldrsh.w r2,[r4,#60]; ldrsh.w r3,[r4,#62];
+            subs r2,r2,r0; ble er_zero; subs r1,r3,r1; ble er_zero; rsb r3,r3,#480;
+            str r0,[sp]; str r3,[sp,#4]; str r2,[sp,#8]; str r1,[sp,#12];
+            movs r0,#0; str r0,[sp,#16]; str r0,[sp,#20]; str r0,[sp,#24];
+            movw r0,#{VG_BLEND}; {n(VG_GETI)} mov r6,r0;
+            movw r0,#{VG_BLEND}; movw r1,#{VG_BLEND_SRC}; {n(VG_SETI)}
+            {bypass_on}
+            mov r0,sp; {n(VG_RECT)}
+            {bypass_off}
+            movw r0,#{VG_BLEND}; mov r1,r6; {n(VG_SETI)}
+            er_zero: movs r0,#0; str r0,[r4,#44];
+            add sp,#0x28; pop {{r4-r6,pc}};''', 256)
+
+        badge_draw = emit(f'''push {{r4-r6,lr}}; sub sp,#0x60;
+            {c("r0", TARGET)}ldrb r0,[r0]; cmp r0,#{OSD_TARGET}; bne out;
+            {c("r0", UI_SERVICE_PHASE)}ldrb r0,[r0]; cmp r0,#1; beq ph_ok; cmp r0,#2; bne out;
+            ph_ok: {c("r4", flag)}ldr r0,[r4]; cmp r0,#2; bne hide;
+            ldr r1,[r4,#24]; cmp r1,#0; beq hide;
+            ldr r0,[r1]; cmp r0,#0; beq hide;
+            ldr r5,[r1,#64]; cmp r5,#3; it hi; movhi r5,#0;
+            {c("r0", MS_CLOCK)}ldr r6,[r0];
+            ldr r0,[r4,#44]; cmp r0,#0; beq do_draw;
+            ldr r0,[r4,#48]; cmp r0,r5; bne do_draw;
+            ldr r0,[r4,#52]; subs r0,r6,r0; cmp r0,#{BADGE_REDRAW_MS}; blo out;
+            do_draw: {c("r0", desc_table)}ldr r1,[r0,r5,lsl #2];
+            mov r0,sp; movs r2,#0x5c; {n(0x10199BDC, thumb=False)}
+            mov r0,sp; {n(VG_IMAGE)}
+            ldr r0,[r4,#44]; cmp r0,#0; beq save_box;
+            ldrd r0,r1,[sp,#0x18]; ldrd r2,r3,[r4,#56];
+            cmp r0,r2; bne erase_old; cmp r1,r3; beq mark_on;
+            erase_old: mov r0,r4; {n(badge_erase)}
+            save_box: ldrd r0,r1,[sp,#0x18]; strd r0,r1,[r4,#56];
+            mark_on: movs r0,#1; str r0,[r4,#44]; str r5,[r4,#48]; str r6,[r4,#52]; b out;
+            hide: ldr r0,[r4,#44]; cmp r0,#0; beq out;
+            mov r0,r4; {n(badge_erase)}
+            out: add sp,#0x60; pop {{r4-r6,pc}};''', 384)
+        plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [badge_draw]
 
     plan.features['color_five_ui'] = dict(
         flag=hex(flag),
         entry=hex(entry | 1),
         cloud_ids=[hex(i) for i in cloud_ids],
         lut_ids=[hex(i) for i in lut_ids],
-        layout='title-strength-v1',
+        layout='overlay-badge-v2' if overlay else 'title-strength-v1',
+        badge_draw=hex(badge_draw | 1) if badge_draw else None,
+        badge_box=[BADGE_X, BADGE_Y, BADGE_W, BADGE_H] if overlay else None,
     )
