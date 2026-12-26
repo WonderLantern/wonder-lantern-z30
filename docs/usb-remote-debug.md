@@ -1,53 +1,54 @@
-# USB Remote Debugging
+# USB 菜单遥控与直连调试
 
-## 1. Overview
+## 1. 功能概述
 
-This developer tooling enables inspecting the Nikon Z30 UI overlay canvas (720×480 RGBA), reading `A:\Z30\WL.LOG`, pushing new `WL.PATCH` card files, and sending whitelisted menu navigation inputs over USB or Wi-Fi PTP/IP without repeatedly removing the SD card.
+本工具用于在**不反复拔插 SD 卡、不依赖手机录屏**的前提下，通过 USB（macOS ImageCaptureCore / Windows WPD）或 Wi-Fi PTP/IP 直接查看尼康 Z30 的菜单画面（720×480 RGBA UI 图层）、读取 `A:\Z30\WL.LOG`、遥控机身导航按键与拨轮，并在人工确认后经 USB 推送新的 `WL.PATCH` 卡补丁。
 
-It consists of:
-- `src/z30_extensions/features/research/ptp_remote.py` — standalone hot-loadable camera module (`0x9FFC RemoteInput`) with 0 ROM edits.
-- `tools/ptp_remote_client.py` — thread-safe PTP session client, PNG encoder, and validated batch script runner.
-- `tools/z30_remote_gui.py` + `tools/z30_remote_gui.html` — loopback-only local Web GUI and CLI entry point.
-- `tools/build_ptp_remote.py` — standalone builder for `TEST.PAT`.
+主要组成：
+- `src/z30_extensions/features/research/ptp_remote.py`：相机端独立热加载模块（`0x9FFC RemoteInput`，0 条 ROM 改动）。
+- `tools/ptp_remote_client.py`：线程安全的 PTP 会话客户端、PNG 编码器与两阶段预校验批处理执行器。
+- `tools/z30_remote_gui.py` + `tools/z30_remote_gui.html`：仅监听本机的 Web 调试台与命令行入口。
+- `tools/build_ptp_remote.py`：`TEST.PAT` 独立构建脚本。
 
-## 2. Supported Platforms & Dependencies
+## 2. 支持的平台与依赖
 
-- **macOS (USB)**: Native ImageCaptureCore bridge (`tools/ptp_icc.py` + `tools/ptp_icc_bridge.m`, requires Xcode Command Line Tools `clang` on first run).
-- **Windows (USB)**: Windows Portable Devices (`WpdClient` in `tools/z30_ptp_xfer.py`).
-- **Cross-platform (Wi-Fi)**: Stock Nikon PTP/IP over TCP port 15740 (`--ip <camera-ip>`).
-- **Python**: Standard library only for the Web GUI and PNG encoder; building `TEST.PAT` uses the project's existing `keystone` dependency.
+- **macOS（USB）**：基于原生 ImageCaptureCore 桥接（`tools/ptp_icc.py` + `tools/ptp_icc_bridge.m`，首次运行需已安装 Xcode Command Line Tools 的 `clang`）。
+- **Windows（USB）**：基于 Windows Portable Devices（`tools/z30_ptp_xfer.py` 中的 `WpdClient`）。
+- **跨平台（Wi-Fi）**：通过尼康原厂 PTP/IP（TCP 15740 端口，`--ip <相机 IP>`）。
+- **Python 依赖**：Web 调试台与 PNG 编码仅使用 Python 标准库；动态构建 `TEST.PAT` 复用项目现有的 `keystone` 依赖。
 
-## 3. Camera & Loader Requirements
+## 3. 相机与加载器要求
 
-- **Nikon Z30 C 1.20** running **Resident Loader 2.5+** (includes resident `debug_ptp`: `0x9FF1..0x9FF9`).
-- Developer gate file `A:\Z30\WL.DEV` present on the SD card (required by `0x9FF1 ReadMem`, `0x9FF9 LoadPatch`, and `0x9FFC RemoteInput`).
-- Stock update container `Z_30_0120.bin` in the repository root (or passed via `--source` / `Z30_FIRMWARE`) when building `TEST.PAT` on the fly.
+- **尼康 Z30 C 1.20**，已刷入 **Resident Loader 2.5+**（包含常驻 `debug_ptp` 指令 `0x9FF1..0x9FF9`）。
+- SD 卡上存在开发标记文件 `A:\Z30\WL.DEV`（用于启用 `0x9FF1 ReadMem`、`0x9FF9 LoadPatch` 与 `0x9FFC RemoteInput`）。
+- 本地具备原厂固件更新包 `Z_30_0120.bin`（默认查找仓库根目录，或通过 `--source` / 环境变量 `Z30_FIRMWARE` 指定），用于按需在内存中构建 `TEST.PAT`。
 
-## 4. Starting the Console
+## 4. 启动方式
 
 ```sh
 python tools/z30_remote_gui.py
 ```
 
-By default, the server binds strictly to `127.0.0.1:8768` and requires a per-run random `X-Z30-Token` on all `/api/*` endpoints.
+默认仅监听 `127.0.0.1:8768`，且所有 `/api/*` 接口均强制校验每次启动随机生成的 `X-Z30-Token`。
 
-Optional flags:
-- `--ip <addr>` — connect via Wi-Fi PTP/IP instead of USB.
-- `--source <path>` — path to `Z_30_0120.bin` (defaults to `<repo>/Z_30_0120.bin` or `Z30_FIRMWARE`).
-- `--resident-id <hex>` — override resident loader ID (auto-detected from `WL.LOG` `R=xxxxxxxx` by default).
-- `--http-port <port>` — change local HTTP port.
-- `--no-browser` — do not open the browser automatically.
+常用启动参数：
+- `--ip <地址>`：改用 Wi-Fi PTP/IP 连接。
+- `--source <路径>`：指定原厂 `Z_30_0120.bin` 路径（默认查找 `<仓库根目录>/Z_30_0120.bin` 或 `Z30_FIRMWARE`）。
+- `--resident-id <十六进制>`：仅覆盖构建 `TEST.PAT` 时的目标加载器 ID（默认自动从 `WL.LOG` 的 `R=xxxxxxxx` 读取；不影响正式补丁上传时的实机校验）。
+- `--http-port <端口>`：修改本地 Web 服务端口。
+- `--no-browser`：启动服务但不自动打开浏览器。
+- `--chunk <字节>`：上传分块大小（必须为正整数，默认 256 KiB）。
 
-## 5. Web GUI Operations
+## 5. 网页操作
 
-- **Camera Screen**: Captures the first frame automatically on load and refreshes every 2.5 s sequentially (pauses during remote/upload operations).
-- **Remote Control**: Click **启用遥控** to auto-detect the resident loader ID from `WL.LOG`, build `TEST.PAT` in memory, upload it, and hot-load it via `0x9FF9`. Keyboard shortcuts: Arrow keys, `Enter` (OK), `Esc`/`Backspace` (i / Back), `M` (MENU), `[`/`]` (Main Dial), `,`/`.` (Sub Dial).
-- **Patch Upload**: Accepts only validated `WLCP` files for `A:\Z30\WL.PATCH` with an explicit confirmation prompt before overwriting. Reboot the camera after upload for the new `WL.PATCH` to take effect.
-- **Runtime Log**: Reads `A:\Z30\WL.LOG` via `0x9FF6`.
+- **相机画面**：打开页面后自动抓取首帧，并默认每 2.5 秒串行自动刷新（按键或上传期间自动避让）。
+- **遥控器**：点击 **「⚡ 启用遥控」** 自动从 `WL.LOG` 读取加载器 ID、在内存中构建 `TEST.PAT` 并推送热加载。支持网页点击与键盘快捷键：方向键、`Enter`（OK）、`Esc`/`Backspace`（i / 返回）、`M`（MENU）、`[`/`]`（主拨轮）、`,`/`.`（副拨轮）。
+- **更新补丁**：拖入或选择本地 `WL.PATCH` 文件，经容器完整性与当前连接相机加载器 ID 兼容性校验，并经弹窗二次确认后写入 `A:\Z30\WL.PATCH`。推送完成后需手动重启相机生效。
+- **运行日志**：通过 `0x9FF6` 读取并显示 `A:\Z30\WL.LOG`。
 
-## 6. CLI & Scripted Automation
+## 6. 命令行与批处理自动化
 
-One-shot commands:
+单次快捷命令：
 
 ```sh
 python tools/z30_remote_gui.py --screenshot /tmp/z30.png
@@ -56,42 +57,42 @@ python tools/z30_remote_gui.py --enable-remote
 python tools/z30_remote_gui.py --key menu
 ```
 
-Single-session batch mode (all steps are validated before step 1 runs; stops immediately if any loader or key injection step fails):
+单会话批处理模式（先完成全量语法和参数校验再开始执行；任一步加载失败、按键未完整执行或返回重复序号时立即中止，并输出结构化 JSON）：
 
 ```sh
 python tools/z30_remote_gui.py --script \
   "enable,back,wait:300,shot:/tmp/01_imenu.png,right,wait:250,shot:/tmp/02_next.png,left,wait:250,back,log"
 ```
 
-Supported steps: `enable`, `up`, `down`, `left`, `right`, `ok`, `back`, `menu`, `main_left`, `main_right`, `sub_left`, `sub_right` (or `key:<action>`), `wait:<ms>` (`0..30000`), `shot:<path>`, `log`.
+支持的步骤：`enable`、`up`、`down`、`left`、`right`、`ok`、`back`、`menu`、`main_left`、`main_right`、`sub_left`、`sub_right`（或 `key:<动作>`）、`wait:<毫秒>`（`0..30000`）、`shot:<文件路径>`、`log`。
 
-## 7. Temporary Module Lifecycle (`TEST.PAT`)
+## 7. 临时模块生命周期（`TEST.PAT`）
 
-- `ptp_remote.py` links as a standalone `TEST.PAT` with **0 ROM edits**; it chains onto `DEBUG_STATE_CELL (0xC1832D40) + 0x60` so Core API (`0x9FFA`) and `ReadNamed` (`0x9FFB`) continue to work.
-- On camera reboot, the in-RAM module is cleared automatically. The file `A:\Z30\TEST.PAT` remains on the SD card until overwritten or deleted, and is never auto-loaded at boot.
+- `ptp_remote.py` 构建为独立的 `TEST.PAT`，包含 **0 条 ROM 改动**，加载时仅链式挂接到 `DEBUG_STATE_CELL (0xC1832D40) + 0x60`，与 Core API（`0x9FFA`）和 `ReadNamed`（`0x9FFB`）互不冲突。
+- **相机重启后**，内存中的临时遥控模块会自动清空；SD 卡上的 `A:\Z30\TEST.PAT` 文件会保留直至被覆盖或手动删除，但开机时不会被加载器自动加载。
 
-## 8. Safety Restrictions
+## 8. 安全限制
 
-- **Developer gate**: `0x9FFC` returns `0x2002` if `A:\Z30\WL.DEV` is absent.
-- **Navigation whitelist**: Only the 11 menu/dial actions above exist in the action table. Shutter, half-press, record, delete, and format switches are excluded. Note that sending `ok` while a destructive menu item is highlighted is still controlled by the caller.
-- **Sequence deduplication**: The camera remembers the last non-zero `seq` value and ignores consecutive duplicate requests (`result=2`) so transport retries do not double-press `ok`.
-- **Web upload scope**: The Web GUI only allows `WLCP` uploads to `wl-patch` whose `resident_id` matches the connected camera (or is universal `0`); other write targets (`eg-bin`, `zimage`, etc.) remain restricted to `tools/z30_ptp_xfer.py`.
-- **Human review before flashing**: Never push `WL.PATCH` or firmware images automatically without reviewing diffs and offline test results first.
+- **开发标记门控**：卡上缺少 `A:\Z30\WL.DEV` 时，`0x9FFC` 直接拒绝执行（返回 `0x2002`）。
+- **导航白名单**：动作表仅包含上述 11 个菜单与拨轮动作，不包含快门、半按、录像、删除、格式化等按键。（注：在危险菜单项高亮时发送 `ok` 仍由调用方负责确认。）
+- **连续重复序号去重**：相机端记住最近一次非零 `seq`，连续收到相同序号时跳过注入并返回 `result=2`，避免传输重试导致误连发 `ok`。
+- **Web 写入范围受限**：Web 接口 `/api/push` 仅允许写入 `wl-patch`，且强制校验 `WLCP` 容器合法性及补丁 `resident_id` 与当前连接相机 `WL.LOG` 中的实际加载器 ID 匹配（或通用 `0`）；其他写入目标（如 `eg-bin`、`zimage`）仅保留在独立 CLI 工具 `tools/z30_ptp_xfer.py`。
+- **写卡前人工审阅**：向相机推送任何新的 `WL.PATCH` 前，应先通过离线单测并核对改动，再经人工确认执行。
 
-## 9. Testing & Verification Status
+## 9. 测试与验证情况
 
-Run offline unit and Unicorn tests:
+离线单测命令（无需连接相机，若本地存在 `Z_30_0120.bin` 会一并运行 Unicorn 原厂解码器验证）：
 
 ```sh
-python -m unittest tests/test_ptp_remote.py tests/test_ptp_remote_client.py tests/test_z30_remote_gui.py tests/test_ptp_icc.py -v
+python tools/run_tests.py test_ptp_icc test_ptp_remote test_ptp_remote_client test_z30_remote_gui test_license_headers
 ```
 
-- **Verified offline**: All 11 actions decoded via stock Z30 C1.20 decoder `0x102F0E38` in Unicorn; UI wakeup (`0x1046283C` + `0x10462894`), `WL.DEV` gate, sequence deduplication, handler chaining, loader failure propagation, incomplete key rejection, truncated HTTP upload rejection, target scoping, token enforcement, and two-phase `--script` validation.
-- **Verified on hardware (Z30 C 1.20, Resident Loader 2.5, macOS USB, prior to final refactor commit `766992f`)**: 720×480 UI canvas capture (`0x9FF1`), `WL.LOG` read (`0x9FF6`), `TEST.PAT` push + hot-load (`0x9FF9`), `MENU` toggle, D-pad navigation in Setup Menu and submenus, and i-Menu open/navigate/close (`back`, `right`, `left`).
-- **Not yet verified on hardware**: Windows WPD and Wi-Fi PTP/IP with `z30_remote_gui.py`, concurrent multi-tab browser stress, and touchscreen gesture synthesis (not implemented).
+- **已离线验证**：Unicorn 下全部 11 项动作对照原厂 Z30 C 1.20 解码器 `0x102F0E38` 与 UI 唤醒（`0x1046283C` + `0x10462894`）；`WL.DEV` 门控、连续重复序号去重、回调链式挂接；加载失败阻断、按键不完整报错、重复启用幂等、上传截断与 `RuntimeError` 中止清理、加载器 ID 不匹配拦截、截图 Token 校验及两阶段 `--script` 预校验。
+- **已实机验证（Z30 C 1.20，常驻加载器 2.5，macOS USB，对应架构重构前版本）**：720×480 UI 画面抓取（`0x9FF1`）、`WL.LOG` 读取（`0x9FF6`）、`TEST.PAT` 上传与热加载（`0x9FF9`）、主菜单开关（`MENU`）、设定菜单及子菜单四向导航，以及 i 菜单打开/移动/关闭（`back`、`right`、`left`）。
+- **尚未实机验证**：Windows WPD 与 Wi-Fi PTP/IP 下的 `z30_remote_gui.py`、多标签页并发压力测试、触屏手势模拟（当前未实现）。
 
-## 10. Known Limitations
+## 10. 已知限制
 
-- The UI canvas readout (`0xC18200BC`) shows the 720×480 UI overlay layer, not live video frames from the image sensor.
-- Pushing a new `WL.PATCH` still requires a manual camera power cycle for the resident loader to load the updated patch.
-- `0x9FFC` does not synthesize touchscreen coordinates or gestures.
+- UI 画布（`0xC18200BC`）仅包含 720×480 菜单与叠加层，不包含 CMOS 传感器的连续取景视频画面。
+- 推送新的 `WL.PATCH` 后仍需手动开关一次相机电源重启，新补丁才会生效。
+- `0x9FFC` 仅模拟实体按键与前后拨轮，不支持模拟触屏坐标与滑动手势。
