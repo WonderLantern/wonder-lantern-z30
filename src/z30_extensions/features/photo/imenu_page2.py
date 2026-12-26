@@ -483,7 +483,7 @@ def prepare_state(plan, f, offset, items=()):
                 restore=(s['imenu_restore'],), functions=s)
 
 
-def add(plan, *, color_five_ui=False):
+def add(plan, *, color_five_ui=False, page2=True):
     """After the menu framework (state block, WL-IMENU.CFG)."""
     im = plan.image
     check_stock(im)
@@ -949,7 +949,7 @@ def add(plan, *, color_five_ui=False):
                 redraw:{refresh}movs r0,#0;pop {{r4-r6,pc}};
                 close:mvn r0,#0;{core(ENTRY_PICKER)}
                 stock:pop {{r4-r6,lr}};{back(f[name + '_stock'])}'''
-    overlay = getattr(plan, 'overlay_available', False)
+    overlay = page2 and getattr(plan, 'overlay_available', False)
     if overlay:
         # The page badge, from the overlay draw hook (after every stock image draw) and cleared
         # on any stock CLEAR too: shown only while the photo i-menu grid is active (view 3,
@@ -1583,11 +1583,13 @@ def add(plan, *, color_five_ui=False):
 
     for name, (site, stock) in (('imenu_build', BUILD), *F1_READS.items()):
         plan.edit(site, jump(site, f[name], len(stock)), f'i menu page 2: {name}', stock)
-    for name, (site, stock) in (('imenu_up', UP), ('imenu_down', DOWN_HOOK), ('imenu_ok', OK_HOOK),
+    # Page-one extension items need the OK and strip hooks, but not the four page switches.
+    flips = (('imenu_up', UP), ('imenu_down', DOWN_HOOK), ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN))
+    for name, (site, stock) in (*(flips if page2 else ()), ('imenu_ok', OK_HOOK),
                                 ('imenu_setting_get', SETTING_GET_HOOK), ('imenu_setting_set', SETTING_SET),
                                 ('imenu_draw', DRAW), ('imenu_strip_dispatch', STRIP_DISPATCH),
                                 ('imenu_strip_move', STRIP_MOVE), ('imenu_strip_exit', STRIP_EXIT),
-                                ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN), ('imenu_avail', AVAIL),
+                                ('imenu_avail', AVAIL),
                                 *((('imenu_badge_clear', CLEAR_SITE),) if overlay else ())):
         plan.edit(site, jump(site, f[name], len(stock)), f'i menu page 2: {name}', stock)
     plan.features['imenu_page2'] = dict(
@@ -1606,7 +1608,7 @@ def add(plan, *, color_five_ui=False):
                  for b in borrows},
         list_tables=dict(ascii=hex(ascii_table), unicode=hex(unicode_table)),
         functions={k: hex(v | 1) for k, v in f.items()},
-        flip='up on the top row / down on the bottom row of the photo i menu and the f1 grid',
+        flip='up on the top row / down on the bottom row of the photo i menu and the f1 grid' if page2 else None,
         page1_items='extension items on page 1 too (WIM1), the stock setting keeps its item',
         always_available=hex(AVAIL[0]), lut_picker=False,
         double_row_strips=['grain', 'soft', 'plut', 'stamp'],

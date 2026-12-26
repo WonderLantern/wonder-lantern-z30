@@ -518,18 +518,54 @@ class GuiHelperTests(unittest.TestCase):
                 (root / card.PAT_PATH).unlink()
                 self.assertFalse(card.needs_fat32_pat(root))
 
+    def test_slot_commit_failure_preserves_recipe_and_original_preview(self):
+        from z30_extensions.host import color_previews
+
+        with tempfile.TemporaryDirectory() as td, patch.object(color_previews, 'render', return_value=b'new'):
+            target = Path(td) / 'B01.YF4'
+            png = target.with_suffix('.PNG')
+            target.write_bytes(b'old')
+            png.write_bytes(b'original')
+            replace = Path.replace
+
+            def fail_commit(src, dst):
+                if dst == target or (fail_restore and src.name == png.name):
+                    raise OSError('failed replace')
+                return replace(src, dst)
+
+            for fail_restore in (False, True):
+                with patch.object(Path, 'replace', fail_commit), self.assertRaises(OSError):
+                    gui._write_slot_with_preview(target, lambda tmp: tmp.write_bytes(b'new'))
+                self.assertEqual(target.read_bytes(), b'old')
+                original = next(Path(td).glob('.slot_*/B01.PNG')) if fail_restore else png
+                self.assertEqual(original.read_bytes(), b'original')
+
+    def test_slot_cleanup_failure_keeps_committed_pair(self):
+        from z30_extensions.host import color_previews
+
+        with tempfile.TemporaryDirectory() as td, patch.object(color_previews, 'render', return_value=b'new'):
+            target = Path(td) / 'B01.YF4'
+            png = target.with_suffix('.PNG')
+            target.write_bytes(b'old')
+            png.write_bytes(b'old')
+            with patch('shutil.rmtree'):  # Stale backup cannot be removed.
+                gui._write_slot_with_preview(target, lambda tmp: tmp.write_bytes(b'new'))
+            self.assertEqual((target.read_bytes(), png.read_bytes()), (b'new', b'new'))
+
     def test_gui_color_five_ui_auto_include_backfill_and_rollback(self):
         from z30_extensions.host import color_previews
 
         api = gui.Api()
-        # Resolve auto-includes color-five-ui (and imenu-page2) whenever photo-lut is active.
+        # Resolve auto-includes color-five-ui whenever photo-lut is active.
         r_full = api.resolve({'full': True})
         self.assertTrue(r_full['ok'])
         self.assertIn('color-five-ui', r_full['features'])
         r_lut = api.resolve({'photo-lut': True})
         self.assertTrue(r_lut['ok'])
         self.assertIn('color-five-ui', r_lut['features'])
-        self.assertIn('imenu-page2', r_lut['features'])
+        self.assertNotIn('imenu-page2', r_lut['features'])
+        self.assertIn('imenu-page2', r_full['features'])
+        self.assertIn('imenu-page2', api.resolve({'photo-lut': True, 'imenu-page2': True})['features'])
         r_other = api.resolve({'focal-length': True})
         self.assertTrue(r_other['ok'])
         self.assertNotIn('color-five-ui', r_other['features'])
@@ -569,7 +605,7 @@ class GuiHelperTests(unittest.TestCase):
             self.assertEqual((z30 / 'WL.PATCH').read_bytes(), patch_before)
             self.assertEqual((np3 / 'B01.PNG').read_bytes(), b01_before)
 
-            # Rollback test: if PNG replace fails after YF4 was replaced, old YF4 + PNG are preserved.
+            # Rollback test: if PNG replace fails before YF4 is replaced, old YF4 + PNG are preserved.
             old_yf4 = (np3 / 'B02.YF4').read_bytes()
             old_png = (np3 / 'B02.PNG').read_bytes()
             orig_replace = Path.replace

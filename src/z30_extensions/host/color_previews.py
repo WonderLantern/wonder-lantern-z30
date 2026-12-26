@@ -92,9 +92,9 @@ def _parse_preview_header(buf: bytes, name: str):
         if hs_flags & yf4.HSL_FLAG_VALID:
             sectors = np.frombuffer(hs_block, '<i2', 4 * yf4.HSL_SECTORS, 8).reshape(-1, 4)
         else:
-            sectors = np.zeros((yf4.HSL_SECTORS, 4), dtype=np.int16)
+            sectors = None
     elif hs_block == _EMPTY_HSL:
-        sectors = np.zeros((yf4.HSL_SECTORS, 4), dtype=np.int16)
+        sectors = None
     else:
         raise ValueError(f'Unsupported five-tile recipe: {name}')
     cmat = struct.unpack_from('<9h', buf, mp + 8)
@@ -145,14 +145,15 @@ def _slot_recipe_candidates(folder: str, stem: str, slot: int) -> tuple[str, ...
     return tuple(names)
 
 
-def _iter_occupied_slots(z30: Path):
+def _iter_occupied_slots(z30: Path, *, legacy=False):
     """Yield (canonical_png_rel, recipe_path) for occupied slots, checking canonical then legacy names."""
     for folder, stem in (('NP3', 'B'), ('LUT', 'LUT')):
         sub = z30 / folder
         if not sub.is_dir():
             continue
         for slot in range(1, 17):
-            for name in _slot_recipe_candidates(folder, stem, slot):
+            names = _slot_recipe_candidates(folder, stem, slot)
+            for name in names if legacy else names[:1]:
                 cand = sub / name
                 if cand.is_file():
                     yield Path(folder) / f'{stem}{slot:02}.PNG', cand
@@ -161,12 +162,8 @@ def _iter_occupied_slots(z30: Path):
 
 def sidecars(z30):
     """Yield relative output paths and bytes for occupied canonical slots only."""
-    z30 = Path(z30)
-    for folder, stem in [('NP3', 'B'), ('LUT', 'LUT')]:
-        for slot in range(1, 17):
-            rel = Path(folder) / f'{stem}{slot:02}.YF4'
-            if (z30 / rel).is_file():
-                yield rel.with_suffix('.PNG'), render(z30 / rel)
+    for rel, recipe in _iter_occupied_slots(Path(z30)):
+        yield rel, render(recipe)
 
 
 def sync(z30):
@@ -195,7 +192,7 @@ def backfill_missing(z30: Path) -> list[Path]:
     if not z30.is_dir():
         return []
     created = []
-    for png_rel, recipe_path in _iter_occupied_slots(z30):
+    for png_rel, recipe_path in _iter_occupied_slots(z30, legacy=True):
         png_path = z30 / png_rel
         if png_path.is_file() and 57 < png_path.stat().st_size < PNG_CAPACITY:
             continue

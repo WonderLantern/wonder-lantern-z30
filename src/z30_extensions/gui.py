@@ -474,58 +474,41 @@ def _gui_patch_presets(presets):
     return chosen
 
 
-def _write_slot_with_preview(target_yf4: Path, target_png: Path, write_temp_yf4):
-    """Write a recipe YF4 and its flower preview PNG via sibling temp files, rolling back if step 2 fails."""
-    from tempfile import NamedTemporaryFile
+def _write_slot_with_preview(target_yf4: Path, write_temp_yf4):
+    """Commit the recipe last. Until then the original YF4 stays at its live path."""
+    from shutil import copyfile, rmtree
+    from tempfile import mkdtemp
     from .host import color_previews
 
     target_yf4.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=target_yf4.parent, prefix='.tmp_', suffix='.YF4', delete=False) as tf:
-        tmp_yf4 = Path(tf.name)
-    tmp_png = None
-    backup_yf4 = None
-    yf4_replaced = False
+    target_png = target_yf4.with_suffix('.PNG')
+    staging = Path(mkdtemp(dir=target_yf4.parent, prefix='.slot_'))
+    recipe = staging / target_yf4.name
+    previous = staging / target_png.name
+    keep_backup = False
     try:
-        res = write_temp_yf4(tmp_yf4)
-        png_data = color_previews.render(tmp_yf4)
-        with NamedTemporaryFile(dir=target_png.parent, prefix='.tmp_', suffix='.PNG', delete=False) as pf:
-            tmp_png = Path(pf.name)
-        tmp_png.write_bytes(png_data)
-        if tmp_png.read_bytes() != png_data:
-            raise OSError(f'Failed to verify {target_png.name}')
-        if target_yf4.is_file():
-            with NamedTemporaryFile(dir=target_yf4.parent, prefix='.bak_', suffix='.YF4', delete=False) as bf:
-                backup_yf4 = Path(bf.name)
-            backup_yf4.unlink()
-            target_yf4.replace(backup_yf4)
-        tmp_yf4.replace(target_yf4)
-        yf4_replaced = True
-        tmp_png.replace(target_png)
-        if backup_yf4 is not None:
-            backup_yf4.unlink(missing_ok=True)
-            backup_yf4 = None
-        return res
-    except Exception:
-        if yf4_replaced:
-            if backup_yf4 is not None and backup_yf4.is_file():
+        res = write_temp_yf4(recipe)
+        data = color_previews.render(recipe)
+        had_png = target_png.is_file()
+        if had_png:
+            copyfile(target_png, previous)
+        color_previews.write_png(target_png, data)
+        try:
+            recipe.replace(target_yf4)
+        except OSError:
+            if had_png:
                 try:
-                    backup_yf4.replace(target_yf4)
-                except OSError:
-                    pass
+                    previous.replace(target_png)
+                except OSError as error:
+                    keep_backup = True
+                    raise OSError(f'Could not restore preview. Original saved at {previous}') from error
             else:
-                target_yf4.unlink(missing_ok=True)
-        elif backup_yf4 is not None and backup_yf4.is_file() and not target_yf4.exists():
-            try:
-                backup_yf4.replace(target_yf4)
-            except OSError:
-                pass
-        raise
+                target_png.unlink(missing_ok=True)
+            raise
+        return res
     finally:
-        tmp_yf4.unlink(missing_ok=True)
-        if tmp_png is not None:
-            tmp_png.unlink(missing_ok=True)
-        if backup_yf4 is not None and target_yf4.exists():
-            backup_yf4.unlink(missing_ok=True)
+        if not keep_backup:
+            rmtree(staging, ignore_errors=True)
 
 
 def run_build(mode, source, presets, output, overwrite=False, mods=()):
@@ -760,7 +743,6 @@ class Api:
             resolved_np3 = builtin_np3.resolve(np3_path)
             res = _write_slot_with_preview(
                 target,
-                target.with_suffix('.PNG'),
                 lambda tmp: service.convert_np3_to_yf4(resolved_np3, tmp, title=(title or '').strip()),
             )
         except Exception as error:
@@ -851,7 +833,6 @@ class Api:
         try:
             res = _write_slot_with_preview(
                 target,
-                target.with_suffix('.PNG'),
                 lambda tmp: photo_lut.build_yf4_file(
                     cube_path, tmp, title=(title or '').strip() or None, precise=precise,
                 ),
@@ -897,7 +878,6 @@ class Api:
             final_title = (title or '').strip() or preset['title']
             res = _write_slot_with_preview(
                 target,
-                target.with_suffix('.PNG'),
                 lambda tmp: photo_lut.build_dltp_from_cube_text(
                     cube_text, tmp, title=final_title, source=f'builtin:{preset["id"]}', precise=precise,
                 ),

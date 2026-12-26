@@ -54,7 +54,7 @@ def resolve_presets(preset='full'):
         else:
             features.add(name)
     if 'color-five-ui' in features:
-        features.update(('imenu-page2', 'photo-lut'))
+        features.add('photo-lut')
     # A fixed NEF preset chosen with full replaces the menu that full brings.
     if 'nef-menu' not in selected and any(name in features for name in NEF_FIXED_FEATURES):
         features.discard('nef-menu')
@@ -81,6 +81,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     # module_host is a research option only: the SD module host is no longer a
     # patcher preset; its tools still build it as a page of the menu framework.
     selected, features = resolve_presets(preset)
+    imenu = 'imenu-page2' in features or 'color-five-ui' in features
     if 'color-five-ui' in features and not card:
         raise ValueError('color-five-ui requires --card')
     research = precapture_jpeg or live_photo or cmos_window or oversampled_1080p
@@ -237,7 +238,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.menu.framework import add
         add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host,
             mods=bool(card and core_api), bitrate='bitrate-slowmo-uncap' in features,
-            zebra='photo-zebra' in features, fnkey=any(k in features for k in ('photo-zebra', 'photo-lut', 'starlight')), imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
+            zebra='photo-zebra' in features, fnkey=any(k in features for k in ('photo-zebra', 'photo-lut', 'starlight')), imenu=imenu, stamp='date-stamp' in features, portrait='portrait-ui' in features,
             grain='film-grain' in features, plut='photo-lut' in features,
             soft='soft-focus' in features, skin='skin-soften' in features,
             nef='nef-menu' in features,
@@ -297,10 +298,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'photo-zebra' in features:
         from .features.photo.zebra import add
         add(plan)
-    if 'imenu-page2' in features:
+    if imenu:
         # After the framework: its state block holds the page flag and the page-2 items.
         from .features.photo.imenu_page2 import add
-        add(plan, color_five_ui='color-five-ui' in features)
+        add(plan, color_five_ui='color-five-ui' in features, page2='imenu-page2' in features)
     if 'wifi-5ghz' in features:
         from .features.connect.wifi_5ghz import add
         add(plan)

@@ -32,7 +32,7 @@ def write_recipes(folder, stem):
 class ColorFiveTests(unittest.TestCase):
     def test_dependencies_and_opt_in(self):
         self.assertNotIn('color-five-ui', resolve_presets('full')[1])
-        self.assertEqual(resolve_presets('color-five-ui')[1], ['imenu-page2', 'photo-lut', 'color-five-ui'])
+        self.assertEqual(resolve_presets('color-five-ui')[1], ['photo-lut', 'color-five-ui'])
         for feature in ('imenu-page2', 'photo-lut', 'color-five-ui'):
             self.assertEqual(resolve_presets(['full', 'color-five-ui'])[1].count(feature), 1)
 
@@ -87,6 +87,10 @@ class ColorFiveTests(unittest.TestCase):
             # Monochrome LUTs write an all-zero HS01 block (no HSL adjustment).
             bw[512:516] = b'RG01'
             p_bw = root / 'LUT01.YF4'
+            self.assertIsNone(previews._parse_preview_header(bw, p_bw.name)[-1])
+            bw[240:244] = b'HS01'
+            self.assertIsNone(previews._parse_preview_header(bw, p_bw.name)[-1])
+            bw[240:244] = bytes(4)
             p_bw.write_bytes(bw)
             png = previews.render(p_bw)
             self.assertLess(len(png), previews.PNG_CAPACITY)
@@ -158,6 +162,15 @@ class PickerTests(unittest.TestCase):
             resident=dict(cjk_font_table=0x10001000),
             menu_tab=True,
         )
+
+    def test_single_page_keeps_stock_navigation(self):
+        from z30_extensions.features.photo import imenu_page2 as menu
+
+        sites = {edit.offset + 0x10020000 for edit in self.plan.edits}
+        for site, _ in (menu.UP, menu.DOWN_HOOK, menu.F1_UP, menu.F1_DOWN, menu.CLEAR_SITE):
+            self.assertNotIn(site, sites)
+        self.assertIn(menu.OK_HOOK[0], sites)
+        self.assertIsNone(self.plan.features['imenu_page2']['badge'])
 
     def setUp(self):
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
