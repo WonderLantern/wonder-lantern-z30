@@ -11,7 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tests.test_mf_assist import Assist, card, trap
+from tests.test_mf_trap import Trap, card, trap
 
 
 def compile_model():
@@ -97,7 +97,7 @@ EXPORT u32 replay(u32 *ticks,u32 n,u32 edge,u32 disable) {
 
 def run():
     model = compile_model()
-    case = Assist()
+    case = Trap()
 
     def replay(times, edge, disabled=0):
         return model.replay((ctypes.c_uint * len(times))(*times), len(times), edge, disabled)

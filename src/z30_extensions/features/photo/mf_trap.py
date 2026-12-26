@@ -3,7 +3,7 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Z30 C1.20, one half-press, single frame or three neighboring exposures.
 
-The display worker only publishes samples. A private task follows the task ABI
+The shared rangefinder owns focus confirmation. A private task follows the task ABI
 and five-word request used by research/precapture/jpeg_queue.c. Only the
 single-frame path calls the SDK. The triplet uses the existing queue owner.
 """
@@ -11,16 +11,16 @@ single-frame path calls the SDK. The triplet uses the existing queue owner.
 import struct
 from ...assembly import assemble, constant as c, invoke as n
 from ..card import ready_banner as ui
-from . import mf_assist as mf
+from . import mf_rangefinder as mf
 
-# phase (off, wait up, ready, held, outside), reserved, installed, armed_at,
-# held_at, DISP mask, last SDK result, status, task[16], config[7].
+# phase (off, wait up, ready, held, outside), OUT sequence, installed, armed_at,
+# held_at, OUT point, last SDK result, status, task[16], config[7].
 KEYS = 0x101E389C
 ATTR = 0x10188776
 COUNT = 0x10209F1A
 CAP = 0xC18A6FE8
 SLOTS = 0xC1885FC8
-AGE = 100
+MODE, DISTANCE = 0xC237C7F9, 0xC2502438
 # Queue offsets in research/precapture/jpeg_queue.c (pinned release payload).
 QUEUE_REV = '234a0b8e2b06d709767bf336cbe7566e2463514d6ac4c9cda99bee9734355e3b'
 SINGLE, MECHANICAL, LIMIT, TICKS = 0x1A4, 0x1AC, 0x1C8, 0x1214
@@ -48,17 +48,14 @@ TRIPLET_STATUS = (
 
 
 def prepare(plan):
-    state = plan.alloc(
-        struct.pack('<24I7I', 0, 0, 0, 0, 0, 12, *([0] * 18), 1, 32, 16384, 0, 0x542D4C57, 0x504152, 0) + bytes(28)
-    )
-    # +124 choice, +128 temporary queue, +132 expected epoch, +136 green
+    state = plan.alloc(struct.pack('<24I7I', *([0] * 24), 1, 32, 16384, 0, 0x542D4C57, 0x504152, 0) + bytes(28))
+    # +124 choice, +128 temporary queue, +132 expected epoch, +136 confirmation
     # timestamp, +140 center frame timestamp, +144 poll active, +148 cancelled. Never saved to WL.CFG.
     plan.trap_state = state
     plan.trap_arm = plan.alloc(bytes(384))
-    plan.trap_visible = plan.alloc(bytes(96))
-    plan.trap_poll = plan.alloc(bytes(1536))
+    plan.trap_poll = plan.alloc(bytes(2048))
     plan.trap_start3 = plan.alloc(bytes(768))
-    plan.trap_submit = plan.alloc(bytes(1024))
+    plan.trap_submit = plan.alloc(bytes(1280))
     plan.trap_task = plan.alloc(bytes(80))
     plan.trap_callback = plan.alloc(bytes.fromhex('00207047'))  # return 0
 
@@ -85,16 +82,14 @@ def photo_guard(fail):
         {c('r0', ui.UI_SERVICE_PHASE)}ldrb r0,[r0];subs r0,#1;cmp r0,#1;bhi {fail};
         {c('r0', ui.OVERLAY_BUSY[0])}ldr r0,[r0];cmp r0,#0;bne {fail};
         {c('r0', ui.OVERLAY_BUSY[1])}ldr r0,[r0];cmp r0,#0;bne {fail};
-        {c('r0', mf.MODE)}ldrb r0,[r0];cmp r0,#0;bne {fail};
-        {c('r0', mf.DISTANCE)}ldrh r0,[r0];cmp r0,#0;bne {fail};
+        {c('r0', MODE)}ldrb r0,[r0];cmp r0,#0;bne {fail};
+        {c('r0', DISTANCE)}ldrh r0,[r0];cmp r0,#0;bne {fail};
     """
 
 
 def install(plan, f):
-    from ..liveview.custom_disp_ui import SNAPSHOT, DISP_OFFSET
-
     state = plan.trap_state
-    sample = int(plan.features['mf_assist']['state'], 16)
+    read = mf.add(plan)
     pre = plan.features['jpeg_controller']
     live = plan.features['live_photo']
     if pre['revision'] != QUEUE_REV:
@@ -102,7 +97,7 @@ def install(plan, f):
     queue, api = pre['state'], pre['functions']
     info = plan.features['mf_trap'] = dict(
         state=state,
-        sample=sample,
+        read=read,
         limits=[1, 3],
         direct_burst=False,
         queue=queue,
@@ -110,7 +105,6 @@ def install(plan, f):
         controller={k: api[k] for k in ('pc_select', 'pc_edge', 'pc_enable', 'pc_status')},
         quality_codes={'NEF': 1, 'JPEG': 3},
         timeout_ms=60000,
-        cdisp=f['cdisp_get'],
         camera_verified=False,
     )
 
@@ -119,17 +113,22 @@ def install(plan, f):
         plan.put(addr, assemble(code, addr, size))
         info[name] = addr
 
-    put(
-        'visible',
-        96,
-        f"""
-        push {{r4,lr}};{n(f['cdisp_get'])}cmp r0,#0;beq hide;
-        ldr r0,[r0];cmp r0,#1;bne hide;
-        {c('r0', SNAPSHOT + DISP_OFFSET)}ldrb r0,[r0];cmp r0,#3;bhi hide;
-        {c('r1', state)}ldr r1,[r1,#20];lsrs r1,r0;and r0,r1,#1;pop {{r4,pc}};
-        hide:movs r0,#0;pop {{r4,pc}};
-    """,
-    )
+    # r4 = trap state. The caller reserves a separate sample on its stack.
+    # Re-reading the same CONFIRMED cycle is OK here: this is a final veto,
+    # never a second vote. BUSY leaves the previous phase untouched.
+    def recheck(offset, busy, lost, cancel):
+        return f"""
+            add r0,sp,#{offset};{n(read)}
+            cmp r0,#{mf.BUSY};beq {busy};
+            cmp r0,#{mf.CONFIRMED};bne {lost};
+            ldr r0,[sp,#{offset + mf.GRADE}];cmp r0,#1;bhi {lost};
+            ldr r0,[sp,#{offset + mf.XY}];ldr r1,[r4,#20];cmp r0,r1;bne {lost};
+            ldr r0,[sp,#{offset + mf.SEQ}];cmp r0,#0;beq {lost};
+            ldr r1,[r4,#4];cmp r0,r1;beq {lost};
+            {n(KEYS)}ldr r0,[r0,#4];and r0,r0,#0xc0000000;cmp r0,#0x80000000;bne {cancel};
+            ldr r0,[r4,#148];cmp r0,#0;bne {cancel};
+        """
+
     # Create only on explicit ON. A failed RTOS creation is never retried.
     put(
         'arm',
@@ -141,7 +140,6 @@ def install(plan, f):
         str r0,[r4,#124];movs r1,#1;str r1,[r4,#28];
         ldr r1,[r4,#144];cmp r1,#0;bne done;
         ldr r1,[r4,#128];cmp r1,#0;bne done;
-        {c('r0', sample)}ldr r0,[r0];cmp r0,#0;beq done;
         ldr r0,[r4,#8];cmp r0,#2;beq ready;cmp r0,#0;bne done;
         movs r0,#1;str r0,[r4,#8];
         add r0,r4,#32;{c('r1', plan.trap_task | 1)}add r2,r4,#96;{n(0x10219876)}
@@ -166,9 +164,9 @@ def install(plan, f):
     )
     put(
         'poll',
-        1536,
+        2048,
         f"""
-        push {{r4-r8,lr}};{c('r4', state)}
+        push {{r4-r8,lr}};sub sp,#24;{c('r4', state)}
         movs r0,#1;str r0,[r4,#144];dmb ish;
         ldr r6,[r4];cmp r6,#0;beq done;dmb ish;
         {c('r0', ui.MS_CLOCK)}ldr r5,[r0];ldr r0,[r4,#12];subs r0,r5,r0;
@@ -185,20 +183,26 @@ def install(plan, f):
         held:cmp r7,#0;beq cancel;ldr r0,[r4,#16];subs r0,r5,r0;cmp r0,#80;blo done;
         ldr r1,[r4,#124];cmp r1,#2;bne sample_now;
         movw r1,#3200;cmp r0,r1;bhs timeout;
-        cmp r6,#5;beq choose;
         sample_now:
-        {c('r8', sample)}ldr r0,[r8,#24];dmb ish;subs r0,r5,r0;cmp r0,#{AGE};bhs reset;
-        ldr r0,[r8,#20];cmp r0,#2;blo reset;
-        tst r0,#0x80000000;bne green;
-        ubfx r0,r0,#0,#30;subs r0,#2;ldr r1,[r8];cmp r0,r1;blo done;beq done;
-        movs r0,#4;b change;
-        green:cmp r6,#4;bne done;
+        mov r0,sp;{n(read)}
+        cmp r0,#{mf.BUSY};beq done;
+        ldr r1,[sp,#{mf.SEQ}];cmp r1,#0;beq reset;
+        ldr r2,[sp,#{mf.GRADE}];cmp r2,#1;bhi reset;
+        ldr r2,[sp,#{mf.XY}];
+        cmp r0,#{mf.OUT};bne check_point;
+        ldr r0,[sp,#{mf.MS}];ldr r3,[r4,#16];subs r0,r0,r3;blt reset;
+        str r1,[r4,#4];str r2,[r4,#20];movs r0,#4;b change;
+        check_point:cmp r6,#3;beq done;
+        ldr r3,[r4,#20];cmp r2,r3;bne reset;
+        cmp r0,#{mf.PENDING};beq pending_focus;
+        cmp r0,#{mf.CONFIRMED};bne reset;
+        ldr r3,[r4,#4];cmp r1,r3;beq done;
+        cmp r6,#5;beq choose;
         ldr r0,[r4];cmp r0,#4;bne done;
         ldr r0,[r4,#124];cmp r0,#2;bne single;
-        ldr r0,[r8,#12];subs r1,r5,r0;cmp r1,#{AGE};bhs reset;
-        str r0,[r4,#136];movs r0,#5;b change;
+        ldr r0,[sp,#{mf.MS}];str r0,[r4,#136];movs r0,#5;b change;
+        pending_focus:movs r0,#4;b change;
         single:
-        movs r0,#0;str r0,[r4];dmb ish;
         {n(plan.trap_submit)}str r0,[r4,#24];b done;
         choose:
         {c('r8', queue)}
@@ -224,7 +228,9 @@ def install(plan, f):
         cmp r7,r3;bhi later;
         cmp r1,#3;blo later;
         mov r2,r5;
-        later:str r2,[r4,#140];adds r2,#1;
+        later:mov r7,r2;
+        {recheck(0, 'done', 'reset', 'cancel')}
+        str r7,[r4,#140];adds r2,r7,#1;
         ldr r0,[r4];cmp r0,#5;bne done;
         movs r0,#2;str r0,[r8,#{LIMIT}];dmb ish;
         mov r0,r8;ldr r1,[r4,#132];movs r3,#1;{n(api['pc_edge'])}
@@ -243,9 +249,7 @@ def install(plan, f):
         warmup:{c('r0', ui.MS_CLOCK)}ldr r5,[r0];
         ldr r0,[r4,#16];subs r0,r5,r0;movw r2,#1600;cmp r0,r2;bhs too_early;
         cmp r1,#0;beq done;
-        {c('r0', sample)}ldr r1,[r0,#12];subs r2,r5,r1;cmp r2,#{AGE};bhs done;
-        ldr r2,[r0,#20];tst r2,#0x80000000;beq history;
-        ldr r2,[r4,#136];cmp r1,r2;beq done;str r1,[r4,#136];b done;
+        ldr r1,[sp,#{mf.MS}];str r1,[r4,#136];b done;
         too_early:cmp r1,#0;bne history;movs r0,#28;b stop;
         conflict:movs r0,#4;b stop;
         epoch_changed:movs r0,#12;b stop;
@@ -277,7 +281,7 @@ def install(plan, f):
         ldr r0,[r4,#128];cmp r0,#0;beq out;
         {c('r0', queue)}movs r1,#0;{n(api['pc_enable'])}
         movs r0,#0;str r0,[r4,#128];
-        out:movs r0,#0;dmb ish;str r0,[r4,#144];pop {{r4-r8,pc}};
+        out:movs r0,#0;dmb ish;str r0,[r4,#144];add sp,#24;pop {{r4-r8,pc}};
     """,
     )
     # Both peers must explicitly be OFF and applied, including after reboot.
@@ -348,9 +352,9 @@ def install(plan, f):
     # and NEF compression to the camera. Dual-file RAW+JPEG (0) stays off.
     put(
         'submit',
-        1024,
+        1280,
         f"""
-        push {{r4-r6,lr}};sub sp,#24;{c('r4', state)}
+        push {{r4-r6,lr}};sub sp,#48;{c('r4', state)}
         movs r0,#4;str r0,[r4,#28];{peers}{checks}
         movs r0,#5;str r0,[r4,#28];{attrs}{slots}
         {c('r0', CAP)}ldrb r1,[r0,#1];cmp r1,#0;bne reject;
@@ -375,16 +379,15 @@ def install(plan, f):
         ldr r0,[sp,#8];cmp r0,#0;bne reject;
         ldr r0,[sp,#16];cmp r0,#1;bne reject;
         movs r0,#7;str r0,[r4,#28];{photo_guard('reject')}
-        {n(KEYS)}ldr r0,[r0,#4];and r0,r0,#0xc0000000;cmp r0,#0x80000000;bne reject;
-        {c('r0', ui.MS_CLOCK)}ldr r1,[r0];{c('r6', sample)}
-        ldr r0,[r6,#24];dmb ish;subs r0,r1,r0;cmp r0,#{AGE};bhs reject;
-        ldr r0,[r6,#12];subs r0,r1,r0;cmp r0,#{AGE};bhs reject;
-        ldr r0,[r6,#20];tst r0,#0x80000000;beq reject;
-        ldr r0,[r4,#148];cmp r0,#0;bne reject;
+        {recheck(24, 'retry', 'lost', 'reject')}
+        movs r0,#0;str r0,[r4];dmb ish;
         mov r0,sp;{c('r1', plan.trap_callback | 1)}{n(sdk)}
         movs r1,#8;cmp r0,#0;bne result;movs r1,#9;
         result:str r1,[r4,#28];b done;
-        reject:movs r0,#255;
-        done:add sp,#24;pop {{r4-r6,pc}};
+        lost:ldr r0,[r4,#148];cmp r0,#0;bne reject;
+        movs r0,#3;str r0,[r4];
+        retry:movs r0,#2;str r0,[r4,#28];movs r0,#255;b done;
+        reject:movs r0,#0;str r0,[r4];movs r0,#255;
+        done:add sp,#48;pop {{r4-r6,pc}};
     """,
     )

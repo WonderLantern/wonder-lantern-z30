@@ -496,10 +496,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Custom DISP (Z5-style per-DISP customization): root page + shared DISP 0..3 subpage.
         from ..liveview import custom_disp_ui as cdu
         cdisp_root, cdisp_detail = cdu.prepare(plan, f, text_resources, allocation_size)
-        disp_root_spec, disp_detail_spec = cdu.pages(plan)
-        register('cdisp', disp_root_spec, restore=('cdisp_restore',),
+        register('cdisp', cdu.ROOT, restore=('cdisp_restore',),
                  prepare=lambda: cdisp_root)
-        register('cdispd', disp_detail_spec,
+        register('cdispd', cdu.DETAIL,
                  prepare=lambda: cdisp_detail)
         cdisp_detail['parent_offset'] = cdisp_root['page_offset']
     if rednight:

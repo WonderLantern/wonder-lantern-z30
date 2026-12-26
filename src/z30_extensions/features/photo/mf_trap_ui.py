@@ -6,14 +6,27 @@
 import struct
 
 from ...assembly import constant as c, invoke as n
-from ..menu.page import ListPage, Pick, own_slots
+from ..menu.page import ListPage, Pick, Row, own_slots
 from . import mf_trap
 from .mf_trap import TRIPLET_STATUS
 
 PAGE_INDEX = 1000
 TITLE = ('Trap once', ('陷阱对焦一次', '陷阱對焦一次'))
 OPTIONS = ('OFF', ('1 frame', ('1 张', '1 張')), ('3 buffered', ('预拍 3 张', '預拍 3 張')))
-PAGE = ListPage('mftrap', PAGE_INDEX, TITLE, [Pick(TITLE, OPTIONS)], direct=True, slots=own_slots('mftrap'))
+# Keep the side effects visible before opening the mode picker.
+PAGE = ListPage(
+    'mftrap',
+    PAGE_INDEX,
+    TITLE,
+    [
+        Pick(TITLE, OPTIONS),
+        Row(('Enabling turns off', ('开启后将关闭', '開啟後將關閉'))),
+        Row(('Pre-capture and', ('预拍摄和实况照片', '預拍攝和實況照片'))),
+        Row(('Live Photo until', ('拍摄结束后', '拍攝結束後'))),
+        Row(('manually restored', ('需手动重新开启', '需手動重新開啟'))),
+    ],
+    slots=own_slots('mftrap'),
+)
 
 
 def prepare(plan, f, resources, allocation_size):

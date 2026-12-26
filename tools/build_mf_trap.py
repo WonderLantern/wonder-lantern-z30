@@ -25,27 +25,27 @@ def main():
 
 
 def build_card(output):
-    links = {}
     traps = {}
 
-    def assisted(*a, **kw):
-        plan, report = build(*a, **kw, mf_assist=True)
+    def with_trap(*a, **kw):
+        plan, report = build(*a, **kw, mf_trap=True)
         feat = report['features']
-        assert feat['battery_percent']['shared_overlay'] and len(plan.overlay_pre_images) == 2
-        assert all(k in feat for k in ('level_type_a', 'jpeg_controller', 'live_photo', 'open_gate'))
+        assert feat['mf_rangefinder']['read'] == feat['mf_trap']['read']
         assert feat['mf_trap']['limits'] == [1, 3] and not feat['mf_trap']['direct_burst']
         path = feat['menu_framework']['menu_paths']['mftrap']
-        assert path[-1]['page'] == 970 and len(feat['custom_disp_control']['root_controls']) == 5
+        assert path[-1]['page'] == 970
         traps[plan.tail_base] = dict(
-            feat['mf_trap'], menu_path=path, picker=feat['mf_trap_control']['functions']['mftrap_pick']
+            feat['mf_trap'],
+            menu_path=path,
+            picker=feat['mf_trap_control']['functions']['mftrap_pick_0'],
+            getter=feat['mf_trap_control']['functions']['mftrap_get'],
         )
-        links[plan.tail_base] = feat['mf_assist']
         return plan, report
 
-    with patch.object(card, 'build', assisted):
+    with patch.object(card, 'build', with_trap):
         result = card.write_kit(
             ROOT / 'Z_30_0120.bin',
-            ['full', 'battery-percent'],
+            ['full'],
             output,
             patch_only=True,
             rebuild_resident=True,
@@ -56,12 +56,11 @@ def build_card(output):
     blob = (output / card.PATCH_PATH).read_bytes()
     p = card.parse(blob)
     assert p.resident_id == result['resident'].identity
-    assert set(result['enabled']) == set(FULL_FEATURES) | {'battery-percent'}
+    assert set(result['enabled']) == set(FULL_FEATURES)
     assert sum(e.address == ready_banner.ENTRY for e in p.edits) == 1
-    assert len(links) == 3
+    assert len(traps) == 3
     report = dict(
         trap=traps[card.LINK_BASE],
-        mf=links[card.LINK_BASE],
         base=p.link_base,
         resident_id=hex(p.resident_id),
         sha256=hashlib.sha256(blob).hexdigest(),
@@ -70,7 +69,7 @@ def build_card(output):
         checks=result['restore'],
         hardware_tested=False,
     )
-    with (output / 'mf-assist.json').open('x', encoding='utf-8') as f:
+    with (output / 'mf-trap.json').open('x', encoding='utf-8') as f:
         json.dump(report, f, indent=2)
     print(report)
 
