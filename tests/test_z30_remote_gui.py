@@ -314,6 +314,14 @@ class TestWebGui(unittest.TestCase):
         self.assertIn('DSC_0002.MOV', resp_hdrs.get('Content-Disposition', ''))
         self.assertEqual(body, self.fake.media_objects[0x20000002][1])
 
+        status, _, _ = self._req('GET', '/api/media/latest-thumb')
+        self.assertEqual(status, 403)
+        status, resp_hdrs, body = self._req('GET', '/api/media/latest-thumb', headers={'X-Z30-Token': self.token})
+        self.assertEqual(status, 200)
+        self.assertEqual(resp_hdrs.get('Content-Type'), 'image/jpeg')
+        self.assertEqual(resp_hdrs.get('X-Media-Filename'), 'DSC_0002.MOV')
+        self.assertEqual(body, self.fake.lv_jpeg)
+
 
 if __name__ == '__main__':
     unittest.main()

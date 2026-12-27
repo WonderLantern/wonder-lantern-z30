@@ -250,6 +250,29 @@
     white-space: pre-wrap; word-break: break-all;
   }
   #deploy-box:empty { display: none; }
+  .media-strip {
+    display: flex; align-items: center; gap: 12px;
+  }
+  .media-thumb {
+    width: 96px; height: 64px; border-radius: 7px;
+    background: #0a0c10; border: 1px solid var(--border);
+    object-fit: cover; flex-shrink: 0; display: none;
+  }
+  .media-thumb.loaded { display: block; }
+  .media-placeholder {
+    width: 96px; height: 64px; border-radius: 7px;
+    background: #0a0c10; border: 1px dashed var(--border);
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 11px; flex-shrink: 0;
+  }
+  .media-meta {
+    min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px;
+  }
+  .media-name {
+    font-size: 13px; font-weight: 600; color: var(--fg);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .media-size { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -300,10 +323,7 @@
       <div class="card">
         <div class="card-head">
           <h2 class="card-title">机身操控</h2>
-          <div class="header-right">
-            <span class="meta" id="remote-state">未连接</span>
-            <a class="btn ghost" id="btn-pull-media" href="/api/media/latest?token=__TOKEN__" style="display:none;padding:4px 9px;font-size:12px">下载最新</a>
-          </div>
+          <span class="meta" id="remote-state">未连接</span>
         </div>
         <div class="dpad-wrap">
           <div class="top-deck">
@@ -341,6 +361,24 @@
             <button data-key="menu">MENU <kbd>M</kbd></button>
             <button data-key="playback">▶ 回放 <kbd>P</kbd></button>
             <button class="danger-soft" data-key="delete">🗑 删除</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="media-card" style="display:none">
+        <div class="card-head">
+          <h2 class="card-title">最新成片</h2>
+          <div class="header-right">
+            <button class="ghost" id="btn-thumb-refresh" type="button">刷新</button>
+            <a class="btn primary" id="btn-pull-media" href="/api/media/latest?token=__TOKEN__">下载原图</a>
+          </div>
+        </div>
+        <div class="media-strip">
+          <img class="media-thumb" id="media-thumb" alt="最新成片">
+          <div class="media-placeholder" id="media-empty">—</div>
+          <div class="media-meta">
+            <span class="media-name" id="media-name">暂无预览</span>
+            <span class="media-size" id="media-size"></span>
           </div>
         </div>
       </div>
@@ -714,8 +752,49 @@ function setKeyButtonsDisabled(flag) {
 function setShootControlsEnabled(enabled) {
   $('btn-capture').disabled = !enabled;
   $('btn-record').disabled = !enabled;
-  $('btn-pull-media').style.display = enabled ? '' : 'none';
-  if (!enabled) setRecordingUi(false);
+  $('media-card').style.display = enabled ? '' : 'none';
+  if (!enabled) {
+    setRecordingUi(false);
+    const img = $('media-thumb');
+    if (img.dataset.url) {
+      URL.revokeObjectURL(img.dataset.url);
+      img.dataset.url = '';
+    }
+    img.removeAttribute('src');
+    img.classList.remove('loaded');
+    $('media-empty').style.display = '';
+    $('media-name').textContent = '暂无预览';
+    $('media-size').textContent = '';
+  }
+}
+
+async function refreshLatestThumb(quiet = false) {
+  const btn = $('btn-thumb-refresh');
+  btn.disabled = true;
+  try {
+    const resp = await fetch('/api/media/latest-thumb?t=' + Date.now(), {headers: {'X-Z30-Token': TOKEN}});
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({error: resp.statusText}));
+      throw new Error(err.error || ('HTTP ' + resp.status));
+    }
+    const fname = resp.headers.get('X-Media-Filename') || '最新成片';
+    const sizeBytes = Number(resp.headers.get('X-Media-Size') || '0');
+    const blob = await resp.blob();
+    const img = $('media-thumb');
+    if (img.dataset.url) URL.revokeObjectURL(img.dataset.url);
+    const url = URL.createObjectURL(blob);
+    img.src = url;
+    img.dataset.url = url;
+    img.classList.add('loaded');
+    $('media-empty').style.display = 'none';
+    $('media-name').textContent = fname;
+    $('media-size').textContent = sizeBytes > 0 ? (sizeBytes / (1024 * 1024)).toFixed(2) + ' MB' : '';
+    if (!quiet) setStatus('已加载缩略图 ' + fname, 'ok');
+  } catch (e) {
+    if (!quiet) setStatus(friendlyError(e.message), 'err');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function setRecordingUi(on) {
@@ -845,6 +924,7 @@ $('screen-box').addEventListener('click', e => {
   sendTouch(x, y);
 });
 $('btn-log').onclick = () => refreshLog();
+$('btn-thumb-refresh').onclick = () => refreshLatestThumb(false);
 $('btn-push-wl').onclick = () => pushWlPatch();
 $('btn-capture').onclick = async () => {
   if (busy && !reading) return;
@@ -858,8 +938,9 @@ $('btn-capture').onclick = async () => {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({af: false}),
     });
-    setStatus('拍照完成，可点击「下载最新」拉取原图', 'ok');
-    await new Promise(r => setTimeout(r, 350));
+    setStatus('拍照完成，正在更新缩略图…', 'ok');
+    await new Promise(r => setTimeout(r, 1100));
+    await refreshLatestThumb(true);
     await refreshFrame(true);
   } catch (e) {
     setStatus(friendlyError(e.message), 'err');
@@ -881,8 +962,9 @@ $('btn-record').onclick = async () => {
       headers: {'X-Z30-Record': next ? 'start' : 'stop'},
     });
     setRecordingUi(next);
-    setStatus(next ? '录像中…' : '录像已停止，可点击「下载最新」拉取视频', 'ok');
-    await new Promise(r => setTimeout(r, 200));
+    setStatus(next ? '录像中…' : '录像已停止，正在更新缩略图…', 'ok');
+    await new Promise(r => setTimeout(r, next ? 200 : 1100));
+    if (!next) await refreshLatestThumb(true);
     await refreshFrame(true);
   } catch (e) {
     setStatus(friendlyError(e.message), 'err');

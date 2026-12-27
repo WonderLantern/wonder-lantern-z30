@@ -113,6 +113,26 @@ def make_handler(session: rc.RemoteSession, token: str):
                 )
                 return
 
+            if parsed.path == '/api/media/latest-thumb':
+                if not self._require_token(allow_query=True, query=parsed.query):
+                    return
+                try:
+                    info = session.get_latest_thumb(None)
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                jpg = info['data']
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/jpeg')
+                self.send_header('Content-Length', str(len(jpg)))
+                self.send_header('X-Media-Filename', info['filename'])
+                self.send_header('X-Media-Size', str(info['size']))
+                self.send_header('X-Media-Handle', f'{info["handle"]:#x}')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(jpg)
+                return
+
             if parsed.path == '/api/media/latest':
                 if not self._require_token(allow_query=True, query=parsed.query):
                     return
@@ -478,6 +498,18 @@ def main(argv=None):
         '--record', type=float, metavar='SECONDS', help='Record movie to SD card for SECONDS (0x920A/0x920B) and exit'
     )
     p.add_argument(
+        '--liveview-shot',
+        type=Path,
+        metavar='PATH',
+        help='Grab one viewfinder LiveView JPEG (0x9201/0x9203) to PATH and exit',
+    )
+    p.add_argument(
+        '--thumb-latest',
+        type=Path,
+        metavar='PATH',
+        help='Fetch the latest photo/video JPEG thumbnail (0x100A) to PATH and exit',
+    )
+    p.add_argument(
         '--pull-latest', type=Path, metavar='DIR', help='Download the latest photo/video from SD card into DIR and exit'
     )
     p.add_argument(
@@ -504,6 +536,8 @@ def main(argv=None):
     is_web_gui = not any(
         (
             a.screenshot,
+            a.liveview_shot,
+            a.thumb_latest,
             a.log,
             a.enable_remote,
             a.key,
@@ -537,6 +571,12 @@ def main(argv=None):
             a.screenshot.write_bytes(png)
             source = 'UIFrame' if ptr is None else f'canvas {ptr:#010x}'
             print(f'Saved {a.screenshot} ({len(png)} bytes, {source})')
+            return
+        if a.liveview_shot:
+            print(json.dumps(session.capture_liveview_shot(a.liveview_shot), ensure_ascii=False, indent=2))
+            return
+        if a.thumb_latest:
+            print(json.dumps(session.get_latest_thumb(a.thumb_latest), ensure_ascii=False, indent=2))
             return
         if a.log:
             print(session.read_wl_log(), end='')

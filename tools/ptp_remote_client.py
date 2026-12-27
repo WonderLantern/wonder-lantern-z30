@@ -52,6 +52,7 @@ LOADER_OK = 1
 OP_GET_OBJECT_HANDLES = 0x1007
 OP_GET_OBJECT_INFO = 0x1008
 OP_GET_OBJECT = 0x1009
+OP_GET_THUMB = 0x100A
 OP_GET_PARTIAL_OBJECT = 0x101B
 OP_AF_DRIVE = 0x90C1
 OP_START_LIVEVIEW = 0x9201
@@ -220,6 +221,16 @@ def parse_script(spec: str) -> list[tuple]:
             if not path_str:
                 raise ValueError(f'Missing screenshot path in step: {raw!r}')
             parsed.append(('shot', Path(path_str).expanduser(), raw))
+        elif raw.startswith('lv:'):
+            path_str = raw.split(':', 1)[1].strip()
+            if not path_str:
+                raise ValueError(f'Missing liveview output path in step: {raw!r}')
+            parsed.append(('lv', Path(path_str).expanduser(), raw))
+        elif raw.startswith('thumb:'):
+            path_str = raw.split(':', 1)[1].strip()
+            if not path_str:
+                raise ValueError(f'Missing thumbnail output path in step: {raw!r}')
+            parsed.append(('thumb', Path(path_str).expanduser(), raw))
         elif raw in ('capture', 'af_capture'):
             parsed.append((raw, None, raw))
         elif raw.startswith('record:'):
@@ -820,6 +831,30 @@ class RemoteSession:
 
             return self._run_io(_do)
 
+    def capture_liveview_shot(self, out_path: Path | None = None, *, attempts: int = 10) -> dict:
+        """Start LiveView if needed and grab one viewfinder JPEG frame (0x9201 / 0x9203)."""
+        t0 = time.monotonic()
+        if not self._liveview_active:
+            self.start_liveview()
+        jpg = None
+        for idx in range(max(1, attempts)):
+            jpg = self.capture_liveview_jpeg()
+            if jpg:
+                break
+            if idx + 1 < attempts:
+                time.sleep(0.15)
+        if not jpg:
+            raise RuntimeError('未能读取到实时取景画面（相机可能正忙或处于菜单界面）')
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        entry = {'bytes': len(jpg), 'elapsed_ms': elapsed_ms}
+        if out_path is not None:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(jpg)
+            entry['path'] = str(out_path)
+        else:
+            entry['data'] = jpg
+        return entry
+
     def _run_remote_no_data_unlocked(self, opcode: int, params=(), *, label: str) -> int:
         client = self._ensure_client_unlocked()
         code = client.no_data(opcode, params)
@@ -914,6 +949,33 @@ class RemoteSession:
                         entry['data'] = blob
                     out.append(entry)
                 return out
+
+            return self._run_io(_do)
+
+    def get_latest_thumb(self, out_path: Path | None = None) -> dict:
+        """Fetch the JPEG thumbnail of the latest photo/video via standard PTP 0x100A GetThumb."""
+        with self._lock:
+
+            def _do():
+                items = self._list_media_unlocked(limit=1)
+                if not items:
+                    raise RuntimeError('相机存储卡上没有可预览的照片或视频文件')
+                item = items[0]
+                client = self._ensure_client_unlocked()
+                code, data = client.read_data(OP_GET_THUMB, (item['handle'],))
+                if code != px.OK:
+                    raise RuntimeError(f'GetThumb({item["handle"]:#x}) failed: {code:#06x}')
+                jpg = extract_liveview_jpeg(data) or data
+                if not jpg.startswith(b'\xff\xd8'):
+                    raise RuntimeError('相机返回的缩略图不是有效的 JPEG 数据')
+                entry = {**item, 'bytes': len(jpg)}
+                if out_path is not None:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    out_path.write_bytes(jpg)
+                    entry['path'] = str(out_path)
+                else:
+                    entry['data'] = jpg
+                return entry
 
             return self._run_io(_do)
 
@@ -1043,6 +1105,10 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
                     'elapsed_ms': int((time.monotonic() - t0) * 1000),
                 }
             )
+        elif kind == 'lv':
+            results.append({'step': raw, **session.capture_liveview_shot(arg)})
+        elif kind == 'thumb':
+            results.append({'step': raw, **session.get_latest_thumb(arg)})
         elif kind == 'key':
             res = session.send_remote_action(arg)
             if res.get('duplicate'):

@@ -176,6 +176,11 @@ class FakePtpClient:
             if handle not in self.media_objects:
                 return px.INVALID_PARAMETER, b''
             return px.OK, self.media_objects[handle][1]
+        if opcode == rc.OP_GET_THUMB:
+            (handle,) = params
+            if handle not in self.media_objects:
+                return px.INVALID_PARAMETER, b''
+            return px.OK, self.lv_jpeg
         if opcode == 0x101B:
             handle, offset, max_len = params
             if handle not in self.media_objects:
@@ -618,6 +623,19 @@ class TestRemoteSession(unittest.TestCase):
             self.assertEqual(len(pulled), 1)
             self.assertEqual(pulled[0]['filename'], 'DSC_0002.MOV')
             self.assertEqual(Path(pulled[0]['path']).read_bytes(), fake.media_objects[0x20000002][1])
+
+            lv_out = Path(tmp) / 'lv.jpg'
+            thumb_out = Path(tmp) / 'thumb.jpg'
+            out = rc.run_script(sess, f'lv:{lv_out},thumb:{thumb_out}')
+            self.assertEqual(len(out), 2)
+            self.assertEqual(lv_out.read_bytes(), fake.lv_jpeg)
+            self.assertEqual(thumb_out.read_bytes(), fake.lv_jpeg)
+            self.assertEqual(out[1]['filename'], 'DSC_0002.MOV')
+
+        with self.assertRaises(ValueError):
+            rc.parse_script('lv:')
+        with self.assertRaises(ValueError):
+            rc.parse_script('thumb:')
 
             out = rc.run_script(sess, f'capture,disp,playback,delete,pull:{tmp}')
             self.assertEqual([s['step'] for s in out], ['capture', 'disp', 'playback', 'delete', f'pull:{tmp}'])
