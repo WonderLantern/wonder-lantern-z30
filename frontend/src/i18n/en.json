@@ -132,6 +132,7 @@
   "lut_slots_have": "{n} in use",
   "lut_slot_new": "New",
   "lut_slot_card": "On card",
+  "lut_written_badge": "On card",
   "lut_slot_empty": "Empty",
   "lut_slot_aria_new": "{p}{n} · new: {name}",
   "lut_slot_aria_card": "{p}{n} · on card: {name}",

@@ -23,6 +23,7 @@ function baseProps(): LutThumbGridProps {
   return {
     luts: LUTS,
     slotOf: (): number => -1,
+    writtenOf: (): number[] => [],
     focusId: '',
     query: '',
     canThumb: false,
@@ -65,6 +66,48 @@ test('队列绑定的 tile 加 on 类与角标，未绑定的没有', () => {
 test('焦点 tile 加 lut-focus 类', () => {
   render(<LutThumbGrid {...baseProps()} focusId="p2" />);
   expect(screen.getByText('夜景').closest('button')?.className).toContain('lut-focus');
+});
+
+test('已写入 tile：written 徽标带文案与槽位串，点击只切焦点不入队', () => {
+  const props = baseProps();
+  props.writtenOf = (id: string) => (id === 'p2' ? [2] : []);
+  render(<LutThumbGrid {...props} />);
+  const tile = (name: string): HTMLElement => screen.getByText(name).closest('button') as HTMLElement;
+  const badge = tile('夜景').querySelector('.lut-badge.written');
+  expect(badge?.textContent).toBe('已写入 LUT02');
+  expect(badge?.getAttribute('title')).toBe('已写入 LUT02');
+  expect(tile('夜景').className).not.toContain('on');
+  fireEvent.click(tile('夜景'));
+  expect(props.onFocus).toHaveBeenCalledWith('p2');
+  expect(props.onToggle).not.toHaveBeenCalled();
+});
+
+test('written 徽标优先于队列角标：两态并存只显示已写入', () => {
+  const props = baseProps();
+  props.writtenOf = (id: string) => (id === 'p1' ? [1] : []);
+  props.slotOf = (id: string) => (id === 'p1' ? 5 : -1);
+  render(<LutThumbGrid {...props} />);
+  const badge = screen.getByText('电影质感').closest('button')?.querySelector('.lut-badge');
+  expect(badge?.className).toContain('written');
+  expect(badge?.textContent).toBe('已写入 LUT01');
+});
+
+test('离散多槽：徽标文案顿号折叠，title 同文', () => {
+  const props = baseProps();
+  props.writtenOf = (id: string) => (id === 'p3' ? [2, 5, 7] : []);
+  render(<LutThumbGrid {...props} />);
+  const badge = screen.getByText('人像').closest('button')?.querySelector('.lut-badge.written');
+  expect(badge?.textContent).toBe('已写入 LUT02、LUT05、LUT07');
+  expect(badge?.getAttribute('title')).toBe('已写入 LUT02、LUT05、LUT07');
+});
+
+test('np3 皮肤：徽标类名 np3-badge written，槽位串用 B 前缀', () => {
+  const props = baseProps();
+  props.ns = 'np3';
+  props.writtenOf = (id: string) => (id === 'p1' ? [3] : []);
+  render(<LutThumbGrid {...props} />);
+  const badge = screen.getByText('电影质感').closest('button')?.querySelector('.np3-badge.written');
+  expect(badge?.textContent).toBe('已写入 B03');
 });
 
 test('悬停不切预览焦点（误触根源已移除）', () => {

@@ -132,6 +132,7 @@
   "lut_slots_have": "已有 {n} 个",
   "lut_slot_new": "新写入",
   "lut_slot_card": "卡上已有",
+  "lut_written_badge": "已写入",
   "lut_slot_empty": "空槽位",
   "lut_slot_aria_new": "{p}{n} · 新写入：{name}",
   "lut_slot_aria_card": "{p}{n} · 卡上已有：{name}",
