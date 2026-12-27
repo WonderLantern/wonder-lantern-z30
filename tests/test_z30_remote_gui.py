@@ -220,8 +220,14 @@ class TestWebGui(unittest.TestCase):
     def test_remote_input_and_enable_remote_error_propagation(self):
         hdrs = {'X-Z30-Token': self.token, 'Content-Type': 'application/json'}
 
-        status, _, body = self._req('POST', '/api/input', body=json.dumps({'action': 'right'}).encode(), headers=hdrs)
+        status, trace, body = self._req(
+            'POST', '/api/input', body=json.dumps({'action': 'right'}).encode(), headers=hdrs
+        )
         self.assertEqual(status, 200)
+        self.assertIn('0x9FFC', trace['X-Z30-Commands'])
+        self.assertGreater(int(trace['X-Z30-Sent-At']), 0)
+        _, idle, _ = self._req('GET', '/api/status', headers=hdrs)
+        self.assertNotIn('X-Z30-Commands', idle)
         inp = json.loads(body)
         self.assertEqual(inp['action'], 'right')
         self.assertEqual(inp['action_id'], pr.ACTION_IDS['right'])
@@ -295,6 +301,14 @@ class TestWebGui(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {'rebooting': True, 'delay_sec': 8})
         self.assertEqual(self.fake.reboot_calls, [8])
+
+    def test_selector_endpoint(self):
+        self.assertEqual(self._req('POST', '/api/mode')[0], 403)
+        for mode, expected in [('bad', 400), ('video', 200), ('photo', 200), ('body', 200)]:
+            status, _, body = self._req('POST', '/api/mode', headers={'X-Z30-Token': self.token, 'X-Z30-Mode': mode})
+            self.assertEqual(status, expected)
+            if status == 200:
+                self.assertEqual(json.loads(body)['mode'], mode)
 
     def test_capture_record_and_media_http_endpoints(self):
         hdrs = {'X-Z30-Token': self.token, 'Content-Type': 'application/json'}

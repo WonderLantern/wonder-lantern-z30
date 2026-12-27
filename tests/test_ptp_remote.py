@@ -298,13 +298,16 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         self.assertEqual(len(env['pushed']), 0)
 
         env['dev_present'] = True
+        code, data = self._run_ptp(mu, env, handler_fn, (0, 0))
+        self.assertEqual((code, data), (px.OK, struct.pack('<2I', pr.REMOTE_MAGIC, pr.REMOTE_ABI)))
+        self.assertFalse(env['pushed'] or env['wakes'])
         for bad_id in (0, len(pr.ACTIONS) + 1, 99):
             code, data = self._run_ptp(mu, env, handler_fn, (2, bad_id))
             self.assertEqual(code, px.INVALID_PARAMETER)
             self.assertEqual(len(env['pushed']), 0)
         self.assertEqual(env['misaligned_calls'], [])
 
-    def test_all_11_actions_decode_via_stock_decoder_and_dedup_seq(self):
+    def test_all_actions_decode_via_stock_decoder_and_dedup_seq(self):
         mu, env, base = self._make_emu(dev_present=True)
         self._call(mu, base + self.patch.init[0])
         (state_ptr,) = struct.unpack('<I', mu.mem_read(px.DEBUG_STATE_CELL, 4))

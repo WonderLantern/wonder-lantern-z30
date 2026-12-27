@@ -69,6 +69,9 @@ class FakePtpClient:
         self.reboot_supported = True
         self.capture_calls = []
         self.record_calls = []
+        self.selector = 0
+        self.application = self.control = 0
+        self.deleted = []
         self.media_objects = {
             0x20000001: ('DSC_0001.JPG', b'\xff\xd8\xff\xe0PHOTO1\xff\xd9'),
             0x20000002: ('DSC_0002.MOV', b'\x00\x00\x00\x18ftypqt  MOVIE2'),
@@ -78,6 +81,19 @@ class FakePtpClient:
         self.closed += 1
 
     def no_data(self, opcode, params=()):
+        if opcode == rc.OP_CONTROL_MODE:
+            self.control = params[0]
+            return px.OK
+        if opcode == rc.OP_APPLICATION_MODE:
+            self.application = params[0]
+            return px.OK
+        if opcode == rc.OP_DELETE_OBJECT:
+            handle, fmt = params
+            if fmt or handle not in self.media_objects:
+                return px.INVALID_PARAMETER
+            self.deleted.append(handle)
+            del self.media_objects[handle]
+            return px.OK
         if opcode == px.OP_BEGIN:
             target_id, total_size, expected_crc = params
             self.in_flight = {'target_id': target_id, 'total': total_size, 'crc': expected_crc, 'buf': bytearray()}
@@ -132,6 +148,9 @@ class FakePtpClient:
         return px.INVALID_PARAMETER
 
     def write_data(self, opcode, params, payload):
+        if opcode == rc.OP_SET_PROPERTY and self.control and params == (rc.PROP_SELECTOR,):
+            self.selector = payload[0]
+            return px.OK
         if opcode != px.OP_CHUNK or self.in_flight is None:
             return px.GENERAL_ERROR
         (offset,) = params
@@ -145,6 +164,11 @@ class FakePtpClient:
         return px.OK
 
     def read_data(self, opcode, params=()):
+        if opcode == rc.OP_GET_PROPERTY:
+            if params == (rc.PROP_SELECTOR,):
+                return px.OK, bytes([self.selector])
+            if params == (rc.PROP_RECORD_PROHIBIT,):
+                return px.OK, struct.pack('<I', (0 if self.application else 0x4000) | (0 if self.selector else 0x2000))
         if opcode == px.OP_READMEM:
             addr, length = params
             if addr in self.mem and len(self.mem[addr]) >= length:
@@ -166,7 +190,7 @@ class FakePtpClient:
         if opcode == 0x1008:
             (handle,) = params
             if handle not in self.media_objects:
-                return px.INVALID_PARAMETER, b''
+                return 0x2009, b''
             fname, blob = self.media_objects[handle]
             name_u16 = (fname + '\0').encode('utf-16le')
             info = bytes(8) + struct.pack('<I', len(blob)) + bytes(40) + bytes([len(fname) + 1]) + name_u16
@@ -197,6 +221,8 @@ class FakePtpClient:
             self.load_patch_calls += 1
             return px.OK, struct.pack('<5I', self.load_patch_status, 0xD0020000, 0x1200, 0, 0)
         if opcode == pr.OP_REMOTE_INPUT:
+            if params == (0, 0):
+                return px.OK, struct.pack('<2I', pr.REMOTE_MAGIC, pr.REMOTE_ABI)
             seq, action_id = params
             self.remote_calls.append((seq, action_id))
             if self.remote_synth_override is not None:
@@ -297,6 +323,41 @@ class TestRemoteSession(unittest.TestCase):
         sess.prepared_test_pat = True
         with self.assertRaisesRegex(RuntimeError, '0x0d'):
             sess.enable_remote()
+
+    def test_media_size_mismatch(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+        for size, parts in [(9, [b'abc']), (2, [b'abc']), (5_000_000, [b'abc', b''])]:
+            with self.subTest(size=size):
+                fake.read_data = lambda op, args: (px.OK, parts.pop(0))
+                with self.assertRaises(RuntimeError):
+                    sess._download_object_unlocked(1, size)
+
+    def test_old_bundle_rejected_without_reloading_or_injecting(self):
+        fake = FakePtpClient()
+        fake.loaded = True
+        read = fake.read_data
+        sess = rc.RemoteSession(client=fake)
+        sess.enable_remote()
+        for response in [(px.INVALID_PARAMETER, b''), (px.OK, struct.pack('<2I', pr.REMOTE_MAGIC, 99))]:
+
+            def legacy(op, args=()):
+                if op == pr.OP_REMOTE_INPUT and args == (0, 0):
+                    return response
+                return read(op, args)
+
+            fake.read_data = legacy
+            for call in (
+                sess.enable_remote,
+                lambda: sess.send_remote_action('disp'),
+                lambda: sess.send_touch_tap(1, 1),
+                sess.soft_reboot,
+            ):
+                with self.assertRaisesRegex(RuntimeError, 'TEST.PAT'):
+                    call()
+            self.assertIsNone(sess.capture_screen_png(probe_fast=True)[1])
+        self.assertEqual(fake.load_patch_calls, 0)
+        self.assertFalse(fake.remote_calls or fake.touch_calls or fake.reboot_calls)
 
     def test_remote_action_incomplete_and_duplicate_handling(self):
         fake = FakePtpClient()
@@ -601,6 +662,51 @@ class TestRemoteSession(unittest.TestCase):
         self.assertEqual(fake2.load_patch_calls, 2)
         self.assertEqual(fake2.reboot_calls, [8])
         self.assertEqual(len(fake2.remote_calls), 1)
+
+    def test_mode_restore_and_playback(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+        with patch.object(rc.time, 'sleep'):
+            sess.start_liveview()
+            sess.set_mode('video')
+            self.assertEqual((fake.control, fake.application, fake.selector), (1, 1, 1))
+            sess.send_remote_action('playback')
+            self.assertEqual(fake.remote_calls[-1][1], pr.ACTION_IDS['playback'])
+            self.assertFalse(fake.lv_started)
+            self.assertIsNone(sess.capture_liveview_jpeg())
+            sess.send_remote_action('playback')
+            self.assertTrue(fake.lv_started)
+            self.assertEqual((fake.control, fake.application, fake.selector), (0, 0, 0))
+            sess.start_recording()
+            with self.assertRaises(RuntimeError):
+                sess.set_mode('photo')
+            sess.disconnect()
+            self.assertEqual(fake.record_calls[-1], rc.OP_END_MOVIE_REC)
+            self.assertFalse(fake.lv_started)
+            self.assertEqual((fake.control, fake.application, fake.selector), (0, 0, 0))
+
+    def test_mode_failure_and_cleanup_guards(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+        with patch.object(fake, 'write_data', return_value=px.INVALID_PARAMETER), self.assertRaises(RuntimeError):
+            sess.set_mode('video')
+        self.assertEqual((fake.control, fake.application), (0, 0))
+        with self.assertRaises(ValueError):
+            rc.parse_script('capture,record:nan')
+        before = list(fake.media_objects)
+        with patch.object(rc.time, 'sleep'):
+            for handle in [0xFFFFFFFF, 8, 9]:
+                fake.media_objects[handle] = ('TEST.JPG', b'bad')
+                with self.assertRaises(RuntimeError):
+                    sess._finish_test(before, video=False)
+                if handle == 0xFFFFFFFF:
+                    del fake.media_objects[handle]
+            self.assertFalse(fake.deleted)
+            del fake.media_objects[9]
+            fake.media_objects[8] = ('TEST.JPG', b'\xff\xd8TEST\xff\xd9')
+            self.assertTrue(sess._finish_test(before, video=False)['deleted'])
+            self.assertEqual(fake.deleted, [8])
+            self.assertEqual(list(fake.media_objects), before)
 
     def test_capture_record_and_pull_latest_media(self):
         fake = FakePtpClient()

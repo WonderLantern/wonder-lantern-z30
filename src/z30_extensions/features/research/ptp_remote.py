@@ -105,6 +105,11 @@ ACTIONS = (
 
 ACTION_IDS = {name: idx + 1 for idx, (name, *_rest) in enumerate(ACTIONS)}
 
+# RemoteInput(0, 0) is a read-only ABI query. Bump on incompatible changes
+# to the key map, touch, reboot or other bundled remote operations.
+REMOTE_MAGIC = 0x5A33524D
+REMOTE_ABI = 1
+
 RESULT_APPLIED = 1
 RESULT_DUPLICATE = 2
 
@@ -243,6 +248,10 @@ def add(plan):
         ldr r0,[r4]; subs r0,#12; lsrs r0,r0,#2; cmp r0,#2; blo ri_bad;
         ldr r5,[r4,#12];
         ldr r6,[r4,#16];
+        cmp r6,#0; bne ri_action;
+        cmp r5,#0; bne ri_bad;
+        {c('r8', REMOTE_MAGIC)} {c('r10', REMOTE_ABI)} b ri_send;
+    ri_action:
         subs r0,r6,#1; cmp r0,#{len(ACTIONS)}; bhs ri_bad;
 
         // Deduplicate non-zero seq so USB retries never double-press OK

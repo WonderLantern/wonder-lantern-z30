@@ -58,6 +58,21 @@ def make_handler(session: rc.RemoteSession, token: str):
     page_bytes = load_page_html(token)
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        def handle_one_request(self):
+            # A polling request can overlap a button press on another HTTP thread.
+            session.command_trace.events = {}
+            try:
+                super().handle_one_request()
+            finally:
+                del session.command_trace.events
+
+        def end_headers(self):
+            events = session.command_trace.events
+            if events:
+                self.send_header('X-Z30-Sent-At', str(next(iter(events.values()))))
+                self.send_header('X-Z30-Commands', ' '.join(f'0x{op:04X}' for op in events))
+            super().end_headers()
+
         def log_message(self, fmt, *args):
             return
 
@@ -109,6 +124,7 @@ def make_handler(session: rc.RemoteSession, token: str):
                         'auto_load': session.prepared_test_pat or session.trusted_resident is not None,
                         'liveview': session.liveview_active(),
                         'recording': session.recording_active(),
+                        'mode': session.mode(),
                     },
                 )
                 return
@@ -250,7 +266,11 @@ def make_handler(session: rc.RemoteSession, token: str):
                 return
 
             if parsed.path == '/api/disconnect':
-                session.disconnect()
+                try:
+                    session.disconnect()
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
                 self._send_json(200, {'state': 'idle', 'transport': '未连接'})
                 return
 
@@ -408,6 +428,19 @@ def make_handler(session: rc.RemoteSession, token: str):
                 self._send_json(200, info)
                 return
 
+            if parsed.path == '/api/mode':
+                try:
+                    info = session.set_mode(self.headers.get('X-Z30-Mode'))
+                except ValueError as exc:
+                    self._send_json(400, {'error': str(exc)})
+                    return
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
+                return
+
+            test = self.headers.get('X-Z30-Test') == 'cleanup'
             if parsed.path == '/api/capture':
                 af = False
                 length_hdr = self.headers.get('Content-Length')
@@ -425,7 +458,7 @@ def make_handler(session: rc.RemoteSession, token: str):
                             self._send_json(400, {'error': f'Invalid JSON payload: {exc}'})
                             return
                 try:
-                    info = session.capture_photo(af=af)
+                    info = session.capture_photo(af=af, test=test)
                 except Exception as exc:
                     self._send_json(500, {'error': str(exc)})
                     return
@@ -438,7 +471,7 @@ def make_handler(session: rc.RemoteSession, token: str):
                     self._send_json(400, {'error': 'Expected start or stop'})
                     return
                 try:
-                    info = session.start_recording() if action == 'start' else session.stop_recording()
+                    info = session.start_recording(test=test) if action == 'start' else session.stop_recording()
                 except Exception as exc:
                     self._send_json(500, {'error': str(exc)})
                     return
@@ -528,13 +561,18 @@ def main(argv=None):
         help='Run comma-separated steps in one session (e.g. "enable,back,wait:300,shot:01.png,right,wait:250,shot:02.png,back")',
     )
     p.add_argument('--probe-input', action='store_true', help='Watch 0xC2008EA0 input ring (read-only) and exit')
+    p.add_argument('--mode', choices=['body', 'photo', 'video'], help='Temporary selector override for this command')
+    p.add_argument('--test-cleanup', action='store_true', help='Verify and remove only new test captures')
     a = p.parse_args(argv)
+    if a.test_cleanup and not (a.capture or a.record is not None or a.script):
+        p.error('--test-cleanup requires --capture, --record or --script')
     if a.chunk <= 0:
         p.error('--chunk must be a positive integer')
 
     prewarmer = None
     is_web_gui = not any(
         (
+            a.mode,
             a.screenshot,
             a.liveview_shot,
             a.thumb_latest,
@@ -566,6 +604,10 @@ def main(argv=None):
         prewarmer=prewarmer,
     )
     try:
+        if a.mode and a.script:
+            a.script = f'{a.mode},{a.script}'
+        elif a.mode:
+            selected = session.set_mode(a.mode)
         if a.screenshot:
             png, ptr = session.capture_screen_png(probe_fast=True)
             a.screenshot.write_bytes(png)
@@ -588,10 +630,10 @@ def main(argv=None):
             print(json.dumps(session.send_remote_action(a.key), ensure_ascii=False))
             return
         if a.capture:
-            print(json.dumps(session.capture_photo(af=a.af), ensure_ascii=False))
+            print(json.dumps(session.capture_photo(af=a.af, test=a.test_cleanup), ensure_ascii=False))
             return
         if a.record is not None:
-            print(json.dumps(session.record_movie(a.record), ensure_ascii=False))
+            print(json.dumps(session.record_movie(a.record, test=a.test_cleanup), ensure_ascii=False))
             return
         if a.pull_latest:
             print(json.dumps(session.pull_latest_media(a.pull_latest, count=1), ensure_ascii=False, indent=2))
@@ -601,14 +643,24 @@ def main(argv=None):
             print(json.dumps(session.soft_reboot(a.reboot_delay, wait_reconnect=True), ensure_ascii=False, indent=2))
             return
         if a.script:
-            print(json.dumps(rc.run_script(session, a.script), ensure_ascii=False, indent=2))
+            print(json.dumps(rc.run_script(session, a.script, test=a.test_cleanup), ensure_ascii=False, indent=2))
             return
         if a.probe_input:
             run_probe_input(session)
             return
 
+        if a.mode:
+            print(json.dumps(selected))
+            return
         token = secrets.token_hex(24)
-        server = http.server.ThreadingHTTPServer(('127.0.0.1', a.http_port), make_handler(session, token))
+        # WPD uses COM objects owned by the thread that opened the camera.
+        # Keep USB requests and shutdown on that thread on Windows.
+        handler = make_handler(session, token)
+        server_type = http.server.ThreadingHTTPServer
+        if sys.platform == 'win32' and not a.ip:
+            handler.timeout = 3  # Bound idle speculative browser connections.
+            server_type = http.server.HTTPServer
+        server = server_type(('127.0.0.1', a.http_port), handler)
         url = f'http://127.0.0.1:{server.server_port}/'
         print(f'Nikon Z30 remote debug console: {url}')
         if not a.no_browser:
