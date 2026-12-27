@@ -31,6 +31,7 @@ from z30_extensions.platform.z30_120 import BASE
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'Z_30_0120.bin'
 TAIL, STACK, RETURN, SCRATCH = 0x24000000, 0xC3700000, 0xC3600000, 0xC3500000
+POWER_RETURN = RETURN + 8
 HEAP, HEAP_BYTES = 0xC8000000, 0x4000000
 ID1D, ID2E, ID34 = 0xEDE3B000, 0xF0C63400, 0xDE000000
 STREAM_BYTES = 0x1400000
@@ -39,6 +40,9 @@ CLOCK, PHASE, PROFILE, POOLS = 0xC18EB098, 0xC18A6811, 0xC2664874, 0xC2664734
 HANDLE, KEEP, ENC = 0xC18C7558, 0xC18A683D, 0xC1808868
 HALF, FULL = 0x80000000, 0x40000000
 PHOTO_ID = 100 << 19 | 123 << 5
+ORIGINAL = 'A:\\DCIM\\100NZ_30\\DSC_0123.JPG'
+MOTION = 'A:\\DCIM\\100NZ_30\\LVP_0123.JPG'
+TEMP = 'A:\\DCIM\\100NZ_30\\LVP_0123.TMP'
 OFF, PROBE, LIVE = 0, 1, 2
 RESULT = dict(none=0, saved=1, probe=2, no_frames=3, not_ready=4, low_memory=5, enter=6, encoder=7, short=8,
               no_jpeg=9, clip=10, write=11, long=12)
@@ -88,7 +92,8 @@ class Camera:
         s = shared()
         self.plan, self.f, self.units = s['plan'], s['f'], s['units']
         self.options = dict(stop_after=40, exit_refusals=0, heap=20 << 20, photo_at=900, shot_ms=600, frames=True,
-                            error_at=None, write_limit=None, beat=None, frame=(1632, 1088, 1664), enter_ok=True, photo_id=PHOTO_ID)
+                            error_at=None, write_limit=None, beat=None, frame=(1632, 1088, 1664), enter_ok=True,
+                            photo_id=PHOTO_ID, writer_at=None, power_at=None, rename_ok=True, quality=3, raw_at=None)
         self.options.update(options)
         self.script = sorted(script)
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
@@ -102,7 +107,7 @@ class Camera:
         u.mem_map(HEAP, HEAP_BYTES)
         u.mem_map(ID2E & ~0xFFF, STREAM_BYTES)
         self.state = self.f['state']
-        self.files = {'A:\\DCIM\\100NZ_30\\DSC_0123.JPG': s['jpeg']}
+        self.files = {ORIGINAL: s['jpeg']}
         self.open, self.next_fd = {}, 3
         self.blocks, self.top = {}, HEAP
         self.events, self.unsafe, self.copies = [], [], []
@@ -114,6 +119,9 @@ class Camera:
         self.beats = 0
         self.frame_at, self.slot, self.exits, self.full_at = 0, 0, 0, None
         self.watch = None
+        self.power_checks = []
+        self.power_next = self.options['power_at']
+        self.power_return = None
         self.put(CLOCK, 1000)
         self.byte(PHASE, 9)
         self.byte(PROFILE, 2)
@@ -123,7 +131,8 @@ class Camera:
         self.calls = {
             0x1021994A: self.sleep, 0x10199C40: self.zero, 0x10199CF0: self.copy, 0x10204B0C: self.nothing,
             0x10204B7C: self.nothing, 0x10211F4C: self.heap, 0x10211F5E: self.release, 0x101E2772: self.dma,
-            0x10188776: lambda key: 0, 0x101E389C: lambda: KEYS, 0x101993DE: lambda key: 1,
+            0x10188776: lambda key: self.options['quality'] if key == 0x181A else 0,
+            0x101E389C: lambda: KEYS, 0x101993DE: lambda key: 1,
             0x101521A6: self.nothing, 0x10141602: lambda r: int(self.options['enter_ok']), 0x1014166E: self.commit,
             0x101642BC: self.exit, 0x1006E3E8: self.push, 0x10199CDC: self.flag, 0x10199E4E: self.wait,
             0x10199E0A: self.nothing, 0x105159C0: self.nothing, 0x10515A3E: self.nothing,
@@ -131,9 +140,13 @@ class Camera:
             0x102BBEEC: self.kick, 0x102BBEF0: self.submit, 0x102BBEF4: self.ack,
             0x102C89C4: self.file_open, 0x102C8A3A: self.file_read, 0x102C8A6A: self.file_write,
             0x102C8A98: self.file_seek, 0x102C89EE: self.file_close, 0x10338460: self.file_delete,
+            0x103384F6: self.file_rename, 0x1006ABA2: lambda mask: 1,
             0x10461E40: self.lookup, 0x104621A2: lambda o: o + 0x6C, 0x10461B20: self.nothing}
         u.hook_add(UC_HOOK_CODE, self.firmware, begin=0x10000000, end=0x13000000 - 1)
         self.stock = set()          # stock addresses that run for real
+        if self.power_next is not None:
+            self.stock.update(range(lp.POWER_READY, 0x1026F1B6))
+            u.hook_add(UC_HOOK_CODE, self.power_poll_result, begin=POWER_RETURN, end=POWER_RETURN)
 
     # memory
     def put(self, address, *values):
@@ -177,10 +190,21 @@ class Camera:
             target, *arguments = self.events.pop(0)
             for register, value in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), arguments):
                 u.reg_write(register, value)
+            if target == lp.POWER_READY:
+                self.power_return = lr
+                u.reg_write(UC_ARM_REG_LR, POWER_RETURN | 1)
             u.reg_write(UC_ARM_REG_PC, target | 1)
             return
         u.reg_write(UC_ARM_REG_R0, (result or 0) & 0xFFFFFFFF)
         u.reg_write(UC_ARM_REG_PC, lr)
+
+    def power_poll_result(self, u, pc, size, data):
+        self.record_power_poll(u.reg_read(UC_ARM_REG_R0))
+        u.reg_write(UC_ARM_REG_PC, self.power_return)
+
+    def record_power_poll(self, ready):
+        self.power_checks.append((self.now, ready, MOTION in self.files))
+        self.power_next = None if ready else self.now - self.full_at + 100
 
     def call(self, address, *arguments, count=0):
         u = self.u
@@ -198,6 +222,9 @@ class Camera:
         while self.now < until:
             self.call(self.f['functions']['lp_tick'], self.state)
             self.advance(10)
+            if self.events and self.events[0][0] == lp.POWER_READY:
+                _, mode = self.events.pop(0)
+                self.record_power_poll(self.call(lp.POWER_READY, mode))
 
     # time
     def advance(self, ms):
@@ -218,6 +245,14 @@ class Camera:
                 if since == self.options['photo_at'] and self.options['photo_id'] is not None:
                     self.put(EVENT + 0x400 + 0xB0, self.options['photo_id'])
                     self.events.append((self.f['functions']['lp_photo'], self.state, EVENT + 0x400))
+                if since == self.options['writer_at']:
+                    self.events.append((self.f['functions']['lp_jpeg_written'], self.state, PHOTO_ID, 0))
+                if since == self.options['raw_at']:
+                    self.put(EVENT + 0x600 + 0xB0, PHOTO_ID | 1)
+                    self.events.append((self.f['functions']['lp_photo'], self.state, EVENT + 0x600))
+                if self.power_next is not None and since >= self.power_next:
+                    self.power_next = None
+                    self.events.append((lp.POWER_READY, 1))
             if (self.options['frames'] and self.u.mem_read(PROFILE, 1)[0] == 3 and
                     self.u.mem_read(PHASE, 1)[0] == 9 and now >= self.frame_at):
                 beat = self.options['beat']
@@ -410,6 +445,18 @@ class Camera:
     def file_delete(self, path):
         del self.files[self.text(path)]
 
+    def file_rename(self, source, target):
+        src, dst = self.text(source), self.text(target)
+        self.assert_closed_for_rename(src)
+        if not self.options['rename_ok'] or dst in self.files:
+            return 0x04370081
+        self.files[dst] = self.files.pop(src)
+        return 0x04370080
+
+    def assert_closed_for_rename(self, source):
+        if any(name == source for name, _ in self.open.values()):
+            self.unsafe.append('published a file before closing it')
+
     def lookup(self, number):
         if number != PHOTO_ID:
             return 0
@@ -490,6 +537,77 @@ class LivePhotoTests(unittest.TestCase):
         stream = self.check_file(camera.files['A:\\DCIM\\100NZ_30\\LVP_0123.JPG'], count, first)
         rate = eval(stream['avg_frame_rate'])
         self.assertAlmostEqual(rate, 30, delta=1.2)
+
+    def test_writer_completion_saves_without_waiting_for_the_late_notification(self):
+        for quality, raw_at in ((3, None), (0, 650)):
+            with self.subTest(quality=quality):
+                camera = run(self.SHOT, until=9000, writer_at=800, photo_at=18072, quality=quality, raw_at=raw_at)
+                self.result(camera, 'saved')
+                self.assertEqual(camera.field('writer_id'), PHOTO_ID)
+                last = (camera.field('trace_head', 4)[1] - 1) % 512
+                result = camera.get(camera.state + camera.f['fields']['trace'] + last * 32, 8)
+                self.assertEqual((result[1], result[4], result[5]), (10, PHOTO_ID, PHOTO_ID | 1 if raw_at else 0))
+                self.assertIn(MOTION, camera.files)
+                self.assertNotIn(TEMP, camera.files)
+                self.assertEqual(camera.finish(), [])
+
+    def test_power_switch_waits_until_a_late_jpeg_has_been_published(self):
+        camera = run(self.SHOT, until=26000, photo_at=18072, power_at=750)
+        self.result(camera, 'saved')
+        self.assertGreater(len(camera.power_checks), 100)
+        self.assertTrue(all(not ready and not visible for _, ready, visible in camera.power_checks[:-1]))
+        self.assertEqual(camera.power_checks[-1][1:], (1, True))
+        self.assertEqual(camera.finish(), [])
+
+    def test_pending_power_down_does_not_require_the_live_view_phase_to_return(self):
+        camera = run(self.SHOT, until=10000, writer_at=800, power_at=700, shot_ms=60000)
+        self.result(camera, 'saved')
+        self.assertEqual(camera.profile(), 3)
+        self.assertEqual(camera.power_checks[-1][1:], (1, True))
+        self.assertEqual((camera.blocks, camera.open), ({}, {}))
+
+    def test_power_guard_restores_stock_at_the_deadline_and_never_waits_on_half_press(self):
+        camera = Camera()
+        camera.stock.update(range(lp.POWER_READY, 0x1026F1B6))
+        start = 0xfffff001
+        camera.set('save_started', start)
+        camera.set('watch', 1)
+        camera.put(CLOCK, start)
+        self.assertEqual(camera.call(lp.POWER_READY, 1), 1)
+        camera.set('full_seen', 1)
+        camera.put(CLOCK, (start + 39998) & 0xffffffff)
+        self.assertEqual(camera.call(lp.POWER_READY, 0), 0)
+        self.assertEqual(camera.call(lp.POWER_READY, 1), 0)
+        camera.put(CLOCK, (start + 40000) & 0xffffffff)
+        self.assertEqual(camera.call(lp.POWER_READY, 1), 1)
+        camera.calls[0x1006ABA2] = lambda mask: 0
+        self.assertEqual(camera.call(lp.POWER_READY, 1), 0)
+
+    def test_stock_shutdown_uses_its_retry_timer_when_live_photo_is_pending(self):
+        camera = Camera()
+        camera.set('save_started', camera.now | 1)
+        camera.set('watch', 1)
+        camera.set('full_seen', 1)
+        camera.stock.update(range(0x1026EF4A, 0x1026EF5A))
+        camera.stock.update(range(0x1026EFC4, 0x1026EFD6))
+        camera.stock.update(range(0x1026F174, 0x1026F17C))
+        camera.stock.update(range(lp.POWER_READY, 0x1026F1B6))
+        scheduled = []
+        camera.calls[0x1006AE42] = lambda callback, delay: scheduled.append((callback, delay))
+        camera.u.reg_write(UC_ARM_REG_SP, STACK)
+        camera.u.emu_start(0x1026EF4B, 0x1026EFD6, count=2000)
+        self.assertEqual(camera.unsafe, [])
+        self.assertEqual(camera.u.reg_read(UC_ARM_REG_PC), 0x1026EFD6)
+        self.assertEqual(camera.u.reg_read(UC_ARM_REG_SP), STACK)
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0][1], 100)
+
+    def test_rename_failure_preserves_a_complete_copy_under_the_temporary_name(self):
+        camera = run(self.SHOT, until=9000, rename_ok=False)
+        self.result(camera, 'write')
+        self.assertNotIn(MOTION, camera.files)
+        self.assertTrue(camera.files[TEMP].endswith(b'SEFT'))
+        self.assertEqual(camera.finish(), [])
         self.assertEqual(camera.files['A:\\DCIM\\100NZ_30\\DSC_0123.JPG'], shared()['jpeg'])
         self.assertEqual(camera.fed % 3, 0)
 
@@ -625,8 +743,9 @@ class LivePhotoTests(unittest.TestCase):
         self.assertEqual(camera.finish(), [])
 
     def test_raw_only_photo(self):
-        camera = run(self.SHOT, until=40000, photo_id=PHOTO_ID | 1)
+        camera = run(self.SHOT, quality=1, photo_id=PHOTO_ID | 1, power_at=750)
         self.result(camera, 'no_jpeg')
+        self.assertEqual((camera.fed, camera.field('gen')), (0, 0))
         self.assertEqual((camera.finish(), len(camera.files)), ([], 1))
 
     def test_full_card_removes_the_partial_file(self):
@@ -749,6 +868,26 @@ class LivePhotoTests(unittest.TestCase):
         camera.u.emu_start(lp.LEAVE | 1, lp.LEAVE + 10, count=2000)
         self.assertEqual((camera.unsafe, camera.seen, camera.field('photo_id')),
                          ([], [(0x041A0031, EVENT + 0x400)], PHOTO_ID))
+
+    def test_jpeg_writer_hook_keeps_the_result_and_accepts_only_a_successful_jpeg(self):
+        for watched, photo_id, rc, want in ((1, PHOTO_ID, 0, PHOTO_ID), (0, PHOTO_ID, 0, 0),
+                                            (1, PHOTO_ID | 1, 0, 0), (1, PHOTO_ID, 3, 0)):
+            with self.subTest(watched=watched, photo_id=photo_id, rc=rc):
+                camera = Camera()
+                camera.set('watch', watched)
+                camera.stock.update(range(lp.JPEG_WRITTEN, lp.JPEG_WRITTEN + 8))
+                camera.put(EVENT + 0x30, photo_id)
+                camera.u.reg_write(UC_ARM_REG_R0, rc)
+                camera.u.reg_write(UC_ARM_REG_R5, EVENT)
+                camera.u.reg_write(UC_ARM_REG_SP, STACK)
+                camera.u.emu_start(lp.JPEG_WRITTEN | 1, lp.JPEG_WRITTEN + 8, count=2000)
+                self.assertEqual(camera.unsafe, [])
+                self.assertEqual(camera.u.reg_read(UC_ARM_REG_PC), lp.JPEG_WRITTEN + 8)
+                self.assertEqual(camera.u.reg_read(UC_ARM_REG_SP), STACK)
+                self.assertEqual(camera.u.reg_read(UC_ARM_REG_R0), rc)
+                self.assertEqual(camera.u.reg_read(UC_ARM_REG_R5), 0)
+                self.assertEqual(camera.u.mem_read(EVENT + 0x8C, 1), bytes([rc]))
+                self.assertEqual(camera.field('writer_id'), want)
 
 
 if __name__ == '__main__':

@@ -57,6 +57,23 @@ def describe(kind, a, b, c, d, e):
         return f'FAULT {name(("", "no stop confirmation", "still in P3", "no close confirmation"), a)}: {b:#x} {c:#x} {d:#x} {e:#x}'
     if kind == 13:
         return f'file for id {a:#x}: {name(RESULTS, b)}, MP4 {c} bytes, {d} frames, orientation {e}' if a else f'raw slot: {b} of {c} bytes'
+    if kind == 16:
+        source = 'local writer' if a == 1 else 'CaptureService notification'
+        return f'{source}: file id {b:#x}, result {c}'
+    if kind == 17:
+        if a == 1:
+            return 'waiting for the original JPEG'
+        if a == 2:
+            source = 'local writer' if c else 'CaptureService notification' if b else 'timeout'
+            return f'JPEG wait ended after {d} ms: id {b:#x} ({source})'
+        if a == 3:
+            return f'JPEG path lookup returned for id {b:#x}: {"found" if c else "missing"}'
+        if a == 4:
+            return f'JPEG open returned for id {b:#x}: {"opened" if c else "unavailable"}'
+    if kind == 18:
+        if a == 1:
+            return f'power-down deferred while saving (step {b}, {c} ms since capture)'
+        return f'power-down may proceed: {name(RESULTS, d)}'
     return f'type {kind}: {a:#x} {b:#x} {c:#x} {d:#x} {e:#x}'
 
 
