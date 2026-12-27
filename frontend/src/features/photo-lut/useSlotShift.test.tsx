@@ -440,6 +440,63 @@ test('外来拖拽（未 dragStart）带坐标 done 不写 dropRef', () => {
   expect(state.current.dropRef.current).toBeNull();
 });
 
+/* ── 卡上源（onDragStartCard）：来源从「来源槽位」升级为 sourceRef（槽位 + 是否
+   卡上），让位目标按来源类型分流——卡上源走 cardPreviewTargets（目标成员让到源
+   位），带坐标收尾 dropRef 用最近悬停槽的新标识（cardSlotMid(最近悬停槽位)）；
+   互换落位经 noteSwap 写换槽表（新标识 → 旧标识）交 FLIP 的 invertDeltas 消费
+   （读到即置 null，契约同 skipRef/dropRef），跳过名单按「新标识换回的旧标识」
+   判断。 ── */
+
+test('卡上源拖到卡上格：目标成员让到源位、两格腾空；收尾时拖动者按目标槽的新标识交接落位起点', () => {
+  const container = makeContainer();
+  addCell(container, 'c:3', 3, 0, 0);
+  const writes = recordStyleWrites(addCell(container, 'c:5', 5, 200, 0));
+  const view = renderHook(() => useSlotPreview({ current: container }, [], new Set([3, 5])));
+  const p = () => view.result.current;
+  act(() => p().onDragStartCard(3));
+  expect(p().sourceRef.current).toEqual({ slot: 3, card: true });
+  act(() => p().onHover(5));
+  expect(new Set(p().vacated)).toEqual(new Set([3, 5]));
+  expect(p().hiddenSource).toBe(3);
+  expect(writes).toContainEqual({ prop: 'transform', value: 'translate(-200px, 0px)' });
+  act(() => p().onDragDone({ x: 150, y: 30 }));
+  expect(p().dropRef.current).toEqual({ id: 'c:5', x: 150, y: 30 });
+  expect([...p().skipRef.current]).toEqual(['c:5']);
+  expect(p().sourceRef.current).toBeNull();
+});
+
+test('卡上源拖到空格：没有成员让位，只腾空源格，落位起点是空格的新标识', () => {
+  const container = makeContainer();
+  addCell(container, 'c:3', 3, 0, 0);
+  const view = renderHook(() => useSlotPreview({ current: container }, [], new Set([3, 5])));
+  const p = () => view.result.current;
+  act(() => p().onDragStartCard(3));
+  act(() => p().onHover(7));
+  expect([...p().vacated]).toEqual([3]);
+  act(() => p().onDragDone({ x: 0, y: 0 }));
+  expect(p().dropRef.current).toEqual({ id: 'c:7', x: 0, y: 0 });
+  expect(p().skipRef.current.size).toBe(0);
+});
+
+test('noteSwap + FLIP：换槽表让拖动者从旧位起飞，被预览过的那格直落；表读到即清', () => {
+  const container = makeContainer();
+  addCell(container, 'c:3', 3, 0, 0);
+  addCell(container, 'c:5', 5, 200, 0);
+  const skipRef: RefObject<ReadonlySet<string>> = { current: new Set() };
+  const swapRef: RefObject<ReadonlyMap<string, string> | null> = { current: null };
+  const containerRef: RefObject<HTMLElement | null> = { current: container };
+  const view = renderHook(() => useSlotFlip(containerRef, skipRef, undefined, swapRef));
+  // 首次提交只记基线。互换后两个位置的标识对调：节点不动，靠换槽表说明谁从哪来
+  const face3 = recordStyleWrites(container.querySelector('[data-mid="c:3"]') as HTMLElement);
+  const face5 = recordStyleWrites(container.querySelector('[data-mid="c:5"]') as HTMLElement);
+  swapRef.current = new Map([['c:5', 'c:3'], ['c:3', 'c:5']]);
+  skipRef.current = new Set(['c:5']);   // 被预览让位的是「原 c:5」，现在叫 c:3
+  view.rerender();
+  expect(swapRef.current).toBeNull();
+  expect(face3).toEqual([]);                                  // 已在位：直落
+  expect(face5).toEqual(flipWrites('translate(-200px, 0px)')); // 拖动者：从槽 3 的旧位起飞
+});
+
 test('useSlotFlip 消费 dropRef：提交后置 null；成员未换槽也照样消费', () => {
   const container = makeContainer();
   const containerRef: RefObject<HTMLElement | null> = { current: container };

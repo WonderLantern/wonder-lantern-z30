@@ -518,6 +518,9 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
    拖拽中本体半透明；落点格子琥珀内描边 + accent-soft 底高亮可放。 */
 .np3-page .np3-ss-cell.new,
 .lut-page .ss-cell.new { cursor: grab; }
+/* 卡上已有格可拖时（后端有移动方法）同样是抓手；不可拖时维持默认指针。 */
+.np3-page .np3-ss-cell.has.movable,
+.lut-page .ss-cell.has.movable { cursor: grab; }
 .np3-page .np3-ss-cell.new.inert,
 .lut-page .ss-cell.new.inert { cursor: default; }
 .np3-page .np3-ss-cell.dragging,

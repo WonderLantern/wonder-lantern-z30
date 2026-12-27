@@ -27,15 +27,18 @@ export interface SlotDeleteOptions<S> {
   readonly writeSeq: RefObject<number>;              // 页面在写入循环开始时 +1
   readonly onSlots: (slots: S[]) => void;            // 成功：回复里的新槽位表
   readonly onAccess: (r: ApiReply) => void;          // macOS 待授权
+  /** 通过门控、即将发起删除时调用（开弹窗或直接删除之前；页面用来清掉移动回执）。 */
+  readonly onStart?: () => void;
 }
 
-/** useSlotDelete 的输出：确认弹窗状态（pending / cancelDelete / confirmDelete）
-    与槽位架下方的删除状态行（note / clearNote）。 */
+/** useSlotDelete 的输出：确认弹窗状态（pending / cancelDelete / confirmDelete）、
+    在途标志（deleting）与槽位架下方的删除状态行（note / clearNote）。 */
 export interface SlotDelete {
   readonly requestDelete: (slot: number, title: string) => void;   // × 点击
   readonly pending: PendingDelete | null;
   readonly cancelDelete: () => void;
   readonly confirmDelete: (dontAsk: boolean) => Promise<void>;
+  readonly deleting: boolean;                        // 从发起删除到回复之间为真
   readonly note: DeleteNote | null;
   readonly clearNote: () => void;
 }
@@ -51,6 +54,8 @@ export function useSlotDelete<S extends { slot: number; exists: boolean; title?:
 ): SlotDelete {
   const [pending, setPending] = useState<PendingDelete | null>(null);
   const [noteState, setNoteState] = useState<NoteState | null>(null);
+  /** 在途标志：runDelete 里置位与复位（try / finally），供页面禁用拖拽等在途互斥。 */
+  const [deleting, setDeleting] = useState(false);
   /** 回复守卫用的最新目录：在 effect 里同步（渲染期不读写 ref），异步回调里读不受限。 */
   const folderRef = useRef(o.folder);
   useEffect(() => {
@@ -98,30 +103,35 @@ export function useSlotDelete<S extends { slot: number; exists: boolean; title?:
     const writeSeqRef = o.writeSeq;
     const ticket = ++checkTicketRef.current;
     const wseq = writeSeqRef.current;
-    const r = await callApi(o.method, [req.folder, req.slot]);
-    if (ticket !== checkTicketRef.current || req.folder !== folderRef.current || writeSeqRef.current !== wseq) return;
-    const rec = r !== null && typeof r === 'object' && !Array.isArray(r) ? (r as Record<string, unknown>) : null;
-    if (rec && rec.ok) {
-      o.onSlots(Array.isArray(rec[o.slotsKey]) ? (rec[o.slotsKey] as S[]) : []);
-      const done = t('del_done', { target: slotTarget(prefix, req.slot, req.title) });
+    setDeleting(true);
+    try {
+      const r = await callApi(o.method, [req.folder, req.slot]);
+      if (ticket !== checkTicketRef.current || req.folder !== folderRef.current || writeSeqRef.current !== wseq) return;
+      const rec = r !== null && typeof r === 'object' && !Array.isArray(r) ? (r as Record<string, unknown>) : null;
+      if (rec && rec.ok) {
+        o.onSlots(Array.isArray(rec[o.slotsKey]) ? (rec[o.slotsKey] as S[]) : []);
+        const done = t('del_done', { target: slotTarget(prefix, req.slot, req.title) });
+        setNoteState({
+          folder: req.folder,
+          note: { text: saveNote === null ? done : `${done} · ${t('del_pref_savefail', { d: saveNote })}`, bad: false },
+        });
+        return;
+      }
+      if (rec && rec.status === 'access') {
+        // macOS 待授权：交给页面的授权提示链路，不动状态行。
+        o.onAccess(r);
+        return;
+      }
+      // 失败：回复带错误码就照原样走 msgOf（delete_denied / delete_failed 都有自己的
+      // 文案键）；否则（旧后端 / 桥异常，没有码可查）包一层「删除失败：」。
+      const keyed = rec !== null && typeof rec.key === 'string' && rec.key !== '';
       setNoteState({
         folder: req.folder,
-        note: { text: saveNote === null ? done : `${done} · ${t('del_pref_savefail', { d: saveNote })}`, bad: false },
+        note: { text: keyed ? msgOf(r) : t('del_failed', { d: msgOf(r) }), bad: true },
       });
-      return;
+    } finally {
+      setDeleting(false);
     }
-    if (rec && rec.status === 'access') {
-      // macOS 待授权：交给页面的授权提示链路，不动状态行。
-      o.onAccess(r);
-      return;
-    }
-    // 失败：回复带错误码就照原样走 msgOf（delete_denied / delete_failed 都有自己的
-    // 文案键）；否则（旧后端 / 桥异常，没有码可查）包一层「删除失败：」。
-    const keyed = rec !== null && typeof rec.key === 'string' && rec.key !== '';
-    setNoteState({
-      folder: req.folder,
-      note: { text: keyed ? msgOf(r) : t('del_failed', { d: msgOf(r) }), bad: true },
-    });
   };
 
   /** × 点击：写入忙、后端没有这个方法、或没有目标目录时忽略；确认开着先弹窗，
@@ -129,6 +139,7 @@ export function useSlotDelete<S extends { slot: number; exists: boolean; title?:
   const requestDelete = (slot: number, title: string): void => {
     if (o.busy || !o.canDelete || !o.folder) return;
     const req: PendingDelete = { slot, title, folder: o.folder, sig: o.sig };
+    o.onStart?.();                                     // 通过门控、开弹窗或发起之前（页面清掉移动回执）
     if (confirmDeleteOn()) {
       setPending(req);
       return;
@@ -154,5 +165,5 @@ export function useSlotDelete<S extends { slot: number; exists: boolean; title?:
     setNoteState(null);
   }, []);
 
-  return { requestDelete, pending, cancelDelete, confirmDelete, note: noteState === null ? null : noteState.note, clearNote };
+  return { requestDelete, pending, cancelDelete, confirmDelete, deleting, note: noteState === null ? null : noteState.note, clearNote };
 }

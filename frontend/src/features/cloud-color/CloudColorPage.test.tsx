@@ -1162,6 +1162,57 @@ test('目标是本地文件夹：弹窗正文写「文件夹」', async () => {
   expect(screen.getByText('将从文件夹删除B01「old」。')).toBeTruthy();
 });
 
+/* ---------- 卡上槽位移动（拖动调整顺序） ---------- */
+
+const onCard = [{ slot: 1, exists: true, title: 'Warm' }, { slot: 3, exists: true, title: 'Teal' }];
+const swapped = [{ slot: 1, exists: true, title: 'Teal' }, { slot: 3, exists: true, title: 'Warm' }];
+const dt = { setData: () => undefined, effectAllowed: 'move' };
+
+test('拖卡上已有格到另一个卡上已有格：立即互换、队列不动、调 move_cloud_np3_slot，回执用 B 前缀', async () => {
+  const bridge = seedNp3([...NP3_METHODS, 'move_cloud_np3_slot']);
+  const calls: unknown[][] = [];
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]): Promise<ApiReply> => {
+    calls.push([method, ...(callArgs ?? [])]);
+    if (method === 'inspect_np3_slots') return okSlots(onCard);
+    if (method === 'move_cloud_np3_slot') return { ok: true, np3_slots: swapped };
+    return null;
+  });
+  await renderNp3(bridge);
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Warm'));
+  fireEvent.click(tile('经典胶片'));
+  expect(screen.getByText(foot(1, 'B02'))).toBeTruthy();
+  fireEvent.dragStart(cell(1), { dataTransfer: dt });
+  fireEvent.drop(cell(3), { dataTransfer: { getData: () => '1' } });
+  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Teal');   // 松手当刻：乐观互换先上屏
+  expect(calls.filter((c) => c[0] === 'move_cloud_np3_slot')).toEqual([['move_cloud_np3_slot', 'E:\\', 1, 3]]);
+  expect(screen.getByText(foot(1, 'B02'))).toBeTruthy();              // 队列没被清空
+  await waitFor(() => expect(screen.getByText('已互换 B01「Warm」和 B03「Teal」')).toBeTruthy());
+});
+
+test('后端没有 move_cloud_np3_slot 时卡上已有格不可拖、悬浮提示维持原状', async () => {
+  const bridge = seedNp3();
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_np3_slots' ? okSlots(onCard) : null);
+  await renderNp3(bridge);
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Warm'));
+  expect(cell(1).closest('[data-slot="1"]')?.getAttribute('draggable')).toBe('false');
+  expect(cell(1).getAttribute('title')).toBe('B01 · 卡上已有：Warm');
+});
+
+test('移动失败：槽位架退回原样，状态行红字', async () => {
+  const bridge = seedNp3([...NP3_METHODS, 'move_cloud_np3_slot']);
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_np3_slots' ? okSlots(onCard)
+      : method === 'move_cloud_np3_slot' ? { ok: false, key: 'move_busy', detail: '' } : null);
+  await renderNp3(bridge);
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Warm'));
+  fireEvent.dragStart(cell(1), { dataTransfer: dt });
+  fireEvent.drop(cell(3), { dataTransfer: { getData: () => '1' } });
+  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Teal');
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Warm'));
+  expect(screen.getByText('正在写入，完成后再调整顺序。').classList.contains('bad')).toBe(true);
+});
+
 /* ---------- 预览 ---------- */
 
 test('缩略图懒取：进页才逐项取回，切走即停，切回续取且不重复', async () => {

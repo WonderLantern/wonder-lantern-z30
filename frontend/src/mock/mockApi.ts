@@ -107,10 +107,11 @@ export function createMockApi(): BuilderBridge {
   // camera WL.LOG record with the +ran flag (moment ③).
   let loaderWritten = false;
   // Photo-LUT card state: the on-card LUT slot table the page reads through
-  // inspect_card's lut_slots and mutates through delete_lut_slot (sparse —
-  // only occupied slots are listed; the page only consumes slot/exists/title).
-  // +ran/+done pre-fill LUT01 (the canned camera WL.LOG content), a successful
-  // loader build pre-fills it too, delete_lut_slot drops a slot.
+  // inspect_card's lut_slots and mutates through delete_lut_slot and
+  // move_lut_slot (sparse — only occupied slots are listed; the page only
+  // consumes slot/exists/title). +ran/+done pre-fill LUT01 (the canned camera
+  // WL.LOG content), a successful loader build pre-fills it too,
+  // delete_lut_slot drops a slot, move_lut_slot swaps/moves entries.
   let lutSlots: { slot: number; exists: boolean; title: string }[] = [];
   if (sc.ran || sc.done) {
     lutSlots = [{ slot: 1, exists: true, title: 'Film' }];
@@ -246,6 +247,30 @@ export function createMockApi(): BuilderBridge {
       const slot = Number(args[1]);
       lutSlots = lutSlots.filter(s => s.slot !== slot);
       return { ok: true, lut_slots: lutSlots.map(s => ({ ...s })) };
+    },
+    move_lut_slot: (...args) => {
+      const src = Number(args[1]);
+      const dst = Number(args[2]);
+      const a = lutSlots.find(s => s.slot === src);
+      const b = lutSlots.find(s => s.slot === dst);
+      if (a) {
+        lutSlots = [...lutSlots.filter(s => s !== a && s !== b), { ...a, slot: dst }, ...(b ? [{ ...b, slot: src }] : [])];
+      }
+      return { ok: true, swapped: !!b, lut_slots: lutSlots.map(s => ({ ...s })) };
+    },
+    move_cloud_np3_slot: (...args) => {
+      const src = Number(args[1]);
+      const dst = Number(args[2]);
+      const a = np3Slots.find(s => s.slot === src);
+      const b = np3Slots.find(s => s.slot === dst);
+      if (a) {
+        np3Slots = np3Slots.map(s => (s.slot === dst ? { ...a, slot: dst }
+          : s.slot === src && b ? { ...b, slot: src }
+            : s.slot === src ? { ...s, exists: false, bytes: 0, title: '', valid: false } : s));
+      }
+      // NP3 表是 16 条满表（空槽也有记录），互换与否要看 exists——真机回复
+      // swapped = 目标槽有文件才真（gui._move_slot），移到空槽是 false。
+      return { ok: true, swapped: !!(b && b.exists), np3_slots: np3SlotsReply() };
     },
   };
   return {

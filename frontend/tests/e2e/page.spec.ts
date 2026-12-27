@@ -92,6 +92,20 @@ test('照片 LUT：卡上已有格的 × → 确认弹窗 → 删除 → 空槽'
   await expect(page.locator('.ss-delnote')).toHaveText('已删除 LUT01「Film」')
 })
 
+test('照片 LUT：拖卡上已有格到空槽位 → 移动并显示回执', async ({ page }) => {
+  await openApp(page, '#mock+ran')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const drive = page.getByTestId('lut-drive-select')   // 选卡步骤与上一条删除用例相同
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
+  await expect(page.getByText('已有 1 个')).toBeVisible()
+  await page.locator('.ss-cell.has').dragTo(page.locator('.ss-cell.empty').nth(3))   // 第 4 个空格 = LUT05
+  await expect(page.locator('.ss-cell.has')).toHaveAttribute('aria-label', 'LUT05 · 卡上已有：Film')
+  await expect(page.locator('.ss-delnote')).toHaveText('已把 LUT01「Film」移到 LUT05')
+})
+
 test('照片 LUT：预设下方显示写进相机的名字，槽位架黄格同名', async ({ page }) => {
   await openApp(page, '#mock+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()

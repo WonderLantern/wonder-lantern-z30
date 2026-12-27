@@ -620,6 +620,22 @@ class MacCardTests(unittest.TestCase):
         forwarded = self.worker.call.call_args.args[1]
         self.assertEqual(Path(forwarded[0].strip()), self.card)
 
+    def test_move_slot_methods_ask_for_the_card_like_a_write(self):
+        for method in ('move_lut_slot', 'move_cloud_np3_slot'):
+            self.assertIn(method, worker.METHODS)
+            # 每个方法独立走一遍授权：清掉上一个方法留下的确认与调用记录
+            self.api._cards = macos.CardAccess()
+            self.worker.call.reset_mock()
+            self.panel.return_value = None
+            r = self.api.call(method, [self.path, 3, 5])
+            self.assertEqual((r['status'], r['key']), ('access', 'card_cancelled'))
+            self.worker.call.assert_not_called()
+            self.panel.return_value = self.card
+            self.assertTrue(self.api.call(method, [self.path, 3, 5])['ok'])
+            forwarded = self.worker.call.call_args.args[1]
+            self.assertEqual(Path(forwarded[0].strip()), self.card)
+            self.assertEqual(forwarded[1:], [3, 5])
+
     def test_sound_slots_use_the_same_card_access(self):
         r = self.api.call('inspect_sound_slots', [self.path])
         self.assertEqual((r['status'], r['key']), ('access', 'card_access'))

@@ -47,15 +47,18 @@ export function readSlotLayout(container: HTMLElement): SlotLayout {
 }
 
 /** FLIP 反演：同一成员两次提交的布局位置 → 位移向量（旧 − 新）。
-    仅两侧都有且位置不同的成员入表；新增/移除/未动不入表。 */
+    仅两侧都有且位置不同的成员入表；新增/移除/未动不入表。
+    换槽表 rename（新标识 → 旧标识）：next 里的成员按换回的旧标识到 prev
+    取旧位；不传时按同名取，行为与两参版完全一致。 */
 export function invertDeltas(
   prev: ReadonlyMap<string, SlotPos>,
   next: ReadonlyMap<string, SlotPos>,
+  rename?: ReadonlyMap<string, string>,
 ): Map<string, SlotPos> {
   const out = new Map<string, SlotPos>();
-  for (const [id, oldPos] of prev) {
-    const newPos = next.get(id);
-    if (!newPos) continue;
+  for (const [id, newPos] of next) {
+    const oldPos = prev.get(rename?.get(id) ?? id);
+    if (!oldPos) continue;
     const dx = oldPos.x - newPos.x;
     const dy = oldPos.y - newPos.y;
     if (dx !== 0 || dy !== 0) out.set(id, { x: dx, y: dy });
@@ -91,6 +94,24 @@ export function previewTargets(
     const before = slotBefore.get(m.id);
     if (before !== undefined && before !== m.slot) out.set(m.id, m.slot);
   }
+  return out;
+}
+
+/** 卡上已有格的成员标识（视觉格的 data-mid）：`c:${slot}`。 */
+export function cardSlotMid(slot: number): string {
+  return `c:${slot}`;
+}
+
+/** 卡上源悬停 to 时的让位预览：to 是另一个卡上格 → { [`c:${to}`]: from }；
+    空格、黄格、自槽 → 空 Map。与 previewTargets 是队列源/卡上源的姊妹函数。 */
+export function cardPreviewTargets(
+  cardSlots: ReadonlySet<number>,
+  from: number,
+  to: number,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  if (to === from || !cardSlots.has(to)) return out;
+  out.set(cardSlotMid(to), from);
   return out;
 }
 

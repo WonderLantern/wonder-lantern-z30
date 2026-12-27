@@ -520,6 +520,74 @@ class GuiHelperTests(unittest.TestCase):
                     self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='delete_failed', detail='disk'))
                 self.assertTrue((root / 'Z30' / keep).exists())  # Failures leave the card untouched
 
+    def test_move_lut_slot_moves_or_swaps_and_refreshes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lut_dir = root / 'Z30' / 'LUT'
+            lut_dir.mkdir(parents=True)
+            (lut_dir / 'LUT03.YF4').write_bytes(b'A')
+            (lut_dir / 'LUT05.YF4').write_bytes(b'B')
+            api = gui.Api()
+            r = api.move_lut_slot(str(root), 3, 5)  # 互换
+            self.assertEqual((r['ok'], r['swapped'], len(r['lut_slots'])), (True, True, 16))
+            self.assertEqual(((lut_dir / 'LUT03.YF4').read_bytes(), (lut_dir / 'LUT05.YF4').read_bytes()), (b'B', b'A'))
+            r2 = api.move_lut_slot(str(root), 3, 8)  # 移到空槽
+            self.assertEqual((r2['ok'], r2['swapped']), (True, False))
+            self.assertEqual(((lut_dir / 'LUT08.YF4').read_bytes(), (lut_dir / 'LUT05.YF4').read_bytes(),
+                              (lut_dir / 'LUT03.YF4').exists()), (b'B', b'A', False))
+            self.assertFalse(r2['lut_slots'][2]['exists'])
+
+    def test_move_slot_errors_are_named(self):
+        for method, rel in (('move_lut_slot', 'LUT/LUT03.YF4'), ('move_cloud_np3_slot', 'NP3/B03.YF4')):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'Z30' / rel).parent.mkdir(parents=True)
+                (root / 'Z30' / rel).write_bytes(b'x')
+                api = gui.Api()
+                args = (str(root), 3, 5)
+                with patch.object(Path, 'rename', side_effect=PermissionError(13, 'denied')):
+                    self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='move_denied', detail=''))
+                with patch.object(Path, 'rename', side_effect=OSError(errno.EROFS, 'read-only')):
+                    self.assertEqual(getattr(api, method)(*args)['key'], 'move_denied')
+                with patch.object(Path, 'rename', side_effect=OSError('disk')):
+                    self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='move_failed', detail='disk'))
+                with patch.object(Path, 'rename', side_effect=gui.card.MoveStuck('WLMV0305.TMP')):
+                    self.assertEqual(getattr(api, method)(*args),
+                                     dict(ok=False, key='move_stuck', detail='WLMV0305.TMP'))
+                self.assertTrue((root / 'Z30' / rel).exists())  # 第 ① 步就失败：卡没动
+                for a, b in ((0, 5), (3, 17), (3, 3), (7, 5), ('x', 5)):
+                    self.assertEqual(getattr(api, method)(str(root), a, b)['key'], 'move_failed', (method, a, b))
+                self.assertEqual(getattr(api, method)('', 3, 5)['key'], 'need_folder')
+                self.assertEqual(getattr(api, method)(str(root / 'missing'), 3, 5)['key'], 'need_folder')
+
+    def test_move_slot_leaves_a_slot_with_two_files_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lut_dir = root / 'Z30' / 'LUT'
+            lut_dir.mkdir(parents=True)
+            (lut_dir / 'LUT01.YF4').write_bytes(b'new')
+            (lut_dir / 'LUT1.YF4').write_bytes(b'legacy')
+            r = gui.Api().move_lut_slot(str(root), 1, 5)
+            self.assertEqual((r['ok'], r['key']), (False, 'move_failed'))
+            self.assertIn('slot 1 has 2 files', r['detail'])
+            self.assertEqual(((lut_dir / 'LUT01.YF4').read_bytes(), (lut_dir / 'LUT1.YF4').read_bytes()),
+                             (b'new', b'legacy'))
+
+    def test_move_slot_refuses_while_writing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lut_dir = root / 'Z30' / 'LUT'
+            lut_dir.mkdir(parents=True)
+            (lut_dir / 'LUT03.YF4').write_bytes(b'A')
+            api = gui.Api()
+            self.assertTrue(api._busy.acquire(blocking=False))
+            try:
+                self.assertEqual(api.move_lut_slot(str(root), 3, 5), dict(ok=False, key='move_busy', detail=''))
+                self.assertTrue((lut_dir / 'LUT03.YF4').exists())  # 拿不到锁：不碰卡
+            finally:
+                api._busy.release()
+            self.assertTrue(api.move_lut_slot(str(root), 3, 5)['ok'])  # 写入锁释放后照常
+
     def test_fat32_pat_detection_and_inspection(self):
         from z30_extensions import card
         with tempfile.TemporaryDirectory() as folder:

@@ -6,6 +6,8 @@
    断言全部用原生比较（toEqual / toBe）。 */
 import { expect, test, vi } from 'vitest';
 import {
+  cardPreviewTargets,
+  cardSlotMid,
   dropStartDelta,
   invertDeltas,
   previewDeltas,
@@ -68,6 +70,24 @@ test('invertDeltas：位置完全相同 → 空 Map', () => {
     ['b', pos(30, 40)],
   ]);
   expect(invertDeltas(prev, next)).toEqual(new Map());
+});
+
+test('cardSlotMid / cardPreviewTargets：卡上源悬停卡上格 → 目标成员让到源位；空格、黄格、自槽 → 空表', () => {
+  expect(cardSlotMid(5)).toBe('c:5');
+  const card = new Set([3, 5]);
+  expect([...cardPreviewTargets(card, 3, 5)]).toEqual([['c:5', 3]]);
+  for (const to of [7, 3, 8]) {   // 空格 / 自槽 / 黄格（不在卡上集合里）
+    expect(cardPreviewTargets(card, 3, to).size).toBe(0);
+  }
+});
+
+test('invertDeltas：带换槽表时按「新标识 → 旧标识」取旧位；不传时与原来一致', () => {
+  const pos = (x: number) => ({ x, y: 0 });
+  const prev = new Map([['c:3', pos(0)], ['c:5', pos(200)]]);
+  const next = new Map([['c:3', pos(0)], ['c:5', pos(200)]]);
+  expect(invertDeltas(prev, next).size).toBe(0);
+  expect(invertDeltas(prev, next, new Map([['c:5', 'c:3'], ['c:3', 'c:5']]))).toEqual(
+    new Map([['c:3', pos(200)], ['c:5', pos(-200)]]));
 });
 
 test('dropStartDelta：起点 = 落点 − 半宽高 − 视觉格左上角（跨行 x/y 都对）', () => {

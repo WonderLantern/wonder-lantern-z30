@@ -25,9 +25,9 @@ from pathlib import Path
 # Api methods the page may call; dialogs and URLs stay in the window process.
 METHODS = ('initial', 'check_source', 'resolve', 'patch_folder', 'next_kit', 'folder_state', 'list_drives',
            'inspect_card', 'build', 'inspect_cube', 'preview_lut',
-           'convert_lut', 'convert_builtin_lut', 'delete_lut_slot',
+           'convert_lut', 'convert_builtin_lut', 'delete_lut_slot', 'move_lut_slot',
            'inspect_np3_file', 'inspect_np3_slots',
-           'convert_cloud_np3', 'delete_cloud_np3_slot',
+           'convert_cloud_np3', 'delete_cloud_np3_slot', 'move_cloud_np3_slot',
            'example_sound', 'save_sound', 'inspect_sound_slots', 'read_sound')
 
 

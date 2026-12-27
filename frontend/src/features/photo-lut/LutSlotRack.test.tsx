@@ -4,19 +4,38 @@
 /* LutSlotRack 行为测试（原型 slot-assignment 的 2×8 槽位架，目检五轮改队列绑定
    模型）：16 格、空槽位 / 卡上已有 / 本次写入三种状态（槽位号 + 状态标签 + 名称 +
    缩略图）；黄格点击 = 取消该滤镜、其余格子无反应；黄格可拖拽（拖起记录来源槽位，
-   落到黄格/空格 = onMove，卡上已有格不接拖拽）；cap 行 = 说明 + 自动补位勾选 +
+   落到黄格/空格 = onMove，卡上已有格未接 canSwap 时不接拖拽，接入后可拖、落卡上
+   格/空格走 onSwap）；cap 行 = 说明 + 自动补位勾选 +
    整理按钮 + 已有计数。每格两层：壳（无类名 div[data-slot]，命中与拖拽事件层，
-   永不 transform、永不重挂）内含视觉格（.ss-cell：role=button 所在层，成员格另带
-   data-mid）——壳与成员视觉格是布局测量锚点（DOM 契约）。拖拽腾空期间壳里另垫
+   永不 transform、永不重挂）内含视觉格（.ss-cell：role=button 所在层，成员格与
+   卡上已有格另带 data-mid）——壳与成员视觉格是布局测量锚点（DOM 契约）。拖拽腾空期间壳里另垫
    空槽内衬（同带 .ss-cell 类但带 aria-hidden，与真实视觉格以 aria 区分）。另有一组
    拖拽实时让位预览流（useSlotPreview）：预览不改状态、不重挂节点——render 后注入
    offset 即可真实断言 transform（transform 落在视觉格上）。 */
-import { cleanup, fireEvent, render, screen, type RenderResult } from '@testing-library/react';
+import { cleanup, createEvent, fireEvent, render, screen, type RenderResult } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
+import type { RefObject } from 'react';
 import type { LutSlot } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
 import type { PixSrc } from '../preview/pv';
 import { LutSlotRack, type LutSlotRackProps } from './LutSlotRack';
+
+/* ── swapRef 观测（卡上源换槽表的集成断言用）：vi.mock 只把 useSlotFlip 换成捕获
+   第四参的 no-op。组件内部的 preview 不外露，noteSwap 写出的换槽表只能在模块边界
+   捕获；且 drop 处理器同步触发的重渲染里真 FLIP 的 layout effect 会立刻消费置
+   null（fireEvent 即 act），no-op 化让 drop 后表仍在场、形状可断言。消费即清契约
+   已由 useSlotShift.test.tsx 的「表读到即清」用例钉死，此处不重复。本文件没有任何
+   FLIP 写入断言，no-op 化对既有用例零影响。 ── */
+let capturedSwapRef: RefObject<ReadonlyMap<string, string> | null> | null = null;
+vi.mock('./useSlotShift', async importOriginal => {
+  const actual = await importOriginal<typeof import('./useSlotShift')>();
+  return {
+    ...actual,
+    useSlotFlip: (...args: Parameters<typeof actual.useSlotFlip>): void => {
+      capturedSwapRef = args[3] ?? null;
+    },
+  };
+});
 
 const SLOT = (n: number, title = `T${n}`): LutSlot => ({ slot: n, exists: true, title });
 const thumb: PixSrc = { w: 4, h: 3, data: new Uint8ClampedArray(4 * 3 * 4) };
@@ -198,6 +217,80 @@ test('卡上已有格不接拖拽（滤镜不覆盖卡上已有内容）', () =>
   expect(props.onMove).not.toHaveBeenCalled();
 });
 
+test('canSwap：卡上已有格可拖（壳 draggable、视觉格 data-mid=c:<n>、类 movable、title 为拖动提示）；不传时外观与现在一致', () => {
+  const props = baseProps();
+  props.slotsInfo = [SLOT(3), SLOT(5)];
+  const first = render(<LutSlotRack {...props} />);
+  expect(shellAt(first.container, 3).getAttribute('draggable')).toBe('false');
+  expect(faceAt(first.container, 3).getAttribute('title')).toBe('LUT03 · 卡上已有：T3');
+  expect(faceAt(first.container, 3).className).not.toContain('movable');
+  first.unmount();
+  props.canSwap = true;
+  props.onSwap = vi.fn();
+  const { container } = render(<LutSlotRack {...props} />);
+  expect(shellAt(container, 3).getAttribute('draggable')).toBe('true');
+  expect(faceAt(container, 3).getAttribute('data-mid')).toBe('c:3');
+  expect(faceAt(container, 3).className).toContain('movable');
+  expect(faceAt(container, 3).getAttribute('title')).toBe('拖动可调整位置：拖到其他「卡上已有」槽位互换，拖到空槽位移动');
+  expect(faceAt(container, 3).getAttribute('aria-label')).toBe('LUT03 · 卡上已有：T3');
+  expect(shellAt(container, 4).getAttribute('draggable')).toBe('false');   // 空格仍不可拖
+});
+
+test('卡上源拖到卡上已有格：落点高亮、onSwap(源, 目标)、不调 onMove；拖到空格同样走 onSwap', () => {
+  const props = baseProps();
+  props.slotsInfo = [SLOT(3), SLOT(5)];
+  props.canSwap = true;
+  props.onSwap = vi.fn();
+  const { container } = render(<LutSlotRack {...props} />);
+  fireEvent.dragStart(shellAt(container, 3), { dataTransfer: dragTransfer('3') });
+  const over = createEvent.dragOver(shellAt(container, 5), { dataTransfer: dragTransfer('3') });
+  fireEvent(shellAt(container, 5), over);
+  expect(over.defaultPrevented).toBe(true);
+  expect(faceAt(container, 5).className).toContain('drop-ok');
+  fireEvent.drop(shellAt(container, 5), { dataTransfer: dragTransfer('3') });
+  expect(props.onSwap).toHaveBeenLastCalledWith(3, 5);
+  fireEvent.dragStart(shellAt(container, 3), { dataTransfer: dragTransfer('3') });
+  fireEvent.drop(shellAt(container, 8), { dataTransfer: dragTransfer('3') });
+  expect(props.onSwap).toHaveBeenLastCalledWith(3, 8);
+  expect(props.onMove).not.toHaveBeenCalled();
+});
+
+test('卡上源拖到黄格：不 preventDefault、不高亮，drop 也不调任何回调', () => {
+  const props = baseProps();
+  props.slotsInfo = [SLOT(3)];
+  props.queue = [{ id: 'p1', slot: 5 }];
+  props.canSwap = true;
+  props.onSwap = vi.fn();
+  const { container } = render(<LutSlotRack {...props} />);
+  fireEvent.dragStart(shellAt(container, 3), { dataTransfer: dragTransfer('3') });
+  const over = createEvent.dragOver(shellAt(container, 5), { dataTransfer: dragTransfer('3') });
+  fireEvent(shellAt(container, 5), over);
+  expect(over.defaultPrevented).toBe(false);
+  expect(faceAt(container, 5).className).not.toContain('drop-ok');
+  fireEvent.drop(shellAt(container, 5), { dataTransfer: dragTransfer('3') });
+  expect(props.onSwap).not.toHaveBeenCalled();
+  expect(props.onMove).not.toHaveBeenCalled();
+});
+
+test('卡上源落位写换槽表（swapRef 捕获）：互换 = 双射两键，移到空格 = 单键', () => {
+  const props = baseProps();
+  props.slotsInfo = [SLOT(3), SLOT(5)];
+  props.canSwap = true;
+  props.onSwap = vi.fn();
+  const { container } = render(<LutSlotRack {...props} />);
+  // 互换：拖槽3 落槽5 → { c:dst→c:src, c:src→c:dst }（noteSwap(src, dst, swapped=true)）
+  fireEvent.dragStart(shellAt(container, 3), { dataTransfer: dragTransfer('3') });
+  fireEvent.dragOver(shellAt(container, 5), { dataTransfer: dragTransfer('3') });
+  fireEvent.drop(shellAt(container, 5), { dataTransfer: dragTransfer('3') });
+  expect(props.onSwap).toHaveBeenLastCalledWith(3, 5);
+  expect(capturedSwapRef?.current).toEqual(new Map([['c:5', 'c:3'], ['c:3', 'c:5']]));
+  // 移空格：拖槽5 落槽8 → 单键 { c:dst→c:src }（覆盖上一张未被消费的表）
+  fireEvent.dragStart(shellAt(container, 5), { dataTransfer: dragTransfer('5') });
+  fireEvent.drop(shellAt(container, 8), { dataTransfer: dragTransfer('5') });
+  expect(props.onSwap).toHaveBeenLastCalledWith(5, 8);
+  expect(capturedSwapRef?.current).toEqual(new Map([['c:8', 'c:5']]));
+});
+
 test('有队列成员时整理按钮可用并触发 onCompact', () => {
   const props = baseProps();
   props.queue = [{ id: 'p1', slot: 2 }];
@@ -220,7 +313,7 @@ test('DOM 契约（过渡层测量锚点）：16 个壳全部带 data-slot 按 1
   expect(faceAt(container, 2).getAttribute('data-mid')).toBe('p1');
 });
 
-test('DOM 契约：data-slot 只在壳上（视觉格不带），data-mid 只在队列成员视觉格上（卡上已有/空格两层都不带）', () => {
+test('DOM 契约：data-slot 只在壳上（视觉格不带），data-mid 在队列成员视觉格与卡上已有视觉格上（空格不带）', () => {
   const props = baseProps();
   props.slotsInfo = [SLOT(1)];
   const { container } = render(<LutSlotRack {...props} />);
@@ -228,7 +321,7 @@ test('DOM 契约：data-slot 只在壳上（视觉格不带），data-mid 只在
   expect(shellAt(container, 3).getAttribute('data-slot')).toBe('3');
   expect(faceAt(container, 1).getAttribute('data-slot')).toBeNull();
   expect(faceAt(container, 3).getAttribute('data-slot')).toBeNull();
-  expect(faceAt(container, 1).hasAttribute('data-mid')).toBe(false);
+  expect(faceAt(container, 1).getAttribute('data-mid')).toBe('c:1');
   expect(faceAt(container, 3).hasAttribute('data-mid')).toBe(false);
 });
 

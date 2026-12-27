@@ -24,10 +24,10 @@ export interface PendingDelete {
   readonly sig: string;
 }
 
-/** 槽位架下方的删除状态行；bad = 删除失败（红）。 */
+/** 卡上槽位操作的状态行（删除 / 拖动调整共用）；bad = 操作失败（红）。 */
 export interface DeleteNote {
-  /** 状态行文字：「已删除 …」或「删除失败：…」。 */
+  /** 状态行文字：「已删除 …」「已互换 …」或「删除失败：…」等。 */
   readonly text: string;
-  /** 删除失败：红色。 */
+  /** 操作失败：红色。 */
   readonly bad: boolean;
 }

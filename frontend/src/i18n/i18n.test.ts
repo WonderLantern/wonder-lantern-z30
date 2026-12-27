@@ -56,7 +56,7 @@ test('t 占位符替换：缺失变量为空串，缺键回落键名', () => {
 });
 
 test('后端错误码全部有文案', () => {
-  const codes = ['need_source', 'kit_exists', 'loader_mismatch', 'lut_failed', 'sound_exists', 'busy', 'half_resident', 'need_preset', 'delete_failed', 'delete_denied'];
+  const codes = ['need_source', 'kit_exists', 'loader_mismatch', 'lut_failed', 'sound_exists', 'busy', 'half_resident', 'need_preset', 'delete_failed', 'delete_denied', 'move_failed', 'move_denied', 'move_busy', 'move_stuck'];
   for (const c of codes) expect(c in zh, c).toBe(true);
 });
 
@@ -71,5 +71,24 @@ test('槽位删除结果文案：逐字取 spec §5.7（zh 与 en）', () => {
   expect(t('del_failed', { d: 'locked' })).toBe('Delete failed: locked');
   expect(t('delete_denied')).toBe("Couldn't delete: the card may be write-protected, or the file is in use by another program.");
   expect(t('del_pref_savefail', { d: 'failed: x' })).toBe("“Don't ask again” wasn't saved: failed: x");
+  setLang('zh');
+});
+
+test('槽位调整文案：逐字取 spec §5.8（zh 与 en）', () => {
+  setLang('zh');
+  expect(t('move_done_swap', { a: 'LUT03「Velvia 50」', b: 'LUT05「Mono」' })).toBe('已互换 LUT03「Velvia 50」和 LUT05「Mono」');
+  expect(t('move_done_to_empty', { a: 'LUT03「Velvia 50」', b: 'LUT07' })).toBe('已把 LUT03「Velvia 50」移到 LUT07');
+  expect(t('move_failed', { d: 'locked' })).toBe('调整顺序失败：locked');
+  expect(t('move_denied')).toBe('没有修改权限：存储卡可能开了写保护，或文件正被其他程序占用。');
+  expect(t('move_busy')).toBe('正在写入，完成后再调整顺序。');
+  expect(t('move_stuck', { d: 'E:/Z30/LUT/WLMV0305.TMP' })).toBe('上次调整顺序没有完成，无法自动恢复。请手动处理：E:/Z30/LUT/WLMV0305.TMP');
+  expect(t('move_hint_card')).toBe('拖动可调整位置：拖到其他「卡上已有」槽位互换，拖到空槽位移动');
+  setLang('en');
+  expect(t('move_done_swap', { a: 'LUT03 “Velvia 50”', b: 'LUT05 “Mono”' })).toBe('Swapped LUT03 “Velvia 50” and LUT05 “Mono”');
+  expect(t('move_done_to_empty', { a: 'LUT03 “Velvia 50”', b: 'LUT07' })).toBe('Moved LUT03 “Velvia 50” to LUT07');
+  expect(t('move_failed', { d: 'locked' })).toBe("Couldn't reorder: locked");
+  expect(t('move_denied')).toBe("Couldn't change the card: it may be write-protected, or a file is in use by another program.");
+  expect(t('move_busy')).toBe('Still writing — reorder after it finishes.');
+  expect(t('move_hint_card')).toBe('Drag to reorder: drop on an occupied slot to swap, or on an empty slot to move');
   setLang('zh');
 });

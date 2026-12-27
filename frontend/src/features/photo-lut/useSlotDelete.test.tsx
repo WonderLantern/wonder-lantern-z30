@@ -202,3 +202,23 @@ test('clearNote 清空状态行；换了目标目录状态行也清空', async (
   t.rerender({ ...t.opts, folder: 'F:\\' });
   expect(t.result.current.note).toBeNull();
 });
+
+test('deleting：发起后为真、回复后为假（直接删除与确认弹窗两条路径）', async () => {
+  let resolve!: (r: ApiReply) => void;
+  const pending = (): Promise<ApiReply> => new Promise<ApiReply>(done => { resolve = done; });
+  setConfirmDelete(false);
+  const t = setup();
+  t.call.mockImplementation(pending);
+  act(() => { t.result.current.requestDelete(3, 'Velvia 50'); });
+  expect(t.result.current.deleting).toBe(true);
+  await act(async () => { resolve({ ok: true, lut_slots: [{ slot: 3, exists: false }] }); });
+  expect(t.result.current.deleting).toBe(false);
+
+  setConfirmDelete(true);
+  act(() => { t.result.current.requestDelete(3, 'Velvia 50'); });
+  t.call.mockImplementation(pending);
+  await act(async () => { void t.result.current.confirmDelete(false); });
+  expect(t.result.current.deleting).toBe(true);
+  await act(async () => { resolve({ ok: true, lut_slots: [{ slot: 3, exists: false }] }); });
+  expect(t.result.current.deleting).toBe(false);
+});

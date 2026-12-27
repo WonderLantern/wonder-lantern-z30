@@ -40,6 +40,7 @@ import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from './slotAssi
 import { cardSigOf, foldSlots, lutCameraName, lutName, pad2 } from './lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
 import { useSlotDelete } from './useSlotDelete';
+import { useSlotMove } from './useSlotMove';
 import type { PixSrc } from '../preview/pv';
 
 /** .cube 检查回复里用到的字段（inspect_cube）。 */
@@ -181,22 +182,46 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     setQueue([]);
   }
 
+  /** 16 槽全量表（卡上没列的槽补 exists:false）：只依赖 slotsInfo——定义在两个
+      槽位 hook 之前，它们都要用（useSlotMove 排前面，见下）。 */
+  const slotItems: LutSlot[] = Array.from({ length: 16 }, (_v, k) => {
+    const s = slotsInfo.find(x => x.slot === k + 1);
+    return { slot: k + 1, exists: !!s?.exists, title: s?.title };
+  });
+
+  /** 后端回执统一落槽位表（删除与移动两个 hook 共用 onSlots）：同步刷新
+      seenEnv——这次占用变化来自回执本身，不是环境变化，不能触发队列清空。 */
+  const applySlots = (slots: LutSlot[]): void => {
+    setSlotsInfo(slots);
+    setSeenEnv({ out: page.out, sig: cardSigOf(slots) });
+    setResult(null);
+  };
+
+  /** 卡上槽位移动（两页共用 hook）：拖卡上已有格 = 互换 / 移到空槽，乐观提交
+      （换好的表先上屏）+ 回执守卫，说明见 useSlotMove.ts 文件头。排在
+      useSlotDelete 之前：删除 hook 的 onStart 要拿 move.clearNote。 */
+  const move = useSlotMove({
+    method: 'move_lut_slot', slotsKey: 'lut_slots', slots: slotItems,
+    folder: outputPath(tgt.folders.lut), busy, canMove: has('move_lut_slot'),
+    checkTicket, writeSeq, onSlots: applySlots, onAccess: setAccess,
+  });
+
   /** 卡上槽位删除（两页共用 hook）：× 点击先弹确认（确认开关 = 设置里的
       confirm_delete），回复守卫（票号 / 写入代次 / 目录）与页面的槽位检查同款，
-      说明见 useSlotDelete.ts 文件头。成功刷新槽位表后页面自己补 seenEnv——这次
-      占用变化来自删除本身，不是环境变化，不能触发队列清空。 */
+      说明见 useSlotDelete.ts 文件头。busy 加上 move.moving：移动在途时 × 不响应
+      （requestDelete 本来就按 busy 门控）；onStart 清掉移动回执——状态行移动与
+      删除共用一行（下方 slotNote）。 */
   const del = useSlotDelete({
     method: 'delete_lut_slot', slotsKey: 'lut_slots',
-    folder: outputPath(tgt.folders.lut), sig: cardSig, busy, canDelete: has('delete_lut_slot'),
+    folder: outputPath(tgt.folders.lut), sig: cardSig, busy: busy || move.moving, canDelete: has('delete_lut_slot'),
     checkTicket, writeSeq,
-    onSlots: slots => {
-      setSlotsInfo(slots);
-      // 刷新签名：这次占用变化来自删除本身，不是环境变化——不触发队列清空。
-      setSeenEnv({ out: page.out, sig: cardSigOf(slots) });
-      setResult(null);
-    },
+    onSlots: applySlots,
+    onStart: move.clearNote,
     onAccess: setAccess,
   });
+
+  /** 槽位回执状态行：移动与删除共用这一行，只渲染一条。 */
+  const slotNote = move.note ?? del.note;
 
   const pickCube = async (): Promise<void> => {
     const p = await bridge.choose_cube();
@@ -310,12 +335,9 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     ? (cubeInfo && cubeSlot !== -1 ? [{ id: 'cube', slot: cubeSlot, inert: true }] : [])
     : queue;
   const count = writeQueue.length;
-  const goDisabled = busy || !!access || !count || !page.out;
+  // 移动在途时写入不能开始（守卫同款进 runLut）：槽位表正被移动改写。
+  const goDisabled = busy || move.moving || !!access || !count || !page.out;
   const local = !tgt.drives.some(d => d.path === page.out);
-  const slotItems: LutSlot[] = Array.from({ length: 16 }, (_v, k) => {
-    const s = slotsInfo.find(x => x.slot === k + 1);
-    return { slot: k + 1, exists: !!s?.exists, title: s?.title };
-  });
   const usedSlots = slotItems.filter(s => s.exists).length;
   /** 队列成员显示名（进度行、结果回落）：界面语言的预设名或 cube 卷名。 */
   const nameOf = useCallback((id: string): string => {
@@ -350,12 +372,13 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const runLut = async (): Promise<void> => {
     const items = [...writeQueue].sort((a, b) => a.slot - b.slot);
     const folder = outputPath(targetStore.getState().folders.lut);
-    if (busy || access || !items.length || !folder) return;
+    if (busy || move.moving || access || !items.length || !folder) return;
     setBusy(true);
     cancelRef.current = false;
     setStopReq(false);
     writeSeq.current += 1;
     del.clearNote();
+    move.clearNote();
     setResult(null);
     const precise = !!info?.lut_precise && preciseOn;
     const multi = items.length > 1;
@@ -546,6 +569,9 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         </div>
       ) : null}
 
+      {/* 卡上已有格拖动 = move.swap（页面在调用栈里同步提交乐观表，FLIP 依赖）：
+          canSwap 在删除在途时收掉；onSwap 先清删除回执——移动与删除共用下面那行
+          状态行，先到先清、只渲染一条。 */}
       <LutSlotRack
         slotsInfo={slotItems}
         queue={writeQueue}
@@ -566,10 +592,14 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
             ? slot => del.requestDelete(slot, slotItems.find(s => s.slot === slot)?.title ?? '')
             : undefined
         }
+        canSwap={move.canSwap && !del.deleting}
+        onSwap={(src, dst) => { if (del.deleting) return; del.clearNote(); move.swap(src, dst); }}
       />
 
-      {/* 删除状态行与确认弹窗（两页共用 hook / 组件）：状态行默认灰、失败红（.bad） */}
-      {del.note ? <div className={del.note.bad ? 'ss-delnote bad' : 'ss-delnote'}>{del.note.text}</div> : null}
+      {/* 槽位回执状态行与确认弹窗（两页共用 hook / 组件）：状态行默认灰、失败红
+          （.bad）——移动与删除共用这一行回执（slotNote = move.note ?? del.note），
+          后触发的先清掉对方的，只渲染一条。 */}
+      {slotNote ? <div className={slotNote.bad ? 'ss-delnote bad' : 'ss-delnote'}>{slotNote.text}</div> : null}
       <DeleteSlotConfirm pending={del.pending} kind="lut" local={local} onCancel={del.cancelDelete} onConfirm={del.confirmDelete} />
 
       {/* 写入的进度与结果跟着写入按钮，落在写入卡里（不挤占与预览卡等高的选 LUT 卡） */}

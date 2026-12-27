@@ -1056,6 +1056,102 @@ test('后端没有 delete_lut_slot 时不渲染 ×', async () => {
   expect(within(slotBtn(1)).queryByRole('button')).toBeNull();
 });
 
+/* ---------- 卡上槽位移动（拖动调整顺序） ---------- */
+
+const onCard = [{ slot: 1, exists: true, title: 'old' }, { slot: 3, exists: true, title: 'Mono' }];
+const swapped = [{ slot: 1, exists: true, title: 'Mono' }, { slot: 3, exists: true, title: 'old' }];
+const MOVE_METHODS = ['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut', 'delete_lut_slot', 'move_lut_slot'];
+const dt = { setData: () => undefined, effectAllowed: 'move' };
+
+test('拖卡上已有格到另一个卡上已有格：槽位架立即互换、队列不动、调 move_lut_slot，回执「已互换」', async () => {
+  const bridge = seedLut();
+  const calls: unknown[][] = [];
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]): Promise<ApiReply> => {
+    calls.push([method, ...(callArgs ?? [])]);
+    if (method === 'inspect_card') return { ok: true, status: 'present', lut_slots: onCard };
+    if (method === 'move_lut_slot') return { ok: true, swapped: true, lut_slots: swapped };
+    return null;
+  });
+  act(() => { setMethods(MOVE_METHODS); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.click(tileName('预设1'));
+  expect(screen.getByText('已选 1 / 16 → 写入 LUT02')).toBeTruthy();
+  fireEvent.dragStart(slotBtn(1), { dataTransfer: dt });
+  fireEvent.drop(slotBtn(3), { dataTransfer: { getData: () => '1' } });
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：Mono');   // 松手当刻
+  expect(calls.filter(c => c[0] === 'move_lut_slot')).toEqual([['move_lut_slot', 'E:\\', 1, 3]]);
+  expect(screen.getByText('已选 1 / 16 → 写入 LUT02')).toBeTruthy();              // 队列没被清空
+  await waitFor(() => expect(screen.getByText('已互换 LUT01「old」和 LUT03「Mono」')).toBeTruthy());
+});
+
+test('后端没有 move_lut_slot 时卡上已有格不可拖、悬浮提示维持原状', async () => {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_card' ? { ok: true, status: 'present', lut_slots: onCard } : null);
+  act(() => { setMethods(MOVE_METHODS.filter(m => m !== 'move_lut_slot')); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  expect(slotBtn(1).closest('[data-slot="1"]')?.getAttribute('draggable')).toBe('false');
+  expect(slotBtn(1).getAttribute('title')).toBe('LUT01 · 卡上已有：old');
+});
+
+test('移动失败：槽位架退回原样，状态行红字', async () => {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_card' ? { ok: true, status: 'present', lut_slots: onCard }
+      : method === 'move_lut_slot' ? { ok: false, key: 'move_denied', detail: '' } : null);
+  act(() => { setMethods(MOVE_METHODS); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.dragStart(slotBtn(1), { dataTransfer: dt });
+  fireEvent.drop(slotBtn(3), { dataTransfer: { getData: () => '1' } });
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：Mono');
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  expect(screen.getByText('没有修改权限：存储卡可能开了写保护，或文件正被其他程序占用。').classList.contains('bad')).toBe(true);
+});
+
+test('移动在途：写入按钮禁用、× 不响应；回复后恢复', async () => {
+  const bridge = seedLut();
+  let resolve!: (r: ApiReply) => void;
+  bridge.call = vi.fn((method: string): Promise<ApiReply> => {
+    if (method === 'move_lut_slot') return new Promise<ApiReply>(done => { resolve = done; });
+    return Promise.resolve(method === 'inspect_card' ? { ok: true, status: 'present', lut_slots: onCard } : null);
+  });
+  act(() => { setMethods(MOVE_METHODS); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.click(tileName('预设1'));
+  const write = screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement;
+  expect(write.disabled).toBe(false);
+  fireEvent.dragStart(slotBtn(1), { dataTransfer: dt });
+  fireEvent.drop(slotBtn(3), { dataTransfer: { getData: () => '1' } });
+  expect(write.disabled).toBe(true);
+  fireEvent.click(within(slotBtn(3)).getByRole('button', { name: '删除 LUT03「old」' }));   // 互换后 LUT03 是 old
+  expect(screen.queryByText('删除照片 LUT？')).toBeNull();
+  await act(async () => { resolve({ ok: true, swapped: true, lut_slots: swapped }); });
+  expect(write.disabled).toBe(false);
+});
+
+test('删除在途时卡上已有格不可拖', async () => {
+  const bridge = seedLut();
+  let resolve!: (r: ApiReply) => void;
+  bridge.call = vi.fn((method: string): Promise<ApiReply> => {
+    if (method === 'delete_lut_slot') return new Promise<ApiReply>(done => { resolve = done; });
+    return Promise.resolve(method === 'inspect_card' ? { ok: true, status: 'present', lut_slots: onCard } : null);
+  });
+  act(() => { setMethods(MOVE_METHODS); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  const slot3 = () => slotBtn(3).closest('[data-slot="3"]');
+  expect(slot3()?.getAttribute('draggable')).toBe('true');
+  fireEvent.click(within(slotBtn(1)).getByRole('button', { name: '删除 LUT01「old」' }));
+  fireEvent.click(screen.getByRole('button', { name: '删除' }));
+  expect(slot3()?.getAttribute('draggable')).toBe('false');
+  await act(async () => { resolve({ ok: true, lut_slots: [{ slot: 3, exists: true, title: 'Mono' }] }); });
+  expect(slot3()?.getAttribute('draggable')).toBe('true');
+});
+
 /** 卡上 LUT01 已有 old 的场景；onDelete = delete_lut_slot 的回复（类型按 bridge
     签名收窄为 ApiReply，同上不新增 tsc 基线债务）。 */
 function seedWithOldCard(onDelete: ApiReply | null = null): BuilderBridge {

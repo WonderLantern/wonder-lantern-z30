@@ -196,3 +196,11 @@ test('⑥ 勾「以后删除不再确认」：下次点 × 直接删；设置里
   await expect(sw).toBeChecked()
   await page.getByRole('button', { name: '完成', exact: true }).click()
 })
+
+test('⑦ 卡上已有格拖到卡上已有格 = 互换，回执即时', async ({ page }) => {
+  await openNp3(page, '#mock+np3fill')
+  await expect(page.locator('.np3-ss-cell.has')).toHaveCount(2)
+  await page.locator('.np3-ss-cell.has').first().dragTo(page.locator('.np3-ss-cell.has').nth(1))
+  await expect(cell(page, 1)).toHaveAttribute('aria-label', 'B01 · 卡上已有：Cine Teal')
+  await expect(page.locator('.np3-ss-delnote')).toHaveText('已互换 B01「Warm Amber」和 B02「Cine Teal」')
+})

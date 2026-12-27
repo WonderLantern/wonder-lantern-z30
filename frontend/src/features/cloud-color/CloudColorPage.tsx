@@ -5,7 +5,8 @@
    （头行：标题 + 内置/我的 .NP3 切换 + 搜索；内置 = LutThumbGrid 配方瓦片，
    文件 = Np3FileList 卡片列表；脚注），右卡 = 效果预览（LutPreviewCard）；
    下方独立写入卡 = 写入到 + 目标行 + 槽位架（黄格点击取消、拖拽移动、自动补位
-   勾选 + 整理按钮、卡上已有格内嵌删除，点 × 先弹确认）+ 写入进度与结果。页面由
+   勾选 + 整理按钮、卡上已有格可拖动互换/移空格、内嵌删除点 × 先弹确认）+ 写入
+   进度与结果。页面由
    App 常驻隐藏挂载（hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页
    存活一致。
    队列模型：待写入项（内置配方引用或 .NP3 文件路径）各自绑定槽位（全局第一个
@@ -40,6 +41,7 @@ import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from '../photo-l
 import { cardSigOf, foldSlots, lutCameraName, lutName, pad2 } from '../photo-lut/lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from '../photo-lut/useLutPreview';
 import { useSlotDelete } from '../photo-lut/useSlotDelete';
+import { useSlotMove } from '../photo-lut/useSlotMove';
 import type { PixSrc } from '../preview/pv';
 import { Np3FileList } from './Np3FileList';
 import { fileDisplayName, mergeChosenFiles, type Np3File } from './cloudState';
@@ -165,22 +167,47 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
     setQueue([]);
   }
 
+  /** 16 槽全量表（卡上没列的槽补 exists:false）：只依赖 slotsInfo——定义在两个
+      槽位 hook 之前，它们都要用（useSlotMove 排前面，见下）。 */
+  const slotItems: Np3SlotInfo[] = Array.from({ length: 16 }, (_v, k) => {
+    const s = slotsInfo.find(x => x.slot === k + 1);
+    return { slot: k + 1, exists: !!s?.exists, title: s?.title };
+  });
+
+  /** 后端回执统一落槽位表（删除与移动两个 hook 共用 onSlots）：同步刷新
+      seenEnv——这次占用变化来自回执本身，不是环境变化，不能触发队列清空。
+      目录取 page.out：与上面 seenEnv 的初始化 / 比较同一个来源（原样提取）。 */
+  const applySlots = (slots: Np3SlotInfo[]): void => {
+    setSlotsInfo(slots);
+    setSeenEnv({ out: page.out, sig: cardSigOf(slots) });
+    setResult(null);
+  };
+
+  /** 卡上槽位移动（两页共用 hook）：拖卡上已有格 = 互换 / 移到空槽，乐观提交
+      （换好的表先上屏）+ 回执守卫，说明见 useSlotMove.ts 文件头。排在
+      useSlotDelete 之前：删除 hook 的 onStart 要拿 move.clearNote。 */
+  const move = useSlotMove({
+    method: 'move_cloud_np3_slot', slotsKey: 'np3_slots', slots: slotItems,
+    folder: outputPath(tgt.folders.np3), busy, canMove: has('move_cloud_np3_slot'),
+    checkTicket, writeSeq, onSlots: applySlots, onAccess: setAccess,
+  });
+
   /** 卡上槽位删除（两页共用 hook）：× 点击先弹确认（确认开关 = 设置里的
       confirm_delete），回复守卫（票号 / 写入代次 / 目录）与页面的槽位检查同款，
-      说明见 useSlotDelete.ts 文件头。成功刷新槽位表后页面自己补 seenEnv——这次
-      占用变化来自删除本身，不是环境变化，不能触发队列清空。 */
+      说明见 useSlotDelete.ts 文件头。busy 加上 move.moving：移动在途时 × 不响应
+      （requestDelete 本来就按 busy 门控）；onStart 清掉移动回执——状态行移动与
+      删除共用一行（下方 slotNote）。 */
   const del = useSlotDelete({
     method: 'delete_cloud_np3_slot', slotsKey: 'np3_slots',
-    folder: outputPath(tgt.folders.np3), sig: cardSig, busy, canDelete: has('delete_cloud_np3_slot'),
+    folder: outputPath(tgt.folders.np3), sig: cardSig, busy: busy || move.moving, canDelete: has('delete_cloud_np3_slot'),
     checkTicket, writeSeq,
-    onSlots: slots => {
-      setSlotsInfo(slots);
-      // 刷新签名：这次占用变化来自删除本身，不是环境变化——不触发队列清空。
-      setSeenEnv({ out: outputPath(targetStore.getState().folders.np3), sig: cardSigOf(slots) });
-      setResult(null);
-    },
+    onSlots: applySlots,
+    onStart: move.clearNote,
     onAccess: setAccess,
   });
+
+  /** 槽位回执状态行：移动与删除共用这一行，只渲染一条。 */
+  const slotNote = move.note ?? del.note;
 
   /** 左键内置 tile：选入（落到全局第一个空闲槽）或移出（自动补位开时压实）。 */
   const togglePick = (id: string): void => {
@@ -333,12 +360,9 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
   );
 
   const count = queue.length;
-  const goDisabled = busy || !!access || !count || !page.out;
+  // 移动在途时写入不能开始（守卫同款进 runNp3Write）：槽位表正被移动改写。
+  const goDisabled = busy || move.moving || !!access || !count || !page.out;
   const local = !tgt.drives.some(d => d.path === page.out);
-  const slotItems: Np3SlotInfo[] = Array.from({ length: 16 }, (_v, k) => {
-    const s = slotsInfo.find(x => x.slot === k + 1);
-    return { slot: k + 1, exists: !!s?.exists, title: s?.title };
-  });
   const usedSlots = slotItems.filter(s => s.exists).length;
   /** 队列成员显示名（进度行、结果回落）：内置配方名或文件相机名。 */
   const nameOf = useCallback((id: string): string => {
@@ -377,12 +401,13 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
   const runNp3Write = async (): Promise<void> => {
     const items = [...queue].sort((a, b) => a.slot - b.slot);
     const folder = outputPath(targetStore.getState().folders.np3);
-    if (busy || access || !items.length || !folder) return;
+    if (busy || move.moving || access || !items.length || !folder) return;
     setBusy(true);
     cancelRef.current = false;
     setStopReq(false);
     writeSeq.current += 1;
     del.clearNote();
+    move.clearNote();
     setResult(null);
     const multi = items.length > 1;
     const written: string[] = [];
@@ -550,6 +575,9 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
         </button>
       </div>
 
+      {/* 卡上已有格拖动 = move.swap（页面在调用栈里同步提交乐观表，FLIP 依赖）：
+          canSwap 在删除在途时收掉；onSwap 先清删除回执——移动与删除共用下面那行
+          状态行，先到先清、只渲染一条。 */}
       <LutSlotRack
         ns="np3"
         slotsInfo={slotItems}
@@ -572,10 +600,14 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
             : undefined
         }
         capNote={t('cc_mutual')}
+        canSwap={move.canSwap && !del.deleting}
+        onSwap={(src, dst) => { if (del.deleting) return; del.clearNote(); move.swap(src, dst); }}
       />
 
-      {/* 删除状态行与确认弹窗（两页共用 hook / 组件）：状态行默认灰、失败红（.bad） */}
-      {del.note ? <div className={del.note.bad ? 'np3-ss-delnote bad' : 'np3-ss-delnote'}>{del.note.text}</div> : null}
+      {/* 槽位回执状态行与确认弹窗（两页共用 hook / 组件）：状态行默认灰、失败红
+          （.bad）——移动与删除共用这一行回执（slotNote = move.note ?? del.note），
+          后触发的先清掉对方的，只渲染一条。 */}
+      {slotNote ? <div className={slotNote.bad ? 'np3-ss-delnote bad' : 'np3-ss-delnote'}>{slotNote.text}</div> : null}
       <DeleteSlotConfirm pending={del.pending} kind="np3" local={local} onCancel={del.cancelDelete} onConfirm={del.confirmDelete} />
 
       {/* 写入的进度与结果跟着写入按钮，落在写入卡里（照片 LUT 页同款） */}

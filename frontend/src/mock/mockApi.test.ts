@@ -204,6 +204,29 @@ test('ran 场景：LUT01 卡上已有；delete_lut_slot 清空该槽并回最新
   expect(await existsOf()).toEqual([]);
 });
 
+test('move_lut_slot / move_cloud_np3_slot：换槽后检查回复跟着变', async () => {
+  window.location.hash = '#mock+np3fill';
+  const api = createMockApi();
+  const w = asRec(await api.call('move_cloud_np3_slot', ['E:\\', 1, 2]));
+  expect(w).toMatchObject({ ok: true, swapped: true });
+  expect(Array.isArray(w.np3_slots)).toBe(true);
+  const slots = asRec(await api.call('inspect_np3_slots', ['E:\\']));
+  expect((slots.np3_slots as { slot: number; exists: boolean; title?: string }[]).filter(s => s.exists).map(s => [s.slot, s.title]))
+    .toEqual([[1, 'Cine Teal'], [2, 'Warm Amber']]);
+  const m = asRec(await api.call('move_cloud_np3_slot', ['E:\\', 1, 5]));
+  expect(m).toMatchObject({ ok: true, swapped: false });
+  const after = asRec(await api.call('inspect_np3_slots', ['E:\\']));
+  expect((after.np3_slots as { slot: number; exists: boolean }[]).filter(s => s.exists).map(s => s.slot))
+    .toEqual([2, 5]);
+  expect(((after.np3_slots as { slot: number; title?: string }[]).find(s => s.slot === 5))?.title).toBe('Cine Teal');
+  window.location.hash = '#mock+ran';
+  const api2 = createMockApi();
+  const mv = asRec(await api2.call('move_lut_slot', ['E:\\', 1, 4]));
+  expect(mv).toMatchObject({ ok: true, swapped: false });
+  const card = asRec(await api2.call('inspect_card', ['E:\\']));
+  expect(card.lut_slots).toEqual([{ slot: 4, exists: true, title: 'Film' }]);
+});
+
 test('np3files 场景：选文件入口返回三个文件；initial 带 3 个内置配方；相机名取自文件名', async () => {
   window.location.hash = '#mock+np3files';
   const api = createMockApi();
