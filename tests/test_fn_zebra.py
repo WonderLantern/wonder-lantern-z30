@@ -185,6 +185,28 @@ class HandlerTest(unittest.TestCase):
             self.assertEqual([struct.unpack('<2I', im.read(int(screens, 16) + i * 8, 8)) for i in range(7)],
                              [(i, 7 * i) for i in range(7)])
 
+    def test_fn1_down_key_uses_fn1_step_and_info_tables(self):
+        im = Image(self.image)
+        feature = self.report['features']['fn_zebra']
+        fn1_info = int(feature['rows'][0]['info'], 16)
+        steps1 = int(feature['steps'], 16)
+        uc = self.patched.uc
+        stop = 0x103DB200
+        for index in (0, 1, 20, 41, 42):
+            expected_step = struct.unpack('<h', im.read(steps1 + index * 6 + 4, 2))[0]
+            expected_screen = struct.unpack('<H', im.read(fn1_info + index * 20 + 16, 2))[0]
+            uc.reg_write(UC_ARM_REG_CPSR, 0x30)
+            uc.reg_write(UC_ARM_REG_SP, STACK)
+            uc.reg_write(UC_ARM_REG_R0, index)
+            uc.emu_start(0x103DB1E5, stop, count=200)
+            self.assertEqual(uc.reg_read(UC_ARM_REG_PC), stop)
+            r1 = uc.reg_read(UC_ARM_REG_R1)
+            if r1 >= 0x80000000:
+                r1 -= 0x100000000
+            self.assertEqual(r1, expected_step, f'row {index}')
+            self.assertEqual(uc.reg_read(UC_ARM_REG_R2), expected_screen, f'row {index}')
+            self.assertNotEqual(r1, 0, f'row {index} step must not be 0')
+
     def test_every_case_matches_stock_or_is_taken(self):
         taken = passed = 0
         for handler, mode, function, choice, zebra, highlight in itertools.product(

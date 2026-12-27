@@ -154,7 +154,6 @@ export function App(props: AppProps): JSX.Element {
       <main hidden={tab === 'build' || tab === 'lut' || tab === 'np3' || tab === 'sound'}><h2>{t(TAB_KEY[tab])}</h2></main>
       <SettingsModal bridge={props.bridge} open={settingsOpen} onClose={() => appStore.setState(s => ({ ...s, setModalOpen: false }))} />
       <VersionModal bridge={props.bridge} open={verModalOpen} onClose={() => appStore.setState(s => ({ ...s, verModalOpen: false }))} />
-      <div className="tip" id="tip"></div>
     </div>
   );
 }

@@ -89,8 +89,7 @@ struct part { u32 addr, logical, pad; };
 #define TRACE_ENTRIES 1024u
 enum trace_type { T_KEYS=1, T_EVENT, T_ENTER, T_OWNER, T_SAVE, T_LEAVE, T_CTRL, T_DECIDE, T_STEP, T_GATE, T_FAULT, T_MODE, T_SPI, T_SENSOR };
 static u32 *trace_head(struct queue *q) { return (u32 *)((u8 *)q+TRACE_OFFSET); }
-static void trace(struct queue *q,u32 type,u32 a,u32 b,u32 c,u32 d,u32 e) {
-    if (!PC_TRACE) return;
+static __attribute__((noinline)) void trace_emit(struct queue *q,u32 type,u32 a,u32 b,u32 c,u32 d,u32 e) {
     u32 *h=trace_head(q);
     if (!LOAD(q->tracing) || LOAD(h[0])!=TRACE_MAGIC) return;
     u32 n=__atomic_fetch_add(&h[1],1,__ATOMIC_ACQ_REL);
@@ -98,6 +97,9 @@ static void trace(struct queue *q,u32 type,u32 a,u32 b,u32 c,u32 d,u32 e) {
     u32 *x=h+4+n*8;
     x[1]=type; x[2]=NOW; x[3]=a; x[4]=b; x[5]=c; x[6]=d; x[7]=e;
     STORE(x[0],n+1);
+}
+static void trace(struct queue *q,u32 type,u32 a,u32 b,u32 c,u32 d,u32 e) {
+    if (PC_TRACE) trace_emit(q,type,a,b,c,d,e);
 }
 static int ram(u32 p,u32 n);
 // Measure and Pre both trace; selecting either clears the trace, Off stops it.
@@ -337,6 +339,31 @@ void pc_keys(struct queue *q,u32 current,u32 previous) {
         if (!(current&0x80000000u)) pc_edge(q,q->epoch,NOW,0);
         if (previous&0x40000000u) STORE(q->released,1);
     }
+}
+// Physical SW2 down (0x1006384c) sets bit 0x01 in 0xc23a63c8 alongside the SDK burst's
+// virtual bit 0x10. Stop (0x1020ab86 -> 0x10064eb6) only clears 0x10 and skips sending
+// STOP (0x1d) while 0x01 remains set, stalling the silent burst until key-up.
+#define SW2_STATE 0xc23a63c8u
+#define SW2_LAG 20u
+static int native_busy(void);
+static u32 sw2_tick(struct queue *q,u32 now) {
+    return now-q->origin>SW2_LAG && now-q->origin<0x80000000u ? now-SW2_LAG : q->origin;
+}
+u32 pc_sw2(struct queue *q) {
+    u32 phase=LOAD(q->phase);
+    if (!q->automatic || phase==FAULT) return 0;
+    u32 watching=LOAD(q->watching), calling=LOAD(q->calling), shot=LOAD(q->shot);
+    if (watching && !calling && phase==LIVE) {
+        pc_edge(q,q->epoch,sw2_tick(q,NOW),1);
+        trace(q,T_MODE,8,1,WORD(SW2_STATE),shot,phase);
+        return 1;
+    }
+    if (shot==1 || shot==2 ||
+        (q->mechanical && LOAD(q->fired)==2 && (LOAD(q->restore)&6u) && native_busy())) {
+        trace(q,T_MODE,8,2,WORD(SW2_STATE),shot,phase);
+        return 1;
+    }
+    return 0;
 }
 // The low four bits of a file ID are its type, and the stock save mode follows them
 // (0x10338686): 0 JPEG, 1 RAW. RAW needs no copy, so only the holding path takes it.
@@ -710,6 +737,15 @@ static u32 input(struct queue *q,u32 event,u32 arg,u32 (*original)(u32,u32)) {
     } else fault(q,INVALID);
     return result;
 }
+static void stop_burst(struct queue *q) {
+    u32 zero=0;
+    q->stopping=1;
+    FW(0x1020ab86,u32,u32 *)(&zero);
+    if (q->automatic && (WORD(SW2_STATE)&1u)) {
+        u32 rel[2]={1u,0u};
+        FW(0x10065334,void,u32 *)(rel);
+    }
+}
 // Serialized owner task. STOP reports one stop request, never completion.
 u32 pc_poll(struct queue *q,u32 epoch) {
     if (!LOAD(q->watching) || epoch!=q->epoch || LOAD(q->phase)!=LIVE) return INVALID;
@@ -746,14 +782,12 @@ u32 pc_poll(struct queue *q,u32 epoch) {
     if (expired || !LOAD(q->enabled) || LOAD(q->units)>=MAX_JOBS-8 || n>=MAX_JOBS-8 || stop) {
         if (BYTE(CAP+8)!=2 || WORD(CAP+0x38)!=1 || !owns_capture(q->callback))
             return fault(q,INVALID);
-        u32 zero=0;
         if (!LOAD(q->edge)) {
             // Still held when the ledger is full (about five seconds): go again after the drain.
             if (!expired && LOAD(q->enabled)) q->again=1;
             pc_edge(q,epoch,now,0);
         }
-        q->stopping=1;
-        FW(0x1020ab86,u32,u32 *)(&zero);
+        stop_burst(q);
         return expired ? fault(q,TIMEOUT):STOP;
     }
     return BUSY;
@@ -966,6 +1000,13 @@ static int put_back(struct queue *q,u32 bits) {
 static void return_mode(struct queue *q) {
     u32 phase=LOAD(q->phase), now=NOW;
     if (!q->restore || LOAD(q->shot)) return;
+    if (q->mechanical && (q->restore&6u) && !(q->restore&1u) && LOAD(q->fired) &&
+        phase!=LIVE && !native_busy() &&
+        !FW(0x10061064,u32,u32)(0x46) && !FW(0x10061064,u32,u32)(0x47)) {
+        if (put_back(q,6u)) trace_mode(q,2,now);
+        q->restore_since=now;
+        if (!q->restore) return;
+    }
     if (keys() || phase==LIVE || phase==SEALED || native_busy() || WORD(FILE_SLOT) || WORD(FILE_SLOT+4) ||
         FW(0x10061064,u32,u32)(0x46) || FW(0x10061064,u32,u32)(0x47)) { q->restore_since=now; return; }
     if (now-q->restore_since<(LOAD(q->enabled) ? 1500u:200u)) return;
@@ -1017,13 +1058,15 @@ static void mechanical_shot(struct queue *q) {
     }
     if (LOAD(q->phase)==FAULT || age>=2000) { trace_mode(q,6,q->shot_since); STORE(q->shot,0); STORE(q->fired,1); return; }
     if (native_busy() || FW(0x10061064,u32,u32)(0x46) || FW(0x10061064,u32,u32)(0x47)) return;
-    if (state==1) {
-        if (!put_back(q,7u)) return;                  // the self-timer stays off for this shot
+    u32 burst=q->held_burst && (keys()&0x40000000u);
+    u32 need=burst ? 7u:1u;
+    if (q->restore&need) {
+        if (!put_back(q,need)) return;                  // the self-timer stays off for this shot
         trace_mode(q,2,q->shot_since);
-        STORE(q->shot,2);
     }
-    u32 drive=attr(0x1900), burst=q->held_burst && (keys()&0x40000000u);
-    if (attr(0x57b)==1 || (q->held_burst ? !drive:drive) || (admitted_mask()&~(AF_BITS|FILE_BITS))) return;
+    if (state==1) STORE(q->shot,2);
+    u32 drive=attr(0x1900);
+    if (attr(0x57b)==1 || (burst && !drive) || (admitted_mask()&~(AF_BITS|FILE_BITS))) return;
     u32 request[5];
     // With attribute 0x1818 at 2 or 3 the entry only takes requests with the burst word set
     // (0x1020aa1a), so a single shot is then a burst of one.
@@ -1103,9 +1146,7 @@ static u32 tick(struct queue *q,volatile u32 *media,u32 callback) {
     if (phase==FAULT) {
         if (q->managed && q->watching && !q->stopping && BYTE(CAP+8)==2 &&
             WORD(CAP+0x38)==1 && owns_capture(q->callback)) {
-            u32 stop[2]={0};
-            q->stopping=1;
-            FW(0x1020ab86,u32,u32 *)(stop);
+            stop_burst(q);
         }
         return q->fault;
     }
@@ -1253,7 +1294,13 @@ static void owner_task(u32 *task) {
             STORE(q->cycles,LOAD(q->cycles)+1);
         }
         if (PC_TRACE && LOAD(q->installed)==2 && q->automatic) pc_save(q);
-        FW(0x1021994a,void,u32)(q->automatic && (LOAD(q->phase)==LIVE || LOAD(q->shot)) ? 10:50);
+        u32 wait=50;
+        if (q->automatic) {
+            u32 phase=LOAD(q->phase), shot=LOAD(q->shot);
+            if ((phase==LIVE && LOAD(q->edge)) || shot==1 || shot==2) wait=2;
+            else if (phase==LIVE || shot) wait=4;
+        }
+        FW(0x1021994a,void,u32)(wait);
     }
 }
 u32 pc_install(struct queue *q,volatile u32 *media,u32 callback) {

@@ -24,6 +24,8 @@ function basePreview(grids: LutPreviewData['grids'] = new Map()): LutPreviewData
     photo,
     small: { w: 4, h: 3, data: new Uint8ClampedArray(4 * 3 * 4) },
     ownBad: false,
+    samples: [],
+    photoSource: null,
     grids,
     gridKey,
     loadOwn: vi.fn(),
@@ -130,4 +132,29 @@ test('完成按钮触发 onClose', () => {
   render(<LutZoomModal {...props} />);
   fireEvent.click(screen.getByText('完成'));
   expect(props.onClose).toHaveBeenCalledTimes(1);
+});
+
+test('头行翻看按钮之间显示翻页统计（当前序号 / 总数），随焦点更新，aria 读法参数化', () => {
+  const props = baseProps();
+  props.focus = ITEMS[1] ?? null;
+  const { rerender } = render(<LutZoomModal {...props} />);
+  const page = document.querySelector('.modal-head .pv-page') as HTMLElement;
+  expect(page.textContent).toBe('2 / 2');
+  expect(page.getAttribute('aria-label')).toBe('第 2 个，共 2 个');
+  // 翻页器形态：统计夹在「上一个」与「下一个」之间
+  const head = document.querySelector('.modal-head') as HTMLElement;
+  const order = [...head.children].map(c => c.textContent ?? '');
+  const prevAt = order.findIndex(s => s.includes('上一个'));
+  const pageAt = order.findIndex(s => s.includes('/'));
+  const nextAt = order.findIndex(s => s.includes('下一个'));
+  expect(prevAt).toBeLessThan(pageAt);
+  expect(pageAt).toBeLessThan(nextAt);
+  // 父层切换焦点（受控）后统计跟随
+  props.focus = ITEMS[0] ?? null;
+  rerender(<LutZoomModal {...props} />);
+  expect((document.querySelector('.modal-head .pv-page') as HTMLElement).textContent).toBe('1 / 2');
+  // 焦点不在列表里（异常态）：不渲染统计
+  props.focus = { kind: 'builtin', ref: 'nope', name: '不存在' };
+  rerender(<LutZoomModal {...props} />);
+  expect(document.querySelector('.modal-head .pv-page')).toBeNull();
 });

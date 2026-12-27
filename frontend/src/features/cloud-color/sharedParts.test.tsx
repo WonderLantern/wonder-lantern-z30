@@ -203,14 +203,17 @@ const GRID: PvGrid = { grid: new Float32Array(2 * 2 * 2 * 3).fill(1), n: 2 };
 /** 与 LutPreviewCard.test.tsx 的 basePreview 同款。 */
 function basePreview(
   overrides?: Partial<LutPreviewData>,
-): LutPreviewData & { loadOwn: (file: File) => void } {
+): LutPreviewData & { loadOwn: (file: File) => void; pickSample: (id: string, url: string) => void } {
   return {
     photo,
     small: { w: 4, h: 3, data: new Uint8ClampedArray(4 * 3 * 4) },
     ownBad: false,
     grids: new Map(),
+    samples: [],
+    photoSource: null,
     gridKey,
     loadOwn: vi.fn(),
+    pickSample: vi.fn(),
     ...overrides,
   };
 }

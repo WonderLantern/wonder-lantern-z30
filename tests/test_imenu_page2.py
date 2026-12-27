@@ -680,10 +680,12 @@ class PageTest(unittest.TestCase):
         both = list(with_items)
         both[8] = 0x0C
         self.assertNotIn(0x0C, {rec[0] for rec in build(1, both).values()})
-        # Only the first cell of the photo grid decides.
+        # Only the first cell decides; a non-photo (movie) grid restores lent descriptors (issue #123).
         build(1, with_items)
         self.assertEqual(sorted(build(0, with_items, cell_index=3)), ['aspect', 'grain', 'stamp'])
-        self.assertEqual(sorted(build(0, with_items, descriptor=0x1074A188 + 48)), ['aspect', 'grain', 'stamp'])
+        self.assertEqual(build(0, with_items, descriptor=0x1074A188 + 48), {})
+        self.assertEqual(snapshot(), stock)
+        self.assertEqual(sorted(build(1, with_items)), ['aspect', 'grain', 'stamp'])
         self.assertEqual(build(0, with_items), {})
 
     def test_cell_routine_runs_with_the_lent_descriptor(self):

@@ -628,8 +628,11 @@ def add(plan, *, color_five_ui=False, page2=True):
     # Keep the focused cell as the remembered cursor and rebuild the grid (as a page flip does).
     refresh = f"{n(CURRENT)}mov r1,r0;{c('r0',CURSOR_KEY)}{n(SET)}{fn('imenu_labels')}{n(GRID_SUBSTATE)}{n(REBUILD)}"
     # Every photo grid build (its first cell) decides the lends for the grid it builds.
-    restore_descriptor = (f"cmp r5,#0;bne lent;ldr r0,[r4,#8];{c('r1',PHOTO_KEYS)}cmp r0,r1;bne lent;{fn('imenu_lend')}lent:"
-                          if borrows else '')
+    restore_descriptor = (
+        f"cmp r5,#0;bne lent;ldr r0,[r4,#8];{c('r1',PHOTO_KEYS)}cmp r0,r1;"
+        f"ite eq;moveq r0,#1;movne r0,#0;{fn('imenu_lend')}lent:"
+        if borrows else ''
+    )
     codes = {}
     # imenu_get(key): GET, except a slot key: page 2's item while page 2 is shown, on page 1 the
     # cell's extension item when it is enabled in this build (disabled known codes fall back per slot).
@@ -763,8 +766,7 @@ def add(plan, *, color_five_ui=False, page2=True):
         # The grid title of a lent cell reads our text slot (kind 2 ASCII / 3 Unicode by the
         # language), so the labels are written here, on every photo grid build: after power-on
         # (page 1 can hold our items; no flip has written them yet) and after a language change.
-        codes['imenu_lend'] = f'''push {{r4-r11,lr}};sub sp,#12;{fn('imenu_state')}mov r7,r0;cmp r7,#0;beq lend_out;
-            {fn('imenu_labels')}
+        codes['imenu_lend'] = f'''push {{r4-r11,lr}};sub sp,#12;str r0,[sp,#4];{fn('imenu_state')}mov r7,r0;cmp r7,#0;beq lend_out;
             movs r4,#0;
             rst_lp:add r0,r7,#{LENT_CARRIER};ldrb r1,[r0,r4];cmp r1,#0;beq rst_nx;
             movs r2,#0;strb r2,[r0,r4];subs r1,#1;movs r2,#{CARRIER_REC_BYTES};mul r1,r1,r2;
@@ -774,6 +776,8 @@ def add(plan, *, color_five_ui=False, page2=True):
             ldr r0,[r8,#28];ldr r1,[r8,#32];movs r2,#0;movs r3,#0;{fn('imenu_repoint')}
             rst_nx:adds r4,#1;cmp r4,#{len(EXTENSIONS)};blo rst_lp;
             movs r0,#0;str r0,[r7,#{LENT}];
+            ldr r0,[sp,#4];cmp r0,#0;beq lend_restore_only;
+            {fn('imenu_labels')}
             movs r5,#0;movs r6,#0;movs r4,#0;
             sc_lp:movw r0,#{FIRST_KEY};add r0,r4;{fn('imenu_get')}mov r2,r0;
             subs r1,r2,#{FIRST_EXTENSION};cmp r1,#{len(EXTENSIONS) - 1};bhi sc_st;
@@ -814,7 +818,8 @@ def add(plan, *, color_five_ui=False, page2=True):
             as_cin:add r10,r10,#1;cmp r10,#{n_car};blo as_ci;
             as_nx:adds r4,#1;cmp r4,#{len(EXTENSIONS)};blo as_lp;
             lend_done:dmb ish;{plut_lend_text}
-            lend_out:add sp,#12;pop {{r4-r11,pc}};'''
+            lend_out:add sp,#12;pop {{r4-r11,pc}};
+            lend_restore_only:dmb ish;b lend_out;'''
     else:
         codes['imenu_lend'] = 'bx lr;'
     # imenu_repoint(refs, n, ours, count): each (widget, stock table, stock count) gets ours, or
@@ -1457,6 +1462,7 @@ def add(plan, *, color_five_ui=False, page2=True):
            if 'np3' in by_key else 'sd_t_std:')
     )
     codes['imenu_strip_dispatch'] = f'''mov r4,r0;push {{r5-r10,lr}};sub sp,#8;
+        movw r0,#0x188c;{n(GET)}cmp r0,#0;bne sd_done;
         {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi sd_stock;
         movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r6,r0;
         {sd_check}b sd_stock;
@@ -1474,7 +1480,7 @@ def add(plan, *, color_five_ui=False, page2=True):
         sd_t_done:mov r0,r4;{n(STRIP_CONSUME)}
         add sp,#8;pop {{r5-r10,lr}};{back(STRIP_DISPATCH_DONE)}
         sd_stock:movw r0,#0x188c;{n(GET)}
-        add sp,#8;pop {{r5-r10,lr}};{back(STRIP_DISPATCH[0] + len(STRIP_DISPATCH[1]))}'''
+        sd_done:add sp,#8;pop {{r5-r10,lr}};{back(STRIP_DISPATCH[0] + len(STRIP_DISPATCH[1]))}'''
     # Hook inside stock State-2 cursor-move title updater (0x103DF0CA): r7 = highlighted bottom-row
     # index, r4 = stock item kind. For Photo LUT, map r7 through STRIP_VALS[] -> slot, update the
     # strip title immediately on every D-pad / touch / dial move (before OK is pressed), and jump

@@ -70,9 +70,9 @@ test('LUT 皮肤的每条规则都有云创页孪生选择器（同一 @media �
   const lutScoped = [...parts].filter(part => {
     const sel = part.slice(part.indexOf('#') + 1);
     return (sel.startsWith('.lut-page') || sel.startsWith('.lut-cols'))
-      && !sel.includes('.panel.pv .pv-srow') && !sel.includes('.panel.pv .seg');
+      && !sel.includes('.panel.pv .seg');
   });
-  // 强度行专属的 5 条不进孪生；其余一条不落
+  // 强度档位专属的 3 条不进孪生（云创页没有强度概念）；其余一条不落
   expect(lutScoped.length).toBeGreaterThan(80);
   for (const part of lutScoped) expect(parts.has(twin(part)), part).toBe(true);
 });

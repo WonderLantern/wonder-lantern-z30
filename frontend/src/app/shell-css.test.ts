@@ -24,6 +24,10 @@ test('tokens.css 三态齐全的玻璃/琥珀/ok token', () => {
     '--focus: #3d7dc8',
     '--pv-ink: #ececee',
     '--pv-sub: #9c9ca2',
+    // 动效 token（2026-12-25 动效轮）：只放浅色 :root，深色块继承
+    '--dur-fast: 120ms',
+    '--dur-med: 180ms',
+    '--ease-out: cubic-bezier(0.2, 0.7, 0.3, 1)',
   ]) expect(css).toContain(v);
   // 深色值在两个深色块都出现：整个文件至少出现两次
   for (const v of [
@@ -57,6 +61,42 @@ test('Modal 玻璃：radius 18 + glass-modal + 双前缀 + @supports 实底退�
   // 弹窗要盖住 sticky 头部：.tabs 是 z-index:5，遮罩与内容都要在其上
   expect(css).toMatch(/\.modal-overlay\s*\{[^}]*z-index:\s*20/s);
   expect(css).toMatch(/\.modal-content\s*\{[^}]*z-index:\s*20/s);
+  // 入场动画（2026-12-25 动效轮）：Radix data-state 钩子；content 的居中定位靠
+  // transform，keyframes 必须把 translate(-50%,-50%) 带上，否则动画期间跑位
+  expect(css).toMatch(/\.modal-overlay\[data-state='open'\]\s*\{[^}]*animation:\s*modal-overlay-in/s);
+  expect(css).toMatch(/\.modal-content\[data-state='open'\]\s*\{[^}]*animation:\s*modal-content-in/s);
+  expect(css).toMatch(/@keyframes modal-content-in\s*\{[^}]*translate\(-50%,\s*-50%\)/s);
+});
+
+test('交互反馈层（2026-12-25 动效轮）：按钮 hover/按压、瓦片悬浮描边、页面入场、checkbox 自绘', () => {
+  const css = sharedCss();
+  // .btn：悬浮沿 hairline 灰阶（浅色变深/深色变亮）+ 按压轻缩；过渡时长走动效 token
+  expect(css).toMatch(/\.btn\s*\{[^}]*transition:[^}]*var\(--dur-fast\)/s);
+  expect(css).toMatch(/\.btn:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--hairline\)/s);
+  expect(css).toMatch(/\.btn:active:not\(:disabled\)\s*\{[^}]*transform:\s*scale\(0\.98\)/s);
+  // 主按钮/链接按钮的 hover 全局化（原安装页限定版已删）
+  expect(css).toMatch(/\.btn\.pri:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--amber-press\)/s);
+  expect(css).toMatch(/\.btn\.link:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  expect(css).not.toContain('.install .ap .btn.pri:hover');
+  // 档位悬浮字色加深；pv 深色卡内走 pv 皮肤（白系）
+  expect(css).toMatch(/\.seg:hover\s*\{[^}]*color:\s*var\(--ink\)/s);
+  expect(css).toMatch(/\.lut-page \.panel\.pv \.seg:hover\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
+  // 瓦片悬浮描边：未选中未聚焦才生效（:not 顺序无关，不覆盖琥珀/蓝描边）
+  expect(css).toMatch(/\.lut-page \.lut-tile:not\(\.on\):not\(\.lut-focus\):hover \.lut-th\s*\{[^}]*border-color:\s*var\(--ink-3\)/s);
+  // 页面切换入场：display 切换重启动画
+  expect(css).toMatch(/\.page-slot:not\(\[hidden\]\)\s*\{[^}]*animation:\s*page-in/s);
+  // 滑动选中层（2026-12-25）：页签胶囊与档位底色都在滑块层上滑动；按钮自身透明
+  expect(css).toMatch(/\.tab-thumb\s*\{[^}]*background:\s*var\(--elev\)/s);
+  expect(css).toMatch(/\.tab-thumb\s*\{[^}]*transition:\s*transform/s);
+  expect(css).toMatch(/\.tab\.on\s*\{[^}]*background:\s*none/s);
+  expect(css).toMatch(/\.wl-seg \.seg\.on\s*\{[^}]*background:\s*none/s);
+  expect(css).toMatch(/\.wl-seg\s*\{[^}]*position:\s*relative/s);
+  // checkbox 自绘：全局皮肤 + 琥珀勾号（背景 SVG，不占伪元素避开 .wl-tgl 开关）
+  expect(css).toMatch(/input\[type='checkbox'\]\s*\{[^}]*appearance:\s*none/s);
+  expect(css).toMatch(/input\[type='checkbox'\]:checked\s*\{[^}]*background:\s*var\(--accent\)/s);
+  expect(css).toMatch(/input\[type='checkbox'\]:checked\s*\{[^}]*data:image\/svg\+xml/s);
+  // 主题切换短过渡铺在最外层（tokens.css 的 body），不全局铺
+  expect(tokensCss()).toMatch(/body\s*\{[^}]*transition:\s*background-color\s*var\(--dur-med\)/s);
 });
 
 test('排版基线（主题样张 body/.app）：body 无外边距 + 系统字体栈，应用 13.5px/1.5', () => {
@@ -73,11 +113,21 @@ test('排版基线（主题样张 body/.app）：body 无外边距 + 系统字�
   expect(css).toMatch(/\n\.app\s*\{[^}]*line-height:\s*1\.5/s);
 });
 
-test('LUT 布局 CSS：右栏自适应轨（384–520）+ 两卡随窗口扩高 + 899px 断点', () => {
+test('LUT 布局 CSS：右栏自适应轨（下限 384、上限 50% 窗宽保底 552）+ 中间分隔拖把轨 + 两卡随窗口扩高 + 899px 断点', () => {
   const css = sharedCss();
   // 预览轨不再是定值 366px（目检反馈：预览偏窄）——默认窗取 40%（≈421px，比例 ≈1.47:1），
-  // 窄窗不小于 384px，宽窗封顶 520px
-  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) clamp\(384px, 40%, 520px\)/s);
+  // 窄窗不小于 384px，宽窗封顶 552px（全屏下高度配额允许的 3:2 极限宽 + 卡内边距）；
+  // 2026-12-25 起可拖：--pv-w 由 useSplitDrag 钉住像素值，未拖时走 min(40%, 552px) 默认；
+  // 2026-12-25 用户裁定上限随窗口走：max(552px, 50%)，至少能拖到程序窗口一半宽
+  expect(css).toMatch(/\.lut-cols\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\) 12px clamp\(384px, var\(--pv-w, min\(40%, 552px\)\), max\(552px, 50%\)\)/s);
+  // 分隔拖把：悬停显淡色、窄窗单栏隐藏
+  expect(css).toMatch(/\.lut-cols \.col-drag\s*\{[^}]*cursor:\s*col-resize/s);
+  expect(css).toMatch(/\.lut-cols \.col-drag:hover\s*\{[^}]*background:\s*var\(--accent-soft\)/s);
+  // 把手短竖线（2026-12-25 用户裁定）：中央 2×32 圆角常驻（边框色，安静可见），
+  // 悬停/键盘聚焦变 accent——平时就能看出「这是个可拖的控件」，不加 title
+  expect(css).toMatch(/\.lut-cols \.col-drag::before \{ content: ''; width: 2px; height: 32px; border-radius: 1px; background: var\(--hairline\);/);
+  expect(css).toMatch(/\.lut-cols \.col-drag:focus-visible::before \{ background: var\(--accent\); \}/);
+  expect(css).toMatch(/\.np3-cols \.col-drag,\s*\n\s*\.lut-cols \.col-drag \{ display: none; \}/);
   // 高度跟随窗口：.lut-page 是纵向弹性容器，.lut-cols 必须吃掉剩余高度（够则扩、紧则缩）
   expect(css).toMatch(/\.lut-cols\s*\{[^}]*flex:\s*1 1 auto/s);
   // 两卡等高：网格取默认 stretch，.lut-cols 不许再写 align-items: start
@@ -85,7 +135,7 @@ test('LUT 布局 CSS：右栏自适应轨（384–520）+ 两卡随窗口扩高 
   expect(css).not.toMatch(/\.lut-cols\s*\{[^}]*align-items:\s*start/s);
   // 选 LUT 卡是纵向弹性容器：头行 / 缩略图区（吃掉剩余高度）/ 脚注
   expect(css).toMatch(/\.lut-page \.panel\.lut-pick\s*\{[^}]*flex-direction:\s*column/s);
-  // 预览卡同样是纵向弹性容器：头行 / 帧居中区 / 照片名行 / 说明
+  // 预览卡同样是纵向弹性容器：头行 / 帧居中区 / 元信息行 / 说明
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*flex-direction:\s*column/s);
   // 帧居中区吃掉卡内剩余高度：窗口拉高时帧上下的空当均匀分布（3:2 位图不变形体）。
   // flex-basis 必须是定值 200px 而非 auto——auto 的 min-content 会继承帧按宽度推出的
@@ -93,7 +143,7 @@ test('LUT 布局 CSS：右栏自适应轨（384–520）+ 两卡随窗口扩高 
   expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*flex:\s*1 1 200px/s);
   expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*min-height:\s*0/s);
   expect(css).toMatch(/\.lut-page \.pv-cwrap\s*\{[^}]*align-items:\s*center/s);
-  expect(css).toMatch(/\.lut-page \.pv-cwrap \.cmp,\s*\n\.lut-page \.pv-cwrap \.pv-frame\s*\{[^}]*max-height:\s*100%/s);
+  expect(css).toMatch(/\.lut-page \.pv-cwrap \.cmp,\s*\n\.lut-page \.pv-cwrap \.pv-frame\s*\{[^}]*max-height:\s*100cqh/s);
   expect(css).toMatch(/\.lut-page \.lut-scrollwrap\s*\{[^}]*position:\s*relative/s);
   // 滚动容器绝对定位撑满外层：不参与卡片自身的高度计算，卡片高度由预览卡决定
   expect(css).toMatch(/\.lut-page \.lut-scroll\s*\{[^}]*position:\s*absolute/s);
@@ -127,9 +177,11 @@ test('缩略图区 CSS：无滚动条 + 渐隐提示 + 瓦片不横向溢出', (
   expect(css).toMatch(/\.lut-page \.lut-fade\.t\s*\{[^}]*linear-gradient\(var\(--panel\) 25%,\s*transparent 90%\)/s);
   expect(css).toMatch(/\.lut-page \.lut-fade\.b\s*\{[^}]*bottom:\s*-2px/s);
   expect(css).toMatch(/\.lut-page \.lut-fade\.b\s*\{[^}]*linear-gradient\(transparent 10%,\s*var\(--panel\) 75%\)/s);
-  // 5 列轨道最小宽 0；缩略图边框算进宽度——前端没有全局 box-sizing reset，
-  // content-box 下 width:100% + 2px 边框会让每格向右溢出 4px（横向滚动条的来源）
-  expect(css).toMatch(/\.lut-page \.lut-grid5\s*\{[^}]*repeat\(5,\s*minmax\(0, 1fr\)\)/s);
+  // 轨道 auto-fill（最小 105px）：瓦片宽度封顶在默认窗口 5 列的 ~112px，窗口再宽
+  // 只加列数不再放大单格（全屏 ~260px 的大瓦片用不上）；缩略图边框算进宽度——
+  // 前端没有全局 box-sizing reset，content-box 下 width:100% + 2px 边框会让每格
+  // 向右溢出 4px（横向滚动条的来源）
+  expect(css).toMatch(/\.lut-page \.lut-grid\s*\{[^}]*repeat\(auto-fill,\s*minmax\(105px,\s*1fr\)\)/s);
   expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*box-sizing:\s*border-box/s);
   expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*border:\s*2px solid transparent/s);
 });
@@ -138,13 +190,16 @@ test('卡片头行 CSS：标题 14px、切换按钮带轨道底、搜索框靠�
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.lut-ch\s*\{[^}]*display:\s*flex/s);
   expect(css).toMatch(/\.lut-page \.lut-ch b\s*\{[^}]*font-size:\s*14px/s);
-  // 原型 .wl-seg：轨道底 + 发丝线；选中段用卡片底色浮起。seg 同时给
-  // 弹窗里的强度行用（portal 到 body，不在 .lut-page 作用域内）
+  // 原型 .wl-seg：轨道底 + 发丝线。seg 同时给弹窗里的强度行用（portal 到 body，
+  // 不在 .lut-page 作用域内）。2026-12-25 滑动选中：底色/阴影挪到 .seg-thumb 滑块层，
+  // .seg.on 只留字重——切档时滑块 180ms 滑到新选中项
   expect(css).toMatch(/\.lut-page \.seg-row,\s*\n\.pv-srow \.seg-row\s*\{[^}]*background:\s*var\(--elev\)/s);
   expect(css).toMatch(/\.lut-page \.seg-row,\s*\n\.pv-srow \.seg-row\s*\{[^}]*border:\s*1px solid var\(--hairline\)/s);
   expect(css).toMatch(/\.lut-page \.seg,\s*\n\.pv-srow \.seg\s*\{/s);
-  expect(css).toMatch(/\.lut-page \.seg\.on,\s*\n\.pv-srow \.seg\.on\s*\{[^}]*background:\s*var\(--panel\)/s);
-  expect(css).toMatch(/\.lut-page \.seg\.on,\s*\n\.pv-srow \.seg\.on\s*\{[^}]*box-shadow:/s);
+  expect(css).toMatch(/\.seg-thumb\s*\{[^}]*background:\s*var\(--panel\)/s);
+  expect(css).toMatch(/\.seg-thumb\s*\{[^}]*box-shadow:/s);
+  expect(css).toMatch(/\.seg-thumb\s*\{[^}]*transition:\s*transform/s);
+  expect(css).toMatch(/\.lut-page \.seg\.on,\s*\n\.pv-srow \.seg\.on\s*\{[^}]*background:\s*none/s);
   // 搜索框靠头行右端，宽度算进边框
   expect(css).toMatch(/\.lut-page \.lut-search\s*\{[^}]*margin-left:\s*auto/s);
   expect(css).toMatch(/\.lut-page \.lut-search\s*\{[^}]*box-sizing:\s*border-box/s);
@@ -188,47 +243,72 @@ test('槽位架 CSS：2 行 × 8 + 新写入琥珀描边 + 空槽虚线 + 状态
   expect(css).toMatch(/\.lut-page \.ss-cell\.new\.inert\s*\{[^}]*cursor:\s*default/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\.dragging\s*\{[^}]*opacity:\s*0\.55/s);
   expect(css).toMatch(/\.lut-page \.ss-cell\.drop-ok \.ss-th\s*\{[^}]*var\(--accent-soft\)/s);
-  // cap 行新增控件：自动补位勾选标签（inline-flex 对齐 + 琥珀 accent 勾选框）
+  // cap 行新增控件：自动补位勾选标签（inline-flex 对齐）；勾选框皮肤全局自绘
   expect(css).toMatch(/\.lut-page \.ss-auto\s*\{[^}]*align-items:\s*center/s);
-  expect(css).toMatch(/\.lut-page \.ss-auto input\s*\{[^}]*accent-color:\s*var\(--accent\)/s);
+  expect(css).not.toMatch(/accent-color:/);
   expect(css).not.toContain('.slotstrip');
   // 云创页独占的旧规则也已退役
   expect(css).not.toContain('.slots-grid');
   expect(css).not.toContain('.slot-cell');
 });
 
-test('预览帧 CSS：3:2 定帧 + 画布填满并等比收纳（不按位图固有尺寸撑破卡片）', () => {
+test('预览帧 CSS：帧随照片比例（--photo-r，缺省 3:2）+ 画布填满并等比收纳（不按位图固有尺寸撑破卡片）', () => {
   const css = sharedCss();
-  expect(css).toMatch(/\.cmp,\s*\n\.pv-frame\s*\{[^}]*aspect-ratio:\s*3 \/ 2/s);
+  // 2026-12-25 用户反馈竖屏照片被锁死在横屏 3:2 框：比例改为变量跟随照片位图，
+  // 无照片时回落 3/2（默认模拟图即 3:2，行为不变）
+  expect(css).toMatch(/\.cmp,\s*\n\.pv-frame\s*\{[^}]*aspect-ratio:\s*var\(--photo-r, 3 \/ 2\)/s);
   expect(css).toMatch(/\.cmp,\s*\n\.pv-frame\s*\{[^}]*overflow:\s*hidden/s);
   expect(css).toMatch(/\.cmp-left,\s*\n\.cmp-right\s*\{[^}]*position:\s*absolute/s);
   expect(css).toMatch(/\.cmp-left canvas,\s*\n\.cmp-right canvas,\s*\n\.pv-frame > canvas\s*\{[^}]*object-fit:\s*contain/s);
+  // 帧尺寸 = 可用宽与「可用高 × 照片比例」取小（cqw/cqh 相对 .pv-cwrap size 容器）：
+  // 竖屏照高度吃满、宽度按比例收窄居中；横屏照与 3:2 模拟图行为不变（且矮窗口下
+  // 原来的 max-height 比例漂移消失）
+  expect(css).toMatch(/\.np3-page \.pv-cwrap,\s*\n\.lut-page \.pv-cwrap\s*\{[^}]*container-type:\s*size/s);
+  expect(css).toMatch(/\.np3-page \.pv-cwrap \.cmp,\s*\n\.np3-page \.pv-cwrap \.pv-frame,\s*\n\.lut-page \.pv-cwrap \.cmp,\s*\n\.lut-page \.pv-cwrap \.pv-frame\s*\{\s*width:\s*min\(100cqw, calc\(100cqh \* var\(--photo-r, 1\.5\)\)\);\s*max-height:\s*100cqh;\s*margin-inline:\s*auto;\s*\}/);
+  // 放大弹窗（block 流，无 size 容器）：同一公式用 86vh-140px（与 wide 宽度公式同源）
+  expect(css).toMatch(/\.modal-content \.cmp,\s*\n\.modal-content \.pv-frame\s*\{\s*width:\s*min\(100%, calc\(\(86vh - 140px\) \* var\(--photo-r, 1\.5\)\)\);\s*margin-inline:\s*auto;\s*\}/);
+  // 翻页统计：等宽数字（当前序号 / 总数随翻看跳宽不抖动）
+  expect(css).toMatch(/\.modal-head \.pv-page\s*\{[^}]*font-variant-numeric:\s*tabular-nums/s);
+  // 窄窗单栏：cwrap 退回普通容器（size containment 会把 auto 高塌 0），帧宽用视口高换算
+  expect(css).toMatch(/\.np3-page \.pv-cwrap,\s*\n\s*\.lut-page \.pv-cwrap\s*\{\s*container-type:\s*normal;\s*flex:\s*none;\s*\}/);
+  expect(css).toMatch(/\.np3-page \.pv-cwrap \.cmp,\s*\n\s*\.np3-page \.pv-cwrap \.pv-frame,\s*\n\s*\.lut-page \.pv-cwrap \.cmp,\s*\n\s*\.lut-page \.pv-cwrap \.pv-frame\s*\{\s*width:\s*min\(100%, calc\(72vh \* var\(--photo-r, 1\.5\)\)\);\s*max-height:\s*none;\s*\}/);
   // 对比角标是 DOM 胶囊（画布内绘制的标签在卡片尺寸下只有 ~7.5px），不拦截指针
   expect(css).toMatch(/\.cmp-tag\s*\{[^}]*pointer-events:\s*none/s);
   expect(css).toMatch(/\.cmp-tag\.l\s*\{[^}]*left:\s*8px/s);
   expect(css).toMatch(/\.cmp-tag\.r\s*\{[^}]*right:\s*8px/s);
 });
 
+test('样图缩略图条 CSS：统一小框居中裁切，当前来源 accent 描边高亮（2026-12-25 用户裁定贴底部功能区）', () => {
+  const css = sharedCss();
+  // 条本身：横向排列、与帧区留出间距
+  expect(css).toMatch(/\.pv-thumbs\s*\{[^}]*display:\s*flex/s);
+  expect(css).toMatch(/\.pv-thumbs\s*\{[^}]*margin:\s*10px 0 0/s);
+  // 枚：统一小框 + 圆角裁切 + <img> cover（四张比例不同也整齐）
+  expect(css).toMatch(/\.pv-thumb\s*\{[^}]*width:\s*44px[^}]*height:\s*30px/s);
+  expect(css).toMatch(/\.pv-thumb\s*\{[^}]*overflow:\s*hidden/s);
+  expect(css).toMatch(/\.pv-thumb img\s*\{[^}]*object-fit:\s*cover/s);
+  // 选中态：accent 描边、不透明度回升；未选中弱化
+  expect(css).toMatch(/\.pv-thumb\.on\s*\{[^}]*opacity:\s*1/s);
+  expect(css).toMatch(/\.pv-thumb\.on\s*\{[^}]*border-color:\s*var\(--accent\)/s);
+  expect(css).toMatch(/\.pv-thumb\s*\{[^}]*opacity:\s*\.75/s);
+});
+
 test('pv 皮肤作用域与固定色', () => {
   const css = sharedCss();
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*background:\s*var\(--pv-bg\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv\s*\{[^}]*border-color:\s*var\(--pv-line\)/s);
-  // 预览卡头行与照片名行走 pv 深色皮肤，弹窗（body 层）走全局规则
+  // 预览卡头行与元信息行走 pv 深色皮肤，弹窗（body 层）走全局规则
   expect(css).toMatch(/\.lut-page \.panel\.pv \.lut-ch b\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.lut-ch \.note\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-pmeta\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
-  expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-pmeta b\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.faint\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
-  // 「换一张自己的照片」是照片名行里的文字链接（原型 .wl-pmeta span），不是一整行按钮
+  // 「换照片」是元信息行里的文字链接（原型 .wl-pmeta span），不是一整行按钮
   expect(css).toMatch(/\n\.pv-own\s*\{[^}]*background:\s*none/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.pv-own\s*\{[^}]*color:\s*var\(--pv-sub\)/s);
-  // 照片名过长时截断，不把链接挤出卡片
-  expect(css).toMatch(/\.pv-pmeta b\s*\{[^}]*text-overflow:\s*ellipsis/s);
   // 预览卡头行是卡片头（.lut-ch），不再是没有任何布局规则的裸 <h2>
   expect(css).not.toMatch(/\.panel\.pv h2/);
-  // 照片名行：原型 .wl-pmeta（基线对齐，名称 14px，说明 11px）
+  // 元信息行：原型 .wl-pmeta（基线对齐）；滤镜名只在图上角标，底行不重复
   expect(css).toMatch(/\.pv-pmeta\s*\{[^}]*display:\s*flex/s);
-  expect(css).toMatch(/\.pv-pmeta b\s*\{[^}]*font-size:\s*14px/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.cmp-handle\s*\{/s);
 });
 

@@ -86,7 +86,8 @@ test('存储卡磁贴与状态说明：选中琥珀描边，说明块中性 / �
 test('选择功能：分段开关轨道底、说明面板琥珀左边线；旧的全选行样式已退役', () => {
   const s = skin();
   expect(s).toMatch(/\.wl-seg\s*\{[^}]*background:\s*var\(--elev\)/s);
-  expect(s).toMatch(/\.wl-seg \.seg\.on\s*\{[^}]*background:\s*var\(--panel\)/s);
+  // 2026-12-25 滑动选中：底色挪到 .seg-thumb 滑块层，切档时滑过去，.seg.on 只留字重
+  expect(s).toMatch(/\.wl-seg \.seg\.on\s*\{[^}]*background:\s*none/s);
   expect(s).toMatch(/\.wl-desc\s*\{[^}]*border-left:\s*3px solid var\(--accent\)/s);
   expect(s).toMatch(/\.wl-fchip\.on\s*\{[^}]*border-color:\s*var\(--accent\)/s);
   expect(s).not.toContain('.feat-desc');
