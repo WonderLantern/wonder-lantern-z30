@@ -38,7 +38,7 @@ import { LutSlotRack } from '../photo-lut/LutSlotRack';
 import { LutThumbGrid } from '../photo-lut/LutThumbGrid';
 import { LutZoomModal } from '../photo-lut/LutZoomModal';
 import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from '../photo-lut/slotAssign';
-import { cardSigOf, foldSlots, lutCameraName, lutName, pad2 } from '../photo-lut/lutState';
+import { cardSigOf, foldSlots, lutCameraName, lutName, pad2, writtenSlotsByTitle } from '../photo-lut/lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from '../photo-lut/useLutPreview';
 import { useSlotDelete } from '../photo-lut/useSlotDelete';
 import { useSlotMove } from '../photo-lut/useSlotMove';
@@ -347,6 +347,17 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
     [queue],
   );
 
+  /** 配方 → 已写入槽位列表（内置列表「已写入」徽标）：np3 槽位 title 与配方相机名
+      精确等值，槽位刷新时实时重算。只接内置 tab——「我的」文件列表不匹配。 */
+  const writtenMap = useMemo(() => writtenSlotsByTitle(slotItems), [slotItems]);
+  const writtenOf = useCallback(
+    (id: string) => {
+      const p = builtinNp3.find(x => x.ref === id);
+      return (p && writtenMap.get(p.title)) ?? [];
+    },
+    [builtinNp3, writtenMap],
+  );
+
   /** 放大弹窗的上一个/下一个：在全部可预览项中循环。 */
   const zoomMove = useCallback(
     (delta: number): void => {
@@ -475,6 +486,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
             ns="np3"
             luts={recipeItems}
             slotOf={slotOf}
+            writtenOf={writtenOf}
             focusId={focus?.ref ?? ''}
             query={query}
             canThumb={canThumb}
