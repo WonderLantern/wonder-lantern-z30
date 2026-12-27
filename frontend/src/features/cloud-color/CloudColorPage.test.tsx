@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 云创色彩页行为测试（按原型重构，队列绑定模型）：选择配方 / 我的 .NP3 两页签、
@@ -10,6 +10,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { setBridgeForTesting, setMethods, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, BuiltinNp3, BootInfo, FeatureInfo, Np3SlotInfo, VersionStatus, VersionsInfo } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
+import { pickSelectOption } from '../../test-select';
 import { appStore, initialAppState } from '../../state/appStore';
 import { applyInitial, initialTargetState, setActivePage, setCustomFolder, targetStore } from '../../state/targetStore';
 import { CloudColorPage } from './CloudColorPage';
@@ -353,7 +354,7 @@ test('换目标目录后队列回空、脚注回教学文案', async () => {
   fireEvent.click(tile('经典胶片'));
   fireEvent.click(tile('活力胶片'));
   expect(screen.getByText(foot(2, 'B01–02'))).toBeTruthy();
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText(HINT)).toBeTruthy());
@@ -445,7 +446,7 @@ test('目标切换：浏览对话框选择目录触发检查，下拉选卡走 r
   const inspected = (): number => calls.filter((c) => c[0] === 'inspect_np3_slots').length;
   expect(inspected()).toBe(1);
   // 下拉切到自定义：目录清空后不检查，浏览按钮出现
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   expect(screen.queryByTestId('np3-folder-input')).toBeNull();
   expect(screen.getByRole('button', { name: '选择文件夹…' })).toBeTruthy();
   expect(inspected()).toBe(1);
@@ -463,8 +464,9 @@ test('目标切换：浏览对话框选择目录触发检查，下拉选卡走 r
   bridge.choose_folder = vi.fn(async () => 'E:\\');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(calls.some((c) => c[0] === 'inspect_np3_slots' && c[1] === 'E:\\')).toBe(true));
-  // 下拉直接选卡：走 requestAccess 重查
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: 'E:\\' } });
+  // 下拉直接选卡：走 requestAccess 重查（前面浏览已把目标同步成 E:\，同值重选不触发 onChange，先切自定义再选卡）
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-E:\\');
   await waitFor(() => expect(accessChecks).toBeGreaterThan(0));
   // 卷名逐字：/Volumes/ 卷名尾空格不裁剪
   act(() => { setCustomFolder('np3', '/Volumes/NIKON Z 30 '); });
@@ -680,7 +682,7 @@ test('本地文件夹目标走本地 next steps；进度与结果显示在写入
   });
   const { container } = render(<CloudColorPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   bridge.choose_folder = vi.fn(async () => 'C:/LocalOut');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText('C:/LocalOut/Z30/NP3')).toBeTruthy());
@@ -774,7 +776,7 @@ test('无空闲槽时新选文件：分不到槽的文件卡进列表但无角�
 });
 
 test('文件卡：左键入队 / 移出（移出按自动补位压实），右键仅预览', async () => {
-  const bridge = seedNp3();
+  const bridge = seedNp3([...NP3_METHODS, 'preview_lut']);
   bridge.choose_np3 = vi.fn(async () => ['C:/a/Alpha.np3', 'C:/b/Beta.np3']);
   bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
     if (method === 'inspect_np3_slots') return okSlots();
@@ -782,6 +784,7 @@ test('文件卡：左键入队 / 移出（移出按自动补位压实），右�
       const p = String(callArgs?.[0] ?? '');
       return { ok: true, name: p.includes('Beta') ? 'Beta.np3' : 'Alpha.np3' };
     }
+    if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64() };
     return null;
   });
   render(<CloudColorPage bridge={bridge} />);
@@ -794,9 +797,9 @@ test('文件卡：左键入队 / 移出（移出按自动补位压实），右�
   fireEvent.click(tile('Alpha.np3').closest('button') as Element);
   expect(screen.getByText(foot(1, 'B01'))).toBeTruthy();
   expect(tile('Beta.np3').closest('button')?.querySelector('.np3-badge')?.textContent).toBe('01');
-  // 右键 Beta 卡片主体：仅切预览，队列不变
+  // 右键 Beta 卡片主体：仅切预览（聚焦名在图上角标），队列不变
   fireEvent.contextMenu(tile('Beta.np3').closest('button') as Element);
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('Beta');
+  await waitFor(() => expect(document.querySelector('.panel.np3-pv .cmp-tag.l')?.textContent).toBe('Beta'));
   expect(screen.getByText(foot(1, 'B01'))).toBeTruthy();
 });
 
@@ -827,7 +830,7 @@ test('相机名实时：改输入框后槽位架格名与写入参数随之变�
 });
 
 test('移除文件：卡片与其队列成员一起消失；焦点被移除时预览清空', async () => {
-  const bridge = seedNp3();
+  const bridge = seedNp3([...NP3_METHODS, 'preview_lut']);
   bridge.choose_np3 = vi.fn(async () => ['C:/a/Alpha.np3', 'C:/b/Beta.np3']);
   bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
     if (method === 'inspect_np3_slots') return okSlots();
@@ -835,6 +838,7 @@ test('移除文件：卡片与其队列成员一起消失；焦点被移除时�
       const p = String(callArgs?.[0] ?? '');
       return { ok: true, name: p.includes('Beta') ? 'Beta.np3' : 'Alpha.np3' };
     }
+    if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64() };
     return null;
   });
   render(<CloudColorPage bridge={bridge} />);
@@ -844,12 +848,12 @@ test('移除文件：卡片与其队列成员一起消失；焦点被移除时�
   await waitFor(() => expect(tile('Beta.np3')).toBeTruthy());
   // 右键 Beta 聚焦 → 移除 Beta
   fireEvent.contextMenu(tile('Beta.np3').closest('button') as Element);
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('Beta');
+  await waitFor(() => expect(document.querySelector('.panel.np3-pv .cmp-tag.l')?.textContent).toBe('Beta'));
   const betaCard = tile('Beta.np3').closest('.np3-fcard') as HTMLElement;
   fireEvent.click(betaCard.querySelector('.np3-frm') as HTMLButtonElement);
   await waitFor(() => expect(screen.queryByText('Beta.np3', { selector: '.np3-tn' })).toBeNull());
   expect(screen.getByText(foot(1, 'B01'))).toBeTruthy();
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('');
+  expect(document.querySelector('.panel.np3-pv .cmp-tag.l')).toBeNull();
 });
 
 test('混合队列：内置与文件可混选；切换页签是纯展示，队列、槽位架、写入按钮不变', async () => {
@@ -955,7 +959,7 @@ test('删除未返回期间换了目标或开始了写入：迟到回复丢弃',
   const view = render(<CloudColorPage bridge={bridge} />);
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
   fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
-  fireEvent.change(screen.getByTestId('np3-drive-select'), { target: { value: '' } });
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   bridge.choose_folder = vi.fn(async () => 'C:/Other');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
   await waitFor(() => expect(screen.getByText('C:/Other/Z30/NP3')).toBeTruthy());
@@ -1103,8 +1107,11 @@ test('无 preview_lut 方法：tile 无 canvas 且零预览调用', async () => 
 });
 
 test('预览：右键聚焦显示设计参考与硬件近似说明，无强度行；放大弹窗翻看后关闭', async () => {
-  const bridge = seedNp3();
-  bridge.call = vi.fn(async () => okSlots());
+  const bridge = seedNp3([...NP3_METHODS, 'preview_lut']);
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'preview_lut') return { ok: true, size: 2, grid_b64: GRID_B64() };
+    return okSlots();
+  });
   const { container } = render(<CloudColorPage bridge={bridge} />);
   await act(async () => { await Promise.resolve(); });
   const pvCard = container.querySelector('.panel.np3-pv') as HTMLElement;
@@ -1112,7 +1119,7 @@ test('预览：右键聚焦显示设计参考与硬件近似说明，无强度�
   expect(pvCard.querySelector(':scope > .np3-ch .note')?.textContent).toBe('设计效果参考');
   expect(pvCard.querySelector('.faint.mt')?.textContent).toContain('相机内为硬件近似');
   expect(container.querySelector('.pv-srow')).toBeNull();
-  expect(document.querySelector('.pv-pmeta b')?.textContent).toBe('经典胶片');
+  await waitFor(() => expect(document.querySelector('.panel.np3-pv .cmp-tag.l')?.textContent).toBe('经典胶片'));
   expect(screen.getByText(HINT)).toBeTruthy();
   // 放大弹窗：无强度行，方向键在全部配方间循环，完成后关闭
   fireEvent.click(screen.getByText('放大'));

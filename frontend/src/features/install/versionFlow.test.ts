@@ -83,7 +83,7 @@ describe('cmpVer / verLabel / isLatest', () => {
     expect(verLabel(null)).toBe('');
     expect(verLabel({ kind: 'builtin', name: '' })).toBe(`${t('builtin')} v0.7.0`);
     appStore.setState(s => ({ ...s, vers: versInfo({ builtin: { label: 'local', is_latest: false } }) }));
-    expect(verLabel({ kind: 'builtin', name: '' })).toBe(t('builtin'));
+    expect(verLabel({ kind: 'builtin', name: '' })).toBe(t('builtin_dev'));
     expect(verLabel({ kind: 'local' })).toBe(t('local_src'));
     expect(verLabel({ kind: 'branch', name: 'main', sha: 'abc1234def5678' })).toBe('main @ abc1234');
     expect(verLabel({ kind: 'commit', sha: 'abc1234def5678' })).toBe('abc1234');

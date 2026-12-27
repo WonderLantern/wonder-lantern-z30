@@ -47,7 +47,9 @@ export function applyLutToPixels(src: PixSrc, grid: PvGrid | null, strength = 1)
 }
 
 /** 缩略图：照片中心 cover 裁切缩到 192×128（旧 pvAdd 的 canvas cover-crop）。
- *  最近邻重采样 —— 旧页走 canvas 平滑缩放，缩略图为装饰性差异。 */
+ *  盒式面积平均（源像素覆盖率加权）—— 缩小时数学上正确的抗混叠重采样，
+ *  放大侧自然退化为双线性。取代最初重构用的最近邻：5:1 抽点把高频细节
+ *  混叠成噪点，观感如同关掉抗锯齿。窗口按 clamp 后的实际覆盖归一。 */
 export function cropSmall(src: PixSrc, tw = 192, th = 128): PixSrc {
   const s = Math.max(tw / src.w, th / src.h);
   const data = new Uint8ClampedArray(tw * th * 4);
@@ -55,14 +57,38 @@ export function cropSmall(src: PixSrc, tw = 192, th = 128): PixSrc {
   const ox = (src.w - tw / s) / 2;
   const oy = (src.h - th / s) / 2;
   for (let y = 0; y < th; y++) {
+    const wy0 = oy + y / s;
+    const wy1 = oy + (y + 1) / s;
+    const syA = Math.max(0, Math.floor(wy0));
+    const syB = Math.min(src.h, Math.ceil(wy1));
     for (let x = 0; x < tw; x++) {
-      const sx = Math.min(src.w - 1, Math.floor(ox + x / s));
-      const sy = Math.min(src.h - 1, Math.floor(oy + y / s));
+      const wx0 = ox + x / s;
+      const wx1 = ox + (x + 1) / s;
+      const sxA = Math.max(0, Math.floor(wx0));
+      const sxB = Math.min(src.w, Math.ceil(wx1));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let wsum = 0;
+      for (let sy = syA; sy < syB; sy++) {
+        const fy = Math.min(wy1, sy + 1) - Math.max(wy0, sy);
+        if (fy <= 0) continue;
+        const row = sy * src.w;
+        for (let sx = sxA; sx < sxB; sx++) {
+          const fx = Math.min(wx1, sx + 1) - Math.max(wx0, sx);
+          if (fx <= 0) continue;
+          const wgt = fx * fy;
+          const p = (row + sx) * 4;
+          r += src.data[p] * wgt;
+          g += src.data[p + 1] * wgt;
+          b += src.data[p + 2] * wgt;
+          wsum += wgt;
+        }
+      }
       const o = (y * tw + x) * 4;
-      const p = (sy * src.w + sx) * 4;
-      data[o] = src.data[p];
-      data[o + 1] = src.data[p + 1];
-      data[o + 2] = src.data[p + 2];
+      data[o] = r / wsum;
+      data[o + 1] = g / wsum;
+      data[o + 2] = b / wsum;
       data[o + 3] = 255;
     }
   }
