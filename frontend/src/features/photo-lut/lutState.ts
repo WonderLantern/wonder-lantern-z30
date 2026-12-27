@@ -54,3 +54,21 @@ export function lutCameraName(p: { zh: string; en: string; title?: string }, lan
 export function cardSigOf(slots: readonly { slot: number; exists: boolean; title?: string }[]): string {
   return slots.map(s => `${s.slot}:${s.exists ? s.title ?? '' : ''}`).join('|');
 }
+
+/** 预设已写入槽位表：key = 槽位回执的相机名（写进文件头的 title，与预设 title
+    精确等值匹配），value = 升序槽位号列表。只认 exists 且带 title 的槽位；
+    同名多槽合并升序。两页共用——内置列表「已写入」徽标的唯一数据源（实时派生，
+    无持久状态）。 */
+export function writtenSlotsByTitle(
+  slots: readonly { slot: number; exists: boolean; title?: string }[],
+): Map<string, number[]> {
+  const byTitle = new Map<string, number[]>();
+  for (const s of slots) {
+    if (!s.exists || !s.title) continue;
+    const list = byTitle.get(s.title);
+    if (list) list.push(s.slot);
+    else byTitle.set(s.title, [s.slot]);
+  }
+  for (const list of byTitle.values()) list.sort((a, b) => a - b);
+  return byTitle;
+}
