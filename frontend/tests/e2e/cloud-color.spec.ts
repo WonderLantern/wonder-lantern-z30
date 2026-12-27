@@ -54,7 +54,8 @@ test('② 拖拽 = 插入挤占顺延，成功后自动补位取消，整理压�
 test('③ 卡上已有格删除：× → 确认弹窗 → 空槽；队列不受影响', async ({ page }) => {
   await openNp3(page, '#mock+np3fill')
   await expect(page.locator('.np3-ss-cell.has')).toHaveCount(2)
-  await tileOf(page, '暖琥珀').click()
+  // np3fill 的 B01/B02 恰是暖琥珀/电影青橙：列表已写入徽标上线后这两个不可再入队，改走未写入的清透肤色（断言语义不变）
+  await tileOf(page, '清透肤色').click()
   await expect(foot(page)).toHaveText('已选 1 / 16 → 写入 B03')
   await cell(page, 1).getByRole('button', { name: /^删除 B01/ }).click()
   const dlg = page.locator('.modal-content')
@@ -132,7 +133,8 @@ test('槽位架 2 行 × 8 与三态皮肤；预览卡没有强度行', async ({
   expect(await page.locator('.np3-ss-cell').evaluateAll(els => new Set(els.map(c => Math.round(c.getBoundingClientRect().y))).size)).toBe(2)
   await expect(cell(page, 1).locator('.np3-ss-stt')).toHaveText('卡上已有')
   await expect(cell(page, 4).locator('.np3-ss-th')).toHaveCSS('border-style', 'dashed')
-  await tileOf(page, '暖琥珀').click()
+  // 同上：np3fill 已把暖琥珀写上卡，入队断言改走未写入的清透肤色
+  await tileOf(page, '清透肤色').click()
   await expect(cell(page, 3)).toHaveClass(/new/)
   await expect(cell(page, 3).locator('.np3-ss-stt')).toHaveCSS('background-color', 'rgb(245, 184, 61)')
   await expect(cell(page, 3).locator('canvas')).toHaveCount(1)
