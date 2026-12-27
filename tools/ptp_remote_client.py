@@ -100,6 +100,22 @@ def extract_liveview_jpeg(data: bytes) -> bytes | None:
     return data[start : end + 2]
 
 
+def _compose_playback(rgba: bytes, planes: bytes) -> bytes:
+    """Decode full-range 4:2:2 with one Cb/Cr pair per two horizontal pixels."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return rgba
+
+    size = (UI_WIDTH, UI_HEIGHT)
+    pixels = bytearray(ui.PLANE_SIZE * 3)
+    pixels[0::3] = planes[: ui.PLANE_SIZE]
+    pixels[1::6] = pixels[4::6] = planes[ui.PLANE_SIZE :: 2]
+    pixels[2::6] = pixels[5::6] = planes[ui.PLANE_SIZE + 1 :: 2]
+    base = Image.frombytes('YCbCr', size, bytes(pixels)).convert('RGBA')
+    return Image.alpha_composite(base, Image.frombytes('RGBA', size, rgba)).tobytes()
+
+
 def encode_rgba_png(rgba: bytes, width: int = UI_WIDTH, height: int = UI_HEIGHT) -> bytes:
     """Encode packed RGBA8888 bytes into a valid PNG using Python stdlib only."""
     expected = width * height * 4
@@ -355,6 +371,7 @@ class RemoteSession:
         self._record_restore = None
         self._test_handles = None
         self._resume_after_playback = False
+        self._playback_active = False
 
     def _ensure_client_unlocked(self):
         if self._client is None:
@@ -395,6 +412,7 @@ class RemoteSession:
         self._remote_loaded = None
         self._test_handles = None
         self._resume_after_playback = False
+        self._playback_active = False
         self._record_restore = None
         if self._recording_active and self._client is not None:
             try:
@@ -488,12 +506,12 @@ class RemoteSession:
             out.extend(part)
         return bytes(out)
 
-    def capture_screen_png(self, *, probe_fast=False) -> tuple[bytes, int | None]:
+    def capture_screen_png(self, *, probe_fast=False, playback=False) -> tuple[bytes, int | None]:
         with self._lock:
 
             def _do():
-                if probe_fast or self._remote_loaded:
-                    frame = self._probe_frame_unlocked()
+                if probe_fast or self._remote_loaded or playback or self._playback_active:
+                    frame = self._probe_frame_unlocked(playback=playback or self._playback_active)
                     if frame is not None:
                         return frame, None
                     self._remote_loaded = None
@@ -691,10 +709,14 @@ class RemoteSession:
                 self.set_mode('body')
             if action_name != 'playback':
                 return self._send_key(action_name)
-            if self._resume_after_playback:
+            if self._playback_active:
                 result = self._send_key(action_name)
+                if result.get('duplicate'):
+                    return result
+                self._playback_active = False
                 time.sleep(0.6)
-                self.start_liveview()
+                if self._resume_after_playback:
+                    self.start_liveview()
                 return result
             resume = self._liveview_active
             if resume:
@@ -707,6 +729,11 @@ class RemoteSession:
                     # Allow the stock playback task to open the index before releasing control.
                     time.sleep(1.5)
                 # Restarting LiveView immediately dismisses the camera's playback index.
+                if result.get('duplicate'):
+                    if resume:
+                        self.start_liveview()
+                    return result
+                self._playback_active = True
                 self._resume_after_playback = resume
                 return result
             except Exception:
@@ -880,9 +907,16 @@ class RemoteSession:
                 time.sleep(1.0)
         raise RuntimeError(f'SoftReboot({delay_sec}) timed out waiting for camera reconnect: {last_err}')
 
-    def _probe_frame_unlocked(self):
+    def _probe_frame_unlocked(self, *, playback=False):
         # A full frame proves only screenshot support, not remote compatibility.
-        code, data = self._ensure_client_unlocked().read_data(ui.OP, ())
+        client = self._ensure_client_unlocked()
+        code, data = client.read_data(ui.OP, (ui.PLAYBACK,) if playback else ())
+        # Older bundles ignore the selector and return a regular RGBA frame.
+        if playback and code == px.OK and len(data) == 2 * ui.PLANE_SIZE:
+            code, overlay = client.read_data(ui.OP, ())
+            if code != px.OK or len(overlay) != UI_CANVAS_BYTES:
+                raise RuntimeError(f'Playback overlay failed ({code:#06x}, {len(overlay)} bytes)')
+            return _compose_playback(overlay, data)
         if code == 0x2005:  # OperationNotSupported
             return None
         if code != px.OK or len(data) != UI_CANVAS_BYTES:
@@ -970,6 +1004,7 @@ class RemoteSession:
                     raise RuntimeError(f'StartLiveView failed: {code:#06x}')
                 self._liveview_active = True
                 self._resume_after_playback = False
+                self._playback_active = False
                 return {'liveview': True, 'remote_mode': self._remote_mode_set}
 
             return self._run_io(_do)
@@ -979,6 +1014,7 @@ class RemoteSession:
             if self._recording_active:
                 raise RuntimeError('请先停止录像')
             self._resume_after_playback = False
+            self._playback_active = False
 
             def _do():
                 if self._client is not None:
@@ -998,7 +1034,7 @@ class RemoteSession:
 
     def capture_liveview_jpeg(self) -> bytes | None:
         with self._lock:
-            if self._resume_after_playback:
+            if self._playback_active:
                 return None
 
             def _do():

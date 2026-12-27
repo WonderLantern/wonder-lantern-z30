@@ -352,6 +352,7 @@ def make_handler(session: rc.RemoteSession, token: str):
                     return
                 try:
                     info = session.send_remote_action(action)
+                    info['liveview'] = session.liveview_active()
                 except Exception as exc:
                     self._send_json(500, {'error': str(exc)})
                     return
@@ -519,7 +520,9 @@ def main(argv=None):
     )
     p.add_argument('--http-port', type=int, default=8768, help='Local Web GUI port (default 8768)')
     p.add_argument('--no-browser', action='store_true', help='Do not open browser automatically')
-    p.add_argument('--screenshot', type=Path, help='One-shot UI screenshot to PNG file and exit')
+    shots = p.add_mutually_exclusive_group()
+    shots.add_argument('--playback-shot', type=Path, help='Capture the current playback index with UI, or UI alone')
+    shots.add_argument('--screenshot', type=Path, help='One-shot UI screenshot to PNG file and exit')
     p.add_argument('--log', action='store_true', help='Print A:\\Z30\\WL.LOG and exit')
     p.add_argument('--enable-remote', action='store_true', help='Reuse or hot-load the prepared TEST.PAT and exit')
     p.add_argument('--key', choices=sorted(rc.ACTION_META), help='Send one remote action (0x9FFC) and exit')
@@ -574,6 +577,7 @@ def main(argv=None):
         (
             a.mode,
             a.screenshot,
+            a.playback_shot,
             a.liveview_shot,
             a.thumb_latest,
             a.log,
@@ -608,11 +612,12 @@ def main(argv=None):
             a.script = f'{a.mode},{a.script}'
         elif a.mode:
             selected = session.set_mode(a.mode)
-        if a.screenshot:
-            png, ptr = session.capture_screen_png(probe_fast=True)
-            a.screenshot.write_bytes(png)
+        if a.screenshot or a.playback_shot:
+            output = a.screenshot or a.playback_shot
+            png, ptr = session.capture_screen_png(probe_fast=True, playback=bool(a.playback_shot))
+            output.write_bytes(png)
             source = 'UIFrame' if ptr is None else f'canvas {ptr:#010x}'
-            print(f'Saved {a.screenshot} ({len(png)} bytes, {source})')
+            print(f'Saved {output} ({len(png)} bytes, {source})')
             return
         if a.liveview_shot:
             print(json.dumps(session.capture_liveview_shot(a.liveview_shot), ensure_ascii=False, indent=2))

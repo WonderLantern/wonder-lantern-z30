@@ -115,6 +115,28 @@ class TestWebGui(unittest.TestCase):
         self.assertFalse(self.fake.uploads)
         self.assertEqual(self.fake.load_patch_calls, 0)
 
+    def test_web_and_cli_playback_overlay(self):
+        self.fake.loaded = True
+        self.fake.canvas = bytes([255, 255, 0, 255]) + bytes(rc.UI_CANVAS_BYTES - 4)
+        self.fake.playback_planes = bytes([128]) * (2 * rc.ui.PLANE_SIZE)
+        expected = rc.encode_rgba_png(bytes([255, 255, 0, 255]) + bytes([128, 128, 128, 255]) * (rc.ui.PLANE_SIZE - 1))
+        headers = {'X-Z30-Token': self.token, 'Content-Type': 'application/json'}
+        self.session.start_liveview()
+        with patch.object(rc.time, 'sleep'):
+            for live in (False, True):
+                status, _, data = self._req('POST', '/api/input', body=b'{"action":"playback"}', headers=headers)
+                self.assertEqual(status, 200)
+                self.assertIs(json.loads(data)['liveview'], live)
+                if not live:
+                    self.assertEqual(self._req('GET', '/api/frame.png', headers=headers)[2], expected)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rc, 'RemoteSession', return_value=self.session):
+            path = Path(tmp) / 'index.png'
+            with patch('sys.stdout', new_callable=io.StringIO):
+                rg.main(['--playback-shot', str(path)])
+            self.assertEqual(path.read_bytes(), expected)
+        self.assertFalse(self.fake.uploads)
+        self.assertEqual(self.fake.load_patch_calls, 0)
+
     def test_trust_prompt_uses_exception_type(self):
         headers = {'X-Z30-Token': self.token}
         self.session.reconnect = lambda: self.fake.name

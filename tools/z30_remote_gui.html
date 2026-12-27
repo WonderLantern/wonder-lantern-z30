@@ -945,7 +945,10 @@ async function sendKey(action) {
       body: JSON.stringify({action}),
     }, `${keyLabels[action] || action.toUpperCase()} · ${action}`);
     modeUi('body');
-    if (action === 'playback') liveviewOn = true;
+    if (action === 'playback') {
+      liveviewOn = data.liveview;
+      if (!liveviewOn) hideLayer($('lv'));
+    }
     if (data.duplicate) {
       setStatus(`重复序号已忽略 (${data.action})`, 'busy');
     } else {

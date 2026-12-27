@@ -27,7 +27,7 @@ from unicorn.arm_const import (
 from z30_extensions import card
 from z30_extensions.container import extract_eg
 from z30_extensions.features.card import debug_ptp as px, loader as cl
-from z30_extensions.features.research import ptp_remote as pr
+from z30_extensions.features.research import ptp_remote as pr, ptp_ui_frame as ui
 
 SOURCE = Path(os.environ['Z30_FIRMWARE']) if os.environ.get('Z30_FIRMWARE') else ROOT / 'Z_30_0120.bin'
 STOCK_DECODER = 0x102F0E38
@@ -156,6 +156,14 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
             elif address in (cl.CLOSE, cl.FD_CLOSE, px.CACHE_CLEAN):
                 uc.reg_write(UC_ARM_REG_R0, 0)
                 uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == px.DATA_CAPACITY:
+                uc.reg_write(UC_ARM_REG_R0, ui.SIZE)
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+            elif address == cl.MEMCPY:
+                dst = uc.reg_read(UC_ARM_REG_R0)
+                src = uc.reg_read(UC_ARM_REG_R1)
+                uc.mem_write(dst, bytes(uc.mem_read(src, uc.reg_read(UC_ARM_REG_R2))))
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
             elif address == px.DATA_BUFFER:
                 uc.reg_write(UC_ARM_REG_R0, DATA_BUF)
                 uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
@@ -259,6 +267,48 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         parsed = card.parse(self.blob)
         self.assertEqual(parsed.resident_id, 0x6926A9DF)
         self.assertEqual(len(parsed.edits), 0)
+
+    def test_playback_lcd_frame(self):
+        mu, env, base = self._make_emu()
+        for init in self.patch.init:
+            self.assertEqual(self._call(mu, base + init), 1)
+
+        def word(address):
+            return struct.unpack('<I', mu.mem_read(address, 4))[0]
+
+        handler = word(word(px.DEBUG_STATE_CELL) + px.S_EXT_HANDLER)
+        mu.mem_map(0x20144000, 4096)
+        mu.mem_map(0xC8040000, 0x180000)
+        mu.mem_map(0xD1000000, 0x180000)
+        mu.mem_map(0xEDA33000, 0xB0000)
+        mu.mem_write(ui.UI_CANVAS_PTR_ADDR, struct.pack('<I', 0xD1000000))
+        planes = b'Y' * ui.PLANE_SIZE + b'C' * ui.PLANE_SIZE
+        mu.mem_write(0xEDA33000, planes)
+
+        def reg(off, value):
+            mu.mem_write(ui.LCD_VIDEO + off, struct.pack('<I', value))
+
+        def frame(params=(ui.PLAYBACK,)):
+            return self._run_ptp(mu, env, handler, params, ui.OP)
+
+        for off, value in [
+            (0, 0x300100),
+            (4, 480 << 16 | 720),
+            (16, 0xEDA33000),
+            (32, 0xEDA87600),
+            (64, 720),
+            (80, 720),
+        ]:
+            reg(off, value)
+        self.assertEqual(frame(), (px.OK, planes))
+        self.assertEqual(frame(()), (px.OK, bytes(ui.SIZE)))
+        for off, value in [(0, 0x300104), (64, 768), (96, 3 << 8), (16, 0), (32, 0)]:
+            original = word(ui.LCD_VIDEO + off)
+            reg(off, value)
+            self.assertEqual(frame(), (px.OK, bytes(ui.SIZE)))
+            reg(off, original)
+        env['dev_present'] = False
+        self.assertEqual(frame()[0], px.GENERAL_ERROR)
 
     def test_install_and_chaining(self):
         prev_stub = 0xC8038000 | 1

@@ -49,6 +49,7 @@ class FakePtpClient:
         self.raise_on_chunk_at = None
         self.raise_exc_cls = OSError
         self.loaded = False
+        self.playback_planes = None
         self.load_patch_calls = 0
         self.load_patch_status = 1
         self.remote_calls = []
@@ -215,6 +216,8 @@ class FakePtpClient:
                 return rc.PTP_NOT_IN_LIVEVIEW, b''
             return px.OK, (b'\x00' * 0x180) + self.lv_jpeg
         if opcode == rc.ui.OP:
+            if self.loaded and params == (rc.ui.PLAYBACK,) and self.playback_planes is not None:
+                return px.OK, self.playback_planes
             return (px.OK, self.canvas) if self.loaded else (0x2005, b'')
         if opcode == px.OP_LOADPAT:
             self.loaded = self.load_patch_status == 1
@@ -662,6 +665,24 @@ class TestRemoteSession(unittest.TestCase):
         self.assertEqual(fake2.load_patch_calls, 2)
         self.assertEqual(fake2.reboot_calls, [8])
         self.assertEqual(len(fake2.remote_calls), 1)
+
+    def test_playback_script_without_liveview(self):
+        fake = FakePtpClient()
+        fake.loaded = True
+        fake.canvas = bytes(rc.UI_CANVAS_BYTES)
+        fake.playback_planes = bytes([128]) * (2 * rc.ui.PLANE_SIZE)
+        sess = rc.RemoteSession(client=fake)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rc.time, 'sleep'):
+            path = Path(tmp) / 'index.png'
+            rc.run_script(sess, f'playback,shot:{path},playback')
+            self.assertEqual(path.read_bytes(), rc.encode_rgba_png(bytes([128, 128, 128, 255]) * rc.ui.PLANE_SIZE))
+        self.assertFalse(fake.lv_started)
+        self.assertEqual(sess.capture_screen_png(probe_fast=True)[0], rc.encode_rgba_png(fake.canvas))
+        fake.playback_planes = None
+        self.assertEqual(sess.capture_screen_png(playback=True)[0], rc.encode_rgba_png(fake.canvas))
+        fake.playback_planes = b'short'
+        with self.assertRaisesRegex(RuntimeError, 'UI frame'):
+            sess.capture_screen_png(playback=True)
 
     def test_mode_restore_and_playback(self):
         fake = FakePtpClient()

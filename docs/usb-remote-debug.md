@@ -21,7 +21,8 @@ python tools/z30_remote_gui.py --script "enable,menu,wait:400,shot:artifacts/run
 
 | 要验证什么 | 使用哪种输出 | 可判断的内容 |
 | --- | --- | --- |
-| 菜单、选中项、回放索引 | `shot:路径.png` | 720×480 UI 层，透明区域不包含照片 |
+| 菜单、选中项 | `--screenshot 路径.png` | 720×480 UI 层 |
+| 四格回放 | 已在回放时用 `--playback-shot 路径.png`，或在脚本中用 `playback,wait:400,shot:路径.png` | 尝试叠加照片和 UI，返回 PNG 不代表已读到照片 |
 | 镜头取景 | `lv:路径.jpg` | 取景 JPEG，启动取景可能退出回放 |
 | 取景加菜单 | 网页「保存 PNG」 | 当前可见的取景与 UI 合成图 |
 | 最新成片 | `thumb:路径.jpg` 或 `pull:目录` | 最新文件的缩略图或原件，可能与回放选中项不同 |
@@ -46,7 +47,7 @@ python tools/z30_remote_gui.py --script "enable,menu,wait:400,shot:artifacts/run
 - **macOS（USB）**：基于原生 ImageCaptureCore 桥接（`tools/ptp_icc.py` + `tools/ptp_icc_bridge.m`，首次运行需已安装 Xcode Command Line Tools 的 `clang`）。
 - **Windows（USB）**：基于 Windows Portable Devices（`tools/z30_ptp_xfer.py` 中的 `WpdClient`，依赖 `comtypes`）。USB 网页请求在同一线程串行处理，以保持 COM 对象的线程归属。
 - **跨平台（Wi-Fi）**：通过尼康原厂 PTP/IP（TCP 15740 端口，`--ip <相机 IP>`）。
-- **Python 依赖**：Web 调试台与 PNG 编码仅使用 Python 标准库；动态构建 `TEST.PAT` 复用项目现有的 `keystone` 依赖。
+- **Python 依赖**：基础截图与 PNG 编码仅使用 Python 标准库。回放照片合成使用 Pillow（`python -m pip install Pillow`，项目 `verify` 依赖已包含），未安装时仅显示 UI。动态构建 `TEST.PAT` 复用项目现有的 `keystone` 依赖。
 
 ## 3. 相机与加载器要求
 
@@ -84,7 +85,7 @@ python tools/z30_remote_gui.py
 ### 模式切换与测试清理
 
 - 机身操控区可选「跟随机身」「照片」「视频」。切换时按需暂停取景，使用原厂 PTP 电脑控制模式（`0x90C2`）、应用模式（`0x9435`）和取景选择器（`0xD1A6`）。拍摄档临时覆盖期间机身 UI 可能变黑，取景 JPEG 仍可用。停止录像后恢复录制前的模式。使用菜单键或触屏前退回机身控制。
-- 回放时暂停取景流，保留机身回放 UI。再次按回放恢复之前的取景。回放 UI 只有框和编号时，可用「最近成片」查看最新文件的预览。结束调试请点击「断开连接」或正常退出 CLI。关闭浏览器标签不会主动断开共享服务。拔线或断电时无法保证恢复。
+- 网页点「回放」后暂停实时取景，尝试合成原厂四格照片和 UI。「保存 PNG」保存当前可见的合成图。再次按回放恢复此前的取景状态。结束调试请点击「断开连接」或正常退出 CLI。关闭浏览器标签不会主动断开共享服务。拔线或断电时无法保证恢复。
 - 普通拍摄保留文件。仅在独占相机、单张拍摄、无其他写卡任务时使用「测试后自动删除」（单次）或 CLI `--test-cleanup`（本次命令所有拍摄）。工具比较拍摄前后对象列表，只接受一个新媒体文件，读入内存校验长度和容器标记，再核对句柄与元数据，单文件删除并复查。超过 256 MiB、RAW+JPEG 多文件、身份不明或校验失败时不发删除命令。不要在测试中同时手动拍摄、换卡或让其他客户端写卡。文件检查不代替画质评估。需要保留样片分析时不启用清理。
 - `POST /api/mode` 使用 `X-Z30-Mode: body|photo|video`。拍照或开始录像时发送 `X-Z30-Test: cleanup` 才启用该次清理。与机身删除键独立，不接受外部指定删除句柄。
 
@@ -94,6 +95,7 @@ python tools/z30_remote_gui.py
 
 ```sh
 python tools/z30_remote_gui.py --screenshot /tmp/z30.png
+python tools/z30_remote_gui.py --playback-shot /tmp/z30_index.png
 python tools/z30_remote_gui.py --liveview-shot /tmp/z30_lv.jpg
 python tools/z30_remote_gui.py --thumb-latest /tmp/z30_thumb.jpg
 python tools/z30_remote_gui.py --log
@@ -120,6 +122,12 @@ python tools/z30_remote_gui.py --script \
 `--mode` 仅在本次进程中生效。清理模式不能与 `pull:` 或 `thumb:` 混用，以免误读旧文件。
 
 支持的步骤：`body`、`photo`、`video`、`enable`、`up`、`down`、`left`、`right`、`ok`、`back`、`menu`、`main_left`、`main_right`、`sub_left`、`sub_right`、`disp`、`playback`、`delete`、`zoom_in`、`zoom_out`、`ae_l`、`iso`（或 `key:<动作>`）、`capture`、`af_capture`、`record:<秒>`、`lv:<文件路径>`、`thumb:<文件路径>`、`pull:<目录>`、`wait:<毫秒>`（`0..30000`）、`tap:x:y`（左上角为原点，x 为 0–719，y 为 0–479）、`reboot` / `reboot:<秒>`（`8..30`，默认 `8`，自动等待重连）、`shot:<文件路径>`、`log`。
+
+### 回放截图的工作方式
+
+- `--playback-shot` 只读当前画面，不发送按键、启动取景或加载补丁。网页和批处理按本会话的回放键跟踪状态，无法感知所有实体按键。用实体键进入回放后可单独使用该命令。拍摄界面下不要用它替代实时取景。
+- 新版开发包保留 `0x9FFD()` 的 RGBA 接口，增加 `0x9FFD(2)`。仅在 LCD 当前显示槽满足格式 `0x300100`、720×480、两平面行距均为 720、Y 与交错色度连续且位于显示内存池时，复制 691200 字节。复制后复查显示槽和指针，变化时返回普通 UI。电脑按全范围 YCbCr 4:2:2 解码，再读取 UI 并按透明度叠加。
+- 旧版 ABI 1 包会忽略选择参数，仍返回 UI。要看到照片需从本版源码重建开发卡的 `TEST.PAT` 并重启相机和服务，加载器和正式 `WL.PATCH` 无需更新。只有编号和选框时先检查开发包、Pillow 和显示格式，不能据此判定照片损坏。两层分时采集，快速翻页后应等画面稳定再比对。
 
 ## 7. 临时模块生命周期（`TEST.PAT`）
 
@@ -165,8 +173,8 @@ python tools/run_tests.py test_ptp_icc test_ptp_remote test_ptp_remote_client te
 
 ## 10. 已知限制
 
-- macOS USB 实测进入回放索引后，照片编号和选框可见，四个缩略图中心的 UI 像素均为全透明。工具暂停取景后没有采集机身回放照片层，因此网页可能显示黑底。不能据此判断卡上无照片、文件损坏或回放失败。视频档也可能因机身状态返回 `0xA004`。按键入队不代表相机已切换页面。
+- macOS USB 实验包在静态四格回放下连续两次读到相同照片层，集成代码使用采集数据离线合成的像素与实验结果一致。集成包尚未重新上机验证。单图、放大、视频回放、连续翻页和不同色彩空间的准确性未验证。视频档也可能因机身状态返回 `0xA004`。按键入队不代表相机已切换页面。
 
 - UI 画布（`0xC18200BC`）仅包含 720×480 菜单与叠加层；完整取景画面需配合原厂 `0x9201`/`0x9203` 实时取景图层叠加显示。
 - 推送新的 `WL.PATCH` 后需重启相机生效（可通过 `0x9FF0` 软重启自动完成，约 19 秒恢复连接，或手动开关机）。
-- 网页「保存 PNG」将当前实时取景和 UI 图层合成为 720×480 的 PNG；CLI 下 `--screenshot` / `shot:` 抓取 UI 图层，`--liveview-shot` / `lv:` 抓取实时取景器 JPEG，`--thumb-latest` / `thumb:` 抓取最新成片缩略图。触控支持单击，不支持滑动。触控坐标不受实体按键白名单限制，请先核对当前画面再点击。
+- 网页「保存 PNG」将当前实时取景和 UI 图层合成为 720×480 的 PNG；CLI 下 `--screenshot` 抓取 UI 图层，`shot:` 在脚本进入回放后尝试合成照片，`--liveview-shot` / `lv:` 抓取实时取景器 JPEG，`--thumb-latest` / `thumb:` 抓取最新成片缩略图。触控支持单击，不支持滑动。触控坐标不受实体按键白名单限制，请先核对当前画面再点击。
