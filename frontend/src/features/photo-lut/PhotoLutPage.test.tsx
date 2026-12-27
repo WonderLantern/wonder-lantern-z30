@@ -826,7 +826,7 @@ test('选中后：缩略图角标与槽位架都显示绑定的槽位号与名�
 
 /* ---------- 列表「已写入」徽标 ---------- */
 
-test('已写入徽标：卡上 title 匹配的预设亮徽标且不可入队', async () => {
+test('已写入徽标：卡上 title 匹配的预设亮槽位号角标 + 已写入 tag + 绿边框，且不可入队', async () => {
   const bridge = seedLut();
   // mock 类型收窄为 ApiReply（本文件既有约定：okCard 的 unknown 指派是基线债务，新用例不再新增）
   bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
@@ -836,11 +836,14 @@ test('已写入徽标：卡上 title 匹配的预设亮徽标且不可入队', a
   );
   render(<PhotoLutPage bridge={bridge} />);
   const btn = (await screen.findByText('预设1')).closest('button') as HTMLElement;
-  await waitFor(() => expect(btn.querySelector('.lut-badge.written')).not.toBeNull());
-  expect(btn.querySelector('.lut-badge.written')?.textContent).toBe('已写入 LUT02');
+  await waitFor(() => expect(btn.querySelector('.lut-wtag')).not.toBeNull());
+  expect(btn.querySelector('.lut-badge')?.textContent).toBe('02');
+  expect(btn.querySelector('.lut-badge')?.getAttribute('title')).toBe('已写入 LUT02');
+  expect(btn.querySelector('.lut-wtag')?.textContent).toBe('已写入');
   fireEvent.click(btn); // 已写入：不入队
-  expect(screen.getByText('预设1').closest('button')?.className).not.toContain('on');
-  expect(screen.getByText('预设1').closest('button')?.querySelector('.lut-badge')?.className).toContain('written');
+  const tile = screen.getByText('预设1').closest('button') as HTMLElement;
+  expect(tile.className).not.toContain('on');
+  expect(tile.className).toContain('written');
   // 对照：未写入的预设2 照常入队（slot2 被占 → 首个空闲槽 = 1）
   fireEvent.click(screen.getByText('预设2'));
   await waitFor(() =>

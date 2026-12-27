@@ -215,15 +215,19 @@ test('卡上已有槽位自动跳过：B01 已有 → 新选落 B02', async () =
   expect(screen.getByText(foot(1, 'B02'))).toBeTruthy();
 });
 
-test('已写入徽标：np3 槽位 title 匹配的配方亮徽标且不可入队', async () => {
+test('已写入徽标：np3 槽位 title 匹配的配方亮槽位号角标 + 已写入 tag + 绿边框，且不可入队', async () => {
   const bridge = seedNp3();
   await renderNp3(bridge, m => (m === 'inspect_np3_slots' ? okSlots([{ slot: 1, exists: true, title: 'Filmic' }]) : null));
   const btn = screen.getByText('经典胶片').closest('button') as HTMLElement;
-  await waitFor(() => expect(btn.querySelector('.np3-badge.written')).not.toBeNull());
-  expect(btn.querySelector('.np3-badge.written')?.textContent).toBe('已写入 B01');
+  await waitFor(() => expect(btn.querySelector('.np3-wtag')).not.toBeNull());
+  expect(btn.querySelector('.np3-badge')?.textContent).toBe('01');
+  expect(btn.querySelector('.np3-badge')?.getAttribute('title')).toBe('已写入 B01');
+  expect(btn.querySelector('.np3-wtag')?.textContent).toBe('已写入');
   fireEvent.click(btn); // 已写入：不入队
-  expect(screen.getByText('经典胶片').closest('button')?.querySelector('.np3-badge.written')?.textContent).toBe('已写入 B01');
-  expect(screen.getByText('经典胶片').closest('button')?.className).not.toContain('on');
+  const tile = screen.getByText('经典胶片').closest('button') as HTMLElement;
+  expect(tile.querySelector('.np3-badge')?.textContent).toBe('01');
+  expect(tile.className).not.toContain('on');
+  expect(tile.className).toContain('written');
   // 对照：未写入配方照常入队
   fireEvent.click(screen.getByText('活力胶片'));
   await waitFor(() =>

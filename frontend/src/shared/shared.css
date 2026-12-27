@@ -403,17 +403,25 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .lut-page .lut-tile { position: relative; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; color: inherit; min-width: 0; }
 .np3-page .np3-th,
 .lut-page .lut-th { display: block; width: 100%; aspect-ratio: 3 / 2; box-sizing: border-box; border-radius: 8px; border: 2px solid transparent; box-shadow: inset 0 0 0 1px var(--glass-hairline); background: var(--elev); overflow: hidden; transition: border-color var(--dur-fast) var(--ease-out); }
-/* 瓦片悬浮描边：未选中未聚焦时边框加深（选中琥珀/预览焦点蓝的描边优先，顺序无关用 :not） */
-.np3-page .np3-tile:not(.on):not(.np3-focus):hover .np3-th,
-.lut-page .lut-tile:not(.on):not(.lut-focus):hover .lut-th { border-color: var(--ink-3); }
+/* 瓦片悬浮描边：未选中未聚焦时边框加深（选中琥珀/已写入绿/预览焦点蓝的描边优先，顺序无关用 :not） */
+.np3-page .np3-tile:not(.on):not(.np3-focus):not(.written):hover .np3-th,
+.lut-page .lut-tile:not(.on):not(.lut-focus):not(.written):hover .lut-th { border-color: var(--ink-3); }
 .np3-page .np3-th > canvas,
 .lut-page .lut-th > canvas { display: block; width: 100%; height: 100%; border-radius: 5px; }
+/* 勾选 = 琥珀描边 */
 .np3-page .np3-tile.on .np3-th,
 .lut-page .lut-tile.on .lut-th { border-color: var(--accent); }
-/* 目检五轮：右键预览焦点 = 蓝色描边（--focus token），与左键选中的琥珀描边区分；
-   两态并存（选中的瓦片上右键预览）时 :not(.on) 让琥珀优先 */
-.np3-page .np3-tile.np3-focus:not(.on) .np3-th,
-.lut-page .lut-tile.lut-focus:not(.on) .lut-th { border-color: var(--focus); }
+/* 已写入瓦片 = 绿描边（--ok-tag，与右上角「已写入」tag / 左上角绿角标同色）；
+   与勾选琥珀互斥——已写入的进不了队列，两态不会同时出现 */
+.np3-page .np3-tile.written .np3-th,
+.lut-page .lut-tile.written .lut-th { border-color: var(--ok-tag); }
+/* 已写入瓦片的槽位号角标同绿底（与「已写入」tag 同色系） */
+.np3-page .np3-tile.written .np3-badge,
+.lut-page .lut-tile.written .lut-badge { background: var(--ok-tag); }
+/* 右键预览焦点 = 蓝色描边，优先级最高（2026-12-28 用户裁定：蓝覆盖勾选琥珀与
+   已写入绿）；三条规则等特异性，本条源顺序置末即胜出 */
+.np3-page .np3-tile.np3-focus .np3-th,
+.lut-page .lut-tile.lut-focus .lut-th { border-color: var(--focus); }
 .np3-page .np3-tn,
 .lut-page .lut-tn { display: block; font-size: 11px; line-height: 1.3; margin-top: 4px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 名称行下的第二行（云创页 = 创作者；照片 LUT 页 = 写进相机的名字）：小一号、更淡；
@@ -422,10 +430,11 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .lut-page .lut-ts { display: block; font-size: 10px; line-height: 1.3; margin-top: 2px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np3-page .np3-badge,
 .lut-page .lut-badge { position: absolute; top: 4px; left: 4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: 11px; font-weight: 700; line-height: 18px; font-style: normal; text-align: center; }
-/* 「已写入」徽标（绿 = 在卡上，与槽位架卡上已有标签同色系）；离散多槽文案可能
-   很长，限宽截断加省略号，完整槽位列表在 title 悬浮里。 */
-.np3-page .np3-badge.written,
-.lut-page .lut-badge.written { background: var(--ok-soft); color: var(--ok); max-width: calc(100% - 8px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 已写入瓦片右上角的「已写入」小 tag：实底 + 深字，与「新写入」琥珀 tag 同构，
+   色相取 Element success 绿（--ok-tag，亮 #67c23a / 暗 #529b2f，2026-12-28 用户
+   裁定）；悬浮提示带完整槽位列表。 */
+.np3-page .np3-wtag,
+.lut-page .lut-wtag { position: absolute; top: 4px; right: 4px; height: 18px; padding: 0 6px; border-radius: 999px; background: var(--ok-tag); color: var(--accent-ink); font-size: 9.5px; font-weight: 700; line-height: 18px; font-style: normal; white-space: nowrap; }
 .np3-page .np3-foot,
 .lut-page .lut-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-2); }
 
@@ -541,8 +550,10 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .lut-page .ss-num { position: absolute; left: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: rgba(23, 23, 23, 0.62); color: #fff; font: 700 10px/1.5 ui-monospace, Consolas, monospace; font-style: normal; }
 .np3-page .np3-ss-cell.empty .np3-ss-num,
 .lut-page .ss-cell.empty .ss-num { background: var(--hairline); color: var(--ink-2); }
+/* 「卡上已有」chip：实底 + 深字，与「新写入」chip 同构，色相取 Element success
+   绿（--ok-tag，与列表「已写入」tag 同源） */
 .np3-page .np3-ss-stt,
-.lut-page .ss-stt { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: var(--ok-soft); color: var(--ok); font-size: 9.5px; line-height: 1.5; font-style: normal; white-space: nowrap; }
+.lut-page .ss-stt { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: var(--ok-tag); color: var(--accent-ink); font-size: 9.5px; line-height: 1.5; font-style: normal; white-space: nowrap; }
 .np3-page .np3-ss-cell.new .np3-ss-stt,
 .lut-page .ss-cell.new .ss-stt { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
 .np3-page .np3-ss-name,

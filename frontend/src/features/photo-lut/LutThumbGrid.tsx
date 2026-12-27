@@ -77,13 +77,14 @@ function LutTile(props: LutTileProps): JSX.Element {
   }, [props.thumb]);
   const picked = props.slot >= 0;
   const written = props.written;
+  // 悬浮提示带完整槽位列表（多槽时左上角只放首个槽位号，不占瓦片地方）
   const writtenText = written.length
     ? `${t('lut_written_badge')} ${foldSlots(written, props.lang, props.ns === 'np3' ? 'B' : 'LUT')}`
     : '';
   return (
     <button
       type="button"
-      className={skinCls(props.ns, `lut-tile${picked ? ' on' : ''}${props.focused ? ' lut-focus' : ''}`)}
+      className={skinCls(props.ns, `lut-tile${picked ? ' on' : ''}${props.focused ? ' lut-focus' : ''}${written.length ? ' written' : ''}`)}
       onClick={() => {
         props.onFocus(props.p.id);
         // 已写入的滤镜不可再入队（防重复勾选/写入）：左键只切预览焦点
@@ -98,11 +99,14 @@ function LutTile(props: LutTileProps): JSX.Element {
       <span className={skinCls(props.ns, 'lut-th')}>
         {props.thumb ? <canvas ref={cvRef} width={props.thumb.w} height={props.thumb.h} /> : null}
       </span>
-      {/* 已写入徽标与队列角标同位互斥（已写入的进不了队列），written 优先 */}
+      {/* 已写入瓦片与队列角标同位互斥（已写入的进不了队列）：左上角 = 槽位号数字
+          （与勾选角标同款；多槽只放首个，完整列表在悬浮提示），右上角 = 「已写入」
+          绿 tag + 绿色高亮边框（written 类）。written 优先于队列角标。 */}
       {written.length > 0 ? (
-        <i className={skinCls(props.ns, 'lut-badge written')} title={writtenText}>
-          {writtenText}
-        </i>
+        <>
+          <i className={skinCls(props.ns, 'lut-badge')} title={writtenText}>{pad2(written[0])}</i>
+          <i className={skinCls(props.ns, 'lut-wtag')} title={writtenText}>{t('lut_written_badge')}</i>
+        </>
       ) : picked ? (
         <i className={skinCls(props.ns, 'lut-badge')}>{pad2(props.slot)}</i>
       ) : null}

@@ -81,8 +81,8 @@ test('交互反馈层（2026-12-25 动效轮）：按钮 hover/按压、瓦片�
   // 档位悬浮字色加深；pv 深色卡内走 pv 皮肤（白系）
   expect(css).toMatch(/\.seg:hover\s*\{[^}]*color:\s*var\(--ink\)/s);
   expect(css).toMatch(/\.lut-page \.panel\.pv \.seg:hover\s*\{[^}]*color:\s*var\(--pv-ink\)/s);
-  // 瓦片悬浮描边：未选中未聚焦才生效（:not 顺序无关，不覆盖琥珀/蓝描边）
-  expect(css).toMatch(/\.lut-page \.lut-tile:not\(\.on\):not\(\.lut-focus\):hover \.lut-th\s*\{[^}]*border-color:\s*var\(--ink-3\)/s);
+  // 瓦片悬浮描边：未选中未聚焦未已写入才生效（:not 顺序无关，不覆盖琥珀/绿/蓝描边）
+  expect(css).toMatch(/\.lut-page \.lut-tile:not\(\.on\):not\(\.lut-focus\):not\(\.written\):hover \.lut-th\s*\{[^}]*border-color:\s*var\(--ink-3\)/s);
   // 页面切换入场：display 切换重启动画
   expect(css).toMatch(/\.page-slot:not\(\[hidden\]\)\s*\{[^}]*animation:\s*page-in/s);
   // 滑动选中层（2026-12-25）：页签胶囊与档位底色都在滑块层上滑动；按钮自身透明
@@ -211,9 +211,10 @@ test('LUT 左栏皮肤：面板/缩略图瓦片选中态/主按钮/工具类', (
   // 缩略图瓦片选中态：3:2 底板 + 2px 边框（原型 .wl-tile/.wl-th 值）
   expect(css).toMatch(/\.lut-page \.lut-th\s*\{[^}]*aspect-ratio:\s*3\s*\/\s*2/s);
   expect(css).toMatch(/\.lut-page \.lut-tile\.on \.lut-th\s*\{[^}]*border-color:\s*var\(--accent\)/s);
-  // 目检五轮：右键预览焦点 = 蓝色描边（--focus），与左键选中的琥珀色区分；
-  // 同时选中的瓦片仍以琥珀优先（:not(.on) 排除）
-  expect(css).toMatch(/\.lut-page \.lut-tile\.lut-focus:not\(\.on\) \.lut-th\s*\{[^}]*border-color:\s*var\(--focus\)/s);
+  // 已写入瓦片 = 绿描边（--ok-tag，与右上角「已写入」tag 同色）
+  expect(css).toMatch(/\.lut-page \.lut-tile\.written \.lut-th\s*\{[^}]*border-color:\s*var\(--ok-tag\)/s);
+  // 右键预览焦点 = 蓝色描边，优先级最高（2026-12-28 用户裁定：覆盖勾选琥珀与已写入绿）
+  expect(css).toMatch(/\.lut-page \.lut-tile\.lut-focus \.lut-th\s*\{[^}]*border-color:\s*var\(--focus\)/s);
   expect(css).toMatch(/\.lut-page \.go\s*\{[^}]*background:\s*var\(--accent\)/s);
   expect(css).toMatch(/\.lut-page \.go:hover\s*\{[^}]*background:\s*var\(--amber-press\)/s);
   // 云创页的旧槽位网格规则已随其重构退役（全局 .btn 不被误改）

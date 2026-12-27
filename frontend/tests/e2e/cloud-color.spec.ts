@@ -132,8 +132,10 @@ test('槽位架 2 行 × 8 与三态皮肤；预览卡没有强度行', async ({
   expect(await tracks(page, '.np3-ss-rack')).toBe(8)
   expect(await page.locator('.np3-ss-cell').evaluateAll(els => new Set(els.map(c => Math.round(c.getBoundingClientRect().y))).size)).toBe(2)
   await expect(cell(page, 1).locator('.np3-ss-stt')).toHaveText('卡上已有')
-  // 列表「已写入」徽标单行截断：多槽长文案靠省略号收窄（评审 Important：缺 nowrap 会折行硬切）
-  await expect(tileOf(page, '暖琥珀').locator('.np3-badge.written')).toHaveCSS('white-space', 'nowrap')
+  // 列表已写入瓦片：右上角「已写入」tag + 同色绿描边（np3fill 已把暖琥珀写上卡）
+  await expect(tileOf(page, '暖琥珀').locator('.np3-wtag')).toHaveText('已写入')
+  await expect(tileOf(page, '暖琥珀')).toHaveClass(/written/)
+  await expect(tileOf(page, '暖琥珀').locator('.np3-th')).toHaveCSS('border-color', 'rgb(103, 194, 58)')
   await expect(cell(page, 4).locator('.np3-ss-th')).toHaveCSS('border-style', 'dashed')
   // 同上：np3fill 已把暖琥珀写上卡，入队断言改走未写入的清透肤色
   await tileOf(page, '清透肤色').click()

@@ -20,6 +20,7 @@
   --amber-press: #e2a21f;
   --ok: #2aa25f;
   --ok-soft: rgba(42, 162, 95, 0.12);
+  --ok-tag: #67c23a;
   --bad: #e05252;
   --focus: #3d7dc8;
 
@@ -59,6 +60,7 @@
     --amber-press: #f5b83d;
     --ok: #3ccf7a;
     --ok-soft: rgba(60, 207, 122, 0.16);
+    --ok-tag: #529b2f;
     --bad: #ff7b7b;
     --focus: #6aa9e9;
   }
@@ -84,6 +86,7 @@
   --amber-press: #f5b83d;
   --ok: #3ccf7a;
   --ok-soft: rgba(60, 207, 122, 0.16);
+  --ok-tag: #529b2f;
   --bad: #ff7b7b;
   --focus: #6aa9e9;
 }
