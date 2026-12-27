@@ -39,8 +39,9 @@ import type { PixSrc } from '../preview/pv';
 import { Np3FileList } from './Np3FileList';
 import { cardSigOf, fileDisplayName, mergeChosenFiles, type Np3File } from './cloudState';
 
-/** 一次写入循环的收尾状态（旧 np3Result）。 */
+/** 写入或删除槽位后的结果。 */
 interface Np3Result {
+  deleteFailed?: boolean;
   folder: string;
   written: string[];
   errors: string[];
@@ -273,7 +274,8 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
     } else if (rec && rec.status === 'access') {
       setAccess(r);
     } else {
-      setResult({ folder, written: [], errors: [msgOf(r)] });
+      const detail = rec?.key === 'failed' || rec?.key === 'np3_failed' ? rec.detail : null;
+      setResult({ folder, deleteFailed: true, written: [], errors: [typeof detail === 'string' && detail ? detail : msgOf(r)] });
     }
   };
   // 预览：全部可预览项（内置配方 + 已选 .NP3 文件）；网格按 file 引用逐项取回
@@ -573,7 +575,7 @@ export function CloudColorPage(props: { bridge: BuilderBridge }): JSX.Element {
       {result ? (
         !result.written.length && result.errors.length ? (
           <div className="result bad">
-            <h3>✗ {t('failed_t')}</h3>
+            <h3>✗ {t(result.deleteFailed ? 'np3_delete_failed' : 'failed_t')}</h3>
             {result.errors.map((e, i) => <div key={i}>{e}</div>)}
           </div>
         ) : (

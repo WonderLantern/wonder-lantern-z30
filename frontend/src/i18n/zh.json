@@ -175,6 +175,7 @@
   "np3_pick": "选择 .NP3 文件…",
   "np3_title_ph": "名称（ASCII，最多 31 字符）",
   "np3_remove": "移除",
+  "np3_delete_failed": "云创色彩删除失败",
   "np3_delete_title": "删除槽位",
   "np3_go": "写入云创色彩",
   "np3_converting": "转换中…",

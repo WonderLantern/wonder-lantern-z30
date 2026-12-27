@@ -915,7 +915,7 @@ test('删除的 access 与普通失败：分别进授权提示与失败面板；
     if (method === 'delete_cloud_np3_slot') {
       delCount += 1;
       if (delCount === 1) return { ok: false, status: 'access', key: 'card_access' };
-      return { ok: false, error: 'locked' };
+      return { ok: false, key: 'failed', detail: 'locked' };
     }
     return null;
   });
@@ -929,7 +929,7 @@ test('删除的 access 与普通失败：分别进授权提示与失败面板；
   fireEvent.click(screen.getByText('允许访问…'));
   await waitFor(() => expect(screen.getAllByRole('button', { name: '删除槽位' }).length).toBe(2));
   fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
-  await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('✗ 云创色彩删除失败')).toBeTruthy());
   expect(screen.getByText('locked')).toBeTruthy();
   // 删除方法不可用时删除入口整体消失
   view.unmount();

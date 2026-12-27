@@ -175,6 +175,7 @@
   "np3_pick": "Choose .NP3 files…",
   "np3_title_ph": "Name (ASCII, max 31)",
   "np3_remove": "Remove",
+  "np3_delete_failed": "Failed to delete Cloud Color preset",
   "np3_delete_title": "Delete slot",
   "np3_go": "Write Cloud Color",
   "np3_converting": "Converting…",

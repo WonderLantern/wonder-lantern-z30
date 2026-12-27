@@ -771,7 +771,7 @@ class Api:
             if not 1 <= idx <= 16:
                 raise ValueError(f'Invalid NP3 slot: {slot}')
         except (TypeError, ValueError) as error:
-            return dict(ok=False, key='np3_failed', detail=str(error))
+            return dict(ok=False, key='failed', detail=str(error))
         root = Path(folder) / card.NP3_DIR
         names = [card.np3_slot_filename(idx)]
         if idx <= 9:
@@ -780,14 +780,15 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy', np3_slots=[])
         try:
+            # A failed thumbnail removal must not expose a legacy recipe to a retry.
+            png_path.unlink(missing_ok=True)
             for name in names:
                 p = root / name
                 if p.is_file():
                     p.unlink()
                     break
-            png_path.unlink(missing_ok=True)
         except OSError as error:
-            return dict(ok=False, key='np3_failed', detail=str(error))
+            return dict(ok=False, key='failed', detail=str(error))
         finally:
             self._busy.release()
         return dict(ok=True, np3_slots=card.inspect_np3_slots(Path(folder)))
