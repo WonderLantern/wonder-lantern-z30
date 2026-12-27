@@ -159,6 +159,7 @@ function gridProps(): LutThumbGridProps {
   return {
     luts: GRID_ITEMS,
     slotOf: (): number => -1,
+    writtenOf: (): number[] => [],
     focusId: '',
     query: '',
     canThumb: false,
