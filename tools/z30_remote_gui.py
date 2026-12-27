@@ -108,8 +108,36 @@ def make_handler(session: rc.RemoteSession, token: str):
                         'transport': session.transport_name(),
                         'auto_load': session.prepared_test_pat or session.trusted_resident is not None,
                         'liveview': session.liveview_active(),
+                        'recording': session.recording_active(),
                     },
                 )
+                return
+
+            if parsed.path == '/api/media/latest':
+                if not self._require_token(allow_query=True, query=parsed.query):
+                    return
+                try:
+                    items = session.pull_latest_media(None, count=1)
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                item = items[0]
+                blob = item['data']
+                fname = item['filename']
+                ext = Path(fname).suffix.lower()
+                ctype = {
+                    '.jpg': 'image/jpeg',
+                    '.jpeg': 'image/jpeg',
+                    '.mov': 'video/quicktime',
+                    '.mp4': 'video/mp4',
+                }.get(ext, 'application/octet-stream')
+                self.send_response(200)
+                self.send_header('Content-Type', ctype)
+                self.send_header('Content-Length', str(len(blob)))
+                self.send_header('Content-Disposition', f'attachment; filename="{fname}"')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                self.wfile.write(blob)
                 return
 
             if parsed.path == '/api/liveview.jpg':
@@ -360,6 +388,43 @@ def make_handler(session: rc.RemoteSession, token: str):
                 self._send_json(200, info)
                 return
 
+            if parsed.path == '/api/capture':
+                af = False
+                length_hdr = self.headers.get('Content-Length')
+                if length_hdr:
+                    try:
+                        length = int(length_hdr)
+                    except ValueError:
+                        self._send_json(400, {'error': 'Invalid Content-Length'})
+                        return
+                    if 0 < length <= 4096:
+                        try:
+                            body = json.loads(_read_exact_body(self.rfile, length).decode('utf-8'))
+                            af = bool(body.get('af', False))
+                        except Exception as exc:
+                            self._send_json(400, {'error': f'Invalid JSON payload: {exc}'})
+                            return
+                try:
+                    info = session.capture_photo(af=af)
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
+                return
+
+            if parsed.path == '/api/record':
+                action = self.headers.get('X-Z30-Record')
+                if action not in ('start', 'stop'):
+                    self._send_json(400, {'error': 'Expected start or stop'})
+                    return
+                try:
+                    info = session.start_recording() if action == 'start' else session.stop_recording()
+                except Exception as exc:
+                    self._send_json(500, {'error': str(exc)})
+                    return
+                self._send_json(200, info)
+                return
+
             self._send_json(404, {'error': 'Not found'})
 
     return Handler
@@ -406,6 +471,16 @@ def main(argv=None):
     p.add_argument('--enable-remote', action='store_true', help='Reuse or hot-load the prepared TEST.PAT and exit')
     p.add_argument('--key', choices=sorted(rc.ACTION_META), help='Send one remote action (0x9FFC) and exit')
     p.add_argument(
+        '--capture', action='store_true', help='Trigger stock PTP photo capture to SD card (0x9207) and exit'
+    )
+    p.add_argument('--af', action='store_true', help='Use AF+Capture (0x9205) with --capture')
+    p.add_argument(
+        '--record', type=float, metavar='SECONDS', help='Record movie to SD card for SECONDS (0x920A/0x920B) and exit'
+    )
+    p.add_argument(
+        '--pull-latest', type=Path, metavar='DIR', help='Download the latest photo/video from SD card into DIR and exit'
+    )
+    p.add_argument(
         '--reboot',
         action='store_true',
         help='Trigger a clean soft reboot (0x9FF0), wait for reconnect, and print new WL.LOG',
@@ -426,7 +501,20 @@ def main(argv=None):
         p.error('--chunk must be a positive integer')
 
     prewarmer = None
-    is_web_gui = not any((a.screenshot, a.log, a.enable_remote, a.key, a.reboot, a.script, a.probe_input))
+    is_web_gui = not any(
+        (
+            a.screenshot,
+            a.log,
+            a.enable_remote,
+            a.key,
+            a.capture,
+            a.record is not None,
+            a.pull_latest,
+            a.reboot,
+            a.script,
+            a.probe_input,
+        )
+    )
     if is_web_gui and sys.platform == 'darwin' and not a.ip:
         import ptp_icc
 
@@ -458,6 +546,15 @@ def main(argv=None):
             return
         if a.key:
             print(json.dumps(session.send_remote_action(a.key), ensure_ascii=False))
+            return
+        if a.capture:
+            print(json.dumps(session.capture_photo(af=a.af), ensure_ascii=False))
+            return
+        if a.record is not None:
+            print(json.dumps(session.record_movie(a.record), ensure_ascii=False))
+            return
+        if a.pull_latest:
+            print(json.dumps(session.pull_latest_media(a.pull_latest, count=1), ensure_ascii=False, indent=2))
             return
         if a.reboot:
             session.enable_remote()

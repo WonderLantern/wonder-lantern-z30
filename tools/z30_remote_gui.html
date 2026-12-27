@@ -160,22 +160,51 @@
   .switch input { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; }
 
   .dpad-wrap {
-    display: flex; flex-direction: column; align-items: center; gap: 12px;
-    padding: 8px 0 4px;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    padding: 4px 0 2px;
   }
+  .top-deck {
+    display: grid; grid-template-columns: 1.2fr 1.1fr .8fr; gap: 8px; width: 100%;
+    padding: 9px; background: #101319; border: 1px solid var(--border); border-radius: 14px;
+  }
+  .btn-shutter {
+    background: linear-gradient(180deg, #f3f6fb, #cfd6e3);
+    color: #11151d; border-color: rgba(255,255,255,.45); font-weight: 700;
+  }
+  .btn-shutter:hover:not(:disabled) { background: #ffffff; border-color: #ffffff; }
+  .btn-rec {
+    background: #1d1518; color: #f6b6bc; border-color: rgba(242,109,109,.35); font-weight: 600;
+  }
+  .btn-rec .rec-dot {
+    width: 9px; height: 9px; border-radius: 50%; background: #e53935; display: inline-block;
+  }
+  .btn-rec:hover:not(:disabled) { background: #2b181d; border-color: rgba(242,109,109,.65); }
+  .btn-rec.recording {
+    background: rgba(229,57,53,.22); color: #ff8a8a; border-color: #e53935;
+    animation: rec-pulse 1.1s ease-in-out infinite;
+  }
+  @keyframes rec-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(229,57,53,.45); } 50% { box-shadow: 0 0 0 6px rgba(229,57,53,0); } }
+  .rear-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; width: 100%; }
+  .rear-mid {
+    display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center;
+    width: 100%; justify-items: center;
+  }
+  .zoom-col { display: flex; flex-direction: column; gap: 8px; width: 52px; }
+  .zoom-col button { height: 52px; padding: 0; font-size: 16px; font-weight: 600; }
+  button.danger-soft { color: #f39a9a; border-color: rgba(242,109,109,.28); }
+  button.danger-soft:hover:not(:disabled) { background: rgba(242,109,109,.14); border-color: rgba(242,109,109,.55); color: #ffd4d4; }
   .dpad {
-    display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 52px);
-    gap: 7px; padding: 10px;
+    display: grid; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 48px);
+    gap: 6px; padding: 9px;
     background: #101319; border: 1px solid var(--border); border-radius: 22px;
   }
-  .dpad button { border-radius: 12px; font-size: 16px; padding: 0; }
+  .dpad button { border-radius: 12px; font-size: 15px; padding: 0; }
   .dpad button.ok-btn {
     border-radius: 50%; font-size: 13px; font-weight: 700;
     background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
   }
   .dpad button.ok-btn:hover:not(:disabled) { background: #ffd230; }
 
-  .fn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
   .dial-group { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%; }
   .dial-pair {
     display: grid; grid-template-columns: 1fr 1fr;
@@ -270,18 +299,17 @@
     <div class="stack">
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">遥控器</h2>
-          <span class="meta" id="remote-state">未连接</span>
+          <h2 class="card-title">机身操控</h2>
+          <div class="header-right">
+            <span class="meta" id="remote-state">未连接</span>
+            <a class="btn ghost" id="btn-pull-media" href="/api/media/latest?token=__TOKEN__" style="display:none;padding:4px 9px;font-size:12px">下载最新</a>
+          </div>
         </div>
         <div class="dpad-wrap">
-          <div class="dpad">
-            <span></span><button data-key="up">↑</button><span></span>
-            <button data-key="left">←</button><button class="ok-btn" data-key="ok">OK</button><button data-key="right">→</button>
-            <span></span><button data-key="down">↓</button><span></span>
-          </div>
-          <div class="fn-row">
-            <button data-key="menu">MENU <kbd>M</kbd></button>
-            <button data-key="back">i / 返回 <kbd>Esc</kbd></button>
+          <div class="top-deck">
+            <button class="btn-shutter" id="btn-capture" disabled>拍照</button>
+            <button class="btn-rec" id="btn-record" disabled><span class="rec-dot"></span><span id="rec-label">录像</span></button>
+            <button data-key="iso">ISO</button>
           </div>
           <div class="dial-group">
             <div class="dial-pair">
@@ -292,6 +320,27 @@
               <button data-key="sub_left">副 ⟲ <kbd>,</kbd></button>
               <button data-key="sub_right">副 ⟳ <kbd>.</kbd></button>
             </div>
+          </div>
+          <div class="rear-row">
+            <button data-key="disp">DISP <kbd>D</kbd></button>
+            <button data-key="ae_l">AE-L</button>
+            <button data-key="back">i / 返回 <kbd>Esc</kbd></button>
+          </div>
+          <div class="rear-mid">
+            <div class="dpad">
+              <span></span><button data-key="up">↑</button><span></span>
+              <button data-key="left">←</button><button class="ok-btn" data-key="ok">OK</button><button data-key="right">→</button>
+              <span></span><button data-key="down">↓</button><span></span>
+            </div>
+            <div class="zoom-col">
+              <button data-key="zoom_in" title="放大">+</button>
+              <button data-key="zoom_out" title="缩小">−</button>
+            </div>
+          </div>
+          <div class="rear-row">
+            <button data-key="menu">MENU <kbd>M</kbd></button>
+            <button data-key="playback">▶ 回放 <kbd>P</kbd></button>
+            <button class="danger-soft" data-key="delete">🗑 删除</button>
           </div>
         </div>
       </div>
@@ -322,6 +371,7 @@ let busy = false;
 let ready = false;
 let uiAvailable = false;
 let liveviewOn = false;
+let recordingOn = false;
 let pendingKey = null;
 let pendingTouch = null;
 let reading = false;
@@ -568,6 +618,7 @@ async function refreshFrame(quiet = false) {
     liveviewOn = false;
     screenLayers.forEach(hideLayer);
     setKeyButtonsDisabled(true);
+    setShootControlsEnabled(false);
     pollStopped = true;
     $('remote-state').textContent = '连接已断开';
     setConnState('err', '未连接');
@@ -660,6 +711,19 @@ function setKeyButtonsDisabled(flag) {
   $('btn-reboot').disabled = flag;
 }
 
+function setShootControlsEnabled(enabled) {
+  $('btn-capture').disabled = !enabled;
+  $('btn-record').disabled = !enabled;
+  $('btn-pull-media').style.display = enabled ? '' : 'none';
+  if (!enabled) setRecordingUi(false);
+}
+
+function setRecordingUi(on) {
+  recordingOn = on;
+  $('btn-record').classList.toggle('recording', on);
+  $('rec-label').textContent = on ? '停止' : '录像';
+}
+
 function showTouchRipple(clientX, clientY) {
   const box = $('screen-box');
   const rect = box.getBoundingClientRect();
@@ -740,7 +804,9 @@ document.querySelectorAll('[data-key]').forEach(b => {
 const KEY_MAP = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
   Enter: 'ok', Escape: 'back', Backspace: 'back',
-  m: 'menu', M: 'menu', '[': 'main_left', ']': 'main_right', ',': 'sub_left', '.': 'sub_right',
+  m: 'menu', M: 'menu', d: 'disp', D: 'disp', p: 'playback', P: 'playback',
+  '+': 'zoom_in', '=': 'zoom_in', '-': 'zoom_out',
+  '[': 'main_left', ']': 'main_right', ',': 'sub_left', '.': 'sub_right',
 };
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target?.tagName === 'BUTTON') return;
@@ -780,6 +846,51 @@ $('screen-box').addEventListener('click', e => {
 });
 $('btn-log').onclick = () => refreshLog();
 $('btn-push-wl').onclick = () => pushWlPatch();
+$('btn-capture').onclick = async () => {
+  if (busy && !reading) return;
+  stopPoll();
+  const btn = $('btn-capture');
+  btn.disabled = true;
+  setStatus('正在拍照…', 'busy');
+  try {
+    await apiJson('/api/capture', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({af: false}),
+    });
+    setStatus('拍照完成，可点击「下载最新」拉取原图', 'ok');
+    await new Promise(r => setTimeout(r, 350));
+    await refreshFrame(true);
+  } catch (e) {
+    setStatus(friendlyError(e.message), 'err');
+  } finally {
+    btn.disabled = false;
+    schedulePoll();
+  }
+};
+$('btn-record').onclick = async () => {
+  if (busy && !reading) return;
+  const next = !recordingOn;
+  stopPoll();
+  const btn = $('btn-record');
+  btn.disabled = true;
+  setStatus(next ? '正在开始录像…' : '正在停止录像…', 'busy');
+  try {
+    await apiJson('/api/record', {
+      method: 'POST',
+      headers: {'X-Z30-Record': next ? 'start' : 'stop'},
+    });
+    setRecordingUi(next);
+    setStatus(next ? '录像中…' : '录像已停止，可点击「下载最新」拉取视频', 'ok');
+    await new Promise(r => setTimeout(r, 200));
+    await refreshFrame(true);
+  } catch (e) {
+    setStatus(friendlyError(e.message), 'err');
+  } finally {
+    btn.disabled = false;
+    schedulePoll();
+  }
+};
 $('btn-reboot').onclick = async () => {
   if (!ready || (busy && !reading)) return;
   if (!confirm('确认软重启相机？（约 8 秒后自动开机并加载最新 WL.PATCH）')) return;
@@ -793,6 +904,7 @@ $('btn-reboot').onclick = async () => {
   pollStopped = true;
   connectionEpoch++;
   setKeyButtonsDisabled(true);
+  setShootControlsEnabled(false);
   frameTimes = [];
   $('canvas-meta').textContent = '';
   setStatus('正在软重启相机，约 8 秒后自动开机…', 'busy');
@@ -844,6 +956,7 @@ $('btn-reconnect').onclick = async () => {
     ready = data.ready;
     uiAvailable = true;
     setConnState('connected', data.transport);
+    setShootControlsEnabled(true);
     $('remote-state').textContent = ready ? '高速预览 · 遥控就绪' : '基础模式';
     if (!ready) setStatus(friendlyError(data.warning), 'err');
     setKeyButtonsDisabled(!ready);
@@ -858,6 +971,7 @@ $('btn-reconnect').onclick = async () => {
     await refreshFrame(true);
   } catch (e) {
     setConnState('err', '未连接');
+    setShootControlsEnabled(false);
     $('remote-state').textContent = '未连接';
     setStatus(friendlyError(e.message), 'err');
   } finally {
@@ -880,6 +994,7 @@ $('btn-disconnect').onclick = async () => {
   pollStopped = true;
   connectionEpoch++;
   setKeyButtonsDisabled(true);
+  setShootControlsEnabled(false);
   frameTimes = [];
   $('canvas-meta').textContent = '';
   try {

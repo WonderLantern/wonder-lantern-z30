@@ -48,14 +48,25 @@ READ_MEM_CHUNK = 0x40000
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024
 LOADER_OK = 1
 
-# Stock Nikon PTP LiveView operations (work natively over macOS ICC USB)
+# Stock Nikon PTP LiveView & capture/movie/media operations
+OP_GET_OBJECT_HANDLES = 0x1007
+OP_GET_OBJECT_INFO = 0x1008
+OP_GET_OBJECT = 0x1009
+OP_GET_PARTIAL_OBJECT = 0x101B
+OP_AF_DRIVE = 0x90C1
 OP_START_LIVEVIEW = 0x9201
 OP_END_LIVEVIEW = 0x9202
 OP_GET_LIVEVIEW_IMAGE = 0x9203
+OP_AF_AND_CAPTURE_MEDIA = 0x9205
+OP_CAPTURE_MEDIA = 0x9207
+OP_START_MOVIE_REC = 0x920A
+OP_END_MOVIE_REC = 0x920B
 PTP_ACCESS_DENIED = 0x200F
 PTP_DEVICE_BUSY = 0x2019
 PTP_INVALID_STATUS = 0xA004
 PTP_NOT_IN_LIVEVIEW = 0xA00B
+MEDIA_EXTENSIONS = frozenset({'.JPG', '.JPEG', '.NEF', '.NRW', '.MOV', '.MP4'})
+MEDIA_PARTIAL_CHUNK = 1024 * 1024
 
 ACTION_META = {name: (idx + 1, kind) for idx, (name, kind, _off, _val, _act) in enumerate(pr.ACTIONS)}
 _RESIDENT_ID_RE = re.compile(r'\bR=([0-9A-Fa-f]{8})\b')
@@ -209,6 +220,21 @@ def parse_script(spec: str) -> list[tuple]:
             if not path_str:
                 raise ValueError(f'Missing screenshot path in step: {raw!r}')
             parsed.append(('shot', Path(path_str).expanduser(), raw))
+        elif raw in ('capture', 'af_capture'):
+            parsed.append((raw, None, raw))
+        elif raw.startswith('record:'):
+            try:
+                sec = float(raw.split(':', 1)[1])
+            except ValueError:
+                raise ValueError(f'Invalid record duration: {raw!r}') from None
+            if sec <= 0 or sec > 120:
+                raise ValueError(f'record seconds out of range (0..120]: {sec}')
+            parsed.append(('record', sec, raw))
+        elif raw.startswith('pull:'):
+            out_str = raw.split(':', 1)[1].strip()
+            if not out_str:
+                raise ValueError(f'Missing output directory in step: {raw!r}')
+            parsed.append(('pull', Path(out_str).expanduser(), raw))
         elif raw == 'reboot' or raw.startswith('reboot:'):
             if raw == 'reboot':
                 sec = pr.REBOOT_DEFAULT_SEC
@@ -272,6 +298,7 @@ class RemoteSession:
         self._remote_loaded: dict | None = None
         self._liveview_active = False
         self._remote_mode_set = False
+        self._recording_active = False
 
     def _ensure_client_unlocked(self):
         if self._client is None:
@@ -314,6 +341,7 @@ class RemoteSession:
                 pass
         self._liveview_active = False
         self._remote_mode_set = False
+        self._recording_active = False
         if self._client is not None:
             try:
                 if hasattr(self._client, 'close'):
@@ -792,6 +820,167 @@ class RemoteSession:
 
             return self._run_io(_do)
 
+    def _run_remote_no_data_unlocked(self, opcode: int, params=(), *, label: str) -> int:
+        client = self._ensure_client_unlocked()
+        code = client.no_data(opcode, params)
+        if code == PTP_ACCESS_DENIED:
+            rm_code = client.no_data(pr.OP_SET_REMOTE_MODE, (1,))
+            if rm_code == 0x2005:
+                raise RuntimeError(f'{label} 需要远程模式权限 (0x200F)，请部署新版 TEST.PAT')
+            if rm_code != px.OK:
+                raise RuntimeError(f'SetRemoteMode(1) failed: {rm_code:#06x}')
+            self._remote_mode_set = True
+            code = client.no_data(opcode, params)
+        return code
+
+    def _parse_object_info(self, info: bytes) -> tuple[str, int] | None:
+        if len(info) < 53:
+            return None
+        (obj_size,) = struct.unpack_from('<I', info, 8)
+        nchars = info[52]
+        if nchars == 0 or len(info) < 53 + 2 * nchars:
+            return None
+        name = info[53 : 53 + 2 * nchars].decode('utf-16le', errors='replace').rstrip('\x00')
+        return name, obj_size
+
+    def _list_media_unlocked(self, *, limit: int = 20) -> list[dict]:
+        client = self._ensure_client_unlocked()
+        code, data = client.read_data(OP_GET_OBJECT_HANDLES, (0xFFFFFFFF, 0, 0))
+        if code != px.OK or len(data) < 4:
+            raise RuntimeError(f'GetObjectHandles failed: {code:#06x}')
+        (count,) = struct.unpack_from('<I', data, 0)
+        handles = [h for (h,) in struct.iter_unpack('<I', data[4 : 4 + 4 * count])]
+        items = []
+        for handle in reversed(handles):
+            rc_i, info = client.read_data(OP_GET_OBJECT_INFO, (handle,))
+            if rc_i != px.OK:
+                continue
+            parsed = self._parse_object_info(info)
+            if not parsed:
+                continue
+            name, size = parsed
+            ext = Path(name).suffix.upper()
+            if ext in MEDIA_EXTENSIONS and size > 0:
+                items.append({'handle': handle, 'filename': name, 'size': size})
+                if len(items) >= limit:
+                    break
+        return items
+
+    def list_media(self, *, limit: int = 20) -> list[dict]:
+        with self._lock:
+            return self._run_io(lambda: self._list_media_unlocked(limit=limit))
+
+    def _download_object_unlocked(self, handle: int, size: int) -> bytes:
+        client = self._ensure_client_unlocked()
+        if size <= 4 * 1024 * 1024:
+            code, data = client.read_data(OP_GET_OBJECT, (handle,))
+            if code == px.OK and len(data) == size:
+                return data
+            if code != px.OK:
+                raise RuntimeError(f'GetObject({handle:#x}) failed: {code:#06x}')
+            return data
+        out = bytearray()
+        while len(out) < size:
+            want = min(MEDIA_PARTIAL_CHUNK, size - len(out))
+            code, part = client.read_data(OP_GET_PARTIAL_OBJECT, (handle, len(out), want))
+            if code != px.OK:
+                raise RuntimeError(f'GetPartialObject({handle:#x}, {len(out)}) failed: {code:#06x}')
+            if not part:
+                break
+            out.extend(part)
+        return bytes(out)
+
+    def pull_latest_media(self, out_dir: Path | None = None, *, count: int = 1) -> list[dict]:
+        """Download the newest `count` photo/video files from the camera SD card."""
+        if count <= 0:
+            raise ValueError(f'count must be positive, got {count}')
+        with self._lock:
+
+            def _do():
+                items = self._list_media_unlocked(limit=count)
+                if not items:
+                    raise RuntimeError('相机存储卡上没有可拉取的照片或视频文件')
+                out = []
+                if out_dir is not None:
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                for item in items:
+                    blob = self._download_object_unlocked(item['handle'], item['size'])
+                    entry = {**item, 'bytes': len(blob)}
+                    if out_dir is not None:
+                        dest = out_dir / item['filename']
+                        dest.write_bytes(blob)
+                        entry['path'] = str(dest)
+                    else:
+                        entry['data'] = blob
+                    out.append(entry)
+                return out
+
+            return self._run_io(_do)
+
+    def capture_photo(self, *, af: bool = False) -> dict:
+        """Trigger stock Nikon PTP shutter capture to SD card (0x9207 / 0x9205)."""
+        opcode = OP_AF_AND_CAPTURE_MEDIA if af else OP_CAPTURE_MEDIA
+        label = 'AfAndCaptureRecInMedia' if af else 'InitiateCaptureRecInMedia'
+        with self._lock:
+
+            def _do():
+                code = self._run_remote_no_data_unlocked(opcode, (0xFFFFFFFF, 0), label=label)
+                if code == PTP_DEVICE_BUSY:
+                    raise RuntimeError('相机正忙或正在对焦，请稍后重试 (0x2019)')
+                if code == PTP_INVALID_STATUS:
+                    raise RuntimeError('当前模式无法拍照，请确认相机处于照片模式且不在菜单中 (0xA004)')
+                if code != px.OK:
+                    raise RuntimeError(f'{label} failed: {code:#06x}')
+                return {'captured': True, 'af': af, 'opcode': f'{opcode:#06x}'}
+
+            return self._run_io(_do)
+
+    def recording_active(self) -> bool:
+        with self._lock:
+            return self._recording_active
+
+    def start_recording(self) -> dict:
+        """Start stock Nikon PTP movie recording to SD card (0x920A)."""
+        with self._lock:
+
+            def _do():
+                code = self._run_remote_no_data_unlocked(OP_START_MOVIE_REC, (), label='StartMovieRecInCard')
+                if code == PTP_INVALID_STATUS:
+                    raise RuntimeError('当前无法录像，请先将机身切换至视频模式并退出菜单 (0xA004)')
+                if code == PTP_DEVICE_BUSY:
+                    raise RuntimeError('相机正忙，无法开始录像 (0x2019)')
+                if code != px.OK:
+                    raise RuntimeError(f'StartMovieRecInCard failed: {code:#06x}')
+                self._recording_active = True
+                return {'recording': True}
+
+            return self._run_io(_do)
+
+    def stop_recording(self) -> dict:
+        """Stop stock Nikon PTP movie recording (0x920B)."""
+        with self._lock:
+
+            def _do():
+                code = self._run_remote_no_data_unlocked(OP_END_MOVIE_REC, (), label='EndMovieRec')
+                if code not in (px.OK, PTP_INVALID_STATUS):
+                    raise RuntimeError(f'EndMovieRec failed: {code:#06x}')
+                self._recording_active = False
+                return {'recording': False}
+
+            return self._run_io(_do)
+
+    def record_movie(self, seconds: float) -> dict:
+        """Record a movie clip to SD card for `seconds` seconds and stop cleanly."""
+        if seconds <= 0 or seconds > 120:
+            raise ValueError(f'seconds must be in (0, 120], got {seconds}')
+        t0 = time.monotonic()
+        self.start_recording()
+        try:
+            time.sleep(seconds)
+        finally:
+            self.stop_recording()
+        return {'recorded': True, 'duration_s': round(time.monotonic() - t0, 2)}
+
     def enable_remote(self, *, include_frame=False) -> dict:
         """Reuse the live bundle or load a verified/prepared card. Never upload."""
         with self._lock:
@@ -869,4 +1058,12 @@ def run_script(session: RemoteSession, spec: str) -> list[dict]:
             if any(k in ('key', 'tap', 'shot') for k, _, _ in plan[idx + 1 :]) and plan[idx + 1][0] != 'enable':
                 session.enable_remote()
             results.append({'step': raw, 'result': res})
+        elif kind == 'capture':
+            results.append({'step': raw, 'result': session.capture_photo(af=False)})
+        elif kind == 'af_capture':
+            results.append({'step': raw, 'result': session.capture_photo(af=True)})
+        elif kind == 'record':
+            results.append({'step': raw, 'result': session.record_movie(arg)})
+        elif kind == 'pull':
+            results.append({'step': raw, 'files': session.pull_latest_media(arg, count=1)})
     return results

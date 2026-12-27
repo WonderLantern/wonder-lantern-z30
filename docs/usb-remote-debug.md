@@ -48,7 +48,7 @@ python tools/z30_remote_gui.py
 - **连接与后台预热**：macOS USB 模式下，服务启动后会自动在后台探测相机并预热会话（状态灯依次显示「未连接」→「正在准备」→「相机就绪」），后台仅做只读探测，不会自动加载补丁或写卡。点击 **「连接相机」** 后一步完成高速画面与遥控连接。若预热等待超时，后台继续准备，前台不会另开 USB 会话。相机就绪后可再次连接。调试结束后可点击 **「断开连接」** 主动释放 USB 会话，避免长期占用相机。
 - **实时取景与触屏**：网页连接后尝试启动原厂实时取景，在 JPEG 画面上叠加菜单。取景启动被拒绝时可通过新版调试包的 `0x9FFE` 切换远程模式后重试。点击画面可发送单点触控（`0x9FFF`）。旧版调试包可能仅支持截图和按键，需另行更新。
 - **相机画面**：连接后自动持续刷新 720×480 UI 图层，右上角实时显示当前帧率（`FPS`）与「保存 PNG」按钮。高速模式每帧完成后等待 20 ms 再请求下一帧，按键后等待 60 ms 再抓图；基础模式使用原有读取方式，间隔 2.5 秒。
-- **遥控器**：连接时检测并复用运行中的联合模块，未加载时按第 7 节核验或经一次确认后热加载。连接过程不发送任何按键。支持网页点击与键盘快捷键：方向键、`Enter`（OK）、`Esc`/`Backspace`（i / 返回）、`M`（MENU）、`[`/`]`（主拨轮）、`,`/`.`（副拨轮）。
+- **机身操控（仿 Z30 布局）**：机顶区提供原厂 PTP **拍照**（`0x9207`）、**录像**（`0x920A`/`0x920B`）、`ISO` 与 **下载最新** 成片（`/api/media/latest`）以及主/副拨轮；机背区提供 `DISP`、`AE-L`、`i / 返回`、方向键 + `OK`、缩放 `+`/`−`、`MENU`、`▶ 回放` 与 `🗑 删除`。支持键盘快捷键：方向键、`Enter`（OK）、`Esc`/`Backspace`（i / 返回）、`M`（MENU）、`D`（DISP）、`P`（回放）、`+`/`-`（缩放）、`[`/`]`（主拨轮）、`,`/`.`（副拨轮）。
 - **更新补丁与软重启**：拖入或选择本地 `WL.PATCH` 文件，经容器完整性与当前连接相机加载器 ID 兼容性校验，并经弹窗二次确认后写入 `A:\Z30\WL.PATCH`。推送完成后可点击 **「软重启相机」**（带二次确认，默认 8 秒后经 ExMCU RTC 自动重新开机，约 19 秒恢复 USB 在线），也可手动开关机生效。
 - **运行日志**：通过 `0x9FF6` 读取并显示 `A:\Z30\WL.LOG`。
 
@@ -60,7 +60,10 @@ python tools/z30_remote_gui.py
 python tools/z30_remote_gui.py --screenshot /tmp/z30.png
 python tools/z30_remote_gui.py --log
 python tools/z30_remote_gui.py --enable-remote
-python tools/z30_remote_gui.py --key menu
+python tools/z30_remote_gui.py --key disp
+python tools/z30_remote_gui.py --capture
+python tools/z30_remote_gui.py --record 3
+python tools/z30_remote_gui.py --pull-latest /tmp/z30-media
 python tools/z30_remote_gui.py --reboot
 ```
 
@@ -73,7 +76,7 @@ python tools/z30_remote_gui.py --script \
   "enable,back,wait:300,shot:/tmp/01_imenu.png,right,wait:250,shot:/tmp/02_next.png,left,wait:250,back,log"
 ```
 
-支持的步骤：`enable`、`up`、`down`、`left`、`right`、`ok`、`back`、`menu`、`main_left`、`main_right`、`sub_left`、`sub_right`（或 `key:<动作>`）、`wait:<毫秒>`（`0..30000`）、`tap:x:y`（左上角为原点，x 为 0–719，y 为 0–479）、`reboot` / `reboot:<秒>`（`8..30`，默认 `8`，自动等待重连）、`shot:<文件路径>`、`log`。
+支持的步骤：`enable`、`up`、`down`、`left`、`right`、`ok`、`back`、`menu`、`main_left`、`main_right`、`sub_left`、`sub_right`、`disp`、`playback`、`delete`、`zoom_in`、`zoom_out`、`ae_l`、`iso`（或 `key:<动作>`）、`capture`、`af_capture`、`record:<秒>`、`pull:<目录>`、`wait:<毫秒>`（`0..30000`）、`tap:x:y`（左上角为原点，x 为 0–719，y 为 0–479）、`reboot` / `reboot:<秒>`（`8..30`，默认 `8`，自动等待重连）、`shot:<文件路径>`、`log`。
 
 ## 7. 临时模块生命周期（`TEST.PAT`）
 

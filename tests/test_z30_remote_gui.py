@@ -296,6 +296,24 @@ class TestWebGui(unittest.TestCase):
         self.assertEqual(json.loads(body), {'rebooting': True, 'delay_sec': 8})
         self.assertEqual(self.fake.reboot_calls, [8])
 
+    def test_capture_record_and_media_http_endpoints(self):
+        hdrs = {'X-Z30-Token': self.token, 'Content-Type': 'application/json'}
+        status, _, body = self._req('POST', '/api/capture', body=json.dumps({'af': False}).encode(), headers=hdrs)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)['captured'])
+
+        status, _, body = self._req('POST', '/api/record', headers={'X-Z30-Token': self.token, 'X-Z30-Record': 'start'})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)['recording'])
+        status, _, body = self._req('POST', '/api/record', headers={'X-Z30-Token': self.token, 'X-Z30-Record': 'stop'})
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(body)['recording'])
+
+        status, resp_hdrs, body = self._req('GET', '/api/media/latest', headers={'X-Z30-Token': self.token})
+        self.assertEqual(status, 200)
+        self.assertIn('DSC_0002.MOV', resp_hdrs.get('Content-Disposition', ''))
+        self.assertEqual(body, self.fake.media_objects[0x20000002][1])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -67,6 +67,12 @@ class FakePtpClient:
         self.touch_supported = True
         self.reboot_calls = []
         self.reboot_supported = True
+        self.capture_calls = []
+        self.record_calls = []
+        self.media_objects = {
+            0x20000001: ('DSC_0001.JPG', b'\xff\xd8\xff\xe0PHOTO1\xff\xd9'),
+            0x20000002: ('DSC_0002.MOV', b'\x00\x00\x00\x18ftypqt  MOVIE2'),
+        }
 
     def close(self):
         self.closed += 1
@@ -113,6 +119,16 @@ class FakePtpClient:
             (delay_sec,) = params
             self.reboot_calls.append(delay_sec)
             return px.OK
+        if opcode in (rc.OP_CAPTURE_MEDIA, rc.OP_AF_AND_CAPTURE_MEDIA):
+            if self.lv_require_remote_mode and not self.lv_remote_mode_flag:
+                return rc.PTP_ACCESS_DENIED
+            self.capture_calls.append((opcode, params))
+            return px.OK
+        if opcode in (rc.OP_START_MOVIE_REC, rc.OP_END_MOVIE_REC):
+            if self.lv_require_remote_mode and not self.lv_remote_mode_flag:
+                return rc.PTP_ACCESS_DENIED
+            self.record_calls.append(opcode)
+            return px.OK
         return px.INVALID_PARAMETER
 
     def write_data(self, opcode, params, payload):
@@ -143,7 +159,28 @@ class FakePtpClient:
                 return px.INVALID_PARAMETER, b''
             return px.OK, self.wl_log[offset : offset + max_len]
         if opcode == 0x1007:
+            if params == (0xFFFFFFFF, 0, 0):
+                handles = sorted(self.media_objects)
+                return px.OK, struct.pack(f'<I{len(handles)}I', len(handles), *handles)
             return px.OK, bytes(4)
+        if opcode == 0x1008:
+            (handle,) = params
+            if handle not in self.media_objects:
+                return px.INVALID_PARAMETER, b''
+            fname, blob = self.media_objects[handle]
+            name_u16 = (fname + '\0').encode('utf-16le')
+            info = bytes(8) + struct.pack('<I', len(blob)) + bytes(40) + bytes([len(fname) + 1]) + name_u16
+            return px.OK, info
+        if opcode == 0x1009:
+            (handle,) = params
+            if handle not in self.media_objects:
+                return px.INVALID_PARAMETER, b''
+            return px.OK, self.media_objects[handle][1]
+        if opcode == 0x101B:
+            handle, offset, max_len = params
+            if handle not in self.media_objects:
+                return px.INVALID_PARAMETER, b''
+            return px.OK, self.media_objects[handle][1][offset : offset + max_len]
         if opcode == rc.OP_GET_LIVEVIEW_IMAGE:
             if not self.lv_started or self.lv_in_menu:
                 return rc.PTP_NOT_IN_LIVEVIEW, b''
@@ -559,6 +596,32 @@ class TestRemoteSession(unittest.TestCase):
         self.assertEqual(fake2.load_patch_calls, 2)
         self.assertEqual(fake2.reboot_calls, [8])
         self.assertEqual(len(fake2.remote_calls), 1)
+
+    def test_capture_record_and_pull_latest_media(self):
+        fake = FakePtpClient()
+        sess = rc.RemoteSession(client=fake)
+
+        cap = sess.capture_photo(af=False)
+        self.assertTrue(cap['captured'])
+        self.assertEqual(fake.capture_calls[-1], (rc.OP_CAPTURE_MEDIA, (0xFFFFFFFF, 0)))
+
+        af_cap = sess.capture_photo(af=True)
+        self.assertTrue(af_cap['af'])
+        self.assertEqual(fake.capture_calls[-1], (rc.OP_AF_AND_CAPTURE_MEDIA, (0xFFFFFFFF, 0)))
+
+        rec = sess.record_movie(0.01)
+        self.assertTrue(rec['recorded'])
+        self.assertEqual(fake.record_calls, [rc.OP_START_MOVIE_REC, rc.OP_END_MOVIE_REC])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pulled = sess.pull_latest_media(Path(tmp), count=1)
+            self.assertEqual(len(pulled), 1)
+            self.assertEqual(pulled[0]['filename'], 'DSC_0002.MOV')
+            self.assertEqual(Path(pulled[0]['path']).read_bytes(), fake.media_objects[0x20000002][1])
+
+            out = rc.run_script(sess, f'capture,disp,playback,delete,pull:{tmp}')
+            self.assertEqual([s['step'] for s in out], ['capture', 'disp', 'playback', 'delete', f'pull:{tmp}'])
+            self.assertEqual(out[-1]['files'][0]['filename'], 'DSC_0002.MOV')
 
 
 if __name__ == '__main__':

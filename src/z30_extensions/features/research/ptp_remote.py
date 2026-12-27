@@ -90,6 +90,13 @@ ACTIONS = (
     ('main_right', KIND_DIAL, 0x54, 0x00000001, 0x46),
     ('sub_left', KIND_DIAL, 0x58, 0xFFFFFFFF, 0x47),
     ('sub_right', KIND_DIAL, 0x58, 0x00000001, 0x48),
+    ('disp', KIND_BUTTON, 0x18, 0x00000020, 0x16),
+    ('playback', KIND_BUTTON, 0x18, 0x00000002, 0x1A),
+    ('delete', KIND_BUTTON, 0x18, 0x00000010, 0x17),
+    ('zoom_in', KIND_BUTTON, 0x18, 0x00000008, 0x18),
+    ('zoom_out', KIND_BUTTON, 0x18, 0x00000004, 0x19),
+    ('ae_l', KIND_BUTTON, 0x18, 0x00002000, 0x1E),
+    ('iso', KIND_BUTTON, 0x18, 0x20000000, 0x22),
 )
 
 ACTION_IDS = {name: idx + 1 for idx, (name, *_rest) in enumerate(ACTIONS)}
