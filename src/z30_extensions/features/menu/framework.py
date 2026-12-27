@@ -928,7 +928,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                              'title_index': title, 'label_start': label, 'value_start': value,
                              'back_icon': not (menu_tab and is_root), 'header_object_id': hex(0xA18),
                              'ancestor_sidebar_visible': True, 'layout_flags': hex(header[0])}
-    hooks = ((0x1045E33C, 'row', 8), (0x104571FE, 'getter', 12), (0x10072598, 'shot', 8),
+    hooks = ((0x1045E33C, 'row', 8), (0x104571FE, 'getter', 12), (0x10072592, 'shot', 10),
              (0x1006BEDE, 'config', 12), (0x1006BE90, 'data', 8), (0x103CE804, 'route', 8),
              (0x10475A58, 'touch_page', 8))
     for site, name, length in hooks:
