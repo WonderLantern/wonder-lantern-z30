@@ -68,7 +68,8 @@ class ColorFiveTests(unittest.TestCase):
             self.assertEqual(len(rows), 32)
             self.assertIn(Path('NP3/B16.PNG'), rows)
             self.assertIn(Path('LUT/LUT01.PNG'), rows)
-            self.assertEqual(previews.SAMPLE.name, 'flower.jpg')
+            with Image.open(io.BytesIO(previews.render())) as off:
+                self.assertEqual(off.convert('RGB').tobytes(), previews.FLOWER_RGB.read_bytes())
             self.assertNotEqual(rows[Path('NP3/B01.PNG')], previews.render())
             for png in rows.values():
                 with Image.open(io.BytesIO(png)) as image:

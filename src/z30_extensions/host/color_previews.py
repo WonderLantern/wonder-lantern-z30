@@ -15,14 +15,13 @@ from . import photo_lut as yf4
 
 THUMB_SIZE = (102, 76)
 PNG_CAPACITY = 20 * 1024
-SAMPLE = Path(__file__).resolve().parents[2] / 'wl_builder' / 'samples' / 'flower.jpg'
 FLOWER_RGB = Path(__file__).resolve().with_name('color_preview_flower.rgb')
 _EMPTY_HSL = b'\0' * yf4.HSL_BLOCK_BYTES
 _BASE_CACHE = None
 
 
 def _base_flower_rgb():
-    """Return the bundled 102x76x3 uint8 RGB flower sample (derived from wl_builder/samples/flower.jpg)."""
+    """Return the bundled 102x76x3 uint8 RGB flower sample (see THIRD_PARTY_NOTICES.md)."""
     global _BASE_CACHE
     if _BASE_CACHE is None:
         raw = FLOWER_RGB.read_bytes()

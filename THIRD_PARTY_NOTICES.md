@@ -221,12 +221,16 @@
 | `golden-brown.np3` | Golden Brown | Siinapse |
 | `faded-blue.np3` | Faded Blue Film | Kimura Hinami |
 
+## 五图预览底图
+
+`src/z30_extensions/host/color_preview_flower.rgb` 由 [vultilion 的花朵照片](https://www.flickr.com/photos/vultilion/6056698931/) 居中裁切并缩放为 102×76 RGB，按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 使用。
+
 ## 效果预览示例照片
 
 构建器的效果预览附带两张照片，均按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 授权，未作修改（程序运行时会套用所选 LUT 显示）：
 
 - `src/wl_builder/samples/temple.jpg`：© [danielbuechele](https://www.flickr.com/photos/danielbuechele/6061409035/)
-- `src/wl_builder/samples/flower.jpg`：© [vultilion](https://www.flickr.com/photos/vultilion/6056698931/)（`src/z30_extensions/host/color_preview_flower.rgb` 由其裁切并缩放为 102×76 RGB，同样按 CC BY 2.0 使用）
+- `src/wl_builder/samples/flower.jpg`：© [vultilion](https://www.flickr.com/photos/vultilion/6056698931/)
 
 ## Nikon 固件
 
