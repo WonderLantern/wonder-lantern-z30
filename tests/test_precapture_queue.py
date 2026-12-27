@@ -703,12 +703,16 @@ class QueueTests(unittest.TestCase):
         self.expose(930)                                 # the frame already under way
         fired = self.end_burst(1000, FULL)
         self.assertLessEqual(fired, 1020)
-        # The user's own settings are back before the one mechanical shot.
-        self.assertEqual(self.writes[3:], [(0x20a, 1), (0x209, 0), (0x57b, 0)])
-        self.assertEqual(self.settings, self.USER)
+        # Only silent (0x57b) is restored before the one mechanical shot; release/speed follow right after.
+        self.assertEqual(self.writes[3:], [(0x57b, 0)])
+        self.assertEqual(self.settings, self.USER | {0x209: 1, 0x20a: 2})
         self.assertEqual([r for r, _ in self.bursts], [(0, 0, 1, 0, 56), (0, 0, 0, 0, 1)])
-        self.assertEqual(self.shot_modes[-1], (0, 0))
+        self.assertEqual(self.shot_modes[-1], (0, 1))
         self.end_shot()
+        # Promptly restores 0x20a and 0x209 once the mechanical shot ends, without waiting 1500 ms.
+        self.assertEqual(self.cycle(1030, FULL), BUSY)
+        self.assertEqual(self.writes[3:], [(0x57b, 0), (0x20a, 1), (0x209, 0)])
+        self.assertEqual(self.settings, self.USER)
         frames = {16 * (i + 1): self.file(16 * (i + 1), t)
                   for i, t in enumerate((300, 390, 480, 570, 660, 750, 840, 930))}
         shot = self.file(144, 1100)
@@ -939,6 +943,125 @@ class QueueTests(unittest.TestCase):
         self.drain_cycles()
         self.assertEqual(sorted(self.saved), [16])       # 32: the silent frame after the press
         self.assertEqual(self.rollback, [32])
+
+    def test_sw2_hook_suppresses_physical_release_only_while_owned(self):
+        sent = []
+        self.put(0xc23a63c0, 0, 0, 0, 0)
+        self.put(0x10063c44, 0x114eaf4c)
+
+        def send_event(u, pc, size, data):
+            ev, arg = u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)
+            val = self.get(arg) if arg else 0
+            sent.append((ev, val))
+            if ev == 0x1b:
+                self.put(0xc23a63c8, self.get(0xc23a63c8) | (val & 0xffff))
+            u.reg_write(UC_ARM_REG_R0, 0)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        self.u.hook_add(UC_HOOK_CODE, send_event, begin=0x100660f2, end=0x100660f2)
+        self.u.hook_add(UC_HOOK_CODE, lambda u, *_: (u.reg_write(UC_ARM_REG_R0, 0), u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))),
+                        begin=0x10199bc6, end=0x10199bc6)
+        self.automatic()
+
+        # IDLE: physical SW2 forwards normally to event 0x1b.
+        self.call(0x1006384c)
+        self.assertEqual(sent, [(0x1b, 0x100f0001)])
+        self.assertEqual(self.get(0xc23a63c8), 1)
+        sent.clear()
+        self.put(0xc23a63c8, 0)
+
+        # During calling == 1: do not suppress (if start() fails, press must not be lost).
+        self.inject = 'early_frame'
+        self.assertEqual(self.cycle(100), BUSY)
+        self.assertEqual(self.cycle(150), BUSY)
+        self.assertEqual(self.cycle(200), BUSY)          # borrows silent H+
+        self.assertIsNone(self.cycle(250))               # pauses inside sdk_entry (calling == 1)
+        self.assertIsNotNone(self.paused)
+        paused_ctx = self.paused
+        self.paused = None
+        # Pause happened inside sdk_entry (calling == 1): SW2 must forward.
+        self.call(0x1006384c, stack=STACK - 0x1000)
+        self.assertEqual(sent, [(0x1b, 0x100f0001)])
+        sent.clear()
+        self.put(0xc23a63c8, 0)
+        self.paused = paused_ctx
+        self.assertEqual(self.resume(), STARTED)
+
+        # LIVE (watching == 1, calling == 0): SW2 suppressed, edge recorded, STOP event 0x1d fires.
+        self.put(CLOCK, 400)
+        self.put(0xc23a63c8, 0x10)                       # SDK burst virtual release bit
+        self.call(0x1006384c)
+        self.assertEqual(sent, [])
+        self.assertEqual(self.get(0xc23a63c8), 0x10)
+        edge = self.get(Q + 7 * 4)
+        self.assertGreater(edge, 0)
+        self.assertNotEqual(edge, 0xffffffff)
+        # Real ROM 0x10064eb6 with {0x10, 0} immediately sends 0x1d when bit 0x01 is absent.
+        self.put(TAG, 0x10, 0)
+        self.call(0x10064eb6, TAG)
+        self.assertEqual(sent, [(0x1d, 0)])
+        self.assertEqual(self.get(0xc23a63c8), 0)
+        sent.clear()
+
+        # Mechanical transition (shot == 1 and shot == 2): SW2 stays suppressed.
+        self.assertEqual(self.cycle(410, FULL), STOP)
+        self.assertEqual(self.call(0x1020973c, 0x04100079, 0), 0)
+        # Keep the mechanical shot pending (0x57b still borrowed) while we probe shot == 1.
+        self.lag = True
+        self.assertEqual(self.cycle(420, FULL), BUSY)    # seals -> shot == 1, waits for 0x57b
+        self.assertEqual(self.get(Q + 4), 2)             # SEALED
+        self.call(0x1006384c)
+        self.assertEqual(sent, [])
+        self.lag = False
+        # The test fixture only updates attrs on write when lag is False, so mirror the catch-up.
+        self.attrs[0x57b] = self.settings[0x57b]
+        # Settings follow -> shot fires (transitions through shot == 2 -> 0)
+        for t in range(430, 600, 10):
+            self.cycle(t, FULL)
+            if len(self.bursts) > 1:
+                break
+        self.assertEqual(len(self.bursts), 2)
+        self.end_shot()
+        self.assertEqual(self.cycle(460, FULL), BUSY)    # shot == 0, restores 0x20a/0x209
+        self.assertEqual(self.settings, self.USER)
+        # After end_shot and restore complete: SW2 forwards normally again.
+        self.call(0x1006384c)
+        self.assertEqual(sent, [(0x1b, 0x100f0001)])
+
+    def test_stop_clears_stale_physical_sw2_bit_fallback(self):
+        rel = []
+
+        def clear_sw2(u, pc, size, data):
+            a = u.reg_read(UC_ARM_REG_R0)
+            rel.append((self.get(a), self.get(a + 4)))
+            self.put(0xc23a63c8, self.get(0xc23a63c8) & ~self.get(a))
+            u.reg_write(UC_ARM_REG_R0, 0)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        self.u.hook_add(UC_HOOK_CODE, clear_sw2, begin=0x10065334, end=0x10065334)
+        self.automatic()
+        self.start_burst()
+        self.put(0xc23a63c8, 0x11)                       # stale physical SW2 bit 0x01
+        self.key(350, FULL)
+        self.assertEqual(self.cycle(360, FULL), STOP)
+        self.assertEqual(rel, [(1, 0)])
+        self.assertEqual(self.get(0xc23a63c8), 0x10)
+
+    def test_mechanical_continuous_tapped_restores_only_silent_first(self):
+        self.automatic(k209=1, k20a=0)                   # L
+        self.start_burst()
+        self.assertEqual(self.writes, [(0x57b, 1), (0x20a, 2)])
+        self.expose(300, 390)
+        self.key(400, FULL)
+        self.assertEqual(self.cycle(410, FULL), STOP)
+        self.assertIsNotNone(self.end_burst(500, 0))     # released before burst ends
+        self.assertEqual(self.writes[2:], [(0x57b, 0)])
+        self.assertEqual(self.bursts[-1][0], (0, 0, 0, 0, 1))
+        self.assertEqual(self.shot_modes[-1], (0, 1))
+        self.end_shot()
+        self.cycle(520, 0)
+        self.assertEqual(self.writes[2:], [(0x57b, 0), (0x20a, 0)])
+        self.assertEqual(self.settings, self.USER | {0x209: 1, 0x20a: 0})
 
     def test_silent_release_modes_keep_the_silent_shutter(self):
         # Continuous goes on while held; single keeps one frame after the press. No other shot.
