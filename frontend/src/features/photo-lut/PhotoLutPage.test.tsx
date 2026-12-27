@@ -824,6 +824,29 @@ test('选中后：缩略图角标与槽位架都显示绑定的槽位号与名�
   expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · 新写入：preset2');
 });
 
+/* ---------- 列表「已写入」徽标 ---------- */
+
+test('已写入徽标：卡上 title 匹配的预设亮徽标且不可入队', async () => {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string) =>
+    method === 'inspect_card'
+      ? okCard([{ slot: 2, exists: true, title: 'preset1' }])
+      : { ok: true, lut_slots: [] },
+  );
+  render(<PhotoLutPage />);
+  const btn = (await screen.findByText('预设1')).closest('button') as HTMLElement;
+  await waitFor(() => expect(btn.querySelector('.lut-badge.written')).not.toBeNull());
+  expect(btn.querySelector('.lut-badge.written')?.textContent).toBe('已写入 LUT02');
+  fireEvent.click(btn); // 已写入：不入队
+  expect(screen.getByText('预设1').closest('button')?.className).not.toContain('on');
+  expect(screen.getByText('预设1').closest('button')?.querySelector('.lut-badge')?.className).toContain('written');
+  // 对照：未写入的预设2 照常入队（slot2 被占 → 首个空闲槽 = 1）
+  fireEvent.click(screen.getByText('预设2'));
+  await waitFor(() =>
+    expect(screen.getByText('预设2').closest('button')?.querySelector('.lut-badge')?.textContent).toBe('01'),
+  );
+});
+
 test('搜索框在选 LUT 卡的头行（不在缩略图滚动区内），切到 cube 模式消失', async () => {
   const bridge = seedLut();
   const { container } = render(<PhotoLutPage bridge={bridge} />);

@@ -37,7 +37,7 @@ import { LutSlotRack } from './LutSlotRack';
 import { LutThumbGrid } from './LutThumbGrid';
 import { LutZoomModal } from './LutZoomModal';
 import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from './slotAssign';
-import { cardSigOf, foldSlots, lutCameraName, lutName, pad2 } from './lutState';
+import { cardSigOf, foldSlots, lutCameraName, lutName, pad2, writtenSlotsByTitle } from './lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
 import { useSlotDelete } from './useSlotDelete';
 import { useSlotMove } from './useSlotMove';
@@ -317,6 +317,17 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     [queue],
   );
 
+  /** 预设 → 已写入槽位列表（列表「已写入」徽标）：卡上槽位 title 与预设相机名
+      精确等值（与 cardThumbOf 同一匹配先例），槽位刷新时实时重算。 */
+  const writtenMap = useMemo(() => writtenSlotsByTitle(slotItems), [slotItems]);
+  const writtenOf = useCallback(
+    (id: string) => {
+      const p = builtinLuts.find(x => x.id === id);
+      return (p && writtenMap.get(p.title)) ?? [];
+    },
+    [builtinLuts, writtenMap],
+  );
+
   /** 放大弹窗的上一个/下一个：在全部可预览项中循环。useCallback 让弹窗的
       document 监听依赖 onMove 引用变化而不是每次渲染重挂。 */
   const zoomMove = useCallback(
@@ -451,6 +462,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
           <LutThumbGrid
             luts={thumbItems}
             slotOf={slotOf}
+            writtenOf={writtenOf}
             focusId={focus?.kind === 'builtin' ? focus.ref : ''}
             query={query}
             canThumb={canThumb}
