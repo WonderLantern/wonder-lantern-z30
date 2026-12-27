@@ -8,10 +8,10 @@
    useSlotPreview = 拖拽实时让位预览，两条通道互不越界（设计 §3 React 协作纪律）：
    命令式通道——dragOver 有效落点时把被挤成员平移到目标槽位（纯视觉，不改状态），
    目标变化才重算去重；dragend/drop 复位并把被预览成员 id 写入 skipRef——FLIP 对
-   这些成员直落免动画（它们已与最终位重合），读取一次后立即清空（消费即清）；drop
-   带松手点视口坐标时另把拖动者 id + 坐标原值写入 dropRef——FLIP 对该成员改用松手
-   点起始向量（P4 松手点吸附，居中对齐光标），同为消费即清；无效落位残留一次提交
-   自愈（拖动者下一提交未换槽则向量作废）；卡上源（onDragStartCard）让位目标走
+   这些成员直落免动画（它们已与最终位重合），读取一次后立即清空（消费即清）；真实
+   drop 另把拖动者 id 写入 dropRef——FLIP 对该成员免滑动、改在新槽位渐显（松手点
+   起飞已废止，用户裁定 2026-12-28），同为消费即清；无效落位残留一次提交自愈
+   （下一提交拖动者未换槽则不渐显）；卡上源（onDragStartCard）让位目标走
    cardPreviewTargets、dropRef 用最近悬停槽的新标识，互换落位经 noteSwap 写换槽表
    （新标识 → 旧标识）由 FLIP 的 invertDeltas 消费——卡上互换后两个视觉格的
    data-mid 对调，节点不动、靠换槽表说明谁从哪来，跳过名单按新标识换回的旧标识
@@ -27,7 +27,6 @@ import type { QueuedLut } from './slotAssign';
 import {
   cardPreviewTargets,
   cardSlotMid,
-  dropStartDelta,
   invertDeltas,
   MOTION_EASE,
   MOTION_MS,
@@ -42,10 +41,10 @@ import {
     与上次提交对比，换槽成员施加反演 transform 播放 MOTION_MS 过渡。
     skipRef：本次提交跳过动画的成员 id 集合（存旧标识）——读取一次后立即清空
     （消费即清）；跳过判断按「delta 的新标识经换槽表换回的旧标识」比对该集合。
-    dropRef（可选，P4 松手点吸附）：拖动者落位起点交接 {成员 id, 松手点视口坐标原值}
-    ——同为消费即清（读到即置 null，无论本轮是否用上）；对该成员用 dropStartDelta
-    从松手点起飞的起始向量覆盖基线反演（其余成员照旧），无效落位残留一次提交自愈
-    （拖动者下一提交未换槽则向量作废）。
+    dropRef（可选，落位渐显交接）：真实 drop 把拖动者 id 交接进来——同为消费即清
+    （读到即置 null，无论本轮是否用上）；该成员确有换槽时从反演表中摘除（不滑动），
+    改在新槽位 opacity 0→1 渐显（其余成员照旧），无效落位残留一次提交自愈（下一
+    提交拖动者未换槽则不渐显）。
     swapRef（可选，卡上源换槽表，新标识 → 旧标识）：卡上源互换后两个视觉格的
     data-mid 对调（节点销毁重建、标识换名），反演按 next 成员的新标识经表换回旧
     标识到 prev 取旧位——FLIP 靠它知道谁从哪来；同为消费即清（读到即置 null）。
@@ -53,7 +52,7 @@ import {
 export function useSlotFlip(
   containerRef: RefObject<HTMLElement | null>,
   skipRef: RefObject<ReadonlySet<string>>,
-  dropRef?: RefObject<{ id: string; x: number; y: number } | null>,
+  dropRef?: RefObject<{ id: string } | null>,
   swapRef?: RefObject<ReadonlyMap<string, string> | null>,
 ): void {
   const prevPos = useRef<ReadonlyMap<string, SlotPos>>(new Map());
@@ -61,6 +60,15 @@ export function useSlotFlip(
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined; // 未挂载：只跳过，不抛错
+    // 页面隐藏守卫：App 四页常驻挂载、切页只翻 hidden（display:none），隐藏期间
+    // 布局读数全 0——照常读基线会把它毒化成 (0,0)，切回时全体成员被反演成
+    // translate(−x,−y) 起飞（切页假飞入）。checkVisibility 在祖先 display:none 时
+    // 为 false（WebView2/Chromium 可用；jsdom 无此方法，typeof 守卫使既有桩免改）。
+    // 整轮跳过：不读布局、不更新基线、不播动画；skipRef/dropRef/swapRef 留待下一
+    // 可见提交消费（这些交接只在可见拖拽中写入，隐藏轮本就不会有新值）。
+    if (typeof container.checkVisibility === 'function' && !container.checkVisibility()) {
+      return undefined;
+    }
     const layout = readSlotLayout(container);
     const posTable = new Map<string, SlotPos>();
     for (const [id, entry] of layout.byMember) posTable.set(id, entry.pos);
@@ -69,12 +77,10 @@ export function useSlotFlip(
     const swap = swapRef?.current ?? null;
     if (swapRef) swapRef.current = null; // 消费即清：换槽表读到即置 null
     const deltas = invertDeltas(prevPos.current, posTable, swap ?? undefined);
-    // P4 松手点吸附交接：dropRef 消费即清（读到即置 null——无论本轮是否用上，无效
-    // 落位残留一次提交自愈）。覆盖放在 skip 删除之后：拖动者从不被预览
-    // （previewTargets 排除拖动者自身），不在 skipIds 里，覆盖必然生效。此刻视觉格
-    // transform 为空（预览复位已保证），getBoundingClientRect 即布局位——全程视口
-    // 坐标相减，不碰 offsetParent（滚动/跨行安全）；reduce 模式照旧整轮丢弃视觉
-    // （向量已消费，自愈）。
+    // 落位渐显交接：dropRef 消费即清（读到即置 null——无论本轮是否用上，无效落位
+    // 残留一次提交自愈）。渐显判定放在 skip 删除之后：拖动者从不被预览
+    // （previewTargets 排除拖动者自身），不在 skipIds 里。reduce 模式照旧整轮丢弃
+    // 视觉（交接已消费，自愈）。
     const drop = dropRef?.current ?? null;
     if (dropRef) dropRef.current = null;
     // 跳过名单按「delta 新标识经换槽表换回的旧标识」比对（卡上互换后被预览成员
@@ -83,16 +89,25 @@ export function useSlotFlip(
     for (const id of deltas.keys()) {
       if (skipIds.has(swap?.get(id) ?? id)) deltas.delete(id);
     }
+    // 落位渐显：确有换槽的拖动者从 deltas 摘除——不再从松手点/旧位滑入（P4 松手
+    // 点起飞废止，用户裁定 2026-12-28），改在新槽位 opacity 0→1 渐显（时长/缓动
+    // 与落位过渡一致）。无效落位（无提交，deltas 不含拖动者）不渐显：dropRef 照样
+    // 消费置 null，一次提交自愈不变。
+    let fadeEl: HTMLElement | null = null;
     if (drop && deltas.has(drop.id) && !prefersReducedMotion()) {
       const entry = layout.byMember.get(drop.id);
       if (entry) {
-        const rect = entry.el.getBoundingClientRect();
-        deltas.set(drop.id, dropStartDelta(drop, rect));
+        deltas.delete(drop.id);
+        fadeEl = entry.el;
       }
     }
     prevPos.current = posTable; // 基线照常更新（reduce 下亦然，关闭后动画恢复）
-    if (prefersReducedMotion() || deltas.size === 0) return undefined;
+    if (prefersReducedMotion() || (deltas.size === 0 && !fadeEl)) return undefined;
     const moved = applyFlip(layout.byMember, deltas);
+    if (fadeEl) {
+      applyFadeIn(fadeEl);
+      moved.push(fadeEl);
+    }
     timerRef.current = setTimeout(() => {
       for (const el of moved) el.style.transition = '';
     }, MOTION_MS);
@@ -125,6 +140,17 @@ function applyFlip(
   return moved;
 }
 
+/** 落位渐显：与 applyFlip 同构的四步（属性换成 opacity）——none + opacity 0 →
+    强制回流 → 过渡声明 + opacity 归空（计算值回 1）。节点由清理定时器到点清空
+    transition（transform/opacity 均已是终态空值）。 */
+function applyFadeIn(el: HTMLElement): void {
+  el.style.transition = 'none';
+  el.style.opacity = '0';
+  void el.offsetWidth; // 强制回流：先让 'none' 生效，再换上真实过渡
+  el.style.transition = `opacity ${MOTION_MS}ms ${MOTION_EASE}`;
+  el.style.opacity = '';
+}
+
 /** 拖拽实时让位预览（两条通道）：命令式——dragStart（队列源 onDragStartFrom /
     卡上源 onDragStartCard）把来源记进 sourceRef（槽位 + 是否卡上，不触发渲染），
     dragOver 有效落点时按来源类型算让位目标（队列源 previewTargets 假想挤占 /
@@ -146,9 +172,9 @@ export interface SlotPreview {
   /** 卡上已有格发起拖拽（卡上源的让位目标走 cardPreviewTargets）。 */
   onDragStartCard(from: number): void;
   onHover(to: number): void;
-  /** 收尾：drop 传松手点视口坐标原值（P4 交接 dropRef）；dragend（取消路径）传
-      无参——无坐标不写 dropRef。 */
-  onDragDone(at?: SlotPos): void;
+  /** 收尾：真实接受的 drop 传 true（交接 dropRef）；dragend（取消路径）传无参——
+      非 drop 不写 dropRef。 */
+  onDragDone(dropped?: boolean): void;
   /** 写换槽表（卡上源互换落位）：FLIP 下一次提交消费 invertDeltas 的 rename——
       互换 = { c:dst → c:src, c:src → c:dst }，移到空格 = { c:dst → c:src }。 */
   noteSwap(src: number, dst: number, swapped: boolean): void;
@@ -156,11 +182,10 @@ export interface SlotPreview {
       null（消费即清契约同 skipRef/dropRef）。 */
   swapRef: RefObject<ReadonlyMap<string, string> | null>;
   skipRef: RefObject<ReadonlySet<string>>;
-  /** 拖动者落位起点交接（P4 松手点吸附，消费即清契约同 skipRef）：drop 带坐标且
-      本轮有本组件发起的拖拽时写入 {拖动者 id, 视口坐标原值}；FLIP 下一提交消费后
-      置 null。无效落位（无提交）残留一次提交自愈——拖动者下一提交未换槽则向量
-      作废。 */
-  dropRef: RefObject<{ id: string; x: number; y: number } | null>;
+  /** 拖动者落位渐显交接（消费即清契约同 skipRef）：真实 drop 且本轮有本组件发起
+      的拖拽时写入 {拖动者 id}；FLIP 下一提交消费后置 null——该成员确有换槽则免
+      滑动、改渐显。无效落位（无提交）残留一次提交自愈——下一提交未换槽则不渐显。 */
+  dropRef: RefObject<{ id: string } | null>;
 }
 
 /** 拖拽收尾后的空 vacated 集合（模块级恒定引用）：已空时重复 onDragDone 的
@@ -177,7 +202,7 @@ export function useSlotPreview(
   const targetsRef = useRef<ReadonlyMap<string, number>>(new Map());
   const appliedElsRef = useRef<HTMLElement[]>([]);
   const skipRef = useRef<ReadonlySet<string>>(new Set());
-  const dropRef = useRef<{ id: string; x: number; y: number } | null>(null);
+  const dropRef = useRef<{ id: string } | null>(null);
   const swapRef = useRef<ReadonlyMap<string, string> | null>(null);
   const [hiddenSource, setHiddenSource] = useState<number | null>(null);
   const [vacated, setVacated] = useState<ReadonlySet<number>>(EMPTY_VACATED);
@@ -227,22 +252,20 @@ export function useSlotPreview(
       setHiddenSource(source.slot);
       setVacated(targets.size > 0 ? new Set([source.slot, to]) : new Set([source.slot]));
     },
-    onDragDone: (at?: SlotPos): void => {
-      // P4 松手点吸附交接（写在状态清空之前）：仅 drop 带坐标且本轮确有本组件发起
-      // 的拖拽（sourceRef 在场）时写入拖动者 id + 坐标原值——坐标原值直存，转换在
-      // FLIP 用 getBoundingClientRect 做，不在此处碰 offsetParent。队列源从 displayed
-      // 找来源槽位成员（成员 id 即新标识）；卡上源用最近一次悬停槽位的新标识
-      // cardSlotMid(to)（互换后拖动者的 data-mid 是目标槽的）。无效落位（dragend
-      // 取消 / 外来拖拽 / 找不到拖动者）不写：残留的旧向量由 FLIP 下一次提交消费
-      // 即清，一次提交自愈。
+    onDragDone: (dropped?: boolean): void => {
+      // 落位渐显交接（写在状态清空之前）：仅真实接受的 drop 且本轮确有本组件发起
+      // 的拖拽（sourceRef 在场）时写入拖动者 id。队列源从 displayed 找来源槽位
+      // 成员（成员 id 即新标识）；卡上源用最近一次悬停槽位的新标识 cardSlotMid(to)
+      // （互换后拖动者的 data-mid 是目标槽的）。非 drop（dragend 取消）/外来拖拽/
+      // 找不到拖动者不写：残留的旧交接由 FLIP 下一次提交消费即清，一次提交自愈。
       const source = sourceRef.current;
-      if (at && source) {
+      if (dropped && source) {
         if (source.card) {
           const to = lastToRef.current;
-          if (to !== null) dropRef.current = { id: cardSlotMid(to), x: at.x, y: at.y };
+          if (to !== null) dropRef.current = { id: cardSlotMid(to) };
         } else {
           const dragged = displayed.find(m => m.slot === source.slot);
-          if (dragged) dropRef.current = { id: dragged.id, x: at.x, y: at.y };
+          if (dragged) dropRef.current = { id: dragged.id };
         }
       }
       resetPreview(appliedElsRef.current);

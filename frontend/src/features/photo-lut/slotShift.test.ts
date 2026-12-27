@@ -8,7 +8,6 @@ import { expect, test, vi } from 'vitest';
 import {
   cardPreviewTargets,
   cardSlotMid,
-  dropStartDelta,
   invertDeltas,
   previewDeltas,
   previewTargets,
@@ -88,21 +87,6 @@ test('invertDeltas：带换槽表时按「新标识 → 旧标识」取旧位；
   expect(invertDeltas(prev, next).size).toBe(0);
   expect(invertDeltas(prev, next, new Map([['c:5', 'c:3'], ['c:3', 'c:5']]))).toEqual(
     new Map([['c:3', pos(200)], ['c:5', pos(-200)]]));
-});
-
-test('dropStartDelta：起点 = 落点 − 半宽高 − 视觉格左上角（跨行 x/y 都对）', () => {
-  // drop {x: 500, y: 400}，rect {left: 100, top: 260, width: 120, height: 80}（跨行
-  // 用例 x、y 分量都非零——plan Review Focus 5；视口坐标全程，不碰 offsetParent）
-  expect(dropStartDelta({ x: 500, y: 400 }, { left: 100, top: 260, width: 120, height: 80 })).toEqual({
-    x: 500 - 60 - 100,
-    y: 400 - 40 - 260,
-  });
-});
-
-test('落点恰在视觉格中心时起始向量为 0', () => {
-  // rect 中心 = (100 + 60, 260 + 40)：起点 − 左上 = 半宽高 → 全零向量（居中对齐光标）
-  const rect = { left: 100, top: 260, width: 120, height: 80 };
-  expect(dropStartDelta({ x: 160, y: 300 }, rect)).toEqual({ x: 0, y: 0 });
 });
 
 test('previewTargets：插入挤占 → 除拖动成员外槽位变化的成员 id → 新槽位', () => {

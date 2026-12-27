@@ -28,8 +28,9 @@
    （视觉格只声明 opacity 与叠放位——React 不碰它没声明的样式，命令式写入跨重渲染
    存活）；源格隐藏（preview.hiddenSource → opacity 0）与内衬显隐（preview.vacated）
    走 React 渲染，单一事实来源。动画两层均已接线：落位 FLIP 过渡层（useSlotFlip
-   ——换槽成员从旧位滑到新位，拖动者例外：drop 把松手点视口坐标经 dropRef 交接，
-   FLIP 让该成员从松手点居中起飞——P4 松手点吸附；消费即清；无效落位残留一次提交
+   ——换槽成员从旧位滑到新位，拖动者例外：drop 经 dropRef 交接拖动者 id，FLIP 对
+   该成员免滑动、改在新槽位渐显（松手点起飞已废止，用户裁定 2026-12-28）；消费即
+   清；无效落位残留一次提交
    自愈）与拖拽实时让位预览层（useSlotPreview——拖拽悬停有效落点时被挤视觉格实时
    平移让路，dragend/drop 复位并经 skipRef 交接落位直落），两层只写内联
    transform/transition；壳 data-slot、成员视觉格 data-mid 是布局测量锚点。 */
@@ -260,10 +261,9 @@ function RackSlot(props: RackSlotProps): JSX.Element {
           const from = Number(e.dataTransfer.getData('text/plain'));
           if (Number.isInteger(from) && from >= 1) props.onMove(from, cell.slot);
         }
-        // P4 松手点吸附：只在真实接受 drop 时带坐标收尾（视口坐标原值直传，转换在
-        // FLIP 用 getBoundingClientRect 做，不在此处碰 offsetParent）；dragend
-        // （取消路径）仍传无参——无坐标不写 dropRef。
-        props.preview.onDragDone({ x: e.clientX, y: e.clientY });
+        // 落位渐显交接：只在真实接受 drop 时传 true（dragend 取消路径仍传无参——
+        // 非 drop 不写 dropRef），FLIP 下一提交对拖动者免滑动、改渐显。
+        props.preview.onDragDone(true);
       }}
     >
       {/* 空槽内衬（P3）：vacated 含本槽位时渲染，置于视觉格之前（后者画在其上层）。
@@ -385,9 +385,10 @@ function RackCellFace(props: RackCellFaceProps) {
 export function LutSlotRack(props: LutSlotRackProps): JSX.Element {
   // 动画两层（均已接线）：预览层 useSlotPreview 在拖拽悬停有效落点时实时平移被挤
   // 成员的视觉格（纯视觉不改状态），dragend/drop 复位并把被预览成员 id 交给 skipRef、
-  // drop 的松手点坐标交给 dropRef（P4 松手点吸附）；FLIP 过渡层 useSlotFlip 在每次
-  // 提交后让换槽成员从旧位滑到新位——被预览过的成员已与最终位重合，直落免动画，
-  // 拖动者例外：起始向量被 dropRef 覆盖为从松手点居中起飞；卡上源的互换/移空格经
+  // 真实 drop 把拖动者 id 交给 dropRef（落位渐显交接）；FLIP 过渡层 useSlotFlip 在
+  // 每次提交后让换槽成员从旧位滑到新位——被预览过的成员已与最终位重合，直落免动画，
+  // 拖动者例外：drop 交接在案则免滑动、改在新槽位渐显（松手点起飞已废止）；卡上源
+  // 的互换/移空格经
   // noteSwap 写换槽表（swapRef，新标识 → 旧标识）由 FLIP 反演消费。rackRef 挂 .ss-rack
   // （16 个壳 = 直接子元素带 data-slot、成员视觉格带 data-mid 作测量锚点）。样式
   // 两条通道互不越界（设计 §3 协作纪律）：transform/transition 命令式（只写视觉格

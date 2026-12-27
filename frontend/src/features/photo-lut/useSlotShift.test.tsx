@@ -19,7 +19,7 @@ import { useSlotFlip, useSlotPreview, type SlotPreview } from './useSlotShift';
 
 /** el.style 的内联写入流水条目（apply/清理各步写入的属性与值，顺序保留）。 */
 interface StyleWrite {
-  prop: 'transition' | 'transform';
+  prop: 'transition' | 'transform' | 'opacity';
   value: string;
 }
 
@@ -70,7 +70,7 @@ function recordStyleWrites(el: HTMLElement): StyleWrite[] {
       return typeof value === 'function' ? value.bind(target) : value;
     },
     set(target, prop, value) {
-      if (prop === 'transition' || prop === 'transform') {
+      if (prop === 'transition' || prop === 'transform' || prop === 'opacity') {
         log.push({ prop, value: String(value) });
       }
       return Reflect.set(target, prop, value);
@@ -106,6 +106,16 @@ function flipWrites(vector: string): StyleWrite[] {
     { prop: 'transform', value: vector },
     { prop: 'transition', value: 'transform 200ms ease-out' },
     { prop: 'transform', value: '' },
+  ];
+}
+
+/** 一轮落位渐显的完整写入序列（与反演应用同构的四步，属性换成 opacity）。 */
+function fadeWrites(): StyleWrite[] {
+  return [
+    { prop: 'transition', value: 'none' },
+    { prop: 'opacity', value: '0' },
+    { prop: 'transition', value: 'opacity 200ms ease-out' },
+    { prop: 'opacity', value: '' },
   ];
 }
 
@@ -218,6 +228,33 @@ test('reduced motion：零视觉写入、基线照常更新，恢复后动画照
   setOffset(a, 300, 0);
   rerender();
   expect(log).toEqual(flipWrites('translate(-200px, 0px)'));
+  expect(a.style.transition).toBe('transform 200ms ease-out');
+});
+
+test('页面隐藏：整轮跳过零写入、基线不毒化，恢复后照常动画（切页假飞入回归）', () => {
+  const rig = makeRig();
+  const a = addCell(rig.container, 'a', 2, 200, 0);
+  const log = recordStyleWrites(a);
+  const { rerender } = rig.mount(); // 可见提交：基线 (200,0)
+  // 模拟切页隐藏（App 四页常驻、hidden=display:none）：布局读数归 0；jsdom 用
+  // checkVisibility 桩表达「无布局」（真实浏览器该调用在祖先 display:none 时为 false）
+  Object.defineProperty(rig.container, 'checkVisibility', { value: (): boolean => false, configurable: true });
+  setOffset(a, 0, 0);
+  rerender();
+  // 隐藏提交必须整轮跳过：零写入（无守卫时此处会写入一轮不可见反演）且基线不动
+  expect(log).toEqual([]);
+  // 模拟切回：hidden 移除、布局恢复真实坐标（位置其实没变过）
+  Object.defineProperty(rig.container, 'checkVisibility', { value: (): boolean => true, configurable: true });
+  setOffset(a, 200, 0);
+  rerender();
+  // 基线未被毒化成 (0,0)：位置没变 → 无动画（毒化时会写出 translate(-200px, 0px) 假飞入）
+  expect(log).toEqual([]);
+  expect(a.style.transition).toBe('');
+  expect(a.style.transform).toBe('');
+  // 基线仍是挂载时的 (200,0)：此后真实换槽照常播放
+  setOffset(a, 100, 0);
+  rerender();
+  expect(log).toEqual(flipWrites('translate(100px, 0px)'));
   expect(a.style.transition).toBe('transform 200ms ease-out');
 });
 
@@ -408,46 +445,45 @@ test('去重早退不置位：同目标重复悬停 vacated 引用不变（effec
   expect(state.current.hiddenSource).toBe(1);
 });
 
-/* ── P4 松手点吸附（dropRef 交接）：drop 带视口坐标且本轮确有本组件发起的拖拽时，
-   onDragDone 把拖动者 id + 坐标原值写入 dropRef（坐标原值直存，转换在 FLIP 用
-   getBoundingClientRect 做）；FLIP 下一提交消费即清（读到即置 null，无论是否用上），
-   对该成员用 dropStartDelta 从松手点起飞的起始向量覆盖基线反演。无效落位（dragend
-   取消 / 外来拖拽 / 找不到拖动者）不写；残留的旧向量一次提交自愈（拖动者下一提交
-   未换槽则向量作废，由 FLIP 消费掉，hook 不动它）。 ── */
+/* ── 落位渐显交接（dropRef）：真实 drop 且本轮确有本组件发起的拖拽时，onDragDone
+   把拖动者 id 写入 dropRef；FLIP 下一提交消费即清（读到即置 null，无论是否用上），
+   该成员确有换槽时免滑动、改渐显。无效落位（dragend 取消 / 外来拖拽 / 找不到拖动
+   者）不写；残留的旧交接一次提交自愈（拖动者下一提交未换槽则不渐显，由 FLIP 消费
+   掉，hook 不动它）。 ── */
 
-test('onDragDone 带坐标：dropRef 写入拖动者 id 与原始视口坐标', () => {
+test('onDragDone(true)：dropRef 写入拖动者 id', () => {
   const state = mountPreviewState(STATE_QUEUE);
   act(() => state.current.onDragStartFrom(1));
-  act(() => state.current.onDragDone({ x: 500, y: 300 }));
-  expect(state.current.dropRef.current).toEqual({ id: 'a', x: 500, y: 300 });
+  act(() => state.current.onDragDone(true));
+  expect(state.current.dropRef.current).toEqual({ id: 'a' });
 });
 
-test('dragend 路径（无坐标）不写也不清 dropRef', () => {
+test('dragend 路径（非 drop）不写也不清 dropRef', () => {
   const state = mountPreviewState(STATE_QUEUE);
   act(() => state.current.onDragStartFrom(1));
-  act(() => state.current.onDragDone({ x: 500, y: 300 })); // 先带坐标 done（写入）
+  act(() => state.current.onDragDone(true)); // 先真实 drop（写入）
   const held = state.current.dropRef.current;
   act(() => state.current.onDragStartFrom(1)); // 新一轮拖拽
-  act(() => state.current.onDragDone()); // dragend 取消路径：无坐标
+  act(() => state.current.onDragDone()); // dragend 取消路径
   // dropRef 保持上一份（由 FLIP 消费，hook 不动它）
   expect(state.current.dropRef.current).toBe(held);
-  expect(state.current.dropRef.current).toEqual({ id: 'a', x: 500, y: 300 });
+  expect(state.current.dropRef.current).toEqual({ id: 'a' });
 });
 
-test('外来拖拽（未 dragStart）带坐标 done 不写 dropRef', () => {
+test('外来拖拽（未 dragStart）真实 drop 不写 dropRef', () => {
   const state = mountPreviewState(STATE_QUEUE);
-  act(() => state.current.onDragDone({ x: 123, y: 456 })); // 未 dragStart：不写
+  act(() => state.current.onDragDone(true)); // 未 dragStart：不写
   expect(state.current.dropRef.current).toBeNull();
 });
 
 /* ── 卡上源（onDragStartCard）：来源从「来源槽位」升级为 sourceRef（槽位 + 是否
    卡上），让位目标按来源类型分流——卡上源走 cardPreviewTargets（目标成员让到源
-   位），带坐标收尾 dropRef 用最近悬停槽的新标识（cardSlotMid(最近悬停槽位)）；
+   位），真实 drop 收尾 dropRef 用最近悬停槽的新标识（cardSlotMid(最近悬停槽位)）；
    互换落位经 noteSwap 写换槽表（新标识 → 旧标识）交 FLIP 的 invertDeltas 消费
    （读到即置 null，契约同 skipRef/dropRef），跳过名单按「新标识换回的旧标识」
    判断。 ── */
 
-test('卡上源拖到卡上格：目标成员让到源位、两格腾空；收尾时拖动者按目标槽的新标识交接落位起点', () => {
+test('卡上源拖到卡上格：目标成员让到源位、两格腾空；收尾时拖动者按目标槽的新标识交接渐显', () => {
   const container = makeContainer();
   addCell(container, 'c:3', 3, 0, 0);
   const writes = recordStyleWrites(addCell(container, 'c:5', 5, 200, 0));
@@ -459,13 +495,13 @@ test('卡上源拖到卡上格：目标成员让到源位、两格腾空；收�
   expect(new Set(p().vacated)).toEqual(new Set([3, 5]));
   expect(p().hiddenSource).toBe(3);
   expect(writes).toContainEqual({ prop: 'transform', value: 'translate(-200px, 0px)' });
-  act(() => p().onDragDone({ x: 150, y: 30 }));
-  expect(p().dropRef.current).toEqual({ id: 'c:5', x: 150, y: 30 });
+  act(() => p().onDragDone(true));
+  expect(p().dropRef.current).toEqual({ id: 'c:5' });
   expect([...p().skipRef.current]).toEqual(['c:5']);
   expect(p().sourceRef.current).toBeNull();
 });
 
-test('卡上源拖到空格：没有成员让位，只腾空源格，落位起点是空格的新标识', () => {
+test('卡上源拖到空格：没有成员让位，只腾空源格，渐显交接的是空格的新标识', () => {
   const container = makeContainer();
   addCell(container, 'c:3', 3, 0, 0);
   const view = renderHook(() => useSlotPreview({ current: container }, [], new Set([3, 5])));
@@ -473,12 +509,14 @@ test('卡上源拖到空格：没有成员让位，只腾空源格，落位起�
   act(() => p().onDragStartCard(3));
   act(() => p().onHover(7));
   expect([...p().vacated]).toEqual([3]);
-  act(() => p().onDragDone({ x: 0, y: 0 }));
-  expect(p().dropRef.current).toEqual({ id: 'c:7', x: 0, y: 0 });
+  act(() => p().onDragDone(true));
+  expect(p().dropRef.current).toEqual({ id: 'c:7' });
   expect(p().skipRef.current.size).toBe(0);
 });
 
-test('noteSwap + FLIP：换槽表让拖动者从旧位起飞，被预览过的那格直落；表读到即清', () => {
+test('noteSwap + FLIP：换槽表让拖动者从旧位滑入，被预览过的那格直落；表读到即清', () => {
+  // 无 dropRef 交接的兜底路径（如测试桩直发 drop）：拖动者照基线反演从旧位滑入，
+  // 真实拖拽有交接时改渐显（见落位渐显小节）。
   const container = makeContainer();
   addCell(container, 'c:3', 3, 0, 0);
   addCell(container, 'c:5', 5, 200, 0);
@@ -494,10 +532,10 @@ test('noteSwap + FLIP：换槽表让拖动者从旧位起飞，被预览过的�
   view.rerender();
   expect(swapRef.current).toBeNull();
   expect(face3).toEqual([]);                                  // 已在位：直落
-  expect(face5).toEqual(flipWrites('translate(-200px, 0px)')); // 拖动者：从槽 3 的旧位起飞
+  expect(face5).toEqual(flipWrites('translate(-200px, 0px)')); // 拖动者：从槽 3 的旧位滑入
 });
 
-test('useSlotFlip 消费 dropRef：提交后置 null；成员未换槽也照样消费', () => {
+test('useSlotFlip 消费 dropRef：提交后置 null；成员未换槽也照样消费（无渐显）', () => {
   const container = makeContainer();
   const containerRef: RefObject<HTMLElement | null> = { current: container };
   const a = addCell(container, 'a', 1, 100, 0);
@@ -505,23 +543,76 @@ test('useSlotFlip 消费 dropRef：提交后置 null；成员未换槽也照样�
   // 两 hook 接力：同一 skipRef/dropRef 实例（preview 产出 → FLIP 消费）、containerRef 同指一容器
   const preview = mountPreview(containerRef, STATE_QUEUE);
   const flip = renderHook(() => useSlotFlip(containerRef, preview.skipRef, preview.dropRef));
-  // dropRef 写入走真实交接 API：dragStart + 带坐标 done
+  // dropRef 写入走真实交接 API：dragStart + drop
   act(() => preview.onDragStartFrom(1));
-  act(() => preview.onDragDone({ x: 500, y: 400 }));
-  expect(preview.dropRef.current).toEqual({ id: 'a', x: 500, y: 400 });
-  // A 换槽（100 → 212）提交：FLIP 消费 dropRef，起始向量改由松手点算——rect 桩
-  // {left:100, top:260, width:120, height:80} → (500−60−100, 400−40−260) = (340, 100)
-  vi.spyOn(a, 'getBoundingClientRect').mockReturnValue(
-    { left: 100, top: 260, width: 120, height: 80 } as DOMRect,
-  );
+  act(() => preview.onDragDone(true));
+  expect(preview.dropRef.current).toEqual({ id: 'a' });
+  // A 换槽（100 → 212）提交：FLIP 消费 dropRef，落位改渐显（松手点起飞已废止）
   setOffset(a, 212, 0);
   flip.rerender();
   expect(preview.dropRef.current).toBeNull(); // 消费即清
-  expect(logA).toEqual(flipWrites('translate(340px, 100px)'));
-  // 无动画路径（成员未换槽，deltas 为空）：dropRef 照样消费置 null，零写入
+  expect(logA).toEqual(fadeWrites());
+  // 无动画路径（成员未换槽，deltas 为空）：dropRef 照样消费置 null，零新增写入
   act(() => preview.onDragStartFrom(1));
-  act(() => preview.onDragDone({ x: 500, y: 400 }));
+  act(() => preview.onDragDone(true));
   flip.rerender();
   expect(preview.dropRef.current).toBeNull();
-  expect(logA).toEqual(flipWrites('translate(340px, 100px)')); // 无新增写入
+  expect(logA).toEqual(fadeWrites()); // 累计流水无新增（渐显不重播）
+});
+
+/* ── 落位渐显（P4 松手点起飞废止，用户裁定 2026-12-28）：确有换槽的拖动者不再
+   从松手点/旧位滑入，改为在新槽位 opacity 0→1 渐显（时长/缓动与落位过渡一致）；
+   其余换槽成员照常滑动；无效落位（无提交，deltas 不含拖动者）不渐显，消费即清
+   与一次提交自愈不变。 ── */
+
+test('落位渐显：确有换槽的拖动者零 transform 写入，改为 opacity 四步渐显', () => {
+  const container = makeContainer();
+  const a = addCell(container, 'a', 1, 100, 0);
+  const logA = recordStyleWrites(a);
+  const skipRef: RefObject<ReadonlySet<string>> = { current: new Set() };
+  const dropRef: RefObject<{ id: string } | null> = { current: null };
+  const view = renderHook(() => useSlotFlip({ current: container }, skipRef, dropRef));
+  dropRef.current = { id: 'a' }; // 真实拖拽落位交接
+  setOffset(a, 212, 0);
+  view.rerender();
+  expect(dropRef.current).toBeNull(); // 消费即清不变
+  expect(logA).toEqual(fadeWrites()); // 无任何 transform 写入，只有 opacity 渐显
+  expect(a.style.transition).toBe('opacity 200ms ease-out');
+  expect(a.style.opacity).toBe(''); // 终态：内联 opacity 清空（回到声明值）
+});
+
+test('落位渐显清理：MOTION_MS(200) 到点 transition 清空', () => {
+  const container = makeContainer();
+  const a = addCell(container, 'a', 1, 100, 0);
+  const logA = recordStyleWrites(a);
+  const dropRef: RefObject<{ id: string } | null> = { current: null };
+  const view = renderHook(() => useSlotFlip({ current: container }, { current: new Set() }, dropRef));
+  vi.useFakeTimers();
+  try {
+    dropRef.current = { id: 'a' };
+    setOffset(a, 212, 0);
+    view.rerender();
+    expect(a.style.transition).toBe('opacity 200ms ease-out');
+    vi.advanceTimersByTime(200);
+    expect(logA).toEqual([...fadeWrites(), { prop: 'transition', value: '' }]);
+    expect(a.style.transition).toBe('');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('落位渐显不误伤：同提交其余换槽成员照常滑动', () => {
+  const container = makeContainer();
+  const a = addCell(container, 'a', 1, 100, 0);
+  const b = addCell(container, 'b', 2, 300, 0);
+  const logA = recordStyleWrites(a);
+  const logB = recordStyleWrites(b);
+  const dropRef: RefObject<{ id: string } | null> = { current: null };
+  const view = renderHook(() => useSlotFlip({ current: container }, { current: new Set() }, dropRef));
+  dropRef.current = { id: 'a' };
+  setOffset(a, 212, 0);
+  setOffset(b, 100, 0);
+  view.rerender();
+  expect(logA).toEqual(fadeWrites()); // 拖动者：渐显
+  expect(logB).toEqual(flipWrites('translate(200px, 0px)')); // 其余成员：照常滑动（300→100）
 });

@@ -66,13 +66,6 @@ export function invertDeltas(
   return out;
 }
 
-/** 拖动者落位自定义起始：从松手点（视口坐标）起飞，居中对齐（光标在幽灵中心附近）。
-    rect 为该成员视觉格此刻的 getBoundingClientRect（transform 已空 = 布局位）——
-    全程视口坐标相减，不碰 offsetParent，滚动/跨行安全。 */
-export function dropStartDelta(drop: SlotPos, rect: { left: number; top: number; width: number; height: number }): SlotPos {
-  return { x: drop.x - rect.width / 2 - rect.left, y: drop.y - rect.height / 2 - rect.top };
-}
-
 /** 预览让位：对显示队列执行 moveSlot(displayed, from, to, cardSlots)——
     null（自槽/卡上格/越界/来源无成员/推不出空闲槽）→ 空 Map；否则取
     next 与 displayed 的差集（排除拖动成员自身）得到 id → 新槽位。
