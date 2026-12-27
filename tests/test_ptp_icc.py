@@ -8,6 +8,7 @@ import os
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -164,6 +165,100 @@ class PtpIccCacheAndDispatchTests(unittest.TestCase):
         with patch.object(z30_ptp_xfer.sys, 'platform', 'linux'):
             with self.assertRaises(SystemExit):
                 z30_ptp_xfer.open_usb_client('Z 30')
+
+
+class _FakeWarmClient:
+    def __init__(self):
+        self.name = 'macOS USB (Z 30)'
+        self.alive = True
+        self.closed = 0
+        self.opcodes = []
+
+    def is_alive(self):
+        return self.alive
+
+    def read_data(self, opcode, params=()):
+        self.opcodes.append(opcode)
+        return ptp_icc.PTP_OK, b'device-info'
+
+    def close(self):
+        self.alive = False
+        self.closed += 1
+
+
+class PtpIccPrewarmerTests(unittest.TestCase):
+    def test_timeout_does_not_start_a_second_bridge(self):
+        import ptp_remote_client as rc
+
+        entered, release = threading.Event(), threading.Event()
+        created = []
+
+        def factory(match):
+            client = _FakeWarmClient()
+            created.append(client)
+            entered.set()
+            release.wait(2)
+            return client
+
+        pw = ptp_icc.IccPrewarmer(client_factory=factory, retry_delay=0.01)
+        session = rc.RemoteSession(prewarmer=pw)
+        pw.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            take = pw.take_client
+            with (
+                patch.object(pw, 'take_client', side_effect=lambda: take(0.02)),
+                patch.object(z30_ptp_xfer, 'open_usb_client') as direct,
+            ):
+                with self.assertRaises(TimeoutError):
+                    session.reconnect()
+                direct.assert_not_called()
+            release.set()
+            session.reconnect()
+            self.assertIs(session._client, created[0])
+            self.assertEqual(len(created), 1)
+        finally:
+            release.set()
+            session.close()
+
+    def test_prewarmer_runs_readonly_probe_hands_off_and_pauses(self):
+        created = []
+
+        def factory(_match):
+            c = _FakeWarmClient()
+            created.append(c)
+            return c
+
+        pw = ptp_icc.IccPrewarmer('Z 30', client_factory=factory, retry_delay=0.02)
+        pw.start()
+        try:
+            deadline = ptp_icc.time.monotonic() + 2.0
+            while pw.state() != 'ready' and ptp_icc.time.monotonic() < deadline:
+                ptp_icc.time.sleep(0.01)
+            self.assertEqual(pw.state(), 'ready')
+            self.assertEqual(len(created), 1)
+            # Only read-only GetDeviceInfo (0x1001) is sent during prewarm
+            self.assertEqual(created[0].opcodes, [ptp_icc.OP_GET_DEVICE_INFO])
+
+            taken = pw.take_client()
+            self.assertIs(taken, created[0])
+
+            # Pause releases and keeps prewarmer idle
+            pw.pause()
+            self.assertEqual(pw.state(), 'idle')
+            ptp_icc.time.sleep(0.06)
+            self.assertEqual(len(created), 1)
+
+            # Resume allows warming a fresh session again
+            pw.resume()
+            deadline = ptp_icc.time.monotonic() + 2.0
+            while pw.state() != 'ready' and ptp_icc.time.monotonic() < deadline:
+                ptp_icc.time.sleep(0.01)
+            self.assertEqual(pw.state(), 'ready')
+            self.assertEqual(len(created), 2)
+        finally:
+            pw.stop()
+        self.assertEqual(created[-1].closed, 1)
 
 
 if __name__ == '__main__':

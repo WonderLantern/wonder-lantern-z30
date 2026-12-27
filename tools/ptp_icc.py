@@ -17,6 +17,7 @@ import select
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -223,6 +224,10 @@ class IccClient:
         status, _ = self._send_ptp(opcode, params, payload)
         return status
 
+    def is_alive(self) -> bool:
+        proc = getattr(self, 'proc', None)
+        return proc is not None and proc.poll() is None
+
     def close(self):
         proc = getattr(self, 'proc', None)
         if proc is None:
@@ -250,3 +255,155 @@ class IccClient:
 
     def __del__(self):
         self.close()
+
+
+OP_GET_DEVICE_INFO = 0x1001
+PTP_OK = 0x2001
+
+
+class IccPrewarmer:
+    """macOS-only background session prewarmer for the local Web GUI.
+
+    Listens for a matching Z30 camera while the GUI server is running, opens a
+    single ImageCaptureCore session, and completes one read-only GetDeviceInfo
+    (0x1001) query so initial catalog setup finishes before the user clicks
+    Connect. Never uploads files, loads TEST.PAT, or injects keys.
+    """
+
+    def __init__(self, match: str = 'Z 30', *, client_factory=None, retry_delay: float = 0.5):
+        self.match = match
+        self._client_factory = client_factory or (lambda m: IccClient(m, timeout=15.0))
+        self._retry_delay = retry_delay
+        self._cond = threading.Condition()
+        self._state = 'idle'  # idle | warming | ready | paused
+        self._client = None
+        self._in_use = False
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self):
+        with self._cond:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(target=self._run, name='Z30IccPrewarmer', daemon=True)
+            self._thread.start()
+
+    def stop(self):
+        self._stop_event.set()
+        with self._cond:
+            client, self._client = self._client, None
+            self._state = 'idle'
+            self._cond.notify_all()
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def pause(self):
+        """Release any prewarmed session and pause auto-prewarm until resume()."""
+        with self._cond:
+            client, self._client = self._client, None
+            self._in_use = False
+            self._state = 'paused'
+            self._cond.notify_all()
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    def resume(self):
+        with self._cond:
+            if self._state == 'paused':
+                self._state = 'idle'
+                self._cond.notify_all()
+
+    def notify_disconnected(self):
+        with self._cond:
+            self._in_use = False
+            if self._state != 'paused':
+                self._state = 'idle'
+            self._cond.notify_all()
+
+    def state(self) -> str:
+        with self._cond:
+            if self._client is not None and not self._client.is_alive():
+                self._client = None
+                if self._state == 'ready':
+                    self._state = 'idle'
+            return 'idle' if self._state == 'paused' else self._state
+
+    def take_client(self, wait_timeout: float = 5.0):
+        """Hand off the prewarmed IccClient to RemoteSession (sharing one bridge)."""
+        deadline = time.monotonic() + wait_timeout
+        with self._cond:
+            # Only the worker opens a bridge, including after a timeout.
+            while True:
+                if self._stop_event.is_set() or self._state == 'paused':
+                    raise RuntimeError('USB prewarm is stopped or paused')
+                if self._in_use:
+                    raise RuntimeError('USB session already in use')
+                if self._client is not None:
+                    client, self._client = self._client, None
+                    self._state = 'idle'
+                    if client.is_alive():
+                        self._in_use = True
+                        return client
+                    self._cond.notify_all()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('USB prewarm timed out. Wait for the camera and reconnect.')
+                self._cond.wait(timeout=remaining)
+
+    def _run(self):
+        while not self._stop_event.is_set():
+            with self._cond:
+                if self._client is not None and not self._client.is_alive():
+                    self._client = None
+                    if self._state == 'ready':
+                        self._state = 'idle'
+                if self._in_use or self._state in ('paused', 'ready'):
+                    self._cond.wait(timeout=self._retry_delay)
+                    continue
+                self._state = 'warming'
+                self._cond.notify_all()
+
+            client = None
+            try:
+                client = self._client_factory(self.match)
+                if self._stop_event.is_set():
+                    client.close()
+                    return
+                code, _ = client.read_data(OP_GET_DEVICE_INFO, ())
+                if code != PTP_OK:
+                    raise OSError(f'GetDeviceInfo returned {code:#06x}')
+            except (SystemExit, Exception):
+                if client is not None:
+                    try:
+                        client.close()
+                    except Exception:
+                        pass
+                with self._cond:
+                    if self._state == 'warming':
+                        self._state = 'idle'
+                    self._cond.notify_all()
+                self._stop_event.wait(self._retry_delay)
+                continue
+
+            with self._cond:
+                if self._stop_event.is_set() or self._state == 'paused' or self._in_use:
+                    drop = client
+                else:
+                    self._client = client
+                    self._state = 'ready'
+                    drop = None
+                self._cond.notify_all()
+            if drop is not None:
+                try:
+                    drop.close()
+                except Exception:
+                    pass

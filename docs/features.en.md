@@ -12,6 +12,7 @@ How it works, every feature, the menus and the verification status. To install, 
 | Feature card file `Z30/WL.PATCH` | Memory card | Code and patches of the chosen features. The loader reads it into memory about 0.5 s after power-on and the features appear |
 | Load log `Z30/WL.LOG` | Memory card (written by the loader) | One line of result; `S=01` means loaded |
 | Diagnostic logs `Z30/WL-DIAG.LOG`, `Z30/WL-EXC.LOG` | Memory card (written by Status → Export log) | Camera state, errors, and the stock firmware's record of its last exception; see [diagnostic log](diagnostic-log.md) (Chinese) |
+| [USB debugging and agent guide](usb-remote-debug.md) (Chinese) | Computer and `Z30/TEST.PAT` on the development card | Temporary remote control and fast screenshots for menu testing, shooting and media downloads |
 
 - **Changing features only changes the card file:** pick the features again in the packaging tool, copy the new `WL.PATCH` to the card and restart.
 - **When the loader needs reflashing:** card files are built for the loader on the camera. Only when a new card file needs something that loader lacks (such as a new card file format), or characters its fonts do not have, does the packaging tool refuse and ask for a loader update. Adding features or updating versions normally does not.
