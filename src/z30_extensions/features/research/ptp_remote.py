@@ -10,10 +10,12 @@ DEBUG_STATE_CELL + 0x60 so it can coexist with Core API (0x9FFA) and ReadNamed
 
 Implemented restrictions:
   - Gated by A:\\Z30\\WL.DEV on the SD card (returns 0x2002 when absent).
-  - Restricts direct action IDs to 11 navigation inputs (D-pad, OK, Back/i,
-    Menu, Main Dial, Sub Dial); shutter, record, delete, and format switches
-    are not in the action table. (Note: sending OK in a destructive menu
-    context is still controlled by the caller.)
+  - Restricts direct action IDs to 18 body inputs (D-pad, OK, Back/i, Menu,
+    Main/Sub Dials, DISP, Playback, Delete, Zoom +/-, AE-L/AF-L, ISO);
+    shutter and movie switches are not in the 0x9FFC action table (still
+    capture and movie recording use stock PTP opcodes 0x9207/0x9205/0x920A/0x920B).
+    (Note: sending OK in a destructive menu context is still controlled by
+    the caller.)
   - Sequence deduplication: repeating the last non-zero `seq` skips injection
     and returns result=2 so retries do not re-trigger the same step.
   - Button actions attempt a Press + Release pair through stock 0x102F0D14,
@@ -25,10 +27,12 @@ Implemented restrictions:
     at boot.
 
 Verification status:
-  - Offline (Unicorn): all 11 actions verified against stock Z30 C1.20 switch
-    table (0x107267CC), decoder (0x102F0E38), and UI event table (0x1073B400).
+  - Offline (Unicorn): all 18 actions verified against stock Z30 C1.20 switch
+    table (0x107267CC / 0x1072E3B0 ID_SW table), decoder (0x102F0E38), and UI
+    event table (0x1073B400).
   - Hardware (Z30 C1.20, Resident Loader 2.5): hot-load, MENU toggle, D-pad
-    navigation, and i-menu open/navigate/close verified via macOS USB.
+    navigation, i-menu, DISP cycle, Zoom +/-, ISO double-tap Auto-ISO toggle,
+    0x9207 capture, and 0x101B media pull verified via macOS USB.
 """
 
 import struct
@@ -90,12 +94,12 @@ ACTIONS = (
     ('main_right', KIND_DIAL, 0x54, 0x00000001, 0x46),
     ('sub_left', KIND_DIAL, 0x58, 0xFFFFFFFF, 0x47),
     ('sub_right', KIND_DIAL, 0x58, 0x00000001, 0x48),
-    ('disp', KIND_BUTTON, 0x18, 0x00000020, 0x16),
+    ('disp', KIND_BUTTON, 0x2C, 0x00100000, 0x29),
     ('playback', KIND_BUTTON, 0x18, 0x00000002, 0x1A),
-    ('delete', KIND_BUTTON, 0x18, 0x00000010, 0x17),
+    ('delete', KIND_BUTTON, 0x18, 0x00004000, 0x1D),
     ('zoom_in', KIND_BUTTON, 0x18, 0x00000008, 0x18),
     ('zoom_out', KIND_BUTTON, 0x18, 0x00000004, 0x19),
-    ('ae_l', KIND_BUTTON, 0x18, 0x00002000, 0x1E),
+    ('ae_l', KIND_BUTTON, 0x04, 0x00002000, 0x0D),
     ('iso', KIND_BUTTON, 0x18, 0x20000000, 0x22),
 )
 
