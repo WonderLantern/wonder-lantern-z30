@@ -425,7 +425,7 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 /* 「已写入」徽标（绿 = 在卡上，与槽位架卡上已有标签同色系）；离散多槽文案可能
    很长，限宽截断加省略号，完整槽位列表在 title 悬浮里。 */
 .np3-page .np3-badge.written,
-.lut-page .lut-badge.written { background: var(--ok-soft); color: var(--ok); max-width: calc(100% - 8px); overflow: hidden; text-overflow: ellipsis; }
+.lut-page .lut-badge.written { background: var(--ok-soft); color: var(--ok); max-width: calc(100% - 8px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np3-page .np3-foot,
 .lut-page .lut-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-2); }
 
