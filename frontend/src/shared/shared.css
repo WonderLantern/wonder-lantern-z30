@@ -542,7 +542,7 @@ input[type='checkbox']:focus-visible { outline: 2px solid var(--accent); outline
 .np3-page .np3-ss-cell.empty .np3-ss-num,
 .lut-page .ss-cell.empty .ss-num { background: var(--hairline); color: var(--ink-2); }
 .np3-page .np3-ss-stt,
-.lut-page .ss-stt { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: var(--panel); color: var(--ink-2); font-size: 9.5px; line-height: 1.5; font-style: normal; white-space: nowrap; box-shadow: 0 0 0 1px var(--hairline); }
+.lut-page .ss-stt { position: absolute; right: 6px; top: 6px; padding: 1px 5px; border-radius: 5px; background: var(--ok-soft); color: var(--ok); font-size: 9.5px; line-height: 1.5; font-style: normal; white-space: nowrap; }
 .np3-page .np3-ss-cell.new .np3-ss-stt,
 .lut-page .ss-cell.new .ss-stt { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
 .np3-page .np3-ss-name,
