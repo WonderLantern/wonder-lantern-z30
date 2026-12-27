@@ -828,12 +828,13 @@ test('选中后：缩略图角标与槽位架都显示绑定的槽位号与名�
 
 test('已写入徽标：卡上 title 匹配的预设亮徽标且不可入队', async () => {
   const bridge = seedLut();
-  bridge.call = vi.fn(async (method: string) =>
+  // mock 类型收窄为 ApiReply（本文件既有约定：okCard 的 unknown 指派是基线债务，新用例不再新增）
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
     method === 'inspect_card'
-      ? okCard([{ slot: 2, exists: true, title: 'preset1' }])
+      ? { ok: true, status: 'present', lut_slots: [{ slot: 2, exists: true, title: 'preset1' }] }
       : { ok: true, lut_slots: [] },
   );
-  render(<PhotoLutPage />);
+  render(<PhotoLutPage bridge={bridge} />);
   const btn = (await screen.findByText('预设1')).closest('button') as HTMLElement;
   await waitFor(() => expect(btn.querySelector('.lut-badge.written')).not.toBeNull());
   expect(btn.querySelector('.lut-badge.written')?.textContent).toBe('已写入 LUT02');
