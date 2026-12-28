@@ -36,7 +36,7 @@ beforeEach(() => {
 test('默认确认开着：requestDelete 只开弹窗；confirmDelete(false) 才调后端，回写槽位表并显示「已删除」', async () => {
   const t = setup();
   act(() => { t.result.current.requestDelete(3, 'Velvia 50'); });
-  expect(t.result.current.pending).toEqual({ slot: 3, title: 'Velvia 50', folder: 'E:\\', sig: '1:A|3:Velvia 50' });
+  expect(t.result.current.pending).toEqual({ slot: 3, title: 'Velvia 50', folder: 'E:\\', sig: '1:A|3:Velvia 50', wseq: 0 });
   expect(t.call).not.toHaveBeenCalled();
   await act(async () => { await t.result.current.confirmDelete(false); });
   // callApi 调 bridge.call(method, args, requestAccess)：桩按实参收到第三个 undefined。
@@ -97,6 +97,56 @@ test('（补充钉住行为 4）saveNoAsk 失败的两条路：桥缺席、save_
   expect(t2.result.current.note).toEqual({ text: '已删除 LUT03「Velvia 50」 · 「不再确认」没有保存：Error: save gone', bad: false });
   expect(t2.call).toHaveBeenCalledWith('delete_lut_slot', ['E:\\', 3], undefined);
   expect(confirmDeleteOn()).toBe(true);
+});
+
+test('confirmDelete：saveNoAsk 落盘窗口里目标变了就作废（签名 / 写入代次 / 目录），不发删除请求', async () => {
+  // 子场景 A：落盘期间卡内容签名变了（并发移动 / 写入刷新了槽位表）——确认过的东西已经不在了。
+  let releaseA!: () => void;
+  const a = setup();
+  a.save.mockImplementation(() => new Promise<void>(res => { releaseA = res; }));
+  act(() => { a.result.current.requestDelete(3, 'Velvia 50'); });
+  let doneA!: Promise<void>;
+  act(() => { doneA = a.result.current.confirmDelete(true); });
+  a.rerender({ ...a.opts, sig: '1:A|4:Provia' });
+  await act(async () => { releaseA(); await doneA; });
+  expect(a.call).not.toHaveBeenCalled();
+  expect(a.onSlots).not.toHaveBeenCalled();
+  expect(a.result.current.deleting).toBe(false);
+  // 子场景 B：落盘期间写入开始过（writeSeq +1）。（A 的保存成功关掉了「不再确认」，先恢复）
+  setConfirmDelete(true);
+  let releaseB!: () => void;
+  const b = setup();
+  b.save.mockImplementation(() => new Promise<void>(res => { releaseB = res; }));
+  act(() => { b.result.current.requestDelete(3, 'Velvia 50'); });
+  let doneB!: Promise<void>;
+  act(() => { doneB = b.result.current.confirmDelete(true); });
+  act(() => { b.writeSeq.current += 1; });
+  await act(async () => { releaseB(); await doneB; });
+  expect(b.call).not.toHaveBeenCalled();
+  expect(b.result.current.deleting).toBe(false);
+  // 子场景 C：落盘期间目标目录变了（换卡 / 换目标）。
+  setConfirmDelete(true);
+  let releaseC!: () => void;
+  const c = setup();
+  c.save.mockImplementation(() => new Promise<void>(res => { releaseC = res; }));
+  act(() => { c.result.current.requestDelete(3, 'Velvia 50'); });
+  let doneC!: Promise<void>;
+  act(() => { doneC = c.result.current.confirmDelete(true); });
+  c.rerender({ ...c.opts, folder: 'F:\\' });
+  await act(async () => { releaseC(); await doneC; });
+  expect(c.call).not.toHaveBeenCalled();
+  // 子场景 D：落盘期间写入开始（busy 变真）。弹窗已关、渲染期作废够不着，只有 busyRef 守得住。
+  setConfirmDelete(true);
+  let releaseD!: () => void;
+  const d = setup();
+  d.save.mockImplementation(() => new Promise<void>(res => { releaseD = res; }));
+  act(() => { d.result.current.requestDelete(3, 'Velvia 50'); });
+  let doneD!: Promise<void>;
+  act(() => { doneD = d.result.current.confirmDelete(true); });
+  d.rerender({ ...d.opts, busy: true });
+  await act(async () => { releaseD(); await doneD; });
+  expect(d.call).not.toHaveBeenCalled();
+  expect(d.result.current.deleting).toBe(false);
 });
 
 test('cancelDelete：关弹窗、不发请求', () => {

@@ -4,9 +4,10 @@
 /* 两页共用的卡上槽位删除流程（照片 LUT 页 / 云创色彩页）：× 点击 → 默认弹确认
    （DeleteSlotConfirm 渲染 pending）→ 后端删除 → 槽位架下方的删除状态行。
    回复守卫与页面的槽位检查同款：删除与检查共用 checkTicket（重查或再次删除都会
-   顶掉在途回复），writeSeq 另守写入开始；确认弹窗记着产生它的目标目录与卡内容
-   签名，变了（渲染期比较）就自动作废；状态行只记目录、只按目录作废——不让上一
-   张卡的提示留在新目标下。 */
+   顶掉在途回复），writeSeq 另守写入开始；确认弹窗记着产生它的目标目录、卡内容
+   签名与写入代次，变了（渲染期比较）就自动作废，勾了「不再确认」时落盘的窗口
+   里变了（confirmDelete 发请求前重验）就丢弃，不发请求；状态行只记目录、只按
+   目录作废——不让上一张卡的提示留在新目标下。 */
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { callApi, getBridge, msgOf } from '../../bridge/api';
 import type { ApiReply } from '../../bridge/types';
@@ -56,11 +57,17 @@ export function useSlotDelete<S extends { slot: number; exists: boolean; title?:
   const [noteState, setNoteState] = useState<NoteState | null>(null);
   /** 在途标志：runDelete 里置位与复位（try / finally），供页面禁用拖拽等在途互斥。 */
   const [deleting, setDeleting] = useState(false);
-  /** 回复守卫用的最新目录：在 effect 里同步（渲染期不读写 ref），异步回调里读不受限。 */
+  /** 回复守卫用的最新目录 / 卡内容签名 / 忙碌：在 effect 里同步（渲染期不读写 ref），
+      异步回调里读不受限——confirmDelete 落盘后的续体里，闭包 props 还是点击那一刻
+      的旧值，重验必须读这里。 */
   const folderRef = useRef(o.folder);
+  const sigRef = useRef(o.sig);
+  const busyRef = useRef(o.busy);
   useEffect(() => {
     folderRef.current = o.folder;
-  }, [o.folder]);
+    sigRef.current = o.sig;
+    busyRef.current = o.busy;
+  });
 
   // 渲染期间调整模式（官方对「prop/state 变化时重置 state」的推荐写法，两页已用）：
   // 弹窗开着时开始写入、目标目录或卡内容签名变了 → 自动关闭，不执行；
@@ -138,7 +145,7 @@ export function useSlotDelete<S extends { slot: number; exists: boolean; title?:
       关着（勾过「不再确认」或设置里关了）直接删。 */
   const requestDelete = (slot: number, title: string): void => {
     if (o.busy || !o.canDelete || !o.folder) return;
-    const req: PendingDelete = { slot, title, folder: o.folder, sig: o.sig };
+    const req: PendingDelete = { slot, title, folder: o.folder, sig: o.sig, wseq: o.writeSeq.current };
     o.onStart?.();                                     // 通过门控、开弹窗或发起之前（页面清掉移动回执）
     if (confirmDeleteOn()) {
       setPending(req);
@@ -152,12 +159,16 @@ export function useSlotDelete<S extends { slot: number; exists: boolean; title?:
   };
 
   /** 弹窗点「删除」：取走待删项并关弹窗；勾了「不再确认」先落盘——保存失败不影响
-      本次删除，说明进状态行，下次仍然询问。 */
+      本次删除，说明进状态行，下次仍然询问。落盘的窗口里目标可能变了（并发写入 /
+      换卡 / 换目录）：按发起时的快照重验，变了就作废——用户确认过的东西已经不在
+      那张卡的那个位置上，宁可不删（后端另有写锁兜底：忙时删除不动文件）。 */
   const confirmDelete = async (dontAsk: boolean): Promise<void> => {
     const req = pending;
     setPending(null);
     if (!req) return;
     const saveNote = dontAsk ? await saveNoAsk() : null;
+    if (busyRef.current || req.folder !== folderRef.current || req.sig !== sigRef.current
+      || o.writeSeq.current !== req.wseq) return;
     await runDelete(req, saveNote);
   };
 

@@ -12,7 +12,7 @@ export function slotTarget(prefix: string, slot: number, title: string): string 
   return title ? t('del_target', { s: id, n: title }) : id;
 }
 
-/** 待确认的删除：槽位、打开弹窗时看到的卡上标题、目标目录、卡内容签名。 */
+/** 待确认的删除：槽位、打开弹窗时看到的卡上标题、目标目录、卡内容签名、写入代次快照。 */
 export interface PendingDelete {
   /** 要删的槽位号（1 起）。 */
   readonly slot: number;
@@ -22,6 +22,8 @@ export interface PendingDelete {
   readonly folder: string;
   /** 打开弹窗时的卡内容签名；变了（换卡）就自动关闭。 */
   readonly sig: string;
+  /** 发起时的写入代次；确认落盘的窗口里有写入开始过（≠ 快照）就作废这次删除。 */
+  readonly wseq: number;
 }
 
 /** 卡上槽位操作的状态行（删除 / 拖动调整共用）；bad = 操作失败（红）。 */

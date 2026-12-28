@@ -742,7 +742,9 @@ class Api:
         )
 
     def delete_cloud_np3_slot(self, folder, slot):
-        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/NP3 and refresh."""
+        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/NP3 and refresh. Takes the
+        write lock without blocking ('delete_busy' leaves the card alone: a concurrent move's rename
+        steps must not interleave with the unlink)."""
         folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, key='need_folder', np3_slots=[])
@@ -755,14 +757,20 @@ class Api:
         names = [card.np3_slot_filename(idx)]
         if idx <= 9:
             names += [f'B{idx}.YF4', f'C{idx}.YF4']
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='delete_busy', detail='')
         try:
             _unlink_slot_file(Path(folder) / card.NP3_DIR, names)
         except OSError as error:
             return _delete_error(error)
+        finally:
+            self._busy.release()
         return dict(ok=True, np3_slots=card.inspect_np3_slots(Path(folder)))
 
     def delete_lut_slot(self, folder, slot):
-        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/LUT and refresh."""
+        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/LUT and refresh. Takes the
+        write lock without blocking ('delete_busy' leaves the card alone: a concurrent move's rename
+        steps must not interleave with the unlink)."""
         from .host import photo_lut
         folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
@@ -777,10 +785,14 @@ class Api:
         legacy = photo_lut.legacy_slot_filename(idx)
         if legacy:
             names.append(legacy)
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='delete_busy', detail='')
         try:
             _unlink_slot_file(Path(folder) / card.LUT_DIR, names)
         except OSError as error:
             return _delete_error(error)
+        finally:
+            self._busy.release()
         return dict(ok=True, lut_slots=card.inspect_lut_slots(Path(folder)))
 
     def _move_slot(self, folder, src, dst, rel_dir, candidates, slots_key, inspect, count):

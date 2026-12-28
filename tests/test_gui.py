@@ -602,6 +602,23 @@ class GuiHelperTests(unittest.TestCase):
                 api._busy.release()
             self.assertTrue(api.move_lut_slot(str(root), 3, 5)['ok'])  # 写入锁释放后照常
 
+    def test_delete_slot_refuses_while_writing(self):
+        # 交换 / 写入正拿着写锁时删除必须拒绝且不碰卡：否则删除会插进 move_slot_file 的
+        # 三步换名中间（SRC->临时、DST->SRC、临时->DST），把刚移到 SRC 的别人的配方删掉。
+        for method, keep in (('delete_lut_slot', 'LUT/LUT01.YF4'), ('delete_cloud_np3_slot', 'NP3/B01.YF4')):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'Z30' / keep).parent.mkdir(parents=True)
+                (root / 'Z30' / keep).write_bytes(b'x')
+                api = gui.Api()
+                self.assertTrue(api._busy.acquire(blocking=False))
+                try:
+                    self.assertEqual(getattr(api, method)(str(root), 1), dict(ok=False, key='delete_busy', detail=''))
+                    self.assertTrue((root / 'Z30' / keep).exists())  # 拿不到锁：不碰卡
+                finally:
+                    api._busy.release()
+                self.assertTrue(getattr(api, method)(str(root), 1)['ok'])  # 写入锁释放后照常
+
     def test_fat32_pat_detection_and_inspection(self):
         from z30_extensions import card
         with tempfile.TemporaryDirectory() as folder:

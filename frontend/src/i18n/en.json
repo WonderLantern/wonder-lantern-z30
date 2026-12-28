@@ -151,6 +151,7 @@
   "del_pref_savefail": "“Don't ask again” wasn't saved: {d}",
   "delete_failed": "Delete failed: {d}",
   "delete_denied": "Couldn't delete: the card may be write-protected, or the file is in use by another program.",
+  "delete_busy": "Still writing — delete after it finishes.",
   "move_hint_card": "Drag to reorder: drop on an occupied slot to swap, or on an empty slot to move",
   "move_done_swap": "Swapped {a} and {b}",
   "move_done_to_empty": "Moved {a} to {b}",

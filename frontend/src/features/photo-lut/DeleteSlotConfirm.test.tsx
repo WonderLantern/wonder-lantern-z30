@@ -9,7 +9,7 @@ import { setLang } from '../../i18n/i18n';
 import { DeleteSlotConfirm, type DeleteSlotConfirmProps } from './DeleteSlotConfirm';
 import type { PendingDelete } from './slotDelete';
 
-const PENDING: PendingDelete = { slot: 3, title: 'Velvia 50', folder: 'E:\\', sig: '3:Velvia 50' };
+const PENDING: PendingDelete = { slot: 3, title: 'Velvia 50', folder: 'E:\\', sig: '3:Velvia 50', wseq: 0 };
 
 function renderDlg(pending: PendingDelete | null, over: Partial<DeleteSlotConfirmProps> = {}) {
   const onConfirm = vi.fn(async () => undefined);
