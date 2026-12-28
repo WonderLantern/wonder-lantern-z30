@@ -182,3 +182,7 @@ python -X utf8 -P .\analysis\z6_nlog\scripts\strings.py .\analysis\z6_nlog\fw\z3
 python -P .\analysis\z6_nlog\scripts\movw.py .\analysis\z6_nlog\fw\z30_eg.bin 1b01 1b02
 python -P .\analysis\z6_nlog\scripts\nlogfit.py .\analysis\z6_nlog\fw\z6_eg.bin .\analysis\z6_nlog\fw\z30_eg.bin
 ```
+
+## 后续突破（2026-12-28）
+
+上述 2026-12-18 的“Z30 缺少 N-Log 曲线/管线”结论已被推翻：当时 v1–v3 追错了 key（`0x1b01`/`0x1b02` 是派生锁止/状态位）。最新静态对照与 v4/v5 实机调试已找到真正的用户设置 key（`0x146d`）、完整四层原厂管线，以及 ROM 中保留的 **N-Log / HLG 全套 16 项 MIPU 表束**（`0x11801130` / `0x11801170`，其中 206 点 N-Log 伽马 `0x117fbb24` 与 Z6 `0x11717578` 前 `0x19C` 字节逐字节一致）。完整研究与下一步 v6 方案见 [nlog-z30-hardware-pipeline.md](nlog-z30-hardware-pipeline.md)。
