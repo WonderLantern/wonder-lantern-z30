@@ -272,8 +272,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'custom-disp' in features:
         from .features.liveview.custom_disp import add
         add(plan)
-    elif 'starlight' in features:
-        from .features.liveview.starlight import add_stock_graph_guard
+    elif 'starlight' in features or 'portrait-ui' in features:
+        from .features.liveview.custom_disp import add_stock_graph_guard
         add_stock_graph_guard(plan)
     if 'red-night' in features:
         from .features.liveview.red_night import add
