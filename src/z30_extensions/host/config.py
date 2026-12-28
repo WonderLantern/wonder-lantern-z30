@@ -28,9 +28,9 @@ HEADER_STRUCT = struct.Struct('<2I')
 RECORD_STRUCT = struct.Struct('<6I')
 HEADER_BYTES = HEADER_STRUCT.size
 RECORD_BYTES = RECORD_STRUCT.size
-MAX_RECORDS = 32
+MAX_RECORDS = 64
 MAX_BYTES = HEADER_BYTES + MAX_RECORDS * RECORD_BYTES
-BUF_BYTES = 800  # >= MAX_BYTES + 1, 8-byte aligned
+BUF_BYTES = 1600  # >= MAX_BYTES + 1, 64-byte aligned
 
 KNOWN_TAGS = {
     0x31534C57: 'shutter-sound',
@@ -58,6 +58,7 @@ KNOWN_TAGS = {
     0x31524C57: 'track-recover',
     0x314A4C57: 'af-jump-confirm',
     0x31514857: 'oversampled-1080p',
+    0x314D5457: 'tone-mode',
 }
 
 

@@ -18,10 +18,12 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 MODULE = HERE / 'modules' / 'qnn'
-CONV3, DW3, PW, ADD, UPADD = 1, 2, 3, 4, 5
-NAMES = {CONV3: 'conv3x3', DW3: 'dw3x3', PW: 'conv1x1', ADD: 'add', UPADD: 'up+add'}
+CONV3, DW3, PW, ADD, UPADD, ADD_SIGNED, UPADD_SIGNED = 1, 2, 3, 4, 5, 6, 7
+NAMES = {CONV3: 'conv3x3', DW3: 'dw3x3', PW: 'conv1x1', ADD: 'add', UPADD: 'up+add',
+         ADD_SIGNED: 'add_s', UPADD_SIGNED: 'up+add_s'}
 HEAD, OP = '<16I', '<4B6H5I'
 MAGIC = 0x314E4E51
+MAGIC_V2 = 0x324E4E51
 SHIFT = 34
 FRAME_W, FRAME_H = 384, 256
 ROI = (150, 60, 90)                      # qnn_bench.c ROI_X, ROI_Y, ROI_SIZE
@@ -107,8 +109,10 @@ def _accumulate(o, x):
 
 
 def _add(o, a, b):
-    if o['type'] == UPADD:
+    if o['type'] in (UPADD, UPADD_SIGNED):
         b = b.repeat(2, 0).repeat(2, 1)
+    if o['type'] in (ADD_SIGNED, UPADD_SIGNED):
+        return np.clip(a + b - 128, 0, 255)
     return np.minimum(a + b, 255)
 
 
@@ -117,7 +121,7 @@ def run(net, x):
     t = dict(input=x.astype(np.int64))
     for o in net['ops']:
         ins = [t[i] for i in o['ins']]
-        t[o['name']] = (_add(o, *ins) if o['type'] in (ADD, UPADD) else
+        t[o['name']] = (_add(o, *ins) if o['type'] in (ADD, UPADD, ADD_SIGNED, UPADD_SIGNED) else
                         np.clip((_accumulate(o, ins[0]) * o['M'] + o['B']) >> SHIFT, 0, 255))
     return t
 
@@ -129,7 +133,7 @@ def fill(net, x, seed):
     for o in net['ops']:
         ins = [t[i] for i in o['ins']]
         ic = ins[0].shape[2]
-        if o['type'] in (ADD, UPADD):
+        if o['type'] in (ADD, UPADD, ADD_SIGNED, UPADD_SIGNED):
             t[o['name']] = _add(o, *ins)
             continue
         o['oc'] = o['oc'] or ic
@@ -227,8 +231,16 @@ def pack(net, tensors):
     body += bytes(-len(body) % 8)
     outs = (net['outputs'] * 2)[:2]
     lens = [int(np.prod(shapes[k])) for k in net['outputs']] + [0]
-    head = struct.pack(HEAD, MAGIC, base + base_pad + len(body), n, (top + room + 31) & ~31, at['input'], top,
-                       *ends, n, at[outs[0]], at[outs[1]], *lens[:2], sum(macs), output_hash(tensors, net), 0)
+    magic = MAGIC
+    rsv = 0
+    if len(net['outputs']) == 3:
+        assert net['ops'][-1]['name'] == net['outputs'][2], '3rd output must be last op for QNN2'
+        magic = MAGIC_V2
+        rsv = at[net['outputs'][2]]
+    elif len(net['outputs']) > 3:
+        raise ValueError(f'Unsupported output count: {len(net["outputs"])}')
+    head = struct.pack(HEAD, magic, base + base_pad + len(body), n, (top + room + 31) & ~31, at['input'], top,
+                       *ends, n, at[outs[0]], at[outs[1]], *lens[:2], sum(macs), output_hash(tensors, net), rsv)
     return head + table + bytes(base_pad) + body, dict(at=at, macs=macs, shapes=shapes)
 
 

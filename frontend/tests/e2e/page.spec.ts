@@ -301,6 +301,23 @@ test('快门声音示例与导出成功反馈', async ({ page }) => {
   await expect(vis(page.getByRole('button', { name: '打开文件夹' }))).toBeEnabled()
 })
 
+test('半按合焦音独立写入，写入后给出启用步骤并可从卡上试听', async ({ page }) => {
+  await openApp(page, '#mock+sound')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await expect(page.getByTestId('snd-tile-root')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText(/半按合焦音（实验性，默认关闭）/)).toBeVisible()
+  await page.getByRole('button', { name: '1', exact: true }).click()
+  const half = page.getByTestId('snd-tile-half')
+  await half.click()
+  await expect(page.getByText(/每次半按首次合焦时响一次/)).toBeVisible()
+  await expect(page.getByTestId('sound-target-path')).toHaveText(/SHUTTER[\\/]HALF\.WAV$/)
+  await page.getByRole('button', { name: '写入「半按合焦」' }).click()
+  await expect(page.locator('.snd-target .result')).toContainText('半按声音(实验)')
+  await expect(page.locator('.snd-target .result')).not.toContainText('静音拍摄')
+  await expect(half.getByRole('button', { name: '试听卡上的「半按合焦」' })).toBeVisible()
+  await expect(page.getByTestId('snd-tile-root')).toContainText('空')
+})
+
 test('预览分隔条支持键盘左右微调', async ({ page }) => {
   await openApp(page, '#mock')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
@@ -329,7 +346,7 @@ test('快门声音页显示卡上已有的位置，写入后状态刷新', async
   await expect(page.getByTestId('snd-tile-root')).toContainText('本次写入（替换原有的 0.5 s）')
 })
 
-test('快门声音页最小窗口（视口 804×561）：单栏、无横向溢出、五个位置仍一行', async ({ page }) => {
+test('快门声音页最小窗口（视口 804×561）：单栏、无横向溢出、六个位置仍一行', async ({ page }) => {
   await page.setViewportSize({ width: 804, height: 561 })
   await openApp(page, '#mock+sound+sndfill')
   await page.getByRole('tab', { name: '快门声音' }).click()
@@ -338,7 +355,7 @@ test('快门声音页最小窗口（视口 804×561）：单栏、无横向溢�
   for (const sel of ['html', '.snd-page', '.panel.snd-make', '.panel.snd-listen', '.panel.snd-target', '.snd-tiles']) {
     expect(await xOver(page, sel), sel).toBeLessThanOrEqual(0)
   }
-  expect(await tracks(page, '.snd-tiles')).toBe(5)
+  expect(await tracks(page, '.snd-tiles')).toBe(6)
   await expect(page.getByRole('button', { name: '写入「主快门声」' })).toBeVisible()
 })
 

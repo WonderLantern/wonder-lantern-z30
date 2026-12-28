@@ -127,7 +127,7 @@ def _alloc_cstr(plan, text):
     return plan.alloc(text.encode('ascii') + b'\x00')
 
 
-def add(plan, trace=None, trace_window=None, remote_lv=False, store=False):
+def add(plan, trace=None, trace_window=None, remote_lv=False, store=False, extension=False):
     """Install PTP file push/pull operations into a card-build Plan.
 
     Optional `trace=(buf_addr, buf_size)` also exposes 0x9FF7 ReadTrace(offset, max_len)
@@ -511,10 +511,40 @@ def add(plan, trace=None, trace_window=None, remote_lv=False, store=False):
         movs r0,#0; add sp,#8; pop {{r4,pc}};
     '''
 
+    if extension:
+        from ..card import debug_ptp as dbg
+        if not store or trace_window is None or remote_lv:
+            raise ValueError('Extension requires a bounded diagnostic window')
+        previous = plan.alloc(bytes(4))
+        install = plan.alloc(bytes(80))
+        codes['wrapper'] = f'''
+            movw r1,#{OP_TRACE}; cmp r0,r1; bne check_store;
+            {c('r0', rec_trace)} bx lr;
+        check_store:
+            movw r1,#{OP_STORE}; cmp r0,r1; bne chain;
+            {c('r0', rec_store)} bx lr;
+        chain:
+            {c('r1', previous)} ldr r1,[r1]; bx r1;
+        '''
+        plan.put(install, assemble(f'''
+            {c('r0', dbg.DEBUG_STATE_CELL)} ldr r1,[r0]; cbz r1,fail;
+            ldr r2,[r1,#{dbg.S_EXT_HANDLER}]; cbz r2,fail;
+            {c('r3', f['wrapper'] | 1)} cmp r2,r3; beq done;
+            {c('r0', previous)} str r2,[r0]; dmb;
+            str r3,[r1,#{dbg.S_EXT_HANDLER}];
+        done: movs r0,#1; bx lr;
+        fail: movs r0,#0; bx lr;
+        ''', install, 80))
+        plan.on_load(install)
+
     for name, src in codes.items():
         clean = '\n'.join(line.split('//', 1)[0].strip() for line in src.splitlines() if line.split('//', 1)[0].strip())
         plan.put(f[name], assemble(clean, f[name], sizes[name]))
 
+    if extension:
+        plan.features['ptp_xfer'] = dict(opcodes=dict(trace=hex(OP_TRACE), store=hex(OP_STORE)),
+                                         handler=hex(f['wrapper'] | 1))
+        return plan.features['ptp_xfer']
     actual = plan.image.read(LOOKUP, len(LOOKUP_PROLOGUE))
     if actual != LOOKUP_PROLOGUE:
         raise ValueError(f'Unexpected PTP record lookup prologue: {actual.hex()}')

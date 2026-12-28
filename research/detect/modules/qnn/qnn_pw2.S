@@ -20,6 +20,12 @@
     .equ S_A, 0
     .equ S_B, 4
     .equ S_RQ, 8
+#ifdef QNN_EXPAND_PAIR
+    /* Variable-length pair buffer below the locals. r1 points to locals. */
+    #define LOCALS r1
+#else
+    #define LOCALS sp
+#endif
     .equ ARGS, 48                   /* 12 bytes of locals + 36 saved */
     .equ S_OA, ARGS
     .equ S_OB, ARGS + 4
@@ -34,6 +40,10 @@
     .endm
 
     .macro STEP4
+#ifdef QNN_EXPAND_PAIR
+    ldmia   r0!, {r8-r11}
+    ldrd    r12, lr, [r2], #8
+#else
     ldr     r8, [r0], #4
     ldr     r9, [r1], #4
     ldrd    r12, lr, [r2], #8
@@ -41,6 +51,7 @@
     uxtb16  r8, r8
     uxtb16  r11, r9, ror #8
     uxtb16  r9, r9
+#endif
     HALF    r8, r9
     ldrd    r12, lr, [r2], #8
     HALF    r10, r11
@@ -60,10 +71,184 @@
 qnn_pw2:
     push    {r4-r11, lr}
     sub     sp, sp, #12
+#ifdef QNN_UNROLL
+#ifdef QNN_FIXED_PACK
+    /* Expand two pixels once per pair, reusing packed lanes across channels.
+     * Only for fixed sizes: at most 24*16 additional stack bytes. */
+    .macro FIXED pairs
+    .align 3
+.Lpw\pairs:
+    sub     sp, sp, #(16*\pairs)
+    mov     r6, sp
+    movs    r7, #\pairs
+1:  ldr     r8, [r0], #4
+    ldr     r9, [r1], #4
+    uxtb16  r10, r8, ror #8
+    uxtb16  r11, r9, ror #8
+    uxtb16  r8, r8
+    uxtb16  r9, r9
+    stmia   r6!, {r8-r11}
+    subs    r7, r7, #1
+    bne     1b
+#ifdef QNN_PIPE
+    /* Keep two input/weight pairs in flight. Each LDRD is separated from
+     * its first dependent multiply. No speculative read beyond the last pair. */
+2:  ldrd    r12, lr, [r2], #8
+    ldrd    r8, r9, [sp]
+    .set off, 0
+    .rept \pairs
+    ldrd    r0, r1, [r2], #8
+    .if off == 0
+    smuad   r4, r8, r12
+    smuad   r5, r8, lr
+    ldrd    r10, r11, [sp, #(off+8)]
+    smuad   r6, r9, r12
+    smuad   r7, r9, lr
+    .else
+    smlad   r4, r8, r12, r4
+    smlad   r5, r8, lr, r5
+    ldrd    r10, r11, [sp, #(off+8)]
+    smlad   r6, r9, r12, r6
+    smlad   r7, r9, lr, r7
+    .endif
+    .set off, off + 16
+    .if off < 16*\pairs
+    ldrd    r12, lr, [r2], #8
+    .endif
+    smlad   r4, r10, r0, r4
+    smlad   r5, r10, r1, r5
+    .if off < 16*\pairs
+    ldrd    r8, r9, [sp, #off]
+    .endif
+    smlad   r6, r11, r0, r6
+    smlad   r7, r11, r1, r7
+    .endr
+    ldr     r1, [sp, #(16*\pairs + S_OC2)]
+#else
+    ldr     r1, [sp, #(16*\pairs + S_OC2)]
+2:  mov     r0, sp
+    .set off, 0
+    .rept \pairs
+    ldmia   r0!, {r8-r11}
+    ldrd    r12, lr, [r2], #8
+    .if off == 0
+    smuad   r4, r8, r12
+    smuad   r5, r8, lr
+    smuad   r6, r9, r12
+    smuad   r7, r9, lr
+    .else
+    HALF    r8, r9
+    .endif
+    ldrd    r12, lr, [r2], #8
+    HALF    r10, r11
+    .set off, off + 4
+    .endr
+#endif
+    REQUANT r4, r6
+    REQUANT r5, r7
+    ldrd    r8, r9, [sp, #(16*\pairs + S_OA)]
+    orr     r4, r4, r5, lsl #8
+    orr     r6, r6, r7, lsl #8
+    strh    r4, [r8], #2
+    strh    r6, [r9], #2
+    subs    r1, r1, #1
+    strd    r8, r9, [sp, #(16*\pairs + S_OA)]
+#ifdef QNN_PIPE
+    str     r1, [sp, #(16*\pairs + S_OC2)]
+#endif
+    bne     2b
+    add     sp, sp, #(16*\pairs + 12)
+    pop     {r4-r11, pc}
+    .endm
+    ldr     r4, [sp, #S_IC4]
+    .irp size,4,5,6,8,9,10,12,16,17,20,24
+    cmp     r4, #\size
+    beq     .Lpw\size
+    .endr
+    b       .Lgeneral
+    .irp size,4,5,6,8,9,10,12,16,17,20,24
+    FIXED \size
+    .endr
+.Lgeneral:
+#else
+    /* Constant strides keep both source pointers and rq in registers. */
+    .macro FIXED pairs
+    .align 3
+.Lpw\pairs:
+    .set off, 0
+    .rept \pairs
+    ldr     r8, [r0, #off]
+    ldr     r9, [r1, #off]
+    ldrd    r12, lr, [r2], #8
+    uxtb16  r10, r8, ror #8
+    uxtb16  r11, r9, ror #8
+    uxtb16  r8, r8
+    uxtb16  r9, r9
+    .if off == 0
+    smuad   r4, r8, r12
+    smuad   r5, r8, lr
+    smuad   r6, r9, r12
+    smuad   r7, r9, lr
+    .else
+    HALF    r8, r9
+    .endif
+    ldrd    r12, lr, [r2], #8
+    HALF    r10, r11
+    .set off, off + 4
+    .endr
+    REQUANT r4, r6
+    REQUANT r5, r7
+    ldrd    r8, r9, [sp, #S_OA]
+    ldr     r10, [sp, #S_OC2]
+    orr     r4, r4, r5, lsl #8
+    orr     r6, r6, r7, lsl #8
+    strh    r4, [r8], #2
+    strh    r6, [r9], #2
+    subs    r10, r10, #1
+    strd    r8, r9, [sp, #S_OA]
+    str     r10, [sp, #S_OC2]
+    bne     .Lpw\pairs
+    add     sp, sp, #12
+    pop     {r4-r11, pc}
+    .endm
+    ldr     r4, [sp, #S_IC4]
+    .irp size,4,5,6,9,10,17,20
+    cmp     r4, #\size
+    beq     .Lpw\size
+    .endr
+    b       .Lgeneral
+    .irp size,4,5,6,9,10,17,20
+    FIXED \size
+    .endr
+.Lgeneral:
+#endif
+#endif
+#ifdef QNN_EXPAND_PAIR
+    /* Unpack a pair just once, reusing it across all output channels.
+     * Each block is A_even, B_even, A_odd, B_odd in SMLAD order. */
+    mov     r7, sp
+    ldr     r4, [sp, #S_IC4]
+    lsl     r5, r4, #4
+    sub     sp, sp, r5
+    mov     r6, sp
+0:  ldr     r8, [r0], #4
+    ldr     r9, [r1], #4
+    uxtb16  r10, r8, ror #8
+    uxtb16  r11, r9, ror #8
+    uxtb16  r8, r8
+    uxtb16  r9, r9
+    stmia   r6!, {r8-r11}
+    subs    r4, r4, #1
+    bne     0b
+    mov     r1, r7
+    str     r3, [r1, #S_RQ]
+1:  mov     r0, sp
+#else
     strd    r0, r1, [sp, #S_A]
     str     r3, [sp, #S_RQ]
 1:  ldrd    r0, r1, [sp, #S_A]
-    ldr     r3, [sp, #S_IC4]
+#endif
+    ldr     r3, [LOCALS, #S_IC4]
     movs    r4, #0
     movs    r5, #0
     movs    r6, #0
@@ -76,20 +261,23 @@ qnn_pw2:
     STEP4
     subs    r3, r3, #1
     bne     2b
-3:  ldr     r3, [sp, #S_RQ]
+3:  ldr     r3, [LOCALS, #S_RQ]
     REQUANT r4, r6
     REQUANT r5, r7
-    str     r3, [sp, #S_RQ]
-    ldrd    r8, r9, [sp, #S_OA]
+    str     r3, [LOCALS, #S_RQ]
+    ldrd    r8, r9, [LOCALS, #S_OA]
     orr     r4, r4, r5, lsl #8
     orr     r6, r6, r7, lsl #8
     strh    r4, [r8], #2
     strh    r6, [r9], #2
-    strd    r8, r9, [sp, #S_OA]
-    ldr     r3, [sp, #S_OC2]
+    strd    r8, r9, [LOCALS, #S_OA]
+    ldr     r3, [LOCALS, #S_OC2]
     subs    r3, r3, #1
-    str     r3, [sp, #S_OC2]
+    str     r3, [LOCALS, #S_OC2]
     bne     1b
+#ifdef QNN_EXPAND_PAIR
+    mov     sp, r1
+#endif
     add     sp, sp, #12
     pop     {r4-r11, pc}
     .size qnn_pw2, . - qnn_pw2

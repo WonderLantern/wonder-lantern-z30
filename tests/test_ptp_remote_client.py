@@ -50,6 +50,7 @@ class FakePtpClient:
         self.raise_exc_cls = OSError
         self.loaded = False
         self.playback_planes = None
+        self.graphics = {}
         self.load_patch_calls = 0
         self.load_patch_status = 1
         self.remote_calls = []
@@ -216,6 +217,8 @@ class FakePtpClient:
                 return rc.PTP_NOT_IN_LIVEVIEW, b''
             return px.OK, (b'\x00' * 0x180) + self.lv_jpeg
         if opcode == rc.ui.OP:
+            if self.loaded and params and params[0] in self.graphics:
+                return px.OK, self.graphics[params[0]]
             if self.loaded and params == (rc.ui.PLAYBACK,) and self.playback_planes is not None:
                 return px.OK, self.playback_planes
             return (px.OK, self.canvas) if self.loaded else (0x2005, b'')
@@ -665,6 +668,59 @@ class TestRemoteSession(unittest.TestCase):
         self.assertEqual(fake2.load_patch_calls, 2)
         self.assertEqual(fake2.reboot_calls, [8])
         self.assertEqual(len(fake2.remote_calls), 1)
+
+    def test_independent_display_layers(self):
+        fake = FakePtpClient()
+        fake.loaded = True
+        fake.playback_planes = bytes([128]) * (2 * rc.ui.PLANE_SIZE)
+        fake.mem[rc.IMAGE_SURFACE_PTR] = struct.pack('<I', fake.canvas_ptr)
+        header = struct.pack('<4I', rc.ui.GR_MAGIC, 0, 32, 0x2130)
+        region = struct.pack('<4H', 4, 1, 204, 180) + bytes([16, 235, 128, 128, 81, 81, 90, 240, 255, 255, 128, 0])
+        fake.graphics = {rc.ui.GR1: header + region, rc.ui.GR0: struct.pack('<4I', rc.ui.GR_MAGIC, 0, 0, 0)}
+        sess = rc.RemoteSession(client=fake)
+        with patch.object(fake, 'read_data', wraps=fake.read_data) as read:
+            result = sess.capture_layer('gr1')
+            read.assert_called_once_with(rc.ui.OP, (rc.ui.GR1,))
+            self.assertEqual(result['gr1_mask'], 32)
+            read.reset_mock()
+            self.assertEqual(
+                sess.capture_layer('playback')['data'],
+                rc.encode_rgba_png(bytes([128, 128, 128, 255]) * rc.ui.PLANE_SIZE),
+            )
+            read.assert_called_once_with(rc.ui.OP, (rc.ui.PLAYBACK,))
+        rgba, _ = rc._decode_graphics(header + region, rc.ui.GR1)
+        pos = (180 * 720 + 204) * 4
+        self.assertEqual(rgba[pos : pos + 8], bytes([0, 0, 0, 255, 255, 255, 255, 255]))
+        self.assertGreater(rgba[pos + 8], 250)
+        self.assertEqual(rgba[pos + 11], 128)
+        self.assertFalse(any(rgba[:pos] + rgba[pos + 12 :]))
+        self.assertEqual(sess.capture_layer('gr0')['gr0_mask'], 0)
+        self.assertEqual(sess.capture_layer('image')['data'], rc.encode_rgba_png(fake.canvas))
+        self.assertEqual(sess.capture_layer('ui')['data'], rc.encode_rgba_png(fake.canvas))
+        self.assertFalse(fake.remote_calls)
+        self.assertFalse(fake.uploads)
+        self.assertFalse(fake.lv_start_calls)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'gr1.png'
+            entries = rc.run_script(sess, f'layer:gr1:{out}')
+            self.assertEqual(entries[0]['layer'], 'gr1')
+            self.assertEqual(out.read_bytes(), result['data'])
+        with self.assertRaises(ValueError):
+            rc.run_script(sess, 'menu,layer:bogus:test.png')
+        self.assertFalse(fake.remote_calls)
+        for packet in (
+            header,
+            header + region[:-1],
+            header + region + b'x',
+            header + struct.pack('<4H', 4, 1, 718, 0) + region[8:],
+        ):
+            with self.assertRaises(ValueError):
+                rc._decode_graphics(packet, rc.ui.GR1)
+        with self.assertRaises(ValueError):
+            sess.capture_layer('graphics')
+        fake.playback_planes = None
+        with self.assertRaises(RuntimeError):
+            sess.capture_layer('playback')
 
     def test_playback_script_without_liveview(self):
         fake = FakePtpClient()

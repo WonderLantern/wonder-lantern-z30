@@ -154,7 +154,7 @@ def check_frame_cases(frame):
         # landscape, both portrait codes and an unknown code that must draw as landscape.
         for mode in host.FORMATS:
             color = mode % len(host.COLORS) | (host.GLOW_FLAG if mode % 2 else 0)
-            orientation = (0, 1, 2, 3, 1)[mode - 1]
+            orientation = (mode - 1) % 4
             frame.setup(width, height, stride, image_format, DATE, mode, color, orientation)
             result = frame.run()
             y_plane, c_plane, drawn = frame.expected(DATE, mode, color, orientation)
@@ -183,20 +183,29 @@ def check_frame_cases(frame):
             assert all(address >> 6 in covered for address, _ in frame.writes)
             cases.append(dict(width=width, height=height, format=image_format, mode=mode, color=color,
                               orientation=orientation, **result))
-    for color in range(host.STYLE_MAX + 1):
-        frame.setup(1280, 720, 1296, 1, DATE, host.MODE_DATE_TIME, color)
-        frame.run()
-        y_plane, c_plane, drawn = frame.expected(DATE, host.MODE_DATE_TIME, color)
-        assert drawn and frame.planes() == (y_plane, c_plane), color
-        cases.append(dict(every_style_on_one_size=color))
-    # Both portrait codes with the glow on a full frame, in both chroma formats.
-    for orientation in (host.ORIENT_CCW, host.ORIENT_CW):
-        for image_format in (1, 2):
-            frame.setup(5568, 3712, 5568, image_format, DATE, host.MODE_DATE_TIME, host.GLOW_FLAG, orientation)
+    for mode in (host.MODE_DATE_TIME, host.MODE_ISO_DATE):
+        for color in range(host.STYLE_MAX + 1):
+            frame.setup(1280, 720, 1296, 1, DATE, mode, color)
             frame.run()
-            y_plane, c_plane, drawn = frame.expected(DATE, host.MODE_DATE_TIME, host.GLOW_FLAG, orientation)
-            assert drawn and frame.planes() == (y_plane, c_plane), (orientation, image_format)
-            cases.append(dict(portrait_full_frame=orientation, format=image_format))
+            y_plane, c_plane, drawn = frame.expected(DATE, mode, color)
+            assert drawn and frame.planes() == (y_plane, c_plane), color
+            cases.append(dict(mode=mode, every_style_on_one_size=color))
+    for year in (2000, 2099):
+        date = (year, 1, 9, 0, 0, 0)
+        frame.setup(1280, 720, 1296, 1, date, host.MODE_ISO_DATE)
+        frame.run()
+        y_plane, c_plane, drawn = frame.expected(date, host.MODE_ISO_DATE, 0)
+        assert drawn and frame.planes() == (y_plane, c_plane), year
+        cases.append(dict(iso_year_boundary=year))
+    # Both portrait codes with the glow on a full frame, in both chroma formats.
+    for mode in (host.MODE_DATE_TIME, host.MODE_ISO_DATE):
+        for orientation in (host.ORIENT_CCW, host.ORIENT_CW):
+            for image_format in (1, 2):
+                frame.setup(5568, 3712, 5568, image_format, DATE, mode, host.GLOW_FLAG, orientation)
+                frame.run()
+                y_plane, c_plane, drawn = frame.expected(DATE, mode, host.GLOW_FLAG, orientation)
+                assert drawn and frame.planes() == (y_plane, c_plane), (orientation, image_format)
+                cases.append(dict(mode=mode, portrait_full_frame=orientation, format=image_format))
     return cases
 
 
@@ -224,6 +233,7 @@ def check_passthrough_cases(frame):
                        ('month 13', (2026, 13, 1, 0, 0, 0)), ('day 32', (2026, 1, 32, 0, 0, 0)),
                        ('hour 24', (2026, 1, 1, 24, 0, 0)), ('minute 60', (2026, 1, 1, 0, 60, 0))):
         untouched(name, date=date)
+    untouched('year above range', date=(2100, 1, 1, 0, 0, 0), mode=host.MODE_ISO_DATE)
     untouched('unsupported format', size=(1280, 720, 1296, 3))
     untouched('too small for the stamp', size=(60, 40, 60, 1))
     # Families that do not hold a capture context in r4 must never reach the core.
@@ -248,13 +258,14 @@ def check_passthrough_cases(frame):
         assert result['writes'] > 0
         cases.append(dict(stamped_from_call_site=hex(site)))
     # A second encode of the same planes must not change them, with or without the glow.
-    for style in (0, host.GLOW_FLAG):
-        frame.setup(*good, DATE, host.MODE_DATE, style)
-        frame.run()
-        once = frame.planes()
-        # The probe finds the stamp already there and nothing is written again.
-        assert frame.run()['writes'] == 0, style
-        assert frame.planes() == once, style
+    for mode in (host.MODE_DATE, host.MODE_ISO_DATE):
+        for style in (0, host.GLOW_FLAG):
+            frame.setup(*good, DATE, mode, style)
+            frame.run()
+            once = frame.planes()
+            # The probe finds the stamp already there and nothing is written again.
+            assert frame.run()['writes'] == 0, style
+            assert frame.planes() == once, style
     cases.append(dict(second_encode_of_same_planes_is_identical=True))
     return cases
 
@@ -262,13 +273,14 @@ def check_passthrough_cases(frame):
 def check_menu_cases(stock, image, report):
     from verify_sound_settings import Fixture
     from unicorn import UC_HOOK_CODE
-    from unicorn.arm_const import UC_ARM_REG_R1
     from z30_extensions.features.photo.date_stamp_ui import MAGIC
+    from z30_extensions.host.date_stamp import MODE_ISO_DATE
     control = report['features']['date_stamp_control']
     offset, color_offset = control['state_offset'], control['color_offset']
     functions = {key: int(value, 16) for key, value in control['functions'].items()}
     cases = []
-    for mode in (0, 1, 2):
+    mode_count = len(control['modes'])
+    for mode in range(mode_count):
         files = {}
         first = Fixture(stock, image, report, files, properties={})
         first.set(offset, mode)
@@ -277,7 +289,7 @@ def check_menu_cases(stock, image, report):
         assert second.word(offset) == mode and not second.opened
         cases.append(dict(fresh_boot_restores_mode=mode))
     # (style, mode) pairs survive a fresh boot, including a record from the first three-mode build.
-    for color, mode in ((1, 5), (3, 3), (2, 4), (0, 2), (5, 1), (7, 3)):
+    for color, mode in ((1, 5), (3, 3), (2, 4), (0, 2), (5, 1), (7, 3), (7, MODE_ISO_DATE)):
         files = {}
         first = Fixture(stock, image, report, files, properties={})
         first.set(offset, mode)
@@ -292,7 +304,7 @@ def check_menu_cases(stock, image, report):
     cases.append(dict(first_build_record_still_restores=True))
     valid = struct.pack('<4I', MAGIC, 0, 1, ~(MAGIC ^ 1) & 0xFFFFFFFF)
     for payload in (b'', valid[:8], valid + b'X', valid[:-1] + b'\0',
-                    struct.pack('<4I', MAGIC, 0, 6, ~(MAGIC ^ 6) & 0xFFFFFFFF),
+                    struct.pack('<4I', MAGIC, 0, mode_count, ~(MAGIC ^ mode_count) & 0xFFFFFFFF),
                     struct.pack('<4I', MAGIC, 8, 1, ~(MAGIC ^ 8 ^ 1) & 0xFFFFFFFF)):
         fixture = Fixture(stock, image, report, {'A:\\WL-STAMP.CFG': payload}, properties={})
         assert fixture.word(offset) == 0 and not fixture.opened
@@ -300,49 +312,39 @@ def check_menu_cases(stock, image, report):
     fixture = Fixture(stock, image, report, {}, properties={})
     navigation = []
 
-    def boundary(u, address, size, data):
-        if address == 0x1045F732:
-            navigation.append(u.reg_read(UC_ARM_REG_R1))
+    def boundary(u, address, size, name):
+        navigation.append(name)
         fixture.ret(0)
-    for address in (fixture.f['labels'] & ~1, 0x1045F732, 0x1045D54C, 0x10453FAC):
-        fixture.u.hook_add(UC_HOOK_CODE, boundary, begin=address, end=address)
+
+    for name in ('page_return', 'show_error'):
+        address = int(report['features']['menu_framework']['functions'][name], 16) & ~1
+        fixture.u.hook_add(UC_HOOK_CODE, boundary, name, begin=address, end=address)
     page = fixture.state + control['page_offset']
-    for row in (5, 4, 3, 2, 1, 0):
+    for row in reversed(range(mode_count)):
+        navigation.clear()
         fixture.u.mem_write(page + 22, struct.pack('<2H', row, 0))
         fixture.call(functions['stamp_action'], (page,))
-        assert fixture.word(offset) == row and navigation[-1] == 955
+        assert fixture.word(offset) == row and navigation == ['page_return']
+        fixture.set(offset, 0xFFFFFFFF)
         fixture.call(functions['stamp_restore'])
         assert fixture.word(offset) == row
-    cases.append(dict(menu_choice_saves_and_returns_to_root=True))
-    # The color row reopens its own page: mode kept, value saved, never the parent.
-    fixture.set(offset, 2)
-    labels = functions['stamp_labels'] & ~1
-    fixture.u.hook_add(UC_HOOK_CODE, boundary, begin=labels, end=labels)
-    for expected in (1, 2, 3, 0):
-        navigation.clear()
-        fixture.u.mem_write(page + 22, struct.pack('<2H', control['color_row'], 0))
-        fixture.call(functions['stamp_action'], (page,))
-        assert fixture.word(color_offset) == expected and fixture.word(offset) == 2
-        assert navigation == [control['page_index']], navigation
-        fixture.call(functions['stamp_restore'])
-        assert fixture.word(color_offset) == expected
-    cases.append(dict(color_row_reopens_its_page_and_saves=True))
-    # The glow row toggles its flag in place; colors then cycle without dropping it.
+    cases.append(dict(menu_choices_saved_and_returned=mode_count))
+    # The picker passes the selected value to the page callback.
+    fixture.set(offset, MODE_ISO_DATE)
     glow = control['glow_flag']
-    for row, expected in ((control['glow_row'], glow), (control['color_row'], glow | 1),
-                          (control['color_row'], glow | 2), (control['glow_row'], 2)):
-        navigation.clear()
-        fixture.u.mem_write(page + 22, struct.pack('<2H', row, 0))
-        fixture.call(functions['stamp_action'], (page,))
-        assert fixture.word(color_offset) == expected and fixture.word(offset) == 2, (row, expected)
-        assert navigation == [control['page_index']], navigation
+    for name, choice, expected in (('color', 1, 1), ('color', 2, 2), ('color', 3, 3), ('color', 0, 0),
+                                   ('glow', 1, glow), ('color', 2, glow | 2), ('glow', 0, 2)):
+        assert fixture.call(functions['stamp_pick_' + name], (choice, page)) == 1
+        assert fixture.word(color_offset) == expected and fixture.word(offset) == MODE_ISO_DATE
+        fixture.set(color_offset, 0xFFFFFFFF)
         fixture.call(functions['stamp_restore'])
         assert fixture.word(color_offset) == expected
-    cases.append(dict(glow_row_toggles_in_place_and_colors_keep_it=True))
+    cases.append(dict(pickers_save_style_and_keep_format=True))
+    navigation.clear()
     fixture.short_write = True
     fixture.u.mem_write(page + 22, struct.pack('<2H', 1, 0))
     fixture.call(functions['stamp_action'], (page,))
-    assert fixture.word(offset) == 1 and fixture.word(52) == 8
+    assert fixture.word(offset) == 1 and navigation == ['show_error']
     cases.append(dict(save_failure_keeps_active_mode_and_reports=True))
     return cases
 

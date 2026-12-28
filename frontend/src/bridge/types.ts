@@ -81,6 +81,7 @@ export interface FeatureInfo {
   labels?: Partial<Record<Lang, Record<string, string>>>;
   mods: FeatureMod[];
   lut_precise?: boolean;
+  half_sound_path?: string;
   builtin_np3?: BuiltinNp3[];
 }
 
@@ -241,6 +242,7 @@ export interface InitialInfo {
   labels?: Partial<Record<Lang, Record<string, string>>>;
   mods?: FeatureMod[];
   lut_precise?: boolean;
+  half_sound_path?: string;
   builtin_np3?: BuiltinNp3[];
 }
 

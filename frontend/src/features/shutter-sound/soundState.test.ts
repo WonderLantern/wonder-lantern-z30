@@ -3,7 +3,7 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 快门声音位置状态数据层的被测语义：inspect_sound_slots / read_sound 回复是
    卡上不可信数据——slot 白名单外、exists 非 true、duration_ms 非数字的条目
-   不进表；规整表恒按 SOUND_SLOTS 顺序给满五项，缺项补 exists:false；
+   不进表；规整表按当前版本支持的位置排序，缺项补 exists:false；
    缺 sound_slots 数组或空数组 = 状态未知（[]）。格子状态由「是否有位置表 +
    该位置是否已有 + 是否选中」三方决定；时长秒文案一位小数。 */
 
@@ -30,6 +30,16 @@ test('soundSlotsFromReply：按五个位置规整；缺数组或空数组 = 状�
   expect(soundSlotsFromReply({ ok: true, sound_slots: [{ slot: '1', exists: true, duration_ms: 1000 }, { slot: 'root', exists: true, duration_ms: 900 }, { slot: '9', exists: true }] }))
     .toEqual([FILL[0], FILL[1], FILL[2], FILL[3], { slot: '4', exists: false }]);
   expect(soundSlotsFromReply({ ok: true, sound_slots: [{ slot: '1', exists: 'yes', duration_ms: 'x' }] })[1]).toEqual({ slot: '1', exists: false });
+});
+
+test('支持半按时才接受 half，前五个位置和顺序保持不变', () => {
+  const half = { slot: 'half', exists: true, duration_ms: 420 };
+  const reply = { sound_slots: [half, ...FILL, { slot: 'HALF.WAV', exists: true }] };
+  expect(soundSlotsFromReply(reply)).toEqual(FILL);
+  expect(soundSlotsFromReply(reply, true)).toEqual([...FILL, half]);
+  expect(slotTitle('half')).toBe('半按合焦');
+  setLang('en');
+  expect(slotTitle('half')).toBe('Half press');
 });
 
 test('secsOf / slotTitle：毫秒转一位小数秒，未知为空；主快门声与编号位置各有名字', () => {

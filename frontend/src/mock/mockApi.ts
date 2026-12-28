@@ -5,7 +5,7 @@
    BuilderBridge shape, plus scenario flags for tests: #mock+overflow widens
    builtin_luts past the visible grid, #mock+access answers the access-pending
    reply macOS sends before storage-card confirmation, #mock+sound makes the
-   shutter-sound example/save succeed, #mock+ran puts a camera WL.LOG record
+   shutter-sound example/save succeed and adds the half-press slot, #mock+ran puts a camera WL.LOG record
    on the card (install moment ③), #mock+done adds the patch on top (one-step
    patch-update state), #mock+badsrc fails the firmware check (download-entry
    screenshots), #mock+noloader keeps the card always reading as loader-less
@@ -131,12 +131,12 @@ export function createMockApi(): BuilderBridge {
   }
   const np3SlotsReply = (): { slot: number; rel: string; exists: boolean; bytes: number; title: string; valid: boolean; isp_only: boolean }[] =>
     np3Slots.map(s => ({ ...s }));
-  // Shutter-sound card state: the five slots the page reads through
+  // Shutter-sound card state: the slots the page reads through
   // inspect_sound_slots and mutates through save_sound (+sndfill pre-fills
   // the root shutter sound and slots 1/4 so the "on card" state is visible
   // without a write).
   const emptySoundSlots = (): { slot: string; exists: boolean; duration_ms?: number }[] =>
-    ['root', '1', '2', '3', '4'].map(slot => ({ slot, exists: false }));
+    ['root', '1', '2', '3', '4', ...(sc.sound ? ['half'] : [])].map(slot => ({ slot, exists: false }));
   let soundSlots = emptySoundSlots();
   if (sc.sndfill) {
     soundSlots = soundSlots.map(s => {
@@ -148,7 +148,7 @@ export function createMockApi(): BuilderBridge {
   }
   const soundSlotsReply = (): { slot: string; exists: boolean; duration_ms?: number }[] =>
     soundSlots.map(s => ({ ...s }));
-  const soundRel = (slot: string): string => (slot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${slot}.WAV`);
+  const soundRel = (slot: string): string => (slot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${slot.toUpperCase()}.WAV`);
   const cardInfo = (): CardInfo => {
     // +noloader：无论加载器是否已生成，卡上始终读不到加载记录（时刻②点「继续」被拦下）。
     if (sc.noloader) {
@@ -185,7 +185,9 @@ export function createMockApi(): BuilderBridge {
   let status: VersionStatus = { state: 'idle' };
   const accessReply = (detail: string): ApiReply => ({ ok: false, status: 'access', key: 'card_access', detail, lut_slots: [], np3_slots: [] });
   const backend: Record<string, (...args: unknown[]) => ApiReply> = {
-    initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, builtin_np3: builtinNp3, mods: [] }),
+    initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, builtin_np3: builtinNp3, mods: [],
+      ...(sc.sound ? { half_sound_path: soundRel('half') } : {}),
+    }),
     check_source: () => (sc.badsrc ? 'bad' : 'ok'),
     list_drives: () => drives,
     inspect_card: f => (sc.access ? accessReply(String(f)) : f === 'E:\\' ? cardInfo() : { ok: false, status: 'missing', source: 'none', lut_slots: [] }),

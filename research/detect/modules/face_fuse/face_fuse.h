@@ -30,7 +30,8 @@ enum { F_OFF, F_WATCH, F_ADD };          /* F_MODE (host): nothing, work out onl
 
 struct seen { uint32_t base, w, h, id; };       /* a frame; id: of a test picture, 0 for the camera's own */
 
-uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fusion, const void *chooser, void *shots);
+uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fusion, const void *chooser,
+                    const void *eye, void *shots);
 void fuse_frame(const struct seen *f, uint32_t space);      /* the whole-frame command is about to go out */
 void fuse_reply(void);                                      /* the coprocessor has finished it */
 void fuse_collect(void);                                    /* before the next command: its candidates are still there */
@@ -38,4 +39,12 @@ void fuse_list(uint32_t ctx);                               /* the stock list is
 void fuse_published(uint32_t ctx);                          /* publish entry, after fuse_list */
 int fuse_waits(void);                                       /* our network is not through with this test picture yet */
 void fuse_record(volatile uint32_t *to, uint32_t ctx);
+#ifdef BIRD_BUILTIN
+typedef int (*fuse_extra_step_fn)(void);
+void fuse_pause(void);
+void fuse_set_extra(fuse_extra_step_fn fn);
+void fuse_get_shared(uint8_t **arena_out, uint32_t *arena_bytes,
+                     uint8_t **eye_arena_out, uint32_t *eye_bytes,
+                     volatile uint32_t **busy_out);
+#endif
 #endif
