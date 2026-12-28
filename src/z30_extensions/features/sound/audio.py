@@ -204,10 +204,11 @@ def audio_code(addresses, path_table, anchor_table):
         """
 
     codes['shot']=f"""
-            {c('r0',0x04190001)} mov r1,sp; adds r0,#3; blx r2;
+            ldr r2,[r5,#4]; cmp r2,#0; beq stock_exit;
+            {c('r0',0x04190004)} mov r1,sp; blx r2;
             push {{r0-r3,r12,lr}}; mrs r0,apsr; push {{r0,r1}};
             {call('trigger')} pop {{r0,r1}}; msr apsr_nzcvq,r0;
             pop {{r0-r3,r12,lr}}; {c('lr',0x100725a1)}
-            .balign 4; ldr.w pc,[pc,#0]; .word 0x100725a1;
+            stock_exit: .balign 4; ldr.w pc,[pc,#0]; .word 0x100725a1;
         """
     return codes

@@ -23,6 +23,8 @@
 | 工具 | 用途 |
 | --- | --- |
 | `regress.py` | 一键回归：`--fast` 日常改动后跑，全量提交前跑（见 CONTRIBUTING「测试」） |
+| `z30_remote_gui.py` | [USB 直连调试](../docs/usb-remote-debug.md)、菜单遥控与批处理截图（`--script`） |
+| `build_ptp_remote.py` | 构建开发调试用的独立 `TEST.PAT`（遥控和高速截图） |
 | `build_card.py` | 构建 `WL.PATCH` 卡文件（`--patch-only` 按已刷常驻 EG 构建） |
 | `verify_firmware_update_qemu.py` | 升级路径检查，交付前必跑 |
 | `verify_ui_qemu.py` | 自定义菜单、中文显示与返回检查 |

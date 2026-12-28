@@ -53,6 +53,8 @@ typedef uint8_t u8;
 #define GOP 15u
 #define CLIP_FRAMES 72u              // 3 s: the source runs at 24 fps on the camera
 #define MAX_MS 20000u                // ID2E holds more than this at 40 Mbps: it never wraps
+#define JPEG_WAIT_MS 30000u
+#define SAVE_GRACE_MS 40000u          // covers the JPEG wait and the normal card write
 #define MIN_FRAMES 10u
 #define AUS 256u
 #define IO 0x40000u
@@ -68,7 +70,7 @@ enum result { R_NONE, R_SAVED, R_PROBE_OK, R_NO_FRAMES, R_NOT_READY, R_LOW_MEMOR
               R_ENCODER, R_TOO_SHORT, R_NO_JPEG, R_CLIP, R_WRITE, R_LONG };
 enum p3 { P3_OK=1, P3_REFUSED, P3_PARTIAL, P3_RETRY, P3_MOVIE, P3_QUEUE, P3_TIMEOUT };
 enum trace_type { T_SESSION=1, T_REFUSED, T_P3, T_POOLS, T_PROBE, T_SLOT, T_STOP, T_CLIP, T_SAVED,
-                  T_RESULT, T_FAULT, T_FEED, T_FILE, T_EVENT, T_SHAPE };
+                  T_RESULT, T_FAULT, T_FEED, T_FILE, T_EVENT, T_SHAPE, T_JPEG, T_SAVE, T_POWER };
 
 struct part { u32 addr, bytes; };
 struct nal { u32 at, len; };
@@ -97,6 +99,8 @@ struct live {
     u32 clip_raw, clip, clip_lo, clip_first, clip_count, clip_head;
     u32 key_us;
     u32 trace_head[4], trace[TRACE_ENTRIES*8];
+    // Kept after the trace so existing readers can still find it by signature.
+    u32 writer_id, save_started, full_seen, power_waited;
 };
 _Static_assert(sizeof(struct live) <= 24576, "live photo state allocation");
 
@@ -157,12 +161,38 @@ void lp_frames(struct live *s,u32 kind,u32 list,int count) {
     for (u32 i=0;i<4;i++) { s->prev[i]=now[i]; if (now[i]) s->was[i]=is[i]; }
     s->calls++;
 }
-// Photo file finished: the first JPEG after the press belongs to this session.
+// CaptureService's later file notification is also a fallback for writer paths we do not observe.
 void lp_photo(struct live *s,u32 request) {
     if (!LOAD(s->watch) || !ram(request)) return;
     u32 id=WORD(request+0xb0);
-    if (id&15) STORE(s->other_id,id);
-    else if (!LOAD(s->photo_id)) STORE(s->photo_id,id);
+    if (!id) return;
+    if (id&15) {
+        if (!LOAD(s->other_id)) trace(s,T_JPEG,2,id,0,0,0);
+        STORE(s->other_id,id);
+    } else if (!LOAD(s->photo_id)) {
+        trace(s,T_JPEG,2,id,0,0,0);
+        STORE(s->photo_id,id);
+    }
+}
+
+// Local JPEG writer: 0x1033df28 has returned from writing and finalizing the original file.
+// Its result and the descriptor's own ID distinguish a successful JPEG from RAW or an error.
+void lp_jpeg_written(struct live *s,u32 id,u32 result) {
+    if (!LOAD(s->watch) || !id || (id&15) || LOAD(s->writer_id)) return;
+    trace(s,T_JPEG,1,id,result,0,0);
+    if (!result) STORE(s->writer_id,id);
+}
+
+// Called only by the stock power-down readiness check. Return quickly so its own retry
+// timer, CaptureService and the filesystem worker can continue. The clock bounds even a
+// stuck encoder or file call, and a half-press without a shot must not delay power-down.
+u32 lp_power_wait(struct live *s) {
+    u32 start=LOAD(s->save_started);
+    if (!start || !LOAD(s->watch) || (NOW|1u)-start>=SAVE_GRACE_MS) return 0;
+    if (!LOAD(s->full_seen) && !LOAD(s->writer_id) && !LOAD(s->photo_id) && !LOAD(s->other_id)) return 0;
+    if (!__atomic_exchange_n(&s->power_waited,1,__ATOMIC_ACQ_REL))
+        trace(s,T_POWER,1,LOAD(s->step),(NOW|1u)-start,0,0);
+    return 1;
 }
 // Encoder callback, in the codec task: log and queue only.
 void lp_encoder(struct live *s,u32 event,u32 arg) {
@@ -246,8 +276,13 @@ static u32 profile(struct live *s,u32 out) {
     trace(s,T_P3,out,rc,PROFILE|PHASE<<8|KEEP_P3<<16,POOL_BASE(0x2e),POOL_BASE(0x34));
     return rc;
 }
-static void settle(void) {
-    for (u32 quiet=0;quiet<30 && PROFILE==3;) { sleep(10); quiet=PHASE==9 ? quiet+1:0; }
+static int settle(void) {
+    u32 quiet=0, start=NOW;
+    while (quiet<30 && PROFILE==3 && NOW-start<1500) {
+        sleep(10);
+        quiet=PHASE==9 ? quiet+1:0;
+    }
+    return PROFILE!=3 || quiet==30;
 }
 static int try_leave(struct live *s) {
     u32 rc=profile(s,1);
@@ -259,8 +294,13 @@ static int try_leave(struct live *s) {
 // Profile 3 stays owned when this fails; the worker keeps trying between sessions.
 static void leave_profile(struct live *s) {
     STORE(s->step,LEAVING);
-    settle();
-    for (u32 i=0;i<10;i++) { if (try_leave(s)) return; sleep(300); settle(); }
+    for (u32 i=0;i<10 && settle();i++) {
+        if (try_leave(s)) return;
+        // The encoder is closed and the clip is already in the heap. Save it before
+        // retrying a profile change that the stock shutdown sequence may be delaying.
+        if (s->clip_raw && LOAD(s->power_waited)) break;
+        sleep(300);
+    }
     s->retry_at=NOW;
     trace(s,T_FAULT,2,PROFILE,PHASE,0,0);
 }
@@ -612,16 +652,26 @@ static int photo_path(u32 id,char *path) {
     }
     FW(0x10461b20u,void,u32)(file);
     // "A:\DCIM\100NZ_30\DSC_0001.JPG": an 8.3 name with four digits.
-    if (!name || at!=name+12 || path[name+8]!='.') return 0;
+    if (!name || at!=name+12 || path[name+8]!='.' ||
+        path[name+9]!='J' || path[name+10]!='P' || path[name+11]!='G') return 0;
     for (u32 i=4;i<8;i++) if (path[name+i]<'0' || path[name+i]>'9') return 0;
     return (int)name;
 }
 static u32 file_open(const char *path,u32 flags) { return FW(0x102c89c4u,u32,const char *,u32,u32)(path,flags,0x20); }
 static u32 file_close(u32 fd) { return FW(0x102c89eeu,u32,u32)(fd); }
+static void file_delete(const char *path) { FW(0x10338460u,u32,const char *)(path); }
+
+static int file_exists(const char *path) {
+    u32 fd=file_open(path,0);
+    if ((int)fd<0) return 0;
+    file_close(fd);
+    return 1;
+}
 
 u32 lp_merge(struct live *s,u32 id) {
-    char path[48], name[48];
+    char path[48], name[48], temp[48];
     u32 at=(u32)photo_path(id,path), fd=~0u, rc=R_WRITE;
+    trace(s,T_SAVE,3,id,at,0,0);
     if (!at) return R_NO_JPEG;
     u32 raw=heap(2*IO+0x10000+64);
     if (!raw) return R_LOW_MEMORY;
@@ -633,6 +683,7 @@ u32 lp_merge(struct live *s,u32 id) {
     u8 *text=b.b+0x4000, tail[32], h[40];
     if (!parse(s,&m)) { release(raw); return R_CLIP; }
     for (u32 i=0;i<50 && (int)fd<0;i++) { fd=file_open(path,0); if ((int)fd<0) sleep(100); }
+    trace(s,T_SAVE,4,id,(int)fd>=0,0,0);
     if ((int)fd<0) { release(raw); return R_NO_JPEG; }
     f.fd=fd;
     // Pass 1: the segments before the scan. Only the orientation is needed yet.
@@ -654,13 +705,13 @@ u32 lp_merge(struct live *s,u32 id) {
     for (u32 i=0;i<=at+12;i++) name[i]=path[i];
     name[at]='L'; name[at+1]='V'; name[at+2]='P'; name[at+3]='_';
     for (u32 i=0;;i++) {
-        u32 old=file_open(name,0);
-        if ((int)old<0) break;
-        file_close(old);
+        for (u32 n=0;n<=at+12;n++) temp[n]=name[n];
+        temp[at+9]='T'; temp[at+10]='M'; temp[at+11]='P';
+        if (!file_exists(name) && !file_exists(temp)) break;
         if (i==20) { file_close(fd); release(raw); return R_WRITE; }
         for (u32 d=at+7;d>=at+4;d--) { if (name[d]!='9') { name[d]++; break; } name[d]='0'; }
     }
-    o.fd=file_open(name,0x301);
+    o.fd=file_open(temp,0x301);
     if ((int)o.fd>=0) {
         be(h,0xffd8,2);
         put(&o,h,2);
@@ -706,8 +757,10 @@ u32 lp_merge(struct live *s,u32 id) {
         put(&o,tail,32);
         flush(&o);
         if (file_close(o.fd)) o.ok=0;
-        if (o.ok) rc=R_SAVED;
-        else FW(0x10338460u,u32,const char *)(name);                     // our own incomplete file
+        if (!o.ok) file_delete(temp);
+        else if (!file_exists(name) &&
+                 FW(0x103384f6u,u32,const char *,const char *)(temp,name)==0x04370080u) rc=R_SAVED;
+        // A complete temporary file is kept if just the publication step failed.
     }
     file_close(fd);
     release(raw);
@@ -792,7 +845,14 @@ static u32 record(struct live *s) {
     t0=NOW; s->kick_at=t0; s->rd=s->first=LOAD(s->wr);
     for (;;) {
         u32 k=keys();
-        if ((k&FULL) || PHASE!=9) { shot=1; break; }
+        if ((k&FULL) || PHASE!=9) {
+            shot=1;
+            if (s->real>=MIN_FRAMES) {
+                STORE(s->full_seen,!!(k&FULL));
+                STORE(s->save_started,NOW|1u);
+            }
+            break;
+        }
         if (!(k&HALF) || LOAD(s->mode)!=LIVE) break;
         if (LOAD(s->error)) { rc=R_ENCODER; break; }
         if (NOW-t0>MAX_MS) { rc=R_LONG; break; }
@@ -822,11 +882,21 @@ static u32 record(struct live *s) {
     leave_profile(s);
     if (!clip) return rc;
     STORE(s->step,WAIT_JPEG);
-    for (u32 i=0;i<300 && !LOAD(s->photo_id);i++) sleep(100);
-    u32 id=LOAD(s->photo_id);
+    u32 start=NOW, id, writer;
+    trace(s,T_SAVE,1,0,0,0,0);
+    do {
+        writer=LOAD(s->writer_id);
+        id=writer ? writer:LOAD(s->photo_id);
+        if (id || NOW-start>=JPEG_WAIT_MS) break;
+        sleep(20);
+    } while (1);
     STORE(s->step,SAVING);
+    trace(s,T_SAVE,2,id,writer!=0,NOW-start,0);
     if (!id) rc=R_NO_JPEG;
-    else rc=lp_merge(s,id);
+    else {
+        STORE(s->photo_id,id);
+        rc=lp_merge(s,id);
+    }
     release(s->clip_raw);
     s->clip_raw=0;
     if (rc==R_SAVED) s->saved++;
@@ -835,9 +905,13 @@ static u32 record(struct live *s) {
 static u32 session(struct live *s,u32 mode) {
     zero(&s->wr,offsetof(struct live,trace_head)-offsetof(struct live,wr));
     STORE(s->photo_id,0); STORE(s->other_id,0);
+    STORE(s->writer_id,0); STORE(s->power_waited,0);
+    STORE(s->save_started,0); STORE(s->full_seen,0);
     s->sessions++;
+    u32 quality=attr(0x181a)&255u;
+    if (mode==LIVE && quality==1) return R_NO_JPEG;                      // NEF only, no JPEG writer
     if (mode==LIVE && !(s->rate=pick_rate())) return R_LOW_MEMORY;
-    trace(s,T_SESSION,s->sessions,mode,s->rate,attr(0x1900),attr(0x181a));
+    trace(s,T_SESSION,s->sessions,mode,s->rate,attr(0x1900),quality);
     STORE(s->step,ENTERING);
     STORE(s->watch,mode==LIVE);
     // Armed before the switch: the 1080p source is configured while profile 3 is being entered.
@@ -873,6 +947,8 @@ void lp_tick(struct live *s) {
     if (mask) { trace(s,T_REFUSED,mask,PROFILE,PHASE,BYTE(ENC),PENDING); STORE(s->result,R_NOT_READY); return; }
     u32 rc=session(s,mode);
     STORE(s->watch,0);
+    STORE(s->save_started,0);
+    if (LOAD(s->power_waited)) trace(s,T_POWER,2,LOAD(s->step),0,rc,0);
     trace(s,T_RESULT,rc,s->photo_id,s->other_id,s->real,s->saved);
     // Still held after the longest clip: start a new one. R_NONE: released without a shot.
     if (rc==R_LONG) { s->latched=0; s->held_since=NOW; }

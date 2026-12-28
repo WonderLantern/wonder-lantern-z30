@@ -278,6 +278,59 @@ class ShutterSoundVolumeTests(unittest.TestCase):
                 self.assertEqual((fx.word(ENABLED), fx.word(SELECTED), fx.word(VOLUME)), (1, 1, 0))
                 self.assertEqual(list(self._pcm(fx)), self._expected(self.SAMPLES, 100))
 
+    def test_shot_hook_preserves_pixel_mapping_branch(self):
+        from unicorn import UC_HOOK_CODE
+        from unicorn.arm_const import (
+            UC_ARM_REG_CPSR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
+            UC_ARM_REG_R2, UC_ARM_REG_R5, UC_ARM_REG_R9, UC_ARM_REG_SP,
+        )
+        from z30_extensions.platform.z30_120 import BASE
+
+        # Stock blx r2 (0x1007259e) and b #0x100724f2 (0x100725a0) must stay untouched.
+        off = 0x1007259E - BASE
+        self.assertEqual(self.image[off:off + 4], bytes.fromhex('9047 a7e7'))
+
+        def run_path(start, *, cb_ptr, r9=0x12340000):
+            fx = self._fixture({})
+            calls = []
+            CALLBACK = 0x20001000
+            STOP = 0x100724F2
+            STATE = 0x20002000
+            fx.map(CALLBACK, 0x1000)
+            fx.map(STATE, 0x1000)
+            fx.u.mem_write(CALLBACK, bytes.fromhex('7047'))
+            fx.u.mem_write(STATE + 4, cb_ptr.to_bytes(4, 'little'))
+            trigger = fx.f['trigger'] & ~1
+
+            def hook(u, addr, size, _):
+                if addr == CALLBACK:
+                    calls.append(('cb', u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
+                    fx.ret(0)
+                elif addr == trigger:
+                    calls.append(('trigger',))
+                    fx.ret(0)
+
+            fx.u.hook_add(UC_HOOK_CODE, hook)
+            fx.u.reg_write(UC_ARM_REG_CPSR, 0x30)
+            fx.u.reg_write(UC_ARM_REG_SP, 0x20002800)
+            fx.u.reg_write(UC_ARM_REG_R5, STATE)
+            fx.u.reg_write(UC_ARM_REG_R2, CALLBACK | 1 if cb_ptr else 0)
+            fx.u.reg_write(UC_ARM_REG_R9, r9)
+            fx.u.emu_start(start | 1, STOP, count=2000)
+            self.assertEqual(fx.u.reg_read(UC_ARM_REG_PC), STOP)
+            return calls
+
+        CALLBACK = 0x20001000
+        # 1. Pixel-mapping branch (0x10072466 -> 0x1007259e) must invoke the frame callback.
+        calls = run_path(0x10072462, cb_ptr=CALLBACK | 1, r9=0x04190009)
+        self.assertEqual(calls, [('cb', 0x04190009, 0x20002800)])
+        # 2. Normal shot path (0x10072592) with callback invokes it with 0x04190004 and triggers sound.
+        calls = run_path(0x10072592, cb_ptr=CALLBACK | 1)
+        self.assertEqual(calls, [('cb', 0x04190004, 0x20002800), ('trigger',)])
+        # 3. Normal shot path with NULL callback skips cleanly to 0x100724f2.
+        calls = run_path(0x10072592, cb_ptr=0)
+        self.assertEqual(calls, [])
+
 
 if __name__ == '__main__':
     unittest.main()

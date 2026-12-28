@@ -145,6 +145,49 @@ class ConvertTest(unittest.TestCase):
         sim_tint = wc.b16_forward_rgb65_hsl(pre_blk, c65, cm6, y2c5, np.array(hs['sectors'], dtype=np.float64))[0] * 255.0
         self.assertLessEqual(float(np.max(np.abs(sim_tint - blk_tint * 255.0))), 2.5, f'tinted sim0={sim_tint}')
 
+    def test_hsl_sector_mapping_cardinal_axes_and_continuity(self):
+        import numpy as np
+        from z30_extensions.host.cloud_np3 import whitebox_compiler as wc
+
+        self.assertEqual(sorted(wc.HSL_HUE_TO_HW), list(range(wc.HSL_SECTORS)))
+        self.assertEqual(wc.HSL_PHASE_OFFSET, 0.0)
+        # Cardinal axes in EXPEED 6 2's-complement quadrant mirroring:
+        # 0 deg -> hw=8, 90 deg -> hw=24, 180 deg -> hw=0, 270 deg -> hw=16.
+        self.assertEqual(
+            (wc.HSL_HUE_TO_HW[0], wc.HSL_HUE_TO_HW[8], wc.HSL_HUE_TO_HW[16], wc.HSL_HUE_TO_HW[24]),
+            (8, 24, 0, 16),
+        )
+
+        # Exact positive-scale-invariant BT.601 -> unnormalized BT.709 L1 equivalence, including neutral grey.
+        rng = np.random.default_rng(20261226)
+        rgb = np.vstack((np.zeros((1, 3)), np.full((1, 3), 0.5), rng.uniform(0.0, 1.0, size=(256, 3))))
+        cb6 = -0.168736 * rgb[:, 0] - 0.331264 * rgb[:, 1] + 0.5 * rgb[:, 2]
+        cr6 = 0.5 * rgb[:, 0] - 0.418688 * rgb[:, 1] - 0.081312 * rgb[:, 2]
+        y7 = 0.2126 * rgb[:, 0] + 0.7152 * rgb[:, 1] + 0.0722 * rgb[:, 2]
+        cb7_ref, cr7_ref = rgb[:, 2] - y7, rgb[:, 0] - y7
+        h0, h1, fr = wc._hsl_sector_index(cb6, cr6)
+        self.assertTrue(np.all(np.isfinite(fr)))
+        self.assertTrue(np.all((fr >= 0.0) & (fr < 1.0)))
+        self.assertTrue(np.all((h0 >= 0) & (h0 < wc.HSL_SECTORS)))
+        self.assertTrue(np.all((h1 >= 0) & (h1 < wc.HSL_SECTORS)))
+        self.assertLess(float(np.max(np.abs((1.890188 * cb6 + 0.212685 * cr6) - cb7_ref))), 1e-5)
+        self.assertLess(float(np.max(np.abs((0.118188 * cb6 + 1.614685 * cr6) - cr7_ref))), 1e-5)
+
+        # Bilateral continuity across all four cardinal axes without cross-quadrant jumps.
+        inv_m = np.linalg.inv(np.array([[1.890188, 0.212685], [0.118188, 1.614685]], dtype=np.float64))
+        for deg, expected_hw in ((0.0, 8), (90.0, 24), (180.0, 0), (270.0, 16)):
+            weights = []
+            for eps in (-1e-4, 0.0, 1e-4):
+                rad = np.radians(deg + eps)
+                cb_t, cr_t = inv_m @ np.array([np.cos(rad), np.sin(rad)])
+                i0, i1, f = wc._hsl_sector_index(np.array([cb_t]), np.array([cr_t]))
+                hw0, hw1, fv = wc.HSL_HUE_TO_HW[int(i0[0])], wc.HSL_HUE_TO_HW[int(i1[0])], float(f[0])
+                dom_hw = hw0 if fv < 0.5 else hw1
+                self.assertEqual(dom_hw, expected_hw, f'deg={deg}+{eps}: hw0={hw0} hw1={hw1} fr={fv}')
+                w_exp = (1.0 - fv if hw0 == expected_hw else 0.0) + (fv if hw1 == expected_hw else 0.0)
+                weights.append(w_exp)
+            self.assertTrue(all(w > 0.999 for w in weights), f'deg={deg}: axis weights={weights}')
+
 
 if __name__ == '__main__':
     unittest.main()
