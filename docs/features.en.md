@@ -23,7 +23,7 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 
 ## Features
 
-`full` enables all 31 features below; each one can also be selected alone or in any combination. Features with a menu page automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
+`full` enables all 32 features below; each one can also be selected alone or in any combination. Features with a menu page automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
 
 | Preset | What it does | Notes |
 | --- | --- | --- |
@@ -52,6 +52,7 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 | `iso-double-click` | Double press of the body ISO button on the shooting screen toggles Auto ISO: ISO sensitivity auto control in photo mode, auto ISO in M in movie mode; holding ISO and turning a dial works as before; Photo -> ISO x2: Auto can turn it off (Enable by default) | [Doc](iso-double-click.md); to be confirmed on a camera |
 | `focal-length` | Shows the focal length for every CPU lens in photo live view (stock: power-zoom lenses only); always on | [Doc](focal-length.md), confirmed on a camera |
 | `photo-lut` | Direct-capture 3D LUTs: supports DLTP v5 `.YF4` files expanded to 64 MiB in camera (dual-core accelerated JPEG capture + EXPEED 6 MIPU 60fps live-view preview) and 1 KiB Direct-ISP hardware mode; 16 card slots (`Z30/LUT/LUT01..16.YF4`), custom labels, LUT strength (100/75/50/25%) and native 2-row Fn+dial strip. Includes **Cloud Color**: 16 `.NP3` preset slots; only one of the two can be on | [LUT tutorial (ZH)](lut-tutorial.md) · [Cloud Color (ZH)](cloud-color.md) |
+| `mode-look-memory` | Per-mode look memory: remembers and restores Photo LUT (with strength), Cloud Color, Film grain (with Write to NEF) and Soft focus settings for `P/S/A/M/U1/U2/U3` when the mode dial turns (`AUTO` is skipped), off by default; snapshots live in `Z30/WL.CFG` (`WML0/WML1/WML2`) | [Doc (Chinese)](mode-look-memory.md) |
 | `imenu-page2` | Extends the photo i-menu to 2 pages (24 cells, customizable via Custom Setting f1) | — |
 | `pre-capture` | Pre-capture: a half press in focus keeps buffering; the full press saves the 3 or 5 electronic-shutter photos before it and takes one mechanical shot. Photo → Pre-capture, off by default; 1/60 s or faster | [Doc](jpeg-precapture-queue.md), card files only² |
 | `live-photo` | Live Photo: buffers from 0.3 s into a half press and saves an extra JPEG with about 3 s of video from before the shot. Photo → Live Photo, off by default | [Doc](live-photo.md), card files only² |

@@ -61,6 +61,7 @@ TRANSLATIONS = {
     'LUT strength': ('LUT 强度', 'LUT 強度'),
     'Cloud Color': ('云创色彩', '雲創色彩'),
     'Soft focus': ('柔焦', '柔焦'),
+    'Mode look memory': ('按模式记忆风格', '依模式記憶風格'),
     'White Mist': ('白柔', '白柔'),
     'Black Mist': ('黑柔', '黑柔'),
     'Skin softening': ('美颜磨皮', '美顏磨皮'),
