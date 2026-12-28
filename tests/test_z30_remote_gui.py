@@ -8,6 +8,7 @@ import io
 import base64
 import json
 import sys
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,6 +115,52 @@ class TestWebGui(unittest.TestCase):
             self.assertEqual(path.read_bytes(), rc.encode_rgba_png(self.fake.canvas))
         self.assertFalse(self.fake.uploads)
         self.assertEqual(self.fake.load_patch_calls, 0)
+
+    def test_cli_layer_and_legacy_web_fallback(self):
+        self.fake.loaded = True
+        self.session._remote_loaded = {'already_enabled': True}
+        headers = {'X-Z30-Token': self.token}
+        with patch.object(self.fake, 'read_data', wraps=self.fake.read_data) as read:
+            for _ in range(2):
+                status, reply, _ = self._req('GET', '/api/frame.png', headers=headers)
+                self.assertEqual((status, reply['X-Z30-Overlay']), (200, 'ui'))
+            self.assertEqual(sum(c.args == (rc.ui.OP, (rc.ui.GRAPHICS,)) for c in read.call_args_list), 1)
+        self.fake.graphics[rc.ui.GR1] = struct.pack('<4I', rc.ui.GR_MAGIC, 0, 0, 0x2130)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rc, 'RemoteSession', return_value=self.session):
+            path = Path(tmp) / 'gr1.png'
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                rg.main(['--layer', 'gr1', str(path)])
+            self.assertEqual(json.loads(out.getvalue())['gr1_mask'], 0)
+            self.assertEqual(path.read_bytes(), rc.encode_rgba_png(bytes(rc.UI_CANVAS_BYTES)))
+        self.assertFalse(self.fake.uploads)
+        self.assertFalse(self.fake.remote_calls)
+
+    def test_native_graphics_over_playback_and_fallback(self):
+        self.fake.loaded = True
+        self.fake.playback_planes = bytes([128]) * (2 * rc.ui.PLANE_SIZE)
+        self.fake.canvas = bytes(rc.UI_CANVAS_BYTES)
+        self.session._playback_active = True
+        header = struct.pack('<4I', rc.ui.GR_MAGIC, 1, 32, 0x2130)
+        lower = struct.pack('<4H', 4, 1, 0, 0) + bytes([16, 16, 128, 128] * 2 + [255] * 4)
+        upper = struct.pack('<4H', 4, 1, 4, 0) + bytes([235, 235, 128, 128] * 2 + [255] * 4)
+        self.fake.graphics = {rc.ui.GRAPHICS: header + lower + upper}
+
+        def frame():
+            return self._req('GET', '/api/frame.png', headers={'X-Z30-Token': self.token})
+
+        with patch.object(self.fake, 'read_data', wraps=self.fake.read_data) as read:
+            status, headers, png = frame()
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['X-Z30-Overlay'], 'graphics')
+            self.assertEqual(
+                [c.args for c in read.call_args_list], [(rc.ui.OP, (rc.ui.GRAPHICS,)), (rc.ui.OP, (rc.ui.PLAYBACK,))]
+            )
+            pixels = (
+                bytes([0, 0, 0, 255]) * 4 + bytes([255] * 16) + bytes([128, 128, 128, 255]) * (rc.ui.PLANE_SIZE - 8)
+            )
+            self.assertEqual(png, rc.encode_rgba_png(pixels))
+        self.fake.graphics.clear()
+        self.assertEqual(frame()[1]['X-Z30-Overlay'], 'ui')
 
     def test_web_and_cli_playback_overlay(self):
         self.fake.loaded = True

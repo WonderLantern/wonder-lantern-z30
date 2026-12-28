@@ -100,19 +100,78 @@ def extract_liveview_jpeg(data: bytes) -> bytes | None:
     return data[start : end + 2]
 
 
-def _compose_playback(rgba: bytes, planes: bytes) -> bytes:
-    """Decode full-range 4:2:2 with one Cb/Cr pair per two horizontal pixels."""
-    try:
-        from PIL import Image
-    except ImportError:
-        return rgba
+LAYERS = ('liveview', 'playback', 'ui', 'image', 'gr0', 'gr1', 'graphics')
+IMAGE_SURFACE_PTR = 0xC18200C0
+GR_SELECTORS = {'gr0': ui.GR0, 'gr1': ui.GR1, 'graphics': ui.GRAPHICS}
+
+
+def _decode_graphics(data, selector):
+    """Reconstruct the LCD graphics only, without the underlying picture."""
+    from PIL import Image
+
+    if not 16 <= len(data) <= ui.SIZE:
+        raise ValueError('Invalid graphics frame length')
+    magic, gr0, gr1, priority = struct.unpack_from('<4I', data)
+    if magic != ui.GR_MAGIC or (gr0 | gr1) > 0x3FF:
+        raise ValueError('Invalid graphics frame header')
+    if (selector == ui.GR0 and gr1) or (selector == ui.GR1 and gr0):
+        raise ValueError('Unexpected graphics plane')
+    # Match the limited-range YYUV422 + A8 model in tools/gr1_level_lab.py.
+    # Stock overlap order is unverified. Preserve both masks and the priority
+    # register for comparison against independent GR0/GR1 captures.
+    result = Image.new('RGBA', (UI_WIDTH, UI_HEIGHT))
+    offset = 16
+    for mask in (gr0, gr1):
+        for region in range(10):
+            if not mask & (1 << region):
+                continue
+            if offset + 8 > len(data):
+                raise ValueError('Missing graphics region')
+            w, h, x, y = struct.unpack_from('<4H', data, offset)
+            offset += 8
+            count = w * h
+            if not count or w % 4 or x + w > UI_WIDTH or y + h > UI_HEIGHT or offset + 3 * count > len(data):
+                raise ValueError('Invalid graphics region')
+            color = data[offset : offset + 2 * count]
+            offset += 2 * count
+            alpha = data[offset : offset + count]
+            offset += count
+            pixels = bytearray(3 * count)
+            pixels[0::6], pixels[3::6] = color[0::4], color[1::4]
+            pixels[1::6] = pixels[4::6] = color[2::4]
+            pixels[2::6] = pixels[5::6] = color[3::4]
+            tile = Image.frombytes('YCbCr', (w, h), bytes(pixels))
+            tile = tile.point(_GR_LUT).convert('RGB')
+            tile.putalpha(Image.frombytes('L', (w, h), alpha))
+            result.alpha_composite(tile, (x, y))
+    if offset != len(data):
+        raise ValueError('Unexpected trailing graphics data')
+    return result.tobytes(), {'gr0_mask': gr0, 'gr1_mask': gr1, 'priority': priority}
+
+
+_GR_LUT = [round((v - 16) * 255 / 219) for v in range(256)] + [
+    round((v - 128) * 255 / 224 + 128) for v in range(256)
+] * 2
+
+
+def _playback_image(planes):
+    from PIL import Image
 
     size = (UI_WIDTH, UI_HEIGHT)
     pixels = bytearray(ui.PLANE_SIZE * 3)
     pixels[0::3] = planes[: ui.PLANE_SIZE]
     pixels[1::6] = pixels[4::6] = planes[ui.PLANE_SIZE :: 2]
     pixels[2::6] = pixels[5::6] = planes[ui.PLANE_SIZE + 1 :: 2]
-    base = Image.frombytes('YCbCr', size, bytes(pixels)).convert('RGBA')
+    return Image.frombytes('YCbCr', size, bytes(pixels)).convert('RGBA')
+
+
+def _compose_playback(rgba: bytes, planes: bytes) -> bytes:
+    try:
+        from PIL import Image
+    except ImportError:
+        return rgba
+    base = _playback_image(planes)
+    size = base.size
     return Image.alpha_composite(base, Image.frombytes('RGBA', size, rgba)).tobytes()
 
 
@@ -243,6 +302,11 @@ def parse_script(spec: str) -> list[tuple]:
             if ms < 0 or ms > 30000:
                 raise ValueError(f'wait ms out of range (0..30000): {ms}')
             parsed.append(('wait', ms, raw))
+        elif raw.startswith('layer:'):
+            name, _, path = raw[6:].partition(':')
+            if name not in LAYERS or not path.strip():
+                raise ValueError(f'Expected layer:<name>:<path>, got {raw!r}')
+            parsed.append(('layer', (name, Path(path.strip()).expanduser()), raw))
         elif raw.startswith('shot:'):
             path_str = raw.split(':', 1)[1].strip()
             if not path_str:
@@ -372,6 +436,7 @@ class RemoteSession:
         self._test_handles = None
         self._resume_after_playback = False
         self._playback_active = False
+        self._graphics_retry_at = 0.0
 
     def _ensure_client_unlocked(self):
         if self._client is None:
@@ -413,6 +478,7 @@ class RemoteSession:
         self._test_handles = None
         self._resume_after_playback = False
         self._playback_active = False
+        self._graphics_retry_at = 0.0
         self._record_restore = None
         if self._recording_active and self._client is not None:
             try:
@@ -506,12 +572,87 @@ class RemoteSession:
             out.extend(part)
         return bytes(out)
 
-    def capture_screen_png(self, *, probe_fast=False, playback=False) -> tuple[bytes, int | None]:
+    def _graphics_unlocked(self, selector):
+        code, data = self._ensure_client_unlocked().read_data(ui.OP, (selector,))
+        if code != px.OK or not data.startswith(struct.pack('<I', ui.GR_MAGIC)):
+            raise ValueError(f'Graphics unavailable ({code:#06x}), check TEST.PAT and LCD mode')
+        return _decode_graphics(data, selector)
+
+    def capture_layer(self, name, out_path=None):
+        """Read only the requested layer. Never substitute UI for a missing layer."""
+        if name not in LAYERS:
+            raise ValueError(f'Unknown layer: {name}')
+        if name in GR_SELECTORS or name == 'playback':
+            try:
+                import PIL.Image  # noqa: F401
+            except ImportError:
+                raise RuntimeError('Install Pillow to capture playback and graphics layers') from None
+        if name == 'liveview':
+            return {'layer': name, **self.capture_liveview_shot(out_path)}
+        t0 = time.monotonic()
+        meta = {}
+
+        def read():
+            if name in GR_SELECTORS:
+                rgba, info = self._graphics_unlocked(GR_SELECTORS[name])
+                meta.update(info)
+                return rgba
+            if name == 'playback':
+                code, data = self._ensure_client_unlocked().read_data(ui.OP, (ui.PLAYBACK,))
+                if code != px.OK or len(data) != 2 * ui.PLANE_SIZE:
+                    raise RuntimeError('Playback picture unavailable; enter a supported playback view first')
+                return _playback_image(data).tobytes()
+            # Read the lower RGBA surface only on explicit request. It is not
+            # the final scanout, and ReadMem is slower than UIFrame.
+            ptr = self._read_mem_unlocked(IMAGE_SURFACE_PTR, 4)
+            address = int.from_bytes(ptr, 'little')
+            if address % 4 or not DDR_LO <= address <= DDR_HI - UI_CANVAS_BYTES:
+                raise RuntimeError('Invalid image surface pointer')
+            data = self._read_mem_unlocked(address, UI_CANVAS_BYTES)
+            if self._read_mem_unlocked(IMAGE_SURFACE_PTR, 4) != ptr:
+                raise RuntimeError('Image surface changed during capture')
+            return data
+
+        if name == 'ui':
+            png, _ = self.capture_screen_png(probe_fast=True, ui_only=True)
+        else:
+            with self._lock:
+                rgba = self._run_io(read)
+            png = encode_rgba_png(rgba)
+        entry = {'layer': name, 'bytes': len(png), 'elapsed_ms': int((time.monotonic() - t0) * 1000), **meta}
+        if out_path is None:
+            entry['data'] = png
+        else:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_bytes(png)
+            entry['path'] = str(out_path)
+        return entry
+
+    def capture_display_png(self):
+        """Web overlay. The browser already has the independent LiveView JPEG."""
+        with self._lock:
+            if (self._remote_loaded or self._playback_active) and time.monotonic() >= self._graphics_retry_at:
+                try:
+                    rgba, info = self._run_io(lambda: self._graphics_unlocked(ui.GRAPHICS))
+                    if info['gr0_mask'] or info['gr1_mask']:
+                        if self._playback_active:
+                            client = self._ensure_client_unlocked()
+                            code, data = self._run_io(lambda: client.read_data(ui.OP, (ui.PLAYBACK,)))
+                            if code == px.OK and len(data) == 2 * ui.PLANE_SIZE:
+                                rgba = _compose_playback(rgba, data)
+                        return encode_rgba_png(rgba), None, 'graphics'
+                except (ImportError, ValueError):
+                    # Avoid an extra round trip on every frame with legacy bundles.
+                    self._graphics_retry_at = time.monotonic() + 3
+            png, ptr = self.capture_screen_png()
+            return png, ptr, 'ui'
+
+    def capture_screen_png(self, *, probe_fast=False, playback=False, ui_only=False) -> tuple[bytes, int | None]:
         with self._lock:
 
             def _do():
                 if probe_fast or self._remote_loaded or playback or self._playback_active:
-                    frame = self._probe_frame_unlocked(playback=playback or self._playback_active)
+                    frame = self._probe_frame_unlocked(playback=not ui_only and (playback or self._playback_active))
                     if frame is not None:
                         return frame, None
                     self._remote_loaded = None
@@ -1414,6 +1555,8 @@ def run_script(session: RemoteSession, spec: str, *, test=False) -> list[dict]:
         elif kind == 'wait':
             time.sleep(arg / 1000.0)
             results.append({'step': raw, 'waited_ms': arg})
+        elif kind == 'layer':
+            results.append({'step': raw, **session.capture_layer(*arg)})
         elif kind == 'shot':
             arg.parent.mkdir(parents=True, exist_ok=True)
             t0 = time.monotonic()

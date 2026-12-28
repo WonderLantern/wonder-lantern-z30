@@ -7,6 +7,7 @@ Usage:
   python tools/z30_remote_gui.py                      # start Web GUI on 127.0.0.1:8768
   python tools/z30_remote_gui.py --ip 192.168.1.136   # use Wi-Fi PTP/IP instead of USB
   python tools/z30_remote_gui.py --screenshot ui.png  # one-shot UI screenshot
+  python tools/z30_remote_gui.py --layer graphics overlay.png  # LCD graphics without the underlying picture
   python tools/z30_remote_gui.py --log                # print A:\\Z30\\WL.LOG
   python tools/z30_remote_gui.py --enable-remote      # reuse or load a verified TEST.PAT
   python tools/z30_remote_gui.py --key menu           # send one whitelisted remote action
@@ -205,7 +206,7 @@ def make_handler(session: rc.RemoteSession, token: str):
                     return
                 t0 = time.monotonic()
                 try:
-                    png, ptr = session.capture_screen_png()
+                    png, ptr, source = session.capture_display_png()
                 except Exception as exc:
                     self._send_json(500, {'error': str(exc)})
                     return
@@ -214,6 +215,7 @@ def make_handler(session: rc.RemoteSession, token: str):
                 self.send_header('Content-Type', 'image/png')
                 self.send_header('Content-Length', str(len(png)))
                 self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Z30-Overlay', source)
                 if ptr is not None:
                     self.send_header('X-Canvas-Ptr', f'{ptr:#010x}')
                 self.send_header('X-Elapsed-Ms', str(ms))
@@ -521,6 +523,7 @@ def main(argv=None):
     p.add_argument('--http-port', type=int, default=8768, help='Local Web GUI port (default 8768)')
     p.add_argument('--no-browser', action='store_true', help='Do not open browser automatically')
     shots = p.add_mutually_exclusive_group()
+    shots.add_argument('--layer', nargs=2, metavar=('NAME', 'PATH'), help='Capture one layer: ' + ', '.join(rc.LAYERS))
     shots.add_argument('--playback-shot', type=Path, help='Capture the current playback index with UI, or UI alone')
     shots.add_argument('--screenshot', type=Path, help='One-shot UI screenshot to PNG file and exit')
     p.add_argument('--log', action='store_true', help='Print A:\\Z30\\WL.LOG and exit')
@@ -567,6 +570,8 @@ def main(argv=None):
     p.add_argument('--mode', choices=['body', 'photo', 'video'], help='Temporary selector override for this command')
     p.add_argument('--test-cleanup', action='store_true', help='Verify and remove only new test captures')
     a = p.parse_args(argv)
+    if a.layer and a.layer[0] not in rc.LAYERS:
+        p.error('Unknown layer: ' + a.layer[0])
     if a.test_cleanup and not (a.capture or a.record is not None or a.script):
         p.error('--test-cleanup requires --capture, --record or --script')
     if a.chunk <= 0:
@@ -578,6 +583,7 @@ def main(argv=None):
             a.mode,
             a.screenshot,
             a.playback_shot,
+            a.layer,
             a.liveview_shot,
             a.thumb_latest,
             a.log,
@@ -612,6 +618,9 @@ def main(argv=None):
             a.script = f'{a.mode},{a.script}'
         elif a.mode:
             selected = session.set_mode(a.mode)
+        if a.layer:
+            print(json.dumps(session.capture_layer(a.layer[0], Path(a.layer[1]).expanduser()), ensure_ascii=False))
+            return
         if a.screenshot or a.playback_shot:
             output = a.screenshot or a.playback_shot
             png, ptr = session.capture_screen_png(probe_fast=True, playback=bool(a.playback_shot))
