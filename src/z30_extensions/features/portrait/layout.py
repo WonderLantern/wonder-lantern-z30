@@ -231,11 +231,8 @@ HIST_DISP, HIST_PAGE = 0xC2016A68 + 0x196, 2  # liveview_dual's DISP state byte;
 # page (5); v24 only handled 2 and the other two kept the stock landscape histogram (camera).
 HIST_DUAL_PAGES = (2, 3, 5)
 MS_CLOCK = 0xC18EB098
-# Bottom right, in the empty space right of the "OK: focus point" hint, under the exposure
-# scale (x 440.., y ..546) and above the shots remaining (y 627..), left of the AF frame's
-# bottom-right corner line (x ~432) -- camera screenshot 2026-11-17 (v24 sat top middle).
-# v25's 128 x 64 looked small on the camera; v26 uses the whole gap: x 288..480 (the hint
-# frame ends at 292, so 4 px overlap), y 550..622.
+# Bottom right, below the zoom / focus row and exposure scale (ends at y 546),
+# above the shots remaining (y 627..).
 HIST_X, HIST_Y, HIST_CW, HIST_H = 288, 550, 3, 72   # portrait box: 64 bars of 3 px, 192 x 72
 HIST_LW = 1                                         # divider and frame lines
 HIST_W = 64 * HIST_CW
@@ -479,7 +476,8 @@ LAYOUT = (
     (490, 720, 0, 52, -506, 44, 2),      # top row 2: the three right-hand icons, left aligned
     (600, 720, 40, 90, -238, -44, 1),    # image quality (FINE L) to the right end of top row 1
     (350, 370, 68, 80, -120, 44, 1),     # photo LUT HUD toast (168, 58, 384, 32) -> (48, 102) below top rows
-    (195, 525, 360, 428, -120, 187, 1),  # "OK: focus point" hint and zoom bar (frame, growing fill, W/T)
+    # Keep the OK hint, zoom bar, MF distance and their clears on the default middle
+    # shift (-120, +120). The row ends at y 544, above the histogram (#161).
     # Bottom row: shutter, aperture, ISO. A long shutter value (1/1000) brings its own box
     # (x 129..254), so the four groups (482 px) no longer fit one row: shots remaining
     # moves to the row above, right of the metering and exposure-compensation icons.
