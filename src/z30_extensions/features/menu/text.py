@@ -50,6 +50,7 @@ TRANSLATIONS = {
     'M D Y': ('月 日 年', '月 日 年'),
     'D M Y': ('日 月 年', '日 月 年'),
     'D H:M': ('日 时:分', '日 時:分'),
+    'YYYY-MM-DD': ('YYYY-MM-DD', 'YYYY-MM-DD'),
     'Color': ('颜色', '色彩'),
     'Orange': ('橙色', '橙色'),
     'Red': ('红色', '紅色'),

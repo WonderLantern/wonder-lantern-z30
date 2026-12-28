@@ -16,7 +16,9 @@ from z30_extensions.features.menu.layout import *
 class Fixture(Context):
  def __init__(self,stock,image,report,files,short_write=False,close_error=False,initialize=True,properties=None,max_read=None):
   super().__init__(stock,image)
-  self.f={k:int(v,16) for k,v in report['features']['shutter_sound']['functions'].items()}
+  features=report['features']
+  menu=features['shutter_sound'] if 'shutter_sound' in features else features['menu_framework']
+  self.f={k:int(v,16) for k,v in menu['functions'].items()}
   self.files=files;self.opened={};self.fd=3;self.alloc=RAM+0x10000;self.short_write=short_write;self.close_error=close_error;self.max_read=max_read
   self.calls=[];self.cache_ops=[];self.heap=self.alloc
   for a in (0x10211f4c,0x103382a2,0x10338414,0x102c8a6a,0x1033832e,0x102c89ee,0x10204b0c,0x10204b7c):self.u.hook_add(UC_HOOK_CODE,self.service,begin=a,end=a)

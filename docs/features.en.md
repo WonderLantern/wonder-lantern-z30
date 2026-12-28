@@ -37,7 +37,7 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 | `aspect-profiles` | Six photo aspect ratios with native camera live-view cropping and stock black bars (like stock 1:1 / 16:9); stock grid stays | [Doc](aspect-profiles.md) |
 | `photo-zebra` | Extends the stock zebra pattern to photo live view, with its own switch, pattern and threshold, and a Custom Setting f2 Fn1/Fn2 toggle | [Doc](photo-zebra.md) |
 | `wifi-5ghz` | Requests the US/-1 country code on every valid wireless profile to unlock 5 GHz connections | See note¹ |
-| `date-stamp` | Film-style date stamp in the lower right of JPEGs: five formats, four colors, optional glow, follows portrait orientation | [Doc](date-stamp.md) |
+| `date-stamp` | Film-style date stamp in the lower right of JPEGs: six formats including `YYYY-MM-DD`, four colors, optional glow, follows portrait orientation | [Doc](date-stamp.md) |
 | `film-grain` | Film grain on in-camera JPEGs: FUJI400 / HP5 styles, strength 1–6, ported from Wonder Lantern Z5; optional "Write to NEF" puts the matching Lightroom grain in the NEF's own XMP; off by default in the camera menu | [Doc (Chinese)](film-grain.md), confirmed on a camera (Write to NEF checked in Lightroom Classic and Adobe Camera Raw) |
 | `soft-focus` | In-camera soft focus (White / Black, Low / Mid / High, ported from Wonder Lantern Z5) applied to JPEG luma before LUT & grain, with i-menu shortcut; off by default | — |
 | `skin-soften` | In-camera portrait skin softening (OFF / Low / Mid / High, ported from Wonder Lantern Z5) using stock face boxes with edge-preserving smoothing and feathered blending, with i-menu shortcut; off by default | — |
@@ -145,7 +145,7 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | Custom DISP | The scopes show correctly in movie standby and while recording, confirmed by a user on camera |
 | 3D tracking, Enhanced AF-C, focus limit | Confirmed by users on camera |
 | Pre-capture, Live Photo, Open Gate, Starlight view | Each tested on camera, and so was `full` with all four; Starlight frame rates and star visibility were not recorded per level |
-| Date stamp | Five formats, four colors, glow and both portrait orientations confirmed on camera |
+| Date stamp | Original five formats, four colors, glow and both portrait orientations confirmed on camera. `YYYY-MM-DD` awaits camera testing |
 | Video orientation | Camera feedback for landscape, both portrait sides and in-recording lock; no separate record for upside-down landscape |
 | Portrait UI | Layout, automatic fill-in after a turn (about 0.3–0.5 s by USB timing) and switching back and forth confirmed on camera; the release build without the diagnostic readout is confirmed separately |
 | Bitrate and slow motion | Profiles, Balanced and memory confirmed on camera; the 4K 200/168 row has no camera record yet |
