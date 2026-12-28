@@ -211,3 +211,34 @@ void qnn_prep_roi(const uint8_t *src, uint32_t stride, int32_t x, int32_t y, int
         }
     }
 }
+
+void qnn_pack_window(const volatile uint32_t *src, uint32_t w, uint32_t h,
+                     uint32_t *out, uint32_t compact)
+{
+    const uint32_t width = compact ? 320u : 384u, height = compact ? 224u : 256u;
+    const uint32_t top = (256u - height) / 2u, left = compact ? 0u : 32u;
+    if ((w != 288u && w != 320u) || h > 256u || h == 0 || (h & 1u)) return;
+    const uint32_t y0 = h < height ? (height - h) / 2u : 0u;
+    const uint32_t y1 = height - y0;
+    /* A group of four complete rows occupies width consecutive words.
+     * Clear only margins, except at partially covered groups. A full
+     * 320x224 crop therefore needs no grey prefill at all. */
+    if (left || width != w || y0) {
+        for (uint32_t y = 0; y < height; y += 4) {
+            uint32_t *p = out + (y >> 2) * width;
+            uint32_t end = (y < y0 || y + 4 > y1) ? 0 : left + w;
+            for (uint32_t j = 0; j < left && end; j++) p[j] = 0x6E6E6E6Eu;
+            for (uint32_t j = end; j < width; j++) p[j] = 0x6E6E6E6Eu;
+        }
+    }
+    for (uint32_t y = y0; y < y1; y++) {
+        const volatile uint32_t *s = src + (y + top) * 96u + 8u, *e = s + w / 4u;
+        uint32_t *d = out + (y >> 2) * width + left + (y & 3u);
+        while (s < e) {
+            register uint32_t a __asm__("r3"), b __asm__("r4"), c __asm__("r5"), g __asm__("r6");
+            __asm__ volatile("ldmia %4!, {r3, r4, r5, r6}" : "=r"(a), "=r"(b), "=r"(c), "=r"(g), "+l"(s) :: "memory");
+            d[0] = a; d[4] = b; d[8] = c; d[12] = g;
+            d += 16;
+        }
+    }
+}

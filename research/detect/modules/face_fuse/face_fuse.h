@@ -41,6 +41,7 @@ int fuse_waits(void);                                       /* our network is no
 void fuse_record(volatile uint32_t *to, uint32_t ctx);
 #ifdef BIRD_BUILTIN
 typedef int (*fuse_extra_step_fn)(void);
+void fuse_pause(void);
 void fuse_set_extra(fuse_extra_step_fn fn);
 void fuse_get_shared(uint8_t **arena_out, uint32_t *arena_bytes,
                      uint8_t **eye_arena_out, uint32_t *eye_bytes,

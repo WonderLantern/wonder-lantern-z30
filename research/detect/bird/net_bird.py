@@ -23,6 +23,7 @@ Reuses the unified integer QNN building blocks from `research/detect/face/net_v2
 All spatial feature maps have even H * W to satisfy qnn_pw2 packing.
 """
 
+import copy
 import sys
 from pathlib import Path
 
@@ -46,6 +47,7 @@ from net_v2 import (  # noqa: E402
     _BaseV2,
     _quant_head,
     grid,
+    iou_eiou as iou_eiou,
     to_input_eye,
     to_input_face,
 )
@@ -207,7 +209,12 @@ def _int_exec(model, x_u8, unshuffle_r, out_names, bs, device=None):
         x = x_u8
     if device is None:
         device = next(model.parameters()).device
-    ints = {k: layer.integers() for k, layer in model.layers.items()}
+    # Export computes per-channel scales on CPU. CUDA float division by 127
+    # can differ by one ULP and change the final QNN integer multipliers.
+    layers = model.layers
+    if next(model.parameters()).device.type != 'cpu':
+        layers = copy.deepcopy(layers).cpu()
+    ints = {k: layer.integers() for k, layer in layers.items()}
     ints_t = {
         k: (
             torch.from_numpy(v['w']).to(device=device, dtype=torch.float64),

@@ -10,6 +10,7 @@ Feature pages are declarations (menu/page.py ListPage) and register through
 `add(...)`, the shutter sound's too (`sound=True`), which also adds the audio
 hooks; without it no sound buffers are allocated.
 """
+import os
 import itertools
 import struct
 from ...assembly import assemble, constant, invoke, jump
@@ -149,6 +150,7 @@ def seed_record(plan, menu_object, callback, name):
 
 def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, shield=False, trkrec=False, jumpcf=False, tcptst=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
         build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False, facev2=False, birdv1=False, tonemode=False):
+    bird_area = birdv1 and os.environ.get('WL_BIRD_320') == 'flow'
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
     if lut_sd and (wireless or bitrate or precapture_probe):
@@ -276,6 +278,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      labels=sizes['labels'] + 32 * n)
     native_menus = () if wireless or lut_sd or precapture_probe or cmos_dump else tuple(
         menu for menu in NATIVE_MENUS if any(dict(aspect=aspect, zebra=zebra, portrait=portrait, stamp=stamp, bitrate=bitrate, trk3d=trk3d, afcol=afcol, aftrk=aftrk, birdv1=birdv1, tonemode=tonemode)[key] for key in menu[3]))
+    if bird_area:
+        from ..photo import bird_area as ba
+        native_menus = tuple((n, o, count, tuple(k for k in keys if k != 'birdv1'))
+                             for n, o, count, keys in native_menus if len(keys) > 1 or 'birdv1' not in keys)
+        sizes.update(select_bird_af0=128, select_bird_af1=128)
     if native_menus or cmos_window or open_gate or tcptst:
         sizes.update(row=1024)
     if tcptst:
@@ -286,6 +293,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
             sizes[f'init_{name}'] = 128
             # Builds without the portrait page keep their earlier layout byte for byte.
             sizes.update({f'direct_{key}': 96 for key in keys if key not in ('portrait', 'birdv1', 'tonemode') or (key == 'portrait' and portrait) or (key == 'birdv1' and birdv1) or (key == 'tonemode' and tonemode)})
+    if bird_area:
+        sizes['row'] = 1792
     f = {name: plan.alloc(bytes(size)) for name, size in sizes.items()}
     from . import text as ui_text
     if grain:
@@ -483,7 +492,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('facev2', fv2, restore=('facev2_restore',))
     if birdv1:
         from ..photo import bird_v1_ui as bv1
-        register('birdv1', bv1, restore=('birdv1_restore',))
+        register('birdv1', ba if bird_area else bv1, restore=('birdv1_restore',))
     if tonemode:
         from ..video import tone_mode_ui as tmu
         register('tonemode', tmu, restore=('tonemode_restore',))
@@ -556,6 +565,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     # Direct rows take IDs from the top so page IDs do not depend on which menus exist.
     native_ids = (i for i in range(0x2FFF,0x2400,-1) if i not in used)
     native = []
+    if bird_area:
+        for bank, (obj, count, *_) in enumerate(ba.PAGES):
+            native.append(dict(name=f'bird_af{bank}', object=obj, first_row=count, keys=(),
+                               select=f'select_bird_af{bank}', custom=True, bird_area=bank,
+                               ids=(next(native_ids),)))
     for name, page_object, stock_rows, keys in native_menus:
         present = tuple(key for key in keys if key in by_key)
         for key in present:
@@ -727,7 +741,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         seed_record(plan, SETUP_OBJECT, f['setup_init'], 'Seed the extension entry before settings rows')
     for menu in native:
         if menu.get('custom'):
-            if menu.get('install'):
+            if 'bird_area' in menu:
+                ba.install(plan, f, by_key['birdv1'], menu)
+            elif menu.get('install'):
                 menu['install'](plan, f, by_key['tcptst'], menu)
             elif open_gate:
                 by_key['og']['frame_rows'] = og.install_frame_rows(plan, f, by_key['og'], menu)

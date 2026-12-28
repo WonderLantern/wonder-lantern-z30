@@ -194,18 +194,7 @@ static int32_t smaller(int32_t a, int32_t b) { return a < b ? a : b; }
 /* The detector's window of the frame as 96 x 64 cells of 4 x 4 pixels, grey around it. */
 static void prepare(const struct seen *f, uint32_t *out)
 {
-    for (uint32_t i = 0; i < STRIDE * ROWS_IN / 4u; i++) out[i] = GREY;
-    uint32_t y1 = (ROWS_IN - f->h) / 2u;
-    for (uint32_t y = y1; y < y1 + f->h; y++) {
-        const volatile uint32_t *s = (const volatile uint32_t *)(f->base + y * STRIDE + 32u), *e = s + f->w / 4u;
-        uint32_t *d = out + ((y >> 2) * (STRIDE / 4u) + 8u) * 4u + (y & 3u);
-        while (s < e) {
-            register uint32_t a __asm__("r3"), b __asm__("r4"), c __asm__("r5"), g __asm__("r6");
-            __asm__ volatile("ldmia %4!, {r3, r4, r5, r6}" : "=r"(a), "=r"(b), "=r"(c), "=r"(g), "+l"(s) :: "memory");
-            d[0] = a; d[4] = b; d[8] = c; d[12] = g;
-            d += 16;
-        }
-    }
+    qnn_pack_window((const volatile uint32_t *)f->base, f->w, f->h, out, 0u);
 }
 
 /* The area two boxes share goes to *both; returns the area they cover together. */
@@ -388,7 +377,9 @@ static void one_run(void)
     qnn_run(F->model, F->arena, 0, F->model->nops);
     uint32_t t2 = (uint32_t)time_us();
     o->run = t2 - t;
-    o->hash = qnn_hash(F->model, F->arena);
+#ifndef BIRD_BUILTIN
+    o->hash = qnn_hash(F->model, F->arena);   /* diagnostic injection only */
+#endif
     decode(o);
     o->decode = (uint32_t)time_us() - t2;
     if (F->eye && F->w[F_MODE] == F_ADD) run_eyes(o, F->then[!F->newest]);
@@ -531,6 +522,18 @@ __attribute__((noinline, used)) static void fuse_task(uint32_t *task)
 }
 
 #ifdef BIRD_BUILTIN
+/* Only the mailbox writes seen. Advance past every retention interval,
+ * including late answers still being computed by the worker. Do not clear
+ * buffers or busy flags owned by the worker during a mode switch. */
+void fuse_pause(void)
+{
+    if (!F) return;
+    _Static_assert(PATH > OLD && PATH > MAYBE_FOR && PATH > NEW_AFTER && PATH > KNOWN_FOR, "expiration");
+    F->seen += PATH;
+    F->started = F->seen;
+    F->fresh = F->ready = F->space = F->raw_n = 0;
+}
+
 void fuse_set_extra(fuse_extra_step_fn fn)
 {
     if (F) F->extra = fn;

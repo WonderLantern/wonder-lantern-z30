@@ -12,6 +12,7 @@ Controlled independently by:
 
 import glob
 import os
+import sys
 import shutil
 import struct
 import subprocess
@@ -197,12 +198,45 @@ def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_
     if bird and bird_choice is None:
         raise ValueError('bird-v1 requires the bird_v1_ui menu page')
 
+    external_blob = blob is not None
     face_bytes = _read_blobs(models, 4, 'face-v2') if face else None
-    bird_bytes = _read_blobs(bird_models, 2, 'bird-v1') if bird else None
-    code = blob if blob is not None else build_blob()
+    flow = bird and os.environ.get('WL_BIRD_320') == 'flow'
+    compact = bird and os.environ.get('WL_BIRD_320') == '1'
+    targeted = flow or (bird and os.environ.get('WL_BIRD_320') == 'targeted')
+    compact = compact or targeted
+    flags = ['-DBIRD_320'] if compact else []
+    if targeted:
+        flags.append('-DBIRD_TARGETED')
+    if compact:
+        if blob is not None or bird_models != DEFAULT_BIRD_MODELS:
+            raise ValueError('WL_BIRD_320 requires the matching local01 model pair and module')
+        root = BIRD_RUNS.parent / 'runs_v2/local01/full'
+        main = root / 'b7m_320/bird.qnn'
+        if flow:
+            main = BIRD_RUNS.parent / 'runs_v2/kd01/guard/bird.qnn'
+            flags.extend(
+                '-DBIRD_BODY -DBIRD_PROTECT_LARGE -DQNN_UNROLL -DBIRD_ONE -DBIRD_P2 '
+                '-DBIRD_RANK -DQNN_FIRST_PAIR -DBIRD_KD -DBIRD_KD_GUARD -DBIRD_FIELD '
+                '-DBIRD_WIDE -DBIRD_FLOW'.split()
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                subprocess.run([sys.executable, 'flow_headers.py', tmp], cwd=BIRD_RUNS.parent, check=True)
+                blob = build_blob(*flags, '-I' + Path(tmp).as_posix())
+        bird_bytes = _read_blobs((main, root / 'be24/bird_eye.qnn'), 2, 'bird-320')
+    else:
+        bird_bytes = _read_blobs(bird_models, 2, 'bird-v1') if bird else None
+    code = blob if blob is not None else build_blob(*flags)
 
     plan.alloc(bytes((-plan.address) % 4))
-    cell = plan.alloc(bytes(4))
+    # Flow keeps the selected profile, completion count, AF, history and
+    # candidate count in the five words after the existing function cell.
+    # Combined builds also expose face completion count and last main pass in us.
+    cell = plan.alloc(bytes((32 if face else 24) if flow else 4))
+    plan.features['qnn_profile'] = 'external' if external_blob else (os.environ.get('WL_QNN_PROFILE') or 'pipe')
+    if flow and face:
+        plan.features['face_monitor'] = hex(cell + 24)
+    if flow:
+        plan.features['bird_monitor'] = hex(cell + 4)
     hooks = _install_hooks(plan, cell)
 
     plan.alloc(bytes((-plan.address) % 8))
@@ -263,7 +297,13 @@ def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_
         )
     if bird:
         plan.features['bird_v1'] = dict(
-            model='b7m + be24',
+            model='KD + contextual rank + AF/history + be24'
+            if flow
+            else 'b7m_320 + be24 (targeted)'
+            if targeted
+            else 'b7m_320 + be24'
+            if compact
+            else 'b7m + be24',
             every_default=4,
             sure_default=2,
             code=hex(code_addr),

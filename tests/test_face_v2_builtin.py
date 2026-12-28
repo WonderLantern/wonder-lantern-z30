@@ -4,6 +4,7 @@
 """Tests for unified built-in FaceNetV2 + EyeNet (face-v2) & BirdNet + BirdEyeNet (bird-v1)."""
 
 import json
+import os
 import struct
 import sys
 import unittest
@@ -143,9 +144,15 @@ class FaceV2BuiltinUnicornTest(unittest.TestCase):
         from z30_extensions.features.photo import face_v2
 
         eg = extract_eg(SOURCE.read_bytes())
-        blob = face_v2.build_blob()
+        variant = os.environ.get('WL_BIRD_320')
+        flags = ['-DBIRD_320'] if variant in ('1', 'targeted') else []
+        if variant == 'targeted':
+            flags.append('-DBIRD_TARGETED')
+        blob = face_v2.build_blob(*flags)
         face_models = [p.read_bytes() for p in face_v2.DEFAULT_MODELS]
-        bird_models = [p.read_bytes() for p in face_v2.DEFAULT_BIRD_MODELS]
+        root = BIRD_RUNS.parent / 'runs_v2/local01/full'
+        pair = (root / 'b7m_320/bird.qnn', root / 'be24/bird_eye.qnn') if flags else face_v2.DEFAULT_BIRD_MODELS
+        bird_models = [p.read_bytes() for p in pair]
 
         eg_base = 0x10020000
         eg_end = _align(eg_base + len(eg))
@@ -189,7 +196,7 @@ class FaceV2BuiltinUnicornTest(unittest.TestCase):
             b_addrs.append(a)
             off = _align(off + len(b), 32)
         cell_addr = mod_base + off
-        off += 4
+        off += 32  # callback and optional Flow diagnostics
         cfg_addr = mod_base + off
         off += 36
 
@@ -278,7 +285,7 @@ class FaceV2BuiltinUnicornTest(unittest.TestCase):
         uc.mem_write(
             cfg_addr, struct.pack('<9I', cell_addr, stub_face_choice | 1, *f_addrs, stub_bird_choice | 1, *b_addrs)
         )
-        uc.mem_write(cell_addr, bytes(4))
+        uc.mem_write(cell_addr, bytes(32))
         ok = call(code_addr, cfg_addr)
         self.assertEqual(ok, 1)
         mb_fn = struct.unpack('<I', uc.mem_read(cell_addr, 4))[0]
@@ -352,6 +359,17 @@ class FaceV2BuiltinUnicornTest(unittest.TestCase):
                         eyes_filled_any = True
         self.assertTrue(added_any, 'expected v2_9m + chooser to add missed face using real Z30 block offsets')
         self.assertTrue(eyes_filled_any, 'expected eye_e16 to fill eyes on added face')
+
+        # Disabling AF and then re-enabling it must not publish a previous
+        # detection or cached eyes before the worker processes a new frame.
+        for enabled in (0, 1):
+            state['face_val'] = enabled
+            uc.mem_write(ctx_addr, bytes(0x708))
+            uc.mem_write(ctx_addr + 0x1C, bytes([1]))
+            call(mb_addr, 0x9100, block_addr, 0, 0)
+            call(mb_addr, 0x1100, 0, 0, 1)
+            call(mb_addr, ctx_addr, 0, 0, 2)
+            self.assertEqual(struct.unpack('<I', uc.mem_read(ctx_addr + 0x1C4, 4))[0], 0)
 
         # 3. Stock eyes are preserved when coprocessor already answered.
         uc.mem_write(ctx_addr, bytes(0x708))

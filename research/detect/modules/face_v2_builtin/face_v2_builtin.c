@@ -11,6 +11,7 @@
 #include "../dsp_log/z30_research.h"
 #include "../face_fuse/face_fuse.h"
 #include "bird_fuse.h"
+#include "../qnn/qnn.h"
 
 #define WORK_AREA ((volatile uint32_t *)0xC18087D0u)
 #define WORK_BYTES 0x1900000u
@@ -43,6 +44,9 @@ static uint32_t g_face_ready;
 static uint32_t g_bird_ready;
 static uint32_t g_frame_bird;
 static uint32_t g_started;
+#ifdef BIRD_FLOW
+static volatile uint32_t *g_face_monitor;
+#endif
 
 static uint32_t rd(uint32_t a) { return *(const volatile uint32_t *)a; }
 
@@ -70,10 +74,23 @@ static void mailbox(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t kind)
     (void)w2;
     if (kind == 0u) {
         if (g_face_ready) fuse_collect();
+#ifdef BIRD_FLOW
+        if (g_face_monitor) {
+            g_face_monitor[0] = g_words[FUSE_WORDS + F_RUNS];
+            g_face_monitor[1] = g_words[FUSE_WORDS + F_RUN];
+        }
+#endif
         if (w0 == 0x9100u || w0 == 0x92C0u) {
             uint32_t bmode = (g_bird_ready && g_bird_choice) ? g_bird_choice() : 0u;
+#ifdef BIRD_FLOW
+            bird_profile(bmode);
+            bmode = bmode >= 2u && bmode <= 4u ? BIRD_ONLY : BIRD_OFF;
+#endif
             uint32_t fon = (g_face_ready && g_face_choice) ? g_face_choice() : 0u;
             int use_bird = (bmode == BIRD_ONLY) || (bmode == BIRD_ANIMAL_ADD && w0 == 0x92C0u);
+            if (g_frame_bird && !use_bird) bird_pause();
+            if (g_face_ready && g_words[FUSE_WORDS + F_MODE] != F_OFF &&
+                (use_bird || w0 != 0x9100u || !fon)) fuse_pause();
             if (use_bird) {
                 g_words[FUSE_WORDS + F_MODE] = F_OFF;
                 g_frame_bird = bmode;
@@ -131,7 +148,13 @@ uint32_t face_v2_start(const struct face_v2_cfg *cfg)
     uint32_t a_bytes = 0, e_bytes = 0;
     fuse_get_shared(&shared_arena, &a_bytes, &shared_eye_arena, &e_bytes, &g_face_busy);
     if (cfg->bird_model && cfg->bird_eye) {
-        if (bird_init(cfg->bird_model, cfg->bird_eye, shared_arena, shared_eye_arena)) {
+        if (((const struct qnn_model *)cfg->bird_model)->arena <= a_bytes &&
+            ((const struct qnn_model *)cfg->bird_eye)->arena <= e_bytes &&
+            bird_init(cfg->bird_model, cfg->bird_eye, shared_arena, shared_eye_arena)) {
+#ifdef BIRD_FLOW
+            bird_monitor(cfg->cell + 1);
+            if (g_face_ready) g_face_monitor = cfg->cell + 6;
+#endif
             g_bird_ready = 1u;
             fuse_set_extra(bird_step_tramp);
         } else if (!g_face_ready) {

@@ -101,6 +101,8 @@ def collate(batch):
 
 @torch.no_grad()
 def evaluate_eye(model, loader, dual):
+    if not isinstance(dual, bool):
+        raise TypeError('dual must be a boolean')
     device = next(model.parameters()).device
     ps, ts = [], []
     for x, t in loader:
@@ -141,9 +143,11 @@ def train(model, ds, evaluate, folder, args, eye=False):
         pin_memory=device == 'cuda',
         drop_last=True,
     )
-    for phase, epochs in [('float', args.eye_epochs if eye else args.epochs), ('qat', args.qat)]:
+    phases = [('float', args.eye_epochs if eye else args.epochs), ('qat', args.qat)]
+    fine_tune = getattr(args, 'fine_tune', False)
+    for phase, epochs in phases[1:] if fine_tune else phases:
         quant = phase == 'qat'
-        if quant:
+        if quant and not fine_tune:
             model.eval().fuse()
             model.limit(move=True)
             model.limit()
@@ -155,6 +159,8 @@ def train(model, ds, evaluate, folder, args, eye=False):
             continue
         ema = copy.deepcopy(model).eval()
         lr = 0.0003 if quant else 0.003 if eye else 0.006
+        if fine_tune:
+            lr = args.lr
         opt = torch.optim.AdamW(
             [
                 dict(params=[p for p in model.parameters() if p.ndim > 1]),
@@ -192,7 +198,10 @@ def train(model, ds, evaluate, folder, args, eye=False):
                 opt.zero_grad(set_to_none=True)
                 with torch.autocast('cuda', dtype=torch.bfloat16, enabled=device == 'cuda' and not quant):
                     out = model(nb.to_input_beye(x) if eye else nb.to_input_bird(x))
-                loss = losses.refinement(out.float(), gt, args.dual) if eye else losses.detection(out, gt)
+                if fine_tune:
+                    loss = args.objective(out, gt)
+                else:
+                    loss = losses.refinement(out.float(), gt, args.dual) if eye else losses.detection(out, gt)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0, error_if_nonfinite=True)
                 opt.step()

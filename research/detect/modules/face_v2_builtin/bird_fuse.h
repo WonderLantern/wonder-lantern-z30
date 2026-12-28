@@ -18,6 +18,13 @@ enum { BIRD_OFF = 0, BIRD_ANIMAL_ADD = 1, BIRD_ONLY = 2 };
 
 uint32_t bird_init(const void *bird_model, const void *bird_eye_model,
                    uint8_t *shared_arena, uint8_t *shared_eye_arena);
+#if defined(BIRD_FLOW) && defined(BIRD_BUILTIN)
+void bird_monitor(volatile uint32_t *words);
+void bird_profile(uint32_t profile);
+#endif
+#ifdef BIRD_BUILTIN
+void bird_pause(void);
+#endif
 void bird_frame(const struct seen *f, uint32_t mode);
 void bird_publish(uint32_t ctx, uint32_t mode);
 int bird_task_step(void);

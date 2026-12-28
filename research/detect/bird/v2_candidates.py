@@ -15,7 +15,7 @@ GRID = [
 ]
 
 
-def decode(v, floor=96):
+def decode(v, floor=96, indices=None):
     kept = []
     for i in np.argsort(255 - v[:, 0], kind='stable')[:64]:
         score, dx, dy, w, h, hx, hy, hs, _, _, _, vis = v[i].tolist()
@@ -29,6 +29,8 @@ def decode(v, floor=96):
             if 20 * area >= 9 * (4 * (a * b + p * q) - area):
                 break
         else:
+            if indices is not None:
+                indices.append(int(i))
             side = max(128, max(96, c * EXP[hs] >> 8) * 6554 >> 12)
             kept.append(
                 (score, cx, cy, a, b, x + int((hx * 8 - 1020) * c / 255), y + int((hy * 8 - 1020) * c / 255), side, vis)

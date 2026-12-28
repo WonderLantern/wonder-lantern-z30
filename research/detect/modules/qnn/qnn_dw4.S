@@ -55,13 +55,31 @@ qnn_dw4:
     sub     sp, sp, #8
     str     r0, [sp, #S_P]
     str     r2, [sp, #S_DY]
-1:  movs    r4, #0
+1:
+#ifdef QNN_FIRST_PAIR
+    /* Compute the first two taps directly, removing the four accumulator clears. */
+    ldr     r8, [r0]
+    ldr     r9, [r0, r1]
+    SPLIT
+    ldrd    r12, lr, [r3], #8
+    pkhbt   r2, r10, r11, lsl #16
+    pkhtb   r10, r11, r10, asr #16
+    smuad   r4, r2, r12
+    smuad   r6, r10, lr
+    ldrd    r12, lr, [r3], #8
+    pkhbt   r2, r8, r9, lsl #16
+    pkhtb   r8, r9, r8, asr #16
+    smuad   r5, r2, r12
+    smuad   r7, r8, lr
+#else
+    movs    r4, #0
     movs    r5, #0
     movs    r6, #0
     movs    r7, #0
     ldr     r8, [r0]
     ldr     r9, [r0, r1]
     PAIR
+#endif
     ldr     r2, [sp, #S_DY]
     ldr     r8, [r0, r1, lsl #1]
     add     r0, r0, r2

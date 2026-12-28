@@ -13,15 +13,32 @@
 #include "bird_fuse.h"
 #include "../dsp_log/z30_research.h"
 #include "../qnn/qnn.h"
+#ifdef BIRD_ONE
+#include <arm_acle.h>
+#endif
 
 #define POOL_ALLOC ((void *(*)(uint32_t size, uint32_t flags))0x10211F4Du)
 
 #define STRIDE 384u
 #define ROWS_IN 256u
-#define GREY 0x6E6E6E6Eu
-#define CELLS_V2 (32u * 48u + 16u * 24u + 8u * 12u)
+#ifdef BIRD_320
+#define BW 320u
+#define BH 224u
+#else
+#define BW STRIDE
+#define BH ROWS_IN
+#endif
+#define BX ((STRIDE-BW)/2u)
+#define BY ((ROWS_IN-BH)/2u)
+#define CELLS_V2 ((BW/8u)*(BH/8u)+(BW/16u)*(BH/16u)+(BW/32u)*(BH/32u))
 #define BIRD_TOP 64u
+#ifdef BIRD_SPARSE_FAST
+#define BIRD_KEEP 4u
+#define BIRD_XY_LIMIT 180u
+#else
 #define BIRD_KEEP 6u
+#define BIRD_XY_LIMIT 256u
+#endif
 #define BIRD_STAGE2_MAX 2u
 #define BIRD_PUB_MAX 4u
 #define BIRD_TRACK 4u
@@ -29,10 +46,52 @@
 #define ENTRY 0x38u
 #define SIDE 48u
 #define CTX_4096 6554u                   /* 1.6x head side in Q12 */
+#if defined(BIRD_TARGETED) && !defined(BIRD_320)
+#error "Targeted gates require the 320x224 local01 model pair"
+#endif
+#ifdef BIRD_TARGETED
+/* Final acceptance happens in refine_birds, before association or publication. */
+#ifndef BIRD_SMALL_MIN
+#define BIRD_SMALL_MIN 126u
+#define BIRD_NORMAL_MIN 132u
+#define BIRD_RESCUE_MIN 128u
+#endif
+#if BIRD_SMALL_MIN > BIRD_RESCUE_MIN || BIRD_RESCUE_MIN > BIRD_NORMAL_MIN
+#error "Inconsistent targeted thresholds"
+#endif
+#if defined(BIRD_SPARSE) || defined(BIRD_BODY)
+#include "sparse_weights.h"
+#ifdef BIRD_P2
+#include "p2_weights.h"
+#ifdef BIRD_RANK
+#include "rank_weights.h"
+#ifdef BIRD_FIELD
+#include "field_weights.h"
+#endif
+#endif
+#ifdef BIRD_DENSE
+#include "dense_weights.h"
+#endif
+#endif
+#define BIRD_NEW_THR SP_FLOOR
+#define BIRD_HOLD_THR SP_FLOOR
+#else
+#define BIRD_NEW_THR BIRD_SMALL_MIN
+#define BIRD_HOLD_THR BIRD_SMALL_MIN
+#endif
+#define BIRD_GATE_NEW 56u
+#define BIRD_GATE_HOLD 56u
+#elif defined(BIRD_320)
+#define BIRD_NEW_THR 132u
+#define BIRD_GATE_NEW 100u
+#define BIRD_HOLD_THR 132u
+#define BIRD_GATE_HOLD 100u
+#else
 #define BIRD_NEW_THR 128u                /* sweet spot from 250-img Z30 COCO val2017 sweep (prob >= 0.51) */
 #define BIRD_HOLD_THR 124u               /* hysteresis while locked (prob >= 0.44) */
 #define BIRD_GATE_NEW 160u               /* be24 is_bird gate (prob >= 0.88) */
 #define BIRD_GATE_HOLD 140u              /* hysteresis while locked (prob >= 0.68) */
+#endif
 #define BIRD_EYE_VIS_THR 128u
 #define BIRD_HEAD_VIS_THR 110u
 #define BIRD_OLD 20u                     /* detections after which boxes expire */
@@ -82,6 +141,9 @@ struct bird_cand {
     int32_t hcx, hcy, hs;
     int32_t ex, ey;
     uint32_t score, evis, hvis;
+#if defined(BIRD_SPARSE) || defined(BIRD_BODY)
+    const uint8_t *peak;
+#endif
 };
 
 struct bird_det {
@@ -92,13 +154,41 @@ struct bird_det {
 
 struct bird_out {
     uint32_t seen, n;
+#ifdef BIRD_FLOW
+    uint32_t epoch, trace[4];
+#endif
 #ifdef BIRD_INJECT
     uint32_t id, hash, run_us, eye_us, s1_n;
+#ifdef BIRD_P2
+    uint32_t p2[4];
+#ifdef BIRD_RANK
+    uint32_t rank[8];
+#endif
+#ifdef BIRD_DENSE
+    uint32_t dense[4];
+#endif
+#endif
 #endif
     struct bird_det det[BIRD_PUB_MAX];
 };
 
+#ifdef BIRD_FLOW
+struct flow_point {
+    int x, y, gate, valid, eye, ex, ey;
+};
+struct flow_state {
+    struct flow_point prev, next;
+    uint32_t stamp, seq, input, af, old_af, epoch, previous_epoch;
+    uint8_t scene[24];
+    uint32_t trace[4];
+};
+#endif
+
 struct bird_state {
+#ifdef BIRD_FLOW
+    struct flow_state flow;
+    uint32_t generation, profile;
+#endif
     const struct qnn_model *model;
     const struct qnn_model *eye;
     uint8_t *arena;
@@ -115,7 +205,7 @@ struct bird_state {
     struct { int32_t cx, cy, size; uint32_t seen, run, runs; } maybe[BIRD_TRACK];
     struct bird_cand cand[BIRD_KEEP];
     uint16_t start[257], order[CELLS_V2];
-    uint8_t then[STRIDE * ROWS_IN];
+    uint8_t then[BW * BH];
 };
 
 static struct bird_state *B;
@@ -148,38 +238,28 @@ static int32_t b_overlap(const struct bird_cand *a, const struct bird_cand *b, i
 
 static void b_prepare(const struct seen *f, uint32_t *out)
 {
-    for (uint32_t i = 0; i < STRIDE * ROWS_IN / 4u; i++) out[i] = GREY;
-    uint32_t y1 = (ROWS_IN - f->h) / 2u;
-    for (uint32_t y = y1; y < y1 + f->h; y++) {
-        const volatile uint32_t *s = (const volatile uint32_t *)(f->base + y * STRIDE + 32u), *e = s + f->w / 4u;
-        uint32_t *d = out + ((y >> 2) * (STRIDE / 4u) + 8u) * 4u + (y & 3u);
-        while (s < e) {
-            register uint32_t a __asm__("r3"), b __asm__("r4"), c __asm__("r5"), g __asm__("r6");
-            __asm__ volatile("ldmia %4!, {r3, r4, r5, r6}" : "=r"(a), "=r"(b), "=r"(c), "=r"(g), "+l"(s) :: "memory");
-            d[0] = a; d[4] = b; d[8] = c; d[12] = g;
-            d += 16;
-        }
-    }
+    qnn_pack_window((const volatile uint32_t *)f->base, f->w, f->h, out, BW == 320u);
 }
 
 static inline uint8_t b_then_px(const uint8_t *then, int32_t x, int32_t y)
 {
-    uint32_t u = (uint32_t)b_clamp(x, 0, (int32_t)STRIDE - 1);
-    uint32_t v = (uint32_t)b_clamp(y, 0, (int32_t)ROWS_IN - 1);
-    return then[((v >> 2) * (STRIDE / 4u) + (u >> 2)) * 16u + (v & 3u) * 4u + (u & 3u)];
+    uint32_t u = (uint32_t)b_clamp(x, 0, (int32_t)BW - 1);
+    uint32_t v = (uint32_t)b_clamp(y, 0, (int32_t)BH - 1);
+    return then[((v >> 2) * (BW / 4u) + (u >> 2)) * 16u + (v & 3u) * 4u + (u & 3u)];
 }
 
-static void b_scale_from_then(const uint8_t *then, int32_t cx16, int32_t cy16, int32_t side16, uint8_t *out)
+static inline void b_scale_from_then(const uint8_t *then, int32_t cx16, int32_t cy16, int32_t side16,
+                                     uint8_t *out, uint32_t width)
 {
-    int32_t step = (side16 << 12) / (int32_t)SIDE;
+    int32_t step = (side16 << 12) / (int32_t)width;
     int32_t x0 = (2 * cx16 - side16) * 2048 + step / 2 - 32768;
     int32_t y = (2 * cy16 - side16) * 2048 + step / 2 - 32768;
-    for (uint32_t j = 0; j < SIDE; j++, y += step) {
+    for (uint32_t j = 0; j < width; j++, y += step) {
         int32_t iy = y >> 16;
         uint32_t fy = (uint32_t)(y >> 8) & 255u;
         int32_t x = x0;
-        uint8_t *to = out + (j >> 1) * SIDE * 2u + (j & 1u) * 2u;
-        for (uint32_t i = 0; i < SIDE; i++, x += step) {
+        uint8_t *to = out + (j >> 1) * width * 2u + (j & 1u) * 2u;
+        for (uint32_t i = 0; i < width; i++, x += step) {
             int32_t ix = x >> 16;
             uint32_t fx = (uint32_t)(x >> 8) & 255u;
             uint32_t p00 = b_then_px(then, ix, iy);
@@ -198,7 +278,7 @@ static uint32_t decode_birds(void)
     const uint8_t *h8 = B->arena + B->model->out[0];
     const uint8_t *h16 = B->arena + B->model->out[1];
     const uint8_t *h32 = B->arena + B->model->rsv;
-    const uint32_t n8 = 32u * 48u, n16 = 16u * 24u;
+    const uint32_t n8 = (BH/8u) * (BW/8u), n16 = (BH/16u) * (BW/16u);
     uint16_t *start = B->start;
     for (uint32_t i = 0; i < 257u; i++) start[i] = 0;
     for (uint32_t i = 0; i < CELLS_V2; i++) {
@@ -214,7 +294,7 @@ static uint32_t decode_birds(void)
     for (uint32_t k = 0; k < BIRD_TOP && n < BIRD_KEEP; k++) {
         uint32_t i = B->order[k], scale_id = i < n8 ? 0u : i < n8 + n16 ? 1u : 2u;
         uint32_t at = scale_id == 0u ? i : scale_id == 1u ? i - n8 : i - n8 - n16;
-        uint32_t cols = scale_id == 0u ? 48u : scale_id == 1u ? 24u : 12u;
+        uint32_t cols = BW >> (3u + scale_id);
         const uint8_t *v = (scale_id == 0u ? h8 : scale_id == 1u ? h16 : h32) + 12u * at;
         if (v[0] < BIRD_HOLD_THR) break;
         int32_t cell = scale_id == 0u ? 128 : scale_id == 1u ? 256 : 512;
@@ -234,6 +314,9 @@ static uint32_t decode_birds(void)
         c.ex = ox + ((int32_t)v[8] * 8 - 1020) * cell / 255;
         c.ey = oy + ((int32_t)v[9] * 8 - 1020) * cell / 255;
         c.score = v[0];
+#if defined(BIRD_SPARSE) || defined(BIRD_BODY)
+        c.peak = v;
+#endif
         c.evis = v[10];
         c.hvis = v[11];
         uint32_t j = 0;
@@ -246,16 +329,259 @@ static uint32_t decode_birds(void)
     return n;
 }
 
+#if defined(BIRD_SPARSE) || defined(BIRD_BODY)
+/* 336 features = winning cell and 3x3 cells at each of three strides. */
+static int32_t sparse_score(const struct bird_cand *c)
+{
+    uint8_t x[336];
+    for (unsigned k = 0; k < 12; ++k) x[k] = c->peak[k];
+    unsigned at = 12;
+    for (unsigned s = 0; s < 3; ++s) {
+        const uint8_t *base = B->arena + (s == 2 ? B->model->rsv : B->model->out[s]);
+        int32_t w = BW >> (s + 3), h = BH >> (s + 3);
+        int32_t cx = c->cx >> (s + 7), cy = c->cy >> (s + 7);
+        for (int j = -1; j <= 1; ++j) {
+            int32_t row = w * b_clamp(cy + j, 0, h - 1);
+            for (int i = -1; i <= 1; ++i) {
+                const uint8_t *v = base + 12 * (row + b_clamp(cx + i, 0, w - 1));
+                for (unsigned k = 0; k < 12; ++k) x[at++] = v[k];
+            }
+        }
+    }
+    int32_t z = SP_BIAS;
+    for (unsigned j = 0; j < 32; ++j) {
+        int32_t a = sp_b[j] + 128;
+#ifdef BIRD_ONE
+        for (unsigned k = 0; k < 336; k += 4) {
+            uint32_t u, w;
+            __builtin_memcpy(&u, x + k, 4);
+            __builtin_memcpy(&w, sp_w + 336*j + k, 4);
+            a = __smlad(__uxtb16(u), __sxtb16(w), a);
+            a = __smlad(__uxtb16(u >> 8), __sxtb16(w >> 8), a);
+        }
+#else
+        for (unsigned k = 0; k < 336; ++k) a += x[k] * sp_w[336 * j + k];
+#endif
+        z += b_clamp(a >> 8, 0, 384) * sp_v[j];
+    }
+    return z;
+}
+
+#endif
+
+#ifdef BIRD_SPARSE
+static uint32_t sparse_select(uint32_t n)
+{
+    uint32_t used = 0, best = n;
+    int32_t max_score = SP_CUT - 1;
+    for (uint32_t i = 0; i < n && used < BIRD_STAGE2_MAX; ++i) {
+        const struct bird_cand *c = &B->cand[i];
+        uint32_t area = (uint32_t)c->hw * c->hh;
+        if (c->score >= BIRD_SMALL_MIN) {
+            if (i < BIRD_STAGE2_MAX && (area <= 320u * 320u || c->score >= BIRD_RESCUE_MIN)) {
+                if (used != i) B->cand[used] = *c;
+                ++used;
+            }
+        } else if (area <= SP_HALF * SP_HALF) {
+            int32_t score = sparse_score(c);
+            if (score > max_score) { best = i; max_score = score; }
+        }
+    }
+    if (best < n && used < BIRD_STAGE2_MAX) {
+        if (used != best) B->cand[used] = B->cand[best];
+        ++used;
+    }
+    return used;
+}
+
+/* Last 1x1 input is live through the final op and does not overlap its output. */
+static int32_t eye_delta(unsigned axis)
+{
+    const uint8_t *p = B->eye_arena + B->eye->op[B->eye->nops-1].in;
+    int32_t val = xy_b[axis] + 8192;
+    for (unsigned y = 0; y < 4; ++y)
+        for (unsigned i = 0; i < 320; ++i)
+            val += p[((y + 1) * 6 + 1) * 80 + i] * xy_w[1280 * axis + 320 * y + i];
+    return b_clamp(val >> 14, -16, 16);
+}
+#endif
+
+#ifdef BIRD_BODY
+/* Consume the be24 map before reusing its arena for a smaller network. */
+static int32_t bird_guard(void)
+{
+    const uint8_t *p = B->eye_arena + B->eye->op[B->eye->nops-1].in;
+    int32_t val = GUARD_BIAS;
+    for (unsigned y = 0; y < 6; ++y)
+        for (unsigned x = 0; x < 6; ++x) {
+            const int16_t *w = guard_w + 80 * ((y / 3) * 2 + x / 3);
+            for (unsigned k = 0; k < 80; ++k) val += *p++ * w[k];
+        }
+    return val;
+}
+
+static int32_t body_score(const struct bird_cand *c)
+{
+    const struct qnn_model *m = (const struct qnn_model *)body_data;
+    int32_t span = b_max(256, 3 * b_max(c->hw, c->hh));
+    b_scale_from_then(B->then, c->cx, c->cy, span, B->eye_arena + m->input, 32);
+    qnn_run(m, B->eye_arena, 0, m->nops);
+    const uint8_t *v = B->eye_arena + m->out[0];
+    return (v[0] + v[4] + v[8] + v[12] + 2) >> 2;
+}
+
+static uint32_t pupil_refine_using(int32_t *ex, int32_t *ey, int32_t span, const struct qnn_model *m)
+{
+    b_scale_from_then(B->then, *ex, *ey, span, B->eye_arena + m->input, 16);
+    qnn_run(m, B->eye_arena, 0, m->nops);
+    const uint8_t *h = B->eye_arena + m->out[0];
+    int32_t best = -100, dx = 0, dy = 0;
+    uint32_t peak = 0;
+    uint32_t strongest = 0;
+    for (int32_t i = 0; i < 16; ++i) {
+        if (h[4*i] > strongest) strongest = h[4*i];
+        int32_t x = 2 * (i % 4) - 3, y = 2 * (i / 4) - 3;
+        int32_t z = h[4*i] - 10 * (x*x + y*y - 2) / 8;
+        if (z > best) {
+            best = z;
+            peak = h[4*i];
+            dx = h[4*i+1] * 4 - 510 + x * 255;
+            dy = h[4*i+2] * 4 - 510 + y * 255;
+        }
+    }
+    if (peak >= 96) {
+        *ex += dx * span * 3 / 8160;
+        *ey += dy * span * 3 / 8160;
+    }
+    return strongest;
+}
+
+static uint32_t pupil_refine_span(int32_t *ex, int32_t *ey, int32_t span)
+{
+    return pupil_refine_using(ex, ey, span, (const struct qnn_model *)pupil_data);
+}
+
+static uint32_t pupil_refine(int32_t *ex, int32_t *ey, int32_t side)
+{
+    return pupil_refine_span(ex, ey, b_max(128, side * 3 / 8));
+}
+
+static void body_rescue(uint32_t n, struct bird_out *o, uint32_t first_area)
+{
+#ifdef BIRD_ONE
+    const int32_t cutoff = first_area <= 448*448 ? 134 : 148;
+#else
+    (void)first_area;
+    const int32_t cutoff = o->n ? 140 : 156;
+#endif
+    for (unsigned i = 0; i < n && o->n < BIRD_STAGE2_MAX; ++i) {
+        const struct bird_cand *c = &B->cand[i];
+        if (c->score >= BIRD_SMALL_MIN || c->hw*c->hh > 384*384) continue;
+        int32_t rank = sparse_score(c);
+#ifdef BIRD_ONE
+        if (rank < (o->n ? 2048 : 8192)) continue;
+#else
+        if (rank < 0) continue;
+#endif
+        int32_t prior = 2 * ((int32_t)c->score - 120) + (rank >> 11);
+        if (prior < -4) continue;
+        int32_t p = body_score(c);
+#ifdef BIRD_ONE
+        /* Only one additional verifier call, including a failed check. */
+        if (p < 56) return;
+        if (o->n) {
+            if (prior + p < cutoff) return;
+        } else if (prior + p < 156 &&
+                   !(prior >= 15 && p >= 128 && prior + p >= 144 && rank >= 7*2048)) return;
+#else
+        if (prior + p < cutoff || p < 56) continue;
+#endif
+        struct bird_det *d = &o->det[o->n++];
+        d->cx = c->cx + BX * 16;
+        d->cy = c->cy + BY * 16;
+        d->size = b_clamp((int32_t)b_root(4u * c->hw * c->hh), 256, 2880);
+        d->score = c->score;
+        d->is_bird = (uint32_t)p;
+        d->ex = d->ey = 0;
+        d->eye_ok = 0;
+#ifdef BIRD_ONE
+        return;
+#endif
+    }
+}
+#endif
+
+#ifdef BIRD_P2
+#include "bird_p2.h"
+#ifdef BIRD_RANK
+#include "bird_rank.h"
+#endif
+#ifdef BIRD_DENSE
+#include "bird_dense.h"
+#endif
+#endif
+#if defined(BIRD_FIELD) || defined(BIRD_COLLECT)
+static void field_features(const struct bird_cand *c, uint8_t *out)
+{
+    const uint8_t *p = B->eye_arena + B->eye->op[B->eye->nops-1].in;
+    for (unsigned y = 0; y < 6; y += 3)
+        for (unsigned x = 0; x < 6; x += 3) {
+            const uint8_t *a = p + (6*y + x)*80;
+            for (int k = 0; k < 80; ++k) {
+                int s = a[k] + a[k+80] + a[k+160] + a[k+480] + a[k+560] + a[k+640] +
+                        a[k+960] + a[k+1040] + a[k+1120];
+                *out++ = (s+4)/9;
+            }
+        }
+    int col = b_clamp(c->cx >> 7, 0, 39), row = b_clamp(c->cy >> 7, 0, 27);
+    p2_features(out, row*40+col);
+    __builtin_memcpy(out+240, c->peak, 12);
+    out[252] = b_clamp(c->hw>>3, 0, 255);
+    out[253] = b_clamp(c->hh>>3, 0, 255);
+    out[254] = b_clamp(c->hs>>4, 0, 255);
+    out[255] = c->score;
+}
+#endif
+
 static void refine_birds(uint32_t nc, struct bird_out *o)
 {
+#ifdef BIRD_FLOW
+    flow_begin();
+#endif
+#ifdef BIRD_SPARSE
+    nc = sparse_select(nc);
+#endif
     o->n = 0;
     o->seen = B->input_seen;
     uint32_t tried = 0;
+#ifdef BIRD_SKIP_DUP
+    int confident = 0;
+#endif
+#ifdef BIRD_BODY
+    uint32_t first_area = 0;
+#endif
     for (uint32_t i = 0; i < nc && tried < BIRD_STAGE2_MAX && o->n < BIRD_PUB_MAX; i++) {
         const struct bird_cand *c = &B->cand[i];
+#ifdef BIRD_TARGETED
+        /* hw/hh are half extents in Q4. sqrt(full area) <= 40 px.
+         * Keep the original top-two rank budget even when skipping a crop. */
+        if (i >= BIRD_STAGE2_MAX) break;
+#ifdef BIRD_BODY
+        if (c->score < BIRD_SMALL_MIN) break;
+#endif
+        int small = (uint32_t)c->hw * (uint32_t)c->hh <= 320u * 320u;
+        if (!small && c->score < BIRD_RESCUE_MIN) continue;
+#ifdef BIRD_SKIP_DUP
+        /* Avoid a second be24 pass for a much weaker view of the same large head. */
+        if (confident && c->hw*c->hh >= 640*640 && B->cand[0].score >= c->score + 14u) {
+            int32_t dx = c->hcx - B->cand[0].hcx, dy = c->hcy - B->cand[0].hcy;
+            if (64u * (uint32_t)(dx*dx + dy*dy) < 9u * first_area) continue;
+        }
+#endif
+#endif
         int32_t side = (int32_t)(((uint32_t)c->hs * CTX_4096) >> 12);
         if (side < 8 * 16) side = 8 * 16;
-        b_scale_from_then(B->then, c->hcx, c->hcy, side, B->eye_arena + B->eye->input);
+        b_scale_from_then(B->then, c->hcx, c->hcy, side, B->eye_arena + B->eye->input, SIDE);
         qnn_run(B->eye, B->eye_arena, 0, B->eye->nops);
         tried++;
         const uint8_t *h = B->eye_arena + B->eye->out[0];
@@ -265,24 +591,112 @@ static void refine_birds(uint32_t nc, struct bird_out *o)
                        + h[(3u * 6u + 2u) * 8u + ch] + h[(3u * 6u + 3u) * 8u + ch];
             avg[ch] = (s + 2u) >> 2;
         }
+#ifdef BIRD_TARGETED
+        uint32_t required = small ? 56u : (c->score >= BIRD_NORMAL_MIN ? 120u : 180u);
+#ifdef BIRD_SPARSE
+        if (c->score < BIRD_SMALL_MIN) required = SP_GATE;
+#endif
+#ifdef BIRD_COLLECT
+        uint32_t *sample = capture + i * 148;
+        sample[0] = c->cx;
+        sample[1] = c->cy;
+        sample[2] = avg[6];
+        sample[3] = 1;
+        field_features(c, (uint8_t *)(sample+4));
+#endif
+        if (avg[6] < required) continue;
+#ifdef BIRD_BODY
+        int filter = c->score < 138 && avg[6] < 180;
+#ifdef BIRD_PROTECT_LARGE
+        if (c->hw * c->hh >= 1280 * 1280 && avg[6] >= 150) filter = 0;
+#endif
+        if (filter && bird_guard() < -314573) continue;
+#ifdef BIRD_FIELD
+        if (small && c->score < 142) {
+            uint8_t feature[576];
+            field_features(c, feature);
+            int32_t fg = FIELD_BIAS;
+            for (unsigned k = 0; k < 576; ++k) fg += feature[k]*field_w[k];
+            if (fg < -98304 && avg[6] >= 120) continue;
+            if (fg < -98304 && avg[6] < 120) {
+                int g, pos;
+                field_check((c->cx+8)>>4, (c->cy+8)>>4, &g, &pos);
+                if (g < 113) continue;
+            }
+        }
+#endif
+        if (small && avg[6] < 150 && body_score(c) < 116) continue;
+
+#endif
+#else
         if (avg[6] < BIRD_GATE_HOLD) continue;
+#endif
         int32_t rhcx = c->hcx + (side * ((int32_t)avg[3] * 10 - 1275)) / 2550;
         int32_t rhcy = c->hcy + (side * ((int32_t)avg[4] * 10 - 1275)) / 2550;
         int32_t rhs = (int32_t)((((uint32_t)side * EXP_BEYE_Q10[avg[5]]) >> 10) * 10u / 16u);
-        int32_t ex = c->hcx + (side * ((int32_t)avg[0] * 12 - 1530)) / 2550;
-        int32_t ey = c->hcy + (side * ((int32_t)avg[1] * 12 - 1530)) / 2550;
+        int32_t ex8 = (int32_t)avg[0], ey8 = (int32_t)avg[1];
+#ifdef BIRD_SPARSE
+        if (avg[2] >= BIRD_EYE_VIS_THR && avg[2] < BIRD_XY_LIMIT) {
+            ex8 += eye_delta(0);
+            ey8 += eye_delta(1);
+        }
+#endif
+        int32_t ex = c->hcx + (side * (ex8 * 12 - 1530)) / 2550;
+        int32_t ey = c->hcy + (side * (ey8 * 12 - 1530)) / 2550;
         int use_head = (c->hvis >= BIRD_HEAD_VIS_THR);
+#ifdef BIRD_BODY
+        uint32_t area = (uint32_t)c->hw * c->hh;
+        if (!o->n) first_area = area;
+#ifdef BIRD_ONE
+        else if (avg[2] < 168) {
+            /* Ambiguous duplicate head within a quarter of the larger body. */
+            int32_t dx = (use_head ? rhcx : c->cx) + BX*16 - o->det[0].cx;
+            int32_t dy = (use_head ? rhcy : c->cy) + BY*16 - o->det[0].cy;
+            if (4u * (uint32_t)(dx*dx + dy*dy) <= (first_area > area ? first_area : area)) continue;
+        }
+#endif
+#ifdef BIRD_SKIP_DUP
+        if (avg[2] >= BIRD_EYE_VIS_THR) {
+            uint32_t peak = pupil_refine(&ex, &ey, side);
+            confident = i == 0 && area >= 640*640 && avg[2] >= 150 && peak >= 116;
+        }
+#else
+        if (avg[2] >= BIRD_EYE_VIS_THR) pupil_refine(&ex, &ey, side);
+#endif
+#endif
         int32_t bsz = (int32_t)b_root((uint32_t)(4 * c->hw * c->hh));
         struct bird_det *d = &o->det[o->n++];
         d->cx = use_head ? rhcx : c->cx;
         d->cy = use_head ? rhcy : c->cy;
         d->size = b_clamp(use_head ? rhs : bsz, 16 * 16, 180 * 16);
-        d->ex = ex;
-        d->ey = ey;
+        d->cx += BX * 16; d->cy += BY * 16;
+        d->ex = ex + BX * 16;
+        d->ey = ey + BY * 16;
         d->score = c->score;
         d->is_bird = avg[6];
         d->eye_ok = (avg[2] >= BIRD_EYE_VIS_THR);
     }
+#ifdef BIRD_BODY
+#ifdef BIRD_P2
+    uint32_t primary = o->n;
+#endif
+    body_rescue(nc, o, first_area);
+#ifdef BIRD_P2
+    p2_refine(o, primary);
+#ifdef BIRD_RANK
+    rank_refine(o);
+#ifdef BIRD_FLOW
+    flow_finish(o);
+#endif
+#ifdef BIRD_KD_GUARD
+    kd_missing_eye(o);
+#endif
+#endif
+#ifdef BIRD_DENSE
+    dense_refine(o);
+#endif
+#endif
+#endif
 }
 
 static int b_known_idx(const struct bird_det *d)
@@ -302,11 +716,60 @@ uint32_t bird_init(const void *bird_model, const void *bird_eye_model,
     const struct qnn_model *e = bird_eye_model;
     if (!m || !e || !shared_arena || !shared_eye_arena) return 0;
     if (m->magic != QNN_MAGIC_V2 || m->nops == 0u ||
-        m->out_len[0] != 32u * 48u * 12u || m->out_len[1] != 16u * 24u * 12u ||
-        m->op[m->nops - 1u].oh != 8u || m->op[m->nops - 1u].ow != 12u || m->op[m->nops - 1u].oc != 12u)
+        m->out_len[0] != (BH/8u) * (BW/8u) * 12u || m->out_len[1] != (BH/16u) * (BW/16u) * 12u ||
+        m->op[m->nops - 1u].oh != BH/32u || m->op[m->nops - 1u].ow != BW/32u || m->op[m->nops - 1u].oc != 12u)
         return 0;
     if (e->magic != QNN_MAGIC || e->out_len[0] != 6u * 6u * 8u)
         return 0;
+#ifdef BIRD_P2
+#ifdef BIRD_DENSE
+    const struct qnn_model *dense = (const struct qnn_model *)dense_data;
+    const struct qnn_model *native = (const struct qnn_model *)native_data;
+    if (m->scratch < 57984u || m->scratch > m->arena || dense->arena > m->arena - m->scratch ||
+        dense->out_len[0] != 4480u || native->arena > e->arena || native->out_len[0] != 64u) return 0;
+#endif
+#ifdef BIRD_RANK
+#ifdef BIRD_KD
+#ifdef BIRD_FIELD
+#ifdef BIRD_WIDE
+    const struct qnn_model *wide = (const struct qnn_model *)wide_data;
+    const struct qnn_model *pair = (const struct qnn_model *)pair_data;
+    if (wide->magic != QNN_MAGIC || wide->arena > e->arena || wide->out_len[0] != 16 ||
+        wide->input + 2032 > wide->arena || pair->magic != QNN_MAGIC || pair->arena > e->arena ||
+        pair->out_len[0] != 64 || pair->input + 2048 > pair->arena) return 0;
+#endif
+    const struct qnn_model *refiner = (const struct qnn_model *)smallpupil_data;
+    if (refiner->magic != QNN_MAGIC || refiner->arena > e->arena || refiner->out_len[0] != 64 ||
+        refiner->input + 256 > refiner->arena) return 0;
+    const struct qnn_model *field = (const struct qnn_model *)field_data;
+    if (field->magic != QNN_MAGIC || field->arena > e->arena || field->out_len[0] != 64 ||
+        field->input + 1024 > field->arena) return 0;
+#endif
+#ifdef BIRD_KD_GUARD
+    const struct qnn_model *tail = (const struct qnn_model *)tail_data;
+    if (tail->magic != QNN_MAGIC || tail->arena > e->arena || tail->out_len[0] != 48 ||
+        tail->input + 80 > tail->arena || m->nops != 37 || m->op[32].out != 67200 ||
+        m->op[33].in != 67200 || m->scratch < 89600 || m->scratch > m->arena) return 0;
+#endif
+    const struct qnn_model *peak = (const struct qnn_model *)peak_data;
+    if (peak->magic != QNN_MAGIC || peak->arena > e->arena || peak->out_len[0] != 16 ||
+        peak->input + 960 > peak->arena) return 0;
+#endif
+    const struct qnn_model *project = (const struct qnn_model *)project_data;
+    const struct qnn_model *rank = (const struct qnn_model *)rank_data;
+    const struct qnn_model *verify = (const struct qnn_model *)verify_data;
+    if (project->arena > e->arena || rank->arena > e->arena || verify->arena > e->arena ||
+        project->out_len[0] != 160 || rank->out_len[0] != 16 || verify->out_len[0] != 64) return 0;
+#endif
+    /* The two lateral maps are consumed after the last output head. */
+    if (m->nops != 37 || m->arena < 57984 || m->op[34].in != 35584 ||
+        m->op[35].in != 6464 || m->op[34].ic != 20 || m->op[35].ic != 24) return 0;
+#endif
+#if defined(BIRD_SPARSE) || defined(BIRD_BODY)
+    if (!e->nops || e->arena > 25280u || e->arena < 2880u) return 0;
+    const struct qnn_op *head = &e->op[e->nops-1];
+    if (head->ic != 80 || head->ih != 6 || head->iw != 6 || head->in > e->arena - 2880u) return 0;
+#endif
     uint32_t sz = (sizeof(struct bird_state) + 63u) & ~63u;
     uint8_t *p = POOL_ALLOC(sz + 64u, 0);
     if (!p) return 0;
@@ -320,6 +783,41 @@ uint32_t bird_init(const void *bird_model, const void *bird_eye_model,
     return 1u;
 }
 
+#if defined(BIRD_FLOW) && defined(BIRD_BUILTIN)
+/* Optional read-only diagnostics following the mailbox function cell.
+ * No timing hooks or image capture in the live path. */
+static volatile uint32_t *flow_status;
+
+void bird_monitor(volatile uint32_t *words)
+{
+    flow_status = words;
+}
+
+void bird_profile(uint32_t profile)
+{
+    if (!B || B->profile == profile) return;
+    B->profile = profile;
+    B->active = profile != 0u;
+    if (flow_status) flow_status[0] = profile;
+    B->generation++;
+    B->flow.stamp = 0;
+    for (unsigned i=0; i<BIRD_TRACK; ++i) {
+        B->known[i].seen = B->maybe[i].seen = B->maybe[i].runs = 0;
+    }
+}
+#endif
+
+#ifdef BIRD_BUILTIN
+void bird_pause(void)
+{
+    if (!B) return;
+    _Static_assert(BIRD_OLD >= BIRD_HOLD_FOR && BIRD_OLD >= BIRD_MAYBE_FOR, "expiration");
+    B->seen += BIRD_OLD + 1u;
+    B->started = B->seen;
+    B->active = 0;
+}
+#endif
+
 void bird_frame(const struct seen *f, uint32_t mode)
 {
     if (!B || mode == BIRD_OFF) return;
@@ -328,13 +826,16 @@ void bird_frame(const struct seen *f, uint32_t mode)
 #ifdef BIRD_INJECT
     B->now_id = f ? f->id : 0u;
 #endif
-    if (!f || !f->base) return;
+    if (!f || !f->base || f->w > 320u || f->h > ROWS_IN || (f->w & 15u)) return;
     if (B->busy) return;
     barrier();
 #ifdef BIRD_INJECT
     if (f->id ? B->out[B->newest].id == f->id : B->seen - B->started < BIRD_EVERY_DEFAULT) return;
 #else
     if (B->seen - B->started < BIRD_EVERY_DEFAULT) return;
+#endif
+#ifdef BIRD_FLOW
+    flow_capture(f);
 #endif
     b_prepare(f, (uint32_t *)(B->arena + B->model->input));
     B->input_seen = B->started = B->seen;
@@ -357,7 +858,7 @@ int bird_task_step(void)
     barrier();
     const uint32_t *from = (const uint32_t *)(B->arena + B->model->input);
     uint32_t *to = (uint32_t *)B->then;
-    for (uint32_t i = 0; i < STRIDE * ROWS_IN / 4u; i++) to[i] = from[i];
+    for (uint32_t i = 0; i < BW * BH / 4u; i++) to[i] = from[i];
 #ifdef BIRD_INJECT
     uint32_t t0 = (uint32_t)time_us();
 #endif
@@ -380,6 +881,14 @@ int bird_task_step(void)
     barrier();
     B->newest = !B->newest;
     B->runs++;
+#if defined(BIRD_FLOW) && defined(BIRD_BUILTIN)
+    if (flow_status) {
+        flow_status[1] = B->runs;
+        flow_status[2] = o->trace[0];
+        flow_status[3] = o->trace[1];
+        flow_status[4] = o->n;
+    }
+#endif
     barrier();
     B->busy = 0u;
     return 1;
@@ -396,6 +905,12 @@ void bird_publish(uint32_t ctx, uint32_t mode)
 #endif
     if (!(*(const volatile uint8_t *)(ctx + 0x1Cu) & 1u)) return;
     volatile uint32_t *count = (volatile uint32_t *)(ctx + 0x1C4u);
+#ifdef BIRD_FLOW
+    if (B->out[B->newest].epoch != B->generation) {
+        if (mode == BIRD_ONLY) *count = 0u;
+        return;
+    }
+#endif
     if (mode == BIRD_ONLY) *count = 0u;
     uint32_t n = *count;
     if (n > LISTED_MOST) n = 0u;
@@ -527,6 +1042,18 @@ void bird_inject_record(volatile uint32_t *to, uint32_t ctx, uint32_t stock_had,
     to[9] = stock_had;
     to[10] = stock_eyes;
     to[11] = BIRD_ANIMAL_ADD;
+#ifdef BIRD_FLOW
+    for (unsigned i = 0; i < 4; ++i) to[56+i] = o->trace[i];
+#endif
+#ifdef BIRD_P2
+    for (unsigned j = 0; j < 4; ++j) to[12+j] = o->p2[j];
+#ifdef BIRD_RANK
+    for (unsigned j = 0; j < 8; ++j) to[48+j] = o->rank[j];
+#endif
+#ifdef BIRD_DENSE
+    for (unsigned j = 0; j < 4; ++j) to[48+j] = o->dense[j];
+#endif
+#endif
     for (uint32_t i = 0; i < o->n && i < BIRD_PUB_MAX; i++) {
         volatile uint32_t *d = to + 16u + i * 8u;
         d[0] = (uint32_t)o->det[i].cx;

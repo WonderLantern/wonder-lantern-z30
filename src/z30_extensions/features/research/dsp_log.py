@@ -42,13 +42,21 @@ def logger_blob(*flags):
         return out.read_bytes()
 
 
-def add(plan, blob, name='dsp_log', store=False, data=()):
+def add(plan, blob, name='dsp_log', store=False, data=(), remote=False):
     """data: up to four more pieces that card_start gets the addresses of, after the window."""
     if not plan.card:
         raise ValueError(f'The {name} patch exists only as an SD card build')
     if len(data) > 4:
         raise ValueError(f'At most 4 data pieces supported, got {len(data)}')
-    dsp_hook.add(plan, eyes=bool(data))
+    if remote:
+        from . import ptp_remote, ptp_ui_frame
+        functions = ptp_remote.add(plan)['functions']
+        ptp_ui_frame.add(plan, functions)
+        plan.alloc(bytes(-plan.address % 8))
+        window = plan.alloc(bytes(16))
+        dsp_hook.add(plan, eyes=bool(data), cell=window + 8)
+    else:
+        dsp_hook.add(plan, eyes=bool(data))
     plan.alloc(bytes((-plan.address) % 8))           # the blob's bss is 8-byte aligned relative to its start
     logger = plan.alloc(blob)
     at = []
@@ -56,7 +64,8 @@ def add(plan, blob, name='dsp_log', store=False, data=()):
         plan.alloc(bytes(-plan.address % 32))
         at.append(plan.alloc(piece))
     plan.alloc(bytes(-plan.address % 8))
-    window = plan.alloc(bytes(8))
+    if not remote:
+        window = plan.alloc(bytes(8))
     if len(at) <= 3:
         size = LOAD_SIZE + 12 * len(at)
         body = f'''
@@ -87,7 +96,7 @@ def add(plan, blob, name='dsp_log', store=False, data=()):
     start = plan.alloc(bytes(size))
     plan.put(start, assemble(body, start, size))
     plan.on_load(start)
-    info = px.add(plan, trace_window=window, store=store)
+    info = px.add(plan, trace_window=window, store=store, extension=remote)
     plan.features[name] = dict(logger=hex(logger), logger_bytes=len(blob), window=hex(window),
                                     on_load=hex(start), hooks=plan.features['dsp_hook'], ptp_xfer=info)
     return plan.features[name]

@@ -59,7 +59,11 @@
 
 typedef void *(*pool_alloc_fn)(uint32_t size, uint32_t flags);
 #define POOL_ALLOC ((pool_alloc_fn)0x10211F4Du)
+#ifdef DSP_REMOTE
+#define DSP_CELL (window + 2)  /* private cell immediately after the bounded PTP window */
+#else
 #define DSP_CELL ((volatile uint32_t *)0xC1832D40u)
+#endif
 #define WORK_AREA ((volatile uint32_t *)0xC18087D0u)
 #define WORK_BYTES 0x1900000u
 

@@ -13,6 +13,7 @@ flags="-mthumb -mcpu=cortex-a7 -mrestrict-it -mfloat-abi=soft -O2 -std=gnu11 -Wa
   -DBIRD_INJECT -DBIRD_EVERY_DEFAULT=1 -DBIRD_SURE_DEFAULT=1 $* \
   -ffreestanding -fno-builtin -fPIE -fno-common -fno-jump-tables -ffunction-sections -fno-tree-loop-distribute-patterns \
   -nostdlib -nostartfiles -static -Wl,--no-dynamic-linker -I$here"
+. "$here/../qnn/profile.sh"
 arm-none-eabi-gcc $flags -Wl,-T,"$here/module.ld" -o "$tmp/m.elf" $src -lgcc
 if arm-none-eabi-readelf -r "$tmp/m.elf" | grep -q 'R_ARM'; then echo "relocations present" >&2; exit 1; fi
 if arm-none-eabi-readelf -S "$tmp/m.elf" | grep -E '\.got|\.plt|\.dynamic'; then echo "GOT/PLT present" >&2; exit 1; fi

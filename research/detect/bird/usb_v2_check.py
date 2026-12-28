@@ -57,8 +57,8 @@ def acquire():
     return np.stack(frames)
 
 
-def model(name):
-    ck = torch.load(OUT / name / 'qat.pt', weights_only=True, map_location='cpu')
+def model(name, folder=None):
+    ck = torch.load((folder or OUT) / name / 'qat.pt', weights_only=True, map_location='cpu')
     if ck.get('dual'):
         raise ValueError('dual gate requires separate calibration')
     m = nb.BirdNet('b7m', size=(320, 224)) if name == 'b7m_320' else nb.BirdEyeNet(name)

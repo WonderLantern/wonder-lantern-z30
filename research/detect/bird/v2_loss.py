@@ -71,7 +71,7 @@ def eye_loss(xy, logit, eyes, scale):
     return masked(best, state > 0) + 0.25 * visibility(logit, state)
 
 
-def detection(outs, gt):
+def detection(outs, gt, small_gain=1.0):
     grids, steps, decoded = [], [], []
     for o, s in zip(outs, nb.STRIDES):
         grids.append(nb.grid(o.shape[2:], s, o.device).reshape(-1, 2))
@@ -87,6 +87,10 @@ def detection(outs, gt):
     target[b, a] = iou.detach().clamp(0.1, 1)
     p = lg.detach().sigmoid()
     weight = torch.where(pos, (target - p).abs() + 0.25, 1.5 * p.square() * (~ignore))
+    if small_gain != 1.0:
+        small = (t[:, 2:4] - t[:, :2]).prod(1) < 40**2
+        weight[b, a] *= 1 + (small_gain - 1) * small.float()
+        eiou = eiou * (1 + (small_gain - 1) * small.float())
     cls = F.binary_cross_entropy_with_logits(lg, target, weight=weight, reduction='sum')
     side = (t[:, 2:4] - t[:, :2]).prod(1).clamp_min(4).sqrt()
     delta = (hxy[b, a] - t[:, 4:6]) / side[:, None]

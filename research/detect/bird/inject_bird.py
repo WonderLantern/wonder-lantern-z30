@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-"""Unseen COCO val2017 real-Z30 USB injection benchmark for BirdNet (b7m) + BirdEyeNet (be24).
+"""COCO val2017 real-Z30 USB injection benchmark for BirdNet (b7m) + BirdEyeNet (be24).
 
 python research/detect/bird/inject_bird.py make
 python research/detect/bird/inject_bird.py build-patch
@@ -32,7 +32,6 @@ COCO_DIR = DETECT / 'car' / 'data'
 VAL_DIR = COCO_DIR / 'val2017'
 ANN_PATH = COCO_DIR / 'annotations' / 'instances_val2017.json'
 SET_DIR = HERE / 'data' / 'inject_bird'
-OUT_NPZ = HERE / 'data' / 'results' / 'bird_b7m_be24_hw250.npz'
 MODULE_DIR = DETECT / 'modules' / 'bird_inject'
 B7M_QNN = HERE / 'runs' / 'b7m' / 'bird.qnn'
 BE24_QNN = HERE / 'runs' / 'be24' / 'bird_eye.qnn'
@@ -45,6 +44,68 @@ RESULT = 512
 FRAMES = 4
 HDR = 0x100
 SENT, HOLD, DONE, SEEN, REPLACED, DAMAGED, LAST_CMD, BIRD_STATE = range(8, 16)
+
+
+VARIANTS = {
+    '0': (1, 'v1', 'bird_b7m_be24_hw250.npz'),
+    '1': (2, '320', 'bird_v2_hw250.npz'),
+    'targeted': (3, 'target', 'bird_targeted_hw250.npz'),
+    'small_eye': (4, 'small', 'bird_small_eye_hw250.npz'),
+    'small_eye_fixed': (5, 'small-fixed', 'bird_small_fixed_hw250.npz'),
+    'small_eye_02_fixed': (6, 'small-02-fixed', 'bird_small_02_fixed_hw250.npz'),
+    'eye_xy': (7, 'eye-xy', 'bird_eye_xy_hw250.npz'),
+    'sparse': (8, 'sparse', 'bird_sparse_hw250.npz'),
+    'sparse_fast': (9, 'sparse-fast', 'bird_sparse_fast_hw250.npz'),
+    'body': (10, 'body', 'bird_body_hw250.npz'),
+    'body_fast': (11, 'body-fast', 'bird_body_fast_hw250.npz'),
+    'body_one': (12, 'body-one', 'bird_body_one_hw250.npz'),
+    'body_skip': (13, 'body-skip', 'bird_body_skip_hw250.npz'),
+    'p2': (14, 'p2', 'bird_p2_hw250.npz'),
+    'dense': (15, 'dense', 'bird_dense_hw250.npz'),
+    'rank': (16, 'rank', 'bird_rank_hw250.npz'),
+    'kd': (17, 'kd', 'bird_kd_hw250.npz'),
+    'guard': (18, 'guard', 'bird_guard_hw250.npz'),
+    'real': (19, 'real', 'bird_real_hw250.npz'),
+    'flow': (21, 'flow', 'bird_flow_hw250.npz'),
+    'wide': (20, 'wide', 'bird_wide_hw250.npz'),
+}
+MODE = os.environ.get('WL_BIRD_320') or '0'
+VERSION, BUILD_NAME, RESULT_NAME = VARIANTS[MODE]
+FIXED = MODE.endswith('_fixed')
+RETRAINED = FIXED or MODE == 'small_eye'
+TARGETED = RETRAINED or MODE in (
+    'targeted',
+    'eye_xy',
+    'sparse',
+    'sparse_fast',
+    'body',
+    'body_fast',
+    'body_one',
+    'body_skip',
+    'p2',
+    'dense',
+    'rank',
+    'kd',
+    'guard',
+    'real',
+    'wide',
+    'flow',
+)
+COMPACT = MODE != '0'
+OUT_NPZ = HERE / 'data' / 'results' / RESULT_NAME
+if COMPACT:
+    MODEL_DIR = HERE / ('runs_v2/small_eye_01' if RETRAINED else 'runs_v2/local01/full')
+    if MODE == 'small_eye_02_fixed':
+        MODEL_DIR = HERE / 'runs_v2/small_eye_02'
+    B7M_QNN = MODEL_DIR / 'b7m_320/bird.qnn'
+    BE24_QNN = MODEL_DIR / 'be24/bird_eye.qnn'
+    if MODE in ('guard', 'real', 'wide', 'flow'):
+        B7M_QNN = HERE / 'runs_v2/kd01/guard/bird.qnn'
+    if MODE == 'kd':
+        MODEL_DIR = HERE / 'runs_v2/kd01/selected'
+        B7M_QNN = MODEL_DIR / 'b7m_320/bird.qnn'
+    if MODE == 'eye_xy':
+        BE24_QNN = HERE / 'runs_v2/eye_xy_01/be24/bird_eye.qnn'
 
 
 def make_dataset(set_dir=SET_DIR, n_neg=125, seed=42):
@@ -114,7 +175,95 @@ def build_module_blob():
     sh_exe = shutil.which('sh', path=env.get('PATH')) or 'sh'
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'bird_inject.bin'
-        subprocess.run([sh_exe, str(MODULE_DIR / 'build.sh'), str(out)], check=True, env=env, stdout=subprocess.DEVNULL)
+        extra_flags = []
+        if MODE in (
+            'body',
+            'body_fast',
+            'body_one',
+            'body_skip',
+            'p2',
+            'dense',
+            'rank',
+            'kd',
+            'guard',
+            'real',
+            'wide',
+            'flow',
+        ):
+            import export_body
+
+            export_body.header(HERE / 'runs_v2/body01', Path(tmp) / 'sparse_weights.h')
+            extra_flags = ['-DBIRD_BODY', '-DQNN_EXPAND_PAIR', '-I' + Path(tmp).as_posix()]
+            if MODE in (
+                'body_fast',
+                'body_one',
+                'body_skip',
+                'p2',
+                'dense',
+                'rank',
+                'kd',
+                'guard',
+                'real',
+                'wide',
+                'flow',
+            ):
+                extra_flags = ['-DBIRD_BODY', '-DBIRD_PROTECT_LARGE', '-DQNN_UNROLL', '-I' + Path(tmp).as_posix()]
+            if MODE in ('body_one', 'body_skip', 'p2', 'dense', 'rank', 'kd', 'guard', 'real', 'wide', 'flow'):
+                extra_flags.append('-DBIRD_ONE')
+            if MODE in ('p2', 'dense', 'rank', 'kd', 'guard', 'real', 'wide', 'flow'):
+                import export_p2
+
+                export_p2.header(Path(tmp) / 'p2_weights.h')
+                extra_flags.append('-DBIRD_P2')
+            if MODE in ('rank', 'kd', 'guard', 'real', 'wide', 'flow'):
+                import export_rank
+
+                peak = HERE / 'runs_v2/kd01/peak4.qnn' if MODE in ('kd', 'guard', 'real', 'wide', 'flow') else None
+                tail = HERE / 'runs_v2/kd01/guard/tail.qnn' if MODE in ('guard', 'real', 'wide', 'flow') else None
+                field = HERE / 'runs_v2/field01/qat.qnn' if MODE in ('real', 'wide', 'flow') else None
+                wide = HERE / 'runs_v2/wide01/wide.qnn' if MODE in ('wide', 'flow') else None
+                export_rank.header(Path(tmp) / 'rank_weights.h', peak, tail, field, wide)
+                if wide:
+                    extra_flags.append('-DBIRD_WIDE')
+                if MODE == 'flow':
+                    import flow_train
+
+                    flow_train.header(Path(tmp) / 'flow_weights.h')
+                    extra_flags.append('-DBIRD_FLOW')
+                if field:
+                    extra_flags.append('-DBIRD_FIELD')
+                if tail:
+                    extra_flags.append('-DBIRD_KD_GUARD')
+                if peak:
+                    extra_flags.append('-DBIRD_KD')
+                extra_flags.extend(['-DBIRD_RANK', '-DQNN_FIRST_PAIR'])
+            if MODE == 'dense':
+                import export_dense
+
+                export_dense.header(Path(tmp) / 'dense_weights.h')
+                extra_flags.append('-DBIRD_DENSE')
+            if MODE == 'body_skip':
+                extra_flags.append('-DBIRD_SKIP_DUP')
+        if MODE in ('sparse', 'sparse_fast'):
+            import export_sparse
+
+            export_sparse.header(HERE / 'runs_v2/sparse01', Path(tmp) / 'sparse_weights.h')
+            extra_flags = ['-DBIRD_SPARSE', '-I' + Path(tmp).as_posix()]
+            if MODE == 'sparse_fast':
+                extra_flags.append('-DBIRD_SPARSE_FAST')
+        if RETRAINED:
+            cut = (126, 132, 128) if FIXED else json.loads((MODEL_DIR / 'validation.json').read_text())['cut']
+            assert len(cut) == 3 and all(type(x) is int and 96 <= x <= 255 for x in cut)
+            extra_flags = [f'-DBIRD_{k}_MIN={x}u' for k, x in zip(('SMALL', 'NORMAL', 'RESCUE'), cut)]
+        subprocess.run(
+            [sh_exe, str(MODULE_DIR / 'build.sh'), str(out), '-DBIRD_REMOTE', f'-DBIRD_INJECT_VERSION={VERSION}']
+            + extra_flags
+            + (['-DBIRD_TARGETED'] if TARGETED else [])
+            + (['-DBIRD_320'] if COMPACT else []),
+            check=True,
+            env=env,
+            stdout=subprocess.DEVNULL,
+        )
         return out.read_bytes()
 
 
@@ -127,12 +276,14 @@ def build_patch(out_dir=ROOT / 'build' / 'card-bird-inject'):
     resident = card.build_resident(eg)
     code = build_module_blob()
     data = (B7M_QNN.read_bytes(), BE24_QNN.read_bytes())
-    patch, _ = dsp_log.link_patch(
+    patch, _ = card.link_standalone(
         eg,
         resident,
-        lambda p: dsp_log.add(p, code, 'bird_inject', store=True, data=data),
+        lambda p: dsp_log.add(p, code, 'bird_inject', store=True, data=data, remote=True),
         'bird-inject',
+        init_count=4,
     )
+    print(card._restore_check(eg, resident, patch, (), True))
     blob = card.pack(patch)
     target = Path(out_dir) / 'Z30' / 'WL.PATCH'
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -224,7 +375,9 @@ def score_results(pics, truth, raw, verify_hash_n=10):
     eye_ms = np.array([p['eye_us'] for p in parsed if p['eye_us']]) / 1e3
     hook_ms = np.array([p['hook_us'] for p in parsed if p['hook_us']]) / 1e3
     if len(run_ms):
-        print(f'Z30 hardware timing:')
+        total_ms = np.array([p['run_us'] + p['eye_us'] for p in parsed if p['run_us']]) / 1e3
+        print('Z30 hardware timing:')
+        print(f'  S1 + S2  : med={np.median(total_ms):.1f} ms  p95={np.percentile(total_ms, 95):.1f} ms')
         print(
             f'  b7m  (S1): med={np.median(run_ms):.1f} ms  p95={np.percentile(run_ms, 95):.1f} ms  max={run_ms.max():.1f} ms'
         )
@@ -243,7 +396,13 @@ def score_results(pics, truth, raw, verify_hash_n=10):
         import torch
         import torch.nn.functional as F
 
-        model = eb.load_fused_bird(eb.resolve_ckpt('b7m'), device='cpu')
+        if COMPACT:
+            import usb_v2_check
+
+            model = usb_v2_check.model('b7m_320', MODEL_DIR)
+            pics = pics[:, 16:240, 32:352]
+        else:
+            model = eb.load_fused_bird(eb.resolve_ckpt('b7m'), device='cpu')
         net = exb.model_to_qnn_net(model, is_bird=True)
         matched = 0
         for i in range(min(verify_hash_n, len(pics))):
@@ -259,7 +418,9 @@ def score_results(pics, truth, raw, verify_hash_n=10):
                 matched += 1
         print(f'Bit-exact QNN2 hash parity vs CPU int64 qnn.run: {matched}/{min(verify_hash_n, len(pics))}')
 
-    # Accuracy: Stock vs b7m+be24 (thr>=139 / prob>=0.67, matching production BIRD_NEW_THR)
+    # Some bird images contain only boxes below the 12 px annotation cutoff.
+    eligible = sum(bool(t['boxes']) for t in truth if t['is_bird'])
+
     def _match_center(preds, gt_boxes):
         hit = [False] * len(gt_boxes)
         for cx, cy, _sz, _eye in preds:
@@ -315,14 +476,17 @@ def score_results(pics, truth, raw, verify_hash_n=10):
     on_dev_bird_eyes = sum(1 for tr, p in zip(truth, parsed) if tr['is_bird'] and p['added_eyes'] > 0)
     on_dev_neg_added = sum(1 for tr, p in zip(truth, parsed) if not tr['is_bird'] and p['added'] > 0)
     print(
-        f'On-device ctx+0x1C4 added (sweet spot 128/160): bird_imgs={on_dev_bird_added}/125 '
-        f'(eyes={on_dev_bird_eyes}/{max(1, on_dev_bird_added)}), neg_imgs={on_dev_neg_added}/125'
+        f'On-device ctx+0x1C4 added: bird_imgs={on_dev_bird_added}/{sum(t["is_bird"] for t in truth)} '
+        f'(eyes={on_dev_bird_eyes}/{max(1, on_dev_bird_added)}), neg_imgs={on_dev_neg_added}/{sum(not t["is_bird"] for t in truth)}'
     )
 
     s_stock = eval_pred(lambda p: [(cx, cy, sz, p['stock_eyes'] > 0) for cx, cy, sz, _ in p['stock_items']])
+    s1, s2 = (132, 100) if COMPACT else (128, 160)
     s_sweet = eval_pred(
         lambda p: [
-            (d['cx'], d['cy'], d['size'], d['eye_ok']) for d in p['dets'] if d['score'] >= 128 and d['is_bird'] >= 160
+            (d['cx'], d['cy'], d['size'], d['eye_ok'])
+            for d in p['dets']
+            if TARGETED or (d['score'] >= s1 and d['is_bird'] >= s2)
         ]
     )
     s_hold = eval_pred(
@@ -333,14 +497,16 @@ def score_results(pics, truth, raw, verify_hash_n=10):
 
     for label, s in (
         ('Stock camera (as-is)', s_stock),
-        ('Ours b7m+be24 sweet spot (128/160)', s_sweet),
-        ('Ours b7m+be24 hold (124/140)', s_hold),
+        ('Targeted 320' if TARGETED else f'Ours b7m+be24 ({s1}/{s2})', s_sweet),
+        *(() if COMPACT else (('Ours b7m+be24 hold (124/140)', s_hold),)),
     ):
         bstr = ' / '.join(f'{k}: {v[0]}/{v[1]} ({100 * v[0] / max(1, v[1]):.1f}%)' for k, v in s['bins'].items())
         print(f'\n[{label}]')
         print(
             f'  Bird-image hit : {s["img_hit"]}/{s["img_tot"]} ({100 * s["img_hit"] / max(1, s["img_tot"]):.1f}%) | eye on hit: {s["eye_on_hit"]}/{max(1, s["img_hit"])} ({100 * s["eye_on_hit"] / max(1, s["img_hit"]):.1f}%)'
         )
+        if eligible:
+            print(f'  Eligible images: {s["img_hit"]}/{eligible} ({100 * s["img_hit"] / eligible:.1f}%)')
         print(f'  Box recall     : {s["tp"]}/{s["gt"]} ({100 * s["tp"] / max(1, s["gt"]):.1f}%) | {bstr}')
         print(
             f'  Non-bird FP    : {s["neg_fp_img"]}/{s["neg_tot"]} ({100 * s["neg_fp_img"] / max(1, s["neg_tot"]):.1f}%, {s["neg_fp_box"]} boxes)'
@@ -355,14 +521,22 @@ def run_usb(set_dir=SET_DIR, out_npz=OUT_NPZ, limit=250, hold=4, score_only=Fals
     else:
         import inject_test as it
 
-        it.MAGIC = b'BRDINJ1\0'
+        suffix = chr(ord('A') + VERSION - 10) if VERSION >= 10 else str(VERSION)
+        it.MAGIC = f'BRDINJ{suffix}\0'.encode('ascii')
         cam = it.usb()
         w = cam.words(16)
-        assert tuple(w[:2]) == (0x49445242, 0x00314A4E), f'Unexpected magic: {[hex(x) for x in w[:2]]}'
+        assert tuple(w[:2]) == struct.unpack('<2I', it.MAGIC), f'Unexpected magic: {[hex(x) for x in w[:2]]}'
         assert w[BIRD_STATE] == 1, f'bird_init failed: {w[BIRD_STATE]:#x}'
         slots, slot_bytes, hdr, pic_bytes, res_bytes, frames = w[2:8]
         print(f'Connected bird_inject: slots={slots}, state={w[BIRD_STATE]}, cmd={w[LAST_CMD]:#x}')
         done0 = w[DONE]
+        if (
+            w[SENT] != done0
+            or not 2 <= slots <= 168
+            or tuple(w[3:8]) != (PICTURE + FRAMES * RESULT, HDR, PICTURE, RESULT, FRAMES)
+        ):
+            raise RuntimeError('Unexpected or busy injection buffer')
+        last_progress = time.monotonic()
         cam.put(HOLD, hold)
         raw = np.zeros((len(pics), frames, res_bytes), dtype=np.uint8)
         sent = 0
@@ -371,6 +545,10 @@ def run_usb(set_dir=SET_DIR, out_npz=OUT_NPZ, limit=250, hold=4, score_only=Fals
         while done < len(pics):
             w = cam.words(16)
             now_done = w[DONE] - done0
+            if now_done > done:
+                last_progress = time.monotonic()
+            if now_done > sent or time.monotonic() - last_progress > 20:
+                raise RuntimeError('Injection timeout or invalid counter')
             while done < now_done and done < len(pics):
                 at = hdr + ((done0 + done) % slots) * slot_bytes + pic_bytes
                 raw[done] = np.frombuffer(cam.read(at, frames * res_bytes), np.uint8).reshape(frames, res_bytes)
@@ -403,7 +581,7 @@ def main():
     if a.cmd == 'make':
         make_dataset()
     elif a.cmd == 'build-patch':
-        build_patch()
+        build_patch(ROOT / 'build' / f'bird-{BUILD_NAME}-remote')
     else:
         run_usb(limit=a.limit, hold=a.hold, score_only=a.score_only)
 

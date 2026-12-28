@@ -13,7 +13,11 @@
 #define SLEEP_MS ((uint32_t (*)(uint32_t ms))0x1021994Bu)
 #define TASK_BUILD ((uint32_t (*)(uint32_t *task, uint32_t entry, uint32_t *config))0x10219877u)
 #define TASK_START ((uint32_t (*)(uint32_t *task))0x10199CD7u)
+#ifdef BIRD_REMOTE
+#define DSP_CELL (window + 2)
+#else
 #define DSP_CELL ((volatile uint32_t *)0xC1832D40u)
+#endif
 #define WORK_AREA ((volatile uint32_t *)0xC18087D0u)
 #define WORK_BYTES 0x1900000u
 #define DRAM_LO 0x80100000u
@@ -182,6 +186,49 @@ uint32_t card_start(volatile uint32_t *window, const void *bird_model, const voi
     G.slots = (bytes - HDR) / SLOT;
     h[0] = 0x49445242u;                  /* "BRDI" */
     h[1] = 0x00314A4Eu;                  /* "NJ1\0" */
+#ifdef BIRD_320
+    h[1] = 0x00324A4Eu; /* BRDINJ2 */
+#endif
+#ifdef BIRD_TARGETED
+    h[1] = 0x00334A4Eu; /* BRDINJ3 */
+#endif
+#if BIRD_INJECT_VERSION == 4
+    h[1] = 0x00344A4Eu; /* BRDINJ4 */
+#elif BIRD_INJECT_VERSION == 5
+    h[1] = 0x00354A4Eu; /* BRDINJ5 */
+#elif BIRD_INJECT_VERSION == 6
+    h[1] = 0x00364A4Eu; /* BRDINJ6 */
+#elif BIRD_INJECT_VERSION == 7
+    h[1] = 0x00374A4Eu; /* BRDINJ7 */
+#elif BIRD_INJECT_VERSION == 8
+    h[1] = 0x00384A4Eu; /* BRDINJ8 */
+#elif BIRD_INJECT_VERSION == 9
+    h[1] = 0x00394A4Eu; /* BRDINJ9 */
+#elif BIRD_INJECT_VERSION == 10
+    h[1] = 0x00414A4Eu; /* BRDINJA */
+#elif BIRD_INJECT_VERSION == 11
+    h[1] = 0x00424A4Eu; /* BRDINJB */
+#elif BIRD_INJECT_VERSION == 12
+    h[1] = 0x00434A4Eu; /* BRDINJC */
+#elif BIRD_INJECT_VERSION == 13
+    h[1] = 0x00444A4Eu; /* BRDINJD */
+#elif BIRD_INJECT_VERSION == 14
+    h[1] = 0x00454A4Eu; /* BRDINJE */
+#elif BIRD_INJECT_VERSION == 15
+    h[1] = 0x00464A4Eu; /* BRDINJF */
+#elif BIRD_INJECT_VERSION == 16
+    h[1] = 0x00474A4Eu; /* BRDINJG */
+#elif BIRD_INJECT_VERSION == 17
+    h[1] = 0x00484A4Eu; /* BRDINJH */
+#elif BIRD_INJECT_VERSION == 18
+    h[1] = 0x00494A4Eu; /* BRDINJI */
+#elif BIRD_INJECT_VERSION == 19
+    h[1] = 0x004A4A4Eu; /* BRDINJJ */
+#elif BIRD_INJECT_VERSION == 21
+    h[1] = 0x004C4A4Eu; /* BRDINJL */
+#elif BIRD_INJECT_VERSION == 20
+    h[1] = 0x004B4A4Eu; /* BRDINJK */
+#endif
     h[2] = G.slots;
     h[3] = SLOT;
     h[4] = HDR;
