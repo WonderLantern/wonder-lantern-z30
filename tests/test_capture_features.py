@@ -274,6 +274,9 @@ class CombinedTests(unittest.TestCase):
 class StarlightBesideTheOthers(star_tests.StarlightTest):
     """All starlight tests again in the combined card build, and its two rules for the others."""
     test_fn_assignment_and_reboot = None                 # its fixture has no card tail
+    # COMBINED has no portrait UI. Its stock graph path is covered by test_toggle_and_graph.
+    test_portrait_owns_graph_even_when_stock_widget_is_hidden = None
+    test_portrait_without_custom_disp_guards_stock_graph = None
 
     @classmethod
     def setUpClass(cls):
