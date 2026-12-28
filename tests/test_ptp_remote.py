@@ -310,6 +310,61 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         env['dev_present'] = False
         self.assertEqual(frame()[0], px.GENERAL_ERROR)
 
+    def test_graphics_selectors(self):
+        mu, env, base = self._make_emu()
+        for init in self.patch.init:
+            self.assertEqual(self._call(mu, base + init), 1)
+
+        def word(address):
+            return struct.unpack('<I', mu.mem_read(address, 4))[0]
+
+        handler = word(word(px.DEBUG_STATE_CELL) + px.S_EXT_HANDLER)
+        mu.mem_map(0x20145000, 0x3000)
+        mu.mem_map(0xC8040000, 0x180000)
+        mu.mem_map(0xD1000000, 0x200000)
+
+        def write(address, value):
+            mu.mem_write(address, struct.pack('<I', value))
+
+        def region(gr, slot, w, h, x, y, address):
+            write(gr + 0x200, 0x30016)
+            write(gr + 0x204, 480 << 16 | 720)
+            write(gr + 0x5C0, 1 << slot)
+            reg = gr + 4 * slot
+            write(reg + 0x400, h << 16 | w)
+            write(reg + (0x47C if slot else 0x440), address)
+            write(reg + 0x4C0, address + 2 * w * h)
+            write(reg + 0x500, 2 * w)
+            write(reg + 0x540, w)
+            write(reg + 0x580, y << 16 | x)
+            pixels = bytes([16, 235, 128, 128]) * (w * h // 2) + bytes([255]) * w * h
+            mu.mem_write(address, pixels)
+            return struct.pack('<4H', w, h, x, y) + pixels
+
+        def read(selector):
+            return self._run_ptp(mu, env, handler, [selector], ui.OP)
+
+        def header(a, b):
+            return struct.pack('<4I', ui.GR_MAGIC, a, b, 0x2130)
+
+        write(0x20145480, 0x2130)
+        a, b = ui.LCD_GR0, ui.LCD_GR1
+        lower = region(a, 0, 720, 480, 0, 0, 0xD1000000)
+        self.assertEqual(read(ui.GR1), (px.OK, header(0, 0)))
+        upper = region(b, 5, 48, 42, 204, 180, 0xD1100000)
+        self.assertEqual(read(ui.GR0), (px.OK, header(1, 0) + lower))
+        self.assertEqual(read(ui.GR1), (px.OK, header(0, 32) + upper))
+        self.assertEqual(read(ui.GRAPHICS), (px.OK, header(1, 32) + lower + upper))
+        for offset, value in [(0x440, 0), (0x440, 0xFFFFFFFF), (0x4C0, 0), (0x580, 1), (0x200, 0), (0x500, 1444)]:
+            original = word(a + offset)
+            write(a + offset, value)
+            self.assertEqual(read(ui.GRAPHICS)[0], px.GENERAL_ERROR)
+            write(a + offset, original)
+        region(b, 0, 720, 480, 0, 0, 0xD1100000)
+        self.assertEqual(read(ui.GRAPHICS)[0], px.GENERAL_ERROR)
+        env['dev_present'] = False
+        self.assertEqual(read(ui.GR0)[0], px.GENERAL_ERROR)
+
     def test_install_and_chaining(self):
         prev_stub = 0xC8038000 | 1
         mu, env, base = self._make_emu(prev_handler=prev_stub)

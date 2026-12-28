@@ -22,6 +22,7 @@ python tools/z30_remote_gui.py --script "enable,menu,wait:400,shot:artifacts/run
 | 要验证什么 | 使用哪种输出 | 可判断的内容 |
 | --- | --- | --- |
 | 菜单、选中项 | `--screenshot 路径.png` | 720×480 UI 层 |
+| 弹窗或图形缺失 | `--layer graphics overlay.png` | 获取 GR0 与 GR1 的图形，不含取景或回放照片。见第 6 节 |
 | 四格回放 | 已在回放时用 `--playback-shot 路径.png`，或在脚本中用 `playback,wait:400,shot:路径.png` | 尝试叠加照片和 UI，返回 PNG 不代表已读到照片 |
 | 镜头取景 | `lv:路径.jpg` | 取景 JPEG，启动取景可能退出回放 |
 | 取景加菜单 | 网页「保存 PNG」 | 当前可见的取景与 UI 合成图 |
@@ -37,7 +38,7 @@ python tools/z30_remote_gui.py --script "enable,menu,wait:400,shot:artifacts/run
 
 主要组成：
 - `src/z30_extensions/features/research/ptp_remote.py`：相机端遥控模块（`0x9FFC RemoteInput`、`0x9FFE SetRemoteMode`、`0x9FFF RemoteTouch`、`0x9FF0 SoftReboot`，0 条 ROM 改动）。
-- `src/z30_extensions/features/research/ptp_ui_frame.py`：通过原厂 memcpy 获取固定大小的 UI 画布（`0x9FFD`），与遥控共同构建。
+- `src/z30_extensions/features/research/ptp_ui_frame.py`：通过原厂 memcpy 获取 UI、回放或 LCD 图形区域（`0x9FFD`），与遥控共同构建。
 - `tools/ptp_remote_client.py`：线程安全的 PTP 会话客户端、PNG 编码器与两阶段预校验批处理执行器。
 - `tools/z30_remote_gui.py` + `tools/z30_remote_gui.html`：仅监听本机的 Web 调试台与命令行入口。
 - `tools/build_ptp_remote.py`：`TEST.PAT` 独立构建脚本。
@@ -47,7 +48,7 @@ python tools/z30_remote_gui.py --script "enable,menu,wait:400,shot:artifacts/run
 - **macOS（USB）**：基于原生 ImageCaptureCore 桥接（`tools/ptp_icc.py` + `tools/ptp_icc_bridge.m`，首次运行需已安装 Xcode Command Line Tools 的 `clang`）。
 - **Windows（USB）**：基于 Windows Portable Devices（`tools/z30_ptp_xfer.py` 中的 `WpdClient`，依赖 `comtypes`）。USB 网页请求在同一线程串行处理，以保持 COM 对象的线程归属。
 - **跨平台（Wi-Fi）**：通过尼康原厂 PTP/IP（TCP 15740 端口，`--ip <相机 IP>`）。
-- **Python 依赖**：基础截图与 PNG 编码仅使用 Python 标准库。回放照片合成使用 Pillow（`python -m pip install Pillow`，项目 `verify` 依赖已包含），未安装时仅显示 UI。动态构建 `TEST.PAT` 复用项目现有的 `keystone` 依赖。
+- **Python 依赖**：基础截图与 PNG 编码仅使用 Python 标准库。回放照片及 GR 图层解码使用 Pillow（`python -m pip install Pillow`，项目 `verify` 依赖已包含），未安装时仅显示 UI。动态构建 `TEST.PAT` 复用项目现有的 `keystone` 依赖。
 
 ## 3. 相机与加载器要求
 
@@ -76,7 +77,7 @@ python tools/z30_remote_gui.py
 
 - **连接与后台预热**：macOS USB 模式下，服务启动后会自动在后台探测相机并预热会话（状态灯依次显示「未连接」→「正在准备」→「相机就绪」），后台仅做只读探测，不会自动加载补丁或写卡。点击 **「连接相机」** 后一步完成高速画面与遥控连接。若预热等待超时，后台继续准备，前台不会另开 USB 会话。相机就绪后可再次连接。调试结束后可点击 **「断开连接」** 主动释放 USB 会话，避免长期占用相机。
 - **实时取景与触屏**：网页连接后尝试启动原厂实时取景，在 JPEG 画面上叠加菜单。取景启动被拒绝时可通过新版调试包的 `0x9FFE` 切换远程模式后重试。点击画面可发送单点触控（`0x9FFF`）。旧版调试包可能仅支持截图和按键，需另行更新。
-- **相机画面**：连接后自动持续刷新 720×480 UI 图层，右上角实时显示当前帧率（`FPS`）与「保存 PNG」按钮。高速模式每帧完成后等待 20 ms 再请求下一帧，按键后等待 60 ms 再抓图；基础模式使用原有读取方式，间隔 2.5 秒。
+- **相机画面**：连接后优先读取原厂 GR0 和 GR1 的活动区域，回退时读取 720×480 UI 画布，右上角实时显示当前帧率（`FPS`）与「保存 PNG」按钮。高速模式每帧完成后等待 20 ms 再请求下一帧，按键后等待 60 ms 再抓图；基础模式使用原有读取方式，间隔 2.5 秒。
 - **机身操控（仿 Z30 布局）**：机顶区提供原厂 PTP **拍照**（`0x9207`）、**录像**（`0x920A`/`0x920B`）、`ISO` 以及主/副拨轮；机背区提供 `DISP`、`AE-L`、`i / 返回`、方向键 + `OK`、缩放 `+`/`−`、`MENU`、`▶ 回放` 与 `🗑 删除`。支持键盘快捷键：方向键、`Enter`（OK）、`Esc`/`Backspace`（i / 返回）、`M`（MENU）、`D`（DISP）、`P`（回放）、`+`/`-`（缩放）、`[`/`]`（主拨轮）、`,`/`.`（副拨轮）。
 - **最近成片**：取景器下方始终保留预览框，未连接时禁用刷新与下载。普通拍照或录像停止后自动请求最新缩略图（`0x100A GetThumb`），也可手动刷新。当前会话取得的缩略图按新到旧排成一行，重复刷新去重，宽度不足时移除最旧预览。断开连接清空网页预览，不改动卡上文件。「下载最新原图」读取请求时最新的媒体文件。
 - **更新补丁与软重启**：拖入或选择本地 `WL.PATCH` 文件，经容器完整性与当前连接相机加载器 ID 兼容性校验，并经弹窗二次确认后写入 `A:\Z30\WL.PATCH`。推送完成后可点击 **「软重启相机」**（带二次确认，默认 8 秒后经 ExMCU RTC 自动重新开机，约 19 秒恢复 USB 在线），也可手动开关机生效。
@@ -123,6 +124,28 @@ python tools/z30_remote_gui.py --script \
 
 支持的步骤：`body`、`photo`、`video`、`enable`、`up`、`down`、`left`、`right`、`ok`、`back`、`menu`、`main_left`、`main_right`、`sub_left`、`sub_right`、`disp`、`playback`、`delete`、`zoom_in`、`zoom_out`、`ae_l`、`iso`（或 `key:<动作>`）、`capture`、`af_capture`、`record:<秒>`、`lv:<文件路径>`、`thumb:<文件路径>`、`pull:<目录>`、`wait:<毫秒>`（`0..30000`）、`tap:x:y`（左上角为原点，x 为 0–719，y 为 0–479）、`reboot` / `reboot:<秒>`（`8..30`，默认 `8`，自动等待重连）、`shot:<文件路径>`、`log`。
 
+### 按层采集（开发包实验功能）
+
+从本分支重新构建并部署 `TEST.PAT` 后，在同一会话中使用 `enable` 或先加载该包。单独执行 `--layer` 不上传、不热加载。一次任务只读所需图层，避免抢占 USB。CLI 输出 JSON，Python 使用 `RemoteSession.capture_layer(name, out_path)`，省略输出路径时从返回值的 `data` 取图像字节。
+
+| 名称 | 输出 | 使用场景 |
+| --- | --- | --- |
+| `liveview` | JPEG | 仅镜头画面。沿用原厂取景命令，可能启动取景并退出回放 |
+| `playback` | PNG | 已处于支持的回放界面时，只取照片底图，不读取 UI |
+| `ui` | PNG | UI 画布。即使在回放中也只取这一层 |
+| `image` | PNG | UI 下方的 RGBA 表面。通过 ReadMem 分块读取，采集前后核对指针，适合静态诊断 |
+| `gr0`、`gr1` | 透明 PNG | 各自的活动区域，保留屏幕坐标。未启用时对应掩码为 0，图像透明 |
+| `graphics` | 透明 PNG | 一次请求两组图形区域，供检查弹窗、图标和选框，不含照片底图 |
+
+```sh
+python tools/z30_remote_gui.py --layer graphics artifacts/run01/overlay.png
+python tools/z30_remote_gui.py --script "layer:ui:artifacts/run01/ui.png,layer:gr0:artifacts/run01/gr0.png,layer:gr1:artifacts/run01/gr1.png"
+```
+
+- 图形选择器为 `0x9FFD(3/4/5)`。返回的 `gr0_mask`、`gr1_mask` 仅描述本次请求采集的区域，`priority` 为原始优先级值。参数不能指定地址。支持 720×480、格式 `0x30016`、紧密排列的 YYUV422 + A8、区域宽度为 4 的倍数。按 [GR1 研究](gr1-display-worker.md) 和模拟器的有限范围模型解码。超出单次回复上限 1,382,400 字节时可分别请求两层。
+- 网页 `/api/frame.png` 由服务端处理图形合成，响应头 `X-Z30-Overlay` 为 `graphics` 或 `ui`。普通取景另用原厂 JPEG 作底图，网页进入回放后由服务端合入可用的回放照片。旧包、未安装 Pillow 或不支持的布局回退到原 UI 路径。明确指定单层时不会用其他图层冒充。
+- GR0 和 GR1 是 LCD 输入，尚未确认存在可直接读取的最终屏幕缓冲区。当前按 GR0 在下、GR1 在上、同层按区域编号递增合成。重叠顺序、颜色、缓冲切换及删除确认框的真实归属仍需实机验证。两次采集不保证同一帧。若提示框不可见，停止发送确认或删除键。请用测试媒体单独比对机身与各层截图。
+
 ### 回放截图的工作方式
 
 - `--playback-shot` 只读当前画面，不发送按键、启动取景或加载补丁。网页和批处理按本会话的回放键跟踪状态，无法感知所有实体按键。用实体键进入回放后可单独使用该命令。拍摄界面下不要用它替代实时取景。
@@ -168,12 +191,12 @@ python tools/run_tests.py test_ptp_icc test_ptp_remote test_ptp_remote_client te
 
 - **已离线验证**：Unicorn 下全部 18 项动作对照原厂 Z30 C 1.20 解码器 `0x102F0E38` 与 UI 唤醒（`0x1046283C` + `0x10462894`）；`WL.DEV` 门控、连续重复序号去重、回调链式挂接；加载失败阻断、按键不完整报错、预热超时后复用同一桥接、独立截图探测与回退、重复启用幂等、上传截断与 `RuntimeError` 中止清理、加载器 ID 不匹配拦截、截图 Token 校验及两阶段 `--script` 预校验。
 - **已实机验证（Z30 C 1.20，常驻加载器 2.5，macOS USB）**：720×480 UI 画面抓取（`0x9FF1` / `0x9FFD`）、原厂实时取景（`0x9201` / `0x9203`）与 UI 双层叠加、`WL.LOG` 读取（`0x9FF6`）、`TEST.PAT` 上传与热加载（`0x9FF9`）、主菜单/设定菜单/i 菜单按键导航（`0x9FFC`）、网页单点触屏（`0x9FFF`）以及 8 秒 / 10 秒 / 15 秒软重启与 USB 自动重连（`0x9FF0`，8 秒延迟端到端约 19.2 秒恢复在线）。
-- **新增实机验证（macOS USB）**：ABI 1 握手、照片和视频模式切换、录像及恢复、回放索引和测试文件清理。
-- **尚未实机验证**：Windows WPD 与 Wi-Fi PTP/IP 下的 `z30_remote_gui.py`、Windows 下 `0x9FFE` 远程取景切换、多标签页并发压力测试。
+- **新增实机验证（macOS USB，集成包 `91866b5`）**：ABI 1 握手（`0x9FFC(0, 0)`）、照片和视频模式切换、拍照/录像及恢复、缩略图（`0x100A`）与原片拉取（`0x101B`）、测试文件清理，以及 CLI `--script` 路径下的静态四格回放索引 `0x9FFD(2)` 照片平面读取与 UI 透明叠加合成（199 ms，520,340 字节 PNG）。
+- **尚未实机验证**：单图全屏回放、回放放大、视频回放、连续快速翻页与不同色彩空间下的回放合成准确性；独立 `--playback-shot` 命令与 Web 调试台点击回放的实机路径；Windows WPD 与 Wi-Fi PTP/IP 下的 `z30_remote_gui.py`、Windows 下 `0x9FFE` 远程取景切换、多标签页并发压力测试。
 
 ## 10. 已知限制
 
-- macOS USB 实验包在静态四格回放下连续两次读到相同照片层，集成代码使用采集数据离线合成的像素与实验结果一致。集成包尚未重新上机验证。单图、放大、视频回放、连续翻页和不同色彩空间的准确性未验证。视频档也可能因机身状态返回 `0xA004`。按键入队不代表相机已切换页面。
+- 回放照片平面合成（`0x9FFD(2)` + UI 透明叠加）已在 macOS USB 下对集成包 `91866b5` 的静态四格回放索引（CLI `--script` 路径）完成实机验证；单图、放大、视频回放、连续翻页、不同色彩空间以及独立 `--playback-shot` / Web 调试台回放点击尚未实机验证。视频档也可能因机身状态返回 `0xA004`。按键入队不代表相机已切换页面。
 
 - UI 画布（`0xC18200BC`）仅包含 720×480 菜单与叠加层；完整取景画面需配合原厂 `0x9201`/`0x9203` 实时取景图层叠加显示。
 - 推送新的 `WL.PATCH` 后需重启相机生效（可通过 `0x9FF0` 软重启自动完成，约 19 秒恢复连接，或手动开关机）。
