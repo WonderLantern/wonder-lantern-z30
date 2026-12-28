@@ -377,7 +377,12 @@ static void mailbox(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t kind)
 /* Called once by the WL.PATCH load-time function. window: {pool, size} for PTP 0x9FF7 / 0x9FFA. */
 __attribute__((section(".text.entry"), used))
 #ifdef FUSE
+#ifdef EYE
+uint32_t card_start(volatile uint32_t *window, const void *model, const void *fusion, const void *chooser,
+                    const void *eye)
+#else
 uint32_t card_start(volatile uint32_t *window, const void *model, const void *fusion, const void *chooser)
+#endif
 #else
 uint32_t card_start(volatile uint32_t *window)
 #endif
@@ -403,8 +408,12 @@ uint32_t card_start(volatile uint32_t *window)
 #ifndef CHOOSE
     chooser = 0;                         /* the patch passes nothing here */
 #endif
+#ifndef EYE
+    const void *eye = 0;
+#endif
+    if (chooser && *(const uint32_t *)chooser == 0u) chooser = 0;
     h[FUSE_WORDS + F_SHOTS_AT] = shots;
-    fuse_start(h + FUSE_WORDS, model, fusion, chooser, (uint8_t *)pool + shots);
+    fuse_start(h + FUSE_WORDS, model, fusion, chooser, eye, (uint8_t *)pool + shots);
     barrier();
 #endif
     window[1] = bytes; barrier();

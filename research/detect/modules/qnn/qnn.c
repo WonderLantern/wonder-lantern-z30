@@ -106,6 +106,34 @@ static void upadd(const struct qnn_op *o, uint8_t *arena)
         }
 }
 
+static inline word add_s4(word a, word b)
+{
+    word pos = __uqsub8(b, 0x80808080u);
+    word neg = __uqsub8(0x80808080u, b);
+    return __uqsub8(__uqadd8(a, pos), neg);
+}
+
+static void add_signed(const struct qnn_op *o, uint8_t *arena)
+{
+    const word *a = (const word *)(arena + o->in), *b = (const word *)(arena + o->in2);
+    word *d = (word *)(arena + o->out);
+    for (uint32_t n = o->oh * o->ow * o->oc / 4; n; n--)
+        *d++ = add_s4(*a++, *b++);
+}
+
+static void upadd_signed(const struct qnn_op *o, uint8_t *arena)
+{
+    const word *a = (const word *)(arena + o->in), *b = (const word *)(arena + o->in2);
+    word *d = (word *)(arena + o->out);
+    const uint32_t c4 = o->oc / 4;
+    for (uint32_t y = 0; y < o->oh; y++)
+        for (uint32_t x = 0; x < o->ow; x++) {
+            const word *s = b + ((y >> 1) * (o->ow >> 1) + (x >> 1)) * c4;
+            for (uint32_t c = 0; c < c4; c++)
+                *d++ = add_s4(*a++, s[c]);
+        }
+}
+
 void qnn_run(const struct qnn_model *m, uint8_t *arena, uint32_t first, uint32_t last)
 {
     for (const struct qnn_op *o = m->op + first; o < m->op + last; o++) {
@@ -119,6 +147,10 @@ void qnn_run(const struct qnn_model *m, uint8_t *arena, uint32_t first, uint32_t
             add(o, arena);
         else if (o->type == QNN_UPADD)
             upadd(o, arena);
+        else if (o->type == QNN_ADD_SIGNED)
+            add_signed(o, arena);
+        else if (o->type == QNN_UPADD_SIGNED)
+            upadd_signed(o, arena);
     }
 }
 
@@ -128,6 +160,12 @@ uint32_t qnn_hash(const struct qnn_model *m, const uint8_t *arena)
     for (uint32_t k = 0; k < 2; k++)
         for (uint32_t i = 0; i < m->out_len[k]; i++)
             h = (h ^ arena[m->out[k] + i]) * 16777619u;
+    if (m->magic == QNN_MAGIC_V2 && m->nops) {
+        const struct qnn_op *last = &m->op[m->nops - 1u];
+        uint32_t len = (uint32_t)last->oh * last->ow * last->oc;
+        for (uint32_t i = 0; i < len; i++)
+            h = (h ^ arena[m->rsv + i]) * 16777619u;
+    }
     return h;
 }
 

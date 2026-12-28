@@ -72,6 +72,33 @@ class QnnTest(unittest.TestCase):
             blob, info = qnn.pack(net, tensors)
             self.check(net, blob, info, tensors)
 
+    def test_signed_adds_and_qnn2_three_outputs(self):
+        rng = np.random.default_rng(7)
+        net = dict(
+            name='v2_tiny',
+            shape=(4, 6, 4),
+            outputs=['h1', 'h2', 'h3'],
+            ops=[
+                qnn.op(qnn.PW, 's1', ['input'], 8),
+                qnn.op(qnn.DW3, 's2_dw', ['s1'], None, stride=2),
+                qnn.op(qnn.PW, 's2_pw', ['s2_dw'], 8),
+                qnn.op(qnn.ADD_SIGNED, 'res', ['s2_pw', 's2_pw'], 8),
+                qnn.op(qnn.UPADD_SIGNED, 'up', ['s1', 'res'], 8),
+                qnn.op(qnn.PW, 'h1', ['up'], 12),
+                qnn.op(qnn.PW, 'h2', ['res'], 12),
+                qnn.op(qnn.PW, 'h3', ['s2_pw'], 12),
+            ],
+        )
+        for x in (
+            rng.integers(0, 256, net['shape']),
+            np.zeros(net['shape'], np.int64),
+            np.full(net['shape'], 255),
+        ):
+            tensors = qnn.fill(net, x, 13)
+            blob, info = qnn.pack(net, tensors)
+            self.assertEqual(struct.unpack_from('<I', blob, 0)[0], qnn.MAGIC_V2)
+            self.check(net, blob, info, tensors)
+
     def test_input_scaling(self):
         frame = qnn.test_frame()
         raw = np.full((256, 400), 0xA5, np.uint8)
