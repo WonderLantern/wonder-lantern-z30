@@ -37,6 +37,36 @@ class ShutterSoundLoadTests(unittest.TestCase):
         from verify_sound_settings import Fixture
         return Fixture(self.stock, self.image, self.report, files, properties={}, **kwargs)
 
+    def test_full_imu_hook_polls_half_press_once_with_a_running_tracker(self):
+        from native_runtime import RAM
+        from unicorn import UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_R0
+        from z30_extensions.features.modules import imu_hook
+
+        fx = self._fixture({})
+        tick = fx.f['half_tick'] & ~1
+        tracker = RAM
+        fx.u.mem_write(imu_hook.TRK_CELL, (tracker | 1).to_bytes(4, 'little'))
+
+        def observe(u, address, size, data):
+            if address == imu_hook.ACCEL_READ:
+                fx.ret(result)
+            elif address == tracker:
+                samples.append(u.reg_read(UC_ARM_REG_R0))
+                fx.ret(0x5555)  # The hook must still return the stock read result.
+            else:
+                polls.append(address)  # Let the real half_tick run.
+
+        for address in (imu_hook.ACCEL_READ, tracker, tick):
+            fx.u.hook_add(UC_HOOK_CODE, observe, begin=address, end=address)
+        for result, target in ((1, imu_hook.SUCCESS), (0, imu_hook.FAILURE)):
+            with self.subTest(result=result):
+                polls, samples = [], []
+                fx.block(imu_hook.SITE, target)
+                self.assertEqual(polls, [tick])
+                self.assertEqual(samples, [result])
+                self.assertEqual(fx.u.reg_read(UC_ARM_REG_R0), result)
+
     def test_state_and_audio_buffers_are_64b_aligned(self):
         from z30_extensions.features.menu.layout import PCM_OFFSET, WAV_OFFSET
         fx = self._fixture({})
