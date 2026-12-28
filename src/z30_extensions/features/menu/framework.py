@@ -22,9 +22,9 @@ from .page import ListPage
 # whose build has one member puts that member straight on the root; an empty one
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
-CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 'precap', 'live')),
+CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 'precap', 'live', 'facev2')),
               ('effects', 'Image effects', ('plut', 'plutst', 'np3', 'soft', 'skin', 'grain', 'stamp')),
-              ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'flock', 'level', 'cdisp', 'rednight', 'star', 'portrait')),
+              ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'birdv1', 'flock', 'level', 'cdisp', 'rednight', 'star', 'portrait')),
               ('video', 'Video', ('bitrate', 'gyro')),
               ('sound', None, ('sound',)),
               ('net', None, ('netpr',)),     # v96: network priority, always a root row
@@ -148,7 +148,7 @@ def seed_record(plan, menu_object, callback, name):
 
 
 def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, shield=False, trkrec=False, jumpcf=False, tcptst=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
-        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False):
+        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False, facev2=False, birdv1=False):
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
     if lut_sd and (wireless or bitrate or precapture_probe):
@@ -170,7 +170,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         raise ValueError('The card Mods page and the research SD module host share one text slot block')
     bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(sound or menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or shield or trkrec or precapture or live_photo or open_gate or tcptst)
+    grouped = bool(sound or menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or shield or trkrec or jumpcf or facev2 or birdv1 or precapture or live_photo or open_gate or tcptst)
     if not grouped:
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -228,7 +228,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if fnkey:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
-    for _ in filter(None, (precapture, live_photo, open_gate, shield, trkrec, jumpcf, tcptst)):
+    for _ in filter(None, (precapture, live_photo, open_gate, shield, trkrec, jumpcf, tcptst, facev2, birdv1)):
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if imenu:
@@ -251,7 +251,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
     present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, np3=plut, soft=soft, skin=skin,
-               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, tcptst=tcptst, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
+               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, facev2=facev2, birdv1=birdv1, tcptst=tcptst, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
     status = None
@@ -275,7 +275,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      route=sizes['route'] + 32 * n, action=sizes['action'] + 96 * n + 64 * members,
                      labels=sizes['labels'] + 32 * n)
     native_menus = () if wireless or lut_sd or precapture_probe or cmos_dump else tuple(
-        menu for menu in NATIVE_MENUS if any(dict(aspect=aspect, zebra=zebra, portrait=portrait, stamp=stamp, bitrate=bitrate, trk3d=trk3d, afcol=afcol, aftrk=aftrk)[key] for key in menu[3]))
+        menu for menu in NATIVE_MENUS if any(dict(aspect=aspect, zebra=zebra, portrait=portrait, stamp=stamp, bitrate=bitrate, trk3d=trk3d, afcol=afcol, aftrk=aftrk, birdv1=birdv1)[key] for key in menu[3]))
     if native_menus or cmos_window or open_gate or tcptst:
         sizes.update(row=1024)
     if tcptst:
@@ -285,7 +285,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
             sizes[f'select_{name}'] = 128
             sizes[f'init_{name}'] = 128
             # Builds without the portrait page keep their earlier layout byte for byte.
-            sizes.update({f'direct_{key}': 96 for key in keys if key != 'portrait' or portrait})
+            sizes.update({f'direct_{key}': 96 for key in keys if key not in ('portrait', 'birdv1') or (key == 'portrait' and portrait) or (key == 'birdv1' and birdv1)})
     f = {name: plan.alloc(bytes(size)) for name, size in sizes.items()}
     from . import text as ui_text
     if grain:
@@ -478,6 +478,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # AF jump confirm (docs/af-jump-confirm.md): OFF / ON / Compare, in Photo (the focus page is full).
         from ..photo import af_jump_confirm_ui as ajc
         register('jumpcf', ajc, restore=('jumpcf_restore',))
+    if facev2:
+        from ..photo import face_v2_ui as fv2
+        register('facev2', fv2, restore=('facev2_restore',))
+    if birdv1:
+        from ..photo import bird_v1_ui as bv1
+        register('birdv1', bv1, restore=('birdv1_restore',))
     if tcptst:
         # Quick Share trial (research/tcp_test.py): with the experimental rows (alone: a root row).
         from ..research import tcp_test_ui as ttu
