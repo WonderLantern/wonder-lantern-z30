@@ -58,6 +58,7 @@ KNOWN_TAGS = {
     0x31524C57: 'track-recover',
     0x314A4C57: 'af-jump-confirm',
     0x31514857: 'oversampled-1080p',
+    0x314D5457: 'tone-mode',
 }
 
 

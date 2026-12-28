@@ -70,6 +70,7 @@ TRANSLATIONS = {
     'Write to NEF': ('NEF 写入', 'NEF 寫入'),
     'OFF (stock)': ('关闭', '關閉'),
     'Video bitrate': ('视频码率', '影片位元率'),
+    'Tone mode': ('色调模式', '色調模式'),
     'Gyro e-VR': ('Gyro 电子减震', 'Gyro 電子減震'),
     'Gyroflow data': ('Gyroflow 数据', 'Gyroflow 數據'),
     '3D tracking': ('3D 跟踪', '3D 追蹤'),

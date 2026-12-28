@@ -30,6 +30,8 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 
               facev2=(65, 2),
               # Built-in BirdNet + BirdEyeNet (photo/bird_v1_ui.py): row label and value.
               birdv1=(92, 2),
+              # Tone mode SDR / HLG / N-Log (video/tone_mode_ui.py): row label and value.
+              tonemode=(94, 2),
               # 1080p HQ rows of the stock Frame size/frame rate list (research/cmos_window.py).
               hq1080=(62, 3),
               # i-menu page 2 extension items (photo/imenu_page2.py): one label each.

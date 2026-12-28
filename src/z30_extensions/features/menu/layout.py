@@ -51,4 +51,4 @@ POPUP_OK_SLOT = ENTRY_SLOT + 27
 ROW_TOP, ROW_PITCH, MAX_ROWS = 62, 52, 8
 # Native shooting menus that take direct rows: name, page object, stock rows, feature pages.
 NATIVE_MENUS = (('photo', 0xC18333D8, 34, ('aspect', 'zebra', 'portrait', 'stamp', 'trk3d', 'afcol', 'aftrk', 'birdv1')),
-                ('movie', 0xC1834FDC, 26, ('bitrate',)))
+                ('movie', 0xC1834FDC, 26, ('bitrate', 'tonemode')))

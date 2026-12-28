@@ -11,7 +11,7 @@ from .build import build, PRESETS, resolve_presets
 from .container import extract_eg, CONTAINER_SHA256
 
 PRESET_LABELS = {
-    'full': '全部二十九项功能，包含预拍摄、实况照片、Open Gate（这三项只在卡加载版中）、星光视图、自定义 DISP（每页直方图、水平仪含 Type A、详细 / 简洁信息）、自定义画幅与原生黑边取景、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、双击 ISO 切换自动 ISO 及焦距显示',
+    'full': '全部三十项功能，包含预拍摄、实况照片、Open Gate、视频色调模式（SDR / HLG / N-Log）、星光视图、自定义 DISP（每页直方图、水平仪含 Type A、详细 / 简洁信息）、自定义画幅与原生黑边取景、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、双击 ISO 切换自动 ISO 及焦距显示',
     'liveview-dual': '直方图与水平仪同屏，新增全信息 DISP 页；已被 custom-disp 取代，不含在 full 中，不能与 custom-disp 同选',
     'custom-disp': '自定义 DISP：对焦与显示 → 自定义 DISP 里为 DISP 0–3 每页单独设置水平仪（关闭 / 原厂 / Type A）、直方图和详细 / 简洁信息，DISP 4 仍是关闭显示屏；关闭时与原厂完全相同，设置存在 Z30/WL.CFG；包含在 full 中，取代 liveview-dual 和 level-type-a',
     'starlight': '星光视图：照片取景把曝光延长到 1/15、1/8 或 1/4 秒，暗处看得更清楚；半按、拍摄、录像时恢复原厂，不影响照片；支持 Fn 切换，每次开机默认关闭；包含在 full 中',
@@ -25,6 +25,7 @@ PRESET_LABELS = {
     'mtp-fast': 'MTP 属性列表加速',
     'video-rot': '视频自动方向；锁定开始录制时的方向',
     'bitrate-slowmo-uncap': '机内码率档位与记忆；放宽慢动作时长和文件限制',
+    'tone-mode': '视频色调模式（SDR / HLG / N-Log），同时出现在原厂视频拍摄菜单和扩展菜单 → 视频中；启用原厂 BT.2020 HLG 与 N-Log 曲线（默认 SDR，存于 Z30/WL.CFG）；目前为 8-bit 4:2:0 编码，重启后若非 SDR 需切换一次拍照→视频触发锁存',
     'aspect-profiles': '自定义照片画幅，取景由相机原生裁切并显示原厂黑边（同原厂 1:1 / 16:9），保留原厂内部网格',
     'photo-zebra': '照片取景斑马纹；开关、样式和强度独立于视频加亮显示，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键开关',
     'wifi-5ghz': 'Wi-Fi 5 GHz 地区解锁；全部有效配置请求 US/-1，包含在 full 中',
