@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# https://github.com/WonderLantern/wonder-lantern-z30
 """Summarize saved v16-v20 USB controls and gamma uploads, one boot per file."""
+
 import argparse
 from collections import Counter, defaultdict
 import json
@@ -25,15 +28,20 @@ def summarize(path):
     for frame, events in frames.items():
         start = events[0][2]
         end = events[-1][2]
-        if end - start == 6 and all(i in transfers and transfers[i][7] == frame
-                                    for i in range(start + 1, end + 1)):
-            if [transfers[i][1] for i in range(start+1, end+1)] == [0x20383900+416*j for j in range(6)]:
+        if end - start == 6 and all(i in transfers and transfers[i][7] == frame for i in range(start + 1, end + 1)):
+            if [transfers[i][1] for i in range(start + 1, end + 1)] == [0x20383900 + 416 * j for j in range(6)]:
                 paired += 1
-        patterns[tuple((hex(addr), hex(value), count-start) for addr, value, count, lr in events)] += 1
-    return dict(mode=meta['mode'], controls=len(controls), transfers=len(transfers),
-                matched_six=paired, frame_sizes=dict(Counter(map(len, frames.values()))),
-                last_trace=rows[-1]['trace_header'], banks=sorted({r['bank'] for r in rows}),
-                patterns=patterns.most_common())
+        patterns[tuple((hex(addr), hex(value), count - start) for addr, value, count, lr in events)] += 1
+    return dict(
+        mode=meta['mode'],
+        controls=len(controls),
+        transfers=len(transfers),
+        matched_six=paired,
+        frame_sizes=dict(Counter(map(len, frames.values()))),
+        last_trace=rows[-1]['trace_header'],
+        banks=sorted({r['bank'] for r in rows}),
+        patterns=patterns.most_common(),
+    )
 
 
 if __name__ == '__main__':

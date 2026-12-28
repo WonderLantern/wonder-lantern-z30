@@ -9,6 +9,7 @@
 
 Uses resumable curl (`-fL -C - --retry 5`) and verifies tar/zip extraction against path traversal.
 """
+
 import argparse
 import hashlib
 import os
@@ -29,9 +30,7 @@ CUB_URLS = (
     'https://www.vision.caltech.edu/visipedia-data/CUB-200-2011/CUB_200_2011.tgz',
 )
 
-NABIRDS_URLS = (
-    'https://huggingface.co/datasets/XiN0919/FGVC/resolve/main/nabirds.tar.gz',
-)
+NABIRDS_URLS = ('https://huggingface.co/datasets/XiN0919/FGVC/resolve/main/nabirds.tar.gz',)
 
 WIDER_TRAIN_URL = 'https://huggingface.co/datasets/CUHK-CSE/wider_face/resolve/main/data/WIDER_train.zip'
 WIDER_TRAIN_SHA256 = 'e23b76129c825cafae8be944f65310b2e1ba1c76885afe732f179c41e5ed6d59'
@@ -50,7 +49,11 @@ def safe_extract_tar(archive: Path, dest: Path):
             if not str(target).startswith(str(dest_resolved) + os.sep) and target != dest_resolved:
                 raise RuntimeError(f'Unsafe path in archive {archive.name}: {m.name}')
             if m.issym() or m.islnk():
-                link_target = (target.parent / m.linkname).resolve() if not os.path.isabs(m.linkname) else Path(m.linkname).resolve()
+                link_target = (
+                    (target.parent / m.linkname).resolve()
+                    if not os.path.isabs(m.linkname)
+                    else Path(m.linkname).resolve()
+                )
                 if not str(link_target).startswith(str(dest_resolved) + os.sep):
                     raise RuntimeError(f'Unsafe link in archive {archive.name}: {m.name} -> {m.linkname}')
         tf.extractall(dest_resolved, members=members)
@@ -93,8 +96,20 @@ def download_with_fallback(urls, out_path: Path, min_bytes: int, expected_sha256
     for idx, url in enumerate(urls, 1):
         print(f'[{idx}/{len(urls)}] Downloading {url} -> {out_path.name}', flush=True)
         cmd = [
-            curl, '-fL', '-C', '-', '--retry', '5', '--retry-delay', '3',
-            '--connect-timeout', '20', '--progress-bar', '-o', str(out_path), url,
+            curl,
+            '-fL',
+            '-C',
+            '-',
+            '--retry',
+            '5',
+            '--retry-delay',
+            '3',
+            '--connect-timeout',
+            '20',
+            '--progress-bar',
+            '-o',
+            str(out_path),
+            url,
         ]
         try:
             res = subprocess.run(cmd, check=False)
@@ -158,8 +173,9 @@ def fetch_negatives(keep_archive=True):
         print(f'WIDER_train already present at {wider_marker}', flush=True)
     else:
         archive = face_data / 'WIDER_train.zip'
-        download_with_fallback((WIDER_TRAIN_URL,), archive, min_bytes=500 * 1024 * 1024,
-                               expected_sha256=WIDER_TRAIN_SHA256)
+        download_with_fallback(
+            (WIDER_TRAIN_URL,), archive, min_bytes=500 * 1024 * 1024, expected_sha256=WIDER_TRAIN_SHA256
+        )
         safe_extract_zip(archive, face_data)
         if not wider_marker.is_dir():
             raise RuntimeError(f'WIDER_train extraction completed but {wider_marker} not found')
@@ -197,10 +213,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--cub-only', action='store_true')
     p.add_argument('--nabirds-only', action='store_true')
-    p.add_argument('--with-negatives', action='store_true',
-                   help='Also download WIDER_train and COCO val2017 (+annotations) if missing')
-    p.add_argument('--delete-archive', action='store_true',
-                   help='Delete each downloaded archive right after successful extraction')
+    p.add_argument(
+        '--with-negatives',
+        action='store_true',
+        help='Also download WIDER_train and COCO val2017 (+annotations) if missing',
+    )
+    p.add_argument(
+        '--delete-archive', action='store_true', help='Delete each downloaded archive right after successful extraction'
+    )
     a = p.parse_args()
 
     DATA.mkdir(parents=True, exist_ok=True)

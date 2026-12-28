@@ -16,6 +16,7 @@ Key upgrades over v1 train.py:
     landmarks (where GT lacks clear eyes), and CWD feature distillation on (p3, p4, p5).
   - Full --resume support for Google Colab disconnects.
 """
+
 import argparse
 import copy
 import json
@@ -30,14 +31,14 @@ import torch.nn.functional as F
 from PIL import Image
 
 import net_v2 as nv
-from data import CACHE, DEV, H, MAX_BOXES, MIN_FACE, W, batches
-from train import BUCKETS, camera_look, score_detections
+from data import CACHE, DEV, H, MAX_BOXES, MIN_FACE, W
+from train import camera_look, score_detections
 from yunet_teacher import YuNetTeacher
 
 SCALE_BANDS = (
-    (0.0, 64.0),      # stride 8
-    (20.0, 140.0),    # stride 16
-    (48.0, 1000.0),   # stride 32
+    (0.0, 64.0),  # stride 8
+    (20.0, 140.0),  # stride 16
+    (48.0, 1000.0),  # stride 32
 )
 
 
@@ -85,12 +86,8 @@ class WiderV2:
             m = np.isin(hz['image'], self.pick)
             self.where, self.spots = hz['image'][m], hz['spot'][m]
             for i, (x, y, s) in zip(hz['missed_image'], hz['missed'][:, :3]):
-                self.boxes[i] = np.concatenate(
-                    [self.boxes[i], [[x - s / 2, y - s / 2, s, s, 1]]], 0
-                ).astype(np.float32)
-                self.eyes[i] = np.concatenate(
-                    [self.eyes[i], [[-1, -1, -1, -1, -1]]], 0
-                ).astype(np.float32)
+                self.boxes[i] = np.concatenate([self.boxes[i], [[x - s / 2, y - s / 2, s, s, 1]]], 0).astype(np.float32)
+                self.eyes[i] = np.concatenate([self.eyes[i], [[-1, -1, -1, -1, -1]]], 0).astype(np.float32)
             self.plain = len(self.pick)
             self.extra = int(len(self.pick) * share)
 
@@ -107,10 +104,11 @@ class WiderV2:
             left, top = round((x0 - x) * scale), round((y0 - y) * scale)
             right, bottom = min(round((x1 - x) * scale), fw), min(round((y1 - y) * scale), fh)
             cx, cy = int(x0), int(y0)
-            part = Image.fromarray(np.asarray(img[cy:int(np.ceil(y1)), cx:int(np.ceil(x1))]))
+            part = Image.fromarray(np.asarray(img[cy : int(np.ceil(y1)), cx : int(np.ceil(x1))]))
             frame[top:bottom, left:right] = np.asarray(
-                part.resize((right - left, bottom - top), Image.Resampling.BILINEAR,
-                            (x0 - cx, y0 - cy, x1 - cx, y1 - cy))
+                part.resize(
+                    (right - left, bottom - top), Image.Resampling.BILINEAR, (x0 - cx, y0 - cy, x1 - cx, y1 - cy)
+                )
             )
         b = np.concatenate([boxes[:, :2], boxes[:, :2] + boxes[:, 2:4]], 1)
         b = (b - [x, y, x, y]) * scale
@@ -210,7 +208,7 @@ class WiderV2:
         else:
             i = self.pick[i]
         at, h, w, _ = self.index[i]
-        img = self.pixels[at:at + h * w].reshape(h, w)
+        img = self.pixels[at : at + h * w].reshape(h, w)
         boxes, eyes = self.boxes[i], self.eyes[i]
         if self.train:
             frame, boxes, eyes = self.crop(img, boxes, eyes, spot)
@@ -222,17 +220,18 @@ class WiderV2:
         boxes, eyes = boxes[order], eyes[order]
         b_out = np.zeros((MAX_BOXES, 5), np.float32)
         b_out[:, 4] = -1.0
-        b_out[:len(boxes)] = boxes
+        b_out[: len(boxes)] = boxes
         e_out = np.full((MAX_BOXES, 7), -1.0, np.float32)
-        e_out[:len(eyes)] = eyes
+        e_out[: len(eyes)] = eyes
         return frame, b_out, e_out
 
 
 def batches_v2(dataset, size, shuffle=False, threads=8):
     from concurrent.futures import ThreadPoolExecutor
     from data import _ahead
+
     order = np.random.default_rng().permutation(len(dataset)) if shuffle else np.arange(len(dataset))
-    groups = [order[i:i + size] for i in range(0, len(order), size)]
+    groups = [order[i : i + size] for i in range(0, len(order), size)]
     if shuffle and len(groups[-1]) < size:
         groups.pop()
 
@@ -287,8 +286,8 @@ def simota_assign(pred_boxes, pred_logits, centres, strides, gts):
     side = ((gb[..., 2] - gb[..., 0]) * (gb[..., 3] - gb[..., 1])).clamp(min=0.0).sqrt()
     mid = (gb[..., :2] + gb[..., 2:]) * 0.5
 
-    c = centres[None, :, None, :]             # (1, A, 1, 2)
-    st = strides[None, :, None]               # (1, A, 1)
+    c = centres[None, :, None, :]  # (1, A, 1, 2)
+    st = strides[None, :, None]  # (1, A, 1)
     in_box = ((c >= gb[:, None, :, :2]) & (c <= gb[:, None, :, 2:])).all(-1)
     in_rad = (c - mid[:, None, :, :]).abs().amax(-1) <= (2.0 * st)
     s_exp = side[:, None, :]
@@ -318,7 +317,7 @@ def simota_assign(pred_boxes, pred_logits, centres, strides, gts):
     dyn_k = top_vals.sum(1).round().long().clamp(1, min(6, a))  # (N, G)
     # Only top-6 lowest cost anchors per GT can possibly be selected
     max_k = min(6, a)
-    _, topk_idx = torch.topk(-cost, k=max_k, dim=1)             # (N, max_k, G)
+    _, topk_idx = torch.topk(-cost, k=max_k, dim=1)  # (N, max_k, G)
     k_range = torch.arange(max_k, device=cost.device)[None, :, None]
     sel_valid = k_range < dyn_k[:, None, :]
     matching = torch.zeros_like(cand)
@@ -338,10 +337,9 @@ class CWDAdapters(nn.Module):
 
     def __init__(self, student):
         super().__init__()
-        self.adapters = nn.ModuleList([
-            nn.Conv2d(student.layers[h].conv.in_channels, 64, 1, bias=False)
-            for h in student.head_names
-        ])
+        self.adapters = nn.ModuleList(
+            [nn.Conv2d(student.layers[h].conv.in_channels, 64, 1, bias=False) for h in student.head_names]
+        )
 
     def forward(self, feats):
         return [a(f.float()) for a, f in zip(self.adapters, feats)]
@@ -352,16 +350,27 @@ def cwd_loss(student_feats, teacher_feats, tau=4.0):
     total = 0.0
     for s, t in zip(student_feats, teacher_feats):
         n, c, h, w = t.shape
-        sf = (s.float().flatten(2) / tau)
-        tf = (t.float().flatten(2) / tau)
+        sf = s.float().flatten(2) / tau
+        tf = t.float().flatten(2) / tau
         p_t = F.softmax(tf, dim=-1)
         log_p_s = F.log_softmax(sf, dim=-1)
         total = total + F.kl_div(log_p_s, p_t, reduction='sum') * (tau * tau) / (n * c)
     return total / len(teacher_feats)
 
 
-def compute_losses(outs, feats, gts, gt_eyes, teacher_out=None, adapters=None,
-                   box_weight=2.0, eye_weight=2.0, bg_weight=1.2, distill_weight=1.0, cwd_weight=0.5):
+def compute_losses(
+    outs,
+    feats,
+    gts,
+    gt_eyes,
+    teacher_out=None,
+    adapters=None,
+    box_weight=2.0,
+    eye_weight=2.0,
+    bg_weight=1.2,
+    distill_weight=1.0,
+    cwd_weight=0.5,
+):
     device = outs[0].device
     pred_bx_l, pred_ey_l, pred_lg_l, pred_ev_l = [], [], [], []
     centres_l, strides_l = [], []
@@ -406,17 +415,20 @@ def compute_losses(outs, feats, gts, gt_eyes, teacher_out=None, adapters=None,
             e_w = torch.where(ge[:, 4] == 0, 1.0, 0.3) * has_eye.float()
             v1 = ge[:, 5].clamp(0.0, 1.0)
             v2 = ge[:, 6].clamp(0.0, 1.0)
-            d1 = F.smooth_l1_loss(pred_ey[bn, an, 0:2] / side[:, None], ge[:, 0:2] / side[:, None],
-                                  beta=0.05, reduction='none').mean(-1)
-            d2 = F.smooth_l1_loss(pred_ey[bn, an, 2:4] / side[:, None], ge[:, 2:4] / side[:, None],
-                                  beta=0.05, reduction='none').mean(-1)
+            d1 = F.smooth_l1_loss(
+                pred_ey[bn, an, 0:2] / side[:, None], ge[:, 0:2] / side[:, None], beta=0.05, reduction='none'
+            ).mean(-1)
+            d2 = F.smooth_l1_loss(
+                pred_ey[bn, an, 2:4] / side[:, None], ge[:, 2:4] / side[:, None], beta=0.05, reduction='none'
+            ).mean(-1)
             w_loc = (e_w * v1).sum() + (e_w * v2).sum()
             if w_loc > 0:
                 eye_loc_loss = ((d1 * e_w * v1).sum() + (d2 * e_w * v2).sum()) / w_loc * n_pos
             vt1 = torch.where(ge[:, 4] == 0, v1, 0.5 * v1)
             vt2 = torch.where(ge[:, 4] == 0, v2, 0.5 * v2)
-            vl = (F.binary_cross_entropy_with_logits(pred_ev[bn, an, 0], vt1, reduction='none')
-                  + F.binary_cross_entropy_with_logits(pred_ev[bn, an, 1], vt2, reduction='none'))
+            vl = F.binary_cross_entropy_with_logits(
+                pred_ev[bn, an, 0], vt1, reduction='none'
+            ) + F.binary_cross_entropy_with_logits(pred_ev[bn, an, 1], vt2, reduction='none')
             eye_vis_loss = (vl * has_eye.float()).sum() / has_eye.float().sum().clamp(min=1.0) * 0.25 * n_pos
 
     p = pred_lg.sigmoid()
@@ -435,10 +447,12 @@ def compute_losses(outs, feats, gts, gt_eyes, teacher_out=None, adapters=None,
 
         # Distrust teacher where it fires strongly on clean background away from all GT/ignored faces
         trust = (pos | ignored | (t_sc < 0.25)).float()
-        d_cls = 2.0 * (
-            F.binary_cross_entropy_with_logits(pred_lg, t_sc, reduction='none')
-            * (t_sc - p.detach()).abs() * trust
-        ).sum()
+        d_cls = (
+            2.0
+            * (
+                F.binary_cross_entropy_with_logits(pred_lg, t_sc, reduction='none') * (t_sc - p.detach()).abs() * trust
+            ).sum()
+        )
         sure = t_sc * (t_sc > 0.25).float() * trust
         _, t_eiou = nv.iou_eiou(pred_bx, t_bx)
         d_box = 1.5 * (t_eiou * sure).sum()
@@ -452,8 +466,9 @@ def compute_losses(outs, feats, gts, gt_eyes, teacher_out=None, adapters=None,
         e_mask = (t_sc > 0.45) & trust.bool() & (~gt_clear_eye)
         if e_mask.any():
             ts = ((t_bx[e_mask, 2] - t_bx[e_mask, 0]) * (t_bx[e_mask, 3] - t_bx[e_mask, 1])).clamp(min=8.0).sqrt()
-            ed = F.smooth_l1_loss(pred_ey[e_mask] / ts[:, None], t_ey[e_mask] / ts[:, None],
-                                  beta=0.05, reduction='none').mean(-1)
+            ed = F.smooth_l1_loss(
+                pred_ey[e_mask] / ts[:, None], t_ey[e_mask] / ts[:, None], beta=0.05, reduction='none'
+            ).mean(-1)
             d_eye = 0.5 * (ed * t_sc[e_mask]).sum() / t_sc[e_mask].sum().clamp(min=1.0) * d_w
 
         dist = (d_cls + d_box + d_eye) / d_w
@@ -567,8 +582,11 @@ def main():
     model = nv.FaceNetV2(a.config, rep=not a.no_rep).to(device)
     adapters = CWDAdapters(model).to(device) if (teacher is not None and a.cwd_w > 0) else None
     macs, est_ms = model.cost()
-    print(f'{a.config} (rep={not a.no_rep}): {macs:.2f} M MACs, ~{est_ms:.1f} ms SMLAD, '
-          f'{len(train_ds)} train / {len(dev_ds)} dev images, device={device}', flush=True)
+    print(
+        f'{a.config} (rep={not a.no_rep}): {macs:.2f} M MACs, ~{est_ms:.1f} ms SMLAD, '
+        f'{len(train_ds)} train / {len(dev_ds)} dev images, device={device}',
+        flush=True,
+    )
 
     log_path = a.out / 'log.jsonl'
     last_path = a.out / 'last.pt'
@@ -626,8 +644,17 @@ def main():
                         with torch.no_grad():
                             t_out = teacher(seen)
                 loss, parts = compute_losses(
-                    outs, feats, gts, g_eyes, t_out, adapters if phase == 'float' else None,
-                    a.box_w, a.eye_w, a.bg_w, a.distill, a.cwd_w,
+                    outs,
+                    feats,
+                    gts,
+                    g_eyes,
+                    t_out,
+                    adapters if phase == 'float' else None,
+                    a.box_w,
+                    a.eye_w,
+                    a.bg_w,
+                    a.distill,
+                    a.cwd_w,
                 )
                 opt.zero_grad(set_to_none=True)
                 loss.backward()
@@ -648,9 +675,13 @@ def main():
                     tot_parts[k] += parts[k]
 
             row = dict(
-                phase=phase, epoch=epoch, loss=tot_loss / rounds,
-                cls=tot_parts['cls'] / rounds, box=tot_parts['box'] / rounds,
-                eye=tot_parts['eye'] / rounds, cwd=tot_parts['cwd'] / rounds,
+                phase=phase,
+                epoch=epoch,
+                loss=tot_loss / rounds,
+                cls=tot_parts['cls'] / rounds,
+                box=tot_parts['box'] / rounds,
+                eye=tot_parts['eye'] / rounds,
+                cwd=tot_parts['cwd'] / rounds,
                 seconds=round(time.time() - t0, 1),
             )
             if epoch % 5 == 0 or epoch in (1, epochs) or is_quant:
@@ -659,17 +690,27 @@ def main():
                 if row['overall'] > best_val:
                     best_val = row['overall']
                     kept = copy.deepcopy(mean)
-                    saved = dict(config=a.config, rep=(not a.no_rep) and phase == 'float',
-                                 state=mean.state_dict(), result=row)
+                    saved = dict(
+                        config=a.config, rep=(not a.no_rep) and phase == 'float', state=mean.state_dict(), result=row
+                    )
                     torch.save(saved, a.out / ('best.pt' if phase == 'float' else 'qat.pt'))
             if epoch % a.save_every == 0 or epoch == epochs:
-                torch.save(dict(
-                    phase=phase, epoch=epoch, step=step, best=best_val, config=a.config,
-                    rep=(not a.no_rep) and phase == 'float',
-                    state=net_m.state_dict(), mean=mean.state_dict(),
-                    opt=opt.state_dict(), sched=sched.state_dict(),
-                    adapters=adapters.state_dict() if adapters is not None else None,
-                ), last_path)
+                torch.save(
+                    dict(
+                        phase=phase,
+                        epoch=epoch,
+                        step=step,
+                        best=best_val,
+                        config=a.config,
+                        rep=(not a.no_rep) and phase == 'float',
+                        state=net_m.state_dict(),
+                        mean=mean.state_dict(),
+                        opt=opt.state_dict(),
+                        sched=sched.state_dict(),
+                        adapters=adapters.state_dict() if adapters is not None else None,
+                    ),
+                    last_path,
+                )
             print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in row.items()}), flush=True)
             log.write(json.dumps(row) + '\n')
             log.flush()
@@ -677,7 +718,9 @@ def main():
 
     ckpt = torch.load(last_path, map_location=device, weights_only=False) if (a.resume and last_path.exists()) else None
     if ckpt is not None and ckpt.get('phase') == 'quantized':
-        best_float_val = float(torch.load(a.out / 'best.pt', map_location='cpu', weights_only=True)['result']['overall'])
+        best_float_val = float(
+            torch.load(a.out / 'best.pt', map_location='cpu', weights_only=True)['result']['overall']
+        )
         model.fuse()
         final, q_best = run_phase('quantized', model, a.qat_epochs, a.lr * 0.05, 0.998, 100, ckpt)
     else:
@@ -689,8 +732,11 @@ def main():
             final, q_best = run_phase('quantized', kept, a.qat_epochs, a.lr * 0.05, 0.998, 100, None)
 
     result = dict(
-        config=a.config, macs=round(macs, 3), est_smlad_ms=round(est_ms, 2),
-        best_float=best_float_val, best_qat=q_best,
+        config=a.config,
+        macs=round(macs, 3),
+        est_smlad_ms=round(est_ms, 2),
+        best_float=best_float_val,
+        best_qat=q_best,
         args={k: str(v) for k, v in vars(a).items()},
     )
     (a.out / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')

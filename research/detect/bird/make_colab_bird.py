@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Generate colab_train_bird.ipynb and bird_colab_bundle.zip for Google Colab GPU training."""
+
 import json
 import zipfile
 from pathlib import Path
@@ -196,8 +197,10 @@ def build_notebook():
                 'os.chdir(f"{WORK}/research/detect/bird")\n'
                 '!python net_bird.py'
             ),
-            md('## 2. 下载 CUB-200-2011 + NABirds + 干净负样本（WIDER_train / COCO val2017）并构建缓存\n'
-               '若 Google Drive `MyDrive/z30_bird/cache` 已有预构建缓存会自动复用。'),
+            md(
+                '## 2. 下载 CUB-200-2011 + NABirds + 干净负样本（WIDER_train / COCO val2017）并构建缓存\n'
+                '若 Google Drive `MyDrive/z30_bird/cache` 已有预构建缓存会自动复用。'
+            ),
             code(
                 'import os, shutil\n'
                 'from pathlib import Path\n'
@@ -214,8 +217,10 @@ def build_notebook():
                 '    !python prepare_data.py --max-neg 20000 --longest 640\n'
                 '!python train_bird.py --check-data'
             ),
-            md('## 3. 【推荐】L4 4 模型并行训练（`b4m` + `b7m` + `be16` + `be24`）\n'
-               '每 30 秒打印 GPU 与各模型最新 JSONL 进度，每 120 秒同步到 Google Drive。'),
+            md(
+                '## 3. 【推荐】L4 4 模型并行训练（`b4m` + `b7m` + `be16` + `be24`）\n'
+                '每 30 秒打印 GPU 与各模型最新 JSONL 进度，每 120 秒同步到 Google Drive。'
+            ),
             code(PARALLEL_CELL),
             md('## 4. （可选单跑）Stage-1 `BirdNet b4m`（4.55M MACs，160 float + 20 QAT）'),
             sync_cell(
@@ -241,8 +246,10 @@ def build_notebook():
                 'python train_bird_eye.py --config be24 --epochs 60 --qat-epochs 12 --batch 256 --out runs/be24 --resume --save-every 10',
                 'be24',
             ),
-            md('## 8. 评估并打包下载 `bird_trained_models.zip`\n'
-               '解压到本地 `research/detect/bird/runs/` 后即可运行 `eval_bird.py`。'),
+            md(
+                '## 8. 评估并打包下载 `bird_trained_models.zip`\n'
+                '解压到本地 `research/detect/bird/runs/` 后即可运行 `eval_bird.py`。'
+            ),
             code(
                 'import zipfile\n'
                 'from pathlib import Path\n'

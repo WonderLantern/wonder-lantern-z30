@@ -3,10 +3,11 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Unseen COCO val2017 real-Z30 USB injection benchmark for BirdNet (b7m) + BirdEyeNet (be24).
 
-  python research/detect/bird/inject_bird.py make
-  python research/detect/bird/inject_bird.py build-patch
-  python research/detect/bird/inject_bird.py run
+python research/detect/bird/inject_bird.py make
+python research/detect/bird/inject_bird.py build-patch
+python research/detect/bird/inject_bird.py run
 """
+
 import argparse
 import binascii
 import json
@@ -75,7 +76,7 @@ def make_dataset(set_dir=SET_DIR, n_neg=125, seed=42):
         ox = WIN_X + (WIN_W - nw) // 2
         oy = WIN_Y + (WIN_H - nh) // 2
         resized = im.resize((nw, nh), Image.Resampling.BILINEAR)
-        pics[idx, oy:oy + nh, ox:ox + nw] = np.asarray(resized, dtype=np.uint8)
+        pics[idx, oy : oy + nh, ox : ox + nw] = np.asarray(resized, dtype=np.uint8)
         mapped = []
         if is_bird:
             for x1, y1, x2, y2 in bird_boxes[img_id]:
@@ -86,21 +87,26 @@ def make_dataset(set_dir=SET_DIR, n_neg=125, seed=42):
                 if min(bx2 - bx1, by2 - by1) >= 12.0:
                     mapped.append([bx1, by1, bx2, by2])
             total_boxes += len(mapped)
-        truth.append(dict(
-            image_id=img_id,
-            file_name=im_meta['file_name'],
-            is_bird=is_bird,
-            boxes=mapped,
-        ))
+        truth.append(
+            dict(
+                image_id=img_id,
+                file_name=im_meta['file_name'],
+                is_bird=is_bird,
+                boxes=mapped,
+            )
+        )
 
     set_dir.mkdir(parents=True, exist_ok=True)
     np.save(set_dir / 'pictures.npy', pics)
     (set_dir / 'truth.json').write_text(json.dumps(truth, indent=2))
-    print(f'Saved {set_dir}: {len(bird_ids)} real bird images ({total_boxes} boxes >=12px) + {len(neg_ids)} non-bird images')
+    print(
+        f'Saved {set_dir}: {len(bird_ids)} real bird images ({total_boxes} boxes >=12px) + {len(neg_ids)} non-bird images'
+    )
 
 
 def build_module_blob():
     from z30_extensions.features.photo import face_v2
+
     env = os.environ.copy()
     extra = face_v2._find_tool_dirs()
     if extra:
@@ -108,8 +114,7 @@ def build_module_blob():
     sh_exe = shutil.which('sh', path=env.get('PATH')) or 'sh'
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'bird_inject.bin'
-        subprocess.run([sh_exe, str(MODULE_DIR / 'build.sh'), str(out)],
-                       check=True, env=env, stdout=subprocess.DEVNULL)
+        subprocess.run([sh_exe, str(MODULE_DIR / 'build.sh'), str(out)], check=True, env=env, stdout=subprocess.DEVNULL)
         return out.read_bytes()
 
 
@@ -123,7 +128,8 @@ def build_patch(out_dir=ROOT / 'build' / 'card-bird-inject'):
     code = build_module_blob()
     data = (B7M_QNN.read_bytes(), BE24_QNN.read_bytes())
     patch, _ = dsp_log.link_patch(
-        eg, resident,
+        eg,
+        resident,
         lambda p: dsp_log.add(p, code, 'bird_inject', store=True, data=data),
         'bird-inject',
     )
@@ -132,7 +138,9 @@ def build_patch(out_dir=ROOT / 'build' / 'card-bird-inject'):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(blob)
     crc = binascii.crc32(blob) & 0xFFFFFFFF
-    print(f'Built {target}: {len(blob):,} B, CRC32={crc:#010x}, resident_id={resident.identity:#010x}, code={len(code):,} B')
+    print(
+        f'Built {target}: {len(blob):,} B, CRC32={crc:#010x}, resident_id={resident.identity:#010x}, code={len(code):,} B'
+    )
     return target
 
 
@@ -142,20 +150,43 @@ def parse_result(raw_bytes):
     dets = []
     for i in range(min(t[6], 4)):
         d = struct.unpack_from('<8I', raw_bytes, (24 + 16 + i * 8) * 4)
-        dets.append(dict(
-            cx=d[0] / 16.0, cy=d[1] / 16.0, size=d[2] / 16.0,
-            ex=d[3] / 16.0, ey=d[4] / 16.0,
-            score=d[5], is_bird=d[6], eye_ok=bool(d[7]),
-        ))
+        dets.append(
+            dict(
+                cx=d[0] / 16.0,
+                cy=d[1] / 16.0,
+                size=d[2] / 16.0,
+                ex=d[3] / 16.0,
+                ey=d[4] / 16.0,
+                score=d[5],
+                is_bird=d[6],
+                eye_ok=bool(d[7]),
+            )
+        )
     stock_items = []
     for i in range(min(r[5], 8)):
         w0, w1 = r[8 + 2 * i], r[9 + 2 * i]
         stock_items.append((w0 & 0xFFFF, w0 >> 16, w1 & 0xFFFF, w1 >> 16))
     return dict(
-        state=r[0], cmd=r[1], bad=r[2], w=r[3] & 0xFFFF, h=r[3] >> 16, copy_us=r[4],
-        stock_had=r[5], stock_eyes=r[6], ctx_flags=r[7], stock_items=stock_items,
-        id=t[0], hash=t[1], run_us=t[2], eye_us=t[3], hook_us=t[4],
-        s1_n=t[5], s2_n=t[6], added=t[7], added_eyes=t[8], dets=dets,
+        state=r[0],
+        cmd=r[1],
+        bad=r[2],
+        w=r[3] & 0xFFFF,
+        h=r[3] >> 16,
+        copy_us=r[4],
+        stock_had=r[5],
+        stock_eyes=r[6],
+        ctx_flags=r[7],
+        stock_items=stock_items,
+        id=t[0],
+        hash=t[1],
+        run_us=t[2],
+        eye_us=t[3],
+        hook_us=t[4],
+        s1_n=t[5],
+        s2_n=t[6],
+        added=t[7],
+        added_eyes=t[8],
+        dets=dets,
     )
 
 
@@ -194,9 +225,15 @@ def score_results(pics, truth, raw, verify_hash_n=10):
     hook_ms = np.array([p['hook_us'] for p in parsed if p['hook_us']]) / 1e3
     if len(run_ms):
         print(f'Z30 hardware timing:')
-        print(f'  b7m  (S1): med={np.median(run_ms):.1f} ms  p95={np.percentile(run_ms,95):.1f} ms  max={run_ms.max():.1f} ms')
-        print(f'  be24 (S2): med={np.median(eye_ms):.1f} ms  p95={np.percentile(eye_ms,95):.1f} ms  max={eye_ms.max():.1f} ms')
-        print(f'  hook pub : med={np.median(hook_ms):.3f} ms  p95={np.percentile(hook_ms,95):.3f} ms  max={hook_ms.max():.3f} ms')
+        print(
+            f'  b7m  (S1): med={np.median(run_ms):.1f} ms  p95={np.percentile(run_ms, 95):.1f} ms  max={run_ms.max():.1f} ms'
+        )
+        print(
+            f'  be24 (S2): med={np.median(eye_ms):.1f} ms  p95={np.percentile(eye_ms, 95):.1f} ms  max={eye_ms.max():.1f} ms'
+        )
+        print(
+            f'  hook pub : med={np.median(hook_ms):.3f} ms  p95={np.percentile(hook_ms, 95):.3f} ms  max={hook_ms.max():.3f} ms'
+        )
 
     # Bit-exact hash check vs CPU qnn.run on first verify_hash_n images
     if verify_hash_n > 0:
@@ -205,11 +242,17 @@ def score_results(pics, truth, raw, verify_hash_n=10):
         import qnn
         import torch
         import torch.nn.functional as F
+
         model = eb.load_fused_bird(eb.resolve_ckpt('b7m'), device='cpu')
         net = exb.model_to_qnn_net(model, is_bird=True)
         matched = 0
         for i in range(min(verify_hash_n, len(pics))):
-            x = F.pixel_unshuffle(torch.from_numpy(np.ascontiguousarray(pics[i]))[None, None], 4)[0].permute(1, 2, 0).numpy().astype(np.int64)
+            x = (
+                F.pixel_unshuffle(torch.from_numpy(np.ascontiguousarray(pics[i]))[None, None], 4)[0]
+                .permute(1, 2, 0)
+                .numpy()
+                .astype(np.int64)
+            )
             tensors = qnn.run(net, x)
             want = qnn.output_hash(tensors, net)
             if parsed[i]['hash'] == want:
@@ -256,29 +299,52 @@ def score_results(pics, truth, raw, verify_hash_n=10):
                 if preds:
                     neg_fp_img += 1
                     neg_fp_box += len(preds)
-        return dict(tp=tp_all, gt=gt_all, bins=bins, img_hit=img_hit, img_tot=img_tot,
-                    eye_on_hit=eye_on_hit, neg_fp_img=neg_fp_img, neg_tot=neg_tot, neg_fp_box=neg_fp_box)
+        return dict(
+            tp=tp_all,
+            gt=gt_all,
+            bins=bins,
+            img_hit=img_hit,
+            img_tot=img_tot,
+            eye_on_hit=eye_on_hit,
+            neg_fp_img=neg_fp_img,
+            neg_tot=neg_tot,
+            neg_fp_box=neg_fp_box,
+        )
 
     on_dev_bird_added = sum(1 for tr, p in zip(truth, parsed) if tr['is_bird'] and p['added'] > 0)
     on_dev_bird_eyes = sum(1 for tr, p in zip(truth, parsed) if tr['is_bird'] and p['added_eyes'] > 0)
     on_dev_neg_added = sum(1 for tr, p in zip(truth, parsed) if not tr['is_bird'] and p['added'] > 0)
-    print(f'On-device ctx+0x1C4 added (sweet spot 128/160): bird_imgs={on_dev_bird_added}/125 '
-          f'(eyes={on_dev_bird_eyes}/{max(1, on_dev_bird_added)}), neg_imgs={on_dev_neg_added}/125')
+    print(
+        f'On-device ctx+0x1C4 added (sweet spot 128/160): bird_imgs={on_dev_bird_added}/125 '
+        f'(eyes={on_dev_bird_eyes}/{max(1, on_dev_bird_added)}), neg_imgs={on_dev_neg_added}/125'
+    )
 
     s_stock = eval_pred(lambda p: [(cx, cy, sz, p['stock_eyes'] > 0) for cx, cy, sz, _ in p['stock_items']])
-    s_sweet = eval_pred(lambda p: [(d['cx'], d['cy'], d['size'], d['eye_ok']) for d in p['dets'] if d['score'] >= 128 and d['is_bird'] >= 160])
-    s_hold = eval_pred(lambda p: [(d['cx'], d['cy'], d['size'], d['eye_ok']) for d in p['dets'] if d['score'] >= 124 and d['is_bird'] >= 140])
+    s_sweet = eval_pred(
+        lambda p: [
+            (d['cx'], d['cy'], d['size'], d['eye_ok']) for d in p['dets'] if d['score'] >= 128 and d['is_bird'] >= 160
+        ]
+    )
+    s_hold = eval_pred(
+        lambda p: [
+            (d['cx'], d['cy'], d['size'], d['eye_ok']) for d in p['dets'] if d['score'] >= 124 and d['is_bird'] >= 140
+        ]
+    )
 
     for label, s in (
         ('Stock camera (as-is)', s_stock),
         ('Ours b7m+be24 sweet spot (128/160)', s_sweet),
         ('Ours b7m+be24 hold (124/140)', s_hold),
     ):
-        bstr = ' / '.join(f'{k}: {v[0]}/{v[1]} ({100*v[0]/max(1,v[1]):.1f}%)' for k, v in s['bins'].items())
+        bstr = ' / '.join(f'{k}: {v[0]}/{v[1]} ({100 * v[0] / max(1, v[1]):.1f}%)' for k, v in s['bins'].items())
         print(f'\n[{label}]')
-        print(f'  Bird-image hit : {s["img_hit"]}/{s["img_tot"]} ({100*s["img_hit"]/max(1,s["img_tot"]):.1f}%) | eye on hit: {s["eye_on_hit"]}/{max(1,s["img_hit"])} ({100*s["eye_on_hit"]/max(1,s["img_hit"]):.1f}%)')
-        print(f'  Box recall     : {s["tp"]}/{s["gt"]} ({100*s["tp"]/max(1,s["gt"]):.1f}%) | {bstr}')
-        print(f'  Non-bird FP    : {s["neg_fp_img"]}/{s["neg_tot"]} ({100*s["neg_fp_img"]/max(1,s["neg_tot"]):.1f}%, {s["neg_fp_box"]} boxes)')
+        print(
+            f'  Bird-image hit : {s["img_hit"]}/{s["img_tot"]} ({100 * s["img_hit"] / max(1, s["img_tot"]):.1f}%) | eye on hit: {s["eye_on_hit"]}/{max(1, s["img_hit"])} ({100 * s["eye_on_hit"] / max(1, s["img_hit"]):.1f}%)'
+        )
+        print(f'  Box recall     : {s["tp"]}/{s["gt"]} ({100 * s["tp"] / max(1, s["gt"]):.1f}%) | {bstr}')
+        print(
+            f'  Non-bird FP    : {s["neg_fp_img"]}/{s["neg_tot"]} ({100 * s["neg_fp_img"] / max(1, s["neg_tot"]):.1f}%, {s["neg_fp_box"]} boxes)'
+        )
 
 
 def run_usb(set_dir=SET_DIR, out_npz=OUT_NPZ, limit=250, hold=4, score_only=False):
@@ -288,6 +354,7 @@ def run_usb(set_dir=SET_DIR, out_npz=OUT_NPZ, limit=250, hold=4, score_only=Fals
         raw = np.load(out_npz)['raw']
     else:
         import inject_test as it
+
         it.MAGIC = b'BRDINJ1\0'
         cam = it.usb()
         w = cam.words(16)
@@ -315,7 +382,7 @@ def run_usb(set_dir=SET_DIR, out_npz=OUT_NPZ, limit=250, hold=4, score_only=Fals
                 cam.put(SENT, done0 + sent)
             if done < len(pics):
                 time.sleep(0.01)
-            print(f'\r  {done}/{len(pics)} done ({time.monotonic()-t0:.1f}s)', end='', flush=True)
+            print(f'\r  {done}/{len(pics)} done ({time.monotonic() - t0:.1f}s)', end='', flush=True)
         print()
         out_npz.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(out_npz, raw=raw)

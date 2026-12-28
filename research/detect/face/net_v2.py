@@ -17,6 +17,7 @@ Fixes v1's architectural bottlenecks while preserving an exact Cortex-A7 QNN int
     evis1, evis2, unused].
   - Companion 48 x 48 EyeNet refiner (~0.85M MACs, ~4 ms on SMLAD).
 """
+
 import sys
 from pathlib import Path
 
@@ -30,11 +31,11 @@ import qnn  # noqa: E402
 
 TOP = 6.0
 STEP = TOP / 255.0
-ZERO_SIGNED = 128.0 * STEP           # integer 128 maps exactly to 0.0
+ZERO_SIGNED = 128.0 * STEP  # integer 128 maps exactly to 0.0
 LO_SIGNED = -128.0 * STEP
 HI_SIGNED = 127.0 * STEP
 
-SHIFT = qnn.SHIFT                    # 34
+SHIFT = qnn.SHIFT  # 34
 GAIN = 14.0
 STRIDES = (8, 16, 32)
 
@@ -79,8 +80,11 @@ def act_signed(x, quant):
 
 def _fuse_conv_bn(conv, bn):
     w = conv.weight.detach().double()
-    b = (conv.bias.detach().double() if conv.bias is not None
-         else torch.zeros(w.shape[0], dtype=torch.float64, device=w.device))
+    b = (
+        conv.bias.detach().double()
+        if conv.bias is not None
+        else torch.zeros(w.shape[0], dtype=torch.float64, device=w.device)
+    )
     g = bn.weight.detach().double() / torch.sqrt(bn.running_var.detach().double() + bn.eps)
     w_eq = w * g.view(-1, 1, 1, 1)
     b_eq = bn.bias.detach().double() + (b - bn.running_mean.detach().double()) * g
@@ -105,8 +109,7 @@ class ConvV2(nn.Module):
     branches that fuse() collapses cleanly into the single 3x3 DW conv.
     """
 
-    def __init__(self, ic, oc, k=1, stride=1, dil=1, dw=False, head=False, signed=False, rep=False,
-                 lo=None, hi=None):
+    def __init__(self, ic, oc, k=1, stride=1, dil=1, dw=False, head=False, signed=False, rep=False, lo=None, hi=None):
         super().__init__()
         self.ic, self.oc, self.k, self.stride, self.dil = ic, oc, k, stride, dil
         self.dw, self.head, self.signed = dw, head, signed
@@ -139,8 +142,9 @@ class ConvV2(nn.Module):
         if self.quant:
             s = self.scale().detach()
             w = ste_round(self.conv.weight / s).clamp(-127.0, 127.0) * s
-            x = F.conv2d(x, w, self.conv.bias, self.conv.stride, self.conv.padding,
-                         self.conv.dilation, self.conv.groups)
+            x = F.conv2d(
+                x, w, self.conv.bias, self.conv.stride, self.conv.padding, self.conv.dilation, self.conv.groups
+            )
             return self._activate(x)
         if self.head:
             return self.conv(x)
@@ -221,7 +225,7 @@ class ConvV2(nn.Module):
             gain = s
             b_q = bias / STEP
             zp = 0
-        one = 2.0 ** SHIFT
+        one = 2.0**SHIFT
         if float(gain.max()) >= 0.125:
             raise ValueError(f'weight scale {float(gain.max()):.4f} >= 0.125 exceeds kernel range')
         return dict(
@@ -444,7 +448,7 @@ def int_forward(model, x_u8, device=None):
     out_names = list(model.head_names) if is_face else ['head']
     outs = [[] for _ in out_names]
     for i in range(0, len(x), bs):
-        part = x[i:i + bs].to(device=device, dtype=torch.float64)
+        part = x[i : i + bs].to(device=device, dtype=torch.float64)
         inp = F.pixel_unshuffle(part[:, None], 4 if is_face else 2)
         t = {'input': inp}
         for name, kind, ins in model.steps:
@@ -695,7 +699,9 @@ def _selftest():
             hi = torch.tensor(HI_EYE, dtype=torch.float64).view(1, 8, 1, 1)
             want_u8 = torch.round((t['head'] - lo) / (hi - lo) * 255.0).clamp(0, 255).long()
             avg_u8 = ((want_u8[:, :, 2:4, 2:4].sum(dim=(2, 3)) + 2) >> 2).numpy()
-            want = avg_u8.astype(np.float32) / 255.0 * (np.array(HI_EYE, np.float32) - np.array(LO_EYE, np.float32)) + np.array(LO_EYE, np.float32)
+            want = avg_u8.astype(np.float32) / 255.0 * (
+                np.array(HI_EYE, np.float32) - np.array(LO_EYE, np.float32)
+            ) + np.array(LO_EYE, np.float32)
         ediff = float(np.abs(got - want).max())
         print(f'    fuse max diff: {fdiff:.2e}; int_forward max diff: {ediff:.2e}')
         assert ediff == 0.0, f'EyeNet {cfg} int_forward mismatch: {ediff}'

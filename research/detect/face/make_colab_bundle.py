@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Generate colab_train_v2.ipynb and v2_colab_bundle.zip for Google Colab GPU training."""
+
 import json
 import zipfile
 from pathlib import Path

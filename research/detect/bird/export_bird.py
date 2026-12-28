@@ -3,8 +3,9 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Export trained BirdNet (QNN2) and BirdEyeNet (QNN1) checkpoints, verify ARM parity, and run negative FP tests.
 
-  python research/detect/bird/export_bird.py --bird b4m b7m --eye be16 be24 --verify-arm --neg-test
+python research/detect/bird/export_bird.py --bird b4m b7m --eye be16 be24 --verify-arm --neg-test
 """
+
 import argparse
 import struct
 import sys
@@ -107,8 +108,10 @@ def export_bird_qnn(run_name):
     out.write_bytes(blob)
     head = struct.unpack_from(qnn.HEAD, blob)
     magic_s = struct.pack('<I', head[0]).decode('ascii', 'replace')
-    print(f'Exported {out}: {len(blob):,} B, magic={head[0]:#x} ("{magic_s}"), '
-          f'arena={head[3]:,} B, macs={head[13]/1e6:.2f}M, hash={head[14]:#010x} (0 diffs vs int_forward_bird)')
+    print(
+        f'Exported {out}: {len(blob):,} B, magic={head[0]:#x} ("{magic_s}"), '
+        f'arena={head[3]:,} B, macs={head[13] / 1e6:.2f}M, hash={head[14]:#010x} (0 diffs vs int_forward_bird)'
+    )
     return out, net, tensors, blob, info
 
 
@@ -131,8 +134,10 @@ def export_beye_qnn(run_name):
     out.write_bytes(blob)
     head = struct.unpack_from(qnn.HEAD, blob)
     magic_s = struct.pack('<I', head[0]).decode('ascii', 'replace')
-    print(f'Exported {out}: {len(blob):,} B, magic={head[0]:#x} ("{magic_s}"), '
-          f'arena={head[3]:,} B, macs={head[13]/1e6:.2f}M, hash={head[14]:#010x}, ctx={ctx} (0 diffs vs int forward)')
+    print(
+        f'Exported {out}: {len(blob):,} B, magic={head[0]:#x} ("{magic_s}"), '
+        f'arena={head[3]:,} B, macs={head[13] / 1e6:.2f}M, hash={head[14]:#010x}, ctx={ctx} (0 diffs vs int forward)'
+    )
     return out, net, tensors, blob, info
 
 
@@ -159,9 +164,11 @@ def verify_arm(exports):
         assert got_h == want_h, f'ARM hash mismatch on {label}: {got_h:#x} != {want_h:#x}'
         macs = struct.unpack_from(qnn.HEAD, blob)[13]
         est_live_ms = insns * NS_PER_INSN_LIVE / 1e6
-        print(f'  {label:6s}: 0 byte diffs, hash={got_h:#010x}, {macs/1e6:.2f}M MACs, '
-              f'{insns/1e6:.2f}M ARM insns ({insns/macs:.2f}/MAC), arena={arena_need:,} B, '
-              f'est live Z30 ~{est_live_ms:.1f} ms')
+        print(
+            f'  {label:6s}: 0 byte diffs, hash={got_h:#010x}, {macs / 1e6:.2f}M MACs, '
+            f'{insns / 1e6:.2f}M ARM insns ({insns / macs:.2f}/MAC), arena={arena_need:,} B, '
+            f'est live Z30 ~{est_live_ms:.1f} ms'
+        )
 
 
 def run_neg_test(neg_path, pairs, gate=0.5):
@@ -174,7 +181,7 @@ def run_neg_test(neg_path, pairs, gate=0.5):
         dets_s1 = []
         bs = 64
         for i in range(0, len(pics), bs):
-            chunk = pics[i:i + bs]
+            chunk = pics[i : i + bs]
             u8_heads = nb.int_forward_bird(bird, chunk, device=device)
             floats = nb.int_bird_heads_to_float(u8_heads, device=device)
             dets_s1 += nb.detect_bird(floats, floor=0.10)
@@ -186,13 +193,12 @@ def run_neg_test(neg_path, pairs, gate=0.5):
         for thr in (0.30, 0.50, 0.70):
             s1_frames = sum(1 for d in dets_s1 if len(d) and (d[:, 4] >= thr).any())
             s1_boxes = sum(int((d[:, 4] >= thr).sum()) for d in dets_s1 if len(d))
-            s2_frames = sum(
-                1 for d, m in zip(dets_check, kept_m)
-                if len(d) and ((d[:, 4] >= thr) & m).any()
-            )
+            s2_frames = sum(1 for d, m in zip(dets_check, kept_m) if len(d) and ((d[:, 4] >= thr) & m).any())
             s2_boxes = sum(int(((d[:, 4] >= thr) & m).sum()) for d, m in zip(dets_check, kept_m) if len(d))
-            parts.append(f'thr={thr:.2f}: S1 {s1_frames}/{len(pics)} ({s1_boxes} boxes) -> '
-                         f'S2 {s2_frames}/{len(pics)} ({s2_boxes} boxes)')
+            parts.append(
+                f'thr={thr:.2f}: S1 {s1_frames}/{len(pics)} ({s1_boxes} boxes) -> '
+                f'S2 {s2_frames}/{len(pics)} ({s2_boxes} boxes)'
+            )
         print(f'  {bird_name}+{eye_name} (gate={gate:.2f}):')
         for line in parts:
             print(f'    {line}')

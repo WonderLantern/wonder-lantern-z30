@@ -17,6 +17,7 @@ Eye supervision rule:
   visible, we use min-loss over visible eyes rather than averaging left and right eyes
   onto the beak, keeping predictions locked onto a real visible eye.
 """
+
 import argparse
 import copy
 import json
@@ -94,21 +95,25 @@ def _warp_gray(img, x, y, scale, fw, fh, fill):
         bottom = min(int(round((y1 - y) * scale)), fh)
         if right > left and bottom > top:
             cx, cy = int(x0), int(y0)
-            part = Image.fromarray(np.asarray(img[cy:int(np.ceil(y1)), cx:int(np.ceil(x1))]))
+            part = Image.fromarray(np.asarray(img[cy : int(np.ceil(y1)), cx : int(np.ceil(x1))]))
             frame[top:bottom, left:right] = np.asarray(
-                part.resize((right - left, bottom - top), Image.Resampling.BILINEAR,
-                            (x0 - cx, y0 - cy, x1 - cx, y1 - cy))
+                part.resize(
+                    (right - left, bottom - top), Image.Resampling.BILINEAR, (x0 - cx, y0 - cy, x1 - cx, y1 - cy)
+                )
             )
     return frame
 
 
 def _transform_points(box_xyxy, head, eye, x, y, scale, fw, fh):
-    b = np.array([
-        (box_xyxy[0] - x) * scale,
-        (box_xyxy[1] - y) * scale,
-        (box_xyxy[2] - x) * scale,
-        (box_xyxy[3] - y) * scale,
-    ], np.float32)
+    b = np.array(
+        [
+            (box_xyxy[0] - x) * scale,
+            (box_xyxy[1] - y) * scale,
+            (box_xyxy[2] - x) * scale,
+            (box_xyxy[3] - y) * scale,
+        ],
+        np.float32,
+    )
     hcx = (head[0] - x) * scale
     hcy = (head[1] - y) * scale
     hs = head[2] * scale
@@ -200,7 +205,7 @@ class BirdDetDataset:
 
         self.pick = np.arange(len(self.pos_idx))
         if limit is not None:
-            self.pick = self.pick[:min(limit, len(self.pick))]
+            self.pick = self.pick[: min(limit, len(self.pick))]
         self.neg_eval = (not train) and len(self.neg_idx) > 0
 
     def __len__(self):
@@ -208,11 +213,11 @@ class BirdDetDataset:
 
     def _get_pos(self, i):
         at, h, w, _ = self.pos_idx[i]
-        return self.pos_pix[at:at + h * w].reshape(h, w), self.pos_boxes[i], self.pos_heads[i], self.pos_eyes[i]
+        return self.pos_pix[at : at + h * w].reshape(h, w), self.pos_boxes[i], self.pos_heads[i], self.pos_eyes[i]
 
     def _get_neg(self, j):
         at, h, w, _ = self.neg_idx[j]
-        return self.neg_pix[at:at + h * w].reshape(h, w)
+        return self.neg_pix[at : at + h * w].reshape(h, w)
 
     def _pack(self, valid, box, head, eye):
         # gt_box: [x1, y1, x2, y2, flag], gt_extra: [hcx, hcy, hs, hvis, ex1, ey1, ev1, ex2, ey2, ev2]
@@ -297,20 +302,23 @@ class BirdDetDataset:
         px = int(rng.integers(0, max(W - nw + 1, 1)))
         py = int(rng.integers(0, max(H - nh + 1, 1)))
         alpha = _feather_mask(nh, nw, border=max(2, min(5, min(nw, nh) // 6)))
-        dst = bg[py:py + nh, px:px + nw].astype(np.float32)
-        bg[py:py + nh, px:px + nw] = np.clip(small * alpha + dst * (1.0 - alpha), 0, 255).astype(np.uint8)
+        dst = bg[py : py + nh, px : px + nw].astype(np.float32)
+        bg[py : py + nh, px : px + nw] = np.clip(small * alpha + dst * (1.0 - alpha), 0, 255).astype(np.uint8)
 
         nbx0 = px + (bx - x0) * sx
         nby0 = py + (by - y0) * sy
         nbx1 = px + (bx + bw - x0) * sx
         nby1 = py + (by + bh - y0) * sy
         b = np.clip(np.array([nbx0, nby0, nbx1, nby1], np.float32), 0.0, [W, H, W, H])
-        hd = np.array([
-            px + (head[0] - x0) * sx,
-            py + (head[1] - y0) * sy,
-            head[2] * float(np.sqrt(sx * sy)),
-            head[3],
-        ], np.float32)
+        hd = np.array(
+            [
+                px + (head[0] - x0) * sx,
+                py + (head[1] - y0) * sy,
+                head[2] * float(np.sqrt(sx * sy)),
+                head[3],
+            ],
+            np.float32,
+        )
         if not (0.0 <= hd[0] < W and 0.0 <= hd[1] < H):
             hd[3] = 0.0
         ex1 = px + (eye[0] - x0) * sx if eye[2] > 0.5 else -1.0
@@ -345,7 +353,7 @@ class BirdDetDataset:
 
 def bird_batches(ds, size, shuffle=False, threads=8):
     order = np.random.default_rng().permutation(len(ds)) if shuffle else np.arange(len(ds))
-    groups = [order[i:i + size] for i in range(0, len(order), size)]
+    groups = [order[i : i + size] for i in range(0, len(order), size)]
     if shuffle and len(groups[-1]) < size:
         groups.pop()
 
@@ -371,7 +379,7 @@ def neg_val_frames(cache_dir=CACHE, limit=None):
     frames = []
     for i in range(n):
         at, h, w, _ = idx[i]
-        img = pix[at:at + h * w].reshape(h, w)
+        img = pix[at : at + h * w].reshape(h, w)
         scale = min(W / float(w), H / float(h))
         frames.append(_warp_gray(img, (w - W / scale) * 0.5, (h - H / scale) * 0.5, scale, W, H, 110))
     return frames
@@ -390,14 +398,16 @@ def check_data_transforms(cache_dir=CACHE):
             head_tot += 1
             if (gb[0] - tol <= ge[0] <= gb[2] + tol) and (gb[1] - tol <= ge[1] <= gb[3] + tol):
                 head_ok += 1
-        for (ex, ey, ev) in ((ge[4], ge[5], ge[6]), (ge[7], ge[8], ge[9])):
+        for ex, ey, ev in ((ge[4], ge[5], ge[6]), (ge[7], ge[8], ge[9])):
             if ev > 0.5:
                 total += 1
                 if (gb[0] - tol <= ex <= gb[2] + tol) and (gb[1] - tol <= ey <= gb[3] + tol):
                     inside += 1
     epct = inside / max(total, 1)
     hpct = head_ok / max(head_tot, 1)
-    print(f'Bird transform check: eyes {inside}/{total} ({epct:.2%}), heads {head_ok}/{head_tot} ({hpct:.2%}) (turn=0.8 + hflip)')
+    print(
+        f'Bird transform check: eyes {inside}/{total} ({epct:.2%}), heads {head_ok}/{head_tot} ({hpct:.2%}) (turn=0.8 + hflip)'
+    )
     assert total > 30 and epct > 0.96, f'Eye transform check failed: {inside}/{total}'
     assert head_tot > 30 and hpct > 0.96, f'Head transform check failed: {head_ok}/{head_tot}'
 
@@ -406,19 +416,17 @@ def check_data_transforms(cache_dir=CACHE):
 def simota_assign(pred_boxes, pred_logits, centres, strides, gts):
     """Vectorized GPU SimOTA for single-box-per-frame bird detection."""
     n, a, _ = pred_boxes.shape
-    gb = gts[:, None, :4]           # (N, 1, 4)
+    gb = gts[:, None, :4]  # (N, 1, 4)
     real = (gts[:, 4] == 0)[:, None]  # (N, 1)
     side = ((gb[..., 2] - gb[..., 0]) * (gb[..., 3] - gb[..., 1])).clamp(min=0.0).sqrt()
     mid = (gb[..., :2] + gb[..., 2:]) * 0.5
 
-    c = centres[None, :, :]         # (1, A, 2)
-    st = strides[None, :]           # (1, A)
+    c = centres[None, :, :]  # (1, A, 2)
+    st = strides[None, :]  # (1, A)
     in_box = ((c >= gb[:, :, :2]) & (c <= gb[:, :, 2:])).all(-1)
     in_rad = (c - mid).abs().amax(-1) <= (2.0 * st)
     scale_ok = (
-        ((st == 8) & (side <= 64.0))
-        | ((st == 16) & (side >= 20.0) & (side <= 140.0))
-        | ((st == 32) & (side >= 48.0))
+        ((st == 8) & (side <= 64.0)) | ((st == 16) & (side >= 20.0) & (side <= 140.0)) | ((st == 32) & (side >= 48.0))
     )
     raw_cand = (in_box | in_rad) & real
     cand = raw_cand & scale_ok
@@ -426,9 +434,7 @@ def simota_assign(pred_boxes, pred_logits, centres, strides, gts):
     cand = torch.where(empty[:, None], raw_cand, cand)
 
     iou, eiou_loss = nb.iou_eiou(pred_boxes, gb.expand(n, a, 4))
-    cls_cost = F.binary_cross_entropy_with_logits(
-        pred_logits, iou.clamp(0.0, 1.0), reduction='none'
-    )
+    cls_cost = F.binary_cross_entropy_with_logits(pred_logits, iou.clamp(0.0, 1.0), reduction='none')
     cost = cls_cost + 3.0 * eiou_loss + (~cand).float() * 1e5
 
     top_vals, _ = torch.topk(iou * cand.float(), k=min(10, a), dim=1)
@@ -493,12 +499,14 @@ def compute_bird_losses(outs, gts, gex, box_w=2.5, head_w=1.5, eye_w=2.0, bg_w=1
         hv_bce = F.binary_cross_entropy_with_logits(pred_hv[bn, an], hvis, reduction='none').mean()
         if hvis.sum() > 0:
             hm = hvis > 0.5
-            h_xy = F.smooth_l1_loss(pred_hx[bn, an][hm] / bside[hm, None], ge[hm, 0:2] / bside[hm, None],
-                                    beta=0.05, reduction='none').mean(-1)
+            h_xy = F.smooth_l1_loss(
+                pred_hx[bn, an][hm] / bside[hm, None], ge[hm, 0:2] / bside[hm, None], beta=0.05, reduction='none'
+            ).mean(-1)
             h_sc = F.smooth_l1_loss(
                 torch.log(pred_hs[bn, an][hm].clamp(min=1.0)),
                 torch.log(ge[hm, 2].clamp(min=1.0)),
-                beta=0.1, reduction='none',
+                beta=0.1,
+                reduction='none',
             )
             head_loss = ((h_xy + 0.5 * h_sc).mean() + 0.25 * hv_bce) * n_pos
         else:
@@ -513,8 +521,12 @@ def compute_bird_losses(outs, gts, gex, box_w=2.5, head_w=1.5, eye_w=2.0, bg_w=1
         if any_eye.any():
             hside = ge[:, 2].clamp(min=4.0)
             pe = pred_ex[bn, an]
-            d1 = F.smooth_l1_loss(pe / hside[:, None], ge[:, 4:6] / hside[:, None], beta=0.04, reduction='none').mean(-1)
-            d2 = F.smooth_l1_loss(pe / hside[:, None], ge[:, 7:9] / hside[:, None], beta=0.04, reduction='none').mean(-1)
+            d1 = F.smooth_l1_loss(pe / hside[:, None], ge[:, 4:6] / hside[:, None], beta=0.04, reduction='none').mean(
+                -1
+            )
+            d2 = F.smooth_l1_loss(pe / hside[:, None], ge[:, 7:9] / hside[:, None], beta=0.04, reduction='none').mean(
+                -1
+            )
             big = torch.full_like(d1, 1e6)
             d1_m = torch.where(ev1, d1, big)
             d2_m = torch.where(ev2, d2, big)
@@ -645,7 +657,7 @@ def evaluate_bird(model, ds, neg_frames, device):
     if neg_frames:
         fp03 = fp05 = 0
         for i in range(0, len(neg_frames), 64):
-            batch = np.stack(neg_frames[i:i + 64])
+            batch = np.stack(neg_frames[i : i + 64])
             x = nb.to_input_bird(torch.from_numpy(batch).to(device).float())
             with torch.autocast(device.type, torch.bfloat16, enabled=device.type == 'cuda' and not is_quant):
                 outs = model(x)
@@ -701,8 +713,11 @@ def main():
 
     model = nb.BirdNet(a.config, rep=True).to(device)
     macs, est_ms = model.cost()
-    print(f'BirdNet {a.config}: {macs:.2f} M MACs, ~{est_ms:.1f} ms SMLAD, '
-          f'{len(train_ds)} train / {len(val_ds)} val / {len(n_frames)} neg_val, device={device}', flush=True)
+    print(
+        f'BirdNet {a.config}: {macs:.2f} M MACs, ~{est_ms:.1f} ms SMLAD, '
+        f'{len(train_ds)} train / {len(val_ds)} val / {len(n_frames)} neg_val, device={device}',
+        flush=True,
+    )
 
     log_path = a.out / 'log.jsonl'
     last_path = a.out / 'last.pt'
@@ -768,9 +783,13 @@ def main():
                     tot_parts[k] += parts[k]
 
             row = dict(
-                phase=phase, epoch=epoch, loss=tot_loss / rounds,
-                cls=tot_parts['cls'] / rounds, box=tot_parts['box'] / rounds,
-                head=tot_parts['head'] / rounds, eye=tot_parts['eye'] / rounds,
+                phase=phase,
+                epoch=epoch,
+                loss=tot_loss / rounds,
+                cls=tot_parts['cls'] / rounds,
+                box=tot_parts['box'] / rounds,
+                head=tot_parts['head'] / rounds,
+                eye=tot_parts['eye'] / rounds,
                 seconds=round(time.time() - t0, 1),
             )
             if epoch % 5 == 0 or epoch in (1, epochs) or is_quant:
@@ -779,14 +798,26 @@ def main():
                 if row['overall'] > best_val:
                     best_val = row['overall']
                     kept = copy.deepcopy(mean)
-                    torch.save(dict(config=a.config, rep=(phase == 'float'), state=mean.state_dict(), result=row),
-                               a.out / ('best.pt' if phase == 'float' else 'qat.pt'))
+                    torch.save(
+                        dict(config=a.config, rep=(phase == 'float'), state=mean.state_dict(), result=row),
+                        a.out / ('best.pt' if phase == 'float' else 'qat.pt'),
+                    )
             if epoch % a.save_every == 0 or epoch == epochs:
-                torch.save(dict(
-                    phase=phase, epoch=epoch, step=step, best=best_val, config=a.config,
-                    rep=(phase == 'float'), state=net_m.state_dict(), mean=mean.state_dict(),
-                    opt=opt.state_dict(), sched=sched.state_dict(),
-                ), last_path)
+                torch.save(
+                    dict(
+                        phase=phase,
+                        epoch=epoch,
+                        step=step,
+                        best=best_val,
+                        config=a.config,
+                        rep=(phase == 'float'),
+                        state=net_m.state_dict(),
+                        mean=mean.state_dict(),
+                        opt=opt.state_dict(),
+                        sched=sched.state_dict(),
+                    ),
+                    last_path,
+                )
             print(json.dumps({k: round(v, 4) if isinstance(v, float) else v for k, v in row.items()}), flush=True)
             log.write(json.dumps(row) + '\n')
             log.flush()
@@ -808,8 +839,11 @@ def main():
             best_q = best_float
 
     result = dict(
-        config=a.config, macs=round(macs, 3), est_smlad_ms=round(est_ms, 2),
-        best_float=best_float, best_qat=best_q,
+        config=a.config,
+        macs=round(macs, 3),
+        est_smlad_ms=round(est_ms, 2),
+        best_float=best_float,
+        best_qat=best_q,
         args={k: str(v) for k, v in vars(a).items()},
     )
     (a.out / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')

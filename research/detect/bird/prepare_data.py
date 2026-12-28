@@ -16,6 +16,7 @@ Negative sources (strictly excluding birds):
   - COCO val2017 (excludes any image with category_id == 16 'bird')
   - VOC2012 (excludes any image whose XML contains <name>bird</name>)
 """
+
 import argparse
 import gc
 import hashlib
@@ -137,16 +138,18 @@ def parse_bird_dataset(root: Path, src_id: int, head_parts: set, left_eye_id: in
         if bw < 2.0 or bh < 2.0:
             continue
         pl = part_locs.get(img_id, {})
-        records.append(dict(
-            path=path,
-            src=src_id,
-            is_train=bool(splits[img_id] == 1),
-            bbox=(bx, by, bw, bh),
-            parts=pl,
-            head_parts=head_parts,
-            left_eye_id=left_eye_id,
-            right_eye_id=right_eye_id,
-        ))
+        records.append(
+            dict(
+                path=path,
+                src=src_id,
+                is_train=bool(splits[img_id] == 1),
+                bbox=(bx, by, bw, bh),
+                parts=pl,
+                head_parts=head_parts,
+                left_eye_id=left_eye_id,
+                right_eye_id=right_eye_id,
+            )
+        )
     return records
 
 
@@ -288,18 +291,18 @@ def popcount64_matches(hashes: np.ndarray, ref_hashes: np.ndarray, max_hamming: 
     lut = np.array([bin(i).count('1') for i in range(256)], dtype=np.uint8)
     ref_b = ref_hashes.view(np.uint8).reshape(-1, 8)
     for i in range(0, len(hashes), 512):
-        chunk = hashes[i:i + 512]
+        chunk = hashes[i : i + 512]
         # Compare in blocks of ref_hashes to bound memory
         c_b = chunk.view(np.uint8).reshape(-1, 8)
         hit = np.zeros(len(chunk), dtype=bool)
         for j in range(0, len(ref_b), 2048):
-            r_b = ref_b[j:j + 2048]
+            r_b = ref_b[j : j + 2048]
             xor_b = np.bitwise_xor(c_b[:, None, :], r_b[None, :, :])
             dist = lut[xor_b].sum(axis=2)
             hit |= (dist <= max_hamming).any(axis=1)
             if hit.all():
                 break
-        dup[i:i + 512] = hit
+        dup[i : i + 512] = hit
     return dup
 
 
@@ -332,7 +335,7 @@ def check_eyes_inside(items: list):
         bx, by, bw, bh = it['box']
         tol = 0.08 * max(bw, bh) + 2.0
         e = it['eye']
-        for (ex, ey, ev) in ((e[0], e[1], e[2]), (e[3], e[4], e[5])):
+        for ex, ey, ev in ((e[0], e[1], e[2]), (e[3], e[4], e[5])):
             if ev > 0.5:
                 total += 1
                 if (bx - tol <= ex <= bx + bw + tol) and (by - tol <= ey <= by + bh + tol):
@@ -381,8 +384,9 @@ def main():
             return None
         sx, sy = nw / float(max(ow, 1)), nh / float(max(oh, 1))
         box, head, eye = build_head_and_eyes(rec, sx, sy, nw, nh)
-        return dict(arr=arr, src=rec['src'], is_train=rec['is_train'],
-                    box=box, head=head, eye=eye, md5=md5, dhash=dhash)
+        return dict(
+            arr=arr, src=rec['src'], is_train=rec['is_train'], box=box, head=head, eye=eye, md5=md5, dhash=dhash
+        )
 
     print(f'Loading & resizing {len(pos_records)} bird images (longest={a.longest}) ...', flush=True)
     with ThreadPoolExecutor(a.threads) as pool:
@@ -417,10 +421,7 @@ def main():
     ins_all, tot_all, pct_all = check_eyes_inside(all_pos)
     print(f'Eye-inside-body check: {ins_all}/{tot_all} ({pct_all:.2%})', flush=True)
     n_pos_train, n_pos_val, n_pos_test = len(train_items), len(val_items), len(test_items)
-    pos_by_src = {
-        SRC_NAMES[s]: sum(1 for it in all_pos if it['src'] == s)
-        for s in (SRC_CUB, SRC_NABIRDS)
-    }
+    pos_by_src = {SRC_NAMES[s]: sum(1 for it in all_pos if it['src'] == s) for s in (SRC_CUB, SRC_NABIRDS)}
 
     write_memmap_split('pos_train', train_items, True, a.cache_dir)
     write_memmap_split('pos_val', val_items, True, a.cache_dir)

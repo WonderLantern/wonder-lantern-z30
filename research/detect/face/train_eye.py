@@ -10,6 +10,7 @@ Note: RetinaFace five-point landmarks (data/cache/eyes-train.npz) are licensed f
 non-commercial research only. Uses the exact same DEV=1280 train/dev split (seed=2026)
 as data.py so evaluation never leaks.
 """
+
 import argparse
 import copy
 import json
@@ -73,10 +74,9 @@ def crop_eye_sample(img, box, eye, context=CONTEXT, train=True, force_turn=None)
         ry = min(int(round((cy1 - y0) / side * SIDE)), SIDE)
         if rx > lx and ry > ly:
             ix0, iy0 = int(cx0), int(cy0)
-            part = Image.fromarray(np.asarray(img[iy0:int(np.ceil(cy1)), ix0:int(np.ceil(cx1))]))
+            part = Image.fromarray(np.asarray(img[iy0 : int(np.ceil(cy1)), ix0 : int(np.ceil(cx1))]))
             canvas[ly:ry, lx:rx] = np.asarray(
-                part.resize((rx - lx, ry - ly), Image.Resampling.BILINEAR,
-                            (cx0 - ix0, cy0 - iy0, cx1 - ix0, cy1 - iy0))
+                part.resize((rx - lx, ry - ly), Image.Resampling.BILINEAR, (cx0 - ix0, cy0 - iy0, cx1 - ix0, cy1 - iy0))
             )
 
     # Normalized coords relative to crop center in [-0.5, 0.5] (inside crop)
@@ -131,8 +131,8 @@ class EyeDataset:
                 continue
             s0 = int(starts[img_i])
             n_b = int(self.index[img_i, 3])
-            b_sub = boxes[s0:s0 + n_b]
-            e_sub = ez[s0:s0 + n_b]
+            b_sub = boxes[s0 : s0 + n_b]
+            e_sub = ez[s0 : s0 + n_b]
             side = np.sqrt(np.maximum(b_sub[:, 2] * b_sub[:, 3], 0.0))
             ok = (b_sub[:, 4] == 0) & (e_sub[:, 4] >= 0) & (side >= MIN_EYE_FACE)
             for k in np.flatnonzero(ok):
@@ -151,14 +151,13 @@ class EyeDataset:
     def __getitem__(self, i):
         img_i, box_i = self.items[i]
         at, h, w, _ = self.index[img_i]
-        img = self.pixels[at:at + h * w].reshape(h, w)
-        return crop_eye_sample(img, self.boxes[box_i], self.eyes[box_i],
-                               self.context, self.train, self.force_turn)
+        img = self.pixels[at : at + h * w].reshape(h, w)
+        return crop_eye_sample(img, self.boxes[box_i], self.eyes[box_i], self.context, self.train, self.force_turn)
 
 
 def eye_batches(ds, size, shuffle=False, threads=8):
     order = np.random.default_rng().permutation(len(ds)) if shuffle else np.arange(len(ds))
-    groups = [order[i:i + size] for i in range(0, len(order), size)]
+    groups = [order[i : i + size] for i in range(0, len(order), size)]
     if shuffle and len(groups[-1]) < size:
         groups.pop()
 
@@ -183,7 +182,9 @@ def eye_loss(pred, tgt):
     loc = ((d1 * w * v1).sum() + (d2 * w * v2).sum()) / ((w * v1).sum() + (w * v2).sum()).clamp(min=1.0)
     vt1 = torch.where(tgt[:, 4] == 0, v1, 0.5 * v1)
     vt2 = torch.where(tgt[:, 4] == 0, v2, 0.5 * v2)
-    vis = (F.binary_cross_entropy_with_logits(pred[:, 4], vt1) + F.binary_cross_entropy_with_logits(pred[:, 5], vt2)) * 0.1
+    vis = (
+        F.binary_cross_entropy_with_logits(pred[:, 4], vt1) + F.binary_cross_entropy_with_logits(pred[:, 5], vt2)
+    ) * 0.1
     return loc + vis
 
 
@@ -213,7 +214,9 @@ def evaluate_eye(model, ds, device, context=CONTEXT):
         if not mask.any():
             return dict(med=0.0, w5=0.0, w10=0.0, n=0)
         e = np.concatenate([e1[mask], e2[mask]])
-        return dict(med=float(np.median(e)), w5=float((e <= 5.0).mean()), w10=float((e <= 10.0).mean()), n=int(mask.sum()))
+        return dict(
+            med=float(np.median(e)), w5=float((e <= 5.0).mean()), w10=float((e <= 10.0).mean()), n=int(mask.sum())
+        )
 
     res = dict(clear=stats(clear), hard=stats(hard))
     for lo, hi in ((20, 40), (40, 80), (80, 999)):
@@ -247,8 +250,11 @@ def main():
 
     model = nv.EyeNet(a.config, rep=True).to(device)
     macs, est_ms = model.cost()
-    print(f'EyeNet {a.config}: {macs:.2f} M MACs, ~{est_ms:.1f} ms SMLAD, '
-          f'{len(train_ds)} train / {len(dev_ds)} dev crops, device={device}', flush=True)
+    print(
+        f'EyeNet {a.config}: {macs:.2f} M MACs, ~{est_ms:.1f} ms SMLAD, '
+        f'{len(train_ds)} train / {len(dev_ds)} dev crops, device={device}',
+        flush=True,
+    )
 
     log_path = a.out / 'log.jsonl'
     last_path = a.out / 'last.pt'
@@ -311,19 +317,42 @@ def main():
             if epoch % 4 == 0 or epoch in (1, epochs) or is_quant:
                 ev = evaluate_eye(mean, dev_ds, device, a.context)
                 med = ev['clear']['med']
-                row.update(clear_med=round(med, 2), clear_w5=round(ev['clear']['w5'], 4),
-                           clear_w10=round(ev['clear']['w10'], 4), hard_med=round(ev['hard']['med'], 2))
+                row.update(
+                    clear_med=round(med, 2),
+                    clear_w5=round(ev['clear']['w5'], 4),
+                    clear_w10=round(ev['clear']['w10'], 4),
+                    hard_med=round(ev['hard']['med'], 2),
+                )
                 if med < best_med:
                     best_med = med
                     kept = copy.deepcopy(mean)
-                    torch.save(dict(config=a.config, context=a.context, rep=(phase == 'float'),
-                                    state=mean.state_dict(), result=ev),
-                               a.out / ('best.pt' if phase == 'float' else 'qat.pt'))
+                    torch.save(
+                        dict(
+                            config=a.config,
+                            context=a.context,
+                            rep=(phase == 'float'),
+                            state=mean.state_dict(),
+                            result=ev,
+                        ),
+                        a.out / ('best.pt' if phase == 'float' else 'qat.pt'),
+                    )
             if epoch % a.save_every == 0 or epoch == epochs:
-                torch.save(dict(phase=phase, epoch=epoch, step=step, best=best_med, config=a.config,
-                                context=a.context, rep=(phase == 'float'),
-                                state=net_m.state_dict(), mean=mean.state_dict(),
-                                opt=opt.state_dict(), sched=sched.state_dict()), last_path)
+                torch.save(
+                    dict(
+                        phase=phase,
+                        epoch=epoch,
+                        step=step,
+                        best=best_med,
+                        config=a.config,
+                        context=a.context,
+                        rep=(phase == 'float'),
+                        state=net_m.state_dict(),
+                        mean=mean.state_dict(),
+                        opt=opt.state_dict(),
+                        sched=sched.state_dict(),
+                    ),
+                    last_path,
+                )
             print(json.dumps(row), flush=True)
             log.write(json.dumps(row) + '\n')
             log.flush()
@@ -331,7 +360,9 @@ def main():
 
     ckpt = torch.load(last_path, map_location=device, weights_only=False) if (a.resume and last_path.exists()) else None
     if ckpt is not None and ckpt.get('phase') == 'quantized':
-        best_float = float(torch.load(a.out / 'best.pt', map_location='cpu', weights_only=True)['result']['clear']['med'])
+        best_float = float(
+            torch.load(a.out / 'best.pt', map_location='cpu', weights_only=True)['result']['clear']['med']
+        )
         model.fuse()
         final, best_q = run_phase('quantized', model, a.qat_epochs, a.lr * 0.05, 0.998, 50, ckpt)
     else:
@@ -342,8 +373,14 @@ def main():
             kept.requires_grad_(True)
             final, best_q = run_phase('quantized', kept, a.qat_epochs, a.lr * 0.05, 0.998, 50, None)
 
-    result = dict(config=a.config, context=a.context, macs=round(macs, 3), est_smlad_ms=round(est_ms, 2),
-                  best_float_clear_med=round(best_float, 3), best_qat_clear_med=round(best_q, 3))
+    result = dict(
+        config=a.config,
+        context=a.context,
+        macs=round(macs, 3),
+        est_smlad_ms=round(est_ms, 2),
+        best_float_clear_med=round(best_float, 3),
+        best_qat_clear_med=round(best_q, 3),
+    )
     (a.out / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(f'Done EyeNet: float clear median err {best_float:.2f}%, QAT clear median err {best_q:.2f}%', flush=True)
 

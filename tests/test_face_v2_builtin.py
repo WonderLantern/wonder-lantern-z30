@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Tests for unified built-in FaceNetV2 + EyeNet (face-v2) & BirdNet + BirdEyeNet (bird-v1)."""
+
 import json
 import struct
 import sys
@@ -20,10 +21,15 @@ try:
     import numpy as np
     from unicorn import UC_ARCH_ARM, UC_MODE_THUMB, Uc, UC_HOOK_CODE
     from unicorn.arm_const import (
-        UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
-        UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP,
+        UC_ARM_REG_LR,
+        UC_ARM_REG_PC,
+        UC_ARM_REG_R0,
+        UC_ARM_REG_R1,
+        UC_ARM_REG_R2,
+        UC_ARM_REG_R3,
+        UC_ARM_REG_SP,
     )
-except ImportError:                                   # pragma: no cover
+except ImportError:  # pragma: no cover
     np = Uc = None
 
 
@@ -55,6 +61,7 @@ class FaceV2BuiltinBuildTest(unittest.TestCase):
     def setUpClass(cls):
         from z30_extensions import card
         from z30_extensions.container import extract_eg
+
         cls.eg = extract_eg(SOURCE.read_bytes())
         cls.resident = card.build_resident(cls.eg)
 
@@ -63,11 +70,14 @@ class FaceV2BuiltinBuildTest(unittest.TestCase):
         from z30_extensions.features.modules.face_hook import FACE_CELL
 
         patch, report = card.build_card(
-            self.eg, ['full', 'face-v2'], self.resident,
-            menu_tab=True, ready_banner=True,
+            self.eg,
+            ['full', 'face-v2'],
+            self.resident,
+            menu_tab=True,
+            ready_banner=True,
         )
-        self.assertEqual(self.resident.identity, 0x6926a9df)
-        self.assertEqual(patch.resident_id, 0x6926a9df)
+        self.assertEqual(self.resident.identity, 0x6926A9DF)
+        self.assertEqual(patch.resident_id, 0x6926A9DF)
         blob = card.pack(patch)
         self.assertGreater(len(blob), 1_000_000)
 
@@ -93,11 +103,14 @@ class FaceV2BuiltinBuildTest(unittest.TestCase):
         from z30_extensions.features.modules.face_hook import FACE_CELL
 
         patch, report = card.build_card(
-            self.eg, ['full', 'face-v2', 'bird-v1'], self.resident,
-            menu_tab=True, ready_banner=True,
+            self.eg,
+            ['full', 'face-v2', 'bird-v1'],
+            self.resident,
+            menu_tab=True,
+            ready_banner=True,
         )
-        self.assertEqual(self.resident.identity, 0x6926a9df)
-        self.assertEqual(patch.resident_id, 0x6926a9df)
+        self.assertEqual(self.resident.identity, 0x6926A9DF)
+        self.assertEqual(patch.resident_id, 0x6926A9DF)
         restore_lines = card._restore_check(self.eg, self.resident, patch, (), True)
         self.assertTrue(restore_lines)
 
@@ -113,12 +126,15 @@ class FaceV2BuiltinBuildTest(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    np is not None and Uc is not None and SOURCE.exists()
+    np is not None
+    and Uc is not None
+    and SOURCE.exists()
     and (RUNS / 'v2_9m' / 'face.qnn').exists()
     and (RUNS / 'eye_e16' / 'eye.qnn').exists()
     and (BIRD_RUNS / 'b7m' / 'bird.qnn').exists()
     and (BIRD_RUNS / 'be24' / 'bird_eye.qnn').exists()
-    and RAW1.exists() and (INJECT1 / 'pictures.npy').exists(),
+    and RAW1.exists()
+    and (INJECT1 / 'pictures.npy').exists(),
     'needs numpy, unicorn, Z_30_0120.bin, inject1, and exported v2_9m/eye_e16/b7m/be24 weights',
 )
 class FaceV2BuiltinUnicornTest(unittest.TestCase):
@@ -259,9 +275,9 @@ class FaceV2BuiltinUnicornTest(unittest.TestCase):
             n_raw_c = len(raw_cands) // 8
             uc.mem_write(space_addr + 0x1B8, struct.pack('<I', n_raw_c))
             uc.mem_write((space_addr + 0x2CF) & ~0xFF, raw_cands)
-        uc.mem_write(cfg_addr, struct.pack(
-            '<9I', cell_addr, stub_face_choice | 1, *f_addrs, stub_bird_choice | 1, *b_addrs
-        ))
+        uc.mem_write(
+            cfg_addr, struct.pack('<9I', cell_addr, stub_face_choice | 1, *f_addrs, stub_bird_choice | 1, *b_addrs)
+        )
         uc.mem_write(cell_addr, bytes(4))
         ok = call(code_addr, cfg_addr)
         self.assertEqual(ok, 1)
@@ -274,21 +290,24 @@ class FaceV2BuiltinUnicornTest(unittest.TestCase):
         sys.path[:0] = [str(FACE), str(FACE.parent)]
         try:
             import inject_test as it
+
             raw_np = np.load(RAW1)['raw']
             pics = np.load(INJECT1 / 'pictures.npy', mmap_mode='r')
             truth = json.loads((INJECT1 / 'truth.json').read_text())
             results = [[it.parse(r.tobytes()) for r in frames] for frames in raw_np]
             _, truths, _, stocks, kept = it.prepare(pics, truth, results)
-            idx = 100 if len(kept) > 100 and len(stocks[100]) == 0 and len(truths[100]) >= 1 else next(
-                i for i, (s, tr) in enumerate(zip(stocks, truths)) if len(s) == 0 and len(tr) >= 1
+            idx = (
+                100
+                if len(kept) > 100 and len(stocks[100]) == 0 and len(truths[100]) >= 1
+                else next(i for i, (s, tr) in enumerate(zip(stocks, truths)) if len(s) == 0 and len(tr) >= 1)
             )
             idx = kept[idx]
             pic = pics[idx].tobytes()
             raw_bytes = raw_np[idx, -1].tobytes()
-            shape, = struct.unpack_from('<I', raw_bytes, 16)
+            (shape,) = struct.unpack_from('<I', raw_bytes, 16)
             w_det, h_det = shape & 0xFFFF, shape >> 16
             ok_raw, n_raw = struct.unpack_from('<2I', raw_bytes, 192)
-            raw_cands = raw_bytes[192 + 32:192 + 32 + 8 * n_raw] if ok_raw == 1 else b''
+            raw_cands = raw_bytes[192 + 32 : 192 + 32 + 8 * n_raw] if ok_raw == 1 else b''
             return pic, w_det, h_det, raw_cands
         finally:
             for p in (str(FACE), str(FACE.parent)):
@@ -297,9 +316,7 @@ class FaceV2BuiltinUnicornTest(unittest.TestCase):
 
     def test_unicorn_face_and_bird_modes(self):
         pic, w_det, h_det, raw_cands = self._load_face_frame()
-        uc, mb_addr, block_addr, ctx_addr, state, call, run_task_once = self._setup_uc(
-            pic, w_det, h_det, raw_cands
-        )
+        uc, mb_addr, block_addr, ctx_addr, state, call, run_task_once = self._setup_uc(pic, w_det, h_det, raw_cands)
 
         # 1. Both OFF: stock 0x9100 and 0x92C0 untouched.
         state['face_val'] = 0

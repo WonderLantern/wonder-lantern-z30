@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn verification of FaceNetV2 (QNN2 3-head 12-ch) + EyeNet (eye_e16) in face_fuse."""
+
 import json
 import struct
 import sys
@@ -14,7 +15,7 @@ from tests import test_face_fuse as ff
 try:
     import numpy as np
     import torch
-except ImportError:                                   # pragma: no cover
+except ImportError:  # pragma: no cover
     np = torch = None
 
 ROOT, FACE = base.ROOT, inject.FACE
@@ -24,7 +25,10 @@ EYE_QNN = FACE / 'runs' / 'eye_e16' / 'eye.qnn'
 
 
 @unittest.skipUnless(
-    torch and base.Uc and base.SOURCE.exists() and base.shutil.which('arm-none-eabi-gcc')
+    torch
+    and base.Uc
+    and base.SOURCE.exists()
+    and base.shutil.which('arm-none-eabi-gcc')
     and (ROOT / 'build' / 'expeed6' / 'eg.bin').exists()
     and (FACE / 'runs' / 'v2_5m' / 'face.qnn').exists()
     and (FACE / 'runs' / 'v2_9m' / 'face.qnn').exists()
@@ -34,13 +38,16 @@ EYE_QNN = FACE / 'runs' / 'eye_e16' / 'eye.qnn'
 class FaceFuseV2Test(unittest.TestCase):
     boot, work, look, words, listed = (getattr(ff.FaceFuseTest, k) for k in ('boot', 'work', 'look', 'words', 'listed'))
     ready, store, trace, call = (getattr(ff.FaceFuseTest, k) for k in ('ready', 'store', 'trace', 'call'))
-    send, reply, publish, run_at, frame = (getattr(ff.FaceFuseTest, k) for k in ('send', 'reply', 'publish', 'run_at', 'frame'))
+    send, reply, publish, run_at, frame = (
+        getattr(ff.FaceFuseTest, k) for k in ('send', 'reply', 'publish', 'run_at', 'frame')
+    )
     block = staticmethod(ff.FaceFuseTest.block)
 
     @classmethod
     def setUpClass(cls):
         from z30_extensions import card
         from z30_extensions.container import extract_eg
+
         cls.eg = extract_eg(base.SOURCE.read_bytes())
         cls.resident = card.build_resident(cls.eg)
         cls.functions = {k: int(v, 16) for k, v in cls.resident.report['features']['card_loader']['functions'].items()}
@@ -49,12 +56,14 @@ class FaceFuseV2Test(unittest.TestCase):
         import export_v2
         import fusion
         import inject_test
+
         cls.ev2, cls.fu, cls.it = export_v2, fusion, inject_test
         cls.tables = fusion.cd.Tables()
 
     def install_v2(self, run_name, add=True, with_chooser=True, with_eye=True):
         from z30_extensions import card
         from z30_extensions.features.research import dsp_inject
+
         d = FACE / 'runs' / run_name
         model = [(d / 'face.qnn').read_bytes(), (d / 'fusion.bin').read_bytes()]
         if with_chooser:
@@ -86,9 +95,13 @@ class FaceFuseV2Test(unittest.TestCase):
         stock_int = [tuple(int(round(v)) for v in f[:4]) for f in results[idx][-1]['items']]
         raw_bytes = raw_np[idx, -1].tobytes()
         ok, n_raw = struct.unpack_from('<2I', raw_bytes, self.fu.cd.LISTED)
-        raw_cands = list(struct.iter_unpack('<2I', raw_bytes[self.fu.cd.LISTED + self.fu.cd.HEAD:][:8 * n_raw])) if ok == 1 else []
+        raw_cands = (
+            list(struct.iter_unpack('<2I', raw_bytes[self.fu.cd.LISTED + self.fu.cd.HEAD :][: 8 * n_raw]))
+            if ok == 1
+            else []
+        )
         # Match the test picture's exact detector window
-        shape, = struct.unpack_from('<I', raw_bytes, 16)
+        (shape,) = struct.unpack_from('<I', raw_bytes, 16)
         self.block(cam, (shape & 0xFFFF, shape >> 16))
 
         # Put test picture via the exact host flow (inject_test.run)
@@ -134,9 +147,12 @@ class FaceFuseV2Test(unittest.TestCase):
 
         # Check whether fill_eyes wrote valid eyes into entry when stock had none
         eye_filled = any(e[22] != 0 or e[27] != 0 for e in entries_after)
-        print(f'  [{run_name}] OK bit-exact! hash={rec["hash"]:#010x} boxes={len(rec["box"])} '
-              f'places={len(rec["place"])} stock_faces={len(stock_int)} added={rec["added"]} '
-              f'eye_filled={eye_filled} rec_eyes={rec["eyes"]}', flush=True)
+        print(
+            f'  [{run_name}] OK bit-exact! hash={rec["hash"]:#010x} boxes={len(rec["box"])} '
+            f'places={len(rec["place"])} stock_faces={len(stock_int)} added={rec["added"]} '
+            f'eye_filled={eye_filled} rec_eyes={rec["eyes"]}',
+            flush=True,
+        )
 
     def test_v2_5m_with_eye_e16_bit_exact(self):
         self._verify_model('v2_5m')

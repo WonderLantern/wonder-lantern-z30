@@ -10,6 +10,7 @@ frozen PyTorch module so distillation runs on the GPU at native 384 x 256 resolu
 with zero CPU/ONNXRuntime overhead. Self-tests exact parity with onnxruntime on
 640 x 640 and benchmarks recall & throughput at native 384 x 256 on inject2.
 """
+
 import struct
 import time
 from pathlib import Path
@@ -44,14 +45,14 @@ def _parse_msg(buf):
         if wt == 0:
             val, i = _read_varint(buf, i)
         elif wt == 1:
-            val = buf[i:i + 8]
+            val = buf[i : i + 8]
             i += 8
         elif wt == 2:
             length, i = _read_varint(buf, i)
-            val = buf[i:i + length]
+            val = buf[i : i + length]
             i += length
         elif wt == 5:
-            val = buf[i:i + 4]
+            val = buf[i : i + 4]
             i += 4
         else:
             raise ValueError(f'Unsupported protobuf wire type {wt}')
@@ -145,8 +146,16 @@ def _make_conv(convs, name):
     pads = tuple(int(v) for v in attrs.get('pads', (0, 0, 0, 0)))
     assert pads[0] == pads[2] and pads[1] == pads[3], f'Asymmetric pad in {name}: {pads}'
     dil = tuple(int(v) for v in attrs.get('dilations', (1, 1)))
-    layer = nn.Conv2d(ic_g * group, oc, (kh, kw), stride=stride, padding=(pads[0], pads[1]),
-                      dilation=dil, groups=group, bias=b is not None)
+    layer = nn.Conv2d(
+        ic_g * group,
+        oc,
+        (kh, kw),
+        stride=stride,
+        padding=(pads[0], pads[1]),
+        dilation=dil,
+        groups=group,
+        bias=b is not None,
+    )
     with torch.no_grad():
         layer.weight.copy_(torch.from_numpy(w))
         if b is not None:
@@ -295,6 +304,7 @@ def _selftest():
     import json
     import sys
     import onnxruntime as ort
+
     sys.path[:0] = [str(HERE), str(HERE.parent)]
     import fusion as fu
     import inject_test as it
@@ -352,17 +362,27 @@ def _selftest():
         images, truths, areas, stock, kept = it.prepare(pictures, truth, results)
         dets = []
         for i in range(0, len(images), 64):
-            batch = torch.from_numpy(np.stack(images[i:i + 64])).to(device).float()
+            batch = torch.from_numpy(np.stack(images[i : i + 64])).to(device).float()
             for d in model.detect(batch, floor=0.1, nms=0.45, keep=50):
-                dets.append([(float((x1 + x2) * 0.5), float((y1 + y2) * 0.5),
-                              float(np.sqrt(max((x2 - x1) * (y2 - y1), 1.0))), float(sc))
-                             for x1, y1, x2, y2, sc in d[:, :5]])
+                dets.append(
+                    [
+                        (
+                            float((x1 + x2) * 0.5),
+                            float((y1 + y2) * 0.5),
+                            float(np.sqrt(max((x2 - x1) * (y2 - y1), 1.0))),
+                            float(sc),
+                        )
+                        for x1, y1, x2, y2, sc in d[:, :5]
+                    ]
+                )
         rows = st.tally(dets, truths)[0]
         for ft in (19, 32):
             thr = st.level_for(rows, ft)
             f, got, of, parts = st.numbers(rows, thr)
-            print(f'Native 384x256 YuNet @{f} false (thr={thr:.3f}): {got / of:.1%}  '
-                  + '/'.join(f'{a / max(b, 1):.0%}' for a, b in parts))
+            print(
+                f'Native 384x256 YuNet @{f} false (thr={thr:.3f}): {got / of:.1%}  '
+                + '/'.join(f'{a / max(b, 1):.0%}' for a, b in parts)
+            )
 
 
 if __name__ == '__main__':

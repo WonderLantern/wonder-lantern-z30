@@ -13,6 +13,7 @@ Training mix:
 Outputs 8 channels:
   [eye_x, eye_y, eye_vis, head_dx, head_dy, head_log_s, is_bird_logit, unused]
 """
+
 import argparse
 import copy
 import json
@@ -60,10 +61,9 @@ def _extract_square(img, cx, cy, side, fill):
         ry = min(int(round((cy1 - y0) / side * SIDE)), SIDE)
         if rx > lx and ry > ly:
             ix0, iy0 = int(cx0), int(cy0)
-            part = Image.fromarray(np.asarray(img[iy0:int(np.ceil(cy1)), ix0:int(np.ceil(cx1))]))
+            part = Image.fromarray(np.asarray(img[iy0 : int(np.ceil(cy1)), ix0 : int(np.ceil(cx1))]))
             canvas[ly:ry, lx:rx] = np.asarray(
-                part.resize((rx - lx, ry - ly), Image.Resampling.BILINEAR,
-                            (cx0 - ix0, cy0 - iy0, cx1 - ix0, cy1 - iy0))
+                part.resize((rx - lx, ry - ly), Image.Resampling.BILINEAR, (cx0 - ix0, cy0 - iy0, cx1 - ix0, cy1 - iy0))
             )
     return canvas
 
@@ -170,7 +170,7 @@ class BirdEyeDataset:
         if not train:
             ok = ok[(self.eyes[ok, 2] > 0.5) | (self.eyes[ok, 5] > 0.5)]
         if limit is not None:
-            ok = ok[:min(limit, len(ok))]
+            ok = ok[: min(limit, len(ok))]
         self.pick = ok
 
         neg_name = 'neg_train' if train else 'neg_val'
@@ -188,7 +188,7 @@ class BirdEyeDataset:
     def __getitem__(self, i):
         idx = int(self.pick[i])
         at, h, w, _ = self.index[idx]
-        img = self.pix[at:at + h * w].reshape(h, w)
+        img = self.pix[at : at + h * w].reshape(h, w)
         if not self.train:
             crop, tgt = crop_head_sample(img, self.heads[idx], self.eyes[idx], self.context, train=False)
             return crop, tgt, float(self.heads[idx, 2])
@@ -197,7 +197,7 @@ class BirdEyeDataset:
         if r < 0.15 and len(self.neg_idx) > 0:
             j = int(rng.integers(len(self.neg_idx)))
             nat, nh, nw, _ = self.neg_idx[j]
-            nimg = self.neg_pix[nat:nat + nh * nw].reshape(nh, nw)
+            nimg = self.neg_pix[nat : nat + nh * nw].reshape(nh, nw)
             crop, tgt = crop_bg_neg(nimg, rng)
             return crop, tgt, 0.0
         if r < 0.30:
@@ -210,7 +210,7 @@ class BirdEyeDataset:
 
 def beye_batches(ds, size, shuffle=False, threads=8):
     order = np.random.default_rng().permutation(len(ds)) if shuffle else np.arange(len(ds))
-    groups = [order[i:i + size] for i in range(0, len(order), size)]
+    groups = [order[i : i + size] for i in range(0, len(order), size)]
     if shuffle and len(groups[-1]) < size:
         groups.pop()
 
@@ -316,8 +316,11 @@ def main():
 
     model = nb.BirdEyeNet(a.config, rep=True).to(device)
     macs, est_ms = model.cost()
-    print(f'BirdEyeNet {a.config}: {macs:.2f} M MACs, ~{est_ms:.1f} ms SMLAD, '
-          f'{len(train_ds)} train / {len(val_ds)} val crops, device={device}', flush=True)
+    print(
+        f'BirdEyeNet {a.config}: {macs:.2f} M MACs, ~{est_ms:.1f} ms SMLAD, '
+        f'{len(train_ds)} train / {len(val_ds)} val crops, device={device}',
+        flush=True,
+    )
 
     log_path = a.out / 'log.jsonl'
     last_path = a.out / 'last.pt'
@@ -380,18 +383,39 @@ def main():
             if epoch % 4 == 0 or epoch in (1, epochs) or is_quant:
                 ev = evaluate_bird_eye(mean, val_ds, device, a.context)
                 med = ev['med']
-                row.update(med=round(med, 2), w5=round(ev['w5'], 4), w10=round(ev['w10'], 4), bird_tpr=round(ev['bird_tpr'], 4))
+                row.update(
+                    med=round(med, 2), w5=round(ev['w5'], 4), w10=round(ev['w10'], 4), bird_tpr=round(ev['bird_tpr'], 4)
+                )
                 if med < best_med:
                     best_med = med
                     kept = copy.deepcopy(mean)
-                    torch.save(dict(config=a.config, context=a.context, rep=(phase == 'float'),
-                                    state=mean.state_dict(), result=ev),
-                               a.out / ('best.pt' if phase == 'float' else 'qat.pt'))
+                    torch.save(
+                        dict(
+                            config=a.config,
+                            context=a.context,
+                            rep=(phase == 'float'),
+                            state=mean.state_dict(),
+                            result=ev,
+                        ),
+                        a.out / ('best.pt' if phase == 'float' else 'qat.pt'),
+                    )
             if epoch % a.save_every == 0 or epoch == epochs:
-                torch.save(dict(phase=phase, epoch=epoch, step=step, best=best_med, config=a.config,
-                                context=a.context, rep=(phase == 'float'),
-                                state=net_m.state_dict(), mean=mean.state_dict(),
-                                opt=opt.state_dict(), sched=sched.state_dict()), last_path)
+                torch.save(
+                    dict(
+                        phase=phase,
+                        epoch=epoch,
+                        step=step,
+                        best=best_med,
+                        config=a.config,
+                        context=a.context,
+                        rep=(phase == 'float'),
+                        state=net_m.state_dict(),
+                        mean=mean.state_dict(),
+                        opt=opt.state_dict(),
+                        sched=sched.state_dict(),
+                    ),
+                    last_path,
+                )
             print(json.dumps(row), flush=True)
             log.write(json.dumps(row) + '\n')
             log.flush()
@@ -410,8 +434,14 @@ def main():
             kept.requires_grad_(True)
             final, best_q = run_phase('quantized', kept, a.qat_epochs, a.lr * 0.05, 0.998, 50, None)
 
-    result = dict(config=a.config, context=a.context, macs=round(macs, 3), est_smlad_ms=round(est_ms, 2),
-                  best_float_med=round(best_float, 3), best_qat_med=round(best_q, 3))
+    result = dict(
+        config=a.config,
+        context=a.context,
+        macs=round(macs, 3),
+        est_smlad_ms=round(est_ms, 2),
+        best_float_med=round(best_float, 3),
+        best_qat_med=round(best_q, 3),
+    )
     (a.out / 'result.json').write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
     print(f'Done BirdEyeNet: float med err {best_float:.2f}%, QAT med err {best_q:.2f}%', flush=True)
 

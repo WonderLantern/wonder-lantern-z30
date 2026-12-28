@@ -10,6 +10,7 @@ All v2 models run through exact uint8 integer simulation (`net_v2.int_forward`).
 NO leakage into inject2: all fusion weights, MLP regularization, chooser rules, and
 thresholds are fitted strictly on inject1, then evaluated frozen on inject2.
 """
+
 import argparse
 import json
 import sys
@@ -31,7 +32,7 @@ import net_v2 as nv  # noqa: E402
 import screen_test as st  # noqa: E402
 from data import Wider, batches  # noqa: E402
 from train import score_detections  # noqa: E402
-from train_eye import CONTEXT, EyeDataset, crop_eye_sample, load_eye  # noqa: E402
+from train_eye import CONTEXT, EyeDataset, load_eye  # noqa: E402
 from train_v2 import WiderV2, batches_v2, load_v2  # noqa: E402
 from yunet_teacher import YuNetTeacher  # noqa: E402
 
@@ -60,10 +61,10 @@ def enhanced_hardware(raw_bytes, tables):
     ok, n = cd.struct.unpack_from('<2I', raw_bytes, cd.LISTED)
     if ok != 1 or n > cd.MOST:
         return []
-    shape, = cd.struct.unpack_from('<I', raw_bytes, 16)
+    (shape,) = cd.struct.unpack_from('<I', raw_bytes, 16)
     w, h = shape & 0xFFFF, shape >> 16
     rows = []
-    for a, b in cd.struct.iter_unpack('<2I', raw_bytes[cd.LISTED + cd.HEAD:][:8 * n]):
+    for a, b in cd.struct.iter_unpack('<2I', raw_bytes[cd.LISTED + cd.HEAD :][: 8 * n]):
         score, kind, step, x, y = a & 0x3FFFFF, a >> 24 & 31, b & 63, b >> 12 & 1023, b >> 22
         if not 8 <= kind < cd.KINDS or step >= cd.SIZES:
             return []
@@ -76,8 +77,9 @@ def enhanced_hardware(raw_bytes, tables):
         low = limit[level - 1] if level else 0
         high = limit[level] if level < 10 else 2 * limit[9]
         part = min((score - low) / max(high - low, 1), 0.999) if score > low else 0.0
-        rows.append((32 + x + size * 0.5, (it.H - h) * 0.5 + y + size * 0.5,
-                     float(size + 2 * grow), level + part, kind))
+        rows.append(
+            (32 + x + size * 0.5, (it.H - h) * 0.5 + y + size * 0.5, float(size + 2 * grow), level + part, kind)
+        )
     rows.sort(key=lambda r: -r[3])
     used = [False] * len(rows)
     kept = []
@@ -137,8 +139,20 @@ def build_places_v2(stock, hw_enh, dets, metas, areas, ratios):
                 dist = np.hypot(r['cx'] - cx, r['cy'] - cy)
                 if dist < 0.5 * max(r['size'], size) and 0.5 < r['size'] / max(size, 1e-3) < 2.0:
                     return r
-            r = dict(cx=cx, cy=cy, size=size, stock=0, pts=0.0, ours=-6.0, level=-1.0,
-                     cluster=0.0, mean_lv=-1.0, kgrp=0.0, aspect=0.0, stride=-1.0)
+            r = dict(
+                cx=cx,
+                cy=cy,
+                size=size,
+                stock=0,
+                pts=0.0,
+                ours=-6.0,
+                level=-1.0,
+                cluster=0.0,
+                mean_lv=-1.0,
+                kgrp=0.0,
+                aspect=0.0,
+                stride=-1.0,
+            )
             rows.append(r)
             return r
 
@@ -174,11 +188,25 @@ def rows_to_xy(all_rows, truths, indices, cols):
     for n in indices:
         ranked = sorted(all_rows[n], key=lambda r: -(1e3 * r['stock'] + r['ours'] + r['level']))
         scores = [1e6 - i for i in range(len(ranked))]
-        kinds = [k for _, k in st.judge([(r['cx'], r['cy'], r['size'], s) for r, s in zip(ranked, scores)], truths[n], 1.0)[0]]
+        kinds = [
+            k
+            for _, k in st.judge([(r['cx'], r['cy'], r['size'], s) for r, s in zip(ranked, scores)], truths[n], 1.0)[0]
+        ]
         for r, k in zip(ranked, kinds):
             if k >= 0:
-                fv = [r['stock'], r['pts'], r['ours'], r['level'], np.log(max(r['size'], 1.0)),
-                      float(r['level'] >= 0), r['cluster'], r['mean_lv'], r['kgrp'], r['aspect'], r['stride']]
+                fv = [
+                    r['stock'],
+                    r['pts'],
+                    r['ours'],
+                    r['level'],
+                    np.log(max(r['size'], 1.0)),
+                    float(r['level'] >= 0),
+                    r['cluster'],
+                    r['mean_lv'],
+                    r['kgrp'],
+                    r['aspect'],
+                    r['stride'],
+                ]
                 xs.append([fv[c] for c in cols])
                 ys.append(float(k))
     return np.array(xs, np.float32), np.array(ys, np.float32)
@@ -187,8 +215,19 @@ def rows_to_xy(all_rows, truths, indices, cols):
 def feat_matrix(rows, cols):
     out = []
     for r in rows:
-        fv = [r['stock'], r['pts'], r['ours'], r['level'], np.log(max(r['size'], 1.0)),
-              float(r['level'] >= 0), r['cluster'], r['mean_lv'], r['kgrp'], r['aspect'], r['stride']]
+        fv = [
+            r['stock'],
+            r['pts'],
+            r['ours'],
+            r['level'],
+            np.log(max(r['size'], 1.0)),
+            float(r['level'] >= 0),
+            r['cluster'],
+            r['mean_lv'],
+            r['kgrp'],
+            r['aspect'],
+            r['stride'],
+        ]
         out.append([fv[c] for c in cols])
     return np.array(out, np.float32) if out else np.zeros((0, len(cols)), np.float32)
 
@@ -227,7 +266,9 @@ def print_line(name, tally_rows, thr, base_rows):
     faces = np.array([len(x[2]) for x in tally_rows])
     gain = (a[k, 1].sum(1) - b[k, 1].sum(1)) / np.maximum(faces[k].sum(1), 1)
     pstr = '/'.join(f'{x / max(y, 1):.0%}' for x, y in parts)
-    print(f'{name:46} {f:3} false  {got / max(of, 1):5.1%}  {pstr:13}  vs stock {np.percentile(gain, 2.5):+.1%}..{np.percentile(gain, 97.5):+.1%}')
+    print(
+        f'{name:46} {f:3} false  {got / max(of, 1):5.1%}  {pstr:13}  vs stock {np.percentile(gain, 2.5):+.1%}..{np.percentile(gain, 97.5):+.1%}'
+    )
 
 
 def eval_face_val(name, model, device):
@@ -239,9 +280,11 @@ def eval_face_val(name, model, device):
         truths += list(gts)
     r = score_detections(dets, truths)
     macs, ms = model.cost()
-    print(f'VAL  {name:12} {macs:5.2f}M ~{ms:4.1f}ms  AP50 {r["ap50"]:.4f}  '
-          f'R@0.1 {r["recall"]:.3f} ({r["recall_20"]:.3f}/{r["recall_40"]:.3f}/{r["recall_80"]:.3f})  '
-          f'R@0.02 {r["strict"]:.3f}')
+    print(
+        f'VAL  {name:12} {macs:5.2f}M ~{ms:4.1f}ms  AP50 {r["ap50"]:.4f}  '
+        f'R@0.1 {r["recall"]:.3f} ({r["recall_20"]:.3f}/{r["recall_40"]:.3f}/{r["recall_80"]:.3f})  '
+        f'R@0.02 {r["strict"]:.3f}'
+    )
 
 
 def eval_face_inject(name, model, device, set1, set2, chooser_path=None):
@@ -253,13 +296,24 @@ def eval_face_inject(name, model, device, set1, set2, chooser_path=None):
     d2, m2 = run_v2_int(model, im2, device)
 
     # Size ratios calibrated ONLY on inject1
-    ours1 = [[((x1 + x2) * 0.5, (y1 + y2) * 0.5, np.sqrt(max((x2 - x1) * (y2 - y1), 1.0)))
-              for x1, y1, x2, y2, sc in d[:, :5] if sc > 0.5] for d in d1]
+    ours1 = [
+        [
+            ((x1 + x2) * 0.5, (y1 + y2) * 0.5, np.sqrt(max((x2 - x1) * (y2 - y1), 1.0)))
+            for x1, y1, x2, y2, sc in d[:, :5]
+            if sc > 0.5
+        ]
+        for d in d1
+    ]
     ratios = (st.usual_ratio(s1, t1), st.usual_ratio(ours1, t1))
 
     # Standalone int8 on inject2
-    st_det2 = [[((x1 + x2) * 0.5, (y1 + y2) * 0.5, np.sqrt(max((x2 - x1) * (y2 - y1), 1.0)) / ratios[1], float(sc))
-                for x1, y1, x2, y2, sc in d[:, :5]] for d in d2]
+    st_det2 = [
+        [
+            ((x1 + x2) * 0.5, (y1 + y2) * 0.5, np.sqrt(max((x2 - x1) * (y2 - y1), 1.0)) / ratios[1], float(sc))
+            for x1, y1, x2, y2, sc in d[:, :5]
+        ]
+        for d in d2
+    ]
     base2 = st.tally(s2, t2)[0]
     base1 = st.tally(s1, t1)[0]
     false1 = st.numbers(base1, -np.inf)[0]
@@ -284,8 +338,9 @@ def eval_face_inject(name, model, device, set1, set2, chooser_path=None):
         for rows in places:
             xm = feat_matrix(rows, cols)
             sc = pred_fn(xm)
-            out.append([(r['cx'], r['cy'], r['size'], float(s) + (2000.0 if r['stock'] else 0.0))
-                        for r, s in zip(rows, sc)])
+            out.append(
+                [(r['cx'], r['cy'], r['size'], float(s) + (2000.0 if r['stock'] else 0.0)) for r, s in zip(rows, sc)]
+            )
         return out
 
     lin1 = st.tally(apply_add_only(p1, lin_fn, lin_cols), t1)[0]
@@ -305,8 +360,10 @@ def eval_face_inject(name, model, device, set1, set2, chooser_path=None):
             for idx in np.flatnonzero(fold == k):
                 xm = feat_matrix(p1[idx], enh_cols)
                 sc = fn_k(xm)
-                cv_rows[idx] = [(r['cx'], r['cy'], r['size'], float(s) + (2000.0 if r['stock'] else 0.0))
-                                for r, s in zip(p1[idx], sc)]
+                cv_rows[idx] = [
+                    (r['cx'], r['cy'], r['size'], float(s) + (2000.0 if r['stock'] else 0.0))
+                    for r, s in zip(p1[idx], sc)
+                ]
         tr = st.tally(cv_rows, t1)[0]
         rec = st.numbers(tr, st.level_for(tr, false1 + fu.EXTRA))[1]
         if rec > best_rec:
@@ -321,6 +378,7 @@ def eval_face_inject(name, model, device, set1, set2, chooser_path=None):
     # 3) Optional chooser ablation (r16f_1.8_2)
     if chooser_path and Path(chooser_path).exists():
         import refine as rf
+
         ch_model, ctx, _ = rf.load_refine(chooser_path, str(device))
 
         @torch.no_grad()
@@ -333,10 +391,20 @@ def eval_face_inject(name, model, device, set1, set2, chooser_path=None):
                 ask = sorted(small, key=lambda i: -sc[i])[:5]
                 ans = {}
                 if ask:
-                    boxes = torch.tensor([[rows[i]['cx'] - rows[i]['size'] * 0.5, rows[i]['cy'] - rows[i]['size'] * 0.5,
-                                           rows[i]['cx'] + rows[i]['size'] * 0.5, rows[i]['cy'] + rows[i]['size'] * 0.5]
-                                          for i in ask], dtype=torch.float32, device=device)
-                    fr = torch.from_numpy(images[n:n + 1]).to(device).float()
+                    boxes = torch.tensor(
+                        [
+                            [
+                                rows[i]['cx'] - rows[i]['size'] * 0.5,
+                                rows[i]['cy'] - rows[i]['size'] * 0.5,
+                                rows[i]['cx'] + rows[i]['size'] * 0.5,
+                                rows[i]['cy'] + rows[i]['size'] * 0.5,
+                            ]
+                            for i in ask
+                        ],
+                        dtype=torch.float32,
+                        device=device,
+                    )
+                    fr = torch.from_numpy(images[n : n + 1]).to(device).float()
                     wh = torch.zeros(len(ask), dtype=torch.long, device=device)
                     lg, _ = rf.second_look(ch_model, ctx, fr, wh, boxes)
                     for i, v in zip(ask, lg.cpu().numpy()):
@@ -352,10 +420,17 @@ def eval_face_inject(name, model, device, set1, set2, chooser_path=None):
             if not ans:
                 continue
             order = sorted(range(len(p1[n])), key=lambda i: -(1000.0 * p1[n][i]['stock'] + sc[i]))
-            kinds = {idx: k for idx, (_, k) in zip(
-                order, st.judge([(p1[n][i]['cx'], p1[n][i]['cy'], p1[n][i]['size'], 1e6 - j)
-                                 for j, i in enumerate(order)], t1[n], 1.0)[0]
-            )}
+            kinds = {
+                idx: k
+                for idx, (_, k) in zip(
+                    order,
+                    st.judge(
+                        [(p1[n][i]['cx'], p1[n][i]['cy'], p1[n][i]['size'], 1e6 - j) for j, i in enumerate(order)],
+                        t1[n],
+                        1.0,
+                    )[0],
+                )
+            }
             for i, lv in ans.items():
                 if kinds[i] >= 0:
                     tx.append([sc[i], lv, np.log(max(p1[n][i]['size'], 1.0))])
@@ -425,10 +500,14 @@ def eval_eyes_dev(face_models, eye_models, device, limit=None):
             for lo, hi in ((20, 40), (40, 80), (80, 999)):
                 sm = (sc >= lo) & (sc < hi)
                 by_sz.append(f'{np.median(ec[sm]):.1f}%' if sm.any() else '-')
-            print(f'  {label:24} clear med {np.median(ec):4.1f}% (<=5%:{(ec <= 5).mean():4.0%}, <=10%:{(ec <= 10).mean():4.0%})  '
-                  f'20/40/80+: {" / ".join(by_sz):18}  hard med {np.median(eh) if len(eh) else 0:4.1f}%')
+            print(
+                f'  {label:24} clear med {np.median(ec):4.1f}% (<=5%:{(ec <= 5).mean():4.0%}, <=10%:{(ec <= 10).mean():4.0%})  '
+                f'20/40/80+: {" / ".join(by_sz):18}  hard med {np.median(eh) if len(eh) else 0:4.1f}%'
+            )
 
-    score_detector_eyes('YuNet (ref)', lambda fr: yunet.detect(torch.from_numpy(fr).to(device).float(), floor=0.2, keep=50))
+    score_detector_eyes(
+        'YuNet (ref)', lambda fr: yunet.detect(torch.from_numpy(fr).to(device).float(), floor=0.2, keep=50)
+    )
     for name, m in face_models:
         score_detector_eyes(f'{name} joint int8', lambda fr, m=m: run_v2_int(m, fr, device)[0])
 
@@ -453,10 +532,14 @@ def eval_eyes_dev(face_models, eye_models, device, limit=None):
             ec = np.concatenate([e1[cm], e2[cm]])
             eh = np.concatenate([e1[hm], e2[hm]])
             sc = np.concatenate([sides[cm], sides[cm]])
-            by_sz = [f'{np.median(ec[(sc >= lo) & (sc < hi)]):.1f}%' if ((sc >= lo) & (sc < hi)).any() else '-'
-                     for lo, hi in ((20, 40), (40, 80), (80, 999))]
-            print(f'  {name + " " + mode:24} clear med {np.median(ec):4.1f}% (<=5%:{(ec <= 5).mean():4.0%}, <=10%:{(ec <= 10).mean():4.0%})  '
-                  f'20/40/80+: {" / ".join(by_sz):18}  hard med {np.median(eh) if len(eh) else 0:4.1f}%')
+            by_sz = [
+                f'{np.median(ec[(sc >= lo) & (sc < hi)]):.1f}%' if ((sc >= lo) & (sc < hi)).any() else '-'
+                for lo, hi in ((20, 40), (40, 80), (80, 999))
+            ]
+            print(
+                f'  {name + " " + mode:24} clear med {np.median(ec):4.1f}% (<=5%:{(ec <= 5).mean():4.0%}, <=10%:{(ec <= 10).mean():4.0%})  '
+                f'20/40/80+: {" / ".join(by_sz):18}  hard med {np.median(eh) if len(eh) else 0:4.1f}%'
+            )
 
 
 def main():

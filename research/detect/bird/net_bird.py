@@ -22,6 +22,7 @@ Stage 2 (`BirdEyeNet`):
 Reuses the unified integer QNN building blocks from `research/detect/face/net_v2.py`.
 All spatial feature maps have even H * W to satisfy qnn_pw2 packing.
 """
+
 import sys
 from pathlib import Path
 
@@ -45,7 +46,6 @@ from net_v2 import (  # noqa: E402
     _BaseV2,
     _quant_head,
     grid,
-    iou_eiou,
     to_input_eye,
     to_input_face,
 )
@@ -86,11 +86,11 @@ class BirdNet(_BaseV2):
         f4, f3 = cfg['f']
         self.config = config
         w, h = size
-        if min(w, h) <= 0 or w % 32 or h % 32 or (w//32 * (h//32)) % 2:
+        if min(w, h) <= 0 or w % 32 or h % 32 or (w // 32 * (h // 32)) % 2:
             raise ValueError(f'unsupported QNN spatial dimensions {size}')
         self.size = (w, h)
         self.inputs = 16
-        self.input_shape = (16, h//4, w//4)
+        self.input_shape = (16, h // 4, w // 4)
         self.steps = []
         self.layers = nn.ModuleDict()
 
@@ -218,7 +218,7 @@ def _int_exec(model, x_u8, unshuffle_r, out_names, bs, device=None):
     }
     outs = [[] for _ in out_names]
     for i in range(0, len(x), bs):
-        part = x[i:i + bs].to(device=device, dtype=torch.float64)
+        part = x[i : i + bs].to(device=device, dtype=torch.float64)
         t = {'input': F.pixel_unshuffle(part[:, None], unshuffle_r)}
         for name, kind, ins in model.steps:
             a = t[ins[0]]
@@ -343,9 +343,17 @@ def detect_bird(outs, floor=0.02, nms=0.45, keep=30, return_meta=False):
             alive &= (inter / (a0 + a1 - inter + 1e-6)) < nms
         if picked:
             p = np.array(picked)
-            row = np.concatenate([
-                bx[p], sc[p, None], hx[p], h_s[p, None], ex[p], ev[p, None],
-            ], 1).astype(np.float32)
+            row = np.concatenate(
+                [
+                    bx[p],
+                    sc[p, None],
+                    hx[p],
+                    h_s[p, None],
+                    ex[p],
+                    ev[p, None],
+                ],
+                1,
+            ).astype(np.float32)
             dets.append(row)
             metas.append(si[p])
             hvs.append(hv[p])
@@ -447,9 +455,9 @@ def _selftest():
             hi = torch.tensor(HI_BEYE, dtype=torch.float64).view(1, 8, 1, 1)
             want_u8 = torch.round((t['head'] - lo) / (hi - lo) * 255.0).clamp(0, 255).long()
             avg_u8 = ((want_u8[:, :, 2:4, 2:4].sum(dim=(2, 3)) + 2) >> 2).numpy()
-            want = (avg_u8.astype(np.float32) / 255.0
-                    * (np.array(HI_BEYE, np.float32) - np.array(LO_BEYE, np.float32))
-                    + np.array(LO_BEYE, np.float32))
+            want = avg_u8.astype(np.float32) / 255.0 * (
+                np.array(HI_BEYE, np.float32) - np.array(LO_BEYE, np.float32)
+            ) + np.array(LO_BEYE, np.float32)
         ediff = float(np.abs(got - want).max())
         print(f'    fuse max diff: {fdiff:.2e}; int_forward max diff: {ediff:.2e}')
         assert ediff == 0.0, f'BirdEyeNet {cfg} int_forward mismatch: {ediff}'

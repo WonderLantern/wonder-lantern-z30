@@ -9,6 +9,7 @@ birdv1_choice returns:
   1 = Animal+Bird (enhance animal detection 0x92C0 with BirdNet b7m + BirdEyeNet be24)
   2 = Bird only (dedicated bird AF mode: lock bird head + eye on both 0x9100 and 0x92C0)
 """
+
 from ..menu.page import ListPage, Option, Save, own_slots
 
 PAGE_INDEX = 1001
@@ -16,9 +17,15 @@ OFF, ANIMAL_ADD, BIRD_ONLY = range(3)
 LABELS = ('OFF', 'Animal+Bird', 'Bird only')
 DEFAULT = OFF
 MAGIC = 0x31424C57  # WLB1
-PAGE = ListPage('birdv1', PAGE_INDEX, 'AI bird AF', map(Option, LABELS),
-                choice='late', slots=own_slots('birdv1'),
-                save=Save(MAGIC, 'WL-BIRD.CFG'))
+PAGE = ListPage(
+    'birdv1',
+    PAGE_INDEX,
+    'AI bird AF',
+    map(Option, LABELS),
+    choice='late',
+    slots=own_slots('birdv1'),
+    save=Save(MAGIC, 'WL-BIRD.CFG'),
+)
 
 
 def prepare(plan, f, resources, allocation_size):
@@ -33,4 +40,5 @@ def finish(plan, f, extension, identifiers):
         default='OFF',
         settings_file='Z30/WL.CFG (tag WLB1)',
         selections={'0': 'OFF (stock)', '1': 'Animal+Bird (0x92C0)', '2': 'Bird only (0x9100 + 0x92C0)'},
-        restore_policy='Restored lazily after UI starts (choice=late); OFF without state')
+        restore_policy='Restored lazily after UI starts (choice=late); OFF without state',
+    )

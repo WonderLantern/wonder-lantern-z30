@@ -12,6 +12,7 @@ Reports on held-out `pos_test` + `neg_val`:
   - Bird-eye median error, <=5%, <=10% (Stage 1 vs Stage 2 refined)
   - Bird-free false positives on `neg_val` before and after Stage 2 `is_bird_logit` gate
 """
+
 import argparse
 from pathlib import Path
 
@@ -20,7 +21,7 @@ import torch
 
 import net_bird as nb
 from train_bird import CACHE, BirdDetDataset, bird_batches, neg_val_frames, score_bird_dets
-from train_bird_eye import CONTEXT, _extract_square, load_bird_eye
+from train_bird_eye import CONTEXT, _extract_square
 
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / 'runs'
@@ -131,10 +132,14 @@ def main():
 
     s1 = score_bird_dets(dets_s1, truths, extras)
     print(f'\n[pos_test n={len(test_ds)}] Stage 1 int8:')
-    print(f'  Body AP50={s1["ap50"]:.4f}  R@0.3={s1["recall"]:.3f} '
-          f'(s={s1["r_small"]:.3f} / m={s1["r_med"]:.3f} / l={s1["r_large"]:.3f})')
-    print(f'  Head hit={s1["head_hit"]:.3f}  '
-          f'Eye med={s1["eye_med"]:.2f}% (<=5%: {s1["eye_w5"]:.1%}, <=10%: {s1["eye_w10"]:.1%})')
+    print(
+        f'  Body AP50={s1["ap50"]:.4f}  R@0.3={s1["recall"]:.3f} '
+        f'(s={s1["r_small"]:.3f} / m={s1["r_med"]:.3f} / l={s1["r_large"]:.3f})'
+    )
+    print(
+        f'  Head hit={s1["head_hit"]:.3f}  '
+        f'Eye med={s1["eye_med"]:.2f}% (<=5%: {s1["eye_w5"]:.1%}, <=10%: {s1["eye_w10"]:.1%})'
+    )
 
     if eye is not None:
         dets_s2, kept_m = refine_dets_with_eye(frames_all, dets_s1, eye, context, device, a.bird_gate)
@@ -142,33 +147,41 @@ def main():
         s2_all = score_bird_dets(dets_s2, truths, extras)
         s2_gate = score_bird_dets(dets_s2_g, truths, extras)
         print(f'[pos_test n={len(test_ds)}] Stage 2 int8 (refined, no gate):')
-        print(f'  Head hit={s2_all["head_hit"]:.3f}  '
-              f'Eye med={s2_all["eye_med"]:.2f}% (<=5%: {s2_all["eye_w5"]:.1%}, <=10%: {s2_all["eye_w10"]:.1%})')
+        print(
+            f'  Head hit={s2_all["head_hit"]:.3f}  '
+            f'Eye med={s2_all["eye_med"]:.2f}% (<=5%: {s2_all["eye_w5"]:.1%}, <=10%: {s2_all["eye_w10"]:.1%})'
+        )
         print(f'[pos_test n={len(test_ds)}] Stage 2 int8 (with is_bird>={a.bird_gate}):')
-        print(f'  Body AP50={s2_gate["ap50"]:.4f}  R@0.3={s2_gate["recall"]:.3f} '
-              f'Head hit={s2_gate["head_hit"]:.3f}  '
-              f'Eye med={s2_gate["eye_med"]:.2f}% (<=5%: {s2_gate["eye_w5"]:.1%}, <=10%: {s2_gate["eye_w10"]:.1%})')
+        print(
+            f'  Body AP50={s2_gate["ap50"]:.4f}  R@0.3={s2_gate["recall"]:.3f} '
+            f'Head hit={s2_gate["head_hit"]:.3f}  '
+            f'Eye med={s2_gate["eye_med"]:.2f}% (<=5%: {s2_gate["eye_w5"]:.1%}, <=10%: {s2_gate["eye_w10"]:.1%})'
+        )
 
     n_frames = neg_val_frames(cache_dir=a.cache_dir, limit=a.neg_limit)
     if n_frames:
         neg_dets = []
         for i in range(0, len(n_frames), 64):
-            batch = np.stack(n_frames[i:i + 64])
+            batch = np.stack(n_frames[i : i + 64])
             u8_heads = nb.int_forward_bird(bird, batch, device=device)
             neg_dets += nb.detect_bird(nb.int_bird_heads_to_float(u8_heads, device=device), floor=0.3)
         fp_s1_03 = sum(1 for d in neg_dets if len(d) > 0)
         fp_s1_05 = sum(1 for d in neg_dets if len(d) > 0 and float(d[:, 4].max()) >= 0.5)
         print(f'\n[neg_val n={len(n_frames)}] Bird-free FP:')
-        print(f'  Stage 1: >=0.3: {fp_s1_03}/{len(n_frames)} ({fp_s1_03 / len(n_frames):.2%}), '
-              f'>=0.5: {fp_s1_05}/{len(n_frames)} ({fp_s1_05 / len(n_frames):.2%})')
+        print(
+            f'  Stage 1: >=0.3: {fp_s1_03}/{len(n_frames)} ({fp_s1_03 / len(n_frames):.2%}), '
+            f'>=0.5: {fp_s1_05}/{len(n_frames)} ({fp_s1_05 / len(n_frames):.2%})'
+        )
         if eye is not None:
             _, kept_n = refine_dets_with_eye(n_frames, neg_dets, eye, context, device, a.bird_gate)
             neg_g = [d[m] for d, m in zip(neg_dets, kept_n)]
             fp_s2_03 = sum(1 for d in neg_g if len(d) > 0)
             fp_s2_05 = sum(1 for d in neg_g if len(d) > 0 and float(d[:, 4].max()) >= 0.5)
-            print(f'  Stage 2 gated (>={a.bird_gate}): '
-                  f'>=0.3: {fp_s2_03}/{len(n_frames)} ({fp_s2_03 / len(n_frames):.2%}), '
-                  f'>=0.5: {fp_s2_05}/{len(n_frames)} ({fp_s2_05 / len(n_frames):.2%})')
+            print(
+                f'  Stage 2 gated (>={a.bird_gate}): '
+                f'>=0.3: {fp_s2_03}/{len(n_frames)} ({fp_s2_03 / len(n_frames):.2%}), '
+                f'>=0.5: {fp_s2_05}/{len(n_frames)} ({fp_s2_05 / len(n_frames):.2%})'
+            )
 
 
 if __name__ == '__main__':

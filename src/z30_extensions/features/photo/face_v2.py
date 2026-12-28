@@ -9,6 +9,7 @@ Controlled independently by:
   - Extensions > Photo > AI face & eye (OFF / ON, default ON, Z30/WL.CFG tag WLF2)
   - Photo Shooting Menu / Extensions > Focus & display > AI bird AF (OFF / Animal+Bird / Bird only, WLB1)
 """
+
 import glob
 import os
 import shutil
@@ -63,8 +64,7 @@ def _find_tool_dirs():
                 dirs.append(str(d))
                 break
         else:
-            raise FileNotFoundError(
-                'arm-none-eabi-gcc not found. Install Arm GNU Toolchain or set ARM_NONE_EABI_BIN.')
+            raise FileNotFoundError('arm-none-eabi-gcc not found. Install Arm GNU Toolchain or set ARM_NONE_EABI_BIN.')
     return dirs
 
 
@@ -77,8 +77,9 @@ def build_blob(*flags):
     sh_exe = shutil.which('sh', path=env.get('PATH')) or 'sh'
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'face_v2_builtin.bin'
-        subprocess.run([sh_exe, str(MODULE / 'build.sh'), str(out), *flags],
-                       check=True, env=env, stdout=subprocess.DEVNULL)
+        subprocess.run(
+            [sh_exe, str(MODULE / 'build.sh'), str(out), *flags], check=True, env=env, stdout=subprocess.DEVNULL
+        )
         return out.read_bytes()
 
 
@@ -100,7 +101,7 @@ def _install_hooks(plan, cell):
     if plan.image.words(((dsp_hook.EYES + 4 + 4) & ~3) + 0x304, 1) != (dsp_hook.EYES_LITERAL,):
         raise ValueError('Unexpected literal at the eye check')
     load = _load_cell(cell)
-    send_src = f'''
+    send_src = f"""
         push {{r0, r1, r2, r3, r4, r5, r12, lr}};
         {load}
         cmp.w r12, #0; beq skip;
@@ -113,8 +114,8 @@ def _install_hooks(plan, cell):
         mov r4, r0;
         lsls r0, r0, #18;
         ldr.w pc, ={dsp_hook.SEND_RETURN | 1};
-    '''
-    reply_src = f'''
+    """
+    reply_src = f"""
         str r0, [r4, #0xC];
         push {{r0, r1, r2, r3, r4, r5, r12, lr}};
         {load}
@@ -126,8 +127,8 @@ def _install_hooks(plan, cell):
         movw r1, #{dsp_hook.ACK & 0xFFFF}; movt r1, #{dsp_hook.ACK >> 16};
         movs r0, #4;
         ldr.w pc, ={dsp_hook.REPLY_RETURN | 1};
-    '''
-    publish_src = f'''
+    """
+    publish_src = f"""
         push {{r0, r1, r2, r3, r4, r5, r12, lr}};
         {load}
         cmp.w r12, #0; beq skip;
@@ -141,8 +142,8 @@ def _install_hooks(plan, cell):
         sub sp, #0x38;
         mov r4, r0;
         ldr.w pc, ={dsp_hook.PUBLISH_RETURN | 1};
-    '''
-    eyes_src = f'''
+    """
+    eyes_src = f"""
         push {{r0, r1, r2, r3, r4, r5, r12, lr}};
         {load}
         cmp.w r12, #0; beq skip;
@@ -156,7 +157,7 @@ def _install_hooks(plan, cell):
         mov r7, r0;
         ldr.w r0, [r0, #0x18C];
         ldr.w pc, ={dsp_hook.EYES_RETURN | 1};
-    '''
+    """
     return dict(
         send_site=hex(dsp_hook.SEND),
         send_code=hex(_stub(plan, dsp_hook.SEND, dsp_hook.SEND_STOCK, send_src, 'face-v2-send-hook')),
@@ -220,22 +221,31 @@ def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_
             bird_addrs[i] = plan.alloc(piece)
 
     plan.alloc(bytes((-plan.address) % 4))
-    cfg = plan.alloc(struct.pack(
-        '<9I',
-        cell,
-        (face_choice | 1) if face else 0,
-        *face_addrs,
-        (bird_choice | 1) if bird else 0,
-        *bird_addrs,
-    ))
+    cfg = plan.alloc(
+        struct.pack(
+            '<9I',
+            cell,
+            (face_choice | 1) if face else 0,
+            *face_addrs,
+            (bird_choice | 1) if bird else 0,
+            *bird_addrs,
+        )
+    )
     start = plan.alloc(bytes(LOAD_SIZE))
-    plan.put(start, assemble(f'''
+    plan.put(
+        start,
+        assemble(
+            f"""
         push {{r4, lr}};
         {c('r0', cfg)}
         {c('r12', code_addr | 1)}
         blx r12;
         pop {{r4, pc}};
-    ''', start, LOAD_SIZE))
+    """,
+            start,
+            LOAD_SIZE,
+        ),
+    )
     plan.on_load(start)
 
     if face:

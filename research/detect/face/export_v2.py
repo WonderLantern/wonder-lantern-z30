@@ -9,6 +9,7 @@
 All fusion weights, chooser weights, and thresholds are fitted STRICTLY on inject1 and
 evaluated frozen on inject2 (zero leakage).
 """
+
 import argparse
 import json
 import struct
@@ -36,7 +37,7 @@ from train_v2 import load_v2  # noqa: E402
 
 RUNS = HERE / 'runs'
 SETS = (('inject1', 'raw1.npz'), ('inject2', 'fuse2.npz'))
-HEADS_V2 = ((32, 48, 128), (16, 24, 256), (8, 12, 512))   # (rows, cols, cell_size_x16) for s8, s16, s32
+HEADS_V2 = ((32, 48, 128), (16, 24, 256), (8, 12, 512))  # (rows, cols, cell_size_x16) for s8, s16, s32
 
 
 def model_to_qnn_net(model, is_face=True):
@@ -94,8 +95,10 @@ def export_face_qnn(run_name):
     out = run_dir / 'face.qnn'
     out.write_bytes(blob)
     head = struct.unpack_from(qnn.HEAD, blob)
-    print(f'Exported {out}: {len(blob):,} bytes, magic={head[0]:#x} ("QNN2"), '
-          f'arena={head[3]:,} bytes, macs={head[13]/1e6:.2f}M, hash={head[14]:#010x} (0 diffs vs int_forward)')
+    print(
+        f'Exported {out}: {len(blob):,} bytes, magic={head[0]:#x} ("QNN2"), '
+        f'arena={head[3]:,} bytes, macs={head[13] / 1e6:.2f}M, hash={head[14]:#010x} (0 diffs vs int_forward)'
+    )
     return out, net, tensors, blob, info
 
 
@@ -120,8 +123,10 @@ def export_eye_qnn(run_name):
     out = run_dir / 'eye.qnn'
     out.write_bytes(blob)
     head = struct.unpack_from(qnn.HEAD, blob)
-    print(f'Exported {out}: {len(blob):,} bytes, magic={head[0]:#x} ("QNN1"), '
-          f'arena={head[3]:,} bytes, macs={head[13]/1e6:.2f}M, hash={head[14]:#010x} (0 diffs vs int_forward)')
+    print(
+        f'Exported {out}: {len(blob):,} bytes, magic={head[0]:#x} ("QNN1"), '
+        f'arena={head[3]:,} bytes, macs={head[13] / 1e6:.2f}M, hash={head[14]:#010x} (0 diffs vs int_forward)'
+    )
     return out, net, tensors, blob, info
 
 
@@ -161,7 +166,7 @@ def decode_v2_int(outs):
         for y in range(rows):
             for x in range(cols):
                 cells.append((o[y, x], x * cell + cell // 2, y * cell + cell // 2, k))
-    order = sorted(range(len(cells)), key=lambda i: -int(cells[i][0][0]))[:fu.TOP]
+    order = sorted(range(len(cells)), key=lambda i: -int(cells[i][0][0]))[: fu.TOP]
     kept = []
     for i in order:
         o, x, y, k = cells[i]
@@ -232,18 +237,31 @@ def fit_fusion_and_chooser(run_name, check_path, looks=5, below=30.0):
         for n in np.flatnonzero(fold == k):
             cv_scores[n] = [fu.score(r, w) for r in r1[n]]
     levels = np.arange(-512, 1024, 16)
-    f_thr = next((int(v) for v in levels if st.numbers(_tally_scores(r1, cv_scores, t1, v, True), -np.inf)[0] <= false1 + fu.EXTRA), 256)
+    f_thr = next(
+        (
+            int(v)
+            for v in levels
+            if st.numbers(_tally_scores(r1, cv_scores, t1, v, True), -np.inf)[0] <= false1 + fu.EXTRA
+        ),
+        256,
+    )
     weights = fu.fit(r1, t1)
     fu_path = run_dir / 'fusion.bin'
     fu_path.write_bytes(fu.pack(weights, ratios, f_thr))
-    print(f'Wrote {fu_path} ({fu_path.stat().st_size} bytes): thr={f_thr/256:.2f}, '
-          f'weights={(weights/4096).round(2).tolist()}, ratios={[round(4096/r, 3) for r in ratios]}')
+    print(
+        f'Wrote {fu_path} ({fu_path.stat().st_size} bytes): thr={f_thr / 256:.2f}, '
+        f'weights={(weights / 4096).round(2).tolist()}, ratios={[round(4096 / r, 3) for r in ratios]}'
+    )
 
     # Evaluate fusion.bin frozen on inject2
     fu.report('inject2 stock', s2, t2, base2)
     sc2_fu = [[fu.score(r, weights) for r in rows] for rows in r2]
-    fu.report(f'inject2 {run_name} fusion (thr={f_thr/256:.2f})',
-              [fu.choose(r, sc, f_thr, True) for r, sc in zip(r2, sc2_fu)], t2, base2)
+    fu.report(
+        f'inject2 {run_name} fusion (thr={f_thr / 256:.2f})',
+        [fu.choose(r, sc, f_thr, True) for r, sc in zip(r2, sc2_fu)],
+        t2,
+        base2,
+    )
 
     # Fit chooser.bin strictly on inject1 using r16f_1.8_2
     qnn_path = Path(str(check_path).replace('.qat.pt', '.qnn'))
@@ -275,8 +293,11 @@ def fit_fusion_and_chooser(run_name, check_path, looks=5, below=30.0):
 
     def _table(rows, firsts, answers, truths):
         ks = _kinds(rows, firsts, truths)
-        tbl = [(n, i, firsts[n][i], v, fu.log2(rows[n][i][fu.SIZE]), ks[n][i])
-               for n, a in enumerate(answers) for i, v in a.items()]
+        tbl = [
+            (n, i, firsts[n][i], v, fu.log2(rows[n][i][fu.SIZE]), ks[n][i])
+            for n, a in enumerate(answers)
+            for i, v in a.items()
+        ]
         return np.array([x for x in tbl if x[5] >= 0])
 
     def _fit_crule(t):
@@ -289,7 +310,10 @@ def fit_fusion_and_chooser(run_name, check_path, looks=5, below=30.0):
     tbl_cv = _table(r1, f_cv, a_cv, t1)
     c_rules = [_fit_crule(tbl_cv[fold[tbl_cv[:, 0]] != k]) for k in range(5)]
     sc1_ch = [fu.second(r, f_cv[n], a_cv[n], dict(chooser, weights=c_rules[fold[n]])) for n, r in enumerate(r1)]
-    c_thr = next((int(v) for v in levels if st.numbers(_tally_scores(r1, sc1_ch, t1, v, True), -np.inf)[0] <= false1 + fu.EXTRA), f_thr)
+    c_thr = next(
+        (int(v) for v in levels if st.numbers(_tally_scores(r1, sc1_ch, t1, v, True), -np.inf)[0] <= false1 + fu.EXTRA),
+        f_thr,
+    )
 
     f_all, a_all = _run_looks(f1, r1, lambda n: weights)
     chooser['threshold'] = c_thr
@@ -297,12 +321,16 @@ def fit_fusion_and_chooser(run_name, check_path, looks=5, below=30.0):
 
     ch_path = run_dir / 'chooser.bin'
     ch_path.write_bytes(fu.pack_chooser(**chooser, network=qnn_path.read_bytes()))
-    print(f'Wrote {ch_path} ({ch_path.stat().st_size} bytes): thr={c_thr/256:.2f}, weights={chooser["weights"]}')
+    print(f'Wrote {ch_path} ({ch_path.stat().st_size} bytes): thr={c_thr / 256:.2f}, weights={chooser["weights"]}')
 
     f2_all, a2_all = _run_looks(f2, r2, lambda n: weights)
     sc2_ch = [fu.second(r, f2_all[n], a2_all[n], chooser) for n, r in enumerate(r2)]
-    fu.report(f'inject2 {run_name} + chooser (thr={c_thr/256:.2f})',
-              [fu.choose(r, sc, c_thr, True) for r, sc in zip(r2, sc2_ch)], t2, base2)
+    fu.report(
+        f'inject2 {run_name} + chooser (thr={c_thr / 256:.2f})',
+        [fu.choose(r, sc, c_thr, True) for r, sc in zip(r2, sc2_ch)],
+        t2,
+        base2,
+    )
 
 
 def verify_arm(exports):
@@ -329,8 +357,10 @@ def verify_arm(exports):
         want_h = qnn.output_hash(tensors, net)
         assert got_h == want_h, f'ARM hash mismatch on {label}: {got_h:#x} != {want_h:#x}'
         macs = struct.unpack_from(qnn.HEAD, blob)[13]
-        print(f'  {label:8s}: 0 byte diffs, hash={got_h:#010x}, {macs/1e6:.2f}M MACs, '
-              f'{insns/1e6:.2f}M ARM insns ({insns/macs:.2f}/MAC), arena={arena_need:,} B')
+        print(
+            f'  {label:8s}: 0 byte diffs, hash={got_h:#010x}, {macs / 1e6:.2f}M MACs, '
+            f'{insns / 1e6:.2f}M ARM insns ({insns / macs:.2f}/MAC), arena={arena_need:,} B'
+        )
 
 
 def usb_run_and_compare(run_name, set_dir, out_npz, check_path, limit=1000, hold=4, add=True, score_only=False):
@@ -354,8 +384,10 @@ def usb_run_and_compare(run_name, set_dir, out_npz, check_path, limit=1000, hold
         out_npz.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(out_npz, raw=raw, words=words)
         end_w = cam.words(fu.WORDS + 24)
-        print(f'\nSaved {out_npz}: {len(raw)} pictures | total looks={end_w[fu.LOOKED]}, '
-              f'look_max={end_w[fu.LOOK_MAX]}us, cut_max={end_w[fu.CUT_MAX]}us, late={end_w[fu.LATE]}')
+        print(
+            f'\nSaved {out_npz}: {len(raw)} pictures | total looks={end_w[fu.LOOKED]}, '
+            f'look_max={end_w[fu.LOOK_MAX]}us, cut_max={end_w[fu.CUT_MAX]}us, late={end_w[fu.LATE]}'
+        )
 
     run_dir = RUNS / run_name
     fused = fu.unpack((run_dir / 'fusion.bin').read_bytes())
@@ -371,7 +403,7 @@ def usb_run_and_compare(run_name, set_dir, out_npz, check_path, limit=1000, hold
     results = [[it.parse(r.tobytes()) for r in frames] for frames in raw]
     images, truths, areas, stock, kept = it.prepare(pics, truth, results)
     records = {n: fu.record(raw[n, -1].tobytes()) for n in kept}
-    stock = [s[:records[n]['had']] if records[n] else s for n, s in zip(kept, stock)]
+    stock = [s[: records[n]['had']] if records[n] else s for n, s in zip(kept, stock)]
     outs = list(zip(*heads_v2(np.stack(images), run_name))) if images else []
 
     same = dict(network=0, boxes=0, places=0, scores=0)
@@ -402,41 +434,52 @@ def usb_run_and_compare(run_name, set_dir, out_npz, check_path, limit=1000, hold
         same['boxes'] += r['box'] == ours
         if r['had'] <= 8 and r['places'] <= fu.RECORDED:
             looked += 1
-            rows = fu.places(results[n][-1]['items'][:r['had']], fu.hardware(raw[n, -1].tobytes(), tables_),
-                             ours, area, fused['ratios'])
+            rows = fu.places(
+                results[n][-1]['items'][: r['had']],
+                fu.hardware(raw[n, -1].tobytes(), tables_),
+                ours,
+                area,
+                fused['ratios'],
+            )
             if add:
                 # add() flips best->stock = 1 in-place before fuse_record() writes F->place
-                same['places'] += (
-                    len(r['place']) == len(rows)
-                    and all((p[:3] + p[4:7]) == (q[:3] + q[4:7]) for p, q in zip(r['place'], rows))
+                same['places'] += len(r['place']) == len(rows) and all(
+                    (p[:3] + p[4:7]) == (q[:3] + q[4:7]) for p, q in zip(r['place'], rows)
                 )
             else:
                 same['places'] += [p[:7] for p in r['place']] == rows
             scores, answers = [fu.score(p, fused['weights']) for p in rows], {}
             if chooser is not None:
                 asked_for = fu.due(rows, scores, chooser)
-                answers = dict(zip(
-                    asked_for,
-                    fu.look([fu.cut(image, *rows[i][:3], chooser['context']) for i in asked_for], second_net),
-                ))
+                answers = dict(
+                    zip(
+                        asked_for,
+                        fu.look([fu.cut(image, *rows[i][:3], chooser['context']) for i in asked_for], second_net),
+                    )
+                )
                 scores = fu.second(rows, scores, answers, chooser)
             looks += len(answers)
-            same['scores'] += ([p[7] for p in r['place']] == scores and r['looks'] == answers)
+            same['scores'] += [p[7] for p in r['place']] == scores and r['looks'] == answers
 
     ok_n = len(kept) - short
     print(f'{len(raw)} pictures, {len(kept)} sound, {short} without our boxes.')
-    print(f'Exact parity vs PC: network {same["network"]}/{ok_n}, boxes {same["boxes"]}/{ok_n}, '
-          f'places {same["places"]}/{looked}, scores {same["scores"]}/{looked}')
+    print(
+        f'Exact parity vs PC: network {same["network"]}/{ok_n}, boxes {same["boxes"]}/{ok_n}, '
+        f'places {same["places"]}/{looked}, scores {same["scores"]}/{looked}'
+    )
     if hash_diffs:
         print(f'  WARNING: network hash diffs on {len(hash_diffs)} pictures: {hash_diffs[:20]}')
     if times:
-        for name, v in zip(('hook, us', 'frame laid out, us', 'network+eye, us', 'boxes, us', 'age, detections'),
-                           np.array(times).T):
+        for name, v in zip(
+            ('hook, us', 'frame laid out, us', 'network+eye, us', 'boxes, us', 'age, detections'), np.array(times).T
+        ):
             print(f'  {name:20} middle {np.median(v):6.0f}   95 % {np.percentile(v, 95):6.0f}   most {v.max():6.0f}')
     if chooser is not None:
         print(f'  {looks} second looks')
-    print(f'  eyes found: {asked["stock"][1]}/{asked["stock"][0]} stock-face pictures, '
-          f'{asked["ours"][1]}/{asked["ours"][0]} ours-only pictures')
+    print(
+        f'  eyes found: {asked["stock"][1]}/{asked["stock"][0]} stock-face pictures, '
+        f'{asked["ours"][1]}/{asked["ours"][0]} ours-only pictures'
+    )
     if truths:
         base = st.tally(stock, truths)[0]
         fu.report('stock', stock, truths, base)
