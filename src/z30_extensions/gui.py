@@ -47,6 +47,7 @@ PRESET_LABELS_EN = {
     'video-rot': 'Automatic video orientation, locked when recording starts',
     'bitrate-slowmo-uncap': 'In-camera bitrate profiles; longer slow-motion recording',
     'tone-mode': 'Video Tone mode (SDR / HLG / N-Log), shown in both the stock Movie Shooting Menu and Extensions -> Video; enables stock BT.2020 HLG and N-Log curves (SDR by default, saved in Z30/WL.CFG); currently 8-bit 4:2:0 encoding, and after power-on non-SDR modes need one Photo -> Movie switch to latch',
+    'mode-look-memory': 'Per-mode look memory: remembers and restores Photo LUT (with strength), Cloud Color, Film grain (with Write to NEF) and Soft focus for P/S/A/M/U1/U2/U3 when the mode dial turns (skips AUTO); Extensions -> Image effects, off by default, saved in Z30/WL.CFG',
     'aspect-profiles': 'Custom photo aspect ratios; the camera crops live view natively and draws its own black bars (as for stock 1:1 / 16:9), keeps stock grid',
     'photo-zebra': 'Zebra pattern in photo live view, with its own switch, pattern and threshold, and a Highlight display entry in custom setting f2 (Fn1 / Fn2) to toggle it directly',
     'wifi-5ghz': 'Wi-Fi 5 GHz region unlock; all valid profiles request US/-1, included in full',
@@ -83,7 +84,7 @@ PRESET_TITLES = {
     'zh': {
         'full': '全部功能', 'liveview-dual': '直方图＋水平仪同屏', 'custom-disp': '自定义 DISP', 'red-night': '星空红光模式', 'shutter-sound': '自定义快门声音',
         'm900': 'M 档 900 秒曝光', 'mtp-fast': 'MTP 加速', 'video-rot': '视频自动方向',
-        'bitrate-slowmo-uncap': '高码率与慢动作扩展', 'aspect-profiles': '多画幅', 'tone-mode': '视频色调模式',
+        'bitrate-slowmo-uncap': '高码率与慢动作扩展', 'aspect-profiles': '多画幅', 'tone-mode': '视频色调模式', 'mode-look-memory': '按模式记忆风格',
         'photo-zebra': '照片斑马纹', 'wifi-5ghz': 'Wi-Fi 5 GHz', 'date-stamp': '日期水印',
         'portrait-ui': '竖拍显示', 'gyro-evr': '陀螺仪电子防抖', '3d-tracking': '3D 跟踪',
         'af-frame-colour': '对焦框颜色', 'af-tracker': 'AF-C 跟踪', 'subject-shield': '主体防遮挡（实验）', 'track-recover': '跟踪找回（实验）', 'af-jump-confirm': '对焦跳动确认', 'focus-lock': '对焦范围锁', 'level-type-a': 'Type A 水平仪', 'iso-double-click': '双击 ISO 自动 ISO', 'af-priority': 'AF 优先级（实验）', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
@@ -94,7 +95,7 @@ PRESET_TITLES = {
     'en': {
         'full': 'Everything', 'liveview-dual': 'Histogram + level', 'custom-disp': 'Custom DISP', 'red-night': 'Red night mode', 'shutter-sound': 'Custom shutter sound',
         'm900': '900 s in M mode', 'mtp-fast': 'Faster MTP', 'video-rot': 'Video orientation',
-        'bitrate-slowmo-uncap': 'Bitrate & slow motion', 'aspect-profiles': 'Aspect profiles', 'tone-mode': 'Tone mode',
+        'bitrate-slowmo-uncap': 'Bitrate & slow motion', 'aspect-profiles': 'Aspect profiles', 'tone-mode': 'Tone mode', 'mode-look-memory': 'Mode look memory',
         'photo-zebra': 'Photo zebra', 'wifi-5ghz': 'Wi-Fi 5 GHz', 'date-stamp': 'Date stamp',
         'portrait-ui': 'Portrait layout', 'gyro-evr': 'Gyro e-VR', '3d-tracking': '3D tracking',
         'af-frame-colour': 'AF frame colours', 'af-tracker': 'Enhanced AF-C', 'subject-shield': 'Subject shield (experimental)', 'track-recover': 'Track recovery (experimental)', 'af-jump-confirm': 'AF jump confirm', 'focus-lock': 'Focus limit', 'level-type-a': 'Type A level', 'iso-double-click': 'ISO double press', 'af-priority': 'AF priority (experimental)', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',

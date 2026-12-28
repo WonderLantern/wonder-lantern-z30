@@ -59,6 +59,9 @@ KNOWN_TAGS = {
     0x314A4C57: 'af-jump-confirm',
     0x31514857: 'oversampled-1080p',
     0x314D5457: 'tone-mode',
+    0x304C4D57: 'mode-look-memory (WML0)',
+    0x314C4D57: 'mode-look-memory (WML1)',
+    0x324C4D57: 'mode-look-memory (WML2)',
 }
 
 
