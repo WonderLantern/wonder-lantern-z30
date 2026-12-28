@@ -196,7 +196,16 @@ class GuiHelperTests(unittest.TestCase):
             self.assertEqual(r4['rel'], 'SHUTTER/3.WAV')
             self.assertEqual((out_dir / 'SHUTTER' / '3.WAV').read_bytes(), raw_wav)
 
-            # Error cases
+            # Exporting a cue never opts the camera in or overwrites a shot.
+            self.assertEqual(init['half_sound_path'], 'SHUTTER/HALF.WAV')
+            half = api.save_sound(str(out_dir), 'half', pcm_b64)
+            self.assertTrue(half['ok'])
+            self.assertEqual(half['rel'], init['half_sound_path'])
+            self.assertEqual((out_dir / half['rel']).read_bytes(), raw_wav)
+            self.assertEqual(api.save_sound(str(out_dir), 'half', pcm_b64)['key'], 'sound_exists')
+            self.assertEqual((out_dir / 'SHUTTER.WAV').read_bytes(), raw_wav)
+            self.assertFalse((out_dir / 'Z30' / 'WL.CFG').exists())
+
             self.assertEqual(api.save_sound('', 'root', pcm_b64)['key'], 'need_folder')
             self.assertEqual(api.save_sound(str(out_dir), '9', pcm_b64)['key'], 'sound_failed')
             self.assertEqual(api.save_sound(str(out_dir), '1', '!!!not-b64!!!')['key'], 'sound_failed')
@@ -251,7 +260,7 @@ class GuiHelperTests(unittest.TestCase):
             api._base = Path(folder)
             out = Path(folder) / 'sound_out'
             out.mkdir()
-            empty = [dict(slot=s, exists=False) for s in ('root', '1', '2', '3', '4')]
+            empty = [dict(slot=s, exists=False) for s in ('root', '1', '2', '3', '4', 'half')]
             self.assertEqual(api.inspect_sound_slots(str(out)), dict(ok=True, folder=str(out), sound_slots=empty))
             self.assertEqual(api.inspect_sound_slots(''), dict(ok=False, sound_slots=[]))
             self.assertEqual(api.read_sound(str(out), 'root')['key'], 'sound_missing')
@@ -260,14 +269,19 @@ class GuiHelperTests(unittest.TestCase):
             saved = api.save_sound(str(out), 'root', base64.b64encode(wav[44:]).decode('ascii'))
             (out / 'SHUTTER').mkdir()
             (out / 'SHUTTER' / '2.WAV').write_bytes(b'not a wav')   # 有文件但读不出时长
+            (out / 'SHUTTER' / 'HALF.WAV').write_bytes(wav)
             self.assertEqual(api.inspect_sound_slots(str(out))['sound_slots'], [
                 dict(slot='root', exists=True, duration_ms=saved['duration_ms']),
                 dict(slot='1', exists=False), dict(slot='2', exists=True),
-                dict(slot='3', exists=False), dict(slot='4', exists=False)])
+                dict(slot='3', exists=False), dict(slot='4', exists=False),
+                dict(slot='half', exists=True, duration_ms=190)])
 
             r = api.read_sound(str(out), 'root')
             self.assertEqual((r['ok'], r['rel'], r['duration_ms']), (True, 'SHUTTER.WAV', saved['duration_ms']))
             self.assertEqual(base64.b64decode(r['data_b64']), wav)
+            half = api.read_sound(str(out), 'half')
+            self.assertEqual(half['rel'], 'SHUTTER/HALF.WAV')
+            self.assertEqual(base64.b64decode(half['data_b64']), wav)
             self.assertTrue(api.read_sound(str(out), '2')['ok'])             # 原样返回，时长 None
             self.assertIsNone(api.read_sound(str(out), '2')['duration_ms'])
             self.assertEqual(api.read_sound(str(out), '3')['key'], 'sound_missing')

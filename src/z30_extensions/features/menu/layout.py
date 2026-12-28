@@ -28,6 +28,9 @@ NEW_SIZE += 44
 CONFIG_MAGIC = 0x31534C57  # WLS1, versioned SD configuration.
 MAGIC = 0x5A33534E
 BUSY, ENABLED, LENGTH, SELECTED, PENDING, RESULT = 32, 36, 40, 44, 48, 52
+# The word between the 44-byte root page and the WAV fd points to an optional
+# second, aligned sound buffer. Only the main block owns BUSY, PENDING and RESULT.
+HALF_BUFFER = PAGE_OFFSET + 44
 SETTINGS_FD = 116
 # Volume code (index into VOLUME_LEVELS; 0 = 100%, so zeroed state and old records keep
 # full volume) and whether the WAV buffer holds the file the PCM was converted from.

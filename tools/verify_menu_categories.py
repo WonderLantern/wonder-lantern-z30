@@ -32,11 +32,6 @@ def verify(stock,image,report):
     files={'A:\\SHUTTER.WAV':stream.getvalue()}
     fixture=Fixture(stock,image,report,files,properties={})
     pages={int(k):fixture.state+v for k,v in sound['page_offsets'].items()}
-    # The fixture's malloc always returns the state block; later callers get memory of their own.
-    heap=[fixture.alloc+sound['persistent_state_size']+63&~63]
-    def allocate(u,address,size,data):
-        taken=heap[0];heap[0]+=u.reg_read(UC_ARM_REG_R0)+63&~63;fixture.ret(taken)
-    fixture.u.hook_add(UC_HOOK_CODE,allocate,begin=0x10211F4C,end=0x10211F4C)
     nav=[];focus=[]
     def boundary(u,address,size,data):
         if address==0x1045f732:
@@ -139,6 +134,16 @@ def verify(stock,image,report):
         assert nav==[sound_page] and fixture.word(120)==code,(choice,fixture.word(120))
     choose(4,3)
     cases.append(dict(volume_choices_store_their_codes=True))
+    from z30_extensions.features.menu.layout import HALF_BUFFER, ENABLED, VOLUME
+    files['A:\\SHUTTER\\HALF.WAV']=stream.getvalue()
+    choose(5,1)
+    half=fixture.word(HALF_BUFFER)
+    assert nav==[sound_page] and half and word(half+ENABLED)==1 and fixture.word(ENABLED)==0
+    choose(7,0)
+    assert nav==[sound_page] and word(half+VOLUME)==3 and fixture.word(VOLUME)==0
+    choose(5,0)
+    assert nav==[sound_page] and not word(half+ENABLED)
+    cases.append(dict(half_press_and_volume_are_independent=True))
     click(sound_page,3)
     assert nav==[sound_page] and fixture.word(40)>0
     choose(1,2)

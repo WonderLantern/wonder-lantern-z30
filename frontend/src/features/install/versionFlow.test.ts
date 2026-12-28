@@ -255,6 +255,17 @@ describe('chooseVersion / pollVersion / landInitial', () => {
     expect(calls).toEqual(['select_version', 'version_status', 'version_status', 'initial', 'check_source']);
   });
 
+  test('切换固件后忽略上一版本迟到的半按声音位置和默认目录', async () => {
+    setBridgeForTesting(bridgeWith({
+      initial: () => ({ ...initialReply, half_sound_path: 'SHUTTER/HALF.WAV' }),
+    }));
+    const pending = landInitial();
+    appStore.setState(s => ({ ...s, vstat: { state: 'starting', sel: relSel } }));
+    await pending;
+    expect(appStore.getState().info).toBeNull();
+    expect(targetStore.getState().folders.sound).toBe('');
+  });
+
   test('landInitial 保留先前的预设勾选', async () => {
     appStore.setState(s => ({ ...s, states: { p1: true, junk: true } }));
     setBridgeForTesting(bridgeWith({ initial: () => initialReply, check_source: () => 'ok' }));

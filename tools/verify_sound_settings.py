@@ -18,7 +18,7 @@ class Fixture(Context):
   super().__init__(stock,image)
   self.f={k:int(v,16) for k,v in report['features']['shutter_sound']['functions'].items()}
   self.files=files;self.opened={};self.fd=3;self.alloc=RAM+0x10000;self.short_write=short_write;self.close_error=close_error;self.max_read=max_read
-  self.calls=[];self.cache_ops=[]
+  self.calls=[];self.cache_ops=[];self.heap=self.alloc
   for a in (0x10211f4c,0x103382a2,0x10338414,0x102c8a6a,0x1033832e,0x102c89ee,0x10204b0c,0x10204b7c):self.u.hook_add(UC_HOOK_CODE,self.service,begin=a,end=a)
   if properties is not None:
    def property_api(u,a,n,d):
@@ -35,7 +35,11 @@ class Fixture(Context):
   r=[u.reg_read(x) for x in (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3)]
   self.calls.append(hex(a))
   if a in (0x10204b0c,0x10204b7c):self.cache_ops.append((a,r[0],r[1]));return self.ret(0)
-  if a==0x10211f4c:return self.ret(self.alloc)
+  if a==0x10211f4c:
+   # The menu, optional half-press cache and playback jobs must never alias.
+   ptr=self.heap;self.heap+=(r[0]+7)&~7
+   self.map(ptr,r[0])
+   return self.ret(ptr)
   if a==0x103382a2:
    ptr=int.from_bytes(u.mem_read(r[0],4),'little');path=bytes(u.mem_read(ptr,64)).split(b'\0')[0].decode()
    if r[1]==0x301:self.files[path]=b''

@@ -54,7 +54,8 @@ test('专属件：两栏 / 头行 / 拖入区 / 波形 / 试听卡 / 写入卡�
   expect(block('.snd-page .snd-zone')).toContain('justify-content: center');
   expect(block('.snd-page .btn.snd-play')).toContain('flex: 1 1 0');
   expect(block('.snd-page .snd-ex')).toContain('repeat(4, minmax(0, 1fr))');
-  expect(block('.snd-page .snd-tiles')).toContain('repeat(5, minmax(0, 1fr))');
+  expect(block('.snd-page .snd-tiles')).toContain('grid-auto-flow: column');
+  expect(block('.snd-page .snd-tiles')).toContain('grid-auto-columns: minmax(0, 1fr)');
   expect(block('.snd-page .snd-tile')).toContain('cursor: pointer');
   expect(block('.snd-page .snd-tile.on')).toContain('var(--accent)');
   expect(block('.snd-page .snd-drop')).toContain('dashed');
