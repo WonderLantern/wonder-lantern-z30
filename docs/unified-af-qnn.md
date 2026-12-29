@@ -1,5 +1,9 @@
 # Z30 C1.20 shared AF inference
 
+The [optional bird-only Flow experiment](af-bird-hybrid-v5.md) uses six auxiliary models and a separate one-cycle build. Its measured tracking throughput includes local verification and sliced refreshes. This build feeds the packed image directly into the first depthwise layer. With the pipe profile, it also schedules depthwise tap loads and paired output scaling for the Cortex-A7. The combined build keeps the original kernels. The hybrid path has its own per-layer checks in `tests/test_qnn.py`.
+
+See the [model baseline and compact training results](af-model-improvement-plan.md) and the [Q82 offline follow-up](af-bird-hybrid-v12.md). The later experiments require local model files and replay data, which are not distributed here. Their simulated AF entries do not establish optical focus or on-camera frame rate.
+
 The card features `face-v2` and `bird-v1` share the existing mailbox, RTOS worker and main/eye arenas. The common QNN code also packs the input window for both models. Face and bird keep separate weights, decoders, gates and tracking rules. Only one uses the arenas at a time. Leaving a mode expires the previous result without freeing buffers under a pending inference.
 
 ## Building and testing
@@ -23,6 +27,20 @@ The built-in module defaults to `WL_QNN_PROFILE=pipe`. QNN and injection shell s
 - `pipe` interleaves paired weight loads with multiply-accumulates. Common fixed widths use up to 384 extra stack bytes. Other widths use the general path.
 
 The combined build records `qnn_profile`, `bird_monitor` and `face_monitor` in link.json. Relocate monitor addresses by the runtime base minus card.LINK_BASE. Bird words are selected profile, completed runs, AF, history and candidate count. Face words are completed runs and last main pass in microseconds. Read as diagnostic samples, not an atomic frame snapshot.
+
+## Live bird detection rate
+
+Run `python research/detect/bird/build_flow.py --every 2` to build a separate Flow research package at `build/bird-flow-memory-every2`. The optional `--every` accepts 1, 2 or 4 detector cycles. The default remains 4. The interval is a minimum between submissions, and a busy worker skips incoming frames. Face timing, confirmation count, thresholds and model weights stay unchanged. The test builder never uploads.
+
+In a Z30 live-view trial with profile 2, the same Flow package switched intervals after each 600 valid inputs. A USB reader sampled counters approximately twice a second. The first 35 inputs of each stage were excluded, and sampling began after SD card restoration. Frame sampling compared eight words in the central crop on consecutive inputs. It detects changes including sensor noise and cannot establish independent exposures. No timing probe is needed in the regular build.
+
+| Minimum cycles | Sampled time (s) | Valid inputs/s | Completed inference passes/s |
+|---:|---:|---:|---:|
+| 4 | 16.81 | 29.99 | 7.50 |
+| 2 | 18.35 | 29.96 | 13.89 |
+| 1 | 18.54 | 29.94 | 13.81 |
+
+This short trial measures a stationary scene under USB. It does not establish performance with a moving bird, a change in recall, or an improvement in lens focus. A 30 Hz target requires one fresh result per incoming frame, with the eye network included whenever triggered. Measure missed inputs, result age, false locks, small-bird recall and eye localization alongside the completion rate before changing defaults.
 
 ## Z30 USB replay results
 
