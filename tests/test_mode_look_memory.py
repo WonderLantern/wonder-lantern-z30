@@ -38,7 +38,8 @@ except ImportError:  # pragma: no cover
     keystone = None
 
 from z30_extensions.assembly import assemble
-from z30_extensions.features.photo import mode_look_memory as mlm, mode_look_memory_ui as ui
+from z30_extensions.features.menu.layout import RESULT
+from z30_extensions.features.photo import color_mode, mode_look_memory as mlm, mode_look_memory_ui as ui
 from z30_extensions.host.config import CFG_CAMERA_PATH, pack_config, unpack_config
 
 CODE_BASE = 0x30000000
@@ -151,6 +152,8 @@ class TickHarness:
         self.writes = []
         self.preview = []
         self.cfg_fail = set()
+        self.preview_fail = set()
+        self.misaligned_sp = []
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(CODE_BASE, 0x10000)
         u.mem_write(CODE_BASE, bytes(self.plan.tail))
@@ -159,6 +162,14 @@ class TickHarness:
         u.mem_map(STACK, 0x1000)
         u.mem_map(STOP, 0x1000)
         u.mem_map(PROP_PAGE, 0x1000)
+        # Map the real stock Z30 RAM guard pages (MS_CLOCK, VG_UI_PHASE, VG_VIEW_KIND, AF_WORKING).
+        for addr in (mlm.MS_CLOCK, mlm.VG_UI_PHASE, mlm.VG_VIEW_KIND, mlm.AF_WORKING):
+            page = addr & ~0xFFF
+            try:
+                u.mem_map(page, 0x1000)
+            except Exception:
+                pass
+        self.set_guards(ms_clock=5000, ui_phase=1, view_kind=0, af_working=0)
 
         def hook(address, action):
             u.hook_add(UC_HOOK_CODE, lambda uc, addr, size, data: action(uc), begin=address, end=address)
@@ -167,7 +178,7 @@ class TickHarness:
             uc.reg_write(UC_ARM_REG_R0, value)
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
-        hook(STUB, lambda uc: ret(uc, MENU))
+        hook(STUB, lambda uc: (self._check_sp(uc, 'get'), ret(uc, MENU)))
         hook(PROP_GET, lambda uc: self._prop_get(uc))
         hook(STUB + 0x10, lambda uc: self._cfg_write(uc))
         if 'plut' in effects:
@@ -179,11 +190,30 @@ class TickHarness:
         self.write(MODE_STATE + mlm.LAST_MODE, mlm.INITIAL_LAST_MODE)
         self.set_effects()
 
+    def set_guards(self, *, ms_clock=None, ui_phase=None, view_kind=None, af_working=None, busy=None):
+        if ms_clock is not None:
+            self.u.mem_write(mlm.MS_CLOCK, struct.pack('<I', ms_clock & 0xFFFFFFFF))
+        if ui_phase is not None:
+            self.u.mem_write(mlm.VG_UI_PHASE, bytes([ui_phase & 0xFF]))
+        if view_kind is not None:
+            self.u.mem_write(mlm.VG_VIEW_KIND, bytes([view_kind & 0xFF]))
+        if af_working is not None:
+            self.u.mem_write(mlm.AF_WORKING, struct.pack('<I', af_working & 0xFFFFFFFF))
+        if busy is not None and 'plut' in self.effects_present:
+            self.write(PLUT_OFF + mlm.ST_BUSY, busy)
+
+    def _check_sp(self, uc, name):
+        sp = uc.reg_read(UC_ARM_REG_SP)
+        if sp % 8 != 0:
+            self.misaligned_sp.append((name, sp))
+
     def _prop_get(self, uc):
+        self._check_sp(uc, 'prop_get')
         self.prop_calls += 1
         self._ret(uc, self.mode)
 
     def _cfg_write(self, uc):
+        self._check_sp(uc, 'cfg_write')
         tag = uc.reg_read(UC_ARM_REG_R0)
         ptr = uc.reg_read(UC_ARM_REG_R1)
         words = struct.unpack('<4I', bytes(uc.mem_read(ptr, 16)))
@@ -195,9 +225,12 @@ class TickHarness:
         self._ret(uc, 1)
 
     def _preview(self, uc, kind, offset):
-        self.preview.append(
-            (kind, uc.reg_read(UC_ARM_REG_R0) - MENU, uc.reg_read(UC_ARM_REG_R1), uc.reg_read(UC_ARM_REG_R2))
-        )
+        self._check_sp(uc, f'preview:{kind}')
+        slot = uc.reg_read(UC_ARM_REG_R1)
+        self.preview.append((kind, uc.reg_read(UC_ARM_REG_R0) - MENU, slot, uc.reg_read(UC_ARM_REG_R2)))
+        if (kind, slot) in self.preview_fail:
+            self._ret(uc, 0)
+            return
         self._ret(uc, 1)
 
     def write(self, offset, value):
@@ -264,6 +297,8 @@ class TickHarness:
             raise AssertionError('tick violated the callee-saved register contract')
         if u.reg_read(UC_ARM_REG_SP) != STACK + 0x800:
             raise AssertionError('tick violated the stack balance')
+        if self.misaligned_sp:
+            raise AssertionError(f'AAPCS 8-byte SP alignment violated: {self.misaligned_sp}')
 
 
 @unittest.skipUnless(Uc and keystone, 'needs unicorn and keystone')
@@ -288,8 +323,9 @@ class TickTests(unittest.TestCase):
         h.tick_once()
         self.assertEqual(h.slot(M), combo_word(COMBOS[M]))
         self.assertEqual(h.read(MODE_STATE + mlm.LAST_MODE), M)
-        self.assertEqual({tag for tag, _ in h.writes}, {mlm.TAG_WML0, mlm.TAG_WML1, mlm.TAG_WML2})
-        # A fresh camera state with a valid slot restores it and forces a preview refresh.
+        # Only M's WML record (WML1) is dirty and written on first seed.
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML1])
+        # A fresh camera state with a differing valid slot restores it and previews changed engines.
         h2 = TickHarness(enabled=1)
         h2.mode = M
         h2.set_slot(M, combo_word(COMBOS[A]))
@@ -303,6 +339,14 @@ class TickTests(unittest.TestCase):
         self.assertIn(('lut', PLUT_OFF, COMBOS[A]['plut'], 0), h2.preview)
         self.assertIn(('np3', NP3_OFF, COMBOS[A]['np3'], 0), h2.preview)
         self.assertEqual(h2.writes, [])
+        # When boot state already matches the saved slot (e.g. both OFF), no redundant preview fires.
+        h3 = TickHarness(enabled=1)
+        h3.mode = M
+        h3.set_slot(M, pack_word(valid=1))
+        h3.set_effects()
+        h3.tick_once()
+        self.assertEqual(h3.preview, [])
+        self.assertEqual(h3.writes, [])
 
     def test_mode_cycle_restores_all_effects_and_previews(self):
         h = TickHarness(enabled=1)
@@ -411,20 +455,25 @@ class TickTests(unittest.TestCase):
         h.set_effects(COMBOS[M])
         h.tick_once()
 
-        # User edits effects while staying in M: RAM snapshot updates with zero SD writes.
+        # User edits effects while staying in M: only WML1 is persisted so power-off never rolls back.
         h.writes.clear()
         h.set_effects(COMBOS[P])
         h.tick_once()
-        self.assertEqual(h.writes, [])
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML1])
         self.assertEqual(h.slot(M), combo_word(COMBOS[P]))
 
-        # Entering AUTO persists M's latest snapshot and marks LAST_MODE=AUTO.
+        # Unchanged follow-up tick in M produces zero SD writes.
+        h.writes.clear()
+        h.tick_once()
+        self.assertEqual(h.writes, [])
+
+        # Entering AUTO marks LAST_MODE=AUTO; WML1 is already clean so no extra SD write is needed.
         h.mode = AUTO
         h.tick_once()
         self.assertEqual(h.read(MODE_STATE + mlm.LAST_MODE), AUTO)
         self.assertEqual(h.slot(M), combo_word(COMBOS[P]))
         self.assertEqual(h.slot(AUTO), 0)
-        self.assertEqual({tag for tag, _ in h.writes}, {mlm.TAG_WML0, mlm.TAG_WML1, mlm.TAG_WML2})
+        self.assertEqual(h.writes, [])
 
         # Changes made during AUTO do not touch M's snapshot.
         h.writes.clear()
@@ -443,6 +492,123 @@ class TickTests(unittest.TestCase):
         )
         self.assertNotEqual(h.preview, [])
         self.assertEqual(h.writes, [])
+
+    def test_same_mode_edit_persists_and_retries_after_cas_failure(self):
+        # Issue #166 #1: editing in the same mode without turning the dial persists immediately,
+        # and a transient cfg_write CAS failure stays dirty and retries on the next idle tick.
+        h = TickHarness(enabled=1)
+        h.mode = A
+        h.set_effects(COMBOS[A])
+        h.tick_once()
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML0])
+        h.writes.clear()
+        h.cfg_fail.add(mlm.TAG_WML0)
+        h.set_effects(COMBOS[M])
+        h.tick_once()
+        self.assertEqual(h.slot(A), combo_word(COMBOS[M]))
+        self.assertEqual(h.read(MODE_STATE + mlm.DIRTY_MASK), 1)
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML0])
+        # Retry succeeds once CAS lock clears; dirty bit clears and subsequent ticks write nothing.
+        h.cfg_fail.clear()
+        h.writes.clear()
+        h.tick_once()
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML0])
+        self.assertEqual(h.read(MODE_STATE + mlm.DIRTY_MASK), 0)
+        self.assertEqual(h.records[mlm.TAG_WML0][1 + A], combo_word(COMBOS[M]))
+        h.writes.clear()
+        h.tick_once()
+        self.assertEqual(h.writes, [])
+
+    def test_boot_ui_af_busy_and_ui_saving_guards(self):
+        # Issue #166 #2: tick must defer during early boot, non-LV UI, AF, capture busy, or UI save.
+        for guard_kwargs in (
+            dict(ms_clock=500),
+            dict(ui_phase=0),
+            dict(view_kind=3),
+            dict(af_working=1),
+            dict(busy=1),
+        ):
+            h = TickHarness(enabled=1)
+            h.mode = M
+            h.set_effects(COMBOS[M])
+            h.set_guards(**guard_kwargs)
+            h.tick_once()
+            self.assertEqual(h.prop_calls, 0, guard_kwargs)
+            self.assertEqual(h.slot(M), 0, guard_kwargs)
+            self.assertEqual(h.writes, [], guard_kwargs)
+        # UI_SAVING gate prevents IMU tick from racing modelook_save on cfg_write CAS lock.
+        h = TickHarness(enabled=1)
+        h.mode = M
+        h.set_effects(COMBOS[M])
+        h.write(MODE_STATE + mlm.UI_SAVING, 1)
+        h.tick_once()
+        self.assertEqual(h.prop_calls, 0)
+        self.assertEqual(h.writes, [])
+        h.write(MODE_STATE + mlm.UI_SAVING, 0)
+        h.tick_once()
+        self.assertEqual(h.prop_calls, 1)
+        self.assertEqual(h.slot(M), combo_word(COMBOS[M]))
+
+    def test_dual_nonzero_snapshot_enforces_exclusivity_and_syncs_active(self):
+        # Issue #166 #3.2 & #3.3: LUT wins over Cloud Color when both are nonzero, and ACTIVE/PREVIOUS sync.
+        h = TickHarness(enabled=1)
+        h.mode = M
+        dual = pack_word(valid=1, plut=4, strength=1, np3=9, grain=(1, 2, 0), soft=(1, 1))
+        h.set_slot(M, dual)
+        h.write(NP3_OFF + color_mode.ACTIVE, 17 + 2)
+        h.tick_once()
+        self.assertEqual(h.read(PLUT_OFF), 4)
+        self.assertEqual(h.read(NP3_OFF), 0)
+        self.assertEqual(h.read(NP3_OFF + color_mode.ACTIVE), 4)
+        self.assertEqual(h.read(NP3_OFF + color_mode.PREVIOUS), 19)
+        self.assertEqual(h.preview, [('lut', PLUT_OFF, 4, 0)])
+        # Switching to a Cloud Color mode updates ACTIVE to 16 + slot and PREVIOUS to 4.
+        h.set_slot(A, combo_word(COMBOS[A]))
+        h.mode = A
+        h.tick_once()
+        self.assertEqual(h.read(PLUT_OFF), 0)
+        self.assertEqual(h.read(NP3_OFF), COMBOS[A]['np3'])
+        self.assertEqual(h.read(NP3_OFF + color_mode.ACTIVE), 16 + COMBOS[A]['np3'])
+        self.assertEqual(h.read(NP3_OFF + color_mode.PREVIOUS), 4)
+        # Packing dual nonzero RAM state also enforces LUT-over-Cloud exclusivity.
+        h.write(PLUT_OFF, 6)
+        h.write(NP3_OFF, 3)
+        h.mode = S
+        h.tick_once()
+        self.assertEqual((h.slot(A) >> 1) & 31, 6)
+        self.assertEqual((h.slot(A) >> 8) & 31, 0)
+
+    def test_preview_failure_clears_slot_active_and_flushes_stale_mipu(self):
+        # Issue #166 #3.1: deleted YF4 causing preview() -> 0 must clear RAM slot, ACTIVE, and call preview(0).
+        h = TickHarness(enabled=1)
+        h.mode = M
+        h.set_effects(COMBOS[M])
+        h.tick_once()
+        h.set_slot(S, combo_word(COMBOS[S]))
+        h.preview_fail.add(('lut', COMBOS[S]['plut']))
+        h.mode = S
+        h.tick_once()
+        self.assertEqual(h.read(PLUT_OFF), 0)
+        self.assertEqual(h.read(NP3_OFF + color_mode.ACTIVE), 0)
+        self.assertEqual(
+            h.preview,
+            [('lut', PLUT_OFF, COMBOS[S]['plut'], 0), ('lut', PLUT_OFF, 0, 0)],
+        )
+        # Same fallback for a deleted Cloud Color slot.
+        h.set_slot(A, combo_word(COMBOS[A]))
+        h.preview_fail.add(('np3', COMBOS[A]['np3']))
+        h.mode = A
+        h.tick_once()
+        self.assertEqual(h.read(NP3_OFF), 0)
+        self.assertEqual(h.read(NP3_OFF + color_mode.ACTIVE), 0)
+        self.assertEqual(
+            h.preview,
+            [
+                ('lut', PLUT_OFF, 0, 0),
+                ('np3', NP3_OFF, COMBOS[A]['np3'], 0),
+                ('np3', NP3_OFF, 0, 0),
+            ],
+        )
 
     def test_boot_in_auto_then_switch_to_supported_mode(self):
         h = TickHarness(enabled=1)
@@ -513,15 +679,20 @@ class UiConfigHarness:
         self.fail_tag = None
         self.reads = []
         self.writes = []
+        self.misaligned_sp = []
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(code_base, 0x2000)
         u.mem_map(STUB, 0x1000)
-        u.mem_map(MENU, 0x1000)
+        u.mem_map(MENU, 0x2000)
         u.mem_map(STACK, 0x1000)
         u.mem_map(STOP, 0x1000)
+        self.menu_block = MENU + 0x1000
         self.save_addr = code_base
         self.restore_addr = code_base + 0x1000
-        u.mem_write(self.save_addr, assemble(ui.save_source(STUB, STUB + 0x10), self.save_addr, ui.SAVE_SIZE))
+        u.mem_write(
+            self.save_addr,
+            assemble(ui.save_source(STUB, STUB + 0x10, menu_get=STUB + 0x20), self.save_addr, ui.SAVE_SIZE),
+        )
         u.mem_write(
             self.restore_addr, assemble(ui.restore_source(STUB, STUB + 0x04), self.restore_addr, ui.RESTORE_SIZE)
         )
@@ -533,9 +704,18 @@ class UiConfigHarness:
             uc.reg_write(UC_ARM_REG_R0, value)
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
-        hook(STUB, lambda uc: ret(uc, MENU))
-        hook(STUB + 0x04, lambda uc: self._cfg_read(uc, ret))
-        hook(STUB + 0x10, lambda uc: self._cfg_write(uc, ret))
+        def check_sp(uc, name):
+            sp = uc.reg_read(UC_ARM_REG_SP)
+            if sp % 8 != 0:
+                self.misaligned_sp.append((name, sp))
+
+        hook(STUB, lambda uc: (check_sp(uc, 'state_get'), ret(uc, MENU)))
+        hook(STUB + 0x04, lambda uc: (check_sp(uc, 'cfg_read'), self._cfg_read(uc, ret)))
+        hook(STUB + 0x10, lambda uc: (check_sp(uc, 'cfg_write'), self._cfg_write(uc, ret)))
+        hook(STUB + 0x20, lambda uc: (check_sp(uc, 'menu_get'), ret(uc, self.menu_block)))
+
+    def read_result(self):
+        return struct.unpack('<I', self.u.mem_read(self.menu_block + RESULT, 4))[0]
 
     def records(self):
         blob = self.files.get(CFG_CAMERA_PATH)
@@ -578,6 +758,8 @@ class UiConfigHarness:
         u.emu_start(address | 1, STOP, count=200000)
         if u.reg_read(UC_ARM_REG_PC) != STOP:
             raise AssertionError(f'ui stub stopped at {u.reg_read(UC_ARM_REG_PC):#x}')
+        if self.misaligned_sp:
+            raise AssertionError(f'AAPCS 8-byte SP alignment violated: {self.misaligned_sp}')
         return u.reg_read(UC_ARM_REG_R0)
 
 
@@ -629,8 +811,10 @@ class ConfigRoundTripTests(unittest.TestCase):
         )
         h.fail_tag = mlm.TAG_WML1
         self.assertEqual(h.call(h.save_addr), 0)
+        self.assertEqual(h.read_result(), 8)
         h.fail_tag = None
         self.assertEqual(h.call(h.save_addr), 1)
+        self.assertEqual(h.read_result(), 0)
 
 
 @unittest.skipUnless(Uc and keystone and SOURCE.exists(), 'needs unicorn, keystone and Z_30_0120.bin')
@@ -692,6 +876,12 @@ class StockBuildTests(unittest.TestCase):
         )
         props = {}
         fx = Fixture(self.stock, image, report, {}, properties=props)
+        for addr in (mlm.MS_CLOCK, mlm.VG_UI_PHASE, mlm.VG_VIEW_KIND, mlm.AF_WORKING):
+            fx.map(addr & ~0xFFF, 0x1000)
+        fx.u.mem_write(mlm.MS_CLOCK, struct.pack('<I', 5000))
+        fx.u.mem_write(mlm.VG_UI_PHASE, bytes([1]))
+        fx.u.mem_write(mlm.VG_VIEW_KIND, bytes([0]))
+        fx.u.mem_write(mlm.AF_WORKING, struct.pack('<I', 0))
         features = report['features']
         control = features['mode_look_memory_control']
         plut, np3 = features['photo_lut_control'], features['cloud_np3_control']
@@ -755,6 +945,8 @@ class StockBuildTests(unittest.TestCase):
         set_combo(COMBOS[A])
         props[0x1901] = S
         fx.call(tick)
+        props[0x1901] = U1
+        fx.call(tick)
         props[0x1901] = M
         preview.clear()
         fx.call(tick)
@@ -762,6 +954,42 @@ class StockBuildTests(unittest.TestCase):
         self.assertEqual(preview, [('np3', 0, 0), ('lut', COMBOS[M]['plut'], 0)])
         records = unpack_config(fx.files[CFG_CAMERA_PATH])
         self.assertTrue({mlm.TAG_WML0, mlm.TAG_WML1, mlm.TAG_WML2} <= set(records))
+
+        # Picker callback rollback + UI_SAVING + RESULT=8 when cfg_write fails.
+        pick_fn = int(control['functions']['modelook_pick'], 16) & ~1
+        cfg_write_fn = int(features['menu_framework']['functions']['cfg_write'], 16) & ~1
+        show_err_fn = int(features['menu_framework']['functions']['show_error'], 16) & ~1
+        fx.set(state_off + mlm.ENABLED, 0)
+        fx.set(state_off + mlm.UI_SAVING, 0)
+        fx.set(RESULT, 0)
+        errors = []
+        h_cw = u.hook_add(
+            UC_HOOK_CODE,
+            lambda uc, a, s, d: (
+                uc.reg_write(UC_ARM_REG_R0, 0),
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR)),
+            ),
+            begin=cfg_write_fn,
+            end=cfg_write_fn,
+        )
+        h_se = u.hook_add(
+            UC_HOOK_CODE,
+            lambda uc, a, s, d: (
+                errors.append(fx.word(RESULT)),
+                uc.reg_write(UC_ARM_REG_R0, 0),
+                uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR)),
+            ),
+            begin=show_err_fn,
+            end=show_err_fn,
+        )
+        try:
+            self.assertEqual(fx.call(pick_fn, (1, 0)), 0)
+        finally:
+            u.hook_del(h_cw)
+            u.hook_del(h_se)
+        self.assertEqual(fx.word(state_off + mlm.ENABLED), 0)
+        self.assertEqual(fx.word(state_off + mlm.UI_SAVING), 0)
+        self.assertEqual(errors, [8])
 
 
 if __name__ == '__main__':
