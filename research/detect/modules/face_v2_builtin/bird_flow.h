@@ -22,6 +22,7 @@ static uint32_t flow_af(const struct seen *f)
     return 0x80000000u | ((uint32_t)py << 16) | (uint32_t)px;
 }
 
+#ifndef BIRD_HYBRID
 static void flow_capture(const struct seen *f)
 {
     struct flow_state *q = &B->flow;
@@ -46,6 +47,7 @@ static void flow_capture(const struct seen *f)
     q->af = B->profile == 4u ? 0u : flow_af(f);
 #endif
 }
+#endif
 #endif
 
 static int flow_distance(int x, int y)

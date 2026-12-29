@@ -184,12 +184,28 @@ def _read_blobs(paths, expected_len, label):
     return out
 
 
-def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_BIRD_MODELS, blob=None):
+def add(
+    plan,
+    face=True,
+    bird=False,
+    models=DEFAULT_MODELS,
+    bird_models=DEFAULT_BIRD_MODELS,
+    blob=None,
+    *,
+    bird_every=4,
+    bird_hybrid=False,
+):
     """Add built-in FaceNetV2 and/or BirdNet+BirdEyeNet to a card WL.PATCH plan."""
     if not plan.card:
         raise ValueError('face-v2 / bird-v1 are only available in card builds')
     if not (face or bird):
         raise ValueError('At least one of face or bird must be enabled')
+    if type(bird_every) is not int or bird_every not in (1, 2, 4):
+        raise ValueError('bird_every must be 1, 2 or 4 detection cycles')
+    if bird_every != 4 and (not bird or blob is not None):
+        raise ValueError('A custom bird interval requires compiling the built-in bird module')
+    if bird_hybrid and (face or not bird or bird_every != 1 or os.environ.get('WL_BIRD_320') != 'flow'):
+        raise ValueError('Hybrid tracking requires bird-only Flow with a one-cycle interval')
 
     face_choice = getattr(plan, 'facev2_choice', None) if face else None
     if face and face_choice is None:
@@ -205,6 +221,10 @@ def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_
     targeted = flow or (bird and os.environ.get('WL_BIRD_320') == 'targeted')
     compact = compact or targeted
     flags = ['-DBIRD_320'] if compact else []
+    if bird_hybrid:
+        flags.append('-DBIRD_HYBRID')
+    if bird and bird_every != 4:
+        flags.append(f'-DBIRD_EVERY_DEFAULT={bird_every}')
     if targeted:
         flags.append('-DBIRD_TARGETED')
     if compact:
@@ -220,7 +240,10 @@ def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_
                 '-DBIRD_WIDE -DBIRD_FLOW'.split()
             )
             with tempfile.TemporaryDirectory() as tmp:
-                subprocess.run([sys.executable, 'flow_headers.py', tmp], cwd=BIRD_RUNS.parent, check=True)
+                headers = [sys.executable, 'flow_headers.py', tmp]
+                if bird_hybrid:
+                    headers.append('--hybrid')
+                subprocess.run(headers, cwd=BIRD_RUNS.parent, check=True)
                 blob = build_blob(*flags, '-I' + Path(tmp).as_posix())
         bird_bytes = _read_blobs((main, root / 'be24/bird_eye.qnn'), 2, 'bird-320')
     else:
@@ -230,6 +253,7 @@ def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_
     plan.alloc(bytes((-plan.address) % 4))
     # Flow keeps the selected profile, completion count, AF, history and
     # candidate count in the five words after the existing function cell.
+    # Hybrid builds replace AF and history with local and refresh counts.
     # Combined builds also expose face completion count and last main pass in us.
     cell = plan.alloc(bytes((32 if face else 24) if flow else 4))
     plan.features['qnn_profile'] = 'external' if external_blob else (os.environ.get('WL_QNN_PROFILE') or 'pipe')
@@ -304,7 +328,7 @@ def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_
             else 'b7m_320 + be24'
             if compact
             else 'b7m + be24',
-            every_default=4,
+            every_default=bird_every,
             sure_default=2,
             code=hex(code_addr),
             code_bytes=len(code),
@@ -314,4 +338,6 @@ def add(plan, face=True, bird=False, models=DEFAULT_MODELS, bird_models=DEFAULT_
             choice_fn=hex(bird_choice | 1),
             hooks=hooks,
         )
+    if bird_hybrid:
+        plan.features['bird_v1']['hybrid'] = dict(profile=2, refresh_steps=6, max_age=3)
     return hooks

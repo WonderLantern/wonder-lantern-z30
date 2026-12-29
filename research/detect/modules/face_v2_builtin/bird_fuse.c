@@ -154,6 +154,10 @@ struct bird_det {
 
 struct bird_out {
     uint32_t seen, n;
+#ifdef BIRD_HYBRID
+    uint32_t from, linked;
+    int32_t from_x, from_y;
+#endif
 #ifdef BIRD_FLOW
     uint32_t epoch, trace[4];
 #endif
@@ -182,6 +186,63 @@ struct flow_state {
     uint8_t scene[24];
     uint32_t trace[4];
 };
+#ifdef BIRD_HYBRID
+/* One replaceable input, one immutable worker image. The producer never
+ * touches the scan, active metadata, tracker or either QNN arena. */
+enum { BIRD_EMPTY, BIRD_READY, BIRD_WRITING, BIRD_READING };
+struct bird_input {
+    uint32_t stamp, af, epoch, mode, seq;
+};
+struct bird_site {
+    int x, y, heat, raw;
+};
+#include "peak_weights.h"
+struct bird_signature {
+    struct bird_det head;
+    uint8_t samples[64];
+    int valid, seed, gap;
+    int vx, vy, velocity, bridge;
+};
+struct hybrid_state {
+#ifdef FLOW_HOST
+    uint32_t baseline, no_screen, candidates, front[3];
+    int research[7], experiment[7];
+#endif
+    uint32_t images[2][BW*BH/4];
+    uint32_t *pixels, *snapshot;
+    struct bird_input incoming;
+    uint32_t stamp, af, epoch, mode, seq;
+    uint32_t previous, previous_stamp, previous_af, previous_epoch;
+    uint32_t armed, locked, part, scan_seen, scan_stamp, refreshes;
+    uint32_t motion, missed, ready, rapid;
+    uint32_t scan_jump, verified_turn;
+    uint32_t peak_candidate, peak_route, peak_follow, last_primary;
+#ifdef BIRD_PEAK_STEM
+    unsigned review_hold;
+#endif
+    int peak_age, peak_x, peak_y, peak_size, peak_ex, peak_ey;
+    uint8_t peak_patch[64];
+    struct bird_signature last_eye;
+#if defined(BIRD_GLIDE) && defined(BIRD_PREDICT)
+    struct bird_signature relay;
+#endif
+    uint32_t feature_age, feature_ready;
+#ifdef BIRD_MEMO
+    uint32_t memo;
+#endif
+    int pan_x, pan_y, aligned, approximate;
+    int pair_pick, pair_side, pair_x, pair_y, pair_size, pair_filter;
+    uint32_t recent, quiet, screen_part, scans, strict_screen;
+    int recent_x, recent_y, recent_size;
+    struct bird_site site[2];
+    uint32_t extra, from_extra, refine_local;
+    volatile uint32_t suppress, running;
+    struct bird_det ref, check;
+    int x, y, dx, dy, scan_dx, scan_dy;
+    uint8_t patch[144];
+    struct bird_out scan;
+};
+#endif
 #endif
 
 struct bird_state {
@@ -201,11 +262,20 @@ struct bird_state {
     uint32_t input_id, now_id, hook_us, last_added, last_eyes;
 #endif
     struct bird_out out[2];
-    struct { int32_t cx, cy, size; uint32_t seen; } known[BIRD_TRACK];
+    struct { int32_t cx, cy, size; uint32_t seen;
+#ifdef BIRD_HYBRID
+        uint32_t run;
+#endif
+    } known[BIRD_TRACK];
     struct { int32_t cx, cy, size; uint32_t seen, run, runs; } maybe[BIRD_TRACK];
     struct bird_cand cand[BIRD_KEEP];
     uint16_t start[257], order[CELLS_V2];
+#ifdef BIRD_HYBRID
+    struct hybrid_state hybrid;
+    const uint8_t *then;
+#else
     uint8_t then[BW * BH];
+#endif
 };
 
 static struct bird_state *B;
@@ -248,17 +318,49 @@ static inline uint8_t b_then_px(const uint8_t *then, int32_t x, int32_t y)
     return then[((v >> 2) * (BW / 4u) + (u >> 2)) * 16u + (v & 3u) * 4u + (u & 3u)];
 }
 
+#ifdef BIRD_HYBRID
+/* The tile address is separable. Reuse the clamped column offsets and
+ * interpolation weights for all rows of a head, pupil or body crop. */
+static inline uint32_t b_tile_y(int32_t y)
+{
+    uint32_t v = (uint32_t)b_clamp(y,0,(int32_t)BH-1);
+    return (v >> 2)*BW*4u + (v & 3u)*4u;
+}
+
+static inline uint16_t b_tile_x(int32_t x)
+{
+    uint32_t u = (uint32_t)b_clamp(x,0,(int32_t)BW-1);
+    return (uint16_t)((u >> 2)*16u + (u & 3u));
+}
+#endif
+
 static inline void b_scale_from_then(const uint8_t *then, int32_t cx16, int32_t cy16, int32_t side16,
                                      uint8_t *out, uint32_t width)
 {
     int32_t step = (side16 << 12) / (int32_t)width;
     int32_t x0 = (2 * cx16 - side16) * 2048 + step / 2 - 32768;
     int32_t y = (2 * cy16 - side16) * 2048 + step / 2 - 32768;
+#ifdef BIRD_HYBRID
+    struct { uint16_t left, right, fx; } col[SIDE];
+    if (width > SIDE) return;
+    for (uint32_t i = 0; i < width; ++i, x0 += step) {
+        int32_t ix = x0 >> 16;
+        col[i].left = b_tile_x(ix);
+        col[i].right = b_tile_x(ix+1);
+        col[i].fx = (uint16_t)((x0 >> 8) & 255);
+    }
+#endif
     for (uint32_t j = 0; j < width; j++, y += step) {
         int32_t iy = y >> 16;
         uint32_t fy = (uint32_t)(y >> 8) & 255u;
-        int32_t x = x0;
         uint8_t *to = out + (j >> 1) * width * 2u + (j & 1u) * 2u;
+#ifdef BIRD_HYBRID
+        const uint8_t *a = then + b_tile_y(iy), *b = then + b_tile_y(iy+1);
+        for (uint32_t i = 0; i < width; i++) {
+            uint32_t l = col[i].left, r = col[i].right, fx = col[i].fx;
+            uint32_t p00 = a[l], p01 = a[r], p10 = b[l], p11 = b[r];
+#else
+        int32_t x = x0;
         for (uint32_t i = 0; i < width; i++, x += step) {
             int32_t ix = x >> 16;
             uint32_t fx = (uint32_t)(x >> 8) & 255u;
@@ -266,12 +368,17 @@ static inline void b_scale_from_then(const uint8_t *then, int32_t cx16, int32_t 
             uint32_t p01 = b_then_px(then, ix + 1, iy);
             uint32_t p10 = b_then_px(then, ix, iy + 1);
             uint32_t p11 = b_then_px(then, ix + 1, iy + 1);
+#endif
             uint32_t top = p00 * (256u - fx) + p01 * fx;
             uint32_t bot = p10 * (256u - fx) + p11 * fx;
             to[((i >> 1) * 4u) + (i & 1u)] = (uint8_t)((top * (256u - fy) + bot * fy + 32768u) >> 16);
         }
     }
 }
+
+#ifdef BIRD_HYBRID
+#include "bird_heads.h"
+#endif
 
 static uint32_t decode_birds(void)
 {
@@ -297,6 +404,9 @@ static uint32_t decode_birds(void)
         uint32_t cols = BW >> (3u + scale_id);
         const uint8_t *v = (scale_id == 0u ? h8 : scale_id == 1u ? h16 : h32) + 12u * at;
         if (v[0] < BIRD_HOLD_THR) break;
+#ifdef BIRD_HYBRID
+        bird_geometry(scale_id,at);
+#endif
         int32_t cell = scale_id == 0u ? 128 : scale_id == 1u ? 256 : 512;
         int32_t ox = (int32_t)(at % cols) * cell + cell / 2;
         int32_t oy = (int32_t)(at / cols) * cell + cell / 2;
@@ -343,7 +453,11 @@ static int32_t sparse_score(const struct bird_cand *c)
         for (int j = -1; j <= 1; ++j) {
             int32_t row = w * b_clamp(cy + j, 0, h - 1);
             for (int i = -1; i <= 1; ++i) {
-                const uint8_t *v = base + 12 * (row + b_clamp(cx + i, 0, w - 1));
+                int cell = row + b_clamp(cx + i, 0, w - 1);
+#ifdef BIRD_HYBRID
+                bird_geometry(s,cell);
+#endif
+                const uint8_t *v = base + 12 * cell;
                 for (unsigned k = 0; k < 12; ++k) x[at++] = v[k];
             }
         }
@@ -515,6 +629,10 @@ static void body_rescue(uint32_t n, struct bird_out *o, uint32_t first_area)
 #include "bird_p2.h"
 #ifdef BIRD_RANK
 #include "bird_rank.h"
+#ifdef BIRD_HYBRID
+#include "bird_quality.h"
+#include "bird_peak.h"
+#endif
 #endif
 #ifdef BIRD_DENSE
 #include "bird_dense.h"
@@ -545,6 +663,15 @@ static void field_features(const struct bird_cand *c, uint8_t *out)
 
 static void refine_birds(uint32_t nc, struct bird_out *o)
 {
+#ifdef BIRD_PEAK
+    if (o != &B->hybrid.scan) {
+        B->hybrid.peak_candidate = nc;
+        B->hybrid.peak_route = 0;
+    }
+#endif
+#ifdef BIRD_FRONTAL
+    int top_gate = 0, top_guard = -1;
+#endif
 #ifdef BIRD_FLOW
     flow_begin();
 #endif
@@ -584,6 +711,11 @@ static void refine_birds(uint32_t nc, struct bird_out *o)
         b_scale_from_then(B->then, c->hcx, c->hcy, side, B->eye_arena + B->eye->input, SIDE);
         qnn_run(B->eye, B->eye_arena, 0, B->eye->nops);
         tried++;
+#ifdef BIRD_PEAK
+        if (!i && o != &B->hybrid.scan && c->hs >= 36*16 && c->hw*c->hh >= 640*640 &&
+            c->score >= BIRD_RESCUE_MIN && tiny_enabled() && !B->hybrid.af)
+            B->hybrid.peak_route = peak_route();
+#endif
         const uint8_t *h = B->eye_arena + B->eye->out[0];
         uint32_t avg[7];
         for (uint32_t ch = 0; ch < 7u; ch++) {
@@ -591,6 +723,13 @@ static void refine_birds(uint32_t nc, struct bird_out *o)
                        + h[(3u * 6u + 2u) * 8u + ch] + h[(3u * 6u + 3u) * 8u + ch];
             avg[ch] = (s + 2u) >> 2;
         }
+#ifdef BIRD_FRONTAL
+        if (!i && c->score < BIRD_NORMAL_MIN && c->score >= BIRD_RESCUE_MIN &&
+            !small && avg[6] >= 155 && avg[6] < 180 && tiny_enabled()) {
+            top_gate = (int)avg[6];
+            top_guard = bird_guard();
+        }
+#endif
 #ifdef BIRD_TARGETED
         uint32_t required = small ? 56u : (c->score >= BIRD_NORMAL_MIN ? 120u : 180u);
 #ifdef BIRD_SPARSE
@@ -686,6 +825,12 @@ static void refine_birds(uint32_t nc, struct bird_out *o)
 #ifdef BIRD_RANK
     rank_refine(o);
 #ifdef BIRD_FLOW
+#ifdef BIRD_HYBRID
+    tiny_extend(o);
+#ifdef BIRD_FRONTAL
+    if (nc && tiny_enabled()) frontal_check(o, B->cand, top_gate, top_guard);
+#endif
+#endif
     flow_finish(o);
 #endif
 #ifdef BIRD_KD_GUARD
@@ -698,6 +843,10 @@ static void refine_birds(uint32_t nc, struct bird_out *o)
 #endif
 #endif
 }
+
+#ifdef BIRD_HYBRID
+#include "bird_hybrid.h"
+#endif
 
 static int b_known_idx(const struct bird_det *d)
 {
@@ -767,6 +916,35 @@ uint32_t bird_init(const void *bird_model, const void *bird_eye_model,
 #endif
 #if defined(BIRD_SPARSE) || defined(BIRD_BODY)
     if (!e->nops || e->arena > 25280u || e->arena < 2880u) return 0;
+#ifdef BIRD_HYBRID
+#define CHECK_AUX(name,ops,inputs,outputs) \
+    if (!hybrid_valid((const struct qnn_model *)name, sizeof(name), e->arena, ops, inputs, outputs)) return 0
+    const struct qnn_op *stem = m->op;
+    if (!bird_heads_valid(m) || stem->type != QNN_DW3 || stem->in != m->input || stem->ic != 16 ||
+        stem->iw != BW/4 || stem->ih != BH/4) return 0;
+    if (e->arena < 128u*107u) return 0;
+    CHECK_AUX(tracking_net, 22, 1024, 64);
+    CHECK_AUX(screen_net, 10, 4480, 1120);
+    CHECK_AUX(tiny_net, 22, 2304, 144);
+    CHECK_AUX(correct_net, 19, 576, 144);
+    CHECK_AUX(confirm_net, 22, 1024, 64);
+    CHECK_AUX(subpixel_net, 22, 1024, 64);
+#ifdef BIRD_PEAK
+    CHECK_AUX(peak_net, 27, 2304, 1152);
+#ifdef BIRD_PAIR
+    CHECK_AUX(pair_net, 27, 1024, 512);
+#ifdef BIRD_STEREO
+    CHECK_AUX(stereo_net, 27, 2304, 1152);
+#endif
+    if (((const struct qnn_model *)peak_net)->out[0] != 0u ||
+        ((const struct qnn_model *)pair_net)->arena > e->arena-1152u) return 0;
+#endif
+#endif
+#ifdef BIRD_FRONTAL
+    CHECK_AUX(frontal_net, 21, 2304, 288);
+#endif
+#undef CHECK_AUX
+#endif
     const struct qnn_op *head = &e->op[e->nops-1];
     if (head->ic != 80 || head->ih != 6 || head->iw != 6 || head->in > e->arena - 2880u) return 0;
 #endif
@@ -780,6 +958,9 @@ uint32_t bird_init(const void *bird_model, const void *bird_eye_model,
     B->eye = e;
     B->arena = shared_arena;
     B->eye_arena = shared_eye_arena;
+#ifdef BIRD_HYBRID
+    hybrid_buffers(&B->hybrid);
+#endif
     return 1u;
 }
 
@@ -800,7 +981,9 @@ void bird_profile(uint32_t profile)
     B->active = profile != 0u;
     if (flow_status) flow_status[0] = profile;
     B->generation++;
+#ifndef BIRD_HYBRID
     B->flow.stamp = 0;
+#endif
     for (unsigned i=0; i<BIRD_TRACK; ++i) {
         B->known[i].seen = B->maybe[i].seen = B->maybe[i].runs = 0;
     }
@@ -827,6 +1010,23 @@ void bird_frame(const struct seen *f, uint32_t mode)
     B->now_id = f ? f->id : 0u;
 #endif
     if (!f || !f->base || f->w > 320u || f->h > ROWS_IN || (f->w & 15u)) return;
+#ifdef BIRD_HYBRID
+    /* Never wait in the camera callback. Replace an unclaimed image when
+     * a full pass spans multiple inputs, but never replace a claimed one. */
+    uint32_t expected = __atomic_load_n(&B->busy,__ATOMIC_RELAXED);
+    if (expected > BIRD_READY ||
+        !__atomic_compare_exchange_n(&B->busy,&expected,BIRD_WRITING,0,
+                                     __ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) return;
+    struct hybrid_state *h = &B->hybrid;
+    struct bird_input *input = &h->incoming;
+    input->epoch = B->generation;
+    input->mode = B->profile;
+    input->stamp = (uint32_t)time_us();
+    input->af = input->mode == 4u ? 0u : flow_af(f);
+    input->seq = B->seen;
+    b_prepare(f, h->pixels);
+    __atomic_store_n(&B->busy,BIRD_READY,__ATOMIC_RELEASE);
+#else
     if (B->busy) return;
     barrier();
 #ifdef BIRD_INJECT
@@ -844,16 +1044,49 @@ void bird_frame(const struct seen *f, uint32_t mode)
 #endif
     barrier();
     B->busy = 1u;
+#endif
 }
 
 int bird_busy(void)
 {
+#ifdef BIRD_HYBRID
+    /* A slot can accept more bird pixels while the current worker still
+     * owns the shared QNN arenas. Face preparation must wait for both. */
+    return B && (__atomic_load_n(&B->busy,__ATOMIC_ACQUIRE) ||
+                 __atomic_load_n(&B->hybrid.running,__ATOMIC_ACQUIRE));
+#else
     return B && B->busy;
+#endif
 }
 
 int bird_task_step(void)
 {
     if (!B) return 0;
+#ifdef BIRD_HYBRID
+    uint32_t expected = BIRD_READY;
+    if (!__atomic_compare_exchange_n(&B->busy,&expected,BIRD_READING,0,
+                                     __ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) return (int)B->active;
+    struct hybrid_state *h = &B->hybrid;
+    h->seq = h->incoming.seq;
+    h->stamp = h->incoming.stamp;
+    h->mode = h->incoming.mode;
+    h->af = h->incoming.af;
+    h->epoch = h->incoming.epoch;
+    if (!B->active || h->epoch != B->generation || B->seen-h->seq > 1u ||
+        (uint32_t)time_us()-h->stamp > 40000u) {
+        __atomic_store_n(&B->busy,BIRD_EMPTY,__ATOMIC_RELEASE);
+        return (int)B->active;
+    }
+    __atomic_store_n(&h->running,1u,__ATOMIC_RELAXED);
+    struct bird_out *o = &B->out[!B->newest];
+    int local = hybrid_infer(o);
+#ifdef BIRD_REUSE
+    /* A reused map keeps the old snapshot. The new pixels belong to the
+     * worker through the last crop instead of being exchanged mid-scan. */
+    if (local == HYBRID_FULL && h->feature_age > 1u)
+        __atomic_store_n(&B->busy,BIRD_EMPTY,__ATOMIC_RELEASE);
+#endif
+#else
     if (!B->busy) return (int)B->active;
     barrier();
     const uint32_t *from = (const uint32_t *)(B->arena + B->model->input);
@@ -878,19 +1111,38 @@ int bird_task_step(void)
     o->eye_us = t2 - t1;
     o->s1_n = nc;
 #endif
+#endif
     barrier();
     B->newest = !B->newest;
+#ifdef BIRD_HYBRID
+    barrier();
+    B->hybrid.suppress = 0;
+#endif
     B->runs++;
 #if defined(BIRD_FLOW) && defined(BIRD_BUILTIN)
     if (flow_status) {
         flow_status[1] = B->runs;
+#ifdef BIRD_HYBRID
+        flow_status[2] += local == HYBRID_LOCAL;
+        flow_status[3] = B->hybrid.refreshes + B->hybrid.scans;
+#else
         flow_status[2] = o->trace[0];
         flow_status[3] = o->trace[1];
+#endif
         flow_status[4] = o->n;
     }
 #endif
     barrier();
+#ifdef BIRD_HYBRID
+    if (local != HYBRID_FULL) {
+        __atomic_store_n(&B->busy,BIRD_EMPTY,__ATOMIC_RELEASE);
+        if (local == HYBRID_LOCAL) hybrid_refresh();
+        else screen_refresh();
+    }
+    __atomic_store_n(&h->running,0u,__ATOMIC_RELEASE);
+#else
     B->busy = 0u;
+#endif
     return 1;
 }
 
@@ -905,8 +1157,12 @@ void bird_publish(uint32_t ctx, uint32_t mode)
 #endif
     if (!(*(const volatile uint8_t *)(ctx + 0x1Cu) & 1u)) return;
     volatile uint32_t *count = (volatile uint32_t *)(ctx + 0x1C4u);
+    /* Validate and consume the same slot even if the worker completes
+     * another input between the generation check and publication. */
+    const struct bird_out *o = &B->out[B->newest];
+    barrier();
 #ifdef BIRD_FLOW
-    if (B->out[B->newest].epoch != B->generation) {
+    if (o->epoch != B->generation) {
         if (mode == BIRD_ONLY) *count = 0u;
         return;
     }
@@ -914,23 +1170,47 @@ void bird_publish(uint32_t ctx, uint32_t mode)
     if (mode == BIRD_ONLY) *count = 0u;
     uint32_t n = *count;
     if (n > LISTED_MOST) n = 0u;
-    const struct bird_out *o = &B->out[B->newest];
-    barrier();
 #ifdef BIRD_INJECT
     if (!o->seen || (B->now_id ? o->id != B->now_id : B->seen - o->seen > BIRD_OLD)) return;
     uint32_t eyes_added = 0u;
 #else
+#ifdef BIRD_HYBRID
+    if (B->hybrid.suppress || !o->seen || B->seen - o->seen > (B->profile == 2u ? 3u : BIRD_OLD)) return;
+#else
     if (!o->seen || B->seen - o->seen > BIRD_OLD) return;
+#endif
+#endif
+#ifdef BIRD_PAIR
+    if (o->linked == 3) return;  /* First observation in the separate pair history. */
 #endif
     uint32_t added = 0u;
     for (uint32_t k = 0; k < o->n && n < LISTED_MOST; k++) {
         const struct bird_det *d = &o->det[k];
         int was = b_known_idx(d);
+#ifdef BIRD_HYBRID
+        /* A verified fast step may leave the stationary overlap radius.
+         * Match only the immediately preceding worker result and its
+         * original position. Repeated publication cannot confirm itself. */
+        if (was < 0 && !k && o->from) {
+            for (uint32_t i=0; i<BIRD_TRACK; ++i)
+                if (B->known[i].seen && B->known[i].run == o->from &&
+                    B->seen-B->known[i].seen <= BIRD_HOLD_FOR &&
+                    b_alike(o->from_x-B->known[i].cx,o->from_y-B->known[i].cy,d->size,B->known[i].size)) {
+                    was = (int)i;
+                    break;
+                }
+        }
+#endif
         int ok = 0;
 #ifdef BIRD_INJECT
         if (B->now_id) {
             /* Single injected picture stands for itself using exact sweet-spot new-detection gates. */
             ok = (d->score >= BIRD_NEW_THR && d->is_bird >= BIRD_GATE_NEW);
+        } else
+#endif
+#ifdef BIRD_REUSE
+        if (o->linked == 2) {
+            /* A supplementary eye cannot start or advance the ordinary confirmation history. */
         } else
 #endif
         if (was >= 0) {
@@ -939,7 +1219,12 @@ void bird_publish(uint32_t ctx, uint32_t mode)
             uint32_t at = 0, found = 0;
             for (uint32_t i = 0; i < BIRD_TRACK && !found; i++) {
                 if (B->maybe[i].seen && B->seen - B->maybe[i].seen <= BIRD_MAYBE_FOR &&
-                    b_alike(d->cx - B->maybe[i].cx, d->cy - B->maybe[i].cy, d->size, B->maybe[i].size)) {
+                    (b_alike(d->cx - B->maybe[i].cx, d->cy - B->maybe[i].cy, d->size, B->maybe[i].size)
+#ifdef BIRD_HYBRID
+                     || (!k && o->from && B->maybe[i].run == o->from &&
+                         b_alike(o->from_x-B->maybe[i].cx,o->from_y-B->maybe[i].cy,d->size,B->maybe[i].size))
+#endif
+                    )) {
                     at = i;
                     found = 1u;
                 } else if (B->maybe[i].seen < B->maybe[at].seen) {
@@ -954,7 +1239,14 @@ void bird_publish(uint32_t ctx, uint32_t mode)
             B->maybe[at].size = d->size;
             ok = (B->maybe[at].runs >= BIRD_SURE_DEFAULT);
         }
+#ifdef BIRD_REUSE
+        /* The matched crop is an additional confirmation for this input
+         * only. Preserve the normal spatial history, including on turns. */
+        if (!ok && !(BIRD_SURE_DEFAULT == 2 && o->linked && !k && o->n == 1 &&
+                     d->score >= BIRD_NEW_THR && d->is_bird >= BIRD_GATE_NEW)) continue;
+#else
         if (!ok) continue;
+#endif
         /* In Animal+Bird mode, avoid duplicating an existing stock animal entry */
         if (mode == BIRD_ANIMAL_ADD) {
             int dup = 0;
@@ -996,6 +1288,13 @@ void bird_publish(uint32_t ctx, uint32_t mode)
             }
         }
         /* Remember for hysteresis */
+#ifdef BIRD_REUSE
+        if (!ok) {
+            ++n;
+            ++added;
+            continue;
+        }
+#endif
         uint32_t slot = was >= 0 ? (uint32_t)was : 0u;
         for (uint32_t i = 0; was < 0 && i < BIRD_TRACK; i++)
             if (B->known[i].seen < B->known[slot].seen) slot = i;
@@ -1003,6 +1302,9 @@ void bird_publish(uint32_t ctx, uint32_t mode)
         B->known[slot].cy = d->cy;
         B->known[slot].size = d->size;
         B->known[slot].seen = B->seen;
+#ifdef BIRD_HYBRID
+        B->known[slot].run = o->seen;
+#endif
         n++;
         added++;
     }

@@ -301,6 +301,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
             sizes.update({f'direct_{key}': 96 for key in keys if key not in ('portrait', 'birdv1', 'tonemode') or (key == 'portrait' and portrait) or (key == 'birdv1' and birdv1) or (key == 'tonemode' and tonemode)})
     if bird_area:
         sizes['row'] = 1792
+    elif birdv1 and tonemode:
+        # With both native entries the full face + bird build emits 1032 bytes.
+        sizes['row'] = max(sizes['row'], 1152)
     f = {name: plan.alloc(bytes(size)) for name, size in sizes.items()}
     from . import text as ui_text
     if grain:

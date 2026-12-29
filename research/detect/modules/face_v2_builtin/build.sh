@@ -10,7 +10,7 @@ out=$1; shift
 src="$here/face_v2_builtin.c $here/bird_fuse.c $here/../face_fuse/face_fuse.c $here/../qnn/qnn.c $here/../qnn/qnn_pw2.S $here/../qnn/qnn_dw4.S"
 tmp=$(mktemp -d)
 flags="-mthumb -mcpu=cortex-a7 -mrestrict-it -mfloat-abi=soft -O2 -std=gnu11 -Wall -Wextra -Werror \
-  -DBIRD_BUILTIN -DFUSE_EVERY_DEFAULT=4 -DFUSE_EYE_MAX=1 -DBIRD_EVERY_DEFAULT=4 -DBIRD_SURE_DEFAULT=2 $* \
+  -DBIRD_BUILTIN -DFUSE_EVERY_DEFAULT=4 -DFUSE_EYE_MAX=1 -DBIRD_SURE_DEFAULT=2 $* \
   -ffreestanding -fno-builtin -fPIE -fno-common -fno-jump-tables -ffunction-sections -fno-tree-loop-distribute-patterns \
   -nostdlib -nostartfiles -static -Wl,--no-dynamic-linker -I$here"
 : "${WL_QNN_PROFILE:=pipe}"
