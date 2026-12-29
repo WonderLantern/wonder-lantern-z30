@@ -378,9 +378,15 @@ test('缩略图瓦片选中态与主按钮皮肤', async ({ page }) => {
   const panel = await page.locator('.panel.lut-pick').evaluate(el => getComputedStyle(el).borderRadius)
   expect(panel).toBe('11px')
   await page.getByRole('button', { name: '电影质感' }).click()
-  const th = await page.locator('.lut-tile.on .lut-th').evaluate(el => getComputedStyle(el).borderColor)
+  // 左键 = 入队 + 预览焦点：焦点蓝最高优先（2026-12-28 裁定，覆盖勾选琥珀）
+  const focused = await page.locator('.lut-tile.on.lut-focus .lut-th').evaluate(el => getComputedStyle(el).borderColor)
+  expect(focused).toBe('rgb(61, 125, 200)')
+  // 再点第二块：第一块失去焦点仍选中 → 琥珀描边
+  await page.getByRole('button', { name: '夜景' }).click()
+  const th = await page.locator('.lut-tile.on:not(.lut-focus) .lut-th').evaluate(el => getComputedStyle(el).borderColor)
   expect(th).toBe('rgb(245, 184, 61)')
-  const go = await vis(page, page.getByRole('button', { name: '写入 LUT' })).evaluate(el => getComputedStyle(el).backgroundColor)
+  // 选 2 个时主按钮标签带数量（写入 2 个 LUT）
+  const go = await vis(page, page.getByRole('button', { name: '写入 2 个 LUT' })).evaluate(el => getComputedStyle(el).backgroundColor)
   expect(go).toBe('rgb(245, 184, 61)')
 })
 
@@ -511,11 +517,12 @@ test('右键 = 仅预览：焦点蓝描边、队列不动、悬浮不切焦点',
   // 悬浮经过另一块瓦片不切焦点（目检五轮：去悬浮跟随，防误触）
   await tileOf('电影质感').hover()
   await expect(page.locator('.panel.pv .cmp-tag.l')).toHaveText('夜景')
-  // 左键才进队列：点电影质感 → 空卡落 LUT01，瓦片琥珀描边 + 角标
+  // 左键才进队列：点电影质感 → 空卡落 LUT01，角标在位；点击同时切预览焦点，
+  // 焦点蓝最高优先（2026-12-28 裁定：覆盖勾选琥珀）
   await tileOf('电影质感').click()
   await expect(page.locator('.ss-cell.new .ss-num')).toHaveText('01')
   await expect(page.locator('.lut-tile.on .lut-badge')).toHaveText('01')
-  expect(await page.locator('.lut-tile.on .lut-th').evaluate(el => getComputedStyle(el).borderColor)).toBe('rgb(245, 184, 61)')
+  expect(await page.locator('.lut-tile.on.lut-focus .lut-th').evaluate(el => getComputedStyle(el).borderColor)).toBe('rgb(61, 125, 200)')
   // 选中的瓦片上右键 = 仍只预览，队列保持 1 个
   await tileOf('电影质感').click({ button: 'right' })
   await expect(page.locator('.ss-cell.new')).toHaveCount(1)

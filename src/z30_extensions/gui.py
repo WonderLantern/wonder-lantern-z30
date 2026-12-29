@@ -10,6 +10,7 @@ a change needs a newer window. Never connects to a camera; writes only the
 folder or SD card the user picks."""
 import base64
 import binascii
+import errno
 import hashlib
 import locale
 import os
@@ -285,6 +286,43 @@ def _output_folder(value):
     # Camera volume labels can end in a space, including on exFAT.
     value = value or ''
     return value if sys.platform == 'darwin' and value.startswith('/Volumes/') else value.strip()
+
+
+def _unlink_slot_file(root, names):
+    """Delete the first file among NAMES that exists under ROOT (the one the page displays) and
+    return; nothing to delete is not an error. OSError propagates."""
+    for name in names:
+        path = root / name
+        if path.is_file():
+            path.unlink()
+            return
+
+
+def _is_denied(error):
+    """True for PermissionError or errno EACCES / EPERM / EROFS (write-protected, read-only,
+    file in use): the OS refused, so the page shows its own wording, not str(ERROR)."""
+    denied_codes = (errno.EACCES, errno.EPERM, errno.EROFS)
+    return isinstance(error, PermissionError) or getattr(error, 'errno', None) in denied_codes
+
+
+def _delete_error(error):
+    """The reply of a failed slot deletion. PermissionError or errno EACCES / EPERM / EROFS
+    (write-protected, read-only, file in use) is 'delete_denied' without the OS message; any
+    other OSError, or a bad slot number, is 'delete_failed' with str(ERROR) as the detail."""
+    if _is_denied(error):
+        return dict(ok=False, key='delete_denied', detail='')
+    return dict(ok=False, key='delete_failed', detail=str(error))
+
+
+def _move_error(error):
+    """The reply of a failed slot move. An unrecoverable swap (card.MoveStuck) is 'move_stuck'
+    with the temporary file's path; permission / read-only refusals are 'move_denied' without
+    the OS message; any other OSError, or a bad slot number, is 'move_failed' with str(ERROR)."""
+    if isinstance(error, card.MoveStuck):
+        return dict(ok=False, key='move_stuck', detail=str(error))
+    if _is_denied(error):
+        return dict(ok=False, key='move_denied', detail='')
+    return dict(ok=False, key='move_failed', detail=str(error))
 
 
 def _drive_flags(p):
@@ -705,7 +743,9 @@ class Api:
         )
 
     def delete_cloud_np3_slot(self, folder, slot):
-        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/NP3 and refresh."""
+        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/NP3 and refresh. Takes the
+        write lock without blocking ('delete_busy' leaves the card alone: a concurrent move's rename
+        steps must not interleave with the unlink)."""
         folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, key='need_folder', np3_slots=[])
@@ -714,20 +754,82 @@ class Api:
             if not 1 <= idx <= 16:
                 raise ValueError(f'Invalid NP3 slot: {slot}')
         except (TypeError, ValueError) as error:
-            return dict(ok=False, key='np3_failed', detail=str(error))
-        root = Path(folder) / card.NP3_DIR
+            return _delete_error(error)
         names = [card.np3_slot_filename(idx)]
         if idx <= 9:
             names += [f'B{idx}.YF4', f'C{idx}.YF4']
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='delete_busy', detail='')
         try:
-            for name in names:
-                p = root / name
-                if p.is_file():
-                    p.unlink()
-                    break
+            _unlink_slot_file(Path(folder) / card.NP3_DIR, names)
         except OSError as error:
-            return dict(ok=False, key='np3_failed', detail=str(error))
+            return _delete_error(error)
+        finally:
+            self._busy.release()
         return dict(ok=True, np3_slots=card.inspect_np3_slots(Path(folder)))
+
+    def delete_lut_slot(self, folder, slot):
+        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/LUT and refresh. Takes the
+        write lock without blocking ('delete_busy' leaves the card alone: a concurrent move's rename
+        steps must not interleave with the unlink)."""
+        from .host import photo_lut
+        folder = _output_folder(folder)
+        if not folder or not Path(folder).is_dir():
+            return dict(ok=False, key='need_folder', lut_slots=[])
+        try:
+            idx = int(slot)
+            if not 1 <= idx <= photo_lut.LUT_SLOTS:
+                raise ValueError(f'Invalid LUT slot: {slot}')
+        except (TypeError, ValueError) as error:
+            return _delete_error(error)
+        names = [photo_lut.slot_filename(idx)]
+        legacy = photo_lut.legacy_slot_filename(idx)
+        if legacy:
+            names.append(legacy)
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='delete_busy', detail='')
+        try:
+            _unlink_slot_file(Path(folder) / card.LUT_DIR, names)
+        except OSError as error:
+            return _delete_error(error)
+        finally:
+            self._busy.release()
+        return dict(ok=True, lut_slots=card.inspect_lut_slots(Path(folder)))
+
+    def _move_slot(self, folder, src, dst, rel_dir, candidates, slots_key, inspect, count):
+        """Move or swap slot SRC's file to DST under <FOLDER>/REL_DIR (card.move_slot_file does the
+        renames) and refresh. Validates the folder and the two slot numbers, takes the write lock
+        without blocking ('move_busy' leaves the card alone), and maps every failure through
+        _move_error; the lock is always released."""
+        folder = _output_folder(folder)
+        if not folder or not Path(folder).is_dir():
+            return dict(ok=False, key='need_folder', **{slots_key: []})
+        try:
+            src_i, dst_i = int(src), int(dst)
+            if not 1 <= src_i <= count or not 1 <= dst_i <= count or src_i == dst_i:
+                raise ValueError(f'Invalid slot move: {src} -> {dst}')
+        except (TypeError, ValueError) as error:
+            return _move_error(error)
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='move_busy', detail='')
+        try:
+            swapped = card.move_slot_file(Path(folder) / rel_dir, candidates, src_i, dst_i)
+        except (card.MoveStuck, ValueError, OSError) as error:
+            return _move_error(error)
+        finally:
+            self._busy.release()
+        return dict(ok=True, swapped=bool(swapped), **{slots_key: inspect(Path(folder))})
+
+    def move_lut_slot(self, folder, src, dst):
+        """Move or swap the photo-LUT file of slot SRC with DST under <FOLDER>/Z30/LUT and refresh."""
+        from .host import photo_lut
+        return self._move_slot(folder, src, dst, card.LUT_DIR, card.lut_candidates, 'lut_slots',
+                               card.inspect_lut_slots, photo_lut.LUT_SLOTS)
+
+    def move_cloud_np3_slot(self, folder, src, dst):
+        """Move or swap the Cloud Color file of slot SRC with DST under <FOLDER>/Z30/NP3 and refresh."""
+        return self._move_slot(folder, src, dst, card.NP3_DIR, card.np3_candidates, 'np3_slots',
+                               card.inspect_np3_slots, 16)
 
     def preview_lut(self, kind, ref):
         """The colours of a LUT for the page's preview: KIND 'builtin' (REF a preset id) or

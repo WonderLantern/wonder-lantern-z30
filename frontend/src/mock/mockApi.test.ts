@@ -150,13 +150,14 @@ test('模拟后端的其余方法：构建、预览、np3、设置合并与 choo
   const boot = await api.boot();
   expect(boot).toMatchObject({ language: 'zh', builder: 'preview', frozen: false, selection: null });
   expect(boot.mirrors).toHaveLength(3);
-  expect(boot.settings).toMatchObject({ mirror: 'auto', advanced: false });
+  expect(boot.settings).toMatchObject({ mirror: 'auto', advanced: false, confirm_delete: true });
   await expect(api.speed_state()).resolves.toMatchObject({ running: false, best: 'ghproxy' });
   await expect(api.speed_test()).resolves.toMatchObject({ running: false, best: '' });
   await expect(api.commits()).resolves.toMatchObject({ ok: true });
   await expect(api.save_settings({ mirror: 'ghfast', advanced: true })).resolves.toMatchObject({ mirror: 'ghfast', advanced: true });
+  await expect(api.save_settings({ confirm_delete: false })).resolves.toMatchObject({ confirm_delete: false });
   // 合并而非整体替换：未提及的字段保留
-  await expect(api.save_settings({})).resolves.toMatchObject({ mirror: 'ghfast', advanced: true });
+  await expect(api.save_settings({})).resolves.toMatchObject({ mirror: 'ghfast', advanced: true, confirm_delete: false });
   await expect(api.versions()).resolves.toMatchObject({ online: true, stale: false });
   await expect(api.choose_source()).resolves.toBeNull();
   // 预览对话框固定返回尼康卷名（尾空格保留），点「选择文件夹…」真实改目标
@@ -190,6 +191,40 @@ test('云创色彩写入与删除维护卡上槽位表，回复带最新 np3_slo
   expect((w.np3_slots as { slot: number; exists: boolean }[]).filter(s => s.exists).map(s => s.slot)).toEqual([2]);
   const d = asRec(await api.call('delete_cloud_np3_slot', ['C:/n', 2]));
   expect((d.np3_slots as { exists: boolean }[]).filter(s => s.exists)).toHaveLength(0);
+});
+
+test('ran 场景：LUT01 卡上已有；delete_lut_slot 清空该槽并回最新 lut_slots', async () => {
+  window.location.hash = '#mock+ran';
+  const api = createMockApi();
+  const existsOf = async (): Promise<number[]> => ((asRec(await api.call('inspect_card', ['E:\\'])).lut_slots as { slot: number; exists: boolean }[]) ?? []).filter(s => s.exists).map(s => s.slot);
+  expect(await existsOf()).toEqual([1]);
+  const d = asRec(await api.call('delete_lut_slot', ['E:\\', 1]));
+  expect(d.ok).toBe(true);
+  expect((d.lut_slots as { exists: boolean }[]).filter(s => s.exists)).toHaveLength(0);
+  expect(await existsOf()).toEqual([]);
+});
+
+test('move_lut_slot / move_cloud_np3_slot：换槽后检查回复跟着变', async () => {
+  window.location.hash = '#mock+np3fill';
+  const api = createMockApi();
+  const w = asRec(await api.call('move_cloud_np3_slot', ['E:\\', 1, 2]));
+  expect(w).toMatchObject({ ok: true, swapped: true });
+  expect(Array.isArray(w.np3_slots)).toBe(true);
+  const slots = asRec(await api.call('inspect_np3_slots', ['E:\\']));
+  expect((slots.np3_slots as { slot: number; exists: boolean; title?: string }[]).filter(s => s.exists).map(s => [s.slot, s.title]))
+    .toEqual([[1, 'Cine Teal'], [2, 'Warm Amber']]);
+  const m = asRec(await api.call('move_cloud_np3_slot', ['E:\\', 1, 5]));
+  expect(m).toMatchObject({ ok: true, swapped: false });
+  const after = asRec(await api.call('inspect_np3_slots', ['E:\\']));
+  expect((after.np3_slots as { slot: number; exists: boolean }[]).filter(s => s.exists).map(s => s.slot))
+    .toEqual([2, 5]);
+  expect(((after.np3_slots as { slot: number; title?: string }[]).find(s => s.slot === 5))?.title).toBe('Cine Teal');
+  window.location.hash = '#mock+ran';
+  const api2 = createMockApi();
+  const mv = asRec(await api2.call('move_lut_slot', ['E:\\', 1, 4]));
+  expect(mv).toMatchObject({ ok: true, swapped: false });
+  const card = asRec(await api2.call('inspect_card', ['E:\\']));
+  expect(card.lut_slots).toEqual([{ slot: 4, exists: true, title: 'Film' }]);
 });
 
 test('np3files 场景：选文件入口返回三个文件；initial 带 3 个内置配方；相机名取自文件名', async () => {

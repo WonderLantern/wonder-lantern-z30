@@ -3,13 +3,13 @@
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 照片 LUT 页行为测试（按原型重构，目检五轮改队列绑定模型）：缩略图网格与搜索、
    全局第一空闲槽分配 / 取消补位 / 整理 / 拖拽挤占、右键仅预览、放大弹窗、降级占位。 */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { setBridgeForTesting, setMethods, type BuilderBridge } from '../../bridge/api';
 import type { ApiReply, BuiltinLut, BootInfo, CardInfo, FeatureInfo, VersionsInfo } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
 import { pickSelectOption } from '../../test-select';
-import { appStore, initialAppState, type AppState } from '../../state/appStore';
+import { appStore, initialAppState, setConfirmDelete, type AppState } from '../../state/appStore';
 import { applyInitial, initialTargetState, setActivePage, targetStore } from '../../state/targetStore';
 import { PhotoLutPage } from './PhotoLutPage';
 
@@ -91,12 +91,12 @@ function seedLut(): BuilderBridge {
     booted: true,
     info: LUT_INFO,
     builtinLuts: LUTS,
-    vstat: { state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['inspect_card', 'convert_builtin_lut', 'convert_lut'] },
+    vstat: { state: 'ready', sel: { kind: 'builtin', name: '' }, methods: ['inspect_card', 'convert_builtin_lut', 'convert_lut', 'delete_lut_slot'] },
     vers: VER,
   } as Partial<AppState>));
   targetStore.setState(() => ({ ...initialTargetState(), page: 'lut' }));
   setLang('zh');
-  setMethods(['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut']);
+  setMethods(['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut', 'delete_lut_slot']);
   applyInitial({ drives: [DRIVE], outputs: { patch: '', loader: '', lut: '', sound: '', np3: '' }, source: '' });
   const bridge = baseBridge();
   setBridgeForTesting(bridge);
@@ -240,7 +240,7 @@ test('cube 模式：选文件校验回填标题，写入走 convert_lut 并可�
   expect(calls.filter(c => c[0] === 'convert_lut')).toEqual([
     ['convert_lut', 'C:/luts/MyCube.cube', 'E:\\', 1, 'Renamed', true, false],
   ]);
-  // 回复 title 优先于条目名；卡片目标 next steps；详情行与打开文件夹
+  // 回复 title 优先于条目名；next steps 与明细收进悬浮卡（悬停「怎么用 ›」触发），DOM 常驻；行内有打开文件夹
   expect(screen.getByText('LUT01 · My Title')).toBeTruthy();
   expect(screen.getByText('相机：扩展菜单 › 图像效果 › 照片 LUT，选择槽位。')).toBeTruthy();
   fireEvent.click(screen.getByText('打开文件夹'));
@@ -343,7 +343,9 @@ test('写入中途 access：中断循环并显示授权提示，重试带 reques
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
-  await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('未写入')).toBeTruthy());
+  expect(screen.getByText('未写入').closest('.wl-status')?.className).toContain('bad');
+  expect(screen.queryByText('怎么用 ›')).toBeNull();
   // access 后提前中断：第二项不再转换
   expect(calls.filter(c => c[0] === 'convert_builtin_lut').length).toBe(1);
   expect(screen.getByText('LUT01: 请在 macOS 窗口中确认存储卡，才能检查并写入文件。')).toBeTruthy();
@@ -352,6 +354,57 @@ test('写入中途 access：中断循环并显示授权提示，重试带 reques
   // 重查成功后授权提示消失，且不续写
   await waitFor(() => expect(screen.queryByText('允许访问…')).toBeNull());
   expect(calls.filter(c => c[0] === 'convert_builtin_lut').length).toBe(1);
+});
+
+test('部分失败：写入行带「n 个失败」章，错误行常驻，怎么用悬浮在位', async () => {
+  const bridge = seedLut();
+  let n = 0;
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> => {
+    if (method === 'inspect_card') return { ok: true, status: 'present', lut_slots: [] };
+    if (method === 'convert_builtin_lut') { n += 1; return n === 1 ? { ok: true, title: '' } : { ok: false, error: 'boom' }; }
+    return null;
+  });
+  render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
+  await waitFor(() => expect(screen.getByText('已写入 1 个 LUT')).toBeTruthy());
+  // 一枚章：n 个失败（非停止态无「已停止」章）
+  expect(screen.getByText('1 个失败').closest('.wl-status')?.className).toContain('ok');
+  expect(screen.queryByText(/已停止/)).toBeNull();
+  // 错误行常驻在状态行外（不藏悬浮卡）；怎么用触发文本与打开按钮在位
+  expect(screen.getByText('LUT02: boom')).toBeTruthy();
+  expect(screen.getByText('怎么用 ›')).toBeTruthy();
+  expect(screen.getByText('打开文件夹')).toBeTruthy();
+});
+
+test('停止 + 当前项失败（written=0）：仍渲染「已停止」章（Spec 已知取舍），无怎么用无按钮', async () => {
+  const bridge = seedLut();
+  let release!: (r: ApiReply) => void;
+  const first = new Promise<ApiReply>(res => { release = res; });
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> => {
+    if (method === 'inspect_card') return { ok: true, status: 'present', lut_slots: [] };
+    if (method === 'convert_builtin_lut') return first;
+    return null;
+  });
+  render(<PhotoLutPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(tileName('预设2'));
+  fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
+  await waitFor(() => expect(screen.getByText('写入中 1/2 · 预设1')).toBeTruthy());
+  fireEvent.click(screen.getByText('停止'));
+  await act(async () => {
+    release({ ok: false, error: 'boom' });
+    await first;
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(screen.getByText('已停止 · 2 个未写入')).toBeTruthy());
+  expect(screen.getByText('已停止 · 2 个未写入').closest('.wl-status')?.className).toContain('bad');
+  expect(screen.queryByText('怎么用 ›')).toBeNull();
+  expect(screen.queryByText('打开文件夹')).toBeNull();
+  expect(screen.getByText('LUT01: boom')).toBeTruthy();
 });
 
 test('批量写入中显示进度与停止，停止后不续写；busy 时点选被拦', async () => {
@@ -369,23 +422,29 @@ test('批量写入中显示进度与停止，停止后不续写；busy 时点选
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
-  // 第一项转换中：进度行与停止按钮可见，写入按钮进入转换态并禁用
-  expect(screen.getByText('1/2 预设1')).toBeTruthy();
+  // 第一项写入中：进度行与停止按钮可见，写入按钮进入写入态并禁用
+  expect(screen.getByText('写入中 1/2 · 预设1')).toBeTruthy();
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(false);
-  expect((screen.getByRole('button', { name: '转换中…' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: '写入中…' }) as HTMLButtonElement).disabled).toBe(true);
   // busy 时点选预设被拦下
   fireEvent.click(tileName('预设3'));
   expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
   // 停止：第一项完成即中断，进度行消失，停止按钮回到隐藏
   fireEvent.click(screen.getByText('停止'));
+  // 停止受理即时反馈：按钮立即变「停止中…」并禁用，状态行整行变红（stopping）
+  expect((screen.getByRole('button', { name: '停止中…' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/正在停止，等待当前写入完成/).closest('.wl-status')?.className).toContain('stopping');
   await act(async () => {
     release({ ok: true, title: '' });
     await first;
     await Promise.resolve();
   });
+  // 停止专属结果：行文案 + 浅红章「已停止 · 1 个未写入」+ 怎么用悬浮在位
   await waitFor(() => expect(screen.getByText('已写入 1 个 LUT')).toBeTruthy());
+  expect(screen.getByText('已停止 · 1 个未写入').closest('.wl-status')?.className).toContain('stopped');
+  expect(screen.getByText('怎么用 ›')).toBeTruthy();
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(true);
-  expect(screen.queryByText('1/2 预设1')).toBeNull();
+  expect(screen.queryByText(/写入中 1\/2/)).toBeNull();
 });
 
 test('写入中收到带 lut_slots 的成功回复不误清队列：停止按钮与已选计数保持到写入结束', async () => {
@@ -405,10 +464,10 @@ test('写入中收到带 lut_slots 的成功回复不误清队列：停止按钮
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个 LUT' }) as HTMLButtonElement);
-  // 第一项成功（回复带 lut_slots）→ 第二项转换中：渲染期清空被 busy 门挡住，
+  // 第一项成功（回复带 lut_slots）→ 第二项写入中：渲染期清空被 busy 门挡住，
   // 队列、已选计数与停止按钮保持；否则第一项一成功就把停止按钮抹掉，
   // 用户无法再取消 2..N（终审 fix 波 re-review Important）
-  await waitFor(() => expect(screen.getByText('2/2 预设2')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('写入中 2/2 · 预设2')).toBeTruthy());
   expect(screen.getByText('已选 2 / 16 → 写入 LUT01–02')).toBeTruthy();
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(false);
   await act(async () => {
@@ -461,7 +520,7 @@ test('高精度勾选进入写入参数，本地文件夹目标走本地 next st
   expect(calls.filter(c => c[0] === 'convert_builtin_lut')).toEqual([
     ['convert_builtin_lut', 'p1', 'C:/LocalOut', 1, 'preset1', true, true],
   ]);
-  // 本地目标 next steps 与卡片目标不同
+  // 本地目标 next steps 与卡片目标不同（悬浮卡 DOM 常驻，直接断言）
   expect(screen.getByText('把 Z30/LUT 文件夹复制到存储卡根目录。')).toBeTruthy();
   // 浏览对话框取消：choose_folder 返回 null 不改动目录
   bridge.choose_folder = vi.fn(async () => null);
@@ -599,19 +658,20 @@ test('拖回自己的槽位：队列不变、自动补位勾选保持', async ()
   expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
 });
 
-test('拖拽后源槽位不残留 dragging（dragend 可能丢失）：腾出的槽位再进新滤镜不泛白', async () => {
+test('拖拽后源槽位不残留 dragging（dragend 必达壳复位）：腾出的槽位再进新滤镜不泛白', async () => {
   const bridge = seedLut();
   await renderLut(bridge, m => (m === 'inspect_card' ? okCard() : null));
   fireEvent.click(tileName('预设1'));
   fireEvent.click(tileName('预设2'));
   fireEvent.click(tileName('预设3'));
-  // 真实浏览器：drop 触发重渲染后源格 draggable 翻转，dragend 不再派发——
-  // 模拟 dragStart + drop 且不派发 dragEnd（目检复现：新滤镜进腾出的槽位整格
-  // 0.55 透明泛白，像被禁用；mock 复现 cls = 'ss-cell new dragging'）
+  // 真实浏览器序列 drop → dragend（两层化后源格壳永不重挂，dragend 必达壳复位
+  // dragging——旧单层世界「dragend 可能丢失」是源格重挂的伪命题，已随两层化反转；
+  // 旧漏检复现：新滤镜进腾出的槽位整格 0.55 透明泛白，像被禁用）
   fireEvent.dragStart(slotBtn(3), { dataTransfer: { setData: () => undefined, effectAllowed: 'move' } });
   expect(slotBtn(3).className).toContain('dragging');
   fireEvent.drop(slotBtn(5), { dataTransfer: { getData: () => '3' } });
   expect(slotBtn(5).getAttribute('aria-label')).toBe('LUT05 · 新写入：preset3');
+  fireEvent.dragEnd(slotBtn(3).closest('[data-slot]') as HTMLElement);
   // 新滤镜落进腾出的 3 号槽：不得继承源格残留的 dragging
   fireEvent.click(tileName('预设4'));
   expect(slotBtn(3).getAttribute('aria-label')).toBe('LUT03 · 新写入：preset4');
@@ -678,7 +738,7 @@ test('写入卡置顶行含路径与槽位统计，2×8 槽位架在卡内', asy
   const target = pageEl?.querySelector(':scope > .lut-target');
   // 槽位架在写入卡内、写入卡在两栏之后
   expect(target?.querySelector('.ss-cap')).toBeTruthy();
-  expect(target?.querySelector('.ss-rack > .ss-cell')).toBeTruthy();
+  expect(target?.querySelector('.ss-rack > [data-slot] > .ss-cell')).toBeTruthy();
   expect(target?.querySelectorAll('.ss-cell')).toHaveLength(16);
   // 卡上已有：标题有值带在可访问名里，无标题只有状态
   expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：Old01');
@@ -764,6 +824,33 @@ test('选中后：缩略图角标与槽位架都显示绑定的槽位号与名�
   expect(slotBtn(2).getAttribute('aria-label')).toBe('LUT02 · 新写入：preset2');
 });
 
+/* ---------- 列表「已写入」徽标 ---------- */
+
+test('已写入徽标：卡上 title 匹配的预设亮槽位号角标 + 已写入 tag + 绿边框，且不可入队', async () => {
+  const bridge = seedLut();
+  // mock 类型收窄为 ApiReply（本文件既有约定：okCard 的 unknown 指派是基线债务，新用例不再新增）
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_card'
+      ? { ok: true, status: 'present', lut_slots: [{ slot: 2, exists: true, title: 'preset1' }] }
+      : { ok: true, lut_slots: [] },
+  );
+  render(<PhotoLutPage bridge={bridge} />);
+  const btn = (await screen.findByText('预设1')).closest('button') as HTMLElement;
+  await waitFor(() => expect(btn.querySelector('.lut-wtag')).not.toBeNull());
+  expect(btn.querySelector('.lut-badge')?.textContent).toBe('02');
+  expect(btn.querySelector('.lut-badge')?.getAttribute('title')).toBe('已写入 LUT02');
+  expect(btn.querySelector('.lut-wtag')?.textContent).toBe('已写入');
+  fireEvent.click(btn); // 已写入：不入队
+  const tile = screen.getByText('预设1').closest('button') as HTMLElement;
+  expect(tile.className).not.toContain('on');
+  expect(tile.className).toContain('written');
+  // 对照：未写入的预设2 照常入队（slot2 被占 → 首个空闲槽 = 1）
+  fireEvent.click(screen.getByText('预设2'));
+  await waitFor(() =>
+    expect(screen.getByText('预设2').closest('button')?.querySelector('.lut-badge')?.textContent).toBe('01'),
+  );
+});
+
 test('搜索框在选 LUT 卡的头行（不在缩略图滚动区内），切到 cube 模式消失', async () => {
   const bridge = seedLut();
   const { container } = render(<PhotoLutPage bridge={bridge} />);
@@ -787,8 +874,8 @@ test('进度与写入结果显示在写入卡内（两栏之外）', async () =>
   await act(async () => { await Promise.resolve(); });
   fireEvent.click(tileName('预设1'));
   fireEvent.click(screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement);
-  await waitFor(() => expect(container.querySelector('.lut-target .result.ok')).toBeTruthy());
-  expect(container.querySelector('.lut-cols .result')).toBeNull();
+  await waitFor(() => expect(container.querySelector('.lut-target .wl-status.ok')).toBeTruthy());
+  expect(container.querySelector('.lut-cols .wl-status')).toBeNull();
 });
 
 test('LUT 页容器：两栏 lut-cols（选卡 + 预览卡）+ 写入卡独立于两栏', async () => {
@@ -954,4 +1041,173 @@ test('写入完成后格子从「新写入」变「卡上已有」，名字不�
   ]);
   expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：preset1');
   expect(slotBtn(1).querySelector('.ss-name')?.textContent).toBe('preset1');
+});
+
+/* ---------- 卡上槽位删除 ---------- */
+
+const cardWithOld = [{ slot: 1, exists: true, title: 'old' }];
+
+test('卡上已有格的 ×：默认先弹确认，确认后删除并刷新槽位架，队列不动，显示「已删除」', async () => {
+  const bridge = seedLut();
+  const calls: unknown[][] = [];
+  // mock 返回值按 bridge 真实签名收窄为 ApiReply（本文件既有 okCard 返回 unknown 的
+  // 指派已是 tsc 基线债务，新用例不再新增）——形状与 okCard(cardWithOld) 一致
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]): Promise<ApiReply> => {
+    calls.push([method, ...(callArgs ?? [])]);
+    if (method === 'inspect_card') return { ok: true, status: 'present', lut_slots: cardWithOld };
+    if (method === 'delete_lut_slot') return { ok: true, lut_slots: [] };
+    return null;
+  });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.click(tileName('预设1'));
+  fireEvent.click(within(slotBtn(1)).getByRole('button', { name: '删除 LUT01「old」' }));
+  expect(screen.getByText('删除照片 LUT？')).toBeTruthy();
+  expect(screen.getByText('将从存储卡删除LUT01「old」。')).toBeTruthy();
+  expect(calls.some(c => c[0] === 'delete_lut_slot')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
+  expect(screen.queryByText('删除照片 LUT？')).toBeNull();
+  fireEvent.click(within(slotBtn(1)).getByRole('button', { name: '删除 LUT01「old」' }));
+  fireEvent.click(screen.getByRole('button', { name: '删除' }));
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 空槽位'));
+  expect(calls.filter(c => c[0] === 'delete_lut_slot')).toEqual([['delete_lut_slot', 'E:\\', 1]]);
+  expect(screen.getByText('已选 1 / 16 → 写入 LUT02')).toBeTruthy();          // 队列不动
+  expect(screen.getByText('已删除 LUT01「old」')).toBeTruthy();
+});
+
+test('后端没有 delete_lut_slot 时不渲染 ×', async () => {
+  const bridge = seedLut();
+  act(() => { setMethods(['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut']); });
+  await renderLut(bridge, m => (m === 'inspect_card' ? okCard(cardWithOld) : null));
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  expect(within(slotBtn(1)).queryByRole('button')).toBeNull();
+});
+
+/* ---------- 卡上槽位移动（拖动调整顺序） ---------- */
+
+const onCard = [{ slot: 1, exists: true, title: 'old' }, { slot: 3, exists: true, title: 'Mono' }];
+const swapped = [{ slot: 1, exists: true, title: 'Mono' }, { slot: 3, exists: true, title: 'old' }];
+const MOVE_METHODS = ['inspect_card', 'list_drives', 'convert_lut', 'convert_builtin_lut', 'delete_lut_slot', 'move_lut_slot'];
+const dt = { setData: () => undefined, effectAllowed: 'move' };
+
+test('拖卡上已有格到另一个卡上已有格：槽位架立即互换、队列不动、调 move_lut_slot，回执「已互换」', async () => {
+  const bridge = seedLut();
+  const calls: unknown[][] = [];
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]): Promise<ApiReply> => {
+    calls.push([method, ...(callArgs ?? [])]);
+    if (method === 'inspect_card') return { ok: true, status: 'present', lut_slots: onCard };
+    if (method === 'move_lut_slot') return { ok: true, swapped: true, lut_slots: swapped };
+    return null;
+  });
+  act(() => { setMethods(MOVE_METHODS); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.click(tileName('预设1'));
+  expect(screen.getByText('已选 1 / 16 → 写入 LUT02')).toBeTruthy();
+  fireEvent.dragStart(slotBtn(1), { dataTransfer: dt });
+  fireEvent.drop(slotBtn(3), { dataTransfer: { getData: () => '1' } });
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：Mono');   // 松手当刻
+  expect(calls.filter(c => c[0] === 'move_lut_slot')).toEqual([['move_lut_slot', 'E:\\', 1, 3]]);
+  expect(screen.getByText('已选 1 / 16 → 写入 LUT02')).toBeTruthy();              // 队列没被清空
+  await waitFor(() => expect(screen.getByText('已互换 LUT01「old」和 LUT03「Mono」')).toBeTruthy());
+});
+
+test('后端没有 move_lut_slot 时卡上已有格不可拖、悬浮提示维持原状', async () => {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_card' ? { ok: true, status: 'present', lut_slots: onCard } : null);
+  act(() => { setMethods(MOVE_METHODS.filter(m => m !== 'move_lut_slot')); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  expect(slotBtn(1).closest('[data-slot="1"]')?.getAttribute('draggable')).toBe('false');
+  expect(slotBtn(1).getAttribute('title')).toBe('LUT01 · 卡上已有：old');
+});
+
+test('移动失败：槽位架退回原样，状态行红字', async () => {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_card' ? { ok: true, status: 'present', lut_slots: onCard }
+      : method === 'move_lut_slot' ? { ok: false, key: 'move_denied', detail: '' } : null);
+  act(() => { setMethods(MOVE_METHODS); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.dragStart(slotBtn(1), { dataTransfer: dt });
+  fireEvent.drop(slotBtn(3), { dataTransfer: { getData: () => '1' } });
+  expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：Mono');
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  expect(screen.getByText('没有修改权限：存储卡可能开了写保护，或文件正被其他程序占用。').classList.contains('bad')).toBe(true);
+});
+
+test('移动在途：写入按钮禁用、× 不响应；回复后恢复', async () => {
+  const bridge = seedLut();
+  let resolve!: (r: ApiReply) => void;
+  bridge.call = vi.fn((method: string): Promise<ApiReply> => {
+    if (method === 'move_lut_slot') return new Promise<ApiReply>(done => { resolve = done; });
+    return Promise.resolve(method === 'inspect_card' ? { ok: true, status: 'present', lut_slots: onCard } : null);
+  });
+  act(() => { setMethods(MOVE_METHODS); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.click(tileName('预设1'));
+  const write = screen.getByRole('button', { name: '写入 LUT' }) as HTMLButtonElement;
+  expect(write.disabled).toBe(false);
+  fireEvent.dragStart(slotBtn(1), { dataTransfer: dt });
+  fireEvent.drop(slotBtn(3), { dataTransfer: { getData: () => '1' } });
+  expect(write.disabled).toBe(true);
+  fireEvent.click(within(slotBtn(3)).getByRole('button', { name: '删除 LUT03「old」' }));   // 互换后 LUT03 是 old
+  expect(screen.queryByText('删除照片 LUT？')).toBeNull();
+  await act(async () => { resolve({ ok: true, swapped: true, lut_slots: swapped }); });
+  expect(write.disabled).toBe(false);
+});
+
+test('删除在途时卡上已有格不可拖', async () => {
+  const bridge = seedLut();
+  let resolve!: (r: ApiReply) => void;
+  bridge.call = vi.fn((method: string): Promise<ApiReply> => {
+    if (method === 'delete_lut_slot') return new Promise<ApiReply>(done => { resolve = done; });
+    return Promise.resolve(method === 'inspect_card' ? { ok: true, status: 'present', lut_slots: onCard } : null);
+  });
+  act(() => { setMethods(MOVE_METHODS); });
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  const slot3 = () => slotBtn(3).closest('[data-slot="3"]');
+  expect(slot3()?.getAttribute('draggable')).toBe('true');
+  fireEvent.click(within(slotBtn(1)).getByRole('button', { name: '删除 LUT01「old」' }));
+  fireEvent.click(screen.getByRole('button', { name: '删除' }));
+  expect(slot3()?.getAttribute('draggable')).toBe('false');
+  await act(async () => { resolve({ ok: true, lut_slots: [{ slot: 3, exists: true, title: 'Mono' }] }); });
+  expect(slot3()?.getAttribute('draggable')).toBe('true');
+});
+
+/** 卡上 LUT01 已有 old 的场景；onDelete = delete_lut_slot 的回复（类型按 bridge
+    签名收窄为 ApiReply，同上不新增 tsc 基线债务）。 */
+function seedWithOldCard(onDelete: ApiReply | null = null): BuilderBridge {
+  const bridge = seedLut();
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_card'
+      ? { ok: true, status: 'present', lut_slots: cardWithOld }
+      : method === 'delete_lut_slot' ? onDelete : null);
+  return bridge;
+}
+
+test('确认关着：点 × 直接删除，不开弹窗', async () => {
+  const bridge = seedWithOldCard({ ok: true, lut_slots: [] });
+  act(() => { setConfirmDelete(false); });  // 在 seedLut 之后：它会重置 store
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.click(within(slotBtn(1)).getByRole('button', { name: '删除 LUT01「old」' }));
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 空槽位'));
+  expect(screen.queryByText('删除照片 LUT？')).toBeNull();
+  expect(screen.getByText('已删除 LUT01「old」')).toBeTruthy();
+});
+
+test('确认弹窗开着时换了目标：自动关闭，不发请求', async () => {
+  const bridge = seedWithOldCard();
+  await renderLut(bridge);
+  await waitFor(() => expect(slotBtn(1).getAttribute('aria-label')).toBe('LUT01 · 卡上已有：old'));
+  fireEvent.click(within(slotBtn(1)).getByRole('button', { name: '删除 LUT01「old」' }));
+  expect(screen.getByText('删除照片 LUT？')).toBeTruthy();
+  pickSelectOption(screen.getByTestId('lut-drive-select'), 'lut-drive-opt-custom');
+  await waitFor(() => expect(screen.queryByText('删除照片 LUT？')).toBeNull());
+  expect(bridge.call).not.toHaveBeenCalledWith('delete_lut_slot', expect.anything());
 });

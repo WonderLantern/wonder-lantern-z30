@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useRef, type JSX } from 'react';
 import { expect, test, vi } from 'vitest';
 import type { DriveInfo } from '../bridge/types';
 import { pickSelectOption } from '../test-select';
@@ -102,4 +103,13 @@ test('Modal open 时显示标题，onClose 回调生效', () => {
 test('Modal 的 className 追加到内容根节点', () => {
   render(<Modal open title="设置" className="wl-dlg" onClose={() => undefined}><p>内容</p></Modal>);
   expect(document.querySelector('.modal-content.wl-dlg')).toBeTruthy();
+});
+
+test('Modal initialFocus：打开时焦点落在指定元素，而不是默认的第一个可聚焦元素', async () => {
+  function Host(): JSX.Element {
+    const ref = useRef<HTMLButtonElement>(null);
+    return (<Modal open title="设置" initialFocus={ref} onClose={() => undefined}><button type="button" ref={ref}>自定义焦点</button></Modal>);
+  }
+  render(<Host />);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '自定义焦点' })));
 });

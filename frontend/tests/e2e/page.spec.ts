@@ -71,6 +71,41 @@ test('照片 LUT 页的多槽位写入', async ({ page }) => {
   await expect(vis(page.getByRole('button', { name: '写入 LUT' }))).toBeDisabled()
 })
 
+test('照片 LUT：卡上已有格的 × → 确认弹窗 → 删除 → 空槽', async ({ page }) => {
+  await openApp(page, '#mock+ran')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const drive = page.getByTestId('lut-drive-select')
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
+  await expect(page.getByText('已有 1 个')).toBeVisible()
+  await expect(page.locator('.ss-cell.has .ss-del')).toHaveCount(1)
+  await page.locator('.ss-cell.has .ss-del').click()
+  const dlg = page.locator('.modal-content')
+  await expect(dlg.locator('.modal-title')).toHaveText('删除照片 LUT？')
+  await expect(dlg.locator('.del-body')).toHaveText('将从存储卡删除LUT01「Film」。')
+  await dlg.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(page.locator('.ss-cell.has')).toHaveCount(0)
+  // 收窄到照片 LUT 页 cap：四页常驻挂载，云创页 cap 同文案（strict 模式下撞双匹配）
+  await expect(page.locator('.ss-cap').getByText('已有 0 个')).toBeVisible()
+  await expect(page.locator('.ss-delnote')).toHaveText('已删除 LUT01「Film」')
+})
+
+test('照片 LUT：拖卡上已有格到空槽位 → 移动并显示回执', async ({ page }) => {
+  await openApp(page, '#mock+ran')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const drive = page.getByTestId('lut-drive-select')   // 选卡步骤与上一条删除用例相同
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
+  await expect(page.getByText('已有 1 个')).toBeVisible()
+  await page.locator('.ss-cell.has').dragTo(page.locator('.ss-cell.empty').nth(3))   // 第 4 个空格 = LUT05
+  await expect(page.locator('.ss-cell.has')).toHaveAttribute('aria-label', 'LUT05 · 卡上已有：Film')
+  await expect(page.locator('.ss-delnote')).toHaveText('已把 LUT01「Film」移到 LUT05')
+})
+
 test('照片 LUT：预设下方显示写进相机的名字，槽位架黄格同名', async ({ page }) => {
   await openApp(page, '#mock+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()

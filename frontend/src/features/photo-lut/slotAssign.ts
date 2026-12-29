@@ -100,3 +100,24 @@ export function moveSlot(
     { id: dragged.id, slot: to },
   ].sort((a, b) => a.slot - b.slot);
 }
+
+/**
+ * 卡上槽位调整：互换 / 移动后的新表。源记录的 slot 改成 dst，dst 那条记录的
+ * slot 改成 src（目标为空时等于把那条空记录挪到源位）。按 slot 升序，不改输入。
+ * src 或 dst 不在表里、或 src === dst：返回等值副本。
+ */
+export function swapSlots<S extends { slot: number; exists: boolean }>(
+  slots: readonly S[],
+  src: number,
+  dst: number,
+): S[] {
+  if (src === dst) return [...slots];
+  if (!slots.some((s) => s.slot === src) || !slots.some((s) => s.slot === dst)) return [...slots];
+  return slots
+    .map((s): S => {
+      if (s.slot === src) return { ...s, slot: dst };
+      if (s.slot === dst) return { ...s, slot: src };
+      return s;
+    })
+    .sort((a, b) => a.slot - b.slot);
+}

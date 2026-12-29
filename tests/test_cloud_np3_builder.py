@@ -268,8 +268,11 @@ class GuiCloudNp3Test(unittest.TestCase):
             self.assertFalse(target.exists())
             self.assertTrue(all(not s['exists'] for s in d1['np3_slots']))
             self.assertFalse(api.delete_cloud_np3_slot(str(root), 0)['ok'])
+            self.assertEqual(api.delete_cloud_np3_slot(str(root), 0)['key'], 'delete_failed')
             self.assertFalse(api.delete_cloud_np3_slot('', 1)['ok'])
+            self.assertEqual(api.delete_cloud_np3_slot('', 1)['key'], 'need_folder')
             self.assertFalse(api.delete_cloud_np3_slot(str(root / 'missing'), 1)['ok'])
+            self.assertEqual(api.delete_cloud_np3_slot(str(root / 'missing'), 1)['key'], 'need_folder')
 
     def test_delete_cloud_np3_slot_sequential_legacy_surfacing(self):
         with tempfile.TemporaryDirectory() as td:

@@ -41,6 +41,8 @@ export interface Settings {
   language: 'auto' | 'zh' | 'en';
   /** Persisted theme choice; 'auto' follows the system preference. */
   theme: 'auto' | 'light' | 'dark';
+  /** Ask before deleting a slot on the card; the backend always sends it, a missing key reads as true. */
+  confirm_delete: boolean;
 }
 
 export interface BuildOk {

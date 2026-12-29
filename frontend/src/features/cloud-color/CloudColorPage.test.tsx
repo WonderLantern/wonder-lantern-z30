@@ -49,7 +49,7 @@ function baseBridge(): BuilderBridge {
       language: 'zh',
       builder: '',
       code: '',
-      settings: { mirror: 'auto', custom_prefix: '', advanced: false, language: 'zh', theme: 'auto' },
+      settings: { mirror: 'auto', custom_prefix: '', advanced: false, language: 'zh', theme: 'auto', confirm_delete: true },
       frozen: false,
       mirrors: [],
       selection: null,
@@ -99,11 +99,18 @@ const HINT = '点击配方选入槽位 · 右键点击预览';
 const foot = (n: number, d: string): string => `已选 ${n} / 16 → 写入 ${d}`;
 const tile = (name: string): HTMLElement => screen.getByText(name, { selector: '.np3-tn' });
 const cell = (n: number): HTMLElement => screen.getByRole('button', { name: new RegExp(`^B${String(n).padStart(2, '0')} `) });
+/** 卡上已有格的 × 删除按钮：可访问名 =「删除」+ 槽位指称（删除 B01 / 删除 B01「old」），按 DOM 顺序。 */
+const delBtns = (): HTMLElement[] => screen.getAllByRole('button', { name: /^删除 B\d\d/ });
 const go = (): HTMLButtonElement => screen.getByRole('button', { name: /^写入/ }) as HTMLButtonElement;
 function okSlots(slots: unknown[] = []): ApiReply { return { ok: true, np3_slots: slots }; }
 async function renderNp3(bridge: BuilderBridge, mock?: (method: string, callArgs?: unknown[]) => ApiReply): Promise<void> {
   if (mock) bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => mock(method, callArgs));
   render(<CloudColorPage bridge={bridge} />);
+  await act(async () => { await Promise.resolve(); });
+}
+/** 确认弹窗里点「删除」并等回复落地。 */
+async function confirmDelete(): Promise<void> {
+  fireEvent.click(screen.getByRole('button', { name: '删除' }));
   await act(async () => { await Promise.resolve(); });
 }
 
@@ -129,7 +136,7 @@ test('页面结构：两栏（选择配方卡 + 预览卡）+ 写入卡内 2×8 
   expect(cols?.querySelector(':scope > .panel.np3-pick')).toBeTruthy();
   expect(cols?.querySelector(':scope > .panel.np3-pv')).toBeTruthy();
   expect(pageEl?.querySelector(':scope > .np3-target')).toBeTruthy();
-  expect(container.querySelectorAll('.np3-ss-rack > .np3-ss-cell')).toHaveLength(16);
+  expect(container.querySelectorAll('.np3-ss-rack > [data-slot] > .np3-ss-cell')).toHaveLength(16);
   expect(container.querySelector('.build-bar')).toBeNull();
   expect(container.querySelector('.slots-grid')).toBeNull();
   expect(screen.queryByText('高级设置')).toBeNull();
@@ -208,6 +215,26 @@ test('卡上已有槽位自动跳过：B01 已有 → 新选落 B02', async () =
   expect(screen.getByText(foot(1, 'B02'))).toBeTruthy();
 });
 
+test('已写入徽标：np3 槽位 title 匹配的配方亮槽位号角标 + 已写入 tag + 绿边框，且不可入队', async () => {
+  const bridge = seedNp3();
+  await renderNp3(bridge, m => (m === 'inspect_np3_slots' ? okSlots([{ slot: 1, exists: true, title: 'Filmic' }]) : null));
+  const btn = screen.getByText('经典胶片').closest('button') as HTMLElement;
+  await waitFor(() => expect(btn.querySelector('.np3-wtag')).not.toBeNull());
+  expect(btn.querySelector('.np3-badge')?.textContent).toBe('01');
+  expect(btn.querySelector('.np3-badge')?.getAttribute('title')).toBe('已写入 B01');
+  expect(btn.querySelector('.np3-wtag')?.textContent).toBe('已写入');
+  fireEvent.click(btn); // 已写入：不入队
+  const tile = screen.getByText('经典胶片').closest('button') as HTMLElement;
+  expect(tile.querySelector('.np3-badge')?.textContent).toBe('01');
+  expect(tile.className).not.toContain('on');
+  expect(tile.className).toContain('written');
+  // 对照：未写入配方照常入队
+  fireEvent.click(screen.getByText('活力胶片'));
+  await waitFor(() =>
+    expect(screen.getByText('活力胶片').closest('button')?.querySelector('.np3-badge')?.textContent).toBe('02'),
+  );
+});
+
 test('卡上 16 槽全占时点击配方不入队', async () => {
   const bridge = seedNp3();
   const full = Array.from({ length: 16 }, (_v, i) => ({ slot: i + 1, exists: true, title: `T${i + 1}` }));
@@ -268,13 +295,16 @@ test('拖拽 = 插入挤占顺延并取消自动补位；拖回自己无效；�
   fireEvent.drop(cell(2), { dataTransfer: { getData: () => '2' } });
   expect(screen.getByText(foot(3, 'B02–04'))).toBeTruthy();
   expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
-  // 拖拽残留不泄漏：清空重选，dragStart 不派发 dragEnd，腾出的第一空闲槽进新成员不泛白
+  // 拖拽残留不泄漏：清空重选，dragStart + drop + dragEnd（真实序列——两层化后源格
+  // 壳永不重挂，dragend 必达壳复位 dragging，旧「不派发 dragEnd」模拟随之失效），
+  // 腾出的第一空闲槽进新成员不泛白
   fireEvent.click(screen.getByText('清空'));
   fireEvent.click(tile('活力胶片'));
   fireEvent.dragStart(cell(1), { dataTransfer: { setData: () => undefined, effectAllowed: 'move' } });
   expect(cell(1).className).toContain('dragging');
   fireEvent.drop(cell(5), { dataTransfer: { getData: () => '1' } });
   expect(tile('活力胶片').closest('button')?.querySelector('.np3-badge')?.textContent).toBe('05');
+  fireEvent.dragEnd(cell(1).closest('[data-slot]') as HTMLElement);
   fireEvent.click(tile('经典胶片'));
   expect(cell(1).getAttribute('aria-label')).toBe('B01 · 新写入：Filmic');
   expect(cell(1).className).not.toContain('dragging');
@@ -564,10 +594,60 @@ test('全部失败：失败面板逐条错误行，队列保留可重试', async
   fireEvent.click(tile('经典胶片'));
   fireEvent.click(tile('活力胶片'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个云创色彩' }) as HTMLButtonElement);
-  await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('未写入')).toBeTruthy());
+  expect(screen.getByText('未写入').closest('.wl-status')?.className).toContain('bad');
+  expect(screen.queryByText('怎么用 ›')).toBeNull();
   expect(screen.getByText('B01: boom')).toBeTruthy();
   expect(screen.getByText('B02: boom')).toBeTruthy();
   expect(screen.getByText(foot(2, 'B01–02'))).toBeTruthy();
+});
+
+test('部分失败：写入行带「n 个失败」章，错误行常驻，怎么用悬浮在位', async () => {
+  const bridge = seedNp3();
+  let n = 0;
+  bridge.call = vi.fn(async (method: string) => {
+    if (method === 'inspect_np3_slots') return okSlots();
+    if (method === 'convert_cloud_np3') { n += 1; return n === 1 ? { ok: true, title: 'Filmic' } : { ok: false, error: 'boom' }; }
+    return null;
+  });
+  await renderNp3(bridge);
+  fireEvent.click(tile('经典胶片'));
+  fireEvent.click(tile('活力胶片'));
+  fireEvent.click(screen.getByRole('button', { name: '写入 2 个云创色彩' }) as HTMLButtonElement);
+  await waitFor(() => expect(screen.getByText('已写入 1 个云创色彩预设')).toBeTruthy());
+  // 一枚章：n 个失败（非停止态无「已停止」章）
+  expect(screen.getByText('1 个失败').closest('.wl-status')?.className).toContain('ok');
+  expect(screen.queryByText(/已停止/)).toBeNull();
+  // 错误行常驻在状态行外（不藏悬浮卡）；怎么用触发文本在位
+  expect(screen.getByText('B02: boom')).toBeTruthy();
+  expect(screen.getByText('怎么用 ›')).toBeTruthy();
+});
+
+test('停止 + 当前项失败（written=0）：仍渲染「已停止」章（Spec 已知取舍），无怎么用无按钮', async () => {
+  const bridge = seedNp3();
+  let release!: (r: ApiReply) => void;
+  const first = new Promise<ApiReply>(res => { release = res; });
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> => {
+    if (method === 'inspect_np3_slots') return okSlots();
+    if (method === 'convert_cloud_np3') return first;
+    return null;
+  });
+  await renderNp3(bridge);
+  fireEvent.click(tile('经典胶片'));
+  fireEvent.click(tile('活力胶片'));
+  fireEvent.click(screen.getByRole('button', { name: '写入 2 个云创色彩' }) as HTMLButtonElement);
+  await waitFor(() => expect(screen.getByText('写入中 1/2 · 经典胶片')).toBeTruthy());
+  fireEvent.click(screen.getByText('停止'));
+  await act(async () => {
+    release({ ok: false, error: 'boom' });
+    await first;
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(screen.getByText('已停止 · 2 个未写入')).toBeTruthy());
+  expect(screen.getByText('已停止 · 2 个未写入').closest('.wl-status')?.className).toContain('bad');
+  expect(screen.queryByText('怎么用 ›')).toBeNull();
+  expect(screen.queryByText('打开文件夹')).toBeNull();
+  expect(screen.getByText('B01: boom')).toBeTruthy();
 });
 
 test('写入中途 access：中断循环并显示授权提示，重试带 requestAccess，不续写', async () => {
@@ -584,7 +664,7 @@ test('写入中途 access：中断循环并显示授权提示，重试带 reques
   fireEvent.click(tile('经典胶片'));
   fireEvent.click(tile('活力胶片'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个云创色彩' }) as HTMLButtonElement);
-  await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('未写入')).toBeTruthy());
   expect(calls.filter((c) => c[0] === 'convert_cloud_np3').length).toBe(1);
   expect(screen.getByText('B01: 请在 macOS 窗口中确认存储卡，才能检查并写入文件。')).toBeTruthy();
   fireEvent.click(screen.getByText('允许访问…'));
@@ -618,29 +698,36 @@ test('批量写入中显示进度与停止，停止后不续写；busy 时点选
   await waitFor(() => expect(tile('Alpha.np3')).toBeTruthy());
   expect(screen.getByText(foot(3, 'B01–03'))).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '写入 3 个云创色彩' }) as HTMLButtonElement);
-  // 第一项转换中：进度行与停止按钮可见，写入按钮进入转换态
-  expect(screen.getByText('1/3 经典胶片')).toBeTruthy();
+  // 第一项写入中：进度行与停止按钮可见，写入按钮进入写入态
+  expect(screen.getByText('写入中 1/3 · 经典胶片')).toBeTruthy();
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(false);
-  expect((screen.getByRole('button', { name: '转换中…' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: '写入中…' }) as HTMLButtonElement).disabled).toBe(true);
   // 仍在「我的 .NP3」：选文件入口 disabled、Alpha 卡的移除按钮 disabled
   expect((screen.getByText('选择 .NP3 文件…').closest('button') as HTMLButtonElement).disabled).toBe(true);
   expect((tile('Alpha.np3').closest('.np3-fcard')?.querySelector('.np3-frm') as HTMLButtonElement).disabled).toBe(true);
-  // busy 时删除槽位被拦
-  fireEvent.click(screen.getByRole('button', { name: '删除槽位' }));
+  // busy 时删除槽位被拦：不发请求，也不弹确认
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
   await act(async () => { await Promise.resolve(); });
   expect(calls.some((c) => c[0] === 'delete_cloud_np3_slot')).toBe(false);
+  expect(screen.queryByText('删除云创色彩？')).toBeNull();
   // 切回内置页签点选被拦：队列不变
   fireEvent.click(screen.getByText('内置 3'));
   fireEvent.click(tile('黑白'));
   expect(screen.getByText(foot(3, 'B01–03'))).toBeTruthy();
   // 停止：第一项完成即中断
   fireEvent.click(screen.getByText('停止'));
+  // 停止受理即时反馈：按钮立即变「停止中…」并禁用，状态行整行变红（stopping）
+  expect((screen.getByRole('button', { name: '停止中…' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText(/正在停止，等待当前写入完成/).closest('.wl-status')?.className).toContain('stopping');
   await act(async () => {
     release({ ok: true, title: 'Filmic' });
     await first;
     await Promise.resolve();
   });
+  // 停止专属结果：行文案 + 浅红章「已停止 · 2 个未写入」+ 怎么用悬浮在位
   await waitFor(() => expect(screen.getByText('已写入 1 个云创色彩预设')).toBeTruthy());
+  expect(screen.getByText('已停止 · 2 个未写入').closest('.wl-status')?.className).toContain('stopped');
+  expect(screen.getByText('怎么用 ›')).toBeTruthy();
   expect(calls.filter((c) => c[0] === 'convert_cloud_np3').length).toBe(1);
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(true);
 });
@@ -661,7 +748,7 @@ test('写入中收到带 np3_slots 的成功回复不误清队列：停止按钮
   fireEvent.click(tile('经典胶片'));
   fireEvent.click(tile('活力胶片'));
   fireEvent.click(screen.getByRole('button', { name: '写入 2 个云创色彩' }) as HTMLButtonElement);
-  await waitFor(() => expect(screen.getByText('2/2 活力胶片')).toBeTruthy());
+  await waitFor(() => expect(screen.getByText('写入中 2/2 · 活力胶片')).toBeTruthy());
   expect(screen.getByText(foot(2, 'B01–02'))).toBeTruthy();
   expect((screen.getByText('停止') as HTMLButtonElement).hidden).toBe(false);
   await act(async () => {
@@ -689,9 +776,10 @@ test('本地文件夹目标走本地 next steps；进度与结果显示在写入
   fireEvent.click(tile('经典胶片'));
   fireEvent.click(go());
   await waitFor(() => expect(screen.getByText('已写入 1 个云创色彩预设')).toBeTruthy());
+  // 本地 next steps 在悬浮卡（DOM 常驻，直接断言）
   expect(screen.getByText('把 Z30/NP3 文件夹复制到存储卡根目录。')).toBeTruthy();
-  expect(container.querySelector('.np3-target .result.ok')).toBeTruthy();
-  expect(container.querySelector('.np3-cols .result')).toBeNull();
+  expect(container.querySelector('.np3-target .wl-status.ok')).toBeTruthy();
+  expect(container.querySelector('.np3-cols .wl-status')).toBeNull();
 });
 
 test('写入忙旗标同步进共享 store', async () => {
@@ -889,7 +977,7 @@ test('混合队列：内置与文件可混选；切换页签是纯展示，队�
 });
 /* ---------- 卡上删除 ---------- */
 
-test('卡上已有格的删除：成功刷新槽位架且不动队列（不触发双信号清空）', async () => {
+test('卡上已有格的删除：先弹确认，确认后刷新槽位架、不动队列并显示「已删除」', async () => {
   const bridge = seedNp3();
   const calls: unknown[][] = [];
   bridge.call = vi.fn(async (method: string, callArgs?: unknown[]) => {
@@ -902,15 +990,22 @@ test('卡上已有格的删除：成功刷新槽位架且不动队列（不触�
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
   fireEvent.click(tile('经典胶片'));
   expect(screen.getByText(foot(1, 'B03'))).toBeTruthy();
-  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  // 先弹确认：正文写存储卡与槽位指称，此时还没有发删除请求
+  expect(screen.getByText('删除云创色彩？')).toBeTruthy();
+  expect(screen.getByText('将从存储卡删除B01「old」。')).toBeTruthy();
+  expect(calls.some((c) => c[0] === 'delete_cloud_np3_slot')).toBe(false);
+  await confirmDelete();
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 空槽位'));
   expect(calls.some((c) => c[0] === 'delete_cloud_np3_slot' && c[1] === 'E:\\' && c[2] === 1)).toBe(true);
   // 队列不动：脚注仍是 B03，自动补位勾选保持
   expect(screen.getByText(foot(1, 'B03'))).toBeTruthy();
   expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+  // 槽位架下方的删除状态行
+  expect(screen.getByText('已删除 B01「old」')).toBeTruthy();
 });
 
-test('删除的 access 与普通失败：分别进授权提示与失败面板；删除方法不可用时不渲染 ×', async () => {
+test('删除的 access 与普通失败：分别进授权提示与红色状态行；删除方法不可用时不渲染 ×', async () => {
   const slots: Np3SlotInfo[] = [{ slot: 1, exists: true, title: 'Cur01' }, { slot: 2, exists: true }];
   const bridge = seedNp3();
   let delCount = 0;
@@ -926,22 +1021,24 @@ test('删除的 access 与普通失败：分别进授权提示与失败面板；
   const view = render(<CloudColorPage bridge={bridge} />);
   await waitFor(() => expect(screen.getByText('Cur01')).toBeTruthy());
   // 第一次删除：access → 只显示授权提示，不进失败面板
-  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  await confirmDelete();
   await waitFor(() => expect(screen.getByText('允许访问…')).toBeTruthy());
-  expect(screen.queryByText('✗ 未写入')).toBeNull();
-  // 重查成功后回到 2 个占用槽，再删除：普通失败 → 失败面板
+  expect(screen.queryByText('未写入')).toBeNull();
+  // 重查成功后回到 2 个占用槽，再删除：普通失败 → 槽位架下方的红色状态行
   fireEvent.click(screen.getByText('允许访问…'));
-  await waitFor(() => expect(screen.getAllByRole('button', { name: '删除槽位' }).length).toBe(2));
-  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
-  await waitFor(() => expect(screen.getByText('✗ 未写入')).toBeTruthy());
-  expect(screen.getByText('locked')).toBeTruthy();
+  await waitFor(() => expect(delBtns().length).toBe(2));
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  await confirmDelete();
+  expect(screen.getByText('删除失败：locked')).toBeTruthy();
+  expect(screen.queryByText('未写入')).toBeNull();
   // 删除方法不可用时删除入口整体消失
   view.unmount();
   const bridge2 = seedNp3(['inspect_np3_slots', 'inspect_np3_file', 'convert_cloud_np3', 'inspect_card', 'list_drives']);
   bridge2.call = vi.fn(async (method: string) => (method === 'inspect_np3_slots' ? okSlots(slots) : null));
   render(<CloudColorPage bridge={bridge2} />);
   await waitFor(() => expect(screen.getByText('Cur01')).toBeTruthy());
-  expect(screen.queryByRole('button', { name: '删除槽位' })).toBeNull();
+  expect(screen.queryByRole('button', { name: /^删除 B\d\d/ })).toBeNull();
 });
 
 test('删除未返回期间换了目标或开始了写入：迟到回复丢弃', async () => {
@@ -958,7 +1055,8 @@ test('删除未返回期间换了目标或开始了写入：迟到回复丢弃',
   });
   const view = render(<CloudColorPage bridge={bridge} />);
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
-  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  await confirmDelete();
   pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
   bridge.choose_folder = vi.fn(async () => 'C:/Other');
   fireEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
@@ -986,7 +1084,8 @@ test('删除未返回期间换了目标或开始了写入：迟到回复丢弃',
   });
   render(<CloudColorPage bridge={bridge2} />);
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
-  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  await confirmDelete();
   fireEvent.click(tile('经典胶片'));
   expect(screen.getByText(foot(1, 'B02'))).toBeTruthy();
   fireEvent.click(go());
@@ -1013,7 +1112,8 @@ test('删除未返回期间同盘符换卡：重查结果不被删除的过期�
   });
   render(<CloudColorPage bridge={bridge} />);
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：old'));
-  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  await confirmDelete();
   bridge.call = vi.fn(async (method: string) => (method === 'inspect_np3_slots' ? okSlots([{ slot: 1, exists: true, title: 'fresh-card' }]) : null));
   act(() => { targetStore.setState((s) => ({ ...s, drivesEpoch: s.drivesEpoch + 1 })); });
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：fresh-card'));
@@ -1040,8 +1140,10 @@ test('连续两次删除的回复乱序：较新删除的快照胜出', async ()
   render(<CloudColorPage bridge={bridge} />);
   await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：A'));
   await waitFor(() => expect(cell(2).getAttribute('aria-label')).toBe('B02 · 卡上已有：B'));
-  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[0] as HTMLButtonElement);
-  fireEvent.click(screen.getAllByRole('button', { name: '删除槽位' })[1] as HTMLButtonElement);
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  await confirmDelete();
+  fireEvent.click(delBtns()[1] as HTMLButtonElement);
+  await confirmDelete();
   // 先回较新的删除（槽位 2 已删），再回较旧的（槽位 2 还在的过期快照）
   await act(async () => {
     release2({ ok: true, np3_slots: [{ slot: 1, exists: true, title: 'A' }] });
@@ -1055,6 +1157,80 @@ test('连续两次删除的回复乱序：较新删除的快照胜出', async ()
   await act(async () => { await Promise.resolve(); });
   // 过期的第一笔回复不得把已删的槽位 2 变回来
   expect(cell(2).getAttribute('aria-label')).toBe('B02 · 空槽位');
+});
+
+test('确认弹窗开着时换了目标：自动关闭，不发请求', async () => {
+  const bridge = seedNp3();
+  bridge.call = vi.fn(async (method: string) => (method === 'inspect_np3_slots' ? okSlots([{ slot: 1, exists: true, title: 'old' }]) : null));
+  render(<CloudColorPage bridge={bridge} />);
+  await waitFor(() => expect(delBtns()).toHaveLength(1));
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  expect(screen.getByText('删除云创色彩？')).toBeTruthy();
+  pickSelectOption(screen.getByTestId('np3-drive-select'), 'np3-drive-opt-custom');
+  await waitFor(() => expect(screen.queryByText('删除云创色彩？')).toBeNull());
+  expect(bridge.call).not.toHaveBeenCalledWith('delete_cloud_np3_slot', expect.anything());
+});
+
+test('目标是本地文件夹：弹窗正文写「文件夹」', async () => {
+  const bridge = seedNp3();
+  bridge.call = vi.fn(async (method: string) => (method === 'inspect_np3_slots' ? okSlots([{ slot: 1, exists: true, title: 'old' }]) : null));
+  render(<CloudColorPage bridge={bridge} />);
+  await waitFor(() => expect(delBtns()).toHaveLength(1));
+  act(() => { setCustomFolder('np3', 'C:/LocalOut'); });  // 单测默认目标是卡驱动器，这里换成电脑上的文件夹
+  await waitFor(() => expect(screen.getByText('C:/LocalOut/Z30/NP3')).toBeTruthy());
+  fireEvent.click(delBtns()[0] as HTMLButtonElement);
+  expect(screen.getByText('将从文件夹删除B01「old」。')).toBeTruthy();
+});
+
+/* ---------- 卡上槽位移动（拖动调整顺序） ---------- */
+
+const onCard = [{ slot: 1, exists: true, title: 'Warm' }, { slot: 3, exists: true, title: 'Teal' }];
+const swapped = [{ slot: 1, exists: true, title: 'Teal' }, { slot: 3, exists: true, title: 'Warm' }];
+const dt = { setData: () => undefined, effectAllowed: 'move' };
+
+test('拖卡上已有格到另一个卡上已有格：立即互换、队列不动、调 move_cloud_np3_slot，回执用 B 前缀', async () => {
+  const bridge = seedNp3([...NP3_METHODS, 'move_cloud_np3_slot']);
+  const calls: unknown[][] = [];
+  bridge.call = vi.fn(async (method: string, callArgs?: unknown[]): Promise<ApiReply> => {
+    calls.push([method, ...(callArgs ?? [])]);
+    if (method === 'inspect_np3_slots') return okSlots(onCard);
+    if (method === 'move_cloud_np3_slot') return { ok: true, np3_slots: swapped };
+    return null;
+  });
+  await renderNp3(bridge);
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Warm'));
+  fireEvent.click(tile('经典胶片'));
+  expect(screen.getByText(foot(1, 'B02'))).toBeTruthy();
+  fireEvent.dragStart(cell(1), { dataTransfer: dt });
+  fireEvent.drop(cell(3), { dataTransfer: { getData: () => '1' } });
+  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Teal');   // 松手当刻：乐观互换先上屏
+  expect(calls.filter((c) => c[0] === 'move_cloud_np3_slot')).toEqual([['move_cloud_np3_slot', 'E:\\', 1, 3]]);
+  expect(screen.getByText(foot(1, 'B02'))).toBeTruthy();              // 队列没被清空
+  await waitFor(() => expect(screen.getByText('已互换 B01「Warm」和 B03「Teal」')).toBeTruthy());
+});
+
+test('后端没有 move_cloud_np3_slot 时卡上已有格不可拖、悬浮提示维持原状', async () => {
+  const bridge = seedNp3();
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_np3_slots' ? okSlots(onCard) : null);
+  await renderNp3(bridge);
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Warm'));
+  expect(cell(1).closest('[data-slot="1"]')?.getAttribute('draggable')).toBe('false');
+  expect(cell(1).getAttribute('title')).toBe('B01 · 卡上已有：Warm');
+});
+
+test('移动失败：槽位架退回原样，状态行红字', async () => {
+  const bridge = seedNp3([...NP3_METHODS, 'move_cloud_np3_slot']);
+  bridge.call = vi.fn(async (method: string): Promise<ApiReply> =>
+    method === 'inspect_np3_slots' ? okSlots(onCard)
+      : method === 'move_cloud_np3_slot' ? { ok: false, key: 'move_busy', detail: '' } : null);
+  await renderNp3(bridge);
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Warm'));
+  fireEvent.dragStart(cell(1), { dataTransfer: dt });
+  fireEvent.drop(cell(3), { dataTransfer: { getData: () => '1' } });
+  expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Teal');
+  await waitFor(() => expect(cell(1).getAttribute('aria-label')).toBe('B01 · 卡上已有：Warm'));
+  expect(screen.getByText('正在写入，完成后再调整顺序。').classList.contains('bad')).toBe(true);
 });
 
 /* ---------- 预览 ---------- */
