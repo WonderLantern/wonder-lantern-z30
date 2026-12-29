@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 // 视觉门禁：在真实浏览器里量原型（lut-layout-v2 的两栏布局 + slot-assignment 的

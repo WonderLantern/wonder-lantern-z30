@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 槽位架几何层（纯函数）：FLIP 过渡与拖拽让位预览共用的位移计算。预览与

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Built-in 3D LUT preset library bundled with the Wonder Lantern Z30 GUI builder.

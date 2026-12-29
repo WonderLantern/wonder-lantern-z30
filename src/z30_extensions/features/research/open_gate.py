@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Open gate as a feature: 3:2 4K at 24 / 25 / 30p, three rows at the end of the stock
 Frame size/frame rate list (docs/open-gate-32-readout.md). hq=True adds the three 1080p HQ rows after them
 (docs/oversampled-1080p.md); they work through the same list, icons and i-menu lock.

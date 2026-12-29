@@ -1,21 +1,315 @@
-MIT License
+Wonder Lantern Community License 2.0 / Wonder Lantern 社区许可证 2.0
 
 Copyright (c) 2026 Wonder Lantern Z30 contributors
+Project / 项目    Wonder Lantern Z30
+Upstream / 上游   https://github.com/WonderLantern/wonder-lantern-z30
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+中文正文
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. 适用范围
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+1.1 本许可证统一适用于 Wonder Lantern Z30 中采用 2.0 的各个版本。
+范围涵盖项目有权按本许可证发布的全部原创材料，包括已有及新增
+文件中的源代码、编译产物、加载器、补丁、前后端、模块、SDK、脚本、工具、
+测试、构建与发布配置、文档、示例、研究资料、设计稿、图像及其他原创资源。
+这些材料及其修改和依法构成改编的部分统称“受许可材料”。本条按内容适用，
+不以文件扩展名、所在目录或有无单独的文件头标记为限。
+
+第三方及未经授权换证的内容继续适用原有条款。文件同时含有本项目原创
+内容和其他材料时，各部分分别适用其许可。单独的版权、来源和许可声明
+应一并保留。第三方材料不会仅因被列入仓库、打包、编译、生成或通过接口
+调用而转用本许可证。独立实现相同功能本身不使该实现受本许可证约束。
+
+1.2 “分发”指向个人私用或同一组织内部使用范围以外的他人提供副本，
+包括以源码、可执行程序、补丁、预编译模块或下载服务提供。向不特定用户
+开放，或通过面向用户招募成员的群组提供，均属于公开分发。仅供个人或
+同一组织内部使用的修改，无须发布源码或作对外说明。
+
+1.3 “修改版”指改动了受许可材料的版本。“第三方版本”指上游项目以外
+的发布者分发的修改版，以及将受许可材料改名、换标或整合后以自己的版本
+发布的产品。原样转发上游发布包并如实标明原始来源的镜像无需自称二改版。
+镜像仍须遵守免费分发、保留声明和如实说明来源的要求。
+
+2. 授权和免费分发
+
+2.1 在遵守下列条件的前提下，各权利人在其有权许可的范围内，授予你
+全球性、非独占、免许可费的著作权许可，允许使用、研究、复制、修改、
+合并、分发受许可材料及其修改版，并允许通过网络向公众提供副本，
+以及按本许可证公开展示、传播、翻译和改编受许可材料。
+接收者可按本许可证行使相同权利。分发者不得就受许可部分另加限制。
+
+2.2 受许可材料及其修改版只能免费分发。不得要求购买商品或服务、付费
+入群、订阅、捐赠或以其他付款作为取得受许可材料、更新、解锁功能或对应源码
+的条件。自愿赞助或单独收费的支持服务不得影响免费取得同一版本和功能。
+
+2.3 可以将软件用于收费摄影、影视制作、科研及其他专业工作。单纯使用软件
+拍摄、制作的作品无须按本许可证发布或署名。将已有受许可材料直接纳入
+作品的，该部分仍按其原许可处理。第 5、6 条适用于发布者推广受许可材料本身
+的行为，不限制普通用户分享作品或独立评测。
+
+3. 随附声明
+
+每次分发均须保留适用的版权声明、许可声明和已有的来源标识，并随附
+本许可证全文。二进制包可在随包文档中提供上述内容。单文件补丁可以
+连同声明和许可全文一起打包。这些材料不能替代第 5 条要求的显著署名。
+
+4. 修改版的对应源码和可编辑文件
+
+4.1 公开分发修改版时，须自分发开始免费提供与所发版本对应的受许可
+部分的完整源码，并将你有权许可的相关修改按本许可证 2.0 版提供。
+源码应为实际用于修改的形式，包括生成受许可部分所需的自编脚本、配置
+和构建说明。仅提供编译结果、混淆代码、未包含修改的上游链接或与所发
+版本不符的分支，均不满足要求。
+
+第 4 条所称源码，对于文档、图像等非代码材料，是指实际用于编辑的对应
+文件。已按本许可证直接发布该可编辑文件的，无须重复提供。无需交付私人
+笔记、无关工作文件或未用于该版本的素材。
+
+4.2 可将源码随包提供，或在每个下载入口旁给出直接指向对应源码包或
+固定提交的公开链接。应标明版本号或提交标识，使接收者能核对源码与
+发布包的对应关系。分发期间须维持源码可用。链接失效时，应恢复链接、
+改为随包提供，或暂停分发相应版本。
+
+4.3 无须随附原厂固件、密钥、个人凭据、通用工具链或另有许可的独立
+依赖。构建需要外部输入的，须说明所需版本和使用方法。本条不要求也
+不授权分发无权提供的第三方材料。
+
+5. 显著说明来源
+
+5.1 公开分发第三方版本时，须在你控制的项目首页和 README 的开头、
+各发布页及下载页的主要介绍中，清楚写明基于 Wonder Lantern Z30、
+并非上游官方发布，且提供上游仓库链接。可以用当地语言表达相同含义。
+
+    本版本基于 Wonder Lantern Z30 二次开发，并非 Wonder Lantern 官方发布。
+    https://github.com/WonderLantern/wonder-lantern-z30
+
+单独发布经改编的文档或资源时，可以如实注明“改编自 Wonder Lantern Z30，
+非官方版本”，并按上述要求提供链接，无须将该材料称作软件。
+
+5.2 说明须在首次介绍该版本时与正文一同可见，字号、对比度和可读性
+不得低于普通正文。用户无须展开、悬停、打开其他页面或下载文件才能
+看到来源及非官方身份。只在页脚、关于页、致谢、折叠区、源码注释或
+许可文件中提到项目名，均不满足本条。
+
+5.3 发布者自行发布或委托发布的推广内容也须遵守上述要求，包括社交
+平台图文、演示视频及下载群公告。音视频可在首次介绍版本时清楚口播
+或显示可正常读完的字幕，并在简介中给出链接。平台不支持超链接时可用
+纯文本网址。只有在平台限制确实无法容纳网址时，才可将网址放在明确
+指向的置顶说明或项目主页。正文或画面中仍须说明上游名称、衍生关系
+及非官方身份。
+
+6. 如实说明贡献
+
+6.1 可以使用自己的品牌，也可以为自己的工作署名。介绍第三方版本的
+功能或内容时，须让读者能够区分沿用上游的实现、对上游的改进和独立新增的
+实现。可以按类别归纳。只改了界面、参数或适配层时，可据实说明这些
+改动，不得将所沿用的底层实现归为自行开发。
+
+6.2 判断表述是否误导时，应结合标题、封面、正文、演示和口播所传达的
+整体含义。不得以明示、暗示或省略关键信息的方式，使一般用户误以为
+上游已有实现由你独立开发，或你的版本由上游发布、认可或担保。在其他
+位置保留上游名称，不能抵消此类误导性表述。
+
+7. 不合规与纠正
+
+若某一版本的分发不符合本许可证，应立即暂停不合规的分发，并纠正
+自己控制或委托发布的相关说明。补齐声明、恢复对应源码、解除付费限制
+并纠正误导性表述后，可在符合全部适用条件时恢复分发。仅在另一处
+补发声明而保留仍可编辑的误导性内容，不构成完整纠正。无法修改原内容
+时，应在同一渠道作同等显著的更正。纠正不免除既往责任，也不影响
+已合规取得副本的接收者继续按本许可证行使权利。
+
+8. 其他权利和版本
+
+8.1 本许可证不撤销此前版本已经授予的权利。仅因上游发布新条款，
+已取得的旧版材料不会自动改用新条款。采用新版材料时，须遵守适用于
+所采用部分的授权。第三方 MIT 代码、外部组件、字体等材料保留原有许可。
+本许可证不授予任何 Nikon 固件、专利或商标权利，不构成品牌
+背书。可按本许可证要求如实使用上游文字名称以说明来源。
+
+8.2 本许可证未指定适用法律或专属管辖法院。中英文有歧义时以中文正文
+为准，此项约定仅用于解释文本。适用法律允许无需许可的行为不受限制。
+某一条款无法执行时，其余条款在法律允许的范围内继续有效。
+
+9. 免责
+
+受许可材料按现状提供。在适用法律允许的最大范围内，权利人和贡献者不作明示
+或默示保证，包括适销性、特定用途适用性或不侵权保证，亦不对因使用、
+分发或无法使用受许可材料产生的损失或索赔承担责任。依法不得排除的责任
+不受本条影响。
+
+
+English translation
+
+1. Scope
+
+1.1 This is the project-wide license for this and subsequent Wonder Lantern
+Z30 versions that adopt it. It covers all original material the project has
+authority to release under these terms, in existing and new files. This
+includes source, builds, loaders, patches, frontends, backends, modules,
+SDKs, scripts, tools, tests, build and release configuration, documentation,
+examples, research, designs, images and other original assets. Together with
+modifications and legally derivative portions, these are Covered Materials.
+Coverage applies regardless of file extension, directory or individual header.
+
+Third-party content and contributions without authority for this change keep
+their existing terms. In mixed files, each portion retains its applicable
+terms. Preserve separate copyright, origin and license notices. Inclusion in
+a repository, packaging, compilation, generation or interface use does not
+by itself relicense third-party material. Independently implementing the
+same functionality does not by itself bring it under this license.
+
+1.2 Distribution means providing copies beyond personal use or use within
+one organization, including as source, executables, patches, prebuilt modules
+or downloads. Offering copies to the public or through groups that recruit
+users counts as public distribution. Modifications used only privately or
+within one organization require no publication of source or public notice.
+
+1.3 A Modified Version changes Covered Materials. A Third-Party Version is a
+Modified Version distributed outside the upstream project or a product
+presented as a distributor's own release after renaming, rebranding or
+integrating Covered Materials. A mirror that accurately identifies the source
+and relays unaltered upstream packages need not call itself a fork. Free
+distribution, notice preservation and truthful attribution still apply.
+
+2. Permission and free distribution
+
+2.1 Subject to these conditions, each rights holder grants you, to the
+extent of their authority, a worldwide, non-exclusive, royalty-free copyright
+license to use, study, copy, modify, merge and distribute Covered Materials and
+Modified Versions, including making copies available online. You may
+also display, communicate, translate and adapt Covered Materials publicly
+under these terms. Recipients may exercise these same rights under this
+license. Distributors may not impose additional restrictions on the covered
+parts.
+
+2.2 Distribute Covered Materials and Modified Versions only free of charge.
+Do not condition access to Covered Materials, updates, feature activation or
+corresponding source on purchases, paid membership, subscriptions,
+donations or other payments. Voluntary support or separately paid support
+services must leave the same version and features freely available.
+
+2.3 Paid photography, filmmaking, research and other professional uses
+are permitted. Merely using this software to create photos, videos or other
+work requires no licensing or credit under these terms. Previously covered
+material incorporated into an output keeps its own terms. Sections 5 and 6
+address promotion of Covered Materials by distributors. They do not restrict
+ordinary users sharing their work or conducting independent reviews.
+
+3. Accompanying notices
+
+Keep applicable copyright and license notices and existing provenance
+identifiers. Include this entire license with every distribution. Binary
+packages may carry these materials in accompanying documents. Single-file
+patches may be packaged with the notices and full license text. These
+materials do not replace the prominent credit in section 5.
+
+4. Corresponding source and editable files for Modified Versions
+
+4.1 From the start of public distribution of a Modified Version, provide
+complete matching source for the covered parts free of charge. Release the
+relevant changes you control under version 2.0 of this license. Supply the
+form actually used for editing, including custom scripts, configuration and
+instructions needed to build the covered parts. Compiled output, obfuscated
+code, an upstream link missing your changes or a mismatched branch alone
+does not suffice.
+
+For documents, images and other non-code materials, source in section 4
+means the files actually used to edit the released material. Supplying those
+editable files directly under these terms suffices. Private notes, unrelated
+working files and unused assets need not be supplied.
+
+4.2 Include the source or provide a direct public link to the matching
+source archive or a specific commit next to each download. Identify the
+version or commit so recipients can match source to releases. Keep source
+available throughout distribution. If a link breaks, restore it, bundle the
+source or pause distribution of that version.
+
+4.3 You need not include factory firmware, keys, personal credentials,
+general-purpose toolchains or independent dependencies under separate
+licenses. Document required external inputs, versions and usage. This
+section neither requires nor authorizes distribution of third-party
+materials you have no right to supply.
+
+5. Prominent attribution
+
+5.1 When publicly distributing a Third-Party Version, state at the start of
+each project homepage and README and in the main introduction on each
+release and download page you control that it is based on Wonder Lantern
+Z30 and unofficial. Link to the upstream repository. You may use equivalent
+wording in the local language.
+
+    Based on Wonder Lantern Z30. This is not an official Wonder Lantern release.
+    https://github.com/WonderLantern/wonder-lantern-z30
+
+A separately distributed adaptation of documentation or assets may instead
+say “Adapted from Wonder Lantern Z30, unofficial version” with the upstream
+link. It need not be described as software.
+
+5.2 Show the credit when first introducing the version, alongside the main
+description, with at least the size, contrast and legibility of normal body
+text. Origin and unofficial status must be visible without expanding,
+hovering, visiting another page or downloading a file. A name only in a
+footer, About screen, acknowledgments, collapsed section, source comments
+or license file is insufficient.
+
+5.3 The same requirements apply to promotions the distributor publishes
+or commissions, including posts, demonstration videos and download group
+announcements. In audiovisual media, use clear speech or readable captions
+shown long enough to read when first presenting the version. Include the
+link in the description. A plain URL suffices where links are unsupported.
+Only when platform limits actually prevent including the URL may it be
+moved to a clearly signposted pinned note or project homepage. Keep the
+upstream name, derivation and unofficial status in the main presentation.
+
+6. Accurate credit
+
+6.1 You may use your own brand and credit your work. When describing the
+features or contents of a Third-Party Version, distinguish inherited implementations,
+changes to upstream work and independent additions. Grouping by category is
+fine. If you changed only the interface, settings or adaptation layer, you
+may describe those changes but may not claim the inherited implementation
+as your own.
+
+6.2 Assess the overall impression conveyed by the title, thumbnail, text,
+demonstration and narration together. Do not use statements, implications
+or material omissions that would lead an ordinary user to believe you
+independently developed existing upstream implementations or that upstream
+released, endorsed or guaranteed your version. Naming upstream elsewhere
+does not cure a misleading claim.
+
+7. Non-compliance and correction
+
+Immediately pause non-compliant distribution of the affected version and
+correct related statements you control or commissioned. Once all applicable
+conditions are met, including restoring notices and source, removing payment
+barriers and correcting misleading claims where applicable, distribution
+may resume. A notice elsewhere is insufficient if editable misleading
+content remains. If the original cannot be edited, publish an equally
+prominent correction in the same channel. Correction does not erase past
+liability or affect the continuing rights of recipients who obtained copies
+in compliance with this license.
+
+8. Other rights and versions
+
+8.1 Earlier grants remain intact. New terms published upstream do not
+automatically govern previously obtained material. When incorporating newer
+materials, comply with the grant applicable to that portion. Third-party MIT
+code, external components and fonts retain their own licenses.
+This license grants no rights to Nikon firmware, patents or trademarks and
+implies no endorsement. You may accurately use the upstream text name for
+attribution as required here.
+
+8.2 This license selects no governing law or exclusive forum. In case of
+discrepancy, the Chinese text controls interpretation only. Nothing here
+restricts acts that applicable law permits without a license. If a provision
+is unenforceable, the remainder continues to the extent permitted by law.
+
+9. Disclaimer
+
+Covered Materials are provided as is. To the fullest extent permitted by law,
+rights holders and contributors disclaim all express and implied warranties,
+including merchantability, fitness for a particular purpose and
+non-infringement, and all liability for losses or claims arising from use,
+distribution or inability to use Covered Materials. This does not exclude
+liability that cannot lawfully be excluded.

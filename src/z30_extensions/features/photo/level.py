@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Type A virtual horizon (v98, 2026-12-04, docs/level-type-a-research.md).
 
 Menu: Focus & display -> Level type: Stock / Type A (photo/level_ui.py). Type A replaces the

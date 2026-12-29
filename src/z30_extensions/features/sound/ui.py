@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """The shutter sound's settings page (menu/page.py). Its state is the head of the menu state
 block itself, and errors go through the block's RESULT, which the popup turns into a message."""
 from ..menu.layout import (BUSY, ENABLED, ENABLED_VALUE_SLOT, HALF_BUFFER, LENGTH, PENDING, RESULT, SELECTED,

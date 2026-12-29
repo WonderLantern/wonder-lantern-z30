@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* LUT 槽位纯函数：槽位串折叠文案（队列绑定模型下的脚注写入目标）、预设的相机名、卡上内容签名。 */

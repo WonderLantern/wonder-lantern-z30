@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* int8 inference engine for the camera's Cortex-A7, ARMv7 DSP instructions only (no NEON/VFP).

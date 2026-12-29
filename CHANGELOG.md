@@ -32,6 +32,10 @@ the builder releases.
 
 ### 变更 / Changed
 
+- [社区许可证 2.0](LICENSE) 统一适用于项目有权许可的原创内容，包括此前采用 MIT 的部分。
+  既有授权不变。第三方材料和未获换证授权的贡献沿用原条款。
+  Community License 2.0 now covers all authorized original project material, including formerly MIT portions.
+  Earlier grants, third-party terms and contributions without permission for this change remain intact.
 - 3D 跟踪：自动区域 AF-C 下起始框自动出现；眼睛或人脸识别丢失后改用物体跟踪；
   跟丢的物体在原位置重新开始；主体被挡住时框不跳走。
 - 设置页改用同一套页面框架，较长的页面可以滚动；设置文件格式不变。

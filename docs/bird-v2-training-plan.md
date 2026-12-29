@@ -3,7 +3,7 @@
 > 文档状态：待执行方案（基于真机 Z30 `full + face-v2 + bird-v1` v1 基准数据与硬件实测撰写）  
 > 适用平台：Nikon Z30（EXPEED 6 / Cortex-A7 @ 400 MHz，**纯整数指令，无 NEON/VFP**）  
 > 集成方式：**内置 `WL.PATCH` 主干**（共享 `WLFFUSE` 后台线程与 QNN Arena，不使用已弃用的 Card Mod / Core API）  
-> 许可协议：MIT（独立原创实现）
+> 许可协议：[Wonder Lantern 社区许可证 2.0](../LICENSE)（本项目原创部分）
 
 ---
 

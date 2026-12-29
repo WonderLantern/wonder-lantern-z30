@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30
  * All coordinates here are in the 320x224 detector crop. Only the worker writes

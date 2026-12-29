@@ -7,7 +7,7 @@
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=d9822b&filter=v*&sort=semver&label=firmware" alt="Latest firmware version"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WonderLantern/wonder-lantern-z30/ci.yml?style=for-the-badge&labelColor=0b3f46&branch=main&label=CI" alt="CI"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=177a7c" alt="Stars"></a>
-  <a href="NOTICE"><img src="https://img.shields.io/badge/license-MIT%20and%20others-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: MIT and others, see NOTICE"></a>
+  <a href="NOTICE"><img src="https://img.shields.io/badge/license-WLCL%202.0-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: WLCL 2.0, see NOTICE for exceptions"></a>
 </p>
 
 # Wonder Lantern Z30
@@ -77,7 +77,11 @@
 
 ## 许可
 
-原创代码和文档以 [MIT](LICENSE) 为主。菜单框架、照片 LUT 与效果、画幅、对焦、声音等文件采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)，**禁止收费分发**；云创色彩的白盒引擎**仅限非商业用途**。各文件以开头的 SPDX 标记为准，范围见 [NOTICE](NOTICE)，清单与第三方来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。这些许可证不授予 Nikon 固件、资源或商标的任何权利。
+[Wonder Lantern 社区许可证 2.0](LICENSE) 统一适用于本项目有权许可的所有原创内容，包括代码、工具、测试、文档和原创资源。**分发须免费并保留声明。** 公开分发修改版须提供对应源码或可编辑文件。二次发布时请在介绍、下载页和宣传内容中显著标明来源、上游链接及非官方身份，区分沿用、改进和新增的部分。
+
+> **二改署名示例**　本版本基于 [Wonder Lantern Z30](https://github.com/WonderLantern/wonder-lantern-z30) 二次开发，并非 Wonder Lantern 官方发布。
+
+此前授予的权利不变。第三方材料及未获换证授权的内容沿用原条款。云创色彩白盒引擎仍仅限非商业用途。详见 [NOTICE](NOTICE) 和[第三方说明](THIRD_PARTY_NOTICES.md)。
 
 ## Star 走势
 

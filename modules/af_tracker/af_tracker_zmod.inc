@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 */
+/* Copyright (c) 2026 Wonder Lantern Z30 contributors */
+/* https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Research ZMOD of the AF-C tracker (2026-11-28, build_af_log.py --module trk; research EG
  * = full without gyro-evr / af-tracker + SD module host + IMU hook + afsel / afwin / afzone
  * hooks, the same cells as the product). The same tracker, plus a recording of what it saw:

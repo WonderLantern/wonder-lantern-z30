@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* useSplitDrag 行为测试：按下跳到指针处并夹在上下限内、按住拖动跟随、

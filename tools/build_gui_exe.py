@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Build the GUI program for this platform into dist/; firmware is never bundled.
@@ -117,8 +117,11 @@ def package(folder, licences):
     """Add licence texts for everything bundled, then archive the program folder."""
     notices = folder / 'licenses'
     notices.mkdir(exist_ok=True)
-    for source, name in ((ROOT / 'LICENSE', 'LICENSE-MIT.txt'),
-                         (ROOT / 'licenses' / 'Wonder-Lantern.txt', 'LICENSE-Wonder-Lantern.txt'),
+    for source, name in ((ROOT / 'LICENSE', 'LICENSE'),
+                         (ROOT / 'NOTICE', 'NOTICE'),
+                         (ROOT / 'licenses' / 'Wonder-Lantern-Z30-MIT.txt', 'Wonder-Lantern-Z30-MIT.txt'),
+                         (ROOT / 'licenses' / 'Wonder-Lantern.txt', 'Wonder-Lantern.txt'),
+                         (ROOT / 'licenses' / 'Z5-Extensions-MIT.txt', 'Z5-Extensions-MIT.txt'),
                          (ROOT / 'licenses' / 'OFL-Noto-CJK.txt', 'OFL-Noto-CJK.txt'),
                          (ROOT / 'licenses' / 'Z7II-Extensions-MIT.txt', 'Z7II-Extensions-MIT.txt'),
                          (ROOT / 'licenses' / 'Z30-Direct-ISP-Tool-MIT.txt', 'Z30-Direct-ISP-Tool-MIT.txt'),

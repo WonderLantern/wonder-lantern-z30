@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern zh/en key sets, types and spot-checked literal
 // values are pinned by i18n.test.ts. The lookup chain and placeholder semantics
 // replicate the old page's t()/tl() (page.html:586–588).

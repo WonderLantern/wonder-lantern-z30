@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors, https://github.com/WonderLantern/wonder-lantern-z30. Z30 C 1.20, local SD JPEG (the automatic path also takes RAW without JPEG). No allocation, sleeping or I/O in the copy path.
 // A controller supplies proven exposure identities. Never infer ownership from
 // the shutter level, a return code, or merely seeing an arbitrary JPEG.
