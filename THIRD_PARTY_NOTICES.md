@@ -111,9 +111,12 @@
 - `src/z30_extensions/features/research/poke.py`
 - `src/z30_extensions/features/research/precapture_osd.py`
 - `src/z30_extensions/features/research/ptp_read.py`
+- `src/z30_extensions/features/research/ptp_remote.py`
+- `src/z30_extensions/features/research/ptp_ui_frame.py`
 - `src/z30_extensions/features/research/ptp_xfer.py`
 - `src/z30_extensions/features/research/sdk_entry_copy.py`
 - `src/z30_extensions/features/sound/audio.py`
+- `src/z30_extensions/features/sound/half_press.py`
 - `src/z30_extensions/features/sound/settings.py`
 - `src/z30_extensions/features/sound/shutter_sound.py`
 - `src/z30_extensions/features/sound/ui.py`

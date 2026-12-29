@@ -30,7 +30,7 @@ You flash the loader firmware **once**. After that, every feature lives in `Z30/
 | Video | [Open Gate 3:2](docs/open-gate-32-readout.md), [oversampled 1080p](docs/oversampled-1080p.md), [higher bitrates and longer slow motion](docs/bitrate-slowmo-uncap.md), [gyro stabilization](docs/gyro-evr.md), [Gyroflow metadata](docs/imu-embedding.md), [orientation metadata](docs/video-rotation.md) |
 | Focus | [3D tracking](docs/3d-tracking.md), [Enhanced AF-C](docs/af-tracker.md), [focus limit and distance scale](docs/lens-focus-lock.md), [AF frame colours](docs/af-frame-colour.md), [AF jump confirm](docs/af-jump-confirm.md) |
 | Live view and controls | [Custom DISP and scopes](docs/custom-disp.md), [photo zebra](docs/photo-zebra.md), [portrait UI](docs/portrait-ui.md), [Starlight view](docs/starlight.md), red night mode, [focal length display](docs/focal-length.md), [ISO double press](docs/iso-double-click.md), two-page `i` menu |
-| Sound and connection | [Custom shutter sound](docs/shutter-sound-tutorial.md), 5 GHz Wi-Fi, faster MTP |
+| Sound and connection | [Custom shutter sound](docs/shutter-sound-tutorial.md) with an optional half-press focus cue (experimental, off by default), 5 GHz Wi-Fi, faster MTP |
 
 What each feature does, its limits, where it is in the menus and how far it is verified: **[Features and usage](docs/features.en.md)**.
 
@@ -67,6 +67,7 @@ Screenshots, system security prompts and common problems are in the **[GUI packa
 | Install and change features | [GUI packaging tutorial](docs/gui-tutorial.en.md) · [Command line](docs/command-line.en.md) · [Offline build guide](PATCH_GUIDE.md) (Chinese) |
 | Use the features | [Features and usage](docs/features.en.md) · [Photo LUT](docs/lut-tutorial.md), [Cloud Color](docs/cloud-color.md), [Shutter sound](docs/shutter-sound-tutorial.md) (Chinese) |
 | Solve a problem | [Support](SUPPORT.md) · [Diagnostic log](docs/diagnostic-log.md), [Load log codes](docs/card-loader.md) (Chinese) |
+| Developer tools | [Z30 USB debugging and agent guide: menu control, screenshots, shooting and downloads (Chinese)](docs/usb-remote-debug.md) |
 | Contribute | [Contributor guide](CONTRIBUTING.en.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) |
 | See how it works | [SD card loading](docs/card-loader.md) · [Build process](docs/build.md) · [Verification](docs/verification.md) · [Menu framework](docs/menu-framework.md) (Chinese) · [z30-sapp](https://github.com/WonderLantern/z30-sapp) (boot region and recovery path) |
 

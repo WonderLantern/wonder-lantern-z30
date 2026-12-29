@@ -79,7 +79,7 @@ export function initialAppState(): AppState {
     builder: '',
     code: '',
     frozen: false,
-    settings: { mirror: '', custom_prefix: '', advanced: false, language: 'auto', theme: 'auto' },
+    settings: { mirror: '', custom_prefix: '', advanced: false, language: 'auto', theme: 'auto', confirm_delete: true },
     mirrors: [],
     selection: null,
     vstat: { state: 'idle' },
@@ -110,4 +110,14 @@ export const appStore: Store<AppState> = createStore(initialAppState());
  *  reference. */
 export function useAppValue<S>(selector: (s: AppState) => S): S {
   return useStoreValue(appStore, selector);
+}
+
+/** 删除卡上槽位前是否先确认：后端恒返回该键，缺键按开启读。 */
+export function confirmDeleteOn(): boolean {
+  return appStore.getState().settings.confirm_delete !== false;
+}
+
+/** 不可变更新 settings.confirm_delete（删除弹窗勾选「不再确认」时关闭）。 */
+export function setConfirmDelete(on: boolean): void {
+  appStore.setState(s => ({ ...s, settings: { ...s.settings, confirm_delete: on } }));
 }

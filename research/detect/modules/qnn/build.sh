@@ -13,6 +13,10 @@ tmp=$(mktemp -d)
 flags="-mthumb -mcpu=cortex-a7 -mfloat-abi=soft -O2 -std=gnu11 -Wall -Wextra -Werror \
   -ffreestanding -fno-builtin -fPIE -fno-common -fno-jump-tables -ffunction-sections \
   -fno-tree-loop-distribute-patterns -nostdlib -nostartfiles -static -Wl,--no-dynamic-linker -Wl,-e,0 -I$here"
+if [ "${QNN_EXPAND_PAIR:-0}" = 1 ]; then flags="$flags -DQNN_EXPAND_PAIR"; fi
+if [ "${QNN_FIRST_PAIR:-0}" = 1 ]; then flags="$flags -DQNN_FIRST_PAIR"; fi
+if [ "${QNN_UNROLL:-0}" = 1 ]; then flags="$flags -DQNN_UNROLL"; fi
+. "$here/profile.sh"
 arm-none-eabi-gcc $flags -Wl,-T,"$here/qnn.ld" -o "$tmp/m.elf" $src -lgcc
 if arm-none-eabi-readelf -r "$tmp/m.elf" | grep -q 'R_ARM'; then echo "relocations present" >&2; exit 1; fi
 if arm-none-eabi-readelf -S "$tmp/m.elf" | grep -E '\.got|\.plt|\.dynamic'; then echo "GOT/PLT present" >&2; exit 1; fi

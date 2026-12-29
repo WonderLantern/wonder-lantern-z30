@@ -942,7 +942,7 @@ def main():
         centre = dict(flat=128, dark=8, bright=247, spike=rng.randrange(256))[kind]
         width = 4 if kind == 'spike' else 40
         return [max(0, int(3000 * (1 - abs(i - centre) / width))) + rng.randrange(0, 50) for i in range(256)]
-    hist_cases = dict(full=0, partial=0, throttled=0, overlap=0, erase=0, masks=0, end_to_end=0)
+    hist_cases = dict(full=0, partial=0, throttled=0, overlap=0, erase=0, masks=0, end_to_end=0, focus_clears=0)
     for ori in (1, 2):
         for _ in range(a.cases // 6):
             # First draw: full.
@@ -1039,6 +1039,15 @@ def main():
         got = [(fn, box, colour) for fn, box, colour, _, _ in prims]
         if bytes(patched.u.mem_read(pu.HIST_MASKS, 36)) != bytes(36) or got != pu.hist_prims(ori, pu.hist_bars(bins), None, True):
             failures.append(dict(test='hist_end_to_end', ori=ori, masks=bytes(patched.u.mem_read(pu.HIST_MASKS, 36)).hex(), got=got[:4]))
+        # #161: clearing the hint row, MF readout or zoom bar must leave the histogram intact.
+        for x, y, w, h in ((195, 372, 328, 48), (289, 360, 144, 26), (231, 402, 258, 22)):
+            data = rect_bytes(x, 480 - y - h, w, h)
+            out = run(patched, 'clear', clear_site1, clear_stop1, data, [DESC] + [0] * 12)
+            box = struct.unpack_from('<4i', out['desc'])
+            if (box != pu.panel_box(ori, x - 120, y + 120, w, h) or hword(pu.H_DIRTY)
+                    or hword(pu.H_OVERLAP) or hword(pu.H_ON) != ori):
+                failures.append(dict(test='hist_focus_clear', ori=ori, box=box, overlaps=hword(pu.H_OVERLAP)))
+            hist_cases['focus_clears'] += 1
         # Back to landscape: the masks come back on the next command.
         patched.orientation = 0
         run(patched, 'clear', clear_site1, clear_stop1, rect_bytes(2, 4, 10, 10), [DESC] + [0] * 12)

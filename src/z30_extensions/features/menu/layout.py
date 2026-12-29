@@ -28,6 +28,9 @@ NEW_SIZE += 44
 CONFIG_MAGIC = 0x31534C57  # WLS1, versioned SD configuration.
 MAGIC = 0x5A33534E
 BUSY, ENABLED, LENGTH, SELECTED, PENDING, RESULT = 32, 36, 40, 44, 48, 52
+# The word between the 44-byte root page and the WAV fd points to an optional
+# second, aligned sound buffer. Only the main block owns BUSY, PENDING and RESULT.
+HALF_BUFFER = PAGE_OFFSET + 44
 SETTINGS_FD = 116
 # Volume code (index into VOLUME_LEVELS; 0 = 100%, so zeroed state and old records keep
 # full volume) and whether the WAV buffer holds the file the PCM was converted from.
@@ -50,5 +53,5 @@ POPUP_OK_SLOT = ENTRY_SLOT + 27
 # Native list geometry: rows start below the title and an eighth row is the last that fits.
 ROW_TOP, ROW_PITCH, MAX_ROWS = 62, 52, 8
 # Native shooting menus that take direct rows: name, page object, stock rows, feature pages.
-NATIVE_MENUS = (('photo', 0xC18333D8, 34, ('aspect', 'zebra', 'portrait', 'stamp', 'trk3d', 'afcol', 'aftrk')),
-                ('movie', 0xC1834FDC, 26, ('bitrate',)))
+NATIVE_MENUS = (('photo', 0xC18333D8, 34, ('aspect', 'zebra', 'portrait', 'stamp', 'trk3d', 'afcol', 'aftrk', 'birdv1')),
+                ('movie', 0xC1834FDC, 26, ('bitrate', 'tonemode')))

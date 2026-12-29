@@ -91,8 +91,8 @@ class MenuFrameworkTests(unittest.TestCase):
                          ['status', 'photo', 'effects', 'focus', 'video', 'sound'])
         self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 985, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
-        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'plutst', 'np3', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate',
-                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'star', 'status', 'jumpcf']))
+        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'plutst', 'np3', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate', 'tonemode',
+                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'star', 'status', 'jumpcf', 'modelook']))
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):

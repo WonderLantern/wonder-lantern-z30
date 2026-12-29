@@ -42,11 +42,21 @@ def logger_blob(*flags):
         return out.read_bytes()
 
 
-def add(plan, blob, name='dsp_log', store=False, data=()):
-    """data: up to three more pieces that card_start gets the addresses of, after the window."""
+def add(plan, blob, name='dsp_log', store=False, data=(), remote=False):
+    """data: up to four more pieces that card_start gets the addresses of, after the window."""
     if not plan.card:
         raise ValueError(f'The {name} patch exists only as an SD card build')
-    dsp_hook.add(plan, eyes=bool(data))
+    if len(data) > 4:
+        raise ValueError(f'At most 4 data pieces supported, got {len(data)}')
+    if remote:
+        from . import ptp_remote, ptp_ui_frame
+        functions = ptp_remote.add(plan)['functions']
+        ptp_ui_frame.add(plan, functions)
+        plan.alloc(bytes(-plan.address % 8))
+        window = plan.alloc(bytes(16))
+        dsp_hook.add(plan, eyes=bool(data), cell=window + 8)
+    else:
+        dsp_hook.add(plan, eyes=bool(data))
     plan.alloc(bytes((-plan.address) % 8))           # the blob's bss is 8-byte aligned relative to its start
     logger = plan.alloc(blob)
     at = []
@@ -54,19 +64,39 @@ def add(plan, blob, name='dsp_log', store=False, data=()):
         plan.alloc(bytes(-plan.address % 32))
         at.append(plan.alloc(piece))
     plan.alloc(bytes(-plan.address % 8))
-    window = plan.alloc(bytes(8))
-    size = LOAD_SIZE + 12 * len(at)
+    if not remote:
+        window = plan.alloc(bytes(8))
+    if len(at) <= 3:
+        size = LOAD_SIZE + 12 * len(at)
+        body = f'''
+            push {{r4, lr}};
+            {c('r0', window)}
+            {' '.join(c(f'r{i}', a) for i, a in enumerate(at, 1))}
+            {c('r12', logger | 1)}
+            blx r12;
+            pop {{r4, pc}};
+        '''
+    else:
+        # 5th argument (at[3]) passed on stack with 8-byte SP alignment
+        size = LOAD_SIZE + 12 * len(at) + 20
+        body = f'''
+            push {{r4, lr}};
+            sub sp, #8;
+            {c('r0', window)}
+            {c('r1', at[0])}
+            {c('r2', at[1])}
+            {c('r3', at[2])}
+            {c('r12', at[3])}
+            str r12, [sp];
+            {c('r12', logger | 1)}
+            blx r12;
+            add sp, #8;
+            pop {{r4, pc}};
+        '''
     start = plan.alloc(bytes(size))
-    plan.put(start, assemble(f'''
-        push {{r4, lr}};
-        {c('r0', window)}
-        {' '.join(c(f'r{i}', a) for i, a in enumerate(at, 1))}
-        {c('r12', logger | 1)}
-        blx r12;
-        pop {{r4, pc}};
-    ''', start, size))
+    plan.put(start, assemble(body, start, size))
     plan.on_load(start)
-    info = px.add(plan, trace_window=window, store=store)
+    info = px.add(plan, trace_window=window, store=store, extension=remote)
     plan.features[name] = dict(logger=hex(logger), logger_bytes=len(blob), window=hex(window),
                                     on_load=hex(start), hooks=plan.features['dsp_hook'], ptp_xfer=info)
     return plan.features[name]

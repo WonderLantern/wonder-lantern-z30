@@ -33,6 +33,36 @@ HIST_DRAW_CONTINUE = HIST_DRAW_SITE + len(HIST_DRAW_EXPECTED)
 HIST_DRAW_SB = 0x1073F830
 
 
+def portrait_graph_guard(plan):
+    """Skip the stock hidden-widget clear while portrait owns the histogram (#161)."""
+    control = plan.features.get('portrait_ui_control')
+    if not control:
+        return ''
+    from ..portrait.layout import H_SAVED
+    get = int(control['functions']['portrait_get'], 16)
+    saved = control['histogram_offset'] + H_SAVED
+    # The stock painter clears its landscape rectangle even when object+0x28 is zero.
+    # In grip 2 that rectangle cuts through the near end of the rotated MF scale.
+    return f'''{n(get)}cbz r0, stock_graph;
+        {c('r1', saved)}ldr r0,[r0,r1];cbz r0, stock_graph;
+        pop {{r0-r3,r12,lr}};movs r0,#1;bx lr;
+        stock_graph:'''
+
+
+def add_stock_graph_guard(plan):
+    """Keep the same suppression rules in builds without the custom graph painter."""
+    from .starlight import suppress_graph
+    portrait = portrait_graph_guard(plan)
+    star = suppress_graph(getattr(plan, 'star_active', None))
+    size = 128 if portrait else 80
+    entry = plan.alloc(bytes(size))
+    plan.put(entry, assemble(f'''push {{r0-r3,r12,lr}};{portrait}{star}
+        pop {{r0-r3,r12,lr}};push.w {{r0-r12,lr}};{c('sb',HIST_DRAW_SB)}
+        mov r6,r0;ldr.w pc,={HIST_DRAW_CONTINUE | 1};''', entry, size))
+    plan.edit(HIST_DRAW_SITE, jump(HIST_DRAW_SITE, entry, len(HIST_DRAW_EXPECTED)),
+              'Live view: suppress stock histogram during portrait or starlight display', HIST_DRAW_EXPECTED)
+
+
 def add(plan):
     cdisp_get = getattr(plan, 'cdisp_get', None)
     hist_for_disp = getattr(plan, 'cdisp_hist_for_disp', None)
@@ -226,10 +256,12 @@ def add(plan):
         plan.wf_payload = wf_payload
         from .starlight import suppress_graph
         guard = suppress_graph(getattr(plan, 'star_active', None))
-        hook_size = 112 if guard else 80
+        portrait_guard = portrait_graph_guard(plan)
+        hook_size = (112 if guard else 80) + (48 if portrait_guard else 0)
         wf_hook = plan.alloc(bytes(hook_size))
         plan.put(wf_hook, assemble(f'''
             push {{r0-r3, r12, lr}};
+            {portrait_guard}
             {guard}
             {n(graph_mode)}
             cmp r0, #0;

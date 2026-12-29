@@ -41,6 +41,7 @@ import struct
 from importlib.resources import files
 
 from ...assembly import assemble, constant as c, invoke as n, jump
+from ...host.date_stamp import FORMATS as DATE_FORMATS, STYLE_MAX as STAMP_STYLE_MAX
 from ..menu import images
 from ..menu.slots import BLOCKS
 from ..menu.text import OUTLINE_STYLE, TextResources
@@ -162,9 +163,10 @@ CARRIER_POOL = (
 CARRIER_REC_BYTES = 40                        # 10 words per carrier record
 EXT_REC_BYTES = 32                            # 8 words per extension record
 # Our items that borrow a stock carrier dynamically from CARRIER_POOL:
+STAMP_FORMATS = 1 + len(DATE_FORMATS)  # OFF followed by the persisted format numbers
 BORROWS = dict(
     stamp=dict(carrier=0x1A, kind=0x36, setting=0x1128, index=0x24, vkey=0xFE01,
-               images=tuple(str(k) for k in range(6))),   # date_stamp_ui FORMAT_LABELS: OFF + 5 formats
+               images=tuple(str(k) for k in range(STAMP_FORMATS))),
     aspect=dict(carrier=0x0C, kind=0x34, setting=0x1125, index=0x22, vkey=0xFE02,
                 images=tuple(str(k) for k in range(7))),
     grain=dict(carrier=0x21, kind=0x2E, setting=0x57B, index=0x1D, vkey=0xFE03,
@@ -214,8 +216,6 @@ STEPPED = ()                                  # all 6 items use native State-2 d
 GRAIN_STYLES = 3                              # host/film_grain.py STYLES: OFF, FUJI400, HP5
 SOFT_MODES = 7                                # 0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S
 SKIN_LEVELS = 4                               # 0 OFF, 1 Low, 2 Mid, 3 Strong
-STAMP_FORMATS = 6                             # date_stamp_ui FORMAT_LABELS: 0 OFF, 1..5 formats
-from ...host.date_stamp import STYLE_MAX as STAMP_STYLE_MAX     # noqa: E402  style = color | GLOW_FLAG
 from .date_stamp import COLOR_FIELD as STAMP_STYLE_FIELD         # noqa: E402  style word in the stamp state
 STAMP_STYLES = STAMP_STYLE_MAX + 1            # 4 colors, then the same 4 with glow
 from ...host.photo_lut import SLOTS as _PLUT_SLOTS           # noqa: E402
@@ -589,7 +589,7 @@ def add(plan, *, color_five_ui=False, page2=True):
         elif item['key'] == 'stamp':
             st_first = images.register(plan, [(icon_file(f'stamp_st_{k}'), images.MASK) for k in range(STAMP_STYLES)])
             b['top_ids'] = plan.alloc(struct.pack(f'<{STAMP_STYLES}H', *(st_first + k for k in range(STAMP_STYLES))))
-            b['bot_ids'] = b['strip_ids']  # OFF + the 5 formats
+            b['bot_ids'] = b['strip_ids']  # OFF + all formats
         elif item['key'] == 'soft':
             st_first = images.register(plan, [(icon_file(f'soft_st_{k}'), images.MASK) for k in range(3)])
             lv_first = images.register(plan, [(icon_file(f'soft_lv_{k}'), images.MASK) for k in range(3)])
@@ -868,7 +868,7 @@ def add(plan, *, color_five_ui=False, page2=True):
     get_cases = set_cases = ''
     if stamp_b:
         stamp = fns['stamp']
-        # The format (0 OFF, 1..5); writing one selects it and saves, as the date stamp page does.
+        # Writing a format selects it and saves, as the date stamp page does.
         get_cases += f'''movw r12,#{stamp_b['vkey']};cmp r0,r12;bne g_stamp;
             {n(stamp['stamp_get'])}cmp r0,#0;beq g_stamp_got;ldr r0,[r0];
             cmp r0,#{STAMP_FORMATS - 1};it hi;movhi r0,#0;

@@ -106,6 +106,34 @@ static void upadd(const struct qnn_op *o, uint8_t *arena)
         }
 }
 
+static inline word add_s4(word a, word b)
+{
+    word pos = __uqsub8(b, 0x80808080u);
+    word neg = __uqsub8(0x80808080u, b);
+    return __uqsub8(__uqadd8(a, pos), neg);
+}
+
+static void add_signed(const struct qnn_op *o, uint8_t *arena)
+{
+    const word *a = (const word *)(arena + o->in), *b = (const word *)(arena + o->in2);
+    word *d = (word *)(arena + o->out);
+    for (uint32_t n = o->oh * o->ow * o->oc / 4; n; n--)
+        *d++ = add_s4(*a++, *b++);
+}
+
+static void upadd_signed(const struct qnn_op *o, uint8_t *arena)
+{
+    const word *a = (const word *)(arena + o->in), *b = (const word *)(arena + o->in2);
+    word *d = (word *)(arena + o->out);
+    const uint32_t c4 = o->oc / 4;
+    for (uint32_t y = 0; y < o->oh; y++)
+        for (uint32_t x = 0; x < o->ow; x++) {
+            const word *s = b + ((y >> 1) * (o->ow >> 1) + (x >> 1)) * c4;
+            for (uint32_t c = 0; c < c4; c++)
+                *d++ = add_s4(*a++, s[c]);
+        }
+}
+
 void qnn_run(const struct qnn_model *m, uint8_t *arena, uint32_t first, uint32_t last)
 {
     for (const struct qnn_op *o = m->op + first; o < m->op + last; o++) {
@@ -119,6 +147,10 @@ void qnn_run(const struct qnn_model *m, uint8_t *arena, uint32_t first, uint32_t
             add(o, arena);
         else if (o->type == QNN_UPADD)
             upadd(o, arena);
+        else if (o->type == QNN_ADD_SIGNED)
+            add_signed(o, arena);
+        else if (o->type == QNN_UPADD_SIGNED)
+            upadd_signed(o, arena);
     }
 }
 
@@ -128,6 +160,12 @@ uint32_t qnn_hash(const struct qnn_model *m, const uint8_t *arena)
     for (uint32_t k = 0; k < 2; k++)
         for (uint32_t i = 0; i < m->out_len[k]; i++)
             h = (h ^ arena[m->out[k] + i]) * 16777619u;
+    if (m->magic == QNN_MAGIC_V2 && m->nops) {
+        const struct qnn_op *last = &m->op[m->nops - 1u];
+        uint32_t len = (uint32_t)last->oh * last->ow * last->oc;
+        for (uint32_t i = 0; i < len; i++)
+            h = (h ^ arena[m->rsv + i]) * 16777619u;
+    }
     return h;
 }
 
@@ -170,6 +208,37 @@ void qnn_prep_roi(const uint8_t *src, uint32_t stride, int32_t x, int32_t y, int
         for (uint32_t i = 0; i < 48; i += 2, d += 4) {
             d[0] = mean4(a, b, col[i]);
             d[1] = mean4(a, b, col[i + 1]);
+        }
+    }
+}
+
+void qnn_pack_window(const volatile uint32_t *src, uint32_t w, uint32_t h,
+                     uint32_t *out, uint32_t compact)
+{
+    const uint32_t width = compact ? 320u : 384u, height = compact ? 224u : 256u;
+    const uint32_t top = (256u - height) / 2u, left = compact ? 0u : 32u;
+    if ((w != 288u && w != 320u) || h > 256u || h == 0 || (h & 1u)) return;
+    const uint32_t y0 = h < height ? (height - h) / 2u : 0u;
+    const uint32_t y1 = height - y0;
+    /* A group of four complete rows occupies width consecutive words.
+     * Clear only margins, except at partially covered groups. A full
+     * 320x224 crop therefore needs no grey prefill at all. */
+    if (left || width != w || y0) {
+        for (uint32_t y = 0; y < height; y += 4) {
+            uint32_t *p = out + (y >> 2) * width;
+            uint32_t end = (y < y0 || y + 4 > y1) ? 0 : left + w;
+            for (uint32_t j = 0; j < left && end; j++) p[j] = 0x6E6E6E6Eu;
+            for (uint32_t j = end; j < width; j++) p[j] = 0x6E6E6E6Eu;
+        }
+    }
+    for (uint32_t y = y0; y < y1; y++) {
+        const volatile uint32_t *s = src + (y + top) * 96u + 8u, *e = s + w / 4u;
+        uint32_t *d = out + (y >> 2) * width + left + (y & 3u);
+        while (s < e) {
+            register uint32_t a __asm__("r3"), b __asm__("r4"), c __asm__("r5"), g __asm__("r6");
+            __asm__ volatile("ldmia %4!, {r3, r4, r5, r6}" : "=r"(a), "=r"(b), "=r"(c), "=r"(g), "+l"(s) :: "memory");
+            d[0] = a; d[4] = b; d[8] = c; d[12] = g;
+            d += 16;
         }
     }
 }

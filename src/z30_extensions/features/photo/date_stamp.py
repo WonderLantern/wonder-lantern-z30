@@ -63,8 +63,11 @@ def _text():
     return (f'text_loop:ldrb r0,[r3],#1;cmp r0,#{host.TOKEN_END};beq text_done;'
             f'cmp r0,#{host.TOKEN_SPACE};bne not_space;movs r0,#{host.SPACE};strb r0,[r7],#1;b text_loop;'
             f'not_space:cmp r0,#{host.TOKEN_COLON};bne not_colon;movs r0,#{host.COLON};strb r0,[r7],#1;b text_loop;'
-            f'not_colon:cmp r0,#{host.YEAR};bne field;movs r0,#{host.APOSTROPHE};strb r0,[r7],#1;'
-            f'ldrh r0,[r5];subw r0,r0,#2000;bl stamp_two;b text_loop;'
+            f'not_colon:cmp r0,#{host.TOKEN_DASH};bne not_dash;movs r0,#{host.DASH};strb r0,[r7],#1;b text_loop;'
+            # stamp_draw already validated the capture year as 2000..2099.
+            f'not_dash:cmp r0,#{host.FULL_YEAR};bne short_year;movs r0,#20;bl stamp_two;b year_digits;'
+            f'short_year:cmp r0,#{host.YEAR};bne field;movs r0,#{host.APOSTROPHE};strb r0,[r7],#1;'
+            f'year_digits:ldrh r0,[r5];subw r0,r0,#2000;bl stamp_two;b text_loop;'
             f'field:ldrb r0,[r5,r0];bl stamp_two;b text_loop;'
             f'text_done:')
 

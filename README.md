@@ -30,7 +30,7 @@
 | 视频 | [Open Gate 3:2](docs/open-gate-32-readout.md)、[1080p 超采样](docs/oversampled-1080p.md)、[更高码率与更长慢动作](docs/bitrate-slowmo-uncap.md)、[陀螺仪防抖](docs/gyro-evr.md)、[Gyroflow 元数据](docs/imu-embedding.md)、[方向元数据](docs/video-rotation.md) |
 | 对焦 | [3D 跟踪](docs/3d-tracking.md)、[AF-C 增强](docs/af-tracker.md)、[对焦范围锁与距离标尺](docs/lens-focus-lock.md)、[对焦框颜色](docs/af-frame-colour.md)、[对焦跳变确认](docs/af-jump-confirm.md) |
 | 取景与操作 | [自定义 DISP 与示波器](docs/custom-disp.md)、[照片斑马纹](docs/photo-zebra.md)、[竖拍界面](docs/portrait-ui.md)、[星光视图](docs/starlight.md)、星空红光模式、[焦距显示](docs/focal-length.md)、[双击 ISO](docs/iso-double-click.md)、两页 `i` 菜单 |
-| 声音与连接 | [自定义快门声音](docs/shutter-sound-tutorial.md)、5 GHz Wi-Fi、更快的 MTP |
+| 声音与连接 | [自定义快门声音](docs/shutter-sound-tutorial.md)、半按合焦音（实验性，默认关闭）、5 GHz Wi-Fi、更快的 MTP |
 
 每项功能的说明、限制、菜单位置和实机验证情况见 **[功能与使用说明](docs/features.md)**。
 
@@ -67,6 +67,7 @@
 | 安装和换功能 | [图形界面打包教程](docs/gui-tutorial.md) · [命令行打包](docs/command-line.md) · [从源码构建](docs/source-build-tutorial.md) · [离线构建指引](PATCH_GUIDE.md) |
 | 使用功能 | [功能与使用说明](docs/features.md) · [照片 LUT](docs/lut-tutorial.md) · [云创色彩](docs/cloud-color.md) · [快门声音](docs/shutter-sound-tutorial.md) |
 | 解决问题 | [获取支持](SUPPORT.md) · [诊断日志](docs/diagnostic-log.md) · [加载日志代码](docs/card-loader.md) |
+| 开发调试 | [Z30 USB 直连调试与 Agent 指南（菜单遥控、截图、拍摄与成片读取）](docs/usb-remote-debug.md) |
 | 参与开发 | [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全政策](SECURITY.md) · [更新日志](CHANGELOG.md) |
 | 了解原理 | [SD 卡加载](docs/card-loader.md) · [构建流程](docs/build.md) · [验证说明](docs/verification.md) · [菜单框架](docs/menu-framework.md) · [z30-sapp](https://github.com/WonderLantern/z30-sapp)（引导区与恢复通道） |
 

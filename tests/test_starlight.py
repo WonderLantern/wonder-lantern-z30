@@ -185,6 +185,26 @@ class StarlightTest(unittest.TestCase):
         self.put(star.REC, 1, 'B')
         self.run_to(HIST_DRAW_SITE, HIST_DRAW_CONTINUE)
 
+    def test_portrait_owns_graph_even_when_stock_widget_is_hidden(self):
+        self.check_portrait_graph(self.features)
+
+    def test_portrait_without_custom_disp_guards_stock_graph(self):
+        image, report = build(self.stock, 'portrait-ui')
+        self.u.mem_write(BASE, image)
+        self.check_portrait_graph(report['features'])
+
+    def check_portrait_graph(self, features):
+        from z30_extensions.features.portrait.layout import H_SAVED
+        control = features['portrait_ui_control']
+        saved = HEAP + control['state_offset'] + control['histogram_offset'] + H_SAVED
+        widget = HEAP + 0x80000
+        self.put(widget + 0x28, 0)
+        self.put(saved, 1)
+        self.assertEqual(self.run_to(HIST_DRAW_SITE, STOP, widget), 1)
+        self.assertEqual(self.u.reg_read(UC_ARM_REG_SP), STACK)
+        self.put(saved, 0)
+        self.run_to(HIST_DRAW_SITE, HIST_DRAW_CONTINUE, widget)
+
     def test_fn_assignment_and_reboot(self):
         sys.path.insert(0, str(ROOT / 'tools'))
         self.addCleanup(sys.path.pop, 0)

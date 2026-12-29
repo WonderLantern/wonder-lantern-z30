@@ -34,6 +34,7 @@ class ImuHookTest(unittest.TestCase):
         u.mem_map(BASE, (len(image) + 0xFFFF) & ~0xFFFF)
         u.mem_write(BASE, image)
         u.mem_map(0xC1832000, 0x1000)
+        u.mem_map(0xC18EB000, 0x1000)  # boot clock before delayed sound settings restore
         u.mem_map(0x20000000, 0x10000)
         u.mem_map(0x30000000, 0x1000)
         u.mem_write(IMU_CELL, struct.pack('<I', cell))

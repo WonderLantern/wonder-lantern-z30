@@ -15,6 +15,7 @@ from pathlib import Path
 
 from z30_extensions import card
 from z30_extensions.build import CARD_FEATURES, build, resolve_presets
+from z30_extensions.features.card import loader
 from z30_extensions.features.liveview import starlight
 from z30_extensions.features.card.ready_banner import MS_CLOCK
 from z30_extensions.features.menu.slots import SHARED_POOLS
@@ -34,6 +35,7 @@ except ImportError:  # pragma: no cover
     UC_HOOK_CODE = None
 OK = 0
 ALL = [*CARD_FEATURES, 'starlight']
+COMBINED = ['shutter-sound', 'photo-zebra', 'bitrate-slowmo-uncap', *ALL]
 
 
 class PresetTests(unittest.TestCase):
@@ -67,7 +69,7 @@ class CombinedTests(unittest.TestCase):
         cls.stock = extract_eg(SOURCE.read_bytes())
         with contextlib.redirect_stdout(io.StringIO()):
             cls.plan, cls.report = build(
-                cls.stock, ['shutter-sound', 'photo-zebra', 'bitrate-slowmo-uncap', *ALL], card=True, tail_base=TAIL,
+                cls.stock, COMBINED, card=True, tail_base=TAIL,
                 resident=dict(cjk_font_table=0x10001000), menu_tab=True)
         cls.features = cls.report['features']
         cls.menu = cls.features['menu_framework']
@@ -253,15 +255,28 @@ class CombinedTests(unittest.TestCase):
 
     def test_no_window_returns_into_the_patch(self):
         """The v0.8.2 freeze: a task blocked in a call inside a rewritten window returns into the jump."""
-        for address, edit in self.sites.items():
+        # The sound tick takes over the resident loader jump. At card load
+        # time the stock accelerometer BL from the raw plan is already gone.
+        resident = card.build_resident(self.stock)
+        patch, _ = card.build_card(self.stock, COMBINED, resident, menu_tab=True)
+        sites = {e.address: e for e in patch.edits}
+        self.assertLessEqual(self.sites.keys(), sites.keys())
+        imu = sites[loader.IMU_SITE]
+        offset = loader.IMU_SITE - card.BASE
+        self.assertEqual(imu.expected, resident.image[offset:offset + len(loader.IMU_STOCK)])
+        self.assertFalse(card.thumb_calls(imu.expected))
+        for edit in patch.edits:
             for i, n in card.thumb_calls(edit.expected):
-                with self.subTest(address=hex(address), name=edit.name):
+                with self.subTest(address=hex(edit.address), name=edit.name):
                     self.assertEqual(edit.replacement[i + n:], edit.expected[i + n:])
 
 
 class StarlightBesideTheOthers(star_tests.StarlightTest):
     """All starlight tests again in the combined card build, and its two rules for the others."""
     test_fn_assignment_and_reboot = None                 # its fixture has no card tail
+    # COMBINED has no portrait UI. Its stock graph path is covered by test_toggle_and_graph.
+    test_portrait_owns_graph_even_when_stock_widget_is_hidden = None
+    test_portrait_without_custom_disp_guards_stock_graph = None
 
     @classmethod
     def setUpClass(cls):

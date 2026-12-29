@@ -8,7 +8,7 @@ saved exposure settings, image edits or frame skipping. See docs/starlight.md.
 """
 import struct
 
-from ...assembly import assemble, constant as c, invoke as n, jump
+from ...assembly import constant as c, invoke as n, jump
 from ..menu.page import ListPage, Option
 from ..menu.slots import BLOCKS
 from ..portrait.layout import PHOTO_BACKEND, UI_SERVICE_PHASE, VIEW_KIND
@@ -105,13 +105,3 @@ def suppress_graph(active):
     """Called after saving painter arguments. Return success without drawing."""
     return f'''{n(active)}cmp r0,#0;beq draw;
         pop {{r0-r3,r12,lr}};movs r0,#1;bx lr;draw:''' if active else ''
-
-
-def add_stock_graph_guard(plan):
-    from .custom_disp import HIST_DRAW_SITE, HIST_DRAW_EXPECTED, HIST_DRAW_CONTINUE, HIST_DRAW_SB
-    entry = plan.alloc(bytes(80))
-    plan.put(entry, assemble(f'''push {{r0-r3,r12,lr}};{suppress_graph(plan.star_active)}
-        pop {{r0-r3,r12,lr}};push.w {{r0-r12,lr}};{c('sb',HIST_DRAW_SB)}
-        mov r6,r0;ldr.w pc,={HIST_DRAW_CONTINUE | 1};''', entry, 80))
-    plan.edit(HIST_DRAW_SITE, jump(HIST_DRAW_SITE, entry, len(HIST_DRAW_EXPECTED)),
-              'Starlight: suppress histogram in assisted photo LV', HIST_DRAW_EXPECTED)

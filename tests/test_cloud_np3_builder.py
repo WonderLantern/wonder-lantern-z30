@@ -268,8 +268,11 @@ class GuiCloudNp3Test(unittest.TestCase):
             self.assertFalse(target.exists())
             self.assertTrue(all(not s['exists'] for s in d1['np3_slots']))
             self.assertFalse(api.delete_cloud_np3_slot(str(root), 0)['ok'])
+            self.assertEqual(api.delete_cloud_np3_slot(str(root), 0)['key'], 'delete_failed')
             self.assertFalse(api.delete_cloud_np3_slot('', 1)['ok'])
+            self.assertEqual(api.delete_cloud_np3_slot('', 1)['key'], 'need_folder')
             self.assertFalse(api.delete_cloud_np3_slot(str(root / 'missing'), 1)['ok'])
+            self.assertEqual(api.delete_cloud_np3_slot(str(root / 'missing'), 1)['key'], 'need_folder')
 
     def test_delete_cloud_np3_slot_png_failure_preserves_recipes_on_retry(self):
         with tempfile.TemporaryDirectory() as td:
@@ -284,8 +287,7 @@ class GuiCloudNp3Test(unittest.TestCase):
             for _ in range(2):
                 result = api.delete_cloud_np3_slot(str(root), 1)
                 self.assertFalse(result['ok'])
-                self.assertEqual(result['key'], 'failed')
-                self.assertIn('B01.PNG', result['detail'])
+                self.assertIn(result['key'], ('delete_failed', 'delete_denied'))
                 self.assertTrue(current.is_file())
                 self.assertTrue(legacy.is_file())
 

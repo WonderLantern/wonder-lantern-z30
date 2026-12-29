@@ -41,6 +41,8 @@ export interface Settings {
   language: 'auto' | 'zh' | 'en';
   /** Persisted theme choice; 'auto' follows the system preference. */
   theme: 'auto' | 'light' | 'dark';
+  /** Ask before deleting a slot on the card; the backend always sends it, a missing key reads as true. */
+  confirm_delete: boolean;
 }
 
 export interface BuildOk {
@@ -79,6 +81,7 @@ export interface FeatureInfo {
   labels?: Partial<Record<Lang, Record<string, string>>>;
   mods: FeatureMod[];
   lut_precise?: boolean;
+  half_sound_path?: string;
   builtin_np3?: BuiltinNp3[];
 }
 
@@ -239,6 +242,7 @@ export interface InitialInfo {
   labels?: Partial<Record<Lang, Record<string, string>>>;
   mods?: FeatureMod[];
   lut_precise?: boolean;
+  half_sound_path?: string;
   builtin_np3?: BuiltinNp3[];
 }
 

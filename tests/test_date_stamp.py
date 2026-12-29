@@ -27,8 +27,18 @@ class DateStampTests(unittest.TestCase):
         self.assertEqual(stamp.stamp_text(DATE, stamp.MODE_DAY_TIME),
                          [0, 2, stamp.SPACE, 1, 4, stamp.COLON, 0, 5])
 
+    def test_iso_date_uses_four_digits_and_zero_padded_fields(self):
+        dash = stamp.DASH
+        self.assertEqual(stamp.stamp_text(DATE, stamp.MODE_ISO_DATE),
+                         [2, 0, 2, 6, dash, 1, 1, dash, 0, 2])
+        for year, digit in ((2000, 0), (2099, 9)):
+            self.assertEqual(stamp.stamp_text((year, 1, 9, 0, 0, 0), stamp.MODE_ISO_DATE),
+                             [2, 0, digit, digit, dash, 0, 1, dash, 0, 9])
+        self.assertEqual(stamp.GLYPH_MASKS[dash], 1 << 6)
+
     def test_saved_mode_numbers_stay_stable(self):
-        self.assertEqual((stamp.MODE_OFF, stamp.MODE_DATE, stamp.MODE_DATE_TIME), (0, 1, 2))
+        self.assertEqual((stamp.MODE_OFF, stamp.MODE_DATE, stamp.MODE_DATE_TIME, stamp.MODE_MDY,
+                          stamp.MODE_DMY, stamp.MODE_DAY_TIME, stamp.MODE_ISO_DATE), tuple(range(7)))
 
     def test_every_color_draws_its_own_values_and_bad_colors_are_skipped(self):
         for index, ramp in enumerate(stamp.CORE_RAMPS):

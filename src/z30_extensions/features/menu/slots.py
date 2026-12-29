@@ -16,7 +16,7 @@ STOCK_SLOTS = frozenset((*range(14), *range(20, 25), 26, 30, 31, 40, 59, 70, *ra
                          *range(79, 83), *range(84, 90), *range(100, 115), 177, *range(190, 200), 215))
 BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 28),
               nef=(178, 2), modules=(216, 8), video=(224, 11), aspect=(235, 2), portrait=(200, 2), gyro=(41, 2), trk3d=(60, 2), afcol=(32, 2),
-              grain=(90, 2), plut=(54, 5),
+              grain=(90, 2), plut=(54, 5), modelook=(96, 2),
               # Title, 8 labels and 8 values of the settings page on the screen (menu/page.py): one
               # ring for all of them. The second, of 7 rows, is for a page opened from such a page.
               page_rows=(128, 17), page_rows2=(237, 15),
@@ -26,6 +26,12 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 
               star=(16, 3),
               # Pre-capture, Live Photo, subject shield, track recovery, AF jump confirm: row label and value.
               precap=(27, 2), live=(75, 2), shield=(180, 2), trkrec=(182, 2), jumpcf=(184, 2),
+              # Built-in FaceNetV2 + EyeNet (photo/face_v2_ui.py): row label and value.
+              facev2=(65, 2),
+              # Built-in BirdNet + BirdEyeNet (photo/bird_v1_ui.py): row label and value.
+              birdv1=(92, 2),
+              # Tone mode SDR / HLG / N-Log (video/tone_mode_ui.py): row label and value.
+              tonemode=(94, 2),
               # 1080p HQ rows of the stock Frame size/frame rate list (research/cmos_window.py).
               hq1080=(62, 3),
               # i-menu page 2 extension items (photo/imenu_page2.py): one label each.

@@ -7,7 +7,7 @@
 #include <stdint.h>
 #pragma GCC visibility push(hidden)      /* no GOT for addresses */
 
-enum { QNN_CONV3 = 1, QNN_DW3, QNN_PW, QNN_ADD, QNN_UPADD };
+enum { QNN_CONV3 = 1, QNN_DW3, QNN_PW, QNN_ADD, QNN_UPADD, QNN_ADD_SIGNED, QNN_UPADD_SIGNED };
 
 struct qnn_op {
     uint8_t type, stride, dil, rsv;
@@ -23,6 +23,7 @@ struct qnn_model {
 };
 _Static_assert(sizeof(struct qnn_model) == 64, "qnn.py HEAD");
 #define QNN_MAGIC 0x314E4E51u        /* "QNN1" */
+#define QNN_MAGIC_V2 0x324E4E51u     /* "QNN2" (3 outputs; 3rd offset in rsv, length from last op) */
 
 /* Two pixels of a 1x1 convolution, all output channels (qnn_pw2.S). */
 struct qnn_rq { int32_t m; uint32_t lo; int32_t hi; };
@@ -36,6 +37,10 @@ void qnn_dw4(const uint8_t *p, uint32_t dx, uint32_t dy, const int16_t *w, const
 void qnn_run(const struct qnn_model *m, uint8_t *arena, uint32_t first, uint32_t last);
 /* Hash of the model's outputs (compared with m->hash for the test frame). */
 uint32_t qnn_hash(const struct qnn_model *m, const uint8_t *arena);
+/* Z30 detector window, packed as 4x4 cells. Source is 384x256 with
+ * active pixels at x=32, vertically centered. Compact uses a 320x224 crop. */
+void qnn_pack_window(const volatile uint32_t *src, uint32_t w, uint32_t h,
+                     uint32_t *out, uint32_t compact);
 /* The whole 384 x 256 frame -> 144 x 96, space-to-depth (72 x 48 x 4). */
 void qnn_prep_frame(const uint8_t *src, uint32_t stride, uint8_t *out);
 /* The square of `size` pixels at (x, y), clamped to the frame -> 48 x 48 (24 x 24 x 4). */

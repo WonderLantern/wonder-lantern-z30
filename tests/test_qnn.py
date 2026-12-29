@@ -64,13 +64,61 @@ class QnnTest(unittest.TestCase):
                 self.check(net, blob, info, tensors)
 
     def test_odd_and_even_channel_groups(self):
-        for ic, oc in ((4, 4), (8, 12), (12, 4), (20, 8)):
+        for ic, oc in ((4, 4), (8, 12), (12, 4), (20, 8), (16, 20), (24, 16), (32, 4),
+                       (36, 36), (40, 80), (48, 12), (64, 8), (68, 68), (80, 4), (96, 8), (100, 4)):
             net = dict(name='pw', shape=(2, 3, ic), outputs=['s'],
                        ops=[qnn.op(qnn.PW, 'p', ['input'], oc), qnn.op(qnn.DW3, 'd', ['p'], None),
                             qnn.op(qnn.ADD, 's', ['p', 'd'], oc)])
             tensors = qnn.fill(net, np.random.default_rng(ic).integers(0, 256, net['shape']), oc)
             blob, info = qnn.pack(net, tensors)
             self.check(net, blob, info, tensors)
+
+    def test_signed_adds_and_qnn2_three_outputs(self):
+        rng = np.random.default_rng(7)
+        net = dict(
+            name='v2_tiny',
+            shape=(4, 6, 4),
+            outputs=['h1', 'h2', 'h3'],
+            ops=[
+                qnn.op(qnn.PW, 's1', ['input'], 8),
+                qnn.op(qnn.DW3, 's2_dw', ['s1'], None, stride=2),
+                qnn.op(qnn.PW, 's2_pw', ['s2_dw'], 8),
+                qnn.op(qnn.ADD_SIGNED, 'res', ['s2_pw', 's2_pw'], 8),
+                qnn.op(qnn.UPADD_SIGNED, 'up', ['s1', 'res'], 8),
+                qnn.op(qnn.PW, 'h1', ['up'], 12),
+                qnn.op(qnn.PW, 'h2', ['res'], 12),
+                qnn.op(qnn.PW, 'h3', ['s2_pw'], 12),
+            ],
+        )
+        for x in (
+            rng.integers(0, 256, net['shape']),
+            np.zeros(net['shape'], np.int64),
+            np.full(net['shape'], 255),
+        ):
+            tensors = qnn.fill(net, x, 13)
+            blob, info = qnn.pack(net, tensors)
+            self.assertEqual(struct.unpack_from('<I', blob, 0)[0], qnn.MAGIC_V2)
+            self.check(net, blob, info, tensors)
+
+    def test_shared_window_packing(self):
+        frame = np.random.default_rng(31).integers(0, 256, (256, 384), dtype=np.uint8)
+        emu = qnn.Emu(self.code, self.syms)
+        emu.u.mem_write(emu.FRAME, frame.tobytes())
+        for compact, height, width in ((0, 256, 384), (1, 224, 320)):
+            for w, h in ((320, 228), (288, 128), (320, 222), (288, 226), (320, 256)):
+                with self.subTest(compact=compact, w=w, h=h):
+                    expected = np.full_like(frame, 110)
+                    y = (256 - h) // 2
+                    expected[y:y+h, 32:32+w] = frame[y:y+h, 32:32+w]
+                    if compact:
+                        expected = expected[16:240, 32:352]
+                    cells = expected.reshape(height // 4, 4, width // 4, 4).transpose(0, 2, 1, 3)
+                    size = cells.size
+                    emu.u.mem_write(emu.ARENA, bytes([0xA5]) * (size + 32))
+                    emu.call('qnn_pack_window', emu.FRAME, w, h, emu.ARENA, compact)
+                    self.assertEqual(
+                        bytes(emu.u.mem_read(emu.ARENA, size + 32)), cells.tobytes() + bytes([0xA5]) * 32
+                    )
 
     def test_input_scaling(self):
         frame = qnn.test_frame()

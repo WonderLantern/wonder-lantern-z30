@@ -416,7 +416,7 @@ test('boot settings 主题生效：light 直接应用，auto 由系统决定', a
       builder: '1',
       code: 'preview',
       frozen: false,
-      settings: { mirror: 'auto', custom_prefix: '', advanced: false, language: 'auto', theme: 'light' },
+      settings: { mirror: 'auto', custom_prefix: '', advanced: false, language: 'auto', theme: 'light', confirm_delete: true },
       mirrors: [],
       selection: null,
     }),

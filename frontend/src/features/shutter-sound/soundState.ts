@@ -6,7 +6,7 @@
    白名单字符串、exists 只认 true、时长只收数字。 */
 
 import { t } from '../../i18n/i18n';
-import { SOUND_SLOTS, type SoundSlotId } from './pcm';
+import { soundSlots, type SoundSlotId } from './pcm';
 
 /** inspect_sound_slots 回复里一个位置的状态（卡上数据：slot 按字符串收）。 */
 export interface SoundSlotInfo {
@@ -23,23 +23,22 @@ export type TileState =
   | { readonly kind: 'has'; readonly d: string }
   | { readonly kind: 'empty' };
 
-const SLOT_IDS: readonly string[] = SOUND_SLOTS.map(([id]) => id);
-
-/** 回复 → 按 SOUND_SLOTS 顺序恒 5 项的规整表；回复不带 sound_slots 数组、或数组为空 → []（= 状态未知）。 */
-export function soundSlotsFromReply(reply: unknown): SoundSlotInfo[] {
+/** 按当前版本支持的位置规整。缺少数组或数组为空时，状态未知。 */
+export function soundSlotsFromReply(reply: unknown, half = false): SoundSlotInfo[] {
   const raw = (reply ?? null) as { sound_slots?: unknown } | null;
   if (!Array.isArray(raw?.sound_slots) || raw.sound_slots.length === 0) return [];
+  const ids: readonly string[] = soundSlots(half);
   const byId = new Map<string, SoundSlotInfo>();
   for (const entry of raw.sound_slots) {
     if (typeof entry !== 'object' || entry === null) continue;
     const rec = entry as Record<string, unknown>;
-    if (typeof rec.slot !== 'string' || !SLOT_IDS.includes(rec.slot)) continue;
+    if (typeof rec.slot !== 'string' || !ids.includes(rec.slot)) continue;
     const info: SoundSlotInfo = typeof rec.duration_ms === 'number'
       ? { slot: rec.slot, exists: rec.exists === true, duration_ms: rec.duration_ms }
       : { slot: rec.slot, exists: rec.exists === true };
     byId.set(rec.slot, info);
   }
-  return SLOT_IDS.map(id => byId.get(id) ?? { slot: id, exists: false });
+  return ids.map(id => byId.get(id) ?? { slot: id, exists: false });
 }
 
 /** 毫秒 → 一位小数的秒（900 → '0.9'，1000 → '1.0'）；未知 → ''。 */
@@ -47,8 +46,8 @@ export function secsOf(ms: number | undefined): string {
   return typeof ms === 'number' && Number.isFinite(ms) ? (ms / 1000).toFixed(1) : '';
 }
 
-/** 位置名：root → t('snd_slot_root')，其余 t('snd_slot_n', { n })。 */
 export function slotTitle(id: SoundSlotId): string {
+  if (id === 'half') return t('snd_slot_half');
   return id === 'root' ? t('snd_slot_root') : t('snd_slot_n', { n: id });
 }
 
