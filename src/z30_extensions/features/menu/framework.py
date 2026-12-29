@@ -510,10 +510,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         from ..photo import mode_look_memory_ui as mlm
         register('modelook', mlm, restore=('modelook_restore',))
     if tcptst:
-        # Quick Share trial (research/tcp_test.py): with the experimental rows (alone: a root row).
+        # Sharing trials (research/tcp_test.py): with the experimental rows (alone: a root row).
         from ..research import tcp_test_ui as ttu
+        airdrop = 'airdrop' in plan.features['tcp_test']
         phones = register('tcpph', ttu.PHONES_PAGE)          # opened from the next one
-        phones['parent_offset'] = register('tcptst', ttu)['page_offset']
+        phones['parent_offset'] = register('tcptst', ttu.SHARING_PAGE if airdrop else ttu)['page_offset']
     if flock:
         # Focus limit: a row of the focus category; the payload keeps its own file.
         from ..photo import focus_lock_ui as fl
@@ -596,10 +597,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                            select='select_framesize', custom=True,
                            ids=tuple(itertools.islice(native_ids, len(cw.OG_LABELS) * (1 + bool(hq1080))))))
     if tcptst:
-        # The Quick Share trial's row in the stock playback i menu (research/tcp_test_ui.py).
+        # One control ID per send action in the stock playback i menu.
         native.append(dict(name='playback', object=ttu.PLAYBACK_MENU, first_row=ttu.PLAYBACK_ROWS, keys=(),
                            select='select_playback', custom=True, install=ttu.install_playback_row,
-                           ids=tuple(itertools.islice(native_ids, 1))))
+                           ids=tuple(itertools.islice(native_ids, 2 if airdrop else 1))))
     group = None
     if grouped:
         order = list(root_keys)

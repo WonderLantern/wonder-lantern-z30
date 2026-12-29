@@ -100,18 +100,23 @@ CLOCK = 0xC18EB098
 EVENTS = 0xC1D80BBC  # the stock Wi-Fi event callbacks, 0x9000..0x900E
 
 
-@unittest.skipUnless(
-    UC_HOOK_CODE and SOURCE.exists() and shutil.which('arm-none-eabi-gcc'),
-    'needs unicorn, the compiler and Z_30_0120.bin',
-)
-class TcpTrialTests(unittest.TestCase):
+@unittest.skipUnless(UC_HOOK_CODE and SOURCE.exists(), 'needs Unicorn and Z_30_0120.bin')
+class TcpFixture(unittest.TestCase):
+    requires_compiler = True
+
+    @staticmethod
+    def module():
+        return tcp_test.compile_code(ROOT)
+
     @classmethod
     def setUpClass(cls):
+        if cls.requires_compiler and not shutil.which('arm-none-eabi-gcc'):
+            raise unittest.SkipTest('needs the ARM compiler')
         from z30_extensions.build import build
         from z30_extensions.container import extract_eg
 
         cls.stock = bytes(extract_eg(SOURCE.read_bytes()))
-        code = tcp_test.compile_code(ROOT)
+        code = cls.module()
 
         def make(presets=('shutter-sound', 'bitrate-slowmo-uncap'), **options):
             return build(
@@ -135,7 +140,7 @@ class TcpTrialTests(unittest.TestCase):
             image[edit.offset : edit.offset + len(edit.replacement)] = edit.replacement
         cls.image = bytes(image)
 
-    def camera(self, files, fail=None, chunk=1000, flip=False, events=()):
+    def camera(self, files, fail=None, chunk=1000, flip=False, events=(), *, wifi_mode=0):
         from verify_sound_settings import Fixture
 
         settings = {}
@@ -392,7 +397,7 @@ class TcpTrialTests(unittest.TestCase):
                 if request == 2 and args[0] == 2:  # Wi-Fi joins the running Bluetooth
                     mode, country, revision = struct.unpack('<3I', u.mem_read(args[1], 12))
                     self.assertEqual(
-                        (running, mode, bytes(u.mem_read(country, 3)), revision), (1, 0, b'US\0', 0xFFFFFFFF)
+                        (running, mode, bytes(u.mem_read(country, 3)), revision), (1, wifi_mode, b'US\0', 0xFFFFFFFF)
                     )
                     fx.sent.append((2, int(fail != 'wifi')))
                     fx.log[-1] = 'wifi'
@@ -435,6 +440,11 @@ class TcpTrialTests(unittest.TestCase):
                     u.mem_write(args[0], bytes.fromhex('665544332211'))
                 if fail == ('refuse', request):
                     return 1
+                if request == 0x200B and fail in ('pending stop', 'stop timeout'):
+                    fx.sent.append((request, 2))
+                    if fail == 'pending stop':
+                        fx.sent.append((0x5002, 0))
+                    return 2
                 fx.sent.append((request, 7 if fail == request else 2 if request == 0x200A else 0))
                 if request == 0x200A and fail not in (request, 'off air', 'pairing'):
                     self.assertEqual(
@@ -586,7 +596,7 @@ class TcpTrialTests(unittest.TestCase):
         self.assertEqual(self.status(fx), 'Starting')
         fx.call(int(self.trial['functions']['start'], 16))  # a second OK while it runs
         self.assertEqual(len(fx.posted), 1)
-        return self.run_task(fx, 0 if start == 'start_connect' else 3000000)  # 0: no limit, for the key exchange
+        return self.run_task(fx, 0 if start in ('start_connect', 'start_airdrop') else 3000000)
 
     def run_task(self, fx, limit=0):
         event = int.from_bytes(fx.u.mem_read(fx.task[0] + 44, 4), 'little')
@@ -614,6 +624,24 @@ class TcpTrialTests(unittest.TestCase):
     def files(port, wifi=b'Home net\r\nsecret pass\r\n'):
         return {ADDRESS_FILE: f'127.0.0.1:{port}\r\n'.encode(), WIFI_FILE: wifi}
 
+    def choose(self, fx, shown, event=0x25B, row=ui.PLAYBACK_ROWS):
+        """An event on a row of the playback i menu while playback shows that photo; True if the menu closed."""
+        u, closed = fx.u, []
+        fx.settings[SHOWN_KEY] = shown
+        (header,) = struct.unpack('<I', u.mem_read(ui.PLAYBACK_MENU + 40, 4))
+        (events,) = struct.unpack('<I', u.mem_read(struct.unpack('<I', u.mem_read(header + 16, 4))[0] + 4 * row, 4))
+        entry = fx.call(EVENT_ENTRY, (events, event))
+        handler, predicate = struct.unpack('<2I', u.mem_read(events + 16 * entry + 4, 8))
+        self.assertEqual(predicate, 0)
+        back = u.hook_add(
+            UC_HOOK_CODE, lambda *_: (closed.append(1), fx.ret(0)), begin=ui.PLAYBACK_BACK, end=ui.PLAYBACK_BACK
+        )
+        fx.call(handler & ~1)
+        u.hook_del(back)
+        return closed == [1]
+
+
+class TcpTrialTests(TcpFixture):
     def test_whole_exchange_with_the_pc_program(self):
         with self.pc() as (port, said):
             fx = self.camera(self.files(port))
@@ -1039,22 +1067,6 @@ class TcpTrialTests(unittest.TestCase):
                 self.assertEqual((self.run_trial(fx, 'start_connect'), fx.held), (text, [5, -5]))
                 self.assertEqual(fx.log, [])
                 self.assertNotIn(90, fx.opened)
-
-    def choose(self, fx, shown, event=0x25B, row=ui.PLAYBACK_ROWS):
-        """An event on a row of the playback i menu while playback shows that photo; True if the menu closed."""
-        u, closed = fx.u, []
-        fx.settings[SHOWN_KEY] = shown
-        (header,) = struct.unpack('<I', u.mem_read(ui.PLAYBACK_MENU + 40, 4))
-        (events,) = struct.unpack('<I', u.mem_read(struct.unpack('<I', u.mem_read(header + 16, 4))[0] + 4 * row, 4))
-        entry = fx.call(EVENT_ENTRY, (events, event))
-        handler, predicate = struct.unpack('<2I', u.mem_read(events + 16 * entry + 4, 8))
-        self.assertEqual(predicate, 0)
-        back = u.hook_add(
-            UC_HOOK_CODE, lambda *_: (closed.append(1), fx.ret(0)), begin=ui.PLAYBACK_BACK, end=ui.PLAYBACK_BACK
-        )
-        fx.call(handler & ~1)
-        u.hook_del(back)
-        return closed == [1]
 
     def test_playback_menu_row(self):
         fx = self.camera({PHOTO_FILE: b'\xff\xd8\xff'})

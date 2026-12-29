@@ -3,6 +3,7 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Every tracked source file names its licence and copyright holder in its first lines."""
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -54,6 +55,26 @@ class LicenseHeaderTests(unittest.TestCase):
         self.assertIn('Permission is hereby granted', license_text)
         self.assertIn('licenses/' + name, (ROOT / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8'))
         self.assertIn(name, (ROOT / 'tools' / 'build_gui_exe.py').read_text(encoding='utf-8'))
+
+    def test_sharing_kit_notices(self):
+        from tools.build_tcp_test import write_notices
+
+        name = 'licenses/BearSSL-MIT.txt'
+        notice = (ROOT / name).read_bytes()
+        self.assertIn(b'Copyright (c) 2016 Thomas Pornin', notice)
+        self.assertIn(b'Permission is hereby granted', notice)
+        self.assertIn(name, (ROOT / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8'))
+        for external in (None, notice):
+            with self.subTest(airdrop=external is not None), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                write_notices(folder, external)
+                for filename in ('LICENSE', 'NOTICE'):
+                    self.assertEqual((folder / filename).read_bytes(), (ROOT / filename).read_bytes())
+                bear = folder / 'BearSSL-LICENSE.txt'
+                if external is None:
+                    self.assertFalse(bear.exists())
+                else:
+                    self.assertEqual(bear.read_bytes(), external)
 
     def test_generated_headers_use_current_license(self):
         for path in [*(ROOT / 'tools').glob('*.py'), ROOT / 'modules/free_wifi/build.py']:
