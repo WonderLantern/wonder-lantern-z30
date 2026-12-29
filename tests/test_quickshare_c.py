@@ -458,7 +458,8 @@ class QuickShareCodeTests(unittest.TestCase):
             (1, lambda _: b'\x08\x01', '^Refused, step 2$'),
             (2, lambda _: qs.offline(2, 3, qs.message((1, 1), (3, 2))), '^Refused, step 3$'),
             (3, flip(60), '^Fail: decrypt 0$'),
-            (3, lambda data: data[:-1] + b'\0', '^Fail: decrypt 0$'),
+            # The last byte can already be zero. Always change it.
+            (3, lambda data: data[:-1] + bytes([data[-1] ^ 1]), '^Fail: decrypt 0$'),
             (4, lambda _: qs.payload(1, qs.BYTES, 1, 0, b'x', True), '^Fail: open frame 3$'),
             (4, lambda _: qs.offline(qs.DISCONNECTION, 7, b''), '^Phone left 1$'),
             (4, lambda _: bytes(FRAME_MAX + 1), f'^Fail: frame {FRAME_MAX + 1}$'),
