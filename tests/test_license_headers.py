@@ -47,6 +47,14 @@ class LicenseHeaderTests(unittest.TestCase):
         for name in ('Wonder-Lantern-Z30-MIT.txt', 'Wonder-Lantern.txt', 'Z30-Direct-ISP-Tool-Whitebox-MIT-NC.txt'):
             self.assertTrue((ROOT / 'licenses' / name).is_file(), name)
 
+    def test_lut_studio_notice(self):
+        name = 'LUT-Studio-MIT.txt'
+        license_text = (ROOT / 'licenses' / name).read_text(encoding='utf-8')
+        self.assertIn('Copyright (c) 2026 shisongsong', license_text)
+        self.assertIn('Permission is hereby granted', license_text)
+        self.assertIn('licenses/' + name, (ROOT / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8'))
+        self.assertIn(name, (ROOT / 'tools' / 'build_gui_exe.py').read_text(encoding='utf-8'))
+
     def test_generated_headers_use_current_license(self):
         for path in [*(ROOT / 'tools').glob('*.py'), ROOT / 'modules/free_wifi/build.py']:
             lines = path.read_text(encoding='utf-8').splitlines()[HEAD_LINES:]

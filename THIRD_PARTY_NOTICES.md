@@ -12,7 +12,16 @@
 
 ## 内置 LUT
 
-`src/z30_extensions/builtin_luts.zip` 中的外部 LUT 按各自原条款处理，包括 `host/builtin_luts.py` 标明来自 shisongsong/lut-studio 的项目。仓库对原创整合代码的授权不延伸至外部 LUT。
+`src/z30_extensions/builtin_luts.zip` 中的外部 LUT 沿用各自的许可。仓库对原创整合代码的授权不延伸至外部 LUT。
+
+以下 12 个文件与 [shisongsong/lut-studio v1.1.0](https://github.com/shisongsong/lut-studio/releases/tag/v1.1.0) 发布包 `lut-archive-64-luts.zip` 中的同名文件逐字节一致，按[该版本的 MIT 许可证](licenses/LUT-Studio-MIT.txt)分发。
+
+Copyright (c) 2026 shisongsong
+
+- `fuji-pro400h.cube`、`fuji-velvia-50.cube`、`fuji-acros-100.cube`
+- `kodak-ektar-100.cube`、`kodachrome-64.cube`、`kodak-trix-400.cube`
+- `leica-ccd.cube`、`leica-mono.cube`、`hasselblad-natural.cube`、`hasselblad-portrait.cube`
+- `cinema-teal.cube`、`airy-day.cube`
 
 ## Wonder-Lantern
 
