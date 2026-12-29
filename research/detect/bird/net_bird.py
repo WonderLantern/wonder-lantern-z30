@@ -65,11 +65,15 @@ HI_BEYE = (0.6, 0.6, 6.0, 0.5, 0.5, 0.8, 8.0, 1.0)
 BIRD_CONFIGS = {
     'b4m': dict(c=(16, 28, 52), n=(1, 2, 2), f=(16, 16)),
     'b7m': dict(c=(20, 36, 68), n=(1, 3, 2), f=(24, 20)),
+    # Compact 320x224 research students. Flow's auxiliary heads depend on b7m's internal layout.
+    'fast': dict(c=(8, 16, 32), n=(1, 2, 2), f=(12, 8)),
+    'mid': dict(c=(12, 20, 40), n=(1, 2, 2), f=(16, 12)),
 }
 
 BEYE_CONFIGS = {
     'be16': dict(stem=16, c1=28, n1=1, c2=56, n2=3),
     'be24': dict(stem=24, c1=40, n1=2, c2=80, n2=3),
+    'swift': dict(stem=12, c1=20, n1=1, c2=36, n2=2),
 }
 
 # Re-export input converters under bird-friendly names

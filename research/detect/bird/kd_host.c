@@ -102,8 +102,12 @@ __declspec(dllexport) void replay(int n,const struct qnn_model *net,const struct
         memcpy(w+80,out.trace,16);
 #endif
         w[30]=out.n;
+#ifdef BIRD_P2
         memcpy(w+36,out.p2,16);
+#endif
         memcpy(w+40,out.det,32*out.n);
+#ifdef BIRD_RANK
         memcpy(w+72,out.rank,32);
+#endif
     }
 }

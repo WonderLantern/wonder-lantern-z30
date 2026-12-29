@@ -15,6 +15,51 @@ from train_bird_v2 import Samples, collate
 
 
 class BirdTests(unittest.TestCase):
+    def test_compact_replay_scores_eyes_without_counting_a_bird_twice(self):
+        from eval_compact import metrics
+
+        truth = [dict(is_bird=True, boxes=[[20, 20, 50, 50]], eyes=[[36, 34, 1]], scale=10)]
+        raw = np.zeros((1, 128), '<u4')
+        raw[0, 30] = 2
+        raw[0, 40:48] = [480, 480, 384, 480, 480, 144, 138, 1]
+        raw[0, 48:56] = [560, 560, 384, 576, 544, 140, 132, 1]
+        scored = metrics('field', truth, raw)
+        self.assertEqual(scored['hits'], [1, 1])
+        self.assertEqual(scored['eye10'], 1)
+        raw[0, 55] = 0
+        self.assertEqual(metrics('field', truth, raw)['eye10'], 0)
+
+    def test_compact_students_and_distillation(self):
+        from train_compact import detector_loss, eye_loss, objective
+
+        image = torch.zeros(2, 224, 320)
+        x = nb.to_input_bird(image)
+        gt = torch.full((2, 1, 15), -1.0)
+        gt[0, 0, :4] = torch.tensor([10, 20, 36, 50])
+        gt[0, 0, 14] = 1
+        teacher = nb.BirdNet('b7m', size=(320, 224))
+        distill = objective(teacher, detector_loss)
+        for name in ('fast', 'mid'):
+            student = nb.BirdNet(name, size=(320, 224))
+            self.assertLess(student.cost()[0], teacher.cost()[0])
+            outputs = student(x)
+            self.assertEqual([o.shape[-2:] for o in outputs], [(28, 40), (14, 20), (7, 10)])
+            loss_value = distill(x, outputs, gt)
+            self.assertTrue(torch.isfinite(loss_value))
+            loss_value.backward()
+            self.assertTrue(all(p.grad is None for p in teacher.parameters()))
+            self.assertTrue(any(p.grad is not None for p in student.parameters()))
+
+        x = nb.to_input_beye(torch.zeros(2, 48, 48))
+        student = nb.BirdEyeNet('swift')
+        teacher = nb.BirdEyeNet('be24')
+        labels = torch.zeros(2, 11)
+        labels[0, [2, 9, 10]] = 1
+        result = objective(teacher, eye_loss)(x, student(x), labels)
+        self.assertTrue(torch.isfinite(result))
+        result.backward()
+        self.assertTrue(all(p.grad is None for p in teacher.parameters()))
+
     def test_matching_and_masks(self):
         grid = torch.tensor([[4.0 + i * 8, 4.0] for i in range(10)])
         boxes = torch.cat([grid - 4, grid + 4], 1)[None]
