@@ -35,6 +35,14 @@ void qnn_dw4(const uint8_t *p, uint32_t dx, uint32_t dy, const int16_t *w, const
 
 /* Run ops [first, last) of the model on the 8-aligned arena. */
 void qnn_run(const struct qnn_model *m, uint8_t *arena, uint32_t first, uint32_t last);
+#ifdef BIRD_HYBRID
+/* Run op 0 directly from a packed, word-aligned image outside the arena.
+ * Only for a DW3 stem with no other consumers of the input tensor. */
+void qnn_input_dw3(const struct qnn_model *m, uint8_t *arena, const uint8_t *input);
+/* Score channel of a 12-output pointwise head with 20 or 24 inputs.
+ * Geometry is left untouched until the decoder requests a pair of cells. */
+void qnn_scores12(const struct qnn_model *m, uint8_t *arena, uint32_t index);
+#endif
 /* Hash of the model's outputs (compared with m->hash for the test frame). */
 uint32_t qnn_hash(const struct qnn_model *m, const uint8_t *arena);
 /* Z30 detector window, packed as 4x4 cells. Source is 384x256 with

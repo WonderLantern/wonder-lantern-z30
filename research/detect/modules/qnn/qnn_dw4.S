@@ -53,6 +53,86 @@
 qnn_dw4:
     push    {r4-r11, lr}
     sub     sp, sp, #8
+#if defined(BIRD_HYBRID) && defined(QNN_PIPE)
+    /* Pack the two spatial taps first. Their low and high halfwords
+     * contain adjacent channels, so UXTB16 produces the four pairs
+     * without borrowing the row stride. Start fetching the next taps
+     * while finishing the odd lanes of the current pair. */
+    .macro TAPS first, next
+    ldrd    r12, lr, [r3], #8
+    pkhbt   r10, r8, r9, lsl #16
+    pkhtb   r11, r9, r8, asr #16
+    uxtb16  r8, r10
+    uxtb16  r9, r11
+    uxtb16  r10, r10, ror #8
+    uxtb16  r11, r11, ror #8
+    .if \first
+    smuad   r4, r8, r12
+    smuad   r6, r9, lr
+    .else
+    smlad   r4, r8, r12, r4
+    smlad   r6, r9, lr, r6
+    .endif
+    ldrd    r12, lr, [r3], #8
+    .if \next == 2
+    ldr     r8, [r0, r1, lsl #1]
+    add     r0, r0, r2
+    ldr     r9, [r0]
+    .elseif \next == 4
+    ldr     r8, [r0, r1]
+    ldr     r9, [r0, r1, lsl #1]
+    .elseif \next == 6
+    add     r0, r0, r2
+    ldr     r8, [r0]
+    ldr     r9, [r0, r1]
+    .else
+    ldr     r8, [r0, r1, lsl #1]
+    sub     r0, r0, r2, lsl #1
+    add     r0, r0, #4
+    .endif
+    .if \first
+    smuad   r5, r10, r12
+    smuad   r7, r11, lr
+    .else
+    smlad   r5, r10, r12, r5
+    smlad   r7, r11, lr, r7
+    .endif
+    .endm
+1:  ldr     r8, [r0]
+    ldr     r9, [r0, r1]
+    TAPS    1, 2
+    TAPS    0, 4
+    TAPS    0, 6
+    TAPS    0, 8
+    ldmia   r3!, {r9-r12}
+    uxtb16  lr, r8
+    uxtb16  r8, r8, ror #8
+    smlabb  r4, lr, r9, r4
+    smlatb  r6, lr, r10, r6
+    ldr     lr, [sp, #S_RQ]
+    smlabb  r5, r8, r11, r5
+    smlatb  r7, r8, r12, r7
+    .macro RQ_PAIR a, b
+    ldmia   lr!, {r8-r10}
+    ldr     r11, [lr], #4
+    smlal   r9, r10, \a, r8
+    ldrd    r8, r12, [lr], #8
+    usat    \a, #8, r10, asr #2
+    smlal   r8, r12, \b, r11
+    usat    \b, #8, r12, asr #2
+    .endm
+    RQ_PAIR r4, r5
+    RQ_PAIR r6, r7
+    ldrd    r11, r12, [sp, #S_OUT]
+    str     lr, [sp, #S_RQ]
+    orr     r4, r4, r5, lsl #8
+    orr     r6, r6, r7, lsl #8
+    orr     r4, r4, r6, lsl #16
+    str     r4, [r11], #4
+    subs    r12, r12, #1
+    strd    r11, r12, [sp, #S_OUT]
+    bne     1b
+#else
     str     r0, [sp, #S_P]
     str     r2, [sp, #S_DY]
 1:
@@ -119,6 +199,7 @@ qnn_dw4:
     subs    r12, r12, #1
     strd    r11, r12, [sp, #S_OUT]
     bne     1b
+#endif
     add     sp, sp, #8
     pop     {r4-r11, pc}
     .size qnn_dw4, . - qnn_dw4

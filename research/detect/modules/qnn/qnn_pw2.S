@@ -123,7 +123,6 @@ qnn_pw2:
     smlad   r6, r11, r0, r6
     smlad   r7, r11, r1, r7
     .endr
-    ldr     r1, [sp, #(16*\pairs + S_OC2)]
 #else
     ldr     r1, [sp, #(16*\pairs + S_OC2)]
 2:  mov     r0, sp
@@ -144,6 +143,34 @@ qnn_pw2:
     .set off, off + 4
     .endr
 #endif
+#if defined(BIRD_HYBRID) && defined(QNN_PIPE)
+    /* Fetch both sets of scale and bias together. The last two input
+     * registers are now free to hold the first copy of the 64-bit bias. */
+    ldmia   r3!, {r8-r12, lr}
+    mov     r0, r9
+    mov     r1, r10
+    smlal   r9, r10, r4, r8
+    smlal   r0, r1, r6, r8
+    mov     r8, r12
+    mov     r9, lr
+    smlal   r12, lr, r5, r11
+    smlal   r8, r9, r7, r11
+    usat    r4, #8, r10, asr #2
+    usat    r6, #8, r1, asr #2
+    ldrd    r10, r11, [sp, #(16*\pairs + S_OA)]
+    usat    r5, #8, lr, asr #2
+    usat    r7, #8, r9, asr #2
+    ldr     r1, [sp, #(16*\pairs + S_OC2)]
+    orr     r4, r4, r5, lsl #8
+    orr     r6, r6, r7, lsl #8
+    strh    r4, [r10], #2
+    strh    r6, [r11], #2
+    subs    r1, r1, #1
+    strd    r10, r11, [sp, #(16*\pairs + S_OA)]
+#else
+#ifdef QNN_PIPE
+    ldr     r1, [sp, #(16*\pairs + S_OC2)]
+#endif
     REQUANT r4, r6
     REQUANT r5, r7
     ldrd    r8, r9, [sp, #(16*\pairs + S_OA)]
@@ -153,6 +180,7 @@ qnn_pw2:
     strh    r6, [r9], #2
     subs    r1, r1, #1
     strd    r8, r9, [sp, #(16*\pairs + S_OA)]
+#endif
 #ifdef QNN_PIPE
     str     r1, [sp, #(16*\pairs + S_OC2)]
 #endif
