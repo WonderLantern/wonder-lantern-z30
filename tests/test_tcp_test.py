@@ -1317,7 +1317,7 @@ class TcpTrialTests(unittest.TestCase):
         fx.map(px.DEBUG_STATE_CELL, 4)
         for made in (0, 0xC5001800):  # without and with the resident's own state block
             u.mem_write(px.DEBUG_STATE_CELL, struct.pack('<I', made))
-            fx.call(f['install'])
+            self.assertEqual(fx.call(f['install']), 1)  # card loader init success, both state paths
             (state,) = struct.unpack('<I', u.mem_read(px.DEBUG_STATE_CELL, 4))
             self.assertEqual(state == made, bool(made))
             self.assertEqual(struct.unpack('<I', u.mem_read(state + px.S_EXT_HANDLER, 4))[0], f['handler'])
