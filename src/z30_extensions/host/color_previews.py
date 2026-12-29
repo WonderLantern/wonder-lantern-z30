@@ -144,17 +144,21 @@ def _slot_recipe_candidates(folder: str, stem: str, slot: int) -> tuple[str, ...
     return tuple(names)
 
 
-def _iter_occupied_slots(z30: Path, *, legacy=False):
+def _iter_occupied_slots(z30: Path, *, backfill=False):
     """Yield (canonical_png_rel, recipe_path) for occupied slots, checking canonical then legacy names."""
     for folder, stem in (('NP3', 'B'), ('LUT', 'LUT')):
         sub = z30 / folder
-        if not sub.is_dir():
-            continue
         for slot in range(1, 17):
             names = _slot_recipe_candidates(folder, stem, slot)
-            for name in names if legacy else names[:1]:
+            for name in names if backfill else names[:1]:
                 cand = sub / name
-                if cand.is_file():
+                try:
+                    present = cand.is_file()
+                except OSError:
+                    if not backfill:
+                        raise
+                    break  # Backfill cannot safely determine this slot's active recipe.
+                if present:
                     yield Path(folder) / f'{stem}{slot:02}.PNG', cand
                     break
 
@@ -184,23 +188,19 @@ def sync(z30):
 def backfill_missing(z30: Path) -> list[Path]:
     """Generate missing canonical PNGs for existing supported recipes under Z30 (including legacy names).
 
-    Empty cards, missing subdirectories, existing PNGs and unsupported legacy recipe formats are skipped.
-    Real I/O errors (such as disk full or permission denied) propagate to the caller.
+    Preview failures are local to each slot and must not invalidate an installed patch.
     """
     z30 = Path(z30)
-    if not z30.is_dir():
-        return []
     created = []
-    for png_rel, recipe_path in _iter_occupied_slots(z30, legacy=True):
+    for png_rel, recipe_path in _iter_occupied_slots(z30, backfill=True):
         png_path = z30 / png_rel
-        if png_path.is_file() and 57 < png_path.stat().st_size < PNG_CAPACITY:
-            continue
         try:
-            data = render(recipe_path)
-        except ValueError:
-            # Older 512-byte or non-RGB65 recipe on an existing card: leave camera on built-in flower fallback.
+            if png_path.is_file() and 57 < png_path.stat().st_size < PNG_CAPACITY:
+                continue
+            write_png(png_path, render(recipe_path))
+        except (OSError, ValueError):
+            # Missing or unsupported previews use the camera's built-in flower.
             continue
-        write_png(png_path, data)
         created.append(png_rel)
     return created
 

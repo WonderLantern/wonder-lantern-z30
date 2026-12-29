@@ -105,6 +105,19 @@ class ColorFiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unsupported'):
                 previews.render(p_bad)
 
+    def test_backfill_skips_unwritable_png_and_retries_later(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / 'NP3'
+            folder.mkdir()
+            write_recipes(folder, 'B')
+            blocked = folder / 'B01.PNG'
+            blocked.mkdir()
+            created = previews.backfill_missing(root)
+            self.assertEqual(created, [Path(f'NP3/B{i:02}.PNG') for i in range(2, 17)])
+            blocked.rmdir()
+            self.assertEqual(previews.backfill_missing(root), [Path('NP3/B01.PNG')])
+
     def test_backfill_missing_legacy_sparse_and_existing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
