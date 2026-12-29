@@ -12,6 +12,10 @@
  * The fourth trial opens a Bluetooth serial connection to a phone's Quick Share
  * service and announces one picture (quickshare.c), so that the phone asks its user. When the user
  * accepts, the camera joins the Wi-Fi network the phone opens and sends the picture there.
+ * With WL_AIRDROP, a separate row runs the AirDrop client over an existing Wi-Fi network.
+ * It uses A:\Z30\LINUX\AIRDROP.BIN (tools/airdrop_peer.py) and WIFI.CONF.
+ * WL_AWDL replaces that path with AirDrop BLE and a local B31M v1 worker.
+ * Only A:\Z30\LINUX\AWDL.BIN is read. There is no LAN fallback.
  *
  * The picture is the one playback shows when Quick Share is chosen in its i menu (PLAYBACK), or the newest JPG
  * (START_CONNECT); the phone is one of up to 7 saved ones (START_PHONES), the first unless chosen.
@@ -25,10 +29,32 @@
  * the first OK on "Start TCP test" creates the task that does the work, because the
  * socket calls wait and must not run in the menu task.
  *
- * Position-independent, run in place from the card patch: everything that changes is in
- * struct state, which features/research/tcp_test.py places on a 64-byte boundary.
+ * Run in place from the card patch. The Quick Share build is PIC. With BearSSL the
+ * card loader relocates constant pointers. The shared state is aligned to 64 bytes.
  */
 #include "quickshare.h"
+#ifdef WL_AIRDROP
+#include "airdrop_tls.h"
+#endif
+#ifdef WL_AWDL
+#include "awdl_bcm_rx.h"
+#ifdef WL_AWDL_SYNC
+#include "awdl_sync_radio.h"
+struct rx_trial {
+    uint8_t program[RX_PROGRAM_SIZE];
+    struct sync_radio box;
+    uint8_t formatter[768];
+};
+#else
+#include "awdl_discovery.h"
+struct rx_trial {
+    uint8_t program[RX_PROGRAM_SIZE];
+    struct rx_mailbox box;
+    struct awdl_discovery discovery;
+    uint8_t scratch[RX_LIMIT];
+};
+#endif
+#endif
 
 /* Stock Thumb functions, Z30 C 1.20. */
 #define FILE_SET_PATH   ((void (*)(void *, const char *))0x1033829Fu)
@@ -167,7 +193,8 @@
 #define CACHE_ALIGNED   __attribute__((aligned(64)))
 
 enum { CMD_START = 0, CMD_RUN = 1, CMD_TASK = 2, CMD_START_AP = 3, CMD_WIFI = 4, CMD_START_BLE = 5, CMD_START_NAME = 6,
-       CMD_START_CONNECT = 7, CMD_START_PHONES = 8, CMD_PICK_PHONE = 9, CMD_PLAYBACK = 10 };
+       CMD_START_CONNECT = 7, CMD_START_PHONES = 8, CMD_PICK_PHONE = 9, CMD_PLAYBACK = 10,
+       CMD_START_AIRDROP = 11, CMD_PLAYBACK_AIRDROP = 12, CMD_START_AWDL_SCAN = 13 };
 enum { NOBODY = 0, SEEN = 1, BAD_PASSWORD = 2, JOINED = 3 };
 
 struct state {
@@ -245,7 +272,15 @@ struct state {
     volatile uint32_t closed;           /* the phone's side ended the connection */
     uint32_t stuck;                     /* a request never ended: no other one may follow */
     uint32_t noise_count, noise[NOISE_WORDS];       /* cycle counter at every Bluetooth event */
-    struct quickshare share;
+    union {
+        struct quickshare share;
+#ifdef WL_AIRDROP
+        struct ad_session air;
+#ifdef WL_AWDL
+        uint8_t scan_memory[sizeof(struct rx_trial) + 63];
+#endif
+#endif
+    };
     uint8_t piece[PIECE_BYTES] CACHE_ALIGNED;       /* written by the network core only */
     uint8_t out[SEND_BYTES] CACHE_ALIGNED;
     uint32_t dump[DUMPS][DUMP_WORDS] CACHE_ALIGNED;
@@ -286,16 +321,20 @@ static uint32_t crc32(const uint8_t *data, uint32_t size) {
     return ~crc;
 }
 
-static uint32_t read_text(struct state *s, const char *path) {
+static uint32_t read_config(struct state *s, const char *path, void *out, uint32_t capacity) {
     uint32_t got = 0;
     for (uint32_t i = 0; i < 10u; ++i) s->file[i] = 0;
     s->file[2] = 0xFFFFFFFFu;
     FILE_SET_PATH(s->file, path);
     FILE_OPEN(s->file, 0u, 0u);
     if ((int32_t)s->file[2] < 0) return 0;
-    FILE_READ(s->file, s->text, sizeof(s->text) - 1u, &got);
+    FILE_READ(s->file, out, capacity, &got);
     FILE_CLOSE(s->file);
-    if (got >= sizeof(s->text) - 1u) return 0;      /* longer than any valid file */
+    return got < capacity ? got : 0;
+}
+
+static uint32_t read_text(struct state *s, const char *path) {
+    uint32_t got = read_config(s, path, s->text, sizeof(s->text) - 1u);
     s->text[got] = 0;
     return got;
 }
@@ -744,6 +783,20 @@ static void core_state(struct state *s) {
 /* Flags and a name; the same name in the scan response, or there the Quick Share sender's service
  * data FE2C, as rquickshare (core_lib/src/hdl/blea.rs) sends it. */
 static void name_advert(struct state *s, int quick_share) {
+#ifdef WL_AWDL
+    if (s->trial == CMD_START_AIRDROP || s->trial == CMD_START_BLE || s->trial == CMD_START_AWDL_SCAN) {
+        /* D17, 27 meaningful bytes. The stock API takes 30, zero padded. */
+        static const uint8_t air[64] = {2, 1, 6, 0x17, 0xff, 0x4c, 0, 5, 0x12, [17] = 1};
+        for (uint32_t i = 0; i < 64u; ++i) {
+            s->le_advert[i] = air[i];
+            s->le_scan[i] = 0;
+        }
+#ifdef WL_AWDL_SYNC
+        if (s->trial == CMD_START_AWDL_SCAN) s->le_advert[2] = 0x1a; /* Z fc D14/D15 live profile */
+#endif
+        return;
+    }
+#endif
     static const uint8_t wake[28] = {27, 0x16, 0x2C, 0xFE, 252, 18, 142, 1, 66, 0, 0, 0, 0, 0,
                                        0, 0, 0, 0, 191, 45, 91, 160, 225, 216, 117, 36, 202, 0};
     static const uint8_t names[2][12] = {{2, 0x01, 0x06, 8, 0x09, 'Z', '3', '0', '-', 'B', 'L', 'E'},
@@ -801,6 +854,7 @@ static int advertise(struct state *s, int quick_share) {
     return 0;
 }
 
+#ifndef WL_AWDL
 /* "On NNN AABBCCDDEEFF" (QS with the Quick Share data): seconds left and the address as phones show it. */
 static void show_on_air(struct state *s, const char *what, const uint8_t *address, uint32_t left) {
     uint32_t at = 0;
@@ -843,6 +897,7 @@ static void on_air(struct state *s) {
     SLEEP_MS(500u);
 }
 
+#endif
 static void copy_row(char *out, const char *row) {
     for (uint32_t i = 0; i < ROW_BYTES; ++i) out[i] = row[i];
 }
@@ -1204,7 +1259,7 @@ int link_join(void *link, const struct quickshare_network *network) {
 
 /* There is no known random number generator. The seed is a hash of the cycle counter at every Bluetooth
  * event so far and at 128 wake-ups, and of the core's radio state. 0 when the counter hardly varies. */
-static int make_seed(struct state *s) {
+static int make_seed(struct state *s, uint8_t seed[32]) {
     struct sha256 c;
     uint32_t last = cycles(), before = 0, different = 0;
     sha256_start(&c);
@@ -1221,7 +1276,7 @@ static int make_seed(struct state *s) {
         before = now[0] - last;
         last = now[0];
     }
-    sha256_end(&c, s->share.seed);
+    sha256_end(&c, seed);
     log_event(s, 0xF106u, different, last);
     return different > 96u;
 }
@@ -1233,7 +1288,7 @@ static void share(struct state *s) {
     file.type = "image/jpeg";
     file.size = s->photo_size;
     s->share.link = s;
-    if (!make_seed(s)) {
+    if (!make_seed(s, s->share.seed)) {
         status(s, "Fail: no random", 0, 0);
         return;
     }
@@ -1290,6 +1345,96 @@ static int connect_phone(struct state *s) {
     return 1;
 }
 
+static void start_counter(void) {
+    __asm__ volatile("mrc p15,0,r3,c9,c12,0; orr r3,r3,#1; mcr p15,0,r3,c9,c12,0;"
+                     "mov r3,#0x80000000; mcr p15,0,r3,c9,c12,1; isb" ::: "r3");
+}
+
+#ifdef WL_AWDL
+#include "awdl_b31.h"
+#ifdef WL_AWDL_SYNC
+#include "awdl_sync_scan.h"
+#else
+#include "awdl_scan.h"
+#endif
+
+int ad_socket_read(void *link, uint8_t *out, size_t n) {
+    struct ad_session *a = &((struct state *)link)->air;
+    uint32_t elapsed = MS_CLOCK - a->started;
+    return elapsed < a->timeout ? awdl_read(&a->direct, out, n, a->timeout - elapsed) : -1;
+}
+
+static void direct_transfer(struct state *s) {
+    struct b31 radio;
+    struct awdl_io io;
+    /* This must be the AWDL interface address configured in the radio worker. */
+    static const uint8_t mac[6] = {2, 0x5a, 0x33, 0x30, 1, 1};
+    struct ad_session *a = &s->air;
+    if (!b31_open(&radio, &io)) {
+        status(s, "No AWDL driver", 0, 0);
+        return;
+    }
+    if (!make_seed(s, a->seed)) {
+        status(s, "Fail: no random", 0, 0);
+        return;
+    }
+    /* The TCP sequence and port are public. Keep the TLS seed private. */
+    struct hmac h;
+    uint8_t entropy[32];
+    hmac_start(&h, a->config + 14, 32);
+    sha256_add(&h.inner, "AWDL TCP", 8);
+    sha256_add(&h.inner, a->seed, sizeof(a->seed));
+    hmac_end(&h, entropy);
+    awdl_init(&a->direct, &io, mac, entropy);
+    status(s, "Find AirDrop", 0, 0);
+    if (!awdl_find(&a->direct, 15000)) {
+        status(s, a->direct.failed ? "AWDL radio error" : "No AirDrop peer", 0, 0);
+        return;
+    }
+    status(s, "AWDL TCP", 0, 0);
+    if (!awdl_connect(&a->direct)) {
+        status(s, "AWDL TCP failed", 0, 0);
+        return;
+    }
+    struct ad_file file = {s->photo_name, s->photo_size};
+    ad_transfer(a, s, &file);
+    awdl_close(&a->direct);
+}
+
+static void air_advertised(struct state *s) {
+    if (s->on_air != 1) {
+        status(s, "BLE stopped", 0, 0);
+    } else if (s->trial == CMD_START_AIRDROP) {
+        direct_transfer(s);
+    } else if (s->trial == CMD_START_AWDL_SCAN) {
+        scan_awdl(s);
+    } else {
+        for (uint32_t t = 15; t && s->on_air == 1; --t) {
+            status(s, "AirDrop BLE", t, 1);
+            SLEEP_MS(1000u);
+        }
+        status(s, s->on_air == 1 ? "BLE wake sent" : "BLE stopped", 0, 0);
+    }
+    if (s->on_air == 1) {
+        s->answered = 0;
+        /* On C1.20 the stop reply is 2 (pending), followed by LE_STOPPED.
+         * Wait for the completion before stopping the radio. */
+        uint32_t taken = LE_STOP((void *)s->on_wifi);
+        for (uint32_t i = 0; taken == WIFI_OK && i < 100 && s->answered != 0x200Cu; ++i)
+            SLEEP_MS(50u);
+        if (taken != WIFI_OK || s->answered != 0x200Cu) {
+            status(s, "Fail: BLE stop", taken != WIFI_OK ? -2 : -1, 1);
+        } else if (s->answer_result == 2) {
+            for (uint32_t i = 0; i < 100 && s->on_air != 2; ++i) SLEEP_MS(50u);
+            if (s->on_air != 2) status(s, "BLE stop timeout", 0, 0);
+        } else if (s->answer_result) {
+            status(s, "Fail: BLE stop", s->answer_result, 1);
+        }
+        s->answered = 0;
+    }
+}
+#endif
+
 static void run_ble(struct state *s, int connect) {
     int ended = 1, changed = 0;
     uint32_t wifi[3] = {0, 0, 0}, bluetooth[3];
@@ -1308,8 +1453,7 @@ static void run_ble(struct state *s, int connect) {
         log_event(s, 0xF002u, s->chosen_photo, s->photo_size);
         s->stuck = 0;
         s->socket = 0;
-        __asm__ volatile("mrc p15,0,r3,c9,c12,0; orr r3,r3,#1; mcr p15,0,r3,c9,c12,0;"
-                         "mov r3,#0x80000000; mcr p15,0,r3,c9,c12,1; isb" ::: "r3");    /* cycle counter on */
+        start_counter();
         for (uint32_t i = 0; i < BT_EVENT_COUNT; ++i) {
             s->bt_events[i] = BT_EVENTS[i];
             BT_EVENTS[i] = s->on_wifi;
@@ -1352,7 +1496,11 @@ static void run_ble(struct state *s, int connect) {
                         SLEEP_MS(500u);
                     }
                 } else {
+#ifdef WL_AWDL
+                    air_advertised(s);
+#else
                     on_air(s);
+#endif
                 }
             }
         }
@@ -1362,8 +1510,13 @@ static void run_ble(struct state *s, int connect) {
             return;
         }
         s->answered = 0;
-        RADIO_STOP(RADIO_BLUETOOTH | (connect ? RADIO_RUNNING & RADIO_WIFI : 0u));
+        RADIO_STOP(RADIO_BLUETOOTH | ((connect || s->trial == CMD_START_AWDL_SCAN) ? RADIO_RUNNING & RADIO_WIFI : 0u));
         for (uint32_t i = 0; i < 1200u && s->answered != 4u; ++i) SLEEP_MS(50u);
+#ifdef WL_AWDL
+        /* C1.20 completes STOP with (3, 1). OFF reuses the same callback fields. */
+        if (s->trial == CMD_START_AWDL_SCAN)
+            s->dump[0][15] = s->answered == 4u && s->answer_result == 1u;
+#endif
     }
     s->answered = 0;
     RADIO_OFF();
@@ -1371,6 +1524,9 @@ static void run_ble(struct state *s, int connect) {
     LE_STARTED = kept_started;
     LE_STOPPED = kept_stopped;
     RADIO_CALLBACK = kept;
+#ifdef WL_AWDL
+    if (s->trial == CMD_START_AWDL_SCAN) scan_cleanup(s);
+#endif
     if (connect) {
         for (uint32_t i = 0; i < BT_EVENT_COUNT; ++i) BT_EVENTS[i] = s->bt_events[i];
         for (uint32_t i = 0; i < EVENT_COUNT; ++i) WIFI_EVENTS[i] = s->events[i];
@@ -1413,18 +1569,117 @@ static void run_name(struct state *s) {
     if (!renamed) status(s, bluetooth ? "Stock sent no LE" : "Stock BT stayed off", 0, 0);
 }
 
+#ifdef WL_AIRDROP
+#ifndef WL_AWDL
+static int ad_timeout(struct state *s, uint32_t option, uint32_t seconds) {
+    s->timeout[0] = seconds;
+    s->timeout[1] = s->timeout[2] = s->timeout[3] = 0;
+    return SOCK_SETOPT(s->socket, SOL_SOCKET, option, s->timeout, 16u) == 0;
+}
+
+/* Use an aligned receive buffer owned by the network core, never a partly
+ * occupied cache line in the middle of a TLS record. */
+int ad_socket_read(void *link, uint8_t *out, size_t n) {
+    struct state *s = link;
+    uint32_t elapsed = MS_CLOCK - s->air.started;
+    if (elapsed >= s->air.timeout) return -1;
+    uint32_t seconds = (s->air.timeout - elapsed + 999u) / 1000u;
+    if (seconds != s->timeout[0] && !ad_timeout(s, SO_RCVTIMEO, seconds)) return -1;
+    if (n > PIECE_BYTES) n = PIECE_BYTES;
+    int got = SOCK_RECV(s->socket, s->piece, n, 0u);
+    if (got <= 0 || (uint32_t)got > n) return -1;
+    CACHE_DISCARD(s->piece, PIECE_BYTES);
+    for (int i = 0; i < got; ++i) out[i] = s->piece[i];
+    return got;
+}
+#endif
+
+static void run_airdrop(struct state *s) {
+    if (RADIO_RUNNING) {
+        status(s, "Fail: radio in use", 0, 0);
+        return;
+    }
+    if (!open_photo(s)) return;
+    /* Read after open_photo: its JPEG check borrows the same union. Keep
+     * secrets below LINUX, outside the trial's top-level USB log reader. */
+#ifdef WL_AWDL
+    uint32_t got = read_config(s, "A:\\Z30\\LINUX\\AWDL.BIN", s->air.config, sizeof(s->air.config));
+    if (!ad_address(&s->air, got, s->addr)) {
+        status(s, "Check AWDL.BIN", 0, 0);
+        return;
+    }
+    start_counter();
+    run_ble(s, 0);
+#else
+    uint32_t got = read_config(s, "A:\\Z30\\LINUX\\AIRDROP.BIN", s->air.config, sizeof(s->air.config));
+    if (!ad_address(&s->air, got, s->addr)) {
+        status(s, "Check AIRDROP.BIN", 0, 0);
+        return;
+    }
+    if (!read_wifi(s)) {
+        status(s, "Fail: WIFI", 0, 0);
+        return;
+    }
+    if (wifi_up(s)) {
+        s->socket = SOCK_SOCKET(2, 1, 0);
+        if (s->socket <= 0) {
+            status(s, "Fail: socket", SOCK_ERRNO(), 1);
+        } else {
+            start_counter();
+            if (!ad_timeout(s, SO_SNDTIMEO, 15) || !ad_timeout(s, SO_RCVTIMEO, 30)) {
+                status(s, "Fail: timeout", SOCK_ERRNO(), 1);
+            } else if (SOCK_CONNECT(s->socket, s->addr, 16u)) {
+                status(s, "Fail: connect", SOCK_ERRNO(), 1);
+            } else if (!make_seed(s, s->air.seed)) {
+                status(s, "Fail: no random", 0, 0);
+            } else {
+                struct ad_file file = {s->photo_name, s->photo_size};
+                ad_transfer(&s->air, s, &file);
+            }
+            SOCK_CLOSE(s->socket);
+            s->socket = 0;
+        }
+    }
+    wifi_down();
+#endif
+}
+
+static void wipe(void *data, uint32_t size) {
+    volatile uint8_t *p = data;
+    while (size--) *p++ = 0;
+}
+#endif
+
 static void run(struct state *s) {
     if (s->trial == CMD_START_PHONES) {
         if (!read_phones(s)) copy(s->phone_rows[0], "Check PHONE.TXT");
         s->listed = 1u;
     } else if (s->trial == CMD_START_AP) {
         run_hotspot(s);
-    } else if (s->trial == CMD_START_BLE) {
+    } else if (s->trial == CMD_START_BLE || s->trial == CMD_START_AWDL_SCAN) {
+#ifdef WL_AWDL
+        AWAKE_HOLD(AWAKE_NUMBER);
+        if (s->trial == CMD_START_AWDL_SCAN) scan_reset(s);
         run_ble(s, 0);
-    } else if (s->trial == CMD_START_CONNECT) {
+        AWAKE_RELEASE(AWAKE_NUMBER);
+#else
+        run_ble(s, 0);
+#endif
+    } else if (s->trial == CMD_START_CONNECT || s->trial == CMD_START_AIRDROP) {
         s->photo = -1;
         AWAKE_HOLD(AWAKE_NUMBER);           /* playback's usual 10 s are shorter than a transfer */
+#ifdef WL_AIRDROP
+        if (s->trial == CMD_START_AIRDROP) {
+            run_airdrop(s);
+            wipe(&s->share, sizeof(s->share));
+            wipe(&s->wifi, sizeof(s->wifi));
+            wipe(s->text, sizeof(s->text));
+        } else {
+            run_ble(s, 1);
+        }
+#else
         run_ble(s, 1);
+#endif
         close_photo(s);
         AWAKE_RELEASE(AWAKE_NUMBER);
     } else if (s->trial == CMD_START_NAME) {
@@ -1443,7 +1698,7 @@ static uint32_t pick(struct state *s, uint32_t row) {
     return 1;
 }
 
-/* Quick Share in the playback i menu, in its task: the JPG of the picture on the screen, also when that one shows the NEF. */
+/* Capture the displayed JPG (including an NEF+JPG pair) before closing the playback i menu. */
 static int take_shown(struct state *s) {
     uint32_t shown = PHOTO_SHOWN(), photo = shown & ~15u;
     if (!photo || !PHOTO_EXISTS(&photo)) {
@@ -1457,6 +1712,14 @@ static int take_shown(struct state *s) {
 
 __attribute__((section(".text.entry"), used))
 uint32_t tcp_test(uint32_t command, struct state *s, uint32_t event, uint32_t result, uint32_t more) {
+#ifndef WL_AIRDROP
+    if (command > CMD_PLAYBACK) return 0;
+#endif
+#ifndef WL_AWDL
+    if (command > CMD_PLAYBACK_AIRDROP) return 0;
+#else
+    if (command > CMD_START_AWDL_SCAN) return 0;
+#endif
     int list = command == CMD_START_PHONES;
     if (command == CMD_WIFI) {
         wifi_event(s, event, result, more);
@@ -1468,16 +1731,19 @@ uint32_t tcp_test(uint32_t command, struct state *s, uint32_t event, uint32_t re
     }
     if (command == CMD_RUN) {
         run(s);
+#ifdef WL_AWDL
+        if (s->trial == CMD_START_AWDL_SCAN && s->dump[0][1]) return 0;
+#endif
         __asm__ volatile("dmb sy");
         s->busy = 0;
         return 0;
     }
     if (s->busy) return 0;
     if (command == CMD_PICK_PHONE) return pick(s, event);
-    if (command == CMD_PLAYBACK) {
+    if (command == CMD_PLAYBACK || command == CMD_PLAYBACK_AIRDROP) {
         if (!take_shown(s)) return 0;
-        command = CMD_START_CONNECT;
-    } else if (command == CMD_START_CONNECT) {
+        command = command == CMD_PLAYBACK ? CMD_START_CONNECT : CMD_START_AIRDROP;
+    } else if (command == CMD_START_CONNECT || command == CMD_START_AIRDROP) {
         s->chosen_photo = 0;            /* from the menu: the newest */
     }
     if (!make_task(s)) {

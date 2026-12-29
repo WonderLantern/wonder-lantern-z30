@@ -5,11 +5,15 @@
  * that changes. tests/test_quickshare_c.py compares them with the "cryptography" package. */
 #ifndef CRYPTO_H
 #define CRYPTO_H
+#ifdef WL_AIRDROP
+#include <stdint.h>   /* Same types as the TLS library. */
+#else
 typedef unsigned int uint32_t;
 typedef int int32_t;
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned long long uint64_t;
+#endif
 #define HIDDEN __attribute__((visibility("hidden")))
 
 struct sha256 {

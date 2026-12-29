@@ -106,6 +106,8 @@ Copyright (c) 2026 shisongsong
 
 ## 依赖
 
+可选的 AirDrop LAN 和 AWDL 实验构建使用 [BearSSL 0.6](https://www.bearssl.org/bearssl-0.6.tar.gz)（Copyright (c) 2016 Thomas Pornin，[MIT 许可全文](licenses/BearSSL-MIT.txt)）。源码包由使用者提供，`tools/build_airdrop.py` 校验后编译。`tools/build_tcp_test.py` 将原包的许可声明写入实验目录的 `BearSSL-LICENSE.txt`。默认 Quick Share 构建不链接 BearSSL。
+
 Keystone 和 Unicorn 通过 Python 依赖安装，各自保留其许可证。本仓库不分发这些依赖的二进制，也不包含第三方固件工具的 XOR 表或密钥工具实现。
 
 图形界面打包程序（`tools/build_gui_exe.py`）有 Windows、Linux 和 macOS 三个版本，都内置 Keystone 汇编器（GPLv2，`keystone-engine` 0.9.2，源码见 <https://github.com/keystone-engine/keystone>）、NumPy（BSD-3-Clause）、pywebview（BSD）、Python 和 PyInstaller 引导程序，不包含 Unicorn。各版本的界面后端不同：
