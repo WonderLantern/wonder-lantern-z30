@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """The fused strip pipeline (features/photo/pipeline.py), run on unicorn with the real par_for.

@@ -56,7 +56,7 @@
 
 - 常驻 EG 在 Setup → Firmware version 页的 C 版本号后面加 `+WL<加载器版本>`，如 `1.20+WL2.4`，无卡也显示（`features/card/firmware_banner.py`，钩子在 `0x104D0550`）。早期加载器在这一页显示的项目名和版权两行已去掉。
 - 项目名、版权和 GitHub 组织在扩展菜单状态页的前三行（`features/menu/framework.py` 的 `STATUS_ROWS`），随卡文件更新，不用重刷常驻 EG。
-- 常驻 tail 开头另有一段 ASCII（项目名、版权、MIT License），十六进制查看 EG 即可看到。
+- 常驻 tail 开头另有一段 ASCII（项目名、版权和历史 MIT 标记）。这段旧加载器字节参与常驻 ID 计算，为保持已有设备兼容而保留。当前仓库授权范围见 [LICENSE](../LICENSE) 与 [NOTICE](../NOTICE)。
 
 ## 常驻字体与常用字集
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """H.264 encoder parameter object -> register map (docs/h264-encoder-parameters.md): build the 4K 30p

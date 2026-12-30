@@ -1,11 +1,11 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-"""Pages of the Quick Share trial: which saved phone gets the photos, sending the newest one, how far
-it is, and the older trials. The photo itself is chosen in playback: Quick Share, the last row of the
-stock i menu there, sends the picture on the screen (install_playback_row). A trial runs in its own task, so the page does not update by itself: OK on Result shows how far it is."""
+"""Quick Share and optional AirDrop LAN or AWDL trials. Extensions sends the newest JPG, while
+the playback i menu sends the displayed photo. OK on Result refreshes the task status."""
 
 import struct
+from functools import partial
 from types import SimpleNamespace
 
 from ...assembly import assemble, constant as c, invoke as n
@@ -29,6 +29,16 @@ PAGE = ListPage(
         Row('Start BLE advert'),
         Row('Rename stock advert'),
     ],
+    slots=own_slots('shield'),
+    wide=True,
+)
+# The two persistent slots of the parent row double as the two playback labels.
+# A playback row cannot borrow the page's transient text slots.
+SHARING = ListPage(
+    'tcptst',
+    PAGE_INDEX,
+    'Quick Share',
+    [PAGE.rows[0], Row('Quick Share'), Row('AirDrop newest'), *PAGE.rows[2:5], Row('BLE advert'), Row('Rename advert')],
     slots=own_slots('shield'),
     wide=True,
 )
@@ -66,31 +76,40 @@ def prepare_phones(plan, f, resources, allocation_size):
     )
 
 
-def prepare(plan, f, resources, allocation_size):
+def prepare(plan, f, resources, allocation_size, *, page=PAGE):
     trial = plan.features['tcp_test']
-    sizes = PAGE.reserve(plan, f)
+    sizes = page.reserve(plan, f)
     # render writes this page's texts again; then the stock redraw request (as menu/ui.py's action).
     redraw = f'mov r0,r4;{n(f["render"])}{c("r0", 0x10453AC3)}movs r1,#3;movs r2,#7;{n(0x10453FAC)}'
     start = lambda name: dict(action=_call(plan, name) + redraw)
-    ok = resources.alloc('OK')
-    return PAGE.prepare(
+    rows = [
+        dict(value=c('r0', int(trial['state'], 16) + tcp_test.PHONE_TEXT), ascii=True, action=n(f['tcpph_open'])),
+        start('start_connect'),
+    ]
+    title, summary = '', 'OK'
+    native = trial.get('airdrop', {}).get('awdl', False)
+    if page is SHARING:
+        title = c('r0', resources.alloc('Quick Share / AirDrop'))
+        summary = 'AirDrop (AWDL)' if native else 'AirDrop (LAN)'
+        rows[1]['value'] = c('r0', resources.alloc('Newest JPG'))
+        hint = 'AWDL trial' if native else 'IP in AIRDROP.BIN'
+        rows.append(dict(value=c('r0', resources.alloc(hint)), **start('start_airdrop')))
+    rows.append(dict(value=c('r0', int(trial['status'], 16)), ascii=True, action=redraw))
+    rows.extend(start(command) for command in ('start', 'start_ap', 'start_ble'))
+    if native:
+        rows[-1]['value'] = c('r0', resources.alloc('AirDrop wake'))
+        rows.append(dict(text='Find AirDrop', **start('start_awdl_scan')))
+    else:
+        rows.append(start('start_name'))
+    return page.prepare(
         plan,
         f,
         resources,
         allocation_size,
         sizes=sizes,
-        summary=c('r0', ok),
-        rows={
-            0: dict(
-                value=c('r0', int(trial['state'], 16) + tcp_test.PHONE_TEXT), ascii=True, action=n(f['tcpph_open'])
-            ),
-            1: start('start_connect'),
-            2: dict(value=c('r0', int(trial['status'], 16)), ascii=True, action=redraw),
-            3: start('start'),
-            4: start('start_ap'),
-            5: start('start_ble'),
-            6: start('start_name'),
-        },
+        title=title,
+        summary=c('r0', resources.alloc(summary)),
+        rows=dict(enumerate(rows)),
     )
 
 
@@ -102,26 +121,14 @@ PLAYBACK_BACK, PLAYBACK_BACK_EVENT, PLAYBACK_OK = 0x1051DDA6, 0x24F, {0x256, 0x2
 TEXT_ROW, UTF16_ROW = 0x1200, 0x3000  # the row flags: a stock row's, with a text slot
 
 
-def install_playback_row(plan, f, page, menu):
-    """Append Quick Share to the playback i menu (menu/framework.py, native menus)."""
-    from ..menu import text as ui_text
-
-    im = plan.image
-    source = im.rom(im.words(PLAYBACK_MENU + 40, 1)[0])
-    header = im.words(source, 7)
-    if im.words(PLAYBACK_MENU, 1)[0] != 0x2D0003 or header[5] != 7 << 16 | PLAYBACK_ROWS:
-        raise ValueError('Unexpected stock playback i menu')
-    stock = im.read(header[3], PLAYBACK_ROWS * 28)
+def _playback_events(plan, table, command):
+    """Keep stock navigation in each copy and replace only the three OK handlers."""
     send = plan.alloc(bytes(48))
-    plan.put(
-        send,
-        assemble(
-            f'push {{r3,lr}};{_call(plan, "playback")}pop {{r3,lr}};{c("r12", PLAYBACK_BACK | 1)}bx r12;', send, 48
-        ),
-    )
-    words, table, seen = [], im.words(header[4], 1)[0], set()
+    code = f'push {{r3,lr}};{_call(plan, command)}pop {{r3,lr}};{c("r12", PLAYBACK_BACK | 1)}bx r12;'
+    plan.put(send, assemble(code, send, 48))
+    words, seen = [], set()
     for k in range(64):
-        event, handler, predicate, destination = im.words(table + 16 * k, 4)
+        event, handler, predicate, destination = plan.image.words(table + 16 * k, 4)
         if event in PLAYBACK_OK:
             handler, predicate = send | 1, 0
             seen.add(event)
@@ -132,28 +139,54 @@ def install_playback_row(plan, f, page, menu):
             break
     if words[-4] != 0x31E or seen != PLAYBACK_OK | {PLAYBACK_BACK_EVENT}:
         raise ValueError('Unexpected stock playback i menu events')
-    rows = [
-        plan.alloc(stock + struct.pack('<7I', page['root_slot'], 0xFFFF, 0xFFFF, 3, flags, 0xFFFF, menu['ids'][0]))
-        for flags in (TEXT_ROW, UTF16_ROW)
-    ]
+    return send | 1, struct.pack(f'<{len(words)}I', *words)
+
+
+def install_playback_row(plan, f, page, menu):
+    """Append send actions to the stock playback i menu without moving stock rows."""
+    from ..menu import text as ui_text
+
+    im = plan.image
+    source = im.rom(im.words(PLAYBACK_MENU + 40, 1)[0])
+    header = im.words(source, 7)
+    if im.words(PLAYBACK_MENU, 1)[0] != 0x2D0003 or header[5] != 7 << 16 | PLAYBACK_ROWS:
+        raise ValueError('Unexpected stock playback i menu')
+    stock = im.read(header[3], PLAYBACK_ROWS * 28)
+    actions = [('tcp_test_playback', 'playback', page['root_slot'])]
+    if 'airdrop' in plan.features['tcp_test']:
+        actions.append(('airdrop_playback', 'playback_airdrop', page['value_slot']))
+    table = im.words(header[4], 1)[0]
+    handlers = [_playback_events(plan, table, command) for _, command, _ in actions]
+    rows = []
+    for flags in (TEXT_ROW, UTF16_ROW):
+        extra = b''.join(
+            struct.pack('<7I', slot, 0xFFFF, 0xFFFF, 3, flags, 0xFFFF, ident)
+            for (_, _, slot), ident in zip(actions, menu['ids'], strict=True)
+        )
+        rows.append(plan.alloc(stock + extra))
     ui_text.configure_entry(plan, f, *rows, menu['select'])
-    events = plan.alloc(struct.pack(f'<{len(words)}I', *words))
-    dispatch = plan.alloc(im.read(header[4], PLAYBACK_ROWS * 4) + struct.pack('<I', events))
+    pointers = []
+    for index, (key, _, slot) in enumerate(actions):
+        send, data = handlers[index]
+        events = plan.alloc(data)
+        pointers.append(events)
+        plan.features[key] = dict(
+            page=hex(PLAYBACK_MENU),
+            row=PLAYBACK_ROWS + index,
+            control_id=menu['ids'][index],
+            label_slot=slot,
+            events=hex(events),
+            send=hex(send),
+            camera_verified=False,
+        )
+    dispatch = plan.alloc(im.read(header[4], PLAYBACK_ROWS * 4) + struct.pack(f'<{len(pointers)}I', *pointers))
     plan.edit(source + 12, struct.pack('<2I', rows[0], dispatch), 'Quick Share trial: playback i menu rows')
-    plan.edit(source + 20, struct.pack('<I', header[5] + 1), 'Quick Share trial: playback i menu row count')
-    plan.features['tcp_test_playback'] = dict(
-        page=hex(PLAYBACK_MENU),
-        row=PLAYBACK_ROWS,
-        control_id=menu['ids'][0],
-        label_slot=page['root_slot'],
-        events=hex(events),
-        send=hex(send | 1),
-        camera_verified=False,
-    )
+    plan.edit(source + 20, struct.pack('<I', header[5] + len(actions)), 'Quick Share trial: playback i menu row count')
 
 
 def finish(plan, f, extension, identifiers):
-    plan.features['tcp_test_control'] = dict(PAGE.finish(plan, f, extension, identifiers), camera_verified=False)
+    spec = extension['spec']
+    plan.features['tcp_test_control'] = dict(spec.finish(plan, f, extension, identifiers), camera_verified=False)
 
 
 def finish_phones(plan, f, extension, identifiers):
@@ -162,3 +195,6 @@ def finish_phones(plan, f, extension, identifiers):
 
 # What menu/framework.py register() takes.
 PHONES_PAGE = SimpleNamespace(PAGE_INDEX=PHONES_INDEX, PAGE=PHONES, prepare=prepare_phones, finish=finish_phones)
+SHARING_PAGE = SimpleNamespace(
+    PAGE_INDEX=PAGE_INDEX, PAGE=SHARING, prepare=partial(prepare, page=SHARING), finish=finish
+)

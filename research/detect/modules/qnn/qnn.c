@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* int8 inference engine for the camera's Cortex-A7, ARMv7 DSP instructions only (no NEON/VFP).
@@ -23,6 +23,12 @@ static void fill0(uint8_t *d, uint32_t n)
 
 static void copy(uint8_t *d, const uint8_t *s, uint32_t n)
 {
+#if defined(BIRD_HYBRID) && defined(__arm__)
+    /* The camera's convolution buffers are word aligned. */
+    for (; n >= 32; n -= 32)
+        __asm__ volatile("ldmia %0!, {r3-r10}\n\tstmia %1!, {r3-r10}"
+                         : "+&r"(s), "+&r"(d) :: "r3","r4","r5","r6","r7","r8","r9","r10","memory");
+#endif
     for (uint32_t i = 0; i < n; i += 4)
         *(word *)(d + i) = *(const word *)(s + i);
 }
@@ -74,15 +80,52 @@ static void conv3(const struct qnn_model *m, const struct qnn_op *o, uint8_t *ar
         }
 }
 
-static void dw3(const struct qnn_model *m, const struct qnn_op *o, uint8_t *arena)
+static void dw3(const struct qnn_model *m, const struct qnn_op *o, uint8_t *arena, const uint8_t *in)
 {
     uint8_t *buf = arena + m->scratch, *out = arena + o->out;
-    const uint32_t ps = pad(buf, arena + o->in, o, o->dil);
+    const uint32_t ps = pad(buf, in, o, o->dil);
     for (uint32_t y = 0; y < o->oh; y++)
         for (uint32_t x = 0; x < o->ow; x++, out += o->oc)
             qnn_dw4(buf + y * o->stride * ps + x * o->stride * o->ic, o->dil * o->ic, o->dil * ps,
                     AT(m, o->w, int16_t), AT(m, o->rq, struct qnn_rq), out, o->ic / 4);
 }
+
+#ifdef BIRD_HYBRID
+void qnn_input_dw3(const struct qnn_model *m, uint8_t *arena, const uint8_t *input)
+{
+    dw3(m, m->op, arena, input);
+}
+
+/* PW weights interleave two output channels. Score uses the first
+ * (0,2) and (1,3) lane pairs of each group of four input bytes. */
+void qnn_scores12(const struct qnn_model *m, uint8_t *arena, uint32_t index)
+{
+    const struct qnn_op *o = &m->op[index];
+    const word *p = (const word *)(arena+o->in);
+    const word *w = AT(m,o->w,word);
+    const struct qnn_rq *q = AT(m,o->rq,struct qnn_rq);
+    const int64_t bias = (int64_t)q->hi * 4294967296LL + q->lo;
+    uint8_t *out = arena+o->out;
+    uint32_t ic4 = o->ic/4;
+    unsigned count = (unsigned)o->oh*o->ow;
+    for (unsigned i=0; i<count; ++i, p+=ic4) {
+        int acc = 0;
+#ifdef __arm__
+#pragma GCC unroll 5
+#endif
+        for (unsigned k=0; k<5; ++k) {
+            acc = __smlad(__uxtb16(p[k]),w[4*k],acc);
+            acc = __smlad(__uxtb16(p[k]>>8),w[4*k+2],acc);
+        }
+        if (ic4 == 6) {
+            acc = __smlad(__uxtb16(p[5]),w[20],acc);
+            acc = __smlad(__uxtb16(p[5]>>8),w[22],acc);
+        }
+        int value = (int)(((int64_t)acc*q->m + bias) >> 34);
+        out[12*i] = value < 0 ? 0 : value > 255 ? 255 : (uint8_t)value;
+    }
+}
+#endif
 
 static void add(const struct qnn_op *o, uint8_t *arena)
 {
@@ -140,7 +183,7 @@ void qnn_run(const struct qnn_model *m, uint8_t *arena, uint32_t first, uint32_t
         if (o->type == QNN_CONV3)
             conv3(m, o, arena);
         else if (o->type == QNN_DW3)
-            dw3(m, o, arena);
+            dw3(m, o, arena, arena + o->in);
         else if (o->type == QNN_PW)
             pw(m, o, arena);
         else if (o->type == QNN_ADD)

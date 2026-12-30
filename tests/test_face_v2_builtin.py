@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Tests for unified built-in FaceNetV2 + EyeNet (face-v2) & BirdNet + BirdEyeNet (bird-v1)."""
@@ -9,6 +9,8 @@ import struct
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'Z_30_0120.bin'
@@ -36,6 +38,52 @@ except ImportError:  # pragma: no cover
 
 def _align(x, n=0x1000):
     return (x + n - 1) & ~(n - 1)
+
+
+class BirdIntervalTest(unittest.TestCase):
+    def test_hybrid_requires_isolated_flow_worker(self):
+        from z30_extensions.features.photo import face_v2
+
+        plan = SimpleNamespace(card=True)
+        for face, interval, model in ((True, 1, 'flow'), (False, 2, 'flow'), (False, 1, '1')):
+            with (
+                self.subTest(face=face, interval=interval, model=model),
+                patch.dict(os.environ, WL_BIRD_320=model),
+                self.assertRaisesRegex(ValueError, 'Hybrid tracking'),
+            ):
+                face_v2.add(plan, face=face, bird=True, bird_every=interval, bird_hybrid=True)
+
+    def test_bird_interval_controls_only_bird_submission(self):
+        from z30_extensions.features.photo import face_v2
+
+        for interval in (1, 2, 4):
+            with self.subTest(interval=interval):
+                plan = Mock(card=True, facev2_choice=1, birdv1_choice=1, address=0x20000000, features={})
+                plan.alloc.return_value = 0x20000000
+                with (
+                    patch.dict(os.environ, WL_BIRD_320='0'),
+                    patch.object(face_v2, '_read_blobs', side_effect=[[b'F'] * 4, [b'B'] * 2]),
+                    patch.object(face_v2, 'build_blob', return_value=b'code') as build,
+                    patch.object(face_v2, '_install_hooks', return_value={}),
+                    patch.object(face_v2, 'assemble', return_value=b''),
+                ):
+                    face_v2.add(plan, bird=True, bird_every=interval)
+                expected = () if interval == 4 else (f'-DBIRD_EVERY_DEFAULT={interval}',)
+                build.assert_called_once_with(*expected)
+                self.assertEqual(plan.features['bird_v1']['every_default'], interval)
+                self.assertEqual(plan.features['bird_v1']['sure_default'], 2)
+                self.assertEqual(plan.features['face_v2']['every_default'], 4)
+
+    def test_reject_invalid_or_unapplied_interval(self):
+        from z30_extensions.features.photo import face_v2
+
+        plan = SimpleNamespace(card=True)
+        for interval in (True, 0, -1, 1.0, '2', 3, 8):
+            with self.subTest(interval=interval), self.assertRaisesRegex(ValueError, 'bird_every'):
+                face_v2.add(plan, bird=True, bird_every=interval)
+        for args in ({'bird': False}, {'bird': True, 'blob': b'prebuilt'}):
+            with self.assertRaisesRegex(ValueError, 'compiling'):
+                face_v2.add(plan, **args, bird_every=2)
 
 
 def _write_real_z30_block(uc, block_addr, frame_addr, w_det, h_det, space_addr):

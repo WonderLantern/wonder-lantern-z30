@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn verification of FaceNetV2 (QNN2 3-head 12-ch) + EyeNet (eye_e16) in face_fuse."""

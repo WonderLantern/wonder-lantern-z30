@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 */
+/* Copyright (c) 2026 Wonder Lantern Z30 contributors */
+/* https://github.com/WonderLantern/wonder-lantern-z30 */
 /* 设计 token —— 设计文档 §5.3。三种主题状态：系统浅色 / 系统深色（未显式选择时）/ 显式深色。 */
 
 :root {

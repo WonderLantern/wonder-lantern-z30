@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 import errno
@@ -56,7 +56,7 @@ def archive(sha, files, top=None, comment=None):
 
 
 GOOD_FILES = {'src/z30_extensions/__init__.py': '', 'src/z30_extensions/gui.py': 'X = 1\n',
-              'docs/big.md': 'not extracted', 'LICENSE': 'MIT'}
+              'docs/big.md': 'not extracted', 'LICENSE': 'WLCL 2.0'}
 
 
 class FakeResp(io.BytesIO):
@@ -264,7 +264,9 @@ class RepoTests(unittest.TestCase):
         self.assertEqual(loaded['refs']['releases'][0]['name'], 'v0.10.0')
 
     def test_download_extracts_src_and_stamps_version(self):
-        zipped = archive(SHA_A, GOOD_FILES)
+        notices = {'NOTICE': 'Scope', 'licenses/Wonder-Lantern-Z30-MIT.txt': 'MIT',
+                   'THIRD_PARTY_NOTICES.md': 'Inventory'}
+        zipped = archive(SHA_A, {**GOOD_FILES, **notices})
         with patch.object(repo, '_open', return_value=FakeResp(zipped)):
             src, used = repo.download(SHA_A, 'v0.7.0', [('direct', '')])
         self.assertEqual(used, 'direct')
@@ -272,6 +274,8 @@ class RepoTests(unittest.TestCase):
         self.assertEqual((src / 'z30_extensions' / repo.VERSION_FILE).read_text().strip(), 'v0.7.0')
         self.assertFalse((src.parent / 'docs').exists())
         self.assertTrue((src.parent / 'LICENSE').is_file())
+        for name, contents in notices.items():
+            self.assertEqual((src.parent / name).read_text(encoding='utf-8'), contents)
         self.assertEqual([m['sha'] for m in repo.list_cached()], [SHA_A])
         self.assertEqual(repo.download(SHA_A, 'v0.7.0', [])[1], 'cache')
 

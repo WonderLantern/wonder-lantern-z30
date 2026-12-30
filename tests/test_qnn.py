@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """int8 engine (research/detect/modules/qnn): the SMLAD code in Unicorn must match the integer
@@ -72,6 +72,65 @@ class QnnTest(unittest.TestCase):
             tensors = qnn.fill(net, np.random.default_rng(ic).integers(0, 256, net['shape']), oc)
             blob, info = qnn.pack(net, tensors)
             self.check(net, blob, info, tensors)
+
+    def test_hybrid_direct_input_and_paired_requantization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, syms = qnn.build(tmp, 'hybrid')
+        rng = np.random.default_rng(72126)
+        for ic in (4, 12, 16, 20, 24, 32, 36, 40, 48, 64, 68, 80, 96, 100):
+            with self.subTest(ic=ic):
+                net = dict(
+                    name='hybrid', shape=(4, 6, ic), outputs=['head'],
+                    ops=[qnn.op(qnn.DW3, 'stem', ['input'], None, stride=2),
+                         qnn.op(qnn.PW, 'mix', ['stem'], 20),
+                         qnn.op(qnn.DW3, 'head', ['mix'], None, dil=2)],
+                )
+                pixels = rng.integers(0, 256, net['shape'])
+                tensors = qnn.fill(net, pixels, ic)
+                blob, info = qnn.pack(net, tensors)
+                emu = qnn.Emu(code, syms)
+                emu.u.mem_write(emu.MODEL, blob)
+                image = pixels.astype(np.uint8).tobytes()
+                emu.u.mem_write(emu.FRAME, image)
+                arena, = struct.unpack_from('<I', blob, 12)
+                emu.u.mem_write(emu.ARENA, b'\xA5' * (arena + 64))
+                for i, op in enumerate(net['ops']):
+                    if i == 0:
+                        emu.call('qnn_input_dw3', emu.MODEL, emu.ARENA, emu.FRAME)
+                    else:
+                        emu.call('qnn_run', emu.MODEL, emu.ARENA, i, i + 1)
+                    want = tensors[op['name']].astype(np.uint8).tobytes()
+                    pos = emu.ARENA + info['at'][op['name']]
+                    self.assertEqual(bytes(emu.u.mem_read(pos, len(want))), want, op['name'])
+                self.assertEqual(bytes(emu.u.mem_read(emu.FRAME, len(image))), image)
+                self.assertEqual(bytes(emu.u.mem_read(emu.ARENA + arena, 64)), b'\xA5' * 64)
+
+    def test_hybrid_score_only_matches_dense_without_touching_geometry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code, syms = qnn.build(tmp, 'hybrid')
+        rng = np.random.default_rng(229)
+        for ic, h, w in ((20, 28, 40), (24, 14, 20), (24, 7, 10)):
+            with self.subTest(ic=ic, h=h):
+                net = dict(name='scores', shape=(h, w, ic), outputs=['head'],
+                           ops=[qnn.op(qnn.PW, 'head', ['input'], 12),
+                                qnn.op(qnn.DW3, 'tail', ['head'], None)])
+                pixels = rng.integers(0, 256, net['shape'])
+                tensors = qnn.fill(net, pixels, ic)
+                blob, info = qnn.pack(net, tensors)
+                emu = qnn.Emu(code, syms)
+                emu.u.mem_write(emu.MODEL, blob)
+                arena, start = struct.unpack_from('<2I', blob, 12)
+                emu.u.mem_write(emu.ARENA, b'\xA5' * (arena + 64))
+                emu.u.mem_write(emu.ARENA + start, pixels.astype(np.uint8).tobytes())
+                pos = emu.ARENA + info['at']['head']
+                expected = bytearray(emu.u.mem_read(pos, h * w * 12))
+                dense = tensors['head'].astype(np.uint8).tobytes()
+                expected[::12] = dense[::12]
+                emu.call('qnn_scores12', emu.MODEL, emu.ARENA, 0)
+                self.assertEqual(emu.u.mem_read(pos, len(expected)), expected)
+                emu.call('qnn_run', emu.MODEL, emu.ARENA, 0, 1)
+                self.assertEqual(bytes(emu.u.mem_read(pos, len(dense))), dense)
+                self.assertEqual(bytes(emu.u.mem_read(emu.ARENA + arena, 64)), b'\xA5' * 64)
 
     def test_signed_adds_and_qnn2_three_outputs(self):
         rng = np.random.default_rng(7)

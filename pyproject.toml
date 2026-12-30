@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,7 @@ name = "wonder-lantern-z30"
 version = "0.1.0"
 description = "Experimental modular firmware host and extensions for Nikon Z30 C 1.20"
 requires-python = ">=3.10"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
 
 [project.scripts]
 wonder-lantern-z30 = "z30_extensions.cli:main"

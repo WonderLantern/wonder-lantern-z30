@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30
  * Rescore 40 stride-8 proposals at stride 4. Rerank four separated peaks
@@ -61,6 +61,10 @@ static const uint8_t *field_check(int cx, int cy, int *gate, int *pos)
 
 static void rank_refine(struct bird_out *o)
 {
+#ifdef BIRD_HYBRID
+    struct hybrid_state *hybrid = &B->hybrid;
+    hybrid->site[0].heat = hybrid->site[1].heat = hybrid->extra = 0;
+#endif
     for (unsigned i = 0; i < 8; ++i) RANK_TRACE(i, 0);
     if (o->n) {
         unsigned i = 0;
@@ -160,6 +164,20 @@ static void rank_refine(struct bird_out *o)
     qnn_run(m, B->eye_arena, 0, m->nops);
     h = B->eye_arena + m->out[0];
     int best = -1, at = 0, slot = 0;
+#ifdef BIRD_HYBRID
+    /* Keep the heat winner and at most one distinct runner-up. The
+     * projection and ranking outputs live in scratch reused by the crops. */
+    int merit = 352;
+    for (int i=0; i<4; ++i) {
+        int j = pick[i], score8 = heat[i][sub[j]];
+        int strength = 2*score8 + h[4*i];
+        if (i && strength <= merit) continue;
+        if (i) merit = strength;
+        hybrid->site[i != 0] = (struct bird_site){
+            x[j], y[j], score8, B->arena[B->model->out[0]+12*cell[j]]
+        };
+    }
+#endif
     for (int t = 0; t < 4; ++t) {
         int k = pick[t];
         int value = h[4*t] + 2*heat[t][sub[k]];

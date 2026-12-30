@@ -1,7 +1,6 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
 """Unified 5-tile preview UI for Cloud Color (0x56) and Photo LUT (0x52).
 
 Reuses the stock Nikon Z30 "Set Picture Control" 5-tile horizontal picker

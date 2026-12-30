@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """SD-card feature patches: a small resident firmware plus Z30/WL.PATCH.
@@ -60,7 +60,8 @@ META_STRUCT = struct.Struct('<4sHHHBB I 24s32s24s')   # 96 bytes (word aligned)
 REQUIRED = 1
 
 # Readable at the start of the resident tail (right after the stock image), so a
-# hex dump or strings of the flashed EG names the project and its licence.
+# hex dump identifies the original loader. Keep the historical MIT bytes:
+# changing them changes the resident ID. See LICENSE and NOTICE for current terms.
 BANNER = (f'Wonder Lantern Z30 - resident card loader v{card_loader.VERSION}\n'.encode('ascii') +
           b'Copyright (c) 2026 CaCl2 (GitHub: RealCaCl2)\n'
           b'MIT License\0')

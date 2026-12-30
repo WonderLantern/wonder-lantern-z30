@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 */
+/* Copyright (c) 2026 Wonder Lantern Z30 contributors */
+/* https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Gyroflow IMU metadata recorder and MOV/MP4 track embedder (included by
  * modules/gyro_evr/gyro_evr.c under EVR_PRODUCT). Shares the ICM-42605 backend,
  * FIFO drain, bias calibration and WL-GYROZ.CFG with the gyro e-VR stabilizer.

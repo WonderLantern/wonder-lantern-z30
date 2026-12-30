@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30
  * Sparse 80px context. Keep feature order in sync with wide_data.py. */
@@ -7,6 +7,10 @@
 /* Only called on uncertain small candidates. All reductions are integer. */
 static int32_t wide_scene(void)
 {
+#if defined(BIRD_HYBRID) && defined(BIRD_LAZY_HEADS)
+    /* This uncommon verifier uses statistics of every geometry channel. */
+    qnn_run(B->model,B->arena,34,37);
+#endif
     const uint8_t *p = B->arena + B->model->op[35].in;
     int16_t a[228];
     for (int c = 0; c < 24; ++c) {

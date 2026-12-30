@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30
  * Scalar equivalents for host replay. qnn.h, qnn.c and bird_fuse.c are
@@ -102,8 +102,12 @@ __declspec(dllexport) void replay(int n,const struct qnn_model *net,const struct
         memcpy(w+80,out.trace,16);
 #endif
         w[30]=out.n;
+#ifdef BIRD_P2
         memcpy(w+36,out.p2,16);
+#endif
         memcpy(w+40,out.det,32*out.n);
+#ifdef BIRD_RANK
         memcpy(w+72,out.rank,32);
+#endif
     }
 }

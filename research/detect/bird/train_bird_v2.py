@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Sequential L4 training, resumable per epoch and phase."""
@@ -129,7 +129,7 @@ def atomic(obj, path):
     os.replace(tmp, path)
 
 
-def train(model, ds, evaluate, folder, args, eye=False):
+def train(model, ds, evaluate, folder, args, eye=False, *, distill=None):
     folder.mkdir(exist_ok=True, parents=True)
     device = args.device
     batch = (128 if eye else 64) if not args.smoke else 4
@@ -196,9 +196,12 @@ def train(model, ds, evaluate, folder, args, eye=False):
                 x = camera_look(frames.to(device, non_blocking=True).float())
                 gt = gt.to(device, non_blocking=True)
                 opt.zero_grad(set_to_none=True)
+                inputs = nb.to_input_beye(x) if eye else nb.to_input_bird(x)
                 with torch.autocast('cuda', dtype=torch.bfloat16, enabled=device == 'cuda' and not quant):
-                    out = model(nb.to_input_beye(x) if eye else nb.to_input_bird(x))
-                if fine_tune:
+                    out = model(inputs)
+                if distill is not None:
+                    loss = distill(inputs, out, gt)
+                elif fine_tune:
                     loss = args.objective(out, gt)
                 else:
                     loss = losses.refinement(out.float(), gt, args.dual) if eye else losses.detection(out, gt)

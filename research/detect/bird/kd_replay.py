@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Host integer replay of B7M + real firmware C decoding and verification (MSVC x64)."""
@@ -27,9 +27,21 @@ TMP = OUT / 'host'
 dd.EXTRA.update(fresh=dense_extra.FRESH, holdout=rank_holdout.ROOT)
 
 
+def host_source():
+    """Share the same integer kernels, packing and decoder with compact student replay."""
+    q = HERE.parent / 'modules/qnn'
+    f = HERE.parent / 'modules/face_v2_builtin'
+    s = (q / 'qnn.c').read_text()
+    impl = s[s.index('#define AT') : s.index('static inline uint8_t mean4')].replace('__attribute__((may_alias))', '')
+    s = (f / 'bird_fuse.c').read_text()
+    impl += s[s.index('#define STRIDE') : s.index('static void b_prepare')]
+    impl += s[s.index('static inline uint8_t b_then_px') : s.index('static int b_known_idx')]
+    impl = impl.replace('static struct bird_state *B;', 'static __declspec(thread) struct bird_state *B;')
+    return (q / 'qnn.h').read_text() + '\n' + (HERE / 'kd_host.c').read_text().replace('// INSERT_IMPLEMENTATION', impl)
+
+
 def build(kd=False, guard=False, field=False, collect=False, wide=False, flow=False):
     TMP.mkdir(parents=True, exist_ok=True)
-    q = HERE.parent / 'modules/qnn'
     f = HERE.parent / 'modules/face_v2_builtin'
     export_body.header(HERE / 'runs_v2/body01', TMP / 'sparse_weights.h')
     export_p2.header(TMP / 'p2_weights.h')
@@ -42,12 +54,6 @@ def build(kd=False, guard=False, field=False, collect=False, wide=False, flow=Fa
     )
     for path in TMP.glob('*_weights.h'):
         path.write_text(path.read_text().replace('__attribute__((aligned(8)))', ''))
-    s = (q / 'qnn.c').read_text()
-    impl = s[s.index('#define AT') : s.index('static inline uint8_t mean4')].replace('__attribute__((may_alias))', '')
-    s = (f / 'bird_fuse.c').read_text()
-    impl += s[s.index('#define STRIDE') : s.index('static void b_prepare')]
-    impl += s[s.index('static inline uint8_t b_then_px') : s.index('static int b_known_idx')]
-    impl = impl.replace('static struct bird_state *B;', 'static __declspec(thread) struct bird_state *B;')
     flags = 'INJECT 320 TARGETED BODY PROTECT_LARGE ONE P2 RANK'.split()
     if collect:
         flags.append('COLLECT')
@@ -67,10 +73,7 @@ def build(kd=False, guard=False, field=False, collect=False, wide=False, flow=Fa
         flags.append('KD')
     if guard:
         flags.append('KD_GUARD')
-    source = (
-        (q / 'qnn.h').read_text() + '\n' + (HERE / 'kd_host.c').read_text().replace('// INSERT_IMPLEMENTATION', impl)
-    )
-    (TMP / 'host.c').write_text(source_flow + source, encoding='utf-8')
+    (TMP / 'host.c').write_text(source_flow + host_source(), encoding='utf-8')
     subprocess.run(
         [
             'cl.exe',

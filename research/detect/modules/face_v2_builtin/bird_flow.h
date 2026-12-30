@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30
  * All coordinates here are in the 320x224 detector crop. Only the worker writes
@@ -22,6 +22,7 @@ static uint32_t flow_af(const struct seen *f)
     return 0x80000000u | ((uint32_t)py << 16) | (uint32_t)px;
 }
 
+#ifndef BIRD_HYBRID
 static void flow_capture(const struct seen *f)
 {
     struct flow_state *q = &B->flow;
@@ -46,6 +47,7 @@ static void flow_capture(const struct seen *f)
     q->af = B->profile == 4u ? 0u : flow_af(f);
 #endif
 }
+#endif
 #endif
 
 static int flow_distance(int x, int y)

@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """AF frame colour: green in focus / red not in focus / white otherwise for the
 tracking box and the subject (person / animal) box, in AF-S, AF-C and AF-A alike; the
 plain auto-area AF-C frames turn green in focus. See docs/af-frame-colour.md.

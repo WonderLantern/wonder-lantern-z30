@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Level type (v98, 2026-12-04): Stock / Type A, the virtual horizon of the photo live view
 (docs/level-type-a-research.md). Saved in Z30/WL.CFG (tag LVL1); the focus-limit payload's
 fl_level draws Type A (photo/focus_lock.py's draw stub reads the row with level_get, never
