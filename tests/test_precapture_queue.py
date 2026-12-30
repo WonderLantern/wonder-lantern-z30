@@ -1063,6 +1063,46 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.writes[2:], [(0x57b, 0), (0x20a, 0)])
         self.assertEqual(self.settings, self.USER | {0x209: 1, 0x20a: 0})
 
+    def test_arm_audio_to_automatic_silent_single(self):
+        from research.precapture.arm_lab import ArmGate, NO_EDGE
+
+        self.automatic(k57b=1)
+        original = self.settings.copy()
+        self.start_burst()
+        gate = ArmGate(self, Q, self.get(Q + 8), 250)
+        quiet = struct.pack('<hh', 100, -100) * 480
+        bang = struct.pack('<hhhh', 0, -16000, 0, 16000) * 240
+        for t in range(250, 650, 10):
+            if t in (300, 390, 480, 570):
+                self.expose(t)
+            self.put(CLOCK, t + 10)
+            self.assertEqual(gate.feed(quiet, t, channels=2), NO_EDGE)
+        self.put(CLOCK, 660)
+        self.assertEqual(gate.feed(bang, 650, channels=2), OK)
+        self.assertEqual(self.cycle(660, HALF), BUSY)
+        self.expose(670)
+        self.assertEqual(gate.feed(bang, 660, channels=2), NO_EDGE)
+        self.finish_audio_single(original)
+
+    def test_arm_audio_rejects_old_blocks_and_loses_to_cancel(self):
+        from research.precapture.arm_lab import ArmGate, NO_EDGE, BAD_BLOCK
+
+        gate = ArmGate(self, Q, EPOCH, 0)
+        quiet = bytes(160)
+        loud = struct.pack('<hh', -32768, 32767) * 40
+        self.assertEqual(gate.feed(quiet[:158], 0), BAD_BLOCK)
+        for tick in range(0, 100, 10):
+            self.assertEqual(gate.feed(quiet, tick), NO_EDGE)
+        self.assertEqual(gate.feed(loud, 100, epoch=EPOCH - 1), NO_EDGE)
+        self.assertEqual(gate.feed(loud, 100, delay=9), NO_EDGE)
+        self.assertEqual(gate.feed(loud, 100, delay=31), NO_EDGE)
+        self.assertEqual(gate.feed(loud, 110), NO_EDGE)
+        for tick in range(120, 220, 10):
+            self.assertEqual(gate.feed(quiet, tick), NO_EDGE)
+        self.edge(220, 0)
+        self.assertEqual(gate.feed(loud, 220), BUSY)
+        self.assertEqual(gate.feed(loud, 230), NO_EDGE)
+
     def test_manual_press_beats_delayed_audio(self):
         from tools.audio_trigger_lab import demo_levels, replay
 
@@ -1094,6 +1134,9 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.call('edge', event.epoch, event.tick, 1), OK)
         self.assertEqual(self.cycle(660, HALF), BUSY)
         self.expose(670)
+        self.finish_audio_single(original)
+
+    def finish_audio_single(self, original):
         self.assertEqual(self.cycle(680, HALF), STOP)
         self.expose(750)
         self.assertIsNone(self.end_burst(800))

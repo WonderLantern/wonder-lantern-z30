@@ -25,7 +25,7 @@ python -m unittest tests.test_trigger_rule tests.test_audio_trigger
 python -m unittest -v tests.test_precapture_queue.QueueTests -k audio
 ```
 
-第一条只需标准库。第二条需要[开发环境](../CONTRIBUTING.md#开发环境)、本地 C 1.20 原厂固件及 LLVM（含 LLD、llvm-objcopy、llvm-nm）或 GNU Arm Embedded。确认输出中四项均执行，缺依赖时队列测试会跳过。
+第一条只需标准库。第二条需要[开发环境](../CONTRIBUTING.md#开发环境)、本地 C 1.20 原厂固件及 LLVM（含 LLD、llvm-objcopy、llvm-nm）或 GNU Arm Embedded。确认输出中各项均执行，缺依赖时队列测试会跳过。
 
 Python 计算触发时刻。测试把轮次和时刻交给 Unicorn 中的 `pc_edge`，由现有 ARM 队列决定保存和丢弃。300 ms 测试窗口中，400 ms 的触发应排除 99 ms，保留 100、390 ms 和随后的 430 ms。另测自动静音单拍的停止、设置恢复，以及手动全按、取消和上一轮数据的优先级。这里的帧和时钟均为模拟输入。
 
@@ -34,3 +34,11 @@ Python 计算触发时刻。测试把轮次和时刻交给 Unicorn 中的 `pc_ed
 [尼康说明书](https://onlinemanual.nikonimglib.com/z30/zh-cn/07-03.html)描述了视频模式的麦克风电平。当前 SDK 的 [相机服务](../sdk/include/wl_services.h) 未提供照片模式输入电平，快门声播放也不能证明有采集能力。尚未验证照片取景和半按连拍时的音频输入。
 
 实机第一步只观察电平，分别记录取景、半按和松开时的时间戳、采样间隔、缺块和延迟。先确认输入与预拍队列使用同一时钟、连续拍摄时仍更新，且不影响对焦和拍摄速度，再评估机内触发。收到事件后仍需检查当前轮次、半按状态和队列是否有效。
+
+## Fork 的 ARM 对照实验
+
+在开发分支运行 `python -m unittest -v tests.test_precapture_queue.QueueTests -k arm_audio`。需使用前述队列测试环境。实验把独立编译的 [C 代码](../research/precapture/audio_gate.c) 和模拟 PCM 放到同一台 Unicorn 虚拟机，命中时由 ARM 直接调用当前队列的 `pc_edge`。默认构建不链接这份代码。
+
+每次传入一块 10 ms、8–96 kHz、单声道或交错双声道的 16 位有符号 PCM。每一轮都要新建状态，串行传入这一轮的数据。累计平方和使用 64 位，直接比较平方后的阈值。旧轮次、过早或过晚到达的块不触发。即使保存请求输给手动取消，这一轮也不会重试。
+
+两项实验分别覆盖右声道突响触发自动静音单拍，以及无效输入、丢块和取消。仿真无法测量真实麦克风的延迟、机内调度开销或电量消耗。
