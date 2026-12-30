@@ -1084,6 +1084,37 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(gate.feed(bang, 660, channels=2), NO_EDGE)
         self.finish_audio_single(original)
 
+    def test_arm_audio_matches_integer_rms_reference(self):
+        from dataclasses import replace
+        from itertools import product
+        from random import Random
+        from research.precapture.arm_lab import ArmGate, NO_EDGE, STATE
+        from tools.audio_trigger_lab import block_level, DEFAULT_RULE
+        from tools.trigger_rule import OneShot
+
+        rng = Random(172)
+        rule = replace(DEFAULT_RULE, quiet_blocks=1)
+        gate = ArmGate(self, Q, EPOCH, 0, rule)
+        self.edge(250, 0)  # A matching ARM event must reach pc_edge and get BUSY, without saving a file.
+        levels = (0, 1, rule.low - 1, rule.low, rule.low + 1, rule.high - 1, rule.high, rule.high + 1, 16000, 32767)
+        for count, channels, level in product((80, 160, 320, 441, 480, 960), (1, 2), levels):
+            signals = {
+                'alternating': [level if i % 2 else -level for i in range(count)],
+                'noise': [rng.randint(-level, level) for _ in range(count)],
+                'negative rail': [-32768 if i % 2 else level for i in range(count)],
+                'dc': [level] * count,
+            }
+            for kind, values in signals.items():
+                with self.subTest(frames=count, channels=channels, level=level, kind=kind):
+                    samples = values if channels == 1 else [x for v in values for x in (0, v)]
+                    pcm = struct.pack(f'<{len(samples)}h', *samples)
+                    self.put(STATE, EPOCH, 0, 0, 0)
+                    reference = OneShot(rule, EPOCH, 0)
+                    for tick, block in [(0, bytes(len(pcm))), (10, pcm)]:
+                        event = reference.feed(EPOCH, tick, block_level(block, channels), now=tick + 10)
+                        result = gate.feed(block, tick, channels=channels)
+                        self.assertEqual(result, BUSY if event else NO_EDGE)
+
     def test_arm_audio_rejects_old_blocks_and_loses_to_cancel(self):
         from research.precapture.arm_lab import ArmGate, NO_EDGE, BAD_BLOCK
 
