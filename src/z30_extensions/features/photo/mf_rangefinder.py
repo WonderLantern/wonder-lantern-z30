@@ -156,3 +156,83 @@ def add(plan):
         camera_verified=False,
     )
     return read
+
+
+# A private reader per pre-capture owner. Ordinary readers and the AF task
+# keep version 1 semantics. The extra result never authorizes a release.
+WAIT = 6
+MAX_AGE_MS = 85
+MAX_PRECAPTURE_MS = 150
+
+
+def add_precapture(plan, *, max_gap_ms=MAX_AGE_MS):
+    """Return (read, recheck, reset) for one serialized pre-capture task.
+
+    Each entry has its own history. Only a new sequence can confirm a
+    candidate. A final read cannot extend the history or count as a vote.
+    """
+    if type(max_gap_ms) is not int or not MAX_AGE_MS <= max_gap_ms <= MAX_PRECAPTURE_MS:
+        raise ValueError('pre-capture interval must be 85..150 ms')
+    read = add(plan)
+    history = plan.alloc(bytes(16))  # seq, ms, xy, status
+
+    def function(code, size):
+        address = plan.alloc(bytes(size))
+        plan.put(address, assemble(code, address, size))
+        return address
+
+    reset = function(f'{c("r1", history)}movs r0,#0;str r0,[r1];bx lr;', 20)
+    # mf_read zeroes the grade and defocus on expiry, but preserves identity.
+    # Check the live cell and view again: a moved point can also return INVALID
+    # with the previous identity. Never turn an invalid sample into a vote.
+    body = function(
+        f"""
+        push {{r4-r6,lr}};mov r4,r0;mov r6,r1;{n(read)}{c('r5', history)}
+        cmp r0,#{BUSY};beq finish;
+        ldr r1,[r4,#{SEQ}];cmp r1,#0;beq invalid;
+        ldr r2,[r4,#{MS}];{c('r3', CLOCK)}ldr r3,[r3];subs r3,r3,r2;
+        cmp r0,#{INVALID};beq expired;
+        cmp r3,#{MAX_AGE_MS};bhi invalid;
+        cmp r0,#{WEAK};beq clear;
+        ldr r3,[r4,#{GRADE}];cmp r3,#1;bhi invalid;
+        cmp r6,#0;bne verify;
+        cmp r0,#{OUT};beq save;
+        ldr r3,[r5];cmp r3,#0;beq save;
+        ldr r12,[r4,#{XY}];ldr r6,[r5,#8];cmp r6,r12;bne invalid;
+        subs r1,r1,r3;ldr r3,[r5,#4];subs r2,r2,r3;
+        cmp r1,#0;beq duplicate;
+        cmp r1,#1;bne invalid;cmp r2,#{max_gap_ms};bhi invalid;
+        cmp r0,#{PENDING};bne save;
+        cmp r2,#{MAX_AGE_MS};bls save;
+        ldr r3,[r5,#12];cmp r3,#{PENDING};blo save;
+        movs r0,#{CONFIRMED};b save;
+        duplicate:cmp r2,#0;bne invalid;ldr r0,[r5,#12];b finish;
+        verify:ldr r3,[r5];cmp r1,r3;bne invalid;
+        ldr r3,[r5,#4];cmp r2,r3;bne invalid;
+        ldr r1,[r4,#{XY}];ldr r3,[r5,#8];cmp r1,r3;bne invalid;
+        cmp r0,#{PENDING};blo invalid;ldr r0,[r5,#12];b finish;
+        save:ldr r1,[r4,#{SEQ}];str r1,[r5];ldr r1,[r4,#{MS}];str r1,[r5,#4];
+        ldr r1,[r4,#{XY}];str r1,[r5,#8];str r0,[r5,#12];b finish;
+        expired:cmp r6,#0;bne invalid;
+        cmp r3,#{MAX_AGE_MS};bls invalid;cmp r3,#{max_gap_ms};bhi invalid;
+        ldr r3,[r5];cmp r1,r3;bne invalid;ldr r3,[r5,#4];cmp r2,r3;bne invalid;
+        ldr r1,[r4,#{XY}];ldr r2,[r5,#8];cmp r1,r2;bne invalid;
+        {c('r3', M + 0x7E)}ldrh r2,[r3];ldrh r3,[r3,#2];orr r2,r2,r3,lsl #16;cmp r1,r2;bne invalid;
+        {c('r1', 0xC237C7F9)}ldrb r1,[r1];cmp r1,#0;bne invalid;
+        {c('r1', 0xC2502438)}ldrh r1,[r1];cmp r1,#0;bne invalid;
+        {c('r1', 0xC18292AC)}ldrb r1,[r1];cmp r1,#0;bne invalid;
+        {c('r1', 0xC181F6FC)}ldrb r1,[r1];subs r1,#1;cmp r1,#1;bhi invalid;
+        {c('r1', 0xC2016904)}ldr r1,[r1];cmp r1,#0;bne invalid;
+        {c('r1', 0xC20168F8)}ldr r1,[r1];cmp r1,#0;bne invalid;
+        movs r0,#{WAIT};b finish;
+        invalid:movs r0,#{INVALID};movs r1,#0;str r1,[r4,#{DEFOCUS}];movs r1,#3;str r1,[r4,#{GRADE}];
+        clear:movs r1,#0;str r1,[r5];
+        finish:str r0,[r4,#{STATUS}];pop {{r4-r6,pc}};
+        """,
+        480,
+    )
+
+    def entry(final):
+        return function(f'movs r1,#{final};{c("r12", body | 1)}bx r12;', 16)
+
+    return entry(0), entry(1), reset
