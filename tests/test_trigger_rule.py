@@ -31,6 +31,7 @@ class RuleTests(unittest.TestCase):
         self.assertIsNone(self.feed(140, 31, epoch=6))
         self.assertIsNone(self.feed(140, 31, lag=26))
         self.assertIsNone(self.feed(140, 31, lag=-1))
+        self.assertIsNone(self.feed(140, 31, lag=9))
         self.assertIsNone(self.feed(110, 31))
         self.assertEqual(self.feed(140, 31), Trigger(7, 140))
 
@@ -55,7 +56,14 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(self.feed(4, 31), Trigger(7, 4))
 
     def test_reject_invalid_rules_and_epoch(self):
-        for args in [(-1, 2, 1, 1, 0), (1, 1, 2, 3, 4), (0, 1, 0, 1, 2), (0, 2, 1, 0, 2), (0, 1, 1, 1, -1)]:
+        for args in [
+            (-1, 2, 1, 1, 0),
+            (1, 1, 2, 3, 4),
+            (0, 1, 0, 1, 2),
+            (0, 2, 1, 0, 2),
+            (0, 1, 1, 1, -1),
+            (0, 1, 1, 10, 9),
+        ]:
             with self.assertRaises(ValueError):
                 LevelRule(*args)
         with self.assertRaises(ValueError):

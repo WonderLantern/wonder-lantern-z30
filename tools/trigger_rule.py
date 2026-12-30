@@ -20,7 +20,7 @@ class LevelRule:
     def __post_init__(self):
         if not 0 <= self.low < self.high:
             raise ValueError('require 0 <= low < high')
-        if self.quiet_blocks < 1 or not 0 < self.period_ms < HALF_RANGE or not 0 <= self.max_age_ms < HALF_RANGE:
+        if self.quiet_blocks < 1 or not 0 < self.period_ms <= self.max_age_ms < HALF_RANGE:
             raise ValueError('invalid timing')
 
 
@@ -54,7 +54,8 @@ class OneShot:
             raise ValueError('invalid sample')
         rule = self.rule
         elapsed = (tick - self.start) & MASK
-        if elapsed >= HALF_RANGE - 1 or (now - tick) & MASK > rule.max_age_ms:
+        age = (now - tick) & MASK
+        if elapsed >= HALF_RANGE - 1 or not rule.period_ms <= age <= rule.max_age_ms:
             return None
         if self._previous is not None:
             if elapsed <= self._previous:
