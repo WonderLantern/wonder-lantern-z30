@@ -1063,6 +1063,50 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.writes[2:], [(0x57b, 0), (0x20a, 0)])
         self.assertEqual(self.settings, self.USER | {0x209: 1, 0x20a: 0})
 
+    def test_manual_press_beats_delayed_audio(self):
+        from tools.audio_trigger_lab import demo_levels, replay
+
+        self.automatic(k57b=1)
+        self.start_burst()
+        event = replay(demo_levels(), epoch=self.get(Q + 8), start=250)
+        self.expose(570, 640)
+        self.key(655, FULL)
+        self.put(CLOCK, 660)
+        self.assertEqual(self.call('edge', event.epoch, event.tick, 1), BUSY)
+        self.assertEqual(self.cycle(670, FULL), STOP)
+        self.expose(720)
+        self.assertIsNone(self.end_burst(770))
+        for i, t in enumerate((570, 640, 720), 1):
+            self.file(16 * i, t)
+        self.drain_cycles()
+        self.assertEqual(sorted(self.saved), [16, 32])
+        self.assertEqual(self.rollback, [48])
+
+    def test_audio_edge_in_automatic_silent_single(self):
+        from tools.audio_trigger_lab import demo_levels, replay
+
+        self.automatic(k57b=1)
+        original = self.settings.copy()
+        self.start_burst()
+        event = replay(demo_levels(), epoch=self.get(Q + 8), start=250)
+        self.expose(300, 390, 480, 570)
+        self.put(CLOCK, 660)
+        self.assertEqual(self.call('edge', event.epoch, event.tick, 1), OK)
+        self.assertEqual(self.cycle(660, HALF), BUSY)
+        self.expose(670)
+        self.assertEqual(self.cycle(680, HALF), STOP)
+        self.expose(750)
+        self.assertIsNone(self.end_burst(800))
+        for i, t in enumerate((300, 390, 480, 570, 670, 750), 1):
+            self.file(16 * i, t)
+        end = self.drain_cycles()
+        self.cycle(end + 50, 0)
+        self.cycle(end + 1600, 0)
+        self.assertEqual(sorted(self.saved), [16, 32, 48, 64, 80])
+        self.assertEqual(self.rollback, [96])
+        self.assertEqual(len(self.bursts), 1)
+        self.assertEqual(self.settings, original)
+
     def test_silent_release_modes_keep_the_silent_shutter(self):
         # Continuous goes on while held; single keeps one frame after the press. No other shot.
         for single in (False, True):
@@ -1625,6 +1669,36 @@ class QueueTests(unittest.TestCase):
         self.seal(1)
         self.assertEqual(self.drain(),DONE)
         self.assertEqual(self.saved,{16:payload})
+
+    def test_audio_edge_keeps_only_the_window_and_native_post(self):
+        from tools.audio_trigger_lab import demo_levels, replay
+
+        self.frame(16, 99)
+        first = self.frame(32, 100)
+        last = self.frame(48, 390)
+        event = replay(demo_levels(), epoch=EPOCH)
+        self.assertEqual(self.call('edge', event.epoch, event.tick, 1), OK)
+        self.assertEqual(self.call('edge', EPOCH, 420, 1), BUSY)
+        post = self.frame(64, 430)
+        self.seal(4)
+        self.assertEqual(self.drain(), DONE)
+        self.assertEqual(self.saved, {32: first, 48: last, 64: post})
+        self.assertEqual(self.opens, [64, 32, 48])
+        self.assertEqual(self.rollback, [16])
+
+    def test_audio_cannot_override_cancel_or_cross_bursts(self):
+        from tools.audio_trigger_lab import demo_levels, replay
+
+        self.frame(16, 300)
+        old = replay(demo_levels(), epoch=EPOCH - 1)
+        self.assertEqual(self.call('edge', old.epoch, old.tick, 1), INVALID)
+        self.edge(395, 0)
+        event = replay(demo_levels(), epoch=EPOCH)
+        self.assertEqual(self.call('edge', event.epoch, event.tick, 1), BUSY)
+        self.seal(1)
+        self.assertEqual(self.drain(), DONE)
+        self.assertEqual(self.saved, {})
+        self.assertEqual(self.rollback, [16])
 
     def test_trigger_boundary_and_stock_post(self):
         pre = self.frame(16,100)
