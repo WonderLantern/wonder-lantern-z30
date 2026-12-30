@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors, https://github.com/WonderLantern/wonder-lantern-z30
-#include <stdint.h>
-
-struct queue;
-typedef uint32_t (*edge_fn)(struct queue *, uint32_t, uint32_t, uint32_t);
+#include "mic_stream.h"
 
 struct gate {
     uint32_t epoch, start, previous_plus_one, quiet;
@@ -17,13 +14,6 @@ struct block {
     uint32_t epoch, tick, received, frames, channels;
     const int16_t *pcm;
 };
-
-struct sink {
-    struct queue *queue;
-    edge_fn edge;
-};
-
-enum { NO_EDGE = 0xfffffffeu, BAD_BLOCK = 0xffffffffu };
 
 static uint64_t channel_power(const struct block *b, uint32_t channel) {
     int32_t sum = 0;

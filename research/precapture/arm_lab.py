@@ -12,6 +12,7 @@ import unittest
 from tools.audio_trigger_lab import DEFAULT_RULE
 from tools.precapture_queue_lab import toolchain
 from tools.trigger_rule import MASK
+from .impact import Settings
 
 TEXT = 0x30000000
 STATE, RULE, BLOCK, SINK, PCM = (TEXT + n for n in (0x1000, 0x1100, 0x1200, 0x1300, 0x2000))
@@ -20,7 +21,7 @@ BAD_BLOCK = 0xFFFFFFFF
 
 
 @lru_cache
-def compile_gate():
+def compile_lab(source, *symbols_needed):
     try:
         cc, objcopy, nm = toolchain()
     except FileNotFoundError as exc:
@@ -36,19 +37,26 @@ def compile_gate():
         '-Wextra',
         '-Werror',
         '-nostdlib',
-        f'-Wl,-Ttext={TEXT:#x},-e,audio_push',
+        f'-Wl,-Ttext={TEXT:#x},-e,{symbols_needed[0]}',
     ]
     with tempfile.TemporaryDirectory() as folder:
         elf = Path(folder) / 'gate.elf'
         binary = elf.with_suffix('.bin')
-        subprocess.run([*cc, *flags, Path(__file__).with_name('audio_gate.c'), '-o', elf], check=True)
+        subprocess.run([*cc, *flags, Path(__file__).with_name(source), '-o', elf], check=True)
         subprocess.run([objcopy, '-O', 'binary', '-j', '.text', elf, binary], check=True)
         symbols = subprocess.check_output([nm, '-n', elf], text=True).splitlines()
-        entry = next(int(s.split()[0], 16) for s in symbols if s.endswith(' T audio_push'))
+        entries = {
+            name: next(int(s.split()[0], 16) for s in symbols if s.endswith(f' T {name}')) for name in symbols_needed
+        }
         code = binary.read_bytes()
-        if not TEXT <= entry < TEXT + len(code) <= STATE:
+        if not all(TEXT <= entry < TEXT + len(code) <= STATE for entry in entries.values()):
             raise ValueError('invalid audio gate layout')
-        return code, entry
+        return code, entries
+
+
+def compile_gate():
+    code, entries = compile_lab('audio_gate.c', 'audio_push')
+    return code, entries['audio_push']
 
 
 class ArmGate:
@@ -71,3 +79,47 @@ class ArmGate:
             BLOCK, self.epoch if epoch is None else epoch, tick & MASK, (tick + delay) & MASK, frames, channels, PCM
         )
         return self.fx.call(self.entry, STATE, RULE, BLOCK, SINK)
+
+
+class ArmMic:
+    state = TEXT + 0x3000
+
+    def __init__(self, fixture, queue):
+        self.fx = fixture
+        code, self.entries = compile_lab('mic_stream.c', 'mic_begin', 'mic_push', 'mic_inhibit', 'mic_stop')
+        self.fx.u.mem_map(TEXT, 0x4000)
+        self.fx.u.mem_write(TEXT, code)
+        self.fx.put(SINK, queue, self.fx.f['pc_edge'] | 1)
+
+    def begin(self, fmt, epoch, start, settings=Settings()):
+        self.fmt, self.start = fmt, start
+        self.fx.put(
+            RULE,
+            epoch,
+            start,
+            fmt.frames,
+            fmt.channels,
+            settings.quiet,
+            settings.attack,
+            settings.settle,
+            settings.max_age,
+            settings.deadline,
+        )
+        return self.fx.call(self.entries['mic_begin'], self.state, RULE, SINK)
+
+    def feed(self, packet):
+        count, rem = divmod(len(packet.pcm), self.fmt.stride)
+        if rem or not 0 < count <= 1024 or not 0 <= packet.first <= MASK:
+            raise ValueError('invalid PCM packet')
+        index, offset = divmod(packet.first, self.fmt.frames)
+        self.fx.u.mem_write(PCM, packet.pcm)
+        self.fx.put(
+            BLOCK, packet.epoch, index, offset, count, self.fmt.channels, (self.start + packet.received_ms) & MASK, PCM
+        )
+        return self.fx.call(self.entries['mic_push'], self.state, BLOCK)
+
+    def inhibit(self, epoch, until_ms):
+        self.fx.call(self.entries['mic_inhibit'], self.state, epoch, (self.start + until_ms) & MASK)
+
+    def stop(self, epoch):
+        self.fx.call(self.entries['mic_stop'], self.state, epoch)
