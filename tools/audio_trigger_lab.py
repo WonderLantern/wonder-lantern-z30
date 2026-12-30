@@ -36,22 +36,32 @@ def block_level(pcm: bytes, channels: int) -> int:
     return peak
 
 
+def block_frames(rate: int, channels: int) -> int:
+    if channels not in (1, 2) or not 8000 <= rate <= 96000 or (rate * BLOCK_MS) % 1000:
+        raise ValueError('expected mono/stereo PCM16, 8–96 kHz, integral 10 ms blocks')
+    return rate * BLOCK_MS // 1000
+
+
+def pcm_blocks(audio):
+    if audio.getsampwidth() != 2:
+        raise ValueError('expected PCM16')
+    channels = audio.getnchannels()
+    frames = block_frames(audio.getframerate(), channels)
+    remaining = audio.getnframes()
+    while remaining:
+        size = min(frames, remaining)
+        pcm = audio.readframes(size)
+        if len(pcm) != size * channels * 2:
+            raise ValueError('truncated WAV data')
+        if size == frames:
+            yield pcm
+        remaining -= size
+
+
 def wav_levels(path: Path):
     with wave.open(str(path), 'rb') as audio:
-        channels = audio.getnchannels()
-        rate = audio.getframerate()
-        if channels not in (1, 2) or audio.getsampwidth() != 2 or not 8000 <= rate <= 96000 or (rate * BLOCK_MS) % 1000:
-            raise ValueError('expected mono/stereo PCM16, 8–96 kHz, integral 10 ms blocks')
-        frames = rate * BLOCK_MS // 1000
-        remaining = audio.getnframes()
-        while remaining:
-            size = min(frames, remaining)
-            pcm = audio.readframes(size)
-            if len(pcm) != size * channels * 2:
-                raise ValueError('truncated WAV data')
-            if size == frames:
-                yield block_level(pcm, channels)
-            remaining -= size
+        for pcm in pcm_blocks(audio):
+            yield block_level(pcm, audio.getnchannels())
 
 
 def demo_levels():
