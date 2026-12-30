@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Opt-in Z30 C1.20 single-JPEG timing, from SW0 full press through stock save return.

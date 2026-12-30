@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Read what Status > Export log leaves on a card: Z30/WL-DIAG.LOG and Z30/WL-EXC.LOG.
 
   python tools/read_diag_log.py E:/
@@ -48,6 +48,8 @@ EVENT = re.compile(
     r'\[(?P<time>\d+:\d\d:\d\d)\] (?P<event>[A-Z]+) C=(?P<card>[0-9A-F]{4}) B=(?P<battery_mv>\d+)mV'
     r' F=(?P<focal>[\d.]+) T=(?P<temperatures>[\d/]+) P=(?P<pool_mb>\d+)M U=(?P<ui>[\d/]+) E=(?P<errors>\d+)'
     r'(?: R=(?P<error_code>\d+) G=(?P<error_page>\d+))?(?: X=(?P<exception_bytes>\d+))?'
+    # Early experimental builds wrote H= alone, then used G= after H=.
+    r'(?: H=(?P<half_press>\d+(?:/\d+){6})(?: (?:HG|G)=(?P<half_gates>\d+(?:/\d+){7}))?)?'
 )
 NUMBERS = ('battery_mv', 'pool_mb', 'errors', 'error_code', 'error_page', 'exception_bytes')
 STOCK_CODE = range(0x10020000, 0x1207E03A)
@@ -160,6 +162,10 @@ def describe(sessions, exception, loader):
                 line += f'; last error {code} ({name}) on page {page} ({pages.get(page, "unknown page")})'
             if 'exception_bytes' in event:
                 line += f'; {event["exception_bytes"]} bytes of exception record exported'
+            if 'half_press' in event:
+                line += f'; half-press {event["half_press"]}'
+            if 'half_gates' in event:
+                line += f'; half-press gates {event["half_gates"]}'
             lines.append(line)
     if exception:
         lines.append(f'Stock exception record: {exception["kind"] or "unknown kind"}')

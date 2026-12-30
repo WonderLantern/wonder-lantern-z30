@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Compose stock-relative firmware features."""
@@ -11,14 +11,14 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm')
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm')
+                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
 # Opt-in builds, not part of full.
-EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover')
+EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'face-v2', 'bird-v1')
 # Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
 CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p')
 # Replaced in full by custom-disp (still available as standalone opt-in presets).
@@ -31,7 +31,7 @@ MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
 MENU_FEATURES = ('starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm')
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
 
 
 def resolve_presets(preset='full'):
@@ -118,6 +118,14 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         raise ValueError('The tracking-frame switch requires the module host')
     if dsp_hook and not module_host:
         raise ValueError('The coprocessor mailbox hook requires the module host')
+    if ('face-v2' in features or 'bird-v1' in features) and not card:
+        raise ValueError('face-v2 and bird-v1 are only available in card builds')
+    if ('face-v2' in features or 'bird-v1' in features) and dsp_hook:
+        raise ValueError('face-v2 / bird-v1 already install the coprocessor mailbox hooks')
+    if nlog_trial and 'tone-mode' not in selected:
+        features = [f for f in features if f != 'tone-mode']
+    if nlog_trial and 'tone-mode' in features:
+        raise ValueError('tone-mode and nlog_trial share the MIPU tone-bundle hooks: choose one')
     # both research hooks own the same page-0 record cell
     if dsp_hook and (face_hook or afsel_hook or anchor_hook):
         raise ValueError('The mailbox hook and the detection result hook share one cell')
@@ -244,7 +252,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
             aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
-            level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features, shield='subject-shield' in features, trkrec='track-recover' in features, jumpcf='af-jump-confirm' in features, tcptst=bool(tcp_test),
+            level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features, shield='subject-shield' in features, trkrec='track-recover' in features, jumpcf='af-jump-confirm' in features, facev2='face-v2' in features, birdv1='bird-v1' in features, tonemode='tone-mode' in features, modelook='mode-look-memory' in features, tcptst=bool(tcp_test),
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
@@ -269,8 +277,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'custom-disp' in features:
         from .features.liveview.custom_disp import add
         add(plan)
-    elif 'starlight' in features:
-        from .features.liveview.starlight import add_stock_graph_guard
+    elif 'starlight' in features or 'portrait-ui' in features:
+        from .features.liveview.custom_disp import add_stock_graph_guard
         add_stock_graph_guard(plan)
     if 'red-night' in features:
         from .features.liveview.red_night import add
@@ -294,6 +302,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add(plan)
     if 'bitrate-slowmo-uncap' in features:
         from .features.video.bitrate import add
+        add(plan)
+    if 'tone-mode' in features:
+        from .features.video.tone_mode import add
         add(plan)
     if 'photo-zebra' in features:
         from .features.photo.zebra import add
@@ -336,6 +347,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'date-stamp' in features:
         from .features.photo.date_stamp import add
         add(plan)
+    if 'mode-look-memory' in features:
+        # After Photo LUT / Cloud Color / Film grain / Soft focus: packs their state fields and previews.
+        from .features.photo import mode_look_memory
+        mode_look_memory.add(plan)
     if 'portrait-ui' in features:
         from .features.portrait.layout import add
         add(plan)
@@ -370,6 +385,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # After the framework, as the subject shield.
         from .features.photo.af_jump_confirm import add
         add(plan)
+    if 'face-v2' in features or 'bird-v1' in features:
+        from .features.photo.face_v2 import add
+        add(plan, face='face-v2' in features, bird='bird-v1' in features)
     if 'focus-lock' in features:
         from .features.photo.focus_lock import add
         # Card builds with the ready banner share 0x103BC4D0 via overlay_pre_image + overlay_draw_extras.
@@ -401,9 +419,14 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if imu_hook:
         from .features.modules.imu_hook import add
         add(plan)
-    if not card and getattr(plan, 'imu_extras', None) and 'imu_hook' not in plan.features:
-        # every-tick calls (net-priority, focus-lock's settings load) without gyro-evr,
-        # af-tracker or imu-embedding: the plain IMU stub with only them
+    if (getattr(plan, 'imu_extras', None) and 'imu_hook' not in plan.features
+            and (not card or 'shutter-sound' in features)):
+        # A sound-only card needs the same polling tick as full, where the
+        # tracker / gyro hook already runs the registered callbacks.
+        from .features.modules.imu_hook import add
+        add(plan)
+    if 'mode-look-memory' in features and 'imu_hook' not in plan.features:
+        # Card builds need the temperature/accelerometer task for the mode-dial tick too.
         from .features.modules.imu_hook import add
         add(plan)
     if face_hook:

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Local firmware build CLI; never connects to a camera or writes an SD card."""
@@ -11,7 +11,7 @@ from .build import build, PRESETS, resolve_presets
 from .container import extract_eg, CONTAINER_SHA256
 
 PRESET_LABELS = {
-    'full': '全部二十九项功能，包含预拍摄、实况照片、Open Gate（这三项只在卡加载版中）、星光视图、自定义 DISP（每页直方图、水平仪含 Type A、详细 / 简洁信息）、自定义画幅与原生黑边取景、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、双击 ISO 切换自动 ISO 及焦距显示',
+    'full': '全部三十项功能，包含预拍摄、实况照片、Open Gate、视频色调模式（SDR / HLG / N-Log）、星光视图、自定义 DISP（每页直方图、水平仪含 Type A、详细 / 简洁信息）、自定义画幅与原生黑边取景、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、双击 ISO 切换自动 ISO 及焦距显示',
     'liveview-dual': '直方图与水平仪同屏，新增全信息 DISP 页；已被 custom-disp 取代，不含在 full 中，不能与 custom-disp 同选',
     'custom-disp': '自定义 DISP：对焦与显示 → 自定义 DISP 里为 DISP 0–3 每页单独设置水平仪（关闭 / 原厂 / Type A）、直方图和详细 / 简洁信息，DISP 4 仍是关闭显示屏；关闭时与原厂完全相同，设置存在 Z30/WL.CFG；包含在 full 中，取代 liveview-dual 和 level-type-a',
     'starlight': '星光视图：照片取景把曝光延长到 1/15、1/8 或 1/4 秒，暗处看得更清楚；半按、拍摄、录像时恢复原厂，不影响照片；支持 Fn 切换，每次开机默认关闭；包含在 full 中',
@@ -20,11 +20,13 @@ PRESET_LABELS = {
     'open-gate': 'Open Gate：视频“画面尺寸/帧频”列表末尾增加 3:2 全画幅 4K（24p / 25p / 30p）三项；只在卡加载版中，包含在 full 中',
     'oversampled-1080p': '1080p 超采样：视频“画面尺寸/帧频”列表末尾增加 1080p HQ（24p / 25p / 30p）三项，由 4K 读出缩小得到，摩尔纹更少；需要同时选 open-gate；只在卡加载版中，包含在 full 中',
     'red-night': '星空红光模式：对焦与显示 → 星空红光模式，通过 LCD 硬件输出矩阵将整屏（取景、菜单、回放）切为纯红光（关闭 / 红光 / 暗红 / 极暗红），零 CPU 占用、不影响拍照/录像和 HDMI 输出，保护暗视觉；包含在 full 中',
-    'shutter-sound': '自定义电子快门声音',
+    'shutter-sound': '自定义电子快门声音，含半按合焦提示音（实验性，默认关闭）',
     'm900': 'M 档 900 秒曝光',
     'mtp-fast': 'MTP 属性列表加速',
     'video-rot': '视频自动方向；锁定开始录制时的方向',
     'bitrate-slowmo-uncap': '机内码率档位与记忆；放宽慢动作时长和文件限制',
+    'tone-mode': '视频色调模式（SDR / HLG / N-Log），同时出现在原厂视频拍摄菜单和扩展菜单 → 视频中；启用原厂 BT.2020 HLG 与 N-Log 曲线（默认 SDR，存于 Z30/WL.CFG）；目前为 8-bit 4:2:0 编码，重启后若非 SDR 需切换一次拍照→视频触发锁存',
+    'mode-look-memory': '按模式记忆风格：拧动模式转盘时按 P/S/A/M/U1/U2/U3 记忆并恢复照片 LUT（含强度）、云创色彩、胶片颗粒（含 NEF 写入）和柔焦设置（跳过 AUTO 档），位于扩展菜单 → 图像效果，默认关闭，存于 Z30/WL.CFG',
     'aspect-profiles': '自定义照片画幅，取景由相机原生裁切并显示原厂黑边（同原厂 1:1 / 16:9），保留原厂内部网格',
     'photo-zebra': '照片取景斑马纹；开关、样式和强度独立于视频加亮显示，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键开关',
     'wifi-5ghz': 'Wi-Fi 5 GHz 地区解锁；全部有效配置请求 US/-1，包含在 full 中',
@@ -40,7 +42,7 @@ PRESET_LABELS = {
     'battery-percent': '实验性：照片取景的电池图标显示精确电量百分比（20% 及以下变红）；常开，不含在 full 中',
     'photo-lut': '拍摄直出 3D LUT（DLTP v5 .YF4，机内展开为 64 MiB），在 JPEG 编码前套用并支持实时取景预览，支持 16 个卡槽（Z30/LUT/LUT01..16.YF4，自定义名称与 Fn+波轮切换）；包含在 full 中',
     'imenu-page2': '拍照 i 菜单多一页 12 格（共 24 格）；在 i 菜单或“自定义设定 f1”里第一行按上 / 第二行按下翻页，第 2 页在 f1 里照原厂方式自定义，存在 Z30/WL.CFG；原厂设置不写新值，拔卡后就是原厂的 12 格；包含在 full 中',
-    'date-stamp': '在 JPEG 上打胶片风格日期水印，可选五种格式、四种颜色和柔光晕，竖拍自动转向，默认关闭；包含在 full 中',
+    'date-stamp': '在 JPEG 上打胶片风格日期水印，可选六种格式（含 YYYY-MM-DD）、四种颜色和柔光晕，竖拍自动转向，默认关闭；包含在 full 中',
     'gyro-evr': '陀螺仪电子防抖与 Gyroflow 元数据：录像模式下开启电子减震即生效，修正偏航、俯仰、滚转，与镜头 VR 协同；自定义菜单可选标准/增强/原厂裁切/关闭，并独立开关 Gyroflow 数据（录完后把 200 Hz 陀螺仪、加速度计与逐帧焦距/曝光写入视频轨道，默认关闭）；包含在 full 中',
     '3d-tracking': '3D 跟踪：照片 AF-C + 自动区域 AF 下，起始框自动出现，半按跟踪框里的主体，松开后框回来；人物/动物模式下转为眼睛/人脸对焦，识别丢失时改用物体跟踪继续跟；物体跟丢后在原位置重新开始，被挡住时框不跳走；照片拍摄菜单里选关闭/开启，默认关闭；包含在 full 中',
     'af-tracker': 'AF-C 跟踪：照片模式自动区域 AF-C 半按时，跟踪器按画面记住相机最初对上的区域并带着对焦点和绿格跟着它走；无法跟踪的场景交还原厂 AF；丢了就让相机重选，原区域回来时自动跟回；拍摄菜单里只有 关闭 / 开启（框组固定 3x3，默认开启）；包含在 full 中',
@@ -48,6 +50,8 @@ PRESET_LABELS = {
     'subject-shield': '实验性：主体防遮挡：自动区域 AF 识别到人物或动物并半按时，如果树枝、手或背景占了主体框的一部分，优先用主体上仍可靠的相位点，不跟着跳走；扩展菜单 → 主体防遮挡 里开关，默认关闭；尚未上机验证，不含在 full 中',
     'track-recover': '实验性：跟踪找回：3D 跟踪、触摸跟踪或 AF-C 增强跟踪时，主体被挡住后跟踪框留在最后跟到的位置等它出来，不跳到别的东西上；扩展菜单 → 跟踪找回 里开关，默认关闭；不能与 net-priority 同选；尚未上机验证，不含在 full 中',
     'af-jump-confirm': '对焦跳动确认：AF-C 半按时，测距突然跳到远处，先等下一次测距一致才移动镜头，避免被一次错误测距带偏；原厂停下等待时，连续三次测距一致就提前跟上；扩展菜单 → 对焦跳动确认 里选 关闭 / 开启 / 对比（对比 = 每两次只处理一次，供记录比较），默认关闭；已上机验证（室内、自动区域）',
+    'face-v2': '实验性：内置 FaceNetV2（v2_9m + 二次复核）+ EyeNet（eye_e16）人脸/眼部增强，只在原厂漏检时补位、不覆盖原厂结果；扩展菜单 → 照片 → AI 人脸眼部 实时开关（默认开启，存于 Z30/WL.CFG）；every=4、每帧仅对主脸跑眼部精修；仅卡加载版',
+    'bird-v1': '实验性：内置 BirdNet（b7m）+ BirdEyeNet（be24）鸟类/鸟眼识别，独立对焦模式开关（照片拍摄菜单 / 扩展 → 对焦与显示 → AI 鸟类对焦：关闭 / 动物+鸟类 / 纯鸟类，存于 Z30/WL.CFG）；与 face-v2 共用内存与后台任务；仅卡加载版',
     'focus-lock': '对焦范围锁与距离显示：照片取景时转动对焦环显示 EXPEED 7 式距离标尺和 x.x m；菜单 对焦范围锁 里可以把当前距离设为这支镜头的近限 / 远限，AF 不会越过；每支镜头（按序列号）单独记在卡上 WL-FOCUS.CFG；不报告距离的第三方镜头不可用；包含在 full 中',
     'level-type-a': 'Type A 水平仪：对焦与显示 → 水平线类型 选 Type A 时，照片后屏的原厂水平仪换成 EXPEED 7（Z8）式样（贯穿屏幕的横滚线、随俯仰移动的短标，放平变绿）；默认原厂；需要 focus-lock；卡加载版不含；不含在 full 中（custom-disp 已按页提供 Type A），不能与 custom-disp 同选',
     'iso-double-click': '双击 ISO 切换自动 ISO：拍摄画面上快速按两下 ISO 按钮，照片模式切换"ISO 感光度自动控制"开 / 关，视频模式切换 M 档的自动 ISO；按住 ISO 转拨盘照旧；照片 → 连按ISO切换自动 可选开启 / 关闭（默认开启）；卡加载版不含；包含在 full 中',

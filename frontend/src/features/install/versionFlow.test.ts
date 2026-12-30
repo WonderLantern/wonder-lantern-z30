@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -83,7 +83,7 @@ describe('cmpVer / verLabel / isLatest', () => {
     expect(verLabel(null)).toBe('');
     expect(verLabel({ kind: 'builtin', name: '' })).toBe(`${t('builtin')} v0.7.0`);
     appStore.setState(s => ({ ...s, vers: versInfo({ builtin: { label: 'local', is_latest: false } }) }));
-    expect(verLabel({ kind: 'builtin', name: '' })).toBe(t('builtin'));
+    expect(verLabel({ kind: 'builtin', name: '' })).toBe(t('builtin_dev'));
     expect(verLabel({ kind: 'local' })).toBe(t('local_src'));
     expect(verLabel({ kind: 'branch', name: 'main', sha: 'abc1234def5678' })).toBe('main @ abc1234');
     expect(verLabel({ kind: 'commit', sha: 'abc1234def5678' })).toBe('abc1234');
@@ -253,6 +253,17 @@ describe('chooseVersion / pollVersion / landInitial', () => {
     expect(targetStore.getState().folders.lut).toBe('C:/o/lut');
     expect(targetStore.getState().srcState).toBe('ok');
     expect(calls).toEqual(['select_version', 'version_status', 'version_status', 'initial', 'check_source']);
+  });
+
+  test('切换固件后忽略上一版本迟到的半按声音位置和默认目录', async () => {
+    setBridgeForTesting(bridgeWith({
+      initial: () => ({ ...initialReply, half_sound_path: 'SHUTTER/HALF.WAV' }),
+    }));
+    const pending = landInitial();
+    appStore.setState(s => ({ ...s, vstat: { state: 'starting', sel: relSel } }));
+    await pending;
+    expect(appStore.getState().info).toBeNull();
+    expect(targetStore.getState().folders.sound).toBe('');
   });
 
   test('landInitial 保留先前的预设勾选', async () => {

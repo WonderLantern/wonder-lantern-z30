@@ -1,18 +1,21 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* Port of the old page's canned backend (page.html mockApi), hung on the
    BuilderBridge shape, plus scenario flags for tests: #mock+overflow widens
    builtin_luts past the visible grid, #mock+access answers the access-pending
    reply macOS sends before storage-card confirmation, #mock+sound makes the
-   shutter-sound example/save succeed, #mock+ran puts a camera WL.LOG record
+   shutter-sound example/save succeed and adds the half-press slot, #mock+ran puts a camera WL.LOG record
    on the card (install moment ③), #mock+done adds the patch on top (one-step
    patch-update state), #mock+badsrc fails the firmware check (download-entry
    screenshots), #mock+noloader keeps the card always reading as loader-less
    (moment-② continue is refused), #mock+np3fill pre-fills cloud slots B01/B02,
    #mock+np3files makes the file picker offer three canned .NP3 files,
    #mock+sndfill pre-fills three shutter-sound slots, #mock+samples bundles
-   one sample photo (a flat blue picture) for the colour preview. */
+   one sample photo (a flat blue picture) for the colour preview. The card's
+   photo-LUT slot table is mutable: +ran / +done (and a successful loader
+   build) put LUT01「Film」on the card and delete_lut_slot drops a slot, so
+   the photo-LUT delete flow is drivable in the browser preview and e2e. */
 import type { BuilderBridge } from '../bridge/api';
 import type { ApiReply, CardInfo, Settings, VersionSel, VersionStatus } from '../bridge/types';
 
@@ -98,11 +101,21 @@ export function createMockApi(): BuilderBridge {
   const presets = ['full', 'liveview-dual', 'shutter-sound', 'm900', 'video-rot', 'aspect-profiles', 'photo-zebra', 'date-stamp', 'film-grain', 'photo-lut', 'gyro-evr'];
   const titles = { zh: { full: '全部功能', 'liveview-dual': '直方图＋水平仪', 'shutter-sound': '自定义快门声', m900: 'M 档 900 秒', 'video-rot': '视频自动方向', 'aspect-profiles': '多画幅', 'photo-zebra': '照片斑马纹', 'date-stamp': '日期水印', 'film-grain': '胶片颗粒', 'photo-lut': '照片 LUT', 'gyro-evr': '陀螺仪防抖' }, en: { full: 'Everything' } };
   const drives = [{ path: 'E:\\', name: 'E: (NIKON Z 30)', has_dcim: true, has_z30: true, has_loader_info: false, has_patch: false }];
-  let settings: Settings = { mirror: 'auto', custom_prefix: '', advanced: false, language: 'auto', theme: 'auto' };
+  let settings: Settings = { mirror: 'auto', custom_prefix: '', advanced: false, language: 'auto', theme: 'auto', confirm_delete: true };
   // Card state machine for the three install moments: fresh (moment ①) by
   // default, WL-LOADER.JSON after a successful loader build (moment ②), and a
   // camera WL.LOG record with the +ran flag (moment ③).
   let loaderWritten = false;
+  // Photo-LUT card state: the on-card LUT slot table the page reads through
+  // inspect_card's lut_slots and mutates through delete_lut_slot and
+  // move_lut_slot (sparse — only occupied slots are listed; the page only
+  // consumes slot/exists/title). +ran/+done pre-fill LUT01 (the canned camera
+  // WL.LOG content), a successful loader build pre-fills it too,
+  // delete_lut_slot drops a slot, move_lut_slot swaps/moves entries.
+  let lutSlots: { slot: number; exists: boolean; title: string }[] = [];
+  if (sc.ran || sc.done) {
+    lutSlots = [{ slot: 1, exists: true, title: 'Film' }];
+  }
   // Cloud-color card state: the 16-slot NP3 table the page reads through
   // inspect_np3_slots and mutates through convert/delete (+np3fill pre-fills
   // B01/B02 so the "on card" state is visible without a write).
@@ -118,12 +131,12 @@ export function createMockApi(): BuilderBridge {
   }
   const np3SlotsReply = (): { slot: number; rel: string; exists: boolean; bytes: number; title: string; valid: boolean; isp_only: boolean }[] =>
     np3Slots.map(s => ({ ...s }));
-  // Shutter-sound card state: the five slots the page reads through
+  // Shutter-sound card state: the slots the page reads through
   // inspect_sound_slots and mutates through save_sound (+sndfill pre-fills
   // the root shutter sound and slots 1/4 so the "on card" state is visible
   // without a write).
   const emptySoundSlots = (): { slot: string; exists: boolean; duration_ms?: number }[] =>
-    ['root', '1', '2', '3', '4'].map(slot => ({ slot, exists: false }));
+    ['root', '1', '2', '3', '4', ...(sc.sound ? ['half'] : [])].map(slot => ({ slot, exists: false }));
   let soundSlots = emptySoundSlots();
   if (sc.sndfill) {
     soundSlots = soundSlots.map(s => {
@@ -135,7 +148,7 @@ export function createMockApi(): BuilderBridge {
   }
   const soundSlotsReply = (): { slot: string; exists: boolean; duration_ms?: number }[] =>
     soundSlots.map(s => ({ ...s }));
-  const soundRel = (slot: string): string => (slot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${slot}.WAV`);
+  const soundRel = (slot: string): string => (slot === 'root' ? 'SHUTTER.WAV' : `SHUTTER/${slot.toUpperCase()}.WAV`);
   const cardInfo = (): CardInfo => {
     // +noloader：无论加载器是否已生成，卡上始终读不到加载记录（时刻②点「继续」被拦下）。
     if (sc.noloader) {
@@ -143,13 +156,13 @@ export function createMockApi(): BuilderBridge {
     }
     // +done：相机已更新（WL.LOG）且卡上已有补丁 —— patch-update 一步直达态。
     if (sc.done) {
-      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL.LOG', last_load_status: 1, last_load_status_text: 'loaded', has_patch: true, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] };
+      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL.LOG', last_load_status: 1, last_load_status_text: 'loaded', has_patch: true, lut_slots: lutSlots.map(s => ({ ...s })) };
     }
     if (sc.ran) {
-      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL.LOG', last_load_status: 1, last_load_status_text: 'loaded', has_patch: false, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] };
+      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL.LOG', last_load_status: 1, last_load_status_text: 'loaded', has_patch: false, lut_slots: lutSlots.map(s => ({ ...s })) };
     }
     if (loaderWritten) {
-      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL-LOADER.JSON', last_load_status: null, last_load_status_text: null, has_patch: true, lut_slots: [{ slot: 1, exists: true, title: 'Film' }] };
+      return { ok: true, status: 'match', card_version: '2.2', expected_version: '2.2', source: 'WL-LOADER.JSON', last_load_status: null, last_load_status_text: null, has_patch: true, lut_slots: lutSlots.map(s => ({ ...s })) };
     }
     return { ok: true, status: 'missing', source: 'none', last_load_status: null, last_load_status_text: null, has_patch: false, lut_slots: [] };
   };
@@ -172,12 +185,17 @@ export function createMockApi(): BuilderBridge {
   let status: VersionStatus = { state: 'idle' };
   const accessReply = (detail: string): ApiReply => ({ ok: false, status: 'access', key: 'card_access', detail, lut_slots: [], np3_slots: [] });
   const backend: Record<string, (...args: unknown[]) => ApiReply> = {
-    initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, builtin_np3: builtinNp3, mods: [] }),
+    initial: () => ({ presets, full: presets.slice(1), titles, labels: { zh: { full: '包含全部稳定功能' }, en: {} }, source: 'C:/WL/Z_30_0120.bin', drives, outputs: { patch: 'C:/WL/output/card', loader: 'C:/WL/output/card', lut: 'C:/WL/output/lut', sound: 'C:/WL/output/sound', np3: 'C:/WL/output/np3' }, builtin_luts: builtinLuts, builtin_np3: builtinNp3, mods: [],
+      ...(sc.sound ? { half_sound_path: soundRel('half') } : {}),
+    }),
     check_source: () => (sc.badsrc ? 'bad' : 'ok'),
     list_drives: () => drives,
     inspect_card: f => (sc.access ? accessReply(String(f)) : f === 'E:\\' ? cardInfo() : { ok: false, status: 'missing', source: 'none', lut_slots: [] }),
     build: m => {
-      if (m === 'loader') loaderWritten = true;
+      if (m === 'loader') {
+        loaderWritten = true;
+        lutSlots = [{ slot: 1, exists: true, title: 'Film' }];
+      }
       return { ok: true, folder: 'E:\\', files: [m === 'loader' ? 'E:\\EG209020.BIN' : 'E:\\Z30\\WL.PATCH'], resident_id: '0xf9eb127c', patch_bytes: 409864 };
     },
     example_sound: () => (sc.sound ? { ok: true, name: '示例 1.wav', data_b64: exampleWavB64() } : { ok: false }),
@@ -226,6 +244,35 @@ export function createMockApi(): BuilderBridge {
         np3Slots = np3Slots.map(s => (s.slot === slot ? { ...s, exists: false, bytes: 0, title: '', valid: false } : s));
       }
       return { ok: true, np3_slots: np3SlotsReply() };
+    },
+    delete_lut_slot: (...args) => {
+      const slot = Number(args[1]);
+      lutSlots = lutSlots.filter(s => s.slot !== slot);
+      return { ok: true, lut_slots: lutSlots.map(s => ({ ...s })) };
+    },
+    move_lut_slot: (...args) => {
+      const src = Number(args[1]);
+      const dst = Number(args[2]);
+      const a = lutSlots.find(s => s.slot === src);
+      const b = lutSlots.find(s => s.slot === dst);
+      if (a) {
+        lutSlots = [...lutSlots.filter(s => s !== a && s !== b), { ...a, slot: dst }, ...(b ? [{ ...b, slot: src }] : [])];
+      }
+      return { ok: true, swapped: !!b, lut_slots: lutSlots.map(s => ({ ...s })) };
+    },
+    move_cloud_np3_slot: (...args) => {
+      const src = Number(args[1]);
+      const dst = Number(args[2]);
+      const a = np3Slots.find(s => s.slot === src);
+      const b = np3Slots.find(s => s.slot === dst);
+      if (a) {
+        np3Slots = np3Slots.map(s => (s.slot === dst ? { ...a, slot: dst }
+          : s.slot === src && b ? { ...b, slot: src }
+            : s.slot === src ? { ...s, exists: false, bytes: 0, title: '', valid: false } : s));
+      }
+      // NP3 表是 16 条满表（空槽也有记录），互换与否要看 exists——真机回复
+      // swapped = 目标槽有文件才真（gui._move_slot），移到空槽是 false。
+      return { ok: true, swapped: !!(b && b.exists), np3_slots: np3SlotsReply() };
     },
   };
   return {

@@ -7,7 +7,7 @@
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=d9822b&filter=v*&sort=semver&label=firmware" alt="Latest firmware version"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WonderLantern/wonder-lantern-z30/ci.yml?style=for-the-badge&labelColor=0b3f46&branch=main&label=CI" alt="CI"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=177a7c" alt="Stars"></a>
-  <a href="NOTICE"><img src="https://img.shields.io/badge/license-MIT%20and%20others-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: MIT and others, see NOTICE"></a>
+  <a href="NOTICE"><img src="https://img.shields.io/badge/license-WLCL%202.0-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: WLCL 2.0, see NOTICE for exceptions"></a>
 </p>
 
 # Wonder Lantern Z30
@@ -30,7 +30,7 @@ You flash the loader firmware **once**. After that, every feature lives in `Z30/
 | Video | [Open Gate 3:2](docs/open-gate-32-readout.md), [oversampled 1080p](docs/oversampled-1080p.md), [higher bitrates and longer slow motion](docs/bitrate-slowmo-uncap.md), [gyro stabilization](docs/gyro-evr.md), [Gyroflow metadata](docs/imu-embedding.md), [orientation metadata](docs/video-rotation.md) |
 | Focus | [3D tracking](docs/3d-tracking.md), [Enhanced AF-C](docs/af-tracker.md), [focus limit and distance scale](docs/lens-focus-lock.md), [AF frame colours](docs/af-frame-colour.md), [AF jump confirm](docs/af-jump-confirm.md) |
 | Live view and controls | [Custom DISP and scopes](docs/custom-disp.md), [photo zebra](docs/photo-zebra.md), [portrait UI](docs/portrait-ui.md), [Starlight view](docs/starlight.md), red night mode, [focal length display](docs/focal-length.md), [ISO double press](docs/iso-double-click.md), two-page `i` menu |
-| Sound and connection | [Custom shutter sound](docs/shutter-sound-tutorial.md), 5 GHz Wi-Fi, faster MTP |
+| Sound and connection | [Custom shutter sound](docs/shutter-sound-tutorial.md) with an optional half-press focus cue (experimental, off by default), 5 GHz Wi-Fi, faster MTP |
 
 What each feature does, its limits, where it is in the menus and how far it is verified: **[Features and usage](docs/features.en.md)**.
 
@@ -61,6 +61,7 @@ Screenshots, system security prompts and common problems are in the **[GUI packa
 | Install and change features | [GUI packaging tutorial](docs/gui-tutorial.en.md) · [Command line](docs/command-line.en.md) · [Offline build guide](PATCH_GUIDE.md) (Chinese) |
 | Use the features | [Features and usage](docs/features.en.md) · [Photo LUT](docs/lut-tutorial.md), [Cloud Color](docs/cloud-color.md), [Shutter sound](docs/shutter-sound-tutorial.md) (Chinese) |
 | Solve a problem | [Support](SUPPORT.md) · [Diagnostic log](docs/diagnostic-log.md), [Load log codes](docs/card-loader.md) (Chinese) |
+| Developer tools | [Z30 USB debugging and agent guide: menu control, screenshots, shooting and downloads (Chinese)](docs/usb-remote-debug.md) |
 | Contribute | [Contributor guide](CONTRIBUTING.en.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) |
 | See how it works | [SD card loading](docs/card-loader.md) · [Build process](docs/build.md) · [Verification](docs/verification.md) · [Menu framework](docs/menu-framework.md) (Chinese) · [z30-sapp](https://github.com/WonderLantern/z30-sapp) (boot region and recovery path) |
 
@@ -76,7 +77,11 @@ Thanks to everyone who has [contributed code](https://github.com/WonderLantern/w
 
 ## License
 
-Original code and documents are mostly [MIT](LICENSE). The menu framework, photo LUT and effects, aspect ratios, focus, sound and other files use the [Wonder Lantern Community License](licenses/Wonder-Lantern.txt), which **forbids paid distribution**; the white-box engine of Cloud Color is for **non-commercial use only**. The SPDX tag at the top of each file decides; see [NOTICE](NOTICE) for the scope and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the lists and third-party sources. None of these licenses grants rights to Nikon firmware, resources or trademarks.
+[Wonder Lantern Community License 2.0](LICENSE) applies project-wide to original content we have authority to license, including code, tools, tests, documentation and original assets. **Distribute for free and preserve notices.** Public modifications require matching source or editable files. Prominently identify and link upstream in public fork descriptions, downloads and promotions. Distinguish inherited features, improvements and additions.
+
+> **Example for forks** — Based on [Wonder Lantern Z30](https://github.com/WonderLantern/wonder-lantern-z30). This is not an official Wonder Lantern release.
+
+Prior grants continue. Third-party material and contributions without authorization for the change keep their own terms. The Cloud Color white-box engine remains non-commercial only. See [NOTICE](NOTICE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Star history
 

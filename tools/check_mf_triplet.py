@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 AND MIT
+# Earlier MIT contributions retain their terms (licenses/Wonder-Lantern-Z30-MIT.txt).
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Replay built MF Thumb decisions through the project's C hold/stop logic on Windows."""
@@ -14,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from tests.test_mf_trap import Trap, card, trap
 
 
-def compile_model():
+def write_model():
     source = (ROOT / 'research/precapture/jpeg_queue.c').read_text(encoding='utf8')
 
     def part(a, b):
@@ -42,17 +43,20 @@ static u32 NOW, stops;
 #define FW(a,t,...) stub_##a
 #define CAP 0
 #define BYTE(a) 2
-#define WORD(a) ((a)==4?0x80000000u:1u)
+#define WORD(a) ((a)==4?0x80000000u:(a)==SW2_STATE?0u:1u)
 #define fault(q,v) (v)
 #define owns_capture(cb) 1
 #define seal(q,e,n,t) OK
 #define pc_edge(q,e,t,f) ((q)->edge=CANCEL)
 #define stub_0x101e389c() 0
 #define stub_0x1020ab86(p) (++stops)
+#define SW2_STATE 8
+#define stub_0x10065334(p) ((void)0)
+#define physical_edge(q,e,t) ((q)->edge=CANCEL)
 #define stub_0x1021994a(p) return -1
 """
         + part('static int hold(', 'static u32 intercept(')
-        + part('u32 pc_poll(', 'static int rollback(')
+        + part('static void stop_burst(', 'static int rollback(')
         + """
 #define EXPORT __declspec(dllexport)
 EXPORT u32 offset(u32 i) {
@@ -82,6 +86,11 @@ EXPORT u32 replay(u32 *ticks,u32 n,u32 edge,u32 disable) {
     folder = ROOT / 'build/mf-queue-check'
     folder.mkdir(parents=True, exist_ok=True)
     (folder / 'check.c').write_text(code, encoding='utf8')
+    return folder
+
+
+def compile_model():
+    folder = write_model()
     cl = shutil.which('cl') or next(
         Path('C:/Program Files/Microsoft Visual Studio').glob('*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe')
     )
@@ -90,6 +99,10 @@ EXPORT u32 replay(u32 *ticks,u32 n,u32 edge,u32 disable) {
         cwd=folder,
         check=True,
     )
+    return load_model(folder)
+
+
+def load_model(folder):
     dll = ctypes.CDLL(str(folder / 'check.dll'))
     assert [dll.offset(i) for i in range(4)] == [trap.SINGLE, trap.MECHANICAL, trap.LIMIT, trap.TICKS]
     return dll
@@ -103,6 +116,15 @@ def run():
         return model.replay((ctypes.c_uint * len(times))(*times), len(times), edge, disabled)
 
     checked = 0
+    # Z30 JPEG D1 and NEF D2: replay the actual poll decision through hold().
+    for period in (86, 100, 110, 111, 138, 150):
+        t, green = case.slow_burst(card.LINK_BASE, period, 3 if period <= 110 else 1)
+        ticks = [green - 10 + period * i for i in range(-2, 4)]
+        case.exposures(t, ticks[:3])
+        assert t.edge == ticks[2] + 1
+        assert replay(ticks[:3], t.edge) < 65536
+        assert replay(ticks, t.edge) == 65536 + (7 << 1)
+        checked += 1
     for period in (90, 110, 138, 170):
         for lag in (1, period // 3, period // 2, period - 1):
             t, green = case.buffered(card.LINK_BASE)

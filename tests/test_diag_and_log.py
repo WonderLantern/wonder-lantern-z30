@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn ARM execution tests for the extended Status / Diagnostics page and Write-Ahead logger."""
@@ -95,7 +95,6 @@ class DiagAndLogTests(unittest.TestCase):
                    lambda uc, a, s, d: fx.ret(pool_mb if u.reg_read(UC_ARM_REG_R0) == 0 else 0),
                    begin=diag.IMAGE_POOL_AVAIL, end=diag.IMAGE_POOL_AVAIL)
         fx.state = fx.call(fx.f['ensure'])
-        fx.alloc += 0x20000     # a later allocation must not hand out the menu state again
         return fx
 
     def status_page_ptr(self, fx):
@@ -197,6 +196,49 @@ class DiagAndLogTests(unittest.TestCase):
         fx.u.hook_add(UC_HOOK_CODE, lambda uc, a, s, d: fx.ret(0), begin=put, end=put)
         self.export(fx)
         self.assertEqual(fx.word(self.status['diag_offset'] + diag.DIAG_LAST_STATUS), 2)
+
+    def test_half_sound_counts_only_on_explicit_snapshot_after_a_press(self):
+        from z30_extensions.features.menu import diag
+        from z30_extensions.features.sound import half_press as hp
+        fx = self.fixture()
+        block = fx.call(self.fn['half_alloc'], (fx.state,))
+        self.assertTrue(block)
+        for event, counts, suffix in (
+            (diag.TAG_SNAP, [0] * 7, ' E=0'),
+            (diag.TAG_TICK, [1] * 7, ' E=0'),
+            (diag.TAG_SNAP, [9, 8, 7, 6, 3, 5, 4], ' E=0 H=9/8/7/6/3/5/4 HG=1/2/3/4/5/6/7/8'),
+        ):
+            fx.u.mem_write(block + hp.COUNTERS.start, struct.pack('<7H', *counts))
+            gates = range(1, 9) if counts[0] else [0] * 8
+            fx.u.mem_write(block + hp.GATES.start, struct.pack('<8H', *gates))
+            self.assertEqual(fx.call(self.fn['diag_log_write'], (event,)), 1)
+            line = fx.files[diag.DIAG_LOG_PRIMARY].decode('ascii').splitlines()[-1]
+            self.assertTrue(line.endswith(suffix), line)
+            self.assertFalse(fx.opened)
+        fx.u.mem_write(block + hp.COUNTERS.start, bytes(14))
+        fx.u.mem_write(block + hp.GATES.start, struct.pack('<8H', 0, 0, 0, 0, 0, 1, 1, 0))
+        self.assertEqual(fx.call(self.fn['diag_log_write'], (diag.TAG_SNAP,)), 1)
+        self.assertTrue(fx.files[diag.DIAG_LOG_PRIMARY].endswith(b' H=0/0/0/0/0/0/0 HG=0/0/0/0/0/1/1/0\r\n'))
+
+    def test_longest_half_sound_snapshot_keeps_error_and_exception_fields(self):
+        from z30_extensions.features.menu import diag
+        from z30_extensions.features.sound import half_press as hp
+        fx = self.fixture()
+        block = fx.call(self.fn['half_alloc'], (fx.state,))
+        fx.u.mem_write(block + hp.COUNTERS.start, b'\xff' * (hp.GATES.stop - hp.COUNTERS.start))
+        for addr in (diag.MS_CLOCK, diag.BATTERY_MV, diag.FOCAL_TENTHS):
+            fx.u.mem_write(addr, b'\xff' * 4)
+        for addr in (diag.TEMP_SZ, diag.TEMP_MAIN, diag.TEMP_WIFI):
+            fx.u.mem_write(addr, b'\xff' * 2)
+        for addr in (diag.VIEW_KIND, diag.UI_PHASE, diag.DRAW_TARGET):
+            fx.u.mem_write(addr, b'\xff')
+        for offset in (diag.DIAG_ERR_COUNT, diag.DIAG_ERR_CODE, diag.DIAG_ERR_PAGE, diag.DIAG_EXC_LEN):
+            fx.u.mem_write(fx.state + self.status['diag_offset'] + offset, b'\xff' * 4)
+        self.assertEqual(fx.call(self.fn['diag_log_write'], (diag.TAG_SNAP,)), 1)
+        suffix = (' E=4294967295 R=4294967295 G=4294967295 X=4294967295 H='
+                  + '/'.join(['65535'] * 7) + ' HG=' + '/'.join(['65535'] * 8) + '\r\n')
+        self.assertTrue(fx.files[diag.DIAG_LOG_PRIMARY].decode('ascii').endswith(suffix))
+        self.assertFalse(fx.opened)
 
     def test_auto_log_toggle_persists_boots_ticks_and_flushes_errors(self):
         from z30_extensions.features.menu import diag

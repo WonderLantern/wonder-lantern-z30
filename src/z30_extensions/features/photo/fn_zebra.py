@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Experimental: "Highlight display" as a Fn1 / Fn2 function in the stock custom controls.
 
 Research: docs/quick-access-research.md.
@@ -128,6 +128,8 @@ SCREEN_SEARCH = 0x103D38CA  # bl 0x1051A17C (table, count, screen, default)
 NEW_SCREEN = 6
 STEPS = 0x1074E728         # 6-byte rows (control id, up step, down step); Fn2 at +0xFC
 STEP_LITERALS = (0x103DB1D4, 0x103DB5EC)
+STEP_DOWN1 = (0x103DB1EC, bytes.fromhex('fe4a002302eb8101fd4a02eb4000'))
+STEP_DOWN1_RESUME = 0x103DB1FA
 ROW_COUNTS = (0x103DB14E, 0x103DB1C8, 0x103DB254, 0x103DB2D2,   # Fn1 / Fn2 up, down searches
               0x103D37FE, 0x103D380E)                            # move to a row: info search
 NAMES = 0x1074CBD8         # (function code, name text, icon), 47 rows
@@ -145,7 +147,7 @@ SIZES_HOOK = dict(fn_shadow=160, fn_plut_shadow=160, fn_key_shadow=96, fn_take=1
                   fn_tail1=144, fn_tail2=144, fn_icon=144, fn_name=112, fn_name_set=128,
                   fn_post=96, fn_press1=64, fn_press2=64, fn_screen1=48, fn_screen2=48,
                   fn_dial_try=576, fn_dial_filter=112, fn_dial_map=128,
-                  fn_lut_mode=96, fn_bind_scan=96)
+                  fn_lut_mode=96, fn_bind_scan=96, fn_step_down1=48)
 
 
 def free_ids(plan, count):
@@ -175,6 +177,8 @@ def check_stock(im):
             raise ValueError('Unexpected stock Fn row info table')
     if any(im.words(a, 1)[0] != STEPS for a in STEP_LITERALS) or any(im.words(a, 1)[0] != NAMES for a in NAME_LITERALS):
         raise ValueError('Unexpected stock Fn step or name table')
+    if im.read(STEP_DOWN1[0], len(STEP_DOWN1[1])) != STEP_DOWN1[1]:
+        raise ValueError('Unexpected stock Fn1 down-key step lookup')
     if any(im.read(a, 2) != bytes.fromhex('2a21') for a in ROW_COUNTS) or any(im.read(a, 2) != v for a, v in NAME_COUNTS):
         raise ValueError('Unexpected stock Fn row counts')
     for site, stock in (OVERVIEW_ICON, OVERVIEW_NAME, OVERVIEW_NAME_SET, POST):
@@ -553,6 +557,8 @@ def add(plan):
         plan.edit(source + 20, struct.pack('<I', (header[5] & 0xFFFF0000) | total_rows),
                   f"Fn{b['button']} list: row count", struct.pack('<I', header[5]))
         copy = plan.alloc(bytes(info))
+        if bi == 0:
+            fn1_info_copy = copy
         for literal in b['info_literals']:
             plan.edit(literal, struct.pack('<I', copy), f"Fn{b['button']} list: row info", struct.pack('<I', b['info']))
         plan.edit(im.rom(b['info_array']), struct.pack('<I', copy), f"Fn{b['button']} list: row info by kind",
@@ -581,6 +587,14 @@ def add(plan):
             step_copies.append(plan.alloc(bytes(STOCK_ROWS * 6) + bytes(part)))
     for literal, copy in zip(STEP_LITERALS, step_copies):
         plan.edit(literal, struct.pack('<I', copy), 'Fn lists: up/down steps', struct.pack('<I', STEPS))
+    step_down1_code = (
+        f"{c('r2', fn1_info_copy)}movs r3,#0;add.w r1,r2,r1,lsl #2;"
+        f"{c('r2', step_copies[0])}add.w r0,r2,r0,lsl #1;"
+        f"ldr.w pc,={STEP_DOWN1_RESUME | 1};"
+    )
+    plan.put(f['fn_step_down1'], assemble(step_down1_code, f['fn_step_down1'], sizes['fn_step_down1']))
+    plan.edit(STEP_DOWN1[0], jump(STEP_DOWN1[0], f['fn_step_down1'], len(STEP_DOWN1[1])),
+              'Fn1 list: down-key step table', STEP_DOWN1[1])
     for site in ROW_COUNTS:
         plan.edit(site, bytes([total_rows, 0x21]), f'Fn lists: {total_rows} rows in the row searches', bytes.fromhex('2a21'))
     # Overview: the stock name/icon table plus our shadow pseudo codes.

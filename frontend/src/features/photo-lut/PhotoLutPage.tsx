@@ -1,11 +1,12 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 照片 LUT 页（按最初原型重构：布局 = lut-layout-v2，槽位区 = slot-assignment 的
    2×8 槽位架；目检五轮起改队列绑定模型）：上排两卡等高——左卡 = 选 LUT（头行：
    标题 + 内置/.cube 切换 + 搜索；缩略图滚动区；脚注），右卡 = 效果预览
    （LutPreviewCard）；下方独立写入卡 = 写入到 + 目标行 + 槽位架（黄格点击取消、
-   拖拽移动、自动补位勾选 + 整理按钮）+ 写入进度与结果。页面由 App 常驻隐藏挂载
+   拖拽移动、自动补位勾选 + 整理按钮）+ 写入进度与结果；卡上已有格右下角 × = 删除
+   （先弹确认）。页面由 App 常驻隐藏挂载
    （hidden 切换可见），状态在切页后保留 —— 与旧页全局变量跨页存活一致。
    缩略图与预览数据来自 useLutPreview（preview_lut 批量取网格）。
    队列模型：待写入滤镜各自绑定槽位（全局第一个空闲槽分配，涵盖补洞与尾部追加）；
@@ -27,14 +28,19 @@ import { useStoreValue } from '../../state/store';
 import { useAppValue } from '../../state/appStore';
 import { t, tl, useLang } from '../../i18n/i18n';
 import { AccessCallout } from '../../shared/AccessCallout';
+import { SegRow } from '../../shared/SegRow';
+import { SPLIT_MIN, splitMaxNow, useSplitDrag } from '../../shared/useSplitDrag';
 import { TargetCard } from '../../shared/TargetCard';
+import { DeleteSlotConfirm } from './DeleteSlotConfirm';
 import { LutPreviewCard } from './LutPreviewCard';
 import { LutSlotRack } from './LutSlotRack';
 import { LutThumbGrid } from './LutThumbGrid';
 import { LutZoomModal } from './LutZoomModal';
 import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from './slotAssign';
-import { foldSlots, lutCameraName, lutName, pad2 } from './lutState';
+import { cardSigOf, foldSlots, lutCameraName, lutName, pad2, writtenSlotsByTitle } from './lutState';
 import { gridKey, thumbPixels, useLutPreview, type LutPreviewFocus } from './useLutPreview';
+import { useSlotDelete } from './useSlotDelete';
+import { useSlotMove } from './useSlotMove';
 import type { PixSrc } from '../preview/pv';
 
 /** .cube 检查回复里用到的字段（inspect_cube）。 */
@@ -49,6 +55,10 @@ interface LutResult {
   folder: string;
   written: string[];
   errors: string[];
+  /** 用户点了停止：本次收尾是「已停止」而非自然完成。 */
+  stopped: boolean;
+  /** 本轮队列总数（含未写入的），停止文案的「剩余 {m} 个」用。 */
+  total: number;
 }
 
 /** 旧 targetPath()：构建页当前目标，access 授权后需要联动重查。 */
@@ -70,6 +80,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const vstat = useAppValue(s => s.vstat);
   const tgt = useStoreValue(targetStore, s => s);
   const page = useTargetPage('lut');
+  const split = useSplitDrag();
 
   const [mode, setMode] = useState<'builtin' | 'cube'>('builtin');
   const [queue, setQueue] = useState<QueuedLut[]>([]);
@@ -92,8 +103,13 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const [advOpen, setAdvOpen] = useState(false);
   const checkTicket = useRef(0);
   const cancelRef = useRef(false);
+  /** 停止已受理：按钮立即变「停止中…」并禁用（点停 → 当前写完 → 收尾复位）。 */
+  const [stopReq, setStopReq] = useState(false);
   /** 手动选卡刚发起的检查（folder@drivesEpoch）：随后一次同签名 effect 不重复触发。 */
   const manualCheckRef = useRef('');
+  /** 写入代次：写入开始 +1，删除回复按发起时的代次守卫——写入期间到达的删除
+      回复（旧快照）不得覆盖写入刚刷新的槽位表。 */
+  const writeSeq = useRef(0);
 
   /** 卡上已占用槽位集合：分配/压实/拖拽的公共输入。 */
   const cardSlots = useMemo(() => new Set(slotsInfo.filter(s => s.exists).map(s => s.slot)), [slotsInfo]);
@@ -155,7 +171,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   // 不动队列，刚勾选不会被误清；切页补查返回相同内容也不清。渲染期间调整
   // 模式（官方对「prop/state 变化时重置 state」的推荐写法，避免 effect 内
   // 同步 setState）。
-  const cardSig = slotsInfo.map(s => `${s.slot}:${s.exists ? s.title ?? '' : ''}`).join('|');
+  const cardSig = cardSigOf(slotsInfo);
   const [seenEnv, setSeenEnv] = useState({ out: page.out, sig: cardSig });
   // busy 门：写入循环自身对成功回复 setSlotsInfo(rec.lut_slots)（后端 convert
   // 两处都带），busy 期间签名必然变化——不清，否则多选批量第一项一成功就把
@@ -165,6 +181,47 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     setSeenEnv({ out: page.out, sig: cardSig });
     setQueue([]);
   }
+
+  /** 16 槽全量表（卡上没列的槽补 exists:false）：只依赖 slotsInfo——定义在两个
+      槽位 hook 之前，它们都要用（useSlotMove 排前面，见下）。 */
+  const slotItems: LutSlot[] = Array.from({ length: 16 }, (_v, k) => {
+    const s = slotsInfo.find(x => x.slot === k + 1);
+    return { slot: k + 1, exists: !!s?.exists, title: s?.title };
+  });
+
+  /** 后端回执统一落槽位表（删除与移动两个 hook 共用 onSlots）：同步刷新
+      seenEnv——这次占用变化来自回执本身，不是环境变化，不能触发队列清空。 */
+  const applySlots = (slots: LutSlot[]): void => {
+    setSlotsInfo(slots);
+    setSeenEnv({ out: page.out, sig: cardSigOf(slots) });
+    setResult(null);
+  };
+
+  /** 卡上槽位移动（两页共用 hook）：拖卡上已有格 = 互换 / 移到空槽，乐观提交
+      （换好的表先上屏）+ 回执守卫，说明见 useSlotMove.ts 文件头。排在
+      useSlotDelete 之前：删除 hook 的 onStart 要拿 move.clearNote。 */
+  const move = useSlotMove({
+    method: 'move_lut_slot', slotsKey: 'lut_slots', slots: slotItems,
+    folder: outputPath(tgt.folders.lut), busy, canMove: has('move_lut_slot'),
+    checkTicket, writeSeq, onSlots: applySlots, onAccess: setAccess,
+  });
+
+  /** 卡上槽位删除（两页共用 hook）：× 点击先弹确认（确认开关 = 设置里的
+      confirm_delete），回复守卫（票号 / 写入代次 / 目录）与页面的槽位检查同款，
+      说明见 useSlotDelete.ts 文件头。busy 加上 move.moving：移动在途时 × 不响应
+      （requestDelete 本来就按 busy 门控）；onStart 清掉移动回执——状态行移动与
+      删除共用一行（下方 slotNote）。 */
+  const del = useSlotDelete({
+    method: 'delete_lut_slot', slotsKey: 'lut_slots',
+    folder: outputPath(tgt.folders.lut), sig: cardSig, busy: busy || move.moving, canDelete: has('delete_lut_slot'),
+    checkTicket, writeSeq,
+    onSlots: applySlots,
+    onStart: move.clearNote,
+    onAccess: setAccess,
+  });
+
+  /** 槽位回执状态行：移动与删除共用这一行，只渲染一条。 */
+  const slotNote = move.note ?? del.note;
 
   const pickCube = async (): Promise<void> => {
     const p = await bridge.choose_cube();
@@ -260,6 +317,17 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     [queue],
   );
 
+  /** 预设 → 已写入槽位列表（列表「已写入」徽标）：卡上槽位 title 与预设相机名
+      精确等值（与 cardThumbOf 同一匹配先例），槽位刷新时实时重算。 */
+  const writtenMap = useMemo(() => writtenSlotsByTitle(slotItems), [slotItems]);
+  const writtenOf = useCallback(
+    (id: string) => {
+      const p = builtinLuts.find(x => x.id === id);
+      return (p && writtenMap.get(p.title)) ?? [];
+    },
+    [builtinLuts, writtenMap],
+  );
+
   /** 放大弹窗的上一个/下一个：在全部可预览项中循环。useCallback 让弹窗的
       document 监听依赖 onMove 引用变化而不是每次渲染重挂。 */
   const zoomMove = useCallback(
@@ -278,12 +346,9 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     ? (cubeInfo && cubeSlot !== -1 ? [{ id: 'cube', slot: cubeSlot, inert: true }] : [])
     : queue;
   const count = writeQueue.length;
-  const goDisabled = busy || !!access || !count || !page.out;
+  // 移动在途时写入不能开始（守卫同款进 runLut）：槽位表正被移动改写。
+  const goDisabled = busy || move.moving || !!access || !count || !page.out;
   const local = !tgt.drives.some(d => d.path === page.out);
-  const slotItems: LutSlot[] = Array.from({ length: 16 }, (_v, k) => {
-    const s = slotsInfo.find(x => x.slot === k + 1);
-    return { slot: k + 1, exists: !!s?.exists, title: s?.title };
-  });
   const usedSlots = slotItems.filter(s => s.exists).length;
   /** 队列成员显示名（进度行、结果回落）：界面语言的预设名或 cube 卷名。 */
   const nameOf = useCallback((id: string): string => {
@@ -318,9 +383,13 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
   const runLut = async (): Promise<void> => {
     const items = [...writeQueue].sort((a, b) => a.slot - b.slot);
     const folder = outputPath(targetStore.getState().folders.lut);
-    if (busy || access || !items.length || !folder) return;
+    if (busy || move.moving || access || !items.length || !folder) return;
     setBusy(true);
     cancelRef.current = false;
+    setStopReq(false);
+    writeSeq.current += 1;
+    del.clearNote();
+    move.clearNote();
     setResult(null);
     const precise = !!info?.lut_precise && preciseOn;
     const multi = items.length > 1;
@@ -353,37 +422,28 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
     }
     setBusy(false);
     setProg(null);
-    setResult({ folder, written, errors });
+    setStopReq(false);
+    setResult({ folder, written, errors, stopped: cancelRef.current, total: items.length });
     // 写入完成 = 队列使命结束：清空待写队列（再写重新选）
     if (written.length > 0) setQueue([]);
   };
 
   return (
     <div className="lut-page">
-    <div className="lut-cols">
+    <div className="lut-cols" style={split.style}>
     <div className="panel lut-pick">
       <div className="lut-ch">
         <b>{t('lut_pick_head')}</b>
-        <div className="seg-row" role="tablist" aria-label={t('tab_lut')}>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'builtin'}
-            className={mode === 'builtin' ? 'seg on' : 'seg'}
-            onClick={() => { setMode('builtin'); setResult(null); }}
-          >
-            {t('lut_builtin', { n: builtinLuts.length })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'cube'}
-            className={mode === 'cube' ? 'seg on' : 'seg'}
-            onClick={() => { setMode('cube'); setResult(null); }}
-          >
-            {t('lut_cube')}
-          </button>
-        </div>
+        <SegRow
+          mode="tabs"
+          label={t('tab_lut')}
+          value={mode}
+          options={[
+            { key: 'builtin', label: t('lut_builtin', { n: builtinLuts.length }) },
+            { key: 'cube', label: t('lut_cube') },
+          ]}
+          onChange={key => { setMode(key as 'builtin' | 'cube'); setResult(null); }}
+        />
         {mode === 'builtin' ? (
           // 搜索框在头行右端（原型 .wl-search margin-left:auto），不占缩略图网格的格子
           <input
@@ -402,6 +462,7 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
           <LutThumbGrid
             luts={thumbItems}
             slotOf={slotOf}
+            writtenOf={writtenOf}
             focusId={focus?.kind === 'builtin' ? focus.ref : ''}
             query={query}
             canThumb={canThumb}
@@ -450,6 +511,19 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         </div>
       )}
     </div>
+    <div
+      className="col-drag"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t('split_cols')}
+      aria-valuemin={SPLIT_MIN}
+      aria-valuemax={splitMaxNow()}
+      aria-valuenow={split.width ?? undefined}
+      tabIndex={0}
+      onPointerDown={split.onDown}
+      onPointerMove={split.onMove}
+      onKeyDown={split.onKey}
+    />
     <LutPreviewCard
       focus={focus}
       preview={preview}
@@ -493,8 +567,8 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         <button type="button" className="go" disabled={goDisabled} onClick={() => void runLut()}>
           {busy ? <><span className="spin" />{t('converting')}</> : count > 1 ? t('go_lut_n', { n: count }) : t('go_lut')}
         </button>
-        <button type="button" className="btn" hidden={!(busy && count > 1)} onClick={() => { cancelRef.current = true; }}>
-          {t('stop')}
+        <button type="button" className="btn danger" hidden={!(busy && count > 1)} disabled={stopReq} onClick={() => { cancelRef.current = true; setStopReq(true); }}>
+          {t(stopReq ? 'stopping' : 'stop')}
         </button>
       </div>
 
@@ -507,6 +581,9 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         </div>
       ) : null}
 
+      {/* 卡上已有格拖动 = move.swap（页面在调用栈里同步提交乐观表，FLIP 依赖）：
+          canSwap 在删除在途时收掉；onSwap 先清删除回执——移动与删除共用下面那行
+          状态行，先到先清、只渲染一条。 */}
       <LutSlotRack
         slotsInfo={slotItems}
         queue={writeQueue}
@@ -522,35 +599,56 @@ export function PhotoLutPage(props: { bridge: BuilderBridge }): JSX.Element {
         onMove={moveQueued}
         onAutoFillChange={setAutoFill}
         onCompact={compactNow}
+        onDeleteSlot={
+          has('delete_lut_slot')
+            ? slot => del.requestDelete(slot, slotItems.find(s => s.slot === slot)?.title ?? '')
+            : undefined
+        }
+        canSwap={move.canSwap && !del.deleting}
+        onSwap={(src, dst) => { if (del.deleting) return; del.clearNote(); move.swap(src, dst); }}
       />
+
+      {/* 槽位回执状态行与确认弹窗（两页共用 hook / 组件）：状态行默认灰、失败红
+          （.bad）——移动与删除共用这一行回执（slotNote = move.note ?? del.note），
+          后触发的先清掉对方的，只渲染一条。 */}
+      {slotNote ? <div className={slotNote.bad ? 'ss-delnote bad' : 'ss-delnote'}>{slotNote.text}</div> : null}
+      <DeleteSlotConfirm pending={del.pending} kind="lut" local={local} onCancel={del.cancelDelete} onConfirm={del.confirmDelete} />
 
       {/* 写入的进度与结果跟着写入按钮，落在写入卡里（不挤占与预览卡等高的选 LUT 卡） */}
       {prog ? (
-        <div className="mt">
-          <div className="mono">{t('lut_batch', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</div>
+        <div className={`wl-status${stopReq ? ' stopping' : ''}`}>
+          <div className="wl-status-line">
+            <span className="spin" />
+            <span>{stopReq ? t('stopping_wait') : t('lut_running', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</span>
+            {stopReq ? <span className="mono wl-status-tail">{t('lut_batch', { cur: prog.cur + 1, total: prog.total, name: prog.name })}</span> : null}
+          </div>
           <div className="progress"><i style={{ width: `${Math.round((prog.cur * 100) / prog.total)}%` }} /></div>
         </div>
       ) : null}
 
       {result ? (
-        !result.written.length && result.errors.length ? (
-          <div className="result bad">
-            <h3>✗ {t('failed_t')}</h3>
-            {result.errors.map((e, i) => <div key={i}>{e}</div>)}
-          </div>
-        ) : (
-          <div className="result ok">
-            <h3>
-              <span className="okc">✓</span>
-              {t('lut_done', { n: result.written.length })}
+        <>
+          <div className={`wl-status ${!result.written.length && result.errors.length ? 'bad' : 'ok'}${result.stopped ? ' stopped' : ''}`}>
+            <div className="wl-status-line">
+              {!result.written.length && result.errors.length ? <span className="bad-mark">✗</span> : <span className="okc">✓</span>}
+              <span>{!result.written.length && result.errors.length ? t('failed_t') : t('lut_done', { n: result.written.length })}</span>
+              {result.written.length ? (
+                <span className="wl-hint">{t('howto')}
+                  <div className="wl-detail">
+                    <ol>{tl(local ? 'next_lut_local' : 'next_lut').map((s, i) => <li key={i}>{s}</li>)}</ol>
+                    <ol className="wl-writtens">{result.written.map((w, i) => <li key={i}>{w}</li>)}</ol>
+                  </div>
+                </span>
+              ) : null}
+              {result.stopped
+                ? <span className="wl-chip">{t('stopped_badge')} · {t('n_skipped', { m: result.total - result.written.length })}</span>
+                : (result.written.length && result.errors.length ? <span className="wl-chip">{t('n_failed', { m: result.errors.length })}</span> : null)}
               <span className="sp" />
-              <button type="button" className="btn sm" onClick={() => void bridge.open_folder(result.folder)}>{t('open')}</button>
-            </h3>
-            <ol>{tl(local ? 'next_lut_local' : 'next_lut').map((s, i) => <li key={i}>{s}</li>)}</ol>
-            {result.errors.length ? <div className="badc">{result.errors.map((e, i) => <div key={i}>{e}</div>)}</div> : null}
-            <details><summary>{t('details')}</summary>{result.written.join('\n')}</details>
+              {result.written.length ? <button type="button" className="btn sm" onClick={() => void bridge.open_folder(result.folder)}>{t('open')}</button> : null}
+            </div>
           </div>
-        )
+          {result.errors.length ? <div className="badc wl-errors">{result.errors.map((e, i) => <div key={i}>{e}</div>)}</div> : null}
+        </>
       ) : null}
 
       {tgt.drives.length === 0 ? <div className="faint mt">{t('no_card_tab')}</div> : null}

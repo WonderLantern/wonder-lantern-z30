@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Network priority payload: run in place from the EG, entry table at offset 0, no writable data. */

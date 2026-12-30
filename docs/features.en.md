@@ -12,6 +12,7 @@ How it works, every feature, the menus and the verification status. To install, 
 | Feature card file `Z30/WL.PATCH` | Memory card | Code and patches of the chosen features. The loader reads it into memory about 0.5 s after power-on and the features appear |
 | Load log `Z30/WL.LOG` | Memory card (written by the loader) | One line of result; `S=01` means loaded |
 | Diagnostic logs `Z30/WL-DIAG.LOG`, `Z30/WL-EXC.LOG` | Memory card (written by Status → Export log) | Camera state, errors, and the stock firmware's record of its last exception; see [diagnostic log](diagnostic-log.md) (Chinese) |
+| [USB debugging and agent guide](usb-remote-debug.md) (Chinese) | Computer and `Z30/TEST.PAT` on the development card | Temporary remote control and fast screenshots for menu testing, shooting and media downloads |
 
 - **Changing features only changes the card file:** pick the features again in the packaging tool, copy the new `WL.PATCH` to the card and restart.
 - **When the loader needs reflashing:** card files are built for the loader on the camera. Only when a new card file needs something that loader lacks (such as a new card file format), or characters its fonts do not have, does the packaging tool refuse and ask for a loader update. Adding features or updating versions normally does not.
@@ -22,13 +23,13 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 
 ## Features
 
-`full` enables all 31 features below; each one can also be selected alone or in any combination. Features with a menu page automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
+`full` enables all 32 features below; each one can also be selected alone or in any combination. Features with a menu page automatically include the extension menu framework; the framework no longer depends on the shutter sound, so without `shutter-sound` no sound feature is built.
 
 | Preset | What it does | Notes |
 | --- | --- | --- |
 | `custom-disp` | Custom DISP & live exposure scopes: in Focus & display → Custom DISP, configure per-page level (OFF / Stock / Type A), exposure graph (OFF / Stock histogram / Luma Wave / RGB Parade / RGB Wave / RGB Hist) and Detailed / Simple info for `DISP 0–3`; `DISP 4` stays Monitor off; turning Custom DISP OFF restores 100% stock behavior; replaces `liveview-dual` and `level-type-a` in `full` | [Doc (Chinese)](custom-disp.md) |
 | `red-night` | Red night mode: turns the whole screen red, or only the menus and live-view info, to keep your night vision. Display only: photos, video and HDMI are unaffected. Focus & display → Red night mode | — |
-| `shutter-sound` | Custom electronic-shutter sound from the SD card, with on/off, file choice, volume (25%–200%), preview and reload | [Audio tutorial (ZH)](shutter-sound-tutorial.md) · [Doc](shutter-sound.md) |
+| `shutter-sound` | Custom electronic shutter sound and a half-press focus cue (experimental, off by default), with separate files, previews and volume levels (25%–200%) | [Audio tutorial (ZH)](shutter-sound-tutorial.md) · [Doc](shutter-sound.md) |
 | `m900` | Enables the stock M-mode long-exposure path, up to 900 s | — |
 | `mtp-fast` | Faster MTP property-list queries with identical replies | [Verification](verification.md) |
 | `video-rot` | Writes orientation metadata for new videos, locked when recording starts | [Doc](video-rotation.md) |
@@ -36,7 +37,7 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 | `aspect-profiles` | Six photo aspect ratios with native camera live-view cropping and stock black bars (like stock 1:1 / 16:9); stock grid stays | [Doc](aspect-profiles.md) |
 | `photo-zebra` | Extends the stock zebra pattern to photo live view, with its own switch, pattern and threshold, and a Custom Setting f2 Fn1/Fn2 toggle | [Doc](photo-zebra.md) |
 | `wifi-5ghz` | Requests the US/-1 country code on every valid wireless profile to unlock 5 GHz connections | See note¹ |
-| `date-stamp` | Film-style date stamp in the lower right of JPEGs: five formats, four colors, optional glow, follows portrait orientation | [Doc](date-stamp.md) |
+| `date-stamp` | Film-style date stamp in the lower right of JPEGs: six formats including `YYYY-MM-DD`, four colors, optional glow, follows portrait orientation | [Doc](date-stamp.md) |
 | `film-grain` | Film grain on in-camera JPEGs: FUJI400 / HP5 styles, strength 1–6, ported from Wonder Lantern Z5; optional "Write to NEF" puts the matching Lightroom grain in the NEF's own XMP; off by default in the camera menu | [Doc (Chinese)](film-grain.md), confirmed on a camera (Write to NEF checked in Lightroom Classic and Adobe Camera Raw) |
 | `soft-focus` | In-camera soft focus (White / Black, Low / Mid / High, ported from Wonder Lantern Z5) applied to JPEG luma before LUT & grain, with i-menu shortcut; off by default | — |
 | `skin-soften` | In-camera portrait skin softening (OFF / Low / Mid / High, ported from Wonder Lantern Z5) using stock face boxes with edge-preserving smoothing and feathered blending, with i-menu shortcut; off by default | — |
@@ -51,6 +52,7 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 | `iso-double-click` | Double press of the body ISO button on the shooting screen toggles Auto ISO: ISO sensitivity auto control in photo mode, auto ISO in M in movie mode; holding ISO and turning a dial works as before; Photo -> ISO x2: Auto can turn it off (Enable by default) | [Doc](iso-double-click.md); to be confirmed on a camera |
 | `focal-length` | Shows the focal length for every CPU lens in photo live view (stock: power-zoom lenses only); always on | [Doc](focal-length.md), confirmed on a camera |
 | `photo-lut` | Direct-capture 3D LUTs: supports DLTP v5 `.YF4` files expanded to 64 MiB in camera (dual-core accelerated JPEG capture + EXPEED 6 MIPU 60fps live-view preview) and 1 KiB Direct-ISP hardware mode; 16 card slots (`Z30/LUT/LUT01..16.YF4`), custom labels, LUT strength (100/75/50/25%) and native 2-row Fn+dial strip. Includes **Cloud Color**: 16 `.NP3` preset slots; only one of the two can be on | [LUT tutorial (ZH)](lut-tutorial.md) · [Cloud Color (ZH)](cloud-color.md) |
+| `mode-look-memory` | Per-mode look memory: remembers and restores Photo LUT (with strength), Cloud Color, Film grain (with Write to NEF) and Soft focus settings for `P/S/A/M/U1/U2/U3` when the mode dial turns (`AUTO` is skipped), off by default; snapshots live in `Z30/WL.CFG` (`WML0/WML1/WML2`) | [Doc (Chinese)](mode-look-memory.md) |
 | `imenu-page2` | Extends the photo i-menu to 2 pages (24 cells, customizable via Custom Setting f1) | — |
 | `pre-capture` | Pre-capture: a half press in focus keeps buffering; the full press saves the 3 or 5 electronic-shutter photos before it and takes one mechanical shot. Photo → Pre-capture, off by default; 1/60 s or faster | [Doc](jpeg-precapture-queue.md), card files only² |
 | `live-photo` | Live Photo: buffers from 0.3 s into a half press and saves an extra JPEG with about 3 s of video from before the shot. Photo → Live Photo, off by default | [Doc](live-photo.md), card files only² |
@@ -102,10 +104,12 @@ SD card root/
 ├─ SHUTTER.WAV
 └─ SHUTTER/
    ├─ 1.WAV  …  4.WAV
+   └─ HALF.WAV
 ```
 
 - **Format:** 8000 Hz, mono, 16-bit signed PCM, non-empty and at most 1.08 s, with a standard 44-byte WAV header. Convert with `python tools/prepare_wav.py input.wav SHUTTER.WAV`.
-- **Trigger:** it plays for silent photos only, so the stock **Silent photography** must be on; videos and non-silent photos don't trigger it.
+- Turn on **Full press** and the stock **Silent photography** setting to play the shutter sound when taking silent photos.
+- The **half-press focus cue** is experimental and off by default. Choose `HALF.WAV` or an existing shutter sound under **Half press (Exp.)**. Silent photography can stay off. In photo mode, half-press the shutter to hear the cue the first time focus is achieved. Failed focus, face detection, 3D tracking and AF-ON alone do not trigger it. Holding the button in AF-C does not repeat the cue. Release fully to rearm.
 - **Memory:** the selection, switch and volume are saved to `Z30/WL.CFG` on the card and restored after a restart.
 
 See the [sound notes](shutter-sound.md).
@@ -139,11 +143,12 @@ Offline checks and camera feedback are recorded separately. This table lists exi
 | Build and unit tests | CI runs the unit tests before a release; builds are byte-for-byte reproducible with zero CRC residue |
 | Loader installation | Maintainer confirmed installation on Z30 C 1.20; the firmware update page still works afterwards |
 | Menus, language and added glyphs | QEMU native pages and Unicorn instruction checks; the added Chinese glyphs, the Language page (every region's list) and the firmware update page have QEMU checks and user camera confirmation |
-| Shutter sound, M900, aspect profiles | Confirmed by users on camera |
+| Full-press shutter sound, M900, aspect profiles | Confirmed by users on camera |
+| Half-press focus cue | [Tested on an experimental build](shutter-sound.md#验证范围). The integrated build awaits a camera test. |
 | Custom DISP | The scopes show correctly in movie standby and while recording, confirmed by a user on camera |
 | 3D tracking, Enhanced AF-C, focus limit | Confirmed by users on camera |
 | Pre-capture, Live Photo, Open Gate, Starlight view | Each tested on camera, and so was `full` with all four; Starlight frame rates and star visibility were not recorded per level |
-| Date stamp | Five formats, four colors, glow and both portrait orientations confirmed on camera |
+| Date stamp | Original five formats, four colors, glow and both portrait orientations confirmed on camera. `YYYY-MM-DD` awaits camera testing |
 | Video orientation | Camera feedback for landscape, both portrait sides and in-recording lock; no separate record for upside-down landscape |
 | Portrait UI | Layout, automatic fill-in after a turn (about 0.3–0.5 s by USB timing) and switching back and forth confirmed on camera; the release build without the diagnostic readout is confirmed separately |
 | Bitrate and slow motion | Profiles, Balanced and memory confirmed on camera; the 4K 200/168 row has no camera record yet |

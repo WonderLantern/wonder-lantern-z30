@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Experimental: a second page of 12 cells for the photo i menu.
 
 Research: docs/quick-access-research.md ("i 菜单多一行" / "两页 i 菜单").
@@ -41,6 +41,7 @@ import struct
 from importlib.resources import files
 
 from ...assembly import assemble, constant as c, invoke as n, jump
+from ...host.date_stamp import FORMATS as DATE_FORMATS, STYLE_MAX as STAMP_STYLE_MAX
 from ..menu import images
 from ..menu.slots import BLOCKS
 from ..menu.text import OUTLINE_STYLE, TextResources
@@ -162,9 +163,10 @@ CARRIER_POOL = (
 CARRIER_REC_BYTES = 40                        # 10 words per carrier record
 EXT_REC_BYTES = 32                            # 8 words per extension record
 # Our items that borrow a stock carrier dynamically from CARRIER_POOL:
+STAMP_FORMATS = 1 + len(DATE_FORMATS)  # OFF followed by the persisted format numbers
 BORROWS = dict(
     stamp=dict(carrier=0x1A, kind=0x36, setting=0x1128, index=0x24, vkey=0xFE01,
-               images=tuple(str(k) for k in range(6))),   # date_stamp_ui FORMAT_LABELS: OFF + 5 formats
+               images=tuple(str(k) for k in range(STAMP_FORMATS))),
     aspect=dict(carrier=0x0C, kind=0x34, setting=0x1125, index=0x22, vkey=0xFE02,
                 images=tuple(str(k) for k in range(7))),
     grain=dict(carrier=0x21, kind=0x2E, setting=0x57B, index=0x1D, vkey=0xFE03,
@@ -214,8 +216,6 @@ STEPPED = ()                                  # all 6 items use native State-2 d
 GRAIN_STYLES = 3                              # host/film_grain.py STYLES: OFF, FUJI400, HP5
 SOFT_MODES = 7                                # 0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S
 SKIN_LEVELS = 4                               # 0 OFF, 1 Low, 2 Mid, 3 Strong
-STAMP_FORMATS = 6                             # date_stamp_ui FORMAT_LABELS: 0 OFF, 1..5 formats
-from ...host.date_stamp import STYLE_MAX as STAMP_STYLE_MAX     # noqa: E402  style = color | GLOW_FLAG
 from .date_stamp import COLOR_FIELD as STAMP_STYLE_FIELD         # noqa: E402  style word in the stamp state
 STAMP_STYLES = STAMP_STYLE_MAX + 1            # 4 colors, then the same 4 with glow
 from ...host.photo_lut import SLOTS as _PLUT_SLOTS           # noqa: E402
@@ -587,7 +587,7 @@ def add(plan):
         elif item['key'] == 'stamp':
             st_first = images.register(plan, [(icon_file(f'stamp_st_{k}'), images.MASK) for k in range(STAMP_STYLES)])
             b['top_ids'] = plan.alloc(struct.pack(f'<{STAMP_STYLES}H', *(st_first + k for k in range(STAMP_STYLES))))
-            b['bot_ids'] = b['strip_ids']  # OFF + the 5 formats
+            b['bot_ids'] = b['strip_ids']  # OFF + all formats
         elif item['key'] == 'soft':
             st_first = images.register(plan, [(icon_file(f'soft_st_{k}'), images.MASK) for k in range(3)])
             lv_first = images.register(plan, [(icon_file(f'soft_lv_{k}'), images.MASK) for k in range(3)])
@@ -626,8 +626,11 @@ def add(plan):
     # Keep the focused cell as the remembered cursor and rebuild the grid (as a page flip does).
     refresh = f"{n(CURRENT)}mov r1,r0;{c('r0',CURSOR_KEY)}{n(SET)}{fn('imenu_labels')}{n(GRID_SUBSTATE)}{n(REBUILD)}"
     # Every photo grid build (its first cell) decides the lends for the grid it builds.
-    restore_descriptor = (f"cmp r5,#0;bne lent;ldr r0,[r4,#8];{c('r1',PHOTO_KEYS)}cmp r0,r1;bne lent;{fn('imenu_lend')}lent:"
-                          if borrows else '')
+    restore_descriptor = (
+        f"cmp r5,#0;bne lent;ldr r0,[r4,#8];{c('r1',PHOTO_KEYS)}cmp r0,r1;"
+        f"ite eq;moveq r0,#1;movne r0,#0;{fn('imenu_lend')}lent:"
+        if borrows else ''
+    )
     codes = {}
     # imenu_get(key): GET, except a slot key: page 2's item while page 2 is shown, on page 1 the
     # cell's extension item when it has one.
@@ -754,8 +757,7 @@ def add(plan):
         # The grid title of a lent cell reads our text slot (kind 2 ASCII / 3 Unicode by the
         # language), so the labels are written here, on every photo grid build: after power-on
         # (page 1 can hold our items; no flip has written them yet) and after a language change.
-        codes['imenu_lend'] = f'''push {{r4-r11,lr}};sub sp,#12;{fn('imenu_state')}mov r7,r0;cmp r7,#0;beq lend_out;
-            {fn('imenu_labels')}
+        codes['imenu_lend'] = f'''push {{r4-r11,lr}};sub sp,#12;str r0,[sp,#4];{fn('imenu_state')}mov r7,r0;cmp r7,#0;beq lend_out;
             movs r4,#0;
             rst_lp:add r0,r7,#{LENT_CARRIER};ldrb r1,[r0,r4];cmp r1,#0;beq rst_nx;
             movs r2,#0;strb r2,[r0,r4];subs r1,#1;movs r2,#{CARRIER_REC_BYTES};mul r1,r1,r2;
@@ -765,6 +767,8 @@ def add(plan):
             ldr r0,[r8,#28];ldr r1,[r8,#32];movs r2,#0;movs r3,#0;{fn('imenu_repoint')}
             rst_nx:adds r4,#1;cmp r4,#{len(EXTENSIONS)};blo rst_lp;
             movs r0,#0;str r0,[r7,#{LENT}];
+            ldr r0,[sp,#4];cmp r0,#0;beq lend_restore_only;
+            {fn('imenu_labels')}
             movs r5,#0;movs r6,#0;movs r4,#0;
             sc_lp:movw r0,#{FIRST_KEY};add r0,r4;{fn('imenu_get')}mov r2,r0;
             subs r1,r2,#{FIRST_EXTENSION};cmp r1,#{len(EXTENSIONS) - 1};bhi sc_st;
@@ -805,7 +809,8 @@ def add(plan):
             as_cin:add r10,r10,#1;cmp r10,#{n_car};blo as_ci;
             as_nx:adds r4,#1;cmp r4,#{len(EXTENSIONS)};blo as_lp;
             lend_done:dmb ish;{plut_lend_text}
-            lend_out:add sp,#12;pop {{r4-r11,pc}};'''
+            lend_out:add sp,#12;pop {{r4-r11,pc}};
+            lend_restore_only:dmb ish;b lend_out;'''
     else:
         codes['imenu_lend'] = 'bx lr;'
     # imenu_repoint(refs, n, ours, count): each (widget, stock table, stock count) gets ours, or
@@ -848,7 +853,7 @@ def add(plan):
     get_cases = set_cases = ''
     if stamp_b:
         stamp = fns['stamp']
-        # The format (0 OFF, 1..5); writing one selects it and saves, as the date stamp page does.
+        # Writing a format selects it and saves, as the date stamp page does.
         get_cases += f'''movw r12,#{stamp_b['vkey']};cmp r0,r12;bne g_stamp;
             {n(stamp['stamp_get'])}cmp r0,#0;beq g_stamp_got;ldr r0,[r0];
             cmp r0,#{STAMP_FORMATS - 1};it hi;movhi r0,#0;
@@ -1442,6 +1447,7 @@ def add(plan):
            if 'np3' in by_key else 'sd_t_std:')
     )
     codes['imenu_strip_dispatch'] = f'''mov r4,r0;push {{r5-r10,lr}};sub sp,#8;
+        movw r0,#0x188c;{n(GET)}cmp r0,#0;bne sd_done;
         {n(CURRENT)}cmp r0,#{SLOTS - 1};bhi sd_stock;
         movw r1,#{FIRST_KEY};add r0,r1;{fn('imenu_get')}mov r6,r0;
         {sd_check}b sd_stock;
@@ -1459,7 +1465,7 @@ def add(plan):
         sd_t_done:mov r0,r4;{n(STRIP_CONSUME)}
         add sp,#8;pop {{r5-r10,lr}};{back(STRIP_DISPATCH_DONE)}
         sd_stock:movw r0,#0x188c;{n(GET)}
-        add sp,#8;pop {{r5-r10,lr}};{back(STRIP_DISPATCH[0] + len(STRIP_DISPATCH[1]))}'''
+        sd_done:add sp,#8;pop {{r5-r10,lr}};{back(STRIP_DISPATCH[0] + len(STRIP_DISPATCH[1]))}'''
     # Hook inside stock State-2 cursor-move title updater (0x103DF0CA): r7 = highlighted bottom-row
     # index, r4 = stock item kind. For Photo LUT, map r7 through STRIP_VALS[] -> slot, update the
     # strip title immediately on every D-pad / touch / dial move (before OK is pressed), and jump

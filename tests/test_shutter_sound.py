@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn emulation tests for shutter sound WAV loading, D-cache coherency, and error isolation (issue #56)."""
@@ -36,6 +36,36 @@ class ShutterSoundLoadTests(unittest.TestCase):
     def _fixture(self, files, **kwargs):
         from verify_sound_settings import Fixture
         return Fixture(self.stock, self.image, self.report, files, properties={}, **kwargs)
+
+    def test_full_imu_hook_polls_half_press_once_with_a_running_tracker(self):
+        from native_runtime import RAM
+        from unicorn import UC_HOOK_CODE
+        from unicorn.arm_const import UC_ARM_REG_R0
+        from z30_extensions.features.modules import imu_hook
+
+        fx = self._fixture({})
+        tick = fx.f['half_tick'] & ~1
+        tracker = RAM
+        fx.u.mem_write(imu_hook.TRK_CELL, (tracker | 1).to_bytes(4, 'little'))
+
+        def observe(u, address, size, data):
+            if address == imu_hook.ACCEL_READ:
+                fx.ret(result)
+            elif address == tracker:
+                samples.append(u.reg_read(UC_ARM_REG_R0))
+                fx.ret(0x5555)  # The hook must still return the stock read result.
+            else:
+                polls.append(address)  # Let the real half_tick run.
+
+        for address in (imu_hook.ACCEL_READ, tracker, tick):
+            fx.u.hook_add(UC_HOOK_CODE, observe, begin=address, end=address)
+        for result, target in ((1, imu_hook.SUCCESS), (0, imu_hook.FAILURE)):
+            with self.subTest(result=result):
+                polls, samples = [], []
+                fx.block(imu_hook.SITE, target)
+                self.assertEqual(polls, [tick])
+                self.assertEqual(samples, [result])
+                self.assertEqual(fx.u.reg_read(UC_ARM_REG_R0), result)
 
     def test_state_and_audio_buffers_are_64b_aligned(self):
         from z30_extensions.features.menu.layout import PCM_OFFSET, WAV_OFFSET
@@ -177,7 +207,7 @@ class ShutterSoundVolumeTests(unittest.TestCase):
         self.assertEqual(sound['volume_levels'], [f'{v}%' for v in VOLUME_LEVELS])
         self.assertIn('rescale', sound['functions'])
         page = sound['pages'][str(sound['sound_settings_page'])]
-        self.assertEqual(page['count'], 5)
+        self.assertEqual(page['count'], 8)
         self.assertEqual(page['value_rectangles'][4][0], 366)   # the volume row shows its value
 
     def test_load_scales_pcm_for_every_level(self):
@@ -277,6 +307,59 @@ class ShutterSoundVolumeTests(unittest.TestCase):
                 fx = self._fixture(files)
                 self.assertEqual((fx.word(ENABLED), fx.word(SELECTED), fx.word(VOLUME)), (1, 1, 0))
                 self.assertEqual(list(self._pcm(fx)), self._expected(self.SAMPLES, 100))
+
+    def test_shot_hook_preserves_pixel_mapping_branch(self):
+        from unicorn import UC_HOOK_CODE
+        from unicorn.arm_const import (
+            UC_ARM_REG_CPSR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1,
+            UC_ARM_REG_R2, UC_ARM_REG_R5, UC_ARM_REG_R9, UC_ARM_REG_SP,
+        )
+        from z30_extensions.platform.z30_120 import BASE
+
+        # Stock blx r2 (0x1007259e) and b #0x100724f2 (0x100725a0) must stay untouched.
+        off = 0x1007259E - BASE
+        self.assertEqual(self.image[off:off + 4], bytes.fromhex('9047 a7e7'))
+
+        def run_path(start, *, cb_ptr, r9=0x12340000):
+            fx = self._fixture({})
+            calls = []
+            CALLBACK = 0x20001000
+            STOP = 0x100724F2
+            STATE = 0x20002000
+            fx.map(CALLBACK, 0x1000)
+            fx.map(STATE, 0x1000)
+            fx.u.mem_write(CALLBACK, bytes.fromhex('7047'))
+            fx.u.mem_write(STATE + 4, cb_ptr.to_bytes(4, 'little'))
+            trigger = fx.f['trigger'] & ~1
+
+            def hook(u, addr, size, _):
+                if addr == CALLBACK:
+                    calls.append(('cb', u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
+                    fx.ret(0)
+                elif addr == trigger:
+                    calls.append(('trigger',))
+                    fx.ret(0)
+
+            fx.u.hook_add(UC_HOOK_CODE, hook)
+            fx.u.reg_write(UC_ARM_REG_CPSR, 0x30)
+            fx.u.reg_write(UC_ARM_REG_SP, 0x20002800)
+            fx.u.reg_write(UC_ARM_REG_R5, STATE)
+            fx.u.reg_write(UC_ARM_REG_R2, CALLBACK | 1 if cb_ptr else 0)
+            fx.u.reg_write(UC_ARM_REG_R9, r9)
+            fx.u.emu_start(start | 1, STOP, count=2000)
+            self.assertEqual(fx.u.reg_read(UC_ARM_REG_PC), STOP)
+            return calls
+
+        CALLBACK = 0x20001000
+        # 1. Pixel-mapping branch (0x10072466 -> 0x1007259e) must invoke the frame callback.
+        calls = run_path(0x10072462, cb_ptr=CALLBACK | 1, r9=0x04190009)
+        self.assertEqual(calls, [('cb', 0x04190009, 0x20002800)])
+        # 2. Normal shot path (0x10072592) with callback invokes it with 0x04190004 and triggers sound.
+        calls = run_path(0x10072592, cb_ptr=CALLBACK | 1)
+        self.assertEqual(calls, [('cb', 0x04190004, 0x20002800), ('trigger',)])
+        # 3. Normal shot path with NULL callback skips cleanly to 0x100724f2.
+        calls = run_path(0x10072592, cb_ptr=0)
+        self.assertEqual(calls, [])
 
 
 if __name__ == '__main__':

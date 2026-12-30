@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Astro Red Night Mode menu page (Z8-style Mode 1 all-display & Mode 2 OSD/Menu/HUD-only).
 
 Hardware mechanism (Z30 C 1.20 Milbeaut DISP1, verified on real Z30 C 1.20 + DISPFULL.BIN):

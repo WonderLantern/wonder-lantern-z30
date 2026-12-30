@@ -103,7 +103,7 @@ def add(plan):
 3. 命令行菜单和图形界面直接读取 `PRESETS`，但 `tests/test_presets.py` 里的编号与组合预期要更新。
 4. 为新代码写单元测试。能用 Unicorn 执行的补丁代码，尽量执行一遍（参考 `tests/test_ui_text.py`）。
 5. 在 `docs/` 写专题文档，写明挂点、证据和未验证范围，并更新 `docs/features.md`、`docs/features.en.md` 的功能表和两份 README 的功能列表。
-6. 如果新文件采用 Wonder Lantern Community License，并列入 `THIRD_PARTY_NOTICES.md`；其他新文件默认 MIT。每个源文件开头都要有 SPDX、版权和仓库地址三行（`tests/test_license_headers.py` 会检查前两项）；移植的代码保留原作者的版权行。
+6. 请按[全项目社区许可证 2.0](LICENSE) 提交原创贡献，包括新增的文档、配置与原创资源。源码文件头使用 `LicenseRef-Wonder-Lantern-Community-2.0`，并注明版权和仓库地址。引入外部材料须保留原许可及声明，并在 `THIRD_PARTY_NOTICES.md` 记录适用范围。生成脚本和生成文件的标识须同步。运行 `python tools/run_tests.py test_license_headers` 检查。
 
 ## 菜单文字与中文字库
 
@@ -230,7 +230,7 @@ python -m pip install '.[gui-exe]'
 python tools/build_gui_exe.py
 ```
 
-- **打包：** `build_gui_exe.py` 生成 `dist/WonderLanternZ30-windows-x64.zip`，附带全部许可证文本，包括 MIT、Wonder Lantern Community License、OFL、Python、PyInstaller、Keystone、pywebview 和 pythonnet。
+- **打包：** `build_gui_exe.py` 生成 `dist/WonderLanternZ30-windows-x64.zip`，附带全部许可证文本，包括 MIT、Wonder Lantern Community License 2.0、OFL、Python、PyInstaller、Keystone、pywebview 和 pythonnet。
 - **版本号：** 两条独立的版本线。构建器是 `wl_builder.VERSION`，在 GitHub 上以 `builder-vX.Y.Z` 发布；固件代码是 `vX.Y.Z`，只打标签、不建 Release，构建器按标签列出并下载，更新说明写在标签信息里。`build_gui_exe.py` 用 `--builder-version` 和 `--version` 分别指定两者，都不加时用当前 git 短提交号，有未提交改动时加 `+`。每个卡文件的状态页“版本”显示“月-日 v0.9.0”（日期是打包卡文件当天）；分支、提交和源码打包的显示短提交号。
 - **自检：** `WonderLanternZ30.exe --selftest Z_30_0120.bin <空文件夹>` 不开窗口打包加载器 EG 和 `full` 卡文件，再经工作进程跑一次内置代码，结果写入 `selftest.json`。
 - **发布步骤：**

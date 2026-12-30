@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Research WL.PATCH: put test pictures before the stock face detector and read what it finds.
@@ -32,9 +32,19 @@ def blob(*flags):
         return out.read_bytes()
 
 
-def build_patch(source, resident, model=(), add=False):
-    """model: (face.qnn, fusion.bin), and chooser.bin for a second look at small faces, as bytes. add: our detector adds faces from power-on."""
+def build_patch(source, resident, model=(), add=False, eye=None):
+    """model: (face.qnn, fusion.bin), and chooser.bin for a second look at small faces, as bytes.
+    eye: optional eye.qnn bytes (EyeNet 48x48 refiner). add: our detector adds faces from power-on."""
     if add and not model:
         raise ValueError('add needs a model')
-    code = blob(*['-DFUSE'] * bool(model), *['-DFUSE_ADD'] * add, *['-DCHOOSE'] * (len(model) > 2))
-    return dsp_log.link_patch(source, resident, lambda p: dsp_log.add(p, code, 'dsp_inject', store=True, data=model), 'dsp-inject')
+    if eye is not None and not model:
+        raise ValueError('eye needs a model')
+    has_chooser = len(model) > 2
+    data = tuple(model)
+    if eye is not None:
+        if not has_chooser:
+            data = data + (bytes(4),)
+        data = data + (eye,)
+    flags = [*['-DFUSE'] * bool(model), *['-DFUSE_ADD'] * add, *['-DCHOOSE'] * has_chooser, *['-DEYE'] * (eye is not None)]
+    code = blob(*flags)
+    return dsp_log.link_patch(source, resident, lambda p: dsp_log.add(p, code, 'dsp_inject', store=True, data=data), 'dsp-inject')

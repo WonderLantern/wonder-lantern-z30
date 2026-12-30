@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 安装页与弹窗皮肤的 CSS 源码门禁（设计文档 §9）：几何值和「颜色只取 token」
@@ -86,7 +86,8 @@ test('存储卡磁贴与状态说明：选中琥珀描边，说明块中性 / �
 test('选择功能：分段开关轨道底、说明面板琥珀左边线；旧的全选行样式已退役', () => {
   const s = skin();
   expect(s).toMatch(/\.wl-seg\s*\{[^}]*background:\s*var\(--elev\)/s);
-  expect(s).toMatch(/\.wl-seg \.seg\.on\s*\{[^}]*background:\s*var\(--panel\)/s);
+  // 2026-12-25 滑动选中：底色挪到 .seg-thumb 滑块层，切档时滑过去，.seg.on 只留字重
+  expect(s).toMatch(/\.wl-seg \.seg\.on\s*\{[^}]*background:\s*none/s);
   expect(s).toMatch(/\.wl-desc\s*\{[^}]*border-left:\s*3px solid var\(--accent\)/s);
   expect(s).toMatch(/\.wl-fchip\.on\s*\{[^}]*border-color:\s*var\(--accent\)/s);
   expect(s).not.toContain('.feat-desc');

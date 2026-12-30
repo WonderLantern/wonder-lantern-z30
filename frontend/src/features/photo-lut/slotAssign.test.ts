@@ -1,11 +1,11 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 槽位分配纯函数（目检五轮新增：滤镜-槽位绑定模型）——首个空闲槽分配、
    压实（整理 / 自动补位）、拖拽的插入挤占顺延。卡上已有槽位在任何分配中
    都不可占用；全部输入不可变，返回新数组。 */
 import { expect, test } from 'vitest';
-import { compactQueue, moveSlot, nextFreeSlot, type QueuedLut } from './slotAssign';
+import { compactQueue, moveSlot, nextFreeSlot, swapSlots, type QueuedLut } from './slotAssign';
 
 const card = (...slots: number[]): Set<number> => new Set(slots);
 const q = (...pairs: readonly [string, number][]): QueuedLut[] =>
@@ -100,4 +100,22 @@ test('moveSlot：不改动输入数组', () => {
   const input = q(['a', 1], ['b', 2]);
   moveSlot(input, 1, 3, card());
   expect(input).toEqual([{ id: 'a', slot: 1 }, { id: 'b', slot: 2 }]);
+});
+
+test('swapSlots：目标已占用 → 两条记录互换槽位号；目标为空 → 源记录移过去、源位变空；不改输入', () => {
+  const slots = [
+    { slot: 3, exists: true, title: 'A' }, { slot: 5, exists: true, title: 'B' },
+    { slot: 7, exists: false, title: '' }, { slot: 9, exists: true, title: 'C' },
+  ];
+  expect(swapSlots(slots, 3, 5)).toEqual([
+    { slot: 3, exists: true, title: 'B' }, { slot: 5, exists: true, title: 'A' },
+    { slot: 7, exists: false, title: '' }, { slot: 9, exists: true, title: 'C' },
+  ]);
+  expect(swapSlots(slots, 3, 7)).toEqual([
+    { slot: 3, exists: false, title: '' }, { slot: 5, exists: true, title: 'B' },
+    { slot: 7, exists: true, title: 'A' }, { slot: 9, exists: true, title: 'C' },
+  ]);
+  expect(slots.map(s => `${s.slot}${s.title}`)).toEqual(['3A', '5B', '7', '9C']);  // 输入未被修改
+  expect(swapSlots(slots, 4, 5)).toEqual(slots);   // 源槽不在表里：原样副本
+  expect(swapSlots(slots, 3, 3)).toEqual(slots);
 });

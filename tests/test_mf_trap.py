@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 AND MIT
+# Earlier MIT contributions retain their terms (licenses/Wonder-Lantern-Z30-MIT.txt).
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Run the card Thumb code against simulated rangefinder, clock and capture services."""
@@ -59,6 +60,7 @@ class Trace:
         self.disabled = []
         self.fail_save = None
         self.busy = [x + delta for x in tr['busy']]
+        self.stops = []
         self.requests = []
         self.after_count = {}
         self.attrs = {0x1900: 0, 0x57B: 1, 0x181A: 3}
@@ -71,6 +73,7 @@ class Trace:
             rb.MS_CLOCK: 1000,
             trap.MODE: 0,
             trap.DISTANCE: 0,
+            mf.M + 0x7E: 0x20003,
             rb.OVERLAY_BUSY[0]: 0,
             rb.OVERLAY_BUSY[1]: 0,
         }
@@ -85,7 +88,18 @@ class Trace:
         self.u.mem_write(base, bytes(self.tail))
         self.u.mem_map(0x1000, 0x3000)
         self.u.mem_map(0x10000, 0x4000)
-        services = (trap.KEYS, trap.ATTR, trap.COUNT, 0x10219876, 0x10199CD6, 0x10061064, 0x101F5204, 0x101993DE)
+        services = (
+            0x1020AB86,
+            0x10065334,
+            trap.KEYS,
+            trap.ATTR,
+            trap.COUNT,
+            0x10219876,
+            0x10199CD6,
+            0x10061064,
+            0x101F5204,
+            0x101993DE,
+        )
         for page in {a & ~4095 for a in (*services, *self.inputs) if a >= 0x10000}:
             self.u.mem_map(page, 4096)
         self.u.hook_add(uc.UC_HOOK_CODE, self.intercept)
@@ -124,6 +138,10 @@ class Trace:
             result = int(f != self.fail_save)
         elif f in self.peers:
             result = 0x2000
+        elif f in (0x1020AB86, 0x10065334):
+            self.stops.append((f, self.read(r)))
+        elif f == 0x10061064 and r == 0x46:
+            result = self.read(self.q + 108)
         elif f in self.busy or f in (0x10061064, 0x101F5204):
             result = 0
         elif f == 0x101993DE:
@@ -135,7 +153,7 @@ class Trace:
             assert r == self.q
             result = self.pc_status
         elif f == self.api['pc_select']:
-            assert r == self.q and r1 == 3 and r2 == r + 16392 and r3 & 1
+            assert r == self.q and r1 == 4 and r2 == r + 16392 and r3 & 1
             self.calls.append('select')
             result = self.select_result
             if not result:
@@ -158,7 +176,7 @@ class Trace:
         cpu.reg_write(arm.UC_ARM_REG_R0, result)
         cpu.reg_write(arm.UC_ARM_REG_PC, cpu.reg_read(arm.UC_ARM_REG_LR))
 
-    def run(self, fn, arg=0):
+    def run(self, fn, arg=0, arg1=0, arg2=0):
         self.reads = 0
         for a, v in self.inputs.items():
             if a in (trap.CAP + 1, trap.CAP + 8, trap.CAP + 9, trap.CAP + 64, rb.VIEW_KIND, rb.UI_SERVICE_PHASE):
@@ -166,7 +184,8 @@ class Trace:
             else:
                 self.write(a, v)
         self.u.reg_write(arm.UC_ARM_REG_R0, arg)
-        self.u.reg_write(arm.UC_ARM_REG_R1, 0)
+        self.u.reg_write(arm.UC_ARM_REG_R1, arg1)
+        self.u.reg_write(arm.UC_ARM_REG_R2, arg2)
         self.u.reg_write(arm.UC_ARM_REG_SP, 0x14000)
         self.u.reg_write(arm.UC_ARM_REG_LR, 0x10001)
         self.u.emu_start(self.addr[fn] | 1, 0x10000, count=3000)
@@ -176,7 +195,7 @@ class Trace:
 
     def frame(self, status, dt=41, xy=0x20003, grade=0, seq=None, lag=0):
         self.inputs[rb.MS_CLOCK] += dt
-        self.seq = self.seq + 1 if seq is None else seq
+        self.seq = self.seq + int(status != mf.BUSY) if seq is None else seq
         self.sample = (self.seq, self.inputs[rb.MS_CLOCK] - lag, xy, 0, grade, status)
 
 
@@ -339,12 +358,162 @@ class Trap(unittest.TestCase):
         )
         return t, green
 
+    def hold_focus(self, t, now):
+        # Continue feeding fresh AF cycles while the exposure ledger lags.
+        while now - t.sample[1] > 85:
+            t.frame(mf.CONFIRMED, dt=min(120 - (t.inputs[rb.MS_CLOCK] - t.sample[1]), now - t.inputs[rb.MS_CLOCK]))
+            if now - t.sample[1] > 85:
+                t.run('poll')
+        t.inputs[rb.MS_CLOCK] = now
+
     def exposures(self, t, ticks):
+        self.hold_focus(t, ticks[-1] + 10)
         t.inputs[t.q + 96] = len(ticks)
         for i, v in enumerate(ticks):
             t.inputs[t.q + trap.TICKS + 4 * i] = v & MASK
-        t.inputs[rb.MS_CLOCK] = ticks[-1] + 10
         t.run('poll')
+
+    def slow_burst(self, base, gap, quality=1):
+        t = self.armed(base, 0, 2, quality)
+        t.inputs.update({t.q + 4: 1, t.q + 8: 1, t.q + 92: 1, t.q + trap.SINGLE: 1})
+        t.frame(mf.OUT, dt=120)
+        t.run('poll')
+        for status in (mf.PENDING, mf.PENDING):
+            if gap > 85:
+                t.frame(mf.INVALID, dt=86, seq=t.seq, lag=86, grade=3)
+                t.run('poll')
+                self.assertEqual(t.read(t.t), 4)
+                self.assertIsNone(t.edge)
+                t.frame(status, dt=gap - 86)
+            else:
+                t.frame(status, dt=gap)
+            if t.seq == 2:
+                t.run('poll')
+                t.run('poll')
+                self.assertEqual(t.read(t.t), 4)
+        return t, t.inputs[rb.MS_CLOCK]
+
+    def test_slow_burst_pair(self):
+        for base in card.CHECK_BASES:
+            for gap in (85, 86, 100, 110, 111, 135, 150, 151):
+                t, g = self.slow_burst(base, min(150, gap), 3 if gap <= 110 else 1)
+                if gap == 151:
+                    t.frame(mf.PENDING, dt=1, seq=t.seq)
+                    g += 1
+                self.exposures(t, [g - gap - 10, g - 10])
+                # At 85 ms only the native CONFIRMED is authoritative.
+                if 85 < gap <= 150:
+                    self.assertEqual(t.edge, g - 9)
+                    self.assertEqual(t.read(t.t + 136), g)
+                    t.run('poll')
+                    self.assertEqual(t.calls.count('edge'), 1)
+                else:
+                    self.assertIsNone(t.edge)
+                self.assertFalse(t.requests)
+
+    def test_slow_burst_scope_and_cell(self):
+        for base in card.CHECK_BASES:
+            t = self.armed(base, 0, 1)
+            for sample in (mf.OUT, mf.PENDING, mf.PENDING):
+                t.frame(sample, dt=120)
+                t.run('poll')
+            self.assertFalse(t.requests)
+            self.assertIsNone(t.edge)
+            for age, cell in ((100, 0x20004), (151, 0x20003)):
+                t = self.armed(base, 0, 2)
+                t.inputs.update({t.q + 4: 1, t.q + 8: 1})
+                t.frame(mf.OUT, dt=120)
+                t.run('poll')
+                t.inputs[mf.M + 0x7E] = cell
+                t.frame(mf.INVALID, dt=age, lag=age, seq=t.seq, grade=3)
+                t.run('poll')
+                self.assertEqual(t.read(t.t), 3)
+                self.assertIsNone(t.edge)
+                self.assertFalse(t.requests)
+
+    def test_slow_burst_veto(self):
+        for change in (
+            lambda t: t.frame(mf.PENDING, dt=0, seq=t.seq + 1),
+            lambda t: t.frame(mf.PENDING, dt=0, grade=2, seq=t.seq),
+            lambda t: t.frame(mf.PENDING, dt=0, xy=0, seq=t.seq),
+            lambda t: t.frame(mf.INVALID, dt=86, lag=86, seq=t.seq),
+            lambda t: t.write(0x1234, 0),
+        ):
+            t, g = self.slow_burst(card.LINK_BASE, 130)
+            t.recheck = change
+            self.exposures(t, [g - 140, g - 10])
+            self.assertEqual(t.reads, 2)
+            self.assertIsNone(t.edge)
+            self.assertFalse(t.requests)
+
+    def test_reacquire_after_burst_interruption(self):
+        for status, grade, xy in (
+            (mf.WEAK, 0, 0x20003),
+            (mf.WEAK, 2, 0x20003),
+            (mf.INVALID, 3, 0x20003),
+            (mf.PENDING, 0, 0x20004),
+        ):
+            t = self.armed(card.LINK_BASE, 0, 2, 1)
+            t.inputs.update({t.q + 4: 1, t.q + 8: 1, t.q + 92: 1, t.q + trap.SINGLE: 1})
+            t.frame(mf.OUT, dt=100)
+            t.run('poll')
+            t.frame(status, grade=grade, xy=xy)
+            t.run('poll')
+            for sample in (mf.PENDING, mf.PENDING, mf.CONFIRMED):
+                t.frame(sample, dt=110, xy=xy)
+                t.run('poll')
+                self.assertEqual(t.read(t.t), 3)
+                self.assertIsNone(t.edge)
+            for sample in (mf.OUT, mf.PENDING):
+                t.frame(sample, dt=110, xy=xy)
+                t.run('poll')
+            t.frame(mf.PENDING, dt=110, xy=xy)
+            now = t.inputs[rb.MS_CLOCK]
+            self.exposures(t, [now - 120, now - 10])
+            self.assertEqual(t.edge, now - 9)
+            self.assertFalse(t.requests)
+
+    def test_physical_full_press_and_stop(self):
+        # Execute all three physical paths in the linked ARM queue, including
+        # the owner's backup poll when it wins the race against both hooks.
+        for fn in ('pc_keys', 'pc_sw2', 'pc_poll'):
+            for automatic, committed, held in [(1, 0, 0), (2, 0, 0), (2, 0, 1), (2, 91, 1)]:
+                t = Trace(card.LINK_BASE)
+                t.addr.update(t.api)
+                q = t.q
+                for offset, value in {
+                    4: 1,
+                    8: 7,
+                    12: 900,
+                    28: committed,
+                    92: 1,
+                    96: 2,
+                    104: 990,
+                    108: 0x123451,
+                    124: 1,
+                    216: 1,
+                    324: automatic,
+                    trap.SINGLE: 1,
+                    trap.TICKS: 910,
+                    trap.TICKS + 4: 995,
+                }.items():
+                    t.write(q + offset, value)
+                t.inputs.update({0x1234: 0xC0000000, trap.CAP + 8: 2, trap.CAP + 0x38: 1})
+                t.u.mem_map(0xC23A6000, 4096)
+                t.write(0xC23A63C8, held)
+                if fn == 'pc_keys':
+                    t.run(fn, q, 0xC0000000, 0x80000000)
+                elif fn == 'pc_sw2':
+                    self.assertEqual(t.run(fn, q), 1)
+                for _ in range(4):
+                    t.run('pc_poll', q, 7)
+                edge = t.read(q + 28)
+                if automatic == 1:
+                    self.assertNotIn(edge, (0, MASK))
+                else:
+                    self.assertEqual(edge, committed or MASK)
+                self.assertEqual(t.read(q + 112), 1)
+                self.assertEqual(t.stops, [(0x1020AB86, 0)] + ([(0x10065334, 1)] if held else []))
 
     def test_triplet(self):
         for base in card.CHECK_BASES:
@@ -389,7 +558,7 @@ class Trap(unittest.TestCase):
             t.pc_status = status
             t.run('poll')
             self.assertEqual(t.calls, ['select'])
-            t.inputs[rb.MS_CLOCK] = g + 1100
+            self.hold_focus(t, g + 1100)
             t.run('poll')
             self.assertEqual(t.calls, ['select', 'disable'])
             self.assertEqual(t.read(t.t + 28), reason)
@@ -428,15 +597,61 @@ class Trap(unittest.TestCase):
         for n, reason in [(0, 28), (1, 18)]:
             t, g = self.buffered(card.LINK_BASE)
             t.inputs[t.q + 96] = n
-            t.inputs[rb.MS_CLOCK] = g + 1400
+            self.hold_focus(t, g + 1400)
             t.run('poll')
             self.assertEqual(t.read(t.t + 28), reason)
             self.assertEqual(t.calls, ['select', 'disable'])
+
+    def test_triplet_near_five_seconds(self):
+        # Model the previous deadline, the last eligible millisecond and
+        # the ledger guard independently. Timestamps are relative to SW1.
+        for base in card.CHECK_BASES:
+            for quality, gap, count in ((1, 135, 36), (3, 90, 54), (3, 87, 55)):
+                t = self.armed(base, 0, 2, quality)
+                start = t.inputs[rb.MS_CLOCK]
+                t.inputs.update({t.q + 4: 1, t.q + 8: 1, t.q + 92: 1, t.q + trap.SINGLE: 1})
+                t.frame(mf.OUT, dt=3200)
+                t.run('poll')
+                self.assertEqual(t.read(t.t), 4)
+                t.frame(mf.OUT, dt=1799 - 2 * gap)
+                t.run('poll')
+                t.frame(mf.PENDING, dt=gap)
+                t.run('poll')
+                t.frame(mf.PENDING, dt=gap)
+                self.exposures(t, [start + 4989 - gap * i for i in reversed(range(count))])
+                self.assertEqual(t.inputs[rb.MS_CLOCK] - start, 4999)
+                if count == 55:
+                    self.assertEqual(t.calls, ['select', 'disable'])
+                    self.assertEqual(t.read(t.t + 28), 21)
+                    self.assertIsNone(t.edge)
+                else:
+                    self.assertEqual(t.edge, start + 4990)
+                    t.frame(mf.INVALID, dt=1)
+                    t.run('poll')
+                    self.assertEqual(t.read(t.t), 6)
+                    t.inputs[t.q + 112] = 1
+                    t.run('poll')
+                    self.assertEqual(t.calls, ['select', 'edge', 'disable'])
+                self.assertFalse(t.requests)
+
+    def test_single_unaffected_by_triplet_timeout(self):
+        t = self.armed(card.LINK_BASE, 0, 1)
+        for sample, dt in ((mf.OUT, 5000), (mf.PENDING, 41), (mf.CONFIRMED, 41)):
+            t.frame(sample, dt=dt)
+            t.run('poll')
+        self.assertEqual(t.requests, [[0, 0, 0, 0, 1]])
 
     def test_timeout_requires_explicit_rearm(self):
         for base in card.CHECK_BASES:
             t = self.armed(base, 0, 2, 1)
             t.frame(mf.OUT, dt=3200)
+            t.run('poll')
+            self.assertEqual(t.read(t.t), 4)
+            t.frame(mf.OUT, dt=1799)
+            t.run('poll')
+            self.assertEqual(t.read(t.t), 4)
+            self.assertEqual(t.calls, ['select'])
+            t.frame(mf.CONFIRMED, dt=1)
             t.run('poll')
             self.assertEqual(t.read(t.t + 28), 10)
             self.assertEqual(t.read(t.t), 0)
@@ -466,16 +681,16 @@ class Trap(unittest.TestCase):
         t.inputs[rb.MS_CLOCK] = g + 30
         t.run('poll')
         self.assertEqual(t.read(t.t), 5)
-        t.inputs[rb.MS_CLOCK] = g + 351
+        self.hold_focus(t, g + 351)
         t.run('poll')
         self.assertEqual(t.calls, ['select'])
-        t.inputs[rb.MS_CLOCK] = g + 501
+        self.hold_focus(t, g + 501)
         t.run('poll')
         self.assertEqual(t.calls, ['select', 'disable'])
         self.assertEqual(t.read(t.t + 28), 19)
 
     def test_cancel_temporary_queue(self):
-        for key, value in ((0x1234, 0), (0x1234, 0xC0000000), (rb.MS_CLOCK, 5000), (rb.VIEW_KIND, 1)):
+        for key, value in ((0x1234, 0), (0x1234, 0xC0000000), (rb.VIEW_KIND, 1)):
             t = self.armed(card.LINK_BASE, 0, 2)
             t.inputs[key] = value
             t.run('poll')
@@ -616,7 +831,7 @@ class Trap(unittest.TestCase):
             t.run('poll')
             old = t.seq
             for status in (mf.PENDING, mf.PENDING, mf.CONFIRMED):
-                t.frame(status, seq=old)
+                t.frame(status, seq=old, dt=0)
                 t.run('poll')
                 self.assertEqual(t.read(t.t), 4)
             t.frame(mf.CONFIRMED, grade=2)
@@ -624,6 +839,37 @@ class Trap(unittest.TestCase):
             self.assertEqual(t.read(t.t), 3)
             self.assertFalse(t.requests)
             self.assertIsNone(t.edge)
+
+    def test_half_press_without_signal(self):
+        # Start covered. A return straight to confirmed focus must not fire.
+        # A genuine OUT during recovery is a different input to the trap.
+        for mode, gap, focus in ((1, 41, mf.CONFIRMED), (2, 110, mf.PENDING)):
+            for lost, grade in ((mf.INVALID, 3), (mf.WEAK, 2)):
+                for new_out in (False, True):
+                    with self.subTest(mode=mode, lost=lost, new_out=new_out):
+                        t = self.armed(card.LINK_BASE, 0, mode, quality=1)
+                        if mode == 2:
+                            t.inputs.update({t.q + 4: 1, t.q + 8: 1, t.q + 92: 1, t.q + trap.SINGLE: 1})
+                        for _ in range(10):
+                            t.frame(lost, dt=110, grade=grade)
+                            t.run('poll')
+                        self.assertEqual(t.read(t.t), 3)
+                        if new_out:
+                            t.frame(mf.OUT, dt=gap)
+                            t.run('poll')
+                        t.frame(mf.PENDING, dt=gap)
+                        t.run('poll')
+                        t.frame(focus, dt=gap)
+                        if mode == 2:
+                            now = t.inputs[rb.MS_CLOCK]
+                            self.exposures(t, [now - 120, now - 10])
+                        else:
+                            t.run('poll')
+                        t.run('poll')
+                        self.assertEqual(len(t.requests), int(new_out and mode == 1))
+                        self.assertEqual(t.calls.count('edge'), int(new_out and mode == 2))
+                        if not new_out:
+                            self.assertEqual(t.read(t.t), 3)
 
     def test_loss_or_move_requires_another_out(self):
         for mode in (1, 2):

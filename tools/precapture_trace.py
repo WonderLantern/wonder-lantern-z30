@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Read the JPEG pre-capture trace over USB (pre-jpeg2 and later).
@@ -130,6 +130,8 @@ def describe(row):
         unit, tv = ((v[1] & 0xFFFF) ^ 0x8000) - 0x8000, (v[2] ^ 0x80000000) - 0x80000000
         text = {2: 'Bulb', 3: 'Time'}.get(v[3]) or (f'{2 ** (-tv / unit):.3f} s' if unit > 0 and abs(tv / unit) < 20 else f'raw {v[1]:#x} {tv}')
         return f'left to stock: shutter too slow ({text})'
+    if kind == 'mode' and v[0] == 8:
+        return f"SW2 suppressed ({'burst' if v[1] == 1 else 'transition'}) [0xc23a63c8]={v[2]:#x} shot={v[3]} phase={name(PHASES, v[4])}"
     if kind == 'mode':
         op = {1: 'silent H+ set', 2: 'user settings back', 3: 'left alone (flash bracket or unknown value)',
               4: 'setting refused',

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { expect, test, type Locator, type Page } from '@playwright/test'
@@ -53,8 +53,10 @@ test('照片 LUT 页的多槽位写入', async ({ page }) => {
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   // 显式切到卡驱动器：卷名落卡后槽位检查看到槽 1 已占用 → 新滤镜从 LUT02 起
   const drive = page.getByTestId('lut-drive-select')
-  await drive.selectOption('')
-  await drive.selectOption('E:\\')
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
   // 等槽位检查落地（已有 1 个）再点预设，避免与异步 inspect 竞速
   await expect(page.getByText('已有 1 个')).toBeVisible()
   await page.getByRole('button', { name: '电影质感' }).click()
@@ -69,12 +71,49 @@ test('照片 LUT 页的多槽位写入', async ({ page }) => {
   await expect(vis(page.getByRole('button', { name: '写入 LUT' }))).toBeDisabled()
 })
 
+test('照片 LUT：卡上已有格的 × → 确认弹窗 → 删除 → 空槽', async ({ page }) => {
+  await openApp(page, '#mock+ran')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const drive = page.getByTestId('lut-drive-select')
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
+  await expect(page.getByText('已有 1 个')).toBeVisible()
+  await expect(page.locator('.ss-cell.has .ss-del')).toHaveCount(1)
+  await page.locator('.ss-cell.has .ss-del').click()
+  const dlg = page.locator('.modal-content')
+  await expect(dlg.locator('.modal-title')).toHaveText('删除照片 LUT？')
+  await expect(dlg.locator('.del-body')).toHaveText('将从存储卡删除LUT01「Film」。')
+  await dlg.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(page.locator('.ss-cell.has')).toHaveCount(0)
+  // 收窄到照片 LUT 页 cap：四页常驻挂载，云创页 cap 同文案（strict 模式下撞双匹配）
+  await expect(page.locator('.ss-cap').getByText('已有 0 个')).toBeVisible()
+  await expect(page.locator('.ss-delnote')).toHaveText('已删除 LUT01「Film」')
+})
+
+test('照片 LUT：拖卡上已有格到空槽位 → 移动并显示回执', async ({ page }) => {
+  await openApp(page, '#mock+ran')
+  await page.getByRole('tab', { name: '照片 LUT' }).click()
+  const drive = page.getByTestId('lut-drive-select')   // 选卡步骤与上一条删除用例相同
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
+  await expect(page.getByText('已有 1 个')).toBeVisible()
+  await page.locator('.ss-cell.has').dragTo(page.locator('.ss-cell.empty').nth(3))   // 第 4 个空格 = LUT05
+  await expect(page.locator('.ss-cell.has')).toHaveAttribute('aria-label', 'LUT05 · 卡上已有：Film')
+  await expect(page.locator('.ss-delnote')).toHaveText('已把 LUT01「Film」移到 LUT05')
+})
+
 test('照片 LUT：预设下方显示写进相机的名字，槽位架黄格同名', async ({ page }) => {
   await openApp(page, '#mock+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   const drive = page.getByTestId('lut-drive-select')
-  await drive.selectOption('')
-  await drive.selectOption('E:\\')
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
   await expect(page.getByText('已有 1 个')).toBeVisible()
   // 名称行仍是界面语言的名字；第二行是相机里显示的名字
   // 瓦片锚在相机名上：中文界面它在第二行，英文界面它在名称行——切语言后定位不失效
@@ -91,11 +130,12 @@ test('照片 LUT：预设下方显示写进相机的名字，槽位架黄格同�
   await expect(fresh.locator('.ss-name')).toHaveText('Film Look')
   const cellClipped = await fresh.locator('.ss-name').evaluate(el => el.scrollWidth > el.clientWidth)
   expect(cellClipped).toBe(false)
-  // 预览卡标题跟随界面语言，不换成相机名
-  await expect(page.locator('.panel.pv .pv-pmeta b')).toHaveText('电影质感')
+  // 预览卡图上角标跟随界面语言，不换成相机名
+  await expect(page.locator('.panel.pv .cmp-tag.l')).toHaveText('电影质感')
   // 切英文：名字与相机名相同的预设不出第二行，黄格仍是相机名
   await page.getByRole('button', { name: '设置', exact: true }).click()
-  await page.getByRole('combobox', { name: '语言' }).selectOption('en')
+  await page.getByRole('combobox', { name: '语言' }).click()
+  await page.getByTestId('set-lang-opt-en').click()
   await page.getByRole('button', { name: '✕' }).click()
   await expect(tile.locator('.lut-tn')).toHaveText('Film Look')
   await expect(tile.locator('.lut-ts')).toHaveCount(0)
@@ -108,7 +148,8 @@ test('云创色彩页的卷名与授权', async ({ page }) => {
   const drive = page.getByTestId('np3-drive-select')
   // 旧测试同款：切本地文件夹拿默认输出；对话框 mock 固定返回带尾空格的
   // 尼康卷名 → 目标行逐字保留不裁剪
-  await drive.selectOption('')
+  await drive.click()
+  await page.getByTestId('np3-drive-opt-custom').click()
   const browse = page.getByTestId('np3-folder-browse')
   await expect(browse).toBeVisible()
   await expect(page.getByText('C:/WL/output/np3/Z30/NP3', { exact: true })).toBeVisible()
@@ -189,7 +230,8 @@ test('有样图时预览底图是样图，不是合成色卡', async ({ page }) 
   }
 })
 
-test('带 hidden 的元素都不显示，空提示框不占画面', async ({ page }) => {
+test('带 hidden 的元素都不显示', async ({ page }) => {
+  // 旧页的全局提示框（#tip）在前端重构时随 tooltip 一并移除，此守卫只保留 hidden 行为。
   await openApp(page, '#mock')
   for (const tab of ['安装', '照片 LUT', '云创色彩', '快门声音']) {
     await page.getByRole('tab', { name: tab }).click()
@@ -197,22 +239,20 @@ test('带 hidden 的元素都不显示，空提示框不占画面', async ({ pag
     const shown = await page.locator('[hidden]').evaluateAll(els =>
       els.filter(el => getComputedStyle(el).display !== 'none').map(el => el.outerHTML.slice(0, 120)))
     expect(shown, tab).toEqual([])
-    await expect(page.locator('#tip')).toBeHidden()
   }
   // 停止按钮仍在页面里，只是没有写入时不显示
   await expect(page.locator('.lut-page button[hidden]', { hasText: '停止' })).toHaveCount(1)
-  // 提示框有内容时照常显示
-  await page.locator('#tip').evaluate(el => { el.textContent = 'x' })
-  await expect(page.locator('#tip')).toBeVisible()
 })
 
 test('主题与语言切换', async ({ page }) => {
   await openApp(page, '#mock')
   await page.getByRole('button', { name: '设置', exact: true }).click()
   // 设置弹窗的主题/语言是下拉（Task 3 重构后的形态）
-  await page.getByRole('combobox', { name: '主题' }).selectOption('dark')
+  await page.getByRole('combobox', { name: '主题' }).click()
+  await page.getByTestId('set-theme-opt-dark').click()
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(28, 28, 30)')
-  await page.getByRole('combobox', { name: '语言' }).selectOption('en')
+  await page.getByRole('combobox', { name: '语言' }).click()
+  await page.getByTestId('set-lang-opt-en').click()
   // 模态框开着时 radix Dialog 会把背景从无障碍树里藏起来，先关再断言页签
   await page.getByRole('button', { name: '✕' }).click()
   await expect(page.getByRole('tab', { name: 'Install' })).toBeVisible()
@@ -225,8 +265,10 @@ test('照片 LUT 满载：16 槽占满后点击不再入列（旧「越界」态
   await openApp(page, '#mock+overflow+ran')
   await page.getByRole('tab', { name: '照片 LUT' }).click()
   const drive = page.getByTestId('lut-drive-select')
-  await drive.selectOption('')
-  await drive.selectOption('E:\\')
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('lut-drive-opt-E:\\').click()
   await expect(page.getByText('已有 1 个')).toBeVisible()
   const tiles = page.locator('.lut-tile')
   for (let i = 0; i < 20; i++) await tiles.nth(i).click()
@@ -240,8 +282,10 @@ test('云创色彩授权待决：显示允许访问且写入禁用', async ({ pa
   await page.getByRole('tab', { name: '云创色彩' }).click()
   const drive = page.getByTestId('np3-drive-select')
   // 选中卡驱动器触发带 requestAccess 的槽位检查 → 授权待决
-  await drive.selectOption('')
-  await drive.selectOption('E:\\')
+  await drive.click()
+  await page.getByTestId('np3-drive-opt-custom').click()
+  await drive.click()
+  await page.getByTestId('np3-drive-opt-E:\\').click()
   await expect(vis(page.getByText('请在 macOS 窗口中确认存储卡'))).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '允许访问…' }))).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '写入云创色彩' }))).toBeDisabled()
@@ -255,6 +299,23 @@ test('快门声音示例与导出成功反馈', async ({ page }) => {
   await vis(page.getByRole('button', { name: '写入「主快门声」' })).click()
   await expect(page.locator('.result h3', { hasText: '完成' })).toBeVisible()
   await expect(vis(page.getByRole('button', { name: '打开文件夹' }))).toBeEnabled()
+})
+
+test('半按合焦音独立写入，写入后给出启用步骤并可从卡上试听', async ({ page }) => {
+  await openApp(page, '#mock+sound')
+  await page.getByRole('tab', { name: '快门声音' }).click()
+  await expect(page.getByTestId('snd-tile-root')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText(/半按合焦音（实验性，默认关闭）/)).toBeVisible()
+  await page.getByRole('button', { name: '1', exact: true }).click()
+  const half = page.getByTestId('snd-tile-half')
+  await half.click()
+  await expect(page.getByText(/每次半按首次合焦时响一次/)).toBeVisible()
+  await expect(page.getByTestId('sound-target-path')).toHaveText(/SHUTTER[\\/]HALF\.WAV$/)
+  await page.getByRole('button', { name: '写入「半按合焦」' }).click()
+  await expect(page.locator('.snd-target .result')).toContainText('半按声音(实验)')
+  await expect(page.locator('.snd-target .result')).not.toContainText('静音拍摄')
+  await expect(half.getByRole('button', { name: '试听卡上的「半按合焦」' })).toBeVisible()
+  await expect(page.getByTestId('snd-tile-root')).toContainText('空')
 })
 
 test('预览分隔条支持键盘左右微调', async ({ page }) => {
@@ -285,7 +346,7 @@ test('快门声音页显示卡上已有的位置，写入后状态刷新', async
   await expect(page.getByTestId('snd-tile-root')).toContainText('本次写入（替换原有的 0.5 s）')
 })
 
-test('快门声音页最小窗口（视口 804×561）：单栏、无横向溢出、五个位置仍一行', async ({ page }) => {
+test('快门声音页最小窗口（视口 804×561）：单栏、无横向溢出、六个位置仍一行', async ({ page }) => {
   await page.setViewportSize({ width: 804, height: 561 })
   await openApp(page, '#mock+sound+sndfill')
   await page.getByRole('tab', { name: '快门声音' }).click()
@@ -294,7 +355,7 @@ test('快门声音页最小窗口（视口 804×561）：单栏、无横向溢�
   for (const sel of ['html', '.snd-page', '.panel.snd-make', '.panel.snd-listen', '.panel.snd-target', '.snd-tiles']) {
     expect(await xOver(page, sel), sel).toBeLessThanOrEqual(0)
   }
-  expect(await tracks(page, '.snd-tiles')).toBe(5)
+  expect(await tracks(page, '.snd-tiles')).toBe(6)
   await expect(page.getByRole('button', { name: '写入「主快门声」' })).toBeVisible()
 })
 

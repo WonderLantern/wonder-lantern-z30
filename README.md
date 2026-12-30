@@ -7,7 +7,7 @@
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/tags"><img src="https://img.shields.io/github/v/tag/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=d9822b&filter=v*&sort=semver&label=firmware" alt="Latest firmware version"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WonderLantern/wonder-lantern-z30/ci.yml?style=for-the-badge&labelColor=0b3f46&branch=main&label=CI" alt="CI"></a>
   <a href="https://github.com/WonderLantern/wonder-lantern-z30/stargazers"><img src="https://img.shields.io/github/stars/WonderLantern/wonder-lantern-z30?style=for-the-badge&labelColor=0b3f46&color=177a7c" alt="Stars"></a>
-  <a href="NOTICE"><img src="https://img.shields.io/badge/license-MIT%20and%20others-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: MIT and others, see NOTICE"></a>
+  <a href="NOTICE"><img src="https://img.shields.io/badge/license-WLCL%202.0-177a7c?style=for-the-badge&labelColor=0b3f46" alt="License: WLCL 2.0, see NOTICE for exceptions"></a>
 </p>
 
 # Wonder Lantern Z30
@@ -30,7 +30,7 @@
 | 视频 | [Open Gate 3:2](docs/open-gate-32-readout.md)、[1080p 超采样](docs/oversampled-1080p.md)、[更高码率与更长慢动作](docs/bitrate-slowmo-uncap.md)、[陀螺仪防抖](docs/gyro-evr.md)、[Gyroflow 元数据](docs/imu-embedding.md)、[方向元数据](docs/video-rotation.md) |
 | 对焦 | [3D 跟踪](docs/3d-tracking.md)、[AF-C 增强](docs/af-tracker.md)、[对焦范围锁与距离标尺](docs/lens-focus-lock.md)、[对焦框颜色](docs/af-frame-colour.md)、[对焦跳变确认](docs/af-jump-confirm.md) |
 | 取景与操作 | [自定义 DISP 与示波器](docs/custom-disp.md)、[照片斑马纹](docs/photo-zebra.md)、[竖拍界面](docs/portrait-ui.md)、[星光视图](docs/starlight.md)、星空红光模式、[焦距显示](docs/focal-length.md)、[双击 ISO](docs/iso-double-click.md)、两页 `i` 菜单 |
-| 声音与连接 | [自定义快门声音](docs/shutter-sound-tutorial.md)、5 GHz Wi-Fi、更快的 MTP |
+| 声音与连接 | [自定义快门声音](docs/shutter-sound-tutorial.md)、半按合焦音（实验性，默认关闭）、5 GHz Wi-Fi、更快的 MTP |
 
 每项功能的说明、限制、菜单位置和实机验证情况见 **[功能与使用说明](docs/features.md)**。
 
@@ -61,6 +61,7 @@
 | 安装和换功能 | [图形界面打包教程](docs/gui-tutorial.md) · [命令行打包](docs/command-line.md) · [从源码构建](docs/source-build-tutorial.md) · [离线构建指引](PATCH_GUIDE.md) |
 | 使用功能 | [功能与使用说明](docs/features.md) · [照片 LUT](docs/lut-tutorial.md) · [云创色彩](docs/cloud-color.md) · [快门声音](docs/shutter-sound-tutorial.md) |
 | 解决问题 | [获取支持](SUPPORT.md) · [诊断日志](docs/diagnostic-log.md) · [加载日志代码](docs/card-loader.md) |
+| 开发调试 | [Z30 USB 直连调试与 Agent 指南（菜单遥控、截图、拍摄与成片读取）](docs/usb-remote-debug.md) |
 | 参与开发 | [贡献指南](CONTRIBUTING.md) · [行为准则](CODE_OF_CONDUCT.md) · [安全政策](SECURITY.md) · [更新日志](CHANGELOG.md) |
 | 了解原理 | [SD 卡加载](docs/card-loader.md) · [构建流程](docs/build.md) · [验证说明](docs/verification.md) · [菜单框架](docs/menu-framework.md) · [z30-sapp](https://github.com/WonderLantern/z30-sapp)（引导区与恢复通道） |
 
@@ -76,7 +77,11 @@
 
 ## 许可
 
-原创代码和文档以 [MIT](LICENSE) 为主。菜单框架、照片 LUT 与效果、画幅、对焦、声音等文件采用 [Wonder Lantern Community License](licenses/Wonder-Lantern.txt)，**禁止收费分发**；云创色彩的白盒引擎**仅限非商业用途**。各文件以开头的 SPDX 标记为准，范围见 [NOTICE](NOTICE)，清单与第三方来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。这些许可证不授予 Nikon 固件、资源或商标的任何权利。
+[Wonder Lantern 社区许可证 2.0](LICENSE) 统一适用于本项目有权许可的所有原创内容，包括代码、工具、测试、文档和原创资源。**分发须免费并保留声明。** 公开分发修改版须提供对应源码或可编辑文件。二次发布时请在介绍、下载页和宣传内容中显著标明来源、上游链接及非官方身份，区分沿用、改进和新增的部分。
+
+> **二改署名示例**　本版本基于 [Wonder Lantern Z30](https://github.com/WonderLantern/wonder-lantern-z30) 二次开发，并非 Wonder Lantern 官方发布。
+
+此前授予的权利不变。第三方材料及未获换证授权的内容沿用原条款。云创色彩白盒引擎仍仅限非商业用途。详见 [NOTICE](NOTICE) 和[第三方说明](THIRD_PARTY_NOTICES.md)。
 
 ## Star 走势
 

@@ -1,15 +1,17 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Versioned SD sound preferences; corrupt/missing settings leave sound OFF.
 
-Native file operations run in task context, never in an interrupt. The 16-byte
-record contains WLS1, enabled, file index, and the complement of their XOR.
+Native file operations run in task context, never in an interrupt. The WLS1
+payload in WL.CFG contains full-press enable, file and volume, then the
+half-press choice and volume packed into one word. The legacy 16-byte file
+contains WLS1, enabled, file index, and the complement of their XOR.
 Saving uses the native create/truncate mode, checks short writes and close,
 and reports failure without disabling the working in-memory sound.
 """
-from ..menu.layout import CONFIG_MAGIC, ENABLED, SELECTED, RESULT, SUCCESS, SETTINGS_FD
+from ..menu.layout import CONFIG_MAGIC, ENABLED, HALF_BUFFER, SELECTED, RESULT, SUCCESS, SETTINGS_FD, VOLUME
 from ...assembly import constant, invoke
 
 
@@ -63,11 +65,18 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
     use_unified = 'cfg_write' in f and 'cfg_read' in f
     # Native wrapper 10338414 converts raw zero-success to SUCCESS.
     # Raw write 102c8a6a is operation 9, with the same count-out convention.
+    save_last, restore_last = 'movs r1,#0;', ''
+    if load_sound and 'half_restore' in f:
+        # Older builds always wrote zero here. Restore before the independent
+        # full-press path, which can exit early when OFF or missing its WAV.
+        save_last = f"""ldr r1,[r4,#{HALF_BUFFER}];cbz r1,no_half;
+            ldr r2,[r1,#{VOLUME}];ldr r1,[r1,#{ENABLED}];orr r1,r1,r2,lsl #8;no_half:"""
+        restore_last = f"ldr r0,[sp,#60];mov r1,r4;{call('half_restore')}"
     if use_unified:
         save_body = f"""
             push {{r4-r6,lr}};sub sp,#24;{call('get')}mov r4,r0;cmp r4,#0;beq failed;
             {save_enabled}str r1,[sp];ldr r1,[r4,#{SELECTED}];str r1,[sp,#4];
-            {save_extra}movs r1,#0;str r1,[sp,#12];
+            {save_extra}{save_last}str r1,[sp,#12];
             {c('r0',CONFIG_MAGIC)}mov r1,sp;{invoke(f['cfg_write'])}cmp r0,#1;bne failed;
             {report_success}movs r0,#1;b done;
             failed:cmp r4,#0;beq no_state;
@@ -78,7 +87,7 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
             push {{r4-r8,lr}};sub sp,#72;{call('get')}mov r4,r0;cmp r4,#0;beq done;
             {c('r0',CONFIG_MAGIC)}add r1,sp,#48;{invoke(f['cfg_read'])}cmp r0,#1;bne legacy;
             ldr r5,[sp,#48];{check_enabled}ldr r6,[sp,#52];cmp r6,#{selected_max};bhi done;
-            {restore_extra}{restore}
+            {restore_extra}{restore_last}{restore}
             legacy:
             {initialize}
             mov r0,r4;{call('settings_close')}cmp r0,#1;bne done;

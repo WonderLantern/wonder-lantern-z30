@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Draw the i-menu item icons for imenu-page2's extension items.
@@ -30,7 +30,7 @@ LUTS = ('OFF', *(str(k) for k in range(1, 17)))
 SOFTS = ('OFF', 'W1', 'W2', 'W3', 'B1', 'B2', 'B3')
 SKINS = ('OFF', 'L', 'M', 'H')
 # Date stamp, one per format (date_stamp_ui FORMAT_LABELS; hm = hour:minute).
-STAMPS = ('OFF', 'YMD', 'YMDhm', 'MDY', 'DMY', 'Dhm')
+STAMPS = ('OFF', 'YMD', 'YMDhm', 'MDY', 'DMY', 'Dhm', 'Y-M-D')
 # Date stamp styles (host/date_stamp.py COLORS, then the same with GLOW_FLAG): a dot plain, a
 # sun with rays glowing.
 STAMP_COLORS = ('ORG', 'RED', 'YEL', 'WHT')

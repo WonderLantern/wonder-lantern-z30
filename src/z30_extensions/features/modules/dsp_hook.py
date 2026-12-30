@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Research-only dormant hooks on the coprocessor mailbox, for SD modules.
@@ -44,15 +44,15 @@ EYES_LITERAL = 0xC18A89A8
 ACK = 0x24020008
 
 
-def _load_cell():
-    return f'movw r12, #{DSP_CELL & 0xFFFF}; movt r12, #{DSP_CELL >> 16}; ldr.w r12, [r12];'
+def _load_cell(cell=DSP_CELL):
+    return f'movw r12, #{cell & 0xFFFF}; movt r12, #{cell >> 16}; ldr.w r12, [r12];'
 
 
-def send_source():
+def send_source(cell=DSP_CELL):
     # eight registers pushed: the callback gets an 8-byte aligned stack
     return f'''
         push {{r0, r1, r2, r3, r4, r5, r12, lr}};
-        {_load_cell()}
+        {_load_cell(cell)}
         cmp.w r12, #0; beq skip;
         movs r3, #0;
         blx r12;
@@ -66,11 +66,11 @@ def send_source():
     '''
 
 
-def reply_source():
+def reply_source(cell=DSP_CELL):
     return f'''
         str r0, [r4, #0xC];
         push {{r0, r1, r2, r3, r4, r5, r12, lr}};
-        {_load_cell()}
+        {_load_cell(cell)}
         cmp.w r12, #0; beq skip;
         ldr r0, [r4, #4]; ldr r1, [r4, #8]; ldr r2, [r4, #0xC];
         movs r3, #1;
@@ -82,10 +82,10 @@ def reply_source():
     '''
 
 
-def publish_source():
+def publish_source(cell=DSP_CELL):
     return f'''
         push {{r0, r1, r2, r3, r4, r5, r12, lr}};
-        {_load_cell()}
+        {_load_cell(cell)}
         cmp.w r12, #0; beq skip;
         movs r1, #0;
         movs r2, #0;
@@ -100,10 +100,10 @@ def publish_source():
     '''
 
 
-def eyes_source():
+def eyes_source(cell=DSP_CELL):
     return f'''
         push {{r0, r1, r2, r3, r4, r5, r12, lr}};
-        {_load_cell()}
+        {_load_cell(cell)}
         cmp.w r12, #0; beq skip;
         movs r1, #0;
         movs r2, #0;
@@ -130,18 +130,18 @@ def _stub(plan, site, stock, ret, source, name):
     return code
 
 
-def add(plan, eyes=False):
+def add(plan, eyes=False, cell=DSP_CELL):
     """eyes: also the entry of 0x100ACD86(ctx, ..), which picks a face of the finished list and has the coprocessor
     look for its eyes (push.w {r0-r11,lr}; ldr r4,[pc,..]; mov r7,r0;
     ldr.w r0,[r0,#0x18C]); it calls cb(ctx, 0, 0, 3)."""
-    if plan.image.words(DSP_CELL, 1) != (0,):
+    if cell == DSP_CELL and plan.image.words(DSP_CELL, 1) != (0,):
         raise ValueError('Mailbox hook cell is not zero in stock data')
-    send = _stub(plan, SEND, SEND_STOCK, SEND_RETURN, send_source(), 'dsp-mailbox-send-hook')
-    reply = _stub(plan, REPLY, REPLY_STOCK, REPLY_RETURN, reply_source(), 'dsp-mailbox-reply-hook')
-    publish = _stub(plan, PUBLISH, PUBLISH_STOCK, PUBLISH_RETURN, publish_source(), 'dsp-publish-hook')
+    send = _stub(plan, SEND, SEND_STOCK, SEND_RETURN, send_source(cell), 'dsp-mailbox-send-hook')
+    reply = _stub(plan, REPLY, REPLY_STOCK, REPLY_RETURN, reply_source(cell), 'dsp-mailbox-reply-hook')
+    publish = _stub(plan, PUBLISH, PUBLISH_STOCK, PUBLISH_RETURN, publish_source(cell), 'dsp-publish-hook')
     plan.features['dsp_hook'] = dict(
         send_site=hex(SEND), send_code=hex(send), reply_site=hex(REPLY), reply_code=hex(reply),
-        publish_site=hex(PUBLISH), publish_code=hex(publish), cell=hex(DSP_CELL),
+        publish_site=hex(PUBLISH), publish_code=hex(publish), cell=hex(cell),
         callback='cb(w0, w1, w2, kind): kind 0 = command (cmd, p1, p2) before it is queued, '
                  'in the caller task; kind 1 = reply words after they are read; '
                  'kind 2 = publish entry 0x100AD3F0(ctx, 0, 0, 2)',
@@ -149,6 +149,6 @@ def add(plan, eyes=False):
     if eyes:
         if plan.image.words(((EYES + 4 + 4) & ~3) + 0x304, 1) != (EYES_LITERAL,):
             raise ValueError('Unexpected literal at the eye check')
-        code = _stub(plan, EYES, EYES_STOCK, EYES_RETURN, eyes_source(), 'dsp-eyes-hook')
+        code = _stub(plan, EYES, EYES_STOCK, EYES_RETURN, eyes_source(cell), 'dsp-eyes-hook')
         plan.features['dsp_hook'].update(eyes_site=hex(EYES), eyes_code=hex(code))
     return send, reply, publish

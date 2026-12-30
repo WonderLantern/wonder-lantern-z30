@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """USB command 0x9FFB ReadNamed(name0, name1, name2, offset, max_len): read any file directly in A:\\Z30\\.
@@ -33,8 +33,8 @@ def add(plan):
     codes = dict(
         idle='movs r0,#0;bx lr;',
         handler=f'movw r1,#{OP_READ_NAMED};cmp r0,r1;bne other;{c("r0", record)}bx lr;other:movs r0,#0;bx lr;',
-        install=f"""{c('r0', px.DEBUG_STATE_CELL)}ldr r1,[r0];cmp r1,#0;bne have;{c('r1', state)}str r1,[r0];bx lr;
-            have:{c('r2', f['handler'] | 1)}str r2,[r1,#{px.S_EXT_HANDLER}];bx lr;""",
+        install=f"""{c('r0', px.DEBUG_STATE_CELL)}ldr r1,[r0];cmp r1,#0;bne have;{c('r1', state)}str r1,[r0];b done;
+            have:{c('r2', f['handler'] | 1)}str r2,[r1,#{px.S_EXT_HANDLER}];done:movs r0,#1;bx lr;""",
         read=f"""push {{r4-r9,lr}};sub sp,#100;mov r4,r1;
             ldr r0,[r4];subs r0,#12;lsrs r0,r0,#2;cmp r0,#5;bne bad;
             add r5,sp,#{PATH};{c('r1', folder)}movs r2,#{len(FOLDER)};

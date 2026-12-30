@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Build a device kit WL.PATCH with the N-Log trial (features/research/nlog_trial.py).
@@ -24,8 +24,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--source', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--key', choices=('1b02', '1b01', 'both'), default='1b02',
-                   help='setting read as on (1b02 = Z6 N-Log 0x1602; 1b01 = the v1 trial)')
+    p.add_argument('--key', choices=('1b02', '1b01', 'both', 'v4', 'v5', 'v6', 'v7', 'v8', 'v9', 'v10', 'v10b', 'v11', 'v12', 'v13', 'v14', 'v15', 'v16', 'v17', 'v18', 'v19', 'v20', 'v21'), default='1b02',
+                   help='setting read as on (1b02 = Z6 N-Log 0x1602; 1b01 = v1; v4 = real 0x146d=0 + is_nlog_active; v5 = v4 + 5 ISP bpl nops; v6 = v4 + MIPU N-Log hooks; v7 = pure MIPU N-Log hooks on 0x181e==2; v8 = v7 + force [r4+0x14]=1; v9 = v7 + strh [r4+0x14]=1 + init hook; v10 = force movie upload argument; v10b = HLG table selector only; v11 = HLG LUT 13 only via table copy; v12 = HLG gamma only; v13 = diagnostic gamma floor 12288; v14 = v13 + completed transfer trace; v15 = v14 + ceiling 16384; v16 = v15 + control write trace; v17 = prime only once; v18 = v16 with movie mode register set; v19 = v16 + stock bit 15 path; v20 = v18 + v19; v21 = v15 + init params+0x00..0x24 trace)')
     p.add_argument('--build-tag')
     a = p.parse_args()
     from z30_extensions import card
@@ -44,8 +44,11 @@ def main():
     info = dict(seen[card.LINK_BASE], link_base=hex(card.LINK_BASE))
     (a.output / 'nlog-trial.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
     print_kit(kit, ['full'])
-    print(f'{mode}: keys {"+".join(info["keys"])} read as 1, record check {info["record_check"]} skipped, '
-          f'chained {info["chained"]}')
+    if info['keys']:
+        print(f'{mode}: keys {"+".join(info["keys"])} read as {info.get("forced_value", 1)}, record check {info["record_check"]} skipped, '
+              f'chained {info["chained"]}')
+    else:
+        print(f'{mode}: pure MIPU hooks {info["mipu_nlog_hooks"]}')
 
 
 if __name__ == '__main__':

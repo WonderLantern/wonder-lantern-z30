@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Owned UI labels using the native Chinese language/font configuration."""
 import struct
 from ...assembly import assemble, constant, invoke
@@ -50,6 +50,7 @@ TRANSLATIONS = {
     'M D Y': ('月 日 年', '月 日 年'),
     'D M Y': ('日 月 年', '日 月 年'),
     'D H:M': ('日 时:分', '日 時:分'),
+    'YYYY-MM-DD': ('YYYY-MM-DD', 'YYYY-MM-DD'),
     'Color': ('颜色', '色彩'),
     'Orange': ('橙色', '橙色'),
     'Red': ('红色', '紅色'),
@@ -61,6 +62,7 @@ TRANSLATIONS = {
     'LUT strength': ('LUT 强度', 'LUT 強度'),
     'Cloud Color': ('云创色彩', '雲創色彩'),
     'Soft focus': ('柔焦', '柔焦'),
+    'Mode look memory': ('按模式记忆风格', '依模式記憶風格'),
     'White Mist': ('白柔', '白柔'),
     'Black Mist': ('黑柔', '黑柔'),
     'Skin softening': ('美颜磨皮', '美顏磨皮'),
@@ -70,6 +72,7 @@ TRANSLATIONS = {
     'Write to NEF': ('NEF 写入', 'NEF 寫入'),
     'OFF (stock)': ('关闭', '關閉'),
     'Video bitrate': ('视频码率', '影片位元率'),
+    'Tone mode': ('色调模式', '色調模式'),
     'Gyro e-VR': ('Gyro 电子减震', 'Gyro 電子減震'),
     'Gyroflow data': ('Gyroflow 数据', 'Gyroflow 數據'),
     '3D tracking': ('3D 跟踪', '3D 追蹤'),
@@ -77,6 +80,10 @@ TRANSLATIONS = {
     'Subject shield': ('主体防遮挡', '主體防遮擋'),
     'Track recovery': ('跟踪找回', '追蹤找回'),
     'AF jump confirm': ('对焦跳动确认', '對焦跳動確認'),
+    'AI face & eye': ('AI 人脸眼部', 'AI 人臉眼部'),
+    'AI bird AF': ('AI 鸟类对焦', 'AI 鳥類對焦'),
+    'Animal+Bird': ('动物+鸟类', '動物+鳥類'),
+    'Bird only': ('纯鸟类', '純鳥類'),
     'Compare': ('对比', '對比'),
     'Enhanced AF-C': ('AF-C 增强', 'AF-C 增強'),
     'Focus limit': ('对焦范围锁', '對焦範圍鎖'),
@@ -162,6 +169,10 @@ TRANSLATIONS = {
     'Inactive': ('未启用', '未啟用'),
     'Volume': ('音量', '音量'),
     'Enabled': ('启用声音', '啟用聲音'),
+    'Full press': ('全按声音', '全按聲音'),
+    'Half press (Exp.)': ('半按声音(实验)', '半按聲音(實驗)'),
+    'Preview half': ('试听半按声音', '試聽半按聲音'),
+    'Half volume': ('半按音量', '半按音量'),
     'Sound file': ('声音文件', '聲音檔案'),
     'Preview sound': ('播放声音', '播放聲音'),
     'Reload sound': ('重新加载', '重新載入'),

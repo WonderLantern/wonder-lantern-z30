@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { afterEach, expect, test } from 'vitest';
 import { setBridgeForTesting, type BuilderBridge } from '../../bridge/api';
 import { setLang } from '../../i18n/i18n';
-import { baseName, cardSigOf, fileDisplayName, mergeChosenFiles, np3FileFromReply, type Np3File } from './cloudState';
+import { baseName, fileDisplayName, mergeChosenFiles, np3FileFromReply, type Np3File } from './cloudState';
 
 afterEach(() => {
   setBridgeForTesting(null);
@@ -46,13 +46,4 @@ test('fileDisplayName / baseName：相机名优先（去首尾空格），为空
   expect(fileDisplayName(file({ title: '  My Cam  ' }))).toBe('My Cam');
   expect(fileDisplayName(file({ title: '' }))).toBe('Alpha');
   expect(baseName('C:/dir/Sub/x.NP3')).toBe('x.NP3');
-});
-
-test('cardSigOf：槽位号与卡上标题组成签名，空槽只留槽位号', () => {
-  expect(cardSigOf([{ slot: 1, exists: true, title: 'A' }, { slot: 2, exists: false }, { slot: 3, exists: true }])).toBe('1:A|2:|3:');
-});
-
-test('cardSigOf：exists=false 的槽只留槽位号（与照片 LUT 页签名契约一致）', () => {
-  expect(cardSigOf([{ slot: 1, exists: false, title: 'X' }])).toBe('1:');
-  expect(cardSigOf([{ slot: 1, exists: true, title: 'X' }])).toBe('1:X');
 });

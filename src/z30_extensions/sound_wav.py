@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Canonical 8 kHz mono 16-bit PCM WAV helpers for the Z30 shutter sound."""
 import math
 import random
@@ -16,12 +16,16 @@ MAX_DATA_BYTES = 17280
 MAX_SAMPLES = MAX_DATA_BYTES // SAMPLE_WIDTH
 MAX_FILE_BYTES = HEADER_SIZE + MAX_DATA_BYTES
 
+# The indices of the five original slots are stored in WLS1. The half-press
+# file is appended to the firmware's path table, outside those indices.
+SHOT_SLOTS = ('root', '1', '2', '3', '4')
 SOUND_SLOTS = {
     'root': Path('SHUTTER.WAV'),
     '1': Path('SHUTTER') / '1.WAV',
     '2': Path('SHUTTER') / '2.WAV',
     '3': Path('SHUTTER') / '3.WAV',
     '4': Path('SHUTTER') / '4.WAV',
+    'half': Path('SHUTTER') / 'HALF.WAV',
 }
 
 

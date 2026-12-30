@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """tools/read_diag_log.py: WL-DIAG.LOG sessions and the stock exception record."""
@@ -47,6 +47,27 @@ class ReadDiagLogTests(unittest.TestCase):
         self.assertEqual((second['build'], second['resident_id']), ('12-25 v0.9.1', '6926A9DF'))
         self.assertEqual(second['events'][1]['error_page'], 974)
         self.assertEqual(second['events'][1]['exception_bytes'], 1234)
+
+    def test_half_press_counts_with_old_and_current_field_names(self):
+        counts, gates = '92/38/37/36/0/36/36', '1/2/3/4/5/6/7/8'
+        text = (
+            LINE.format('SNAP', f'0 H={counts}')
+            + LINE.format('SNAP', f'0 H={counts} G={gates}')
+            + LINE.format('SNAP', f'1 R=8 G=974 X=1234 H={counts} HG={gates}')
+            + LINE.format('SNAP', '0 H=1/2')
+        )
+        sessions = read_diag_log.parse_diag(text)
+        early, previous, current, broken = sessions[0]['events']
+        self.assertEqual(early['half_press'], counts)
+        self.assertNotIn('half_gates', early)
+        self.assertEqual(previous['half_gates'], gates)
+        self.assertNotIn('error_page', previous)
+        self.assertEqual((current['error_page'], current['exception_bytes']), (974, 1234))
+        self.assertEqual((current['half_press'], current['half_gates']), (counts, gates))
+        self.assertIn('unknown', broken)
+        self.assertIn(
+            f'half-press {counts}; half-press gates {gates}', read_diag_log.describe(sessions, None, None)[-2]
+        )
 
     def test_a_line_that_is_not_understood_is_kept(self):
         self.assertEqual(read_diag_log.parse_diag('half a li')[0]['events'], [dict(unknown='half a li')])

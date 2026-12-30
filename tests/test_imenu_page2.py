@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """imenu-page2 (experimental): a second page of 12 photo i-menu cells.
@@ -634,10 +634,12 @@ class PageTest(unittest.TestCase):
         both = list(with_items)
         both[8] = 0x0C
         self.assertNotIn(0x0C, {rec[0] for rec in build(1, both).values()})
-        # Only the first cell of the photo grid decides.
+        # Only the first cell decides; a non-photo (movie) grid restores lent descriptors (issue #123).
         build(1, with_items)
         self.assertEqual(sorted(build(0, with_items, cell_index=3)), ['aspect', 'grain', 'stamp'])
-        self.assertEqual(sorted(build(0, with_items, descriptor=0x1074A188 + 48)), ['aspect', 'grain', 'stamp'])
+        self.assertEqual(build(0, with_items, descriptor=0x1074A188 + 48), {})
+        self.assertEqual(snapshot(), stock)
+        self.assertEqual(sorted(build(1, with_items)), ['aspect', 'grain', 'stamp'])
         self.assertEqual(build(0, with_items), {})
 
     def test_cell_routine_runs_with_the_lent_descriptor(self):
@@ -670,9 +672,11 @@ class PageTest(unittest.TestCase):
         get = lambda: fx.call(ip.SETTING_GET[0], (ip.VKEY_STAMP,))
         put = lambda value: fx.call(ip.SETTING_SET[0], (ip.VKEY_STAMP, value))
         self.assertEqual(get(), 0)                         # date stamp OFF by default
-        for fmt in (1, 4, 5, 0):                           # the format itself, as the date stamp page
+        for fmt in (1, 4, 5, 6, 0):                           # the format itself, as the date stamp page
             self.assertEqual(put(fmt), 1)
             self.assertEqual((fx.word(stamp), get()), (fmt, fmt))
+            if fmt == 6:
+                self.assertEqual(self.fixture(files, {0x529: 1}).word(stamp), 6)
         self.assertIn(CFG_CAMERA_PATH, files)
         self.assertIn(0x31544457, unpack_config(files[CFG_CAMERA_PATH]))
         self.assertEqual(put(ip.STAMP_FORMATS), 1)         # beyond the formats: refused
@@ -719,8 +723,9 @@ class PageTest(unittest.TestCase):
         fx.call(fns['imenu_strip_cb0'], (4,))                                  # D M Y
         self.assertEqual((fx.word(stamp['state_offset']), fx.log), (4, [('dim',)]))
         self.assertEqual(top_dimmed(), 0)
+        fx.call(fns['imenu_strip_cb0'], (6,))  # YYYY-MM-DD
         fx.call(fns['imenu_strip_cb0'], (ip.STAMP_FORMATS,))                   # beyond: refused
-        self.assertEqual(fx.word(stamp['state_offset']), 4)
+        self.assertEqual(fx.word(stamp['state_offset']), 6)
         for style in (2, 2 | stamp['glow_flag'], 0):
             fx.call(fns['imenu_strip_cb1'], (0, style))
             self.assertEqual(fx.word(stamp['color_offset']), style)

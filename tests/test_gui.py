@@ -1,7 +1,8 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 import base64
+import errno
 import hashlib
 import os
 import sys
@@ -32,7 +33,7 @@ class GuiHelperTests(unittest.TestCase):
         self.assertEqual(gui.selected_presets({'full': True, 'm900': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'date-stamp': True}), ['full'])
         self.assertEqual(gui.OPT_IN_PRESETS, ('liveview-dual', 'level-type-a', 'nef-uncompressed', 'nef-compressed',
-                                             'battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover'))
+                                             'battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'face-v2', 'bird-v1'))
         self.assertEqual(gui.selected_presets({'full': True, 'portrait-ui': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'nef-menu': True}), ['full'])
         self.assertEqual(gui.selected_presets({'full': True, 'nef-compressed': True}), ['full', 'nef-compressed'])
@@ -196,7 +197,16 @@ class GuiHelperTests(unittest.TestCase):
             self.assertEqual(r4['rel'], 'SHUTTER/3.WAV')
             self.assertEqual((out_dir / 'SHUTTER' / '3.WAV').read_bytes(), raw_wav)
 
-            # Error cases
+            # Exporting a cue never opts the camera in or overwrites a shot.
+            self.assertEqual(init['half_sound_path'], 'SHUTTER/HALF.WAV')
+            half = api.save_sound(str(out_dir), 'half', pcm_b64)
+            self.assertTrue(half['ok'])
+            self.assertEqual(half['rel'], init['half_sound_path'])
+            self.assertEqual((out_dir / half['rel']).read_bytes(), raw_wav)
+            self.assertEqual(api.save_sound(str(out_dir), 'half', pcm_b64)['key'], 'sound_exists')
+            self.assertEqual((out_dir / 'SHUTTER.WAV').read_bytes(), raw_wav)
+            self.assertFalse((out_dir / 'Z30' / 'WL.CFG').exists())
+
             self.assertEqual(api.save_sound('', 'root', pcm_b64)['key'], 'need_folder')
             self.assertEqual(api.save_sound(str(out_dir), '9', pcm_b64)['key'], 'sound_failed')
             self.assertEqual(api.save_sound(str(out_dir), '1', '!!!not-b64!!!')['key'], 'sound_failed')
@@ -251,7 +261,7 @@ class GuiHelperTests(unittest.TestCase):
             api._base = Path(folder)
             out = Path(folder) / 'sound_out'
             out.mkdir()
-            empty = [dict(slot=s, exists=False) for s in ('root', '1', '2', '3', '4')]
+            empty = [dict(slot=s, exists=False) for s in ('root', '1', '2', '3', '4', 'half')]
             self.assertEqual(api.inspect_sound_slots(str(out)), dict(ok=True, folder=str(out), sound_slots=empty))
             self.assertEqual(api.inspect_sound_slots(''), dict(ok=False, sound_slots=[]))
             self.assertEqual(api.read_sound(str(out), 'root')['key'], 'sound_missing')
@@ -260,14 +270,19 @@ class GuiHelperTests(unittest.TestCase):
             saved = api.save_sound(str(out), 'root', base64.b64encode(wav[44:]).decode('ascii'))
             (out / 'SHUTTER').mkdir()
             (out / 'SHUTTER' / '2.WAV').write_bytes(b'not a wav')   # 有文件但读不出时长
+            (out / 'SHUTTER' / 'HALF.WAV').write_bytes(wav)
             self.assertEqual(api.inspect_sound_slots(str(out))['sound_slots'], [
                 dict(slot='root', exists=True, duration_ms=saved['duration_ms']),
                 dict(slot='1', exists=False), dict(slot='2', exists=True),
-                dict(slot='3', exists=False), dict(slot='4', exists=False)])
+                dict(slot='3', exists=False), dict(slot='4', exists=False),
+                dict(slot='half', exists=True, duration_ms=190)])
 
             r = api.read_sound(str(out), 'root')
             self.assertEqual((r['ok'], r['rel'], r['duration_ms']), (True, 'SHUTTER.WAV', saved['duration_ms']))
             self.assertEqual(base64.b64decode(r['data_b64']), wav)
+            half = api.read_sound(str(out), 'half')
+            self.assertEqual(half['rel'], 'SHUTTER/HALF.WAV')
+            self.assertEqual(base64.b64decode(half['data_b64']), wav)
             self.assertTrue(api.read_sound(str(out), '2')['ok'])             # 原样返回，时长 None
             self.assertIsNone(api.read_sound(str(out), '2')['duration_ms'])
             self.assertEqual(api.read_sound(str(out), '3')['key'], 'sound_missing')
@@ -472,6 +487,137 @@ class GuiHelperTests(unittest.TestCase):
                 # Invalid preset / slot
                 self.assertEqual(api.convert_builtin_lut('no-such-lut', str(root), 1)['key'], 'lut_failed')
                 self.assertEqual(api.convert_builtin_lut('fuji-nc', str(root), 17)['key'], 'lut_failed')
+
+    def test_delete_lut_slot_removes_the_displayed_file_then_legacy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lut_dir = root / 'Z30' / 'LUT'
+            lut_dir.mkdir(parents=True)
+            (lut_dir / 'LUT01.YF4').write_bytes(b'canon1')
+            (lut_dir / 'LUT1.YF4').write_bytes(b'legacy1')
+            (lut_dir / 'LUT2.YF4').write_bytes(b'legacy2')
+            (lut_dir / 'LUT16.YF4').write_bytes(b'canon16')
+            (lut_dir / 'LUT03.YF4').write_bytes(b'keep3')
+            api = gui.Api()
+            r = api.delete_lut_slot(str(root), 1)  # New name is deleted first; the legacy name surfaces afterwards
+            self.assertTrue(r['ok'], r)
+            self.assertFalse((lut_dir / 'LUT01.YF4').exists())
+            self.assertEqual((r['lut_slots'][0]['exists'], r['lut_slots'][0]['rel']), (True, 'Z30/LUT/LUT1.YF4'))
+            r2 = api.delete_lut_slot(str(root), 1)  # Only the legacy name remains: delete it
+            self.assertTrue(r2['ok'], r2)
+            self.assertFalse((lut_dir / 'LUT1.YF4').exists())
+            self.assertFalse(r2['lut_slots'][0]['exists'])
+            for slot, name in ((2, 'LUT2.YF4'), (16, 'LUT16.YF4')):
+                self.assertTrue(api.delete_lut_slot(str(root), slot)['ok'])
+                self.assertFalse((lut_dir / name).exists())
+            self.assertTrue(api.delete_lut_slot(str(root), 5)['ok'])  # Empty slot: no error
+            self.assertTrue((lut_dir / 'LUT03.YF4').exists())  # Other slots are untouched
+            for bad in (0, 17, 'x'):
+                self.assertEqual(api.delete_lut_slot(str(root), bad)['key'], 'delete_failed')
+            self.assertEqual(api.delete_lut_slot('', 1)['key'], 'need_folder')
+            self.assertEqual(api.delete_lut_slot(str(root / 'missing'), 1)['key'], 'need_folder')
+
+    def test_delete_slot_errors_are_named(self):
+        for method, keep in (('delete_lut_slot', 'LUT/LUT01.YF4'), ('delete_cloud_np3_slot', 'NP3/B01.YF4')):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for rel in ('LUT/LUT01.YF4', 'NP3/B01.YF4'):
+                    (root / 'Z30' / rel).parent.mkdir(parents=True, exist_ok=True)
+                    (root / 'Z30' / rel).write_bytes(b'x')
+                api = gui.Api()
+                args = (str(root), 1)
+                with patch.object(Path, 'unlink', side_effect=PermissionError(13, 'denied')):
+                    self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='delete_denied', detail=''))
+                with patch.object(Path, 'unlink', side_effect=OSError(errno.EROFS, 'read-only')):
+                    self.assertEqual(getattr(api, method)(*args)['key'], 'delete_denied')
+                with patch.object(Path, 'unlink', side_effect=OSError('disk')):
+                    self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='delete_failed', detail='disk'))
+                self.assertTrue((root / 'Z30' / keep).exists())  # Failures leave the card untouched
+
+    def test_move_lut_slot_moves_or_swaps_and_refreshes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lut_dir = root / 'Z30' / 'LUT'
+            lut_dir.mkdir(parents=True)
+            (lut_dir / 'LUT03.YF4').write_bytes(b'A')
+            (lut_dir / 'LUT05.YF4').write_bytes(b'B')
+            api = gui.Api()
+            r = api.move_lut_slot(str(root), 3, 5)  # 互换
+            self.assertEqual((r['ok'], r['swapped'], len(r['lut_slots'])), (True, True, 16))
+            self.assertEqual(((lut_dir / 'LUT03.YF4').read_bytes(), (lut_dir / 'LUT05.YF4').read_bytes()), (b'B', b'A'))
+            r2 = api.move_lut_slot(str(root), 3, 8)  # 移到空槽
+            self.assertEqual((r2['ok'], r2['swapped']), (True, False))
+            self.assertEqual(((lut_dir / 'LUT08.YF4').read_bytes(), (lut_dir / 'LUT05.YF4').read_bytes(),
+                              (lut_dir / 'LUT03.YF4').exists()), (b'B', b'A', False))
+            self.assertFalse(r2['lut_slots'][2]['exists'])
+
+    def test_move_slot_errors_are_named(self):
+        for method, rel in (('move_lut_slot', 'LUT/LUT03.YF4'), ('move_cloud_np3_slot', 'NP3/B03.YF4')):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'Z30' / rel).parent.mkdir(parents=True)
+                (root / 'Z30' / rel).write_bytes(b'x')
+                api = gui.Api()
+                args = (str(root), 3, 5)
+                with patch.object(Path, 'rename', side_effect=PermissionError(13, 'denied')):
+                    self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='move_denied', detail=''))
+                with patch.object(Path, 'rename', side_effect=OSError(errno.EROFS, 'read-only')):
+                    self.assertEqual(getattr(api, method)(*args)['key'], 'move_denied')
+                with patch.object(Path, 'rename', side_effect=OSError('disk')):
+                    self.assertEqual(getattr(api, method)(*args), dict(ok=False, key='move_failed', detail='disk'))
+                with patch.object(Path, 'rename', side_effect=gui.card.MoveStuck('WLMV0305.TMP')):
+                    self.assertEqual(getattr(api, method)(*args),
+                                     dict(ok=False, key='move_stuck', detail='WLMV0305.TMP'))
+                self.assertTrue((root / 'Z30' / rel).exists())  # 第 ① 步就失败：卡没动
+                for a, b in ((0, 5), (3, 17), (3, 3), (7, 5), ('x', 5)):
+                    self.assertEqual(getattr(api, method)(str(root), a, b)['key'], 'move_failed', (method, a, b))
+                self.assertEqual(getattr(api, method)('', 3, 5)['key'], 'need_folder')
+                self.assertEqual(getattr(api, method)(str(root / 'missing'), 3, 5)['key'], 'need_folder')
+
+    def test_move_slot_leaves_a_slot_with_two_files_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lut_dir = root / 'Z30' / 'LUT'
+            lut_dir.mkdir(parents=True)
+            (lut_dir / 'LUT01.YF4').write_bytes(b'new')
+            (lut_dir / 'LUT1.YF4').write_bytes(b'legacy')
+            r = gui.Api().move_lut_slot(str(root), 1, 5)
+            self.assertEqual((r['ok'], r['key']), (False, 'move_failed'))
+            self.assertIn('slot 1 has 2 files', r['detail'])
+            self.assertEqual(((lut_dir / 'LUT01.YF4').read_bytes(), (lut_dir / 'LUT1.YF4').read_bytes()),
+                             (b'new', b'legacy'))
+
+    def test_move_slot_refuses_while_writing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lut_dir = root / 'Z30' / 'LUT'
+            lut_dir.mkdir(parents=True)
+            (lut_dir / 'LUT03.YF4').write_bytes(b'A')
+            api = gui.Api()
+            self.assertTrue(api._busy.acquire(blocking=False))
+            try:
+                self.assertEqual(api.move_lut_slot(str(root), 3, 5), dict(ok=False, key='move_busy', detail=''))
+                self.assertTrue((lut_dir / 'LUT03.YF4').exists())  # 拿不到锁：不碰卡
+            finally:
+                api._busy.release()
+            self.assertTrue(api.move_lut_slot(str(root), 3, 5)['ok'])  # 写入锁释放后照常
+
+    def test_delete_slot_refuses_while_writing(self):
+        # 交换 / 写入正拿着写锁时删除必须拒绝且不碰卡：否则删除会插进 move_slot_file 的
+        # 三步换名中间（SRC->临时、DST->SRC、临时->DST），把刚移到 SRC 的别人的配方删掉。
+        for method, keep in (('delete_lut_slot', 'LUT/LUT01.YF4'), ('delete_cloud_np3_slot', 'NP3/B01.YF4')):
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / 'Z30' / keep).parent.mkdir(parents=True)
+                (root / 'Z30' / keep).write_bytes(b'x')
+                api = gui.Api()
+                self.assertTrue(api._busy.acquire(blocking=False))
+                try:
+                    self.assertEqual(getattr(api, method)(str(root), 1), dict(ok=False, key='delete_busy', detail=''))
+                    self.assertTrue((root / 'Z30' / keep).exists())  # 拿不到锁：不碰卡
+                finally:
+                    api._busy.release()
+                self.assertTrue(getattr(api, method)(str(root), 1)['ok'])  # 写入锁释放后照常
 
     def test_fat32_pat_detection_and_inspection(self):
         from z30_extensions import card

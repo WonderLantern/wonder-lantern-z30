@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Send one file to an Android phone over Quick Share, from a PC.
@@ -1074,17 +1074,15 @@ def ble_phone(text):
     return data[pos : pos + 4].decode('ascii', 'replace'), data[pos + 5 : end], address
 
 
-def build_ble_helper():
-    """Compile quickshare_ble.cs with the C# compiler that is part of Windows."""
+def build_ble_helper(source='quickshare_ble.cs', parts=('Devices', 'Foundation', 'Storage')):
+    """Compile a helper next to this file with the C# compiler that is part of Windows."""
     windows = Path(os.environ.get('SystemRoot', r'C:\Windows'))
     framework = windows / 'Microsoft.NET' / 'Framework64' / 'v4.0.30319'
-    references = [
-        windows / 'System32' / 'WinMetadata' / f'Windows.{n}.winmd' for n in ('Devices', 'Foundation', 'Storage')
-    ]
+    references = [windows / 'System32' / 'WinMetadata' / f'Windows.{n}.winmd' for n in parts]
     references += [
         framework / f'System.Runtime{n}.dll' for n in ('', '.WindowsRuntime', '.InteropServices.WindowsRuntime')
     ]
-    program = Path(tempfile.mkdtemp(prefix='quickshare-')) / 'quickshare_ble.exe'
+    program = Path(tempfile.mkdtemp(prefix='quickshare-')) / Path(source).with_suffix('.exe').name
     done = subprocess.run(
         [
             str(framework / 'csc.exe'),
@@ -1092,7 +1090,7 @@ def build_ble_helper():
             '/platform:x64',
             f'/out:{program}',
             *(f'/r:{r}' for r in references),
-            str(Path(__file__).with_name('quickshare_ble.cs')),
+            str(Path(__file__).with_name(source)),
         ],
         capture_output=True,
         text=True,

@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Soft focus page (White Mist / Black Mist, Low / Mid / Strong), saved in Z30/WL.CFG (tag WLS1).
 
 Rows: Style (OFF / White Mist / Black Mist) and Strength (Low / Mid / Strong)

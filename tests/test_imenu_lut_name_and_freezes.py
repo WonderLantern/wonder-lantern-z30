@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Regression tests for i-menu LUT name display and boot/wake/i-menu freeze fixes."""
@@ -35,7 +35,7 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
             ready_banner='qemu-test',
         )
 
-    def _make_imenu_uc(self):
+    def _make_imenu_uc(self, mode=0):
         img, rep = self.img, self.rep
         imenu_fn = {k: int(v, 16) for k, v in rep['features']['imenu_page2']['functions'].items()}
         fw = rep['features']['menu_framework']
@@ -167,6 +167,8 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
                 ret(0)
             elif addr == ip.CURRENT:
                 ret(0)  # cell 0
+            elif addr == ip.GET:
+                ret(mode if r0 == 0x188C else 0)
             elif addr == (fw_fn['ensure'] & ~1):
                 ret(STATE_RAM)
             elif addr == plut_save_fn:
@@ -292,6 +294,25 @@ class ImenuLutNameAndFreezesTest(unittest.TestCase):
         # LUT name was formatted into the strip title and repainted on LCD!
         self.assertIn(('text_ascii', '01 Kodak Portra 400', ip.PLUT_TITLE_SLOT), events)
         self.assertIn(('repaint', cont_lcd, ip.STRIP_REPAINT_CB), events)
+
+    def test_imenu_strip_dispatch_skips_photo_override_in_movie_mode(self):
+        u, fn, ram, imenu_off, _, _, events = self._make_imenu_uc(mode=1)
+        # Photo i-menu is on page 2 with Photo LUT (0x52) in cell 0, while camera is in movie mode (0x188C = 1).
+        u.mem_write(ip.IMENU, bytes([2, 0]))
+        u.mem_write(ram + imenu_off + ip.PAGE, struct.pack('<I', 1))
+        u.mem_write(ram + imenu_off + ip.CODES, bytes([0x52]))
+        u.mem_write(ram + imenu_off + ip.STRIP_EXT, struct.pack('<I', 0))
+        resume = ip.STRIP_DISPATCH[0] + len(ip.STRIP_DISPATCH[1])
+
+        u.reg_write(UC_ARM_REG_CPSR, 0x30)
+        u.reg_write(UC_ARM_REG_SP, 0x80003800)
+        u.reg_write(UC_ARM_REG_LR, 0x80001001)
+        u.emu_start(fn['imenu_strip_dispatch'], resume, count=5000)
+
+        self.assertEqual(u.reg_read(UC_ARM_REG_PC), resume)
+        self.assertEqual(u.reg_read(UC_ARM_REG_R0), 1)
+        self.assertEqual(struct.unpack('<I', u.mem_read(ram + imenu_off + ip.STRIP_EXT, 4))[0], 0)
+        self.assertNotIn(('set_items_2row', 3, 4), events)
 
     def test_card_full_build_succeeds(self):
         from z30_extensions.card import build_card, build_resident

@@ -1,6 +1,6 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Photo live-view icon of the colour engine in use: a cloud while Cloud Color is on, stacked
 frames while a Photo LUT is on (the i-menu symbols), nothing while both are off.
 

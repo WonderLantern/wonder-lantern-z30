@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* LutThumbGrid 行为测试：tile 渲染与左键选入/右键预览回调、角标 = 队列绑定的
@@ -23,6 +23,7 @@ function baseProps(): LutThumbGridProps {
   return {
     luts: LUTS,
     slotOf: (): number => -1,
+    writtenOf: (): number[] => [],
     focusId: '',
     query: '',
     canThumb: false,
@@ -67,6 +68,55 @@ test('焦点 tile 加 lut-focus 类', () => {
   expect(screen.getByText('夜景').closest('button')?.className).toContain('lut-focus');
 });
 
+test('已写入 tile：左上角槽位号角标 + 右上角已写入 tag + written 高亮类，点击只切焦点不入队', () => {
+  const props = baseProps();
+  props.writtenOf = (id: string) => (id === 'p2' ? [2] : []);
+  render(<LutThumbGrid {...props} />);
+  const tile = (name: string): HTMLElement => screen.getByText(name).closest('button') as HTMLElement;
+  expect(tile('夜景').className).toContain('written');
+  expect(tile('夜景').className).not.toContain('on');
+  const badge = tile('夜景').querySelector('.lut-badge');
+  expect(badge?.textContent).toBe('02');
+  expect(badge?.getAttribute('title')).toBe('已写入 LUT02');
+  const wtag = tile('夜景').querySelector('.lut-wtag');
+  expect(wtag?.textContent).toBe('已写入');
+  expect(wtag?.getAttribute('title')).toBe('已写入 LUT02');
+  fireEvent.click(tile('夜景'));
+  expect(props.onFocus).toHaveBeenCalledWith('p2');
+  expect(props.onToggle).not.toHaveBeenCalled();
+});
+
+test('written 优先于队列角标：两态并存角标显示已写入槽位（非队列槽位）', () => {
+  const props = baseProps();
+  props.writtenOf = (id: string) => (id === 'p1' ? [1] : []);
+  props.slotOf = (id: string) => (id === 'p1' ? 5 : -1);
+  render(<LutThumbGrid {...props} />);
+  const tile = screen.getByText('电影质感').closest('button') as HTMLElement;
+  expect(tile.className).toContain('written');
+  expect(tile.querySelector('.lut-badge')?.textContent).toBe('01');
+  expect(tile.querySelector('.lut-wtag')).not.toBeNull();
+});
+
+test('离散多槽：角标只放首个槽位号，完整槽位串进 title 悬浮', () => {
+  const props = baseProps();
+  props.writtenOf = (id: string) => (id === 'p3' ? [2, 5, 7] : []);
+  render(<LutThumbGrid {...props} />);
+  const badge = screen.getByText('人像').closest('button')?.querySelector('.lut-badge');
+  expect(badge?.textContent).toBe('02');
+  expect(badge?.getAttribute('title')).toBe('已写入 LUT02、LUT05、LUT07');
+});
+
+test('np3 皮肤：角标 np3-badge / tag np3-wtag，槽位串用 B 前缀', () => {
+  const props = baseProps();
+  props.ns = 'np3';
+  props.writtenOf = (id: string) => (id === 'p1' ? [3] : []);
+  render(<LutThumbGrid {...props} />);
+  const tile = screen.getByText('电影质感').closest('button') as HTMLElement;
+  expect(tile.querySelector('.np3-badge')?.textContent).toBe('03');
+  expect(tile.querySelector('.np3-wtag')?.textContent).toBe('已写入');
+  expect(tile.querySelector('.np3-badge')?.getAttribute('title')).toBe('已写入 B03');
+});
+
 test('悬停不切预览焦点（误触根源已移除）', () => {
   const props = baseProps();
   render(<LutThumbGrid {...props} />);
@@ -97,8 +147,8 @@ test('网格在滚动容器内，滚动容器外面包一层渐隐层容器', ()
   const { container } = render(<LutThumbGrid {...baseProps()} />);
   const wrap = container.querySelector('.lut-scrollwrap');
   expect(wrap).toBeTruthy();
-  // 滚动容器（撑满外层）→ 5 列网格 → tile；渐隐层是滚动容器的兄弟
-  expect(wrap?.querySelector(':scope > .lut-scroll > .lut-grid5 > .lut-tile')).toBeTruthy();
+  // 滚动容器（撑满外层）→ 自适应网格（auto-fill，格宽 ~112px 封顶）→ tile；渐隐层是滚动容器的兄弟
+  expect(wrap?.querySelector(':scope > .lut-scroll > .lut-grid > .lut-tile')).toBeTruthy();
   expect(wrap?.querySelectorAll(':scope > .lut-fade')).toHaveLength(2);
 });
 

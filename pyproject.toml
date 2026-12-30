@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,7 @@ name = "wonder-lantern-z30"
 version = "0.1.0"
 description = "Experimental modular firmware host and extensions for Nikon Z30 C 1.20"
 requires-python = ">=3.10"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses/*.txt"]
 
 [project.scripts]
 wonder-lantern-z30 = "z30_extensions.cli:main"
@@ -30,7 +31,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "z30_extensions" = ["builtin_luts.zip"]
-"wl_builder" = ["page.html", "samples/*.jpg"]
+"wl_builder" = ["page.html", "samples/*.jpg", "samples/manifest.json"]
 "z30_extensions.host.cloud_np3" = ["assets/*.nksc", "assets/*.npz", "presets/*.np3"]
 "z30_extensions.platform" = ["z30_120_zero_samples.json", "z30_120_fonts.json", "z30_120_extra_glyphs.json", "menu_tab_icon_*.png", "menu_tab_strip.png", "imenu_icon_*.png", "dial_icon_*.png"]
 

@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """The build backend of one version of this code, driven by the builder window.
@@ -10,6 +10,7 @@ a change needs a newer window. Never connects to a camera; writes only the
 folder or SD card the user picks."""
 import base64
 import binascii
+import errno
 import hashlib
 import locale
 import os
@@ -32,10 +33,10 @@ MIN_BUILDER = 1          # wl_builder.PROTOCOL this version needs
 OPT_IN_PRESETS = tuple(name for name in PRESETS if name != 'full' and name not in FULL_FEATURES)
 
 PRESET_LABELS_EN = {
-    'full': 'All twenty-nine features, including pre-capture, Live Photo and Open gate (these three in card files only), starlight view, Custom DISP (per-page histogram, level with Type A, detailed / simple info), aspect profiles with native black bars, photo zebra (+ Fn key toggle), i-menu page 2, photo LUT, the film-style date stamp, film grain, the portrait layout, the NEF compression menu, gyro e-VR, 3D tracking, the AF frame colours, Enhanced AF-C, the focus limit, the ISO double press for Auto ISO and the focal length',
+    'full': 'All thirty features, including pre-capture, Live Photo, Open gate, video Tone mode (SDR / HLG / N-Log), starlight view, Custom DISP (per-page histogram, level with Type A, detailed / simple info), aspect profiles with native black bars, photo zebra (+ Fn key toggle), i-menu page 2, photo LUT, the film-style date stamp, film grain, the portrait layout, the NEF compression menu, gyro e-VR, 3D tracking, the AF frame colours, Enhanced AF-C, the focus limit, the ISO double press for Auto ISO and the focal length',
     'liveview-dual': 'Histogram and level together on a new full-info DISP page; replaced by custom-disp, not in full, cannot be combined with custom-disp',
     'custom-disp': 'Custom DISP: Focus & display -> Custom DISP sets the level (OFF / Stock / Type A), the histogram and detailed / simple info for each of DISP 0-3; DISP 4 stays Monitor off; OFF is exactly stock; saved in Z30/WL.CFG; included in full, replaces liveview-dual and level-type-a',
-    'shutter-sound': 'Custom electronic shutter sound',
+    'shutter-sound': 'Custom electronic shutter sound and an experimental half-press focus cue (off by default)',
     'starlight': 'Starlight view: photo live view exposed for 1/15, 1/8 or 1/4 s so dark scenes are easier to see; stock again on a half press, while shooting and while recording, photos unchanged; Fn toggle; off at every power-on; included in full',
     'pre-capture': 'Pre-capture: a half press in focus keeps buffering, and the full press saves the 3 or 5 electronic-shutter photos before it plus one mechanical shot; Photo -> Pre-capture, off by default; not together with Live Photo; 1/60 s or faster; card files only, included in full',
     'live-photo': 'Live Photo: buffers from about 0.3 s into a half press and saves an extra JPEG with about 3 s of video from before the shot; Photo -> Live Photo, off by default; not together with pre-capture; card files only, included in full',
@@ -46,6 +47,8 @@ PRESET_LABELS_EN = {
     'mtp-fast': 'Faster MTP property list queries',
     'video-rot': 'Automatic video orientation, locked when recording starts',
     'bitrate-slowmo-uncap': 'In-camera bitrate profiles; longer slow-motion recording',
+    'tone-mode': 'Video Tone mode (SDR / HLG / N-Log), shown in both the stock Movie Shooting Menu and Extensions -> Video; enables stock BT.2020 HLG and N-Log curves (SDR by default, saved in Z30/WL.CFG); currently 8-bit 4:2:0 encoding, and after power-on non-SDR modes need one Photo -> Movie switch to latch',
+    'mode-look-memory': 'Per-mode look memory: remembers and restores Photo LUT (with strength), Cloud Color, Film grain (with Write to NEF) and Soft focus for P/S/A/M/U1/U2/U3 when the mode dial turns (skips AUTO); Extensions -> Image effects, off by default, saved in Z30/WL.CFG',
     'aspect-profiles': 'Custom photo aspect ratios; the camera crops live view natively and draws its own black bars (as for stock 1:1 / 16:9), keeps stock grid',
     'photo-zebra': 'Zebra pattern in photo live view, with its own switch, pattern and threshold, and a Highlight display entry in custom setting f2 (Fn1 / Fn2) to toggle it directly',
     'wifi-5ghz': 'Wi-Fi 5 GHz region unlock; all valid profiles request US/-1, included in full',
@@ -61,7 +64,7 @@ PRESET_LABELS_EN = {
     'photo-lut': 'Direct-capture 3D LUT (DLTP v5 .YF4, 64 MiB in memory) applied before JPEG encoding with MIPU live-view preview, 16 card slots (Z30/LUT/LUT01..16.YF4, custom names, Fn+dial switch); included in full',
     'imenu-page2': 'A second page of 12 cells for the photo i menu (24 in all); up on the top row or down on the bottom row flips the page, in the i menu and in custom setting f1, saved in Z30/WL.CFG; without the card the i menu is stock; included in full',
     'nef-menu': 'Experimental: choose NEF compression (lossless/compressed/uncompressed) in the extension menu, saved to WL-NEF.CFG; included in full, all three choices confirmed on the camera',
-    'date-stamp': 'Film-style date stamp on JPEGs, five formats, four colors and an optional glow, turned for portrait, off by default; included in full',
+    'date-stamp': 'Film-style date stamp on JPEGs, six formats including YYYY-MM-DD, four colors and an optional glow, turned for portrait, off by default; included in full',
     'gyro-evr': 'Gyro e-VR & Gyroflow data: in-body gyro stabilization in movie mode (yaw/pitch/roll, cooperates with lens VR) plus an independent Gyroflow metadata track switch (200 Hz gyro/accel/focal/exposure appended after recording, off by default); Extensions menu Standard/Enhanced/Native crop/OFF + Gyroflow data; included in full',
     '3d-tracking': '3D tracking: with photo AF-C and auto-area AF the start box comes up by itself, a half-press tracks what is in it and the box returns on release; with Auto-area AF (people) or (animals) it hands over to the eye / face and goes on tracking the object when detection loses it; a lost object is tracked again from its last place, and the box stays put while something covers it; photo shooting menu Disable/Enable, OFF by default; included in full',
     'af-tracker': 'AF-C tracking: in photo auto-area AF-C a half-press locks the region the camera first focused on in the live-view image and moves the focus point and green zones with it; scenes it cannot track are left to stock AF; when it is lost the camera picks again and the old region is followed again when it comes back; menu OFF / ON (zone group always 3x3, ON by default); included in full',
@@ -73,6 +76,8 @@ PRESET_LABELS_EN = {
     'level-type-a': 'Type A virtual horizon: Focus & display -> Level type -> Type A replaces the stock level of the photo LCD live view with the EXPEED 7 (Z8) style (a roll line across the screen, moving pitch marks, green when level); Stock by default; needs focus-lock; not in card builds; not in full (custom-disp offers Type A per page), cannot be combined with custom-disp',
     'iso-double-click': 'Double press of the ISO button on the shooting screen toggles Auto ISO: ISO sensitivity auto control in photo mode, auto ISO in M in movie mode; holding ISO and turning a dial works as before; Photo -> ISO x2: Auto Enable / Disable (Enable by default); not in card builds; included in full',
     'af-frame-colour': 'AF frame colours in the style of Nikon EXPEED 7 cameras (Z9, Z8, Z6III and others): the tracking and person / animal boxes are white, green when a half-press focuses and red when it does not, in AF-S and AF-C alike; the movie-mode person / animal box is white; plain auto-area AF-C frames turn green in focus; other frames unchanged; photo shooting menu Enable / Disable (Enable by default); included in full',
+    'face-v2': 'Experimental: built-in FaceNetV2 (v2_9m + second-pass chooser) + EyeNet (eye_e16) face/eye enhancement, filling in only when stock detection misses without overriding stock results; Extensions -> Photo -> AI face & eye toggle (ON by default, saved in Z30/WL.CFG); every=4, eye refinement on primary face only; card files only',
+    'bird-v1': 'Experimental: built-in BirdNet (b7m) + BirdEyeNet (be24) bird/bird-eye AF with independent mode switch (Photo Shooting Menu / Extensions -> Focus & display -> AI bird AF: OFF / Animal+Bird / Bird only, saved in Z30/WL.CFG); shares memory and background task with face-v2; card files only',
 }
 
 # Short titles for the feature cards; PRESET_LABELS / PRESET_LABELS_EN hold the details.
@@ -80,22 +85,24 @@ PRESET_TITLES = {
     'zh': {
         'full': '全部功能', 'liveview-dual': '直方图＋水平仪同屏', 'custom-disp': '自定义 DISP', 'red-night': '星空红光模式', 'shutter-sound': '自定义快门声音',
         'm900': 'M 档 900 秒曝光', 'mtp-fast': 'MTP 加速', 'video-rot': '视频自动方向',
-        'bitrate-slowmo-uncap': '高码率与慢动作扩展', 'aspect-profiles': '多画幅',
+        'bitrate-slowmo-uncap': '高码率与慢动作扩展', 'aspect-profiles': '多画幅', 'tone-mode': '视频色调模式', 'mode-look-memory': '按模式记忆风格',
         'photo-zebra': '照片斑马纹', 'wifi-5ghz': 'Wi-Fi 5 GHz', 'date-stamp': '日期水印',
         'portrait-ui': '竖拍显示', 'gyro-evr': '陀螺仪电子防抖', '3d-tracking': '3D 跟踪',
         'af-frame-colour': '对焦框颜色', 'af-tracker': 'AF-C 跟踪', 'subject-shield': '主体防遮挡（实验）', 'track-recover': '跟踪找回（实验）', 'af-jump-confirm': '对焦跳动确认', 'focus-lock': '对焦范围锁', 'level-type-a': 'Type A 水平仪', 'iso-double-click': '双击 ISO 自动 ISO', 'af-priority': 'AF 优先级（实验）', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
         'nef-uncompressed': 'NEF 固定未压缩', 'nef-compressed': 'NEF 固定压缩',
         'starlight': '星光视图', 'pre-capture': '预拍摄', 'live-photo': '实况照片', 'open-gate': 'Open Gate 3:2 录像', 'oversampled-1080p': '1080p 超采样', 'battery-percent': '电量百分比', 'net-priority': '网络优先级', 'film-grain': '胶片颗粒', 'soft-focus': '柔焦', 'skin-soften': '美颜磨皮', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
+        'face-v2': 'AI 人脸眼部（实验）', 'bird-v1': 'AI 鸟类对焦（实验）',
     },
     'en': {
         'full': 'Everything', 'liveview-dual': 'Histogram + level', 'custom-disp': 'Custom DISP', 'red-night': 'Red night mode', 'shutter-sound': 'Custom shutter sound',
         'm900': '900 s in M mode', 'mtp-fast': 'Faster MTP', 'video-rot': 'Video orientation',
-        'bitrate-slowmo-uncap': 'Bitrate & slow motion', 'aspect-profiles': 'Aspect profiles',
+        'bitrate-slowmo-uncap': 'Bitrate & slow motion', 'aspect-profiles': 'Aspect profiles', 'tone-mode': 'Tone mode', 'mode-look-memory': 'Mode look memory',
         'photo-zebra': 'Photo zebra', 'wifi-5ghz': 'Wi-Fi 5 GHz', 'date-stamp': 'Date stamp',
         'portrait-ui': 'Portrait layout', 'gyro-evr': 'Gyro e-VR', '3d-tracking': '3D tracking',
         'af-frame-colour': 'AF frame colours', 'af-tracker': 'Enhanced AF-C', 'subject-shield': 'Subject shield (experimental)', 'track-recover': 'Track recovery (experimental)', 'af-jump-confirm': 'AF jump confirm', 'focus-lock': 'Focus limit', 'level-type-a': 'Type A level', 'iso-double-click': 'ISO double press', 'af-priority': 'AF priority (experimental)', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
         'nef-uncompressed': 'NEF fixed uncompressed', 'nef-compressed': 'NEF fixed compressed',
         'starlight': 'Starlight view', 'pre-capture': 'Pre-capture', 'live-photo': 'Live Photo', 'open-gate': 'Open gate 3:2 video', 'oversampled-1080p': 'Oversampled 1080p', 'battery-percent': 'Battery percent', 'net-priority': 'Network priority', 'film-grain': 'Film grain', 'soft-focus': 'Soft focus', 'skin-soften': 'Skin softening', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
+        'face-v2': 'AI face & eye (experimental)', 'bird-v1': 'AI bird AF (experimental)',
     },
 }
 
@@ -279,6 +286,43 @@ def _output_folder(value):
     # Camera volume labels can end in a space, including on exFAT.
     value = value or ''
     return value if sys.platform == 'darwin' and value.startswith('/Volumes/') else value.strip()
+
+
+def _unlink_slot_file(root, names):
+    """Delete the first file among NAMES that exists under ROOT (the one the page displays) and
+    return; nothing to delete is not an error. OSError propagates."""
+    for name in names:
+        path = root / name
+        if path.is_file():
+            path.unlink()
+            return
+
+
+def _is_denied(error):
+    """True for PermissionError or errno EACCES / EPERM / EROFS (write-protected, read-only,
+    file in use): the OS refused, so the page shows its own wording, not str(ERROR)."""
+    denied_codes = (errno.EACCES, errno.EPERM, errno.EROFS)
+    return isinstance(error, PermissionError) or getattr(error, 'errno', None) in denied_codes
+
+
+def _delete_error(error):
+    """The reply of a failed slot deletion. PermissionError or errno EACCES / EPERM / EROFS
+    (write-protected, read-only, file in use) is 'delete_denied' without the OS message; any
+    other OSError, or a bad slot number, is 'delete_failed' with str(ERROR) as the detail."""
+    if _is_denied(error):
+        return dict(ok=False, key='delete_denied', detail='')
+    return dict(ok=False, key='delete_failed', detail=str(error))
+
+
+def _move_error(error):
+    """The reply of a failed slot move. An unrecoverable swap (card.MoveStuck) is 'move_stuck'
+    with the temporary file's path; permission / read-only refusals are 'move_denied' without
+    the OS message; any other OSError, or a bad slot number, is 'move_failed' with str(ERROR)."""
+    if isinstance(error, card.MoveStuck):
+        return dict(ok=False, key='move_stuck', detail=str(error))
+    if _is_denied(error):
+        return dict(ok=False, key='move_denied', detail='')
+    return dict(ok=False, key='move_failed', detail=str(error))
 
 
 def _drive_flags(p):
@@ -508,6 +552,7 @@ class Api:
             builtin_luts=builtin_luts.list_presets(),
             builtin_np3=builtin_np3.list_presets(),
             lut_precise=True,
+            half_sound_path=sound_wav.SOUND_SLOTS['half'].as_posix(),
             version=current_app_version(),
             mods=available_mods(self._base))
 
@@ -698,7 +743,9 @@ class Api:
         )
 
     def delete_cloud_np3_slot(self, folder, slot):
-        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/NP3 and refresh."""
+        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/NP3 and refresh. Takes the
+        write lock without blocking ('delete_busy' leaves the card alone: a concurrent move's rename
+        steps must not interleave with the unlink)."""
         folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, key='need_folder', np3_slots=[])
@@ -707,20 +754,82 @@ class Api:
             if not 1 <= idx <= 16:
                 raise ValueError(f'Invalid NP3 slot: {slot}')
         except (TypeError, ValueError) as error:
-            return dict(ok=False, key='np3_failed', detail=str(error))
-        root = Path(folder) / card.NP3_DIR
+            return _delete_error(error)
         names = [card.np3_slot_filename(idx)]
         if idx <= 9:
             names += [f'B{idx}.YF4', f'C{idx}.YF4']
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='delete_busy', detail='')
         try:
-            for name in names:
-                p = root / name
-                if p.is_file():
-                    p.unlink()
-                    break
+            _unlink_slot_file(Path(folder) / card.NP3_DIR, names)
         except OSError as error:
-            return dict(ok=False, key='np3_failed', detail=str(error))
+            return _delete_error(error)
+        finally:
+            self._busy.release()
         return dict(ok=True, np3_slots=card.inspect_np3_slots(Path(folder)))
+
+    def delete_lut_slot(self, folder, slot):
+        """Delete the currently displayed file for SLOT under <FOLDER>/Z30/LUT and refresh. Takes the
+        write lock without blocking ('delete_busy' leaves the card alone: a concurrent move's rename
+        steps must not interleave with the unlink)."""
+        from .host import photo_lut
+        folder = _output_folder(folder)
+        if not folder or not Path(folder).is_dir():
+            return dict(ok=False, key='need_folder', lut_slots=[])
+        try:
+            idx = int(slot)
+            if not 1 <= idx <= photo_lut.LUT_SLOTS:
+                raise ValueError(f'Invalid LUT slot: {slot}')
+        except (TypeError, ValueError) as error:
+            return _delete_error(error)
+        names = [photo_lut.slot_filename(idx)]
+        legacy = photo_lut.legacy_slot_filename(idx)
+        if legacy:
+            names.append(legacy)
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='delete_busy', detail='')
+        try:
+            _unlink_slot_file(Path(folder) / card.LUT_DIR, names)
+        except OSError as error:
+            return _delete_error(error)
+        finally:
+            self._busy.release()
+        return dict(ok=True, lut_slots=card.inspect_lut_slots(Path(folder)))
+
+    def _move_slot(self, folder, src, dst, rel_dir, candidates, slots_key, inspect, count):
+        """Move or swap slot SRC's file to DST under <FOLDER>/REL_DIR (card.move_slot_file does the
+        renames) and refresh. Validates the folder and the two slot numbers, takes the write lock
+        without blocking ('move_busy' leaves the card alone), and maps every failure through
+        _move_error; the lock is always released."""
+        folder = _output_folder(folder)
+        if not folder or not Path(folder).is_dir():
+            return dict(ok=False, key='need_folder', **{slots_key: []})
+        try:
+            src_i, dst_i = int(src), int(dst)
+            if not 1 <= src_i <= count or not 1 <= dst_i <= count or src_i == dst_i:
+                raise ValueError(f'Invalid slot move: {src} -> {dst}')
+        except (TypeError, ValueError) as error:
+            return _move_error(error)
+        if not self._busy.acquire(blocking=False):
+            return dict(ok=False, key='move_busy', detail='')
+        try:
+            swapped = card.move_slot_file(Path(folder) / rel_dir, candidates, src_i, dst_i)
+        except (card.MoveStuck, ValueError, OSError) as error:
+            return _move_error(error)
+        finally:
+            self._busy.release()
+        return dict(ok=True, swapped=bool(swapped), **{slots_key: inspect(Path(folder))})
+
+    def move_lut_slot(self, folder, src, dst):
+        """Move or swap the photo-LUT file of slot SRC with DST under <FOLDER>/Z30/LUT and refresh."""
+        from .host import photo_lut
+        return self._move_slot(folder, src, dst, card.LUT_DIR, card.lut_candidates, 'lut_slots',
+                               card.inspect_lut_slots, photo_lut.LUT_SLOTS)
+
+    def move_cloud_np3_slot(self, folder, src, dst):
+        """Move or swap the Cloud Color file of slot SRC with DST under <FOLDER>/Z30/NP3 and refresh."""
+        return self._move_slot(folder, src, dst, card.NP3_DIR, card.np3_candidates, 'np3_slots',
+                               card.inspect_np3_slots, 16)
 
     def preview_lut(self, kind, ref):
         """The colours of a LUT for the page's preview: KIND 'builtin' (REF a preset id) or
@@ -860,7 +969,7 @@ class Api:
         )
 
     def inspect_sound_slots(self, folder):
-        """Return existence and duration of the five shutter-sound slots inside FOLDER."""
+        """Return existence and duration of the supported shutter-sound slots inside FOLDER."""
         folder = _output_folder(folder)
         if not folder or not Path(folder).is_dir():
             return dict(ok=False, sound_slots=[])

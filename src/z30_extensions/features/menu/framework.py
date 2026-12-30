@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """The extension menu framework: one entry row in the stock setup menu, a root
 page listing the feature pages, an error popup, native direct rows in the photo
 and movie shooting menus, and the state block every page lives in.
@@ -10,6 +10,7 @@ Feature pages are declarations (menu/page.py ListPage) and register through
 `add(...)`, the shutter sound's too (`sound=True`), which also adds the audio
 hooks; without it no sound buffers are allocated.
 """
+import os
 import itertools
 import struct
 from ...assembly import assemble, constant, invoke, jump
@@ -22,10 +23,10 @@ from .page import ListPage
 # whose build has one member puts that member straight on the root; an empty one
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
-CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 'precap', 'live', 'mftrap')),
-              ('effects', 'Image effects', ('plut', 'plutst', 'np3', 'soft', 'skin', 'grain', 'stamp')),
-              ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'flock', 'level', 'cdisp', 'rednight', 'star', 'portrait')),
-              ('video', 'Video', ('bitrate', 'gyro')),
+CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 'precap', 'live', 'facev2', 'mftrap')),
+              ('effects', 'Image effects', ('plut', 'plutst', 'np3', 'soft', 'skin', 'grain', 'stamp', 'modelook')),
+              ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'birdv1', 'flock', 'level', 'cdisp', 'rednight', 'star', 'portrait')),
+              ('video', 'Video', ('bitrate', 'tonemode', 'gyro')),
               ('sound', None, ('sound',)),
               ('net', None, ('netpr',)),     # v96: network priority, always a root row
               # The subject shield and track recovery are not tested on a camera yet, and full's focus page has no row left.
@@ -104,7 +105,9 @@ def root_layout(present):
 SLOT_ORDER = ('get', 'cas', 'validate', 'convert', 'load', 'start', 'stop', 'trigger', 'complete', 'open',
               'config', 'data', 'shot', 'ensure', 'labels', 'render', 'action', 'row', 'getter', 'route',
               'setup_init', 'show_error', 'save_settings', 'restore_settings', 'settings_close',
-              'dismiss_error', 'page_return', 'touch_page', 'rescale')
+              'dismiss_error', 'page_return', 'touch_page', 'rescale', 'load_buffer', 'rescale_buffer', 'queue',
+              'half_keys', 'half_request', 'half_af', 'half_tick', 'half_play', 'half_alloc', 'half_select',
+              'half_restore', 'half_preview')
 TEXT_ORDER = ('entry', 'title', 'empty', 'current', 'missing', 'read', 'invalid', 'close',
               'busy', 'queue', 'audio', 'ok', 'save')
 FRAMEWORK_TEXTS = dict(entry='Extensions', title='Extensions', empty='', current='*', ok='OK',
@@ -148,7 +151,8 @@ def seed_record(plan, menu_object, callback, name):
 
 
 def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, shield=False, trkrec=False, jumpcf=False, tcptst=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
-        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False):
+        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False, facev2=False, birdv1=False, tonemode=False, modelook=False):
+    bird_area = birdv1 and os.environ.get('WL_BIRD_320') == 'flow'
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
     if lut_sd and (wireless or bitrate or precapture_probe):
@@ -170,7 +174,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         raise ValueError('The card Mods page and the research SD module host share one text slot block')
     bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(sound or menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or shield or trkrec or precapture or live_photo or open_gate or tcptst)
+    grouped = bool(sound or menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or shield or trkrec or jumpcf or facev2 or birdv1 or tonemode or modelook or precapture or live_photo or open_gate or tcptst)
     if not grouped:
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -218,6 +222,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if skin:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
+    if modelook:
+        sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
+                     route=sizes['route'] + 64, action=sizes['action'] + 128, labels=sizes['labels'] + 32,
+                     row=sizes['row'] + 64)
     if star:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
@@ -229,7 +237,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     mftrap = hasattr(plan, 'trap_state')
-    for _ in filter(None, (precapture, live_photo, open_gate, shield, trkrec, jumpcf, tcptst, mftrap)):
+    for _ in filter(None, (precapture, live_photo, open_gate, shield, trkrec, jumpcf, tcptst, facev2, birdv1, tonemode, modelook, mftrap)):
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if imenu:
@@ -245,14 +253,14 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      render=sizes['render'] + 64)
     # The draw dispatch of the pages (menu/ui.py page_draw).
     sizes.update(render=sizes['render'] + 640)
-    has_picker = bool(sound or zebra or soft or grain or stamp or gyro or cdisp or cmos_window or precapture or live_photo or shield or trkrec or jumpcf)
+    has_picker = bool(sound or zebra or soft or grain or stamp or gyro or cdisp or cmos_window or precapture or live_photo or shield or trkrec or jumpcf or modelook)
     if has_picker:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
     present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, np3=plut, soft=soft, skin=skin,
-               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, tcptst=tcptst, mftrap=mftrap, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
+               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, facev2=facev2, birdv1=birdv1, tonemode=tonemode, modelook=modelook, tcptst=tcptst, mftrap=mftrap, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
     status = None
@@ -276,7 +284,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      route=sizes['route'] + 32 * n, action=sizes['action'] + 96 * n + 64 * members,
                      labels=sizes['labels'] + 32 * n)
     native_menus = () if wireless or lut_sd or precapture_probe or cmos_dump else tuple(
-        menu for menu in NATIVE_MENUS if any(dict(aspect=aspect, zebra=zebra, portrait=portrait, stamp=stamp, bitrate=bitrate, trk3d=trk3d, afcol=afcol, aftrk=aftrk)[key] for key in menu[3]))
+        menu for menu in NATIVE_MENUS if any(dict(aspect=aspect, zebra=zebra, portrait=portrait, stamp=stamp, bitrate=bitrate, trk3d=trk3d, afcol=afcol, aftrk=aftrk, birdv1=birdv1, tonemode=tonemode)[key] for key in menu[3]))
+    if bird_area:
+        from ..photo import bird_area as ba
+        native_menus = tuple((n, o, count, tuple(k for k in keys if k != 'birdv1'))
+                             for n, o, count, keys in native_menus if len(keys) > 1 or 'birdv1' not in keys)
+        sizes.update(select_bird_af0=128, select_bird_af1=128)
     if native_menus or cmos_window or open_gate or tcptst:
         sizes.update(row=1024)
     if tcptst:
@@ -286,7 +299,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
             sizes[f'select_{name}'] = 128
             sizes[f'init_{name}'] = 128
             # Builds without the portrait page keep their earlier layout byte for byte.
-            sizes.update({f'direct_{key}': 96 for key in keys if key != 'portrait' or portrait})
+            sizes.update({f'direct_{key}': 96 for key in keys if key not in ('portrait', 'birdv1', 'tonemode') or (key == 'portrait' and portrait) or (key == 'birdv1' and birdv1) or (key == 'tonemode' and tonemode)})
+    if bird_area:
+        sizes['row'] = 1792
+    elif birdv1 and tonemode:
+        # With both native entries the full face + bird build emits 1032 bytes.
+        sizes['row'] = max(sizes['row'], 1152)
     f = {name: plan.alloc(bytes(size)) for name, size in sizes.items()}
     from . import text as ui_text
     if grain:
@@ -479,11 +497,25 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # AF jump confirm (docs/af-jump-confirm.md): OFF / ON / Compare, in Photo (the focus page is full).
         from ..photo import af_jump_confirm_ui as ajc
         register('jumpcf', ajc, restore=('jumpcf_restore',))
+    if facev2:
+        from ..photo import face_v2_ui as fv2
+        register('facev2', fv2, restore=('facev2_restore',))
+    if birdv1:
+        from ..photo import bird_v1_ui as bv1
+        register('birdv1', ba if bird_area else bv1, restore=('birdv1_restore',))
+    if tonemode:
+        from ..video import tone_mode_ui as tmu
+        register('tonemode', tmu, restore=('tonemode_restore',))
+    if modelook:
+        # Per-mode look memory (docs/mode-look-memory.md): OFF / ON, a row of the Image effects category.
+        from ..photo import mode_look_memory_ui as mlm
+        register('modelook', mlm, restore=('modelook_restore',))
     if tcptst:
-        # Quick Share trial (research/tcp_test.py): with the experimental rows (alone: a root row).
+        # Sharing trials (research/tcp_test.py): with the experimental rows (alone: a root row).
         from ..research import tcp_test_ui as ttu
+        airdrop = 'airdrop' in plan.features['tcp_test']
         phones = register('tcpph', ttu.PHONES_PAGE)          # opened from the next one
-        phones['parent_offset'] = register('tcptst', ttu)['page_offset']
+        phones['parent_offset'] = register('tcptst', ttu.SHARING_PAGE if airdrop else ttu)['page_offset']
     if flock:
         # Focus limit: a row of the focus category; the payload keeps its own file.
         from ..photo import focus_lock_ui as fl
@@ -551,6 +583,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     # Direct rows take IDs from the top so page IDs do not depend on which menus exist.
     native_ids = (i for i in range(0x2FFF,0x2400,-1) if i not in used)
     native = []
+    if bird_area:
+        for bank, (obj, count, *_) in enumerate(ba.PAGES):
+            native.append(dict(name=f'bird_af{bank}', object=obj, first_row=count, keys=(),
+                               select=f'select_bird_af{bank}', custom=True, bird_area=bank,
+                               ids=(next(native_ids),)))
     for name, page_object, stock_rows, keys in native_menus:
         present = tuple(key for key in keys if key in by_key)
         for key in present:
@@ -564,10 +601,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                            select='select_framesize', custom=True,
                            ids=tuple(itertools.islice(native_ids, len(cw.OG_LABELS) * (1 + bool(hq1080))))))
     if tcptst:
-        # The Quick Share trial's row in the stock playback i menu (research/tcp_test_ui.py).
+        # One control ID per send action in the stock playback i menu.
         native.append(dict(name='playback', object=ttu.PLAYBACK_MENU, first_row=ttu.PLAYBACK_ROWS, keys=(),
                            select='select_playback', custom=True, install=ttu.install_playback_row,
-                           ids=tuple(itertools.islice(native_ids, 1))))
+                           ids=tuple(itertools.islice(native_ids, 2 if airdrop else 1))))
     group = None
     if grouped:
         order = list(root_keys)
@@ -722,7 +759,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         seed_record(plan, SETUP_OBJECT, f['setup_init'], 'Seed the extension entry before settings rows')
     for menu in native:
         if menu.get('custom'):
-            if menu.get('install'):
+            if 'bird_area' in menu:
+                ba.install(plan, f, by_key['birdv1'], menu)
+            elif menu.get('install'):
                 menu['install'](plan, f, by_key['tcptst'], menu)
             elif open_gate:
                 by_key['og']['frame_rows'] = og.install_frame_rows(plan, f, by_key['og'], menu)
@@ -932,7 +971,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                              'title_index': title, 'label_start': label, 'value_start': value,
                              'back_icon': not (menu_tab and is_root), 'header_object_id': hex(0xA18),
                              'ancestor_sidebar_visible': True, 'layout_flags': hex(header[0])}
-    hooks = ((0x1045E33C, 'row', 8), (0x104571FE, 'getter', 12), (0x10072598, 'shot', 8),
+    hooks = ((0x1045E33C, 'row', 8), (0x104571FE, 'getter', 12), (0x10072592, 'shot', 10),
              (0x1006BEDE, 'config', 12), (0x1006BE90, 'data', 8), (0x103CE804, 'route', 8),
              (0x10475A58, 'touch_page', 8))
     for site, name, length in hooks:

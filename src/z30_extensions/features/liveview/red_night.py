@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Astro Red Night Mode hook on disp_set_output_rgb_gamma (0x1028A05C), GR0 Y2R keepalive tick, and boot restore.
 
   - Mode 1 (1..3): pure red on all LCD screens (LiveView, Menus, Playback) via RGB gamma LUT.

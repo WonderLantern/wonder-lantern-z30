@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """End-to-end Unicorn tests for the shared choice picker subpage (menu/picker.py).
@@ -120,10 +120,10 @@ class ChoicePickerTests(unittest.TestCase):
     def _picker_page(self, fx):
         return fx.state + self.picker['page_offset']
 
-    def _activate_row(self, fx, action_fn, page_addr, row):
+    def _activate_row(self, fx, action_fn, page_addr, row, top=0):
         fx.opened.clear()
         fx.focused.clear()
-        fx.u.mem_write(page_addr + 22, struct.pack('<HH', row, 0))
+        fx.u.mem_write(page_addr + 22, struct.pack('<HH', row - top, top))
         fx.call(action_fn, (page_addr,))
 
     def _assert_picker_open(self, fx, parent_page, expected_title, expected_options, expected_current):
@@ -243,20 +243,27 @@ class ChoicePickerTests(unittest.TestCase):
         st = fx.state + stamp['state_offset']
         act = int(stamp['functions']['stamp_action'], 16) & ~1
 
-        # Glow (row 7): OFF / ON -> pick ON (sets bit 2 = 4).
-        self._activate_row(fx, act, page, 7)
+        # Scroll down one row so Glow shares the offscreen OFF row's text slots.
+        fx.set(stamp['state_offset'], 6)
+        fx.u.mem_write(page + 24, struct.pack('<H', 1))
+        fx.call(int(stamp['functions']['stamp_page_labels'], 16) & ~1)
+        slots = stamp['text_slots']
+        self.assertEqual(fx.slots[slots['labels'][6]], 'YYYY-MM-DD')
+        self.assertEqual(fx.slots[slots['marks'][6]], '*')
+        self.assertEqual(fx.slots[slots['labels'][stamp['glow_row']]], 'Glow')
+        self._activate_row(fx, act, page, stamp['glow_row'], top=1)
         self._assert_picker_open(fx, page, 'Glow', ['OFF', 'ON'], 0)
         self._pick_and_expect_return(fx, stamp['page_index'], 1)
         self.assertEqual(struct.unpack('<I', fx.u.mem_read(st + 8, 4))[0], 4)
 
-        # Color (row 6): Orange / Red / Yellow / White -> pick Yellow (2), keeping Glow bit 4 -> 6.
-        self._activate_row(fx, act, page, 6)
+        # Pick Yellow (2), keeping Glow bit 4 -> 6.
+        self._activate_row(fx, act, page, stamp['color_row'], top=1)
         self._assert_picker_open(fx, page, 'Color', ['Orange', 'Red', 'Yellow', 'White'], 0)
         self._pick_and_expect_return(fx, stamp['page_index'], 2)
         self.assertEqual(struct.unpack('<I', fx.u.mem_read(st + 8, 4))[0], 6)
 
         # Re-open Glow: should highlight ON (1); pick OFF (0) -> preserves Color 2.
-        self._activate_row(fx, act, page, 7)
+        self._activate_row(fx, act, page, stamp['glow_row'], top=1)
         self._assert_picker_open(fx, page, 'Glow', ['OFF', 'ON'], 1)
         self._pick_and_expect_return(fx, stamp['page_index'], 0)
         self.assertEqual(struct.unpack('<I', fx.u.mem_read(st + 8, 4))[0], 2)

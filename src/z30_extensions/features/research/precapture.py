@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Pre-capture (docs/jpeg-precapture-queue.md): hook the controller compiled from
@@ -10,7 +10,7 @@ from . import precapture_osd, sdk_entry_copy
 
 TEXT = 0x24000000               # link address of the payload; its code is position independent
 FILE = 0xc1885fa8
-ENTER, LEAVE, SAVE = 0x100a6e32, 0x100a6e8c, 0x1009fc28
+ENTER, LEAVE, SAVE, SW2 = 0x100a6e32, 0x100a6e8c, 0x1009fc28, 0x1006384c
 SDK_ENTRY_OFFSET = 16396
 MEDIA_OFFSET = 16392            # after the queue and the icon's 8-byte draw state
 STATE_SIZE = 16400              # without the trace block
@@ -43,6 +43,13 @@ def add_hooks(plan, data, queue, *, trace=True, live=None):
         push {{r0-r3,r12,lr}};ldr r1,[r4];
         {state}{invoke(f['pc_keys'])}
         pop {{r0-r3,r12,lr}};adds r0,r6,#4;ldr.w pc,=0x101e3391;''')
+    # Physical SW2 down: suppress bit 0x01 in [0xc23a63c0 + 8] while an owned pre-capture
+    # burst or mechanical-shot transition is active, so 0x1020ab86 / 0x10064eb6 sends STOP
+    # immediately even while the shutter button stays pressed.
+    hook(SW2, 'fb4808b5c06828b1', f'''
+        push {{r3,lr}};{state}{invoke(f['pc_sw2'])}
+        cbnz r0,skip;{constant('r0', 0xc23a63c0)}ldr r0,[r0,#0xc];cbz r0,zero;
+        ldr.w pc,=0x10063855;zero:ldr.w pc,=0x10063861;skip:pop {{r3,pc}};''')
     if plan.image.words(0x102098e4, 1) != (0x0410007f,):
         raise ValueError('Unexpected capture listener table')
     original = plan.alloc(bytes(48))

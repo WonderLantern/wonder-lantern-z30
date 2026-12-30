@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Test pictures for the stock face detector (research, card patch).
@@ -59,7 +59,11 @@
 
 typedef void *(*pool_alloc_fn)(uint32_t size, uint32_t flags);
 #define POOL_ALLOC ((pool_alloc_fn)0x10211F4Du)
+#ifdef DSP_REMOTE
+#define DSP_CELL (window + 2)  /* private cell immediately after the bounded PTP window */
+#else
 #define DSP_CELL ((volatile uint32_t *)0xC1832D40u)
+#endif
 #define WORK_AREA ((volatile uint32_t *)0xC18087D0u)
 #define WORK_BYTES 0x1900000u
 
@@ -377,7 +381,12 @@ static void mailbox(uint32_t w0, uint32_t w1, uint32_t w2, uint32_t kind)
 /* Called once by the WL.PATCH load-time function. window: {pool, size} for PTP 0x9FF7 / 0x9FFA. */
 __attribute__((section(".text.entry"), used))
 #ifdef FUSE
+#ifdef EYE
+uint32_t card_start(volatile uint32_t *window, const void *model, const void *fusion, const void *chooser,
+                    const void *eye)
+#else
 uint32_t card_start(volatile uint32_t *window, const void *model, const void *fusion, const void *chooser)
+#endif
 #else
 uint32_t card_start(volatile uint32_t *window)
 #endif
@@ -403,8 +412,12 @@ uint32_t card_start(volatile uint32_t *window)
 #ifndef CHOOSE
     chooser = 0;                         /* the patch passes nothing here */
 #endif
+#ifndef EYE
+    const void *eye = 0;
+#endif
+    if (chooser && *(const uint32_t *)chooser == 0u) chooser = 0;
     h[FUSE_WORDS + F_SHOTS_AT] = shots;
-    fuse_start(h + FUSE_WORDS, model, fusion, chooser, (uint8_t *)pool + shots);
+    fuse_start(h + FUSE_WORDS, model, fusion, chooser, eye, (uint8_t *)pool + shots);
     barrier();
 #endif
     window[1] = bytes; barrier();

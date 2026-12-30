@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Live Photo (docs/live-photo.md): compile research/live_photo/live_photo.c and hook it in.
@@ -28,13 +28,15 @@ STATE_SIZE = 24576
 CODE_LIMIT = 16384
 FLAGS = ['-Os', '-mthumb', '-mcpu=cortex-a9', '-mfloat-abi=soft', '-Wall', '-Wextra', '-Werror', '-fpie',
          '-fvisibility=hidden', '-ffreestanding', '-fno-builtin', '-fno-jump-tables', '-nostdlib']
-EXPORTS = ('lp_frames', 'lp_photo', 'lp_encoder', 'lp_closure', 'lp_merge', 'lp_tick', 'lp_select',
-           'lp_status', 'lp_busy', 'lp_icon')
+EXPORTS = ('lp_frames', 'lp_photo', 'lp_jpeg_written', 'lp_power_wait', 'lp_encoder', 'lp_closure', 'lp_merge',
+           'lp_tick', 'lp_select', 'lp_status', 'lp_busy', 'lp_icon')
 FIELDS = ('callback', 'magic', 'mode', 'step', 'result', 'hold', 'owned', 'saved', 'fps10', 'gen', 'p3_done', 'armed', 'watch', 'square', 'stopping', 'frame',
           'photo_id', 'wr', 'ring', 'pub', 'id1d', 'id2e', 'returned', 'stopped', 'error', 'au_count', 'au', 'src',
-          'fed', 'real', 'clip', 'clip_lo', 'clip_first', 'clip_count', 'trace_head', 'trace')
+          'fed', 'real', 'clip', 'clip_lo', 'clip_first', 'clip_count', 'trace_head', 'trace',
+          'writer_id', 'save_started', 'full_seen', 'power_waited')
 GATE, QUEUE, LEAVE = 0x10099434, 0x100EDF18, 0x100A6E8C
 FRAME, ENCODER, TIMER = 0x10145FC0, 0x102C9B8E, 0x102C9DB8
+JPEG_WRITTEN, POWER_READY = 0x1009FC34, 0x1026F196
 WIDTH, HEIGHT, STOP_MS = 1632, 1088, 500
 PROBE_PATH = b'A:\\WL_LIVE.YUV\0'
 # The packet's values, in order: timestamp, timestamp, MP4 bytes, MP4 bytes + 32 (Samsung trailer).
@@ -171,6 +173,18 @@ def add(plan, compiled, *, alone=True):
         pop {{r0-r3}};cmp r1,#0;beq none;
         movs r4,#0;{c('r12', 0x100EDF3A | 1)}bx r12;
         none:pop {{r4-r6,pc}};''')
+    # The writer has already returned from 0x1033DF28. Its return address is the start of
+    # this hook, so a write in flight when the card patch loads still returns on an instruction.
+    hook(JPEG_WRITTEN, '85f88c004ff00005', f'''
+        push {{r0-r3,r12,lr}};mov r2,r0;ldr r1,[r5,#0x30];{state_in}{invoke(f['lp_jpeg_written'])}
+        pop {{r0-r3,r12,lr}};strb.w r0,[r5,#0x8c];mov.w r5,#0;ldr.w pc,=0x1009fc3d;''')
+    # Both stock callers treat zero as "still busy" and use the stock 100 ms retry.
+    # Resume the original readiness function for every request without a pending Live Photo.
+    hook(POWER_READY, '10b54ff0010420b1a01e', f'''
+        push {{r0-r3,r12,lr}};{state_in}{invoke(f['lp_power_wait'])}
+        cmp r0,#0;pop {{r0-r3,r12,lr}};beq stock;movs r0,#0;bx lr;
+        stock:push {{r4,lr}};mov.w r4,#1;cbz r0,masked;subs r0,r4,#2;ldr.w pc,=0x1026f1a1;
+        masked:ldr.w pc,=0x1026f1a9;''')
     if alone:
         # ldr r0,=0x041A0030; mov r1,r4; ldr r2,[r5,#0x14]; adds r0,#1; blx r2
         hook(LEAVE, 'e74821466a69401c9047', f'''

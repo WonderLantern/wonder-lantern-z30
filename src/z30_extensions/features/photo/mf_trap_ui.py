@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 AND MIT
+# Earlier MIT contributions retain their terms (licenses/Wonder-Lantern-Z30-MIT.txt).
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """One-shot Photo picker. Neither the mode nor its last outcome is persisted."""

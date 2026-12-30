@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """SD-card feature patches: a small resident firmware plus Z30/WL.PATCH.
@@ -29,6 +29,7 @@ it REQUIRED, in which case the whole patch is refused.
 import binascii
 import hashlib
 import json
+import re
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,7 +59,8 @@ META_STRUCT = struct.Struct('<4sHHHBB I 24s32s24s')   # 96 bytes (word aligned)
 REQUIRED = 1
 
 # Readable at the start of the resident tail (right after the stock image), so a
-# hex dump or strings of the flashed EG names the project and its licence.
+# hex dump identifies the original loader. Keep the historical MIT bytes:
+# changing them changes the resident ID. See LICENSE and NOTICE for current terms.
 BANNER = (f'Wonder Lantern Z30 - resident card loader v{card_loader.VERSION}\n'.encode('ascii') +
           b'Copyright (c) 2026 CaCl2 (GitHub: RealCaCl2)\n'
           b'MIT License\0')
@@ -867,19 +869,13 @@ def inspect_lut_slots(card_root):
         RGB65_FILE_BYTES,
         YF4_HEADER_BYTES,
         YF4_MAGIC,
-        legacy_slot_filename,
-        slot_filename,
     )
     root = Path(card_root)
     slots = []
     for idx in range(1, LUT_SLOTS + 1):
-        rel = LUT_DIR / slot_filename(idx)
+        names = lut_candidates(idx)
+        rel = LUT_DIR / next((name for name in names if (root / LUT_DIR / name).is_file()), names[0])
         path = root / rel
-        if not path.is_file():
-            legacy = legacy_slot_filename(idx)
-            if legacy and (root / LUT_DIR / legacy).is_file():
-                rel = LUT_DIR / legacy
-                path = root / rel
         info = dict(slot=idx, rel=rel.as_posix(), exists=False, bytes=0, title='', isp_only=False)
         if path.is_file():
             try:
@@ -914,21 +910,114 @@ def np3_slot_filename(slot):
     return f'B{int(slot):02d}.YF4'
 
 
+def lut_candidates(slot):
+    """The LUT filenames of a 1-based slot, canonical first: LUT01.YF4, then LUT1.YF4 for 1..9."""
+    from .host.photo_lut import legacy_slot_filename, slot_filename
+    slot = int(slot)
+    legacy = legacy_slot_filename(slot)
+    return (slot_filename(slot), legacy) if legacy else (slot_filename(slot),)
+
+
+def np3_candidates(slot):
+    """The Cloud Color NP3 filenames of a 1-based slot, canonical first: B01.YF4, then
+    B1.YF4 / C1.YF4 for 1..9."""
+    slot = int(slot)
+    if 1 <= slot <= 9:
+        return np3_slot_filename(slot), f'B{slot}.YF4', f'C{slot}.YF4'
+    return (np3_slot_filename(slot),)
+
+
+class MoveStuck(Exception):
+    """An interrupted swap can't be repaired automatically; str() is the temporary file's path."""
+
+
+MOVE_TMP_NAME = re.compile(r'WLMV(\d{2})(\d{2})\.TMP', re.IGNORECASE)   # WLMVssdd.TMP: swap SRC->DST
+
+
+def _slot_file(root, candidates, slot):
+    """The file a 1-based slot holds, by candidates order, or None when empty. Raises
+    ValueError when both the canonical and a legacy name are on the card."""
+    present = [name for name in candidates(slot) if (root / name).is_file()]
+    if len(present) > 1:
+        raise ValueError(f'slot {slot} has 2 files')
+    return present[0] if present else None
+
+
+def _recover_stale_swap(root, candidates):
+    """Finish or undo a swap a crashed move left behind, so the next move starts clean.
+
+    The temporary name records the swap it belonged to; how far it got shows in the slots.
+    SRC empty: undo (step 2 never ran, the temporary goes back to SRC). SRC filled and DST
+    empty: finish (step 2 ran, step 3 did not — just run it); a failed finish leaves the
+    temporary in place, so the next move retries. Both filled cannot be repaired here:
+    MoveStuck.
+    """
+    for path in list(root.iterdir()):
+        match = MOVE_TMP_NAME.fullmatch(path.name)
+        if not match:
+            continue
+        src, dst = int(match.group(1)), int(match.group(2))
+        if not 1 <= src <= 16 or not 1 <= dst <= 16:
+            continue
+        src_name = _slot_file(root, candidates, src)
+        dst_name = _slot_file(root, candidates, dst)
+        if src_name is None:
+            path.rename(root / candidates(src)[0])               # undo: temporary back to SRC
+            continue
+        if dst_name is not None:
+            raise MoveStuck(str(path))                           # both slots filled: stop
+        path.rename(root / candidates(dst)[0])                   # finish: run step 3
+
+
+def move_slot_file(directory, candidates, src, dst) -> bool:
+    """Rename slot SRC's file to DST under DIRECTORY — a move when DST is free, a swap through
+    one temporary name when occupied. Returns True for a swap. Raises ValueError when the move
+    can't be done as asked (nothing touched), OSError when a rename failed and the card was put
+    back as it was, MoveStuck when even that rollback failed."""
+    root = Path(directory)
+    _recover_stale_swap(root, candidates)
+    src, dst = int(src), int(dst)
+    src_name = _slot_file(root, candidates, src)
+    dst_name = _slot_file(root, candidates, dst)
+    if src_name is None:
+        raise ValueError(f'slot {src} is empty')
+    tmp = root / f'WLMV{src:02d}{dst:02d}.TMP'
+    src_path, dst_path = root / candidates(src)[0], root / candidates(dst)[0]
+    if dst_name is None:
+        (root / src_name).rename(tmp)
+        try:
+            tmp.rename(dst_path)
+        except OSError:
+            tmp.rename(src_path)                     # put it back; the next move re-covers a relapse
+            raise
+        return False
+    (root / src_name).rename(tmp)                    # 1. SRC -> temporary
+    try:
+        (root / dst_name).rename(src_path)           # 2. DST's file -> SRC
+    except OSError:
+        tmp.rename(src_path)
+        raise
+    try:
+        tmp.rename(dst_path)                         # 3. temporary -> DST
+    except OSError:
+        try:
+            src_path.rename(dst_path)                # undo step 2
+            tmp.rename(src_path)                     # undo step 1
+        except OSError:
+            raise MoveStuck(str(tmp)) from None
+        raise
+    return True
+
+
 def inspect_np3_slots(card_root):
     """Return status of Z30/NP3/B01..16.YF4 (falling back to legacy B1..9.YF4 / C1..9.YF4) on CARD_ROOT."""
     from .host.cloud_np3 import compiler as np3_compiler
     root = Path(card_root)
     slots = []
     for idx in range(1, 17):
-        rel = NP3_DIR / np3_slot_filename(idx)
+        names = np3_candidates(idx)
+        rel = NP3_DIR / next((name for name in names if (root / NP3_DIR / name).is_file()), names[0])
         path = root / rel
-        if not path.is_file() and 1 <= idx <= 9:
-            for legacy in (f'B{idx}.YF4', f'C{idx}.YF4'):
-                cand_rel = NP3_DIR / legacy
-                if (root / cand_rel).is_file():
-                    rel = cand_rel
-                    path = root / cand_rel
-                    break
         info = dict(slot=idx, rel=rel.as_posix(), exists=False, bytes=0, title='', valid=False, isp_only=False)
         if path.is_file():
             try:

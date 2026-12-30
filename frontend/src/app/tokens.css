@@ -1,3 +1,6 @@
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 */
+/* Copyright (c) 2026 Wonder Lantern Z30 contributors */
+/* https://github.com/WonderLantern/wonder-lantern-z30 */
 /* 设计 token —— 设计文档 §5.3。三种主题状态：系统浅色 / 系统深色（未显式选择时）/ 显式深色。 */
 
 :root {
@@ -20,8 +23,17 @@
   --amber-press: #e2a21f;
   --ok: #2aa25f;
   --ok-soft: rgba(42, 162, 95, 0.12);
+  --ok-tag: #67c23a;
   --bad: #e05252;
   --focus: #3d7dc8;
+
+  /* 动效 token：fast=按钮微反馈，med=弹窗/主题过渡，slow=整页入场（180ms 淡入
+     在整页瞬变下感知为闪烁，页面级单独放慢一档）。
+     prefers-reduced-motion 下全局禁用（shared.css），无需逐处兜底。 */
+  --dur-fast: 120ms;
+  --dur-med: 180ms;
+  --dur-slow: 280ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
 
   /* 预览区固定色，不随主题切换 */
   --pv-bg: #202022;
@@ -51,6 +63,7 @@
     --amber-press: #f5b83d;
     --ok: #3ccf7a;
     --ok-soft: rgba(60, 207, 122, 0.16);
+    --ok-tag: #529b2f;
     --bad: #ff7b7b;
     --focus: #6aa9e9;
   }
@@ -76,6 +89,7 @@
   --amber-press: #f5b83d;
   --ok: #3ccf7a;
   --ok-soft: rgba(60, 207, 122, 0.16);
+  --ok-tag: #529b2f;
   --bad: #ff7b7b;
   --focus: #6aa9e9;
 }
@@ -87,6 +101,9 @@ body {
   background: var(--canvas);
   color: var(--ink);
   font: 14px/1.5 -apple-system, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  /* 主题深浅切换时背景与文字短过渡（面板色随变量瞬时切换，只铺最外层，
+     全局铺大量 transition 会在切主题时造成大面积重绘）。 */
+  transition: background-color var(--dur-med) var(--ease-out), color var(--dur-med) var(--ease-out);
 }
 
 /* 应用内滚动条一律细条（主题样张 .appscroll）；需要完全隐藏的在组件里另写 none。 */

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 预设缩略图网格（原型 lut-layout-v2 的选 LUT 区）：滚动区（不出滚动条；内容放不下
@@ -13,7 +13,7 @@ import { useEffect, useRef } from 'react';
 import { t, useLang, type Lang } from '../../i18n/i18n';
 import { paintPix, type PixSrc } from '../preview/pv';
 import { useMarkMore, skinCls } from './pageSkin';
-import { lutName, pad2 } from './lutState';
+import { foldSlots, lutName, pad2 } from './lutState';
 
 /** 缩略图瓦片的来源条目：照片 LUT 页 = 内置预设（相机名入 sub），云创页 = 内置配方
     （创作者入 sub，标签入 keywords）。 */
@@ -33,6 +33,10 @@ export interface LutThumbGridProps {
   luts: readonly LutThumbItem[];
   /** 滤镜/配方 → 队列绑定的槽位号（-1 = 未选入）。选中态与角标都由它派生。 */
   slotOf: (id: string) => number;
+  /** 预设已写入的卡上槽位号列表（升序；空 = 未写入）。页面按卡上 title 与预设
+      title 精确等值派生（writtenSlotsByTitle）；空数组 = 未写入，点击照常入队。
+      已写入的瓦片左键只切预览焦点——堵住重复勾选与重复写入。 */
+  writtenOf: (id: string) => readonly number[];
   focusId: string;
   /** 搜索词（首尾空白忽略；匹配中英文名、title、sub 与 keywords）。 */
   query: string;
@@ -55,6 +59,8 @@ interface LutTileProps {
   lang: Lang;
   /** 队列绑定的槽位号（-1 = 未选入）。 */
   slot: number;
+  /** 已写入的卡上槽位号列表（升序；空 = 未写入）。 */
+  written: readonly number[];
   focused: boolean;
   thumb: PixSrc | null;
   onToggle: (id: string) => void;
@@ -70,13 +76,19 @@ function LutTile(props: LutTileProps): JSX.Element {
     paintPix(cvRef.current, props.thumb);
   }, [props.thumb]);
   const picked = props.slot >= 0;
+  const written = props.written;
+  // 悬浮提示带完整槽位列表（多槽时左上角只放首个槽位号，不占瓦片地方）
+  const writtenText = written.length
+    ? `${t('lut_written_badge')} ${foldSlots(written, props.lang, props.ns === 'np3' ? 'B' : 'LUT')}`
+    : '';
   return (
     <button
       type="button"
-      className={skinCls(props.ns, `lut-tile${picked ? ' on' : ''}${props.focused ? ' lut-focus' : ''}`)}
+      className={skinCls(props.ns, `lut-tile${picked ? ' on' : ''}${props.focused ? ' lut-focus' : ''}${written.length ? ' written' : ''}`)}
       onClick={() => {
         props.onFocus(props.p.id);
-        props.onToggle(props.p.id);
+        // 已写入的滤镜不可再入队（防重复勾选/写入）：左键只切预览焦点
+        if (written.length === 0) props.onToggle(props.p.id);
       }}
       onContextMenu={e => {
         e.preventDefault();
@@ -87,7 +99,17 @@ function LutTile(props: LutTileProps): JSX.Element {
       <span className={skinCls(props.ns, 'lut-th')}>
         {props.thumb ? <canvas ref={cvRef} width={props.thumb.w} height={props.thumb.h} /> : null}
       </span>
-      {picked ? <i className={skinCls(props.ns, 'lut-badge')}>{pad2(props.slot)}</i> : null}
+      {/* 已写入瓦片与队列角标同位互斥（已写入的进不了队列）：左上角 = 槽位号数字
+          （与勾选角标同款；多槽只放首个，完整列表在悬浮提示），右上角 = 「已写入」
+          绿 tag + 绿色高亮边框（written 类）。written 优先于队列角标。 */}
+      {written.length > 0 ? (
+        <>
+          <i className={skinCls(props.ns, 'lut-badge')} title={writtenText}>{pad2(written[0])}</i>
+          <i className={skinCls(props.ns, 'lut-wtag')} title={writtenText}>{t('lut_written_badge')}</i>
+        </>
+      ) : picked ? (
+        <i className={skinCls(props.ns, 'lut-badge')}>{pad2(props.slot)}</i>
+      ) : null}
       <span className={skinCls(props.ns, 'lut-tn')}>{lutName(props.p, props.lang)}</span>
       {props.p.sub != null ? <span className={skinCls(props.ns, 'lut-ts')}>{props.p.sub}</span> : null}
     </button>
@@ -117,13 +139,14 @@ export function LutThumbGrid(props: LutThumbGridProps): JSX.Element {
         {list.length === 0 ? (
           <div className="faint">{props.emptyText ?? t('lut_search_none')}</div>
         ) : (
-          <div className={skinCls(props.ns, 'lut-grid5')}>
+          <div className={skinCls(props.ns, 'lut-grid')}>
             {list.map(p => (
               <LutTile
                 key={p.id}
                 p={p}
                 lang={lang}
                 slot={props.slotOf(p.id)}
+                written={props.writtenOf(p.id)}
                 focused={props.focusId === p.id}
                 thumb={props.canThumb ? props.thumbOf(p.id) : null}
                 onToggle={props.onToggle}

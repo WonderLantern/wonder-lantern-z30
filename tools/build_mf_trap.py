@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 AND MIT
+# Earlier MIT contributions retain their terms (licenses/Wonder-Lantern-Z30-MIT.txt).
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Build the MF Triplet research card file for the current resident, without flashing."""

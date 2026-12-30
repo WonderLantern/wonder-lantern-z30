@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
-/* 快门声音页的五个位置格子（原型 wl-sslots 的移植）：一行五个大格子，标题 +
+/* 快门声音页的位置格子（原型 wl-sslots 的移植）：全按五个，可选半按一个，标题 +
    卡上路径 + 状态行。格子是 div[role=button] 而不是 <button>——试听按钮要嵌
    在格子内（button 不可嵌套）；Enter / Space 选中（Space 阻止页面滚动），
    aria-pressed 标单选；写入进行中格子不可切换。canRead 且卡上已有的格子
@@ -10,11 +10,12 @@
 
 import type { JSX, KeyboardEvent } from 'react';
 import { t } from '../../i18n/i18n';
-import { SOUND_SLOTS, sndRel, type SoundSlotId } from './pcm';
+import { soundSlots, sndRel, type SoundSlotId } from './pcm';
 import { slotTitle, tileState, type SoundSlotInfo, type TileState } from './soundState';
 
 export interface SndSlotTilesProps {
   selected: SoundSlotId;
+  supportsHalf?: boolean;
   busy: boolean;                         // 写入进行中：格子不可切换、试听禁用
   onSelect: (id: SoundSlotId) => void;
   /** 位置状态表（页面检查后接入）；缺省 = 状态未知，状态行为空。 */
@@ -46,8 +47,10 @@ function noteText(state: TileState): string {
 export function SndSlotTiles(props: SndSlotTilesProps): JSX.Element {
   return (
     <div className='snd-tiles' data-testid='snd-tiles'>
-      {SOUND_SLOTS.map(([id]) => {
+      {soundSlots(props.supportsHalf).map(id => {
         const on = id === props.selected;
+        const path = sndRel(id);
+        const file = path.lastIndexOf('/') + 1;   // 窄窗口优先在目录后换行，保留完整文件名
         const readable = props.canRead === true
           && props.slots?.find(s => s.slot === id)?.exists === true;
         return (
@@ -61,7 +64,7 @@ export function SndSlotTiles(props: SndSlotTilesProps): JSX.Element {
               props.onSelect(id);
             }}>
             <b>{slotTitle(id)}</b>
-            <code>{sndRel(id)}</code>
+            <code>{path.slice(0, file)}<wbr />{path.slice(file)}</code>
             <span className='note'>{noteText(tileState(props.slots ?? [], id, on))}</span>
             {readable && (
               <button type='button' className={props.playing === id ? 'btn sm snd-try on' : 'btn sm snd-try'}

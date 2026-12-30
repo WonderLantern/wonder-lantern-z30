@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Build the DSP mailbox log research kit (needs arm-none-eabi-gcc).
@@ -51,7 +51,8 @@ def build_card(a):
     if patch_path.exists() and not a.force:
         sys.exit(f'Refusing to overwrite {patch_path} (pass --force)')
     model = [(a.model / name).read_bytes() for name in ('face.qnn', 'fusion.bin') + ('chooser.bin',) * a.chooser] if a.model else ()
-    patch, features = dsp_inject.build_patch(eg, resident, model, a.add) if a.inject else dsp_log.build_patch(eg, resident, dsp_log.logger_blob(*(dsp_log.RING if a.ring else ())))
+    eye = a.eye.read_bytes() if a.eye else None
+    patch, features = dsp_inject.build_patch(eg, resident, model, a.add, eye=eye) if a.inject else dsp_log.build_patch(eg, resident, dsp_log.logger_blob(*(dsp_log.RING if a.ring else ())))
     blob = card.pack(patch)
     patch_path.parent.mkdir(parents=True, exist_ok=True)
     patch_path.write_bytes(blob)
@@ -102,12 +103,13 @@ def main():
     p.add_argument('--add', action='store_true', help='with --model: our detector adds its faces from power-on, not only once fusion.py says so')
     p.add_argument('--chooser', action='store_true', help='with --model: a second look at small faces (its chooser.bin, made by chooser.py)')
     p.add_argument('--model', type=Path, help='with --inject: a folder under research/detect/face/runs whose detector is to work beside the stock one (fusion.py)')
+    p.add_argument('--eye', type=Path, help='with --model: optional eye.qnn (EyeNet 48x48 eye refiner)')
     p.add_argument('--force', action='store_true')
     a = p.parse_args()
     if a.model and not a.inject:
         p.error('--model goes with --inject')
-    if (a.add or a.chooser) and not a.model:
-        p.error('--add and --chooser go with --model')
+    if (a.add or a.chooser or a.eye) and not a.model:
+        p.error('--add, --chooser and --eye go with --model')
     (build_card if a.card else build_flash)(a)
 
 

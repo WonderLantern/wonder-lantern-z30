@@ -1,15 +1,19 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* The few algorithms Quick Share needs, written for the camera: small, no library, no static data
  * that changes. tests/test_quickshare_c.py compares them with the "cryptography" package. */
 #ifndef CRYPTO_H
 #define CRYPTO_H
+#ifdef WL_AIRDROP
+#include <stdint.h>   /* Same types as the TLS library. */
+#else
 typedef unsigned int uint32_t;
 typedef int int32_t;
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned long long uint64_t;
+#endif
 #define HIDDEN __attribute__((visibility("hidden")))
 
 struct sha256 {

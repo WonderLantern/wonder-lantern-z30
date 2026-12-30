@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 AND MIT
+# Earlier MIT contributions retain their terms (licenses/Wonder-Lantern-Z30-MIT.txt).
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Z30 C1.20, one half-press, single frame or three neighboring exposures.
@@ -22,7 +23,8 @@ CAP = 0xC18A6FE8
 SLOTS = 0xC1885FC8
 MODE, DISTANCE = 0xC237C7F9, 0xC2502438
 # Queue offsets in research/precapture/jpeg_queue.c (pinned release payload).
-QUEUE_REV = '234a0b8e2b06d709767bf336cbe7566e2463514d6ac4c9cda99bee9734355e3b'
+QUEUE_REV = '67269e4203d42a7cecb45deeda5e9be9486697d9bfc33de0e79e95f565f7d936'
+TRIPLET_TIMEOUT_MS = 5000  # From the first half-press poll, independent of sample freshness.
 SINGLE, MECHANICAL, LIMIT, TICKS = 0x1A4, 0x1AC, 0x1C8, 0x1214
 # Status values start at 11. Keep the reason after the temporary queue closes.
 TRIPLET_STATUS = (
@@ -90,6 +92,7 @@ def photo_guard(fail):
 def install(plan, f):
     state = plan.trap_state
     read = mf.add(plan)
+    burst_read, burst_verify, burst_reset = mf.add_precapture(plan, max_gap_ms=150)
     pre = plan.features['jpeg_controller']
     live = plan.features['live_photo']
     if pre['revision'] != QUEUE_REV:
@@ -102,9 +105,12 @@ def install(plan, f):
         direct_burst=False,
         queue=queue,
         queue_revision=QUEUE_REV,
-        controller={k: api[k] for k in ('pc_select', 'pc_edge', 'pc_enable', 'pc_status')},
+        controller={
+            k: api[k] for k in ('pc_select', 'pc_edge', 'pc_enable', 'pc_status', 'pc_sw2', 'pc_keys', 'pc_poll')
+        },
         quality_codes={'NEF': 1, 'JPEG': 3},
         timeout_ms=60000,
+        triplet_timeout_ms=TRIPLET_TIMEOUT_MS,
         camera_verified=False,
     )
 
@@ -118,7 +124,7 @@ def install(plan, f):
     # never a second vote. BUSY leaves the previous phase untouched.
     def recheck(offset, busy, lost, cancel):
         return f"""
-            add r0,sp,#{offset};{n(read)}
+            add r0,sp,#{offset};{n(read if offset else burst_verify)}
             cmp r0,#{mf.BUSY};beq {busy};
             cmp r0,#{mf.CONFIRMED};bne {lost};
             ldr r0,[sp,#{offset + mf.GRADE}];cmp r0,#1;bhi {lost};
@@ -162,6 +168,8 @@ def install(plan, f):
         loop:{n(plan.trap_poll)}movs r0,#20;{n(0x1021994A)}b loop;
     """,
     )
+    # Select immediately. If the newest exposure is less than half the last
+    # frame interval before confirmation, let the queue collect its successor.
     put(
         'poll',
         2048,
@@ -179,12 +187,13 @@ def install(plan, f):
         {n(plan.trap_start3)}cmp r0,#0;bne stop;
         prepared:movs r0,#2;b change;
         ready:cmp r6,#2;bne held;cmp r7,#0;beq done;
-        str r5,[r4,#16];movs r0,#3;b change;
+        str r5,[r4,#16];{n(burst_reset)}movs r0,#3;b change;
         held:cmp r7,#0;beq cancel;ldr r0,[r4,#16];subs r0,r5,r0;cmp r0,#80;blo done;
         ldr r1,[r4,#124];cmp r1,#2;bne sample_now;
-        movw r1,#3200;cmp r0,r1;bhs timeout;
-        sample_now:
-        mov r0,sp;{n(read)}
+        movw r1,#{TRIPLET_TIMEOUT_MS};cmp r0,r1;bhs timeout;
+        mov r0,sp;{n(burst_read)}cmp r0,#{mf.WAIT};beq done;b sampled;
+        sample_now:mov r0,sp;{n(read)}
+        sampled:
         cmp r0,#{mf.BUSY};beq done;
         ldr r1,[sp,#{mf.SEQ}];cmp r1,#0;beq reset;
         ldr r2,[sp,#{mf.GRADE}];cmp r2,#1;bhi reset;
@@ -200,7 +209,7 @@ def install(plan, f):
         cmp r6,#5;beq choose;
         ldr r0,[r4];cmp r0,#4;bne done;
         ldr r0,[r4,#124];cmp r0,#2;bne single;
-        ldr r0,[sp,#{mf.MS}];str r0,[r4,#136];movs r0,#5;b change;
+        ldr r0,[sp,#{mf.MS}];str r0,[r4,#136];movs r6,#5;str r6,[r4];b choose;
         pending_focus:movs r0,#4;b change;
         single:
         {n(plan.trap_submit)}str r0,[r4,#24];b done;
@@ -218,7 +227,7 @@ def install(plan, f):
         ldr r1,[r8,#96];dmb ish;cmp r1,#2;blo warmup;cmp r1,#55;bhs expired;
         ldr r7,[r4,#136];subs r0,r5,r7;movw r2,#500;cmp r0,r2;bhs post_timeout;
         {c('r0', queue + TICKS - 4)}add r0,r0,r1,lsl #2;
-        ldr r2,[r0];subs r3,r2,r7;cmp r3,#0;blt done;
+        ldr r2,[r0];subs r3,r2,r7;cmp r3,#0;blt early;
         subs r0,#4;ldr r5,[r0];subs r3,r5,r7;cmp r3,#0;blt bracket;
         cmp r1,#3;blo warmup;
         mov r2,r5;subs r1,#1;subs r0,#4;ldr r5,[r0];
@@ -236,6 +245,9 @@ def install(plan, f):
         mov r0,r8;ldr r1,[r4,#132];movs r3,#1;{n(api['pc_edge'])}
         cmp r0,#0;bne refused;
         movs r0,#9;str r0,[r4,#28];movs r0,#6;b change;
+        early:subs r3,r7,r2;subs r0,#4;ldr r0,[r0];subs r0,r2,r0;
+        cmp r0,#40;blo done;cmp r0,#200;bhi done;
+        lsrs r0,r0,#1;cmp r3,r0;bhi done;b later;
         drain:{c('r8', queue)}
         ldr r0,[r8,#4];cmp r0,#4;beq fault;
         ldr r0,[r8,#112];cmp r0,#0;bne complete;
@@ -313,7 +325,7 @@ def install(plan, f):
         {n(KEYS)}ldr r0,[r0,#4];tst r0,#0xc0000000;bne reject;
         {c('r6', queue)}ldr r0,[r6,#8];adds r0,#1;cmp r0,#0;bne epoch;movs r0,#1;
         epoch:str r0,[r4,#132];
-        mov r0,r6;movs r1,#3;{c('r2', pre['media'])}{c('r3', plan.features['jpeg_callback'])}
+        mov r0,r6;movs r1,#4;{c('r2', pre['media'])}{c('r3', plan.features['jpeg_callback'])}
         {n(api['pc_select'])}movs r5,#5;cmp r0,#0;bne reject;
         movs r0,#1;str r0,[r4,#128];movs r5,#0;
         reject:mov r0,r5;pop {{r4-r6,pc}};

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* Version selection flow, ported from the old page (page.html 617–747 and
@@ -41,7 +41,10 @@ export function verLabel(sel: VersionSel | null | undefined): string {
   if (!sel) return '';
   if (sel.kind === 'builtin') {
     const vers = appStore.getState().vers;
-    return t('builtin') + (vers && vers.builtin && vers.builtin.label !== 'local' ? ' ' + vers.builtin.label : '');
+    const label = vers && vers.builtin ? vers.builtin.label : '';
+    // 开发态后端报 'local'（无版本戳）：标注「程序内置（开发版）」；打包版带真实版本号。
+    if (label === 'local') return t('builtin_dev');
+    return t('builtin') + (label ? ' ' + label : '');
   }
   if (sel.kind === 'local') return t('local_src');
   if (sel.kind === 'branch') return `${sel.name ?? ''} @ ${(sel.sha ?? '').slice(0, 7)}`;
@@ -151,7 +154,8 @@ export async function chooseVersion(bridge: BuilderBridge, sel: VersionSel): Pro
     appStore.setState(s => ({ ...s, vstat: { state: 'error', sel, key } }));
     return;
   }
-  appStore.setState(s => ({ ...s, vstat: { state: 'starting', sel } }));
+  // Don't expose the previous worker's optional features while initial() is pending.
+  appStore.setState(s => ({ ...s, info: null, vstat: { state: 'starting', sel } }));
   void pollVersion(bridge);
 }
 
@@ -188,7 +192,9 @@ async function pollVersion(bridge: BuilderBridge): Promise<void> {
 /** initial() landing (old onVersionReady): feature metadata, kept preset
  *  picks, drive/target defaults, source check and card re-inspect. */
 export async function landInitial(): Promise<void> {
+  const version = appStore.getState().vstat;
   const info = await callApi('initial');
+  if (appStore.getState().vstat !== version) return;
   if (!isRecord(info) || info._error) {
     appStore.setState(s => ({
       ...s,
@@ -214,6 +220,7 @@ export async function landInitial(): Promise<void> {
       labels: ii.labels ?? {},
       mods: Array.isArray(ii.mods) ? ii.mods : [],
       lut_precise: ii.lut_precise === true,
+      half_sound_path: typeof ii.half_sound_path === 'string' ? ii.half_sound_path : undefined,
     },
     states,
     drives,

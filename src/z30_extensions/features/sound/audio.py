@@ -1,10 +1,11 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Native Z30 shutter-sound routines: WAV load and validation, playback hooks."""
 from ..menu.layout import *
 from ...assembly import constant, invoke
+from .half_press import AUTO, HALF_FILE, PLAYING, PRESS, STARTED, STOP_SENT, count
 
 # Stock ARMv7-A D-cache maintenance by 64-byte line (PoC + DSB SY).
 # FS_READ (0x10338414) uses SD DMA and audio playback (0x1006b7b2) reads PCM via DMA.
@@ -31,7 +32,10 @@ def audio_code(addresses, path_table, anchor_table):
     def guard(else_label):
         return f"""{c('r0',0xc21c0e28)} ldrb r1,[r0,#28]; cmp r1,#18; bne {else_label};
             ldr r1,[r0,#32]; {c('r2',addresses['complete']|1)} cmp r1,r2; bne {else_label};
-            {call('get')} cmp r0,#0; beq {else_label}; ldr r1,[r0,#{LENGTH}]; cmp r1,#0; beq {else_label};"""
+            {call('get')} cmp r0,#0; beq {else_label};
+            ldr r1,[r0,#{HALF_BUFFER}]; cbz r1,primary;
+            ldr r2,[r1,#{PLAYING}]; cmp r2,#0; it ne; movne r0,r1;
+            primary: ldr r1,[r0,#{LENGTH}]; cmp r1,#0; beq {else_label};"""
     codes['validate']=f"""
             push {{r4,lr}}; cmp r1,#46; blo bad;
             {c('r2',17324)} cmp r1,r2; bhi bad;
@@ -62,10 +66,19 @@ def audio_code(addresses, path_table, anchor_table):
             mov r0,r11; add sp,#4; pop {r4-r11,pc};
         """
 
+    # The public full-press entry still accepts only slots 0..4. Both buffers
+    # use the same loader and volume conversion. r9 owns the playback lock and
+    # popup result, r4 owns the file handle, gain and DMA buffers.
     codes['load']=f"""
-            push {{r4-r8,lr}}; sub sp,#64; mov r7,r0; {call('get')} mov r4,r0;
-            cmp r4,#0; beq failed; cmp r7,#4; bhi failed;
-            add r0,r4,#{BUSY}; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne busy;
+            push {{r4,lr}}; mov r4,r0; {call('get')} mov r1,r0;
+            mov r0,r4; {call('load_buffer')} pop {{r4,pc}};
+        """
+    codes['load_buffer']=f"""
+            push {{r4-r10,lr}}; sub sp,#64; mov r7,r0; mov r4,r1; {call('get')} mov r9,r0;
+            cmp r9,#0; beq failed; cmp r4,#0; beq failed; cmp r7,#{HALF_FILE}; blo valid;
+            bne failed; ldr r0,[r9,#{HALF_BUFFER}]; cmp r0,r4; bne failed;
+            valid:
+            add r0,r9,#{BUSY}; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne busy;
             ldr r0,[r4,#112]; cmp r0,#0; blt fd_clear; {native(0x102c89ee)}
             cmp r0,#0; bne close_failed; mvn r0,#0; str r0,[r4,#112];
             fd_clear: mov r0,sp; movs r1,#48; {native(0x10199c40)}
@@ -89,8 +102,8 @@ def audio_code(addresses, path_table, anchor_table):
             add r0,r4,#{WAV_OFFSET}; mov r1,r5; {call('validate')} cmp r0,#0; beq invalid;
             mov r2,r0; {volume_factor()} add r0,r4,#{WAV_OFFSET+44}; {c('r1',PCM_OFFSET)} add r1,r4,r1; {call('convert')}
             mov r5,r0; {c('r0',PCM_OFFSET)} add r0,r4,r0; mov r1,r5; {native(CACHE_CLEAN)}
-            str r5,[r4,#{LENGTH}]; str r7,[r4,#{SELECTED}]; movs r0,#1; str r0,[r4,#{WAV_READY}]; movs r0,#0; str r0,[r4,#{RESULT}];
-            dmb ish; str r0,[r4,#{BUSY}]; movs r0,#1; b done;
+            str r5,[r4,#{LENGTH}]; str r7,[r4,#{SELECTED}]; movs r0,#1; str r0,[r4,#{WAV_READY}]; movs r0,#0; str r0,[r9,#{RESULT}];
+            dmb ish; str r0,[r9,#{BUSY}]; movs r0,#1; b done;
             open_failed: ldr r8,[sp,#8]; cmp r8,#0; blt missing;
             mov r0,sp; {native(0x1033832e)} {c('r1',SUCCESS)} cmp r0,r1; beq missing;
             str r8,[r4,#112]; b close_failed;
@@ -98,34 +111,43 @@ def audio_code(addresses, path_table, anchor_table):
             read_failed: movs r5,#2; b unlock;
             invalid: movs r5,#3; b unlock;
             close_failed: movs r5,#4;
-            unlock: str r5,[r4,#{RESULT}]; movs r0,#0; dmb ish; str r0,[r4,#{BUSY}]; b done;
-            busy: movs r0,#5; str r0,[r4,#{RESULT}];
+            unlock: str r5,[r9,#{RESULT}]; movs r0,#0; dmb ish; str r0,[r9,#{BUSY}]; b done;
+            busy: movs r0,#5; str r0,[r9,#{RESULT}];
             failed: movs r0,#0;
-            done: add sp,#64; pop {{r4-r8,pc}};
+            done: add sp,#64; pop {{r4-r10,pc}};
         """
 
     # Re-convert the loaded sound at the current volume from the WAV still in RAM: no SD
     # access in the menu task. The WAV is used only when the last load converted it
     # (WAV_READY) and its data size still matches LENGTH; otherwise reload from the card.
     # Playback reads the PCM by DMA, so a busy sound refuses (RESULT 5).
-    codes['rescale']=f"""
-            push {{r4-r6,lr}}; {call('get')} mov r4,r0; cmp r4,#0; beq failed;
+    codes['rescale']=f"""push {{r4,lr}}; {call('get')} {call('rescale_buffer')} pop {{r4,pc}};"""
+    codes['rescale_buffer']=f"""
+            push {{r4-r10,lr}}; mov r4,r0; {call('get')} mov r9,r0;
+            cmp r9,#0; beq failed; cmp r4,#0; beq failed;
             ldr r0,[r4,#{LENGTH}]; cmp r0,#0; beq ok;
             ldr r0,[r4,#{WAV_READY}]; cmp r0,#1; bne reload;
-            add r0,r4,#{BUSY}; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne busy;
+            add r0,r9,#{BUSY}; movs r1,#0; movs r2,#1; {call('cas')} cmp r0,#1; bne busy;
             ldr r2,[r4,#{WAV_OFFSET+40}]; add r0,r2,r2,lsl #1; lsls r0,r0,#2;
             ldr r1,[r4,#{LENGTH}]; cmp r0,r1; bne stale;
             {volume_factor()} add r0,r4,#{WAV_OFFSET+44}; {c('r1',PCM_OFFSET)} add r1,r4,r1; {call('convert')}
             mov r5,r0; {c('r0',PCM_OFFSET)} add r0,r4,r0; mov r1,r5; {native(CACHE_CLEAN)}
-            movs r0,#0; dmb ish; str r0,[r4,#{BUSY}];
-            ok: movs r0,#0; str r0,[r4,#{RESULT}]; movs r0,#1; pop {{r4-r6,pc}};
-            stale: movs r0,#0; dmb ish; str r0,[r4,#{BUSY}];
-            reload: ldr r0,[r4,#{SELECTED}]; {call('load')} pop {{r4-r6,pc}};
-            busy: movs r0,#5; str r0,[r4,#{RESULT}];
-            failed: movs r0,#0; pop {{r4-r6,pc}};
+            movs r0,#0; dmb ish; str r0,[r9,#{BUSY}];
+            ok: movs r0,#0; str r0,[r9,#{RESULT}]; movs r0,#1; pop {{r4-r10,pc}};
+            stale: movs r0,#0; dmb ish; str r0,[r9,#{BUSY}];
+            reload: ldr r0,[r4,#{SELECTED}]; mov r1,r4; {call('load_buffer')} pop {{r4-r10,pc}};
+            busy: movs r0,#5; str r0,[r9,#{RESULT}];
+            failed: movs r0,#0; pop {{r4-r10,pc}};
         """
 
+    # Switch PCM only after owning BUSY, or after completion of the previous
+    # DMA. PENDING always means a full shot, including during a half-press cue.
     codes['start']=f"""
+            ldr r1,[r0,#{HALF_BUFFER}]; cbz r1,full;
+            movs r2,#0; str r2,[r1,#{PLAYING}];
+            full: {c('r12',addresses['queue'] | 1)} bx r12;
+        """
+    codes['queue']=f"""
             push {{r4-r8,lr}}; mov r4,r0;
             movs r0,#12; movs r1,#0; {native(0x10211f4c)} mov r5,r0; cmp r5,#0; beq failure;
             movs r0,#36; movs r1,#0; {native(0x10211f4c)} mov r6,r0; cmp r6,#0; beq free_job;
@@ -141,11 +163,18 @@ def audio_code(addresses, path_table, anchor_table):
             str r0,[r4,#{PENDING}]; dmb ish; str r0,[r4,#{BUSY}]; pop {{r4-r8,pc}};
         """
 
+    # The old cue may have completed between the IMU check and this claim.
+    # Without a pending shot only this press can stop the preceding auto cue.
     codes['stop']=f"""
             push {{r4,lr}}; mov r4,r0;
             add r0,r4,#{BUSY}; movs r1,#3; movs r2,#4; {call('cas')} cmp r0,#1; bne done;
-            {native(0x101dba7c)} cmp r0,#0; bne done;
-            movs r0,#3; dmb ish; str r0,[r4,#{BUSY}]; movs r0,#0;
+            ldr r0,[r4,#{PENDING}]; cmp r0,#1; beq stop;
+            ldr r1,[r4,#{HALF_BUFFER}]; cbz r1,resume;
+            ldr r0,[r1,#{PLAYING}]; cmp r0,#{AUTO}; bne resume;
+            ldr r0,[r1,#{PRESS}]; tst r0,#1; beq resume;
+            ldr r1,[r1,#{STOP_SENT}]; cmp r0,r1; bne resume;
+            stop: {native(0x101dba7c)} cmp r0,#0; bne done;
+            resume: add r0,r4,#{BUSY}; movs r1,#4; movs r2,#3; {call('cas')} movs r0,#0;
             done: pop {{r4,pc}};
         """
 
@@ -177,6 +206,10 @@ def audio_code(addresses, path_table, anchor_table):
             failed: movs r0,#7; str r0,[r4,#{RESULT}];
             idle: movs r0,#0; str r0,[r4,#{PENDING}]; dmb ish; str r0,[r4,#{BUSY}]; b done;
             started: ldr r0,[r6,#4]; cmp r0,#0; bne done;
+            ldr r1,[r4,#{HALF_BUFFER}]; cbz r1,notify;
+            ldr r0,[r1,#{PLAYING}]; cmp r0,#{AUTO}; bne notify;
+            {count('r1', STARTED, 'r0')}
+            notify:
             movs r0,#3; dmb ish; str r0,[r4,#{BUSY}];
             ldr r0,[r4,#{PENDING}]; cmp r0,#1; bne done; mov r0,r4; {call('stop')}
             done: movs r0,#1; pop {{r4-r6,pc}};
@@ -204,10 +237,11 @@ def audio_code(addresses, path_table, anchor_table):
         """
 
     codes['shot']=f"""
-            {c('r0',0x04190001)} mov r1,sp; adds r0,#3; blx r2;
+            ldr r2,[r5,#4]; cmp r2,#0; beq stock_exit;
+            {c('r0',0x04190004)} mov r1,sp; blx r2;
             push {{r0-r3,r12,lr}}; mrs r0,apsr; push {{r0,r1}};
             {call('trigger')} pop {{r0,r1}}; msr apsr_nzcvq,r0;
             pop {{r0-r3,r12,lr}}; {c('lr',0x100725a1)}
-            .balign 4; ldr.w pc,[pc,#0]; .word 0x100725a1;
+            stock_exit: .balign 4; ldr.w pc,[pc,#0]; .word 0x100725a1;
         """
     return codes

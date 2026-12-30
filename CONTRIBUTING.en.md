@@ -103,7 +103,7 @@ def add(plan):
 3. The command-line menu and GUI read `PRESETS` directly, but update the numbering and combination expectations in `tests/test_presets.py`.
 4. Write unit tests for new code. Where patch code can run under Unicorn, execute it (see `tests/test_ui_text.py`).
 5. Write a topic document in `docs/` covering hooks, evidence and what is unverified, and update the feature tables in `docs/features.md` and `docs/features.en.md` and the feature lists in both READMEs.
-6. If a new file uses the Wonder Lantern Community License, list it in `THIRD_PARTY_NOTICES.md`; other new files default to MIT. Every source file starts with the SPDX, copyright and repository lines (`tests/test_license_headers.py` checks the first two); ported code keeps its original author's copyright line.
+6. Submit your original contributions under the [project-wide Community License 2.0](LICENSE). Use `LicenseRef-Wonder-Lantern-Community-2.0` in source headers with the copyright and repository URL. This also covers new documentation, configuration and original assets. Keep upstream licenses and notices on imported material and record exceptions in `THIRD_PARTY_NOTICES.md`. Keep generators and generated headers in sync. Run `python tools/run_tests.py test_license_headers`.
 
 ## Menu text and Chinese fonts
 
@@ -227,7 +227,7 @@ python -m pip install '.[gui-exe]'
 python tools/build_gui_exe.py
 ```
 
-- **Package:** `build_gui_exe.py` produces `dist/WonderLanternZ30-windows-x64.zip` with every license text: MIT, the Wonder Lantern Community License, OFL, Python, PyInstaller, Keystone, pywebview and pythonnet.
+- **Package:** `build_gui_exe.py` produces `dist/WonderLanternZ30-windows-x64.zip` with every license text: MIT, the Wonder Lantern Community License 2.0, OFL, Python, PyInstaller, Keystone, pywebview and pythonnet.
 - **Versions:** two independent lines. The builder is `wl_builder.VERSION`, released on GitHub as `builder-vX.Y.Z`; the firmware code is `vX.Y.Z`, a tag without a release, which the builder lists and downloads, with its notes in the tag message. `build_gui_exe.py` takes them as `--builder-version` and `--version`; without them it uses the short git commit, with `+` when tracked files have changes. The status page of every card file shows "MM-DD v0.9.0" (the day the card file was built), or the commit for branches, commits and source builds.
 - **Self-test:** `WonderLanternZ30.exe --selftest Z_30_0120.bin <empty folder>` builds the loader EG and a `full` card file without a window and writes `selftest.json`.
 - **Steps:**

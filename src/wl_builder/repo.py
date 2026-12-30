@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Versions of the firmware code in the GitHub repository, fetched without git.
@@ -570,7 +570,7 @@ def _extract(zip_path, dest, sha):
             raise ValueError(f'Downloaded archive is commit {comment[:10]}, expected {sha[:10]}')
         names = archive.namelist()
         top = names[0].split('/')[0] + '/' if names else ''
-        wanted = ('src/', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses/', 'pyproject.toml')
+        wanted = ('src/', 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'licenses/', 'pyproject.toml')
         count = 0
         for info in archive.infolist():
             if not info.filename.startswith(top):

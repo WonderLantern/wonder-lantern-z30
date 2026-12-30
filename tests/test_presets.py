@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 import io
@@ -18,7 +18,7 @@ FULL = ['custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-
         'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut',
         'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker',
         'focus-lock', 'iso-double-click', 'focal-length', 'nef-menu', 'starlight', 'pre-capture',
-        'live-photo', 'open-gate', 'oversampled-1080p', 'af-jump-confirm']
+        'live-photo', 'open-gate', 'oversampled-1080p', 'af-jump-confirm', 'tone-mode', 'mode-look-memory']
 
 
 class PresetTests(unittest.TestCase):

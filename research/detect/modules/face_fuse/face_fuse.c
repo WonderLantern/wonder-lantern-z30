@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
  * Copyright (c) 2026 Wonder Lantern Z30 contributors
  * https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Puts our face detector, the stock one and all candidates of the detection hardware together on the camera.
@@ -41,6 +41,16 @@
 #define FOUND 0x1B8u
 #define MOST 1024u
 #define CELLS (16u * 24u + 8u * 12u)
+#define CELLS_V2 (32u * 48u + 16u * 24u + 8u * 12u)
+#ifndef FUSE_EYE_MAX
+#define FUSE_EYE_MAX 2u
+#endif
+#define EYE_MAX FUSE_EYE_MAX
+#ifndef FUSE_EVERY_DEFAULT
+#define FUSE_EVERY_DEFAULT 3u
+#endif
+#define EYE_CTX_4096 5734u               /* 1.4x face side in Q12 */
+#define EYE_VIS_THR 140u                 /* sigmoid(~0.59) in [0..255] mapping [-6..+6] */
 #define TOP 100u
 #define KEEP 30u
 #define MERGED 64u
@@ -111,6 +121,7 @@ struct place { int32_t cx, cy, size, stock, points, ours, level, score; };
 struct way { int32_t x, y; };             /* pixels */
 struct spot { int32_t cx, cy, size, level; };
 struct answer { int32_t cx, cy, size, score; uint32_t id; volatile uint32_t seen; };   /* seen: 0 while it is written */
+struct eye_ans { int32_t cx, cy, size, ex1, ey1, ex2, ey2; uint32_t vis, id; volatile uint32_t seen; };
 #define LOOKS_AT (64u + KEEP * sizeof(struct box) + RECORDED * sizeof(struct place))
 _Static_assert(LOOKS_AT + 8u + ASKED_MOST * 8u <= FUSED, "record");
 
@@ -160,8 +171,15 @@ struct fuse {
     uint32_t asked_for, complete;        /* the boxes (their detection) whose places were asked for; nothing more to come */
     uint32_t looks, cut_us, look_place[ASKED_MOST];
     int32_t look_score[ASKED_MOST];
+    const struct qnn_model *eye;
+    uint8_t *eye_arena;
+    struct eye_ans eye_ans[EYE_MAX];
+#ifdef BIRD_BUILTIN
+    uint32_t arena_bytes, eye_arena_bytes;
+    fuse_extra_step_fn extra;
+#endif
     uint16_t kept[MERGED];               /* into spot[] */
-    uint16_t start[257], order[CELLS];   /* the task's */
+    uint16_t start[257], order[CELLS_V2]; /* the task's */
     uint32_t task[32], config[8];
 };
 
@@ -176,18 +194,7 @@ static int32_t smaller(int32_t a, int32_t b) { return a < b ? a : b; }
 /* The detector's window of the frame as 96 x 64 cells of 4 x 4 pixels, grey around it. */
 static void prepare(const struct seen *f, uint32_t *out)
 {
-    for (uint32_t i = 0; i < STRIDE * ROWS_IN / 4u; i++) out[i] = GREY;
-    uint32_t y1 = (ROWS_IN - f->h) / 2u;
-    for (uint32_t y = y1; y < y1 + f->h; y++) {
-        const volatile uint32_t *s = (const volatile uint32_t *)(f->base + y * STRIDE + 32u), *e = s + f->w / 4u;
-        uint32_t *d = out + ((y >> 2) * (STRIDE / 4u) + 8u) * 4u + (y & 3u);
-        while (s < e) {
-            register uint32_t a __asm__("r3"), b __asm__("r4"), c __asm__("r5"), g __asm__("r6");
-            __asm__ volatile("ldmia %4!, {r3, r4, r5, r6}" : "=r"(a), "=r"(b), "=r"(c), "=r"(g), "+l"(s) :: "memory");
-            d[0] = a; d[4] = b; d[8] = c; d[12] = g;
-            d += 16;
-        }
-    }
+    qnn_pack_window((const volatile uint32_t *)f->base, f->w, f->h, out, 0u);
 }
 
 /* The area two boxes share goes to *both; returns the area they cover together. */
@@ -199,8 +206,59 @@ static int32_t overlap(const struct box *a, const struct box *b, int32_t *both)
     return 4 * a->hw * a->hh + 4 * b->hw * b->hh - *both;
 }
 
+static void decode_v2(struct ours *o)
+{
+    const uint8_t *h8 = F->arena + F->model->out[0];
+    const uint8_t *h16 = F->arena + F->model->out[1];
+    const uint8_t *h32 = F->arena + F->model->rsv;
+    const uint32_t n8 = 32u * 48u, n16 = 16u * 24u;
+    uint16_t *start = F->start;
+    for (uint32_t i = 0; i < 257u; i++) start[i] = 0;
+    for (uint32_t i = 0; i < CELLS_V2; i++) {
+        uint32_t s = i < n8 ? h8[12u * i] : i < n8 + n16 ? h16[12u * (i - n8)] : h32[12u * (i - n8 - n16)];
+        start[256u - s]++;
+    }
+    for (uint32_t i = 1; i < 257u; i++) start[i] = (uint16_t)(start[i] + start[i - 1u]);
+    for (uint32_t i = 0; i < CELLS_V2; i++) {
+        uint32_t s = i < n8 ? h8[12u * i] : i < n8 + n16 ? h16[12u * (i - n8)] : h32[12u * (i - n8 - n16)];
+        F->order[start[255u - s]++] = (uint16_t)i;
+    }
+    o->n = 0;
+    for (uint32_t k = 0; k < TOP && o->n < KEEP; k++) {
+        uint32_t i = F->order[k], scale_id = i < n8 ? 0u : i < n8 + n16 ? 1u : 2u;
+        uint32_t at = scale_id == 0u ? i : scale_id == 1u ? i - n8 : i - n8 - n16;
+        uint32_t columns = scale_id == 0u ? 48u : scale_id == 1u ? 24u : 12u;
+        const uint8_t *v = (scale_id == 0u ? h8 : scale_id == 1u ? h16 : h32) + 12u * at;
+        int32_t cell = scale_id == 0u ? 128 : scale_id == 1u ? 256 : 512, both;
+        int32_t dx = F->fusion->byte[v[1]].offset, dy = F->fusion->byte[v[2]].offset;
+        int32_t hw = F->fusion->byte[v[3]].half, hh = F->fusion->byte[v[4]].half;
+        if (scale_id == 0u) {
+            dx >>= 1; dy >>= 1; hw >>= 1; hh >>= 1;
+        } else if (scale_id == 2u) {
+            dx <<= 1; dy <<= 1; hw <<= 1; hh <<= 1;
+        }
+        struct box b;
+        b.score = (int32_t)((v[0] * 4096u + 127u) / 255u) - 2048;
+        if (b.score <= FLOOR) break;
+        b.cx = (int32_t)(at % columns) * cell + cell / 2 + dx;
+        b.cy = (int32_t)(at / columns) * cell + cell / 2 + dy;
+        b.hw = hw;
+        b.hh = hh;
+        uint32_t j = 0;
+        for (; j < o->n; j++) {
+            int32_t joint = overlap(&b, &o->box[j], &both);
+            if (20 * both >= 9 * joint) break;
+        }
+        if (j == o->n) o->box[o->n++] = b;
+    }
+}
+
 static void decode(struct ours *o)
 {
+    if (F->model->magic == QNN_MAGIC_V2) {
+        decode_v2(o);
+        return;
+    }
     const uint8_t *fine = F->arena + F->model->out[0], *coarse = F->arena + F->model->out[1];
     const uint32_t cells = 16u * 24u;
     uint16_t *start = F->start;
@@ -235,6 +293,77 @@ static void most(uint32_t which, uint32_t v)
     if (v > F->w[which + 1u]) F->w[which + 1u] = v;
 }
 
+static uint32_t root(uint32_t v);
+static int32_t inside(int32_t v, uint32_t size);
+
+static inline uint8_t then_px(const uint8_t *then, int32_t x, int32_t y)
+{
+    uint32_t u = (uint32_t)inside(x, STRIDE), v = (uint32_t)inside(y, ROWS_IN);
+    return then[((v >> 2) * (STRIDE / 4u) + (u >> 2)) * 16u + (v & 3u) * 4u + (u & 3u)];
+}
+
+/* Bilinearly crops a square (cx16, cy16, side16) from 4x4-packed `then` into SIDE x SIDE (24x24x4). */
+static void scale_from_then(const uint8_t *then, int32_t cx16, int32_t cy16, int32_t side16, uint8_t *out)
+{
+    int32_t step = (side16 << 12) / (int32_t)SIDE;
+    int32_t x0 = (2 * cx16 - side16) * 2048 + step / 2 - 32768;
+    int32_t y = (2 * cy16 - side16) * 2048 + step / 2 - 32768;
+    for (uint32_t j = 0; j < SIDE; j++, y += step) {
+        int32_t iy = y >> 16;
+        uint32_t fy = (uint32_t)(y >> 8) & 255u;
+        int32_t x = x0;
+        uint8_t *to = out + (j >> 1) * SIDE * 2u + (j & 1u) * 2u;
+        for (uint32_t i = 0; i < SIDE; i++, x += step) {
+            int32_t ix = x >> 16;
+            uint32_t fx = (uint32_t)(x >> 8) & 255u;
+            uint32_t p00 = then_px(then, ix, iy);
+            uint32_t p01 = then_px(then, ix + 1, iy);
+            uint32_t p10 = then_px(then, ix, iy + 1);
+            uint32_t p11 = then_px(then, ix + 1, iy + 1);
+            uint32_t top = p00 * (256u - fx) + p01 * fx;
+            uint32_t bot = p10 * (256u - fx) + p11 * fx;
+            to[((i >> 1) * 4u) + (i & 1u)] = (uint8_t)((top * (256u - fy) + bot * fy + 32768u) >> 16);
+        }
+    }
+}
+
+static void run_eyes(const struct ours *o, const uint8_t *then)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < o->n && n < EYE_MAX; i++) {
+        const struct box *b = &o->box[i];
+        if (b->score < -256) break;
+        int32_t size16 = (int32_t)root((uint32_t)(4 * b->hw * b->hh)) * (int32_t)F->fusion->ratio[1] >> 12;
+        if (size16 < 16 * 16) continue;
+        int32_t side16 = (int32_t)((uint32_t)size16 * EYE_CTX_4096 >> 12);
+        if (side16 < 8 * 16) side16 = 8 * 16;
+        scale_from_then(then, b->cx, b->cy, side16, F->eye_arena + F->eye->input);
+        qnn_run(F->eye, F->eye_arena, 0, F->eye->nops);
+        const uint8_t *h = F->eye_arena + F->eye->out[0];
+        uint32_t avg[6];
+        for (uint32_t c = 0; c < 6u; c++) {
+            uint32_t s = h[(2u * 6u + 2u) * 8u + c] + h[(2u * 6u + 3u) * 8u + c]
+                       + h[(3u * 6u + 2u) * 8u + c] + h[(3u * 6u + 3u) * 8u + c];
+            avg[c] = (s + 2u) >> 2;
+        }
+        struct eye_ans *a = &F->eye_ans[n++];
+        a->seen = 0;
+        barrier();
+        a->cx = b->cx;
+        a->cy = b->cy;
+        a->size = size16;
+        a->ex1 = b->cx + (side16 * ((int32_t)avg[0] * 12 - 1530)) / 2550;
+        a->ey1 = b->cy + (side16 * ((int32_t)avg[1] * 12 - 1530)) / 2550;
+        a->ex2 = b->cx + (side16 * ((int32_t)avg[2] * 12 - 1530)) / 2550;
+        a->ey2 = b->cy + (side16 * ((int32_t)avg[3] * 12 - 1530)) / 2550;
+        a->vis = (avg[4] >= EYE_VIS_THR ? 1u : 0u) | (avg[5] >= EYE_VIS_THR ? 2u : 0u);
+        a->id = o->id;
+        barrier();
+        a->seen = o->seen;
+    }
+    for (; n < EYE_MAX; n++) F->eye_ans[n].seen = 0;
+}
+
 static void one_run(void)
 {
     struct ours *o = &F->ours[!F->newest];
@@ -244,13 +373,16 @@ static void one_run(void)
     o->prep = F->prep;
     const uint32_t *from = (const uint32_t *)(F->arena + F->model->input);
     uint32_t *to = (uint32_t *)F->then[!F->newest];
-    for (uint32_t i = 0; !o->id && i < STRIDE * ROWS_IN / 4u; i++) to[i] = from[i];
+    for (uint32_t i = 0; (!o->id || F->eye) && i < STRIDE * ROWS_IN / 4u; i++) to[i] = from[i];
     qnn_run(F->model, F->arena, 0, F->model->nops);
     uint32_t t2 = (uint32_t)time_us();
     o->run = t2 - t;
-    o->hash = qnn_hash(F->model, F->arena);
+#ifndef BIRD_BUILTIN
+    o->hash = qnn_hash(F->model, F->arena);   /* diagnostic injection only */
+#endif
     decode(o);
     o->decode = (uint32_t)time_us() - t2;
+    if (F->eye && F->w[F_MODE] == F_ADD) run_eyes(o, F->then[!F->newest]);
     most(F_RUN, o->run);
     F->w[F_DECODE] = o->decode;
     barrier();
@@ -373,6 +505,7 @@ __attribute__((noinline, used)) static void fuse_task(uint32_t *task)
 {
     (void)task;
     for (;;) {
+        int extra_active = 0;
         if (F->asked) {
             barrier();
             look_all();
@@ -381,28 +514,87 @@ __attribute__((noinline, used)) static void fuse_task(uint32_t *task)
             barrier();
             one_run();
         }
-        SLEEP_MS(2);
+#ifdef BIRD_BUILTIN
+        if (F->extra) extra_active = F->extra();
+#endif
+        SLEEP_MS((F->w[F_MODE] == F_OFF && !extra_active) ? 20u : 2u);
     }
 }
 
-uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fusion, const void *chooser, void *shots)
+#ifdef BIRD_BUILTIN
+/* Only the mailbox writes seen. Advance past every retention interval,
+ * including late answers still being computed by the worker. Do not clear
+ * buffers or busy flags owned by the worker during a mode switch. */
+void fuse_pause(void)
+{
+    if (!F) return;
+    _Static_assert(PATH > OLD && PATH > MAYBE_FOR && PATH > NEW_AFTER && PATH > KNOWN_FOR, "expiration");
+    F->seen += PATH;
+    F->started = F->seen;
+    F->fresh = F->ready = F->space = F->raw_n = 0;
+}
+
+void fuse_set_extra(fuse_extra_step_fn fn)
+{
+    if (F) F->extra = fn;
+}
+
+void fuse_get_shared(uint8_t **arena_out, uint32_t *arena_bytes,
+                     uint8_t **eye_arena_out, uint32_t *eye_bytes,
+                     volatile uint32_t **busy_out)
+{
+    if (!F) return;
+    if (arena_out) *arena_out = F->arena;
+    if (arena_bytes) *arena_bytes = F->arena_bytes;
+    if (eye_arena_out) *eye_arena_out = F->eye_arena;
+    if (eye_bytes) *eye_bytes = F->eye_arena_bytes;
+    if (busy_out) *busy_out = &F->busy;
+}
+#endif
+
+uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fusion, const void *chooser,
+                    const void *eye, void *shots)
 {
     const struct qnn_model *m = model;
     const struct fusion *f = fusion;
-    if (m->magic != QNN_MAGIC || f->magic != FUSION_MAGIC || m->out_len[0] != 16u * 24u * 8u || m->out_len[1] != 8u * 12u * 8u) {
+#ifdef BIRD_BUILTIN
+    int bird_only = (m == 0);
+#else
+    int bird_only = 0;
+#endif
+    int ok_v1 = m && m->magic == QNN_MAGIC && m->out_len[0] == 16u * 24u * 8u && m->out_len[1] == 8u * 12u * 8u;
+    int ok_v2 = m && m->magic == QNN_MAGIC_V2 && m->nops > 0u && m->out_len[0] == 32u * 48u * 12u &&
+                m->out_len[1] == 16u * 24u * 12u && m->op[m->nops - 1u].oh == 8u &&
+                m->op[m->nops - 1u].ow == 12u && m->op[m->nops - 1u].oc == 12u;
+    if (!bird_only && ((!ok_v1 && !ok_v2) || !f || f->magic != FUSION_MAGIC)) {
         words[F_STATE] = 0xE0;
         return 0;
     }
-    const struct chooser *c = chooser;
+    const struct chooser *c = bird_only ? 0 : chooser;
     const struct qnn_model *second = c ? (const struct qnn_model *)c->network : 0;
     if (c && (c->magic != CHOOSER_MAGIC || c->looks > ASKED_MOST || second->magic != QNN_MAGIC || second->out_len[0] != 6u * 6u * 8u ||
               (c->below * c->context >> 16) + 3u > PIECE)) {
         words[F_STATE] = 0xE4;
         return 0;
     }
+    const struct qnn_model *e = bird_only ? 0 : eye;
+    if (e && (e->magic != QNN_MAGIC || e->out_len[0] != 6u * 6u * 8u)) {
+        words[F_STATE] = 0xE5;
+        return 0;
+    }
     uint32_t head = (sizeof(struct fuse) + 63u) & ~63u;
-    uint32_t arena = (m->arena + 63u) & ~63u, pieces = c ? ASKED_MOST * PIECE * PIECE_STRIDE : 0u;
-    uint8_t *p = POOL_ALLOC(head + arena + pieces + (c ? second->arena + 63u : 0u) + 3u * STRIDE * ROWS_IN + 64u, 0);
+    uint32_t arena = m ? ((m->arena + 63u) & ~63u) : 226368u;
+    uint32_t pieces = c ? ASKED_MOST * PIECE * PIECE_STRIDE : 0u;
+    uint32_t s_arena = c ? (second->arena + 63u) & ~63u : 0u;
+    uint32_t e_arena = e ? (e->arena + 63u) & ~63u : 0u;
+#ifdef BIRD_BUILTIN
+    if (arena < 226368u) arena = 226368u;
+    if (e_arena < 25280u) e_arena = 25280u;
+    uint32_t then_bytes = bird_only ? 0u : (3u * STRIDE * ROWS_IN);
+#else
+    uint32_t then_bytes = 3u * STRIDE * ROWS_IN;
+#endif
+    uint8_t *p = POOL_ALLOC(head + arena + pieces + s_arena + e_arena + then_bytes + 64u, 0);
     if (!p) {
         words[F_STATE] = 0xE1;
         return 0;
@@ -415,15 +607,23 @@ uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fus
     F->fusion = f;
     F->arena = p + head;
     F->chooser = c;
+    F->eye = e;
     F->shots = shots;
-    F->then[0] = F->arena + arena + pieces + (c ? (second->arena + 63u) & ~63u : 0u);
-    F->then[1] = F->then[0] + STRIDE * ROWS_IN;
-    F->copy = F->then[1] + STRIDE * ROWS_IN;
+    if (then_bytes) {
+        F->then[0] = F->arena + arena + pieces + s_arena + e_arena;
+        F->then[1] = F->then[0] + STRIDE * ROWS_IN;
+        F->copy = F->then[1] + STRIDE * ROWS_IN;
+    }
     F->second = second;
     F->pieces = F->arena + arena;
     F->second_arena = F->pieces + pieces;        /* pieces is a multiple of 64 */
-    words[F_EVERY] = 3;
-    words[F_THRESHOLD] = (uint32_t)(c ? c->threshold : f->threshold);
+    F->eye_arena = F->second_arena + s_arena;
+#ifdef BIRD_BUILTIN
+    F->arena_bytes = arena;
+    F->eye_arena_bytes = e_arena;
+#endif
+    words[F_EVERY] = FUSE_EVERY_DEFAULT;
+    words[F_THRESHOLD] = (uint32_t)(c ? c->threshold : (f ? f->threshold : 0));
     words[F_HOLD] = 51;
     words[F_SURE] = 2;
 #ifdef FUSE_ADD
@@ -444,7 +644,7 @@ uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fus
 
 /* --- the stock detection's side --- */
 
-static int on(void) { return F && F->w[F_STATE] == 1u && F->w[F_MODE] != F_OFF; }
+static int on(void) { return F && F->model && F->w[F_STATE] == 1u && F->w[F_MODE] != F_OFF; }
 
 void fuse_frame(const struct seen *f, uint32_t space)
 {
@@ -951,6 +1151,7 @@ static void confirm(void)
  * them. Two for a detection at most. */
 static void shoot(void)
 {
+    if (!F->shots) return;
     uint32_t taken = 0;
     for (uint32_t k = 0; !F->now.id && F->now.base && k < F->places && taken < 2u; k++) {
         const struct place *p = &F->place[k];
@@ -1048,10 +1249,68 @@ void fuse_list(uint32_t ctx)
     remember();
 }
 
+static void fill_eyes(uint32_t ctx)
+{
+    uint32_t total = F->had + F->added;
+    if (total > LISTED_MOST) total = LISTED_MOST;
+    for (uint32_t i = 0; i < total; i++) {
+        if (eyes(ctx, i)) continue;
+        uint32_t entry = ctx + 0x1C8u + i * ENTRY;
+        volatile int16_t *e = (volatile int16_t *)entry;
+        int32_t fx = e[0], fy = e[1], fw = e[2];
+        int32_t cx16 = fx * 16, cy16 = fy * 16;
+        int32_t size16 = fw * 16 * (int32_t)F->fusion->ratio[0] >> 12;
+        for (uint32_t k = 0; k < EYE_MAX; k++) {
+            const struct eye_ans *a = &F->eye_ans[k];
+            uint32_t seen = a->seen;
+            barrier();
+            if (!seen || !a->vis || a->id != F->now.id || (!a->id && F->seen - seen > OLD)) continue;
+            int32_t ax = a->cx, ay = a->cy;
+            int32_t dx = 0, dy = 0;
+            if (!F->now.id) {
+                since(seen, &dx, &dy);
+                ax += dx; ay += dy;
+            }
+            if (!alike(cx16 - ax, cy16 - ay, size16, a->size)) continue;
+            int32_t half_w = fw / 2 + 2;
+            int32_t px1 = (a->ex1 + dx + 8) >> 4, py1 = (a->ey1 + dy + 8) >> 4;
+            int32_t px2 = (a->ex2 + dx + 8) >> 4, py2 = (a->ey2 + dy + 8) >> 4;
+            int v1 = (a->vis & 1u) && px1 >= fx - half_w && px1 <= fx + half_w && py1 >= fy - half_w && py1 <= fy + half_w;
+            int v2 = (a->vis & 2u) && px2 >= fx - half_w && px2 <= fx + half_w && py2 >= fy - half_w && py2 <= fy + half_w;
+            if (!v1 && !v2) continue;
+            int32_t esize = fw / 5;
+            if (esize < 6) esize = 6;
+            if (esize > 32) esize = 32;
+            *(volatile uint32_t *)(entry + 0x20u) = 0;
+            if (v1) {
+                e[0x24u / 2u] = (int16_t)inside(px1, STRIDE);
+                e[0x26u / 2u] = (int16_t)inside(py1, ROWS_IN);
+                e[0x28u / 2u] = (int16_t)esize;
+                e[0x2Au / 2u] = (int16_t)esize;
+                e[0x2Cu / 2u] = 800;
+            } else {
+                for (uint32_t j = 0x24u / 2u; j <= 0x2Cu / 2u; j++) e[j] = 0;
+            }
+            if (v2) {
+                e[0x2Eu / 2u] = (int16_t)inside(px2, STRIDE);
+                e[0x30u / 2u] = (int16_t)inside(py2, ROWS_IN);
+                e[0x32u / 2u] = (int16_t)esize;
+                e[0x34u / 2u] = (int16_t)esize;
+                e[0x36u / 2u] = 800;
+            } else {
+                for (uint32_t j = 0x2Eu / 2u; j <= 0x36u / 2u; j++) e[j] = 0;
+            }
+            break;
+        }
+    }
+}
+
 void fuse_published(uint32_t ctx)
 {
-    if (!on() || !F->added || F->counted == F->seen) return;
+    if (!on() || F->counted == F->seen) return;
     F->counted = F->seen;
+    if (F->eye && F->w[F_MODE] == F_ADD) fill_eyes(ctx);
+    if (!F->added) return;
     F->w[F_FILLED] += F->had == 0;
     for (uint32_t i = F->had; i < F->had + F->added; i++)
         if (eyes(ctx, i)) {

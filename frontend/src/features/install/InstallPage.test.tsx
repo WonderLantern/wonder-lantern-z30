@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 /* 构建页 + 设置/版本模态框的行为测试（Task 8）：
@@ -10,6 +10,7 @@ import { VersionModal } from '../../app/VersionModal';
 import { has, setBridgeForTesting, setMethods, type BuilderBridge } from '../../bridge/api';
 import type { BootInfo, CardInfo, FeatureInfo, VersionsInfo } from '../../bridge/types';
 import { setLang } from '../../i18n/i18n';
+import { pickSelectOption } from '../../test-select';
 import { appStore, initialAppState, type AppState } from '../../state/appStore';
 import { applyInitial, initialTargetState, setFirmwareSource, targetStore } from '../../state/targetStore';
 import { InstallPage } from './InstallPage';
@@ -213,11 +214,11 @@ test('设置模态框保存调用 save_settings 且失败时显示错误文案',
   });
   setBridgeForTesting(bridge);
   render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'jsd' } });
+  pickSelectOption(screen.getByTestId('set-mirror-select'), 'set-mirror-opt-jsd');
   await waitFor(() => expect(screen.getByText('失败：boom')).toBeTruthy());
-  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'gh' } });
+  pickSelectOption(screen.getByTestId('set-mirror-select'), 'set-mirror-opt-gh');
   await waitFor(() => expect(bridge.save_settings).toHaveBeenLastCalledWith({ mirror: 'gh' }));
-  expect((screen.getByRole('combobox', { name: '下载源' }) as HTMLSelectElement).value).toBe('gh');
+  expect(screen.getByTestId('set-mirror-select').textContent).toBe('GitHub');
 });
 
 test('版本模态框：选择后轮询进度，ready 后方法表更新', async () => {
@@ -412,7 +413,7 @@ test('设置：关闭高级模式且当前为旧版本时自动改选最新发�
     bridge.version_status = vi.fn(async () => ({ state: 'ready', sel: { kind: 'release', name: 'v1.2.0', sha: LATEST_SHA }, methods: ['inspect_card'] }));
     setBridgeForTesting(bridge);
     render(<SettingsModal bridge={bridge} open onClose={() => undefined} />);
-    const adv = screen.getByRole('switch') as HTMLInputElement;
+    const adv = screen.getByRole('switch', { name: '高级模式' }) as HTMLInputElement;
     expect(adv.checked).toBe(true);
     fireEvent.click(adv);
     await act(async () => {
@@ -910,7 +911,7 @@ async function runSpeedVariants(): Promise<void> {
   expect(screen.getByText('连接中')).toBeTruthy();
   expect(screen.getByText('测速中')).toBeTruthy();
   // 下载源下拉选自定义 → 保存镜像并显示前缀输入
-  fireEvent.change(screen.getByRole('combobox', { name: '下载源' }), { target: { value: 'custom' } });
+  pickSelectOption(screen.getByTestId('set-mirror-select'), 'set-mirror-opt-custom');
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
@@ -951,7 +952,7 @@ test('版本模态框：切换提交分支并处理提交接口异常', async ()
   setBridgeForTesting(bridge);
   render(<VersionModal bridge={bridge} open onClose={() => undefined} />);
   expect(screen.getByRole('button', { name: '加载 main 的提交' })).toBeTruthy();
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'dev' } });
+  pickSelectOption(screen.getByTestId('vers-branch-select'), 'vers-branch-opt-dev');
   expect(screen.getByRole('button', { name: '加载 dev 的提交' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '加载 dev 的提交' }));
   await waitFor(() => expect(screen.getByText('Error: git off')).toBeTruthy());

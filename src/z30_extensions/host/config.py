@@ -1,7 +1,7 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
 """Host reader/writer for the unified camera settings file (Z30/WL.CFG).
 
 Binary layout (little-endian):
@@ -28,9 +28,9 @@ HEADER_STRUCT = struct.Struct('<2I')
 RECORD_STRUCT = struct.Struct('<6I')
 HEADER_BYTES = HEADER_STRUCT.size
 RECORD_BYTES = RECORD_STRUCT.size
-MAX_RECORDS = 32
+MAX_RECORDS = 64
 MAX_BYTES = HEADER_BYTES + MAX_RECORDS * RECORD_BYTES
-BUF_BYTES = 800  # >= MAX_BYTES + 1, 8-byte aligned
+BUF_BYTES = 1600  # >= MAX_BYTES + 1, 64-byte aligned
 
 KNOWN_TAGS = {
     0x31534C57: 'shutter-sound',
@@ -58,6 +58,10 @@ KNOWN_TAGS = {
     0x31524C57: 'track-recover',
     0x314A4C57: 'af-jump-confirm',
     0x31514857: 'oversampled-1080p',
+    0x314D5457: 'tone-mode',
+    0x304C4D57: 'mode-look-memory (WML0)',
+    0x314C4D57: 'mode-look-memory (WML1)',
+    0x324C4D57: 'mode-look-memory (WML2)',
 }
 
 

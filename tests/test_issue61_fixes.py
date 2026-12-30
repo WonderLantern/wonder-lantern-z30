@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Regression tests for Issue #61 fixes and custom portrait UI elements."""
@@ -23,8 +23,11 @@ STOCK_PATH = Path(__file__).resolve().parents[1] / 'Z_30_0120.bin'
 
 class PortraitLayoutFixesTest(unittest.TestCase):
     def test_zoom_bar_and_focus_distance_uniform_shift(self):
-        # Narrow, medium, wide zoom bar fills + frame + W/T icons must all get (-120, +187)
+        # #161: the widest clears must fit too, or they erase a live histogram.
         boxes = [
+            (195, 372, 328, 48),  # whole hint row clear
+            (306, 372, 106, 48),  # OK hint
+            (374, 368, 151, 56),  # right-hand hint clear
             (251, 406, 4, 14),
             (251, 406, 20, 14),
             (251, 406, 90, 14),
@@ -38,10 +41,25 @@ class PortraitLayoutFixesTest(unittest.TestCase):
             (292, 362, 6, 2),
             (425, 380, 6, 2),
         ]
+        _, bx, _, bw, _ = pu.locate(2, 396, 60, 32)  # low battery
+        _, ex, _, _, _ = pu.locate(680, 238, 38, 188)  # exposure scale
         for x, y, w, h in boxes:
             status, px, py, pw, ph = pu.locate(x, y, w, h)
-            self.assertEqual((status, px, py, pw, ph), (1, x - 120, y + 187, w, h),
+            self.assertLessEqual(py + ph, pu.HIST_Y, (x, y, w, h))
+            self.assertGreaterEqual(px, bx + bw)
+            self.assertLessEqual(px + pw, ex)
+            self.assertEqual((status, px, py, pw, ph), (1, x - 120, y + 120, w, h),
                              f'Unexpected mapping for {(x, y, w, h)}')
+
+    def test_hint_touch_follows_the_row_above_the_histogram(self):
+        x, y, w, h = dict(pu.LIVE_CONTROLS)['hint_button']
+        _, px, py, _, _ = pu.locate(x, y, w, h)
+        for ori in (1, 2):
+            for dx, dy in ((0, 0), (w // 2, h // 2), (w - 1, h - 1)):
+                u, v = px + dx, py + dy
+                panel = (720 - v, u) if ori == 1 else (v, 480 - u)
+                action, ox, oy = pu.touch_press(ori, *panel)
+                self.assertEqual((action, u + ox, v + oy), (pu.T_MAPPED, x + dx, y + dy))
 
     def test_imenu_page_badge_stays_on_screen(self):
         status, px, py, pw, ph = pu.locate_menu(644, 234, 64, 32)

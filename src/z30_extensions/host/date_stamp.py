@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Host reference for the film-style date stamp: font, layout and pixel contract.
@@ -19,8 +19,8 @@ import math
 
 from .lut import rgb_to_ycbcr_int
 
-# Saved in WL-STAMP.CFG: new formats only ever append, so old records keep their meaning.
-MODE_OFF, MODE_DATE, MODE_DATE_TIME, MODE_MDY, MODE_DMY, MODE_DAY_TIME = range(6)
+# Saved in WL.CFG (formerly WL-STAMP.CFG): new formats only ever append, so old records keep their meaning.
+MODE_OFF, MODE_DATE, MODE_DATE_TIME, MODE_MDY, MODE_DMY, MODE_DAY_TIME, MODE_ISO_DATE = range(7)
 # Data-back colors: the body of the digit, its overexposed center, and its halation.
 # The first is the amber of an LED exposed through the film base. Cb-first
 # interleaving is the same pending assumption as z30_extensions.host.lut.
@@ -48,16 +48,18 @@ if len(COLORS) != GLOW_FLAG:
 
 # Format tokens: the date field offsets, then literals. The year draws its apostrophe.
 YEAR, MONTH, DAY, HOUR, MINUTE, TOKEN_SPACE, TOKEN_COLON, TOKEN_END = 0, 2, 3, 4, 5, 6, 7, 8
+FULL_YEAR, TOKEN_DASH = 9, 10
 FORMATS = {
     MODE_DATE: (YEAR, TOKEN_SPACE, MONTH, TOKEN_SPACE, DAY),
     MODE_DATE_TIME: (YEAR, TOKEN_SPACE, MONTH, TOKEN_SPACE, DAY, TOKEN_SPACE, HOUR, TOKEN_COLON, MINUTE),
     MODE_MDY: (MONTH, TOKEN_SPACE, DAY, TOKEN_SPACE, YEAR),
     MODE_DMY: (DAY, TOKEN_SPACE, MONTH, TOKEN_SPACE, YEAR),
     MODE_DAY_TIME: (DAY, TOKEN_SPACE, HOUR, TOKEN_COLON, MINUTE),
+    MODE_ISO_DATE: (FULL_YEAR, TOKEN_DASH, MONTH, TOKEN_DASH, DAY),
 }
 FORMAT_BYTES = 12
 
-SPACE, APOSTROPHE, COLON = 10, 11, 12
+SPACE, APOSTROPHE, COLON, DASH = 10, 11, 12, 13
 GLYPH_HEIGHT = 42
 DIGIT_WIDTH, STROKE, TIP_GAP, SLANT = 21, 6, 1.0, 0.14   # grid units; SLANT is shift per row
 # Pixels = grid * scale // SCALE_DIVISOR, scale being the image width: glyphs reach about
@@ -71,7 +73,7 @@ MARGIN_Y_DIVISOR = 20
 ORIENT_LANDSCAPE, ORIENT_CCW, ORIENT_CW = 0, 1, 2
 
 DIGIT_ADVANCE, MARK_ADVANCE = 31, 12
-ADVANCES = (DIGIT_ADVANCE,) * 10 + (MARK_ADVANCE,) * 3
+ADVANCES = (DIGIT_ADVANCE,) * 10 + (MARK_ADVANCE,) * 3 + (DIGIT_ADVANCE,)
 TRAILING_GAP = DIGIT_ADVANCE - math.ceil(DIGIT_WIDTH + GLYPH_HEIGHT * SLANT)
 # Map geometry in grid units. The core map is one cell per grid unit around the ink;
 # the halo map is HALO_CELL units per cell and reaches HALO_PAD units past the cell.
@@ -103,7 +105,7 @@ def _segment_shapes():
 
 
 SEGMENTS = (0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F)
-GLYPH_MASKS = SEGMENTS + (0, 1 << 7, (1 << 8) | (1 << 9))
+GLYPH_MASKS = SEGMENTS + (0, 1 << 7, (1 << 8) | (1 << 9), 1 << 6)  # dash: middle segment
 SUPERSAMPLE = 6
 
 
@@ -248,6 +250,10 @@ def stamp_text(date, mode):
     for token in FORMATS[mode]:
         if token == YEAR:
             text += [APOSTROPHE, (year - 2000) // 10, (year - 2000) % 10]
+        elif token == FULL_YEAR:
+            text += [year // 1000, year // 100 % 10, year // 10 % 10, year % 10]
+        elif token == TOKEN_DASH:
+            text.append(DASH)
         elif token == TOKEN_SPACE:
             text.append(SPACE)
         elif token == TOKEN_COLON:

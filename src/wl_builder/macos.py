@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """User-selected access to mounted volumes in the macOS builder."""
@@ -8,8 +8,9 @@ import threading
 from pathlib import Path
 
 VOLUMES = Path('/Volumes')
-OUTPUTS = {'build': 3, 'convert_lut': 1, 'convert_builtin_lut': 1, 'save_sound': 0,
-           'convert_cloud_np3': 1, 'delete_cloud_np3_slot': 0}
+OUTPUTS = {'build': 3, 'convert_lut': 1, 'convert_builtin_lut': 1, 'delete_lut_slot': 0,
+           'move_lut_slot': 0, 'save_sound': 0, 'convert_cloud_np3': 1, 'delete_cloud_np3_slot': 0,
+           'move_cloud_np3_slot': 0}
 FOLDERS = {**OUTPUTS, 'inspect_card': 0, 'folder_state': 0, 'inspect_np3_slots': 0,
            'inspect_sound_slots': 0, 'read_sound': 0}
 

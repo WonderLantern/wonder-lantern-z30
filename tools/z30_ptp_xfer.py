@@ -1,11 +1,12 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-"""Push/pull whitelisted SD card files on Nikon Z30 over USB (WPD) or Wi-Fi (PTP/IP).
+"""Push/pull whitelisted SD card files on Nikon Z30 over USB (Windows WPD / macOS ImageCaptureCore) or Wi-Fi (PTP/IP).
 
 Requires a WL.PATCH containing `ptp_xfer` (0x9FF2..0x9FF6) on the camera.
 
-Examples (USB via Windows Portable Devices — no driver change needed):
+Examples (USB via Windows WPD or macOS ImageCaptureCore — no driver change needed;
+macOS requires Xcode Command Line Tools `clang` to build a cached helper on first run):
   python tools/z30_ptp_xfer.py push --target wl-patch output/card/Z30/WL.PATCH
   python tools/z30_ptp_xfer.py push --target zimage build/linux/zImage
   python tools/z30_ptp_xfer.py pull --file wl-log --out WL.LOG
@@ -171,6 +172,19 @@ class WpdClient:
         return self._resp(end)
 
 
+def open_usb_client(match='Z 30'):
+    """Open a USB PTP client for the current OS (Windows WPD or macOS ImageCaptureCore)."""
+    if sys.platform == 'win32':
+        return WpdClient(match)
+    if sys.platform == 'darwin':
+        tools_dir = str(Path(__file__).resolve().parent)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        from ptp_icc import IccClient
+        return IccClient(match)
+    raise SystemExit(f'USB PTP is supported on Windows and macOS only (got {sys.platform}); use --ip for Wi-Fi')
+
+
 # --- Wi-Fi LAN PTP/IP (TCP 15740) transport ----------------------------------
 
 class PtpIpClient:
@@ -271,27 +285,62 @@ class PtpIpClient:
 
 # --- High-level push / pull commands -----------------------------------------
 
+def push_bytes(client, target_name: str, data: bytes, chunk_size: int, *, progress=None) -> dict:
+    """Upload raw bytes to a whitelisted SD card target via 0x9FF2..0x9FF5."""
+    if target_name not in WRITE_MAP:
+        raise ValueError(f'Unsupported target: {target_name}')
+    if not data:
+        raise ValueError('Refusing to push empty payload')
+    if chunk_size <= 0:
+        raise ValueError(f'chunk_size must be positive, got {chunk_size}')
+    target_id = WRITE_MAP[target_name]
+    crc = binascii.crc32(data) & 0xFFFFFFFF
+    code = client.no_data(px.OP_BEGIN, (target_id, len(data), crc))
+    if code != px.OK:
+        raise RuntimeError(f'BeginWrite failed: {code:#06x}')
+    offset = 0
+    try:
+        while offset < len(data):
+            part = data[offset:offset + chunk_size]
+            code = client.write_data(px.OP_CHUNK, (offset,), part)
+            if code != px.OK:
+                raise RuntimeError(f'WriteChunk at offset {offset} failed: {code:#06x}')
+            offset += len(part)
+            if progress is not None:
+                progress(offset, len(data))
+        code = client.no_data(px.OP_COMMIT)
+        if code != px.OK:
+            raise RuntimeError(f'CommitWrite failed: {code:#06x}')
+    except Exception:
+        try:
+            client.no_data(px.OP_ABORT)
+        except Exception:
+            pass
+        raise
+    return {
+        'target': target_name,
+        'camera_path': px.WRITE_TARGETS[target_id][1],
+        'size': len(data),
+        'crc32': f'{crc:#010x}',
+    }
+
+
 def do_push(client, target_name, local_path: Path, chunk_size: int):
     target_id = WRITE_MAP[target_name]
     data = local_path.read_bytes()
     crc = binascii.crc32(data) & 0xFFFFFFFF
     print(f'Pushing {local_path} ({len(data)} bytes, CRC32 {crc:#010x}) -> {px.WRITE_TARGETS[target_id][1]} via {client.name}')
-    code = client.no_data(px.OP_BEGIN, (target_id, len(data), crc))
-    if code != px.OK:
-        sys.exit(f'BeginWrite failed: {code:#06x}')
-    offset = 0
-    while offset < len(data):
-        part = data[offset:offset + chunk_size]
-        code = client.write_data(px.OP_CHUNK, (offset,), part)
-        if code != px.OK:
-            client.no_data(px.OP_ABORT)
-            sys.exit(f'WriteChunk at offset {offset} failed: {code:#06x}')
-        offset += len(part)
-        print(f'  {offset}/{len(data)} bytes ({offset * 100 // len(data)}%)', end='\r', flush=True)
+    try:
+        push_bytes(
+            client,
+            target_name,
+            data,
+            chunk_size,
+            progress=lambda done, total: print(f'  {done}/{total} bytes ({done * 100 // total}%)', end='\r', flush=True),
+        )
+    except (RuntimeError, ValueError) as exc:
+        sys.exit(str(exc))
     print()
-    code = client.no_data(px.OP_COMMIT)
-    if code != px.OK:
-        sys.exit(f'CommitWrite failed: {code:#06x}')
     print('Commit OK! File atomically updated on SD card.')
 
 
@@ -398,9 +447,9 @@ def sync_mods(client, kit: Path, chunk_size: int, keep_list=False, dry_run=False
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--ip', help='Use Wi-Fi PTP/IP at this IP instead of USB WPD')
+    p.add_argument('--ip', help='Use Wi-Fi PTP/IP at this IP instead of USB (Windows WPD / macOS ImageCaptureCore)')
     p.add_argument('--port', type=int, default=15740)
-    p.add_argument('--match', default='Z 30', help='USB WPD device name substring')
+    p.add_argument('--match', default='Z 30', help='USB device name substring (Windows WPD / macOS ImageCaptureCore)')
     p.add_argument('--chunk', type=int, default=256 * 1024, help='Chunk size in bytes (default 256 KiB)')
     sub = p.add_subparsers(dest='cmd', required=True)
 
@@ -438,37 +487,40 @@ def main():
     sp_sync.add_argument('--dry-run', action='store_true', help='Only report what would be pushed')
 
     a = p.parse_args()
-    client = PtpIpClient(a.ip, a.port) if a.ip else WpdClient(a.match)
-
-    if a.cmd == 'push':
-        do_push(client, a.target, a.file, a.chunk)
-    elif a.cmd == 'pull':
-        do_pull(client, a.file, a.out, a.chunk, a.max_bytes)
-    elif a.cmd == 'pull-name':
-        do_pull_name(client, a.name, a.out, a.chunk)
-    elif a.cmd == 'abort':
-        code = client.no_data(px.OP_ABORT)
-        print(f'AbortWrite response: {code:#06x}')
-    elif a.cmd == 'push-mod':
-        do_push_mod(client, a.name or a.file.name, a.file, a.chunk)
-    elif a.cmd == 'delete-mod':
-        do_delete_mod(client, a.name)
-    elif a.cmd == 'check-mod':
-        try:
-            same = mod_matches(client, (a.name or a.file.name).upper(), a.file.read_bytes())
-        except OldCore as error:
-            sys.exit(str(error))
-        print('Same' if same else 'Differs or missing')
-    elif a.cmd == 'sync-mods':
-        try:
-            result = sync_mods(client, a.kit, a.chunk, keep_list=a.keep_list, dry_run=a.dry_run)
-        except (OldCore, FileNotFoundError) as error:
-            sys.exit(str(error))
-        verb = 'Would push' if a.dry_run else 'Pushed'
-        print(f"{verb}: {', '.join(result['pushed']) or 'nothing'}; unchanged: {', '.join(result['same']) or 'none'}"
-              + (f"; kept: {', '.join(result['skipped'])}" if result['skipped'] else ''))
-        if result['pushed'] and not a.dry_run:
-            print('Restart the camera to load the new mods.')
+    client = PtpIpClient(a.ip, a.port) if a.ip else open_usb_client(a.match)
+    try:
+        if a.cmd == 'push':
+            do_push(client, a.target, a.file, a.chunk)
+        elif a.cmd == 'pull':
+            do_pull(client, a.file, a.out, a.chunk, a.max_bytes)
+        elif a.cmd == 'pull-name':
+            do_pull_name(client, a.name, a.out, a.chunk)
+        elif a.cmd == 'abort':
+            code = client.no_data(px.OP_ABORT)
+            print(f'AbortWrite response: {code:#06x}')
+        elif a.cmd == 'push-mod':
+            do_push_mod(client, a.name or a.file.name, a.file, a.chunk)
+        elif a.cmd == 'delete-mod':
+            do_delete_mod(client, a.name)
+        elif a.cmd == 'check-mod':
+            try:
+                same = mod_matches(client, (a.name or a.file.name).upper(), a.file.read_bytes())
+            except OldCore as error:
+                sys.exit(str(error))
+            print('Same' if same else 'Differs or missing')
+        elif a.cmd == 'sync-mods':
+            try:
+                result = sync_mods(client, a.kit, a.chunk, keep_list=a.keep_list, dry_run=a.dry_run)
+            except (OldCore, FileNotFoundError) as error:
+                sys.exit(str(error))
+            verb = 'Would push' if a.dry_run else 'Pushed'
+            print(f"{verb}: {', '.join(result['pushed']) or 'nothing'}; unchanged: {', '.join(result['same']) or 'none'}"
+                  + (f"; kept: {', '.join(result['skipped'])}" if result['skipped'] else ''))
+            if result['pushed'] and not a.dry_run:
+                print('Restart the camera to load the new mods.')
+    finally:
+        if hasattr(client, 'close'):
+            client.close()
 
 
 if __name__ == '__main__':

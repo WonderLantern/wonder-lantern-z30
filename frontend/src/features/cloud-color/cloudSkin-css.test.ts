@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 // Copyright (c) 2026 Wonder Lantern Z30 contributors
 // https://github.com/WonderLantern/wonder-lantern-z30
 import { readFileSync } from 'node:fs';
@@ -70,9 +70,9 @@ test('LUT 皮肤的每条规则都有云创页孪生选择器（同一 @media �
   const lutScoped = [...parts].filter(part => {
     const sel = part.slice(part.indexOf('#') + 1);
     return (sel.startsWith('.lut-page') || sel.startsWith('.lut-cols'))
-      && !sel.includes('.panel.pv .pv-srow') && !sel.includes('.panel.pv .seg');
+      && !sel.includes('.panel.pv .seg');
   });
-  // 强度行专属的 5 条不进孪生；其余一条不落
+  // 强度档位专属的 3 条不进孪生（云创页没有强度概念）；其余一条不落
   expect(lutScoped.length).toBeGreaterThan(80);
   for (const part of lutScoped) expect(parts.has(twin(part)), part).toBe(true);
 });
@@ -92,14 +92,23 @@ test('名称行下的第二行两页共用一条规则：云创页 = 创作者�
   expect(body).toContain('text-overflow: ellipsis');
 });
 
-test('云创页专属规则：文件卡片、删除按钮', () => {
+test('云创页专属规则：文件卡片', () => {
   const text = css();
   const block = (sel: string): string => blockWith(text, sel);
   for (const sel of [
     '.np3-page .np3-addrow', '.np3-page .np3-fgrid',
     '.np3-page .np3-fmeta', '.np3-page .np3-frow', '.np3-page .np3-frow .in', '.np3-page .np3-frm',
-    '.np3-page .np3-fcard.bad', '.np3-page .np3-ss-del',
+    '.np3-page .np3-fcard.bad',
   ]) expect(block(sel), sel).not.toBe('');
   expect(block('.np3-page .np3-fgrid')).toContain('repeat(auto-fill, minmax(150px, 1fr))');
-  expect(block('.np3-page .np3-ss-del')).toContain('cursor: pointer');
+});
+
+test('删除按钮两页共用一条规则：22px 点击区，悬浮红取 token', () => {
+  const text = css();
+  const block = declBlocks(text).find(b => b.sels.includes('.np3-page .np3-ss-del') && b.sels.includes('.lut-page .ss-del'));
+  expect(block, '删除按钮的两个选择器应在同一个声明块里').toBeTruthy();
+  for (const decl of ['width: 22px', 'height: 22px', 'cursor: pointer']) expect(block!.body, decl).toContain(decl);
+  const hover = blockWith(text, '.lut-page .ss-del:hover');
+  expect(hover).toContain('background: var(--bad)');
+  expect(blockWith(text, '.np3-page .np3-ss-del:hover')).toBe(hover);
 });

@@ -1,8 +1,8 @@
-# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community
+# SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-# See licenses/Wonder-Lantern.txt and THIRD_PARTY_NOTICES.md.
-"""Date stamp page: pick a format, cycle the color, or toggle the glow; all remembered on the SD card.
+# See LICENSE and THIRD_PARTY_NOTICES.md.
+"""Date stamp page: choose a format, color and glow; all remembered on the SD card.
 
 Row numbers equal the saved mode values, so records written before the extra
 formats existed still restore the same choice. Color and glow share the style word.
@@ -12,7 +12,7 @@ from ...host.date_stamp import COLORS, FORMATS, GLOW_FLAG, STYLE_MAX
 from .date_stamp import COLOR_FIELD
 
 PAGE_INDEX = 964
-FORMAT_LABELS = ('OFF', 'Y M D', 'Y M D H:M', 'M D Y', 'D M Y', 'D H:M')
+FORMAT_LABELS = ('OFF', 'Y M D', 'Y M D H:M', 'M D Y', 'D M Y', 'D H:M', 'YYYY-MM-DD')
 COLOR_LABELS = ('Orange', 'Red', 'Yellow', 'White')
 COLOR_ROW = len(FORMAT_LABELS)
 GLOW_ROW = COLOR_ROW + 1
