@@ -274,6 +274,23 @@ class GuiCloudNp3Test(unittest.TestCase):
             self.assertFalse(api.delete_cloud_np3_slot(str(root / 'missing'), 1)['ok'])
             self.assertEqual(api.delete_cloud_np3_slot(str(root / 'missing'), 1)['key'], 'need_folder')
 
+    def test_delete_cloud_np3_slot_png_failure_preserves_recipes_on_retry(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            folder = root / 'Z30' / 'NP3'
+            folder.mkdir(parents=True)
+            current, legacy = folder / 'B01.YF4', folder / 'B1.YF4'
+            current.write_bytes(make_yf4('Current'))
+            legacy.write_bytes(make_yf4('Legacy'))
+            (folder / 'B01.PNG').mkdir()  # unlink fails only for the thumbnail
+            api = gui.Api()
+            for _ in range(2):
+                result = api.delete_cloud_np3_slot(str(root), 1)
+                self.assertFalse(result['ok'])
+                self.assertIn(result['key'], ('delete_failed', 'delete_denied'))
+                self.assertTrue(current.is_file())
+                self.assertTrue(legacy.is_file())
+
     def test_delete_cloud_np3_slot_sequential_legacy_surfacing(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

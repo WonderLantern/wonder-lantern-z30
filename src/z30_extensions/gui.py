@@ -62,6 +62,7 @@ PRESET_LABELS_EN = {
     'net-priority': 'Network priority menu: Default (stock) / High (26-30) / Aggressive (25-29) for the Wi-Fi / remote (PTP-IP) tasks, set at run time, still below live view, AF, detection, recording; flashed EG only',
     'battery-percent': 'Experimental: battery icon with the charge in percent in photo live view (red at 20% and below); always on; not in full',
     'photo-lut': 'Direct-capture 3D LUT (DLTP v5 .YF4, 64 MiB in memory) applied before JPEG encoding with MIPU live-view preview, 16 card slots (Z30/LUT/LUT01..16.YF4, custom names, Fn+dial switch); included in full',
+    'color-five-ui': 'Five-tile Cloud Color and Photo LUT picker with flower previews on the SD card (auto-included in GUI patch builds with photo-lut; opt-in on CLI)',
     'imenu-page2': 'A second page of 12 cells for the photo i menu (24 in all); up on the top row or down on the bottom row flips the page, in the i menu and in custom setting f1, saved in Z30/WL.CFG; without the card the i menu is stock; included in full',
     'nef-menu': 'Experimental: choose NEF compression (lossless/compressed/uncompressed) in the extension menu, saved to WL-NEF.CFG; included in full, all three choices confirmed on the camera',
     'date-stamp': 'Film-style date stamp on JPEGs, six formats including YYYY-MM-DD, four colors and an optional glow, turned for portrait, off by default; included in full',
@@ -90,6 +91,7 @@ PRESET_TITLES = {
         'portrait-ui': '竖拍显示', 'gyro-evr': '陀螺仪电子防抖', '3d-tracking': '3D 跟踪',
         'af-frame-colour': '对焦框颜色', 'af-tracker': 'AF-C 跟踪', 'subject-shield': '主体防遮挡（实验）', 'track-recover': '跟踪找回（实验）', 'af-jump-confirm': '对焦跳动确认', 'focus-lock': '对焦范围锁', 'level-type-a': 'Type A 水平仪', 'iso-double-click': '双击 ISO 自动 ISO', 'af-priority': 'AF 优先级（实验）', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
         'nef-uncompressed': 'NEF 固定未压缩', 'nef-compressed': 'NEF 固定压缩',
+        'color-five-ui': '云创和 LUT 五图预览（实验）',
         'starlight': '星光视图', 'pre-capture': '预拍摄', 'live-photo': '实况照片', 'open-gate': 'Open Gate 3:2 录像', 'oversampled-1080p': '1080p 超采样', 'battery-percent': '电量百分比', 'net-priority': '网络优先级', 'film-grain': '胶片颗粒', 'soft-focus': '柔焦', 'skin-soften': '美颜磨皮', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
         'face-v2': 'AI 人脸眼部（实验）', 'bird-v1': 'AI 鸟类对焦（实验）',
     },
@@ -101,6 +103,7 @@ PRESET_TITLES = {
         'portrait-ui': 'Portrait layout', 'gyro-evr': 'Gyro e-VR', '3d-tracking': '3D tracking',
         'af-frame-colour': 'AF frame colours', 'af-tracker': 'Enhanced AF-C', 'subject-shield': 'Subject shield (experimental)', 'track-recover': 'Track recovery (experimental)', 'af-jump-confirm': 'AF jump confirm', 'focus-lock': 'Focus limit', 'level-type-a': 'Type A level', 'iso-double-click': 'ISO double press', 'af-priority': 'AF priority (experimental)', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
         'nef-uncompressed': 'NEF fixed uncompressed', 'nef-compressed': 'NEF fixed compressed',
+        'color-five-ui': 'Five-tile color picker (experimental)',
         'starlight': 'Starlight view', 'pre-capture': 'Pre-capture', 'live-photo': 'Live Photo', 'open-gate': 'Open gate 3:2 video', 'oversampled-1080p': 'Oversampled 1080p', 'battery-percent': 'Battery percent', 'net-priority': 'Network priority', 'film-grain': 'Film grain', 'soft-focus': 'Soft focus', 'skin-soften': 'Skin softening', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
         'face-v2': 'AI face & eye (experimental)', 'bird-v1': 'AI bird AF (experimental)',
     },
@@ -294,7 +297,8 @@ def _unlink_slot_file(root, names):
     for name in names:
         path = root / name
         if path.is_file():
-            path.unlink()
+            with card.refresh_slot_previews(root, names):
+                path.unlink()
             return
 
 
@@ -504,17 +508,73 @@ def available_mods(base):
     return found
 
 
+def _gui_patch_presets(presets):
+    """GUI card patches with photo-lut (including full) automatically include color-five-ui."""
+    chosen = [presets] if isinstance(presets, str) else list(presets)
+    if not chosen:
+        return chosen
+    _, features = resolve_presets(chosen)
+    if 'photo-lut' in features and 'color-five-ui' not in chosen:
+        chosen.append('color-five-ui')
+    return chosen
+
+
+def _write_slot_with_preview(target_yf4: Path, write_temp_yf4):
+    """Commit the recipe last. Until then the original YF4 stays at its live path."""
+    from shutil import copyfile, rmtree
+    from tempfile import mkdtemp
+    from .host import color_previews
+
+    target_yf4.parent.mkdir(parents=True, exist_ok=True)
+    target_png = target_yf4.with_suffix('.PNG')
+    staging = Path(mkdtemp(dir=target_yf4.parent, prefix='.slot_'))
+    recipe = staging / target_yf4.name
+    previous = staging / target_png.name
+    keep_backup = False
+    try:
+        res = write_temp_yf4(recipe)
+        data = color_previews.render(recipe)
+        had_png = target_png.is_file()
+        if had_png:
+            copyfile(target_png, previous)
+        color_previews.write_png(target_png, data)
+        try:
+            recipe.replace(target_yf4)
+        except OSError:
+            if had_png:
+                try:
+                    previous.replace(target_png)
+                except OSError as error:
+                    keep_backup = True
+                    raise OSError(f'Could not restore preview. Original saved at {previous}') from error
+            else:
+                target_png.unlink(missing_ok=True)
+            raise
+        return res
+    finally:
+        if not keep_backup:
+            rmtree(staging, ignore_errors=True)
+
+
 def run_build(mode, source, presets, output, overwrite=False, mods=()):
     """Build and describe the result for the page; raises ValueError/OSError on failure."""
+    from .host import color_previews
+
     # GUI kits always put the extension menu in the eighth menu tab (with its status page).
+    build_presets = _gui_patch_presets(presets) if mode == 'patch' else presets
     kwargs = dict(patch_only=mode == 'patch', loader_only=mode == 'loader',
                   menu_tab=True, rebuild_resident=mode == 'patch')
     if overwrite:
         kwargs['overwrite'] = True
     if mods and mode != 'loader':
         kwargs['mods'] = list(mods)
-    kit = card.write_kit(source, presets, output, **kwargs)
-    return dict(kind=mode, folder=str(output), files=[str(p) for p in kit['written']],
+    kit = card.write_kit(source, build_presets, output, **kwargs)
+    written = list(kit['written'])
+    if mode == 'patch' and 'color-five-ui' in resolve_presets(build_presets)[1]:
+        z30_dir = Path(output) / 'Z30'
+        for rel in color_previews.backfill_missing(z30_dir):
+            written.append(z30_dir / rel)
+    return dict(kind=mode, folder=str(output), files=[str(p) for p in written],
                 resident_from=kit['resident_from'],
                 sha256=kit['resident_sha256'], resident_id=f'{kit["resident"].identity:#010x}',
                 patch=str(output / card.PATCH_PATH), patch_bytes=kit['patch_bytes'],
@@ -582,7 +642,8 @@ class Api:
         if not chosen:
             return dict(ok=True, presets=[], features=[])
         try:
-            return dict(ok=True, presets=chosen, features=resolve_presets(chosen)[1])
+            effective = _gui_patch_presets(chosen)
+            return dict(ok=True, presets=effective, features=resolve_presets(effective)[1])
         except ValueError as error:
             return dict(ok=False, error=str(error))
 
@@ -725,7 +786,11 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            res = service.convert_np3_to_yf4(builtin_np3.resolve(np3_path), target, title=(title or '').strip())
+            resolved_np3 = builtin_np3.resolve(np3_path)
+            res = _write_slot_with_preview(
+                target,
+                lambda tmp: service.convert_np3_to_yf4(resolved_np3, tmp, title=(title or '').strip()),
+            )
         except Exception as error:
             return dict(ok=False, key='np3_failed', detail=str(error))
         finally:
@@ -870,8 +935,11 @@ class Api:
         if not self._busy.acquire(blocking=False):
             return dict(ok=False, key='busy')
         try:
-            res = photo_lut.build_yf4_file(
-                cube_path, target, title=(title or '').strip() or None, precise=precise,
+            res = _write_slot_with_preview(
+                target,
+                lambda tmp: photo_lut.build_yf4_file(
+                    cube_path, tmp, title=(title or '').strip() or None, precise=precise,
+                ),
             )
         except (ImportError, ValueError, OSError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))
@@ -912,8 +980,11 @@ class Api:
         try:
             cube_text = builtin_luts.read_preset_cube_text(preset['id'])
             final_title = (title or '').strip() or preset['title']
-            res = photo_lut.build_dltp_from_cube_text(
-                cube_text, target, title=final_title, source=f'builtin:{preset["id"]}', precise=precise,
+            res = _write_slot_with_preview(
+                target,
+                lambda tmp: photo_lut.build_dltp_from_cube_text(
+                    cube_text, tmp, title=final_title, source=f'builtin:{preset["id"]}', precise=precise,
+                ),
             )
         except (ImportError, ValueError, OSError) as error:
             return dict(ok=False, key='lut_failed', detail=str(error))

@@ -31,6 +31,7 @@ import hashlib
 import json
 import re
 import struct
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -943,6 +944,30 @@ def _slot_file(root, candidates, slot):
     return present[0] if present else None
 
 
+@contextmanager
+def refresh_slot_previews(root, *slots):
+    """Invalidate canonical PNGs before changing recipes, then render the actual post-operation
+    files, including legacy names exposed by a deletion or restored by rollback."""
+    from .host import color_previews
+
+    cleared = []
+    try:
+        for names in slots:
+            png = (root / names[0]).with_suffix('.PNG')
+            png.unlink(missing_ok=True)
+            cleared.append((names, png))
+        yield
+    finally:
+        for names, png in cleared:
+            try:
+                recipe = next((root / n for n in names if (root / n).is_file()), None)
+                if recipe:
+                    color_previews.write_png(png, color_previews.render(recipe))
+            except (OSError, ValueError):
+                # Missing previews use the camera fallback. Never mask the recipe operation.
+                continue
+
+
 def _recover_stale_swap(root, candidates):
     """Finish or undo a swap a crashed move left behind, so the next move starts clean.
 
@@ -961,12 +986,11 @@ def _recover_stale_swap(root, candidates):
             continue
         src_name = _slot_file(root, candidates, src)
         dst_name = _slot_file(root, candidates, dst)
-        if src_name is None:
-            path.rename(root / candidates(src)[0])               # undo: temporary back to SRC
-            continue
-        if dst_name is not None:
-            raise MoveStuck(str(path))                           # both slots filled: stop
-        path.rename(root / candidates(dst)[0])                   # finish: run step 3
+        if src_name is not None and dst_name is not None:
+            raise MoveStuck(str(path))
+        with refresh_slot_previews(root, candidates(src), candidates(dst)):
+            # Undo before step 2, otherwise finish step 3.
+            path.rename(root / candidates(src if src_name is None else dst)[0])
 
 
 def move_slot_file(directory, candidates, src, dst) -> bool:
@@ -981,6 +1005,11 @@ def move_slot_file(directory, candidates, src, dst) -> bool:
     dst_name = _slot_file(root, candidates, dst)
     if src_name is None:
         raise ValueError(f'slot {src} is empty')
+    with refresh_slot_previews(root, candidates(src), candidates(dst)):
+        return _rename_slots(root, candidates, src, dst, src_name, dst_name)
+
+
+def _rename_slots(root, candidates, src, dst, src_name, dst_name):
     tmp = root / f'WLMV{src:02d}{dst:02d}.TMP'
     src_path, dst_path = root / candidates(src)[0], root / candidates(dst)[0]
     if dst_name is None:
@@ -1248,7 +1277,7 @@ def kit_outputs(folder, patch_only=False, loader_only=False, mods=(), fat32_comp
 
 def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, build_tag=None,
               ready_banner=True, banner_debug=False, loader_only=False, rebuild_resident=False,
-              ptp_xfer=False, overwrite=False, core_api=False, mods=(), fat32_compat=None):
+              ptp_xfer=False, overwrite=False, core_api=False, mods=(), fat32_compat=None, color_five_dir=None):
     """Write FOLDER/EG209020.BIN + .json + Z30/WL-LOADER.JSON (resident loader EG) and FOLDER/Z30/WL.PATCH.
 
     With patch_only only WL.PATCH is written, built for the resident EG already in
@@ -1314,6 +1343,16 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         blob = pack(patch)
         if mods:
             mod_set.check(mods, card_report['features'].get('core_api'), patch.edits)
+    previews = {}
+    if color_five_dir is not None:
+        if loader_only or 'color_five_ui' not in card_report['features']:
+            raise ValueError('--color-five-dir requires color-five-ui')
+        from .host.color_previews import sidecars
+        previews = {patch_path.parent / rel: data for rel, data in sidecars(Path(color_five_dir))}
+        if not previews:
+            raise ValueError('No five-tile recipes in --color-five-dir')
+        if not overwrite and any(path.exists() for path in previews):
+            raise ValueError('Refusing to overwrite existing preview images')
     restore = _restore_check(stock, resident, None if loader_only else patch, mods, resident_from == 'built')
     folder.mkdir(parents=True, exist_ok=True)
     written = []
@@ -1336,6 +1375,11 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
         loader_info_path.write_text(json.dumps(loader_info_payload(resident, tag), indent=2, ensure_ascii=False) + '\n',
                                     encoding='utf-8', newline='\n')
         written += [eg, meta, loader_info_path]
+    for path, data in previews.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open(bin_mode) as f:
+            f.write(data)
+        written.append(path)
     if blob is not None:
         patch_path.parent.mkdir(parents=True, exist_ok=True)
         with patch_path.open(bin_mode) as f:

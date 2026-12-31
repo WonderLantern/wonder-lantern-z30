@@ -34,6 +34,16 @@ def register(plan, images):
     return first
 
 
+def register_slots(plan, default, count):
+    """Allocate mutable image entries sharing a single fallback until the boot scan fills them."""
+    if hasattr(plan, 'image_slot_cell'):
+        raise ValueError('Only one contiguous image slot range is supported')
+    first = register(plan, [(default, PALETTE)] * count)
+    plan.unclamped_image_range = first, count
+    plan.image_slot_cell = plan.alloc(bytes(4))
+    return first, plan.image_slot_cell
+
+
 def defer(plan, images, done):
     """Register images after every register() call (the menu tab icon must stay first);
     done(first_id) runs in install(), before the table is written."""
@@ -50,19 +60,37 @@ def install(plan):
     last = im.read(IMAGE_TABLE + (FIRST_IMAGE - 1) * 20, 20)
     if im.read(struct.unpack_from('<I', last, 16)[0], 8) != PNG_SIGNATURE:
         raise ValueError('Unexpected stock image table')
-    entries = b''.join(kind + struct.pack('<I8xI', len(data), plan.alloc(data)) for data, kind in images)
-    table = plan.alloc(entries)
+    def entries(items):
+        return b''.join(kind + struct.pack('<I8xI', len(data), plan.alloc(data)) for data, kind in items)
+
+    if hasattr(plan, 'image_slot_cell'):
+        first, count = plan.unclamped_image_range
+        i = first - FIRST_IMAGE
+        table = plan.alloc(entries(images[:i]) + entries(images[i:i+1]) * count + entries(images[i+count:]))
+        plan.put(plan.image_slot_cell, struct.pack('<I', table + 20 * i))
+    else:
+        table = plan.alloc(entries(images))
     # A feature may remap IDs first (plan.image_remap: r0 = ID in, ID out; r1-r3 free).
     remap_fn = getattr(plan, 'image_remap', None)
     stub_size = 112 if remap_fn else 96   # builds without a remap keep their layout
+    bypass = ''
+    bounds = getattr(plan, 'unclamped_image_range', None)
+    if bounds:
+        first, count = bounds
+        if first < FIRST_IMAGE or count <= 0 or first + count > FIRST_IMAGE + len(images):
+            raise ValueError('Invalid extended image range')
+        bypass = f'''ldr r1,[r5]; movw r3,#{first}; subs r0,r1,r3; cmp r0,#{count};
+                     blo clamped; mov r0,r5;'''
+        stub_size += 32
+    limit = f'cmp r0,#{len(images)}' if len(images) <= 255 else f'movw r3,#{len(images)}; cmp r0,r3'
     stub = plan.alloc(bytes(stub_size))
     remap = f'mov r0,r1; ldr.w r12,={remap_fn | 1}; blx r12; mov r1,r0;' if remap_fn else ''
     plan.put(stub, assemble(f'''
-        push {{r4,r5,r6,lr}}; mov r4,r1; mov r5,r0; movs r1,#0;
+        push {{r4,r5,r6,lr}}; mov r4,r1; mov r5,r0; {bypass} movs r1,#0;
         ldr.w r12,={IMAGE_CLAMP | 1}; blx r12;
-        ldr r1,[r5]; {remap}
+        clamped: ldr r1,[r5]; {remap}
         ldr r2,={RESOURCES}; ldr r2,[r2,#0x28];
-        movw r3,#{FIRST_IMAGE}; subs r0,r1,r3; blo lookup; cmp r0,#{len(images)}; bhs lookup;
+        movw r3,#{FIRST_IMAGE}; subs r0,r1,r3; blo lookup; {limit}; bhs lookup;
         mov r1,r0; ldr r2,={table};
         lookup: add.w r1,r1,r1,lsl #2; add.w r2,r2,r1,lsl #2;
         ldrb r1,[r2]; strb r1,[r4]; ldrb r1,[r2,#1]; strb r1,[r4,#1];

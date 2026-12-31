@@ -30,6 +30,7 @@ timing = ["comtypes>=1.4; sys_platform == 'win32'"]
 where = ["src"]
 
 [tool.setuptools.package-data]
+"z30_extensions.host" = ["color_preview_flower.rgb"]
 "z30_extensions" = ["builtin_luts.zip"]
 "wl_builder" = ["page.html", "samples/*.jpg", "samples/manifest.json"]
 "z30_extensions.host.cloud_np3" = ["assets/*.nksc", "assets/*.npz", "presets/*.np3"]

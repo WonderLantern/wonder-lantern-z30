@@ -104,6 +104,18 @@ class MoveSlotFileTests(unittest.TestCase):
         self.assertEqual((self.read('LUT03.YF4'), self.read('LUT05.YF4')), (b'B', b'A'))
         self.assertEqual(self.names(), ['LUT03.YF4', 'LUT05.YF4'])
 
+    def test_recovered_swap_refreshes_both_previews_before_an_unrelated_move(self):
+        from z30_extensions.host import color_previews
+
+        put(self.root, 'WLMV0305.TMP', b'A')
+        put(self.root, 'LUT03.YF4', b'B')
+        put(self.root, 'LUT03.PNG', b'A')
+        put(self.root, 'LUT05.PNG', b'B')
+        put(self.root, 'LUT08.YF4', b'C')
+        with patch.object(color_previews, 'render', side_effect=lambda path: path.read_bytes()):
+            card.move_slot_file(self.root, card.lut_candidates, 8, 9)
+        self.assertEqual((self.read('LUT03.PNG'), self.read('LUT05.PNG'), self.read('LUT09.PNG')), (b'B', b'A', b'C'))
+
     def test_recovers_the_move_an_earlier_crash_left_behind(self):
         # 第 ② 步之前中断：槽 3 空、临时名下是 A → 撤销
         put(self.root, 'WLMV0305.TMP', b'A')

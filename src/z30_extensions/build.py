@@ -11,14 +11,14 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory', 'color-five-ui')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
-                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
+                 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'color-five-ui', 'film-grain', 'date-stamp', 'portrait-ui',
                  'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
 # Opt-in builds, not part of full.
-EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'face-v2', 'bird-v1')
+EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'face-v2', 'bird-v1', 'color-five-ui')
 # Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
 CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p')
 # Replaced in full by custom-disp (still available as standalone opt-in presets).
@@ -53,6 +53,8 @@ def resolve_presets(preset='full'):
             features.add('gyro-evr')
         else:
             features.add(name)
+    if 'color-five-ui' in features:
+        features.add('photo-lut')
     # A fixed NEF preset chosen with full replaces the menu that full brings.
     if 'nef-menu' not in selected and any(name in features for name in NEF_FIXED_FEATURES):
         features.discard('nef-menu')
@@ -79,6 +81,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     # module_host is a research option only: the SD module host is no longer a
     # patcher preset; its tools still build it as a page of the menu framework.
     selected, features = resolve_presets(preset)
+    imenu = 'imenu-page2' in features or 'color-five-ui' in features
+    if 'color-five-ui' in features and not card:
+        raise ValueError('color-five-ui requires --card')
     research = precapture_jpeg or live_photo or cmos_window or oversampled_1080p
     if research or not (card and menu_tab and ready_banner):
         # The research builds bring one of these themselves, with its trace.
@@ -241,7 +246,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.menu.framework import add
         add(plan, sound='shutter-sound' in features, menu_tab=menu_tab, modules=module_host,
             mods=bool(card and core_api), bitrate='bitrate-slowmo-uncap' in features,
-            zebra='photo-zebra' in features, fnkey=any(k in features for k in ('photo-zebra', 'photo-lut', 'starlight')), imenu='imenu-page2' in features, stamp='date-stamp' in features, portrait='portrait-ui' in features,
+            zebra='photo-zebra' in features, fnkey=any(k in features for k in ('photo-zebra', 'photo-lut', 'starlight')), imenu=imenu, stamp='date-stamp' in features, portrait='portrait-ui' in features,
             grain='film-grain' in features, plut='photo-lut' in features,
             soft='soft-focus' in features, skin='skin-soften' in features,
             nef='nef-menu' in features,
@@ -304,10 +309,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if 'photo-zebra' in features:
         from .features.photo.zebra import add
         add(plan)
-    if 'imenu-page2' in features:
+    if imenu:
         # After the framework: its state block holds the page flag and the page-2 items.
         from .features.photo.imenu_page2 import add
-        add(plan)
+        add(plan, color_five_ui='color-five-ui' in features, page2='imenu-page2' in features)
     if 'wifi-5ghz' in features:
         from .features.connect.wifi_5ghz import add
         add(plan)
@@ -328,6 +333,9 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # Cards: the live-view icon of the engine in use (Cloud Color / Photo LUT).
         from .features.photo.color_badge import add as add_color_badge
         add_color_badge(plan)
+        if 'color-five-ui' in features:
+            from .features.photo.color_five_ui import add as add_color_five_ui
+            add_color_five_ui(plan)
         if shot_timing:
             from .features.photo import shot_timing as timing
             timing.add(plan)

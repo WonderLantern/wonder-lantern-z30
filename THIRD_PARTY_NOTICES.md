@@ -86,6 +86,10 @@ Copyright (c) 2026 shisongsong
 | `golden-brown.np3` | Golden Brown | Siinapse |
 | `faded-blue.np3` | Faded Blue Film | Kimura Hinami |
 
+## 五图预览底图
+
+`src/z30_extensions/host/color_preview_flower.rgb` 由 [vultilion 的花朵照片](https://www.flickr.com/photos/vultilion/6056698931/) 居中裁切并缩放为 102×76 RGB，按 [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) 使用。
+
 ## 效果预览示例照片
 
 构建器的效果预览附带四张照片（清单见 `src/wl_builder/samples/manifest.json`，数字命名即展示顺序，第一张为默认照片）。程序运行时会套用所选 LUT 显示：

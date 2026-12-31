@@ -489,6 +489,52 @@ class PageTest(unittest.TestCase):
             self.assertEqual(self.overrides(fx), [0] * 12, hex(bad))
             self.assertEqual(self.codes(fx), PAGE2_DEFAULTS)
 
+    def test_partial_build_preserves_hidden_extensions_across_edit(self):
+        """Switching full -> partial build -> editing one slot in f1 -> full preserves hidden extension slots."""
+        from verify_sound_settings import Fixture
+
+        partial_img, partial_rep = build(self.stock, ['shutter-sound', 'imenu-page2', 'photo-lut'], menu_tab=True)
+        p_feat = partial_rep['features']['imenu_page2']
+        p_off = partial_rep['features']['imenu_page2_state']['state_offset']
+        p_fn = {k: int(v, 16) & ~1 for k, v in p_feat['functions'].items()}
+        self.assertEqual(partial_rep['features']['imenu_page2_state']['items'], ['plut', 'np3'])
+
+        full_wim1 = [0x52, 0, 0x50, 0x51, 0x54, 0x55, 0, 0, 0, 0, 0, 0]
+        full_wim2 = list(PAGE2_DEFAULTS)
+        full_wim2[0], full_wim2[1] = 0x50, 0x52
+        files = {CFG_CAMERA_PATH: pack_config({
+            ip.MAGIC1: (*struct.unpack('<3I', bytes(full_wim1)), 0),
+            ip.MAGIC: (*struct.unpack('<3I', bytes(full_wim2)), 0),
+        })}
+        props = {ip.FIRST_KEY + i: STOCK_DEFAULTS[i] for i in range(12)}
+
+        pfx = Fixture(self.stock, partial_img, partial_rep, files, properties=props, initialize=True)
+        p_state = pfx.state + p_off
+        # Restore preserves all known extension codes in memory rather than discarding WIM1/WIM2.
+        self.assertEqual(list(pfx.u.mem_read(p_state + ip.OVERRIDES, 12)), full_wim1)
+        self.assertEqual(list(pfx.u.mem_read(p_state + ip.CODES, 12)), full_wim2)
+        # Page 1: enabled plut (0x52) stays active; hidden codes (0x50/51/54/55) fall back per slot to stock.
+        got_p1 = [pfx.call(p_fn['imenu_get'], (ip.FIRST_KEY + i,)) for i in range(12)]
+        self.assertEqual(got_p1[0], 0x52)
+        for slot in (1, 2, 3, 4, 5):
+            self.assertEqual(got_p1[slot], STOCK_DEFAULTS[slot], f'page1 slot {slot}')
+        # Page 2: hidden aspect (0x50) falls back to PAGE2_DEFAULTS[0]; enabled plut (0x52) stays active.
+        pfx.u.mem_write(p_state + ip.PAGE, struct.pack('<I', 1))
+        self.assertEqual(pfx.call(p_fn['imenu_get'], (ip.FIRST_KEY + 0,)), PAGE2_DEFAULTS[0])
+        self.assertEqual(pfx.call(p_fn['imenu_get'], (ip.FIRST_KEY + 1,)), 0x52)
+
+        # Edit slot 1 on page 1 to Cloud Color (0x56) in the partial build.
+        pfx.u.mem_write(p_state + ip.PAGE, struct.pack('<I', 0))
+        pfx.u.mem_write(ip.F1_CELL, struct.pack('<h', 1))
+        self.assertEqual(pfx.call(p_fn['imenu_choose_ext'], (0, 0x56)), 1)
+        expected_after = [0x52, 0x56, 0x50, 0x51, 0x54, 0x55, 0, 0, 0, 0, 0, 0]
+        self.assertEqual(list(pfx.u.mem_read(p_state + ip.OVERRIDES, 12)), expected_after)
+
+        # Returning to full restores every hidden extension slot plus the newly edited slot 1.
+        fx_full = self.fixture(dict(files), props)
+        self.assertEqual(self.overrides(fx_full), expected_after)
+        self.assertEqual(self.codes(fx_full), full_wim2)
+
     def test_page1_lends(self):
         fx = self.fixture({}, {})
         overrides = [0] * 12

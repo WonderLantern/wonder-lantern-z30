@@ -318,7 +318,7 @@ BADGE_TIME = BADGE_PAGE + 4                   # 424: MS_CLOCK of last badge draw
 STATE_BYTES = BADGE_TIME + 4                  # 428 bytes
 SUCCESS = 0x04370080
 STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
-SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
+SIZES = dict(imenu_get=224, imenu_build=160, imenu_lookup=64, imenu_labels=512,
              imenu_choose_ext=128, imenu_ok=512, imenu_ok_stock=32, imenu_setting_get=768, imenu_setting_set=1152,
              imenu_lend=1024, imenu_draw=256, imenu_repoint=64, imenu_cell_step=64,
              imenu_f1_icons=64, imenu_f1_title=256, imenu_f1_mark=64,
@@ -429,8 +429,10 @@ def prepare_state(plan, f, offset, items=()):
     s = {name: plan.alloc(bytes(size)) for name, size in STATE_SIZES.items()}
     path = plan.alloc(b'A:\\WL-IMENU.CFG\0')
     defaults = plan.alloc(bytes(page2_defaults(im)))
-    allowed = plan.alloc(bitmap(allowed_codes() + [item['code'] for item in items]))
-    allowed1 = plan.alloc(bitmap([item['code'] for item in items]))
+    # Accept all known extension codes in WIM2/WIM1 so switching between full and partial builds
+    # preserves hidden slots; imenu_get falls back per slot for codes not enabled in this build.
+    allowed = plan.alloc(bitmap(allowed_codes() + [item['code'] for item in EXTENSIONS]))
+    allowed1 = plan.alloc(bitmap([item['code'] for item in EXTENSIONS]))
     init_file = f'''mov r0,sp;movs r1,#48;{n(0x10199c40)}
         mvn r0,#0;str r0,[sp,#8];mov r0,sp;{c('r1',path)}{n(0x1033829e)}'''
     codes = {}
@@ -444,7 +446,7 @@ def prepare_state(plan, f, offset, items=()):
             {c('r0',magic)}mov r1,sp;{n(f['cfg_write'])}b done;
             fail:movs r0,#0;done:add sp,#24;pop {{r4,pc}};'''
     # Page 2 (WIM2, or the legacy WL-IMENU.CFG), then page 1's extension items (WIM1): each byte 0
-    # or an extension item of this build, else page 1 has none.
+    # or a known extension code, else page 1 has none.
     codes['imenu_restore'] = f'''push {{r4-r6,lr}};sub sp,#80;{n(s['imenu_state'])}mov r4,r0;cmp r4,#0;beq out;
         movs r0,#0;str r0,[r4,#{OVERRIDES}];str r0,[r4,#{OVERRIDES + 4}];str r0,[r4,#{OVERRIDES + 8}];
         movs r0,#0;str r0,[r4,#{PAGE}];{c('r1',defaults)}ldm r1,{{r0,r2,r3}};
@@ -483,7 +485,7 @@ def prepare_state(plan, f, offset, items=()):
                 restore=(s['imenu_restore'],), functions=s)
 
 
-def add(plan):
+def add(plan, *, color_five_ui=False, page2=True):
     """After the menu framework (state block, WL-IMENU.CFG)."""
     im = plan.image
     check_stock(im)
@@ -633,11 +635,18 @@ def add(plan):
     )
     codes = {}
     # imenu_get(key): GET, except a slot key: page 2's item while page 2 is shown, on page 1 the
-    # cell's extension item when it has one.
+    # cell's extension item when it is enabled in this build (disabled known codes fall back per slot).
+    enabled = plan.alloc(bitmap([item['code'] for item in items]))
+    p2_defaults = plan.alloc(bytes(page2_defaults(im)))
     codes['imenu_get'] = f'''push {{r4-r6,lr}};mov r4,r0;movw r1,#{FIRST_KEY};subs r5,r4,r1;cmp r5,#{SLOTS - 1};bhi stock;
         {fn('imenu_state')}cmp r0,#0;beq stock;ldr r1,[r0,#{PAGE}];cmp r1,#1;bne page1;
-        adds r0,#{CODES};ldrb r0,[r0,r5];pop {{r4-r6,pc}};
-        page1:adds r0,#{OVERRIDES};ldrb r0,[r0,r5];cmp r0,#0;beq stock;pop {{r4-r6,pc}};
+        adds r0,#{CODES};ldrb r0,[r0,r5];cmp r0,#{FIRST_EXTENSION};blo ret_p2;
+        lsrs r1,r0,#5;{c('r2',enabled)}ldr r1,[r2,r1,lsl #2];and r2,r0,#31;lsrs r1,r1,r2;lsls r1,r1,#31;bne ret_p2;
+        {c('r1',p2_defaults)}ldrb r0,[r1,r5];
+        ret_p2:pop {{r4-r6,pc}};
+        page1:adds r0,#{OVERRIDES};ldrb r0,[r0,r5];cmp r0,#0;beq stock;
+        lsrs r1,r0,#5;{c('r2',enabled)}ldr r1,[r2,r1,lsl #2];and r2,r0,#31;lsrs r1,r1,r2;lsls r1,r1,#31;beq stock;
+        pop {{r4-r6,pc}};
         stock:mov r0,r4;{n(GET)}pop {{r4-r6,pc}};'''
     # The live i-menu builder: our items resolve to their dynamically assigned free carrier code.
     codes['imenu_build'] = f'''{restore_descriptor}ldr r0,[r4,#8];ldr.w r0,[r0,r5,lsl #2];{fn('imenu_get')}
@@ -842,11 +851,17 @@ def add(plan):
         + (f"b no_strip;open_strip:{n(ensure)}{c('r1',IMENU)}movs r0,#0;str r0,[r1,#0x3c];"
            f"movs r0,#2;{n(STRIP_ENTER)}movs r0,#0;pop.w {{r1-r9,pc}};no_strip:" if stripped else '')
     )
+    five_case = ''
+    if color_five_ui:
+        from .color_five_ui import STOCK_OK_EVENT
+        ok_five_cell = plan.alloc(bytes(4))
+        five_case = (f"{c('r0', ok_five_cell)}ldr r1,[r0];cbz r1,chk_strip;"
+                     f"mov r0,r4;blx r1;cbz r0,chk_strip;ldr.w pc,={STOCK_OK_EVENT};chk_strip:")
     codes['imenu_cell_step'] = 'movs r0,#0;bx lr;'
     codes['imenu_ok'] = f'''movs r7,#0;mov sb,r0;str r7,[sp];
         {c('r0',IMENU)}ldrb r0,[r0,#1];cmp r0,#0;bne stock_ok;
         cmp r5,#{SLOTS - 1};bhi stock_ok;movw r0,#{FIRST_KEY};add r0,r5;{fn('imenu_get')}mov r4,r0;
-        {strip_ok_case}
+        {five_case}{strip_ok_case}
         stock_ok:{n(OK_NEXT_CALL)}{back(OK_HOOK[0] + len(OK_HOOK[1]))}'''
     # The stock setting read / write, with our virtual keys answered from the features' state.
     # imenu_setting_get enters at SETTING_GET_HOOK (0x10219F3A), where push {r4,lr} already ran.
@@ -948,7 +963,7 @@ def add(plan):
                 redraw:{refresh}movs r0,#0;pop {{r4-r6,pc}};
                 close:mvn r0,#0;{core(ENTRY_PICKER)}
                 stock:pop {{r4-r6,lr}};{back(f[name + '_stock'])}'''
-    overlay = getattr(plan, 'overlay_available', False)
+    overlay = page2 and getattr(plan, 'overlay_available', False)
     if overlay:
         # The page badge, from the overlay draw hook (after every stock image draw) and cleared
         # on any stock CLEAR too: shown only while the photo i-menu grid is active (view 3,
@@ -1583,11 +1598,13 @@ def add(plan):
 
     for name, (site, stock) in (('imenu_build', BUILD), *F1_READS.items()):
         plan.edit(site, jump(site, f[name], len(stock)), f'i menu page 2: {name}', stock)
-    for name, (site, stock) in (('imenu_up', UP), ('imenu_down', DOWN_HOOK), ('imenu_ok', OK_HOOK),
+    # Page-one extension items need the OK and strip hooks, but not the four page switches.
+    flips = (('imenu_up', UP), ('imenu_down', DOWN_HOOK), ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN))
+    for name, (site, stock) in (*(flips if page2 else ()), ('imenu_ok', OK_HOOK),
                                 ('imenu_setting_get', SETTING_GET_HOOK), ('imenu_setting_set', SETTING_SET),
                                 ('imenu_draw', DRAW), ('imenu_strip_dispatch', STRIP_DISPATCH),
                                 ('imenu_strip_move', STRIP_MOVE), ('imenu_strip_exit', STRIP_EXIT),
-                                ('imenu_f1_up', F1_UP), ('imenu_f1_down', F1_DOWN), ('imenu_avail', AVAIL),
+                                ('imenu_avail', AVAIL),
                                 *((('imenu_badge_clear', CLEAR_SITE),) if overlay else ())):
         plan.edit(site, jump(site, f[name], len(stock)), f'i menu page 2: {name}', stock)
     plan.features['imenu_page2'] = dict(
@@ -1606,9 +1623,11 @@ def add(plan):
                  for b in borrows},
         list_tables=dict(ascii=hex(ascii_table), unicode=hex(unicode_table)),
         functions={k: hex(v | 1) for k, v in f.items()},
-        flip='up on the top row / down on the bottom row of the photo i menu and the f1 grid',
+        flip='up on the top row / down on the bottom row of the photo i menu and the f1 grid' if page2 else None,
         page1_items='extension items on page 1 too (WIM1), the stock setting keeps its item',
         always_available=hex(AVAIL[0]), lut_picker=False,
         double_row_strips=['grain', 'soft', 'plut', 'stamp'],
         badge=(dict(box=[BADGE_X, BADGE_Y, BADGE_W, BADGE_H], text=['1/2', '2/2']) if overlay else None),
         stock_setting_written=False, camera_verified=False)
+    if color_five_ui:
+        plan.features['imenu_page2']['ok_five_cell'] = hex(ok_five_cell)

@@ -64,9 +64,9 @@ Design, log codes and camera records: [SD card loading](card-loader.md) (Chinese
 
 ² Only in card files with the eighth menu tab and the ready banner: use the GUI, or `tools/build_card.py --menu-tab` on the command line. `full` from `patch.py --card` or as a flashed image leaves these four out. Pre-capture and Live Photo both start on a half press and need the same photo memory, so only one can be on: turning one on turns the other off.
 
-### Optional presets (not in `full`)
+### Optional presets (excluded from CLI `full`)
 
-The presets below are not included in `full` and can be selected individually or combined as needed:
+The presets below are not included in CLI `full` and can be selected individually or combined as needed:
 
 | Preset | What it does | Notes |
 | --- | --- | --- |
@@ -79,6 +79,7 @@ The presets below are not included in `full` and can be selected individually or
 | `af-priority` | Experimental: raises CONTAF / AF_AREA task priorities for AF-C (full-flash builds only) | — |
 | `subject-shield` | Experimental: with a person or animal detected in auto-area AF, focus stays on the subject when something covers part of it; OFF by default | [Doc (Chinese)](subject-shield.md), not tested on a camera |
 | `track-recover` | Experimental: in touch tracking and Enhanced AF-C, the box stays put while the subject is covered; OFF by default | [Doc (Chinese)](track-recover.md), the menu item is not tested on a camera |
+| `color-five-ui` | Card patch only. Press OK in the photo i menu to browse 16 slots per engine, five previews per page, with four Photo LUT strengths. GUI builds with Photo LUT or `full` include it automatically. Imports add matching PNGs. Photo LUT alone keeps one page. CLI opt-in | [Usage and tests](color-five-ui.md) |
 
 > Note: the former standalone `imu-embedding` preset has been integrated into `gyro-evr` as a menu toggle and is kept as a legacy alias for `gyro-evr`. See [Gyroflow metadata](imu-embedding.md).
 

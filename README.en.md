@@ -34,6 +34,12 @@ You flash the loader firmware **once**. After that, every feature lives in `Z30/
 
 What each feature does, its limits, where it is in the menus and how far it is verified: **[Features and usage](docs/features.en.md)**.
 
+### [Five-tile previews for Cloud Color and Photo LUT](docs/color-five-ui.md)
+
+- **Choose a look.** Add Cloud Color or Photo LUT in f1 (Customize i menu). In the photo i menu, press OK on that item to compare up to five flower previews at a time. Move left or right, press OK to save or i to cancel. Turning a dial directly on the grid still opens the original strip.
+- **Adjust strength.** With a Photo LUT active, use the sub-command dial or up/down to select 100%, 75%, 50% or 25%. The title shows the strength. The thumbnails stay fixed.
+- **Change recipes.** GUI card patch builds with Photo LUT or `full` include the picker and fill in missing previews for compatible recipes. Later imports write a matching PNG alongside each recipe. Reinsert the card and restart the camera without rebuilding `WL.PATCH`. Photo LUT alone keeps the single-page menu. CLI builds require an explicit `--preset color-five-ui`.
+
 ## Quick start
 
 ### Stock firmware
