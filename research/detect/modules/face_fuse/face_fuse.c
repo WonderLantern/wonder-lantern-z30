@@ -28,6 +28,7 @@
 #include "../qnn/qnn.h"
 
 #define POOL_ALLOC ((void *(*)(uint32_t size, uint32_t flags))0x10211F4Du)
+#define POOL_FREE ((uint32_t (*)(void *))0x10211F5Fu)
 #define SLEEP_MS ((uint32_t (*)(uint32_t ms))0x1021994Bu)
 #define TASK_BUILD ((uint32_t (*)(uint32_t *task, uint32_t entry, uint32_t *config))0x10219877u)
 #define TASK_START ((uint32_t (*)(uint32_t *task))0x10199CD7u)
@@ -180,10 +181,12 @@ struct fuse {
 #endif
     uint16_t kept[MERGED];               /* into spot[] */
     uint16_t start[257], order[CELLS_V2]; /* the task's */
-    uint32_t task[32], config[8];
 };
 
 static struct fuse *F;
+static void *allocation;
+/* The RTOS may retain its control block even if starting the task fails. */
+static uint32_t task[32], config[8], attempted;
 
 static uint32_t word(uint32_t a) { return *(const volatile uint32_t *)a; }
 static int32_t larger(int32_t a, int32_t b) { return a > b ? a : b; }
@@ -552,9 +555,13 @@ void fuse_get_shared(uint8_t **arena_out, uint32_t *arena_bytes,
 }
 #endif
 
-uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fusion, const void *chooser,
-                    const void *eye, void *shots)
+#ifndef BIRD_BUILTIN
+static
+#endif
+uint32_t fuse_prepare(volatile uint32_t *words, const void *model, const void *fusion, const void *chooser,
+                      const void *eye, void *shots)
 {
+    if (F || attempted) return 0;
     const struct qnn_model *m = model;
     const struct fusion *f = fusion;
 #ifdef BIRD_BUILTIN
@@ -599,6 +606,7 @@ uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fus
         words[F_STATE] = 0xE1;
         return 0;
     }
+    allocation = p;
     p = (uint8_t *)(((uintptr_t)p + 63u) & ~63u);
     for (uint32_t i = 0; i < head / 4u; i++) ((volatile uint32_t *)p)[i] = 0;
     F = (struct fuse *)p;
@@ -629,18 +637,45 @@ uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fus
 #ifdef FUSE_ADD
     words[F_MODE] = F_ADD;               /* on from power-on */
 #endif
-    F->config[0] = CORE;
-    F->config[1] = PRIORITY;
-    F->config[2] = STACK;
-    F->config[4] = 0x46464C57u;          /* "WLFFUSE" */
-    F->config[5] = 0x00455355u;
-    barrier();
-    uint32_t rc = TASK_BUILD(F->task, (uint32_t)fuse_task | 1u, F->config);
-    if (rc || (int32_t)F->task[0] <= 0) words[F_STATE] = 0xE2;
-    else if (TASK_START(F->task)) words[F_STATE] = 0xE3;
-    else words[F_STATE] = 1;
-    return words[F_STATE] == 1u;
+    return 1;
 }
+
+/* Only before TASK_START succeeds. The aligned F is not the pool handle. */
+void fuse_cancel(void)
+{
+    F = 0;
+    POOL_FREE(allocation);
+    allocation = 0;
+}
+
+uint32_t fuse_launch(void)
+{
+    volatile uint32_t *words = F->w;
+    attempted = 1;
+    config[0] = CORE;
+    config[1] = PRIORITY;
+    config[2] = STACK;
+    config[4] = 0x46464C57u;          /* "WLFFUSE" */
+    config[5] = 0x00455355u;
+    barrier();
+    uint32_t rc = TASK_BUILD(task, (uint32_t)fuse_task | 1u, config);
+    if (rc || (int32_t)task[0] <= 0) words[F_STATE] = 0xE2;
+    else if (TASK_START(task)) words[F_STATE] = 0xE3;
+    else {
+        words[F_STATE] = 1;
+        return 1;
+    }
+    fuse_cancel();
+    return 0;
+}
+
+#ifndef BIRD_BUILTIN
+uint32_t fuse_start(volatile uint32_t *words, const void *model, const void *fusion, const void *chooser,
+                    const void *eye, void *shots)
+{
+    return fuse_prepare(words, model, fusion, chooser, eye, shots) && fuse_launch();
+}
+#endif
 
 /* --- the stock detection's side --- */
 

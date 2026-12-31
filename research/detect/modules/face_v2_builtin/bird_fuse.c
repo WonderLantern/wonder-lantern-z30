@@ -18,6 +18,7 @@
 #endif
 
 #define POOL_ALLOC ((void *(*)(uint32_t size, uint32_t flags))0x10211F4Du)
+#define POOL_FREE ((uint32_t (*)(void *))0x10211F5Fu)
 
 #define STRIDE 384u
 #define ROWS_IN 256u
@@ -279,6 +280,15 @@ struct bird_state {
 };
 
 static struct bird_state *B;
+static void *allocation;
+
+/* Only called if the shared worker could not be started. */
+void bird_cancel(void)
+{
+    B = 0;
+    POOL_FREE(allocation);
+    allocation = 0;
+}
 
 static int32_t b_max(int32_t a, int32_t b) { return a > b ? a : b; }
 static int32_t b_min(int32_t a, int32_t b) { return a < b ? a : b; }
@@ -951,6 +961,7 @@ uint32_t bird_init(const void *bird_model, const void *bird_eye_model,
     uint32_t sz = (sizeof(struct bird_state) + 63u) & ~63u;
     uint8_t *p = POOL_ALLOC(sz + 64u, 0);
     if (!p) return 0;
+    allocation = p;
     p = (uint8_t *)(((uintptr_t)p + 63u) & ~63u);
     for (uint32_t i = 0; i < sz / 4u; i++) ((volatile uint32_t *)p)[i] = 0;
     B = (struct bird_state *)p;

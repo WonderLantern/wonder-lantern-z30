@@ -135,12 +135,12 @@ __attribute__((section(".text.entry"), used))
 uint32_t face_v2_start(const struct face_v2_cfg *cfg)
 {
     if (g_started || !cfg || !cfg->cell || *cfg->cell) return 0;
-    if (!cfg->face_model && !cfg->bird_model) return 0;
+    if (!cfg->face_model && (!cfg->bird_model || !cfg->bird_eye)) return 0;
     for (uint32_t i = 0; i < 64u; i++) g_words[i] = 0;
     g_face_choice = cfg->face_choice;
     g_bird_choice = cfg->bird_choice;
-    uint32_t ok = fuse_start(g_words + FUSE_WORDS, cfg->face_model, cfg->face_fusion,
-                             cfg->face_chooser, cfg->face_eye, 0);
+    uint32_t ok = fuse_prepare(g_words + FUSE_WORDS, cfg->face_model, cfg->face_fusion,
+                               cfg->face_chooser, cfg->face_eye, 0);
     if (!ok) return 0;
     g_face_ready = (cfg->face_model != 0);
     g_words[FUSE_WORDS + F_MODE] = F_OFF;
@@ -158,8 +158,16 @@ uint32_t face_v2_start(const struct face_v2_cfg *cfg)
             g_bird_ready = 1u;
             fuse_set_extra(bird_step_tramp);
         } else if (!g_face_ready) {
+            fuse_cancel();
+            g_face_busy = 0;
             return 0;
         }
+    }
+    if (!fuse_launch()) {
+        if (g_bird_ready) bird_cancel();
+        g_face_busy = 0;
+        g_bird_ready = g_face_ready = 0;
+        return 0;
     }
     g_started = 1u;
     barrier();

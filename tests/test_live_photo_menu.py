@@ -54,13 +54,14 @@ class LivePhotoMenuTests(unittest.TestCase):
             image[edit.offset:edit.offset + len(edit.replacement)] = edit.replacement
         cls.image = bytes(image)
 
-    def boot(self, files):
+    def boot(self, files, real=False):
         from verify_sound_settings import Fixture
         fx = Fixture(self.stock, self.image, self.report, files, initialize=False, properties={})
         u, controller = fx.u, self.features['live_photo']
         u.mem_map(TAIL, (len(self.plan.tail) + 0xFFFF) & ~0xFFFF)
         u.mem_write(TAIL, bytes(self.plan.tail))
         fx.selected, fx.slots, fx.status, fx.errors = [], {}, 0, 0
+        fx.result = 1
 
         def hook(address, action):
             address &= ~1
@@ -70,7 +71,7 @@ class LivePhotoMenuTests(unittest.TestCase):
             state, mode = u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)
             self.assertEqual(state, controller['state'])
             fx.selected.append(mode)
-            fx.ret(1)
+            fx.ret(fx.result)
 
         def text():
             pointer, slot = u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)
@@ -80,7 +81,8 @@ class LivePhotoMenuTests(unittest.TestCase):
         def error():
             fx.errors += 1
             fx.ret(0)
-        hook(controller['functions']['lp_select'], select)
+        if not real:
+            hook(controller['functions']['lp_select'], select)
         hook(controller['functions']['lp_status'], lambda: fx.ret(fx.status))
         hook(self.fn['text'], text)
         hook(self.fn['show_error'], error)
@@ -144,6 +146,43 @@ class LivePhotoMenuTests(unittest.TestCase):
                 self.tick(fresh)
                 self.tick(fresh)
                 self.assertEqual(fresh.selected, [mode])
+
+    def test_busy_retries_but_failed_task_does_not(self):
+        fx = self.boot({})
+        fx.result = 2
+        self.choose(fx, 1)
+        self.tick(fx)
+        fx.result = 0
+        self.tick(fx)
+        self.tick(fx)
+        self.assertEqual(fx.selected, [2, 2, 2])
+        fx.result = 1
+        self.choose(fx, 1)
+        self.tick(fx)
+        self.assertEqual(fx.selected, [2, 2, 2, 2])
+
+    def test_task_install_is_exclusive(self):
+        fx = self.boot({}, real=True)
+        controller = self.features['live_photo']
+        state = controller['state']
+        select = controller['functions']['lp_select'] & ~1
+        mode = state + 12 * 4 + 4  # configuration, magic
+        fx.u.mem_write(mode, struct.pack('<2I', 2, 1))
+        for request in (0, 2):
+            self.assertEqual(fx.call(select, (state, request)), 2)
+            self.assertEqual(fx.u.mem_read(mode, 8), struct.pack('<2I', 2, 1))
+        fx.u.mem_write(mode, bytes(8))
+        calls = []
+
+        def build(*_):
+            calls.append(1)
+            fx.ret(1)  # RTOS failure
+
+        fx.u.hook_add(UC_HOOK_CODE, build, begin=0x10219876, end=0x10219876)
+        for _ in range(2):
+            self.assertEqual(fx.call(select, (state, 2)), 0)
+        self.assertEqual(calls, [1])
+        self.assertEqual(fx.u.mem_read(mode, 8), struct.pack('<2I', 0, 3))
 
     def test_failed_save_is_reported_and_still_applied(self):
         fx = self.boot({})

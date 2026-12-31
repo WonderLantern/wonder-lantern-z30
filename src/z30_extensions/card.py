@@ -1274,6 +1274,9 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
     loader_info_path = folder / LOADER_INFO_PATH
     if patch_only and loader_only:
         raise ValueError('patch_only and loader_only exclude each other')
+    if not loader_only:
+        from .features.photo.face_v2 import check_presets
+        check_presets(presets)
     write_pat = False if loader_only else needs_fat32_pat(folder, fat32_compat)
     mods = [] if loader_only else [m if isinstance(m, mod_set.ModFile) else mod_set.load(m) for m in mods]
     core_api = bool(core_api or mods)

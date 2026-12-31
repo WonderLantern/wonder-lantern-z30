@@ -41,8 +41,15 @@ struct state {                      /* features/photo/af_jump_confirm_ui.py */
     u32 held, confirmed, returned, passed;
     u32 agree; s32 other;           /* while stock waits: how many agree, and where */
     u32 released, left;
+    u32 edge;                       /* SW0 can change twice between AF decisions */
 };
-_Static_assert(sizeof(struct state) == 76, "features/photo/af_jump_confirm_ui.py STATE_BYTES");
+_Static_assert(sizeof(struct state) == 80, "features/photo/af_jump_confirm_ui.py STATE_BYTES");
+
+static void reset_tracking(struct state *s)
+{
+    s->steady = s->waiting = s->agree = 0;
+    s->place = s->pending = s->other = 0;
+}
 
 static int ram(u32 a) { return !(a & 3u) && a >= 0x80000000u && a < 0xE0000000u; }
 static u32 apart(s32 a, s32 b) { return a > b ? (u32)a - (u32)b : (u32)b - (u32)a; }
@@ -56,13 +63,17 @@ void jump_confirm(u32 *same, struct state *s)
     s->verdict = 0;
     if ((s->mode != ON && s->mode != COMPARE) || BYTE(VIEW_KIND) || !WORD(HALF_PRESS) || BYTE(AF_MODE) != 2u
         || !ram(ctx) || !ram(sample) || !ram(speed) || WORD(speed) == 1u) {     /* 1: stock follows a movement */
-        s->steady = s->waiting = s->agree = 0;
+        reset_tracking(s);
         return;
     }
     s32 x = (s32)WORD(sample + 4u);
-    if (WORD(sample + 40u) > 1u || x == NONE) return;            /* no usable measurement */
-    if (TO_STEPS((const s32 *)(uintptr_t)(ctx + LENS_FACTORS), BAND_DEFOCUS, &unit)) return;
-    if (now - s->tick > GAP_MS) s->steady = s->waiting = s->agree = 0;
+    if (WORD(sample + 40u) > 1u || x == NONE ||
+        TO_STEPS((const s32 *)(uintptr_t)(ctx + LENS_FACTORS), BAND_DEFOCUS, &unit)) {
+        reset_tracking(s);
+        return;
+    }
+    if (__atomic_exchange_n(&s->edge, 0, __ATOMIC_ACQUIRE) || now - s->tick > GAP_MS)
+        reset_tracking(s);
     s->tick = now;
     u32 band = apart(unit, 0) / 256u;
     if (band < BAND_MIN) band = BAND_MIN;

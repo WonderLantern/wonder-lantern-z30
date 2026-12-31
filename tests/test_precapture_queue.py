@@ -341,6 +341,14 @@ class QueueTests(unittest.TestCase):
         if initial_tick:
             self.assertEqual(self.tick(10,0),BUSY)
 
+    def test_selection_during_install_is_busy_even_for_off(self):
+        self.controller(initial_tick=False)
+        self.put(Q + (34 + 5*4 + 7 + 8 + 7)*4, 1)  # installed
+        before = self.u.mem_read(Q, self.call('size'))
+        for mode in range(4):
+            self.assertEqual(self.call('select', mode, MEDIA_CELL, self.plan.features['jpeg_callback']), BUSY)
+            self.assertEqual(self.u.mem_read(Q, len(before)), before)
+
     def test_native_task_polls_half_press(self):
         self.controller(initial_tick=False)
         callback = self.plan.features['jpeg_callback']
@@ -1357,9 +1365,9 @@ class QueueTests(unittest.TestCase):
     def test_lost_lease_is_never_returned_to_pool(self):
         self.controller()
         self.assertEqual(self.press(),STARTED)
-        # Change the first lease's owner to simulate a recycled descriptor.
-        node = NODES+76*0x3c
-        self.assertEqual(self.get(node),POOL_BASE+76*UNIT)
+        # The last allocation is the first checked during rollback.
+        node = NODES+60*0x3c
+        self.assertEqual(self.get(node),POOL_BASE+60*UNIT)
         lease=self.get(node+8)
         self.put(lease,OBJ)
         self.assertEqual(self.tick(190,0),STOP)
@@ -1367,6 +1375,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.tick(200,0),OK)
         self.assertEqual(self.tick(210,0),IO_ERROR)
         self.assertNotIn((lease,16),self.returns)
+        self.assertEqual(len(set(self.returns)),4)
         self.assertEqual(self.tick(310,0),IO_ERROR)
         self.assertEqual(self.get(lease),OBJ)
 
