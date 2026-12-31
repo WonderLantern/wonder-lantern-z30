@@ -53,6 +53,19 @@ def code(f, paths, buf_offset, lock_offset=None):
     c = constant
     n = invoke
     call = lambda name: invoke(f[name])
+    # The file object uses bytes 0..47 and the byte count uses 48..51.
+    # Stage the dial snapshot under the same file lock, then publish it on success.
+    sync = finish = ''
+    if 'modelook_sync' in f:
+        sync = f"""
+            mov r0,r4;mov r1,r5;mov r2,r6;mov r3,r7;{call('modelook_sync')}
+            str r0,[sp,#52];str r1,[sp,#56];str r2,[sp,#60];
+        """
+        finish = """
+            ldr r1,[sp,#52];cbz r1,no_snapshot;cmp r0,#1;bne drop;
+            ldr r2,[sp,#56];ldr r3,[sp,#60];str r3,[r2];
+            drop:movs r2,#0;dmb ish;str r2,[r1];no_snapshot:
+        """
     if lock_offset is None:
         lock_offset = buf_offset + BUF_BYTES
     return {
@@ -131,7 +144,7 @@ def code(f, paths, buf_offset, lock_offset=None):
             {c('r0', paths['fallback'])} mov r1,r6; {call('cfg_load_file')}
             cmp r0,#0; bge loaded;
             {c('r0', MAGIC)} str r0,[r6]; movs r0,#0; str r0,[r6,#4];
-            loaded: mov r7,r0; add r8,r6,#{HEADER_BYTES}; mov r9,r7;
+            loaded: mov r7,r0; {sync} add r8,r6,#{HEADER_BYTES}; mov r9,r7;
             find: cmp r9,#0; beq append;
             ldr r0,[r8]; cmp r0,r4; beq write_rec;
             add r8,r8,#{RECORD_BYTES}; subs r9,r9,#1; bne find;
@@ -165,7 +178,7 @@ def code(f, paths, buf_offset, lock_offset=None):
             open_fail: ldr r0,[sp,#8]; cmp r0,#0; blt fail_inval; {n(FD_CLOSE)}
             fail_inval: movs r1,#0; str r1,[r10,#4];
             fail: movs r0,#0;
-            unlock: movs r1,#0; dmb ish; str r1,[r10];
+            unlock: {finish} movs r1,#0; dmb ish; str r1,[r10];
             out: add sp,#64; pop {{r4-r10,pc}};
             fail_unlocked: movs r0,#0; b out;
         ''',
