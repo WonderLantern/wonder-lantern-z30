@@ -113,6 +113,8 @@ class CameraTests(unittest.TestCase):
         self.arm = arm
         plan = self.plan()
         self.read_at = mf.add(plan)
+        self.burst, self.verify, self.reset = mf.add_precapture(plan, max_gap_ms=150)
+        self.standard, _, _ = mf.add_precapture(plan)
         self.state = plan.features['mf_rangefinder']['state']
         self.u = u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         for at, size in ((self.TAIL, 0x10000), (0x10000000, 0x800000), (0x28000000, 0x20000), (0xC1800000, 0x1000000)):
@@ -224,6 +226,62 @@ class CameraTests(unittest.TestCase):
         sample = SAMPLE.unpack(self.u.mem_read(self.ARGS, SAMPLE.size))
         self.assertEqual(sample[5], status)
         return sample
+
+    def timed(self, ms, grade=0, defocus=0):
+        self.measure(defocus, grade)
+        self.put(mf.CLOCK, ms)
+        self.put(self.state + mf.AF_MS, ms)
+        self.stage(defocus, grade)
+
+    def test_pre_capture_intervals(self):
+        for gap in (85, 86, 110, 111, 150, 151):
+            self.call(self.reset)
+            t = 5000 + self.seq * 1000
+            self.timed(t)
+            self.assertEqual(self.call(self.burst, self.ARGS), PENDING)
+            self.assertEqual(self.call(self.burst, self.ARGS), PENDING)
+            self.timed(t + gap)
+            self.assertEqual(self.read()[5], CONFIRMED if gap <= 85 else PENDING)
+            result = self.call(self.burst, self.ARGS)
+            self.assertEqual(result, CONFIRMED if gap <= 150 else INVALID)
+            if gap <= 150:
+                self.put(mf.CLOCK, t + gap + 85)
+                self.assertEqual(self.call(self.verify, self.ARGS), CONFIRMED)
+                self.put(mf.CLOCK, t + gap + 86)
+                self.assertEqual(self.call(self.verify, self.ARGS), INVALID)
+
+    def test_expired_copy_cannot_vote(self):
+        self.timed(1000)
+        for reader in (self.burst, self.standard):
+            self.assertEqual(self.call(reader, self.ARGS), PENDING)
+        self.put(mf.CLOCK, 1086)
+        self.assertEqual(self.call(self.standard, self.ARGS), INVALID)
+        for age in (86, 100, 150):
+            self.put(mf.CLOCK, 1000 + age)
+            self.assertEqual(self.call(self.burst, self.ARGS), mf.WAIT)
+            self.assertEqual(SAMPLE.unpack(self.u.mem_read(self.ARGS, 24))[3:], (0, 3, mf.WAIT))
+        self.timed(1150)
+        self.assertEqual(self.call(self.burst, self.ARGS), CONFIRMED)
+        self.put(mf.CLOCK, 1301)
+        self.assertEqual(self.call(self.burst, self.ARGS), INVALID)
+
+    def test_burst_loss_move_and_weak(self):
+        self.timed(1000, defocus=30000)
+        self.assertEqual(self.call(self.burst, self.ARGS), OUT)
+        self.put(mf.CLOCK, 1090)
+        self.assertEqual(self.call(self.burst, self.ARGS), mf.WAIT)
+        self.put(M + 0x7E, CELL + 1)
+        self.assertEqual(self.call(self.burst, self.ARGS), INVALID)
+        self.put(M + 0x7E, CELL)
+        self.timed(1120)
+        self.assertEqual(self.call(self.burst, self.ARGS), PENDING)
+        self.timed(1240, grade=2)
+        self.assertEqual(self.call(self.burst, self.ARGS), WEAK)
+        self.timed(1360)
+        self.assertEqual(self.call(self.burst, self.ARGS), PENDING)
+        self.timed(1480)
+        self.timed(1490)
+        self.assertEqual(self.call(self.burst, self.ARGS), INVALID)
 
     def test_nothing_measured(self):
         self.assertEqual(self.read()[3:], (0, 3, INVALID))
