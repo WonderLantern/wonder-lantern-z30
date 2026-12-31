@@ -2178,7 +2178,7 @@ def _pool_listener_asm(get, state_offset, release_fn):
 
 
 def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick_fn=None, popup_tick=None,
-                   np3_mipu_buf=0):
+                   np3_mipu_buf=0, tonemode_get=0):
     """Hook at 0x100C93B6(r0=mipu_handle, r1=param_struct, r2, r3) for 60fps MIPU Live View LUT preview.
 
     Only intercepts the 5 Live View / Video return addresses (MIPU0/1 init 0x42180802 and
@@ -2203,8 +2203,22 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         )
     # Every MIPU call (live view runs it each frame) first lets the capture dialog time out.
     popup = f'push {{r0-r5,r12,lr}};{n(popup_tick)}pop {{r0-r5,r12,lr}};' if popup_tick else ''
+    tone_guard = ''
+    if tonemode_get:
+        from ..video.tone_mode import LAST_SEL, MOVIE_MODE_RAM, SHOOT_MOVIE
+        # Bypass both injection and capture of stock tables until the SDR
+        # rebuild. Ordinary SDR movie previews remain available.
+        tone_guard = (
+            f'push {{r0-r3,r12,lr}};{n(tonemode_get)}cbz r0,tone_ok;'
+            f'ldr r1,[r0,#{LAST_SEL}];cbnz r1,tone_stock;'
+            f'{c("r1", MOVIE_MODE_RAM)}ldr r1,[r1];cmp r1,#2;bne tone_ok;'
+            f'{c("r1", SHOOT_MOVIE)}ldrb r1,[r1];cbz r1,tone_ok;'
+            'ldr r1,[r0];subs r1,#1;cmp r1,#1;bhi tone_ok;'
+            'tone_stock:pop {r0-r3,r12,lr};b mipu_call_stock;'
+            'tone_ok:pop {r0-r3,r12,lr};'
+        )
     return (
-        f'mipu_gate:{popup}{lv_checks}{still_checks}'
+        f'mipu_gate:{popup}{tone_guard}{lv_checks}{still_checks}'
         # Diagnostics (block 1 +SNAP_DIAG): stock parameter applies from other sites:
         # +0 calls passing TONE, +4 last such caller, +8 all calls, +12 last caller.
         'mipu_other:push {r0-r3};'
@@ -2842,7 +2856,7 @@ def add(plan, downstream=False):
     # Install 60fps MIPU Live View / Video preview hook at 0x100C93B6 (Still Capture untouched).
     mipu_addr = plan.address
     mipu_src = _mipu_hook_asm(get, control['state_offset'], mipu_buf, stock_snap, popup_tick=core_addr + ENTRY_POPUP_TICK,
-                              np3_mipu_buf=np3_mipu_buf)
+                              np3_mipu_buf=np3_mipu_buf, tonemode_get=getattr(plan, 'tonemode_get', 0))
     if ram_offset is not None:
         mipu_src = ramify(mipu_src, ram_offset)
     mipu_code = assemble(mipu_src, mipu_addr, MIPU_HOOK_BYTES)

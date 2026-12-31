@@ -59,6 +59,11 @@ class ToneModeBuildTest(unittest.TestCase):
         for label in tone_mode_ui.LABELS:
             self.assertTrue(label.isascii())
 
+    def test_flash_restores_tone_outside_the_mipu_hooks(self):
+        _, report = build(self.eg, ['tone-mode'], card=False, menu_tab=True)
+        self.assertIn('imu_hook', report['features'])
+        self.assertLess(report['features']['tone_mode']['last_sel_offset'], tone_mode_ui.PAGE.state_bytes)
+
     def test_nlog_trial_mutual_exclusion(self):
         with self.assertRaises(ValueError):
             build(
@@ -100,11 +105,10 @@ class ToneModeBuildTest(unittest.TestCase):
         video_members = r1['features']['menu_framework']['category_pages']['video']['members']
         self.assertIn('tonemode', video_members)
 
-        # Relocating from LINK_BASE -> SIM_BASE shifts hook targets and state cell cleanly
+        # Only code relocates. The runtime selector lives in menu RAM even on flash.
         delta = SIM_BASE - card.LINK_BASE
-        self.assertEqual(
-            int(p2.features['tone_mode']['last_sel'], 16) - int(p1.features['tone_mode']['last_sel'], 16), delta
-        )
+        for p in (p1, p2):
+            self.assertEqual(p.features['tone_mode']['last_sel_offset'], 12)
         self.assertEqual(
             int(p2.features['tone_mode']['job_prep'], 16) - int(p1.features['tone_mode']['job_prep'], 16), delta
         )
@@ -131,6 +135,7 @@ class ToneModeUnicornTest(unittest.TestCase):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(SIM_BASE, self.tail_end - SIM_BASE)
         uc.mem_write(SIM_BASE, self.tail)
+        uc.mem_map(tone_mode.SHOOT_MOVIE & ~4095, 4096)
         uc.mem_map(tone_mode.MOVIE_MODE_RAM & ~0xFFF, 0x2000)
         uc.mem_map(0x10139000, 0x2000)
         uc.mem_map(0x101C0000, 0x2000)
@@ -143,7 +148,8 @@ class ToneModeUnicornTest(unittest.TestCase):
         return uc
 
     def _run_hook1(self, uc, movie_mode, choice, state_valid=True, job0_valid=True):
-        uc.mem_write(tone_mode.MOVIE_MODE_RAM, struct.pack('<I', movie_mode))
+        uc.mem_write(tone_mode.SHOOT_MOVIE, bytes([movie_mode == 2]))
+        uc.mem_write(tone_mode.MOVIE_MODE_RAM, struct.pack('<I', 2 if movie_mode == 1 else movie_mode))
         uc.mem_write(STATE_ADDR, struct.pack('<I', choice))
         # tonemode_get is inside the tail; stub it directly to return STATE_ADDR or 0
         # and flush Unicorn's TB cache after rewriting instructions at the same address.
@@ -158,7 +164,6 @@ class ToneModeUnicornTest(unittest.TestCase):
         out_ptr = JOB0_ADDR + 0x200
         uc.mem_write(OBJ_ADDR, struct.pack('<I', JOB0_ADDR if job0_valid else 0))
         uc.mem_write(OBJ_ADDR + 0x20, struct.pack('<I', out_ptr))
-        uc.mem_write(JOB0_ADDR + 0x7B, b'\x00')
         uc.reg_write(UC_ARM_REG_SP, STACK)
         uc.reg_write(UC_ARM_REG_LR, 0x100A8001)
         uc.reg_write(UC_ARM_REG_R0, OBJ_ADDR)
@@ -178,7 +183,8 @@ class ToneModeUnicornTest(unittest.TestCase):
         return uc.mem_read(JOB0_ADDR + 0x7B, 1)[0]
 
     def _run_hook2(self, uc, movie_mode, choice, state_valid=True, init_flags=0x0502):
-        uc.mem_write(tone_mode.MOVIE_MODE_RAM, struct.pack('<I', movie_mode))
+        uc.mem_write(tone_mode.SHOOT_MOVIE, bytes([movie_mode == 2]))
+        uc.mem_write(tone_mode.MOVIE_MODE_RAM, struct.pack('<I', 2 if movie_mode == 1 else movie_mode))
         uc.mem_write(STATE_ADDR, struct.pack('<I', choice))
         getter = int(self.info['tonemode_get'], 16) & ~1
         if state_valid:
@@ -207,8 +213,19 @@ class ToneModeUnicornTest(unittest.TestCase):
         self.assertEqual(uc.reg_read(UC_ARM_REG_LR), 0x101C0001)
         ctx8 = uc.mem_read(CTX_ADDR + 8, 1)[0]
         flags = struct.unpack('<H', uc.mem_read(OBJ_ADDR + 0x14, 2))[0]
-        last_sel = struct.unpack('<I', uc.mem_read(int(self.info['last_sel'], 16), 4))[0]
+        last_sel = struct.unpack('<I', uc.mem_read(STATE_ADDR + self.info['last_sel_offset'], 4))[0]
         return ctx8, flags, last_sel
+
+    def test_exit_movie_clears_reused_job_and_rebuilds_sdr_once(self):
+        for choice in (1, 2):
+            uc = self._new_uc()
+            self.assertEqual(self._run_hook1(uc, 2, choice), 1)
+            self.assertEqual(self._run_hook2(uc, 2, choice), (3 - choice, 1, 3 - choice))
+            self.assertEqual(self._run_hook1(uc, 1, choice), 0)
+            self.assertEqual(self._run_hook2(uc, 1, choice), (0, 1, 0))
+            self.assertEqual(self._run_hook2(uc, 1, choice), (9, 0x0502, 0))
+            self.assertEqual(self._run_hook1(uc, 2, choice), 1)
+            self.assertEqual(self._run_hook1(uc, 2, 0), 0)
 
     def test_hook1_and_hook2_transitions(self):
         uc = self._new_uc()

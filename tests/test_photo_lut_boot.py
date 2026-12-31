@@ -388,6 +388,8 @@ class BootPreviewTest(unittest.TestCase):
         stock = stock_saved
 
     def test_new_generation_hands_the_stock_the_snapshot_tables(self):
+        from z30_extensions.features.video import tone_mode
+
         # Tables written only after the stock apply do not take on the camera: on a LUT switch
         # the hook passes the snapshot TONE / Y2C / HSL to the stock apply (as a Picture Control
         # change does), HSL as a 22-entry array (the stock walks 22 slots), then clears them.
@@ -395,7 +397,12 @@ class BootPreviewTest(unittest.TestCase):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x100C0000, 0x00070000)
         uc.mem_map(0x20000000, 0x00080000)
-        uc.mem_write(hook, assemble(pl._mipu_hook_asm(get_fn, 0, MIPU, STOCK_SNAP), hook, pl.MIPU_HOOK_BYTES))
+        uc.mem_map(tone_mode.SHOOT_MOVIE & ~4095, 4096)
+        uc.mem_map(tone_mode.MOVIE_MODE_RAM & ~4095, 4096)
+        tone_get, tone = get_fn - 32, 0x20072000
+        uc.mem_write(tone_get, assemble(f'ldr r0,={tone};bx lr;', tone_get, 16))
+        source = pl._mipu_hook_asm(get_fn, 0, MIPU, STOCK_SNAP, tonemode_get=tone_get)
+        uc.mem_write(hook, assemble(source, hook, pl.MIPU_HOOK_BYTES))
         # Stock apply stub (r5 = param): record the three table pointers and the HSL array.
         stub = (f'movw r3,#{seen & 0xffff};movt r3,#{seen >> 16};'
                 'ldr r0,[r5,#0x5c];str r0,[r3,#0];ldr r0,[r5,#0x78];str r0,[r3,#4];'
@@ -435,6 +442,15 @@ class BootPreviewTest(unittest.TestCase):
             left = [struct.unpack('<I', bytes(uc.mem_read(param + off, 4)))[0] for off in (0x5c, 0x68, 0x78)]
             return got, hsl, left
 
+        for mode, choice, last in ((2, 1, 0), (2, 2, 1), (2, 0, 2), (1, 2, 1)):
+            uc.mem_write(tone_mode.SHOOT_MOVIE, bytes([mode == 2]))
+            uc.mem_write(tone_mode.MOVIE_MODE_RAM, struct.pack('<I', 2))
+            uc.mem_write(tone, struct.pack('<I', choice))
+            uc.mem_write(tone + tone_mode.LAST_SEL, struct.pack('<I', last))
+            self.assertEqual(frame(1, 2)[0], (0, 0, 0))
+            self.assertEqual(uc.mem_read(snap + pl.SNAP_APPLIED, 4), struct.pack('<I', 1))
+        # The movie preference is still N-Log, but the SDR rebuild has completed.
+        uc.mem_write(tone + tone_mode.LAST_SEL, bytes(4))
         got, hsl, left = frame(1, 2)
         self.assertEqual(got[0], snap + pl.SNAP_TONE_PTRS)
         self.assertEqual(got[1], snap + pl.SNAP_Y2C_PTRS)

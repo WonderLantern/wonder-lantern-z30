@@ -26,6 +26,7 @@ PAGE = ListPage(
     'Tone mode',
     map(Option, LABELS),
     slots=own_slots('tonemode'),
+    choice='late',
     save=Save(MAGIC, 'WL-TONE.CFG'),
 )
 
@@ -33,6 +34,9 @@ PAGE = ListPage(
 def prepare(plan, f, resources, allocation_size):
     page = PAGE.prepare(plan, f, resources, allocation_size)
     plan.tonemode_get = f['tonemode_get']
+    # Flash has no loader. Defer settings I/O until the UI is up, outside MIPU.
+    if not plan.card:
+        plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [f['tonemode_choice']]
     return page
 
 
