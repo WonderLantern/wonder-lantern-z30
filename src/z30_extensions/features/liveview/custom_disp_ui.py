@@ -36,6 +36,7 @@ State block after the 44-byte root page object (32 bytes):
   +16 type_a_flag   (u32: scratch word set by cdisp_level_get() for photo/level.py & focus_lock.py)
   +20 repaint       (u32: request one shooting UI refresh after restoring the masks)
   +32 last_draw, +36 last_post  (u32 ms: photo/level.py refresh, type_a_flag + 16 / + 20)
+  +40 last histogram read (ms), +44 DISP page of that read
 
 Persisted in Z30/WL.CFG under tag CDS1 (0x31534443).
 """
@@ -52,7 +53,7 @@ DETAIL_INDEX = 989        # shared DISP 0..3 options subpage (988 = photo_lut_st
 
 MAGIC = 0x31534443        # CDS1
 REPAINT = 20
-STATE_BYTES = 40           # to the end of photo/level.py LAST_POST (+16 + 20 + 4)
+STATE_BYTES = 48
 DEFAULT_ENABLED = 1
 # DISP 0 = Detail (0x08), DISP 1 = Simple (0x00), DISP 2 = Hist + Type A (0x06),
 # DISP 3 = Detail + Hist + Type A (0x0E).

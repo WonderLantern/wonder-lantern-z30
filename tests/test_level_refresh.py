@@ -49,6 +49,8 @@ class LevelRefreshTests(unittest.TestCase):
         u.mem_write(link, self.patch.tail)
         slots = []
         for edit in self.patch.edits:
+            if edit.address in (level.ANGLE_EVENT, level.HIST_SAMPLE):
+                u.mem_write(edit.address, edit.replacement)
             if edit.address in level.WORKER_SLOTS:
                 self.assertEqual(edit.expected, struct.pack('<I', level.WORKER))
                 u.mem_write(edit.address, edit.replacement)          # linked at LINK_BASE
@@ -128,6 +130,49 @@ class LevelRefreshTests(unittest.TestCase):
         self.frame(10_100, drawn=10_050)
         self.assertEqual(self.u.mem_read(level.ANGLES, 6), angles)
         self.assertEqual(self.u.mem_read(level.ANGLES_BEFORE, 6), struct.pack('<3H', 12 ^ 0xFFFF, 5, 300))
+
+    def test_angle_event_only_coalesced_while_type_a_refreshes(self):
+        u = self.u
+        u.mem_write(0x10310C08, bytes.fromhex('01207047'))  # stock update returns 1
+        u.mem_write(level.MS_CLOCK, struct.pack('<I', 1000))
+        for mode, draw, post, stock in ((1, 930, 950, False), (5, 980, 970, False), (0, 990, 990, True),
+                                        (1, 200, 990, True), (1, 980, 100, True)):
+            u.mem_write(BLOCK, struct.pack('<I', mode))
+            u.mem_write(BLOCK + level.LAST_DRAW, struct.pack('<II', draw, post))
+            u.mem_write(STACK - 8, struct.pack('<II', 0x3333, STOP | 1))
+            u.reg_write(a.UC_ARM_REG_SP, STACK - 8)
+            u.emu_start(level.ANGLE_EVENT | 1, STOP, count=100)
+            self.assertEqual(u.reg_read(a.UC_ARM_REG_SP), STACK)
+            self.assertEqual(u.reg_read(a.UC_ARM_REG_R4), 0x3333)
+            self.assertEqual(u.reg_read(a.UC_ARM_REG_R0) == 1, stock)
+
+    def test_histogram_reuse_is_bounded_and_page_specific(self):
+        from z30_extensions.features.liveview.custom_disp_ui import SNAPSHOT, DISP_OFFSET
+        u = self.u
+        u.mem_map(0xC2016000, 0x2000)
+        state = BLOCK + 128
+        u.mem_write(state + 0x34, struct.pack('<I', 2))
+        calls = []
+
+        def sample(uc, pc, size, _):
+            self.assertEqual(uc.reg_read(a.UC_ARM_REG_R0), 0xC2018EF0)
+            calls.append(pc)
+            uc.reg_write(a.UC_ARM_REG_R0, int(len(calls) != 3))
+            uc.reg_write(a.UC_ARM_REG_PC, uc.reg_read(a.UC_ARM_REG_LR))
+
+        u.hook_add(UC_HOOK_CODE, sample, begin=0x1046642A, end=0x1046642A)
+        for target in (0x103724CC, 0x1037250E):
+            u.hook_add(UC_HOOK_CODE, lambda uc, *_: uc.emu_stop(), begin=target, end=target)
+        for now, page, mode, total in ((1000, 2, 5, 1), (1090, 2, 5, 1), (1100, 3, 5, 2),
+                                       (1280, 3, 5, 3), (1290, 3, 5, 4), (1310, 3, 0, 5)):
+            u.mem_write(BLOCK, struct.pack('<I', mode))
+            u.mem_write(level.MS_CLOCK, struct.pack('<I', now))
+            u.mem_write(SNAPSHOT + DISP_OFFSET, bytes([page]))
+            u.reg_write(a.UC_ARM_REG_R4, state)
+            u.reg_write(a.UC_ARM_REG_SP, STACK)
+            u.emu_start(level.HIST_SAMPLE | 1, STOP, count=120)
+            self.assertEqual(u.reg_read(a.UC_ARM_REG_SP), STACK)
+            self.assertEqual(len(calls), total)
 
     def test_the_composition_wait_polls_every_10_ms_for_the_same_10_s(self):
         edit, = [e for e in self.patch.edits if e.address <= level.DRAW_POLL_SITE < e.address + len(e.replacement)]
