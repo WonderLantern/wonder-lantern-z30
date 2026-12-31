@@ -47,11 +47,26 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Install ruff
-        run: python -m pip install '.[dev]'
+      - name: Install Python dependencies
+        run: python -m pip install '.[dev,verify]' numpy
 
       - name: Lint and format
         run: python tools/lint.py
+
+      - name: Install host and ARM compilers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc libc6-dev clang lld llvm
+
+      - name: Run all offline voice tests on Linux
+        run: |
+          python - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.loadTestsFromName('tests.test_voice_lab')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or not result.testsRun or result.skipped:
+              raise SystemExit(1)
+          PY
 
   frontend:
     runs-on: ubuntu-latest
