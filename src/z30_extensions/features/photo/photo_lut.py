@@ -265,7 +265,7 @@ SNAP_INSTANCES = 2
 # that composed the previous LUT confirm a switch made meanwhile, and the next frame (CMAT
 # only) never wrote the new curves.
 SNAP_ACK = 0x1128
-# Block 0 only: write sequence of the shared mipu_buf (odd while a writer is in it). Writers
+# Block 0 only: write sequence of both shared preview buffers (odd while a writer is in it). Writers
 # bump it around the copy and the SNAP_GEN bump; readers take a private copy and retry when
 # it changed, so one call never mixes two LUTs' parameters (#93).
 SNAP_SEQ = 0x112C
@@ -276,7 +276,7 @@ SNAP_DIAG = 0x1130
 SNAP_RGB65_PTRS = 0x1150   # 6 x u32 pointers (24 B) to SNAP_RGB65_DATA + i*132 (flags bit 4)
 SNAP_RGB65_DATA = 0x1168   # 6 x 66 u16 (792 B) stock param+0x64 65/129-pt RGB curves
 # Private copies of mipu_buf per instance (#93): +0 current copy (0 none, 1 / 2), +4 / +8 the
-# SNAP_GEN each copy belongs to, +16 two MIPU_EXT_TOTAL_BYTES buffers. A copy is refreshed only
+# SNAP_GEN each copy belongs to, +12/+13 source and strength, +16 two MIPU_EXT_TOTAL_BYTES buffers. A copy is refreshed only
 # when SNAP_GEN moves, into the buffer not in use; when a writer is active the call keeps the
 # previous complete copy instead of reading a half-written one.
 SNAP_PRM = 0x1480
@@ -2212,27 +2212,13 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'bl mipu_call_stock;'
         'mov r6,r0;cmp r6,#0;bne still_ret;'
         'ldrb r0,[r4,#4];cmp r0,#1;bne still_go2;ldr r0,[r5,#0xcc];cmp r0,#0;bne still_ret;'
-        # One complete parameter set for the whole call (#93); none yet: the shared buffer.
-        f'still_go2:{c("r0", stock_snap + SNAP_STILL_PRM)}bl plut_take;cmp r0,#0;bne still_have;'
-        f'{c("r0", mipu_buf)}'
-        f'still_have:mov r7,r0;ldr r1,[r7,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne still_try_np3;'
-        f'ldr r1,[r7,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq still_try_np3;'
-        f'{n(get)}cmp r0,#0;beq still_try_np3;'
-        f'{c("r1", state_offset)}add r0,r0,r1;'
-        f'ldr r1,[r0,#{ST_SLOT}];cmp r1,#0;beq still_try_np3;cmp r1,#{LUT_SLOTS};bhi still_try_np3;'
-        f'ldr r2,[r0,#{ST_STRENGTH}];cmp r2,#3;it hi;movhi r2,#0;'
-        'mov r0,r4;mov r1,r5;orr r3,r7,#1;bl plut_mipu_overlay;b still_ret;'
-        # Photo LUT OFF: standalone Cloud Color (np3_mipu_buf) at full strength. The two are
-        # exclusive, so a chosen LUT slot never lets Cloud Color through (no stacking on a DLTP LUT).
-        'still_try_np3:'
-        + ('' if not np3_mipu_buf else (
-            f'{n(get)}cmp r0,#0;beq still_np3_go;{c("r1", state_offset)}add r0,r0,r1;'
-            f'ldr r1,[r0,#{ST_SLOT}];cmp r1,#0;bne still_ret;'
-            f'still_np3_go:{c("r0", np3_mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne still_ret;'
-            f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq still_ret;'
-            f'mov r0,r4;mov r1,r5;movs r2,#0;{c("r3", np3_mipu_buf)}orr r3,r3,#1;bl plut_mipu_overlay;'
-        ))
-        + 'still_ret:mov r0,r6;pop {r4-r8,pc};'
+        # Do not fall back to a shared buffer while a writer is publishing.
+        f'still_go2:{c("r0", stock_snap + SNAP_STILL_PRM)}bl plut_take;cmp r0,#0;beq still_ret;'
+        'cmp r2,#4;bhi still_ret;mov r7,r0;'
+        f'ldr r1,[r7];{c("r0", MIPU_MAGIC)}cmp r1,r0;bne still_ret;'
+        f'ldr r1,[r7,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq still_ret;'
+        'mov r0,r4;mov r1,r5;and r2,r2,#3;orr r3,r7,#1;bl plut_mipu_overlay;'
+        'still_ret:mov r0,r6;pop {r4-r8,pc};'
 
         # A new generation (LUT switched) on a frame that passes no TONE / Y2C / HSL: hand the
         # stock this instance's snapshot tables, as a Picture Control change does, so the stock
@@ -2271,47 +2257,43 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'mov r0,r5;bl plut_snap_stock;'
         # This instance's complete copy of the parameters; another generation's: confirm nothing.
         f'ldr r1,[sp,#88];{c("r0", SNAP_PRM)}add r0,r1,r0;bl plut_take;cmp r0,#0;beq mipu_ret;mov r7,r0;'
-        f'ldr r2,[sp,#88];{c("r3", SNAP_ACK)}ldr r0,[r2,r3];cmp r0,r1;beq mipu_tag_ok;'
+        f'mov r12,r2;ldr r2,[sp,#88];{c("r3", SNAP_ACK)}ldr r0,[r2,r3];cmp r0,r1;beq mipu_tag_ok;'
         f'ldr r0,[r2,#{SNAP_APPLIED}];str r0,[r2,r3];'
-        f'mipu_tag_ok:ldr r0,[r7,#0];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne mipu_chk_off;'
-        f'{n(get)}cmp r0,#0;beq mipu_chk_off;'
-        f'{c("r1", state_offset)}add r0,r0,r1;'
-        f'ldr r1,[r0,#{ST_SLOT}];cmp r1,#0;beq mipu_chk_off;cmp r1,#{LUT_SLOTS};bhi mipu_chk_off;'
-        f'ldr r2,[r0,#{ST_STRENGTH}];cmp r2,#3;it hi;movhi r2,#0;'
-        'mov r0,r4;mov r1,r5;mov r3,r7;bl plut_mipu_overlay;b mipu_ret;'
-        # LUT is OFF: check standalone Cloud Color (np3_mipu_buf) first; else restore stock
-        # TONE + Y2C from stock_snap if mipu_gen != applied_gen.
-        'mipu_chk_off:'
-        + ('' if not np3_mipu_buf else (
-            f'{n(get)}cmp r0,#0;beq mipu_np3_go;{c("r1", state_offset)}add r0,r0,r1;'
-            f'ldr r1,[r0,#{ST_SLOT}];cmp r1,#0;bne mipu_chk_restore;'
-            f'mipu_np3_go:{c("r0", np3_mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne mipu_chk_restore;'
-            f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq mipu_chk_restore;'
-            f'mov r0,r4;mov r1,r5;movs r2,#0;{c("r3", np3_mipu_buf)}bl plut_mipu_overlay;b mipu_ret;'
-        ))
-        + f'mipu_chk_restore:ldr r0,[sp,#88];ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq mipu_ret;'
+        f'mipu_tag_ok:ldr r0,[r7];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne mipu_chk_restore;'
+        'cmp r12,#4;bhi mipu_chk_restore;blo mipu_have;'
+        f'ldr r1,[r7,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq mipu_chk_restore;'
+        'mipu_have:mov r0,r4;mov r1,r5;and r2,r12,#3;mov r3,r7;bl plut_mipu_overlay;b mipu_ret;'
+        f'mipu_chk_restore:ldr r0,[sp,#88];ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq mipu_ret;'
         'mov r1,r0;mov r0,r4;bl plut_restore_stock;'
         'mipu_ret:cmp r8,#0;beq mipu_ret2;movs r0,#0;'
         'tst r8,#1;it ne;strne r0,[r5,#0x5c];tst r8,#2;it ne;strne r0,[r5,#0x78];'
         'tst r8,#4;it ne;strne r0,[r5,#0x68];tst r8,#8;it ne;strne r0,[r5,#0x64];'
         'mipu_ret2:mov r0,r6;add sp,#96;pop {r4-r8,pc};'
 
-        # plut_take(r0=private area) -> r0 = complete parameter copy (0: none yet), r1 = its SNAP_GEN.
-        # Copies mipu_buf only when SNAP_GEN moved, into the buffer not in use, and keeps it only
-        # when SNAP_SEQ was even and unchanged around the copy; else the previous copy stays (#93).
+        # r0 = private copy, r1 = generation, r2 = LUT strength (0..3),
+        # Cloud Color (4, full strength) or off (5). Keep the last complete
+        # copy and its strength if a writer interrupted this read.
         'plut_take:push {r4-r8,lr};mov r4,r0;'
-        f'{c("r5", stock_snap)}{c("r8", stock_snap + SNAP_SEQ)}ldr r6,[r5,#{SNAP_GEN}];'
-        'ldr r0,[r4,#0];cbz r0,tk_copy;subs r0,#1;add r1,r4,#4;ldr r2,[r1,r0,lsl #2];cmp r2,r6;beq tk_have;'
-        f'tk_copy:ldr r7,[r8];tst r7,#1;bne tk_old;dmb sy;ldr r6,[r5,#{SNAP_GEN}];'
-        'ldr r0,[r4,#0];subs r0,#1;clz r0,r0;lsrs r0,r0,#5;'   # buffer not in use: (current == 1)
-        ''
+        f'{c("r8", stock_snap + SNAP_SEQ)}ldr r7,[r8];tst r7,#1;bne tk_old;dmb sy;'
+        f'{c("r5", stock_snap)}ldr r6,[r5,#{SNAP_GEN}];'
+        f'{n(get)}movs r5,#5;cmp r0,#0;beq tk_pick;{c("r1", state_offset)}add r0,r0,r1;'
+        f'ldr r1,[r0,#{ST_SLOT}];cmp r1,#{LUT_SLOTS};bhi tk_pick;cmp r1,#0;bne tk_lut;'
+        + ('movs r5,#4;' if np3_mipu_buf else '') +
+        'b tk_pick;'
+        f'tk_lut:ldr r5,[r0,#{ST_STRENGTH}];cmp r5,#3;it hi;movhi r5,#0;'
+        'tk_pick:ldr r0,[r4];cbz r0,tk_copy;subs r0,#1;add r1,r4,#4;ldr r2,[r1,r0,lsl #2];'
+        'cmp r2,r6;bne tk_copy;add r1,r4,#12;ldrb r2,[r1,r0];cmp r2,r5;beq tk_have;'
+        'tk_copy:ldr r0,[r4];subs r0,#1;clz r0,r0;lsrs r0,r0,#5;'
         f'movw r1,#{MIPU_EXT_TOTAL_BYTES};mul r2,r0,r1;add r2,r2,r4;adds r2,#16;'
-        f'{c("r1", mipu_buf)}movs r3,#{MIPU_EXT_TOTAL_BYTES // 4};'
+        f'{c("r1", mipu_buf)}'
+        + (f'cmp r5,#4;bne tk_source;{c("r1", np3_mipu_buf)}tk_source:' if np3_mipu_buf else '') +
+        f'movs r3,#{MIPU_EXT_TOTAL_BYTES // 4};'
         'tk_cp:ldr r12,[r1],#4;str r12,[r2],#4;subs r3,#1;bne tk_cp;'
-        f'dmb sy;ldr r1,[r8];cmp r1,r7;bne tk_old;'
-        'add r1,r4,#4;str r6,[r1,r0,lsl #2];adds r1,r0,#1;dmb sy;str r1,[r4,#0];'
-        'tk_have:add r3,r4,#4;ldr r1,[r3,r0,lsl #2];'
-        f'movw r2,#{MIPU_EXT_TOTAL_BYTES};mul r2,r0,r2;add r0,r2,r4;adds r0,#16;pop {{r4-r8,pc}};'
+        'dmb sy;ldr r1,[r8];cmp r1,r7;bne tk_old;'
+        'add r1,r4,#12;strb r5,[r1,r0];'
+        'add r1,r4,#4;str r6,[r1,r0,lsl #2];adds r1,r0,#1;dmb sy;str r1,[r4];'
+        'tk_have:add r3,r4,#4;ldr r1,[r3,r0,lsl #2];add r3,r4,#12;ldrb r2,[r3,r0];'
+        f'movw r3,#{MIPU_EXT_TOTAL_BYTES};mul r3,r0,r3;add r0,r3,r4;adds r0,#16;pop {{r4-r8,pc}};'
         'tk_old:ldr r0,[r4,#0];cbz r0,tk_none;subs r0,#1;b tk_have;'
         'tk_none:movs r0,#0;pop {r4-r8,pc};'
 
@@ -2446,6 +2428,9 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'ov_tone:ldr r0,[sp,#532];cmp r0,#0;beq tn_use_mp01;'
         f'ldr r0,[r6,#4];tst r0,#{MIPU_FLAG_RGB65};beq tn_use_mp01;'
         f'ldr r0,[r6,#{MIPU_TOTAL_BYTES}];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne tn_use_mp01;'
+        # Still capture cannot borrow the Live View RGB snapshot. If stock did
+        # not provide +0x64, keep MP01 tone processing on its +0x5c tables.
+        'ldr r0,[sp,#528];cbz r0,tn_check_rg;ldr r0,[r5,#0x64];cbz r0,tn_use_mp01;tn_check_rg:'
         f'ldr r0,[r6,#{MIPU_TOTAL_BYTES + 4}];tst r0,#{RGB65_FLAG_VALID};bne tn_skip_rgb65;'
         'tn_use_mp01:'
         'ldr r7,[r5,#0x5c];cmp r7,#0;bne tn_have;'

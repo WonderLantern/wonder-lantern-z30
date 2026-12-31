@@ -263,6 +263,33 @@ class LutMenuTest(unittest.TestCase):
         self.act(fx, 0)                                 # back to OFF
         self.assertEqual((self.slot(fx), fx.log), (0, [('preview', 0), 'return']))
 
+    def test_strength_only_visible_after_successful_save(self):
+        files = {}
+        fx = self.fixture(files)
+        state = self.control['state_offset']
+        fx.set(state, 1)
+        pending = []
+
+        def saving(uc, addr, size, data):
+            pending.append((fx.word(state + pl.STRENGTH), fx.word(state + pl.PENDING)))
+            if len(pending) == 1:
+                fx.ret(0)
+
+        addr = self.fn['plut_save']
+        fx.u.hook_add(UC_HOOK_CODE, saving, begin=addr, end=addr)
+        self.assertEqual(fx.call(self.fn['plut_set_strength'], (3,)), 0)
+        self.assertEqual(fx.word(state + pl.STRENGTH), 0)
+        self.assertEqual(fx.word(state + pl.PENDING), 0)
+        self.assertEqual(fx.log, [])
+        control = self.report['features']['photo_lut_strength_control']
+        fx.u.mem_write(PAGE_OBJECT + 22, struct.pack('<2H', 2, 0))
+        fx.call(int(control['functions']['plutst_action'], 16) & ~1, (PAGE_OBJECT,))
+        self.assertEqual(pending, [(0, 4 << 8), (0, 3 << 8)])
+        self.assertEqual(fx.log, [('preview', 1), 'return'])
+        self.assertEqual(fx.word(state + pl.PENDING), 0)
+        self.assertEqual(fx.word(state + pl.STRENGTH), 2)
+        self.assertEqual(self.fixture(files).word(state + pl.STRENGTH), 2)
+
     def test_failed_save_keeps_the_previous_lut(self):
         """#93: the slot stayed changed with no preview, so captures used another LUT than shown."""
         fx = self.fixture({})

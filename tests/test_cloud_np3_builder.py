@@ -92,6 +92,24 @@ def make_yf4(title='Test Title', size=compiler.RGB65_FILE_BYTES, flags=None, rg0
 
 
 class CardNp3SlotsTest(unittest.TestCase):
+    def test_reject_bad_flags_and_damaged_recipe(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / card.NP3_DIR / 'B01.YF4'
+            path.parent.mkdir(parents=True)
+            for offset in (compiler.MIPU_BLOCK_OFFSET + 4, compiler.YF4_HEADER_BYTES + 4):
+                data = bytearray(make_yf4())
+                data[offset] &= ~1
+                path.write_bytes(data)
+                self.assertFalse(card.inspect_np3_slots(td)[0]['valid'])
+            result = gui.Api().convert_cloud_np3('builtin:filmic', td, 1, 'Filmic')
+            self.assertTrue(result['ok'], result)
+            data = bytearray(Path(result['file']).read_bytes())
+            path.write_bytes(data)
+            self.assertTrue(card.inspect_np3_slots(td)[0]['valid'])
+            data[600] ^= 1
+            path.write_bytes(data)
+            self.assertFalse(card.inspect_np3_slots(td)[0]['valid'])
+
     def test_empty_folder(self):
         with tempfile.TemporaryDirectory() as td:
             slots = card.inspect_np3_slots(Path(td))

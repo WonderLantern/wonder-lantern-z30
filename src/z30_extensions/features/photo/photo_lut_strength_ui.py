@@ -9,7 +9,7 @@ No state of its own: the strength is the Photo LUT state's STRENGTH word, saved 
 in WL.CFG (WCL1) via plut_save. Choosing a strength refreshes the live-view preview the UI-task
 way (plut_apply_preview flags 1: no card I/O, no sleep, no PROP_SET).
 """
-from ...assembly import constant as c, invoke as n
+from ...assembly import invoke as n
 from ..menu.page import ListPage, Option, own_slots
 from . import photo_lut_ui as pl
 
@@ -23,13 +23,10 @@ PAGE = ListPage('plutst', PAGE_INDEX, 'LUT strength', map(Option, LEVELS), slots
 def prepare(plan, f, resources, allocation_size):
     plut_get = n(f['plut_get'])
     return PAGE.prepare(
-        plan, f, resources, allocation_size, rollback=True, write=n(f['plut_save']),
+        plan, f, resources, allocation_size, commit=f"mov r0,r5;{n(f['plut_set_strength'])}",
         # Neither opens nor changes anything without a LUT.
         before_open=f'mov r4,r0;{plut_get}cmp r0,#0;beq done;ldr r0,[r0];cmp r0,#0;beq done;mov r0,r4;',
-        guard='ldr r0,[r6];cmp r0,#0;beq done;',
-        # Refresh the preview in its UI-task form.
-        saved=f"""{c('r3', f['plut_core_cell'])}ldr r3,[r3];cmp r3,#0;beq no_preview;adds r3,#17;
-            mov r0,r6;ldr r1,[r6];movs r2,#1;blx r3;no_preview:""")
+        guard='ldr r0,[r6];cmp r0,#0;beq done;')
 
 
 def finish(plan, f, extension, identifiers):

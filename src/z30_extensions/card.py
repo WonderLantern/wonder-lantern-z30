@@ -1036,6 +1036,7 @@ def inspect_np3_slots(card_root):
                     has_base_hdr = (
                         magic == np3_compiler.YF4_MAGIC
                         and mp_magic == np3_compiler.MIPU_MAGIC
+                        and bool(mp_flags & np3_compiler.MIPU_FLAG_VALID)
                         and bool(mp_flags & np3_compiler.MIPU_FLAG_DIRECT_ISP)
                     )
                     if has_base_hdr:
@@ -1044,7 +1045,16 @@ def inspect_np3_slots(card_root):
                                 size == np3_compiler.RGB65_FILE_BYTES
                                 and len(hdr) >= np3_compiler.YF4_HEADER_BYTES + np3_compiler.RGB65_BLOCK_BYTES
                                 and struct.unpack_from('<I', hdr, np3_compiler.YF4_HEADER_BYTES)[0] == np3_compiler.RGB65_MAGIC
+                                and bool(struct.unpack_from('<I', hdr, np3_compiler.YF4_HEADER_BYTES + 4)[0]
+                                         & np3_compiler.RGB65_FLAG_VALID)
                             )
+                            # Current compilers hash MP01 + HS01 + RG01, excluding sector padding.
+                            # Older files without an embedded digest still get structural checks.
+                            if is_direct and any(hdr[16:48]):
+                                end = np3_compiler.HSL_BLOCK_OFFSET + np3_compiler.HSL_BLOCK_BYTES
+                                rg = np3_compiler.YF4_HEADER_BYTES
+                                blocks = hdr[np3_compiler.MIPU_BLOCK_OFFSET:end] + hdr[rg:rg + np3_compiler.RGB65_BLOCK_BYTES]
+                                is_direct = hashlib.sha256(blocks).digest() == hdr[16:48]
                         else:
                             is_direct = size in (np3_compiler.YF4_HEADER_BYTES, np3_compiler.RGB65_FILE_BYTES)
                 info['isp_only'] = is_direct
