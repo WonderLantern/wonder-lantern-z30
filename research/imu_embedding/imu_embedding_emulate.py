@@ -482,6 +482,11 @@ class Rig:
             elif addr == 0x1021BC38:                    # stock accel read into [IMU_ROOT+4] + 0x22
                 if st.get('stock', 1) == 1: uc.mem_write(0xC1807100 + 0x22, struct.pack('<3h', *s.acc))
                 ret(uc, st.get('stock', 1))
+            elif addr in (0x10204B0C, 0x10204B7C):      # native zero-drift record cache operations
+                assert r(0) % 64 == 0 and r(1) == 64
+                s.cache_op(r(0), r(1), 1)
+                if addr == 0x10204B7C: s.cache_op(r(0), r(1), 2)
+                ret(uc, 0)
             elif addr == 0x10035AAC:                    # shared cache service: op 1 clean, op 2 invalidate
                 a, n, op = r(0), r(1), r(2)
                 if op == 1: st['cleans'] += 1; s.cleans.append((a, n))
@@ -566,7 +571,7 @@ class Rig:
                 ret(uc, s.choice[0])
             elif addr in (0x102C8AFC, 0x102C88D0): s.other_fs += 1; ret(uc, -1)
         hooks = [0x101D8300, 0x10211F4C, 0x101DCFE4, 0x101DD026, 0x101DD060, 0x1021BC38, 0x10035AAC, 0x100BD46A,
-                 THUNK, 0x1033829E, 0x103382A2, 0x10338414, 0x1033832E,
+                 THUNK, 0x1033829E, 0x103382A2, 0x10338414, 0x1033832E, 0x10204B0C, 0x10204B7C,
                  ZF_OPEN, ZF_READ, ZF_WRITE, ZF_SEEK, ZF_CLOSE, ZF_REMOVE, 0x102C8AFC, 0x102C88D0]
         if s.choice_fn is not None:
             hooks.append(s.choice_fn & ~1)
@@ -816,7 +821,7 @@ def check_clip(rig, c, imu_hz=200, synthetic_from=None):
                    11: f32(1.53), 13: b'XYZ'}, cam
     T = clip[3] / nf
     assert abs(T - c['cap']) < 0.002 * c['cap'], (T, c['cap'])
-    C, R, slot = mode_of(c['width'], T)
+    C, R, slot = mode_of(3840 if c.get('hq') else c['width'], T)
     assert tr.slot == slot, (tr.slot, slot)
     assert clip[1] == c['width'] and clip[2] == frame_height(c['width']) and clip[8] == imu_hz
     assert clip[4] == clip[5] == f32(1e6 / T) and clip[6] == f32(tr.vts / tr.vdelta) and clip[11] == R, clip
@@ -1191,6 +1196,15 @@ def main(eg_path, choice_fn=None, keep_dir=None):
     check_embedded(rig, c, tr, glog(rig)[0])
     print('8h. DSC_0041.MOV 3072x2048: 4K frame timing, the 3:2 area, readout %.1f ms, %d samples' % (m['R'] / 1000, tr.nf))
     stack.append(rig.stack_used())
+    # The next clip uses the 4K sensor but has a 1080p video track. A menu
+    # change after log_open must not affect its eventual embedded timestamps.
+    hq = 0x2001F000
+    rig.wr(rig.cell(AUTO) + lay['ctx'] + 56, hq)
+    rig.wr(hq, 1); rig.writer_init(width=3840)
+    c = rig.start('DSC_0042', width=1920); c['hq'] = True
+    rig.run(1500); rig.wr(hq, 0); rig.stop(c); rig.settle(c)
+    tr, rows, m = check_clip(rig, c)
+    check_embedded(rig, c, tr, glog(rig)[0])
     stack.append(stalls_and_failures(img))
     print('IMU-task stack used by the module (hook + embed + report): %d bytes' % max(stack))
     print('imu-embedding OK')
