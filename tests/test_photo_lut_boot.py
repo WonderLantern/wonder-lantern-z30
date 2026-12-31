@@ -72,7 +72,7 @@ def header(magic=MIPU_MAGIC, title='', yf4_magic=YF4_MAGIC, tag=1):
 
 @unittest.skipUnless(Uc, 'needs unicorn')
 class BootPreviewTest(unittest.TestCase):
-    def make_vm(self, state_ok, slot, files, short=False, pc_val=1, scan=False, af_sleeps=0):
+    def make_vm(self, state_ok, slot, files, short=False, pc_val=1, af_sleeps=0):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x10000000, 0x01000000)
         uc.mem_map(0x20000000, 0x40000)
@@ -87,8 +87,7 @@ class BootPreviewTest(unittest.TestCase):
             ENSURE, PLUT_GET, is_card=True, stock_snap=STOCK_SNAP,
         )
         boot = assemble(
-            pl._boot_preview_asm(ENSURE, PLUT_GET, CORE + pl.ENTRY_OPEN, HDR_BUF, MIPU, STOCK_SNAP,
-                                 scan_fn=CORE + pl.ENTRY_SCAN if scan else None),
+            pl._boot_preview_asm(ENSURE, PLUT_GET, CORE, CACHE),
             BOOT, pl.BOOT_BYTES,
         )
         uc.mem_write(CORE, core)
@@ -171,6 +170,7 @@ class BootPreviewTest(unittest.TestCase):
             uc, calls = self.make_vm(True, slot, {path: hdr}, pc_val=1)
             self.assertEqual(self.call(uc, BOOT), 1)
             mipu = bytes(uc.mem_read(MIPU, MIPU_BLOCK_BYTES))
+            self.assertEqual(calls.count(('open', path)), 1)
             self.assertEqual(mipu, hdr[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES])
             # Never calls PROP_SET or RTOS_SLEEP from the IMU task during boot on_load.
             self.assertEqual([c for c in calls if c[0] in ('get', 'set', 'sleep')], [])
@@ -184,12 +184,30 @@ class BootPreviewTest(unittest.TestCase):
         self.assertEqual(bytes(uc.mem_read(MIPU, 4)), struct.pack('<I', MIPU_MAGIC))
         self.assertEqual([c for c in calls if c[0] in ('get', 'set', 'sleep')], [])
 
+    def test_restore_uses_completed_scan_and_leaves_a_busy_scan_alone(self):
+        path = 'A:\\Z30\\LUT\\LUT01.YF4'
+        hdr = header(tag=1)
+        files = {path: hdr}
+        uc, calls = self.make_vm(True, 1, files)
+        uc.mem_write(CACHE, struct.pack('<I', 2))
+        self.assertEqual(self.call(uc, BOOT), 1)
+        self.assertEqual(uc.mem_read(STATE, 4), struct.pack('<I', 1))
+        self.assertEqual(uc.mem_read(MIPU, 4), bytes(4))
+        uc.mem_write(CACHE, bytes(4))
+        self.assertEqual(self.call(uc, CORE + pl.ENTRY_SCAN), 1)
+        files.clear()
+        calls.clear()
+        uc.mem_write(pl.VG_UI_PHASE, bytes([2]))
+        self.assertEqual(self.call(uc, BOOT), 1)
+        self.assertEqual(uc.mem_read(MIPU, MIPU_BLOCK_BYTES), hdr[MIPU_BLOCK_OFFSET:MIPU_BLOCK_OFFSET + MIPU_BLOCK_BYTES])
+        self.assertEqual(calls, [])
+
     def test_boot_fills_the_slot_cache_so_ui_lookups_never_open_files(self):
         # Card builds scan the 16 slot headers at load (loader task); afterwards the slot
         # names, stepping and a UI preview read only the RAM cache (no FS_OPEN on the UI task).
         files = {'A:\\Z30\\LUT\\LUT03.YF4': header(title='Cine 03', tag=3),
                  'A:\\Z30\\LUT\\LUT09.YF4': header(title='Cine 09', tag=9)}
-        uc, calls = self.make_vm(True, 3, files, scan=True)
+        uc, calls = self.make_vm(True, 3, files)
         self.assertEqual(self.call(uc, BOOT), 1)
         self.assertEqual(struct.unpack('<I', uc.mem_read(CACHE, 4))[0] & 0xFF01, 0x0201)
         calls.clear()
@@ -212,7 +230,7 @@ class BootPreviewTest(unittest.TestCase):
         bad = bytearray(header(tag=2))
         struct.pack_into('<I', bad, 4, 4)
         files = {'A:\\Z30\\LUT\\LUT01.YF4': header(), 'A:\\Z30\\LUT\\LUT02.YF4': bytes(bad)}
-        uc, calls = self.make_vm(True, 1, files, scan=True)
+        uc, calls = self.make_vm(True, 1, files)
         self.call(uc, BOOT)
         previous = bytes(uc.mem_read(MIPU, MIPU_BLOCK_BYTES))
         self.assertEqual(self.call(uc, CORE + pl.ENTRY_NEXT, 1, 1), 0)
@@ -225,7 +243,7 @@ class BootPreviewTest(unittest.TestCase):
             'A:\\Z30\\LUT\\LUT05.YF4': header(title='', tag=5),
             'A:\\Z30\\LUT\\LUT14.YF4': header(title='Fuji Classic Chrome', tag=14),
         }
-        uc, calls = self.make_vm(True, 1, files, scan=True)
+        uc, calls = self.make_vm(True, 1, files)
         self.assertEqual(self.call(uc, BOOT), 1)
         # Read custom names via plut_slot_name (entry +20).
         def name_of(s):

@@ -116,7 +116,7 @@ DLT8_READER_WAIT = 50   # ms the caller leaves the reading to a worker that has 
 LV_REFRESH, LV_SETTINGS, LV_COMMIT = 0x100AA664, 0xC23469BC, 0x100AA6CE
 PROP_GET, PROP_SET = 0x10465984, 0x10465990
 PICTURE_CONTROL_KEY = 0x0526
-BOOT_BYTES = 640
+BOOT_BYTES = 288
 
 # OpenVG live-view overlay constants (identical to ready_banner.py — zero flicker!).
 VG_IMAGE = 0x10477C9C
@@ -1547,13 +1547,12 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'sc_empty:{c("r0", empty_str)}adds r1,r6,#4;movs r2,#0;'
         'sc_ecp:ldrb r3,[r0,r2];strb r3,[r1,r2];adds r2,#1;cmp r3,#0;bne sc_ecp;'
         'sc_next:adds r5,#1;b sc_loop;'
-        'sc_done:lsls r0,r10,#8;orr r0,r0,#1;str r0,[r4,#0];dmb sy;mov r0,r10;'
+        'sc_done:lsls r0,r10,#8;orr r0,r0,#1;dmb sy;str r0,[r4,#0];mov r0,r10;'
         'sc_ret:add sp,#16;pop {r4-r10,pc};'
 
         # plut_apply_preview(r0=state, r1=slot, r2=flags) -> r0=1 if applied/OFF, 0 if empty/invalid.
         # Instant (<1ms) MIPU preview update from RAM cache + LV_REFRESH/LV_COMMIT; never loads 64 MiB.
-        # flags bit 0 (UI callers: menu page, i menu, Fn+dial): never touch the card, sleep or
-        # call PROP_SET; LV_REFRESH + LV_COMMIT push the bumped mipu_gen to the live view.
+        # Bit 0: cached only. Bit 1: loader, publish without calling the UI/property service.
         'plut_apply_preview:push {r3-r9,lr};mov r4,r0;mov r5,r1;mov r9,r2;'
         f'{c("r8", mipu_buf)}'
         'cmp r5,#0;bne ap_slot;'
@@ -1571,7 +1570,7 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'{c("r6", cache_addr)}ldr r0,[r6,#0];tst r0,#1;bne ap_cached;'
         'tst r9,#1;bne ap_fail;'
         'movs r0,#0;bl plut_scan_slots;'
-        f'ap_cached:subs r0,r5,#1;movw r1,#{CACHE_ENTRY_BYTES};mul r0,r0,r1;adds r0,#4;add r6,r6,r0;'
+        f'ap_cached:dmb sy;subs r0,r5,#1;movw r1,#{CACHE_ENTRY_BYTES};mul r0,r0,r1;adds r0,#4;add r6,r6,r0;'
         'ldr r7,[r6,#0];tst r7,#1;beq ap_fail;'
         f'{c("r1", stock_snap + SNAP_SEQ)}ldr r0,[r1];adds r0,#1;str r0,[r1];dmb sy;'
         'movs r0,#0;str r0,[r8,#0];dmb sy;'
@@ -1593,13 +1592,14 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
         f'{c("r1", stock_snap + STOCK_SNAP_BYTES)}str r0,[r1,#{SNAP_GEN}];dmb sy;mov r5,r0;'
         f'{c("r1", stock_snap + SNAP_SEQ)}ldr r0,[r1];adds r0,#1;str r0,[r1];dmb sy;'
         f'{c("r0", VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq ap_ph_ok;cmp r0,#2;bne ap_ret;'
+        'ap_ph_ok:tst r9,#2;bne ap_ret;'
         # UI callers (i-menu dial, picker, Fn+dial, menu page) in live view: the stock Picture
         # Control nudge right away (user choice 2026-12-09). The tone / chroma tables only take
         # when the live view's own reconfigure writes them (device counters: tables written
         # during a running live view, ours or the stock's inside its apply, never showed; the
         # CMAT register did). LV_REFRESH / LV_COMMIT from the UI task raced the live-view task
         # (odd colours, freezes), so only the property changes here.
-        'ap_ph_ok:tst r9,#1;bne ap_nudge;'
+        'tst r9,#1;bne ap_nudge;'
         'ap_task:'
         f'{c("r0", VG_VIEW_KIND)}ldrb r0,[r0];cmp r0,#{IMENU_VIEW};beq ap_ret;'
         f'ldr r0,[r4,#{SNAP_FLAGS}];tst r0,#1;beq ap_nudge;'
@@ -1854,16 +1854,12 @@ def _slot_cache_and_hud_asm(mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
     )
 
 
-def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_snap, scan_fn=None, dev_path=0):
-    """Load-time (IMU task): if a LUT is selected, read ONLY its 512-byte header (fast,
-    no 16-slot scan at boot), populate mipu_buf, bump mipu_gen, and nudge Picture Control
-    (0x0526) with a 40ms gap so Nikon's live-view task rebuilds fresh CMAT + TONE + Y2C
-    and populates stock_snap + applies the boot LUT cleanly. Always returns 1.
+def _boot_preview_asm(ensure, plut_get, core, cache, dev_path=0):
+    """Scan once on the loader task and restore the selected preview from that same snapshot.
 
-    With scan_fn (the core's plut_scan_slots) the 16 slot headers are cached here first, in
-    the loader's task, so the i menu, the LUT page and Fn+dial never scan the card from the
-    UI task (a scan there can block it behind other card I/O until the watchdog resets)."""
-    scan = f'movs r0,#0;{n(scan_fn)}' if scan_fn else ''
+    The preview and slot name must agree even if a second SD read would fail.
+    Leave property changes to the deferred nudge after live view has settled.
+    """
     dev = ''
     if dev_path:
         from ..card import loader as cl
@@ -1877,43 +1873,15 @@ def _boot_preview_asm(ensure, plut_get, open_slot_fn, hdr_buf, mipu_buf, stock_s
             'dev_out:add sp,#48;'
         )
     return (
-        'push {r4-r8,lr};'
-        f'{dev}sub sp,#16;'
-        f'{scan}{n(ensure)}cmp r0,#0;beq boot_done;{n(plut_get)}cmp r0,#0;beq boot_done;'
-        f'ldr r5,[r0,#{ST_SLOT}];cmp r5,#0;beq boot_done;cmp r5,#{LUT_SLOTS};bhi boot_done;'
-        f'mov r0,r5;{n(open_slot_fn)}mov r8,r0;cmp r8,#0;blt boot_invalid;'
-        f'{c("r6", hdr_buf)}mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'movs r0,#0;str r0,[sp,#0];mov r0,r8;mov r1,r6;movw r2,#{YF4_HEADER_BYTES};mov r3,sp;{n(FS_READ)}'
-        f'cmp r0,#0;bne boot_close_done;ldr r0,[sp,#0];cmp r0,#{YF4_HEADER_BYTES};bne boot_close_done;'
-        f'mov r0,r6;movw r1,#{YF4_HEADER_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        + _check_slot_header('r6', 'boot_close_done', 'boot') +
-        f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne boot_no_preview;'
-        f'{c("r2", stock_snap + SNAP_SEQ)}ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
-        f'{c("r2", mipu_buf)}movs r0,#0;str r0,[r2,#0];str r0,[r2,#{MIPU_TOTAL_BYTES}];'
-        f'str r0,[r2,#{MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES}];dmb sy;'
-        f'add r0,r6,#{MIPU_BLOCK_OFFSET + 4};adds r1,r2,#4;movs r3,#{(MIPU_TOTAL_BYTES - 4) // 4};'
-        'boot_cp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne boot_cp;'
-        f'ldr r0,[r6,#{MIPU_BLOCK_OFFSET + 4}];tst r0,#{MIPU_FLAG_RGB65};beq boot_rg_done;'
-        f'mov r0,r6;movw r1,#{RGB65_EXT_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'movs r0,#0;str r0,[sp,#0];mov r0,r8;mov r1,r6;movw r2,#{RGB65_EXT_BYTES};mov r3,sp;{n(FS_READ)}'
-        f'cmp r0,#0;bne boot_rg_done;ldr r0,[sp,#0];cmp r0,#{RGB65_EXT_BYTES};bne boot_rg_done;'
-        f'mov r0,r6;movw r1,#{RGB65_EXT_BYTES};{n(CACHE_CLEAN_INVALIDATE)}'
-        f'ldr r0,[r6,#0];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne boot_rg_done;'
-        f'{c("r2", mipu_buf)}mov r0,r6;add r1,r2,#{MIPU_TOTAL_BYTES};movs r3,#{RGB65_EXT_BYTES // 4};'
-        'boot_rcp:ldr r7,[r0],#4;str r7,[r1],#4;subs r3,#1;bne boot_rcp;'
-        f'boot_rg_done:mov r0,r8;{n(FS_CLOSE)}'
-        f'{c("r2", mipu_buf)}dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r2,#0];dmb sy;'
-        f'{c("r4", stock_snap)}ldr r0,[r4,#{SNAP_GEN}];adds r0,#1;str r0,[r4,#{SNAP_GEN}];'
-        f'{c("r1", stock_snap + STOCK_SNAP_BYTES)}str r0,[r1,#{SNAP_GEN}];dmb sy;'
-        f'{c("r1", stock_snap + SNAP_SEQ)}ldr r0,[r1];adds r0,#1;str r0,[r1];dmb sy;'
-        # Never call PROP_SET(0x0526) or RTOS_SLEEP from the IMU task during on_load:
-        # calling the UI/property setter 0.5 s into boot can deadlock the shooting/UI
-        # controller before WL.PATCH finishes loading. mipu_lv_hit picks up mipu_gen safely.
-        'b boot_done;'
-        f'boot_no_preview:mov r0,r8;{n(FS_CLOSE)}b boot_done;'
-        f'boot_close_done:mov r0,r8;{n(FS_CLOSE)}'
-        f'boot_invalid:{n(plut_get)}cmp r0,#0;beq boot_done;ldr r1,[r0];cmp r1,r5;bne boot_done;movs r1,#0;str r1,[r0];'
-        'boot_done:movs r0,#1;add sp,#16;pop {r4-r8,pc};'
+        'push {r4-r6,lr};'
+        f'{dev}movs r0,#0;{n(core + ENTRY_SCAN)}'
+        f'{n(ensure)}cmp r0,#0;beq boot_done;{n(plut_get)}cmp r0,#0;beq boot_done;'
+        f'mov r4,r0;ldr r5,[r4,#{ST_SLOT}];cmp r5,#0;beq boot_done;cmp r5,#{LUT_SLOTS};bhi boot_done;'
+        # A concurrent scan is not evidence of a missing slot.
+        f'{c("r1", cache)}ldr r1,[r1];and r1,r1,#3;cmp r1,#1;bne boot_done;'
+        f'mov r1,r5;movs r2,#3;{n(core + ENTRY_PREVIEW)}cmp r0,#1;beq boot_done;'
+        f'ldr r1,[r4,#{ST_SLOT}];cmp r1,r5;bne boot_done;movs r1,#0;str r1,[r4,#{ST_SLOT}];'
+        'boot_done:movs r0,#1;pop {r4-r6,pc};'
     )
 
 
@@ -2695,7 +2663,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
       +4:  plut_release_pool(state)
       +8:  plut_ensure_loaded(state, slot)
       +12: plut_scan_slots(force)
-      +16: plut_apply_preview(state, slot, flags)  (flags bit 0: UI caller, no I/O / waits)
+      +16: plut_apply_preview(state, slot, flags)  (bit 0: cache only, bit 1: no nudge)
       +20: plut_slot_name(slot)
       +24: plut_next_slot(cur_slot, delta)
       +28: plut_draw_hud(slot)    (<0 erases)
@@ -2938,14 +2906,10 @@ def add(plan, downstream=False):
         info.update(gate=hex(address), gate_entry=hex(gate_addr | 1),
                     resume=hex(date_stamp.RESUME | 1))
     if is_card:
-        # Card builds: at load, restore the extension settings and read ONLY the selected slot's
-        # 512-byte header (fast, 0 SD I/O when OFF). Never call PROP_SET/RTOS_SLEEP during on_load;
-        # instead schedule a one-shot deferred boot nudge on plan.imu_extras once live view settles.
-        open_addr = core_addr + ENTRY_OPEN
+        # The scan already read every preview. Publish from RAM and nudge once the UI is idle.
         boot = plan.alloc(bytes(BOOT_BYTES))
         dev_path = plan.alloc(DEV_PATH) if DEV_PROBE else 0
-        plan.put(boot, assemble(_boot_preview_asm(ensure, plut_get, open_addr, hdr_buf, mipu_buf, stock_snap,
-                                             scan_fn=core_addr + ENTRY_SCAN, dev_path=dev_path), boot, BOOT_BYTES))
+        plan.put(boot, assemble(_boot_preview_asm(ensure, plut_get, core_addr, cache_addr, dev_path), boot, BOOT_BYTES))
         plan.on_load(boot)
         nudge_done = plan.alloc(bytes(4))
         nudge_addr = plan.alloc(bytes(BOOT_NUDGE_BYTES))
