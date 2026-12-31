@@ -108,7 +108,7 @@ class Frame:
                 self.writes.append((address, size))
 
         u.hook_add(UC_HOOK_CODE, get_state, begin=get & ~1, end=get & ~1)
-        for address in {FLUSH, CLEAN, date_stamp.CACHE_INVALIDATE, date_stamp.CACHE_CLEAN}:
+        for address in {FLUSH, CLEAN, date_stamp.CACHE_CLEAN_INVALIDATE, date_stamp.CACHE_CLEAN}:
             u.hook_add(UC_HOOK_CODE, maintain, begin=address, end=address)
         u.hook_add(UC_HOOK_MEM_WRITE, write, begin=Y_BASE, end=C_BASE + 0x2000000)
         self._coprocessor_hooks()
@@ -486,11 +486,12 @@ def check_full_frame(frame):
 
 
 def check_menu(stock, image, report):
-    """FILM page under the settings fixture: save and fresh-boot restore, rows step in place."""
+    """FILM page under the settings fixture: save, fresh-boot restore and picker callbacks."""
     from verify_sound_settings import Fixture
     from unicorn import UC_HOOK_CODE
-    from unicorn.arm_const import UC_ARM_REG_R1
+    from unicorn.arm_const import UC_ARM_REG_R0
     from z30_extensions.features.photo.film_grain_ui import MAGIC
+    from z30_extensions.host.config import CFG_CAMERA_PATH, unpack_config
     report = dict(report, features=dict(report['features'], shutter_sound=report['features']['menu_framework']))
     control = report['features']['film_grain_control']
     offset, strength, nef = control['state_offset'], control['strength_offset'], control['nef_offset']
@@ -505,8 +506,8 @@ def check_menu(stock, image, report):
         first.set(offset, style)
         first.set(strength, code)
         first.set(nef, write)
-        assert first.call(functions['grain_save']) == 1 and path in files
-        assert files[path] == record(code | write << 8, style), files[path].hex()
+        assert first.call(functions['grain_save']) == 1
+        assert unpack_config(files[CFG_CAMERA_PATH])[MAGIC] == (code | write << 8, style, 0, 0)
         second = Fixture(stock, image, report, files, properties={})
         assert (second.word(offset), second.word(strength), second.word(nef)) == (style, code, write)
         assert not second.opened
@@ -525,12 +526,16 @@ def check_menu(stock, image, report):
     fixture = Fixture(stock, image, report, {}, properties={})
     navigation = []
 
-    def boundary(u, address, size, data):
-        if address == 0x1045F732:
-            navigation.append(u.reg_read(UC_ARM_REG_R1))
+    def boundary(u, address, size, name):
+        if name == 'picker_show':
+            descriptor = u.reg_read(UC_ARM_REG_R0)
+            navigation.append(int.from_bytes(u.mem_read(descriptor + 12, 4), 'little'))
+        else:
+            navigation.append(name)
         fixture.ret(0)
-    for address in (fixture.f['labels'] & ~1, functions['grain_labels'] & ~1, 0x1045F732, 0x1045D54C, 0x10453FAC):
-        fixture.u.hook_add(UC_HOOK_CODE, boundary, begin=address, end=address)
+    for name in ('picker_show', 'show_error'):
+        address = fixture.f[name] & ~1
+        fixture.u.hook_add(UC_HOOK_CODE, boundary, name, begin=address, end=address)
     page = fixture.state + control['page_offset']
     for row, field, expected in ((0, offset, 1), (0, offset, 2), (0, offset, 0), (1, strength, 1),
                                  (1, strength, 2), (1, strength, 3), (1, strength, 4), (1, strength, 5),
@@ -538,10 +543,15 @@ def check_menu(stock, image, report):
         navigation.clear()
         fixture.u.mem_write(page + 22, struct.pack('<2H', row, 0))
         fixture.call(functions['grain_action'], (page,))
-        assert fixture.word(field) == expected and navigation == [control['page_index']], (row, expected, navigation)
+        callback = functions['grain_pick_' + ('style', 'strength', 'nef')[row]]
+        assert navigation == [callback]
+        choice = (expected + 2) % 6 if row == 1 else expected
+        assert fixture.call(callback, (choice, page)) == 1
+        assert fixture.word(field) == expected
+        fixture.set(field, 0xFFFFFFFF)
         fixture.call(functions['grain_restore'])
         assert fixture.word(field) == expected
-    cases.append(dict(rows_step_in_place_and_save=True))
+    cases.append(dict(pickers_save_and_restore=True))
     before = (fixture.word(offset), fixture.word(strength), fixture.word(nef))
     navigation.clear()
     fixture.u.mem_write(page + 22, struct.pack('<2H', 3, 0))
@@ -549,9 +559,8 @@ def check_menu(stock, image, report):
     assert (fixture.word(offset), fixture.word(strength), fixture.word(nef)) == before and not navigation
     cases.append(dict(rows_past_the_last_do_nothing=True))
     fixture.short_write = True
-    fixture.u.mem_write(page + 22, struct.pack('<2H', 0, 0))
-    fixture.call(functions['grain_action'], (page,))
-    assert fixture.word(offset) == 1 and fixture.word(52) == 8
+    assert fixture.call(functions['grain_pick_style'], (1, page)) == 0
+    assert fixture.word(offset) == 1 and fixture.word(52) == 8 and navigation == ['show_error']
     cases.append(dict(save_failure_keeps_choice_and_reports=True))
     return cases
 
