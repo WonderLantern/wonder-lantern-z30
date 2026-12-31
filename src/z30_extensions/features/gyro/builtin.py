@@ -91,6 +91,8 @@ def add(plan, code, choice=None):
         raise ValueError('Shared cache routine exceeds its slot')
     plan.put(sync, raw)
     c = constant
+    hq = plan.features.get('open_gate', {}).get('hq_flag')
+    sensor = f"{c('r0', hq)} str r0,[r7,#56];" if hq else ''
     auto = plan.alloc(bytes(384))
     plan.put(auto, assemble(f'''
         push {{r3-r7,lr}};
@@ -107,7 +109,7 @@ def add(plan, code, choice=None):
         dmb ish; str r5,[r4];
         mov r0,r5; {c('r1', len(code))} {invoke(sync)}
         cmp r0,#1; bne fail;
-        {c('r7', lay['ctx'])} add r7,r5,r7;
+        {c('r7', lay['ctx'])} add r7,r5,r7;{sensor}
         mov r0,r6; mov r1,r7; orr r3,r5,#1; blx r3;
         cmp r0,#1; bne fail;
         {c('r0', lay['slot'])} ldr r3,[r5,r0]; tst r3,#1; beq fail;

@@ -219,6 +219,7 @@ static struct {
     uint8_t *pool, *tmp; uint32_t ntrans, io_us; volatile uint32_t req_cfg; uint32_t gcfg, odr_us; struct log_rec *log; struct imu_ev *ev; uint32_t ev_head, ev_count, empty_run, fixes;
     uint32_t nf_imu_old, nf_nsamp, nf_focal, nf_angle, was_stale;
     struct asample *ring;                /* timestamped cumulative angle (in pool) */
+    volatile uint32_t ring_seq;          /* odd while the sole writer changes a sample */
     volatile uint32_t ring_head;         /* published after each IMU push */
     uint32_t head, count, total;
     volatile uint32_t mode;              /* read by the VrMx callback */
@@ -245,7 +246,8 @@ static struct {
  * features/gyro/frames.py, which maps the AF and subject frames into the live-view
  * rectangle enlarged by 1 / zoom (the frames were off by the extra crop, more so
  * towards the edges). */
-struct context { uint32_t armed, pad; char text[40]; volatile uint32_t disp_zoom; int16_t *disp_rects; };
+struct context { uint32_t armed, pad; char text[40]; volatile uint32_t disp_zoom; int16_t *disp_rects; const volatile uint32_t *hq; };
+_Static_assert(__builtin_offsetof(struct context, hq) == 56, "gyro/builtin.py");
 _Static_assert(sizeof(struct context) <= 64, "module context is 64 bytes");
 
 void *memcpy(void *d, const void *s, uint32_t n)
@@ -278,9 +280,11 @@ static void push_sample(uint64_t t)
 {
     uint32_t h = G.ring_head;
     struct asample *s = &G.ring[h];
+    G.ring_seq++; barrier();
     s->t_us = t; s->yaw = G.cyaw; s->pitch = G.cpitch; s->roll = G.croll;
     barrier();
     G.ring_head = (h + 1) % N_ASAMP;
+    barrier(); G.ring_seq++;
 #ifndef EVR_PRODUCT
     if (IS_GYRO(G.mode)) {
         struct alog *a = &G.alog[G.al_head];
@@ -327,7 +331,7 @@ static void integrate(int16_t gx, int16_t gy, int16_t gz)
     /* track bias (~3 s) only while still: a pan must never leak into it */
     double d0 = r[0] - G.bias[0], d1 = r[1] - G.bias[1], d2 = r[2] - G.bias[2];
     double kb = (double)G.odr_us / 3000000.0;
-    if (d0 * d0 < 9.0 && d1 * d1 < 9.0 && d2 * d2 < 9.0)
+    if (d0 * d0 + d1 * d1 + d2 * d2 < 1.0)  /* residual speed below 1 degree/s */
         for (int i = 0; i < 3; i++) G.bias[i] += (r[i] - G.bias[i]) * kb;
     double k = (double)G.odr_us * 1e-6 * PI / 180.0;
     G.cyaw += (r[0] - G.bias[0]) * k;
@@ -381,6 +385,9 @@ static struct {
  * bias moved by more than 0.01 deg/s since the last write. The file goes through
  * the stock wrappers the menu settings use (init / open / read / close); a
  * missing or damaged file just means the normal calibration. */
+/* Use an entire private cache line, including the one-byte oversize check. */
+#define GZ_CLEAN_INV ((void (*)(void *, uint32_t))0x10204B7Du)
+#define GZ_CLEAN ((void (*)(void *, uint32_t))0x10204B0Du)
 #define GZ_MAGIC 0x315A4757u
 #define GZ_SUCCESS 0x04370080u
 #define GZ_MAX 50000             /* mdps: sanity limit only */
@@ -404,10 +411,12 @@ static void gz_start(uint32_t *st)
 
 static int gz_load(int32_t b[3])
 {
-    uint32_t st[12], rec[6] = {0}, n = 0;
+    uint32_t st[12], rec[16] __attribute__((aligned(64))), n = 0;
     gz_start(st);
     if (GZ_OPEN(st, 0, 0) != GZ_SUCCESS) return 0;
+    GZ_CLEAN_INV(rec, sizeof rec);
     uint32_t r = GZ_READ(st, rec, 21, &n);
+    GZ_CLEAN_INV(rec, sizeof rec);
     GZ_CLOSE(st);
     if (r != GZ_SUCCESS || n != 20 || rec[0] != GZ_MAGIC) return 0;
     if (rec[4] != ~(rec[0] ^ rec[1] ^ rec[2] ^ rec[3])) return 0;
@@ -420,11 +429,12 @@ static int gz_load(int32_t b[3])
 
 static int gz_save(const int32_t b[3])
 {
-    uint32_t st[12], rec[5], done = 0;
+    uint32_t st[12], rec[16] __attribute__((aligned(64))), done = 0;
     rec[0] = GZ_MAGIC; rec[1] = (uint32_t)b[0]; rec[2] = (uint32_t)b[1]; rec[3] = (uint32_t)b[2];
     rec[4] = ~(rec[0] ^ rec[1] ^ rec[2] ^ rec[3]);
     gz_start(st);
     if (GZ_OPEN(st, 0x301, 0) != GZ_SUCCESS) return 0;
+    GZ_CLEAN(rec, sizeof rec);
     int32_t w = GZ_WRITE_RAW((int32_t)st[2], rec, 20, &done);
     uint32_t c = GZ_CLOSE(st);
     return w == 0 && done == 20 && c == GZ_SUCCESS;
@@ -464,8 +474,10 @@ static int imu_setup(uint32_t cfg, uint32_t g)
         P.dirty = 1;
         ok = imu_write(R_GCFG, (uint8_t)g) & imu_write(R_FIFO_CFG1, 0x02) & imu_write(R_FIFO_CFG, 0x40) &
              imu_write(R_SPR, 0x02) & imu_write(R_PWR, (uint8_t)(P.pwr_stock | 0x0C));
-        G.gcfg = g; G.odr_us = g == GYRO_CFG_200 ? 5000u : 10000u;
-        if (ok) P.cfg = 0; else G.setup_fails++;
+        if (ok) {
+            G.gcfg = g; G.odr_us = g == GYRO_CFG_200 ? 5000u : 10000u;
+            P.cfg = 0;
+        } else G.setup_fails++;
     }
     G.t_last = 0;
     return ok;
@@ -528,6 +540,13 @@ static void period_ctl(void)
 }
 
 #ifdef EVR_PRODUCT
+/* A frame may have been published during card I/O after this tick took its timestamp. */
+static int evr_recent(uint64_t now)
+{
+    uint64_t last = __atomic_load_n(&P.t_evr, __ATOMIC_ACQUIRE);
+    return last && (last >= now || now - last < EVR_GONE_US);
+}
+
 static void imu_tick(uint32_t stock_result)
 {
     G.busy_imu = 1; barrier();
@@ -560,7 +579,7 @@ static void imu_tick(uint32_t stock_result)
         goto out;
     }
     if (logging) { D.stock_run = 0; acc_update(); }
-    int need_evr = G.mode != M_OFF && P.t_evr != 0 && now - P.t_evr < EVR_GONE_US;
+    int need_evr = G.mode != M_OFF && evr_recent(now);
     if (!need_evr && P.ctx) P.ctx->disp_zoom = 0;
     int active = need_evr || logging;
     if (!active) {
@@ -580,7 +599,10 @@ static void imu_tick(uint32_t stock_result)
     }
     if (G.req_cfg || G.gcfg != want_gcfg) {
         uint32_t rq = G.req_cfg ? G.req_cfg : want_gcfg;
-        imu_write(R_GCFG, (uint8_t)rq); imu_write(R_SPR, 0x02);
+        if (!imu_write(R_GCFG, (uint8_t)rq) || !imu_write(R_SPR, 0x02)) {
+            G.t_last = 0; G.gcfg = 0; G.backoff_until = now + 100000u;
+            goto out;
+        }
         G.gcfg = rq; G.odr_us = rq == GYRO_CFG_100 ? 10000u : rq == GYRO_CFG_200 ? 5000u : 2000u;
         G.t_last = 0; G.req_cfg = 0;
         goto out;
@@ -620,15 +642,16 @@ static void imu_tick(uint32_t stock_result)
             if (!dok) {
                 if (logging) {
                     D.datafail++; diag(DE_DATAFAIL, now, (int32_t)got, (int32_t)want);
-                    G.backoff_until = time_us() + LOG_RETRY_US; partial = 1;
+                    G.backoff_until = time_us() + LOG_RETRY_US;
                 } else G.backoff_until = time_us() + 1000000u;
+                partial = 1;
                 break;
             }
             got += n;
         }
     }
     for (uint32_t i = 0; i + 8 <= got; i += 8) {
-        if (tmp[i] & 0x80) continue;
+        if (tmp[i] == 0x80) continue;
         if ((tmp[i] & 0xFC) != 0x20) {
             if (logging) { D.desync++; diag(DE_DESYNC, now, (int32_t)i, tmp[i]); }
             imu_write(R_SPR, 0x02); G.t_last = 0; nvalid = 0; goto out;
@@ -690,7 +713,7 @@ static void imu_tick(uint32_t stock_result)
         idx++;
     }
     if (logging) D.last_sample = G.t_last;
-    G.imu_t = tcount;
+    __atomic_store_n(&G.imu_t, tcount, __ATOMIC_RELEASE);
 out:
     if (logging) {
         frames_take();
@@ -716,7 +739,10 @@ static void imu_tick(uint32_t stock_result)
     if (rq) {
         /* ODR change / resync requested by the menu: apply in this task, flush, resync */
         G.ntrans = 2;
-        imu_write(R_GCFG, (uint8_t)rq); imu_write(R_SPR, 0x02);
+        if (!imu_write(R_GCFG, (uint8_t)rq) || !imu_write(R_SPR, 0x02)) {
+            G.t_last = 0; G.gcfg = 0; G.backoff_until = now + 100000u;
+            goto out;
+        }
         G.gcfg = rq; G.odr_us = rq == GYRO_CFG_100 ? 10000u : rq == GYRO_CFG_200 ? 5000u : 2000u;
         G.t_last = 0; G.req_cfg = 0; evf = EV_ODR | EV_FLUSH;
         G.io_us = (uint32_t)(time_us() - now); goto out;
@@ -753,7 +779,7 @@ static void imu_tick(uint32_t stock_result)
      * out of step with the 8-byte packets, so the axes would be read shifted (camera:
      * pitch showing up as roll until a power cycle). Flush and resync instead. */
     for (uint32_t i = 0; i + 8 <= got; i += 8) {
-        if (tmp[i] & 0x80) continue;
+        if (tmp[i] == 0x80) continue;
         if ((tmp[i] & 0xFC) != 0x20) {
             G.ntrans++; imu_write(R_SPR, 0x02); evf |= EV_FLUSH | EV_DESYNC; G.t_last = 0;
             STAT(G.desyncs++); nvalid = 0;
@@ -788,7 +814,7 @@ static void imu_tick(uint32_t stock_result)
         push_sample(G.t_last);
         idx++;
     }
-    G.imu_t = tcount; STAT(G.imu_ticks++);
+    __atomic_store_n(&G.imu_t, tcount, __ATOMIC_RELEASE); STAT(G.imu_ticks++);
 out:
     if (evf != 0xFFFF && G.ev) ev_push(now, stock_result, nvalid, count, evf);
     barrier(); G.busy_imu = 0;
@@ -802,9 +828,10 @@ static uint64_t lead_us(void) { return G.frame_us > 25000.0 ? LEAD_30P_US : LEAD
 
 /* Interpolate cumulative angle at target. 1 = ok (age_us = how far target is
  * beyond the newest sample, 0 when bracketed); 0 = no usable data. */
-static int angle_at3(uint64_t target, double *y, double *p, double *rl, uint32_t *age_us)
+static int interpolate(uint64_t target, double *y, double *p, double *rl, uint32_t *age_us)
 {
     uint32_t head = G.ring_head;
+    barrier();
     struct asample *nw = &G.ring[(head + N_ASAMP - 1) % N_ASAMP];
     if (nw->t_us == 0) return 0;
     if (target >= nw->t_us) {
@@ -842,6 +869,20 @@ static int angle_at3(uint64_t target, double *y, double *p, double *rl, uint32_t
 }
 
 
+/* A writer may wrap onto the pair being read. Never wait for a preempted IMU task. */
+static int angle_at3(uint64_t target, double *y, double *p, double *rl, uint32_t *age_us)
+{
+    for (unsigned retry = 0; retry < 3; retry++) {
+        uint32_t seq = G.ring_seq;
+        if (seq & 1u) continue;
+        barrier();
+        int ok = interpolate(target, y, p, rl, age_us);
+        barrier();
+        if (seq == G.ring_seq) return ok;
+    }
+    return 0;
+}
+
 /* ---- VrMx path-1 callback: rewrite corners ---------------------------- */
 static int32_t rdi(const uint8_t *p, uint32_t o) { return *(const volatile int32_t *)(p + o); }
 static void wri(uint8_t *p, uint32_t o, int32_t v) { *(volatile int32_t *)(p + o) = v; }
@@ -872,7 +913,7 @@ static void frame(const uint8_t *input, uint8_t *result, const uint8_t *meta, ui
     int32_t cx[8], cy[8];
     for (int i = 0; i < 8; i++) { cx[i] = rdi(result, corner_off(i)); cy[i] = rdi(result, corner_off(i) + 4); }
 #ifdef EVR_PRODUCT
-    P.t_evr = now;
+    __atomic_store_n(&P.t_evr, now, __ATOMIC_RELEASE);
 #endif
     double scx = 0, scy = 0, s0x = 0, s0y = 0;
     for (int i = 0; i < 4; i++) { scx += cx[i]; scy += cy[i]; s0x += cx[i + 4]; s0y += cy[i + 4]; }
@@ -891,7 +932,8 @@ static void frame(const uint8_t *input, uint8_t *result, const uint8_t *meta, ui
      * with VR off, pure gyro. w blends over ~0.3 s so the framing never jumps. */
     if (meta) {
         uint32_t lx = *(const volatile uint16_t *)(meta + 0x29B8), ly = *(const volatile uint16_t *)(meta + 0x29BC);
-        if (lx != G.lv_x || ly != G.lv_y) G.lv_quiet = 0; else if (G.lv_quiet < 1000) G.lv_quiet++;
+        if (G.lv_x == 0xffffffffu) G.lv_quiet = 1000;  /* first sample is a baseline */
+        else if (lx != G.lv_x || ly != G.lv_y) G.lv_quiet = 0; else if (G.lv_quiet < 1000) G.lv_quiet++;
         G.lv_x = lx; G.lv_y = ly;
     }
     double lens_t = G.lv_quiet < LENS_HOLD_FRAMES ? 1.0 : 0.0;
@@ -926,7 +968,7 @@ static void frame(const uint8_t *input, uint8_t *result, const uint8_t *meta, ui
         double sgn = 1.0;                     /* sign A (+) confirmed on camera */
         double tgt_dx = G.tgt_dx, tgt_dy = G.tgt_dy;
         double yaw, pitch, rollv = 0;
-        uint64_t it = G.imu_t;
+        uint64_t it = __atomic_load_n(&G.imu_t, __ATOMIC_ACQUIRE);
         int f_imu = it != 0 && now + 5000u >= it && (now > it ? now - it : 0) <= STALE_US;
         int f_ns = G.biased && G.nsamp >= 10, f_fo = focal_mm > 0 && focal_mm <= 1000;
         int fresh = f_imu && f_ns && f_fo && angle_at3(now - lead_us(), &yaw, &pitch, &rollv, &age);
@@ -1207,7 +1249,7 @@ static uint32_t arm(const struct z30_module_api *api, struct context *c)
     G.gcfg = GYRO_CFG; G.odr_us = 2000u;
 #endif
     G.req_cfg = 0;
-    G.ring_head = 0; G.imu_t = 0; G.mode = M_OFF; G.paused = 0; G.t_last = 0; G.nsamp = 0; G.biased = 0; G.cal_n = G.cal_us = G.cal_tries = 0; G.best_var = 0; G.t_frame = 0; G.frame_us = 0;
+    G.ring_seq = 0; G.ring_head = 0; G.imu_t = 0; G.mode = M_OFF; G.paused = 0; G.t_last = 0; G.nsamp = 0; G.biased = 0; G.cal_n = G.cal_us = G.cal_tries = 0; G.best_var = 0; G.t_frame = 0; G.frame_us = 0;
     G.tgt_dx = G.tgt_dy = G.out_dx = G.out_dy = 0; G.gyro_ok = 0; G.was_stale = 0; G.empty_run = 0;
     for (uint32_t i = 0; i < N_ASAMP; i++) G.ring[i].t_us = 0;
     G.t_armed = time_us(); G.t0_sine = G.t_armed;
@@ -1308,6 +1350,7 @@ static uint32_t save(const struct z30_module_api *api, struct context *c)
 /* entering gyro from OFF: start from the current angle, no stale correction */
 static void enter_gyro(void)
 {
+    G.lv_x = G.lv_y = 0xffffffffu;
     G.lv_w = 0; G.lv_quiet = 1000; G.distress = 0; G.dscale = 1.0;
     double y = 0, p = 0, rl0 = 0; uint32_t age = 0;
     if (angle_at3(time_us(), &y, &p, &rl0, &age)) { G.lp_yaw = y; G.lp_pitch = p; G.lp_roll = rl0; }

@@ -191,7 +191,7 @@ typedef int32_t (*zf_path_fn)(const char *path);
 #define IS_OG(width, height) (IS_4K(width) && (width) * 2u == (height) * 3u)
 
 struct cfg {                                     /* the samples' layout, worked out by the embed */
-    uint32_t slot, c_us, readout_us, width, height, imu_hz, ratio, nf, vts, vdelta;
+    uint32_t hq, slot, c_us, readout_us, width, height, imu_hz, ratio, nf, vts, vdelta;
     int32_t bias[3];
     float ascale;
     double cap_us;                               /* the capture period */
@@ -212,7 +212,7 @@ static struct { struct fr *ring; volatile uint32_t head; uint32_t tail, drops, l
 /* L (the clip being recorded) and E (the clip waiting for its embed) live in the
  * pool (state_alloc), not in the payload: the built-in copy has 32 KB */
 struct lstate {
-    uint32_t open, cand, dot, cont, split_next;
+    uint32_t open, cand, dot, cont, split_next, hq;
     uint32_t acc_on, acc_cfg; int16_t acc[3];
     uint32_t ff_seen;
     uint64_t ff_before, cand_ff, ff_ts, ff_at, closed_at;
@@ -621,9 +621,11 @@ static uint32_t build_slot(uint8_t *s, const struct cfg *c, uint32_t k, double s
  * 22 ms at 60p, 1/100 s, 17 ms at 120p, 1/200 s) are this minus half their exposure:
  * 4K 33.4 + 18.6 - 10, 1080p 33.4 + 11.6 - 10, 16.7 + 10.3 - 5, 8.3 + 11.2 - 2.5;
  * the optical-flow offsets of 39 clips (24-120 fps, 1/250-1/25 s) agree. */
-static uint32_t readout_centre(uint32_t width, double period_us)
+static void readout_timing(struct cfg *c, double period_us)
 {
-    return (uint32_t)(period_us + (double)(IS_4K(width) ? READ_DELAY_4K : READ_DELAY_1080));
+    int full = IS_4K(c->width) || (c->hq && c->width == 1920u && c->height == 1080u);
+    c->readout_us = IS_OG(c->width, c->height) ? OG_READOUT_US : full ? 21000u : 9000u;
+    c->c_us = (uint32_t)(period_us + (double)(full ? READ_DELAY_4K : READ_DELAY_1080));
 }
 
 /* META_TV -> µs (1e6 * 2^(-tv / 192)); 0 for 0 */
@@ -970,7 +972,7 @@ static void embed_abandon(int32_t fd)
  * only when it is closed (camera, 2026-11-22: a battery pulled while recording
  * leaves nothing on the card), so power lost before then leaves the stock clip.
  * The samples: one per video frame, video frame k at t1 + k * capture period, its
- * centre row read readout_centre() later; its IMU samples are those of
+ * centre row read c_us later; its IMU samples are those of
  * [centre - T/2, centre + T/2) read in order from the temp file.
  * In two steps. embed_start() checks the clip and writes the mdat header;
  * embed_frames() writes the samples and stops at a frame boundary when the camera
@@ -1010,8 +1012,6 @@ static uint32_t embed_start(void)
         r = EM_NOVIDEO;
         struct cfg *c = &E.c;
         if (!video_track(fd, moov, moov_size)) goto out;
-        c->readout_us = IS_OG(c->width, c->height) ? OG_READOUT_US
-                        : IS_4K(c->width) ? 21000u : 9000u;         /* Gyroflow's Z30 readout times */
         /* the capture period */
         uint32_t nd = E.n_last - E.n0 + 1u, ratio = (E.nf + nd / 2u) / nd;
         if (ratio < 1u) ratio = 1u;
@@ -1020,7 +1020,7 @@ static uint32_t embed_start(void)
         double cap = E.disp_us > 0.0 ? E.disp_us / (double)ratio : file_us;
         if (cap < 4000.0 || cap > 50000.0) cap = file_us;
         c->ratio = ratio; c->cap_us = cap; c->nf = E.nf; c->vts = E.vts; c->vdelta = E.vdelta;
-        c->c_us = readout_centre(c->width, cap);
+        readout_timing(c, cap);
         c->slot = cap > 25000.0 ? 640u : cap > 12000.0 ? 512u : 384u;
         /* the focal length: the live one per frame when its first value is the clip's
          * tag (within 0.2 mm), else the tag for the whole clip; the exposure time the
@@ -1428,6 +1428,7 @@ static void log_close(uint64_t now)
         uint8_t *d = (uint8_t *)c;
         for (uint32_t i = 0; i < sizeof *c; i++) d[i] = 0;
         c->width = 1920u; c->height = 1080u;                     /* the embed reads them from tkhd */
+        c->hq = L.hq;
         c->readout_us = 9000u;
         c->imu_hz = G.odr_us ? 1000000u / G.odr_us : 200u;
         for (int i = 0; i < 3; i++) c->bias[i] = L.bias[i];
@@ -1445,6 +1446,8 @@ static void log_close(uint64_t now)
 
 static void log_open(const char *vp, uint32_t dot, uint64_t t0)
 {
+    /* Latch at open: the menu can change before this clip is embedded. */
+    L.hq = P.ctx && P.ctx->hq && *P.ctx->hq;
     str_cpy(L.last, vp, sizeof L.last);
     if (D.report) diag_report();                   /* the last clip's, embed still pending */
     /* diagnostics are off unless the card has A:\WL-GLOG.ON when the clip opens */
