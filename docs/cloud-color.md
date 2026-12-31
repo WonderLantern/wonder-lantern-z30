@@ -4,7 +4,7 @@
 
 > 本次新增的统一配置、历史定位、灰显、优化校准恢复和加载失败回退只做了离线验证。上面的实机记录对应旧版。
 
-本功能的 1 KiB Direct-ISP 硬件色彩管线方案与 `.NP3` 编译流程来源于 **[z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)**（MIT）；详细的实拍对比图与色差（ΔE）评测请看该仓库。现在转换已经内置在 WonderLantern Z30 打包器的「云创色彩」页签里。在机身侧，本功能与 **照片 LUT（DLTP v5 / 64 MiB CPU 3D LUT）** 分开实现，有独立的 SD 卡目录、扩展菜单页面和 `i` 菜单横向拨盘条。两者**互斥**：任何入口选了其中一个，另一个会自动变成 `OFF`（见第三节）。
+本功能的 1 KiB Direct-ISP 硬件色彩管线方案与 `.NP3` 编译流程来源于 **[z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool)**（本仓库引入的历史版本沿用原 MIT / MIT-NC 授权；原仓库自 `3643d75` 起已切换为对齐 WLCL 2.0 条款的 Z30 Direct-ISP Community License 2.0，详见 `THIRD_PARTY_NOTICES.md`）；详细的实拍对比图与色差（ΔE）评测请看该仓库。现在转换已经内置在 WonderLantern Z30 打包器的「云创色彩」页签里。在机身侧，本功能与 **照片 LUT（DLTP v5 / 64 MiB CPU 3D LUT）** 分开实现，有独立的 SD 卡目录、扩展菜单页面和 `i` 菜单横向拨盘条。两者**互斥**：任何入口选了其中一个，另一个会自动变成 `OFF`（见第三节）。
 
 ---
 
@@ -34,7 +34,7 @@
 
 后三种是已移除的旧引擎。清晰度和锐化是空间滤波，1 KiB 表装不下，不会还原。`0310` 配方里旧版的对比度、亮度、饱和度滑块在 NX Studio 中对结果没有影响，引擎同样忽略。
 
-`.NP3` 只在云创色彩页签导入，照片 LUT 页签只接受 `.cube`。引擎来自 z30-direct-isp-tool 的 `whitebox/`，许可为 MIT-NC（仅限非商业用途）。
+`.NP3` 只在云创色彩页签导入，照片 LUT 页签只接受 `.cube`。引擎来自 z30-direct-isp-tool 的 `whitebox/`，本仓库随包版本许可为 MIT-NC（仅限非商业用途；原仓库自 `3643d75` 起的新版本已统一切换为 Z30 Direct-ISP Community License 2.0）。
 
 ---
 
