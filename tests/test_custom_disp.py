@@ -6,7 +6,7 @@ import struct
 import unittest
 from pathlib import Path
 
-from unicorn import UC_ARCH_ARM, UC_MODE_THUMB, Uc
+from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB, Uc
 from unicorn.arm_const import (
     UC_ARM_REG_CPSR, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1,
     UC_ARM_REG_R2, UC_ARM_REG_SP,
@@ -15,7 +15,7 @@ from unicorn.arm_const import (
 from z30_extensions.build import build
 from z30_extensions.container import extract_eg
 from z30_extensions.features.liveview.custom_disp_ui import (
-    DEFAULT_ENABLED, DEFAULT_PAGES, DISP_OFFSET, HIST_MASKS, HIST_MASK_COUNT,
+    DEFAULT_ENABLED, DEFAULT_PAGES, DISP_OFFSET, HIST_MASKS, HIST_MASK_COUNT, REPAINT,
     SNAPSHOT, STOCK_HIST_MASK,
 )
 from z30_extensions.features.liveview.full_info_windows import WINDOWS
@@ -88,6 +88,30 @@ def test_custom_disp_runtime_mapping_and_level_get():
     hist_for_disp = int(fns['cdisp_hist_for_disp'], 16)
     level_get = int(fns['cdisp_level_get'], 16)
     cdisp_apply = int(fns['cdisp_apply'], 16)
+
+    # Stock update dispatch already pushed r4 and lr. A pending redraw must
+    # survive busy/menu ticks, run once on the GUI task, and preserve dispatch.
+    from z30_extensions.features.photo.photo_lut import AF_WORKING
+    from z30_extensions.features.portrait.layout import DRAW_BUSY, FULL_PAGE_REDRAW, PHOTO_BACKEND, UI_SERVICE_PHASE
+
+    uc.mem_map(AF_WORKING & ~4095, 4096)
+    uc.mem_write(FULL_PAGE_REDRAW, b'\x70\x47')
+    uc.mem_write(0x10310C20, b'\x70\x47')
+    hits = []
+    uc.hook_add(UC_HOOK_CODE, lambda u, *_: hits.append(u.reg_read(UC_ARM_REG_R0)),
+                begin=FULL_PAGE_REDRAW, end=FULL_PAGE_REDRAW)
+    uc.mem_write(UI_SERVICE_PHASE, b'\x02')
+    uc.mem_write(PHOTO_BACKEND, struct.pack('<I', 1))
+    uc.mem_write(cdisp_state + REPAINT, struct.pack('<I', 1))
+    table = stack_top - 128
+    uc.mem_write(table, struct.pack('<II', 123, 456))
+    for view, busy, af, count in ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1), (0, 0, 0, 1)):
+        uc.mem_write(DRAW_BUSY, struct.pack('<I', busy))
+        uc.mem_write(AF_WORKING, struct.pack('<I', af))
+        uc.mem_write(stack_top - 8, struct.pack('<II', 0, RETURN_SENTINEL | 1))
+        result, _, _ = _call(uc, 0x10310C18, stack_top - 8, table, view)
+        assert result == (123, 456)[view] and uc.reg_read(UC_ARM_REG_SP) == stack_top
+        assert hits == [0] * count
 
     # 1. Apply defaults (enabled=1, pages=0x0E060008 -> DISP 2 & 3 have histogram -> 0xCCC).
     _call(uc, cdisp_apply, stack_top)
