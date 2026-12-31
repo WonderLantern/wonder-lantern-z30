@@ -411,17 +411,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     if evr_hook:
         from .features.modules.evr_hook import add
         add(plan)
-    if imu_hook:
-        from .features.modules.imu_hook import add
-        add(plan)
-    if (getattr(plan, 'imu_extras', None) and 'imu_hook' not in plan.features
-            and (not card or 'shutter-sound' in features)):
-        # A sound-only card needs the same polling tick as full, where the
-        # tracker / gyro hook already runs the registered callbacks.
-        from .features.modules.imu_hook import add
-        add(plan)
-    if 'mode-look-memory' in features and 'imu_hook' not in plan.features:
-        # Card builds need the temperature/accelerometer task for the mode-dial tick too.
+    # A minimal card can register ticks without the gyro, tracker or Core API.
+    if (imu_hook or getattr(plan, 'imu_extras', None)) and 'imu_hook' not in plan.features:
         from .features.modules.imu_hook import add
         add(plan)
     if face_hook:

@@ -7,7 +7,7 @@ the code (text, opening, scrolling, OK, picker, saving).
 
     PAGE = ListPage('soft', 983, 'Soft focus',
                     [Pick('Style', STYLES), Pick('Strength', LEVELS, field=8, default=1)],
-                    slots=..., save=Save(b'WLS1', 'WL-SOFT.CFG', ...))
+                    slots=..., save=Save(0x32534C57, 'WL-SOFT.CFG', ...))
 
 Rows:
   Option  one choice of the page's own value. OK stores it, saves and goes back; '*' marks

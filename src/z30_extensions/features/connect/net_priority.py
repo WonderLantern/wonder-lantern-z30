@@ -103,8 +103,8 @@ def add(plan):
             movs r0, #1; pop {{r4, pc}};
         ''', start, 32))
         plan.on_load(start)
-        if getattr(plan, 'overlay_available', False):
-            plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [tick]
+    if getattr(plan, 'card', False) and getattr(plan, 'overlay_available', False):
+        plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [tick]
     else:
         # every IMU-task stub built after this (gyro-evr, af-tracker, imu-embedding, or the plain
         # one build.py adds at the end) calls it

@@ -7,7 +7,7 @@ Both detectors share one private 4-byte hook cell, one 226 KB QNN arena, one eye
 and one low-priority WLFFUSE RTOS task. Zero 4-16 MiB USB pool and zero 2 MiB shots buffer.
 Controlled independently by:
   - Extensions > Photo > AI face & eye (OFF / ON, default ON, Z30/WL.CFG tag WLF2)
-  - Photo Shooting Menu / Extensions > Focus & display > AI bird AF (OFF / Animal+Bird / Bird only, WLB1)
+  - Photo Shooting Menu / Extensions > Focus & display > AI bird AF (OFF / Animal+Bird / Bird only, WLB2)
 """
 
 import glob
