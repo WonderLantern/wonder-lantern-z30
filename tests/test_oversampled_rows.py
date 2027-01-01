@@ -177,7 +177,8 @@ class SwitchedOff(SwitchedOn):
 
 
 @unittest.skipUnless(arm and SOURCE.exists(), 'needs Unicorn, Keystone and the stock firmware')
-class Rows(unittest.TestCase):
+class MovieMenu(unittest.TestCase):
+    extra = ()
     TAIL = 0x20000000
     SIZES = {0xC02: 2, 0xC03: 4, 0xC04: 0}
 
@@ -188,7 +189,7 @@ class Rows(unittest.TestCase):
         from z30_extensions.features.research import cmos_window as cw
         cls.cw, cls.stock = cw, extract_eg(SOURCE.read_bytes())
         with contextlib.redirect_stdout(io.StringIO()):
-            cls.plan, cls.report = build(cls.stock, ['shutter-sound', *OTHERS, 'oversampled-1080p'], card=True,
+            cls.plan, cls.report = build(cls.stock, ['shutter-sound', *OTHERS, 'oversampled-1080p', *cls.extra], card=True,
                                          tail_base=cls.TAIL, resident=dict(cjk_font_table=0x10001000), menu_tab=True)
         cls.f = cls.report['features']
         cls.og, cls.rows = cls.f['open_gate'], cls.f['open_gate']['frame_size_rows']
@@ -230,6 +231,67 @@ class Rows(unittest.TestCase):
         fx.cells = lambda: [struct.unpack('<I', u.mem_read(self.cw.CELL_IMAGES + 8 + 20 * i, 4))[0] for i in range(3)]
         return fx
 
+
+class WithGyro(MovieMenu):
+    extra = ('gyro-evr',)
+
+    def test_open_gate_blocks_evr_but_keeps_the_data_track(self):
+        from unicorn import UC_HOOK_CODE
+        from native_runtime import RAM
+        from z30_extensions.features.gyro import native, ui
+        from z30_extensions.features.menu.layout import RESULT
+        fx = self.boot({})
+        fx.props.update({ui.EVR: 1, ui.MOVIE_VR: 2, ui.FOLLOW_PHOTO: 1})
+        fx.call(int(self.rows['og_rows'][2], 16), (0,))
+        self.assertEqual(fx.props[ui.EVR], 0)
+        before = len(fx.calls)
+        for mode in (ui.STANDARD, ui.ENHANCED, ui.NATIVE, ui.STOCK_ON):
+            self.assertEqual(fx.call(self.fn['gyro_commit'], [mode]), 0)
+            self.assertEqual(fx.word(RESULT), 9)
+            self.assertEqual(fx.props[ui.EVR], 0)
+        self.assertEqual(len(fx.calls), before)
+        info = self.f['gyro_evr_control']
+        strip = info['native']['imenu']
+        fx.map(0xC2019A40, 32)
+        fx.map(native.STRIP, 128)
+        fx.u.mem_write(native.STRIP + 16, native.pack(RAM))
+        for addr in (0x103dfeac, 0x104c1002, self.fn['text'], int(strip['bind'], 16),
+                     0x103e00dc, 0x103dff9e, 0x1042e196):
+            fx.u.hook_add(UC_HOOK_CODE, lambda *_: fx.ret(0), begin=addr, end=addr)
+        icons, titles = [], []
+
+        def capture_icons(u, *_):
+            count = u.reg_read(arm.UC_ARM_REG_R0)
+            pointer = u.reg_read(arm.UC_ARM_REG_R1)
+            icons.append(struct.unpack(f'<{count}H', u.mem_read(pointer, count * 2)))
+
+        def capture_title(u, *_):
+            titles.append(u.reg_read(arm.UC_ARM_REG_R0))
+
+        for addr, hook in ((0x103dff2e, capture_icons), (int(strip['title'], 16), capture_title)):
+            fx.u.hook_add(UC_HOOK_CODE, hook, begin=addr, end=addr)
+        fx.u.mem_write(native.IMENU, bytes([2]))
+        for start, target, expected in ((0, 1, 0x103), (1, 2, 0x103), (1, 0, 3)):
+            fx.call(int(strip['setup'], 16), [0])
+            self.assertEqual(fx.word(info['state_offset'] + 12), 257 + start)
+            self.assertEqual(titles[-1], 5 if start else 0)
+            self.assertEqual(len(icons[-1]), 2)
+            self.assertEqual(fx.u.mem_read(native.IMENU + 0x84, 4), native.pack(start))
+            fx.u.mem_write(RAM + 8, native.pack(target))
+            fx.call(int(strip['finish'], 16))
+            self.assertEqual(fx.call(self.fn['gyro_choice']), expected)
+            self.assertEqual(fx.props[ui.EVR], 0)
+            self.assertEqual(fx.preset(), self.cw.FULL_PRESET)
+        fx.call(int(self.rows['wraps'][0], 16), (0,))
+        self.assertEqual(fx.call(self.fn['gyro_commit'], [ui.ENHANCED]), 1)
+        self.assertEqual(fx.props[ui.EVR], 1)
+        fx.call(int(strip['setup'], 16), [0])
+        self.assertEqual(len(icons[-1]), 6)
+        self.assertEqual(icons[0], (icons[-1][0], icons[-1][5]))
+        self.assertEqual(titles[-1], 3)
+
+
+class Rows(MovieMenu):
     def test_a_row_sets_the_choice_and_any_other_row_ends_it(self):
         hq = [int(a, 16) for a in self.rows['hq']['rows']]
         og = [int(a, 16) for a in self.rows['og_rows']]
@@ -256,27 +318,28 @@ class Rows(unittest.TestCase):
         self.assertEqual((fx.on(), fx.preset()), (1, 0))           # straight from Open gate
 
     def test_open_gate_disables_only_electronic_vr(self):
+        from z30_extensions.features.gyro import ui as vr
         fx = self.boot({})
-        # Leave movie lens VR (0xC2C) and follow-photo (0xC2E) untouched.
         for i, row in enumerate(self.rows['og_rows']):
-            fx.props.update({self.cw.EVR: 1, 0xC2C: 2, 0xC2E: 1})
+            fx.props.update({vr.EVR: 1, vr.MOVIE_VR: 2, vr.FOLLOW_PHOTO: 1})
             fx.call(int(row, 16), (0,))
             self.assertEqual((fx.preset(), fx.size), (self.cw.FULL_PRESET, i))
-            fx.call(self.cw.EVR_ON_FN)
-            self.assertEqual([fx.props[k] for k in (self.cw.EVR, 0xC2C, 0xC2E)], [0, 2, 1])
+            fx.call(vr.EVR_ON_FN)
+            self.assertEqual([fx.props[k] for k in (vr.EVR, vr.MOVIE_VR, vr.FOLLOW_PHOTO)], [0, 2, 1])
             fx.call(int(self.rows['wraps'][i], 16), (0,))
-            self.assertEqual(fx.props[self.cw.EVR], 0)
-            fx.call(self.cw.EVR_ON_FN)
-            self.assertEqual(fx.props[self.cw.EVR], 1)
+            self.assertEqual(fx.props[vr.EVR], 0)
+            fx.call(vr.EVR_ON_FN)
+            self.assertEqual(fx.props[vr.EVR], 1)
             fx.call(int(self.rows['hq']['rows'][i], 16), (0,))
-            self.assertEqual(fx.props[self.cw.EVR], 1)
+            self.assertEqual(fx.props[vr.EVR], 1)
 
     def test_failed_vr_off_does_not_change_size_or_leave_hq(self):
         from unicorn import UC_HOOK_CODE
+        from z30_extensions.features.gyro import ui as vr
         fx = self.boot({})
         fx.call(int(self.rows['hq']['rows'][1], 16), (0,))
-        fx.props[self.cw.EVR] = 1
-        fx.u.hook_add(UC_HOOK_CODE, lambda *_: fx.ret(0), begin=self.cw.EVR_OFF_FN, end=self.cw.EVR_OFF_FN)
+        fx.props[vr.EVR] = 1
+        fx.u.hook_add(UC_HOOK_CODE, lambda *_: fx.ret(0), begin=vr.EVR_OFF_FN, end=vr.EVR_OFF_FN)
         fx.call(int(self.rows['og_rows'][0], 16), (0,))
         self.assertEqual((fx.on(), fx.preset(), fx.size), (1, 0, 1))
         self.assertEqual(len(fx.stock_calls), 1)

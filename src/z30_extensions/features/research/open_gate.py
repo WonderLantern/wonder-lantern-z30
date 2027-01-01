@@ -12,6 +12,7 @@ page's names, number and text slots. Here the functions are named og_*, and the 
 the menu framework only holds the state: nothing opens it and it is in no category.
 """
 from ...assembly import assemble, constant as c, invoke as n, jump
+from ..gyro import ui as vr
 from ..menu.layout import EMPTY_SLOT
 from . import cmos_window as cw
 
@@ -57,12 +58,12 @@ def _vr_guard(plan, f):
     f['og_active'] = emit(f'''push {{r4,lr}};{n(f['og_get'])}cbz r0,done;
         {c('r1', cw.WINDOW_PRESET)}ldr r1,[r0,r1];movs r0,#0;
         cmp r1,#{cw.FULL_PRESET};it eq;moveq r0,#1;done:pop {{r4,pc}};''')
-    # Cover Nikon On itself, including touch and button confirmation.
+    # Cover Nikon On itself, including standalone builds without Gyro.
     # Leave the shared property API, lens VR and the photo settings alone.
     on = emit(f'''push {{r4,lr}};{n(f['og_active'])}cbnz r0,refuse;
-        movs r1,#1;movw r0,#{cw.EVR};{n(0x10465990)}pop {{r4,pc}};
+        movs r1,#1;movw r0,#{vr.EVR};{n(0x10465990)}pop {{r4,pc}};
         refuse:movs r0,#0;pop {{r4,pc}};''')
-    plan.edit(cw.EVR_ON_FN, jump(cw.EVR_ON_FN, on, 10),
+    plan.edit(vr.EVR_ON_FN, jump(vr.EVR_ON_FN, on, 10),
               'Open gate: inhibit electronic VR On while 3:2 is selected',
               bytes.fromhex('012140f62f40d9f7f5be'))
 

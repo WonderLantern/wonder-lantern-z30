@@ -2,9 +2,8 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 # See LICENSE and THIRD_PARTY_NOTICES.md.
-"""The extension menu framework: one entry row in the stock setup menu, a root
-page listing the feature pages, an error popup, native direct rows in the photo
-and movie shooting menus, and the state block every page lives in.
+"""Shared extension pages reached from the custom root and from direct rows
+in the stock photo, movie and setup menus.
 
 Feature pages are declarations (menu/page.py ListPage) and register through
 `add(...)`, the shutter sound's too (`sound=True`), which also adds the audio
@@ -104,7 +103,7 @@ def root_layout(present):
 # interleaved here because they were allocated together before the split.
 SLOT_ORDER = ('get', 'cas', 'validate', 'convert', 'load', 'start', 'stop', 'trigger', 'complete', 'open',
               'config', 'data', 'shot', 'ensure', 'labels', 'render', 'action', 'row', 'getter', 'route',
-              'setup_init', 'show_error', 'save_settings', 'restore_settings', 'settings_close',
+              'show_error', 'save_settings', 'restore_settings', 'settings_close',
               'dismiss_error', 'page_return', 'touch_page', 'rescale', 'load_buffer', 'rescale_buffer', 'queue',
               'half_keys', 'half_request', 'half_af', 'half_tick', 'half_play', 'half_alloc', 'half_select',
               'half_restore', 'half_preview')
@@ -113,7 +112,7 @@ TEXT_ORDER = ('entry', 'title', 'empty', 'current', 'missing', 'read', 'invalid'
 FRAMEWORK_TEXTS = dict(entry='Extensions', title='Extensions', empty='', current='*', ok='OK',
                        save='Settings not saved')
 # Error popup messages by RESULT code; codes 1-7 belong to the sound.
-ERROR_KEYS = ('empty', 'missing', 'read', 'invalid', 'close', 'busy', 'queue', 'audio', 'save')
+ERROR_KEYS = ('empty', 'missing', 'read', 'invalid', 'close', 'busy', 'queue', 'audio', 'save', 'og_vr')
 # Without the sound the popup sits right after the framework header and root page.
 PLAIN_POPUP_OFFSET = WAV_OFFSET
 
@@ -190,7 +189,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     # this allocation after opening the menu. No Camera Status page is registered.
     anchor_table = im.words(0xC1832D50 + 16, 1)[0]
     sizes = {'get': 128, 'cas': 96, 'open': 192, 'ensure': 512, 'labels': 1024, 'render': 576,
-             'action': 768, 'row': 256, 'getter': 256, 'route': 320, 'setup_init': 128}
+             'action': 768, 'row': 256, 'getter': 256, 'route': 320}
     sizes.update(ensure=768, action=1024, getter=384, show_error=192)
     sizes['dismiss_error'] = 96
     sizes['page_return'] = 96
@@ -281,14 +280,21 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sizes.update(ensure=sizes['ensure'] + 64 * n, getter=sizes['getter'] + 48 * n,
                      route=sizes['route'] + 32 * n, action=sizes['action'] + 96 * n + 64 * members,
                      labels=sizes['labels'] + 32 * n)
-    native_menus = () if wireless or lut_sd or precapture_probe or cmos_dump else tuple(
-        menu for menu in NATIVE_MENUS if any(dict(aspect=aspect, zebra=zebra, portrait=portrait, stamp=stamp, bitrate=bitrate, trk3d=trk3d, afcol=afcol, aftrk=aftrk, birdv1=birdv1, tonemode=tonemode)[key] for key in menu[3]))
+    direct_keys = present.copy()
+    if wireless or lut_sd or precapture_probe or cmos_dump:
+        direct_keys.clear()  # Research pages can reuse the bitrate slot.
     if bird_area:
         from ..photo import bird_area as ba
-        native_menus = tuple((n, o, count, tuple(k for k in keys if k != 'birdv1'))
-                             for n, o, count, keys in native_menus if len(keys) > 1 or 'birdv1' not in keys)
+        direct_keys.discard('birdv1')  # Already in the two stock AF-area lists.
         sizes.update(select_bird_af0=128, select_bird_af1=128)
-    if native_menus or cmos_window or open_gate or tcptst:
+    native_menus = []
+    for name, obj, count, keys in NATIVE_MENUS:
+        selected = tuple(k for k in keys if k in direct_keys)
+        if name == 'setup' and not menu_tab:
+            selected = ('root',) + selected  # Preserve the original Extensions entry at row 38.
+        if selected:
+            native_menus.append((name, obj, count, selected))
+    if native_menus or gyro or cmos_window or open_gate or tcptst or bird_area:
         sizes.update(row=1024)
     if tcptst:
         sizes.update(select_playback=128, row=1280)
@@ -296,17 +302,18 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     # additional owned page even when the build also adds native entries.
     if modelook:
         sizes['row'] += 64
-    if native_menus:
-        for name, _, _, keys in native_menus:
-            sizes[f'select_{name}'] = 128
-            sizes[f'init_{name}'] = 128
-            # Builds without the portrait page keep their earlier layout byte for byte.
-            sizes.update({f'direct_{key}': 96 for key in keys if key not in ('portrait', 'birdv1', 'tonemode') or (key == 'portrait' and portrait) or (key == 'birdv1' and birdv1) or (key == 'tonemode' and tonemode)})
     if bird_area:
         sizes['row'] = 1792
-    elif birdv1 and tonemode:
-        # With both native entries the full face + bird build emits 1032 bytes.
-        sizes['row'] = max(sizes['row'], 1152)
+    if gyro:
+        sizes['select_evr'] = 128
+        sizes['row'] += 128
+    for name, _, _, keys in native_menus:
+        if name != 'setup':
+            sizes[f'select_{name}'] = 128
+        sizes[f'init_{name}'] = 128
+        sizes.update({f'direct_{key}': 96 for key in keys if key != 'root'})
+        # One object test and descriptor refresh per list, plus one ID test per row.
+        sizes['row'] += 80 + 16 * len(keys)
     f = {name: plan.alloc(bytes(size)) for name, size in sizes.items()}
     from . import text as ui_text
     if grain:
@@ -337,7 +344,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         status['string'] = status['strings']['title']
     if sound:
         sound_paths = shutter_sound.prepare(plan)
-    errors = plan.alloc(struct.pack('<9I', *[strings.get(k, strings['empty']) for k in ERROR_KEYS]))
+    if gyro and open_gate:
+        strings['og_vr'] = text_resources.alloc('Exit Open gate first', ('请先退出 Open gate', '請先退出 Open gate'))
+    errors = plan.alloc(struct.pack(f'<{len(ERROR_KEYS)}I', *[strings.get(k, strings['empty']) for k in ERROR_KEYS]))
     # Settings is a child of the native tab container. Returning to the
     # settings object directly skips reconstruction of the shared sidebar.
     # Match native settings leaf pages by parenting to that container.
@@ -479,7 +488,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('nef', nu, restore=('nef_restore',), refresh_blocks=('nef',))
     if gyro:
         from ..gyro import ui as gu
-        register('gyro', gu, restore=('gyro_restore',))
+        register('gyro', gu, restore=('gyro_restore', 'gyro_normalize'), refresh_blocks=('gyroflow',))
     if trk3d:
         # A direct row in the stock photo shooting menu, and a row of the focus category.
         from ..tracking3d import ui as fu
@@ -593,11 +602,16 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                                select=f'select_bird_af{bank}', custom=True, bird_area=bank,
                                ids=(next(native_ids),)))
     for name, page_object, stock_rows, keys in native_menus:
-        present = tuple(key for key in keys if key in by_key)
-        for key in present:
-            by_key[key]['direct'] = True
-        native.append(dict(name=name, object=page_object, first_row=stock_rows, keys=present,
-                           select=f'select_{name}', ids=tuple(itertools.islice(native_ids, len(present)))))
+        for key in keys:
+            if key != 'root':
+                by_key[key]['direct'] = True
+        native.append(dict(name=name, object=page_object, first_row=stock_rows, keys=keys,
+                           select='entry_select' if name == 'setup' else f'select_{name}',
+                           ids=tuple(ENTRY_ID if key == 'root' else next(native_ids) for key in keys)))
+    if gyro:
+        from ..gyro import native as gyro_native
+        native.append(dict(name='evr', object=gyro_native.OBJECT, first_row=2, keys=(),
+                           select='select_evr', custom=True, ids=(next(native_ids), next(native_ids))))
     if cmos_window or open_gate:
         # Open gate rows in the stock Frame size/frame rate list (research/cmos_window.py).
         from ..research import cmos_window as cw
@@ -683,36 +697,32 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     call = lambda name: invoke(f[name])
     owned_pages = own_indexes + [page['index'] for page in pages]
     owned_pages += [cat['index'] for cat in categories] + ([STATUS_INDEX] if status else [])
-    codes['row'] = ui_text.row_code(f, SETUP_OBJECT, ENTRY_ID, owned_pages, native)
+    codes['row'] = ui_text.row_code(f, owned_pages, native)
     for menu in native:
         if menu.get('custom'):
             continue
         # Stock menu leaves parent to the tab container, whose current child is the
         # menu the row was opened from, so back and a confirmed choice both return there.
         for key in menu['keys']:
+            if key == 'root':
+                continue
             page = by_key[key]
+            # With no LUT selected, the native strength shortcut should
+            # first let the user choose a LUT. Never select one for them.
+            prerequisite = ''
+            if key == 'plutst':
+                prerequisite = f"""mov r4,r0;{call('plut_get')}cbz r0,done;
+                    ldr r1,[r0];cbnz r1,ready;{call('direct_plut')}b done;
+                    ready:mov r0,r4;"""
             codes[f'direct_{key}'] = f"""push {{r4,lr}};{call('ensure')}cmp r0,#0;beq done;
+                {prerequisite}
                 {c('r1',page['page_offset'])}add r0,r0,r1;{c('r1',setup_parent)}str r1,[r0,#4];
                 {call(page['functions']+'_open')}done:movs r0,#0;pop {{r4,pc}};"""
         original = im.words(im.words(menu['object'] + 16, 1)[0], 1)[0]
         codes[f"init_{menu['name']}"] = f"""push {{r0-r4,lr}};{call(menu['select'])}{call('labels')}
             pop {{r0-r4,lr}};{c('r12',original|1)}bx r12;"""
-    setup_controls = im.read(setup_header[3], 38 * 28)
-    entry = bytearray(setup_controls[-28:])
-    struct.pack_into('<I', entry, 0, ENTRY_SLOT)
-    # Row bit 9 selects ASCII kind 2; bit 13 selects Unicode kind 3.
-    struct.pack_into('<I', entry, 16, 0x3001)
-    struct.pack_into('<I', entry, 24, ENTRY_ID)
-    unicode_controls = plan.alloc(setup_controls + entry)
-    struct.pack_into('<I', entry, 16, 0x1201)
-    controls_address = plan.alloc(setup_controls + entry)
-    ui_text.configure_entry(plan, f, controls_address, unicode_controls)
-
-    original_setup = im.words(im.words(SETUP_OBJECT + 16, 1)[0], 1)[0]
-    codes['setup_init'] = f"""
-        push {{r4,lr}}; mov r4,r0; {call('entry_select')} {call('labels')} mov r0,r4;
-        {invoke(original_setup)} pop {{r4,pc}};
-    """
+    # Template with a blank value field, taken from the last original setup row.
+    entry = im.read(setup_header[3] + 37 * 28, 28)
     code_sizes = {}
     for name, source in codes.items():
         try:
@@ -749,21 +759,18 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                 destination = 0x3BC if destination == 0x3BC else 0x3BB
             words.extend((event, fn, predicate, destination))
         return plan.alloc(struct.pack('<' + 'I' * len(words), *words))
-    entry_events = events(f['open'])
     owned_events = events(f['action'])
     # Every list keeps the stock up / down. The Mods detail page only steps a CHOICE being adjusted.
     key_events = {}
     if mods:
         key_events[mods_ui.DETAIL_INDEX] = events(f['action'], up=f['modsd_up'], down=f['modsd_down'])
-    dispatch_address = plan.alloc(im.read(setup_header[4], 38 * 4) + struct.pack('<I', entry_events))
-    if not menu_tab:
-        # With the menu tab the extension root is the eighth tab; no setup row.
-        plan.edit(SETUP_META_SOURCE + 12, struct.pack('<2I', controls_address, dispatch_address), 'Extension menu entry tables')
-        plan.edit(SETUP_META_SOURCE + 20, struct.pack('<I', (setup_header[5] & 0xFFFF0000) | 39), 'Settings row count with the extension entry')
-        seed_record(plan, SETUP_OBJECT, f['setup_init'], 'Seed the extension entry before settings rows')
+    settings_count = 38
+    setup_tables = {}
     for menu in native:
         if menu.get('custom'):
-            if 'bird_area' in menu:
+            if menu['name'] == 'evr':
+                by_key['gyro']['native'] = gyro_native.install(plan, f, text_resources, menu, events)
+            elif 'bird_area' in menu:
                 ba.install(plan, f, by_key['birdv1'], menu)
             elif menu.get('install'):
                 menu['install'](plan, f, by_key['tcptst'], menu)
@@ -781,9 +788,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         def direct_rows(flags):
             added = bytearray()
             for key, ident in zip(menu['keys'], menu['ids']):
-                # The settings entry row has an empty value column; stock rows here carry real values.
                 row = bytearray(entry)
-                struct.pack_into('<I', row, 0, by_key[key]['root_slot'])
+                struct.pack_into('<I', row, 0, ENTRY_SLOT if key == 'root' else by_key[key]['root_slot'])
                 struct.pack_into('<I', row, 16, flags)
                 struct.pack_into('<I', row, 24, ident)
                 added += row
@@ -791,7 +797,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         unicode_table = plan.alloc(stock_controls + direct_rows(0x3001))
         ascii_table = plan.alloc(stock_controls + direct_rows(0x1201))
         ui_text.configure_entry(plan, f, ascii_table, unicode_table, menu['select'])
-        row_events = [events(f[f'direct_{key}']) for key in menu['keys']]
+        row_events = [events(f['open' if key == 'root' else f'direct_{key}']) for key in menu['keys']]
+        if menu['name'] == 'setup':
+            settings_count += len(row_events)
+            setup_tables = {'ascii': hex(ascii_table), 'utf16': hex(unicode_table)}
         dispatch = plan.alloc(im.read(header[4], count * 4) + struct.pack(f'<{len(row_events)}I', *row_events))
         plan.edit(source + 12, struct.pack('<2I', ascii_table, dispatch), f"Native {menu['name']} menu direct rows")
         plan.edit(source + 20, struct.pack('<I', (header[5] & 0xFFFF0000) | (count + len(row_events))), f"Native {menu['name']} menu row count")
@@ -1026,16 +1035,18 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         'refresh_slots': {page['key']: dict(labels=hex(f[page['functions'] + '_labels'] | 1),
                                             slots=sorted(set(page['refresh_slots']) - {EMPTY_SLOT}))
                           for page in pages},
-        'native_rows': {menu['name']: dict(object=hex(menu['object']), first_row=menu['first_row'],
+        'native_rows': {menu['name']: dict(object=hex(menu['object']), first_row=menu['first_row'] + ('root' in menu['keys']),
                                            rows=[dict(key=key, row=menu['first_row']+i, control_id=menu['ids'][i],
                                                       label_slot=by_key[key]['root_slot'], page_index=by_key[key]['index'],
+                                                      opens=(pk.PAGE_INDEX if getattr(by_key[key]['spec'], 'direct', False)
+                                                             else by_key[key]['index']),
                                                       direct=hex(f[f'direct_{key}'] | 1))
-                                                 for i, key in enumerate(menu['keys'])])
-                        for menu in native if not menu.get('custom')},
+                                                 for i, key in enumerate(menu['keys']) if key != 'root'])
+                        for menu in native if any(key != 'root' for key in menu['keys'])},
         'control_identifiers': {str(index): list(identifiers) for index, _, _, _, _, identifiers in page_specs},
-        'setup_entry_id': hex(ENTRY_ID), 'settings_count': 39,
-        'setup_entry_controls': {'ascii': hex(controls_address), 'utf16': hex(unicode_controls)},
-        'setup_entry_prefetch_refresh': True,
+        'setup_entry_id': None if menu_tab else hex(ENTRY_ID), 'settings_count': settings_count,
+        'setup_entry_controls': setup_tables,
+        'setup_entry_prefetch_refresh': not menu_tab,
         'error_ui': 'Native dialog body and OK control; stable menu titles',
         'ui_languages': {'26': 'zh-Hans', '27': 'zh-Hant', 'other': 'en'},
         'ui_text_api': {'ascii': '0x10454efe', 'utf16': '0x10454f5a', 'language_key': '0x1400',

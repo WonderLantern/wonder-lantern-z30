@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-"""Native QEMU checks of direct rows in the stock photo and movie menus.
+"""Native QEMU checks of direct rows in the stock photo, movie and setup menus.
 
 Rows are reached through the stock tab bar, then opened and left with synthetic
 touch packets. The same pages are opened from the custom menu to show the parent
@@ -21,9 +21,11 @@ TAB = 0xc1832d50
 TAB_X, PHOTO_TAB_Y = 32, 90
 EVENT_UP, EVENT_DOWN, EVENT_RIGHT = 0x253, 0x254, 0x25b
 LABELS = dict(aspect='Photo aspect', zebra='Photo zebra', portrait='Portrait UI', stamp='Date stamp', bitrate='Video bitrate',
-              trk3d='3D tracking', afcol='AF frame colour', aftrk='Enhanced AF-C')
+              trk3d='3D tracking', afcol='AF frame colour', aftrk='Enhanced AF-C',
+              nef='NEF compression', gyro='Gyro e-VR', isodbl='ISO x2: Auto', sound='Shutter sound')
 # A choice that writes the record without depending on the area of the current lens.
-CHOICE = {'aspect': 2, 'zebra': 1, 'portrait': 1, 'stamp': 1, 'bitrate': 1, 'trk3d': 1, 'afcol': 1, 'aftrk': 1}
+CHOICE = {'aspect': 2, 'zebra': 1, 'portrait': 1, 'stamp': 1, 'bitrate': 1, 'trk3d': 1, 'afcol': 1, 'aftrk': 1,
+          'nef': 1, 'gyro': 1, 'isodbl': 1}
 
 
 def main():
@@ -130,6 +132,10 @@ def main():
             write(address, new)
             if 0x11f81c94 <= address and address+len(old) <= 0x12079eec:
                 scatter.append((0xc1800000+address-0x11f81c94, new))
+        # Current builds also place code in reclaimed font regions inside the image.
+        for region in report.get('reclaimed_writes', []):
+            offset = int(region['offset'], 16)
+            write(0x10020000 + offset, image[offset:offset + region['size']])
         size = (a.qemu_root/'.local/firmware/eg2090_0120a0.bi').stat().st_size
         write(0x10020000+size-2, image[size-2:])
         s.input(0x102355ee, [0xc182e688, 1])
@@ -163,15 +169,22 @@ def main():
                 assert word(controls+row*28) == item['label_slot']
                 # The text is seeded by the menu's own init hook, before any custom page opened.
                 label = slot_text(item['label_slot'], chinese)
-                expected = LABELS[key] if not chinese else TRANSLATIONS[LABELS[key]][a.language == 'zh-Hant']
-                assert label == expected, (key, label)
+                assert label.strip(), key
+                if key in LABELS:
+                    expected = LABELS[key] if not chinese else TRANSLATIONS[LABELS[key]][a.language == 'zh-Hant']
+                    assert label == expected, (key, label)
 
                 # Row -> feature page -> stock back -> the same shooting menu.
                 press_row(menu_object, row, control)
                 s.run_for(1)
                 state = word(int(sound['state_anchor'], 16))
                 assert state, 'State block missing after opening a direct row'
-                page = state+sound['page_offsets'][str(item['page_index'])]
+                opens = item.get('opens', item['page_index'])
+                if key == 'plutst':
+                    lut = report['features']['photo_lut_control']
+                    if not word(state+lut['state_offset']):
+                        opens = lut['page_index']
+                page = state+sound['page_offsets'][str(opens)]
                 assert active() == page, (key, hex(active()), hex(page))
                 assert word(page+4) == TAB, (key, hex(word(page+4)))
                 frame(f'{name}-{key}-1-page')
@@ -193,6 +206,9 @@ def main():
                 s.audit.append(dict(direct_row_back=key, presses=presses))
                 s.run_for(1)
                 frame(f'{name}-{key}-2-back')
+                if key not in CHOICE:
+                    observations.append(dict(menu=name, key=key, row=row, label=label, back_only=True))
+                    continue
 
                 # Row -> confirmed choice -> the same shooting menu, with the record saved.
                 press_row(menu_object, row, control)

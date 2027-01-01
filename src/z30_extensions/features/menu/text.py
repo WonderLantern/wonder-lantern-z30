@@ -329,13 +329,13 @@ def configure_entry(plan, functions, ascii_controls, unicode_controls, name='ent
     plan.put(functions[name], assemble(code, functions[name], 128))
 
 
-def row_code(functions, setup_object, entry_id, owned_pages, native=()):
+def row_code(functions, owned_pages, native=()):
     """Replace a prefetched setup entry descriptor before native construction.
 
     Setup's initialization callback can run after the caller has fetched the
     row pointer. Updating metadata alone only fixes subsequent refreshes.
     Replace saved r1 for this call; both descriptor tables remain read-only.
-    Direct rows in `native` shooting menus get the same treatment by row number.
+    All three menus use the control ID to find the correct descriptor row.
     """
     c = constant
     call = lambda name: invoke(functions[name])
@@ -351,13 +351,8 @@ def row_code(functions, setup_object, entry_id, owned_pages, native=()):
             fix{number}: {call(menu['select'])} {call('labels')}
             ldr r0,[sp]; ldr r1,[r0,#40]; ldr r1,[r1,#12];
             movs r3,#28; mla r1,r4,r3,r1; str r1,[sp,#4]; b restore;'''
-    first = 'native0' if native else 'owned'
     return f'''
-        push {{r0-r4,lr}}; {c('r4',setup_object)} cmp r0,r4; bne {first};
-        ldrh r3,[r1,#24]; {c('r4',entry_id)} cmp r3,r4; bne restore;
-        {call('entry_select')} {call('labels')}
-        ldr r0,[sp]; ldr r1,[r0,#40]; ldr r1,[r1,#12];
-        {c('r4',38*28)} add r1,r4; str r1,[sp,#4]; b restore;
+        push {{r0-r4,lr}};
         {menus}
         owned: ldr r3,[r0]; {owned} b restore;
         labels: {call('labels')}

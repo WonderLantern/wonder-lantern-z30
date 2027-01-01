@@ -42,6 +42,7 @@ ERRORS = (
     'sound queue failed',
     'audio failed',
     'settings were not saved',
+    'electronic VR requires leaving Open gate',
 )
 SESSION = re.compile(r'=== N=(?P<features>\d+)(?: I=(?P<resident_id>[0-9A-F]{8}))? W=(?P<build>.*)')
 EVENT = re.compile(

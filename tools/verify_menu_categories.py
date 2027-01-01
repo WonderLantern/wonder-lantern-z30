@@ -72,10 +72,25 @@ def verify(stock,image,report):
         assert word(pages[cat['index']]+4)==pages[PAGE_INDEX],cat
     if 'plutst' in paths:   # the strength only opens while a LUT is chosen
         fixture.set(report['features']['photo_lut_control']['state_offset'],1)
+    direct = {row['key']: row for menu in sound['native_rows'].values() for row in menu['rows']}
+    if 'plutst' in direct:
+        lut = report['features']['photo_lut_control']['state_offset']
+        fixture.set(lut,0)
+        nav.clear()
+        fixture.call(int(direct['plutst']['direct'],16))
+        assert nav == [direct['plut']['opens']] and fixture.word(lut) == 0
+        fixture.set(lut,1)
     for key,path in paths.items():
+        if key in direct:
+            row = direct[key]
+            nav.clear()
+            fixture.call(int(row['direct'],16))
+            assert nav == [row['opens']], (key, 'native', nav)
+            assert word(pages[row['opens']]+4) == int(sound['root_parent'],16), (key, 'native parent')
+            cases.append(dict(native=key, opens=row['opens'], parent='tab'))
         # Walk root -> (category ->) page; each step opens the next page, which answers to the step's page.
         for step in path:
-            if step['page']!=PAGE_INDEX:
+            if step['page']!=PAGE_INDEX and key not in direct:
                 # A native shooting-menu row may have pointed the page at the tab container.
                 fixture.u.mem_write(pages[step['opens']]+4,struct.pack('<I',int(sound['root_parent'],16)))
             click(step['page'],step['row'])

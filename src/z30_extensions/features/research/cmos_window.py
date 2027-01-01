@@ -293,9 +293,6 @@ FRAME_HANDLERS = (0x10487487, 0x1048749D, 0x104874B3, 0x104874C9, 0x104874DF, 0x
                   0x1048751F, 0x10487535, 0x10487565, 0x1048757B, 0x10487591, 0x104875A7)
 OG_SOURCE_ROWS = (0, 1, 2)
 OG_LABELS = ('Open gate 3:2; 30p', 'Open gate 3:2; 25p', 'Open gate 3:2; 24p')
-# Nikon C1.20 movie electronic VR property and its two menu handlers.
-EVR = 0xC2F
-EVR_ON_FN, EVR_OFF_FN = 0x1048BB9C, 0x1048BBA6
 OG_SLOT = BLOCKS['open_gate'][0]
 REFRESH_BLOCKS = ('open_gate',)
 OK_EVENTS = (0x256, 0x25B, 0x27E)
@@ -647,9 +644,10 @@ def _frame_rows(f, codes, hq=None, *, guard_evr=False):
     # no retries. If the body refuses Off, leave the old size intact.
     check = ''
     if guard_evr:
-        read = f"movw r0,#{EVR};{n(0x10465984)}"
+        from ..gyro import ui as vr
+        read = f"movw r0,#{vr.EVR};{n(vr.GET)}"
         check = f"""{call('bitrate_get')}cbz r0,refuse;{read}cbz r0,ready;
-            {n(EVR_OFF_FN)}{read}cbz r0,ready;
+            {n(vr.EVR_OFF_FN)}{read}cbz r0,ready;
             refuse:pop {{r0-r4,lr}};movs r0,#0;bx lr;ready:"""
     for i, row in enumerate(OG_SOURCE_ROWS):
         if hq:
@@ -757,9 +755,9 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False, hq
         # The live strip can hang the camera when crossing the OG boundary.
         # Keep both native lists and their exit handlers intact. While Full
         # is active, block item 0x40 before OK or a dial can open a list.
-        # Nikon's binary VR cell writes the property
+        # Without the Gyro strip, Nikon's binary VR cell writes the property
         # directly. Block it in Full only. HQ retains the stock VR choices.
-        vr_lock = 'og_active' in f
+        vr_lock = 'og_active' in f and 'gyro_commit' not in f
         vr_ok = f"cmp r4,#0x41;bne size;{n(f['og_active'])}cbz r0,movie;b deny;size:" if vr_lock else ''
         vr_dial = f"cmp r5,#0x41;bne size;{n(f['og_active'])}cbz r0,stock;b done;size:" if vr_lock else ''
         route = put(size + 32, f'''cmp r0,#1;bne photo;{vr_ok}cmp r4,#0x40;bne movie;

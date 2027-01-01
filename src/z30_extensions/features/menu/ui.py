@@ -31,6 +31,7 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
     popup_offset / allocation_size:
     where the popup object sits and where the first page starts.
     """
+    from .framework import ERROR_KEYS
     code = {}
     category_rows = {}
     def parent_address(offset):
@@ -186,7 +187,7 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
     code['labels']=f"""
             push {{r4-r8,lr}};{plain_labels}
             {c('r0',strings['empty'])}cmp r4,#0;beq popup_text;
-            ldr r1,[r4,#{RESULT}];cmp r1,#8;bhi popup_text;
+            ldr r1,[r4,#{RESULT}];cmp r1,#{len(ERROR_KEYS) - 1};bhi popup_text;
             {c('r0',errors)}ldr r0,[r0,r1,lsl #2];
             popup_text:movs r1,#{POPUP_BODY_SLOT};movs r2,#0;{call('text')}
             {c('r0',strings['ok'])}movs r1,#{POPUP_OK_SLOT};movs r2,#0;{call('text')}

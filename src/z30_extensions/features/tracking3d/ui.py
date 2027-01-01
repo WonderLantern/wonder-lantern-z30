@@ -6,6 +6,7 @@
 
 The Enable row names the prerequisite: the start box and the tracking need AF-C with
 auto-area AF (tracking.py, revision 8 and later)."""
+from ...assembly import invoke as n
 from ..menu.page import ListPage, Option, Save, own_slots
 from . import boxes as tb
 from .tracking import EXTRA_BYTES
@@ -19,9 +20,23 @@ PAGE = ListPage('trk3d', PAGE_INDEX, '3D tracking', map(Option, LABELS), choice=
                 state_bytes=16 + tb.STATE_BYTES + EXTRA_BYTES)
 
 
+def enable_photo_tracking(plan):
+    """Run after an explicit, saved Enable only. The photo AF-C handler
+    sets 0x56c. Set just the base area, leaving 0x58c (subject) alone.
+    """
+    if (plan.image.words(0x114558c8 + 6 * 16, 2) != (0x256, 0x1049e485)
+            or plan.image.words(0x11457328 + 6 * 16, 2) != (0x256, 0x1049e5e5)):
+        raise ValueError('Unexpected photo AF-C / auto-area controls')
+    return f"""
+        movw r0,#0x56c;{n(0x10465984)}cmp r0,#2;beq area;{n(0x1049e484)}
+        area:movw r0,#0x56d;{n(0x10465984)}cmp r0,#6;beq applied;
+        movw r0,#0x56d;movs r1,#6;{n(0x10465990)}applied:"""
+
+
 def prepare(plan, f, resources, allocation_size):
     sizes = PAGE.reserve(plan, f, dict(trk3d_boxes=tb.SIZE, trk3d_render=tb.HOOK_SIZE))
-    page = PAGE.prepare(plan, f, resources, allocation_size, sizes)
+    page = PAGE.prepare(plan, f, resources, allocation_size, sizes, rollback=True,
+                        saved=f"cmp r5,#{ENABLE};bne applied;{enable_photo_tracking(plan)}")
     codes = page['codes']
     # subject boxes in the stock UI renderer, after its canvas clear (screen 1 only)
     from ...assembly import jump

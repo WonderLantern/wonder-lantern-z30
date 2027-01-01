@@ -4,6 +4,7 @@
 """3D tracking (3d-tracking): the detection-writer cave, executed in Unicorn on the built
 full image, and the native photo-menu page."""
 import struct
+import sys
 import unittest
 from pathlib import Path
 
@@ -45,6 +46,37 @@ class Tracking3dCaveTest(unittest.TestCase):
         from z30_extensions.build import build
         with self.assertRaises(ValueError):
             build(self.stock, ['3d-tracking'], module_host=True, face_hook=True)
+
+    def test_explicit_enable_selects_photo_afc_and_retains_subject(self):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        from verify_sound_settings import Fixture
+        from z30_extensions.build import build
+        image, report = build(self.stock, ['3d-tracking', 'af-tracker'])
+        props = {0x56c: 1, 0x56d: 3, 0x58c: 2}
+        fx = Fixture(self.stock, image, report, {}, properties=props)
+        for name in ('page_return', 'show_error'):
+            addr = fx.f[name] & ~1
+            fx.u.hook_add(UC_HOOK_CODE, lambda *_: fx.ret(0), begin=addr, end=addr)
+
+        def choose(name, row):
+            key = 'tracking3d_control' if name == 'trk3d' else 'af_tracker_control'
+            page = fx.state + report['features'][key]['page_offset']
+            fx.u.mem_write(page + 22, struct.pack('<HH', row, 0))
+            fx.call(fx.f[name + '_action'], [page])
+            return fx.call(fx.f['trk3d_choice']), fx.call(fx.f['aftrk_choice'])
+
+        fx.short_write = True
+        self.assertEqual(choose('trk3d', 1), (0, 1))
+        self.assertEqual(props, {0x56c: 1, 0x56d: 3, 0x58c: 2})
+        fx.short_write = False
+        self.assertEqual(choose('trk3d', 1), (1, 0))
+        self.assertEqual(props, {0x56c: 2, 0x56d: 6, 0x58c: 2})
+        props[0x56c] = 1
+        self.assertEqual(choose('aftrk', 1), (0, 1))
+        self.assertEqual(props, {0x56c: 2, 0x56d: 6, 0x58c: 2})
+        props[0x56d] = 4
+        self.assertEqual(choose('aftrk', 0), (0, 0))
+        self.assertEqual(props[0x56d], 4)
 
     def run_site(self, choice, tracking=1, live=0x10007, flag=0, subjects=0, face=(29, 19, 2, 3), box=(2508, 1580),
                  af=0, shown=0, armed=0, result=None, area=6, detect=1, select=1):

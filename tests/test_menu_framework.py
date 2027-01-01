@@ -86,13 +86,19 @@ class MenuFrameworkTests(unittest.TestCase):
 
     def test_full_groups_every_page_into_categories(self):
         from z30_extensions.features.menu.layout import MAX_ROWS
-        menu = self.build('full')['features']['menu_framework']
+        features = self.build('full')['features']
+        menu = features['menu_framework']
         self.assertEqual([c['key'] for c in menu['menu_categories']],
                          ['status', 'photo', 'effects', 'focus', 'video', 'sound'])
         self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 985, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
         self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'plutst', 'np3', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate', 'tonemode',
                                                              'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'star', 'status', 'jumpcf', 'modelook']))
+        shortcuts = [row['key'] for group in menu['native_rows'].values() for row in group['rows']]
+        self.assertCountEqual(shortcuts, set(menu['menu_paths']) - {'status', 'gyro'})
+        evr = features['gyro_evr_control']['native']
+        self.assertEqual(evr['page'], 0x104)
+        self.assertEqual(len(set(evr['controls'])), 2)
         for key, path in menu['menu_paths'].items():
             self.assertEqual(path[0]['page'], 955)
             for step, following in zip(path, path[1:]):
@@ -173,8 +179,10 @@ class MenuFrameworkTests(unittest.TestCase):
         self.assertIn('Images: lookup with our images', names)
         self.assertEqual(report['features']['images']['first_image'], '0x15e6')
         # The tab replaces the setup-menu row; the root is a top-level page.
-        self.assertNotIn('Settings row count with the extension entry', names)
-        self.assertIn('Settings row count with the extension entry', [e['name'] for e in plain['edits']])
+        self.assertNotIn('Native setup menu row count', names)
+        self.assertIn('Native setup menu row count', [e['name'] for e in plain['edits']])
+        self.assertEqual(plain['features']['menu_framework']['settings_count'], 39)
+        self.assertEqual(report['features']['menu_framework']['settings_count'], 38)
         self.assertFalse(report['features']['menu_framework']['pages']['955']['back_icon'])
 
     def test_menu_tab_always_has_the_status_page(self):

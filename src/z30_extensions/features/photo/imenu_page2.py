@@ -485,6 +485,32 @@ def prepare_state(plan, f, offset, items=()):
                 restore=(s['imenu_restore'],), functions=s)
 
 
+def strip_title_code(text_bind):
+    # imenu_strip_title(r0=slot): bind the State-2 dial-strip title widget on both LCD (disp 0)
+    # and EVF/HDMI (disp 2) strip containers (0x104C1950 / 0x104C1944, matching Z30 stock
+    # 0x103DF0EA..0x103DF1FE and Z5 imenu_strip_title) and repaint only the active display's
+    # container via stock 0x10454218(cont, 0x10453AFD).
+    return f'''push {{r4-r10,lr}};mov r6,r0;
+        {n(STRIP_DISP_MODE)}mov r9,r0;
+        movs r0,#0;{n(STRIP_TITLE_PREP)}
+        {c('r10', IMENU)}movs r7,#0;
+        st_loop:lsls r0,r7,#1;{n(STRIP_DISP_SEL)}{n(STRIP_CONT_GET)}mov r8,r0;cmp r8,#0;beq st_next;
+        ldr r0,[r10,#0x94];cmp r0,#1;beq st_port;
+        cmp r7,#0;ite eq;ldreq r0,[r10,#0x14];ldrne r0,[r10,#0x18];b st_find;
+        st_port:movw r0,#0x911;
+        st_find:mov r1,r8;{n(FIND_CONTROL)}cmp r0,#0;beq st_next;mov r4,r0;
+        movs r1,#0;movs r2,#0;{n(WIDGET_SET)}
+        mov r0,r4;mov r1,r6;{n(text_bind)}
+        movs r1,#1;str r1,[r4,#0x28];str r1,[r4,#0x44];
+        cmp r7,#0;bne st_p1;
+        cmp r9,#1;beq st_paint;{n(STRIP_LCD_ACTIVE)}cmp r0,#0;beq st_next;b st_paint;
+        st_p1:cmp r9,#4;bne st_next;
+        st_paint:mov r0,r8;{c('r1', STRIP_REPAINT_CB)}{n(STRIP_CONT_REPAINT)}
+        st_next:adds r7,#1;cmp r7,#2;blo st_loop;
+        cmp r9,#1;bne st_done;movs r0,#0;{n(STRIP_DISP_SEL)}
+        st_done:pop {{r4-r10,pc}};'''
+
+
 def add(plan):
     """After the menu framework (state block, WL-IMENU.CFG)."""
     im = plan.image
@@ -1030,29 +1056,7 @@ def add(plan):
             cl_out:pop {{r0-r4,lr}};
             str r5,[r4,#0x18];{back(CLEAR_RESUME)}'''
         plan.overlay_draw_extras = list(getattr(plan, 'overlay_draw_extras', ())) + [f['imenu_badge']]
-    # imenu_strip_title(r0=slot): bind the State-2 dial-strip title widget on both LCD (disp 0)
-    # and EVF/HDMI (disp 2) strip containers (0x104C1950 / 0x104C1944, matching Z30 stock
-    # 0x103DF0EA..0x103DF1FE and Z5 imenu_strip_title) and repaint only the active display's
-    # container via stock 0x10454218(cont, 0x10453AFD).
-    codes['imenu_strip_title'] = f'''push {{r4-r10,lr}};mov r6,r0;
-        {n(STRIP_DISP_MODE)}mov r9,r0;
-        movs r0,#0;{n(STRIP_TITLE_PREP)}
-        {c('r10', IMENU)}movs r7,#0;
-        st_loop:lsls r0,r7,#1;{n(STRIP_DISP_SEL)}{n(STRIP_CONT_GET)}mov r8,r0;cmp r8,#0;beq st_next;
-        ldr r0,[r10,#0x94];cmp r0,#1;beq st_port;
-        cmp r7,#0;ite eq;ldreq r0,[r10,#0x14];ldrne r0,[r10,#0x18];b st_find;
-        st_port:movw r0,#0x911;
-        st_find:mov r1,r8;{n(FIND_CONTROL)}cmp r0,#0;beq st_next;mov r4,r0;
-        movs r1,#0;movs r2,#0;{n(WIDGET_SET)}
-        mov r0,r4;mov r1,r6;{n(text_bind)}
-        movs r1,#1;str r1,[r4,#0x28];str r1,[r4,#0x44];
-        cmp r7,#0;bne st_p1;
-        cmp r9,#1;beq st_paint;{n(STRIP_LCD_ACTIVE)}cmp r0,#0;beq st_next;b st_paint;
-        st_p1:cmp r9,#4;bne st_next;
-        st_paint:mov r0,r8;{c('r1', STRIP_REPAINT_CB)}{n(STRIP_CONT_REPAINT)}
-        st_next:adds r7,#1;cmp r7,#2;blo st_loop;
-        cmp r9,#1;bne st_done;movs r0,#0;{n(STRIP_DISP_SEL)}
-        st_done:pop {{r4-r10,pc}};'''
+    codes['imenu_strip_title'] = strip_title_code(text_bind)
     # imenu_plut_title(r0=slot): format "LUT: OFF" or "NN <custom LUT name>" into PLUT_TITLE_SLOT
     # and bind the State-2 strip title widget to it so switching LUTs in the i-menu shows the name.
     if 'plut' in by_key:

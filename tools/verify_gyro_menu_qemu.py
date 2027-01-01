@@ -4,7 +4,7 @@
 """QEMU: the Gyro e-VR extension page opens, every choice saves and returns to the root.
 
 Uses the diagnostic SD services fixture of verify_sound_settings_qemu.py
-(--prepare-fixture), so WL-GYRO.CFG is a 16-byte RAM record here. For each choice
+(--prepare-fixture), capturing writes to Z30/WL.CFG in RAM. For each choice
 (Native crop, OFF, Enhanced, Standard) the page is opened from the Extensions
 root, the row is touched, and the check expects: back on the root, the state word
 holds the row, the saved record is WYG3/0/row/check, and reopening shows the mark
@@ -24,12 +24,14 @@ def main():
     for key in ('qemu-root', 'image', 'report', 'fixture', 'output-dir'):
         p.add_argument('--' + key, type=Path, required=True)
     p.add_argument('--language', choices=('en', 'zh-Hans', 'zh-Hant'), default='zh-Hans')
+    p.add_argument('--native', action='store_true', help='Exercise Electronic VR and both extension pickers')
     a = p.parse_args()
     sys.path.insert(0, str(a.qemu_root.resolve() / 'tools'))
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
     from display_session import Session, png_from_ppm
     from z30_extensions.features.menu.text import TRANSLATIONS
     from z30_extensions.features.gyro import ui as gyro_ui
+    from z30_extensions.host.config import unpack_config, HEADER_BYTES, RECORD_BYTES
     report = json.loads(a.report.read_text()); image = a.image.read_bytes()
     fixture = json.loads(a.fixture.read_text())
     sound = report['features']['menu_framework']; gyro = report['features']['gyro_evr_control']
@@ -42,6 +44,9 @@ def main():
             assert s.remote.command(f'M{address + off:x},{len(v):x}:' + v.hex()) == 'OK'
         assert s.remote.memory(address, len(data)) == data
     def word(address): return int.from_bytes(s.remote.memory(address, 4), 'little')
+    def saved():
+        data = s.remote.memory(fixture['config'], HEADER_BYTES + RECORD_BYTES)
+        return unpack_config(data)[gyro_ui.MAGIC]
     def current(): return int(s.input(0x1046109a, [])['registers']['r0'], 16)
     def touch(x, y):
         for contact in (1, 0):
@@ -87,6 +92,9 @@ def main():
             write(address, new)
             if 0x11f81c94 <= address and address + len(old) <= 0x12079eec:
                 scatter.append((0xc1800000 + address - 0x11f81c94, new))
+        for region in report.get('reclaimed_writes', []):
+            offset = int(region['offset'], 16)
+            write(0x10020000 + offset, image[offset:offset + region['size']])
         size = (a.qemu_root / '.local/firmware/eg2090_0120a0.bi').stat().st_size
         write(0x10020000 + size - 2, image[size - 2:])
         s.input(0x102355ee, [0xc182e688, 1]); s.run_for(2)
@@ -98,6 +106,40 @@ def main():
         lang, font = {'en': (3, 1), 'zh-Hans': (26, 8), 'zh-Hant': (27, 9)}[a.language]
         s.input(0x10465990, [0x1400, lang]); s.input(0x10452cc0, [font])
         s.input(0x1045f732, [2, 397]); s.run_for(.5)
+        if a.native:
+            from z30_extensions.features.gyro.native import OBJECT
+            from menu_path import wait_built
+            native = gyro['native']
+            s.input(0x1045f732, [2, native['page']])
+            wait_built(s, OBJECT, 3)
+            assert current() == OBJECT
+            frame('evr')
+            state = word(int(sound['state_anchor'], 16))
+            assert state
+            picker = report['features']['choice_picker']['page_index']
+            holder = state + sound['page_offsets'][str(picker)]
+            def prop(key):
+                return int(s.input(0x10465984, [key])['registers']['r0'], 16)
+            for i, mode, gf, evr in ((0, 1, 0, 1), (1, 3, 1, 0)):
+                touch(250, 280 + i * 68)
+                wait_built(s, holder, 1)
+                assert current() == holder and word(holder + 4) == int(sound['root_parent'], 16)
+                frame(f'picker-{i}')
+                activate(holder, sound['control_identifiers'][str(picker)][1], 1)
+                wait_built(s, OBJECT, 3)
+                assert current() == OBJECT, hex(current())
+                frame(f'evr-after-{i}')
+                result = (word(state + gyro['state_offset']), word(state + gyro['gyroflow_offset']),
+                          prop(gyro_ui.EVR))
+                assert result == (mode, gf, evr), result
+                assert saved() == (gf, mode, 0, 0)
+                if gf:
+                    assert prop(gyro_ui.MOVIE_VR) == prop(gyro_ui.FOLLOW_PHOTO) == 0
+                observations.append(result)
+            s.audit.append(dict(native_gyro=observations, physical_verified=False))
+            s.write_audit()
+            print('PASS Electronic VR', observations)
+            return
         s.input(int(sound['functions']['open'], 16) & ~1, []); s.run_for(1)
         state = word(int(sound['state_anchor'], 16)); assert state
         root = state + sound['page_offsets']['955']; page = state + gyro['page_offset']
@@ -127,12 +169,12 @@ def main():
             activate(page, ids[value], value); s.run_for(.5)
             assert current() == root, (value, hex(current()), hex(root))
             assert word(state + gyro['state_offset']) == value, (value, word(state + gyro['state_offset']))
-            magic, reserved, selected, check = struct.unpack('<4I', s.remote.memory(fixture['config'], 16))
-            assert (magic, reserved, selected, check) == (gyro_ui.MAGIC, 0, value, ~(gyro_ui.MAGIC ^ value) & 0xffffffff)
+            assert saved() == (0, value, 0, 0)
             frame(f'03-selected-{value}')
             activate(root, control, row); assert current() == page
-            marks = [shown(slots['value'] + i) for i in range(gyro_ui.PAGE.ROWS)]
-            assert marks == ['*' if i == value else '' for i in range(gyro_ui.PAGE.ROWS)], marks
+            marks = [shown(slots['value'] + i) for i in range(gyro_ui.EVR_ROWS)]
+            assert marks == ['*' if i == value else '' for i in range(gyro_ui.EVR_ROWS)], marks
+            assert shown(slots['value'] + gyro_ui.GYROFLOW_ROW) == local('OFF')
             frame(f'04-marker-{value}')
             for attempt in range(3):
                 touch(675, 28)

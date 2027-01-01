@@ -61,7 +61,9 @@ class TextExecutionTests(unittest.TestCase):
         from z30_extensions.assembly import assemble
         functions['labels'] = 0x10011001
         functions['row'] = plan.alloc(bytes(256))
-        plan.put(functions['row'],assemble(row_code(functions,0xc1003000,0x2333,[955,956,957,958]),
+        plan.put(functions['row'],assemble(row_code(functions, [955,956,957,958],
+                                                   [dict(object=0xc1003000, first_row=38,
+                                                         ids=(0x2333,), select='entry_select')]),
                                           functions['row'],256))
         for language in range(36):
             expected, kind, font = {26: ('启用声音', 3, 2), 27: ('啟用聲音', 3, 0)}.get(

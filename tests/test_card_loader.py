@@ -467,11 +467,17 @@ class CardLoaderTests(unittest.TestCase):
     def test_menu_tab_card(self):
         from z30_extensions.features.menu import tab as menu_tab
         from z30_extensions.features.menu.layout import SETUP_META_SOURCE
-        patch, _ = card.build_card(self.stock, 'full', self.resident, menu_tab=True)
+        patch, report = card.build_card(self.stock, 'full', self.resident, menu_tab=True)
         cam, _ = self.loaded(card.pack(patch))
         rows = lambda address: struct.unpack('<I', cam.read_mem(address, 4))[0] & 0xFFFF
         self.assertEqual(rows(menu_tab.TAB_META + 20), 8)
-        self.assertEqual(rows(SCATTER[1] + SETUP_META_SOURCE - SCATTER[0] + 20), 38)   # no setup row
+        menu = report['features']['menu_framework']
+        setup = menu['native_rows']['setup']
+        self.assertIsNone(menu['setup_entry_id'])  # no duplicate custom root
+        self.assertEqual(setup['first_row'], 38)
+        self.assertEqual([r['key'] for r in setup['rows']], ['cdisp', 'star', 'rednight', 'isodbl', 'sound'])
+        self.assertEqual(rows(SCATTER[1] + SETUP_META_SOURCE - SCATTER[0] + 20), 43)
+        self.assertTrue({'precap', 'live'} <= {r['key'] for r in menu['native_rows']['photo']['rows']})
         # The row count is the last tab bar word written.
         metas = [e.address for e in patch.edits if menu_tab.TAB_META <= e.address < menu_tab.TAB_META + 28]
         self.assertEqual(metas, [menu_tab.TAB_META + n for n in (4, 12, 16, 20)])

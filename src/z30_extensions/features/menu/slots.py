@@ -16,7 +16,7 @@ STOCK_SLOTS = frozenset((*range(14), *range(20, 25), 26, 30, 31, 40, 59, 70, *ra
                          *range(79, 83), *range(84, 90), *range(100, 115), 177, *range(190, 200), 215))
 BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 28),
               nef=(178, 2), modules=(216, 8), video=(224, 11), aspect=(235, 2), portrait=(200, 2), gyro=(41, 2), trk3d=(60, 2), afcol=(32, 2),
-              grain=(90, 2), plut=(54, 5), modelook=(96, 2),
+              gyroflow=(43, 1), grain=(90, 2), plut=(54, 5), modelook=(96, 2),
               # Title, 8 labels and 8 values of the settings page on the screen (menu/page.py): one
               # ring for all of them. The second, of 7 rows, is for a page opened from such a page.
               page_rows=(128, 17), page_rows2=(237, 15),
