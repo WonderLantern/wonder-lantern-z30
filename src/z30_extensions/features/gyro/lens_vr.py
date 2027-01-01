@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
-# Copyright (c) 2026 everburstSun
+# Copyright (c) 2027 everburstSun
 # https://github.com/WonderLantern/wonder-lantern-z30
 # See LICENSE and THIRD_PARTY_NOTICES.md.
 """Where the Z30 (C 1.20) keeps the lens's VR state, and how to read it.
@@ -35,6 +35,11 @@ META_STATUS = META_SNAPSHOT + 1
 INVALID = 0x8000                       # the lens has no value (camera: all six while it is idle)
 VR_FIRST, VR_LAST = 0xF1, 0x100        # the VR part
 VR_BYTES = VR_LAST - VR_FIRST + 1
+# Status byte 0xDF: 8 single-bit properties (0x3047..0x304E). Camera-verified:
+# 0x31 when VR is active (bit 0 = 0x304C), 0x70 when VR is off/parked (bit 6 = 0x304A).
+VR_FLAGS_OFFSET = 0xDF
+VR_ACTIVE_BIT = 0x01                   # property 0x304C
+VR_LOCKED_BIT = 0x40                   # property 0x304A
 
 # name: (property ID, packet offset, kind)
 FIELDS = {

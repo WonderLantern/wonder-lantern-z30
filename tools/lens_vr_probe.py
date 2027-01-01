@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
-# Copyright (c) 2026 everburstSun
+# Copyright (c) 2027 everburstSun
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Watch the lens's VR state on a Z30 over USB or Wi-Fi (read-only: ReadMem 0x9FF1, needs Z30/WL.DEV).
 
@@ -271,9 +271,10 @@ def status(client):
     return poll_status(client)
 
 
-def line(t, count, vr):
+def line(t, count, vr, flags=None):
     def pos(a, b): return f'{"-" if a is None else a:>6} {"-" if b is None else b:>6}'
-    return (f'{t:8.3f} s  #{count:<8} mode {vr.mode:#04x}  inf {vr.inf_a}/{vr.inf_b}  inf2 {vr.inf2_a}/{vr.inf2_b}  '
+    df = f'df {flags:#04x}  ' if flags is not None else ''
+    return (f'{t:8.3f} s  #{count:<8} {df}mode {vr.mode:#04x}  inf {vr.inf_a}/{vr.inf_b}  inf2 {vr.inf2_a}/{vr.inf2_b}  '
             f'x y {pos(vr.x, vr.y)}  x2 y2 {pos(vr.x2, vr.y2)}  tx ty {pos(vr.tx, vr.ty)}')
 
 
@@ -300,9 +301,10 @@ def watch(client, seconds, out=print, clock=time.monotonic, sink=None):
                 values[name].append(value)
             if sink:
                 sink(t, count, vr, packet)
-            now = tuple(getattr(vr, name) for name in STATE)
+            flags = packet[lv.VR_FLAGS_OFFSET]
+            now = (flags, *(getattr(vr, name) for name in STATE))
             if now != state or first is None:
-                out(line(t, count, vr))
+                out(line(t, count, vr, flags))
                 state = now
             last = (count, t)
             first = first or last

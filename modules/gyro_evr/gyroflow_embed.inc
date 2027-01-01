@@ -135,21 +135,22 @@ struct fr { uint32_t lo, hi, n; uint16_t focal, tv; };   /* focal: 0.1 mm (LIVE_
 struct raw { uint32_t lo, hi; int16_t v[6]; };
 #define RAW_BYTES 20u
 #define RAW_LENS 0x80000000u
-/* Lens VR (docs/lens-vr-state.md; features/gyro/lens_vr.py has the layout). The lens
- * answers command 0x20 with a 0x102-byte status; the count of answers picks the buffer
- * that is complete (0x100FBC98). Every IMU tick of a clip that finds a new answer makes
- * a VR record (RAW_VR set in hi): v[0..1] = the bytes 0xF1..0xF3 and the count's low
- * byte, v[2..5] = iLVR_x, _y, _tx, _ty as the lens sent them. In the track it is a
- * bytes field VR_FIELD of Main, which Gyroflow skips: the time in us from the
- * frame's start_timestamp_us (int32), then those 12 bytes. Raw on purpose: what the
- * state numbers mean and the units are not in the firmware. */
+/* Lens VR -> Gyroflow Protobuf FrameMetadata.ois (field 19, LensOISData;
+ * docs/lens-vr-state.md). The lens answers command 0x20 with a 0x102-byte status; the
+ * count picks the complete buffer (0x100FBC98). Every IMU tick of a clip that finds a
+ * new packet updates L.vr_state (0xDF | 0xF2<<8 | 0xF3<<16); when VR is active (0xDF
+ * bit 0 set) and x, y, tx, ty are valid (!= 0x8000), it records a RAW_VR entry.
+ * Camera calibration (2027-01-01, DSC_8567/8568/8569 at 12 mm and 28 mm):
+ *   shift_x_nm = -1000 * x,  shift_y_nm = +1000 * y,  lag ~0 ms.
+ * Omitted cleanly when VR is off, matching the gyroflow.proto contract. */
 #define RAW_VR 0x40000000u
 #define RAW_FLAGS (RAW_LENS | RAW_VR)
 #define LENS_KIND ((const volatile uint8_t *)0xC18C9486u)        /* 2, 3: a lens without this status */
 #define LENS_STATUS_COUNT ((const volatile uint32_t *)0xC28E4F1Cu)
 #define LENS_STATUS(n) ((const volatile uint8_t *)((n) & 1u ? 0xC28E0CC0u : 0xC28E0B80u))
-#define VR_FIELD 101u
-#define VR_ROW 19u                                                /* tag 2 + length 1 + 16 */
+#define OIS_FIELD 19u                                             /* FrameMetadata.ois (LensOISData) */
+#define OIS_ROW 22u                                               /* tag 2 (0x9A 0x01) + len 1 (19) + f64 9 + f32 5 + f32 5 */
+#define OIS_NM_PER_UNIT 1000.0f                                   /* 1 um/unit; X negated, Y positive (+X right, +Y down) */
 /* VR records read from the temporary file that wait for their frame: each is a few ms
  * newer than the gyro samples that follow it (those come out of the FIFO in the same
  * tick). One a tick: 3-5 a frame. */
@@ -579,9 +580,10 @@ static void pb_end(uint8_t *body, uint8_t *end)
  * unknown: not written), crop,
  * focal length (0.1 mm; unknown: no LensData) and the IMU samples win[0..nwin) (gyro
  * in deg/s minus the clip bias, accel in m/s2, times from base), as many as fit.
- * Frame 0 also has the Header. Then the frame's lens VR samples vw[0..*nvr) (VR_FIELD),
- * as many as still fit: *nvr. The rest of the slot is an unknown bytes field (100),
- * which readers skip. Returns the IMU samples written. */
+ * Frame 0 also has the Header. The frame's lens OIS samples vw[0..*nvr) are written
+ * inside FrameMetadata as standard LensOISData (field 19), as many as still fit: *nvr.
+ * The rest of the slot is an unknown bytes field (100), which readers skip. Returns
+ * the IMU samples written. */
 static uint32_t build_slot(uint8_t *s, const struct cfg *c, uint32_t k, double start, uint32_t focal,
                            uint32_t exp_us, const struct imus *win, uint32_t nwin, uint64_t base,
                            const struct raw *vw, uint32_t *nvr)
@@ -630,17 +632,19 @@ static uint32_t build_slot(uint8_t *s, const struct cfg *c, uint32_t k, double s
         for (int a = 0; a < 3; a++) p = pb_f32(p, 2 + a, (float)(raw_mdps(m->g[a]) - c->bias[a]) * 0.001f);
         for (int a = 0; a < 3; a++) p = pb_f32(p, 5 + a, (float)m->a[a] * c->ascale);
     }
-    pb_end(f, p);
     uint32_t nv = 0;
-    for (; nv < *nvr && p + VR_ROW <= e; nv++) {
+    for (; nv < *nvr && p + OIS_ROW <= e; nv++) {
         const struct raw *m = &vw[nv];
-        int32_t dt = (int32_t)((double)(int64_t)(t64(m->lo, m->hi) - base) - start);
-        p = pb_var(p, VR_FIELD << 3 | 2u);
-        *p++ = VR_ROW - 3u;
-        for (int i = 0; i < 4; i++) *p++ = (uint8_t)((uint32_t)dt >> (8 * i));
-        for (int i = 0; i < 6; i++) { *p++ = (uint8_t)m->v[i]; *p++ = (uint8_t)((uint16_t)m->v[i] >> 8); }
+        float sx = m->v[2] ? -(float)m->v[2] * OIS_NM_PER_UNIT : 0.0f;
+        float sy = (float)m->v[3] * OIS_NM_PER_UNIT;
+        p = pb_var(p, OIS_FIELD << 3 | 2u);
+        *p++ = OIS_ROW - 3u;
+        p = pb_f64(p, 1, (double)(int64_t)(t64(m->lo, m->hi) - base));
+        p = pb_f32(p, 2, sx);
+        p = pb_f32(p, 3, sy);
     }
     *nvr = nv;
+    pb_end(f, p);
     uint32_t r = (uint32_t)(s + c->slot - p);           /* >= 3 */
     p = pb_var(p, 100u << 3 | 2u);
     if (r - 3u < 128u) { *p++ = (uint8_t)(r - 3u); r -= 3u; }
@@ -728,7 +732,7 @@ static void lens_vr_take(void)
     for (int tries = 0; tries < 3; tries++) {
         const volatile uint8_t *p = LENS_STATUS(n);
         int16_t v[6];
-        v[0] = (int16_t)(p[0xF1] | p[0xF2] << 8);
+        v[0] = (int16_t)(p[0xDF] | p[0xF2] << 8);
         v[1] = (int16_t)(p[0xF3] | (n & 0xFFu) << 8);
         for (int i = 0; i < 4; i++) {
             uint32_t at = i < 2 ? 0xF5u + 2u * (uint32_t)i : 0xF9u + 2u * (uint32_t)i;      /* F5 F7 FD FF */
@@ -740,8 +744,12 @@ static void lens_vr_take(void)
         uint64_t t = time_us();
         uint32_t state = (uint32_t)(uint16_t)v[0] | (uint32_t)p[0xF3] << 16;
         if (L.vr_seen && state != L.vr_state) L.vr_states++;
-        L.vr_state = state; L.vr_n = n; L.vr_seen = 1; L.vr_rows++;
-        raw_put((uint32_t)t, ((uint32_t)(t >> 32) & ~RAW_FLAGS) | RAW_VR, v);
+        L.vr_state = state; L.vr_n = n; L.vr_seen = 1;
+        if ((p[0xDF] & 1u) && (int32_t)v[2] != -32768 && (int32_t)v[3] != -32768 &&
+            (int32_t)v[4] != -32768 && (int32_t)v[5] != -32768) {
+            L.vr_rows++;
+            raw_put((uint32_t)t, ((uint32_t)(t >> 32) & ~RAW_FLAGS) | RAW_VR, v);
+        }
         return;
     }
 }

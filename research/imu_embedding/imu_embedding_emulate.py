@@ -148,13 +148,23 @@ class PowerCut(Exception):
     """The battery came out (scenario 11)."""
 
 
-def lens_packet(n):
-    """the model lens's n-th status: every byte of the VR part is its own"""
+def lens_packet(n, active=True):
+    """the model lens's n-th status: active VR (0xDF=0x31, valid positions) or VR off (0xDF=0x70, tx/ty invalid)"""
     p = bytearray((n * 3 + k) & 0xFF for k in range(lens_vr.STATUS_LENGTH))
+    p[0xDF] = 0x31 if active else 0x70
     p[0xF1] = n // 50 & 0xFF; p[0xF2] = 0x10 * (1 + n // 40 % 3) + n // 30 % 4; p[0xF3] = 0x21
-    struct.pack_into('<6h', p, 0xF5, *(int(a * math.sin(n / b)) for a, b in
-                                       ((900, 9), (-700, 7), (30, 5), (40, 6), (20000, 11), (-32768, 13))))
+    if active:
+        struct.pack_into('<6h', p, 0xF5, *(int(a * math.sin(n / b)) for a, b in
+                                           ((900, 9), (-700, 7), (30, 5), (40, 6), (20000, 11), (-20000, 13))))
+    else:
+        struct.pack_into('<6h', p, 0xF5, 0, 0, 30, 40, -32768, -32768)
     return bytes(p)
+
+
+def expected_ois(p):
+    """(shift_x_nm, shift_y_nm) that build_slot emits for an active lens status packet."""
+    x, y = struct.unpack_from('<2h', p, 0xF5)
+    return (float(-x * 1000) if x else 0.0, float(y * 1000))
 
 
 class CamImu(Imu):
@@ -349,11 +359,13 @@ def decode_sample(buf):
         if f == 3:
             out['header'] = {k: dict(pb(x)) for k, x in pb(v)}
         elif f == 4:
-            fr = dict(imu=[])
+            fr = dict(imu=[], ois=[])
             for g, x in pb(v):
                 if g == 16: fr['focal'] = dict(pb(x))[2]
                 elif g == 17:
                     smp = dict(pb(x)); fr['imu'].append((smp[1], (smp[2], smp[3], smp[4]), (smp[5], smp[6], smp[7])))
+                elif g == 19:
+                    o = dict(pb(x)); fr['ois'].append((o[1], o[2], o[3]))
                 else: fr[g] = x
             out['frame'] = fr
         elif f == 101:
@@ -413,6 +425,7 @@ class Track:
         assert [x['frame'][3] for x in s.samples] == list(range(1, s.nf + 1))
         s.header = s.samples[0]['header']
         s.frames = [x['frame'] for x in s.samples]
+        s.ois = [x['frame']['ois'] for x in s.samples]
         s.vr = [[(x['frame'][1] + dt, n, b) for dt, n, b in x['vr']] for x in s.samples]
 
 
@@ -438,6 +451,7 @@ class Rig:
         u.mem_write(PAINT_LO, b'\xA5' * (PAINT_HI - PAINT_LO))
         u.mem_write(FRAME_META, b'\x01'); u.mem_write(FRAME_CTX + 0x144, struct.pack('<I', FRAME_META))
         s.lens = (0, 8000)     # lens kind, us between its statuses
+        s.lens_active = True   # 0xDF bit 0 set and tx/ty valid
         s.imu = CamImu(); s.t = [5_000_000]; s.st = dict(opened=0, xfers=0, allocs=[], cleans=0)
         s.other_fs = 0
         s.card = {k: bytearray(v) for k, v in (card or {}).items()}
@@ -754,7 +768,7 @@ class Rig:
         n = s.t[0] // period if period else 0
         if not n: return
         for k in (n - 1, n):
-            s.u.mem_write(lens_vr.STATUS_BUFFERS[k & 1], lens_packet(k))
+            s.u.mem_write(lens_vr.STATUS_BUFFERS[k & 1], lens_packet(k, active=s.lens_active))
         s.wr(lens_vr.STATUS_COUNTER, n)
 
     def advance(s):
@@ -890,20 +904,18 @@ def check_clip(rig, c, imu_hz=200, synthetic_from=None):
 
 
 def check_lens(rig, tr, t1, R, T):
-    """Every lens VR row is a status the lens had sent by then, each once, in order, and comes
-    with its frame (or the next one: a row read after the frame's last gyro sample)"""
+    """Every FrameMetadata.ois row is an active lens status the lens had sent by then, each once,
+    in order, with (-1000*x, +1000*y) nm, and omitted when VR is off or unsupported."""
     kind, period = rig.lens
     last, used = -1e18, set()
-    for k, rows in enumerate(tr.vr):
+    for k, rows in enumerate(tr.ois):
         hi = tr.frames[k][1] + R / 2 + T / 2
-        for t, low, data in rows:
+        for t, sx, sy in rows:
             assert last < t < hi + 2 and (k or t >= hi - T - 2), (k, t, last, hi)
             last = t
-            assert period and kind not in lens_vr.KINDS_WITHOUT, 'this lens sends no such status'
-            n = int(t + t1 + 2) // period             # dt is whole us, frame times are not
-            n -= (n - low) & 0xFF
-            p = lens_packet(n)
-            assert data == p[0xF1:0xF4] + p[0xF5:0xF9] + p[0xFD:0x101], (k, n, data.hex())
+            assert period and rig.lens_active and kind not in lens_vr.KINDS_WITHOUT, 'no active OIS expected'
+            n = int(t + t1 + 2) // period
+            assert (sx, sy) == expected_ois(lens_packet(n, active=True)), (k, n, sx, sy)
             assert n not in used, (k, n)
             used.add(n)
     return used
@@ -972,7 +984,7 @@ def check_embedded(rig, c, tr, h):
     assert int(e['slot_bytes']) == tr.slot and int(e['trak_bytes']) == tr.trak_len and int(e['clip_kb']) == len(c['orig']) >> 10
     assert int(e['imu_rows']) == rows and e['cut'] == '0', (e, rows)
     v = h['lens_vr']
-    assert int(v['written']) == sum(map(len, tr.vr)) and v['cut'] == '0', (v, sum(map(len, tr.vr)))
+    assert int(v['written']) == sum(map(len, tr.ois)) and v['cut'] == '0', (v, sum(map(len, tr.ois)))
     assert tmp not in rig.card and tmp in rig.removed, 'the temporary file goes once the track is in'
     assert not any(p.endswith('.~' + c['ext']) for p, *_ in rig.opens), 'the recording file is never touched'
     # opened read-write for the embed, read-only once to check the length it kept
@@ -1542,48 +1554,50 @@ def stalls_and_failures(img):
 
 
 def lens_state(img):
-    """12. the lens VR rows at several status rates and frame rates, and when there are none"""
-    def clip(name, lens, rig=None, **mode):
-        rig = rig or Rig(img); rig.writer_init(width=mode.get('width', 1920)); rig.lens = lens
+    """12. standard FrameMetadata.ois rows at several status/frame rates, VR off, and torn read retry"""
+    def clip(name, lens, rig=None, active=True, **mode):
+        rig = rig or Rig(img); rig.writer_init(width=mode.get('width', 1920))
+        rig.lens = lens; rig.lens_active = active
         c = rig.start(name, **mode); rig.run(1500); rig.stop(c); rig.settle(c)
         tr, rows, m = check_clip(rig, c)
         h, _ = glog(rig); check_embedded(rig, c, tr, h)
         return rig, tr, h['lens_vr'], m
     out = []
-    for name, lens, mode in (('DSC_0050', (1, 8000), dict(fps=24000 / 1001, width=3840)),
+    for name, lens, mode in (('DSC_0050', (1, 12000), dict(fps=24000 / 1001, width=3840)),
                              ('DSC_0051', (0, 33000), dict(fps=30000 / 1001)),
                              ('DSC_0052', (1, 1000), dict(fps=60000 / 1001)),
                              ('DSC_0053', (1, 8000), dict(fps=120000 / 1001))):
         rig, tr, v, m = clip(name, lens, **mode)
-        per = sum(map(len, tr.vr)) / tr.nf
+        per = sum(map(len, tr.ois)) / tr.nf
         want = min(m['period'] / 10000, m['period'] / lens[1])       # one a tick at most
         assert abs(per - want) < 0.15 * want + 0.05, (name, per, want)
         assert v['lens_kind'] == str(lens[0]) and v['torn'] == '0', v
         out.append('%.0fp, a status per %g ms: %.2f a frame' % (mode['fps'], lens[1] / 1000, per))
     for i, lens in enumerate(((2, 8000), (3, 8000), (0, 0))):           # two F kinds, no lens
         rig, tr, v, _ = clip('DSC_005%d' % (4 + i), lens)
-        assert v['read'] == v['written'] == '0' and not any(tr.vr), v
+        assert v['read'] == v['written'] == '0' and not any(tr.ois), v
+    # VR off (0xDF=0x70, tx/ty=0x8000): state tracked, zero OIS samples emitted
+    rig, tr, v, _ = clip('DSC_0057', (1, 8000), active=False)
+    assert v['read'] == v['written'] == '0' and not any(tr.ois), v
+    assert int(v['last_state'], 16) & 0xFF == 0x70, v
     # the lens refills the buffer we are reading (two statuses later), once
     rig = Rig(img); hit = []
     def refill(uc, access, address, size, value, data):
         n = rig.cell(lens_vr.STATUS_COUNTER)
         if hit or rig.rec is None or address != lens_vr.STATUS_BUFFERS[n & 1] + 0xF7: return
         hit.append(n)
-        for k in (n + 1, n + 2): uc.mem_write(lens_vr.STATUS_BUFFERS[k & 1], lens_packet(k))
+        for k in (n + 1, n + 2): uc.mem_write(lens_vr.STATUS_BUFFERS[k & 1], lens_packet(k, active=True))
         rig.wr(lens_vr.STATUS_COUNTER, n + 2)
     rig.u.hook_add(UC_HOOK_MEM_READ, refill, begin=lens_vr.STATUS_BUFFERS[0], end=lens_vr.STATUS_BUFFERS[1] + 0x102)
     rig.lens = (1, 8000); rig.writer_init()
     c = rig.start('DSC_0058'); rig.run(1000); rig.stop(c); rig.settle(c)
     v = glog(rig)[0]['lens_vr']
     tr = Track(rig.card[rig.mov(c)], c['orig'])
-    lows = [low for fr in tr.vr for _, low, _ in fr]
-    for fr in tr.vr:
-        for _, low, data in fr:
-            p = [q for q in (lens_packet(k) for k in range(hit[0] - 300, hit[0] + 300) if k & 0xFF == low)
-                 if data == q[0xF1:0xF4] + q[0xF5:0xF9] + q[0xFD:0x101]]
-            assert p, 'a row mixed from two statuses'
-    assert hit and v['torn'] == '1' and lows, v
-    print('12. lens VR rows: ' + '; '.join(out) + '; none from the other lens kinds or without a lens; a status refilled while read is read again')
+    valid = {expected_ois(lens_packet(k, active=True)) for k in range(hit[0] - 300, hit[0] + 300)}
+    rows = [(sx, sy) for fr in tr.ois for _, sx, sy in fr]
+    assert rows and all(pair in valid for pair in rows), 'an OIS row mixed from two statuses'
+    assert hit and v['torn'] == '1', v
+    print('12. lens OIS rows: ' + '; '.join(out) + '; none when VR off / other kinds / no lens; a status refilled while read is read again')
     return rig.stack_used()
 
 

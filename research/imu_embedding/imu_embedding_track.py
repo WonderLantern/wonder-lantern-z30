@@ -44,7 +44,7 @@ Usage:
                                                      it. The track itself stays as it is
   imu_embedding_track.py CLIP.MOV --lens-vr OUT     the lens VR rows as CSV (docs/lens-vr-state.md): time in ms
                                                      from frame 0's first row, frame, the lens's count (low
-                                                     byte), state bytes 0xF1..0xF3, x, y, tx, ty as the lens
+                                                     byte), state bytes 0xDF, 0xF2, 0xF3, x, y, tx, ty as the lens
                                                      sent them (empty: no value)
   --hide-nctg and --gcsv work on the repaired copy when given with --repair.
 
@@ -138,9 +138,9 @@ VR_FIELD = 101           # Main: a lens VR row, 16 bytes (modules/gyro_evr/gyrof
 
 
 def vr_row(row):
-    """(us from the frame's first row, count low byte, mode, inf, inf2, x, y, tx, ty); a position None: no value"""
-    dt, mode, inf, inf2, count, *pos = struct.unpack('<i4B4h', row)
-    return dt, count, mode, inf, inf2, *(None if v == -0x8000 else v for v in pos)
+    """(us from the frame's first row, count low byte, flags (0xDF), inf (0xF2), inf2 (0xF3), x, y, tx, ty); a position None: no value"""
+    dt, flags, inf, inf2, count, *pos = struct.unpack('<i4B4h', row)
+    return dt, count, flags, inf, inf2, *(None if v == -0x8000 else v for v in pos)
 
 
 def sample(buf):
@@ -152,7 +152,7 @@ def sample(buf):
         if f == 3:
             out['header'] = {k: dict(pb(x)) for k, x in pb(v)}
         elif f == 4:
-            fr = dict(imu=[], focal=None, exposure=None)
+            fr = dict(imu=[], ois=[], focal=None, exposure=None)
             for g, x in pb(v):
                 if g == 16: fr['focal'] = dict(pb(x)).get(2)
                 elif g == 5: fr['exposure'] = x
@@ -160,6 +160,9 @@ def sample(buf):
                     s = dict(pb(x))
                     fr['imu'].append((s.get(1, 0.0), tuple(s.get(k, 0.0) for k in (2, 3, 4)),
                                       tuple(s.get(k, 0.0) for k in (5, 6, 7))))
+                elif g == 19:
+                    o = dict(pb(x))
+                    fr['ois'].append((o.get(1), o.get(2, 0.0), o.get(3, 0.0)))
                 else: fr[g] = x
             out['frame'] = fr
         elif f == VR_FIELD and len(v) == 16:
@@ -183,7 +186,7 @@ def f_flt(n, v): return varint(n << 3 | 5) + struct.pack('<f', v)
 def f_bytes(n, b): return varint(n << 3 | 2) + varint(len(b)) + b
 
 
-def encode_slot(size, k, start, end, focal, imu, header, exposure=None, vr=()):
+def encode_slot(size, k, start, end, focal, imu, header, exposure=None, vr=(), ois=()):
     """one sample as the firmware lays it out (minimal varints), padded with field 100"""
     m = f_bytes(1, b'GyroflowProtobuf') + f_var(2, 1)
     if header is not None:
@@ -198,6 +201,8 @@ def encode_slot(size, k, start, end, focal, imu, header, exposure=None, vr=()):
         for t, g, a in imu:
             fr += f_bytes(17, f_dbl(1, t) + b''.join(f_flt(2 + i, g[i]) for i in range(3))
                           + b''.join(f_flt(5 + i, a[i]) for i in range(3)))
+        for t, sx, sy in ois:
+            fr += f_bytes(19, f_dbl(1, t) + f_flt(2, sx) + f_flt(3, sy))
         body = m + f_bytes(4, fr)
         if len(body) + 3 <= size or not imu:
             break
@@ -334,8 +339,12 @@ class Clip:
         return [r for fr in s.frames if fr for r in fr['imu']]
 
     def vr_rows(s):
-        """(t_us, frame, count low byte, mode, inf, inf2, x, y, tx, ty), in order"""
+        """(t_us, frame, count low byte, flags, inf, inf2, x, y, tx, ty), in order (legacy field 101)"""
         return [(s.start_of(k) + r[0], k, *r[1:]) for k, rows in enumerate(s.vr) for r in map(vr_row, rows)]
+
+    def ois_rows(s):
+        """(t_us camera clock, frame, shift_x_nm, shift_y_nm), in order (standard FrameMetadata.ois field 19)"""
+        return [(t_us, k, sx, sy) for k, fr in enumerate(s.frames) if fr for t_us, sx, sy in fr['ois']]
 
     def centre0(s):
         """frame 0's centre as Gyroflow takes it: its centre row's readout - exposure / 2"""
@@ -447,19 +456,27 @@ def summary(c):
         a = [math.sqrt(sum(x * x for x in r[2])) / 9.80665 for r in rows if any(r[2])]
         if a:
             print('  accel |a| mean %.3f g' % statistics.fmean(a))
+    ois = c.ois_rows()
     vr = c.vr_rows()
-    if vr:
+    if ois:
+        span = (ois[-1][0] - ois[0][0]) / 1e6
+        xs = [r[2] for r in ois]
+        ys = [r[3] for r in ois]
+        print('  lens OIS: %d rows, %.1f per frame, %.1f/s; shift_x %.0f..%.0f nm, shift_y %.0f..%.0f nm'
+              % (len(ois), len(ois) / c.track['n'], (len(ois) - 1) / span if span > 0 else 0,
+                 min(xs), max(xs), min(ys), max(ys)))
+    elif vr:
         span = (vr[-1][0] - vr[0][0]) / 1e6
         states = sorted({r[3:6] for r in vr})
         def moves(i):
             known = [r[i] for r in vr if r[i] is not None]
             return '%d..%d' % (min(known), max(known)) if known else 'no value'
-        print('  lens VR: %d rows, %.1f per frame, %.1f/s; states (mode inf inf2) %s%s; x %s, y %s, tx %s, ty %s'
+        print('  lens VR: %d rows, %.1f per frame, %.1f/s; states (flags inf inf2) %s%s; x %s, y %s, tx %s, ty %s'
               % (len(vr), len(vr) / c.track['n'], (len(vr) - 1) / span if span > 0 else 0,
                  ' '.join('%02X-%02X-%02X' % v for v in states[:8]), ' ...' if len(states) > 8 else '',
                  *(moves(i) for i in (6, 7, 8, 9))))
     else:
-        print('  lens VR: none (an older build, or a lens that sends no such status)')
+        print('  lens OIS: none (VR off, older build, or a lens without this status)')
     if c.nctg:
         print('  NCTG present: telemetry-parser from 0c14d5e (2026-12-02) reads the track; older ones '
               '(Gyroflow 1.7.1) read this clip with their Nikon parser (no IMU)')
@@ -688,9 +705,17 @@ def gcsv(c, out):
 
 
 def lens_vr(c, out):
-    lines = ['t_ms,frame,count,mode,inf,inf2,x,y,tx,ty']
-    for t, k, count, mode, inf, inf2, *pos in c.vr_rows():
-        lines.append('%.3f,%d,%d,0x%02X,0x%02X,0x%02X,' % ((t - c.start_of(0)) / 1000, k, count, mode, inf, inf2)
+    ois = c.ois_rows()
+    if ois:
+        lines = ['t_ms,frame,shift_x_nm,shift_y_nm']
+        for t, k, sx, sy in ois:
+            lines.append('%.3f,%d,%.1f,%.1f' % ((t - c.start_of(0)) / 1000, k, sx, sy))
+        Path(out).write_text('\n'.join(lines) + '\n')
+        print('%s: %d lens OIS rows' % (out, len(lines) - 1))
+        return
+    lines = ['t_ms,frame,count,flags,inf,inf2,x,y,tx,ty']
+    for t, k, count, flags, inf, inf2, *pos in c.vr_rows():
+        lines.append('%.3f,%d,%d,0x%02X,0x%02X,0x%02X,' % ((t - c.start_of(0)) / 1000, k, count, flags, inf, inf2)
                      + ','.join('' if v is None else str(v) for v in pos))
     Path(out).write_text('\n'.join(lines) + '\n')
     print('%s: %d lens VR rows' % (out, len(lines) - 1))

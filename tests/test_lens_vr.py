@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
-# Copyright (c) 2026 everburstSun
+# Copyright (c) 2027 everburstSun
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Lens VR state: our decoder against the stock firmware's own getters, and the USB probe."""
 import random
@@ -107,6 +107,21 @@ class StockGetterTest(unittest.TestCase):
             '<IHHIIII', self.cx.stock.read(0x115C4514 + 24 * lv.STATUS_INDEX, 24))
         self.assertEqual((op, tx, rx, (first, second)), (0x20, lv.STATUS_LENGTH, lv.STATUS_LENGTH, lv.STATUS_BUFFERS))
 
+    def test_vr_flags_bits(self):
+        ids_buf = self.IDS + 0x100
+        self.u.mem_write(ids_buf, struct.pack('<2I', 0x304C, 0x304A))
+        self.u.mem_write(lv.LENS_KIND, bytes((1,)))
+        for flags in (0x31, 0x70):
+            with self.subTest(flags=hex(flags)):
+                pkt = bytearray(lv.STATUS_LENGTH)
+                pkt[lv.VR_FLAGS_OFFSET] = flags
+                self.put(bytes(pkt), bytes(lv.STATUS_LENGTH), 0)
+                self.u.mem_write(self.OUT, bytes(8))
+                self.cx.call(self.LIVE, (2, ids_buf, self.OUT))
+                active, locked = struct.unpack('<2I', bytes(self.u.mem_read(self.OUT, 8)))
+                self.assertEqual(active & 0xFF, int(bool(flags & lv.VR_ACTIVE_BIT)))
+                self.assertEqual(locked & 0xFF, int(bool(flags & lv.VR_LOCKED_BIT)))
+
 
 class FakeCamera:
     """ReadMem over a small RAM: a lens that sends a status every `every` readings"""
@@ -188,19 +203,26 @@ class ProbeTest(unittest.TestCase):
 
 
 class TrackRowTest(unittest.TestCase):
-    """The rows in a clip's track, as the research reader takes them"""
+    """Standard FrameMetadata.ois (field 19) and legacy field 101 rows in the research reader"""
     def test_row(self):
         import runpy
         track = runpy.run_path(str(ROOT / 'research' / 'imu_embedding' / 'imu_embedding_track.py'))
-        row = struct.pack('<i4B4h', -1500, 1, 0x21, 0x30, 250, -0x8000, 7, -8, 9)
-        self.assertEqual(track['vr_row'](row), (-1500, 250, 1, 0x21, 0x30, None, 7, -8, 9))
+        row = struct.pack('<i4B4h', -1500, 0x31, 0x21, 0x30, 250, -0x8000, 7, -8, 9)
+        self.assertEqual(track['vr_row'](row), (-1500, 250, 0x31, 0x21, 0x30, None, 7, -8, 9))
         imu = [(100.0 + i, (1.0, 2.0, 3.0), (4.0, 5.0, 6.0)) for i in range(3)]
-        slot = track['encode_slot'](640, 4, 10.0, 20.0, 12.0, imu, None, 20000, [row, row])
+        ois = [(12345.0, -5000.0, 3000.0), (28900.0, 2000.0, -1000.0)]
+        slot = track['encode_slot'](640, 4, 10.0, 20.0, 12.0, imu, None, 20000, [row], ois)
         self.assertEqual(len(slot), 640)
         got = track['sample'](slot)
-        self.assertEqual(got['vr'], [row, row])
+        self.assertEqual(got['frame']['ois'], ois)
+        self.assertEqual(got['vr'], [row])
         self.assertEqual(len(got['frame']['imu']), 3)
-        self.assertEqual(track['sample'](track['encode_slot'](640, 4, 10.0, 20.0, 12.0, imu, None))['vr'], [])
+        # Verify exact LensOISData wire encoding inside FrameMetadata: tag 0x9A 0x01, len 19, f64 + 2*f32
+        expected_ois = b'\x9a\x01\x13\x09' + struct.pack('<d', ois[0][0]) + b'\x15' + struct.pack('<f', ois[0][1]) + b'\x1d' + struct.pack('<f', ois[0][2])
+        self.assertIn(expected_ois, slot)
+        empty = track['sample'](track['encode_slot'](640, 4, 10.0, 20.0, 12.0, imu, None))
+        self.assertEqual(empty['frame']['ois'], [])
+        self.assertEqual(empty['vr'], [])
 
 
 if __name__ == '__main__':
