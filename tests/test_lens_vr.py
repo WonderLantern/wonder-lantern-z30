@@ -139,7 +139,8 @@ class FakeCamera:
         if self.refills:
             self.refills -= 1
             self.count += 2
-        return 0x2001, bytes(span[:size])
+        at = address - self.probe.FIRST
+        return 0x2001, bytes(span[at:at + size])
 
 
 class ProbeTest(unittest.TestCase):
@@ -162,10 +163,18 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual([c for c, _ in kept], list(range(100, 100 + len(kept))))
         self.assertTrue(all(vr.x == c and vr.ty == -3 * c for c, vr in kept))
         self.assertEqual(len(lines), 2, 'the first status and the state change')
-        self.assertAlmostEqual(got['rate'], 1 / 0.009, delta=5)
+        self.assertAlmostEqual(got['rate'], 1 / 0.007, delta=5)
         self.assertIn(0xF2, got['moved'])
         self.assertNotIn(0xF1, got['moved'])
         cam.probe.report(got, lines.append)
+
+    def test_counter_first_skips_unchanged_buffer(self):
+        cam = FakeCamera(every=10 ** 6)
+        got = cam.probe.watch(cam, 0.05, out=lambda _: None, clock=lambda: cam.now)
+        self.assertEqual(got['seen'], 1)
+        buf_reads = [a for _, a, _ in cam.calls if a != lv.STATUS_COUNTER]
+        self.assertEqual(len(buf_reads), 1)
+        self.assertEqual(buf_reads[0], lv.STATUS_BUFFERS[cam.count & 1])
 
     def test_read_only(self):
         cam = FakeCamera()
