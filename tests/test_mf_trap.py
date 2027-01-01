@@ -247,6 +247,7 @@ class Trap(unittest.TestCase):
                 result = 1
             elif pc in (t.api['pc_select'], t.live_select):
                 selected.append((pc, cpu.reg_read(UC_ARM_REG_R1)))
+                result = int(pc == t.live_select)  # pc_select succeeds with 0, lp_select with 1.
             elif pc not in t.busy:
                 return
             cpu.reg_write(UC_ARM_REG_R0, result)

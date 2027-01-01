@@ -63,6 +63,8 @@ Copyright (c) 2026 shisongsong
 
 该白盒引擎及其参数资产**仅限非商业用途**，不适用本项目的社区许可；禁止销售、捆绑进付费产品/服务或提供商业预设转换服务。上文的 MIT 说明仅针对原工具中采用 MIT 的部分。
 
+> **上游仓库许可变更说明（2026-12-30）**：原仓库 [Miku-Z/z30-direct-isp-tool](https://github.com/Miku-Z/z30-direct-isp-tool) 自 commit `3643d75` 起已将后续版本统一切换为 **Z30 Direct-ISP Community License 2.0**（对齐 WLCL 2.0 条款：免费分发、公开修改版须同步开源、显著署名并区分贡献），归档仓 [Miku-Z/z30-direct-isp-exp](https://github.com/Miku-Z/z30-direct-isp-exp)（commit `0580001`）采用同款条款，独立白盒仓 [Miku-Z/z30-flexible-color-whitebox](https://github.com/Miku-Z/z30-flexible-color-whitebox) 采用 **GPL-3.0**。本仓库此前已引入的历史快照（MIT / MIT-NC）继续沿用原有授权；如需从上游同步 `3643d75` 之后的新版本内容，请按其最新许可证处理。
+
 ## 内置云创色彩配方
 
 `src/z30_extensions/host/cloud_np3/presets/` 中的 16 个 `.NP3` 是 [Nikon Imaging Cloud](https://imagingcloud.nikon.com.cn/) 上发布的配方，取自 [Timor88/NikonNP3](https://github.com/Timor88/NikonNP3)（commit `fc795fd`），除文件名外未作修改。来源仓库没有许可证声明，本项目也没有取得单独授权；权利归 Nikon 及下列创作者所有，不适用本项目的许可证。权利人如有异议，请提交 issue，我们会移除。

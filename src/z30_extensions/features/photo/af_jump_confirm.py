@@ -39,6 +39,11 @@ def add(plan):
         {c('r12', (SITE + 14) | 1)} bx r12;
     ''', stub, 128))
     plan.edit(SITE, jump(SITE, stub, 14), 'AF jump confirm: subject check', STOCK)
+    if 'shutter_sound' not in plan.features:
+        from ..sound import half_press as sw
+        keys = plan.alloc(bytes(128))
+        plan.put(keys, assemble(sw.key_observer(dict(jumpcf_get=plan.jumpcf_get)), keys, 128))
+        plan.edit(sw.SITE, jump(sw.SITE, keys, len(sw.STOCK)), 'AF jump confirm: shutter edges', sw.STOCK)
     plan.features['af_jump_confirm'] = dict(
         payload_sha256=SHA256, payload_bytes=SIZE, source='modules/af_jump_confirm/af_jump_confirm.c',
         site=hex(SITE), stub=hex(stub), payload=hex(payload), camera_verified=True)

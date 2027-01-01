@@ -20,9 +20,11 @@ from ...host.photo_lut import (
     MIPU_EXT_TOTAL_BYTES,
     MIPU_FLAG_DIRECT_ISP,
     MIPU_FLAG_RGB65,
+    MIPU_FLAG_VALID,
     MIPU_MAGIC,
     MIPU_TOTAL_BYTES,
     RGB65_BLOCK_BYTES,
+    RGB65_FLAG_VALID,
     RGB65_MAGIC,
     YF4_HEADER_BYTES,
     YF4_MAGIC,
@@ -45,15 +47,14 @@ def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
     """
     from . import photo_lut as pl
 
-    # A preset that took switches Photo LUT OFF in RAM: its slot (and last result code), and its
-    # preview parameters in mipu_buf, cleared inside a SNAP_SEQ pair as plut_apply_preview does.
-    # The WCL1 record keeps both slot histories.
+    # Cover both engines and the generation bump with the same publication
+    # sequence. Never leave it odd over file I/O or the property nudge.
+    begin = f'{c("r2", stock_snap + pl.SNAP_SEQ)}ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
+    end = f'dmb sy;{c("r2", stock_snap + pl.SNAP_SEQ)}ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
     lut_off = '' if not plut_get else (
         f'{n(plut_get)}cmp r0,#0;beq nap_lut_buf;movs r1,#0;'
         f'str r1,[r0,#{pl.ST_SLOT}];str r1,[r0,#{pl.ST_CODE}];'
-        f'nap_lut_buf:{c("r2", stock_snap + pl.SNAP_SEQ)}ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
-        f'movs r1,#0;{c("r3", mipu_buf)}str r1,[r3,#0];dmb sy;'
-        'ldr r0,[r2];adds r0,#1;str r0,[r2];dmb sy;'
+        f'nap_lut_buf:movs r1,#0;{c("r3", mipu_buf)}str r1,[r3,#0];dmb sy;'
     )
     return (
         'b.w np3_scan_slots;b.w np3_apply_preview;b.w np3_slot_name;b.w np3_next_slot;'
@@ -111,6 +112,7 @@ def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
         f'ldr r0,[r8,#0];{c("r1", YF4_MAGIC)}cmp r0,r1;bne nsc_close_empty;'
         f'ldr r0,[r8,#{MIPU_BLOCK_OFFSET}];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne nsc_close_empty;'
         f'ldr r0,[r8,#{MIPU_BLOCK_OFFSET + 4}];tst r0,#{MIPU_FLAG_DIRECT_ISP};beq nsc_close_empty;'
+        f'tst r0,#{MIPU_FLAG_VALID};beq nsc_close_empty;'
         'movs r9,#3;'
         # Copy custom title from hdr+48..+79 into cache+4..+35
         'add r0,r8,#48;adds r1,r6,#4;movs r2,#0;'
@@ -133,6 +135,7 @@ def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
         f'cmp r0,#0;bne nsc_close_empty;ldr r0,[sp,#0];cmp r0,#{RGB65_BLOCK_BYTES};bne nsc_close_empty;'
         f'mov r0,r8;movw r1,#{RGB65_BLOCK_BYTES};{n(pl.CACHE_CLEAN_INVALIDATE)}'
         f'ldr r0,[r8,#0];{c("r1", RGB65_MAGIC)}cmp r0,r1;bne nsc_close_empty;'
+        f'ldr r0,[r8,#4];tst r0,#{RGB65_FLAG_VALID};beq nsc_close_empty;'
         f'mov r0,r8;add r1,r6,#{36 + MIPU_TOTAL_BYTES};movs r2,#{RGB65_BLOCK_BYTES // 4};'
         'nsc_rg:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne nsc_rg;'
         f'nsc_close_ok:mov r0,r7;{n(pl.FS_CLOSE)}'
@@ -151,18 +154,18 @@ def _np3_core_asm(np3_cache, np3_hdr_buf, np3_mipu_buf, off_str, empty_str, stoc
         'np3_apply_preview:push {r3-r11,lr};mov r11,r0;mov r4,r0;mov r5,r1;mov r9,r2;mov r10,r1;'
         f'cmp r5,#{pl.LUT_SLOTS};bhi nap_fail;'
         'cmp r5,#0;bne nap_slot;'
-        f'{c("r8", np3_mipu_buf)}movs r0,#0;str r0,[r8,#0];str r0,[r8,#{MIPU_TOTAL_BYTES}];dmb sy;b nap_refresh;'
+        f'{begin}{c("r8", np3_mipu_buf)}movs r0,#0;str r0,[r8,#0];str r0,[r8,#{MIPU_TOTAL_BYTES}];dmb sy;b nap_refresh;'
         f'nap_slot:{c("r6", np3_cache)}ldr r0,[r6,#0];tst r0,#1;bne nap_cached;'
         'tst r9,#1;bne nap_fail;movs r0,#0;bl np3_scan_slots;'
-        f'nap_cached:subs r0,r5,#1;movw r1,#{pl.CACHE_ENTRY_BYTES};mul r0,r0,r1;adds r0,#4;add r6,r6,r0;'
+        f'nap_cached:dmb sy;subs r0,r5,#1;movw r1,#{pl.CACHE_ENTRY_BYTES};mul r0,r0,r1;adds r0,#4;add r6,r6,r0;'
         'ldr r0,[r6,#0];tst r0,#1;beq nap_fail;'
-        f'{c("r8", np3_mipu_buf)}movs r1,#0;str r1,[r8,#0];dmb sy;'
+        f'{begin}{c("r8", np3_mipu_buf)}movs r1,#0;str r1,[r8,#0];dmb sy;'
         f'adds r0,r6,#40;adds r1,r8,#4;movs r2,#{(MIPU_EXT_TOTAL_BYTES - 4) // 4};'
         'nap_cp:ldr r3,[r0],#4;str r3,[r1],#4;subs r2,#1;bne nap_cp;'
         f'dmb sy;{c("r0", MIPU_MAGIC)}str r0,[r8,#0];dmb sy;'
         + lut_off +
         f'nap_refresh:{c("r4", stock_snap)}ldr r0,[r4,#{pl.SNAP_GEN}];adds r0,#1;str r0,[r4,#{pl.SNAP_GEN}];'
-        f'{c("r1", stock_snap + pl.STOCK_SNAP_BYTES)}str r0,[r1,#{pl.SNAP_GEN}];dmb sy;mov r5,r0;'
+        f'{c("r1", stock_snap + pl.STOCK_SNAP_BYTES)}str r0,[r1,#{pl.SNAP_GEN}];dmb sy;mov r5,r0;{end}'
         f'{c("r0", pl.VG_UI_PHASE)}ldrb r0,[r0];cmp r0,#1;beq nap_ph_ok;cmp r0,#2;bne nap_ret;'
         'nap_ph_ok:tst r9,#1;bne nap_nudge;'
         f'{c("r0", pl.VG_VIEW_KIND)}ldrb r0,[r0];cmp r0,#{pl.IMENU_VIEW};beq nap_ret;'

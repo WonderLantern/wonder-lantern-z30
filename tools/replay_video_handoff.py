@@ -34,8 +34,11 @@ class Handoff:
         self.node_sizes = []
         # Single-threaded mutexes, event notifications, local allocator and cache.
         for address in (0x10199bb0, 0x10199baa, 0x1021cd56, 0x1021cd38,
-                        0x10199e12, 0x10199e0a, 0x10204b0c, 0x10204b7c, 0x10211f5e):
+                        0x10199e12, 0x10199e0a, 0x10211f5e):
             self.stub(address, lambda: 0)
+        self.cache_ops = []
+        for address in (0x10204b0c, 0x10204b7c):
+            self.stub(address, lambda a=address: self.cache_ops.append((a, self.reg(0), self.reg(1))) or 0)
         self.stub(0x10199cdc, self.event)
         self.stub(0x10211f4c, self.alloc_node)
         self.stub(0x10146db0, self.alloc_grid)

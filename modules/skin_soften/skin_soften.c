@@ -658,6 +658,9 @@ __attribute__((section(".text.entry"))) u32 skin_soften(const struct call *c)
         return 0u;
     }
 
+    /* A new main plane can reuse the preceding shot's info pointer. Retire
+       its boxes even when the descriptor, face lookup or allocation fails. */
+    if (!preview && !secondary_full) st[ST_SHOT_CNT] = 0u;
     u32 begin = MS_CLOCK;
     st[ST_CALLS] += 1u;
     const volatile u8 *d = (const volatile u8 *)c->args[0];
@@ -758,8 +761,8 @@ __attribute__((section(".text.entry"))) u32 skin_soften(const struct call *c)
                                 st[ST_SHOT_INFO] = (u32)info;
                                 st[ST_SHOT_DIM] = width | (rows << 16);
                                 st[ST_SHOT_GRID] = gw | (gh << 16);
-                                st[ST_SHOT_CNT] = n_raw;
                                 for (u32 i = 0u; i < 8u; ++i) st[ST_SHOT_BOX + i] = packed[i];
+                                st[ST_SHOT_CNT] = n_raw;
                             }
                         }
                     }

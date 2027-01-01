@@ -191,6 +191,44 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         self.assertEqual(uc.reg_read(UC_ARM_REG_SP), STACK)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0)
 
+    def test_switch_cloud_recipe_inside_first_bank(self):
+        uc, writes = self._setup_mipu_vm()
+        uc.mem_write(STATE + pl.ST_SLOT, bytes(4))
+        uc.mem_write(NP3_MIPU_BUF, _make_payload(True, True, rg_delta=(600, 300, -300)))
+        uc.mem_write(STOCK_SNAP + pl.SNAP_GEN, struct.pack('<I', 1))
+
+        def switch(u, addr, size, _):
+            if len(writes['rgb65']) == 1:
+                u.mem_write(STOCK_SNAP + pl.SNAP_SEQ, struct.pack('<I', 1))
+                u.mem_write(NP3_MIPU_BUF, _make_payload(True, True, rg_delta=(100, 50, -50)))
+                u.mem_write(STOCK_SNAP + pl.SNAP_GEN, struct.pack('<I', 2))
+                u.mem_write(STOCK_SNAP + pl.SNAP_SEQ, struct.pack('<I', 2))
+
+        handle = uc.hook_add(UC_HOOK_CODE, switch, begin=pl.MIPU_WRITE_RGB65, end=pl.MIPU_WRITE_RGB65)
+        self._run_mipu(uc, pl.MIPU_LV_RETURN_SITES[3])
+        uc.hook_del(handle)
+        self.assertEqual([writes['rgb65'][(i, 0)][32] for i in (0, 1)], [2648, 2648])
+        self.assertEqual(uc.mem_read(STOCK_SNAP + pl.SNAP_APPLIED, 4), struct.pack('<I', 1))
+        self.assertEqual(uc.mem_read(STOCK_SNAP + pl.SNAP_GEN, 4), struct.pack('<I', 2))
+        self._clear_writes(writes)
+        uc.mem_write(PARAM + 0x64, bytes(4))
+        self._run_mipu(uc, pl.MIPU_LV_RETURN_SITES[3])
+        self.assertEqual([writes['rgb65'][(i, 0)][32] for i in (0, 1)], [2148, 2148])
+        self.assertEqual(uc.mem_read(STOCK_SNAP + pl.SNAP_APPLIED, 4), struct.pack('<I', 2))
+
+    def test_first_still_during_publish_and_without_rgb_tables(self):
+        uc, writes = self._setup_mipu_vm()
+        uc.mem_write(STATE + pl.ST_SLOT, bytes(4))
+        uc.mem_write(NP3_MIPU_BUF, _make_payload(True, True))
+        uc.mem_write(STOCK_SNAP + pl.SNAP_SEQ, struct.pack('<I', 1))
+        self._run_mipu(uc, pl.MIPU_STILL_RETURN_SITES[1])
+        self.assertFalse(any(writes.values()))
+        uc.mem_write(STOCK_SNAP + pl.SNAP_SEQ, struct.pack('<I', 2))
+        uc.mem_write(PARAM + 0x64, bytes(4))
+        self._run_mipu(uc, pl.MIPU_STILL_RETURN_SITES[1])
+        self.assertEqual(len(writes['tone']), 6)
+        self.assertFalse(writes['rgb65'])
+
     def test_cloud_color_vs_photo_lut_switching_and_restore(self):
         uc, writes = self._setup_mipu_vm()
         lut_payload = _make_payload(direct_isp=False, rgb65=True, cmat_diag=1124, y2c_mid=1536, rg_delta=(400, 200, -200))
@@ -351,15 +389,24 @@ class CloudNp3RuntimeTest(unittest.TestCase):
             'A:\\Z30\\NP3\\B03.YF4': bytes(corrupt_1024),
             'A:\\Z30\\NP3\\B4.YF4': _make_yf4_bytes('LegacyB4', legacy_512_payload, size=512),
         }
+        for slot, offset in ((5, hl.MIPU_BLOCK_OFFSET + 4), (6, hl.YF4_HEADER_BYTES + 4)):
+            bad = bytearray(_make_yf4_bytes('BadFlags', valid_rgb65_payload))
+            bad[offset] &= ~1
+            files[f'A:\\Z30\\NP3\\B{slot:02d}.YF4'] = bytes(bad)
         fds = {}
         next_fd = [10]
         prop_val = [3]  # Start at Vivid=3 so np3_apply_preview must force Standard=1
+
+        def sequence():
+            return struct.unpack('<I', uc.mem_read(STOCK_SNAP + pl.SNAP_SEQ, 4))[0]
 
         def ret(val):
             uc.reg_write(UC_ARM_REG_R0, val & 0xFFFFFFFF)
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
         def hook(u, addr, size, _):
+            if addr in (pl.PROP_SET, pl.PROP_GET, pl.FS_OPEN, pl.FS_READ, pl.RTOS_SLEEP):
+                self.assertEqual(sequence() & 1, 0)
             if addr == STOP:
                 u.emu_stop()
             elif addr in (pl.CACHE_CLEAN_INVALIDATE, pl.CACHE_CLEAN, pl.RTOS_SLEEP):
@@ -418,6 +465,7 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 0)
 
         # 3. Valid slot 1 loads MP01+HS01+RG01 into NP3_MIPU_BUF (YS01 stays empty) and forces Standard=1.
+        self.assertEqual(sequence(), 0)
         uc.reg_write(UC_ARM_REG_SP, STACK)
         uc.reg_write(UC_ARM_REG_R0, STATE)
         uc.reg_write(UC_ARM_REG_R1, 1)
@@ -430,6 +478,7 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         self.assertEqual(prop_val[0], 1)
 
         # 4. Slot 0 (OFF) clears NP3_MIPU_BUF magic.
+        self.assertEqual(sequence(), 2)
         uc.reg_write(UC_ARM_REG_SP, STACK)
         uc.reg_write(UC_ARM_REG_R0, STATE)
         uc.reg_write(UC_ARM_REG_R1, 0)
@@ -438,6 +487,7 @@ class CloudNp3RuntimeTest(unittest.TestCase):
         uc.emu_start((NP3_CORE + 4) | 1, STOP, count=50000)
         self.assertEqual(uc.reg_read(UC_ARM_REG_R0), 1)
         self.assertEqual(prop_val[0], 3)  # original Vivid restored
+        self.assertEqual(sequence(), 4)
         self.assertEqual(struct.unpack('<I', bytes(uc.mem_read(NP3_MIPU_BUF, 4)))[0], 0)
 
 

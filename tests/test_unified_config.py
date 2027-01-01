@@ -2,16 +2,20 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Unit and Unicorn emulation tests for the unified Z30/WL.CFG settings store."""
+import importlib
+import os
 import struct
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from z30_extensions.build import build
 from z30_extensions.host.config import (
     CFG_CAMERA_PATH,
     CFG_FALLBACK_PATH,
     HEADER_BYTES,
+    KNOWN_TAGS,
     MAGIC,
     MAX_RECORDS,
     RECORD_BYTES,
@@ -31,6 +35,24 @@ except ImportError:  # pragma: no cover
 
 
 class UnifiedConfigFormatTests(unittest.TestCase):
+    def test_menu_tags_are_unique_and_named(self):
+        from z30_extensions.features.menu import diag, layout
+        from z30_extensions.features.photo import bird_area, mode_look_memory
+        from z30_extensions.features.research import cmos_window
+
+        tags = [layout.CONFIG_MAGIC, diag.DIAG_CFG_TAG, bird_area.AREA_TAG, cmos_window.HQ_MAGIC,
+                *mode_look_memory.TAGS]
+        # Include mutually exclusive builds (in particular both bird pages).
+        features = ROOT / 'src' / 'z30_extensions' / 'features'
+        for path in sorted(features.glob('*/*.py')):
+            if 'save=Save(' not in path.read_text(encoding='utf-8') or path.name == 'page.py':
+                continue
+            module = importlib.import_module(f'z30_extensions.features.{path.parent.name}.{path.stem}')
+            tag = module.PAGE.save.magic
+            self.assertNotIn(tag, tags, f'{path.name}: duplicate {tag:#010x}')
+            tags.append(tag)
+        self.assertFalse(set(tags) - KNOWN_TAGS.keys())
+
     def test_pack_unpack_roundtrip(self):
         records = {
             0x31534C57: (1, 3, 0, 0),
@@ -64,7 +86,8 @@ class UnifiedConfigEmulationTests(unittest.TestCase):
             sys.path.insert(0, str(ROOT / 'tools'))
         from z30_extensions.container import extract_eg
         cls.stock = extract_eg(SOURCE.read_bytes())
-        cls.image, cls.report = build(cls.stock, ['shutter-sound', 'photo-zebra', 'fn-zebra', 'nef-menu', 'imenu-page2'])
+        cls.image, cls.report = build(cls.stock, ['shutter-sound', 'photo-zebra', 'fn-zebra', 'nef-menu',
+                                                 'imenu-page2', 'soft-focus'])
         cls.fw = cls.report['features']['menu_framework']
         cls.cfg_read = int(cls.fw['functions']['cfg_read'], 16)
         cls.cfg_write = int(cls.fw['functions']['cfg_write'], 16)
@@ -121,6 +144,85 @@ class UnifiedConfigEmulationTests(unittest.TestCase):
         fx = self._fixture({'A:\\WL-ZEBRA.CFG': legacy})
         zebra_offset = self.report['features']['photo_zebra_control']['state_offset']
         self.assertEqual(fx.word(zebra_offset), 1)
+
+    def test_legacy_sound_does_not_enable_soft_focus(self):
+        from z30_extensions.features.menu.layout import CONFIG_MAGIC, SELECTED, VOLUME
+        from z30_extensions.features.photo import soft_focus_ui as soft
+
+        sound = (0, 2, 4, 0)
+        files = {CFG_CAMERA_PATH: pack_config({CONFIG_MAGIC: sound})}
+        offset = self.report['features']['soft_focus_control']['state_offset']
+        fx = self._fixture(files)
+        self.assertEqual(fx.word(offset), 0)
+        fx.set(offset, 1)
+        fx.set(offset + soft.LEVEL_FIELD, 2)
+        self.assertEqual(fx.call(fx.f['soft_save']), 1)
+        self.assertEqual(unpack_config(files[CFG_CAMERA_PATH]), {CONFIG_MAGIC: sound, soft.MAGIC: (2, 1, 0, 0)})
+        fx = self._fixture(files)
+        self.assertEqual((fx.word(SELECTED), fx.word(VOLUME)), (2, 4))
+        self.assertEqual((fx.word(offset), fx.word(offset + soft.LEVEL_FIELD)), (1, 2))
+
+        legacy = struct.pack('<4I', CONFIG_MAGIC, 2, 1, ~(CONFIG_MAGIC ^ 2 ^ 1) & 0xffffffff)
+        fx = self._fixture({'A:\\WL-SOFT.CFG': legacy})
+        self.assertEqual((fx.word(offset), fx.word(offset + soft.LEVEL_FIELD)), (1, 2))
+
+    def test_bird_and_bitrate_round_trip_independently(self):
+        from verify_sound_settings import Fixture
+        from z30_extensions.features.menu import framework
+        from z30_extensions.features.photo import bird_v1_ui
+        from z30_extensions.features.video import bitrate_ui
+        from z30_extensions.plan import Plan
+
+        # Build the menu alone so the SD fixture can run both pages without a detector.
+        plan = Plan(self.stock)
+        with patch.dict(os.environ, WL_BIRD_320=''):
+            framework.add(plan, sound=False, bitrate=True, birdv1=True)
+        image, report = plan.finish()
+        files = {CFG_CAMERA_PATH: pack_config({bitrate_ui.MAGIC: (0, 2, 0, 0)})}
+        bird = report['features']['bird_v1_control']['state_offset']
+        rate = report['features']['bitrate_profiles']['state_offset']
+        fx = Fixture(self.stock, image, report, files)
+        self.assertEqual((fx.word(bird), fx.word(rate)), (0, 2))
+        fx.set(bird, 1)
+        self.assertEqual(fx.call(fx.f['birdv1_save']), 1)
+        self.assertEqual(unpack_config(files[CFG_CAMERA_PATH])[bird_v1_ui.MAGIC], (0, 1, 0, 0))
+        fx = Fixture(self.stock, image, report, files)
+        self.assertEqual((fx.word(bird), fx.word(rate)), (1, 2))
+
+    def test_module_state_survives_config_io(self):
+        from verify_sound_settings import Fixture
+        from z30_extensions.features.modules import host
+
+        image, report = build(self.stock, ['shutter-sound', 'bitrate-slowmo-uncap'], module_host=True)
+        fw = report['features']['menu_framework']
+        self.assertGreaterEqual(fw['cfg_buf_offset'], host.ALLOCATION_SIZE)
+        self.assertGreaterEqual(report['features']['bitrate_profiles']['page_offset'], fw['cfg_lock_offset'] + 64)
+        fx = Fixture(self.stock, image, report, {}, properties={})
+        before = bytes(range(256)) + bytes(host.STATE_BYTES - 256)
+        addr = fx.state + host.STATE_OFFSET
+        fx.u.mem_write(addr, before)
+        self.assertEqual(fx.call(fx.f['bitrate_save']), 1)
+        self.assertEqual(fx.u.mem_read(addr, len(before)), before)
+
+    def test_minimal_cards_dispatch_registered_ticks(self):
+        for preset, key in [('red-night', 'red_night'), ('net-priority', 'net_priority')]:
+            with self.subTest(preset=preset):
+                _, report = build(self.stock, preset, card=True, ready_banner=False, tail_base=0xc3430000,
+                                  resident=dict(cjk_font_table=0x10001000))
+                features = report['features']
+                self.assertEqual(features['imu_hook']['every_tick'], [hex(int(features[key]['tick'], 16) & ~1)])
+        _, report = build(self.stock, 'photo-lut', card=True, tail_base=0xc3430000,
+                          resident=dict(cjk_font_table=0x10001000))
+        features = report['features']
+        for key, tick in [('photo_lut', 'boot_nudge'), ('cloud_np3', 'guard')]:
+            self.assertIn(hex(int(features[key][tick], 16) & ~1), features['imu_hook']['every_tick'])
+
+    def test_full_card_with_both_detector_pages_fits(self):
+        # Assemble all menu code without needing the unpublished detector weights.
+        with patch.dict(os.environ, WL_BIRD_320=''), patch('z30_extensions.features.photo.face_v2.add'):
+            _, report = build(self.stock, ['full', 'face-v2', 'bird-v1'], menu_tab=True, card=True,
+                              tail_base=0xc3430000, resident=dict(cjk_font_table=0x10001000))
+        self.assertIn('bird_v1_control', report['features'])
 
     def test_fallback_path_when_z30_dir_absent(self):
         # Verify cfg_read reads A:\WL.CFG if A:\Z30\WL.CFG is missing

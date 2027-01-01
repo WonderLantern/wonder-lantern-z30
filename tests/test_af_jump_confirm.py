@@ -71,7 +71,7 @@ class Decision(t.LogTests):
         return u, seen, [struct.unpack('<19I', out)[TARGET] for _, out, _ in seen]
 
     def box_of(self, u):
-        return dict(zip(FIELDS, struct.unpack('<6I2iI2i5Ii2I', u.mem_read(self.box, ui.STATE_BYTES))))
+        return dict(zip(FIELDS + ['edge'], struct.unpack('<6I2iI2i5Ii3I', u.mem_read(self.box, ui.STATE_BYTES))))
 
 
 @unittest.skipUnless(t.Uc and t.SOURCE.exists() and shutil.which('arm-none-eabi-gcc'), 'needs unicorn, the compiler and Z_30_0120.bin')
@@ -185,6 +185,35 @@ class HookTests(unittest.TestCase):
 
     def test_a_gap_ends_the_reference(self):
         self.assertTrue(self.d.go(ON, self.spike(), step=300)[1] == self.d.go('stock', self.spike(), step=300)[1])
+
+    def test_repress_or_missing_sample_cancels_pending_jump(self):
+        from z30_extensions.features.sound import half_press as sw
+        for reason in ('repress', 'missing', 'invalid'):
+            u = self.d.go(ON, self.spike()[:11])[0]
+            self.assertEqual(self.d.box_of(u)['waiting'], 1)
+            payload = int(self.d.plan.features['af_jump_confirm']['payload'], 16)
+            same = self.d.box + 128
+            if reason == 'repress':
+                for current in (0, 1 << 31):
+                    u.mem_write(sw.RAW_SW0, struct.pack('<I', current))
+                    u.mem_write(sw.KEY_LITERAL - 0x74, struct.pack('<I', current ^ (1 << 31)))
+                    u.reg_write(t.UC_ARM_REG_SP, t.STACK)
+                    u.emu_start(sw.SITE | 1, sw.SITE + len(sw.STOCK), count=100)
+                    self.assertEqual(self.d.box_of(u)['edge'], 1)
+            else:
+                sample, = struct.unpack('<I', u.mem_read(hook.DECISION + 24, 4))
+                at = sample + (4 if reason == 'missing' else 40)
+                old = bytes(u.mem_read(at, 4))
+                u.mem_write(at, struct.pack('<I', t.NONE if reason == 'missing' else 3))
+                self.d.run_at(u, payload, same, self.d.box)
+                u.mem_write(at, old)
+            # Stock refuses the next position, only 33 ms after the jump.
+            u.mem_write(t.CLOCK, struct.pack('<I', 1363))
+            self.d.run_at(u, payload, same, self.d.box)
+            self.assertEqual(u.mem_read(same, 4), bytes(4))
+            box = self.d.box_of(u)
+            self.assertEqual([box[k] for k in ('waiting', 'steady', 'agree', 'place', 'pending', 'edge')], [0]*6)
+            self.assertEqual(box['held'], 1)
 
     def test_the_log_has_the_verdicts(self):
         import af_shadow_log as reader

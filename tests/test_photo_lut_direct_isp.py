@@ -344,7 +344,8 @@ class DirectIspMipuTest(unittest.TestCase):
             tbl = first66 if (s & 1) == 0 else final63
             uc.mem_write(rgb65_data + s * 132, struct.pack('<66H', *tbl))
 
-        snap_before = bytes([0xA5] * (2 * pl.STOCK_SNAP_BYTES))
+        # Poison LV tables but leave the shared publication sequence even (no active writer).
+        snap_before = bytes([0xA4] * (2 * pl.STOCK_SNAP_BYTES))
         uc.mem_write(STOCK_SNAP, snap_before)
 
         self._run_mipu(uc, pl.MIPU_STILL_RETURN_SITES[1], inst=0, dual_flag=1)

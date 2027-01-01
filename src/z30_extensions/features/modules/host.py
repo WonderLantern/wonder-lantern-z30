@@ -41,7 +41,7 @@ FUNCTION_SIZES = dict(module_get=128, module_labels=512, module_open=128,
                       module_validate=512, module_sync=256)
 
 
-def prepare(plan, f, text_resources):
+def prepare(plan, f, text_resources, allocation_size):
     # Research option: a built-in EVRSTAB copy (evr_builtin) that the Run row
     # drives while no SD module is loaded. None keeps the stock host unchanged.
     builtin = getattr(plan, 'evr_builtin_layout', None)
@@ -257,4 +257,4 @@ def prepare(plan, f, text_resources):
         unloading='None; successful modules remain allocated until shutdown',
         shared_cache_service=True, camera_sd_module_execution_verified=True)
     return dict(api=api, page_offset=PAGE_OFFSET, state_offset=STATE_OFFSET, fd_offset=FD,
-                allocation_size=ALLOCATION_SIZE)
+                allocation_size=allocation_size)  # Already reserved before the shared config buffer.

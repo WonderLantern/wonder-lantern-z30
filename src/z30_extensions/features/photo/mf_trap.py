@@ -23,9 +23,9 @@ CAP = 0xC18A6FE8
 SLOTS = 0xC1885FC8
 MODE, DISTANCE = 0xC237C7F9, 0xC2502438
 # Queue offsets in research/precapture/jpeg_queue.c (pinned release payload).
-QUEUE_REV = '67269e4203d42a7cecb45deeda5e9be9486697d9bfc33de0e79e95f565f7d936'
+QUEUE_REV = 'cb1bb0cbc2621c905623b4b13a40d1d8485d30ed3bb9b67507a453e27039988f'
 TRIPLET_TIMEOUT_MS = 5000  # From the first half-press poll, independent of sample freshness.
-SINGLE, MECHANICAL, LIMIT, TICKS = 0x1A4, 0x1AC, 0x1C8, 0x1214
+SINGLE, MECHANICAL, LIMIT, TICKS = 0x1A4, 0x1AC, 0x1C8, 0x1218
 # Status values start at 11. Keep the reason after the temporary queue closes.
 TRIPLET_STATUS = (
     ('P1 Not live', 'P1 未启动', 'P1 未啟動'),

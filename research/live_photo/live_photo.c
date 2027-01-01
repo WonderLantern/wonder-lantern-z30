@@ -101,6 +101,7 @@ struct live {
     u32 trace_head[4], trace[TRACE_ENTRIES*8];
     // Kept after the trace so existing readers can still find it by signature.
     u32 writer_id, save_started, full_seen, power_waited;
+    u32 selecting;
 };
 _Static_assert(sizeof(struct live) <= 24576, "live photo state allocation");
 
@@ -960,9 +961,14 @@ static void worker(u32 *task) {
     for (;;) { lp_tick(s); sleep(10); }
 }
 
-// 0 off, 1 test, 2 Live Photo. The menu offers 0 and 2, and starts the saved one after power-on.
+// 0 off, 1 test, 2 Live Photo. Return 1 applied, 2 retry later, 0 rejected.
 u32 lp_select(struct live *s,u32 mode) {
     if (mode>LIVE) return 0;
+    if (__atomic_exchange_n(&s->selecting,1,__ATOMIC_ACQUIRE)) return 2;
+    if (LOAD(s->installed)==1) {
+        STORE(s->selecting,0);
+        return 2;
+    }
     if (mode && !LOAD(s->installed)) {
         STORE(s->installed,1);
         s->magic=MAGIC; s->trace_head[0]=MAGIC; s->trace_head[2]=TRACE_ENTRIES;
@@ -973,8 +979,10 @@ u32 lp_select(struct live *s,u32 mode) {
         else STORE(s->installed,2);
     }
     STORE(s->result,R_NONE);
-    STORE(s->mode,LOAD(s->installed)==2 ? mode:OFF);
-    return 1;
+    u32 ok=!mode || LOAD(s->installed)==2;
+    STORE(s->mode,ok ? mode:OFF);
+    STORE(s->selecting,0);
+    return ok;
 }
 // 0 off, 1 armed, 2 busy, 3 restart the camera, 4.. the last result.
 u32 lp_status(struct live *s) {

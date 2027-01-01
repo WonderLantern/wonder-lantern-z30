@@ -1036,6 +1036,7 @@ def inspect_np3_slots(card_root):
                     has_base_hdr = (
                         magic == np3_compiler.YF4_MAGIC
                         and mp_magic == np3_compiler.MIPU_MAGIC
+                        and bool(mp_flags & np3_compiler.MIPU_FLAG_VALID)
                         and bool(mp_flags & np3_compiler.MIPU_FLAG_DIRECT_ISP)
                     )
                     if has_base_hdr:
@@ -1044,7 +1045,16 @@ def inspect_np3_slots(card_root):
                                 size == np3_compiler.RGB65_FILE_BYTES
                                 and len(hdr) >= np3_compiler.YF4_HEADER_BYTES + np3_compiler.RGB65_BLOCK_BYTES
                                 and struct.unpack_from('<I', hdr, np3_compiler.YF4_HEADER_BYTES)[0] == np3_compiler.RGB65_MAGIC
+                                and bool(struct.unpack_from('<I', hdr, np3_compiler.YF4_HEADER_BYTES + 4)[0]
+                                         & np3_compiler.RGB65_FLAG_VALID)
                             )
+                            # Current compilers hash MP01 + HS01 + RG01, excluding sector padding.
+                            # Older files without an embedded digest still get structural checks.
+                            if is_direct and any(hdr[16:48]):
+                                end = np3_compiler.HSL_BLOCK_OFFSET + np3_compiler.HSL_BLOCK_BYTES
+                                rg = np3_compiler.YF4_HEADER_BYTES
+                                blocks = hdr[np3_compiler.MIPU_BLOCK_OFFSET:end] + hdr[rg:rg + np3_compiler.RGB65_BLOCK_BYTES]
+                                is_direct = hashlib.sha256(blocks).digest() == hdr[16:48]
                         else:
                             is_direct = size in (np3_compiler.YF4_HEADER_BYTES, np3_compiler.RGB65_FILE_BYTES)
                 info['isp_only'] = is_direct
@@ -1274,6 +1284,9 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
     loader_info_path = folder / LOADER_INFO_PATH
     if patch_only and loader_only:
         raise ValueError('patch_only and loader_only exclude each other')
+    if not loader_only:
+        from .features.photo.face_v2 import check_presets
+        check_presets(presets)
     write_pat = False if loader_only else needs_fat32_pat(folder, fat32_compat)
     mods = [] if loader_only else [m if isinstance(m, mod_set.ModFile) else mod_set.load(m) for m in mods]
     core_api = bool(core_api or mods)

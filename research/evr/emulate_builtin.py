@@ -82,6 +82,7 @@ class Camera:
         # a card holding only what the module writes; only WL-GYROZ.CFG may be used
         s.card = card if card is not None else {}; s.paths = {}; s.gz = dict(reads=[], writes=0, writing=None)
         heap = [POOL]
+        s.cache_ops = []
         def r(n): return u.reg_read((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)[n])
         def ret(uc, v): uc.reg_write(UC_ARM_REG_R0, v & 0xFFFFFFFF); uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
         st, imu, t = s.st, s.imu, s.t
@@ -116,17 +117,22 @@ class Camera:
                 elif r(1) == 0x301:
                     s.gz['writing'] = path; uc.mem_write(r(0) + 8, struct.pack('<I', 8)); ret(uc, 0x04370080)
                 else: s.fs += 1; ret(uc, 1)
+            elif addr in (0x10204B7C, 0x10204B0C):
+                assert r(0) % 64 == 0 and r(1) == 64
+                s.cache_ops.append((addr, r(0))); ret(uc, 0)
             elif addr == 0x10338414:                          # read(st, buf, len, &n)
+                assert s.cache_ops[-1] == (0x10204B7C, r(1))
                 data = s.card[s.paths[r(0)]][:r(2)]; uc.mem_write(r(1), data)
                 uc.mem_write(r(3), struct.pack('<I', len(data))); ret(uc, 0x04370080)
             elif addr == 0x1033832E: ret(uc, 0x04370080)       # close
             elif addr == 0x102C8A6A and r(0) == 8 and s.gz['writing']:   # raw write on the opened bias file
+                assert s.cache_ops[-1] == (0x10204B0C, r(1))
                 s.card[s.gz['writing']] = bytes(uc.mem_read(r(1), r(2))); s.gz['writes'] += 1
                 uc.mem_write(r(3), struct.pack('<I', r(2))); ret(uc, 0)
             elif addr in (0x102C8AFC, 0x102C8A6A, 0x102C89EE, 0x102C88D0): s.fs += 1; ret(uc, -1)
         for a in (0x101D8300, 0x10211F4C, 0x101DCFE4, 0x101DD026, 0x101DD060, 0x1021BC38, 0x10035AAC, 0x100BD46A,
                   choice_fn & ~1, 0x102C8AFC, 0x102C8A6A, 0x102C89EE, 0x102C88D0,
-                  0x1033829E, 0x103382A2, 0x10338414, 0x1033832E):
+                  0x1033829E, 0x103382A2, 0x10338414, 0x1033832E, 0x10204B7C, 0x10204B0C):
             u.hook_add(UC_HOOK_CODE, stub, begin=a, end=a + 1)
         s.stops = []
         def stop(uc, addr, size, _): s.stops.append(addr); uc.emu_stop()
@@ -226,6 +232,9 @@ def main(eg_path, choice_fn):
     print('autostarted: block %s, code copied (%d B), cache synced, menu asked %d times, gyro 100 Hz' % (hex(blk), len(CODE), st['choice_calls']))
     for _ in range(3): cam.vrmx(2); cam.imu_period(ms=10)
     assert cam.per() == 10, cam.per()
+    # A VrMx callback can publish a newer timestamp after imu_tick sampled its clock.
+    cam.vrmx(2); cam.t[0] -= 1001; cam.imu_period(ms=0)
+    assert cam.per() == 10, 'newer frame must not shut down the gyro'
     for n in range(3, 160): cam.vrmx(n); cam.imu_period(ms=10)            # calibrate while still
     imu.rate = (int(10 * 65.5), 0, 0)
     corrected = 0
@@ -269,10 +278,11 @@ def main(eg_path, choice_fn):
     assert imu.r[0x4F] == 0x48, 'back to 100 Hz in Standard'
     # v51: the FIFO stream two bytes out of step with the 8-byte packets (the axes would be
     # read shifted: pitch as roll); the next read must flush and resync, then work again
-    f0 = imu.flushes
-    imu.fifo[:0] = b'\x19\x00'
-    cam.vrmx(2040); cam.imu_period(ms=10)
-    assert imu.flushes == f0 + 1 and not imu.fifo, ('desync flushed', imu.flushes - f0)
+    for header in (0x19, 0x99):
+        f0 = imu.flushes
+        imu.fifo[:0] = bytes((header, 0))
+        cam.vrmx(2040); cam.imu_period(ms=10)
+        assert imu.flushes == f0 + 1 and not imu.fifo, ('desync flushed', imu.flushes - f0)
     bad0 = len(cam.bad)
     for n in range(2041, 2080): cam.vrmx(n); cam.imu_period(ms=10)
     assert len(cam.bad) == bad0, cam.bad[bad0:bad0 + 3]
@@ -307,6 +317,12 @@ def main(eg_path, choice_fn):
     for n in range(40, 80): cam.vrmx(n); cam.imu_period()
     assert cam.cell(AUTO) >= POOL and imu.r[0x4F] == 0x48 and cam.fs == 0
     assert cam.gz['reads'] == ['A:\\WL-GYROZ.CFG'], cam.gz          # arm loaded the saved bias
+    assert len(cam.cache_ops) == 2 and cam.cache_ops[0] == cam.cache_ops[1]
+    # A steady 2.5 deg/s pan must not be persisted as drift on the next idle.
+    imu.bias = (20, -13, 10); imu.rate = (164, 0, 0)
+    for n in range(80, 220): cam.vrmx(n); cam.imu_period(ms=10)
+    for _ in range(60): cam.imu_period(ms=10)
+    assert cam.gz['writes'] == 0, cam.gz
     print('menu Standard afterwards: the next e-VR request starts it, from the saved zero drift')
     print('built-in gyro e-VR OK')
 

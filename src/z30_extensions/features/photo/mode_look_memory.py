@@ -20,11 +20,8 @@ Eleven dial modes (0 P, 1 S, 2 A, 3 M, 4 AUTO, 5 SCENE, 6 U1 legacy, 7 U1, 8 U2,
   WML1 [slot[3], slot[4], slot[5], slot[6]]
   WML2 [slot[7], slot[8], slot[9], slot[10]]
 
-The mode is read with stock PROP_GET 0x1901 (0x10465984) from the stock IMU task,
-a task context (not an interrupt): the tick is in plan.imu_extras. A dial change
-snapshots the old mode, restores the new mode when it has a snapshot, and writes
-the three WML records with cfg_write. Missing effect features are skipped at
-build time, so any subset of the four effects degrades cleanly.
+The IMU hook only starts the worker once when enabled. The worker reads the dial
+and services previews and changed records away from the IMU sampling loop.
 """
 
 from ...assembly import assemble, constant as c, invoke as n
@@ -43,13 +40,58 @@ TAGS = (TAG_WML0, TAG_WML1, TAG_WML2)
 
 ENABLED = 0
 SLOTS = 4
-STATE_BYTES = 64
+LOCK, DIRTY = 56, 60
+TASK, CONFIG, STARTED = 64, 96, 124
+STATE_BYTES = 128
 FD_OFFSET = 52
 LAST_MODE = 48
 INITIAL_LAST_MODE = 0xFF
 VALID = 1
 SLOT_MASK = 0x01FFFFFF
-CODE_BYTES = 1536
+CODE_BYTES = 2048
+CAP = 0xC18A6FE8
+BOOT_MS = 2000
+
+
+def try_lock(base, fail):
+    return f"""
+        add r3,{base},#{LOCK};ldrex r0,[r3];cmp r0,#0;beq lock_free;
+        clrex;b {fail};
+        lock_free:movs r0,#1;strex r1,r0,[r3];cmp r1,#0;bne {fail};dmb ish;
+    """
+
+
+def unlock(base):
+    return f'dmb ish;movs r1,#0;str r1,[{base},#{LOCK}];'
+
+
+def _scheduler(get, state_offset, tick):
+    from .parallel import TASK_BUILD, TASK_START
+    from .photo_lut import MS_CLOCK, RTOS_SLEEP
+
+    return f"""
+        push {{r4-r6,lr}};{n(get)}cmp r0,#0;beq done;
+        {c('r4', state_offset)}add r4,r0,r4;
+        ldr r0,[r4,#{STARTED}];cmp r0,#0;bne done;
+        ldr r0,[r4];cmp r0,#1;bne done;
+        {c('r0', MS_CLOCK)}ldr r0,[r0];cmp r0,#{BOOT_MS};blo done;
+        {try_lock('r4', 'done')}
+        ldr r0,[r4,#{STARTED}];cmp r0,#0;bne release;
+        ldr r0,[r4];cmp r0,#1;bne release;
+        movs r0,#1;str r0,[r4,#{STARTED}];
+        add r5,r4,#{TASK};add r6,r4,#{CONFIG};
+        str r0,[r6];movs r0,#50;str r0,[r6,#4];movw r0,#16384;str r0,[r6,#8];
+        {c('r0', int.from_bytes(b'WL-M', 'little'))}str r0,[r6,#16];movw r0,#0x4d4c;str r0,[r6,#20];
+        mov r0,r5;adr.w r1,worker;adds r1,#1;mov r2,r6;{n(TASK_BUILD)}
+        cmp r0,#0;bne failed;ldr r0,[r5];cmp r0,#0;ble failed;
+        mov r0,r5;{n(TASK_START)}cmp r0,#0;bne failed;
+        movs r0,#2;b status;
+        failed:movs r0,#3;
+        status:str r0,[r4,#{STARTED}];
+        release:{unlock('r4')}
+        done:pop {{r4-r6,pc}};
+        worker:movs r0,#100;{n(RTOS_SLEEP)}{n(tick)}b worker;
+    """
 
 
 def _pack_asm(plut, np3, grain, soft):
@@ -80,6 +122,8 @@ def _pack_asm(plut, np3, grain, soft):
             c('r1', level) + 'add r1,r2,r1;',
             'ldr r0,[r1,#0];and r0,r0,#3;lsls r0,r0,#23;orrs r3,r3,r0;',
         ]
+    if plut is not None and np3 is not None:
+        out += ['tst r3,#62;it ne;bicne r3,r3,#0x1f00;']  # as in color_mode.restore, LUT wins a tie
     out += ['mov r0,r3;bx lr;']
     return ''.join(out)
 
@@ -107,6 +151,8 @@ def _apply_asm(plut, np3, grain, soft):
             clamp(1, 5, 16, 'plut') + compare(0, 'plut', 1),
             clamp(6, 2, 3, 'pstr') + compare(64, 'pstr', 2),
         ]
+    if plut is not None and np3 is not None:
+        out += ['ldr r0,[r7];cmp r0,#0;it ne;bicne r5,r5,#0x1f00;']
     if np3 is not None:
         out += [c('r7', np3) + 'add r7,r4,r7;', clamp(8, 5, 16, 'np3') + compare(0, 'np3', 4)]
     if grain is not None:
@@ -139,110 +185,108 @@ def _preview_asm(plut, np3, plut_preview, np3_preview):
     orders a cleared (slot==0) preview ahead of an active (slot!=0) one so turning
     Cloud Color OFF does not clobber a newly restored Photo LUT preview.
     """
-    has_plut = plut is not None and plut_preview
-    has_np3 = np3 is not None and np3_preview
-    out = ['mlm_preview:push {r4-r7,lr};mov r4,r0;mov r5,r1;']
-    if has_plut and has_np3:
+    from .color_mode import ACTIVE, PREVIOUS
+
+    # Clear the departing engine first. A failed load must also clear its
+    # stale MIPU buffer via the normal OFF path before reporting stock.
+    out = ['mlm_preview:push {r4-r8,lr};mov r4,r0;mov r5,r1;']
+    engines = [('lut', plut, plut_preview, 3), ('cloud', np3, np3_preview, 4)]
+    for active in (False, True):
+        for name, offset, preview, mask in engines:
+            if offset is None or not preview:
+                continue
+            end = f'mlm_{name}_{int(active)}'
+            skip = 'beq' if active else 'bne'
+            out += [
+                f'tst r5,#{mask};beq {end};',
+                c('r6', offset) + 'add r6,r4,r6;ldr r1,[r6];',
+                f'cmp r1,#0;{skip} {end};mov r0,r6;movs r2,#0;' + n(preview),
+            ]
+            if active:
+                out += [
+                    f'cmp r0,#0;bne {end};movs r1,#0;str r1,[r6];dmb ish;mov r0,r6;movs r2,#0;',
+                    n(preview),
+                ]
+            out += [end + ':']
+    if plut is not None and np3 is not None:
         out += [
-            c('r6', plut) + 'add r6,r4,r6;ldr r6,[r6];',
-            c('r7', np3) + 'add r7,r4,r7;ldr r7,[r7];',
-            # If NP3 is being turned OFF (r7==0) while Photo LUT is ON (r6!=0),
-            # clear NP3 first so its Picture Control restore runs before LUT apply.
-            'cmp r7,#0;bne mlm_prev_plut_first;cmp r6,#0;beq mlm_prev_plut_first;',
-            'tst r5,#4;beq mlm_prev_plut_only;',
-            c('r0', np3) + 'add r0,r4,r0;mov r1,r7;movs r2,#0;',
-            n(np3_preview),
-            'mlm_prev_plut_only:tst r5,#3;beq mlm_prev_done;',
-            c('r0', plut) + 'add r0,r4,r0;mov r1,r6;movs r2,#0;',
-            n(plut_preview) + 'b mlm_prev_done;',
-            'mlm_prev_plut_first:tst r5,#3;beq mlm_prev_np3;',
-            c('r0', plut) + 'add r0,r4,r0;mov r1,r6;movs r2,#0;',
-            n(plut_preview),
-            'mlm_prev_np3:tst r5,#4;beq mlm_prev_done;',
-            c('r0', np3) + 'add r0,r4,r0;mov r1,r7;movs r2,#0;',
-            n(np3_preview),
+            c('r6', np3) + 'add r6,r4,r6;ldr r1,[r6];',
+            c('r2', plut) + 'ldr r0,[r4,r2];cmp r1,#0;it ne;addne r0,r1,#16;',
+            f'ldr r1,[r6,#{ACTIVE}];cmp r0,r1;beq mlm_prev_done;',
+            f'str r1,[r6,#{PREVIOUS}];str r0,[r6,#{ACTIVE}];dmb ish;',
         ]
-    elif has_plut:
-        out += ['tst r5,#3;beq mlm_prev_done;', c('r0', plut) + 'add r0,r4,r0;ldr r1,[r0];movs r2,#0;', n(plut_preview)]
-    elif has_np3:
-        out += ['tst r5,#4;beq mlm_prev_done;', c('r0', np3) + 'add r0,r4,r0;ldr r1,[r0];movs r2,#0;', n(np3_preview)]
-    out += ['mlm_prev_done:pop {r4-r7,pc};']
+    out += ['mlm_prev_done:pop {r4-r8,pc};']
     return ''.join(out)
 
 
 def _store_asm():
-    return (
-        'mlm_store:push {r4-r6,lr};mov r4,r0;mov r5,r1;mov r6,r2;'
-        'mov r0,r5;bl mlm_pack;orr r0,r0,#' + str(VALID) + ';'
-        'add r1,r4,#' + str(SLOTS) + ';str r0,[r1,r6,lsl #2];'
-        'pop {r4-r6,pc};'
-    )
+    return f"""
+        mlm_store:push {{r4-r6,lr}};mov r4,r0;mov r6,r2;mov r0,r1;bl mlm_pack;orr r0,r0,#{VALID};
+        adds r6,#1;ldr r1,[r4,r6,lsl #2];cmp r0,r1;beq mlm_stored;
+        str r0,[r4,r6,lsl #2];lsrs r6,r6,#2;movs r1,#1;lsls r1,r1,r6;
+        ldr r0,[r4,#{DIRTY}];orrs r0,r1;str r0,[r4,#{DIRTY}];
+        mlm_stored:pop {{r4-r6,pc}};
+    """
 
 
 def _persist_asm(cfg_write):
-    call = lambda tag, ptr: c('r0', tag) + ptr + n(cfg_write)
-    return (
-        'mlm_write_cfg:push {r4-r8,lr};mov r4,r0;movs r5,#1;'
-        + call(TAG_WML0, 'mov r1,r4;')
-        + 'cmp r0,#1;beq mlm_wc1;movs r5,#0;mlm_wc1:'
-        + call(TAG_WML1, 'add r1,r4,#16;')
-        + 'cmp r0,#1;beq mlm_wc2;movs r5,#0;mlm_wc2:'
-        + call(TAG_WML2, 'add r1,r4,#32;')
-        + 'cmp r0,#1;beq mlm_wc_done;movs r5,#0;mlm_wc_done:'
-        + 'mov r0,r5;pop {r4-r8,pc};'
+    # A failed write (including cfg_write contention) retains its dirty bit.
+    return ''.join(
+        f"""
+        ldr r0,[r4,#{DIRTY}];tst r0,#{1 << i};beq mlm_next_{i};
+        {c('r0', tag)}add r1,r4,#{16 * i};{n(cfg_write)}
+        cmp r0,#1;bne mlm_unlock;ldr r0,[r4,#{DIRTY}];bic r0,r0,#{1 << i};str r0,[r4,#{DIRTY}];
+        mlm_next_{i}:
+    """
+        for i, tag in enumerate(TAGS)
     )
 
 
 def _tick_asm(state_offset, get, prop_get, plut, np3, grain, soft, plut_preview, np3_preview, cfg_write):
-    return (
-        'modelook_tick:push {r4-r11,lr};'
-        f'{n(get)}cmp r0,#0;beq mlm_out;mov r7,r0;'
-        + c('r0', state_offset)
-        + 'add r4,r7,r0;'
-        + f'ldr r0,[r4,#{ENABLED}];cmp r0,#1;beq mlm_on;'
-        + f'movs r0,#{INITIAL_LAST_MODE};str r0,[r4,#{LAST_MODE}];b mlm_out;'
-        + 'mlm_on:'
-        + c('r0', MODE_KEY)
-        + f'{n(prop_get)}cmp r0,#{MODE_COUNT};bhs mlm_out;mov r5,r0;'
-        + f'ldr r6,[r4,#{LAST_MODE}];'
-        + f'cmp r5,#{AUTO_MODE};beq mlm_auto;'
-        + f'cmp r6,#{INITIAL_LAST_MODE};beq mlm_first;'
-        + f'cmp r6,#{AUTO_MODE};beq mlm_from_auto;'
-        + 'cmp r6,r5;beq mlm_same;'
-        # Supported -> supported switch: snapshot old mode, update last_mode, restore or seed new mode.
-        + 'mov r0,r4;mov r1,r7;mov r2,r6;bl mlm_store;'
-        + f'str r5,[r4,#{LAST_MODE}];'
-        + f'add r1,r4,#{SLOTS};ldr r0,[r1,r5,lsl #2];tst r0,#1;beq mlm_switch_seed;'
-        + 'mov r1,r0;mov r0,r7;bl mlm_apply;mov r1,r0;mov r0,r7;bl mlm_preview;b mlm_persist;'
-        + 'mlm_switch_seed:mov r0,r4;mov r1,r7;mov r2,r5;bl mlm_store;b mlm_persist;'
-        # Unchanged supported mode: keep its in-RAM snapshot current with zero SD I/O.
-        + 'mlm_same:mov r0,r4;mov r1,r7;mov r2,r5;bl mlm_store;b mlm_out;'
-        # Entering or staying in AUTO: never store AUTO or let AUTO changes overwrite the prior mode.
-        + f'mlm_auto:cmp r6,#{AUTO_MODE};beq mlm_out;'
-        + f'movs r0,#{AUTO_MODE};str r0,[r4,#{LAST_MODE}];'
-        + f'cmp r6,#{INITIAL_LAST_MODE};beq mlm_out;'
-        + 'b mlm_persist;'
-        # Leaving AUTO: never store AUTO, restore the target mode if valid or seed it otherwise.
-        + f'mlm_from_auto:str r5,[r4,#{LAST_MODE}];'
-        + f'add r1,r4,#{SLOTS};ldr r0,[r1,r5,lsl #2];tst r0,#1;beq mlm_switch_seed;'
-        + 'mov r1,r0;mov r0,r7;bl mlm_apply;mov r1,r0;mov r0,r7;bl mlm_preview;b mlm_out;'
-        # First tick after power-on: adopt the current dial position.
-        + f'mlm_first:str r5,[r4,#{LAST_MODE}];'
-        + f'add r1,r4,#{SLOTS};ldr r0,[r1,r5,lsl #2];tst r0,#1;beq mlm_first_seed;'
-        + 'mov r1,r0;mov r0,r7;bl mlm_apply;movs r1,#7;mov r0,r7;bl mlm_preview;b mlm_out;'
-        + 'mlm_first_seed:mov r0,r4;mov r1,r7;mov r2,r5;bl mlm_store;'
-        + 'mlm_persist:mov r0,r4;bl mlm_write_cfg;'
-        + 'mlm_out:pop {r4-r11,pc};'
-        + _store_asm()
-        + _pack_asm(plut, np3, grain, soft)
-        + _apply_asm(plut, np3, grain, soft)
-        + _preview_asm(plut, np3, plut_preview, np3_preview)
-        + _persist_asm(cfg_write)
+    from .photo_lut import AF_WORKING, MS_CLOCK, ST_BUSY, VG_UI_PHASE, VG_VIEW_KIND
+    from .photo_lut_ui import PENDING as lut_pending
+    from .cloud_np3_ui import PENDING as cloud_pending
+
+    guard = ''.join(
+        c('r0', offset + field) + 'ldr r0,[r7,r0];cmp r0,#0;bne mlm_unlock;'
+        for offset, field in ((plut, ST_BUSY), (plut, lut_pending), (np3, cloud_pending))
+        if offset is not None
     )
+    return f"""
+        modelook_tick:push {{r4-r8,lr}};
+        {n(get)}cmp r0,#0;beq mlm_out;mov r7,r0;
+        {c('r0', state_offset)}add r4,r7,r0;
+        {try_lock('r4', 'mlm_out')}
+        ldr r0,[r4,#{ENABLED}];cmp r0,#1;beq mlm_on;
+        movs r0,#{INITIAL_LAST_MODE};str r0,[r4,#{LAST_MODE}];b mlm_unlock;
+        mlm_on:
+        {c('r0', MS_CLOCK)}ldr r0,[r0];cmp r0,#{BOOT_MS};blo mlm_unlock;
+        {c('r0', VG_UI_PHASE)}ldrb r0,[r0];subs r0,#1;cmp r0,#1;bhi mlm_unlock;
+        {c('r0', VG_VIEW_KIND)}ldrb r0,[r0];cmp r0,#0;bne mlm_unlock;
+        {c('r0', AF_WORKING)}ldr r0,[r0];cmp r0,#0;bne mlm_unlock;
+        {c('r0', CAP)}ldrb r1,[r0,#1];ldrh r2,[r0,#8];orrs r1,r2;bne mlm_unlock;
+        {guard}
+        {c('r0', MODE_KEY)}{n(prop_get)}cmp r0,#{MODE_COUNT};bhs mlm_unlock;mov r5,r0;
+        ldr r6,[r4,#{LAST_MODE}];str r5,[r4,#{LAST_MODE}];
+        cmp r5,#{AUTO_MODE};beq mlm_persist;
+        cmp r6,r5;beq mlm_seed;
+        cmp r6,#{INITIAL_LAST_MODE};beq mlm_switch;cmp r6,#{AUTO_MODE};beq mlm_switch;
+        mov r0,r4;mov r1,r7;mov r2,r6;bl mlm_store;
+        mlm_switch:add r1,r4,#{SLOTS};ldr r1,[r1,r5,lsl #2];tst r1,#1;beq mlm_seed;
+        mov r0,r7;bl mlm_apply;mov r1,r0;mov r0,r7;bl mlm_preview;b mlm_persist;
+        mlm_seed:mov r0,r4;mov r1,r7;mov r2,r5;bl mlm_store;
+        mlm_persist:{_persist_asm(cfg_write)}
+        mlm_unlock:{unlock('r4')}
+        mlm_out:pop {{r4-r8,pc}};
+        {_store_asm()}
+        {_pack_asm(plut, np3, grain, soft)}
+        {_apply_asm(plut, np3, grain, soft)}
+        {_preview_asm(plut, np3, plut_preview, np3_preview)}
+    """
 
 
 def add(plan):
-    """Install the per-mode look-memory tick (runs in the stock IMU task)."""
+    """Install the per-mode look-memory worker and its lazy starter."""
     control = plan.features.get('mode_look_memory_control')
     if not control:
         raise ValueError('mode-look-memory needs its menu page (the menu framework)')
@@ -281,10 +325,12 @@ def add(plan):
     code = plan.alloc(bytes(CODE_BYTES))
     raw = assemble(source, code, CODE_BYTES)
     plan.put(code, raw)
-    plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [code]
+    scheduler = plan.alloc(bytes(256))
+    plan.put(scheduler, assemble(_scheduler(base_get, state_offset, code), scheduler, 256))
+    plan.imu_extras = list(getattr(plan, 'imu_extras', ())) + [scheduler]
     plan.features['mode_look_memory'] = dict(
         tick=hex(code | 1),
-        hook=hex(code | 1),
+        hook=hex(scheduler | 1),
         state_offset=state_offset,
         mode_key=hex(MODE_KEY),
         mode_count=MODE_COUNT,
@@ -304,7 +350,7 @@ def add(plan):
             photo_lut=hex(plut_preview | 1) if plut_preview else None,
             cloud_np3=hex(np3_preview | 1) if np3_preview else None,
         ),
-        scheduler='stock IMU task every tick (task context, no SD I/O on unchanged mode)',
+        scheduler='WL-MLM worker, 100 ms, changed records only',
         settings_file='Z30/WL.CFG (tags WML0/WML1/WML2)',
         camera_verified=False,
     )

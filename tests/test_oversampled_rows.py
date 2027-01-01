@@ -94,6 +94,8 @@ class SwitchedOff(SwitchedOn):
     test_the_copy_is_switched_on_with_the_4k_output = None
     test_copy_makes_a_stock_1080p_frame = None
     test_no_usable_copy_still_gives_the_encoder_its_size = None
+    test_partial_dma_completes_only_the_failed_plane = None
+    test_external_display_keeps_the_whole_4k_path = None
     test_the_stock_copy_is_exactly_half = None
     test_the_cover_is_the_1080p_picture = None
 

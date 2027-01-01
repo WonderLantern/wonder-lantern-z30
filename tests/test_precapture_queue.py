@@ -341,6 +341,14 @@ class QueueTests(unittest.TestCase):
         if initial_tick:
             self.assertEqual(self.tick(10,0),BUSY)
 
+    def test_selection_during_install_is_busy_even_for_off(self):
+        self.controller(initial_tick=False)
+        self.put(Q + (34 + 5*4 + 7 + 8 + 7)*4, 1)  # installed
+        before = self.u.mem_read(Q, self.call('size'))
+        for mode in range(4):
+            self.assertEqual(self.call('select', mode, MEDIA_CELL, self.plan.features['jpeg_callback']), BUSY)
+            self.assertEqual(self.u.mem_read(Q, len(before)), before)
+
     def test_native_task_polls_half_press(self):
         self.controller(initial_tick=False)
         callback = self.plan.features['jpeg_callback']
@@ -1063,6 +1071,19 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.writes[2:], [(0x57b, 0), (0x20a, 0)])
         self.assertEqual(self.settings, self.USER | {0x209: 1, 0x20a: 0})
 
+    def test_trap_reads_native_exposure_ticks(self):
+        # The compiled C queue writes its own ledger. Never seed it at trap.TICKS here.
+        from z30_extensions.features.photo import mf_trap as trap
+        self.automatic(3, k57b=1, k209=0, k20a=1)
+        self.assertEqual(self.call('select', 4, MEDIA_CELL, self.plan.features['jpeg_callback']), OK)
+        self.assertEqual(self.cycle(80, 0), BUSY)
+        self.start_burst()
+        self.expose(300, 431, 527)
+        self.assertEqual(self.get(Q + trap.SINGLE), 1)
+        self.assertEqual(self.get(Q + trap.MECHANICAL), 0)
+        self.assertEqual(self.get(Q + trap.LIMIT), 3)
+        self.assertEqual([self.get(Q + trap.TICKS + 4*i) for i in range(3)], [300, 431, 527])
+
     def test_trap_full_press_cancels_before_selection(self):
         stops = []
         self.u.hook_add(UC_HOOK_CODE, lambda *_: stops.append(1), begin=0x1020ab86, end=0x1020ab86)
@@ -1084,6 +1105,290 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(stops), 1)
         self.assertEqual(self.call('select', 3, MEDIA_CELL, callback), OK)
         self.assertEqual(self.get(Q + 324), 1)
+
+    def test_audio_mic_late_confirmation_keeps_first_post_frame(self):
+        from research.precapture.arm_lab import ArmMic, NO_EDGE
+        from research.precapture.virtual_mic import Format, Scene, packets, render
+
+        self.automatic(k57b=1)
+        original = self.settings.copy()
+        self.start_burst()
+        epoch = self.get(Q + 8)
+        fmt = Format()
+        source = render(Scene('clap', onset_ms=403, duration_ms=500), fmt)
+        mic = ArmMic(self, Q)
+        self.assertEqual(mic.begin(fmt, epoch, 250), OK)
+        pending = [300, 390, 480, 570, 670]
+        decisions = []
+        for packet in packets(source, fmt, epoch=epoch):
+            now = packet.received_ms + 250
+            if now >= 680:
+                break
+            while pending and pending[0] <= now:
+                self.expose(pending.pop(0))
+            self.put(CLOCK, now)
+            result = mic.feed(packet)
+            if result != NO_EDGE:
+                self.assertEqual(result, OK)
+                decisions.append((now, self.get(Q + 12) + self.get(Q + 28) - 1))
+        self.assertFalse(pending)
+        self.assertEqual(decisions, [(672, 650)])
+        self.finish_audio_single(original)
+
+    def test_audio_mic_manual_and_release_win_during_confirmation(self):
+        from research.precapture.arm_lab import ArmMic, NO_EDGE
+        from research.precapture.virtual_mic import Format, Scene, packets, render
+
+        fmt = Format(16000, 1)
+        source = render(Scene('clap'), fmt)
+        for key in (0, FULL):
+            with self.subTest(key=key):
+                self.reset_machine()
+                self.automatic(k57b=1)
+                original = self.settings.copy()
+                self.start_burst()
+                epoch = self.get(Q + 8)
+                mic = ArmMic(self, Q)
+                self.assertEqual(mic.begin(fmt, epoch, 250), OK)
+                outcomes = []
+                for p in packets(source, fmt, epoch=epoch, sizes=(160,), lag_ms=0, jitter_ms=0):
+                    now = 250 + p.received_ms
+                    if now in (300, 390):
+                        self.expose(now)
+                    if now == 480:
+                        self.key(475, key)
+                    self.put(CLOCK, now)
+                    result = mic.feed(p)
+                    if result != NO_EDGE:
+                        outcomes.append(result)
+                    if now == 490:
+                        break
+                self.assertEqual(outcomes, [BUSY])
+                self.assertEqual(self.cycle(495, key), BUSY if key else STOP)
+                self.expose(500)
+                if key:
+                    self.assertEqual(self.cycle(505, key), STOP)
+                self.assertIsNone(self.end_burst(550))
+                for i, t in enumerate((300, 390, 500), 1):
+                    self.file(i * 16, t)
+                end = self.drain_cycles()
+                self.cycle(end + 50, 0)
+                self.cycle(end + 1600, 0)
+                self.assertEqual(sorted(self.rollback), [] if key else [16, 32, 48])
+                self.assertEqual(sorted(self.saved), [16, 32, 48] if key else [])
+                self.assertEqual(self.settings, original)
+
+    def test_audio_mic_python_and_arm_packet_parity(self):
+        from research.precapture.arm_lab import ArmMic, NO_EDGE
+        from research.precapture.impact import Framer, Impact
+        from research.precapture.virtual_mic import Format, Scene, SCENES, packets, render
+
+        mic = ArmMic(self, Q)
+        epoch = EPOCH
+        origin = 0
+        for index, name in enumerate(SCENES):
+            with self.subTest(name=name, epoch=epoch):
+                if epoch != EPOCH:
+                    origin = 0xffffff90 if index % 2 else 130
+                    self.assertEqual(self.begin(epoch, origin), OK)
+                fmt = Format((8000, 16000, 32000, 44100, 48000, 96000)[index % 6],
+                             2 if name in ('right', 'antiphase') else 1 + index % 2)
+                source = render(Scene(name, seed=600 + index), fmt)
+                self.assertEqual(mic.begin(fmt, epoch, origin), OK)
+                framer, ref = Framer(fmt, epoch), Impact(fmt)
+                sizes = (fmt.frames // 2, 37, fmt.frames, 83)
+                for packet in packets(source, fmt, sizes=sizes, epoch=epoch):
+                    expected = NO_EDGE
+                    for block in framer.feed(packet):
+                        if ref.feed(block) is not None:
+                            expected = OK
+                    self.assertEqual(mic.feed(packet), expected, packet.first)
+                self.assertEqual(self.get(Q + 28), ref.trigger + 1 if ref.trigger is not None else 0)
+                now = (origin + 500) & 0xffffffff
+                if ref.trigger is None:
+                    self.assertEqual(self.call('edge', epoch, now, 0), OK)
+                self.assertEqual(self.call('end', epoch, 0, now), OK)
+                self.assertEqual(self.call('step', epoch, now + 1, MEDIA), DONE)
+                epoch += 1
+
+    def test_audio_mic_interruption_and_new_epoch(self):
+        from research.precapture.arm_lab import ArmMic, BAD_BLOCK, NO_EDGE
+        from research.precapture.virtual_mic import Format, Scene, packets, render
+
+        fmt = Format(16000, 1)
+        source = render(Scene('switch'), fmt)
+        seq = list(packets(source, fmt, epoch=EPOCH, sizes=(fmt.frames,), lag_ms=0, jitter_ms=0))
+        mic = ArmMic(self, Q)
+        self.assertEqual(mic.begin(fmt, 0, 0), BAD_BLOCK)
+        self.assertEqual(mic.begin(fmt, EPOCH, 0), OK)
+        for p in seq[:22]:
+            self.assertEqual(mic.feed(p), NO_EDGE)
+        mic.inhibit(EPOCH, 270)
+        for p in seq[22:]:
+            self.assertEqual(mic.feed(p), NO_EDGE)
+        self.assertEqual(self.get(Q + 28), 0)
+        self.assertIn(seq[-1].pcm, bytes(self.u.mem_read(mic.state, 4096)))
+        mic.stop(EPOCH)
+        self.assertNotIn(seq[-1].pcm, bytes(self.u.mem_read(mic.state, 4096)))
+        self.edge(430, 0)
+        self.seal(0)
+        self.assertEqual(self.drain(), DONE)
+        epoch = EPOCH + 1
+        self.assertEqual(self.begin(epoch, 1000), OK)
+        self.assertEqual(mic.begin(fmt, epoch, 1000), OK)
+        mic.stop(EPOCH)
+        mic.inhibit(EPOCH, 900)
+        for p in seq:
+            self.assertEqual(mic.feed(p), NO_EDGE)
+        events = []
+        for p in packets(source, fmt, epoch=epoch):
+            result = mic.feed(p)
+            if result != NO_EDGE:
+                events.append(result)
+        self.assertEqual(events, [OK])
+        self.assertEqual(self.get(Q + 28), 211)
+
+    def test_audio_mic_lost_frame_cannot_complete_a_candidate(self):
+        from dataclasses import replace
+        from research.precapture.arm_lab import ArmMic, NO_EDGE
+        from research.precapture.virtual_mic import Format, Scene, packets, render
+
+        fmt = Format(44100, 2)
+        src = render(Scene('clap'), fmt)
+        seq = list(packets(src, fmt, sizes=(441,), lag_ms=0, jitter_ms=0, epoch=EPOCH))
+        mic = ArmMic(self, Q)
+        bad = seq[22]
+        missing = replace(bad, first=bad.first+1, pcm=bad.pcm[fmt.stride:])
+        for action in ('gap', 'release', 'stale', 'early', 'late'):
+            with self.subTest(action=action):
+                self.assertEqual(mic.begin(fmt, EPOCH, 0), OK)
+                for p in seq[:22]:
+                    self.assertEqual(mic.feed(p), NO_EDGE)
+                if action == 'release':
+                    mic.stop(EPOCH)
+                next_packet = {'gap': missing, 'release': bad, 'stale': replace(bad, epoch=EPOCH - 1),
+                               'early': replace(bad, received_ms=229), 'late': replace(bad, received_ms=251)}[action]
+                for p in [next_packet] + seq[23:]:
+                    self.assertEqual(mic.feed(p), NO_EDGE)
+                self.assertEqual(self.get(Q+28), 0)
+
+    def test_arm_audio_to_automatic_silent_single(self):
+        from research.precapture.arm_lab import ArmGate, NO_EDGE
+
+        self.automatic(k57b=1)
+        original = self.settings.copy()
+        self.start_burst()
+        gate = ArmGate(self, Q, self.get(Q + 8), 250)
+        quiet = struct.pack('<hh', 100, -100) * 480
+        bang = struct.pack('<hhhh', 0, -16000, 0, 16000) * 240
+        for t in range(250, 650, 10):
+            if t in (300, 390, 480, 570):
+                self.expose(t)
+            self.put(CLOCK, t + 10)
+            self.assertEqual(gate.feed(quiet, t, channels=2), NO_EDGE)
+        self.put(CLOCK, 660)
+        self.assertEqual(gate.feed(bang, 650, channels=2), OK)
+        self.assertEqual(self.cycle(660, HALF), BUSY)
+        self.expose(670)
+        self.assertEqual(gate.feed(bang, 660, channels=2), NO_EDGE)
+        self.finish_audio_single(original)
+
+    def test_arm_audio_matches_integer_rms_reference(self):
+        from dataclasses import replace
+        from itertools import product
+        from random import Random
+        from research.precapture.arm_lab import ArmGate, NO_EDGE, STATE
+        from tools.audio_trigger_lab import block_level, DEFAULT_RULE
+        from tools.trigger_rule import OneShot
+
+        rng = Random(172)
+        rule = replace(DEFAULT_RULE, quiet_blocks=1)
+        gate = ArmGate(self, Q, EPOCH, 0, rule)
+        self.edge(250, 0)  # A matching ARM event must reach pc_edge and get BUSY, without saving a file.
+        levels = (0, 1, rule.low - 1, rule.low, rule.low + 1, rule.high - 1, rule.high, rule.high + 1, 16000, 32767)
+        for count, channels, level in product((80, 160, 320, 441, 480, 960), (1, 2), levels):
+            signals = {
+                'alternating': [level if i % 2 else -level for i in range(count)],
+                'noise': [rng.randint(-level, level) for _ in range(count)],
+                'negative rail': [-32768 if i % 2 else level for i in range(count)],
+                'dc': [level] * count,
+            }
+            for kind, values in signals.items():
+                with self.subTest(frames=count, channels=channels, level=level, kind=kind):
+                    samples = values if channels == 1 else [x for v in values for x in (0, v)]
+                    pcm = struct.pack(f'<{len(samples)}h', *samples)
+                    self.put(STATE, EPOCH, 0, 0, 0)
+                    reference = OneShot(rule, EPOCH, 0)
+                    for tick, block in [(0, bytes(len(pcm))), (10, pcm)]:
+                        event = reference.feed(EPOCH, tick, block_level(block, channels), now=tick + 10)
+                        result = gate.feed(block, tick, channels=channels)
+                        self.assertEqual(result, BUSY if event else NO_EDGE)
+
+    def test_arm_audio_rejects_old_blocks_and_loses_to_cancel(self):
+        from research.precapture.arm_lab import ArmGate, NO_EDGE, BAD_BLOCK
+
+        gate = ArmGate(self, Q, EPOCH, 0)
+        quiet = bytes(160)
+        loud = struct.pack('<hh', -32768, 32767) * 40
+        self.assertEqual(gate.feed(quiet[:158], 0), BAD_BLOCK)
+        for tick in range(0, 100, 10):
+            self.assertEqual(gate.feed(quiet, tick), NO_EDGE)
+        self.assertEqual(gate.feed(loud, 100, epoch=EPOCH - 1), NO_EDGE)
+        self.assertEqual(gate.feed(loud, 100, delay=9), NO_EDGE)
+        self.assertEqual(gate.feed(loud, 100, delay=31), NO_EDGE)
+        self.assertEqual(gate.feed(loud, 110), NO_EDGE)
+        for tick in range(120, 220, 10):
+            self.assertEqual(gate.feed(quiet, tick), NO_EDGE)
+        self.edge(220, 0)
+        self.assertEqual(gate.feed(loud, 220), BUSY)
+        self.assertEqual(gate.feed(loud, 230), NO_EDGE)
+
+    def test_manual_press_beats_delayed_audio(self):
+        from tools.audio_trigger_lab import demo_levels, replay
+
+        self.automatic(k57b=1)
+        self.start_burst()
+        event = replay(demo_levels(), epoch=self.get(Q + 8), start=250)
+        self.expose(570, 640)
+        self.key(655, FULL)
+        self.put(CLOCK, 660)
+        self.assertEqual(self.call('edge', event.epoch, event.tick, 1), BUSY)
+        self.assertEqual(self.cycle(670, FULL), STOP)
+        self.expose(720)
+        self.assertIsNone(self.end_burst(770))
+        for i, t in enumerate((570, 640, 720), 1):
+            self.file(16 * i, t)
+        self.drain_cycles()
+        self.assertEqual(sorted(self.saved), [16, 32])
+        self.assertEqual(self.rollback, [48])
+
+    def test_audio_edge_in_automatic_silent_single(self):
+        from tools.audio_trigger_lab import demo_levels, replay
+
+        self.automatic(k57b=1)
+        original = self.settings.copy()
+        self.start_burst()
+        event = replay(demo_levels(), epoch=self.get(Q + 8), start=250)
+        self.expose(300, 390, 480, 570)
+        self.put(CLOCK, 660)
+        self.assertEqual(self.call('edge', event.epoch, event.tick, 1), OK)
+        self.assertEqual(self.cycle(660, HALF), BUSY)
+        self.expose(670)
+        self.finish_audio_single(original)
+
+    def finish_audio_single(self, original):
+        self.assertEqual(self.cycle(680, HALF), STOP)
+        self.expose(750)
+        self.assertIsNone(self.end_burst(800))
+        for i, t in enumerate((300, 390, 480, 570, 670, 750), 1):
+            self.file(16 * i, t)
+        end = self.drain_cycles()
+        self.cycle(end + 50, 0)
+        self.cycle(end + 1600, 0)
+        self.assertEqual(sorted(self.saved), [16, 32, 48, 64, 80])
+        self.assertEqual(self.rollback, [96])
+        self.assertEqual(len(self.bursts), 1)
+        self.assertEqual(self.settings, original)
 
     def test_silent_release_modes_keep_the_silent_shutter(self):
         # Continuous goes on while held; single keeps one frame after the press. No other shot.
@@ -1379,9 +1684,9 @@ class QueueTests(unittest.TestCase):
     def test_lost_lease_is_never_returned_to_pool(self):
         self.controller()
         self.assertEqual(self.press(),STARTED)
-        # Change the first lease's owner to simulate a recycled descriptor.
-        node = NODES+76*0x3c
-        self.assertEqual(self.get(node),POOL_BASE+76*UNIT)
+        # The last allocation is the first checked during rollback.
+        node = NODES+60*0x3c
+        self.assertEqual(self.get(node),POOL_BASE+60*UNIT)
         lease=self.get(node+8)
         self.put(lease,OBJ)
         self.assertEqual(self.tick(190,0),STOP)
@@ -1389,6 +1694,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.tick(200,0),OK)
         self.assertEqual(self.tick(210,0),IO_ERROR)
         self.assertNotIn((lease,16),self.returns)
+        self.assertEqual(len(set(self.returns)),4)
         self.assertEqual(self.tick(310,0),IO_ERROR)
         self.assertEqual(self.get(lease),OBJ)
 
@@ -1647,6 +1953,36 @@ class QueueTests(unittest.TestCase):
         self.seal(1)
         self.assertEqual(self.drain(),DONE)
         self.assertEqual(self.saved,{16:payload})
+
+    def test_audio_edge_keeps_only_the_window_and_native_post(self):
+        from tools.audio_trigger_lab import demo_levels, replay
+
+        self.frame(16, 99)
+        first = self.frame(32, 100)
+        last = self.frame(48, 390)
+        event = replay(demo_levels(), epoch=EPOCH)
+        self.assertEqual(self.call('edge', event.epoch, event.tick, 1), OK)
+        self.assertEqual(self.call('edge', EPOCH, 420, 1), BUSY)
+        post = self.frame(64, 430)
+        self.seal(4)
+        self.assertEqual(self.drain(), DONE)
+        self.assertEqual(self.saved, {32: first, 48: last, 64: post})
+        self.assertEqual(self.opens, [64, 32, 48])
+        self.assertEqual(self.rollback, [16])
+
+    def test_audio_cannot_override_cancel_or_cross_bursts(self):
+        from tools.audio_trigger_lab import demo_levels, replay
+
+        self.frame(16, 300)
+        old = replay(demo_levels(), epoch=EPOCH - 1)
+        self.assertEqual(self.call('edge', old.epoch, old.tick, 1), INVALID)
+        self.edge(395, 0)
+        event = replay(demo_levels(), epoch=EPOCH)
+        self.assertEqual(self.call('edge', event.epoch, event.tick, 1), BUSY)
+        self.seal(1)
+        self.assertEqual(self.drain(), DONE)
+        self.assertEqual(self.saved, {})
+        self.assertEqual(self.rollback, [16])
 
     def test_trigger_boundary_and_stock_post(self):
         pre = self.frame(16,100)

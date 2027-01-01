@@ -33,7 +33,7 @@ class Fixture(Context):
         self.blocks, self.cache_calls, self.instructions = {}, [], []
         self.next_block = RAM + 0x10000
         self.seed(0x1129, 2)
-        for address in (0x10211F4C, 0x10211F5E, 0x103382A2, 0x10338414, 0x1033832E, 0x102C89EE):
+        for address in (0x10211F4C, 0x10211F5E, 0x103382A2, 0x10338414, 0x1033832E, 0x102C89EE, 0x102C8C26):
             self.u.hook_add(UC_HOOK_CODE, self.service, begin=address, end=address)
         if cache:
             self.u.hook_add(UC_HOOK_CODE, self.cache, begin=self.f['module_sync'] & ~1, end=self.f['module_sync'] & ~1)
@@ -87,10 +87,14 @@ class Fixture(Context):
                 return self.ret(1)
             del self.blocks[r[0]]
             return self.ret(0)
+        if address == 0x102C8C26:
+            assert bytes(u.mem_read(r[0], 7)) == b'A:\\Z30\0'
+            return self.ret(0)
         if address == 0x103382A2:
             assert r[1:3] == [0, 0], 'Only read-only open is supported'
             path = int.from_bytes(u.mem_read(r[0], 4), 'little')
-            if bytes(u.mem_read(path, 16)).split(b'\0')[0] in (b'A:\\WL-SOUND.CFG',b'A:\\WL-VIDEO.CFG'):
+            if bytes(u.mem_read(path, 16)).split(b'\0')[0] in (
+                    b'A:\\WL-SOUND.CFG', b'A:\\WL-VIDEO.CFG', b'A:\\Z30\\WL.CFG', b'A:\\WL.CFG'):
                 u.mem_write(r[0] + 8, struct.pack('<i', -1))
                 return self.ret(mh.SUCCESS + 1)
             assert bytes(u.mem_read(path, 17)).split(b'\0')[0] == b'A:\\Z30\\CORE.ZMOD'

@@ -52,7 +52,7 @@ HEADER = 104        # state: the page header copy (7 words; the core uses +0..+8
 STATE_BYTES = HEADER + 28 + 8 * 32 + TL_BYTES + PAR_BYTES + PIPE_BYTES   # history, timeline, par_for, pipeline
 LAST_LUT = STATE_BYTES
 FAILED_SLOT = LAST_LUT + 4
-PENDING = LAST_LUT + 8
+PENDING = LAST_LUT + 8  # packed request: low byte slot+1, next byte strength+1 (0 = unchanged)
 STATE_BYTES += 12
 SIZES = dict(plut_get=96, plut_list=128, plut_labels=160, plut_rows=640, plut_header=128,
              plut_open=352, plut_action=352, plut_select=224,
@@ -192,7 +192,8 @@ def prepare(plan, f, resources, allocation_size):
     codes['plut_set_strength'] = (
         'push {r4-r6,lr};mov r5,r0;movs r4,#0;cmp r5,#3;bhi done;'
         f'{call("plut_get")}cmp r0,#0;beq done;mov r6,r0;'
-        f'ldr r0,[r6];cbz r0,done;ldr r4,[r6,#{STRENGTH}];str r5,[r6,#{STRENGTH}];dmb ish;{call("plut_save")}cmp r0,#1;beq st_apply;str r4,[r6,#{STRENGTH}];movs r4,#0;b done;st_apply:'
+        f'ldr r0,[r6];cbz r0,done;adds r1,r5,#1;lsls r1,#8;str r1,[r6,#{PENDING}];dmb ish;'
+        f'{call("plut_save")}movs r1,#0;str r1,[r6,#{PENDING}];cmp r0,#1;bne done;'
         f'{ui_preview("st_ok")}'
         'st_ok:movs r4,#1;done:mov r0,r4;pop {r4-r6,pc};'
     )

@@ -224,8 +224,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if modelook:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
-                     route=sizes['route'] + 64, action=sizes['action'] + 128, labels=sizes['labels'] + 32,
-                     row=sizes['row'] + 64)
+                     route=sizes['route'] + 64, action=sizes['action'] + 128, labels=sizes['labels'] + 32)
     if star:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
@@ -294,6 +293,10 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sizes.update(row=1024)
     if tcptst:
         sizes.update(select_playback=128, row=1280)
+    # Native menu reservations establish the base size. Keep room for the
+    # additional owned page even when the build also adds native entries.
+    if modelook:
+        sizes['row'] += 64
     if native_menus:
         for name, _, _, keys in native_menus:
             sizes[f'select_{name}'] = 128
@@ -353,7 +356,12 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     # control IDs, root row and all native routing derive from this list.
     pages = []
     popup_offset = POPUP_OFFSET if sound else PLAIN_POPUP_OFFSET
-    cfg_buf_offset = ((NEW_SIZE if sound else popup_offset + 44) + 63) & ~63
+    fixed_end = NEW_SIZE if sound else popup_offset + 44
+    if modules:
+        # The ABI-2 menu adapter derives the root from the fixed module context.
+        from ..modules import host as mh
+        fixed_end = mh.ALLOCATION_SIZE
+    cfg_buf_offset = (fixed_end + 63) & ~63
     cfg_lock_offset = cfg_buf_offset + config_store.BUF_BYTES
     allocation_size = cfg_lock_offset + 64
     cfg_paths = config_store.prepare(plan)
@@ -378,6 +386,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                     refresh_slots=(spec.ROOT_SLOT, value_slot) + tuple(
                         slot for name in refresh_blocks
                         for slot in range(BLOCKS[name][0], BLOCKS[name][0] + BLOCKS[name][1])))
+        if page['allocation_size'] < allocation_size:
+            raise ValueError(f'{key}: menu allocation moved backwards')
         allocation_size = page['allocation_size']
         pages.append(page)
         return page
@@ -389,9 +399,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         from ..sound import ui as snd
         register('sound', snd, restore=('restore_settings',))
     if modules:
-        from ..modules import host as mh
-        register('modules', mh, 4, prefix='module', value_slot=mh.STATUS_SLOT,
-                 prepare=lambda: mh.prepare(plan, f, text_resources))
+        register('modules', mh, 4, prefix='module', value_slot=mh.STATUS_SLOT)
     if mods:
         # Card Core (Phase 4): the MODS.LST list and the page of the chosen mod.
         from ..card import mods_ui
@@ -989,6 +997,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         'pages': page_report, 'state_anchor': hex(STATE_ANCHOR + 16), 'anchor_table': hex(anchor_table),
         'page_template': hex(template),
         'persistent_state_size': (group['allocation_size'] if grouped else NEW_SIZE) + 63,
+        'cfg_buf_offset': cfg_buf_offset, 'cfg_lock_offset': cfg_lock_offset,
         'root_parent': hex(setup_parent), 'shutter_sound': bool(sound), 'popup_offset': popup_offset,
         'page_offsets': {str(PAGE_INDEX): PAGE_OFFSET, str(POPUP_INDEX): popup_offset,
                          **{str(page['index']): page['page_offset'] for page in pages},

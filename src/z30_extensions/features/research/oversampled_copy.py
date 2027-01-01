@@ -47,6 +47,8 @@ MATRIX_ARG = 0x5c       # stack argument of the function around LEVEL that becom
 BT601 = 6               # H.273; the firmware always writes 1 (BT.709)
 ENCODER_CLASS = 0xC1D6EAD8      # first byte: 0 = 4K
 DMA, CLOCK = 0x101E2772, 0xC18EB098
+MEMCPY, CLEAN_INV, CLEAN = 0x10199CF0, 0x10204B7C, 0x10204B0C
+EXTERNAL = 104  # spare word between the target descriptor and trace ring
 WIDTH, HEIGHT = 1920, 1080
 LUMA = WIDTH * HEIGHT
 FRAME_BYTES = 0x68      # what is copied of a frame from its description on, as for Open Gate's cover
@@ -60,23 +62,37 @@ STATE_BYTES = RING_AT + RING * 16                         # {luma, chroma, frame
 AT = {name: 4 + 4 * i for i, name in enumerate(COUNTERS)}
 
 
-def movie_4k(settings, scratch, no):
+def movie_4k(settings, scratch, no, state):
     """Go to NO unless SETTINGS are a 4K 30/25/24p movie without the external display's own 1080p copy."""
     s, t = settings, scratch
     return f'''ldrb.w {t},[{s}];cmp.w {t},#1;bne {no};ldrb.w {t},[{s},#0x4d5];cmp.w {t},#2;bne {no};
         ldrb.w {t},[{s},#0x4d6];sub.w {t},{t},#4;cmp.w {t},#2;bhi {no};
-        ldrb.w {t},[{s},#0xac];tst.w {t},#4;bne {no};'''
+        ldrb.w {t},[{s},#0xac];and.w {t},{t},#4;
+        push {{r3}};{c('r3',state)}str.w {t},[r3,#{EXTERNAL}];pop {{r3}};
+        cmp.w {t},#0;bne {no};'''
 
 
 def submit_source(state, copy, encode, enabled=''):
     def count(name, value='#1'):
         return f'ldr r0,[r7,#{AT[name]}];adds r0,r0,{value};str r0,[r7,#{AT[name]}];'
     words = lambda source, at: ''.join(f'ldr r0,[{source},#{i}];str r0,[r7,#{at + i}];' for i in range(0, 28, 4))
+    # A failed DMA can already have modified its destination. Finish that plane
+    # synchronously rather than interpreting a partial 1920-pitch copy as 4K.
+    def plane(src, size, label):
+        args = f'mov r0,r10;mov r1,{src};{c("r2", size)}'
+        return f'''
+            {args}{invoke(DMA)}cmp r0,#0;beq {label};
+            {count('dma_errors')}
+            mov r0,{src};{c('r1',size)}{invoke(CLEAN_INV)}
+            {args}{invoke(MEMCPY, thumb=False)}
+            mov r0,r10;{c('r1',size)}{invoke(CLEAN)}
+            {label}:'''
+
     # r5 = our description (it doubles as the trace's), a copy of the frame's until the 1080p picture is in place.
     transfer = f'''
         {c('r0', CLOCK)}ldr r0,[r0];mov r11,r0;
-        ldr.w r10,[r5,#0x14];mov r0,r10;mov r1,r8;{c('r2', LUMA)}{invoke(DMA)}cmp r0,#0;bne failed;
-        {c('r0', CHROMA_AT)}add.w r10,r10,r0;mov r0,r10;mov r1,r9;{c('r2', LUMA // 2)}{invoke(DMA)}cmp r0,#0;bne failed;
+        ldr.w r10,[r5,#0x14];{plane('r8', LUMA, 'y_done')}
+        {c('r0', CHROMA_AT)}add.w r10,r10,r0;{plane('r9', LUMA // 2, 'uv_done')}
         {c('r0', CLOCK)}ldr r0,[r0];sub.w r1,r0,r11;
         {count('sum_ms', 'r1')}ldr r0,[r7,#{AT['max_ms']}];cmp r1,r0;it hi;strhi r1,[r7,#{AT['max_ms']}];
         {count('copied')}
@@ -84,7 +100,6 @@ def submit_source(state, copy, encode, enabled=''):
         movw r0,#1088;strh r0,[r5,#8];movw r0,#{HEIGHT};strh r0,[r5,#0xc];
         movs r0,#0;strh r0,[r5,#0xe];strh r0,[r5,#0x10];str.w r10,[r5,#0x18];
         b described;
-    failed:{count('dma_errors')}
     missing:{count('fallback')}
         movw r0,#{WIDTH};strh r0,[r5,#0xa];movw r0,#{HEIGHT};strh r0,[r5,#0xc];
         movw r0,#{128 + (3840 - WIDTH) // 2};strh r0,[r5,#0xe];
@@ -130,7 +145,10 @@ def add(plan, *, copy, encode=None, switch=None):
         raise ValueError('There is nothing to encode without the copy')
     state = plan.alloc(MAGIC + bytes(STATE_BYTES - 4))
     # Go to "other" while the switch is off. Uses r12 and the flags.
-    enabled = f"{c('r12', switch)}ldr.w r12,[r12];cmp.w r12,#0;beq other;" if switch else ''
+    selected = f"{c('r12', switch)}ldr.w r12,[r12];cmp.w r12,#0;beq other;" if switch else ''
+    # HDMI already owns the half-size copy. Apply the same routing decision to
+    # encoder setup, track metadata, submitted frames and cover generation.
+    enabled = selected + f"{c('r12', state)}ldr.w r12,[r12,#{EXTERNAL}];cmp.w r12,#0;bne other;"
     shared = {}
 
     def hook(site, expected, source, label, size=192, other=''):
@@ -153,25 +171,22 @@ def add(plan, *, copy, encode=None, switch=None):
         plan.edit(site, jump(site, target, len(old)), f'Oversampled {label}', old)
 
     # The copy is switched on for exactly the frames whose 4K output is (+0x7F4: context +0x30 or +0x38, stage +0x78).
-    hook(GATE, 'd5f84401ac30fff7f5fe', f'''{enabled}
-        ldr.w r1,[r5,#0x144];{movie_4k('r1', 'r12', 'other')}
+    hook(GATE, 'd5f84401ac30fff7f5fe', f'''{selected}
+        ldr.w r1,[r5,#0x144];{movie_4k('r1', 'r12', 'other', state)}
         ldr r0,[r5,#0x30];ldr r1,[r5,#0x38];orrs r0,r1;ldr r1,[r7,#0x78];orrs r0,r1;beq other;
         {c('r1', state)}ldr r0,[r1,#{AT['gated']}];adds r0,#1;str r0,[r1,#{AT['gated']}];movs r0,#1;RESUME
         ''', 'half-size copy on', other=f'ldr.w r0,[r5,#0x144];adds r0,#0xac;{invoke(0x10099228)}RESUME')
     for site, expected in COLUMNS:
         tail = f"mov r0,r10;{c('lr', (site + 10) | 1)}{c('r12', EXPAND | 1)}bx r12;"
-        hook(site, expected, f'''{enabled}{movie_4k('r0', 'r12', 'other')}movs r1,#{EVERY_FRAME};{tail}''',
+        hook(site, expected, f'''{selected}{movie_4k('r0', 'r12', 'other', state)}movs r1,#{EVERY_FRAME};{tail}''',
              'half-size copy of every frame', other='ldrb.w r1,[r0,#0xd4];' + tail)
     hook(SUBMIT, 'd4f8a800 0121 1830 cde90001', submit_source(state, copy, encode, enabled), 'frame to the encoder',
-         size=640)
+         size=896)
     sites = [GATE, *(site for site, _ in COLUMNS), SUBMIT]
     if encode:
         size = f'movw lr,#{WIDTH};movw r3,#{HEIGHT};'
-        if switch:
-            hook(ENCODE, '40f6007e40f67003', f'{enabled}{size}RESUME', 'encoder size', size=64,
-                 other='movw lr,#3840;movw r3,#2160;RESUME')
-        else:
-            plan.edit(ENCODE, assemble(size, ENCODE, 8), 'Oversampled encoder size', bytes.fromhex('40f6007e40f67003'))
+        hook(ENCODE, '40f6007e40f67003', f'{enabled}{size}RESUME', 'encoder size', size=96,
+             other='movw lr,#3840;movw r3,#2160;RESUME')
         # 4K rate control (120 Mbps) needs its level 5.1. The flags are used right after the hook.
         stored = 'strh.w r1,[r4,#0x42];strb.w r0,[r4,#0x2a];'
         hook(LEVEL, 'a4f84210 b6f5076f 84f82a00', f'''{enabled}

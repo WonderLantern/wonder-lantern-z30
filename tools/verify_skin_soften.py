@@ -290,6 +290,14 @@ def main():
     assert pgot == bytes(pref), 'Preview softening mismatch'
     print('[PASS] Preview plane matches softened main shot via shot cache')
 
+    # Reuse INFO_ADDR for a new RAW+JPEG shot with no face. Neither its second
+    # full-size plane nor any preview may inherit the previous portrait.
+    assert h.run_shot(src, w, ht, pitch, kind=0) == src
+    assert h.run_shot(src, w, ht, pitch, site=0x100A6309, kind=0, second_p=Y_BASE + 0x10000) == src
+    for site in (0x100A6545, 0x100A66B3, 0x100A684F):
+        assert h.run_shot(psrc, pw, ph, ppitch, site=site, kind=0) == psrc
+    print('[PASS] Reused shot info cannot carry face boxes into a faceless shot')
+
     # 3. Detection-hook latch fallback (latch at t=20000, clear 0xC259EF18, shoot at t=20500)
     h.set_clock(20000)
     h.set_level(2)

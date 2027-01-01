@@ -34,7 +34,9 @@ State block after the 44-byte root page object (32 bytes):
   +8  fd            (u32: unused / reserved)
   +12 editing       (u32: 0..3, which DISP page is open in detail subpage)
   +16 type_a_flag   (u32: scratch word set by cdisp_level_get() for photo/level.py & focus_lock.py)
+  +20 repaint       (u32: request one shooting UI refresh after restoring the masks)
   +32 last_draw, +36 last_post  (u32 ms: photo/level.py refresh, type_a_flag + 16 / + 20)
+  +40 last histogram read (ms), +44 DISP page of that read
 
 Persisted in Z30/WL.CFG under tag CDS1 (0x31534443).
 """
@@ -50,7 +52,8 @@ PAGE_INDEX = 981          # takes over Focus & display's Level type page index
 DETAIL_INDEX = 989        # shared DISP 0..3 options subpage (988 = photo_lut_strength_ui)
 
 MAGIC = 0x31534443        # CDS1
-STATE_BYTES = 40           # to the end of photo/level.py LAST_POST (+16 + 20 + 4)
+REPAINT = 20
+STATE_BYTES = 48
 DEFAULT_ENABLED = 1
 # DISP 0 = Detail (0x08), DISP 1 = Simple (0x00), DISP 2 = Hist + Type A (0x06),
 # DISP 3 = Detail + Hist + Type A (0x0E).
@@ -215,6 +218,7 @@ def prepare(plan, f, resources, allocation_size):
         adds r2,#1;cmp r2,#4;blo check;
         str r5,[r4];str r6,[r4,#4];
         apply:dmb ish;{call('cdisp_apply')}
+        ldr r1,[r4];dmb ish;str r1,[r4,#{REPAINT}];
         done:movs r0,#1;add sp,#16;pop {{r4-r6,pc}};'''
 
     # cdisp_commit() -> apply and save; 1, or 0 with the popup's message set.

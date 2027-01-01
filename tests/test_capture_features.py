@@ -177,6 +177,21 @@ class CombinedTests(unittest.TestCase):
         self.tick(fx)
         self.assertEqual([s for s in fx.selected if s[0] == 'live'], [('live', 2)])
 
+    def test_off_racing_a_live_draw_delays_pre_capture(self):
+        fx = self.boot({})
+        self.tick(fx)
+        self.pick(fx, 'live', 1)
+        fx.selected.clear()
+        live = fx.state + self.features['live_photo_control']['state_offset']
+        fx.u.mem_write(live + precapture_ui.APPLYING, struct.pack('<I', 1))
+        self.pick(fx, 'precap', 2)
+        self.tick(fx)
+        self.assertEqual(fx.selected, [])
+        fx.u.mem_write(live + precapture_ui.APPLYING, bytes(4))
+        self.tick(fx)
+        self.tick(fx)
+        self.assertEqual(fx.selected, [('live', 0), ('pre', 2)])
+
     def test_live_photo_waits_for_a_running_burst(self):
         fx = self.boot({})
         fx.u.mem_write(self.pre['state'] + 4, struct.pack('<I', 2))        # queue.phase: SEALED, files draining

@@ -150,6 +150,7 @@ class TickHarness:
         self.records = {}
         self.writes = []
         self.preview = []
+        self.bad_preview = None
         self.cfg_fail = set()
         u = self.u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         u.mem_map(CODE_BASE, 0x10000)
@@ -159,6 +160,11 @@ class TickHarness:
         u.mem_map(STACK, 0x1000)
         u.mem_map(STOP, 0x1000)
         u.mem_map(PROP_PAGE, 0x1000)
+        from z30_extensions.features.photo import photo_lut as pl
+
+        u.mem_map(0xC1800000, 0xC00000)
+        u.mem_write(pl.VG_UI_PHASE, bytes([1]))
+        u.mem_write(pl.MS_CLOCK, struct.pack('<I', mlm.BOOT_MS))
 
         def hook(address, action):
             u.hook_add(UC_HOOK_CODE, lambda uc, addr, size, data: action(uc), begin=address, end=address)
@@ -180,10 +186,12 @@ class TickHarness:
         self.set_effects()
 
     def _prop_get(self, uc):
+        assert uc.reg_read(UC_ARM_REG_SP) % 8 == 0
         self.prop_calls += 1
         self._ret(uc, self.mode)
 
     def _cfg_write(self, uc):
+        assert uc.reg_read(UC_ARM_REG_SP) % 8 == 0
         tag = uc.reg_read(UC_ARM_REG_R0)
         ptr = uc.reg_read(UC_ARM_REG_R1)
         words = struct.unpack('<4I', bytes(uc.mem_read(ptr, 16)))
@@ -195,10 +203,11 @@ class TickHarness:
         self._ret(uc, 1)
 
     def _preview(self, uc, kind, offset):
+        assert uc.reg_read(UC_ARM_REG_SP) % 8 == 0
         self.preview.append(
             (kind, uc.reg_read(UC_ARM_REG_R0) - MENU, uc.reg_read(UC_ARM_REG_R1), uc.reg_read(UC_ARM_REG_R2))
         )
-        self._ret(uc, 1)
+        self._ret(uc, int(self.bad_preview != (kind, uc.reg_read(UC_ARM_REG_R1))))
 
     def write(self, offset, value):
         self.u.mem_write(MENU + offset, struct.pack('<I', value & 0xFFFFFFFF))
@@ -268,6 +277,60 @@ class TickHarness:
 
 @unittest.skipUnless(Uc and keystone, 'needs unicorn and keystone')
 class TickTests(unittest.TestCase):
+    def test_boot_and_capture_postpone_dial_changes(self):
+        from z30_extensions.features.photo import photo_lut as pl
+
+        h = TickHarness(enabled=1)
+        h.mode = M
+        for addr, value in (
+            (pl.MS_CLOCK, 1999),
+            (pl.VG_UI_PHASE, 0),
+            (pl.VG_VIEW_KIND, 3),
+            (pl.AF_WORKING, 1),
+            (mlm.CAP + 8, 2),
+            (MENU + PLUT_OFF + pl.ST_BUSY, 1),
+            (MENU + MODE_STATE + mlm.LOCK, 1),
+        ):
+            saved = bytes(h.u.mem_read(addr, 4))
+            h.u.mem_write(addr, struct.pack('<I', value))
+            h.tick_once()
+            self.assertEqual(h.prop_calls, 0)
+            self.assertFalse(h.writes or h.preview)
+            h.u.mem_write(addr, saved)
+        h.tick_once()
+        self.assertEqual(h.prop_calls, 1)
+
+    def test_retry_one_dirty_record_and_skip_unchanged(self):
+        h = TickHarness(enabled=1)
+        h.mode = U1
+        h.set_effects(COMBOS[U1])
+        h.cfg_fail.add(mlm.TAG_WML2)
+        h.tick_once()
+        h.cfg_fail.clear()
+        h.tick_once()
+        h.tick_once()
+        self.assertEqual([t for t, _ in h.writes], [mlm.TAG_WML2] * 2)
+        self.assertEqual(h.records[mlm.TAG_WML2][0], combo_word(COMBOS[U1]))
+
+    def test_conflicting_slots_and_failed_preview_clear_the_old_engine(self):
+        from z30_extensions.features.photo import color_mode
+
+        h = TickHarness(enabled=1)
+        h.mode = M
+        h.set_slot(M, pack_word(1, plut=2, np3=5))
+        h.write(NP3_OFF + color_mode.ACTIVE, 4)
+        h.tick_once()
+        self.assertEqual(h.effects()[:3], (2, 0, 0))
+        self.assertEqual(h.read(NP3_OFF + color_mode.ACTIVE), 2)
+        self.assertEqual(h.read(NP3_OFF + color_mode.PREVIOUS), 4)
+        h.mode = A
+        h.set_slot(A, pack_word(1, plut=7))
+        h.bad_preview = ('lut', 7)
+        h.tick_once()
+        self.assertEqual(h.preview, [('lut', PLUT_OFF, 7, 0), ('lut', PLUT_OFF, 0, 0)])
+        self.assertEqual(h.read(PLUT_OFF), 0)
+        self.assertEqual(h.read(NP3_OFF + color_mode.ACTIVE), 0)
+
     def test_off_changes_nothing(self):
         h = TickHarness(enabled=0)
         h.set_effects(COMBOS[M])
@@ -288,7 +351,7 @@ class TickTests(unittest.TestCase):
         h.tick_once()
         self.assertEqual(h.slot(M), combo_word(COMBOS[M]))
         self.assertEqual(h.read(MODE_STATE + mlm.LAST_MODE), M)
-        self.assertEqual({tag for tag, _ in h.writes}, {mlm.TAG_WML0, mlm.TAG_WML1, mlm.TAG_WML2})
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML1])
         # A fresh camera state with a valid slot restores it and forces a preview refresh.
         h2 = TickHarness(enabled=1)
         h2.mode = M
@@ -411,26 +474,28 @@ class TickTests(unittest.TestCase):
         h.set_effects(COMBOS[M])
         h.tick_once()
 
-        # User edits effects while staying in M: RAM snapshot updates with zero SD writes.
+        # User edits effects while staying in M: only the changed record is written.
         h.writes.clear()
         h.set_effects(COMBOS[P])
         h.tick_once()
-        self.assertEqual(h.writes, [])
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML1])
+        self.assertEqual(h.records[mlm.TAG_WML1][0], combo_word(COMBOS[P]))
         self.assertEqual(h.slot(M), combo_word(COMBOS[P]))
 
-        # Entering AUTO persists M's latest snapshot and marks LAST_MODE=AUTO.
+        # Entering AUTO retains M's latest snapshot without another write.
         h.mode = AUTO
         h.tick_once()
         self.assertEqual(h.read(MODE_STATE + mlm.LAST_MODE), AUTO)
         self.assertEqual(h.slot(M), combo_word(COMBOS[P]))
         self.assertEqual(h.slot(AUTO), 0)
-        self.assertEqual({tag for tag, _ in h.writes}, {mlm.TAG_WML0, mlm.TAG_WML1, mlm.TAG_WML2})
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML1])
 
         # Changes made during AUTO do not touch M's snapshot.
         h.writes.clear()
         h.set_effects(COMBOS[A])
         h.tick_once()
         self.assertEqual(h.writes, [])
+        self.assertEqual(h.records[mlm.TAG_WML1][0], combo_word(COMBOS[P]))
         self.assertEqual(h.slot(M), combo_word(COMBOS[P]))
 
         # Returning directly from AUTO to M restores M's saved look and refreshes live-view preview.
@@ -542,6 +607,7 @@ class UiConfigHarness:
         return unpack_config(blob) if blob else {}
 
     def _cfg_read(self, uc, ret):
+        assert uc.reg_read(UC_ARM_REG_SP) % 8 == 0
         tag = uc.reg_read(UC_ARM_REG_R0)
         ptr = uc.reg_read(UC_ARM_REG_R1)
         self.reads.append(tag)
@@ -553,6 +619,7 @@ class UiConfigHarness:
             ret(uc, 0)
 
     def _cfg_write(self, uc, ret):
+        assert uc.reg_read(UC_ARM_REG_SP) % 8 == 0
         tag = uc.reg_read(UC_ARM_REG_R0)
         ptr = uc.reg_read(UC_ARM_REG_R1)
         words = struct.unpack('<4I', bytes(uc.mem_read(ptr, 16)))
@@ -592,7 +659,7 @@ class ConfigRoundTripTests(unittest.TestCase):
         h.write_state(mlm.LAST_MODE, 0x12345678)
         h.write_state(mlm.FD_OFFSET, 0xDEADBEEF)
         self.assertEqual(h.call(h.save_addr), 1)
-        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML0, mlm.TAG_WML1, mlm.TAG_WML2])
+        self.assertEqual([tag for tag, _ in h.writes], [mlm.TAG_WML1, mlm.TAG_WML2, mlm.TAG_WML0])
         records = unpack_config(files[CFG_CAMERA_PATH])
         self.assertEqual(
             records,
@@ -665,7 +732,7 @@ class StockBuildTests(unittest.TestCase):
         self.assertEqual(standalone['features']['mode_look_memory']['state_offset'], control['state_offset'])
         path = standalone['features']['menu_framework']['menu_paths']['modelook']
         self.assertEqual((path[0]['page'], path[-1]['opens']), (955, ui.PAGE_INDEX))
-        tick = int(standalone['features']['mode_look_memory']['tick'], 16)
+        tick = int(standalone['features']['mode_look_memory']['hook'], 16)
         self.assertIn(hex(tick & ~1), standalone['features']['imu_hook']['every_tick'])
         _, full = self.build(['full'], menu_tab=True)
         framework = full['features']['menu_framework']
@@ -746,7 +813,14 @@ class StockBuildTests(unittest.TestCase):
         def expect(c):
             return (c['plut'], c['strength'], c['np3'], *c['grain'], *c['soft'])
 
+        from z30_extensions.features.photo import photo_lut as pl
+
+        for ptr in (pl.VG_UI_PHASE, pl.VG_VIEW_KIND, pl.MS_CLOCK, pl.AF_WORKING, mlm.CAP):
+            fx.map(ptr, 16)
+        u.mem_write(pl.MS_CLOCK, struct.pack('<I', 3000))
+        u.mem_write(pl.VG_UI_PHASE, bytes([1]))
         props[0x1901] = M
+        fx.call(int(features['menu_framework']['functions']['modelook_save'], 16) & ~1)
         set_combo(COMBOS[M])
         fx.call(tick)
         self.assertEqual(fx.word(state_off + mlm.SLOTS + 4 * M), combo_word(COMBOS[M]))
@@ -762,6 +836,58 @@ class StockBuildTests(unittest.TestCase):
         self.assertEqual(preview, [('np3', 0, 0), ('lut', COMBOS[M]['plut'], 0)])
         records = unpack_config(fx.files[CFG_CAMERA_PATH])
         self.assertTrue({mlm.TAG_WML0, mlm.TAG_WML1, mlm.TAG_WML2} <= set(records))
+
+        # No worker tick between the menu save and power-off or a switch to AUTO.
+        from z30_extensions.features.photo import color_mode, film_grain_ui, soft_focus_ui
+
+        fn = features['menu_framework']['functions']
+        write = int(fn['cfg_write'], 16) & ~1
+        ptr = 0xD0300000
+        fx.map(ptr, 16)
+        for tag, values in (
+            (color_mode.TAG, (2, 2, 5, 3)),
+            (film_grain_ui.MAGIC, (0x104, 2, 0, 0)),
+            (soft_focus_ui.MAGIC, (1, 2, 0, 0)),
+        ):
+            u.mem_write(ptr, struct.pack('<4I', *values))
+            self.assertEqual(fx.call(write, (tag, ptr)), 1)
+        expected = pack_word(1, 0, 3, 5, (2, 4, 1), (2, 1))
+        self.assertEqual(unpack_config(fx.files[CFG_CAMERA_PATH])[mlm.TAG_WML1][0], expected)
+        self.assertEqual(fx.word(state_off + mlm.SLOTS + 4 * M), expected)
+        props[0x1901] = AUTO
+        u.mem_write(ptr, bytes(16))
+        self.assertEqual(fx.call(write, (color_mode.TAG, ptr)), 1)
+        fx.call(tick)
+        self.assertEqual(unpack_config(fx.files[CFG_CAMERA_PATH])[mlm.TAG_WML1][0], expected)
+
+        # A rejected toggle restores the previous value and reports the actual save error.
+        from z30_extensions.features.menu.layout import RESULT
+        from z30_extensions.features.photo.parallel import TASK_BUILD, TASK_START
+
+        error = int(fn['show_error'], 16) & ~1
+        u.hook_add(UC_HOOK_CODE, lambda *_: fx.ret(0), begin=error, end=error)
+        cfg_lock = features['menu_framework']['cfg_lock_offset']
+        fx.set(cfg_lock, 1)
+        self.assertEqual(fx.call(int(fn['modelook_pick'], 16) & ~1, (0, 0)), 0)
+        self.assertEqual((fx.word(state_off), fx.word(RESULT), fx.word(state_off + mlm.LOCK)), (1, 8, 0))
+        fx.set(cfg_lock, 0)
+
+        # The IMU path only builds and starts the worker once, never performing the tick itself.
+        calls = []
+
+        def task(uc, addr, *_):
+            calls.append(addr)
+            if addr == TASK_BUILD:
+                uc.mem_write(uc.reg_read(UC_ARM_REG_R0), struct.pack('<I', 42))
+                calls.append(uc.reg_read(UC_ARM_REG_R1))
+            fx.ret(0)
+
+        for addr in (TASK_BUILD, TASK_START):
+            u.hook_add(UC_HOOK_CODE, task, begin=addr, end=addr)
+        for _ in range(2):
+            fx.call(int(features['mode_look_memory']['hook'], 16) & ~1)
+        self.assertEqual((len(calls), calls[0], calls[1] & 1, calls[2]), (3, TASK_BUILD, 1, TASK_START))
+        self.assertEqual(fx.word(state_off + mlm.STARTED), 2)
 
 
 if __name__ == '__main__':

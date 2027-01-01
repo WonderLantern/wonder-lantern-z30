@@ -70,6 +70,7 @@ struct queue {
     u32 spi_open, spi_type, spi_reg, spi_count, spi_start, spi_last, spi_size, spi_tv;
     u32 sensor_seen[SENSOR_SEEN][3], sensor_next;
     u32 dark_at;                         // last live-view frame that starlight view exposed longer
+    u32 selecting;
     struct job jobs[MAX_JOBS];
     u32 ticks[MAX_JOBS];
     // Sparse reconstruction for the mode-0 metadata and finalizer calls.
@@ -234,14 +235,18 @@ static int pool_ready(void) {
            WORD(POOL+0x10)==80 && WORD(POOL+0x2f24)==0x13c;
 }
 static int release_blocks(struct queue *q) {
+    int complete=1;
     for (u32 i=SLOTS;i;i--) {
         struct block *b=&q->blocks[i-1];
         if (!b->lease) continue;
-        if (!pool_ready() || !owns_block(b)) return 0;
-        if (FW(0x100cc588,u32,u32,u32)(b->lease,JPEG_POOL)!=1) return 0;
+        if (!pool_ready() || !owns_block(b) ||
+            FW(0x100cc588,u32,u32,u32)(b->lease,JPEG_POOL)!=1) {
+            complete=0;  // Quarantine this lease, but still return independent blocks.
+            continue;
+        }
         b->lease=0; b->node=0; b->address=0; b->capacity=0;
     }
-    return 1;
+    return complete;
 }
 static int headroom(u32 slots) {
     // Same contiguous-space question used by the stock 0x10146c54 gate.
@@ -1330,7 +1335,8 @@ u32 pc_install(struct queue *q,volatile u32 *media,u32 callback) {
 }
 
 // Menu selection is volatile. Observation never installs a capture task.
-u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
+static u32 select_mode(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
+    if (LOAD(q->installed)==1) return BUSY;
     if (!mode) {
         STORE(q->monitor,0);
         pc_trace(q,0);
@@ -1361,6 +1367,12 @@ u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
     STORE(q->automatic,mode==4 ? TRAP_QUEUE:1u);
     q->limit=mode>=3 ? 3:5;
     return pc_enable(q,1);
+}
+u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
+    if (!take(&q->selecting)) return BUSY;
+    u32 result=select_mode(q,mode,media,callback);
+    STORE(q->selecting,0);
+    return result;
 }
 // What still has to finish after a press, also once the row is off. 1 the burst or its files,
 // 2 the user's own mechanical shot, 4 release settings not given back yet.

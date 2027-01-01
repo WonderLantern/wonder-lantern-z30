@@ -8,7 +8,7 @@ Reads the live Tone mode option lock-free via plan.tonemode_get (zero SD I/O):
   UI choice 1 = HLG   -> MIPU bundle selector 2 (0x11801170, BT.2020)
   UI choice 2 = N-Log -> MIPU bundle selector 1 (0x11801130, BT.2020)
 
-Only acts when movie mode RAM (0xC2501718) == 2. When transitioning back to SDR
+Only enables a non-SDR bundle in movie mode. When leaving movie mode or returning to SDR
 from HLG or N-Log, forces one clean rebuild ([r4+0x14]=1, [r4+0x15]=0) so the
 stock SDR tables are restored immediately without leaving stale log tables.
 """
@@ -17,6 +17,9 @@ import struct
 from ...assembly import assemble, invoke
 
 MOVIE_MODE_RAM = 0xC2501718
+# Property 0x181e can still be 2 in photo mode. Check the shooting-mode byte
+# used by the stock button dispatcher as well (also used by fn_zebra).
+SHOOT_MOVIE = 0xC2016A68 + 0x44
 JOB_PREP_SITE = 0x10139A40
 JOB_PREP_RESUME = 0x10139A48
 JOB_PREP_STOCK = bytes.fromhex('046a054603682360')
@@ -25,6 +28,7 @@ MIPU_TBL_RESUME = 0x101C0474
 MIPU_TBL_STOCK = bytes.fromhex('0446806a04f1a403')
 JUMP_PREFIX = bytes.fromhex('dff800f0')
 HOOK_SIZE = 128
+LAST_SEL = 12  # volatile word in the 16-byte menu RAM block, outside WTM1
 
 
 def add(plan):
@@ -36,20 +40,22 @@ def add(plan):
     if im.read(MIPU_TBL_SITE, len(MIPU_TBL_STOCK)) != MIPU_TBL_STOCK:
         raise ValueError(f'Unexpected stock MIPU table entry at {MIPU_TBL_SITE:#x}')
 
-    last_sel = plan.alloc(bytes(4))
     hook1 = plan.alloc(bytes(HOOK_SIZE))
     hook2 = plan.alloc(bytes(HOOK_SIZE))
 
-    # Hook 1 (JOB_PREP_SITE 0x100A8936): set [job[0]+0x7b]=1 when movie && choice in {1, 2}.
+    # Hook 1 (JOB_PREP_SITE 0x10139A40): set [job[0]+0x7b]=1 when movie && choice in {1, 2}.
     src1 = (
         'ldr r4,[r0,#0x20];mov r5,r0;ldr r3,[r0];str r3,[r4];'
         'cbz r3,jp_done;'
         'push {r0-r3,r12,lr};'
-        f'ldr r1,={MOVIE_MODE_RAM};ldr r2,[r1];cmp r2,#2;bne jp_pop;'
+        f'ldr r1,={MOVIE_MODE_RAM};ldr r2,[r1];cmp r2,#2;bne jp_sdr;'
+        f'ldr r1,={SHOOT_MOVIE};ldrb r2,[r1];cbz r2,jp_sdr;'
         f'{invoke(plan.tonemode_get)}'
-        'cmp r0,#0;beq jp_pop;'
-        'ldr r1,[r0];cmp r1,#0;beq jp_pop;cmp r1,#2;bhi jp_pop;'
-        'ldr r3,[sp,#12];movs r2,#1;strb.w r2,[r3,#0x7b];'
+        'cbz r0,jp_sdr;ldr r1,[r0];subs r1,#1;cmp r1,#1;bhi jp_sdr;'
+        'ldr r3,[sp,#12];movs r2,#1;b jp_write;'
+        # Reused jobs can still carry our movie flag. Preserve other stock values.
+        'jp_sdr:ldr r3,[sp,#12];ldrb.w r2,[r3,#0x7b];cmp r2,#1;bne jp_pop;movs r2,#0;'
+        'jp_write:strb.w r2,[r3,#0x7b];'
         f'jp_pop:pop {{r0-r3,r12,lr}};jp_done:ldr.w pc,={JOB_PREP_RESUME | 1};'
     )
 
@@ -60,14 +66,14 @@ def add(plan):
         'mov r4,r0;ldr r0,[r0,#0x28];'
         'cbz r0,mt_done;'
         'push {r0-r2,r12,lr};'
-        f'ldr r1,={MOVIE_MODE_RAM};ldr r2,[r1];cmp r2,#2;bne mt_pop;'
-        f'{invoke(plan.tonemode_get)}'
-        'movs r2,#0;cbz r0,mt_have;'
+        f'{invoke(plan.tonemode_get)}cbz r0,mt_pop;'
+        f'ldr r1,={MOVIE_MODE_RAM};ldr r1,[r1];movs r2,#0;cmp r1,#2;bne mt_sel;'
+        f'ldr r1,={SHOOT_MOVIE};ldrb r1,[r1];cbz r1,mt_sel;'
         'ldr r2,[r0];cmp r2,#2;it hi;movhi r2,#0;'
-        'mt_have:cbz r2,mt_sel;eor r2,r2,#3;'
-        f'mt_sel:ldr r1,={last_sel};ldr r0,[r1];'
-        'cmp r2,#0;bne mt_apply;cmp r0,#0;beq mt_pop;'
-        'mt_apply:str r2,[r1];ldr r0,[sp,#0];strb r2,[r0,#8];'
+        'cbz r2,mt_sel;eor r2,r2,#3;'
+        f'mt_sel:ldr r1,[r0,#{LAST_SEL}];cmp r2,#0;bne mt_apply;cbz r1,mt_pop;'
+        'mt_apply:ldr r1,[sp,#0];strb r2,[r1,#8];'
+        f'str r2,[r0,#{LAST_SEL}];'
         'movs r2,#1;strh r2,[r4,#0x14];'
         f'mt_pop:pop {{r0-r2,r12,lr}};mt_done:add.w r3,r4,#0xa4;ldr.w pc,={MIPU_TBL_RESUME | 1};'
     )
@@ -89,7 +95,7 @@ def add(plan):
     plan.features['tone_mode'] = dict(
         job_prep=hex(hook1 | 1),
         mipu_tbl=hex(hook2 | 1),
-        last_sel=hex(last_sel),
+        last_sel_offset=LAST_SEL,
         tonemode_get=hex(plan.tonemode_get | 1),
         movie_mode_ram=hex(MOVIE_MODE_RAM),
         selector_map={'0': '0 (SDR)', '1': '2 (HLG)', '2': '1 (N-Log)'},

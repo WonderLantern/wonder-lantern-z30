@@ -25,13 +25,14 @@ PAGE_INDEX = 995   # 994 pre-capture
 LABELS = ('OFF', 'ON')
 MODES = (0, 2)     # lp_select values of the rows; 1 is the memory layout test, not in the menu
 MAGIC = 0x31504C57  # WLP1
-APPLIED = 12
+APPLIED = 12  # row + 1, high bit set on permanent failure (suppress per-frame retries)
+APPLYING = 16  # serialize the controller call and publication across UI and draw tasks
 FAULT = 3
 # lp_status(): 0..3, then enum result of live_photo.c from R_SAVED on. None: the row shows the choice.
 STATUS = (None, None, None, 'Restart camera', None, None, 'No frames', 'Not ready', 'No memory',
           'Cannot switch', 'Encoder error', 'Too short', 'No JPEG', 'Clip error', 'Write error')
 PAGE = ListPage('live', PAGE_INDEX, 'Live Photo', [Pick('Live Photo', LABELS)], direct=True,
-                slots=own_slots('live'), save=Save(MAGIC, 'WL-LIVE.CFG'))
+                slots=own_slots('live'), state_bytes=20, save=Save(MAGIC, 'WL-LIVE.CFG'))
 EXTRA = dict(live_apply=192, live_off=96, live_tick=96)
 
 
@@ -63,11 +64,14 @@ def prepare(plan, f, resources, allocation_size):
         movs r4,#0;movs r5,#0;str r5,[r6];b go;
         off:ldr r1,[r0,#{APPLIED}];cmp r1,#1;bne done;
         {c('r0',peer['state'])}{n(peer['functions']['pc_busy'])}cmp r0,#0;bne done;go:''' if peer else ''
-    codes['live_apply'] = f'''push {{r4-r6,lr}};{call('live_get')}cmp r0,#0;beq done;
-        mov r6,r0;ldr r5,[r6];mov r4,r5;cmp r4,#{len(LABELS) - 1};it hi;movhi r4,#0;
+    codes['live_apply'] = f'''push {{r4-r6,lr}};{call('live_get')}cmp r0,#0;beq exit;
+        mov r6,r0;adds r0,#{APPLYING};movs r1,#0;movs r2,#1;{call('cas')}cmp r0,#1;bne exit;
+        ldr r5,[r6];mov r4,r5;cmp r4,#{len(LABELS) - 1};it hi;movhi r4,#0;
         {wait}{c('r1',modes)}ldrb r1,[r1,r4];{c('r0',live)}{n(api['lp_select'])}
-        adds r5,#1;str r5,[r6,#{APPLIED}];
-        done:pop {{r4-r6,pc}};'''
+        cmp r0,#2;beq done;adds r5,#1;cmp r0,#1;it ne;orrne r5,r5,#0x80000000;
+        str r5,[r6,#{APPLIED}];
+        done:dmb ish;movs r0,#0;str r0,[r6,#{APPLYING}];
+        exit:pop {{r4-r6,pc}};'''
     # Pre-capture is being turned on: this row off, applied and saved. Returns 1, or 0 when the save failed.
     codes['live_off'] = f'''push {{r4,lr}};{call('live_get')}cbz r0,fine;ldr r1,[r0];cbz r1,fine;
         movs r1,#0;str r1,[r0];str r1,[r0,#{APPLIED}];dmb ish;{call('live_apply')}{call('live_save')}pop {{r4,pc}};
@@ -76,7 +80,7 @@ def prepare(plan, f, resources, allocation_size):
     codes['live_tick'] = f'''push {{r4,lr}};
         {c('r0',UI_SERVICE_PHASE)}ldrb r0,[r0];subs r0,#1;cmp r0,#1;bhi done;
         {call('live_get')}cmp r0,#0;beq done;
-        ldr r1,[r0];adds r1,#1;ldr r2,[r0,#{APPLIED}];cmp r1,r2;beq done;
+        ldr r1,[r0];adds r1,#1;ldr r2,[r0,#{APPLIED}];bic r2,r2,#0x80000000;cmp r1,r2;beq done;
         {call('live_apply')}
         done:pop {{r4,pc}};'''
     return page

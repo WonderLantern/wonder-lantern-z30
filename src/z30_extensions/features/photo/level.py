@@ -59,6 +59,54 @@ ANGLES, ANGLES_BEFORE = 0xC1828BB4, 0xC1828BDC
 DRAW_POLL_SITE, DRAW_POLL_EXPECTED = 0x10453CD8, bytes.fromhex('6426')   # movs r6, #100
 DRAW_POLL_MS = 10
 LAST_DRAW, LAST_POST = 16, 20                # state words (menu block RAM): ms of the last Type A draw / post
+ANGLE_EVENT = 0x102F8060
+ANGLE_STOCK = bytes.fromhex('bde8104018f0d0bd')
+ANGLE_WINDOW_MS = 180
+HIST_SAMPLE = 0x103724C2
+HIST_STOCK = bytes.fromhex('012020747c48f3f0afff')
+HIST_INTERVAL_MS = 160
+LAST_HIST, HIST_PAGE = 24, 28  # relative to cdisp_level_get() = Custom DISP + 16
+
+
+def _angle_event(plan, get):
+    # Event 8 tail-calls the same UI update that just painted Type A on
+    # event 5. Keep stock updates when our periodic refresh isn't active.
+    entry = plan.alloc(bytes(112))
+    plan.put(entry, assemble(f'''
+        {n(get)}cbz r0,stock;ldr r1,[r0];tst r1,#1;beq stock;
+        {c('r2', MS_CLOCK)}ldr r2,[r2];
+        ldr r1,[r0,#{LAST_DRAW}];cbz r1,stock;subs r1,r2,r1;cmp r1,#{ANGLE_WINDOW_MS};bhs stock;
+        ldr r1,[r0,#{LAST_POST}];cbz r1,stock;subs r1,r2,r1;cmp r1,#{ANGLE_WINDOW_MS};bhs stock;
+        pop {{r4,pc}};
+        stock:pop.w {{r4,lr}};ldr.w pc,=0x10310c09;
+    ''', entry, 112))
+    plan.edit(ANGLE_EVENT, jump(ANGLE_EVENT, entry), 'Type A: skip duplicate angle updates', ANGLE_STOCK)
+
+
+def _histogram(plan, get):
+    from ..liveview.custom_disp_ui import SNAPSHOT, DISP_OFFSET
+    # The stock eligibility checks have run. Reuse only an already-visible
+    # histogram with valid scale, on the same Type A photo page. A failed
+    # acquisition leaves the next call free to retry.
+    if plan.image.words(0x103726B8, 1) != (0xC2018EF0,):
+        raise ValueError('Unexpected histogram acquisition buffer')
+    entry = plan.alloc(bytes(192))
+    plan.put(entry, assemble(f'''
+        push {{r5-r7,lr}};movs r5,#0;
+        {n(get)}cmp r0,#0;beq read;ldr r1,[r0];cmp r1,#5;bne read;
+        {c('r2', SNAPSHOT)}ldrb r1,[r2,#0x44];cmp r1,#0;bne read;
+        ldrb.w r7,[r2,#{DISP_OFFSET}];cmp r7,#3;bhi read;
+        mov r5,r0;{c('r2', MS_CLOCK)}ldr r6,[r2];
+        ldr r1,[r5,#{LAST_HIST}];cbz r1,read;subs r1,r6,r1;cmp r1,#{HIST_INTERVAL_MS};bhs read;
+        ldr r1,[r5,#{HIST_PAGE}];cmp r1,r7;bne read;
+        ldrb r1,[r4,#0x10];cmp r1,#1;bne read;ldr r1,[r4,#0x34];cbz r1,read;
+        pop {{r5-r7,lr}};ldr.w pc,=0x1037250f;
+        read:movs r0,#1;strb r0,[r4,#0x10];{c('r0', 0xC2018EF0)}{n(0x1046642A)}
+        cbz r5,done;cmp r0,#0;it eq;moveq r6,#0;str r7,[r5,#{HIST_PAGE}];str r6,[r5,#{LAST_HIST}];
+        done:pop {{r5-r7,lr}};ldr.w pc,=0x103724cd;
+    ''', entry, 192))
+    plan.edit(HIST_SAMPLE, jump(HIST_SAMPLE, entry, len(HIST_STOCK)),
+              'Type A: reuse recent stock histogram data on the same photo page', HIST_STOCK)
 
 
 def add(plan):
@@ -68,6 +116,9 @@ def add(plan):
     if not getattr(plan, 'focus_lock_entries', None):
         raise ValueError('level-type-a draws through focus-lock: add focus-lock')
     restore = getattr(plan, 'level_restore')
+    _angle_event(plan, get)
+    if getattr(plan, 'cdisp_get', None):
+        _histogram(plan, get)
     if getattr(plan, 'card', False):
         # Card builds have no IMU-task tick: the card loader's on-load call runs in the IMU task
         # once the card is mounted, so level_choice() ensures the menu block and restores LVL1.

@@ -7,7 +7,7 @@ Both detectors share one private 4-byte hook cell, one 226 KB QNN arena, one eye
 and one low-priority WLFFUSE RTOS task. Zero 4-16 MiB USB pool and zero 2 MiB shots buffer.
 Controlled independently by:
   - Extensions > Photo > AI face & eye (OFF / ON, default ON, Z30/WL.CFG tag WLF2)
-  - Photo Shooting Menu / Extensions > Focus & display > AI bird AF (OFF / Animal+Bird / Bird only, WLB1)
+  - Photo Shooting Menu / Extensions > Focus & display > AI bird AF (OFF / Animal+Bird / Bird only, WLB2)
 """
 
 import glob
@@ -69,13 +69,47 @@ def _find_tool_dirs():
     return dirs
 
 
-def build_blob(*flags):
-    """Compile research/detect/modules/face_v2_builtin/build.sh into PIC flat bytes."""
+def _build_env():
     env = os.environ.copy()
     extra = _find_tool_dirs()
     if extra:
         env['PATH'] = os.pathsep.join(extra + [env.get('PATH', '')])
-    sh_exe = shutil.which('sh', path=env.get('PATH')) or 'sh'
+    for tool in ('sh', 'arm-none-eabi-readelf', 'arm-none-eabi-objcopy'):
+        if not shutil.which(tool, path=env.get('PATH')):
+            raise FileNotFoundError(f'{tool} not found. Install a POSIX shell and Arm GNU Toolchain.')
+    return env
+
+
+def _compact_models(flow):
+    root = BIRD_RUNS.parent / 'runs_v2/local01/full'
+    main = BIRD_RUNS.parent / 'runs_v2/kd01/guard/bird.qnn' if flow else root / 'b7m_320/bird.qnn'
+    return main, root / 'be24/bird_eye.qnn'
+
+
+def check_presets(presets):
+    """These optional models and the build tools are not distributed with the normal kit."""
+    selected = [presets] if isinstance(presets, str) else presets
+    variant = os.environ.get('WL_BIRD_320')
+    bird = _compact_models(variant == 'flow') if variant in ('1', 'targeted', 'flow') else DEFAULT_BIRD_MODELS
+    for name, models in (('face-v2', DEFAULT_MODELS), ('bird-v1', bird)):
+        if name not in selected:
+            continue
+        missing = [str(p.relative_to(ROOT)) for p in models if not p.is_file()]
+        if missing:
+            raise ValueError(
+                f'{name} requires separately exported models ({", ".join(missing)}), '
+                'a POSIX shell and Arm GNU Toolchain. Omit this preset for a standard build.'
+            )
+        try:
+            _build_env()
+        except FileNotFoundError as error:
+            raise ValueError(f'{name}: {error}') from error
+
+
+def build_blob(*flags):
+    """Compile research/detect/modules/face_v2_builtin/build.sh into PIC flat bytes."""
+    env = _build_env()
+    sh_exe = shutil.which('sh', path=env.get('PATH'))
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'face_v2_builtin.bin'
         subprocess.run(
@@ -230,10 +264,7 @@ def add(
     if compact:
         if blob is not None or bird_models != DEFAULT_BIRD_MODELS:
             raise ValueError('WL_BIRD_320 requires the matching local01 model pair and module')
-        root = BIRD_RUNS.parent / 'runs_v2/local01/full'
-        main = root / 'b7m_320/bird.qnn'
         if flow:
-            main = BIRD_RUNS.parent / 'runs_v2/kd01/guard/bird.qnn'
             flags.extend(
                 '-DBIRD_BODY -DBIRD_PROTECT_LARGE -DQNN_UNROLL -DBIRD_ONE -DBIRD_P2 '
                 '-DBIRD_RANK -DQNN_FIRST_PAIR -DBIRD_KD -DBIRD_KD_GUARD -DBIRD_FIELD '
@@ -245,7 +276,7 @@ def add(
                     headers.append('--hybrid')
                 subprocess.run(headers, cwd=BIRD_RUNS.parent, check=True)
                 blob = build_blob(*flags, '-I' + Path(tmp).as_posix())
-        bird_bytes = _read_blobs((main, root / 'be24/bird_eye.qnn'), 2, 'bird-320')
+        bird_bytes = _read_blobs(_compact_models(flow), 2, 'bird-320')
     else:
         bird_bytes = _read_blobs(bird_models, 2, 'bird-v1') if bird else None
     code = blob if blob is not None else build_blob(*flags)

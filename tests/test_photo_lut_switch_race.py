@@ -141,12 +141,14 @@ class SwitchRaceTest(unittest.TestCase):
         self.assertEqual(self._gen(uc), (1, 1))
         # The writer is between its first SEQ bump and the last: half of B in mipu_buf.
         self._publish(uc, B[:300] + A[300:], finish=False)
+        _put(uc, STATE + pl.ST_STRENGTH, 2)
         writes['rgb65'].clear()
         self._cmat_only(uc)
         self._run_mipu(uc, self.lv)
         self.assertEqual(set(self._red32(writes).values()), {A_R32})
         self.assertEqual(self._gen(uc), (1, 2))        # nothing confirmed
         # The writer finishes: the next frame takes B whole.
+        _put(uc, STATE + pl.ST_STRENGTH, 0)
         uc.mem_write(MIPU_BUF, B)
         _put(uc, SEQ, _u32(uc, SEQ) + 1)
         writes['rgb65'].clear()

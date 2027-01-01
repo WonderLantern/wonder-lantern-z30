@@ -29,7 +29,7 @@ def save(f, last_lut):
         {call('np3_get')}movs r5,r0;beq fail;
         ldr r6,[r4];ldr r7,[r5];ldr r8,[r4,#{last_lut}];ldr r9,[r5,#{LAST_CLOUD}];
         cmp r10,#{CLOUD};beq stage_cloud;
-        ldr r0,[r4,#{lut_pending}];cmp r0,#0;it ne;subne r6,r0,#1;b staged;
+        ldrb r0,[r4,#{lut_pending}];cmp r0,#0;it ne;subne r6,r0,#1;b staged;
         stage_cloud:ldr r0,[r5,#{cloud_pending}];cmp r0,#0;it ne;subne r7,r0,#1;
         staged:cmp r6,#16;bhi fail;cmp r7,#16;bhi fail;
         cmp r6,#0;beq no_lut;mov r8,r6;
@@ -42,13 +42,15 @@ def save(f, last_lut):
         movs r0,#0;cmp r7,#0;beq strength;
         ldr r0,[r5,#{PC}];cmp r0,#0;bne strength;
         {c('r0', PICTURE_CONTROL_KEY)}{n(PROP_GET)}cmp r0,#255;bhi fail;adds r0,#1;
-        strength:ldr r1,[r4,#64];cmp r1,#3;bhi fail;orr r1,r1,r0,lsl #8;
+        strength:ldrb r1,[r4,#{lut_pending + 1}];cmp r1,#0;ite eq;ldreq r1,[r4,#64];subne r1,r1,#1;
+        cmp r1,#3;bhi fail;orr r1,r1,r0,lsl #8;
         ldr r2,[r5,#{ACTIVE}];cmp r2,r10;it eq;ldreq r2,[r5,#{PREVIOUS}];
         ldr r3,[r5,#{RECOVERING}];cmp r3,#0;it ne;movne r2,#0;
         orr r1,r1,r2,lsl #24;str r1,[sp,#12];
         {c('r0', TAG)}mov r1,sp;{call('cfg_write')}cmp r0,#1;bne fail;
         str r8,[r4,#{last_lut}];str r9,[r5,#{LAST_CLOUD}];
         ldr r0,[sp,#12];lsrs r1,r0,#24;str r1,[r5,#{PREVIOUS}];
+        uxtb r1,r0;str r1,[r4,#64];
         str r10,[r5,#{ACTIVE}];
         cmp r7,#0;beq publish;ubfx r0,r0,#8,#16;str r0,[r5,#{PC}];
         movs r0,#0;str r0,[r4,#24];

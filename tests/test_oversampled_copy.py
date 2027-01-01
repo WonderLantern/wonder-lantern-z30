@@ -56,7 +56,7 @@ class OversampledCopy(unittest.TestCase):
     def dma(self, h):
         h.transfers.append((h.reg(0), h.reg(1), h.reg(2)))
         h.put(CLOCK, h.word(CLOCK) + 4)
-        return h.dma_result
+        return h.dma_result == len(h.transfers)
 
     def trace(self, h):
         return self.route.decode(bytes(h.u.mem_read(h.state, self.route.STATE_BYTES)))
@@ -192,7 +192,7 @@ class OversampledCopy(unittest.TestCase):
 
     def test_no_usable_copy_still_gives_the_encoder_its_size(self):
         from replay_video_handoff import CTX, DST
-        for case in ('none', 'format', 'size', 'dma'):
+        for case in ('none', 'format', 'size'):
             h = self.machine(True)
             self.frame(h)
             if case == 'none':
@@ -201,13 +201,51 @@ class OversampledCopy(unittest.TestCase):
                 h.u.mem_write(HALF + 0x18, bytes([1, 2]))
             elif case == 'size':
                 h.u.mem_write(HALF + 0x22, struct.pack('<H', 1280))
-            else:
-                h.dma_result = 1
             luma, chroma = h.get(DST + 0x2c, '2I')
             _, frame = self.submit(h)
             self.assertEqual(frame[:10], (2, 0, 3984, 3984, 3984, 2176, 1920, 1080, 1088, 0), case)
             self.assertEqual(frame[11:], (luma, chroma))
             self.assertEqual(self.trace(h)['fallback'], 1)
+
+    def test_partial_dma_completes_only_the_failed_plane(self):
+        for plane in (1, 2):
+            h = self.machine(True)
+            self.frame(h)
+            h.dma_result = plane
+            copies = []
+            h.cache_ops.clear()
+            h.stub(self.route.MEMCPY, lambda: copies.append(tuple(h.reg(i) for i in range(3))) or 0)
+            _, frame = self.submit(h)
+            self.assertEqual(len(h.transfers), 2)
+            dst, src, size = h.transfers[plane - 1]
+            self.assertEqual(copies, [(dst, src, size)])
+            self.assertEqual(h.cache_ops, [(self.route.CLEAN_INV, src, size), (self.route.CLEAN, dst, size)])
+            self.assertEqual((frame[2], frame[6], frame[7]), (1920, 1920, 1080))
+            self.assertEqual(self.trace(h)['dma_errors'], 1)
+            self.assertEqual(self.trace(h)['fallback'], 0)
+
+    def test_external_display_keeps_the_whole_4k_path(self):
+        from replay_video_handoff import BACK, CTX, DST
+
+        h = self.machine(True)
+        self.frame(h)
+        h.put(BACK + 0xac, 5)
+        h.u.mem_write(BACK + 0x4d6, bytes([4]))
+        h.put(CTX + 0x30, 1)
+        h.setup()
+        pointer, frame = self.submit(h)
+        self.assertEqual((pointer, frame[6:8], h.transfers), (DST + 0x18, (3840, 2160), []))
+        h.call(0x1009F884, DST + 0x18, 1, stop=0x1009F8B2)
+        self.assertEqual(h.reg(8), DST + 0x18)
+        h.call(self.route.ENCODE, stop=self.route.ENCODE + 8)
+        self.assertEqual((h.u.reg_read(arm.UC_ARM_REG_LR), h.reg(3)), (3840, 2160))
+        info, params = 0xC3700000, 0xC3701000
+        h.put(params, 3840, 2160)
+        h.call(self.route.MUX, info, params, 3840, stop=self.route.MUX + 10)
+        self.assertEqual(h.get(info + 0x430, '2I'), (3840, 2160))
+        h.put(BACK + 0xac, 1)
+        h.setup()
+        self.assertEqual(self.submit(h)[1][6:8], (1920, 1080))
 
     def test_every_hook_runs_all_it_displaced(self):
         """Each site, where the patch must not matter: the same registers and memory as stock, at the next instruction."""

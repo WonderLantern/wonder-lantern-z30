@@ -59,10 +59,22 @@ PRESET_LABELS = {
 }
 
 
+def available_presets():
+    from .features.photo.face_v2 import check_presets
+    for name in PRESETS:
+        try:
+            check_presets(name)
+        except ValueError:
+            continue
+        yield name
+
+
 def choose_presets():
     """Read a runtime selection without changing firmware on the camera."""
     print('Select presets (combine numbers or names, separated by spaces or commas):')
-    for index, name in enumerate(PRESETS, 1):
+    from .features.photo.face_v2 import check_presets
+    choices = list(available_presets())
+    for index, name in enumerate(choices, 1):
         print(f'  {index}. {name} — {PRESET_LABELS[name]}')
     while True:
         try:
@@ -70,9 +82,10 @@ def choose_presets():
         except (EOFError, KeyboardInterrupt):
             raise ValueError('Preset selection cancelled') from None
         tokens = answer.replace(',', ' ').split() if answer else ['full']
-        selected = [PRESETS[int(t) - 1] if t.isdigit() and 1 <= int(t) <= len(PRESETS)
+        selected = [choices[int(t) - 1] if t.isdigit() and 1 <= int(t) <= len(choices)
                     else t for t in tokens]
         try:
+            check_presets(selected)
             return resolve_presets(selected)[0]
         except ValueError as error:
             print(error)
@@ -102,7 +115,7 @@ def build_to_files(source_path, selected, output_path, extracted_eg=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('feature', nargs='*', metavar='PRESET',
-                        help='Combine presets with spaces: ' + ', '.join(PRESETS) +
+                        help='Combine presets with spaces: ' + ', '.join(available_presets()) +
                              '; full enables twenty-three features including wifi-5ghz (all valid profiles US/-1), date-stamp, film-grain, portrait-ui, nef-menu, gyro-evr, 3d-tracking, af-frame-colour, af-tracker, focus-lock, level-type-a, iso-double-click and focal-length; '
                              'nef-uncompressed and nef-compressed are optional, and replace the nef-menu inside full; '
                              'aspect-profiles includes a translucent live-view mask; '

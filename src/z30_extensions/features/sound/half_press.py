@@ -86,6 +86,26 @@ def install(plan, f):
     plan.imu_extras = [*getattr(plan, 'imu_extras', ()), f['half_tick']]
 
 
+def key_observer(f, sound_code=''):
+    """Share the displaced SW0 prologue even when the sound feature is absent."""
+    edge = ''
+    if 'jumpcf_get' in f:
+        from ..photo.af_jump_confirm_ui import EDGE
+
+        edge = f"""
+            tst r0,#0x80000000;beq sound;
+            {n(f['jumpcf_get'])}cbz r0,sound;
+            movs r1,#1;dmb ish;str r1,[r0,#{EDGE}];
+            sound:"""
+    return f"""
+        push {{r4-r6,lr}};{c('r5', KEY_LITERAL)}subs r5,#0x74;sub.w r4,r5,#0x3c;
+        push {{r0-r3,r12,lr}};mrs r6,apsr;
+        ldr r0,[r4];ldr r1,[r5];eors r0,r1;tst r0,#0xc0000000;beq resume;
+        {edge}{sound_code}
+        resume:msr apsr_nzcvq,r6;pop {{r0-r3,r12,lr}};
+        ldr.w pc,={SITE + len(STOCK) | 1};"""
+
+
 def code(f, card):
     def call(name):
         return n(f[name])
@@ -106,10 +126,9 @@ def code(f, card):
     # NEEDS_REQUEST is stricter: an idle frame cannot authorize this press.
     # The independent request task marks conflicts in its own OTHER_AF word.
     af_status = f'{c("r1", AF_ACTIVE)}ldr r1,[r1];cmp r1,#0;'
-    keys = f"""
-        push {{r4-r6,lr}};{c('r5', KEY_LITERAL)}subs r5,#0x74;sub.w r4,r5,#0x3c;
-        push {{r0-r3,r12,lr}};mrs r6,apsr;
-        ldr r0,[r4];ldr r1,[r5];eors r0,r1;tst r0,#0xc0000000;beq resume;
+    keys = key_observer(
+        f,
+        f"""
         {call('get')}cmp r0,#0;beq resume;ldr r0,[r0,#{HALF_BUFFER}];cmp r0,#0;beq resume;
         ldr r2,[r0,#{PRESS}];bic r2,r2,#1;adds r2,#2;
         ldr r1,[r0,#{ENABLED}];cmp r1,#0;beq cancel;
@@ -136,8 +155,8 @@ def code(f, card):
         consumed:ldr r1,[r0,#{CONFIRMED}];subs r3,r2,#1;cmp r1,r3;bne cancel;
         release:{af_status}beq cancel;str r2,[r0,#{WAIT_IDLE}];
         cancel:dmb ish;str r2,[r0,#{PRESS}];
-        resume:msr apsr_nzcvq,r6;pop {{r0-r3,r12,lr}};
-        ldr.w pc,={SITE + len(STOCK) | 1};"""
+        """,
+    )
     # 1008DE02 handles the release switch. For source 1 it checks 1106 and
     # requests AF source 4 at 1008DE38. Observe the request BEFORE 100662CC
     # ORs the source into the AF mask. A held mask cannot prove a new cycle.

@@ -19,8 +19,11 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
                   magic=CONFIG_MAGIC, enabled_offset=ENABLED, selected_offset=SELECTED,
                   fd_offset=SETTINGS_FD, enabled_max=1, selected_max=4,
                   load_sound=True, restore_enabled=False, flag_offset=None,
-                  extra_offset=None, extra_max=0):
+                  extra_offset=None, extra_max=0, legacy_magic=None):
     """Emit a checked SD record; optional layout supports independent video state.
+
+    legacy_magic: original tag of a separate 16-byte file when the unified
+    tag has changed. Never look up this tag in the shared WL.CFG.
 
     flag_offset: a 0/1 state word kept in bit 8 of the record's enabled word.
     Records without the bit (written before it existed) restore it as 0; a
@@ -99,7 +102,7 @@ def settings_code(f, path, *, state_get='get', close='settings_close',
             mov r0,sp;{n(0x1033832e)}{c('r1',SUCCESS)}cmp r0,r1;bne cleanup;
             mvn r0,#0;str r0,[r4,#{SETTINGS_FD}];
             cmp r5,r1;bne done;ldr r0,[sp,#40];cmp r0,#16;bne done;
-            ldr r0,[sp,#48];{c('r1',CONFIG_MAGIC)}cmp r0,r1;bne done;
+            ldr r0,[sp,#48];{c('r1',magic if legacy_magic is None else legacy_magic)}cmp r0,r1;bne done;
             ldr r5,[sp,#52];{check_enabled}ldr r6,[sp,#56];cmp r6,#{selected_max};bhi done;
             eor r0,r0,r5;eor r0,r0,r6;mvn r0,r0;ldr r1,[sp,#60];cmp r0,r1;bne done;
             {restore}

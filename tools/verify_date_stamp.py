@@ -66,7 +66,7 @@ class Frame:
             self.writes.append((address, size))
 
         u.hook_add(UC_HOOK_CODE, get_state, begin=get & ~1, end=get & ~1)
-        for address in (feature.CACHE_INVALIDATE, feature.CACHE_CLEAN):
+        for address in (feature.CACHE_CLEAN_INVALIDATE, feature.CACHE_CLEAN):
             u.hook_add(UC_HOOK_CODE, maintain, begin=address, end=address)
         u.hook_add(UC_HOOK_MEM_WRITE, write, begin=Y_BASE, end=C_BASE + 0x2000000)
 
@@ -168,9 +168,9 @@ def check_frame_cases(frame):
             if mode == host.MODE_DATE:
                 # The glow must have both raised darker pixels and left brighter ones alone.
                 assert _glow_branches(frame, y_plane, color)
-            # Every CPU write sits between all invalidates and all cleans.
+            # The edge lines can contain dirty pixels outside the stamp.
             first_write, last_write = 0, len(frame.writes)
-            invalidates = [c for c in frame.cache if c[0] == feature.CACHE_INVALIDATE]
+            invalidates = [c for c in frame.cache if c[0] == 0x10204B7C]
             cleans = [c for c in frame.cache if c[0] == feature.CACHE_CLEAN]
             assert invalidates and all(c[3] == first_write for c in invalidates)
             assert cleans and all(c[3] == last_write for c in cleans)
