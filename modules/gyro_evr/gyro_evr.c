@@ -570,6 +570,7 @@ static void imu_tick(uint32_t stock_result)
         first_frame_check(now);
         /* frames since last tick go to temp file before this tick's samples */
         frames_take();
+        lens_vr_take();
     }
     if (stock_result != 1) {
         if (logging) {

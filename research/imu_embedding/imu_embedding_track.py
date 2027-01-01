@@ -42,6 +42,10 @@ Usage:
   imu_embedding_track.py CLIP.MOV --full-moov OUT   a copy whose second moov also holds the clip's own
                                                      tracks, as the firmware writes it now: PotPlayer opens
                                                      it. The track itself stays as it is
+  imu_embedding_track.py CLIP.MOV --lens-vr OUT     the lens VR rows as CSV (docs/lens-vr-state.md): time in ms
+                                                     from frame 0's first row, frame, the lens's count (low
+                                                     byte), state bytes 0xF1..0xF3, x, y, tx, ty as the lens
+                                                     sent them (empty: no value)
   --hide-nctg and --gcsv work on the repaired copy when given with --repair.
 
 --hide-nctg is deprecated: telemetry-parser tries GyroflowProtobuf first since
@@ -130,11 +134,20 @@ def pb(buf):
     return out
 
 
+VR_FIELD = 101           # Main: a lens VR row, 16 bytes (modules/gyro_evr/gyroflow_embed.inc)
+
+
+def vr_row(row):
+    """(us from the frame's first row, count low byte, mode, inf, inf2, x, y, tx, ty); a position None: no value"""
+    dt, mode, inf, inf2, count, *pos = struct.unpack('<i4B4h', row)
+    return dt, count, mode, inf, inf2, *(None if v == -0x8000 else v for v in pos)
+
+
 def sample(buf):
     m = pb(buf)
     if not m or m[0] != (1, b'GyroflowProtobuf'):
         raise ValueError('not a GyroflowProtobuf sample')
-    out = dict(header=None, frame=None)
+    out = dict(header=None, frame=None, vr=[])
     for f, v in m[1:]:
         if f == 3:
             out['header'] = {k: dict(pb(x)) for k, x in pb(v)}
@@ -149,6 +162,8 @@ def sample(buf):
                                       tuple(s.get(k, 0.0) for k in (5, 6, 7))))
                 else: fr[g] = x
             out['frame'] = fr
+        elif f == VR_FIELD and len(v) == 16:
+            out['vr'].append(v)
     if not out['frame'] or 1 not in out['frame'] or 3 not in out['frame']:
         raise ValueError('no frame')
     return out
@@ -168,7 +183,7 @@ def f_flt(n, v): return varint(n << 3 | 5) + struct.pack('<f', v)
 def f_bytes(n, b): return varint(n << 3 | 2) + varint(len(b)) + b
 
 
-def encode_slot(size, k, start, end, focal, imu, header, exposure=None):
+def encode_slot(size, k, start, end, focal, imu, header, exposure=None, vr=()):
     """one sample as the firmware lays it out (minimal varints), padded with field 100"""
     m = f_bytes(1, b'GyroflowProtobuf') + f_var(2, 1)
     if header is not None:
@@ -187,6 +202,9 @@ def encode_slot(size, k, start, end, focal, imu, header, exposure=None):
         if len(body) + 3 <= size or not imu:
             break
         imu = imu[:-1]
+    for row in vr:
+        if len(body) + 19 + 3 <= size:
+            body += f_bytes(VR_FIELD, row)
     pad = size - len(body)
     for n in range(pad, -1, -1):
         p = f_bytes(100, b'\0' * n)
@@ -275,6 +293,7 @@ class Clip:
                 s.bad[k] = str(e); x = None
             s.samples.append(x)
         s.frames = [x['frame'] if x else None for x in s.samples]
+        s.vr = [x['vr'] if x else [] for x in s.samples]           # the lens VR rows, as written
         s.header = s.samples[0]['header'] if s.samples[0] else None
         good = [k for k, fr in enumerate(s.frames) if fr]
         if len(good) < 2:
@@ -313,6 +332,10 @@ class Clip:
     def rows(s):
         """(t_us camera clock, gyro deg/s xyz, accel m/s2 xyz), in order"""
         return [r for fr in s.frames if fr for r in fr['imu']]
+
+    def vr_rows(s):
+        """(t_us, frame, count low byte, mode, inf, inf2, x, y, tx, ty), in order"""
+        return [(s.start_of(k) + r[0], k, *r[1:]) for k, rows in enumerate(s.vr) for r in map(vr_row, rows)]
 
     def centre0(s):
         """frame 0's centre as Gyroflow takes it: its centre row's readout - exposure / 2"""
@@ -424,6 +447,19 @@ def summary(c):
         a = [math.sqrt(sum(x * x for x in r[2])) / 9.80665 for r in rows if any(r[2])]
         if a:
             print('  accel |a| mean %.3f g' % statistics.fmean(a))
+    vr = c.vr_rows()
+    if vr:
+        span = (vr[-1][0] - vr[0][0]) / 1e6
+        states = sorted({r[3:6] for r in vr})
+        def moves(i):
+            known = [r[i] for r in vr if r[i] is not None]
+            return '%d..%d' % (min(known), max(known)) if known else 'no value'
+        print('  lens VR: %d rows, %.1f per frame, %.1f/s; states (mode inf inf2) %s%s; x %s, y %s, tx %s, ty %s'
+              % (len(vr), len(vr) / c.track['n'], (len(vr) - 1) / span if span > 0 else 0,
+                 ' '.join('%02X-%02X-%02X' % v for v in states[:8]), ' ...' if len(states) > 8 else '',
+                 *(moves(i) for i in (6, 7, 8, 9))))
+    else:
+        print('  lens VR: none (an older build, or a lens that sends no such status)')
     if c.nctg:
         print('  NCTG present: telemetry-parser from 0c14d5e (2026-12-02) reads the track; older ones '
               '(Gyroflow 1.7.1) read this clip with their Nikon parser (no IMU)')
@@ -540,7 +576,8 @@ def repair(c, out, drop=0, focal_mm=None, chunk_starts=False, rebase=False):
             while j < len(rows) and rows[j][0] < hi:
                 imu.append(rows[j]); j += 1
     slots = [encode_slot(size, k, st, st + R, focal, imu, header if k == 0 else None,
-                         exposure or (c.frames[min(k + drop, n - 1)] or {}).get('exposure'))
+                         exposure or (c.frames[min(k + drop, n - 1)] or {}).get('exposure'),
+                         c.vr[k + drop] if k + drop < n and not shift else ())      # builds with VR rows need no shift
              for k, (st, focal, imu) in enumerate(slots)]
     shutil.copyfile(c.path, out)
     with open(out, 'r+b') as f:
@@ -650,6 +687,15 @@ def gcsv(c, out):
     print('%s: %d rows, t 0..%.1f ms' % (out, len(lines) - 14, (after[-1][0] - t0) / 1000))
 
 
+def lens_vr(c, out):
+    lines = ['t_ms,frame,count,mode,inf,inf2,x,y,tx,ty']
+    for t, k, count, mode, inf, inf2, *pos in c.vr_rows():
+        lines.append('%.3f,%d,%d,0x%02X,0x%02X,0x%02X,' % ((t - c.start_of(0)) / 1000, k, count, mode, inf, inf2)
+                     + ','.join('' if v is None else str(v) for v in pos))
+    Path(out).write_text('\n'.join(lines) + '\n')
+    print('%s: %d lens VR rows' % (out, len(lines) - 1))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('clip')
@@ -657,6 +703,7 @@ def main():
                    help='deprecated: a copy without NCTG, only for Gyroflow 1.7.1 and older (telemetry-parser '
                         'before 0c14d5e); newer ones read the clip itself')
     p.add_argument('--gcsv', metavar='OUT')
+    p.add_argument('--lens-vr', metavar='OUT')
     p.add_argument('--repair', metavar='OUT')
     p.add_argument('--full-moov', metavar='OUT')
     p.add_argument('--drop-first', type=int, default=0, metavar='N')
@@ -683,6 +730,8 @@ def main():
         hide_nctg(c, a.hide_nctg)
     if a.gcsv:
         gcsv(c, a.gcsv)
+    if a.lens_vr:
+        lens_vr(c, a.lens_vr)
     sys.exit(0 if ok else 1)
 
 
