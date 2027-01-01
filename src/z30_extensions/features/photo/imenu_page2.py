@@ -309,13 +309,14 @@ PAGE, CODES, TITLE_KIND, STAMP_LAST, LENT, OVERRIDES, BADGE = 0, 4, 16, 20, 24, 
 LENT_CARRIER, STRIP_EXT, EXT_DESCS = 44, 52, 56
 BADGE_BOX = 56 + 7 * 48                       # 392: 4 x s16 physical box of last drawn badge
 STRIP_DIRTY = BADGE_BOX + 8                   # 400: dirty bits (0=plut, 1=grain, 2=soft, 3=skin, 4=stamp, 5=np3) flushed on State-2 exit
-STRIP_TW = STRIP_DIRTY + 4                    # 356: widest LUT strip title width since strip opened (B112 space-padding)
-STRIP_CNT = STRIP_TW + 4                      # 360: active bottom-row count in LUT strip (1..17)
-STRIP_VALS = STRIP_CNT + 4                    # 364: u8[17] slot numbers in LUT strip (padded to 20 bytes)
-STRIP_BOT_IDS = STRIP_VALS + 20               # 384: u16[17] image IDs in LUT strip (padded to 36 bytes)
-BADGE_PAGE = STRIP_BOT_IDS + 36               # 420: last drawn page (0/1, or 0xFFFFFFFF after in-grid CLEAR)
-BADGE_TIME = BADGE_PAGE + 4                   # 424: MS_CLOCK of last badge draw
-STATE_BYTES = BADGE_TIME + 4                  # 428 bytes
+STRIP_TW = STRIP_DIRTY + 4                    # widest LUT strip title width since strip opened (B112 space-padding)
+STRIP_CNT = STRIP_TW + 4                      # active bottom-row count in LUT strip (1..17)
+STRIP_VALS = STRIP_CNT + 4                    # u8[17] slot numbers in LUT strip (padded to 20 bytes)
+STRIP_BOT_IDS = STRIP_VALS + 20               # u16[17] image IDs in LUT strip (padded to 36 bytes)
+BADGE_PAGE = STRIP_BOT_IDS + 36               # last drawn page (0/1, or 0xFFFFFFFF after in-grid CLEAR)
+BADGE_TIME = BADGE_PAGE + 4                   # MS_CLOCK of last badge draw
+STRIP_ORIGINAL = BADGE_TIME + 4               # LUT slot, LUT strength, Cloud slot before preview
+STATE_BYTES = STRIP_ORIGINAL + 12
 SUCCESS = 0x04370080
 STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
 SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
@@ -330,6 +331,7 @@ SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
              imenu_plut_title=96, imenu_plut_text=416,
              imenu_np3_title=96, imenu_np3_text=416,
              imenu_strip_dispatch=2048, imenu_strip_move=256, imenu_strip_exit=320,
+             imenu_color_begin=128, imenu_color_restore=192,
              imenu_strip_dial_step=384,
              imenu_strip_cb0=1152, imenu_strip_cb1=640, imenu_strip_cb3=256, imenu_strip_cb4=192)
 # The page badge (card builds with the overlay hook): "1/2" / "2/2" right of the i-menu title
@@ -884,7 +886,8 @@ def add(plan):
             {n(fns['plut']['plut_get'])}cmp r0,#0;beq g_plut_got;ldr r0,[r0];
             g_plut_got:pop {{r4,pc}};g_plut:'''
         set_cases += f'''movw r12,#{by_key['plut']['vkey']};cmp r2,r12;bne s_plut;
-            push {{r4,lr}};mov r4,r1;{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}mov r0,r4;{fn('imenu_plut_title')}movs r0,#1;pop {{r4,pc}};s_plut:'''
+            push {{r4,lr}};mov r4,r1;{n(ensure)}mov r0,r4;{n(fns['plut']['plut_select'])}
+            cbz r0,s_plut_done;mov r0,r4;{fn('imenu_plut_title')}movs r0,#1;s_plut_done:pop {{r4,pc}};s_plut:'''
     if 'soft' in by_key:
         # Combined soft mode (0 OFF, 1..3 White L/M/S, 4..6 Black L/M/S).
         get_cases += f'''movw r12,#{by_key['soft']['vkey']};cmp r0,r12;bne g_soft;
@@ -915,7 +918,8 @@ def add(plan):
             {n(fns['np3']['np3_get'])}cmp r0,#0;beq g_np3_got;ldr r0,[r0];
             g_np3_got:pop {{r4,pc}};g_np3:'''
         set_cases += f'''movw r12,#{by_key['np3']['vkey']};cmp r2,r12;bne s_np3;
-            push {{r4,lr}};mov r4,r1;{n(ensure)}mov r0,r4;{n(fns['np3']['np3_select'])}mov r0,r4;{fn('imenu_np3_title')}movs r0,#1;pop {{r4,pc}};s_np3:'''
+            push {{r4,lr}};mov r4,r1;{n(ensure)}mov r0,r4;{n(fns['np3']['np3_select'])}
+            cbz r0,s_np3_done;mov r0,r4;{fn('imenu_np3_title')}movs r0,#1;s_np3_done:pop {{r4,pc}};s_np3:'''
     codes['imenu_setting_get'] = f'''mov r3,r0;mov r0,r4;{get_cases}cmp r3,#0;beq sg_zero;mov r0,r4;movw r2,#0x29a;
         {back(SETTING_GET_HOOK[0] + len(SETTING_GET_HOOK[1]))}sg_zero:{back(SETTING_GET_ZERO)}'''
     codes['imenu_setting_set'] = f'''uxth r2,r0;{set_cases}push.w {{r4-r8,lr}};movs r7,#0;mov r5,r0;uxth r0,r0;{back(SETTING_SET[0] + 10)}'''
@@ -1182,6 +1186,36 @@ def add(plan):
         ds_no:movs r0,#0;pop {{r4-r7,pc}};
         ds_ok:movs r0,#1;str r0,[r6];pop {{r4-r7,pc}};'''
 
+    # Both engines share WCL1. A successful preview also clears the other
+    # engine, so snapshot both before the first edit, never the JPEG pool.
+    if 'plut' in by_key:
+        get_lut = n(fns['plut']['plut_get'])
+        get_cloud = n(fns['np3']['np3_get'])
+        codes['imenu_color_begin'] = f'''push {{r4,lr}};mov r4,r0;
+            ldr r1,[r4,#{STRIP_DIRTY}];tst r1,#33;bne ready;
+            {get_lut}cbz r0,done;ldr r1,[r0];str r1,[r4,#{STRIP_ORIGINAL}];
+            ldr r1,[r0,#64];str r1,[r4,#{STRIP_ORIGINAL + 4}];
+            {get_cloud}cbz r0,done;ldr r1,[r0];str r1,[r4,#{STRIP_ORIGINAL + 8}];
+            ready:movs r0,#1;done:pop {{r4,pc}};'''
+        # Restore via the cached preview API, including its Picture Control
+        # handling. When the old mode was OFF or its cache is no longer
+        # valid, clear the edited engine. Never retry an OFF preview.
+        codes['imenu_color_restore'] = f'''push {{r4-r8,lr}};mov r4,r0;mov r5,r1;
+            {get_lut}movs r6,r0;beq done;{get_cloud}movs r7,r0;beq done;
+            ldr r1,[r4,#{STRIP_ORIGINAL + 4}];str r1,[r6,#64];
+            ldr r1,[r4,#{STRIP_ORIGINAL}];ldr r2,[r4,#{STRIP_ORIGINAL + 8}];
+            str r1,[r6];str r2,[r7];dmb ish;
+            cbnz r2,cloud;cbnz r1,lut;
+            off:tst r5,#32;bne cloud;
+            lut:mov r0,r6;{c('r3', plut_core_cell)}ldr r3,[r3];cbz r3,done;
+            adds r3,#{ENTRY_PREVIEW + 1};b preview;
+            cloud:mov r0,r7;mov r1,r2;{c('r3', np3_core_cell)}ldr r3,[r3];cbz r3,done;
+            adds r3,#5;
+            preview:mov r8,r1;movs r2,#1;blx r3;
+            cmp r0,#1;beq done;cmp r8,#0;beq done;
+            movs r1,#0;movs r2,#0;str r1,[r6];str r2,[r7];dmb ish;b off;
+            done:pop {{r4-r8,pc}};'''
+
     # imenu_strip_cb0(r0=bot_idx, r1=top_idx): rear dial (or single-row strip) live update.
     # Deferred SD save (matching Z5): updates RAM + live-view preview only and sets STRIP_DIRTY;
     # imenu_strip_exit flushes once when exiting State 2 (zero SD I/O during rapid switching).
@@ -1233,6 +1267,7 @@ def add(plan):
                       f"ldr r1,[r7,#{STRIP_CNT}];cmp r4,r1;bhs c0_out;"
                       f"add r1,r7,#{STRIP_VALS};ldrb r4,[r1,r4];"
                       f"{n(fns['plut']['plut_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
+                      f"mov r0,r7;{fn('imenu_color_begin')}cmp r0,#0;beq c0_out;"
                       f"ldr r1,[r5];cmp r1,r4;beq c0_p_title;"
                       f"push {{r1,r2}};str r4,[r5];dmb ish;{plut_prev_cb0}pop {{r1,r2}};"
                       f"cmp r0,#1;beq c0_p_accepted;str r1,[r5];dmb ish;mov r4,r1;b c0_p_title;c0_p_accepted:"
@@ -1250,15 +1285,16 @@ def add(plan):
                       f"ldr r1,[r7,#{STRIP_CNT}];cmp r4,r1;bhs c0_out;"
                       f"add r1,r7,#{STRIP_VALS};ldrb r4,[r1,r4];"
                       f"{n(fns['np3']['np3_get'])}cmp r0,#0;beq c0_out;mov r5,r0;"
+                      f"mov r0,r7;{fn('imenu_color_begin')}cmp r0,#0;beq c0_out;"
                       f"ldr r1,[r5];cmp r1,r4;beq c0_n_title;"
                       f"push {{r1,r2}};str r4,[r5];dmb ish;{np3_prev_cb0}pop {{r1,r2}};"
                       f"cmp r0,#1;beq c0_n_accepted;str r1,[r5];dmb ish;mov r4,r1;b c0_n_title;c0_n_accepted:"
                       f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#32;str r0,[r7,#{STRIP_DIRTY}];"
                       f"c0_n_title:mov r0,r4;{fn('imenu_np3_title')}b c0_out;c0_nn:")
-    codes['imenu_strip_cb0'] = f'''push {{r4-r7,lr}};mov r4,r0;
+    codes['imenu_strip_cb0'] = f'''push {{r3-r7,lr}};mov r4,r0;
         {fn('imenu_state')}cmp r0,#0;beq c0_out;mov r7,r0;ldr r6,[r7,#{STRIP_EXT}];
         {cb0_cases}
-        c0_out:pop {{r4-r7,pc}};'''
+        c0_out:pop {{r3-r7,pc}};'''
 
     # imenu_strip_cb1(r0=bot_idx, r1=top_idx): front dial live update on double-row strips.
     # Deferred SD save: sets STRIP_DIRTY, flushed once on State-2 exit.
@@ -1295,15 +1331,18 @@ def add(plan):
         )
         cb1_cases += (f"cmp r6,#{by_key['plut']['code']};bne c1_np;"
                       f"cmp r4,#3;bhi c1_out;{n(fns['plut']['plut_get'])}cmp r0,#0;beq c1_out;mov r5,r0;"
-                      f"ldr r2,[r7,#{STRIP_CNT}];cmp r2,#0;beq c1_out;{c('r1', STRIP_TOP)}"
-                      f"c1_pl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_pl;"
-                      f"ldr r1,[r5,#64];cmp r1,r4;beq c1_out;"
-                      f"str r4,[r5,#64];dmb ish;{plut_prev_cb1}"
-                      f"ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#1;str r0,[r7,#{STRIP_DIRTY}];b c1_out;c1_np:")
-    codes['imenu_strip_cb1'] = f'''push {{r4-r7,lr}};mov r4,r1;
+                      f"ldr r2,[r7,#{STRIP_CNT}];cmp r2,#0;beq c1_out;ldr r1,[r5];cmp r1,#0;beq c1_out;"
+                      f"mov r0,r7;{fn('imenu_color_begin')}cmp r0,#0;beq c1_out;"
+                      f"ldr r6,[r5,#64];cmp r6,r4;beq c1_top;"
+                      f"str r4,[r5,#64];dmb ish;{plut_prev_cb1}cmp r0,#1;beq c1_dirty;"
+                      f"str r6,[r5,#64];dmb ish;mov r4,r6;b c1_top;"
+                      f"c1_dirty:ldr r0,[r7,#{STRIP_DIRTY}];orr r0,r0,#1;str r0,[r7,#{STRIP_DIRTY}];"
+                      f"c1_top:ldr r2,[r7,#{STRIP_CNT}];cmp r2,#0;beq c1_out;cmp r2,#{LUT_SLOTS};bhi c1_out;{c('r1', STRIP_TOP)}"
+                      f"c1_pl:str r4,[r1,#8];adds r1,#20;subs r2,#1;bne c1_pl;b c1_out;c1_np:")
+    codes['imenu_strip_cb1'] = f'''push {{r3-r7,lr}};mov r4,r1;
         {fn('imenu_state')}cmp r0,#0;beq c1_out;mov r7,r0;ldr r6,[r7,#{STRIP_EXT}];
         {cb1_cases}
-        c1_out:pop {{r4-r7,pc}};'''
+        c1_out:pop {{r3-r7,pc}};'''
 
     # imenu_strip_cb3(r0=bot_idx) -> 1 when bottom row should be dimmed (grain/soft OFF), else 0.
     cb3_cases = ''
@@ -1507,7 +1546,10 @@ def add(plan):
     # dial strip (OK, cancel, half-press) and clear STRIP_EXT / STRIP_TW.
     flush_cases = ''
     if 'plut' in by_key:
-        flush_cases += f"tst r5,#1;beq se_np;{n(fns['plut']['plut_save'])}se_np:"
+        flush_cases += f'''tst r5,#33;beq se_np;tst r5,#32;bne se_cloud;
+            {n(fns['plut']['plut_save'])}b se_check;
+            se_cloud:{n(fns['np3']['np3_save'])}
+            se_check:cmp r0,#1;beq se_np;mov r0,r4;mov r1,r5;{fn('imenu_color_restore')}se_np:'''
     if 'grain' in by_key:
         flush_cases += f"tst r5,#2;beq se_ng;{n(fns['grain']['grain_save'])}se_ng:"
     if 'soft' in by_key:
@@ -1516,15 +1558,13 @@ def add(plan):
         flush_cases += f"tst r5,#8;beq se_nk;{n(fns['skin']['skin_save'])}se_nk:"
     if 'stamp' in by_key:
         flush_cases += f"tst r5,#16;beq se_nd;{n(fns['stamp']['stamp_save'])}se_nd:"
-    if 'np3' in by_key:
-        flush_cases += f"tst r5,#32;beq se_nn;{n(fns['np3']['np3_save'])}se_nn:"
-    codes['imenu_strip_exit'] = f'''push {{r0-r5,lr}};
+    codes['imenu_strip_exit'] = f'''push {{r0-r6,lr}};
         {fn('imenu_state')}cmp r0,#0;beq se_done;mov r4,r0;
         movs r1,#0;str r1,[r4,#{STRIP_EXT}];str r1,[r4,#{STRIP_TW}];
         ldr r5,[r4,#{STRIP_DIRTY}];cmp r5,#0;beq se_done;
         str r1,[r4,#{STRIP_DIRTY}];dmb ish;
         {flush_cases}
-        se_done:pop {{r0-r5,lr}};
+        se_done:pop {{r0-r6,lr}};
         push {{r4-r6,lr}};movs r1,#0;movs r0,#0x2c;{n(0x1044E68C)}{back(STRIP_EXIT[0] + 10)}'''
 
     for name, source in codes.items():

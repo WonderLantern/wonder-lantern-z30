@@ -702,6 +702,85 @@ class PageTest(unittest.TestCase):
             self.assertEqual(fx.texts[:len(slots)], slots, language)
             self.assertIn('stamp', self.lent(fx))
 
+    def test_color_strip_failed_save_restores_both_engines(self):
+        # #93. Run the actual cache previews and WCL1 save, with a short SD write.
+        from z30_extensions.features.photo import photo_lut as pl
+        from z30_extensions.features.menu.layout import RESULT
+        features = self.report['features']
+        lut, cloud = [features[k + '_control']['state_offset'] for k in ('photo_lut', 'cloud_np3')]
+        cases = (('plut', 1, 0, 'dial'), ('plut', 0, 1, 'dial'), ('np3', 1, 0, 'dial'),
+                 ('np3', 0, 0, 'dial'), ('plut', 1, 0, 'strength'), ('np3', 1, 0, 'lost_cache'))
+        for key, old_lut, old_np3, edit in cases:
+            with self.subTest(key=key, lut=old_lut, cloud=old_np3, edit=edit):
+                props = {pl.PICTURE_CONTROL_KEY: 4}
+                fx = self.fixture({}, props)
+                u = fx.u
+                for addr in (self.fn['imenu_plut_title'], self.fn['imenu_np3_title'],
+                             ip.STRIP_REFRESH_DIM, 0x1044E68C):
+                    u.hook_add(UC_HOOK_CODE, lambda *_: fx.ret(0), begin=addr, end=addr)
+                fx.map(ip.STRIP_TOP, 60)
+                fx.map(pl.VG_UI_PHASE, 1)
+                u.mem_write(pl.VG_UI_PHASE, b'\x01')
+                buffers = []
+                layout, _ = pl.ram_layout()
+                base = fx.state + features['photo_lut_control']['ram_offset']
+                for prefix in ('', 'np3_'):
+                    cache = base + layout[prefix + 'cache']
+                    buffers.append(base + layout[prefix + 'mipu_buf'])
+                    u.mem_write(cache, struct.pack('<I', 1 | (2 << 8)))
+                    for i in range(2):
+                        entry = cache + 4 + i * pl.CACHE_ENTRY_BYTES
+                        u.mem_write(entry, struct.pack('<I', 3))
+                        u.mem_write(entry + 40, struct.pack('<I', i + 1))
+                fx.set(lut + 64, 1)
+                if old_lut or old_np3:
+                    self.assertEqual(fx.call(self.fn['imenu_setting_set'], (0xFE04 if old_lut else 0xFE07, 1)), 1)
+
+                def current():
+                    return (fx.word(lut), fx.word(lut + 64), fx.word(cloud), props[pl.PICTURE_CONTROL_KEY],
+                            *(bytes(u.mem_read(a, 8)) if any(u.mem_read(a, 4)) else None for a in buffers))
+
+                before = current()
+                self.assertEqual(before[:3], (old_lut, 1, old_np3))
+                fx.short_write = True
+                fx.calls.clear()
+                fx.set(self.offset + ip.STRIP_EXT, int(self.items()[key]['code'], 16))
+                fx.set(self.offset + ip.STRIP_CNT, 3)
+                u.mem_write(self.state(fx) + ip.STRIP_VALS, bytes([0, 1, 2]))
+                if edit != 'strength':
+                    for idx in (2, 1, 2):
+                        fx.call(self.fn['imenu_strip_cb0'], (idx, 0))
+                    self.assertEqual(fx.word(lut if key == 'plut' else cloud), 2)
+                if key == 'plut':
+                    fx.call(self.fn['imenu_strip_cb1'], (2, 3))
+                    self.assertEqual(fx.word(lut + 64), 3)
+                if edit == 'lost_cache':
+                    u.mem_write(base + layout['cache'], bytes(4))
+                self.assertNotIn('0x102c8a6a', fx.calls)
+                for _ in range(2):
+                    u.reg_write(UC_ARM_REG_SP, 0x5000F000)
+                    u.emu_start(self.fn['imenu_strip_exit'] | 1, ip.STRIP_EXIT[0] + 10, count=100000)
+                    self.assertEqual(u.reg_read(UC_ARM_REG_PC), ip.STRIP_EXIT[0] + 10)
+                self.assertEqual(fx.calls.count('0x102c8a6a'), 1)
+                self.assertEqual(fx.word(RESULT), 8)
+                expected = (0, 1, 0, 4, None, None) if edit == 'lost_cache' else before
+                self.assertEqual(current(), expected)
+                self.assertEqual(fx.call(self.fn['imenu_setting_set'], (0xFE04 if key == 'plut' else 0xFE07, 2)), 0)
+                self.assertEqual(current(), expected)
+
+    def test_lut_strip_rejected_strength_is_not_saved(self):
+        fx = self.fixture({}, {})
+        lut = self.report['features']['photo_lut_control']['state_offset']
+        fx.map(ip.STRIP_TOP, 40)
+        fx.set(self.offset + ip.STRIP_EXT, 0x52)
+        fx.set(self.offset + ip.STRIP_CNT, 2)
+        fx.set(lut, 1)  # no cached LUT in this fixture
+        fx.set(lut + 64, 2)
+        fx.call(self.fn['imenu_strip_cb1'], (1, 3))
+        self.assertEqual(fx.word(lut + 64), 2)
+        self.assertEqual(fx.word(self.offset + ip.STRIP_DIRTY), 0)
+        self.assertEqual([fx.u.mem_read(ip.STRIP_TOP + i + 8, 1)[0] for i in (0, 20)], [2, 2])
+
     def test_stamp_double_row_strip(self):
         # OK on the date stamp cell opens our own double-row State-2 strip (no lent stock
         # sub-page): the bottom row is the format (rear dial), the top row the style, 4 colors
