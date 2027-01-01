@@ -106,6 +106,10 @@ def main():
         return data.decode('utf-16-le' if chinese else 'ascii')
 
     def open_movie_tab():
+        # The frame-size OK handler already returns here. Reopen directly
+        # instead of dispatching another tab change during the redraw.
+        if tab_child() == MOVIE:
+            return
         touch(TAB_X, PHOTO_TAB_Y)
         s.run_for(.5)
         for _ in range(6):
@@ -182,6 +186,10 @@ def main():
         # doesn't allocate the extension state in the direct EG fixture.
         s.input(int(framework['functions']['ensure'], 16) & ~1, [])
         s.audit.append({'start_triple': triple()})
+        guard_vr = 'og_active' in framework['functions']
+        if guard_vr:
+            s.input(0x1048BB9C, [])
+            assert setting(0xC2F) == 1
 
         open_frame_size()
         page = cw.FRAME_PAGE
@@ -223,6 +231,15 @@ def main():
             got = dict(step=name, preset=word(preset), triple=triple())
             observations.append(got)
             assert got['preset'] == want_preset, got
+            if guard_vr:
+                got['electronic_vr'] = setting(0xC2F)
+                if want_preset == cw.FULL_PRESET:
+                    assert got['electronic_vr'] == 0, got
+                    s.input(0x1048BB9C, [])
+                    assert setting(0xC2F) == 0
+                elif row == 0:
+                    s.input(0x1048BB9C, [])
+                    assert setting(0xC2F) == 1
             if hq:
                 got['hq'] = word(window['hq_flag'])
                 assert got['hq'] == (row >= first_hq), got

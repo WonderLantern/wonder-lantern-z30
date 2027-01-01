@@ -11,7 +11,7 @@ drive-mode log, the register snapshots and the page that starts them. That page 
 page's names, number and text slots. Here the functions are named og_*, and the page registered in
 the menu framework only holds the state: nothing opens it and it is in no category.
 """
-from ...assembly import constant as c, invoke as n
+from ...assembly import assemble, constant as c, invoke as n, jump
 from ..menu.layout import EMPTY_SLOT
 from . import cmos_window as cw
 
@@ -43,11 +43,36 @@ class Names:
         return self.own(name) in self.functions
 
 
+def _vr_guard(plan, f):
+    """#162. The stock electronic crop cuts into the 3:2 readout at REC.
+
+    Only the explicit frame-size selection turns it off. Never reconfigure
+    the camera from a recording hook or the i-menu size strip.
+    """
+    def emit(source, size=96):
+        address = plan.alloc(bytes(size))
+        plan.put(address, assemble(source, address, size))
+        return address
+
+    f['og_active'] = emit(f'''push {{r4,lr}};{n(f['og_get'])}cbz r0,done;
+        {c('r1', cw.WINDOW_PRESET)}ldr r1,[r0,r1];movs r0,#0;
+        cmp r1,#{cw.FULL_PRESET};it eq;moveq r0,#1;done:pop {{r4,pc}};''')
+    # Cover Nikon On itself, including touch and button confirmation.
+    # Leave the shared property API, lens VR and the photo settings alone.
+    on = emit(f'''push {{r4,lr}};{n(f['og_active'])}cbnz r0,refuse;
+        movs r1,#1;movw r0,#{cw.EVR};{n(0x10465990)}pop {{r4,pc}};
+        refuse:movs r0,#0;pop {{r4,pc}};''')
+    plan.edit(cw.EVR_ON_FN, jump(cw.EVR_ON_FN, on, 10),
+              'Open gate: inhibit electronic VR On while 3:2 is selected',
+              bytes.fromhex('012140f62f40d9f7f5be'))
+
+
 def prepare(plan, f, resources, allocation_size, hq=False):
     if any(name in f for name in ('og_get', 'cmos_export')):
         raise ValueError('Open gate is already in this build')
     names = Names(f)
     page = cw.prepare(plan, names, resources, allocation_size, native_og=True, observe=False, hq=hq)
+    _vr_guard(plan, f)
     codes = page['codes']
     for name in UNUSED:
         del codes[name]
@@ -64,7 +89,6 @@ def install_frame_rows(plan, f, page, menu):
 
 
 def finish(plan, f, page, identifiers):
-    from ...assembly import assemble
     sizes = {**cw.SIZES, **(cw.HQ_SIZES if 'hq' in page else {})}
     for name, source in page['codes'].items():
         plan.put(Names(f)[name], assemble(source, Names(f)[name], sizes[name]))

@@ -202,7 +202,9 @@ class Rows(unittest.TestCase):
         """A powered-on menu. The camera's own size is stock row ROW; rows 0-2 are 4K 30/25/24p."""
         from unicorn import UC_HOOK_CODE
         from verify_sound_settings import Fixture
-        fx = Fixture(self.stock, self.image, self.report, files, initialize=False, properties={})
+        props = {}
+        fx = Fixture(self.stock, self.image, self.report, files, initialize=False, properties=props)
+        fx.props = props
         u = fx.u
         u.mem_map(self.TAIL, (len(self.plan.tail) + 0xFFFF) & ~0xFFFF)
         u.mem_write(self.TAIL, bytes(self.plan.tail))
@@ -253,6 +255,32 @@ class Rows(unittest.TestCase):
         fx.call(hq[1], (0,))
         self.assertEqual((fx.on(), fx.preset()), (1, 0))           # straight from Open gate
 
+    def test_open_gate_disables_only_electronic_vr(self):
+        fx = self.boot({})
+        # Leave movie lens VR (0xC2C) and follow-photo (0xC2E) untouched.
+        for i, row in enumerate(self.rows['og_rows']):
+            fx.props.update({self.cw.EVR: 1, 0xC2C: 2, 0xC2E: 1})
+            fx.call(int(row, 16), (0,))
+            self.assertEqual((fx.preset(), fx.size), (self.cw.FULL_PRESET, i))
+            fx.call(self.cw.EVR_ON_FN)
+            self.assertEqual([fx.props[k] for k in (self.cw.EVR, 0xC2C, 0xC2E)], [0, 2, 1])
+            fx.call(int(self.rows['wraps'][i], 16), (0,))
+            self.assertEqual(fx.props[self.cw.EVR], 0)
+            fx.call(self.cw.EVR_ON_FN)
+            self.assertEqual(fx.props[self.cw.EVR], 1)
+            fx.call(int(self.rows['hq']['rows'][i], 16), (0,))
+            self.assertEqual(fx.props[self.cw.EVR], 1)
+
+    def test_failed_vr_off_does_not_change_size_or_leave_hq(self):
+        from unicorn import UC_HOOK_CODE
+        fx = self.boot({})
+        fx.call(int(self.rows['hq']['rows'][1], 16), (0,))
+        fx.props[self.cw.EVR] = 1
+        fx.u.hook_add(UC_HOOK_CODE, lambda *_: fx.ret(0), begin=self.cw.EVR_OFF_FN, end=self.cw.EVR_OFF_FN)
+        fx.call(int(self.rows['og_rows'][0], 16), (0,))
+        self.assertEqual((fx.on(), fx.preset(), fx.size), (1, 0, 1))
+        self.assertEqual(len(fx.stock_calls), 1)
+
     def test_saved_only_when_it_changes(self):
         fx = self.boot({})
         hq = [int(a, 16) for a in self.rows['hq']['rows']]
@@ -281,7 +309,7 @@ class Rows(unittest.TestCase):
             fx.u.hook_del(hook)
             return not reached and result == 0
 
-        def reaches(entry, stops):
+        def reaches(entry, stops, kind=0x40):
             """Where the code at a hooked site goes for the size cell (0x40)."""
             from unicorn import UC_HOOK_CODE
             seen = []
@@ -289,7 +317,7 @@ class Rows(unittest.TestCase):
                      for a in stops]
             stack = fx.u.reg_read(arm.UC_ARM_REG_SP)
             fx.u.mem_write(stack - 0x100, struct.pack('<10I', *range(1, 10), stops[0] | 1))
-            for reg, value in dict(R0=0x40 if entry == 0x1042E098 else 1, R4=0x40, R9=1, SP=stack - 0x100).items():
+            for reg, value in dict(R0=kind if entry == 0x1042E098 else 1, R4=kind, R9=1, SP=stack - 0x100).items():
                 fx.u.reg_write(getattr(arm, 'UC_ARM_REG_' + reg), value)
             fx.u.emu_start(entry | 1, 0, count=20000)
             fx.u.reg_write(arm.UC_ARM_REG_SP, stack)
@@ -305,9 +333,14 @@ class Rows(unittest.TestCase):
         self.assertTrue(blocked())
         for entry, stops in sites:
             self.assertEqual(reaches(entry, stops), stops[0])
+            self.assertEqual(reaches(entry, stops, 0x41), stops[1])
         fx.size = 7                 # the size was reset to 1080p elsewhere
         self.assertFalse(blocked())
         self.assertEqual(fx.on(), 0)
+        fx.call(int(self.rows['og_rows'][1], 16), (0,))
+        for entry, stops in sites:
+            self.assertEqual(reaches(entry, stops, 0x40), stops[0])
+            self.assertEqual(reaches(entry, stops, 0x41), stops[0])
 
     def test_the_list_has_the_rows_and_marked_1080_icons(self):
         from z30_extensions.features.menu.images import FIRST_IMAGE, IMAGE_TABLE, MASK

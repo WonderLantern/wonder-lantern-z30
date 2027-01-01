@@ -293,10 +293,13 @@ FRAME_HANDLERS = (0x10487487, 0x1048749D, 0x104874B3, 0x104874C9, 0x104874DF, 0x
                   0x1048751F, 0x10487535, 0x10487565, 0x1048757B, 0x10487591, 0x104875A7)
 OG_SOURCE_ROWS = (0, 1, 2)
 OG_LABELS = ('Open gate 3:2; 30p', 'Open gate 3:2; 25p', 'Open gate 3:2; 24p')
+# Nikon C1.20 movie electronic VR property and its two menu handlers.
+EVR = 0xC2F
+EVR_ON_FN, EVR_OFF_FN = 0x1048BB9C, 0x1048BBA6
 OG_SLOT = BLOCKS['open_gate'][0]
 REFRESH_BLOCKS = ('open_gate',)
 OK_EVENTS = (0x256, 0x25B, 0x27E)
-SIZES.update({f'og_row{i}': 64 for i in range(len(OG_LABELS))})
+SIZES.update({f'og_row{i}': 144 for i in range(len(OG_LABELS))})
 SIZES.update({f'fs_wrap{i}': 64 for i in range(FRAME_ROWS)})
 # 1080p HQ rows after them (hq=True, docs/oversampled-1080p.md): the camera records the stock 4K mode of the same
 # rate, and oversampled_copy.py makes 1080p of it while the word at page['hq']['flag'] is set. The choice is saved
@@ -306,7 +309,7 @@ HQ_SLOT = BLOCKS['hq1080'][0]
 HQ_MAGIC = 0x31514857   # WHQ1
 HQ_SIZES = {**{f'hq_row{i}': 64 for i in range(len(HQ_LABELS))}, 'hq_set': 256, 'hq_on': 128, 'hq_restore': 128,
             # These also end an HQ choice.
-            **{name: 96 for name in SIZES if name.startswith(('og_row', 'fs_wrap'))}}
+            **{name: 96 for name in SIZES if name.startswith('fs_wrap')}}
 SIZES.update(og_focus=128, init_framesize=96, select_framesize=128, image_remap=224)
 # Stock 0x10132128(request, size_out, offset_out) returns the sensor raw size per capture
 # code (5600x3174 for the 4K codes 4 and 8). With a preset active the wrapper reports
@@ -635,16 +638,24 @@ def _hq_codes(plan, f, page):
     done:add sp,#12;pop {{r4,r5,pc}};'''
 
 
-def _frame_rows(f, codes, hq=None):
+def _frame_rows(f, codes, hq=None, *, guard_evr=False):
     """OK handlers of the Open gate rows and the wrapped stock rows (r0-r3 kept for the stock tail)."""
     call = lambda name: n(f[name])
     # Every other row ends an HQ choice.
     leave = f"{c('r0',hq['flag'])}ldr r0,[r0];cbz r0,plain;movs r0,#0;{call('hq_set')}plain:" if hq else ''
+    # Do this before leaving HQ or changing the readout. One readback,
+    # no retries. If the body refuses Off, leave the old size intact.
+    check = ''
+    if guard_evr:
+        read = f"movw r0,#{EVR};{n(0x10465984)}"
+        check = f"""{call('bitrate_get')}cbz r0,refuse;{read}cbz r0,ready;
+            {n(EVR_OFF_FN)}{read}cbz r0,ready;
+            refuse:pop {{r0-r4,lr}};movs r0,#0;bx lr;ready:"""
     for i, row in enumerate(OG_SOURCE_ROWS):
         if hq:
             codes[f'hq_row{i}'] = f"""push {{r0-r4,lr}};movs r0,#1;{call('hq_set')}
                 pop {{r0-r4,lr}};{c('r12',FRAME_HANDLERS[row])}bx r12;"""
-        codes[f'og_row{i}'] = f"""push {{r0-r4,lr}};{leave}{call('bitrate_get')}cbz r0,skip;
+        codes[f'og_row{i}'] = f"""push {{r0-r4,lr}};{check}{leave}{call('bitrate_get')}cbz r0,skip;
             movs r1,#{FULL_PRESET};{call('window_set')}
         skip:pop {{r0-r4,lr}};{c('r12',FRAME_HANDLERS[row])}bx r12;"""
     for row, handler in enumerate(FRAME_HANDLERS):
@@ -746,9 +757,14 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False, hq
         # The live strip can hang the camera when crossing the OG boundary.
         # Keep both native lists and their exit handlers intact. While Full
         # is active, block item 0x40 before OK or a dial can open a list.
-        route = put(size, f'''cmp r0,#1;bne photo;cmp r4,#0x40;bne movie;
+        # Nikon's binary VR cell writes the property
+        # directly. Block it in Full only. HQ retains the stock VR choices.
+        vr_lock = 'og_active' in f
+        vr_ok = f"cmp r4,#0x41;bne size;{n(f['og_active'])}cbz r0,movie;b deny;size:" if vr_lock else ''
+        vr_dial = f"cmp r5,#0x41;bne size;{n(f['og_active'])}cbz r0,stock;b done;size:" if vr_lock else ''
+        route = put(size + 32, f'''cmp r0,#1;bne photo;{vr_ok}cmp r4,#0x40;bne movie;
             {state}cbz r0,movie;{full}{locked('movie')}
-            movs r0,#0;pop.w {{r1-r9,pc}};
+        deny:movs r0,#0;pop.w {{r1-r9,pc}};
         movie:movs r0,#1;mov r3,sp;mov r2,r9;{c('r12',0x103DF7B3)}bx r12;
         photo:mov r3,sp;mov r2,r9;{c('r0',0x112FE094)}{c('r12',0x103DF731)}bx r12;''')
         plan.edit(IMENU_OK_ROUTE, jump(IMENU_OK_ROUTE, route, 10),
@@ -756,7 +772,7 @@ def _install_imenu(plan, f, og_ids, og_strings, *, experimental_switch=False, hq
                   bytes.fromhex('01286b464a4641d0ed48'))
         # Dispatch after the native item lookup. r4 is still the default
         # deny result. Keep the original availability checks for other items.
-        dial = put(size, f'''mov r5,r0;cmp r5,#0x40;bne stock;
+        dial = put(size + 32, f'''mov r5,r0;{vr_dial}cmp r5,#0x40;bne stock;
             {state}cbz r0,stock;{full}{locked('stock') + 'b done;' if hq else 'beq done;'}
         stock:mov r0,r5;cmp r0,#0x3e;beq done;bgt upper;
             {c('r12',0x1042E0A1)}bx r12;
@@ -1370,7 +1386,7 @@ def prepare(plan, f, resources, allocation_size, *, native_og=False, observe=Tru
             if name not in f:
                 f[name] = plan.alloc(bytes(size))
         _hq_codes(plan, f, page)
-    _frame_rows(f, codes, page.get('hq'))
+    _frame_rows(f, codes, page.get('hq'), guard_evr=not observe)
     rows = plan.alloc(struct.pack('<3I', strings['action'], resources.alloc('Arm SPI log'),
                                   resources.alloc('Window test')))
     call = lambda name: n(f[name])
