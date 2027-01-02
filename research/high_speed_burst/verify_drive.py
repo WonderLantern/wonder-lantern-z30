@@ -57,7 +57,7 @@ class Drive:
         cx = self.cx = Context(stock, stock)
         u = self.u = cx.u
         self.active = base + ACTIVE
-        self.stats = base + len(pkg.tail) - SIZE + STATS
+        self.stats = base + symbols.get('guard_offset', len(pkg.tail) - SIZE) + STATS
         delta = base - pkg.link_base
         cx.map(base, len(pkg.tail))
         u.mem_write(base, card.relocate(pkg.tail, pkg.relocs, delta))
@@ -76,7 +76,7 @@ class Drive:
             new_photo=STATE + lab[3] + 32,
             shutter=STATE + abi[7],
         )
-        check(self.size == 151472 and lab[10] == 108428 and abi[7] == 112752, 'Unexpected v89 drive ABI')
+        check((self.size, lab[10], abi[7]) in ((151472, 108428, 112752), (153888, 108428, 113528)), 'Drive ABI')
         cx.map(DRIVE, 0x100)
         cx.map(BUTTONS, 4)
         cx.map(MODE, SILENT - MODE + 4)

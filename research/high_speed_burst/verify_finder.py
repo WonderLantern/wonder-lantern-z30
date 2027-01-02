@@ -50,6 +50,10 @@ class Finder:
         delta = base - pkg.link_base
         cx.map(base, len(pkg.tail))
         u.mem_write(base, card.relocate(pkg.tail, pkg.relocs, delta))
+        self.dual = 'burst_ctl' in symbols
+        if self.dual:
+            self.put(base + symbols['burst_ctl'], symbols['burst_mode'])
+            self.put(base + symbols['burst_ctl'] + 8, STATE)
         (edit,) = [e for e in pkg.edits if e.address == SITE]
         self.continuation = SITE + len(edit.expected)
         check(bytes(u.mem_read(SITE, len(edit.expected))) == edit.expected, 'EVF update preimage')
@@ -63,7 +67,9 @@ class Finder:
         self.private, self.error = STATE + layout[12] - 8, STATE + layout[12] + 80
         self.new_photo = self.unsafe + 32
         self.quarantine = STATE + self.get(base + CORE + symbols['observer_tg_lines_off']) - 4
-        check(self.size == 151472 and self.quarantine - REQUEST == 96, 'Unexpected v89 state layout')
+        self.valid = STATE + symbols.get('evf_valid_offset', 144380)
+        self.peak = self.valid + 4
+        check((self.size, self.quarantine - REQUEST) in ((151472, 96), (153888, 104)), 'Unexpected state layout')
         cx.map(BUTTONS, 4)
         cx.map(CFG, 0x400)
         cx.map(Q0 - 4, Q1 - Q0 + 8)
@@ -79,7 +85,7 @@ class Finder:
         for addr in (SLEEP, PHOTO, INIT, HALT, CONFIG, RESUME, UPDATE):
             u.hook_add(UC_HOOK_CODE, self.service, begin=addr, end=addr)
         # MRRC p15,0,Rt,Rt2,c14. Register allocation can change with each link.
-        for p in range(CORE, CORE + symbols['lab_layout'], 2):
+        for p in range(symbols.get('burst_start', CORE), CORE + symbols['lab_layout'], 2):
             x, y, z, w = pkg.tail[p : p + 4]
             if x >> 4 == 5 and y == 0xEC and z == 14 and w & 15 == 15:
                 u.hook_add(UC_HOOK_CODE, self.clock, (w >> 4, x & 15), begin=base + p, end=base + p)
@@ -100,6 +106,9 @@ class Finder:
         u.reg_write(UC_ARM_REG_PC, (pc + size) | 1)
 
     def reset(self):
+        if self.dual:
+            self.u.mem_write(0xC181F6FC, bytes([1]))
+            self.u.mem_write(0xC18A6300, bytes([8]))
         self.u.mem_write(STATE, bytes(self.size))
         self.u.mem_write(IQ, bytes([1, 7, 0xCA]))
         for addr in (Q0 - 4, Q1, BUSY0, BUSY1, MIPU, BUTTONS):
@@ -220,13 +229,13 @@ class Finder:
         check(u.reg_read(UC_ARM_REG_SP) == WORK_SP and not self.get(REQUEST), 'Worker leaked stack or request')
         check(self.get(STATUS) == status, 'Reconfiguration changed capture status')
         check(self.get(HOOKS) == self.bridges == self.calls.count('update'), 'Missing or duplicate EVF_UPDATE')
-        check(self.get(VALID) == self.bridges * int(self.update_rc == 1), 'Incorrect valid frame counter')
+        check(self.get(self.valid) == self.bridges * int(self.update_rc == 1), 'Incorrect valid frame counter')
         check(bytes(u.mem_read(IQ + 2, 1)) == bytes([0xCA]), 'IQ write exceeded the two-byte field')
         return dict(
             calls=self.calls.copy(),
             worker_waits=self.sleeps,
             rebuilt=self.get(REBUILT),
-            peak=self.get(PEAK),
+            peak=self.get(self.peak),
             done=self.get(DONE),
             result=hex(self.get(RESULT)),
             wait_ticks=self.get(WAIT),
@@ -239,12 +248,12 @@ def verify(stock, pkg, symbols):
     b.reset()
     cases['success'] = b.finish_batch((0, 20, 25, 100, 20))
     pipeline = ['init', 'update', 'update', 'stop', 'cfg', 'resume', 'update', 'update', 'update']
-    check(b.calls == pipeline and b.sleeps == 5 and b.get(REBUILT) == 4 and b.get(PEAK) == 100, 'Wrong rebuild order')
+    check(b.calls == pipeline and b.sleeps == 5 and b.get(REBUILT) == 4 and b.get(b.peak) == 100, 'Wrong rebuild order')
     check((b.get(DONE), b.get(RESULT), b.get(WAIT)) == (1, 25 << 16 | 0x100, 3 * TICKS_MS), 'Wrong recovery evidence')
     check(b.now > MASK and bytes(b.u.mem_read(IQ, 2)) == bytes([0, 1]), 'Timer wrap or IQ cleanup')
     b.update_rc = 7
     b.update()
-    check(b.calls == pipeline + ['update'] and b.get(VALID) == 5, 'Unrequested update triggered another rebuild')
+    check(b.calls == pipeline + ['update'] and b.get(b.valid) == 5, 'Unrequested update triggered another rebuild')
 
     # The engine's software flag can go idle before its hardware bank does.
     for i, bank in enumerate((BUSY0, BUSY1)):
@@ -270,6 +279,8 @@ def verify(stock, pkg, symbols):
         'shutter': (BUTTONS, 0x80000000),
         'photo_phase': (None, 1),
     }
+    if 'burst_ctl' in symbols:
+        skipped.update(menu=(0xC181F6FC, 4), playback=(0xC18A6300, 1))
     for name, (address, value) in skipped.items():
         b.reset()
         if address is None:
@@ -286,7 +297,7 @@ def verify(stock, pkg, symbols):
     b.put(b.private, 0)
     for _ in range(5):
         b.update()
-    check(b.calls == ['update'] * 5 and b.get(REQUEST) == 1 and b.get(VALID) == 5, 'Observation triggered repair')
+    check(b.calls == ['update'] * 5 and b.get(REQUEST) == 1 and b.get(b.valid) == 5, 'Observation triggered repair')
 
     for name, flags, sleeps, hooks in (
         ('missing_update', [], 300, 0),

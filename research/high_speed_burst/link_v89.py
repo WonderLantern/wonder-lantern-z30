@@ -168,5 +168,6 @@ def load_in_unicorn(resident, pkg):
         target = card.target_address(edit.address, len(edit.expected))
         data = card.relocate(edit.replacement, edit.relocs, base - pkg.link_base)
         check(cam.read_mem(target, len(data)) == data, f'Loader edit mismatch: {target:#x}')
-    check(cam.read_mem(base + CORE, READY - CORE) == pkg.tail[CORE:READY], 'Installed core differs')
+    linked = card.relocate(pkg.tail, pkg.relocs, base - pkg.link_base)
+    check(cam.read_mem(base + CORE, READY - CORE) == linked[CORE:READY], 'Installed core differs')
     return dict(loader=log, edits_checked=len(pkg.edits), init_count=len(pkg.init))

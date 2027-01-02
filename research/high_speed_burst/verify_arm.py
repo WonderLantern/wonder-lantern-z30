@@ -37,11 +37,17 @@ def ticks64(t):
 
 
 class Bench:
+    log_bytes = 6088
+    proof_capacity = CAPACITY
+    fifo_stop = FIFO_STOP
+
     def __init__(self, eg, drive, pkg, symbols, lines):
         self.stock = ExposureReplay(eg, drive)
         self.cx = self.stock.cx
         self.u = self.cx.u
         self.lines = lines
+        # The standalone RAW recorder also uses the H+ guard at 24/25 fps.
+        self.guarded = lines == 4898 or any(e.address == 0x10063F90 for e in pkg.edits)
         self.base = base = card.CHECK_BASES[0]
         self.symbols = symbols
         self.cx.map(base, len(pkg.tail))
@@ -56,7 +62,12 @@ class Bench:
         check(not sites, 'Missing exposure hook')
         self.layout = self.get(self.fn('lab_layout'), 18)
         self.offsets = self.get(self.fn('observer_sustain_layout'), 14)
-        check(self.layout[6:8] == (20, 6088) and self.offsets[11] == CTL - STATE, 'Unexpected structure')
+        self.control = STATE + self.offsets[11]
+        self.free_slots = self.layout[6] == 24
+        if self.free_slots:
+            check(self.layout[7] == 6216 and self.control == STATE + 110464, 'Unexpected v97 structure')
+        else:
+            check(self.layout[6:8] == (20, self.log_bytes) and self.control == CTL, 'Unexpected structure')
         self.put(base + ACTIVE, STATE)
 
     def fn(self, key):
@@ -97,7 +108,7 @@ class Bench:
             cycles, period = struct.unpack('<H18xI', self.u.mem_read(p, 24))
             check((cycles + 1, period + 1) == (490, target), f'Wrong TG period at Tv={tv}')
         if expected:
-            check(self.get(LINES, 2) == (self.lines, a - 2 * b), 'Integration changed')
+            check(self.get(LINES + 8 * int(self.free_slots), 2) == (self.lines, a - 2 * b), 'Integration changed')
         return dict(tv=tv, a=a, b=b, fine=fine, adjusted_b=expected, tg_lines=target)
 
     def guards(self, limit):
@@ -125,6 +136,9 @@ class Bench:
 
     def phase(self, i):
         return (i * self.lines * 980 + 1) // 3
+
+    def next_generation(self):
+        return self.frame + 1
 
     def retire_raw(self):
         """Stub one consumer, independent of the target's capture and stop code."""
@@ -176,13 +190,19 @@ class Bench:
             leaf = self.u.reg_read(UC_ARM_REG_R0)
             handle = self.get(leaf + 12)[0]
             # Slot 0 uses the separately allocated A copy, never OEM A.
-            gen = self.frame + 1
+            gen = self.next_generation()
             slot = gen % RAW_COUNT
+            if self.free_slots:
+                slot = self.u.mem_read(STATE + self.symbols['gen_slot'] + gen, 1)[0]
+                check(slot < RAW_COUNT, 'Invalid free slot')
             check(handle == RAW + (slot or RAW_COUNT) * 0x100, 'Unexpected slot')
             a, raw = self.layout[:2]
-            admitted, _, _, retired = self.get(CTL + a, 4)
-            check(admitted == gen and 0 <= gen - retired < RAW_LIMIT, 'Launch past RAW pressure limit')
-            check(self.get(CTL + raw + 4 * slot) == (0,), 'Launch into occupied RAW slot')
+            admitted, _, _, retired = self.get(self.control + a, 4)
+            check(
+                admitted == gen and 0 <= gen - retired < self.symbols.get('raw_limit', RAW_LIMIT),
+                'Launch past RAW pressure limit',
+            )
+            check(self.get(self.control + raw + 4 * slot) == (0,), 'Launch into occupied RAW slot')
             backing = self.get(handle + 0x34)[0]
             self.put(TWOF + self.offsets[0], backing + (64 if self.fault == 'bank' else 0))
             return 1
@@ -213,7 +233,7 @@ class Bench:
             u.reg_write(UC_ARM_REG_R0 + hi, self.now >> 32)
             u.reg_write(UC_ARM_REG_PC, (pc + 4) | 1)
 
-        for p in range(CORE, CORE + self.symbols['lab_layout'], 2):
+        for p in range(self.symbols.get('burst_start', CORE), CORE + self.symbols['lab_layout'], 2):
             x, y, z, w = pkg.tail[p : p + 4]
             if x >> 4 == 5 and y == 0xEC and z == 14 and w & 15 == 15:
                 pc = self.base + p
@@ -255,7 +275,7 @@ class Bench:
         self.now = irq + 200
         self.put(STATE + 55556, 2 * i + 2, i)
         self.put(
-            STATE + 55588 + i * 48,
+            STATE + 55588 + (i % 512) * 48,
             86,
             2 * i,
             *ticks64(edge + delay - 90 * 48),
@@ -271,7 +291,7 @@ class Bench:
             end = self.origin + self.phase(i - 1) + 26785 * 48
             if i == self.fault_index + 1 and self.fault == 'drift':
                 end += 21 * 48
-            self.put(STATE + 80164 + (i - 1) * 24, 94, i - 1, *ticks64(end), 6, 0)
+            self.put(STATE + 80164 + ((i - 1) % 1024) * 24, 94, i - 1, *ticks64(end), 6, 0)
         self.put(TWOF + 12, i + 1)
         self.put(TWOF + 24, *ticks64(irq))
 
@@ -290,14 +310,16 @@ class Bench:
         log, queued = self.layout[11], self.layout[14]
         check(self.get(TWOF + queued + 20) == ((1 << RAW_COUNT) - 1,), 'Unexpected END mask')
         first = STATE + log + PROOF + 32
-        edges = self.get(first, n)
-        ends = self.get(first + CAPACITY * 4, n)
+        edges, ends = self.capture_timestamps(first, n)
         check(edges[0] > edges[-1], 'Timer low word did not wrap')
         for i in range(n):
             due = self.origin + self.phase(i)
             delay = 80 * 48 if self.fault == 'late' and i == self.fault_index else 0
             check(edges[i] == (due + delay) & MASK, f'Bad edge {i} after RAW reuse')
             check(ends[i] == (due + 26785 * 48) & MASK, f'Bad DMA END {i} after RAW reuse')
+
+    def capture_timestamps(self, first, n):
+        return self.get(first, n), self.get(first + self.proof_capacity * 4, n)
 
     def capture(self, tv_row, limit, fault='', release_at=0, *, retire_budget=0, target=LONG_TARGET, fifo_used=None):
         self.arm()
@@ -337,7 +359,7 @@ class Bench:
             self.put(h + 4, 1)
             self.put(h + 0x24, 2 | (8400 << 16), 5600 | (3728 << 16))
             self.put(h + 0x34, 0x8A600000 + i * 31_343_616)
-        if self.lines == 4898:
+        if self.guarded:
             # Replay the measured DPC backing values in S, CL and H+.
             # Neither an incompatible release mode nor a non-button
             # request may use up the one-shot ticket or a RAW buffer.
@@ -355,10 +377,12 @@ class Bench:
             self.put(RELEASE, int(high), 2 if high else 0)
             self.put(SILENT, 1)
             self.put(SWITCH, 0 if usb else 0x80000200 if fault in ('early_alloc', 'early_h_plus') else 0xC0000200)
+        if fault == 'pre':
+            self.prepare_pre_capture()
         self.cx.call(self.fn('twof_on_alloc_a'), (STATE, image, RAW))
         if fault in ('early_alloc', 'early_h_plus'):
             self.put(SWITCH, 0xC0000200)
-        check(self.get(STATE + 24) == (int(usb),), 'USB IRQ session or physical shutter changed')
+        check(self.get(STATE + 24) == (int(usb or self.free_slots),), 'IRQ session mismatch')
         check(self.get(TWOF, 2) == (1, 2) and self.handles == 25, 'RAW ring allocation')
         check(self.get(TWOF + queued + 16) == (self.target,), 'Target not bounded')
         self.exposure(1920, tv_row)
@@ -367,21 +391,26 @@ class Bench:
         self.put(TWOF + self.offsets[1], 1, 490, 490, self.lines, self.lines, 3)
         self.put(TWOF + self.offsets[4], 0x11022, 0x11122, 3)
         self.inject(0)
-        self.cx.call(self.fn('twof_run_burst'), (STATE, 0))
+        # Searching the IRQ history per edge scales quadratically until wrap.
+        self.cx.call(self.fn('twof_run_burst'), (STATE, 0), limit=max(3_000_000, self.target**2 * 240))
         n = self.get(TWOF + queued + 4)[0]
         diag = STATE + log + 2636
+        if fault == 'pre':
+            return self.finish_pre_capture(n, diag, native, done)
         if fault in ('bank', 'drift'):
             reason = self.get(diag + 8)[0]
             check(reason == (45 if fault == 'bank' else 67), f'Wrong fault result: {reason}')
             check(n == (1 if fault == 'bank' else self.fault_index + 1), 'Wrong failure boundary')
             if retire_budget and fault == 'drift':
-                check(self.get(CTL + self.layout[0] + 4) == (n - 1,), 'Published RAW after bad DMA END')
+                check(self.get(self.control + self.layout[0] + 4) == (n - 1,), 'Published RAW after bad DMA END')
             return dict(rejected=reason, notified=n)
-        expected = release_at + 1 if release_at else min(RAW_LIMIT + retire_budget, self.target)
-        if fifo_used is not None and fifo_used >= FIFO_STOP:
+        expected = (
+            release_at + 1 if release_at else min(self.symbols.get('raw_limit', RAW_LIMIT) + retire_budget, self.target)
+        )
+        if fifo_used is not None and fifo_used >= self.fifo_stop:
             expected = self.target - 1
         check(n == expected, f'Unexpected count: {n}, {self.get(diag, 5)}')
-        stop = self.get(CTL + self.layout[0] + 32)[0]
+        stop = self.get(self.control + self.layout[0] + 32)[0]
         # Reaching the target simply exits the loop. Only release or pressure
         # sets ctl.stop before finish_native normalizes a zero stop to 1.
         pressure = not release_at and n < self.target
@@ -394,7 +423,8 @@ class Bench:
         self.put(TWOF + 216, n - 1)
         self.put(STATE + native, *ticks64(edge + 96000), *ticks64(end + 50), *ticks64(end + 100), 1, n, 0x100B3EA7, 1)
         self.put(STATE + 55560, n + 1)
-        self.put(STATE + 80164 + (n - 1) * 24, 94, n - 1, *ticks64(end), 6, 0, 94, n, *ticks64(ack), 8, 0)
+        self.put(STATE + 80164 + ((n - 1) % 1024) * 24, 94, n - 1, *ticks64(end), 6, 0)
+        self.put(STATE + 80164 + (n % 1024) * 24, 94, n, *ticks64(ack), 8, 0)
         self.cx.call(self.fn('after_tg_off'), (STATE, 0))
         self.cx.call(self.fn('finish_native'), (STATE, 0))
         good = self.get(STATE + log + PROOF + 8)[0]
@@ -402,11 +432,11 @@ class Bench:
         if fault == 'ack':
             check(self.get(diag + 8) == (63,), 'Accepted deadline ACK')
             if retire_budget:
-                check(self.get(CTL + self.layout[0] + 4) == (n - 1,), 'Published RAW after bad stop ACK')
+                check(self.get(self.control + self.layout[0] + 4) == (n - 1,), 'Published RAW after bad stop ACK')
         if fault == 'late':
             check(self.get(STATE + witness, 4) == (0, 1, 1, 0), 'Late frame not independently confirmed')
         # fail(E_G0) changes stop to 1 even if the acquisition had stopped under pressure.
-        final_stop, error = self.get(CTL + self.layout[0] + 32, 2)
+        final_stop, error = self.get(self.control + self.layout[0] + 32, 2)
         check(final_stop == (2 if pressure and fault != 'ack' else 1), 'Final stop mismatch')
         check(error == (3 if fault == 'ack' else 0), 'Unexpected final G0 controller state')
         result = dict(notified=n, g0_ok=bool(good), capture_stop=stop, error_reason=self.get(diag + 8)[0])
@@ -418,8 +448,8 @@ class Bench:
         return result
 
 
-def verify(eg, drive, pkg, symbols, lines, limit, rows):
-    b = Bench(eg, drive, pkg, symbols, lines)
+def verify(eg, drive, pkg, symbols, lines, limit, rows, *, bench_type=Bench):
+    b = bench_type(eg, drive, pkg, symbols, lines)
     cases = []
     for tv, row in rows.items():
         b.arm()
@@ -446,7 +476,7 @@ def verify(eg, drive, pkg, symbols, lines, limit, rows):
             ('wrap_ack', 'ack', 18),
         ):
             captures[name] = b.capture(rows[1920], limit, fault, retire_budget=budget)
-    if lines == 4898:
+    if b.guarded:
         captures['half_press_at_alloc'] = b.capture(rows[1920], limit, 'early_alloc', retire_budget=18)
         captures['usb_h_plus'] = b.capture(rows[1920], limit, 'usb', retire_budget=18)
         captures['physical_h_plus'] = b.capture(rows[1920], limit, 'h_plus', retire_budget=18)
@@ -469,7 +499,7 @@ def verify(eg, drive, pkg, symbols, lines, limit, rows):
                     rows[1920], limit, fault, retire_budget=budget, target=target
                 )
         captures['c30_46_release'] = b.capture(rows[1920], limit, 'h_plus', 43, retire_budget=22, target=46)
-        for name, used in (('room', FIFO_STOP - 512), ('stop', FIFO_STOP)):
+        for name, used in (('room', b.fifo_stop - 512), ('stop', b.fifo_stop)):
             captures[f'c30_46_fifo_{name}'] = b.capture(
                 rows[1920], limit, 'h_plus', retire_budget=23, target=46, fifo_used=used
             )

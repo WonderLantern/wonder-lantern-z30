@@ -7,6 +7,9 @@
 enum { LV_REQUEST = 2, LV_RUNNING = 3 };
 
 static int lv_owned(struct state *s) {
+#ifdef DUAL_BURST
+    if (!photo_view()) return 0;
+#endif
     return !LOAD(s->new_photo) && !LOAD(s->native.errors) &&
            *ADDR_EVF_Q0 && *ADDR_EVF_CB == (U)(uintptr_t)ADDR_EVF_DFT_CB &&
            !word(0xc236bb98u, 0) && !word(0xc236c488u, 0) &&
@@ -45,12 +48,20 @@ static __attribute__((noinline)) void lv_update(struct state *s, void *cfg) {
             SLEEP(1);
             ++k;
         }
-        if (k < 100) {
+        if (k < 100
+#ifdef DUAL_BURST
+            && photo_view()
+#endif
+        ) {
             *ADDR_SW_Q0 = 0;
             rc = EVF_CFG(0, cfg, ADDR_EVF_DFT_CB);
             for (U k = 0; !*ADDR_SW_Q0 && k < 50; ++k) SLEEP(1);
         }
-        if (*ADDR_SW_Q0) resumed = EVF_RESUME(0, ADDR_EVF_DFT_CB);
+        if (*ADDR_SW_Q0
+#ifdef DUAL_BURST
+            && photo_view()
+#endif
+        ) resumed = EVF_RESUME(0, ADDR_EVF_DFT_CB);
         s->hook_d_recfg_wait = ticks32() - start;
         s->hook_d_recfg_ret = (dirty << 16) | (resumed << 8) | (rc & 255);
         s->hook_d_recfg_done = !rc && resumed == 1;
@@ -73,7 +84,11 @@ static __attribute__((noinline)) void lv_finish(struct state *s) {
             &pending, 0u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
         SLEEP(2);
     }
-    if (s->evf_peak && *ADDR_EVF_IQ_INIT && !LOAD(s->new_photo)) {
+    if (s->evf_peak && *ADDR_EVF_IQ_INIT && !LOAD(s->new_photo)
+#ifdef DUAL_BURST
+        && photo_view()
+#endif
+    ) {
         *ADDR_EVF_IQ_INIT = 0;
         *ADDR_EVF_IQ_PHASE = 1;
     }

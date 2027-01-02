@@ -45,7 +45,7 @@ def replace(text, old, new):
     return text.replace(old, new)
 
 
-def adapt(text, name):
+def adapt(text, name, *, dual=False):
     _, limit, build = PROFILES[name]
     text = replace(text, '0x2612287eu', f'{build:#x}u')
     text = replace(text, '#define DEFAULT_MAX_FRAMES BURST_LIMIT', f'#define SHOT_LIMIT {limit}u')
@@ -93,7 +93,7 @@ def adapt(text, name):
     if (LOAD(s->unsafe_engine)) return;
     for (unsigned i""",
     )
-    if name == 'C30':
+    if name == 'C30' or dual:
         # ARM checks a full batch of filenames. A second scan at SAVED
         # kept the worker busy and advanced the hint twice for each press.
         i = text.index('    if (!LOAD(s->pre_batch_ok)) {', text.index('else if (s->status == ST_SAVED) set_phase'))
@@ -171,10 +171,14 @@ def adapt(text, name):
             """        s->hook_d_rebuilt=s->hook_d_recfg_done=s->hook_d_recfg_ret=s->hook_d_recfg_wait=s->evf_peak=0u;
         s->early_evf=s->evf_valid=""",
         )
+    if dual:
+        from dual_core import upgrade
+
+        return upgrade(text, name)
     return text
 
 
-def prepare(kit, folder, name):
+def prepare(kit, folder, name, *, dual=False):
     folder.mkdir(parents=True, exist_ok=True)
     for h in HEADERS:
         dest = folder / h
@@ -182,7 +186,7 @@ def prepare(kit, folder, name):
         text = kit['src/' + h].decode().replace('\r\n', '\n')
         if name in PROFILES and h == 'stream/controller.h':
             text = replace(text, '#define Q20 7348u', f'#define Q20 {PROFILES[name][0]}u')
-        if name in ('C30', 'model') and h == 'stream/controller.h':
+        if (dual or name in ('C30', 'model')) and h == 'stream/controller.h':
             # Reuse a reserved control word. Keep both the JPEG slot lease
             # and can_finish_yc() in force when one more Q1 job is issued.
             text = replace(text, 'tail_dst, moves;', 'tail_dst, serial_tail;')
@@ -192,6 +196,10 @@ def prepare(kit, folder, name):
                 's->mode!=SUSTAIN || !s->serial_tail || s->m==s->j',
             )
         if name in PROFILES and h == 'preview/bridge.h':
+            if dual:
+                from dual_core import preview
+
+                text = preview(text)
             text = replace(
                 text,
                 '    U done = LOAD(s->ipu_done);',
@@ -199,7 +207,7 @@ def prepare(kit, folder, name):
             )
         dest.write_text(text, encoding='utf-8', newline='\n')
     if name in PROFILES:
-        code = adapt(kit['src/patch.c'].decode().replace('\r\n', '\n'), name)
+        code = adapt(kit['src/patch.c'].decode().replace('\r\n', '\n'), name, dual=dual)
         (folder / 'patch.c').write_text(code, encoding='utf-8', newline='\n')
 
 
@@ -235,7 +243,11 @@ def compile_arm(folder, name):
     tool('objcopy', '-O', 'binary', 'core.elf', 'core.code')
     symbols = {}
     for line in tool('nm', '-n', 'core.elf').splitlines():
-        a, kind, symbol = line.split()
+        # GNU ld may insert unnamed local Thumb branch veneers.
+        fields = line.split()
+        if len(fields) == 2 and fields[1] == 't':
+            continue
+        a, kind, symbol = fields
         check(is_model or kind in 'tTrR', 'Core must have no mutable static data: ' + line)
         symbols[symbol] = int(a, 16)
     code = (folder / 'core.code').read_bytes()
