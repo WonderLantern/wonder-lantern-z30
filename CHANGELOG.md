@@ -18,6 +18,8 @@ the builder releases.
 
 ### 新增 / Added
 
+- Gyroflow 数据轨道附带镜头防抖的原始状态和位移（`docs/lens-vr-state.md`）。Gyroflow 会跳过这部分；
+  状态码含义和位移单位还没有标定，相机录像未验证。新增只读工具 `tools/lens_vr_probe.py`。
 - 快门声音新增半按合焦音（实验性，默认关闭）。照片模式下半按快门首次合焦时响一次，
   持续半按期间不重复。写入器可试听并导出 `SHUTTER/HALF.WAV`，机内可独立选文件和音量。
 - 1080p 超采样（`oversampled-1080p`）：“画面尺寸/帧频”列表末尾增加 1080p HQ

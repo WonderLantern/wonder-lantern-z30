@@ -59,7 +59,7 @@ ftyp | moov（原厂）| free | mdat（原厂）| mdat（样本，64 位头）| 
 
 ### 轨道格式
 
-Gyroflow 给厂商用的通用格式（telemetry-parser `src/gyroflow/gyroflow.proto`，[文档](https://docs.gyroflow.xyz/app/technical-details/gyroflow-protobuf)）：一条 `meta` 处理器的轨道，样本描述 `gpmd`，名字 `GyroflowTelemetry`，每个视频帧一个样本，是一条 `Main` 消息（proto3 编码），大小固定，末尾用字段 100（bytes，全 0）补齐，读取方当作未知字段跳过。嵌套消息的长度一律写成 2 字节 varint（小于 128 时是非最简编码，protobuf 允许，telemetry-parser 读取正常）。参考实现是 telemetry-parser 的 `bin/gyroflow_proto_inject`。
+Gyroflow 给厂商用的通用格式（telemetry-parser `src/gyroflow/gyroflow.proto`，[文档](https://docs.gyroflow.xyz/app/technical-details/gyroflow-protobuf)）：一条 `meta` 处理器的轨道，样本描述 `gpmd`，名字 `GyroflowTelemetry`，每个视频帧一个样本，是一条 `Main` 消息（proto3 编码），大小固定，末尾用字段 100（bytes，全 0）补齐，读取方当作未知字段跳过。补齐之前还可以有若干个字段 101：[镜头防抖状态](lens-vr-state.md#写进剪辑)，同样会被跳过。嵌套消息的长度一律写成 2 字节 varint（小于 128 时是非最简编码，protobuf 允许，telemetry-parser 读取正常）。参考实现是 telemetry-parser 的 `bin/gyroflow_proto_inject`。
 
 | 字段 | 内容 |
 | --- | --- |
@@ -264,6 +264,8 @@ K 由以前按模式标定的中心常数 C（按 Gyroflow 自己的同步结果
 - Gyroflow 的 telemetry-parser 没有 Nikon 机身的 IMU 解析。网上的 [Nikon Z 镜头校正逆向](https://discuss.pixls.us/t/reverse-engineering-nikon-z-series-lens-correction/36733)讲的是 RAW 里的畸变和暗角数据，与防抖无关。
 
 对 Z30：它没有 IBIS，只有镜头 VR，Z6III 的 `BVRPRO` 这条线不能直接搬过来。镜头一侧理论上说得通（协同防抖要求镜头把状态告诉机身，镜头命令字典里命令很多），但没有人证明里面有镜头陀螺仪数据或"VR 补偿量"。可行的方向是在 Z30 固件里找镜头命令表，看有没有查询 VR 状态的命令。
+
+**2027-01-01 更新：找到了。** 镜头状态包里有防抖状态和位移，现在随轨道写进剪辑，见[镜头防抖状态](lens-vr-state.md)。
 
 ## 实现
 

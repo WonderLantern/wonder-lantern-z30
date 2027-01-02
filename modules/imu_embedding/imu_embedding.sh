@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
-# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# Copyright (c) 2026 everburstSun
 # https://github.com/WonderLantern/wonder-lantern-z30
 # Build the imu-embedding payload from modules/imu_embedding/imu_embedding.c.
 # Position-independent Thumb, no relocations, same checks and linker script as

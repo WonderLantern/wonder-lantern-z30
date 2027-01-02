@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0 */
+/* Copyright (c) 2026 everburstSun */
 /* Copyright (c) 2026 Wonder Lantern Z30 contributors */
 /* https://github.com/WonderLantern/wonder-lantern-z30 */
 /* Gyroflow IMU metadata recorder and MOV/MP4 track embedder (included by
@@ -135,6 +136,43 @@ struct fr { uint32_t lo, hi, n; uint16_t focal, tv; };   /* focal: 0.1 mm (LIVE_
 struct raw { uint32_t lo, hi; int16_t v[6]; };
 #define RAW_BYTES 20u
 #define RAW_LENS 0x80000000u
+/* Lens VR -> Gyroflow Protobuf FrameMetadata.ois (field 19, LensOISData;
+ * docs/lens-vr-state.md). The lens answers command 0x20 with a 0x102-byte status; the
+ * count picks the complete buffer (0x100FBC98). Every IMU tick of a clip that finds a
+ * new packet updates L.vr_state (0xDF | 0xF2<<8 | 0xF3<<16); when VR is active (0xDF
+ * bit 0 set) and x, y, tx, ty are valid (!= 0x8000), it records a RAW_VR entry.
+ * The lens refreshes (x, y, tx, ty) at ~30 Hz inside ~50-60 Hz command 0x20 replies,
+ * so exact duplicate (x, y, tx, ty) entries are skipped (with a 66 ms heartbeat when
+ * stationary) to avoid stair-step overshoot in Gyroflow's cubic Hermite spline.
+ * Changed entries are logged at ts = now while accumulating online circular-mean phase
+ * against the latest display VSYNC (L.t_last) and consecutive interval agreement. At
+ * clip close, if locked (R >= 0.30 and >= 50% of intervals within 0.6..1.4 * disp_us),
+ * embed_frames() snaps RAW_VR timestamps onto the hardware display-frame grid
+ * E.t1 + idx * E.disp_us + E.vr_phi (removing asynchronous polling jitter without
+ * biasing phase); unlocked streams keep ts = now unchanged.
+ * Camera calibration (2027-01-01, DSC_8567/8568/8569 at 12 mm and 28 mm):
+ *   shift_x_nm = -1000 * x,  shift_y_nm = +1000 * y,  lag ~0 ms.
+ * Omitted cleanly when VR is off, matching the gyroflow.proto contract. */
+#define RAW_VR 0x40000000u
+#define RAW_FLAGS (RAW_LENS | RAW_VR)
+#define LENS_KIND ((const volatile uint8_t *)0xC18C9486u)        /* 2, 3: a lens without this status */
+#define LENS_STATUS_COUNT ((const volatile uint32_t *)0xC28E4F1Cu)
+#define LENS_STATUS(n) ((const volatile uint8_t *)((n) & 1u ? 0xC28E0CC0u : 0xC28E0B80u))
+#define OIS_FIELD 19u                                             /* FrameMetadata.ois (LensOISData) */
+#define OIS_ROW 22u                                               /* tag 2 (0x9A 0x01) + len 1 (19) + f64 9 + f32 5 + f32 5 */
+#define OIS_NM_PER_UNIT 1000.0f                                   /* 1 um/unit; X negated, Y positive (+X right, +Y down) */
+#define OIS_HEARTBEAT_US 66000u                                   /* anchor interval while active VR is stationary (~2 frames) */
+#define OIS_PI 3.14159265358979323846
+#define OIS_DISP_MIN_US 20000.0
+#define OIS_DISP_MAX_US 50000.0
+#define OIS_LOCK_MIN_N 16u
+#define OIS_LOCK_MIN_DT 15u
+#define OIS_LOCK_R2 0.09                                          /* R >= 0.30 */
+#define OIS_LOCK_R2_HFR 0.4225                                    /* R >= 0.65 (60p single peak vs 120p bimodal) */
+/* VR records read from the temporary file that wait for their frame: each is a few ms
+ * newer than the gyro samples that follow it (those come out of the FIFO in the same
+ * tick). One a tick: 3-5 a frame. */
+#define VQ_N 16u
 struct imus { uint32_t lo, hi; int16_t g[3], a[3]; };
 /* The embed's use of L.buf: samples built [0, RBUF_AT), the temporary file read
  * [RBUF_AT, +RBUF_BYTES) (384 records), the frame's IMU samples in WIN_AT (24: a
@@ -222,6 +260,13 @@ struct lstate {
     int32_t cal_sum[3], best_mdps[3]; int64_t cal_sq[3]; double best_var;
     uint32_t frames_in, n_first, n_last, focal_cur, focal_first, focal_min, focal_max, focal_changes, raw_drops;
     uint32_t tv_cur, tv_first, tv_min, tv_max, tv_changes;
+    uint32_t vr_n, vr_seen, vr_rows, vr_torn, vr_kind, vr_state, vr_states;
+    uint32_t vr_emit_seen;
+    int16_t vr_last_v[4];
+    uint64_t vr_last_emit;
+    uint32_t vr_lock_n, vr_dt_n, vr_dt_ok;
+    uint64_t vr_prev_chg;
+    double vr_cos, vr_sin;
     uint64_t t_first, t_last;
     int32_t fd; uint32_t used, bytes, writes, fails;
     uint8_t *buf, *rd;                     /* rd: RD_BYTES for short card reads (f_read) */
@@ -236,6 +281,12 @@ enum { FS_NONE, FS_LIVE, FS_TAG };              /* where the track's focal lengt
 enum { T1_NONE, T1_FRAME, T1_COPY, T1_BACK, T1_SPLIT };
 struct estate {
     uint32_t pending, result, tries, nf, vts, vdelta, trak, ms, n0, n_last, t1_src, rows, cut, temp_fail, focal0, tv0;
+    uint32_t vr_rows, vr_cut, vq_n;
+    uint32_t vr_lock, vr_snap_seen;
+    int64_t vr_snap_idx;
+    uint64_t vr_snap_last;
+    double vr_phi, vr_disp;
+    struct raw vq[VQ_N];                         /* hi without RAW_VR, oldest first */
     uint64_t deadline, mov_size, t1, raw_bytes;
     double disp_us;                              /* the counted frames' period */
     struct cfg c;
@@ -557,10 +608,13 @@ static void pb_end(uint8_t *body, uint8_t *end)
  * unknown: not written), crop,
  * focal length (0.1 mm; unknown: no LensData) and the IMU samples win[0..nwin) (gyro
  * in deg/s minus the clip bias, accel in m/s2, times from base), as many as fit.
- * Frame 0 also has the Header. The rest of the slot is an unknown bytes field (100),
- * which readers skip. Returns the samples written. */
+ * Frame 0 also has the Header. The frame's lens OIS samples vw[0..*nvr) are written
+ * inside FrameMetadata as standard LensOISData (field 19), as many as still fit: *nvr.
+ * The rest of the slot is an unknown bytes field (100), which readers skip. Returns
+ * the IMU samples written. */
 static uint32_t build_slot(uint8_t *s, const struct cfg *c, uint32_t k, double start, uint32_t focal,
-                           uint32_t exp_us, const struct imus *win, uint32_t nwin, uint64_t base)
+                           uint32_t exp_us, const struct imus *win, uint32_t nwin, uint64_t base,
+                           const struct raw *vw, uint32_t *nvr)
 {
     uint8_t *p = s, *e = s + c->slot - 3, *f, *b;
     p = pb_str(p, 1, "GyroflowProtobuf");
@@ -606,6 +660,18 @@ static uint32_t build_slot(uint8_t *s, const struct cfg *c, uint32_t k, double s
         for (int a = 0; a < 3; a++) p = pb_f32(p, 2 + a, (float)(raw_mdps(m->g[a]) - c->bias[a]) * 0.001f);
         for (int a = 0; a < 3; a++) p = pb_f32(p, 5 + a, (float)m->a[a] * c->ascale);
     }
+    uint32_t nv = 0;
+    for (; nv < *nvr && p + OIS_ROW <= e; nv++) {
+        const struct raw *m = &vw[nv];
+        float sx = m->v[2] ? -(float)m->v[2] * OIS_NM_PER_UNIT : 0.0f;
+        float sy = (float)m->v[3] * OIS_NM_PER_UNIT;
+        p = pb_var(p, OIS_FIELD << 3 | 2u);
+        *p++ = OIS_ROW - 3u;
+        p = pb_f64(p, 1, (double)(int64_t)(t64(m->lo, m->hi) - base));
+        p = pb_f32(p, 2, sx);
+        p = pb_f32(p, 3, sy);
+    }
+    *nvr = nv;
     pb_end(f, p);
     uint32_t r = (uint32_t)(s + c->slot - p);           /* >= 3 */
     p = pb_var(p, 100u << 3 | 2u);
@@ -680,6 +746,129 @@ static void frames_take(void)
             L.focal_cur = focal; L.tv_cur = tv;
             raw_put(lo, hi | RAW_LENS, v);
         }
+    }
+}
+
+/* Self-contained bare-metal math helpers for VSYNC phase-lock (no libm).
+ * u in [0, 1) -> sin(2*pi*u), cos(2*pi*u). */
+static void ois_sincos(double u, double *sn, double *cs)
+{
+    double x = u * (2.0 * OIS_PI), sgn = 1.0;
+    if (x > 1.5 * OIS_PI) x -= 2.0 * OIS_PI;
+    else if (x > 0.5 * OIS_PI) { x = OIS_PI - x; sgn = -1.0; }
+    double x2 = x * x;
+    double s = x, ts = x;
+    for (int i = 1; i <= 5; i++) {
+        ts *= -x2 / (double)((2 * i) * (2 * i + 1));
+        s += ts;
+    }
+    double c = 1.0, tc = 1.0;
+    for (int i = 1; i <= 6; i++) {
+        tc *= -x2 / (double)((2 * i - 1) * (2 * i));
+        c += tc;
+    }
+    *sn = s;
+    *cs = sgn * c;
+}
+
+static double ois_atan2(double y, double x)
+{
+    if (x == 0.0) return y > 0.0 ? 0.5 * OIS_PI : y < 0.0 ? -0.5 * OIS_PI : 0.0;
+    double ax = x < 0.0 ? -x : x, ay = y < 0.0 ? -y : y;
+    int swap = ay > ax;
+    double t = swap ? ax / ay : ay / ax;
+    double u = t, base = 0.0;
+    if (t > 0.41421356237309505) {
+        u = (t - 1.0) / (t + 1.0);
+        base = 0.25 * OIS_PI;
+    }
+    double u2 = u * u, a = u, tu = u;
+    for (int i = 1; i <= 5; i++) {
+        tu *= -u2;
+        a += tu / (double)(2 * i + 1);
+    }
+    a += base;
+    if (swap) a = 0.5 * OIS_PI - a;
+    if (x < 0.0) a = OIS_PI - a;
+    if (y < 0.0) a = -a;
+    return a;
+}
+
+static uint64_t ois_grid_ts(uint64_t t1, double disp_us, double phi, int64_t idx)
+{
+    double d = (double)idx * disp_us + phi;
+    int64_t off = (int64_t)(d >= 0.0 ? d + 0.5 : d - 0.5);
+    if (off < 0 && (uint64_t)(-off) >= t1) return 0u;
+    return (uint64_t)((int64_t)t1 + off);
+}
+
+/* The lens's VR state, when it has sent a new status since the last look. The other
+ * side fills the buffer the count does not point at, then counts: a count that moved
+ * by two or more while we read means our buffer may have been refilled. */
+static void lens_vr_take(void)
+{
+    uint32_t kind = *LENS_KIND, n = *LENS_STATUS_COUNT;
+    L.vr_kind = kind;
+    if (kind == 2u || kind == 3u || !n) return;
+    if (L.vr_seen && n == L.vr_n) return;
+    for (int tries = 0; tries < 3; tries++) {
+        const volatile uint8_t *p = LENS_STATUS(n);
+        int16_t v[6];
+        v[0] = (int16_t)(p[0xDF] | p[0xF2] << 8);
+        v[1] = (int16_t)(p[0xF3] | (n & 0xFFu) << 8);
+        for (int i = 0; i < 4; i++) {
+            uint32_t at = i < 2 ? 0xF5u + 2u * (uint32_t)i : 0xF9u + 2u * (uint32_t)i;      /* F5 F7 FD FF */
+            v[2 + i] = (int16_t)(p[at] | p[at + 1u] << 8);
+        }
+        __asm__ volatile("dmb" ::: "memory");
+        uint32_t after = *LENS_STATUS_COUNT;
+        if (after - n >= 2u) { n = after; L.vr_torn++; continue; }
+        uint64_t now = time_us();
+        uint32_t state = (uint32_t)(uint16_t)v[0] | (uint32_t)p[0xF3] << 16;
+        if (L.vr_seen && state != L.vr_state) L.vr_states++;
+        L.vr_state = state; L.vr_n = n; L.vr_seen = 1;
+        int active = (p[0xDF] & 1u) && (int32_t)v[2] != -32768 && (int32_t)v[3] != -32768 &&
+                     (int32_t)v[4] != -32768 && (int32_t)v[5] != -32768;
+        if (!active) { L.vr_emit_seen = 0; return; }
+        int changed = !L.vr_emit_seen || v[2] != L.vr_last_v[0] || v[3] != L.vr_last_v[1] ||
+                      v[4] != L.vr_last_v[2] || v[5] != L.vr_last_v[3];
+        int heartbeat = !changed && (now - L.vr_last_emit >= OIS_HEARTBEAT_US);
+        if (!changed && !heartbeat) return;
+        if (changed) {
+            if (L.frames_in >= 2u && L.t_last > L.t_first) {
+                double disp = (double)(L.t_last - L.t_first) / (double)(L.frames_in - 1u);
+                if (disp >= OIS_DISP_MIN_US && disp <= OIS_DISP_MAX_US) {
+                    if (L.vr_prev_chg && now > L.vr_prev_chg) {
+                        uint64_t dt = now - L.vr_prev_chg;
+                        L.vr_dt_n++;
+                        if ((double)dt >= disp * 0.60 && (double)dt <= disp * 1.40) L.vr_dt_ok++;
+                    }
+                    int64_t rel = (int64_t)(now - L.t_last);
+                    int64_t lim = (int64_t)(disp * 2.0);
+                    if (rel >= -lim && rel <= lim) {
+                        double r = (double)rel;
+                        int32_t q = (int32_t)(r / disp);
+                        r -= (double)q * disp;
+                        if (r < 0.0) r += disp;
+                        if (r >= disp) r -= disp;
+                        double sn, cs;
+                        ois_sincos(r / disp, &sn, &cs);
+                        L.vr_cos += cs;
+                        L.vr_sin += sn;
+                        L.vr_lock_n++;
+                    }
+                }
+            }
+            L.vr_prev_chg = now;
+        }
+        uint64_t ts = now;
+        if (L.vr_emit_seen && ts <= L.vr_last_emit) ts = L.vr_last_emit + 1u;
+        L.vr_emit_seen = 1;
+        L.vr_last_emit = ts;
+        for (int i = 0; i < 4; i++) L.vr_last_v[i] = v[2 + i];
+        L.vr_rows++;
+        raw_put((uint32_t)ts, ((uint32_t)(ts >> 32) & ~RAW_FLAGS) | RAW_VR, v);
+        return;
     }
 }
 
@@ -1059,6 +1248,8 @@ static uint32_t embed_start(void)
         if (!f_seek(fd, size) || !m_write(fd, h, 16)) goto out;
         E.mfd = fd; E.phase = 1;
         E.k = 0; E.have = 0; E.fq_h = E.fq_f = E.fq_t = 0; E.raw_pos = 0; E.rows = E.cut = 0;
+        E.vr_rows = E.vr_cut = E.vq_n = 0;
+        E.vr_snap_seen = 0; E.vr_snap_idx = 0; E.vr_snap_last = 0;
         E.lo = E.t1 + (uint64_t)((double)c->c_us - cap / 2.0);
         return EM_OK;
     }
@@ -1096,6 +1287,13 @@ static void lens_pop(void)
     E.fq_t++;
 }
 
+/* the n oldest waiting VR records are done with */
+static void vq_drop(uint32_t n)
+{
+    E.vq_n -= n;
+    for (uint32_t i = 0; i < E.vq_n; i++) E.vq[i] = E.vq[i + n];
+}
+
 static uint32_t embed_frames(int last)
 {
     uint8_t *b = L.buf;
@@ -1127,6 +1325,35 @@ static uint32_t embed_frames(int last)
                     }
                     E.have = 0; continue;
                 }
+                if (E.nx.hi & RAW_VR) {
+                    E.nx.hi &= ~RAW_VR; E.have = 0;
+                    if (E.vr_lock) {
+                        uint64_t ts = t64(E.nx.lo, E.nx.hi);
+                        double pos = ((double)(int64_t)(ts - E.t1) - E.vr_phi) / E.vr_disp;
+                        int64_t idx = (int64_t)(pos >= 0.0 ? pos + 0.5 : pos - 0.5);
+                        uint64_t snapped;
+                        if (!E.vr_snap_seen || idx > E.vr_snap_idx) {
+                            snapped = ois_grid_ts(E.t1, E.vr_disp, E.vr_phi, idx);
+                            E.vr_snap_idx = idx;
+                        } else {
+                            /* Collision (rare stall): bisect toward next grid point so we never
+                             * cascade onto future grid slots or create a 1 us spline spike. */
+                            uint64_t nxt = ois_grid_ts(E.t1, E.vr_disp, E.vr_phi, E.vr_snap_idx + 1);
+                            snapped = nxt > E.vr_snap_last + 1u
+                                    ? E.vr_snap_last + (nxt - E.vr_snap_last) / 2u
+                                    : E.vr_snap_last + 1u;
+                        }
+                        if (E.vr_snap_seen && snapped <= E.vr_snap_last) snapped = E.vr_snap_last + 1u;
+                        E.vr_snap_seen = 1u;
+                        E.vr_snap_last = snapped;
+                        E.nx.lo = (uint32_t)snapped;
+                        E.nx.hi = (uint32_t)(snapped >> 32);
+                    }
+                    if (!k && t64(E.nx.lo, E.nx.hi) < E.lo) continue;       /* before the clip */
+                    if (E.vq_n == VQ_N) { vq_drop(1); E.vr_cut++; }
+                    E.vq[E.vq_n++] = E.nx;
+                    continue;
+                }
                 uint64_t ts = t64(E.nx.lo, E.nx.hi);
                 if (ts >= hi) break;
                 if (ts >= E.lo) {
@@ -1146,8 +1373,13 @@ static uint32_t embed_frames(int last)
             if (tv != E.exp_tv) { E.exp_tv = tv; E.exp_us = tv_us(tv); }
             uint32_t exp_us = E.exp_us ? E.exp_us : E.tag_exp_us;
             double start = cdel + (double)k * cap - (double)(c->readout_us / 2u);
-            uint32_t put = build_slot(b + used, c, k, start, E.focal, exp_us, win, nwin, E.t1);
+            uint32_t vdue = 0, nvr;
+            while (vdue < E.vq_n && t64(E.vq[vdue].lo, E.vq[vdue].hi) < hi) vdue++;
+            nvr = vdue;
+            uint32_t put = build_slot(b + used, c, k, start, E.focal, exp_us, win, nwin, E.t1, E.vq, &nvr);
             E.rows += put; E.cut += nwin - put;
+            E.vr_rows += nvr; E.vr_cut += vdue - nvr;
+            vq_drop(vdue);
             used += c->slot;
             if (used + c->slot > RBUF_AT) {
                 if (!m_write(E.mfd, b, used)) goto out;
@@ -1335,6 +1567,15 @@ static void diag_report(void)
     p = put_str(p, ",live_changes,"); p = put_dec(p, L.tv_changes);
     p = put_str(p, ",tag_us,"); p = put_dec(p, E.tag_exp_us);
     p = put_str(p, ",used,"); p = put_str(p, E.exp_src == FS_LIVE ? "live" : E.exp_src == FS_TAG ? "tag" : "none");
+    p = put_str(p, "\nlens_vr,lens_kind,"); p = put_dec(p, L.vr_kind);
+    p = put_str(p, ",read,"); p = put_dec(p, L.vr_rows);
+    p = put_str(p, ",written,"); p = put_dec(p, E.vr_rows);
+    p = put_str(p, ",cut,"); p = put_dec(p, E.vr_cut);
+    p = put_str(p, ",torn,"); p = put_dec(p, L.vr_torn);
+    p = put_str(p, ",state_changes,"); p = put_dec(p, L.vr_states);
+    p = put_str(p, ",last_state,"); p = put_hexn(p, L.vr_state, 6);
+    p = put_str(p, ",locked,"); p = put_dec(p, E.vr_lock);
+    p = put_str(p, ",phi_us,"); p = put_dec(p, E.vr_lock ? (uint32_t)(E.vr_phi + 0.5) : 0u);
     p = put_str(p, "\nimu,rate_hz,"); p = put_dec(p, E.c.imu_hz);
     p = put_str(p, ",raw_drops,"); p = put_dec(p, L.raw_drops);
     p = put_str(p, ",bias_mdps,"); p = put_int(p, E.c.bias[0]); *p++ = ' ';
@@ -1412,6 +1653,23 @@ static void log_close(uint64_t now)
      * the first-frame copy, else back from the first one seen at the period */
     E.disp_us = L.frames_in > 1u && L.n_last > L.n_first ?
                 (double)(L.t_last - L.t_first) / (double)(L.n_last - L.n_first) : 0.0;
+    E.vr_disp = L.frames_in > 1u && L.t_last > L.t_first ?
+                (double)(L.t_last - L.t_first) / (double)(L.frames_in - 1u) : 0.0;
+    int hfr = E.disp_us > 0.0 && E.disp_us < OIS_DISP_MIN_US;
+    int dt_ok = hfr ? (L.vr_dt_ok * 20u >= L.vr_dt_n * 17u) : (L.vr_dt_ok * 2u >= L.vr_dt_n);
+    double r2_min = hfr ? OIS_LOCK_R2_HFR : OIS_LOCK_R2;
+    E.vr_lock = 0; E.vr_phi = 0.0;
+    if (E.vr_disp >= OIS_DISP_MIN_US && E.vr_disp <= OIS_DISP_MAX_US &&
+        L.vr_lock_n >= OIS_LOCK_MIN_N && L.vr_dt_n >= OIS_LOCK_MIN_DT && dt_ok) {
+        double r2 = L.vr_cos * L.vr_cos + L.vr_sin * L.vr_sin;
+        double n2 = (double)L.vr_lock_n * (double)L.vr_lock_n;
+        if (r2 >= r2_min * n2) {
+            double ang = ois_atan2(L.vr_sin, L.vr_cos);
+            if (ang < 0.0) ang += 2.0 * OIS_PI;
+            E.vr_phi = ang * (E.vr_disp / (2.0 * OIS_PI));
+            E.vr_lock = 1u;
+        }
+    }
     E.n0 = L.n_first; E.n_last = L.n_last; E.t1 = L.t_first;
     E.t1_src = L.frames_in ? T1_FRAME : T1_NONE;
     if (L.frames_in && L.cont) E.t1_src = T1_SPLIT;
@@ -1493,6 +1751,12 @@ static void log_open(const char *vp, uint32_t dot, uint64_t t0)
     L.frames_in = L.n_first = L.n_last = 0; L.focal_cur = 0xFFFFu;
     L.focal_min = L.focal_max = L.focal_changes = 0;
     L.tv_cur = 0xFFFFu; L.tv_first = L.tv_min = L.tv_max = L.tv_changes = 0;
+    L.vr_n = L.vr_seen = L.vr_rows = L.vr_torn = L.vr_kind = L.vr_state = L.vr_states = 0;
+    L.vr_emit_seen = 0; L.vr_last_emit = 0;
+    L.vr_lock_n = L.vr_dt_n = L.vr_dt_ok = 0;
+    L.vr_prev_chg = 0;
+    L.vr_cos = L.vr_sin = 0.0;
+    for (int i = 0; i < 4; i++) L.vr_last_v[i] = 0;
     /* The ring holds the counted frames since the last clip closed: this one's first
      * frames, even when the IMU task noticed the clip late. */
     {
@@ -1547,7 +1811,7 @@ static void log_sample(uint64_t t, const int16_t g[3])
 {
     if (!L.open || !L.buf) return;
     int16_t v[6] = { g[0], g[1], g[2], L.acc[0], L.acc[1], L.acc[2] };
-    raw_put((uint32_t)t, (uint32_t)(t >> 32) & ~RAW_LENS, v);
+    raw_put((uint32_t)t, (uint32_t)(t >> 32) & ~RAW_FLAGS, v);
     if (!L.cal) return;
     if (!L.cal_from) L.cal_from = t + CAL_SKIP_US;            /* skip the start-up transient */
     if (t >= L.cal_from) {
