@@ -45,6 +45,10 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 
               level_root=(71, 1), level_value=(78, 1),
               # ISO double press (v100, photo/iso_double_click_ui.py): the same way.
               isodbl_root=(83, 1), isodbl_value=(116, 1),
+              # Hyper P (photo/hyperp_ui.py): row label and current value.
+              hyperp=(34, 2),
+              # Double-tap OK to P (photo/ok_double_tap_ui.py): row label and current value.
+              okdt=(36, 2),
               # Soft focus (photo/soft_focus_ui.py): root + current value, shares aftrk choice slots.
               soft_root=(99, 1), soft_value=(189, 1),
               # Portrait skin softening (photo/skin_soften_ui.py): root + current value, shares flock choice slots.

@@ -75,6 +75,8 @@ KNOWN_TAGS = {
     0x304C4D57: 'mode-look-memory (WML0)',
     0x314C4D57: 'mode-look-memory (WML1)',
     0x324C4D57: 'mode-look-memory (WML2)',
+    0x31504857: 'hyper-p',
+    0x31544B4F: 'ok-double-tap',
 }
 
 
