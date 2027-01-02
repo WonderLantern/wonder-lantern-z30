@@ -8,6 +8,7 @@ import sys
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch as mock_patch
 
 from z30_extensions import card
 from z30_extensions.container import extract_eg
@@ -28,7 +29,17 @@ class BurstLutTest(unittest.TestCase):
     def setUpClass(cls):
         stock = extract_eg(SOURCE.read_bytes())
         patch, report = card.build_card(stock, 'full', card.build_resident(stock), menu_tab=True)
-        cls.load_patch(card.parse(card.pack(patch)), report['features'])
+        cls.stock, cls.package = stock, card.parse(card.pack(patch))
+        cls.load_patch(cls.package, report['features'])
+
+    def test_release_controls_borrow_and_restore_silent_jpeg(self):
+        root = SOURCE.parent
+        paths = [str(root / 'tools'), str(root / 'research' / 'high_speed_burst')]
+        with mock_patch.object(sys, 'path', paths + sys.path):
+            import verify_selector
+
+            result = verify_selector.exercise(self.stock, self.package, self.burst, layout_base=BASE)
+        self.assertEqual(result['auto_mode'], 6)
 
     @classmethod
     def load_patch(cls, patch, features):
@@ -64,7 +75,7 @@ class BurstLutTest(unittest.TestCase):
         self.state = BASE + b['state']
         (self.guard,) = struct.unpack('<I', u.mem_read(self.ctl + 16, 4))
         # Simulate only the controller. Return through the real sound wrapper
-        # (disabled by default) before checking the caller's stack and result.
+        # before checking the caller's stack and result.
         self.arm_calls = []
         site = BASE + 0x1018C
         u.mem_write(site, vm.assemble('bx lr;', site, 2))

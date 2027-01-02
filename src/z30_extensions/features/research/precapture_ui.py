@@ -84,8 +84,10 @@ def switch_code(plan, f):
     save = """cmp r9,#0;beq saved;LIVE_SAVE;cmp r0,#1;bne save_error;saved:""" if peer else ''
     restore = """cmp r9,#0;beq retry;str r9,[r8];movs r0,#0;str r0,[r8,#12];
         dmb ish;LIVE_APPLY;retry:""" if peer else ''
+    leave_burst = (f'{n(plan.burst_return_settings)}cmp r0,#1;bne failed;'
+                   if hasattr(plan, 'burst_return_settings') else '')
     return f"""push {{r4-r10,lr}};mov r4,r0;mov r5,r1;mov r6,r2;
-        cmp r4,#0;beq choose;ldr r7,[r6];
+        cmp r4,#0;beq choose;{leave_burst}ldr r7,[r6];
         {c('r0',queue)}{n(api['pc_busy'])}cmp r0,#0;bne failed;
         {live}
         cmp r7,#0;bne stop_std;ldr r0,[r6,#12];cmp r0,#1;beq clear;

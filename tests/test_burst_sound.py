@@ -71,17 +71,17 @@ class BurstSoundInputs(unittest.TestCase):
                 self.assertEqual(card._burst_pcm(stock, presets, True, True, other), PCM)
 
     @unittest.skipUnless(SOURCE.is_file(), 'needs stock firmware')
-    def test_standard_card_without_local_audio(self):
+    def test_standard_card_defaults_to_enabled_click_without_local_audio(self):
         stock = extract_eg(SOURCE.read_bytes())
         packed, report = card.build_card(
             stock, ['high-speed-burst', 'shutter-sound'], card.build_resident(stock), menu_tab=True
         )
         audio = report['features']['high_speed_burst']['sound']
         self.assertEqual(
-            report['card']['burst_sound'], dict(cue='Click', default_enabled=False, block_frames={'C20': 25, 'C30': 27})
+            report['card']['burst_sound'], dict(cue='Click', default_enabled=True, block_frames={'C20': 25, 'C30': 27})
         )
         self.assertEqual(packed.tail.count(burst.builtin_click()), 1)
-        self.assertEqual(struct.unpack_from('<I', packed.tail, audio['switch'] - BASE)[0], 0)
+        self.assertEqual(struct.unpack_from('<I', packed.tail, audio['switch'] - BASE)[0], 1)
 
 
 @unittest.skipUnless(UC_HOOK_CODE and SOURCE.is_file(), 'needs Unicorn and stock firmware')

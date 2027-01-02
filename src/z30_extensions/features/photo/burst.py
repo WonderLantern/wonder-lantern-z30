@@ -7,7 +7,7 @@ from ... import card
 from ...assembly import constant as c, invoke as n, jump
 from ...platform.z30_120 import BASE
 from ..gyro.native import emit, pack
-from . import burst_guard as drive_guard, burst_menu as dual_menu
+from . import burst_guard as drive_guard, burst_menu as dual_menu, burst_modes
 from .burst_guard import ACTIVE
 from .burst_menu import check
 import struct
@@ -67,7 +67,8 @@ class Burst:
 
             audio = reserve(plan, self.layout, meta['limits'])
             self.layout['sound'] = audio
-        self.page = dual_menu.selector(self.ctl, self.fn, meta['limits'], audio)
+        self.modes = burst_modes.Modes(plan, self.fn)
+        self.page = dual_menu.selector(self.ctl, self.modes.ui, meta['limits'], audio)
         # Pre-capture is optional. Only the combined menu binds the
         # half-press task, so a burst-only card stays a full-press build.
         plan.fast_pre = (
@@ -140,7 +141,8 @@ class Burst:
             self.layout['fast_lut'] = burst_lut.install(plan, self.layout, self.page.f)
             freeze = self.layout['fast_lut']['freeze']
         self._guard_capture(plan, freeze)
-        self.layout['ui'] = dual_menu.install(plan, self.ctl, self.fn, self.page)
+        self.layout['auto_mode'] = self.modes.install(plan, self.ctl, self.page.f)
+        self.layout['ui'] = dual_menu.install(plan, self.ctl, self.modes.ui, self.page)
         self.layout['peer_picks'] = [
             self.page.f[k] for k in ('precap_pick', 'precap_pick_standard', 'live_pick') if k in self.page.f
         ]

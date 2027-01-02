@@ -56,7 +56,7 @@
 | `imenu-page2` | 拍照 i 菜单扩展至两页 24 格（支持自定义设定 f1 自定义第 2 页） | — |
 | `pre-capture` | 标准预拍摄保存全按前的 3 或 5 张电子快门照片，再拍一张机械快门照片。搭配高速连拍时可选实验性的 [C20 / C30 高速预拍摄](high-speed-burst.md#高速预拍摄)，保留全按前 0.3、0.5 或 1 秒的 JPEG。默认关闭，快门需为 1/60 秒或更快 | [文档](jpeg-precapture-queue.md)，仅卡加载版² |
 | `live-photo` | 实况照片：半按 0.3 秒后开始缓存，另存一张内嵌按快门前约 3 秒视频的 JPEG。拍照 → 实况照片，默认关闭 | [文档](live-photo.md)，仅卡加载版² |
-| `high-speed-burst` | 高速连拍 C20 / C30，静音摄影、纯 JPEG，每组上限 100 / 54 张。关闭预拍摄和实况照片后，按住机背连拍键转动主拨轮选档。搭配 `shutter-sound` 可使用[连拍音效](high-speed-burst.md#连拍音效) | [使用与限制](high-speed-burst.md)，仅卡加载版² |
+| `high-speed-burst` | 高速连拍 C20 / C30，每组上限 100 / 54 张。按住机背连拍键转动主拨轮选档，临时切到静音摄影和纯 JPEG，退出后恢复原设置。搭配 `shutter-sound` 默认开启内置 Click，可在[连拍音效](high-speed-burst.md#连拍音效)中关闭 | [使用与限制](high-speed-burst.md)，仅卡加载版² |
 | `tone-mode` | 视频色调模式，支持 SDR（默认）、HLG 和 N-Log。可从视频拍摄菜单或扩展菜单选择。切回照片后恢复 SDR。编码仍为 8-bit 4:2:0，重启后使用 HLG 或 N-Log 需切换一次照片 → 视频 | 原厂单色直方图白屏复测均可达 255，自定义 RGB 尚未核对。见 [#163](https://github.com/WonderLantern/wonder-lantern-z30/issues/163) |
 | `open-gate` | Open Gate：原厂“画面尺寸/帧频”列表末尾增加 3:2 全画幅录像，实际编码 3072×2048（24p / 25p / 30p） | [文档](open-gate-32-readout.md)，仅卡加载版² |
 | `oversampled-1080p` | 1080p 超采样：原厂“画面尺寸/帧频”列表末尾增加 1080p HQ（24p / 25p / 30p），由 4K 读出 2×2 平均得到，摩尔纹比原厂 1080p 少，读出时间与 4K 相同。需要 `open-gate` | [文档](oversampled-1080p.md)，仅卡加载版² |

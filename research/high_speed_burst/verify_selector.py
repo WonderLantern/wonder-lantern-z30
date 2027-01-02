@@ -14,7 +14,7 @@ from dual_menu import REAR, STRIPS, IDS, OBJECT
 from link_v89 import ACTIVE, READY, card
 
 
-def exercise(stock, pkg, layout, raw):
+def exercise(stock, pkg, layout, raw=None, *, layout_base=None):
     cx = Context(stock, stock)
     u = cx.u
     base = card.CHECK_BASES[1]
@@ -24,6 +24,10 @@ def exercise(stock, pkg, layout, raw):
     for e in pkg.edits:
         cx.map(e.address, len(e.expected))
         u.mem_write(e.address, card.relocate(e.replacement, e.relocs, delta))
+    # card.build_card reports addresses from the last verification link.
+    # Research builds pass the layout of the first link instead.
+    if layout_base is not None:
+        delta = base - layout_base
     ui = layout['ui']
     full = bool(ui.get('options'))
     # Only live view and the flash frame use burst_option and the display ABI.
@@ -34,7 +38,12 @@ def exercise(stock, pkg, layout, raw):
         check(len(ui['options']) == 2 + int(bool(audio)), 'Unexpected burst option count')
     task_count = 5 if full else 4
     state, ctl = base + layout['state'], base + layout['control']
-    fn = {k: base + layout['offsets']['C30'] + addr for k, addr in raw.items()}
+    if raw is None:
+        from z30_extensions.features.photo.burst_payload import load
+
+        fn = {k: base + addr for k, addr in load()[1]['functions'].items()}
+    else:
+        fn = {k: base + layout['offsets']['C30'] + addr for k, addr in raw.items()}
 
     def put(a, value):
         u.mem_write(a, struct.pack('<I', value))
@@ -45,12 +54,16 @@ def exercise(stock, pkg, layout, raw):
     props = {0x502: 3, 0x570: 0, 0x188C: 0, 0x57B: 1, 0x181A: 3, 0x209: 0, 0x20A: 0, 8: 0}
     props.update({0x111B: 0, 0x1122: 0, 0x1400: 0})
     paths, dirs, tasks = [], [], []
+    sound_task = audio['task'] + delta if audio else None
+    sound_posts = []
     rendered = {}
     transitions = []
     shown = []
     menu_ram = RAM + 0x10000
     menu_open = False
     fail = False
+    auto = layout.get('auto_mode')
+    reject_setting = None
 
     def service(machine, pc, size, data):
         a, b = machine.reg_read(UC_ARM_REG_R0), machine.reg_read(UC_ARM_REG_R1)
@@ -58,7 +71,11 @@ def exercise(stock, pkg, layout, raw):
         if pc == 0x10465984:
             rc = props[a]
         elif pc == 0x10465990:
-            props[a] = b
+            if a != reject_setting:
+                props[a] = b
+                if a == 0x502:
+                    props[0x181A] = b
+                rc = 1
         elif pc == 0x102C89C4:
             paths.append(bytes(u.mem_read(a, 20)).split(b'\0')[0].decode())
             rc = 0x80000001 if fail else 0x80000010
@@ -67,6 +84,12 @@ def exercise(stock, pkg, layout, raw):
             rc = int(len(dirs) == 1)
         elif pc == 0x10199D78:
             put(a, 1)
+        elif pc == 0x10219876 and a == sound_task:
+            check(not word(a), 'Burst sound task started twice')
+            put(a, task_count + 1)
+        elif pc == 0x10199CDC:
+            check(a == sound_task and b == 1, 'Unexpected sound event')
+            sound_posts.append(word(a + 44))
         elif pc == 0x10219876:
             tasks.append(b)
             put(a, len(tasks))
@@ -91,6 +114,7 @@ def exercise(stock, pkg, layout, raw):
         0x10199D78,
         0x10219876,
         0x10199CD6,
+        0x10199CDC,
         0x1020BB8A,
         0x10460D56,
         ui['getter'] + delta,
@@ -214,7 +238,8 @@ def exercise(stock, pkg, layout, raw):
         props[0x188C] = movie
         cx.block(0x1030BFC8, 0x1030BFD2)
         check(not transitions, 'Rear button diverted from Fn overlay')
-    for key, bad in ((0x188C, 1), (0x57B, 0), (0x181A, 1)):
+    invalid = ((0x188C, 1), (0x181A, 1), (0x502, 2)) if auto else ((0x188C, 1), (0x57B, 0), (0x181A, 1))
+    for key, bad in invalid:
         prior, props[key] = props[key], bad
         check(not cx.call(actions[5]) and not current() and not tasks, 'Invalid camera state allowed')
         props[key] = prior
@@ -269,27 +294,21 @@ def exercise(stock, pkg, layout, raw):
                     word(state + lab[21 - index]) == option and word(ctl + 28 + index * 4) == option, 'Display option'
                 )
         if audio:
-            # Exercise the actual picker and check its wake requests. The
-            # worker and RTOS services are exercised by test_burst_sound.
-            wake = audio['wake'] + delta
+            # Run the real wake path through the RTOS post. The audio worker
+            # itself is exercised by test_burst_sound.
             switch = audio['switch'] + delta
-            calls = []
-
-            def wake_sound(machine, pc, size, data):
-                calls.append(word(switch))
-                machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
-
-            hook = u.hook_add(UC_HOOK_CODE, wake_sound, begin=wake, end=wake)
-            for enabled in (1, 0):
+            callback = (audio['worker'] + delta) | 1
+            check(sound_posts == [callback], 'C20 did not wake burst sound')
+            check(word(switch) == 1, 'Burst sound should start enabled')
+            for enabled in (0, 1):
                 check(cx.call(ui['options'][2] + delta, (enabled, RAM)) == 1, 'Rejected burst sound option')
                 check(word(switch) == enabled and not word(ctl + 28) and not word(ctl + 32), 'Burst sound switch')
-            u.hook_del(hook)
-            check(calls == [1, 0], 'Burst sound wake requests')
+                check(sound_posts == [callback] * (1 + enabled), 'Burst sound wake requests')
     check(dirs == ['A:\\Z30\\B000', 'A:\\Z30\\B001'] and len(paths) == 2, 'Directory collision')
     check(cx.call(picker, (2, RAM)) and current() == 2, 'Extensions C30 selection')
     check_options(2)
     check(len(dirs) == 2 and len(tasks) == task_count, 'ARM leaked directories or tasks')
-    ticket = state + word(fn['lab_layout'] + 40)
+    ticket = state + (layout['lab'][10] if raw is None else word(fn['lab_layout'] + 40))
     put(ticket, 2)
     if full:
         for index, address in enumerate(display_options):
@@ -493,6 +512,84 @@ def exercise(stock, pkg, layout, raw):
                 check((len(paths), len(dirs)) == probes, 'Early directory reservation')
                 check(cx.call(fn['burst_preselect'], (ctl, mode, 0)) and not current() and not word(pre), 'Cancel')
         props.update({0x57B: 1, 0x181A: 3, 0x502: 3})
+    cases = 0
+    if auto:
+        tick = auto['tick'] + delta
+        pending = auto['state'] + delta + 4
+        menu_open = True
+
+        def formats():
+            return props[0x57B], props[0x502], props[0x181A]
+
+        def rear(dest):
+            cx.call(0x1030EB62)
+            cx.call(0x100852E0, ((dest - word(word(REAR + 16) + 8)) % 7, 0))
+            put(RAM + 24, REAR)
+            u.reg_write(UC_ARM_REG_R0, RAM)
+            cx.block(0x104C1278, 0x104C1282)
+
+        for silent in (0, 1):
+            for fmt in (0, 1, 3):
+                props.update({0x57B: silent, 0x502: fmt, 0x181A: fmt})
+                previous = formats()
+                rear(5)
+                check(current() == 1 and formats() == (1, 3, 3), 'Rear C20 did not borrow silent JPEG')
+                cx.call(tick)
+                rear(6)
+                check(current() == 2 and formats() == (1, 3, 3), 'Switching C20 to C30 lost the loan')
+                rear(0)
+                check(not current() and not word(pending) and formats() == previous, 'Rear exit did not restore')
+                check(cx.call(actions[6]) and current() == 2, 'Photo release C30')
+                check(cx.call(picker, (0, RAM)) and formats() == previous, 'Exit from extension picker')
+                check(props[0x209] == 0 and not props[8], 'OFF did not restore the original single drive')
+                cases += 1
+        for drive in (0, 1, 2, 3, 4):
+            cx.call(actions[drive])
+            saved = tuple(props[k] for k in (0x209, 0x20A, 8))
+            check(cx.call(actions[5]) and cx.call(actions[6]), 'Drive round trip')
+            check(cx.call(auto['release'] + delta), 'Handoff to pre-capture')
+            check(tuple(props[k] for k in (0x209, 0x20A, 8)) == saved, 'Lost original drive')
+        cx.call(actions[0])
+        props.update({0x57B: 0, 0x502: 1, 0x181A: 1})
+        for reject_setting in (0x502, 0x57B):
+            check(not cx.call(actions[5]) and not current(), 'Ignored rejected property')
+            check(formats() == (0, 1, 1) and not word(pending), 'Failed setting leaked')
+        reject_setting = None
+        props.update({0x570: 2, 0x571: 1, 0x57E: 0})
+        check(not cx.call(actions[6]) and formats() == (0, 1, 1), 'Flash bracket changed')
+        props.update({0x570: 0, 0x571: 0})
+        check(cx.call(picker, (1, RAM)) and current() == 1, 'Extension C20')
+        # Simulate the controller relinquishing its ticket after the last write.
+        check(cx.call(fn['burst_select'], (ctl, 0)) and not current(), 'Simulated group end')
+        check(formats() == (1, 3, 3), 'Controller touched borrowed settings')
+        reject_setting = 0x502
+        cx.call(tick)
+        check(word(pending), 'Dropped failed restore')
+        reject_setting = None
+        cx.call(tick)
+        check(formats() == (0, 1, 1) and not word(pending), 'Post-capture restore')
+        check(props[0x209] == 0, 'Post-capture drive')
+        check(cx.call(actions[5]), 'Explicit H+ entry')
+        cx.call(actions[3])
+        check(formats() == (0, 1, 1) and props[0x209] == 1 and props[0x20A] == 2, 'Explicit H+ lost')
+        for item in auto['peers']:
+            peer = menu_ram + item['offset']
+            put(peer, 1)
+            put(peer + 12, 2)
+
+            def apply_peer(machine, pc, size, data):
+                put(peer + 12, word(peer) + 1)
+                machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+            site = item['apply'] + delta
+            h = u.hook_add(UC_HOOK_CODE, apply_peer, begin=site, end=site)
+            check(cx.call(actions[5]) and not word(peer), 'Idle peer was not suspended')
+            cx.call(actions[0])
+            check(word(peer) == 1 and not word(peer + 12) and formats() == (0, 1, 1), 'Resume peer')
+            u.hook_del(h)
+            put(peer, 0)
+            put(peer + 12, 1)
+        menu_open = False
     # No spare group available. A failed reservation must not publish a
     # ticket or silently overwrite an earlier burst.
     u.mem_write(state, bytes(layout.get('size', 151472)))
@@ -503,11 +600,14 @@ def exercise(stock, pkg, layout, raw):
     fail = True
     check(not cx.call(actions[5]) and not word(base + ACTIVE) and not word(ticket), 'ARM on storage fault')
     check(props[8] == 1 and len(paths) - probes == 1, 'Storage fault changed drive or kept probing')
+    if auto:
+        check(formats() == (0, 1, 1) and not word(pending), 'Storage fault changed image settings')
     meter = check_meter(cx, fn['burst_meter']) if not full else None
     return dict(
         stock=5,
         strips=3,
         rear_dial=True,
+        auto_mode=cases,
         translations=3,
         tasks=task_count,
         directories=dirs,

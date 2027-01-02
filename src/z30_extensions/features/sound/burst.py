@@ -82,7 +82,7 @@ def reserve(plan, layout, limits):
     state = plan.tail_base + layout['state']
     plan.alloc(bytes(-plan.address % 64))
     pcm = plan.burst_sound if plan.burst_sound is not None else builtin_click()
-    enabled = plan.burst_sound is not None
+    enabled = True  # Both the synthesized Click and optional local cue start on.
     samples = [(plan.alloc(data), len(data)) for data in (*clips(pcm), fade(pcm, BRIDGE))]
     counts = (limits['C20'], limits['C30'])
     capacity = max(stride * count for stride, count in zip(STRIDES, counts))

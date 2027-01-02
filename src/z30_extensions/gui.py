@@ -51,7 +51,7 @@ PRESET_LABELS_EN = {
     'video-rot': 'Automatic video orientation, locked when recording starts',
     'bitrate-slowmo-uncap': 'In-camera bitrate profiles; longer slow-motion recording',
     'tone-mode': 'Video Tone mode (SDR / HLG / N-Log), shown in both the stock Movie Shooting Menu and Extensions -> Video; enables stock BT.2020 HLG and N-Log curves (SDR by default, saved in Z30/WL.CFG); currently 8-bit 4:2:0 encoding, and after power-on non-SDR modes need one Photo -> Movie switch to latch',
-    'high-speed-burst': 'C20 / C30 silent JPEG bursts, up to 100 / 54 shots in Z30/Bnnn. Turn off Pre-capture and Live Photo. Add shutter sound for burst clicks. A local Z8-C.wav beside the firmware is embedded when present. SD card only.',
+    'high-speed-burst': 'C20 / C30 bursts, up to 100 / 54 shots in Z30/Bnnn. Temporarily switches to silent JPEG only and restores settings on exit. With shutter sound, Click is on by default. Turn it off under Burst sound. A local Z8-C.wav beside the firmware is embedded when present. SD card only.',
     'mode-look-memory': 'Per-mode look memory: remembers and restores Photo LUT (with strength), Cloud Color, Film grain (with Write to NEF) and Soft focus for P/S/A/M/U1/U2/U3 when the mode dial turns (skips AUTO); Extensions -> Image effects, off by default, saved in Z30/WL.CFG',
     'aspect-profiles': 'Custom photo aspect ratios; the camera crops live view natively and draws its own black bars (as for stock 1:1 / 16:9), keeps stock grid',
     'photo-zebra': 'Zebra pattern in photo live view, with its own switch, pattern and threshold, and a Highlight display entry in custom setting f2 (Fn1 / Fn2) to toggle it directly',
