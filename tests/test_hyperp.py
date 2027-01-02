@@ -7,7 +7,10 @@ pins aperture (front dial) or shutter (rear dial) and resumes in the stock S/A/M
 it Off, the detour reproduces the stock P-branch head it replaced and falls into the intact
 program-shift code, so P behaves exactly as stock. The presets, slots, category row and config
 tag are checked in plain Python; the On / Off routing of both dispatchers runs in Unicorn on
-the patched image, jumping through the real hook sites with a controlled dial stack.
+the patched image, jumping through the real hook sites with a controlled dial stack. The
+persisted On / Off record runs through the real save / restore code against the fixture's SD
+model: fresh defaults to On, a saved choice survives the next boot, and a corrupt or
+out-of-range record restores On.
 """
 
 import struct
@@ -17,6 +20,7 @@ from pathlib import Path
 from z30_extensions.build import EXPERIMENTAL_FEATURES, FULL_FEATURES, MENU_FEATURES, PRESETS, build, resolve_presets
 from z30_extensions.features.photo import hyperp as hp
 from z30_extensions.features.photo import hyperp_ui as hpu
+from z30_extensions.host.config import CFG_CAMERA_PATH, pack_config, unpack_config
 from z30_extensions.platform.z30_120 import BASE
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -227,6 +231,55 @@ class RoutingTest(unittest.TestCase):
             m = self.machine(on=on)
             m.run(hp.SITEA, (1, 0))
             self.assertIn('choice', m.kinds())
+
+
+@unittest.skipUnless(Uc and SOURCE.exists(), 'needs unicorn and Z_30_0120.bin')
+class PersistenceTest(unittest.TestCase):
+    """The On / Off choice persists in Z30/WL.CFG (tag WHP1). The real save / restore
+    Thumb-2 code runs against the fixture's SD model: a fresh camera defaults to On, a saved
+    choice survives the next power cycle, and a corrupt or out-of-range record restores On."""
+
+    @classmethod
+    def setUpClass(cls):
+        import sys
+
+        tools = str(ROOT / 'tools')
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        from z30_extensions.container import extract_eg
+        from verify_sound_settings import Fixture
+
+        cls.stock = extract_eg(SOURCE.read_bytes())
+        cls.image, cls.report = build(cls.stock, ['hyper-p'])
+        cls.Fixture = Fixture
+        cls.ctrl = cls.report['features']['hyperp_control']
+        cls.state_offset = cls.ctrl['state_offset']
+        cls.save = int(cls.ctrl['functions']['hyperp_save'], 16)
+
+    def fixture(self, files):
+        return self.Fixture(self.stock, self.image, self.report, files)
+
+    def test_fresh_state_defaults_to_on(self):
+        self.assertEqual(self.fixture({}).word(self.state_offset), hpu.ON)
+
+    def test_saved_choice_survives_the_next_power_cycle(self):
+        files = {}
+        fx = self.fixture(files)
+        fx.set(self.state_offset, hpu.OFF)
+        self.assertEqual(fx.call(self.save), 1)
+        self.assertEqual(unpack_config(files[CFG_CAMERA_PATH])[hpu.MAGIC], (0, hpu.OFF, 0, 0))
+        self.assertEqual(self.fixture(files).word(self.state_offset), hpu.OFF)
+
+    def test_corrupt_or_out_of_range_record_restores_the_default(self):
+        good = pack_config({hpu.MAGIC: (0, hpu.OFF, 0, 0)})
+        corrupt = bytearray(good)
+        corrupt[-1] ^= 0xFF  # break the record checksum
+        for files in (
+            {CFG_CAMERA_PATH: bytes(corrupt)},
+            {CFG_CAMERA_PATH: pack_config({hpu.MAGIC: (0, 7, 0, 0)})},  # no such option
+            {CFG_CAMERA_PATH: pack_config({0xDEADBEEF: (0, hpu.OFF, 0, 0)})},
+        ):
+            self.assertEqual(self.fixture(files).word(self.state_offset), hpu.ON)
 
 
 if __name__ == '__main__':
