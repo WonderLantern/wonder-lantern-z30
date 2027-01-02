@@ -46,7 +46,10 @@ def sync_source(get):
 
     Input: tag, staged words, config buffer, record count. Return the lock,
     RAM slot and new word to publish only after a successful write and close.
-    Use the dial at edit time so AUTO cannot overwrite the preceding mode.
+    When the worker hasn't seen the new dial position yet, live settings
+    already contain the edit. Invalidate its previous-mode association
+    under the lock, even for a new slot or AUTO. The next tick will load
+    the destination (or seed it) without saving these values to the old slot.
     """
     from ...host.config import HEADER_BYTES, RECORD_BYTES
     from . import color_mode, film_grain_ui, soft_focus_ui
@@ -59,6 +62,9 @@ def sync_source(get):
         edit:{n(get)}movs r8,r0;beq skip;ldr r0,[r8];cmp r0,#1;bne skip;
         {mlm.try_lock('r8', 'skip')}
         {c('r0', mlm.MODE_KEY)}{n(mlm.PROP_GET)}
+        ldr r1,[r8,#{mlm.LAST_MODE}];cmp r0,r1;beq current;
+        movs r1,#{mlm.INITIAL_LAST_MODE};str r1,[r8,#{mlm.LAST_MODE}];
+        current:
         cmp r0,#{mlm.MODE_COUNT};bhs release;cmp r0,#{mlm.AUTO_MODE};beq release;
         adds r0,#1;add r9,r8,r0,lsl #2;ldr r10,[r9];tst r10,#1;beq release;
         and r1,r0,#3;lsrs r0,r0,#2;{c('r2', mlm.TAG_WML0)}add r2,r2,r0,lsl #24;

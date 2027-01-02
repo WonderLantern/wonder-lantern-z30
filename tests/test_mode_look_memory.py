@@ -545,6 +545,26 @@ class TickTests(unittest.TestCase):
         self.assertEqual(h.slot(A), combo_word(COMBOS[A]))
         self.assertEqual(h.read(MODE_STATE + mlm.LAST_MODE), A)
 
+    def test_partial_build_merges_only_installed_effects(self):
+        for effects in ((), ('soft',), ('grain',), ('plut', 'np3'), ('grain', 'soft')):
+            with self.subTest(effects=effects):
+                h = TickHarness(effects=effects, enabled=1)
+                h.mode = P
+                h.set_slot(P, combo_word(COMBOS[M]))
+                h.tick_once()
+                h.tick_once()
+                self.assertEqual(h.writes, [])
+                h.set_effects(COMBOS[A])
+                h.tick_once()
+                expected = COMBOS[M].copy()
+                for key in effects:
+                    expected[key] = COMBOS[A][key]
+                if 'plut' in effects:
+                    expected['strength'] = COMBOS[A]['strength']
+                self.assertEqual(h.slot(P), combo_word(expected))
+                if effects:
+                    self.assertEqual(h.records[mlm.TAG_WML0][1], combo_word(expected))
+
     def test_partial_and_empty_effect_builds_degrade(self):
         h = TickHarness(effects=('grain', 'soft'), enabled=1)
         combo_m = dict(plut=0, strength=0, np3=0, grain=COMBOS[M]['grain'], soft=COMBOS[M]['soft'])
@@ -748,6 +768,36 @@ class StockBuildTests(unittest.TestCase):
         self.assertEqual(len(owned), len(set(owned)))
         self.assertFalse(slots.STOCK_SLOTS.intersection(owned))
         self.assertEqual(slots.BLOCKS['modelook'], (96, 2))
+
+    def test_edit_before_dial_tick_does_not_change_previous_mode(self):
+        from verify_sound_settings import Fixture
+        from z30_extensions.features.photo import photo_lut as pl
+
+        image, report = self.build(['soft-focus', 'mode-look-memory'])
+        features = report['features']
+        tick = int(features['mode_look_memory']['tick'], 16)
+        soft = features['soft_focus_control']['state_offset']
+        for delay, initial in ((False, 1), (True, 1), (True, 0)):
+            with self.subTest(delayed=delay, existing=initial):
+                files = {CFG_CAMERA_PATH: pack_config({mlm.TAG_WML0: (1, 1, initial, 0)})}
+                props = {mlm.MODE_KEY: P}
+                fx = Fixture(self.stock, image, report, files, properties=props)
+                for ptr in (pl.VG_UI_PHASE, pl.VG_VIEW_KIND, pl.MS_CLOCK, pl.AF_WORKING, mlm.CAP):
+                    fx.map(ptr, 16)
+                fx.u.mem_write(pl.MS_CLOCK, struct.pack('<I', 3000))
+                fx.u.mem_write(pl.VG_UI_PHASE, bytes([1]))
+                fx.call(tick)
+                props[mlm.MODE_KEY] = S
+                if not delay:
+                    fx.call(tick)
+                self.assertEqual(fx.call(fx.f['soft_pick_style'], (1, 0)), 1)
+                fx.call(tick)
+                self.assertEqual(fx.word(soft), 1)
+                props[mlm.MODE_KEY] = P
+                fx.call(tick)
+                self.assertEqual(fx.word(soft), 0)
+                self.assertEqual(unpack_config(files[CFG_CAMERA_PATH])[mlm.TAG_WML0],
+                                 (1, 1, pack_word(1, soft=(1, 0)), 0))
 
     def test_emulated_build_roundtrip(self):
         if str(ROOT / 'tools') not in sys.path:

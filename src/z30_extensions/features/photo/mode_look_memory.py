@@ -219,10 +219,17 @@ def _preview_asm(plut, np3, plut_preview, np3_preview):
     return ''.join(out)
 
 
-def _store_asm():
+def _store_asm(plut, np3, grain, soft):
+    # A smaller build can update its own effects without erasing the rest
+    # of a valid snapshot saved by a larger build on the same card.
+    keep = sum(mask for effect, mask in (
+        (plut, 0xFE), (np3, 0x1F00), (grain, 0x1FE000), (soft, 0x1E00000)
+    ) if effect is None)
+    merge = f"""tst r1,#{VALID};beq merged;{c('r2', keep)}
+        ands r2,r1;orrs r0,r2;merged:""" if keep else ''
     return f"""
         mlm_store:push {{r4-r6,lr}};mov r4,r0;mov r6,r2;mov r0,r1;bl mlm_pack;orr r0,r0,#{VALID};
-        adds r6,#1;ldr r1,[r4,r6,lsl #2];cmp r0,r1;beq mlm_stored;
+        adds r6,#1;ldr r1,[r4,r6,lsl #2];{merge}cmp r0,r1;beq mlm_stored;
         str r0,[r4,r6,lsl #2];lsrs r6,r6,#2;movs r1,#1;lsls r1,r1,r6;
         ldr r0,[r4,#{DIRTY}];orrs r0,r1;str r0,[r4,#{DIRTY}];
         mlm_stored:pop {{r4-r6,pc}};
@@ -278,7 +285,7 @@ def _tick_asm(state_offset, get, prop_get, plut, np3, grain, soft, plut_preview,
         mlm_persist:{_persist_asm(cfg_write)}
         mlm_unlock:{unlock('r4')}
         mlm_out:pop {{r4-r8,pc}};
-        {_store_asm()}
+        {_store_asm(plut, np3, grain, soft)}
         {_pack_asm(plut, np3, grain, soft)}
         {_apply_asm(plut, np3, grain, soft)}
         {_preview_asm(plut, np3, plut_preview, np3_preview)}

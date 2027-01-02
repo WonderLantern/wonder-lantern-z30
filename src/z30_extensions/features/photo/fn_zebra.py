@@ -38,8 +38,10 @@ PAGE = ListPage('fnkey', PAGE_INDEX, TITLE, map(Option, ('OFF', 'Fn1', 'Fn2')), 
 
 
 def prepare(plan, f, resources, allocation_size, star=False):
+    # WLFK always carries all three bindings. Keep a dormant Starlight
+    # assignment unless the user explicitly reassigns that same button.
     return PAGE.prepare(plan, f, resources, allocation_size,
-                        save_options=dict(extra_offset=12, extra_max=2) if star else None)
+                        save_options=dict(extra_offset=12, extra_max=2))
 
 
 def finish(plan, f, extension, identifiers):
@@ -313,7 +315,6 @@ def add(plan):
         no:movs r0,#0;pop {{r4,pc}};'''
         if zebra else 'movs r0,#0;bx lr;'
     )
-    clear_star = ''
     if star:
         fallback = (f"mov r0,r4;{fn('fn_shadow')}cmp r0,#0;beq no;{fn('fn_toggle')}b taken;"
                     if zebra else 'b no;')
@@ -323,11 +324,11 @@ def add(plan):
             {ext(star['functions'],'star_toggle')}
             taken:movs r0,#1;pop {{r4,pc}};
             other:{fallback}no:movs r0,#0;pop {{r4,pc}};'''
-        clear_star = 'ldr r1,[r0,#12];cmp r1,r4;bne chk0;movs r1,#0;str r1,[r0,#12];movs r5,#1;chk0:'
     # fn_clear(button): a stock function was chosen for it; drop any shadow record pointing to it.
     codes['fn_clear'] = f'''push {{r4-r5,lr}};mov r4,r0;movs r5,#0;
         {ext(menu,'ensure')}{ext(control,'fnkey_get')}cmp r0,#0;beq done;
-        {clear_star}ldr r1,[r0];cmp r1,r4;bne chk8;movs r1,#0;str r1,[r0];movs r5,#1;
+        ldr r1,[r0,#12];cmp r1,r4;bne chk0;movs r1,#0;str r1,[r0,#12];movs r5,#1;
+        chk0:ldr r1,[r0];cmp r1,r4;bne chk8;movs r1,#0;str r1,[r0];movs r5,#1;
         chk8:ldr r1,[r0,#8];cmp r1,r4;bne maybe_save;movs r1,#0;str r1,[r0,#8];movs r5,#1;
         maybe_save:cmp r5,#0;beq done;dmb ish;{ext(control,'fnkey_save')}
         done:pop {{r4-r5,pc}};'''

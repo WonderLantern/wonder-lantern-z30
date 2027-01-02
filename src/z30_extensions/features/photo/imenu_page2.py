@@ -316,9 +316,13 @@ STRIP_BOT_IDS = STRIP_VALS + 20               # u16[17] image IDs in LUT strip (
 BADGE_PAGE = STRIP_BOT_IDS + 36               # last drawn page (0/1, or 0xFFFFFFFF after in-grid CLEAR)
 BADGE_TIME = BADGE_PAGE + 4                   # MS_CLOCK of last badge draw
 STRIP_ORIGINAL = BADGE_TIME + 4               # LUT slot, LUT strength, Cloud slot before preview
-STATE_BYTES = STRIP_ORIGINAL + 12
+# Known extension cells absent from this build are shown as stock. Keep
+# their codes separate from the live grid until that particular cell is edited.
+HIDDEN2 = STRIP_ORIGINAL + 12
+HIDDEN1 = HIDDEN2 + SLOTS
+STATE_BYTES = HIDDEN1 + SLOTS
 SUCCESS = 0x04370080
-STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=640)
+STATE_SIZES = dict(imenu_state=64, imenu_save=320, imenu_save1=320, imenu_restore=768)
 SIZES = dict(imenu_get=128, imenu_build=160, imenu_lookup=64, imenu_labels=512,
              imenu_choose_ext=128, imenu_ok=512, imenu_ok_stock=32, imenu_setting_get=768, imenu_setting_set=1152,
              imenu_lend=1024, imenu_draw=256, imenu_repoint=64, imenu_cell_step=64,
@@ -431,24 +435,41 @@ def prepare_state(plan, f, offset, items=()):
     s = {name: plan.alloc(bytes(size)) for name, size in STATE_SIZES.items()}
     path = plan.alloc(b'A:\\WL-IMENU.CFG\0')
     defaults = plan.alloc(bytes(page2_defaults(im)))
-    allowed = plan.alloc(bitmap(allowed_codes() + [item['code'] for item in items]))
-    allowed1 = plan.alloc(bitmap([item['code'] for item in items]))
+    known = [item['code'] for item in EXTENSIONS]
+    allowed = plan.alloc(bitmap(allowed_codes() + known))
+    allowed1 = plan.alloc(bitmap(known))
+    absent = set(known) - {item['code'] for item in items}
+    hidden = plan.alloc(bitmap(absent)) if absent else None
     init_file = f'''mov r0,sp;movs r1,#48;{n(0x10199c40)}
         mvn r0,#0;str r0,[sp,#8];mov r0,sp;{c('r1',path)}{n(0x1033829e)}'''
     codes = {}
     # imenu_state: the block, or 0 before the framework state exists. Never allocates.
     codes['imenu_state'] = f'''push {{r4,lr}};{n(f['get'])}cmp r0,#0;beq done;
         {c('r1',offset)}add r0,r0,r1;done:pop {{r4,pc}};'''
-    for name, magic, field in (('imenu_save', MAGIC, CODES), ('imenu_save1', MAGIC1, OVERRIDES)):
+    for name, magic, field, shadow in (('imenu_save', MAGIC, CODES, HIDDEN2),
+                                       ('imenu_save1', MAGIC1, OVERRIDES, HIDDEN1)):
+        merge = f'''add r1,r4,#{shadow};mov r2,sp;movs r3,#{SLOTS};
+            merge:ldrb r0,[r1],#1;cmp r0,#0;it ne;strbne r0,[r2];adds r2,#1;subs r3,#1;bne merge;''' if absent else ''
         codes[name] = f'''push {{r4,lr}};sub sp,#24;{n(s['imenu_state'])}mov r4,r0;cmp r4,#0;beq fail;
             ldr r0,[r4,#{field}];str r0,[sp];ldr r0,[r4,#{field + 4}];str r0,[sp,#4];
             ldr r0,[r4,#{field + 8}];str r0,[sp,#8];movs r0,#0;str r0,[sp,#12];
-            {c('r0',magic)}mov r1,sp;{n(f['cfg_write'])}b done;
+            {merge}{c('r0',magic)}mov r1,sp;{n(f['cfg_write'])}b done;
             fail:movs r0,#0;done:add sp,#24;pop {{r4,pc}};'''
     # Page 2 (WIM2, or the legacy WL-IMENU.CFG), then page 1's extension items (WIM1): each byte 0
-    # or an extension item of this build, else page 1 has none.
+    # or a known extension item. Reject corrupt pages before publishing any cells.
+    def publish(field, shadow):
+        if not absent:
+            return ''.join(f'ldr r0,[sp,#{52 + off}];str r0,[r4,#{field + off}];' for off in (0, 4, 8))
+        # The live grid already contains the correct per-cell defaults.
+        return f'''movs r5,#0;{c('r6', hidden)}
+            cell{field}:add r1,sp,#52;ldrb r0,[r1,r5];lsrs r1,r0,#5;ldr r1,[r6,r1,lsl #2];
+            and r2,r0,#31;lsrs r1,r1,r2;tst r1,#1;
+            add r2,r4,r5;ite ne;strbne r0,[r2,#{shadow}];strbeq r0,[r2,#{field}];
+            adds r5,#1;cmp r5,#{SLOTS};bne cell{field};'''
+
+    clear = ''.join(f'str r0,[r4,#{HIDDEN2 + off}];' for off in range(0, 2 * SLOTS, 4)) if absent else ''
     codes['imenu_restore'] = f'''push {{r4-r6,lr}};sub sp,#80;{n(s['imenu_state'])}mov r4,r0;cmp r4,#0;beq out;
-        movs r0,#0;str r0,[r4,#{OVERRIDES}];str r0,[r4,#{OVERRIDES + 4}];str r0,[r4,#{OVERRIDES + 8}];
+        movs r0,#0;{clear}str r0,[r4,#{OVERRIDES}];str r0,[r4,#{OVERRIDES + 4}];str r0,[r4,#{OVERRIDES + 8}];
         movs r0,#0;str r0,[r4,#{PAGE}];{c('r1',defaults)}ldm r1,{{r0,r2,r3}};
         str r0,[r4,#{CODES}];str r2,[r4,#{CODES + 4}];str r3,[r4,#{CODES + 8}];
         {c('r0',MAGIC)}add r1,sp,#52;{n(f['cfg_read'])}cmp r0,#1;beq validate;
@@ -464,7 +485,7 @@ def prepare_state(plan, f, offset, items=()):
         check:add r0,sp,#52;ldrb r0,[r0,r5];cmp r0,#{CODE_LIMIT - 1};bhi done;
         lsrs r1,r0,#5;ldr r1,[r6,r1,lsl #2];and r0,r0,#31;lsrs r1,r1,r0;lsls r1,r1,#31;beq done;
         adds r5,#1;cmp r5,#{SLOTS};bne check;
-        ldr r0,[sp,#52];str r0,[r4,#{CODES}];ldr r0,[sp,#56];str r0,[r4,#{CODES + 4}];ldr r0,[sp,#60];str r0,[r4,#{CODES + 8}];
+        {publish(CODES, HIDDEN2)}
         b done;
         unopened:ldr r0,[sp,#8];cmp r0,#0;blt done;{n(0x102c89ee)}
         done:{c('r0',MAGIC1)}add r1,sp,#52;{n(f['cfg_read'])}cmp r0,#1;bne out;
@@ -472,7 +493,7 @@ def prepare_state(plan, f, offset, items=()):
         check1:add r0,sp,#52;ldrb r0,[r0,r5];cmp r0,#0;beq next1;cmp r0,#{CODE_LIMIT - 1};bhi out;
         lsrs r1,r0,#5;ldr r1,[r6,r1,lsl #2];and r0,r0,#31;lsrs r1,r1,r0;lsls r1,r1,#31;beq out;
         next1:adds r5,#1;cmp r5,#{SLOTS};bne check1;
-        ldr r0,[sp,#52];str r0,[r4,#{OVERRIDES}];ldr r0,[sp,#56];str r0,[r4,#{OVERRIDES + 4}];ldr r0,[sp,#60];str r0,[r4,#{OVERRIDES + 8}];
+        {publish(OVERRIDES, HIDDEN1)}
         out:movs r0,#0;add sp,#80;pop {{r4-r6,pc}};'''
     for name, source in codes.items():
         plan.put(s[name], assemble(source, s[name], STATE_SIZES[name]))
@@ -716,8 +737,8 @@ def add(plan):
         {fn('imenu_state')}cmp r0,#0;beq ret;
         {c('r2',F1_CELL)}ldrsh.w r2,[r2];cmp r2,#{SLOTS - 1};it hi;movhi r2,#0;
         ldr r1,[r0,#{PAGE}];cmp r1,#1;bne page1;
-        adds r0,#{CODES};strb r4,[r0,r2];dmb ish;{fn('imenu_save')}b ret;
-        page1:adds r0,#{OVERRIDES};strb r4,[r0,r2];dmb ish;{fn('imenu_save1')}
+        add r0,r2;movs r1,#0;strb r1,[r0,#{HIDDEN2}];strb r4,[r0,#{CODES}];dmb ish;{fn('imenu_save')}b ret;
+        page1:add r0,r2;movs r1,#0;strb r1,[r0,#{HIDDEN1}];strb r4,[r0,#{OVERRIDES}];dmb ish;{fn('imenu_save1')}
         ret:movs r0,#1;pop {{r4,pc}};'''
     # The stock up / down handlers, replayed (the literal as a constant).
     codes['imenu_up_stock'] = f'''{c('r0',IMENU)}push {{r4,lr}};movs r4,#0;ldrb r0,[r0,#1];{back(UP[0] + 8)}'''
@@ -761,14 +782,16 @@ def add(plan):
     codes['imenu_choose'] = f'''push {{r4-r7,lr}};sub sp,#4;mov r4,r1;mov r5,r12;mov r7,r0;
         {fn('imenu_state')}cmp r0,#0;beq plain;ldr r1,[r0,#{PAGE}];cmp r1,#1;beq page2;
         {c('r2',F1_CELL)}ldrsh.w r2,[r2];cmp r2,#{SLOTS - 1};bhi plain;
-        adds r0,#{OVERRIDES};ldrb r1,[r0,r2];cmp r1,#0;beq plain;movs r1,#0;strb r1,[r0,r2];dmb ish;{fn('imenu_save1')}
+        add r0,r2;ldrb r1,[r0,#{OVERRIDES}];ldrb r2,[r0,#{HIDDEN1}];orrs r1,r2;beq plain;
+        movs r1,#0;strb r1,[r0,#{HIDDEN1}];strb r1,[r0,#{OVERRIDES}];dmb ish;{fn('imenu_save1')}
         b plain;
         page2:
         {c('r6',F1_CELL)}ldrsh.w r6,[r6];cmp r6,#{SLOTS - 1};it hi;movhi r6,#0;
         movw r0,#{FIRST_KEY};add r0,r6;{n(GET)}str r0,[sp];
         mov r0,r7;blx r5;mov r7,r0;
         movw r0,#{FIRST_KEY};add r0,r6;ldr r1,[sp];{n(SET)}
-        {fn('imenu_state')}cmp r0,#0;beq ret;adds r0,#{CODES};strb r4,[r0,r6];dmb ish;{fn('imenu_save')}
+        {fn('imenu_state')}cmp r0,#0;beq ret;add r0,r6;movs r1,#0;strb r1,[r0,#{HIDDEN2}];
+        strb r4,[r0,#{CODES}];dmb ish;{fn('imenu_save')}
         ret:mov r0,r7;add sp,#4;pop {{r4-r7,pc}};
         plain:mov r0,r7;mov r12,r5;add sp,#4;pop {{r4-r7,lr}};bx r12;'''
     # Dynamic carrier lending: runs on every photo grid build (r5 == 0). Restores any previously

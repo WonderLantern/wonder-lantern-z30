@@ -21,6 +21,8 @@ class Fixture(Context):
   self.f={k:int(v,16) for k,v in menu['functions'].items()}
   self.files=files;self.opened={};self.fd=3;self.alloc=RAM+0x10000;self.short_write=short_write;self.close_error=close_error;self.max_read=max_read
   self.calls=[];self.cache_ops=[];self.heap=self.alloc
+  self.deny_create=set();self.deny_rename=set();self.bad_readback=set()
+  for a in (0x10338460,0x103384f6):self.u.hook_add(UC_HOOK_CODE,self.service,begin=a,end=a)
   for a in (0x10211f4c,0x103382a2,0x10338414,0x102c8a6a,0x1033832e,0x102c89ee,0x10204b0c,0x10204b7c):self.u.hook_add(UC_HOOK_CODE,self.service,begin=a,end=a)
   if properties is not None:
    def property_api(u,a,n,d):
@@ -36,6 +38,15 @@ class Fixture(Context):
  def service(self,u,a,n,d):
   r=[u.reg_read(x) for x in (UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3)]
   self.calls.append(hex(a))
+  if a in (0x10338460,0x103384f6):
+   path=bytes(u.mem_read(r[0],64)).split(b'\0')[0].decode()
+   if path not in self.files:return self.ret(SUCCESS+1)
+   if a==0x10338460:del self.files[path]
+   else:
+    dest=bytes(u.mem_read(r[1],64)).split(b'\0')[0].decode()
+    if dest in self.files or (path,dest) in self.deny_rename:return self.ret(SUCCESS+1)
+    self.files[dest]=self.files.pop(path)
+   return self.ret(SUCCESS)
   if a in (0x10204b0c,0x10204b7c):self.cache_ops.append((a,r[0],r[1]));return self.ret(0)
   if a==0x10211f4c:
    # The menu, optional half-press cache and playback jobs must never alias.
@@ -44,11 +55,13 @@ class Fixture(Context):
    return self.ret(ptr)
   if a==0x103382a2:
    ptr=int.from_bytes(u.mem_read(r[0],4),'little');path=bytes(u.mem_read(ptr,64)).split(b'\0')[0].decode()
+   if r[1]==0x301 and path in self.deny_create:return self.ret(SUCCESS+1)
    if r[1]==0x301:self.files[path]=b''
    elif path not in self.files:return self.ret(SUCCESS+1)
    self.fd+=1;self.opened[self.fd]=(path,0);u.mem_write(r[0]+8,struct.pack('<I',self.fd));return self.ret(SUCCESS)
   if a==0x10338414:
    fd=int.from_bytes(u.mem_read(r[0]+8,4),'little');path,pos=self.opened[fd];limit=min(r[2],self.max_read) if self.max_read else r[2];data=self.files[path][pos:pos+limit]
+   if data and path in self.bad_readback:data=bytes([data[0]^1])+data[1:]
    if data:u.mem_write(r[1],data)
    u.mem_write(r[3],struct.pack('<I',len(data)));self.opened[fd]=(path,pos+len(data));return self.ret(SUCCESS)
   if a==0x102c8a6a:

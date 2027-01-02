@@ -145,6 +145,115 @@ class UnifiedConfigEmulationTests(unittest.TestCase):
         zebra_offset = self.report['features']['photo_zebra_control']['state_offset']
         self.assertEqual(fx.word(zebra_offset), 1)
 
+    def test_failed_replacement_keeps_other_settings_and_allows_retry(self):
+        from z30_extensions.features.photo import soft_focus_ui as soft, zebra_ui as zebra
+
+        new, backup = (CFG_CAMERA_PATH.replace('WL.CFG', name) for name in ('WLCF.NEW', 'WLCF.BAK'))
+        records = {soft.MAGIC: (2, 0, 0, 0), zebra.MAGIC: (0, 0, 0, 0)}
+        original = pack_config(records)
+        for failure in ('short', 'close', 'readback', 'create', 'backup', 'publish', 'rollback'):
+            with self.subTest(failure=failure):
+                files = {CFG_CAMERA_PATH: original}
+                fx = self._fixture(files)
+                fx.short_write = failure == 'short'
+                fx.close_error = failure == 'close'
+                if failure == 'readback':
+                    fx.bad_readback.add(new)
+                if failure == 'create':
+                    fx.deny_create.add(new)
+                if failure == 'backup':
+                    fx.deny_rename.add((CFG_CAMERA_PATH, backup))
+                if failure in ('publish', 'rollback'):
+                    fx.deny_rename.add((new, CFG_CAMERA_PATH))
+                if failure == 'rollback':
+                    fx.deny_rename.add((backup, CFG_CAMERA_PATH))
+                fx.set(self.report['features']['photo_zebra_control']['state_offset'], 1)
+                self.assertEqual(fx.call(fx.f['zebra_save']), 0)
+                self.assertEqual(files, {backup if failure == 'rollback' else CFG_CAMERA_PATH: original})
+                fresh = self._fixture(files)
+                self.assertEqual(fresh.word(self.report['features']['soft_focus_control']['level_offset']), 2)
+                fx.short_write = fx.close_error = False
+                fx.bad_readback.clear()
+                fx.deny_create.clear()
+                fx.deny_rename.clear()
+                self.assertEqual(fx.call(fx.f['zebra_save']), 1)
+                self.assertEqual(files, {CFG_CAMERA_PATH: pack_config({**records, zebra.MAGIC: (0, 1, 0, 0)})})
+
+    def test_fallback_and_corrupt_primary_do_not_silently_replace_settings(self):
+        from z30_extensions.features.photo import soft_focus_ui as soft
+
+        new = CFG_CAMERA_PATH.replace('WL.CFG', 'WLCF.NEW')
+        fallback = pack_config({soft.MAGIC: (1, 1, 0, 0)})
+        for primary in (pack_config({soft.MAGIC: (2, 0, 0, 0)}), fallback[:-1]):
+            files = {CFG_CAMERA_PATH: primary, CFG_FALLBACK_PATH: fallback}
+            fx = self._fixture(files)
+            self.assertEqual(fx.word(self.report['features']['soft_focus_control']['state_offset']), 0)
+            if primary != fallback[:-1]:
+                fx.deny_create.add(new)
+            self.assertEqual(fx.call(fx.f['zebra_save']), 0)
+            self.assertEqual(files, {CFG_CAMERA_PATH: primary, CFG_FALLBACK_PATH: fallback})
+        files = {}
+        fx = self._fixture(files)
+        fx.deny_create.add(new)
+        self.assertEqual(fx.call(fx.f['zebra_save']), 1)
+        fx = self._fixture(files)
+        self.assertEqual(fx.call(fx.f['soft_save']), 1)
+        self.assertEqual(list(files), [CFG_FALLBACK_PATH])
+        self.assertIn(soft.MAGIC, unpack_config(files[CFG_FALLBACK_PATH]))
+        files[CFG_CAMERA_PATH] = fallback
+        before = dict(files)
+        self.assertEqual(fx.call(fx.f['zebra_save']), 0)
+        self.assertEqual(files, before)
+
+    def test_full_table_short_reads_and_rejected_append(self):
+        records = {i: (1, i, 3, 4) for i in range(MAX_RECORDS)}
+        files = {CFG_CAMERA_PATH: pack_config(records)}
+        fx = self._fixture(files)
+        fx.max_read = 37
+        addr = 0x50003000
+        records[63] = (5, 6, 7, 8)
+        fx.u.mem_write(addr, struct.pack('<4I', *records[63]))
+        self.assertEqual(fx.call(self.cfg_write, (63, addr)), 1)
+        self.assertEqual(fx.call(self.cfg_write, (64, addr)), 0)
+        self.assertEqual(unpack_config(files[CFG_CAMERA_PATH]), records)
+
+    def test_reduced_fn_menu_preserves_other_button_and_clears_reassigned_button(self):
+        from z30_extensions.features.photo import fn_zebra
+
+        files = {CFG_CAMERA_PATH: pack_config({fn_zebra.MAGIC: (0, 0, 2, 0)})}
+        fx = self._fixture(files)
+        fx.set(self.report['features']['fn_zebra_control']['state_offset'], 1)
+        self.assertEqual(fx.call(fx.f['fnkey_save']), 1)
+        self.assertEqual(unpack_config(files[CFG_CAMERA_PATH])[fn_zebra.MAGIC], (0, 1, 2, 0))
+        fx = self._fixture(files)
+        fx.call(int(self.report['features']['fn_zebra']['functions']['fn_clear'], 16), (2,))
+        self.assertEqual(unpack_config(files[CFG_CAMERA_PATH])[fn_zebra.MAGIC], (0, 1, 0, 0))
+
+    def test_imenu_preserves_absent_cells_until_explicit_reassignment(self):
+        from z30_extensions.features.photo import imenu_page2 as im
+
+        state = self.report['features']['imenu_page2_state']
+        original = [0x54, 0x51]  # soft focus installed, grain absent
+        defaults = [int(value, 16) for value in state['page2_defaults']]
+        for page, tag, field, base, save in ((0, im.MAGIC1, im.OVERRIDES, [0] * 12, 'imenu_save1'),
+                                             (1, im.MAGIC, im.CODES, defaults, 'imenu_save')):
+            with self.subTest(page=page):
+                codes = bytes(original + base[2:])
+                files = {CFG_CAMERA_PATH: pack_config({tag: (*struct.unpack('<3I', codes), 0)})}
+                fx = self._fixture(files)
+                offset = state['state_offset']
+                self.assertEqual(bytes(fx.u.mem_read(fx.state + offset + field, 12)), bytes([0x54] + base[1:]))
+                self.assertEqual(fx.call(int(state['functions'][save], 16)), 1)
+                self.assertEqual(files[CFG_CAMERA_PATH][12:24], codes)
+                fx.set(offset + im.PAGE, page)
+                fx.map(im.F1_CELL, 2)
+                choose = int(self.report['features']['imenu_page2']['functions']['imenu_choose_ext'], 16)
+                for cell in (2, 1):
+                    fx.u.mem_write(im.F1_CELL, struct.pack('<H', cell))
+                    fx.call(choose, (0, 0x54))
+                    codes = codes[:cell] + bytes([0x54]) + codes[cell + 1:]
+                    self.assertEqual(files[CFG_CAMERA_PATH][12:24], codes)
+
     def test_legacy_sound_does_not_enable_soft_focus(self):
         from z30_extensions.features.menu.layout import CONFIG_MAGIC, SELECTED, VOLUME
         from z30_extensions.features.photo import soft_focus_ui as soft
