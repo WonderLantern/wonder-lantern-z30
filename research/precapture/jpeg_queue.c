@@ -4,6 +4,7 @@
 // the shutter level, a return code, or merely seeing an arbitrary JPEG.
 #include <stdint.h>
 #include <stddef.h>
+#include "../high_speed_burst/pre_capture.h"
 
 typedef uint32_t u32;
 typedef uint8_t u8;
@@ -75,6 +76,14 @@ struct queue {
     u32 ticks[MAX_JOBS];
     // Sparse reconstruction for the mode-0 metadata and finalizer calls.
     u8 info[0x265c];
+    // Last fast press, same 48 MHz clock as the exposure edge. Retained
+    // across the ticket reset for read-only device timing checks.
+    u32 fast_raw_file, fast_notified;
+    u32 fast_file, fast_ack, fast_skipped, fast_writer;
+    u32 fast_edge, fast_offer, fast_submit, fast_count, fast_done, fast_saved;
+    struct fast_pre *fast;
+    u32 fast_since, fast_serial, fast_format, fast_borrowed;
+    u32 tv_saved, tv_mode, tv_applied, tv_check;
 };
 _Static_assert(sizeof(struct queue) <= 16384, "queue exceeds state allocation");
 struct part { u32 addr, logical, pad; };
@@ -164,6 +173,9 @@ u32 pc_size(void) { return sizeof(struct queue); }
 // Display is read-only. The renderer owns its previous icon separately so
 // resetting a generation cannot lose a pending erase.
 u32 pc_icon(struct queue *q) {
+    struct fast_pre *p=LOAD(q->fast);
+    u32 stage=p ? LOAD(p->stage):0;
+    if (stage) return stage==PRE_RUNNING || stage==PRE_DRAIN || stage==PRE_FINAL || stage==PRE_FINISH ? 2:1;
     if (!LOAD(q->enabled)) return 0;
     u32 phase=LOAD(q->phase);
     if (phase==FAULT) return 0;
@@ -333,9 +345,25 @@ u32 pc_enable(struct queue *q,u32 on) {
 // Key task: sample the original SW0 change before any UI remapping. Never
 // allocate, block, or submit a capture here. Remember brief presses that
 // would otherwise be lost while the owner waits inside the SDK.
+// Same 48 MHz clock used by the sensor edge witnesses. Only compare the
+// low word against the most recent second, including across counter wrap.
+static u32 fast_ticks(void) {
+    u32 lo,hi;
+    __asm__ volatile("mrrc p15,0,%0,%1,c14" : "=&r"(lo),"=&r"(hi) :: "memory");
+    return lo ? lo:1u;
+}
+static void fast_latch(struct fast_pre *p) {
+    u32 zero=0;
+    __atomic_compare_exchange_n(&p->fire,&zero,fast_ticks(),0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+}
 void pc_keys(struct queue *q,u32 current,u32 previous) {
     u32 changed=(current^previous)&0xc0000000u;
     if (!changed) return;
+    struct fast_pre *p=LOAD(q->fast);
+    if (p && (LOAD(p->stage)==PRE_REQUEST || LOAD(p->stage)==PRE_RUNNING)) {
+        if (current&0x40000000u) fast_latch(p);
+        else if (!(current&0x80000000u) || (previous&0x40000000u)) STORE(p->released,1);
+    }
     trace(q,T_KEYS,current,previous,0,0,0);
     __atomic_fetch_add(&q->key_serial,1,__ATOMIC_RELEASE);
     if (!LOAD(q->watching) || LOAD(q->phase)!=LIVE || !q->managed) return;
@@ -355,6 +383,13 @@ static u32 sw2_tick(struct queue *q,u32 now) {
     return now-q->origin>SW2_LAG && now-q->origin<0x80000000u ? now-SW2_LAG : q->origin;
 }
 u32 pc_sw2(struct queue *q) {
+    struct fast_pre *p=LOAD(q->fast);
+    if (p && (LOAD(p->stage)==PRE_DRAIN || LOAD(p->stage)==PRE_FINAL ||
+              LOAD(p->stage)>=PRE_OFFER) && LOAD(p->fire)) return 1;
+    if (p && LOAD(p->stage)==PRE_RUNNING) {
+        fast_latch(p);
+        return 1;
+    }
     u32 phase=LOAD(q->phase);
     if (!q->automatic || phase==FAULT) return 0;
     u32 watching=LOAD(q->watching), calling=LOAD(q->calling), shot=LOAD(q->shot);
@@ -450,6 +485,24 @@ u32 pc_rate(struct queue *q) { return LOAD(q->measured); }
 // 041a0030 runs before assigning FILE_SLOT. Do not claim unrelated jobs.
 void pc_enter(struct queue *q,u32 request) {
     u32 phase=LOAD(q->phase);
+    if (LOAD(q->fast_borrowed) && LOAD(q->fast_submit) && LOAD(q->fast) &&
+        (LOAD(q->fast->stage)==PRE_STOCK || LOAD(q->fast->stage)==PRE_FINISH) &&
+        !(request&3) && external(q,request,0x4734) &&
+        (!LOAD(q->fast_ack) || (LOAD(q->fast_format)==1 && LOAD(q->fast_notified)==2)) &&
+        (LOAD(q->fast->exported) || LOAD(q->fast_skipped) ||
+                              WORD(request+12)!=LOAD(q->fast->starter_image))) {
+        // 0x1009fbe8 processes records in reverse order at stride 0x90.
+        // A paired job can retire both records with one notification.
+        u32 id=WORD(request+0xb0), fmt=LOAD(q->fast_format), n=WORD(request+0x7c);
+        if (n==2 && fmt==1 && (id&15u)<=1 && (id^WORD(request+0x140))==1u &&
+            !LOAD(q->fast_raw_file) && !LOAD(q->fast_file)) {
+            STORE(q->fast_file,request);
+            STORE(q->fast_raw_file,request);
+        } else if (n==1) {
+            if ((id&15u)==1 && fmt && !LOAD(q->fast_raw_file)) STORE(q->fast_raw_file,request);
+            if (!(id&15u) && fmt!=2 && !LOAD(q->fast_file)) STORE(q->fast_file,request);
+        }
+    }
     if (LOAD(q->tracing) && !(request&3) && ram(request,0x4734)) {
         u32 o=WORD(request+12);
         trace(q,T_ENTER,request,WORD(request+0x7c),WORD(request+0xb0),o,WORD(FILE_SLOT));
@@ -560,6 +613,23 @@ static void copy_frame(struct queue *q,struct job *j,u32 record) {
 // stock result store, pool 14 return, count decrement and ready notification.
 static u32 intercept(struct queue *q,u32 request,u32 mode,u32 record);
 u32 pc_intercept(struct queue *q,u32 request,u32 mode,u32 record) {
+    // The initial silent photo is the carrier for the ring, not a
+    // requested DCIM file. Retire only its positively identified JPEG.
+    // The native completion path (including writer_seen) still runs.
+    struct fast_pre *p=LOAD(q->fast);
+    if (p && LOAD(q->fast_borrowed) && (LOAD(p->stage)==PRE_DRAIN ||
+        LOAD(p->stage)==PRE_OFFER || LOAD(p->stage)==PRE_STOCK) &&
+        !LOAD(p->exported) && !LOAD(q->fast_skipped) &&
+        !mode && !(request&3) && external(q,request,0x4734) &&
+        record==request+0xb0 && WORD(FILE_SLOT)==request && WORD(request+0x7c)==1 &&
+        !(WORD(record)&15u)) {
+        u32 image=LOAD(p->starter_image), meta=LOAD(p->starter_meta);
+        if (image && meta && WORD(request+12)==image && WORD(request+0xb8)==meta &&
+            external(q,image,0x3a8) && WORD(image+0x3a4)==meta) {
+            STORE(q->fast_skipped,1);
+            return 1;
+        }
+    }
     u32 ticket=LOAD(q->active);
     trace(q,T_SAVE,request,mode,record,WORD(FILE_SLOT),ticket);
     u32 taken=intercept(q,request,mode,record);
@@ -631,6 +701,24 @@ static u32 intercept(struct queue *q,u32 request,u32 mode,u32 record) {
 // drain count only AFTER forwarding that notification. Never read it again.
 u32 pc_leave(struct queue *q,u32 request) {
     u32 ticket=LOAD(q->active);
+    if (!ticket && request && (LOAD(q->fast_file)==request || LOAD(q->fast_raw_file)==request) &&
+        LOAD(q->fast_borrowed) && LOAD(q->fast)) {
+        int raw=LOAD(q->fast_raw_file)==request, jpeg=LOAD(q->fast_file)==request;
+        u32 left=WORD(request+0x7c);
+        if (raw) STORE(q->fast_raw_file,0);
+        if (jpeg) STORE(q->fast_file,0);
+        if (raw && jpeg) {
+            // 0x100a6e96 tests the remaining count AFTER forwarding
+            // 041a0031. With one record left only slot 2 has finished.
+            // Slot 1's status is not valid until the next writer pass.
+            if (left>1 || BYTE(request+0x19c)) STORE(q->fast_writer,1);
+            if (left==1) return (WORD(request+0x140)&15u) ? 0xfffffffeu:0xffffffffu;
+        }
+        if (BYTE(request+0x10c)) STORE(q->fast_writer,BYTE(request+0x10c));
+        if (raw && jpeg) return 0xfffffffdu;
+        if (raw && LOAD(q->fast_format)==1 && !left) return 0xfffffffcu;
+        return raw ? 0xfffffffeu:0xffffffffu;
+    }
     if (LOAD(q->tracing) && !(request&3) && ram(request,0x4734))
         trace(q,T_LEAVE,request,BYTE(request+0x10c),WORD(FILE_SLOT),ticket,0);
     if (!ticket) return 0;
@@ -649,6 +737,12 @@ u32 pc_leave(struct queue *q,u32 request) {
     return ticket;
 }
 void pc_ack(struct queue *q,u32 ticket) {
+    if (ticket>=0xfffffffcu) {
+        u32 mask=ticket==0xfffffffcu ? 2u:0u-ticket;
+        u32 seen=__atomic_or_fetch(&q->fast_notified,mask,__ATOMIC_ACQ_REL);
+        if (LOAD(q->fast_format)!=1 || seen==3 || ticket==0xfffffffcu) STORE(q->fast_ack,fast_ticks());
+        return;
+    }
     if (!ticket || LOAD(q->active)!=ticket) return;
     u32 state=LOAD(q->jobs[ticket-1].state);
     if (state==RETIRED || state==NATIVE_DONE) {
@@ -702,6 +796,11 @@ u32 pc_watch(struct queue *q,u32 epoch,u32 callback) {
 // The native listener owns the argument. Never consume, replay or defer the event.
 static u32 input(struct queue *q,u32 event,u32 arg,u32 (*original)(u32,u32));
 u32 pc_input(struct queue *q,u32 event,u32 arg,u32 (*original)(u32,u32)) {
+    if (event==0x04100078 && LOAD(q->fast_borrowed) && LOAD(q->fast_submit) &&
+        !LOAD(q->fast_count) && LOAD(q->fast) &&
+        (LOAD(q->fast->stage)==PRE_STOCK || LOAD(q->fast->stage)==PRE_FINAL ||
+         LOAD(q->fast->stage)==PRE_FINISH))
+        STORE(q->fast_count,fast_ticks());
     if (!LOAD(q->tracing) || !traced_event(event)) return input(q,event,arg,original);
     u32 count=WORD(CAP+0x40), word=(arg && !(arg&3) && ram(arg,4)) ? WORD(arg):0;
     u32 state=(count&0xffffu)|(BYTE(CAP+8)<<16)|((WORD(CAP+0x38)&255u)<<24);
@@ -1078,11 +1177,24 @@ static void mechanical_shot(struct queue *q) {
     u32 kind=attr(0x1818), word=burst || kind==2 || kind==3;
     request[0]=request[1]=request[3]=0; request[2]=word; request[4]=burst ? MAX_JOBS-8:1;
     u32 entry=*(volatile u32 *)((char *)q+SDK_ENTRY_OFFSET);
+    if (q->fast_borrowed) {
+        STORE(q->fast_submit,fast_ticks());
+        if (LOAD(q->fast->stage)==PRE_STOCK) STORE(q->fast->stock_intent,1);
+    }
     u32 rc=((u32 (*)(u32 *,u32))(uintptr_t)entry)(request,q->callback);
+    if (rc && q->fast_borrowed) {
+        if (LOAD(q->fast->stage)==PRE_STOCK) STORE(q->fast->stock_intent,0);
+        STORE(q->fast_submit,0);
+    }
     trace(q,T_MODE,5,rc,burst|(kind<<8),NOW-q->shot_since,NOW-now);
     if (!rc) { STORE(q->fired,2); q->shot_since=NOW; STORE(q->shot,burst ? 3:word ? 4:0); }   // refused: try again next turn
 }
 u32 pc_complete(struct queue *q,u32 event) {
+    struct fast_pre *p=LOAD(q->fast);
+    if (p && event==0x04100046 && LOAD(p->stage)==PRE_REQUEST) {
+        u32 stage=PRE_REQUEST;
+        __atomic_compare_exchange_n(&p->stage,&stage,PRE_WAIT_UP,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    }
     if (event==0x04100046 && LOAD(q->watching) && q->managed)
         STORE(q->complete,1);
     return 0;
@@ -1289,17 +1401,215 @@ u32 pc_save(struct queue *q) {
 // 0x1021986c loads the entry through r1+4 and passes the start argument in
 // r0. The native start wrapper supplies the task object itself. Only the
 // state, task and media cell persist. Pixel leases belong to one press.
+// Only the owner's first silent exposure enters the high-speed sensor
+// path. Leave camera settings alone while the picker is open or idle.
+static int fast_return(struct queue *q) {
+    if (native_busy() || !put_back(q,15)) return 0;
+    if (q->fast_format && setting(0x502)==3 && !set(0x502,q->fast_format-1)) return 0;
+    q->fast_format=q->fast_borrowed=q->fast_since=0;
+    return 1;
+}
+
+u32 pc_fast_tick(struct queue *q) {
+    struct fast_pre *p=LOAD(q->fast);
+    if (!p || LOAD(q->enabled) || LOAD(q->selecting)) return 0;
+    u32 stage=LOAD(p->stage);
+    // The sensor ring stops independently of the SDK's virtual release.
+    // A cancelled C20 run left CAP+8 at 2, slot 46 still ours and SW2
+    // at 0x10 indefinitely. Request stop once from the owner, never from
+    // the sensor worker. A mechanical follow-up can use the same callback.
+    if (q->fast_borrowed && !q->shot && !q->fired &&
+        (stage==PRE_DRAIN || stage==PRE_OFFER || stage==PRE_FINAL || stage==PRE_FINISH ||
+         stage==PRE_WAIT_UP || stage==PRE_OFF) &&
+        native_busy()) {
+        if (!q->stopping && BYTE(CAP+8)==2 && WORD(CAP+0x38)==1 &&
+            (WORD(SW2_STATE)&0x10u) && owns_capture(q->done_callback))
+            stop_burst(q);
+        return 1;
+    }
+    if (stage==PRE_RUNNING || stage==PRE_DRAIN || stage==PRE_REQUEST)
+        return stage==PRE_DRAIN || (stage==PRE_RUNNING && LOAD(p->fire));
+    if (stage==PRE_OFFER) {
+        // Only the owner may claim this gap between OEM return and the
+        // first JPEG. The sensor worker may withdraw an unclaimed offer.
+        if (!q->fast_borrowed || !q->mechanical) {
+            __atomic_compare_exchange_n(&p->stage,&stage,PRE_RESUME,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+            return 0;
+        }
+        // A's encoder can still hold the contiguous work area. Retry
+        // while the offer is valid instead of deferring until SD drain.
+        if (!headroom(0)) return 1;
+        if (!__atomic_compare_exchange_n(&p->stage,&stage,PRE_STOCK,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) return 0;
+        q->fast_offer=fast_ticks();
+        stage=PRE_STOCK;
+    }
+    if (stage==PRE_STOCK || stage==PRE_FINAL || stage==PRE_FINISH) {
+        q->fast_edge=LOAD(p->fire);
+        if (stage!=PRE_STOCK && !q->fast_saved) q->fast_saved=fast_ticks();
+        if (!q->fast_borrowed || !q->mechanical) {
+            if (q->fast_borrowed && !fast_return(q)) return 1;
+        } else {
+            if (!q->shot && !q->fired) {
+                q->held_burst=0; q->callback=q->done_callback;
+                q->shot_since=NOW;
+                STORE(q->shot,1);
+            }
+            // Restore the original format and shutter before the stock
+            // one-shot request. Do not hand a RAW file to the C20 writer.
+            if (q->fast_format && q->shot && !q->fast_submit) {
+                if (native_busy()) return 1;
+                u32 wanted=q->fast_format-1;
+                if (setting(0x502)==3) set(0x502,wanted);
+                // The capture side can lag the menu. Never release a
+                // JPEG while the user is expecting a NEF.
+                if (setting(0x502)!=wanted || (attr(0x181a)&255u)!=wanted) {
+                    if (NOW-q->shot_since<2000u) return 1;
+                    q->shot=0;
+                    q->fired=1;
+                }
+            }
+            mechanical_shot(q);
+            if (q->shot || native_busy() || FW(0x10061064,u32,u32)(0x46) ||
+                FW(0x10061064,u32,u32)(0x47)) return 1;
+            if (stage==PRE_STOCK && q->fired==1 && !q->fast_submit) {
+                // No request was accepted. Keep the existing late fallback.
+                q->fired=0;
+                STORE(p->stage,PRE_RESUME);
+                return 0;
+            }
+            // The SDK drops its callback before the mechanical image has
+            // passed MIPU. An empty FILE_SLOT here can mean "not yet".
+            // Wait through the original file completion notification.
+            if (stage!=PRE_FINAL && q->fast_submit && (WORD(FILE_SLOT) || WORD(FILE_SLOT+4) ||
+                LOAD(q->fast_file) || LOAD(q->fast_raw_file) ||
+                (!LOAD(q->fast_ack) && NOW-q->shot_since<6000u))) return 1;
+            // Z30 C1.20 can save both files but expose only a terminal
+            // RAW job here. Allow a separate JPEG callback to arrive.
+            // No return while the SDK or either native slot is occupied.
+            if (stage!=PRE_FINAL && q->fast_format==1 && LOAD(q->fast_notified)==2 &&
+                LOAD(q->fast_ack) && fast_ticks()-LOAD(q->fast_ack)<12000000u) return 1;
+            if (!fast_return(q)) return 1;
+            q->fast_done=fast_ticks();
+        }
+        if (stage==PRE_FINISH) {
+            u32 next=(!q->mechanical || (q->fast_submit && LOAD(q->fast_ack) &&
+                       !LOAD(q->fast_writer))) ? PRE_RESUME:PRE_OFF;
+            __atomic_compare_exchange_n(&p->stage,&stage,next,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+        } else STORE(p->stage,stage==PRE_STOCK ? PRE_RESUME:PRE_OFF);
+        return 0;
+    }
+    if (stage==PRE_OFF) return q->fast_borrowed && !fast_return(q);
+    u32 k=keys(), now=NOW, serial=LOAD(q->key_serial);
+    if (stage==PRE_WAIT_UP) {
+        if (q->fast_borrowed && !fast_return(q)) return 1;
+        if (!k) {
+            STORE(p->fire,0);
+            STORE(p->released,0);
+            q->fast_since=0;
+            __atomic_compare_exchange_n(&p->stage,&stage,PRE_READY,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+        }
+        return 0;
+    }
+    if (stage==PRE_READY) {
+        if (k!=0x80000000u) { q->fast_since=0; return 0; }
+        if (!q->fast_since || q->fast_serial!=serial) {
+            q->fast_since=now; q->fast_serial=serial;
+            return 1;
+        }
+        if (now-q->fast_since<SETTLE || too_slow(q) || !focused() || !admitted() ||
+            native_busy() || (LOAD(q->dark_at) && now-LOAD(q->dark_at)<DARK_SETTLE) ||
+            (eligible_mask(q)&0xffffffu&~(MODE_BITS|(1u<<6))) ||
+            keys()!=k || LOAD(q->key_serial)!=serial ||
+            !__atomic_compare_exchange_n(&p->stage,&stage,PRE_BORROW,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+            return 1;
+        q->fast_borrowed=1; q->fired=0; q->stopping=0; q->fast_since=now;
+        q->fast_edge=q->fast_offer=q->fast_submit=q->fast_count=q->fast_done=q->fast_saved=0;
+        q->fast_file=q->fast_ack=q->fast_skipped=q->fast_writer=0;
+        q->fast_raw_file=q->fast_notified=0;
+        // Nikon's quality setter 0x1034d3aa uses 0x502 for format,
+        // 0x504/503 for JPEG options. Keep the latter unchanged.
+        u32 fmt=setting(0x502);
+        if (fmt!=3) {
+            if ((fmt!=0 && fmt!=1) || !set(0x502,3)) goto cancel;
+            q->fast_format=fmt+1;
+        }
+        if (borrow_mode(q)==REFUSED) goto cancel;
+        stage=PRE_BORROW;
+    }
+    if (stage!=PRE_BORROW) return 0;
+    if (k!=0x80000000u || q->fast_serial!=serial || now-q->fast_since>=1000) goto cancel;
+    u32 entry=*(volatile u32 *)((char *)q+SDK_ENTRY_OFFSET);
+    u32 request[5];
+    request[0]=request[1]=request[3]=0; request[2]=request[4]=1;
+    if (!(entry&1) || !eligible(q) || !mode_ready() || setting(0x502)!=3 || (attr(0x181a)&255u)!=3 ||
+        too_slow(q) || !admitted() || native_busy() || LOAD(q->key_serial)!=serial ||
+        keys()!=k || LOAD(q->enabled) ||
+        !__atomic_compare_exchange_n(&p->stage,&stage,PRE_REQUEST,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))
+        return 1;
+    u32 rc=((u32 (*)(u32 *,u32))(uintptr_t)entry)(request,q->done_callback);
+    if (rc && !native_busy()) {
+        stage=PRE_REQUEST;
+        __atomic_compare_exchange_n(&p->stage,&stage,PRE_WAIT_UP,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
+    }
+    return 0;
+cancel:
+    STORE(p->stage,PRE_WAIT_UP);
+    return 1;
+}
+
+// Only the owner task writes Tv. Nikon's 0x500d table at 0x115d6b78
+// maps 144/24 (and 140/24 on some scales) to displayed 1/60.
+// 0x205 is the dial value. 0x1808 is the separately metered exposure:
+// never overwrite that mirror or bypass the final too_slow admission test.
+void pc_speed(struct queue *q) {
+    if (!q->automatic || LOAD(q->installed)!=2 || LOAD(q->selecting)) return;
+    struct fast_pre *p=LOAD(q->fast);
+    u32 stage=p ? LOAD(p->stage):0, on=LOAD(q->enabled) || stage;
+    if ((!on && !q->tv_applied) || stage>=PRE_REQUEST || LOAD(q->shot) ||
+        LOAD(q->watching) || native_busy() || WORD(FILE_SLOT) || WORD(FILE_SLOT+4) ||
+        LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED || LOAD(q->phase)==FAULT) return;
+    u32 now=NOW;
+    if ((u32)(now-q->tv_check)<48u || keys() || BYTE(0xc18292ac) || attr(0x188c)) return;
+    q->tv_check=now;
+    // Same normalized exposure mode as 0x103532ec: S and M only.
+    u32 mode=FW(0x103346bc,u32,void)();
+    if ((mode!=1 && mode!=3) || attr(0x1818)>=2 || setting(0x20e)>=2) return;
+    u32 value=setting(0x205);
+    if (q->tv_applied) {
+        if (mode!=q->tv_mode) return;
+        if (value!=q->tv_applied) q->tv_applied=0; // respect a later dial change
+        else if (on) return;
+        else {
+            if (FW(0x10360d8e,u32,u32,u32)(0x205,q->tv_saved) &&
+                set(0x205,q->tv_saved)) q->tv_applied=0;
+            return;
+        }
+    }
+    if (!on || (int32_t)value>=140 || (int32_t)value < -240) return;
+    u32 limit=144;
+    if (!FW(0x10360d8e,u32,u32,u32)(0x205,limit)) {
+        limit=140;
+        if (!FW(0x10360d8e,u32,u32,u32)(0x205,limit)) return;
+    }
+    if (!LOAD(q->selecting) && set(0x205,limit)) {
+        q->tv_saved=value;
+        q->tv_mode=mode;
+        q->tv_applied=limit;
+    }
+}
+
 static void owner_task(u32 *task) {
     struct queue *q=(struct queue *)((u8 *)task - offsetof(struct queue,task));
     for (;;) {
-        if (LOAD(q->installed)==2 && (!q->automatic || LOAD(q->enabled) || LOAD(q->restore) || LOAD(q->shot) ||
+        if (LOAD(q->installed)==2 && !q->fast_borrowed && (!q->automatic || LOAD(q->enabled) || LOAD(q->restore) || LOAD(q->shot) ||
             LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED)) {
             u32 rc=pc_cycle(q);
             STORE(q->last_result,rc);
             STORE(q->cycles,LOAD(q->cycles)+1);
         }
         if (PC_TRACE && LOAD(q->installed)==2 && q->automatic) pc_save(q);
-        u32 wait=50;
+        pc_speed(q);
+        u32 wait=pc_fast_tick(q) ? 8u:50u;
         if (q->automatic) {
             u32 phase=LOAD(q->phase), shot=LOAD(q->shot);
             if ((phase==LIVE && LOAD(q->edge)) || shot==1 || shot==2) wait=2;
@@ -1327,6 +1637,26 @@ u32 pc_install(struct queue *q,volatile u32 *media,u32 callback) {
     return OK;
 }
 
+// Bind once, without enabling the stock pre-capture queue. The burst
+// selector publishes PRE_WAIT_UP only after it owns the idle camera.
+u32 pc_fast_bind(struct queue *q,struct fast_pre *p,volatile u32 *media,u32 callback) {
+    if (!p || !take(&q->selecting)) return 0;
+    int ok=0;
+    if (LOAD(q->enabled) || LOAD(q->running) || LOAD(q->watching) || LOAD(q->shot) ||
+        LOAD(q->restore) || LOAD(q->phase)==FAULT) goto done;
+    if (!LOAD(q->installed)) {
+        q->automatic=1;
+        if (pc_install(q,media,callback)!=OK) goto done;
+    }
+    if (LOAD(q->installed)!=2 || !q->automatic || q->media_source!=media ||
+        q->done_callback!=callback || (LOAD(q->fast) && LOAD(q->fast)!=p)) goto done;
+    STORE(q->fast,p);
+    ok=1;
+done:
+    STORE(q->selecting,0);
+    return ok;
+}
+
 // Menu selection is volatile. Observation never installs a capture task.
 static u32 select_mode(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
     if (LOAD(q->installed)==1) return BUSY;
@@ -1336,6 +1666,7 @@ static u32 select_mode(struct queue *q,u32 mode,volatile u32 *media,u32 callback
         return pc_enable(q,0);
     }
     if (mode>3 || LOAD(q->phase)==FAULT) return INVALID;
+    if (q->fast_borrowed || (q->fast && LOAD(q->fast->stage))) return BUSY;
     if (LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED || LOAD(q->running) ||
         native_busy() || WORD(FILE_SLOT) || WORD(FILE_SLOT+4)) return BUSY;
     pc_enable(q,0);
@@ -1369,7 +1700,7 @@ u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {
 // 2 the user's own mechanical shot, 4 release settings not given back yet.
 u32 pc_busy(struct queue *q) {
     u32 phase=LOAD(q->phase);
-    return (phase==LIVE || phase==SEALED ? 1u:0u)|(LOAD(q->shot) ? 2u:0u)|(LOAD(q->restore) ? 4u:0u);
+    return (q->fast_borrowed || phase==LIVE || phase==SEALED ? 1u:0u)|(LOAD(q->shot) ? 2u:0u)|(LOAD(q->restore) ? 4u:0u);
 }
 // Menu row in use: 0 off, 1 measure, 2 five frames, 3 three frames.
 u32 pc_row(struct queue *q) {

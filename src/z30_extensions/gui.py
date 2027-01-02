@@ -20,8 +20,8 @@ import threading
 from pathlib import Path
 
 from . import card, sound_wav
-from .build import FULL_FEATURES, PRESETS, resolve_presets
-from .cli import PRESET_LABELS
+from .build import AF_COMPONENTS, FULL_FEATURES, PRESETS as CLI_PRESETS, resolve_presets
+from .cli import PRESET_LABELS as CLI_LABELS
 from .container import CONTAINER_SHA256, CONTAINER_SIZE
 from .host import builtin_luts, builtin_np3
 
@@ -30,10 +30,13 @@ KIT_STEM = 'card'
 MODES = ('loader', 'patch')
 MIN_BUILDER = 1          # wl_builder.PROTOCOL this version needs
 # Selectable next to full instead of being implied by it.
+# Keep individual AF probes and AI research builds out of both builder interfaces.
+PRESETS = tuple(name for name in CLI_PRESETS if name not in (*AF_COMPONENTS, 'face-v2', 'bird-v1'))
+PRESET_LABELS = {name: CLI_LABELS[name] for name in PRESETS}
 OPT_IN_PRESETS = tuple(name for name in PRESETS if name != 'full' and name not in FULL_FEATURES)
 
 PRESET_LABELS_EN = {
-    'full': 'All thirty features, including pre-capture, Live Photo, Open gate, video Tone mode (SDR / HLG / N-Log), starlight view, Custom DISP (per-page histogram, level with Type A, detailed / simple info), aspect profiles with native black bars, photo zebra (+ Fn key toggle), i-menu page 2, photo LUT, the film-style date stamp, film grain, the portrait layout, the NEF compression menu, gyro e-VR, 3D tracking, the AF frame colours, Enhanced AF-C, the focus limit, the ISO double press for Auto ISO and the focal length',
+    'full': 'All features, including C20 / C30, pre-capture, Live Photo, Open gate, video Tone mode (SDR / HLG / N-Log), starlight view, Custom DISP (per-page histogram, level with Type A, detailed / simple info), aspect profiles with native black bars, photo zebra (+ Fn key toggle), i-menu page 2, photo LUT, the film-style date stamp, film grain, the portrait layout, the NEF compression menu, gyro e-VR, 3D tracking, the AF frame colours, AF enhancement, non-CPU lens focus aid (card only), the focus limit, the ISO double press for Auto ISO and the focal length',
     'liveview-dual': 'Histogram and level together on a new full-info DISP page; replaced by custom-disp, not in full, cannot be combined with custom-disp',
     'custom-disp': 'Custom DISP: Focus & display -> Custom DISP sets the level (OFF / Stock / Type A), the histogram and detailed / simple info for each of DISP 0-3; DISP 4 stays Monitor off; OFF is exactly stock; saved in Z30/WL.CFG; included in full, replaces liveview-dual and level-type-a',
     'shutter-sound': 'Custom electronic shutter sound and an experimental half-press focus cue (off by default)',
@@ -48,6 +51,7 @@ PRESET_LABELS_EN = {
     'video-rot': 'Automatic video orientation, locked when recording starts',
     'bitrate-slowmo-uncap': 'In-camera bitrate profiles; longer slow-motion recording',
     'tone-mode': 'Video Tone mode (SDR / HLG / N-Log), shown in both the stock Movie Shooting Menu and Extensions -> Video; enables stock BT.2020 HLG and N-Log curves (SDR by default, saved in Z30/WL.CFG); currently 8-bit 4:2:0 encoding, and after power-on non-SDR modes need one Photo -> Movie switch to latch',
+    'high-speed-burst': 'C20 / C30 silent JPEG bursts, up to 100 / 54 shots in Z30/Bnnn. Turn off Pre-capture and Live Photo. Add shutter sound for burst clicks. A local Z8-C.wav beside the firmware is embedded when present. SD card only.',
     'mode-look-memory': 'Per-mode look memory: remembers and restores Photo LUT (with strength), Cloud Color, Film grain (with Write to NEF) and Soft focus for P/S/A/M/U1/U2/U3 when the mode dial turns (skips AUTO); Extensions -> Image effects, off by default, saved in Z30/WL.CFG',
     'aspect-profiles': 'Custom photo aspect ratios; the camera crops live view natively and draws its own black bars (as for stock 1:1 / 16:9), keeps stock grid',
     'photo-zebra': 'Zebra pattern in photo live view, with its own switch, pattern and threshold, and a Highlight display entry in custom setting f2 (Fn1 / Fn2) to toggle it directly',
@@ -67,17 +71,13 @@ PRESET_LABELS_EN = {
     'date-stamp': 'Film-style date stamp on JPEGs, six formats including YYYY-MM-DD, four colors and an optional glow, turned for portrait, off by default; included in full',
     'gyro-evr': 'Gyro e-VR & Gyroflow data: in-body gyro stabilization in movie mode (yaw/pitch/roll, cooperates with lens VR) plus an independent Gyroflow metadata track switch (200 Hz gyro/accel/focal/exposure appended after recording, off by default); Extensions menu Standard/Enhanced/Native crop/OFF + Gyroflow data; included in full',
     '3d-tracking': '3D tracking: with photo AF-C and auto-area AF the start box comes up by itself, a half-press tracks what is in it and the box returns on release; with Auto-area AF (people) or (animals) it hands over to the eye / face and goes on tracking the object when detection loses it; a lost object is tracked again from its last place, and the box stays put while something covers it; photo shooting menu Disable/Enable, OFF by default; included in full',
-    'af-tracker': 'AF-C tracking: in photo auto-area AF-C a half-press locks the region the camera first focused on in the live-view image and moves the focus point and green zones with it; scenes it cannot track are left to stock AF; when it is lost the camera picks again and the old region is followed again when it comes back; menu OFF / ON (zone group always 3x3, ON by default); included in full',
+    'mf-assist': 'Non-CPU lens focus aid: in photo MF, turn the stock focus point green after two reliable in-focus measurements at that point. SD card only, off by default.',
+    'af-enhance': 'AF enhancement: choose Off, On or Custom on the camera. On uses enhanced AF-C and AF jump confirmation. Custom also offers experimental subject shield and track recovery. 3D tracking takes priority over enhanced AF-C.',
     'af-priority': 'Experimental: continuous-AF tasks CONTAF / AF_AREA from priority 24 / 18 to 15 (above the subject detection workers, below the live-view pipeline) so the AF-C cycle waits less; flashed EG only, not in full',
-    'subject-shield': 'Experimental: with a person or animal detected in auto-area AF, a half-press stays on the phase points that are still on the subject when a branch, a hand or the background covers part of its box; Extensions menu -> Subject shield OFF / ON, OFF by default; not yet tested on the camera, not in full',
-    'track-recover': 'Experimental: with 3D, touch or enhanced AF-C tracking, the box stays where the subject was last seen while something covers it, and does not jump to something else; Extensions menu -> Track recovery OFF / ON, OFF by default; not together with network priority; not yet tested on the camera, not in full',
-    'af-jump-confirm': 'In AF-C, a measurement that suddenly jumps far away moves the lens only when the next one agrees, so one wrong measurement does not pull the focus off; when the lens is waiting, three measurements that agree end the wait; Extensions menu -> AF jump confirm OFF / ON / Compare (every other time), OFF by default; tested on a camera indoors in auto-area AF',
     'focus-lock': 'Focus limit and distance scale: turning the focus ring shows an EXPEED 7-style distance scale with x.x m on the photo live view; the Focus limit menu sets the current distance as this lens\'s near / far limit and AF stays inside; kept per lens (serial number) in WL-FOCUS.CFG; lenses that report no distance (third-party) are not supported; included in full',
     'level-type-a': 'Type A virtual horizon: Focus & display -> Level type -> Type A replaces the stock level of the photo LCD live view with the EXPEED 7 (Z8) style (a roll line across the screen, moving pitch marks, green when level); Stock by default; needs focus-lock; not in card builds; not in full (custom-disp offers Type A per page), cannot be combined with custom-disp',
     'iso-double-click': 'Double press of the ISO button on the shooting screen toggles Auto ISO: ISO sensitivity auto control in photo mode, auto ISO in M in movie mode; holding ISO and turning a dial works as before; Photo -> ISO x2: Auto Enable / Disable (Enable by default); not in card builds; included in full',
     'af-frame-colour': 'AF frame colours in the style of Nikon EXPEED 7 cameras (Z9, Z8, Z6III and others): the tracking and person / animal boxes are white, green when a half-press focuses and red when it does not, in AF-S and AF-C alike; the movie-mode person / animal box is white; plain auto-area AF-C frames turn green in focus; other frames unchanged; photo shooting menu Enable / Disable (Enable by default); included in full',
-    'face-v2': 'Experimental: built-in FaceNetV2 (v2_9m + second-pass chooser) + EyeNet (eye_e16) face/eye enhancement, filling in only when stock detection misses without overriding stock results; Extensions -> Photo -> AI face & eye toggle (ON by default, saved in Z30/WL.CFG); every=4, eye refinement on primary face only; card files only',
-    'bird-v1': 'Experimental: built-in BirdNet (b7m) + BirdEyeNet (be24) bird/bird-eye AF with independent mode switch (Photo Shooting Menu / Extensions -> Focus & display -> AI bird AF: OFF / Animal+Bird / Bird only, saved in Z30/WL.CFG); shares memory and background task with face-v2; card files only',
 }
 
 # Short titles for the feature cards; PRESET_LABELS / PRESET_LABELS_EN hold the details.
@@ -85,13 +85,12 @@ PRESET_TITLES = {
     'zh': {
         'full': '全部功能', 'liveview-dual': '直方图＋水平仪同屏', 'custom-disp': '自定义 DISP', 'red-night': '星空红光模式', 'shutter-sound': '自定义快门声音',
         'm900': 'M 档 900 秒曝光', 'mtp-fast': 'MTP 加速', 'video-rot': '视频自动方向',
-        'bitrate-slowmo-uncap': '高码率与慢动作扩展', 'aspect-profiles': '多画幅', 'tone-mode': '视频色调模式', 'mode-look-memory': '按模式记忆风格',
+        'bitrate-slowmo-uncap': '高码率与慢动作扩展', 'aspect-profiles': '多画幅', 'tone-mode': '视频色调模式', 'mode-look-memory': '按模式记忆风格', 'high-speed-burst': '高速连拍 C20 / C30',
         'photo-zebra': '照片斑马纹', 'wifi-5ghz': 'Wi-Fi 5 GHz', 'date-stamp': '日期水印',
         'portrait-ui': '竖拍显示', 'gyro-evr': '陀螺仪电子防抖', '3d-tracking': '3D 跟踪',
-        'af-frame-colour': '对焦框颜色', 'af-tracker': 'AF-C 跟踪', 'subject-shield': '主体防遮挡（实验）', 'track-recover': '跟踪找回（实验）', 'af-jump-confirm': '对焦跳动确认', 'focus-lock': '对焦范围锁', 'level-type-a': 'Type A 水平仪', 'iso-double-click': '双击 ISO 自动 ISO', 'af-priority': 'AF 优先级（实验）', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
+        'af-frame-colour': '对焦框颜色', 'af-enhance': '对焦增强', 'mf-assist': '无 CPU 镜头合焦提示', 'focus-lock': '对焦范围锁', 'level-type-a': 'Type A 水平仪', 'iso-double-click': '双击 ISO 自动 ISO', 'af-priority': 'AF 优先级（实验）', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
         'nef-uncompressed': 'NEF 固定未压缩', 'nef-compressed': 'NEF 固定压缩',
         'starlight': '星光视图', 'pre-capture': '预拍摄', 'live-photo': '实况照片', 'open-gate': 'Open Gate 3:2 录像', 'oversampled-1080p': '1080p 超采样', 'battery-percent': '电量百分比', 'net-priority': '网络优先级', 'film-grain': '胶片颗粒', 'soft-focus': '柔焦', 'skin-soften': '美颜磨皮', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
-        'face-v2': 'AI 人脸眼部（实验）', 'bird-v1': 'AI 鸟类对焦（实验）',
     },
     'en': {
         'full': 'Everything', 'liveview-dual': 'Histogram + level', 'custom-disp': 'Custom DISP', 'red-night': 'Red night mode', 'shutter-sound': 'Custom shutter sound',
@@ -99,10 +98,10 @@ PRESET_TITLES = {
         'bitrate-slowmo-uncap': 'Bitrate & slow motion', 'aspect-profiles': 'Aspect profiles', 'tone-mode': 'Tone mode', 'mode-look-memory': 'Mode look memory',
         'photo-zebra': 'Photo zebra', 'wifi-5ghz': 'Wi-Fi 5 GHz', 'date-stamp': 'Date stamp',
         'portrait-ui': 'Portrait layout', 'gyro-evr': 'Gyro e-VR', '3d-tracking': '3D tracking',
-        'af-frame-colour': 'AF frame colours', 'af-tracker': 'Enhanced AF-C', 'subject-shield': 'Subject shield (experimental)', 'track-recover': 'Track recovery (experimental)', 'af-jump-confirm': 'AF jump confirm', 'focus-lock': 'Focus limit', 'level-type-a': 'Type A level', 'iso-double-click': 'ISO double press', 'af-priority': 'AF priority (experimental)', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
+        'af-frame-colour': 'AF frame colours', 'af-enhance': 'AF enhancement', 'mf-assist': 'Non-CPU lens focus aid', 'focus-lock': 'Focus limit', 'level-type-a': 'Type A level', 'iso-double-click': 'ISO double press', 'af-priority': 'AF priority (experimental)', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
         'nef-uncompressed': 'NEF fixed uncompressed', 'nef-compressed': 'NEF fixed compressed',
+        'high-speed-burst': 'C20 / C30 bursts',
         'starlight': 'Starlight view', 'pre-capture': 'Pre-capture', 'live-photo': 'Live Photo', 'open-gate': 'Open gate 3:2 video', 'oversampled-1080p': 'Oversampled 1080p', 'battery-percent': 'Battery percent', 'net-priority': 'Network priority', 'film-grain': 'Film grain', 'soft-focus': 'Soft focus', 'skin-soften': 'Skin softening', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
-        'face-v2': 'AI face & eye (experimental)', 'bird-v1': 'AI bird AF (experimental)',
     },
 }
 
@@ -521,6 +520,7 @@ def run_build(mode, source, presets, output, overwrite=False, mods=()):
                 pat=str(output / card.PAT_PATH) if kit.get('fat32_compat') else '',
                 fat32_compat=bool(kit.get('fat32_compat')),
                 filesystem=kit.get('filesystem', ''),
+                burst_sound=(kit.get('card') or {}).get('burst_sound'),
                 mods=[m['file'] for m in kit.get('mods', [])], restore=kit.get('restore', []))
 
 

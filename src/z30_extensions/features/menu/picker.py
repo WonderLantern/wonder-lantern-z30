@@ -122,6 +122,7 @@ def prepare(plan, f, resources, allocation_size, meta_address):
         str r2,[r8,#40];
         str r7,[r8,#4];
         bic r1,r6,#{MAX_ROWS - 1};strh r1,[r8,#24];subs r1,r6,r1;strh r1,[r8,#22];
+        PICKER_SETUP;
         {call('picker_page_labels')}
         movs r0,#2;{c('r1', PAGE_INDEX)}{n(0x1045f732)}
         mov r0,r8;PICKER_IDS;ldr r1,[r1,r6,lsl #2];{n(0x1045d54c)}
@@ -144,7 +145,11 @@ def prepare(plan, f, resources, allocation_size, meta_address):
 
 def finish(plan, f, extension, identifiers):
     ids = plan.alloc(struct.pack(f'<{ROWS}I', *identifiers))
-    extension['codes']['picker_show'] = extension['codes']['picker_show'].replace('PICKER_IDS;', c('r1', ids))
+    # The optional setup receives the picker page after its private metadata
+    # has been reset. It must leave the shared metadata and other picks alone.
+    setup = 'mov r0,r8;' + n(extension['on_show']) if extension.get('on_show') else ''
+    extension['codes']['picker_show'] = (extension['codes']['picker_show']
+                                         .replace('PICKER_IDS;', c('r1', ids)).replace('PICKER_SETUP;', setup))
     for name, source in extension['codes'].items():
         plan.put(f[name], assemble(source, f[name], SIZES[name]))
     plan.features['choice_picker'] = dict(

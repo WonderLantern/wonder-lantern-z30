@@ -29,7 +29,7 @@ typedef uint32_t u32;
 #define GLOBAL 0xC1885208u          /* +0x10 raw table, +0x14 recipe, +0x24 parameters */
 #define STATE_PTR 0xC18851E8u       /* -> +9: 1 face, 2 / 3 eye; +0x3C: selector used, 4 = subject */
 #define CANDIDATE_A 0xC21B7354u     /* 50 x {u16 cx, cy; s32 defocus; u32 type, 0 = good; u32} */
-#define CANDIDATE_B 0xC21B7674u     /* 25 of them */
+#define CANDIDATE_B 0xC21B7674u     /* up to 5 x 6 observed, 16 bytes per result */
 #define GRID_PITCH 0xC21B7994u      /* per grid {u16 dx, dy} */
 #define GRID_ORIGIN 0xC21B79A4u     /* per grid {s16 x, y} */
 #define GRID_LIMIT 0xC21B79E4u      /* per grid {u16 columns, rows} */
@@ -41,7 +41,7 @@ typedef uint32_t u32;
 #define RAW_CELL 0x1F8u             /* raw record i of table A: its cell at table + RAW_CELL + i * RAW_STRIDE */
 #define RAW_STRIDE 0x260u
 #define NONE 0x7FFFFFFFu
-enum { WIDTH = 5568, HEIGHT = 3712, MAX_A = 50, MAX_B = 25, AIM_SLACK = 40,
+enum { WIDTH = 5568, HEIGHT = 3712, MAX_A = 50, MAX_B = 30, AIM_SLACK = 40,
        GAP_MS = 65, HOLD_MS = 500, HOLD_MAX_MS = 2000, LENS_SLACK = 4 };
 
 struct reference {                  /* a plane that the centre and a neighbour agreed on */
@@ -108,7 +108,9 @@ static int veto(u32 table, u32 grid, u32 aim, u32 current, u32 proposed, u32 ban
     u32 ox, oy, dx, dy, cols, rows, n = HALF(table + 0x76CCu);
     if (!n || n > MAX_B || grid > 3u || !grid_ok(grid, &ox, &oy, &dx, &dy, &cols, &rows) ||
         lo(aim) < ox || hi(aim) < oy) return 0;
-    u32 xy = (lo(aim) - ox) / dx | ((hi(aim) - oy) / dy) << 16;
+    u32 x = (lo(aim) - ox) / dx, y = (hi(aim) - oy) / dy;
+    if (x >= cols || y >= rows) return 0;
+    u32 xy = x | y << 16;
     for (u32 i = 0; i < n; i++) {
         u32 e = CANDIDATE_B + i * 16u, d = WORD(e + 4u);
         if (WORD(e) != xy || WORD(e + 8u) || d == NONE) continue;

@@ -10,28 +10,29 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
-           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
+           'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-enhance', 'mf-assist', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory', 'high-speed-burst')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-enhance', 'mf-assist', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+                 'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory', 'high-speed-burst')
 # Opt-in builds, not part of full.
 EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'face-v2', 'bird-v1')
 # Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
-CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p')
+CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'high-speed-burst', 'mf-assist')
 # Replaced in full by custom-disp (still available as standalone opt-in presets).
+AF_COMPONENTS = ('af-tracker', 'af-jump-confirm', 'subject-shield', 'track-recover')
 SUPERSEDED_FEATURES = ('liveview-dual', 'level-type-a')
 NEF_FIXED_FEATURES = ('nef-uncompressed', 'nef-compressed')
 NEF_COMPRESSION_FEATURES = ('nef-menu',) + NEF_FIXED_FEATURES
 FULL_FEATURES = tuple(name for name in FEATURE_ORDER
-                      if name not in NEF_FIXED_FEATURES + EXPERIMENTAL_FEATURES + SUPERSEDED_FEATURES)
+                      if name not in NEF_FIXED_FEATURES + EXPERIMENTAL_FEATURES + SUPERSEDED_FEATURES + AF_COMPONENTS)
 MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
 MENU_FEATURES = ('starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-enhance', 'mf-assist', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory', 'high-speed-burst')
 
 
 def resolve_presets(preset='full'):
@@ -53,6 +54,9 @@ def resolve_presets(preset='full'):
             features.add('gyro-evr')
         else:
             features.add(name)
+    # Keep standalone CLI probes, but never install a hook twice.
+    if 'af-enhance' in features:
+        features.difference_update(AF_COMPONENTS)
     # A fixed NEF preset chosen with full replaces the menu that full brings.
     if 'nef-menu' not in selected and any(name in features for name in NEF_FIXED_FEATURES):
         features.discard('nef-menu')
@@ -73,12 +77,14 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False, fn_dial_log=False,
           oversampled_1080p=False, shot_timing=False, nlog_trial=None, cmos_window=None,
-          precapture_jpeg=None, live_photo=None, tcp_test=None):
+          precapture_jpeg=None, live_photo=None, tcp_test=None, burst=None, burst_sound=None):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
     # patcher preset; its tools still build it as a page of the menu framework.
     selected, features = resolve_presets(preset)
+    enhance = 'af-enhance' in features
+    tracker = enhance or 'af-tracker' in features
     research = precapture_jpeg or live_photo or cmos_window or oversampled_1080p
     if research or not (card and menu_tab and ready_banner):
         # The research builds bring one of these themselves, with its trace.
@@ -135,7 +141,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
     # gyro-evr installs the e-VR and IMU hooks itself (with its built-in autostart).
     if 'gyro-evr' in features and (evr_hook or imu_hook):
         raise ValueError('gyro-evr already installs the e-VR and IMU hooks')
-    if 'af-tracker' in features and (imu_hook or face_hook or afsel_hook or anchor_hook or win_hook or zone_hook or trkui_hook):
+    if tracker and (imu_hook or face_hook or afsel_hook or anchor_hook or win_hook or zone_hook or trkui_hook):
         raise ValueError('af-tracker installs the IMU, pick, window and tracking-frame hooks itself')
     # Photo aspect now defaults to native Nikon live-view crop & black bars (Z5 B18 port),
     # replacing the translucent GPU-submit software mask. Explicit mask/border/trial callers
@@ -166,6 +172,21 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
                       selected_presets=selected, enabled_features=features)
         return output, report
     plan = Plan(source, tail_base=tail_base, card=card, resident=resident)
+    # Only the standard controller has the admission and timing ABI used by
+    # the PCM worker. Externally provided research controllers stay untouched.
+    if burst is None and {'shutter-sound', 'high-speed-burst'} <= set(features):
+        plan.burst_sound = burst_sound
+    elif burst_sound is not None and not research:
+        raise ValueError('Burst audio needs shutter-sound and the built-in high-speed-burst controller')
+    if 'high-speed-burst' in features and burst is None:
+        from .features.photo.burst import Burst
+        burst = Burst()
+    if burst is not None:
+        if not (card and menu_tab and ready_banner):
+            raise ValueError('The burst controller needs the SD menu build')
+        if 'high-speed-burst' not in features:
+            features = [*features, 'high-speed-burst']
+        burst.reserve(plan)
     if shot_timing and (not card or 'photo-lut' not in features or core_api):
         raise ValueError('Shot timing requires a standalone Photo LUT card patch')
     plan.shot_timing = shot_timing
@@ -246,7 +267,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             soft='soft-focus' in features, skin='skin-soften' in features,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
-            aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
+            aftrk=tracker, enhance=enhance, mfassist='mf-assist' in features, flock='focus-lock' in features, netpr='net-priority' in features,
             level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features, shield='subject-shield' in features, trkrec='track-recover' in features, jumpcf='af-jump-confirm' in features, facev2='face-v2' in features, birdv1='bird-v1' in features, tonemode='tone-mode' in features, modelook='mode-look-memory' in features, tcptst=bool(tcp_test),
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
@@ -254,7 +275,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             cmos_window=bool(cmos_window), native_og=bool(cmos_window and cmos_window.get('native_og')),
             precapture=bool(precapture_jpeg) or 'pre-capture' in features,
             live_photo=bool(live_photo) or 'live-photo' in features, open_gate='open-gate' in features, hq1080='oversampled-1080p' in features,
-            build_tag=build_tag, resident_id=resident_id, feature_count=len(features))
+            build_tag=build_tag, resident_id=resident_id, feature_count=len(features),
+            burst=burst.page if burst is not None else None)
     if 'oversampled-1080p' in features:
         # After Live Photo and Open Gate, whose hooks it shares, and after the frame size rows with its switch.
         from .features.research.oversampled_copy import add
@@ -358,25 +380,28 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add(plan)
     if 'gyro-evr' in features:
         from .features.gyro.evr import add
-        add(plan, install_imu='af-tracker' not in features)
+        add(plan, install_imu=not tracker)
     if '3d-tracking' in features:
         from .features.tracking3d.tracking import add
         add(plan)
     if 'af-frame-colour' in features:
         from .features.photo.af_frame_colour import add
         add(plan)
-    if 'af-tracker' in features:
+    if tracker:
         from .features.photo.af_tracker import add
         add(plan, plan.aftrk_choice, gyro_autostart=getattr(plan, 'gyro_autostart', None))
-    if 'subject-shield' in features:
+    if 'mf-assist' in features:
+        from .features.photo.mf_assist_ui import install
+        install(plan)
+    if enhance or 'subject-shield' in features:
         # After the framework: the stub asks the menu page whether it is ON.
         from .features.photo.subject_shield import add
         add(plan)
-    if 'track-recover' in features or '3d-tracking' in features:
+    if enhance or 'track-recover' in features or '3d-tracking' in features:
         # After the framework, as the subject shield. 3D tracking uses it without the row.
         from .features.photo.track_recover import add
         add(plan)
-    if 'af-jump-confirm' in features:
+    if enhance or 'af-jump-confirm' in features:
         # After the framework, as the subject shield.
         from .features.photo.af_jump_confirm import add
         add(plan)
@@ -428,7 +453,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         from .features.research.afwin_hook import add
         add(plan)
     if lensdrv_hook:
-        if zone_hook or 'af-tracker' in features or not module_host:
+        if zone_hook or tracker or not module_host:
             raise ValueError('lensdrv_hook shares the zone cell: no afzone_hook / af-tracker, needs the module host')
         if 'focus-lock' in features:
             raise ValueError('lensdrv_hook and focus-lock patch the same lens drive builder: no focus-lock')
@@ -459,6 +484,8 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         # research (card builds): dormant N-Log/HLG setting read as on, docs/nlog-z6-comparison.md
         from .features.research.nlog_trial import add
         add(plan, nlog_trial)
+    if burst is not None:
+        burst.install(plan)
     # Images registered by features (menu tab icon, i-menu items) and their one lookup hook.
     from .features.menu.images import install as install_images
     install_images(plan)

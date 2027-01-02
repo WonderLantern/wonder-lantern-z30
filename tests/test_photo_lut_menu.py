@@ -263,6 +263,43 @@ class LutMenuTest(unittest.TestCase):
         self.act(fx, 0)                                 # back to OFF
         self.assertEqual((self.slot(fx), fx.log), (0, [('preview', 0), 'return']))
 
+    def test_fast_lut_is_global_and_only_published_after_save(self):
+        from z30_extensions.features.menu.layout import RESULT
+
+        files = {}
+        fx = self.fixture(files)
+        control = self.report['features']['fast_lut_control']
+        offset = control['state_offset']
+        action = int(control['functions']['fastlut_action'], 16) & ~1
+        self.assertEqual(fx.word(offset), 0)
+        fx.u.mem_write(PAGE_OBJECT + 22, struct.pack('<2H', 1, 0))
+        fx.call(action, (PAGE_OBJECT,))
+        self.assertEqual((fx.word(offset), self.slot(fx)), (1, 0))
+        fx.call(self.fn['plut_select'], (5,))
+        fx.call(self.fn['plut_set_strength'], (2,))
+        fx = self.fixture(files)
+        self.assertEqual((fx.word(offset), self.slot(fx), fx.word(self.control['state_offset'] + pl.STRENGTH)),
+                         (1, 5, 2))
+
+        during = []
+
+        def saving(uc, addr, size, data):
+            during.append(fx.word(offset))
+            if len(during) == 1:
+                fx.ret(0)
+        addr = self.framework['cfg_write']
+        fx.u.hook_add(UC_HOOK_CODE, saving, begin=addr, end=addr)
+        addr = self.framework['show_error']
+        fx.u.hook_add(UC_HOOK_CODE, lambda *_: fx.ret(0), begin=addr, end=addr)
+        fx.u.mem_write(PAGE_OBJECT + 22, bytes(4))
+        fx.call(action, (PAGE_OBJECT,))
+        self.assertEqual((fx.word(offset), self.fixture(files).word(offset)), (1, 1))
+        self.assertEqual(fx.word(RESULT), 8)
+        fx.call(action, (PAGE_OBJECT,))
+        self.assertEqual(during, [1, 1])
+        self.assertEqual(fx.word(RESULT), 0)
+        self.assertEqual((fx.word(offset), self.fixture(files).word(offset)), (0, 0))
+
     def test_strength_only_visible_after_successful_save(self):
         files = {}
         fx = self.fixture(files)

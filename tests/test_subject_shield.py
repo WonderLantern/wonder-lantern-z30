@@ -202,6 +202,12 @@ class PayloadTests(unittest.TestCase):
         self.assertEqual(self.run_once(self.branch(), second=[(CENTER, 905)]), (CENTER, 900))
         self.assertEqual(self.run_once(self.branch(), second=[(CENTER, 11)])[1], 10)
 
+    def test_wide_b_uses_last_of_thirty_but_rejects_invalid_count(self):
+        self.run_once(around(10, 12))
+        extra = [((i % 5, i // 5), 99) for i in range(29)]
+        self.assertEqual(self.run_once(self.branch(), second=extra + [(CENTER, 905)]), (CENTER, 900))
+        self.assertEqual(self.run_once(self.branch(), second=extra + [(CENTER, 905)] * 2)[1], 10)
+
     def test_a_reference_ends_with_time_lens_or_subject(self):
         changes = dict(gap=dict(ms=200), lens=lambda: self.s.lens(120),
                        subject=lambda: self.s.subject(aim=(AIM[0] + 170, AIM[1]), size=(700, 700)),
@@ -310,7 +316,7 @@ class HookTests(unittest.TestCase):
     def test_registration(self):
         self.assertIn('subject-shield', PRESETS)
         self.assertNotIn('subject-shield', FULL_FEATURES)
-        self.assertIn('subject-shield', resolve_presets(['full', 'subject-shield'])[1])
+        self.assertEqual(resolve_presets(['full', 'subject-shield'])[1], resolve_presets('full')[1])
         f = self.report['features']
         self.assertEqual(f['subject_shield_control']['default'], 'OFF')
         path = f['menu_framework']['menu_paths']['shield']

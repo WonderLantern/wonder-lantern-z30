@@ -92,8 +92,8 @@ class MenuFrameworkTests(unittest.TestCase):
                          ['status', 'photo', 'effects', 'focus', 'video', 'sound'])
         self.assertEqual([c['page_index'] for c in menu['menu_categories']], [974, 970, 985, 971, 972, 962])
         # Every feature page is reachable, the photo-menu-only pages included.
-        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'plutst', 'np3', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate', 'tonemode',
-                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'star', 'status', 'jumpcf', 'modelook']))
+        self.assertEqual(sorted(menu['menu_paths']), sorted(['aspect', 'zebra', 'plut', 'plutst', 'fastlut', 'np3', 'soft', 'skin', 'stamp', 'grain', 'nef', 'portrait', 'bitrate', 'tonemode',
+                                                             'gyro', 'trk3d', 'afcol', 'aftrk', 'flock', 'cdisp', 'rednight', 'isodbl', 'sound', 'star', 'status', 'modelook']))
         shortcuts = [row['key'] for group in menu['native_rows'].values() for row in group['rows']]
         self.assertCountEqual(shortcuts, set(menu['menu_paths']) - {'status', 'gyro'})
         evr = features['gyro_evr_control']['native']
@@ -110,7 +110,7 @@ class MenuFrameworkTests(unittest.TestCase):
         # Category rows run the label to the right edge; the status and sound rows keep a value column.
         self.assertEqual([r[0] == r[2] for r in root['value_rectangles']], [False, True, True, True, True, False])
         photo = menu['pages']['970']
-        self.assertEqual(photo['count'], 5)   # aspect, zebra, NEF, ISO double press, AF jump confirm
+        self.assertEqual(photo['count'], 4)   # aspect, zebra, NEF, ISO double press
         self.assertTrue(photo['back_icon'])
         self.assertEqual(photo['title_index'], menu['category_pages']['photo']['title_slot'])
         self.assertTrue(all(r[0] < r[2] for r in photo['value_rectangles']))

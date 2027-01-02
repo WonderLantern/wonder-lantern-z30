@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-"""Build the AF shadow log (docs/af-shadow-log.md) as a card WL.PATCH: every full feature, the
+"""Build the AF shadow log (docs/af-shadow-log.md) as a card WL.PATCH: compatible full features, the
 8th menu tab, the read-only log and PTP 0x9FF1 to read it (tools/af_shadow_log.py read).
 
   python tools/build_af_shadow_log.py --source Z_30_0120.bin --resident-dir build/kit-shared-popup2 --output build/kit-af-log1
@@ -32,6 +32,16 @@ def main():
     from z30_extensions.features.research.ptp_read import add as add_ptp_read
     if a.output.exists():
         p.error('Choose a new output folder')
+    # The observer and the production features replace the same three stock sites.
+    # Use the standalone jump-confirm probe alongside stock selection and tracking.
+    from z30_extensions.build import resolve_presets
+    _, enabled = resolve_presets(a.preset)
+    if 'af-enhance' in enabled:
+        enabled.remove('af-enhance')
+        enabled.append('af-jump-confirm')
+    a.preset = [name for name in enabled if name not in ('3d-tracking', 'subject-shield', 'track-recover', 'mf-assist')]
+    if not a.preset:
+        p.error('Choose a preset that does not own the AF shadow log sites')
     code = af_shadow_log.compile_code(ROOT)
     a.output.mkdir(parents=True)
     for name in (card.RESIDENT_NAME, card.REPORT_NAME):

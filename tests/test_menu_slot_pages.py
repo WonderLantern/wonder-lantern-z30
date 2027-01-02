@@ -167,7 +167,7 @@ class PageTextTests(unittest.TestCase):
             self.assertTrue(fresh[page], page)
         self.assertLessEqual({'zebra', 'stamp', 'grain', 'aspect', 'nef', 'gyro', 'trk3d', 'afcol', 'aftrk', 'cdisp',
                               'rednight', 'star', 'isodbl', 'soft', 'flock', 'skin', 'sound', 'status', 'plut', 'plutst',
-                              'np3'}, set(fresh))
+                              'fastlut', 'np3'}, set(fresh))
         fx = self.fixture()
         fx.set(lut_slot, 1)
         order = list(self.pages)

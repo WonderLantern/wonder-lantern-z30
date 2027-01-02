@@ -52,7 +52,9 @@ def prepare(plan, f, resources, allocation_size):
         problem:{c('r1',statuses)}ldr r0,[r1,r0,lsl #2];cmp r0,#0;bne value;
         chosen:{c('r0',labels)}ldr r0,[r0,r4,lsl #2];value:'''
     # Turning this on turns the other one off first; r7 keeps whether that was saved.
-    store = f'''movs r7,#1;cmp r4,#0;beq own;{call('precap_off') if peer else 'movs r0,#1;'}mov r7,r0;
+    from .capture import burst_guard
+    guard = burst_guard(plan, call)
+    store = f'''movs r7,#1;cmp r4,#0;beq own;{guard}{call('precap_off') if peer else 'movs r0,#1;'}mov r7,r0;
         own:str r4,[r6];movs r1,#0;str r1,[r6,#{APPLIED}];'''
     page = PAGE.prepare(plan, f, resources, allocation_size, sizes, summary=summary, rows={0: dict(store=store)},
                         write=f"{call('live_apply')}{call('live_save')}ands r0,r7;")

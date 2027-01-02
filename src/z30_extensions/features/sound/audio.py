@@ -24,15 +24,30 @@ def volume_factor(state='r4'):
             volume_ok: lsls r3,r3,#2; {constant('r1',VOLUME_QUARTERS)} lsr r3,r1,r3; and r3,r3,#15;"""
 
 
-def audio_code(addresses, path_table, anchor_table):
+def audio_code(addresses, path_table, anchor_table, clips=None):
     codes = {}
     c = constant
     def call(name): return invoke(addresses[name])
     native = lambda address: invoke(address, thumb=address != 0x10199bdc)
+    # BUSY 5/6 pins a burst stream through both DMA hooks, even if the selector
+    # has already returned to H+. Never turn its start into a stoppable cue.
+    select_clip = skip_shot = skip_started = skip_pending = ''
+    data_ptr = f"""{c('r1',PCM_OFFSET)} add r1,r0,r1; str r1,[sp]; ldr r1,[r0,#{LENGTH}];"""
+    if clips:
+        data_ptr = f"""{c('r2',PCM_OFFSET)}add r0,r0,r2;ready:str r0,[sp];"""
+        select_clip = f"""ldr r2,[r0,#{BUSY}];subs r2,#5;cmp r2,#1;bhi regular;
+            {c('r3',clips['table'])}add r3,r3,r2,lsl #3;ldrd r0,r1,[r3];b ready;
+            regular:"""
+        skip_shot = f"""{c('r0',clips['active'])}ldr r0,[r0];cmp r0,#0;bne no;"""
+        skip_started = f"""ldr r0,[r4,#{BUSY}];cmp r0,#5;blo regular_start;
+            {c('r1',clips['switch']+16)}movs r0,#1;dmb ish;str r0,[r1];b done;regular_start:"""
+        skip_pending = f"""ldr r0,[r4,#{BUSY}];cmp r0,#5;bhs idle;"""
+
     def guard(else_label):
         return f"""{c('r0',0xc21c0e28)} ldrb r1,[r0,#28]; cmp r1,#18; bne {else_label};
             ldr r1,[r0,#32]; {c('r2',addresses['complete']|1)} cmp r1,r2; bne {else_label};
             {call('get')} cmp r0,#0; beq {else_label};
+            {select_clip}
             ldr r1,[r0,#{HALF_BUFFER}]; cbz r1,primary;
             ldr r2,[r1,#{PLAYING}]; cmp r2,#0; it ne; movne r0,r1;
             primary: ldr r1,[r0,#{LENGTH}]; cmp r1,#0; beq {else_label};"""
@@ -179,7 +194,7 @@ def audio_code(addresses, path_table, anchor_table):
         """
 
     codes['trigger']=f"""
-            push {{r4-r6,lr}}; {call('ensure')} mov r4,r0; cmp r4,#0; beq no;
+            push {{r4-r6,lr}}; {skip_shot}{call('ensure')} mov r4,r0; cmp r4,#0; beq no;
             ldr r0,[r4,#{ENABLED}]; cmp r0,#1; bne no;
             ldr r0,[r4,#{LENGTH}]; cmp r0,#0; beq no;
             {c('r0',0x188c)} {native(0x101993de)} cmp r0,#0; bne no;
@@ -199,6 +214,7 @@ def audio_code(addresses, path_table, anchor_table):
             cmp r4,#0; beq done; {c('r0',0x04180022)} cmp r5,r0; beq started;
             adds r0,#1; cmp r5,r0; bne done;
             ldr r0,[r6,#4]; cmp r0,#0; bne failed;
+            {skip_pending}
             ldr r0,[r4,#{PENDING}]; cmp r0,#1; bne idle;
             ldr r0,[r4,#{ENABLED}]; cmp r0,#1; bne idle;
             movs r0,#0; str r0,[r4,#{PENDING}]; movs r0,#2; str r0,[r4,#{BUSY}];
@@ -206,6 +222,7 @@ def audio_code(addresses, path_table, anchor_table):
             failed: movs r0,#7; str r0,[r4,#{RESULT}];
             idle: movs r0,#0; str r0,[r4,#{PENDING}]; dmb ish; str r0,[r4,#{BUSY}]; b done;
             started: ldr r0,[r6,#4]; cmp r0,#0; bne done;
+            {skip_started}
             ldr r1,[r4,#{HALF_BUFFER}]; cbz r1,notify;
             ldr r0,[r1,#{PLAYING}]; cmp r0,#{AUTO}; bne notify;
             {count('r1', STARTED, 'r0')}
@@ -217,7 +234,7 @@ def audio_code(addresses, path_table, anchor_table):
 
     codes['config']=f"""
             push {{r0-r4,lr}}; {guard('stock')}
-            ldr r1,[r0,#{LENGTH}]; {c('r0',0x01010502)} str r0,[sp]; str r1,[sp,#4];
+            ldr r1,[r0,#{LENGTH}]; ready: {c('r0',0x01010502)} str r0,[sp]; str r1,[sp,#4];
             movs r0,#0; str r0,[sp,#8]; mov r0,sp; {native(0x1006b5f4)}
             add sp,#4; pop {{r1-r4,pc}};
             stock: pop {{r0-r4,lr}}; push {{r1-r3,lr}}; {c('r2',0xc21c0e28)} movs r3,#2;
@@ -227,7 +244,7 @@ def audio_code(addresses, path_table, anchor_table):
 
     codes['data']=f"""
             push {{r0-r4,lr}}; sub sp,#24; {guard('stock')}
-            {c('r1',PCM_OFFSET)} add r1,r0,r1; str r1,[sp]; ldr r1,[r0,#{LENGTH}]; str r1,[sp,#4];
+            {data_ptr} str r1,[sp,#4];
             movs r1,#1; str r1,[sp,#8]; movs r1,#0; str r1,[sp,#12]; str r1,[sp,#16]; str r1,[sp,#20];
             ldr r1,[sp,#24]; mov r0,sp; {native(0x1006b7b2)}
             add sp,#28; pop {{r1-r4,pc}};

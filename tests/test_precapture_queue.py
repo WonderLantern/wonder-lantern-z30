@@ -184,7 +184,7 @@ class QueueTests(unittest.TestCase):
             self.events.append(a)
             if a == 0x041a0031:
                 self.assertEqual(self.get(FILE+0x20), 0)
-                self.assertEqual(self.get(self.get(b+12)+0x324), 0)
+                self.assertEqual(self.get(self.get(b+12)+0x324+4*self.get(b+0x7c)), 0)
         elif pc == 0x10199e4e:
             result = self.ready
         elif pc == 0x10146de6:
@@ -408,6 +408,224 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.tick(179),BUSY)
         self.assertFalse(self.bursts)
         return self.tick(180)
+
+    def fast_ready(self, **changes):
+        self.automatic(**changes)
+        self.assertEqual(self.call('select', 0, MEDIA_CELL, self.plan.features['jpeg_callback']), OK)
+        self.assertEqual(self.call('fast_bind', ARENA, MEDIA_CELL, self.plan.features['jpeg_callback']), 1)
+        self.put(ARENA, 1)
+        self.key(70, 0)
+        self.call('fast_tick')
+        self.assertEqual(self.get(ARENA), 2)
+        self.assertEqual(self.call('icon'), 1)
+        self.assertFalse(self.writes)
+
+    def fast_half(self):
+        for ms in (100, 179, 200, 300, 10000):
+            self.key(ms, HALF)
+            self.call('fast_tick')
+        self.assertEqual(self.get(ARENA), 3)
+        self.assertEqual(self.bursts, [((0, 0, 1, 0, 1), self.plan.features['jpeg_callback'])])
+        self.assertEqual(self.shot_modes, [(1, 1)])
+        self.assertEqual(self.attrs[0x181a], 3)
+        self.assertFalse(self.opens or self.buffers)
+        self.put(ARENA, 4)
+        self.assertEqual(self.call('icon'), 2)
+
+    def test_fast_half_press_only_starts_one_pure_jpeg_group(self):
+        self.fast_ready(k502=1)
+        original = self.settings.copy()
+        self.fast_half()
+        self.key(10020, 0)
+        self.assertEqual(self.get(ARENA+8), 1)
+        self.assertEqual(self.get(ARENA+4), 0)
+        self.end_shot()
+        self.put(ARENA, 1)
+        self.call('fast_tick')
+        self.assertEqual(self.settings, original)
+        self.assertEqual(len(self.bursts), 1)
+
+    def fast_clock(self):
+        ticks = [12345]
+        def clock(u, pc, size, regs):
+            lo, hi = regs
+            u.reg_write(UC_ARM_REG_R0 + lo, ticks[0])
+            u.reg_write(UC_ARM_REG_R0 + hi, 0)
+            u.reg_write(UC_ARM_REG_PC, (pc+4) | 1)
+        for i in range(0, len(self.plan.tail)-3, 2):
+            a, b, c, d = self.plan.tail[i:i+4]
+            if a >> 4 == 5 and b == 0xec and c == 14 and d & 15 == 15:
+                site = self.plan.tail_base + i
+                self.u.hook_add(UC_HOOK_CODE, clock, (d >> 4, a & 15), begin=site, end=site)
+        return ticks
+
+    def test_fast_mechanical_release_after_handoff_exactly_once(self):
+        self.fast_ready(k502=0)
+        original = self.settings.copy()
+        self.fast_half()
+        # The SW2 hook must not replace the earlier physical timestamp.
+        ticks = self.fast_clock()
+        self.key(10010, FULL)
+        self.assertEqual(self.get(ARENA+4), 12345)
+        ticks[0] = 98765
+        self.assertEqual(self.call('sw2'), 1)
+        self.assertEqual(self.get(ARENA+4), 12345)
+        self.put(ARENA, 5)
+        self.assertEqual(self.call('sw2'), 1)
+        self.end_shot()
+        self.call('fast_tick')
+        self.assertEqual(len(self.bursts), 1)
+        self.put(ARENA, 6)
+        for ms in (10030, 10040, 10050):
+            self.key(ms, 0)
+            self.call('fast_tick')
+        self.assertEqual(self.shot_modes, [(1, 1), (0, 1)])
+        self.assertEqual(self.bursts[-1][0], (0, 0, 0, 0, 1))
+        self.assertEqual(self.attrs[0x181a], 0)
+        self.end_shot()
+        self.call('fast_tick')
+        self.assertEqual(self.settings, original)
+        self.assertEqual(self.get(ARENA), 0)
+        self.assertEqual(self.call('icon'), 0)
+
+    def test_fast_quality_changed_in_standby_and_late_format_ack(self):
+        # 2 = a single two-record request, 3 = only a terminal RAW
+        # completion was visible despite two DCIM files on C1.20.
+        for fmt, files in [(1, (1,)), (0, (0, 1)), (0, (1, 0)), (0, (2,)), (0, (3,))]:
+            with self.subTest(fmt=fmt, files=files):
+                self.reset_machine()
+                self.fast_ready(k502=3)
+                self.settings[0x502] = fmt
+                self.follow()
+                original = self.settings.copy()
+                ticks = self.fast_clock()
+                self.fast_half()
+                self.key(10010, FULL)
+                self.end_shot()
+                self.key(10030, 0)
+                self.put(ARENA, 8)
+                self.lag = True
+                self.call('fast_tick')
+                self.assertEqual(self.settings[0x502], fmt)
+                self.assertEqual(self.attrs[0x181a], 3)
+                self.assertEqual(len(self.bursts), 1)
+                self.lag = False
+                self.follow()
+                self.call('fast_tick')
+                self.assertEqual(self.get(ARENA), 9)
+                self.assertEqual(self.attrs[0x181a], fmt)
+                self.assertEqual(self.shot_modes, [(1, 1), (0, 1)])
+                self.end_shot()
+                for index, kind in enumerate(files):
+                    self.put(REQ+12, OWNER)
+                    self.put(REQ+0x7c, 2 if kind == 2 else 1)
+                    self.put(REQ+0xb0, 0x100+(kind & 1))
+                    if kind == 2:
+                        self.put(REQ+0x140, 0x101)
+                    self.call('enter', REQ)
+                    if kind >= 2:
+                        self.put(REQ+0x7c, 0)
+                    ticket = self.call('leave', REQ)
+                    self.assertEqual(ticket, 0xffffffff-kind)
+                    self.call('fast_tick')
+                    self.assertEqual(self.get(ARENA), 9)
+                    ticks[0] += 1000
+                    self.call('ack', ticket)
+                    if kind == 3:
+                        self.call('fast_tick')
+                        self.assertEqual(self.get(ARENA), 9)
+                        ticks[0] += 12000001
+                        self.put(FILE+0x20, REQ)
+                        self.call('fast_tick')
+                        self.assertEqual(self.get(ARENA), 9)
+                        self.put(FILE+0x20, 0)
+                    self.call('fast_tick')
+                    self.assertEqual(self.get(ARENA), 10 if index+1 == len(files) else 9)
+                self.assertEqual(self.settings, original)
+                self.put(ARENA, 11)
+                self.call('fast_tick')
+                self.assertEqual(self.get(ARENA), 10)
+                self.assertEqual(len(self.bursts), 2)
+                # Simulate worker re-arm. A held key cannot start another group.
+                self.put(ARENA, 1)
+                for ms in (10100, 10300):
+                    self.key(ms, HALF)
+                    self.call('fast_tick')
+                self.assertEqual(self.get(ARENA), 1)
+                self.key(10400, 0)
+                self.call('fast_tick')
+                self.assertEqual(self.get(ARENA), 2)
+                self.assertEqual(self.get(ARENA+4), 0)
+                self.assertEqual(self.call('icon'), 1)
+                for ms in (10500, 10600, 10700):
+                    self.key(ms, HALF)
+                    self.call('fast_tick')
+                self.assertEqual(self.get(ARENA), 3)
+                self.assertEqual(len(self.bursts), 3)
+                self.assertEqual(self.attrs[0x181a], 3)
+
+    def test_fast_paired_native_writer_passes(self):
+        self.fast_ready(k502=0)
+        self.fast_clock()
+        self.fast_half()
+        self.key(10010, FULL)
+        self.end_shot()
+        self.key(10030, 0)
+        self.put(ARENA, 8)
+        self.call('fast_tick')
+        self.assertEqual(self.get(ARENA), 9)
+        self.end_shot()
+        self.prepare(0x101, 1234, b'payload')
+        self.put(REQ+0x7c, 2)
+        self.put(REQ+0x140, 0x100, 0, INFO, BANKS, HEADER)
+        self.put(REQ+0x10c, 0xff)  # invalid until the last pass
+        self.put(OWNER+0x328, 0xab20)
+        files = []
+
+        def writer(u, pc, size, data):
+            files.append(self.get(u.reg_read(UC_ARM_REG_R2)))
+            u.reg_write(UC_ARM_REG_R0, 0)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+
+        self.u.hook_add(UC_HOOK_CODE, writer, begin=0x1033df28, end=0x1033df28)
+        for left, result in [(1, 2), (0, 0)]:
+            self.schedule()
+            self.call(0x1009fc82, 1)
+            self.assertEqual(self.get(REQ+0x7c), left)
+            self.assertEqual(self.call(0x100a6e52, REQ), result)
+            self.call('fast_tick')
+            self.assertEqual(self.get(ARENA), 9 if left else 10)
+        self.assertEqual(files, [0x100, 0x101])
+        self.put(ARENA, 11)
+        self.call('fast_tick')
+        self.assertEqual(self.get(ARENA), 10)
+        self.assertEqual(len(self.bursts), 2)
+
+    def test_fast_silent_does_not_force_mechanical(self):
+        self.fast_ready(k502=3, k57b=1)
+        original = self.settings.copy()
+        self.fast_half()
+        self.end_shot()
+        self.put(ARENA, 6, 12345)
+        self.call('fast_tick')
+        self.assertEqual(self.get(ARENA), 0)
+        self.assertEqual(self.settings, original)
+        self.assertEqual(len(self.bursts), 1)
+
+    def test_precapture_tv_floor_and_restore(self):
+        self.automatic(k205=96, k20e=0)
+        def read(u, pc, size, unused):
+            u.reg_write(UC_ARM_REG_R0, 3 if pc == 0x103346bc else 1)
+            u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))
+        for address in (0x103346bc, 0x10360d8e):
+            self.u.hook_add(UC_HOOK_CODE, read, begin=address, end=address)
+        for ms, on, want in [(100, 1, 144), (200, 0, 96), (300, 1, 144), (400, 1, 192), (500, 0, 192)]:
+            if ms == 400:
+                self.settings[0x205] = 192
+            self.key(ms, 0)
+            self.call('enable', on)
+            self.call('speed')
+            self.assertEqual(self.settings[0x205], want)
 
     def test_stock_start(self):
         self.controller()
@@ -646,6 +864,8 @@ class QueueTests(unittest.TestCase):
     def follow(self):
         """The capture side's own copy of the settings; 0x1900: 0 single, 1 H/H+, 2 L."""
         s = self.settings
+        if 0x502 in s:
+            self.attrs[0x181a] = s[0x502]
         self.attrs.update({0x57b: s[0x57b], 0x209: s[0x209], 0x20a: s[0x20a], 8: s[8],
                            0x1900: 0 if s[8] or not s[0x209] else 1 if s[0x20a] else 2})
 

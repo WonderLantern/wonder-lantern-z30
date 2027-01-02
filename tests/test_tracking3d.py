@@ -458,7 +458,7 @@ class Tracking3dModeTest(unittest.TestCase):
         at = lambda c, name: int(features[c]['functions'][name], 16) & ~1
         for choice, stored, expected in ((0, 0, 1), (0, 1, 0), (1, 0, 0), (1, 1, 0)):
             u = self.u; self.choice = choice; out = []
-            u.mem_write(0x20050000, struct.pack('<I', stored))
+            u.mem_write(0x20050000, struct.pack('<4I', stored, 0, 3, 0 if stored else 3))
             hooks = []
             def ret(value):
                 u.reg_write(UC_ARM_REG_R0, value); u.reg_write(UC_ARM_REG_PC, u.reg_read(UC_ARM_REG_LR))

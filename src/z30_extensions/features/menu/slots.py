@@ -21,7 +21,7 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 
               # ring for all of them. The second, of 7 rows, is for a page opened from such a page.
               page_rows=(128, 17), page_rows2=(237, 15),
               # LUT strength page (photo/photo_lut_strength_ui.py): its root label and current value.
-              plut_st=(14, 2),
+              plut_st=(14, 2), fastlut=(36, 2),
               # Starlight: row label, value, and the name on its Fn key.
               star=(16, 3),
               # Pre-capture, Live Photo, subject shield, track recovery, AF jump confirm: row label and value.
@@ -50,7 +50,7 @@ BLOCKS = dict(sound_group=(117, 1), zebra=(118, 2), stamp=(126, 2), sound=(145, 
               # Portrait skin softening (photo/skin_soften_ui.py): root + current value, shares flock choice slots.
               skin_root=(125, 1), skin_value=(67, 1),
               # Image effects category title (menu/framework.py).
-              category_effects=(68, 1))
+              category_effects=(68, 1), burst=(34, 2), mfassist=(120, 2))
 _owned = [slot for base, size in BLOCKS.values() for slot in range(base, base + size)]
 if len(set(_owned)) != len(_owned) or max(_owned) >= SLOT_COUNT or STOCK_SLOTS.intersection(_owned):
     raise ValueError('Text slot blocks overlap each other or stock text')

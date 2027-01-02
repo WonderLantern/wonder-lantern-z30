@@ -39,7 +39,8 @@ COMBINED = ['shutter-sound', 'photo-zebra', 'bitrate-slowmo-uncap', *ALL]
 
 
 class PresetTests(unittest.TestCase):
-    def test_all_four_are_in_full(self):
+    def test_all_capture_features_are_in_full(self):
+        self.assertIn('high-speed-burst', CARD_FEATURES)
         self.assertLessEqual(set(ALL), set(resolve_presets('full')[1]))
 
     def test_payloads_match_the_sources(self):
@@ -119,7 +120,8 @@ class CombinedTests(unittest.TestCase):
         return tuple(fx.word(self.features[k]['state_offset']) for k in ('precapture_control', 'live_photo_control'))
 
     def pick(self, fx, which, row):
-        fx.call(self.fn[which + '_pick'], (row, 0))
+        name = 'precap_pick_standard' if which == 'precap' and 'precap_pick_standard' in self.fn else which + '_pick'
+        fx.call(self.fn[name], (row, 0))
 
     def tick(self, fx):
         fx.u.mem_write(precapture_ui.UI_SERVICE_PHASE, b'\1')
@@ -128,6 +130,109 @@ class CombinedTests(unittest.TestCase):
 
     def set_field(self, fx, name, value):
         fx.u.mem_write(self.live['state'] + self.live['fields'][name], struct.pack('<I', value))
+
+    def test_pre_window_picker_preserves_standard_settings(self):
+        from unicorn.arm_const import UC_ARM_REG_R2
+        files = {}
+        fx = self.boot(files)
+        self.tick(fx)
+        before = files.copy()
+        ctl, pre, select, _ = self.plan.fast_pre
+        calls = []
+
+        def bind(*_):
+            self.assertEqual(fx.u.reg_read(UC_ARM_REG_R1), pre)
+            fx.ret(1)
+
+        def choose(*_):
+            self.assertEqual(fx.u.reg_read(UC_ARM_REG_R0), ctl)
+            calls.append((fx.u.reg_read(UC_ARM_REG_R1), fx.u.reg_read(UC_ARM_REG_R2)))
+            fx.ret(1)
+
+        for addr, hook in [(self.pre['functions']['pc_fast_bind'], bind), (select, choose)]:
+            fx.u.hook_add(UC_HOOK_CODE, hook, begin=addr & ~1, end=addr & ~1)
+        for mode, rate in enumerate((20, 30), 1):
+            for index in (1, 2, 3, 0):
+                fx.call(self.fn[f'precap_pick_c{rate}'], (index, 0))
+                self.assertEqual(calls[-1], (mode, index))
+        self.assertEqual(files, before)
+        self.assertEqual(self.rows(fx), (0, 0))
+        self.assertEqual(fx.errors, 0)
+        self.assertEqual([label[0] for label in precapture_ui.timings(30)[1:]],
+                         ['9F (0.3s)', '15F (0.5s)', '30F (1s)'])
+
+    def test_pre_switch_both_ways_and_rollback(self):
+        from z30_extensions.features.photo.burst_guard import ACTIVE
+        files = {}
+        fx = self.boot(files)
+        self.tick(fx)
+        ctl, pre, select, _ = self.plan.fast_pre
+        calls = []
+        accepted = True
+
+        def arm(*_):
+            mode = fx.u.reg_read(UC_ARM_REG_R1)
+            calls.append(mode)
+            if accepted:
+                fx.u.mem_write(pre, struct.pack('<I', 1 if mode else 0))
+                fx.u.mem_write(TAIL + ACTIVE, struct.pack('<I', pre-153544 if mode else 0))
+            fx.ret(int(accepted))
+
+        for address, action in [(select, arm), (self.plan.burst_select, arm),
+                                (self.pre['functions']['pc_fast_bind'], lambda *_: fx.ret(1))]:
+            fx.u.hook_add(UC_HOOK_CODE, action, begin=address & ~1, end=address & ~1)
+        self.pick(fx, 'precap', 2)
+        fx.selected.clear()
+        self.assertEqual(fx.call(self.fn['precap_pick_c20'], (2, 0)), 1)
+        self.assertEqual(fx.selected, [('pre', 0)])
+        self.assertEqual(self.rows(self.boot(files)), (0, 0))
+        self.assertEqual(fx.call(self.fn['precap_pick_c30'], (3, 0)), 1)
+        self.pick(fx, 'precap', 1)
+        self.assertEqual(calls, [1, 2, 0])
+        self.assertEqual(self.rows(fx), (1, 0))
+        self.pick(fx, 'live', 1)
+        self.assertEqual(fx.call(self.fn['precap_pick_c20'], (1, 0)), 1)
+        self.assertEqual(self.rows(fx), (0, 0))
+        self.pick(fx, 'precap', 2)
+        self.assertEqual(fx.errors, 0)
+        before = files.copy()
+        accepted = False
+        self.assertEqual(fx.call(self.fn['precap_pick_c30'], (1, 0)), 0)
+        self.assertEqual(fx.errors, 1)
+        self.assertEqual(self.rows(fx), (2, 0))
+        self.assertEqual(files, before)
+
+    def test_burst_and_half_press_controllers_cannot_share_capture_memory(self):
+        from z30_extensions.features.photo.burst_guard import ACTIVE
+        from z30_extensions.features.menu.framework import ERROR_KEYS
+        from z30_extensions.features.menu.layout import RESULT
+        files = {}
+        fx = self.boot(files)
+        self.tick(fx)
+        layout = self.features['high_speed_burst']
+        active = TAIL + ACTIVE
+        state = TAIL + layout['state']
+        control = TAIL + layout['control']
+        arm = struct.unpack('<I', fx.u.mem_read(control + 16, 4))[0] & ~1
+        self.assertEqual(len(layout['peers']), 2)
+        before = files.copy()
+        fx.u.mem_write(active, struct.pack('<I', state))
+        for mode in ('precap', 'live'):
+            self.pick(fx, mode, 1)
+            self.assertEqual(self.rows(fx), (0, 0))
+            self.assertEqual(files, before)
+        self.assertEqual(fx.errors, 2)
+        self.assertEqual(fx.word(RESULT), ERROR_KEYS.index('burst_off'))
+        fx.u.mem_write(active, bytes(4))
+        for peer in layout['peers']:
+            for field, value in ((0, 1), (12, 0), (12, 2), (16, 1)):
+                old = fx.word(peer + field)
+                fx.set(peer + field, value)
+                self.assertEqual(fx.call(arm, (state, 0, active)), 0)
+                self.assertEqual(fx.u.mem_read(active, 4), bytes(4))
+                fx.set(peer + field, old)
+        self.pick(fx, 'precap', 1)
+        self.assertEqual(self.rows(fx), (1, 0))
 
     def test_last_choice_wins_and_both_are_saved(self):
         files = {}
@@ -248,6 +353,157 @@ class CombinedTests(unittest.TestCase):
         self.assertEqual(names[:2], ['lp_photo', 'pc_leave'])
         self.assertEqual(order[0][1:], (self.live['state'], 0xC2000000))
         self.assertEqual(order[1][1:], (self.pre['state'], 0xC2000000))
+
+    def test_fast_release_stops_only_our_sdk_capture_once(self):
+        fx = self.boot({})
+        q = self.pre['state']
+        pre = self.plan.fast_pre[1]
+        f = self.pre['functions']
+        fast = q + fx.call(f['pc_size']) - 36
+        callback = self.features['jpeg_callback']
+        stops = []
+
+        def put(a, *words):
+            fx.u.mem_write(a, struct.pack('<%dI' % len(words), *words))
+
+        for a in (0xc18a6fe8, 0xc23a63c8):
+            fx.map(a, 80)
+        put(q + 316, callback)
+        put(fast, pre, 8968, 8, 0, 1)
+        put(0xc18a6fe8, 0x20200, 0, 2)
+        put(0xc18a7020, 1)
+        put(0xc23a63c8, 0x10)
+        slots = {0x46: callback + 4, 0x47: 0}
+
+        def lookup(*_):
+            fx.ret(slots[fx.u.reg_read(UC_ARM_REG_R0)])
+
+        def stop(*_):
+            stops.append(bytes(fx.u.mem_read(fx.u.reg_read(UC_ARM_REG_R0), 4)))
+            fx.ret(0)
+
+        for addr, hook in ((0x10061064, lookup), (0x1020ab86, stop)):
+            fx.u.hook_add(UC_HOOK_CODE, hook, begin=addr, end=addr)
+        put(pre, 2)
+        self.assertEqual(fx.call(f['pc_icon'], (q,)), 1)
+        put(pre, 5, 0, 1)
+        fx.call(f['pc_fast_tick'], (q,))
+        slots[0x46] = callback
+        put(pre, 4)
+        fx.call(f['pc_fast_tick'], (q,))
+        self.assertEqual(stops, [])
+        put(pre, 5)
+        for _ in range(3):
+            fx.call(f['pc_fast_tick'], (q,))
+        self.assertEqual(stops, [bytes(4)])
+        self.assertEqual(fx.call(f['pc_icon'], (q,)), 2)
+        self.assertEqual(bytes(fx.u.mem_read(fast + 16, 4)), struct.pack('<I', 1))
+
+    def test_fast_mechanical_before_export_no_double_shot(self):
+        fx = self.boot({})
+        q, f = self.pre['state'], self.pre['functions']
+        pre = self.plan.fast_pre[1]
+        fast = q + fx.call(f['pc_size']) - 36
+        pool = 0xc1d8c1a0 + 16 * 0x2f70
+        shots = []
+
+        def put(a, *words):
+            if not TAIL <= a < TAIL + len(self.plan.tail):
+                fx.map(a, 4 * len(words))
+            fx.u.mem_write(a, struct.pack('<%dI' % len(words), *words))
+
+        def word(a):
+            return int.from_bytes(fx.u.mem_read(a, 4), 'little')
+
+        def count(u, pc, size, regs):
+            u.reg_write(UC_ARM_REG_R0 + regs[0], 987654)
+            u.reg_write(UC_ARM_REG_R0 + regs[1], 0)
+            u.reg_write(UC_ARM_REG_PC, (pc + 4) | 1)
+
+        code = bytes.fromhex(precapture_payload.PAYLOAD['code'])
+        start = f['pc_trace']
+        for off in range(0, len(code) - 3, 2):
+            a, b, c, d = code[off:off+4]
+            if a >> 4 == 5 and b == 0xec and c == 14 and d & 15 == 15:
+                fx.u.hook_add(UC_HOOK_CODE, count, (d >> 4, a & 15), begin=start+off, end=start+off)
+
+        def service(u, pc, size, _):
+            if pc == 0x1020a630:
+                shots.append((word(pre), word(pre+48), bytes(u.mem_read(u.reg_read(UC_ARM_REG_R0), 20))))
+                put(0xc18a6ff0, 2)
+            fx.ret(int(pc == 0x10062cec) + 2 * int(pc == 0x100cc63c))
+
+        for pc in (0x10061064, 0x100cc63c, 0x10188776, 0x1020bbc4, 0x1020bc2e,
+                   0x1020bb8a, 0x1006316e, 0x10063166, 0x10065964, 0x1020baec,
+                   0x10062cec, 0x1020a630):
+            fx.u.hook_add(UC_HOOK_CODE, service, begin=pc, end=pc)
+        put(0xc18102a4, 0)
+        put(0xc2664774, 0xd4e00000)
+        put(pool, 0xd4e00000, 80*0x34c800, 0x34c800, 256, 80)
+        put(pool+0x2f24, 0x13c, 1)
+        put(pool+0x2f6c, 0)
+        put(0xc1885fc8, 0, 0)
+        put(0xc18a6fe8, *([0]*18))
+        put(MS_CLOCK, 1000)
+        put(q+16396, 0x1020a631)
+        put(q+316, self.features['jpeg_callback'])
+        put(q+216+53*4, 1)
+        put(fast, pre, 1, 1, 0, 1)
+        put(pre, 8, 5000)
+        for _ in range(3):
+            fx.call(f['pc_fast_tick'], (q,))
+        self.assertEqual(word(pre), 9)
+        self.assertEqual(shots, [(9, 0, struct.pack('<5I', 0, 0, 0, 0, 1))])
+        put(0xc18a6ff0, 0)
+        fx.call(f['pc_fast_tick'], (q,))
+        self.assertEqual(word(pre), 9, 'SDK idle precedes file registration')
+        request = 0xc3100000
+        fx.map(request, 0x4800)
+        put(request+0x7c, 1)
+        put(request+12, 0xc3110000)
+        fx.call(f['pc_enter'], (q, request))
+        self.assertEqual(word(fast-40), request)
+        ticket = fx.call(f['pc_leave'], (q, request))
+        self.assertEqual(ticket, 0xffffffff)
+        fx.call(f['pc_fast_tick'], (q,))
+        self.assertEqual(word(pre), 9, 'wait for forwarding of the stock notification')
+        fx.call(f['pc_ack'], (q, ticket))
+        fx.call(f['pc_fast_tick'], (q,))
+        self.assertEqual(word(pre), 10)
+        self.assertEqual(word(fast+16), 0)
+        put(pre+48, 1)
+        put(pre, 6)
+        fx.call(f['pc_fast_tick'], (q,))
+        self.assertEqual(word(pre), 0)
+        self.assertEqual(len(shots), 1)
+
+    def test_fast_carrier_matches_only_its_own_jpeg(self):
+        fx = self.boot({})
+        q, f = self.pre['state'], self.pre['functions']
+        pre = self.plan.fast_pre[1]
+        fast = q + fx.call(f['pc_size']) - 36
+        req, image, meta = 0xc3100000, 0xc3110000, 0xc3120000
+        for a in (req, image, meta, 0xc1885fc8):
+            fx.map(a, 0x4800)
+
+        def put(a, *words):
+            fx.u.mem_write(a, struct.pack('<%dI' % len(words), *words))
+
+        put(fast, pre, 1, 1, 0, 1)
+        put(pre, 5)
+        put(pre+244, image, meta)
+        put(req+12, image)
+        put(req+0x7c, 1)
+        put(req+0xb0, 0x100, 0, meta)
+        put(0xc1885fc8, req)
+        args = (q, req, 0, req+0xb0)
+        self.assertEqual(fx.call(f['pc_intercept'], args), 0)
+        put(image+0x3a4, meta)
+        put(pre, 6)
+        self.assertEqual(fx.call(f['pc_intercept'], args), 0)
+        put(pre, 5)
+        self.assertEqual(fx.call(f['pc_intercept'], args), 1)
+        self.assertEqual(fx.call(f['pc_intercept'], args), 0)
 
     def test_one_icon_renderer(self):
         self.assertIn('capture_osd', self.features)

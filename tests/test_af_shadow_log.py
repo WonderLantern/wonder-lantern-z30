@@ -286,6 +286,28 @@ class LogTests(unittest.TestCase):
 
     # -- the phase selector, on the scenes of the subject shield tests
 
+    def test_b_grid_of_thirty_keeps_the_last_selected_point(self):
+        import test_subject_shield as t
+        u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
+        u.mem_map(0xC1800000, 0x1000000)
+        u.mem_map(0x28000000, 0x10000)
+        u.mem_map(TAIL, 0x10000)
+        u.mem_write(TAIL, self.tail)
+        u.mem_map(ALLOC & ~4095, 4096)
+        self.attach(u)
+        s = t.Scene(u)
+        s.subject()
+        s.w32(t.HALF, 1)
+        s.w32(t.MEAS + 0x64, 0)
+        s.put(t.MEAS + 0x60, '<H', 29)
+        s.put(t.TABLE + 0x76CC, '<H', 30)
+        for i in range(30):
+            s.put(t.B + 16 * i, '<2HiII', i % 5, 2 + i // 5, -148515, 2, 3)
+        self.run_at(u, int(self.info['payload'], 16), 1, self.info['state'], 0, 0)
+        row = struct.unpack('<174I', u.mem_read(POOL, 174 * 4))
+        self.assertEqual(row[17] & 65535, 30)
+        self.assertIn(29, [row[74 + i * 2] >> 24 for i in range(row[17] >> 24)])
+
     def test_selector_is_stock_and_replays(self):
         import test_subject_shield as t
         from af_shadow_replay import Shield

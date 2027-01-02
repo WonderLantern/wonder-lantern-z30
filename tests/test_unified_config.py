@@ -254,6 +254,25 @@ class UnifiedConfigEmulationTests(unittest.TestCase):
                     codes = codes[:cell] + bytes([0x54]) + codes[cell + 1:]
                     self.assertEqual(files[CFG_CAMERA_PATH][12:24], codes)
 
+    def test_sound_file_change_keeps_soft_focus_off_after_reboot(self):
+        from z30_extensions.features.menu.layout import CONFIG_MAGIC, SELECTED
+        from z30_extensions.features.photo import soft_focus_ui as soft
+
+        # v0.9.0 interpreted the file index as the style, even with sound off.
+        offset = self.report['features']['soft_focus_control']['state_offset']
+        files = {}
+        fx = self._fixture(files)
+        for slot in (1, 2):
+            with self.subTest(slot=slot):
+                fx.set(SELECTED, slot)
+                self.assertEqual(fx.call(fx.f['save_settings']), 1)
+                fx = self._fixture(files)
+                self.assertEqual((fx.word(SELECTED), fx.word(offset)), (slot, 0))
+                self.assertEqual(fx.call(fx.f['soft_pick_style'], (0, 0)), 1)
+                records = unpack_config(files[CFG_CAMERA_PATH])
+                self.assertEqual(records[CONFIG_MAGIC][:2], (0, slot))
+                self.assertEqual(records[soft.MAGIC][1], 0)
+
     def test_legacy_sound_does_not_enable_soft_focus(self):
         from z30_extensions.features.menu.layout import CONFIG_MAGIC, SELECTED, VOLUME
         from z30_extensions.features.photo import soft_focus_ui as soft

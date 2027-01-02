@@ -60,6 +60,7 @@ TRANSLATIONS = {
     'Style': ('风格', '風格'),
     'Strength': ('强度', '強度'),
     'LUT strength': ('LUT 强度', 'LUT 強度'),
+    'Fast LUT': ('快速 LUT', '快速 LUT'),
     'Cloud Color': ('云创色彩', '雲創色彩'),
     'Soft focus': ('柔焦', '柔焦'),
     'Mode look memory': ('按模式记忆风格', '依模式記憶風格'),

@@ -8,6 +8,7 @@ WonderLantern Z6-Testflight onto Z30's verified pre-JPEG encode gateway:
   - Runs BEFORE film-grain and date-stamp when combined on 0x10096EE6.
   - Streams DLTP v5 batches from Z30/LUT/LUT01..16.YF4 and expands the
     64 MiB table in place in a reusable image pool allocation.
+  - Fast LUT reuses the live-view MIPU fit at capture and bypasses that table.
   - Hooks stock pool deactivation 0x100CC710 to automatically release the
     64 MiB lease before mode switches (Photo <-> Video <-> Playback) so
     teardown never blocks and stale pool pointers are never dereferenced.
@@ -32,6 +33,7 @@ from ...host.photo_lut import (
     MIPU_EXT_TOTAL_BYTES,
     MIPU_FLAG_DIRECT_ISP,
     MIPU_FLAG_RGB65,
+    MIPU_FLAG_VALID,
     MIPU_MAGIC,
     MIPU_TOTAL_BYTES,
     Q16_BASE_OFFSET,
@@ -280,10 +282,12 @@ SNAP_RGB65_DATA = 0x1168   # 6 x 66 u16 (792 B) stock param+0x64 65/129-pt RGB c
 # when SNAP_GEN moves, into the buffer not in use; when a writer is active the call keeps the
 # previous complete copy instead of reading a half-written one.
 SNAP_PRM = 0x1480
+# Spare byte after the two source/strength bytes. One per live MIPU instance.
+SNAP_MOVIE_FILTER = SNAP_PRM + 14  # 0 photo, 1 SDR without Fast LUT, 2 SDR with Fast LUT
 PRM_BYTES = 16 + 2 * MIPU_EXT_TOTAL_BYTES
 YS01_OFF = MIPU_TOTAL_BYTES + RGB65_BLOCK_BYTES   # YS01 in mipu_buf (and its private copies)
 STOCK_SNAP_BYTES = (SNAP_PRM + PRM_BYTES + 63) // 64 * 64  # per instance (64-byte aligned)
-# Still captures (Direct ISP) keep their own private copies after the two live-view blocks.
+# Still captures keep their own private copies after the two live-view blocks.
 SNAP_STILL_PRM = SNAP_INSTANCES * STOCK_SNAP_BYTES
 SNAP_AREA_BYTES = SNAP_STILL_PRM + (PRM_BYTES + 63) // 64 * 64
 # Card builds create A:\Z30\WL.DEV at load so the resident ReadMem works for the counters.
@@ -348,8 +352,7 @@ MIPU_LV_RETURN_SITES = (
     0x100C9FBE + 5,  # MIPU0 LiveView/Video per-frame refresh
     0x100C9FD2 + 5,  # MIPU1 LiveView/Video per-frame refresh
 )
-# Still Capture (0x42180801) return addresses calling 0x100C93B6 (only active when
-# MIPU_FLAG_DIRECT_ISP is set in mipu_buf+4; 64 MiB .YF4 LUTs pass straight through).
+# Still Capture (0x42180801) return addresses for Direct-ISP, Cloud Color and Fast LUT.
 MIPU_STILL_RETURN_SITES = (
     0x100C9A54 + 5,  # MIPU1 Still Capture init (0x42180801)
     0x100C9B72 + 5,  # MIPU0 Dual-Pipe Still Capture init (0x42180801, [r5+0xcc] != 0)
@@ -1923,12 +1926,23 @@ def _boot_nudge_tick_asm(mipu_buf, stock_snap, done_addr, np3_mipu_buf=0):
     )
 
 
-def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
+def _capture_isp_asm(fast_get, hardware, software):
+    """Branch on MP01 flags in r1. Use the same decision before and after ISP processing."""
+    direct = f'tst r1,#{MIPU_FLAG_DIRECT_ISP};bne {hardware};'
+    if not fast_get:
+        return direct + f'b {software};'
+    return (
+        direct + f'tst r1,#{MIPU_FLAG_VALID};beq {software};'
+        f'{n(fast_get)}cmp r0,#0;beq {software};ldr r0,[r0];cmp r0,#1;beq {hardware};b {software};'
+    )
+
+
+def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False, fast_get=0):
     """photo_lut_hook(r0=args, r1=ctx, r2=site): called from 0x10096EE6 gate."""
     from .photo_lut_ui import FAILED_SLOT
-    direct_isp_skip = '' if not mipu_buf else (
+    isp_skip = '' if not mipu_buf else (
         f'{c("r0", mipu_buf)}ldr r1,[r0,#0];{c("r2", MIPU_MAGIC)}cmp r1,r2;bne slot_cpu;'
-        f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};bne slot_off_rel;'
+        f'ldr r1,[r0,#4];{_capture_isp_asm(fast_get, "slot_off_rel", "slot_cpu")}'
         'slot_cpu:'
     )
     return (
@@ -1937,7 +1951,7 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
         f'{n(get)}cmp r0,#0;beq hook_out;'
         f'{c("r1", state_offset)}add r7,r0,r1;'
         f'ldr r8,[r7,#{ST_SLOT}];cmp r8,#0;bne slot_active;'
-        # Slot is OFF (or Direct-ISP): if we still hold a 64 MiB lease and are not busy, release it.
+        # OFF or hardware capture: release any idle 64 MiB lease left by a full LUT.
         f'slot_off_rel:ldr r0,[r7,#{ST_WRAPPER}];cmp r0,#0;beq hook_out;'
         f'add r0,r7,#{ST_BUSY};ldrex r1,[r0];cmp r1,#0;bne hook_clrex;'
         'movs r2,#1;strex r3,r2,[r0];cmp r3,#0;bne hook_out;dmb sy;'
@@ -1946,7 +1960,7 @@ def _hook_asm(get, state_offset, mipu_buf=0, track_failure=False):
         'hook_clrex:clrex;b hook_out;'
 
         f'slot_active:cmp r8,#{LUT_SLOTS};bhi hook_out;'
-        + direct_isp_skip +
+        + isp_skip +
         f'ldr.w r0,[r5,#{INFO_FIELD}];cmp r0,#0;beq hook_out;'
         f'ldrb.w r1,[r0,#{KIND_OFFSET}];movs r9,#0;'
         f'{c("r0", SITE_MAIN)}cmp r6,r0;bne chk_second;'
@@ -2146,22 +2160,18 @@ def _pool_listener_asm(get, state_offset, release_fn):
 
 
 def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick_fn=None, popup_tick=None,
-                   np3_mipu_buf=0, tonemode_get=0):
+                   np3_mipu_buf=0, tonemode_get=0, fast_get=0):
     """Hook at 0x100C93B6(r0=mipu_handle, r1=param_struct, r2, r3) for 60fps MIPU Live View LUT preview.
 
-    Only intercepts the 5 Live View / Video return addresses (MIPU0/1 init 0x42180802 and
-    per-frame refresh 0x100C9FBE/0x100C9FD2). Still photo capture (0x42180801) passes
-    straight through untouched so the exact 64 MiB .YF4 3D LUT runs cleanly at 0x10096EE6.
+    Five Live View / Video sites and four still sites share the overlay. For ordinary
+    DLTP files the still overlay is opt-in, leaving full-table processing at 0x10096EE6.
     Snapshots stock TONE_LUT and Y2C_GAIN whenever LV_START or a Picture Control refresh passes
     them non-null, so steady AWB LV_REFRESH frames (where stock clears +0x5C/+0x78) can still
     compose or restore all 3 tables (CMAT + TONE + Y2C) identically to LV_START!
     """
-    def cur(reg):
-        """reg = the snapshot block of the instance being served (per-call stack slot in plut_mipu_overlay)."""
-        return f'ldr {reg},[sp,#536];'
-
     lv_checks = ''.join(f'{c("r12", site)}cmp lr,r12;beq mipu_lv_hit;' for site in MIPU_LV_RETURN_SITES)
     still_checks = ''.join(f'{c("r12", site)}cmp lr,r12;beq mipu_still_chk;' for site in MIPU_STILL_RETURN_SITES)
+    still_flags = MIPU_FLAG_DIRECT_ISP | (MIPU_FLAG_VALID if fast_get else 0)
     hud_check = ''
     if hud_state and tick_fn:
         hud_check = (
@@ -2171,19 +2181,43 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         )
     # Every MIPU call (live view runs it each frame) first lets the capture dialog time out.
     popup = f'push {{r0-r5,r12,lr}};{n(popup_tick)}pop {{r0-r5,r12,lr}};' if popup_tick else ''
+    from ..video.tone_mode import LAST_SEL, SHOOT_MOVIE
+
     tone_guard = ''
     if tonemode_get:
-        from ..video.tone_mode import LAST_SEL, MOVIE_MODE_RAM, SHOOT_MOVIE
-        # Bypass both injection and capture of stock tables until the SDR
-        # rebuild. Ordinary SDR movie previews remain available.
+        # Before any snapshot, injection or overlay, including Direct-ISP and NP3.
+        # Use the photo/movie switch even while property 0x181e is catching up.
+        # LAST_SEL keeps the bypass in force until the stock SDR rebuild.
         tone_guard = (
             f'push {{r0-r3,r12,lr}};{n(tonemode_get)}cbz r0,tone_ok;'
             f'ldr r1,[r0,#{LAST_SEL}];cbnz r1,tone_stock;'
-            f'{c("r1", MOVIE_MODE_RAM)}ldr r1,[r1];cmp r1,#2;bne tone_ok;'
             f'{c("r1", SHOOT_MOVIE)}ldrb r1,[r1];cbz r1,tone_ok;'
             'ldr r1,[r0];subs r1,#1;cmp r1,#1;bhi tone_ok;'
             'tone_stock:pop {r0-r3,r12,lr};b mipu_call_stock;'
             'tone_ok:pop {r0-r3,r12,lr};'
+        )
+    movie_filter = movie_check = ''
+    if fast_get:
+        # Photo LV and SDR recording share all five sites. A switch doesn't
+        # republish the LUT, so force the normal one-frame restore/recompose
+        # even on a CMAT-only refresh. Keep the shared generations untouched.
+        movie_filter = (
+            f'mov r6,r1;{c("r0", SHOOT_MOVIE)}ldrb r0,[r0];cbz r0,mf_ready;'
+            f'{n(fast_get)}cmp r0,#0;it ne;ldrne r0,[r0];cmp r0,#1;ite eq;moveq r0,#2;movne r0,#1;'
+            f'mf_ready:mov r1,r6;movw r2,#{SNAP_MOVIE_FILTER};ldrb r3,[r1,r2];cmp r3,r0;beq mf_done;'
+            'strb r0,[r1,r2];cmp r0,#1;beq mf_changed;cmp r3,#1;bne mf_done;'
+            f'mf_changed:ldr r0,[r1,#{SNAP_FLAGS}];cbz r0,mf_done;'
+            f'{c("r0", mipu_buf)}ldr r2,[r0];{c("r3", MIPU_MAGIC)}cmp r2,r3;bne mf_done;'
+            f'ldr r2,[r0,#4];tst r2,#{MIPU_FLAG_DIRECT_ISP};bne mf_done;'
+            f'ldr r2,[r1,#{SNAP_GEN}];mvns r2,r2;str r2,[r1,#{SNAP_APPLIED}];mf_done:'
+        )
+        # r2 still points to this instance's snapshot. Decide on the same
+        # private copy as the overlay, including during a concurrent switch.
+        movie_check = (
+            f'movw r0,#{SNAP_MOVIE_FILTER};ldrb r0,[r2,r0];cbz r0,mipu_compose;'
+            f'ldr r1,[r7,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};bne mipu_compose;'
+            f'cmp r0,#2;bne mipu_chk_restore;tst r1,#{MIPU_FLAG_VALID};beq mipu_chk_restore;'
+            'mipu_compose:'
         )
     return (
         f'mipu_gate:{popup}{tone_guard}{lv_checks}{still_checks}'
@@ -2197,10 +2231,10 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'push.w {r4-r8,lr};mov r5,r1;mov r4,r0;mov.w r7,#0;'
         f'.balign 4;ldr.w pc,[pc,#0];.word {MIPU_APPLY_RESUME | 1};'
 
-        # Still Capture (0x42180801) gate: intercept when Photo LUT Direct-ISP or Cloud Color (NP3) is active.
+        # Only admit candidates here. Decide on the private copy after the stock call.
         'mipu_still_chk:push {r0,r1};'
         f'{c("r0", mipu_buf)}ldr r1,[r0,#0];{c("r12", MIPU_MAGIC)}cmp r1,r12;bne still_chk_np3;'
-        f'ldr r1,[r0,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};bne still_go;'
+        f'ldr r1,[r0,#4];tst r1,#{still_flags};bne still_go;'
         'still_chk_np3:'
         + ('' if not np3_mipu_buf else (
             f'{c("r0", np3_mipu_buf)}ldr r1,[r0,#0];{c("r12", MIPU_MAGIC)}cmp r1,r12;bne still_no;'
@@ -2216,8 +2250,11 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'still_go2:{c("r0", stock_snap + SNAP_STILL_PRM)}bl plut_take;cmp r0,#0;beq still_ret;'
         'cmp r2,#4;bhi still_ret;mov r7,r0;'
         f'ldr r1,[r7];{c("r0", MIPU_MAGIC)}cmp r1,r0;bne still_ret;'
-        f'ldr r1,[r7,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq still_ret;'
-        'mov r0,r4;mov r1,r5;and r2,r2,#3;orr r3,r7,#1;bl plut_mipu_overlay;'
+        'mov r8,r2;ldr r1,[r7,#4];'
+        # Cloud Color (source 4) always requires a Direct-ISP preset.
+        f'cmp r8,#4;bne still_lut;tst r1,#{MIPU_FLAG_DIRECT_ISP};beq still_ret;b still_overlay;'
+        f'still_lut:{_capture_isp_asm(fast_get, "still_overlay", "still_ret")}'
+        'still_overlay:mov r0,r4;mov r1,r5;and r2,r8,#3;orr r3,r7,#1;bl plut_mipu_overlay;'
         'still_ret:mov r0,r6;pop {r4-r8,pc};'
 
         # A new generation (LUT switched) on a frame that passes no TONE / Y2C / HSL: hand the
@@ -2230,7 +2267,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         # this frame. r8 = injected mask; the pointers are cleared again after the overlay.
         'mipu_lv_hit:push {r4-r8,lr};sub sp,#96;mov r4,r0;mov r5,r1;movs r8,#0;push {r2,r3};'
         f'ldrb r0,[r4,#4];cmp r0,#1;bhi inj_done;{c("r1", stock_snap)}bne inj_k0;{c("r2", STOCK_SNAP_BYTES)}add r1,r1,r2;'
-        f'inj_k0:ldr r2,[r1,#{SNAP_APPLIED}];ldr r3,[r1,#{SNAP_GEN}];cmp r2,r3;beq inj_done;'
+        f'inj_k0:{movie_filter}ldr r2,[r1,#{SNAP_APPLIED}];ldr r3,[r1,#{SNAP_GEN}];cmp r2,r3;beq inj_done;'
         f'ldr r2,[r1,#{SNAP_FLAGS}];'
         f'tst r2,#1;beq inj_y;ldr r0,[r5,#0x5c];cbnz r0,inj_y;add r0,r1,#{SNAP_TONE_PTRS};str r0,[r5,#0x5c];orr r8,r8,#1;'
         f'inj_y:tst r2,#2;beq inj_h;ldr r0,[r5,#0x78];cbnz r0,inj_h;add r0,r1,#{SNAP_Y2C_PTRS};str r0,[r5,#0x78];orr r8,r8,#2;'
@@ -2262,7 +2299,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'mipu_tag_ok:ldr r0,[r7];{c("r1", MIPU_MAGIC)}cmp r0,r1;bne mipu_chk_restore;'
         'cmp r12,#4;bhi mipu_chk_restore;blo mipu_have;'
         f'ldr r1,[r7,#4];tst r1,#{MIPU_FLAG_DIRECT_ISP};beq mipu_chk_restore;'
-        'mipu_have:mov r0,r4;mov r1,r5;and r2,r12,#3;mov r3,r7;bl plut_mipu_overlay;b mipu_ret;'
+        f'mipu_have:{movie_check}mov r0,r4;mov r1,r5;and r2,r12,#3;mov r3,r7;bl plut_mipu_overlay;b mipu_ret;'
         f'mipu_chk_restore:ldr r0,[sp,#88];ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq mipu_ret;'
         'mov r1,r0;mov r0,r4;bl plut_restore_stock;'
         'mipu_ret:cmp r8,#0;beq mipu_ret2;movs r0,#0;'
@@ -2373,6 +2410,17 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'rs_done:{c("r1", SNAP_DIAG + 20)}ldr r0,[r5,r1];adds r0,#1;str r0,[r5,r1];'
         f'{c("r1", SNAP_ACK)}ldr r0,[r5,r1];str r0,[r5,#{SNAP_APPLIED}];dmb sy;pop {{r4-r7,pc}};'
 
+        + _mipu_overlay_asm(stock_snap)
+    )
+
+
+def _mipu_overlay_asm(stock_snap, write=n):
+    """Share the exact compositor with the burst precomputation's RAM writers."""
+    def cur(reg):
+        """reg = the snapshot block of the instance being served (per-call stack slot in plut_mipu_overlay)."""
+        return f'ldr {reg},[sp,#536];'
+
+    return (
         # plut_mipu_overlay(r0=mipu_handle, r1=param_struct, r2=strength 0..3, r3=params | is_still):
         # params = a private copy of mipu_buf (plut_take), so one call uses one LUT throughout;
         # Composes compiled CMAT + 3x205 TONE_LUT + 257 Y2C_GAIN + HS01 onto stock tables,
@@ -2387,7 +2435,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         # r3 = params: plut_take's copy of mipu_buf (Photo LUT) or np3_mipu_buf (Cloud Color).
         # Direct-ISP (.NP3 / 1 KiB .YF4) and 64 MiB RGB65 .YF4 (1024 B header) both use calibrated
         # full-strength RGB65 + HS01 + 1.00x Y2C in Live View; legacy 512 B .YF4 stays on v0.8.1
-        # MP01+HS01 preview mix. Still capture only runs MIPU when MIPU_FLAG_DIRECT_ISP is set.
+        # MP01+HS01 preview mix. Fast LUT keeps the original flags and the same mix.
         f'ldr r0,[r6,#4];and r0,r0,#{MIPU_FLAG_DIRECT_ISP | MIPU_FLAG_RGB65};str r0,[sp,#532];'
         'rsb r2,r2,#4;cmp r0,#0;bne ov_w_ok;'
         f'movs r3,#{PREVIEW_MIX_QUARTERS};mul r2,r2,r3;adds r2,#2;lsrs r2,r2,#2;'
@@ -2419,7 +2467,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'adds r10,#1;cmp r10,#3;blo cm_col;'
         'adds r9,#1;cmp r9,#3;blo cm_row;'
         'ldrh r0,[r7,#18];strh r0,[sp,#18];'
-        f'mov r0,r4;mov r1,sp;{n(MIPU_WRITE_CMAT)}'
+        f'mov r0,r4;mov r1,sp;{write(MIPU_WRITE_CMAT)}'
         'ldr r0,[sp,#528];cmp r0,#0;bne ov_tone;'
         f'{cur("r0")}{c("r1", SNAP_DIAG + 16)}ldr r2,[r0,r1];adds r2,#1;str r2,[r0,r1];'
 
@@ -2462,7 +2510,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'mov r11,r0;strh r0,[sp,r3,lsl #1];'
         'adds r3,#1;cmp r3,#205;blo tn_i;'
         'movs r0,#0;strh r0,[sp,#410];'
-        f'mov r0,r4;and r1,r8,#1;lsrs r2,r8,#1;mov r3,sp;{n(MIPU_WRITE_TONE)}'
+        f'mov r0,r4;and r1,r8,#1;lsrs r2,r8,#1;mov r3,sp;{write(MIPU_WRITE_TONE)}'
         'ldr r0,[sp,#528];cmp r0,#0;bne tn_next;'
         f'{cur("r0")}{c("r1", SNAP_DIAG + 12)}ldr r2,[r0,r1];adds r2,#1;str r2,[r0,r1];'
         'tn_next:adds r8,#1;cmp r8,#6;blo tn_slot;b ov_rgb65;'
@@ -2471,7 +2519,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'ldr r1,[r0,#{SNAP_FLAGS}];tst r1,#1;beq ov_rgb65;'
         f'add r7,r0,#{SNAP_TONE_PTRS};movs r8,#0;'
         'tn_rs:ldr r3,[r7,r8,lsl #2];cmp r3,#0;beq tn_rsn;'
-        f'mov r0,r4;and r1,r8,#1;lsrs r2,r8,#1;{n(MIPU_WRITE_TONE)}'
+        f'mov r0,r4;and r1,r8,#1;lsrs r2,r8,#1;{write(MIPU_WRITE_TONE)}'
         'tn_rsn:adds r8,#1;cmp r8,#6;blo tn_rs;'
 
         # 2b. 65/129-pt RGB curve (RG01 at mipu_buf+408 -> param+0x64 via MIPU_WRITE_RGB65):
@@ -2507,14 +2555,14 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         'adds r3,#1;cmp r3,r10;blo rg_i;'
         'movs r0,#0;'
         'rg_pad:cmp r3,#66;bhs rg_wr;strh r0,[sp,r3,lsl #1];adds r3,#1;b rg_pad;'
-        f'rg_wr:mov r0,r4;and r1,r8,#1;lsrs r2,r8,#1;mov r3,sp;{n(MIPU_WRITE_RGB65)}'
+        f'rg_wr:mov r0,r4;and r1,r8,#1;lsrs r2,r8,#1;mov r3,sp;{write(MIPU_WRITE_RGB65)}'
         'rg_next:adds r8,#1;cmp r8,#6;blo rg_slot;b ov_y2c;'
         'rgb65_no:ldr r0,[sp,#528];cmp r0,#0;bne ov_y2c;'
         f'{cur("r0")}ldr r1,[r0,#{SNAP_APPLIED}];ldr r2,[r0,#{SNAP_GEN}];cmp r1,r2;beq ov_y2c;'
         f'ldr r1,[r0,#{SNAP_FLAGS}];tst r1,#0x10;beq ov_y2c;'
         f'{c("r1", SNAP_RGB65_PTRS)}add r7,r0,r1;movs r8,#0;'
         'rg_rs:ldr r3,[r7,r8,lsl #2];cmp r3,#0;beq rg_rsn;'
-        f'mov r0,r4;and r1,r8,#1;lsrs r2,r8,#1;{n(MIPU_WRITE_RGB65)}'
+        f'mov r0,r4;and r1,r8,#1;lsrs r2,r8,#1;{write(MIPU_WRITE_RGB65)}'
         'rg_rsn:adds r8,#1;cmp r8,#6;blo rg_rs;'
 
         # 3. Y2C_GAIN A/B: use [r5,#0x78] if non-null, else stock_snap when mipu_gen changed (LV only)!
@@ -2558,7 +2606,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'movw r1,#{MIPU_Y2C_MAX};cmp r0,r1;it hi;movhi r0,r1;'
         'strh r0,[sp,r3,lsl #1];adds r3,#1;movw r1,#257;cmp r3,r1;blo y2_i;'
         'movs r0,#0;strh r0,[sp,#514];'
-        f'y2_write:mov r0,r4;mov r1,r8;movs r2,#1;mov r3,sp;{n(MIPU_WRITE_Y2C)}'
+        f'y2_write:mov r0,r4;mov r1,r8;movs r2,#1;mov r3,sp;{write(MIPU_WRITE_Y2C)}'
         'ldr r0,[sp,#528];cmp r0,#0;bne y2_next;'
         f'{cur("r0")}{c("r1", SNAP_DIAG + 24)}ldr r2,[r0,r1];adds r2,#1;str r2,[r0,r1];'
         'y2_next:adds r8,#1;cmp r8,#2;blo y2_bank;'
@@ -2615,7 +2663,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         # Write 6 composed tables for this bank to hardware via MIPU_WRITE_HSL.
         'movs r8,#0;'
         'hsl_wr:ldr r1,[sp,#520];add r1,r1,r8,lsl #1;lsls r2,r8,#6;add r2,sp,r2;'
-        f'mov r0,r4;{n(MIPU_WRITE_HSL)}'
+        f'mov r0,r4;{write(MIPU_WRITE_HSL)}'
         'adds r8,#1;cmp r8,#6;blo hsl_wr;'
         'hsl_bnext:ldr r0,[sp,#520];adds r0,#1;str r0,[sp,#520];cmp r0,#2;blo hsl_bank;b ov_mark;'
         # No HS01 block: restore stock HSL if mipu_gen changed and stock HSL was snapped (LV only).
@@ -2624,7 +2672,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
         f'ldr r1,[r0,#{SNAP_FLAGS}];tst r1,#4;beq ov_mark;'
         f'{c("r1", SNAP_HSL_PTRS)}add r7,r0,r1;movs r8,#0;'
         'hsl_rs:ldr r2,[r7,r8,lsl #2];cmp r2,#0;beq hsl_rsn;'
-        f'mov r0,r4;mov r1,r8;{n(MIPU_WRITE_HSL)}'
+        f'mov r0,r4;mov r1,r8;{write(MIPU_WRITE_HSL)}'
         'hsl_rsn:adds r8,#1;cmp r8,#12;blo hsl_rs;'
 
         # Mark mipu_gen applied once stock TONE is known (LV only; never mutate LV snap on still capture).
@@ -2640,7 +2688,7 @@ def _mipu_hook_asm(get, state_offset, mipu_buf, stock_snap, hud_state=None, tick
 def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr, mipu_buf,
                cache_addr, hdr_buf, off_str, empty_str, font_addr, hud_state, ensure, plut_get, is_card, stock_snap,
                hud_pixels=0, hud_desc=0, picker_desc=0, popup_state=0, ram_offset=None, portrait_offset=None,
-               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0, np3_get=0, np3_mipu_buf=0):
+               par_for=0, pipe_stage=0, popup_check=0, dlt8_fn=0, np3_get=0, np3_mipu_buf=0, fast_get=0):
     """Assemble the Photo LUT hook + loader + NV16/NV12 kernels + cache/HUD as one block.
 
     Entry table:
@@ -2683,7 +2731,7 @@ def build_core(address, get, state_offset, bitmap_addr, palette_addr, banks_addr
                        f'g_{e}_go:pop {{r0-r5,r12,lr}};b.w {e};')
     src = (
         table + guards
-        + _hook_asm(get, state_offset, mipu_buf, track_failure=bool(np3_get))
+        + _hook_asm(get, state_offset, mipu_buf, track_failure=bool(np3_get), fast_get=fast_get)
         + _pool_and_load_asm(mipu_buf, par_for, dlt8_fn)
         + _slot_cache_and_hud_asm(
             mipu_buf, cache_addr, hdr_buf, off_str, empty_str,
@@ -2729,6 +2777,7 @@ def add(plan, downstream=False):
     get = int(plan.features['menu_framework']['functions']['get'], 16)
     ensure = int(plan.features['menu_framework']['functions']['ensure'], 16) & ~1
     plut_get = int(control['functions']['plut_get'], 16) & ~1
+    fast_get = int(plan.features['fast_lut_control']['functions']['fastlut_get'], 16) & ~1
     is_card = bool(getattr(plan, 'card', False))
 
     sprite, palette = popup_art.sprite_and_palette(plan.image)
@@ -2788,7 +2837,7 @@ def add(plan, downstream=False):
         ram_offset=ram_offset, portrait_offset=portrait_offset,
         par_for=par_for, pipe_stage=pipe_stage,
         popup_check=popup_check, dlt8_fn=dlt8_fn,
-        np3_get=np3_get, np3_mipu_buf=np3_mipu_buf if np3_ctrl else 0,
+        np3_get=np3_get, np3_mipu_buf=np3_mipu_buf if np3_ctrl else 0, fast_get=fast_get,
     )
     plan.alloc(core_code)
     # The other effects reach the dialog through parallel.par_busy's cell.
@@ -2806,10 +2855,11 @@ def add(plan, downstream=False):
         import struct
         plan.put(int(control['core_cell'], 16), struct.pack('<I', core_addr))
 
-    # Install 60fps MIPU Live View / Video preview hook at 0x100C93B6 (Still Capture untouched).
+    # Install the shared preview and still MIPU hook.
     mipu_addr = plan.address
     mipu_src = _mipu_hook_asm(get, control['state_offset'], mipu_buf, stock_snap, popup_tick=core_addr + ENTRY_POPUP_TICK,
-                              np3_mipu_buf=np3_mipu_buf, tonemode_get=getattr(plan, 'tonemode_get', 0))
+                              np3_mipu_buf=np3_mipu_buf, tonemode_get=getattr(plan, 'tonemode_get', 0),
+                              fast_get=fast_get)
     if ram_offset is not None:
         mipu_src = ramify(mipu_src, ram_offset)
     mipu_code = assemble(mipu_src, mipu_addr, MIPU_HOOK_BYTES)

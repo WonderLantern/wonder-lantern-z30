@@ -27,7 +27,7 @@ class FaceHookTest(unittest.TestCase):
         # the handover research kit: full (gyro-evr included) without nef-menu (the extension
         # root holds 8 rows, the module host is the 9th) + module host + this hook
         _, features = resolve_presets('full')
-        cls.image, cls.report = build(cls.stock, [f for f in features if f not in ('nef-menu', '3d-tracking', 'af-tracker', *CARD_FEATURES)], module_host=True, face_hook=True)
+        cls.image, cls.report = build(cls.stock, [f for f in features if f not in ('nef-menu', '3d-tracking', 'af-enhance', 'af-tracker', *CARD_FEATURES)], module_host=True, face_hook=True)
 
     def run_site(self, image, cell=0):
         from z30_extensions.features.modules.face_hook import SITE, RETURN, FACE_CELL

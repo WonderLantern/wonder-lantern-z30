@@ -83,9 +83,16 @@ def stage_code(state, publish):
     """
 
 
-def decide_code(state):
+def decide_code(state, enabled_get=None):
     """Stock decides with a zero tolerance for these lenses. Pass a copy of its arguments with
     LIMIT when the measurement is reliable, near focus and belongs to this photo MF cycle."""
+    gate = (
+        f"""
+        push {{r0-r2,lr}};{n(enabled_get)}cbz r0,disabled;ldr r0,[r0];
+        disabled:cmp r0,#1;pop.w {{r0-r2,lr}};bne unchanged;"""
+        if enabled_get
+        else ''
+    )
     return f"""
         {c('r12', state)}ldr r3,[r12,#{STAGE_SEQ}];tst r3,#1;beq stock;
         ldr r2,[r0];{c('r3', CTX)}cmp r2,r3;bne stock;
@@ -108,6 +115,7 @@ def decide_code(state):
         {c('r2', CTX + 0x124C)}ldr r3,[r2];cmp r3,#0;beq unchanged;
         ldr r3,[r3,#0x218];cmp r3,#16;bne unchanged;
         {c('r2', M)}ldr r3,[r2,#4];ldr r2,[r4,#{RESIDUAL}];cmp r3,r2;bne unchanged;
+        {gate}
         sub sp,#48;movs r2,#0;
         copy_arg:ldr r3,[r0,r2];str r3,[sp,r2];adds r2,#4;cmp r2,#48;blo copy_arg;
         movw r3,#{LIMIT};str r3,[sp,#8];mov r0,sp;movs r6,#2;
@@ -142,7 +150,7 @@ def add(plan):
     for site, stock, code, size, name in (
         (FINISH, FINISH_STOCK, finish_code(state), 144, 'measurement'),
         (STAGE, STAGE_STOCK, stage_code(state, payload), 192, 'stage 12'),
-        (DECIDE, DECIDE_STOCK, decide_code(state), 400, 'focus decision'),
+        (DECIDE, DECIDE_STOCK, decide_code(state, getattr(plan, 'mf_assist_get', None)), 448, 'focus decision'),
     ):
         plan.edit(site, jump(site, function(code, size), len(stock)), f'MF rangefinder: {name}', stock)
     plan.features['mf_rangefinder'] = dict(

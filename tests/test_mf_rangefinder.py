@@ -233,6 +233,51 @@ class CameraTests(unittest.TestCase):
         self.put(self.state + mf.AF_MS, ms)
         self.stage(defocus, grade)
 
+    def test_optional_non_cpu_point_colour(self):
+        from z30_extensions.features.photo import mf_assist_ui as aid
+
+        plan = self.plan()
+        getter, switch = self.TAIL + 0xE000, self.TAIL + 0xE100
+        plan.mf_assist_get = getter
+        aid.install(plan)
+        self.read_at = plan.features['mf_rangefinder']['read']
+        self.state = plan.features['mf_rangefinder']['state']
+        self.u.mem_write(self.TAIL, bytes(plan.tail))
+        self.u.mem_write(getter, aid.assemble(f'{aid.c("r0", switch)}bx lr;', getter, 16))
+        for e in plan.edits:
+            self.u.mem_write(0x10020000 + e.offset, e.replacement)
+        self.u.mem_write(0xC181A27C + 9, bytes([26]))
+
+        def render(style=1, visible=1):
+            u, arm = self.u, self.arm
+            u.mem_write(self.ARGS + 10, bytes([style, visible]))
+            u.reg_write(arm.UC_ARM_REG_R0, self.ARGS)
+            u.reg_write(arm.UC_ARM_REG_SP, self.STACK - 40)
+            u.emu_start(aid.SITE | 1, 0x1039D516, count=10000)
+            self.assertEqual(u.reg_read(arm.UC_ARM_REG_PC), 0x1039D516)
+            self.assertEqual(u.reg_read(arm.UC_ARM_REG_SP), self.STACK)
+            self.assertEqual(u.reg_read(arm.UC_ARM_REG_R0), style)
+            return u.mem_read(self.ARGS + 10, 1)[0]
+
+        self.cycle(100)
+        self.assertEqual(self.get(self.state + mf.APPLIED), 1)
+        self.assertEqual(render(), 1)
+        self.put(switch, 1)
+        self.assertEqual(self.cycle(100), PENDING)
+        self.assertEqual(render(), 1)
+        self.assertEqual(self.cycle(100), CONFIRMED)
+        self.assertEqual((render(), render(4), render(3), render(1, 0)), (2, 2, 3, 1))
+        self.put(switch, 0)
+        self.assertEqual(render(), 1)
+        self.put(switch, 1)
+        self.put(0xC2502438, 14950)
+        self.assertEqual(render(), 1)
+        self.put(0xC2502438, 0)
+        self.put(mf.CLOCK, self.get(mf.CLOCK) + 86)
+        self.assertEqual(render(), 1)
+        self.cycle(100, grade=2)
+        self.assertEqual(render(), 1)
+
     def test_pre_capture_intervals(self):
         for gap in (85, 86, 110, 111, 150, 151):
             self.call(self.reset)

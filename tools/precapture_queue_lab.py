@@ -37,7 +37,9 @@ RELEASE = ['-DPC_TRACE=0']       # the payload of the full preset: no trace, no 
 def revision(release=False):
     """Of the source and flags; line endings do not count (git may change them)."""
     flags = FLAGS + RELEASE if release else FLAGS
-    return hashlib.sha256(SOURCE.read_bytes().replace(b'\r\n', b'\n') + repr(flags).encode()).hexdigest()
+    header = ROOT / 'research/high_speed_burst/pre_capture.h'
+    inputs = b''.join(p.read_bytes().replace(b'\r\n', b'\n') for p in (SOURCE, header))
+    return hashlib.sha256(inputs + repr(flags).encode()).hexdigest()
 
 
 def toolchain():
@@ -77,7 +79,9 @@ def compile_queue(release=False):
             if kind.upper() == 'T' and symbol.startswith('pc_'):
                 entries[symbol] = int(address, 16)
         code = binary.read_bytes()
-        if not entries or not len(code) <= 16384 or not all(TEXT <= v < TEXT+len(code) for v in entries.values()):
+        # PIC text is allocated by plan.alloc(len(code)), separately from
+        # the fixed 16 KiB queue state checked by the C static assertion.
+        if not entries or not len(code) <= 20 * 1024 or not all(TEXT <= v < TEXT+len(code) for v in entries.values()):
             raise ValueError('unexpected linked layout')
         result = dict(revision=revision(release), functions=entries, code=code.hex())
         if release:

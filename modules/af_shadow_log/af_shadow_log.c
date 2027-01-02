@@ -81,6 +81,8 @@ static u32 cells(volatile u32 *to, u32 table, u32 n, u32 max, u32 raw, u32 cx, u
     for (u32 i = 0; i < n && found < max; i++) {
         u32 e = table + i * 16u, xy = WORD(e), x = xy & 65535u, y = xy >> 16, type = WORD(e + 8u);
         if (i != chosen && (x + reach - cx > 2u * reach || y + reach - cy > 2u * reach)) continue;
+        /* Reserve the last output slot for a chosen point outside the neighbourhood. */
+        if (found + 1u == max && i < chosen && chosen < n) continue;
         if (type > 127u) type = 127u;
         if (raw && WORD(raw + 0x1F8u + i * 0x260u) != xy) type |= 128u;
         to[found * 2u] = (x & 255u) | (y & 255u) << 8 | type << 16 | i << 24;
@@ -121,7 +123,10 @@ static void selected(struct state *s, u32 result)
     r[14] = HALF(MEAS + 0x60u) | WORD(MEAS + 0x64u) << 16;
     r[15] = WORD(MEAS + 0xA8u); r[16] = WORD(MEAS + 0xACu);
     if (n_a > 50u) n_a = 0;
-    if (n_b > 25u) n_b = 0;
+    /* 5 x 6 wide-area B was observed on Z30. MAX_B is only the *output*
+       neighbourhood size. Keep the measured count even on rejected input. */
+    u32 raw_b = n_b;
+    if (n_b > 30u) n_b = 0;
     u32 chosen = HALF(MEAS + 0x60u), first = WORD(MEAS + 0x64u) == 1u, at = r[12], at_b = 0xFFFFFFFFu;
     for (u32 i = 0; i < 6u; i++) r[18u + i] = 0;
     if (grid_a < 4u && grid_b < 4u) {
@@ -132,7 +137,7 @@ static void selected(struct state *s, u32 result)
     }
     u32 a = cells(r + A_CELLS, CANDIDATE_A, n_a, MAX_A, table, at & 65535u, at >> 16, 2, first ? chosen : 0xFFFFu);
     u32 b = cells(r + B_CELLS, CANDIDATE_B, n_b, MAX_B, 0, at_b & 65535u, at_b >> 16, 1, first ? 0xFFFFu : chosen);
-    r[17] = n_b | a << 16 | b << 24;
+    r[17] = raw_b | a << 16 | b << 24;
     s->pending = 1u | (result & 255u) << 8;
 }
 

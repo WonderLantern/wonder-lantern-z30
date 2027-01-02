@@ -229,8 +229,8 @@ class HookTests(unittest.TestCase):
 
     def test_registration_and_window(self):
         self.assertIn('af-jump-confirm', PRESETS)
-        self.assertIn('af-jump-confirm', FULL_FEATURES)
-        self.assertIn('af-jump-confirm', resolve_presets(['full'])[1])
+        self.assertIn('af-enhance', FULL_FEATURES)
+        self.assertIn('af-enhance', resolve_presets(['full'])[1])
         for d in (self.d, self.logged):
             edits = [e for e in d.plan.edits if e.offset == hook.SITE - 0x10020000]
             self.assertEqual([len(e.replacement) for e in edits], [14])

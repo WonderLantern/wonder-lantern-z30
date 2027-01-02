@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-"""Unicorn ARMv7 tests for 512-byte Direct-ISP Photo LUT mode (MIPU_FLAG_DIRECT_ISP)."""
+"""Unicorn ARMv7 tests for Direct-ISP and Fast LUT still capture."""
 import struct
 import unittest
 
 from z30_extensions.assembly import assemble
 from z30_extensions.features.photo import photo_lut as pl
+from z30_extensions.features.video import tone_mode as tm
 from z30_extensions.host import photo_lut as hl
 
 try:
@@ -27,6 +28,11 @@ except ImportError:  # pragma: no cover
 CORE = 0x20000000
 MIPU_HOOK = 0x20018000
 GET_FN = 0x20017F00
+FAST_GET = 0x20017F40
+FAST_STATE = 0x20007F00
+TONE_GET = 0x20017F60
+TONE_STATE = 0x20007F20
+NP3_BUF = 0x20005000
 ENSURE = 0x20017E00
 HDR_BUF = 0x20003000
 MIPU_BUF = 0x20004000
@@ -74,11 +80,18 @@ def _make_mipu_payload(direct_isp=True, rgb65=False):
 
 @unittest.skipUnless(Uc, 'needs unicorn')
 class DirectIspMipuTest(unittest.TestCase):
-    def _setup_mipu_vm(self):
+    def _setup_mipu_vm(self, *, with_tone=False, with_cloud=False):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x100C0000, 0x00070000)
         uc.mem_map(0x20000000, 0x00080000)
-        uc.mem_write(MIPU_HOOK, assemble(pl._mipu_hook_asm(GET_FN, 0, MIPU_BUF, STOCK_SNAP), MIPU_HOOK, pl.MIPU_HOOK_BYTES))
+        uc.mem_map(tm.SHOOT_MOVIE & ~4095, 4096)
+        uc.mem_map(tm.MOVIE_MODE_RAM & ~4095, 4096)
+        source = pl._mipu_hook_asm(GET_FN, 0, MIPU_BUF, STOCK_SNAP, fast_get=FAST_GET,
+                                   tonemode_get=TONE_GET if with_tone else 0,
+                                   np3_mipu_buf=NP3_BUF if with_cloud else 0)
+        uc.mem_write(MIPU_HOOK, assemble(source, MIPU_HOOK, pl.MIPU_HOOK_BYTES))
+        uc.mem_write(TONE_GET, assemble(f'ldr r0,={TONE_STATE};bx lr;', TONE_GET, 16))
+        uc.mem_write(FAST_GET, assemble(f'movw r0,#{FAST_STATE & 0xffff};movt r0,#{FAST_STATE >> 16};movs r2,#0;bx lr;', FAST_GET, 16))
         uc.mem_write(pl.MIPU_APPLY_RESUME, assemble('movs r0,#0;pop.w {r4-r8,pc};', pl.MIPU_APPLY_RESUME, 16))
         uc.mem_write(GET_FN, assemble(f'movw r0,#{STATE & 0xffff};movt r0,#{STATE >> 16};bx lr;', GET_FN, 16))
         for stub in (pl.MIPU_WRITE_CMAT, pl.MIPU_WRITE_TONE, pl.MIPU_WRITE_RGB65, pl.MIPU_WRITE_Y2C, pl.MIPU_WRITE_HSL):
@@ -176,6 +189,103 @@ class DirectIspMipuTest(unittest.TestCase):
         self.assertEqual(writes['y2c'], {})
         self.assertEqual(writes['hsl'], {})
 
+    def test_fast_lut_matches_live_view_writes_for_legacy_and_rgb65(self):
+        from copy import deepcopy
+        for rgb65 in (False, True):
+            uc, writes = self._setup_mipu_vm()
+            uc.mem_write(STATE, struct.pack('<I', 1))
+            uc.mem_write(MIPU_BUF, _make_mipu_payload(direct_isp=False, rgb65=rgb65))
+            for strength, site in enumerate(pl.MIPU_STILL_RETURN_SITES):
+                with self.subTest(rgb65=rgb65, strength=strength):
+                    uc.mem_write(STATE + pl.ST_STRENGTH, struct.pack('<I', strength))
+                    uc.mem_write(FAST_STATE, bytes(4))
+                    for group in writes.values():
+                        group.clear()
+                    self._run_mipu(uc, pl.MIPU_LV_RETURN_SITES[3])
+                    self.assertTrue(writes['cmat'] and writes['y2c'] and writes['hsl'])
+                    self.assertEqual(len(writes['rgb65' if rgb65 else 'tone']), 6)
+                    expected = deepcopy(writes)
+                    for group in writes.values():
+                        group.clear()
+                    self._run_mipu(uc, site)
+                    self.assertFalse(any(writes.values()))
+                    before = bytes(uc.mem_read(STOCK_SNAP, 2 * pl.STOCK_SNAP_BYTES))
+                    uc.mem_write(FAST_STATE, struct.pack('<I', 1))
+                    self._run_mipu(uc, site, inst=int(strength in (0, 2)))
+                    self.assertEqual(writes, expected)
+                    self.assertEqual(bytes(uc.mem_read(STOCK_SNAP, len(before))), before)
+
+    def test_sdr_movie_filters_regular_lut_and_restores_on_partial_frames(self):
+        for inst in (0, 1):
+            uc, writes = self._setup_mipu_vm(with_tone=bool(inst))
+            uc.mem_write(STATE, struct.pack('<I', 5))
+            uc.mem_write(STATE + pl.ST_STRENGTH, struct.pack('<I', 2))
+            uc.mem_write(MIPU_BUF, _make_mipu_payload(False, True))
+            uc.mem_write(tm.MOVIE_MODE_RAM, struct.pack('<I', 2))  # stale in photo mode
+            snap = STOCK_SNAP + inst * pl.STOCK_SNAP_BYTES
+            for k in range(pl.SNAP_INSTANCES):
+                uc.mem_write(STOCK_SNAP + k * pl.STOCK_SNAP_BYTES + pl.SNAP_GEN, struct.pack('<I', 7))
+
+            def frame(movie, fast, expected):
+                for group in writes.values():
+                    group.clear()
+                uc.mem_write(tm.SHOOT_MOVIE, bytes([movie]))
+                uc.mem_write(FAST_STATE, struct.pack('<I', fast))
+                self._run_mipu(uc, pl.MIPU_LV_RETURN_SITES[3 + inst], inst=inst)
+                if expected is None:
+                    self.assertFalse(any(writes.values()))
+                else:
+                    self.assertEqual(writes['rgb65'][0, 0][32], 2048 + expected)
+                    self.assertEqual(writes['cmat'][0][0], 1024 + expected // 4)
+                self.assertEqual(struct.unpack('<2I', uc.mem_read(snap + pl.SNAP_APPLIED, 8)), (7, 7))
+
+            frame(False, False, 200)
+            for off in (0x54, 0x5c, 0x64, 0x68, 0x78):
+                uc.mem_write(PARAM + off, bytes(4))
+            frame(True, False, 0)      # ordinary LUT: restore stock exactly once
+            frame(True, False, None)
+            frame(True, True, 200)     # opt in without a slot change
+            frame(True, False, 0)
+            frame(False, False, 200)   # return to the previously selected look
+            self.assertEqual(uc.mem_read(STATE, 4), struct.pack('<I', 5))
+            self.assertEqual(uc.mem_read(STATE + pl.ST_STRENGTH, 4), struct.pack('<I', 2))
+
+    def test_video_tone_guard_precedes_all_luts_and_all_live_sites(self):
+        for source in ('regular', 'fast', 'direct', 'cloud'):
+            uc, writes = self._setup_mipu_vm(with_tone=True, with_cloud=True)
+            uc.mem_write(STATE, struct.pack('<I', int(source != 'cloud')))
+            uc.mem_write(FAST_STATE, struct.pack('<I', int(source == 'fast')))
+            uc.mem_write(NP3_BUF if source == 'cloud' else MIPU_BUF,
+                         _make_mipu_payload(source in ('direct', 'cloud'), True))
+            uc.mem_write(tm.SHOOT_MOVIE, b'\x01')
+            for mode, choice, last in ((2, 0, 0), (2, 1, 0), (2, 2, 0), (1, 2, 0), (2, 0, 2), (2, 0, 0)):
+                uc.mem_write(tm.MOVIE_MODE_RAM, struct.pack('<I', mode))
+                uc.mem_write(TONE_STATE, struct.pack('<I', choice))
+                uc.mem_write(TONE_STATE + tm.LAST_SEL, struct.pack('<I', last))
+                for site in pl.MIPU_LV_RETURN_SITES:
+                    with self.subTest(source=source, mode=mode, choice=choice, last=last, site=site):
+                        for group in writes.values():
+                            group.clear()
+                        before = bytes(uc.mem_read(STOCK_SNAP, pl.SNAP_AREA_BYTES))
+                        self._run_mipu(uc, site)
+                        if choice or last:
+                            self.assertFalse(any(writes.values()))
+                            self.assertEqual(uc.mem_read(STOCK_SNAP, len(before)), before)
+                        elif source == 'regular':
+                            self.assertFalse(any(writes.values()))
+                        else:
+                            self.assertEqual(writes['rgb65'][0, 0][32], 2448)
+
+    def test_fast_lut_requires_active_slot_and_valid_preview(self):
+        for slot, flags in ((0, hl.MIPU_FLAG_VALID), (1, hl.MIPU_FLAG_RGB65)):
+            uc, writes = self._setup_mipu_vm()
+            uc.mem_write(STATE, struct.pack('<I', slot))
+            uc.mem_write(FAST_STATE, struct.pack('<I', 1))
+            uc.mem_write(MIPU_BUF, _make_mipu_payload(False, True))
+            uc.mem_write(MIPU_BUF + 4, struct.pack('<I', flags))
+            self._run_mipu(uc, pl.MIPU_STILL_RETURN_SITES[3])
+            self.assertFalse(any(writes.values()))
+
     def test_still_capture_direct_isp_applies_full_strength_without_touching_lv_snap(self):
         uc, writes = self._setup_mipu_vm()
         uc.mem_write(MIPU_BUF, _make_mipu_payload(direct_isp=True))
@@ -215,16 +325,30 @@ class DirectIspMipuTest(unittest.TestCase):
         self.assertEqual(writes['hsl'][0][0], 320)
 
     def test_photo_lut_hook_skips_cpu_lut_and_releases_old_pool_for_direct_isp(self):
+        self._check_jpeg_hook(direct=True, fast=False)
+
+    def test_fast_lut_skips_cpu_and_releases_pool_only_with_valid_preview(self):
+        self._check_jpeg_hook(direct=False, fast=True)
+        self._check_jpeg_hook(direct=False, fast=False)
+        self._check_jpeg_hook(direct=False, fast=True, valid=False)
+
+    def _check_jpeg_hook(self, direct, fast, valid=True):
         uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x10000000, 0x01000000)
         uc.mem_map(0x20000000, 0x00080000)
         core = pl.build_core(
             CORE, GET_FN, 0, BITMAP, PALETTE, BANKS, MIPU_BUF,
             CACHE, HDR_BUF, OFF_STR, EMPTY_STR, FONT, HUD_STATE,
-            ENSURE, GET_FN, is_card=True, stock_snap=STOCK_SNAP,
+            ENSURE, GET_FN, is_card=True, stock_snap=STOCK_SNAP, fast_get=FAST_GET,
         )
         uc.mem_write(CORE, core)
-        uc.mem_write(MIPU_BUF, _make_mipu_payload(direct_isp=True))
+        uc.mem_write(MIPU_BUF, _make_mipu_payload(direct_isp=direct, rgb65=True))
+        if not valid:
+            uc.mem_write(MIPU_BUF + 4, bytes(4))
+        uc.mem_write(FAST_STATE, struct.pack('<I', int(fast)))
+        uc.mem_map(pl.MS_CLOCK & ~4095, 4096)
+        uc.mem_write(PARAM + pl.INFO_FIELD, struct.pack('<I', HANDLE))
+        uc.mem_write(HANDLE + pl.KIND_OFFSET, bytes([pl.KIND_JPEG]))
         # Active slot = 1, holding a stale 64 MiB pool lease (wrapper=0x12345678, pool_idx=3)
         uc.mem_write(STATE + pl.ST_SLOT, struct.pack('<I', 1))
         uc.mem_write(STATE + pl.ST_WRAPPER, struct.pack('<I', 0x12345678))
@@ -242,6 +366,8 @@ class DirectIspMipuTest(unittest.TestCase):
                 u.emu_stop()
             elif addr == GET_FN:
                 ret(STATE)
+            elif addr == FAST_GET:
+                ret(FAST_STATE)
             elif addr == pl.POOL_FREE:
                 events.append(('pool_free', u.reg_read(UC_ARM_REG_R0), u.reg_read(UC_ARM_REG_R1)))
                 ret(0)
@@ -252,13 +378,17 @@ class DirectIspMipuTest(unittest.TestCase):
         uc.hook_add(UC_HOOK_CODE, hook)
         uc.reg_write(UC_ARM_REG_CPSR, 0x30)
         uc.reg_write(UC_ARM_REG_SP, STACK)
-        uc.reg_write(UC_ARM_REG_R0, 0)              # args
-        uc.reg_write(UC_ARM_REG_R1, 0)              # ctx
+        uc.reg_write(UC_ARM_REG_R0, PARAM + 0x800)  # null descriptor stops the CPU path after ST_CALLS
+        uc.reg_write(UC_ARM_REG_R1, PARAM)
         uc.reg_write(UC_ARM_REG_R2, pl.SITE_MAIN)   # site
         uc.reg_write(UC_ARM_REG_LR, STOP | 1)
         uc.emu_start((CORE + pl.ENTRY_HOOK) | 1, STOP, count=50000)
 
         self.assertEqual(uc.reg_read(UC_ARM_REG_SP), STACK)
+        if not direct and not (fast and valid):
+            self.assertEqual(events, [])
+            self.assertEqual(struct.unpack('<I', bytes(uc.mem_read(STATE + pl.ST_CALLS, 4)))[0], 1)
+            return
         # Released stale 64 MiB pool lease, never called POOL_ALLOC or FS_OPEN!
         self.assertEqual(events, [('pool_free', 0x12345678, 3)])
         self.assertEqual(struct.unpack('<I', bytes(uc.mem_read(STATE + pl.ST_WRAPPER, 4)))[0], 0)

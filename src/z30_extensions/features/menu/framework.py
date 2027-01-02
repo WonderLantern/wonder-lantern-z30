@@ -22,9 +22,9 @@ from .page import ListPage
 # whose build has one member puts that member straight on the root; an empty one
 # is left out; a root that would hold a single category lists its members instead.
 # A None title marks a member that is always a root row (the sound's own group page).
-CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 'precap', 'live', 'facev2')),
-              ('effects', 'Image effects', ('plut', 'plutst', 'np3', 'soft', 'skin', 'grain', 'stamp', 'modelook')),
-              ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'birdv1', 'flock', 'level', 'cdisp', 'rednight', 'star', 'portrait')),
+CATEGORIES = (('photo', 'Photo', ('aspect', 'zebra', 'nef', 'isodbl', 'jumpcf', 'precap', 'live', 'facev2', 'burst')),
+              ('effects', 'Image effects', ('plut', 'plutst', 'fastlut', 'np3', 'soft', 'skin', 'grain', 'stamp', 'modelook')),
+              ('focus', 'Focus & display', ('trk3d', 'afcol', 'aftrk', 'mfassist', 'birdv1', 'flock', 'level', 'cdisp', 'rednight', 'star', 'portrait')),
               ('video', 'Video', ('bitrate', 'tonemode', 'gyro')),
               ('sound', None, ('sound',)),
               ('net', None, ('netpr',)),     # v96: network priority, always a root row
@@ -112,7 +112,8 @@ TEXT_ORDER = ('entry', 'title', 'empty', 'current', 'missing', 'read', 'invalid'
 FRAMEWORK_TEXTS = dict(entry='Extensions', title='Extensions', empty='', current='*', ok='OK',
                        save='Settings not saved')
 # Error popup messages by RESULT code; codes 1-7 belong to the sound.
-ERROR_KEYS = ('empty', 'missing', 'read', 'invalid', 'close', 'busy', 'queue', 'audio', 'save', 'og_vr')
+ERROR_KEYS = ('empty', 'missing', 'read', 'invalid', 'close', 'busy', 'queue', 'audio', 'save', 'og_vr',
+              'burst_format', 'burst_off', 'burst_peer', 'burst_busy')
 # Without the sound the popup sits right after the framework header and root page.
 PLAIN_POPUP_OFFSET = WAV_OFFSET
 
@@ -149,8 +150,8 @@ def seed_record(plan, menu_object, callback, name):
         plan.edit(record, struct.pack('<I', callback | 1), name)
 
 
-def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, shield=False, trkrec=False, jumpcf=False, tcptst=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
-        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False, facev2=False, birdv1=False, tonemode=False, modelook=False):
+def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=False, aspect=False, zebra=False, stamp=False, grain=False, plut=False, soft=False, skin=False, portrait=False, nef=False, gyro=False, trk3d=False, afcol=False, aftrk=False, enhance=False, mfassist=False, flock=False, netpr=False, level=False, cdisp=False, rednight=False, star=False, isodbl=False, shield=False, trkrec=False, jumpcf=False, tcptst=False, fnkey=False, imenu=False, wireless=False, aspect_trace=False, aspect_border=False, aspect_border_diagnostic=False, aspect_border_lease=False, aspect_mask=False, aspect_mask_trial=False, aspect_native_lv=False, precapture_probe=False, precapture=False, cmos_dump=False, cmos_trace=False, cmos_spi=False, cmos_window=False, live_photo=False, lut_sd=False, lut_cube_text=None, lut_size=17,
+        build_tag='dev', resident_id=None, feature_count=None, native_og=False, open_gate=False, hq1080=False, facev2=False, birdv1=False, tonemode=False, modelook=False, burst=None):
     bird_area = birdv1 and os.environ.get('WL_BIRD_320') == 'flow'
     if cdisp and level:
         raise ValueError('Custom DISP replaces the standalone Level type page: choose one')
@@ -173,7 +174,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         raise ValueError('The card Mods page and the research SD module host share one text slot block')
     bitrate = bitrate or wireless or precapture_probe or lut_sd or cmos_dump
     # A menu tab is always grouped, so its root has the status page even without feature pages.
-    grouped = bool(sound or menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or flock or netpr or level or cdisp or rednight or star or isodbl or shield or trkrec or jumpcf or facev2 or birdv1 or tonemode or modelook or precapture or live_photo or open_gate or tcptst)
+    grouped = bool(sound or menu_tab or modules or mods or bitrate or aspect or zebra or fnkey or imenu or stamp or grain or plut or soft or skin or portrait or nef or gyro or trk3d or afcol or aftrk or mfassist or flock or netpr or level or cdisp or rednight or star or isodbl or shield or trkrec or jumpcf or facev2 or birdv1 or tonemode or modelook or precapture or live_photo or open_gate or tcptst)
     if not grouped:
         raise ValueError('The extension menu needs the shutter sound or at least one feature page')
     if sound:
@@ -234,7 +235,7 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     if fnkey:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
-    for _ in filter(None, (precapture, live_photo, open_gate, shield, trkrec, jumpcf, tcptst, facev2, birdv1, tonemode, modelook)):
+    for _ in filter(None, (precapture, live_photo, open_gate, mfassist, shield, trkrec, jumpcf, tcptst, facev2, birdv1, tonemode, modelook, burst)):
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128)
     if imenu:
@@ -250,14 +251,18 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
                      render=sizes['render'] + 64)
     # The draw dispatch of the pages (menu/ui.py page_draw).
     sizes.update(render=sizes['render'] + 640)
-    has_picker = bool(sound or zebra or soft or grain or stamp or gyro or cdisp or cmos_window or precapture or live_photo or shield or trkrec or jumpcf or modelook)
+    has_picker = bool(enhance or sound or zebra or soft or grain or stamp or gyro or cdisp or cmos_window or precapture or live_photo or shield or trkrec or jumpcf or modelook or burst)
     if has_picker:
         sizes.update(ensure=sizes['ensure'] + 128, getter=sizes['getter'] + 64,
                      route=sizes['route'] + 64, action=sizes['action'] + 128,
                      render=sizes['render'] + 64)
     # Research builds keep their single-purpose page inside the custom menu only.
-    present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, np3=plut, soft=soft, skin=skin,
-               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, facev2=facev2, birdv1=birdv1, tonemode=tonemode, modelook=modelook, tcptst=tcptst, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
+    present = {key for key, on in dict(modules=modules, mods=mods, bitrate=bitrate, aspect=aspect, zebra=zebra, fnkey=fnkey, stamp=stamp, grain=grain, plut=plut, plutst=plut, fastlut=plut, np3=plut, soft=soft, skin=skin,
+               portrait=portrait, nef=nef, gyro=gyro, trk3d=trk3d, afcol=afcol, aftrk=aftrk, mfassist=mfassist, flock=flock, netpr=netpr, level=level, cdisp=cdisp, rednight=rednight, star=star, isodbl=isodbl, shield=shield, trkrec=trkrec, jumpcf=jumpcf, facev2=facev2, birdv1=birdv1, tonemode=tonemode, modelook=modelook, tcptst=tcptst, precap=precapture, live=live_photo, og=open_gate, sound=sound).items() if on}
+    if burst:
+        if not menu_tab:
+            raise ValueError('Burst selector requires a menu tab')
+        present.add('burst')
     root_keys, categories = root_layout(present) if grouped else ([], [])
     card = bool(getattr(plan, 'card', False))
     status = None
@@ -289,6 +294,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sizes.update(select_bird_af0=128, select_bird_af1=128)
     native_menus = []
     for name, obj, count, keys in NATIVE_MENUS:
+        if burst and name == 'photo':
+            keys += ('burst',)
         selected = tuple(k for k in keys if k in direct_keys)
         if name == 'setup' and not menu_tab:
             selected = ('root',) + selected  # Preserve the original Extensions entry at row 38.
@@ -346,6 +353,11 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         sound_paths = shutter_sound.prepare(plan)
     if gyro and open_gate:
         strings['og_vr'] = text_resources.alloc('Exit Open gate first', ('请先退出 Open gate', '請先退出 Open gate'))
+    if burst:
+        strings['burst_format'] = text_resources.alloc('Use silent JPEG', ('请用静音摄影和纯 JPEG', '請用靜音攝影和純 JPEG'))
+        strings['burst_off'] = text_resources.alloc('Exit burst first', ('请先退出高速连拍', '請先退出高速連拍'))
+        strings['burst_peer'] = text_resources.alloc('Exit Pre/Live first', ('请关闭预拍摄和实况照片', '請關閉預拍攝和實況照片'))
+        strings['burst_busy'] = text_resources.alloc('Check card or wait', ('请检查存储卡或稍后重试', '請檢查記憶卡或稍後重試'))
     errors = plan.alloc(struct.pack(f'<{len(ERROR_KEYS)}I', *[strings.get(k, strings['empty']) for k in ERROR_KEYS]))
     # Settings is a child of the native tab container. Returning to the
     # settings object directly skips reconstruction of the shared sidebar.
@@ -356,6 +368,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     child_templates = {i: plan.alloc(struct.pack('<11I', (i << 16) | 2, 0, 0, 0, tables[i],
                                                 0, 0, 0, 0, 0, metas[i])) for i in own_indexes[1:]}
     def declare(index):
+        if burst and index in tables:
+            raise ValueError(f'Conflicting burst build page {index}')
         tables[index], metas[index] = plan.alloc(bytes(32)), plan.alloc(bytes(28))
         child_templates[index] = plan.alloc(struct.pack('<11I',
             (index << 16) | 2, 0, 0, 0, tables[index], 0, 0, 0, 0, 0, metas[index]))
@@ -383,6 +397,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         nonlocal allocation_size
         # A settings page is a declaration (menu/page.py ListPage); its module adds what it drives.
         spec = module if isinstance(module, ListPage) else getattr(module, 'PAGE', module)
+        if key == 'precap' and hasattr(plan, 'fast_pre'):
+            spec = module.COMBINED
         rows = rows or spec.ROWS
         declare(module.PAGE_INDEX)
         page = prepare() if prepare else module.prepare(plan, f, text_resources, allocation_size, **options)
@@ -401,8 +417,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         return page
     if has_picker:
         from . import picker as pk
-        register('picker', pk, pk.ROWS,
-                 prepare=lambda: pk.prepare(plan, f, text_resources, allocation_size, metas[pk.PAGE_INDEX]))['draw'] = 'picker_page_labels'
+        picker_page = register('picker', pk, pk.ROWS,
+                               prepare=lambda: pk.prepare(plan, f, text_resources, allocation_size, metas[pk.PAGE_INDEX]))
+        picker_page['draw'] = 'picker_page_labels'
     if sound:
         from ..sound import ui as snd
         register('sound', snd, restore=('restore_settings',))
@@ -475,6 +492,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('plut', pl, pl.ROWS, restore=('plut_restore',))['draw'] = 'plut_rows'
         from ..photo import photo_lut_strength_ui as pst
         register('plutst', pst)
+        from ..photo import fast_lut_ui
+        register('fastlut', fast_lut_ui, restore=('fastlut_restore',))
         from ..photo import cloud_np3_ui as np3u
         register('np3', np3u, np3u.ROWS, restore=('np3_restore', 'color_restore'))['draw'] = 'np3_rows'
     if soft:
@@ -499,8 +518,14 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         register('afcol', au_col, restore=('afcol_restore',))
     if aftrk:
         # AF-C tracking: a direct photo-menu row and a row of the focus category.
-        from ..photo import af_tracker_ui as at
+        if enhance:
+            from ..photo import af_enhance_ui as at
+        else:
+            from ..photo import af_tracker_ui as at
         register('aftrk', at, restore=('aftrk_restore',))
+    if mfassist:
+        from ..photo import mf_assist_ui as mf
+        register('mfassist', mf, restore=('mfassist_restore',))
     if shield:
         # Subject shield (docs/subject-shield.md): OFF / ON, with the experimental rows (alone: a root row).
         from ..photo import subject_shield_ui as ssu
@@ -509,6 +534,9 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
         # Track recovery (docs/track-recover.md): OFF / ON, next to the subject shield.
         from ..photo import track_recover_ui as tru
         register('trkrec', tru, restore=('trkrec_restore',))
+    if burst:
+        register('burst', burst)
+        picker_page['on_show'] = burst.picker_setup
     if jumpcf:
         # AF jump confirm (docs/af-jump-confirm.md): OFF / ON / Compare, in Photo (the focus page is full).
         from ..photo import af_jump_confirm_ui as ajc
@@ -697,7 +725,8 @@ def add(plan, sound=True, menu_tab=False, modules=False, mods=False, bitrate=Fal
     call = lambda name: invoke(f[name])
     owned_pages = own_indexes + [page['index'] for page in pages]
     owned_pages += [cat['index'] for cat in categories] + ([STATUS_INDEX] if status else [])
-    codes['row'] = ui_text.row_code(f, owned_pages, native)
+    row_menus = [*native, burst.release_menu] if burst else native
+    codes['row'] = ui_text.row_code(f, owned_pages, row_menus)
     for menu in native:
         if menu.get('custom'):
             continue

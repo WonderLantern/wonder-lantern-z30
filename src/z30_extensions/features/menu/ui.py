@@ -222,6 +222,9 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
         return (f"cmp r1,#{slot};bne bind_{part};"
                 + dim_strength.replace('set_enabled', 'enabled_' + part)
                 + f"bind_{part}:" + call('text_bind'))
+    # The C20/C30 picker stores a bitmap ID instead of a text slot. A
+    # text value can have zero format flags (e.g. the LUT strength row).
+    from .slots import HIGH_SLOT_COUNT
     code['render']=f"""
             push {{r4-r8,lr}};mov r4,r0;{call('labels')}{status_draw}{page_draw}
             ldr r5,[r4,#36];cmp r5,#0;beq done;ldr r6,[r4,#40];movs r7,#0;
@@ -229,7 +232,9 @@ def ui_code(f, strings, errors, anchor_table, template, child_templates, pages=(
             mov r0,r5;movs r1,#1;mov r2,r7;{native(0x1045745e)} movs r8,r0;beq no_label;
             ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;ldr r1,[r0];mov r0,r8;{bind('label')}
             no_label:mov r0,r5;mov r1,r7;movs r2,#0;{native(0x104574a8)} movs r8,r0;beq no_value;
-            ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;ldr r1,[r0,#20];mov r0,r8;{bind('value')}
+            ldr r0,[r6,#12];movs r1,#28;mla r0,r7,r1,r0;
+            ldr r1,[r0,#20];cmp r1,#{HIGH_SLOT_COUNT};bhs no_value;
+            mov r0,r8;{bind('value')}
             no_value:adds r7,#1;b next_row;
             header:ldr r1,[r4,#12];{c('r0',0xa18)}{native(0x10454210)}
             cmp r0,#0;beq done;mov r8,r0;

@@ -27,7 +27,7 @@ def main():
     from z30_extensions.container import extract_eg, CONTAINER_SHA256
     from z30_extensions.build import build, resolve_presets
     _, features = resolve_presets('full')
-    research = [f for f in features if f not in ('gyro-evr', 'af-tracker')]
+    research = [f for f in features if f not in ('gyro-evr', 'af-enhance', 'af-tracker')]
     image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True)
     report['container_sha256'] = CONTAINER_SHA256
     report['research'] = 'level-log: stock virtual horizon angle search (research/level/modules/level_log)'

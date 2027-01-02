@@ -34,7 +34,7 @@ import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .build import build
+from .build import build, resolve_presets
 from .features.card import debug_ptp, loader as card_loader, firmware_banner
 from .features.menu import cjk_fonts, languages as prune_langs
 from .plan import Plan
@@ -326,7 +326,7 @@ def _check_capabilities(plan, resident):
 
 def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_banner=True, banner_debug=False,
                ptp_xfer=False, universal=False, core_api=False, slow_preview=False, oversampled_1080p=False,
-               shot_timing=False):
+               shot_timing=False, burst_sound=None):
     """Link the preset at LINK_BASE, derive relocations, check them at a third base."""
     links = {}
     for base in (LINK_BASE,) + CHECK_BASES:
@@ -334,10 +334,13 @@ def build_card(source, preset, resident, menu_tab=False, build_tag='dev', ready_
                              menu_tab=menu_tab, build_tag=build_tag, resident_id=resident.identity,
                              ready_banner=ready_banner, banner_debug=banner_debug, ptp_xfer=ptp_xfer,
                              core_api=core_api, slow_preview=slow_preview, oversampled_1080p=oversampled_1080p,
-                             shot_timing=shot_timing)
+                             shot_timing=shot_timing, burst_sound=burst_sound)
         links[base] = plan
     first, second, third = (links[b] for b in (LINK_BASE,) + CHECK_BASES)
     patch, summary = link_plans(first, second, third, resident, universal)
+    audio = report['features'].get('high_speed_burst', {}).get('sound')
+    if audio:
+        summary['burst_sound'] = {key: audio[key] for key in ('cue', 'default_enabled', 'block_frames')}
     report.update(card=summary)
     return patch, report
 
@@ -1256,9 +1259,23 @@ def kit_outputs(folder, patch_only=False, loader_only=False, mods=(), fat32_comp
     return patch if patch_only else resident if loader_only else resident + patch
 
 
+def _burst_pcm(source_path, preset, menu_tab, ready_banner, requested):
+    """Read the local cue once so all three links see identical bytes."""
+    if menu_tab and ready_banner and {'shutter-sound', 'high-speed-burst'} <= set(resolve_presets(preset)[1]):
+        from .features.sound.burst import Z8_FILE, read_z8_wav
+        if requested is not None:
+            return read_z8_wav(requested)
+        path = Path(source_path).with_name(Z8_FILE)
+        if path.is_file():
+            return read_z8_wav(path)
+    elif requested is not None:
+        raise ValueError('Z8 C needs high-speed-burst and shutter-sound with the menu tab and ready banner')
+    return None
+
+
 def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, build_tag=None,
               ready_banner=True, banner_debug=False, loader_only=False, rebuild_resident=False,
-              ptp_xfer=False, overwrite=False, core_api=False, mods=(), fat32_compat=None):
+              ptp_xfer=False, overwrite=False, core_api=False, mods=(), fat32_compat=None, burst_sound_path=None):
     """Write FOLDER/EG209020.BIN + .json + Z30/WL-LOADER.JSON (resident loader EG) and FOLDER/Z30/WL.PATCH.
 
     With patch_only only WL.PATCH is written, built for the resident EG already in
@@ -1284,6 +1301,8 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
     loader_info_path = folder / LOADER_INFO_PATH
     if patch_only and loader_only:
         raise ValueError('patch_only and loader_only exclude each other')
+    if loader_only and burst_sound_path is not None:
+        raise ValueError('Burst sound belongs to the card patch, not the resident loader')
     if not loader_only:
         from .features.photo.face_v2 import check_presets
         check_presets(presets)
@@ -1320,8 +1339,9 @@ def write_kit(source_path, presets, folder, patch_only=False, menu_tab=False, bu
     if not loader_only:
         presets = [presets] if isinstance(presets, str) else list(presets)
         preset = presets[0] if len(presets) == 1 else presets
+        pcm = _burst_pcm(source_path, preset, menu_tab, ready_banner, burst_sound_path)
         patch, card_report = build_card(stock, preset, resident, menu_tab=menu_tab,
-                                        build_tag=tag,
+                                        build_tag=tag, burst_sound=pcm,
                                         ready_banner=ready_banner, banner_debug=banner_debug,
                                         ptp_xfer=ptp_xfer, core_api=core_api)
         blob = pack(patch)

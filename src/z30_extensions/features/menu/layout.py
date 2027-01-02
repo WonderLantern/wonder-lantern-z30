@@ -56,9 +56,9 @@ ROW_TOP, ROW_PITCH, MAX_ROWS = 62, 52, 8
 # direct rows at the head of each group.
 NATIVE_MENUS = (
     ('photo', 0xC18333D8, 34, (
-        'aspect', 'zebra', 'portrait', 'stamp', 'trk3d', 'afcol', 'aftrk', 'birdv1',
+        'aspect', 'zebra', 'portrait', 'stamp', 'trk3d', 'afcol', 'aftrk', 'mfassist', 'birdv1',
         'facev2', 'flock', 'jumpcf', 'nef', 'precap', 'live',
-        'plut', 'plutst', 'np3', 'soft', 'skin', 'grain', 'modelook', 'shield', 'trkrec',
+        'plut', 'plutst', 'fastlut', 'np3', 'soft', 'skin', 'grain', 'modelook', 'shield', 'trkrec',
     )),
     ('movie', 0xC1834FDC, 26, ('bitrate', 'tonemode')),
     ('setup', SETUP_OBJECT, 38, ('cdisp', 'level', 'star', 'rednight', 'isodbl', 'sound', 'netpr')),

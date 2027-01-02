@@ -43,6 +43,10 @@ ERRORS = (
     'audio failed',
     'settings were not saved',
     'electronic VR requires leaving Open gate',
+    'high-speed burst requires silent photography and JPEG only',
+    'exit high-speed burst first',
+    'turn off pre-capture and live photo first',
+    'check the card or wait for the burst to finish',
 )
 SESSION = re.compile(r'=== N=(?P<features>\d+)(?: I=(?P<resident_id>[0-9A-F]{8}))? W=(?P<build>.*)')
 EVENT = re.compile(

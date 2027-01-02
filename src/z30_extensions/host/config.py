@@ -40,6 +40,8 @@ KNOWN_TAGS = {
     0x32424C57: 'bird-v1',
     0x33424C57: 'bird-v1 (Flow)',
     0x31414257: 'bird-v1 (AF area)',
+    0x31464D57: 'mf-assist',  # WMF1
+    0x31454157: 'af-enhance',  # WAE1
     0x31544157: 'af-tracker',
     0x31444957: 'iso-double-click',
     0x314C564C: 'level-type-a',
@@ -58,6 +60,7 @@ KNOWN_TAGS = {
     0x314D4957: 'imenu-page2 (page 1)',
     0x314C5057: 'photo-lut (v1)',
     0x324C5057: 'photo-lut',
+    0x314C4657: 'fast-lut',
     0x31504E57: 'cloud-color',
     0x314C4357: 'color-mode',
     0x315A4C57: 'photo-zebra',

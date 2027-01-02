@@ -16,9 +16,9 @@ from z30_extensions.cli import choose_presets, main
 # replaces liveview-dual and level-type-a, which stay opt-in).
 FULL = ['custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot', 'bitrate-slowmo-uncap',
         'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut',
-        'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker',
+        'film-grain', 'date-stamp', 'portrait-ui', 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-enhance', 'mf-assist',
         'focus-lock', 'iso-double-click', 'focal-length', 'nef-menu', 'starlight', 'pre-capture',
-        'live-photo', 'open-gate', 'oversampled-1080p', 'af-jump-confirm', 'tone-mode', 'mode-look-memory']
+        'live-photo', 'open-gate', 'oversampled-1080p', 'tone-mode', 'mode-look-memory', 'high-speed-burst']
 
 
 class PresetTests(unittest.TestCase):

@@ -37,7 +37,11 @@ def prepare(plan):
 def code(plan, f, path_table, anchor_table):
     from .audio import audio_code
     from .settings import settings_code
-    codes = audio_code(f, path_table, anchor_table)
+    clips = None
+    if hasattr(plan, 'burst_sound'):
+        from .burst import install
+        clips = install(plan, f)
+    codes = audio_code(f, path_table, anchor_table, clips)
     half_press.install(plan, f)
     codes.update(half_press.code(f, getattr(plan, 'card', False)))
     config_path = plan.alloc(b'A:\\WL-SOUND.CFG\0')

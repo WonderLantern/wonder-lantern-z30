@@ -36,6 +36,10 @@ def add(plan):
     if own:
         find += f"{n(own)} cmp r0, #0; beq no_row; ldr r1, [r0]; cmp r1, #1; beq found; no_row: "
     if trk3d:
+        if 'af_enhance_control' in plan.features:
+            # Only the recommended mode inherits 3D's independent recovery state.
+            mode = int(plan.features['af_enhance_control']['functions']['aftrk_get'], 16)
+            find += f"{n(mode)} cmp r0,#0;beq absent;ldr r1,[r0];cmp r1,#0;bne absent;"
         find += f"{n(trk3d)} cmp r0, #0; beq absent; ldr r1, [r0]; cmp r1, #1; bne absent; add.w r0, r0, #{RECOVER_OFFSET}; b found; "
     plan.alloc(bytes(-plan.address % 8))
     payload = plan.alloc(code)

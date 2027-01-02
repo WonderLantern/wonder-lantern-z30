@@ -28,7 +28,7 @@ SUCCESS = cl.SUCCESS
 class Camera:
     """Resident image in Unicorn; native calls answered in Python."""
 
-    def __init__(self, image, functions, files, pool_fail=False, smp_ready=True, ui_phase=1):
+    def __init__(self, image, functions, files, pool_fail=False, smp_ready=True, ui_phase=1, *, pool_size=0x400000):
         self.uc = uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
         uc.mem_map(0x10000000, CAPACITY + 0x20000)
         uc.mem_write(BASE, image[:-2])
@@ -37,7 +37,8 @@ class Camera:
         source, destination, length, _ = SCATTER
         uc.mem_map(card.RAM_LO, card.RAM_HI - card.RAM_LO)       # main RAM, scatter data copied in
         uc.mem_write(destination, image[source - BASE:source - BASE + length])
-        uc.mem_map(POOL, 0x400000)
+        # DSP and waveform fixtures reserve their own regions beyond the default pool.
+        uc.mem_map(POOL, pool_size)
         uc.mem_map(STACK - 0x10000, 0x10000)
         if ui_phase:
             uc.mem_write(cl.UI_SERVICE_PHASE, bytes([ui_phase]))
@@ -250,7 +251,9 @@ class CardLoaderTests(unittest.TestCase):
 
     def camera(self, blob=None, **kw):
         files = {} if blob is None else {'A:\\Z30\\WL.PATCH': blob}
-        return Camera(self.image, self.functions, files, **kw)
+        # Full builds need the temporary body, relocated tail and load-time
+        # allocations together. Leave room for alignment and allocator gaps.
+        return Camera(self.image, self.functions, files, pool_size=2 * cl.MAX_BODY + 0x20000, **kw)
 
     def run_ticks(self, camera, ticks):
         for _ in range(ticks):
@@ -477,7 +480,16 @@ class CardLoaderTests(unittest.TestCase):
         self.assertEqual(setup['first_row'], 38)
         self.assertEqual([r['key'] for r in setup['rows']], ['cdisp', 'star', 'rednight', 'isodbl', 'sound'])
         self.assertEqual(rows(SCATTER[1] + SETUP_META_SOURCE - SCATTER[0] + 20), 43)
-        self.assertTrue({'precap', 'live'} <= {r['key'] for r in menu['native_rows']['photo']['rows']})
+        self.assertTrue({'precap', 'live', 'burst'} <= {r['key'] for r in menu['native_rows']['photo']['rows']})
+        burst = report['features']['high_speed_burst']
+        self.assertEqual(report['card']['burst_sound']['cue'], 'Click')
+        self.assertEqual(burst['sound']['capacity'], 960000)
+        self.assertFalse(burst['sound']['default_enabled'])
+        self.assertEqual(burst['ui']['limits'], {'C20': 100, 'C30': 54})
+        self.assertEqual(len(burst['routes']), 4)
+        self.assertEqual(len(set(burst['peers'])), 2)
+        self.assertEqual(len(set(burst['peer_picks'])), 2)
+        self.assertIn('tone-mode', report['enabled_features'])
         # The row count is the last tab bar word written.
         metas = [e.address for e in patch.edits if menu_tab.TAB_META <= e.address < menu_tab.TAB_META + 28]
         self.assertEqual(metas, [menu_tab.TAB_META + n for n in (4, 12, 16, 20)])

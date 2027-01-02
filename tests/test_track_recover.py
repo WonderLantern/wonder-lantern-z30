@@ -162,7 +162,7 @@ class TrackerTests(unittest.TestCase):
     def test_registration(self):
         self.assertIn('track-recover', PRESETS)
         self.assertNotIn('track-recover', FULL_FEATURES)
-        self.assertIn('track-recover', resolve_presets(['full', 'subject-shield', 'track-recover'])[1])
+        self.assertEqual(resolve_presets(['full', 'subject-shield', 'track-recover'])[1], resolve_presets('full')[1])
         self.assertIn('net-priority', resolve_presets(['track-recover', 'net-priority'])[1])
         f = self.report['features']
         self.assertEqual(f['track_recover_control']['default'], 'OFF')
@@ -248,7 +248,7 @@ class TrackerTests(unittest.TestCase):
 
 
 class With3dTrackingTests(TrackerTests):
-    """The same without the row of its own: 3D tracking's switch turns it on, with its state."""
+    """Recommended mode preserves 3D recovery. OFF and Custom honour the explicit setting."""
     @classmethod
     def setUpClass(cls):
         from z30_extensions.build import build
@@ -266,10 +266,31 @@ class With3dTrackingTests(TrackerTests):
         cls.addClassCleanup(globals().__setitem__, 'HOLDS', HOLDS)
         HOLDS += RECOVER_OFFSET
 
+    def tracker(self, on, **kw):
+        t = super().tracker(on, **kw)
+        if on != 'stock':
+            # Model the separately allocated AF enhancement page, as for trk3d_get.
+            address = int(self.report['features']['af_enhance_control']['functions']['aftrk_get'], 16) & ~1
+            def af_state(*_):
+                t.u.reg_write(UC_ARM_REG_R0, STATE + 0x800)
+                t.u.reg_write(UC_ARM_REG_PC, t.u.reg_read(UC_ARM_REG_LR))
+            t.u.hook_add(UC_HOOK_CODE, af_state, begin=address, end=address)
+        return t
+
+    def test_explicit_off_beats_the_3d_fallback(self):
+        from z30_extensions.features.photo import af_enhance_ui as enhance
+        for mode, recover in ((enhance.OFF, 0), (enhance.CUSTOM, 0), (enhance.CUSTOM, 1)):
+            t = self.tracker(1)
+            t.w(STATE + 0x800, '<I', mode)
+            t.w(STATE + 0x800 + enhance.RECOVER, '<I', recover)
+            places = [t.frame((85, 55), (85, 55, 40, 40) if 8 <= i < 26 else None) for i in range(32)]
+            self.assertEqual(set(places) == {(85, 55)}, bool(recover))
+            self.assertEqual(t.r(HOLDS), 0)
+
     def test_registration(self):
         f = self.report['features']
         self.assertNotIn('track_recover_control', f)
-        self.assertEqual((f['track_recover']['row'], f['track_recover']['with_3d_tracking']), (False, True))
+        self.assertEqual((f['track_recover']['row'], f['track_recover']['with_3d_tracking']), (True, True))
 
 
 @unittest.skipUnless(Uc and SOURCE.exists(), 'needs unicorn and Z_30_0120.bin')

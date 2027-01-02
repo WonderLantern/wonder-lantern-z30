@@ -67,33 +67,33 @@ def main():
     _, features = resolve_presets(['full', 'af-priority'] if a.af_priority else 'full')
     if a.module == 'handover':
         # the extension root fits 8 rows: full has 8 pages, the module host would be the 9th
-        research = [f for f in features if f not in ('nef-menu', '3d-tracking', 'af-tracker')]
+        research = [f for f in features if f not in ('nef-menu', '3d-tracking', 'af-enhance', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, face_hook=True)
     elif a.module in ('retarget', 'scan-box', 'snap', 'log5', 'log6', 'touchflag', 'log7', 'snap-shown', 'log8'):
-        research = [f for f in features if f not in ('gyro-evr', '3d-tracking', 'af-tracker')]
+        research = [f for f in features if f not in ('gyro-evr', '3d-tracking', 'af-enhance', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True, face_hook=True)
     elif a.module in ('anchor', 'anchor-diag'):
-        research = [f for f in features if f not in ('gyro-evr', 'af-tracker')]
+        research = [f for f in features if f not in ('gyro-evr', 'af-enhance', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True, anchor_hook=True)
     elif a.module == 'winprobe':
-        research = [f for f in features if f not in ('gyro-evr', 'af-tracker')]
+        research = [f for f in features if f not in ('gyro-evr', 'af-enhance', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True, win_hook=True)
     elif a.module in ('track', 'lvgrab', 'imtrack', 'trk'):
-        research = [f for f in features if f not in ('gyro-evr', 'af-tracker')]
+        research = [f for f in features if f not in ('gyro-evr', 'af-enhance', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True,
                               afsel_hook=True, win_hook=True, zone_hook=True)
     elif a.module == 'hyst':
-        research = [f for f in features if f not in ('gyro-evr', 'af-tracker')]
+        research = [f for f in features if f not in ('gyro-evr', 'af-enhance', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True, afsel_hook=True)
     elif a.module == 'autotrack-ui':
-        research = [f for f in features if f not in ('gyro-evr', 'af-tracker')]
+        research = [f for f in features if f not in ('gyro-evr', 'af-enhance', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True, trkui_hook=True)
     elif a.module == 'lens-drive':
-        research = [f for f in features if f not in ('gyro-evr', 'af-tracker', 'focus-lock', 'level-type-a')]
+        research = [f for f in features if f not in ('gyro-evr', 'af-enhance', 'af-tracker', 'focus-lock', 'level-type-a')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True,
                               lensdrv_hook=True)
     else:
-        research = [f for f in features if f not in ('gyro-evr', 'af-tracker')]
+        research = [f for f in features if f not in ('gyro-evr', 'af-enhance', 'af-tracker')]
         image, report = build(extract_eg(a.source.read_bytes()), research, module_host=True, imu_hook=True)
     report['container_sha256'] = CONTAINER_SHA256
     report['research'] = 'af-log: read-only AF record sampling (research/af/modules/af_log)'

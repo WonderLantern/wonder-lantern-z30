@@ -13,6 +13,25 @@ from . import live_photo_osd, precapture_osd
 from .precapture import MEDIA_OFFSET, STATE_SIZE, add_hooks
 
 
+def burst_guard(plan, call):
+    # Both half-press pickers run on the UI task. Preserve the previous
+    # choices while a pending or writing C20/C30 group owns the buffers.
+    if not hasattr(plan, 'burst_active'):
+        return ''
+    from ..menu.framework import ERROR_KEYS
+    from ..menu.layout import RESULT
+    # Only a ready pre-release ticket may be relinquished. The selector
+    # checks the ticket, wake state and worker lock again under the UI task.
+    release = ''
+    if hasattr(plan, 'fast_pre') and 'jpeg_controller' in plan.features:
+        ctl, pre, _, _ = plan.fast_pre
+        release = f'''{c('r0',pre)}ldr r1,[r0];cbz r1,deny;cmp r1,#2;bhi deny;
+            {c('r0',ctl)}movs r1,#0;{n(plan.burst_select)}cmp r0,#1;beq free;deny:'''
+    return f'''{c('r0',plan.burst_active)}ldr r0,[r0];cbz r0,free;{release}
+        {call('get')}cbz r0,blocked;movs r1,#{ERROR_KEYS.index('burst_off')};str r1,[r0,#{RESULT}];
+        blocked:mov r0,r5;{call('show_error')}movs r0,#0;b done;free:'''
+
+
 def add(plan, *, precapture, live_photo):
     """Sets plan.features['jpeg_controller'] / ['live_photo'], which the menu pages use."""
     live = None

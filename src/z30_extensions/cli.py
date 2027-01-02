@@ -11,7 +11,7 @@ from .build import build, PRESETS, resolve_presets
 from .container import extract_eg, CONTAINER_SHA256
 
 PRESET_LABELS = {
-    'full': '全部三十项功能，包含预拍摄、实况照片、Open Gate、视频色调模式（SDR / HLG / N-Log）、星光视图、自定义 DISP（每页直方图、水平仪含 Type A、详细 / 简洁信息）、自定义画幅与原生黑边取景、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、AF-C 增强、对焦范围锁、双击 ISO 切换自动 ISO 及焦距显示',
+    'full': '全功能，包含高速连拍 C20 / C30、预拍摄、实况照片、Open Gate、视频色调模式（SDR / HLG / N-Log）、星光视图、自定义 DISP（每页直方图、水平仪含 Type A、详细 / 简洁信息）、自定义画幅与原生黑边取景、照片斑马纹（含 Fn 键切换）、i 菜单第 2 页、照片 LUT、胶片风格日期水印、胶片颗粒、竖拍显示、NEF 压缩菜单、陀螺仪电子防抖、3D 跟踪、对焦框颜色、对焦增强、无 CPU 镜头合焦提示（卡加载版）、对焦范围锁、双击 ISO 切换自动 ISO 及焦距显示',
     'liveview-dual': '直方图与水平仪同屏，新增全信息 DISP 页；已被 custom-disp 取代，不含在 full 中，不能与 custom-disp 同选',
     'custom-disp': '自定义 DISP：对焦与显示 → 自定义 DISP 里为 DISP 0–3 每页单独设置水平仪（关闭 / 原厂 / Type A）、直方图和详细 / 简洁信息，DISP 4 仍是关闭显示屏；关闭时与原厂完全相同，设置存在 Z30/WL.CFG；包含在 full 中，取代 liveview-dual 和 level-type-a',
     'starlight': '星光视图：照片取景把曝光延长到 1/15、1/8 或 1/4 秒，暗处看得更清楚；半按、拍摄、录像时恢复原厂，不影响照片；支持 Fn 切换，每次开机默认关闭；包含在 full 中',
@@ -26,6 +26,7 @@ PRESET_LABELS = {
     'video-rot': '视频自动方向；锁定开始录制时的方向',
     'bitrate-slowmo-uncap': '机内码率档位与记忆；放宽慢动作时长和文件限制',
     'tone-mode': '视频色调模式（SDR / HLG / N-Log），同时出现在原厂视频拍摄菜单和扩展菜单 → 视频中；启用原厂 BT.2020 HLG 与 N-Log 曲线（默认 SDR，存于 Z30/WL.CFG）；目前为 8-bit 4:2:0 编码，重启后若非 SDR 需切换一次拍照→视频触发锁存',
+    'high-speed-burst': '高速连拍 C20 / C30，仅卡加载版。静音摄影、纯 JPEG，单组最多 100 / 54 张，保存至 Z30/Bnnn。先关闭预拍摄和实况照片。搭配自定义快门声音可选连拍音效，原固件旁的 Z8-C.wav 会嵌入补丁。',
     'mode-look-memory': '按模式记忆风格：拧动模式转盘时按 P/S/A/M/U1/U2/U3 记忆并恢复照片 LUT（含强度）、云创色彩、胶片颗粒（含 NEF 写入）和柔焦设置（跳过 AUTO 档），位于扩展菜单 → 图像效果，默认关闭，存于 Z30/WL.CFG',
     'aspect-profiles': '自定义照片画幅，取景由相机原生裁切并显示原厂黑边（同原厂 1:1 / 16:9），保留原厂内部网格',
     'photo-zebra': '照片取景斑马纹；开关、样式和强度独立于视频加亮显示，并在自定义设定 f2 的 Fn1/Fn2 列表中增加“加亮显示”一键开关',
@@ -45,11 +46,13 @@ PRESET_LABELS = {
     'date-stamp': '在 JPEG 上打胶片风格日期水印，可选六种格式（含 YYYY-MM-DD）、四种颜色和柔光晕，竖拍自动转向，默认关闭；包含在 full 中',
     'gyro-evr': '陀螺仪电子防抖与 Gyroflow 元数据：录像模式下开启电子减震即生效，修正偏航、俯仰、滚转，与镜头 VR 协同；自定义菜单可选标准/增强/原厂裁切/关闭，并独立开关 Gyroflow 数据（录完后把 200 Hz 陀螺仪、加速度计与逐帧焦距/曝光写入视频轨道，默认关闭）；包含在 full 中',
     '3d-tracking': '3D 跟踪：照片 AF-C + 自动区域 AF 下，起始框自动出现，半按跟踪框里的主体，松开后框回来；人物/动物模式下转为眼睛/人脸对焦，识别丢失时改用物体跟踪继续跟；物体跟丢后在原位置重新开始，被挡住时框不跳走；照片拍摄菜单里选关闭/开启，默认关闭；包含在 full 中',
-    'af-tracker': 'AF-C 跟踪：照片模式自动区域 AF-C 半按时，跟踪器按画面记住相机最初对上的区域并带着对焦点和绿格跟着它走；无法跟踪的场景交还原厂 AF；丢了就让相机重选，原区域回来时自动跟回；拍摄菜单里只有 关闭 / 开启（框组固定 3x3，默认开启）；包含在 full 中',
+    'mf-assist': '无 CPU 镜头合焦提示：照片 MF 下，连续两次可靠测距确认当前对焦点合焦时，原厂红框变绿。仅卡加载版，默认关闭。',
+    'af-enhance': '对焦增强：机身可选关闭、开启或自定义。开启时使用 AF-C 增强跟踪和对焦跳变确认，自定义可分别切换这两项及实验性的主体防遮挡、跟踪找回。3D 跟踪优先于 AF-C 增强跟踪。',
+    'af-tracker': 'AF-C 增强跟踪，保留供旧版命令单独构建。full 通过 af-enhance 提供此功能。',
     'af-priority': '实验性：连续对焦任务 CONTAF / AF_AREA 优先级从 24 / 18 提到 15（高于主体识别工作任务，仍低于取景流水线），让 AF-C 周期少等识别；只能整机刷写，不含在 full 中',
-    'subject-shield': '实验性：主体防遮挡：自动区域 AF 识别到人物或动物并半按时，如果树枝、手或背景占了主体框的一部分，优先用主体上仍可靠的相位点，不跟着跳走；扩展菜单 → 主体防遮挡 里开关，默认关闭；尚未上机验证，不含在 full 中',
-    'track-recover': '实验性：跟踪找回：3D 跟踪、触摸跟踪或 AF-C 增强跟踪时，主体被挡住后跟踪框留在最后跟到的位置等它出来，不跳到别的东西上；扩展菜单 → 跟踪找回 里开关，默认关闭；不能与 net-priority 同选；尚未上机验证，不含在 full 中',
-    'af-jump-confirm': '对焦跳动确认：AF-C 半按时，测距突然跳到远处，先等下一次测距一致才移动镜头，避免被一次错误测距带偏；原厂停下等待时，连续三次测距一致就提前跟上；扩展菜单 → 对焦跳动确认 里选 关闭 / 开启 / 对比（对比 = 每两次只处理一次，供记录比较），默认关闭；已上机验证（室内、自动区域）',
+    'subject-shield': '主体防遮挡（实验性），保留供旧版命令单独构建。full 通过 af-enhance 提供此功能。',
+    'track-recover': '跟踪找回（实验性），保留供旧版命令单独构建。full 通过 af-enhance 提供此功能。',
+    'af-jump-confirm': '对焦跳变确认（含对比模式），保留供旧版命令单独构建。full 通过 af-enhance 提供此功能。',
     'face-v2': '实验性：内置 FaceNetV2（v2_9m + 二次复核）+ EyeNet（eye_e16）人脸/眼部增强，只在原厂漏检时补位、不覆盖原厂结果；扩展菜单 → 照片 → AI 人脸眼部 实时开关（默认开启，存于 Z30/WL.CFG）；every=4、每帧仅对主脸跑眼部精修；仅卡加载版',
     'bird-v1': '实验性：内置 BirdNet（b7m）+ BirdEyeNet（be24）鸟类/鸟眼识别，独立对焦模式开关（照片拍摄菜单 / 扩展 → 对焦与显示 → AI 鸟类对焦：关闭 / 动物+鸟类 / 纯鸟类，存于 Z30/WL.CFG）；与 face-v2 共用内存与后台任务；仅卡加载版',
     'focus-lock': '对焦范围锁与距离显示：照片取景时转动对焦环显示 EXPEED 7 式距离标尺和 x.x m；菜单 对焦范围锁 里可以把当前距离设为这支镜头的近限 / 远限，AF 不会越过；每支镜头（按序列号）单独记在卡上 WL-FOCUS.CFG；不报告距离的第三方镜头不可用；包含在 full 中',
@@ -116,7 +119,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('feature', nargs='*', metavar='PRESET',
                         help='Combine presets with spaces: ' + ', '.join(available_presets()) +
-                             '; full enables twenty-three features including wifi-5ghz (all valid profiles US/-1), date-stamp, film-grain, portrait-ui, nef-menu, gyro-evr, 3d-tracking, af-frame-colour, af-tracker, focus-lock, level-type-a, iso-double-click and focal-length; '
+                             '; full includes wifi-5ghz (all valid profiles US/-1), date-stamp, film-grain, portrait-ui, nef-menu, gyro-evr, 3d-tracking, af-frame-colour, af-enhance, focus-lock, level-type-a, iso-double-click and focal-length; '
                              'nef-uncompressed and nef-compressed are optional, and replace the nef-menu inside full; '
                              'aspect-profiles includes a translucent live-view mask; '
                              'photo-zebra includes an independent photo live-view switch; '
@@ -129,6 +132,9 @@ def main(argv=None):
     parser.add_argument('--card', action='store_true',
                         help='Build the card kit instead: OUTPUT/EG209020.BIN (resident loader EG, flashed once) '
                              'and OUTPUT/Z30/WL.PATCH (the features, copied to the SD card)')
+    parser.add_argument('--menu-tab', action='store_true', help='Use the SD extension menu tab, including C20/C30 in full')
+    parser.add_argument('--burst-sound', type=Path, metavar='WAV',
+                        help='Embed a local Z8 Type C WAV in a full or burst + shutter-sound card patch (implies --menu-tab)')
     parser.add_argument('--core-api', action='store_true',
                         help='With --card: build WL.PATCH with the card Core API (needs arm-none-eabi-gcc); '
                              'implied by --mod')
@@ -152,6 +158,8 @@ def main(argv=None):
         parser.error('--source and --output are required')
     if args.patch_only and not args.card:
         parser.error('--patch-only needs --card')
+    if (args.menu_tab or args.burst_sound) and not args.card:
+        parser.error('--menu-tab and --burst-sound need --card')
     if (args.mod or args.core_api) and not args.card:
         parser.error('--mod and --core-api need --card')
     mods = []
@@ -185,12 +193,16 @@ def main(argv=None):
         print('Enabled features: ' + ', '.join(features))
         if args.card:
             kit = card.write_kit(args.source, selected, args.output, patch_only=args.patch_only,
+                                 menu_tab=args.menu_tab or bool(args.burst_sound) or 'high-speed-burst' in selected,
+                                 burst_sound_path=args.burst_sound,
                                  rebuild_resident=args.patch_only, core_api=args.core_api, mods=mods)
         else:
             report, metadata = build_to_files(args.source, selected, args.output, args.extracted_eg)
     except (ValueError, OSError) as error:
         parser.exit(1, f'Build failed: {error}\n')
     if args.card:
+        if audio := (kit.get('card') or {}).get('burst_sound'):
+            print(f'Burst sound: {audio["cue"]} (default {"ON" if audio["default_enabled"] else "OFF"})')
         for path in kit['written']:
             print(f'Built {path}')
         print(f'Resident id {kit["resident"].identity:#010x}; WL.PATCH {kit["patch_bytes"]} bytes'
