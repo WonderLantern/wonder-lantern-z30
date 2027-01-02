@@ -80,6 +80,7 @@
 | `subject-shield` | 实验性：主体防遮挡，自动区域 AF 识别到人物或动物时，遮挡物盖住一部分也不跳过去；默认关闭 | [文档](subject-shield.md)，未上机 |
 | `track-recover` | 实验性：跟踪找回，触摸跟踪和 AF-C 增强时，主体被挡住后框留在原处；默认关闭 | [文档](track-recover.md)，菜单项未上机 |
 | `hyper-p` | 实验性：Hyper P，模式拨盘在 P 时前拨盘钉住光圈、后拨盘钉住快门；默认开启 | [文档](hyper-p.md)，未上机 |
+| `ok-double-tap` | 实验性：双击 OK 回到 P，Hyper P 钉住模式时可用；默认关闭；需要 `hyper-p`，与 `iso-double-click` 互斥 | [文档](ok-double-tap.md)，未上机 |
 
 > 注：早期独立的 `imu-embedding` 预设已整合为 `gyro-evr` 菜单内的 Gyroflow 元数据开关，现作为 `gyro-evr` 的兼容别名保留。详情见[Gyroflow 元数据文档](imu-embedding.md)。
 

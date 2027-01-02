@@ -80,6 +80,7 @@ The presets below are not included in `full` and can be selected individually or
 | `subject-shield` | Experimental: with a person or animal detected in auto-area AF, focus stays on the subject when something covers part of it; OFF by default | [Doc (Chinese)](subject-shield.md), not tested on a camera |
 | `track-recover` | Experimental: in touch tracking and Enhanced AF-C, the box stays put while the subject is covered; OFF by default | [Doc (Chinese)](track-recover.md), the menu item is not tested on a camera |
 | `hyper-p` | Experimental: Hyper P, with the mode dial on P the front command dial pins aperture and the rear command dial pins shutter; On by default | [Doc (Chinese)](hyper-p.md), not tested on a camera |
+| `ok-double-tap` | Experimental: double press of OK returns to P while Hyper P has pinned the mode; Off by default; needs `hyper-p`, mutually exclusive with `iso-double-click` | [Doc (Chinese)](ok-double-tap.md), not tested on a camera |
 
 > Note: the former standalone `imu-embedding` preset has been integrated into `gyro-evr` as a menu toggle and is kept as a legacy alias for `gyro-evr`. See [Gyroflow metadata](imu-embedding.md).
 
