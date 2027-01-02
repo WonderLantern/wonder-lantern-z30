@@ -51,7 +51,7 @@ class Fixture(Context):
             result = 1
         elif address == 0x103A1FA8:
             self.queries.append(r[:3])
-            assert r[0] in (4, 5) and r[1] in (1, 2) and r[2] == 0x1234
+            assert r[0] in (4, 5) and r[1] in (0, 1, 2) and r[2] == 0x1234
             if self.failure:
                 result = 0x80000001
             else:
@@ -67,8 +67,8 @@ class Fixture(Context):
         self.u.mem_write(OBJ+12, struct.pack('<I', INFO))
         self.u.mem_write(OBJ+28, struct.pack('<I', DESC))
         self.u.mem_write(INFO+0x398, struct.pack('<2H', *wh))
-        # Native area code 10 maps to preview enum 1 (16:9).
-        self.u.mem_write(META, struct.pack('<I', 10 << 4))
+        # 0x102B247A encodes area 2 as 11. 0x10340B5E maps it back to 2.
+        self.u.mem_write(META, struct.pack('<I', 11 << 4))
         self.u.mem_write(META+4, struct.pack('<I', flag))
         self.u.mem_write(META+12, struct.pack('<4H', *wh, 160, 120))
         self.u.mem_write(META+0x16, b'\x01')
@@ -95,13 +95,15 @@ def verify(stock, image, report, sample=None):
         from inspect_aspect_jpeg import inspect
         streams = inspect(sample.read_bytes())
         assert [(s['width'],s['height']) for s in streams] == [(640,236),(1920,708),(5568,2056)]
-    shapes = report['features']['aspect_profiles']['raw_preview_playback']['file_shapes']
+    aspect = report['features']['aspect_profiles']
+    shapes = aspect['raw_preview_playback']['file_shapes']
+    jpeg_shapes = [list(wh) for profile in aspect['profiles'] for wh in profile['jpeg_wh']]
     cases = []
     # Full native descriptor producer: original gets stock geometry, patched
     # gets each explicit stream geometry, including legacy custom photographs.
     for wh in shapes + [[5568,3712],[5568,3128],[1234,567]]:
-        custom = wh in shapes
-        for file_type in (1,2,4):
+        for file_type in (0,1,2,4):
+            custom = wh in (jpeg_shapes if file_type == 0 else shapes)
             for flags in (0,1<<4,1<<11):
                 for legacy in (False,True):
                     previews = {4:(640,360),5:(1920,1080)} if legacy else {4:(640,236),5:(1920,708)}
@@ -111,7 +113,7 @@ def verify(stock, image, report, sample=None):
                         fixture.preview=previews
                         fixture.call(0x103472DE,(OBJ,))
                         outputs.append(bytes(fixture.u.mem_read(DESC,0x90)))
-                    if not custom or file_type not in (1,2):
+                    if not custom or file_type not in (0,1,2):
                         assert outputs[0]==outputs[1], (wh,file_type,flags)
                         assert not current.queries
                     else:
@@ -150,9 +152,9 @@ def verify(stock, image, report, sample=None):
                 stock_planes.append(dict(file_wh=list(wh),main_wh=list(main),custom=custom,
                                          file_type=file_type,flags=flags))
     full_metadata=[]
-    for file_type in (1,2):
+    for file_type in (0,1,2):
         for flags in (0,1<<4,1<<11):
-            for stream_index,kind in ((7,4),(2,5)):
+            for stream_index,kind in ((1,4),(7,4),(2,5)):
                 current.prepare(file_type=file_type,flag=flags)
                 current.preview={4:(640,236),5:(1920,708)}
                 current.u.mem_write(OBJ+6,struct.pack('<H',stream_index))

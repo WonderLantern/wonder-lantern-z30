@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 # See LICENSE and THIRD_PARTY_NOTICES.md.
-"""Read custom NEF preview dimensions from the file, not the stock area enum.
+"""Read custom JPEG and NEF preview dimensions from the file.
 
 These hooks run in native file preparation, outside the GPU submit hook.
 No current shooting setting, file write, or shared geometry-table mutation.
@@ -28,16 +28,18 @@ def install(plan, functions, codes, sizes, profiles):
     for key, size in names.items():
         sizes[key] = size
         functions[key] = plan.alloc(bytes(size))
-    shapes = {tuple(wh) for p in profiles for wh in p['jpeg_wh']}
+    jpeg_shapes = sorted({tuple(wh) for p in profiles for wh in p['jpeg_wh']})
     # NEF may describe the padded RAW plane rather than the visible JPEG.
     # The XPAN sample has 5600x2072 in its RAW IFD and 5568x2056 in JPEG SOF.
     # Keep those v43 padded planes for photos already taken; since issue 38
     # new NEFs carry the stock DX/16:9 plane instead. Stock NEFs sharing those
     # shapes read their own preview sizes; DX previews exceed the 1920x1080
     # bound and fall back to the stock path unchanged.
-    shapes.update((p['jpeg_wh'][0][0]+32, p['jpeg_wh'][0][1]+16) for p in profiles)
-    shapes.update(tuple(p['raw_plane_wh']) for p in profiles)
-    shapes = sorted(shapes)
+    raw_planes = {(p['jpeg_wh'][0][0]+32, p['jpeg_wh'][0][1]+16) for p in profiles}
+    raw_planes.update(tuple(p['raw_plane_wh']) for p in profiles)
+    # Type 0 (JPEG) searches only the prefix. Never probe ordinary JPEGs
+    # whose dimensions happen to match a padded RAW plane.
+    shapes = jpeg_shapes + sorted(raw_planes.difference(jpeg_shapes))
     shape_table = plan.alloc(b''.join(struct.pack('<2H', *wh) for wh in shapes))
 
     def callers(values, register='lr'):
@@ -49,10 +51,11 @@ def install(plan, functions, codes, sizes, profiles):
     # must retain their own 640x360 / 1920x1080 dimensions.
     codes['raw_preview_query'] = f'''push {{r4-r8,lr}};sub sp,#8;
         mov r4,r0;mov r6,r1;cmp r6,#4;beq kind;cmp r6,#5;bne bad;
-        kind:ldrb r7,[r4,#4];cmp r7,#1;beq format;cmp r7,#2;bne bad;
-        format:ldr r0,[r4,#12];cmp r0,#0;beq bad;
+        kind:ldrb r7,[r4,#4];cmp r7,#2;bhi bad;
+        ldr r0,[r4,#12];cmp r0,#0;beq bad;
         ldrh.w r1,[r0,#0x398];ldrh.w r2,[r0,#0x39a];
         {c('r3', shape_table)}movs r8,#{len(shapes)};
+        cbnz r7,next_shape;movs r8,#{len(jpeg_shapes)};
         next_shape:ldrh r0,[r3];cmp r0,r1;bne next;
         ldrh r0,[r3,#2];cmp r0,r2;beq query;
         next:adds r3,#4;subs r8,#1;bne next_shape;b bad;
@@ -86,11 +89,13 @@ def install(plan, functions, codes, sizes, profiles):
             zero:{c('r12',zero|1)}bx r12;'''
         expected = '30b5bab1052940f28022' if name == 'standard' else '10b5dab1052940f28022'
         plan.edit(site, jump(site, functions[key], 10),
-                  'Per-file custom NEF preview dimensions: '+name, bytes.fromhex(expected))
+                  'Per-file custom photo preview dimensions: '+name, bytes.fromhex(expected))
 
+    # For JPEG, both native branches pass the dimensions just returned above
+    # directly to the packer. Avoid a second file read for each grid preview.
     codes['raw_preview_pack'] = f'''push {{r0-r3,r5-r7,lr}};
         {callers(PACK_CALLERS)}b original;
-        allowed:cmp r2,#1;bne original;mov r0,r4;
+        allowed:cmp r2,#1;bne original;ldrb r0,[r4,#4];cbz r0,original;mov r0,r4;
         {n(functions['raw_preview_query'])}cmp r0,#0;beq original;
         uxth r1,r0;str r1,[sp,#12];lsrs r0,#16;str r0,[sp,#32];
         original:pop {{r0-r3,r5-r7,lr}};
@@ -98,8 +103,9 @@ def install(plan, functions, codes, sizes, profiles):
         {c('r12',0x103488BD)}bx r12;'''
     plan.edit(PACK_SITE, jump(PACK_SITE, functions['raw_preview_pack'], 10),
               'Per-file custom NEF decoded preview descriptor', bytes.fromhex('70b50df1100c9ce87000'))
-    return dict(version=1, query_service='0x103a1fa8',
-                file_types=[1, 2], file_shapes=[list(wh) for wh in shapes],
+    return dict(version=2, query_service='0x103a1fa8',
+                file_types=[0, 1, 2], file_shapes=[list(wh) for wh in shapes],
+                jpeg_shapes=[list(wh) for wh in jpeg_shapes],
                 dimension_callers=[hex(v) for _, values in DIMENSION_SITES.values() for v in values],
                 descriptor_callers=[hex(v) for v in PACK_CALLERS],
                 uses_current_shooting_profile=False, writes_photo=False,
