@@ -26,6 +26,12 @@ def exercise(stock, pkg, layout, raw):
         u.mem_write(e.address, card.relocate(e.replacement, e.relocs, delta))
     ui = layout['ui']
     full = bool(ui.get('options'))
+    # Only live view and the flash frame use burst_option and the display ABI.
+    # The optional sound row owns a separate switch and worker.
+    audio = layout.get('sound')
+    display_options = ui['options'][:2]
+    if full:
+        check(len(ui['options']) == 2 + int(bool(audio)), 'Unexpected burst option count')
     task_count = 5 if full else 4
     state, ctl = base + layout['state'], base + layout['control']
     fn = {k: base + layout['offsets']['C30'] + addr for k, addr in raw.items()}
@@ -256,12 +262,29 @@ def exercise(stock, pkg, layout, raw):
                 cx.block(0x1045A7F8, 0x1045A800)
                 check(u.reg_read(UC_ARM_REG_R4) == (rel or (3 if stage else 0)), 'Single-shot display')
         put(state + lab[27] + 4, 1)
-        for index, address in enumerate(ui['options']):
+        for index, address in enumerate(display_options):
             for option in (*range(index + 2), 0):
                 check(cx.call(address + delta, (option, RAM)) == 1, 'Rejected display option')
                 check(
                     word(state + lab[21 - index]) == option and word(ctl + 28 + index * 4) == option, 'Display option'
                 )
+        if audio:
+            # Exercise the actual picker and check its wake requests. The
+            # worker and RTOS services are exercised by test_burst_sound.
+            wake = audio['wake'] + delta
+            switch = audio['switch'] + delta
+            calls = []
+
+            def wake_sound(machine, pc, size, data):
+                calls.append(word(switch))
+                machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+            hook = u.hook_add(UC_HOOK_CODE, wake_sound, begin=wake, end=wake)
+            for enabled in (1, 0):
+                check(cx.call(ui['options'][2] + delta, (enabled, RAM)) == 1, 'Rejected burst sound option')
+                check(word(switch) == enabled and not word(ctl + 28) and not word(ctl + 32), 'Burst sound switch')
+            u.hook_del(hook)
+            check(calls == [1, 0], 'Burst sound wake requests')
     check(dirs == ['A:\\Z30\\B000', 'A:\\Z30\\B001'] and len(paths) == 2, 'Directory collision')
     check(cx.call(picker, (2, RAM)) and current() == 2, 'Extensions C30 selection')
     check_options(2)
@@ -269,7 +292,7 @@ def exercise(stock, pkg, layout, raw):
     ticket = state + word(fn['lab_layout'] + 40)
     put(ticket, 2)
     if full:
-        for index, address in enumerate(ui['options']):
+        for index, address in enumerate(display_options):
             cx.call(address + delta, (1, RAM))
             check(not word(state + lab[21 - index]) and not word(ctl + 28 + index * 4), 'Changed option during capture')
     for a in actions:

@@ -21,6 +21,9 @@ from z30_extensions.platform.z30_120 import BASE, SCATTER, CAPACITY
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'Z_30_0120.bin'
 POOL = 0xD0000000
+# Full builds need the temporary body, relocated tail and load-time
+# allocations together. Leave room for alignment and allocator gaps.
+FULL_POOL_SIZE = 2 * cl.MAX_BODY + 0x20000
 STACK = 0xE0010000
 SUCCESS = cl.SUCCESS
 
@@ -251,9 +254,7 @@ class CardLoaderTests(unittest.TestCase):
 
     def camera(self, blob=None, **kw):
         files = {} if blob is None else {'A:\\Z30\\WL.PATCH': blob}
-        # Full builds need the temporary body, relocated tail and load-time
-        # allocations together. Leave room for alignment and allocator gaps.
-        return Camera(self.image, self.functions, files, pool_size=2 * cl.MAX_BODY + 0x20000, **kw)
+        return Camera(self.image, self.functions, files, pool_size=FULL_POOL_SIZE, **kw)
 
     def run_ticks(self, camera, ticks):
         for _ in range(ticks):

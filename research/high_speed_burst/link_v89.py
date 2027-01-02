@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'tests')]
 from z30_extensions import card
 from z30_extensions.features.card import loader
-from test_card_loader import Camera
+from test_card_loader import Camera, FULL_POOL_SIZE
 
 RESIDENT = 0x6926A9DF
 CORE, READY, ACTIVE = 0x4808, 0xF7C0, 0xF7C4
@@ -156,7 +156,7 @@ def relink(blob, name, code, symbols):
 def load_in_unicorn(resident, pkg):
     check(resident.identity == pkg.resident_id == RESIDENT, 'Wrong resident')
     functions = {k: int(v, 16) for k, v in resident.report['features']['card_loader']['functions'].items()}
-    cam = Camera(resident.image, functions, {loader.PATH[:-1].decode(): card.pack(pkg)})
+    cam = Camera(resident.image, functions, {loader.PATH[:-1].decode(): card.pack(pkg)}, pool_size=FULL_POOL_SIZE)
     for _ in range(loader.START):
         check(cam.tick(), 'Resident loader tick failed')
     state = cam.cell()
