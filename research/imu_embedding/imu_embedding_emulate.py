@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
+# Copyright (c) 2026 everburstSun
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn check of the imu-embedding built-in payload on a real built EG image.
@@ -452,6 +453,9 @@ class Rig:
         u.mem_write(FRAME_META, b'\x01'); u.mem_write(FRAME_CTX + 0x144, struct.pack('<I', FRAME_META))
         s.lens = (0, 8000)     # lens kind, us between its statuses
         s.lens_active = True   # 0xDF bit 0 set and tx/ty valid
+        s.lens_dup = 1         # repeat each (x,y,tx,ty) for this many status packets
+        s.lens_static = False  # constant active VR position (exercises heartbeat)
+        s.rec_step = 1         # REC_COUNT increment per display VSYNC (real Z30: 1 at 24-30p, 2 at 60p, 4 at 120p)
         s.imu = CamImu(); s.t = [5_000_000]; s.st = dict(opened=0, xfers=0, allocs=[], cleans=0)
         s.other_fs = 0
         s.card = {k: bytearray(v) for k, v in (card or {}).items()}
@@ -530,7 +534,9 @@ class Rig:
                 s.thunk.append(r(0))
                 meta = s.cell(r(0) + 0x144)
                 if s.count_this:                        # a frame of the clip: counted, the first one copied
-                    n = s.cell(REC_COUNT) + 1; s.wr(REC_COUNT, n)
+                    prev = s.cell(REC_COUNT)
+                    n = prev + (1 if prev == 0 else s.rec_step)
+                    s.wr(REC_COUNT, n)
                     if n == 1: uc.mem_write(FF_COPY, bytes(uc.mem_read(meta, 0x2D48)))
                 ret(uc, 0x5A5A)
             # ---- WL-GYROZ.CFG: the stock settings-file wrappers ----
@@ -761,6 +767,19 @@ class Rig:
         assert u.reg_read(UC_ARM_REG_R4) == FRAME_CTX
         s.frames_seen += 1
 
+    def lens_pkt(s, k):
+        if s.lens_static:
+            p = bytearray(lens_vr.STATUS_LENGTH)
+            p[0xDF] = 0x31 if s.lens_active else 0x70
+            p[0xF2] = 0x11
+            p[0xF3] = 0x21
+            if s.lens_active:
+                struct.pack_into('<6h', p, 0xF5, 50, -30, 10, -10, 0, 0)
+            else:
+                struct.pack_into('<6h', p, 0xF5, 0, 0, 10, -10, -32768, -32768)
+            return bytes(p)
+        return lens_packet(k // s.lens_dup, active=s.lens_active)
+
     def lens_sync(s):
         """the lens's statuses up to now: the newest in the buffer the count picks"""
         kind, period = s.lens
@@ -768,7 +787,7 @@ class Rig:
         n = s.t[0] // period if period else 0
         if not n: return
         for k in (n - 1, n):
-            s.u.mem_write(lens_vr.STATUS_BUFFERS[k & 1], lens_packet(k, active=s.lens_active))
+            s.u.mem_write(lens_vr.STATUS_BUFFERS[k & 1], s.lens_pkt(k))
         s.wr(lens_vr.STATUS_COUNTER, n)
 
     def advance(s):
@@ -899,24 +918,48 @@ def check_clip(rig, c, imu_hz=200, synthetic_from=None):
             assert t > last, 'samples in time order'
             last = t
             rows.append(((t - centre0) / 1000, *g, *a))
-    check_lens(rig, tr, t1, R, T)
+    v_info = glog(rig, c['name'])[0].get('lens_vr') if glog_path(rig, c['name']) in rig.card else None
+    check_lens(rig, tr, t1, R, T, v_info=v_info, disp_us=c.get('disp', T * c['r']))
     return tr, rows, dict(C=C, R=R, slot=slot, period=T)
 
 
-def check_lens(rig, tr, t1, R, T):
-    """Every FrameMetadata.ois row is an active lens status the lens had sent by then, each once,
-    in order, with (-1000*x, +1000*y) nm, and omitted when VR is off or unsupported."""
+def check_lens(rig, tr, t1, R, T, v_info=None, disp_us=0.0):
+    """Every FrameMetadata.ois row is an active lens status the lens had sent by then
+    (timestamped at ts = now when unlocked, or snapped onto the hardware display-frame
+    grid E.t1 + idx * disp_us + phi_us when VSYNC-locked), deduplicated on (x, y, tx, ty)
+    with a >=66 ms heartbeat when stationary, with (-1000*x, +1000*y) nm, and omitted
+    when VR is off or unsupported."""
     kind, period = rig.lens
-    last, used = -1e18, set()
+    locked = v_info is not None and v_info.get('locked') == '1'
+    if locked:
+        assert disp_us >= 20000.0 and disp_us <= 50000.0, disp_us
+        phi_us = int(v_info['phi_us'])
+        assert 0 <= phi_us < int(disp_us) + 1, (phi_us, disp_us)
+    win = int(disp_us * 0.55) + 2000 if locked else 2000
+    last, last_n, prev_v, used = -1e18, -1, None, set()
     for k, rows in enumerate(tr.ois):
         hi = tr.frames[k][1] + R / 2 + T / 2
         for t, sx, sy in rows:
-            assert last < t < hi + 2 and (k or t >= hi - T - 2), (k, t, last, hi)
-            last = t
+            assert last < t < hi + 2 and (k or t >= hi - T - win - 2), (k, t, last, hi, locked)
             assert period and rig.lens_active and kind not in lens_vr.KINDS_WITHOUT, 'no active OIS expected'
-            n = int(t + t1 + 2) // period
-            assert (sx, sy) == expected_ois(lens_packet(n, active=True)), (k, n, sx, sy)
-            assert n not in used, (k, n)
+            if locked and last > -1e17:
+                dt = t - last
+                grid_err = abs(dt - round(dt / disp_us) * disp_us)
+                assert grid_err <= 2.0, ('OIS snapped dt off VSYNC grid', k, dt, disp_us, grid_err)
+            n_lo = max(1, int(t + t1 - win) // period)
+            n_hi = int(t + t1 + win) // period
+            cands = []
+            for n in range(n_lo, n_hi + 1):
+                p = rig.lens_pkt(n)
+                if expected_ois(p) == (sx, sy) and n >= last_n:
+                    v = struct.unpack_from('<2h', p, 0xF5) + struct.unpack_from('<2h', p, 0xFD)
+                    cands.append((n, v))
+            assert cands, (k, t, n_lo, n_hi, sx, sy, locked)
+            min_hb = disp_us - 2.0 if locked else 65000.0
+            fresh = [(n, v) for n, v in cands if prev_v is None or v != prev_v or t - last >= min_hb]
+            assert fresh, ('duplicate OIS emitted too soon', k, t - last, cands[0][1])
+            n, v = fresh[0]
+            last, last_n, prev_v = t, n, v
             used.add(n)
     return used
 
@@ -980,7 +1023,7 @@ def check_embedded(rig, c, tr, h):
     assert not rig.dirty_reads, ('card reads into dirty cache lines', rig.dirty_reads[:3])
     e = h['embed']
     rows = sum(len(fr['imu']) for fr in tr.frames)
-    assert e['_'] == 'ok' and int(e['video_frames']) == tr.nf and int(e['per_counted']) == c['r'], e
+    assert e['_'] == 'ok' and int(e['video_frames']) == tr.nf and int(e['per_counted']) == max(1, c['r'] // rig.rec_step), e
     assert int(e['slot_bytes']) == tr.slot and int(e['trak_bytes']) == tr.trak_len and int(e['clip_kb']) == len(c['orig']) >> 10
     assert int(e['imu_rows']) == rows and e['cut'] == '0', (e, rows)
     v = h['lens_vr']
@@ -1554,32 +1597,68 @@ def stalls_and_failures(img):
 
 
 def lens_state(img):
-    """12. standard FrameMetadata.ois rows at several status/frame rates, VR off, and torn read retry"""
-    def clip(name, lens, rig=None, active=True, **mode):
+    """12. standard FrameMetadata.ois rows at several status/frame rates, dedup/heartbeat, VR off, and torn read retry"""
+    def clip(name, lens, rig=None, active=True, dup=1, static=False, rec_step=1, **mode):
         rig = rig or Rig(img); rig.writer_init(width=mode.get('width', 1920))
-        rig.lens = lens; rig.lens_active = active
+        rig.lens = lens; rig.lens_active = active; rig.lens_dup = dup; rig.lens_static = static
+        rig.rec_step = rec_step
         c = rig.start(name, **mode); rig.run(1500); rig.stop(c); rig.settle(c)
         tr, rows, m = check_clip(rig, c)
         h, _ = glog(rig); check_embedded(rig, c, tr, h)
-        return rig, tr, h['lens_vr'], m
+        return rig, tr, h['lens_vr'], m, c
     out = []
-    for name, lens, mode in (('DSC_0050', (1, 12000), dict(fps=24000 / 1001, width=3840)),
-                             ('DSC_0051', (0, 33000), dict(fps=30000 / 1001)),
-                             ('DSC_0052', (1, 1000), dict(fps=60000 / 1001)),
-                             ('DSC_0053', (1, 8000), dict(fps=120000 / 1001))):
-        rig, tr, v, m = clip(name, lens, **mode)
+    for name, lens, expect_locked, mode in (
+            ('DSC_0050', (1, 12000), '0', dict(fps=24000 / 1001, width=3840)),
+            ('DSC_0051', (0, 33000), None, dict(fps=30000 / 1001)),
+            ('DSC_0052', (1, 1000), '0', dict(fps=60000 / 1001)),
+            ('DSC_0053', (1, 8000), '0', dict(fps=120000 / 1001))):
+        rig, tr, v, m, _ = clip(name, lens, **mode)
         per = sum(map(len, tr.ois)) / tr.nf
         want = min(m['period'] / 10000, m['period'] / lens[1])       # one a tick at most
         assert abs(per - want) < 0.15 * want + 0.05, (name, per, want)
         assert v['lens_kind'] == str(lens[0]) and v['torn'] == '0', v
+        if expect_locked is not None:
+            assert v['locked'] == expect_locked, (name, v)
         out.append('%.0fp, a status per %g ms: %.2f a frame' % (mode['fps'], lens[1] / 1000, per))
     for i, lens in enumerate(((2, 8000), (3, 8000), (0, 0))):           # two F kinds, no lens
-        rig, tr, v, _ = clip('DSC_005%d' % (4 + i), lens)
-        assert v['read'] == v['written'] == '0' and not any(tr.ois), v
+        rig, tr, v, _, _ = clip('DSC_005%d' % (4 + i), lens)
+        assert v['read'] == v['written'] == '0' and not any(tr.ois) and v['locked'] == '0', v
     # VR off (0xDF=0x70, tx/ty=0x8000): state tracked, zero OIS samples emitted
-    rig, tr, v, _ = clip('DSC_0057', (1, 8000), active=False)
-    assert v['read'] == v['written'] == '0' and not any(tr.ois), v
+    rig, tr, v, _, _ = clip('DSC_0057', (1, 8000), active=False)
+    assert v['read'] == v['written'] == '0' and not any(tr.ois) and v['locked'] == '0', v
     assert int(v['last_state'], 16) & 0xFF == 0x70, v
+    # 60 Hz status packets with 30 Hz VR refresh (every 2 packets share x,y,tx,ty)
+    rig, tr, v, m, _ = clip('DSC_0059', (1, 16000), dup=2)
+    dup_rows = [(t, sx, sy) for fr in tr.ois for t, sx, sy in fr]
+    dup_dur_s = (dup_rows[-1][0] - dup_rows[0][0]) / 1e6
+    dup_hz = (len(dup_rows) - 1) / dup_dur_s
+    assert 24.0 <= dup_hz <= 38.0, (len(dup_rows), dup_dur_s, dup_hz)
+    # stationary active VR lens: emits heartbeat anchors (>=66 ms apart), not 60 Hz duplicates
+    rig, tr, v, m, _ = clip('DSC_0060', (1, 16000), static=True)
+    st_rows = [(t, sx, sy) for fr in tr.ois for t, sx, sy in fr]
+    assert 12 <= len(st_rows) <= 28 and v['locked'] == '0', (len(st_rows), v)
+    assert all(b[0] - a[0] >= 65000 for a, b in zip(st_rows, st_rows[1:])), st_rows[:5]
+    # VSYNC-locked 29.97 Hz lens refresh inside 60 Hz packets (real Z30 REC_COUNT step: 1 at 30p, 2 at 60p)
+    locked_out = []
+    for name, rec_step, mode in (('DSC_0061', 1, dict(fps=30000 / 1001, width=3840)),
+                                 ('DSC_0062', 2, dict(fps=60000 / 1001, width=1920))):
+        rig, tr, v, m, c = clip(name, (1, 16683), dup=2, rec_step=rec_step, **mode)
+        h_l = glog(rig, name)[0]
+        counted_us = float(h_l['frames']['counted_us'])
+        disp_us = float(c['disp'])
+        if rec_step == 2:
+            assert 15000.0 <= counted_us <= 18000.0, (name, counted_us)
+        assert v['locked'] == '1' and 0 <= int(v['phi_us']) < int(disp_us) + 1, (name, v, disp_us)
+        lk_rows = [t for fr in tr.ois for t, _, _ in fr]
+        dts = [b - a for a, b in zip(lk_rows, lk_rows[1:])]
+        max_err = max(abs(dt - round(dt / disp_us) * disp_us) for dt in dts)
+        assert max_err <= 2.0, (name, max_err, disp_us, dts[:10])
+        locked_out.append('%s locked phi=%sus err=%.2fus' % (name, v['phi_us'], max_err))
+    # 1080p 119.88p with real REC_COUNT step=4 and unlocked/drifting lens cadence -> safely stays unlocked
+    rig, tr, v, m, c = clip('DSC_0063', (1, 17200), dup=2, rec_step=4, fps=120000 / 1001, width=1920)
+    h_l = glog(rig, 'DSC_0063')[0]
+    assert 7500.0 <= float(h_l['frames']['counted_us']) <= 9500.0 and v['locked'] == '0', (h_l['frames'], v)
+    locked_out.append('DSC_0063 120p unlocked')
     # the lens refills the buffer we are reading (two statuses later), once
     rig = Rig(img); hit = []
     def refill(uc, access, address, size, value, data):
@@ -1597,7 +1676,8 @@ def lens_state(img):
     rows = [(sx, sy) for fr in tr.ois for _, sx, sy in fr]
     assert rows and all(pair in valid for pair in rows), 'an OIS row mixed from two statuses'
     assert hit and v['torn'] == '1', v
-    print('12. lens OIS rows: ' + '; '.join(out) + '; none when VR off / other kinds / no lens; a status refilled while read is read again')
+    print('12. lens OIS rows: ' + '; '.join(out) + '; dedup 60->%.1f Hz; static heartbeat %d rows; ' % (dup_hz, len(st_rows))
+          + '; '.join(locked_out) + '; none when VR off / other kinds / no lens; a status refilled while read is read again')
     return rig.stack_used()
 
 

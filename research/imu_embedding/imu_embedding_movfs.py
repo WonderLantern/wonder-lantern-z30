@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
-# Copyright (c) 2026 Wonder Lantern Z30 contributors
+# Copyright (c) 2026 everburstSun
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Unicorn check of the stock movie-writer state that the gyro log follows (stage 3).
 

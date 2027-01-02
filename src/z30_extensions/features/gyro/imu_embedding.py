@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
+# Copyright (c) 2026 everburstSun
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
 """IMU metadata for Gyroflow (imu-embedding): a gyro / accelerometer track inside every movie clip.
