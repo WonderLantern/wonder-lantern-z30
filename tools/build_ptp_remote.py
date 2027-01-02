@@ -3,9 +3,8 @@
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Build a standalone hot-loadable TEST.PAT for USB/Wi-Fi menu remote control (0x9FFC).
 
-The resulting TEST.PAT makes 0 ROM edits: it only chains onto the resident
-loader's DEBUG_STATE_CELL + 0x60 callback when hot-loaded via 0x9FF9 LoadPatch,
-and disappears cleanly on camera reboot.
+LoadPatch (0x9FF9) installs the remote callback and one temporary RAM hook
+for local menu controls during USB debugging. Both disappear on reboot.
 
 Usage (with a resident directory containing EG209020.BIN + EG209020.json):
   python tools/build_ptp_remote.py --source Z_30_0120.bin --resident-dir output/card --output output/remote

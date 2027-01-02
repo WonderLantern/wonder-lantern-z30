@@ -261,12 +261,70 @@ class TestPtpRemoteUnicorn(unittest.TestCase):
         self._call(mu, cb_addr, 0, cmd_addr)
         return env['resp_code'], env['sent_data']
 
-    def test_patch_has_zero_rom_edits_and_valid_pack(self):
-        self.assertEqual(len(self.patch.edits), 0)
+    def _check_menu_rules(self, patch, file_open=None):
+        self.patch = patch
+        mu, _, base = self._make_emu()
+        for init in patch.init:
+            self.assertEqual(self._call(mu, base + init), 1)
+        (edit,) = patch.edits
+        mu.mem_write(edit.address, card.relocate(edit.replacement, edit.relocs, base - patch.link_base))
+        word = lambda a: int.from_bytes(mu.mem_read(a, 4), 'little')
+        state = word(px.DEBUG_STATE_CELL)
+        self.assertNotEqual(state, 0)
+        mu.mem_write(0xC18CA838, struct.pack('<I', 1))
+        # Keep the real dispatcher and the compound sequence condition. Simulate
+        # all leaf conditions separately, including rejections after USB.
+        leaves = {word(0x109F63AC + i * 4) - 1: i for i in range(0x91) if i != 0x31}
+        nested = [0x104BB8B8, 0x104BC884, 0x104BB2F4, 0x104BB308, 0x104BB27A, 0x104BB470, 0x104BC8AE]
+        for addr in nested:
+            leaves.setdefault(addr, addr)
+        blocked = {6, 15, nested[1]}
+
+        def leaf(uc, address, size, data):
+            uc.reg_write(UC_ARM_REG_R0, int(leaves[address] in blocked))
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+        for addr in leaves:
+            mu.hook_add(UC_HOOK_CODE, leaf, begin=addr, end=addr)
+
+        def check(rule, reason):
+            result = self._call(mu, 0x104BACBC, rule)
+            self.assertEqual(mu.reg_read(UC_ARM_REG_PC), 0xC803F000)
+            self.assertEqual((result, mu.mem_read(0xC181B2FC, 1)[0]), (int(reason != 0x91), reason), hex(rule))
+
+        targets = {2, 3, 8, 10, 0x65, 4, 0x1F, 0x2D, 0x4F, 0x97, 0x32, 0x38, 0x3B}
+        for rule in range(0xCF):
+            entry = 0x109F67E4 + 8 * rule
+            tests = mu.mem_read(word(entry), word(entry + 4) & 0xFFFF)
+            reason = next((i for i in tests if i in (6, 15, 0x31)), 0x91)
+            check(rule, 0x91 if rule in targets else reason)
+        for addr in nested[:1] + nested[2:]:
+            blocked.add(leaves[addr])
+            check(0x32, 0x31)
+            blocked.remove(leaves[addr])
+        blocked.add(0x10)
+        check(0x97, 0x10)
+        blocked.remove(0x10)
+        guards = [state + px.S_STATE]
+        if file_open is not None:
+            guards.append(base + file_open - patch.link_base)
+        for guard in guards:
+            mu.mem_write(guard, struct.pack('<I', 1))
+            check(0x97, 15)
+            check(0x65, 6)
+            check(0x38, 0x31)
+            mu.mem_write(guard, bytes(4))
+
+    def test_remote_menu_rules(self):
+        self._check_menu_rules(self.patch)
+
+    def test_patch_has_only_menu_hook_and_valid_pack(self):
+        self.assertEqual([edit.address for edit in self.patch.edits], [0x104BACE0])
         self.assertEqual(len(self.patch.init), 2)
         parsed = card.parse(self.blob)
         self.assertEqual(parsed.resident_id, 0x6926A9DF)
-        self.assertEqual(len(parsed.edits), 0)
+        self.assertEqual([edit.address for edit in parsed.edits], [0x104BACE0])
+        self.assertEqual(parsed.edits[0].expected, bytes.fromhex('58f83610 0d5d 912d'))
 
     def test_playback_lcd_frame(self):
         mu, env, base = self._make_emu()

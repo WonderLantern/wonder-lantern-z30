@@ -492,7 +492,7 @@ def add(plan):
 
 
 def minimal_resident(resident_id: int, eg_bytes: bytes):
-    """Construct a minimal Resident descriptor for building a 0-edit TEST.PAT.
+    """Construct a minimal Resident descriptor for building a remote TEST.PAT.
 
     Only intended for standalone TEST.PAT builds targeting Resident Loader 2.5+
     when the original EG209020.json build report is unavailable.
@@ -517,12 +517,13 @@ def minimal_resident(resident_id: int, eg_bytes: bytes):
 
 
 def build_patch(source, resident):
-    """Build a standalone hot-loadable TEST.PAT (0 ROM edits) for `resident`."""
-    from . import ptp_ui_frame
+    """Build the remote and its volatile menu hook in one TEST.PAT."""
+    from . import ptp_menu, ptp_ui_frame
 
     def combined(plan):
         remote = add(plan)
         ptp_ui_frame.add(plan, remote['functions'])
+        ptp_menu.add(plan)
 
     return card.link_standalone(source, resident, combined, 'ptp_remote', init_count=2)[0]
 

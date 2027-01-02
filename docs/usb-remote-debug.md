@@ -1,5 +1,17 @@
 # USB 菜单遥控与直连调试
 
+## USB 调试期间使用机身菜单
+
+Z30 C1.20 的新版 `Z30/TEST.PAT` 随调试台「连接相机」或 `RemoteSession.enable_remote()` 一次加载。已经加载过旧包时，先重启机身。仅插线或后台预热不会加载。断开客户端后，菜单改动保留到机身重启。无需替换 `WL.PATCH`。
+
+| 类别 | 只跳过 USB 条件的入口 |
+| --- | --- |
+| 播放、润饰 | 播放文件夹、照片查看、幻灯播放、评级、润饰共用条件（包括 RAW 处理、裁切） |
+| 拍摄 | 存储文件夹、照片和视频各自的管理优化校准、多重曝光、间隔拍摄、延时视频、焦距变化拍摄 |
+| 设定 | 显示屏色彩平衡 |
+
+菜单仍检查镜头、拍摄模式、存储卡等条件。保持删除、格式化、固件更新和网络切换的原厂检查。上述范围仅指菜单入口，不能保证拍摄开始后 USB 会话仍能保持。不要让电脑文件传输和机身存储操作同时进行。进入选片界面后，取景 JPEG 可能保持在最后一帧，可用回放合成截图查看照片与控件。
+
 ## Agent 快速上手
 
 从仓库根目录运行，先检查第 3 节的机身和开发卡要求。一次只用一个控制端。网页已连接时先点「断开连接」，再启动 CLI。不要在其他人拍摄或写卡期间接管相机。
@@ -37,7 +49,7 @@ python tools/z30_remote_gui.py --script "enable,menu,wait:400,shot:artifacts/run
 除人工交互调试外，本工具也适合用于 **AI 辅助自动开发与实机验证**：相机经 USB 接入电脑后，自动化脚本或 AI 开发助手可直接通过命令行（`--script` / `--screenshot` / `--key` / `--log`）操作相机菜单、抓取实时 UI 截图并核对运行日志，补齐从“改代码 → 离线测试”到“直连真机自动验证新功能”的闭环。
 
 主要组成：
-- `src/z30_extensions/features/research/ptp_remote.py`：相机端遥控模块（`0x9FFC RemoteInput`、`0x9FFE SetRemoteMode`、`0x9FFF RemoteTouch`、`0x9FF0 SoftReboot`，0 条 ROM 改动）。
+- `src/z30_extensions/features/research/ptp_remote.py`：相机端遥控模块（`0x9FFC RemoteInput`、`0x9FFE SetRemoteMode`、`0x9FFF RemoteTouch`、`0x9FF0 SoftReboot`）。
 - `src/z30_extensions/features/research/ptp_ui_frame.py`：通过原厂 memcpy 获取 UI、回放或 LCD 图形区域（`0x9FFD`），与遥控共同构建。
 - `tools/ptp_remote_client.py`：线程安全的 PTP 会话客户端、PNG 编码器与两阶段预校验批处理执行器。
 - `tools/z30_remote_gui.py` + `tools/z30_remote_gui.html`：仅监听本机的 Web 调试台与命令行入口。
@@ -166,7 +178,7 @@ python tools/z30_remote_gui.py --script "layer:ui:artifacts/run01/ui.png,layer:g
 python tools/z30_remote_gui.py --prepared-test-pat
 ```
 
-- `ptp_remote.py` 与 `ptp_ui_frame.py` 构建为独立的 `TEST.PAT`，包含 **0 条 ROM 改动**，加载时仅链式挂接到 `DEBUG_STATE_CELL (0xC1832D40) + 0x60`，与 Core API（`0x9FFA`）和 `ReadNamed`（`0x9FFB`）互不冲突。
+- `TEST.PAT` 将遥控与画面操作链式挂接到 `DEBUG_STATE_CELL (0xC1832D40) + 0x60`。另由 `ptp_menu.py` 在 RAM 中的菜单分派点 `0x104BACE0` 安装一处 8 字节跳转。若其他实验已经占用该点，请重启后再连接。
 - **相机重启后**，内存中的临时遥控模块会自动清空；SD 卡上的 `A:\Z30\TEST.PAT` 文件会保留直至被覆盖或手动删除，但开机时不会被加载器自动加载。
 
 ## 8. 安全限制
