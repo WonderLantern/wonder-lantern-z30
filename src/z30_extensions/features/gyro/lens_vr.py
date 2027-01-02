@@ -15,6 +15,7 @@ What is known is the layout, checked by running the stock getters (tests/test_le
 What the state numbers and the units mean is not in the Z30 firmware:
 docs/lens-vr-state.md says what has been measured on the camera.
 """
+
 import struct
 from typing import NamedTuple
 
@@ -32,23 +33,28 @@ KINDS_WITHOUT = (2, 3)
 META_SNAPSHOT = 0x257C
 META_STATUS = META_SNAPSHOT + 1
 
-INVALID = 0x8000                       # the lens has no value (camera: all six while it is idle)
-VR_FIRST, VR_LAST = 0xF1, 0x100        # the VR part
+INVALID = 0x8000  # the lens has no value (camera: all six while it is idle)
+VR_FIRST, VR_LAST = 0xF1, 0x100  # the VR part
 VR_BYTES = VR_LAST - VR_FIRST + 1
 # Status byte 0xDF: 8 single-bit properties (0x3047..0x304E). Camera-verified:
 # 0x31 when VR is active (bit 0 = 0x304C), 0x70 when VR is off/parked (bit 6 = 0x304A).
 VR_FLAGS_OFFSET = 0xDF
-VR_ACTIVE_BIT = 0x01                   # property 0x304C
-VR_LOCKED_BIT = 0x40                   # property 0x304A
+VR_ACTIVE_BIT = 0x01  # property 0x304C
+VR_LOCKED_BIT = 0x40  # property 0x304A
 
 # name: (property ID, packet offset, kind)
 FIELDS = {
     'mode': (0x3007, 0xF1, 'u8'),
-    'inf_a': (0x3037, 0xF2, 'high'), 'inf_b': (0x3038, 0xF2, 'low'),
-    'inf2_a': (0x3039, 0xF3, 'high'), 'inf2_b': (0x303A, 0xF3, 'low'),
-    'x': (0x306C, 0xF5, 's16'), 'y': (0x306D, 0xF7, 's16'),
-    'x2': (0x303E, 0xF9, 's16'), 'y2': (0x303F, 0xFB, 's16'),
-    'tx': (0x303C, 0xFD, 's16'), 'ty': (0x303D, 0xFF, 's16'),
+    'inf_a': (0x3037, 0xF2, 'high'),
+    'inf_b': (0x3038, 0xF2, 'low'),
+    'inf2_a': (0x3039, 0xF3, 'high'),
+    'inf2_b': (0x303A, 0xF3, 'low'),
+    'x': (0x306C, 0xF5, 's16'),
+    'y': (0x306D, 0xF7, 's16'),
+    'x2': (0x303E, 0xF9, 's16'),
+    'y2': (0x303F, 0xFB, 's16'),
+    'tx': (0x303C, 0xFD, 's16'),
+    'ty': (0x303D, 0xFF, 's16'),
 }
 
 
@@ -58,7 +64,7 @@ class LensVr(NamedTuple):
     inf_b: int
     inf2_a: int
     inf2_b: int
-    x: int | None                      # None: INVALID
+    x: int | None  # None: INVALID
     y: int | None
     x2: int | None
     y2: int | None
@@ -84,4 +90,4 @@ def decode_status(packet):
     """A whole command 0x20 answer."""
     if len(packet) < STATUS_LENGTH:
         raise ValueError(f'A status packet has {STATUS_LENGTH:#x} bytes, not {len(packet):#x}')
-    return decode_vr(packet[VR_FIRST:VR_LAST + 1])
+    return decode_vr(packet[VR_FIRST : VR_LAST + 1])

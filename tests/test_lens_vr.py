@@ -2,6 +2,7 @@
 # Copyright (c) 2027 everburstSun
 # https://github.com/WonderLantern/wonder-lantern-z30
 """Lens VR state: our decoder against the stock firmware's own getters, and the USB probe."""
+
 import random
 import struct
 import sys
@@ -21,9 +22,9 @@ except ImportError:  # pragma: no cover
 
 def packet(rng):
     data = bytearray(rng.randbytes(lv.STATUS_LENGTH))
-    for at in (0xF2, 0xF3):                        # states the stock getters accept, and some they do not
+    for at in (0xF2, 0xF3):  # states the stock getters accept, and some they do not
         data[at] = rng.choice((0, 1, 2, 3, 4, 15)) << 4 | rng.choice((0, 1, 2, 3, 4, 15))
-    if rng.random() < .3:
+    if rng.random() < 0.3:
         struct.pack_into('<H', data, rng.choice(range(0xF5, 0x100, 2)), lv.INVALID)
     return bytes(data)
 
@@ -53,6 +54,7 @@ class DecodeTest(unittest.TestCase):
 @unittest.skipUnless(unicorn and FIRMWARE.exists(), 'needs Unicorn and Z_30_0120.bin')
 class StockGetterTest(unittest.TestCase):
     """Packets through the stock code: its live property read, its per-frame snapshot, our decoder."""
+
     LIVE, SNAPSHOT, FROM_SNAPSHOT = 0x1017F3AC, 0x10184630, 0x1018425A
     SNAP, IDS, OUT = 0x50010000, 0x50012000, 0x50013000
 
@@ -60,6 +62,7 @@ class StockGetterTest(unittest.TestCase):
     def setUpClass(cls):
         from native_runtime import Context
         from z30_extensions.container import extract_eg
+
         stock = extract_eg(FIRMWARE.read_bytes())
         cls.cx = Context(stock, stock)
         cls.cx.map(0xC28E0B80, 0x400)
@@ -104,7 +107,8 @@ class StockGetterTest(unittest.TestCase):
 
     def test_command_table_entry(self):
         op, tx, rx, _, first, second, _ = struct.unpack(
-            '<IHHIIII', self.cx.stock.read(0x115C4514 + 24 * lv.STATUS_INDEX, 24))
+            '<IHHIIII', self.cx.stock.read(0x115C4514 + 24 * lv.STATUS_INDEX, 24)
+        )
         self.assertEqual((op, tx, rx, (first, second)), (0x20, lv.STATUS_LENGTH, lv.STATUS_LENGTH, lv.STATUS_BUFFERS))
 
     def test_vr_flags_bits(self):
@@ -125,11 +129,13 @@ class StockGetterTest(unittest.TestCase):
 
 class FakeCamera:
     """ReadMem over a small RAM: a lens that sends a status every `every` readings"""
+
     def __init__(self, dev=True, every=3):
         import lens_vr_probe
+
         self.probe, self.dev, self.every, self.calls, self.now = lens_vr_probe, dev, every, [], 0.0
         self.count = 100
-        self.refills = 0                 # the next readings of the buffers find them refilled meanwhile
+        self.refills = 0  # the next readings of the buffers find them refilled meanwhile
 
     def packet(self, n):
         data = bytearray(lv.STATUS_LENGTH)
@@ -150,30 +156,37 @@ class FakeCamera:
         span = bytearray(self.probe.SPAN)
         for n in (self.count - 1, self.count):
             at = lv.STATUS_BUFFERS[n & 1] - self.probe.FIRST
-            span[at:at + lv.STATUS_LENGTH] = self.packet(n)
+            span[at : at + lv.STATUS_LENGTH] = self.packet(n)
         if self.refills:
             self.refills -= 1
             self.count += 2
         at = address - self.probe.FIRST
-        return 0x2001, bytes(span[at:at + size])
+        return 0x2001, bytes(span[at : at + size])
 
 
 class ProbeTest(unittest.TestCase):
     def test_reads_the_complete_buffer(self):
         for count in (100, 101):
-            cam = FakeCamera(every=10 ** 6); cam.count = count
+            cam = FakeCamera(every=10**6)
+            cam.count = count
             self.assertEqual(cam.probe.status(cam), (count, cam.packet(count)))
 
     def test_refilled_while_read(self):
-        cam = FakeCamera(every=10 ** 6); cam.refills = 1
+        cam = FakeCamera(every=10**6)
+        cam.refills = 1
         self.assertEqual(cam.probe.status(cam), (102, cam.packet(102)))
         cam.refills = 3
         self.assertIsNone(cam.probe.status(cam))
 
     def test_watch(self):
         cam, lines, kept = FakeCamera(), [], []
-        got = cam.probe.watch(cam, 0.3, out=lines.append, clock=lambda: cam.now,
-                              sink=lambda t, count, vr, packet: kept.append((count, vr)))
+        got = cam.probe.watch(
+            cam,
+            0.3,
+            out=lines.append,
+            clock=lambda: cam.now,
+            sink=lambda t, count, vr, packet: kept.append((count, vr)),
+        )
         self.assertEqual(got['seen'], len(kept))
         self.assertEqual([c for c, _ in kept], list(range(100, 100 + len(kept))))
         self.assertTrue(all(vr.x == c and vr.ty == -3 * c for c, vr in kept))
@@ -184,7 +197,7 @@ class ProbeTest(unittest.TestCase):
         cam.probe.report(got, lines.append)
 
     def test_counter_first_skips_unchanged_buffer(self):
-        cam = FakeCamera(every=10 ** 6)
+        cam = FakeCamera(every=10**6)
         got = cam.probe.watch(cam, 0.05, out=lambda _: None, clock=lambda: cam.now)
         self.assertEqual(got['seen'], 1)
         buf_reads = [a for _, a, _ in cam.calls if a != lv.STATUS_COUNTER]
@@ -204,8 +217,10 @@ class ProbeTest(unittest.TestCase):
 
 class TrackRowTest(unittest.TestCase):
     """Standard FrameMetadata.ois (field 19) and legacy field 101 rows in the research reader"""
+
     def test_row(self):
         import runpy
+
         track = runpy.run_path(str(ROOT / 'research' / 'imu_embedding' / 'imu_embedding_track.py'))
         row = struct.pack('<i4B4h', -1500, 0x31, 0x21, 0x30, 250, -0x8000, 7, -8, 9)
         self.assertEqual(track['vr_row'](row), (-1500, 250, 0x31, 0x21, 0x30, None, 7, -8, 9))
@@ -218,7 +233,14 @@ class TrackRowTest(unittest.TestCase):
         self.assertEqual(got['vr'], [row])
         self.assertEqual(len(got['frame']['imu']), 3)
         # Verify exact LensOISData wire encoding inside FrameMetadata: tag 0x9A 0x01, len 19, f64 + 2*f32
-        expected_ois = b'\x9a\x01\x13\x09' + struct.pack('<d', ois[0][0]) + b'\x15' + struct.pack('<f', ois[0][1]) + b'\x1d' + struct.pack('<f', ois[0][2])
+        expected_ois = (
+            b'\x9a\x01\x13\x09'
+            + struct.pack('<d', ois[0][0])
+            + b'\x15'
+            + struct.pack('<f', ois[0][1])
+            + b'\x1d'
+            + struct.pack('<f', ois[0][2])
+        )
         self.assertIn(expected_ois, slot)
         empty = track['sample'](track['encode_slot'](640, 4, 10.0, 20.0, 12.0, imu, None))
         self.assertEqual(empty['frame']['ois'], [])
