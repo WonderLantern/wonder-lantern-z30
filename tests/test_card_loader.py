@@ -472,7 +472,7 @@ class CardLoaderTests(unittest.TestCase):
         from z30_extensions.features.menu import tab as menu_tab
         from z30_extensions.features.menu.layout import SETUP_META_SOURCE
         patch, report = card.build_card(self.stock, 'full', self.resident, menu_tab=True)
-        cam, _ = self.loaded(card.pack(patch))
+        cam, base = self.loaded(card.pack(patch))
         rows = lambda address: struct.unpack('<I', cam.read_mem(address, 4))[0] & 0xFFFF
         self.assertEqual(rows(menu_tab.TAB_META + 20), 8)
         menu = report['features']['menu_framework']
@@ -485,7 +485,9 @@ class CardLoaderTests(unittest.TestCase):
         burst = report['features']['high_speed_burst']
         self.assertEqual(report['card']['burst_sound']['cue'], 'Click')
         self.assertEqual(burst['sound']['capacity'], 960000)
-        self.assertFalse(burst['sound']['default_enabled'])
+        self.assertTrue(burst['sound']['default_enabled'])
+        switch = base + burst['sound']['switch'] - card.CHECK_BASES[-1]
+        self.assertEqual(cam.read_mem(switch, 4), struct.pack('<I', 1))
         self.assertEqual(burst['ui']['limits'], {'C20': 100, 'C30': 54})
         self.assertEqual(len(burst['routes']), 4)
         self.assertEqual(len(set(burst['peers'])), 2)
