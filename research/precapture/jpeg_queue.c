@@ -330,6 +330,13 @@ u32 pc_enable(struct queue *q,u32 on) {
         pc_edge(q,q->epoch,NOW,0);
     return OK;
 }
+// Automatic mode 2 is the trap's temporary silent queue. A physical full
+// press cancels it. Only its owner may submit a positive edge. pc_edge's
+// first-decision rule also protects an already committed triplet.
+#define TRAP_QUEUE 2u
+static void physical_edge(struct queue *q,u32 epoch,u32 tick) {
+    pc_edge(q,epoch,tick,LOAD(q->automatic)!=TRAP_QUEUE);
+}
 // Key task: sample the original SW0 change before any UI remapping. Never
 // allocate, block, or submit a capture here. Remember brief presses that
 // would otherwise be lost while the owner waits inside the SDK.
@@ -339,7 +346,7 @@ void pc_keys(struct queue *q,u32 current,u32 previous) {
     trace(q,T_KEYS,current,previous,0,0,0);
     __atomic_fetch_add(&q->key_serial,1,__ATOMIC_RELEASE);
     if (!LOAD(q->watching) || LOAD(q->phase)!=LIVE || !q->managed) return;
-    if (current&0x40000000u) pc_edge(q,q->epoch,press_tick(q,NOW),1);
+    if (current&0x40000000u) physical_edge(q,q->epoch,press_tick(q,NOW));
     else {
         if (!(current&0x80000000u)) pc_edge(q,q->epoch,NOW,0);
         if (previous&0x40000000u) STORE(q->released,1);
@@ -359,7 +366,7 @@ u32 pc_sw2(struct queue *q) {
     if (!q->automatic || phase==FAULT) return 0;
     u32 watching=LOAD(q->watching), calling=LOAD(q->calling), shot=LOAD(q->shot);
     if (watching && !calling && phase==LIVE) {
-        pc_edge(q,q->epoch,sw2_tick(q,NOW),1);
+        physical_edge(q,q->epoch,sw2_tick(q,NOW));
         trace(q,T_MODE,8,1,WORD(SW2_STATE),shot,phase);
         return 1;
     }
@@ -756,7 +763,7 @@ u32 pc_poll(struct queue *q,u32 epoch) {
     if (!LOAD(q->watching) || epoch!=q->epoch || LOAD(q->phase)!=LIVE) return INVALID;
     u32 now=NOW, sw=WORD(FW(0x101e389c,u32,void)()+4);
     if (!LOAD(q->edge)) {
-        if (sw&0x40000000u) pc_edge(q,epoch,press_tick(q,now),1);
+        if (sw&0x40000000u) physical_edge(q,epoch,press_tick(q,now));
         else if (!(sw&0x80000000u) || LOAD(q->terminal)) pc_edge(q,epoch,now,0);
     }
     if (LOAD(q->terminal)) {
@@ -1335,7 +1342,7 @@ static u32 select_mode(struct queue *q,u32 mode,volatile u32 *media,u32 callback
         pc_trace(q,0);
         return pc_enable(q,0);
     }
-    if (mode>3 || LOAD(q->phase)==FAULT) return INVALID;
+    if (mode>4 || LOAD(q->phase)==FAULT) return INVALID;
     if (LOAD(q->phase)==LIVE || LOAD(q->phase)==SEALED || LOAD(q->running) ||
         native_busy() || WORD(FILE_SLOT) || WORD(FILE_SLOT+4)) return BUSY;
     pc_enable(q,0);
@@ -1356,7 +1363,9 @@ static u32 select_mode(struct queue *q,u32 mode,volatile u32 *media,u32 callback
     }
     if (!q->automatic || q->media_source!=media || q->done_callback!=callback ||
         LOAD(q->installed)!=2) return INVALID;
-    q->limit=mode==3 ? 3:5;
+    // Mode 4 is private to the trap. Every normal selection restores mode 1.
+    STORE(q->automatic,mode==4 ? TRAP_QUEUE:1u);
+    q->limit=mode>=3 ? 3:5;
     return pc_enable(q,1);
 }
 u32 pc_select(struct queue *q,u32 mode,volatile u32 *media,u32 callback) {

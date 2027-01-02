@@ -1071,6 +1071,41 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(self.writes[2:], [(0x57b, 0), (0x20a, 0)])
         self.assertEqual(self.settings, self.USER | {0x209: 1, 0x20a: 0})
 
+    def test_trap_reads_native_exposure_ticks(self):
+        # The compiled C queue writes its own ledger. Never seed it at trap.TICKS here.
+        from z30_extensions.features.photo import mf_trap as trap
+        self.automatic(3, k57b=1, k209=0, k20a=1)
+        self.assertEqual(self.call('select', 4, MEDIA_CELL, self.plan.features['jpeg_callback']), OK)
+        self.assertEqual(self.cycle(80, 0), BUSY)
+        self.start_burst()
+        self.expose(300, 431, 527)
+        self.assertEqual(self.get(Q + trap.SINGLE), 1)
+        self.assertEqual(self.get(Q + trap.MECHANICAL), 0)
+        self.assertEqual(self.get(Q + trap.LIMIT), 3)
+        self.assertEqual([self.get(Q + trap.TICKS + 4*i) for i in range(3)], [300, 431, 527])
+
+    def test_trap_full_press_cancels_before_selection(self):
+        stops = []
+        self.u.hook_add(UC_HOOK_CODE, lambda *_: stops.append(1), begin=0x1020ab86, end=0x1020ab86)
+        self.automatic(3, k57b=1, k209=0, k20a=1)
+        callback = self.plan.features['jpeg_callback']
+        self.assertEqual(self.call('select', 4, MEDIA_CELL, callback), OK)
+        self.assertEqual(self.cycle(80, 0), BUSY)
+        self.start_burst()
+        self.expose(300)
+        self.call(0x1006384c)
+        self.assertEqual(self.get(Q + 28), 0xffffffff)
+        self.assertEqual(self.cycle(410, FULL), STOP)
+        self.assertEqual(self.call('enable', 0), OK)
+        self.assertIsNone(self.end_burst(450))
+        self.file(16, 300)
+        self.drain_cycles()
+        self.assertFalse(self.saved)
+        self.assertEqual(self.rollback, [16])
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(self.call('select', 3, MEDIA_CELL, callback), OK)
+        self.assertEqual(self.get(Q + 324), 1)
+
     def test_audio_mic_late_confirmation_keeps_first_post_frame(self):
         from research.precapture.arm_lab import ArmMic, NO_EDGE
         from research.precapture.virtual_mic import Format, Scene, packets, render

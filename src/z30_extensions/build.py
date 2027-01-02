@@ -73,7 +73,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
           menu_tab=False, ptp_xfer=False, afsel_hook=False, anchor_hook=False, win_hook=False, zone_hook=False, lensdrv_hook=False,
           trkui_hook=False, prune_languages=None, core_api=False, slow_preview=False, fn_dial_log=False,
           oversampled_1080p=False, shot_timing=False, nlog_trial=None, cmos_window=None,
-          precapture_jpeg=None, live_photo=None, tcp_test=None):
+          precapture_jpeg=None, live_photo=None, tcp_test=None, mf_trap=False):
     """card=True returns (plan, report) without writing an image: card.py turns
     the plan's edits and tail (assembled at tail_base) into an SD-card patch."""
     # module_host is a research option only: the SD module host is no longer a
@@ -177,6 +177,11 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         prune_langs.add(plan)
     # The overlay draw hook (ready_banner, 0x103BC4D0) calls plan.overlay_draw_extras.
     plan.overlay_available = bool((card and ready_banner) or ready_banner == 'qemu-test')
+    if mf_trap:
+        if not (card and menu_tab and ready_banner and {'pre-capture', 'live-photo'} <= set(features)):
+            raise ValueError('Focus trap requires a card with the menu tab, ready banner, pre-capture and Live Photo')
+        from .features.photo.mf_trap import prepare
+        prepare(plan)
     if card and core_api:
         from .features.card import core_api as core_api_mod
         core_api_mod.prepare(plan)

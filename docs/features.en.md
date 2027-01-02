@@ -84,6 +84,8 @@ The presets below are not included in `full` and can be selected individually or
 
 ## Using the features
 
+[One-shot focus trap](mf-trap.md) is available in a separate research card build. It captures one frame or keeps three frames around focus with a manual lens without contacts. The shared rangefinder integration awaits camera testing.
+
 ### Menus and language
 
 - **Menu entry:** new features live in **Setup menu → Extensions** (Simplified Chinese 自定义菜单, Traditional 自訂選單). A sound-only build names the entry `Shutter sound`. Built with the GUI, or with `--menu-tab` on the command line, the menu is an eighth tab (lantern icon) on the left of the menu instead.
