@@ -51,7 +51,7 @@
 #define FUSE_EVERY_DEFAULT 3u
 #endif
 #define EYE_CTX_4096 5734u               /* 1.4x face side in Q12 */
-#define EYE_VIS_THR 140u                 /* sigmoid(~0.59) in [0..255] mapping [-6..+6] */
+#define EYE_VIS_THR 142u                 /* sigmoid(~0.66), calibrated for mirrored two-pass scores */
 #define TOP 100u
 #define KEEP 30u
 #define MERGED 64u
@@ -306,7 +306,7 @@ static inline uint8_t then_px(const uint8_t *then, int32_t x, int32_t y)
 }
 
 /* Bilinearly crops a square (cx16, cy16, side16) from 4x4-packed `then` into SIDE x SIDE (24x24x4). */
-static void scale_from_then(const uint8_t *then, int32_t cx16, int32_t cy16, int32_t side16, uint8_t *out)
+static void scale_from_then(const uint8_t *then, int32_t cx16, int32_t cy16, int32_t side16, uint8_t *out, int flip_x)
 {
     int32_t step = (side16 << 12) / (int32_t)SIDE;
     int32_t x0 = (2 * cx16 - side16) * 2048 + step / 2 - 32768;
@@ -325,7 +325,8 @@ static void scale_from_then(const uint8_t *then, int32_t cx16, int32_t cy16, int
             uint32_t p11 = then_px(then, ix + 1, iy + 1);
             uint32_t top = p00 * (256u - fx) + p01 * fx;
             uint32_t bot = p10 * (256u - fx) + p11 * fx;
-            to[((i >> 1) * 4u) + (i & 1u)] = (uint8_t)((top * (256u - fy) + bot * fy + 32768u) >> 16);
+            uint32_t dest = flip_x ? SIDE - 1u - i : i;
+            to[((dest >> 1) * 4u) + (dest & 1u)] = (uint8_t)((top * (256u - fy) + bot * fy + 32768u) >> 16);
         }
     }
 }
@@ -340,15 +341,31 @@ static void run_eyes(const struct ours *o, const uint8_t *then)
         if (size16 < 16 * 16) continue;
         int32_t side16 = (int32_t)((uint32_t)size16 * EYE_CTX_4096 >> 12);
         if (side16 < 8 * 16) side16 = 8 * 16;
-        scale_from_then(then, b->cx, b->cy, side16, F->eye_arena + F->eye->input);
+        scale_from_then(then, b->cx, b->cy, side16, F->eye_arena + F->eye->input, 0);
         qnn_run(F->eye, F->eye_arena, 0, F->eye->nops);
         const uint8_t *h = F->eye_arena + F->eye->out[0];
-        uint32_t avg[6];
+        uint32_t first[6];
         for (uint32_t c = 0; c < 6u; c++) {
-            uint32_t s = h[(2u * 6u + 2u) * 8u + c] + h[(2u * 6u + 3u) * 8u + c]
-                       + h[(3u * 6u + 2u) * 8u + c] + h[(3u * 6u + 3u) * 8u + c];
-            avg[c] = (s + 2u) >> 2;
+            uint32_t sum = h[(2u * 6u + 2u) * 8u + c] + h[(2u * 6u + 3u) * 8u + c]
+                         + h[(3u * 6u + 2u) * 8u + c] + h[(3u * 6u + 3u) * 8u + c];
+            first[c] = (sum + 2u) >> 2;
         }
+
+        scale_from_then(then, b->cx, b->cy, side16, F->eye_arena + F->eye->input, 1);
+        qnn_run(F->eye, F->eye_arena, 0, F->eye->nops);
+        h = F->eye_arena + F->eye->out[0];
+        uint32_t second[6], avg[6];
+        for (uint32_t c = 0; c < 6u; c++) {
+            uint32_t sum = h[(2u * 6u + 2u) * 8u + c] + h[(2u * 6u + 3u) * 8u + c]
+                         + h[(3u * 6u + 2u) * 8u + c] + h[(3u * 6u + 3u) * 8u + c];
+            second[c] = (sum + 2u) >> 2;
+        }
+        avg[0] = (first[0] + 255u - second[2] + 1u) >> 1;
+        avg[1] = (first[1] + second[3] + 1u) >> 1;
+        avg[2] = (first[2] + 255u - second[0] + 1u) >> 1;
+        avg[3] = (first[3] + second[1] + 1u) >> 1;
+        avg[4] = (first[4] + second[5] + 1u) >> 1;
+        avg[5] = (first[5] + second[4] + 1u) >> 1;
         struct eye_ans *a = &F->eye_ans[n++];
         a->seen = 0;
         barrier();
