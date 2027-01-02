@@ -796,8 +796,9 @@ class StockBuildTests(unittest.TestCase):
                 props[mlm.MODE_KEY] = P
                 fx.call(tick)
                 self.assertEqual(fx.word(soft), 0)
-                self.assertEqual(unpack_config(files[CFG_CAMERA_PATH])[mlm.TAG_WML0],
-                                 (1, 1, pack_word(1, soft=(1, 0)), 0))
+                self.assertEqual(
+                    unpack_config(files[CFG_CAMERA_PATH])[mlm.TAG_WML0], (1, 1, pack_word(1, soft=(1, 0)), 0)
+                )
 
     def test_emulated_build_roundtrip(self):
         if str(ROOT / 'tools') not in sys.path:

@@ -222,11 +222,15 @@ def _preview_asm(plut, np3, plut_preview, np3_preview):
 def _store_asm(plut, np3, grain, soft):
     # A smaller build can update its own effects without erasing the rest
     # of a valid snapshot saved by a larger build on the same card.
-    keep = sum(mask for effect, mask in (
-        (plut, 0xFE), (np3, 0x1F00), (grain, 0x1FE000), (soft, 0x1E00000)
-    ) if effect is None)
-    merge = f"""tst r1,#{VALID};beq merged;{c('r2', keep)}
-        ands r2,r1;orrs r0,r2;merged:""" if keep else ''
+    keep = sum(
+        mask for effect, mask in ((plut, 0xFE), (np3, 0x1F00), (grain, 0x1FE000), (soft, 0x1E00000)) if effect is None
+    )
+    merge = (
+        f"""tst r1,#{VALID};beq merged;{c('r2', keep)}
+        ands r2,r1;orrs r0,r2;merged:"""
+        if keep
+        else ''
+    )
     return f"""
         mlm_store:push {{r4-r6,lr}};mov r4,r0;mov r6,r2;mov r0,r1;bl mlm_pack;orr r0,r0,#{VALID};
         adds r6,#1;ldr r1,[r4,r6,lsl #2];{merge}cmp r0,r1;beq mlm_stored;
