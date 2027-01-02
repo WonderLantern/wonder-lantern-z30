@@ -14,7 +14,9 @@ the builder releases.
 
 ## [未发布 / Unreleased]
 
-固件 v0.10.0 与构建器 1.1.0 的候选内容，分别对比 v0.9.0 和构建器 1.0.0。适用于 Nikon Z30 C 1.20。
+## [builder-v1.1.0] · [v0.10.0] - 2027-01-02
+
+适用于 Nikon Z30 C 1.20。以下分别列出自固件 v0.9.0 和构建器 1.0.0 以来的变化。
 
 ### 固件新增 / Added
 
@@ -65,6 +67,7 @@ the builder releases.
 - 新版界面支持跟随系统或手动选择语言和明暗主题。效果预览有四张内置样图，可切换缩略图、放大查看和拖动调整两栏宽度，改善竖图显示（#104）。
 - 照片 LUT 和云创色彩列表标出已写入的槽位，支持拖动排序、确认删除。写卡时显示进度及错误详情，可试听半按合焦音并导出 `SHUTTER/HALF.WAV`。
 - 修复固定窗口下部分按钮不可见、样图加载异常和已写入标记被截断的问题。删除槽位与写卡共用同一个锁，避免同时修改存储卡。
+- 修复启动或切换代码版本时因 `worker.log` 被占用或无写入权限而加载失败的问题。每个构建进程使用独立的临时日志，无法创建日志时仍可加载代码。
 
 ### 升级与验证范围 / Notes
 
@@ -232,6 +235,8 @@ the builder releases.
 无需安装 Python。完整说明见
 [Release 页面](https://github.com/WonderLantern/wonder-lantern-z30/releases/tag/v0.1.0)。
 
+[builder-v1.1.0]: https://github.com/WonderLantern/wonder-lantern-z30/releases/tag/builder-v1.1.0
+[v0.10.0]: https://github.com/WonderLantern/wonder-lantern-z30/tree/v0.10.0
 [builder-v1.0.0]: https://github.com/WonderLantern/wonder-lantern-z30/releases/tag/builder-v1.0.0
 [v0.8.3]: https://github.com/WonderLantern/wonder-lantern-z30/releases/tag/v0.8.3
 [v0.8.2]: https://github.com/WonderLantern/wonder-lantern-z30/releases/tag/v0.8.2
