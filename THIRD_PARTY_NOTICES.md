@@ -4,6 +4,10 @@
 
 本项目有权许可的全部原创内容统一采用 [Wonder Lantern 社区许可证 2.0](LICENSE)（`LicenseRef-Wonder-Lantern-Community-2.0`）。包括已有及新增的代码、加载器、模块、前后端、SDK、工具、测试、配置、文档、研究资料和原创资源。无单独文件头时也按此规则判断。分发须免费，公开修改版须提供对应源码或可编辑文件，二次发布须显著注明上游及非官方身份，并如实区分贡献。该许可包含免费分发限制。
 
+## RetinaFace 人眼标注与 EyeNet e16 V1 权重
+
+eye.qnn（research/detect/face/runs/eye_e16/eye.qnn）由本项目 e16 网络训练得到。其人眼监督使用 RetinaFace 五点标注。research/detect/face/eyes.py 记录该标注及基于它训练的模型仅限非商业研究。该权重不适用本项目社区许可，不得据此作商业用途或按更宽松许可再分发。说明见同目录 MODEL_NOTICE.md。标注来源为 [libfacedetection.train，固定提交 3e238d4](https://github.com/ShiqiYu/libfacedetection.train/tree/3e238d4/data/widerface/labelv2)。训练图像、标注与私有检查点未随仓库提交。
+
 ## 既有授权与例外
 
 [原项目 MIT 文本](licenses/Wonder-Lantern-Z30-MIT.txt)和[旧版社区许可](licenses/Wonder-Lantern.txt)保留供核对原有授权。以往授予的权利不变，未经授权换证的内容仍适用原条款。历史许可不构成对新增内容的任选许可。
