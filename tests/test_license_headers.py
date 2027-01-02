@@ -56,6 +56,14 @@ class LicenseHeaderTests(unittest.TestCase):
         self.assertIn('licenses/' + name, (ROOT / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8'))
         self.assertIn(name, (ROOT / 'tools' / 'build_gui_exe.py').read_text(encoding='utf-8'))
 
+    def test_burst_notice(self):
+        name = 'Z30BOOST.txt'
+        text = (ROOT / 'licenses' / name).read_text(encoding='utf-8')
+        self.assertIn('Copyright (c) 2026 Z30BOOST contributors', text)
+        self.assertIn('Permission is hereby granted', text)
+        self.assertIn('licenses/' + name, (ROOT / 'THIRD_PARTY_NOTICES.md').read_text(encoding='utf-8'))
+        self.assertIn(name, (ROOT / 'tools' / 'build_gui_exe.py').read_text(encoding='utf-8'))
+
     def test_sharing_kit_notices(self):
         from tools.build_tcp_test import write_notices
 

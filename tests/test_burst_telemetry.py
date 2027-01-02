@@ -21,6 +21,7 @@ R07 = 0x26122936
 R08 = 0x26123001
 R09 = 0x26123002
 R10 = 0x26123003
+DUAL20, DUAL30 = 0x27010120, 0x27010130
 VERSIONS = (
     (0x2612287E, 7348),
     (0x26122920, 7348),
@@ -35,6 +36,8 @@ VERSIONS = (
     (R08, 4898),
     (R09, 4898),
     (R10, 4898),
+    (DUAL20, 7348),
+    (DUAL30, 4898),
 )
 
 
@@ -52,8 +55,8 @@ def fixture(build=0x2612287E, lines=7348, n=2, origin=0xFFF00000):
     buf = bytearray(6088)
     period = round(lines * 980 / 3)
     target = 20 if lines == 4898 else 96
-    if build in (R03, R04, R05, R06, R07, R08, R09, R10):
-        target = 46 if build in (R07, R08, R09, R10) else 40
+    if build in (R03, R04, R05, R06, R07, R08, R09, R10, DUAL20, DUAL30):
+        target = 96 if build == DUAL20 else 46 if build in (R07, R08, R09, R10, DUAL30) else 40
         put(buf, 3268, n * 5 * 48000, n * 100 * 48000, n * 5 * 48000, 2)
     put(buf, 0, 0x31423343, 28, build, 3, target, n)
     put(buf, 112, n * 5_000_000, 15)
@@ -127,7 +130,74 @@ def window_fixture(restores=2, minimum=2, valid=3, build=R09):
 
 
 class BurstTelemetryTest(unittest.TestCase):
+    def test_full_latest_first(self):
+        from research.high_speed_burst.series import audit
+
+        for build, lines, n in (
+            (0x27010220, 7348, 100),
+            (0x27010230, 4898, 46),
+            (0x27010330, 4898, 46),
+            (0x27010320, 7348, 100),
+            (0x27010420, 7348, 100),
+            (0x27010520, 7348, 100),
+            (0x27010430, 4898, 54),
+            (0x27010530, 4898, 54),
+        ):
+            reserve = build in (0x27010320, 0x27010420, 0x27010520)
+            buf = bytearray(6216)
+            origin = 0xFFF00000
+            put(buf, 0, 0x31423343, 29, build, 3, n, n)
+            put(buf, 112, n * 5000000, 852)
+            put(buf, 2736, 490, 490, lines, lines)
+            put(buf, 2760, n, n)
+            put(buf, 2808, round(lines * 980 / 3), 960, origin)
+            put(buf, 4316, 0xD4E00000, 0, 70 * 3459072, 111113216, n, n, 0, 0)
+            put(buf, 4452, 0x53555331, *([n] * 6), 3, 1, 0, 23, 4, 2, 0, lines, 0)
+            if reserve:
+                put(buf, 4320, 16, 367392768, 360000000)
+                put(buf, 4492, 19)
+            if build in (0x27010430, 0x27010530):
+                put(buf, 4492, 25)
+            first = origin + 300000000
+            for i in range(n):
+                edge = origin + round(i * lines * 980 / 3)
+                end = edge + 26785 * 48
+                for k, val in enumerate((edge, end, 5000000, first + (n - i) * 4800000)):
+                    put(buf, 4548 + (k * 104 + i) * 4, val)
+            put(buf, 4516, end + 30, end + 40, 1, 1, 0, 0, first, first + n * 4800000)
+            put(buf, 6212, zlib.crc32(buf[:-4]))
+            result = summarize(buf)
+            self.assertEqual(result['reserve_frames'], 16 if reserve else 0)
+            if build in (0x27010430, 0x27010530):
+                self.assertEqual(result['max_raw'], 25)
+                invalid = bytearray(buf)
+                put(invalid, 4492, 26)
+                put(invalid, 6212, zlib.crc32(invalid[:-4]))
+                with self.assertRaises(ValueError):
+                    summarize(invalid)
+            if reserve:
+                for offset, value in ((4492, 20), (4320, n + 1), (4324, 70 * 3459072)):
+                    invalid = bytearray(buf)
+                    put(invalid, offset, value)
+                    put(invalid, 6212, zlib.crc32(invalid[:-4]))
+                    with self.assertRaises(ValueError):
+                        summarize(invalid)
+            self.assertEqual(result['close_order'], list(reversed(range(n))))
+            self.assertEqual(result['last_close_ms'], result['close_ms'][0])
+            self.assertEqual(jpeg_name(852, 99, build), 'J0099.JPG')
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / 'B852' / 'C3B.BIN'
+                log.parent.mkdir()
+                log.write_bytes(buf)
+                self.assertEqual(audit([log], Path(tmp) / 'audit')['frames'], n)
+            put(buf, 16, n + 1)
+            put(buf, 6212, zlib.crc32(buf[:-4]))
+            with self.assertRaises(ValueError):
+                summarize(buf)
+
     def test_names_and_jpeg_evidence(self):
+        self.assertEqual(jpeg_name(0, 95, DUAL20), 'B000/J0095.JPG')
+        self.assertEqual(jpeg_name(99, 45, DUAL30), 'B099/J0045.JPG')
         self.assertEqual(jpeg_name(15, 41), 'JF_0041.JPG')
         self.assertEqual(jpeg_name(35, 95), 'JZ_0095.JPG')
         self.assertEqual(jpeg_name(36, 0), 'J36000.JPG')
@@ -186,6 +256,7 @@ class BurstTelemetryTest(unittest.TestCase):
             (R08, 46),
             (R09, 46),
             (R10, 46),
+            (DUAL30, 46),
         ):
             with self.subTest(build=build):
                 buf = fixture(build, 4898, n=limit)

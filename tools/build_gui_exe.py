@@ -122,6 +122,7 @@ def package(folder, licences):
                          (ROOT / 'licenses' / 'Wonder-Lantern-Z30-MIT.txt', 'Wonder-Lantern-Z30-MIT.txt'),
                          (ROOT / 'licenses' / 'Wonder-Lantern.txt', 'Wonder-Lantern.txt'),
                          (ROOT / 'licenses' / 'LUT-Studio-MIT.txt', 'LUT-Studio-MIT.txt'),
+                         (ROOT / 'licenses' / 'Z30BOOST.txt', 'Z30BOOST.txt'),
                          (ROOT / 'licenses' / 'Z5-Extensions-MIT.txt', 'Z5-Extensions-MIT.txt'),
                          (ROOT / 'licenses' / 'OFL-Noto-CJK.txt', 'OFL-Noto-CJK.txt'),
                          (ROOT / 'licenses' / 'Z7II-Extensions-MIT.txt', 'Z7II-Extensions-MIT.txt'),

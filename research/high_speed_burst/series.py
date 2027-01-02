@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Wonder-Lantern-Community-2.0
 # Copyright (c) 2026 Wonder Lantern Z30 contributors
 # https://github.com/WonderLantern/wonder-lantern-z30
-"""Audit C30 readbacks. Logs may be in separate folders or together with their JPEGs."""
+"""Audit C20 and C30 readbacks, including per-burst JPEG subdirectories."""
 
 import argparse
 import csv
@@ -11,9 +11,9 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .telemetry import OVERLAPPED, jpeg_name, summarize
+    from .telemetry import FULL, FULL_CAPACITY, OVERLAPPED, jpeg_name, summarize
 else:
-    from telemetry import OVERLAPPED, jpeg_name, summarize
+    from telemetry import FULL, FULL_CAPACITY, OVERLAPPED, jpeg_name, summarize
 
 
 def require(condition, message):
@@ -43,8 +43,15 @@ def audit(logs, out, images=False, posts=False):
         result = summarize(log.read_bytes())
         batch = result['batch']
         n = result['frames']
-        require(int(result['build'], 16) in OVERLAPPED, f'Expected C30 R03 through R10 in {log.name}')
-        require(batch not in seen and log.name == f'C3B{batch:03}.BIN', 'Duplicate batch or incorrect log name')
+        build = int(result['build'], 16)
+        require(build in OVERLAPPED or build in FULL, f'Expected a supported overlapping scheduler in {log.name}')
+        if build in FULL:
+            valid = log.name == 'C3B.BIN' and log.parent.name == f'B{batch:03}'
+            require(not posts, 'v29 uses C3B.BIN without the legacy USB post schema')
+        else:
+            valid = log.name == f'C3B{batch:03}.BIN'
+        require(batch not in seen and valid, 'Duplicate batch or incorrect log name')
+        label = log.parent.name if build in FULL else log.stem
         seen.add(batch)
         if posts:
             post = json.loads((log.parent / 'post.json').read_text(encoding='utf-8'))
@@ -56,10 +63,10 @@ def audit(logs, out, images=False, posts=False):
             require(result['tail_slots'] == (1 if mode['serial'] else 2), 'Wrong scheduler')
             result.update(preview_rendered=post['13'][2], evf_frames=post['5'][6], idle=True)
         for i, size in enumerate(result['sizes']):
-            name = jpeg_name(batch, i)
+            name = jpeg_name(batch, i, build)
             edge = result['edge_ms'][i]
             row = [
-                log.stem,
+                label,
                 result['tail_slots'],
                 i + 1,
                 name,
@@ -76,9 +83,9 @@ def audit(logs, out, images=False, posts=False):
                 row.extend([avg, digest, rgb])
             rows.append(row)
         if images:
-            for i in range(n, 96):
-                require(not (log.parent / jpeg_name(batch, i)).exists(), 'Extra JPEG in batch')
-        print(log.stem, n, result['tail_slots'], round(result['fps'], 5), round(result['drain_ms'], 2), flush=True)
+            for i in range(n, FULL_CAPACITY if build in FULL else 96):
+                require(not (log.parent / jpeg_name(batch, i, build)).exists(), 'Extra JPEG in batch')
+        print(label, n, result['tail_slots'], round(result['fps'], 5), round(result['drain_ms'], 2), flush=True)
         batches.append(result)
     require(batches, 'No logs')
     out.mkdir(parents=True, exist_ok=True)
@@ -137,9 +144,12 @@ def audit(logs, out, images=False, posts=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('input', type=Path, help='Folder containing R03 through R10 C3B logs, recursively searched')
+    parser.add_argument(
+        'input', type=Path, help='Folder containing R03–R10 or dual-mode C3B logs, recursively searched'
+    )
     parser.add_argument('output', type=Path)
     parser.add_argument('--images', action='store_true', help='Fully decode and hash files next to each log')
     parser.add_argument('--posts', action='store_true', help='Cross-check USB post.json and mode.json next to each log')
     args = parser.parse_args()
-    audit(sorted(args.input.rglob('C3B???.BIN')), args.output, args.images, args.posts)
+    logs = [path for pattern in ('C3B???.BIN', 'C3B.BIN') for path in args.input.rglob(pattern)]
+    audit(sorted(logs), args.output, args.images, args.posts)

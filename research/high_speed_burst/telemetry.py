@@ -25,15 +25,38 @@ R07 = 0x26122936
 R08 = 0x26123001
 R09 = 0x26123002
 R10 = 0x26123003
-GUARDED = (R06, R07, R08, R09, R10)
+DUAL20, DUAL30 = 0x27010120, 0x27010130
+RESERVE20 = (0x27010320, 0x27010420, 0x27010520)
+DEEP30 = (0x27010430, 0x27010530)
+FULL = {
+    0x27010220: (7348, 100),
+    0x27010230: (4898, 46),
+    0x27010330: (4898, 46),
+    **dict.fromkeys(DEEP30, (4898, 54)),
+    **dict.fromkeys(RESERVE20, (7348, 100)),
+}
+GUARDED = (R06, R07, R08, R09, R10, DUAL20, DUAL30)
 WINDOW_LIMITS = {R09: 5, R10: 2}
 FINDER = (R05, *GUARDED)
 OVERLAPPED = (R03, R04, *FINDER)
-C30_LIMITS = {0x26122930: 20, 0x26122931: 20, R03: 40, R04: 40, R05: 40, R06: 40, R07: 46, R08: 46, R09: 46, R10: 46}
+C30_LIMITS = {
+    0x26122930: 20,
+    0x26122931: 20,
+    R03: 40,
+    R04: 40,
+    R05: 40,
+    R06: 40,
+    R07: 46,
+    R08: 46,
+    R09: 46,
+    R10: 46,
+    DUAL30: 46,
+}
 LINES = {
     0x2612287E: 7348,
     0x26122920: 7348,
     0x26122921: 7348,
+    DUAL20: 7348,
     **dict.fromkeys(C30_LIMITS, 4898),
 }
 PROFILES = 26
@@ -42,6 +65,8 @@ DIAG = 124 + PROFILES * 80 + 432
 CROSS = DIAG + 536
 PROOF = DIAG + 1880
 LENGTH = PROOF + 32 + 16 * CAPACITY + 4
+FULL_CAPACITY = 104
+FULL_LENGTH = PROOF + 32 + 16 * FULL_CAPACITY + 4
 TICKS_MS = 48_000
 MASK = 0xFFFFFFFF
 EDGE_TOLERANCE = 960  # 20 us at 48 MHz
@@ -135,21 +160,29 @@ def _window_metrics(row, paired, build):
 
 def summarize(raw: bytes) -> dict:
     """Return measurements for a completed batch or raise ValueError on inconsistent evidence."""
-    _require(len(raw) == LENGTH, f'Expected a {LENGTH}-byte v28 C3B1 log, got {len(raw)} bytes')
+    full = len(raw) == FULL_LENGTH
+    capacity = FULL_CAPACITY if full else CAPACITY
+    _require(full or len(raw) == LENGTH, f'Expected a v28 or v29 C3B1 log, got {len(raw)} bytes')
 
     def words(offset, count):
         return struct.unpack_from(f'<{count}I', raw, offset)
 
     crc = zlib.crc32(raw[:-4])
-    _require(crc == words(LENGTH - 4, 1)[0], 'C3B1 CRC mismatch')
+    _require(crc == words(len(raw) - 4, 1)[0], 'C3B1 CRC mismatch')
     header = words(0, 31)
-    _require(header[:2] == (0x31423343, 28) and header[2] in LINES, 'Unsupported C3B1 magic, version or build')
-    _require(header[29] < 100, 'Unknown batch number')
-    lines = LINES[header[2]]
+    _require(
+        header[:2] == (0x31423343, 29 if full else 28) and header[2] in (FULL if full else LINES),
+        'Unsupported C3B1 magic, version or build',
+    )
+    _require(header[29] < (1000 if full else 100), 'Unknown batch number')
+    lines = FULL[header[2]][0] if full else LINES[header[2]]
     period = (lines * 980 + 1) // 3  # 490 sensor clocks per line, 48/72 MHz timestamp ratio
     target, n = header[4:6]
-    _require(2 <= n <= target <= CAPACITY, f'Invalid burst count {n}/{target} for rate measurement')
-    if lines == 4898:
+    _require(
+        2 <= n <= target <= (FULL[header[2]][1] if full else capacity),
+        f'Invalid burst count {n}/{target} for rate measurement',
+    )
+    if lines == 4898 and not full:
         cap = C30_LIMITS[header[2]]
         _require(target <= cap, f'C30 target exceeds the {cap}-frame experimental limit')
     diag = words(DIAG, 48)
@@ -157,27 +190,36 @@ def summarize(raw: bytes) -> dict:
     ctl = words(DIAG + 1816, 16)
     _require(ctl[0] == 0x53555331 and ctl[1:7] == (n,) * 6, 'Incomplete capture or processing counts')
     _require(ctl[8] in (1, 2) and not ctl[9] and not diag[46], 'Controller error or abnormal stop')
-    _require(0 < ctl[10] <= 23 and 0 < ctl[11] <= 2 and 0 < ctl[12] <= n, 'Invalid peak queue depths')
+    raw_limit = 25 if header[2] in DEEP30 else 23
+    _require(
+        0 < ctl[10] <= min(n, raw_limit) and 0 < ctl[11] <= (4 if full else 2) and 0 < ctl[12] <= n,
+        'Invalid peak queue depths',
+    )
     _require(ctl[13:15] == (0, lines) and diag[43:45] == (period, EDGE_TOLERANCE), 'Unexpected TG timing')
     _require(diag[25:29] == (490, 490, lines, lines), 'Unexpected TG bank configuration')
     _require(diag[31:33] == (n, n), 'Inconsistent G0 queued or notified counts')
     fifo = words(DIAG + 1680, 8)
-    _require(fifo[4:] == (n, n, 0, 0) and 0 < fifo[3] <= fifo[2] == 235216896, 'Bad FIFO accounting or quarantine')
+    span = 70 * 3459072 if full else 235216896
+    if header[2] in RESERVE20:
+        span += 4 * 31314432
+        _require(ctl[10] <= 19 and fifo[1] <= n, 'Invalid C20 reserve accounting')
+    _require(fifo[4:] == (n, n, 0, 0) and 0 < fifo[3] <= fifo[2] == span, 'Bad FIFO accounting or quarantine')
     request, ack, g0, returned, jpg_stop, sd_stop, first_sd, last_sd = words(PROOF, 8)
     _require(g0 == returned == 1 and sd_stop <= jpg_stop <= n, 'Incomplete G0 stop or resource return')
 
     # A burst is shorter than a timer wrap. Convert each event to elapsed ticks
     # before comparing it with any other event, including STOP and handoff.
-    edge, end, sizes, close = (words(PROOF + 32 + col * CAPACITY * 4, n) for col in range(4))
+    edge, end, sizes, close = (words(PROOF + 32 + col * capacity * 4, n) for col in range(4))
     origin = edge[0]
 
     def elapsed(tick):
         return (tick - origin) & MASK
 
     edges, ends, closes = ([elapsed(t) for t in column] for column in (edge, end, close))
-    _require(origin == diag[45] and last_sd == close[-1], 'Inconsistent first edge or last close')
+    _require(origin == diag[45] and elapsed(last_sd) == max(closes), 'Inconsistent first edge or last close')
     _require(sum(sizes) == header[28] and all(600 <= x <= 6_711_180 for x in sizes), 'Invalid JPEG byte counts')
-    _require(all(a < b for a, b in pairwise(closes)), 'File close timestamps out of order')
+    if not full:
+        _require(all(a < b for a, b in pairwise(closes)), 'File close timestamps out of order')
     _require(all(e < d < e + period and d < c for e, d, c in zip(edges, ends, closes)), 'Invalid DMA or close time')
 
     # Some v89 ISR observations are late. Only accept a late edge with the
@@ -185,6 +227,39 @@ def summarize(raw: bytes) -> dict:
     due = [(i * lines * 980 + 1) // 3 for i in range(n)]
     errors = [e - t for e, t in zip(edges, due)]
     late = [i for i, err in enumerate(errors) if err > EDGE_TOLERANCE]
+    if full:
+        # v29 closes by queue sequence, while proof[] and filenames use capture generation.
+        # The v28 per-profile overlap assumptions no longer apply with two JPEG engines.
+        _require(min(errors) >= -EDGE_TOLERANCE and max(errors) <= 120 * 48, 'TG phase out of range')
+        _require(all(abs(ends[i] - due[i] - 26785 * 48) <= 960 for i in late), 'Late TG lacks DMA confirmation')
+        _require(ends[-1] <= elapsed(request) < elapsed(ack) < edges[-1] + period, 'Invalid G0 ACK')
+        _require(elapsed(first_sd) < min(closes) and len(set(closes)) == n, 'Invalid close times')
+        return dict(
+            build=hex(header[2]),
+            batch=header[29],
+            frames=n,
+            target=target,
+            lines=lines,
+            period_ticks=period,
+            crc32=f'{crc:08x}',
+            fps=(n - 1) * 48000000 / edges[-1],
+            sizes=list(sizes),
+            total_bytes=sum(sizes),
+            max_raw=ctl[10],
+            max_yc=ctl[11],
+            max_jpeg=ctl[12],
+            fifo_high=fifo[3],
+            tail_slots=2,
+            evf_recfg_done=diag[41] == 1,
+            reserve_frames=fifo[1] if header[2] in RESERVE20 else 0,
+            stop=ctl[8],
+            edge_ms=[e / TICKS_MS for e in edges],
+            end_ms=[e / TICKS_MS for e in ends],
+            close_ms=[c / TICKS_MS for c in closes],
+            close_order=sorted(range(n), key=closes.__getitem__),
+            last_close_ms=max(closes) / TICKS_MS,
+            drain_ms=(max(closes) - edges[-1]) / TICKS_MS,
+        )
     witness = words(CROSS + 14 * 32, 5)
     _require(min(errors) >= -EDGE_TOLERANCE and max(errors) <= 120 * 48, 'TG phase out of range')
     _require(witness == (len(late), len(late), 0, 0, 0), 'Unconfirmed late TG observation')
@@ -347,7 +422,11 @@ def summarize(raw: bytes) -> dict:
     }
 
 
-def jpeg_name(batch: int, i: int) -> str:
+def jpeg_name(batch: int, i: int, build=None) -> str:
+    if build in FULL:
+        return f'J{i:04}.JPG'
+    if build in (DUAL20, DUAL30):
+        return f'B{batch:03}/J{i:04}.JPG'
     if batch < 36:
         letter = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'[batch]
         return f'J{letter}_{i:04}.JPG'
@@ -364,7 +443,7 @@ def verify_jpegs(summary: dict, folder: Path) -> dict:
     fingerprints = {}
     duplicates = []
     for i, size in enumerate(sizes):
-        name = jpeg_name(batch, i)
+        name = jpeg_name(batch, i, int(summary.get('build', '0'), 16))
         with (folder / name).open('rb') as f:
             data = f.read(size + 1)
         _require(len(data) == size, f'{name} length mismatch')
@@ -377,7 +456,12 @@ def verify_jpegs(summary: dict, folder: Path) -> dict:
             duplicates.append([fingerprints[key], name])
         else:
             fingerprints[key] = name
-    extra = [jpeg_name(batch, i) for i in range(len(sizes), CAPACITY) if (folder / jpeg_name(batch, i)).exists()]
+    build = int(summary.get('build', '0'), 16)
+    extra = [
+        jpeg_name(batch, i, build)
+        for i in range(len(sizes), FULL_CAPACITY if build in FULL else CAPACITY)
+        if (folder / jpeg_name(batch, i, build)).exists()
+    ]
     _require(not extra, f'Unexpected files in batch {batch}: {extra}')
     return dict(decoded=len(sizes), resolution=[5568, 3712], byte_identical_pairs=duplicates)
 
@@ -389,7 +473,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         with args.log.open('rb') as stream:
-            report = summarize(stream.read(LENGTH + 1))
+            report = summarize(stream.read(FULL_LENGTH + 1))
         if args.jpeg_dir:
             report['files'] = verify_jpegs(report, args.jpeg_dir)
         print(json.dumps(report, indent=2))

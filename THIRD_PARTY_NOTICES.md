@@ -10,6 +10,10 @@
 
 混合文件中的不同来源分别适用各自条款。`AND MIT` 表示分发包含 MIT 来源的材料时还须保留适用的 MIT 声明。第三方许可原文、依赖、字体、样图、配置配方和其他外部素材均不因随包分发而换证。未获得第三方授权的材料也不因本项目的许可而获得授权。
 
+## Z30BOOST（C20 / C30 高速连拍）
+
+高速连拍控制器使用 [Z30BOOST](https://github.com/PM-5544/Z30BOOST/tree/904b2e0d514d30496c253a706fa3143e0f8d9a2a/c20) 的 C20 控制器代码及 v89 开发包的桥接代码。Z30BOOST 原创部分遵循 [MIT 许可证](licenses/Z30BOOST.txt)，Copyright (c) 2026 Z30BOOST contributors。分发含此控制器的构建时请一并保留该声明和许可全文。
+
 ## 内置 LUT
 
 `src/z30_extensions/builtin_luts.zip` 中的外部 LUT 沿用各自的许可。仓库对原创整合代码的授权不延伸至外部 LUT。
