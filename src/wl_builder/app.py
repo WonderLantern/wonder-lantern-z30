@@ -15,6 +15,7 @@ import platform
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -160,6 +161,14 @@ class WorkerError(RuntimeError):
     pass
 
 
+def _worker_log():
+    """Workers overlap during version changes. Give each its own optional diagnostic file."""
+    try:
+        return tempfile.NamedTemporaryFile(prefix='wl-worker-', suffix='.log', delete=False)
+    except OSError:
+        return None
+
+
 class Worker:
     """One worker process running one version's z30_extensions."""
 
@@ -171,24 +180,30 @@ class Worker:
         env = dict(os.environ, WL_WORKER_SRC=str(src or ''), WL_WORKER_VERSION=version or '',
                    WL_WORKER_ADDR=f'{host}:{port}', WL_WORKER_KEY=key.hex())
         env.pop('PYTHONPATH', None)
-        log_path = repo.user_data_dir() / 'worker.log'
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        self._log_path = log_path
-        self._log = open(log_path, 'w', encoding='utf-8')
+        self._log = _worker_log()
+        env['WL_WORKER_LOG'] = self._log.name if self._log else os.devnull
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
-        self._proc = subprocess.Popen(worker_command(), env=env, cwd=str(cwd), stdin=subprocess.DEVNULL,
-                                      stdout=self._log, stderr=self._log, creationflags=flags)
+        self._proc = None
         self._conn = None
         self._send_lock = threading.Lock()
         self._pending = {}
         self._next = 1
         self._closed = False
-        self.info = self._connect()
-        threading.Thread(target=self._reader, daemon=True).start()
+        try:
+            self._proc = subprocess.Popen(worker_command(), env=env, cwd=str(cwd), stdin=subprocess.DEVNULL,
+                                          stdout=self._log or subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                                          creationflags=flags)
+            self.info = self._connect()
+            threading.Thread(target=self._reader, daemon=True).start()
+        except BaseException:
+            self.close()
+            raise
 
     def _log_tail(self):
+        if not self._log:
+            return ''
         try:
-            return self._log_path.read_text(encoding='utf-8', errors='replace').strip().splitlines()[-1][:300]
+            return Path(self._log.name).read_text(encoding='utf-8', errors='replace').strip().splitlines()[-1][:300]
         except (OSError, IndexError):
             return ''
 
@@ -209,12 +224,10 @@ class Worker:
             if self._proc.poll() is not None and thread.is_alive():
                 break
         if 'conn' not in box:
-            self.close()
             raise WorkerError(self._log_tail() or 'The build process did not start')
         self._conn = box['conn']
         first = self._conn.recv()
         if not first.get('ok'):
-            self.close()
             raise WorkerError(first.get('error') or 'The build process failed to start')
         return first['result']
 
@@ -262,14 +275,21 @@ class Worker:
                     self._conn.send(dict(method='__exit__'))
         except (OSError, ValueError):
             pass
-        try:
-            self._proc.wait(3)
-        except subprocess.TimeoutExpired:
-            self._proc.kill()
+        if self._proc is not None:
+            try:
+                self._proc.wait(3)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait()
         for item in (self._conn, self._listener, self._log):
             try:
                 if item:
                     item.close()
+            except OSError:
+                pass
+        if self._log:
+            try:
+                Path(self._log.name).unlink(missing_ok=True)
             except OSError:
                 pass
 

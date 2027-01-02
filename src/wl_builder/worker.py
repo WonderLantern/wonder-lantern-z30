@@ -8,6 +8,7 @@ Started by app.Worker with the environment:
   WL_WORKER_VERSION  label stamped on the card status page ('' = the tree's own)
   WL_WORKER_ADDR     host:port of the window's multiprocessing listener
   WL_WORKER_KEY      hex authkey for that listener
+  WL_WORKER_LOG      this worker's diagnostic file or the null device
 
 Requests are {'id', 'method', 'args'} for a method of that version's
 z30_extensions.gui.Api (only those in METHODS); replies are {'id', 'ok', 'result'|'error'}.
@@ -35,10 +36,8 @@ def _log_streams():
     """A windowed program has no stdout/stderr; send prints to a log file instead."""
     if sys.stdout is not None and sys.stderr is not None:
         return
-    folder = Path(os.environ.get('LOCALAPPDATA') or Path.home()) / 'WonderLanternZ30'
     try:
-        folder.mkdir(parents=True, exist_ok=True)
-        log = open(folder / 'worker.log', 'a', encoding='utf-8', buffering=1)
+        log = open(os.environ.get('WL_WORKER_LOG') or os.devnull, 'a', encoding='utf-8', buffering=1)
     except OSError:
         log = open(os.devnull, 'w', encoding='utf-8')
     sys.stdout = sys.stdout or log

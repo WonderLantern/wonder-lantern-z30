@@ -786,6 +786,54 @@ class CaBundleTests(unittest.TestCase):
 
 
 class WorkerTests(unittest.TestCase):
+    def test_overlapping_workers_ignore_unwritable_legacy_log(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(repo, 'user_data_dir', return_value=Path(tmp)):
+            # A directory at the old path makes opening worker.log for writing fail on every OS.
+            (Path(tmp) / 'worker.log').mkdir()
+            first = app.Worker(app.bundled_src(), 'v1', Path(tmp))
+            try:
+                second = app.Worker(app.bundled_src(), 'v2', Path(tmp))
+                try:
+                    self.assertNotEqual(first._log.name, second._log.name)
+                    self.assertEqual(first.call('initial')['version'], 'v1')
+                    self.assertEqual(second.call('initial')['version'], 'v2')
+                finally:
+                    second.close()
+            finally:
+                first.close()
+            for instance in (first, second):
+                self.assertFalse(Path(instance._log.name).exists())
+
+    def test_worker_starts_without_writable_log(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(app.tempfile, 'NamedTemporaryFile', side_effect=PermissionError):
+            instance = app.Worker(app.bundled_src(), 'v1', Path(tmp))
+            try:
+                self.assertEqual(instance._log_tail(), '')
+                self.assertTrue(instance.call('resolve', [{'full': True}])['ok'])
+            finally:
+                instance.close()
+
+    def test_windowed_worker_uses_parent_log_and_tolerates_denied_access(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'test.log'
+            for target in (path, Path(tmp)):
+                with patch.dict(os.environ, WL_WORKER_LOG=str(target)), \
+                        patch.object(sys, 'stdout', None), patch.object(sys, 'stderr', None):
+                    worker._log_streams()
+                    with sys.stdout as stream:
+                        self.assertIs(stream, sys.stderr)
+                        stream.write('diagnostic\n')
+            self.assertEqual(path.read_text(encoding='utf-8'), 'diagnostic\n')
+
+    def test_worker_spawn_failure_cleans_up_log(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app.subprocess, 'Popen', side_effect=PermissionError) as popen:
+            with self.assertRaises(PermissionError):
+                app.Worker(app.bundled_src(), '', Path(tmp))
+            log = popen.call_args.kwargs['stdout']
+            self.assertTrue(log.closed)
+            self.assertFalse(Path(log.name).exists())
+
     def test_fit_args_drops_what_older_versions_do_not_take(self):
         def build(mode, source, states, output):
             return mode
