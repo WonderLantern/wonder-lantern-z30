@@ -11,14 +11,14 @@ from .platform.z30_120 import BASE, STOCK_SHA256, STOCK_SIZE, sha256
 PRESETS = ('full', 'liveview-dual', 'custom-disp', 'red-night', 'shutter-sound', 'm900', 'mtp-fast', 'video-rot',
            'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'wifi-5ghz', 'date-stamp', 'film-grain', 'soft-focus', 'skin-soften', 'portrait-ui',
            'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'photo-lut', 'imenu-page2', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
-           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
+           'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory', 'hyper-p')
 LEGACY_PRESETS = ('modular', 'fn-zebra', 'imu-embedding')
 FEATURE_ORDER = ('liveview-dual', 'custom-disp', 'red-night', 'm900', 'shutter-sound', 'mtp-fast', 'video-rot',
                  'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'wifi-5ghz', 'skin-soften', 'soft-focus', 'photo-lut', 'film-grain', 'date-stamp', 'portrait-ui',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'hyper-p', 'focal-length', 'nef-menu', 'nef-uncompressed', 'nef-compressed',
                  'battery-percent', 'net-priority', 'af-priority', 'starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
 # Opt-in builds, not part of full.
-EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'face-v2', 'bird-v1')
+EXPERIMENTAL_FEATURES = ('battery-percent', 'net-priority', 'af-priority', 'subject-shield', 'track-recover', 'face-v2', 'bird-v1', 'hyper-p')
 # Only in card files with the menu tab and the ready banner; full leaves them out of other builds.
 CARD_FEATURES = ('pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p')
 # Replaced in full by custom-disp (still available as standalone opt-in presets).
@@ -31,7 +31,7 @@ MODULAR_FEATURES = ('liveview-dual', 'm900', 'shutter-sound')
 # Features with a page in the extension menu. Any of them (or the shutter sound)
 # brings the menu framework; none of them brings the shutter sound any more.
 MENU_FEATURES = ('starlight', 'pre-capture', 'live-photo', 'open-gate', 'oversampled-1080p', 'custom-disp', 'red-night', 'bitrate-slowmo-uncap', 'aspect-profiles', 'photo-zebra', 'imenu-page2', 'photo-lut', 'soft-focus', 'skin-soften', 'date-stamp', 'portrait-ui', 'nef-menu',
-                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
+                 'gyro-evr', '3d-tracking', 'af-frame-colour', 'af-tracker', 'focus-lock', 'level-type-a', 'iso-double-click', 'hyper-p', 'film-grain', 'net-priority', 'subject-shield', 'track-recover', 'af-jump-confirm', 'face-v2', 'bird-v1', 'tone-mode', 'mode-look-memory')
 
 
 def resolve_presets(preset='full'):
@@ -247,7 +247,7 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
             nef='nef-menu' in features,
             gyro='gyro-evr' in features, trk3d='3d-tracking' in features, afcol='af-frame-colour' in features,
             aftrk='af-tracker' in features, flock='focus-lock' in features, netpr='net-priority' in features,
-            level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features, shield='subject-shield' in features, trkrec='track-recover' in features, jumpcf='af-jump-confirm' in features, facev2='face-v2' in features, birdv1='bird-v1' in features, tonemode='tone-mode' in features, modelook='mode-look-memory' in features, tcptst=bool(tcp_test),
+            level='level-type-a' in features, cdisp='custom-disp' in features, rednight='red-night' in features, star='starlight' in features, isodbl='iso-double-click' in features, hyperp='hyper-p' in features, shield='subject-shield' in features, trkrec='track-recover' in features, jumpcf='af-jump-confirm' in features, facev2='face-v2' in features, birdv1='bird-v1' in features, tonemode='tone-mode' in features, modelook='mode-look-memory' in features, tcptst=bool(tcp_test),
             aspect='aspect-profiles' in features, aspect_trace=aspect_trace, aspect_border=aspect_border,
             aspect_border_diagnostic=aspect_border_diagnostic,aspect_border_lease=aspect_border_lease,
             aspect_mask=aspect_mask, aspect_mask_trial=aspect_mask_trial, aspect_native_lv=aspect_native_lv,
@@ -285,6 +285,10 @@ def build(source, preset='full', *, aspect_trace=False, aspect_border=False,
         add(plan)       # flash: IMU tick; card: on_load restore + stock level lines suppression
     if 'iso-double-click' in features:
         from .features.photo.iso_double_click import add
+        add(plan)
+    if 'hyper-p' in features:
+        # After the framework: its page owns plan.hyperp_choice, which the dial hooks read.
+        from .features.photo.hyperp import add
         add(plan)
     if 'net-priority' in features:
         from .features.connect.net_priority import add

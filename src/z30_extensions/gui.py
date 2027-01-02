@@ -78,6 +78,7 @@ PRESET_LABELS_EN = {
     'af-frame-colour': 'AF frame colours in the style of Nikon EXPEED 7 cameras (Z9, Z8, Z6III and others): the tracking and person / animal boxes are white, green when a half-press focuses and red when it does not, in AF-S and AF-C alike; the movie-mode person / animal box is white; plain auto-area AF-C frames turn green in focus; other frames unchanged; photo shooting menu Enable / Disable (Enable by default); included in full',
     'face-v2': 'Experimental: built-in FaceNetV2 (v2_9m + second-pass chooser) + EyeNet (eye_e16) face/eye enhancement, filling in only when stock detection misses without overriding stock results; Extensions -> Photo -> AI face & eye toggle (ON by default, saved in Z30/WL.CFG); every=4, eye refinement on primary face only; card files only',
     'bird-v1': 'Experimental: built-in BirdNet (b7m) + BirdEyeNet (be24) bird/bird-eye AF with independent mode switch (Photo Shooting Menu / Extensions -> Focus & display -> AI bird AF: OFF / Animal+Bird / Bird only, saved in Z30/WL.CFG); shares memory and background task with face-v2; card files only',
+    'hyper-p': 'Experimental: Hyper P: with the mode dial on P, the front command dial pins aperture and the rear command dial pins shutter (the camera works as A / S for the moment while the mode dial stays put); Photo -> Hyper P On / Off (On by default); Off restores the stock P program shift; saved in Z30/WL.CFG; not yet tested on the camera, not in full',
 }
 
 # Short titles for the feature cards; PRESET_LABELS / PRESET_LABELS_EN hold the details.
@@ -91,7 +92,7 @@ PRESET_TITLES = {
         'af-frame-colour': '对焦框颜色', 'af-tracker': 'AF-C 跟踪', 'subject-shield': '主体防遮挡（实验）', 'track-recover': '跟踪找回（实验）', 'af-jump-confirm': '对焦跳动确认', 'focus-lock': '对焦范围锁', 'level-type-a': 'Type A 水平仪', 'iso-double-click': '双击 ISO 自动 ISO', 'af-priority': 'AF 优先级（实验）', 'focal-length': '焦距显示', 'nef-menu': 'NEF 压缩菜单',
         'nef-uncompressed': 'NEF 固定未压缩', 'nef-compressed': 'NEF 固定压缩',
         'starlight': '星光视图', 'pre-capture': '预拍摄', 'live-photo': '实况照片', 'open-gate': 'Open Gate 3:2 录像', 'oversampled-1080p': '1080p 超采样', 'battery-percent': '电量百分比', 'net-priority': '网络优先级', 'film-grain': '胶片颗粒', 'soft-focus': '柔焦', 'skin-soften': '美颜磨皮', 'photo-lut': '照片 LUT', 'imenu-page2': 'i 菜单第 2 页',
-        'face-v2': 'AI 人脸眼部（实验）', 'bird-v1': 'AI 鸟类对焦（实验）',
+        'face-v2': 'AI 人脸眼部（实验）', 'bird-v1': 'AI 鸟类对焦（实验）', 'hyper-p': 'Hyper P（实验）',
     },
     'en': {
         'full': 'Everything', 'liveview-dual': 'Histogram + level', 'custom-disp': 'Custom DISP', 'red-night': 'Red night mode', 'shutter-sound': 'Custom shutter sound',
@@ -102,7 +103,7 @@ PRESET_TITLES = {
         'af-frame-colour': 'AF frame colours', 'af-tracker': 'Enhanced AF-C', 'subject-shield': 'Subject shield (experimental)', 'track-recover': 'Track recovery (experimental)', 'af-jump-confirm': 'AF jump confirm', 'focus-lock': 'Focus limit', 'level-type-a': 'Type A level', 'iso-double-click': 'ISO double press', 'af-priority': 'AF priority (experimental)', 'focal-length': 'Focal length', 'nef-menu': 'NEF compression menu',
         'nef-uncompressed': 'NEF fixed uncompressed', 'nef-compressed': 'NEF fixed compressed',
         'starlight': 'Starlight view', 'pre-capture': 'Pre-capture', 'live-photo': 'Live Photo', 'open-gate': 'Open gate 3:2 video', 'oversampled-1080p': 'Oversampled 1080p', 'battery-percent': 'Battery percent', 'net-priority': 'Network priority', 'film-grain': 'Film grain', 'soft-focus': 'Soft focus', 'skin-soften': 'Skin softening', 'photo-lut': 'Photo LUT', 'imenu-page2': 'i menu page 2',
-        'face-v2': 'AI face & eye (experimental)', 'bird-v1': 'AI bird AF (experimental)',
+        'face-v2': 'AI face & eye (experimental)', 'bird-v1': 'AI bird AF (experimental)', 'hyper-p': 'Hyper P (experimental)',
     },
 }
 
