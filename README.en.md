@@ -14,7 +14,7 @@
 
 [简体中文](README.md) · **English**
 
-Unofficial firmware extensions for the **Nikon Z30 (firmware C 1.20)**: photo LUTs, live scopes, 3D tracking, pre-capture and more, 31 features in all. For the Z30 only, and not affiliated with Nikon.
+Unofficial firmware extensions for the **Nikon Z30 (firmware C 1.20)**: photo LUTs, live scopes, 3D tracking, pre-capture and more, 34 features in the full card build with the menu tab. For the Z30 only, and not affiliated with Nikon.
 
 You flash the loader firmware **once**. After that, every feature lives in `Z30/WL.PATCH` on the memory card, and changing features means replacing that file. Take the card out and the camera behaves as stock.
 
@@ -25,10 +25,10 @@ You flash the loader firmware **once**. After that, every feature lives in `Z30/
 
 | Area | Features |
 | --- | --- |
-| Color and effects | [Photo LUT](docs/lut-tutorial.md) (16 slots, live preview), [Cloud Color](docs/cloud-color.md) (`.NP3` recipes), [film grain](docs/film-grain.md), soft focus, skin softening, [date stamp](docs/date-stamp.md) |
-| Photo | [Pre-capture](docs/jpeg-precapture-queue.md), [Live Photo](docs/live-photo.md), [six aspect ratios](docs/aspect-profiles.md), M-mode exposures up to 900 s, [NEF compression choice](docs/nef-compression.md) |
-| Video | [Open Gate 3:2](docs/open-gate-32-readout.md), [oversampled 1080p](docs/oversampled-1080p.md), [higher bitrates and longer slow motion](docs/bitrate-slowmo-uncap.md), [gyro stabilization](docs/gyro-evr.md), [Gyroflow metadata](docs/imu-embedding.md), [orientation metadata](docs/video-rotation.md) |
-| Focus | [3D tracking](docs/3d-tracking.md), [Enhanced AF-C](docs/af-tracker.md), [focus limit and distance scale](docs/lens-focus-lock.md), [AF frame colours](docs/af-frame-colour.md), [AF jump confirm](docs/af-jump-confirm.md) |
+| Color and effects | [Photo LUT](docs/lut-tutorial.md) (16 slots, live preview, Fast LUT), [per-mode look memory](docs/mode-look-memory.md), [Cloud Color](docs/cloud-color.md) (`.NP3` recipes), [film grain](docs/film-grain.md), soft focus, skin softening, [date stamp](docs/date-stamp.md) |
+| Photo | [C20 / C30 bursts](docs/high-speed-burst.md), [Pre-capture](docs/jpeg-precapture-queue.md), [Live Photo](docs/live-photo.md), [six aspect ratios](docs/aspect-profiles.md), M-mode exposures up to 900 s, [NEF compression choice](docs/nef-compression.md) |
+| Video | SDR / HLG / N-Log, [Open Gate 3:2](docs/open-gate-32-readout.md), [oversampled 1080p](docs/oversampled-1080p.md), [higher bitrates and longer slow motion](docs/bitrate-slowmo-uncap.md), [gyro stabilization](docs/gyro-evr.md), [Gyroflow metadata](docs/imu-embedding.md), [orientation metadata](docs/video-rotation.md) |
+| Focus | [3D tracking](docs/3d-tracking.md), [AF enhancement](docs/af-enhancement.md), [focus limit and distance scale](docs/lens-focus-lock.md), [AF frame colours](docs/af-frame-colour.md), [Non-CPU lens focus aid](docs/af-enhancement.md) |
 | Live view and controls | [Custom DISP and scopes](docs/custom-disp.md), [photo zebra](docs/photo-zebra.md), [portrait UI](docs/portrait-ui.md), [Starlight view](docs/starlight.md), red night mode, [focal length display](docs/focal-length.md), [ISO double press](docs/iso-double-click.md), two-page `i` menu |
 | Sound and connection | [Custom shutter sound](docs/shutter-sound-tutorial.md) with an optional half-press focus cue (experimental, off by default), 5 GHz Wi-Fi, faster MTP |
 

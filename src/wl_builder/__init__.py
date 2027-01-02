@@ -12,7 +12,7 @@ so one builder program serves every release."""
 # firmware code's vX.Y.Z (the WL.PATCH version): one builder downloads and builds every
 # firmware release, so it is bumped only when the builder itself changes. The release
 # workflow refuses a builder-v tag that does not match it.
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 
 # Raised only when the page <-> worker contract changes in a way older builders
 # cannot follow; a source tree whose z30_extensions.gui.MIN_BUILDER is higher asks

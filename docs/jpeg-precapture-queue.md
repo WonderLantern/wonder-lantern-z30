@@ -1,5 +1,7 @@
 # Z30 C 1.20 电子快门预拍摄 · JPEG 缓存与取景提示
 
+同时启用高速连拍时，可在预拍摄菜单选择 [C20 / C30 高速预拍摄](high-speed-burst.md#高速预拍摄)。以下队列说明适用于标准预拍摄。
+
 > 2026-12-22 起是正式预设 `pre-capture`，包含在 `full` 的卡文件里，不写 `WL_PRE.TRC` 日志，见 [四项功能进入 full](capture-features-in-full.md)。
 
 [声音触发离线回放](audio-trigger-lab.md)用已有队列验证保留边界，不随卡包启用。

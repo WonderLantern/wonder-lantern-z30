@@ -14,7 +14,7 @@
 
 **简体中文** · [English](README.en.md)
 
-**Nikon Z30（固件 C 1.20）** 的非官方固件扩展，给相机加上照片 LUT、实时示波器、3D 跟踪、预拍摄等 31 项功能。只适用于 Z30，与 Nikon 无关。
+**Nikon Z30（固件 C 1.20）** 的非官方固件扩展，给相机加上照片 LUT、实时示波器、3D 跟踪、预拍摄等功能。带菜单标签的全功能卡包包含 34 项功能。只适用于 Z30，与 Nikon 无关。
 
 加载器固件**只需刷一次**。之后所有功能都在存储卡的 `Z30/WL.PATCH` 里，换功能就是换这个文件；拔掉卡，相机就恢复原厂行为。
 
@@ -25,10 +25,10 @@
 
 | 类别 | 功能 |
 | --- | --- |
-| 色彩与效果 | [照片 LUT](docs/lut-tutorial.md)（16 个槽位，取景实时预览）、[云创色彩](docs/cloud-color.md)（`.NP3` 配方）、[胶片颗粒](docs/film-grain.md)、柔焦、磨皮、[日期水印](docs/date-stamp.md) |
-| 照片 | [预拍摄](docs/jpeg-precapture-queue.md)、[实况照片](docs/live-photo.md)、[六种画幅](docs/aspect-profiles.md)、M 档最长 900 秒曝光、[NEF 压缩选择](docs/nef-compression.md) |
-| 视频 | [Open Gate 3:2](docs/open-gate-32-readout.md)、[1080p 超采样](docs/oversampled-1080p.md)、[更高码率与更长慢动作](docs/bitrate-slowmo-uncap.md)、[陀螺仪防抖](docs/gyro-evr.md)、[Gyroflow 元数据](docs/imu-embedding.md)、[方向元数据](docs/video-rotation.md) |
-| 对焦 | [3D 跟踪](docs/3d-tracking.md)、[AF-C 增强](docs/af-tracker.md)、[对焦范围锁与距离标尺](docs/lens-focus-lock.md)、[对焦框颜色](docs/af-frame-colour.md)、[对焦跳变确认](docs/af-jump-confirm.md) |
+| 色彩与效果 | [照片 LUT](docs/lut-tutorial.md)（16 个槽位、取景预览、快速 LUT）、[按模式记忆风格](docs/mode-look-memory.md)、[云创色彩](docs/cloud-color.md)（`.NP3` 配方）、[胶片颗粒](docs/film-grain.md)、柔焦、磨皮、[日期水印](docs/date-stamp.md) |
+| 照片 | [C20 / C30 高速连拍](docs/high-speed-burst.md)、[预拍摄](docs/jpeg-precapture-queue.md)、[实况照片](docs/live-photo.md)、[六种画幅](docs/aspect-profiles.md)、M 档最长 900 秒曝光、[NEF 压缩选择](docs/nef-compression.md) |
+| 视频 | SDR / HLG / N-Log、[Open Gate 3:2](docs/open-gate-32-readout.md)、[1080p 超采样](docs/oversampled-1080p.md)、[更高码率与更长慢动作](docs/bitrate-slowmo-uncap.md)、[陀螺仪防抖](docs/gyro-evr.md)、[Gyroflow 元数据](docs/imu-embedding.md)、[方向元数据](docs/video-rotation.md) |
+| 对焦 | [3D 跟踪](docs/3d-tracking.md)、[对焦增强](docs/af-enhancement.md)、[对焦范围锁与距离标尺](docs/lens-focus-lock.md)、[对焦框颜色](docs/af-frame-colour.md)、[无 CPU 镜头合焦提示](docs/af-enhancement.md) |
 | 取景与操作 | [自定义 DISP 与示波器](docs/custom-disp.md)、[照片斑马纹](docs/photo-zebra.md)、[竖拍界面](docs/portrait-ui.md)、[星光视图](docs/starlight.md)、星空红光模式、[焦距显示](docs/focal-length.md)、[双击 ISO](docs/iso-double-click.md)、两页 `i` 菜单 |
 | 声音与连接 | [自定义快门声音](docs/shutter-sound-tutorial.md)、半按合焦音（实验性，默认关闭）、5 GHz Wi-Fi、更快的 MTP |
 
